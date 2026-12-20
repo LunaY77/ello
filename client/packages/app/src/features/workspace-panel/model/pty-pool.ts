@@ -871,6 +871,42 @@ export function getPtyRunningProcessLabelByPrefix(
   return null;
 }
 
+/** 查询与指定外层终端标签前缀关联的首个真实后端 PTY `terminal_id`。 */
+export function getPtyBackendTerminalIdByPrefix(prefix: string): string | null {
+  for (const [key, entry] of pool) {
+    if (
+      (key === prefix || key.startsWith(`${prefix}:`)) &&
+      entry.backendTerminalId
+    ) {
+      return entry.backendTerminalId;
+    }
+  }
+  return null;
+}
+
+/** 返回当前所有存在运行中前台进程的常驻 PTY 池条目摘要。 */
+export function listActivePtyPoolEntries(): Array<{
+  poolKey: string;
+  backendTerminalId: string | null;
+  runningProcess: string;
+}> {
+  const out: Array<{
+    poolKey: string;
+    backendTerminalId: string | null;
+    runningProcess: string;
+  }> = [];
+  for (const entry of pool.values()) {
+    if (!entry.destroyed && entry.runningProcess) {
+      out.push({
+        poolKey: entry.poolKey,
+        backendTerminalId: entry.backendTerminalId,
+        runningProcess: entry.runningProcess,
+      });
+    }
+  }
+  return out;
+}
+
 /** 退出应用或测试清理时销毁全部常驻终端连接。 */
 export function destroyAllPtyEntries(
   onDeleteBackend?: (terminalId: string) => void,

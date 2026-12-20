@@ -1140,4 +1140,56 @@ describe('WindowManager', () => {
       rmSync(sandboxDir, { recursive: true, force: true });
     }
   });
+
+  it('intercepts agent-triggered will-download events and emits attributed download handoff to renderer', async () => {
+    const mock = createMockElectronRuntime();
+    const manager = new WindowManager(mock.runtime);
+    await manager.createMainWindow({ appUrl: 'http://127.0.0.1:4198' });
+
+    await manager.createTab({
+      browserTabId: 'btab_dl_guard',
+      url: 'https://github.com/LunaY77/ello/releases',
+    });
+    manager.recordTabAgentAction('btab_dl_guard', {
+      action: 'click',
+      selector: 'a.download-csv',
+      botId: 'bot_coder',
+      botName: '@coder',
+    });
+
+    const tabWc = mock.createdViews[0]?.webContents;
+    expect(tabWc).toBeDefined();
+    if (!tabWc) return;
+
+    let cancelled = false;
+    mock.triggerWillDownload(
+      'persist:ello-profile-default',
+      {
+        getFilename: () => 'report-2026.csv',
+        getTotalBytes: () => 1_468_006,
+        getURL: () =>
+          'https://github.com/LunaY77/ello/releases/report-2026.csv',
+        cancel: () => {
+          cancelled = true;
+        },
+      },
+      tabWc,
+    );
+
+    expect(cancelled).toBe(true);
+    const mainWc = mock.getMainWebContents();
+    const handoffMsg = mainWc?.sentMessages.find(
+      (m) => m.channel === DESKTOP_IPC_CHANNELS.eventHandoffRequired,
+    );
+    expect(handoffMsg?.args[0]).toMatchObject({
+      browser_tab_id: 'btab_dl_guard',
+      category: 'download',
+      trigger_action: 'download',
+      initiated_by_bot_id: 'bot_coder',
+      initiated_by_bot_name: 'coder',
+      domain: 'github.com',
+      filename: 'report-2026.csv',
+      size_bytes: 1_468_006,
+    });
+  });
 });

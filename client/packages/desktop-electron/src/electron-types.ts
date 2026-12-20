@@ -171,11 +171,29 @@ export interface ElectronWebRequest {
   ): void;
 }
 
+/** Electron `session.on('will-download')` 下载条目最小受控接口。 */
+export interface ElectronDownloadItem {
+  getFilename?(): string;
+  getTotalBytes?(): number;
+  getURL?(): string;
+  cancel?(): void;
+  pause?(): void;
+  resume?(): void;
+}
+
 /** Electron `Session` 最小受控接口。 */
 export interface ElectronSession {
   readonly partition?: string;
   readonly protocol?: ElectronProtocol;
   readonly webRequest?: ElectronWebRequest;
+  on?(
+    event: 'will-download',
+    listener: (
+      event: unknown,
+      item: ElectronDownloadItem,
+      webContents: ElectronWebContents,
+    ) => void,
+  ): void;
 }
 
 /** Electron `ipcMain` 最小受控接口。 */

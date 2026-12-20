@@ -56,9 +56,9 @@ import {
   syncBrowserTabBounds,
   syncDesktopBrowserComments,
   toggleDesktopBrowserDevTools,
+  type AttributedBrowserHandoffEvent,
   type BrowserAgentCursorEvent,
   type BrowserDevServer,
-  type BrowserHandoffEvent,
   type BrowserInspectLabels,
   type BrowserTabSnapshot,
 } from '@/lib/desktop';
@@ -163,8 +163,8 @@ export interface BrowserTabProps {
   initialControlEpoch?: number;
   /** Agent 是否正在操作当前页面（为 true 且 `control_owner === 'agent'` 时展示「接管控制」条）。 */
   agentActive?: boolean;
-  /** 受控或初始 `browser.handoff_required` 人工接管状态。 */
-  handoff?: BrowserHandoffEvent | null;
+  /** 受控或初始 `browser.handoff_required` 人工接管状态（含来源归属与下载元数据）。 */
+  handoff?: AttributedBrowserHandoffEvent | null;
   /** 受控或初始 `browser.agent_cursor` 代理虚拟光标状态。 */
   agentCursor?: BrowserAgentCursorEvent | null;
   /** Web / Headless 降级模式下的交互快照数据。 */
@@ -183,8 +183,12 @@ export interface BrowserTabProps {
     | Promise<BrowserHandoffTabState | undefined>
     | BrowserHandoffTabState
     | undefined;
-  onHandoffContinue?: (handoff: BrowserHandoffEvent) => Promise<void> | void;
-  onHandoffCancel?: (handoff: BrowserHandoffEvent) => Promise<void> | void;
+  onHandoffContinue?: (
+    handoff: AttributedBrowserHandoffEvent,
+  ) => Promise<void> | void;
+  onHandoffCancel?: (
+    handoff: AttributedBrowserHandoffEvent,
+  ) => Promise<void> | void;
   onOpenTerminal?: () => void;
   onHeadlessElementSelect?: (element: HeadlessSnapshotElement) => void;
 }
@@ -269,9 +273,8 @@ export function BrowserTab({
     handoffProp ? 'human' : initialControlOwner,
   );
   const [controlEpoch, setControlEpoch] = useState<number>(initialControlEpoch);
-  const [liveHandoff, setLiveHandoff] = useState<BrowserHandoffEvent | null>(
-    handoffProp,
-  );
+  const [liveHandoff, setLiveHandoff] =
+    useState<AttributedBrowserHandoffEvent | null>(handoffProp);
   const [handoffBusy, setHandoffBusy] = useState(false);
   const [liveCursor, setLiveCursor] = useState<BrowserAgentCursorEvent | null>(
     agentCursorProp,

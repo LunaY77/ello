@@ -7,6 +7,10 @@
  * - 仅使用 `import type`（外加仅类型/纯 JS 的 `fake-seed.ts`），Node 可直接剥离类型执行
  */
 import type {
+  ConnectorAuditLogItem,
+  GitHubConnectorPolicy,
+} from '../lib/api/domains/connectors';
+import type {
   AgyAuthCancelRequest,
   AgyAuthCompleteRequest,
   AgyAuthFlowStatus,
@@ -282,6 +286,8 @@ export class FakeBackend {
   workflowRuns: Record<string, WorkflowRun[]> = {};
   connectors: Connector[];
   whitelists: Record<string, WhitelistMember[]>;
+  githubPolicy: GitHubConnectorPolicy;
+  connectorAuditLogs: ConnectorAuditLogItem[];
   codeComments: CodeComment[];
   workItems: WorkItemView[] = [];
   workItemComments: Record<string, WorkItemCommentView[]> = {};
@@ -436,6 +442,46 @@ export class FakeBackend {
     this.workflows = createDefaultWorkflows(stamp);
     this.connectors = createDefaultConnectors(stamp);
     this.whitelists = createDefaultWhitelists(stamp);
+    this.githubPolicy = {
+      mode: 'allowlist',
+      allowed_bot_ids: [SEED_BOT_IDS.devLead, SEED_BOT_IDS.qaWatch],
+    };
+    this.connectorAuditLogs = [
+      {
+        id: 'aud_gh_1',
+        connector_id: 'conn_github_default',
+        connector_kind: 'github',
+        bot_id: SEED_BOT_IDS.devLead,
+        bot_name: 'Coder',
+        operation: 'pr-view',
+        target_ref: 'LunaY77/ello#357',
+        outcome: 'allowed',
+        created_at: stamp,
+      },
+      {
+        id: 'aud_gh_2',
+        connector_id: 'conn_github_default',
+        connector_kind: 'github',
+        bot_id: SEED_BOT_IDS.qaWatch,
+        bot_name: 'QA Watch',
+        operation: 'watch-pr',
+        target_ref: 'LunaY77/ello#356',
+        outcome: 'allowed',
+        created_at: stamp,
+      },
+      {
+        id: 'aud_gh_3',
+        connector_id: 'conn_github_default',
+        connector_kind: 'github',
+        bot_id: SEED_BOT_IDS.researcher,
+        bot_name: 'Researcher',
+        operation: 'pr-comment',
+        target_ref: 'LunaY77/ello#354',
+        outcome: 'denied',
+        detail: 'Bot not in GitHub allowlist',
+        created_at: stamp,
+      },
+    ];
     this.codeComments = createDefaultCodeComments(stamp);
     this.#seedDefaultWorkItems(stamp);
   }
@@ -3242,11 +3288,47 @@ export class FakeBackend {
           return new Response(null, { status: 204 });
         }
         if (subAction === 'promote' && req.method === 'POST') {
+          const interrupt = req.query.get('interrupt') === 'true';
+          const harnessInfo = this.harnesses.find(
+            (h) => h.harness_id === session.harness_id,
+          );
+          const liveSteerSupported =
+            harnessInfo?.capabilities.live_steer ??
+            session.harness_id !== 'agy';
+
+          if (!liveSteerSupported && !interrupt) {
+            list.splice(idx, 1);
+            list.unshift(existingItem);
+            session.queued_count = list.length;
+            this.#emitChange(
+              'run_queue',
+              subId,
+              'updated',
+              null,
+              {},
+              { session_id: sid },
+            );
+            return jsonOk({
+              ...existingItem,
+              promote_outcome: 'promoted_to_front',
+              live_steer_supported: false,
+              active_run_interrupted: false,
+            });
+          }
+
           list.splice(idx, 1);
           session.queued_count = list.length;
+          const hadActiveRun = session.active_run !== null;
+          if (interrupt && hadActiveRun) {
+            this.endRun(sid, 'interrupted');
+          }
           existingItem.delivery_mode = 'steer';
           existingItem.status = 'steering';
           this.appendOwnerMessage(sid, existingItem.text);
+          let dispatchedRunId: string | undefined;
+          if (interrupt) {
+            dispatchedRunId = this.startRun(sid);
+          }
           this.#emitChange(
             'run_queue',
             subId,
@@ -3258,7 +3340,15 @@ export class FakeBackend {
           if (this.#onMessage) {
             this.#onMessage(sid, existingItem.text);
           }
-          return jsonOk(existingItem);
+          return jsonOk({
+            ...existingItem,
+            promote_outcome: interrupt
+              ? 'interrupted_and_dispatched'
+              : 'live_steered',
+            live_steer_supported: liveSteerSupported,
+            active_run_interrupted: interrupt && hadActiveRun,
+            ...(dispatchedRunId ? { dispatched_run_id: dispatchedRunId } : {}),
+          });
         }
       }
     }
@@ -3867,7 +3957,22 @@ export class FakeBackend {
         }
       }
       const now = this.stamp();
-      if (
+      if ((item.kind as string) === 'soul_edit') {
+        const rawDecision = (body as { decision?: string }).decision;
+        const allowed = rawDecision === 'allow';
+        item.state = allowed ? 'resolved' : 'rejected';
+        item.outcome = allowed ? 'approved' : 'denied';
+        if (allowed && typeof item.payload === 'object') {
+          const payload = item.payload as Record<string, unknown>;
+          const targetBotId =
+            typeof payload.bot_id === 'string' && payload.bot_id.trim()
+              ? payload.bot_id.trim()
+              : item.bot_id;
+          if (targetBotId && typeof payload.proposed_content === 'string') {
+            this.souls[targetBotId] = payload.proposed_content;
+          }
+        }
+      } else if (
         body.kind === 'cmd' ||
         body.kind === 'browser_write' ||
         body.kind === 'computer_foreground'
@@ -4101,6 +4206,45 @@ export class FakeBackend {
         this.#emitChange('connector', conn.id, 'created', 1);
         return jsonOk(conn, 201);
       }
+    }
+
+    if (cid === 'github' && sub === 'policy') {
+      if (req.method === 'GET') {
+        return jsonOk(structuredClone(this.githubPolicy));
+      }
+      if (req.method === 'PUT') {
+        const body = (req.body ?? {}) as Partial<GitHubConnectorPolicy>;
+        const mode = body.mode === 'allowlist' ? 'allowlist' : 'all';
+        const allowed = Array.isArray(body.allowed_bot_ids)
+          ? body.allowed_bot_ids.filter(
+              (id: unknown): id is string =>
+                typeof id === 'string' && id.trim().length > 0,
+            )
+          : [];
+        this.githubPolicy = { mode, allowed_bot_ids: [...new Set(allowed)] };
+        return jsonOk(structuredClone(this.githubPolicy));
+      }
+    }
+
+    if (cid === 'audit-logs' && !sub && req.method === 'GET') {
+      const kind = req.query.get('kind');
+      const outcome = req.query.get('outcome');
+      const botId = req.query.get('bot_id');
+      const limitRaw = Number(req.query.get('limit') ?? '50');
+      const limit =
+        Number.isFinite(limitRaw) && limitRaw > 0
+          ? Math.min(200, limitRaw)
+          : 50;
+      let items = [...this.connectorAuditLogs];
+      if (kind) items = items.filter((entry) => entry.connector_kind === kind);
+      if (outcome) items = items.filter((entry) => entry.outcome === outcome);
+      if (botId) items = items.filter((entry) => entry.bot_id === botId);
+      return jsonOk({
+        ok: true,
+        items: items.slice(0, limit),
+        next_cursor: null,
+        has_more: items.length > limit,
+      });
     }
 
     if (!cid) return jsonErr(404, 'A0007', 'Connector not found');

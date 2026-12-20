@@ -4,6 +4,7 @@ import type {
   ElectronBeforeRequestDetails,
   ElectronBrowserWindow,
   ElectronDebugger,
+  ElectronDownloadItem,
   ElectronIpcMain,
   ElectronPowerSaveBlocker,
   ElectronRectangle,
@@ -405,6 +406,11 @@ export interface MockElectronRuntimeHandle {
   triggerMainWindowClose(): { prevented: boolean };
   triggerSecondInstance(): void;
   triggerActivate(): void;
+  triggerWillDownload(
+    partition: string,
+    item: ElectronDownloadItem,
+    webContents: ElectronWebContents,
+  ): void;
   getMainWebContents(): MockWebContents | null;
 }
 
@@ -588,6 +594,14 @@ export function createMockElectronRuntime(options?: {
       callback: (response: { cancel?: boolean }) => void,
     ) => void
   >();
+  const willDownloadListeners = new Map<
+    string,
+    (
+      event: unknown,
+      item: ElectronDownloadItem,
+      webContents: ElectronWebContents,
+    ) => void
+  >();
 
   const runtime: ElectronRuntime = {
     app,
@@ -609,6 +623,9 @@ export function createMockElectronRuntime(options?: {
                 beforeRequestListeners.delete(partition);
               }
             },
+          },
+          on: (_event, listener) => {
+            willDownloadListeners.set(partition, listener);
           },
         };
       },
@@ -808,6 +825,14 @@ export function createMockElectronRuntime(options?: {
       for (const listener of activateListeners) {
         listener();
       }
+    },
+    triggerWillDownload: (
+      partition: string,
+      item: ElectronDownloadItem,
+      webContents: ElectronWebContents,
+    ) => {
+      const listener = willDownloadListeners.get(partition);
+      listener?.({}, item, webContents);
     },
     getMainWebContents: () => mainWebContents,
   };

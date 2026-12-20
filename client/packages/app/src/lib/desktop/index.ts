@@ -56,11 +56,13 @@ export {
   type ProxyFetchOptions,
 } from './bridge';
 export type {
+  AttributedBrowserHandoffEvent,
   BrowserAgentCursorEvent,
   BrowserDevServer,
   BrowserElementCommentDeletedEvent,
   BrowserElementCommentEvent,
   BrowserElementCommentUpdatedEvent,
+  BrowserHandoffAttribution,
   BrowserHandoffEvent,
   BrowserHandoffReason,
   BrowserInspectLabels,

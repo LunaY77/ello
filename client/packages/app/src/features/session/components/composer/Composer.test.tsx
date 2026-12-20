@@ -823,4 +823,65 @@ describe('Composer (Tiptap Rich Editor)', () => {
       cancelSpy.mockRestore();
     }
   });
+
+  it('hides fake steer toggle when supportsLiveSteer=false and exposes honest Interrupt & send + Move to front controls', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const session = backend.addSession({
+      id: 'ses-agy-queue',
+      harness_id: 'agy',
+      title: 'AGY 排队验证',
+    });
+    const onSubmit = vi.fn();
+
+    renderWithProviders(
+      <Composer
+        sessionId={session.id}
+        running
+        supportsLiveSteerOverride={false}
+        initialQueuedItems={[
+          {
+            id: 'q1',
+            segments: [{ type: 'text', text: '第一条排队任务' }],
+            plainText: '第一条排队任务',
+            attachments: [],
+            deliveryMode: 'queue',
+            createdAt: 1,
+          },
+          {
+            id: 'q2',
+            segments: [{ type: 'text', text: '第二条加急任务' }],
+            plainText: '第二条加急任务',
+            attachments: [],
+            deliveryMode: 'queue',
+            createdAt: 2,
+          },
+        ]}
+        onSubmit={onSubmit}
+      />,
+      { shell: createTestShell(backend) },
+    );
+
+    // No fake steer/queue segmented toggle; honest read-only queue indicator instead
+    expect(
+      await screen.findByTestId('composer-followup-readonly-queue'),
+    ).toHaveTextContent('排队（下一轮发送）');
+    expect(screen.queryByTestId('composer-followup-toggle')).toBeNull();
+
+    // Queue bar shows Interrupt & send now instead of misleading steer
+    expect(
+      screen.getByTestId('composer-queue-interrupt-now'),
+    ).toHaveTextContent('打断并立即发送');
+
+    // Non-head item exposes Move to front button; clicking promotes q2 to #1
+    await user.click(screen.getByTestId('composer-queue-promote-front-q2'));
+    const rows = screen.getAllByTestId('composer-queue-item');
+    expect(rows[0]).toHaveTextContent('第二条加急任务');
+    expect(rows[1]).toHaveTextContent('第一条排队任务');
+
+    // Clicking Interrupt & send dispatches the promoted head item
+    await user.click(screen.getByTestId('composer-queue-interrupt-now'));
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(onSubmit.mock.calls[0]?.[0]).toBe('第二条加急任务');
+  });
 });

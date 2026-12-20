@@ -62,6 +62,7 @@ export function emptyHarnessCapabilities(): Record<
       installed: false,
       healthy: false,
       supportsSmartAuto: true,
+      supportsLiveSteer: true,
       models: [],
     },
     agy: {
@@ -71,6 +72,7 @@ export function emptyHarnessCapabilities(): Record<
       installed: false,
       healthy: false,
       supportsSmartAuto: true,
+      supportsLiveSteer: false,
       models: [],
     },
     codex: {
@@ -80,6 +82,7 @@ export function emptyHarnessCapabilities(): Record<
       installed: false,
       healthy: false,
       supportsSmartAuto: true,
+      supportsLiveSteer: true,
       models: [],
     },
     native: {
@@ -89,6 +92,7 @@ export function emptyHarnessCapabilities(): Record<
       installed: true,
       healthy: true,
       supportsSmartAuto: false,
+      supportsLiveSteer: true,
       models: [],
     },
   };
@@ -158,6 +162,7 @@ export function buildHarnessCapabilityCatalog(
       installed: info.installed,
       healthy: info.healthy,
       supportsSmartAuto: info.capabilities.supports_smart_auto,
+      supportsLiveSteer: info.capabilities.live_steer,
       cli_upgrade_hint:
         info.upgrade_available && info.latest_version
           ? {

@@ -14,14 +14,37 @@ import {
   type SessionStreamEvent,
   type Sleep,
 } from '@/lib/api';
-import type { BrowserHandoffEvent, BrowserHandoffReason } from '@/lib/desktop';
+import type {
+  AttributedBrowserHandoffEvent,
+  BrowserHandoffReason,
+} from '@/lib/desktop';
 import { logger } from '@/lib/logger';
 import { getStreamBufferActions } from '@/store/stream-buffer';
 
-export interface LiveSessionBrowserHandoff extends BrowserHandoffEvent {
+export interface LiveSessionBrowserHandoff extends AttributedBrowserHandoffEvent {
   inbox_item_id?: string | null;
   run_id?: string | null;
   at: string;
+}
+
+function readOptionalAttributionString(
+  payload: Record<string, unknown>,
+  key: string,
+): string | undefined {
+  const value = payload[key];
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function readOptionalAttributionBytes(
+  payload: Record<string, unknown>,
+  key: string,
+): number | undefined {
+  const value = payload[key];
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0
+    ? value
+    : undefined;
 }
 
 const VALID_HANDOFF_REASONS = new Set<BrowserHandoffReason>([
@@ -252,7 +275,12 @@ export class SessionStreamService {
         void qc.invalidateQueries({
           queryKey: queryKeys.session(sessionId),
         });
-        if (noticeCode === 'bot.create_offer.resolved') {
+        if (
+          noticeCode === 'bot.create_offer.resolved' ||
+          noticeCode === 'bot.soul_proposal' ||
+          noticeCode === 'bot.soul_proposal.resolved'
+        ) {
+          void qc.invalidateQueries({ queryKey: ['inbox'] });
           void qc.invalidateQueries({ queryKey: queryKeys.bots() });
           void qc.invalidateQueries({ queryKey: queryKeys.bootstrap() });
         }
@@ -339,11 +367,63 @@ export class SessionStreamService {
             event.payload.inbox_item_id.trim()
               ? event.payload.inbox_item_id.trim()
               : null;
+          const category = readOptionalAttributionString(
+            event.payload,
+            'category',
+          );
+          const reasonLabel = readOptionalAttributionString(
+            event.payload,
+            'reason_label',
+          );
+          const triggerAction = readOptionalAttributionString(
+            event.payload,
+            'trigger_action',
+          );
+          const triggerSelector = readOptionalAttributionString(
+            event.payload,
+            'trigger_selector',
+          );
+          const initiatedByBotId = readOptionalAttributionString(
+            event.payload,
+            'initiated_by_bot_id',
+          );
+          const rawBotName = readOptionalAttributionString(
+            event.payload,
+            'initiated_by_bot_name',
+          );
+          const initiatedByBotName = rawBotName
+            ? rawBotName.replace(/^@+/, '')
+            : undefined;
+          const domain = readOptionalAttributionString(event.payload, 'domain');
+          const filename = readOptionalAttributionString(
+            event.payload,
+            'filename',
+          );
+          const sizeBytes = readOptionalAttributionBytes(
+            event.payload,
+            'size_bytes',
+          );
+          const attribution = {
+            ...(category ? { category } : {}),
+            ...(reasonLabel ? { reason_label: reasonLabel } : {}),
+            ...(triggerAction ? { trigger_action: triggerAction } : {}),
+            ...(triggerSelector ? { trigger_selector: triggerSelector } : {}),
+            ...(initiatedByBotId
+              ? { initiated_by_bot_id: initiatedByBotId }
+              : {}),
+            ...(initiatedByBotName
+              ? { initiated_by_bot_name: initiatedByBotName }
+              : {}),
+            ...(domain ? { domain } : {}),
+            ...(filename ? { filename } : {}),
+            ...(sizeBytes !== undefined ? { size_bytes: sizeBytes } : {}),
+          };
           const item: LiveSessionBrowserHandoff = {
             browser_tab_id: browserTabId,
             reason,
             origin,
             ...(message ? { message } : {}),
+            ...attribution,
             inbox_item_id: inboxItemId,
             run_id: event.run_id ?? null,
             at: event.at,
@@ -364,13 +444,14 @@ export class SessionStreamService {
               return [...list, item];
             },
           );
-          qc.setQueryData<BrowserHandoffEvent>(
+          qc.setQueryData<AttributedBrowserHandoffEvent>(
             browserTabHandoffQueryKey(browserTabId),
             {
               browser_tab_id: browserTabId,
               reason,
               origin,
               ...(message ? { message } : {}),
+              ...attribution,
             },
           );
         }

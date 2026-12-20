@@ -21,6 +21,19 @@ export {
 } from './sse';
 export * from './types';
 export type {
+  ConnectorAuditLogItem,
+  ConnectorAuditLogListResponse,
+  ConnectorAuditLogQuery,
+  ConnectorAuditOutcome,
+  GitHubBotPolicyMode,
+  GitHubConnectorPolicy,
+} from './domains/connectors';
+export type {
+  PromoteQueueItemOptions,
+  PromoteQueueItemResponse,
+  PromoteQueueOutcome,
+} from './domains/sessions';
+export type {
   BotOfferResolveAction,
   ResolveBotOfferRequestCompat,
   ResolveBotOfferResponseCompat,

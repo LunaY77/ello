@@ -50,11 +50,18 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import {
+  extractChoiceQuestionTitle,
+  extractLinkedWorkItemId,
+  resolveChoiceSemanticState,
+  type DockedNeedsYouItem,
+} from '@/features/approvals';
+import {
   ConnectionBanner,
   queryKeys,
   useBotMemoryTidyRuns,
   useBots,
   useHarnesses,
+  useInbox,
   usePrimaryWorktreeId,
   useProjects,
   useSession,
@@ -350,6 +357,32 @@ function SessionPane({
     (session.active_run.status === 'running' ||
       session.active_run.status === 'waiting_for_peer' ||
       session.active_run.status === 'queued');
+
+  const pendingInboxForDock = useInbox(
+    { state: 'pending', limit: 100 },
+    isRunningIndicator && transcript.status === 'ready',
+  );
+
+  const dockedNeedsYouItems = useMemo<DockedNeedsYouItem[]>(() => {
+    if (!isRunningIndicator) return [];
+    const items: DockedNeedsYouItem[] = [];
+    for (const entry of pendingInboxForDock.items) {
+      if (
+        entry.session_id !== sessionId ||
+        entry.kind !== 'choice' ||
+        resolveChoiceSemanticState(entry) !== 'pending'
+      ) {
+        continue;
+      }
+      const payload = entry.payload as Record<string, unknown>;
+      items.push({
+        id: entry.id,
+        itemId: extractLinkedWorkItemId(payload),
+        title: extractChoiceQuestionTitle(entry),
+      });
+    }
+    return items;
+  }, [isRunningIndicator, pendingInboxForDock.items, sessionId]);
 
   const markReadStateRef = useRef<{
     sessionId: string;
@@ -1028,6 +1061,7 @@ function SessionPane({
         onSelectBranch={handleSelectBranch}
         jumpHandleRef={jumpHandleRef}
         worktreeId={effectiveWorktreeId}
+        dockPendingChoices={isRunningIndicator}
         emptyState={
           showOwnerPicker && ctx.bot ? (
             <EmptySessionOwnerPicker
@@ -1071,6 +1105,7 @@ function SessionPane({
         history={history}
         running={running}
         isSplitPane={isSplitPane}
+        dockedNeedsYouItems={dockedNeedsYouItems}
         editingBanner={
           editingTurn
             ? {

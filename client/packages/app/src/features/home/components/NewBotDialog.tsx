@@ -20,6 +20,7 @@ import { NewBotIdentityStage } from './NewBotIdentityStage';
 import { NewBotPropertyGrid } from './NewBotPropertyGrid';
 import { NewBotTemplateMenu } from './NewBotTemplateMenu';
 
+import { resolveBotAvatarPresetKeyWithFallback } from '@/components/bot-avatar';
 import {
   Dialog,
   DialogContent,
@@ -154,7 +155,12 @@ function createFormFromOffer(
     template: 'blank',
     icon: 'spark',
     color: 'indigo',
-    avatar: p.avatar_ref ?? undefined,
+    // 提议缺少显式 avatar_ref 时，按初始提议名一次性计算并锁定预设 key，
+    // 确保后续修改 Bot 名称（如 reviewer -> reviewer123）时头像不随输入哈希突变。
+    avatar: resolveBotAvatarPresetKeyWithFallback(
+      p.avatar_ref,
+      p.name || 'new-bot',
+    ),
     name: p.name,
     role: p.role ?? '',
     soul: stripMatchingLeadingH1(p.initial_soul ?? '', p.name),

@@ -675,6 +675,10 @@ export async function executeHostBridgeBrowserAction(
   const ref = asOptionalTrimmedString(params.ref);
   const key = asOptionalTrimmedString(params.key);
   const value = typeof params.value === 'string' ? params.value : undefined;
+  const initiatedByBotId = asOptionalTrimmedString(params.initiated_by_bot_id);
+  const initiatedByBotName = asOptionalTrimmedString(
+    params.initiated_by_bot_name,
+  );
 
   if (action === 'snapshot') {
     return await executeHostBridgeBrowserSnapshot(deps, params, browserTabId);
@@ -688,6 +692,13 @@ export async function executeHostBridgeBrowserAction(
       );
     }
     const existed = deps.windowManager.hasTab(browserTabId);
+    if (existed) {
+      deps.windowManager.recordTabAgentAction(browserTabId, {
+        action: 'goto',
+        botId: initiatedByBotId,
+        botName: initiatedByBotName,
+      });
+    }
     const tabSnap = existed
       ? await deps.windowManager.navigate(browserTabId, targetUrl)
       : await deps.windowManager.createTab({
@@ -695,6 +706,11 @@ export async function executeHostBridgeBrowserAction(
           profileId,
           url: targetUrl,
         });
+    deps.windowManager.recordTabAgentAction(browserTabId, {
+      action: 'goto',
+      botId: initiatedByBotId,
+      botName: initiatedByBotName,
+    });
     deps.windowManager.sendToRenderer(
       DESKTOP_IPC_CHANNELS.eventTabUpdated,
       tabSnap,
@@ -829,6 +845,12 @@ export async function executeHostBridgeBrowserAction(
   }
 
   const prevUrl = tabSnap.url;
+  deps.windowManager.recordTabAgentAction(browserTabId, {
+    action,
+    selector: selector ?? ref,
+    botId: initiatedByBotId,
+    botName: initiatedByBotName,
+  });
   const domResult = (await webContents.executeJavaScript(
     buildDomActionScript({ action, ref, selector, value, key }),
     true,

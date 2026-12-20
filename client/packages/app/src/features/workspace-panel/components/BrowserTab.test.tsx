@@ -1427,4 +1427,67 @@ describe('BrowserTab', () => {
 
     unmount();
   });
+
+  it('displays compact bot/action/reason attribution without raw rule codes and renders BrowserDownloadBanner for agent downloads', async () => {
+    const user = userEvent.setup();
+    const onAllow = vi.fn();
+    const onBlock = vi.fn();
+
+    const { unmount } = renderWithProviders(
+      <ControlledBrowserTab
+        sessionId="s1"
+        browserTabId="btab_pay01"
+        initialUrl="https://billing.stripe.com/checkout"
+        handoff={{
+          browser_tab_id: 'btab_pay01',
+          reason: 'payment',
+          category: 'payment',
+          reason_label: 'RULE_PAYMENT_INTERCEPT_V2',
+          trigger_action: 'click',
+          initiated_by_bot_name: '@coder',
+          domain: 'billing.stripe.com',
+          origin: 'https://billing.stripe.com',
+        }}
+      />,
+    );
+
+    const banner = screen.getByTestId('browser-handoff-banner');
+    expect(banner).toHaveClass('security-surface');
+    expect(banner).toHaveTextContent('coder');
+    expect(banner.textContent).not.toContain('@coder');
+    expect(banner).toHaveTextContent('click');
+    expect(banner).toHaveTextContent('命中支付确认规则');
+    expect(banner.textContent).not.toContain('RULE_PAYMENT_INTERCEPT_V2');
+    unmount();
+
+    renderWithProviders(
+      <ControlledBrowserTab
+        sessionId="s1"
+        browserTabId="btab_dl01"
+        initialUrl="https://github.com/releases"
+        handoff={{
+          browser_tab_id: 'btab_dl01',
+          reason: 'permission',
+          category: 'download',
+          trigger_action: 'download',
+          initiated_by_bot_name: '@coder',
+          domain: 'github.com',
+          origin: 'https://github.com',
+          filename: 'report-2026.csv',
+          size_bytes: 1_468_006,
+        }}
+        onHandoffContinue={onAllow}
+        onHandoffCancel={onBlock}
+      />,
+    );
+
+    const dlBanner = screen.getByTestId('browser-download-banner');
+    expect(dlBanner).toHaveClass('security-surface');
+    expect(dlBanner).toHaveTextContent('确认下载文件');
+    expect(dlBanner).toHaveTextContent('coder');
+    expect(dlBanner).toHaveTextContent('report-2026.csv');
+    expect(dlBanner).toHaveTextContent('1.4 MB');
+    await user.click(screen.getByTestId('browser-download-allow-btn'));
+    expect(onAllow).toHaveBeenCalledTimes(1);
+  });
 });

@@ -12,7 +12,12 @@ import {
   extractChoiceQuestionTitle,
   extractLinkedWorkItemId,
   formatChoiceAnswerLabel,
+  resolveChoiceSemanticState,
 } from '../model/choice';
+import {
+  extractSoulEditProposalFromInbox,
+  isSoulEditInboxItem,
+} from '../model/soul-edit';
 import {
   approvalArgumentsOf,
   approvalStatusOf,
@@ -25,6 +30,7 @@ import { ActionDetail } from './ActionDetail';
 import { AnswerButtons } from './AnswerButtons';
 import { NeedsYouInlinePrompt } from './NeedsYouInlinePrompt';
 import { ResultBlock } from './ResultBlock';
+import { SoulEditProposalCard } from './SoulEditProposalCard';
 import { StatusBadge } from './StatusBadge';
 
 import { CollapsibleRegion } from '@/components/motion';
@@ -126,12 +132,22 @@ function Card({
   );
   const status = approvalStatusOf(approval);
 
+  if (isSoulEditInboxItem(approval)) {
+    return (
+      <SoulEditProposalCard
+        proposal={extractSoulEditProposalFromInbox(approval)}
+        sessionId={approval.session_id}
+      />
+    );
+  }
+
   // 所有决策类（kind === 'choice'，含显式关联与自动建单的工作项）统一收口为极简单行
-  // NeedsYouInlinePrompt，点击 100% 路由至右侧栏 ItemDetailView 时间线提问卡。
+  // NeedsYouInlinePrompt，按四态解耦展示，点击 100% 路由至右侧栏 ItemDetailView。
   if (approval.kind === 'choice') {
     const payload = approval.payload as Record<string, unknown>;
     const choiceTitle = extractChoiceQuestionTitle(approval, headline(view));
     const linkedItemId = extractLinkedWorkItemId(payload);
+    const semanticState = resolveChoiceSemanticState(approval, status);
     const resolvedAnswer = formatChoiceAnswerLabel(approval, status);
     return (
       <NeedsYouInlinePrompt
@@ -139,6 +155,7 @@ function Card({
         inboxId={approval.id}
         title={choiceTitle}
         resolvedAnswer={resolvedAnswer}
+        semanticState={semanticState}
         active={Boolean(linkedItemId && selectedItemId === linkedItemId)}
       />
     );

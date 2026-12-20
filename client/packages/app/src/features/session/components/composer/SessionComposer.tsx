@@ -36,6 +36,10 @@ import { isHumanComposerQueueItem } from './queue-filter';
 
 import { usePaneActive } from '@/components/layouts';
 import {
+  NeedsYouComposerDockStrip,
+  type DockedNeedsYouItem,
+} from '@/features/approvals';
+import {
   queryKeys,
   useBootstrapWorktrees,
   useBots,
@@ -473,6 +477,8 @@ export interface SessionComposerProps {
   contextBreakdown?: ContextBreakdown;
   /** 可选默认运行中追问策略（默认 `steer`）。 */
   defaultFollowUpMode?: FollowUpDeliveryMode;
+  /** 仅用于 Storybook/测试覆盖当前引擎的实时热注入能力（缺省取 `harnessCatalog[activeEngine].supportsLiveSteer`）。 */
+  supportsLiveSteerOverride?: boolean;
   /** 仅用于 Storybook/测试预置结构化片段。 */
   initialSegments?: readonly ComposerSegment[];
   /** 仅用于 Storybook/测试预置排队项。 */
@@ -483,6 +489,8 @@ export interface SessionComposerProps {
   emptyProjectsOverride?: boolean;
   /** 停止当前运行的可选回调（缺省调用 `shell.cancelSession(sessionId)`）。 */
   onStop?: () => void;
+  /** 会话运行中（`running === true`）收敛到 Composer 顶部的活跃 `Needs you` 轻提示条。 */
+  dockedNeedsYouItems?: readonly DockedNeedsYouItem[];
   /** Rewind / Edit & Fork 回填编辑态顶部细条（按 Esc 或点击取消恢复原草稿）。 */
   editingBanner?: {
     turnNumber: number;
@@ -522,10 +530,12 @@ export function SessionComposer({
   harnessCatalog: harnessCatalogProp,
   contextBreakdown,
   defaultFollowUpMode = 'steer',
+  supportsLiveSteerOverride,
   initialSegments,
   initialQueuedItems,
   initialError = null,
   emptyProjectsOverride = false,
+  dockedNeedsYouItems,
   editingBanner = null,
   onStop,
   onPermissionChange,
@@ -751,6 +761,9 @@ export function SessionComposer({
   const [suggestIndex, setSuggestIndex] = useState(0);
 
   const activeEngine = localModelOverride?.engine ?? ctx.engine;
+  const activeHarnessSpec = harnessCatalog[activeEngine];
+  const supportsLiveSteer =
+    supportsLiveSteerOverride ?? activeHarnessSpec.supportsLiveSteer;
   const activeModel = localModelOverride?.model ?? ctx.model;
   const activeEffort = localModelOverride?.effort ?? ctx.effort;
   const activeFast = localModelOverride?.fast ?? ctx.fast;
@@ -1286,11 +1299,13 @@ export function SessionComposer({
       );
 
       const effectiveDelivery: FollowUpDeliveryMode | undefined = running
-        ? invertDelivery
-          ? followUpMode === 'steer'
-            ? 'queue'
-            : 'steer'
-          : followUpMode
+        ? !supportsLiveSteer
+          ? 'queue'
+          : invertDelivery
+            ? followUpMode === 'steer'
+              ? 'queue'
+              : 'steer'
+            : followUpMode
         : undefined;
 
       const resolvedProjectId = selectedFooterProjectId;
@@ -1394,6 +1409,7 @@ export function SessionComposer({
       sessionComments,
       sessionId,
       shell,
+      supportsLiveSteer,
       t,
     ],
   );
@@ -1401,14 +1417,27 @@ export function SessionComposer({
   const promoteQueueHead = useCallback(() => {
     const [head, ...rest] = queueRef.current;
     if (!head) return;
+    const interrupt = !supportsLiveSteer;
     if (shell && sessionId && !initialQueuedItems) {
       void shell.api
-        .promoteQueueItem(sessionId, head.id)
+        .promoteQueueItem(sessionId, head.id, { interrupt })
         .then(() => {
           releaseQueuedItemAttachments(head);
-          return queryClient.invalidateQueries({
-            queryKey: queryKeys.sessionQueue(sessionId),
-          });
+          return Promise.all([
+            queryClient.invalidateQueries({
+              queryKey: queryKeys.sessionQueue(sessionId),
+            }),
+            ...(interrupt
+              ? [
+                  queryClient.invalidateQueries({
+                    queryKey: queryKeys.session(sessionId),
+                  }),
+                  queryClient.invalidateQueries({
+                    queryKey: queryKeys.transcript(sessionId),
+                  }),
+                ]
+              : []),
+          ]);
         })
         .catch((err: unknown) => {
           toast.error(describeError(err).text);
@@ -1429,7 +1458,7 @@ export function SessionComposer({
             seg.type === 'bot_mention',
         )
         .map((seg) => seg.bot_id),
-      deliveryMode: 'steer',
+      deliveryMode: interrupt ? 'queue' : 'steer',
       permissionMode: activePerm,
     });
     for (const att of head.attachments) {
@@ -1443,7 +1472,33 @@ export function SessionComposer({
     releaseQueuedItemAttachments,
     sessionId,
     shell,
+    supportsLiveSteer,
   ]);
+
+  const promoteQueueItemToFront = useCallback(
+    (id: string) => {
+      if (shell && sessionId && !initialQueuedItems) {
+        void shell.api
+          .promoteQueueItem(sessionId, id)
+          .then(() =>
+            queryClient.invalidateQueries({
+              queryKey: queryKeys.sessionQueue(sessionId),
+            }),
+          )
+          .catch((err: unknown) => {
+            toast.error(describeError(err).text);
+          });
+        return;
+      }
+      const list = queueRef.current;
+      const target = list.find((item) => item.id === id);
+      if (!target) return;
+      const reordered = [target, ...list.filter((item) => item.id !== id)];
+      queueRef.current = reordered;
+      setLocalQueue(reordered);
+    },
+    [initialQueuedItems, queryClient, sessionId, shell],
+  );
 
   const recallQueuedItem = useCallback(
     (id?: string) => {
@@ -2069,7 +2124,6 @@ export function SessionComposer({
 
   const showContextStrip =
     sessionComments.length > 0 || externalNonBotChips.length > 0;
-  const activeHarnessSpec = harnessCatalog[activeEngine];
 
   return (
     <ComposerFrame flush={flush} disabled={disabled}>
@@ -2173,10 +2227,16 @@ export function SessionComposer({
           }}
         />
 
+        {dockedNeedsYouItems && dockedNeedsYouItems.length > 0 && (
+          <NeedsYouComposerDockStrip items={dockedNeedsYouItems} />
+        )}
+
         <ComposerQueueBar
           items={queue}
           bots={bots}
+          supportsLiveSteer={supportsLiveSteer}
           onPromoteHead={promoteQueueHead}
+          onPromoteToFront={promoteQueueItemToFront}
           onRecallItem={recallQueuedItem}
           onRemoveItem={removeQueuedItem}
         />
@@ -2338,6 +2398,7 @@ export function SessionComposer({
               hasContent={actionHasContent}
               canSend={canSend && !disabled}
               followUpMode={followUpMode}
+              supportsLiveSteer={supportsLiveSteer}
               sendKeyMode={sendKeyMode}
               onSend={() => {
                 submitCurrent(false);
@@ -2362,6 +2423,7 @@ export function SessionComposer({
         running={running}
         hasContent={actionHasContent}
         followUpMode={followUpMode}
+        supportsLiveSteer={supportsLiveSteer}
         queuedCount={queue.length}
         onSelectWorktree={handleSelectFooterWorktree}
         onToggleFollowUpMode={() => {

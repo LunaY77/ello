@@ -83,8 +83,19 @@ interface ManagedBrowserTab {
   lastAccessedSeq: number;
   /** 视图来自池回收（曾导航空白页）时为 `true`，首次导航真实目标页后裁剪内部空白历史。 */
   clearHistoryOnFirstNav: boolean;
+  /** 最近一次经 HostBridge 驱动该标签页的 Agent 归属上下文（用于将 `will-download` 下载拦截归属到发起 Bot）。 */
+  lastAgentAction: {
+    action: string;
+    selector?: string;
+    botId?: string;
+    botName?: string;
+    recordedAt: number;
+  } | null;
   detachWebContentsListeners: () => void;
 }
+
+/** `will-download` 拦截后归属给最近 Agent 动作的时间窗（毫秒）。 */
+const AGENT_DOWNLOAD_ATTRIBUTION_WINDOW_MS = 15_000;
 
 /** 将内部中性空白地址（`about:blank` / 空白 `data:text/html,...`）归一为空串，绝不泄露到对外快照或校验流程。 */
 function normalizeTabUrl(url: string | null | undefined): string {
@@ -683,6 +694,7 @@ export class WindowManager implements CdpTargetResolver {
   private readonly tabs = new Map<string, ManagedBrowserTab>();
   private readonly tabOpQueues = new Map<string, Promise<unknown>>();
   private readonly guardedPartitions = new Set<string>();
+  private readonly downloadGuardedPartitions = new Set<string>();
   private readonly onTabClosedCallbacks = new Set<
     (browserTabId: string) => void
   >();
@@ -750,6 +762,110 @@ export class WindowManager implements CdpTargetResolver {
     };
   }
 
+  /** 记录某浏览器标签最近一次 Agent 驱动动作及发起 Bot 归属，供 `will-download` 拦截时填充来源提示。 */
+  recordTabAgentAction(
+    browserTabId: string,
+    attribution: {
+      action: string;
+      selector?: string;
+      botId?: string;
+      botName?: string;
+    },
+  ): void {
+    const tab = this.tabs.get(browserTabId);
+    if (!tab) return;
+    tab.lastAgentAction = {
+      action: attribution.action,
+      ...(attribution.selector ? { selector: attribution.selector } : {}),
+      ...(attribution.botId ? { botId: attribution.botId } : {}),
+      ...(attribution.botName
+        ? { botName: attribution.botName.replace(/^@+/, '') }
+        : {}),
+      recordedAt: Date.now(),
+    };
+  }
+
+  /**
+   * 在隔离分区注册 `will-download` 拦截钩子：
+   * 当最近 15s 内存在 Agent 驱动的点击/跳转动作触发下载时，立即中止无人值守落盘并通过
+   * `eventHandoffRequired` 向渲染进程广播结构化归属与文件元数据（触发 Bot、动作、域名、文件名、大小）。
+   */
+  private ensurePartitionDownloadGuard(
+    partitionKey: string,
+    session: ElectronSession,
+  ): void {
+    if (this.downloadGuardedPartitions.has(partitionKey)) return;
+    if (typeof session.on !== 'function') return;
+    this.downloadGuardedPartitions.add(partitionKey);
+
+    session.on('will-download', (_event, item, webContents) => {
+      let ownerTab: ManagedBrowserTab | undefined;
+      for (const candidate of this.tabs.values()) {
+        const candidateWc = getWebContentsSafe(candidate.view);
+        if (
+          candidate.partitionKey === partitionKey &&
+          candidateWc &&
+          !isWebContentsDestroyed(candidateWc) &&
+          candidateWc.id === webContents.id
+        ) {
+          ownerTab = candidate;
+          break;
+        }
+      }
+      if (!ownerTab || !ownerTab.lastAgentAction) return;
+      if (
+        Date.now() - ownerTab.lastAgentAction.recordedAt >
+        AGENT_DOWNLOAD_ATTRIBUTION_WINDOW_MS
+      ) {
+        return;
+      }
+
+      // 中止 Agent 无人值守静默下载，交由用户通过 BrowserDownloadBanner 明确放行或拦截。
+      item.cancel?.();
+      const rawUrl = item.getURL?.() || ownerTab.lastUrl || '';
+      let domain = '';
+      let origin = rawUrl || ownerTab.lastUrl || 'unknown';
+      try {
+        const parsed = new URL(rawUrl || ownerTab.lastUrl);
+        domain = parsed.host;
+        origin = parsed.origin;
+      } catch {
+        // 保留回退 origin
+      }
+      const filename = item.getFilename?.().trim() || 'download';
+      const totalBytes = item.getTotalBytes?.();
+      const sizeBytes =
+        typeof totalBytes === 'number' &&
+        Number.isFinite(totalBytes) &&
+        totalBytes > 0
+          ? totalBytes
+          : undefined;
+
+      this.sendToRenderer(DESKTOP_IPC_CHANNELS.eventHandoffRequired, {
+        browser_tab_id: ownerTab.browserTabId,
+        reason: 'permission',
+        category: 'download',
+        reason_label: '触发文件下载',
+        trigger_action: 'download',
+        ...(ownerTab.lastAgentAction.selector
+          ? { trigger_selector: ownerTab.lastAgentAction.selector }
+          : {}),
+        ...(ownerTab.lastAgentAction.botId
+          ? { initiated_by_bot_id: ownerTab.lastAgentAction.botId }
+          : {}),
+        ...(ownerTab.lastAgentAction.botName
+          ? { initiated_by_bot_name: ownerTab.lastAgentAction.botName }
+          : {}),
+        origin,
+        ...(domain ? { domain } : {}),
+        filename,
+        ...(sizeBytes !== undefined ? { size_bytes: sizeBytes } : {}),
+        inbox_item_id: null,
+        message: null,
+      });
+    });
+  }
+
   /**
    * 在隔离分区的 `session.webRequest.onBeforeRequest` 挂载不可绕过的本地 `file://` 硬门禁：
    * 1. 硬拦截 `file://` 且 `resourceType === 'xhr'`（阻止本地 HTML 脚本通过 fetch/XHR 读取任意本地文件）；
@@ -759,6 +875,7 @@ export class WindowManager implements CdpTargetResolver {
     partitionKey: string,
     session: ElectronSession,
   ): void {
+    this.ensurePartitionDownloadGuard(partitionKey, session);
     if (this.guardedPartitions.has(partitionKey)) return;
     if (!session.webRequest?.onBeforeRequest) return;
     this.guardedPartitions.add(partitionKey);
@@ -1098,6 +1215,7 @@ export class WindowManager implements CdpTargetResolver {
         allowedLocalRoot: normalizedLocalRoot,
         lastAccessedSeq: ++this.accessSeq,
         clearHistoryOnFirstNav: shouldTrimBlankHistory,
+        lastAgentAction: null,
         detachWebContentsListeners: () => undefined,
       };
       this.tabs.set(browserTabId, managed);

@@ -10,6 +10,7 @@ import {
   ArrowUpRight,
   Check,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   CornerDownRight,
   ExternalLink,
@@ -41,15 +42,17 @@ import { ITEM_DETAIL_COPY } from './item-detail-copy';
 import {
   botInitials,
   buildHonestRelayChain,
-  extractCommentAsk,
   extractCommentReplyQuote,
   extractLinkedSwarmId,
   extractReadOnlyChecklist,
   extractSwarmDispatches,
   findOpenAskComment,
+  groupActivityComments,
   isLegalManualStatusTransition,
   MVP_STATUS_MENU_ITEMS,
+  revokePendingAttachmentPreview,
   uploadAttachmentFiles,
+  type ActivityTimelineEntry,
   type AskOptionItem,
   type PendingAttachmentItem,
   type SwarmDispatchEntry,
@@ -69,6 +72,7 @@ import {
 } from './items-helpers';
 
 import { BotAvatar } from '@/components/bot-avatar';
+import { CollapsibleRegion } from '@/components/motion';
 import { BotItemStatusIcon } from '@/components/status';
 import { RelativeTime } from '@/components/time';
 import { Button } from '@/components/ui/button';
@@ -404,7 +408,13 @@ export function ItemDetailView({
   const [pendingAttachments, setPendingAttachments] = useState<
     PendingAttachmentItem[]
   >([]);
-  const [uploadingAttachments, setUploadingAttachments] = useState(false);
+  const [uploadingCount, setUploadingCount] = useState(0);
+  const uploadingAttachments = uploadingCount > 0;
+  const [expandedSupersededRunIds, setExpandedSupersededRunIds] = useState<
+    Set<string>
+  >(() => new Set());
+  const pendingAttachmentsRef = useRef<PendingAttachmentItem[]>([]);
+  pendingAttachmentsRef.current = pendingAttachments;
   const [highlightedCommentId, setHighlightedCommentId] = useState<
     string | null
   >(null);
@@ -462,7 +472,11 @@ export function ItemDetailView({
     setForceDoneGateMsg(null);
     setAnsweredAskIds(new Set());
     setExpandedAnsweredIds(new Set());
+    setExpandedSupersededRunIds(new Set());
     setPrefilledOption(null);
+    for (const att of pendingAttachmentsRef.current) {
+      revokePendingAttachmentPreview(att.previewUrl);
+    }
     setPendingAttachments([]);
     if (mode === 'panel') {
       rootRef.current?.focus();
@@ -473,6 +487,9 @@ export function ItemDetailView({
     return () => {
       if (highlightTimerRef.current !== null) {
         window.clearTimeout(highlightTimerRef.current);
+      }
+      for (const att of pendingAttachmentsRef.current) {
+        revokePendingAttachmentPreview(att.previewUrl);
       }
     };
   }, []);
@@ -738,14 +755,14 @@ export function ItemDetailView({
     async (files: FileList | File[] | null) => {
       if (!files || files.length === 0 || !shell) return;
       const list = Array.from(files);
-      setUploadingAttachments(true);
+      setUploadingCount((prev) => prev + list.length);
       try {
         const uploaded = await uploadAttachmentFiles(shell.api, item.id, list);
         setPendingAttachments((prev) => [...prev, ...uploaded]);
       } catch (err) {
         toast.error(describeError(err).text);
       } finally {
-        setUploadingAttachments(false);
+        setUploadingCount((prev) => Math.max(0, prev - list.length));
       }
     },
     [item.id, shell],
@@ -915,6 +932,9 @@ export function ItemDetailView({
         }
         setReplyDraft('');
         setPrefilledOption(null);
+        for (const att of pendingAttachments) {
+          revokePendingAttachmentPreview(att.previewUrl);
+        }
         setPendingAttachments([]);
       } catch (err) {
         if (
@@ -1176,6 +1196,11 @@ export function ItemDetailView({
   const compactCreatedAge = formatCompactAge(item.created_at);
   const chatSessionId = sessionLink?.target_ref ?? item.session_id;
   const chatTitle = sessionLink?.label || `${ownerName} chat`;
+
+  const activityEntries = useMemo<ActivityTimelineEntry[]>(
+    () => groupActivityComments(comments, answeredAskIds),
+    [answeredAskIds, comments],
+  );
 
   const showReplyStrip = Boolean(openAsk && !replyStripHidden);
 
@@ -2307,8 +2332,144 @@ export function ItemDetailView({
             </p>
           ) : (
             <div className="flex flex-col gap-[7px]">
-              {comments.map((comment) => {
-                const askPayload = extractCommentAsk(comment, answeredAskIds);
+              {activityEntries.map((entry) => {
+                // Consecutive superseded / voided asks folded cleanly without repeating avatar cards
+                if (entry.kind === 'superseded-ask-run') {
+                  if (entry.items.length === 1 && entry.items[0]) {
+                    const single = entry.items[0];
+                    const singlePrefix =
+                      single.ask.state === 'voided'
+                        ? pick({ zh: '已作废', en: 'Voided' })
+                        : pick({ zh: '已取代', en: 'Superseded' });
+                    return (
+                      <div
+                        key={entry.id}
+                        ref={(node) => {
+                          if (node) {
+                            commentRefs.current.set(single.comment.id, node);
+                          } else {
+                            commentRefs.current.delete(single.comment.id);
+                          }
+                        }}
+                        data-testid={`ask-card-${single.comment.id}`}
+                        data-ask-state={single.ask.state}
+                        className="flex min-h-[28px] w-full items-center gap-1.5 rounded-[7px] bg-foreground/[0.02] px-2.5 py-1 text-[12px] text-muted-foreground"
+                      >
+                        <span className="shrink-0">{singlePrefix} ·</span>
+                        <span className="min-w-0 flex-1 truncate">
+                          {single.ask.question}
+                        </span>
+                        <span className="shrink-0 text-[11px] tabular-nums">
+                          <RelativeTime value={single.comment.created_at} />
+                        </span>
+                      </div>
+                    );
+                  }
+
+                  const isRunExpanded = expandedSupersededRunIds.has(entry.id);
+                  const count = entry.items.length;
+                  const collapsedLabel = entry.hasVoided
+                    ? pick({
+                        zh: `${String(count)} 条旧提问已取代或作废`,
+                        en: `${String(count)} superseded or voided questions`,
+                      })
+                    : pick({
+                        zh: `${String(count)} 条旧提问已被新提问取代`,
+                        en: `${String(count)} older questions superseded`,
+                      });
+                  const expandedLabel = pick({
+                    zh: `收起 ${String(count)} 条旧提问`,
+                    en: `Collapse ${String(count)} older questions`,
+                  });
+                  const runRegionId = `superseded-run-region-${entry.id}`;
+
+                  return (
+                    <div
+                      key={entry.id}
+                      data-testid="item-superseded-ask-run"
+                      data-superseded-count={String(count)}
+                      className="flex flex-col"
+                    >
+                      <button
+                        type="button"
+                        data-testid="item-superseded-ask-run-toggle"
+                        aria-expanded={isRunExpanded}
+                        aria-controls={runRegionId}
+                        onClick={() => {
+                          setExpandedSupersededRunIds((prev) => {
+                            const next = new Set(prev);
+                            if (next.has(entry.id)) next.delete(entry.id);
+                            else next.add(entry.id);
+                            return next;
+                          });
+                        }}
+                        className="flex min-h-[30px] w-full cursor-pointer items-center gap-1.5 rounded-[8px] border border-dashed border-border/80 bg-foreground/[0.015] px-2.5 py-1 text-left text-[12px] text-muted-foreground transition-colors hover:bg-foreground/[0.04] hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
+                      >
+                        <ChevronRight
+                          aria-hidden
+                          className={cn(
+                            'size-3 shrink-0 transition-transform duration-[150ms] ease-[var(--ease-out)]',
+                            isRunExpanded && 'rotate-90',
+                          )}
+                        />
+                        <span className="min-w-0 flex-1 truncate">
+                          {isRunExpanded ? expandedLabel : collapsedLabel}
+                        </span>
+                        <span className="shrink-0 text-[11px] tabular-nums">
+                          <RelativeTime value={entry.latestCreatedAt} />
+                        </span>
+                      </button>
+
+                      <CollapsibleRegion
+                        id={runRegionId}
+                        open={isRunExpanded}
+                        slot="item-superseded-asks"
+                      >
+                        <div
+                          data-testid="item-superseded-ask-run-list"
+                          className="mt-1 rounded-[8px] border border-border/70 bg-foreground/[0.015] px-2.5"
+                        >
+                          {entry.items.map(({ comment: runComment, ask }) => {
+                            const statusPrefix =
+                              ask.state === 'voided'
+                                ? pick({ zh: '已作废', en: 'Voided' })
+                                : pick({ zh: '已取代', en: 'Superseded' });
+                            return (
+                              <div
+                                key={runComment.id}
+                                ref={(node) => {
+                                  if (node) {
+                                    commentRefs.current.set(
+                                      runComment.id,
+                                      node,
+                                    );
+                                  } else {
+                                    commentRefs.current.delete(runComment.id);
+                                  }
+                                }}
+                                data-testid={`ask-card-${runComment.id}`}
+                                data-ask-state={ask.state}
+                                className="flex items-center gap-1.5 border-t border-border/50 py-1.5 text-[12px] text-muted-foreground first:border-t-0"
+                              >
+                                <span className="shrink-0">
+                                  {statusPrefix} ·
+                                </span>
+                                <span className="min-w-0 flex-1 truncate">
+                                  {ask.question}
+                                </span>
+                                <span className="shrink-0 text-[11px] tabular-nums">
+                                  <RelativeTime value={runComment.created_at} />
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </CollapsibleRegion>
+                    </div>
+                  );
+                }
+
+                const { comment, ask: askPayload } = entry;
                 const replyQuote = extractCommentReplyQuote(comment);
                 const resolvedBotName = comment.author_bot_id
                   ? botNameById.get(comment.author_bot_id)
@@ -2353,7 +2514,7 @@ export function ItemDetailView({
                   );
                 }
 
-                // Card 3 & 5: Bot Ask card (open Needs you / collapsed Answered / Superseded / Voided)
+                // Card 3 & 5: Bot Ask card (open Needs you / collapsed Answered)
                 if (askPayload) {
                   const isExpanded = expandedAnsweredIds.has(comment.id);
                   return (
@@ -2540,15 +2701,21 @@ export function ItemDetailView({
           <PendingAttachmentStrip
             attachments={pendingAttachments}
             uploading={uploadingAttachments}
+            uploadingCount={uploadingCount}
             onRemove={(uri) => {
-              setPendingAttachments((prev) =>
-                prev.filter((att) => att.uri !== uri),
-              );
+              setPendingAttachments((prev) => {
+                const target = prev.find((att) => att.uri === uri);
+                if (target) {
+                  revokePendingAttachmentPreview(target.previewUrl);
+                }
+                return prev.filter((att) => att.uri !== uri);
+              });
             }}
           />
 
           <textarea
             ref={replyInputRef}
+            data-testid="item-reply-textarea"
             aria-label={pick({ zh: '添加评论', en: 'Add comment' })}
             value={replyDraft}
             onPaste={handleReplyPaste}

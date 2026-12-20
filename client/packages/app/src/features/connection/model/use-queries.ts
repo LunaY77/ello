@@ -397,7 +397,10 @@ export function useSessionQueue(sid: string | null) {
 }
 
 /** 统一收件箱（`GET /v1/inbox` 游标分页）。 */
-export function useInbox(query: Omit<InboxQuery, 'cursor'> = {}) {
+export function useInbox(
+  query: Omit<InboxQuery, 'cursor'> = {},
+  enabled = true,
+) {
   const shell = useShell();
   const result = useInfiniteQuery<InboxListResponse>({
     queryKey: queryKeys.inbox(query),
@@ -415,7 +418,7 @@ export function useInbox(query: Omit<InboxQuery, 'cursor'> = {}) {
     },
     getNextPageParam: (lastPage) =>
       lastPage.has_more ? (lastPage.next_cursor ?? undefined) : undefined,
-    enabled: shell !== null,
+    enabled: shell !== null && enabled,
   });
   const items = useMemo(() => flattenPages<InboxItem>(result), [result]);
   return { ...result, items };

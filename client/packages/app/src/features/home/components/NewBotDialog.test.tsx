@@ -216,4 +216,47 @@ describe('NewBotDialog v2.1', () => {
       '# Custom Heading\n\nFollow strict gates.\n',
     );
   });
+
+  it('locks preset avatar when editing an offer name (reviewer -> reviewer123) without mutating avatar_ref', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const session = backend.addSession({
+      id: 'sess-offer-lock',
+      title: 'lead',
+    });
+
+    getOverlaysActions().openNewBotDialogFromOffer({
+      sessionId: session.id,
+      offerId: 'offer_lock_01',
+      proposerBotId: 'bot_lead',
+      proposerBotName: 'lead',
+      proposal: {
+        name: 'reviewer',
+        role: 'PR Reviewer',
+        avatar_ref: null,
+        initial_soul: 'Review carefully.',
+        default_harness_id: 'claude',
+      },
+      focusNameOnConflict: true,
+    });
+
+    renderWithProviders(<NewBotDialog />, { shell: createTestShell(backend) });
+
+    const dialog = await screen.findByRole('dialog');
+    const avatarImg = dialog.querySelector('img');
+    const initialSrc = avatarImg?.getAttribute('src');
+    expect(initialSrc).toBeTruthy();
+
+    const nameInput = within(dialog).getByLabelText('名称');
+    await user.type(nameInput, '123');
+    expect(nameInput).toHaveValue('reviewer123');
+    expect(dialog.querySelector('img')?.getAttribute('src')).toBe(initialSrc);
+
+    await user.click(within(dialog).getByRole('button', { name: /创建 Bot/ }));
+    await waitFor(() => {
+      expect(backend.bots.some((b) => b.name === 'reviewer123')).toBe(true);
+    });
+    const created = backend.bots.find((b) => b.name === 'reviewer123');
+    expect(created?.avatar_ref).toMatch(/^preset:/);
+  });
 });

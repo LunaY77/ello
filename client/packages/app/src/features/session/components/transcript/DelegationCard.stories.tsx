@@ -7,6 +7,7 @@ import {
   DelegationStreamGroup,
   DelegationStreamRow,
 } from './DelegationCard';
+import { SessionActivityRunGroup } from './SessionActivityRow';
 
 function makeStep(overrides: Partial<DelegationStep> = {}): DelegationStep {
   return {
@@ -234,4 +235,90 @@ export const WorstCase360px: Story = {
       </div>
     ),
   ],
+};
+
+/** 统一会话活动流与 `N updates` 自动折叠组（1:1 对齐冻结规范 §4.4）。 */
+export const SessionActivityNUpdates: Story = {
+  render: () => (
+    <div className="flex flex-col gap-3">
+      <SessionActivityRunGroup
+        steps={[
+          {
+            kind: 'session.activity',
+            key: 'act-single',
+            turn: false,
+            activityId: 'act_s1',
+            domain: 'mail',
+            verb: 'asked',
+            entityId: 'msg_1',
+            state: null,
+            subjectLabel: 'reviewer',
+            summary: '请复审 PR #357 七大模块改动与双主题对比',
+            targetKind: 'session',
+            targetId: 'ses_rev',
+            callId: null,
+            detailBody: null,
+            at: '10:38 PM',
+          },
+        ]}
+      />
+      <SessionActivityRunGroup
+        defaultExpanded
+        steps={[
+          {
+            kind: 'session.activity',
+            key: 'act-1',
+            turn: false,
+            activityId: 'act_1',
+            domain: 'swarm',
+            verb: 'spawned',
+            entityId: 'sw_1',
+            state: 'running',
+            subjectLabel: 'backend-dev',
+            summary: '交付 GitHub 按 Bot 授权策略与审计日志 API',
+            targetKind: 'session',
+            targetId: 'ses_be',
+            callId: null,
+            detailBody: null,
+            at: '10:40 PM',
+          },
+          {
+            kind: 'session.activity',
+            key: 'act-2',
+            turn: false,
+            activityId: 'act_2',
+            domain: 'watch',
+            verb: 'watch_armed',
+            entityId: 'w_1',
+            state: 'active',
+            subjectLabel: 'LunaY77/ello#357',
+            summary: '监听远端 CI 与评审意见',
+            targetKind: 'url',
+            targetId: 'https://github.com/LunaY77/ello/pull/357',
+            callId: null,
+            detailBody: null,
+            at: '10:41 PM',
+          },
+          {
+            kind: 'session.activity',
+            key: 'act-3',
+            turn: false,
+            activityId: 'act_3',
+            domain: 'work_item',
+            verb: 'item_updated',
+            entityId: 'wi_357',
+            state: 'waiting',
+            subjectLabel:
+              'MacBook Pro 真机拉起 Ello Go 1.25 + Electron 40 验收',
+            summary: '',
+            targetKind: 'work_item',
+            targetId: 'wi_357',
+            callId: null,
+            detailBody: null,
+            at: '10:42 PM',
+          },
+        ]}
+      />
+    </div>
+  ),
 };

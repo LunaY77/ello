@@ -724,6 +724,27 @@ export class HostBridgeClient {
           typeof params.origin === 'string' && params.origin.trim()
             ? params.origin.trim()
             : 'unknown';
+        const readStr = (key: string): string | undefined => {
+          const val = params[key];
+          return typeof val === 'string' && val.trim() ? val.trim() : undefined;
+        };
+        const category = readStr('category');
+        const reasonLabel = readStr('reason_label');
+        const triggerAction = readStr('trigger_action');
+        const triggerSelector = readStr('trigger_selector');
+        const initiatedByBotId = readStr('initiated_by_bot_id');
+        const rawBotName = readStr('initiated_by_bot_name');
+        const initiatedByBotName = rawBotName
+          ? rawBotName.replace(/^@+/, '')
+          : undefined;
+        const domain = readStr('domain');
+        const filename = readStr('filename');
+        const sizeBytes =
+          typeof params.size_bytes === 'number' &&
+          Number.isFinite(params.size_bytes) &&
+          params.size_bytes >= 0
+            ? params.size_bytes
+            : undefined;
         const payload = {
           browser_tab_id: browserTabId,
           reason,
@@ -733,6 +754,19 @@ export class HostBridgeClient {
               ? params.inbox_item_id
               : null,
           message: typeof params.message === 'string' ? params.message : null,
+          ...(category ? { category } : {}),
+          ...(reasonLabel ? { reason_label: reasonLabel } : {}),
+          ...(triggerAction ? { trigger_action: triggerAction } : {}),
+          ...(triggerSelector ? { trigger_selector: triggerSelector } : {}),
+          ...(initiatedByBotId
+            ? { initiated_by_bot_id: initiatedByBotId }
+            : {}),
+          ...(initiatedByBotName
+            ? { initiated_by_bot_name: initiatedByBotName }
+            : {}),
+          ...(domain ? { domain } : {}),
+          ...(filename ? { filename } : {}),
+          ...(sizeBytes !== undefined ? { size_bytes: sizeBytes } : {}),
         };
         this.windowManager.sendToRenderer(
           DESKTOP_IPC_CHANNELS.eventHandoffRequired,

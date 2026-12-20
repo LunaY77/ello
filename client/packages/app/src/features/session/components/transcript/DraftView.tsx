@@ -11,8 +11,8 @@ import type { StreamBuffer as Draft } from '@/store/stream-buffer';
 
 /**
  * 流式输出的实时响应（与落盘 `TurnView` 100% 同构）：
- * - 思考、阶段旁白与工具调用全部经 `buildDraftTimelineSegments` 交由统一的 `ProcessTimeline` 渲染；
- * - 位于末尾的正式答复独占下方 `14px / 1.68` 全亮度 `--foreground` 正文位，落盘替换零结构跳变。
+ * - 按实质正文自然切分为交替的局部 `ProcessTimeline` 与永久外露正文段；
+ * - 同一轮内仅最后一个活跃局部过程组显示唯一蓝色呼吸点，落盘替换零结构跳变。
  */
 export const DraftView = memo(function DraftView({
   sessionId,
@@ -27,7 +27,7 @@ export const DraftView = memo(function DraftView({
 }) {
   const { pick } = useI18n();
   const live = !draft.ended;
-  const { timeline, timelineKey, finalTexts } = useMemo(
+  const { segments } = useMemo(
     () => buildDraftTimelineSegments(draft, { startedAt }),
     [draft, startedAt],
   );
@@ -40,27 +40,29 @@ export const DraftView = memo(function DraftView({
       role="group"
       className="flex flex-col gap-3.5"
     >
-      {timeline && (
-        <ProcessTimeline
-          sessionId={sessionId}
-          timelineKey={timelineKey}
-          model={timeline}
-          noiseLevel={noiseLevel}
-        />
-      )}
-      {finalTexts.map((item) => (
-        <div
-          key={item.key}
-          className="w-full max-w-full min-w-0 text-[14px] leading-[1.68] text-foreground"
-        >
-          <Markdown
-            text={item.text}
-            streaming={live}
-            draft
+      {segments.map((seg, idx) =>
+        seg.kind === 'timeline' ? (
+          <ProcessTimeline
+            key={seg.key}
             sessionId={sessionId}
+            timelineKey={seg.timelineKey}
+            model={seg.model}
+            noiseLevel={noiseLevel}
           />
-        </div>
-      ))}
+        ) : (
+          <div
+            key={seg.key}
+            className="w-full max-w-full min-w-0 text-[14px] leading-[1.68] text-foreground"
+          >
+            <Markdown
+              text={seg.text}
+              streaming={live && idx === segments.length - 1}
+              draft
+              sessionId={sessionId}
+            />
+          </div>
+        ),
+      )}
     </div>
   );
 });

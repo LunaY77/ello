@@ -1,18 +1,19 @@
 import type { Step } from './step-types';
 
-import { approvalIdOf } from '@/features/approvals';
-import type { InboxItem, InboxKind } from '@/lib/api';
+import { approvalIdOf, isSoulEditInboxItem } from '@/features/approvals';
+import type { InboxItem } from '@/lib/api';
 
 /**
  * 需要在对话流中就地挂载决策卡片的实时 `/v1/inbox` 审批类型。
  * 忽略 `fail` / `memory_candidate` / `browser_handoff` 等非内联决策卡项，
- * 以及已被 `ToolRound` / `ProcessTrace` / `DelegationCard` 渲染过的审批。
+ * 以及已被 `ToolRound` / `ProcessTrace` / `DelegationCard` / `SoulEditProposalStep` 渲染过的审批。
  */
-const LIVE_DECISION_INBOX_KINDS: ReadonlySet<InboxKind> = new Set<InboxKind>([
+const LIVE_DECISION_INBOX_KINDS: ReadonlySet<string> = new Set<string>([
   'cmd',
   'browser_write',
   'computer_foreground',
   'choice',
+  'soul_edit',
 ]);
 
 export interface ApprovalAnchorTurn {
@@ -47,6 +48,8 @@ export function collectRenderedApprovalIds(
       step.kind === 'delegation.cancel'
     ) {
       if (step.approval?.id) ids.add(step.approval.id);
+    } else if (step.kind === 'bot.soul_proposal') {
+      if (step.proposal.inboxItemId) ids.add(step.proposal.inboxItemId);
     }
   }
   return ids;
@@ -78,10 +81,9 @@ export function selectUnrenderedSessionApprovals(
     result.push(item);
   }
 
-  // 对所有 choice 决策项保留历史记录；即便 pendingQuery 与 historyQuery 异步刷新的竞态窗口里
-  // historyItems 仍暂存旧态，也不丢弃该条目，防止对话流中的提示条短暂闪烁消失。
+  // 对 choice 与 soul_edit 决策项保留历史记录；确保用户原位审批后平滑坍缩为单行回执而不凭空消失。
   for (const item of historyItems) {
-    if (item.kind !== 'choice') continue;
+    if (item.kind !== 'choice' && !isSoulEditInboxItem(item)) continue;
     if (item.session_id !== sessionId) continue;
     if (renderedIds.has(item.id) || seen.has(item.id)) continue;
     seen.add(item.id);

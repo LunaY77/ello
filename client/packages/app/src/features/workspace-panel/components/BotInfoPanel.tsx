@@ -659,6 +659,9 @@ export function BotInfoPanel({
               <DropdownMenuRadioItem value="waiting">
                 {pick({ zh: '等待中', en: 'Waiting' })}
               </DropdownMenuRadioItem>
+              <DropdownMenuRadioItem value="planned">
+                {pick({ zh: '已规划', en: 'Planned' })}
+              </DropdownMenuRadioItem>
               <DropdownMenuRadioItem value="closed">
                 {pick({ zh: '已关闭', en: 'Closed' })}
               </DropdownMenuRadioItem>

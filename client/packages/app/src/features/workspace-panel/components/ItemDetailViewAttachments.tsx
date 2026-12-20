@@ -1,15 +1,17 @@
 import { useQuery } from '@tanstack/react-query';
-import { Download, FileText, Paperclip, X } from 'lucide-react';
-import { useState } from 'react';
-import { createPortal } from 'react-dom';
+import { Download, FileText, Loader2, X } from 'lucide-react';
+import { useMemo, useState } from 'react';
 
 import { ITEM_DETAIL_COPY } from './item-detail-copy';
 import {
+  formatAttachmentBytes,
+  isPreviewableImageAttachment,
   parseWorkItemAttachmentUri,
   type PendingAttachmentItem,
   type WorkItemAttachmentPayload,
 } from './item-detail-helpers';
 
+import { ImageLightboxModal } from '@/components/image-lightbox/ImageLightboxModal';
 import { useShell } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
 
@@ -21,52 +23,149 @@ const SAFE_RASTER_IMAGE_MIMES = new Set([
   'image/avif',
 ]);
 
+/**
+ * 右栏 `ItemDetailView` 吸底回复框附件条（与主对话 `Attachments.tsx` 100% 统一视觉语言）：
+ * - 图片渲染 `56×56px`（`size-14`）圆角缩略图 + 左下角 `#1`/`#2` 编号微标 + 右上角 `16px ×` 移除钮，
+ *   点击打开全局 `ImageLightboxModal`（自动维护 `nativeBrowserOccludedCount` 避让原生浏览器视口）；
+ * - 非图片文件渲染 `h-14 max-w-[164px]` 齐平芯片，适配 `320–420px` 窄右栏柔和折行；
+ * - 上传中态展示 `size-14` 脉冲骨架块避免布局跳动。
+ */
 export function PendingAttachmentStrip({
   attachments,
   uploading,
+  uploadingCount = 0,
   onRemove,
 }: {
   attachments: readonly PendingAttachmentItem[];
   uploading: boolean;
+  uploadingCount?: number;
   onRemove: (uri: string) => void;
 }) {
   const { pick } = useI18n();
-  if (attachments.length === 0 && !uploading) return null;
+  const [lightbox, setLightbox] = useState<{
+    src: string;
+    name: string;
+  } | null>(null);
+
+  const imageIndexByUri = useMemo(() => {
+    const map = new Map<string, number>();
+    let seq = 0;
+    for (const att of attachments) {
+      if (isPreviewableImageAttachment(att) && att.previewUrl) {
+        seq += 1;
+        map.set(att.uri, seq);
+      }
+    }
+    return map;
+  }, [attachments]);
+
+  const skeletonCount = uploading ? Math.max(1, uploadingCount) : 0;
+  if (attachments.length === 0 && skeletonCount === 0) return null;
 
   return (
-    <div
-      data-testid="pending-attachments-strip"
-      className="flex flex-wrap items-center gap-1.5 px-1 pt-0.5"
-    >
-      {attachments.map((att) => (
-        <span
-          key={att.uri}
-          data-testid={`pending-attachment-${att.filename}`}
-          className="inline-flex h-6 max-w-full items-center gap-1 rounded-[6px] border border-border bg-secondary pr-1 pl-2 text-[11px] text-foreground"
-        >
-          <Paperclip
-            aria-hidden
-            className="size-3 shrink-0 text-muted-foreground"
-          />
-          <span className="max-w-[160px] truncate">{att.filename}</span>
-          <button
-            type="button"
-            aria-label={`${pick(ITEM_DETAIL_COPY.removeAttachment)} ${att.filename}`}
-            onClick={() => {
-              onRemove(att.uri);
-            }}
-            className="inline-flex size-4 shrink-0 items-center justify-center rounded hover:bg-accent"
+    <>
+      <div
+        data-testid="pending-attachments-strip"
+        className="flex flex-wrap items-center gap-2 px-1 pt-1.5 pb-0.5"
+      >
+        {attachments.map((att) => {
+          const imageIdx = imageIndexByUri.get(att.uri);
+          const isImageThumb =
+            imageIdx !== undefined && Boolean(att.previewUrl);
+
+          return (
+            <div
+              key={att.uri}
+              data-testid={`pending-attachment-${att.filename}`}
+              className="ello-enter-chip relative inline-flex"
+            >
+              {isImageThumb && att.previewUrl ? (
+                <button
+                  type="button"
+                  data-testid={`pending-attachment-image-${String(imageIdx)}`}
+                  aria-label={pick({
+                    zh: `预览图片 #${String(imageIdx)}: ${att.filename}`,
+                    en: `Preview image #${String(imageIdx)}: ${att.filename}`,
+                  })}
+                  onClick={() => {
+                    if (!att.previewUrl) return;
+                    setLightbox({ src: att.previewUrl, name: att.filename });
+                  }}
+                  className="ello-press relative block size-14 cursor-pointer overflow-hidden rounded-[8px] border border-border bg-background hover:opacity-90 focus-visible:outline-2 focus-visible:outline-ring"
+                >
+                  <img
+                    src={att.previewUrl}
+                    alt={att.filename}
+                    className="size-full object-cover"
+                  />
+                  <span
+                    aria-hidden="true"
+                    data-testid="pending-attachment-image-index"
+                    className="pointer-events-none absolute bottom-1 left-1 inline-flex h-4 items-center rounded-[4px] bg-background/85 px-1 font-mono text-[10px] leading-none font-medium text-foreground tabular-nums backdrop-blur-xs"
+                  >
+                    #{imageIdx}
+                  </span>
+                </button>
+              ) : (
+                <div
+                  data-testid="pending-attachment-file-chip"
+                  className="flex h-14 max-w-[164px] items-center gap-2 rounded-[8px] border border-border bg-secondary/50 px-2.5"
+                >
+                  <FileText
+                    aria-hidden
+                    className="size-4 shrink-0 text-muted-foreground"
+                  />
+                  <div className="flex min-w-0 flex-col leading-[15px]">
+                    <span
+                      title={att.filename}
+                      className="truncate text-[12px] font-medium text-foreground"
+                    >
+                      {att.filename}
+                    </span>
+                    <span className="text-[10.5px] text-muted-foreground tabular-nums">
+                      {formatAttachmentBytes(att.sizeBytes)}
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              <button
+                type="button"
+                aria-label={`${pick(ITEM_DETAIL_COPY.removeAttachment)} ${att.filename}`}
+                onClick={() => {
+                  onRemove(att.uri);
+                }}
+                className="ello-press absolute -top-1.5 -right-1.5 flex size-4 cursor-pointer items-center justify-center rounded-full border border-border bg-popover text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+              >
+                <X aria-hidden className="size-2.5" />
+              </button>
+            </div>
+          );
+        })}
+
+        {Array.from({ length: skeletonCount }).map((_, idx) => (
+          <div
+            key={`uploading-skeleton-${String(idx)}`}
+            data-testid="pending-attachment-uploading-skeleton"
+            aria-label={pick(ITEM_DETAIL_COPY.uploadingAttachment)}
+            className="flex size-14 animate-pulse items-center justify-center rounded-[8px] border border-border bg-muted"
           >
-            <X aria-hidden className="size-2.5" />
-          </button>
-        </span>
-      ))}
-      {uploading ? (
-        <span className="text-[11px] text-muted-foreground">
-          {pick(ITEM_DETAIL_COPY.uploadingAttachment)}
-        </span>
-      ) : null}
-    </div>
+            <Loader2
+              aria-hidden
+              className="size-4 animate-spin text-muted-foreground"
+            />
+          </div>
+        ))}
+      </div>
+
+      <ImageLightboxModal
+        src={lightbox?.src ?? null}
+        fileName={lightbox?.name}
+        onClose={() => {
+          setLightbox(null);
+        }}
+      />
+    </>
   );
 }
 
@@ -137,7 +236,7 @@ function CommentAttachmentChip({ uri }: { uri: string }) {
           onClick={() => {
             setZoomOpen(true);
           }}
-          className="overflow-hidden rounded-[8px] border border-border bg-secondary transition-opacity hover:opacity-90 focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
+          className="cursor-pointer overflow-hidden rounded-[8px] border border-border bg-secondary transition-opacity hover:opacity-90 focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
         >
           <img
             src={dataUrl}
@@ -146,52 +245,13 @@ function CommentAttachmentChip({ uri }: { uri: string }) {
           />
         </button>
 
-        {zoomOpen && typeof document !== 'undefined'
-          ? createPortal(
-              <div
-                role="dialog"
-                aria-modal="true"
-                aria-label={displayFilename}
-                data-testid="attachment-lightbox"
-                onClick={() => {
-                  setZoomOpen(false);
-                }}
-                onKeyDown={(event) => {
-                  if (event.key === 'Escape') {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    setZoomOpen(false);
-                  }
-                }}
-                tabIndex={-1}
-                className="fixed inset-0 z-50 flex items-center justify-center bg-background/85 p-6 backdrop-blur-xs"
-              >
-                <div
-                  onClick={(event) => {
-                    event.stopPropagation();
-                  }}
-                  className="relative max-h-full max-w-full rounded-[12px] border border-border bg-popover p-2 shadow-popover"
-                >
-                  <button
-                    type="button"
-                    aria-label={pick(ITEM_DETAIL_COPY.closePreview)}
-                    onClick={() => {
-                      setZoomOpen(false);
-                    }}
-                    className="absolute top-3 right-3 inline-flex size-7 items-center justify-center rounded-full border border-border bg-card text-foreground hover:bg-accent"
-                  >
-                    <X aria-hidden className="size-3.5" />
-                  </button>
-                  <img
-                    src={dataUrl}
-                    alt={displayFilename}
-                    className="max-h-[80vh] max-w-[85vw] rounded-[8px] object-contain"
-                  />
-                </div>
-              </div>,
-              document.body,
-            )
-          : null}
+        <ImageLightboxModal
+          src={zoomOpen ? dataUrl : null}
+          fileName={displayFilename}
+          onClose={() => {
+            setZoomOpen(false);
+          }}
+        />
       </>
     );
   }

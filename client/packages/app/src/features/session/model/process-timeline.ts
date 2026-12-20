@@ -1,6 +1,11 @@
 import { diffStats } from './diff';
 import { segmentDraftItems } from './drafts';
-import type { DelegationStep, Step } from './step-types';
+import type {
+  DelegationStep,
+  SessionActivityDomain,
+  SessionActivityStep,
+  Step,
+} from './step-types';
 import {
   normalizeToolName,
   toolView,
@@ -42,6 +47,11 @@ export interface TimelineToolEntry {
   persistedCall?: ToolCall;
   /** 流式调用输出摘要（无落盘结构化输出时作兜底展示）。 */
   streamOutputSummary?: string;
+  /**
+   * 若同轮已有对应结构化活动事件（`session.activity`），标记此底层 bash 调用自动收入折叠过程组，
+   * 不在活态聚焦窗中与无框协作状态条重复抢戏，展开全部过程审计时仍完整可见。
+   */
+  supersededByStructuredEvent?: boolean;
 }
 
 export type TimelineInputItem =
@@ -191,6 +201,12 @@ export type TurnRenderSegment =
       firstIndex: number;
     }
   | {
+      kind: 'activities';
+      key: string;
+      steps: SessionActivityStep[];
+      firstIndex: number;
+    }
+  | {
       kind: 'timeline';
       key: string;
       timelineKey: string;
@@ -203,15 +219,63 @@ export type TurnRenderSegment =
       text: string;
     };
 
+export type DraftRenderSegment =
+  | {
+      kind: 'timeline';
+      key: string;
+      timelineKey: string;
+      model: ProcessTimelineModel;
+    }
+  | {
+      kind: 'live-text';
+      key: string;
+      text: string;
+    };
+
 export interface DraftTimelineOutput {
+  /** 按实质正文自然切分的交替渲染段（`[局部过程 A] -> [实质正文 1] -> [局部过程 B] -> [实质正文 2]`）。 */
+  segments: readonly DraftRenderSegment[];
+  /** 向后兼容：尾部或唯一的过程时间线模型。 */
   timeline: ProcessTimelineModel | null;
   timelineKey: string;
+  /** 向后兼容：所有外露文本段列表。 */
   finalTexts: readonly { key: string; text: string }[];
 }
 
 const LIVE_ACTIVE_TOOLS_LIMIT = 4;
 const LONG_THOUGHT_CHAR_THRESHOLD = 360;
 const LONG_THOUGHT_LINE_THRESHOLD = 6;
+const SUBSTANTIVE_HEADING_RE = /^#{1,6}\s+\S/m;
+const SUBSTANTIVE_FENCE_RE = /^```/m;
+const SUBSTANTIVE_TABLE_RE = /^\|.+\|\s*\n\|[\s:|-]+\|/m;
+const SUBSTANTIVE_LIST_ITEM_RE = /^\s*(?:[-*+]|\d+\.)\s+\S/gm;
+const SUBSTANTIVE_CHAR_THRESHOLD = 180;
+const SUBSTANTIVE_LINE_THRESHOLD = 3;
+
+/**
+ * 确定性实质正文判定（流式态与落盘态 100% 同构）：
+ * 满足任一条件即判定为「实质正文」，永久外露于主信息流、绝不降格为 `commentary` 吞入折叠区：
+ * 1. Markdown 标题（`^#{1,6} `）
+ * 2. 围栏代码块（`` ^``` ``）
+ * 3. Markdown 表格
+ * 4. 多条目列表（有序/无序项数 `>= 2`）
+ * 5. 多自然段结构（空行分隔 `>= 2` 段）
+ * 6. 纯文本超长（去首尾空白后字符数 `> 180` 或行数 `> 3`）
+ */
+export function isSubstantiveMarkdownText(raw: string): boolean {
+  const text = raw.trim();
+  if (!text) return false;
+  if (SUBSTANTIVE_HEADING_RE.test(text)) return true;
+  if (SUBSTANTIVE_FENCE_RE.test(text)) return true;
+  if (SUBSTANTIVE_TABLE_RE.test(text)) return true;
+  const listMatches = text.match(SUBSTANTIVE_LIST_ITEM_RE);
+  if (listMatches && listMatches.length >= 2) return true;
+  const paragraphs = text.split(/\n\s*\n/).filter((p) => p.trim().length > 0);
+  if (paragraphs.length >= 2) return true;
+  if (text.length > SUBSTANTIVE_CHAR_THRESHOLD) return true;
+  if (text.split('\n').length > SUBSTANTIVE_LINE_THRESHOLD) return true;
+  return false;
+}
 
 /** 将毫秒耗时格式化为规格 §4.2 约定的简洁耗时（`<1s`、`4s`、`1m 08s`、`2m 14s`、`1h 05m`）。 */
 export function formatTimelineDuration(ms: number): string {
@@ -704,7 +768,17 @@ export function buildLiveFocusWindow(
   if (activeBatchIndex >= 0) {
     const batchNode = nodes[activeBatchIndex];
     if (batchNode?.kind === 'tool-batch') {
-      const all = batchNode.tools;
+      // 已被结构化活动事件替代的底层 ello CLI bash 命令自动收入更早/折叠过程，不在活态聚焦窗抢戏
+      const visibleCandidates: TimelineToolEntry[] = [];
+      for (const tool of batchNode.tools) {
+        if (tool.supersededByStructuredEvent && tool.status !== 'running') {
+          clippedBatchToolCount += 1;
+          if (tool.failed) clippedBatchFailedCount += 1;
+        } else {
+          visibleCandidates.push(tool);
+        }
+      }
+      const all = visibleCandidates;
       if (all.length <= LIVE_ACTIVE_TOOLS_LIMIT) {
         activeTools = [...all];
       } else {
@@ -794,7 +868,41 @@ export function buildLiveFocusWindow(
   };
 }
 
-function persistedCallToTimelineTool(call: ToolCall): TimelineToolEntry {
+function isBashToolSupersededByActivity(
+  tool: TimelineToolEntry,
+  structuredCallIds: ReadonlySet<string>,
+  activityDomains: ReadonlySet<SessionActivityDomain>,
+): boolean {
+  if (structuredCallIds.has(tool.id)) return true;
+  if (tool.category !== 'command' || activityDomains.size === 0) return false;
+  const cmd = tool.subject.trim();
+  if (!cmd) return false;
+  if (activityDomains.has('work_item') && /\bello\s+items?\b/i.test(cmd)) {
+    return true;
+  }
+  if (
+    (activityDomains.has('mail') || activityDomains.has('handoff')) &&
+    /\bello\s+mail\b/i.test(cmd)
+  ) {
+    return true;
+  }
+  if (activityDomains.has('swarm') && /\bello\s+swarm\b/i.test(cmd)) {
+    return true;
+  }
+  if (
+    activityDomains.has('watch') &&
+    /\bello\s+(?:github|watch-pr)\b/i.test(cmd)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function persistedCallToTimelineTool(
+  call: ToolCall,
+  structuredCallIds?: ReadonlySet<string>,
+  activityDomains?: ReadonlySet<SessionActivityDomain>,
+): TimelineToolEntry {
   const view = toolView(call);
   const category = classifyToolCategory(view.name);
   const exitCode =
@@ -826,7 +934,7 @@ function persistedCallToTimelineTool(call: ToolCall): TimelineToolEntry {
     view.status === 'retry' ||
     (exitCode !== null && exitCode !== 0);
 
-  return {
+  const entry: TimelineToolEntry = {
     id: call.callId,
     name: view.name,
     title: view.title,
@@ -840,6 +948,14 @@ function persistedCallToTimelineTool(call: ToolCall): TimelineToolEntry {
     diffDeleted,
     persistedCall: call,
   };
+  if (
+    structuredCallIds &&
+    activityDomains &&
+    isBashToolSupersededByActivity(entry, structuredCallIds, activityDomains)
+  ) {
+    entry.supersededByStructuredEvent = true;
+  }
+  return entry;
 }
 
 function extractStreamExitCode(outputSummary: string): number | null {
@@ -970,6 +1086,8 @@ export function buildTurnTimelineSegments(
   let lastProcessIndex = -1;
   let lastPersistedToolStepIdx = -1;
   const persistedToolStepIdxByCallId = new Map<string, number>();
+  const structuredCallIds = new Set<string>();
+  const activityDomains = new Set<SessionActivityDomain>();
   const persistedOutputs: {
     stepIndex: number;
     kind: 'reasoning' | 'text';
@@ -979,6 +1097,10 @@ export function buildTurnTimelineSegments(
   for (let i = 0; i < steps.length; i += 1) {
     const step = steps[i];
     if (!step) continue;
+    if (step.kind === 'session.activity') {
+      if (step.callId) structuredCallIds.add(step.callId);
+      activityDomains.add(step.domain);
+    }
     if (
       !firstAnyStepAt &&
       'at' in step &&
@@ -1121,59 +1243,92 @@ export function buildTurnTimelineSegments(
     earliestTimestamp(firstPersistedProcessAt, firstDraftToolStartedAt) ??
     firstAnyStepAt;
 
-  // 检查本轮是否存在位于所有过程之后的最终正式答复
+  // 检查本轮是否存在位于所有过程之后或外露实质正文的正式答复
   const hasPersistedFinalAnswer = steps.some(
     (step, idx) =>
       step.kind === 'text' &&
       step.text.trim().length > 0 &&
       (step.refusal ||
+        isSubstantiveMarkdownText(step.text) ||
         Boolean(step.deliverables && step.deliverables.length > 0) ||
         (!draftHasProcess && idx > lastProcessIndex)),
   );
   const hasDraftFinalAnswer = draftSegments.some(
     (seg, idx) =>
       seg.kind === 'text' &&
-      idx > draftLastProcessIndex &&
-      seg.text.trim().length > 0,
+      seg.text.trim().length > 0 &&
+      (idx > draftLastProcessIndex || isSubstantiveMarkdownText(seg.text)),
   );
   const hasFinalAnswer = hasPersistedFinalAnswer || hasDraftFinalAnswer;
 
-  const segments: TurnRenderSegment[] = [];
+  type PendingSegment =
+    | Exclude<TurnRenderSegment, { kind: 'timeline' }>
+    | {
+        kind: 'pending-timeline';
+        key: string;
+        timelineKey: string;
+        items: TimelineInputItem[];
+        sourceStepKeys: string[];
+        isFinalFlush: boolean;
+        firstStepAtMs: number | null;
+        nextStepAtMs: number | null;
+      };
+
+  const pendingSegments: PendingSegment[] = [];
   let bufferItems: TimelineInputItem[] = [];
   let bufferKeys: string[] = [];
+  let bufferFirstStepAtMs: number | null = null;
+  let pendingActivities: SessionActivityStep[] = [];
+  let pendingActivitiesFirstIndex = -1;
   let timelineSeq = 0;
 
-  const flushTimeline = (isFinalFlush: boolean) => {
+  const flushActivities = () => {
+    if (pendingActivities.length === 0) return;
+    const first = pendingActivities[0];
+    if (first) {
+      pendingSegments.push({
+        kind: 'activities',
+        key: `${first.key}:act`,
+        steps: pendingActivities,
+        firstIndex: pendingActivitiesFirstIndex,
+      });
+    }
+    pendingActivities = [];
+    pendingActivitiesFirstIndex = -1;
+  };
+
+  const flushTimeline = (
+    isFinalFlush: boolean,
+    nextStepAtMs: number | null = null,
+  ) => {
     if (bufferItems.length === 0) return;
     // 有 runId 时始终固定 key 为 run:${runId}:${timelineSeq}:proc，防止首步落盘后 key 跳变触发 ProcessTimeline 卸载重挂
     const key = runId
       ? `run:${runId}:${timelineSeq}:proc`
       : `${bufferKeys[0] ?? `tl-${timelineSeq}`}:proc`;
     const timelineKey = runId ? `run:${runId}:${timelineSeq}` : `trace:${key}`;
-    const hasRunningTool = bufferItems.some(
-      (item) => item.kind === 'tool' && item.tool.status === 'running',
-    );
-    const segmentLive = options.live && (isFinalFlush || hasRunningTool);
-    const model = buildTimelineModel(bufferItems, {
-      live: segmentLive,
-      durationMs: timelineSeq === 0 ? options.durationMs : null,
-      startedAt: segmentLive ? startedAt : null,
-      runStatus,
-      hasPendingApproval: options.hasPendingApproval,
-      hasFinalAnswer,
+    pendingSegments.push({
+      kind: 'pending-timeline',
+      key,
+      timelineKey,
+      items: bufferItems,
+      sourceStepKeys: bufferKeys,
+      isFinalFlush,
+      firstStepAtMs: bufferFirstStepAtMs,
+      nextStepAtMs,
     });
-    if (model.nodes.length > 0) {
-      segments.push({
-        kind: 'timeline',
-        key,
-        timelineKey,
-        model,
-        sourceStepKeys: bufferKeys,
-      });
-      timelineSeq += 1;
-    }
+    timelineSeq += 1;
     bufferItems = [];
     bufferKeys = [];
+    bufferFirstStepAtMs = null;
+  };
+
+  const flushTimelineAndActivities = (
+    isFinalFlush: boolean,
+    nextStepAtMs: number | null = null,
+  ) => {
+    flushTimeline(isFinalFlush, nextStepAtMs);
+    flushActivities();
   };
 
   let i = 0;
@@ -1184,7 +1339,19 @@ export function buildTurnTimelineSegments(
       continue;
     }
 
+    if (step.kind === 'session.activity') {
+      if (pendingActivitiesFirstIndex < 0) {
+        pendingActivitiesFirstIndex = i;
+      }
+      pendingActivities.push(step);
+      i += 1;
+      continue;
+    }
+
     if (step.kind === 'reasoning') {
+      if (bufferFirstStepAtMs === null) {
+        bufferFirstStepAtMs = stepTimestampMs(step);
+      }
       bufferItems.push({
         kind: 'thought',
         id: step.key,
@@ -1199,18 +1366,25 @@ export function buildTurnTimelineSegments(
     if (step.kind === 'tools') {
       for (const call of step.calls) {
         if (approvalIdOf(call.metadata) !== null) {
-          // 交互锚点：待审批卡永不吞入折叠，自然切分前后两段独立时间线
-          flushTimeline(false);
-          segments.push({
+          // 交互锚点：待审批卡永不吞入折叠，自然切分前后两段独立时间线与活动组
+          flushTimelineAndActivities(false, stepTimestampMs(step));
+          pendingSegments.push({
             kind: 'approval',
             key: `${step.key}:apr:${call.callId}`,
             call,
             sourceStepKey: step.key,
           });
         } else {
+          if (bufferFirstStepAtMs === null) {
+            bufferFirstStepAtMs = stepTimestampMs(step);
+          }
           bufferItems.push({
             kind: 'tool',
-            tool: persistedCallToTimelineTool(call),
+            tool: persistedCallToTimelineTool(
+              call,
+              structuredCallIds,
+              activityDomains,
+            ),
           });
           if (!bufferKeys.includes(step.key)) {
             bufferKeys.push(step.key);
@@ -1224,10 +1398,14 @@ export function buildTurnTimelineSegments(
     if (
       step.kind === 'text' &&
       !step.refusal &&
+      !isSubstantiveMarkdownText(step.text) &&
       (i < lastProcessIndex || draftHasProcess) &&
       (!step.deliverables || step.deliverables.length === 0)
     ) {
-      // 位于后续 reasoning / tools（含同轮活跃 liveDraft 过程项）之前的阶段性文本 -> 归入时间线作为阶段旁白（Commentary）
+      // 仅轻量过渡旁白归入当前局部时间线；命中实质正文判定规则的文本立即截断前置过程组并永久外露
+      if (bufferFirstStepAtMs === null) {
+        bufferFirstStepAtMs = stepTimestampMs(step);
+      }
       bufferItems.push({
         kind: 'commentary',
         id: step.key,
@@ -1240,7 +1418,7 @@ export function buildTurnTimelineSegments(
     }
 
     if (step.kind === 'delegation') {
-      flushTimeline(false);
+      flushTimelineAndActivities(false, stepTimestampMs(step));
       const grouped: DelegationStep[] = [step];
       const firstIndex = i;
       let j = i + 1;
@@ -1249,7 +1427,7 @@ export function buildTurnTimelineSegments(
         if (next?.kind === 'delegation') grouped.push(next);
         j += 1;
       }
-      segments.push({
+      pendingSegments.push({
         kind: 'delegations',
         key: `${step.key}:del`,
         steps: grouped,
@@ -1261,19 +1439,19 @@ export function buildTurnTimelineSegments(
 
     // run.started 不切分时间线，保留原始顺序透传
     if (step.kind === 'run.started') {
-      segments.push({ kind: 'step', step, index: i });
+      pendingSegments.push({ kind: 'step', step, index: i });
       i += 1;
       continue;
     }
 
-    // 其余步骤（owner / event / 最终正文 / BotCreateOfferCard / RunErrorCard / run.ended 等）均保留在主信息流
-    flushTimeline(!draftHasProcess && i > lastProcessIndex);
-    segments.push({ kind: 'step', step, index: i });
+    // 其余步骤（owner / event / 实质正文 / 最终正文 / BotCreateOfferCard / RunErrorCard / run.ended 等）均保留在主信息流
+    const isTailBoundary = !draftHasProcess && i > lastProcessIndex;
+    flushTimelineAndActivities(isTailBoundary, stepTimestampMs(step));
+    pendingSegments.push({ kind: 'step', step, index: i });
     i += 1;
   }
 
-  // 合流同轮活跃 liveDraft 中尚未落盘的过程项与末尾流式终答
-  const liveFinalTexts: { key: string; text: string }[] = [];
+  // 合流同轮活跃 liveDraft 中尚未落盘的过程项与实质正文（保持流式态与落盘态 100% 同构自然分段）
   if (activeLiveDraft && draftSegments.length > 0) {
     for (let j = 0; j < draftSegments.length; j += 1) {
       const seg = draftSegments[j];
@@ -1289,19 +1467,34 @@ export function buildTurnTimelineSegments(
         });
       } else if (seg.kind === 'tools') {
         for (const tool of seg.tools) {
+          const entry = streamToolToTimelineTool(tool);
+          if (
+            isBashToolSupersededByActivity(
+              entry,
+              structuredCallIds,
+              activityDomains,
+            )
+          ) {
+            entry.supersededByStructuredEvent = true;
+          }
           bufferItems.push({
             kind: 'tool',
-            tool: streamToolToTimelineTool(tool),
+            tool: entry,
           });
         }
-      } else if (j < draftLastProcessIndex) {
+      } else if (
+        j < draftLastProcessIndex &&
+        !isSubstantiveMarkdownText(seg.text)
+      ) {
         bufferItems.push({
           kind: 'commentary',
           id: `draft:${activeLiveDraft.runId}:${seg.key}`,
           text: seg.text,
         });
       } else if (seg.text.length > 0) {
-        liveFinalTexts.push({
+        flushTimelineAndActivities(j > draftLastProcessIndex);
+        pendingSegments.push({
+          kind: 'live-text',
           key: `draft:${activeLiveDraft.id}:${seg.key}`,
           text: seg.text,
         });
@@ -1309,20 +1502,72 @@ export function buildTurnTimelineSegments(
     }
   }
 
-  flushTimeline(true);
-  for (const item of liveFinalTexts) {
-    segments.push({
-      kind: 'live-text',
-      key: item.key,
-      text: item.text,
+  flushTimelineAndActivities(true);
+
+  // 唯一蓝色呼吸点不变量：同一轮中仅最后一个局部过程组允许处于 live 态，更早的局部过程组强制收敛为已完成态
+  let lastPendingTimelineIdx = -1;
+  let totalTimelineCount = 0;
+  for (let idx = 0; idx < pendingSegments.length; idx += 1) {
+    if (pendingSegments[idx]?.kind === 'pending-timeline') {
+      lastPendingTimelineIdx = idx;
+      totalTimelineCount += 1;
+    }
+  }
+
+  const segments: TurnRenderSegment[] = [];
+  let emittedTimelineSeq = 0;
+  for (let idx = 0; idx < pendingSegments.length; idx += 1) {
+    const entry = pendingSegments[idx];
+    if (!entry) continue;
+    if (entry.kind !== 'pending-timeline') {
+      segments.push(entry);
+      continue;
+    }
+    const isLastTimeline = idx === lastPendingTimelineIdx;
+    const hasRunningTool = entry.items.some(
+      (item) => item.kind === 'tool' && item.tool.status === 'running',
+    );
+    const segmentLive =
+      options.live && isLastTimeline && (entry.isFinalFlush || hasRunningTool);
+
+    let localDurationMs: number | null = null;
+    if (totalTimelineCount === 1) {
+      localDurationMs = options.durationMs;
+    } else if (
+      entry.firstStepAtMs !== null &&
+      entry.nextStepAtMs !== null &&
+      entry.nextStepAtMs >= entry.firstStepAtMs
+    ) {
+      localDurationMs = entry.nextStepAtMs - entry.firstStepAtMs;
+    } else if (emittedTimelineSeq === 0) {
+      localDurationMs = options.durationMs;
+    }
+
+    const model = buildTimelineModel(entry.items, {
+      live: segmentLive,
+      durationMs: segmentLive ? null : localDurationMs,
+      startedAt: segmentLive ? startedAt : null,
+      runStatus,
+      hasPendingApproval: options.hasPendingApproval,
+      hasFinalAnswer,
     });
+    if (model.nodes.length > 0) {
+      segments.push({
+        kind: 'timeline',
+        key: entry.key,
+        timelineKey: entry.timelineKey,
+        model,
+        sourceStepKeys: entry.sourceStepKeys,
+      });
+      emittedTimelineSeq += 1;
+    }
   }
   return segments;
 }
 
 /**
- * 将流式 `StreamBuffer` 转换为与落盘完全同构的时间线 + 尾部正式正文，
- * 复用 `segmentDraftItems` 的阶段保序语义与 `buildTimelineModel` 构建器。
+ * 将流式 `StreamBuffer` 转换为与落盘完全同构的交替局部过程组与实质正文段，
+ * 复用 `segmentDraftItems` 的阶段保序语义、`isSubstantiveMarkdownText` 判定与 `buildTimelineModel` 构建器。
  */
 export function buildDraftTimelineSegments(
   draft: Draft,
@@ -1333,7 +1578,7 @@ export function buildDraftTimelineSegments(
 ): DraftTimelineOutput {
   const live = !draft.ended;
   const segmented = segmentDraftItems(draft.items);
-  const timelineKey = `run:${draft.runId}:0`;
+  const defaultTimelineKey = `run:${draft.runId}:0`;
 
   let lastProcessIndex = -1;
   for (let i = 0; i < segmented.length; i += 1) {
@@ -1341,43 +1586,6 @@ export function buildDraftTimelineSegments(
     if (seg && (seg.kind === 'reasoning' || seg.kind === 'tools')) {
       lastProcessIndex = i;
     }
-  }
-
-  const timelineItems: TimelineInputItem[] = [];
-  const finalTexts: { key: string; text: string }[] = [];
-
-  for (let i = 0; i < segmented.length; i += 1) {
-    const seg = segmented[i];
-    if (!seg) continue;
-
-    if (seg.kind === 'reasoning') {
-      timelineItems.push({
-        kind: 'thought',
-        id: `draft:${draft.runId}:${seg.key}`,
-        text: seg.text,
-        durationMs: null,
-        streaming: live && i === segmented.length - 1,
-      });
-    } else if (seg.kind === 'tools') {
-      for (const tool of seg.tools) {
-        timelineItems.push({
-          kind: 'tool',
-          tool: streamToolToTimelineTool(tool),
-        });
-      }
-    } else if (i < lastProcessIndex) {
-      timelineItems.push({
-        kind: 'commentary',
-        id: `draft:${draft.runId}:${seg.key}`,
-        text: seg.text,
-      });
-    } else if (seg.text.length > 0) {
-      finalTexts.push({ key: seg.key, text: seg.text });
-    }
-  }
-
-  if (timelineItems.length === 0) {
-    return { timeline: null, timelineKey, finalTexts };
   }
 
   // 优先采用外部传入的 run.started 时间戳，回退到首个工具调用的 startedAt
@@ -1391,16 +1599,132 @@ export function buildDraftTimelineSegments(
     }
   }
 
-  const model = buildTimelineModel(timelineItems, {
-    live,
-    durationMs: options.durationMs ?? null,
-    startedAt: resolvedStartedAt,
-    hasFinalAnswer: finalTexts.length > 0,
-  });
+  type PendingDraftSegment =
+    | {
+        kind: 'pending-timeline';
+        key: string;
+        timelineKey: string;
+        items: TimelineInputItem[];
+        startedAt: string | null;
+        isFinalFlush: boolean;
+      }
+    | {
+        kind: 'live-text';
+        key: string;
+        text: string;
+      };
+
+  const pending: PendingDraftSegment[] = [];
+  let bufferItems: TimelineInputItem[] = [];
+  let bufferStartedAt: string | null = null;
+  let timelineSeq = 0;
+
+  const flushDraftTimeline = (isFinalFlush: boolean) => {
+    if (bufferItems.length === 0) return;
+    const timelineKey = `run:${draft.runId}:${timelineSeq}`;
+    pending.push({
+      kind: 'pending-timeline',
+      key: `${timelineKey}:proc`,
+      timelineKey,
+      items: bufferItems,
+      startedAt:
+        bufferStartedAt ?? (timelineSeq === 0 ? resolvedStartedAt : null),
+      isFinalFlush,
+    });
+    timelineSeq += 1;
+    bufferItems = [];
+    bufferStartedAt = null;
+  };
+
+  for (let i = 0; i < segmented.length; i += 1) {
+    const seg = segmented[i];
+    if (!seg) continue;
+
+    if (seg.kind === 'reasoning') {
+      bufferItems.push({
+        kind: 'thought',
+        id: `draft:${draft.runId}:${seg.key}`,
+        text: seg.text,
+        durationMs: null,
+        streaming: live && i === segmented.length - 1,
+      });
+    } else if (seg.kind === 'tools') {
+      for (const tool of seg.tools) {
+        if (!bufferStartedAt && tool.startedAt) {
+          bufferStartedAt = tool.startedAt;
+        }
+        bufferItems.push({
+          kind: 'tool',
+          tool: streamToolToTimelineTool(tool),
+        });
+      }
+    } else if (i < lastProcessIndex && !isSubstantiveMarkdownText(seg.text)) {
+      bufferItems.push({
+        kind: 'commentary',
+        id: `draft:${draft.runId}:${seg.key}`,
+        text: seg.text,
+      });
+    } else if (seg.text.length > 0) {
+      flushDraftTimeline(i > lastProcessIndex);
+      pending.push({
+        kind: 'live-text',
+        key: seg.key,
+        text: seg.text,
+      });
+    }
+  }
+  flushDraftTimeline(true);
+
+  let lastPendingTimelineIdx = -1;
+  const finalTexts: { key: string; text: string }[] = [];
+  for (let idx = 0; idx < pending.length; idx += 1) {
+    const entry = pending[idx];
+    if (entry?.kind === 'pending-timeline') {
+      lastPendingTimelineIdx = idx;
+    } else if (entry?.kind === 'live-text') {
+      finalTexts.push({ key: entry.key, text: entry.text });
+    }
+  }
+
+  const segments: DraftRenderSegment[] = [];
+  let lastTimeline: {
+    model: ProcessTimelineModel;
+    timelineKey: string;
+  } | null = null;
+
+  for (let idx = 0; idx < pending.length; idx += 1) {
+    const entry = pending[idx];
+    if (!entry) continue;
+    if (entry.kind === 'live-text') {
+      segments.push(entry);
+      continue;
+    }
+    const isLastTimeline = idx === lastPendingTimelineIdx;
+    const segmentLive = live && isLastTimeline;
+    const model = buildTimelineModel(entry.items, {
+      live: segmentLive,
+      durationMs:
+        lastPendingTimelineIdx === idx && segments.length === 0
+          ? (options.durationMs ?? null)
+          : null,
+      startedAt: segmentLive ? (entry.startedAt ?? resolvedStartedAt) : null,
+      hasFinalAnswer: finalTexts.length > 0,
+    });
+    if (model.nodes.length > 0) {
+      segments.push({
+        kind: 'timeline',
+        key: entry.key,
+        timelineKey: entry.timelineKey,
+        model,
+      });
+      lastTimeline = { model, timelineKey: entry.timelineKey };
+    }
+  }
 
   return {
-    timeline: model.nodes.length > 0 ? model : null,
-    timelineKey,
+    segments,
+    timeline: lastTimeline?.model ?? null,
+    timelineKey: lastTimeline?.timelineKey ?? defaultTimelineKey,
     finalTexts,
   };
 }

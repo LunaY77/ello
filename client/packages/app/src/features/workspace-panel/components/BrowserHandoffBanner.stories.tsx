@@ -102,3 +102,46 @@ export const WorstCase: Story = {
     onCancel: () => undefined,
   },
 };
+
+export const PaymentWithAttribution: Story = {
+  args: {
+    widthClass: 'w-[560px]',
+    browserTabId: 'btab_pay_attr_01',
+    controlOwner: 'human',
+    controlEpoch: 9,
+    handoff: {
+      browser_tab_id: 'btab_pay_attr_01',
+      reason: 'payment',
+      category: 'payment',
+      reason_label: 'RULE_PAYMENT_INTERCEPT_V2',
+      trigger_action: 'click',
+      initiated_by_bot_name: 'coder',
+      domain: 'billing.stripe.com',
+      origin: 'https://billing.stripe.com',
+    },
+    onContinue: () => undefined,
+    onCancel: () => undefined,
+  },
+};
+
+export const AgentDownloadConfirmation: Story = {
+  args: {
+    widthClass: 'w-[560px]',
+    browserTabId: 'btab_dl_attr_01',
+    controlOwner: 'human',
+    controlEpoch: 10,
+    handoff: {
+      browser_tab_id: 'btab_dl_attr_01',
+      reason: 'permission',
+      category: 'download',
+      trigger_action: 'download',
+      initiated_by_bot_name: 'coder',
+      domain: 'github.com',
+      origin: 'https://github.com',
+      filename: 'report-2026.csv',
+      size_bytes: 1_468_006,
+    },
+    onContinue: () => undefined,
+    onCancel: () => undefined,
+  },
+};

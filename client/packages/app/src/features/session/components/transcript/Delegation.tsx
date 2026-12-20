@@ -8,3 +8,7 @@ export {
   DelegationMore,
   DelegationReceipt,
 } from './DelegationReceipt';
+export {
+  SessionActivityRunGroup,
+  SessionActivityStreamRow,
+} from './SessionActivityRow';

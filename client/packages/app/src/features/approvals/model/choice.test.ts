@@ -9,6 +9,7 @@ import {
   isChoiceMultiSelect,
   isChoiceNoteAllowed,
   parseChoiceOptions,
+  resolveChoiceSemanticState,
 } from './choice';
 
 import type { InboxItem } from '@/lib/api';
@@ -150,5 +151,45 @@ describe('choice inbox helpers', () => {
     });
     expect(extractChoiceQuestionTitle(truncatedItem)).toBe(longQuestion);
     expect(extractChoiceContext(truncatedItem, longQuestion)).toBeNull();
+  });
+
+  it('maps choice semantic states cleanly and never renders contradictory "已忽略" answers for superseded/voided items', () => {
+    const pending = makeChoiceApproval({ state: 'pending' });
+    expect(resolveChoiceSemanticState(pending, 'pending')).toBe('pending');
+
+    const answered = makeChoiceApproval({
+      state: 'resolved',
+      resolution: {
+        kind: 'choice',
+        decision: 'selected',
+        selected_option_ids: ['terminal'],
+      },
+    });
+    expect(resolveChoiceSemanticState(answered, 'resolved')).toBe('answered');
+    expect(formatChoiceAnswerLabel(answered, 'resolved')).toBe('内置终端');
+
+    const superseded = makeChoiceApproval({
+      state: 'ignored',
+      outcome: 'dismissed',
+      resolution: {
+        kind: 'choice',
+        decision: 'dismissed',
+        reason: 'superseded_by_new_ask',
+      },
+    });
+    expect(resolveChoiceSemanticState(superseded, 'ignored')).toBe(
+      'superseded',
+    );
+    expect(extractResolvedChoiceDetail(superseded, 'ignored')).toBeNull();
+    expect(formatChoiceAnswerLabel(superseded, 'ignored')).toBeNull();
+
+    const voided = makeChoiceApproval({
+      state: 'expired',
+      outcome: null,
+      resolution: null,
+    });
+    expect(resolveChoiceSemanticState(voided, 'expired')).toBe('voided');
+    expect(extractResolvedChoiceDetail(voided, 'expired')).toBeNull();
+    expect(formatChoiceAnswerLabel(voided, 'expired')).toBeNull();
   });
 });
