@@ -275,17 +275,35 @@ func (s *Service) TerminalWait(
 				exitCode = &c
 			}
 		}
+		var matchedPat *string
+		if waitRe != nil {
+			if m := waitRe.FindString(tail); m != "" {
+				matchedPat = &m
+			} else {
+				details := map[string]string{
+					"terminal_id": termID,
+					"tail_output": tail,
+				}
+				if exitCode != nil {
+					details["exit_code"] = fmt.Sprintf("%d", *exitCode)
+				}
+				return nil, errno.WorkbenchProbeFailed.WithMessage(
+					fmt.Sprintf("Process exited without matching wait_pattern %q.", waitRe.String()),
+				).WithDetails(details)
+			}
+		}
 		s.ReconcileExitedLeases(ctx, ownerScope)
 		return &SpaceTerminalWaitResponse{
-			OK:            true,
-			TerminalID:    termID,
-			Name:          termName,
-			Alive:         false,
-			Exited:        true,
-			ExitCode:      exitCode,
-			TailOutput:    tail,
-			LeaseID:       leaseID,
-			LeaseReleased: leaseID != "" && !s.hasActiveLease(ownerScope, leaseID),
+			OK:             true,
+			TerminalID:     termID,
+			Name:           termName,
+			Alive:          false,
+			Exited:         true,
+			ExitCode:       exitCode,
+			MatchedPattern: matchedPat,
+			TailOutput:     tail,
+			LeaseID:        leaseID,
+			LeaseReleased:  leaseID != "" && !s.hasActiveLease(ownerScope, leaseID),
 		}, nil
 	}
 
@@ -994,6 +1012,11 @@ func validateTerminalWaitParams(
 ) (waitHTTPURL string, waitRe *regexp.Regexp, timeout time.Duration, err error) {
 	if req.Lines < 0 {
 		return "", nil, 0, errno.ValidationError.WithMessage("lines must be >= 0.")
+	}
+	if req.WaitExit && (req.WaitPort != nil || strings.TrimSpace(req.WaitHTTP) != "") {
+		return "", nil, 0, errno.ValidationError.WithMessage(
+			"wait_exit cannot be combined with wait_port or wait_http.",
+		)
 	}
 	if req.WaitPort != nil && (*req.WaitPort < 1 || *req.WaitPort > 65535) {
 		return "", nil, 0, errno.ValidationError.WithMessage("wait_port must be between 1 and 65535.")

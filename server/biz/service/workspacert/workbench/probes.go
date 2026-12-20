@@ -372,7 +372,7 @@ func (s *Service) waitForTerminalExit(
 		exited, exitCode := drainProbeEvents(sub.Events, acc)
 		checkPattern()
 		if exited || term.Status() == "exited" {
-			return s.finishExitWait(ctx, term, start, deadline, exitCode, matchedPat, acc.bytes(), tailLines), nil
+			return s.finishExitWait(ctx, term, terminalID, start, deadline, exitCode, waitPattern, matchedPat, acc.bytes(), tailLines)
 		}
 		if time.Now().After(deadline) {
 			return exitProbeOutcome{}, s.probeTimeoutErr(terminalID, timeout, acc.bytes(), term.RingBuffer())
@@ -386,14 +386,14 @@ func (s *Service) waitForTerminalExit(
 				if c, ex := term.ExitCode(); ex {
 					code = c
 				}
-				return s.finishExitWait(ctx, term, start, deadline, code, matchedPat, acc.bytes(), tailLines), nil
+				return s.finishExitWait(ctx, term, terminalID, start, deadline, code, waitPattern, matchedPat, acc.bytes(), tailLines)
 			}
 			if len(ev.Output) > 0 {
 				acc.write(ev.Output)
 				checkPattern()
 			}
 			if ev.Exited {
-				return s.finishExitWait(ctx, term, start, deadline, ev.ExitCode, matchedPat, acc.bytes(), tailLines), nil
+				return s.finishExitWait(ctx, term, terminalID, start, deadline, ev.ExitCode, waitPattern, matchedPat, acc.bytes(), tailLines)
 			}
 		case <-ticker.C:
 		}
@@ -403,12 +403,14 @@ func (s *Service) waitForTerminalExit(
 func (s *Service) finishExitWait(
 	ctx context.Context,
 	term *wsterm.ManagedTerminal,
+	terminalID string,
 	start, deadline time.Time,
 	fallbackCode int,
+	waitPattern *regexp.Regexp,
 	matchedPat *string,
 	accBytes []byte,
 	tailLines int,
-) exitProbeOutcome {
+) (exitProbeOutcome, error) {
 	// Wait briefly for superviseLoop to finish draining trailing PTY bytes into
 	// the ring buffer and recording the final exit code.
 	drainWait := min(2*time.Second, max(200*time.Millisecond, time.Until(deadline)))
@@ -430,10 +432,27 @@ func (s *Service) finishExitWait(
 			raw = snap
 		}
 	}
+	// Re-check waitPattern against the final drained buffer so trailing output
+	// emitted immediately before exit is never missed.
+	if waitPattern != nil && matchedPat == nil && len(raw) > 0 {
+		if m := matchOutputPattern(raw, waitPattern); m != "" {
+			matchedPat = &m
+		}
+	}
+	tail := wsterm.FormatTailOutput(raw, tailLines, s.redactor)
+	if waitPattern != nil && matchedPat == nil {
+		return exitProbeOutcome{}, errno.WorkbenchProbeFailed.WithMessage(
+			fmt.Sprintf("Process exited (exit_code=%d) without matching wait_pattern %q.", code, waitPattern.String()),
+		).WithDetails(map[string]string{
+			"terminal_id": terminalID,
+			"exit_code":   strconv.Itoa(code),
+			"tail_output": tail,
+		})
+	}
 	return exitProbeOutcome{
 		readyMS:        max(int64(0), time.Since(start).Milliseconds()),
 		exitCode:       code,
 		matchedPattern: matchedPat,
-		tailOutput:     wsterm.FormatTailOutput(raw, tailLines, s.redactor),
-	}
+		tailOutput:     tail,
+	}, nil
 }

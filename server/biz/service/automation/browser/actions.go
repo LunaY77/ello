@@ -61,7 +61,7 @@ type browserHandoffInboxPayload struct {
 	Domain             string          `json:"domain,omitempty"`
 }
 
-type legacyBrowserHandoffInboxPayload struct {
+type baseBrowserHandoffInboxPayload struct {
 	Reason       string `json:"reason"`
 	BrowserTabID string `json:"browser_tab_id"`
 	Origin       string `json:"origin"`
@@ -971,7 +971,7 @@ func (s *Service) pauseForHandoff(
 		if err != nil && errors.Is(err, errno.InboxInvalidPayload) {
 			// Backward-compatible single fallback when the inbox validator on
 			// an older merge baseline only accepts the 4 required handoff keys.
-			legacyRaw, mErr := json.Marshal(legacyBrowserHandoffInboxPayload{
+			baseRaw, mErr := json.Marshal(baseBrowserHandoffInboxPayload{
 				Reason:       detection.InboxReason,
 				BrowserTabID: tab.BrowserTabID,
 				Origin:       detection.Origin,
@@ -980,7 +980,7 @@ func (s *Service) pauseForHandoff(
 			if mErr != nil {
 				return nil, fmt.Errorf("encode fallback browser_handoff payload: %w", mErr)
 			}
-			createIn.Payload = legacyRaw
+			createIn.Payload = baseRaw
 			item, err = s.inbox.CreateItem(ctx, createIn)
 		}
 		if err != nil {

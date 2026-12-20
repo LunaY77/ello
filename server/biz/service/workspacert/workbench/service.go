@@ -1268,6 +1268,7 @@ func (s *Service) rollbackProbeFailure(
 	if reused {
 		return probeErr
 	}
+	s.snapshotTerminalStateByID(termID)
 	report, _ := s.leases.ReclaimLease(context.WithoutCancel(ctx), leaseID, ownerScope, "probe_failed_rollback")
 	s.clearNamedTerm(ownerScope, termName, termID)
 	s.purgeLeaseMetadata(leaseID)
@@ -1290,6 +1291,11 @@ func (s *Service) rollbackProbeFailure(
 func validateTerminalRunProbeParams(
 	req SpaceTerminalRunRequest,
 ) (waitHTTPURL string, waitRe *regexp.Regexp, timeout time.Duration, level proc.LeaseLevel, err error) {
+	if req.WaitExit && (req.WaitPort != nil || strings.TrimSpace(req.WaitHTTP) != "") {
+		return "", nil, 0, "", errno.ValidationError.WithMessage(
+			"wait_exit cannot be combined with wait_port or wait_http.",
+		)
+	}
 	if req.WaitPort != nil && (*req.WaitPort < 1 || *req.WaitPort > 65535) {
 		return "", nil, 0, "", errno.ValidationError.WithMessage("wait_port must be between 1 and 65535.")
 	}

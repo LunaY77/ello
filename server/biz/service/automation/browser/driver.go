@@ -377,6 +377,9 @@ func (d *HeadlessDriver) ExecuteAction(
 			return DriverOutput{}, err
 		}
 	}
+	if err := validateDriverActionRequest(req, hasSecret); err != nil {
+		return DriverOutput{}, err
+	}
 	if d.shouldUseNativeCDP(cdpWSURL, profileDir) {
 		out, err := d.cdp.executeAction(ctx, profileDir, req, resolvedSecret, hasSecret)
 		if err != nil {
@@ -446,6 +449,15 @@ func (d *HeadlessDriver) ExecuteBatch(
 		}
 	}
 	if d.shouldUseNativeCDP(cdpWSURL, profileDir) {
+		for i, step := range steps {
+			_, hasSec := resolvedSecrets[i]
+			if i == 0 && expectURL != nil && *expectURL != "" && step.ExpectURL == nil {
+				step.ExpectURL = expectURL
+			}
+			if err := validateDriverActionRequest(step, hasSec); err != nil {
+				return nil, err
+			}
+		}
 		out := make([]DriverBatchStepOutput, 0, len(steps))
 		for i, step := range steps {
 			sec, hasSec := resolvedSecrets[i]
@@ -652,6 +664,50 @@ func appendBeforeTerminator(subcmd []string, flags ...string) []string {
 		}
 	}
 	return append(subcmd, flags...)
+}
+
+// validateDriverActionRequest enforces uniform fail-closed URL, selector,
+// direction, dialog, and CLI-flag-injection checks across BOTH the native CDP
+// backend and the external CLI driver.
+func validateDriverActionRequest(req ActionRequest, hasSecret bool) error {
+	target := targetSelector(req)
+	if err := validateDriverArg("selector", target); err != nil {
+		return err
+	}
+	if req.ExpectURL != nil && *req.ExpectURL != "" {
+		if err := validateDriverURLArg("expect_url", *req.ExpectURL, true); err != nil {
+			return err
+		}
+	}
+	switch req.Action {
+	case ActionGoto:
+		if req.URL == nil || strings.TrimSpace(*req.URL) == "" {
+			return errno.ValidationError.WithMessage("'goto' action requires non-empty 'url'.")
+		}
+		return validateDriverURLArg("url", *req.URL, false)
+	case ActionFill, ActionType:
+		if !hasSecret {
+			return validateDriverArg("value", ports.DerefStr(req.Value))
+		}
+	case ActionSelect, ActionUpload:
+		return validateDriverArg("value", ports.DerefStr(req.Value))
+	case ActionPress:
+		key := ports.FirstNonEmpty(ports.DerefStr(req.Key), ports.DerefStr(req.Value), "Enter")
+		return validateDriverArg("key", key)
+	case ActionScroll:
+		rawDir := ""
+		if req.ExtraArgs != nil {
+			rawDir = req.ExtraArgs.Direction
+		}
+		_, err := validateDriverDirection(rawDir)
+		return err
+	case ActionDialog:
+		_, err := validateDriverDialogAction(ports.DerefStr(req.Value))
+		return err
+	case ActionEval:
+		return validateDriverArg("value", ports.DerefStr(req.Value))
+	}
+	return nil
 }
 
 func buildActionSubcommand(req ActionRequest, resolvedSecret string, hasSecret bool) ([]string, []byte, error) {
@@ -1431,17 +1487,26 @@ func (p *HeadlessBrowserPool) acquireLease(profileID string) (*profileLease, err
 		p.mu.Unlock()
 		if err := p.verifyProfileDirSafe(existing.profileDir, true); err != nil {
 			p.mu.Lock()
-			delete(p.leases, safeID)
+			if cur, still := p.leases[safeID]; still && cur == existing {
+				delete(p.leases, safeID)
+			}
 			p.mu.Unlock()
+			if p.driver != nil {
+				p.driver.ReleaseProfileDir(existing.profileDir)
+			}
 			return nil, err
 		}
 		return existing, nil
 	}
-	p.evictStaleLocked()
+	evictedDirs := p.evictStaleLocked()
 	if len(p.leases) >= p.maxProfiles {
-		p.evictOldestLocked()
+		if dir := p.evictOldestLocked(); dir != "" {
+			evictedDirs = append(evictedDirs, dir)
+		}
 	}
 	p.mu.Unlock()
+
+	p.releaseProfileDirs(evictedDirs)
 
 	profileDir := filepath.Join(p.profilesRoot, safeID)
 	if err := p.verifyProfileDirSafe(profileDir, false); err != nil {
@@ -1454,14 +1519,24 @@ func (p *HeadlessBrowserPool) acquireLease(profileID string) (*profileLease, err
 		return nil, err
 	}
 
+	var lateEvicted []string
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	if p.closed {
+		p.mu.Unlock()
 		return nil, errno.BrowserDriverError.WithMessage("Headless browser pool is closed.")
 	}
 	if existing, ok := p.leases[safeID]; ok {
 		existing.touch(p.clock())
+		p.mu.Unlock()
 		return existing, nil
+	}
+	if len(p.leases) >= p.maxProfiles {
+		lateEvicted = append(lateEvicted, p.evictStaleLocked()...)
+		if len(p.leases) >= p.maxProfiles {
+			if dir := p.evictOldestLocked(); dir != "" {
+				lateEvicted = append(lateEvicted, dir)
+			}
+		}
 	}
 	lease := &profileLease{
 		profileID:  safeID,
@@ -1469,21 +1544,39 @@ func (p *HeadlessBrowserPool) acquireLease(profileID string) (*profileLease, err
 	}
 	lease.touch(p.clock())
 	p.leases[safeID] = lease
+	p.mu.Unlock()
+
+	p.releaseProfileDirs(lateEvicted)
 	return lease, nil
 }
 
-func (p *HeadlessBrowserPool) evictStaleLocked() {
-	now := p.clock()
-	for id, lease := range p.leases {
-		if now.Sub(lease.lastUsedTime()) >= p.idleTTL && lease.mu.TryLock() {
-			lease.mu.Unlock()
-			delete(p.leases, id)
+func (p *HeadlessBrowserPool) releaseProfileDirs(dirs []string) {
+	if p.driver == nil || len(dirs) == 0 {
+		return
+	}
+	for _, dir := range dirs {
+		if strings.TrimSpace(dir) != "" {
+			p.driver.ReleaseProfileDir(dir)
 		}
 	}
 }
 
-func (p *HeadlessBrowserPool) evictOldestLocked() {
+func (p *HeadlessBrowserPool) evictStaleLocked() []string {
+	now := p.clock()
+	var evicted []string
+	for id, lease := range p.leases {
+		if now.Sub(lease.lastUsedTime()) >= p.idleTTL && lease.mu.TryLock() {
+			lease.mu.Unlock()
+			delete(p.leases, id)
+			evicted = append(evicted, lease.profileDir)
+		}
+	}
+	return evicted
+}
+
+func (p *HeadlessBrowserPool) evictOldestLocked() string {
 	var oldestID string
+	var oldestDir string
 	var oldestTime time.Time
 	for id, lease := range p.leases {
 		if !lease.mu.TryLock() {
@@ -1493,12 +1586,14 @@ func (p *HeadlessBrowserPool) evictOldestLocked() {
 		usedAt := lease.lastUsedTime()
 		if oldestID == "" || usedAt.Before(oldestTime) {
 			oldestID = id
+			oldestDir = lease.profileDir
 			oldestTime = usedAt
 		}
 	}
 	if oldestID != "" {
 		delete(p.leases, oldestID)
 	}
+	return oldestDir
 }
 
 // verifyProfileDirSafe walks from profileDir up through profilesRoot to elloHome

@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -232,6 +233,13 @@ func TestBrowserActionScreenshotOutWritesDecodedPNGAndValidatesPathSafety(t *tes
 	}
 	if !bytes.Equal(written, pngBytes) {
 		t.Fatalf("written PNG bytes mismatch: got %x, want %x", written, pngBytes)
+	}
+	if runtime.GOOS != "windows" {
+		if fi, statErr := os.Stat(shotPath); statErr != nil {
+			t.Fatalf("stat written screenshot: %v", statErr)
+		} else if perm := fi.Mode().Perm(); perm != 0o600 {
+			t.Fatalf("screenshot file permission = %04o, want 0600", perm)
+		}
 	}
 
 	// --out with non-screenshot action must be rejected before HTTP call.

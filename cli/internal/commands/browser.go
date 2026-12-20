@@ -745,7 +745,7 @@ func writeSafeScreenshotFile(path string, data []byte) (string, error) {
 	if err := tmpFile.Close(); err != nil {
 		return "", fmt.Errorf("close screenshot file: %w", err)
 	}
-	if err := os.Chmod(tmpPath, 0o644); err != nil {
+	if err := os.Chmod(tmpPath, 0o600); err != nil {
 		return "", fmt.Errorf("chmod screenshot file: %w", err)
 	}
 	if err := os.Rename(tmpPath, absPath); err != nil {

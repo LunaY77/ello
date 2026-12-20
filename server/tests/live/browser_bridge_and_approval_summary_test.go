@@ -1574,9 +1574,11 @@ func TestL1BrowserPermissionsAndInlineApproval(t *testing.T) {
 }
 
 func findLocalHeadlessChromeForL1() string {
-	if envBin := strings.TrimSpace(os.Getenv("ELLO_HEADLESS_BROWSER_BIN")); envBin != "" {
-		if fi, err := os.Stat(envBin); err == nil && !fi.IsDir() {
-			return envBin
+	for _, envKey := range []string{"ELLO_HEADLESS_BROWSER_BIN", "ELLO_CHROME_BIN"} {
+		if envBin := strings.TrimSpace(os.Getenv(envKey)); envBin != "" {
+			if fi, err := os.Stat(envBin); err == nil && !fi.IsDir() {
+				return envBin
+			}
 		}
 	}
 	var candidates []string
@@ -1718,6 +1720,7 @@ func TestL1Issue355BrowserHandoffCLIAndWorkbenchLeases(t *testing.T) {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			_, _ = io.WriteString(w, `<!doctype html><html><head><title>Random Noise Canvas</title></head><body>
 <canvas id="c" width="320" height="240"></canvas>
+<button id="alert-btn" onclick="alert('hi-alert-355')">Alert</button>
 <script>
   const ctx = document.getElementById('c').getContext('2d');
   const img = ctx.createImageData(320, 240);
@@ -1758,26 +1761,29 @@ func TestL1Issue355BrowserHandoffCLIAndWorkbenchLeases(t *testing.T) {
 	}
 
 	var (
-		mu             sync.Mutex
-		turn           int
-		tabID          string
-		gotoCanvasOut  string
-		shotOuts       [3]string
-		resumeIdleOut  string
-		evalErrOut     string
-		downloadOut    string
-		checkoutOut    string
-		blockedOut     string
-		resumeOKOut    string
-		oneShotRunOut  string
-		listAfterOSOut string
-		tcpRunOut      string
-		tcpLeaseID     string
-		tcpPort        int
-		listLiveOut    string
-		cleanupOut     string
-		doneCh         = make(chan struct{})
-		doneOnce       sync.Once
+		mu              sync.Mutex
+		turn            int
+		tabID           string
+		gotoCanvasOut   string
+		shotOuts        [3]string
+		resumeIdleOut   string
+		evalErrOut      string
+		alertClickOut   string
+		alertDismissOut string
+		postAlertEval   string
+		downloadOut     string
+		checkoutOut     string
+		blockedOut      string
+		resumeOKOut     string
+		oneShotRunOut   string
+		listAfterOSOut  string
+		tcpRunOut       string
+		tcpLeaseID      string
+		tcpPort         int
+		listLiveOut     string
+		cleanupOut      string
+		doneCh          = make(chan struct{})
+		doneOnce        sync.Once
 	)
 
 	toolCallSSE := func(id, callID, cmd string) []byte {
@@ -1881,6 +1887,15 @@ func TestL1Issue355BrowserHandoffCLIAndWorkbenchLeases(t *testing.T) {
 		if out := extractToolOutput(reqPayload.Messages, "c_eval_err"); out != "" {
 			evalErrOut = out
 		}
+		if out := extractToolOutput(reqPayload.Messages, "c_alert_click"); out != "" {
+			alertClickOut = out
+		}
+		if out := extractToolOutput(reqPayload.Messages, "c_alert_dismiss"); out != "" {
+			alertDismissOut = out
+		}
+		if out := extractToolOutput(reqPayload.Messages, "c_post_alert"); out != "" {
+			postAlertEval = out
+		}
 		if out := extractToolOutput(reqPayload.Messages, "c_dl"); out != "" {
 			downloadOut = out
 		}
@@ -1928,7 +1943,7 @@ func TestL1Issue355BrowserHandoffCLIAndWorkbenchLeases(t *testing.T) {
 		// Step sequence: if Chrome is available run full browser + workbench checks;
 		// otherwise run workbench checks cleanly.
 		if !hasChrome {
-			curTurn += 11
+			curTurn += 14
 		}
 
 		switch curTurn {
@@ -1949,37 +1964,46 @@ func TestL1Issue355BrowserHandoffCLIAndWorkbenchLeases(t *testing.T) {
 			writeChunk(toolCallSSE("i-7", "c_eval_err", captureExitCmd(
 				fmt.Sprintf(`ello browser action --tab-id %s --action eval --value "console.error('eval-console-err-355'); nonExistentFn355()" --json`, tid))))
 		case 8:
-			writeChunk(toolCallSSE("i-8", "c_dl",
-				fmt.Sprintf(`ello browser action --tab-id %s --action goto --url "%s/download/report.csv" --json`, tid, site.URL)))
+			writeChunk(toolCallSSE("i-8", "c_alert_click",
+				fmt.Sprintf(`ello browser action --tab-id %s --action click --selector "#alert-btn" --timeout-ms 3000 --json`, tid)))
 		case 9:
-			writeChunk(toolCallSSE("i-9", "c_checkout", captureExitCmd(
-				fmt.Sprintf(`ello browser action --tab-id %s --action goto --url "%s/checkout" --json`, tid, site.URL))))
+			writeChunk(toolCallSSE("i-9", "c_alert_dismiss",
+				fmt.Sprintf(`ello browser action --tab-id %s --action dialog --value dismiss --timeout-ms 3000 --json`, tid)))
 		case 10:
-			writeChunk(toolCallSSE("i-10", "c_blocked", captureExitCmd(
-				fmt.Sprintf(`ello browser action --tab-id %s --action eval --value "1+1" --json`, tid))))
+			writeChunk(toolCallSSE("i-10", "c_post_alert",
+				fmt.Sprintf(`ello browser action --tab-id %s --action eval --value "1+1" --timeout-ms 3000 --json`, tid)))
 		case 11:
-			writeChunk(toolCallSSE("i-11", "c_resume_ok",
-				fmt.Sprintf(`ello browser handoff-resume --tab-id %s --action completed --json`, tid)))
+			writeChunk(toolCallSSE("i-11", "c_dl",
+				fmt.Sprintf(`ello browser action --tab-id %s --action goto --url "%s/download/report.csv" --json`, tid, site.URL)))
 		case 12:
+			writeChunk(toolCallSSE("i-12", "c_checkout", captureExitCmd(
+				fmt.Sprintf(`ello browser action --tab-id %s --action goto --url "%s/checkout" --json`, tid, site.URL))))
+		case 13:
+			writeChunk(toolCallSSE("i-13", "c_blocked", captureExitCmd(
+				fmt.Sprintf(`ello browser action --tab-id %s --action eval --value "1+1" --json`, tid))))
+		case 14:
+			writeChunk(toolCallSSE("i-14", "c_resume_ok",
+				fmt.Sprintf(`ello browser handoff-resume --tab-id %s --action completed --json`, tid)))
+		case 15:
 			osCmd := `printf 'ONESHOT_L1_OK\n'`
 			if runtime.GOOS == "windows" {
 				osCmd = `echo ONESHOT_L1_OK`
 			}
-			writeChunk(toolCallSSE("i-12", "c_os_run",
+			writeChunk(toolCallSSE("i-15", "c_os_run",
 				fmt.Sprintf(`ello space terminal run --name oneshot-l1 --cmd %q --wait-pattern ONESHOT_L1_OK --lease session --json`, osCmd)))
-		case 13:
+		case 16:
 			sleepThenList := fmt.Sprintf(`sleep 0.3 && %q -fetch-list`, listenerBin)
 			if runtime.GOOS == "windows" {
 				sleepThenList = fmt.Sprintf(`ping -n 2 127.0.0.1 >nul && %q -fetch-list`, listenerBin)
 			}
-			writeChunk(toolCallSSE("i-13", "c_os_list", sleepThenList))
-		case 14:
-			writeChunk(toolCallSSE("i-14", "c_tcp_run",
+			writeChunk(toolCallSSE("i-16", "c_os_list", sleepThenList))
+		case 17:
+			writeChunk(toolCallSSE("i-17", "c_tcp_run",
 				fmt.Sprintf(`ello space terminal run --name tcp-l1 --cmd %q --wait-pattern "LIVE_LISTEN_PORT=[0-9]+" --lease session --json`, listenerBin)))
-		case 15:
-			writeChunk(toolCallSSE("i-15", "c_tcp_list", fmt.Sprintf(`%q -fetch-list`, listenerBin)))
-		case 16:
-			writeChunk(toolCallSSE("i-16", "c_tcp_clean", fmt.Sprintf(`ello space cleanup --lease-id %s --json`, lid)))
+		case 18:
+			writeChunk(toolCallSSE("i-18", "c_tcp_list", fmt.Sprintf(`%q -fetch-list`, listenerBin)))
+		case 19:
+			writeChunk(toolCallSSE("i-19", "c_tcp_clean", fmt.Sprintf(`ello space cleanup --lease-id %s --json`, lid)))
 		default:
 			doneOnce.Do(func() { close(doneCh) })
 			writeChunk(stopSSE("i-done", "issue-355-l1-complete"))
@@ -2057,6 +2081,9 @@ func TestL1Issue355BrowserHandoffCLIAndWorkbenchLeases(t *testing.T) {
 	gotShots := shotOuts
 	gotResumeIdle := resumeIdleOut
 	gotEvalErr := evalErrOut
+	gotAlertClick := alertClickOut
+	gotAlertDismiss := alertDismissOut
+	gotPostAlert := postAlertEval
 	gotDownload := downloadOut
 	gotCheckout := checkoutOut
 	gotBlocked := blockedOut
@@ -2126,6 +2153,19 @@ func TestL1Issue355BrowserHandoffCLIAndWorkbenchLeases(t *testing.T) {
 		}
 		if len(evalEnv.Data.Effects.ConsoleErrors) == 0 {
 			t.Fatalf("expected non-empty effects.console_errors, got %+v", evalEnv)
+		}
+
+		// 3b. Clicking an alert() button must short-circuit with effects.dialogs without
+		//     deadlocking, action=dialog dismiss must immediately unblock the page, and
+		//     a follow-up eval must succeed cleanly.
+		if !strings.Contains(gotAlertClick, "hi-alert-355") || (!strings.Contains(gotAlertClick, `"ok": true`) && !strings.Contains(gotAlertClick, `"ok":true`)) {
+			t.Fatalf("alert() click must succeed immediately with effects.dialogs, got:\n%s", gotAlertClick)
+		}
+		if !strings.Contains(gotAlertDismiss, "Handled dialog: dismiss") || (!strings.Contains(gotAlertDismiss, `"ok": true`) && !strings.Contains(gotAlertDismiss, `"ok":true`)) {
+			t.Fatalf("action=dialog dismiss must immediately unblock page, got:\n%s", gotAlertDismiss)
+		}
+		if !strings.Contains(gotPostAlert, `"output": "2"`) && !strings.Contains(gotPostAlert, `"output":"2"`) {
+			t.Fatalf("post-dialog eval 1+1 failed to return 2:\n%s", gotPostAlert)
 		}
 
 		// 4. Download goto did NOT pollute tab.url and captured download attribution with initiated_by_bot_name.

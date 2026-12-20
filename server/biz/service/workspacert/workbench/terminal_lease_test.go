@@ -135,6 +135,47 @@ func TestWorkbenchTerminalReadWaitKillAndAutoLeaseReconcile(t *testing.T) {
 		t.Fatalf("expected one-shot WaitExit lease to auto-release, got %+v", waitExitRes)
 	}
 
+	// 1b. WaitExit combined with WaitPort or WaitHTTP must fail with 422 ValidationError,
+	//     and WaitExit with an unmatched WaitPattern must fail with WorkbenchProbeFailed.
+	badPort := 54321
+	if _, err := wb.TerminalRun(ctx, caller, SpaceTerminalRunRequest{
+		Cmd:      buildOneShotCmd("NOOP", 0),
+		WaitExit: true,
+		WaitPort: &badPort,
+	}); !errors.Is(err, errno.ValidationError) {
+		t.Fatalf("expected ValidationError for TerminalRun WaitExit+WaitPort, got %v", err)
+	}
+	if _, err := wb.TerminalRun(ctx, caller, SpaceTerminalRunRequest{
+		Cmd:      buildOneShotCmd("NOOP", 0),
+		WaitExit: true,
+		WaitHTTP: "http://127.0.0.1:54321/health",
+	}); !errors.Is(err, errno.ValidationError) {
+		t.Fatalf("expected ValidationError for TerminalRun WaitExit+WaitHTTP, got %v", err)
+	}
+	if _, err := wb.TerminalWait(ctx, caller, SpaceTerminalWaitRequest{
+		TerminalID: waitExitRes.TerminalID,
+		WaitExit:   true,
+		WaitPort:   &badPort,
+	}); !errors.Is(err, errno.ValidationError) {
+		t.Fatalf("expected ValidationError for TerminalWait WaitExit+WaitPort, got %v", err)
+	}
+	if _, err := wb.TerminalRun(ctx, caller, SpaceTerminalRunRequest{
+		Cmd:         buildOneShotCmd("ONLY_OTHER_TEXT", 0),
+		Name:        "unmatched-wait-exit",
+		WaitExit:    true,
+		WaitPattern: "MUST_MATCH_THIS_REGEX",
+		Timeout:     10 * time.Second,
+	}); !errors.Is(err, errno.WorkbenchProbeFailed) {
+		t.Fatalf("expected WorkbenchProbeFailed when WaitExit exits without matching WaitPattern, got %v", err)
+	}
+	if _, err := wb.TerminalWait(ctx, caller, SpaceTerminalWaitRequest{
+		TerminalID:  waitExitRes.TerminalID,
+		WaitExit:    true,
+		WaitPattern: "NEVER_PRESENT_IN_REAPED_TAIL",
+	}); !errors.Is(err, errno.WorkbenchProbeFailed) {
+		t.Fatalf("expected WorkbenchProbeFailed for reaped TerminalWait with unmatched WaitPattern, got %v", err)
+	}
+
 	// TerminalRead works even after auto-release and redacts secrets + enforces 403 cross-scope.
 	readExited, err := wb.TerminalRead(ctx, caller, SpaceTerminalReadRequest{
 		TerminalID: waitExitRes.TerminalID,
