@@ -1,6 +1,6 @@
 # 本机 Internal Agent Bridge 与零依赖 `ello` CLI 架构
 
-本篇定义外部与内置 Agent 运行期安全回调控制面的双层物理隔离架构：独立回环监听器上的 **42 条 `/internal/v1/*` 内部路由**、单次 Run 专属 `ELLO_RUN_TOKEN`（`ert_*`）签发与最小环境变量注入表、`SlotReleaser` 同步等待期并发槽释放协议，以及零服务端依赖的独立 `ello` CLI（17 命令组 / 54 条可执行子命令）与自纠错错误信封。源码位于 `idl/internal/*.proto`、`server/biz/app/`、`server/biz/{router,handler}/agentbridge/` 与 `cli/`。关联阅读：[控制面架构](./control-plane.md) · [多引擎执行协议](./harness-protocols.md) · [跨 Bot 邮箱与 Swarm 编排](../product/10-mailbox-and-swarm-orchestration.md)。
+本篇定义外部与内置 Agent 运行期安全回调控制面的双层物理隔离架构：独立回环监听器上的 **57 条 `/internal/v1/*` 内部路由**、单次 Run 专属 `ELLO_RUN_TOKEN`（`ert_*`）签发与最小环境变量注入表、`SlotReleaser` 同步等待期并发槽释放协议，以及零服务端依赖的独立 `ello` CLI（17 命令组 / 73 条可执行子命令）与自纠错错误信封。源码位于 `idl/internal/*.proto`、`server/biz/app/`、`server/biz/{router,handler}/agentbridge/` 与 `cli/`。关联阅读：[控制面架构](./control-plane.md) · [多引擎执行协议](./harness-protocols.md) · [跨 Bot 邮箱与 Swarm 编排](../product/10-mailbox-and-swarm-orchestration.md)。
 
 ---
 
@@ -17,8 +17,8 @@ flowchart LR
     end
 
     subgraph Daemon["ello-server 守护进程 (server/biz/app/)"]
-        InternalHertz["独立 Internal Agent Bridge Hertz\n默认 127.0.0.1:0 或 0600 unix://\n42 条 /internal/v1/* 路由 · BindModeLoopback"]
-        PublicHertz["公开控制面 Hertz (127.0.0.1:18421)\n159 条 /v1/* 路径 / 208 个操作 · 0 条 /internal/"]
+        InternalHertz["独立 Internal Agent Bridge Hertz\n默认 127.0.0.1:0 或 0600 unix://\n57 条 /internal/v1/* 路由 · BindModeLoopback"]
+        PublicHertz["公开控制面 Hertz (127.0.0.1:18421)\n161 条 /v1/* 路径 / 211 个操作 · 0 条 /internal/"]
         TokStore["RunTokenStore (SHA-256 哈希内存表)\n绑定不可变 {RunID, SessionID, BotID, ProjectID}"]
         Services["受作用域约束的领域服务\n(workitem / memory / mailbox / swarm / workbench / browser)"]
     end
@@ -80,26 +80,26 @@ sequenceDiagram
 
 ---
 
-## 4. 全部 42 条 `/internal/v1/*` 内部路由与 54 条 `ello` 子命令全景
+## 4. 全部 57 条 `/internal/v1/*` 内部路由与 73 条 `ello` 子命令全景
 
-### 4.1 4 份内部 Protobuf 契约（共 42 条路由）
+### 4.1 4 份内部 Protobuf 契约（共 57 条路由）
 
 | 内部契约文件 | 路由数 | 精确 HTTP 方法与 `/internal/v1/*` 路径清单 |
 | :--- | :---: | :--- |
-| **`idl/internal/agent_bridge.proto`** | **27** | • **自省与 Bot 提案 (5)**：`GET /whoami`、`GET /session`、`GET /bots`、`POST /bots/offer`、`GET /bots/offers/:offer_id`<br>• **提问拍板 (2)**：`POST /ask`（支持 `item_id` 与 `--wait`）、`GET /ask`<br>• **工作项与共享 (7)**：`GET /items`、`POST /items`、`GET /items/:item_id`、`PATCH /items/:item_id`、`POST /items/:item_id/comments`、`POST /items/:item_id/links`、`POST /items/:item_id/share`<br>• **两层记忆 (3)**：`POST /memory/read`、`POST /memory/search`、`POST /memory/write`（仅 `bot \| project` 两层）<br>• **Bot Space 自动铺场 (6)**：`POST /workbench/browser/open`、`POST /workbench/file/open`、`POST /workbench/terminal/run`、`POST /workbench/stage`、`GET /workbench/list`、`POST /workbench/cleanup`<br>• **Git Worktree 协作 (4)**：`GET /worktree`、`POST /worktree/create`、`POST /worktree/handover`、`POST /worktree/release` |
+| **`idl/internal/agent_bridge.proto`** | **41** | • **自省、Bot 提案与人设 (9)**：`GET /whoami`、`GET /session`、`GET /bots`、`GET /bots/soul`、`POST /bots/soul/propose`、`POST /bots/offer`、`GET /bots/offers`、`GET /bots/offers/:offer_id`、`POST /bots/offers/:offer_id/cancel`<br>• **提问拍板 (3)**：`POST /ask`（支持 `item_id` 与 `--wait`）、`GET /ask`、`POST /ask/:inbox_item_id/cancel`<br>• **工作项、附件与共享 (10)**：`GET /items`、`POST /items`、`GET /items/:item_id`、`PATCH /items/:item_id`、`DELETE /items/:item_id`、`POST /items/:item_id/comments`、`POST /items/:item_id/links`、`GET /items/:item_id/attachments/:attachment_id`、`POST /items/:item_id/share`、`DELETE /items/:item_id/share/:bot_id`<br>• **两层记忆 (5)**：`GET /memory`、`POST /memory/read`、`POST /memory/search`、`POST /memory/write`、`POST /memory/delete`（仅 `bot \| project` 两层）<br>• **Bot Space 终端生命周期与铺场 (9)**：`POST /workbench/browser/open`、`POST /workbench/file/open`、`POST /workbench/terminal/run`、`GET /workbench/terminal/read`、`POST /workbench/terminal/wait`、`POST /workbench/terminal/kill`、`POST /workbench/stage`、`GET /workbench/list`、`POST /workbench/cleanup`<br>• **项目枚举与 Git Worktree 协作 (5)**：`GET /projects`、`GET /worktree`、`POST /worktree/create`、`POST /worktree/handover`、`POST /worktree/release` |
 | **`idl/internal/automation_bridge.proto`** | **1** | • **受管浏览器统一动作入口 (1)**：`POST /browser/:action`（分发 `profiles`、`tabs`、`open`、`snapshot`、`action`、`batch`、`close`、`handoff-resume`） |
-| **`idl/internal/connector_bridge.proto`** | **4** | • **GitHub 诊断与按需 PR 监听 (4)**：`GET /github/status`、`GET /github/pr`、`POST /github/watch-pr`、`DELETE /github/watch-pr/:wait_id` |
+| **`idl/internal/connector_bridge.proto`** | **5** | • **GitHub 诊断、按需 PR 监听与自查审计 (5)**：`GET /github/status`、`GET /github/pr`、`POST /github/watch-pr`、`DELETE /github/watch-pr/:wait_id`、`GET /github/audit` |
 | **`idl/internal/orchestrate_bridge.proto`** | **10** | • **Swarm 任务编排 (6)**：`POST /swarm/spawn`、`POST /swarm/status`、`POST /swarm/reassign`、`POST /swarm/submit`、`POST /swarm/review`、`POST /swarm/complete`<br>• **跨 Bot 邮箱 (4)**：`POST /mail/send`、`POST /mail/ask`、`POST /mail/inbox`、`POST /mail/reply` |
 
-### 4.2 独立 `ello` CLI 17 命令组 / 54 条可执行子命令分类表
+### 4.2 独立 `ello` CLI 17 命令组 / 73 条可执行子命令分类表
 
-`cli/` 编译产出的独立 `ello` 二进制刻意剔除了 `serve` 与 `db migrate`，共注册 **17 个顶层命令组、54 条可执行子命令**，按凭据通道分为三类：
+`cli/` 编译产出的独立 `ello` 二进制刻意剔除了 `serve` 与 `db migrate`，共注册 **17 个顶层命令组、73 条可执行子命令**，按凭据通道分为三类：
 
 | 通道分类 | 命令组与完整可执行子命令清单 | 鉴权与寻址行为 |
 | :--- | :--- | :--- |
-| **本地与公开控制面（6 条）** | `version`、`token`、`config check`、`doctor`、`devices list`、`devices revoke <id>` | 优先读 `~/.ello/run/server.json` 发现本机 `18421` 活跃端点；独立人类终端下自动读取 `~/.ello/api.token` 访问公开 `/v1/*` |
-| **双模自适应（5 条）** | `bot list`、`bot create`（人类直建 vs Agent `--offer`）、`bot offer status <offer_id>`、`worktree list`、`browser profiles` | 处于 Agent Run 环境（`hasBridgeConfig == true`）时优先走 `/internal/v1/*`；独立人类终端下自动回退公开 `/v1/*` |
-| **Internal Bridge 专属（43 条）** | • **自省 (2)**：`whoami`、`session show`<br>• **提问与记忆 (5)**：`ask`、`ask list`、`memory search`、`memory read`、`memory write`<br>• **工作项 (6)**：`items list`、`items show`、`items create`、`items update`、`items done`、`items share`<br>• **工作树写操作 (3)**：`worktree create`、`worktree release`、`worktree handover`<br>• **工作台铺场 (6)**：`space terminal run`、`space browser open`、`space file open`、`space stage`、`space list`、`space cleanup`<br>• **浏览器操控 (7)**：`browser tabs`、`browser open`、`browser snapshot`、`browser action`、`browser batch`、`browser close`、`browser handoff-resume`<br>• **Swarm 编排 (6)**：`swarm spawn`、`swarm status`、`swarm reassign`、`swarm submit`、`swarm review`、`swarm complete`<br>• **跨 Bot 邮箱 (4)**：`mail send`、`mail ask`、`mail inbox`、`mail reply`<br>• **GitHub 协作 (4)**：`github status`、`github pr-view`、`github watch-pr`、`github unwatch` | 强制要求本机 `ELLO_INTERNAL_URL` + `ELLO_RUN_TOKEN`（或 `ELLO_RUN_AUTH_FILE`），缺省返回 `MISSING_BRIDGE_CREDENTIALS` 引导提示 |
+| **本地与公开控制面（9 条，仅宿主机令牌可用）** | `version`、`token`、`config check`、`doctor`、`devices list`、`devices revoke <id>`、`bot delete <id_or_name>`、`github policy show`、`github policy set` | 优先读 `~/.ello/run/server.json` 发现本机 `18421` 活跃端点；独立人类终端下自动读取 `~/.ello/api.token` 访问公开 `/v1/*`；在 Agent 运行期内调用 `bot delete` 或 `github policy` 必返 `HOST_TOKEN_REQUIRED` / `403` |
+| **双模自适应（13 条）** | `bot list`、`items list`、`items show`、`items create`、`items update`、`items done`、`items comment`、`items progress`、`items attachment get`、`items delete`、`worktree list`、`browser profiles`、`github audit` | 处于 Agent Run 环境（`hasBridgeConfig == true`）时优先走 `/internal/v1/*`（例如 `items delete` 仅限删除自身创建的条目、`github audit` 仅查自身记录）；独立人类终端下自动回退公开 `/v1/*` |
+| **Internal Bridge 专属（51 条）** | • **自省 (2)**：`whoami`、`session show`<br>• **Bot 提案与人设 (6)**：`bot create --offer`、`bot offer status`、`bot offer list`、`bot offer cancel`、`bot soul show`、`bot soul propose-edit`<br>• **工作项共享 (2)**：`items share`、`items unshare`<br>• **提问与记忆 (8)**：`ask`、`ask list`、`ask cancel`、`memory list`、`memory search`、`memory read`、`memory write`、`memory delete`<br>• **工作树写操作 (3)**：`worktree create`、`worktree release`、`worktree handover`<br>• **工作台终端与铺场 (9)**：`space terminal run`、`space terminal read`、`space terminal wait`、`space terminal kill`、`space browser open`、`space file open`、`space stage`、`space list`、`space cleanup`<br>• **浏览器操控 (7)**：`browser tabs`、`browser open`、`browser snapshot`、`browser action`、`browser batch`、`browser close`、`browser handoff-resume`<br>• **Swarm 编排 (6)**：`swarm spawn`、`swarm status`、`swarm reassign`、`swarm submit`、`swarm review`、`swarm complete`<br>• **跨 Bot 邮箱 (4)**：`mail send`、`mail ask`、`mail inbox`、`mail reply`<br>• **GitHub 协作 (4)**：`github status`、`github pr-view`、`github watch-pr`、`github unwatch` | 强制要求本机 `ELLO_INTERNAL_URL` + `ELLO_RUN_TOKEN`（或 `ELLO_RUN_AUTH_FILE`），缺省返回 `MISSING_BRIDGE_CREDENTIALS` 引导提示 |
 
 ---
 
@@ -114,9 +114,9 @@ sequenceDiagram
    ```json
    {
      "ok": false,
-     "error_code": "VALIDATION_ERROR",
-     "message": "scope must be bot or project",
-     "usage_hint": "ello memory write --name '<topic>' --description '<summary>' --type <user|feedback|project|reference> [--scope bot|project] --body '<markdown>' --json"
+     "error_code": "INVALID_REQUEST",
+     "message": "Memory scope 'personal' is not supported; use 'bot' or 'project'.",
+     "usage_hint": "ello memory write --topic '<topic>' (--content '<md>' | --content-file <path> | --stdin) [--expected-revision '<rev>'] [--scope bot|project] --json"
    }
    ```
 3. **惰性凭据解析防 `--help` 泄密**：Cobra 在打印 `--help` 时会把非空的 Flag 默认值直接印到 `stdout`。因此 `--token` 与 `--internal-token` 注册时默认值固定为空字符串 `""`，所有环境变量与文件凭据一律在命令真正执行时由 `cliRuntime` 惰性读取。

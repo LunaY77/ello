@@ -9,7 +9,7 @@
 - **Swarm 任务编排（`ello swarm`）**：面向总控拆解并行子任务（`spawn` / DAG 依赖）、独占工作树租约（`worktree_leases`）、超时改派防旧结果覆盖（`active_dispatch_id` Fencing）、机器命令验收（`VerificationReceipt`）与独立第三方复审（`review`）。
 
 **功能范围**：
-- **本次覆盖**：6 类邮箱消息与防回声循环机制、隔离委派会话路由与左侧栏 `← <sourceBot>` 展示、同会话 `80ms` 合批 `[mail:batch count=N]` 唤醒与前端多封拆条解包、`ello mail ask --wait` `180s` 并发槽释放（`ReleaseLLMSlot`）与目标阻塞诊断、Swarm 任务/派发双层状态机与单调令牌防覆盖、统一前缀的 `worktree_leases` 互斥锁、DAG 下游就绪自动派发与 Coordinator 完工自动唤醒、结构化验收回执与独立复审、以及 `ItemDetailView` 内的轻量状态投影与点击跳会话。
+- **本次覆盖**：6 类邮箱消息与防回声循环机制（`status` 与 `--wake=false` 静默落库零幽灵委派会话、调度器已注入会话的邮件与任务回执自动标 `consumed` 零收件箱重复滞留）、隔离委派会话路由与左侧栏 `← <sourceBot>` 展示、同会话 `80ms` 合批 `[mail:batch count=N]` 唤醒与前端多封拆条解包、对话流 `N updates` 统一活动流（`session.activity` `mail`/`swarm` 域）、`ello mail ask --wait` `180s` 并发槽释放（`ReleaseLLMSlot`）与目标阻塞诊断、Swarm 任务/派发双层状态机、默认拦截 `tools_config.terminal == false`（`422 SWARM_TARGET_TERMINAL_DISABLED`，纯只读问答需显式 `--allow-no-terminal`）、统一前缀的 `worktree_leases` 互斥锁、DAG 下游就绪自动派发与 Coordinator 完工自动唤醒、结构化验收回执与独立复审、以及 `ItemDetailView` 内的轻量状态投影与点击跳会话。
 - **明确不做**：独立的节点连线拓扑大画布或专门的 Swarm 管理大页面、已删除的多 Bot 自由群聊室、状态汇报自动唤醒对方导致的客套死循环、以及允许执行者绕过验收门禁或自行审核本人产出。
 
 ---
@@ -23,8 +23,9 @@
 1. **隔离委派会话与左栏动态浮出**：
    - 当 `lead` 向 `developer` 发送 `task`、`question`、`handoff` 或派发 Swarm 任务时，系统默认在 `developer` 名下复用或创建一条 `session_kind = 'delegation'` 的隔离委派会话（自动继承源项目的 `project_id` 与目标 `worktree_id`），绝不把子任务上下文混入 `developer` 与人类长期交流的 `Home` 主会话。
    - 委派会话处于活跃运行或已在工作台打开时，自动浮现在左侧栏 `developer` 下方，并在标题右侧标注来源 `← lead`（全链路采用纯 Bot 单名，零 `@` 前缀）；关闭非活跃标签后自动退回右侧栏 `会话` 历史列表。
-2. **对话流无框 `DelegationStreamRow` 与合批展开**：
-   - 单封 `[mail:<kind>]`、`[swarm:task]`（均携带完整 `from`、`from_bot_id`、`from_session_id`）及 `80ms` 合批 `[mail:batch count=N]` 唤醒消息进入前端后，由 `event-input` 解析器拆解为干净的无外框流式行，彻底隐藏底层机器头、`msg_id`、`---` 分隔符与原始 JSON。
+2. **对话流无框 `DelegationStreamRow`、`N updates` 活动流与合批展开**：
+   - 单封 `[mail:<kind>]`、`[swarm:task]`（均携带完整 `from`、`from_bot_id`、`from_session_id`）及 `80ms` 合批 `[mail:batch count=N]` 唤醒消息进入目标会话后，由 `event-input` 解析器拆解为干净的无外框流式行，彻底隐藏底层机器头、`msg_id`、`---` 分隔符与原始 JSON；同时主发起会话中通过 `session.activity` 统一写入结构化 `mail` / `swarm` 事件并渲染为折叠式 `N updates` 活动流（附最新状态摘要与直跳链接）。
+   - **已注入邮件自动 `consumed`**：调度器一旦将邮箱消息、Swarm 派发指令或完工回执成功注入目标会话流/队列，服务端立即在同一链路中标记 `status = 'consumed'`（记录 `delivered_at` 与 `consumed_at`），避免同一封消息在 `ello mail inbox` 重复滞留。
    - **交互分区**：点击发件人头像或名称直接跳转到发起该消息的源会话（`from_session_id`）对应位置；点击该行其余区域原地展开完整任务指令或多封合批来信明细。
    - **人类随时介入**：每条委派会话均配备完整可用的底部 `Composer`，人类可在任意时刻直接向正在执行子任务的 Worker 补充指令或纠偏。
 
@@ -180,7 +181,7 @@ erDiagram
 | `handoff` | 是 | **允许** | 是（上限 6） | 将阶段性成果与后续职责完整移交下一角色推进 |
 | `reply` | 是 | **禁止** | 是（上限 6） | 对 `question` / `task` / `handoff` 的正式回信（防二次回复乒乓） |
 | `broadcast` | 是（可 `--wake=false`） | **禁止** | 是（上限 6） | 向同协作组广播契约冻结或基线变更通知 |
-| `status` | **永不唤醒** | **禁止** | 否 | 静默写入阶段性进展备忘（`mail send` 默认类型，零额外 Token 消耗） |
+| `status` | **永不唤醒（零幽灵子会话）** | **禁止** | 否 | 静默持久化阶段性进展备忘（`mail send` 默认类型，搭配 `--wake=false` 时不创建空委派子会话、零额外 Token 消耗） |
 
 ### 4.3 核心领域不变量
 
@@ -188,7 +189,8 @@ erDiagram
 2. **工作树独占租约一致性**：`persistSpawnedTask` 事务内与 `WorktreeBridge.AcquireLease` 统一采用 `dispatch:<dispatch_id>` 作为 `holder_key`（会话级直持采用 `session:<session_id>`），部分唯一索引 `WHERE mode = 'exclusive'` 从数据库层保证同一工作树同一时刻最多只有 1 个独占写者；自动新建子工作树强制启用 `CreateBranch: true`，任务进入任意终态或发生 `reassign` 时原子释放旧租约。
 3. **自动只读共享与反向关单保护**：`swarm spawn --work-item <id>` 对非该工作项负责人的目标 Worker 自动授予 `work_item_shares(access_level='read')`（若已有 `write` 权限则保留不降级）；当工作项名下仍存在未完成或未通过 `verification_policy` 的关联 Swarm 任务时，拒绝将该工作项流转为 `done`。
 4. **干净环境校验与禁止自审**：验收命令不经 Shell 解释器直接执行，强制剥离宿主凭据环境变量并要求 Git 工作区无未提交脏改动（默认超时 `300s`）；启用独立复审策略时，`reviewer_bot_id` 严禁等于该任务的执行者 `assigned_bot_id` 或发起者 `origin_bot_id`。
-5. **阻塞透视凭据脱敏**：`mail ask` 与 `swarm status` 返回的 `pending_approvals` 摘要（单目标上限 `20` 条、单条上限 `240` 字符）必须先经过 `SecretRedactor` 清洗并折叠多行空白，严禁跨 Bot 泄露命令行中的密钥或令牌原文。
+5. **目标 Bot 终端能力预检不变量**：`ello swarm spawn` 默认拒绝把任务派发给 `tools_config.terminal == false` 的目标 Bot（直接返回 **`422 SWARM_TARGET_TERMINAL_DISABLED`**），防止无命令执行权限的 Bot 接单后无法跑测试或调 `ello` CLI；纯只读问答或文本总结场景必须显式传入 `--allow-no-terminal`（写入 `spec.allow_no_terminal = true`）方才放行。
+6. **阻塞透视凭据脱敏**：`mail ask` 与 `swarm status` 返回的 `pending_approvals` 摘要（单目标上限 `20` 条、单条上限 `240` 字符）必须先经过 `SecretRedactor` 清洗并折叠多行空白，严禁跨 Bot 泄露命令行中的密钥或令牌原文。
 
 ---
 
@@ -232,20 +234,23 @@ ello mail ask \
   --timeout 180 \
   --json
 
-# 2. 发送交接邮件或对收到的提问回信（--text 模式输出完整消息 ID、目标与状态摘要）
+# 2. 发送交接邮件或静默状态备忘（status --wake=false 不建幽灵子会话；已注入会话邮件自动标 consumed）
 ello mail send --to reviewer --kind handoff --body 'PR #42 本地校验已通过，请接手审查。' --json
+ello mail send --to lead --kind status --wake=false --body '本地单测已通过，准备提 PR。' --json
 ello mail reply --to-msg bmsg_01JFD... --body '由部分唯一索引 idx_worktree_leases_exclusive 保证。' --json
 ello mail inbox [--consume] [--limit 50] [--json|--text]
 
 # 3. 派发带工作项绑定、新建隔离工作树、DAG 前置依赖与机器验收门禁的 Swarm 任务
+# （目标 Bot 若禁用 terminal 默认返 422 SWARM_TARGET_TERMINAL_DISABLED；纯只读问答显式加 --allow-no-terminal）
 ello swarm spawn \
   --to developer \
   --title '实现 StageReadyBanner 全局 SSE 广播' \
   --work-item witem_01JFD... \
   --worktree-mode new_child \
   --depends-on stask_01JFC... \
-  --verification-policy-json '{"command":"go test -race ./biz/service/workspacert/...","require_clean_git":true,"require_independent_review":true}' \
+  --verification-policy '{"command":"go test -race ./biz/service/workspacert/...","require_clean_git":true,"require_independent_review":true}' \
   --max-attempts 3 \
+  [--allow-no-terminal] \
   --json
 
 # 4. 巡检任务进展与阻塞点、超时改派、提交结构化交接单与独立复审

@@ -4,8 +4,8 @@ Ello 是面向软件研发与多 Agent 协作的 AI-Native 工作台，基于 **
 
 ## 核心运行形态
 
-- **有状态控制面守护进程（`ello-server`）**：默认使用 `~/.ello` 数据目录并监听 `http://127.0.0.1:18421`（启动就绪后自动发布 `~/.ello/run/server.json`），提供 `/v1/*` 公开 HTTP REST（159 条路径 / 208 个操作）、Global Delta SSE、Per-Session SSE、真 PTY 与宿主桥接 WebSocket、43 张 SQLite 控制表 + JSONL v4 会话日志双存储，以及 `db migrate`、`devices`、`telemetry export` 等本地运维子命令（详见 [控制面与服务架构](docs/backend/control-plane.md)）。
-- **独立命令行工具（`ello`）**：`cli/` 独立 Go 模块编译的轻量客户端二进制（零 `server/` 依赖、默认 `--json`、非 TTY 洁净输出），内置 **54 条可执行子命令**，通过回环 HTTP、HTTPS 或 `unix://` UDS 对接公开控制面与本机 Internal Agent Bridge（42 条内部路由），供人类开发者与运行中的 Agent 直接调用（详见 [`skills/ello/SKILL.md`](skills/ello/SKILL.md)）。
+- **有状态控制面守护进程（`ello-server`）**：默认使用 `~/.ello` 数据目录并监听 `http://127.0.0.1:18421`（启动就绪后自动发布 `~/.ello/run/server.json`），提供 `/v1/*` 公开 HTTP REST（161 条路径 / 211 个操作）、Global Delta SSE、Per-Session SSE、真 PTY 与宿主桥接 WebSocket、44 张 SQLite 控制表 + JSONL v4 会话日志双存储，以及 `db migrate`、`devices`、`telemetry export` 等本地运维子命令（详见 [控制面与服务架构](docs/backend/control-plane.md)）。
+- **独立命令行工具（`ello`）**：`cli/` 独立 Go 模块编译的轻量客户端二进制（零 `server/` 依赖、默认 `--json`、非 TTY 洁净输出），内置 **73 条可执行子命令**，通过回环 HTTP、HTTPS 或 `unix://` UDS 对接公开控制面与本机 Internal Agent Bridge（57 条内部路由），供人类开发者与运行中的 Agent 直接调用（详见 [`skills/ello/SKILL.md`](skills/ello/SKILL.md)）。
 - **无状态跨主机执行节点（`ello-node`）**：零 SQLite / Hertz / `biz/dal` 依赖的独立二进制，通过 `ello://pair` 安全配对后建立反向 `WS /v1/hosts/bridge` 长连接，在远端主机受控执行终端、文件监听与子进程任务。
 - **Electron 40 桌面端与 Web 控制台（`client/`）**：由 `@ello/desktop-contract`、`@ello/desktop-electron`（`extraResources` 仅内置 `ello-server` 与 `ello`，启动自动探测 `run/server.json` 或拉起内置 `ello-server`）与 `@ello/app`（React 19 + React Compiler 1.0）三包组成（详见 [`client/README.md`](client/README.md)）。
 
@@ -75,7 +75,7 @@ pnpm --dir client --filter @ello/app dev
 
 - [**全仓文档总导航（`docs/README.md`）**](docs/README.md)：**纵向 `docs/product/01..13` 全栈业务模块定稿规范 + 横向 19 篇技术基础设施**双轨地图与速查表。
 - [本地快速上手、服务发现与排障指南](docs/guides/getting-started-and-troubleshooting.md)：环境准备、`run/server.json` 服务发现、四引擎配置与高频故障排查。
-- [系统总览与宏观架构](docs/architecture/overview.md)：三二进制进程拓扑、43 张 SQLite 控制表 + JSONL v4 双存储分工与容灾恢复。
+- [系统总览与宏观架构](docs/architecture/overview.md)：三二进制进程拓扑、44 张 SQLite 控制表 + JSONL v4 双存储分工与容灾恢复。
 - [Go 后端与 CLI 工程规范](server/AGENTS.md) · [Client 开发规范](client/AGENTS.md)：跨端分层红线、子包内聚规范与状态边界。
 - [桌面端设计规范（`DESIGN.md`）](DESIGN.md)：95% 中性灰阶原则、Light/Dark 语义 Token、5 条视觉硬禁令与 Emil 动效覆盖曲线。
 - [全仓开发约束（`AGENTS.md`）](AGENTS.md)：架构北极星、提交规范与 L1/L2/L3 三层真机验证标准。

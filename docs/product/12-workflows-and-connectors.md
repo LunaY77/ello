@@ -9,7 +9,7 @@
 - **入站三级默认拒绝门卫 vs 可靠外发 `Outbox`**：外部平台（飞书、GitHub）入站消息必须依次通过 `白名单（Whitelist） -> Bot 授权（Bot ACL） -> 会话路由` 三道校验，且对非 Owner 外部触发事件强制附加 `EventTrustContext` 防提示词注入隔离头；所有对外回复与汇报统一写入持久化 `outbox_items`，经脱敏、分段、幂等去重与后台指数退避重试安全送达。
 
 **功能范围**：
-- **本次覆盖**：4 类工作流触发器、无壳 `precheck_cmd` AST 前置过滤、订阅制外部 CLI 频控合规护栏、会话真实完赛状态与耗时回写、新建/编辑工作流外发接收人（`target_peer_id`）配置、GitHub Webhook 防注入 `EventTrustContext`、本地无公网模式下 `ello github watch-pr` 按需 `ETag 304` 免配额轮询与原会话唤醒、工作流页「等待中（一次）」列表查看与取消、飞书与 GitHub 双连接器（移除 QQ/Slack/Webhook 三个未实现的幽灵连接器预设）、服务启动自动重连已启用连接器、飞书白名单入站 `@Bot`/默认 Bot 双向对话路由、以及 `Outbox` 后台定时重试与会话内失败重试/确认已送达处理。
+- **本次覆盖**：4 类工作流触发器、无壳 `precheck_cmd` AST 前置过滤、订阅制外部 CLI 频控合规护栏、会话真实完赛状态与耗时回写、新建/编辑工作流外发接收人（`target_peer_id`）配置、GitHub 按 Bot 粒度凭据授权（`all` / `allowlist`）与五列调用审计日志表（`connector_audit_logs`）、GitHub Webhook 防注入 `EventTrustContext`、本地无公网模式下 `ello github watch-pr` 按需 `ETag 304` 免配额轮询与原会话唤醒、工作流页「等待中（一次）」列表查看与取消、飞书与 GitHub 双连接器（移除 QQ/Slack/Webhook 三个未实现的幽灵连接器预设）、服务启动自动重连已启用连接器、飞书白名单入站 `@Bot`/默认 Bot 双向对话路由、以及 `Outbox` 后台定时重试与会话内失败重试/确认已送达处理。
 - **明确不做**：拖拽式图形化节点编排画布、无鉴权开放公网任意脚本执行 Webhook、未注册后端适配器的 QQ/Slack/通用 Webhook 空壳卡片、以及允许 Agent 经 GitHub 连接器执行 `pr merge`、删库或直推受保护分支。
 
 ---
@@ -36,8 +36,10 @@
    - 凭证采用只写加密存储（界面仅回显 `(keyring)` 掩码），通过飞书官方 WebSocket 长连接双向收发，无需配置公网入站域名。
    - **白名单与 Bot 授权**：展开「连接配置」可添加私聊用户（`dm`）或飞书群聊（`group`）白名单条目，勾选允许被外部调用的 Bot（`connector_bot_acl`），并指定默认回复 Bot（`default_bot_id`；正在担任默认回复的 Bot 需先切换默认项才允许取消勾选授权）。
    - **双向对话体验**：白名单用户在飞书私聊或群内 `@Bot`（或引用该 Bot 历史回复）发消息时，自动路由并唤醒对应 Bot 的持久关联会话（未显式 `@` 则交给 `default_bot_id`），Bot 推理生成的回复自动经 `Outbox` 分段回发至原飞书会话。
-3. **GitHub 连接器与本地免配额轮询（`GitHubConnectorPanel`）**：
+3. **GitHub 连接器按 Bot 授权策略与五列调用审计表（`Settings -> Connectors -> GitHub` / `GitHubConnectorPanel`）**：
    - 支持 `gh_cli`、`pat` 与 `github_app` 三种认证模式，实时探测账号登录态、Token 权限 Scope（缺失 `repo`/`workflow` 时给出修复命令提示）、REST API `rate_limit` 剩余水位、可选 Webhook 路径（`/v1/connectors/:cid/webhooks/github`）及当前活跃 `watch-pr` 监听数。
+   - **分区 A：按 Bot 粒度授权范围（`Bot 授权范围`）**：通过 `全部 Bot`（`mode = "all"`）与 `指定 Bot`（`mode = "allowlist"`）分段器切换控制；切到「指定 Bot」遵循最小权限默认拒绝原则（初始白名单不自动全选，由用户显式勾选开启每个 Bot 开关，Bot 名称零 `@` 前缀、控件下方零灰色副文案）。当未授权 Bot 调用任意 `ello github` 内部桥接指令时，服务端拦截返回 **`403 GITHUB_BOT_FORBIDDEN`** 并立即落盘一条 `denied` 审计记录。
+   - **分区 B：调用审计记录表（`调用审计记录`）**：顶部提供结果筛选胶囊（`全部 | 已放行 | 已拦截`）、按 Bot 下拉筛选与刷新按钮；下方以等宽对齐的 **五列表格** 展示持久化于 `connector_audit_logs` 的调用流水——**`时间`、`Bot`、`操作`、`目标`、`结果`**（每条展示 `allowed` 已放行、`denied` 已拦截或 `error` 错误状态）。
 
 ---
 
@@ -126,6 +128,7 @@ erDiagram
     CONNECTORS ||--o{ CONNECTOR_WHITELIST : "1:N 入站白名单"
     CONNECTORS ||--o{ CONNECTOR_BOT_ACL : "1:N 授权可调用 Bot"
     CONNECTORS ||--o{ CONNECTOR_ROUTES : "1:N 外部会话路由绑定"
+    CONNECTORS ||--o{ CONNECTOR_AUDIT_LOGS : "1:N 按 Bot 调用审计记录"
     CONNECTORS ||--o{ OUTBOX_ITEMS : "1:N 可靠外发队列"
 
     WORKFLOWS {
@@ -175,6 +178,20 @@ erDiagram
         int attempts "上限 3 次"
         string next_retry_at
     }
+    CONNECTOR_AUDIT_LOGS {
+        string id PK "caud_* 前缀唯一标识"
+        string connector_id FK "可空, ON DELETE SET NULL"
+        string connector_kind "github | feishu"
+        string bot_id
+        string bot_name
+        string session_id
+        string run_id
+        string operation "github.status | github.pr_view | github.watch_pr | github.unwatch_pr"
+        string target_ref "如 owner/repo#number"
+        string outcome "allowed | denied | error"
+        string detail
+        string created_at
+    }
 ```
 
 ### 4.2 支持的系统事件与防注入信任等级（`EventTrustContext`）
@@ -198,10 +215,11 @@ erDiagram
 
 ### 5.1 Internal Agent Bridge（供运行期 Bot 调用）
 
-- **`GET /internal/v1/github/status`**：检查本机 `gh` 认证账号、Token Scope 与剩余 API 配额。
-- **`GET /internal/v1/github/pr`**：按 `ref`（`<owner/repo#number>`）读取或条件刷新 `github_object_snapshots`（含 `state`、`mergeable`、`ci_status`、`unresolved_threads`、`head_sha`）。
-- **`POST /internal/v1/github/watch-pr`**：挂载一次性 PR 监听（`--bot` 同时兼容 Bot 名称与 `bot_id`；同一会话对同一 PR 重复调用时原地更新截止时间与提示词，不产生重复监听行）。
+- **`GET /internal/v1/github/status`**：检查本机 `gh` 认证账号、Token Scope 与剩余 API 配额（先校验按 Bot 授权策略并记入 `connector_audit_logs`）。
+- **`GET /internal/v1/github/pr`**：按 `ref`（兼容 `owner/repo#number` 简写与完整 PR URL）读取或条件刷新 `github_object_snapshots`（含 `state`、`mergeable`、`ci_status`、`unresolved_threads`、`head_sha`）。
+- **`POST /internal/v1/github/watch-pr`**：挂载一次性 PR 监听（兼容 `owner/repo#number` 简写；`--bot` 同时兼容 Bot 名称与 `bot_id`；同一会话对同一 PR 重复调用时原地更新截止时间与提示词，不产生重复监听行）。
 - **`DELETE /internal/v1/github/watch-pr/:wait_id`**：取消指定的 `armed` 监听。
+- **`GET /internal/v1/github/audit`**：查询当前运行 Bot 自身的 GitHub 调用审计记录（按 `outcome`、`cursor`、`limit` 过滤）。
 
 ### 5.2 Public Control Plane（供桌面端 / Web UI 调用）
 
@@ -215,6 +233,7 @@ erDiagram
   - `GET /v1/connectors/:cid/whitelist`、`POST /v1/connectors/:cid/whitelist`（支持 `peer_kind: "dm" | "group"`）、`DELETE /v1/connectors/:cid/whitelist/:peer_id`
   - `GET /v1/connectors/:cid/bot-acl`、`PUT /v1/connectors/:cid/bot-acl/:bot_id`、`DELETE /v1/connectors/:cid/bot-acl/:bot_id`
   - `GET /v1/connectors/:cid/github/status`、`POST /v1/connectors/:cid/webhooks/github`（HMAC-SHA256 验签 + `EventTrustContext` 透传）
+  - `GET /v1/connectors/github/policy`、`PUT /v1/connectors/github/policy`（按 Bot 凭据授权策略：`mode: "all" | "allowlist"` + `allowed_bot_ids[]`，同时更新 `connector_bot_acl`）、`GET /v1/connectors/audit-logs`（按 `connector_kind`、`connector_id`、`bot_id`、`outcome`、`cursor`、`limit` 查询五列调用审计流水）
   - `GET /v1/outbox`、`POST /v1/outbox/:id/retry`（真实重新入队投递）、`POST /v1/outbox/:id/mark-sent`（人工确认 `uncertain` 消息已送达）
 
 ### 5.3 实时同步事件
@@ -241,6 +260,14 @@ ello github watch-pr owner/repo#42 \
 
 # 4. 主动取消未触发的 PR 监听
 ello github unwatch wait_01JFD... --json
+
+# 5. 查询 GitHub 调用审计记录（Agent 运行期自动限定本 Bot；宿主机令牌支持 --bot 全局筛选）
+ello github audit [--outcome allowed|denied|error] [--bot <id_or_name>] [--limit 50] [--cursor <cur>] [--json|--text]
+
+# 6. 查询与设置按 Bot 授权策略（仅宿主机公开令牌可用；Agent 运行令牌调用必返 HOST_TOKEN_REQUIRED / 403）
+ello github policy show [--json|--text]
+ello github policy set --mode allowlist --allow-bot lead --allow-bot developer [--json|--text]
+ello github policy set --mode all [--json|--text]
 ```
 
 ---

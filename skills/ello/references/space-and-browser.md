@@ -1,20 +1,21 @@
 # Space Workbench and Managed Browser Automation
 
-Use this reference to run leased PTY terminals, open workspace files, stage dev servers with embedded browser previews (`ello space`), and drive managed browser profiles and tabs (`ello browser`).
+Use this reference to run, read, wait on, and terminate leased PTY terminals, open workspace files, stage dev servers with managed/embedded browser previews (`ello space`), and drive managed browser profiles and tabs (`ello browser`).
 
 ---
 
 ## 1. Space Workbench (`ello space`)
 
-All `ello space` subcommands require **Internal Agent Bridge** credentials. Every spawned process group is bound to one of four lease tiers (`run`, `session`, `acceptance`, or `manual`) so background servers are automatically reclaimed upon lease expiry and temporary Space tabs close cleanly without orphan processes.
+All `ello space` subcommands require **Internal Agent Bridge** credentials. Every spawned process group is bound to one of four lease tiers (`run`, `session`, `acceptance`, or `manual`) so background servers are automatically reclaimed upon natural process exit, session archive, lease expiry, or explicit cleanup without orphan processes or stale leases.
 
 ### `ello space terminal run`
 
-Launch a command inside a managed PTY (which the desktop `TerminalTab` attaches to directly by `terminal_id` with history replay) with optional readiness probes (TCP port, HTTP probe, or output regex).
+Launch a command inside a managed PTY (which the desktop `TerminalTab` attaches to directly by `terminal_id` with history replay) with optional readiness probes (process exit, TCP port, HTTP probe, or output regex).
 
 ```bash
+# Start a long-lived dev server and wait for port readiness
 ello space terminal run \
-  --cmd 'pnpm --dir client dev' \
+  --command 'pnpm --dir client dev' \
   --name 'web-dev' \
   --reuse \
   --wait-port 5173 \
@@ -22,23 +23,82 @@ ello space terminal run \
   --lease session \
   --split right \
   --json
+
+# Run a bounded command and wait for exit with tail output
+ello space terminal run \
+  --command 'go test ./...' \
+  --wait-exit \
+  --timeout 120 \
+  --json
 ```
 
 | Flag | Default | Description |
 | --- | --- | --- |
-| `--cmd` | `""` | **Required.** Shell command to run in the managed PTY |
+| `--command` (alias `--cmd`) | `""` | **Required.** Shell command to run in the managed PTY |
 | `--name` | `""` | Terminal tab label (matched when `--reuse` is set) |
 | `--reuse` | `false` | Reuse an existing running terminal with the same `--name` |
+| `--wait-exit` | `false` | Wait for the command process to exit and return `exited`, `exit_code`, and `tail_output` |
 | `--wait-port` | `0` | Wait for local TCP port readiness (`1`–`65535`) |
 | `--wait-http` | `""` | Wait for HTTP 2xx/3xx probe (full URL or `/path`) |
 | `--wait-pattern` | `""` | Wait for PTY output matching regex |
-| `--timeout` | `30` | Readiness probe timeout in seconds (`0.5`–`300`) |
+| `--timeout` | `30` | Readiness or exit wait timeout in seconds (`0.5`–`300`) |
 | `--lease` | `run` | Lease level: `run`, `session`, `acceptance`, `manual` |
 | `--lease-id` | `""` | Attach terminal to an existing lease ID |
 | `--item-id` | `""` | Bind lease to a Work Item ID |
 | `--focus` | `false` | Focus the terminal tab on launch |
 | `--split` | `right` | Target pane split: `right`, `current` |
 | `--cwd` | `""` | Optional relative working directory |
+
+### `ello space terminal read`
+
+Read recent output lines and live process status (`alive`, `exit_code`, `output`, `truncated`) from an active or recently exited managed terminal.
+
+```bash
+ello space terminal read --terminal-id '<tid>' [--lines 80] [--json]
+```
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--terminal-id` | `""` | **Required.** Managed terminal ID (`term_...`) |
+| `--lines` | `80` | Maximum tail lines to return |
+
+### `ello space terminal wait`
+
+Wait until a running managed terminal satisfies an output regex, local TCP port, HTTP 2xx/3xx probe, or process exit condition, returning `matched`, `alive`, `exited`, `exit_code`, and tail `output`.
+
+```bash
+ello space terminal wait \
+  --terminal-id '<tid>' \
+  [--wait-pattern '<regex>'] \
+  [--wait-port <port>] \
+  [--wait-http '<url>'] \
+  [--wait-exit] \
+  [--timeout 30] \
+  [--lines 80] \
+  [--json]
+```
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--terminal-id` | `""` | **Required.** Managed terminal ID (`term_...`) |
+| `--wait-pattern` | `""` | Wait for PTY output matching regex |
+| `--wait-port` | `0` | Wait for local TCP port listening (`1`–`65535`) |
+| `--wait-http` | `""` | Wait for HTTP 2xx/3xx probe (full URL or `/path`) |
+| `--wait-exit` | `false` | Wait until the terminal process exits |
+| `--timeout` | `30` | Wait timeout in seconds (`0.5`–`300`) |
+| `--lines` | `80` | Maximum tail output lines returned upon completion |
+
+### `ello space terminal kill`
+
+Terminate a managed terminal's process group cleanly and immediately release its associated leases and listening ports (`killed`, `released_lease_ids`, `released_ports`).
+
+```bash
+ello space terminal kill --terminal-id '<tid>' [--json]
+```
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--terminal-id` | `""` | **Required.** Managed terminal ID (`term_...`) |
 
 ### `ello space file open`
 
@@ -59,7 +119,7 @@ ello space file open 'skills/ello/SKILL.md' --line 1 --mode preview --split righ
 
 ### `ello space browser open`
 
-Open an `http(s)` URL or a confined workspace / `~/.ello/worktrees/` local `.html` file inside the Bot Space embedded browser pane. Accepts a positional `<target>` or `--url`.
+Open an `http(s)` URL or a confined workspace / `~/.ello/worktrees/` local `.html` file inside the Bot Space embedded browser pane, returning a managed `browser_tab_id` (and `reused` flag when matching an existing origin tab). Accepts a positional `<target>` or `--url`.
 
 ```bash
 ello space browser open 'http://127.0.0.1:5173' --reuse-origin=true --focus=true --json
@@ -77,24 +137,27 @@ ello space browser open 'http://127.0.0.1:5173' --reuse-origin=true --focus=true
 
 ### `ello space stage`
 
-Atomically start a service in a leased PTY, wait for readiness, and open the target URL in the Space embedded browser (broadcasting over Global SSE so background staging surfaces `StageReadyBanner` even when the owner is viewing another Bot Space). Defaults `--lease` to `acceptance` so the preview server stays alive after the current run finishes.
+Atomically start a service in a leased PTY, wait for readiness, and register/open the target URL in a managed Space browser tab (returning `browser_tab_id` and `reused`, and broadcasting over Global SSE so background staging surfaces `StageReadyBanner` even when the owner is viewing another Bot Space). Defaults `--lease` to `acceptance` so the preview server stays alive after the current run finishes. Pass `--no-open` to register the staged service and managed tab handle without forcing a foreground UI pane switch.
 
 ```bash
 ello space stage \
-  --cmd 'go run ./cmd/ello-server serve --config conf/dev.yaml' \
+  --command 'go run ./cmd/ello-server serve --config conf/dev.yaml' \
   --name 'ello-dev' \
   --wait-http 'http://127.0.0.1:18421/healthz' \
   --url 'http://127.0.0.1:5173' \
   --timeout 45 \
   --lease acceptance \
   --json
+
+# Stage in background without popping open a UI tab:
+ello space stage --command 'python3 -m http.server 8080' --wait-port 8080 --url 'http://127.0.0.1:8080' --no-open --json
 ```
 
-Supports all `space terminal run` flags (`--cmd`, `--name`, `--reuse`, `--wait-port`, `--wait-http`, `--wait-pattern`, `--timeout`, `--lease` [defaults to `acceptance` on `stage`], `--item-id`, `--split`, `--focus`, `--cwd`) plus `--url` (pass explicitly or derive from `--wait-port` / `--wait-http`), `--reuse-origin` (default `true`), `--title`, and `--summary` (`--focus` defaults to `true` on `stage`).
+Supports all `space terminal run` flags (`--command`/`--cmd`, `--name`, `--reuse`, `--wait-port`, `--wait-http`, `--wait-pattern`, `--timeout`, `--lease` [defaults to `acceptance` on `stage`], `--item-id`, `--split`, `--focus`, `--cwd`) plus `--url` (pass explicitly or derive from `--wait-port` / `--wait-http`), `--no-open` (register without forcing foreground UI open), `--reuse-origin` (default `true`), `--title`, and `--summary` (`--focus` defaults to `true` on `stage`).
 
 ### `ello space list`
 
-List active process leases, managed terminals, and browser tabs in the current Bot Space.
+List active process leases, managed terminals, and browser tabs in the current Bot Space (automatically reconciling and releasing exited terminal leases).
 
 ```bash
 ello space list --json
@@ -122,7 +185,9 @@ ello space cleanup --all-owned --json
 
 ## 2. Managed Browser Automation (`ello browser`)
 
-`ello browser profiles` is **Dual-Mode** (uses Internal Agent Bridge inside an active Bot run, otherwise falls back to the Public Control-Plane); all other `ello browser` subcommands require the **Internal Agent Bridge**. When the Electron desktop app is online on the local `HostBridge`, `ello browser` drives the visible `BrowserTab` (`WebContentsView`) co-screen; when offline, it automatically falls back to the server's headless browser pool.
+`ello browser profiles` is **Dual-Mode** (uses Internal Agent Bridge inside an active Bot run, otherwise falls back to the Public Control-Plane); all other `ello browser` subcommands require the **Internal Agent Bridge**. When the Electron desktop app is online on the local `HostBridge`, `ello browser` drives the visible `BrowserTab` (`WebContentsView`) co-screen; when offline, it automatically falls back to the server's headless CDP browser pool.
+
+**Action failure & exit-code hygiene**: Whenever `ello browser action` or `ello browser batch` encounters a failed action, blocked handoff, or failing step, the CLI exits with **non-zero status (`1`)** and prints top-level `"ok": false`, `error_code`, and `message`.
 
 ### `ello browser profiles` (Dual-Mode: Bridge or Public Control-Plane)
 
@@ -183,13 +248,31 @@ Execute a single controlled browser action against a tab.
 
 Supported action kinds: `goto`, `click`, `fill`, `type`, `select`, `press`, `scroll`, `hover`, `wait`, `upload`, `dialog`, `eval`, `read`, `screenshot`, `snapshot`.
 
+- **Direct PNG screenshot export (`--action screenshot --out '<file>'`)**: Pass `--out '<file>'` to atomically decode and write the PNG directly to disk (file mode `0600` with strict path and symlink/Junction checks) and return compact metadata `{ok, saved_path, bytes}` instead of flooding output with raw base64. `--out` is only permitted with `--action screenshot`.
+- **Native JavaScript dialogs (`--action dialog`)**: Handle native browser `alert`, `confirm`, and `prompt` dialogs cleanly without hanging page execution (pass `--value` to accept/dismiss or supply prompt input).
+
 ```bash
+# Click an element with URL drift protection
 ello browser action \
   --tab-id 'btab_01...' \
   --action click \
   --ref '@e12' \
   --expect-url 'http://127.0.0.1:5173/settings' \
   --timeout-ms 15000 \
+  --json
+
+# Save screenshot directly to a 0600 PNG file
+ello browser action \
+  --tab-id 'btab_01...' \
+  --action screenshot \
+  --out './artifacts/page.png' \
+  --json
+
+# Handle a native alert/confirm/prompt dialog
+ello browser action \
+  --tab-id 'btab_01...' \
+  --action dialog \
+  --value 'accept' \
   --json
 ```
 
@@ -200,15 +283,16 @@ ello browser action \
 | `--url` | `""` | Navigation URL for `goto` |
 | `--ref` | `""` | Snapshot element ref (e.g. `@e1`) |
 | `--selector` | `""` | CSS selector |
-| `--value` | `""` | Text value for `fill` / `type` / `select` |
+| `--value` | `""` | Text value for `fill` / `type` / `select` / `eval` / `dialog` |
 | `--secret-ref` | `""` | Managed credential handle for `fill` / `type` (prefer over plaintext `--value`) |
 | `--key` | `""` | Key name for `press` (e.g. `Enter`) |
 | `--expect-url` | `""` | Guard ensuring current page URL matches before acting |
+| `--out` | `""` | Only valid with `--action screenshot`: atomically save decoded PNG (`0600`) to file and emit `{ok, saved_path, bytes}` |
 | `--timeout-ms` | `15000` | Action timeout in milliseconds (`100`–`120000`) |
 
 ### `ello browser batch`
 
-Execute an ordered JSON array of action steps in one round trip.
+Execute an ordered JSON array of action steps in one round trip. Exits with code `1` and top-level `"ok": false` if any step fails.
 
 ```bash
 ello browser batch \
@@ -235,7 +319,7 @@ ello browser close --tab-id 'btab_01...' [--force] --json
 
 ### `ello browser handoff-resume`
 
-Resume automation on a browser tab after human intervention (login, MFA/passkey, CAPTCHA, or payment approval) finishes or is cancelled. **Never attempt to bypass CAPTCHAs or authentication gates automatically.**
+Resume automation on a browser tab after human intervention (login, MFA/passkey, CAPTCHA, payment approval, or download confirmation) finishes or is cancelled. **Never attempt to bypass CAPTCHAs or authentication gates automatically.**
 
 ```bash
 ello browser handoff-resume \

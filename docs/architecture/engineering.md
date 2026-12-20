@@ -37,7 +37,7 @@ ello/
 ├── cli/                            # 独立命令行模块（github.com/LunaY77/ello/cli，零 server/ 依赖）
 │   ├── .golangci.yml               # CLI 模块独立 golangci-lint v2 配置
 │   ├── cmd/ello/                   # ello 二进制薄入口
-│   └── internal/                   # api（生成客户端）、commands（54 条子命令）、output、transport（HTTP/UDS）
+│   └── internal/                   # api（生成客户端）、commands（73 条子命令）、output、transport（HTTP/UDS）
 ├── client/                         # 前端 pnpm 10 工作区（Node >= 22.18.0，推荐 Node 24 LTS）
 │   └── packages/
 │       ├── app/                    # @ello/app：React 19 + Compiler 1.0 渲染层与 7 个扁平 Zustand Store
@@ -66,8 +66,8 @@ ello/
 
 | 层次 | 技术选型 | 工程用途与约束 |
 | :--- | :--- | :--- |
-| **HTTP / SSE / WS** | CloudWeGo Hertz（强制 `standard.NewTransporter`）、内置 `pkg/protocol/sse`、`adaptor.HertzHandler` + `gorilla/websocket` | 公开 `/v1/*`（159 路径 / 208 操作）、15s `: ping\n\n` 心跳 SSE、3 条双向 WS 与本机 `/internal/v1/*`（42 路由）；全平台禁用 Windows 不兼容的 `netpoll` 与废弃的 `hertz-contrib/websocket` |
-| **数据库与日志存储** | `gorm.io/gorm` + `gorm.io/gen` + `ncruces/go-sqlite3/gormlite` + `pressly/goose/v3`、JSONL v4 | 零 CGo SQLite WAL 显式 `WriterDB(1)` / `ReaderDB(4)`（严禁 `gorm.io/plugin/dbresolver`）、43 张表、单点 Outbox 与 `os.OpenRoot` 追加式 DAG 会话日志 |
+| **HTTP / SSE / WS** | CloudWeGo Hertz（强制 `standard.NewTransporter`）、内置 `pkg/protocol/sse`、`adaptor.HertzHandler` + `gorilla/websocket` | 公开 `/v1/*`（161 路径 / 211 操作）、15s `: ping\n\n` 心跳 SSE、3 条双向 WS 与本机 `/internal/v1/*`（57 路由）；全平台禁用 Windows 不兼容的 `netpoll` 与废弃的 `hertz-contrib/websocket` |
+| **数据库与日志存储** | `gorm.io/gorm` + `gorm.io/gen` + `ncruces/go-sqlite3/gormlite` + `pressly/goose/v3`、JSONL v4 | 零 CGo SQLite WAL 显式 `WriterDB(1)` / `ReaderDB(4)`（严禁 `gorm.io/plugin/dbresolver`）、44 张表、单点 Outbox 与 `os.OpenRoot` 追加式 DAG 会话日志 |
 | **序列化与并发池** | `bytedance/sonic`、`bytedance/gopkg/util/gopool`、`golang.org/x/sync/errgroup` | 高吞吐 JSON 编解码、带全局 Panic 恢复的受管协程池与有界并发编排 |
 | **Agent 内核与扩展** | `openai-go/v3`、`anthropic-sdk-go/v2`、`google.golang.org/genai`、`modelcontextprotocol/go-sdk`、`tiktoken-go` | `server/pkg/agent/` 手写确定性 ReAct 循环、官方 MCP 客户端与离线 Token 估算（严禁黑盒框架 `cloudwego/eino` 或 `cwgo`） |
 | **系统安全与终端** | Go 1.25 `os.Root`（`pkg/safefs`）、`aymanbagabas/go-pty`、`fsnotify`、`larksuite/oapi-sdk-go/v3`、`spf13/cobra` | 跨平台目录沙箱与 Reparse Point/Junction 防护、Unix PTY / Windows ConPTY、防抖文件监听、飞书长连接与三二进制 CLI（严禁 UPX 压缩） |
@@ -94,7 +94,7 @@ flowchart LR
     subgraph Contracts["契约生成链（零手工改生成物）"]
         IDLPublic["idl/public/*.proto\n(11 份公开契约)"]
         IDLInternal["idl/internal/*.proto\n(4 份内部契约)"]
-        OpenAPI["docs/openapi.json\n(159 路径 / 208 操作 / 0 /internal/)"]
+        OpenAPI["docs/openapi.json\n(161 路径 / 211 操作 / 0 /internal/)"]
         GoDTO["server/biz/{model,router}/*/routes_gen.go"]
         CLIGen["cli/internal/api/client_gen.go"]
         TSGen["client/.../schema.d.ts"]
