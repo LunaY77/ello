@@ -5,15 +5,23 @@ import { beforeEach, describe, expect, it } from 'vitest';
 
 import { buildSteps } from '../../model/steps';
 import { useTranscript } from '../../model/use-transcript';
+import { SessionHeader } from '../SessionHeader';
 
 import { BotCreateOfferCard } from './BotCreateOfferCard';
+import { Markdown } from './Markdown';
+import { RewindDialog } from './RewindDialog';
 import { Transcript } from './Transcript';
 
 import { useShell } from '@/features/connection';
 import { NewBotDialog } from '@/features/home';
 import type { RecordLine } from '@/lib/api';
 import { getOverlaysActions, getOverlaysState } from '@/store/overlays';
-import { getPrefsActions } from '@/store/prefs';
+import { getPrefsActions, getPrefsState } from '@/store/prefs';
+import {
+  botSpaceKey,
+  getWorkbenchState,
+  resetWorkbenchState,
+} from '@/store/workbench';
 import { FakeBackend } from '@/testing/fake-backend';
 import {
   createTestShell,
@@ -374,5 +382,220 @@ describe('BotCreateOfferCard & steps aggregation', () => {
     const editedBot = backend.bots.find((b) => b.name === 'agy-offline-edit');
     expect(editedBot?.default_harness_id).toBe('agy');
     expect(editedBot?.tools_config.web).toBe(false);
+  });
+
+  it('Issue #328: renders pending connector_ids, avoids duplicate # Name soul heading, guards empty Home handoff & Continue in terminal, and renders browser.handoff_required row + Rewind scope notice', async () => {
+    resetWorkbenchState();
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const connectorId = backend.connectors[0]?.id ?? 'conn_github';
+    const session = backend.addSession({
+      id: 'sess-offer-c5',
+      title: 'C5 Verification',
+    });
+
+    const offerLine: RecordLine = {
+      seq: 1,
+      kind: 'system.notice',
+      data: {
+        code: 'bot.create_offer',
+        text: 'Proposed bot.',
+        metadata: {
+          offer_id: 'offer_c5_conn',
+          proposer_bot_id: 'bot_lead',
+          proposer_bot_name: 'lead',
+          status: 'pending',
+          created_bot_id: null,
+          offered_at: '2026-12-20T01:00:00Z',
+          proposal: {
+            name: 'PR 巡检员',
+            role: '巡检 PR 与连接器',
+            avatar_ref: 'preset:shiba',
+            initial_soul: '# PR 巡检员\n\n严格核对 CI 状态。',
+            default_harness_id: 'claude',
+            default_effort: 'medium',
+            default_fast: false,
+            default_permission_mode: 'accept_edits',
+            project_ids: [],
+            tools_config: { web: true, browser: true, terminal: true },
+            connector_ids: [connectorId],
+          },
+        },
+      },
+    };
+    const { steps } = buildSteps([offerLine]);
+    const offerStep = steps[0];
+    if (offerStep?.kind !== 'bot.create_offer') {
+      throw new Error('expected bot.create_offer');
+    }
+
+    const shell = createTestShell(backend);
+    const { unmount } = renderWithProviders(
+      <BotCreateOfferCard step={offerStep} sessionId={session.id} />,
+      { shell },
+    );
+
+    expect(await screen.findByTestId('bot-offer-connectors')).toHaveTextContent(
+      /待授权连接器/,
+    );
+
+    await user.click(screen.getByTestId('bot-offer-create'));
+    await waitFor(() => {
+      expect(backend.bots.some((b) => b.name === 'PR 巡检员')).toBe(true);
+    });
+    const createBotReq = backend.requests.find(
+      (r) => r.method === 'POST' && r.path === '/v1/bots',
+    );
+    const submittedSoul = (
+      createBotReq?.body as { initial_soul?: string } | undefined
+    )?.initial_soul;
+    expect(submittedSoul).toBe('# PR 巡检员\n\n严格核对 CI 状态。\n');
+    unmount();
+
+    const { unmount: unmountRewind } = renderWithProviders(
+      <RewindDialog
+        open
+        onOpenChange={() => undefined}
+        messageText="测试回退消息"
+        discardedCount={2}
+        hasFileChangesAfter={false}
+        onConfirm={() => undefined}
+      />,
+      { shell },
+    );
+    expect(screen.getByTestId('rewind-scope-boundary-hint')).toHaveTextContent(
+      /不会撤销已发出的跨 Bot 任务或已创建的工作项/,
+    );
+    unmountRewind();
+
+    // SessionHeader: empty Home session hides handoff-trigger; Continue in terminal does NOT open right inspector panel
+    getPrefsActions().setRightPanelOpen(false);
+    const emptyHome = backend.addSession({
+      id: 'sess-empty-home',
+      title: 'Home',
+      session_kind: 'home',
+      latest_seq: 0,
+    });
+    const { unmount: unmountEmptyHome } = renderWithProviders(
+      <SessionHeader session={emptyHome} />,
+      { shell },
+    );
+    expect(screen.queryByTestId('handoff-trigger')).toBeNull();
+    unmountEmptyHome();
+
+    const cliSession = backend.addSession({
+      id: 'sess-cli-resume',
+      title: 'CLI 接力',
+      cli_resume_command: 'claude --resume ext_conv_99',
+    });
+    const { unmount: unmountCli } = renderWithProviders(
+      <SessionHeader session={cliSession} />,
+      { shell },
+    );
+    await user.click(screen.getByTestId('continue-in-terminal-btn'));
+    expect(getPrefsState().rightPanel.open).toBe(false);
+    expect(
+      getWorkbenchState().spacesByKey[botSpaceKey(cliSession.bot_id)]?.secondary
+        ?.tabs[0]?.kind,
+    ).toBe('terminal');
+    unmountCli();
+
+    // Project session without backend cli_resume_command still opens worktree terminal in secondary pane without fabricating external CLI resume commands
+    const clipboardSpy = vi
+      .spyOn(navigator.clipboard, 'writeText')
+      .mockResolvedValue(undefined);
+    const noCliResumeSession = backend.addSession({
+      id: 'sess-no-cli-cmd',
+      title: '无外部 CLI 命令的项目会话',
+      worktree_id: 'wt-ello-main',
+      cli_resume_command: null,
+    });
+    const { unmount: unmountNoCli } = renderWithProviders(
+      <SessionHeader session={noCliResumeSession} />,
+      { shell },
+    );
+    await user.click(screen.getByTestId('continue-in-terminal-btn'));
+    expect(clipboardSpy).not.toHaveBeenCalled();
+    expect(getPrefsState().rightPanel.open).toBe(false);
+    unmountNoCli();
+    clipboardSpy.mockRestore();
+
+    // Markdown passes onOpenInRightSplit to ElloVisualCard + Transcript renders browser.handoff_required single-line jump row
+    backend.appendOwnerMessage(session.id, '触发网页登录接力');
+    function LiveHandoffHarness() {
+      const s = useShell();
+      const transcript = useTranscript(session.id);
+      useEffect(() => s?.openStream(session.id), [s]);
+      return (
+        <div>
+          <Markdown
+            text={'::ello-visual{file="chart.html" title="趋势图"}'}
+            streaming={false}
+            sessionId={session.id}
+          />
+          <Transcript
+            sessionId={session.id}
+            transcript={transcript}
+            outgoing={[]}
+            runningRunId={null}
+          />
+        </div>
+      );
+    }
+    const baseFetch = shell.backend.fetch;
+    shell.shellOptions = {
+      ...shell.shellOptions,
+      fetch: async (input, init) => {
+        const url =
+          typeof input === 'string'
+            ? input
+            : input instanceof URL
+              ? input.toString()
+              : input.url;
+        if (url.includes(`/v1/sessions/${session.id}/visuals/chart.html`)) {
+          return new Response(
+            JSON.stringify({
+              filename: 'chart.html',
+              html: '<div>chart</div>',
+              revision: 'rev1',
+              has_local_images: false,
+              local_images: {},
+            }),
+            {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            },
+          );
+        }
+        return baseFetch(input, init);
+      },
+    };
+    renderWithProviders(<LiveHandoffHarness />, { shell });
+    expect(
+      await screen.findByTestId('ello-visual-open-split'),
+    ).toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(backend.streamConnections(session.id)).toBeGreaterThan(0);
+    });
+    backend.emitSessionEvent(session.id, 'browser.handoff_required', {
+      browser_tab_id: 'btab_login_77',
+      reason: 'login',
+      origin: 'https://github.com/login',
+      inbox_item_id: 'inb_bh_77',
+      message: '请完成 GitHub 登录',
+    });
+
+    const handoffRow = await screen.findByTestId(
+      'transcript-browser-handoff-row',
+    );
+    expect(handoffRow.className).toContain('security-surface');
+    expect(handoffRow).toHaveTextContent('请完成 GitHub 登录');
+    await user.click(screen.getByTestId('transcript-browser-handoff-open-btn'));
+    expect(
+      getWorkbenchState().spacesByKey[
+        botSpaceKey(session.bot_id)
+      ]?.secondary?.tabs.some((t) => t.browserTabId === 'btab_login_77'),
+    ).toBe(true);
   });
 });

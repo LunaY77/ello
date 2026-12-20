@@ -636,4 +636,116 @@ describe('TerminalTab & C24 minimalist terminal', () => {
       getPrefsActions().resetTerminalPrefs();
     }
   });
+
+  it('Issue #328: attaches directly to backendTerminalId without calling createWorktreeTerminal and differentiates Close View Only vs Stop Process & Close', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const testShell = createTestShell(backend);
+
+    const createTerminalCalls: string[] = [];
+    const ticketCalls: string[] = [];
+    const deleteTerminalCalls: string[] = [];
+    const baseFetch = testShell.backend.fetch;
+    testShell.shellOptions = {
+      ...testShell.shellOptions,
+      fetch: async (input, init) => {
+        const url =
+          typeof input === 'string'
+            ? input
+            : input instanceof URL
+              ? input.toString()
+              : input.url;
+        const method = (
+          init?.method ?? (input instanceof Request ? input.method : 'GET')
+        ).toUpperCase();
+        if (
+          method === 'POST' &&
+          url.includes('/v1/worktrees/') &&
+          url.endsWith('/terminals')
+        ) {
+          createTerminalCalls.push(url);
+          return new Response(
+            JSON.stringify({ terminal: { id: 'term_unexpected' } }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (method === 'POST' && url.includes('/stream-ticket')) {
+          ticketCalls.push(url);
+          return new Response(
+            JSON.stringify({
+              ticket: 'ticket_attach_1',
+              expires_at: '2026-12-20T12:00:00Z',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (
+          method === 'DELETE' &&
+          url.endsWith('/v1/terminals/term_01JSTAGE99')
+        ) {
+          deleteTerminalCalls.push(url);
+          return new Response(
+            JSON.stringify({ deleted: true, terminal_id: 'term_01JSTAGE99' }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return baseFetch(input, init);
+      },
+    };
+
+    const onCloseViewOnly = vi.fn();
+    const onStopAndClose = vi.fn();
+
+    const { unmount } = renderWithProviders(
+      <TerminalTab
+        sessionId="s-acl"
+        tabId="term:term_01JSTAGE99"
+        backendTerminalId="term_01JSTAGE99"
+        botId="dev-lead"
+        worktreeId={null}
+        leaseId="lease_acc_01"
+        onCloseViewOnly={onCloseViewOnly}
+        onStopAndClose={onStopAndClose}
+      />,
+      { shell: testShell },
+    );
+
+    await waitFor(() => {
+      expect(ticketCalls.length).toBeGreaterThan(0);
+    });
+    expect(createTerminalCalls).toEqual([]);
+
+    // Close button opens attached PTY modal with 3 choices
+    await user.click(screen.getByTestId('terminal-attached-close-btn'));
+    const dialog1 = await screen.findByRole('dialog');
+    expect(dialog1).toBeInTheDocument();
+
+    // Choice 1: Close View Only -> calls onCloseViewOnly and NEVER calls deleteTerminal
+    await user.click(within(dialog1).getByTestId('terminal-close-view-only'));
+    expect(onCloseViewOnly).toHaveBeenCalledTimes(1);
+    expect(deleteTerminalCalls).toEqual([]);
+    unmount();
+
+    // Choice 2: Stop Process & Close -> calls deleteTerminal + onStopAndClose
+    renderWithProviders(
+      <TerminalTab
+        sessionId="s-acl"
+        tabId="term:term_01JSTAGE99_2"
+        backendTerminalId="term_01JSTAGE99"
+        botId="dev-lead"
+        worktreeId={null}
+        onCloseViewOnly={onCloseViewOnly}
+        onStopAndClose={onStopAndClose}
+      />,
+      { shell: testShell },
+    );
+
+    await user.click(await screen.findByTestId('terminal-attached-close-btn'));
+    const dialog2 = await screen.findByRole('dialog');
+    await user.click(within(dialog2).getByTestId('terminal-stop-and-close'));
+    expect(onStopAndClose).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(deleteTerminalCalls).toHaveLength(1);
+    });
+  });
 });

@@ -144,16 +144,7 @@ type ComposerDraftsStore = ComposerDraftsState & {
 function createInitialComposerDraftsState(): ComposerDraftsState {
   return {
     drafts: {},
-    composerChips: {
-      __new__: [
-        {
-          id: 'bot:dev-lead',
-          type: 'bot',
-          label: '@dev-lead',
-          botId: 'dev-lead',
-        },
-      ],
-    },
+    composerChips: {},
   };
 }
 

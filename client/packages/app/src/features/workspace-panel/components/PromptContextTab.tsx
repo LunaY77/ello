@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
+  ArrowUpRight,
   ChevronRight,
   Copy,
   Minimize2,
@@ -51,9 +52,20 @@ import { ApiError, isAbort } from '@/lib/api';
 import { copyText } from '@/lib/clipboard';
 import { formatCompactTokens } from '@/lib/composer';
 import { describeError } from '@/lib/errors';
+import { getPrefsActions } from '@/store/prefs';
+import { getWorkbenchActions } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
 const COPIED_RESET_MS = 1_200;
+
+/** `MEMORY.md` 为系统自动维护的记忆索引层，在提示词预览中仅作只读索引展示，引导至右栏「记忆」编辑具体记忆主题。 */
+function isMemoryIndexLayer(layer: PromptPreviewLayer): boolean {
+  return (
+    layer.edit_target === 'bot_memory' ||
+    layer.id === 'memory' ||
+    layer.label.trim().toUpperCase() === 'MEMORY.MD'
+  );
+}
 
 interface InlineEditState {
   layerId: string;
@@ -94,7 +106,7 @@ export function PromptContextTab({
   initialExpandedIds,
   initialEditingId = null,
 }: PromptContextTabProps) {
-  const { t } = useI18n();
+  const { t, pick } = useI18n();
   const shell = useShell();
   const queryClient = useQueryClient();
 
@@ -315,7 +327,13 @@ export function PromptContextTab({
 
   const startEditLayer = useCallback(
     async (layer: PromptPreviewLayer) => {
-      if (!shell || !resolvedBotId || !layer.editable || !layer.edit_target) {
+      if (
+        !shell ||
+        !resolvedBotId ||
+        !layer.editable ||
+        !layer.edit_target ||
+        isMemoryIndexLayer(layer)
+      ) {
         return;
       }
       const editTarget = layer.edit_target;
@@ -371,7 +389,7 @@ export function PromptContextTab({
   useEffect(() => {
     if (!initialEditingId || initialEditAppliedRef.current || !preview) return;
     const layer = preview.layers.find((item) => item.id === initialEditingId);
-    if (!layer || !layer.editable) return;
+    if (!layer || !layer.editable || isMemoryIndexLayer(layer)) return;
     initialEditAppliedRef.current = true;
     void startEditLayer(layer);
   }, [initialEditingId, preview, startEditLayer]);
@@ -482,6 +500,11 @@ export function PromptContextTab({
     },
     [editing?.layerId, expandedIds, loadingEditId],
   );
+
+  const handleOpenMemoryTab = useCallback(() => {
+    getPrefsActions().setRightPanelOpen(true);
+    getWorkbenchActions().setInspectorTab('memory');
+  }, []);
 
   const handleCopyLayer = useCallback((layer: PromptPreviewLayer) => {
     void copyText(layer.content);
@@ -775,6 +798,9 @@ export function PromptContextTab({
       <div data-testid="prompt-layers-list" className="flex flex-col pb-4">
         {layers.map((layer) => {
           const isOpen = expandedIds.has(layer.id);
+          const isMemoryIndex = isMemoryIndexLayer(layer);
+          const canEditLayer =
+            layer.editable && !isMemoryIndex && Boolean(layer.edit_target);
           const isEditing = editing?.layerId === layer.id;
           const isLoadingEdit = loadingEditId === layer.id;
           const isDirty =
@@ -829,7 +855,7 @@ export function PromptContextTab({
                 </button>
 
                 <div className="flex shrink-0 items-center gap-2.5">
-                  {layer.editable ? (
+                  {canEditLayer ? (
                     !isOpen ? (
                       <Button
                         type="button"
@@ -846,6 +872,13 @@ export function PromptContextTab({
                         <span>{t('ctx.edit')}</span>
                       </Button>
                     ) : null
+                  ) : isMemoryIndex ? (
+                    <span
+                      data-testid="prompt-layer-memory-readonly-badge"
+                      className="text-[11px] font-normal text-muted-faint"
+                    >
+                      {pick({ zh: '只读索引', en: 'Read-only index' })}
+                    </span>
                   ) : (
                     <span className="text-[11px] font-normal text-muted-faint">
                       {t('ctx.readOnly')}
@@ -979,7 +1012,7 @@ export function PromptContextTab({
                           </Button>
                         ) : null}
 
-                        {layer.editable ? (
+                        {canEditLayer ? (
                           <Button
                             type="button"
                             variant="ghost"
@@ -994,6 +1027,23 @@ export function PromptContextTab({
                             <Pencil aria-hidden className="size-3" />
                             <span>{t('ctx.edit')}</span>
                           </Button>
+                        ) : isMemoryIndex ? (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="xs"
+                            data-testid="prompt-layer-open-memory-tab"
+                            onClick={handleOpenMemoryTab}
+                            className="h-6 gap-1 px-1.5 text-[11.5px] text-muted-foreground hover:bg-accent hover:text-foreground"
+                          >
+                            <span>
+                              {pick({
+                                zh: '前往右栏编辑记忆',
+                                en: 'Edit topics in Memory',
+                              })}
+                            </span>
+                            <ArrowUpRight aria-hidden className="size-3" />
+                          </Button>
                         ) : null}
                       </div>
 
@@ -1002,7 +1052,7 @@ export function PromptContextTab({
                           data-testid={`prompt-layer-empty-${layer.id}`}
                           className="text-[11.5px] leading-[1.62] text-muted-foreground"
                         >
-                          {layer.editable
+                          {canEditLayer
                             ? t('ctx.emptyLayer')
                             : t('ctx.emptyReadOnlyLayer')}
                         </p>

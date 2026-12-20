@@ -22,6 +22,7 @@ import {
   queryKeys,
   useBotDetail,
   useBots,
+  useSession,
   useShell,
 } from '@/features/connection';
 import {
@@ -32,6 +33,7 @@ import {
   streamTextIntoSideChat,
   useSideChatStore,
   type MergedSideChatReceipt,
+  type SessionComposerProps,
   type SideChatThread,
   type SideChatTurn,
 } from '@/features/session';
@@ -40,10 +42,65 @@ import {
   createIdempotencyKey,
   isBotColorToken,
   isBotIconName,
+  type RecordLine,
 } from '@/lib/api';
 import { describeError } from '@/lib/errors';
 import { navigate } from '@/lib/navigation';
+import type { Attachment } from '@/store/composer-drafts';
 import type { PanelTab } from '@/store/workbench';
+
+type ForkComposerSubmitMeta = Parameters<SessionComposerProps['onSubmit']>[2];
+
+function extractTurnsFromRecords(
+  records: readonly RecordLine[],
+): SideChatTurn[] {
+  const turns: SideChatTurn[] = [];
+  for (const line of records) {
+    if (line.kind !== 'item') continue;
+    const { item, meta } = line.data;
+    if (item.type !== 'message') continue;
+    if (item.role === 'user') {
+      const text =
+        typeof item.content === 'string'
+          ? item.content
+          : item.content
+              .filter(
+                (
+                  part,
+                ): part is Extract<
+                  (typeof item.content)[number],
+                  { type: 'input_text' }
+                > => part.type === 'input_text',
+              )
+              .map((part) => part.text)
+              .join('\n')
+              .trim();
+      if (text) {
+        turns.push({
+          id: `u-rec-${line.seq}`,
+          role: 'user',
+          text,
+          createdAt: meta.at,
+        });
+      }
+    } else {
+      const text = item.content
+        .map((part) => (part.type === 'output_text' ? part.text : part.refusal))
+        .filter(Boolean)
+        .join('\n\n')
+        .trim();
+      if (text) {
+        turns.push({
+          id: `a-rec-${line.seq}`,
+          role: 'assistant',
+          text,
+          createdAt: meta.at,
+        });
+      }
+    }
+  }
+  return turns;
+}
 
 export interface ForkThreadTabProps {
   tab: PanelTab;
@@ -72,7 +129,7 @@ export function ForkThreadTab({
   onAddToChat,
   onPromote,
 }: ForkThreadTabProps) {
-  const { t, locale } = useI18n();
+  const { t, locale, pick } = useI18n();
   const shell = useShell();
   const queryClient = useQueryClient();
 
@@ -92,15 +149,21 @@ export function ForkThreadTab({
     tab.sourceSessionId &&
     tab.sourceSessionId !== 's-local',
   );
+  const { data: sourceSession } = useSession(
+    isLiveBackend ? sourceSessionId : null,
+  );
 
   const storeThread = useSideChatStore((state) => state.threads[tab.id]);
   const [merging, setMerging] = useState(false);
   const [promoting, setPromoting] = useState(false);
   const [lastPrompt, setLastPrompt] = useState('');
   const [liveSideSessionId, setLiveSideSessionId] = useState<string | null>(
-    tab.sideSessionId ?? null,
+    tab.sideSessionId ?? storeThread?.sideSessionId ?? null,
   );
-  const sideSessionIdRef = useRef<string | null>(tab.sideSessionId ?? null);
+  const sideSessionIdRef = useRef<string | null>(
+    tab.sideSessionId ?? storeThread?.sideSessionId ?? null,
+  );
+  const hydratedSideIdRef = useRef<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const mountedRef = useRef(true);
   const approvalIdempotencyKeysRef = useRef<Map<string, string>>(new Map());
@@ -118,6 +181,8 @@ export function ForkThreadTab({
         id: tab.id,
         sourceSessionId,
         sourceSeq: tab.sourceSeq,
+        sourceNodeId: tab.sourceNodeId,
+        sideSessionId: tab.sideSessionId,
         botId,
         title: tab.title || t('panel.tabFork'),
         excerpt: tab.excerpt,
@@ -135,10 +200,44 @@ export function ForkThreadTab({
     tab.excerpt,
     tab.id,
     tab.sideSessionId,
+    tab.sourceNodeId,
     tab.sourceSeq,
     tab.title,
     t,
   ]);
+
+  useEffect(() => {
+    if (
+      !isLiveBackend ||
+      !shell ||
+      !liveSideSessionId ||
+      hydratedSideIdRef.current === liveSideSessionId ||
+      (storeThread && storeThread.turns.length > 0)
+    ) {
+      return;
+    }
+    hydratedSideIdRef.current = liveSideSessionId;
+    const controller = new AbortController();
+    void shell.api
+      .records(liveSideSessionId, { limit: 200 }, controller.signal)
+      .then((res) => {
+        if (!mountedRef.current || controller.signal.aborted) return;
+        const current = getSideChatState().threads[tab.id];
+        if (!current || current.turns.length > 0) return;
+        const hydrated = extractTurnsFromRecords(res.records);
+        if (hydrated.length > 0) {
+          getSideChatState().upsertThread({
+            ...current,
+            sideSessionId: liveSideSessionId,
+            turns: hydrated,
+          });
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      controller.abort();
+    };
+  }, [isLiveBackend, liveSideSessionId, shell, storeThread, tab.id]);
 
   const thread: SideChatThread = useMemo(
     () =>
@@ -178,7 +277,9 @@ export function ForkThreadTab({
     (turn) => !turn.streaming && turn.text.trim().length > 0,
   );
 
-  const ensureLiveSideSession = async (): Promise<string | null> => {
+  const ensureLiveSideSession = async (
+    meta?: ForkComposerSubmitMeta,
+  ): Promise<string | null> => {
     if (!shell || !tab.sourceSessionId) return null;
     if (sideSessionIdRef.current) return sideSessionIdRef.current;
     const forked = await shell.api.forkSession(tab.sourceSessionId, {
@@ -186,12 +287,53 @@ export function ForkThreadTab({
       up_to_node_id: tab.sourceNodeId ?? null,
       title: tab.title ? `${tab.title} (btw)` : null,
     });
-    sideSessionIdRef.current = forked.session.id;
-    setLiveSideSessionId(forked.session.id);
+    const sideId = forked.session.id;
+    hydratedSideIdRef.current = sideId;
+    sideSessionIdRef.current = sideId;
+    setLiveSideSessionId(sideId);
+    const currentStatus =
+      getSideChatState().threads[thread.id]?.status ?? 'active';
+    getSideChatState().setStatus(thread.id, currentStatus, {
+      sideSessionId: sideId,
+    });
+
+    const patchBody: Parameters<typeof shell.patchSession>[1] = {};
+    let shouldPatch = false;
+    if (meta?.modelOverride) {
+      patchBody.model_override = meta.modelOverride.model;
+      patchBody.effort_override = meta.modelOverride.effort;
+      patchBody.fast_override = meta.modelOverride.fast;
+      shouldPatch = true;
+    }
+    if (
+      meta?.permissionMode &&
+      meta.permissionMode !== sourceSession?.effective_config.permission_mode
+    ) {
+      patchBody.permission_mode_override = meta.permissionMode;
+      shouldPatch = true;
+    }
+    if (
+      meta?.projectId !== undefined &&
+      meta.projectId !== (sourceSession?.project_id ?? null)
+    ) {
+      patchBody.project_id = meta.projectId;
+      shouldPatch = true;
+    }
+    if (
+      meta?.worktreeId !== undefined &&
+      meta.worktreeId !== (sourceSession?.worktree_id ?? null)
+    ) {
+      patchBody.worktree_id = meta.worktreeId;
+      shouldPatch = true;
+    }
+    if (shouldPatch) {
+      await shell.patchSession(sideId, patchBody).catch(() => undefined);
+    }
+
     await queryClient.invalidateQueries({
       queryKey: queryKeys.session(tab.sourceSessionId),
     });
-    return forked.session.id;
+    return sideId;
   };
 
   const streamOfflineReply = async (
@@ -228,7 +370,12 @@ export function ForkThreadTab({
     }
   };
 
-  const streamLiveReply = async (prompt: string, turnId: string) => {
+  const streamLiveReply = async (
+    prompt: string,
+    turnId: string,
+    attachments: readonly Attachment[] = [],
+    meta?: ForkComposerSubmitMeta,
+  ) => {
     if (!shell) return;
     abortRef.current?.abort();
     const controller = new AbortController();
@@ -237,7 +384,7 @@ export function ForkThreadTab({
       errorMessage: undefined,
     });
     try {
-      const sideId = await ensureLiveSideSession();
+      const sideId = await ensureLiveSideSession(meta);
       if (!sideId) throw new Error('Side chat session could not be created');
 
       let accumulated = '';
@@ -336,10 +483,24 @@ export function ForkThreadTab({
           // Aborted on completion or stop
         });
 
-      await shell.api.sendMessage(sideId, {
-        segments: [{ type: 'text', text: prompt }],
-        delivery_mode: 'auto',
-      });
+      if (
+        attachments.length > 0 ||
+        (meta?.codeCommentIds && meta.codeCommentIds.length > 0)
+      ) {
+        await shell.send(sideId, prompt, attachments, {
+          deliveryMode: 'auto',
+          segments: meta?.apiSegments,
+          codeCommentIds: meta?.codeCommentIds,
+        });
+      } else {
+        await shell.api.sendMessage(sideId, {
+          segments:
+            meta?.apiSegments && meta.apiSegments.length > 0
+              ? meta.apiSegments
+              : [{ type: 'text', text: prompt }],
+          delivery_mode: 'auto',
+        });
+      }
 
       await streamPromise;
       if (!mountedRef.current) return;
@@ -375,18 +536,31 @@ export function ForkThreadTab({
     }
   };
 
-  const handleSend = (overrideText: string) => {
+  const handleSend = (
+    overrideText: string,
+    attachments: readonly Attachment[] = [],
+    meta?: ForkComposerSubmitMeta,
+  ) => {
     const trimmed = overrideText.trim();
-    if (!trimmed || isStreaming || isAwaitingApproval || isMerged) return;
+    const hasPayload =
+      trimmed.length > 0 ||
+      attachments.length > 0 ||
+      Boolean(meta?.codeCommentIds && meta.codeCommentIds.length > 0);
+    if (!hasPayload || isStreaming || isAwaitingApproval || isMerged) return;
 
+    const displayUserText =
+      trimmed ||
+      (attachments.length > 0
+        ? attachments.map((att) => att.name).join(', ')
+        : pick({ zh: '代码批注', en: 'Code comments' }));
     const nowId = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     const userTurn: SideChatTurn = {
       id: `u-${nowId}`,
       role: 'user',
-      text: trimmed,
+      text: displayUserText,
       createdAt: new Date().toISOString(),
     };
-    setLastPrompt(trimmed);
+    setLastPrompt(displayUserText);
     getSideChatState().appendTurn(thread.id, userTurn);
 
     const assistantTurnId = `a-${nowId}`;
@@ -398,7 +572,7 @@ export function ForkThreadTab({
         createdAt: new Date().toISOString(),
         streaming: true,
       });
-      void streamLiveReply(trimmed, assistantTurnId);
+      void streamLiveReply(trimmed, assistantTurnId, attachments, meta);
       return;
     }
 
@@ -874,12 +1048,13 @@ export function ForkThreadTab({
         )}
       </div>
 
-      {/* 统一复用主会话完整 Composer（保留附件、模型/思考强度、上下文环、权限模式与引用胶囊） */}
+      {/* 统一复用主会话完整 Composer：首条消息物化前绝不透传主会话 ID，防止修改模型/权限/工作树时串写主会话 */}
       <div className="shrink-0 border-t border-border">
         <SessionComposer
-          sessionId={
-            liveSideSessionId ?? (isLiveBackend ? sourceSessionId : null)
-          }
+          sessionId={liveSideSessionId}
+          botId={botId}
+          defaultProjectId={sourceSession?.project_id ?? null}
+          defaultWorktreeId={sourceSession?.worktree_id ?? null}
           draftKeyOverride={`fork:${tab.id}`}
           history={thread.turns
             .filter((turn) => turn.role === 'user')
@@ -892,8 +1067,8 @@ export function ForkThreadTab({
             isMerged ? t('fork.mergedNotice') : t('fork.placeholder')
           }
           onStop={handleStop}
-          onSubmit={(text) => {
-            handleSend(text);
+          onSubmit={(text, attachments, meta) => {
+            handleSend(text, attachments, meta);
           }}
         />
       </div>

@@ -1,3 +1,4 @@
+import { useQueryClient } from '@tanstack/react-query';
 import { useMemo } from 'react';
 
 import { resolveDefaultSessionWorkspace } from '../model/session-meta';
@@ -9,6 +10,7 @@ import { PendingMessage } from './transcript/PendingMessage';
 
 import {
   ConnectionBanner,
+  queryKeys,
   useBootstrapWorktrees,
   useBotDetail,
   useBots,
@@ -51,6 +53,7 @@ export function NewSessionView(props: NewSessionViewProps) {
     onSessionCreated,
   } = props;
   const shell = useShell();
+  const queryClient = useQueryClient();
   const route = useRoute();
   const routeBotId =
     lockedBotId ?? (route?.kind === 'bot' ? route.botId : null);
@@ -175,8 +178,14 @@ export function NewSessionView(props: NewSessionViewProps) {
             void shell
               .send(existingHomeSessionId, text, attachments, {
                 segments: meta?.apiSegments,
+                codeCommentIds: meta?.codeCommentIds,
               })
               .then(() => {
+                if (meta?.codeCommentIds?.length) {
+                  void queryClient.invalidateQueries({
+                    queryKey: queryKeys.codeCommentsRoot(),
+                  });
+                }
                 navigate(existingHomeSessionId, true);
               });
             return;
@@ -212,9 +221,15 @@ export function NewSessionView(props: NewSessionViewProps) {
               attachments,
               {
                 segments: meta?.apiSegments,
+                codeCommentIds: meta?.codeCommentIds,
               },
             )
             .then(({ session }) => {
+              if (meta?.codeCommentIds?.length) {
+                void queryClient.invalidateQueries({
+                  queryKey: queryKeys.codeCommentsRoot(),
+                });
+              }
               if (!session) return;
               if (onSessionCreated) {
                 onSessionCreated(session);

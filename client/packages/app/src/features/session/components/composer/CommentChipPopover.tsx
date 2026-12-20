@@ -16,8 +16,12 @@ import {
 import { useI18n } from '@/hooks/use-i18n';
 import type { CodeComment } from '@/lib/api';
 import { formatCommentCount } from '@/lib/i18n';
-import { usePrefsActions } from '@/store/prefs';
-import { useWorkbenchActions } from '@/store/workbench';
+import { getPrefsActions } from '@/store/prefs';
+import {
+  extractBotIdFromSpaceKey,
+  getWorkbenchState,
+  useWorkbenchActions,
+} from '@/store/workbench';
 
 export interface CommentChipPopoverProps {
   comments: readonly CodeComment[];
@@ -40,7 +44,7 @@ export function CommentChipPopover({
   const [open, setOpen] = useState(defaultOpen);
   const setCodeFlash = useWorkbenchActions().setCodeFlash;
   const openPanelTab = useWorkbenchActions().openPanelTab;
-  const setRightPanelOpen = usePrefsActions().setRightPanelOpen;
+  const openToolTab = useWorkbenchActions().openToolTab;
 
   const groups = useMemo(() => {
     const order: string[] = [];
@@ -72,12 +76,32 @@ export function CommentChipPopover({
       start: comment.start_line,
       end: comment.end_line,
     });
+    const wbState = getWorkbenchState();
+    const targetBotId =
+      extractBotIdFromSpaceKey(wbState.activeSpaceKey) ??
+      extractBotIdFromSpaceKey(wbState.lastBotSpaceKey);
+    if (targetBotId) {
+      openToolTab(
+        targetBotId,
+        {
+          kind: 'file',
+          title: baseName(comment.file_path),
+          filePath: comment.file_path,
+          sessionId: comment.session_id || undefined,
+          worktreeId: comment.worktree_id || undefined,
+          viewMode: 'source',
+          revealLine: comment.start_line,
+        },
+        'secondary',
+      );
+      return;
+    }
+    getPrefsActions().setRightPanelOpen(true);
     openPanelTab({
       id: `file:${comment.file_path}`,
       kind: 'code',
       file: comment.file_path,
     });
-    setRightPanelOpen(true);
   };
 
   return (

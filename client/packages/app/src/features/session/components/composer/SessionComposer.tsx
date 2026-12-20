@@ -427,6 +427,10 @@ function mapQueueItemToComposer(
   };
 }
 
+export interface SessionComposerSubmitMeta extends ComposerSubmitMeta {
+  /** 随本条消息原子提交的待发送代码行批注 ID 列表（`code_comment_batch`）。 */
+  codeCommentIds?: string[];
+}
 export interface SessionComposerProps {
   /** 新会话为 null。 */
   sessionId: string | null;
@@ -481,11 +485,11 @@ export interface SessionComposerProps {
   } | null;
   /** 权限变更回调（返回完整四级权限值）。 */
   onPermissionChange?: (next: ComposerPermissionMode) => void;
-  /** 交出一条消息，附带保序结构化 `segments[]` 与投递策略。 */
+  /** 交出一条消息，附带保序结构化 `segments[]`、投递策略与代码批注 ID。 */
   onSubmit: (
     text: string,
     attachments: readonly Attachment[],
-    meta?: ComposerSubmitMeta,
+    meta?: SessionComposerSubmitMeta,
   ) => void;
 }
 
@@ -546,10 +550,6 @@ export function SessionComposer({
     include_archived: false,
     limit: 100,
   });
-  const { comments: sessionComments } = useCodeComments(
-    sessionId ? { session_id: sessionId, status: 'open' } : {},
-    Boolean(sessionId),
-  );
   const { items: serverQueueItems } = useSessionQueue(sessionId);
 
   const ctx = useMemo(
@@ -588,6 +588,23 @@ export function SessionComposer({
       : !ctx.session
         ? (bootstrapWorktrees[0]?.id ?? null)
         : null);
+  const { comments: rawCodeComments } = useCodeComments(
+    sessionId
+      ? { session_id: sessionId, status: 'open' }
+      : effectiveWorktreeId
+        ? { worktree_id: effectiveWorktreeId, status: 'open' }
+        : {},
+    Boolean(sessionId || effectiveWorktreeId),
+  );
+  const sessionComments = useMemo(
+    () =>
+      sessionId
+        ? rawCodeComments
+        : rawCodeComments.filter(
+            (comment) => !comment.session_id || comment.session_id === 's-demo',
+          ),
+    [rawCodeComments, sessionId],
+  );
   const treeQuery = useWorktreeTree(
     effectiveWorktreeId,
     '',
@@ -616,13 +633,26 @@ export function SessionComposer({
   const removeComposerChip = useComposerDraftsActions().removeComposerChip;
   const clearComposerChips = useComposerDraftsActions().clearComposerChips;
 
+  const commentNoteKeys = useMemo(() => {
+    const keys = new Set<string>();
+    for (const comment of sessionComments) {
+      const range =
+        comment.start_line === comment.end_line
+          ? String(comment.start_line)
+          : `${String(comment.start_line)}-${String(comment.end_line)}`;
+      keys.add(`note:${comment.file_path}#L${range}`);
+    }
+    return keys;
+  }, [sessionComments]);
+
   const externalNonBotChips = useMemo(
     () =>
       rawChips.filter(
         (chip): chip is Exclude<ComposerChip, { type: 'bot' }> =>
-          chip.type !== 'bot',
+          chip.type !== 'bot' &&
+          !(chip.type === 'note' && commentNoteKeys.has(chip.id)),
       ),
-    [rawChips],
+    [commentNoteKeys, rawChips],
   );
 
   const composerCardRef = useRef<HTMLDivElement>(null);
@@ -702,7 +732,6 @@ export function SessionComposer({
   const activeModel = localModelOverride?.model ?? ctx.model;
   const activeEffort = localModelOverride?.effort ?? ctx.effort;
   const activeFast = localModelOverride?.fast ?? ctx.fast;
-  const activeUltracode = localModelOverride?.ultracode ?? false;
   const activePerm: ComposerPermissionMode =
     localPermOverride ?? normalizePermissionMode(ctx.perm);
 
@@ -894,12 +923,16 @@ export function SessionComposer({
     return map;
   }, [allSessions, chatsByBotOverride, sessionId, t]);
 
-  const hasContent =
+  const hasDraftPayload =
     serialized.hasContent ||
     draft.attachments.length > 0 ||
     browserComments.length > 0 ||
-    quotes.length > 0;
-  const canSend = hasContent && !busy;
+    quotes.length > 0 ||
+    externalNonBotChips.length > 0;
+  const hasContent = hasDraftPayload || sessionComments.length > 0;
+  // 运行中空输入须保持 Stop 态，避免服务端既有 open 代码批注劫持停止按钮变形为插队；空闲态允许仅凭批注/选区引用点亮发送。
+  const actionHasContent = running ? hasDraftPayload : hasContent;
+  const canSend = actionHasContent && !busy;
 
   const updateDraft = useCallback(
     (updater: (current: Draft) => Draft) => {
@@ -1045,15 +1078,29 @@ export function SessionComposer({
         return true;
       }
       if (command === '/terminal') {
-        getPrefsActions().setRightPanelOpen(true);
-        getWorkbenchActions().openPanelTab({
-          id: 'terminal',
-          kind: 'terminal',
-        });
+        const targetBotId = ctx.bot?.id ?? botId;
+        if (targetBotId) {
+          getWorkbenchActions().openToolTab(
+            targetBotId,
+            {
+              kind: 'terminal',
+              title: t('panel.tabTerminal'),
+              sessionId: sessionId ?? undefined,
+              worktreeId: effectiveWorktreeId ?? undefined,
+            },
+            'secondary',
+          );
+        } else {
+          getWorkbenchActions().openPanelTab({
+            id: 'terminal',
+            kind: 'terminal',
+          });
+        }
         return true;
       }
       if (command === '/soul') {
         getPrefsActions().setRightPanelOpen(true);
+        getWorkbenchActions().setInspectorTab('memory');
         if (ctx.bot) {
           getWorkbenchActions().openPanelTab({
             id: `soul:${ctx.bot.id}`,
@@ -1064,33 +1111,74 @@ export function SessionComposer({
         return true;
       }
       if (command === '/btw') {
-        getPrefsActions().setRightPanelOpen(true);
         const forkId = `fork:${sessionId ?? 'new'}:${Date.now().toString(36)}`;
-        getWorkbenchActions().openPanelTab({
-          id: forkId,
-          kind: 'fork',
-          sourceSessionId: sessionId ?? undefined,
-          botId: ctx.bot?.id,
-          title: t('panel.tabFork'),
-        });
+        const targetBotId = ctx.bot?.id ?? botId;
+        if (targetBotId) {
+          getWorkbenchActions().openToolTab(
+            targetBotId,
+            {
+              kind: 'fork',
+              id: forkId,
+              title: t('panel.tabFork'),
+              sessionId: sessionId ?? undefined,
+              worktreeId: effectiveWorktreeId ?? undefined,
+              forkTab: {
+                id: forkId,
+                kind: 'fork',
+                sourceSessionId: sessionId ?? undefined,
+                botId: targetBotId,
+                title: t('panel.tabFork'),
+              },
+            },
+            'secondary',
+          );
+        } else {
+          getWorkbenchActions().openPanelTab({
+            id: forkId,
+            kind: 'fork',
+            sourceSessionId: sessionId ?? undefined,
+            botId: ctx.bot?.id,
+            title: t('panel.tabFork'),
+          });
+        }
         return true;
       }
       return false;
     },
-    [ctx.bot, handleCompact, running, sessionId, shell, t],
+    [
+      botId,
+      ctx.bot,
+      effectiveWorktreeId,
+      handleCompact,
+      running,
+      sessionId,
+      shell,
+      t,
+    ],
   );
 
   const submitCurrent = useCallback(
     (invertDelivery = false) => {
       const currentDoc = editorRef.current?.getSerialized() ?? serialized;
-      const latestDraft = getComposerDraftsState().drafts[key] ?? EMPTY_DRAFT;
+      const draftsState = getComposerDraftsState();
+      const latestDraft = draftsState.drafts[key] ?? EMPTY_DRAFT;
       const latestBrowserComments = latestDraft.browserComments ?? [];
       const latestQuotes = latestDraft.quotes ?? [];
-      const contentReady =
+      const latestExternalChips = (draftsState.composerChips[key] ?? []).filter(
+        (chip): chip is Exclude<ComposerChip, { type: 'bot' }> =>
+          chip.type !== 'bot' &&
+          !(chip.type === 'note' && commentNoteKeys.has(chip.id)),
+      );
+      const codeCommentIds = sessionComments.map((comment) => comment.id);
+      const draftReady =
         currentDoc.hasContent ||
         latestDraft.attachments.length > 0 ||
         latestBrowserComments.length > 0 ||
-        latestQuotes.length > 0;
+        latestQuotes.length > 0 ||
+        latestExternalChips.length > 0;
+      const contentReady = running
+        ? draftReady
+        : draftReady || codeCommentIds.length > 0;
       if (!contentReady || busy) return;
 
       // C14 发送前门禁：若存在未重绑的失效 `image_ref`，阻断发送并聚焦首个失效芯片
@@ -1110,12 +1198,14 @@ export function SessionComposer({
         return;
       }
 
-      // 若整条消息仅包含单个工作台直达指令（无额外文本），直接执行工作台动作。
+      // 若整条消息仅包含单个工作台直达指令（无额外文本或批注引用），直接执行工作台动作。
       if (
         !running &&
         latestDraft.attachments.length === 0 &&
         latestBrowserComments.length === 0 &&
         latestQuotes.length === 0 &&
+        codeCommentIds.length === 0 &&
+        latestExternalChips.length === 0 &&
         currentDoc.segments.length === 1 &&
         currentDoc.segments[0]?.type === 'slash_command'
       ) {
@@ -1131,9 +1221,52 @@ export function SessionComposer({
         }
       }
 
-      const submissionPlainText = segmentsToPlainText(
+      const basePlainText = segmentsToPlainText(
         currentDoc.segments.filter((seg) => seg.type !== 'image_ref'),
       );
+      const chipTextRefs: string[] = [];
+      const chipFileSegments: ComposerSegment[] = [];
+      for (const chip of latestExternalChips) {
+        if (chip.type === 'file') {
+          const fileRef = chip.id.startsWith('file:')
+            ? chip.id.slice('file:'.length).trim()
+            : chip.label.replace(/^@+/, '').trim();
+          if (!fileRef) continue;
+          const tokenText = `@${fileRef}`;
+          if (
+            !basePlainText.includes(fileRef) &&
+            !chipTextRefs.includes(tokenText)
+          ) {
+            chipTextRefs.push(tokenText);
+          }
+          const alreadyHasFileSeg = currentDoc.segments.some(
+            (seg) => seg.type === 'file_mention' && seg.path === fileRef,
+          );
+          if (!alreadyHasFileSeg) {
+            chipFileSegments.push({
+              type: 'file_mention',
+              path: fileRef,
+              label: chip.label.replace(/^@+/, '') || fileRef,
+            });
+          }
+        } else {
+          const label = chip.label.trim();
+          if (
+            label &&
+            !basePlainText.includes(label) &&
+            !chipTextRefs.includes(label)
+          ) {
+            chipTextRefs.push(label);
+          }
+        }
+      }
+
+      const chipPrefix = chipTextRefs.join(' ');
+      const submissionPlainText = chipPrefix
+        ? basePlainText.trim()
+          ? `${chipPrefix}\n\n${basePlainText}`
+          : chipPrefix
+        : basePlainText;
       const textWithQuotes = composeTextWithQuotes(
         submissionPlainText,
         latestQuotes,
@@ -1143,8 +1276,12 @@ export function SessionComposer({
         latestDraft.attachments,
         latestBrowserComments,
       );
+      const mergedDocSegments: readonly ComposerSegment[] =
+        chipFileSegments.length > 0
+          ? [...chipFileSegments, ...currentDoc.segments]
+          : currentDoc.segments;
       const resolvedSegments = resolveImageRefSegments(
-        currentDoc.segments,
+        mergedDocSegments,
         composed.attachments,
       );
 
@@ -1172,11 +1309,21 @@ export function SessionComposer({
             .send(sessionId, composed.text, composed.attachments, {
               deliveryMode: 'queue',
               segments: apiSegments,
+              ...(codeCommentIds.length > 0 ? { codeCommentIds } : {}),
             })
             .then(() =>
-              queryClient.invalidateQueries({
-                queryKey: queryKeys.sessionQueue(sessionId),
-              }),
+              Promise.all([
+                queryClient.invalidateQueries({
+                  queryKey: queryKeys.sessionQueue(sessionId),
+                }),
+                ...(codeCommentIds.length > 0
+                  ? [
+                      queryClient.invalidateQueries({
+                        queryKey: queryKeys.codeCommentsRoot(),
+                      }),
+                    ]
+                  : []),
+              ]),
             )
             .catch((err: unknown) => {
               toast.error(describeError(err).text);
@@ -1213,6 +1360,7 @@ export function SessionComposer({
         modelOverride: localModelOverride ?? undefined,
         projectId: resolvedProjectId,
         worktreeId: resolvedWorktreeId,
+        ...(codeCommentIds.length > 0 ? { codeCommentIds } : {}),
       });
       editorRef.current?.clear();
       clearDraft(key);
@@ -1227,6 +1375,7 @@ export function SessionComposer({
       busy,
       clearComposerChips,
       clearDraft,
+      commentNoteKeys,
       flushDeletedAttachmentCache,
       followUpMode,
       initialQueuedItems,
@@ -1239,6 +1388,7 @@ export function SessionComposer({
       selectedFooterProjectId,
       selectedFooterWorktreeId,
       serialized,
+      sessionComments,
       sessionId,
       shell,
       t,
@@ -2008,7 +2158,7 @@ export function SessionComposer({
 
         {showContextStrip && (
           <div className="flex flex-wrap items-center gap-1.5 px-3 pt-2.5">
-            {sessionId && sessionComments.length > 0 && (
+            {sessionComments.length > 0 && (
               <CommentChipPopover
                 comments={sessionComments}
                 onDelete={shell ? handleDeleteComment : undefined}
@@ -2107,7 +2257,6 @@ export function SessionComposer({
             model={activeModel}
             effort={activeEffort}
             fast={activeFast}
-            ultracode={activeUltracode}
             catalog={harnessCatalog}
             effortByModel={effortByModel}
             onChange={handleModelChange}
@@ -2161,7 +2310,7 @@ export function SessionComposer({
 
             <ComposerActionButton
               running={running}
-              hasContent={hasContent}
+              hasContent={actionHasContent}
               canSend={canSend && !disabled}
               followUpMode={followUpMode}
               sendKeyMode={sendKeyMode}
@@ -2181,11 +2330,12 @@ export function SessionComposer({
           emptyProjectsOverride || projectsQuery.data !== undefined
         }
         worktrees={bootstrapWorktrees}
+        bots={bots}
         selectedProjectId={selectedFooterProjectId}
         selectedWorktreeId={selectedFooterWorktreeId}
         sendKeyMode={sendKeyMode}
         running={running}
-        hasContent={hasContent}
+        hasContent={actionHasContent}
         followUpMode={followUpMode}
         queuedCount={queue.length}
         onSelectWorktree={handleSelectFooterWorktree}

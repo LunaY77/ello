@@ -97,6 +97,7 @@ const meta: Meta<typeof TerminalStoryHost> = {
     sessionId: 's-acl',
     seedMode: 'default',
     widthClass: 'w-[560px]',
+    offlineMock: true,
   },
 };
 

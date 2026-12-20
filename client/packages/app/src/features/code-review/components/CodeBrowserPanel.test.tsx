@@ -11,6 +11,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { CodeBrowserPanel } from './CodeBrowserPanel';
 import { CodeTreeDrawer } from './CodeTreeDrawer';
 
+import { Composer } from '@/features/session';
 import type { TreeNode } from '@/lib/api';
 import {
   getComposerDraftsActions,
@@ -32,6 +33,7 @@ function resetStores() {
   getWorkbenchActions().setCodeTreeOpen(false);
   getWorkbenchActions().setCodeFlash(null);
   getComposerDraftsActions().clearComposerChips('s-acl', false);
+  getComposerDraftsActions().clearComposerChips('new', false);
   getComposerDraftsActions().clearComposerChips('__new__', false);
 }
 
@@ -157,13 +159,12 @@ describe('CodeBrowserPanel', () => {
         (c) => c.body === '请确认这里的异常处理' && c.start_line === 20,
       ),
     ).toBe(true);
+    // Persisted DB comments render via CommentChipPopover; no duplicate client-side note chip
     expect(
-      getComposerDraftsState().composerChips['s-acl'] ?? [],
-    ).toContainEqual({
-      id: `note:${SAMPLE_FILE}#L20-22`,
-      type: 'note',
-      label: '__init__.py#L20-22',
-    });
+      (getComposerDraftsState().composerChips['s-acl'] ?? []).some(
+        (c) => c.type === 'note',
+      ),
+    ).toBe(false);
 
     // Delete the newly created comment
     const createdText = screen.getByText('请确认这里的异常处理');
@@ -560,5 +561,93 @@ describe('CodeBrowserPanel', () => {
         within(diffViewer).getByTestId('diff-empty-placeholder'),
       ).toBeInTheDocument();
     });
+  });
+
+  it('Issue #328: omits __new__ when saving code comments on draft session (sessionId=null) and delivers codeCommentIds + selection file quotes on Composer submit', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const onSubmit = vi.fn();
+
+    renderWithProviders(
+      <div>
+        <CodeBrowserPanel
+          file={SAMPLE_FILE}
+          sessionId={null}
+          worktreeId={SEED_WORKTREE_IDS.elloMain}
+        />
+        <Composer
+          sessionId={null}
+          defaultWorktreeId={SEED_WORKTREE_IDS.elloMain}
+          onSubmit={onSubmit}
+        />
+      </div>,
+      { shell: createTestShell(backend) },
+    );
+
+    // __new__ must never have pre-seeded @dev-lead mock chips
+    expect(getComposerDraftsState().composerChips['__new__'] ?? []).toEqual([]);
+
+    const region = await screen.findByRole('region', { name: '__init__.py' });
+    const line14 = await waitFor(() => {
+      const el = region.querySelector<HTMLElement>(
+        '.code-line[data-line="14"]',
+      );
+      if (!el) throw new Error('missing line 14');
+      return el;
+    });
+
+    // 1. Add a code comment while sessionId is null -> request omits session_id (never '__new__')
+    fireEvent.pointerDown(line14, { button: 0 });
+    fireEvent.pointerUp(window);
+    await user.click(screen.getByRole('button', { name: '批注' }));
+    const editor = screen.getByPlaceholderText('写下批注…');
+    await user.type(editor, '无会话草稿态代码批注');
+    await user.click(screen.getByRole('button', { name: '保存' }));
+
+    const createReq = await waitFor(() => {
+      const found = backend.requests.find(
+        (req) => req.method === 'POST' && req.path === '/v1/code-comments',
+      );
+      if (!found) throw new Error('missing POST /v1/code-comments');
+      return found;
+    });
+    const reqBody = createReq.body as Record<string, unknown>;
+    expect(reqBody.session_id).toBeUndefined();
+    expect(reqBody.worktree_id).toBe(SEED_WORKTREE_IDS.elloMain);
+
+    const createdComment = backend.codeComments.find(
+      (c) => c.body === '无会话草稿态代码批注',
+    );
+    expect(createdComment).toBeDefined();
+
+    // 2. Also quote L14 via Quote button
+    fireEvent.pointerDown(line14, { button: 0 });
+    fireEvent.pointerUp(window);
+    await user.click(screen.getByRole('button', { name: '引用' }));
+
+    // 3. Without typing any text in editor, Send button is enabled and forwards both codeCommentIds and file quote!
+    const sendBtn = await waitFor(() => {
+      const btn = screen.getByRole('button', { name: '发送' });
+      expect(btn).toBeEnabled();
+      return btn;
+    });
+    await user.click(sendBtn);
+
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    const [submittedText, , submittedMeta] = onSubmit.mock.calls[0] as [
+      string,
+      unknown,
+      {
+        codeCommentIds?: string[];
+        apiSegments?: Array<Record<string, unknown>>;
+      },
+    ];
+    expect(submittedText).toContain(`@${SAMPLE_FILE}#L14`);
+    expect(submittedMeta.codeCommentIds).toEqual(
+      createdComment ? [createdComment.id] : [],
+    );
+    expect(submittedMeta.apiSegments).toEqual(
+      expect.arrayContaining([{ type: 'file', path: `${SAMPLE_FILE}#L14` }]),
+    );
   });
 });

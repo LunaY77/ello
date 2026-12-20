@@ -23,7 +23,7 @@ export interface BrowserHandoffTabState {
 
 export interface BrowserHandoffTakeoverParams {
   browserTabId: string;
-  expectedControlEpoch: number;
+  expectedControlEpoch?: number;
   reason?: string;
   note?: string;
   idempotencyKey?: string;
@@ -161,7 +161,7 @@ export interface CreateBrowserHandoffApiOptions {
 
 /**
  * 局部浏览器人工接管 API 封装（对接 `POST /v1/browser/tabs/{browser_tab_id}/handoff/takeover`
- * 与 `/handoff/resume`，携带 `expected_control_epoch` 与 `Idempotency-Key`，遇 `409` 自动刷新同步）。
+ * 与 `/handoff/resume`，严格对齐 Proto 请求契约不发送未定义字段，携带 `Idempotency-Key`，遇 `409` 自动刷新同步）。
  */
 export function createBrowserHandoffApi({
   baseUrl,
@@ -231,7 +231,6 @@ export function createBrowserHandoffApi({
   ): Promise<BrowserHandoffMutationResult> => {
     const idempotencyKey = params.idempotencyKey ?? createIdempotencyKey();
     const payload: Record<string, unknown> = {
-      expected_control_epoch: params.expectedControlEpoch,
       ...(params.reason ? { reason: params.reason } : {}),
       ...(params.note ? { note: params.note } : {}),
     };
@@ -265,9 +264,6 @@ export function createBrowserHandoffApi({
     const payload: Record<string, unknown> = {
       action: params.action,
       decided_via: 'app',
-      ...(params.expectedControlEpoch !== undefined
-        ? { expected_control_epoch: params.expectedControlEpoch }
-        : {}),
       ...(params.note ? { note: params.note } : {}),
     };
     const response = await requestJson(

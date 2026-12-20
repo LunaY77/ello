@@ -268,9 +268,9 @@ describe('ModelPickerPopover long-list scroll & dynamic flyout alignment', () =>
       model: 'Claude Sonnet 5.5',
       effort: 'medium',
       fast: false,
-      ultracode: false,
       engine: 'claude',
     });
+    expect(screen.queryByText(/ultracode/i)).toBeNull();
   });
 
   it('keeps thinking effort strictly independent per model and checks the hovered non-active model effort in the right flyout', async () => {

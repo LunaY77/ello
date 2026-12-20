@@ -14,8 +14,63 @@ import {
   type SessionStreamEvent,
   type Sleep,
 } from '@/lib/api';
+import type { BrowserHandoffEvent, BrowserHandoffReason } from '@/lib/desktop';
 import { logger } from '@/lib/logger';
 import { getStreamBufferActions } from '@/store/stream-buffer';
+
+export interface LiveSessionBrowserHandoff extends BrowserHandoffEvent {
+  inbox_item_id?: string | null;
+  run_id?: string | null;
+  at: string;
+}
+
+const VALID_HANDOFF_REASONS = new Set<BrowserHandoffReason>([
+  'passkey',
+  'captcha',
+  'login',
+  'payment',
+  'permission',
+  'other',
+]);
+
+function parseHandoffReason(raw: unknown): BrowserHandoffReason {
+  if (typeof raw === 'string') {
+    const lower = raw.trim().toLowerCase();
+    if (VALID_HANDOFF_REASONS.has(lower as BrowserHandoffReason)) {
+      return lower as BrowserHandoffReason;
+    }
+    if (lower.includes('captcha') || lower.includes('turnstile')) {
+      return 'captcha';
+    }
+    if (lower.includes('passkey') || lower.includes('webauthn')) {
+      return 'passkey';
+    }
+    if (
+      lower.includes('login') ||
+      lower.includes('auth') ||
+      lower.includes('2fa') ||
+      lower.includes('otp') ||
+      lower.includes('mfa')
+    ) {
+      return 'login';
+    }
+    if (lower.includes('pay') || lower.includes('checkout')) {
+      return 'payment';
+    }
+    if (lower.includes('permission') || lower.includes('consent')) {
+      return 'permission';
+    }
+  }
+  return 'other';
+}
+
+export function sessionBrowserHandoffsQueryKey(sessionId: string) {
+  return ['session', sessionId, 'browser-handoffs'] as const;
+}
+
+export function browserTabHandoffQueryKey(browserTabId: string) {
+  return ['browser-handoff-by-tab', browserTabId] as const;
+}
 
 export interface SessionStreamOptions {
   api: ApiClient;
@@ -262,18 +317,80 @@ export class SessionStreamService {
         void qc.invalidateQueries({ queryKey: queryKeys.session(sessionId) });
         break;
       }
+      case 'browser.handoff_required': {
+        const browserTabId =
+          typeof event.payload.browser_tab_id === 'string'
+            ? event.payload.browser_tab_id.trim()
+            : '';
+        if (browserTabId) {
+          const reason = parseHandoffReason(
+            event.payload.reason ?? event.payload.category,
+          );
+          const origin =
+            typeof event.payload.origin === 'string'
+              ? event.payload.origin.trim()
+              : '';
+          const message =
+            typeof event.payload.message === 'string'
+              ? event.payload.message.trim()
+              : undefined;
+          const inboxItemId =
+            typeof event.payload.inbox_item_id === 'string' &&
+            event.payload.inbox_item_id.trim()
+              ? event.payload.inbox_item_id.trim()
+              : null;
+          const item: LiveSessionBrowserHandoff = {
+            browser_tab_id: browserTabId,
+            reason,
+            origin,
+            ...(message ? { message } : {}),
+            inbox_item_id: inboxItemId,
+            run_id: event.run_id ?? null,
+            at: event.at,
+          };
+          qc.setQueryData<LiveSessionBrowserHandoff[]>(
+            sessionBrowserHandoffsQueryKey(sessionId),
+            (prev) => {
+              const list = prev ? [...prev] : [];
+              const existingIdx = list.findIndex(
+                (entry) =>
+                  (inboxItemId && entry.inbox_item_id === inboxItemId) ||
+                  entry.browser_tab_id === browserTabId,
+              );
+              if (existingIdx >= 0) {
+                list[existingIdx] = item;
+                return list;
+              }
+              return [...list, item];
+            },
+          );
+          qc.setQueryData<BrowserHandoffEvent>(
+            browserTabHandoffQueryKey(browserTabId),
+            {
+              browser_tab_id: browserTabId,
+              reason,
+              origin,
+              ...(message ? { message } : {}),
+            },
+          );
+        }
+        void qc.invalidateQueries({ queryKey: ['inbox'] });
+        void qc.invalidateQueries({ queryKey: queryKeys.session(sessionId) });
+        break;
+      }
       case 'workbench.command': {
         const cachedSession = qc.getQueryData<Session>(
           queryKeys.session(sessionId),
         );
         const result = dispatchWorkbenchCommand(event.payload, {
           fallbackBotId: cachedSession?.bot_id ?? null,
+          fallbackBotName: cachedSession?.bot_name ?? null,
         });
         const commandId =
           typeof event.payload.command_id === 'string'
             ? event.payload.command_id.trim()
             : '';
-        if (commandId) {
+        if (commandId && !result.deduped) {
           void this.#opts.api
             .ackWorkbenchCommand({
               command_id: commandId,

@@ -65,7 +65,7 @@ import { useI18n } from '@/hooks/use-i18n';
 import type { CodeComment } from '@/lib/api';
 import { describeError } from '@/lib/errors';
 import { isMac } from '@/lib/platform';
-import { getComposerDraftsActions } from '@/store/composer-drafts';
+import { draftKey, getComposerDraftsActions } from '@/store/composer-drafts';
 import {
   useCodeFlash,
   useCodeTreeOpen,
@@ -109,6 +109,8 @@ type DiffAnnotationPayload =
 export interface CodeBrowserPanelProps {
   file: string;
   sessionId: string | null;
+  /** 可选草稿存储键覆盖（例如未物化草稿子会话 `draft:draft:bot_1:1`）。 */
+  draftKeyOverride?: string | null;
   worktreeId?: string | null;
   /** 初始视图模式（默认 `'code'`，存在未提交 Diff 时可切至 `'diff'`）。 */
   defaultViewMode?: 'code' | 'diff';
@@ -154,6 +156,7 @@ function toGitBadge(status: string | undefined): FileGitBadge {
 export function CodeBrowserPanel({
   file,
   sessionId,
+  draftKeyOverride = null,
   worktreeId: worktreeIdProp,
   defaultViewMode = 'code',
   onBindWorktree,
@@ -246,7 +249,7 @@ export function CodeBrowserPanel({
   const scrollContainerRef = useRef<HTMLDivElement>(null);
 
   const workspaceFile = fileQuery.data ?? null;
-  const activeSessionKey = sessionId ?? '__new__';
+  const activeSessionKey = draftKeyOverride ?? draftKey(sessionId);
   const modKey = isMac() ? '⌘' : 'Ctrl+';
 
   // Observe panel width for narrow overlay drawer (< 460px), with zero-size early exit.
@@ -552,8 +555,10 @@ export function CodeBrowserPanel({
           : editing.diffSide === 'additions'
             ? 'new'
             : 'file';
+      const normalizedSessionId =
+        sessionId && sessionId !== '__new__' ? sessionId : undefined;
       const commentPayload = {
-        session_id: sessionId ?? activeSessionKey,
+        ...(normalizedSessionId ? { session_id: normalizedSessionId } : {}),
         worktree_id: effectiveWorktreeId,
         project_id: sessionProjectId ?? null,
         file_path: file,
@@ -562,15 +567,9 @@ export function CodeBrowserPanel({
         end_line: editing.end,
         body: text,
       };
-      const range = formatLineRange(editing.start, editing.end);
       setSubmitting(true);
       try {
         await shell.api.createCodeComment(commentPayload);
-        getComposerDraftsActions().addComposerChip(activeSessionKey, {
-          id: `note:${file}#L${range}`,
-          type: 'note',
-          label: `${baseName(file)}#L${range}`,
-        });
         await queryClient.invalidateQueries({
           queryKey: queryKeys.codeCommentsRoot(),
         });
@@ -584,7 +583,6 @@ export function CodeBrowserPanel({
       setSubmitting(false);
     },
     [
-      activeSessionKey,
       editing,
       effectiveWorktreeId,
       file,

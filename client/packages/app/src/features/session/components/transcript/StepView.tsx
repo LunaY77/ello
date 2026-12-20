@@ -25,6 +25,7 @@ import {
 } from './Delegation';
 import { DeliverablePillsBar } from './DeliverablePillsBar';
 import { Markdown } from './Markdown';
+import { MergedSideChatNotice } from './MergedSideChatNotice';
 import { TimelineThoughtRow } from './ProcessTimelineThought';
 import type { ProcessNoiseLevel, ReplyQuote } from './transcript-state';
 import { UserMessage } from './UserMessage';
@@ -51,6 +52,7 @@ export const StepView = memo(function StepView({
   onSelectBranch,
   onReply,
   onJumpToStep,
+  onInspectSideChat,
   browserCommentsOpen,
   onBrowserCommentsOpenChange,
 }: {
@@ -68,6 +70,7 @@ export const StepView = memo(function StepView({
   onSelectBranch?: (sessionId: string) => void;
   onReply?: (quote: ReplyQuote) => void;
   onJumpToStep?: (stepKey: string) => void;
+  onInspectSideChat?: (sideChatId: string) => void;
   browserCommentsOpen?: boolean;
   onBrowserCommentsOpenChange?: (open: boolean) => void;
 }) {
@@ -132,6 +135,43 @@ export const StepView = memo(function StepView({
         );
       if (step.input.kind === 'delegation.task') {
         const inc = step.input.incomingDelegation;
+        if (inc?.batchItems && inc.batchItems.length > 1) {
+          return (
+            <div data-testid="mail-batch-group" className="flex flex-col gap-1">
+              {inc.batchItems.map((item, idx) => {
+                const batchStep: DelegationStep = {
+                  kind: 'delegation',
+                  key: `${step.key}:batch:${idx}`,
+                  turn: false,
+                  direction: 'incoming',
+                  agent: item.originBotHandle,
+                  originBotId: item.fromBotId,
+                  originBotHandle: item.originBotHandle,
+                  originSessionId: item.originSessionId,
+                  childSessionId: null,
+                  at: step.at,
+                  drawerTitle: item.subject,
+                  detailBody: item.body,
+                  error: null,
+                  rounds: [
+                    {
+                      callId: `${step.key}:batch:${idx}`,
+                      task: item.summary || item.subject || item.body,
+                      queuedBehind: null,
+                      done: null,
+                      error: null,
+                      approval: null,
+                      args: '{}',
+                    },
+                  ],
+                };
+                return (
+                  <DelegationStreamRow key={batchStep.key} step={batchStep} />
+                );
+              })}
+            </div>
+          );
+        }
         const originBotHandle =
           inc?.originBotHandle ??
           step.input.attrs.origin_bot_handle ??
@@ -258,6 +298,23 @@ export const StepView = memo(function StepView({
       return <TitlePill title={step.title} />;
     case 'handoff.notice':
       return <HandoffReceiptCard step={step} />;
+    case 'side_chat.merged':
+      return (
+        <MergedSideChatNotice
+          receipt={{
+            id: step.key,
+            sideChatId: step.sideChatId,
+            sourceSessionId: sessionId,
+            title: step.title,
+            mode: step.mode,
+            summary: step.summary,
+            turnCount: step.turnCount,
+            mergedAt: '',
+            kvCachePreserved: true,
+          }}
+          onInspectSideChat={onInspectSideChat}
+        />
+      );
     case 'bot.create_offer':
       return <BotCreateOfferCard step={step} sessionId={sessionId} />;
     case 'cleanup.receipt':

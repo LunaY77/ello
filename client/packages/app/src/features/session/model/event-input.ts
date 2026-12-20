@@ -1,6 +1,17 @@
 import type { EventOrigin } from '@/lib/api';
 import { localDateTime } from '@/utils/format';
 
+export interface IncomingMailBatchItem {
+  eventType: string;
+  fromBotId: string | null;
+  originBotHandle: string;
+  originSessionId: string | null;
+  subject: string | null;
+  summary: string;
+  body: string;
+  dispatchId: string | null;
+}
+
 /**
  * 交付给模型的一条输入（契约 §3.3）。HTTP API 在记录的 `meta.event` 里给出来源事件的种类和 payload，
  * 显示用的字段从那里取（`fromEvent`）；没有这个字段时（外部 Harness 的记录等）才解析文字：
@@ -46,6 +57,8 @@ export interface EventInput {
     taskId?: string | null;
     dispatchId?: string | null;
     workItemId?: string | null;
+    /** `[mail:batch count=N]` 解包后的多封合并邮件明细（用于逐条展示真实发件 Bot 与源会话跳转）。 */
+    batchItems?: readonly IncomingMailBatchItem[];
   } | null;
   /** `approval.answered` 的 `[approval <call_id> <status>]`。 */
   approval: {
@@ -67,7 +80,10 @@ const SENT_BEFORE = /^\[sent before, ([^\]]+)\] ?(.*)$/;
 const DELEGATION = /^\[delegation (\S+) (\S+) (\S+)\]$/;
 const APPROVAL = /^\[approval (\S+) (\S+)\]$/;
 const SWARM_HEADER_RE = /^\[swarm:([a-z0-9_-]+)\]\s*(.*)$/i;
+const MAIL_BATCH_HEADER_RE = /^\[mail:batch(?:\s+count=(\d+))?[^\]]*\]\s*$/i;
+const MAIL_BATCH_SPLIT_RE = /\n---\n(?=\s*\[mail:[a-z0-9_-]+\])/i;
 const MAIL_HEADER_RE = /^\[mail:([a-z0-9_-]+)\]\s*(.*)$/i;
+const BOT_ID_RE = /^bot_[a-z0-9]+$/i;
 const MACHINE_TAIL_RE =
   /(?:^|\n)\s*(?:Complete with:\s*ello swarm complete\b.*|Reply using:\s*ello mail reply\b.*)\s*$/i;
 const SETTLED_HEADER_RE =
@@ -155,6 +171,7 @@ interface UnpackedMailPayload {
   subject: string | null;
   fromSessionId: string | null;
   fromBotId: string | null;
+  fromBotName: string | null;
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -198,6 +215,11 @@ function unpackMailPayloadObject(
     str(obj.parent_session_id)?.trim() ||
     null;
   let fromBotId = str(obj.from_bot_id)?.trim() || null;
+  let fromBotName =
+    str(obj.from_bot_name)?.trim() ||
+    str(obj.origin_bot_handle)?.trim() ||
+    str(obj.from_bot)?.trim() ||
+    null;
 
   let primaryKey: string | null = null;
   let primaryText = '';
@@ -216,6 +238,7 @@ function unpackMailPayloadObject(
           subject ??= nested.subject;
           fromSessionId ??= nested.fromSessionId;
           fromBotId ??= nested.fromBotId;
+          fromBotName ??= nested.fromBotName;
           break;
         }
       }
@@ -231,6 +254,7 @@ function unpackMailPayloadObject(
         subject ??= nested.subject;
         fromSessionId ??= nested.fromSessionId;
         fromBotId ??= nested.fromBotId;
+        fromBotName ??= nested.fromBotName;
         break;
       }
     }
@@ -269,7 +293,7 @@ function unpackMailPayloadObject(
     body = subject;
   }
 
-  return { body, subject, fromSessionId, fromBotId };
+  return { body, subject, fromSessionId, fromBotId, fromBotName };
 }
 
 /** 仅当字符串是合法 JSON 对象时解包，非 JSON 纯文本或畸形 JSON 返回 null 原样兜底。 */
@@ -337,7 +361,108 @@ function parseKvToken(headerRest: string, key: string): string | null {
 }
 
 /**
- * 历史/兜底解析：将无 `meta.event` 的 `[swarm:*]` / `[mail:*]` 跨 Bot 协议文本
+ * 解析单条 `[mail:<kind>] from=... msg_id=... ...\n<Payload>` 块为结构化邮件条目。
+ * 当 `from=` 头字段为 `bot_<ULID>` 时，自动提取为 `fromBotId` 并优先采用负载 JSON 内的可读 Bot 名称，
+ * 使渲染层 `DelegationStreamRow` 能稳定解析真实发件 Bot 名字与头像。
+ */
+function parseSingleMailBlock(blockText: string): IncomingMailBatchItem | null {
+  const trimmed = blockText.trim();
+  if (!trimmed) return null;
+  const lines = trimmed.split('\n');
+  const firstLine = lines[0]?.trim() ?? '';
+  const mailMatch = MAIL_HEADER_RE.exec(firstLine);
+  if (!mailMatch) return null;
+
+  const subtype = mailMatch[1] ?? 'reply';
+  const rest = mailMatch[2] ?? '';
+  const fromMatch =
+    /(?:^|\s)from=(.+?)(?=\s+(?:from_session_id|origin_session_id|from_bot_id|msg_id|swarm_id|thread_id|reply_to|dispatch_id)=|$)/i.exec(
+      rest,
+    );
+  const rawFrom = fromMatch?.[1]?.trim() || '';
+  const dispatchId = parseKvToken(rest, 'dispatch_id');
+  const headerFromSessionId =
+    parseKvToken(rest, 'from_session_id') ??
+    parseKvToken(rest, 'origin_session_id');
+  const headerFromBotId =
+    parseKvToken(rest, 'from_bot_id') ??
+    (BOT_ID_RE.test(rawFrom) ? rawFrom : null);
+
+  const rawBody = stripMachineTails(lines.slice(1).join('\n'));
+  let cleanBody = rawBody;
+  let subject: string | null = null;
+  let jsonFromSessionId: string | null = null;
+  let jsonFromBotId: string | null = null;
+  let jsonFromBotName: string | null = null;
+
+  const settledMatch = SETTLED_HEADER_RE.exec(rawBody);
+  if (settledMatch) {
+    const settledTitle = settledMatch[1]?.trim() ?? '';
+    const settledStatus = settledMatch[2]?.trim() ?? '';
+    const remainder = rawBody.slice(settledMatch[0].length).trim();
+    subject = settledTitle || null;
+    if (remainder.startsWith('Result:')) {
+      const resultJson = remainder.slice('Result:'.length).trim();
+      const unpackedResult = tryUnpackMailJsonText(resultJson);
+      if (unpackedResult) {
+        cleanBody =
+          unpackedResult.body ||
+          (settledTitle ? `${settledTitle} (${settledStatus})` : rawBody);
+        jsonFromSessionId = unpackedResult.fromSessionId;
+        jsonFromBotId = unpackedResult.fromBotId;
+        jsonFromBotName = unpackedResult.fromBotName;
+      } else {
+        cleanBody = remainder;
+      }
+    } else {
+      cleanBody = remainder || `${settledTitle} (${settledStatus})`;
+    }
+  } else {
+    const unpacked = tryUnpackMailJsonText(rawBody);
+    if (unpacked) {
+      cleanBody = unpacked.body || rawBody;
+      subject = unpacked.subject;
+      jsonFromSessionId = unpacked.fromSessionId;
+      jsonFromBotId = unpacked.fromBotId;
+      jsonFromBotName = unpacked.fromBotName;
+    }
+  }
+
+  const originSessionId = headerFromSessionId ?? jsonFromSessionId ?? null;
+  const fromBotId = headerFromBotId ?? jsonFromBotId ?? null;
+  const originBotHandle = (
+    jsonFromBotName ||
+    (!BOT_ID_RE.test(rawFrom) && rawFrom ? rawFrom : '') ||
+    rawFrom ||
+    'Bot'
+  ).replace(/^@+/, '');
+
+  const firstBodyLine =
+    cleanBody
+      .split('\n')
+      .find((l) => l.trim())
+      ?.trim() ?? '';
+  const summary =
+    subject && firstBodyLine && firstBodyLine !== subject
+      ? `${subject} · ${firstBodyLine}`.slice(0, 160)
+      : subject ||
+        firstBodyLine.slice(0, 140) ||
+        `${subtype} from ${originBotHandle}`;
+
+  return {
+    eventType: subtype,
+    fromBotId,
+    originBotHandle,
+    originSessionId,
+    subject,
+    summary,
+    body: cleanBody || summary,
+    dispatchId,
+  };
+}
+
+/**
+ * 历史/兜底解析：将无 `meta.event` 的 `[swarm:*]` / `[mail:batch count=N]` / `[mail:*]` 跨 Bot 协议文本
  * 转换为干净的 `delegation.task` 事件，绝不裸露机器协议气泡。
  */
 function parseProtocolWakeupFallback(
@@ -348,6 +473,57 @@ function parseProtocolWakeupFallback(
   if (!trimmed) return null;
   const lines = trimmed.split('\n');
   const firstLine = lines[0]?.trim() ?? '';
+
+  if (MAIL_BATCH_HEADER_RE.test(firstLine)) {
+    const batchContent = lines.slice(1).join('\n').trim();
+    const rawSegments = batchContent
+      ? batchContent.split(MAIL_BATCH_SPLIT_RE)
+      : [];
+    const batchItems = rawSegments
+      .map((segment) => parseSingleMailBlock(segment))
+      .filter((item): item is IncomingMailBatchItem => item !== null);
+
+    if (batchItems.length > 0) {
+      const first = batchItems[0];
+      if (!first) return null;
+      const combinedSummary =
+        batchItems.length === 1
+          ? first.summary
+          : batchItems.map((item) => item.summary).join(' · ');
+      const combinedBody =
+        batchItems.length === 1
+          ? first.body
+          : batchItems
+              .map((item) => `${item.originBotHandle}: ${item.body.trim()}`)
+              .join('\n\n');
+
+      return {
+        kind: 'delegation.task',
+        attrs: {
+          channel: 'mailbox',
+          batch_count: String(batchItems.length),
+        },
+        body: combinedBody,
+        files: [],
+        carried: [],
+        schedule: null,
+        sentBefore: [],
+        delegation: null,
+        continuation: false,
+        incomingDelegation: {
+          eventType: batchItems.length === 1 ? first.eventType : 'batch',
+          fromBotId: first.fromBotId,
+          originBotHandle: first.originBotHandle,
+          originSessionId: first.originSessionId,
+          subject: batchItems.length === 1 ? first.subject : null,
+          summary: combinedSummary.slice(0, 200),
+          dispatchId: first.dispatchId,
+          ...(batchItems.length > 1 ? { batchItems } : {}),
+        },
+        approval: null,
+      };
+    }
+  }
 
   const swarmMatch = SWARM_HEADER_RE.exec(firstLine);
   if (swarmMatch) {
@@ -441,77 +617,12 @@ function parseProtocolWakeupFallback(
     };
   }
 
-  const mailMatch = MAIL_HEADER_RE.exec(firstLine);
-  if (mailMatch) {
-    const subtype = mailMatch[1] ?? 'reply';
-    const rest = mailMatch[2] ?? '';
-    const fromMatch =
-      /(?:^|\s)from=(.+?)(?=\s+(?:from_session_id|origin_session_id|from_bot_id|msg_id|swarm_id|thread_id|reply_to|dispatch_id)=|$)/i.exec(
-        rest,
-      );
-    const fromName = fromMatch?.[1]?.trim() || 'Bot';
-    const dispatchId = parseKvToken(rest, 'dispatch_id');
-    const headerFromSessionId =
-      parseKvToken(rest, 'from_session_id') ??
-      parseKvToken(rest, 'origin_session_id');
-    const headerFromBotId = parseKvToken(rest, 'from_bot_id');
-
-    const rawBody = stripMachineTails(lines.slice(1).join('\n'));
-    let cleanBody = rawBody;
-    let subject: string | null = null;
-    let jsonFromSessionId: string | null = null;
-    let jsonFromBotId: string | null = null;
-
-    const settledMatch = SETTLED_HEADER_RE.exec(rawBody);
-    if (settledMatch) {
-      const settledTitle = settledMatch[1]?.trim() ?? '';
-      const settledStatus = settledMatch[2]?.trim() ?? '';
-      const remainder = rawBody.slice(settledMatch[0].length).trim();
-      subject = settledTitle || null;
-      if (remainder.startsWith('Result:')) {
-        const resultJson = remainder.slice('Result:'.length).trim();
-        const unpackedResult = tryUnpackMailJsonText(resultJson);
-        if (unpackedResult) {
-          cleanBody =
-            unpackedResult.body ||
-            (settledTitle ? `${settledTitle} (${settledStatus})` : rawBody);
-          jsonFromSessionId = unpackedResult.fromSessionId;
-          jsonFromBotId = unpackedResult.fromBotId;
-        } else {
-          cleanBody = remainder;
-        }
-      } else {
-        cleanBody = remainder || `${settledTitle} (${settledStatus})`;
-      }
-    } else {
-      const unpacked = tryUnpackMailJsonText(rawBody);
-      if (unpacked) {
-        cleanBody = unpacked.body || rawBody;
-        subject = unpacked.subject;
-        jsonFromSessionId = unpacked.fromSessionId;
-        jsonFromBotId = unpacked.fromBotId;
-      }
-    }
-
-    const originSessionId = headerFromSessionId ?? jsonFromSessionId ?? null;
-    const fromBotId = headerFromBotId ?? jsonFromBotId ?? null;
-
-    const firstBodyLine =
-      cleanBody
-        .split('\n')
-        .find((l) => l.trim())
-        ?.trim() ?? '';
-    const summary =
-      subject && firstBodyLine && firstBodyLine !== subject
-        ? `${subject} · ${firstBodyLine}`.slice(0, 160)
-        : subject ||
-          firstBodyLine.slice(0, 140) ||
-          `${subtype} from ${fromName}`;
-
+  const singleMail = parseSingleMailBlock(trimmed);
+  if (singleMail) {
     return {
       kind: 'delegation.task',
       attrs: { channel: 'mailbox' },
-      body: cleanBody || summary,
+      body: singleMail.body,
       files: [],
       carried: [],
       schedule: null,
@@ -519,13 +630,13 @@ function parseProtocolWakeupFallback(
       delegation: null,
       continuation: false,
       incomingDelegation: {
-        eventType: subtype,
-        fromBotId,
-        originBotHandle: fromName,
-        originSessionId,
-        subject,
-        summary,
-        dispatchId,
+        eventType: singleMail.eventType,
+        fromBotId: singleMail.fromBotId,
+        originBotHandle: singleMail.originBotHandle,
+        originSessionId: singleMail.originSessionId,
+        subject: singleMail.subject,
+        summary: singleMail.summary,
+        dispatchId: singleMail.dispatchId,
       },
       approval: null,
     };

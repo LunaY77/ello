@@ -25,6 +25,7 @@ export const BOT_OFFER_COPY = {
   undo: { zh: '撤销', en: 'Undo' },
   soulToggle: { zh: '人设与指令', en: 'Instructions' },
   tools: { zh: '工具', en: 'Tools' },
+  connectorsPending: { zh: '待授权连接器', en: 'Authorize connectors' },
   edit: { zh: '编辑…', en: 'Edit…' },
   dismiss: { zh: '忽略', en: 'Dismiss' },
   create: { zh: '创建 Bot', en: 'Create Bot' },

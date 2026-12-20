@@ -10,7 +10,7 @@ function jsonResponse(body: unknown, status = 200): Response {
 }
 
 describe('browser-handoff-api', () => {
-  it('sends POST /v1/browser/tabs/{browser_tab_id}/handoff/takeover with expected_control_epoch and Idempotency-Key', async () => {
+  it('sends POST /v1/browser/tabs/{browser_tab_id}/handoff/takeover with Idempotency-Key and omits unknown expected_control_epoch field', async () => {
     const fetchMock = vi.fn<typeof fetch>(() =>
       Promise.resolve(
         jsonResponse({
@@ -58,7 +58,6 @@ describe('browser-handoff-api', () => {
     expect(typeof init?.body).toBe('string');
     expect(JSON.parse(typeof init?.body === 'string' ? init.body : '')).toEqual(
       {
-        expected_control_epoch: 2,
         reason: 'manual_takeover',
       },
     );
@@ -150,6 +149,16 @@ describe('browser-handoff-api', () => {
     expect(okRes.conflicted).toBe(false);
     expect(okRes.tab.control_owner).toBe('agent');
     expect(okRes.resolved_inbox_item_id).toBe('inb_99');
+    const resumeBody = JSON.parse(
+      typeof fetchMock.mock.calls[0]?.[1]?.body === 'string'
+        ? fetchMock.mock.calls[0][1].body
+        : '{}',
+    ) as Record<string, unknown>;
+    expect(resumeBody).toEqual({
+      action: 'completed',
+      decided_via: 'app',
+    });
+    expect('expected_control_epoch' in resumeBody).toBe(false);
 
     const conflictRes = await api.resume({
       browserTabId: 'btab_02',

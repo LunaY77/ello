@@ -1,6 +1,9 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { dispatchWorkbenchCommand } from './workbench-command-dispatcher';
+import {
+  dispatchWorkbenchCommand,
+  resetProcessedWorkbenchCommands,
+} from './workbench-command-dispatcher';
 
 import {
   botSpaceKey,
@@ -12,6 +15,7 @@ import {
 describe('dispatchWorkbenchCommand (Focus Etiquette & Stage-Setting)', () => {
   beforeEach(() => {
     resetWorkbenchState();
+    resetProcessedWorkbenchCommands();
   });
 
   it('opens right split and focuses immediately when user is in target Bot Space', () => {
@@ -119,6 +123,71 @@ describe('dispatchWorkbenchCommand (Focus Etiquette & Stage-Setting)', () => {
       { currentPathname: '/b/bot_dev' },
     );
 
+    expect(
+      getWorkbenchState().spacesByKey[botSpaceKey('bot_dev')]?.secondary,
+    ).toBeNull();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('Issue #328: resolves HashRouter routes (#/mission-control, #/workflows, #/b/:botId), deduplicates command_id, and supports cleanup_lease across spaces', () => {
+    getWorkbenchActions().activateBotSpace('bot_dev', 'Dev');
+
+    // User stays on activeSpaceKey = bot:bot_dev, but HashRouter navigated to #/mission-control -> MUST stage in background and raise StageReadyBanner!
+    vi.stubGlobal('window', {
+      location: { pathname: '/', hash: '#/mission-control' },
+    });
+    const mcRes = dispatchWorkbenchCommand({
+      command_id: 'cmd_hash_mc_1',
+      action: 'open_tab',
+      bot_id: 'bot_dev',
+      bot_name: '@dev',
+      tab_kind: 'browser',
+      pane: 'secondary',
+      url: 'http://127.0.0.1:5173',
+      title: 'Dev Server',
+      lease_id: 'lease_mc_1',
+    });
+    expect(mcRes.applied).toBe(true);
+    expect(mcRes.backgroundStaged).toBe(true);
+    expect(getWorkbenchState().stageReadyNotice?.botName).toBe('dev');
+
+    // Duplicate delivery of same command_id via second SSE channel is deduped
+    const dupRes = dispatchWorkbenchCommand({
+      command_id: 'cmd_hash_mc_1',
+      action: 'open_tab',
+      bot_id: 'bot_dev',
+      tab_kind: 'browser',
+      url: 'http://127.0.0.1:5173',
+    });
+    expect(dupRes.applied).toBe(false);
+    expect(dupRes.deduped).toBe(true);
+
+    // Same for #/workflows
+    getWorkbenchActions().dismissStageReadyNotice();
+    vi.stubGlobal('window', {
+      location: { pathname: '/index.html', hash: '#/workflows' },
+    });
+    const wfRes = dispatchWorkbenchCommand({
+      command_id: 'cmd_hash_wf_2',
+      action: 'open_tab',
+      bot_id: 'bot_dev',
+      tab_kind: 'terminal',
+      terminal_id: 'term_01JWF',
+      lease_id: 'lease_mc_1',
+    });
+    expect(wfRes.backgroundStaged).toBe(true);
+    expect(getWorkbenchState().stageReadyNotice).not.toBeNull();
+
+    // Global cleanup_lease without bot_id closes leased tabs across all Bot Spaces
+    const cleanRes = dispatchWorkbenchCommand({
+      command_id: 'cmd_clean_global',
+      action: 'cleanup_lease',
+      lease_id: 'lease_mc_1',
+    });
+    expect(cleanRes.applied).toBe(true);
     expect(
       getWorkbenchState().spacesByKey[botSpaceKey('bot_dev')]?.secondary,
     ).toBeNull();

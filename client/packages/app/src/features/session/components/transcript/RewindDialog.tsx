@@ -43,7 +43,8 @@ export interface RewindDialogProps {
  * 双模式安全 Rewind 弹窗（D4 / FE-P0-6）：
  * - 打开时键盘默认聚焦在 `Cancel`，防误操作；
  * - 提供三选一：`Cancel` / `Revert files too`（`hasFileChangesAfter === false` 时智能禁用并说明原因）
- *   / `Revert and keep changes`（回填原提示词与附件）。
+ *   / `Revert and keep changes`（回填原提示词与附件）；
+ * - 明确提示时光倒流仅回退当前对话与（可选）工作区文件，不撤销已派发的跨 Bot 任务或已创建的工作项。
  */
 export function RewindDialog({
   open,
@@ -57,7 +58,7 @@ export function RewindDialog({
   error = null,
   onConfirm,
 }: RewindDialogProps) {
-  const { t } = useI18n();
+  const { t, pick } = useI18n();
   const cancelRef = useRef<HTMLButtonElement>(null);
   const revertHintId = useId();
   const [activeAction, setActiveAction] = useState<'revert' | 'keep' | null>(
@@ -143,6 +144,15 @@ export function RewindDialog({
               {hasFileChangesAfter
                 ? t('rewind.revertFilesHint')
                 : t('rewind.noFileChanges')}
+            </span>
+          </div>
+          <div className="flex items-start gap-2">
+            <AlertCircle aria-hidden className="mt-0.5 size-3.5 shrink-0" />
+            <span data-testid="rewind-scope-boundary-hint">
+              {pick({
+                zh: '时光倒流仅回退当前对话与（可选）工作区文件，不会撤销已发出的跨 Bot 任务或已创建的工作项。',
+                en: 'Rewind only rolls back this conversation and (optionally) workspace files; it does not undo already-dispatched cross-Bot tasks or created work items.',
+              })}
             </span>
           </div>
         </div>

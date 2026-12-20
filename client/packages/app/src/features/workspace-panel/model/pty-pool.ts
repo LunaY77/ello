@@ -99,6 +99,7 @@ interface InternalPtyPoolEntry {
   createWebglAddon?: () => XtermWebglAddonLike;
   loadGhosttyModule?: () => Promise<GhosttyWebModuleLike>;
   transport: PtyTransport | null;
+  connectAttempted: boolean;
   themeObserver: MutationObserver | null;
   listener: PtyPoolListener | null;
   connectCancelled: boolean;
@@ -441,6 +442,39 @@ export function acquirePtyEntry(
     if (options.loadGhosttyModule) {
       existing.loadGhosttyModule = options.loadGhosttyModule;
     }
+    if (!existing.connectAttempted && (options.wsUrl || options.connectPty)) {
+      existing.connectAttempted = true;
+      existing.transport?.dispose();
+      existing.transport = null;
+      if (options.wsUrl) {
+        bootTransport(existing, options.wsUrl);
+      } else if (options.connectPty) {
+        existing.mode = 'connecting';
+        existing.listener?.onModeChange?.('connecting');
+        void options
+          .connectPty()
+          .then((res) => {
+            if (existing.destroyed || existing.connectCancelled) {
+              if (res?.terminalId) {
+                existing.onDisconnectPty?.(res.terminalId);
+              }
+              return;
+            }
+            if (res) {
+              existing.backendTerminalId = res.terminalId;
+              bootTransport(existing, res.wsUrl);
+            } else {
+              bootTransport(existing, null);
+            }
+          })
+          .catch(() => {
+            if (!existing.destroyed && !existing.connectCancelled) {
+              bootTransport(existing, null);
+            }
+          });
+      }
+      notifyPoolSubscribers();
+    }
     return toSnapshot(existing);
   }
 
@@ -469,6 +503,7 @@ export function acquirePtyEntry(
     createWebglAddon: options.createWebglAddon,
     loadGhosttyModule: options.loadGhosttyModule,
     transport: null,
+    connectAttempted: Boolean(options.wsUrl || options.connectPty),
     themeObserver: null,
     listener: null,
     connectCancelled: false,
@@ -659,13 +694,60 @@ export function restartPtyEntry(
   return acquirePtyEntry(poolKey, options);
 }
 
+export interface DestroyPtyOptions {
+  /** 仅释放前端渲染器与 WebSocket 视图，保留后端运行中的 PTY 进程（用于仅关闭标签视图或服务端已回收租约）。 */
+  preserveBackend?: boolean;
+}
+
+function escapeRegExp(raw: string): string {
+  return raw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * 识别标签携带的 ID 是否为后端已创建的真实 PTY `terminal_id`（如 `term_01J...`）：
+ * - 剔除前端 `workbench.ts` / `NewTabLauncher` 为新开空白终端合成的本地占位符（`term_${botId}_${seq}`、`term_default_*`、`term:local_*`）；
+ * - 命中真实后端 `term_*` 时，`TerminalTab` 直接建立 WebSocket 附着并重放历史缓冲，绝不调用 `createWorktreeTerminal` 另起空壳。
+ */
+export function resolveAttachedBackendTerminalId(
+  rawId: string | null | undefined,
+  botId?: string | null,
+): string | null {
+  if (!rawId) return null;
+  const trimmed = rawId.trim();
+  if (!trimmed) return null;
+  const cleaned = trimmed.startsWith('term:')
+    ? trimmed.slice('term:'.length).trim()
+    : trimmed;
+  if (!cleaned.startsWith('term_') || cleaned.length <= 5) {
+    return null;
+  }
+  if (
+    /^term_default_[a-z0-9]+$/i.test(cleaned) ||
+    cleaned.startsWith('term_local_')
+  ) {
+    return null;
+  }
+  const cleanBotId = botId?.trim();
+  if (cleanBotId) {
+    const localPlaceholderRe = new RegExp(
+      `^term_${escapeRegExp(cleanBotId)}_[a-z0-9]+$`,
+      'i',
+    );
+    if (localPlaceholderRe.test(cleaned)) {
+      return null;
+    }
+  }
+  return cleaned;
+}
+
 /**
  * 唯一销毁时机（用户主动关标签 / 删除 Bot / 退出 App）：
- * 释放渲染适配器（含 WebGL / WASM 内存）、关闭 WebSocket 并调用后端 `deleteTerminal` 终止 `zsh` 进程。
+ * 释放渲染适配器（含 WebGL / WASM 内存）、关闭 WebSocket；当 `preserveBackend !== true` 时调用后端 `deleteTerminal` 终止进程。
  */
 export function destroyPtyEntry(
   poolKey: string,
   onDeleteBackend?: (terminalId: string) => void,
+  options?: DestroyPtyOptions,
 ): boolean {
   const entry = pool.get(poolKey);
   if (!entry) return false;
@@ -691,7 +773,7 @@ export function destroyPtyEntry(
 
   const tid = entry.backendTerminalId;
   entry.backendTerminalId = null;
-  if (tid) {
+  if (tid && !options?.preserveBackend) {
     (onDeleteBackend ?? entry.onDisconnectPty)?.(tid);
   }
   pool.delete(poolKey);
@@ -703,11 +785,12 @@ export function destroyPtyEntry(
 export function destroyPtyEntriesByPrefix(
   prefix: string,
   onDeleteBackend?: (terminalId: string) => void,
+  options?: DestroyPtyOptions,
 ): number {
   let count = 0;
   for (const key of [...pool.keys()]) {
     if (key === prefix || key.startsWith(`${prefix}:`)) {
-      if (destroyPtyEntry(key, onDeleteBackend)) {
+      if (destroyPtyEntry(key, onDeleteBackend, options)) {
         count += 1;
       }
     }

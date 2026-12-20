@@ -270,6 +270,9 @@ export interface PtyTerminalPaneProps {
   onActiveProcessChange?: (active: boolean, processLabel?: string) => void;
   onClosePane?: () => void;
   closePaneLabel?: string;
+  /** 单窗格附着 Agent PTY 标签页的关闭触发回调（区分仅关视图或停止进程）。 */
+  onCloseAttachedTab?: () => void;
+  closeAttachedTabLabel?: string;
   errorOverride?: string | null;
   /** 仅供 Storybook / 测试注入初始查找态与退出态，生产默认不传。 */
   initialSearchOpen?: boolean;
@@ -302,6 +305,8 @@ export function PtyTerminalPane({
   onActiveProcessChange,
   onClosePane,
   closePaneLabel,
+  onCloseAttachedTab,
+  closeAttachedTabLabel,
   errorOverride = null,
   initialSearchOpen = false,
   initialSearchQuery = '',
@@ -349,6 +354,7 @@ export function PtyTerminalPane({
   const prefersReducedMotionRef = useRef(prefersReducedMotion);
 
   const connectPtyRef = useRef(connectPty);
+  const hasConnectPty = Boolean(connectPty);
   const disconnectPtyRef = useRef(onDisconnectPty);
   const activeProcessCbRef = useRef(onActiveProcessChange);
   const onOpenFileRef = useRef(onOpenFile);
@@ -496,7 +502,7 @@ export function PtyTerminalPane({
         disconnectPtyRef.current?.(tid);
       }
     };
-  }, [paneId, poolKey, wsUrl, reconnectSeq]);
+  }, [hasConnectPty, paneId, poolKey, wsUrl, reconnectSeq]);
 
   // Bot Spaces v2 常驻连接池模式：仅 attach/detach DOM 与监听，不销毁 xterm 或后端 zsh 进程
   useEffect(() => {
@@ -610,7 +616,7 @@ export function PtyTerminalPane({
       adapterRef.current = null;
       transportRef.current = null;
     };
-  }, [branch, cwd, poolKey, reconnectSeq, wsUrl]);
+  }, [branch, cwd, hasConnectPty, poolKey, reconnectSeq, wsUrl]);
 
   useEffect(() => {
     const el = logRef.current;
@@ -1141,6 +1147,26 @@ export function PtyTerminalPane({
                   {t('term.splitVertical')} ⇧{modPrefix}D
                 </TooltipContent>
               </Tooltip>
+
+              {onCloseAttachedTab ? (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      data-testid="terminal-attached-close-btn"
+                      aria-label={closeAttachedTabLabel ?? t('term.closePane')}
+                      onClick={onCloseAttachedTab}
+                    >
+                      <X aria-hidden className="size-3.5" />
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent side="bottom" align="end">
+                    {closeAttachedTabLabel ?? t('term.closePane')}
+                  </TooltipContent>
+                </Tooltip>
+              ) : null}
             </>
           ) : onClosePane ? (
             <Tooltip>

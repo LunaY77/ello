@@ -37,6 +37,7 @@ export interface SideChatThread {
   sourceSessionId: string;
   sourceSeq?: number;
   sourceNodeId?: string;
+  sideSessionId?: string;
   botId: string | null;
   title: string;
   excerpt?: string;
@@ -66,6 +67,7 @@ export interface EnsureSideChatInput {
   sourceSessionId: string;
   sourceSeq?: number;
   sourceNodeId?: string;
+  sideSessionId?: string;
   botId: string | null;
   title: string;
   excerpt?: string;
@@ -89,7 +91,11 @@ interface SideChatStoreState {
     patch?: Partial<
       Pick<
         SideChatThread,
-        'errorMessage' | 'mergedAt' | 'mergeMode' | 'promotedSessionId'
+        | 'errorMessage'
+        | 'mergedAt'
+        | 'mergeMode'
+        | 'promotedSessionId'
+        | 'sideSessionId'
       >
     >,
   ) => void;
@@ -195,7 +201,11 @@ export const useSideChatStore = create<SideChatStoreState>((set, get) => ({
       sourceSessionId: input.sourceSessionId,
       sourceSeq: input.sourceSeq,
       sourceNodeId:
-        input.sourceSeq !== undefined ? `nd_seq_${input.sourceSeq}` : undefined,
+        input.sourceNodeId ??
+        (input.sourceSeq !== undefined
+          ? `nd_seq_${input.sourceSeq}`
+          : undefined),
+      sideSessionId: input.sideSessionId,
       botId: input.botId,
       title: input.title,
       excerpt: input.excerpt,
@@ -275,7 +285,7 @@ export const useSideChatStore = create<SideChatStoreState>((set, get) => ({
     const now = new Date().toISOString();
     const receipt: MergedSideChatReceipt = {
       id: `merge_${sideChatId}_${Date.now().toString(36)}`,
-      sideChatId,
+      sideChatId: thread.sideSessionId ?? sideChatId,
       sourceSessionId: thread.sourceSessionId,
       title: thread.title,
       mode,

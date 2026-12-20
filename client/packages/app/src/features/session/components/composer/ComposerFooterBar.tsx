@@ -1,5 +1,14 @@
+import { useQueryClient } from '@tanstack/react-query';
 import { Check, FolderGit2, GitBranch, Plus, Square } from 'lucide-react';
-import { type MouseEvent, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  type MouseEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import { toast } from 'sonner';
 
 import { STOP_GUARD_WINDOW_MS } from './ComposerActionButton';
 
@@ -10,9 +19,15 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from '@/components/ui/popover';
+import { queryKeys, useShell } from '@/features/connection';
+import {
+  CreateWorktreeDialog,
+  type CreateWorktreesInput,
+} from '@/features/sessions';
 import { useI18n } from '@/hooks/use-i18n';
-import type { Project } from '@/lib/api';
+import type { Bot, NestedRepoInfo, Project } from '@/lib/api';
 import type { FollowUpDeliveryMode } from '@/lib/composer';
+import { describeError } from '@/lib/errors';
 import { isMac } from '@/lib/platform';
 import { getOverlaysActions } from '@/store/overlays';
 import type { SendKeyMode } from '@/store/prefs';
@@ -30,6 +45,7 @@ export interface ComposerFooterBarProps {
   projectsPending: boolean;
   hasProjectsData: boolean;
   worktrees: readonly FooterWorktreeOption[];
+  bots?: readonly Bot[];
   selectedProjectId: string | null;
   selectedWorktreeId: string | null;
   sendKeyMode: SendKeyMode;
@@ -55,6 +71,7 @@ export function ComposerFooterBar({
   projectsPending,
   hasProjectsData,
   worktrees,
+  bots = [],
   selectedProjectId,
   selectedWorktreeId,
   sendKeyMode,
@@ -68,8 +85,15 @@ export function ComposerFooterBar({
   onStop,
 }: ComposerFooterBarProps) {
   const { t, pick } = useI18n();
+  const shell = useShell();
+  const queryClient = useQueryClient();
   const paneActive = usePaneActive();
   const [open, setOpen] = useState(false);
+  const [createWtOpen, setCreateWtOpen] = useState(false);
+  const [createWtProjectId, setCreateWtProjectId] = useState<string | null>(
+    null,
+  );
+  const [createWtRepos, setCreateWtRepos] = useState<NestedRepoInfo[]>([]);
 
   const prevRunningRef = useRef(running);
   const runningTransitionAtRef = useRef<number | null>(null);
@@ -147,6 +171,76 @@ export function ComposerFooterBar({
   }, [activeProject, activeWorktree?.branch, worktrees]);
 
   const isWorkspaceBound = Boolean(activeProject || activeWorktree);
+
+  const targetCreateProject = useMemo<Project | null>(() => {
+    if (!createWtOpen) return null;
+    return (
+      projects.find((p) => p.id === createWtProjectId) ??
+      activeProject ??
+      projects[0] ??
+      null
+    );
+  }, [activeProject, createWtOpen, createWtProjectId, projects]);
+
+  useEffect(() => {
+    if (!createWtOpen || !targetCreateProject) {
+      setCreateWtRepos([]);
+      return;
+    }
+    const fallbackRepo: NestedRepoInfo = {
+      rel_path: '.',
+      path: targetCreateProject.root_path,
+      branch: targetCreateProject.default_branch ?? 'main',
+      default_branch: targetCreateProject.default_branch ?? 'main',
+      is_dirty: false,
+      is_worktree: false,
+    };
+    if (!shell) {
+      setCreateWtRepos([fallbackRepo]);
+      return;
+    }
+    let active = true;
+    void shell.api
+      .listProjectRepos(targetCreateProject.id)
+      .then((res) => {
+        if (!active) return;
+        setCreateWtRepos(res.items.length > 0 ? res.items : [fallbackRepo]);
+      })
+      .catch(() => {
+        if (active) setCreateWtRepos([fallbackRepo]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [createWtOpen, shell, targetCreateProject]);
+
+  const handleCreateWorktree = useCallback(
+    async (input: CreateWorktreesInput) => {
+      if (!shell) return;
+      try {
+        const created = await shell.api.createWorktree(input.projectId, {
+          branch: input.name,
+          create_branch: true,
+          start_from_remote: false,
+          base_branch: input.baseBranch,
+          repo_rel_paths: [...input.repos],
+          owner_bot_id: input.ownerBotId,
+        });
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: queryKeys.bootstrap() }),
+          queryClient.invalidateQueries({
+            queryKey: queryKeys.worktrees(input.projectId),
+          }),
+        ]);
+        onSelectWorktree(created.worktree.project_id, created.worktree.id);
+        setCreateWtOpen(false);
+        toast.success(t('wt.created', { n: String(input.repos.length) }));
+      } catch (error: unknown) {
+        toast.error(describeError(error).text);
+      }
+    },
+    [onSelectWorktree, queryClient, shell, t],
+  );
 
   // 零首帧闪烁守卫：projects 仍在首次加载且无数据时不渲染 0 项目 CTA
   if (projects.length === 0 && projectsPending && !hasProjectsData) {
@@ -415,7 +509,14 @@ export function ComposerFooterBar({
                   data-testid="composer-popover-new-worktree"
                   onClick={() => {
                     setOpen(false);
-                    getOverlaysActions().openDialog('add-project');
+                    if (projects.length === 0) {
+                      getOverlaysActions().openDialog('add-project');
+                      return;
+                    }
+                    setCreateWtProjectId(
+                      activeProject?.id ?? projects[0]?.id ?? null,
+                    );
+                    setCreateWtOpen(true);
                   }}
                   className="flex w-full items-center gap-2 rounded-[6px] px-2 py-1.5 text-left text-xs text-muted-foreground transition-colors duration-[120ms] hover:bg-accent hover:text-foreground focus-visible:bg-accent focus-visible:outline-none"
                 >
@@ -436,6 +537,17 @@ export function ComposerFooterBar({
               </span>
             </div>
           )}
+
+          <CreateWorktreeDialog
+            open={createWtOpen}
+            onOpenChange={setCreateWtOpen}
+            project={targetCreateProject}
+            projects={projects}
+            onSelectProject={setCreateWtProjectId}
+            repos={createWtRepos}
+            bots={bots}
+            onCreate={handleCreateWorktree}
+          />
         </>
       )}
     </div>

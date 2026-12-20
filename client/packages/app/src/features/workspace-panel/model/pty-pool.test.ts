@@ -67,6 +67,7 @@ import {
   hasPtyPoolEntry,
   PTY_RESIZE_THROTTLE_MS,
   resizePtyEntryThrottled,
+  resolveAttachedBackendTerminalId,
   sendPtyPoolInput,
   syncPtyEntryPrefs,
 } from './pty-pool';
@@ -812,5 +813,47 @@ describe('attachXtermWebgl & pty-pool WebGL lifecycle', () => {
     expect(onFallbackRenderer).toHaveBeenLastCalledWith('xterm', true);
     expect(consoleErrorSpy).not.toHaveBeenCalled();
     consoleErrorSpy.mockRestore();
+  });
+
+  it('resolves attached backend terminal IDs accurately and supports preserveBackend view-only close', async () => {
+    expect(
+      resolveAttachedBackendTerminalId('term_01J9STAGE99', 'bot_dev'),
+    ).toBe('term_01J9STAGE99');
+    expect(
+      resolveAttachedBackendTerminalId('term:term_stage_1', 'bot_dev'),
+    ).toBe('term_stage_1');
+    expect(
+      resolveAttachedBackendTerminalId('term_bot_dev_m9abc12', 'bot_dev'),
+    ).toBeNull();
+    expect(
+      resolveAttachedBackendTerminalId('term_default_m9abc12', 'bot_dev'),
+    ).toBeNull();
+    expect(
+      resolveAttachedBackendTerminalId('term:local_bot_dev_1', 'bot_dev'),
+    ).toBeNull();
+
+    const onDisconnectPty = vi.fn();
+    acquirePtyEntry('terminal:attached:pane-1', {
+      cwd: '~/code/ello',
+      branch: 'dev',
+      connectPty: () =>
+        Promise.resolve({
+          wsUrl: 'ws://127.0.0.1:8765/v1/terminals/term_01J9STAGE99/ws',
+          terminalId: 'term_01J9STAGE99',
+        }),
+      onDisconnectPty,
+      terminalPrefs: getPrefsState().terminal,
+      supportsXterm: false,
+    });
+    await vi.runOnlyPendingTimersAsync();
+
+    // Closing view only preserves the backend Agent PTY process
+    expect(
+      destroyPtyEntriesByPrefix('terminal:attached', undefined, {
+        preserveBackend: true,
+      }),
+    ).toBe(1);
+    expect(hasPtyPoolEntry('terminal:attached:pane-1')).toBe(false);
+    expect(onDisconnectPty).not.toHaveBeenCalled();
   });
 });

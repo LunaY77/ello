@@ -1,6 +1,6 @@
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { ArrowDown, GitFork } from 'lucide-react';
+import { ArrowDown, ArrowUpRight, GitFork } from 'lucide-react';
 import {
   useCallback,
   useEffect,
@@ -70,15 +70,19 @@ import type {
   SessionBranchGroup,
   Worktree,
 } from '@/lib/api';
+import type { BrowserHandoffEvent } from '@/lib/desktop';
 import { draftKey, getComposerDraftsActions } from '@/store/composer-drafts';
 import { type Outgoing, useDeliveredClientMap } from '@/store/connection';
-import { getPrefsActions } from '@/store/prefs';
 import {
   EMPTY_STREAM_RUN_ERRORS,
   type StreamBuffer as Draft,
   type StreamRunError,
 } from '@/store/stream-buffer';
-import { getWorkbenchActions } from '@/store/workbench';
+import {
+  botSpaceKey,
+  getWorkbenchActions,
+  getWorkbenchState,
+} from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
 const NO_DRAFTS: readonly Draft[] = [];
@@ -179,6 +183,7 @@ type VirtualEntry =
   | { kind: 'promoted-turns'; key: string; turns: readonly SideChatTurn[] }
   | { kind: 'draft'; key: string; draft: Draft }
   | { kind: 'live-approval'; key: string; approval: InboxItem }
+  | { kind: 'browser-handoff'; key: string; handoff: BrowserHandoffEvent }
   | { kind: 'run-error'; key: string; error: StreamRunError }
   | { kind: 'outgoing'; key: string; item: Outgoing };
 
@@ -369,6 +374,122 @@ export function Transcript({
     () => liveApprovals.filter((item) => item.state === 'pending').length,
     [liveApprovals],
   );
+  const sseBrowserHandoffsQuery = useQuery<readonly BrowserHandoffEvent[]>({
+    queryKey: ['session', sessionId, 'browser-handoffs'],
+    queryFn: () =>
+      queryClient.getQueryData<readonly BrowserHandoffEvent[]>([
+        'session',
+        sessionId,
+        'browser-handoffs',
+      ]) ?? [],
+    initialData: () =>
+      queryClient.getQueryData<readonly BrowserHandoffEvent[]>([
+        'session',
+        sessionId,
+        'browser-handoffs',
+      ]) ?? [],
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+  const liveBrowserHandoffs = useMemo<BrowserHandoffEvent[]>(() => {
+    const out: BrowserHandoffEvent[] = [];
+    const seen = new Set<string>();
+    const pendingHandoffInboxIds = new Set<string>();
+    const resolvedHandoffInboxIds = new Set<string>();
+    for (const item of approvals.history.items) {
+      if (item.kind === 'browser_handoff') {
+        resolvedHandoffInboxIds.add(item.id);
+      }
+    }
+    for (const item of approvals.pending.items) {
+      if (
+        item.state !== 'pending' ||
+        item.kind !== 'browser_handoff' ||
+        item.session_id !== sessionId
+      ) {
+        continue;
+      }
+      pendingHandoffInboxIds.add(item.id);
+      const rawPayload =
+        typeof item.payload === 'object'
+          ? (item.payload as Record<string, unknown>)
+          : {};
+      const browserTabId =
+        typeof rawPayload.browser_tab_id === 'string' &&
+        rawPayload.browser_tab_id.trim().length > 0
+          ? rawPayload.browser_tab_id.trim()
+          : '';
+      const rawReason = rawPayload.reason;
+      const reason: BrowserHandoffEvent['reason'] =
+        rawReason === 'passkey' ||
+        rawReason === 'captcha' ||
+        rawReason === 'login' ||
+        rawReason === 'payment' ||
+        rawReason === 'permission' ||
+        rawReason === 'other'
+          ? rawReason
+          : 'login';
+      const origin =
+        typeof rawPayload.origin === 'string' ? rawPayload.origin.trim() : '';
+      const message =
+        typeof rawPayload.message === 'string' &&
+        rawPayload.message.trim().length > 0
+          ? rawPayload.message.trim()
+          : item.summary.trim();
+      const dedupeKey = item.id || browserTabId;
+      if (!dedupeKey || seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+      if (browserTabId) seen.add(`tab:${browserTabId}`);
+      out.push({
+        browser_tab_id: browserTabId || item.id,
+        reason,
+        origin,
+        inbox_item_id: item.id,
+        message,
+      });
+    }
+    for (const evt of sseBrowserHandoffsQuery.data) {
+      if (
+        evt.inbox_item_id &&
+        resolvedHandoffInboxIds.has(evt.inbox_item_id) &&
+        !pendingHandoffInboxIds.has(evt.inbox_item_id)
+      ) {
+        continue;
+      }
+      const dedupeKey = evt.inbox_item_id || evt.browser_tab_id;
+      if (
+        !dedupeKey ||
+        seen.has(dedupeKey) ||
+        seen.has(`tab:${evt.browser_tab_id}`)
+      ) {
+        continue;
+      }
+      seen.add(dedupeKey);
+      seen.add(`tab:${evt.browser_tab_id}`);
+      out.push(evt);
+    }
+    return out;
+  }, [
+    approvals.history.items,
+    approvals.pending.items,
+    sessionId,
+    sseBrowserHandoffsQuery.data,
+  ]);
+  const persistedMergedSideChatIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const step of steps) {
+      if (step.kind === 'side_chat.merged') {
+        ids.add(step.sideChatId);
+      }
+    }
+    return ids;
+  }, [steps]);
+  const unpersistedMergedSideChats = useMemo(
+    () =>
+      mergedSideChats.filter(
+        (receipt) => !persistedMergedSideChatIds.has(receipt.sideChatId),
+      ),
+    [mergedSideChats, persistedMergedSideChatIds],
+  );
   const shownDrafts = useMemo(
     () => visibleDrafts(drafts, transcript.records),
     [drafts, transcript.records],
@@ -509,7 +630,7 @@ export function Transcript({
         turns: promotedTurns,
       });
     }
-    for (const receipt of mergedSideChats) {
+    for (const receipt of unpersistedMergedSideChats) {
       list.push({
         kind: 'merged-side-chat',
         key: `merged:${receipt.id}`,
@@ -534,6 +655,13 @@ export function Transcript({
         approval,
       });
     }
+    for (const handoff of liveBrowserHandoffs) {
+      list.push({
+        kind: 'browser-handoff',
+        key: `browser-handoff:${handoff.inbox_item_id || handoff.browser_tab_id}`,
+        handoff,
+      });
+    }
     for (const item of outgoing) {
       if (item.inputId !== null && deliveredInputIds.has(item.inputId)) {
         continue;
@@ -551,8 +679,9 @@ export function Transcript({
     approvalPlacement,
     promotedTurns,
     sessionId,
-    mergedSideChats,
+    unpersistedMergedSideChats,
     unpersistedRunErrors,
+    liveBrowserHandoffs,
     outgoing,
     deliveredInputIds,
   ]);
@@ -858,19 +987,82 @@ export function Transcript({
         sourceStepKey: payload.stepKey,
       });
 
-      getPrefsActions().setRightPanelOpen(true);
-      getWorkbenchActions().openPanelTab({
+      const forkTab = {
         id: forkTabId,
-        kind: 'fork',
+        kind: 'fork' as const,
         sourceSessionId: sessionId,
         sourceSeq: resolvedSeq,
         sourceNodeId: resolvedNodeId,
         botId: resolvedBotId ?? undefined,
         title: resolvedTitle,
         excerpt,
-      });
+      };
+      if (resolvedBotId) {
+        getWorkbenchActions().openToolTab(
+          resolvedBotId,
+          {
+            kind: 'fork',
+            id: forkTabId,
+            title: resolvedTitle,
+            forkTab,
+          },
+          'secondary',
+        );
+      } else {
+        getWorkbenchActions().openPanelTab(forkTab);
+      }
     },
     [queryClient, sessionId, steps, t],
+  );
+
+  const handleOpenBrowserHandoff = useCallback(
+    (handoff: BrowserHandoffEvent) => {
+      const currentSession = queryClient.getQueryData<Session>(
+        queryKeys.session(sessionId),
+      );
+      const wb = getWorkbenchState();
+      const activeSpace = wb.activeSpaceKey ?? wb.lastBotSpaceKey;
+      const fallbackBotId =
+        activeSpace && activeSpace.startsWith('bot:')
+          ? activeSpace.slice(4)
+          : null;
+      const targetBotId = currentSession?.bot_id ?? fallbackBotId;
+      if (!targetBotId) {
+        getWorkbenchActions().openPanelTab({
+          id: `browser:${handoff.browser_tab_id}`,
+          kind: 'browser',
+          title: handoff.origin || 'Browser',
+        });
+        return;
+      }
+      const layout = wb.spacesByKey[botSpaceKey(targetBotId)];
+      const existing = [
+        ...(layout?.primary.tabs ?? []),
+        ...(layout?.secondary?.tabs ?? []),
+      ].find(
+        (item) =>
+          item.kind === 'browser' &&
+          (item.browserTabId === handoff.browser_tab_id ||
+            item.id === `browser:${handoff.browser_tab_id}`),
+      );
+      getWorkbenchActions().openToolTab(
+        targetBotId,
+        {
+          kind: 'browser',
+          id: existing?.id ?? `browser:${handoff.browser_tab_id}`,
+          browserTabId: existing?.browserTabId ?? handoff.browser_tab_id,
+          title:
+            existing?.title ??
+            (handoff.origin || pick({ zh: '内置浏览器', en: 'Browser' })),
+          url: existing?.url ?? (handoff.origin || undefined),
+          sessionId,
+          worktreeId: worktreeId ?? undefined,
+          focus: true,
+        },
+        'secondary',
+      );
+    },
+    [pick, queryClient, sessionId, worktreeId],
   );
 
   const empty = entries.length === 0;
@@ -1060,6 +1252,7 @@ export function Transcript({
                           onSelectBranch={onSelectBranch}
                           onReply={onReply}
                           onJumpToStep={jumpToStep}
+                          onInspectSideChat={onInspectSideChat}
                           openCommentsTarget={openCommentsTarget}
                           deliveredClientByInputId={deliveredClientByInputId}
                           turnChangedFiles={
@@ -1154,6 +1347,53 @@ export function Transcript({
                             tool={approvalToolOf(entry.approval)}
                             args={approvalArgumentsOf(entry.approval)}
                           />
+                        </div>
+                      )}
+                      {entry.kind === 'browser-handoff' && (
+                        <div
+                          data-testid="transcript-browser-handoff-row"
+                          data-browser-tab-id={entry.handoff.browser_tab_id}
+                          className="security-surface mt-3 flex min-w-0 items-center justify-between gap-2.5 px-3 py-2 text-xs"
+                        >
+                          <div className="flex min-w-0 flex-1 items-center gap-2">
+                            <span
+                              aria-hidden
+                              className="size-[7px] shrink-0 rounded-full bg-warning-dot"
+                            />
+                            <span className="shrink-0 font-medium text-foreground">
+                              {pick({
+                                zh: '需要人工接管浏览器',
+                                en: 'Browser handoff required',
+                              })}
+                            </span>
+                            {(entry.handoff.message ||
+                              entry.handoff.origin) && (
+                              <span className="min-w-0 truncate text-muted-foreground">
+                                ·{' '}
+                                {entry.handoff.message?.trim() ||
+                                  entry.handoff.origin}
+                              </span>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            data-testid="transcript-browser-handoff-open-btn"
+                            onClick={() => {
+                              handleOpenBrowserHandoff(entry.handoff);
+                            }}
+                            className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-[6px] border border-border bg-popover px-2 text-2xs font-medium text-foreground transition-colors duration-[120ms] hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+                          >
+                            <span>
+                              {pick({
+                                zh: '打开内置浏览器',
+                                en: 'Open browser',
+                              })}
+                            </span>
+                            <ArrowUpRight
+                              aria-hidden
+                              className="size-3 shrink-0"
+                            />
+                          </button>
                         </div>
                       )}
                       {entry.kind === 'run-error' && (
@@ -1262,6 +1502,7 @@ function TurnView({
   onSelectBranch,
   onReply,
   onJumpToStep,
+  onInspectSideChat,
   openCommentsTarget,
   deliveredClientByInputId,
   turnChangedFiles,
@@ -1290,6 +1531,7 @@ function TurnView({
   onSelectBranch?: (sessionId: string) => void;
   onReply?: (quote: ReplyQuote) => void;
   onJumpToStep: (stepKey: string) => void;
+  onInspectSideChat?: (sideChatId: string) => void;
   openCommentsTarget: OpenBrowserCommentsTarget | null;
   deliveredClientByInputId: Record<string, string>;
   turnChangedFiles: readonly ChangedFileItem[];
@@ -1482,6 +1724,7 @@ function TurnView({
           onSelectBranch={onSelectBranch}
           onReply={onReply}
           onJumpToStep={onJumpToStep}
+          onInspectSideChat={onInspectSideChat}
           browserCommentsOpen={
             step.kind === 'owner'
               ? matchesOwnerCommentsTarget(

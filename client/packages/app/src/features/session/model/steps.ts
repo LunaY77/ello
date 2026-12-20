@@ -598,6 +598,44 @@ function applyRecord(state: BuilderState, line: RecordLine): void {
             createdBotAvatarRef: nextCreatedBotAvatar,
           };
         }
+      } else if (code === 'side_chat.merged') {
+        const meta =
+          line.data.metadata && typeof line.data.metadata === 'object'
+            ? line.data.metadata
+            : {};
+        const sideChatId =
+          typeof meta.side_chat_session_id === 'string' &&
+          meta.side_chat_session_id.trim().length > 0
+            ? meta.side_chat_session_id.trim()
+            : typeof meta.side_chat_id === 'string' &&
+                meta.side_chat_id.trim().length > 0
+              ? meta.side_chat_id.trim()
+              : `side-${line.seq}`;
+        const rawMode = meta.mode;
+        const mode: 'summary' | 'verbatim_tail' =
+          rawMode === 'verbatim_tail' ? 'verbatim_tail' : 'summary';
+        const turnsMerged =
+          typeof meta.turns_merged === 'number' &&
+          Number.isFinite(meta.turns_merged) &&
+          meta.turns_merged > 0
+            ? Math.trunc(meta.turns_merged)
+            : 1;
+        const title =
+          typeof meta.title === 'string' && meta.title.trim().length > 0
+            ? meta.title.trim()
+            : 'btw';
+        const summary =
+          typeof line.data.text === 'string' ? line.data.text.trim() : '';
+        state.steps.push({
+          kind: 'side_chat.merged',
+          key,
+          turn: false,
+          sideChatId,
+          title,
+          mode,
+          summary,
+          turnCount: turnsMerged,
+        });
       } else if (code === 'workbench.lease_reclaimed') {
         const receiptStep = parseCleanupReceiptStep(
           key,

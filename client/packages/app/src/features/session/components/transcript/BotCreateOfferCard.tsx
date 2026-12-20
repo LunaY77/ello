@@ -4,6 +4,7 @@ import {
   ChevronDown,
   Folder,
   Pencil,
+  Plug,
   Shield,
   Wrench,
 } from 'lucide-react';
@@ -25,6 +26,7 @@ import {
 import {
   queryKeys,
   useBots,
+  useConnectors,
   useProjects,
   useShell,
 } from '@/features/connection';
@@ -63,6 +65,7 @@ export function BotCreateOfferCard({
   const queryClient = useQueryClient();
   const { bots, isLoading: botsLoading, isFetching: botsFetching } = useBots();
   const { projects } = useProjects();
+  const { connectors } = useConnectors();
 
   const [soulOpen, setSoulOpen] = useState(defaultSoulOpen);
   const [busy, setBusy] = useState(false);
@@ -100,6 +103,14 @@ export function BotCreateOfferCard({
     const map = new Map(projects.map((p) => [p.id, p.name]));
     return (proposal.project_ids ?? []).map((pid) => map.get(pid) ?? pid);
   }, [projects, proposal.project_ids]);
+
+  const connectorItems = useMemo(() => {
+    const map = new Map(connectors.map((c) => [c.id, c.name.trim() || c.id]));
+    return (proposal.connector_ids ?? []).map((cid) => ({
+      id: cid,
+      label: map.get(cid) ?? cid,
+    }));
+  }, [connectors, proposal.connector_ids]);
 
   const nameTaken = useMemo(() => {
     const key = normalizeBotNameKey(proposal.name);
@@ -165,9 +176,12 @@ export function BotCreateOfferCard({
           terminal: rawTools.terminal,
           computer_use: false,
         },
-        initial_soul: proposal.initial_soul?.trim()
-          ? `# ${proposal.name}\n\n${proposal.initial_soul.trim()}\n`
-          : `# ${proposal.name}\n\n`,
+        initial_soul: (() => {
+          const trimmedSoul = proposal.initial_soul?.trim() ?? '';
+          if (!trimmedSoul) return `# ${proposal.name}\n\n`;
+          if (/^#\s+/.test(trimmedSoul)) return `${trimmedSoul}\n`;
+          return `# ${proposal.name}\n\n${trimmedSoul}\n`;
+        })(),
       });
       const connectorIds = proposal.connector_ids ?? [];
       if (connectorIds.length > 0) {
@@ -418,6 +432,22 @@ export function BotCreateOfferCard({
                 {pick(BOT_OFFER_COPY.tools)} · {toolCount}/3
               </span>
             </span>
+
+            {connectorItems.length > 0 && (
+              <span
+                data-testid="bot-offer-connectors"
+                className="inline-flex h-6 items-center gap-1.5 rounded-[6px] border border-border bg-popover px-2 text-[11.5px] font-medium whitespace-nowrap text-foreground"
+              >
+                <Plug
+                  aria-hidden="true"
+                  className="size-3 shrink-0 text-muted-foreground"
+                />
+                <span>
+                  {pick(BOT_OFFER_COPY.connectorsPending)} ·{' '}
+                  {connectorItems.map((item) => item.label).join(', ')}
+                </span>
+              </span>
+            )}
           </div>
 
           {hasSoul && (

@@ -46,7 +46,6 @@ import {
   HARNESS_UI_META,
   normalizeEffortForCapability,
   resolveModelCapability,
-  type CapabilityEffortLevel,
   type ComposerModelSelection,
   type HarnessCapabilitySchema,
   type ModelCapabilitySchema,
@@ -62,7 +61,6 @@ export interface ModelPickerPopoverProps {
   model: string;
   effort: ReasoningEffort;
   fast: boolean;
-  ultracode?: boolean;
   disabled?: boolean;
   /** 可选自定义能力目录（默认消费内置四引擎 Schema）。 */
   catalog?: Record<HarnessId, HarnessCapabilitySchema>;
@@ -75,7 +73,7 @@ export interface ModelPickerPopoverProps {
   defaultFlyoutModel?: string;
 }
 
-function effortLabelKey(level: CapabilityEffortLevel): MessageKey {
+function effortLabelKey(level: ReasoningEffort): MessageKey {
   switch (level) {
     case 'none':
     case 'minimal':
@@ -91,8 +89,6 @@ function effortLabelKey(level: CapabilityEffortLevel): MessageKey {
     case 'max':
     case 'ultra':
       return 'composer.effortMax';
-    case 'ultracode':
-      return 'composer.ultracode';
   }
 }
 
@@ -106,7 +102,7 @@ function selectableEfforts(
 
 function hasFlyoutOptions(item: ModelCapabilitySchema): boolean {
   if (!item.available) return true;
-  return selectableEfforts(item).length > 0 || item.fast || item.ultracode;
+  return selectableEfforts(item).length > 0 || item.fast;
 }
 
 /**
@@ -119,7 +115,6 @@ export function ModelPickerPopover({
   model,
   effort,
   fast,
-  ultracode = false,
   disabled = false,
   catalog: catalogProp,
   effortByModel,
@@ -366,7 +361,6 @@ export function ModelPickerPopover({
     overrides?: {
       effort?: ReasoningEffort;
       fast?: boolean;
-      ultracode?: boolean;
     },
   ) => {
     if (!target.available) return;
@@ -375,9 +369,6 @@ export function ModelPickerPopover({
         ? normalizeEffortForCapability(overrides.effort, target)
         : resolveModelEffort(target);
     const nextFast = target.fast ? (overrides?.fast ?? fast) : false;
-    const nextUltracode = target.ultracode
-      ? (overrides?.ultracode ?? ultracode)
-      : false;
     setLocalEffortByModel((prev) => {
       const updated: Record<string, ReasoningEffort> = { ...prev };
       if (currentCapability && currentCapability.id !== target.id) {
@@ -393,7 +384,6 @@ export function ModelPickerPopover({
       model: target.id,
       effort: nextEffort,
       fast: nextFast,
-      ultracode: nextUltracode,
       engine: target.harness,
     });
     handleOpenChange(false);
@@ -506,9 +496,7 @@ export function ModelPickerPopover({
   };
 
   const triggerUnavailable = currentCapability?.available === false;
-  const triggerEffortText = ultracode
-    ? t('composer.ultracode')
-    : t(effortLabelKey(effort));
+  const triggerEffortText = t(effortLabelKey(effort));
   const flyoutEfforts = flyoutModel ? selectableEfforts(flyoutModel) : [];
 
   return (
@@ -639,9 +627,7 @@ export function ModelPickerPopover({
                     return (
                       <>
                         {flyoutEfforts.map((level) => {
-                          const checked =
-                            level === flyoutActiveEffort &&
-                            !(isSameModel && ultracode);
+                          const checked = level === flyoutActiveEffort;
                           const slot = refIdx++;
                           return (
                             <button
@@ -656,7 +642,6 @@ export function ModelPickerPopover({
                               onClick={() => {
                                 selectModelWithOptions(flyoutModel, {
                                   effort: level,
-                                  ultracode: false,
                                 });
                               }}
                               className="flex w-full items-center justify-between gap-2 rounded-[6px] px-2.5 py-1.5 text-left text-sm font-medium text-foreground transition-colors duration-[120ms] hover:bg-accent focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset"
@@ -671,7 +656,7 @@ export function ModelPickerPopover({
                             </button>
                           );
                         })}
-                        {(flyoutModel.fast || flyoutModel.ultracode) && (
+                        {flyoutModel.fast && flyoutEfforts.length > 0 && (
                           <div
                             role="separator"
                             className="my-1 border-t border-border"
@@ -705,37 +690,6 @@ export function ModelPickerPopover({
                                   />
                                   <span>{t('composer.fast')}</span>
                                 </span>
-                                {checked && (
-                                  <Check
-                                    aria-hidden
-                                    className="size-3.5 shrink-0 text-foreground"
-                                  />
-                                )}
-                              </button>
-                            );
-                          })()}
-                        {flyoutModel.ultracode &&
-                          (() => {
-                            const checked = isSameModel && ultracode;
-                            const slot = refIdx++;
-                            return (
-                              <button
-                                key="flag-ultracode"
-                                ref={(el) => {
-                                  flyoutItemRefs.current[slot] = el;
-                                }}
-                                type="button"
-                                role="menuitemcheckbox"
-                                aria-checked={checked}
-                                data-capability-flag="ultracode"
-                                onClick={() => {
-                                  selectModelWithOptions(flyoutModel, {
-                                    ultracode: isSameModel ? !ultracode : true,
-                                  });
-                                }}
-                                className="flex w-full items-center justify-between gap-2 rounded-[6px] px-2.5 py-1.5 text-left text-xs font-medium text-foreground transition-colors duration-[120ms] hover:bg-accent focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset"
-                              >
-                                <span>{t('composer.ultracode')}</span>
                                 {checked && (
                                   <Check
                                     aria-hidden
@@ -804,11 +758,8 @@ export function ModelPickerPopover({
                     const isFlyoutTarget = flyoutModelId === item.id;
                     const itemEfforts = selectableEfforts(item);
                     const showChevron = hasFlyoutOptions(item);
-                    const effectiveEffort = selected
-                      ? ultracode
-                        ? t('composer.ultracode')
-                        : t(effortLabelKey(resolveModelEffort(item)))
-                      : itemEfforts.length > 0
+                    const effectiveEffort =
+                      selected || itemEfforts.length > 0
                         ? t(effortLabelKey(resolveModelEffort(item)))
                         : null;
 
@@ -989,9 +940,7 @@ export function ModelPickerPopover({
                             return (
                               <>
                                 {flyoutEfforts.map((level) => {
-                                  const checked =
-                                    level === flyoutActiveEffort &&
-                                    !(isSameModel && ultracode);
+                                  const checked = level === flyoutActiveEffort;
                                   const slot = refIdx++;
                                   return (
                                     <button
@@ -1006,7 +955,6 @@ export function ModelPickerPopover({
                                       onClick={() => {
                                         selectModelWithOptions(flyoutModel, {
                                           effort: level,
-                                          ultracode: false,
                                         });
                                       }}
                                       className="flex w-full items-center justify-between gap-2 rounded-[6px] px-2.5 py-2 text-left text-sm font-medium text-foreground transition-colors duration-[120ms] hover:bg-accent focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset"
@@ -1022,13 +970,13 @@ export function ModelPickerPopover({
                                   );
                                 })}
 
-                                {(flyoutModel.fast ||
-                                  flyoutModel.ultracode) && (
-                                  <div
-                                    role="separator"
-                                    className="my-1 border-t border-border"
-                                  />
-                                )}
+                                {flyoutModel.fast &&
+                                  flyoutEfforts.length > 0 && (
+                                    <div
+                                      role="separator"
+                                      className="my-1 border-t border-border"
+                                    />
+                                  )}
 
                                 {flyoutModel.fast &&
                                   (() => {
@@ -1063,40 +1011,6 @@ export function ModelPickerPopover({
                                           />
                                           <span>{t('composer.fast')}</span>
                                         </span>
-                                        {checked && (
-                                          <Check
-                                            aria-hidden
-                                            className="size-3.5 shrink-0 text-foreground"
-                                          />
-                                        )}
-                                      </button>
-                                    );
-                                  })()}
-
-                                {flyoutModel.ultracode &&
-                                  (() => {
-                                    const checked = isSameModel && ultracode;
-                                    const slot = refIdx++;
-                                    return (
-                                      <button
-                                        key="flag-ultracode"
-                                        ref={(el) => {
-                                          flyoutItemRefs.current[slot] = el;
-                                        }}
-                                        type="button"
-                                        role="menuitemcheckbox"
-                                        aria-checked={checked}
-                                        data-capability-flag="ultracode"
-                                        onClick={() => {
-                                          selectModelWithOptions(flyoutModel, {
-                                            ultracode: isSameModel
-                                              ? !ultracode
-                                              : true,
-                                          });
-                                        }}
-                                        className="flex w-full items-center justify-between gap-2 rounded-[6px] px-2.5 py-1.5 text-left text-xs font-medium text-foreground transition-colors duration-[120ms] hover:bg-accent focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset"
-                                      >
-                                        <span>{t('composer.ultracode')}</span>
                                         {checked && (
                                           <Check
                                             aria-hidden

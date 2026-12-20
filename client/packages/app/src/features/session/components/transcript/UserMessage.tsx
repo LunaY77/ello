@@ -49,8 +49,11 @@ import type { SessionBranchGroup } from '@/lib/api';
 import { parseAntigravityBrowserComments } from '@/lib/desktop';
 import { formatMessageTime } from '@/lib/i18n';
 import { getOverlaysActions } from '@/store/overlays';
-import { getPrefsActions } from '@/store/prefs';
-import { getWorkbenchActions } from '@/store/workbench';
+import {
+  botSpaceKey,
+  getWorkbenchActions,
+  getWorkbenchState,
+} from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
 const COLLAPSE_LINES = 12;
@@ -232,8 +235,33 @@ export const UserMessage = memo(function UserMessage({
       : t('browser.commentsPlural', { count: parsedBrowser.comments.length });
 
   const handleJumpToSite = (url: string) => {
-    getPrefsActions().setRightPanelOpen(true);
-    getWorkbenchActions().openPanelTab({ id: 'browser', kind: 'browser' });
+    const wb = getWorkbenchState();
+    const activeSpace = wb.activeSpaceKey ?? wb.lastBotSpaceKey;
+    const activeBotId =
+      activeSpace && activeSpace.startsWith('bot:')
+        ? activeSpace.slice(4)
+        : null;
+    if (activeBotId) {
+      const layout = wb.spacesByKey[botSpaceKey(activeBotId)];
+      const existingBrowser = [
+        ...(layout?.secondary?.tabs ?? []),
+        ...(layout?.primary.tabs ?? []),
+      ].find((item) => item.kind === 'browser');
+      getWorkbenchActions().openToolTab(
+        activeBotId,
+        {
+          kind: 'browser',
+          id: existingBrowser?.id,
+          browserTabId: existingBrowser?.browserTabId,
+          title: existingBrowser?.title ?? url,
+          url,
+          focus: true,
+        },
+        'secondary',
+      );
+    } else {
+      getWorkbenchActions().openPanelTab({ id: 'browser', kind: 'browser' });
+    }
     getOverlaysActions().requestBrowserNavigate(url);
   };
 
