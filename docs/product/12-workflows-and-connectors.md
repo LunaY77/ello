@@ -1,0 +1,252 @@
+# 常驻工作流、一次性条件等待与外部连接器规范
+
+## 1. 业务背景与概念边界
+
+除了用户在桌面端主动发起对话，研发团队还需要两类后台自动化与外部协同通道：一是按定时计划或系统事件自动运行的**常驻工作流（`Workflow`）**与跟进异步事件（如 PR 远端检查结果）的**一次性条件等待（`OnceWait`）**；二是连接外部通讯与代码托管平台的**外部连接器（`Connector`）**与**可靠外发队列（`Outbox`）**。
+
+在触发机制与信任边界上，各概念严格区分：
+- **常驻工作流 vs 一次性条件等待**：常驻工作流（`workflows`）按 `cron`、`interval`、`event` 或 `manual` 长期重复触发，每次创建独立 `workflow` 会话并等该轮推理**真实完赛**后回写状态、耗时与外发摘要；一次性条件等待（`once_waits`，含 `ello github watch-pr`）由运行中的 Bot 按需挂载，在目标事件到达或超时一刻原子消费（`armed -> fired | expired`），并**优先唤醒回原等待会话**延续上下文。
+- **入站三级默认拒绝门卫 vs 可靠外发 `Outbox`**：外部平台（飞书、GitHub）入站消息必须依次通过 `白名单（Whitelist） -> Bot 授权（Bot ACL） -> 会话路由` 三道校验，且对非 Owner 外部触发事件强制附加 `EventTrustContext` 防提示词注入隔离头；所有对外回复与汇报统一写入持久化 `outbox_items`，经脱敏、分段、幂等去重与后台指数退避重试安全送达。
+
+**功能范围**：
+- **本次覆盖**：4 类工作流触发器、无壳 `precheck_cmd` AST 前置过滤、订阅制外部 CLI 频控合规护栏、会话真实完赛状态与耗时回写、新建/编辑工作流外发接收人（`target_peer_id`）配置、GitHub Webhook 防注入 `EventTrustContext`、本地无公网模式下 `ello github watch-pr` 按需 `ETag 304` 免配额轮询与原会话唤醒、工作流页「等待中（一次）」列表查看与取消、飞书与 GitHub 双连接器（移除 QQ/Slack/Webhook 三个未实现的幽灵连接器预设）、服务启动自动重连已启用连接器、飞书白名单入站 `@Bot`/默认 Bot 双向对话路由、以及 `Outbox` 后台定时重试与会话内失败重试/确认已送达处理。
+- **明确不做**：拖拽式图形化节点编排画布、无鉴权开放公网任意脚本执行 Webhook、未注册后端适配器的 QQ/Slack/通用 Webhook 空壳卡片、以及允许 Agent 经 GitHub 连接器执行 `pr merge`、删库或直推受保护分支。
+
+---
+
+## 2. 界面布局与交互主链路
+
+### 2.1 工作流列表、前置检查回执与「等待中（一次）」视图
+
+![工作流管理页：展示 Cron、间隔与事件触发工作流、前置检查执行状态与运行耗时回执](./assets/p12-workflows-list-and-runs-drawer.png)
+
+1. **双标签页切换（「常驻工作流」与「等待中（一次）」）**：
+   - 左侧导航点击 `工作流`（`/workflows`）进入统一自动化页面：主标签页展示全部常驻工作流卡片（触发表达式、负责 Bot、是否配置前置检查、最近一次真实完赛状态与耗时、立即运行与启停开关）；次标签页 **「等待中（一次）」** 集中列出当前所有处于 `armed` 状态的一次性等待（如 `ello github watch-pr LunaY77/ello#321`），展示监听事件、过滤条件、关联源会话、截止倒计时及一键「取消等待」按钮。
+2. **新建/编辑工作流与真实完赛记录（`NewWorkflowDialog` & `WorkflowRunsDrawer`）**：
+   - 新建弹窗完整支持选择负责 Bot、绑定项目与工作树、4 类触发方式（切至 `event` 时提供后端真实支持的 9 类 `github.*` 事件与 `connector.message` 下拉选项）、IANA 时区、重入策略（`skip` / `queue` / `parallel`）、可选 `precheck_cmd` 前置过滤命令，以及外发策略（当选择飞书等外发连接器时，同步提供 **`target_peer_id` 接收人/群组选择器**，不再默认误选 GitHub 连接器）。
+   - 点击卡片历史图标展开 `WorkflowRunsDrawer`：展示分页运行历史、前置检查退出码、真实执行耗时（`duration_ms`）、外发投递状态（`sent` / `skipped` / `failed`），点击记录直接跳转至对应的工作流会话查看完整推理过程。
+
+### 2.2 外部连接器管理：GitHub 权限水位与飞书三级门卫双向对话
+
+![外部连接器页面：上方为 GitHub ETag 304 连接器权限与 Bot 授权，下方为飞书长连接白名单与默认回复配置](./assets/p12-connectors-feishu-and-github.png)
+
+1. **精简真实的双连接器面板（`ConnectorsView`）**：
+   - 顶栏「添加连接器」仅提供后端已完整实现的 **飞书（`feishu`）** 与 **GitHub（`github`）** 两类连接器（彻底移除 QQ、Slack、通用 Webhook 三个幽灵预设）；`ello-server` 守护进程启动时自动拉起并重连所有 `enabled = 1` 的连接器。
+2. **飞书长连接与三级安全门卫配置（`ConnectorCard`）**：
+   - 凭证采用只写加密存储（界面仅回显 `(keyring)` 掩码），通过飞书官方 WebSocket 长连接双向收发，无需配置公网入站域名。
+   - **白名单与 Bot 授权**：展开「连接配置」可添加私聊用户（`dm`）或飞书群聊（`group`）白名单条目，勾选允许被外部调用的 Bot（`connector_bot_acl`），并指定默认回复 Bot（`default_bot_id`；正在担任默认回复的 Bot 需先切换默认项才允许取消勾选授权）。
+   - **双向对话体验**：白名单用户在飞书私聊或群内 `@Bot`（或引用该 Bot 历史回复）发消息时，自动路由并唤醒对应 Bot 的持久关联会话（未显式 `@` 则交给 `default_bot_id`），Bot 推理生成的回复自动经 `Outbox` 分段回发至原飞书会话。
+3. **GitHub 连接器与本地免配额轮询（`GitHubConnectorPanel`）**：
+   - 支持 `gh_cli`、`pat` 与 `github_app` 三种认证模式，实时探测账号登录态、Token 权限 Scope（缺失 `repo`/`workflow` 时给出修复命令提示）、REST API `rate_limit` 剩余水位、可选 Webhook 路径（`/v1/connectors/:cid/webhooks/github`）及当前活跃 `watch-pr` 监听数。
+
+---
+
+## 3. 状态流转与端到端调用时序
+
+### 3.1 工作流真实完赛、一次性等待与 `Outbox` 投递三层状态机
+
+```mermaid
+stateDiagram-v2
+    state "工作流单次运行 (workflow_runs)" as WfRunSM {
+        [*] --> queued: 定时到点 / 事件命中 / 手动触发 (通过 overlap_policy 校验)
+        queued --> prechecking: 配置了 precheck_cmd (无 Shell 安全管道执行)
+        queued --> running: 未配 precheck_cmd (投递会话并阻塞等待 Run 完赛)
+        prechecking --> skipped_precheck: 退出码非 0 或标准输出为空 (零 Token 消耗结束)
+        prechecking --> running: 退出码为 0 且输出非空 (输出注入 Prompt 并启动 Run)
+        running --> completed: 会话 Run 真实 completed (回写 duration_ms + 按策略投递真实回复摘要)
+        running --> failed: 会话 Run failed / cancelled / timeout (回写 error_message)
+    }
+
+    state "一次性条件等待 (once_waits)" as WaitSM {
+        [*] --> armed: ello github watch-pr 挂载 (同会话同 PR 幂等更新)
+        armed --> fired: Webhook 或按需 ETag 304 轮询检测到目标变更 (CAS 消费并唤醒原 owner_session_id)
+        armed --> expired: 到达 deadline_at 未命中事件 (CAS 消费并唤醒原会话提示超时)
+        armed --> cancelled: 人类在工作流页或 Bot 调 ello github unwatch 取消
+    }
+
+    state "可靠外发队列 (outbox_items)" as OutboxSM {
+        [*] --> pending: 回复或工作流摘要入队 (按 idem_key 幂等去重)
+        pending --> sending: 投递协程或 ProcessDueRetries 定时拾取
+        sending --> sent: 外部平台确认送达
+        sending --> pending: 可重试网络错误且 attempts < 3 (1s / 5s / 15s 退避)
+        sending --> uncertain: 请求超时无法判定远端是否已落盘 (暂停自动重发防刷屏，转会话人工确认)
+        sending --> dead: 重试满 3 次或不可恢复凭据/权限错误 (会话流提示并支持手动重试)
+        uncertain --> sent: 人类点击「确认已送达」或手动触发「重新发送」成功
+        dead --> pending: 修复连接器后人类点击「重新发送」
+    }
+```
+
+### 3.2 本地 `watch-pr` 按需 `ETag 304` 轮询与飞书入站双向对话时序
+
+```mermaid
+sequenceDiagram
+    participant Agent as Bot Session (owner_session_id)
+    participant Server as ello-server (Workflow, Connector & Outbox)
+    participant GH as GitHub API / Webhook
+    participant FS as Feishu WebSocket
+    participant UI as Electron UI (Workflows & Transcript)
+
+    Note over Agent,GH: 链路 A：本地无公网 Webhook 下的 ello github watch-pr 按需轮询与原会话唤醒
+    Agent->>Server: POST /internal/v1/github/watch-pr (subject="LunaY77/ello#321", for="2h", item_id)
+    Server->>Server: 解析 Bot 名称或 ID -> 幂等写入 once_waits(state="armed", owner_session_id)
+    Server-->>UI: Global SSE 更新 once_wait，工作流页「等待中（一次）」实时可见
+
+    loop 仅当存在 state="armed" 的 GitHub 监听时运行 (无监听零请求)
+        Server->>GH: GET /repos/LunaY77/ello/pulls/321 (携带 If-None-Match ETag)
+        alt 返回 304 Not Modified (不扣减 GitHub API 速率配额)
+            GH-->>Server: 304 (维持退避间隔)
+        else 返回 200 OK (CI 状态变更 / 新评审评论 / 已合并)
+            GH-->>Server: 200 + 新 ETag + PR/Checks 快照
+            Server->>Server: 更新 github_object_snapshots -> CAS 置 once_waits="fired"
+            Server->>Agent: 携带 EventTrustContext 唤醒原 owner_session_id (保留原 project_id / worktree_id)
+        end
+    end
+
+    Note over FS,UI: 链路 B：飞书白名单入站 -> @Bot/默认 Bot 路由 -> Outbox 回发与退避重试
+    FS->>Server: OnP2MessageReceiveV1 (peer_id, peer_kind, text="@developer 查看构建状态")
+    Server->>Server: 三级门卫：1. 查 connector_whitelist 2. 校验订阅合规与 connector_bot_acl 3. 解析 @developer 查 connector_routes
+    Server->>Agent: 注入 EventTrustContext 投递至关联会话并等待 Run 推理完成
+    Agent-->>Server: 产出助手回复正文
+    Server->>Server: SecretRedactor 脱敏 + 按 4000 字分段写入 outbox_items(kind="reply", idem_key)
+    Server->>FS: 发送飞书回复 (若遇闪断由 ProcessDueRetries 按 1s/5s/15s 自动重试)
+```
+
+---
+
+## 4. 核心领域模型与字段关系
+
+### 4.1 实体关联结构
+
+```mermaid
+erDiagram
+    BOTS ||--o{ WORKFLOWS : "1:N 负责执行"
+    WORKFLOWS ||--o{ WORKFLOW_RUNS : "1:N 真实完赛历史"
+    BOTS ||--o{ ONCE_WAITS : "1:N 一次性事件监听"
+    SESSIONS ||--o{ ONCE_WAITS : "1:N 唤醒回归原会话"
+    CONNECTORS ||--o{ CONNECTOR_WHITELIST : "1:N 入站白名单"
+    CONNECTORS ||--o{ CONNECTOR_BOT_ACL : "1:N 授权可调用 Bot"
+    CONNECTORS ||--o{ CONNECTOR_ROUTES : "1:N 外部会话路由绑定"
+    CONNECTORS ||--o{ OUTBOX_ITEMS : "1:N 可靠外发队列"
+
+    WORKFLOWS {
+        string id PK
+        string name
+        string bot_id FK
+        string project_id FK
+        string worktree_id FK
+        string trigger_kind "cron | interval | event | manual"
+        string schedule_expr "Cron / 秒数 / 事件名"
+        string timezone "IANA 时区"
+        string overlap_policy "skip | queue | parallel"
+        string precheck_cmd "无 Shell AST 校验管道"
+        string delivery_policy "always | on_non_empty | on_alert | never"
+        string target_connector_id FK
+        string target_peer_id "外发接收人或群组 ID"
+        int enabled
+        string last_status "idle | running | completed | failed | skipped_precheck"
+    }
+    ONCE_WAITS {
+        string id PK
+        string owner_bot_id FK
+        string owner_session_id FK "触发时优先唤醒此会话"
+        string work_item_id FK
+        string event_type "github.* | connector.message"
+        json event_filter_json
+        string deadline_at
+        string state "armed | fired | expired | cancelled"
+    }
+    CONNECTORS {
+        string id PK
+        string kind "feishu | github"
+        string name
+        int enabled "启动自动重连 enabled=1"
+        string transport_mode "websocket | polling | forward"
+        string default_bot_id FK
+        string connection_state "connected | connecting | disconnected | error"
+    }
+    OUTBOX_ITEMS {
+        string id PK
+        string connector_id FK
+        string peer_id
+        string session_id FK
+        string kind "reply | proactive | inbox_prompt | workflow"
+        string idem_key UK "防重复发送幂等键"
+        string status "pending | sending | sent | uncertain | dead | cancelled"
+        int attempts "上限 3 次"
+        string next_retry_at
+    }
+```
+
+### 4.2 支持的系统事件与防注入信任等级（`EventTrustContext`）
+
+| 事件 / 字段 | 合法枚举值 | 安全与触发语义 |
+| :--- | :--- | :--- |
+| `github.*` 事件族 | `github.pr.opened`, `github.pr.synchronize`, `github.pr.merged`, `github.pr.closed`, `github.pr_review.submitted`, `github.pr_review_comment.created`, `github.issue_comment.created`, `github.check_suite.completed`, `github.workflow_run.completed` | 同时由 HMAC 验签 Webhook 与本地按需 `ETag 304` 快照比对器统一产出 |
+| `connector.message` | 飞书白名单放行入站消息 | 默认触发双向 Bot 对话路由，同时可供显式订阅该事件的自动化工作流消费 |
+| `actor_level` | `owner \| collaborator \| other` | 非 `owner` 外部访客触发 Webhook 或消息时，强制在输入首部拼入 `[Ello trust: actor_level=... untrusted external payload]` 隔离提示词注入 |
+
+### 4.3 核心领域不变量
+
+1. **真实完赛回写不变量**：`workflowExecutorAdapter` 严禁“入队即标完成”；必须订阅或等待目标 `Run` 进入终态后，再原子回写 `workflow_runs.status`、真实 `duration_ms` 与 `workflows.last_status`，保证 `overlap_policy="skip"` 在长任务运行期间真实互斥生效，且外发内容为 Bot 真实推理产出。
+2. **订阅制外部 CLI 真实认证模式合规判定**：合规检查器实时解析引擎真实认证方式（`api_key` vs 个人 OAuth 订阅）；仅当确认使用非 API Key 的个人订阅 CLI 时，拦截 `overlap_policy="parallel"`、触发间隔 `< 900 秒`（15 分钟）的定时任务以及非 `owner_only` 的外部群聊入站调用，既守住服务商条款又不误杀自备 API Key 的引擎。
+3. **三级门卫默认拒绝与默认 Bot 解绑保护**：`connector_whitelist` 为空时无条件丢弃一切入站消息；即使未设置 `default_bot_id`，显式 `@Bot` 路由也必须通过 `connector_bot_acl` 校验；当某 Bot 正被引用为连接器的 `default_bot_id` 时，拒绝直接删除其 `connector_bot_acl` 记录（返回 `409` 提示先更换默认回复 Bot）。
+4. **GitHub 写操作红线**：内置 GitHub 桥接与 CLI 严格限定于状态查询、PR 快照读取与监听挂载，在控制面硬拦截自动合并 PR（`pr merge`）、删除仓库、强制推送受保护分支或篡改分支保护规则。
+
+---
+
+## 5. 跨端接口、SSE 事件与 CLI 契约
+
+### 5.1 Internal Agent Bridge（供运行期 Bot 调用）
+
+- **`GET /internal/v1/github/status`**：检查本机 `gh` 认证账号、Token Scope 与剩余 API 配额。
+- **`GET /internal/v1/github/pr`**：按 `ref`（`<owner/repo#number>`）读取或条件刷新 `github_object_snapshots`（含 `state`、`mergeable`、`ci_status`、`unresolved_threads`、`head_sha`）。
+- **`POST /internal/v1/github/watch-pr`**：挂载一次性 PR 监听（`--bot` 同时兼容 Bot 名称与 `bot_id`；同一会话对同一 PR 重复调用时原地更新截止时间与提示词，不产生重复监听行）。
+- **`DELETE /internal/v1/github/watch-pr/:wait_id`**：取消指定的 `armed` 监听。
+
+### 5.2 Public Control Plane（供桌面端 / Web UI 调用）
+
+- **常驻工作流与一次性等待**：
+  - `GET /v1/workflows`、`POST /v1/workflows`、`GET /v1/workflows/:wf_id`、`PATCH /v1/workflows/:wf_id`、`DELETE /v1/workflows/:wf_id`
+  - `POST /v1/workflows/:wf_id/run`、`GET /v1/workflows/:wf_id/runs`
+  - `GET /v1/once-waits`（按 `state=armed|all` 分页查询一次性条件等待）、`DELETE /v1/once-waits/:wait_id`（手动取消等待）
+- **外部连接器与可靠外发队列**：
+  - `GET /v1/connectors`、`POST /v1/connectors`（仅接受 `kind: "feishu" | "github"`）、`PATCH /v1/connectors/:cid`、`DELETE /v1/connectors/:cid`
+  - `POST /v1/connectors/:cid/{start,stop,reconnect,probe}`
+  - `GET /v1/connectors/:cid/whitelist`、`POST /v1/connectors/:cid/whitelist`（支持 `peer_kind: "dm" | "group"`）、`DELETE /v1/connectors/:cid/whitelist/:peer_id`
+  - `GET /v1/connectors/:cid/bot-acl`、`PUT /v1/connectors/:cid/bot-acl/:bot_id`、`DELETE /v1/connectors/:cid/bot-acl/:bot_id`
+  - `GET /v1/connectors/:cid/github/status`、`POST /v1/connectors/:cid/webhooks/github`（HMAC-SHA256 验签 + `EventTrustContext` 透传）
+  - `GET /v1/outbox`、`POST /v1/outbox/:id/retry`（真实重新入队投递）、`POST /v1/outbox/:id/mark-sent`（人工确认 `uncertain` 消息已送达）
+
+### 5.3 实时同步事件
+
+- **Global Delta SSE（`GET /v1/events/stream`）**：
+  - 统一使用 `workflow`、`workflow_run`、`once_wait`、`connector`（完整携带 `allowed_bot_ids` 与 `whitelist_count`）、`outbox_item`（前后端统一实体名）推送变更，驱动列表状态与会话内投递异常提示实时更新。
+
+### 5.4 `ello` CLI 契约
+
+```bash
+# 1. 检查 GitHub 认证、Scope 权限与 API 速率余量
+ello github status [--require-workflow-scope] [--json|--text]
+
+# 2. 查看 PR 综合快照（状态、冲突性、CI 汇总、未解决评审线程数，默认启用 ETag 缓存）
+ello github pr-view LunaY77/ello#321 [--refresh] [--json|--text]
+
+# 3. 挂载一次性 PR 状态变更等待（本地无 Webhook 时自动走按需 ETag 304 免配额轮询，唤醒回原会话）
+ello github watch-pr LunaY77/ello#321 \
+  --for 2h \
+  --item witem_01JFD... \
+  --max-fix 2 \
+  --prompt 'PR #321 状态已变更，请先通过 ello github pr-view 核查 CI 与评审结论。' \
+  --json
+
+# 4. 主动取消未触发的 PR 监听
+ello github unwatch wait_01JFD... --json
+```
+
+---
+
+## 6. 关键设计取舍
+
+1. **「无壳 `precheck_cmd` + 自然语言提示词」取代拖拽式流程图**：研发巡检场景里，90% 的定时触发并没有异常变化；先用零 Token 成本的受限命令（如 `git status --porcelain`）快速筛掉空跑，确有变更再唤醒 Bot 用大模型推理决策，既省额度又比维护脆弱的图形节点连线好懂十倍。
+2. **本地按需 `ETag 304` 轮询兜底 `watch-pr`，且唤醒回到原等待会话**：绝大多数个人开发机运行在家庭或办公 NAT 内网，强制要求配置公网 Webhook 会让 `watch-pr` 无法开箱即用。仅在有 `armed` 监听时按 `If-None-Match` 轻量轮询（`304` 不扣 GitHub 配额、无监听零请求），并在触发时直接唤醒原 `owner_session_id`，让开发者零配置即可获得完整的异步盯单体验。
+3. **对 `uncertain` 外发状态暂停自动重发，交由人工一键裁决**：IM 平台网络超时无法保证“未收到响应等于未发出”，盲目自动重试极易在研发群连续刷出多条长篇报告；仅对明确可重试错误执行 3 次退避重试，对结果不明的请求标为 `uncertain` 并在对应会话顶部提供「重新发送 / 确认已送达」，彻底杜绝群聊刷屏事故。
