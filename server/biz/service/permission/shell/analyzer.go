@@ -8,8 +8,8 @@
 // ANSI-C quotes ($'...'), wrapper executables (env, sudo, xargs, timeout, ...),
 // and nested shells (sh -c, cmd /c, powershell -EncodedCommand).
 //
-// Security invariants enforced fail-closed across L0–L3:
-//   - L3 (HARD_BLOCKED_L3, non-bypassable even in full_access): NUL bytes,
+// Security invariants enforced fail-closed across L0–L3 in controlled modes:
+//   - L3 (HARD_BLOCKED_L3 in ask / accept_edits / smart_auto): NUL bytes,
 //     credential/vault/keychain CLIs (op, bw, security, tccutil, keepassxc-cli,
 //     secret-tool, kwallet-query), dynamic command substitution in executable
 //     position, recursion depth overflow (> maxNestedShellDepth), and any

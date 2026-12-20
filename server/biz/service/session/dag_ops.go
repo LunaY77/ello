@@ -358,13 +358,14 @@ func defaultForkTitle(source *model.Session, mode ForkMode) string {
 // --- Non-destructive DAG Rewind & atomic Restore ---
 
 type rewindAppliedRecordData struct {
-	RewindID        string  `json:"rewind_id"`
-	BeforeNodeID    string  `json:"before_node_id"`
-	PrevHeadNodeID  string  `json:"prev_head_node_id"`
-	NewHeadNodeID   *string `json:"new_head_node_id"`
-	DiscardedCount  int     `json:"discarded_count"`
-	RevertFiles     bool    `json:"revert_files"`
-	PreRewindGitRef *string `json:"pre_rewind_git_ref"`
+	RewindID           string  `json:"rewind_id"`
+	BeforeNodeID       string  `json:"before_node_id"`
+	PrevHeadNodeID     string  `json:"prev_head_node_id"`
+	NewHeadNodeID      *string `json:"new_head_node_id"`
+	DiscardedCount     int     `json:"discarded_count"`
+	DiscardedUserTurns int     `json:"discarded_user_turns"`
+	RevertFiles        bool    `json:"revert_files"`
+	PreRewindGitRef    *string `json:"pre_rewind_git_ref"`
 }
 
 type rewindRestoredRecordData struct {
@@ -420,26 +421,40 @@ func (s *Service) rewindSessionLocked(ctx context.Context, sessionID string, req
 	}
 
 	prefillText, prefillSegs, prefillAtts := s.extractPrefillFromNode(ctx, sessionID, targetNode)
-	discardedIDs, discardedRuns, prevHead, err := s.collectRewindDiscardSet(ctx, sessRow, targetNode)
+	discardedIDs, discardedRuns, prevHead, discardedUserTurns, err := s.collectRewindDiscardSet(ctx, sessRow, targetNode)
 	if err != nil {
 		return nil, err
 	}
+	remainingNodes, err := s.listActiveNodesBeforeSeq(ctx, sessionID, targetNode.Seq)
+	if err != nil {
+		return nil, err
+	}
+	remainingUserTurns := countUserTurnNodes(remainingNodes)
+	tokensAfter := estimateActiveBranchContextTokens(remainingNodes)
+	breakdown := buildCompactedContextBreakdown(sessRow, tokensAfter)
+
 	newHead := sse.CloneStringPtr(targetNode.ParentNodeID)
 	rewindID := constants.MustNewPrefixedID(constants.PrefixSessionRewind)
+	harnessID := sse.NormalizeHarnessID(sessRow.HarnessID)
 	harnessReset := s.requiresHarnessResetOnRewind(sessRow)
+	if !harnessReset && harnessID == sse.HarnessCodex && remainingUserTurns == 0 &&
+		sessRow.HarnessRef != nil && strings.TrimSpace(*sessRow.HarnessRef) != "" {
+		harnessReset = true
+	}
 
 	if _, err := s.journal.AppendControlRecord(ctx, sessionID, daljournal.KindRewindApplied, nil, rewindAppliedRecordData{
-		RewindID:        rewindID,
-		BeforeNodeID:    targetNode.NodeID,
-		PrevHeadNodeID:  prevHead,
-		NewHeadNodeID:   newHead,
-		DiscardedCount:  len(discardedIDs),
-		RevertFiles:     req.RevertFiles,
-		PreRewindGitRef: preRewindGitRef,
+		RewindID:           rewindID,
+		BeforeNodeID:       targetNode.NodeID,
+		PrevHeadNodeID:     prevHead,
+		NewHeadNodeID:      newHead,
+		DiscardedCount:     len(discardedIDs),
+		DiscardedUserTurns: discardedUserTurns,
+		RevertFiles:        req.RevertFiles,
+		PreRewindGitRef:    preRewindGitRef,
 	}); err != nil {
 		return nil, err
 	}
-	if err := s.commitRewindTx(ctx, sessRow, rewindID, prevHead, newHead, discardedIDs, prefillText, preRewindGitRef, !req.RevertFiles, harnessReset); err != nil {
+	if err := s.commitRewindTx(ctx, sessRow, rewindID, prevHead, newHead, discardedIDs, prefillText, preRewindGitRef, !req.RevertFiles, harnessReset, tokensAfter, breakdown); err != nil {
 		return nil, err
 	}
 
@@ -447,6 +462,17 @@ func (s *Service) rewindSessionLocked(ctx context.Context, sessionID string, req
 		s.logger.WarnContext(ctx, "failed to cancel pending queue after rewind", "session_id", sessionID, "rewind_id", rewindID, "error", qErr)
 	}
 	s.ignorePendingInboxForRewind(ctx, sessionID, discardedRuns, targetNode.CreatedAt)
+	if s.bus != nil && !s.bus.IsClosed() {
+		prev := sessRow.ContextTokens
+		_, _ = s.bus.Publish(sessionID, sse.EventContextUpdated, harnessID, nil, sse.ContextUpdatedEventPayload{
+			Tokens:        tokensAfter,
+			PrevTokens:    &prev,
+			Window:        sessRow.ContextWindow,
+			ContextTokens: tokensAfter,
+			ContextWindow: sessRow.ContextWindow,
+			Breakdown:     breakdown,
+		})
+	}
 
 	return &RewindResponse{
 		RewindID:                    rewindID,
@@ -460,10 +486,14 @@ func (s *Service) rewindSessionLocked(ctx context.Context, sessionID string, req
 	}, nil
 }
 
-func (s *Service) collectRewindDiscardSet(ctx context.Context, sessRow *model.Session, targetNode *model.SessionNode) ([]string, []string, string, error) {
+func (s *Service) collectRewindDiscardSet(
+	ctx context.Context,
+	sessRow *model.Session,
+	targetNode *model.SessionNode,
+) ([]string, []string, string, int, error) {
 	discardedNodes, err := s.listActiveNodesFromSeq(ctx, sessRow.ID, targetNode.Seq)
 	if err != nil {
-		return nil, nil, "", err
+		return nil, nil, "", 0, err
 	}
 	ids := make([]string, 0, len(discardedNodes))
 	runSet := make(map[string]struct{})
@@ -479,7 +509,49 @@ func (s *Service) collectRewindDiscardSet(ctx context.Context, sessRow *model.Se
 	} else if len(discardedNodes) > 0 {
 		prevHead = discardedNodes[len(discardedNodes)-1].NodeID
 	}
-	return ids, mapKeys(runSet), prevHead, nil
+	return ids, mapKeys(runSet), prevHead, countUserTurnNodes(discardedNodes), nil
+}
+
+func countUserTurnNodes(nodes []*model.SessionNode) int {
+	count := 0
+	for _, n := range nodes {
+		if n != nil && n.Kind == daljournal.KindItem && n.Role != nil && *n.Role == "user" {
+			count++
+		}
+	}
+	return count
+}
+
+func estimateActiveBranchContextTokens(nodes []*model.SessionNode) int64 {
+	if len(nodes) == 0 {
+		return 0
+	}
+	startIdx := 0
+	for i := len(nodes) - 1; i >= 0; i-- {
+		if nodes[i] != nil && nodes[i].Kind == daljournal.KindCompaction {
+			startIdx = i
+			break
+		}
+	}
+	var total int64
+	for i := startIdx; i < len(nodes); i++ {
+		n := nodes[i]
+		if n == nil {
+			continue
+		}
+		if n.Kind == daljournal.KindItem || n.Kind == daljournal.KindSystemNotice || n.Kind == daljournal.KindCompaction {
+			total += max(int64(0), n.TokenEstimate)
+		}
+	}
+	return total
+}
+
+func (s *Service) listActiveNodesBeforeSeq(ctx context.Context, sessionID string, beforeSeq int64) ([]*model.SessionNode, error) {
+	sn := s.db.ReaderQuery.SessionNode
+	return sn.WithContext(ctx).
+		Where(sn.SessionID.Eq(sessionID), sn.IsOnActiveBranch.Eq(1), sn.Seq.Lt(beforeSeq)).
+		Order(sn.Seq.Asc()).
+		Find()
 }
 
 func (s *Service) commitRewindTx(
@@ -491,6 +563,8 @@ func (s *Service) commitRewindTx(
 	prefillText string,
 	preRewindGitRef *string,
 	diskKept, harnessReset bool,
+	tokensAfter int64,
+	breakdown *sse.ContextBreakdown,
 ) error {
 	now := s.db.NowISO()
 	return s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
@@ -522,8 +596,15 @@ func (s *Service) commitRewindTx(
 		rev := live.Revision + 1
 		assigns := []field.AssignExpr{
 			nullableStringAssign(tx.Session.ActiveHeadNodeID, newHead),
+			tx.Session.ContextPrevTokens.Value(live.ContextTokens),
+			tx.Session.ContextTokens.Value(tokensAfter),
 			tx.Session.Revision.Value(rev),
 			tx.Session.UpdatedAt.Value(now),
+		}
+		if breakdown != nil {
+			if raw, mErr := json.Marshal(breakdown); mErr == nil {
+				assigns = append(assigns, tx.Session.ContextBreakdownJSON.Value(string(raw)))
+			}
 		}
 		if harnessReset {
 			assigns = append(assigns, tx.Session.HarnessRefStale.Value(1))
@@ -578,10 +659,16 @@ func (s *Service) restoreSessionLocked(ctx context.Context, sessionID string, re
 		return nil, err
 	}
 	prevHead := rwRow.PrevHeadNodeID
-	activeIDs, err := s.loadChainNodeIDs(ctx, sessionID, prevHead)
+	chainNodes, _, err := s.journal.ReadChainToNode(ctx, sessionID, &prevHead)
 	if err != nil {
 		return nil, err
 	}
+	activeIDs := make([]string, 0, len(chainNodes))
+	for _, n := range chainNodes {
+		activeIDs = append(activeIDs, n.NodeID)
+	}
+	restoredTokens := estimateActiveBranchContextTokens(chainNodes)
+	restoredBreakdown := buildCompactedContextBreakdown(sessRow, restoredTokens)
 	if _, err := s.journal.AppendControlRecord(ctx, sessionID, daljournal.KindRewindRestored, nil, rewindRestoredRecordData{
 		RewindID:           rwRow.RewindID,
 		RestoredHeadNodeID: prevHead,
@@ -590,9 +677,20 @@ func (s *Service) restoreSessionLocked(ctx context.Context, sessionID string, re
 		return nil, err
 	}
 
-	newRev, harnessRefRestored, err := s.commitRestoreTx(ctx, sessionID, rwRow, prevHead, activeIDs)
+	newRev, harnessRefRestored, err := s.commitRestoreTx(ctx, sessionID, rwRow, prevHead, activeIDs, restoredTokens, restoredBreakdown)
 	if err != nil {
 		return nil, err
+	}
+	if s.bus != nil && !s.bus.IsClosed() {
+		prev := sessRow.ContextTokens
+		_, _ = s.bus.Publish(sessionID, sse.EventContextUpdated, sse.NormalizeHarnessID(sessRow.HarnessID), nil, sse.ContextUpdatedEventPayload{
+			Tokens:        restoredTokens,
+			PrevTokens:    &prev,
+			Window:        sessRow.ContextWindow,
+			ContextTokens: restoredTokens,
+			ContextWindow: sessRow.ContextWindow,
+			Breakdown:     restoredBreakdown,
+		})
 	}
 	return &RestoreResponse{
 		RewindID:           req.RewindID,
@@ -623,24 +721,14 @@ func (s *Service) maybeRestoreGitCheckpoint(ctx context.Context, sessRow *model.
 	return true, nil
 }
 
-func (s *Service) loadChainNodeIDs(ctx context.Context, sessionID, headNodeID string) ([]string, error) {
-	chainNodes, _, err := s.journal.ReadChainToNode(ctx, sessionID, &headNodeID)
-	if err != nil {
-		return nil, err
-	}
-	ids := make([]string, 0, len(chainNodes))
-	for _, n := range chainNodes {
-		ids = append(ids, n.NodeID)
-	}
-	return ids, nil
-}
-
 func (s *Service) commitRestoreTx(
 	ctx context.Context,
 	sessionID string,
 	rwRow *model.SessionRewind,
 	prevHead string,
 	activeIDs []string,
+	restoredTokens int64,
+	restoredBreakdown *sse.ContextBreakdown,
 ) (int64, bool, error) {
 	now := s.db.NowISO()
 	var newRev int64
@@ -668,8 +756,15 @@ func (s *Service) commitRestoreTx(
 		newRev = live.Revision + 1
 		assigns := []field.AssignExpr{
 			tx.Session.ActiveHeadNodeID.Value(prevHead),
+			tx.Session.ContextPrevTokens.Value(live.ContextTokens),
+			tx.Session.ContextTokens.Value(restoredTokens),
 			tx.Session.Revision.Value(newRev),
 			tx.Session.UpdatedAt.Value(now),
+		}
+		if restoredBreakdown != nil {
+			if raw, mErr := json.Marshal(restoredBreakdown); mErr == nil {
+				assigns = append(assigns, tx.Session.ContextBreakdownJSON.Value(string(raw)))
+			}
 		}
 		if rwRow.PrevHarnessRef != nil {
 			assigns = append(assigns,
@@ -833,8 +928,15 @@ func extractImageRawParts(raw json.RawMessage) []json.RawMessage {
 	return out
 }
 
+type inboxIgnoredRewindPatch struct {
+	State      string `json:"state"`
+	Outcome    string `json:"outcome"`
+	DecidedVia string `json:"decided_via"`
+}
+
 func (s *Service) ignorePendingInboxForRewind(ctx context.Context, sessionID string, runIDs []string, createdAtGte string) {
 	now := s.db.NowISO()
+	const resolutionJSON = `{"outcome":"ignored","reason":"session_rewound"}`
 	if err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
 		ib := tx.InboxItem
 		q := ib.WithContext(ctx).Where(ib.SessionID.Eq(sessionID), ib.State.Eq("pending"))
@@ -843,11 +945,49 @@ func (s *Service) ignorePendingInboxForRewind(ctx context.Context, sessionID str
 		} else if createdAtGte != "" {
 			q = q.Where(ib.CreatedAt.Gte(createdAtGte))
 		}
-		_, err := q.UpdateSimple(
-			ib.State.Value("ignored"),
-			ib.ResolvedAt.Value(now),
-		)
-		return nil, err
+		rows, fErr := q.Find()
+		if fErr != nil {
+			return nil, fErr
+		}
+		if len(rows) == 0 {
+			return nil, nil
+		}
+		events := make([]dal.OutboxEvent, 0, len(rows))
+		for _, row := range rows {
+			if row == nil {
+				continue
+			}
+			nextRev := row.Revision + 1
+			if _, uErr := ib.WithContext(ctx).
+				Where(ib.ID.Eq(row.ID), ib.State.Eq("pending")).
+				UpdateSimple(
+					ib.State.Value("ignored"),
+					ib.DecidedVia.Value("system"),
+					ib.ResolutionJSON.Value(resolutionJSON),
+					ib.ResolvedAt.Value(now),
+					ib.Revision.Value(nextRev),
+				); uErr != nil {
+				return nil, uErr
+			}
+			scope := map[string]string{"bot_id": row.BotID}
+			if row.SessionID != nil && *row.SessionID != "" {
+				scope["session_id"] = *row.SessionID
+			}
+			revCopy := nextRev
+			events = append(events, dal.OutboxEvent{
+				Entity:   "inbox",
+				Action:   dal.ChangeActionStateChanged,
+				EntityID: row.ID,
+				Scope:    scope,
+				Revision: &revCopy,
+				Patch: inboxIgnoredRewindPatch{
+					State:      "ignored",
+					Outcome:    "ignored",
+					DecidedVia: "system",
+				},
+			})
+		}
+		return events, nil
 	}); err != nil {
 		s.logger.WarnContext(ctx, "failed to mark pending inbox items ignored after rewind", "session_id", sessionID, "error", err)
 	}
@@ -1381,6 +1521,10 @@ type sideChatMergedNoticeMeta struct {
 	TurnsMerged       int    `json:"turns_merged"`
 }
 
+type sessionUpdatedAtPatch struct {
+	UpdatedAt string `json:"updated_at"`
+}
+
 type storedHandoffNoticeEnvelope struct {
 	Code     string `json:"code"`
 	Metadata struct {
@@ -1441,12 +1585,19 @@ func (s *Service) PromoteSession(ctx context.Context, sessionID string, req Prom
 
 // MergeSideChat appends a structured summary (or verbatim tail) from a btw
 // side-chat to the tail of its parent session (preserving parent KV cache)
-// and archives the side-chat.
+// and archives the side-chat while holding both session locks in deterministic
+// lexicographical ID order.
 func (s *Service) MergeSideChat(
 	ctx context.Context,
 	mainSessionID, sideChatID string,
 	req MergeSideChatRequest,
 ) (*MergeSideChatResponse, error) {
+	if strings.TrimSpace(mainSessionID) == "" || strings.TrimSpace(sideChatID) == "" || mainSessionID == sideChatID {
+		return nil, errno.InvalidRequest.WithMessage("mainSessionID and sideChatID must be distinct non-empty session IDs.")
+	}
+	unlockBoth := lockSessionPair(s.scheduler, mainSessionID, sideChatID)
+	defer unlockBoth()
+
 	mainRow, err := s.requireSession(ctx, mainSessionID)
 	if err != nil {
 		return nil, err
@@ -1459,6 +1610,12 @@ func (s *Service) MergeSideChat(
 		return nil, errno.InvalidRequest.WithMessage(
 			fmt.Sprintf("Session %q is not a btw side-chat forked from %q.", sideChatID, mainSessionID),
 		)
+	}
+	if sideRow.ArchivedAt != nil {
+		return nil, errno.Conflict.WithMessage(fmt.Sprintf("Side-chat session %q has already been merged or archived.", sideChatID))
+	}
+	if err := s.scheduler.AssertNoActiveRun(ctx, sideRow.ID); err != nil {
+		return nil, err
 	}
 
 	mode := req.Mode
@@ -1486,32 +1643,45 @@ func (s *Service) MergeSideChat(
 
 	now := s.db.NowISO()
 	if archErr := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
-		live, lErr := tx.Session.WithContext(ctx).Where(tx.Session.ID.Eq(sideRow.ID)).First()
-		if lErr != nil {
-			if errors.Is(lErr, gorm.ErrRecordNotFound) {
-				return nil, nil
+		var events []dal.OutboxEvent
+		if liveSide, lErr := tx.Session.WithContext(ctx).Where(tx.Session.ID.Eq(sideRow.ID)).First(); lErr == nil && liveSide != nil && liveSide.ArchivedAt == nil {
+			sideRev := liveSide.Revision + 1
+			if _, uErr := tx.Session.WithContext(ctx).Where(tx.Session.ID.Eq(sideRow.ID)).UpdateSimple(
+				tx.Session.ArchivedAt.Value(now),
+				tx.Session.Revision.Value(sideRev),
+				tx.Session.UpdatedAt.Value(now),
+			); uErr != nil {
+				return nil, uErr
 			}
+			events = append(events, dal.OutboxEvent{
+				Entity:   "session",
+				Action:   dal.ChangeActionUpdated,
+				EntityID: sideRow.ID,
+				Scope:    map[string]string{"bot_id": liveSide.BotID, "session_id": sideRow.ID},
+				Revision: &sideRev,
+				Patch:    sessionArchivedPatch{ArchivedAt: now},
+			})
+		} else if lErr != nil && !errors.Is(lErr, gorm.ErrRecordNotFound) {
 			return nil, fmt.Errorf("reload side-chat %q for archive: %w", sideRow.ID, lErr)
 		}
-		if live.ArchivedAt != nil {
-			return nil, nil
+		if liveMain, mErr := tx.Session.WithContext(ctx).Where(tx.Session.ID.Eq(mainRow.ID)).First(); mErr == nil && liveMain != nil {
+			mainRev := liveMain.Revision + 1
+			if _, uErr := tx.Session.WithContext(ctx).Where(tx.Session.ID.Eq(mainRow.ID)).UpdateSimple(
+				tx.Session.Revision.Value(mainRev),
+				tx.Session.UpdatedAt.Value(now),
+			); uErr != nil {
+				return nil, uErr
+			}
+			events = append(events, dal.OutboxEvent{
+				Entity:   "session",
+				Action:   dal.ChangeActionUpdated,
+				EntityID: mainRow.ID,
+				Scope:    map[string]string{"bot_id": liveMain.BotID, "session_id": mainRow.ID},
+				Revision: &mainRev,
+				Patch:    sessionUpdatedAtPatch{UpdatedAt: now},
+			})
 		}
-		rev := live.Revision + 1
-		if _, uErr := tx.Session.WithContext(ctx).Where(tx.Session.ID.Eq(sideRow.ID)).UpdateSimple(
-			tx.Session.ArchivedAt.Value(now),
-			tx.Session.Revision.Value(rev),
-			tx.Session.UpdatedAt.Value(now),
-		); uErr != nil {
-			return nil, uErr
-		}
-		return []dal.OutboxEvent{{
-			Entity:   "session",
-			Action:   dal.ChangeActionUpdated,
-			EntityID: sideRow.ID,
-			Scope:    map[string]string{"bot_id": live.BotID, "session_id": sideRow.ID},
-			Revision: &rev,
-			Patch:    sessionArchivedPatch{ArchivedAt: now},
-		}}, nil
+		return events, nil
 	}); archErr != nil {
 		s.logger.WarnContext(ctx, "failed to archive merged side-chat session", "side_chat_id", sideRow.ID, "error", archErr)
 	}
@@ -1525,6 +1695,25 @@ func (s *Service) MergeSideChat(
 		TurnsMerged:      turnsMerged,
 		KVCachePreserved: true,
 	}, nil
+}
+
+func lockSessionPair(sched *scheduler.RunScheduler, idA, idB string) func() {
+	if sched == nil {
+		return func() {}
+	}
+	first, second := idA, idB
+	if first > second {
+		first, second = second, first
+	}
+	unlockFirst := sched.LockSession(first)
+	if first == second {
+		return unlockFirst
+	}
+	unlockSecond := sched.LockSession(second)
+	return func() {
+		unlockSecond()
+		unlockFirst()
+	}
 }
 
 func (s *Service) resolveSideChatPrefixCount(

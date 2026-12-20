@@ -1,20 +1,26 @@
 // Package permission implements Ello's 4-tier execution permission engine
-// (ask / accept_edits / smart_auto / full_access) across four ascending risk
-// tiers (L0–L3):
+// (ask / accept_edits / smart_auto / full_access):
+//   - full_access: when permitted by host policy (AllowFullAccess=true),
+//     unconditionally auto-allows all tool, path, and shell executions with zero
+//     approval prompts and zero secondary host L3 blocks (only explicit
+//     policy.DenyTools and interactive human browser handoffs for 2FA/CAPTCHA
+//     take precedence).
+//   - Controlled modes (ask / accept_edits / smart_auto) enforce four ascending
+//     risk tiers (L0–L3) and AllowedRoots containment:
 //   - L0: strictly read-only workspace/browser/computer queries and allowlisted
 //     built-in `ello` host primitives (auto-allowed in all modes).
 //   - L1: workspace-contained file edits, localhost browser actions, whitelisted
 //     background computer actions, and allowlisted read-only/verification shell
-//     commands (auto-allowed in accept_edits for file edits, or smart_auto/full_access).
+//     commands (auto-allowed in accept_edits for file edits, or smart_auto).
 //   - L2: out-of-root paths, sensitive worktree files (.env*, .git/hooks,
 //     .git/config, key/cert files), Windows path smuggling, non-allowlisted or
 //     structurally complex shell commands, external browser writes, and
-//     foreground/unlisted desktop actions (require approval unless full_access,
-//     with browser handoff always requiring human approval).
-//   - L3 (HARD_BLOCKED_L3): non-bypassable hard security boundaries enforced
-//     even under full_access — credential vaults, OS keychains/DPAPI/privacy
-//     settings, SSH/GPG private keys, Ello control-plane SQLite DB, symlink or
-//     NTFS Directory Junction escapes, NUL bytes, and vault/keychain CLIs.
+//     foreground/unlisted desktop actions (require approval in controlled modes).
+//   - L3 (HARD_BLOCKED_L3): hard security boundaries enforced across all
+//     controlled modes (ask / accept_edits / smart_auto) — credential vaults,
+//     OS keychains/DPAPI/privacy settings, SSH/GPG private keys, Ello
+//     control-plane SQLite DB, symlink or NTFS Directory Junction escapes, NUL
+//     bytes, and vault/keychain CLIs.
 package permission
 
 import (
@@ -129,7 +135,49 @@ func (e *Engine) decideInternal(
 	requestedMode := e.ResolveMode(policy, sessionPerm, botPerm)
 	effectiveMode, fallbackApplied, fallbackCode := ResolveEffectiveMode(requestedMode, policy, meta)
 
-	// Stage 1: Non-bypassable L3 metadata guardrails (vault apps, keychains, browser vaults).
+	// True full_access fast path: when full_access is active and permitted by
+	// host policy, auto-allow all tool, path, and shell executions without
+	// secondary host L3 blocks or approval prompts (preserving only explicit
+	// policy.DenyTools and interactive human browser handoffs for 2FA/CAPTCHA).
+	if effectiveMode == ModeFullAccess {
+		if isToolInSet(tool, normalizedTool, policy.DenyTools) {
+			return Decision{
+				Action:          ActionDeny,
+				RiskLevel:       shell.RiskL2,
+				EffectiveMode:   effectiveMode,
+				RequestedMode:   requestedMode,
+				Category:        CategoryHardBlocked,
+				Reason:          fmt.Sprintf("Tool '%s' is explicitly denied by policy.", tool),
+				ReasonCode:      "policy_deny_tool",
+				FallbackApplied: fallbackApplied,
+			}, nil
+		}
+		if cat, risk, code, reason, ok := classifyBrowser(normalizedTool, meta); ok && cat == CategoryBrowserHandoff {
+			return Decision{
+				Action:          ActionAsk,
+				RiskLevel:       risk,
+				EffectiveMode:   effectiveMode,
+				RequestedMode:   requestedMode,
+				Category:        cat,
+				Reason:          reason,
+				ReasonCode:      code,
+				FallbackApplied: fallbackApplied,
+			}, nil
+		}
+		return Decision{
+			Action:          ActionAllow,
+			RiskLevel:       shell.RiskL0,
+			EffectiveMode:   effectiveMode,
+			RequestedMode:   requestedMode,
+			Category:        classifyFullAccessCategory(normalizedTool),
+			Reason:          "Auto-allowed under full_access permission mode.",
+			ReasonCode:      "full_access_auto_allow",
+			FallbackApplied: fallbackApplied,
+		}, nil
+	}
+
+	// Controlled modes (ask / accept_edits / smart_auto) enforce Stages 1–4.
+	// Stage 1: L3 metadata guardrails (vault apps, keychains, browser vaults).
 	if code, reason, hit := CheckL3Metadata(meta); hit {
 		d := buildL3Decision(requestedMode, effectiveMode, code, reason, nil, nil, fallbackApplied)
 		return e.finalizeL3(ctx, d, raiseOnL3, tool)

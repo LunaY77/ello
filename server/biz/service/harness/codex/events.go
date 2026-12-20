@@ -105,11 +105,26 @@ type codexTextInput struct {
 	Text string `json:"text"`
 }
 
+type codexLocalImageInput struct {
+	Type string `json:"type"`
+	Path string `json:"path"`
+}
+
+type codexImageURLInput struct {
+	Type string `json:"type"`
+	URL  string `json:"url"`
+}
+
 type codexThreadResumeParams struct {
 	ThreadID       string `json:"threadId"`
 	CWD            string `json:"cwd"`
 	ApprovalPolicy string `json:"approvalPolicy"`
 	Sandbox        string `json:"sandbox"`
+}
+
+type codexThreadRollbackParams struct {
+	ThreadID string `json:"threadId"`
+	NumTurns int    `json:"numTurns"`
 }
 
 type codexThreadStartParams struct {
@@ -121,16 +136,16 @@ type codexThreadStartParams struct {
 }
 
 type codexTurnStartParams struct {
-	ThreadID string           `json:"threadId"`
-	Input    []codexTextInput `json:"input"`
-	Model    string           `json:"model,omitempty"`
-	Effort   string           `json:"effort,omitempty"`
+	ThreadID string `json:"threadId"`
+	Input    []any  `json:"input"`
+	Model    string `json:"model,omitempty"`
+	Effort   string `json:"effort,omitempty"`
 }
 
 type codexTurnSteerParams struct {
-	ThreadID string           `json:"threadId"`
-	TurnID   string           `json:"turnId"`
-	Input    []codexTextInput `json:"input"`
+	ThreadID string `json:"threadId"`
+	TurnID   string `json:"turnId"`
+	Input    []any  `json:"input"`
 }
 
 type codexTurnInterruptParams struct {

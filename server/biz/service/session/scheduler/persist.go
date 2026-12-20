@@ -525,6 +525,20 @@ func (s *RunScheduler) AssertNoActiveRun(ctx context.Context, sessionID string) 
 }
 
 func (s *RunScheduler) readBoolSetting(ctx context.Context, key string, fallback bool) bool {
+	if s.db == nil {
+		return fallback
+	}
+	if globalRow, err := s.db.Settings().Get(ctx, "global"); err == nil && globalRow != nil && globalRow.ValueJSON != "" {
+		var fields map[string]json.RawMessage
+		if json.Unmarshal([]byte(globalRow.ValueJSON), &fields) == nil {
+			if rawVal, ok := fields[key]; ok {
+				var b bool
+				if json.Unmarshal(rawVal, &b) == nil {
+					return b
+				}
+			}
+		}
+	}
 	row, err := s.db.Settings().Get(ctx, key)
 	if err != nil || row == nil {
 		return fallback

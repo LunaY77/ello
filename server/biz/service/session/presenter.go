@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -21,6 +23,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/netguard"
+	"github.com/LunaY77/ello/server/pkg/safefs"
 )
 
 // BuildCLIResumeCommand builds a shell-safe read-only CLI resume command for
@@ -163,11 +166,12 @@ func DecodeSeqCursor(cursor string) (int64, bool, error) {
 // --- Batch session hydration (zero N+1) ---
 
 type hydrateContext struct {
-	bots        map[string]*model.Bot
-	worktrees   map[string]*model.Worktree
-	activeRuns  map[string]*model.Run
-	queueCounts map[string]int64
-	sideChats   map[string][]SideChatSummary
+	bots           map[string]*model.Bot
+	worktrees      map[string]*model.Worktree
+	activeRuns     map[string]*model.Run
+	queueCounts    map[string]int64
+	sideChats      map[string][]SideChatSummary
+	globalPermMode string
 }
 
 // HydrateSessions batch-loads bots, worktrees, active runs, queued counts, and
@@ -200,11 +204,12 @@ func loadHydrateContext(ctx context.Context, db *dal.DBPair, rows []*model.Sessi
 	}
 
 	hctx := &hydrateContext{
-		bots:        make(map[string]*model.Bot, len(botIDSet)),
-		worktrees:   make(map[string]*model.Worktree, len(wtIDSet)),
-		activeRuns:  make(map[string]*model.Run),
-		queueCounts: make(map[string]int64),
-		sideChats:   make(map[string][]SideChatSummary),
+		bots:           make(map[string]*model.Bot, len(botIDSet)),
+		worktrees:      make(map[string]*model.Worktree, len(wtIDSet)),
+		activeRuns:     make(map[string]*model.Run),
+		queueCounts:    make(map[string]int64),
+		sideChats:      make(map[string][]SideChatSummary),
+		globalPermMode: scheduler.ReadGlobalDefaultPermissionMode(ctx, db),
 	}
 
 	if err := loadBotsAndWorktrees(ctx, db, botIDSet, wtIDSet, hctx); err != nil {
@@ -367,7 +372,7 @@ func assembleSessionResponse(row *model.Session, hctx *hydrateContext) Response 
 		ActiveRun:           activeSummary,
 		QueuedCount:         hctx.queueCounts[row.ID],
 		SideChats:           sides,
-		EffectiveConfig:     scheduler.ResolveEffectiveConfig(row, bot),
+		EffectiveConfig:     scheduler.ResolveEffectiveConfig(row, bot, hctx.globalPermMode),
 		Overrides:           buildOverrides(row),
 		Context: ContextStats{
 			Tokens:     row.ContextTokens,
@@ -473,6 +478,7 @@ type CompiledMessagePayload struct {
 	ChatMentions       []ResolvedChatMention
 	Commands           []string
 	Skills             []string
+	CodeCommentIDs     []string
 	HasImages          bool
 }
 
@@ -538,9 +544,16 @@ type inputTextPartWire struct {
 	Text string `json:"text"`
 }
 
+type codeCommentBatchPartWire struct {
+	Type         string   `json:"type"`
+	CommentIDs   []string `json:"comment_ids"`
+	ExpandedText string   `json:"expanded_text,omitempty"`
+}
+
 type structuredPartHeader struct {
-	Type json.RawMessage `json:"type"`
-	Text json.RawMessage `json:"text"`
+	Type         json.RawMessage `json:"type"`
+	Text         json.RawMessage `json:"text"`
+	ExpandedText json.RawMessage `json:"expanded_text"`
 }
 
 // CompileMessagePayload compiles order-preserving segments[] and structured
@@ -570,7 +583,7 @@ func CompileMessagePayload(
 		}
 	}
 
-	normParts, imageCount, err := normalizeStructuredParts(parts)
+	normParts, imageCount, commentIDs, err := normalizeStructuredParts(ctx, db, sessRow, parts)
 	if err != nil {
 		return nil, err
 	}
@@ -583,7 +596,7 @@ func CompileMessagePayload(
 	}
 
 	onlyImageRefs := len(segments) > 0 && len(acc.imageRefs) == len(segments)
-	rendered, fullText, mergedParts := mergeTextAndParts(strings.Join(acc.pieces, ""), normParts, onlyImageRefs)
+	rendered, fullText, mergedParts := mergeTextAndParts(strings.Join(acc.pieces, ""), normParts, onlyImageRefs, len(commentIDs))
 	if len(mergedParts) == 0 {
 		return nil, errno.InvalidRequest.WithMessage("Message payload contains no text or structured parts.")
 	}
@@ -598,6 +611,7 @@ func CompileMessagePayload(
 		ChatMentions:       acc.chatMentions,
 		Commands:           acc.commands,
 		Skills:             acc.skills,
+		CodeCommentIDs:     commentIDs,
 		HasImages:          imageCount > 0,
 	}, nil
 }
@@ -803,47 +817,247 @@ func formatLineSuffix(startLine, endLine *int) string {
 	return fmt.Sprintf("#L%d", *startLine)
 }
 
-func normalizeStructuredParts(parts []json.RawMessage) ([]json.RawMessage, int, error) {
+const (
+	maxCodeCommentBatchIDs   = 100
+	maxCodeSnippetLines      = 80
+	maxCodeSnippetReadBytes  = 256 * 1024
+	maxCodeSnippetChunkChars = 8192
+)
+
+func normalizeStructuredParts(
+	ctx context.Context,
+	db *dal.DBPair,
+	sessRow *model.Session,
+	parts []json.RawMessage,
+) ([]json.RawMessage, int, []string, error) {
 	out := make([]json.RawMessage, 0, len(parts))
 	imageCount := 0
+	var allCommentIDs []string
+	seenComments := make(map[string]struct{})
 	for _, raw := range parts {
 		trimmed := bytes.TrimSpace(raw)
 		if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) || trimmed[0] != '{' || !json.Valid(trimmed) {
-			return nil, 0, errno.InvalidRequest.WithMessage("Structured part must not be null.")
+			return nil, 0, nil, errno.InvalidRequest.WithMessage("Structured part must not be null.")
 		}
 		var hdr structuredPartHeader
 		if err := json.Unmarshal(trimmed, &hdr); err != nil {
-			return nil, 0, errno.InvalidRequest.WithMessage("Structured part must be a valid JSON object.")
+			return nil, 0, nil, errno.InvalidRequest.WithMessage("Structured part must be a valid JSON object.")
 		}
 		pType, _ := sse.ExtractStrictJSONString(hdr.Type)
 		switch pType {
 		case "input_text", "text":
 			text, ok := sse.ExtractStrictJSONString(hdr.Text)
 			if !ok {
-				return nil, 0, errno.InvalidRequest.WithMessage("input_text part requires string 'text'.")
+				return nil, 0, nil, errno.InvalidRequest.WithMessage("input_text part requires string 'text'.")
 			}
 			encoded, err := sse.MarshalCanonicalJSONBytes(inputTextPartWire{Type: "input_text", Text: text})
 			if err != nil {
-				return nil, 0, fmt.Errorf("marshal input_text part: %w", err)
+				return nil, 0, nil, fmt.Errorf("marshal input_text part: %w", err)
 			}
 			out = append(out, json.RawMessage(encoded))
 		case "input_image":
 			imageCount++
 			out = append(out, sse.CloneRawJSON(trimmed))
+		case "code_comment_batch":
+			normalizedPart, batchIDs, err := expandCodeCommentBatchPart(ctx, db, sessRow, trimmed)
+			if err != nil {
+				return nil, 0, nil, err
+			}
+			out = append(out, normalizedPart)
+			for _, cid := range batchIDs {
+				if _, dup := seenComments[cid]; !dup {
+					seenComments[cid] = struct{}{}
+					allCommentIDs = append(allCommentIDs, cid)
+				}
+			}
 		default:
 			if strings.TrimSpace(pType) == "" {
-				return nil, 0, errno.InvalidRequest.WithMessage("Structured part requires non-empty 'type'.")
+				return nil, 0, nil, errno.InvalidRequest.WithMessage("Structured part requires non-empty 'type'.")
 			}
 			out = append(out, sse.CloneRawJSON(trimmed))
 		}
 	}
-	return out, imageCount, nil
+	return out, imageCount, allCommentIDs, nil
+}
+
+func expandCodeCommentBatchPart(
+	ctx context.Context,
+	db *dal.DBPair,
+	sessRow *model.Session,
+	rawPart []byte,
+) (json.RawMessage, []string, error) {
+	var wire codeCommentBatchPartWire
+	if err := json.Unmarshal(rawPart, &wire); err != nil {
+		return nil, nil, errno.InvalidRequest.WithMessage("Invalid code_comment_batch part.")
+	}
+	if len(wire.CommentIDs) == 0 || len(wire.CommentIDs) > maxCodeCommentBatchIDs {
+		return nil, nil, errno.InvalidCodeComment.WithMessage(
+			fmt.Sprintf("code_comment_batch comment_ids must contain between 1 and %d entries.", maxCodeCommentBatchIDs),
+		)
+	}
+	uniqueIDs := make([]string, 0, len(wire.CommentIDs))
+	seen := make(map[string]struct{}, len(wire.CommentIDs))
+	for _, rawID := range wire.CommentIDs {
+		cid := strings.TrimSpace(rawID)
+		if cid == "" {
+			return nil, nil, errno.InvalidCodeComment.WithMessage("code_comment_batch comment_ids must not contain empty IDs.")
+		}
+		if _, dup := seen[cid]; !dup {
+			seen[cid] = struct{}{}
+			uniqueIDs = append(uniqueIDs, cid)
+		}
+	}
+	if db == nil {
+		encoded, err := sse.MarshalCanonicalJSONBytes(codeCommentBatchPartWire{
+			Type:         "code_comment_batch",
+			CommentIDs:   uniqueIDs,
+			ExpandedText: wire.ExpandedText,
+		})
+		if err != nil {
+			return nil, nil, err
+		}
+		return json.RawMessage(encoded), uniqueIDs, nil
+	}
+
+	cc := db.ReaderQuery.CodeComment
+	rows, err := cc.WithContext(ctx).Where(cc.ID.In(uniqueIDs...)).Find()
+	if err != nil {
+		return nil, nil, fmt.Errorf("load code comments for batch expansion: %w", err)
+	}
+	byID := make(map[string]*model.CodeComment, len(rows))
+	wtIDSet := make(map[string]struct{}, len(rows))
+	for _, r := range rows {
+		byID[r.ID] = r
+		if strings.TrimSpace(r.WorktreeID) != "" {
+			wtIDSet[r.WorktreeID] = struct{}{}
+		}
+	}
+	ordered := make([]*model.CodeComment, 0, len(uniqueIDs))
+	for _, cid := range uniqueIDs {
+		row, ok := byID[cid]
+		if !ok || row == nil {
+			return nil, nil, errno.ResourceNotFound.WithMessage("Code comment not found.").
+				WithDetails(map[string]string{"entity": "code_comment", "entity_id": cid})
+		}
+		if sessRow != nil && row.SessionID != sessRow.ID &&
+			(sessRow.ProjectID == nil || row.ProjectID != *sessRow.ProjectID) {
+			return nil, nil, errno.InvalidCodeComment.WithMessage(
+				fmt.Sprintf("Code comment %q does not belong to session %q.", cid, sessRow.ID),
+			)
+		}
+		ordered = append(ordered, row)
+	}
+
+	wtPaths := make(map[string]string, len(wtIDSet))
+	if len(wtIDSet) > 0 {
+		wtIDs := mapKeys(wtIDSet)
+		wtRows, wErr := db.ReaderQuery.Worktree.WithContext(ctx).Where(db.ReaderQuery.Worktree.ID.In(wtIDs...)).Find()
+		if wErr == nil {
+			for _, wt := range wtRows {
+				wtPaths[wt.ID] = wt.Path
+			}
+		}
+	}
+
+	expanded := formatCodeCommentBatchMarkdown(ordered, wtPaths)
+	encoded, err := sse.MarshalCanonicalJSONBytes(codeCommentBatchPartWire{
+		Type:         "code_comment_batch",
+		CommentIDs:   uniqueIDs,
+		ExpandedText: expanded,
+	})
+	if err != nil {
+		return nil, nil, fmt.Errorf("marshal expanded code_comment_batch part: %w", err)
+	}
+	return json.RawMessage(encoded), uniqueIDs, nil
+}
+
+func formatCodeCommentBatchMarkdown(comments []*model.CodeComment, wtPaths map[string]string) string {
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "<code_comments count=%q>\n", strconv.Itoa(len(comments)))
+	for idx, c := range comments {
+		if idx > 0 {
+			sb.WriteByte('\n')
+		}
+		lineLabel := fmt.Sprintf("L%d", c.StartLine)
+		if c.EndLine > c.StartLine {
+			lineLabel = fmt.Sprintf("L%d-L%d", c.StartLine, c.EndLine)
+		}
+		side := strings.TrimSpace(c.Side)
+		if side == "" {
+			side = "file"
+		}
+		fmt.Fprintf(&sb, "### Comment %d: `%s` (%s, side: %s)\n", idx+1, c.FilePath, lineLabel, side)
+		if snippet := readBoundedCodeCommentSnippet(wtPaths[c.WorktreeID], c.FilePath, c.StartLine, c.EndLine); snippet != "" {
+			ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(c.FilePath)), ".")
+			sb.WriteString("```")
+			sb.WriteString(ext)
+			sb.WriteByte('\n')
+			sb.WriteString(snippet)
+			if !strings.HasSuffix(snippet, "\n") {
+				sb.WriteByte('\n')
+			}
+			sb.WriteString("```\n")
+		}
+		sb.WriteString("Comment: ")
+		sb.WriteString(strings.TrimSpace(c.Body))
+		sb.WriteByte('\n')
+	}
+	sb.WriteString("</code_comments>")
+	return sb.String()
+}
+
+func readBoundedCodeCommentSnippet(worktreeRoot, relFilePath string, startLine, endLine int64) string {
+	root := strings.TrimSpace(worktreeRoot)
+	rel := strings.TrimSpace(relFilePath)
+	if root == "" || rel == "" || startLine < 1 {
+		return ""
+	}
+	if endLine < startLine {
+		endLine = startLine
+	}
+	if endLine-startLine+1 > maxCodeSnippetLines {
+		endLine = startLine + maxCodeSnippetLines - 1
+	}
+	sb, err := safefs.Open(root)
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = sb.Close() }()
+
+	relSlash, _, err := sb.Resolve(rel, true)
+	if err != nil {
+		return ""
+	}
+	f, err := sb.OSRoot().Open(relSlash)
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = f.Close() }()
+
+	raw, err := io.ReadAll(io.LimitReader(f, maxCodeSnippetReadBytes))
+	if err != nil || len(raw) == 0 || bytes.IndexByte(raw, 0) >= 0 {
+		return ""
+	}
+	lines := strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n")
+	if int(startLine) > len(lines) {
+		return ""
+	}
+	hi := min(int(endLine), len(lines))
+	var out strings.Builder
+	for lineNo := int(startLine); lineNo <= hi; lineNo++ {
+		fmt.Fprintf(&out, "%4d | %s\n", lineNo, lines[lineNo-1])
+		if out.Len() >= maxCodeSnippetChunkChars {
+			break
+		}
+	}
+	return strings.TrimRight(out.String(), "\n")
 }
 
 func mergeTextAndParts(
 	renderedText string,
 	normParts []json.RawMessage,
 	onlyImageRefs bool,
+	commentCount int,
 ) (rendered, fullText string, merged []json.RawMessage) {
 	hasTextPart := false
 	for _, p := range normParts {
@@ -858,23 +1072,52 @@ func mergeTextAndParts(
 			merged = append([]json.RawMessage{json.RawMessage(encoded)}, normParts...)
 		}
 	}
-	var fragments []string
+	var textFragments []string
+	var expandedFragments []string
 	for _, p := range merged {
-		if txt, ok := extractInputTextPart(p); ok {
-			fragments = append(fragments, txt)
+		if txt, ok := extractInputTextPart(p); ok && txt != "" {
+			textFragments = append(textFragments, txt)
+		} else if exp, ok := extractExpandedBatchTextPart(p); ok && exp != "" {
+			expandedFragments = append(expandedFragments, exp)
 		}
 	}
-	if len(fragments) > 0 {
-		fullText = strings.Join(fragments, "\n\n")
+	allFragments := make([]string, 0, len(textFragments)+len(expandedFragments))
+	allFragments = append(allFragments, textFragments...)
+	allFragments = append(allFragments, expandedFragments...)
+	if len(allFragments) > 0 {
+		fullText = strings.Join(allFragments, "\n\n")
 	} else {
 		fullText = renderedText
 	}
-	if renderedText != "" {
+	switch {
+	case renderedText != "":
 		rendered = renderedText
-	} else {
+	case len(textFragments) > 0:
+		rendered = strings.Join(textFragments, "\n\n")
+	case commentCount == 1:
+		rendered = "[Attached 1 code comment]"
+	case commentCount > 1:
+		rendered = fmt.Sprintf("[Attached %d code comments]", commentCount)
+	default:
 		rendered = fullText
 	}
 	return rendered, fullText, merged
+}
+
+func extractExpandedBatchTextPart(raw json.RawMessage) (string, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return "", false
+	}
+	var hdr structuredPartHeader
+	if err := json.Unmarshal(trimmed, &hdr); err != nil {
+		return "", false
+	}
+	t, ok := sse.ExtractStrictJSONString(hdr.Type)
+	if !ok || t != "code_comment_batch" {
+		return "", false
+	}
+	return sse.ExtractStrictJSONString(hdr.ExpandedText)
 }
 
 func partTypeOfRaw(raw json.RawMessage) string {

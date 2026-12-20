@@ -12,9 +12,8 @@ import (
 	"github.com/LunaY77/ello/server/pkg/safefs"
 )
 
-// Non-bypassable L3 desktop application, browser vault, and sensitive
-// filesystem guardrail tables. These boundaries remain enforced across all
-// permission modes including full_access.
+// L3 desktop application, browser vault, and sensitive filesystem guardrail
+// tables enforced across controlled permission modes (ask / accept_edits / smart_auto).
 var (
 	l3AppBundlePrefixes = []string{
 		"com.1password.",

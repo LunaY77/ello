@@ -66,6 +66,7 @@ type Adapter struct {
 	customResolver          provider.Resolver
 	baseCatalog             ModelCatalog
 	catalog                 ModelCatalog
+	elloHome                string
 	staticCatalogOnly       bool
 	modelsCache             *nativeModelsFileCache
 	lastProbeFileGen        uint64
@@ -145,6 +146,7 @@ func NewAdapter(opts Options) *Adapter {
 		customResolver:          opts.Resolver,
 		baseCatalog:             baseCatalog,
 		catalog:                 baseCatalog,
+		elloHome:                elloHome,
 		staticCatalogOnly:       staticCatalogOnly,
 		modelsCache:             modelsCache,
 		gatewayDiscoveryClient:  discoveryClient,

@@ -50,7 +50,8 @@ func (s *Service) GetSessionPromptPreview(ctx context.Context, sessionID string)
 		return nil, err
 	}
 
-	eff := scheduler.ResolveEffectiveConfig(sessRow, botRow)
+	globalPerm := scheduler.ReadGlobalDefaultPermissionMode(ctx, s.db)
+	eff := scheduler.ResolveEffectiveConfig(sessRow, botRow, globalPerm)
 	toolsPolicy := scheduler.ParseBotToolsPolicy(botRow)
 	harnessID := sse.NormalizeHarnessID(sessRow.HarnessID)
 	ws := s.resolveSessionWorkspaceForPreview(ctx, sessRow)
@@ -99,7 +100,7 @@ func (s *Service) GetBotPromptPreview(ctx context.Context, botID string) (*sessi
 	}
 
 	harnessID := sse.NormalizeHarnessID(botRow.DefaultHarnessID)
-	permMode := "accept_edits"
+	permMode := scheduler.ReadGlobalDefaultPermissionMode(ctx, s.db)
 	if botRow.DefaultPermissionMode != "" && botRow.DefaultPermissionMode != "inherit" {
 		permMode = botRow.DefaultPermissionMode
 	}
@@ -244,14 +245,23 @@ func (s *Service) effectivePromptAssembler() *sessionprompt.Assembler {
 	return sessionprompt.NewAssembler(sessionprompt.Options{ElloHome: s.elloHome})
 }
 
+type agyFallbackHostContextReporter interface {
+	AGYUsesFallbackHostContext(ctx context.Context) bool
+}
+
 func (s *Service) resolveAGYFallbackHostContext(ctx context.Context) bool {
 	s.promptMu.RLock()
 	fn := s.agyFallbackProvider
 	s.promptMu.RUnlock()
-	if fn == nil {
-		return false
+	if fn != nil {
+		return fn(ctx)
 	}
-	return fn(ctx)
+	if s.scheduler != nil {
+		if rep, ok := s.scheduler.Runner().(agyFallbackHostContextReporter); ok && rep != nil {
+			return rep.AGYUsesFallbackHostContext(ctx)
+		}
+	}
+	return false
 }
 
 func toPromptPreviewModel(res sessionprompt.PreviewResult) *sessionmodel.PromptPreviewView {

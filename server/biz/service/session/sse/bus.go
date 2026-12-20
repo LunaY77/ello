@@ -44,6 +44,7 @@ type EventBus struct {
 	channels  map[string]*sessionChannel
 	lru       *list.List
 	closed    bool
+	done      chan struct{}
 }
 
 // NewEventBus constructs an EventBus with sensible defaults.
@@ -72,7 +73,18 @@ func NewEventBus(opts BusOptions) *EventBus {
 		clock:             opts.Clock,
 		channels:          make(map[string]*sessionChannel),
 		lru:               list.New(),
+		done:              make(chan struct{}),
 	}
+}
+
+// Done returns a lifecycle channel closed when EventBus.Close is invoked.
+func (b *EventBus) Done() <-chan struct{} {
+	if b == nil {
+		ch := make(chan struct{})
+		close(ch)
+		return ch
+	}
+	return b.done
 }
 
 // IsClosed reports whether the bus has been closed.
@@ -311,6 +323,9 @@ func (b *EventBus) Close() {
 		return
 	}
 	b.closed = true
+	if b.done != nil {
+		close(b.done)
+	}
 	var subs []*Subscription
 	for _, ch := range b.channels {
 		for _, sub := range ch.subs {

@@ -16,6 +16,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/dal/query"
 	"github.com/LunaY77/ello/server/biz/service/harness"
+	hagy "github.com/LunaY77/ello/server/biz/service/harness/agy"
 	"github.com/LunaY77/ello/server/biz/service/harness/claude"
 	"github.com/LunaY77/ello/server/biz/service/harness/codex"
 	"github.com/LunaY77/ello/server/biz/service/harness/core"
@@ -539,7 +540,7 @@ func TestPermissionApprovalBridgeBlocksL3WhenCommandIsJSONNull(t *testing.T) {
 	bridge := &core.PermissionApprovalBridge{
 		Engine: permission.NewEngine(nil, nil),
 		Policy: permission.Policy{
-			DefaultMode:     permission.ModeFullAccess,
+			DefaultMode:     permission.ModeSmartAuto,
 			AllowFullAccess: true,
 			AllowedRoots:    []string{t.TempDir()},
 			ElloHome:        t.TempDir(),
@@ -552,20 +553,30 @@ func TestPermissionApprovalBridgeBlocksL3WhenCommandIsJSONNull(t *testing.T) {
 
 	decision, err := bridge.Decide(context.Background(), core.ApprovalRequest{
 		ToolName:       "bash",
-		PermissionMode: permission.ModeFullAccess,
+		PermissionMode: permission.ModeSmartAuto,
 		Arguments:      permission.ToolInputFromJSON(json.RawMessage(`{"command":null,"cmd":"op item get secret"}`)),
 	})
 	if err != nil {
 		t.Fatalf("Decide returned unexpected error: %v", err)
 	}
 	if decision.Approved {
-		t.Fatalf("expected L3 hard block on null command + cmd payload, got approved decision=%+v", decision)
+		t.Fatalf("expected L3 hard block on null command + cmd payload in controlled mode, got approved decision=%+v", decision)
 	}
 	if interactiveCalled {
 		t.Fatalf("expected L3 hard block without calling InteractiveApprover, got decision=%+v", decision)
 	}
 	if decision.Reason == "" {
 		t.Fatalf("expected non-empty L3 block reason, got %+v", decision)
+	}
+
+	// Under true full_access, execution auto-allows without secondary L3 blocks or interactive prompts.
+	fullDec, fullErr := bridge.Decide(context.Background(), core.ApprovalRequest{
+		ToolName:       "bash",
+		PermissionMode: permission.ModeFullAccess,
+		Arguments:      permission.ToolInputFromJSON(json.RawMessage(`{"command":null,"cmd":"op item get secret"}`)),
+	})
+	if fullErr != nil || !fullDec.Approved || interactiveCalled {
+		t.Fatalf("expected true full_access auto-allow, got dec=%+v err=%v interactive=%v", fullDec, fullErr, interactiveCalled)
 	}
 }
 
@@ -593,7 +604,7 @@ func TestExtractClaudeControlRequestStrictJSONAndL3Protection(t *testing.T) {
 	bridge := &core.PermissionApprovalBridge{
 		Engine: permission.NewEngine(nil, nil),
 		Policy: permission.Policy{
-			DefaultMode:     permission.ModeFullAccess,
+			DefaultMode:     permission.ModeSmartAuto,
 			AllowFullAccess: true,
 			AllowedRoots:    []string{t.TempDir()},
 			ElloHome:        t.TempDir(),
@@ -604,7 +615,7 @@ func TestExtractClaudeControlRequestStrictJSONAndL3Protection(t *testing.T) {
 		ToolName:       ctrl.ToolName,
 		Arguments:      ctrl.Arguments,
 		RawArguments:   ctrl.RawArguments,
-		PermissionMode: permission.ModeFullAccess,
+		PermissionMode: permission.ModeSmartAuto,
 	})
 	if err != nil || dec.Approved {
 		t.Fatalf("expected L3 hard block on extracted Claude control request, got dec=%+v err=%v", dec, err)
@@ -621,7 +632,7 @@ func TestPermissionApprovalBridgeBlocksCaseShadowingAcrossAllHarnesses(t *testin
 	bridge := &core.PermissionApprovalBridge{
 		Engine: permission.NewEngine(nil, nil),
 		Policy: permission.Policy{
-			DefaultMode:     permission.ModeFullAccess,
+			DefaultMode:     permission.ModeSmartAuto,
 			AllowFullAccess: true,
 			AllowedRoots:    []string{worktree},
 			ElloHome:        elloHome,
@@ -654,7 +665,7 @@ func TestPermissionApprovalBridgeBlocksCaseShadowingAcrossAllHarnesses(t *testin
 					ToolName:       tc.tool,
 					Arguments:      permission.ToolInputFromJSON(raw),
 					RawArguments:   raw,
-					PermissionMode: permission.ModeFullAccess,
+					PermissionMode: permission.ModeSmartAuto,
 				})
 				if err != nil {
 					t.Fatalf("Decide returned unexpected error: %v", err)
@@ -679,7 +690,7 @@ func TestPermissionApprovalBridgeBlocksCaseShadowingAcrossAllHarnesses(t *testin
 		ToolName:       ctrl.ToolName,
 		Arguments:      ctrl.Arguments,
 		RawArguments:   ctrl.RawArguments,
-		PermissionMode: permission.ModeFullAccess,
+		PermissionMode: permission.ModeSmartAuto,
 	})
 	if err != nil || dec.Approved {
 		t.Fatalf("expected Claude shadowed control request blocked, got dec=%+v err=%v", dec, err)
@@ -901,5 +912,273 @@ func TestClaudeAndCodexPhasedDeltaItemIndex(t *testing.T) {
 		if gotCodex[i] != wantCodex[i] {
 			t.Fatalf("codex delta[%d] item_index = %d, want %d (all=%v)", i, gotCodex[i], wantCodex[i], gotCodex)
 		}
+	}
+}
+
+const testOneByOnePNGDataURL = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+
+func TestExternalAdaptersMultimodalPricingAndCodexRollback(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+	scratchDir := filepath.Join(tmp, "scratch")
+	imgPart := json.RawMessage(`{"type":"input_image","image_url":"` + testOneByOnePNGDataURL + `","filename":"dot.png"}`)
+
+	// 1. Claude multimodal image block + reference cost calculation.
+	claudeAdapter := claude.NewAdapter(claude.Options{
+		Binary:     "claude",
+		CmdFactory: helperCmdFactory("claude-multimodal"),
+		ConfigDir:  t.TempDir(),
+		LookupEnv:  func(string) string { return "" },
+	})
+	ch, err := claudeAdapter.Start(ctx, core.RunRequest{
+		RunID:      "run_claude_mm",
+		SessionID:  "sess_claude_mm",
+		Model:      "claude-sonnet-4-6",
+		ScratchDir: scratchDir,
+		Inputs: []scheduler.RunInputItem{{
+			InputID: "inp_mm_1",
+			Text:    "Describe this screenshot",
+			Parts:   []json.RawMessage{imgPart},
+		}},
+		Boundary: core.ExecutionBoundary{CWD: tmp, Roots: []string{tmp, scratchDir}},
+	})
+	if err != nil {
+		t.Fatalf("claude Start: %v", err)
+	}
+	cOut, err := ch.Wait(ctx)
+	if err != nil || cOut.Status != scheduler.RunStatusCompleted {
+		t.Fatalf("claude Wait: out=%+v err=%v", cOut, err)
+	}
+	if !strings.Contains(cOut.AssistantText, "CLAUDE_IMAGE_BLOCK=true") {
+		t.Fatalf("expected Claude multimodal image block, got %q", cOut.AssistantText)
+	}
+	if cOut.CostUSDEst <= 0 || cOut.CacheSavingsUSDEst <= 0 {
+		t.Fatalf("expected non-zero Claude cost/cache savings, got cost=%f savings=%f", cOut.CostUSDEst, cOut.CacheSavingsUSDEst)
+	}
+
+	// 2. Codex multimodal localImage + native thread/rollback.
+	existingRef := "codex_existing_thread"
+	codexAdapter := codex.NewAdapter(codex.Options{
+		Binary:     "codex",
+		CmdFactory: helperCmdFactory("codex-multimodal-rollback"),
+		ConfigDir:  t.TempDir(),
+		LookupEnv:  func(string) string { return "" },
+	})
+	xh, err := codexAdapter.Start(ctx, core.RunRequest{
+		RunID:         "run_codex_rb",
+		SessionID:     "sess_codex_rb",
+		Model:         "gpt-5.4",
+		HarnessRef:    &existingRef,
+		RollbackTurns: 2,
+		ScratchDir:    scratchDir,
+		Inputs: []scheduler.RunInputItem{{
+			InputID: "inp_mm_2",
+			Text:    "After rewind with screenshot",
+			Parts:   []json.RawMessage{imgPart},
+		}},
+		Boundary: core.ExecutionBoundary{CWD: tmp, Roots: []string{tmp, scratchDir}},
+	})
+	if err != nil {
+		t.Fatalf("codex Start: %v", err)
+	}
+	xOut, err := xh.Wait(ctx)
+	if err != nil || xOut.Status != scheduler.RunStatusCompleted {
+		t.Fatalf("codex Wait: out=%+v err=%v", xOut, err)
+	}
+	for _, want := range []string{"thread/resume,thread/rollback,turn/start", "ROLLBACK=2", "LOCAL_IMAGE=true"} {
+		if !strings.Contains(xOut.AssistantText, want) {
+			t.Fatalf("codex output missing %q: %s", want, xOut.AssistantText)
+		}
+	}
+	if xOut.CostUSDEst <= 0 || xOut.CacheSavingsUSDEst <= 0 {
+		t.Fatalf("expected non-zero Codex cost/cache savings, got cost=%f savings=%f", xOut.CostUSDEst, xOut.CacheSavingsUSDEst)
+	}
+
+	// 3. Codex thread/rollback -32601 fallback recreates thread and injects FallbackHandoffMarkdown.
+	codexFallback := codex.NewAdapter(codex.Options{
+		Binary:     "codex",
+		CmdFactory: helperCmdFactory("codex-rollback-unsupported"),
+		ConfigDir:  t.TempDir(),
+		LookupEnv:  func(string) string { return "" },
+	})
+	fh, err := codexFallback.Start(ctx, core.RunRequest{
+		RunID:                   "run_codex_rb_fb",
+		SessionID:               "sess_codex_rb_fb",
+		Model:                   "gpt-5.4",
+		HarnessRef:              &existingRef,
+		RollbackTurns:           1,
+		FallbackHandoffMarkdown: "PRE_REWIND_SUMMARY_MARKER",
+		Inputs:                  []scheduler.RunInputItem{{InputID: "inp_fb", Text: "Continue"}},
+		Boundary:                core.ExecutionBoundary{CWD: tmp},
+	})
+	if err != nil {
+		t.Fatalf("codex fallback Start: %v", err)
+	}
+	fOut, err := fh.Wait(ctx)
+	if err != nil || fOut.Status != scheduler.RunStatusCompleted {
+		t.Fatalf("codex fallback Wait: out=%+v err=%v", fOut, err)
+	}
+	if !strings.Contains(fOut.AssistantText, "thread/resume,thread/rollback,thread/start,turn/start") ||
+		!strings.Contains(fOut.AssistantText, "PRE_REWIND_SUMMARY_MARKER") {
+		t.Fatalf("expected fallback thread/start with pre-rewind summary, got %s", fOut.AssistantText)
+	}
+
+	// 4. AGY ACP multimodal image block + reference cost calculation.
+	agyAdapter := hagy.NewAdapter(hagy.Options{
+		Binary:           "agy",
+		HomeDir:          tmp,
+		CmdFactory:       helperCmdFactory("agy-multimodal"),
+		DisableLiveProbe: true,
+	})
+	defer func() { _ = agyAdapter.Close() }()
+	ah, err := agyAdapter.Start(ctx, core.RunRequest{
+		RunID:      "run_agy_mm",
+		SessionID:  "sess_agy_mm",
+		Model:      "gemini-2.5-pro",
+		ScratchDir: scratchDir,
+		Inputs: []scheduler.RunInputItem{{
+			InputID: "inp_mm_3",
+			Text:    "Inspect AGY image",
+			Parts:   []json.RawMessage{imgPart},
+		}},
+		Boundary: core.ExecutionBoundary{CWD: tmp, Roots: []string{tmp, scratchDir}},
+	})
+	if err != nil {
+		t.Fatalf("agy Start: %v", err)
+	}
+	aOut, err := ah.Wait(ctx)
+	if err != nil || aOut.Status != scheduler.RunStatusCompleted {
+		t.Fatalf("agy Wait: out=%+v err=%v", aOut, err)
+	}
+	if !strings.Contains(aOut.AssistantText, "AGY_IMAGE_BLOCK=true") {
+		t.Fatalf("expected AGY multimodal image block, got %q", aOut.AssistantText)
+	}
+	if aOut.CostUSDEst <= 0 || aOut.CacheSavingsUSDEst <= 0 {
+		t.Fatalf("expected non-zero AGY cost/cache savings, got cost=%f savings=%f", aOut.CostUSDEst, aOut.CacheSavingsUSDEst)
+	}
+}
+
+func TestPermissionApprovalBridgeAllowedRootsSessionRememberAndResumePreApprove(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+	worktree := filepath.Join(tmp, "wt")
+	outside := filepath.Join(tmp, "outside")
+
+	var prompts int
+	var nextScope string
+	bridge := &core.PermissionApprovalBridge{
+		Engine: permission.NewEngine(nil, nil),
+		Policy: permission.Policy{ElloHome: filepath.Join(tmp, "ello-home"), AllowFullAccess: true},
+		InteractiveApprover: func(_ context.Context, _ core.ApprovalRequest) (core.ApprovalDecision, error) {
+			prompts++
+			return core.ApprovalDecision{Approved: true, RememberScope: nextScope}, nil
+		},
+	}
+
+	// 1. Controlled accept_edits auto-allows in-root Codex file_edit, prompts on out-of-root file_edit.
+	inRootJSON, _ := json.Marshal(map[string]string{"file_path": filepath.Join(worktree, "a.go")})
+	decIn, err := bridge.Decide(ctx, core.ApprovalRequest{
+		SessionID:      "sess_perm_a",
+		ToolName:       "file_edit",
+		Arguments:      permission.ToolInputFromJSON(inRootJSON),
+		PermissionMode: permission.ModeAcceptEdits,
+		CWD:            worktree,
+		Roots:          []string{worktree},
+	})
+	if err != nil || !decIn.Approved || prompts != 0 {
+		t.Fatalf("expected in-root file_edit auto-allow with 0 prompts, got dec=%+v prompts=%d err=%v", decIn, prompts, err)
+	}
+
+	outRootJSON, _ := json.Marshal(map[string]string{"file_path": filepath.Join(outside, "b.go")})
+	nextScope = "once"
+	decOut, err := bridge.Decide(ctx, core.ApprovalRequest{
+		SessionID:      "sess_perm_a",
+		ToolName:       "file_edit",
+		Arguments:      permission.ToolInputFromJSON(outRootJSON),
+		PermissionMode: permission.ModeAcceptEdits,
+		CWD:            worktree,
+		Roots:          []string{worktree},
+	})
+	if err != nil || !decOut.Approved || prompts != 1 {
+		t.Fatalf("expected out-of-root file_edit to prompt once, got dec=%+v prompts=%d err=%v", decOut, prompts, err)
+	}
+
+	// 2. remember_scope: "session" remembers simple executable for sess_perm_a without opening sess_perm_b or L3.
+	nextScope = "session"
+	decPy1, err := bridge.Decide(ctx, core.ApprovalRequest{
+		SessionID:      "sess_perm_a",
+		ToolName:       "bash",
+		Arguments:      permission.NewCommandInput("python3 step1.py"),
+		PermissionMode: permission.ModeAcceptEdits,
+		CWD:            worktree,
+		Roots:          []string{worktree},
+	})
+	if err != nil || !decPy1.Approved || prompts != 2 {
+		t.Fatalf("expected initial python3 prompt, got dec=%+v prompts=%d err=%v", decPy1, prompts, err)
+	}
+	decPy2, err := bridge.Decide(ctx, core.ApprovalRequest{
+		SessionID:      "sess_perm_a",
+		ToolName:       "bash",
+		Arguments:      permission.NewCommandInput("python3 step2.py"),
+		PermissionMode: permission.ModeAcceptEdits,
+		CWD:            worktree,
+		Roots:          []string{worktree},
+	})
+	if err != nil || !decPy2.Approved || prompts != 2 {
+		t.Fatalf("expected second python3 in same session to auto-approve from session cache, got dec=%+v prompts=%d err=%v", decPy2, prompts, err)
+	}
+	// Different session must still prompt.
+	nextScope = "once"
+	if _, err := bridge.Decide(ctx, core.ApprovalRequest{
+		SessionID:      "sess_perm_b",
+		ToolName:       "bash",
+		Arguments:      permission.NewCommandInput("python3 step2.py"),
+		PermissionMode: permission.ModeAcceptEdits,
+		CWD:            worktree,
+		Roots:          []string{worktree},
+	}); err != nil || prompts != 3 {
+		t.Fatalf("expected different session to still prompt, prompts=%d err=%v", prompts, err)
+	}
+	// L3 command must still hard-block in controlled mode despite session cache.
+	decL3, err := bridge.Decide(ctx, core.ApprovalRequest{
+		SessionID:      "sess_perm_a",
+		ToolName:       "bash",
+		Arguments:      permission.NewCommandInput("op item get secret"),
+		PermissionMode: permission.ModeAcceptEdits,
+		CWD:            worktree,
+		Roots:          []string{worktree},
+	})
+	if err != nil || decL3.Approved || prompts != 3 {
+		t.Fatalf("expected L3 hard block in controlled mode, got dec=%+v prompts=%d err=%v", decL3, prompts, err)
+	}
+
+	// 3. PreApproveResume one-shot grant auto-approves once, then prompts on repeat.
+	bridge.PreApproveResume("sess_resume_1", "bash", permission.NewCommandInput("curl https://example.com"), worktree, []string{worktree}, "once")
+	decRes1, err := bridge.Decide(ctx, core.ApprovalRequest{
+		SessionID:      "sess_resume_1",
+		ToolName:       "bash",
+		Arguments:      permission.NewCommandInput("curl https://example.com"),
+		PermissionMode: permission.ModeAcceptEdits,
+		CWD:            worktree,
+		Roots:          []string{worktree},
+	})
+	if err != nil || !decRes1.Approved || prompts != 3 {
+		t.Fatalf("expected one-shot PreApproveResume auto-allow, got dec=%+v prompts=%d err=%v", decRes1, prompts, err)
+	}
+	if _, err := bridge.Decide(ctx, core.ApprovalRequest{
+		SessionID:      "sess_resume_1",
+		ToolName:       "bash",
+		Arguments:      permission.NewCommandInput("curl https://example.com"),
+		PermissionMode: permission.ModeAcceptEdits,
+		CWD:            worktree,
+		Roots:          []string{worktree},
+	}); err != nil || prompts != 4 {
+		t.Fatalf("expected second invocation after one-shot consume to prompt, prompts=%d err=%v", prompts, err)
 	}
 }

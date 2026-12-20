@@ -706,7 +706,7 @@ func TestNativeAdapterNilApprovalEnforcesL3AndFailClosedL2(t *testing.T) {
 		BotID:          "bot_nil_apr",
 		HarnessID:      sse.HarnessNative,
 		Model:          "test-model",
-		PermissionMode: permission.ModeFullAccess,
+		PermissionMode: permission.ModeSmartAuto,
 		Inputs:         []scheduler.RunInputItem{{InputID: "in_nil", Text: "Attempt L3 and escape"}},
 		ToolsPolicy:    core.ToolsPolicy{Terminal: true},
 		Boundary:       core.ExecutionBoundary{CWD: workDir, Roots: []string{workDir}, AllowFullAccess: true},
@@ -1558,5 +1558,234 @@ func TestNativeAdapterBashAndSubagentReceiveRunEnvAndRedactToken(t *testing.T) {
 		if !strings.Contains(subToolOut, want) {
 			t.Fatalf("subagent bash output missing %q: %s", want, subToolOut)
 		}
+	}
+}
+
+func TestNativeAdapterMultimodalCompactionNoticesProjectMemoryAndSkills(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+	elloHome := filepath.Join(tmp, "ello-home")
+	projRoot := filepath.Join(tmp, "proj")
+	if err := os.MkdirAll(elloHome, 0o755); err != nil {
+		t.Fatalf("mkdir elloHome: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(projRoot, ".ello", "skills", "allowed-skill"), 0o755); err != nil {
+		t.Fatalf("mkdir allowed-skill: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(projRoot, ".ello", "skills", "blocked-skill"), 0o755); err != nil {
+		t.Fatalf("mkdir blocked-skill: %v", err)
+	}
+	if err := os.WriteFile(
+		filepath.Join(projRoot, ".ello", "skills", "allowed-skill", "SKILL.md"),
+		[]byte("---\nname: allowed-skill\ndescription: Allowed project skill\n---\nALLOWED_SKILL_BODY_MARKER\n"),
+		0o600,
+	); err != nil {
+		t.Fatalf("write allowed SKILL.md: %v", err)
+	}
+	if err := os.WriteFile(
+		filepath.Join(projRoot, ".ello", "skills", "blocked-skill", "SKILL.md"),
+		[]byte("---\nname: blocked-skill\ndescription: Blocked project skill\n---\nBLOCKED_SKILL_BODY_MARKER\n"),
+		0o600,
+	); err != nil {
+		t.Fatalf("write blocked SKILL.md: %v", err)
+	}
+
+	bundle, err := botsvc.OpenSQLiteBundle(ctx, botsvc.SQLiteBundleConfig{
+		DBPath:         filepath.Join(elloHome, "ello.db"),
+		HomeDir:        elloHome,
+		AttachmentsDir: filepath.Join(elloHome, "attachments"),
+	})
+	if err != nil {
+		t.Fatalf("OpenSQLiteBundle: %v", err)
+	}
+	dbPair := bundle.DB()
+	t.Cleanup(func() { _ = bundle.Close() })
+
+	now := dbPair.NowISO()
+	botID := "bot_native_326"
+	projID := "proj_native_326"
+	sessID := "sess_native_326"
+	if err := dbPair.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		if err := tx.Bot.WithContext(ctx).Create(&model.Bot{
+			ID: botID, Name: "Native326Bot", NameKey: "native326bot",
+			DefaultHarnessID: "native", DefaultEffort: "medium",
+			DefaultPermissionMode: "full_access", AllowedSkillsJSON: `["allowed-skill"]`,
+			ToolsConfigJSON: `{"terminal":true}`, ComputerTarget: "local",
+			WhoCanAsk: "owner_only", PatrolConfigJSON: "{}", MemTidyConfigJSON: "{}", NotifyPrefsJSON: "{}",
+			Revision: 1, CreatedAt: now, UpdatedAt: now,
+		}); err != nil {
+			return nil, err
+		}
+		if err := tx.Project.WithContext(ctx).Create(&model.Project{
+			ID: projID, Name: "Proj326", RootPath: projRoot, HostID: "local", NestedReposJSON: "[]",
+			Revision: 1, CreatedAt: now, UpdatedAt: now,
+		}); err != nil {
+			return nil, err
+		}
+		if err := tx.Session.WithContext(ctx).Create(&model.Session{
+			ID: sessID, SessionKind: "project", BotID: botID, ProjectID: &projID,
+			HarnessID: "native", ContextWindow: 128000,
+			Revision: 1, CreatedAt: now, UpdatedAt: now,
+		}); err != nil {
+			return nil, err
+		}
+		return nil, nil
+	}); err != nil {
+		t.Fatalf("seed DB: %v", err)
+	}
+	if _, err := bundle.Memory.EnsureBotLayout(ctx, botID, "You are Native326Bot."); err != nil {
+		t.Fatalf("EnsureBotLayout: %v", err)
+	}
+
+	jStore, err := journal.NewStore(journal.Options{BaseDir: filepath.Join(elloHome, "sessions")})
+	if err != nil {
+		t.Fatalf("journal.NewStore: %v", err)
+	}
+	jCoord := sessjournal.NewCoordinator(dbPair, jStore)
+	if _, err := jCoord.InitSession(ctx, sessID, projRoot, "Native326Bot", "kimi-k3.1-pro", nil, nil); err != nil {
+		t.Fatalf("InitSession: %v", err)
+	}
+
+	// Seed pre-compaction history -> compaction checkpoint -> kept turn with image -> side_chat.merged notice.
+	if _, err := jCoord.AppendItem(ctx, sessjournal.AppendItemParams{
+		SessionID: sessID, Role: "user", Content: "OLD_TURN_BEFORE_COMPACTION_SHOULD_TRUNCATE",
+	}); err != nil {
+		t.Fatalf("append old user: %v", err)
+	}
+	keptNode, err := jCoord.AppendItem(ctx, sessjournal.AppendItemParams{
+		SessionID: sessID,
+		Role:      "user",
+		Content: []json.RawMessage{
+			json.RawMessage(`{"type":"input_text","text":"KEPT_USER_WITH_IMAGE"}`),
+			json.RawMessage(`{"type":"input_image","image_url":"` + testOneByOnePNGDataURL + `"}`),
+		},
+		HasImages: true,
+	})
+	if err != nil {
+		t.Fatalf("append kept user: %v", err)
+	}
+	if _, err := jCoord.AppendCompaction(ctx, sessID, "COMPACTION_SUMMARY_MARKER", keptNode.NodeID, 5000); err != nil {
+		t.Fatalf("append compaction: %v", err)
+	}
+	if _, err := jCoord.AppendNotice(ctx, sessID, "side_chat.merged", "SIDE_CHAT_CONCLUSION_MARKER", nil, nil); err != nil {
+		t.Fatalf("append side_chat.merged: %v", err)
+	}
+
+	memWriteArgs := `{"name":"arch-decision","description":"Shared architecture decision","type":"project","body":"Use strict 3-tier permissions","scope":"project"}`
+	script := provider.NewScriptedProvider(
+		provider.ScriptTurn{
+			Deltas: []agent.StreamDelta{
+				{ToolCallDelta: &agent.ToolCallDelta{Index: 0, ID: "tc_mem", Name: "memory_write", ArgumentsDelta: memWriteArgs}},
+				{ToolCallDelta: &agent.ToolCallDelta{Index: 1, ID: "tc_sk_ok", Name: "skill", ArgumentsDelta: `{"skill":"allowed-skill"}`}},
+				{ToolCallDelta: &agent.ToolCallDelta{Index: 2, ID: "tc_sk_no", Name: "skill", ArgumentsDelta: `{"skill":"blocked-skill"}`}},
+				{StopReason: agent.StopReasonToolUse, Done: true},
+			},
+		},
+		provider.ScriptTurn{
+			Deltas: []agent.StreamDelta{
+				{TextDelta: "native-326-done"},
+				{Usage: &agent.Usage{InputTokens: 2000, OutputTokens: 500, CachedTokens: 400}, StopReason: agent.StopReasonEndTurn, Done: true},
+			},
+		},
+	)
+
+	adapter := native.NewAdapter(native.Options{
+		ElloHome:           elloHome,
+		DB:                 dbPair,
+		Journal:            jStore,
+		JournalCoordinator: jCoord,
+		Domain:             native.DomainServices{Memory: bundle.Memory},
+		Resolver: provider.StaticResolver{
+			Model: provider.ResolvedModel{
+				Provider: script,
+				Profile: provider.ModelProfile{
+					Name: "kimi-k3.1-pro", Vendor: provider.VendorOpenAI,
+					APIModel: "kimi-k3.1-pro", ContextWindow: 128000, MaxOutputTokens: 4096,
+				},
+			},
+		},
+		Catalog:         &native.ModelCatalog{},
+		DefaultWorkDir:  projRoot,
+		AllowFullAccess: true,
+	})
+
+	h, err := adapter.Start(ctx, core.RunRequest{
+		RunID:          "run_native_326",
+		SessionID:      sessID,
+		BotID:          botID,
+		ProjectID:      projID,
+		AllowedSkills:  []string{"allowed-skill"},
+		ScratchDir:     filepath.Join(elloHome, "scratch"),
+		HarnessID:      sse.HarnessNative,
+		Model:          "kimi-k3.1-pro",
+		PermissionMode: permission.ModeFullAccess,
+		Inputs: []scheduler.RunInputItem{{
+			InputID: "inp_live_img",
+			Text:    "CURRENT_TURN_WITH_IMAGE",
+			Parts:   []json.RawMessage{json.RawMessage(`{"type":"input_image","image_url":"` + testOneByOnePNGDataURL + `"}`)},
+		}},
+		Boundary: core.ExecutionBoundary{CWD: projRoot, Roots: []string{projRoot}, AllowFullAccess: true},
+		Approval: &core.PermissionApprovalBridge{},
+	})
+	if err != nil {
+		t.Fatalf("adapter.Start: %v", err)
+	}
+	out, err := h.Wait(ctx)
+	if err != nil || out.Status != scheduler.RunStatusCompleted {
+		t.Fatalf("adapter.Wait: out=%+v err=%v", out, err)
+	}
+	if out.CostUSDEst <= 0 || out.CacheSavingsUSDEst <= 0 {
+		t.Fatalf("expected non-zero Native CostUSDEst/CacheSavingsUSDEst, got cost=%f savings=%f", out.CostUSDEst, out.CacheSavingsUSDEst)
+	}
+
+	reqs := script.Requests()
+	if len(reqs) != 2 {
+		t.Fatalf("expected 2 provider turns, got %d", len(reqs))
+	}
+	var allTurn1Text strings.Builder
+	imagePartsSeen := 0
+	for _, m := range reqs[0].Messages {
+		allTurn1Text.WriteString(m.Text())
+		allTurn1Text.WriteByte('\n')
+		for _, p := range m.Parts {
+			if p.Type == agent.PartTypeImage && len(p.Data) > 0 && p.MediaType == "image/png" {
+				imagePartsSeen++
+			}
+		}
+	}
+	turn1Joined := allTurn1Text.String()
+	if strings.Contains(turn1Joined, "OLD_TURN_BEFORE_COMPACTION_SHOULD_TRUNCATE") {
+		t.Fatalf("expected pre-compaction message to be truncated, got:\n%s", turn1Joined)
+	}
+	for _, want := range []string{"COMPACTION_SUMMARY_MARKER", "KEPT_USER_WITH_IMAGE", "SIDE_CHAT_CONCLUSION_MARKER", "CURRENT_TURN_WITH_IMAGE"} {
+		if !strings.Contains(turn1Joined, want) {
+			t.Fatalf("turn 1 history missing %q:\n%s", want, turn1Joined)
+		}
+	}
+	if imagePartsSeen != 2 {
+		t.Fatalf("expected 2 decoded image parts (1 from history replay + 1 from current turn), got %d", imagePartsSeen)
+	}
+
+	// Verify project memory topic landed in project scope (NOT bot memory) and skill allowlist held.
+	projTopic, err := bundle.Memory.GetProjectTopic(ctx, projID, "arch-decision")
+	if err != nil || projTopic == nil || !strings.Contains(projTopic.Body, "3-tier permissions") {
+		t.Fatalf("expected arch-decision in project memory, got topic=%+v err=%v", projTopic, err)
+	}
+	if _, bErr := bundle.Memory.GetBotTopic(ctx, botID, "arch-decision"); bErr == nil {
+		t.Fatal("project-scoped memory_write unexpectedly polluted Bot memory")
+	}
+
+	var toolOutputs strings.Builder
+	for _, m := range reqs[1].Messages {
+		if m.Role == agent.RoleTool {
+			toolOutputs.WriteString(m.Text())
+			toolOutputs.WriteByte('\n')
+		}
+	}
+	if !strings.Contains(toolOutputs.String(), "ALLOWED_SKILL_BODY_MARKER") ||
+		strings.Contains(toolOutputs.String(), "BLOCKED_SKILL_BODY_MARKER") {
+		t.Fatalf("unexpected skill allowlist filtering in tool outputs:\n%s", toolOutputs.String())
 	}
 }

@@ -10,9 +10,13 @@ import (
 	"encoding/json"
 	"errors"
 	"os/exec"
+	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 
 	"github.com/LunaY77/ello/server/biz/service/permission"
+	"github.com/LunaY77/ello/server/biz/service/permission/shell"
 	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
@@ -166,16 +170,18 @@ type ExecutionBoundary struct {
 // smuggling on command/path checks), while RawArguments preserves the
 // normalized JSON object payload for protocol echo.
 type ApprovalRequest struct {
-	RequestID      string
-	RunID          string
-	SessionID      string
-	BotID          string
-	HarnessID      sse.HarnessID
-	ToolName       string
-	Arguments      permission.ToolInput
-	RawArguments   json.RawMessage
-	PermissionMode permission.Mode
-	CWD            string
+	RequestID       string
+	RunID           string
+	SessionID       string
+	BotID           string
+	HarnessID       sse.HarnessID
+	ToolName        string
+	Arguments       permission.ToolInput
+	RawArguments    json.RawMessage
+	PermissionMode  permission.Mode
+	CWD             string
+	Roots           []string
+	AllowFullAccess bool
 }
 
 // ApprovalDecision is the verdict returned to an external harness tool prompt.
@@ -184,6 +190,7 @@ type ApprovalRequest struct {
 type ApprovalDecision struct {
 	Approved          bool
 	Reason            string
+	ReasonCode        string
 	RememberScope     string
 	ModifiedArguments json.RawMessage
 }
@@ -237,26 +244,31 @@ func (s *SessionBusSink) Emit(
 
 // RunRequest carries all inputs and collaborators for executing a harness run.
 type RunRequest struct {
-	RunID             string
-	SessionID         string
-	BotID             string
-	HarnessID         sse.HarnessID
-	HarnessRef        *string
-	Model             string
-	FallbackModel     string
-	Effort            string
-	Fast              bool
-	PermissionMode    permission.Mode
-	SystemPrompt      string
-	FirstRunPrompt    string
-	HandoffMarkdown   string
-	PromptSuggestions bool
-	Inputs            []scheduler.RunInputItem
-	ToolsPolicy       ToolsPolicy
-	Boundary          ExecutionBoundary
-	EventSink         EventSink
-	Approval          ApprovalBridge
-	Redactor          *eventbus.SecretRedactor
+	RunID                   string
+	SessionID               string
+	BotID                   string
+	ProjectID               string
+	AllowedSkills           []string
+	ScratchDir              string
+	HarnessID               sse.HarnessID
+	HarnessRef              *string
+	RollbackTurns           int
+	FallbackHandoffMarkdown string
+	Model                   string
+	FallbackModel           string
+	Effort                  string
+	Fast                    bool
+	PermissionMode          permission.Mode
+	SystemPrompt            string
+	FirstRunPrompt          string
+	HandoffMarkdown         string
+	PromptSuggestions       bool
+	Inputs                  []scheduler.RunInputItem
+	ToolsPolicy             ToolsPolicy
+	Boundary                ExecutionBoundary
+	EventSink               EventSink
+	Approval                ApprovalBridge
+	Redactor                *eventbus.SecretRedactor
 }
 
 // RunHandle controls a live executing harness run.
@@ -306,16 +318,57 @@ type DetailedVersionProber func(ctx context.Context, binary string) VersionProbe
 // when the run terminates or fails to start.
 type RunEnvBuilder func(ctx context.Context, req scheduler.RunExecRequest) (env map[string]string, extraPass map[string]struct{}, cleanup func())
 
+const (
+	maxTrackedApprovalSessions = 256
+	maxSessionApprovalRules    = 256
+)
+
 // PermissionApprovalBridge evaluates harness tool prompts against permission.Engine
-// before optionally falling back to an interactive human approver callback.
+// before optionally consulting bounded per-session `remember_scope: "session"`
+// or cold `approval_resume` grants and falling back to an interactive human
+// approver callback.
+//
+// Concurrency invariant: stateMu guards sessionAllows, sessionOrder, and
+// oneShotAllows; Engine.Decide and InteractiveApprover are never called while
+// holding stateMu.
 type PermissionApprovalBridge struct {
 	Engine              *permission.Engine
 	Policy              permission.Policy
 	InteractiveApprover func(ctx context.Context, req ApprovalRequest) (ApprovalDecision, error)
+
+	stateMu       sync.Mutex
+	sessionAllows map[string]map[string]struct{}
+	sessionOrder  []string
+	oneShotAllows map[string]map[string]int
+}
+
+// EffectivePolicy overlays per-request CWD, AllowedRoots, and AllowFullAccess
+// onto b.Policy so controlled-mode containment and symlink/junction checks are
+// evaluated against the active session's workspace roots.
+func (b *PermissionApprovalBridge) EffectivePolicy(req ApprovalRequest) permission.Policy {
+	var policy permission.Policy
+	if b != nil {
+		policy = b.Policy
+	}
+	if req.CWD != "" {
+		policy.CWD = req.CWD
+	}
+	if len(req.Roots) > 0 {
+		policy.AllowedRoots = slices.Clone(req.Roots)
+	} else if len(policy.AllowedRoots) == 0 && policy.CWD != "" {
+		policy.AllowedRoots = []string{policy.CWD}
+	}
+	if req.AllowFullAccess {
+		policy.AllowFullAccess = true
+	}
+	return policy
 }
 
 // Decide evaluates req through permission.Engine (hard-blocking L3 and denied
-// tools, auto-allowing permitted tools, and forwarding Ask verdicts).
+// tools in controlled modes, auto-allowing permitted tools and `full_access`,
+// honoring bounded per-session `remember_scope: "session"` and one-shot
+// `approval_resume` grants on Ask verdicts, and forwarding remaining Ask
+// verdicts to InteractiveApprover).
 func (b *PermissionApprovalBridge) Decide(ctx context.Context, req ApprovalRequest) (ApprovalDecision, error) {
 	if b == nil || b.Engine == nil {
 		if req.PermissionMode == permission.ModeFullAccess {
@@ -323,10 +376,7 @@ func (b *PermissionApprovalBridge) Decide(ctx context.Context, req ApprovalReque
 		}
 		return ApprovalDecision{Approved: false, Reason: "No permission engine configured."}, nil
 	}
-	policy := b.Policy
-	if policy.CWD == "" && req.CWD != "" {
-		policy.CWD = req.CWD
-	}
+	policy := b.EffectivePolicy(req)
 	decision, err := b.Engine.Decide(ctx, policy, req.PermissionMode, req.ToolName, req.Arguments, nil, "")
 	if err != nil {
 		return ApprovalDecision{Approved: false, Reason: err.Error()}, nil
@@ -335,15 +385,229 @@ func (b *PermissionApprovalBridge) Decide(ctx context.Context, req ApprovalReque
 	case permission.ActionAllow:
 		return ApprovalDecision{Approved: true}, nil
 	case permission.ActionHardBlockedL3, permission.ActionDeny:
-		return ApprovalDecision{Approved: false, Reason: decision.Reason}, nil
+		return ApprovalDecision{Approved: false, Reason: decision.Reason, ReasonCode: decision.ReasonCode}, nil
 	case permission.ActionAsk:
+		if b.MatchPreApproved(req, policy) {
+			return ApprovalDecision{Approved: true, Reason: "Approved via remembered session rule."}, nil
+		}
 		if b.InteractiveApprover != nil {
-			return b.InteractiveApprover(ctx, req)
+			verdict, iErr := b.InteractiveApprover(ctx, req)
+			if iErr != nil {
+				return verdict, iErr
+			}
+			if verdict.Approved && isSessionRememberScope(verdict.RememberScope) {
+				b.RecordSessionApproval(req, policy)
+			}
+			return verdict, nil
 		}
 		return ApprovalDecision{Approved: false, Reason: "Requires explicit interactive user approval."}, nil
 	default:
 		return ApprovalDecision{Approved: false, Reason: decision.Reason}, nil
 	}
+}
+
+// MatchPreApproved reports whether req matches a consumed one-shot cold-resume
+// grant or an active `remember_scope: "session"` grant for req.SessionID.
+// Callers must only invoke MatchPreApproved after verifying permission.Engine
+// returned ActionAsk (never bypassing L3 blocks in controlled modes).
+func (b *PermissionApprovalBridge) MatchPreApproved(req ApprovalRequest, policy permission.Policy) bool {
+	if b == nil {
+		return false
+	}
+	sid := strings.TrimSpace(req.SessionID)
+	if sid == "" {
+		return false
+	}
+	exactKey := exactApprovalRuleKey(req)
+	sessKey := sessionApprovalRuleKey(req, policy)
+
+	b.stateMu.Lock()
+	defer b.stateMu.Unlock()
+	if exactKey != "" {
+		if byRule := b.oneShotAllows[sid]; len(byRule) > 0 {
+			if n := byRule[exactKey]; n > 0 {
+				if n == 1 {
+					delete(byRule, exactKey)
+					if len(byRule) == 0 {
+						delete(b.oneShotAllows, sid)
+					}
+				} else {
+					byRule[exactKey] = n - 1
+				}
+				return true
+			}
+			if n := byRule["tool:"+strings.ToLower(strings.TrimSpace(req.ToolName))]; n > 0 {
+				k := "tool:" + strings.ToLower(strings.TrimSpace(req.ToolName))
+				if n == 1 {
+					delete(byRule, k)
+					if len(byRule) == 0 {
+						delete(b.oneShotAllows, sid)
+					}
+				} else {
+					byRule[k] = n - 1
+				}
+				return true
+			}
+		}
+	}
+	if sessKey != "" {
+		if rules := b.sessionAllows[sid]; len(rules) > 0 {
+			if _, ok := rules[sessKey]; ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// RecordSessionApproval stores a bounded in-memory session-scoped approval rule
+// for req.SessionID so similar Ask-level actions auto-approve during the session.
+func (b *PermissionApprovalBridge) RecordSessionApproval(req ApprovalRequest, policy permission.Policy) {
+	if b == nil {
+		return
+	}
+	sid := strings.TrimSpace(req.SessionID)
+	ruleKey := sessionApprovalRuleKey(req, policy)
+	if sid == "" || ruleKey == "" {
+		return
+	}
+	b.stateMu.Lock()
+	defer b.stateMu.Unlock()
+	if b.sessionAllows == nil {
+		b.sessionAllows = make(map[string]map[string]struct{}, 16)
+	}
+	rules, exists := b.sessionAllows[sid]
+	if !exists {
+		if len(b.sessionOrder) >= maxTrackedApprovalSessions {
+			evict := b.sessionOrder[0]
+			b.sessionOrder = b.sessionOrder[1:]
+			delete(b.sessionAllows, evict)
+			delete(b.oneShotAllows, evict)
+		}
+		b.sessionOrder = append(b.sessionOrder, sid)
+		rules = make(map[string]struct{}, 8)
+		b.sessionAllows[sid] = rules
+	}
+	if len(rules) < maxSessionApprovalRules {
+		rules[ruleKey] = struct{}{}
+	}
+}
+
+// PreApproveResume registers either a session-scoped or one-shot approval grant
+// when a cold/orphaned Inbox approval item is approved by the user before
+// spawning an `approval_resume` run.
+func (b *PermissionApprovalBridge) PreApproveResume(
+	sessionID, toolName string,
+	args permission.ToolInput,
+	cwd string,
+	roots []string,
+	rememberScope string,
+) {
+	if b == nil {
+		return
+	}
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return
+	}
+	req := ApprovalRequest{
+		SessionID: sid,
+		ToolName:  toolName,
+		Arguments: args,
+		CWD:       cwd,
+		Roots:     roots,
+	}
+	policy := b.EffectivePolicy(req)
+	if isSessionRememberScope(rememberScope) {
+		b.RecordSessionApproval(req, policy)
+		return
+	}
+	exactKey := exactApprovalRuleKey(req)
+	if exactKey == "" {
+		exactKey = "tool:" + strings.ToLower(strings.TrimSpace(toolName))
+	}
+	b.stateMu.Lock()
+	defer b.stateMu.Unlock()
+	if b.oneShotAllows == nil {
+		b.oneShotAllows = make(map[string]map[string]int, 16)
+	}
+	byRule := b.oneShotAllows[sid]
+	if byRule == nil {
+		if len(b.oneShotAllows) >= maxTrackedApprovalSessions {
+			for k := range b.oneShotAllows {
+				delete(b.oneShotAllows, k)
+				break
+			}
+		}
+		byRule = make(map[string]int, 4)
+		b.oneShotAllows[sid] = byRule
+	}
+	if len(byRule) < maxSessionApprovalRules {
+		byRule[exactKey]++
+	}
+}
+
+func isSessionRememberScope(scope string) bool {
+	switch strings.ToLower(strings.TrimSpace(scope)) {
+	case "session", "project", "always":
+		return true
+	default:
+		return false
+	}
+}
+
+func exactApprovalRuleKey(req ApprovalRequest) string {
+	normTool := strings.ToLower(strings.TrimSpace(req.ToolName))
+	if normTool == "" {
+		return ""
+	}
+	if _, isShell := permission.ShellTools[normTool]; isShell {
+		if cmd := strings.TrimSpace(permission.ExtractCommandText(req.Arguments)); cmd != "" {
+			return "shell:exact:" + cmd
+		}
+	}
+	paths := permission.CollectPaths(req.Arguments, permission.RiskMetadata{})
+	if len(paths) > 0 {
+		return "tool:" + normTool + ":path:" + filepath.Clean(paths[0])
+	}
+	return "tool:" + normTool
+}
+
+func sessionApprovalRuleKey(req ApprovalRequest, policy permission.Policy) string {
+	normTool := strings.ToLower(strings.TrimSpace(req.ToolName))
+	if normTool == "" {
+		return ""
+	}
+	if _, isShell := permission.ShellTools[normTool]; isShell {
+		cmds := permission.CollectCommands(req.Arguments)
+		if len(cmds) == 1 {
+			if parsed, err := shell.ParseAST(cmds[0], policy.PreserveWinBackslash); err == nil &&
+				len(parsed.Commands) == 1 && len(parsed.Operators) == 0 && !parsed.HasSubshell {
+				c := parsed.Commands[0]
+				if len(c.Argv) > 0 && !c.InSubshell && !c.HasCmdSub && !c.HasProcSub &&
+					len(c.Redirections) == 0 && len(c.EmbeddedSnippets) == 0 {
+					exe := shell.NormalizeExecutableName(c.Argv[0])
+					if exe != "" {
+						if _, isWrap := shell.WrapperExecutables[exe]; !isWrap {
+							return "shell:exe:" + exe
+						}
+					}
+				}
+			}
+			if trimmed := strings.TrimSpace(cmds[0]); trimmed != "" {
+				return "shell:exact:" + trimmed
+			}
+		}
+		return ""
+	}
+	paths := permission.CollectPaths(req.Arguments, permission.RiskMetadata{})
+	for _, p := range paths {
+		chk := permission.InspectPath(p, policy, permission.InferIsWrite(normTool, permission.RiskMetadata{}))
+		if !chk.WithinAllowedRoots && chk.ResolvedPath != "" {
+			return "tool:" + normTool + ":dir:" + filepath.Clean(filepath.Dir(chk.ResolvedPath))
+		}
+	}
+	return "tool:" + normTool
 }
 
 // Typed SSE event payloads shared across Claude, Codex, AGY, and Native runners.
@@ -482,16 +746,18 @@ func DecideApprovalWithEvents(
 		decision = ApprovalDecision{Approved: false, Reason: "No approval bridge configured."}
 	} else {
 		dec, err := req.Approval.Decide(ctx, ApprovalRequest{
-			RequestID:      requestID,
-			RunID:          req.RunID,
-			SessionID:      req.SessionID,
-			BotID:          req.BotID,
-			HarnessID:      harnessID,
-			ToolName:       toolName,
-			Arguments:      arguments,
-			RawArguments:   normArgs,
-			PermissionMode: req.PermissionMode,
-			CWD:            req.Boundary.CWD,
+			RequestID:       requestID,
+			RunID:           req.RunID,
+			SessionID:       req.SessionID,
+			BotID:           req.BotID,
+			HarnessID:       harnessID,
+			ToolName:        toolName,
+			Arguments:       arguments,
+			RawArguments:    normArgs,
+			PermissionMode:  req.PermissionMode,
+			CWD:             req.Boundary.CWD,
+			Roots:           slices.Clone(req.Boundary.Roots),
+			AllowFullAccess: req.Boundary.AllowFullAccess,
 		})
 		if err != nil {
 			reason := strings.TrimSpace(r.RedactText(err.Error()))

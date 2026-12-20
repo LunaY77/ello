@@ -264,11 +264,15 @@ func (a *Adapter) Start(ctx context.Context, req core.RunRequest) (core.RunHandl
 		return nil, errno.HarnessProcessError.WithMessage(redactor.RedactText(err.Error())).WithCause(err)
 	}
 
+	images := core.ExtractRunInputImages(req.Inputs, req.ScratchDir)
 	promptText := core.RenderRunInputs(req.Inputs)
+	if imgPaths := core.FormatAttachedImagesBlock(images); imgPaths != "" {
+		promptText = strings.TrimSpace(promptText + "\n\n" + imgPaths)
+	}
 	if req.HandoffMarkdown != "" {
 		promptText = strings.TrimSpace(req.HandoffMarkdown + "\n\n" + promptText)
 	}
-	frameBytes, mErr := formatClaudeUserFrame(promptText)
+	frameBytes, mErr := formatClaudeUserFrame(promptText, images)
 	if mErr != nil {
 		_ = mp.ForceKill()
 		_, _ = mp.Wait()
@@ -313,9 +317,21 @@ func (a *Adapter) Close() error {
 	return nil
 }
 
+type claudeImageSource struct {
+	Type      string `json:"type"`
+	MediaType string `json:"media_type"`
+	Data      string `json:"data"`
+}
+
+type claudeUserContentBlock struct {
+	Type   string             `json:"type"`
+	Text   string             `json:"text,omitempty"`
+	Source *claudeImageSource `json:"source,omitempty"`
+}
+
 type claudeUserMessage struct {
 	Role    string `json:"role"`
-	Content string `json:"content"`
+	Content any    `json:"content"`
 }
 
 type claudeUserFrame struct {
@@ -340,12 +356,38 @@ type claudeControlResponseFrame struct {
 	Response claudeControlResponseOuter `json:"response"`
 }
 
-func formatClaudeUserFrame(text string) ([]byte, error) {
+func formatClaudeUserFrame(text string, images []core.ResolvedImageInput) ([]byte, error) {
+	if len(images) == 0 {
+		return core.MarshalCanonicalJSON(claudeUserFrame{
+			Type: "user",
+			Message: claudeUserMessage{
+				Role:    "user",
+				Content: text,
+			},
+		})
+	}
+	blocks := make([]claudeUserContentBlock, 0, len(images)+1)
+	for _, img := range images {
+		blocks = append(blocks, claudeUserContentBlock{
+			Type: "image",
+			Source: &claudeImageSource{
+				Type:      "base64",
+				MediaType: img.MediaType,
+				Data:      img.Base64,
+			},
+		})
+	}
+	if strings.TrimSpace(text) != "" {
+		blocks = append(blocks, claudeUserContentBlock{
+			Type: "text",
+			Text: text,
+		})
+	}
 	return core.MarshalCanonicalJSON(claudeUserFrame{
 		Type: "user",
 		Message: claudeUserMessage{
 			Role:    "user",
-			Content: text,
+			Content: blocks,
 		},
 	})
 }
@@ -374,11 +416,15 @@ func (h *claudeHandle) PID() int { return h.mp.PID() }
 
 // Steer injects a live user message frame into Claude CLI's stream-json stdin.
 func (h *claudeHandle) Steer(_ context.Context, item scheduler.RunInputItem) (bool, error) {
+	images := core.ExtractRunInputImages([]scheduler.RunInputItem{item}, h.req.ScratchDir)
 	text := strings.TrimSpace(item.Text)
-	if text == "" {
+	if imgPaths := core.FormatAttachedImagesBlock(images); imgPaths != "" {
+		text = strings.TrimSpace(text + "\n\n" + imgPaths)
+	}
+	if text == "" && len(images) == 0 {
 		return false, nil
 	}
-	raw, err := formatClaudeUserFrame(text)
+	raw, err := formatClaudeUserFrame(text, images)
 	if err != nil {
 		return false, err
 	}
@@ -509,6 +555,7 @@ func (h *claudeHandle) buildFinalOutcome(ctx context.Context, exitCode int, read
 	}
 	assistantText := strings.Join(h.state.textChunks, "")
 	journalRes, _ := h.recorder.FlushTerminal(ctx, usage, assistantText)
+	costUSD, savingsUSD := core.EstimateRunCostUSD(sse.HarnessClaude, h.req.Model, usage)
 
 	outcome := scheduler.RunOutcome{
 		Status:             scheduler.RunStatusCompleted,
@@ -516,6 +563,8 @@ func (h *claudeHandle) buildFinalOutcome(ctx context.Context, exitCode int, read
 		AssistantPersisted: journalRes.AssistantPersisted,
 		HarnessRef:         core.StrPtr(h.state.harnessRef),
 		Usage:              usage,
+		CostUSDEst:         costUSD,
+		CacheSavingsUSDEst: savingsUSD,
 		ContextTokens:      h.state.contextTokens,
 		ContextWindow:      h.state.contextWindow,
 		HasFileChanges:     journalRes.HasFileChanges,

@@ -2,9 +2,11 @@ package harness
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"sync"
 
+	"github.com/LunaY77/ello/server/biz/service/harness/agy"
 	"github.com/LunaY77/ello/server/biz/service/harness/core"
 	"github.com/LunaY77/ello/server/biz/service/permission"
 	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
@@ -22,39 +24,96 @@ type SessionRunnerBridge struct {
 	EnvBuilder core.RunEnvBuilder
 }
 
-type cleanupRunHandle struct {
-	inner   core.RunHandle
-	once    sync.Once
-	cleanup func()
+type bridgedRunHandle struct {
+	inner     core.RunHandle
+	harnessID sse.HarnessID
+	modelID   string
+	once      sync.Once
+	cleanup   func()
+}
+
+func (h *bridgedRunHandle) runCleanup() {
+	if h.cleanup != nil {
+		h.once.Do(h.cleanup)
+	}
 }
 
 // RunID delegates to the wrapped RunHandle.
-func (h *cleanupRunHandle) RunID() string { return h.inner.RunID() }
+func (h *bridgedRunHandle) RunID() string { return h.inner.RunID() }
 
 // PID delegates to the wrapped RunHandle.
-func (h *cleanupRunHandle) PID() int { return h.inner.PID() }
+func (h *bridgedRunHandle) PID() int { return h.inner.PID() }
 
 // Steer delegates live steering to the wrapped RunHandle.
-func (h *cleanupRunHandle) Steer(ctx context.Context, item scheduler.RunInputItem) (bool, error) {
+func (h *bridgedRunHandle) Steer(ctx context.Context, item scheduler.RunInputItem) (bool, error) {
 	return h.inner.Steer(ctx, item)
 }
 
 // Cancel revokes per-run credentials immediately and requests cooperative cancellation.
-func (h *cleanupRunHandle) Cancel(ctx context.Context) error {
-	h.once.Do(h.cleanup)
+func (h *bridgedRunHandle) Cancel(ctx context.Context) error {
+	h.runCleanup()
 	return h.inner.Cancel(ctx)
 }
 
 // ForceKill terminates the wrapped RunHandle and revokes per-run credentials once.
-func (h *cleanupRunHandle) ForceKill(ctx context.Context) error {
-	defer h.once.Do(h.cleanup)
+func (h *bridgedRunHandle) ForceKill(ctx context.Context) error {
+	defer h.runCleanup()
 	return h.inner.ForceKill(ctx)
 }
 
-// Wait awaits run completion on the wrapped RunHandle and revokes per-run credentials once.
-func (h *cleanupRunHandle) Wait(ctx context.Context) (scheduler.RunOutcome, error) {
-	defer h.once.Do(h.cleanup)
-	return h.inner.Wait(ctx)
+// Wait awaits run completion on the wrapped RunHandle, backfills reference cost
+// estimates if needed, and revokes per-run credentials once.
+func (h *bridgedRunHandle) Wait(ctx context.Context) (scheduler.RunOutcome, error) {
+	defer h.runCleanup()
+	out, err := h.inner.Wait(ctx)
+	if out.CostUSDEst == 0 && out.Usage != nil {
+		out.CostUSDEst, out.CacheSavingsUSDEst = core.EstimateRunCostUSD(h.harnessID, h.modelID, out.Usage)
+	}
+	return out, err
+}
+
+// AGYUsesFallbackHostContext reports whether the registered AGY adapter
+// observed an ACP peer requiring `<ello_host_context>` first-turn fallback.
+func (b *SessionRunnerBridge) AGYUsesFallbackHostContext(ctx context.Context) bool {
+	if b == nil || b.Registry == nil {
+		return false
+	}
+	adapter, err := b.Registry.Get(sse.HarnessAgy)
+	if err != nil {
+		return false
+	}
+	if agyAdapter, ok := adapter.(*agy.Adapter); ok {
+		return agyAdapter.UsesFallbackHostContext(ctx)
+	}
+	return false
+}
+
+// PreApproveResume records an approved cold-resume action on the underlying
+// PermissionApprovalBridge before spawning an `approval_resume` run.
+func (b *SessionRunnerBridge) PreApproveResume(
+	sessionID, toolName string,
+	rawCommandOrArgs json.RawMessage,
+	cwd string,
+	roots []string,
+	rememberScope string,
+) {
+	if b == nil {
+		return
+	}
+	pb, ok := b.Approval.(*core.PermissionApprovalBridge)
+	if !ok || pb == nil {
+		return
+	}
+	var ti permission.ToolInput
+	if len(rawCommandOrArgs) > 0 {
+		var cmdStr string
+		if json.Unmarshal(rawCommandOrArgs, &cmdStr) == nil && cmdStr != "" {
+			ti = permission.NewCommandInput(cmdStr)
+		} else {
+			ti = permission.ToolInputFromJSON(rawCommandOrArgs)
+		}
+	}
+	pb.PreApproveResume(sessionID, toolName, ti, cwd, roots, rememberScope)
 }
 
 // Capabilities exposes session.RunnerCapabilities for harnessID.
@@ -109,25 +168,30 @@ func (b *SessionRunnerBridge) StartRun(ctx context.Context, req scheduler.RunExe
 		cleanup = fn
 	}
 	handle, startErr := adapter.Start(ctx, core.RunRequest{
-		RunID:           req.RunID,
-		SessionID:       req.SessionID,
-		BotID:           req.BotID,
-		HarnessID:       req.HarnessID,
-		HarnessRef:      req.HarnessRef,
-		Model:           req.Model,
-		FallbackModel:   req.FallbackModel,
-		Effort:          req.Effort,
-		Fast:            req.Fast,
-		PermissionMode:  mode,
-		SystemPrompt:    req.SystemPrompt,
-		FirstRunPrompt:  req.FirstRunPrompt,
-		HandoffMarkdown: req.HandoffMarkdown,
-		Inputs:          req.Inputs,
-		ToolsPolicy:     toolsPolicy,
-		Boundary:        boundary,
-		EventSink:       sink,
-		Approval:        b.Approval,
-		Redactor:        redactor,
+		RunID:                   req.RunID,
+		SessionID:               req.SessionID,
+		BotID:                   req.BotID,
+		ProjectID:               req.ProjectID,
+		AllowedSkills:           slices.Clone(req.AllowedSkills),
+		ScratchDir:              req.ScratchDir,
+		HarnessID:               req.HarnessID,
+		HarnessRef:              req.HarnessRef,
+		RollbackTurns:           req.RollbackTurns,
+		FallbackHandoffMarkdown: req.FallbackHandoffMarkdown,
+		Model:                   req.Model,
+		FallbackModel:           req.FallbackModel,
+		Effort:                  req.Effort,
+		Fast:                    req.Fast,
+		PermissionMode:          mode,
+		SystemPrompt:            req.SystemPrompt,
+		FirstRunPrompt:          req.FirstRunPrompt,
+		HandoffMarkdown:         req.HandoffMarkdown,
+		Inputs:                  req.Inputs,
+		ToolsPolicy:             toolsPolicy,
+		Boundary:                boundary,
+		EventSink:               sink,
+		Approval:                b.Approval,
+		Redactor:                redactor,
 	})
 	if startErr != nil {
 		if cleanup != nil {
@@ -135,10 +199,12 @@ func (b *SessionRunnerBridge) StartRun(ctx context.Context, req scheduler.RunExe
 		}
 		return nil, startErr
 	}
-	if cleanup != nil {
-		return &cleanupRunHandle{inner: handle, cleanup: cleanup}, nil
-	}
-	return handle, nil
+	return &bridgedRunHandle{
+		inner:     handle,
+		harnessID: req.HarnessID,
+		modelID:   req.Model,
+		cleanup:   cleanup,
+	}, nil
 }
 
 func resolveToolsPolicy(in *scheduler.RunToolsPolicy) core.ToolsPolicy {

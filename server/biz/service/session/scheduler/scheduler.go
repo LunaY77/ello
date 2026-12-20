@@ -13,6 +13,7 @@ package scheduler
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -20,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bytedance/gopkg/util/gopool"
 	"gorm.io/gen/field"
 	"gorm.io/gorm"
 
@@ -152,6 +154,14 @@ func (s *RunScheduler) getPromptAssembler() *sessionprompt.Assembler {
 // Gate returns the underlying ConcurrencyGate.
 func (s *RunScheduler) Gate() *ConcurrencyGate {
 	return s.gate
+}
+
+// Runner returns the configured RunnerPort implementation (or nil when unset).
+func (s *RunScheduler) Runner() RunnerPort {
+	if s == nil {
+		return nil
+	}
+	return s.runner
 }
 
 // LockSession acquires the reference-counted exclusive lock for sessionID and
@@ -376,6 +386,15 @@ func (s *RunScheduler) prepareResumeInputsLocked(
 		}
 		return consumedRunID, []RunInputItem{deserializeQueueInput(consumed)}, trigger, consumed.DispatchID, consumed.ID, nil
 	}
+	if approvedItem := s.findRecentlyApprovedOrphanCard(ctx, sessRow.ID); approvedItem != nil {
+		s.preApproveRunnerForInboxItem(ctx, sessRow, approvedItem)
+		runID = constants.MustNewPrefixedID(constants.PrefixRun)
+		contInput := buildApprovalResumeInput(approvedItem)
+		if _, aErr := s.appendUserTurnNode(ctx, sessRow, contInput, &runID); aErr != nil {
+			return "", nil, "", nil, "", aErr
+		}
+		return runID, []RunInputItem{contInput}, "approval_resume", nil, "", nil
+	}
 	return constants.MustNewPrefixedID(constants.PrefixRun), []RunInputItem{{
 		InputID:    constants.MustNewPrefixedID("inp_"),
 		Text:       "Continue from the previous interrupted state.",
@@ -507,16 +526,26 @@ type staleRunSnap struct {
 }
 
 // RecoverOnStartup atomically marks leftover incomplete runs (queued, running,
-// waiting_for_user, waiting_for_peer) as interrupted, publishes run.state
-// events, optionally auto-resumes eligible sessions, recovers eligible swarm
-// dispatches, and drains idle queued sessions.
+// waiting_for_user, waiting_for_peer) as interrupted, resets stranded steering
+// queue items back to queued, publishes run.state events, registers a bounded
+// self-terminating watcher for startup orphan approval cards, optionally
+// auto-resumes eligible sessions, recovers eligible swarm dispatches, and
+// drains idle queued sessions.
 func (s *RunScheduler) RecoverOnStartup(ctx context.Context) (StartupRecoveryReport, error) {
 	staleRuns, err := s.interruptIncompleteRuns(ctx)
 	if err != nil {
 		return StartupRecoveryReport{}, err
 	}
+	if qErr := s.resetStrandedSteeringQueueItems(ctx); qErr != nil {
+		s.logger.WarnContext(ctx, "failed to reset stranded steering queue items on startup", "error", qErr)
+	}
 	continueAfterRestart := s.readBoolSetting(ctx, settingContinueThreadsAfterStart, false)
 	interruptedRunIDs, interruptedSessionIDs, waitingSessions := s.publishInterruptedRuns(staleRuns)
+
+	orphanApprovalIDs, orphanApprovalSessions := s.scanPendingStartupApprovalItems(ctx)
+	for sid := range orphanApprovalSessions {
+		waitingSessions[sid] = struct{}{}
+	}
 
 	recoveredDispatches, dispatchSessions, err := s.scanRecoverableDispatches(ctx)
 	if err != nil {
@@ -527,6 +556,9 @@ func (s *RunScheduler) RecoverOnStartup(ctx context.Context) (StartupRecoveryRep
 	if err != nil {
 		return StartupRecoveryReport{}, err
 	}
+	if len(orphanApprovalIDs) > 0 && s.bus != nil && !s.bus.IsClosed() {
+		s.startOrphanApprovalWatcher(ctx, orphanApprovalIDs)
+	}
 	return StartupRecoveryReport{
 		InterruptedRunIDs:           interruptedRunIDs,
 		InterruptedSessionIDs:       interruptedSessionIDs,
@@ -535,6 +567,302 @@ func (s *RunScheduler) RecoverOnStartup(ctx context.Context) (StartupRecoveryRep
 		RecoveredDispatchIDs:        recoveredDispatches,
 		DrainedQueueSessionIDs:      drained,
 	}, nil
+}
+
+type resumePreApprover interface {
+	PreApproveResume(
+		sessionID, toolName string,
+		rawCommandOrArgs json.RawMessage,
+		cwd string,
+		roots []string,
+		rememberScope string,
+	)
+}
+
+func (s *RunScheduler) resetStrandedSteeringQueueItems(ctx context.Context) error {
+	if s.db == nil {
+		return nil
+	}
+	now := s.db.NowISO()
+	return s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		rq := tx.RunQueueItem
+		rows, err := rq.WithContext(ctx).
+			Where(rq.Status.Eq(string(QueueStatusSteering))).
+			Find()
+		if err != nil {
+			return nil, err
+		}
+		if len(rows) == 0 {
+			return nil, nil
+		}
+		events := make([]dal.OutboxEvent, 0, len(rows))
+		for _, row := range rows {
+			if _, uErr := rq.WithContext(ctx).
+				Where(rq.ID.Eq(row.ID)).
+				UpdateSimple(
+					rq.Status.Value(string(QueueStatusQueued)),
+					rq.UpdatedAt.Value(now),
+				); uErr != nil {
+				return nil, uErr
+			}
+			events = append(events, dal.OutboxEvent{
+				Entity:   "run_queue",
+				Action:   dal.ChangeActionStateChanged,
+				EntityID: row.ID,
+				Scope:    map[string]string{"session_id": row.SessionID},
+				Patch:    queueItemStatusPatch{Status: string(QueueStatusQueued), UpdatedAt: now},
+			})
+		}
+		return events, nil
+	})
+}
+
+func (s *RunScheduler) scanPendingStartupApprovalItems(ctx context.Context) ([]string, map[string]struct{}) {
+	sessions := make(map[string]struct{})
+	if s.db == nil {
+		return nil, sessions
+	}
+	ib := s.db.ReaderQuery.InboxItem
+	rows, err := ib.WithContext(ctx).
+		Where(
+			ib.State.Eq("pending"),
+			ib.SessionID.IsNotNull(),
+			ib.Kind.In("cmd", "browser_write", "computer_foreground"),
+		).
+		Find()
+	if err != nil || len(rows) == 0 {
+		return nil, sessions
+	}
+	ids := make([]string, 0, len(rows))
+	for _, row := range rows {
+		if row == nil || row.SessionID == nil || strings.TrimSpace(*row.SessionID) == "" {
+			continue
+		}
+		ids = append(ids, row.ID)
+		sessions[*row.SessionID] = struct{}{}
+	}
+	return ids, sessions
+}
+
+// startOrphanApprovalWatcher monitors the finite set of startup-orphaned pending
+// approval cards and spawns an `approval_resume` run when the user approves one.
+// Lifecycle invariant: the goroutine exits immediately once all startup orphan
+// IDs leave the "pending" state or EventBus.Done() closes on shutdown.
+func (s *RunScheduler) startOrphanApprovalWatcher(ctx context.Context, orphanIDs []string) {
+	pending := make(map[string]struct{}, len(orphanIDs))
+	for _, id := range orphanIDs {
+		pending[id] = struct{}{}
+	}
+	busDone := s.bus.Done()
+	watchCtx := context.WithoutCancel(ctx)
+	gopool.CtxGo(watchCtx, func() {
+		ticker := time.NewTicker(150 * time.Millisecond)
+		defer ticker.Stop()
+		for len(pending) > 0 {
+			select {
+			case <-busDone:
+				return
+			case <-ticker.C:
+			}
+			ids := make([]string, 0, len(pending))
+			for id := range pending {
+				ids = append(ids, id)
+			}
+			ib := s.db.ReaderQuery.InboxItem
+			rows, err := ib.WithContext(watchCtx).Where(ib.ID.In(ids...)).Find()
+			if err != nil {
+				continue
+			}
+			seen := make(map[string]struct{}, len(rows))
+			for _, row := range rows {
+				if row == nil {
+					continue
+				}
+				seen[row.ID] = struct{}{}
+				if row.State == "pending" {
+					continue
+				}
+				delete(pending, row.ID)
+				if row.State == "resolved" && isApprovedInboxResolution(row.ResolutionJSON) {
+					if _, rErr := s.ResumeAfterApproval(watchCtx, row); rErr != nil &&
+						!errors.Is(rErr, errno.RunActive) && !errors.Is(rErr, errno.ResourceNotFound) {
+						s.logger.WarnContext(watchCtx, "failed to trigger approval_resume for resolved startup approval item",
+							"inbox_item_id", row.ID,
+							"error", rErr,
+						)
+					}
+				}
+			}
+			for id := range pending {
+				if _, ok := seen[id]; !ok {
+					delete(pending, id)
+				}
+			}
+		}
+	})
+}
+
+// ResumeAfterApproval launches an `approval_resume` continuation run on an idle
+// session after the user approves a cold/orphaned Inbox approval item, pre-seeding
+// the approved action on PermissionApprovalBridge so re-execution does not re-prompt.
+func (s *RunScheduler) ResumeAfterApproval(ctx context.Context, inboxRow *model.InboxItem) (*model.Run, error) {
+	if inboxRow == nil || inboxRow.SessionID == nil || strings.TrimSpace(*inboxRow.SessionID) == "" {
+		return nil, errno.InvalidRequest.WithMessage("Approval inbox item is not bound to a session.")
+	}
+	sessionID := strings.TrimSpace(*inboxRow.SessionID)
+	unlock := s.LockSession(sessionID)
+	defer unlock()
+
+	sessRow, err := s.RequireSession(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.AssertNoActiveRun(ctx, sessionID); err != nil {
+		return nil, err
+	}
+	s.preApproveRunnerForInboxItem(ctx, sessRow, inboxRow)
+
+	runID := constants.MustNewPrefixedID(constants.PrefixRun)
+	contInput := buildApprovalResumeInput(inboxRow)
+	if _, err := s.appendUserTurnNode(ctx, sessRow, contInput, &runID); err != nil {
+		return nil, err
+	}
+	if err := s.spawnManagedRunLocked(
+		ctx,
+		sessRow,
+		[]RunInputItem{contInput},
+		"approval_resume",
+		DefaultPriorityForTrigger("approval_resume"),
+		runID,
+		nil,
+	); err != nil {
+		return nil, err
+	}
+	return s.loadRunByID(ctx, runID)
+}
+
+func (s *RunScheduler) findRecentlyApprovedOrphanCard(ctx context.Context, sessionID string) *model.InboxItem {
+	if s.db == nil {
+		return nil
+	}
+	r := s.db.ReaderQuery.Run
+	latestRun, err := r.WithContext(ctx).
+		Where(r.SessionID.Eq(sessionID)).
+		Order(r.CreatedAt.Desc(), r.ID.Desc()).
+		First()
+	if err != nil || latestRun == nil || latestRun.Status != string(RunStatusInterrupted) {
+		return nil
+	}
+	ib := s.db.ReaderQuery.InboxItem
+	item, iErr := ib.WithContext(ctx).
+		Where(
+			ib.SessionID.Eq(sessionID),
+			ib.RunID.Eq(latestRun.ID),
+			ib.State.Eq("resolved"),
+			ib.Kind.In("cmd", "browser_write", "computer_foreground"),
+		).
+		Order(ib.ResolvedAt.Desc()).
+		First()
+	if iErr != nil || item == nil || !isApprovedInboxResolution(item.ResolutionJSON) {
+		return nil
+	}
+	return item
+}
+
+func (s *RunScheduler) preApproveRunnerForInboxItem(ctx context.Context, sessRow *model.Session, inboxRow *model.InboxItem) {
+	preApprover, ok := s.runner.(resumePreApprover)
+	if !ok || preApprover == nil || inboxRow == nil {
+		return
+	}
+	var payload struct {
+		Tool          string          `json:"tool"`
+		CommandOrArgs json.RawMessage `json:"command_or_args"`
+		ActionArgs    json.RawMessage `json:"action_args"`
+		CWD           string          `json:"cwd"`
+	}
+	_ = json.Unmarshal([]byte(inboxRow.PayloadJSON), &payload)
+	toolName := strings.TrimSpace(payload.Tool)
+	if toolName == "" {
+		switch inboxRow.Kind {
+		case "browser_write":
+			toolName = "browser_act"
+		case "computer_foreground":
+			toolName = "computer_act"
+		default:
+			toolName = "bash"
+		}
+	}
+	rawArgs := payload.CommandOrArgs
+	if len(rawArgs) == 0 {
+		rawArgs = payload.ActionArgs
+	}
+	var rememberScope string
+	if inboxRow.ResolutionJSON != nil {
+		var res struct {
+			RememberScope string `json:"remember_scope"`
+		}
+		_ = json.Unmarshal([]byte(*inboxRow.ResolutionJSON), &res)
+		rememberScope = strings.TrimSpace(res.RememberScope)
+	}
+	var roots []string
+	cwd := strings.TrimSpace(payload.CWD)
+	if sessRow.WorktreeID != nil && *sessRow.WorktreeID != "" {
+		if wt, err := s.db.ReaderQuery.Worktree.WithContext(ctx).Where(s.db.ReaderQuery.Worktree.ID.Eq(*sessRow.WorktreeID)).First(); err == nil && wt.Path != "" {
+			if cwd == "" {
+				cwd = wt.Path
+			}
+			roots = appendUniqueRoot(roots, wt.Path)
+		}
+	}
+	if sessRow.ProjectID != nil && *sessRow.ProjectID != "" {
+		if p, err := s.db.ReaderQuery.Project.WithContext(ctx).Where(s.db.ReaderQuery.Project.ID.Eq(*sessRow.ProjectID)).First(); err == nil && p.RootPath != "" {
+			if cwd == "" {
+				cwd = p.RootPath
+			}
+			roots = appendUniqueRoot(roots, p.RootPath)
+		}
+	}
+	preApprover.PreApproveResume(sessRow.ID, toolName, rawArgs, cwd, roots, rememberScope)
+}
+
+func buildApprovalResumeInput(inboxRow *model.InboxItem) RunInputItem {
+	summary := strings.TrimSpace(inboxRow.Summary)
+	text := "Approved pending action. Continue from the previous interrupted state."
+	if summary != "" {
+		text = fmt.Sprintf("Approved pending action (%s). Continue and complete the task.", summary)
+	}
+	return RunInputItem{
+		InputID:    constants.MustNewPrefixedID("inp_"),
+		Text:       text,
+		SourceKind: "app",
+	}
+}
+
+func isApprovedInboxResolution(rawPtr *string) bool {
+	if rawPtr == nil || strings.TrimSpace(*rawPtr) == "" {
+		return false
+	}
+	var res struct {
+		Outcome  string `json:"outcome"`
+		Decision string `json:"decision"`
+		Action   string `json:"action"`
+	}
+	if json.Unmarshal([]byte(*rawPtr), &res) != nil {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(res.Outcome)) {
+	case "approved", "approve":
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(res.Decision)) {
+	case "approve", "approved":
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(res.Action)) {
+	case "approve", "approved":
+		return true
+	}
+	return false
 }
 
 func (s *RunScheduler) publishInterruptedRuns(staleRuns []staleRunSnap) ([]string, []string, map[string]struct{}) {

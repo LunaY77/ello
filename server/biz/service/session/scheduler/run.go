@@ -6,16 +6,20 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/bytedance/gopkg/util/gopool"
 	"gorm.io/gorm"
 
 	"github.com/LunaY77/ello/server/biz/dal"
+	daljournal "github.com/LunaY77/ello/server/biz/dal/journal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/dal/query"
 	"github.com/LunaY77/ello/server/biz/service/bot/memory"
+	sessionjournal "github.com/LunaY77/ello/server/biz/service/session/journal"
 	sessionprompt "github.com/LunaY77/ello/server/biz/service/session/prompt"
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/constants"
@@ -130,13 +134,51 @@ type EffectiveConfig struct {
 	ComputerTarget string  `json:"computer_target"`
 }
 
-// ResolveEffectiveConfig merges session overrides onto bot defaults.
-func ResolveEffectiveConfig(row *model.Session, bot *model.Bot) EffectiveConfig {
+// ReadGlobalDefaultPermissionMode reads `default_permission_mode` from the
+// `"global"` JSON row in `app_settings`, defaulting to `"accept_edits"`.
+func ReadGlobalDefaultPermissionMode(ctx context.Context, db *dal.DBPair) string {
+	if db == nil {
+		return "accept_edits"
+	}
+	row, err := db.Settings().Get(ctx, "global")
+	if err != nil || row == nil || strings.TrimSpace(row.ValueJSON) == "" {
+		return "accept_edits"
+	}
+	var cfg struct {
+		DefaultPermissionMode string `json:"default_permission_mode"`
+	}
+	if err := json.Unmarshal([]byte(row.ValueJSON), &cfg); err != nil {
+		return "accept_edits"
+	}
+	mode := strings.TrimSpace(cfg.DefaultPermissionMode)
+	if isValidConcretePermissionMode(mode) {
+		return mode
+	}
+	return "accept_edits"
+}
+
+func isValidConcretePermissionMode(mode string) bool {
+	switch mode {
+	case "ask", "accept_edits", "smart_auto", "full_access":
+		return true
+	default:
+		return false
+	}
+}
+
+// ResolveEffectiveConfig merges session overrides, bot defaults, and the
+// global default permission mode following strict 3-tier precedence:
+//
+//	session.permission_mode_override > bot.default_permission_mode > global.default_permission_mode ("accept_edits" fallback)
+func ResolveEffectiveConfig(row *model.Session, bot *model.Bot, globalDefaultPermMode ...string) EffectiveConfig {
 	effModel := sse.CloneStringPtr(row.ModelOverride)
 	var fallback *string
 	effort := "medium"
 	fast := false
 	permMode := "accept_edits"
+	if len(globalDefaultPermMode) > 0 && isValidConcretePermissionMode(strings.TrimSpace(globalDefaultPermMode[0])) {
+		permMode = strings.TrimSpace(globalDefaultPermMode[0])
+	}
 	compTarget := "local"
 
 	if bot != nil {
@@ -148,8 +190,8 @@ func ResolveEffectiveConfig(row *model.Session, bot *model.Bot) EffectiveConfig 
 			effort = bot.DefaultEffort
 		}
 		fast = bot.DefaultFast != 0
-		if bot.DefaultPermissionMode != "" && bot.DefaultPermissionMode != "inherit" {
-			permMode = bot.DefaultPermissionMode
+		if isValidConcretePermissionMode(strings.TrimSpace(bot.DefaultPermissionMode)) {
+			permMode = strings.TrimSpace(bot.DefaultPermissionMode)
 		}
 		if bot.ComputerTarget != "" {
 			compTarget = bot.ComputerTarget
@@ -161,8 +203,8 @@ func ResolveEffectiveConfig(row *model.Session, bot *model.Bot) EffectiveConfig 
 	if row.FastOverride != nil {
 		fast = *row.FastOverride != 0
 	}
-	if row.PermissionModeOverride != nil && *row.PermissionModeOverride != "" {
-		permMode = *row.PermissionModeOverride
+	if row.PermissionModeOverride != nil && isValidConcretePermissionMode(strings.TrimSpace(*row.PermissionModeOverride)) {
+		permMode = strings.TrimSpace(*row.PermissionModeOverride)
 	}
 	if row.ComputerTargetOverride != nil && *row.ComputerTargetOverride != "" {
 		compTarget = *row.ComputerTargetOverride
@@ -261,25 +303,30 @@ func DefaultRunToolsPolicy() RunToolsPolicy {
 
 // RunExecRequest provides all context required by RunnerPort to execute a single run.
 type RunExecRequest struct {
-	RunID           string
-	SessionID       string
-	BotID           string
-	HarnessID       sse.HarnessID
-	HarnessRef      *string
-	Model           string
-	FallbackModel   string
-	Effort          string
-	Fast            bool
-	PermissionMode  string
-	SystemPrompt    string
-	FirstRunPrompt  string
-	CWD             string
-	BoundaryRoots   []string
-	AllowFullAccess bool
-	ToolsPolicy     *RunToolsPolicy
-	Inputs          []RunInputItem
-	HandoffMarkdown string
-	EventBus        *sse.EventBus
+	RunID                   string
+	SessionID               string
+	BotID                   string
+	ProjectID               string
+	AllowedSkills           []string
+	ScratchDir              string
+	HarnessID               sse.HarnessID
+	HarnessRef              *string
+	RollbackTurns           int
+	FallbackHandoffMarkdown string
+	Model                   string
+	FallbackModel           string
+	Effort                  string
+	Fast                    bool
+	PermissionMode          string
+	SystemPrompt            string
+	FirstRunPrompt          string
+	CWD                     string
+	BoundaryRoots           []string
+	AllowFullAccess         bool
+	ToolsPolicy             *RunToolsPolicy
+	Inputs                  []RunInputItem
+	HandoffMarkdown         string
+	EventBus                *sse.EventBus
 }
 
 // RunUsage holds token counts reported by a completed run.
@@ -558,7 +605,8 @@ func (s *RunScheduler) buildRunExecRequest(
 	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 		s.logger.WarnContext(ctx, "failed to load bot config for run", "bot_id", sessRow.BotID, "run_id", active.runID, "error", err)
 	}
-	eff := ResolveEffectiveConfig(sessRow, botRow)
+	globalPerm := ReadGlobalDefaultPermissionMode(ctx, s.db)
+	eff := ResolveEffectiveConfig(sessRow, botRow, globalPerm)
 	modelName := ""
 	if eff.Model != nil {
 		modelName = *eff.Model
@@ -568,6 +616,7 @@ func (s *RunScheduler) buildRunExecRequest(
 		fallbackModel = *eff.FallbackModel
 	}
 	toolsPolicy := parseBotToolsPolicy(botRow)
+	allowedSkills := parseBotAllowedSkills(botRow)
 
 	var (
 		cwd           string
@@ -578,48 +627,50 @@ func (s *RunScheduler) buildRunExecRequest(
 		projName      string
 		projRootPath  string
 	)
+	if sessRow.ProjectID != nil && *sessRow.ProjectID != "" {
+		projID = *sessRow.ProjectID
+	}
 	if sessRow.WorktreeID != nil {
 		if wt, err := s.db.ReaderQuery.Worktree.WithContext(ctx).Where(s.db.ReaderQuery.Worktree.ID.Eq(*sessRow.WorktreeID)).First(); err == nil {
 			cwd = wt.Path
 			wtBranch = wt.Branch
 			wtPath = wt.Path
+			if projID == "" && wt.ProjectID != "" {
+				projID = wt.ProjectID
+			}
 			if wt.Path != "" {
-				boundaryRoots = append(boundaryRoots, wt.Path)
+				boundaryRoots = appendUniqueRoot(boundaryRoots, wt.Path)
 			}
 		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 			s.logger.WarnContext(ctx, "failed to load worktree for run", "worktree_id", *sessRow.WorktreeID, "run_id", active.runID, "error", err)
 		}
 	}
-	if sessRow.ProjectID != nil && *sessRow.ProjectID != "" {
-		projID = *sessRow.ProjectID
-		if p, err := s.db.ReaderQuery.Project.WithContext(ctx).Where(s.db.ReaderQuery.Project.ID.Eq(*sessRow.ProjectID)).First(); err == nil {
+	if projID != "" {
+		if p, err := s.db.ReaderQuery.Project.WithContext(ctx).Where(s.db.ReaderQuery.Project.ID.Eq(projID)).First(); err == nil {
 			projName = p.Name
 			projRootPath = p.RootPath
 			if p.RootPath != "" {
 				if cwd == "" {
 					cwd = p.RootPath
 				}
-				if p.RootPath != cwd {
-					boundaryRoots = append(boundaryRoots, p.RootPath)
-				}
+				boundaryRoots = appendUniqueRoot(boundaryRoots, p.RootPath)
 			}
 		} else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-			s.logger.WarnContext(ctx, "failed to load project for run", "project_id", *sessRow.ProjectID, "run_id", active.runID, "error", err)
+			s.logger.WarnContext(ctx, "failed to load project for run", "project_id", projID, "run_id", active.runID, "error", err)
 		}
 	}
 
 	var (
 		systemPrompt   string
 		firstRunPrompt string
+		elloHome       string
 	)
 	if asm := s.getPromptAssembler(); asm != nil {
-		if cwd == "" && asm.ElloHome() != "" {
-			if botWS := ensureUnboundBotWorkspace(asm.ElloHome(), sessRow.BotID); botWS != "" {
+		elloHome = strings.TrimSpace(asm.ElloHome())
+		if cwd == "" && elloHome != "" {
+			if botWS := ensureUnboundBotWorkspace(elloHome, sessRow.BotID); botWS != "" {
 				cwd = botWS
-				boundaryRoots = append(boundaryRoots, botWS)
-			}
-			if scratch := safefs.ScratchDirFor(asm.ElloHome(), sessRow.ID); scratch != "" {
-				boundaryRoots = append(boundaryRoots, scratch)
+				boundaryRoots = appendUniqueRoot(boundaryRoots, botWS)
 			}
 		}
 		botName := sessRow.BotID
@@ -659,32 +710,327 @@ func (s *RunScheduler) buildRunExecRequest(
 			firstRunPrompt = assembled.FirstRunText
 		}
 	}
+	if elloHome == "" {
+		elloHome = strings.TrimSpace(os.Getenv("ELLO_HOME"))
+	}
+	var scratchDir string
+	if elloHome != "" {
+		if scratch := safefs.ScratchDirFor(elloHome, sessRow.ID); scratch != "" {
+			scratchDir = scratch
+			boundaryRoots = appendUniqueRoot(boundaryRoots, scratch)
+		}
+	}
 
 	var harnessRef *string
 	if sessRow.HarnessRefStale == 0 {
 		harnessRef = sse.CloneStringPtr(sessRow.HarnessRef)
 	}
+	resolvedHandoff, rollbackTurns, fallbackHandoff := s.resolveExternalContextSync(
+		ctx,
+		sessRow,
+		active,
+		harnessRef,
+		handoffMarkdown,
+	)
 	return RunExecRequest{
-		RunID:           active.runID,
-		SessionID:       sessRow.ID,
-		BotID:           sessRow.BotID,
-		HarnessID:       active.harnessID,
-		HarnessRef:      harnessRef,
-		Model:           modelName,
-		FallbackModel:   fallbackModel,
-		Effort:          eff.Effort,
-		Fast:            eff.Fast,
-		PermissionMode:  eff.PermissionMode,
-		SystemPrompt:    systemPrompt,
-		FirstRunPrompt:  firstRunPrompt,
-		CWD:             cwd,
-		BoundaryRoots:   boundaryRoots,
-		AllowFullAccess: eff.PermissionMode == "full_access",
-		ToolsPolicy:     &toolsPolicy,
-		HandoffMarkdown: handoffMarkdown,
-		Inputs:          inputs,
-		EventBus:        s.bus,
+		RunID:                   active.runID,
+		SessionID:               sessRow.ID,
+		BotID:                   sessRow.BotID,
+		ProjectID:               projID,
+		AllowedSkills:           allowedSkills,
+		ScratchDir:              scratchDir,
+		HarnessID:               active.harnessID,
+		HarnessRef:              harnessRef,
+		RollbackTurns:           rollbackTurns,
+		FallbackHandoffMarkdown: fallbackHandoff,
+		Model:                   modelName,
+		FallbackModel:           fallbackModel,
+		Effort:                  eff.Effort,
+		Fast:                    eff.Fast,
+		PermissionMode:          eff.PermissionMode,
+		SystemPrompt:            systemPrompt,
+		FirstRunPrompt:          firstRunPrompt,
+		CWD:                     cwd,
+		BoundaryRoots:           boundaryRoots,
+		AllowFullAccess:         eff.PermissionMode == "full_access",
+		ToolsPolicy:             &toolsPolicy,
+		HandoffMarkdown:         resolvedHandoff,
+		Inputs:                  inputs,
+		EventBus:                s.bus,
 	}
+}
+
+func appendUniqueRoot(roots []string, candidate string) []string {
+	trimmed := strings.TrimSpace(candidate)
+	if trimmed == "" || slices.Contains(roots, trimmed) {
+		return roots
+	}
+	return append(roots, trimmed)
+}
+
+func parseBotAllowedSkills(botRow *model.Bot) []string {
+	if botRow == nil || strings.TrimSpace(botRow.AllowedSkillsJSON) == "" {
+		return nil
+	}
+	var raw []string
+	if err := json.Unmarshal([]byte(botRow.AllowedSkillsJSON), &raw); err != nil || len(raw) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(raw))
+	for _, s := range raw {
+		if trimmed := strings.TrimSpace(s); trimmed != "" && !slices.Contains(out, trimmed) {
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
+type journalNoticeSnapshot struct {
+	Code string `json:"code"`
+	Text string `json:"text"`
+}
+
+type journalCompactionSnapshot struct {
+	Summary         string `json:"summary"`
+	FirstKeptNodeID string `json:"first_kept_node_id"`
+}
+
+type journalRewindAppliedSnapshot struct {
+	RewindID           string `json:"rewind_id"`
+	DiscardedUserTurns int    `json:"discarded_user_turns"`
+}
+
+// resolveExternalContextSync synthesizes handoff context and Codex rollback
+// counts for external CLI engines (`Claude`, `Codex`, `AGY`):
+//   - When harnessRef is nil (fresh thread after `/compact`, Claude/AGY `Rewind`,
+//     or `HandoverSession(fork_new_session)` / `ForkSession`), automatically
+//     compiles active pre-turn context (compaction checkpoint + kept tail,
+//     persisted `handoff.received`/`handoff.pack`, or recent-turns handoff pack).
+//   - When harnessRef is non-nil, injects out-of-band `side_chat.merged` and
+//     `session.handover` notices appended strictly after the last synced run
+//     node once without invalidating external KV caches, and computes pending
+//     Codex `thread/rollback` turns (+ fallback pre-rewind summary).
+func (s *RunScheduler) resolveExternalContextSync(
+	ctx context.Context,
+	sessRow *model.Session,
+	active *activeRunState,
+	harnessRef *string,
+	explicitHandoff string,
+) (handoffMD string, rollbackTurns int, fallbackHandoff string) {
+	if active.harnessID == sse.HarnessNative || s.journal == nil || s.db == nil {
+		return explicitHandoff, 0, ""
+	}
+	preNodes, preRecs, err := s.loadPreTurnActiveRecords(ctx, sessRow.ID, active.runID)
+	if err != nil {
+		s.logger.WarnContext(ctx, "failed to inspect pre-turn records for external context sync",
+			"session_id", sessRow.ID, "run_id", active.runID, "error", err)
+		return explicitHandoff, 0, ""
+	}
+
+	if harnessRef == nil || strings.TrimSpace(*harnessRef) == "" {
+		if strings.TrimSpace(explicitHandoff) != "" {
+			return explicitHandoff, 0, ""
+		}
+		return synthesizePreTurnExternalHandoff(sessRow.ID, preNodes, preRecs), 0, ""
+	}
+
+	lastSyncedIdx := -1
+	for i := len(preNodes) - 1; i >= 0; i-- {
+		n := preNodes[i]
+		if n != nil && n.Kind == daljournal.KindItem && n.RunID != nil && *n.RunID != "" && *n.RunID != active.runID {
+			lastSyncedIdx = i
+			break
+		}
+	}
+	var deltaBlocks []string
+	for i := lastSyncedIdx + 1; i < len(preNodes) && i < len(preRecs); i++ {
+		rec := preRecs[i]
+		if rec == nil || rec.Kind != daljournal.KindSystemNotice || len(rec.Data) == 0 {
+			continue
+		}
+		var notice journalNoticeSnapshot
+		if json.Unmarshal(rec.Data, &notice) != nil {
+			continue
+		}
+		switch strings.TrimSpace(notice.Code) {
+		case "side_chat.merged", "session.handover", "handoff.received", "handoff.pack":
+			if txt := strings.TrimSpace(notice.Text); txt != "" {
+				deltaBlocks = append(deltaBlocks, txt)
+			}
+		}
+	}
+	handoffMD = joinNonEmpty("\n\n", explicitHandoff, strings.Join(deltaBlocks, "\n\n"))
+
+	if active.harnessID == sse.HarnessCodex {
+		rollbackTurns = s.computeCodexPendingRollbackTurns(ctx, sessRow.ID, active.runID)
+		if rollbackTurns > 0 {
+			fallbackHandoff = synthesizePreTurnExternalHandoff(sessRow.ID, preNodes, preRecs)
+		}
+	}
+	return handoffMD, rollbackTurns, fallbackHandoff
+}
+
+func synthesizePreTurnExternalHandoff(
+	sessionID string,
+	preNodes []*model.SessionNode,
+	preRecs []*daljournal.Record,
+) string {
+	if len(preNodes) == 0 || len(preRecs) == 0 {
+		return ""
+	}
+	latestCompIdx := -1
+	for i := len(preNodes) - 1; i >= 0; i-- {
+		if preNodes[i] != nil && preNodes[i].Kind == daljournal.KindCompaction {
+			latestCompIdx = i
+			break
+		}
+	}
+	if latestCompIdx >= 0 && latestCompIdx < len(preRecs) && preRecs[latestCompIdx] != nil {
+		var comp journalCompactionSnapshot
+		_ = json.Unmarshal(preRecs[latestCompIdx].Data, &comp)
+		startIdx := latestCompIdx + 1
+		if target := strings.TrimSpace(comp.FirstKeptNodeID); target != "" {
+			for i, n := range preNodes {
+				if n != nil && n.NodeID == target {
+					startIdx = i
+					break
+				}
+			}
+		}
+		var tailRecs []*daljournal.Record
+		for i := startIdx; i < len(preNodes) && i < len(preRecs); i++ {
+			if preNodes[i] != nil && preNodes[i].Kind != daljournal.KindCompaction {
+				tailRecs = append(tailRecs, preRecs[i])
+			}
+		}
+		var sections []string
+		if s := strings.TrimSpace(comp.Summary); s != "" {
+			sections = append(sections, "## Compacted Conversation Summary\n"+s)
+		}
+		if tailMD := renderContextNoticesAndTurns(sessionID, tailRecs); tailMD != "" {
+			sections = append(sections, tailMD)
+		}
+		return strings.Join(sections, "\n\n")
+	}
+
+	var handoffNotices []string
+	hasDialogue := false
+	for _, rec := range preRecs {
+		if rec == nil {
+			continue
+		}
+		switch rec.Kind {
+		case daljournal.KindItem:
+			hasDialogue = true
+		case daljournal.KindSystemNotice:
+			var notice journalNoticeSnapshot
+			if json.Unmarshal(rec.Data, &notice) == nil {
+				switch strings.TrimSpace(notice.Code) {
+				case "handoff.received", "handoff.pack", "side_chat.merged", "session.handover":
+					if t := strings.TrimSpace(notice.Text); t != "" {
+						handoffNotices = append(handoffNotices, t)
+					}
+				}
+			}
+		}
+	}
+	if !hasDialogue {
+		return strings.Join(handoffNotices, "\n\n")
+	}
+	pack := sessionjournal.CompileHandoffPack(sessionjournal.HandoffPackInput{
+		Strategy:        sessionjournal.HandoffRecentTurns,
+		SourceSessionID: sessionID,
+		Records:         preRecs,
+	})
+	return joinNonEmpty("\n\n", strings.Join(handoffNotices, "\n\n"), pack)
+}
+
+func renderContextNoticesAndTurns(sessionID string, recs []*daljournal.Record) string {
+	if len(recs) == 0 {
+		return ""
+	}
+	var notices []string
+	hasItems := false
+	for _, rec := range recs {
+		if rec == nil {
+			continue
+		}
+		if rec.Kind == daljournal.KindItem {
+			hasItems = true
+			continue
+		}
+		if rec.Kind == daljournal.KindSystemNotice {
+			var n journalNoticeSnapshot
+			if json.Unmarshal(rec.Data, &n) == nil {
+				switch strings.TrimSpace(n.Code) {
+				case "side_chat.merged", "session.handover", "handoff.received", "handoff.pack":
+					if t := strings.TrimSpace(n.Text); t != "" {
+						notices = append(notices, t)
+					}
+				}
+			}
+		}
+	}
+	if !hasItems {
+		return strings.Join(notices, "\n\n")
+	}
+	pack := sessionjournal.CompileHandoffPack(sessionjournal.HandoffPackInput{
+		Strategy:        sessionjournal.HandoffFullTranscript,
+		SourceSessionID: sessionID,
+		Records:         recs,
+	})
+	return joinNonEmpty("\n\n", strings.Join(notices, "\n\n"), pack)
+}
+
+func (s *RunScheduler) computeCodexPendingRollbackTurns(ctx context.Context, sessionID, currentRunID string) int {
+	sn := s.db.ReaderQuery.SessionNode
+	var lastPriorRunSeq int64
+	lastNode, err := sn.WithContext(ctx).
+		Where(
+			sn.SessionID.Eq(sessionID),
+			sn.RunID.IsNotNull(),
+			sn.RunID.Neq(currentRunID),
+			sn.Kind.In(daljournal.KindRunEnded, daljournal.KindItem),
+		).
+		Order(sn.Seq.Desc()).
+		First()
+	if err == nil && lastNode != nil {
+		lastPriorRunSeq = lastNode.Seq
+	}
+	rewindNodes, err := sn.WithContext(ctx).
+		Where(
+			sn.SessionID.Eq(sessionID),
+			sn.Kind.Eq(daljournal.KindRewindApplied),
+			sn.Seq.Gt(lastPriorRunSeq),
+		).
+		Order(sn.Seq.Asc()).
+		Find()
+	if err != nil || len(rewindNodes) == 0 {
+		return 0
+	}
+	recs, err := s.journal.Store().ReadNodes(ctx, sessionID, rewindNodes)
+	if err != nil {
+		return 0
+	}
+	sr := s.db.ReaderQuery.SessionRewind
+	totalTurns := 0
+	for _, rec := range recs {
+		if rec == nil || len(rec.Data) == 0 {
+			continue
+		}
+		var snap journalRewindAppliedSnapshot
+		if json.Unmarshal(rec.Data, &snap) != nil || snap.DiscardedUserTurns <= 0 {
+			continue
+		}
+		if snap.RewindID != "" {
+			rwRow, qErr := sr.WithContext(ctx).Where(sr.RewindID.Eq(snap.RewindID)).First()
+			if qErr == nil && rwRow != nil && rwRow.RestoredAt != nil {
+				continue
+			}
+		}
+		totalTurns += snap.DiscardedUserTurns
+	}
+	return totalTurns
 }
 
 // IsFirstRun reports whether sessRow qualifies for Ello's First Run onboarding

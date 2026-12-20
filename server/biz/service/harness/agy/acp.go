@@ -432,12 +432,33 @@ func (c *ACPClient) SetModel(ctx context.Context, sessionID, modelID string) err
 	return err
 }
 
+// ACPPromptBlock represents a text or base64 image block in ACP `session/prompt`.
+type ACPPromptBlock struct {
+	Type     string `json:"type"`
+	Text     string `json:"text,omitempty"`
+	Data     string `json:"data,omitempty"`
+	MimeType string `json:"mimeType,omitempty"`
+}
+
 // Prompt executes one synchronous ACP `session/prompt` turn and returns the
 // decoded ACPPromptResult.
 func (c *ACPClient) Prompt(ctx context.Context, sessionID, text string) (ACPPromptResult, error) {
 	res, err := c.rpc.Call(ctx, "session/prompt", acpPromptParams{
 		SessionID: sessionID,
 		Prompt:    []acpPromptBlock{{Type: "text", Text: text}},
+	})
+	if err != nil {
+		return ACPPromptResult{}, err
+	}
+	return decodeACPPromptResult(res), nil
+}
+
+// PromptBlocks executes one synchronous ACP `session/prompt` turn with explicit
+// multimodal content blocks (e.g. image + text) and returns ACPPromptResult.
+func (c *ACPClient) PromptBlocks(ctx context.Context, sessionID string, blocks []ACPPromptBlock) (ACPPromptResult, error) {
+	res, err := c.rpc.Call(ctx, "session/prompt", acpMultimodalPromptParams{
+		SessionID: sessionID,
+		Prompt:    blocks,
 	})
 	if err != nil {
 		return ACPPromptResult{}, err
@@ -611,6 +632,11 @@ type acpPromptBlock struct {
 type acpPromptParams struct {
 	SessionID string           `json:"sessionId"`
 	Prompt    []acpPromptBlock `json:"prompt"`
+}
+
+type acpMultimodalPromptParams struct {
+	SessionID string           `json:"sessionId"`
+	Prompt    []ACPPromptBlock `json:"prompt"`
 }
 
 type acpSessionIDParam struct {
