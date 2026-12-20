@@ -730,8 +730,8 @@ func TestAskWaiterPreRegistrationAndResetHomeSessionWakeup(t *testing.T) {
 		"timeout_seconds": 5,
 	})
 	if r.StatusCode != http.StatusOK || !strings.Contains(string(b), `"status":"resolved"`) ||
-		!strings.Contains(string(b), `"approved":true`) || !strings.Contains(string(b), `"choice":"Canary"`) {
-		t.Fatalf("early resolve race lost wakeup: status=%d body=%s", r.StatusCode, string(b))
+		strings.Contains(string(b), `"approved":true`) || !strings.Contains(string(b), `"choice":"Canary"`) {
+		t.Fatalf("early resolve race lost wakeup or leaked misleading approved:true: status=%d body=%s", r.StatusCode, string(b))
 	}
 
 	// Subcase 2: ResetHomeSession(force_stop=true) wakes blocked ask immediately as cancelled.

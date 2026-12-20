@@ -10,6 +10,7 @@ import (
 	bridgemodel "github.com/LunaY77/ello/server/biz/model/agentbridge"
 	"github.com/LunaY77/ello/server/biz/pack"
 	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
+	wsgit "github.com/LunaY77/ello/server/biz/service/workspace/git"
 	wsrt "github.com/LunaY77/ello/server/biz/service/workspacert"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
@@ -91,6 +92,18 @@ func (h *Handler) InternalCreateWorktree(ctx context.Context, c *app.RequestCont
 	if !fields.Has("branch") || strings.TrimSpace(req.GetBranch()) == "" {
 		WriteDomainError(c, errno.ValidationError.WithMessage("branch is required."))
 		return
+	}
+	// Validate Git branch argument syntax BEFORE looking up project/worktree so
+	// malformed or flag-like branch names fail deterministically with 422.
+	if _, bErr := wsgit.ValidateGitBranchArg(req.GetBranch(), "branch"); bErr != nil {
+		WriteDomainError(c, bErr)
+		return
+	}
+	if req.BaseBranch != nil && strings.TrimSpace(*req.BaseBranch) != "" {
+		if _, bErr := wsgit.ValidateGitBranchArg(*req.BaseBranch, "base_branch"); bErr != nil {
+			WriteDomainError(c, bErr)
+			return
+		}
 	}
 	resp, err := svc.CreateWorktree(ctx, toInternalWorktreeScope(scope), wsrt.InternalCreateWorktreeInput{
 		ProjectID:        req.GetProjectId(),
@@ -180,4 +193,48 @@ func (h *Handler) InternalReleaseWorktree(ctx context.Context, c *app.RequestCon
 		return
 	}
 	pack.OK(c, WorktreeEnvelope{OK: true, Data: resp})
+}
+
+// InternalListProjects handles GET /internal/v1/projects, returning read-only
+// projects visible to the calling Bot so unbound sessions can list worktrees
+// over the Internal Agent Bridge without public admin authentication.
+func (h *Handler) InternalListProjects(ctx context.Context, c *app.RequestContext) {
+	scope, ok := requireCallerScope(ctx, c)
+	if !ok {
+		return
+	}
+	svc, ok := h.requireWorktreeService(c)
+	if !ok {
+		return
+	}
+	var req bridgemodel.InternalListProjectsRequest
+	if err := pack.Bind(c, &req); err != nil {
+		WriteDomainError(c, err)
+		return
+	}
+	limit, err := boundedInt("limit", req.Limit, 50, 1, 200)
+	if err != nil {
+		WriteDomainError(c, err)
+		return
+	}
+	resp, err := svc.ListVisibleProjects(ctx, toInternalWorktreeScope(scope), req.GetCursor(), limit)
+	if err != nil {
+		WriteDomainError(c, err)
+		return
+	}
+	items := make([]*bridgemodel.InternalProjectSummary, 0, len(resp.Items))
+	for _, it := range resp.Items {
+		items = append(items, &bridgemodel.InternalProjectSummary{
+			Id:         it.ID,
+			Name:       it.Name,
+			RootPath:   it.RootPath,
+			AccessRole: it.AccessRole,
+		})
+	}
+	pack.OK(c, &bridgemodel.InternalListProjectsResponse{
+		Ok:         true,
+		Items:      items,
+		NextCursor: resp.NextCursor,
+		HasMore:    resp.HasMore,
+	})
 }

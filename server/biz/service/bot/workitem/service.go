@@ -287,11 +287,24 @@ func (s *Service) GetItem(ctx context.Context, itemID string) (*DetailView, erro
 			CreatedAt:   l.CreatedAt,
 		}
 	}
+	commentRows, err := s.db.ReaderQuery.WorkItemComment.WithContext(ctx).
+		Where(s.db.ReaderQuery.WorkItemComment.ItemID.Eq(itemID)).
+		Order(s.db.ReaderQuery.WorkItemComment.CreatedAt.Asc(), s.db.ReaderQuery.WorkItemComment.ID.Asc()).
+		Limit(MaxItemsPageLimit).
+		Find()
+	if err != nil {
+		return nil, err
+	}
+	comments := make([]CommentView, len(commentRows))
+	for i, c := range commentRows {
+		comments[i] = rowToCommentView(c)
+	}
 	return &DetailView{
 		View:         baseViews[0],
 		Children:     childViews,
 		Dependencies: deps,
 		Links:        links,
+		Comments:     comments,
 	}, nil
 }
 
@@ -327,38 +340,60 @@ func (s *Service) ListItems(ctx context.Context, opts ListOptions) (*ListRespons
 }
 
 // UpdateItem applies optimistic-locked updates, state transition validation,
-// done closing gates, and optional reparenting.
+// done closing gates, and optional reparenting. When in.AutoRevision is true,
+// the service loads the latest revision and retries concurrent CAS conflicts
+// up to 5 times. No-op updates (zero effective field changes, including
+// marking an already-done item as done) return the current view without
+// incrementing revision.
 func (s *Service) UpdateItem(ctx context.Context, itemID string, in UpdateInput) (*View, error) {
 	if err := validateUpdateWorkItem(in); err != nil {
 		return nil, err
 	}
-	now := s.db.NowISO()
+	maxAttempts := 1
+	if in.AutoRevision {
+		maxAttempts = 5
+	}
 	var (
 		updatedRow   *model.WorkItem
 		cancelledIDs []string
+		lastErr      error
 	)
-	err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
-		row, extraEvs, dismissedIDs, txErr := s.updateWorkItemInTx(ctx, tx, itemID, in, now)
-		if txErr != nil {
-			return nil, txErr
-		}
-		updatedRow = row
-		cancelledIDs = dismissedIDs
-		rev := row.Revision
-		events := make([]dal.OutboxEvent, 0, len(extraEvs)+1)
-		events = append(events, extraEvs...)
-		events = append(events, dal.OutboxEvent{
-			Entity:   "work_item",
-			Action:   dal.ChangeActionUpdated,
-			EntityID: row.ID,
-			Scope:    workItemScope(row),
-			Revision: &rev,
-			Patch:    workItemPatch{Status: row.Status, Title: row.Title, OwnerBotID: row.OwnerBotID},
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		now := s.db.NowISO()
+		err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+			row, extraEvs, dismissedIDs, changed, txErr := s.updateWorkItemInTx(ctx, tx, itemID, in, now)
+			if txErr != nil {
+				return nil, txErr
+			}
+			updatedRow = row
+			cancelledIDs = dismissedIDs
+			if !changed {
+				return nil, nil
+			}
+			rev := row.Revision
+			events := make([]dal.OutboxEvent, 0, len(extraEvs)+1)
+			events = append(events, extraEvs...)
+			events = append(events, dal.OutboxEvent{
+				Entity:   "work_item",
+				Action:   dal.ChangeActionUpdated,
+				EntityID: row.ID,
+				Scope:    workItemScope(row),
+				Revision: &rev,
+				Patch:    workItemPatch{Status: row.Status, Title: row.Title, OwnerBotID: row.OwnerBotID},
+			})
+			return events, nil
 		})
-		return events, nil
-	})
-	if err != nil {
-		return nil, err
+		if err == nil {
+			lastErr = nil
+			break
+		}
+		lastErr = err
+		if !in.AutoRevision || !errors.Is(err, errno.RevisionConflict) {
+			return nil, err
+		}
+	}
+	if lastErr != nil {
+		return nil, lastErr
 	}
 	s.notifyDismissedWaiters(in.Waiters, cancelledIDs)
 	views, err := s.hydrateWorkItems(ctx, []*model.WorkItem{updatedRow})
@@ -374,15 +409,20 @@ func (s *Service) updateWorkItemInTx(
 	itemID string,
 	in UpdateInput,
 	now string,
-) (*model.WorkItem, []dal.OutboxEvent, []string, error) {
+) (*model.WorkItem, []dal.OutboxEvent, []string, bool, error) {
 	row, err := loadWorkItemOr404InTx(ctx, tx, itemID)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, false, err
 	}
-	if row.Revision != in.ExpectedRevision {
-		return nil, nil, nil, errno.RevisionConflict.WithMessage(
+	if !in.AutoRevision && row.Revision != in.ExpectedRevision {
+		return nil, nil, nil, false, errno.RevisionConflict.WithMessage(
 			fmt.Sprintf("Work item %q revision mismatch: expected %d, current %d.", itemID, in.ExpectedRevision, row.Revision),
 		)
+	}
+	// Short-circuit empty updates and idempotent duplicate transitions (such as
+	// setting an already-done item to done) without bumping revision.
+	if !hasEffectiveWorkItemChange(row, in) {
+		return row, nil, nil, false, nil
 	}
 	prevStatus := Status(row.Status)
 	effectiveTaskID := row.SwarmTaskID
@@ -395,16 +435,16 @@ func (s *Service) updateWorkItemInTx(
 	)
 	if in.Status != nil && string(*in.Status) != row.Status {
 		if err := assertLegalTransition(row, *in.Status, in.Force, in.AllowReopen); err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, false, err
 		}
 		if *in.Status == StatusNeedsYou {
 			if err := ensurePendingInboxForNeedsYouInTx(ctx, tx, row.ID); err != nil {
-				return nil, nil, nil, err
+				return nil, nil, nil, false, err
 			}
 		}
 		if *in.Status == StatusDone {
 			if err := enforceDoneClosingGatesInTx(ctx, tx, s.logger, row, effectiveTaskID, in.Force, in.ForceReason, now); err != nil {
-				return nil, nil, nil, err
+				return nil, nil, nil, false, err
 			}
 		}
 		var voidReason string
@@ -419,7 +459,7 @@ func (s *Service) updateWorkItemInTx(
 		if voidReason != "" {
 			evs, ids, vErr := supersedeOrVoidOpenAsksInTx(ctx, tx, row.ID, AskStateVoided, voidReason, now)
 			if vErr != nil {
-				return nil, nil, nil, vErr
+				return nil, nil, nil, false, vErr
 			}
 			extraEvents = append(extraEvents, evs...)
 			dismissedIDs = ids
@@ -427,7 +467,7 @@ func (s *Service) updateWorkItemInTx(
 		if isTerminalStatus(prevStatus) && *in.Status == StatusInProgress {
 			cid, cErr := constants.NewPrefixedID(constants.PrefixWorkItemComment)
 			if cErr != nil {
-				return nil, nil, nil, cErr
+				return nil, nil, nil, false, cErr
 			}
 			if err := tx.WorkItemComment.WithContext(ctx).Create(&model.WorkItemComment{
 				ID:              cid,
@@ -438,7 +478,7 @@ func (s *Service) updateWorkItemInTx(
 				AttachmentsJSON: "[]",
 				CreatedAt:       now,
 			}); err != nil {
-				return nil, nil, nil, err
+				return nil, nil, nil, false, err
 			}
 		}
 	}
@@ -450,20 +490,21 @@ func (s *Service) updateWorkItemInTx(
 		optPtr(in.SetSessionID, in.SessionID),
 		optPtr(in.SetSwarmTaskID, in.SwarmTaskID),
 	); err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, false, err
 	}
 	if in.SetParentItemID && !equalStrPtr(in.ParentItemID, row.ParentItemID) {
 		if err := reparentWorkItemInTx(ctx, tx, row, in.ParentItemID, now); err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, false, err
 		}
 	}
+	prevRevision := row.Revision
 	applyMutFields(row, in, now)
 	row.Revision++
 	row.UpdatedAt = now
 
 	wi := tx.WorkItem
-	if _, err := wi.WithContext(ctx).
-		Where(wi.ID.Eq(itemID)).
+	upd, err := wi.WithContext(ctx).
+		Where(wi.ID.Eq(itemID), wi.Revision.Eq(prevRevision)).
 		UpdateSimple(
 			nullableStringAssign(wi.ParentItemID, row.ParentItemID),
 			wi.Depth.Value(row.Depth),
@@ -481,10 +522,56 @@ func (s *Service) updateWorkItemInTx(
 			nullableStringAssign(wi.ClosedAt, row.ClosedAt),
 			wi.Revision.Value(row.Revision),
 			wi.UpdatedAt.Value(now),
-		); err != nil {
-		return nil, nil, nil, err
+		)
+	if err != nil {
+		return nil, nil, nil, false, err
 	}
-	return row, extraEvents, dismissedIDs, nil
+	if upd.RowsAffected == 0 {
+		return nil, nil, nil, false, errno.RevisionConflict.WithMessage(
+			fmt.Sprintf("Concurrent modification on work item %q.", itemID),
+		)
+	}
+	return row, extraEvents, dismissedIDs, true, nil
+}
+
+func hasEffectiveWorkItemChange(row *model.WorkItem, in UpdateInput) bool {
+	if in.Title != nil && strings.TrimSpace(*in.Title) != row.Title {
+		return true
+	}
+	if in.Description != nil && *in.Description != row.Description {
+		return true
+	}
+	if in.DoneMeans != nil && *in.DoneMeans != row.DoneMeans {
+		return true
+	}
+	if in.Status != nil && string(*in.Status) != row.Status {
+		return true
+	}
+	if in.Priority != nil && string(*in.Priority) != row.Priority {
+		return true
+	}
+	if in.OwnerBotID != nil && *in.OwnerBotID != row.OwnerBotID {
+		return true
+	}
+	if in.SetWaitingNote && !equalStrPtr(in.WaitingNote, row.WaitingNote) {
+		return true
+	}
+	if in.SetParentItemID && !equalStrPtr(in.ParentItemID, row.ParentItemID) {
+		return true
+	}
+	if in.SetProjectID && !equalStrPtr(in.ProjectID, row.ProjectID) {
+		return true
+	}
+	if in.SetWorktreeID && !equalStrPtr(in.WorktreeID, row.WorktreeID) {
+		return true
+	}
+	if in.SetSessionID && !equalStrPtr(in.SessionID, row.SessionID) {
+		return true
+	}
+	if in.SetSwarmTaskID && !equalStrPtr(in.SwarmTaskID, row.SwarmTaskID) {
+		return true
+	}
+	return false
 }
 
 // DeleteItem deletes a work item; rejects with errno.Conflict (409) when open
@@ -832,7 +919,7 @@ func (s *Service) AddComment(ctx context.Context, itemID string, in CreateCommen
 		}
 		cp := *item
 		itemSnapshot = &cp
-		return touchWorkItemInTx(ctx, tx, item, now)
+		return touchWorkItemUpdatedAtInTx(ctx, tx, item, now)
 	}); err != nil {
 		return nil, err
 	}
@@ -1289,7 +1376,7 @@ func validateCreateWorkItem(in CreateInput) (string, Status, Priority, error) {
 }
 
 func validateUpdateWorkItem(in UpdateInput) error {
-	if in.ExpectedRevision < 1 {
+	if !in.AutoRevision && in.ExpectedRevision < 1 {
 		return errno.ValidationError.WithMessage("expected_revision must be >= 1.")
 	}
 	if in.Title != nil {
@@ -1459,6 +1546,26 @@ func touchWorkItemInTx(ctx context.Context, tx *query.Query, item *model.WorkIte
 		EntityID: item.ID,
 		Scope:    workItemScope(item),
 		Revision: &nextRev,
+		Patch:    workItemTouchedPatch{UpdatedAt: now},
+	}}, nil
+}
+
+// touchWorkItemUpdatedAtInTx refreshes updated_at and emits a change_events
+// update without incrementing work_items.revision (used for append-only
+// comments so concurrent optimistic-locked item edits do not spuriously conflict).
+func touchWorkItemUpdatedAtInTx(ctx context.Context, tx *query.Query, item *model.WorkItem, now string) ([]dal.OutboxEvent, error) {
+	if _, err := tx.WorkItem.WithContext(ctx).
+		Where(tx.WorkItem.ID.Eq(item.ID)).
+		UpdateSimple(tx.WorkItem.UpdatedAt.Value(now)); err != nil {
+		return nil, err
+	}
+	curRev := item.Revision
+	return []dal.OutboxEvent{{
+		Entity:   "work_item",
+		Action:   dal.ChangeActionUpdated,
+		EntityID: item.ID,
+		Scope:    workItemScope(item),
+		Revision: &curRev,
 		Patch:    workItemTouchedPatch{UpdatedAt: now},
 	}}, nil
 }

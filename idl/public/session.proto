@@ -316,6 +316,10 @@ message QueueItemView {
   int64 position = 10 [(api.go_tag) = 'json:"position"'];
   string created_at = 11 [(api.go_tag) = 'json:"created_at"'];
   string updated_at = 12 [(api.go_tag) = 'json:"updated_at"'];
+  optional string promote_outcome = 13;
+  optional bool live_steer_supported = 14;
+  optional bool active_run_interrupted = 15;
+  optional string dispatched_run_id = 16;
 }
 
 // SessionQueueListResponse returns pending queue entries for a session.
@@ -342,6 +346,8 @@ message DeleteSessionQueueItemRequest {
 message PromoteSessionQueueItemRequest {
   string sid = 1 [(api.path) = "sid"];
   string qid = 2 [(api.path) = "qid"];
+  optional bool interrupt = 3 [(api.query) = "interrupt"];
+  optional bool interrupt_active_run = 4 [(api.body) = "interrupt_active_run"];
 }
 
 // StopSessionRequest stops or cancels the active run on a session.

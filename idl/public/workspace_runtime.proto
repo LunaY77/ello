@@ -143,6 +143,11 @@ message TerminalSnapshotView {
   int32 attached_clients = 15 [(api.go_tag) = 'json:"attached_clients"'];
   string created_at = 16 [(api.go_tag) = 'json:"created_at"'];
   optional string exited_at = 17;
+  optional string lease_id = 18;
+  optional string lease_level = 19;
+  optional string bot_id = 20;
+  optional string session_id = 21;
+  repeated int32 listening_ports = 22 [(api.go_tag) = 'json:"listening_ports,omitempty"'];
 }
 
 // ListTerminalsRequest lists PTY terminals attached to a worktree.

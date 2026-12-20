@@ -474,6 +474,136 @@ func TestAll4InternalGitHubRoutesScopeAndOwnership(t *testing.T) {
 	if w := doReq(engine, "DELETE", "/internal/v1/github/watch-pr/"+watchView.WaitID, "", ut.Header{Key: "X-Test-Bot", Value: botA}); w.Code != 200 || !strings.Contains(w.Body.String(), `"state":"cancelled"`) {
 		t.Fatalf("owner DELETE watch-pr = %d (%s)", w.Code, w.Body.String())
 	}
+
+	// 5. Nonexistent --bot on watch-pr returns 404 RESOURCE_NOT_FOUND (not 403).
+	if w := doReq(engine, "POST", "/internal/v1/github/watch-pr", `{"subject":"LunaY77/ello#221","bot":"nonexistent-ghost-bot"}`,
+		jsonHdr(), ut.Header{Key: "X-Test-Bot", Value: botA},
+	); w.Code != 404 || !strings.Contains(w.Body.String(), `"error_code":"RESOURCE_NOT_FOUND"`) {
+		t.Fatalf("nonexistent --bot watch-pr = %d (%s), want 404 RESOURCE_NOT_FOUND", w.Code, w.Body.String())
+	}
+}
+
+func TestGitHubPerBotPolicyAndAuditLogs(t *testing.T) {
+	engine, db, _, _, _ := setupTestEngine(t)
+	botA := seedBot(t, db, "gh-allowed-bot")
+	botB := seedBot(t, db, "gh-denied-bot")
+	sessA := seedSession(t, db, botA)
+	sessB := seedSession(t, db, botB)
+
+	// 1. Default policy is mode="all" even before any GitHub connector row exists.
+	wGetDef := doReq(engine, "GET", "/v1/connectors/github/policy", "", authHdr("admin-token"))
+	if wGetDef.Code != 200 || !strings.Contains(wGetDef.Body.String(), `"mode":"all"`) {
+		t.Fatalf("default GET github policy = %d (%s)", wGetDef.Code, wGetDef.Body.String())
+	}
+
+	// 2. Under mode="all", both botA and botB succeed and generate allowed audit entries.
+	if w := doReq(engine, "GET", "/internal/v1/github/pr?ref=LunaY77/ello%23221", "",
+		ut.Header{Key: "X-Test-Bot", Value: botB}, ut.Header{Key: "X-Test-Session", Value: sessB},
+	); w.Code != 200 {
+		t.Fatalf("botB under mode=all = %d (%s)", w.Code, w.Body.String())
+	}
+
+	// 3. Switch policy to allowlist authorizing only botA (referenced by Bot name).
+	wPut := doReq(engine, "PUT", "/v1/connectors/github/policy", `{"mode":"allowlist","allowed_bot_ids":["gh-allowed-bot"]}`, authHdr("admin-token"), jsonHdr())
+	if wPut.Code != 200 || !strings.Contains(wPut.Body.String(), `"mode":"allowlist"`) || !strings.Contains(wPut.Body.String(), botA) {
+		t.Fatalf("PUT github policy = %d (%s)", wPut.Code, wPut.Body.String())
+	}
+
+	// Invalid mode rejected with 422.
+	if w := doReq(engine, "PUT", "/v1/connectors/github/policy", `{"mode":"invalid","allowed_bot_ids":[]}`, authHdr("admin-token"), jsonHdr()); w.Code != 422 {
+		t.Fatalf("invalid mode PUT github policy = %d, want 422", w.Code)
+	}
+
+	// 4. Allowed botA succeeds; denied botB is blocked with 403 GITHUB_BOT_FORBIDDEN across status/pr/watch-pr.
+	if w := doReq(engine, "GET", "/internal/v1/github/status", "",
+		ut.Header{Key: "X-Test-Bot", Value: botA}, ut.Header{Key: "X-Test-Session", Value: sessA},
+	); w.Code != 200 {
+		t.Fatalf("allowed botA status = %d (%s)", w.Code, w.Body.String())
+	}
+	for _, ep := range [][3]string{
+		{"GET", "/internal/v1/github/status", ""},
+		{"GET", "/internal/v1/github/pr?ref=LunaY77/ello%23221", ""},
+		{"POST", "/internal/v1/github/watch-pr", `{"subject":"LunaY77/ello#221"}`},
+	} {
+		hdrs := []ut.Header{
+			{Key: "X-Test-Bot", Value: botB},
+			{Key: "X-Test-Session", Value: sessB},
+		}
+		if ep[2] != "" {
+			hdrs = append(hdrs, jsonHdr())
+		}
+		w := doReq(engine, ep[0], ep[1], ep[2], hdrs...)
+		if w.Code != 403 || !strings.Contains(w.Body.String(), `"error_code":"GITHUB_BOT_FORBIDDEN"`) {
+			t.Fatalf("denied botB %s %s = %d (%s), want 403 GITHUB_BOT_FORBIDDEN", ep[0], ep[1], w.Code, w.Body.String())
+		}
+	}
+
+	// 5. Public GET /v1/connectors/audit-logs filters by outcome & paginates cleanly.
+	wDenied := doReq(engine, "GET", "/v1/connectors/audit-logs?kind=github&outcome=denied&limit=2", "", authHdr("admin-token"))
+	if wDenied.Code != 200 {
+		t.Fatalf("GET public audit logs = %d (%s)", wDenied.Code, wDenied.Body.String())
+	}
+	var page1 struct {
+		Items      []core.AuditLogView `json:"items"`
+		NextCursor *string             `json:"next_cursor"`
+		HasMore    bool                `json:"has_more"`
+	}
+	if err := json.Unmarshal(wDenied.Body.Bytes(), &page1); err != nil {
+		t.Fatalf("decode public audit page1: %v", err)
+	}
+	if len(page1.Items) != 2 || !page1.HasMore || page1.NextCursor == nil {
+		t.Fatalf("expected 2 denied items with has_more=true, got %+v", page1)
+	}
+	wPage2 := doReq(engine, "GET", "/v1/connectors/audit-logs?kind=github&outcome=denied&limit=2&cursor="+*page1.NextCursor, "", authHdr("admin-token"))
+	if wPage2.Code != 200 {
+		t.Fatalf("GET public audit logs page2 = %d (%s)", wPage2.Code, wPage2.Body.String())
+	}
+	var page2 struct {
+		Items   []core.AuditLogView `json:"items"`
+		HasMore bool                `json:"has_more"`
+	}
+	if err := json.Unmarshal(wPage2.Body.Bytes(), &page2); err != nil {
+		t.Fatalf("decode public audit page2: %v", err)
+	}
+	if len(page2.Items) != 1 || page2.HasMore {
+		t.Fatalf("expected 1 remaining denied item with has_more=false, got %+v", page2)
+	}
+
+	// 6. Internal GET /internal/v1/github/audit strictly scopes to caller scope.BotID.
+	wIntA := doReq(engine, "GET", "/internal/v1/github/audit", "", ut.Header{Key: "X-Test-Bot", Value: botA})
+	if wIntA.Code != 200 {
+		t.Fatalf("internal audit botA = %d (%s)", wIntA.Code, wIntA.Body.String())
+	}
+	var intAuditA struct {
+		OK    bool                `json:"ok"`
+		Items []core.AuditLogView `json:"items"`
+	}
+	if err := json.Unmarshal(wIntA.Body.Bytes(), &intAuditA); err != nil {
+		t.Fatalf("decode internal audit botA: %v", err)
+	}
+	if !intAuditA.OK || len(intAuditA.Items) != 1 || intAuditA.Items[0].BotID != botA {
+		t.Fatalf("botA internal audit leaked or missed entries: %+v", intAuditA)
+	}
+
+	wIntB := doReq(engine, "GET", "/internal/v1/github/audit?outcome=denied", "", ut.Header{Key: "X-Test-Bot", Value: botB})
+	if wIntB.Code != 200 {
+		t.Fatalf("internal audit botB = %d (%s)", wIntB.Code, wIntB.Body.String())
+	}
+	var intAuditB struct {
+		OK    bool                `json:"ok"`
+		Items []core.AuditLogView `json:"items"`
+	}
+	if err := json.Unmarshal(wIntB.Body.Bytes(), &intAuditB); err != nil {
+		t.Fatalf("decode internal audit botB: %v", err)
+	}
+	if !intAuditB.OK || len(intAuditB.Items) != 3 {
+		t.Fatalf("botB internal audit expected 3 denied entries, got %+v", intAuditB)
+	}
+	for _, it := range intAuditB.Items {
+		if it.BotID != botB || it.Outcome != "denied" {
+			t.Fatalf("botB internal audit returned unexpected entry: %+v", it)
+		}
+	}
 }
 
 func itoa(v int64) string {

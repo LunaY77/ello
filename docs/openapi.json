@@ -2877,6 +2877,85 @@
         ],
         "type": "string"
       },
+      "ConnectorAuditLogListResponse": {
+        "description": "ConnectorAuditLogListResponse returns keyset-paginated connector invocation audit entries.",
+        "properties": {
+          "has_more": {
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ConnectorAuditLogView"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "has_more",
+          "items"
+        ],
+        "type": "object"
+      },
+      "ConnectorAuditLogView": {
+        "description": "ConnectorAuditLogView represents one persisted connector invocation audit entry.",
+        "properties": {
+          "bot_id": {
+            "type": "string"
+          },
+          "bot_name": {
+            "type": "string"
+          },
+          "connector_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "connector_kind": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "operation": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "run_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "session_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "target_ref": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "bot_id",
+          "bot_name",
+          "connector_kind",
+          "created_at",
+          "detail",
+          "id",
+          "operation",
+          "outcome"
+        ],
+        "type": "object"
+      },
       "ConnectorBotACLEntryView": {
         "description": "ConnectorBotACLEntryView represents an authorized (connector_id, bot_id) binding.",
         "properties": {
@@ -5175,6 +5254,38 @@
           "unmerged"
         ],
         "type": "string"
+      },
+      "GitHubAccessPolicyView": {
+        "description": "GitHubAccessPolicyView describes the per-Bot GitHub credential access policy.",
+        "properties": {
+          "allowed_bot_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "connector_id": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string"
+          },
+          "revision": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "updated_at": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "allowed_bot_ids",
+          "connector_id",
+          "mode",
+          "revision",
+          "updated_at"
+        ],
+        "type": "object"
       },
       "GitHubAccountBinding": {
         "description": "GitHubAccountBinding binds a project to a specific GitHub host and account.",
@@ -8175,17 +8286,29 @@
       "QueueItemView": {
         "description": "QueueItemView represents one queued or steering input item.",
         "properties": {
+          "active_run_interrupted": {
+            "nullable": true,
+            "type": "boolean"
+          },
           "created_at": {
             "type": "string"
           },
           "delivery_mode": {
             "$ref": "#/components/schemas/QueueDeliveryMode"
           },
+          "dispatched_run_id": {
+            "nullable": true,
+            "type": "string"
+          },
           "id": {
             "type": "string"
           },
           "input_id": {
             "type": "string"
+          },
+          "live_steer_supported": {
+            "nullable": true,
+            "type": "boolean"
           },
           "parts": {
             "items": {
@@ -8197,6 +8320,10 @@
           "position": {
             "format": "int64",
             "type": "integer"
+          },
+          "promote_outcome": {
+            "nullable": true,
+            "type": "string"
           },
           "segments": {
             "items": {
@@ -8596,6 +8723,10 @@
             "format": "int64",
             "nullable": true,
             "type": "integer"
+          },
+          "force": {
+            "nullable": true,
+            "type": "boolean"
           },
           "kind": {
             "type": "string"
@@ -9933,6 +10064,10 @@
           "revision": {
             "type": "string"
           },
+          "sha256": {
+            "nullable": true,
+            "type": "string"
+          },
           "updated_at": {
             "type": "string"
           }
@@ -10247,6 +10382,10 @@
             "format": "int32",
             "type": "integer"
           },
+          "bot_id": {
+            "nullable": true,
+            "type": "string"
+          },
           "cols": {
             "format": "int32",
             "type": "integer"
@@ -10280,6 +10419,21 @@
           "id": {
             "type": "string"
           },
+          "lease_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "lease_level": {
+            "nullable": true,
+            "type": "string"
+          },
+          "listening_ports": {
+            "items": {
+              "format": "int32",
+              "type": "integer"
+            },
+            "type": "array"
+          },
           "pgid": {
             "format": "int32",
             "type": "integer"
@@ -10291,6 +10445,10 @@
           "rows": {
             "format": "int32",
             "type": "integer"
+          },
+          "session_id": {
+            "nullable": true,
+            "type": "string"
           },
           "shell": {
             "type": "string"
@@ -10895,6 +11053,21 @@
               }
             ],
             "nullable": true
+          }
+        },
+        "type": "object"
+      },
+      "UpdateGitHubPolicyRequest": {
+        "description": "UpdateGitHubPolicyRequest updates the per-Bot GitHub credential access policy.",
+        "properties": {
+          "allowed_bot_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "mode": {
+            "type": "string"
           }
         },
         "type": "object"
@@ -11811,6 +11984,12 @@
           "closed_at": {
             "nullable": true,
             "type": "string"
+          },
+          "comments": {
+            "items": {
+              "$ref": "#/components/schemas/WorkItemCommentView"
+            },
+            "type": "array"
           },
           "created_at": {
             "type": "string"
@@ -15010,6 +15189,125 @@
               }
             },
             "description": "Created"
+          }
+        },
+        "tags": [
+          "ConnectorService"
+        ]
+      }
+    },
+    "/v1/connectors/audit-logs": {
+      "get": {
+        "operationId": "ConnectorService_ListConnectorAuditLogs",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "kind",
+            "schema": {
+              "nullable": true,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cid",
+            "schema": {
+              "nullable": true,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "bot_id",
+            "schema": {
+              "nullable": true,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "outcome",
+            "schema": {
+              "nullable": true,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "nullable": true,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "format": "int32",
+              "nullable": true,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorAuditLogListResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "ConnectorService"
+        ]
+      }
+    },
+    "/v1/connectors/github/policy": {
+      "get": {
+        "operationId": "ConnectorService_GetGitHubPolicy",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GitHubAccessPolicyView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "ConnectorService"
+        ]
+      },
+      "put": {
+        "operationId": "ConnectorService_UpdateGitHubPolicy",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateGitHubPolicyRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GitHubAccessPolicyView"
+                }
+              }
+            },
+            "description": "OK"
           }
         },
         "tags": [
@@ -18256,6 +18554,22 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "interrupt",
+            "schema": {
+              "nullable": true,
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "interrupt_active_run",
+            "schema": {
+              "nullable": true,
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -20864,7 +21178,7 @@
       "name": "BotService"
     },
     {
-      "description": "ConnectorService exposes all 18 public external connector management,\n whitelist, Bot ACL, GitHub diagnostic, and HMAC webhook routes under /v1/connectors.",
+      "description": "ConnectorService exposes all 21 public external connector management,\n whitelist, Bot ACL, GitHub diagnostic, policy, audit, and HMAC webhook routes under /v1/connectors.",
       "name": "ConnectorService"
     },
     {

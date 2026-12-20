@@ -113,6 +113,17 @@ func (s *Service) SetRunCanceller(fn RunCanceller) {
 	}
 }
 
+// GetSoul reads a Bot's SOUL.md document, SHA-256 digest, and strong ETag.
+func (s *Service) GetSoul(ctx context.Context, botID string) (*memory.SoulDocument, error) {
+	return s.memory.ReadSoul(ctx, botID)
+}
+
+// PutSoul atomically updates a Bot's SOUL.md under base_sha256 optimistic
+// checking (or unconditional overwrite when force is true).
+func (s *Service) PutSoul(ctx context.Context, botID, content, expectedBaseSHA256 string, force bool) (*memory.SoulDocument, error) {
+	return s.memory.WriteSoulBySHA256(ctx, botID, content, expectedBaseSHA256, force)
+}
+
 // Create creates a new Bot with an immutable prefixed ULID, initializes its
 // sandboxed home directory + default SOUL.md/MEMORY.md via os.OpenRoot, and
 // atomically creates its unique Home Chat session + change_events Outbox.

@@ -2,7 +2,11 @@ package agentbridge
 
 import (
 	"context"
+	"fmt"
+	"mime"
 	"net/http"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -10,6 +14,7 @@ import (
 
 	bridgemodel "github.com/LunaY77/ello/server/biz/model/agentbridge"
 	"github.com/LunaY77/ello/server/biz/pack"
+	botmemory "github.com/LunaY77/ello/server/biz/service/bot/memory"
 	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
@@ -150,6 +155,19 @@ func (h *Handler) InternalUpdateWorkItem(ctx context.Context, c *app.RequestCont
 		WriteDomainError(c, err)
 		return
 	}
+	if fields.Has("title") && (fields.IsNull("title") || req.Title == nil || strings.TrimSpace(*req.Title) == "") {
+		WriteDomainError(c, errno.ValidationError.WithMessage("Work item title must not be empty."))
+		return
+	}
+	autoRevision := !fields.Has("expected_revision")
+	var expectedRev int64
+	if !autoRevision {
+		if fields.IsNull("expected_revision") || req.ExpectedRevision == nil || *req.ExpectedRevision < 1 {
+			WriteDomainError(c, errno.ValidationError.WithMessage("expected_revision must be >= 1 when provided."))
+			return
+		}
+		expectedRev = *req.ExpectedRevision
+	}
 	var ownerBotID *string
 	if rawOwner := firstNonEmptyStrPtr(req.Owner, req.OwnerBotId); rawOwner != nil {
 		resolved, rErr := h.items.ResolveOwnerBotID(ctx, *rawOwner)
@@ -170,7 +188,8 @@ func (h *Handler) InternalUpdateWorkItem(ctx context.Context, c *app.RequestCont
 		prioPtr = &pr
 	}
 	resp, err := h.items.InternalUpdateItem(ctx, *scope, req.GetItemId(), workitem.UpdateInput{
-		ExpectedRevision: req.GetExpectedRevision(),
+		ExpectedRevision: expectedRev,
+		AutoRevision:     autoRevision,
 		Title:            req.Title,
 		Description:      req.Description,
 		DoneMeans:        req.DoneMeans,
@@ -280,6 +299,177 @@ func (h *Handler) InternalShareWorkItem(ctx context.Context, c *app.RequestConte
 		return
 	}
 	pack.OK(c, resp)
+}
+
+// InternalUnshareWorkItem handles DELETE /internal/v1/items/:item_id/share/:bot_id.
+func (h *Handler) InternalUnshareWorkItem(ctx context.Context, c *app.RequestContext) {
+	scope, ok := requireCallerScope(ctx, c)
+	if !ok {
+		return
+	}
+	if h == nil || h.items == nil {
+		WriteInternalError(c, http.StatusServiceUnavailable, "WORK_ITEMS_UNAVAILABLE", "WorkItemService is not configured on internal bridge.", true, nil)
+		return
+	}
+	var req bridgemodel.InternalUnshareWorkItemRequest
+	if err := pack.Bind(c, &req); err != nil {
+		WriteDomainError(c, err)
+		return
+	}
+	botID, unshared, err := h.items.InternalUnshareItem(ctx, *scope, req.GetItemId(), req.GetBotId())
+	if err != nil {
+		WriteDomainError(c, err)
+		return
+	}
+	pack.OK(c, &bridgemodel.InternalUnshareWorkItemResponse{
+		Ok:       true,
+		ItemId:   req.GetItemId(),
+		BotId:    botID,
+		Unshared: unshared,
+	})
+}
+
+// InternalDeleteWorkItem handles DELETE /internal/v1/items/:item_id, strictly
+// restricted to work items originated by the calling Bot.
+func (h *Handler) InternalDeleteWorkItem(ctx context.Context, c *app.RequestContext) {
+	scope, ok := requireCallerScope(ctx, c)
+	if !ok {
+		return
+	}
+	if h == nil || h.items == nil {
+		WriteInternalError(c, http.StatusServiceUnavailable, "WORK_ITEMS_UNAVAILABLE", "WorkItemService is not configured on internal bridge.", true, nil)
+		return
+	}
+	var req bridgemodel.InternalDeleteWorkItemRequest
+	if err := pack.Bind(c, &req); err != nil {
+		WriteDomainError(c, err)
+		return
+	}
+	if err := h.items.InternalDeleteItem(ctx, *scope, req.GetItemId()); err != nil {
+		WriteDomainError(c, err)
+		return
+	}
+	pack.OK(c, &bridgemodel.InternalDeleteWorkItemResponse{
+		Ok:      true,
+		ItemId:  req.GetItemId(),
+		Deleted: true,
+	})
+}
+
+// InternalGetWorkItemAttachment handles GET /internal/v1/items/:item_id/attachments/:attachment_id.
+// Supports both JSON base64 responses (?encoding=base64) for CLI downloads over
+// loopback/UDS and raw RFC 9110 Range binary streaming after verifying caller
+// read visibility and os.OpenRoot path segment safety.
+func (h *Handler) InternalGetWorkItemAttachment(ctx context.Context, c *app.RequestContext) {
+	scope, ok := requireCallerScope(ctx, c)
+	if !ok {
+		return
+	}
+	if h == nil || h.items == nil {
+		WriteInternalError(c, http.StatusServiceUnavailable, "WORK_ITEMS_UNAVAILABLE", "WorkItemService is not configured on internal bridge.", true, nil)
+		return
+	}
+	var req bridgemodel.InternalGetWorkItemAttachmentRequest
+	if err := pack.Bind(c, &req); err != nil {
+		WriteDomainError(c, err)
+		return
+	}
+	itemID, err := botmemory.ValidateSafeSegment(req.GetItemId(), "item_id")
+	if err != nil {
+		WriteDomainError(c, err)
+		return
+	}
+	attID, err := botmemory.ValidateSafeSegment(req.GetAttachmentId(), "attachment_id")
+	if err != nil {
+		WriteDomainError(c, err)
+		return
+	}
+	if err := h.items.InternalCheckReadScope(ctx, *scope, itemID); err != nil {
+		WriteDomainError(c, err)
+		return
+	}
+	if strings.EqualFold(strings.TrimSpace(req.GetEncoding()), "base64") {
+		view, bErr := h.items.ReadAttachmentBase64(ctx, itemID, attID)
+		if bErr != nil {
+			WriteDomainError(c, bErr)
+			return
+		}
+		pack.OK(c, &bridgemodel.InternalWorkItemAttachmentResponse{
+			Ok:           true,
+			ItemId:       view.ItemID,
+			AttachmentId: view.Filename,
+			Filename:     view.Filename,
+			Uri:          view.URI,
+			ContentType:  view.ContentType,
+			SizeBytes:    view.SizeBytes,
+			DataBase64:   view.DataBase64,
+		})
+		return
+	}
+	res, err := h.items.OpenAttachmentRange(ctx, itemID+"/"+attID, req.GetRange())
+	if err != nil {
+		WriteDomainError(c, err)
+		return
+	}
+	writeInternalAttachmentStream(c, attID, res)
+}
+
+func writeInternalAttachmentStream(c *app.RequestContext, filename string, res *workitem.AttachmentRangeResult) {
+	ct := sanitizeInternalAttachmentContentType(filename, res.ContentType)
+	c.Response.Header.Set("Accept-Ranges", res.AcceptRanges)
+	c.Response.Header.Set("Content-Type", ct)
+	c.Response.Header.Set("ETag", res.ETag)
+	c.Response.Header.Set("X-Content-Type-Options", "nosniff")
+	c.Response.Header.Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, sanitizeHeaderFilename(filename)))
+	if res.ContentRange != "" {
+		c.Response.Header.Set("Content-Range", res.ContentRange)
+	}
+	if res.StatusCode == http.StatusRequestedRangeNotSatisfiable {
+		_ = res.Close()
+		c.Response.Header.Set("Content-Length", "0")
+		c.Status(http.StatusRequestedRangeNotSatisfiable)
+		return
+	}
+	c.Response.Header.Set("Content-Length", strconv.FormatInt(res.ContentLength, 10))
+	c.Status(res.StatusCode)
+	if res.Body == nil || res.ContentLength <= 0 {
+		_ = res.Close()
+		return
+	}
+	c.SetBodyStream(res.Body, int(res.ContentLength))
+}
+
+func sanitizeInternalAttachmentContentType(filename, contentType string) string {
+	ext := strings.ToLower(filepath.Ext(filename))
+	switch ext {
+	case ".svg", ".html", ".htm", ".xhtml", ".xml", ".js", ".mjs":
+		return "application/octet-stream"
+	}
+	mediaType, _, err := mime.ParseMediaType(contentType)
+	if err != nil || mediaType == "" {
+		return "application/octet-stream"
+	}
+	lower := strings.ToLower(mediaType)
+	if strings.Contains(lower, "svg") || strings.Contains(lower, "html") ||
+		strings.Contains(lower, "javascript") || strings.HasSuffix(lower, "/xml") ||
+		strings.HasSuffix(lower, "+xml") {
+		return "application/octet-stream"
+	}
+	return contentType
+}
+
+func sanitizeHeaderFilename(filename string) string {
+	var b strings.Builder
+	for _, r := range filename {
+		if r < 0x20 || r == 0x7f || r == '"' || r == '\\' || r == '/' || r == ';' {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	if b.Len() == 0 {
+		return "attachment"
+	}
+	return b.String()
 }
 
 func firstNonEmptyStrPtr(a, b *string) *string {

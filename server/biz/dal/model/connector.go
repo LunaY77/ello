@@ -88,3 +88,25 @@ type OutboxItem struct {
 func (OutboxItem) TableName() string {
 	return "outbox_items"
 }
+
+// ConnectorAuditLog represents a persisted connector invocation audit entry
+// recorded in connector_audit_logs.
+type ConnectorAuditLog struct {
+	ID            string  `gorm:"column:id;primaryKey"`
+	ConnectorID   *string `gorm:"column:connector_id"`
+	ConnectorKind string  `gorm:"column:connector_kind;not null"`
+	BotID         string  `gorm:"column:bot_id;not null"`
+	BotName       string  `gorm:"column:bot_name;not null;default:''"`
+	SessionID     *string `gorm:"column:session_id"`
+	RunID         *string `gorm:"column:run_id"`
+	Operation     string  `gorm:"column:operation;not null"`
+	TargetRef     *string `gorm:"column:target_ref"`
+	Outcome       string  `gorm:"column:outcome;not null"`
+	Detail        string  `gorm:"column:detail;not null;default:''"`
+	CreatedAt     string  `gorm:"column:created_at;not null"`
+}
+
+// TableName returns the SQLite table name for ConnectorAuditLog.
+func (ConnectorAuditLog) TableName() string {
+	return "connector_audit_logs"
+}

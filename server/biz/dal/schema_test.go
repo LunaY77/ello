@@ -19,9 +19,9 @@ import (
 	"github.com/LunaY77/ello/server/pkg/constants"
 )
 
-// expected43Tables lists all 43 canonical Ello control-plane SQLite tables
-// after migration 00004 drops the unused page_annotations table.
-var expected43Tables = []string{
+// expected44Tables lists all 44 canonical Ello control-plane SQLite tables
+// after migration 00005 adds connector_audit_logs.
+var expected44Tables = []string{
 	"app_settings",
 	"bot_folders",
 	"bot_messages",
@@ -31,6 +31,7 @@ var expected43Tables = []string{
 	"browser_tabs",
 	"change_events",
 	"code_comments",
+	"connector_audit_logs",
 	"connector_bot_acl",
 	"connector_routes",
 	"connector_whitelist",
@@ -67,12 +68,12 @@ var expected43Tables = []string{
 	"worktrees",
 }
 
-// TestMigration43TablesUpDownRoundTripAndColumnAlignment validates:
-// 1. Exactly the 43 canonical tables exist (and page_annotations has been dropped).
+// TestMigration44TablesUpDownRoundTripAndColumnAlignment validates:
+// 1. Exactly the 44 canonical tables exist (including connector_audit_logs).
 // 2. Every GORM entity in model.AllModels() matches SQLite PRAGMA table_info columns 1:1.
 // 3. PRAGMA foreign_key_check reports 0 violations.
-// 4. goose Down cleanly drops all tables and goose Up cleanly restores the 43 tables.
-func TestMigration43TablesUpDownRoundTripAndColumnAlignment(t *testing.T) {
+// 4. goose Down cleanly drops all tables and goose Up cleanly restores the 44 tables.
+func TestMigration44TablesUpDownRoundTripAndColumnAlignment(t *testing.T) {
 	ctx := context.Background()
 	pair, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
 	if err != nil {
@@ -83,17 +84,17 @@ func TestMigration43TablesUpDownRoundTripAndColumnAlignment(t *testing.T) {
 	}()
 
 	gotTables := listUserTables(ctx, t, pair.WriterSQL())
-	if len(gotTables) != 43 {
-		t.Fatalf("expected exactly 43 tables, got %d: %v", len(gotTables), gotTables)
+	if len(gotTables) != 44 {
+		t.Fatalf("expected exactly 44 tables, got %d: %v", len(gotTables), gotTables)
 	}
-	if strings.Join(gotTables, ",") != strings.Join(expected43Tables, ",") {
-		t.Fatalf("table set mismatch:\ngot:  %v\nwant: %v", gotTables, expected43Tables)
+	if strings.Join(gotTables, ",") != strings.Join(expected44Tables, ",") {
+		t.Fatalf("table set mismatch:\ngot:  %v\nwant: %v", gotTables, expected44Tables)
 	}
 
 	// Verify 1:1 column alignment between model.AllModels() and SQLite PRAGMA table_info.
 	allModels := model.AllModels()
-	if len(allModels) != 43 {
-		t.Fatalf("expected 43 models in model.AllModels(), got %d", len(allModels))
+	if len(allModels) != 44 {
+		t.Fatalf("expected 44 models in model.AllModels(), got %d", len(allModels))
 	}
 	for _, m := range allModels {
 		tabler, ok := m.(schema.Tabler)
@@ -112,10 +113,10 @@ func TestMigration43TablesUpDownRoundTripAndColumnAlignment(t *testing.T) {
 		t.Fatalf("PRAGMA foreign_key_check failed after initial Up: %v", err)
 	}
 
-	// Verify all 43 tables enforce NOT NULL on every primary key column
+	// Verify all 44 tables enforce NOT NULL on every primary key column
 	// (preventing SQLite's default nullable TEXT PRIMARY KEY footgun) and
 	// reject inserting NULL into app_settings.key.
-	for _, tbl := range expected43Tables {
+	for _, tbl := range expected44Tables {
 		assertPrimaryKeysNotNull(ctx, t, pair.WriterSQL(), tbl)
 	}
 	if _, nullErr := pair.WriterSQL().ExecContext(
@@ -134,12 +135,12 @@ func TestMigration43TablesUpDownRoundTripAndColumnAlignment(t *testing.T) {
 		t.Fatalf("expected 0 user tables after MigrateDown, got %v", afterDown)
 	}
 
-	// Verify goose Up restores all 43 tables cleanly.
+	// Verify goose Up restores all 44 tables cleanly.
 	if err := dal.MigrateUp(ctx, pair.WriterSQL()); err != nil {
 		t.Fatalf("re-MigrateUp failed: %v", err)
 	}
 	afterReUp := listUserTables(ctx, t, pair.WriterSQL())
-	if strings.Join(afterReUp, ",") != strings.Join(expected43Tables, ",") {
+	if strings.Join(afterReUp, ",") != strings.Join(expected44Tables, ",") {
 		t.Fatalf("table set mismatch after Down->Up round-trip: %v", afterReUp)
 	}
 	if err := dal.VerifyForeignKeys(ctx, pair.WriterSQL()); err != nil {
@@ -147,10 +148,10 @@ func TestMigration43TablesUpDownRoundTripAndColumnAlignment(t *testing.T) {
 	}
 }
 
-// TestAll43TablesCRUDAndConstraints inserts valid rows into all 43 tables via
+// TestAll44TablesCRUDAndConstraints inserts valid rows into all 44 tables via
 // generated gorm/gen DAOs, checks PRAGMA foreign_key_check == 0, and verifies
 // critical CHECK, UNIQUE, partial unique index, and FK ON DELETE constraints.
-func TestAll43TablesCRUDAndConstraints(t *testing.T) {
+func TestAll44TablesCRUDAndConstraints(t *testing.T) {
 	ctx := context.Background()
 	pair, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
 	if err != nil {
@@ -260,11 +261,17 @@ func TestAll43TablesCRUDAndConstraints(t *testing.T) {
 		CreatedAt: now, UpdatedAt: now,
 	}))
 
-	// 4. inbox_items
-	must("inbox_items", q.InboxItem.WithContext(ctx).Create(&model.InboxItem{
-		ID: inbID, Kind: "cmd", BotID: botID, SessionID: &sessID, RunID: &runID,
-		Title: "Approve command", PayloadJSON: `{"cmd":"go test"}`, CreatedAt: now,
-	}))
+	// 4. inbox_items (including soul_edit added in migration 00005)
+	must("inbox_items", q.InboxItem.WithContext(ctx).Create(
+		&model.InboxItem{
+			ID: inbID, Kind: "cmd", BotID: botID, SessionID: &sessID, RunID: &runID,
+			Title: "Approve command", PayloadJSON: `{"cmd":"go test"}`, CreatedAt: now,
+		},
+		&model.InboxItem{
+			ID: constants.MustNewPrefixedID(constants.PrefixInboxItem), Kind: "soul_edit", BotID: botID, SessionID: &sessID, RunID: &runID,
+			Title: "Approve SOUL.md edit", PayloadJSON: `{"bot_id":"` + botID + `"}`, CreatedAt: now,
+		},
+	))
 
 	// 5. swarm & work_items & worktree_leases
 	must("swarm_tasks", q.SwarmTask.WithContext(ctx).Create(&model.SwarmTask{
@@ -335,6 +342,12 @@ func TestAll43TablesCRUDAndConstraints(t *testing.T) {
 		ID: obxID, ConnectorID: connID, PeerID: "U123", SessionID: &sessID, RunID: &runID,
 		Kind: "reply", IdemKey: "obx-idem-1", PayloadJSON: `{"text":"ok"}`, CreatedAt: now, UpdatedAt: now,
 	}))
+	auditTarget := "LunaY77/ello#354"
+	must("connector_audit_logs", q.ConnectorAuditLog.WithContext(ctx).Create(&model.ConnectorAuditLog{
+		ID: constants.MustNewPrefixedID("caud_"), ConnectorID: &connID, ConnectorKind: "github",
+		BotID: botID, BotName: "Developer", SessionID: &sessID, RunID: &runID,
+		Operation: "pr.view", TargetRef: &auditTarget, Outcome: "allowed", Detail: "ok", CreatedAt: now,
+	}))
 
 	// 7. workflows, workflow_runs, once_waits
 	must("workflows", q.Workflow.WithContext(ctx).Create(&model.Workflow{
@@ -387,8 +400,8 @@ func TestAll43TablesCRUDAndConstraints(t *testing.T) {
 		Key: "theme", ValueJSON: `"dark"`, Revision: 1, UpdatedAt: now,
 	}))
 
-	// Verify every single one of the 43 tables has >= 1 row via ReaderDB and 0 FK violations.
-	for _, tbl := range expected43Tables {
+	// Verify every single one of the 44 tables has >= 1 row via ReaderDB and 0 FK violations.
+	for _, tbl := range expected44Tables {
 		var count int64
 		if err := pair.ReaderDB.WithContext(ctx).Raw(fmt.Sprintf("SELECT COUNT(*) FROM %s", tbl)).Scan(&count).Error; err != nil {
 			t.Fatalf("count rows in %s: %v", tbl, err)
@@ -398,7 +411,7 @@ func TestAll43TablesCRUDAndConstraints(t *testing.T) {
 		}
 	}
 	if err := dal.VerifyForeignKeys(ctx, pair.WriterSQL()); err != nil {
-		t.Fatalf("PRAGMA foreign_key_check failed with populated 43 tables: %v", err)
+		t.Fatalf("PRAGMA foreign_key_check failed with populated 44 tables: %v", err)
 	}
 
 	// Verify partial unique index uq_sessions_bot_home blocks a second unarchived home session for botID.
@@ -495,6 +508,15 @@ func TestAll43TablesCRUDAndConstraints(t *testing.T) {
 				return q.GitHubObjectSnapshot.WithContext(ctx).Create(&model.GitHubObjectSnapshot{
 					ID: constants.MustNewPrefixedID(constants.PrefixGitHubSnapshot), Owner: "o", Repo: "r",
 					Number: 0, SyncedAt: now, UpdatedAt: now,
+				})
+			},
+		},
+		{
+			name: "connector_audit_logs invalid outcome",
+			fn: func() error {
+				return q.ConnectorAuditLog.WithContext(ctx).Create(&model.ConnectorAuditLog{
+					ID: constants.MustNewPrefixedID("caud_"), ConnectorKind: "github",
+					BotID: botID, BotName: "Developer", Operation: "status", Outcome: "unknown", CreatedAt: now,
 				})
 			},
 		},
@@ -628,7 +650,7 @@ func listModelColumns(m any) []string {
 	return cols
 }
 
-// Verify that generated query.Query exposes all 43 table accessors via compilation.
+// Verify that generated query.Query exposes all 44 table accessors via compilation.
 var _ = func(q *query.Query) {
 	_ = q.AppSetting
 	_ = q.BotFolder
@@ -639,6 +661,7 @@ var _ = func(q *query.Query) {
 	_ = q.BrowserTab
 	_ = q.ChangeEvent
 	_ = q.CodeComment
+	_ = q.ConnectorAuditLog
 	_ = q.ConnectorBotACL
 	_ = q.ConnectorRoute
 	_ = q.ConnectorWhitelist

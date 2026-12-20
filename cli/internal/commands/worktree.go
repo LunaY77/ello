@@ -52,6 +52,12 @@ func newWorktreeListCmd(rt *cliRuntime) *cobra.Command {
 					return err
 				}
 				if resolvedProjectID == "" && creds.Headers["X-Ello-Project-Id"] == "" {
+					if rt.resolvePublicToken(cmd) == "" {
+						// Scoped Agent Run without public credentials: resolve visible
+						// projects over the internal bridge (GET /internal/v1/projects)
+						// so unbound sessions never fail with 401 MISSING_AUTH.
+						return listVisibleWorktreesViaBridge(cmd, rt, client, hideBotWorkspaces, cursor, limit, hint)
+					}
 					autoID, err := resolveSingleProjectID(cmd, rt, hint)
 					if err != nil {
 						return err
@@ -68,7 +74,7 @@ func newWorktreeListCmd(rt *cliRuntime) *cobra.Command {
 					return rt.failAPI(err, hint)
 				}
 				if rt.isJSON() {
-					return rt.printer().WriteJSON(resp)
+					return rt.writeJSONOK(resp)
 				}
 				return renderMapOrJSON(rt, resp.Data, "project_id", "count")
 			}
@@ -94,7 +100,7 @@ func newWorktreeListCmd(rt *cliRuntime) *cobra.Command {
 				return rt.failAPI(err, hint)
 			}
 			if rt.isJSON() {
-				return rt.printer().WriteJSON(resp)
+				return rt.writeJSONOK(resp)
 			}
 			rows := make([][]string, 0, len(resp.Items))
 			for _, wt := range resp.Items {
@@ -114,6 +120,87 @@ func newWorktreeListCmd(rt *cliRuntime) *cobra.Command {
 	cmd.Flags().StringVar(&cursor, "cursor", "", "Pagination cursor")
 	cmd.Flags().Int32Var(&limit, "limit", 50, "Maximum worktrees to return (1-200)")
 	return cmd
+}
+
+func listVisibleWorktreesViaBridge(
+	cmd *cobra.Command,
+	rt *cliRuntime,
+	client *api.Client,
+	hideBotWorkspaces bool,
+	cursor string,
+	limit int32,
+	hint string,
+) error {
+	projResp, err := client.InternalListProjects(cmd.Context(), &api.InternalListProjectsRequest{Limit: 100})
+	if err != nil {
+		return rt.failAPI(err, hint)
+	}
+	if len(projResp.Items) == 0 {
+		out := map[string]any{
+			"ok": true,
+			"data": map[string]any{
+				"items":    []any{},
+				"projects": []any{},
+				"count":    0,
+			},
+		}
+		if rt.isJSON() {
+			return rt.printer().WriteJSON(out)
+		}
+		return rt.printer().WriteKV([][2]string{{"PROJECTS", "0"}, {"WORKTREES", "0"}})
+	}
+	if len(projResp.Items) == 1 {
+		resp, lErr := client.InternalListWorktrees(cmd.Context(), &api.InternalListWorktreesRequest{
+			ProjectId:         projResp.Items[0].Id,
+			HideBotWorkspaces: hideBotWorkspaces,
+			Cursor:            cursor,
+			Limit:             limit,
+		})
+		if lErr != nil {
+			return rt.failAPI(lErr, hint)
+		}
+		if rt.isJSON() {
+			return rt.writeJSONOK(resp)
+		}
+		return renderMapOrJSON(rt, resp.Data, "project_id", "count")
+	}
+
+	allItems := make([]any, 0)
+	projectSummaries := make([]map[string]string, 0, len(projResp.Items))
+	for _, p := range projResp.Items {
+		projectSummaries = append(projectSummaries, map[string]string{
+			"id":          p.Id,
+			"name":        p.Name,
+			"root_path":   p.RootPath,
+			"access_role": p.AccessRole,
+		})
+		wtResp, lErr := client.InternalListWorktrees(cmd.Context(), &api.InternalListWorktreesRequest{
+			ProjectId:         p.Id,
+			HideBotWorkspaces: hideBotWorkspaces,
+			Limit:             limit,
+		})
+		if lErr != nil {
+			return rt.failAPI(lErr, hint)
+		}
+		if items, ok := wtResp.Data["items"].([]any); ok {
+			allItems = append(allItems, items...)
+		}
+	}
+	agg := map[string]any{
+		"ok": true,
+		"data": map[string]any{
+			"projects": projectSummaries,
+			"items":    allItems,
+			"count":    len(allItems),
+		},
+	}
+	if rt.isJSON() {
+		return rt.printer().WriteJSON(agg)
+	}
+	return rt.printer().WriteKV([][2]string{
+		{"PROJECTS", fmt.Sprintf("%d", len(projectSummaries))},
+		{"WORKTREES", fmt.Sprintf("%d", len(allItems))},
+	})
 }
 
 // resolveSingleProjectID queries GET /v1/projects when --project is omitted
@@ -208,7 +295,7 @@ func newWorktreeCreateCmd(rt *cliRuntime) *cobra.Command {
 				return rt.failAPI(err, hint)
 			}
 			if rt.isJSON() {
-				return rt.printer().WriteJSON(resp)
+				return rt.writeJSONOK(resp)
 			}
 			return renderMapOrJSON(rt, resp.Data, "worktree_id", "branch", "path")
 		},
@@ -251,7 +338,7 @@ func newWorktreeReleaseCmd(rt *cliRuntime) *cobra.Command {
 				return rt.failAPI(err, hint)
 			}
 			if rt.isJSON() {
-				return rt.printer().WriteJSON(resp)
+				return rt.writeJSONOK(resp)
 			}
 			return renderMapOrJSON(rt, resp.Data, "worktree_id", "released", "deleted")
 		},
@@ -302,7 +389,7 @@ func newWorktreeHandoverCmd(rt *cliRuntime) *cobra.Command {
 				return rt.failAPI(err, hint)
 			}
 			if rt.isJSON() {
-				return rt.printer().WriteJSON(resp)
+				return rt.writeJSONOK(resp)
 			}
 			return renderMapOrJSON(rt, resp.Data, "worktree_id", "target_bot_id", "status")
 		},

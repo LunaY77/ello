@@ -27,6 +27,7 @@ var (
 	ChangeEvent           *changeEvent
 	CodeComment           *codeComment
 	Connector             *connector
+	ConnectorAuditLog     *connectorAuditLog
 	ConnectorBotACL       *connectorBotACL
 	ConnectorRoute        *connectorRoute
 	ConnectorWhitelist    *connectorWhitelist
@@ -74,6 +75,7 @@ func SetDefault(db *gorm.DB, opts ...gen.DOOption) {
 	ChangeEvent = &Q.ChangeEvent
 	CodeComment = &Q.CodeComment
 	Connector = &Q.Connector
+	ConnectorAuditLog = &Q.ConnectorAuditLog
 	ConnectorBotACL = &Q.ConnectorBotACL
 	ConnectorRoute = &Q.ConnectorRoute
 	ConnectorWhitelist = &Q.ConnectorWhitelist
@@ -122,6 +124,7 @@ func Use(db *gorm.DB, opts ...gen.DOOption) *Query {
 		ChangeEvent:           newChangeEvent(db, opts...),
 		CodeComment:           newCodeComment(db, opts...),
 		Connector:             newConnector(db, opts...),
+		ConnectorAuditLog:     newConnectorAuditLog(db, opts...),
 		ConnectorBotACL:       newConnectorBotACL(db, opts...),
 		ConnectorRoute:        newConnectorRoute(db, opts...),
 		ConnectorWhitelist:    newConnectorWhitelist(db, opts...),
@@ -171,6 +174,7 @@ type Query struct {
 	ChangeEvent           changeEvent
 	CodeComment           codeComment
 	Connector             connector
+	ConnectorAuditLog     connectorAuditLog
 	ConnectorBotACL       connectorBotACL
 	ConnectorRoute        connectorRoute
 	ConnectorWhitelist    connectorWhitelist
@@ -223,6 +227,7 @@ func (q *Query) clone(db *gorm.DB) *Query {
 		ChangeEvent:           q.ChangeEvent.clone(db),
 		CodeComment:           q.CodeComment.clone(db),
 		Connector:             q.Connector.clone(db),
+		ConnectorAuditLog:     q.ConnectorAuditLog.clone(db),
 		ConnectorBotACL:       q.ConnectorBotACL.clone(db),
 		ConnectorRoute:        q.ConnectorRoute.clone(db),
 		ConnectorWhitelist:    q.ConnectorWhitelist.clone(db),
@@ -280,6 +285,7 @@ func (q *Query) ReplaceDB(db *gorm.DB) *Query {
 		ChangeEvent:           q.ChangeEvent.replaceDB(db),
 		CodeComment:           q.CodeComment.replaceDB(db),
 		Connector:             q.Connector.replaceDB(db),
+		ConnectorAuditLog:     q.ConnectorAuditLog.replaceDB(db),
 		ConnectorBotACL:       q.ConnectorBotACL.replaceDB(db),
 		ConnectorRoute:        q.ConnectorRoute.replaceDB(db),
 		ConnectorWhitelist:    q.ConnectorWhitelist.replaceDB(db),
@@ -327,6 +333,7 @@ type queryCtx struct {
 	ChangeEvent           IChangeEventDo
 	CodeComment           ICodeCommentDo
 	Connector             IConnectorDo
+	ConnectorAuditLog     IConnectorAuditLogDo
 	ConnectorBotACL       IConnectorBotACLDo
 	ConnectorRoute        IConnectorRouteDo
 	ConnectorWhitelist    IConnectorWhitelistDo
@@ -374,6 +381,7 @@ func (q *Query) WithContext(ctx context.Context) *queryCtx {
 		ChangeEvent:           q.ChangeEvent.WithContext(ctx),
 		CodeComment:           q.CodeComment.WithContext(ctx),
 		Connector:             q.Connector.WithContext(ctx),
+		ConnectorAuditLog:     q.ConnectorAuditLog.WithContext(ctx),
 		ConnectorBotACL:       q.ConnectorBotACL.WithContext(ctx),
 		ConnectorRoute:        q.ConnectorRoute.WithContext(ctx),
 		ConnectorWhitelist:    q.ConnectorWhitelist.WithContext(ctx),

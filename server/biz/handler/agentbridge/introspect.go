@@ -385,7 +385,7 @@ func (h *Handler) scanSessionForOffer(
 		return nil, false, nil
 	}
 
-	status := offerMeta.Status
+	rawStatusVal := offerMeta.Status
 	createdBotID := offerMeta.CreatedBotID
 	var (
 		createdBotName *string
@@ -393,7 +393,7 @@ func (h *Handler) scanSessionForOffer(
 	)
 	if resolvedMeta != nil {
 		if strings.TrimSpace(resolvedMeta.Status) != "" {
-			status = resolvedMeta.Status
+			rawStatusVal = resolvedMeta.Status
 		}
 		if resolvedMeta.CreatedBotID != nil {
 			createdBotID = resolvedMeta.CreatedBotID
@@ -413,6 +413,36 @@ func (h *Handler) scanSessionForOffer(
 		}
 	}
 
+	status, rawStatus := normalizeInternalOfferStatus(rawStatusVal)
+	return h.buildInternalOfferStatusView(sessionID, offerMeta, status, rawStatus, createdBotID, createdBotName, resolvedAt), true, nil
+}
+
+func normalizeInternalOfferStatus(raw string) (canonical string, rawAlias *string) {
+	clean := strings.ToLower(strings.TrimSpace(raw))
+	switch clean {
+	case "", "pending":
+		return "pending", nil
+	case "accepted":
+		alias := "accepted"
+		return "created", &alias
+	case "created":
+		return "created", nil
+	case "dismissed":
+		return "dismissed", nil
+	case "cancelled", "canceled":
+		return "cancelled", nil
+	default:
+		return clean, nil
+	}
+}
+
+func (h *Handler) buildInternalOfferStatusView(
+	sessionID string,
+	offerMeta *OfferNoticeMeta,
+	status string,
+	rawStatus *string,
+	createdBotID, createdBotName, resolvedAt *string,
+) *bridgemodel.InternalBotOfferStatusResponse {
 	p := offerMeta.Proposal
 	return &bridgemodel.InternalBotOfferStatusResponse{
 		OfferId:         offerMeta.OfferID,
@@ -442,5 +472,191 @@ func (h *Handler) scanSessionForOffer(
 		CreatedBotName: createdBotName,
 		OfferedAt:      offerMeta.OfferedAt,
 		ResolvedAt:     resolvedAt,
-	}, true, nil
+		RawStatus:      rawStatus,
+	}
+}
+
+// InternalListBotOffers handles GET /internal/v1/bots/offers, listing inline
+// Bot creation offers proposed in the caller's session ordered newest-first.
+func (h *Handler) InternalListBotOffers(ctx context.Context, c *app.RequestContext) {
+	scope, ok := requireCallerScope(ctx, c)
+	if !ok {
+		return
+	}
+	if h == nil || h.sessions == nil {
+		WriteInternalError(c, http.StatusServiceUnavailable, "BOT_OFFER_PORT_UNAVAILABLE", "Session service is not configured on internal bridge.", true, nil)
+		return
+	}
+	var req bridgemodel.InternalListBotOffersRequest
+	if err := pack.Bind(c, &req); err != nil {
+		WriteDomainError(c, err)
+		return
+	}
+	limit, err := boundedInt("limit", req.Limit, 50, 1, 200)
+	if err != nil {
+		WriteDomainError(c, err)
+		return
+	}
+	filterStatus := strings.ToLower(strings.TrimSpace(req.GetStatus()))
+	if filterStatus == "accepted" {
+		filterStatus = "created"
+	}
+	if filterStatus != "" && filterStatus != "all" &&
+		filterStatus != "pending" && filterStatus != "created" &&
+		filterStatus != "dismissed" && filterStatus != "cancelled" {
+		WriteDomainError(c, errno.ValidationError.WithMessage(
+			fmt.Sprintf("Invalid offer status filter %q (allowed: pending, created, dismissed, cancelled, all).", req.GetStatus()),
+		))
+		return
+	}
+
+	items, err := h.listSessionOffers(ctx, scope.SessionID, filterStatus, limit)
+	if err != nil {
+		WriteDomainError(c, err)
+		return
+	}
+	pack.OK(c, &bridgemodel.InternalListBotOffersResponse{
+		Ok:    true,
+		Items: items,
+	})
+}
+
+func (h *Handler) listSessionOffers(
+	ctx context.Context,
+	sessionID, filterStatus string,
+	limit int,
+) ([]*bridgemodel.InternalBotOfferStatusResponse, error) {
+	if strings.TrimSpace(sessionID) == "" {
+		return []*bridgemodel.InternalBotOfferStatusResponse{}, nil
+	}
+	order := make([]string, 0)
+	offersByID := make(map[string]*OfferNoticeMeta)
+	resolvedByID := make(map[string]*OfferResolvedNoticeMeta)
+	cursor := ""
+	for range 20 {
+		page, err := h.sessions.ListRecords(ctx, sessionID, sessionsvc.RecordsRequest{
+			Branch: sessionsvc.RecordBranchAll,
+			Cursor: cursor,
+			Limit:  200,
+		})
+		if err != nil {
+			return nil, err
+		}
+		for _, rec := range page.Items {
+			if string(rec.Kind) != systemNoticeRecordKind || len(rec.Data) == 0 {
+				continue
+			}
+			var env NoticeRecordEnvelope
+			if uErr := json.Unmarshal(rec.Data, &env); uErr != nil {
+				continue
+			}
+			switch env.Code {
+			case sessionsvc.BotCreateOfferCode:
+				var m OfferNoticeMeta
+				if json.Unmarshal(env.Metadata, &m) == nil && m.OfferID != "" {
+					cp := m
+					if _, exists := offersByID[m.OfferID]; !exists {
+						order = append(order, m.OfferID)
+					}
+					offersByID[m.OfferID] = &cp
+				}
+			case sessionsvc.BotCreateOfferResolvedCode:
+				var rm OfferResolvedNoticeMeta
+				if json.Unmarshal(env.Metadata, &rm) == nil && rm.OfferID != "" {
+					cp := rm
+					resolvedByID[rm.OfferID] = &cp
+				}
+			}
+		}
+		if !page.HasMore || page.NextCursor == nil || *page.NextCursor == "" {
+			break
+		}
+		cursor = *page.NextCursor
+	}
+
+	out := make([]*bridgemodel.InternalBotOfferStatusResponse, 0, len(order))
+	for i := len(order) - 1; i >= 0; i-- {
+		oid := order[i]
+		om := offersByID[oid]
+		rm := resolvedByID[oid]
+		rawStatusVal := om.Status
+		createdBotID := om.CreatedBotID
+		var createdBotName, resolvedAt *string
+		if rm != nil {
+			if strings.TrimSpace(rm.Status) != "" {
+				rawStatusVal = rm.Status
+			}
+			if rm.CreatedBotID != nil {
+				createdBotID = rm.CreatedBotID
+			}
+			if rm.CreatedBotName != nil {
+				createdBotName = rm.CreatedBotName
+			}
+			if strings.TrimSpace(rm.ResolvedAt) != "" {
+				ra := rm.ResolvedAt
+				resolvedAt = &ra
+			}
+		}
+		if createdBotID != nil && *createdBotID != "" && createdBotName == nil && h.bots != nil {
+			if bView, bErr := h.bots.Get(ctx, *createdBotID); bErr == nil && bView != nil {
+				n := bView.Name
+				createdBotName = &n
+			}
+		}
+		status, rawAlias := normalizeInternalOfferStatus(rawStatusVal)
+		if filterStatus != "" && filterStatus != "all" && status != filterStatus {
+			continue
+		}
+		out = append(out, h.buildInternalOfferStatusView(sessionID, om, status, rawAlias, createdBotID, createdBotName, resolvedAt))
+		if len(out) >= limit {
+			break
+		}
+	}
+	return out, nil
+}
+
+// InternalCancelBotOffer handles POST /internal/v1/bots/offers/:offer_id/cancel.
+func (h *Handler) InternalCancelBotOffer(ctx context.Context, c *app.RequestContext) {
+	scope, ok := requireCallerScope(ctx, c)
+	if !ok {
+		return
+	}
+	type botOfferCanceller interface {
+		CancelBotOffer(ctx context.Context, sessionID, offerID, callerBotID, reason string) (*sessionsvc.ResolveBotOfferResponse, error)
+	}
+	canceller, ok := h.botOffers.(botOfferCanceller)
+	if !ok || canceller == nil {
+		WriteInternalError(c, http.StatusServiceUnavailable, "BOT_OFFER_PORT_UNAVAILABLE", "Bot offer cancellation is not configured on internal bridge.", true, nil)
+		return
+	}
+	var req bridgemodel.InternalCancelBotOfferRequest
+	if _, err := pack.BindOptional(c, &req); err != nil {
+		WriteDomainError(c, err)
+		return
+	}
+	offerID := strings.TrimSpace(req.GetOfferId())
+	if offerID == "" {
+		WriteDomainError(c, errno.ValidationError.WithMessage("offer_id must not be empty."))
+		return
+	}
+	reason := ""
+	if req.Reason != nil {
+		reason = strings.TrimSpace(*req.Reason)
+	}
+	if _, err := canceller.CancelBotOffer(ctx, scope.SessionID, offerID, scope.BotID, reason); err != nil {
+		WriteDomainError(c, err)
+		return
+	}
+	if h.sessions != nil {
+		if resp, found, err := h.scanSessionForOffer(ctx, scope.SessionID, offerID, ""); err == nil && found {
+			pack.OK(c, resp)
+			return
+		}
+	}
+	pack.OK(c, &bridgemodel.InternalBotOfferStatusResponse{
+		OfferId:       offerID,
+		SessionId:     scope.SessionID,
+		ProposerBotId: scope.BotID,
+		Status:        "cancelled",
+	})
 }

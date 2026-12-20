@@ -24,7 +24,7 @@ func newWhoAmICmd(rt *cliRuntime) *cobra.Command {
 				return rt.failAPI(err, hint)
 			}
 			if rt.isJSON() {
-				return rt.printer().WriteJSON(resp)
+				return rt.writeJSONOK(resp)
 			}
 			pairs := make([][2]string, 0, 14)
 			if resp.Bot != nil {
@@ -98,7 +98,7 @@ func newSessionCmd(rt *cliRuntime) *cobra.Command {
 				return rt.failAPI(err, hint)
 			}
 			if rt.isJSON() {
-				return rt.printer().WriteJSON(resp)
+				return rt.writeJSONOK(resp)
 			}
 			pairs := [][2]string{
 				{"SESSION_ID", resp.Id},

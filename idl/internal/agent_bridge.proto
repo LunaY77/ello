@@ -73,6 +73,37 @@ message InternalMemoryWriteResponse {
   map<string, string> data = 4 [(api.go_tag) = 'json:"data"'];
 }
 
+// InternalMemoryListRequest lists memory topics in the calling Run's bot or project scope.
+message InternalMemoryListRequest {
+  string scope = 1 [(api.query) = "scope"];
+  string cursor = 2 [(api.query) = "cursor"];
+  optional int32 limit = 3 [(api.query) = "limit"];
+}
+
+// InternalMemoryListResponse returns keyset-paginated memory topics in caller scope.
+message InternalMemoryListResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  string scope = 2 [(api.go_tag) = 'json:"scope"'];
+  repeated InternalMemorySearchItem items = 3 [(api.go_tag) = 'json:"items"'];
+  optional string next_cursor = 4;
+  bool has_more = 5 [(api.go_tag) = 'json:"has_more"'];
+}
+
+// InternalMemoryDeleteRequest deletes a memory topic under optional expected_revision.
+message InternalMemoryDeleteRequest {
+  string topic = 1 [(api.body) = "topic"];
+  optional string expected_revision = 2 [(api.body) = "expected_revision"];
+  string scope = 3 [(api.body) = "scope"];
+}
+
+// InternalMemoryDeleteResponse confirms deletion of a scoped memory topic.
+message InternalMemoryDeleteResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  string scope = 2 [(api.go_tag) = 'json:"scope"'];
+  string topic = 3 [(api.go_tag) = 'json:"topic"'];
+  bool deleted = 4 [(api.go_tag) = 'json:"deleted"'];
+}
+
 // ============================================================================
 // Internal Ask User / Choice Inbox Bridge
 // ============================================================================
@@ -131,6 +162,22 @@ message InternalListAsksResponse {
   repeated InternalAskItemView items = 1 [(api.go_tag) = 'json:"items"'];
   optional string next_cursor = 2;
   bool has_more = 3 [(api.go_tag) = 'json:"has_more"'];
+}
+
+// InternalCancelAskRequest cancels a pending choice Inbox ask card created by the caller Bot.
+message InternalCancelAskRequest {
+  string inbox_item_id = 1 [(api.path) = "inbox_item_id"];
+  optional string reason = 2 [(api.body) = "reason"];
+}
+
+// InternalCancelAskResponse confirms cancellation of a pending choice Inbox ask card.
+message InternalCancelAskResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  string inbox_item_id = 2 [(api.go_tag) = 'json:"inbox_item_id"'];
+  string state = 3 [(api.go_tag) = 'json:"state"'];
+  optional string work_item_id = 4;
+  optional string reason = 5;
+  optional string resolved_at = 6;
 }
 
 // ============================================================================
@@ -304,6 +351,71 @@ message InternalBotOfferStatusResponse {
   optional string created_bot_name = 8;
   string offered_at = 9 [(api.go_tag) = 'json:"offered_at"'];
   optional string resolved_at = 10;
+  optional string raw_status = 11;
+}
+
+// InternalListBotOffersRequest lists Bot creation offers proposed in the caller session.
+message InternalListBotOffersRequest {
+  string status = 1 [(api.query) = "status"];
+  optional int32 limit = 2 [(api.query) = "limit"];
+}
+
+// InternalListBotOffersResponse returns Bot creation offers proposed in the caller session.
+message InternalListBotOffersResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  repeated InternalBotOfferStatusResponse items = 2 [(api.go_tag) = 'json:"items"'];
+}
+
+// InternalCancelBotOfferRequest cancels a pending Bot creation offer in the caller session.
+message InternalCancelBotOfferRequest {
+  string offer_id = 1 [(api.path) = "offer_id"];
+  optional string reason = 2 [(api.body) = "reason"];
+}
+
+// ============================================================================
+// Internal Bot SOUL.md View & Diff Proposal Bridge
+// ============================================================================
+
+// InternalGetBotSoulRequest reads the caller Bot's own SOUL.md document.
+message InternalGetBotSoulRequest {}
+
+// InternalBotSoulResponse returns the caller Bot's SOUL.md content, SHA-256 digest, and revision metadata.
+message InternalBotSoulResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  string bot_id = 2 [(api.go_tag) = 'json:"bot_id"'];
+  string bot_name = 3 [(api.go_tag) = 'json:"bot_name"'];
+  string content = 4 [(api.go_tag) = 'json:"content"'];
+  string sha256 = 5 [(api.go_tag) = 'json:"sha256"'];
+  string etag = 6 [(api.go_tag) = 'json:"etag"'];
+  string revision = 7 [(api.go_tag) = 'json:"revision"'];
+  string updated_at = 8 [(api.go_tag) = 'json:"updated_at"'];
+}
+
+// InternalProposeBotSoulEditRequest submits a proposed SOUL.md edit for owner diff approval.
+message InternalProposeBotSoulEditRequest {
+  string proposed_content = 1 [(api.body) = "proposed_content"];
+  optional string reason = 2 [(api.body) = "reason"];
+  bool wait = 3 [(api.body) = "wait"];
+  optional double timeout_seconds = 4 [(api.body) = "timeout_seconds"];
+}
+
+// InternalProposeBotSoulEditResponse returns the created or resolved SOUL.md diff approval card.
+message InternalProposeBotSoulEditResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  string inbox_item_id = 2 [(api.go_tag) = 'json:"inbox_item_id"'];
+  string status = 3 [(api.go_tag) = 'json:"status"'];
+  string bot_id = 4 [(api.go_tag) = 'json:"bot_id"'];
+  string bot_name = 5 [(api.go_tag) = 'json:"bot_name"'];
+  string base_sha256 = 6 [(api.go_tag) = 'json:"base_sha256"'];
+  string proposed_sha256 = 7 [(api.go_tag) = 'json:"proposed_sha256"'];
+  string unified_diff = 8 [(api.go_tag) = 'json:"unified_diff"'];
+  int32 added_lines = 9 [(api.go_tag) = 'json:"added_lines"'];
+  int32 removed_lines = 10 [(api.go_tag) = 'json:"removed_lines"'];
+  optional string reason = 11;
+  optional bool approved = 12;
+  optional string note = 13;
+  optional string new_sha256 = 14;
+  optional string updated_at = 15;
 }
 
 // ============================================================================
@@ -434,6 +546,7 @@ message InternalWorkItemDetailView {
   repeated InternalWorkItemDependencyView dependencies = 28 [(api.go_tag) = 'json:"dependencies"'];
   repeated InternalWorkItemLinkView links = 29 [(api.go_tag) = 'json:"links"'];
   optional InternalWorkItemAskView active_ask = 30;
+  repeated InternalWorkItemCommentView comments = 31 [(api.go_tag) = 'json:"comments"'];
 }
 
 // InternalListWorkItemsRequest lists work items visible inside the caller Run scope.
@@ -477,10 +590,10 @@ message InternalGetWorkItemRequest {
   string item_id = 1 [(api.path) = "item_id"];
 }
 
-// InternalUpdateWorkItemRequest updates a scoped work item under expected_revision.
+// InternalUpdateWorkItemRequest updates a scoped work item under optional expected_revision.
 message InternalUpdateWorkItemRequest {
   string item_id = 1 [(api.path) = "item_id"];
-  int64 expected_revision = 2 [(api.body) = "expected_revision"];
+  optional int64 expected_revision = 2 [(api.body) = "expected_revision"];
   optional string title = 3 [(api.body) = "title"];
   optional string description = 4 [(api.body) = "description"];
   optional string done_means = 5 [(api.body) = "done_means"];
@@ -528,6 +641,52 @@ message InternalWorkItemShareView {
   string access_level = 4 [(api.go_tag) = 'json:"access_level"'];
   optional string granted_by_bot_id = 5;
   string created_at = 6 [(api.go_tag) = 'json:"created_at"'];
+}
+
+// InternalGetWorkItemAttachmentRequest fetches a work item attachment in caller scope.
+message InternalGetWorkItemAttachmentRequest {
+  string item_id = 1 [(api.path) = "item_id"];
+  string attachment_id = 2 [(api.path) = "attachment_id"];
+  string range = 3 [(api.header) = "Range"];
+  optional string encoding = 4 [(api.query) = "encoding"];
+}
+
+// InternalWorkItemAttachmentResponse returns attachment metadata and base64 content when encoding=base64.
+message InternalWorkItemAttachmentResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  string item_id = 2 [(api.go_tag) = 'json:"item_id"'];
+  string attachment_id = 3 [(api.go_tag) = 'json:"attachment_id"'];
+  string filename = 4 [(api.go_tag) = 'json:"filename"'];
+  string uri = 5 [(api.go_tag) = 'json:"uri"'];
+  string content_type = 6 [(api.go_tag) = 'json:"content_type"'];
+  int64 size_bytes = 7 [(api.go_tag) = 'json:"size_bytes"'];
+  optional string data_base64 = 8;
+}
+
+// InternalDeleteWorkItemRequest deletes a work item owned or created by the caller Bot.
+message InternalDeleteWorkItemRequest {
+  string item_id = 1 [(api.path) = "item_id"];
+}
+
+// InternalDeleteWorkItemResponse confirms deletion of a scoped work item.
+message InternalDeleteWorkItemResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  string item_id = 2 [(api.go_tag) = 'json:"item_id"'];
+  bool deleted = 3 [(api.go_tag) = 'json:"deleted"'];
+}
+
+// InternalUnshareWorkItemRequest revokes another Bot's share grant on a work item.
+message InternalUnshareWorkItemRequest {
+  string item_id = 1 [(api.path) = "item_id"];
+  string bot_id = 2 [(api.path) = "bot_id"];
+}
+
+// InternalUnshareWorkItemResponse confirms revocation of a cross-Bot share grant.
+message InternalUnshareWorkItemResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  string item_id = 2 [(api.go_tag) = 'json:"item_id"'];
+  string bot_id = 3 [(api.go_tag) = 'json:"bot_id"'];
+  bool unshared = 4 [(api.go_tag) = 'json:"unshared"'];
 }
 
 // ============================================================================
@@ -752,6 +911,28 @@ message InternalWorktreeResponse {
   google.protobuf.Struct data = 2 [(api.go_tag) = 'json:"data"'];
 }
 
+// InternalListProjectsRequest lists read-only projects visible to the calling Bot.
+message InternalListProjectsRequest {
+  string cursor = 1 [(api.query) = "cursor"];
+  optional int32 limit = 2 [(api.query) = "limit"];
+}
+
+// InternalProjectSummary describes a single visible project returned by GET /internal/v1/projects.
+message InternalProjectSummary {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  string name = 2 [(api.go_tag) = 'json:"name"'];
+  string root_path = 3 [(api.go_tag) = 'json:"root_path"'];
+  string access_role = 4 [(api.go_tag) = 'json:"access_role"'];
+}
+
+// InternalListProjectsResponse returns keyset-paginated projects visible to the calling Bot.
+message InternalListProjectsResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  repeated InternalProjectSummary items = 2 [(api.go_tag) = 'json:"items"'];
+  optional string next_cursor = 3;
+  bool has_more = 4 [(api.go_tag) = 'json:"has_more"'];
+}
+
 // AgentBridgeService exposes local-only Agent Bridge routes under /internal/v1.
 // These routes MUST NEVER be exported into public OpenAPI specifications.
 service AgentBridgeService {
@@ -764,17 +945,37 @@ service AgentBridgeService {
     option (api.get) = "/internal/v1/ask";
   }
 
-  // Bot Directory, Introspection & Creation Offer
+  rpc InternalCancelAsk(InternalCancelAskRequest) returns (InternalCancelAskResponse) {
+    option (api.post) = "/internal/v1/ask/:inbox_item_id/cancel";
+  }
+
+  // Bot Directory, Introspection, SOUL & Creation Offer
   rpc InternalListBots(InternalListBotsRequest) returns (InternalListBotsResponse) {
     option (api.get) = "/internal/v1/bots";
+  }
+
+  rpc InternalGetBotSoul(InternalGetBotSoulRequest) returns (InternalBotSoulResponse) {
+    option (api.get) = "/internal/v1/bots/soul";
+  }
+
+  rpc InternalProposeBotSoulEdit(InternalProposeBotSoulEditRequest) returns (InternalProposeBotSoulEditResponse) {
+    option (api.post) = "/internal/v1/bots/soul/propose";
   }
 
   rpc CreateBotOffer(InternalBotOfferRequest) returns (InternalBotOfferResponse) {
     option (api.post) = "/internal/v1/bots/offer";
   }
 
+  rpc InternalListBotOffers(InternalListBotOffersRequest) returns (InternalListBotOffersResponse) {
+    option (api.get) = "/internal/v1/bots/offers";
+  }
+
   rpc InternalGetBotOffer(InternalGetBotOfferRequest) returns (InternalBotOfferStatusResponse) {
     option (api.get) = "/internal/v1/bots/offers/:offer_id";
+  }
+
+  rpc InternalCancelBotOffer(InternalCancelBotOfferRequest) returns (InternalBotOfferStatusResponse) {
+    option (api.post) = "/internal/v1/bots/offers/:offer_id/cancel";
   }
 
   rpc InternalWhoAmI(InternalWhoAmIRequest) returns (InternalWhoAmIResponse) {
@@ -814,7 +1015,23 @@ service AgentBridgeService {
     option (api.post) = "/internal/v1/items/:item_id/share";
   }
 
+  rpc InternalUnshareWorkItem(InternalUnshareWorkItemRequest) returns (InternalUnshareWorkItemResponse) {
+    option (api.delete) = "/internal/v1/items/:item_id/share/:bot_id";
+  }
+
+  rpc InternalDeleteWorkItem(InternalDeleteWorkItemRequest) returns (InternalDeleteWorkItemResponse) {
+    option (api.delete) = "/internal/v1/items/:item_id";
+  }
+
+  rpc InternalGetWorkItemAttachment(InternalGetWorkItemAttachmentRequest) returns (InternalWorkItemAttachmentResponse) {
+    option (api.get) = "/internal/v1/items/:item_id/attachments/:attachment_id";
+  }
+
   // Scoped Memory Bridge
+  rpc ListMemory(InternalMemoryListRequest) returns (InternalMemoryListResponse) {
+    option (api.get) = "/internal/v1/memory";
+  }
+
   rpc ReadMemory(InternalMemoryReadRequest) returns (InternalMemoryReadResponse) {
     option (api.post) = "/internal/v1/memory/read";
   }
@@ -825,6 +1042,10 @@ service AgentBridgeService {
 
   rpc WriteMemory(InternalMemoryWriteRequest) returns (InternalMemoryWriteResponse) {
     option (api.post) = "/internal/v1/memory/write";
+  }
+
+  rpc DeleteMemory(InternalMemoryDeleteRequest) returns (InternalMemoryDeleteResponse) {
+    option (api.post) = "/internal/v1/memory/delete";
   }
 
   // Workbench Control Bridge
@@ -867,5 +1088,9 @@ service AgentBridgeService {
 
   rpc InternalReleaseWorktree(InternalReleaseWorktreeRequest) returns (InternalWorktreeResponse) {
     option (api.post) = "/internal/v1/worktree/release";
+  }
+
+  rpc InternalListProjects(InternalListProjectsRequest) returns (InternalListProjectsResponse) {
+    option (api.get) = "/internal/v1/projects";
   }
 }

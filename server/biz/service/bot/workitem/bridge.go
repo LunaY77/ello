@@ -324,6 +324,87 @@ func (s *Service) CountSessionItems(ctx context.Context, sessionID string) (int6
 		Count()
 }
 
+// InternalCheckReadScope verifies that caller has read visibility on itemID.
+func (s *Service) InternalCheckReadScope(ctx context.Context, caller InternalCallerScope, itemID string) error {
+	row, err := s.loadReadRow(ctx, itemID)
+	if err != nil {
+		return err
+	}
+	return s.assertInternalScope(ctx, row, caller, true)
+}
+
+// InternalDeleteItem deletes a work item strictly originated by caller.BotID.
+// Human-created items (origin_bot_id == nil), items delegated from another Bot,
+// and shared collaborator items cannot be deleted over the internal Agent Bridge.
+func (s *Service) InternalDeleteItem(ctx context.Context, caller InternalCallerScope, itemID string) error {
+	row, err := s.loadReadRow(ctx, itemID)
+	if err != nil {
+		return err
+	}
+	if row.OriginBotID == nil || *row.OriginBotID != caller.BotID {
+		return errno.WorkItemScopeForbidden.WithMessage(
+			fmt.Sprintf("Bot %q can only delete work items it originated.", caller.BotID),
+		).WithDetails(map[string]string{"item_id": row.ID, "caller_bot_id": caller.BotID})
+	}
+	return s.DeleteItem(ctx, itemID, false)
+}
+
+// InternalUnshareItem revokes targetBotRef's share grant on itemID.
+// Only callers holding write scope on itemID may revoke shares.
+func (s *Service) InternalUnshareItem(
+	ctx context.Context,
+	caller InternalCallerScope,
+	itemID, targetBotRef string,
+) (resolvedBotID string, unshared bool, err error) {
+	row, err := s.loadReadRow(ctx, itemID)
+	if err != nil {
+		return "", false, err
+	}
+	if err := s.assertInternalScope(ctx, row, caller, false); err != nil {
+		return "", false, err
+	}
+	cleanTarget := strings.TrimSpace(targetBotRef)
+	if cleanTarget == "" {
+		return "", false, errno.ValidationError.WithMessage("bot_id must not be empty.")
+	}
+	targetID := cleanTarget
+	if resolved, rErr := s.ResolveOwnerBotID(ctx, cleanTarget); rErr == nil {
+		targetID = resolved
+	} else {
+		// Allow revoking a share referencing an archived Bot ID directly.
+		var cnt int64
+		if cErr := s.db.ReaderDB.WithContext(ctx).Model(&model.WorkItemShare{}).
+			Where("item_id = ? AND bot_id = ?", itemID, cleanTarget).Count(&cnt).Error; cErr != nil {
+			return "", false, cErr
+		}
+		if cnt == 0 {
+			return "", false, rErr
+		}
+	}
+	now := s.db.NowISO()
+	if err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		item, lErr := loadWorkItemOr404InTx(ctx, tx, itemID)
+		if lErr != nil {
+			return nil, lErr
+		}
+		sh := tx.WorkItemShare
+		res, dErr := sh.WithContext(ctx).
+			Where(sh.ItemID.Eq(itemID), sh.BotID.Eq(targetID)).
+			Delete()
+		if dErr != nil {
+			return nil, dErr
+		}
+		if res.RowsAffected == 0 {
+			return nil, nil
+		}
+		unshared = true
+		return touchWorkItemInTx(ctx, tx, item, now)
+	}); err != nil {
+		return "", false, err
+	}
+	return targetID, unshared, nil
+}
+
 func (s *Service) loadReadRow(ctx context.Context, itemID string) (*model.WorkItem, error) {
 	row, err := s.db.ReaderQuery.WorkItem.WithContext(ctx).Where(s.db.ReaderQuery.WorkItem.ID.Eq(itemID)).First()
 	if err != nil {

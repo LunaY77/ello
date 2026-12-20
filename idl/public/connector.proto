@@ -284,8 +284,59 @@ message GitHubWebhookResponse {
   int32 emitted_count = 5 [(api.go_tag) = 'json:"emitted_count"'];
 }
 
-// ConnectorService exposes all 18 public external connector management,
-// whitelist, Bot ACL, GitHub diagnostic, and HMAC webhook routes under /v1/connectors.
+// GitHubAccessPolicyView describes the per-Bot GitHub credential access policy.
+message GitHubAccessPolicyView {
+  string connector_id = 1 [(api.go_tag) = 'json:"connector_id"'];
+  string mode = 2 [(api.go_tag) = 'json:"mode"'];
+  repeated string allowed_bot_ids = 3 [(api.go_tag) = 'json:"allowed_bot_ids"'];
+  int64 revision = 4 [(api.go_tag) = 'json:"revision"'];
+  string updated_at = 5 [(api.go_tag) = 'json:"updated_at"'];
+}
+
+// GetGitHubPolicyRequest fetches the per-Bot GitHub credential access policy.
+message GetGitHubPolicyRequest {}
+
+// UpdateGitHubPolicyRequest updates the per-Bot GitHub credential access policy.
+message UpdateGitHubPolicyRequest {
+  string mode = 1 [(api.body) = "mode"];
+  repeated string allowed_bot_ids = 2 [(api.body) = "allowed_bot_ids"];
+}
+
+// ConnectorAuditLogView represents one persisted connector invocation audit entry.
+message ConnectorAuditLogView {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  optional string connector_id = 2;
+  string connector_kind = 3 [(api.go_tag) = 'json:"connector_kind"'];
+  string bot_id = 4 [(api.go_tag) = 'json:"bot_id"'];
+  string bot_name = 5 [(api.go_tag) = 'json:"bot_name"'];
+  optional string session_id = 6;
+  optional string run_id = 7;
+  string operation = 8 [(api.go_tag) = 'json:"operation"'];
+  optional string target_ref = 9;
+  string outcome = 10 [(api.go_tag) = 'json:"outcome"'];
+  string detail = 11 [(api.go_tag) = 'json:"detail"'];
+  string created_at = 12 [(api.go_tag) = 'json:"created_at"'];
+}
+
+// ListConnectorAuditLogsRequest filters and paginates connector invocation audit logs.
+message ListConnectorAuditLogsRequest {
+  string kind = 1 [(api.query) = "kind"];
+  string cid = 2 [(api.query) = "cid"];
+  string bot_id = 3 [(api.query) = "bot_id"];
+  string outcome = 4 [(api.query) = "outcome"];
+  string cursor = 5 [(api.query) = "cursor"];
+  optional int32 limit = 6 [(api.query) = "limit"];
+}
+
+// ConnectorAuditLogListResponse returns keyset-paginated connector invocation audit entries.
+message ConnectorAuditLogListResponse {
+  repeated ConnectorAuditLogView items = 1 [(api.go_tag) = 'json:"items"'];
+  optional string next_cursor = 2;
+  bool has_more = 3 [(api.go_tag) = 'json:"has_more"'];
+}
+
+// ConnectorService exposes all 21 public external connector management,
+// whitelist, Bot ACL, GitHub diagnostic, policy, audit, and HMAC webhook routes under /v1/connectors.
 service ConnectorService {
   rpc ListConnectors(ListConnectorsRequest) returns (ConnectorListResponse) {
     option (api.get) = "/v1/connectors";
@@ -414,6 +465,28 @@ service ConnectorService {
     option (api.post) = "/v1/connectors/:cid/webhooks/github";
     option (google.api.http) = {
       post: "/v1/connectors/{cid}/webhooks/github"
+    };
+  }
+
+  rpc GetGitHubPolicy(GetGitHubPolicyRequest) returns (GitHubAccessPolicyView) {
+    option (api.get) = "/v1/connectors/github/policy";
+    option (google.api.http) = {
+      get: "/v1/connectors/github/policy"
+    };
+  }
+
+  rpc UpdateGitHubPolicy(UpdateGitHubPolicyRequest) returns (GitHubAccessPolicyView) {
+    option (api.put) = "/v1/connectors/github/policy";
+    option (google.api.http) = {
+      put: "/v1/connectors/github/policy"
+      body: "*"
+    };
+  }
+
+  rpc ListConnectorAuditLogs(ListConnectorAuditLogsRequest) returns (ConnectorAuditLogListResponse) {
+    option (api.get) = "/v1/connectors/audit-logs";
+    option (google.api.http) = {
+      get: "/v1/connectors/audit-logs"
     };
   }
 }

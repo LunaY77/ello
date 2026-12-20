@@ -111,6 +111,86 @@ func (r *cliRuntime) printer() *output.Printer {
 	return output.NewPrinter(r.out, r.errOut, r.isJSON(), output.DetectTTY(r.out))
 }
 
+// writeJSONOK emits payload as JSON while guaranteeing a top-level `"ok": true`
+// boolean field on object responses that do not already declare `"ok"`.
+func (r *cliRuntime) writeJSONOK(payload any) error {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return r.printer().WriteJSON(payload)
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return r.printer().WriteJSON(payload)
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &obj); err != nil {
+		return r.printer().WriteJSON(payload)
+	}
+	if _, exists := obj["ok"]; !exists {
+		obj["ok"] = json.RawMessage("true")
+	}
+	return r.printer().WriteJSON(obj)
+}
+
+// isScopedAgentRunWithoutPublicToken reports whether the CLI is running inside
+// a scoped Agent Run bridge without explicit host public credentials.
+func (r *cliRuntime) isScopedAgentRunWithoutPublicToken(cmd *cobra.Command) bool {
+	return r.hasBridgeConfig(cmd) && r.resolvePublicToken(cmd) == ""
+}
+
+// writeSafeLocalFile writes data atomically to path after validating path
+// safety (no traversal, NUL, UNC/device prefixes, ADS, or reserved Windows
+// device names) and verifying that neither parent directories nor an existing
+// target file is a symlink or NTFS junction.
+func writeSafeLocalFile(path string, data []byte) (string, error) {
+	if err := validateLocalFilePath(path); err != nil {
+		return "", err
+	}
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return "", fmt.Errorf("resolve output path: %w", err)
+	}
+	parent := filepath.Dir(absPath)
+	if err := assertSafeParentDirs(parent); err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		return "", fmt.Errorf("create output parent directory: %w", err)
+	}
+	if err := assertSafeParentDirs(parent); err != nil {
+		return "", err
+	}
+	if fi, statErr := os.Lstat(absPath); statErr == nil {
+		if err := assertNotReparseOrSymlink(absPath, fi); err != nil {
+			return "", err
+		}
+		if fi.IsDir() {
+			return "", fmt.Errorf("output path is a directory: %s", path)
+		}
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		return "", statErr
+	}
+	tmpFile, err := os.CreateTemp(parent, ".ello-dl-*")
+	if err != nil {
+		return "", fmt.Errorf("create temporary output file: %w", err)
+	}
+	tmpPath := tmpFile.Name()
+	if _, err := tmpFile.Write(data); err != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpPath)
+		return "", fmt.Errorf("write output file: %w", err)
+	}
+	if err := tmpFile.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", fmt.Errorf("close output file: %w", err)
+	}
+	if err := os.Rename(tmpPath, absPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", fmt.Errorf("finalize output file: %w", err)
+	}
+	return absPath, nil
+}
+
 func (r *cliRuntime) fail(code, message, hint string, exitCode int, details map[string]any) error {
 	_ = r.printer().WriteErrorWithDetails(code, message, hint, details)
 	return &ExitError{

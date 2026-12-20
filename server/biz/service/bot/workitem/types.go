@@ -259,12 +259,13 @@ type DependencyView struct {
 	CreatedAt       string `json:"created_at"`
 }
 
-// DetailView extends View with children, dependencies, and links.
+// DetailView extends View with children, dependencies, links, and comments.
 type DetailView struct {
 	View
 	Children     []View           `json:"children"`
 	Dependencies []DependencyView `json:"dependencies"`
 	Links        []LinkView       `json:"links"`
+	Comments     []CommentView    `json:"comments"`
 }
 
 // ListResponse holds a keyset-paginated slice of View items.
@@ -300,8 +301,11 @@ type CreateInput struct {
 }
 
 // UpdateInput captures partial optimistic-locked work item updates.
+// When AutoRevision is true (internal bridge calls omitting expected_revision),
+// the service reads the latest revision and atomically retries CAS conflicts.
 type UpdateInput struct {
 	ExpectedRevision int64
+	AutoRevision     bool
 	Title            *string
 	Description      *string
 	DoneMeans        *string
@@ -369,6 +373,15 @@ type AskOnWorkItemResult struct {
 	Comment   CommentView    `json:"comment"`
 	InboxItem inbox.ItemView `json:"inbox_item"`
 	Link      LinkView       `json:"link"`
+}
+
+// CancelAskResult confirms cancellation of a pending choice Inbox ask card.
+type CancelAskResult struct {
+	InboxItemID string  `json:"inbox_item_id"`
+	State       string  `json:"state"`
+	WorkItemID  *string `json:"work_item_id,omitempty"`
+	Reason      *string `json:"reason,omitempty"`
+	ResolvedAt  *string `json:"resolved_at,omitempty"`
 }
 
 // CreateLinkInput captures parameters for binding a resource link.

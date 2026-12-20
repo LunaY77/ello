@@ -317,7 +317,7 @@ func newDevicesCmd(rt *cliRuntime) *cobra.Command {
 				return rt.failAPI(err, hint)
 			}
 			if rt.isJSON() {
-				return rt.printer().WriteJSON(resp)
+				return rt.writeJSONOK(resp)
 			}
 			rows := make([][]string, 0, len(resp.Items))
 			for _, item := range resp.Items {

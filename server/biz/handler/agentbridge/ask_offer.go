@@ -130,6 +130,9 @@ func validateAskRequest(req *bridgemodel.AskUserRequest) ([]workitem.AskOption, 
 	if len(options) > 16 {
 		return nil, nil, errno.ValidationError.WithMessage("options must have at most 16 entries.")
 	}
+	if len(options) == 1 {
+		return nil, nil, errno.ValidationError.WithMessage("At least 2 options are required when options are specified.")
+	}
 	if req.TimeoutSeconds != nil && (*req.TimeoutSeconds <= 0 || *req.TimeoutSeconds > 3600) {
 		return nil, nil, errno.ValidationError.WithMessage("timeout_seconds must be > 0 and <= 3600.")
 	}
@@ -143,18 +146,24 @@ func validateAskRequest(req *bridgemodel.AskUserRequest) ([]workitem.AskOption, 
 			return nil, nil, errno.ValidationError.WithMessage("recommended cannot be specified when options is empty.")
 		}
 	}
-	for _, opt := range options {
-		if strings.TrimSpace(opt) == "" {
-			return nil, nil, errno.ValidationError.WithMessage("options must not contain empty strings.")
-		}
-	}
-
+	seenLabels := make(map[string]struct{}, len(options))
 	askOpts := make([]workitem.AskOption, len(options))
 	var matchedRec *string
 	for i, rawOpt := range options {
+		if strings.TrimSpace(rawOpt) == "" {
+			return nil, nil, errno.ValidationError.WithMessage("options must not contain empty strings.")
+		}
 		optID := fmt.Sprintf("opt_%d", i+1)
 		idxStr := strconv.Itoa(i + 1)
 		label, desc := parseAskOptionSpec(rawOpt)
+		normLabel := strings.ToLower(strings.TrimSpace(label))
+		if normLabel == "" {
+			return nil, nil, errno.ValidationError.WithMessage("option label must not be empty.")
+		}
+		if _, dup := seenLabels[normLabel]; dup {
+			return nil, nil, errno.ValidationError.WithMessage(fmt.Sprintf("Duplicate option label %q.", label))
+		}
+		seenLabels[normLabel] = struct{}{}
 		isRec := rawRec != "" && (rawRec == strings.TrimSpace(rawOpt) || rawRec == label || rawRec == optID || rawRec == idxStr)
 		if isRec && matchedRec == nil {
 			l := label
@@ -315,8 +324,20 @@ func (h *Handler) buildAskResolutionResponse(
 	if len(detail.Attachments) > 0 {
 		redactedAtts = make([]string, len(detail.Attachments))
 		for i, a := range detail.Attachments {
-			redactedAtts[i] = h.redactText(a)
+			normalized := strings.TrimSpace(a)
+			if normalized != "" && !strings.Contains(normalized, "/") && workItemID != "" {
+				normalized = "/v1/items/" + workItemID + "/attachments/" + normalized
+			}
+			redactedAtts[i] = h.redactText(normalized)
 		}
+	}
+	var approvedPtr *bool
+	if !detail.Approved {
+		f := false
+		approvedPtr = &f
+	} else if detail.HasBooleanApproval {
+		v := detail.BooleanApproved
+		approvedPtr = &v
 	}
 	return inbox.AskUserResult{
 		OK:               true,
@@ -324,7 +345,7 @@ func (h *Handler) buildAskResolutionResponse(
 		WorkItemID:       workItemID,
 		CommentID:        commentID,
 		Status:           status,
-		Approved:         &detail.Approved,
+		Approved:         approvedPtr,
 		Choice:           redactOpt(detail.Choice),
 		Note:             redactOpt(detail.Note),
 		SelectedOptionID: redactOpt(detail.SelectedOptionID),
@@ -410,10 +431,41 @@ type AskChoicePayloadView struct {
 type AskChoiceResolutionView struct {
 	SelectedOptionIDs []string `json:"selected_option_ids"`
 	Note              string   `json:"note"`
+	Reason            string   `json:"reason"`
+}
+
+// InternalCancelAsk handles POST /internal/v1/ask/:inbox_item_id/cancel.
+func (h *Handler) InternalCancelAsk(ctx context.Context, c *app.RequestContext) {
+	scope, ok := requireCallerScope(ctx, c)
+	if !ok {
+		return
+	}
+	if h == nil || h.items == nil {
+		WriteInternalError(c, http.StatusServiceUnavailable, "ASK_PORT_UNAVAILABLE", "Ask service is not configured.", false, nil)
+		return
+	}
+	var req bridgemodel.InternalCancelAskRequest
+	if _, err := pack.BindOptional(c, &req); err != nil {
+		WriteDomainError(c, err)
+		return
+	}
+	res, err := h.items.CancelAsk(ctx, *scope, req.GetInboxItemId(), req.Reason, h.waiters)
+	if err != nil {
+		WriteDomainError(c, err)
+		return
+	}
+	pack.OK(c, &bridgemodel.InternalCancelAskResponse{
+		Ok:          true,
+		InboxItemId: res.InboxItemID,
+		State:       res.State,
+		WorkItemId:  res.WorkItemID,
+		Reason:      res.Reason,
+		ResolvedAt:  res.ResolvedAt,
+	})
 }
 
 // InternalListAsks handles GET /internal/v1/ask, returning pending, resolved,
-// or all choice Inbox items scoped to the caller's Bot and Session.
+// ignored, superseded, or all choice Inbox items scoped to the caller's Bot and Session.
 func (h *Handler) InternalListAsks(ctx context.Context, c *app.RequestContext) {
 	scope, ok := requireCallerScope(ctx, c)
 	if !ok {
@@ -437,7 +489,10 @@ func (h *Handler) InternalListAsks(ctx context.Context, c *app.RequestContext) {
 	if rawState == "" {
 		rawState = "pending"
 	}
-	var statePtr *inbox.State
+	var (
+		statePtr       *inbox.State
+		onlySuperseded bool
+	)
 	switch rawState {
 	case "pending":
 		st := inbox.StatePending
@@ -445,23 +500,34 @@ func (h *Handler) InternalListAsks(ctx context.Context, c *app.RequestContext) {
 	case "resolved":
 		st := inbox.StateResolved
 		statePtr = &st
+	case "ignored":
+		st := inbox.StateIgnored
+		statePtr = &st
+	case "superseded":
+		st := inbox.StateIgnored
+		statePtr = &st
+		onlySuperseded = true
 	case "all":
 		statePtr = nil
 	default:
 		WriteDomainError(c, errno.ValidationError.WithMessage(
-			fmt.Sprintf("Invalid state %q (allowed: pending, resolved, all).", rawState),
+			fmt.Sprintf("Invalid state %q (allowed: pending, resolved, ignored, superseded, all).", rawState),
 		))
 		return
 	}
 	kind := inbox.KindChoice
 	botID := scope.BotID
+	queryLimit := limit
+	if onlySuperseded {
+		queryLimit = 200
+	}
 	page, err := h.inbox.ListItems(ctx, inbox.ListOptions{
 		Kind:      &kind,
 		State:     statePtr,
 		BotID:     &botID,
 		SessionID: nonEmptyPtr(scope.SessionID),
 		Cursor:    req.GetCursor(),
-		Limit:     limit,
+		Limit:     queryLimit,
 	})
 	if err != nil {
 		WriteDomainError(c, err)
@@ -469,12 +535,25 @@ func (h *Handler) InternalListAsks(ctx context.Context, c *app.RequestContext) {
 	}
 	items := make([]*bridgemodel.InternalAskItemView, 0, len(page.Items))
 	for _, it := range page.Items {
-		items = append(items, h.toInternalAskItemView(it))
+		view := h.toInternalAskItemView(it)
+		if onlySuperseded && view.State != "superseded" {
+			continue
+		}
+		items = append(items, view)
+		if onlySuperseded && len(items) >= limit {
+			break
+		}
+	}
+	nextCur := page.NextCursor
+	hasMore := page.HasMore
+	if onlySuperseded {
+		hasMore = false
+		nextCur = nil
 	}
 	pack.OK(c, &bridgemodel.InternalListAsksResponse{
 		Items:      items,
-		NextCursor: page.NextCursor,
-		HasMore:    page.HasMore,
+		NextCursor: nextCur,
+		HasMore:    hasMore,
 	})
 }
 
@@ -518,10 +597,14 @@ func (h *Handler) toInternalAskItemView(it inbox.ItemView) *bridgemodel.Internal
 	var (
 		choicePtr    *string
 		replyTextPtr *string
+		displayState = string(it.State)
 	)
 	if len(it.Resolution) > 0 {
 		var res AskChoiceResolutionView
 		if err := json.Unmarshal(it.Resolution, &res); err == nil {
+			if it.State == inbox.StateIgnored && strings.HasPrefix(strings.ToLower(strings.TrimSpace(res.Reason)), "superseded") {
+				displayState = "superseded"
+			}
 			if strings.TrimSpace(res.Note) != "" {
 				rt := h.redactText(strings.TrimSpace(res.Note))
 				replyTextPtr = &rt
@@ -539,8 +622,6 @@ func (h *Handler) toInternalAskItemView(it inbox.ItemView) *bridgemodel.Internal
 					joined := strings.Join(resolvedLabels, ", ")
 					choicePtr = &joined
 				}
-			} else if replyTextPtr != nil {
-				choicePtr = replyTextPtr
 			}
 		}
 	}
@@ -548,7 +629,7 @@ func (h *Handler) toInternalAskItemView(it inbox.ItemView) *bridgemodel.Internal
 		InboxItemId: it.ID,
 		WorkItemId:  workItemID,
 		CommentId:   commentID,
-		State:       string(it.State),
+		State:       displayState,
 		Question:    h.redactText(question),
 		Options:     opts,
 		Recommended: recommended,

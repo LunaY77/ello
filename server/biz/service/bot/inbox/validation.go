@@ -56,10 +56,18 @@ type memoryCandidatePayload struct {
 }
 
 type browserHandoffPayload struct {
-	Reason       string `json:"reason"`
-	BrowserTabID string `json:"browser_tab_id"`
-	Origin       string `json:"origin"`
-	Instruction  string `json:"instruction"`
+	Reason             string  `json:"reason"`
+	BrowserTabID       string  `json:"browser_tab_id"`
+	Origin             string  `json:"origin"`
+	Instruction        string  `json:"instruction"`
+	Category           *string `json:"category,omitempty"`
+	ReasonLabel        *string `json:"reason_label,omitempty"`
+	TriggerAction      *string `json:"trigger_action,omitempty"`
+	TriggerSelector    *string `json:"trigger_selector,omitempty"`
+	MatchedRule        *string `json:"matched_rule,omitempty"`
+	InitiatedByBotID   *string `json:"initiated_by_bot_id,omitempty"`
+	InitiatedByBotName *string `json:"initiated_by_bot_name,omitempty"`
+	Domain             *string `json:"domain,omitempty"`
 }
 
 type browserWritePayload struct {
@@ -269,6 +277,8 @@ func ValidatePayload(kind Kind, raw json.RawMessage) (json.RawMessage, error) {
 		return validateBrowserWritePayload(trimmed)
 	case KindComputerForeground:
 		return validateComputerForegroundPayload(trimmed)
+	case KindSoulEdit:
+		return validateSoulEditPayload(trimmed)
 	default:
 		return nil, errno.InboxInvalidPayload.WithMessage(fmt.Sprintf("Unsupported inbox kind %q.", kind))
 	}
@@ -433,7 +443,11 @@ func validateBrowserHandoffPayload(raw json.RawMessage) (json.RawMessage, error)
 	if err != nil {
 		return nil, errno.InboxInvalidPayload.WithMessage(fmt.Sprintf("Invalid browser_handoff payload: %v", err))
 	}
-	if err := rejectNullFields(fields, "reason", "browser_tab_id", "origin", "instruction"); err != nil {
+	if err := rejectNullFields(fields,
+		"reason", "browser_tab_id", "origin", "instruction",
+		"category", "reason_label", "trigger_action", "trigger_selector",
+		"matched_rule", "initiated_by_bot_id", "initiated_by_bot_name", "domain",
+	); err != nil {
 		return nil, errno.InboxInvalidPayload.WithMessage(fmt.Sprintf("Invalid browser_handoff payload: %v", err))
 	}
 	if _, ok := validBrowserHandoffReasons[p.Reason]; !ok {
@@ -489,6 +503,29 @@ func validateComputerForegroundPayload(raw json.RawMessage) (json.RawMessage, er
 	return MarshalCanonicalJSON(p)
 }
 
+func validateSoulEditPayload(raw json.RawMessage) (json.RawMessage, error) {
+	var p SoulEditPayload
+	fields, err := decodeStrictJSONObject(raw, &p)
+	if err != nil {
+		return nil, errno.InboxInvalidPayload.WithMessage(fmt.Sprintf("Invalid soul_edit payload: %v", err))
+	}
+	if err := rejectNullFields(fields,
+		"bot_id", "bot_name", "base_sha256", "proposed_sha256",
+		"old_content", "proposed_content", "unified_diff",
+		"added_lines", "removed_lines",
+	); err != nil {
+		return nil, errno.InboxInvalidPayload.WithMessage(fmt.Sprintf("Invalid soul_edit payload: %v", err))
+	}
+	if strings.TrimSpace(p.BotID) == "" || strings.TrimSpace(p.BaseSHA256) == "" ||
+		strings.TrimSpace(p.ProposedSHA256) == "" || strings.TrimSpace(p.ProposedContent) == "" {
+		return nil, errno.InboxInvalidPayload.WithMessage("soul_edit payload requires bot_id, base_sha256, proposed_sha256, and proposed_content.")
+	}
+	if p.AddedLines < 0 || p.RemovedLines < 0 {
+		return nil, errno.InboxInvalidPayload.WithMessage("soul_edit payload added_lines and removed_lines must be >= 0.")
+	}
+	return MarshalCanonicalJSON(p)
+}
+
 // ValidateAndNormalizeResolution validates decision against kind and the stored
 // payload, returning the resulting terminal State, semantic ResolutionOutcome,
 // and normalized canonical resolution JSON.
@@ -515,6 +552,8 @@ func ValidateAndNormalizeResolution(
 		return validateMemoryCandidateResolution(resRaw)
 	case KindBrowserHandoff:
 		return validateBrowserHandoffResolution(resRaw)
+	case KindSoulEdit:
+		return validateSoulEditResolution(resRaw)
 	default:
 		return "", "", nil, errno.InboxInvalidResolution.WithMessage(fmt.Sprintf("Unsupported inbox kind %q.", kind))
 	}
@@ -597,7 +636,7 @@ func shorthandToRaw(kind Kind, text string, note *string) (json.RawMessage, erro
 	lower := strings.ToLower(strings.TrimSpace(text))
 	var obj any
 	switch kind {
-	case KindCmd, KindBrowserWrite, KindComputerForeground:
+	case KindCmd, KindBrowserWrite, KindComputerForeground, KindSoulEdit:
 		switch lower {
 		case "allow", "approved", "approve":
 			obj = struct {
@@ -950,4 +989,57 @@ func validateBrowserHandoffResolution(raw json.RawMessage) (State, ResolutionOut
 		return "", "", nil, err
 	}
 	return state, outcome, json.RawMessage(out), nil
+}
+
+func validateSoulEditResolution(raw json.RawMessage) (State, ResolutionOutcome, json.RawMessage, error) {
+	var r struct {
+		Kind     string  `json:"kind"`
+		Decision string  `json:"decision,omitempty"`
+		Action   string  `json:"action,omitempty"`
+		Force    bool    `json:"force,omitempty"`
+		Note     *string `json:"note,omitempty"`
+	}
+	fields, err := decodeStrictJSONObject(raw, &r)
+	if err != nil {
+		return "", "", nil, errno.InboxInvalidResolution.WithMessage(fmt.Sprintf("Invalid soul_edit resolution: %v", err))
+	}
+	if err := rejectNullFields(fields, "kind", "decision", "action", "force"); err != nil {
+		return "", "", nil, errno.InboxInvalidResolution.WithMessage(fmt.Sprintf("Invalid soul_edit resolution: %v", err))
+	}
+	rawChoice := strings.ToLower(strings.TrimSpace(r.Decision))
+	if rawChoice == "" {
+		rawChoice = strings.ToLower(strings.TrimSpace(r.Action))
+	} else if act := strings.ToLower(strings.TrimSpace(r.Action)); act != "" && normalizeSoulDecisionToken(act) != normalizeSoulDecisionToken(rawChoice) {
+		return "", "", nil, errno.InboxInvalidResolution.WithMessage("Conflicting decision and action for soul_edit resolution.")
+	}
+	normalized := normalizeSoulDecisionToken(rawChoice)
+	if normalized == "" {
+		return "", "", nil, errno.InboxInvalidResolution.WithMessage("soul_edit resolution requires decision/action in 'allow', 'approve', 'deny', or 'reject'.")
+	}
+	state, outcome := StateRejected, OutcomeDenied
+	if normalized == "allow" {
+		state, outcome = StateResolved, OutcomeApproved
+	}
+	out, err := MarshalCanonicalJSON(soulEditResolutionNormalized{
+		Kind:     r.Kind,
+		Decision: normalized,
+		Force:    r.Force,
+		Note:     r.Note,
+		Outcome:  outcome,
+	})
+	if err != nil {
+		return "", "", nil, err
+	}
+	return state, outcome, json.RawMessage(out), nil
+}
+
+func normalizeSoulDecisionToken(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "allow", "approve", "approved":
+		return "allow"
+	case "deny", "reject", "rejected":
+		return "deny"
+	default:
+		return ""
+	}
 }

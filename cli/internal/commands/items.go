@@ -2,13 +2,17 @@ package commands
 
 import (
 	"context"
+	"encoding/base64"
+	"errors"
 	"fmt"
+	"net/url"
 	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
 
 	"github.com/LunaY77/ello/cli/internal/api"
+	"github.com/LunaY77/ello/cli/internal/transport"
 )
 
 var (
@@ -30,7 +34,7 @@ type publicWorkItemUpdateOutput struct {
 func newItemsCmd(rt *cliRuntime) *cobra.Command {
 	itemsCmd := &cobra.Command{
 		Use:   "items",
-		Short: "Manage cross-Bot work items (list/show/create/update/done/share)",
+		Short: "Manage cross-Bot work items (list/show/create/update/done/comment/progress/attachment/share/unshare/delete)",
 	}
 	itemsCmd.AddCommand(
 		newItemsListCmd(rt),
@@ -38,7 +42,12 @@ func newItemsCmd(rt *cliRuntime) *cobra.Command {
 		newItemsCreateCmd(rt),
 		newItemsUpdateCmd(rt),
 		newItemsDoneCmd(rt),
+		newItemsCommentCmd(rt),
+		newItemsProgressCmd(rt),
+		newItemsAttachmentCmd(rt),
 		newItemsShareCmd(rt),
+		newItemsUnshareCmd(rt),
+		newItemsDeleteCmd(rt),
 	)
 	return itemsCmd
 }
@@ -67,7 +76,7 @@ func formatBlockedBy(ids []string) string {
 
 func renderWorkItemMutation(rt *cliRuntime, jsonPayload any, id, status, title string, revision int64, blockedBy []string) error {
 	if rt.isJSON() {
-		return rt.printer().WriteJSON(jsonPayload)
+		return rt.writeJSONOK(jsonPayload)
 	}
 	pairs := [][2]string{
 		{"ID", id},
@@ -91,7 +100,7 @@ func renderWorkItemUpdate(
 	changedFields []string,
 ) error {
 	if rt.isJSON() {
-		return rt.printer().WriteJSON(jsonPayload)
+		return rt.writeJSONOK(jsonPayload)
 	}
 	pairs := [][2]string{
 		{"ID", id},
@@ -174,7 +183,7 @@ func newItemsListCmd(rt *cliRuntime) *cobra.Command {
 					return rt.failAPI(err, hint)
 				}
 				if rt.isJSON() {
-					return rt.printer().WriteJSON(resp)
+					return rt.writeJSONOK(resp)
 				}
 				rows := make([][]string, 0, len(resp.Items))
 				for _, it := range resp.Items {
@@ -199,7 +208,7 @@ func newItemsListCmd(rt *cliRuntime) *cobra.Command {
 				return rt.failAPI(err, hint)
 			}
 			if rt.isJSON() {
-				return rt.printer().WriteJSON(resp)
+				return rt.writeJSONOK(resp)
 			}
 			rows := make([][]string, 0, len(resp.Items))
 			for _, it := range resp.Items {
@@ -238,7 +247,7 @@ func newItemsShowCmd(rt *cliRuntime) *cobra.Command {
 					return rt.failAPI(err, hint)
 				}
 				if rt.isJSON() {
-					return rt.printer().WriteJSON(resp)
+					return rt.writeJSONOK(resp)
 				}
 				return renderWorkItemDetailText(rt, resp.Id, resp.Title, resp.Status, resp.Priority, resp.OwnerBotName, resp.Revision, resp.BlockedByItemIds, resp.WaitingNote)
 			}
@@ -252,7 +261,7 @@ func newItemsShowCmd(rt *cliRuntime) *cobra.Command {
 				return rt.failAPI(err, hint)
 			}
 			if rt.isJSON() {
-				return rt.printer().WriteJSON(resp)
+				return rt.writeJSONOK(resp)
 			}
 			return renderWorkItemDetailText(rt, resp.Id, resp.Title, resp.Status, resp.Priority, resp.OwnerBotName, resp.Revision, resp.BlockedByItemIds, resp.WaitingNote)
 		},
@@ -420,6 +429,12 @@ func updateWorkItem(
 			WaitingNote:      waitingNote,
 			Priority:         priority,
 		})
+		if err != nil && expectedRev < 1 && isRevisionConflictAPIError(err) {
+			// When --expected-revision was omitted and a concurrent edit raced our
+			// pre-fetch, delegate atomic CAS retry directly to the server.
+			autoBody := buildInternalUpdateBodyMap(status, owner, title, description, doneMeans, waitingNote, priority)
+			resp, err = client.InternalUpdateWorkItemAuto(ctx, itemID, autoBody)
+		}
 		if err != nil {
 			return rt.failAPI(err, hint)
 		}
@@ -506,6 +521,9 @@ func newItemsUpdateCmd(rt *cliRuntime) *cobra.Command {
 			itemID := strings.TrimSpace(args[0])
 			if itemID == "" {
 				return rt.failValidation("item_id must not be empty.", hint)
+			}
+			if cmd.Flags().Changed("title") && strings.TrimSpace(title) == "" {
+				return rt.failValidation("--title must not be empty.", hint)
 			}
 			if status == "needs_you" {
 				return rt.fail(
@@ -614,7 +632,7 @@ func newItemsShareCmd(rt *cliRuntime) *cobra.Command {
 				return rt.failAPI(err, hint)
 			}
 			if rt.isJSON() {
-				return rt.printer().WriteJSON(resp)
+				return rt.writeJSONOK(resp)
 			}
 			pairs := [][2]string{
 				{"ITEM_ID", resp.ItemId},
@@ -630,5 +648,437 @@ func newItemsShareCmd(rt *cliRuntime) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&withBot, "with", "", "Target Bot ID or name to share with")
 	cmd.Flags().StringVar(&access, "access", "read", "Access level: read|write")
+	return cmd
+}
+
+func isRevisionConflictAPIError(err error) bool {
+	var apiErr *transport.APIError
+	return errors.As(err, &apiErr) && (apiErr.Code == "REVISION_CONFLICT" || apiErr.StatusCode == 409)
+}
+
+func buildInternalUpdateBodyMap(status, owner, title, description, doneMeans, waitingNote, priority string) map[string]any {
+	body := make(map[string]any)
+	if status != "" {
+		body["status"] = status
+	}
+	if strings.TrimSpace(owner) != "" {
+		body["owner"] = strings.TrimSpace(owner)
+	}
+	if title != "" {
+		body["title"] = title
+	}
+	if description != "" {
+		body["description"] = description
+	}
+	if doneMeans != "" {
+		body["done_means"] = doneMeans
+	}
+	if waitingNote != "" {
+		body["waiting_note"] = waitingNote
+	}
+	if priority != "" {
+		body["priority"] = priority
+	}
+	return body
+}
+
+func newItemsCommentCmd(rt *cliRuntime) *cobra.Command {
+	var (
+		body        string
+		bodyFile    string
+		attachments []string
+	)
+	cmd := &cobra.Command{
+		Use:   "comment <item_id>",
+		Short: "Append a comment to a work item without incrementing work_items.revision",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			const hint = "ello items comment <item_id> (--body '...' | --body-file <path>) [--json|--text]"
+			itemID := strings.TrimSpace(args[0])
+			if itemID == "" {
+				return rt.failValidation("item_id must not be empty.", hint)
+			}
+			hasBody := cmd.Flags().Changed("body")
+			hasFile := strings.TrimSpace(bodyFile) != ""
+			if hasBody && hasFile {
+				return rt.failValidation("Provide either --body or --body-file, not both.", hint)
+			}
+			resolvedBody := body
+			if hasFile {
+				raw, err := readSafeRegularFile(bodyFile, maxLocalFileBytes)
+				if err != nil {
+					return rt.failValidation(fmt.Sprintf("Failed to read --body-file: %v", err), hint)
+				}
+				resolvedBody = string(raw)
+			}
+			cleanAtts := normalizeCSVFlags(attachments)
+			if strings.TrimSpace(resolvedBody) == "" && len(cleanAtts) == 0 {
+				return rt.failValidation("Either --body, --body-file, or --attachment is required.", hint)
+			}
+
+			if rt.hasBridgeConfig(cmd) {
+				client, _, err := rt.bridgeClient(cmd, hint)
+				if err != nil {
+					return err
+				}
+				resp, err := client.InternalAddWorkItemComment(cmd.Context(), &api.InternalAddWorkItemCommentRequest{
+					ItemId:      itemID,
+					Body:        resolvedBody,
+					Attachments: cleanAtts,
+				})
+				if err != nil {
+					return rt.failAPI(err, hint)
+				}
+				if rt.isJSON() {
+					return rt.writeJSONOK(resp)
+				}
+				return rt.printer().WriteKV([][2]string{
+					{"COMMENT_ID", resp.Id},
+					{"ITEM_ID", resp.ItemId},
+					{"AUTHOR_KIND", resp.AuthorKind},
+					{"CREATED_AT", resp.CreatedAt},
+				})
+			}
+
+			client, err := rt.publicClient(cmd, hint)
+			if err != nil {
+				return err
+			}
+			resp, err := client.AddWorkItemComment(cmd.Context(), &api.AddWorkItemCommentRequest{
+				ItemId:      itemID,
+				AuthorKind:  "user",
+				Body:        resolvedBody,
+				Attachments: cleanAtts,
+			})
+			if err != nil {
+				return rt.failAPI(err, hint)
+			}
+			if rt.isJSON() {
+				return rt.writeJSONOK(resp)
+			}
+			return rt.printer().WriteKV([][2]string{
+				{"COMMENT_ID", resp.Id},
+				{"ITEM_ID", resp.ItemId},
+				{"AUTHOR_KIND", resp.AuthorKind},
+				{"CREATED_AT", resp.CreatedAt},
+			})
+		},
+	}
+	cmd.Flags().StringVar(&body, "body", "", "Comment text body")
+	cmd.Flags().StringVar(&bodyFile, "body-file", "", "Path to a local file containing the comment text")
+	cmd.Flags().StringArrayVar(&attachments, "attachment", nil, "Attachment URI reference (repeatable)")
+	return cmd
+}
+
+func newItemsProgressCmd(rt *cliRuntime) *cobra.Command {
+	var (
+		percent int
+		note    string
+	)
+	cmd := &cobra.Command{
+		Use:   "progress <item_id>",
+		Short: "Record a structured progress checkpoint (0-100%) on a work item",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			const hint = "ello items progress <item_id> --percent <0-100> [--note '...'] [--json|--text]"
+			itemID := strings.TrimSpace(args[0])
+			if itemID == "" {
+				return rt.failValidation("item_id must not be empty.", hint)
+			}
+			if !cmd.Flags().Changed("percent") || percent < 0 || percent > 100 {
+				return rt.failValidation("--percent is required and must be an integer between 0 and 100.", hint)
+			}
+			cleanNote := strings.TrimSpace(note)
+			body := fmt.Sprintf("[progress: %d%%]", percent)
+			if cleanNote != "" {
+				body = fmt.Sprintf("[progress: %d%%] %s", percent, cleanNote)
+			}
+
+			var (
+				commentID string
+				createdAt string
+			)
+			if rt.hasBridgeConfig(cmd) {
+				client, _, err := rt.bridgeClient(cmd, hint)
+				if err != nil {
+					return err
+				}
+				resp, err := client.InternalAddWorkItemComment(cmd.Context(), &api.InternalAddWorkItemCommentRequest{
+					ItemId: itemID,
+					Body:   body,
+				})
+				if err != nil {
+					return rt.failAPI(err, hint)
+				}
+				commentID = resp.Id
+				createdAt = resp.CreatedAt
+			} else {
+				client, err := rt.publicClient(cmd, hint)
+				if err != nil {
+					return err
+				}
+				resp, err := client.AddWorkItemComment(cmd.Context(), &api.AddWorkItemCommentRequest{
+					ItemId:     itemID,
+					AuthorKind: "user",
+					Body:       body,
+				})
+				if err != nil {
+					return rt.failAPI(err, hint)
+				}
+				commentID = resp.Id
+				createdAt = resp.CreatedAt
+			}
+			if rt.isJSON() {
+				out := map[string]any{
+					"ok":         true,
+					"item_id":    itemID,
+					"comment_id": commentID,
+					"percent":    percent,
+					"body":       body,
+					"created_at": createdAt,
+				}
+				if cleanNote != "" {
+					out["note"] = cleanNote
+				}
+				return rt.printer().WriteJSON(out)
+			}
+			pairs := [][2]string{
+				{"ITEM_ID", itemID},
+				{"COMMENT_ID", commentID},
+				{"PROGRESS", fmt.Sprintf("%d%%", percent)},
+			}
+			if cleanNote != "" {
+				pairs = append(pairs, [2]string{"NOTE", cleanNote})
+			}
+			return rt.printer().WriteKV(pairs)
+		},
+	}
+	cmd.Flags().IntVar(&percent, "percent", -1, "Progress percentage (0-100)")
+	cmd.Flags().StringVar(&note, "note", "", "Optional progress note")
+	return cmd
+}
+
+func newItemsAttachmentCmd(rt *cliRuntime) *cobra.Command {
+	attCmd := &cobra.Command{
+		Use:   "attachment",
+		Short: "Download work item comment attachments safely",
+	}
+	var outPath string
+	getCmd := &cobra.Command{
+		Use:   "get <item_id_or_url> [attachment_id]",
+		Short: "Download a work item attachment to a local file with strict path guards",
+		Args:  cobra.RangeArgs(1, 2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			const hint = "ello items attachment get <item_id_or_url> [attachment_id] --out <file> [--json|--text]"
+			itemID, attID, err := parseAttachmentTargetArgs(args)
+			if err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
+			if strings.TrimSpace(outPath) == "" {
+				return rt.failValidation("--out is required.", hint)
+			}
+			if err := validateLocalFilePath(outPath); err != nil {
+				return rt.failValidation(fmt.Sprintf("Invalid --out path: %v", err), hint)
+			}
+			var (
+				resp map[string]any
+				cErr error
+			)
+			if rt.hasBridgeConfig(cmd) {
+				client, _, bErr := rt.bridgeClient(cmd, hint)
+				if bErr != nil {
+					return bErr
+				}
+				resp, cErr = client.GetWorkItemAttachmentBase64(cmd.Context(), true, itemID, attID)
+			} else {
+				client, pErr := rt.publicClient(cmd, hint)
+				if pErr != nil {
+					return pErr
+				}
+				resp, cErr = client.GetWorkItemAttachmentBase64(cmd.Context(), false, itemID, attID)
+			}
+			if cErr != nil {
+				return rt.failAPI(cErr, hint)
+			}
+			b64 := mapString(resp, "data_base64")
+			rawBytes, decErr := base64.StdEncoding.DecodeString(b64)
+			if decErr != nil {
+				return rt.fail("INVALID_ATTACHMENT_PAYLOAD", fmt.Sprintf("Failed to decode base64 attachment: %v", decErr), hint, 1, nil)
+			}
+			writtenPath, wErr := writeSafeLocalFile(outPath, rawBytes)
+			if wErr != nil {
+				return rt.failValidation(fmt.Sprintf("Failed to write --out file: %v", wErr), hint)
+			}
+			out := map[string]any{
+				"ok":            true,
+				"item_id":       firstNonEmpty(mapString(resp, "item_id"), itemID),
+				"attachment_id": firstNonEmpty(mapString(resp, "attachment_id"), mapString(resp, "filename"), attID),
+				"filename":      firstNonEmpty(mapString(resp, "filename"), attID),
+				"content_type":  mapString(resp, "content_type"),
+				"size_bytes":    len(rawBytes),
+				"output_path":   writtenPath,
+			}
+			if rt.isJSON() {
+				return rt.printer().WriteJSON(out)
+			}
+			return rt.printer().WriteKV([][2]string{
+				{"ITEM_ID", fmt.Sprint(out["item_id"])},
+				{"ATTACHMENT_ID", fmt.Sprint(out["attachment_id"])},
+				{"CONTENT_TYPE", fmt.Sprint(out["content_type"])},
+				{"SIZE_BYTES", fmt.Sprintf("%d", len(rawBytes))},
+				{"OUTPUT_PATH", writtenPath},
+			})
+		},
+	}
+	getCmd.Flags().StringVarP(&outPath, "out", "o", "", "Destination local file path")
+	attCmd.AddCommand(getCmd)
+	return attCmd
+}
+
+func parseAttachmentTargetArgs(args []string) (itemID, attachmentID string, err error) {
+	if len(args) == 2 {
+		itemID = strings.TrimSpace(args[0])
+		attachmentID = strings.TrimSpace(args[1])
+	} else {
+		raw := strings.TrimSpace(args[0])
+		pathStr := raw
+		if strings.HasPrefix(raw, "http://") || strings.HasPrefix(raw, "https://") {
+			u, uErr := url.Parse(raw)
+			if uErr != nil {
+				return "", "", fmt.Errorf("invalid attachment URL %q: %w", raw, uErr)
+			}
+			pathStr = u.Path
+		}
+		pathStr = strings.TrimPrefix(pathStr, "/")
+		parts := strings.Split(pathStr, "/")
+		// Accept:
+		//   v1/items/<item_id>/attachments/<attachment_id>
+		//   internal/v1/items/<item_id>/attachments/<attachment_id>
+		//   items/<item_id>/attachments/<attachment_id>
+		//   <item_id>/<attachment_id>
+		for i := 0; i < len(parts); i++ {
+			if parts[i] == "items" && i+3 < len(parts) && parts[i+2] == "attachments" && i+3 == len(parts)-1 {
+				itemID = strings.TrimSpace(parts[i+1])
+				attachmentID = strings.TrimSpace(parts[i+3])
+				break
+			}
+		}
+		if itemID == "" && len(parts) == 2 {
+			itemID = strings.TrimSpace(parts[0])
+			attachmentID = strings.TrimSpace(parts[1])
+		}
+	}
+	if itemID == "" || attachmentID == "" {
+		return "", "", fmt.Errorf("expected <item_id> <attachment_id> or attachment URI /v1/items/<item_id>/attachments/<attachment_id>")
+	}
+	if strings.ContainsAny(itemID, "/\\") || itemID == "." || itemID == ".." {
+		return "", "", fmt.Errorf("invalid item_id %q", itemID)
+	}
+	if strings.ContainsAny(attachmentID, "/\\") || attachmentID == "." || attachmentID == ".." {
+		return "", "", fmt.Errorf("invalid attachment_id %q", attachmentID)
+	}
+	return itemID, attachmentID, nil
+}
+
+func newItemsUnshareCmd(rt *cliRuntime) *cobra.Command {
+	var withBot string
+	cmd := &cobra.Command{
+		Use:   "unshare <item_id>",
+		Short: "Revoke another Bot's share grant on a work item",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			const hint = "ello items unshare <item_id> --with <bot_id_or_name> [--json|--text]"
+			itemID := strings.TrimSpace(args[0])
+			if itemID == "" {
+				return rt.failValidation("item_id must not be empty.", hint)
+			}
+			target := strings.TrimSpace(withBot)
+			if target == "" {
+				return rt.failValidation("--with is required (target Bot ID or name).", hint)
+			}
+			client, _, err := rt.bridgeClient(cmd, hint)
+			if err != nil {
+				return err
+			}
+			resp, err := client.InternalUnshareWorkItem(cmd.Context(), &api.InternalUnshareWorkItemRequest{
+				ItemId: itemID,
+				BotId:  target,
+			})
+			if err != nil {
+				return rt.failAPI(err, hint)
+			}
+			if rt.isJSON() {
+				return rt.writeJSONOK(resp)
+			}
+			return rt.printer().WriteKV([][2]string{
+				{"ITEM_ID", resp.ItemId},
+				{"BOT_ID", resp.BotId},
+				{"UNSHARED", fmt.Sprintf("%t", resp.Unshared)},
+			})
+		},
+	}
+	cmd.Flags().StringVar(&withBot, "with", "", "Target Bot ID or name to unshare from")
+	return cmd
+}
+
+func newItemsDeleteCmd(rt *cliRuntime) *cobra.Command {
+	var force bool
+	cmd := &cobra.Command{
+		Use:   "delete <item_id>",
+		Short: "Delete a work item (internal Agent runs may only delete items they own or created)",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			const hint = "ello items delete <item_id> [--json|--text]"
+			itemID := strings.TrimSpace(args[0])
+			if itemID == "" {
+				return rt.failValidation("item_id must not be empty.", hint)
+			}
+			if rt.hasBridgeConfig(cmd) {
+				if force {
+					return rt.failValidation("--force is restricted to human operators on the public control plane.", hint)
+				}
+				client, _, err := rt.bridgeClient(cmd, hint)
+				if err != nil {
+					return err
+				}
+				resp, err := client.InternalDeleteWorkItem(cmd.Context(), &api.InternalDeleteWorkItemRequest{
+					ItemId: itemID,
+				})
+				if err != nil {
+					return rt.failAPI(err, hint)
+				}
+				if rt.isJSON() {
+					return rt.writeJSONOK(resp)
+				}
+				return rt.printer().WriteKV([][2]string{
+					{"ITEM_ID", resp.ItemId},
+					{"DELETED", fmt.Sprintf("%t", resp.Deleted)},
+				})
+			}
+
+			client, err := rt.publicClient(cmd, hint)
+			if err != nil {
+				return err
+			}
+			if _, err := client.DeleteWorkItem(cmd.Context(), &api.DeleteWorkItemRequest{
+				ItemId: itemID,
+				Force:  force,
+			}); err != nil {
+				return rt.failAPI(err, hint)
+			}
+			if rt.isJSON() {
+				return rt.printer().WriteJSON(map[string]any{
+					"ok":      true,
+					"item_id": itemID,
+					"deleted": true,
+				})
+			}
+			return rt.printer().WriteKV([][2]string{
+				{"ITEM_ID", itemID},
+				{"DELETED", "true"},
+			})
+		},
+	}
+	cmd.Flags().BoolVar(&force, "force", false, "Force delete even with open children/dependents (host public credentials only)")
 	return cmd
 }

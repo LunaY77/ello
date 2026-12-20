@@ -208,11 +208,140 @@ func (c *Client) GitHubUnwatch(ctx context.Context, waitID string) (map[string]a
 	return resp, nil
 }
 
+// GetGitHubPolicyRaw calls GET /v1/connectors/github/policy.
+func (c *Client) GetGitHubPolicyRaw(ctx context.Context) (map[string]any, error) {
+	var resp map[string]any
+	if err := c.tr.DoJSON(ctx, http.MethodGet, "/v1/connectors/github/policy", nil, nil, &resp); err != nil {
+		return nil, fmt.Errorf("GetGitHubPolicyRaw: %w", err)
+	}
+	return resp, nil
+}
+
+// UpdateGitHubPolicyPayload updates the per-Bot GitHub credential access policy.
+type UpdateGitHubPolicyPayload struct {
+	Mode          string   `json:"mode"`
+	AllowedBotIDs []string `json:"allowed_bot_ids"`
+}
+
+// UpdateGitHubPolicyRaw calls PUT /v1/connectors/github/policy.
+func (c *Client) UpdateGitHubPolicyRaw(ctx context.Context, req *UpdateGitHubPolicyPayload) (map[string]any, error) {
+	if req == nil {
+		req = &UpdateGitHubPolicyPayload{}
+	}
+	if req.AllowedBotIDs == nil {
+		req.AllowedBotIDs = []string{}
+	}
+	var resp map[string]any
+	if err := c.tr.DoJSON(ctx, http.MethodPut, "/v1/connectors/github/policy", nil, req, &resp); err != nil {
+		return nil, fmt.Errorf("UpdateGitHubPolicyRaw: %w", err)
+	}
+	return resp, nil
+}
+
+// ListConnectorAuditLogsRaw calls GET /v1/connectors/audit-logs.
+func (c *Client) ListConnectorAuditLogsRaw(ctx context.Context, kind, cid, botID, outcome, cursor string, limit int32) (map[string]any, error) {
+	q := make(url.Values)
+	if kind != "" {
+		q.Set("kind", kind)
+	}
+	if cid != "" {
+		q.Set("cid", cid)
+	}
+	if botID != "" {
+		q.Set("bot_id", botID)
+	}
+	if outcome != "" {
+		q.Set("outcome", outcome)
+	}
+	if cursor != "" {
+		q.Set("cursor", cursor)
+	}
+	if limit > 0 {
+		q.Set("limit", strconv.FormatInt(int64(limit), 10))
+	}
+	var resp map[string]any
+	if err := c.tr.DoJSON(ctx, http.MethodGet, "/v1/connectors/audit-logs", q, nil, &resp); err != nil {
+		return nil, fmt.Errorf("ListConnectorAuditLogsRaw: %w", err)
+	}
+	return resp, nil
+}
+
+// InternalListGitHubAuditRaw calls GET /internal/v1/github/audit.
+func (c *Client) InternalListGitHubAuditRaw(ctx context.Context, outcome, cursor string, limit int32) (map[string]any, error) {
+	q := make(url.Values)
+	if outcome != "" {
+		q.Set("outcome", outcome)
+	}
+	if cursor != "" {
+		q.Set("cursor", cursor)
+	}
+	if limit > 0 {
+		q.Set("limit", strconv.FormatInt(int64(limit), 10))
+	}
+	var resp map[string]any
+	if err := c.tr.DoJSON(ctx, http.MethodGet, "/internal/v1/github/audit", q, nil, &resp); err != nil {
+		return nil, fmt.Errorf("InternalListGitHubAuditRaw: %w", err)
+	}
+	return resp, nil
+}
+
 // BotOfferToolsPayload encodes explicit boolean tool toggles without dropping false values.
 type BotOfferToolsPayload struct {
 	Web      bool `json:"web"`
 	Browser  bool `json:"browser"`
 	Terminal bool `json:"terminal"`
+}
+
+// BotOfferProposalExact mirrors InternalBotCreateOfferProposal while preserving
+// explicit false booleans inside tools_config when marshaling CLI JSON output.
+type BotOfferProposalExact struct {
+	Name                  string               `json:"name"`
+	Role                  string               `json:"role"`
+	AvatarRef             string               `json:"avatar_ref,omitempty"`
+	InitialSoul           string               `json:"initial_soul"`
+	DefaultHarnessId      string               `json:"default_harness_id"`
+	DefaultModel          string               `json:"default_model,omitempty"`
+	DefaultEffort         string               `json:"default_effort"`
+	DefaultFast           bool                 `json:"default_fast"`
+	DefaultPermissionMode string               `json:"default_permission_mode"`
+	ProjectIds            []string             `json:"project_ids"`
+	ToolsConfig           BotOfferToolsPayload `json:"tools_config"`
+	ConnectorIds          []string             `json:"connector_ids"`
+}
+
+// BotOfferExactResponse preserves explicit tools_config booleans from POST /internal/v1/bots/offer.
+type BotOfferExactResponse struct {
+	OfferId         string                 `json:"offer_id"`
+	SessionId       string                 `json:"session_id"`
+	NodeId          string                 `json:"node_id"`
+	Seq             int64                  `json:"seq"`
+	ProposerBotId   string                 `json:"proposer_bot_id"`
+	ProposerBotName string                 `json:"proposer_bot_name"`
+	Proposal        *BotOfferProposalExact `json:"proposal"`
+	Status          string                 `json:"status"`
+	CreatedBotId    string                 `json:"created_bot_id,omitempty"`
+	OfferedAt       string                 `json:"offered_at"`
+}
+
+// BotOfferStatusExactResponse preserves explicit tools_config booleans from GET/POST /internal/v1/bots/offers*.
+type BotOfferStatusExactResponse struct {
+	OfferId         string                 `json:"offer_id"`
+	SessionId       string                 `json:"session_id"`
+	ProposerBotId   string                 `json:"proposer_bot_id"`
+	ProposerBotName string                 `json:"proposer_bot_name"`
+	Status          string                 `json:"status"`
+	Proposal        *BotOfferProposalExact `json:"proposal,omitempty"`
+	CreatedBotId    string                 `json:"created_bot_id,omitempty"`
+	CreatedBotName  string                 `json:"created_bot_name,omitempty"`
+	OfferedAt       string                 `json:"offered_at,omitempty"`
+	ResolvedAt      string                 `json:"resolved_at,omitempty"`
+	RawStatus       string                 `json:"raw_status,omitempty"`
+}
+
+// BotOfferListExactResponse wraps GET /internal/v1/bots/offers preserving explicit tools_config booleans.
+type BotOfferListExactResponse struct {
+	Ok    bool                           `json:"ok"`
+	Items []*BotOfferStatusExactResponse `json:"items"`
 }
 
 // BotOfferPayload submits a Bot creation proposal card via POST /internal/v1/bots/offer.
@@ -232,10 +361,126 @@ type BotOfferPayload struct {
 }
 
 // SubmitBotOffer calls POST /internal/v1/bots/offer preserving explicit false tool toggles.
-func (c *Client) SubmitBotOffer(ctx context.Context, req *BotOfferPayload) (*InternalBotOfferResponse, error) {
-	var resp InternalBotOfferResponse
+func (c *Client) SubmitBotOffer(ctx context.Context, req *BotOfferPayload) (*BotOfferExactResponse, error) {
+	var resp BotOfferExactResponse
 	if err := c.tr.DoJSON(ctx, http.MethodPost, "/internal/v1/bots/offer", nil, req, &resp); err != nil {
 		return nil, fmt.Errorf("SubmitBotOffer: %w", err)
+	}
+	return &resp, nil
+}
+
+// GetBotOfferExact calls GET /internal/v1/bots/offers/{offer_id} preserving explicit tools_config booleans.
+func (c *Client) GetBotOfferExact(ctx context.Context, offerID string) (*BotOfferStatusExactResponse, error) {
+	encoded, err := encodePathParam("offer_id", offerID)
+	if err != nil {
+		return nil, fmt.Errorf("GetBotOfferExact: %w", err)
+	}
+	var resp BotOfferStatusExactResponse
+	if err := c.tr.DoJSON(ctx, http.MethodGet, "/internal/v1/bots/offers/"+encoded, nil, nil, &resp); err != nil {
+		return nil, fmt.Errorf("GetBotOfferExact: %w", err)
+	}
+	return &resp, nil
+}
+
+// ListBotOffersExact calls GET /internal/v1/bots/offers preserving explicit tools_config booleans.
+func (c *Client) ListBotOffersExact(ctx context.Context, status string, limit int32) (*BotOfferListExactResponse, error) {
+	q := make(url.Values)
+	if status != "" {
+		q.Set("status", status)
+	}
+	if limit > 0 {
+		q.Set("limit", strconv.FormatInt(int64(limit), 10))
+	}
+	var resp BotOfferListExactResponse
+	if err := c.tr.DoJSON(ctx, http.MethodGet, "/internal/v1/bots/offers", q, nil, &resp); err != nil {
+		return nil, fmt.Errorf("ListBotOffersExact: %w", err)
+	}
+	if resp.Items == nil {
+		resp.Items = []*BotOfferStatusExactResponse{}
+	}
+	return &resp, nil
+}
+
+// CancelBotOfferExact calls POST /internal/v1/bots/offers/{offer_id}/cancel.
+func (c *Client) CancelBotOfferExact(ctx context.Context, offerID, reason string) (*BotOfferStatusExactResponse, error) {
+	encoded, err := encodePathParam("offer_id", offerID)
+	if err != nil {
+		return nil, fmt.Errorf("CancelBotOfferExact: %w", err)
+	}
+	var body any
+	if reason != "" {
+		body = map[string]string{"reason": reason}
+	}
+	var resp BotOfferStatusExactResponse
+	if err := c.tr.DoJSON(ctx, http.MethodPost, "/internal/v1/bots/offers/"+encoded+"/cancel", nil, body, &resp); err != nil {
+		return nil, fmt.Errorf("CancelBotOfferExact: %w", err)
+	}
+	return &resp, nil
+}
+
+// InternalProposeSoulPayload carries a SOUL.md edit proposal for POST /internal/v1/bots/soul/propose.
+type InternalProposeSoulPayload struct {
+	ProposedContent string   `json:"proposed_content"`
+	Reason          string   `json:"reason,omitempty"`
+	Wait            bool     `json:"wait"`
+	TimeoutSeconds  *float64 `json:"timeout_seconds,omitempty"`
+}
+
+// InternalGetBotSoulRaw calls GET /internal/v1/bots/soul.
+func (c *Client) InternalGetBotSoulRaw(ctx context.Context) (map[string]any, error) {
+	var resp map[string]any
+	if err := c.tr.DoJSON(ctx, http.MethodGet, "/internal/v1/bots/soul", nil, nil, &resp); err != nil {
+		return nil, fmt.Errorf("InternalGetBotSoulRaw: %w", err)
+	}
+	return resp, nil
+}
+
+// InternalProposeBotSoulEditRaw calls POST /internal/v1/bots/soul/propose.
+func (c *Client) InternalProposeBotSoulEditRaw(ctx context.Context, req *InternalProposeSoulPayload) (map[string]any, error) {
+	return c.postMap(ctx, "InternalProposeBotSoulEditRaw", "/internal/v1/bots/soul/propose", req)
+}
+
+// AskUserRaw calls POST /internal/v1/ask and returns the raw decoded JSON map
+// so optional server fields (like omitting approved/choice/note on free-text
+// replies) are preserved verbatim without Go zero-value re-serialization.
+func (c *Client) AskUserRaw(ctx context.Context, req *AskUserRequest) (map[string]any, error) {
+	return c.postMap(ctx, "AskUserRaw", "/internal/v1/ask", req)
+}
+
+// GetWorkItemAttachmentBase64 fetches a work item attachment encoded as base64
+// JSON from either the internal Agent Bridge or public control-plane endpoint.
+func (c *Client) GetWorkItemAttachmentBase64(ctx context.Context, internal bool, itemID, attachmentID string) (map[string]any, error) {
+	encItem, err := encodePathParam("item_id", itemID)
+	if err != nil {
+		return nil, fmt.Errorf("GetWorkItemAttachmentBase64: %w", err)
+	}
+	encAtt, err := encodePathParam("attachment_id", attachmentID)
+	if err != nil {
+		return nil, fmt.Errorf("GetWorkItemAttachmentBase64: %w", err)
+	}
+	prefix := "/v1/items/"
+	if internal {
+		prefix = "/internal/v1/items/"
+	}
+	q := url.Values{"encoding": []string{"base64"}}
+	var resp map[string]any
+	if err := c.tr.DoJSON(ctx, http.MethodGet, prefix+encItem+"/attachments/"+encAtt, q, nil, &resp); err != nil {
+		return nil, fmt.Errorf("GetWorkItemAttachmentBase64: %w", err)
+	}
+	return resp, nil
+}
+
+// InternalUpdateWorkItemAuto calls PATCH /internal/v1/items/{item_id} with an
+// explicit JSON body map (allowing omitted expected_revision for server-side
+// atomic retry).
+func (c *Client) InternalUpdateWorkItemAuto(ctx context.Context, itemID string, body map[string]any) (*InternalWorkItemView, error) {
+	encItem, err := encodePathParam("item_id", itemID)
+	if err != nil {
+		return nil, fmt.Errorf("InternalUpdateWorkItemAuto: %w", err)
+	}
+	var resp InternalWorkItemView
+	if err := c.tr.DoJSON(ctx, http.MethodPatch, "/internal/v1/items/"+encItem, nil, body, &resp); err != nil {
+		return nil, fmt.Errorf("InternalUpdateWorkItemAuto: %w", err)
 	}
 	return &resp, nil
 }

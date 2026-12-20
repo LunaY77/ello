@@ -803,6 +803,27 @@ func buildUnifiedDiff(beforeText, afterText string) string {
 	return udiff.Unified("MEMORY.md (before)", "MEMORY.md (after)", beforeText, afterText)
 }
 
+// BuildUnifiedDiffWithStats computes a standard Unified Diff between beforeText
+// and afterText via github.com/aymanbagabas/go-udiff and counts added/removed
+// content lines (excluding diff header lines).
+func BuildUnifiedDiffWithStats(oldLabel, newLabel, beforeText, afterText string) (diff string, addedLines, removedLines int) {
+	if beforeText == afterText {
+		return "", 0, 0
+	}
+	diff = udiff.Unified(oldLabel, newLabel, beforeText, afterText)
+	for _, line := range strings.Split(diff, "\n") {
+		switch {
+		case strings.HasPrefix(line, "+++ ") || strings.HasPrefix(line, "--- "):
+			continue
+		case strings.HasPrefix(line, "+"):
+			addedLines++
+		case strings.HasPrefix(line, "-"):
+			removedLines++
+		}
+	}
+	return diff, addedLines, removedLines
+}
+
 func encodeCursor(parts ...string) string {
 	return base64.URLEncoding.EncodeToString([]byte(strings.Join(parts, "|")))
 }

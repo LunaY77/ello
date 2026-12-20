@@ -165,11 +165,13 @@ func (s *Service) ReadSoul(ctx context.Context, botID string) (*SoulDocument, er
 	}
 	if !exists {
 		emptyETag := ComputeETag(nil)
+		emptySHA := ComputeSHA256(nil)
 		return &SoulDocument{
 			BotID:     botID,
 			Content:   "",
 			ETag:      emptyETag,
 			Revision:  emptyETag,
+			SHA256:    emptySHA,
 			UpdatedAt: botRow.UpdatedAt,
 		}, nil
 	}
@@ -179,6 +181,7 @@ func (s *Service) ReadSoul(ctx context.Context, botID string) (*SoulDocument, er
 		Content:   string(raw),
 		ETag:      etag,
 		Revision:  etag,
+		SHA256:    ComputeSHA256(raw),
 		UpdatedAt: updatedAt,
 	}, nil
 }
@@ -203,31 +206,7 @@ func (s *Service) WriteSoul(ctx context.Context, botID, content, expectedETag st
 	}
 
 	if changed || botRow.SoulRevision != newETag {
-		now := s.db.NowISO()
-		if err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
-			cur, err := tx.Bot.WithContext(ctx).Where(tx.Bot.ID.Eq(botID)).First()
-			if err != nil {
-				return nil, err
-			}
-			nextRev := cur.Revision + 1
-			if _, err := tx.Bot.WithContext(ctx).
-				Where(tx.Bot.ID.Eq(botID)).
-				UpdateSimple(
-					tx.Bot.SoulRevision.Value(newETag),
-					tx.Bot.Revision.Value(nextRev),
-					tx.Bot.UpdatedAt.Value(now),
-				); err != nil {
-				return nil, err
-			}
-			return []dal.OutboxEvent{{
-				Entity:   "bot",
-				Action:   dal.ChangeActionUpdated,
-				EntityID: botID,
-				Scope:    map[string]string{"bot_id": botID},
-				Revision: &nextRev,
-				Patch:    botSoulPatch{SoulRevision: newETag, ETag: newETag},
-			}}, nil
-		}); err != nil {
+		if err := s.persistBotSoulRevision(ctx, botID, newETag); err != nil {
 			return nil, err
 		}
 	}
@@ -237,8 +216,109 @@ func (s *Service) WriteSoul(ctx context.Context, botID, content, expectedETag st
 		Content:   content,
 		ETag:      newETag,
 		Revision:  newETag,
+		SHA256:    ComputeSHA256([]byte(content)),
 		UpdatedAt: updatedAt,
 	}, nil
+}
+
+// WriteSoulBySHA256 atomically updates SOUL.md after checking expectedBaseSHA256
+// (unless force is true), returning 409 REVISION_CONFLICT when the underlying
+// SOUL.md has drifted since the diff proposal was created.
+func (s *Service) WriteSoulBySHA256(
+	ctx context.Context,
+	botID, content, expectedBaseSHA256 string,
+	force bool,
+) (*SoulDocument, error) {
+	botRow, err := s.requireBot(ctx, botID)
+	if err != nil {
+		return nil, err
+	}
+	rootRel, err := botRootRel(botID)
+	if err != nil {
+		return nil, err
+	}
+
+	unlock := s.locks.Lock("bot:" + botID)
+	newETag, newSHA, updatedAt, changed, writeErr := s.writeSoulBySHA256Locked(rootRel, content, expectedBaseSHA256, force)
+	unlock()
+	if writeErr != nil {
+		return nil, writeErr
+	}
+
+	if changed || botRow.SoulRevision != newETag {
+		if err := s.persistBotSoulRevision(ctx, botID, newETag); err != nil {
+			return nil, err
+		}
+	}
+
+	return &SoulDocument{
+		BotID:     botID,
+		Content:   content,
+		ETag:      newETag,
+		Revision:  newETag,
+		SHA256:    newSHA,
+		UpdatedAt: updatedAt,
+	}, nil
+}
+
+func (s *Service) persistBotSoulRevision(ctx context.Context, botID, newETag string) error {
+	now := s.db.NowISO()
+	return s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		cur, err := tx.Bot.WithContext(ctx).Where(tx.Bot.ID.Eq(botID)).First()
+		if err != nil {
+			return nil, err
+		}
+		nextRev := cur.Revision + 1
+		if _, err := tx.Bot.WithContext(ctx).
+			Where(tx.Bot.ID.Eq(botID)).
+			UpdateSimple(
+				tx.Bot.SoulRevision.Value(newETag),
+				tx.Bot.Revision.Value(nextRev),
+				tx.Bot.UpdatedAt.Value(now),
+			); err != nil {
+			return nil, err
+		}
+		return []dal.OutboxEvent{{
+			Entity:   "bot",
+			Action:   dal.ChangeActionUpdated,
+			EntityID: botID,
+			Scope:    map[string]string{"bot_id": botID},
+			Revision: &nextRev,
+			Patch:    botSoulPatch{SoulRevision: newETag, ETag: newETag},
+		}}, nil
+	})
+}
+
+func (s *Service) writeSoulBySHA256Locked(
+	rootRel, content, expectedBaseSHA256 string,
+	force bool,
+) (newETag, newSHA, updatedAt string, changed bool, err error) {
+	soulRel := rootRel + "/" + SoulFilename
+	currentBytes, currentUpdatedAt, exists, err := s.sandbox.ReadRegularFile(soulRel)
+	if err != nil {
+		return "", "", "", false, err
+	}
+	currentSHA := ComputeSHA256(currentBytes)
+	wantSHA := strings.TrimSpace(expectedBaseSHA256)
+	if !force && wantSHA != "" && currentSHA != wantSHA {
+		return "", "", "", false, errno.RevisionConflict.WithMessage(
+			fmt.Sprintf("SOUL.md changed since proposal (expected base_sha256 %q, current %q).", wantSHA, currentSHA),
+		).WithDetails(map[string]string{
+			"expected_sha256": wantSHA,
+			"current_sha256":  currentSHA,
+		})
+	}
+	newBytes := []byte(content)
+	newETag = ComputeETag(newBytes)
+	newSHA = ComputeSHA256(newBytes)
+	if exists && string(newBytes) == string(currentBytes) {
+		return newETag, newSHA, currentUpdatedAt, false, nil
+	}
+	updatedAt, err = s.sandbox.WriteFileAtomic(soulRel, newBytes)
+	if err != nil {
+		return "", "", "", false, err
+	}
+	return newETag, newSHA, updatedAt, true, nil
 }
 
 func (s *Service) writeSoulLocked(rootRel, content, expectedETag string) (newETag, updatedAt string, changed bool, err error) {
@@ -739,6 +819,10 @@ func (s *Service) InternalRead(
 }
 
 // InternalWrite writes or updates a topic visible to the calling Run in the requested scope.
+// When expectedRev is omitted (nil), the service atomically reads the existing
+// topic's revision under the per-Bot/per-Project lock so callers do not fail
+// with 409 MEMORY_CONFLICT when updating without a prior revision fetch. When
+// expectedRev is explicitly provided, strict optimistic locking is enforced.
 func (s *Service) InternalWrite(
 	ctx context.Context,
 	botID string,
@@ -751,22 +835,29 @@ func (s *Service) InternalWrite(
 	if err != nil {
 		return nil, err
 	}
+	if err := ValidateTopicName(topic); err != nil {
+		return nil, err
+	}
 	desc := extractMemoryDescription(content, topic)
 	var detail *TopicDetail
-	if scope == "project" {
-		detail, err = s.PutProjectTopic(ctx, pid, topic, PutTopicInput{
-			Description:      desc,
-			Type:             TypeProject,
-			Body:             content,
-			ExpectedRevision: expectedRev,
-		})
+	if expectedRev != nil {
+		if scope == "project" {
+			detail, err = s.PutProjectTopic(ctx, pid, topic, PutTopicInput{
+				Description:      desc,
+				Type:             TypeProject,
+				Body:             content,
+				ExpectedRevision: expectedRev,
+			})
+		} else {
+			detail, err = s.PutBotTopic(ctx, botID, topic, PutTopicInput{
+				Description:      desc,
+				Type:             TypeReference,
+				Body:             content,
+				ExpectedRevision: expectedRev,
+			})
+		}
 	} else {
-		detail, err = s.PutBotTopic(ctx, botID, topic, PutTopicInput{
-			Description:      desc,
-			Type:             TypeReference,
-			Body:             content,
-			ExpectedRevision: expectedRev,
-		})
+		detail, err = s.internalWriteAutoRevision(ctx, scope, botID, pid, topic, desc, content)
 	}
 	if err != nil {
 		return nil, err
@@ -782,6 +873,236 @@ func (s *Service) InternalWrite(
 			Scope:    scope,
 		},
 	}, nil
+}
+
+func (s *Service) internalWriteAutoRevision(
+	ctx context.Context,
+	scope, botID, projectID, topic, desc, content string,
+) (*TopicDetail, error) {
+	if scope == "project" {
+		if err := s.requireProject(ctx, projectID); err != nil {
+			return nil, err
+		}
+		memRel, err := projectMemRel(projectID)
+		if err != nil {
+			return nil, err
+		}
+		unlock := s.locks.Lock("project:" + projectID)
+		defer unlock()
+		if err := s.sandbox.EnsureDir(memRel); err != nil {
+			return nil, err
+		}
+		curRev, exists, err := s.currentTopicRevisionLocked(memRel, topic)
+		if err != nil {
+			return nil, err
+		}
+		var expectedRev *string
+		if exists {
+			expectedRev = &curRev
+		}
+		loaded, _, err := writeTopicInSandboxDir(s.sandbox, memRel, TopicDraft{
+			Name:        topic,
+			Description: desc,
+			Type:        TypeProject,
+			Body:        content,
+		}, expectedRev, false)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := rebuildIndexInSandboxDir(s.sandbox, memRel, ""); err != nil {
+			return nil, err
+		}
+		d := toTopicDetail(loaded, ProjectURI(projectID, topic))
+		return &d, nil
+	}
+
+	if _, err := s.requireBot(ctx, botID); err != nil {
+		return nil, err
+	}
+	rootRel, err := botRootRel(botID)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.EnsureBotLayout(ctx, botID, ""); err != nil {
+		return nil, err
+	}
+	unlock := s.locks.Lock("bot:" + botID)
+	defer unlock()
+	memRel := rootRel + "/memory"
+	curRev, exists, err := s.currentTopicRevisionLocked(memRel, topic)
+	if err != nil {
+		return nil, err
+	}
+	var expectedRev *string
+	if exists {
+		expectedRev = &curRev
+	}
+	loaded, _, err := writeTopicInSandboxDir(s.sandbox, memRel, TopicDraft{
+		Name:        topic,
+		Description: desc,
+		Type:        TypeReference,
+		Body:        content,
+	}, expectedRev, false)
+	if err != nil {
+		return nil, err
+	}
+	if rmErr := s.sandbox.RemoveRegularFile(rootRel + "/memory/inferred/" + topic + ".md"); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+		s.logger.WarnContext(ctx, "memory: failed to clean up promoted inferred topic file",
+			"bot_id", botID, "topic", topic, "error", rmErr)
+	}
+	if _, err := rebuildIndexInSandboxDir(s.sandbox, memRel, rootRel+"/"+MemoryIndexFilename); err != nil {
+		return nil, err
+	}
+	d := toTopicDetail(loaded, BotURI(botID, topic))
+	return &d, nil
+}
+
+func (s *Service) currentTopicRevisionLocked(relMemDir, topic string) (string, bool, error) {
+	raw, _, exists, err := s.sandbox.ReadRegularFile(relMemDir + "/" + topic + ".md")
+	if err != nil {
+		return "", false, err
+	}
+	if !exists {
+		return "", false, nil
+	}
+	return ComputeTopicRevision(raw), true, nil
+}
+
+// InternalList lists all memory topics visible to the calling Run in bot or project scope.
+func (s *Service) InternalList(
+	ctx context.Context,
+	botID string,
+	projectID *string,
+	rawScope, cursor string,
+	limit int,
+) (*InternalListResult, error) {
+	scope, pid, err := ResolveInternalScope(rawScope, projectID)
+	if err != nil {
+		return nil, err
+	}
+	var (
+		rawItems   []TopicItem
+		nextCursor *string
+		hasMore    bool
+	)
+	if scope == "project" {
+		view, lErr := s.ListProjectMemory(ctx, pid, cursor, limit, true)
+		if lErr != nil {
+			return nil, lErr
+		}
+		rawItems, nextCursor, hasMore = view.Items, view.NextCursor, view.HasMore
+	} else {
+		view, lErr := s.ListBotMemory(ctx, botID, cursor, limit, true)
+		if lErr != nil {
+			return nil, lErr
+		}
+		rawItems, nextCursor, hasMore = view.Items, view.NextCursor, view.HasMore
+	}
+	items := make([]InternalSearchItem, len(rawItems))
+	for i, it := range rawItems {
+		items[i] = InternalSearchItem{
+			Topic:       it.Name,
+			Description: it.Description,
+			Type:        string(it.Type),
+			Revision:    it.Revision,
+			URI:         it.URI,
+			Scope:       scope,
+		}
+	}
+	return &InternalListResult{
+		OK:         true,
+		Scope:      scope,
+		Items:      items,
+		NextCursor: nextCursor,
+		HasMore:    hasMore,
+	}, nil
+}
+
+// InternalDelete deletes a memory topic in bot or project scope. When
+// expectedRev is omitted (nil), the current revision is read atomically under
+// lock before deletion; when provided, strict optimistic locking is enforced.
+func (s *Service) InternalDelete(
+	ctx context.Context,
+	botID string,
+	projectID *string,
+	topic string,
+	expectedRev *string,
+	rawScope string,
+) (*InternalDeleteResult, error) {
+	scope, pid, err := ResolveInternalScope(rawScope, projectID)
+	if err != nil {
+		return nil, err
+	}
+	if err := ValidateTopicName(topic); err != nil {
+		return nil, err
+	}
+	if expectedRev != nil && strings.TrimSpace(*expectedRev) != "" {
+		if scope == "project" {
+			err = s.DeleteProjectTopic(ctx, pid, topic, strings.TrimSpace(*expectedRev))
+		} else {
+			err = s.DeleteBotTopic(ctx, botID, topic, strings.TrimSpace(*expectedRev))
+		}
+	} else {
+		err = s.internalDeleteAutoRevision(ctx, scope, botID, pid, topic)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &InternalDeleteResult{
+		OK:      true,
+		Scope:   scope,
+		Topic:   topic,
+		Deleted: true,
+	}, nil
+}
+
+func (s *Service) internalDeleteAutoRevision(ctx context.Context, scope, botID, projectID, topic string) error {
+	if scope == "project" {
+		if err := s.requireProject(ctx, projectID); err != nil {
+			return err
+		}
+		memRel, err := projectMemRel(projectID)
+		if err != nil {
+			return err
+		}
+		unlock := s.locks.Lock("project:" + projectID)
+		defer unlock()
+		curRev, exists, err := s.currentTopicRevisionLocked(memRel, topic)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			return errno.MemoryNotFound.WithMessage(fmt.Sprintf("Memory topic %q was not found.", topic))
+		}
+		if err := deleteTopicInSandboxDir(s.sandbox, memRel, topic, curRev, false); err != nil {
+			return err
+		}
+		_, err = rebuildIndexInSandboxDir(s.sandbox, memRel, "")
+		return err
+	}
+
+	if _, err := s.requireBot(ctx, botID); err != nil {
+		return err
+	}
+	rootRel, err := botRootRel(botID)
+	if err != nil {
+		return err
+	}
+	unlock := s.locks.Lock("bot:" + botID)
+	defer unlock()
+	memRel := rootRel + "/memory"
+	curRev, exists, err := s.currentTopicRevisionLocked(memRel, topic)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return errno.MemoryNotFound.WithMessage(fmt.Sprintf("Memory topic %q was not found.", topic))
+	}
+	if err := deleteTopicInSandboxDir(s.sandbox, memRel, topic, curRev, false); err != nil {
+		return err
+	}
+	_, err = rebuildIndexInSandboxDir(s.sandbox, memRel, rootRel+"/"+MemoryIndexFilename)
+	return err
 }
 
 func botRootRel(botID string) (string, error) {
