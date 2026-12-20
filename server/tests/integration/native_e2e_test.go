@@ -335,11 +335,6 @@ func TestWiredAppNativeRecordsV4ToolReplayAndContextSSE(t *testing.T) {
 	t.Setenv("HOME", tmp)
 	t.Setenv("USERPROFILE", tmp)
 
-	samplePath := filepath.Join(tmp, "note.txt")
-	if err := os.WriteFile(samplePath, []byte("RECORDS_V4_REPLAY_OK\n"), 0o600); err != nil {
-		t.Fatalf("write note.txt: %v", err)
-	}
-
 	cfg := app.DefaultConfig()
 	cfg.Server.Addr = "127.0.0.1:0"
 	cfg.Database.Path = filepath.Join(tmp, "ello.db")
@@ -355,7 +350,7 @@ func TestWiredAppNativeRecordsV4ToolReplayAndContextSSE(t *testing.T) {
 
 	readArgs, _ := json.Marshal(struct {
 		FilePath string `json:"file_path"`
-	}{FilePath: samplePath})
+	}{FilePath: "note.txt"})
 	script := provider.NewScriptedProvider(
 		provider.ScriptTurn{
 			Deltas: []agent.StreamDelta{
@@ -416,6 +411,16 @@ func TestWiredAppNativeRecordsV4ToolReplayAndContextSSE(t *testing.T) {
 		ID string `json:"id"`
 	}
 	_ = json.Unmarshal([]byte(body), &createdBot)
+
+	// Place note.txt inside the Bot's authorized workspace root so accept_edits
+	// AllowedRoots enforcement permits reading without an out-of-root prompt.
+	botWorkspace := filepath.Join(tmp, "bots", createdBot.ID, "workspace")
+	if mkErr := os.MkdirAll(botWorkspace, 0o700); mkErr != nil {
+		t.Fatalf("mkdir bot workspace: %v", mkErr)
+	}
+	if wErr := os.WriteFile(filepath.Join(botWorkspace, "note.txt"), []byte("RECORDS_V4_REPLAY_OK\n"), 0o600); wErr != nil {
+		t.Fatalf("write note.txt in bot workspace: %v", wErr)
+	}
 
 	status, body = doAuthJSON(ctx, t, client, application.APIToken, http.MethodPost, application.BaseURL+"/v1/sessions", struct {
 		BotID       string `json:"bot_id"`

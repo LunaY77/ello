@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -83,20 +82,17 @@ func ParseRawImagePart(rawPart json.RawMessage, scratchDir string) (ResolvedImag
 		return ResolvedImageInput{}, false
 	}
 
-	declaredMime := FirstNonEmpty(strings.TrimSpace(env.MediaType), strings.TrimSpace(env.MimeType))
 	src := FirstNonEmpty(strings.TrimSpace(env.ImageURL), strings.TrimSpace(env.URL))
 
 	var (
 		rawBytes []byte
-		mimeType string
 		ok       bool
 	)
 	switch {
 	case strings.HasPrefix(strings.ToLower(src), "data:"):
-		rawBytes, mimeType, ok = decodeImageDataURL(src)
+		rawBytes, ok = decodeImageDataURL(src)
 	case strings.TrimSpace(env.Data) != "":
 		rawBytes, ok = decodeBase64ImageBytes(env.Data)
-		mimeType = declaredMime
 	default:
 		return ResolvedImageInput{}, false
 	}
@@ -104,7 +100,9 @@ func ParseRawImagePart(rawPart json.RawMessage, scratchDir string) (ResolvedImag
 		return ResolvedImageInput{}, false
 	}
 
-	normalizedMime, supported := sniffSupportedImageMIME(rawBytes, mimeType)
+	// Strictly validate actual image magic bytes; never fall back to untrusted
+	// declared MIME types from data URLs or JSON metadata.
+	normalizedMime, supported := sniffSupportedImageMIME(rawBytes)
 	if !supported {
 		return ResolvedImageInput{}, false
 	}
@@ -147,19 +145,17 @@ func FormatAttachedImagesBlock(images []ResolvedImageInput) string {
 	return sb.String()
 }
 
-func decodeImageDataURL(rawURL string) ([]byte, string, bool) {
+func decodeImageDataURL(rawURL string) ([]byte, bool) {
 	rest := rawURL[len("data:"):]
 	meta, payload, found := strings.Cut(rest, ",")
 	if !found || strings.TrimSpace(payload) == "" {
-		return nil, "", false
+		return nil, false
 	}
 	metaParts := strings.Split(meta, ";")
 	isBase64 := false
-	mimeType := ""
 	for i, part := range metaParts {
 		tok := strings.ToLower(strings.TrimSpace(part))
 		if i == 0 && strings.Contains(tok, "/") {
-			mimeType = tok
 			continue
 		}
 		if tok == "base64" {
@@ -167,13 +163,13 @@ func decodeImageDataURL(rawURL string) ([]byte, string, bool) {
 		}
 	}
 	if !isBase64 {
-		return nil, "", false
+		return nil, false
 	}
 	decoded, ok := decodeBase64ImageBytes(payload)
 	if !ok {
-		return nil, "", false
+		return nil, false
 	}
-	return decoded, mimeType, true
+	return decoded, true
 }
 
 func decodeBase64ImageBytes(encoded string) ([]byte, bool) {
@@ -201,23 +197,20 @@ func decodeBase64ImageBytes(encoded string) ([]byte, bool) {
 	return nil, false
 }
 
-func sniffSupportedImageMIME(data []byte, declared string) (string, bool) {
-	sniffed := strings.ToLower(strings.TrimSpace(http.DetectContentType(data)))
-	if media, _, found := strings.Cut(sniffed, ";"); found {
-		sniffed = strings.TrimSpace(media)
-	}
-	switch sniffed {
-	case "image/png", "image/jpeg", "image/webp", "image/gif":
-		return sniffed, true
-	}
-	if len(data) >= 12 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WEBP" {
-		return "image/webp", true
-	}
-	switch strings.ToLower(strings.TrimSpace(declared)) {
-	case "image/png", "image/jpeg", "image/webp", "image/gif":
-		return strings.ToLower(strings.TrimSpace(declared)), true
-	case "image/jpg":
+// sniffSupportedImageMIME validates raw image bytes strictly against canonical
+// PNG, JPEG, GIF, and WebP file signatures. Untrusted declared MIME headers are
+// never trusted as a fallback so forged payloads (e.g. HTML declared as PNG)
+// are always rejected before materialization or harness forwarding.
+func sniffSupportedImageMIME(data []byte) (string, bool) {
+	switch {
+	case len(data) >= 8 && bytes.Equal(data[:8], []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A}):
+		return "image/png", true
+	case len(data) >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF:
 		return "image/jpeg", true
+	case len(data) >= 6 && (bytes.Equal(data[:6], []byte("GIF87a")) || bytes.Equal(data[:6], []byte("GIF89a"))):
+		return "image/gif", true
+	case len(data) >= 12 && bytes.Equal(data[:4], []byte("RIFF")) && bytes.Equal(data[8:12], []byte("WEBP")):
+		return "image/webp", true
 	default:
 		return "", false
 	}

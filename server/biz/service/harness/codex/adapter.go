@@ -256,6 +256,7 @@ type codexHandle struct {
 	threadID           string
 	turnID             string
 	useFallbackHandoff bool
+	rollbackCommitted  bool
 	textChunks         []string
 	thinkingChunks     []string
 	deltaPhase         core.DeltaPhaseTracker
@@ -347,6 +348,9 @@ func (h *codexHandle) startOrResumeThread(ctx context.Context) (threadID string,
 					ThreadID: tid,
 					NumTurns: h.req.RollbackTurns,
 				}); rbErr == nil {
+					h.mu.Lock()
+					h.rollbackCommitted = true
+					h.mu.Unlock()
 					return tid, false, nil
 				} else {
 					slog.WarnContext(ctx, "codex thread/rollback unsupported or failed; recreating thread with pre-rewind context",
@@ -400,12 +404,20 @@ func (h *codexHandle) startOrResumeThread(ctx context.Context) (threadID string,
 	if tid == "" {
 		return "", false, fmt.Errorf("codex thread/start returned empty threadId")
 	}
+	if h.req.RollbackTurns > 0 {
+		h.mu.Lock()
+		h.rollbackCommitted = true
+		h.mu.Unlock()
+	}
 	return tid, true, nil
 }
 
 // formatCodexTurnPrompt builds the wire text for `turn/start`, attaching the
 // one-shot FirstRunPrompt only on a newly started thread without writing it to
 // `.v4.jsonl` or persisting it in thread-level `developerInstructions`.
+// When useFallbackHandoff is true (thread/rollback failed and a fresh thread
+// was created), FallbackHandoffMarkdown is preserved and deduplicated alongside
+// any incremental HandoffMarkdown (e.g. merged btw conclusions).
 func formatCodexTurnPrompt(
 	req core.RunRequest,
 	isNewThread bool,
@@ -416,10 +428,7 @@ func formatCodexTurnPrompt(
 	if imgPaths := core.FormatAttachedImagesBlock(images); imgPaths != "" {
 		prompt = strings.TrimSpace(prompt + "\n\n" + imgPaths)
 	}
-	handoff := strings.TrimSpace(req.HandoffMarkdown)
-	if handoff == "" && useFallbackHandoff {
-		handoff = strings.TrimSpace(req.FallbackHandoffMarkdown)
-	}
+	handoff := mergeCodexHandoffMarkdown(req.HandoffMarkdown, req.FallbackHandoffMarkdown, useFallbackHandoff)
 	if handoff != "" {
 		prompt = strings.TrimSpace(handoff + "\n\n" + prompt)
 	}
@@ -435,6 +444,26 @@ func formatCodexTurnPrompt(
 		return prefix
 	}
 	return prefix + "\n\n" + prompt
+}
+
+func mergeCodexHandoffMarkdown(deltaRaw, fallbackRaw string, useFallback bool) string {
+	delta := strings.TrimSpace(deltaRaw)
+	if !useFallback {
+		return delta
+	}
+	fallback := strings.TrimSpace(fallbackRaw)
+	switch {
+	case fallback == "":
+		return delta
+	case delta == "":
+		return fallback
+	case fallback == delta || strings.Contains(fallback, delta):
+		return fallback
+	case strings.Contains(delta, fallback):
+		return delta
+	default:
+		return fallback + "\n\n" + delta
+	}
 }
 
 func buildCodexTurnInputs(prompt string, images []core.ResolvedImageInput) []any {
@@ -561,6 +590,7 @@ func (h *codexHandle) buildOutcome(ctx context.Context, exitCode int, waitErr er
 	}
 	ctxTokens := h.contextTokens
 	ctxWin := h.contextWindow
+	rollbackCommitted := h.rollbackCommitted
 	h.mu.Unlock()
 
 	journalRes, _ := h.recorder.FlushTerminal(ctx, usage, text)
@@ -577,6 +607,7 @@ func (h *codexHandle) buildOutcome(ctx context.Context, exitCode int, waitErr er
 		ContextTokens:      ctxTokens,
 		ContextWindow:      ctxWin,
 		HasFileChanges:     journalRes.HasFileChanges,
+		RollbackCommitted:  rollbackCommitted,
 	}
 	if cancelled || ctx.Err() != nil {
 		outcome.Status = scheduler.RunStatusCancelled

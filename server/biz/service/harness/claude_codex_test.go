@@ -998,7 +998,12 @@ func TestExternalAdaptersMultimodalPricingAndCodexRollback(t *testing.T) {
 		t.Fatalf("expected non-zero Codex cost/cache savings, got cost=%f savings=%f", xOut.CostUSDEst, xOut.CacheSavingsUSDEst)
 	}
 
-	// 3. Codex thread/rollback -32601 fallback recreates thread and injects FallbackHandoffMarkdown.
+	if !xOut.RollbackCommitted {
+		t.Fatalf("expected RollbackCommitted=true after native Codex thread/rollback")
+	}
+
+	// 3. Codex thread/rollback -32601 fallback recreates thread and preserves BOTH
+	// FallbackHandoffMarkdown and incremental HandoffMarkdown without losing pre-rewind history.
 	codexFallback := codex.NewAdapter(codex.Options{
 		Binary:     "codex",
 		CmdFactory: helperCmdFactory("codex-rollback-unsupported"),
@@ -1011,6 +1016,7 @@ func TestExternalAdaptersMultimodalPricingAndCodexRollback(t *testing.T) {
 		Model:                   "gpt-5.4",
 		HarnessRef:              &existingRef,
 		RollbackTurns:           1,
+		HandoffMarkdown:         "BTW_DELTA_CONCLUSION_MARKER",
 		FallbackHandoffMarkdown: "PRE_REWIND_SUMMARY_MARKER",
 		Inputs:                  []scheduler.RunInputItem{{InputID: "inp_fb", Text: "Continue"}},
 		Boundary:                core.ExecutionBoundary{CWD: tmp},
@@ -1022,9 +1028,13 @@ func TestExternalAdaptersMultimodalPricingAndCodexRollback(t *testing.T) {
 	if err != nil || fOut.Status != scheduler.RunStatusCompleted {
 		t.Fatalf("codex fallback Wait: out=%+v err=%v", fOut, err)
 	}
+	if !fOut.RollbackCommitted {
+		t.Fatalf("expected RollbackCommitted=true after fallback thread/start recreation")
+	}
 	if !strings.Contains(fOut.AssistantText, "thread/resume,thread/rollback,thread/start,turn/start") ||
-		!strings.Contains(fOut.AssistantText, "PRE_REWIND_SUMMARY_MARKER") {
-		t.Fatalf("expected fallback thread/start with pre-rewind summary, got %s", fOut.AssistantText)
+		!strings.Contains(fOut.AssistantText, "PRE_REWIND_SUMMARY_MARKER") ||
+		!strings.Contains(fOut.AssistantText, "BTW_DELTA_CONCLUSION_MARKER") {
+		t.Fatalf("expected fallback thread/start with both pre-rewind summary and delta handoff, got %s", fOut.AssistantText)
 	}
 
 	// 4. AGY ACP multimodal image block + reference cost calculation.

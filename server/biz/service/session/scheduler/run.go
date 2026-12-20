@@ -353,6 +353,7 @@ type RunOutcome struct {
 	ContextBreakdown   *sse.ContextBreakdown
 	LastSuggestion     *string
 	HasFileChanges     bool
+	RollbackCommitted  bool
 	ErrorCode          *string
 	ErrorMessage       *string
 }
@@ -440,6 +441,7 @@ func (s *RunScheduler) spawnManagedRunWithHandoffLocked(
 
 	harnessID := sse.NormalizeHarnessID(sessRow.HarnessID)
 	s.publishRunState(sessRow.ID, harnessID, runID, RunStatusQueued)
+	s.signalOrphanWatcher()
 
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	active := &activeRunState{
@@ -984,24 +986,43 @@ func renderContextNoticesAndTurns(sessionID string, recs []*daljournal.Record) s
 
 func (s *RunScheduler) computeCodexPendingRollbackTurns(ctx context.Context, sessionID, currentRunID string) int {
 	sn := s.db.ReaderQuery.SessionNode
-	var lastPriorRunSeq int64
-	lastNode, err := sn.WithContext(ctx).
+	var lastSyncedSeq int64
+	// Only consume pending Codex rollbacks once a prior run actually completed
+	// or explicitly committed thread/rollback (or recreated a fresh thread).
+	// Failed/cancelled StartRun attempts that never mutated the underlying Codex
+	// thread must leave RollbackTurns intact for the next retry.
+	endedNodes, err := sn.WithContext(ctx).
 		Where(
 			sn.SessionID.Eq(sessionID),
 			sn.RunID.IsNotNull(),
 			sn.RunID.Neq(currentRunID),
-			sn.Kind.In(daljournal.KindRunEnded, daljournal.KindItem),
+			sn.Kind.Eq(daljournal.KindRunEnded),
 		).
 		Order(sn.Seq.Desc()).
-		First()
-	if err == nil && lastNode != nil {
-		lastPriorRunSeq = lastNode.Seq
+		Find()
+	if err == nil && len(endedNodes) > 0 {
+		endedRecs, rErr := s.journal.Store().ReadNodes(ctx, sessionID, endedNodes)
+		if rErr == nil {
+			for i, rec := range endedRecs {
+				if rec == nil || len(rec.Data) == 0 || i >= len(endedNodes) || endedNodes[i] == nil {
+					continue
+				}
+				var ended runEndedRecordData
+				if json.Unmarshal(rec.Data, &ended) != nil {
+					continue
+				}
+				if ended.Status == string(RunStatusCompleted) || ended.RollbackCommitted {
+					lastSyncedSeq = endedNodes[i].Seq
+					break
+				}
+			}
+		}
 	}
 	rewindNodes, err := sn.WithContext(ctx).
 		Where(
 			sn.SessionID.Eq(sessionID),
 			sn.Kind.Eq(daljournal.KindRewindApplied),
-			sn.Seq.Gt(lastPriorRunSeq),
+			sn.Seq.Gt(lastSyncedSeq),
 		).
 		Order(sn.Seq.Asc()).
 		Find()

@@ -801,10 +801,45 @@ func (s *Service) loadActiveItemNodesAndRecords(
 	if err != nil {
 		return nil, nil, 0, err
 	}
-	itemNodes := make([]*model.SessionNode, 0, len(recs))
-	itemRecs := make([]*daljournal.Record, 0, len(recs))
+	// Scope active item scanning and token estimation to the effective context
+	// window starting from the latest KindCompaction checkpoint (if present) so
+	// repeated manual /compact calls never re-count already compacted turns.
+	startIdx := 0
 	var estTokens int64
-	for i, r := range recs {
+	latestCompIdx := -1
+	for i := len(recs) - 1; i >= 0; i-- {
+		if recs[i] != nil && recs[i].Kind == daljournal.KindCompaction {
+			latestCompIdx = i
+			break
+		}
+	}
+	if latestCompIdx >= 0 {
+		var comp struct {
+			Summary         string `json:"summary"`
+			FirstKeptNodeID string `json:"first_kept_node_id"`
+		}
+		if json.Unmarshal(recs[latestCompIdx].Data, &comp) == nil {
+			if summary := strings.TrimSpace(comp.Summary); summary != "" {
+				estTokens += sessionjournal.EstimateTokenCount(summary)
+			}
+			startIdx = latestCompIdx + 1
+			if target := strings.TrimSpace(comp.FirstKeptNodeID); target != "" {
+				for i, n := range nodes {
+					if n != nil && n.NodeID == target {
+						startIdx = i
+						break
+					}
+				}
+			}
+		} else {
+			startIdx = latestCompIdx + 1
+		}
+	}
+
+	itemNodes := make([]*model.SessionNode, 0, len(recs)-startIdx)
+	itemRecs := make([]*daljournal.Record, 0, len(recs)-startIdx)
+	for i := startIdx; i < len(recs); i++ {
+		r := recs[i]
 		if r == nil || r.Kind != daljournal.KindItem {
 			continue
 		}
