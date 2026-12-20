@@ -70,7 +70,7 @@
 | `focus.cycleRegion` | 在当前可见区域间循环切焦点（跳过隐藏区） | `global` | `F6` / `⇧F6` | `F6` / `Shift+F6` |
 | `bot.selectByIndex` | 跳转左栏第 `1–9` 个可见 Bot（面板开时跳结果） | `bots` / `palette` | `⌘1`–`⌘9` | `Ctrl+1`–`Ctrl+9` |
 | `tab.selectByIndex` | 切换当前工作区第 `1–9` 个标签并同步路由 URL | `tabs`（仅 Bots） | `⌃1`–`⌃9` | `Alt+1`–`Alt+9` |
-| `tab.newTerminal` | 在当前工作区新建或聚焦终端标签 | `tabs`（仅 Bots） | `⌘T` / `⌘J` | `Ctrl+T` / `Ctrl+J` |
+| `tab.newTerminal` | 在当前工作区新建/聚焦终端标签（`⌘J` 对称打开或收起当前终端标签） | `tabs`（仅 Bots） | `⌘T` / `⌘J` | `Ctrl+T` / `Ctrl+J` |
 | `tab.newBrowser` | 在当前工作区新建内置浏览器标签 | `tabs`（仅 Bots） | `⌘⇧B` | `Ctrl+Shift+B` |
 | `tab.newBrowserSplitRight` | 在右分屏新建内置浏览器标签 | `tabs`（仅 Bots） | `⌘⌥B` | 未默认占用（防 `AltGr`） |
 | `space.splitRight` | 开启或切换中央工作区左右双分屏 | `tabs`（仅 Bots） | `⌘D` / `⌘\` | `Ctrl+Shift+D` / `Ctrl+\` |
@@ -170,8 +170,8 @@ erDiagram
         int revision "乐观锁版本号"
     }
     APP_SETTINGS {
-        string key PK "sidebar_prefs (服务端同步置顶与排序偏好)"
-        json value_json "pinned_bot_ids[], sidebar_sort_mode"
+        string key PK "单行主键 global"
+        json value_json "全局配置 JSON (扩展 pinned_bot_ids[], sidebar_sort_mode)"
         int revision "乐观锁版本号"
     }
 ```
@@ -181,7 +181,7 @@ erDiagram
 | 状态字段 | 存储归属 | 跨端同步 | 作用域与更新规则 |
 | :--- | :--- | :---: | :--- |
 | `bot_folders` 与 `bots.folder_id / folder_position` | 服务端 SQLite 控制库 | 是 | 单层分组与手动排序权威顺序；解散文件夹时 `ON DELETE SET NULL` 自动释放成员，绝不级联删 Bot |
-| `pinned_bot_ids`、`sidebar_sort_mode` | 服务端 `app_settings` | 是 | 跨桌面端、Web 与移动端同步主力置顶 Bot 列表（保留原 `bots.folder_id` 以便取消置顶归位） |
+| `pinned_bot_ids`、`sidebar_sort_mode` | 服务端 `app_settings`（`key = 'global'`） | 是 | 跨桌面端、Web 与移动端同步主力置顶 Bot 列表（保留原 `bots.folder_id` 以便取消置顶归位） |
 | `sidebarWidth`、`rightPanelWidth`、`collapsedFolderIds`、`fontSize`、`theme` | 本机 `ello.prefs` | 否 | 绑定当前显示器尺寸与本机阅读习惯，窗口缩窄时仅临时钳制渲染宽度而不覆写存储值 |
 | `spacesByKey`（工作区已开标签与分屏布局）、`navHistory`（最近 100 条路由栈） | 本机按 `HostProfile` 隔离存储 | 否 | 按主机书签物理隔离；冷启动打开 `/` 时仅恢复最近有效 `/b/:id` 或 `/s/:id`，忽略 `/settings` 等工具页 |
 
@@ -201,7 +201,7 @@ erDiagram
 - **`GET /v1/bot-folders`**：按 `position ASC` 返回全部单层文件夹列表（亦随首屏 `GET /v1/bootstrap` 一并下发）。
 - **`POST /v1/bot-folders`**：请求 `{ name: string, bot_ids?: string[] }`，单事务创建文件夹并可选将一批活跃/暂停 Bot 移入该组。
 - **`PATCH /v1/bot-folders/:folder_id`**：请求 `{ name: string, expected_revision: number }`，原地重命名文件夹。
-- **`POST /v1/bot-folders/reorder`**：请求 `{ folder_ids: string[] }`，单事务批量重排全部文件夹或组内 Bot 顺序（消除前端并发发 N 次 `PATCH` 引发的 `409` 序号冲突）。
+- **`POST /v1/bot-folders/reorder`**：请求 `{ ordered_ids: string[] }`，单事务按传入顺序批量重排全部单层文件夹（仅重排文件夹顺序；组内 Bot 手动排序通过 `PATCH /v1/bots/:bot_id` 更新 `folder_id` 与 `folder_position`）。
 - **`POST /v1/bot-folders/:folder_id/mark-read`**：请求 `{ exclude_bot_ids?: string[] }`，将该文件夹内未排除（非置顶）成员名下的未静音未读会话批量推进至已读。
 - **`DELETE /v1/bot-folders/:folder_id`**：解散文件夹，组内成员自动回到未分组列表。
 

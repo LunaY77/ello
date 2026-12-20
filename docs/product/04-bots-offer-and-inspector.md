@@ -31,7 +31,7 @@
 3. **删除确认弹窗（`DeleteBotDialog`）**：
    - 存在活跃运行（`running / waiting_for_user / waiting_for_peer`）时禁止直接删除并提示先停止任务。
    - **存在其他活跃 Bot 时**：展示该 Bot 实际拥有的 Worktree 数（严格按 `worktrees.owner_bot_id === bot.id` 统计），要求选择一个接管活跃 Bot，在单事务内把会话、工作项、Worktree、工作流、Swarm 派发与邮箱记录完整过户后删除该 Bot，同步销毁前端工作区标签、终端与原生浏览器视口并释放原名。
-   - **仅剩最后一个 Bot 时**：开放「单 Bot 安全清理（`allow_orphan_cleanup`）」确认项，清理关联引用后直接删除并释放原名，不出现按钮置灰死锁；磁盘 `$ELLO_HOME/bots/<bot_id>/` 目录默认保留备查，勾选「同时删除本地记忆与配置目录」时一并物理清除。
+   - **仅剩最后一个 Bot 时**：开放「单 Bot 安全清理（`allow_orphan_archive`）」确认项，清理关联引用后删除或转为释放原名的孤儿墓碑，不出现按钮置灰死锁；磁盘 `$ELLO_HOME/bots/<bot_id>/` 目录默认保留备查。
 
 ### 2.2 对话流原子建 Bot 提案卡与右侧四切页检查器
 
@@ -84,8 +84,8 @@ sequenceDiagram
     participant DB as SQLite WriteTx + Journal + Outbox
     participant UI as Electron UI (BotCreateOfferCard)
 
-    Agent->>Bridge: POST /internal/v1/bots/offer (name, role, soul, engine, project_refs, connector_ids)
-    Bridge->>Server: 校验名称合法性、解析并验证全部 project_refs 与 connector_ids 真实存在
+    Agent->>Bridge: POST /internal/v1/bots/offer (name, role, initial_soul, default_harness_id, project_ids, connector_ids)
+    Bridge->>Server: 校验名称合法性、解析并验证全部 project_ids 与 connector_ids 真实存在
     Server->>DB: 向当前会话 .v4.jsonl 追加 bot.create_offer 记录 (state=pending)
     DB-->>UI: Session/Global SSE 实时渲染内联 BotCreateOfferCard (显式展示待授权连接器)
     Bridge-->>Agent: 返回 offer_id 与 status="pending"
@@ -150,7 +150,7 @@ erDiagram
 
 ### 4.2 删除 Bot 时的全表资产过户与清理覆盖清单
 
-| 关联表与外键列 | 转交其他 Bot 模式（`reassign_to_bot_id`） | 单 Bot 孤儿清理模式（`allow_orphan_cleanup`） |
+| 关联表与外键列 | 转交其他 Bot 模式（`reassign_to_bot_id`） | 单 Bot 孤儿清理模式（`allow_orphan_archive`） |
 | :--- | :--- | :--- |
 | `sessions.bot_id` | 原活跃 `Home` 先置 `archived_at` 降为普通历史会话，再连同全部子会话改绑至接管 Bot | 级联删除该 Bot 名下会话索引与归档记录 |
 | `work_items.owner_bot_id` & `inbox_items.bot_id` | 全部未结与历史工作项、收件箱记录原子过户给接管 Bot | 清理该 Bot 名下工作项与收件箱记录 |
@@ -174,8 +174,8 @@ erDiagram
 - **Bot 生命周期与状态控制**：
   - `GET /v1/bots` / `POST /v1/bots` / `GET /v1/bots/:bot_id` / `PATCH /v1/bots/:bot_id`（支持更新 `name`、`role`、`avatar_ref`、引擎模型、权限、工具集与文件夹，校验 `expected_revision`）。
   - `POST /v1/bots/:bot_id/pause` / `POST /v1/bots/:bot_id/resume`：切换单一 `paused` 状态。
-  - `POST /v1/bots/:bot_id/home-session/reset`：请求 `{ force_stop?: boolean }`，轮换全新 `Home` 主会话并返回 `{ archived_session_id, new_home_session_id }`。
-  - `DELETE /v1/bots/:bot_id`：参数 `reassign_to_bot_id=<bot_id>` 或 `allow_orphan_cleanup=true`、`remove_disk_home=false`。
+  - `POST /v1/bots/:bot_id/home-session/reset`：携带可选 `Idempotency-Key` 头与 `{ force_stop?: boolean, expected_revision?: number }`，轮换全新 `Home` 主会话并返回 `{ session: SessionResponse, archived_session_id: string }`。
+  - `DELETE /v1/bots/:bot_id`：查询参数 `mode=hard`、`reassign_to_bot_id=<bot_id>` 或 `allow_orphan_archive=true`、`expected_revision=<rev>`。
 - **多项目绑定、`SOUL.md` 与原子批准 `Bot Offer`**：
   - `GET /v1/bots/:bot_id/projects` / `PUT /v1/bots/:bot_id/projects/:project_id` / `DELETE /v1/bots/:bot_id/projects/:project_id`：多项目多选增删授权。
   - `GET /v1/bots/:bot_id/soul` / `PUT /v1/bots/:bot_id/soul`：基于 `expected_etag` 读写 `$ELLO_HOME/bots/<bot_id>/SOUL.md`。
@@ -212,7 +212,7 @@ ello bot pause <bot_id_or_name>
 ello bot resume <bot_id_or_name>
 ello bot reset-home <bot_id_or_name> [--force-stop]
 ello bot projects <bot_id_or_name> [--add <project>|--remove <project>]
-ello bot delete <bot_id_or_name> (--reassign-to <target_bot> | --allow-orphan-cleanup) [--remove-disk-home]
+ello bot delete <bot_id_or_name> (--reassign-to <target_bot> | --allow-orphan-archive)
 ```
 
 ---

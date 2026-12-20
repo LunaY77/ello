@@ -22,7 +22,7 @@ Agent 在执行研发、网页自动化与桌面操控时需要调用文件读�
 ![会话输入框底部权限档位选择弹层：支持在逐项询问、自动改文件、智能代审与完全放行四档间切换](./assets/p07-permission-popover-modes.png)
 
 1. **三处配置入口与继承优先级**：
-   - **全局默认层**（`Settings → 通用 → 默认执行权限`）：持久化于服务端 `app_settings.default_permission_mode`，出厂默认值为 **`accept_edits`（自动改文件）**，前后端兜底完全一致。
+   - **全局默认层**（`Settings → 通用 → 默认执行权限`）：持久化于服务端 `app_settings` 表 `key = 'global'` 单行记录的 `value_json.default_permission_mode`，出厂默认值为 **`accept_edits`（自动改文件）**，前后端兜底完全一致。
    - **Bot 默认层**（`NewBotDialog` 或右栏 `设置 → 权限`）：默认值为 `inherit`（跟随全局默认），可指定该专职 Bot 的专属档位（例如给只读审查 Bot 设 `ask`）。
    - **会话覆盖层**（输入框底栏 `PermissionPopover`，上图）：展示当前会话实时生效档位与继承来源副标题（`继承自 Bot 默认` / `继承自全局默认` / `当前会话已覆盖`）；点选任意档位即写入 `sessions.permission_mode_override` 仅对本会话生效，存在覆盖时底部显示**「恢复继承」**按钮一键清回 `NULL`。
 
@@ -78,8 +78,8 @@ sequenceDiagram
     DB-->>UI: Global/Session SSE 实时渲染内联 ApprovalCallCard
     Perm->>Gate: SlotReleaser.Release() 归还当前引擎并发槽，挂起 AskWaiter 等待裁决
 
-    UI->>Perm: POST /v1/inbox/:item_id/resolve (decision="allow", expected_args_hash, remember_scope?)
-    Perm->>DB: WriteTx 校验 state==pending 且 expected_args_hash == args_hash (不符返 400/409) -> 更新 state=resolved
+    UI->>Perm: POST /v1/inbox/:item_id/resolve (kind="cmd", decision="allow", expected_args_hash, remember_scope?)
+    Perm->>DB: WriteTx 校验 state==pending 且 expected_args_hash == args_hash (已处理返 409 INBOX_ALREADY_RESOLVED，哈希不符返 409 INBOX_HASH_MISMATCH，缺哈希返 400 INVALID_REQUEST) -> 更新 state=resolved
     opt remember_scope == "session"
         Perm->>Perm: 写入 SessionApprovalCache(session_id, tool, pattern) 供四引擎后续调用共享复用
     end
@@ -107,8 +107,8 @@ erDiagram
     RUNS ||--o{ INBOX_ITEMS : "1:N 关联触发轮次"
 
     APP_SETTINGS {
-        string key PK "default_permission_mode"
-        json value_json "ask | accept_edits | smart_auto | full_access (默认 accept_edits)"
+        string key PK "单行主键 global"
+        json value_json "全局配置 JSON (含 default_permission_mode, 默认 accept_edits)"
         int revision
     }
     BOTS {
@@ -168,12 +168,12 @@ erDiagram
 - **内联审批查询与防篡改裁决**：
   - `GET /v1/inbox`：支持 `state=pending|resolved|all`、`kind=cmd|browser_write|computer_foreground`、`bot_id`、`session_id` 过滤。
   - `GET /v1/inbox/:item_id`：获取单条审批详情与 `args_hash`。
-  - `POST /v1/inbox/:item_id/resolve`：请求 `{ decision: "allow" | "deny", expected_args_hash: string, remember_scope?: "once" | "session", note?: string }`（携带 `Idempotency-Key` 头；已被他端处理时返回 `409 CONFLICT`；若关联原 Run 已因重启 `interrupted`，同接口自动返回新触发的 `resume_run_id`）。
+  - `POST /v1/inbox/:item_id/resolve`：携带 `Idempotency-Key` 头，请求 `{ kind: "cmd" | "browser_write" | "computer_foreground", decision: "allow" | "deny", expected_args_hash: string, remember_scope?: "once" | "session", expected_revision?: number, decided_via?: string, note?: string }`；缺少哈希返回 `400 INVALID_REQUEST`，哈希不匹配返回 `409 INBOX_HASH_MISMATCH`（`40913`），已被他端处理返回 `409 INBOX_ALREADY_RESOLVED`（`40912`）；响应 `{ item, outcome, resolution, resumed_via }`（在线热唤醒与重启后触发 `approval_resume` 新回合的恢复路径由 `resumed_via` 标识）。
 
 ### 5.2 实时同步事件
 
 - **Global Delta SSE（`GET /v1/events/stream`）** 与 **Per-Session SSE（`GET /v1/sessions/:sid/stream`）**：
-  - 审批挂起与裁决实时推送 `inbox`（`created` / `state_changed`）及 `session.approval_required` / `session.approval_resolved` 事件，多窗口审批卡毫秒级同步收拢，消除已批卡片二次误点。
+  - 审批挂起与裁决在 Global Delta SSE 推送 `inbox`（`created` / `state_changed`）事件，并在 Per-Session SSE 实时推送 `approval.requested` 与 `approval.resolved` 事件，多窗口审批卡毫秒级同步收拢，消除已批卡片二次误点。
 
 ### 5.3 `ello` CLI 契约
 

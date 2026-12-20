@@ -124,8 +124,8 @@ erDiagram
         string archived_at "已归档会话不计入侧栏未读"
     }
     APP_SETTINGS {
-        string key PK "notification_prefs"
-        json value_json "enabled, preset, p0, p1, dnd{enabled, until_at, allow_p0_bypass, schedule}, dock_badge_mode"
+        string key PK "单行主键 global"
+        json value_json "全局配置 JSON (扩展 notification_prefs 与免打扰策略)"
         int revision "乐观锁版本号"
     }
 ```
@@ -163,10 +163,9 @@ erDiagram
 
 - **Global Delta SSE（`GET /v1/events/stream`）**：
   - `session`（`updated`）、`run`（`state_changed`：驱动 `active_run_count` 与完成/失败通知）、`work_item`（`state_changed`：驱动 `needs_you` 提醒）、`inbox`（`created` / `state_changed`）、`bot`（`updated`）与 `settings`（`updated`）。
-- **Electron Preload IPC 桥**：
-  - `desktop.notifications.getAuthorizationStatus()` / `openSystemSettings()`：真实探测系统通知权限并引导跳转系统设置；
-  - `desktop.notifications.dispatch(request)` / `onOpenTarget(callback)`：主进程投递原生通知并在用户点击时回传结构化跳转目标；
-  - `desktop.app.setUnreadBadge({ count, hasUrgent })`：同步更新 macOS Dock 角标、托盘提醒图标与窗口标题。
+- **Electron Preload IPC 桥（`window.elloDesktop`，对齐 `@ello/desktop-contract`）**：
+  - `window.elloDesktop.setUnreadBadge({ count, hasNeedsYou })`：同步更新 macOS Dock 角标、托盘提醒图标与窗口标题（紧急待拍板布尔字段严格为 `hasNeedsYou`）；
+  - `window.elloDesktop.showNotification(id, title, body)` / `window.elloDesktop.onNotificationClick(listener)`：主进程投递原生通知并在用户点击时回传 `DesktopNotificationClickEvent`，配合系统通知权限探测与系统设置跳转引导直达目标会话或 `ItemDetailView`。
 
 ### 5.3 `ello` CLI 契约
 

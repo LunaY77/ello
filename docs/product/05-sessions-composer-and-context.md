@@ -27,7 +27,7 @@
    - **`Workflow`（自动化运行会话）**：记录定时或事件触发的执行全过程，失败时原位渲染错误卡与一键重试按钮。
    - **`btw` 旁路分叉（`ForkThreadTab`）**：从任意消息节点或 `/btw` 在右分屏开启（`ephemeral = 1`），未发首条消息前拥有独立草稿配置域（改模型/权限不污染主会话），刷新页面后从服务端 `side_chats` 无损恢复；顶部支持一键**「晋升为正式会话」**或**「合并结论回主线」**（可选摘要 / 末尾原文 / 自定义结论，合并卡片持久落盘并真实注入主线下一轮模型输入）。
 2. **多模态输入框（`SessionComposer`）与运行中队列条（`ComposerQueueBar`）**：
-   - 支持粘贴/拖拽图片（`input_image`）、`@` 引用（Bot 纯名 / 项目文件 / 历史会话）、`/` 技能与直达命令（`/compact`、`/btw`、`/terminal`、`/soul`）、消息回复引用、主区代码选区/行级批注芯片（`code_comment_ids`）以及内置浏览器圈选截图草稿。
+   - 支持粘贴/拖拽图片（`input_image`）、`@` 引用（Bot 纯名 / 项目文件 / 历史会话）、`/` 技能与直达命令（`/compact`、`/btw`、`/terminal`、`/soul`）、消息回复引用、主区代码选区/行级批注芯片（封装为 `parts` 中的 `code_comment_batch`）以及内置浏览器圈选截图草稿。
    - 底栏放置工作树分支选择器、模型与思考强度选择器（仅在引擎模型真实支持时显示 `fast` 开关，彻底移除无后端语义的 `ultracode`）、会话级权限覆盖触发器与右下角 `ContextPopover` 占用环。
    - 当会话正在运行时，新消息按当前模式进入 **`queue`（排队等待本轮结束）** 或 **`steer`（即时转向注入当前轮）**；输入框上方浮出 `ComposerQueueBar`，支持一键提至队首（`promote`）、撤回回填原输入框重新编辑（完整保留引用与附件）或立即停止当前运行。
 3. **对话流三级折叠、当轮变更卡与时光倒流交互**：
@@ -43,7 +43,7 @@
    - 点击输入框右下角 `ContextPopover` 内的「透视完整提示词」或右侧检查器 `记忆 → SOUL.md` 顶部的「预览提示词」，在当前 Bot 空间右分屏幂等打开/聚焦 `PromptContextTab`（尚未创建会话时自动走 Bot 级首轮预拼装预览）。
 2. **6 层透明拆解与就地编辑同步**：
    - 顶栏展示实际注入通道标签（原生系统提示词通道，或 Antigravity 降级时的 `<ello_host_context>` 首轮包裹态）、总上下文占用进度条（区分系统提示词、工具定义与历史消息三段占比，并明确标注各层**静态估算 Token** 与最近一轮模型回报的**实测 Token**）及手动 `/compact` 按钮。
-   - 下方按实际拼装顺序折叠展示 6 层宿主指令（全程经 `SecretRedactor` 自动脱敏）：**① 宿主环境 → ② 官方技能（`skills/ello`） → ③ 全局规则（`$ELLO_HOME/RULES.md`） → ④ `SOUL.md` 角色设定 → ⑤ `MEMORY.md` 记忆索引 → ⑥ 行为规范**（另附首轮一次性引导预览）；其中全局规则、`SOUL.md` 与 `MEMORY.md` 层支持就地编辑并按强 ETag 保存，保存后与右侧栏 `SoulCard` 实时双向刷新。
+   - 下方按实际拼装顺序折叠展示 6 层宿主指令（全程经 `SecretRedactor` 自动脱敏）：**① 宿主环境 → ② 官方技能（`skills/ello`） → ③ 全局规则（`$ELLO_HOME/RULES.md`） → ④ `SOUL.md` 角色设定 → ⑤ `MEMORY.md` 记忆索引 → ⑥ 行为规范**（另附首轮一次性引导预览）；其中全局规则（`RULES.md`）与 `SOUL.md` 层支持就地编辑并按强 ETag 保存（保存后与右侧栏 `SoulCard` 实时双向刷新），而 **`MEMORY.md` 为系统自动维护的只读索引，在透视页内仅提供只读预览，不可直接手写保存覆盖**（单篇主题记忆前往右侧栏「记忆」页查看或编辑）。
 
 ---
 
@@ -179,7 +179,7 @@ erDiagram
 ### 4.3 核心领域不变量
 
 1. **单会话单活运行不变量**：由部分唯一索引 `uq_runs_one_active_per_session (session_id) WHERE status IN ('running', 'waiting_for_user', 'waiting_for_peer')` 强制保证同一会话任意时刻最多只有 1 个活跃运行，运行期间的新输入必须经 `run_queue_items` 有序排队或转向。
-2. **多模态与批注零静默丢弃不变量**：前端提交的每一张 `input_image`、每一条关联 `code_comment_ids` 与引用片段，必须全部进入引擎模型的实际请求载荷；若目标模型明确不支持图片输入，必须在发送前或运行首帧显式返回不支持提示，严禁静默剥离图片仅发纯文本。
+2. **多模态与批注零静默丢弃不变量**：前端提交的每一张 `input_image`、每一组 `code_comment_batch`（`comment_ids`）与引用片段，必须全部进入引擎模型的实际请求载荷；若目标模型明确不支持图片输入，必须在发送前或运行首帧显式返回不支持提示，严禁静默剥离图片仅发纯文本。
 3. **追加式日志非破坏性回退不变量**：`Rewind` 与 `/compact` 绝不物理截断或覆写 `.v4.jsonl` 已有字节，仅追加新控制记录并更新 SQLite `session_nodes.is_on_active_branch` 与 `active_head_node_id`，确保崩溃对账可追溯且 `Restore` 可在单事务内无损还原原分支。
 4. **旁路探讨并发合并安全不变量**：`MergeSideChat` 必须同时获取主会话与 `btw` 子会话锁，并在 `btw` 仍处于活跃运行时返回 `409 RUN_ACTIVE` 拒绝合并，防止半截流式输出污染主会话上下文。
 
@@ -191,12 +191,12 @@ erDiagram
 
 - **会话创建、消息多模态入站与运行队列**：
   - `GET /v1/sessions` / `POST /v1/sessions` / `GET /v1/sessions/:sid` / `PATCH /v1/sessions/:sid` / `DELETE /v1/sessions/:sid`。
-  - `POST /v1/sessions/:sid/messages`：携带 `Idempotency-Key` 头与 `{ segments, parts, code_comment_ids?, delivery_mode?: "auto" | "queue" | "steer", reply_to_node_id? }`，返回 `disposition`（`started` / `queued` / `steered`）。
+  - `POST /v1/sessions/:sid/messages`：携带 `Idempotency-Key` 头与 `{ segments, parts, delivery_mode?: "auto" | "queue" | "steer", reply_to_node_id? }`（行级代码批注通过 `parts` 数组内的 `{ type: "code_comment_batch", comment_ids: string[] }` 提交，无顶层 `code_comment_ids` 字段），返回 `disposition`（`started` / `queued` / `steered`）。
   - `GET /v1/sessions/:sid/queue` / `PATCH /v1/sessions/:sid/queue/:qid` / `POST /v1/sessions/:sid/queue/:qid/promote` / `DELETE /v1/sessions/:sid/queue/:qid`。
   - `POST /v1/sessions/:sid/stop` / `POST /v1/sessions/:sid/cancel` / `POST /v1/sessions/:sid/resume`。
 - **分叉合并、跨 Bot 移交、提示词透视、压缩与时光倒流**：
   - `POST /v1/sessions/:sid/fork`（创建 `btw` 或分支会话）、`POST /v1/sessions/:sid/promote`（`btw` 晋升正式会话）、`POST /v1/sessions/:sid/side-chats/:side_id/merge`（合并结论回主会话）。
-  - `POST /v1/sessions/:sid/handover`：请求 `{ target_bot_id, mode: "fork_new_session" | "in_place_rebind", context_policy: "summary" | "latest_status" | "full_transcript", note? }`。
+  - `POST /v1/sessions/:sid/handover`：请求 `{ target_bot_id, instruction?: string, harness_policy?: "keep_current" | "switch_on_next_turn" | "fork_new_session", handoff_strategy?: "latest_status" | "recent_turns" | "full_transcript", transfer_worktree?: boolean, auto_start_run?: boolean, expected_revision?: number }`，响应 `HandoverSessionView` 返回实际执行的 `mode`、目标 `session` 与 `handoff_summary`。
   - `GET /v1/bots/:bot_id/prompt-preview` / `GET /v1/sessions/:sid/prompt-preview`：返回 6 层系统提示词原文、注入通道模式与分层 Token 分布。
   - `POST /v1/sessions/:sid/compact`：触发真实上下文压缩并返回 `{ compacted, tokens_before, tokens_after, saved_tokens, checkpoint_node_id }`。
   - `POST /v1/sessions/:sid/rewind` / `POST /v1/sessions/:sid/restore` / `GET /v1/sessions/:sid/records`。
@@ -204,7 +204,7 @@ erDiagram
 ### 5.2 Internal Agent Bridge 与实时 SSE 流
 
 - **Internal Bridge**：`GET /internal/v1/whoami`、`GET /internal/v1/session`（供运行中 Agent 自省当前 `bot_id`、`session_id`、`session_kind`、`worktree_id` 与权限档位）。
-- **Per-Session SSE（`GET /v1/sessions/:sid/stream?ticket=<stk>`）**：实时推送流式思考/正文/工具增量帧、`run.started`、`run.ended`（附 `usage` 与 `changed_files`）、`compaction.completed`、`side_chat.merged` 与 `session.rewound`。
+- **Per-Session SSE（`GET /v1/sessions/:sid/stream?ticket=<stk>`）**：实时推送 `run.state`、`text.delta`、`thinking.delta`、`tool.started`、`tool.delta`、`tool.finished`、`approval.requested`、`approval.resolved`、`context.updated`、`subagent.started / subagent.progress / subagent.completed`、`queue.updated`、`browser.agent_cursor / browser.handoff_required`、`workbench.command`、`suggestion.generated`、`system.notice`（含 `side_chat.merged` 等通知码）、`error` 与 `resync_required`（注：`run.started`、`run.ended` 与 `compaction` 为 `.v4.jsonl` 持久记录 `kind`，非 SSE 事件名）。
 
 ### 5.3 `ello` CLI 契约
 
@@ -221,7 +221,7 @@ ello session queue list <session_id> [--json|--text]
 ello session queue promote <session_id> <queue_item_id>
 ello session queue rm <session_id> <queue_item_id>
 ello session stop <session_id>
-ello session handover <session_id> --to <target_bot> [--policy summary|latest_status|full_transcript] [--note '...']
+ello session handover <session_id> --to <target_bot> [--harness-policy keep_current|switch_on_next_turn|fork_new_session] [--strategy latest_status|recent_turns|full_transcript] [--instruction '...']
 ello session prompt-preview [<session_id>|--bot <bot>] [--json|--text]
 ello session compact <session_id> [--instructions '...'] [--json|--text]
 ello session history <session_id> [--limit 50] [--json|--text]

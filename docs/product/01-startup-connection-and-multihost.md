@@ -134,8 +134,8 @@ erDiagram
         string name "设备可读名称"
         string role "ui_client | execution_node"
         json scopes_json "授予的权限域列表"
-        string token_hash "SHA-256(ello_dev_*) 摘要"
-        string token_prefix "令牌前 12 位展示前缀"
+        string token_hash "HMAC-SHA256(server_pepper, raw_secret)"
+        string token_prefix "设备 ULID 截取的 8 字符非敏感前缀"
         string platform "macos | windows | linux | android | web"
         string public_key "节点可选公钥"
         string host_id "execution_node 绑定的稳定主机 ID"
@@ -154,8 +154,8 @@ erDiagram
         string consumed_by_device_id FK "换发生成的设备 ID"
     }
     APP_SETTINGS {
-        string key PK "设置键 (keep_awake / quit_hold / ...)"
-        json value_json "设置值 JSON"
+        string key PK "单行主键 global"
+        json value_json "全局配置 JSON (keep_awake, quit_hold 等)"
         int revision "乐观锁版本号"
         string updated_at "更新时间"
     }
@@ -167,7 +167,7 @@ erDiagram
 | :--- | :---: | :--- | :--- |
 | `run/server.json` | `0600` | `ello-server` 监听成功后原子发布；Electron 主进程与 `ello` CLI 读取 | `{ "url": "http://127.0.0.1:18421", "pid": 41026, "started_at": "..." }`；仅在绑定回环/通配地址时发布可直连回环 URL |
 | `api.token` | `0600` | `ello-server` 首次启动原子生成；本机 Electron 主进程与 `ello` CLI 读取 | 本机管理员主令牌（永不随网络广播，支持 `--token` 临时覆盖） |
-| `server_identity.json` | `0600` | `ello-server` `ServerIdentityStore` 独占初始化（带符号链接/Junction 防御） | `{ "server_id", "public_key", "private_key", "fingerprint" }`，用于 `ello://pair` Ed25519 身份锚定 |
+| `server_identity.json` | `0600` | `ello-server` `ServerIdentityStore` 独占初始化（带符号链接/Junction 防御） | `{ "version", "server_id", "server_name", "server_pepper_b64", "ed25519_private_key_b64", "ed25519_public_key_b64", "created_at" }`（公钥指纹 `fingerprint` 由运行期动态派生不落盘），用于令牌 HMAC 加盐与 `ello://pair` Ed25519 身份锚定 |
 | `node.json` | `0600` | `ello-node join` 配对落盘；`ello-node start` 读取 | 保存远端主脑 URL、`server_fingerprint`、`host_id`、`device_id`、`device_token` 与声明能力集 |
 | `node-jobs.json` | `0600` | `ello-node` 本地进程组租约记录 | 记录节点托管中的子进程 PID/PGID/Job Object，供节点重启后孤儿清理 |
 
@@ -182,7 +182,7 @@ erDiagram
 
 ### 4.4 核心领域不变量
 
-1. **明文凭据零落库、零入网页存储**：服务端数据库仅存储 `code_hash` 与 `token_hash`（SHA-256），绝不落盘明文配对码或 `ello_dev_*` 令牌；桌面端远端令牌必须经 Electron `safeStorage` 按主机书签 ID 加密隔离，Web 端仅存当前标签页 `sessionStorage`。
+1. **明文凭据零落库、零入网页存储**：服务端数据库仅存储一次性配对码的 SHA-256 `code_hash` 与设备密钥的 `HMAC-SHA256(server_pepper, raw_secret)` `token_hash`（`token_prefix` 仅保存设备 ULID 截取的 8 字符非敏感前缀），绝不落盘明文配对码或 `ello_dev_*` 令牌；桌面端远端令牌必须经 Electron `safeStorage` 按主机书签 ID 加密隔离，Web 端仅存当前标签页 `sessionStorage`。
 2. **一次性配对与服务端指纹强绑定**：同一 `pairing_sessions` 记录在 `WriteTx` 内严格单次消费（重复提交或超时一律拒绝）；客户端必须先验证 `server_public_key` 指纹与 URI 中 `fp` 一致且 `challenge_signature` 验签通过，才可信任该连接并持久化令牌，彻底阻断中间人替换。
 3. **吊销防复活不变量（Anti-Resurrection）**：`RevokeDevice` 必须在加锁状态下先递增 `revocationGen` 并写入有界墓碑队列，再驱逐 `activeCache` 并踢断活跃 SSE/WS；任何在吊销前发起、吊销后才返回的并发冷缓存数据库读取，检测到 `revocationGen` 变化或命中墓碑时一律丢弃，严禁将已吊销设备写回活跃缓存。
 4. **流票据单次短寿隔离**：浏览器 `EventSource` 与 `WebSocket` 无法自定义 `Authorization` 请求头，必须先凭 Bearer Token 调用 `POST /v1/auth/stream-ticket` 换取 `30s` 有效的一次性 `stk_*` 票据建流，避免长期令牌暴露在 URL 查询参数或日志中。
@@ -200,7 +200,7 @@ erDiagram
 - **需鉴权控制面启动、配对与设备管理**：
   - `GET /v1/health`：返回完整子系统健康快照（`status`、`api_schema_version`、`version`、`draining`、`db_ok`、`active_runs`、`connectors_connected`、`desktop_host_online`、`observability`）。
   - `GET /v1/bootstrap`：首屏聚合快照，一次返回 `latest_change_seq`、`bots`、`bot_folders`、`projects`（含 `worktrees`）、`inbox_pending_count`、`settings`、`harnesses`、`observability`。
-  - `POST /v1/auth/stream-ticket?channel=<events|session|ws>`：签发 `30s` 一次性流票据 `stk_*`。
+  - `POST /v1/auth/stream-ticket?channel=<events|session|terminal|host_bridge>`：按调用方角色签发 `30s` 一次性流票据 `stk_*`（`execution_node` 仅允许申请 `host_bridge` 通道）。
   - `POST /v1/pairing/codes` / `DELETE /v1/pairing/codes/:pair_id`：签发或作废未使用的配对码。
   - `GET /v1/devices?include_revoked=false` / `PATCH /v1/devices/:device_id` / `DELETE /v1/devices/:device_id`：查询、重命名或在线吊销已配对设备。
   - `GET /v1/hosts`：查询当前在线的桌面宿主与 `ello-node` 执行节点及其实时能力集。
@@ -210,9 +210,9 @@ erDiagram
 
 - **Global Delta SSE（`GET /v1/events/stream?after=<seq>&ticket=<stk>`）** 与 **增量补偿轮询（`GET /v1/events/changes?after=<seq>&limit=<n>`）**：
   - 每 `15s` 发送 `: ping\n\n` 保活帧；设备新增、改名、吊销或全局设置变更时推送 `entity = "device" | "settings"` 增量事件；当客户端游标落后于历史清理水位时返回 `resync_required = true` 触发重新拉取 `/v1/bootstrap`。
-- **HostBridge 与实时 WebSocket（`GET /v1/ws?ticket=<stk>`）**：
-  - 支持桌面端同屏桥接与 `ello-node` 反向注册（`host.register` / `host.heartbeat`）；
-  - 设备被吊销时服务端主动下发 WebSocket Close **`4401`**，服务进入优雅停机排水时下发 **`1012`**（Service Restart）。
+- **实时流与专用 WebSocket 端点**：
+  - 通用实时事件 WebSocket（`GET /v1/ws?ticket=<stk>`，`channel=events`）、终端 PTY WebSocket（`GET /v1/terminals/:tid/ws?ticket=<stk>`，`channel=terminal`）与 **HostBridge 专用双向隧道（`GET /v1/hosts/bridge?ticket=<stk>`，`channel=host_bridge`）** 物理分路由挂载；其中 `GET /v1/hosts/bridge` 专供桌面端同屏桥接与 `ello-node` 反向注册（`host.register` / `host.heartbeat`）；
+  - 设备被吊销时服务端主动下发 WebSocket Close **`4401`**（`WSCloseDeviceRevoked`），服务进入优雅停机排水时统一主动下发 **`1001`**（`WSCloseGoingAway`）。
 
 ### 5.3 三二进制 CLI 契约
 

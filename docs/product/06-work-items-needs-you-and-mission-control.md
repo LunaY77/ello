@@ -159,7 +159,7 @@ erDiagram
     WORK_ITEM_COMMENTS ||--o| INBOX_ITEMS : "1:1 对应 kind=ask 提问评论"
 
     WORK_ITEMS {
-        string id PK "wi_* 前缀唯一标识"
+        string id PK "witem_* 前缀唯一标识"
         string parent_item_id FK "父项 ID (根项为 null)"
         int depth "1 | 2 | 3 (禁止创建第 4 层)"
         string owner_bot_id FK "当前负责 Bot ID"
@@ -175,7 +175,7 @@ erDiagram
         int revision "乐观锁版本号"
     }
     WORK_ITEM_COMMENTS {
-        string id PK
+        string id PK "wicmt_* 前缀唯一标识"
         string item_id FK
         string author_kind "user | bot | system"
         string kind "comment | ask | answer | status_change"
@@ -201,11 +201,11 @@ erDiagram
 
 | 门禁序号 | 校验规则 | 拦截错误码与人类强关处理 |
 | :---: | :--- | :--- |
-| **Gate 1：子项完结** | 名下所有第 2、3 层后代工作项均必须处于 `done` 或 `cancelled` | 存在活跃子项返回 `409 OPEN_SUBITEMS` |
-| **Gate 2：前置依赖解阻** | `item_dependencies` 中全部上游前置项均处于 **`done` 或 `cancelled`**（上游取消自动解阻，不卡死下游） | 存在未结上游项返回 `409 BLOCKED_BY_DEPENDENCY` |
-| **Gate 3：无挂起交互** | 当前工作项不存在 `state = 'open'` 的未答提问，也不存在关联的 `pending` 工具审批 | 存在未决交互返回 `409 PENDING_INTERACTION` |
-| **Gate 4：Swarm 完赛** | 若关联了 `swarm_task_id`，对应 Swarm 任务组必须已全部完结且非全员取消 | 未完赛返回 `409 SWARM_INCOMPLETE` |
-| **Gate 5：验收回执达标** | 若配置了 `verification_policy_json`，`latest_receipt_id` 对应回执必须 `exit_code == 0` 且满足评审要求 | 未通过验收返回 `409 VERIFICATION_REQUIRED` |
+| **Gate 1：子项完结** | 名下所有第 2、3 层后代工作项均必须处于 `done` 或 `cancelled` | 未通过时统一返回 `409 WORK_ITEM_GATE_FAILED`（`40916`，明细见 `details.failed_checks`） |
+| **Gate 2：前置依赖解阻** | `item_dependencies` 中全部上游前置项均处于 **`done` 或 `cancelled`**（上游取消自动解阻，不卡死下游） | 未通过时统一返回 `409 WORK_ITEM_GATE_FAILED`（`details.failed_checks` 列出未结依赖） |
+| **Gate 3：无挂起交互** | 当前工作项不存在 `state = 'open'` 的未答提问，也不存在关联的 `pending` 工具审批 | 未通过时统一返回 `409 WORK_ITEM_GATE_FAILED`（`details.failed_checks` 列出挂起交互） |
+| **Gate 4：Swarm 完赛** | 若关联了 `swarm_task_id`，对应 Swarm 任务组必须已全部完结且非全员取消 | 未通过时统一返回 `409 WORK_ITEM_GATE_FAILED`（`details.failed_checks` 列出未完赛任务） |
+| **Gate 5：验收回执达标** | 若配置了 `verification_policy_json`，`latest_receipt_id` 对应回执必须 `exit_code == 0` 且满足评审要求 | 未通过时统一返回 `409 WORK_ITEM_GATE_FAILED`（`details.failed_checks` 列出校验失败项） |
 | **人类 `--force` 通道** | **仅限 Public API / 终端人类调用**传入 `force = true` 与非空 `force_reason`（Internal Agent Bridge 永久禁用 `force`） | 放行流转至 `done`，同事务写入不可删改的 `system` 强关原因评论 |
 
 ### 4.3 核心领域不变量
@@ -227,7 +227,7 @@ erDiagram
 ### 5.2 Public Control Plane（供桌面端 / Web / 终端人类调用）
 
 - **工作项 CRUD、强关/重开、依赖与共享**：
-  - `GET /v1/items`（支持 `status`、`owner_bot_id`、`project_id`、`include_descendants`、`cursor`、`limit`）/ `POST /v1/items` / `GET /v1/items/:item_id` / `DELETE /v1/items/:item_id?force=false`。
+  - `GET /v1/items`（支持 `status`、`owner_bot_id`、`origin_bot_id`、`project_id`、`parent_item_id`、`root_only`、`q`、`cursor`、`limit`；当传 `status=needs_you` 且不设 `root_only=true` 时直接返回全 1–3 层待拍板工作项）/ `POST /v1/items` / `GET /v1/items/:item_id` / `DELETE /v1/items/:item_id?force=false`。
   - `PATCH /v1/items/:item_id`：支持更新元数据、常规状态流转、终态重开为 `in_progress`、以及人类专属 `{ status: "done", force: true, force_reason: "..." }`。
   - `POST /v1/items/:item_id/dependencies` / `DELETE /v1/items/:item_id/dependencies/:depends_on_item_id`。
   - `POST /v1/items/:item_id/share` / `DELETE /v1/items/:item_id/share/:bot_id`：授予或撤销跨 Bot `read | write` 共享。
@@ -242,12 +242,12 @@ erDiagram
 ello items list [--status needs_you|in_progress|all] [--owner <bot>] [--project <proj>] [--json|--text]
 ello items show <item_id> [--json|--text]
 ello items create --title '...' [--parent <item_id>] [--done-means '...'] [--priority p1] [--json|--text]
-ello items update <item_id> [--status in_progress|waiting] [--note '...'] [--title '...']
+ello items update <item_id> [--status in_progress|waiting] [--waiting-note '...'] [--title '...']
 ello items comment <item_id> --text '...' [--attachment ./spec.png]
 ello items deps add <item_id> --depends-on <upstream_id>
 ello items deps rm <item_id> --depends-on <upstream_id>
-ello items share <item_id> --bot <target_bot> --access <read|write>
-ello items unshare <item_id> --bot <target_bot>
+ello items share <item_id> --with <target_bot> --access <read|write>
+ello items unshare <item_id> --with <target_bot>
 ello items done <item_id> [--force --reason '线上紧急止血已人工核验通过']
 
 # 2. 发起 Needs you 拍板提问与状态自查（Native 内置 ask_user 工具参数 1:1 对齐）
