@@ -817,8 +817,11 @@ func (s *Service) awaitHotReply(
 	}
 	reacquireCount := 0
 	defer func() {
-		if slotReleased && s.scheduler != nil && waiter.callerRunID != nil && s.scheduler.IsRunActive(*waiter.callerRunID) {
-			if err := s.scheduler.ReacquireLLMSlot(context.WithoutCancel(ctx), *waiter.callerRunID, questionRow.ID, reacquireCount); err != nil {
+		if slotReleased && s.scheduler != nil && waiter.callerRunID != nil {
+			// Always invoke ReacquireLLMSlot even if the caller run already exited or ctx cancelled
+			// so the slot coordinator cleans up its released-slot entry without blocking on cancellation.
+			if err := s.scheduler.ReacquireLLMSlot(ctx, *waiter.callerRunID, questionRow.ID, reacquireCount); err != nil &&
+				!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
 				s.logger.Warn("mailbox: failed to reacquire LLM slot after hot wait", "run_id", *waiter.callerRunID, "err", err)
 			}
 		}

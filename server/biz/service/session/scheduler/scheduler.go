@@ -1618,6 +1618,11 @@ type waitTicket struct {
 
 // ConcurrencyGate atomically arbitrates Global, Bot, Background, and
 // Per-Harness concurrency quotas with priority fairness and launch staggering.
+//
+// Accounting invariant: active non-empty RunID permits are tracked in
+// heldPermits under mu so Release is strictly idempotent per RunID. A run whose
+// slot was proactively released while waiting (and later cancelled before
+// reacquiring) can never double-decrement counters owned by other active runs.
 type ConcurrencyGate struct {
 	policy ConcurrencyPolicy
 	clock  func() time.Time
@@ -1627,6 +1632,7 @@ type ConcurrencyGate struct {
 	activeBackground int
 	activeByBot      map[string]int
 	activeByHarness  map[sse.HarnessID]int
+	heldPermits      map[string]SlotPermit
 	waiters          []*waitTicket
 	nextSeq          uint64
 
@@ -1649,6 +1655,7 @@ func NewConcurrencyGate(policy *ConcurrencyPolicy, clock func() time.Time) *Conc
 		clock:           clock,
 		activeByBot:     make(map[string]int),
 		activeByHarness: make(map[sse.HarnessID]int),
+		heldPermits:     make(map[string]SlotPermit),
 		staggerLocks:    make(map[sse.HarnessID]*sync.Mutex),
 		lastLaunchAt:    make(map[sse.HarnessID]time.Time),
 	}
@@ -1729,16 +1736,20 @@ func (g *ConcurrencyGate) Acquire(
 
 	for {
 		if g.hasCapacityLocked(botID, harnessID, isBackground) && !g.higherPriorityEligibleAheadLocked(ticket) {
-			g.allocateLocked(botID, harnessID, isBackground)
-			g.removeWaiterLocked(ticket)
-			g.notifyWaitersLocked()
-			g.mu.Unlock()
-			return SlotPermit{
+			permit := SlotPermit{
 				RunID:        runID,
 				BotID:        botID,
 				HarnessID:    harnessID,
 				IsBackground: isBackground,
-			}, nil
+			}
+			g.allocateLocked(botID, harnessID, isBackground)
+			if runID != "" {
+				g.heldPermits[runID] = permit
+			}
+			g.removeWaiterLocked(ticket)
+			g.notifyWaitersLocked()
+			g.mu.Unlock()
+			return permit, nil
 		}
 		g.mu.Unlock()
 
@@ -1756,25 +1767,38 @@ func (g *ConcurrencyGate) Acquire(
 }
 
 // Release returns a previously acquired SlotPermit and wakes waiting runs.
+// For non-empty RunID permits, Release is strictly idempotent: if the RunID is
+// not currently held (e.g., already released while waiting and never
+// reacquired), Release returns without mutating any active counters.
 func (g *ConcurrencyGate) Release(permit SlotPermit) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
+	effective := permit
+	if permit.RunID != "" {
+		held, ok := g.heldPermits[permit.RunID]
+		if !ok {
+			return
+		}
+		delete(g.heldPermits, permit.RunID)
+		effective = held
+	}
+
 	if g.activeGlobal > 0 {
 		g.activeGlobal--
 	}
-	if permit.IsBackground && g.activeBackground > 0 {
+	if effective.IsBackground && g.activeBackground > 0 {
 		g.activeBackground--
 	}
-	if next := g.activeByBot[permit.BotID] - 1; next <= 0 {
-		delete(g.activeByBot, permit.BotID)
+	if next := g.activeByBot[effective.BotID] - 1; next <= 0 {
+		delete(g.activeByBot, effective.BotID)
 	} else {
-		g.activeByBot[permit.BotID] = next
+		g.activeByBot[effective.BotID] = next
 	}
-	if next := g.activeByHarness[permit.HarnessID] - 1; next <= 0 {
-		delete(g.activeByHarness, permit.HarnessID)
+	if next := g.activeByHarness[effective.HarnessID] - 1; next <= 0 {
+		delete(g.activeByHarness, effective.HarnessID)
 	} else {
-		g.activeByHarness[permit.HarnessID] = next
+		g.activeByHarness[effective.HarnessID] = next
 	}
 	g.notifyWaitersLocked()
 }

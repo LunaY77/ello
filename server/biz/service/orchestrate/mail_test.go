@@ -496,12 +496,12 @@ func TestMailboxConcurrentRepliesCoalesceIntoSingleWake(t *testing.T) {
 	w2 := seedBotAndSession(t, db, "worker-batch-2", "native", nil, nil)
 	w3 := seedBotAndSession(t, db, "worker-batch-3", "native", nil, nil)
 
-	// Use a 120ms coalescing window so all 3 concurrent Reply calls reliably
-	// land inside the same window under -race without flaky timing.
+	// Use a 300ms coalescing window so all 3 concurrent Reply calls reliably
+	// land inside the same window even under heavy Windows CI -race load.
 	mailSvc, err := mailbox.NewMailboxService(
 		db,
 		mailbox.WithMailboxScheduler(sched),
-		mailbox.WithMailboxCoalesceWindow(120*time.Millisecond),
+		mailbox.WithMailboxCoalesceWindow(300*time.Millisecond),
 	)
 	if err != nil {
 		t.Fatalf("NewMailboxService: %v", err)

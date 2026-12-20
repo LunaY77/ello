@@ -346,7 +346,16 @@ func TestL1BrowserBridgeAndApprovalSummary(t *testing.T) {
 	_, coordHomeSID := createBot("CoordBot316", "full_access")
 	blockedBotID, _ := createBot("BlockedWorker316", "ask")
 
-	// ---- Scenario A: Zero profiles -> seed profiles -> bridge profiles list + auto-default open ----
+	// ---- Scenario A: Clean boot default profile -> delete to 0 profiles -> seed profiles -> bridge profiles list + auto-default open ----
+	listDefResp, listDefBody := doJSONRequest(ctx, t, http.MethodGet, srv.BaseURL+"/v1/browser/profiles", srv.APIToken, nil)
+	if listDefResp.StatusCode != http.StatusOK || !strings.Contains(string(listDefBody), `"id":"default"`) && !strings.Contains(string(listDefBody), `"id": "default"`) {
+		t.Fatalf("Scenario A0 failed: expected clean startup to auto-seed built-in default browser profile, got %d (%s)", listDefResp.StatusCode, string(listDefBody))
+	}
+	delDefResp, delDefBody := doJSONRequest(ctx, t, http.MethodDelete, srv.BaseURL+"/v1/browser/profiles/default", srv.APIToken, nil)
+	if delDefResp.StatusCode != http.StatusNoContent {
+		t.Fatalf("DELETE /v1/browser/profiles/default = %d (%s), want 204", delDefResp.StatusCode, string(delDefBody))
+	}
+
 	sendUserMsg(browserHomeSID, "SCENARIO_BROWSER_BRIDGE")
 	waitCh(noProfileChecked, "BrowserBot zero-profile open check")
 

@@ -319,7 +319,7 @@ func validateSpaceFileOpenArgs(target string, line int32, lineSet bool, mode, sp
 func newSpaceStageCmd(rt *cliRuntime) *cobra.Command {
 	opts := &spaceStageOpts{
 		timeoutSec:  30.0,
-		lease:       "run",
+		lease:       "acceptance",
 		split:       "right",
 		reuseOrigin: true,
 		focus:       true,
@@ -352,7 +352,7 @@ func newSpaceStageCmd(rt *cliRuntime) *cobra.Command {
 }
 
 func runSpaceStage(cmd *cobra.Command, rt *cliRuntime, opts *spaceStageOpts) error {
-	const hint = "ello space stage --cmd '<shell>' --wait-port <port> [--url http://127.0.0.1:<port>] [--lease run] --json"
+	const hint = "ello space stage --cmd '<shell>' --wait-port <port> [--url http://127.0.0.1:<port>] [--lease acceptance] --json"
 	if err := validateSpaceRunArgs(opts.cmd, opts.waitPort, opts.timeoutSec, opts.lease, opts.split); err != nil {
 		return rt.failValidation(err.Error(), hint)
 	}

@@ -239,16 +239,47 @@ func (m *Manager) GrantBotACL(ctx context.Context, connectorID, botID string) (*
 	return &BotACLEntryView{ConnectorID: connectorID, BotID: cleanBot}, nil
 }
 
-// RevokeBotACL removes botID from connectorID's Bot ACL.
+// RevokeBotACL removes botID from connectorID's Bot ACL and atomically clears
+// default_bot_id if botID was currently configured as the connector's default bot.
 func (m *Manager) RevokeBotACL(ctx context.Context, connectorID, botID string) error {
+	if err := m.assertAccepting(); err != nil {
+		return err
+	}
+	if _, err := m.requireConnector(ctx, connectorID); err != nil {
+		return err
+	}
 	cleanBot := strings.TrimSpace(botID)
-	return m.deleteConnectorAccess(ctx, connectorID, "connector_bot_acl", cleanBot, accessOutboxPatch{BotID: cleanBot},
-		func(tx *query.Query) (int64, error) {
-			a := tx.ConnectorBotACL
-			res, err := a.WithContext(ctx).Where(a.ConnectorID.Eq(connectorID), a.BotID.Eq(cleanBot)).Delete()
-			return res.RowsAffected, err
-		},
-	)
+	now := m.db.NowISO()
+	return m.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		a := tx.ConnectorBotACL
+		res, err := a.WithContext(ctx).Where(a.ConnectorID.Eq(connectorID), a.BotID.Eq(cleanBot)).Delete()
+		if err != nil {
+			return nil, fmt.Errorf("delete connector_bot_acl %q: %w", cleanBot, err)
+		}
+		if res.RowsAffected == 0 {
+			return nil, errno.ResourceNotFound.
+				WithMessage(fmt.Sprintf("connector_bot_acl entry %q not found on connector %q.", cleanBot, connectorID)).
+				WithDetails(map[string]string{"entity": "connector_bot_acl", "entity_id": cleanBot})
+		}
+		c := tx.Connector
+		if conn, cErr := c.WithContext(ctx).Where(c.ID.Eq(connectorID)).First(); cErr == nil && conn != nil {
+			if conn.DefaultBotID != nil && strings.TrimSpace(*conn.DefaultBotID) == cleanBot {
+				if _, uErr := c.WithContext(ctx).Where(c.ID.Eq(connectorID)).UpdateSimple(
+					c.DefaultBotID.Null(),
+					c.Revision.Value(conn.Revision+1),
+					c.UpdatedAt.Value(now),
+				); uErr != nil {
+					return nil, fmt.Errorf("clear default_bot_id on acl revoke: %w", uErr)
+				}
+			}
+		}
+		return []dal.OutboxEvent{{
+			Entity:   "connector",
+			Action:   dal.ChangeActionUpdated,
+			EntityID: connectorID,
+			Patch:    accessOutboxPatch{BotID: cleanBot},
+		}}, nil
+	})
 }
 
 func (m *Manager) deleteConnectorAccess(

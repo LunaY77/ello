@@ -5,15 +5,25 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/bytedance/gopkg/util/gopool"
+
 	"github.com/LunaY77/ello/server/pkg/safefs"
+)
+
+const (
+	outboxRetrySweepInterval     = 5 * time.Second
+	outboxRetrySweepBatchLimit   = 32
+	acceptanceLeaseSweepInterval = 30 * time.Second
 )
 
 // serverDiscoveryFile is atomically published to $ELLO_DATA_DIR/run/server.json
@@ -29,8 +39,25 @@ type serverDiscoveryFile struct {
 // Agent Bridge Hertz server until ctx is cancelled, then performs graceful shutdown.
 func (a *App) Serve(ctx context.Context) error {
 	a.started.Store(true)
+	bgCtx, cancelBG := context.WithCancel(ctx)
+	var bgWG sync.WaitGroup
+	stopBackground := func() {
+		cancelBG()
+		if a.domains != nil {
+			if a.domains.localGHPoller != nil {
+				a.domains.localGHPoller.Stop()
+			}
+			if a.domains.inboundBridge != nil {
+				a.domains.inboundBridge.Close()
+			}
+		}
+		bgWG.Wait()
+	}
+	defer stopBackground()
+
 	if a.domains != nil && a.domains.workflowEngine != nil {
 		if err := a.domains.workflowEngine.Start(ctx); err != nil {
+			stopBackground()
 			_ = a.Shutdown(context.WithoutCancel(ctx))
 			return err
 		}
@@ -42,25 +69,73 @@ func (a *App) Serve(ctx context.Context) error {
 	}
 
 	if err := a.waitUntilAccepting(ctx, runErrCh); err != nil {
+		stopBackground()
 		_ = a.Shutdown(context.WithoutCancel(ctx))
 		return err
 	}
+	a.startBackgroundMaintenance(bgCtx, &bgWG)
 	if err := a.emitReady(); err != nil {
+		stopBackground()
 		_ = a.Shutdown(context.WithoutCancel(ctx))
 		return err
 	}
 
 	select {
 	case <-ctx.Done():
+		stopBackground()
 		shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		return a.Shutdown(shutdownCtx)
 	case err := <-runErrCh:
+		stopBackground()
 		shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		_ = a.Shutdown(shutdownCtx)
 		return err
 	}
+}
+
+func (a *App) startBackgroundMaintenance(ctx context.Context, wg *sync.WaitGroup) {
+	if a == nil || a.domains == nil {
+		return
+	}
+	if a.domains.connectorMgr != nil {
+		a.domains.connectorMgr.StartEnabled(ctx)
+	}
+	if a.domains.localGHPoller != nil {
+		a.domains.localGHPoller.Start(ctx)
+	}
+
+	outbox := a.domains.connectorOutbox
+	wb := a.domains.workbenchSvc
+	if outbox == nil && wb == nil {
+		return
+	}
+	wg.Add(1)
+	gopool.CtxGo(ctx, func() {
+		defer wg.Done()
+		retryTicker := time.NewTicker(outboxRetrySweepInterval)
+		defer retryTicker.Stop()
+		leaseTicker := time.NewTicker(acceptanceLeaseSweepInterval)
+		defer leaseTicker.Stop()
+
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-retryTicker.C:
+				if outbox != nil && (a.Drain == nil || !a.Drain.IsDraining()) {
+					if _, err := outbox.ProcessDueRetries(ctx, outboxRetrySweepBatchLimit); err != nil && ctx.Err() == nil {
+						slog.Warn("connector outbox retry sweep error", "err", err)
+					}
+				}
+			case <-leaseTicker.C:
+				if wb != nil && wb.LeaseManager() != nil && len(wb.LeaseManager().List("", false)) > 0 {
+					wb.ReclaimExpired(ctx)
+				}
+			}
+		}
+	})
 }
 
 func (a *App) waitUntilAccepting(ctx context.Context, runErrCh <-chan error) error {

@@ -666,7 +666,7 @@ func (e *Engine) recordInboxFailure(
 
 // OnceWaitWakeFunc is invoked when a once_wait transitions atomically out of
 // the armed state due to a matching event or deadline expiration.
-type OnceWaitWakeFunc func(ctx context.Context, wait *model.OnceWait, state OnceWaitState, outcome json.RawMessage)
+type OnceWaitWakeFunc func(ctx context.Context, wait *model.OnceWait, state OnceWaitState, outcome json.RawMessage, trust ...*EventTrustContext)
 
 // OnceWaitService manages one-shot event/deadline waits with single-row CAS
 // consumption so an arriving event and deadline expiry can never double-fire.
@@ -748,10 +748,14 @@ func (s *OnceWaitService) ListArmed(ctx context.Context, eventTypePrefix string)
 
 // DispatchEvent matches armed waits against eventType and payload and
 // atomically claims each matching row via WHERE id = ? AND state = 'armed'.
-func (s *OnceWaitService) DispatchEvent(ctx context.Context, eventType string, payload json.RawMessage) ([]OnceWaitView, error) {
+func (s *OnceWaitService) DispatchEvent(ctx context.Context, eventType string, payload json.RawMessage, trust ...*EventTrustContext) ([]OnceWaitView, error) {
 	normPayload, err := ports.NormalizeJSONObject(payload, false)
 	if err != nil {
 		return nil, err
+	}
+	var verifiedTrust *EventTrustContext
+	if len(trust) > 0 {
+		verifiedTrust = trust[0]
 	}
 	candidates, err := s.db.ReaderQuery.OnceWait.WithContext(ctx).
 		Where(s.db.ReaderQuery.OnceWait.State.Eq(string(OnceWaitArmed))).
@@ -786,7 +790,7 @@ func (s *OnceWaitService) DispatchEvent(ctx context.Context, eventType string, p
 		}
 		fired = append(fired, rowToOnceWaitView(claimed))
 		if s.onWake != nil {
-			s.onWake(ctx, claimed, OnceWaitFired, normPayload)
+			s.onWake(ctx, claimed, OnceWaitFired, normPayload, verifiedTrust)
 		}
 	}
 	return fired, nil

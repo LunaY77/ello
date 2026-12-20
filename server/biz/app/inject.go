@@ -18,6 +18,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -27,9 +28,11 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/bytedance/gopkg/util/gopool"
 	"github.com/cloudwego/hertz/pkg/app/server"
 
 	"github.com/LunaY77/ello/server/biz/dal"
+	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/handler/realtime"
 	"github.com/LunaY77/ello/server/biz/middleware"
 	authsvc "github.com/LunaY77/ello/server/biz/service/auth"
@@ -240,20 +243,28 @@ func wireSubsystems(
 	wsTracker := newWSShutdownTracker()
 	revNotifier := &multiRevocationNotifier{hub: hub}
 	changePub := makeHubPublisher(hub, revNotifier, redactor)
-	pair.SetOnCommittedChange(changePub)
+	var liveDomains atomic.Pointer[domainBundle]
+	reclaimCtx := context.WithoutCancel(ctx)
+	pair.SetOnCommittedChange(func(row *model.ChangeEvent) {
+		changePub(row)
+		dispatchLifecycleLeaseReclaim(reclaimCtx, liveDomains.Load(), row)
+	})
 
 	domains, err := assembleDomains(ctx, opts, dataDir, pair, hub, drain, redactor, idemStore, errWriter)
 	if err != nil {
 		_ = ln.Close()
 		return nil, err
 	}
+	liveDomains.Store(domains)
 	revNotifier.hostBridge = domains.hostBridge
+	onlineHosts := &onlineHostBridgeAdapter{bridge: domains.hostBridge}
 
 	deviceSvc := authsvc.NewDeviceAuthService(authsvc.DeviceAuthConfig{
 		APIToken:           apiToken,
 		DB:                 pair,
 		IdentityStore:      idStore,
 		RevocationNotifier: revNotifier,
+		OnlineHosts:        onlineHosts,
 		SecretRegistrar:    redactor,
 		EndpointProvider:   func() string { return pairingEndpoint },
 	})
@@ -263,7 +274,7 @@ func wireSubsystems(
 		version,
 		pair,
 		settingsSvc,
-		nil,
+		onlineHosts,
 		drain,
 		nil,
 		authsvc.WithObservabilityProvider(&BootstrapObservabilityAdapter{Observability: domains.observabilitySvc}),
@@ -368,4 +379,79 @@ func initPublicListenerAndHub(
 	}
 	hub.Bus().SeedSeq(latestDBSeq)
 	return ln, boundAddr, baseURL, pairingEndpoint, hub, nil
+}
+
+// dispatchLifecycleLeaseReclaim triggers asynchronous 4-tier workbench process
+// lease reclamation whenever a run reaches a terminal status, a session is
+// archived or deleted, or a work item closes. When zero active leases exist, it
+// returns immediately with zero allocations or goroutines.
+func dispatchLifecycleLeaseReclaim(ctx context.Context, b *domainBundle, row *model.ChangeEvent) {
+	if b == nil || b.workbenchSvc == nil || b.workbenchSvc.LeaseManager() == nil || row == nil {
+		return
+	}
+	if len(b.workbenchSvc.LeaseManager().List("", false)) == 0 {
+		return
+	}
+	entityID := strings.TrimSpace(row.EntityID)
+	if entityID == "" {
+		return
+	}
+	patchRaw := ""
+	if row.PatchJSON != nil {
+		patchRaw = strings.TrimSpace(*row.PatchJSON)
+	}
+	switch row.Entity {
+	case "run":
+		if patchRaw == "" {
+			return
+		}
+		var patch struct {
+			Status string `json:"status"`
+		}
+		if json.Unmarshal([]byte(patchRaw), &patch) != nil {
+			return
+		}
+		switch patch.Status {
+		case string(scheduler.RunStatusCompleted),
+			string(scheduler.RunStatusFailed),
+			string(scheduler.RunStatusCancelled),
+			string(scheduler.RunStatusInterrupted):
+			wb := b.workbenchSvc
+			gopool.CtxGo(ctx, func() {
+				wb.ReclaimRun(ctx, entityID)
+			})
+		}
+	case "session":
+		reclaim := row.Action == dal.ChangeActionDeleted
+		if !reclaim && patchRaw != "" {
+			var patch struct {
+				ArchivedAt *string `json:"archived_at"`
+			}
+			if json.Unmarshal([]byte(patchRaw), &patch) == nil && patch.ArchivedAt != nil && strings.TrimSpace(*patch.ArchivedAt) != "" {
+				reclaim = true
+			}
+		}
+		if reclaim {
+			wb := b.workbenchSvc
+			gopool.CtxGo(ctx, func() {
+				wb.ReclaimSession(ctx, entityID, "session_closed")
+			})
+		}
+	case "work_item":
+		reclaim := row.Action == dal.ChangeActionDeleted
+		if !reclaim && patchRaw != "" {
+			var patch struct {
+				Status string `json:"status"`
+			}
+			if json.Unmarshal([]byte(patchRaw), &patch) == nil && (patch.Status == "done" || patch.Status == "cancelled") {
+				reclaim = true
+			}
+		}
+		if reclaim {
+			wb := b.workbenchSvc
+			gopool.CtxGo(ctx, func() {
+				wb.ReclaimItem(ctx, entityID, "item_closed")
+			})
+		}
+	}
 }

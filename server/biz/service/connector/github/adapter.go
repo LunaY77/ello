@@ -43,6 +43,7 @@ type Adapter struct {
 	state     core.ConnectionState
 	lastError *string
 	rt        *core.RuntimeContext
+	poller    *WatchPoller
 	seenDeliv *lru.Cache[string, struct{}]
 }
 
@@ -110,12 +111,27 @@ func (a *Adapter) Connect(ctx context.Context, rt core.RuntimeContext) error {
 		return a.failConnect(ctx, rt, err)
 	}
 
+	poller := NewWatchPoller(a.ghService, WatchPollerConfig{
+		Host:           a.adapterCfg.Host,
+		AuthMode:       a.adapterCfg.AuthMode,
+		Secrets:        a.secrets,
+		SecretRef:      a.cfg.SecretRef,
+		AppID:          appID,
+		InstallationID: a.adapterCfg.InstallationID,
+		OnEvent:        a.onEvent,
+	})
 	a.mu.Lock()
+	prevPoller := a.poller
 	rtCopy := rt
 	a.rt = &rtCopy
+	a.poller = poller
 	a.state = core.StateConnected
 	a.lastError = nil
 	a.mu.Unlock()
+	if prevPoller != nil {
+		prevPoller.Stop()
+	}
+	poller.Start(context.WithoutCancel(ctx))
 	if rt.OnStateChange != nil {
 		if cbErr := rt.OnStateChange(ctx, core.StateConnected, nil); cbErr != nil {
 			hlog.Warnf("github adapter state callback failed connector_id=%s: %v", a.cfg.ConnectorID, cbErr)
@@ -142,13 +158,18 @@ func (a *Adapter) failConnect(ctx context.Context, rt core.RuntimeContext, err e
 	return err
 }
 
-// Disconnect stops the GitHub connector adapter.
+// Disconnect stops the GitHub connector adapter and its on-demand watch poller.
 func (a *Adapter) Disconnect(_ context.Context) error {
 	a.mu.Lock()
+	poller := a.poller
+	a.poller = nil
 	a.state = core.StateDisconnected
 	a.lastError = nil
 	a.rt = nil
 	a.mu.Unlock()
+	if poller != nil {
+		poller.Stop()
+	}
 	return nil
 }
 
@@ -325,8 +346,12 @@ func (a *Adapter) HandleWebhook(
 		}, nil
 	}
 
+	nowUTC := time.Now().UTC()
+	if a.ghService != nil && a.ghService.db != nil {
+		nowUTC = a.ghService.db.Now()
+	}
 	events, snapshots := NormalizeGitHubWebhookPayload(
-		githubEvent, cleanDelivery, payload, a.adapterCfg.OwnerGitHubID, whitelistPeerIDs, time.Now().UTC(),
+		githubEvent, cleanDelivery, payload, a.adapterCfg.OwnerGitHubID, whitelistPeerIDs, nowUTC,
 	)
 	if a.ghService != nil {
 		for _, snap := range snapshots {
@@ -334,9 +359,13 @@ func (a *Adapter) HandleWebhook(
 				a.rollbackDelivery(ctx, dedupeKey)
 				return WebhookResult{}, upErr
 			}
+			a.ghService.RecordWebhookDelivery(snap.Host, fmt.Sprintf("%s/%s#%d", snap.Owner, snap.Repo, snap.Number), nowUTC)
 		}
 	}
 	for _, ev := range events {
+		if a.ghService != nil {
+			a.ghService.RecordWebhookDelivery(ev.Host, ev.Subject, nowUTC)
+		}
 		if a.onEvent != nil {
 			if evErr := a.onEvent(ctx, ev); evErr != nil {
 				a.rollbackDelivery(ctx, dedupeKey)

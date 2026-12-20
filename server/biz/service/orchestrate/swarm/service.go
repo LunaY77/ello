@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"sync"
 
 	"gorm.io/gorm"
 
@@ -86,6 +87,9 @@ type Service struct {
 	events    ports.EventPublisher
 	redactor  ports.SecretRedactor
 	logger    *slog.Logger
+
+	autoMu         sync.Mutex
+	noAutoDispatch map[string]struct{}
 }
 
 // NewSwarmService constructs a Service backed by db.
@@ -94,11 +98,12 @@ func NewSwarmService(db *dal.DBPair, opts ...Option) (*Service, error) {
 		return nil, errno.InternalError.WithMessage("database pair is required")
 	}
 	s := &Service{
-		db:       db,
-		router:   routing.NewScopedBotRouter(db),
-		verifier: NewSwarmVerifierGate(db),
-		redactor: eventbus.NewSecretRedactor(),
-		logger:   slog.Default(),
+		db:             db,
+		router:         routing.NewScopedBotRouter(db),
+		verifier:       NewSwarmVerifierGate(db),
+		redactor:       eventbus.NewSecretRedactor(),
+		logger:         slog.Default(),
+		noAutoDispatch: make(map[string]struct{}),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -118,6 +123,9 @@ func (s *Service) Spawn(ctx context.Context, in SpawnTaskInput) (*SpawnResult, e
 	taskRow, dispatchRow, msgRow, err := s.persistSpawnedTask(ctx, params)
 	if err != nil {
 		return nil, err
+	}
+	if !in.DispatchRun && taskRow.Status == string(SwarmTaskPending) {
+		s.setAutoDispatchSuppressed(taskRow.ID, true)
 	}
 	taskView, err := s.hydrateSingleTask(ctx, taskRow)
 	if err != nil {
@@ -300,13 +308,17 @@ func (s *Service) Reassign(ctx context.Context, in ReassignTaskInput) (*SpawnRes
 	if err != nil {
 		return nil, err
 	}
-	if prevDispatch != nil {
-		s.releaseExternalLeases(ctx, prevDispatch.ID)
-	}
 	if taskRow.WorktreeID != nil && s.worktrees != nil {
 		if err := s.worktrees.AcquireLease(ctx, *taskRow.WorktreeID, newDispatch.ID, target.SessionID, "exclusive"); err != nil {
+			s.compensateFailedReassignLease(ctx, existing, newDispatch.ID, prevDispatch, msgRow.ID)
 			return nil, err
 		}
+	}
+	if prevDispatch != nil && prevDispatch.ID != newDispatch.ID {
+		s.releaseExternalLeases(ctx, prevDispatch.ID)
+	}
+	if in.DispatchRun {
+		s.setAutoDispatchSuppressed(taskRow.ID, false)
 	}
 	taskView, err := s.hydrateSingleTask(ctx, taskRow)
 	if err != nil {
@@ -381,7 +393,11 @@ func (s *Service) Complete(ctx context.Context, in CompleteTaskInput) (*Complete
 	}
 
 	if status == SwarmTaskCompleted || status == SwarmTaskFailed {
+		s.setAutoDispatchSuppressed(outcome.task.ID, false)
 		s.releaseExternalLeases(ctx, outcome.dispatch.ID)
+		if status == SwarmTaskCompleted {
+			s.dispatchPromotedTasks(ctx, outcome.promotedTaskIDs)
+		}
 		if _, dagErr := s.EvaluateDAGConvergence(ctx, outcome.task.SwarmID); dagErr != nil {
 			s.logger.Warn("swarm: evaluate DAG convergence failed", "swarm_id", outcome.task.SwarmID, "err", dagErr)
 		}
@@ -589,11 +605,13 @@ func (s *Service) finalizeVerifiedCompletion(
 	if !outcome.applied || outcome.dispatch == nil {
 		return nil, staleDispatchErr(taskID, dispatchID, outcome.activeDispatchID)
 	}
+	s.setAutoDispatchSuppressed(outcome.task.ID, false)
 	s.releaseExternalLeases(ctx, dispatchID)
 	taskView, err := s.hydrateSingleTask(ctx, outcome.task)
 	if err != nil {
 		return nil, err
 	}
+	s.dispatchPromotedTasks(ctx, outcome.promotedTaskIDs)
 	if _, dagErr := s.EvaluateDAGConvergence(ctx, outcome.task.SwarmID); dagErr != nil {
 		s.logger.Warn("swarm: evaluate DAG convergence failed", "swarm_id", outcome.task.SwarmID, "err", dagErr)
 	}
@@ -814,7 +832,8 @@ func (s *Service) dispatchToScheduler(
 		d := "skipped"
 		return nil, &d, dispatch
 	}
-	text := formatSwarmTaskDeliveryText(task, dispatch)
+	originBotID, originBotName := s.resolveTaskOriginIdentity(ctx, task)
+	text := formatSwarmTaskDeliveryText(task, dispatch, originBotID, originBotName)
 	sub, err := s.scheduler.SubmitMessage(ctx, ports.RunSubmissionRequest{
 		SessionID:    dispatch.SessionID,
 		InputID:      "sdsp:" + dispatch.ID,
@@ -866,12 +885,97 @@ func (s *Service) dispatchToScheduler(
 	return sub.RunID, &disp, dispatch
 }
 
+func (s *Service) setAutoDispatchSuppressed(taskID string, suppressed bool) {
+	if strings.TrimSpace(taskID) == "" {
+		return
+	}
+	s.autoMu.Lock()
+	if suppressed {
+		s.noAutoDispatch[taskID] = struct{}{}
+	} else {
+		delete(s.noAutoDispatch, taskID)
+	}
+	s.autoMu.Unlock()
+}
+
+func (s *Service) isAutoDispatchSuppressed(taskID string) bool {
+	s.autoMu.Lock()
+	_, ok := s.noAutoDispatch[taskID]
+	s.autoMu.Unlock()
+	return ok
+}
+
+// dispatchPromotedTasks transitions DAG-promoted ready tasks into running and
+// submits their initial dispatches onto the session scheduler unless the task
+// was explicitly spawned with DispatchRun=false.
+func (s *Service) dispatchPromotedTasks(ctx context.Context, promotedTaskIDs []string) {
+	if s.scheduler == nil || len(promotedTaskIDs) == 0 {
+		return
+	}
+	for _, taskID := range promotedTaskIDs {
+		if s.isAutoDispatchSuppressed(taskID) {
+			continue
+		}
+		promTask, promDisp, msgID, claimed, err := s.claimPromotedReadyTask(ctx, taskID)
+		if err != nil {
+			s.logger.Warn("swarm: failed to claim DAG-promoted ready task for dispatch", "task_id", taskID, "err", err)
+			continue
+		}
+		if !claimed || promTask == nil || promDisp == nil {
+			continue
+		}
+		_, _, _ = s.dispatchToScheduler(ctx, promTask, promDisp, true, msgID)
+	}
+}
+
+func (s *Service) resolveTaskOriginIdentity(ctx context.Context, task *model.SwarmTask) (originBotID, originBotName string) {
+	if task == nil {
+		return "", ""
+	}
+	if task.OriginBotID != nil {
+		originBotID = strings.TrimSpace(*task.OriginBotID)
+	}
+	if originBotID == "" && strings.TrimSpace(task.CoordinatorSessionID) != "" && s.db != nil {
+		if sess, err := s.db.ReaderQuery.Session.WithContext(ctx).
+			Select(s.db.ReaderQuery.Session.BotID).
+			Where(s.db.ReaderQuery.Session.ID.Eq(task.CoordinatorSessionID)).
+			First(); err == nil && sess != nil {
+			originBotID = strings.TrimSpace(sess.BotID)
+		}
+	}
+	if originBotID != "" && s.db != nil {
+		if bot, err := s.db.ReaderQuery.Bot.WithContext(ctx).
+			Select(s.db.ReaderQuery.Bot.Name).
+			Where(s.db.ReaderQuery.Bot.ID.Eq(originBotID)).
+			First(); err == nil && bot != nil {
+			originBotName = sanitizeHeaderHandle(bot.Name)
+		}
+	}
+	return originBotID, originBotName
+}
+
+func sanitizeHeaderHandle(name string) string {
+	trimmed := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(name), "@"))
+	if trimmed == "" {
+		return ""
+	}
+	return strings.Join(strings.Fields(trimmed), "-")
+}
+
 // formatSwarmTaskDeliveryText renders the `[swarm:task]` wakeup prompt sent to
-// a worker session, appending `from_session_id=<coordinator_session_id>` when
-// non-empty so clients can navigate back to the originating coordinator thread.
-func formatSwarmTaskDeliveryText(task *model.SwarmTask, dispatch *model.SwarmDispatch) string {
+// a worker session, embedding sender Bot handle, Bot ID, and coordinator
+// session ID so clients can render attribution and navigate to the origin thread.
+func formatSwarmTaskDeliveryText(task *model.SwarmTask, dispatch *model.SwarmDispatch, originBotID, originBotName string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "[swarm:task] task_id=%s dispatch_id=%s attempt=%d swarm_id=%s", task.ID, dispatch.ID, dispatch.Attempt, task.SwarmID)
+	if handle := sanitizeHeaderHandle(originBotName); handle != "" {
+		b.WriteString(" from=")
+		b.WriteString(handle)
+	}
+	if botID := strings.TrimSpace(originBotID); botID != "" {
+		b.WriteString(" from_bot_id=")
+		b.WriteString(botID)
+	}
 	if coordSID := strings.TrimSpace(task.CoordinatorSessionID); coordSID != "" {
 		b.WriteString(" from_session_id=")
 		b.WriteString(coordSID)
@@ -900,25 +1004,29 @@ func (s *Service) notifyCoordinatorSettled(
 	if task.OriginBotID != nil && *task.OriginBotID != "" {
 		coordBotID = *task.OriginBotID
 	}
-	summary := fmt.Sprintf("Swarm task %q (task_id=%s, dispatch_id=%s) settled with status=%s.", task.Title, task.ID, dispatchID, status)
+	summary := fmt.Sprintf("Swarm task '%s' (task_id=%s, dispatch_id=%s) settled with status=%s.", task.Title, task.ID, dispatchID, status)
 	resRaw := json.RawMessage("{}")
 	if resultJSON != nil && json.Valid([]byte(*resultJSON)) {
 		resRaw = json.RawMessage(*resultJSON)
 	}
 	payloadBytes, err := ports.MarshalJSONNoEscape(struct {
-		TaskID     string          `json:"task_id"`
-		DispatchID string          `json:"dispatch_id"`
-		Title      string          `json:"title"`
-		Status     string          `json:"status"`
-		Result     json.RawMessage `json:"result"`
-		Body       string          `json:"body"`
+		TaskID        string          `json:"task_id"`
+		DispatchID    string          `json:"dispatch_id"`
+		Title         string          `json:"title"`
+		Status        string          `json:"status"`
+		Result        json.RawMessage `json:"result"`
+		Body          string          `json:"body"`
+		FromBotID     string          `json:"from_bot_id,omitempty"`
+		FromSessionID string          `json:"from_session_id,omitempty"`
 	}{
-		TaskID:     task.ID,
-		DispatchID: dispatchID,
-		Title:      task.Title,
-		Status:     string(status),
-		Result:     resRaw,
-		Body:       summary,
+		TaskID:        task.ID,
+		DispatchID:    dispatchID,
+		Title:         task.Title,
+		Status:        string(status),
+		Result:        resRaw,
+		Body:          summary,
+		FromBotID:     workerBotID,
+		FromSessionID: workerSID,
 	})
 	if err != nil {
 		return err
@@ -942,7 +1050,7 @@ func (s *Service) notifyCoordinatorSettled(
 		AwaitsAnswer:  0,
 		CreatedAt:     now,
 	}
-	return s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+	if err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
 		if err := tx.BotMessage.WithContext(ctx).Create(msgRow); err != nil {
 			return nil, err
 		}
@@ -953,7 +1061,85 @@ func (s *Service) notifyCoordinatorSettled(
 			Scope:    map[string]string{"swarm_id": task.SwarmID, "bot_id": coordBotID, "session_id": task.CoordinatorSessionID},
 			Patch:    botMessageOutboxPatch{Kind: "reply", Status: "pending"},
 		}}, nil
+	}); err != nil {
+		return err
+	}
+
+	if s.scheduler == nil {
+		return nil
+	}
+	coordBot, bErr := s.db.ReaderQuery.Bot.WithContext(ctx).
+		Where(s.db.ReaderQuery.Bot.ID.Eq(coordBotID)).
+		First()
+	if bErr != nil || coordBot == nil || coordBot.Enabled == 0 || coordBot.Paused != 0 || coordBot.ArchivedAt != nil {
+		return nil
+	}
+	wakeText := formatSettledReplyWakeText(msgRow)
+	sub, subErr := s.scheduler.SubmitMessage(ctx, ports.RunSubmissionRequest{
+		SessionID:    task.CoordinatorSessionID,
+		InputID:      "mbx:" + msgID,
+		Text:         wakeText,
+		SourceKind:   "mailbox",
+		TriggerKind:  "mailbox_wake",
+		DeliveryMode: "auto",
+		SwarmID:      &task.SwarmID,
+		DispatchID:   &dispatchID,
 	})
+	if subErr != nil {
+		if !errors.Is(subErr, errno.ServerDraining) {
+			s.logger.Warn("swarm: failed to wake coordinator on settled task",
+				"task_id", task.ID, "coordinator_session_id", task.CoordinatorSessionID, "err", subErr)
+		}
+		return nil
+	}
+	opID := msgID
+	if sub.Disposition == "queued" && sub.QueueItemID != nil && *sub.QueueItemID != "" {
+		opID = *sub.QueueItemID
+	} else if sub.RunID != nil && *sub.RunID != "" {
+		opID = *sub.RunID
+	}
+	deliveredAt := s.db.NowISO()
+	compCtx := context.WithoutCancel(ctx)
+	if uErr := s.db.WriteTx(compCtx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		_ = tx.MailboxDelivery.WithContext(compCtx).Create(&model.MailboxDelivery{
+			SessionID:   task.CoordinatorSessionID,
+			MessageID:   msgID,
+			OperationID: opID,
+			DeliveredAt: deliveredAt,
+		})
+		if _, err := tx.BotMessage.WithContext(compCtx).
+			Where(tx.BotMessage.ID.Eq(msgID), tx.BotMessage.Status.Eq("pending")).
+			UpdateSimple(
+				tx.BotMessage.Status.Value("delivered"),
+				tx.BotMessage.DeliveredAt.Value(deliveredAt),
+			); err != nil {
+			return nil, err
+		}
+		return []dal.OutboxEvent{{
+			Entity:   "bot_message",
+			Action:   dal.ChangeActionStateChanged,
+			EntityID: msgID,
+			Scope:    map[string]string{"swarm_id": task.SwarmID, "bot_id": coordBotID, "session_id": task.CoordinatorSessionID},
+			Patch:    botMessageOutboxPatch{Kind: "reply", Status: "delivered"},
+		}}, nil
+	}); uErr != nil {
+		s.logger.Warn("swarm: failed to mark settled notification delivered", "msg_id", msgID, "err", uErr)
+	}
+	return nil
+}
+
+func formatSettledReplyWakeText(row *model.BotMessage) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "[mail:%s] from=%s msg_id=%s swarm_id=%s", row.Kind, row.FromBotID, row.ID, row.SwarmID)
+	if row.FromSessionID != nil {
+		if fromSID := strings.TrimSpace(*row.FromSessionID); fromSID != "" {
+			b.WriteString(" from_session_id=")
+			b.WriteString(fromSID)
+		}
+	}
+	b.WriteByte('\n')
+	b.WriteString(row.PayloadJSON)
+	return b.String()
 }
 
 func (s *Service) getTaskRow(ctx context.Context, taskID string) (*model.SwarmTask, error) {
@@ -996,7 +1182,14 @@ func (s *Service) queryTasksBySwarm(
 	q := s.db.ReaderQuery.SwarmTask.WithContext(ctx).
 		Where(s.db.ReaderQuery.SwarmTask.SwarmID.Eq(swarmID))
 	if status != nil && *status != "" {
-		q = q.Where(s.db.ReaderQuery.SwarmTask.Status.Eq(string(*status)))
+		switch *status {
+		case SwarmTaskPending:
+			q = q.Where(s.db.ReaderQuery.SwarmTask.Status.In(string(SwarmTaskPending), string(SwarmTaskReady)))
+		case SwarmTaskRunning:
+			q = q.Where(s.db.ReaderQuery.SwarmTask.Status.In(string(SwarmTaskRunning), string(SwarmTaskAwaitingVerification)))
+		default:
+			q = q.Where(s.db.ReaderQuery.SwarmTask.Status.Eq(string(*status)))
+		}
 	}
 	return q.Order(
 		s.db.ReaderQuery.SwarmTask.UpdatedAt.Desc(),

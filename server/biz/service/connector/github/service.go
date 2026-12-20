@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/cloudwego/hertz/pkg/common/hlog"
@@ -61,6 +62,10 @@ type Service struct {
 	auth     *GhAuthService
 	client   *HTTPClient
 	redactor core.SecretRedactor
+
+	watchMu      sync.Mutex
+	webhookSeen  map[watchTargetKey]time.Time
+	activePoller map[*WatchPoller]struct{}
 }
 
 // NewGitHubService constructs a Service backed by db.
@@ -81,11 +86,135 @@ func NewGitHubService(
 		client = NewGitHubHTTPClient(nil, NewGitHubRateLimitTracker(defaultLowRemainingThreshold, clock), nil)
 	}
 	return &Service{
-		db:       db,
-		auth:     auth,
-		client:   client,
-		redactor: redactor,
+		db:           db,
+		auth:         auth,
+		client:       client,
+		redactor:     redactor,
+		webhookSeen:  make(map[watchTargetKey]time.Time),
+		activePoller: make(map[*WatchPoller]struct{}),
 	}
+}
+
+// RecordWebhookDelivery notes that a verified webhook updated (host, subject)
+// at atTime so on-demand polling suppresses redundant REST checks while live
+// webhooks are delivering updates.
+func (s *Service) RecordWebhookDelivery(host, subject string, atTime time.Time) {
+	if s == nil {
+		return
+	}
+	cleanHost := strings.ToLower(strings.TrimSpace(host))
+	if cleanHost == "" {
+		cleanHost = "github.com"
+	}
+	cleanSubj := strings.TrimSpace(subject)
+	if cleanSubj == "" {
+		return
+	}
+	s.watchMu.Lock()
+	s.webhookSeen[watchTargetKey{host: cleanHost, subject: cleanSubj}] = atTime
+	s.watchMu.Unlock()
+}
+
+// HasRecentWebhook reports whether (host, subject) received a verified webhook
+// within freshWindow ending at now.
+func (s *Service) HasRecentWebhook(host, subject string, now time.Time, freshWindow time.Duration) bool {
+	if s == nil || freshWindow <= 0 {
+		return false
+	}
+	cleanHost := strings.ToLower(strings.TrimSpace(host))
+	if cleanHost == "" {
+		cleanHost = "github.com"
+	}
+	s.watchMu.Lock()
+	last, ok := s.webhookSeen[watchTargetKey{host: cleanHost, subject: strings.TrimSpace(subject)}]
+	s.watchMu.Unlock()
+	if !ok {
+		return false
+	}
+	return now.Sub(last) < freshWindow
+}
+
+func (s *Service) registerPoller(p *WatchPoller) {
+	if s == nil || p == nil {
+		return
+	}
+	s.watchMu.Lock()
+	s.activePoller[p] = struct{}{}
+	s.watchMu.Unlock()
+}
+
+func (s *Service) unregisterPoller(p *WatchPoller) {
+	if s == nil || p == nil {
+		return
+	}
+	s.watchMu.Lock()
+	delete(s.activePoller, p)
+	s.watchMu.Unlock()
+}
+
+// hasActiveConnectorPollerForHost reports whether any running non-fallback
+// GitHub connector poller is already registered for host, allowing the local
+// gh_cli fallback poller to back off and avoid duplicate polling.
+func (s *Service) hasActiveConnectorPollerForHost(host string) bool {
+	if s == nil {
+		return false
+	}
+	wantHost := strings.ToLower(strings.TrimSpace(host))
+	if wantHost == "" {
+		wantHost = "github.com"
+	}
+	s.watchMu.Lock()
+	defer s.watchMu.Unlock()
+	for p := range s.activePoller {
+		if p == nil || p.cfg.IsLocalFallback {
+			continue
+		}
+		pHost := strings.ToLower(strings.TrimSpace(p.cfg.Host))
+		if pHost == "" || pHost == wantHost {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Service) wakePollers() {
+	if s == nil {
+		return
+	}
+	s.watchMu.Lock()
+	pollers := make([]*WatchPoller, 0, len(s.activePoller))
+	for p := range s.activePoller {
+		pollers = append(pollers, p)
+	}
+	s.watchMu.Unlock()
+	for _, p := range pollers {
+		p.Wake()
+	}
+}
+
+// ResolveBotIdentifier resolves a Bot ID, Bot Name, or @Bot handle to its
+// canonical persisted Bot ID.
+func (s *Service) ResolveBotIdentifier(ctx context.Context, raw string) (string, error) {
+	cleaned := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), "@"))
+	if cleaned == "" {
+		return "", errno.GitHubValidationError.WithMessage("bot identifier must not be empty.")
+	}
+	if s == nil || s.db == nil {
+		return cleaned, nil
+	}
+	b := s.db.ReaderQuery.Bot
+	if row, err := b.WithContext(ctx).Select(b.ID).Where(b.ID.Eq(cleaned)).First(); err == nil && row != nil {
+		return row.ID, nil
+	}
+	nameKey := strings.ToLower(cleaned)
+	row, err := b.WithContext(ctx).Select(b.ID).Where(b.NameKey.Eq(nameKey)).First()
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return "", errno.ResourceNotFound.WithMessage(fmt.Sprintf("Bot %q was not found.", raw))
+		}
+		return "", err
+	}
+	return row.ID, nil
 }
 
 // Auth returns the underlying GhAuthService.
@@ -483,10 +612,15 @@ func isRecognizedGitHubHost(hostOnly string, extraHosts map[string]struct{}, bou
 	return false
 }
 
-// WatchPR registers a one-shot once_waits entry for a GitHub PR and optionally
-// attaches a github_pr link on the specified work item.
+// WatchPR registers or idempotently refreshes an armed one-shot once_waits
+// entry for a GitHub PR (accepting Bot ID or Bot Name) and optionally attaches
+// a github_pr link on the specified work item.
 func (s *Service) WatchPR(ctx context.Context, in WatchPRInput) (WatchPRView, error) {
-	parsed, botID, timeoutSec, err := validateWatchPRInput(in)
+	parsed, rawBot, timeoutSec, err := validateWatchPRInput(in)
+	if err != nil {
+		return WatchPRView{}, err
+	}
+	botID, err := s.ResolveBotIdentifier(ctx, rawBot)
 	if err != nil {
 		return WatchPRView{}, err
 	}
@@ -512,11 +646,13 @@ func (s *Service) WatchPR(ctx context.Context, in WatchPRInput) (WatchPRView, er
 		return WatchPRView{}, err
 	}
 	now := s.db.NowISO()
+	ownerSessionID := core.CleanOptionalStr(in.SessionID)
+	workItemID := core.CleanOptionalStr(in.WorkItemID)
 	row := &model.OnceWait{
 		ID:              wid,
 		OwnerBotID:      botID,
-		OwnerSessionID:  core.CleanOptionalStr(in.SessionID),
-		WorkItemID:      core.CleanOptionalStr(in.WorkItemID),
+		OwnerSessionID:  ownerSessionID,
+		WorkItemID:      workItemID,
 		EventType:       "github.*",
 		EventFilterJSON: string(filterBytes),
 		Prompt:          promptText,
@@ -529,6 +665,39 @@ func (s *Service) WatchPR(ctx context.Context, in WatchPRInput) (WatchPRView, er
 		if refErr := ensureWatchPRRefsTx(ctx, tx, botID, row.WorkItemID); refErr != nil {
 			return nil, refErr
 		}
+		existingRow, foundExisting, findErr := findExistingArmedWatchTx(ctx, tx, botID, ownerSessionID, parsed.Host, canonicalSubject)
+		if findErr != nil {
+			return nil, findErr
+		}
+		if foundExisting && existingRow != nil {
+			effWorkItem := existingRow.WorkItemID
+			if workItemID != nil {
+				effWorkItem = workItemID
+			}
+			if _, uErr := tx.OnceWait.WithContext(ctx).
+				Where(tx.OnceWait.ID.Eq(existingRow.ID), tx.OnceWait.State.Eq("armed")).
+				UpdateSimple(
+					tx.OnceWait.EventFilterJSON.Value(string(filterBytes)),
+					tx.OnceWait.Prompt.Value(promptText),
+					tx.OnceWait.DeadlineAt.Value(deadlineISO),
+					core.NullableStringAssign(tx.OnceWait.WorkItemID, effWorkItem),
+				); uErr != nil {
+				return nil, uErr
+			}
+			existingRow.EventFilterJSON = string(filterBytes)
+			existingRow.Prompt = promptText
+			existingRow.DeadlineAt = deadlineISO
+			existingRow.WorkItemID = effWorkItem
+			row = existingRow
+			wid = existingRow.ID
+			if row.WorkItemID != nil {
+				if linkErr := ensureWorkItemPRLinkTx(ctx, tx, *row.WorkItemID, canonicalSubject, parsed.Number, now); linkErr != nil {
+					return nil, linkErr
+				}
+			}
+			return nil, nil
+		}
+
 		if createErr := tx.OnceWait.WithContext(ctx).Create(row); createErr != nil {
 			return nil, fmt.Errorf("create watch-pr once_wait: %w", createErr)
 		}
@@ -547,6 +716,7 @@ func (s *Service) WatchPR(ctx context.Context, in WatchPRInput) (WatchPRView, er
 	}); err != nil {
 		return WatchPRView{}, err
 	}
+	s.wakePollers()
 
 	return WatchPRView{
 		WaitID:         wid,
@@ -563,6 +733,45 @@ func (s *Service) WatchPR(ctx context.Context, in WatchPRInput) (WatchPRView, er
 		MaxFix:         in.MaxFix,
 		State:          row.State,
 	}, nil
+}
+
+func findExistingArmedWatchTx(
+	ctx context.Context,
+	tx *query.Query,
+	botID string,
+	ownerSessionID *string,
+	host, subject string,
+) (*model.OnceWait, bool, error) {
+	w := tx.OnceWait
+	rows, err := w.WithContext(ctx).
+		Where(w.OwnerBotID.Eq(botID), w.State.Eq("armed"), w.EventType.Eq("github.*")).
+		Order(w.CreatedAt.Asc(), w.ID.Asc()).
+		Find()
+	if err != nil {
+		return nil, false, err
+	}
+	cleanHost := strings.ToLower(strings.TrimSpace(host))
+	if cleanHost == "" {
+		cleanHost = "github.com"
+	}
+	wantSID := core.DerefString(ownerSessionID)
+	for _, cand := range rows {
+		if core.DerefString(cand.OwnerSessionID) != wantSID {
+			continue
+		}
+		var fp watchFilterPayload
+		if uErr := json.Unmarshal([]byte(cand.EventFilterJSON), &fp); uErr != nil {
+			continue
+		}
+		candHost := strings.ToLower(strings.TrimSpace(fp.Host))
+		if candHost == "" {
+			candHost = "github.com"
+		}
+		if candHost == cleanHost && strings.EqualFold(strings.TrimSpace(fp.Subject), subject) {
+			return cand, true, nil
+		}
+	}
+	return nil, false, nil
 }
 
 // CancelWatchPR cancels waitID after strictly verifying callerBotID owns the wait.

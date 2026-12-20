@@ -45,6 +45,22 @@ type SessionEventPublisher interface {
 	PublishSessionEvent(sessionID, eventType, harness, runID string, payload any)
 }
 
+// GlobalEventPublisher broadcasts workbench.command frames onto the Global SSE
+// bus so UI clients viewing another Bot Space or Mission Control still receive
+// background staging and lease cleanup notifications.
+type GlobalEventPublisher interface {
+	PublishNamed(
+		eventName string,
+		entity string,
+		entityID string,
+		op string,
+		revision *int64,
+		payload any,
+		scope map[string]string,
+		explicitSeq int64,
+	)
+}
+
 // CallerScope identifies the authenticated single-run internal caller.
 type CallerScope struct {
 	RunID      string
@@ -231,6 +247,7 @@ type workbenchCommandPayload struct {
 	Action      string `json:"action"`
 	BotID       string `json:"bot_id"`
 	BotName     string `json:"bot_name,omitempty"`
+	SessionID   string `json:"session_id,omitempty"`
 	TabKind     string `json:"tab_kind,omitempty"`
 	Pane        string `json:"pane,omitempty"`
 	Focus       bool   `json:"focus"`
@@ -253,6 +270,7 @@ type ServiceConfig struct {
 	Terminals        *wsterm.Service
 	Leases           *proc.LeaseManager
 	SessionPublisher SessionEventPublisher
+	GlobalPublisher  GlobalEventPublisher
 	Redactor         *eventbus.SecretRedactor
 	AckWaitTimeout   time.Duration
 	ProbeInterval    time.Duration
@@ -277,6 +295,7 @@ type Service struct {
 	terminals     *wsterm.Service
 	leases        *proc.LeaseManager
 	sessionPub    SessionEventPublisher
+	globalPub     GlobalEventPublisher
 	redactor      *eventbus.SecretRedactor
 	ackWait       time.Duration
 	probeInterval time.Duration
@@ -339,6 +358,7 @@ func NewService(cfg ServiceConfig) *Service {
 		terminals:     cfg.Terminals,
 		leases:        leases,
 		sessionPub:    cfg.SessionPublisher,
+		globalPub:     cfg.GlobalPublisher,
 		redactor:      cfg.Redactor,
 		ackWait:       ackWait,
 		probeInterval: probeInt,
@@ -523,16 +543,116 @@ func (s *Service) Cleanup(
 			}
 			return nil, err
 		}
-		s.purgeLeaseMetadata(req.LeaseID)
+		s.finalizeReclaimedLeases(report.LeaseIDs)
 		return &SpaceCleanupResponse{OK: true, Report: report}, nil
 	}
 	if req.AllOwned {
 		owned := s.leases.List(ownerScope, false)
 		report := s.leases.ReclaimAllOwned(ctx, ownerScope, "cli_cleanup_all_owned")
 		s.purgeScopeMetadata(ownerScope, owned)
+		s.finalizeReclaimedLeases(report.LeaseIDs)
 		return &SpaceCleanupResponse{OK: true, Report: report}, nil
 	}
 	return nil, errno.ValidationError.WithMessage("Specify lease_id or all_owned=true.")
+}
+
+// ReclaimRun reclaims all run-level leases associated with runID, cleans up
+// in-memory tab/terminal tracking, and broadcasts cleanup_lease commands.
+func (s *Service) ReclaimRun(ctx context.Context, runID string) proc.CleanupReport {
+	if s == nil || s.leases == nil || strings.TrimSpace(runID) == "" {
+		return proc.CleanupReport{}
+	}
+	report := s.leases.ReclaimForRun(ctx, strings.TrimSpace(runID))
+	s.finalizeReclaimedLeases(report.LeaseIDs)
+	return report
+}
+
+// ReclaimSession reclaims all non-manual leases associated with sessionID,
+// cleans up in-memory tab/terminal tracking, and broadcasts cleanup_lease commands.
+func (s *Service) ReclaimSession(ctx context.Context, sessionID, reason string) proc.CleanupReport {
+	if s == nil || s.leases == nil || strings.TrimSpace(sessionID) == "" {
+		return proc.CleanupReport{}
+	}
+	report := s.leases.ReclaimForSession(ctx, strings.TrimSpace(sessionID), reason)
+	s.finalizeReclaimedLeases(report.LeaseIDs)
+	return report
+}
+
+// ReclaimItem reclaims all acceptance-level leases bound to itemID, cleans up
+// in-memory tab/terminal tracking, and broadcasts cleanup_lease commands.
+func (s *Service) ReclaimItem(ctx context.Context, itemID, reason string) proc.CleanupReport {
+	if s == nil || s.leases == nil || strings.TrimSpace(itemID) == "" {
+		return proc.CleanupReport{}
+	}
+	report := s.leases.ReclaimForItem(ctx, strings.TrimSpace(itemID), reason)
+	s.finalizeReclaimedLeases(report.LeaseIDs)
+	return report
+}
+
+// ReclaimExpired reclaims all acceptance-level leases whose idle TTL has
+// expired, cleans up metadata, and broadcasts cleanup_lease commands.
+func (s *Service) ReclaimExpired(ctx context.Context) proc.CleanupReport {
+	if s == nil || s.leases == nil {
+		return proc.CleanupReport{}
+	}
+	report := s.leases.ReclaimExpiredAcceptance(ctx)
+	s.finalizeReclaimedLeases(report.LeaseIDs)
+	return report
+}
+
+func (s *Service) finalizeReclaimedLeases(leaseIDs []string) {
+	if len(leaseIDs) == 0 {
+		return
+	}
+	snapByID := make(map[string]proc.LeaseSnapshot, len(leaseIDs))
+	if s.leases != nil {
+		for _, snap := range s.leases.List("", true) {
+			snapByID[snap.LeaseID] = snap
+		}
+	}
+	for _, lid := range leaseIDs {
+		if strings.TrimSpace(lid) == "" {
+			continue
+		}
+		s.purgeLeaseMetadata(lid)
+		snap, ok := snapByID[lid]
+		if !ok {
+			continue
+		}
+		botID, fallbackSID, _ := strings.Cut(snap.OwnerScope, ":")
+		sessID := strings.TrimSpace(snap.SessionID)
+		if sessID == "" {
+			sessID = strings.TrimSpace(fallbackSID)
+		}
+		if strings.TrimSpace(botID) == "" {
+			continue
+		}
+		cmdID := fmt.Sprintf("cmd_%d", s.cmdSeq.Add(1))
+		payload := workbenchCommandPayload{
+			CommandID: cmdID,
+			Action:    "cleanup_lease",
+			BotID:     botID,
+			SessionID: sessID,
+			LeaseID:   lid,
+		}
+		s.publishWorkbenchCommand(sessID, "native", snap.RunID, payload)
+	}
+}
+
+func (s *Service) publishWorkbenchCommand(sessionID, harness, runID string, payload workbenchCommandPayload) {
+	if s.sessionPub != nil && strings.TrimSpace(sessionID) != "" {
+		s.sessionPub.PublishSessionEvent(sessionID, "workbench.command", harness, runID, payload)
+	}
+	if s.globalPub != nil {
+		scope := map[string]string{}
+		if strings.TrimSpace(payload.BotID) != "" {
+			scope["bot_id"] = strings.TrimSpace(payload.BotID)
+		}
+		if strings.TrimSpace(sessionID) != "" {
+			scope["session_id"] = strings.TrimSpace(sessionID)
+		}
+		s.globalPub.PublishNamed("workbench.command", "workbench", payload.CommandID, "command", nil, payload, scope, 0)
+	}
 }
 
 func (s *Service) purgeLeaseMetadata(leaseID string) {
@@ -570,10 +690,13 @@ func (s *Service) emitCommandAndAwaitAck(
 	if payload.BotID == "" {
 		payload.BotID = caller.BotID
 	}
-	if s.sessionPub == nil {
+	if payload.SessionID == "" {
+		payload.SessionID = caller.SessionID
+	}
+	if s.sessionPub == nil && s.globalPub == nil {
 		return cmdID, "no_subscriber"
 	}
-	hasSub := s.sessionPub.SubscriberCount(caller.SessionID) > 0
+	hasSub := s.sessionPub != nil && s.sessionPub.SubscriberCount(caller.SessionID) > 0
 	var waiter chan AckRecord
 	if hasSub && s.ackWait > 0 {
 		waiter = make(chan AckRecord, 1)
@@ -586,7 +709,7 @@ func (s *Service) emitCommandAndAwaitAck(
 	if harness == "" {
 		harness = "native"
 	}
-	s.sessionPub.PublishSessionEvent(caller.SessionID, "workbench.command", harness, caller.RunID, payload)
+	s.publishWorkbenchCommand(caller.SessionID, harness, caller.RunID, payload)
 	if waiter == nil {
 		return cmdID, "no_subscriber"
 	}
@@ -799,6 +922,10 @@ func (s *Service) Stage(
 		return nil, err
 	}
 
+	stageLease := req.Lease
+	if stageLease == "" {
+		stageLease = proc.LeaseLevelAcceptance
+	}
 	termRes, err := s.TerminalRun(ctx, caller, SpaceTerminalRunRequest{
 		Cmd:         req.Cmd,
 		Name:        req.Name,
@@ -807,7 +934,7 @@ func (s *Service) Stage(
 		WaitHTTP:    req.WaitHTTP,
 		WaitPattern: req.WaitPattern,
 		Timeout:     req.Timeout,
-		Lease:       req.Lease,
+		Lease:       stageLease,
 		ItemID:      req.ItemID,
 		Focus:       false,
 		Split:       req.Split,

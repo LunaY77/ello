@@ -595,13 +595,12 @@ func (e *Engine) TriggerEvent(ctx context.Context, eventName string, payload jso
 	if err != nil {
 		return nil, err
 	}
-	if _, wErr := e.onceWaits.DispatchEvent(ctx, normalized, normPayload); wErr != nil {
-		e.logger.Warn("workflow: once_wait event dispatch failed", "event_name", normalized, "err", wErr)
-	}
-
 	var verifiedTrust *EventTrustContext
 	if len(trust) > 0 {
 		verifiedTrust = trust[0]
+	}
+	if _, wErr := e.onceWaits.DispatchEvent(ctx, normalized, normPayload, verifiedTrust); wErr != nil {
+		e.logger.Warn("workflow: once_wait event dispatch failed", "event_name", normalized, "err", wErr)
 	}
 
 	candidates, err := e.db.ReaderQuery.Workflow.WithContext(ctx).
@@ -1029,7 +1028,7 @@ func (e *Engine) markRunFailed(
 	e.recordInboxFailure(ctx, wf, wfrID, harnessID, code, safeMsg, sid, rid, nil, true)
 }
 
-func (e *Engine) handleOnceWaitWake(ctx context.Context, wait *model.OnceWait, state OnceWaitState, outcome json.RawMessage) {
+func (e *Engine) handleOnceWaitWake(ctx context.Context, wait *model.OnceWait, state OnceWaitState, outcome json.RawMessage, trust ...*EventTrustContext) {
 	if strings.TrimSpace(wait.Prompt) == "" || e.IsDraining() {
 		return
 	}
@@ -1042,10 +1041,23 @@ func (e *Engine) handleOnceWaitWake(ctx context.Context, wait *model.OnceWait, s
 		return
 	}
 	var (
-		rendered string
-		src      RunSource
-		evName   *string
+		rendered   string
+		src        RunSource
+		evName     *string
+		sessionID  *string
+		projectID  *string
+		worktreeID *string
 	)
+	if wait.OwnerSessionID != nil && strings.TrimSpace(*wait.OwnerSessionID) != "" {
+		ownerSID := strings.TrimSpace(*wait.OwnerSessionID)
+		if sessRow, sErr := e.db.ReaderQuery.Session.WithContext(ctx).
+			Where(e.db.ReaderQuery.Session.ID.Eq(ownerSID)).
+			First(); sErr == nil && sessRow != nil && sessRow.ArchivedAt == nil {
+			sessionID = &sessRow.ID
+			projectID = ports.CleanOptionalText(sessRow.ProjectID)
+			worktreeID = ports.CleanOptionalText(sessRow.WorktreeID)
+		}
+	}
 	if state == OnceWaitExpired {
 		src = WorkflowSourceSchedule
 		rendered = fmt.Sprintf(
@@ -1056,7 +1068,11 @@ func (e *Engine) handleOnceWaitWake(ctx context.Context, wait *model.OnceWait, s
 		src = WorkflowSourceEvent
 		et := wait.EventType
 		evName = &et
-		rendered = RenderWorkflowPrompt(wait.Prompt, nil, evName, outcome)
+		var verifiedTrust *EventTrustContext
+		if len(trust) > 0 {
+			verifiedTrust = trust[0]
+		}
+		rendered = RenderWorkflowPrompt(wait.Prompt, nil, evName, outcome, verifiedTrust)
 	}
 	runCtx, cleanup := e.registerAsyncRun(ctx)
 	e.spawn(runCtx, func() {
@@ -1066,6 +1082,9 @@ func (e *Engine) handleOnceWaitWake(ctx context.Context, wait *model.OnceWait, s
 			WorkflowRunID: wait.ID,
 			BotID:         wait.OwnerBotID,
 			HarnessID:     botRow.DefaultHarnessID,
+			SessionID:     sessionID,
+			ProjectID:     projectID,
+			WorktreeID:    worktreeID,
 			Prompt:        rendered,
 			TriggerSource: src,
 			WorkflowName:  "once-wait:" + wait.EventType,

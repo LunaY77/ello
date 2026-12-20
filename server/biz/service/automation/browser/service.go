@@ -10,6 +10,7 @@ import (
 
 	"gorm.io/gen/field"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
@@ -25,42 +26,44 @@ import (
 
 // ServiceConfig configures dependencies for Service.
 type ServiceConfig struct {
-	DB               *dal.DBPair
-	Dispatcher       ports.HostBridgeDispatcher
-	Driver           *HeadlessDriver
-	HeadlessPool     *HeadlessBrowserPool
-	Permissions      ports.PermissionEvaluator
-	Inbox            ports.InboxStore
-	SessionBus       *sse.EventBus
-	Realtime         RealtimePublisher
-	SecretResolver   ports.SecretResolver
-	Redactor         *eventbus.SecretRedactor
-	Ledger           *PageLedger
-	Snapshots        *SnapshotDeltaTracker
-	HandoffDetector  *HandoffDetector
-	AllowedFileRoots []string
-	Logger           *slog.Logger
+	DB                   *dal.DBPair
+	Dispatcher           ports.HostBridgeDispatcher
+	Driver               *HeadlessDriver
+	HeadlessPool         *HeadlessBrowserPool
+	Permissions          ports.PermissionEvaluator
+	Inbox                ports.InboxStore
+	SessionBus           *sse.EventBus
+	Realtime             RealtimePublisher
+	SecretResolver       ports.SecretResolver
+	Redactor             *eventbus.SecretRedactor
+	Ledger               *PageLedger
+	Snapshots            *SnapshotDeltaTracker
+	HandoffDetector      *HandoffDetector
+	AllowedFileRoots     []string
+	AllowedRootsProvider func(ctx context.Context) []string
+	Logger               *slog.Logger
 }
 
 // Service orchestrates browser profiles, tabs, ownership ledger,
 // single/batch actions, incremental snapshots, 18-category human handoff,
 // headless fallback, and design page annotations.
 type Service struct {
-	db               *dal.DBPair
-	dispatcher       ports.HostBridgeDispatcher
-	driver           *HeadlessDriver
-	headlessPool     *HeadlessBrowserPool
-	permissions      ports.PermissionEvaluator
-	inbox            ports.InboxStore
-	sessionBus       *sse.EventBus
-	realtime         RealtimePublisher
-	secretResolver   ports.SecretResolver
-	redactor         *eventbus.SecretRedactor
-	ledger           *PageLedger
-	snapshots        *SnapshotDeltaTracker
-	handoffDetector  *HandoffDetector
-	allowedFileRoots []string
-	logger           *slog.Logger
+	db                   *dal.DBPair
+	dispatcher           ports.HostBridgeDispatcher
+	driver               *HeadlessDriver
+	headlessPool         *HeadlessBrowserPool
+	permissions          ports.PermissionEvaluator
+	inbox                ports.InboxStore
+	sessionBus           *sse.EventBus
+	realtime             RealtimePublisher
+	secretResolver       ports.SecretResolver
+	redactor             *eventbus.SecretRedactor
+	ledger               *PageLedger
+	snapshots            *SnapshotDeltaTracker
+	handoffDetector      *HandoffDetector
+	allowedFileRoots     []string
+	allowedRootsProvider func(ctx context.Context) []string
+	logger               *slog.Logger
 }
 
 // NewBrowserService constructs a Service with production-safe defaults.
@@ -106,21 +109,22 @@ func NewBrowserService(cfg ServiceConfig) (*Service, error) {
 	copy(roots, cfg.AllowedFileRoots)
 
 	return &Service{
-		db:               cfg.DB,
-		dispatcher:       cfg.Dispatcher,
-		driver:           driver,
-		headlessPool:     pool,
-		permissions:      perms,
-		inbox:            cfg.Inbox,
-		sessionBus:       cfg.SessionBus,
-		realtime:         cfg.Realtime,
-		secretResolver:   cfg.SecretResolver,
-		redactor:         redactor,
-		ledger:           ledger,
-		snapshots:        snaps,
-		handoffDetector:  detector,
-		allowedFileRoots: roots,
-		logger:           logger,
+		db:                   cfg.DB,
+		dispatcher:           cfg.Dispatcher,
+		driver:               driver,
+		headlessPool:         pool,
+		permissions:          perms,
+		inbox:                cfg.Inbox,
+		sessionBus:           cfg.SessionBus,
+		realtime:             cfg.Realtime,
+		secretResolver:       cfg.SecretResolver,
+		redactor:             redactor,
+		ledger:               ledger,
+		snapshots:            snaps,
+		handoffDetector:      detector,
+		allowedFileRoots:     roots,
+		allowedRootsProvider: cfg.AllowedRootsProvider,
+		logger:               logger,
 	}, nil
 }
 
@@ -135,9 +139,64 @@ func (s *Service) Redactor() *eventbus.SecretRedactor { return s.redactor }
 
 // AllowedFileRoots returns a copy of workspace roots allowed for file:// navigation.
 func (s *Service) AllowedFileRoots() []string {
-	out := make([]string, len(s.allowedFileRoots))
-	copy(out, s.allowedFileRoots)
+	return s.effectiveAllowedRoots(context.Background())
+}
+
+func (s *Service) effectiveAllowedRoots(ctx context.Context) []string {
+	seen := make(map[string]struct{}, len(s.allowedFileRoots)+4)
+	out := make([]string, 0, len(s.allowedFileRoots)+4)
+	for _, r := range s.allowedFileRoots {
+		if trimmed := strings.TrimSpace(r); trimmed != "" {
+			if _, ok := seen[trimmed]; !ok {
+				seen[trimmed] = struct{}{}
+				out = append(out, trimmed)
+			}
+		}
+	}
+	if s.allowedRootsProvider != nil {
+		for _, r := range s.allowedRootsProvider(ctx) {
+			if trimmed := strings.TrimSpace(r); trimmed != "" {
+				if _, ok := seen[trimmed]; !ok {
+					seen[trimmed] = struct{}{}
+					out = append(out, trimmed)
+				}
+			}
+		}
+	}
 	return out
+}
+
+// DefaultProfileID is the built-in global browser profile seeded at startup.
+const DefaultProfileID = "default"
+
+// EnsureDefaultProfile idempotently seeds the built-in global "default" browser
+// profile during daemon startup without emitting a synthetic runtime change_event.
+func (s *Service) EnsureDefaultProfile(ctx context.Context) error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	p := s.db.ReaderQuery.BrowserProfile
+	if existing, err := p.WithContext(ctx).Where(p.ID.Eq(DefaultProfileID)).First(); err == nil && existing != nil {
+		return nil
+	}
+	defaultPartition := "persist:ello-profile-default"
+	pkey, err := resolvePartitionKey(DefaultProfileID, &defaultPartition)
+	if err != nil {
+		return err
+	}
+	row := &model.BrowserProfile{
+		ID:           DefaultProfileID,
+		Name:         "Default",
+		ScopeKind:    string(ProfileScopeGlobal),
+		PartitionKey: pkey,
+		CreatedAt:    s.db.NowISO(),
+	}
+	return s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		err := tx.UnderlyingDB().WithContext(ctx).
+			Clauses(clause.OnConflict{DoNothing: true}).
+			Create(row).Error
+		return nil, err
+	})
 }
 
 // --- Profiles ---
@@ -332,7 +391,7 @@ func (s *Service) GetTab(ctx context.Context, browserTabID string) (TabView, err
 // CreateTab validates profile/URL/owner, resolves desktop vs headless routing,
 // persists the browser_tabs row, updates PageLedger, and emits browser.tab_updated.
 func (s *Service) CreateTab(ctx context.Context, in CreateTabInput) (TabView, error) {
-	profileID, validOwner, safeURL, tabID, err := s.prepareCreateTabInputs(in)
+	profileID, validOwner, safeURL, tabID, err := s.prepareCreateTabInputs(ctx, in)
 	if err != nil {
 		return TabView{}, err
 	}
@@ -398,7 +457,7 @@ func (s *Service) CreateTab(ctx context.Context, in CreateTabInput) (TabView, er
 	return tabRowToView(row, &entry), nil
 }
 
-func (s *Service) prepareCreateTabInputs(in CreateTabInput) (profileID, validOwner, safeURL, tabID string, err error) {
+func (s *Service) prepareCreateTabInputs(ctx context.Context, in CreateTabInput) (profileID, validOwner, safeURL, tabID string, err error) {
 	profileID, err = ValidateProfileID(in.ProfileID)
 	if err != nil {
 		return "", "", "", "", err
@@ -415,7 +474,7 @@ func (s *Service) prepareCreateTabInputs(in CreateTabInput) (profileID, validOwn
 	if rawURL == "" {
 		rawURL = "about:blank"
 	}
-	if err = ValidateNavigationURL(rawURL, s.allowedFileRoots, true); err != nil {
+	if err = ValidateNavigationURL(rawURL, s.effectiveAllowedRoots(ctx), true); err != nil {
 		return "", "", "", "", err
 	}
 	safeURL = RedactURL(s.redactor, rawURL)
@@ -437,7 +496,7 @@ func (s *Service) UpdateTab(ctx context.Context, browserTabID string, in UpdateT
 	}
 	var safeURL *string
 	if in.URL != nil {
-		if err := ValidateNavigationURL(*in.URL, s.allowedFileRoots, true); err != nil {
+		if err := ValidateNavigationURL(*in.URL, s.effectiveAllowedRoots(ctx), true); err != nil {
 			return TabView{}, err
 		}
 		redacted := RedactURL(s.redactor, *in.URL)

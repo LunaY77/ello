@@ -14,6 +14,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
+	"github.com/LunaY77/ello/server/pkg/proc"
 	"github.com/LunaY77/ello/server/pkg/safefs"
 )
 
@@ -456,6 +457,125 @@ func TestManagedWorktreeLocalHTMLPreviewSecurity(t *testing.T) {
 			if err := svc.assertBrowserLocalHTMLAllowed(directEscape, scratchDir, "wt_managed", managedWT); err == nil {
 				t.Fatalf("assertBrowserLocalHTMLAllowed(%q) unexpectedly allowed symlink escape", directEscape)
 			}
+		}
+	}
+}
+
+type recordingSessionPub struct {
+	events []workbenchCommandPayload
+}
+
+func (r *recordingSessionPub) SubscriberCount(string) int { return 0 }
+
+func (r *recordingSessionPub) PublishSessionEvent(_, _, _, _ string, payload any) {
+	if p, ok := payload.(workbenchCommandPayload); ok {
+		r.events = append(r.events, p)
+	}
+}
+
+type recordingGlobalPub struct {
+	events []workbenchCommandPayload
+}
+
+func (r *recordingGlobalPub) PublishNamed(eventName, _, _, _ string, _ *int64, payload any, _ map[string]string, _ int64) {
+	if eventName != "workbench.command" {
+		return
+	}
+	if p, ok := payload.(workbenchCommandPayload); ok {
+		r.events = append(r.events, p)
+	}
+}
+
+func TestWorkbenchGlobalBroadcastAndFourTierLeaseCleanupEvents(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+
+	sessPub := &recordingSessionPub{}
+	globPub := &recordingGlobalPub{}
+	svc := NewService(ServiceConfig{
+		ElloHome:         tmp,
+		SessionPublisher: sessPub,
+		GlobalPublisher:  globPub,
+		Redactor:         eventbus.NewSecretRedactor(),
+	})
+
+	caller := CallerScope{
+		RunID:     "run_wb_1",
+		SessionID: "sess_wb_1",
+		BotID:     "bot_wb_1",
+	}
+	ownerScope := workbenchOwnerScope(caller.BotID, caller.SessionID)
+
+	// BrowserOpen must broadcast onto BOTH Session SSE and Global SSE.
+	if _, err := svc.BrowserOpen(ctx, caller, SpaceBrowserOpenRequest{
+		URL: "http://127.0.0.1:5173/",
+	}); err != nil {
+		t.Fatalf("BrowserOpen: %v", err)
+	}
+	if len(sessPub.events) != 1 || len(globPub.events) != 1 {
+		t.Fatalf("expected 1 session + 1 global open_tab event, got (%d, %d)", len(sessPub.events), len(globPub.events))
+	}
+	if globPub.events[0].Action != "open_tab" || globPub.events[0].BotID != "bot_wb_1" || globPub.events[0].SessionID != "sess_wb_1" {
+		t.Fatalf("unexpected global open_tab payload: %+v", globPub.events[0])
+	}
+
+	// Verify 4-tier ReclaimRun, ReclaimItem, ReclaimSession, and Cleanup emit cleanup_lease on both buses.
+	runLease, err := svc.LeaseManager().CreateOrReuse(proc.LeaseSpec{
+		Level:      proc.LeaseLevelRun,
+		OwnerScope: ownerScope,
+		SessionID:  caller.SessionID,
+		RunID:      caller.RunID,
+	})
+	if err != nil {
+		t.Fatalf("create run lease: %v", err)
+	}
+	itemLease, err := svc.LeaseManager().CreateOrReuse(proc.LeaseSpec{
+		Level:      proc.LeaseLevelAcceptance,
+		OwnerScope: ownerScope,
+		SessionID:  caller.SessionID,
+		RunID:      caller.RunID,
+		ItemID:     "witem_wb_1",
+	})
+	if err != nil {
+		t.Fatalf("create item lease: %v", err)
+	}
+	sessLease, err := svc.LeaseManager().CreateOrReuse(proc.LeaseSpec{
+		Level:      proc.LeaseLevelSession,
+		OwnerScope: ownerScope,
+		SessionID:  caller.SessionID,
+		RunID:      caller.RunID,
+	})
+	if err != nil {
+		t.Fatalf("create session lease: %v", err)
+	}
+	manualLease, err := svc.LeaseManager().CreateOrReuse(proc.LeaseSpec{
+		Level:      proc.LeaseLevelManual,
+		OwnerScope: ownerScope,
+		SessionID:  caller.SessionID,
+		RunID:      caller.RunID,
+	})
+	if err != nil {
+		t.Fatalf("create manual lease: %v", err)
+	}
+
+	svc.ReclaimRun(ctx, caller.RunID)
+	svc.ReclaimItem(ctx, "witem_wb_1", "item_closed")
+	svc.ReclaimSession(ctx, caller.SessionID, "session_closed")
+	if _, err := svc.Cleanup(ctx, caller, SpaceCleanupRequest{LeaseID: manualLease.LeaseID}); err != nil {
+		t.Fatalf("Cleanup manual lease: %v", err)
+	}
+
+	reclaimedOnGlobal := make(map[string]bool)
+	for _, ev := range globPub.events {
+		if ev.Action == "cleanup_lease" && ev.BotID == caller.BotID {
+			reclaimedOnGlobal[ev.LeaseID] = true
+		}
+	}
+	for _, wantID := range []string{runLease.LeaseID, itemLease.LeaseID, sessLease.LeaseID, manualLease.LeaseID} {
+		if !reclaimedOnGlobal[wantID] {
+			t.Fatalf("missing global cleanup_lease broadcast for %q (got %v)", wantID, reclaimedOnGlobal)
 		}
 	}
 }

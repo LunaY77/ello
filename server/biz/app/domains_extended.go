@@ -78,25 +78,34 @@ func initAutomationDomain(
 	driver := browser.NewHeadlessDriver("", nil, redactor.Redactor())
 	pool := browser.NewHeadlessBrowserPool(dataDir, driver, browser.HeadlessBrowserPoolConfig{}, nil)
 	ledger := browser.NewPageLedger(filepath.Join(dataDir, "browser", "ledger.json"))
+	_, _ = ledger.Load()
 	rtBridge := &browserRealtimeBridge{
 		hub:     hub,
 		sessBus: b.sessionSvc.Bus(),
 	}
+	worktreesRoot := filepath.Join(dataDir, "worktrees")
 	browserSvc, err := browser.NewBrowserService(browser.ServiceConfig{
-		DB:           pair,
-		Dispatcher:   b.hostBridge,
-		Driver:       driver,
-		HeadlessPool: pool,
-		Permissions:  b.permissionEng,
-		Inbox:        b.inboxSvc,
-		SessionBus:   b.sessionSvc.Bus(),
-		Realtime:     rtBridge,
-		Redactor:     redactor.Redactor(),
-		Ledger:       ledger,
+		DB:                   pair,
+		Dispatcher:           b.hostBridge,
+		Driver:               driver,
+		HeadlessPool:         pool,
+		Permissions:          b.permissionEng,
+		Inbox:                b.inboxSvc,
+		SessionBus:           b.sessionSvc.Bus(),
+		Realtime:             rtBridge,
+		SecretResolver:       &browserConnectorSecretAdapter{bundle: b},
+		Redactor:             redactor.Redactor(),
+		Ledger:               ledger,
+		AllowedFileRoots:     []string{worktreesRoot},
+		AllowedRootsProvider: makeDynamicBrowserRootsProvider(pair, worktreesRoot),
 	})
 	if err != nil {
 		_ = pool.Close(context.WithoutCancel(ctx))
 		return fmt.Errorf("init browser service: %w", err)
+	}
+	if err := browserSvc.EnsureDefaultProfile(ctx); err != nil {
+		_ = pool.Close(context.WithoutCancel(ctx))
+		return fmt.Errorf("ensure default browser profile: %w", err)
 	}
 	computerSvc := computer.NewComputerService(computer.ServiceConfig{
 		ElloHome:    dataDir,
@@ -127,30 +136,46 @@ func initConnectorDomain(
 	}
 
 	ghSvc := github.NewGitHubService(pair, nil, nil, redactor.Redactor())
+	onGitHubEvent := func(evCtx context.Context, ev github.NormalizedEvent) error {
+		if b.workflowEngine == nil || strings.TrimSpace(ev.EventType) == "" {
+			return nil
+		}
+		raw, mErr := json.Marshal(ev)
+		if mErr != nil {
+			return mErr
+		}
+		actorID := firstNonEmptyStr(derefOptionalString(ev.ActorLogin), derefOptionalString(ev.ActorID))
+		repoFull := strings.Trim(strings.TrimSpace(ev.Owner)+"/"+strings.TrimSpace(ev.Repo), "/")
+		trustCtx := &workflow.EventTrustContext{
+			ActorLevel: string(ev.ActorLevel),
+			ActorID:    actorID,
+			Source:     firstNonEmptyStr(strings.TrimSpace(ev.Source), "github"),
+			OccurredAt: ev.OccurredAt,
+			Repo:       repoFull,
+			Subject:    ev.Subject,
+		}
+		_, trigErr := b.workflowEngine.TriggerEvent(evCtx, ev.EventType, raw, trustCtx)
+		return trigErr
+	}
 	adapters := core.NewAdapterRegistry()
 	if err := feishu.RegisterFeishuAdapter(adapters, &feishu.AdapterFactory{}, true); err != nil {
 		return fmt.Errorf("register feishu connector adapter: %w", err)
 	}
 	if err := github.RegisterGitHubAdapter(adapters, &github.AdapterFactory{
 		GitHubService: ghSvc,
-		OnEvent: func(evCtx context.Context, ev github.NormalizedEvent) error {
-			if b.workflowEngine == nil || strings.TrimSpace(ev.EventType) == "" {
-				return nil
-			}
-			raw, mErr := json.Marshal(ev)
-			if mErr != nil {
-				return mErr
-			}
-			_, trigErr := b.workflowEngine.TriggerEvent(evCtx, ev.EventType, raw)
-			return trigErr
-		},
+		OnEvent:       onGitHubEvent,
 	}, true); err != nil {
 		return fmt.Errorf("register github connector adapter: %w", err)
 	}
 
 	connMgr, err := core.NewManager(
 		pair,
-		adapters, core.WithMasterKey(masterKey), core.WithRedactor(redactor.Redactor()), core.WithSecretRegistrar(redactor), core.WithDrainChecker(drain),
+		adapters,
+		core.WithMasterKey(masterKey),
+		core.WithRedactor(redactor.Redactor()),
+		core.WithSecretRegistrar(redactor),
+		core.WithDrainChecker(drain),
+		core.WithAuthModeResolver(&connectorAuthModeAdapter{registry: b.harnessRegistry}),
 	)
 	if err != nil {
 		return fmt.Errorf("init connector manager: %w", err)
@@ -159,6 +184,11 @@ func initConnectorDomain(
 	b.connectorMgr = connMgr
 	b.connectorOutbox = core.NewOutbox(pair, connMgr, core.OutboxConfig{}, redactor.Redactor())
 	b.githubSvc = ghSvc
+	b.localGHPoller = github.NewWatchPoller(ghSvc, github.WatchPollerConfig{
+		AuthMode:        github.GitHubAuthCLI,
+		IsLocalFallback: true,
+		OnEvent:         onGitHubEvent,
+	})
 	return nil
 }
 
@@ -171,7 +201,7 @@ func initOrchestrateDomain(
 	b *domainBundle,
 ) error {
 	botRouter := routing.NewScopedBotRouter(pair)
-	schedAdapter := &orchestrateSchedulerAdapter{db: pair, sessions: b.sessionSvc}
+	schedAdapter := &orchestrateSchedulerAdapter{db: pair, sessions: b.sessionSvc, slots: b.slotCoord}
 	wtAdapter := &swarmWorktreeAdapter{db: pair, workspace: b.workspaceSvc}
 	globalPub := globalEventBusAdapter{bus: hub.Bus()}
 
@@ -188,13 +218,25 @@ func initOrchestrateDomain(
 		return fmt.Errorf("init mailbox service: %w", err)
 	}
 	wfEngine, err := workflow.NewWorkflowEngine(
-		pair, workflow.WithWorkflowExecutor(&workflowExecutorAdapter{sessions: b.sessionSvc}), workflow.WithWorkflowDelivery(&workflowDeliveryAdapter{outbox: b.connectorOutbox}), workflow.WithWorkflowAuthResolver(&harnessAuthModeAdapter{registry: b.harnessRegistry}), workflow.WithWorkflowInboxRecorder(&workflowInboxAdapter{inbox: b.inboxSvc}), workflow.WithWorkflowRedactor(redactor.Redactor()), workflow.WithWorkflowDrainChecker(drain), workflow.WithWorkflowWorkspaceRoot(dataDir),
+		pair, workflow.WithWorkflowExecutor(&workflowExecutorAdapter{db: pair, sessions: b.sessionSvc}), workflow.WithWorkflowDelivery(&workflowDeliveryAdapter{outbox: b.connectorOutbox}), workflow.WithWorkflowAuthResolver(&harnessAuthModeAdapter{registry: b.harnessRegistry}), workflow.WithWorkflowInboxRecorder(&workflowInboxAdapter{inbox: b.inboxSvc}), workflow.WithWorkflowRedactor(redactor.Redactor()), workflow.WithWorkflowDrainChecker(drain), workflow.WithWorkflowWorkspaceRoot(dataDir),
 	)
 	if err != nil {
 		return fmt.Errorf("init workflow engine: %w", err)
 	}
 
-	b.connectorMgr.SetInboundSink(&connectorInboundWorkflowBridge{engine: wfEngine})
+	b.inboundBridge = newConnectorInboundWorkflowBridge(
+		pair,
+		wfEngine,
+		b.connectorMgr,
+		b.connectorOutbox,
+		b.sessionSvc,
+		&connectorAuthModeAdapter{registry: b.harnessRegistry},
+		drain,
+	)
+	b.connectorMgr.SetInboundSink(b.inboundBridge)
+	if b.connectorOutbox != nil {
+		b.connectorOutbox.SetOnExternalMessageSent(b.inboundBridge.RecordExternalMessageSession)
+	}
 	b.swarmSvc = swarmSvc
 	b.mailboxSvc = mailboxSvc
 	b.workflowEngine = wfEngine

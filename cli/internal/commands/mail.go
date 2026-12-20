@@ -183,7 +183,7 @@ func newMailInboxCmd(rt *cliRuntime) *cobra.Command {
 			if err != nil {
 				return rt.failAPI(err, hint)
 			}
-			return renderMapOrJSON(rt, resp, "ok", "count")
+			return renderMailInboxResult(rt, resp)
 		},
 	}
 	cmd.Flags().StringVar(&swarmID, "swarm-id", "", "Optional Swarm ID filter")
@@ -225,7 +225,7 @@ func newMailReplyCmd(rt *cliRuntime) *cobra.Command {
 			if err != nil {
 				return rt.failAPI(err, hint)
 			}
-			return renderMapOrJSON(rt, resp, "ok", "message_id", "reply_to_msg_id", "status")
+			return renderMailReplyResult(rt, resp)
 		},
 	}
 	cmd.Flags().StringVar(&toMsg, "to-msg", "", "Original message ID to reply to (bmsg_...)")
@@ -293,6 +293,65 @@ func renderMailAskResult(rt *cliRuntime, resp map[string]any) error {
 		pairs = append(pairs, [2]string{"TARGET_PENDING_APPROVALS", summary})
 	}
 	appendKVIfPresent(&pairs, "TARGET_LAST_ACTIVITY_AT", resp["target_last_activity_at"])
+	if len(pairs) == 0 {
+		return p.WriteJSON(resp)
+	}
+	return p.WriteKV(pairs)
+}
+
+func renderMailInboxResult(rt *cliRuntime, resp map[string]any) error {
+	p := rt.printer()
+	if rt.isJSON() {
+		return p.WriteJSON(resp)
+	}
+	rawItems, _ := resp["items"].([]any)
+	if len(rawItems) == 0 {
+		pairs := [][2]string{
+			{"OK", fmt.Sprint(resp["ok"])},
+			{"COUNT", "0"},
+		}
+		return p.WriteKV(pairs)
+	}
+	headers := []string{"MESSAGE_ID", "KIND", "STATUS", "FROM_BOT_ID", "SWARM_ID", "BODY"}
+	rows := make([][]string, 0, len(rawItems))
+	for _, entry := range rawItems {
+		item, ok := entry.(map[string]any)
+		if !ok {
+			continue
+		}
+		body := ""
+		if payload, ok := item["payload"].(map[string]any); ok {
+			body = firstNonEmpty(mapString(payload, "body"), mapString(payload, "question"), mapString(payload, "title"))
+		}
+		rows = append(rows, []string{
+			firstNonEmpty(mapString(item, "id"), "-"),
+			firstNonEmpty(mapString(item, "kind"), "-"),
+			firstNonEmpty(mapString(item, "status"), "-"),
+			firstNonEmpty(mapString(item, "from_bot_id"), "-"),
+			firstNonEmpty(mapString(item, "swarm_id"), "-"),
+			body,
+		})
+	}
+	if len(rows) == 0 {
+		return p.WriteKV([][2]string{{"OK", fmt.Sprint(resp["ok"])}, {"COUNT", "0"}})
+	}
+	return p.WriteTable(headers, rows)
+}
+
+func renderMailReplyResult(rt *cliRuntime, resp map[string]any) error {
+	p := rt.printer()
+	if rt.isJSON() {
+		return p.WriteJSON(resp)
+	}
+	pairs := make([][2]string, 0, 8)
+	appendKVIfPresent(&pairs, "OK", resp["ok"])
+	appendKVIfPresent(&pairs, "MESSAGE_ID", firstNonEmpty(mapString(resp, "message_id"), nestedMapString(resp, "message", "id")))
+	appendKVIfPresent(&pairs, "REPLY_TO_MSG_ID", firstNonEmpty(mapString(resp, "reply_to_msg_id"), nestedMapString(resp, "message", "reply_to_msg_id")))
+	appendKVIfPresent(&pairs, "SWARM_ID", nestedMapString(resp, "message", "swarm_id"))
+	appendKVIfPresent(&pairs, "STATUS", firstNonEmpty(mapString(resp, "status"), nestedMapString(resp, "message", "status")))
+	appendKVIfPresent(&pairs, "WOKE_SESSION_ID", resp["woke_session_id"])
+	appendKVIfPresent(&pairs, "WOKE_RUN_ID", resp["woke_run_id"])
+	appendKVIfPresent(&pairs, "DELIVERY_DISPOSITION", resp["delivery_disposition"])
 	if len(pairs) == 0 {
 		return p.WriteJSON(resp)
 	}

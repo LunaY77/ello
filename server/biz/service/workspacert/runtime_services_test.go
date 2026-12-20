@@ -979,8 +979,27 @@ func TestInternalWorktreeServiceAll4Routes(t *testing.T) {
 		t.Fatalf("HandoverWorktree: (%+v, %v)", handoverRes, err)
 	}
 
-	// POST /internal/v1/worktree/release: release lease and delete clean worktree.
-	relRes, err := intSvc.ReleaseWorktree(ctx, scope, workspacert.InternalReleaseWorktreeInput{
+	// After handover to bot_rev, previous owner bot_dev no longer holds a zombie
+	// lease and cannot delete bot_rev's worktree; bot_rev can immediately lease
+	// and release+delete the handed-over worktree without a 409 conflict.
+	if _, err := intSvc.ReleaseWorktree(ctx, scope, workspacert.InternalReleaseWorktreeInput{
+		WorktreeID:     newWTID,
+		DeleteWorktree: true,
+	}); !errors.Is(err, errno.Forbidden) {
+		t.Fatalf("expected previous owner bot_dev delete after handover to fail Forbidden, got %v", err)
+	}
+	revScope := workspacert.InternalWorktreeScope{
+		RunID:     "run_2",
+		SessionID: "sess_2",
+		BotID:     "bot_rev",
+		ProjectID: proj.Id,
+	}
+	if err := intSvc.AcquireWorktreeLease(ctx, newWTID, nil, revScope.SessionID, "exclusive"); err != nil {
+		t.Fatalf("new owner bot_rev AcquireWorktreeLease after handover failed: %v", err)
+	}
+
+	// POST /internal/v1/worktree/release: new owner releases lease and deletes clean worktree.
+	relRes, err := intSvc.ReleaseWorktree(ctx, revScope, workspacert.InternalReleaseWorktreeInput{
 		WorktreeID:     newWTID,
 		DeleteWorktree: true,
 		DeleteBranch:   true,
