@@ -1194,3 +1194,62 @@ func TestWorkItemCreateRejectsOrphanNeedsYouAndListReturnsBlockedBy(t *testing.T
 		t.Fatalf("downstream item %s not returned in InternalListItems", downstream.ID)
 	}
 }
+
+func TestAskWaiterRegistryMultiChannelFanOutAndExactCancel(t *testing.T) {
+	reg := inbox.NewAskWaiterRegistry()
+
+	// 1. Multiple waiters on the same itemID all receive Notify fan-out.
+	chA, cancelA := reg.RegisterWithCancel("inb_shared_1")
+	defer cancelA()
+	chB, cancelB := reg.RegisterWithCancel("inb_shared_1")
+	defer cancelB()
+
+	want := &inbox.ResolutionResult{
+		Item:    inbox.ItemView{ID: "inb_shared_1", State: inbox.StateResolved},
+		Outcome: inbox.OutcomeApproved,
+	}
+	if !reg.Notify("inb_shared_1", want) {
+		t.Fatalf("expected Notify to wake registered waiters")
+	}
+	for label, ch := range map[string]<-chan *inbox.ResolutionResult{"A": chA, "B": chB} {
+		select {
+		case got := <-ch:
+			if got != want {
+				t.Fatalf("waiter %s got %+v, want %+v", label, got, want)
+			}
+		default:
+			t.Fatalf("waiter %s was stranded without notification", label)
+		}
+	}
+	if reg.Notify("inb_shared_1", want) {
+		t.Fatalf("expected second Notify after bucket clear to return false")
+	}
+
+	// 2. Cancelling one waiter removes only its exact channel handle without clobbering peers.
+	chLive, cancelLive := reg.RegisterWithCancel("inb_shared_2")
+	defer cancelLive()
+	chShort, cancelShort := reg.RegisterWithCancel("inb_shared_2")
+	cancelShort()
+	cancelShort() // idempotent
+
+	want2 := &inbox.ResolutionResult{
+		Item:    inbox.ItemView{ID: "inb_shared_2", State: inbox.StateResolved},
+		Outcome: inbox.OutcomeDenied,
+	}
+	if !reg.Notify("inb_shared_2", want2) {
+		t.Fatalf("expected live waiter to remain registered after sibling cancel")
+	}
+	select {
+	case got := <-chLive:
+		if got != want2 {
+			t.Fatalf("live waiter got %+v, want %+v", got, want2)
+		}
+	default:
+		t.Fatalf("live waiter did not receive notification")
+	}
+	select {
+	case unexpected := <-chShort:
+		t.Fatalf("cancelled waiter unexpectedly received %+v", unexpected)
+	default:
+	}
+}

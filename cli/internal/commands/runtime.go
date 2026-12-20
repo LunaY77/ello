@@ -435,6 +435,17 @@ func setHeaderIfPresent(dst map[string]string, key, val string) {
 	}
 }
 
+func (r *cliRuntime) bridgeClientWithTimeout(cmd *cobra.Command, hint string, timeout time.Duration) (*api.Client, bridgeCredentials, error) {
+	client, creds, err := r.bridgeClient(cmd, hint)
+	if err != nil {
+		return nil, bridgeCredentials{}, err
+	}
+	if timeout > 0 {
+		client = client.WithTimeout(timeout)
+	}
+	return client, creds, nil
+}
+
 func (r *cliRuntime) bridgeClient(cmd *cobra.Command, hint string) (*api.Client, bridgeCredentials, error) {
 	creds, err := r.resolveBridgeCredentials(cmd)
 	if err != nil {

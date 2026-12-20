@@ -592,6 +592,6 @@ func buildInternalBridgeServer(
 		Idempotency: idemStore,
 	}
 	agentbridgerouter.RegisterProtected(ih, bh, bridgeMWCfg)
-	mountExtendedInternalRouters(ih, b, drain, redactor, agentbridgerouter.AuthMiddleware(bridgeMWCfg))
+	mountExtendedInternalRouters(ih, pair, b, drain, redactor, agentbridgerouter.AuthMiddleware(bridgeMWCfg))
 	return ih
 }

@@ -179,6 +179,10 @@ func (h *Handler) internalOpen(ctx context.Context, c *app.RequestContext, scope
 		}
 		profileID = resolvedID
 	}
+	computerTarget := req.ComputerTarget
+	if (computerTarget == nil || strings.TrimSpace(*computerTarget) == "") && h.resolveInternalExecCtx != nil {
+		computerTarget = h.resolveInternalExecCtx(ctx, scope).ComputerTarget
+	}
 	sessionID := scope.SessionID
 	return h.browser.CreateTab(ctx, browser.CreateTabInput{
 		ProfileID:            profileID,
@@ -188,7 +192,7 @@ func (h *Handler) internalOpen(ctx context.Context, c *app.RequestContext, scope
 		Title:                req.GetTitle(),
 		IsPinned:             req.GetIsPinned(),
 		OpenedBy:             "bot:" + scope.BotID,
-		ComputerTarget:       req.ComputerTarget,
+		ComputerTarget:       computerTarget,
 		IsBackgroundWorkflow: req.GetIsBackgroundWorkflow(),
 		PreferredHostID:      req.PreferredHostId,
 	})
@@ -298,7 +302,7 @@ func (h *Handler) internalSnapshot(ctx context.Context, c *app.RequestContext, s
 	compact := req.Compact == nil || *req.Compact
 	return h.browser.CaptureSnapshot(
 		ctx, req.GetBrowserTabId(), delta, interactiveOnly, compact, req.Selector,
-		buildInternalExecCtx(scope, req.ComputerTarget, req.GetIsBackgroundWorkflow(), req.PreferredHostId),
+		h.buildInternalExecCtx(ctx, scope, req.ComputerTarget, req.GetIsBackgroundWorkflow(), req.PreferredHostId),
 	)
 }
 
@@ -334,7 +338,7 @@ func (h *Handler) internalAction(ctx context.Context, c *app.RequestContext, sco
 			Cursor:          internalCursorToDomain(req.Cursor),
 			ExtraArgs:       internalExtraArgsToDomain(req.ExtraArgs),
 		},
-		buildInternalExecCtx(scope, req.ComputerTarget, req.GetIsBackgroundWorkflow(), req.PreferredHostId),
+		h.buildInternalExecCtx(ctx, scope, req.ComputerTarget, req.GetIsBackgroundWorkflow(), req.PreferredHostId),
 	)
 	if err != nil {
 		return nil, err
@@ -388,7 +392,7 @@ func (h *Handler) internalBatch(ctx context.Context, c *app.RequestContext, scop
 			Bail:      req.Bail,
 			ExpectURL: req.ExpectUrl,
 		},
-		buildInternalExecCtx(scope, req.ComputerTarget, req.GetIsBackgroundWorkflow(), req.PreferredHostId),
+		h.buildInternalExecCtx(ctx, scope, req.ComputerTarget, req.GetIsBackgroundWorkflow(), req.PreferredHostId),
 	)
 	if err != nil {
 		return nil, err
@@ -465,7 +469,8 @@ func internalExtraArgsToDomain(ex *bridgemodel.InternalBrowserActionExtraArgs) *
 	}
 }
 
-func buildInternalExecCtx(
+func (h *Handler) buildInternalExecCtx(
+	ctx context.Context,
 	scope *workitem.InternalCallerScope,
 	computerTarget *string,
 	isBackgroundWorkflow bool,
@@ -473,7 +478,7 @@ func buildInternalExecCtx(
 ) browser.ExecutionContext {
 	sessionID := scope.SessionID
 	runID := scope.RunID
-	return browser.ExecutionContext{
+	execCtx := browser.ExecutionContext{
 		BotID:                scope.BotID,
 		SessionID:            &sessionID,
 		RunID:                &runID,
@@ -481,7 +486,19 @@ func buildInternalExecCtx(
 		IsBackgroundWorkflow: isBackgroundWorkflow,
 		PreferredHostID:      preferredHostID,
 		Actor:                "bot:" + scope.BotID,
+		WaitForApproval:      true,
+		ApprovalWaitTimeout:  h.approvalWaitTimeout,
 	}
+	if h.resolveInternalExecCtx != nil {
+		resolved := h.resolveInternalExecCtx(ctx, scope)
+		execCtx.SessionPermissionMode = resolved.SessionPermissionMode
+		execCtx.BotPermissionMode = resolved.BotPermissionMode
+		execCtx.PermissionPolicy = resolved.PermissionPolicy
+		if execCtx.ComputerTarget == nil || strings.TrimSpace(*execCtx.ComputerTarget) == "" {
+			execCtx.ComputerTarget = resolved.ComputerTarget
+		}
+	}
+	return execCtx
 }
 
 func resolveInternalCallerScope(ctx context.Context, c *app.RequestContext) (*workitem.InternalCallerScope, bool) {

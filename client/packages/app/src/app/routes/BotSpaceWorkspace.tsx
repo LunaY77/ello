@@ -12,6 +12,7 @@ import {
 import {
   resolveCodeWorktreeId,
   resolveCompanionChatDraftKey,
+  resolveTabContextSessionId,
   resolveWorkspaceContextSessionId,
 } from './space-route-helpers';
 
@@ -172,15 +173,11 @@ function SpacePaneContent({
       : null) ?? codeWorktreePath;
   const tabTerminalWorktreeId =
     tabWorktreeValid && tab.worktreeId ? tab.worktreeId : terminalWorktreeId;
-  // 草稿子会话标签（tab.kind === 'draft'）以及与草稿子会话配对的工具分屏标签（browserDraftKey 以 draft: 开头）
-  // 严格保持 tabContextSessionId 为 null，绝不回退至 Home 会话导致分屏代码批注或工具动作污染 Home。
-  const isCompanionDraftTool =
-    (tab.kind === 'file' || tab.kind === 'browser') &&
-    browserDraftKey.startsWith('draft:');
-  const tabContextSessionId =
-    tab.kind === 'draft' || isCompanionDraftTool
-      ? null
-      : (tab.sessionId ?? contextSessionId);
+  const tabContextSessionId = resolveTabContextSessionId({
+    tab,
+    contextSessionId,
+    companionDraftKey: browserDraftKey,
+  });
 
   switch (tab.kind) {
     case 'home': {

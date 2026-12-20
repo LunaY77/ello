@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"time"
 
 	"github.com/LunaY77/ello/server/biz/service/automation/ports"
 	"github.com/LunaY77/ello/server/biz/service/permission"
@@ -515,6 +516,13 @@ type ExecutionContext struct {
 	PreferredHostID       *string
 	Harness               sse.HarnessID
 	CallerKey             string
+	// WaitForApproval instructs computer_foreground approval gates to block
+	// inline on AskWaiterRegistry (when configured) until the human resolves
+	// the Inbox card or ctx is cancelled.
+	WaitForApproval bool
+	// ApprovalWaitTimeout caps how long an inline approval waiter blocks before
+	// returning APPROVAL_REQUIRED. Zero inherits ctx's deadline.
+	ApprovalWaitTimeout time.Duration
 }
 
 // Normalized populates safe defaults on ExecutionContext.

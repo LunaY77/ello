@@ -947,52 +947,110 @@ func RowToView(row *model.InboxItem) ItemView {
 	}
 }
 
-// AskWaiterRegistry coordinates inline waiters for POST /internal/v1/ask --wait
-// with POST /v1/inbox/:item_id/resolve so resolutions wake waiting runs immediately.
+// AskWaiterRegistry coordinates inline waiters for blocking ask and approval
+// calls with POST /v1/inbox/:item_id/resolve so resolutions wake all active
+// waiters for an inbox item immediately without leaking channels.
+//
+// Concurrency invariants:
+//   - Multiple callers may concurrently wait on the same pending inboxItemID
+//     (e.g., pending-card deduplication in automation gates). Each registration
+//     is stored in a per-item channel set so registering a second waiter never
+//     overwrites or strands an earlier waiter.
+//   - RegisterWithCancel returns an idempotent unsubscribe closure that removes
+//     only that caller's exact channel handle, preventing a timed-out or
+//     cancelled caller from clobbering another live waiter on the same item.
+//   - Notify fans out res non-blockingly to every registered channel for
+//     inboxItemID and clears that item's bucket atomically under mu.
 type AskWaiterRegistry struct {
 	mu      sync.Mutex
-	waiters map[string]chan *ResolutionResult
+	waiters map[string]map[chan *ResolutionResult]struct{}
 }
 
 // NewAskWaiterRegistry constructs an empty AskWaiterRegistry.
 func NewAskWaiterRegistry() *AskWaiterRegistry {
-	return &AskWaiterRegistry{waiters: make(map[string]chan *ResolutionResult)}
+	return &AskWaiterRegistry{
+		waiters: make(map[string]map[chan *ResolutionResult]struct{}),
+	}
 }
 
-// Register creates a buffered notification channel for inboxItemID.
+// Register creates a buffered notification channel for inboxItemID and adds it
+// to the item's active waiter set. Prefer RegisterWithCancel when multiple
+// callers may share an inboxItemID so cleanup removes only the caller's handle.
 func (r *AskWaiterRegistry) Register(inboxItemID string) <-chan *ResolutionResult {
-	ch := make(chan *ResolutionResult, 1)
-	r.mu.Lock()
-	r.waiters[inboxItemID] = ch
-	r.mu.Unlock()
+	ch, _ := r.RegisterWithCancel(inboxItemID)
 	return ch
 }
 
-// Discard removes any pending waiter channel for inboxItemID.
+// RegisterWithCancel creates a buffered notification channel for inboxItemID
+// and returns both the receive-only channel and an idempotent cancel function
+// that removes only this exact channel handle from the registry.
+func (r *AskWaiterRegistry) RegisterWithCancel(inboxItemID string) (<-chan *ResolutionResult, func()) {
+	ch := make(chan *ResolutionResult, 1)
+	if r == nil {
+		return ch, func() {}
+	}
+	r.mu.Lock()
+	bucket, ok := r.waiters[inboxItemID]
+	if !ok {
+		bucket = make(map[chan *ResolutionResult]struct{}, 1)
+		r.waiters[inboxItemID] = bucket
+	}
+	bucket[ch] = struct{}{}
+	r.mu.Unlock()
+	return ch, func() {
+		r.discardChan(inboxItemID, ch)
+	}
+}
+
+func (r *AskWaiterRegistry) discardChan(inboxItemID string, ch chan *ResolutionResult) {
+	if r == nil || ch == nil {
+		return
+	}
+	r.mu.Lock()
+	if bucket, ok := r.waiters[inboxItemID]; ok {
+		delete(bucket, ch)
+		if len(bucket) == 0 {
+			delete(r.waiters, inboxItemID)
+		}
+	}
+	r.mu.Unlock()
+}
+
+// Discard removes all pending waiter channels for inboxItemID.
 func (r *AskWaiterRegistry) Discard(inboxItemID string) {
+	if r == nil {
+		return
+	}
 	r.mu.Lock()
 	delete(r.waiters, inboxItemID)
 	r.mu.Unlock()
 }
 
-// Notify delivers res to a waiting caller if registered and returns true when
-// an inline waiter was woken (resumed_via="inline").
+// Notify delivers res non-blockingly to every registered waiter channel for
+// inboxItemID and returns true when at least one inline waiter was woken
+// (resumed_via="inline").
 func (r *AskWaiterRegistry) Notify(inboxItemID string, res *ResolutionResult) bool {
 	if r == nil {
 		return false
 	}
 	r.mu.Lock()
-	ch, ok := r.waiters[inboxItemID]
-	if ok {
-		delete(r.waiters, inboxItemID)
-	}
-	r.mu.Unlock()
-	if !ok {
+	bucket, ok := r.waiters[inboxItemID]
+	if !ok || len(bucket) == 0 {
+		r.mu.Unlock()
 		return false
 	}
-	select {
-	case ch <- res:
-	default:
+	channels := make([]chan *ResolutionResult, 0, len(bucket))
+	for ch := range bucket {
+		channels = append(channels, ch)
+	}
+	delete(r.waiters, inboxItemID)
+	r.mu.Unlock()
+
+	for _, ch := range channels {
+		select {
+		case ch <- res:
+		default:
+		}
 	}
 	return true
 }

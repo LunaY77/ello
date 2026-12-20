@@ -171,6 +171,7 @@ type browserTestEnv struct {
 	db         *dal.DBPair
 	svc        *browser.Service
 	inbox      *botinbox.Service
+	waiters    *botinbox.AskWaiterRegistry
 	sessionBus *sse.EventBus
 	realtime   *recordingRealtimePublisher
 	waker      *recordingSessionWaker
@@ -207,6 +208,7 @@ func newBrowserTestEnv(t *testing.T, secrets map[string]string) *browserTestEnv 
 	if err != nil {
 		t.Fatalf("new inbox service: %v", err)
 	}
+	waiters := botinbox.NewAskWaiterRegistry()
 	redactor := eventbus.NewSecretRedactor()
 	sessionBus := sse.NewEventBus(sse.BusOptions{Redactor: redactor})
 	t.Cleanup(sessionBus.Close)
@@ -230,6 +232,7 @@ func newBrowserTestEnv(t *testing.T, secrets map[string]string) *browserTestEnv 
 		HeadlessPool:     pool,
 		Permissions:      permission.NewEngine(nil, nil),
 		Inbox:            inboxSvc,
+		Waiters:          waiters,
 		SessionBus:       sessionBus,
 		Realtime:         rt,
 		SessionWaker:     waker,
@@ -244,6 +247,7 @@ func newBrowserTestEnv(t *testing.T, secrets map[string]string) *browserTestEnv 
 		db:         dbPair,
 		svc:        svc,
 		inbox:      inboxSvc,
+		waiters:    waiters,
 		sessionBus: sessionBus,
 		realtime:   rt,
 		waker:      waker,
@@ -1304,5 +1308,803 @@ func TestProcCommandRunnerTimeoutKillsGrandchildPromptly(t *testing.T) {
 	}
 	if runner.ActiveProcessCount() != 0 {
 		t.Fatalf("expected 0 active processes after timeout, got %d", runner.ActiveProcessCount())
+	}
+}
+
+func TestBrowserWriteInlineWaiterApprovalDenyTimeoutAndSingleUseConsume(t *testing.T) {
+	ctx := context.Background()
+	env := newBrowserTestEnv(t, nil)
+
+	prof, err := env.svc.CreateProfile(ctx, browser.CreateProfileInput{Name: "WaiterProf"})
+	if err != nil {
+		t.Fatalf("create profile: %v", err)
+	}
+	tab, err := env.svc.CreateTab(ctx, browser.CreateTabInput{
+		ProfileID: prof.ID,
+		SessionID: &env.sessionID,
+		URL:       "http://127.0.0.1:3000/form",
+	})
+	if err != nil {
+		t.Fatalf("create tab: %v", err)
+	}
+
+	var (
+		mu          sync.Mutex
+		filledValue string
+	)
+	env.runner.handler = func(_ context.Context, argv []string, _ []byte) (browser.SubprocessResult, error) {
+		mu.Lock()
+		filledValue = strings.Join(argv, " ")
+		mu.Unlock()
+		return browser.SubprocessResult{ExitCode: 0, Stdout: `{"ok":true,"output":"filled-ok","url":"http://127.0.0.1:3000/form"}`}, nil
+	}
+
+	waitPendingCard := func(wantKind botinbox.Kind, excludeIDs map[string]struct{}) botinbox.ItemView {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		st := botinbox.StatePending
+		for time.Now().Before(deadline) {
+			page, err := env.inbox.ListItems(ctx, botinbox.ListOptions{
+				State:     &st,
+				Kind:      &wantKind,
+				SessionID: &env.sessionID,
+				Limit:     50,
+			})
+			if err == nil {
+				for _, it := range page.Items {
+					if _, skip := excludeIDs[it.ID]; !skip {
+						return it
+					}
+				}
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for pending %s inbox card", wantKind)
+		return botinbox.ItemView{}
+	}
+
+	sel := "#note"
+	val := "inline-approved"
+	askWaitCtx := browser.ExecutionContext{
+		BotID:                 env.botID,
+		SessionID:             &env.sessionID,
+		SessionPermissionMode: permission.ModeAsk,
+		WaitForApproval:       true,
+	}
+
+	// 1. Inline approve: ExecuteAction blocks without holding TabMutex, wakes immediately on Resolve + Notify,
+	//    and completes the browser action in the same call.
+	type actionOutcome struct {
+		res browser.ActionResult
+		err error
+	}
+	resCh := make(chan actionOutcome, 1)
+	go func() {
+		res, aErr := env.svc.ExecuteAction(ctx, tab.BrowserTabID, browser.ActionRequest{
+			Action:   browser.ActionFill,
+			Selector: &sel,
+			Value:    &val,
+		}, askWaitCtx)
+		resCh <- actionOutcome{res: res, err: aErr}
+	}()
+
+	card1 := waitPendingCard(botinbox.KindBrowserWrite, nil)
+	// TabMutex MUST NOT be held while awaiting human approval.
+	tabMu := env.svc.Ledger().TabMutex(tab.BrowserTabID)
+	if !tabMu.TryLock() {
+		t.Fatalf("TabMutex must not be held while ExecuteAction is waiting for approval")
+	}
+	tabMu.Unlock()
+
+	resolved1, err := env.inbox.Resolve(ctx, card1.ID, botinbox.ResolveInput{
+		Decision:            "allow",
+		ExpectedArgsHash:    card1.ArgsHash,
+		RequireHighRiskHash: true,
+	})
+	if err != nil {
+		t.Fatalf("resolve card1 allow: %v", err)
+	}
+	if !env.waiters.Notify(card1.ID, resolved1) {
+		t.Fatalf("expected inline waiter registered for %s", card1.ID)
+	}
+	out1 := <-resCh
+	if out1.err != nil || !out1.res.OK || out1.res.ApprovalRequired {
+		t.Fatalf("expected inline-approved action to succeed immediately, got res=%+v err=%v", out1.res, out1.err)
+	}
+	mu.Lock()
+	gotFilled := filledValue
+	mu.Unlock()
+	if !strings.Contains(gotFilled, val) {
+		t.Fatalf("expected driver invoked with %q, got %q", val, gotFilled)
+	}
+
+	// 2. Strict "once" semantics + inline deny: invoking the exact same action a second time
+	//    MUST create a new pending card; denying it wakes immediately with PERMISSION_DENIED.
+	resCh2 := make(chan actionOutcome, 1)
+	go func() {
+		res, aErr := env.svc.ExecuteAction(ctx, tab.BrowserTabID, browser.ActionRequest{
+			Action:   browser.ActionFill,
+			Selector: &sel,
+			Value:    &val,
+		}, askWaitCtx)
+		resCh2 <- actionOutcome{res: res, err: aErr}
+	}()
+	card2 := waitPendingCard(botinbox.KindBrowserWrite, map[string]struct{}{card1.ID: {}})
+	if card2.ID == card1.ID {
+		t.Fatalf("expected a new pending card after consuming card1, got same ID %s", card2.ID)
+	}
+	resolved2, err := env.inbox.Resolve(ctx, card2.ID, botinbox.ResolveInput{
+		Decision:            "deny",
+		ExpectedArgsHash:    card2.ArgsHash,
+		RequireHighRiskHash: true,
+	})
+	if err != nil {
+		t.Fatalf("resolve card2 deny: %v", err)
+	}
+	if !env.waiters.Notify(card2.ID, resolved2) {
+		t.Fatalf("expected inline waiter registered for %s", card2.ID)
+	}
+	out2 := <-resCh2
+	if out2.err != nil || out2.res.OK || out2.res.ApprovalRequired || out2.res.ErrorCode == nil || *out2.res.ErrorCode != "PERMISSION_DENIED" {
+		t.Fatalf("expected explicit PERMISSION_DENIED on human deny, got res=%+v err=%v", out2.res, out2.err)
+	}
+
+	// 3. Timeout -> pending dedup -> out-of-band approve -> single-use retry consume -> next call asks again.
+	timeoutVal := "retry-after-timeout"
+	timeoutCtx := askWaitCtx
+	timeoutCtx.ApprovalWaitTimeout = 40 * time.Millisecond
+	timedOutRes, err := env.svc.ExecuteAction(ctx, tab.BrowserTabID, browser.ActionRequest{
+		Action:   browser.ActionFill,
+		Selector: &sel,
+		Value:    &timeoutVal,
+	}, timeoutCtx)
+	if err != nil || timedOutRes.OK || !timedOutRes.ApprovalRequired || timedOutRes.ApprovalInboxItemID == nil ||
+		timedOutRes.ErrorCode == nil || *timedOutRes.ErrorCode != "APPROVAL_REQUIRED" {
+		t.Fatalf("expected APPROVAL_REQUIRED on waiter timeout, got res=%+v err=%v", timedOutRes, err)
+	}
+	pendingID := *timedOutRes.ApprovalInboxItemID
+
+	// Non-blocking retry while still pending must reuse the exact same pending card (no duplicate cards).
+	nonBlockingCtx := askWaitCtx
+	nonBlockingCtx.WaitForApproval = false
+	dedupRes, err := env.svc.ExecuteAction(ctx, tab.BrowserTabID, browser.ActionRequest{
+		Action:   browser.ActionFill,
+		Selector: &sel,
+		Value:    &timeoutVal,
+	}, nonBlockingCtx)
+	if err != nil || dedupRes.ApprovalInboxItemID == nil || *dedupRes.ApprovalInboxItemID != pendingID {
+		t.Fatalf("expected pending card dedup to reuse %s, got res=%+v err=%v", pendingID, dedupRes, err)
+	}
+
+	// Approve out-of-band (no active waiter).
+	pendingItem, err := env.inbox.GetItem(ctx, pendingID)
+	if err != nil {
+		t.Fatalf("get pending card: %v", err)
+	}
+	if _, err := env.inbox.Resolve(ctx, pendingID, botinbox.ResolveInput{
+		Decision:            "allow",
+		ExpectedArgsHash:    pendingItem.ArgsHash,
+		RequireHighRiskHash: true,
+	}); err != nil {
+		t.Fatalf("resolve timed-out pending card: %v", err)
+	}
+
+	// First retry consumes pendingID once and succeeds without waiting.
+	retryRes, err := env.svc.ExecuteAction(ctx, tab.BrowserTabID, browser.ActionRequest{
+		Action:   browser.ActionFill,
+		Selector: &sel,
+		Value:    &timeoutVal,
+	}, askWaitCtx)
+	if err != nil || !retryRes.OK {
+		t.Fatalf("expected retry to consume approved card once and succeed, got res=%+v err=%v", retryRes, err)
+	}
+
+	// Second call after single-use consumption must NOT replay; it must require a fresh approval card.
+	replayRes, err := env.svc.ExecuteAction(ctx, tab.BrowserTabID, browser.ActionRequest{
+		Action:   browser.ActionFill,
+		Selector: &sel,
+		Value:    &timeoutVal,
+	}, nonBlockingCtx)
+	if err != nil || replayRes.OK || !replayRes.ApprovalRequired || replayRes.ApprovalInboxItemID == nil || *replayRes.ApprovalInboxItemID == pendingID {
+		t.Fatalf("expected fresh approval card after single-use consumption, got res=%+v err=%v", replayRes, err)
+	}
+
+	// 4. Human takeover during approval wait: ExecuteAction re-checks ControlOwner/ControlEpoch under TabMutex
+	//    after waking up and aborts with BROWSER_HANDOFF_ACTIVE instead of executing over the human.
+	takeoverSel := "#takeover-field"
+	takeoverVal := "blocked-by-takeover"
+	resChTakeover := make(chan actionOutcome, 1)
+	go func() {
+		res, aErr := env.svc.ExecuteAction(ctx, tab.BrowserTabID, browser.ActionRequest{
+			Action:   browser.ActionFill,
+			Selector: &takeoverSel,
+			Value:    &takeoverVal,
+		}, askWaitCtx)
+		resChTakeover <- actionOutcome{res: res, err: aErr}
+	}()
+	cardTakeover := waitPendingCard(botinbox.KindBrowserWrite, map[string]struct{}{
+		card1.ID:                       {},
+		card2.ID:                       {},
+		pendingID:                      {},
+		*replayRes.ApprovalInboxItemID: {},
+	})
+	if _, err := env.svc.TakeoverHandoff(ctx, tab.BrowserTabID, nil, nil, nil); err != nil {
+		t.Fatalf("takeover during approval wait failed: %v", err)
+	}
+	resolvedTakeover, err := env.inbox.Resolve(ctx, cardTakeover.ID, botinbox.ResolveInput{
+		Decision:            "allow",
+		ExpectedArgsHash:    cardTakeover.ArgsHash,
+		RequireHighRiskHash: true,
+	})
+	if err != nil {
+		t.Fatalf("resolve takeover card: %v", err)
+	}
+	env.waiters.Notify(cardTakeover.ID, resolvedTakeover)
+	outTakeover := <-resChTakeover
+	if outTakeover.err != nil || outTakeover.res.OK || outTakeover.res.ErrorCode == nil || *outTakeover.res.ErrorCode != "BROWSER_HANDOFF_ACTIVE" {
+		t.Fatalf("expected BROWSER_HANDOFF_ACTIVE after human takeover during approval wait, got res=%+v err=%v", outTakeover.res, outTakeover.err)
+	}
+}
+
+func TestBrowserApprovalConcurrentWaitersFanOutAndExactDiscard(t *testing.T) {
+	ctx := context.Background()
+	env := newBrowserTestEnv(t, nil)
+
+	prof, err := env.svc.CreateProfile(ctx, browser.CreateProfileInput{Name: "ConcWaiter"})
+	if err != nil {
+		t.Fatalf("create profile: %v", err)
+	}
+	tab, err := env.svc.CreateTab(ctx, browser.CreateTabInput{
+		ProfileID: prof.ID,
+		SessionID: &env.sessionID,
+		URL:       "http://127.0.0.1:3000/concurrent",
+	})
+	if err != nil {
+		t.Fatalf("create tab: %v", err)
+	}
+
+	var (
+		driverMu    sync.Mutex
+		driverCalls int
+	)
+	env.runner.handler = func(_ context.Context, _ []string, _ []byte) (browser.SubprocessResult, error) {
+		driverMu.Lock()
+		driverCalls++
+		driverMu.Unlock()
+		return browser.SubprocessResult{ExitCode: 0, Stdout: `{"ok":true,"output":"concurrent-ok","url":"http://127.0.0.1:3000/concurrent"}`}, nil
+	}
+
+	waitPending := func(exclude map[string]struct{}) botinbox.ItemView {
+		t.Helper()
+		st := botinbox.StatePending
+		kd := botinbox.KindBrowserWrite
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			page, listErr := env.inbox.ListItems(ctx, botinbox.ListOptions{
+				State:     &st,
+				Kind:      &kd,
+				SessionID: &env.sessionID,
+				Limit:     50,
+			})
+			if listErr == nil {
+				for _, it := range page.Items {
+					if _, skip := exclude[it.ID]; !skip {
+						return it
+					}
+				}
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for pending browser_write card")
+		return botinbox.ItemView{}
+	}
+
+	type callRes struct {
+		res     browser.ActionResult
+		err     error
+		elapsed time.Duration
+	}
+
+	seen := make(map[string]struct{})
+
+	// Subcase 1A: Two concurrent waiters share the same pending card -> Deny wakes BOTH immediately.
+	selDeny := "#conc-deny"
+	valDeny := "deny-both"
+	baseExec := browser.ExecutionContext{
+		BotID:                 env.botID,
+		SessionID:             &env.sessionID,
+		SessionPermissionMode: permission.ModeAsk,
+		WaitForApproval:       true,
+		ApprovalWaitTimeout:   3 * time.Second,
+	}
+	resA := make(chan callRes, 1)
+	resB := make(chan callRes, 1)
+	go func() {
+		start := time.Now()
+		r, e := env.svc.ExecuteAction(ctx, tab.BrowserTabID, browser.ActionRequest{Action: browser.ActionFill, Selector: &selDeny, Value: &valDeny}, baseExec)
+		resA <- callRes{res: r, err: e, elapsed: time.Since(start)}
+	}()
+	cardDeny := waitPending(seen)
+	seen[cardDeny.ID] = struct{}{}
+
+	go func() {
+		start := time.Now()
+		r, e := env.svc.ExecuteAction(ctx, tab.BrowserTabID, browser.ActionRequest{Action: browser.ActionFill, Selector: &selDeny, Value: &valDeny}, baseExec)
+		resB <- callRes{res: r, err: e, elapsed: time.Since(start)}
+	}()
+	// Give B a brief window to reuse cardDeny and register on the same itemID.
+	time.Sleep(30 * time.Millisecond)
+
+	resolvedDeny, err := env.inbox.Resolve(ctx, cardDeny.ID, botinbox.ResolveInput{
+		Decision:            "deny",
+		ExpectedArgsHash:    cardDeny.ArgsHash,
+		RequireHighRiskHash: true,
+	})
+	if err != nil {
+		t.Fatalf("resolve cardDeny: %v", err)
+	}
+	if !env.waiters.Notify(cardDeny.ID, resolvedDeny) {
+		t.Fatalf("expected Notify(cardDeny) to wake active waiters")
+	}
+	outA, outB := <-resA, <-resB
+	for label, out := range map[string]callRes{"A": outA, "B": outB} {
+		if out.err != nil || out.res.OK || out.res.ApprovalRequired || out.res.ErrorCode == nil || *out.res.ErrorCode != "PERMISSION_DENIED" {
+			t.Fatalf("Subcase 1A waiter %s expected PERMISSION_DENIED, got res=%+v err=%v", label, out.res, out.err)
+		}
+		if out.elapsed >= 2*time.Second {
+			t.Fatalf("Subcase 1A waiter %s was stranded for %s instead of waking immediately", label, out.elapsed)
+		}
+	}
+
+	// Subcase 1B: Two concurrent waiters share the same pending card -> Approve wakes BOTH,
+	//             exactly ONE executes the driver (once semantics), and neither strands.
+	selApprove := "#conc-approve"
+	valApprove := "approve-once-fanout"
+	appA := make(chan callRes, 1)
+	appB := make(chan callRes, 1)
+	go func() {
+		start := time.Now()
+		r, e := env.svc.ExecuteAction(ctx, tab.BrowserTabID, browser.ActionRequest{Action: browser.ActionFill, Selector: &selApprove, Value: &valApprove}, baseExec)
+		appA <- callRes{res: r, err: e, elapsed: time.Since(start)}
+	}()
+	cardApp := waitPending(seen)
+	seen[cardApp.ID] = struct{}{}
+
+	go func() {
+		start := time.Now()
+		r, e := env.svc.ExecuteAction(ctx, tab.BrowserTabID, browser.ActionRequest{Action: browser.ActionFill, Selector: &selApprove, Value: &valApprove}, baseExec)
+		appB <- callRes{res: r, err: e, elapsed: time.Since(start)}
+	}()
+	time.Sleep(30 * time.Millisecond)
+
+	resolvedApp, err := env.inbox.Resolve(ctx, cardApp.ID, botinbox.ResolveInput{
+		Decision:            "allow",
+		ExpectedArgsHash:    cardApp.ArgsHash,
+		RequireHighRiskHash: true,
+	})
+	if err != nil {
+		t.Fatalf("resolve cardApp: %v", err)
+	}
+	if !env.waiters.Notify(cardApp.ID, resolvedApp) {
+		t.Fatalf("expected Notify(cardApp) to wake active waiters")
+	}
+	gotAppA, gotAppB := <-appA, <-appB
+	okCount := 0
+	for label, out := range map[string]callRes{"A": gotAppA, "B": gotAppB} {
+		if out.err != nil {
+			t.Fatalf("Subcase 1B waiter %s unexpected err: %v", label, out.err)
+		}
+		if out.elapsed >= 2*time.Second {
+			t.Fatalf("Subcase 1B waiter %s stranded for %s", label, out.elapsed)
+		}
+		if out.res.OK {
+			okCount++
+		}
+	}
+	driverMu.Lock()
+	gotCalls := driverCalls
+	driverMu.Unlock()
+	if okCount != 1 || gotCalls != 1 {
+		t.Fatalf("Subcase 1B expected strictly 1 winner and 1 driver call, got okCount=%d driverCalls=%d (A=%+v, B=%+v)", okCount, gotCalls, gotAppA.res, gotAppB.res)
+	}
+
+	// Subcase 1C (Discard Clobber): Short-timeout waiter B exits without deleting live waiter A.
+	selClobber := "#conc-clobber"
+	valClobber := "no-clobber"
+	liveA := make(chan callRes, 1)
+	go func() {
+		start := time.Now()
+		r, e := env.svc.ExecuteAction(ctx, tab.BrowserTabID, browser.ActionRequest{Action: browser.ActionFill, Selector: &selClobber, Value: &valClobber}, baseExec)
+		liveA <- callRes{res: r, err: e, elapsed: time.Since(start)}
+	}()
+	cardClobber := waitPending(seen)
+	seen[cardClobber.ID] = struct{}{}
+
+	shortExec := baseExec
+	shortExec.ApprovalWaitTimeout = 30 * time.Millisecond
+	shortRes, err := env.svc.ExecuteAction(ctx, tab.BrowserTabID, browser.ActionRequest{Action: browser.ActionFill, Selector: &selClobber, Value: &valClobber}, shortExec)
+	if err != nil || shortRes.OK || !shortRes.ApprovalRequired || shortRes.ApprovalInboxItemID == nil || *shortRes.ApprovalInboxItemID != cardClobber.ID {
+		t.Fatalf("Subcase 1C short waiter expected APPROVAL_REQUIRED reusing %s, got res=%+v err=%v", cardClobber.ID, shortRes, err)
+	}
+
+	// Now approve cardClobber: Notify MUST still return true and wake live waiter A!
+	resolvedClobber, err := env.inbox.Resolve(ctx, cardClobber.ID, botinbox.ResolveInput{
+		Decision:            "allow",
+		ExpectedArgsHash:    cardClobber.ArgsHash,
+		RequireHighRiskHash: true,
+	})
+	if err != nil {
+		t.Fatalf("resolve cardClobber: %v", err)
+	}
+	if !env.waiters.Notify(cardClobber.ID, resolvedClobber) {
+		t.Fatalf("Subcase 1C Notify returned false: short waiter clobbered live waiter A")
+	}
+	outLiveA := <-liveA
+	if outLiveA.err != nil || !outLiveA.res.OK || outLiveA.elapsed >= 2*time.Second {
+		t.Fatalf("Subcase 1C live waiter A failed to wake and execute: res=%+v err=%v elapsed=%s", outLiveA.res, outLiveA.err, outLiveA.elapsed)
+	}
+}
+
+func TestBrowserBatchPreflightRollbackAndSharedWaitBudget(t *testing.T) {
+	ctx := context.Background()
+	env := newBrowserTestEnv(t, nil)
+
+	prof, err := env.svc.CreateProfile(ctx, browser.CreateProfileInput{Name: "BatchPreflight"})
+	if err != nil {
+		t.Fatalf("create profile: %v", err)
+	}
+	tab, err := env.svc.CreateTab(ctx, browser.CreateTabInput{
+		ProfileID: prof.ID,
+		SessionID: &env.sessionID,
+		URL:       "http://127.0.0.1:3000/batch",
+	})
+	if err != nil {
+		t.Fatalf("create tab: %v", err)
+	}
+
+	var (
+		driverMu    sync.Mutex
+		driverCalls int
+	)
+	env.runner.handler = func(_ context.Context, _ []string, _ []byte) (browser.SubprocessResult, error) {
+		driverMu.Lock()
+		driverCalls++
+		driverMu.Unlock()
+		return browser.SubprocessResult{
+			ExitCode: 0,
+			Stdout:   `{"ok":true,"results":[{"index":0,"ok":true,"output":"step-ok","url":"http://127.0.0.1:3000/batch"}]}`,
+		}, nil
+	}
+
+	// Subcase 2A: 3-step write batch in non-blocking mode MUST require exactly 3 approvals
+	// (stopped_at = 0, 1, 2), NEVER 2^3-1 = 7 approvals!
+	s0, s1, s2 := "#step0", "#step1", "#step2"
+	v0, v1, v2 := "a", "b", "c"
+	threeStepBatch := browser.BatchRequest{
+		Steps: []browser.ActionRequest{
+			{Action: browser.ActionFill, Selector: &s0, Value: &v0},
+			{Action: browser.ActionFill, Selector: &s1, Value: &v1},
+			{Action: browser.ActionFill, Selector: &s2, Value: &v2},
+		},
+	}
+	nonBlockCtx := browser.ExecutionContext{
+		BotID:                 env.botID,
+		SessionID:             &env.sessionID,
+		SessionPermissionMode: permission.ModeAsk,
+		WaitForApproval:       false,
+	}
+
+	approvedIDs := make([]string, 0, 3)
+	for wantStep := range 3 {
+		res, bErr := env.svc.ExecuteBatch(ctx, tab.BrowserTabID, threeStepBatch, nonBlockCtx)
+		if bErr != nil {
+			t.Fatalf("attempt %d ExecuteBatch err: %v", wantStep+1, bErr)
+		}
+		if res.OK || !res.ApprovalRequired || res.ApprovalInboxItemID == nil || res.StoppedAtIndex == nil || *res.StoppedAtIndex != wantStep {
+			t.Fatalf("attempt %d expected APPROVAL_REQUIRED at step %d, got res=%+v", wantStep+1, wantStep, res)
+		}
+		cardID := *res.ApprovalInboxItemID
+		approvedIDs = append(approvedIDs, cardID)
+		item, gErr := env.inbox.GetItem(ctx, cardID)
+		if gErr != nil {
+			t.Fatalf("get card %s: %v", cardID, gErr)
+		}
+		if _, rErr := env.inbox.Resolve(ctx, cardID, botinbox.ResolveInput{
+			Decision:            "allow",
+			ExpectedArgsHash:    item.ArgsHash,
+			RequireHighRiskHash: true,
+		}); rErr != nil {
+			t.Fatalf("resolve card %s: %v", cardID, rErr)
+		}
+	}
+
+	// Attempt 4: all 3 rolled-back approvals now pass preflight together and execute all 3 steps!
+	execRes, err := env.svc.ExecuteBatch(ctx, tab.BrowserTabID, threeStepBatch, nonBlockCtx)
+	if err != nil || !execRes.OK || execRes.CompletedSteps != 3 {
+		t.Fatalf("attempt 4 expected all 3 batch steps to execute after 3 approvals, got res=%+v err=%v", execRes, err)
+	}
+	driverMu.Lock()
+	callsAfterFirstBatch := driverCalls
+	driverMu.Unlock()
+	if callsAfterFirstBatch != 3 {
+		t.Fatalf("expected 3 driver executions for 3-step batch, got %d", callsAfterFirstBatch)
+	}
+
+	// Attempt 5: once executed, all 3 approvals are permanently consumed — replaying MUST prompt a fresh card!
+	replayBatchRes, err := env.svc.ExecuteBatch(ctx, tab.BrowserTabID, threeStepBatch, nonBlockCtx)
+	if err != nil || replayBatchRes.OK || !replayBatchRes.ApprovalRequired || replayBatchRes.ApprovalInboxItemID == nil || *replayBatchRes.ApprovalInboxItemID == approvedIDs[0] {
+		t.Fatalf("attempt 5 expected fresh approval card after batch execution, got res=%+v err=%v", replayBatchRes, err)
+	}
+
+	// Subcase 2B: 2-step write batch in inline wait mode shares a single ApprovalWaitTimeout budget
+	//             and rolls back step[0]'s inline approval when step[1] times out.
+	i0, i1 := "#inline0", "#inline1"
+	iv0, iv1 := "x1", "y2"
+	twoStepBatch := browser.BatchRequest{
+		Steps: []browser.ActionRequest{
+			{Action: browser.ActionFill, Selector: &i0, Value: &iv0},
+			{Action: browser.ActionFill, Selector: &i1, Value: &iv1},
+		},
+	}
+	inlineBatchCtx := browser.ExecutionContext{
+		BotID:                 env.botID,
+		SessionID:             &env.sessionID,
+		SessionPermissionMode: permission.ModeAsk,
+		WaitForApproval:       true,
+		ApprovalWaitTimeout:   150 * time.Millisecond,
+	}
+
+	seenInline := map[string]struct{}{
+		approvedIDs[0]:                      {},
+		approvedIDs[1]:                      {},
+		approvedIDs[2]:                      {},
+		*replayBatchRes.ApprovalInboxItemID: {},
+	}
+
+	type batchOut struct {
+		res     browser.BatchResult
+		err     error
+		elapsed time.Duration
+	}
+	bCh := make(chan batchOut, 1)
+	go func() {
+		start := time.Now()
+		r, e := env.svc.ExecuteBatch(ctx, tab.BrowserTabID, twoStepBatch, inlineBatchCtx)
+		bCh <- batchOut{res: r, err: e, elapsed: time.Since(start)}
+	}()
+
+	// Approve step[0] inline promptly, then let step[1] exhaust the shared 150ms budget.
+	var step0Card botinbox.ItemView
+	st := botinbox.StatePending
+	kd := botinbox.KindBrowserWrite
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		page, lErr := env.inbox.ListItems(ctx, botinbox.ListOptions{State: &st, Kind: &kd, SessionID: &env.sessionID, Limit: 50})
+		if lErr == nil {
+			for _, it := range page.Items {
+				if _, skip := seenInline[it.ID]; !skip {
+					step0Card = it
+					break
+				}
+			}
+		}
+		if step0Card.ID != "" {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if step0Card.ID == "" {
+		t.Fatalf("Subcase 2B never created step[0] pending card")
+	}
+	resStep0, err := env.inbox.Resolve(ctx, step0Card.ID, botinbox.ResolveInput{
+		Decision:            "allow",
+		ExpectedArgsHash:    step0Card.ArgsHash,
+		RequireHighRiskHash: true,
+	})
+	if err != nil {
+		t.Fatalf("resolve step0Card: %v", err)
+	}
+	env.waiters.Notify(step0Card.ID, resStep0)
+
+	firstInlineOut := <-bCh
+	if firstInlineOut.err != nil || firstInlineOut.res.OK || !firstInlineOut.res.ApprovalRequired ||
+		firstInlineOut.res.StoppedAtIndex == nil || *firstInlineOut.res.StoppedAtIndex != 1 || firstInlineOut.res.ApprovalInboxItemID == nil {
+		t.Fatalf("Subcase 2B expected timeout at step 1, got res=%+v err=%v", firstInlineOut.res, firstInlineOut.err)
+	}
+	// Shared budget check: total wait across step 0 + step 1 stays bounded by 1x ApprovalWaitTimeout (150ms),
+	// well under 2x (300ms).
+	if firstInlineOut.elapsed >= 280*time.Millisecond {
+		t.Fatalf("Subcase 2B exceeded shared batch approval budget: elapsed=%s (budget=150ms)", firstInlineOut.elapsed)
+	}
+
+	// Approve step[1] out-of-band; retrying the batch MUST succeed immediately because step[0] was rolled back!
+	step1ID := *firstInlineOut.res.ApprovalInboxItemID
+	step1Item, err := env.inbox.GetItem(ctx, step1ID)
+	if err != nil {
+		t.Fatalf("get step1Item: %v", err)
+	}
+	if _, err := env.inbox.Resolve(ctx, step1ID, botinbox.ResolveInput{
+		Decision:            "allow",
+		ExpectedArgsHash:    step1Item.ArgsHash,
+		RequireHighRiskHash: true,
+	}); err != nil {
+		t.Fatalf("resolve step1Item: %v", err)
+	}
+
+	retryInlineRes, err := env.svc.ExecuteBatch(ctx, tab.BrowserTabID, twoStepBatch, inlineBatchCtx)
+	if err != nil || !retryInlineRes.OK || retryInlineRes.CompletedSteps != 2 {
+		t.Fatalf("Subcase 2B expected retry after both approvals to execute all 2 steps, got res=%+v err=%v", retryInlineRes, err)
+	}
+}
+
+func TestApprovalCoordinatorBoundedEvictionAndRestartNoReplay(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+
+	var (
+		clockMu sync.Mutex
+		now     = time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	)
+	clock := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		now = now.Add(d)
+		clockMu.Unlock()
+	}
+
+	dbPair, err := dal.Open(ctx, dal.Options{Path: ":memory:", Clock: clock})
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	t.Cleanup(func() { _ = dbPair.Close() })
+	botID, sessionID, _ := seedTestFixtures(t, dbPair)
+
+	inboxSvc, err := botinbox.NewService(dbPair, nil)
+	if err != nil {
+		t.Fatalf("new inbox service: %v", err)
+	}
+
+	// 1. Direct ApprovalCoordinator bounded eviction & replay window test.
+	coord := ports.NewApprovalCoordinatorWithWindow(clock, 15*time.Minute)
+	payload := json.RawMessage(`{"browser_tab_id":"btab_win1","origin":"http://127.0.0.1:3000","action_summary":"fill on http://127.0.0.1:3000","action_args":{"action":"fill"}}`)
+	req := ports.ApprovalRequest{
+		Kind:            botinbox.KindBrowserWrite,
+		BotID:           botID,
+		SessionID:       &sessionID,
+		Title:           "Approve browser write",
+		Summary:         "fill on http://127.0.0.1:3000",
+		Payload:         payload,
+		DenyReason:      "requires approval",
+		WaitForApproval: false,
+	}
+
+	out1, err := coord.Evaluate(ctx, inboxSvc, nil, req)
+	if err != nil || out1.Allowed || !out1.ApprovalRequired || out1.ApprovalInboxItemID == nil {
+		t.Fatalf("initial Evaluate expected pending card, got %+v err=%v", out1, err)
+	}
+	cardID := *out1.ApprovalInboxItemID
+	advance(time.Second)
+	item, err := inboxSvc.GetItem(ctx, cardID)
+	if err != nil {
+		t.Fatalf("get card: %v", err)
+	}
+	if _, err := inboxSvc.Resolve(ctx, cardID, botinbox.ResolveInput{
+		Decision:            "allow",
+		ExpectedArgsHash:    item.ArgsHash,
+		RequireHighRiskHash: true,
+	}); err != nil {
+		t.Fatalf("resolve card: %v", err)
+	}
+
+	// Consume within window -> allowed and tracked in memory.
+	out2, err := coord.Evaluate(ctx, inboxSvc, nil, req)
+	if err != nil || !out2.Allowed || out2.ConsumedInboxItemID != cardID {
+		t.Fatalf("expected within-window consume of %s, got %+v err=%v", cardID, out2, err)
+	}
+	if got := coord.ConsumedCount(); got != 1 {
+		t.Fatalf("expected ConsumedCount=1, got %d", got)
+	}
+
+	// Advance past 15m replay window -> in-memory consumed entry is evicted AND old SQLite card cannot replay!
+	advance(15*time.Minute + time.Second)
+	if got := coord.ConsumedCount(); got != 0 {
+		t.Fatalf("expected expired consumed entry evicted (ConsumedCount=0), got %d", got)
+	}
+	outAfterExpiry, err := coord.Evaluate(ctx, inboxSvc, nil, req)
+	if err != nil || outAfterExpiry.Allowed || !outAfterExpiry.ApprovalRequired || outAfterExpiry.ApprovalInboxItemID == nil || *outAfterExpiry.ApprovalInboxItemID == cardID {
+		t.Fatalf("expired approved card must not replay after eviction, got %+v err=%v", outAfterExpiry, err)
+	}
+
+	// 2. Simulated daemon restart: new BrowserService against the SAME SQLite DB must NEVER replay
+	//    a card that was resolved & consumed before the restart.
+	redactor := eventbus.NewSecretRedactor()
+	var calls int
+	runner := &fakeCommandRunner{
+		handler: func(_ context.Context, _ []string, _ []byte) (browser.SubprocessResult, error) {
+			calls++
+			return browser.SubprocessResult{ExitCode: 0, Stdout: `{"ok":true,"output":"ran","url":"http://127.0.0.1:3000/r"}`}, nil
+		},
+	}
+	driver := browser.NewHeadlessDriver("agent-browser", runner, redactor)
+	pool := browser.NewHeadlessBrowserPool(tmp, driver, browser.HeadlessBrowserPoolConfig{MaxProfiles: 4, IdleTTL: time.Minute}, nil)
+
+	svc1, err := browser.NewBrowserService(browser.ServiceConfig{
+		DB:           dbPair,
+		Driver:       driver,
+		HeadlessPool: pool,
+		Permissions:  permission.NewEngine(nil, nil),
+		Inbox:        inboxSvc,
+		Redactor:     redactor,
+		Clock:        clock,
+	})
+	if err != nil {
+		t.Fatalf("new svc1: %v", err)
+	}
+	prof, err := svc1.CreateProfile(ctx, browser.CreateProfileInput{Name: "RestartProf"})
+	if err != nil {
+		t.Fatalf("create profile: %v", err)
+	}
+	tab, err := svc1.CreateTab(ctx, browser.CreateTabInput{
+		ProfileID: prof.ID,
+		SessionID: &sessionID,
+		URL:       "http://127.0.0.1:3000/r",
+	})
+	if err != nil {
+		t.Fatalf("create tab: %v", err)
+	}
+
+	sel := "#restart-check"
+	val := "once-before-restart"
+	execCtx := browser.ExecutionContext{
+		BotID:                 botID,
+		SessionID:             &sessionID,
+		SessionPermissionMode: permission.ModeAsk,
+		WaitForApproval:       false,
+	}
+	r1, err := svc1.ExecuteAction(ctx, tab.BrowserTabID, browser.ActionRequest{Action: browser.ActionFill, Selector: &sel, Value: &val}, execCtx)
+	if err != nil || !r1.ApprovalRequired || r1.ApprovalInboxItemID == nil {
+		t.Fatalf("svc1 initial call expected pending card, got %+v err=%v", r1, err)
+	}
+	preRestartCardID := *r1.ApprovalInboxItemID
+	advance(time.Second)
+	preItem, err := inboxSvc.GetItem(ctx, preRestartCardID)
+	if err != nil {
+		t.Fatalf("get preRestartCard: %v", err)
+	}
+	if _, err := inboxSvc.Resolve(ctx, preRestartCardID, botinbox.ResolveInput{
+		Decision:            "allow",
+		ExpectedArgsHash:    preItem.ArgsHash,
+		RequireHighRiskHash: true,
+	}); err != nil {
+		t.Fatalf("resolve preRestartCard: %v", err)
+	}
+	r2, err := svc1.ExecuteAction(ctx, tab.BrowserTabID, browser.ActionRequest{Action: browser.ActionFill, Selector: &sel, Value: &val}, execCtx)
+	if err != nil || !r2.OK || calls != 1 {
+		t.Fatalf("svc1 retry expected ok=true calls=1, got res=%+v calls=%d err=%v", r2, calls, err)
+	}
+
+	// Simulate daemon restart (advance clock 1ms, fresh BrowserService with empty in-memory consumed map).
+	advance(time.Millisecond)
+	svc2, err := browser.NewBrowserService(browser.ServiceConfig{
+		DB:           dbPair,
+		Driver:       driver,
+		HeadlessPool: pool,
+		Permissions:  permission.NewEngine(nil, nil),
+		Inbox:        inboxSvc,
+		Redactor:     redactor,
+		Clock:        clock,
+	})
+	if err != nil {
+		t.Fatalf("new svc2: %v", err)
+	}
+	rPostRestart, err := svc2.ExecuteAction(ctx, tab.BrowserTabID, browser.ActionRequest{Action: browser.ActionFill, Selector: &sel, Value: &val}, execCtx)
+	if err != nil || rPostRestart.OK || !rPostRestart.ApprovalRequired || rPostRestart.ApprovalInboxItemID == nil || *rPostRestart.ApprovalInboxItemID == preRestartCardID || calls != 1 {
+		t.Fatalf("post-restart service MUST NOT replay pre-restart card %s: res=%+v calls=%d err=%v", preRestartCardID, rPostRestart, calls, err)
 	}
 }

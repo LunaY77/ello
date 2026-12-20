@@ -57,8 +57,8 @@ func NewInboxInteractiveApprover(
 		if err != nil {
 			return core.ApprovalDecision{Approved: false, Reason: "Failed to allocate approval request ID: " + err.Error()}, nil
 		}
-		ch := waiters.Register(itemID)
-		defer waiters.Discard(itemID)
+		ch, cancelWaiter := waiters.RegisterWithCancel(itemID)
+		defer cancelWaiter()
 
 		sessID := req.SessionID
 		runID := req.RunID
@@ -773,8 +773,8 @@ func newAskUserTool(inbox *botinbox.Service, waiters *botinbox.AskWaiterRegistry
 			if err != nil {
 				return tool.Result{}, err
 			}
-			ch := waiters.Register(itemID)
-			defer waiters.Discard(itemID)
+			ch, cancelWaiter := waiters.RegisterWithCancel(itemID)
+			defer cancelWaiter()
 
 			sessID := req.SessionID
 			runID := req.RunID

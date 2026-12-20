@@ -98,7 +98,7 @@ func (s *Service) ExecuteAction(
 	if req.URL != nil && strings.TrimSpace(*req.URL) != "" {
 		targetURL = *req.URL
 	}
-	allowed, approvalID, denyReason, err := s.checkBrowserPermission(
+	outcome, err := s.checkBrowserPermission(
 		ctx, tab, toolName, isWrite, targetURL, req.BuildSafeAudit(nil),
 		fmt.Sprintf("%s on %s", req.Action, ExtractOrigin(targetURL)),
 		selectTargetPointer(req), normCtx,
@@ -106,8 +106,8 @@ func (s *Service) ExecuteAction(
 	if err != nil {
 		return ActionResult{}, err
 	}
-	if !allowed {
-		return permissionDeniedActionResult(tab, req.Action, approvalID, denyReason), nil
+	if !outcome.Allowed {
+		return permissionDeniedActionResult(tab, req.Action, outcome.ApprovalRequired, outcome.ApprovalInboxItemID, outcome.Reason), nil
 	}
 
 	mu.Lock()
@@ -321,7 +321,7 @@ func (s *Service) ExecuteBatch(
 	}
 	mu.Unlock()
 
-	blockedRes, blocked, err := s.preflightBatchPermissions(ctx, tab, batchReq, normCtx)
+	blockedRes, consumedIDs, blocked, err := s.preflightBatchPermissions(ctx, tab, batchReq, normCtx)
 	if err != nil {
 		return BatchResult{}, err
 	}
@@ -334,6 +334,7 @@ func (s *Service) ExecuteBatch(
 		if step.SecretRef != nil {
 			sec, _, sErr := s.resolveSecretAtBoundary(ctx, step.SecretRef)
 			if sErr != nil {
+				s.releaseConsumedApprovals(consumedIDs)
 				return BatchResult{}, sErr
 			}
 			resolvedSecrets[i] = sec
@@ -725,13 +726,25 @@ func (s *Service) tryDesktopBatchStep(
 
 // --- Permissions, Handoff Pause, Cursor & Redaction Guards ---
 
+// preflightBatchPermissions evaluates permissions for every batch step using a
+// single shared approval-wait deadline (capped at execCtx.ApprovalWaitTimeout
+// so multi-step waits stay within the single CLI HTTP timeout) and rolls back
+// tentative single-use consumptions whenever any later step aborts before
+// execution begins.
 func (s *Service) preflightBatchPermissions(
 	ctx context.Context,
 	tab TabView,
 	batchReq BatchRequest,
 	execCtx ExecutionContext,
-) (BatchResult, bool, error) {
+) (BatchResult, []string, bool, error) {
 	runningURL := tab.URL
+	consumedIDs := make([]string, 0, len(batchReq.Steps))
+	hasWaitBudget := execCtx.WaitForApproval && execCtx.ApprovalWaitTimeout > 0
+	var waitDeadline time.Time
+	if hasWaitBudget {
+		waitDeadline = time.Now().Add(execCtx.ApprovalWaitTimeout)
+	}
+
 	for i, step := range batchReq.Steps {
 		stepURL := runningURL
 		if step.URL != nil && strings.TrimSpace(*step.URL) != "" {
@@ -741,23 +754,51 @@ func (s *Service) preflightBatchPermissions(
 		if isWrite {
 			toolName = "browser_batch"
 		}
+		stepExecCtx := execCtx
+		if hasWaitBudget {
+			remaining := time.Until(waitDeadline)
+			if remaining <= 0 {
+				// Batch approval budget exhausted: check existing approvals or
+				// create/reuse pending card non-blockingly so we return cleanly
+				// within the single HTTP timeout budget.
+				stepExecCtx.WaitForApproval = false
+				stepExecCtx.ApprovalWaitTimeout = 0
+			} else {
+				stepExecCtx.ApprovalWaitTimeout = remaining
+			}
+		}
+
 		idx := i
-		allowed, approvalID, denyReason, err := s.checkBrowserPermission(
+		outcome, err := s.checkBrowserPermission(
 			ctx, tab, toolName, isWrite, stepURL, step.BuildSafeAudit(&idx),
 			fmt.Sprintf("batch[%d] %s on %s", i, step.Action, ExtractOrigin(stepURL)),
-			selectTargetPointer(step), execCtx,
+			selectTargetPointer(step), stepExecCtx,
 		)
 		if err != nil {
-			return BatchResult{}, false, err
+			s.releaseConsumedApprovals(consumedIDs)
+			return BatchResult{}, nil, false, err
 		}
-		if !allowed {
-			return permissionDeniedBatchResult(tab, batchReq, i, step.Action, approvalID, denyReason), true, nil
+		if !outcome.Allowed {
+			s.releaseConsumedApprovals(consumedIDs)
+			return permissionDeniedBatchResult(tab, batchReq, i, step.Action, outcome.ApprovalRequired, outcome.ApprovalInboxItemID, outcome.Reason), nil, true, nil
+		}
+		if outcome.ConsumedInboxItemID != "" {
+			consumedIDs = append(consumedIDs, outcome.ConsumedInboxItemID)
 		}
 		if step.Action == ActionGoto && step.URL != nil {
 			runningURL = *step.URL
 		}
 	}
-	return BatchResult{}, false, nil
+	return BatchResult{}, consumedIDs, false, nil
+}
+
+func (s *Service) releaseConsumedApprovals(ids []string) {
+	if s.approvals == nil {
+		return
+	}
+	for _, id := range ids {
+		s.approvals.Release(id)
+	}
 }
 
 func (s *Service) checkBrowserPermission(
@@ -770,7 +811,7 @@ func (s *Service) checkBrowserPermission(
 	summary string,
 	targetSelector *string,
 	execCtx ExecutionContext,
-) (bool, *string, string, error) {
+) (ports.ApprovalOutcome, error) {
 	writeFlag := isWrite
 	decision, err := s.permissions.Enforce(
 		ctx,
@@ -785,20 +826,20 @@ func (s *Service) checkBrowserPermission(
 		execCtx.BotPermissionMode,
 	)
 	if err != nil {
-		return false, nil, "", err
+		return ports.ApprovalOutcome{}, err
 	}
 	if decision.Action == permission.ActionAllow {
-		return true, nil, "", nil
+		return ports.ApprovalOutcome{Allowed: true}, nil
 	}
 	if decision.Action == permission.ActionDeny {
-		return false, nil, decision.Reason, nil
+		return ports.ApprovalOutcome{Allowed: false, ApprovalRequired: false, Reason: decision.Reason}, nil
 	}
 	if s.inbox == nil {
-		return false, nil, decision.Reason, nil
+		return ports.ApprovalOutcome{Allowed: false, ApprovalRequired: false, Reason: decision.Reason}, nil
 	}
 	argsRaw, err := json.Marshal(audit)
 	if err != nil {
-		return false, nil, "", fmt.Errorf("encode browser audit args: %w", err)
+		return ports.ApprovalOutcome{}, fmt.Errorf("encode browser audit args: %w", err)
 	}
 	origin := ExtractOrigin(targetURL)
 	payloadRaw, err := json.Marshal(browserWriteInboxPayload{
@@ -809,26 +850,24 @@ func (s *Service) checkBrowserPermission(
 		ActionArgs:     argsRaw,
 	})
 	if err != nil {
-		return false, nil, "", fmt.Errorf("encode browser_write inbox payload: %w", err)
+		return ports.ApprovalOutcome{}, fmt.Errorf("encode browser_write inbox payload: %w", err)
 	}
 	sessionID := execCtx.SessionID
 	if sessionID == nil {
 		sessionID = tab.SessionID
 	}
-	item, err := s.inbox.CreateItem(ctx, inbox.CreateItemInput{
-		Kind:      inbox.KindBrowserWrite,
-		BotID:     execCtx.BotID,
-		SessionID: sessionID,
-		RunID:     execCtx.RunID,
-		Title:     fmt.Sprintf("Approve browser write on %s", origin),
-		Summary:   summary,
-		Payload:   payloadRaw,
+	return s.approvals.Evaluate(ctx, s.inbox, s.waiters, ports.ApprovalRequest{
+		Kind:            inbox.KindBrowserWrite,
+		BotID:           execCtx.BotID,
+		SessionID:       sessionID,
+		RunID:           execCtx.RunID,
+		Title:           fmt.Sprintf("Approve browser write on %s", origin),
+		Summary:         summary,
+		Payload:         payloadRaw,
+		DenyReason:      decision.Reason,
+		WaitForApproval: execCtx.WaitForApproval,
+		WaitTimeout:     execCtx.ApprovalWaitTimeout,
 	})
-	if err != nil {
-		return false, nil, "", err
-	}
-	id := item.ID
-	return false, &id, decision.Reason, nil
 }
 
 func (s *Service) pauseForHandoff(
@@ -1102,11 +1141,12 @@ func handoffBlockedBatchResult(
 func permissionDeniedActionResult(
 	tab TabView,
 	action ActionKind,
+	approvalRequired bool,
 	approvalID *string,
 	denyReason string,
 ) ActionResult {
 	code := "PERMISSION_DENIED"
-	if approvalID != nil {
+	if approvalRequired {
 		code = "APPROVAL_REQUIRED"
 	}
 	msg := ports.FirstNonEmpty(denyReason, "Browser action requires approval or was denied.")
@@ -1116,7 +1156,7 @@ func permissionDeniedActionResult(
 		OK:                  false,
 		HostKind:            tab.HostKind,
 		Effects:             normalizedEffects(ActionEffects{}),
-		ApprovalRequired:    approvalID != nil,
+		ApprovalRequired:    approvalRequired,
 		ApprovalInboxItemID: approvalID,
 		ErrorCode:           &code,
 		ErrorMessage:        &msg,
@@ -1128,11 +1168,12 @@ func permissionDeniedBatchResult(
 	batchReq BatchRequest,
 	idx int,
 	action ActionKind,
+	approvalRequired bool,
 	approvalID *string,
 	denyReason string,
 ) BatchResult {
 	code := "PERMISSION_DENIED"
-	if approvalID != nil {
+	if approvalRequired {
 		code = "APPROVAL_REQUIRED"
 	}
 	msg := ports.FirstNonEmpty(denyReason, "Batch step requires approval or was denied.")
@@ -1145,7 +1186,7 @@ func permissionDeniedBatchResult(
 		CompletedSteps:      0,
 		TotalSteps:          len(batchReq.Steps),
 		StoppedAtIndex:      &stopped,
-		ApprovalRequired:    approvalID != nil,
+		ApprovalRequired:    approvalRequired,
 		ApprovalInboxItemID: approvalID,
 		ErrorCode:           &code,
 		ErrorMessage:        &msg,

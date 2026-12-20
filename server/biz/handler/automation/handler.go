@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/cloudwego/hertz/pkg/app"
 
@@ -13,27 +14,59 @@ import (
 	"github.com/LunaY77/ello/server/biz/pack"
 	"github.com/LunaY77/ello/server/biz/service/automation/browser"
 	"github.com/LunaY77/ello/server/biz/service/automation/computer"
+	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
+	"github.com/LunaY77/ello/server/biz/service/permission"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
+// InternalExecContextResolved captures live Session > Bot > Global permission
+// settings and routing defaults resolved for an authenticated internal run.
+type InternalExecContextResolved struct {
+	SessionPermissionMode permission.Mode
+	BotPermissionMode     permission.Mode
+	PermissionPolicy      permission.Policy
+	ComputerTarget        *string
+}
+
+// InternalExecContextResolver looks up the live 3-tier permission and routing
+// policy for an authenticated internal Agent Bridge caller scope.
+type InternalExecContextResolver func(ctx context.Context, scope *workitem.InternalCallerScope) InternalExecContextResolved
+
+// defaultInternalApprovalWaitTimeout bounds how long an internal Agent Bridge
+// browser action/batch blocks waiting for a human Inbox approval decision before
+// discarding its waiter and returning structured APPROVAL_REQUIRED. It stays
+// strictly shorter than the CLI bridge HTTP timeout so the caller always receives
+// a structured JSON response instead of a raw transport timeout.
+const defaultInternalApprovalWaitTimeout = 5 * time.Minute
+
 // Config configures the automation Hertz Handler via explicit dependency injection.
 type Config struct {
-	Browser  *browser.Service
-	Computer *computer.Service
+	Browser                    *browser.Service
+	Computer                   *computer.Service
+	ResolveInternalExecContext InternalExecContextResolver
+	ApprovalWaitTimeout        time.Duration
 }
 
 // Handler wires the 14 public browser routes and 1 internal agent-bridge
 // browser route to the automation domain services.
 type Handler struct {
-	browser  *browser.Service
-	computer *computer.Service
+	browser                *browser.Service
+	computer               *computer.Service
+	resolveInternalExecCtx InternalExecContextResolver
+	approvalWaitTimeout    time.Duration
 }
 
 // NewHandler constructs a thin automation Hertz Handler.
 func NewHandler(cfg Config) *Handler {
+	waitTimeout := cfg.ApprovalWaitTimeout
+	if waitTimeout <= 0 {
+		waitTimeout = defaultInternalApprovalWaitTimeout
+	}
 	return &Handler{
-		browser:  cfg.Browser,
-		computer: cfg.Computer,
+		browser:                cfg.Browser,
+		computer:               cfg.Computer,
+		resolveInternalExecCtx: cfg.ResolveInternalExecContext,
+		approvalWaitTimeout:    waitTimeout,
 	}
 }
 

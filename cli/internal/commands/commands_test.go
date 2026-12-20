@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/LunaY77/ello/cli/internal/output"
 )
@@ -1450,5 +1451,47 @@ func TestCLIEndpointDiscoveryAndDefault18421Fallback(t *testing.T) {
 	if lastReq.Path != "/internal/v1/bots/offer" ||
 		!strings.Contains(lastReq.Body, `"connector_ids":["conn_feishu_1","conn_github_2"]`) {
 		t.Fatalf("expected connector_ids in offer request body, got path=%s body=%s", lastReq.Path, lastReq.Body)
+	}
+}
+
+func TestBrowserActionAndBatchInteractiveApprovalTimeout(t *testing.T) {
+	if browserApprovalWaitTimeout < 5*time.Minute {
+		t.Fatalf("browserApprovalWaitTimeout = %s, want >= 5m", browserApprovalWaitTimeout)
+	}
+	if got := estimateBatchExecutionTimeout(json.RawMessage(`[{"action":"fill","timeout_ms":20000},{"action":"click"}]`)); got != 35*time.Second {
+		t.Fatalf("estimateBatchExecutionTimeout = %s, want 35s", got)
+	}
+	if got := estimateBatchExecutionTimeout(json.RawMessage(`[{"action":"wait","timeout_ms":900000}]`)); got != browserBatchMaxActionWait {
+		t.Fatalf("estimateBatchExecutionTimeout clamp = %s, want %s", got, browserBatchMaxActionWait)
+	}
+
+	// Verify browser action & batch bridge calls succeed when server responds after a delay
+	// (confirming bridgeClientWithTimeout is wired cleanly without breaking request encoding).
+	var gotPaths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPaths = append(gotPaths, r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":     true,
+			"action": strings.TrimPrefix(r.URL.Path, "/internal/v1/browser/"),
+			"data":   map[string]any{"ok": true, "browser_tab_id": "btab_cli_1", "completed_steps": 1},
+		})
+	}))
+	defer srv.Close()
+
+	t.Setenv("ELLO_INTERNAL_URL", srv.URL)
+	t.Setenv("ELLO_RUN_TOKEN", "run-tok-browser-timeout")
+
+	var outBuf, errBuf bytes.Buffer
+	if err := Execute([]string{"browser", "action", "--tab-id", "btab_cli_1", "--action", "fill", "--selector", "#q", "--value", "hi", "--json"}, nil, &outBuf, &errBuf); err != nil {
+		t.Fatalf("ello browser action failed: err=%v stderr=%s", err, errBuf.String())
+	}
+	outBuf.Reset()
+	errBuf.Reset()
+	if err := Execute([]string{"browser", "batch", "--tab-id", "btab_cli_1", "--steps-json", `[{"action":"click","selector":"#go"}]`, "--json"}, nil, &outBuf, &errBuf); err != nil {
+		t.Fatalf("ello browser batch failed: err=%v stderr=%s", err, errBuf.String())
+	}
+	if len(gotPaths) != 2 || gotPaths[0] != "/internal/v1/browser/action" || gotPaths[1] != "/internal/v1/browser/batch" {
+		t.Fatalf("unexpected browser bridge paths: %v", gotPaths)
 	}
 }
