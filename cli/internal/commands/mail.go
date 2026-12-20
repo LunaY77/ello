@@ -235,7 +235,23 @@ func newMailReplyCmd(rt *cliRuntime) *cobra.Command {
 	return cmd
 }
 
+func ensureSuccessOK(resp map[string]any) map[string]any {
+	if resp == nil {
+		return map[string]any{"ok": true}
+	}
+	if _, exists := resp["ok"]; !exists {
+		out := make(map[string]any, len(resp)+1)
+		for k, v := range resp {
+			out[k] = v
+		}
+		out["ok"] = true
+		return out
+	}
+	return resp
+}
+
 func renderMailSendResult(rt *cliRuntime, resp map[string]any) error {
+	resp = ensureSuccessOK(resp)
 	p := rt.printer()
 	if rt.isJSON() {
 		return p.WriteJSON(resp)
@@ -269,6 +285,7 @@ func renderMailSendResult(rt *cliRuntime, resp map[string]any) error {
 }
 
 func renderMailAskResult(rt *cliRuntime, resp map[string]any) error {
+	resp = ensureSuccessOK(resp)
 	p := rt.printer()
 	if rt.isJSON() {
 		return p.WriteJSON(resp)
@@ -300,6 +317,7 @@ func renderMailAskResult(rt *cliRuntime, resp map[string]any) error {
 }
 
 func renderMailInboxResult(rt *cliRuntime, resp map[string]any) error {
+	resp = ensureSuccessOK(resp)
 	p := rt.printer()
 	if rt.isJSON() {
 		return p.WriteJSON(resp)
@@ -339,6 +357,7 @@ func renderMailInboxResult(rt *cliRuntime, resp map[string]any) error {
 }
 
 func renderMailReplyResult(rt *cliRuntime, resp map[string]any) error {
+	resp = ensureSuccessOK(resp)
 	p := rt.printer()
 	if rt.isJSON() {
 		return p.WriteJSON(resp)

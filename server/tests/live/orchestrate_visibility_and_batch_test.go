@@ -191,7 +191,7 @@ func TestL1OrchestrateVisibilityAutoShareBatchAndOfferNotify(t *testing.T) {
 
 			switch turn {
 			case 1:
-				writeChunk(toolCallSSE("c-self-1", "call_self_send", `ello mail send --to SelfBot312 --kind status --body "self-ping-312" --json`))
+				writeChunk(toolCallSSE("c-self-1", "call_self_send", `ello mail send --to SelfBot312 --kind handoff --wake=false --body "self-ping-312" --json`))
 			case 2:
 				writeChunk(toolCallSSE("c-self-2", "call_self_offer", `ello bot create --offer --name "OfferHelper312" --role "Helper" --json`))
 			case 3:

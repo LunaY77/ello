@@ -55,6 +55,7 @@ type spawnPersistParams struct {
 	policyJSON       *string
 	maxAttempts      int64
 	depth            int64
+	dispatchRun      bool
 	traceparent      *string
 	tracestate       *string
 }
@@ -64,6 +65,7 @@ type fencedUpdateParams struct {
 	dispatchID             string
 	newStatus              TaskStatus
 	resultJSON             *string
+	progressNote           *string
 	handoffPayloadJSON     *string
 	incrementFailureCount  bool
 	dispatchStatusOverride *DispatchStatus
@@ -117,7 +119,7 @@ func (s *Service) persistSpawnedTask(ctx context.Context, p spawnPersistParams) 
 		msgRow      *model.BotMessage
 	)
 	err = s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
-		initStatus, depErr := resolveInitialTaskStatusInTx(ctx, tx, p.dependsOnIDs)
+		initStatus, depErr := resolveInitialTaskStatusInTx(ctx, tx, p.dependsOnIDs, p.dispatchRun)
 		if depErr != nil {
 			return nil, depErr
 		}
@@ -378,6 +380,10 @@ func (s *Service) persistReassign(
 		if in.WorktreeID != nil {
 			effWT = ports.CleanOptionalText(in.WorktreeID)
 		}
+		reassignStatus := SwarmTaskRunning
+		if !in.DispatchRun {
+			reassignStatus = SwarmTaskPending
+		}
 		nextRev := task.Revision + 1
 		if _, err := tx.SwarmTask.WithContext(ctx).
 			Where(tx.SwarmTask.ID.Eq(task.ID)).
@@ -386,7 +392,7 @@ func (s *Service) persistReassign(
 				tx.SwarmTask.AssignedBotID.Value(target.BotID),
 				tx.SwarmTask.AssignedSessionID.Value(target.SessionID),
 				ports.NullableStringAssign(tx.SwarmTask.WorktreeID, effWT),
-				tx.SwarmTask.Status.Value(string(SwarmTaskRunning)),
+				tx.SwarmTask.Status.Value(string(reassignStatus)),
 				tx.SwarmTask.Revision.Value(nextRev),
 				tx.SwarmTask.UpdatedAt.Value(now),
 			); err != nil {
@@ -406,7 +412,7 @@ func (s *Service) persistReassign(
 		task.AssignedBotID = &target.BotID
 		task.AssignedSessionID = &target.SessionID
 		task.WorktreeID = effWT
-		task.Status = string(SwarmTaskRunning)
+		task.Status = string(reassignStatus)
 		task.Revision = nextRev
 		task.UpdatedAt = now
 		updatedTask = task
@@ -463,7 +469,7 @@ func (s *Service) persistReassign(
 				Scope:    scope,
 				Revision: &rev,
 				Patch: swarmTaskUpdatedPatch{
-					Status:            string(SwarmTaskRunning),
+					Status:            string(reassignStatus),
 					ActiveDispatchID:  &newDispID,
 					AssignedBotID:     &target.BotID,
 					AssignedSessionID: &target.SessionID,
@@ -514,7 +520,7 @@ func (s *Service) fencedUpdateTask(ctx context.Context, p fencedUpdateParams) (f
 
 		belongs := disp != nil && disp.TaskID == p.taskID
 		isActive := belongs && task.ActiveDispatchID != nil && *task.ActiveDispatchID == p.dispatchID
-		if !isActive || disp.Status != string(SwarmDispatchRunning) {
+		if !isActive {
 			ev, emitted, rErr := rejectStaleDispatchInTx(ctx, tx, task, disp, belongs, now)
 			if rErr != nil {
 				return nil, rErr
@@ -526,6 +532,25 @@ func (s *Service) fencedUpdateTask(ctx context.Context, p fencedUpdateParams) (f
 			}
 			if belongs {
 				out.dispatch = disp
+			}
+			if emitted {
+				return []dal.OutboxEvent{ev}, nil
+			}
+			return nil, nil
+		}
+		if isTerminalSwarmTaskStatus(TaskStatus(task.Status)) {
+			return nil, taskAlreadyTerminalErr(task.ID, task.Status)
+		}
+		if disp.Status != string(SwarmDispatchRunning) {
+			ev, emitted, rErr := rejectStaleDispatchInTx(ctx, tx, task, disp, belongs, now)
+			if rErr != nil {
+				return nil, rErr
+			}
+			out = fencedUpdateOutcome{
+				applied:          false,
+				task:             task,
+				activeDispatchID: task.ActiveDispatchID,
+				dispatch:         disp,
 			}
 			if emitted {
 				return []dal.OutboxEvent{ev}, nil
@@ -641,16 +666,24 @@ func applyFencedTaskAndDispatchInTx(
 	} else if isTerminalSwarmTaskStatus(p.newStatus) {
 		dispStatus = DispatchStatus(p.newStatus)
 	}
+	var dispAssigns []field.AssignExpr
 	if dispStatus != DispatchStatus(disp.Status) {
-		dispAssigns := []field.AssignExpr{tx.SwarmDispatch.Status.Value(string(dispStatus))}
+		dispAssigns = append(dispAssigns, tx.SwarmDispatch.Status.Value(string(dispStatus)))
 		if dispStatus != SwarmDispatchRunning {
 			dispAssigns = append(dispAssigns, tx.SwarmDispatch.EndedAt.Value(now))
 			disp.EndedAt = &now
 		}
+		disp.Status = string(dispStatus)
+	}
+	if p.progressNote != nil {
+		note := *p.progressNote
+		dispAssigns = append(dispAssigns, tx.SwarmDispatch.ProgressNote.Value(note))
+		disp.ProgressNote = &note
+	}
+	if len(dispAssigns) > 0 {
 		if _, err := tx.SwarmDispatch.WithContext(ctx).Where(tx.SwarmDispatch.ID.Eq(disp.ID)).UpdateSimple(dispAssigns...); err != nil {
 			return err
 		}
-		disp.Status = string(dispStatus)
 	}
 	if dispStatus != SwarmDispatchRunning {
 		if _, err := tx.WorktreeLease.WithContext(ctx).Where(tx.WorktreeLease.HolderDispatchID.Eq(disp.ID)).Delete(); err != nil {
@@ -763,7 +796,10 @@ func (s *Service) enforceReverseCloseGate(ctx context.Context, task *model.Swarm
 	return nil
 }
 
-func resolveInitialTaskStatusInTx(ctx context.Context, tx *query.Query, deps []string) (TaskStatus, error) {
+func resolveInitialTaskStatusInTx(ctx context.Context, tx *query.Query, deps []string, dispatchRun bool) (TaskStatus, error) {
+	if !dispatchRun {
+		return SwarmTaskPending, nil
+	}
 	if len(deps) == 0 {
 		return SwarmTaskRunning, nil
 	}
@@ -1246,17 +1282,22 @@ func promoteReadyTasksInTx(ctx context.Context, tx *query.Query, swarmID, now st
 	return promoted, events, nil
 }
 
-// allDepsCompleted parses rawDepsJSON strictly and verifies every referenced
-// upstream task ID is present in completed. Corrupted JSON fails closed with an
-// explicit error so dependent tasks never bypass unfinished prerequisites.
+// allDepsCompleted parses rawDepsJSON strictly and verifies the task declares
+// at least one upstream dependency and every referenced upstream task ID is
+// present in completed. Tasks with no declared dependencies (such as those
+// explicitly created with --dispatch-run=false) stay pending until started.
+// Corrupted JSON fails closed with an explicit error.
 func allDepsCompleted(rawDepsJSON string, completed map[string]struct{}) (bool, error) {
 	trimmed := strings.TrimSpace(rawDepsJSON)
 	if trimmed == "" || trimmed == "null" {
-		return true, nil
+		return false, nil
 	}
 	var deps []string
 	if err := json.Unmarshal([]byte(trimmed), &deps); err != nil {
 		return false, err
+	}
+	if len(deps) == 0 {
+		return false, nil
 	}
 	for _, dep := range deps {
 		if _, ok := completed[dep]; !ok {
@@ -1305,6 +1346,15 @@ func staleDispatchErr(taskID, dispatchID string, activeDispatchID *string) error
 		"task_id":            taskID,
 		"dispatch_id":        dispatchID,
 		"active_dispatch_id": active,
+	})
+}
+
+func taskAlreadyTerminalErr(taskID, currentStatus string) error {
+	return ErrTaskAlreadyTerminal.WithMessage(
+		fmt.Sprintf("Swarm task %q is already in terminal status %q and cannot be completed again.", taskID, currentStatus),
+	).WithDetails(map[string]string{
+		"task_id": taskID,
+		"status":  currentStatus,
 	})
 }
 

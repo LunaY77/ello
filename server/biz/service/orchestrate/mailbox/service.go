@@ -16,6 +16,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/ports"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/routing"
+	sessjournal "github.com/LunaY77/ello/server/biz/service/session/journal"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
@@ -87,6 +88,15 @@ func WithMailboxCoalesceWindow(d time.Duration) Option {
 	}
 }
 
+// WithMailboxActivityPublisher attaches an optional session.activity publisher
+// so outgoing ask/handoff messages and incoming replies emit live structured
+// activity notices into the sender session's journal and SSE stream.
+func WithMailboxActivityPublisher(pub sessjournal.ActivityPublisher) Option {
+	return func(s *Service) {
+		s.activity = pub
+	}
+}
+
 // Service implements persistent Bot-to-Bot messaging, event-driven
 // race-free blocking Ask/Reply wakeup, hop/dedupe/deadlock guards, and Outbox
 // broadcasting.
@@ -102,9 +112,33 @@ type Service struct {
 	maxThreadHops     int
 	coalesceWindow    time.Duration
 
+	activityMu sync.RWMutex
+	activity   sessjournal.ActivityPublisher
+
 	waitMu      mailboxWaitState
 	batchMu     sync.Mutex
 	batchCycles map[string]*deliveryBatchCycle
+}
+
+// SetActivityPublisher attaches or replaces the session.activity publisher
+// used to emit caller-session activity events on ask, handoff, and reply.
+func (s *Service) SetActivityPublisher(pub sessjournal.ActivityPublisher) {
+	if s == nil {
+		return
+	}
+	s.activityMu.Lock()
+	s.activity = pub
+	s.activityMu.Unlock()
+}
+
+func (s *Service) activityPublisher() sessjournal.ActivityPublisher {
+	if s == nil {
+		return nil
+	}
+	s.activityMu.RLock()
+	pub := s.activity
+	s.activityMu.RUnlock()
+	return pub
 }
 
 // NewMailboxService constructs a Service backed by db.
@@ -173,12 +207,17 @@ func (s *Service) Send(ctx context.Context, in MailSendInput) (*MailSendResult, 
 		CallerSessionID:       in.FromSessionID,
 		WorktreeID:            ports.CleanOptionalText(in.WorktreeID),
 		DedicatedSession:      false,
+		NoCreateSession:       kind == BotMessageKindStatus,
 		InheritCallerWorktree: true,
 	})
 	if err != nil {
 		return nil, err
 	}
-	resolvedToSID := target.SessionID
+	var resolvedToSIDPtr *string
+	if strings.TrimSpace(target.SessionID) != "" {
+		sid := target.SessionID
+		resolvedToSIDPtr = &sid
+	}
 	routingNote := buildMailSendRoutingNote(in.FromBotID, in.FromSessionID, resolvedSwarm, swarmCreated, target)
 
 	threadID := ports.CleanOptionalText(in.ThreadID)
@@ -195,7 +234,11 @@ func (s *Service) Send(ctx context.Context, in MailSendInput) (*MailSendResult, 
 	}
 
 	activeRunID := resolveActiveRunID(in.CallerRunID, in.FromSessionID, s.scheduler)
-	dedupeKey := computeMailDedupeKey(in.FromSessionID, target.SessionID, string(kind), activeRunID, ports.CleanOptionalText(in.DispatchID), threadID, mergedPayload)
+	dedupeTarget := target.SessionID
+	if dedupeTarget == "" {
+		dedupeTarget = "bot:" + target.BotID
+	}
+	dedupeKey := computeMailDedupeKey(in.FromSessionID, dedupeTarget, string(kind), activeRunID, ports.CleanOptionalText(in.DispatchID), threadID, mergedPayload)
 	if dup, found, dErr := s.findByDedupeKey(ctx, dedupeKey, activeRunID == ""); dErr != nil {
 		return nil, dErr
 	} else if found {
@@ -205,7 +248,7 @@ func (s *Service) Send(ctx context.Context, in MailSendInput) (*MailSendResult, 
 			DeliveryDisposition: &disp,
 			SwarmCreated:        swarmCreated,
 			CreatedSession:      target.CreatedSession,
-			ResolvedToSessionID: &resolvedToSID,
+			ResolvedToSessionID: resolvedToSIDPtr,
 			RoutingNote:         routingNote,
 		}, nil
 	}
@@ -218,7 +261,7 @@ func (s *Service) Send(ctx context.Context, in MailSendInput) (*MailSendResult, 
 		swarmID:       resolvedSwarm,
 		fromSessionID: &in.FromSessionID,
 		fromBotID:     in.FromBotID,
-		toSessionID:   &target.SessionID,
+		toSessionID:   resolvedToSIDPtr,
 		toBotID:       target.BotID,
 		threadID:      threadID,
 		kind:          kind,
@@ -245,6 +288,23 @@ func (s *Service) Send(ctx context.Context, in MailSendInput) (*MailSendResult, 
 	} else if in.WakeTarget {
 		wokeSID, wokeRID, disp, row = s.deliverViaScheduler(ctx, row)
 	}
+	if kind == BotMessageKindHandoff {
+		state := "sent"
+		if wokeSID != nil {
+			state = "delivered"
+		}
+		s.emitMailActivity(ctx, in.FromSessionID, ports.CleanOptionalText(in.CallerRunID), sessjournal.SessionActivityEvent{
+			ActivityID:   "mail:" + row.ID,
+			Domain:       sessjournal.ActivityDomainMail,
+			Verb:         sessjournal.ActivityVerbHanded,
+			EntityID:     row.ID,
+			State:        state,
+			SubjectLabel: target.BotName,
+			Summary:      s.summarizeMailText(in.Body, "Handed off work to "+target.BotName),
+			TargetKind:   sessjournal.ActivityTargetSession,
+			TargetID:     target.SessionID,
+		})
+	}
 	return &MailSendResult{
 		Message:             rowToBotMessageView(row, s.redactor),
 		WokeSessionID:       wokeSID,
@@ -252,7 +312,7 @@ func (s *Service) Send(ctx context.Context, in MailSendInput) (*MailSendResult, 
 		DeliveryDisposition: disp,
 		SwarmCreated:        swarmCreated,
 		CreatedSession:      target.CreatedSession,
-		ResolvedToSessionID: &resolvedToSID,
+		ResolvedToSessionID: resolvedToSIDPtr,
 		RoutingNote:         routingNote,
 	}, nil
 }
@@ -263,6 +323,20 @@ func buildMailSendRoutingNote(
 	target routing.ResolvedPeerTarget,
 ) *string {
 	var note string
+	switch target.ResolutionScope {
+	case routing.PeerScopeBotInboxOnly:
+		note = fmt.Sprintf(
+			"Silent status message persisted to bot %s inbox in swarm %s without creating a delegation session.",
+			target.BotName, swarmID,
+		)
+		return &note
+	case routing.PeerScopeBotExisting:
+		note = fmt.Sprintf(
+			"Silent status message routed to existing session %s for bot %s in swarm %s without creating a delegation session.",
+			target.SessionID, target.BotName, swarmID,
+		)
+		return &note
+	}
 	if target.BotID == fromBotID {
 		switch {
 		case swarmCreated && target.CreatedSession:
@@ -376,6 +450,17 @@ func (s *Service) Ask(ctx context.Context, in MailAskInput) (*MailAskResult, err
 		return nil, err
 	}
 	_, _, _, questionRow = s.deliverViaScheduler(ctx, questionRow)
+	s.emitMailActivity(ctx, in.FromSessionID, ports.CleanOptionalText(in.CallerRunID), sessjournal.SessionActivityEvent{
+		ActivityID:   "mail:" + questionRow.ID,
+		Domain:       sessjournal.ActivityDomainMail,
+		Verb:         sessjournal.ActivityVerbAsked,
+		EntityID:     questionRow.ID,
+		State:        "waiting",
+		SubjectLabel: target.BotName,
+		Summary:      s.summarizeMailText(in.Question, "Asked "+target.BotName),
+		TargetKind:   sessjournal.ActivityTargetSession,
+		TargetID:     target.SessionID,
+	})
 
 	if deadlockBroken {
 		res := &MailAskResult{
@@ -463,6 +548,7 @@ func (s *Service) Reply(ctx context.Context, in MailReplyInput) (*MailSendResult
 	if err != nil {
 		return nil, err
 	}
+	s.emitMailReplyActivity(ctx, original, in)
 
 	if wokeRunID, hot := s.waitMu.wake(original.ID, replyRow); hot {
 		disp := "hot_woken"
@@ -869,4 +955,72 @@ func (s *Service) consumeAndReturnHotReply(ctx context.Context, questionRow, rep
 		Reply:    &rv,
 		WakeMode: MailWakeHot,
 	}, nil
+}
+
+func (s *Service) emitMailActivity(
+	ctx context.Context,
+	sessionID string,
+	runID *string,
+	ev sessjournal.SessionActivityEvent,
+) {
+	pub := s.activityPublisher()
+	if pub == nil || strings.TrimSpace(sessionID) == "" || strings.TrimSpace(ev.TargetID) == "" {
+		return
+	}
+	if _, err := pub.PublishActivity(ctx, sessionID, ev, runID); err != nil {
+		s.logger.Warn("mailbox: failed to publish session.activity notice",
+			"session_id", sessionID, "activity_id", ev.ActivityID, "verb", ev.Verb, "err", err)
+	}
+}
+
+func (s *Service) emitMailReplyActivity(ctx context.Context, original *model.BotMessage, in MailReplyInput) {
+	if original == nil || original.FromSessionID == nil || strings.TrimSpace(*original.FromSessionID) == "" {
+		return
+	}
+	var verb sessjournal.ActivityVerb
+	switch BotMessageKind(original.Kind) {
+	case BotMessageKindQuestion:
+		verb = sessjournal.ActivityVerbAsked
+	case BotMessageKindHandoff:
+		verb = sessjournal.ActivityVerbHanded
+	default:
+		return
+	}
+	replierName := s.lookupBotDisplayName(ctx, in.FromBotID)
+	s.emitMailActivity(ctx, *original.FromSessionID, nil, sessjournal.SessionActivityEvent{
+		ActivityID:   "mail:" + original.ID,
+		Domain:       sessjournal.ActivityDomainMail,
+		Verb:         verb,
+		EntityID:     original.ID,
+		State:        "replied",
+		SubjectLabel: replierName,
+		Summary:      s.summarizeMailText(in.Body, "Replied"),
+		TargetKind:   sessjournal.ActivityTargetSession,
+		TargetID:     in.FromSessionID,
+	})
+}
+
+func (s *Service) lookupBotDisplayName(ctx context.Context, botID string) string {
+	if strings.TrimSpace(botID) == "" || s.db == nil {
+		return botID
+	}
+	row, err := s.db.ReaderQuery.Bot.WithContext(ctx).
+		Select(s.db.ReaderQuery.Bot.Name).
+		Where(s.db.ReaderQuery.Bot.ID.Eq(botID)).
+		First()
+	if err == nil && row != nil && strings.TrimSpace(row.Name) != "" {
+		return strings.TrimLeft(strings.TrimSpace(row.Name), "@")
+	}
+	return strings.TrimLeft(strings.TrimSpace(botID), "@")
+}
+
+func (s *Service) summarizeMailText(raw, fallback string) string {
+	text := strings.TrimSpace(raw)
+	if text == "" {
+		text = fallback
+	}
+	if s.redactor != nil {
+		text = s.redactor.RedactText(text)
+	}
+	return ports.TruncateRunes(strings.Join(strings.Fields(text), " "), 160)
 }

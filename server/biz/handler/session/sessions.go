@@ -278,18 +278,42 @@ func (h *Handler) DeleteSessionQueueItem(ctx context.Context, c *app.RequestCont
 }
 
 // PromoteSessionQueueItem handles POST /v1/sessions/:sid/queue/:qid/promote.
+// It accepts optional `?interrupt=true|false` query parameter with or without a
+// request body, returning honest promote outcome metadata alongside the queue item view.
 func (h *Handler) PromoteSessionQueueItem(ctx context.Context, c *app.RequestContext) {
 	var req sessionmodel.PromoteSessionQueueItemRequest
 	if err := pack.Bind(c, &req); err != nil {
 		pack.Error(c, err)
 		return
 	}
-	resp, err := h.svc.PromoteQueueItem(ctx, req.GetSid(), req.GetQid())
+	interrupt, err := parseOptionalInterruptQuery(c)
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	resp, err := h.svc.PromoteQueueItemWithOptions(ctx, req.GetSid(), req.GetQid(), scheduler.PromoteQueueOptions{
+		Interrupt: interrupt,
+	})
 	if err != nil {
 		pack.Error(c, err)
 		return
 	}
 	pack.OK(c, resp)
+}
+
+func parseOptionalInterruptQuery(c *app.RequestContext) (bool, error) {
+	raw := strings.TrimSpace(c.Query("interrupt"))
+	if raw == "" {
+		return false, nil
+	}
+	switch strings.ToLower(raw) {
+	case "true", "1":
+		return true, nil
+	case "false", "0":
+		return false, nil
+	default:
+		return false, errno.ValidationError.WithMessage("interrupt query parameter must be true or false.")
+	}
 }
 
 func toServiceParts(parts []*structpb.Struct) ([]json.RawMessage, error) {

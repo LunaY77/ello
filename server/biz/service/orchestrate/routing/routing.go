@@ -36,6 +36,8 @@ const (
 	PeerScopeSwarmExisting    PeerResolutionScope = "swarm_existing"
 	PeerScopeWorktreeExisting PeerResolutionScope = "worktree_existing"
 	PeerScopeSwarmCreated     PeerResolutionScope = "swarm_created"
+	PeerScopeBotExisting      PeerResolutionScope = "bot_existing"
+	PeerScopeBotInboxOnly     PeerResolutionScope = "bot_inbox_only"
 )
 
 // ResolvedPeerTarget describes the resolved target Bot and scoped session.
@@ -56,6 +58,7 @@ type ResolvePeerOptions struct {
 	WorktreeID            *string
 	ProjectID             *string
 	DedicatedSession      bool
+	NoCreateSession       bool
 	TaskTitle             string
 	InheritCallerWorktree bool
 }
@@ -95,6 +98,42 @@ func (r *ScopedBotRouter) Resolve(ctx context.Context, opts ResolvePeerOptions) 
 		return ResolvedPeerTarget{}, err
 	}
 	return r.resolveBotSession(ctx, botRow, opts)
+}
+
+// LookupTargetBot performs a read-only lookup of the active target Bot for
+// target (explicit sess_* ID, bot_* ID, bot:<id>, @name, or Bot name) without
+// creating any sessions or worktrees. Callers use it for capability preflight
+// checks (such as tools_config_json.terminal) before allocating resources.
+func (r *ScopedBotRouter) LookupTargetBot(ctx context.Context, target string) (*model.Bot, error) {
+	cleaned := strings.TrimSpace(target)
+	if cleaned == "" {
+		return nil, errno.SwarmTargetNotFound.WithMessage("Target bot or session is empty.")
+	}
+	if strings.HasPrefix(cleaned, constants.PrefixSession) {
+		sess, err := r.db.ReaderQuery.Session.WithContext(ctx).
+			Where(r.db.ReaderQuery.Session.ID.Eq(cleaned)).
+			First()
+		if err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, errno.SwarmTargetNotFound.WithMessage(fmt.Sprintf("Session %q was not found.", cleaned))
+			}
+			return nil, err
+		}
+		if sess.ArchivedAt != nil {
+			return nil, errno.SwarmTargetNotFound.WithMessage(fmt.Sprintf("Session %q is archived.", cleaned))
+		}
+		botRow, err := r.db.ReaderQuery.Bot.WithContext(ctx).
+			Where(r.db.ReaderQuery.Bot.ID.Eq(sess.BotID)).
+			First()
+		if err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, errno.SwarmTargetNotFound.WithMessage(fmt.Sprintf("Bot %q was not found.", sess.BotID))
+			}
+			return nil, err
+		}
+		return botRow, nil
+	}
+	return r.resolveBot(ctx, cleaned)
 }
 
 func (r *ScopedBotRouter) resolveExplicitSession(ctx context.Context, swarmID, sessionID string) (ResolvedPeerTarget, error) {
@@ -248,6 +287,35 @@ func (r *ScopedBotRouter) resolveBotSession(
 		}
 	}
 
+	// Silent status messages (NoCreateSession=true) must never fabricate an
+	// empty ghost delegation session that will never be woken. Reuse the target
+	// Bot's existing Home/non-ephemeral session when scope-compatible, or fall
+	// back to bot-scoped inbox persistence (empty SessionID).
+	if opts.NoCreateSession {
+		existingSID, err := r.findExistingSessionWithoutCreate(ctx, opts.SwarmID, botRow.ID)
+		if err != nil {
+			return ResolvedPeerTarget{}, err
+		}
+		if existingSID != "" {
+			return ResolvedPeerTarget{
+				BotID:           botRow.ID,
+				BotName:         botRow.Name,
+				SessionID:       existingSID,
+				SwarmID:         opts.SwarmID,
+				CreatedSession:  false,
+				ResolutionScope: PeerScopeBotExisting,
+			}, nil
+		}
+		return ResolvedPeerTarget{
+			BotID:           botRow.ID,
+			BotName:         botRow.Name,
+			SessionID:       "",
+			SwarmID:         opts.SwarmID,
+			CreatedSession:  false,
+			ResolutionScope: PeerScopeBotInboxOnly,
+		}, nil
+	}
+
 	title := "Swarm " + botRow.Name
 	if trimmed := strings.TrimSpace(opts.TaskTitle); trimmed != "" {
 		title = "Swarm " + botRow.Name + ": " + ports.TruncateRunes(trimmed, 48)
@@ -264,6 +332,58 @@ func (r *ScopedBotRouter) resolveBotSession(
 		CreatedSession:  true,
 		ResolutionScope: PeerScopeSwarmCreated,
 	}, nil
+}
+
+// findExistingSessionWithoutCreate searches for an active non-archived session
+// owned by botID (preferring its Home session, then other non-ephemeral
+// sessions) that is either unbound or already associated with swarmID.
+func (r *ScopedBotRouter) findExistingSessionWithoutCreate(ctx context.Context, swarmID, botID string) (string, error) {
+	sessQ := r.db.ReaderQuery.Session
+	homeRows, err := sessQ.WithContext(ctx).
+		Where(
+			sessQ.BotID.Eq(botID),
+			sessQ.SessionKind.Eq("home"),
+			sessQ.ArchivedAt.IsNull(),
+		).
+		Order(sessQ.UpdatedAt.Desc(), sessQ.ID.Desc()).
+		Limit(10).
+		Find()
+	if err != nil {
+		return "", err
+	}
+	for _, cand := range homeRows {
+		bound, bErr := FindSwarmIDForSession(ctx, r.db, cand.ID)
+		if bErr != nil {
+			return "", bErr
+		}
+		if bound == "" || bound == swarmID {
+			return cand.ID, nil
+		}
+	}
+
+	otherRows, err := sessQ.WithContext(ctx).
+		Where(
+			sessQ.BotID.Eq(botID),
+			sessQ.SessionKind.Neq("home"),
+			sessQ.Ephemeral.Eq(0),
+			sessQ.ArchivedAt.IsNull(),
+		).
+		Order(sessQ.Pinned.Desc(), sessQ.UpdatedAt.Desc(), sessQ.ID.Desc()).
+		Limit(20).
+		Find()
+	if err != nil {
+		return "", err
+	}
+	for _, cand := range otherRows {
+		bound, bErr := FindSwarmIDForSession(ctx, r.db, cand.ID)
+		if bErr != nil {
+			return "", bErr
+		}
+		if bound == "" || bound == swarmID {
+			return cand.ID, nil
+		}
+	}
+	return "", nil
 }
 
 func (r *ScopedBotRouter) resolveEffectiveContext(ctx context.Context, opts ResolvePeerOptions) (worktreeID, projectID *string, err error) {

@@ -237,7 +237,7 @@ func TestHelperProcessFakeAGYDenialACP(t *testing.T) {
 		return nil
 	}
 
-	sendPermRequest := func(rpcID int, sid, tcID, cmd string) string {
+	sendToolPermRequest := func(rpcID int, sid, tcID, name, kind string, rawInput map[string]any) string {
 		_ = enc.Encode(map[string]any{
 			"jsonrpc": "2.0",
 			"id":      rpcID,
@@ -247,9 +247,9 @@ func TestHelperProcessFakeAGYDenialACP(t *testing.T) {
 				"requestId": tcID,
 				"toolCall": map[string]any{
 					"toolCallId": tcID,
-					"name":       "bash",
-					"kind":       "execute",
-					"rawInput":   map[string]any{"command": cmd},
+					"name":       name,
+					"kind":       kind,
+					"rawInput":   rawInput,
 				},
 				"options": []map[string]any{
 					{"optionId": "allow", "name": "Allow", "kind": "allow_once"},
@@ -261,6 +261,10 @@ func TestHelperProcessFakeAGYDenialACP(t *testing.T) {
 		var parsed acpPermissionResponse
 		_ = json.Unmarshal(res, &parsed)
 		return parsed.Outcome.OptionID
+	}
+
+	sendPermRequest := func(rpcID int, sid, tcID, cmd string) string {
+		return sendToolPermRequest(rpcID, sid, tcID, "bash", "execute", map[string]any{"command": cmd})
 	}
 
 	sendTextChunk := func(sid, text string) {
@@ -370,6 +374,17 @@ func TestHelperProcessFakeAGYDenialACP(t *testing.T) {
 					"id":      req.ID,
 					"result":  map[string]any{},
 				})
+			case "terminal_disabled_blocks_shell_allows_read":
+				nextServerRPCID++
+				bashOpt := sendToolPermRequest(nextServerRPCID, sid, "tc_bash", "bash", "execute", map[string]any{"command": "echo should-not-run"})
+				nextServerRPCID++
+				readOpt := sendToolPermRequest(nextServerRPCID, sid, "tc_read", "read_file", "read", map[string]any{"path": "README.md"})
+				sendTextChunk(sid, "bash="+bashOpt+" read="+readOpt)
+				_ = enc.Encode(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      req.ID,
+					"result":  map[string]any{},
+				})
 			default:
 				_ = enc.Encode(map[string]any{
 					"jsonrpc": "2.0",
@@ -434,6 +449,7 @@ func TestAGYDenialBoundedContinuation(t *testing.T) {
 			RunID:          "run_l3_cont_1",
 			SessionID:      "sess_l3_cont_1",
 			PermissionMode: permission.ModeSmartAuto,
+			ToolsPolicy:    core.ToolsPolicy{Terminal: true},
 			Inputs:         []scheduler.RunInputItem{{Text: "Read ello.db then run safe followup"}},
 			Boundary:       core.ExecutionBoundary{CWD: tmp},
 			Approval:       bridge,
@@ -491,6 +507,7 @@ func TestAGYDenialBoundedContinuation(t *testing.T) {
 			RunID:          "run_l3_abort_1",
 			SessionID:      "sess_l3_abort_1",
 			PermissionMode: permission.ModeSmartAuto,
+			ToolsPolicy:    core.ToolsPolicy{Terminal: true},
 			Inputs:         []scheduler.RunInputItem{{Text: "Read ello.db then finish"}},
 			Boundary:       core.ExecutionBoundary{CWD: tmp},
 			Approval:       &core.PermissionApprovalBridge{Engine: permission.NewEngine(nil, nil)},
@@ -522,6 +539,7 @@ func TestAGYDenialBoundedContinuation(t *testing.T) {
 			RunID:          "run_l3_cap",
 			SessionID:      "sess_l3_cap",
 			PermissionMode: permission.ModeSmartAuto,
+			ToolsPolicy:    core.ToolsPolicy{Terminal: true},
 			Inputs:         []scheduler.RunInputItem{{Text: "Keep trying L3 command"}},
 			Boundary:       core.ExecutionBoundary{CWD: tmp},
 			EventSink:      sink,
@@ -610,6 +628,7 @@ func TestAGYDenialBoundedContinuation(t *testing.T) {
 			RunID:          "run_l3_cancel",
 			SessionID:      "sess_l3_cancel",
 			PermissionMode: permission.ModeSmartAuto,
+			ToolsPolicy:    core.ToolsPolicy{Terminal: true},
 			Inputs:         []scheduler.RunInputItem{{Text: "Read ello.db"}},
 			Boundary:       core.ExecutionBoundary{CWD: tmp},
 			Approval:       bridge,
@@ -655,6 +674,7 @@ func TestAGYDenialBoundedContinuation(t *testing.T) {
 			RunID:          "run_l3_inline",
 			SessionID:      "sess_l3_inline",
 			PermissionMode: permission.ModeSmartAuto,
+			ToolsPolicy:    core.ToolsPolicy{Terminal: true},
 			Inputs:         []scheduler.RunInputItem{{Text: "Read ello.db"}},
 			Boundary:       core.ExecutionBoundary{CWD: tmp},
 			Approval:       &core.PermissionApprovalBridge{Engine: permission.NewEngine(nil, nil)},
@@ -681,4 +701,100 @@ func TestAGYDenialBoundedContinuation(t *testing.T) {
 			t.Fatalf("expected 1 session/prompt call when text already followed denial, got %d", promptCalls)
 		}
 	})
+}
+
+func TestAGYTerminalDisabledBlocksShellAllowsReadAndIsolatesPool(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	tmp := t.TempDir()
+	logFile := filepath.Join(tmp, "acp_calls.jsonl")
+	adapter := makeFakeDenialAGYAdapter(t, logFile, "terminal_disabled_blocks_shell_allows_read")
+	defer func() { _ = adapter.Close() }()
+
+	// 1. ToolsPolicy.Terminal == false under ModeFullAccess:
+	//    - ACP initialize must advertise clientCapabilities.terminal=false
+	//    - bash/execute tool call must be denied (terminal_disabled)
+	//    - read_file/read tool call must still be allowed and text Q&A succeeds.
+	sinkDisabled := &testAGYEventSink{}
+	h1, err := adapter.Start(ctx, core.RunRequest{
+		RunID:          "run_agy_no_term",
+		SessionID:      "sess_agy_no_term",
+		PermissionMode: permission.ModeFullAccess,
+		ToolsPolicy:    core.ToolsPolicy{Terminal: false},
+		Inputs:         []scheduler.RunInputItem{{Text: "Try bash then read README.md"}},
+		Boundary:       core.ExecutionBoundary{CWD: tmp},
+		Approval: &core.PermissionApprovalBridge{
+			Engine: permission.NewEngine(nil, nil),
+			Policy: permission.Policy{AllowFullAccess: true},
+		},
+		EventSink: sinkDisabled,
+	})
+	if err != nil {
+		t.Fatalf("Start(terminal=false): %v", err)
+	}
+	out1, err := h1.Wait(ctx)
+	if err != nil || out1.Status != scheduler.RunStatusCompleted {
+		t.Fatalf("Wait(terminal=false): out=%+v err=%v", out1, err)
+	}
+	if out1.AssistantText != "bash=deny read=allow" {
+		t.Fatalf("AssistantText = %q, want %q", out1.AssistantText, "bash=deny read=allow")
+	}
+
+	var sawTerminalDenied bool
+	for _, ev := range sinkDisabled.snapshot() {
+		if ev.eventType == sse.EventApprovalResolved {
+			if p, ok := ev.payload.(core.ApprovalResolvedEventPayload); ok && !p.Approved && strings.Contains(p.Reason, "tools_config.terminal=false") {
+				sawTerminalDenied = true
+			}
+		}
+	}
+	if !sawTerminalDenied {
+		t.Fatal("expected EventApprovalResolved with approved=false and tools_config.terminal=false reason")
+	}
+
+	// 2. Subsequent run on the SAME adapter with ToolsPolicy.Terminal == true must
+	//    isolate into a separate ACP pool process advertising terminal=true and allow bash.
+	h2, err := adapter.Start(ctx, core.RunRequest{
+		RunID:          "run_agy_with_term",
+		SessionID:      "sess_agy_with_term",
+		PermissionMode: permission.ModeFullAccess,
+		ToolsPolicy:    core.ToolsPolicy{Terminal: true},
+		Inputs:         []scheduler.RunInputItem{{Text: "Try bash then read README.md"}},
+		Boundary:       core.ExecutionBoundary{CWD: tmp},
+		Approval: &core.PermissionApprovalBridge{
+			Engine: permission.NewEngine(nil, nil),
+			Policy: permission.Policy{AllowFullAccess: true},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Start(terminal=true): %v", err)
+	}
+	out2, err := h2.Wait(ctx)
+	if err != nil || out2.Status != scheduler.RunStatusCompleted {
+		t.Fatalf("Wait(terminal=true): out=%+v err=%v", out2, err)
+	}
+	if out2.AssistantText != "bash=allow read=allow" {
+		t.Fatalf("AssistantText(terminal=true) = %q, want %q", out2.AssistantText, "bash=allow read=allow")
+	}
+
+	calls := readRecordedACPCalls(t, logFile)
+	var initTermFlags []bool
+	for _, c := range calls {
+		if c.Method != "initialize" {
+			continue
+		}
+		var initParams struct {
+			ClientCapabilities struct {
+				Terminal bool `json:"terminal"`
+			} `json:"clientCapabilities"`
+		}
+		if err := json.Unmarshal(c.Params, &initParams); err != nil {
+			t.Fatalf("unmarshal initialize params: %v", err)
+		}
+		initTermFlags = append(initTermFlags, initParams.ClientCapabilities.Terminal)
+	}
+	if len(initTermFlags) != 2 || initTermFlags[0] != false || initTermFlags[1] != true {
+		t.Fatalf("expected 2 isolated ACP initialize calls [false, true], got %v", initTermFlags)
+	}
 }

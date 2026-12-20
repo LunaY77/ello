@@ -139,3 +139,127 @@ func TestSwarmMailStageAndGitHubFlagsAndReadableTextOutput(t *testing.T) {
 		t.Fatalf("expected space stage default lease=acceptance, got:\n%s", stageBody)
 	}
 }
+
+func TestSwarmAllowNoTerminalProgressAndJSONOKEnvelope(t *testing.T) {
+	var (
+		mu       sync.Mutex
+		requests []recordedRequest
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		requests = append(requests, recordedRequest{
+			Method: r.Method,
+			Path:   r.URL.Path,
+			Body:   string(raw),
+		})
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		// Intentionally omit top-level "ok" from some server payloads to verify CLI normalizes "ok": true.
+		switch r.URL.Path {
+		case "/internal/v1/swarm/spawn":
+			_, _ = w.Write([]byte(`{"swarm_id":"swm_356","task":{"id":"stask_356","swarm_id":"swm_356","status":"pending","assigned_bot_name":"ChatBot","title":"Audit spec"},"dispatch":{"id":"sdsp_356","attempt":1,"status":"pending"}}`))
+		case "/internal/v1/swarm/status":
+			_, _ = w.Write([]byte(`{"swarm_id":"swm_356","tasks":[{"id":"stask_356","status":"running","assigned_bot_name":"ChatBot","title":"Audit spec","progress_summary":"Step 2/4 verified"}],"dispatches":[{"id":"sdsp_356","task_id":"stask_356","status":"running","progress_note":"Step 2/4 verified"}]}`))
+		case "/internal/v1/swarm/complete":
+			_, _ = w.Write([]byte(`{"task":{"id":"stask_356","swarm_id":"swm_356","status":"running","progress_summary":"Step 2/4 verified"},"dispatch":{"id":"sdsp_356","attempt":1,"progress_note":"Step 2/4 verified"}}`))
+		case "/internal/v1/mail/send":
+			_, _ = w.Write([]byte(`{"message":{"id":"bmsg_356","kind":"status","status":"pending"}}`))
+		case "/internal/v1/mail/inbox":
+			_, _ = w.Write([]byte(`{"items":[]}`))
+		default:
+			_, _ = w.Write([]byte(`{}`))
+		}
+	}))
+	defer srv.Close()
+
+	_ = setupBridgeEnv(t, srv.URL)
+
+	// 1. Single spawn with --allow-no-terminal merges allow_no_terminal=true into --spec and ensures "ok": true in --json.
+	outSingle, _, err := runCLI([]string{
+		"swarm", "spawn",
+		"--to", "ChatBot",
+		"--title", "Audit spec",
+		"--spec-json", `{"scope":"docs"}`,
+		"--allow-no-terminal",
+		"--json",
+	}, nil)
+	if err != nil {
+		t.Fatalf("swarm spawn --allow-no-terminal: %v", err)
+	}
+	if !strings.Contains(outSingle, `"ok": true`) {
+		t.Fatalf("expected top-level ok:true in swarm spawn --json, got:\n%s", outSingle)
+	}
+	mu.Lock()
+	singleBody := requests[len(requests)-1].Body
+	mu.Unlock()
+	if !strings.Contains(singleBody, `"allow_no_terminal":true`) || !strings.Contains(singleBody, `"scope":"docs"`) {
+		t.Fatalf("expected merged spec with allow_no_terminal=true and scope=docs, got:\n%s", singleBody)
+	}
+
+	// 2. Batch --stdin-lines and --stdin-jsonl both propagate --allow-no-terminal.
+	if _, _, err := runCLI([]string{
+		"swarm", "spawn",
+		"--to", "ChatBot",
+		"--allow-no-terminal",
+		"--stdin-lines",
+		"--json",
+	}, strings.NewReader("task-1\ntask-2\n")); err != nil {
+		t.Fatalf("swarm spawn --stdin-lines --allow-no-terminal: %v", err)
+	}
+	mu.Lock()
+	linesBody := requests[len(requests)-1].Body
+	mu.Unlock()
+	if strings.Count(linesBody, `"allow_no_terminal":true`) != 2 {
+		t.Fatalf("expected allow_no_terminal=true in both stdin-lines items, got:\n%s", linesBody)
+	}
+
+	if _, _, err := runCLI([]string{
+		"swarm", "spawn",
+		"--to", "ChatBot",
+		"--allow-no-terminal",
+		"--stdin-jsonl",
+		"--json",
+	}, strings.NewReader("{\"title\":\"jsonl-1\",\"spec\":{\"k\":\"v\"}}\n")); err != nil {
+		t.Fatalf("swarm spawn --stdin-jsonl --allow-no-terminal: %v", err)
+	}
+	mu.Lock()
+	jsonlBody := requests[len(requests)-1].Body
+	mu.Unlock()
+	if !strings.Contains(jsonlBody, `"allow_no_terminal":true`) || !strings.Contains(jsonlBody, `"k":"v"`) {
+		t.Fatalf("expected allow_no_terminal=true merged into stdin-jsonl item spec, got:\n%s", jsonlBody)
+	}
+
+	// 3. swarm complete --status running --summary and swarm status --text showing PROGRESS.
+	compOut, _, err := runCLI([]string{
+		"swarm", "complete",
+		"--task", "stask_356",
+		"--status", "running",
+		"--summary", "Step 2/4 verified",
+		"--json",
+	}, nil)
+	if err != nil {
+		t.Fatalf("swarm complete --status running: %v", err)
+	}
+	if !strings.Contains(compOut, `"ok": true`) {
+		t.Fatalf("expected ok:true in swarm complete --json, got:\n%s", compOut)
+	}
+
+	statusText, _, err := runCLI([]string{"swarm", "status", "--swarm-id", "swm_356", "--text"}, nil)
+	if err != nil {
+		t.Fatalf("swarm status --text: %v", err)
+	}
+	if !strings.Contains(statusText, "PROGRESS") || !strings.Contains(statusText, "Step 2/4 verified") {
+		t.Fatalf("expected PROGRESS summary in swarm status --text, got:\n%s", statusText)
+	}
+
+	// 4. mail send / mail inbox --json guarantee top-level "ok": true even if server omits it.
+	sendOut, _, err := runCLI([]string{"mail", "send", "--to", "ChatBot", "--kind", "status", "--body", "ping", "--json"}, nil)
+	if err != nil || !strings.Contains(sendOut, `"ok": true`) {
+		t.Fatalf("mail send --json = (%q, %v), want ok:true", sendOut, err)
+	}
+	inboxOut, _, err := runCLI([]string{"mail", "inbox", "--json"}, nil)
+	if err != nil || !strings.Contains(inboxOut, `"ok": true`) {
+		t.Fatalf("mail inbox --json = (%q, %v), want ok:true", inboxOut, err)
+	}
+}

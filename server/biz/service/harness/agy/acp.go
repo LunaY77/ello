@@ -148,11 +148,12 @@ type ACPSessionResult struct {
 
 // ACPClient speaks JSON-RPC 2.0 ACP over a persistent `agy acp` subprocess.
 type ACPClient struct {
-	mp         *core.ManagedProcess
-	rpc        *core.JSONRPCClient
-	procCancel context.CancelFunc
-	rpcTimeout time.Duration
-	stopGrace  time.Duration
+	mp              *core.ManagedProcess
+	rpc             *core.JSONRPCClient
+	procCancel      context.CancelFunc
+	rpcTimeout      time.Duration
+	stopGrace       time.Duration
+	terminalEnabled bool
 
 	mu                       sync.Mutex
 	sinks                    map[string]ACPNotificationHandler
@@ -176,7 +177,7 @@ func NewACPClient(
 	rpcTimeout time.Duration,
 	stopGrace time.Duration,
 ) (*ACPClient, error) {
-	return newACPClientWithArgs(ctx, factory, binary, nil, cwd, env, rpcTimeout, stopGrace)
+	return newACPClientWithCapabilities(ctx, factory, binary, nil, cwd, env, rpcTimeout, stopGrace, true)
 }
 
 func newACPClientWithArgs(
@@ -188,6 +189,20 @@ func newACPClientWithArgs(
 	env []string,
 	rpcTimeout time.Duration,
 	stopGrace time.Duration,
+) (*ACPClient, error) {
+	return newACPClientWithCapabilities(ctx, factory, binary, extraArgs, cwd, env, rpcTimeout, stopGrace, true)
+}
+
+func newACPClientWithCapabilities(
+	ctx context.Context,
+	factory core.CommandFactory,
+	binary string,
+	extraArgs []string,
+	cwd string,
+	env []string,
+	rpcTimeout time.Duration,
+	stopGrace time.Duration,
+	terminalEnabled bool,
 ) (*ACPClient, error) {
 	argv := make([]string, 0, 1+len(extraArgs))
 	argv = append(argv, "acp")
@@ -212,6 +227,7 @@ func newACPClientWithArgs(
 		procCancel:       procCancel,
 		rpcTimeout:       rpcTimeout,
 		stopGrace:        stopGrace,
+		terminalEnabled:  terminalEnabled,
 		sinks:            make(map[string]ACPNotificationHandler),
 		approvalHandlers: make(map[string]core.RPCRequestHandler),
 		earlyBuffer:      make(map[string][]ACPNotification),
@@ -243,7 +259,7 @@ func (c *ACPClient) initialize(ctx context.Context) error {
 		ClientInfo:      clientInfo,
 		ClientCapabilities: acpClientCapabilities{
 			FS:       acpFSCapabilities{ReadTextFile: true, WriteTextFile: true},
-			Terminal: true,
+			Terminal: c.terminalEnabled,
 		},
 	})
 	if err != nil {

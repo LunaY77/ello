@@ -582,16 +582,17 @@ func TestMailboxConcurrentRepliesCoalesceIntoSingleWake(t *testing.T) {
 		}
 	}
 
-	// Verify all 3 replies are marked delivered in bot_messages AND recorded in mailbox_deliveries.
-	var deliveredCnt int64
+	// Verify all 3 replies are marked consumed (with delivered_at and consumed_at)
+	// in bot_messages AND recorded in mailbox_deliveries after scheduler injection.
+	var consumedCnt int64
 	if err := db.ReaderDB.WithContext(ctx).
 		Model(&model.BotMessage{}).
-		Where("id IN ? AND status = ?", replyIDs, string(mailbox.BotMessageStatusDelivered)).
-		Count(&deliveredCnt).Error; err != nil {
-		t.Fatalf("count delivered replies: %v", err)
+		Where("id IN ? AND status = ? AND delivered_at IS NOT NULL AND consumed_at IS NOT NULL", replyIDs, string(mailbox.BotMessageStatusConsumed)).
+		Count(&consumedCnt).Error; err != nil {
+		t.Fatalf("count consumed replies: %v", err)
 	}
-	if deliveredCnt != 3 {
-		t.Fatalf("expected 3 delivered bot_messages rows, got %d", deliveredCnt)
+	if consumedCnt != 3 {
+		t.Fatalf("expected 3 consumed bot_messages rows, got %d", consumedCnt)
 	}
 	var receiptCnt int64
 	if err := db.ReaderDB.WithContext(ctx).
@@ -617,12 +618,12 @@ func TestMailboxSendSelfReportsSwarmCreatedAndRoutingNote(t *testing.T) {
 	}
 	defer mailSvc.Close()
 
-	// 1. First self-send without swarm_id creates a new swarm + isolated delegation session.
+	// 1. First self-send handoff without swarm_id creates a new swarm + isolated delegation session.
 	res1, err := mailSvc.Send(ctx, mailbox.MailSendInput{
 		FromSessionID: self.SessionID,
 		FromBotID:     self.BotID,
 		To:            "self-sender",
-		Kind:          mailbox.BotMessageKindStatus,
+		Kind:          mailbox.BotMessageKindHandoff,
 		Body:          "self checkpoint 1",
 		WakeTarget:    false,
 	})
@@ -642,12 +643,12 @@ func TestMailboxSendSelfReportsSwarmCreatedAndRoutingNote(t *testing.T) {
 		t.Fatalf("expected informative routing_note referencing swarm and session, got %v", res1.RoutingNote)
 	}
 
-	// 2. Second self-send reuses the bound swarm and existing delegation session.
+	// 2. Second self-send handoff reuses the bound swarm and existing delegation session.
 	res2, err := mailSvc.Send(ctx, mailbox.MailSendInput{
 		FromSessionID: self.SessionID,
 		FromBotID:     self.BotID,
 		To:            "self-sender",
-		Kind:          mailbox.BotMessageKindStatus,
+		Kind:          mailbox.BotMessageKindHandoff,
 		Body:          "self checkpoint 2",
 		WakeTarget:    false,
 	})
@@ -736,8 +737,11 @@ func TestMailboxDeliveryDrainsOverflowBeyondBatchCap20(t *testing.T) {
 	if res21.WokeRunID == nil || *res21.WokeRunID != "run_stub_2" {
 		t.Fatalf("expected 21st message woke_run_id=run_stub_2 (batch 2), got %v", res21.WokeRunID)
 	}
-	if res21.Message.Status != mailbox.BotMessageStatusDelivered {
-		t.Fatalf("expected 21st message status=delivered, got %s", res21.Message.Status)
+	if res21.Message.Status != mailbox.BotMessageStatusConsumed {
+		t.Fatalf("expected 21st message status=consumed after scheduler injection, got %s", res21.Message.Status)
+	}
+	if res21.Message.DeliveredAt == nil || res21.Message.ConsumedAt == nil {
+		t.Fatalf("expected delivered_at and consumed_at timestamps on injected 21st message, got %+v", res21.Message)
 	}
 
 	sched.mu.Lock()
@@ -760,19 +764,19 @@ func TestMailboxDeliveryDrainsOverflowBeyondBatchCap20(t *testing.T) {
 		t.Fatalf("expected batch 2 to contain 21st message %s, got:\n%s", res21.Message.ID, batch2Text)
 	}
 
-	var deliveredCnt, receiptCnt int64
+	var consumedCnt, receiptCnt int64
 	if err := db.ReaderDB.WithContext(ctx).Model(&model.BotMessage{}).
-		Where("id IN ? AND status = ?", allIDs, string(mailbox.BotMessageStatusDelivered)).
-		Count(&deliveredCnt).Error; err != nil {
-		t.Fatalf("count delivered: %v", err)
+		Where("id IN ? AND status = ? AND delivered_at IS NOT NULL AND consumed_at IS NOT NULL", allIDs, string(mailbox.BotMessageStatusConsumed)).
+		Count(&consumedCnt).Error; err != nil {
+		t.Fatalf("count consumed: %v", err)
 	}
 	if err := db.ReaderDB.WithContext(ctx).Model(&model.MailboxDelivery{}).
 		Where("session_id = ? AND message_id IN ?", receiver.SessionID, allIDs).
 		Count(&receiptCnt).Error; err != nil {
 		t.Fatalf("count receipts: %v", err)
 	}
-	if deliveredCnt != 21 || receiptCnt != 21 {
-		t.Fatalf("expected all 21 messages delivered & receipted, got delivered=%d receipts=%d", deliveredCnt, receiptCnt)
+	if consumedCnt != 21 || receiptCnt != 21 {
+		t.Fatalf("expected all 21 messages consumed & receipted, got consumed=%d receipts=%d", consumedCnt, receiptCnt)
 	}
 }
 
@@ -903,8 +907,8 @@ func TestMailboxDeliveryLeaderCancelReleasesClaimsAndFollowerTakesOver(t *testin
 			results[0].Message.ID, results[1].Message.ID, gotText)
 	}
 
-	// Verify zero leaked claiming:* rows remain in mailbox_deliveries and both messages are delivered.
-	var leakedClaims, deliveredCnt int64
+	// Verify zero leaked claiming:* rows remain in mailbox_deliveries and both messages are consumed.
+	var leakedClaims, consumedCnt int64
 	if err := db.ReaderDB.WithContext(ctx).Model(&model.MailboxDelivery{}).
 		Where("session_id = ? AND operation_id LIKE ?", coord.SessionID, "claiming:%").
 		Count(&leakedClaims).Error; err != nil {
@@ -914,12 +918,12 @@ func TestMailboxDeliveryLeaderCancelReleasesClaimsAndFollowerTakesOver(t *testin
 		t.Fatalf("expected 0 leaked claiming:* rows, got %d", leakedClaims)
 	}
 	if err := db.ReaderDB.WithContext(ctx).Model(&model.BotMessage{}).
-		Where("id IN ? AND status = ?", []string{results[0].Message.ID, results[1].Message.ID}, string(mailbox.BotMessageStatusDelivered)).
-		Count(&deliveredCnt).Error; err != nil {
-		t.Fatalf("count delivered replies: %v", err)
+		Where("id IN ? AND status = ? AND delivered_at IS NOT NULL AND consumed_at IS NOT NULL", []string{results[0].Message.ID, results[1].Message.ID}, string(mailbox.BotMessageStatusConsumed)).
+		Count(&consumedCnt).Error; err != nil {
+		t.Fatalf("count consumed replies: %v", err)
 	}
-	if deliveredCnt != 2 {
-		t.Fatalf("expected both replies marked delivered after takeover, got %d", deliveredCnt)
+	if consumedCnt != 2 {
+		t.Fatalf("expected both replies marked consumed after takeover, got %d", consumedCnt)
 	}
 }
 
@@ -1083,8 +1087,8 @@ func TestMailboxDeliveryFortyStaleClaimedRowsDoNotStarveFreshMessage(t *testing.
 	if res41.DeliveryDisposition == nil || *res41.DeliveryDisposition != "started" {
 		t.Fatalf("expected M41 disposition=started (not starved), got %v", res41.DeliveryDisposition)
 	}
-	if res41.Message.Status != mailbox.BotMessageStatusDelivered {
-		t.Fatalf("expected M41 status=delivered, got %s", res41.Message.Status)
+	if res41.Message.Status != mailbox.BotMessageStatusConsumed {
+		t.Fatalf("expected M41 status=consumed after scheduler injection, got %s", res41.Message.Status)
 	}
 
 	sched.mu.Lock()

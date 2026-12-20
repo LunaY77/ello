@@ -308,9 +308,12 @@ func projectPortableTurns(records []*daljournal.Record) []portableTurn {
 			}
 		case daljournal.KindSystemNotice:
 			var notice struct {
+				Code string `json:"code"`
 				Text string `json:"text"`
 			}
-			if err := json.Unmarshal(rec.Data, &notice); err == nil && strings.TrimSpace(notice.Text) != "" {
+			if err := json.Unmarshal(rec.Data, &notice); err == nil &&
+				notice.Code != SessionActivityNoticeCode &&
+				strings.TrimSpace(notice.Text) != "" {
 				turns = append(turns, portableTurn{role: "notice", text: strings.TrimSpace(notice.Text)})
 			}
 		}
