@@ -40,7 +40,7 @@ flowchart LR
     Loop --> Sched
     Loop --> Comp
     Builtin --> Sched
-    MCPMgr -->|"mcp__<server>__<tool> 适配注册"| Sched
+    MCPMgr -->|"mcp__{server}__{tool} 适配注册"| Sched
 ```
 
 ### 核心注入接口契约表
@@ -78,27 +78,27 @@ flowchart LR
 ```mermaid
 sequenceDiagram
     autonumber
-    participant Caller as "Agent 装配层"
-    participant Mgr as "mcp.Manager"
-    participant Guard as "proc.TreeGuard / netguard"
-    participant Srv as "外部 MCP Server (stdio / HTTP)"
-    participant Reg as "tool.Registry"
+    participant Caller as Agent 装配层
+    participant Mgr as mcp.Manager
+    participant Guard as proc.TreeGuard / netguard
+    participant Srv as 外部 MCP Server (stdio / HTTP)
+    participant Reg as tool.Registry
 
-    Caller->>Mgr: "Connect(ctx, cfg)"
-    Mgr->>Mgr: "Validate() 校验名称正则(禁 '__') 与 URL SSRF 策略"
-    Mgr->>Mgr: "加锁检查 servers / connecting 防并发重入建连"
-    Mgr->>Guard: "stdio: SanitizeEnv + 启动子进程并 Attach TreeGuard"
-    Mgr->>Srv: "client.Connect(dialCtx, transport) [默认 30s 超时]"
-    Mgr->>Srv: "分页拉取 ListTools()"
-    Srv-->>Mgr: "返回原始工具 Schema 与 Annotations"
-    Mgr->>Mgr: "封装为 mcp__<server>__<tool> (默认不信任远端只读声明)"
-    Caller->>Mgr: "RegisterInto(reg)"
-    Mgr->>Reg: "注册 mcpToolAdapter -> 统一受 tool.Scheduler 与 ApprovalHook 管控"
+    Caller->>Mgr: Connect(ctx, cfg)
+    Mgr->>Mgr: Validate() 校验名称正则(禁 '__') 与 URL SSRF 策略
+    Mgr->>Mgr: 加锁检查 servers / connecting 防并发重入建连
+    Mgr->>Guard: stdio 执行 SanitizeEnv + 启动子进程并 Attach TreeGuard
+    Mgr->>Srv: client.Connect(dialCtx, transport) [默认 30s 超时]
+    Mgr->>Srv: 分页拉取 ListTools()
+    Srv-->>Mgr: 返回原始工具 Schema 与 Annotations
+    Mgr->>Mgr: 封装为 mcp__{server}__{tool} (默认不信任远端只读声明)
+    Caller->>Mgr: RegisterInto(reg)
+    Mgr->>Reg: 注册 mcpToolAdapter -> 统一受 tool.Scheduler 与 ApprovalHook 管控
 
     Note over Caller,Srv: 运行结束或显式断开 Disconnect / Close
-    Caller->>Mgr: "Close(ctx) (幂等)"
-    Mgr->>Srv: "session.Close() + 关闭 stdin/stdout 管道"
-    Mgr->>Guard: "并发 cmd.Wait() + TreeGuard.Terminate(2s 宽限期) 整树清理防僵尸"
+    Caller->>Mgr: Close(ctx) (幂等)
+    Mgr->>Srv: session.Close() + 关闭 stdin/stdout 管道
+    Mgr->>Guard: 并发 cmd.Wait() + TreeGuard.Terminate(2s 宽限期) 整树清理防僵尸
 ```
 
 关键工程与安全不变量：
@@ -148,7 +148,7 @@ flowchart TB
 
     subgraph Precedence["GET /v1/skills 与运行时同名合并优先级（低 -> 高，高优先级覆盖同名低优先级）"]
         direction LR
-        T0["1. builtin\n(内置系统技能根)"] --> T1["2. plugin\n(插件扩展技能根)"] --> T2["3. personal (用户全局)\n~/.ello/skills\n~/.agents/skills\n~/.gemini/config/skills\n~/.claude/skills\n~/.codex/skills"] --> T3["4. bot (Bot 专属)\n~/.ello/bots/<bot_id>/skills"] --> T4["5. project (当前工作区最高优先)\n<worktree>/.ello/skills\n<worktree>/.agents/skills\n<worktree>/.claude/skills\n<worktree>/.codex/skills"]
+        T0["1. builtin\n(内置系统技能根)"] --> T1["2. plugin\n(插件扩展技能根)"] --> T2["3. personal (用户全局)\n~/.ello/skills\n~/.agents/skills\n~/.gemini/config/skills\n~/.claude/skills\n~/.codex/skills"] --> T3["4. bot (Bot 专属)\n~/.ello/bots/{bot_id}/skills"] --> T4["5. project (当前工作区最高优先)\n{worktree}/.ello/skills\n{worktree}/.agents/skills\n{worktree}/.claude/skills\n{worktree}/.codex/skills"]
     end
 ```
 

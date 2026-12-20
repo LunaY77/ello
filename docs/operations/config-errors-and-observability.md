@@ -78,12 +78,16 @@ telemetry:
 
 | 编号段与分域 | 核心错误码 `code` 代表项 | HTTP 状态码 | `retryable` | 触发边界与前端/CLI 标准处理动作 |
 | :--- | :--- | :---: | :---: | :--- |
-| **`400xx / 413xx / 422xx`<br>请求与契约校验** | `INVALID_REQUEST`、`VALIDATION_ERROR`、`PAYLOAD_TOO_LARGE`、`WORKBENCH_PATH_FORBIDDEN` | `400` / `413` / `422` | `false` | `StrictBinder` 检出未知字段、Body 篡改路由参数、参数越界或路径命中软链/Junction；调用方应按提示修正参数 |
-| **`401xx / 403xx`<br>认证、配对与合规红线** | `UNAUTHORIZED`、`MISSING_AUTH`、`PAIRING_CODE_INVALID`、`PAIRING_EXPIRED`、`FORBIDDEN`、`WORK_ITEM_SCOPE_FORBIDDEN`、`HARD_BLOCKED_L3`、`TOS_VIOLATION` | `401` / `403` | `false` | Token/流票据失效、配对码过期、跨 Bot 越权写工作项、受控权限模式下触碰高危拦截或 AGY ToS 熔断；**严禁自动盲目重试** |
-| **`404xx`<br>资源定位** | `RESOURCE_NOT_FOUND`、`NO_BROWSER_PROFILE` | `404` | `false` | 目标会话、节点、工作项、终端或配置档不存在 |
-| **`409xx`<br>并发乐观锁与状态机围栏** | `CONFLICT`、`REVISION_CONFLICT`、`ETAG_CONFLICT`、`DIFF_STALE`、`RUN_ACTIVE`、`NO_RECOVERABLE_RUN`、`STALE_DISPATCH`、`WORKSPACE_CONFLICT`、`IDEMPOTENCY_CONFLICT`、`BROWSER_HANDOFF_ACTIVE`、`BROWSER_EXPECTED_URL_MISMATCH` | `409` | 乐观锁冲突为 `true`；幂等冲突与过期派发为 `false` | `revision` / 文件 `ETag` / Git Hunk 发生并发漂移时刷新最新快照后重试；`STALE_DISPATCH` 表示当前 Worker 已被改派，应立即停止回写 |
-| **`400xx / 409xx`<br>工作项树与工作流规则** | `ITEM_TREE_DEPTH_EXCEEDED`、`ITEM_DEPENDENCY_CYCLE`、`ITEM_HIERARCHY_CYCLE`、`ITEM_DONE_GATE_BLOCKED`、`WORKFLOW_INVALID_SCHEDULE`、`WORKFLOW_CLI_COMPLIANCE_VIOLATION` | `400` / `409` / `422` | `false` | 工作项超过 3 层、存在依赖环、未过 5 道结项门禁（人类可通过 `--force --reason` 审计强关）或定时频率违反订阅 CLI 保护策略 |
-| **`429xx / 500xx / 502xx / 503xx`<br>限流、宿主离线与外部驱动** | `RATE_LIMITED`、`HARNESS_PROCESS_ERROR`、`BROWSER_DRIVER_ERROR`、`DESKTOP_HOST_UNAVAILABLE`、`HOST_DISCONNECTED`（`50305`）、`SERVICE_UNAVAILABLE`、`INTERNAL_ERROR` | `429` / `500` / `502` / `503` | `true`（`INTERNAL_ERROR` 视具体场景） | 服务处于 `DrainState` 停机排水、桌面宿主离线或中途断连（`HOST_DISCONNECTED` 保留已采集的部分脱敏输出）、外部子进程异常；按指数退避重试或提示人工介入 |
+| **`400xx / 413xx / 415xx / 422xx`<br>请求与契约校验** | `INVALID_REQUEST`、`INVALID_PROFILE_ID`、`SYMLINK_NOT_ALLOWED`、`PAYLOAD_TOO_LARGE`、`VISUAL_UNSUPPORTED_MEDIA`、`VALIDATION_ERROR` | `400` / `413` / `415` / `422` | `false` | `StrictBinder` 检出未知字段、Body 篡改路由参数、配置档 ID 非法、体积超限或路径命中软链/Junction；调用方应按提示修正参数 |
+| **`401xx / 403xx`<br>认证、配对、沙箱与合规红线** | `UNAUTHORIZED`、`MISSING_AUTH`、`PAIRING_CODE_INVALID`、`FORBIDDEN`、`WORK_ITEM_SCOPE_FORBIDDEN`、`WORKBENCH_PATH_FORBIDDEN`、`PATH_ACCESS_DENIED`、`HARD_BLOCKED_L3`、`TOS_VIOLATION` | `401` / `403` | `false` | Token/流票据失效、配对码无效或已过期（统一返回 `40103 PAIRING_CODE_INVALID`）、跨 Bot 越权写工作项、工作台路径逃逸沙箱（`40312`）、L3 安全护栏拦截或 AGY ToS 熔断；**严禁自动盲目重试** |
+| **`404xx`<br>资源定位** | `RESOURCE_NOT_FOUND`、`MEMORY_NOT_FOUND`、`SWARM_TARGET_NOT_FOUND` | `404` | `false` | 目标会话、节点、工作项、终端、记忆条目或 Swarm 任务/目标 Bot 不存在 |
+| **`409xx`（可重试）<br>并发乐观锁与活跃互斥** | `REVISION_CONFLICT`、`ETAG_CONFLICT`、`RUN_ACTIVE`、`MEMORY_CONFLICT`、`CONNECTOR_STATE_ERROR`、`WORKFLOW_OVERLAP_SKIPPED` | `409` | `true` | `revision` / 文件 `ETag` / 记忆文件发生并发修改或会话当前已有活跃 Run；刷新最新快照或等待当前 Run 结束后重试 |
+| **`409xx`（不可直接重试）<br>状态机围栏、基线过期与幂等冲突** | `CONFLICT`、`IDEMPOTENCY_CONFLICT`、`DIFF_STALE`（`40925`）、`STALE_DISPATCH`、`WORKSPACE_CONFLICT`、`WORKTREE_DIRTY`、`BROWSER_HANDOFF_ACTIVE`、`BROWSER_EXPECTED_URL_MISMATCH` | `409` | `false` | 同一 `Idempotency-Key` 参数冲突、Diff 基线已陈旧需重新拉取最新工作区改动、`STALE_DISPATCH` 旧 Worker 已被改派或受管标签页正处于人工接力期；禁止用原载荷原样重放 |
+| **`400xx / 409xx / 422xx`<br>工作项树、结项门禁与工作流规则** | `ITEM_TREE_DEPTH_EXCEEDED`、`ITEM_DEPENDENCY_CYCLE`、`ITEM_HIERARCHY_CYCLE`、`WORK_ITEM_GATE_FAILED`（`40916`）、`WORK_ITEM_ILLEGAL_TRANSITION`、`WORKFLOW_INVALID_SCHEDULE`、`WORKFLOW_CLI_COMPLIANCE_VIOLATION` | `400` / `409` / `422` | `false` | 工作项超过 3 层、存在依赖环、未通过结项门禁（`WORK_ITEM_GATE_FAILED`，人类可通过 `--force --reason` 审计强关）或定时频率违反订阅 CLI 保护策略 |
+| **`429xx / 502xx / 503xx / 504xx`<br>限流、排水、宿主离线与瞬态驱动故障** | `RATE_LIMITED`、`HARNESS_QUOTA_EXCEEDED`、`BROWSER_DRIVER_ERROR`、`DELIVERY_FAILED`、`WORKBENCH_PROBE_FAILED`、`SERVICE_UNAVAILABLE`、`SERVER_DRAINING`（`50302`）、`MODEL_UNAVAILABLE`、`DESKTOP_HOST_UNAVAILABLE`、`SEARCH_TIMEOUT` | `429` / `502` / `503` / `504` | `true` | 命中限流/配额、`DrainState` 优雅停机拦截新写入（`503 SERVER_DRAINING`）、目标宿主离线或浏览器驱动瞬态异常；按 `Retry-After` 或指数退避重试 |
+| **`500xx / 502xx`<br>非瞬态内部异常与外部子进程崩溃** | `INTERNAL_ERROR`（`50001`）、`HARNESS_PROCESS_ERROR`（`50203`） | `500` / `502` | `false` | 服务端未预期内部错误或外部 CLI 子进程异常非零退出；不自动盲目重放，保留脱敏诊断信息供用户或编排器决策 |
+
+> **领域局部扩展错误码说明**：除 `server/pkg/errno/codes.go` 集中注册的 96 项主表错误码外，个别领域子包定义了相同 `errno.ErrNo` 结构的协议专有错误码——例如会话崩溃恢复无挂起任务时的 `NO_RECOVERABLE_RUN`（`biz/service/session/scheduler`，HTTP `409`，`retryable: false`），以及远端执行中途节点断连时的 `HOST_DISCONNECTED`（`50305`，`biz/service/hostbridge/protocol`，HTTP `503`，`retryable: true`，保留已回传的脱敏流分片）。
 
 ---
 

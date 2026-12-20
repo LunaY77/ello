@@ -18,7 +18,7 @@ flowchart LR
 
     subgraph Daemon["ello-server 守护进程 (server/biz/app/)"]
         InternalHertz["独立 Internal Agent Bridge Hertz\n默认 127.0.0.1:0 或 0600 unix://\n42 条 /internal/v1/* 路由 · BindModeLoopback"]
-        PublicHertz["公开控制面 Hertz (127.0.0.1:18421)\n154 条 /v1/* 路径 · 0 条 /internal/"]
+        PublicHertz["公开控制面 Hertz (127.0.0.1:18421)\n158 条 /v1/* 路径 / 207 个操作 · 0 条 /internal/"]
         TokStore["RunTokenStore (SHA-256 哈希内存表)\n绑定不可变 {RunID, SessionID, BotID, ProjectID}"]
         Services["受作用域约束的领域服务\n(workitem / memory / mailbox / swarm / workbench / browser)"]
     end
@@ -26,7 +26,7 @@ flowchart LR
     ElloBin -->|"Bearer ert_* + X-Ello-* 作用域头"| InternalHertz
     InternalHertz -->|"VerifyRunToken"| TokStore
     InternalHertz --> Services
-    ElloBin -. "仅探活或显式公开参数时访问" .-> PublicHertz
+    ElloBin -.->|"仅探活或显式公开参数时访问"| PublicHertz
 ```
 
 三项核心隔离不变量：
@@ -63,19 +63,19 @@ flowchart LR
 ```mermaid
 sequenceDiagram
     autonumber
-    participant Sub as "Bot A 子进程 (ello ask --wait / ello mail ask --wait)"
-    participant Bridge as "Internal Agent Bridge Handler"
-    participant Gate as "SlotReleaser (RunScheduler ConcurrencyGate)"
-    participant Target as "人类用户 (ItemDetailView) / 同伴 Bot B"
+    participant Sub as Bot A 子进程 (ello ask --wait / ello mail ask --wait)
+    participant Bridge as Internal Agent Bridge Handler
+    participant Gate as SlotReleaser (RunScheduler ConcurrencyGate)
+    participant Target as 人类用户 (ItemDetailView) / 同伴 Bot B
 
-    Sub->>Bridge: "POST /internal/v1/ask (wait=true) 或 /internal/v1/mail/ask (wait=true)"
-    Bridge->>Bridge: "预先注册 Waiter 通道 + WriteTx 落库提问/邮件"
-    Bridge->>Gate: "ReleaseSlot(ctx, callerScope, waitID)"
-    Note over Gate: Run 状态切为 waiting_for_user / waiting_for_peer\n临时归还当前引擎与全局并发槽 -> 同伴 Bot B 立即获槽启动!
-    Target-->>Bridge: "提交拍板答案 或 Bot B 调用 ello mail reply"
-    Bridge->>Gate: "defer ReacquireSlot(reacquireCtx, callerScope, waitID)"
+    Sub->>Bridge: POST /internal/v1/ask (wait=true) 或 /internal/v1/mail/ask (wait=true)
+    Bridge->>Bridge: 预先注册 Waiter 通道 + WriteTx 落库提问或邮件
+    Bridge->>Gate: ReleaseSlot(ctx, callerScope, waitID)
+    Note over Gate: Run 切为 waiting_for_user 或 waiting_for_peer 并临时归还并发槽，同伴 Bot B 立即获槽启动
+    Target-->>Bridge: 提交拍板答案 或 Bot B 调用 ello mail reply
+    Bridge->>Gate: defer ReacquireSlot(reacquireCtx, callerScope, waitID)
     Note over Gate: 重新获取引擎并发槽并将 Run 状态切回 running
-    Bridge-->>Sub: "200 JSON 返回答案载荷，子进程继续向下执行"
+    Bridge-->>Sub: 200 JSON 返回答案载荷，子进程继续向下执行
 ```
 
 ---

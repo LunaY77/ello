@@ -40,7 +40,7 @@ ello/
 │   └── internal/                   # api（生成客户端）、commands（54 条子命令）、output、transport（HTTP/UDS）
 ├── client/                         # 前端 pnpm 10 工作区（Node >= 22.18.0，推荐 Node 24 LTS）
 │   └── packages/
-│       ├── app/                    # @ello/app：React 19 + Compiler 1.0 渲染层与 6 个扁平 Zustand Store
+│       ├── app/                    # @ello/app：React 19 + Compiler 1.0 渲染层与 7 个扁平 Zustand Store
 │       ├── desktop-contract/       # @ello/desktop-contract：Electron 主进程与渲染层共享 IPC 契约
 │       └── desktop-electron/       # @ello/desktop-electron：Electron 40 主进程壳、自动拉起守护进程与原生视口池
 ├── skills/ello/                    # 官方 ello CLI 技能手册（与 server/biz/service/session/prompt/bundled/ello/ 镜像同步）
@@ -66,7 +66,7 @@ ello/
 
 | 层次 | 技术选型 | 工程用途与约束 |
 | :--- | :--- | :--- |
-| **HTTP / SSE / WS** | CloudWeGo Hertz（强制 `standard.NewTransporter`）、内置 `pkg/protocol/sse`、`adaptor.HertzHandler` + `gorilla/websocket` | 公开 `/v1/*`（154 路径 / 201 操作）、15s `: ping\n\n` 心跳 SSE、3 条双向 WS 与本机 `/internal/v1/*`（42 路由）；全平台禁用 Windows 不兼容的 `netpoll` 与废弃的 `hertz-contrib/websocket` |
+| **HTTP / SSE / WS** | CloudWeGo Hertz（强制 `standard.NewTransporter`）、内置 `pkg/protocol/sse`、`adaptor.HertzHandler` + `gorilla/websocket` | 公开 `/v1/*`（158 路径 / 207 操作）、15s `: ping\n\n` 心跳 SSE、3 条双向 WS 与本机 `/internal/v1/*`（42 路由）；全平台禁用 Windows 不兼容的 `netpoll` 与废弃的 `hertz-contrib/websocket` |
 | **数据库与日志存储** | `gorm.io/gorm` + `gorm.io/gen` + `ncruces/go-sqlite3/gormlite` + `pressly/goose/v3`、JSONL v4 | 零 CGo SQLite WAL 显式 `WriterDB(1)` / `ReaderDB(4)`（严禁 `gorm.io/plugin/dbresolver`）、44 张表、单点 Outbox 与 `os.OpenRoot` 追加式 DAG 会话日志 |
 | **序列化与并发池** | `bytedance/sonic`、`bytedance/gopkg/util/gopool`、`golang.org/x/sync/errgroup` | 高吞吐 JSON 编解码、带全局 Panic 恢复的受管协程池与有界并发编排 |
 | **Agent 内核与扩展** | `openai-go/v3`、`anthropic-sdk-go/v2`、`google.golang.org/genai`、`modelcontextprotocol/go-sdk`、`tiktoken-go` | `server/pkg/agent/` 手写确定性 ReAct 循环、官方 MCP 客户端与离线 Token 估算（严禁黑盒框架 `cloudwego/eino` 或 `cwgo`） |
@@ -77,7 +77,7 @@ ello/
 
 | 层次 | 技术选型 | 工程用途与约束 |
 | :--- | :--- | :--- |
-| **核心视图与状态** | React 19、React Compiler 1.0、React Router 8（`HashRouter`）、TypeScript 5.9、TanStack Query 5、Zustand 5 | 单向数据流组件架构；每主机连接独立 `QueryClient`；本地状态收敛为 6 个扁平 Store（`connection` / `stream-buffer` / `composer-drafts` / `prefs` / `overlays` / `workbench`） |
+| **核心视图与状态** | React 19、React Compiler 1.0、React Router 8（`HashRouter`）、TypeScript 5.9、TanStack Query 5、Zustand 5 | 单向数据流组件架构；每主机连接独立 `QueryClient`；本地状态收敛为 7 个扁平 Store（`connection` / `stream-buffer` / `composer-drafts` / `prefs` / `overlays` / `workbench` / `nav-history`） |
 | **契约与实时流** | `openapi-typescript`、`openapi-fetch`、`eventsource-parser`、Zod 4 | 由 `docs/openapi.json` 直接生成 `schema.d.ts`，消费 Global Delta SSE 与 Per-Session SSE |
 | **样式与专业工作台** | Vite 8、Tailwind CSS 4、Radix UI、Streamdown、TipTap 3、`@xterm/xterm`（WebGL）+ `ghostty-web`、`@pierre/diffs` | Light/Dark 双主题语义 Token、富文本/多模态输入、双渲染器真终端与行级代码差异审阅 |
 | **桌面宿主壳** | Electron 40 + `@ello/desktop-contract` | 自动发现与托管拉起内置 `ello-server`、双 Preload 安全桥、`safeStorage` 凭据加密、`WebContentsView` 6-LRU 原生浏览器视口池与遮挡避让 |
@@ -94,7 +94,7 @@ flowchart LR
     subgraph Contracts["契约生成链（零手工改生成物）"]
         IDLPublic["idl/public/*.proto\n(11 份公开契约)"]
         IDLInternal["idl/internal/*.proto\n(4 份内部契约)"]
-        OpenAPI["docs/openapi.json\n(154 路径 / 201 操作 / 0 /internal/)"]
+        OpenAPI["docs/openapi.json\n(158 路径 / 207 操作 / 0 /internal/)"]
         GoDTO["server/biz/{model,router}/*/routes_gen.go"]
         CLIGen["cli/internal/api/client_gen.go"]
         TSGen["client/.../schema.d.ts"]
@@ -142,7 +142,7 @@ flowchart LR
 | `make check` | 串行执行 `go-check` + `client-check` + `magpie-check` | 全栈或跨模块改动提交前离线总门禁 |
 | `make go-check` | `bash server/script/check_arch.sh` + 双模块 `golangci-lint run ./...` + `CGO_ENABLED=0 go test -count=1 ./...` | 纯 Go 后端与 CLI 架构、静态分析与全量单测门禁 |
 | `make openapi` | `bash server/script/gen_idl.sh` | 修改 `idl/{public,internal}/*.proto` 后幂等重生成 Go 路由/DTO、`docs/openapi.json` 与 `cli/internal/api/` |
-| `bash server/script/gen_dal.sh` | 运行 `server/cmd/gen` | 新增 `server/biz/dal/migrations/*.sql` 后重生成 `server/biz/dal/{model,query}/` |
+| `bash server/script/gen_dal.sh` | 运行 `server/cmd/gen` | 手工更新 `server/biz/dal/model/*.go` 并注册至 `model.AllModels()` 后，重新生成 `server/biz/dal/query/` 强类型查询代码 |
 | `pnpm --dir client --filter @ello/app gen:api` | `openapi-typescript` + Prettier | `docs/openapi.json` 更新后同步生成前端 `src/lib/api/schema.d.ts` |
 | `make build` | `bash server/script/build.sh`（支持 `--stage-electron`） | `CGO_ENABLED=0` 编译 `ello-server`、`ello`、`ello-node`；传 `--stage-electron` 同步内置二进制到 Electron 资源目录 |
 | `make client-check` | `pnpm --dir client` 依次跑 `typecheck`、`lint`、`test` 及 `@ello/desktop-electron`、`@ello/app` 生产构建 | 纯前端与桌面壳层质量门禁 |

@@ -11,7 +11,7 @@
 ### 1.1 双轨鉴权与通道作用域绑定
 
 1. **渲染层短票据通道（`POST /v1/auth/stream-ticket`）**：
-   - 客户端先用 `Authorization: Bearer <token>` 换取带 `channel` 作用域（`events`、`session`、`terminal`）的短票据 `stk_<random>`；
+   - 客户端先用 `Authorization: Bearer <token>` 换取带 `channel` 作用域（`events`、`session`、`terminal`、`host_bridge`）的短票据 `stk_<random>`；
    - **硬性不变量**：有效期严格 **`30 秒`**，进程内有界容量（满时 FIFO 淘汰最旧未消费票据），**建连握手时原子校验 `channel` 并立即销毁，单次有效绝不可重放**；
    - 随后携带 `?ticket=stk_...` 发起 SSE 或 WebSocket 建连。
 2. **原生头直连通道（CLI / Electron 主进程 / `ello-node`）**：
@@ -64,26 +64,26 @@ data: {"event":"resync_required","reason":"cursor_evicted","requested_seq":120,"
 ```mermaid
 sequenceDiagram
     autonumber
-    participant UI as "前端 ChangeSyncBridge"
-    participant Hertz as "公开 Hertz (/v1/auth, /v1/events)"
-    participant Bus as "realtime.GlobalEventBus (1024 环)"
-    participant Reader as "SQLite ReaderDB (change_events)"
+    participant UI as 前端 ChangeSyncBridge
+    participant Hertz as 公开 Hertz (/v1/auth, /v1/events)
+    participant Bus as realtime.GlobalEventBus (1024 环)
+    participant Reader as SQLite ReaderDB (change_events)
 
-    UI->>Hertz: "POST /v1/auth/stream-ticket {channel: 'events'}"
-    Hertz-->>UI: "200 {ticket: 'stk_...', expires_at}"
-    UI->>Bus: "GET /v1/events/stream?ticket=stk_... (Header Last-Event-ID: 1050)"
+    UI->>Hertz: POST /v1/auth/stream-ticket (channel=events)
+    Hertz-->>UI: 200 返回短票据 stk_... 与 expires_at
+    UI->>Bus: GET /v1/events/stream?ticket=stk_... (携带 Last-Event-ID 1050)
 
     alt 1050 位于内存 1024 环形窗口内
-        Bus-->>UI: "顺序重放 1051..latest_seq + 实时增量 + 每 15s ': ping\\n\\n'"
+        Bus-->>UI: 顺序重放 1051..latest_seq + 实时增量 + 每 15s 发送 ping 注释帧
     else cursor_evicted / cursor_ahead / invalid_cursor / slow_consumer
-        Bus-->>UI: "event: resync_required (无 id: 行)"
-        UI->>Hertz: "GET /v1/events/changes?after=1050&limit=200"
-        Hertz->>Reader: "免锁 WAL 快照分页读取"
-        Reader-->>UI: "{items, latest_seq, has_more, resync_required}"
+        Bus-->>UI: 下发 resync_required 事件帧 (不含 id 行)
+        UI->>Hertz: GET /v1/events/changes?after=1050&limit=200
+        Hertz->>Reader: 免锁 WAL 快照分页读取
+        Reader-->>UI: 返回 items, latest_seq, has_more, resync_required
         alt 数据库仍保留完整区间 (resync_required == false)
-            UI->>UI: "按 seq 幂等推进 TanStack Query 缓存"
+            UI->>UI: 按 seq 幂等推进 TanStack Query 缓存
         else 早期变更已归档清理 (resync_required == true)
-            UI->>Hertz: "GET /v1/bootstrap 全量刷新基础状态"
+            UI->>Hertz: GET /v1/bootstrap 全量刷新基础状态
         end
     end
 ```
@@ -159,29 +159,29 @@ sequenceDiagram
 ```mermaid
 sequenceDiagram
     autonumber
-    participant TermUI as "前端 TerminalTab (xterm.js / ghostty-web)"
-    participant GW as "PTYWSGateway (/v1/terminals/:tid/ws)"
-    participant PTY as "workspacert/terminal & pkg/pty"
+    participant TermUI as 前端 TerminalTab (xterm.js / ghostty-web)
+    participant GW as PTYWSGateway (/v1/terminals/:tid/ws)
+    participant PTY as workspacert/terminal & pkg/pty
 
-    TermUI->>GW: "WS 升级握手 (?ticket=stk_... channel='terminal' 或 Bearer)"
+    TermUI->>GW: WS 升级握手 (?ticket=stk_... channel=terminal 或 Bearer)
     Note over GW: 认证失败关 4401 · execution_node 角色关 4403 · 终端不存在关 4404
-    GW->>PTY: "AttachClient() + Subscribe() 获取环形历史快照"
+    GW->>PTY: AttachClient() + Subscribe() 获取环形历史快照
     loop 按 16 KiB 分块发送
-        GW-->>TermUI: "[Binary Frame] 历史终端字节流重放"
+        GW-->>TermUI: [Binary Frame] 历史终端字节流重放
     end
-    GW-->>TermUI: "[Text JSON] {\"type\":\"replay_done\",\"terminal_id\":\"term_...\",\"cols\":120,\"rows\":36,\"status\":\"running\"}"
-    GW-->>TermUI: "[Text JSON] {\"type\":\"process\",\"active\":true,\"label\":\"pnpm dev\"}"
+    GW-->>TermUI: [Text JSON] type=replay_done (terminal_id, cols=120, rows=36, status=running)
+    GW-->>TermUI: [Text JSON] type=process (active=true, label=pnpm dev)
 
     par 双向全双工循环 (每 30s WS Ping / 10s Pong 超时 · 入站上限 256 KiB)
-        TermUI->>GW: "[Binary / 纯文本] 或 JSON {\"type\":\"input\"|\"resize\"|\"signal\"|\"ping\"}"
-        GW->>PTY: "Write / Resize(cols,rows) / SendSignal(SIGINT...)"
+        TermUI->>GW: [Binary 或纯文本] 或 JSON 控制帧 (type=input | resize | signal | ping)
+        GW->>PTY: Write / Resize(cols, rows) / SendSignal(SIGINT...)
     and 实时输出与 250ms 前台进程状态感知
-        PTY-->>GW: "stdout/stderr 流 & 前台子进程变化"
-        GW-->>TermUI: "[Binary Frame] 实时输出 / [Text JSON] {\"type\":\"process\",...}"
+        PTY-->>GW: stdout/stderr 流与前台子进程变化
+        GW-->>TermUI: [Binary Frame] 实时输出 或 [Text JSON] type=process
     end
 
-    PTY-->>GW: "进程退出 (ExitCode)"
-    GW-->>TermUI: "[Text JSON] {\"type\":\"exit\",\"code\":0}"
+    PTY-->>GW: 进程退出 (ExitCode)
+    GW-->>TermUI: [Text JSON] type=exit (code=0)
     Note over GW,TermUI: 发送 1000 Close 控制帧 + 40ms 有界排空对端帧防 Windows TCP RST 丢包
 ```
 

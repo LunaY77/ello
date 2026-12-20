@@ -73,27 +73,27 @@ Antigravity 适配器通过持久化 **`agy acp`** 子进程运行 ACP v1（JSON
 ```mermaid
 sequenceDiagram
     autonumber
-    participant Sched as "Session Scheduler"
-    participant Pool as "agy.ACPPool"
-    participant Proc as "agy acp 子进程 (ACP v1)"
-    participant Guard as "Permission / Inbox & CircuitBreaker"
+    participant Sched as Session Scheduler
+    participant Pool as agy.ACPPool
+    participant Proc as agy acp 子进程 (ACP v1)
+    participant Guard as Permission / Inbox & CircuitBreaker
 
-    Sched->>Pool: "租借或冷启动拉起 agy acp (剥离非官方代理/BaseURL 变量)"
-    Pool->>Proc: "initialize {protocolVersion: 1, clientInfo: {name: 'ello'}}"
-    Proc-->>Pool: "返回 capabilities (检测原生 systemPrompt 支持)"
-    Sched->>Proc: "session/new -> 获取 sessionId、AvailableModels 与 ConfigOptions"
-    Sched->>Pool: "RegisterSessionRoutes(sessionId) 冲刷最多 256 帧早期缓冲通知"
-    Sched->>Proc: "session/prompt (携带输入与模型/思考档位配置)"
+    Sched->>Pool: 租借或冷启动拉起 agy acp (剥离非官方代理与 BaseURL 变量)
+    Pool->>Proc: initialize (protocolVersion=1, clientInfo.name=ello)
+    Proc-->>Pool: 返回 capabilities (检测原生 systemPrompt 支持)
+    Sched->>Proc: session/new 获取 sessionId, AvailableModels 与 ConfigOptions
+    Sched->>Pool: RegisterSessionRoutes(sessionId) 冲刷最多 256 帧早期缓冲通知
+    Sched->>Proc: session/prompt (携带输入与模型及思考档位配置)
 
     loop ACP 流式交互
-        Proc-->>Sched: "session/update 通知 (正文 / 推理 / 工具状态)"
+        Proc-->>Sched: session/update 通知 (正文 / 推理 / 工具状态)
         opt 子进程发起服务端工具审批 RPC
-            Proc->>Guard: "严格按 sessionId 路由 (无注册处理器直接回 -32602 拒绝)"
-            Guard-->>Proc: "返回允许 / 会话级允许 / 拒绝决议"
+            Proc->>Guard: 严格按 sessionId 路由 (无注册处理器直接回 -32602 拒绝)
+            Guard-->>Proc: 返回允许 / 会话级允许 / 拒绝决议
         end
     end
-    Proc-->>Sched: "session/prompt 终态结果 + ACPUsageData"
-    Sched->>Pool: "defer 解绑会话路由并归还/回收句柄"
+    Proc-->>Sched: session/prompt 终态结果 + ACPUsageData
+    Sched->>Pool: defer 解绑会话路由并归还或回收句柄
 ```
 
 **AGY 不可绕过的四条编译期 ToS 合规护栏**：
@@ -119,25 +119,28 @@ sequenceDiagram
 
 ## 5. `session_harness_threads` 同会话跨引擎增量同步
 
-用户在同一条会话中可以先让 `claude` 设计方案，切到 `codex` 改代码，再切回 `claude` 做复核。由于各外部 CLI 各自维护私有会话存储，而厂商加密推理块（如 Anthropic/OpenAI `encrypted_content`）又不能跨厂商混传，Ello 通过 SQLite `session_harness_threads` 表按 `(session_id, harness_id)` 维护双向位点：
+用户在同一条会话中可以先让 `claude` 设计方案，切到 `codex` 改代码，再切回 `claude` 做复核。由于各外部 CLI 各自维护私有会话存储，而厂商加密推理块（如 Anthropic/OpenAI `encrypted_content`）又不能跨厂商混传，Ello 通过 `sessions` 表当前活跃线程引用（`harness_ref` / `harness_ref_stale`）与 SQLite `session_harness_threads` 表按 `(session_id, harness_id)` 记录的 **`native_ref`** 及 **`synced_up_to_node_id`** 节点锚点协同同步：
 
 ```mermaid
 flowchart TD
-    Start["准备在 Session S 上用引擎 H 启动新 Run"] --> Lookup{"查询 session_harness_threads\n是否存在 (S, H) 且未标 stale?"}
+    Start["准备在 Session S 上用目标引擎 H 启动新 Run"] --> SameHarness{"是否连续使用同一引擎 H\n且 harness_ref_stale == 0?"}
 
-    Lookup -- "不存在 或 harness_ref_stale == 1\n(首次切入 H / 刚执行非原生 Rewind 或 Compact)" --> FullHandoff["从 JSONL v4 活跃分支编译结构化交接摘要\n(剥离其他引擎私有加密推理块)"]
-    FullHandoff --> NewThread["不传旧 HarnessRef -> H 创建全新原生线程 T_new"]
-    NewThread --> SaveNew["Run 结束后更新 (S, H):\nthread_id = T_new, last_synced_seq = latest_seq"]
+    SameHarness -- "是 (未发生引擎切换或非原生倒流)" --> DirectResume["直接传 sessions.harness_ref\n零额外提示词开销原生续接 (100% 命中上游缓存)"]
 
-    Lookup -- "存在有效原生线程 T_old" --> CheckGap{"当前会话 latest_seq >\n记录的 last_synced_seq?"}
-    CheckGap -- "否 (连续使用同一引擎 H)" --> DirectResume["直接传 HarnessRef = T_old\n零额外提示词开销原生续接 (100% 命中上游缓存)"]
-    CheckGap -- "是 (中途曾切去其他引擎跑过 K 轮)" --> DeltaSync["从 JSONL v4 仅提取 seq > last_synced_seq 的增量对话轮次\n组装轻量增量交接前缀 + 本轮新输入"]
-    DeltaSync --> ResumeWithDelta["传 HarnessRef = T_old 续接原线程并补齐缺失上下文"]
-    DirectResume --> SaveNew
-    ResumeWithDelta --> SaveNew
+    SameHarness -- "否 (执行跨引擎切换 -> 查询 session_harness_threads)" --> Lookup{"是否存在 (S, H) 的有效 native_ref\n且 synced_up_to_node_id 位于当前活跃分支?"}
+
+    Lookup -- "不存在 或 锚点节点不在当前活跃分支\n(首次切入 H / 发生过非原生 Rewind 或 Compact)" --> FullHandoff["CompileHandoffPack 编译当前活跃分支全量交接包\n(剥离其他引擎私有加密推理块)"]
+    FullHandoff --> NewThread["不传旧 native_ref -> H 创建全新原生线程 R_new"]
+
+    Lookup -- "存在且在活跃分支定位到锚点 synced_up_to_node_id" --> DeltaSync["从 JSONL v4 活跃分支切片 synced_up_to_node_id 之后的增量节点\nCompileHandoffPack 组装轻量增量交接前缀 + 本轮新输入"]
+    DeltaSync --> ResumeWithDelta["传 native_ref 续接原外部线程并补齐跨引擎期间的增量上下文"]
+
+    DirectResume --> SaveAnchor["切换或本轮完成后原子更新 (S, H):\nnative_ref 与 synced_up_to_node_id = active_head_node_id"]
+    NewThread --> SaveAnchor
+    ResumeWithDelta --> SaveAnchor
 ```
 
 三条同步一致性不变量：
-1. **跨厂商推理块净室隔离**：跨引擎编译全量或增量交接包时，只提取用户/助手可见文本、结构化代码/图片输入摘要与工具结果结论，自动剥离厂商专有 `encrypted_content` 签名块，杜绝跨模型协议报错。
-2. **时光倒流与压缩自动失效对齐**：当会话发生 `Rewind` 时，支持原生任意节点回滚的引擎（Codex `thread/rollback`）直接同步回退外部线程；不支持任意节点回滚的外部引擎（Claude / AGY）自动置位 `harness_ref_stale = 1`，下一轮启动时自动新建外部线程并注入倒流点之前的历史摘要无缝续接，绝不出现“界面已倒流但外部模型仍记得旧对话”或“前文全部失忆”的分裂现象。
-3. **原子位点推进**：`last_synced_seq` 仅在该轮外部引擎成功建立或续接线程并落盘本轮节点后推进，中途启动失败不会污染原有同步位点。
+1. **跨厂商推理块净室隔离**：跨引擎调用 `sessionjournal.CompileHandoffPack` 编译全量或增量交接包时，只提取用户/助手可见文本、结构化代码/图片输入摘要与工具结果结论，自动剥离厂商专有 `encrypted_content` 签名块，杜绝跨模型协议报错。
+2. **时光倒流与压缩自动失效对齐**：当会话发生 `Rewind` 时，支持原生任意节点回滚的引擎（Codex `thread/rollback`）直接同步回退外部线程；不支持任意节点回滚的外部引擎（Claude / AGY）自动置位 `harness_ref_stale = 1`（或切换回该引擎时检测到旧 `synced_up_to_node_id` 已不在当前活跃分支祖先链上），下一轮启动时自动新建外部线程并注入倒流点之前的历史交接包无缝续接，绝不出现“界面已倒流但外部模型仍记得旧对话”或“前文全部失忆”的分裂现象。
+3. **原子节点锚点推进**：切换走原引擎时，在同一 `WriteTx` 内将原引擎的 `(native_ref, synced_up_to_node_id)` 保存进 `session_harness_threads`；目标引擎新轮次成功落盘节点后再推进最新位点，中途启动失败不会污染原有同步锚点。

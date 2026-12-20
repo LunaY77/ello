@@ -32,24 +32,24 @@
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Initializing : "app.New(ctx, opts)"
-    Initializing --> Recovering : "YAML/Env 校验 + 0600 凭据就绪 + DBPair goose 迁移 + 11 域 DI 装配"
-    Initializing --> Failed : "配置非法 / 外键校验失败 / 端口监听拒绝 -> 逆序释放已建句柄"
+    [*] --> Initializing: app.New(ctx, opts)
+    Initializing --> Recovering: YAML/Env 校验 + 0600 凭据就绪 + DBPair goose 迁移 + 11 域 DI 装配
+    Initializing --> Failed: 配置非法 / 外键校验失败 / 端口监听拒绝 -> 逆序释放已建句柄
 
-    Recovering --> StartingListeners : "EnsureBundledSkills + RecoverOnStartup() 对齐遗留 Run 与队列"
-    StartingListeners --> Serving : "公开 Hertz 与 Internal Bridge 双监听 Dial 探活通过\n原子发布 ~/.ello/run/server.json 与 --ready-file"
+    Recovering --> StartingListeners: EnsureBundledSkills + RecoverOnStartup() 对齐遗留 Run 与队列
+    StartingListeners --> Serving: 双监听 Dial 探活通过并原子发布 ~/.ello/run/server.json 与 --ready-file
 
-    Serving --> Draining : "收到 SIGINT / SIGTERM 或监听异常退出 (5s 有界停机上下文)"
-    Draining --> ClosingRealtime : "1. DrainState.SetDraining(true) -> 新写请求立即拒为 503"
-    ClosingRealtime --> ReclaimingSubsystems : "2. 取消全部 Global/Session SSE 流\nwsShutdownTracker + PTYWS + HostBridge 一次性发 1001 关闭帧并 WaitGroup 等待"
-    ReclaimingSubsystems --> PersistingFlush : "3. 校验 PID 清理 run/server.json\n停工作流/邮箱/连接器/无头浏览器/租约/PTY/Watcher/引擎 + 清空 RunTokenStore"
-    PersistingFlush --> Stopped : "4. 关闭 ReaderDB 与 WriterDB -> Flush OpenTelemetry Spans"
+    Serving --> Draining: 收到 SIGINT / SIGTERM 或监听异常退出 (5s 有界停机上下文)
+    Draining --> ClosingRealtime: 1. DrainState.SetDraining(true) 拦截新写请求返回 503 SERVER_DRAINING
+    ClosingRealtime --> ReclaimingSubsystems: 2. 取消全部 SSE 流，三路 WS 网关一次性发 1001 关闭帧并 WaitGroup 等待
+    ReclaimingSubsystems --> PersistingFlush: 3. 核验 PID 清理 run/server.json，停工作流/连接器/租约/PTY/引擎并清空 RunTokenStore
+    PersistingFlush --> Stopped: 4. 关闭 ReaderDB 与 WriterDB -> Flush OpenTelemetry Spans
     Stopped --> [*]
 ```
 
 ### 无轮询停机四项并发不变量（`server/biz/app/`）
 
-1. **写流量前置挡板（`DrainState`）**：`Shutdown` 第一步原子置位 `Drain.SetDraining(true)`。控制面写路由中间件检测到排水态后立即返回 `503 SERVICE_UNAVAILABLE`，确保后续连接排空与进程树回收期间不再产生新的数据库变更或子进程派生。
+1. **写流量前置挡板（`DrainState`）**：`Shutdown` 第一步原子置位 `Drain.SetDraining(true)`。控制面写路由中间件检测到排水态后立即返回 **`503 SERVER_DRAINING`（`50302`）**，确保后续连接排空与进程树回收期间不再产生新的数据库变更或子进程派生。
 2. **零轮询 WebSocket 排空（`wsShutdownTracker`）**：通过 `atomic.Bool` 同步拦截所有新握手（含正处于认证中途的升级请求，直接回 `1001 Going Away`），调用 `Hub.CloseAllWS(1001)`、`PTYWSGateway.Shutdown` 与 `HostBridge.Close` 在锁外一次性广播关闭控制帧，并直接阻塞在 `sync.WaitGroup` 与停机 `ctx.Done()` 上，**全链路零 `time.Sleep` / 零轮询定时器**。
 3. **防误删服务发现文件**：`cleanupServerDiscoveryFile` 在 `os.OpenRoot` 沙箱内读取 `~/.ello/run/server.json`（限长 `4096` 字节并拒绝软链/非常规文件），**仅当文件内记录的 `pid == os.Getpid()` 时才执行删除**，绝不误删新拉起的守护进程实例。
 4. **`sync.Once` 幂等兜底**：`cleanupResources` 由 `shutdownOnce` 保护，无论是正常信号退出还是启动中途某个监听器绑定失败触发回滚，所有子进程组（POSIX `PGID` / Windows Job Object）、UDS 套接字文件与数据库连接池均保证且仅被释放一次。

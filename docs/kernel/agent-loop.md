@@ -29,30 +29,30 @@
 
 ```mermaid
 stateDiagram-v2
-    [*] --> TurnCheck : "Engine.Run(ctx, state, userInput)"
-    TurnCheck --> Cancelled : "ctx 已取消 -> ErrKindCancelled"
-    TurnCheck --> LimitTripped : "超出 MaxTurns / MaxTokens / Timeout"
-    TurnCheck --> PreCompact : "排空 state.Steer 转向队列"
+    [*] --> TurnCheck: Engine.Run(ctx, state, userInput)
+    TurnCheck --> Cancelled: ctx 已取消 (ErrKindCancelled)
+    TurnCheck --> LimitTripped: 超出 MaxTurns / MaxTokens / Timeout
+    TurnCheck --> PreCompact: 排空 state.Steer 转向队列
 
-    PreCompact --> StreamModel : "Compactor.MaybeCompact (未超限 / 已裁剪 / 已压缩)"
-    PreCompact --> LoopTripped : "连续压缩无实质工具进展 -> ErrKindLoopDetected"
+    PreCompact --> StreamModel: Compactor.MaybeCompact (未超限 / 已裁剪 / 已压缩)
+    PreCompact --> LoopTripped: 连续压缩无实质工具进展 (ErrKindLoopDetected)
 
-    StreamModel --> ReactiveCompact : "上游返回 ErrKindContextOverflow (<= 2 次)"
-    ReactiveCompact --> StreamModel : "被动摘要压缩成功 -> 重建视图重发"
-    StreamModel --> Failed : "不可重试错误 或 双预算耗尽"
+    StreamModel --> ReactiveCompact: 上游返回 ErrKindContextOverflow (<= 2 次)
+    ReactiveCompact --> StreamModel: 被动摘要压缩成功并重建视图重发
+    StreamModel --> Failed: 不可重试错误或双预算耗尽
 
-    StreamModel --> TruncatedToolRecovery : "StopReason == max_output_tokens 且工具 JSON 残缺"
-    TruncatedToolRecovery --> TurnCheck : "丢弃残缺帧 + 注入 <system-reminder> 分块提示 (<= 2 次)"
-    TruncatedToolRecovery --> Failed : "超过 2 次仍截断 -> ErrKindIncompleteResponse"
+    StreamModel --> TruncatedToolRecovery: StopReason == max_output_tokens 且工具 JSON 残缺
+    TruncatedToolRecovery --> TurnCheck: 丢弃残缺帧并注入 system-reminder 分块提示 (<= 2 次)
+    TruncatedToolRecovery --> Failed: 超过 2 次仍截断 (ErrKindIncompleteResponse)
 
-    StreamModel --> DispatchTools : "模型产出合法 ToolCalls"
-    DispatchTools --> LoopTripped : "LoopGuard 判定 Trip (重复>=5 / 连败>=7 / 乒乓未解)"
-    DispatchTools --> TurnCheck : "1:1 写入 Tool 结果 (+ 可选 LoopGuard Nudge 纠偏提醒)"
+    StreamModel --> DispatchTools: 模型产出合法 ToolCalls
+    DispatchTools --> LoopTripped: LoopGuard 判定 Trip (重复>=5 / 连败>=7 / 乒乓未解)
+    DispatchTools --> TurnCheck: 1对1 写入 Tool 结果 (+ 可选 LoopGuard Nudge 纠偏提醒)
 
-    StreamModel --> AutoContinue : "无工具调用，但命中截断续写(<=2) / 纯推理空输出重试(<=1) / 新 Steer 到达"
-    AutoContinue --> TurnCheck : "追加提醒或排空 Steer 进入下一轮"
+    StreamModel --> AutoContinue: 无工具调用，命中截断续写(<=2) / 纯推理空输出重试(<=1) / 新 Steer
+    AutoContinue --> TurnCheck: 追加提醒或排空 Steer 进入下一轮
 
-    StreamModel --> Completed : "无工具调用且正常结束 (StopReason == end_turn)"
+    StreamModel --> Completed: 无工具调用且正常结束 (StopReason == end_turn)
     Completed --> [*]
     Failed --> [*]
     Cancelled --> [*]
@@ -109,32 +109,32 @@ OpenAI、Anthropic 与 Gemini 协议均强制要求：**一条 `assistant` 消�
 ```mermaid
 sequenceDiagram
     autonumber
-    participant Engine as "loop.Engine"
-    participant Round as "tool.Round (1:1 配对容器)"
-    participant Sched as "tool.Scheduler"
-    participant Pool as "gopool.CtxGo (readSem <= 8)"
-    participant Hook as "agent.ApprovalHook"
+    participant Engine as loop.Engine
+    participant Round as tool.Round (1对1 配对容器)
+    participant Sched as tool.Scheduler
+    participant Pool as gopool.CtxGo (readSem <= 8)
+    participant Hook as agent.ApprovalHook
 
-    Engine->>Round: "NewRound(calls) 复制原始调用顺序"
-    Engine->>Sched: "Run(ctx, round, hooks)"
-    Sched->>Sched: "partitionBatches：相邻只读安全工具合批 / 有副作用工具独立成单条屏障"
+    Engine->>Round: NewRound(calls) 复制原始调用顺序
+    Engine->>Sched: Run(ctx, round, hooks)
+    Sched->>Sched: partitionBatches 相邻只读安全工具合批 / 有副作用工具独立成单条屏障
 
     loop 按批次顺序推进
         alt 只读并发批次 (len > 1)
-            Sched->>Pool: "并发派发 (受 readSem 信号量限流)"
-            Pool->>Hook: "可选审批校验"
-            Pool->>Round: "Settle(call, msg)"
+            Sched->>Pool: 并发派发 (受 readSem 信号量限流)
+            Pool->>Hook: 可选审批校验
+            Pool->>Round: Settle(call, msg)
         else 有副作用或非并发工具 (单条串行屏障)
             Note over Sched: 等待前序只读批次 wg.Wait() 全部落定
-            Sched->>Hook: "Approve(ctx, req) -> Allow / Modify / Deny"
-            Sched->>Sched: "若实现 PathTargeter 则获取规范路径级互斥锁"
-            Sched->>Round: "执行带 Timeout 的 Execute -> Settle(call, msg)"
+            Sched->>Hook: Approve(ctx, req) -> Allow / Modify / Deny
+            Sched->>Sched: 若实现 PathTargeter 则获取规范路径级互斥锁
+            Sched->>Round: 执行带 Timeout 的 Execute -> Settle(call, msg)
         end
     end
 
-    Engine->>Round: "round.Results()"
-    Note over Round: 按原始 Calls 顺序输出；任何因 ctx 取消未 Settle 的调用自动补齐 ErrKindCancelled 失败消息
-    Round-->>Engine: "返回严格等长、顺序 1:1 对齐的 []agent.Message"
+    Engine->>Round: round.Results()
+    Note over Round: 按原始 Calls 顺序输出，未 Settle 调用自动补齐 ErrKindCancelled 失败消息
+    Round-->>Engine: 返回严格等长且顺序 1对1 对齐的 []agent.Message
 ```
 
 - **三态工具结果语义（`agent.ToolOutcome`）**：

@@ -27,7 +27,7 @@ Ello 采用 **「无头状态内核（`ello-server`） + 零依赖对等命令�
 ```mermaid
 flowchart TB
     subgraph Client["表现层：桌面端与 Web（client/）"]
-        App["@ello/app\n(React 19 + Compiler 1.0 + TanStack Query 5 + 6 Zustand Stores)"]
+        App["@ello/app\n(React 19 + Compiler 1.0 + TanStack Query 5 + 7 Zustand Stores)"]
         Contract["@ello/desktop-contract\n(双 Preload 强类型 IPC 契约)"]
         Desktop["@ello/desktop-electron\n(Electron 40 主进程 / 托管拉起 ello-server / WebContentsView 6-LRU / safeStorage)"]
         Desktop --- Contract
@@ -44,14 +44,14 @@ flowchart TB
     end
 
     subgraph Server["控制面守护进程：ello-server（server/）"]
-        PublicHertz["公开控制面 Hertz\n(standard.NewTransporter · 默认 127.0.0.1:18421 · /v1/* 154 路径 · SSE / WS)"]
+        PublicHertz["公开控制面 Hertz\n(standard.NewTransporter · 默认 127.0.0.1:18421 · /v1/* 158 路径 / 207 操作 · SSE / WS)"]
         InternalHertz["本机 Internal Agent Bridge\n(独立 Hertz · 127.0.0.1:0 或 0600 UDS · /internal/v1/* 42 条路由)"]
         AppRoot["server/biz/app 组合根\n(构造器 DI · DrainState 停机 · RunTokenStore)"]
         Services["11 个领域服务（server/biz/service/）\n(auth / automation / bot / connector / harness / hostbridge / orchestrate / permission / session / workspace / workspacert)"]
         Harnesses["4 大执行引擎（biz/service/harness/）\n(native / claude / codex / agy)"]
         AgentPkg["领域无关 Agent 工具箱（server/pkg/agent/）\n(loop / provider / tool / builtin 17 工具 / compaction / mcp / skill)"]
         DAL[("SQLite WAL 显式双池（server/biz/dal/）\nWriterDB(1) + ReaderDB(4) · 44 张表 · goose · ChangeEvent Outbox")]
-        JSONL[("会话 DAG 正文（server/biz/dal/journal/）\n~/.ello/sessions/<session_id>.v4.jsonl")]
+        JSONL[("会话 DAG 正文（server/biz/dal/journal/）\n~/.ello/sessions/{session_id}.v4.jsonl")]
         Obs["log/slog + SecretRedactor + OpenTelemetry / Langfuse v4"]
 
         PublicHertz --> AppRoot
@@ -217,27 +217,27 @@ erDiagram
 ```mermaid
 sequenceDiagram
     autonumber
-    participant CLI as "cmd/ello-server"
-    participant App as "biz/app.New & Serve"
-    participant DB as "dal.DBPair (SQLite WAL)"
-    participant Sched as "session/scheduler"
-    participant Listeners as "Public Hertz & Internal Bridge"
+    participant CLI as cmd/ello-server
+    participant App as biz/app.New & Serve
+    participant DB as dal.DBPair (SQLite WAL)
+    participant Sched as session/scheduler
+    participant Listeners as Public Hertz & Internal Bridge
 
-    CLI->>App: "加载 YAML + Env + Flags 校验配置"
-    App->>App: "初始化 SecretRedactor / gopool PanicHandler / OTel Tracer"
-    App->>App: "原子加载或签发 api.token、connector.key、server_identity.json"
-    App->>DB: "Open WriterDB(1) + ReaderDB(4) -> goose 迁移 -> PRAGMA foreign_key_check"
-    App->>App: "构造 11 域 Service/Handler + 注册 SetOnCommittedChange + 释放内置 skills/ello"
-    App->>Sched: "RecoverOnStartup()：未完结 Run 标 interrupted、恢复可重试 Swarm 派发、排空空闲队列"
-    App->>Listeners: "并发启动 18421 公开监听与 127.0.0.1:0 内部桥接监听"
-    Listeners-->>App: "双监听 Dial 探活通过"
-    App->>App: "原子发布 ~/.ello/run/server.json 与 --ready-file"
+    CLI->>App: 加载 YAML + Env + Flags 校验配置
+    App->>App: 初始化 SecretRedactor / gopool PanicHandler / OTel Tracer
+    App->>App: 原子加载或签发 api.token、connector.key、server_identity.json
+    App->>DB: Open WriterDB(1) + ReaderDB(4) -> goose 迁移 -> PRAGMA foreign_key_check
+    App->>App: 构造 11 域 Service/Handler + 注册 SetOnCommittedChange + 释放内置 skills/ello
+    App->>Sched: RecoverOnStartup()：未完结 Run 标 interrupted、恢复可重试 Swarm 派发、排空空闲队列
+    App->>Listeners: 并发启动 18421 公开监听与 127.0.0.1:0 内部桥接监听
+    Listeners-->>App: 双监听 Dial 探活通过
+    App->>App: 原子发布 ~/.ello/run/server.json 与 --ready-file
     Note over App,Listeners: 正常运行期（接收 HTTP / SSE / WS 与内部 Agent 回呼）
-    CLI->>App: "收到 SIGINT / SIGTERM -> 触发 5s 有界 Shutdown"
-    App->>App: "1. 开启 DrainState（新写请求立即返回 503）"
-    App->>Listeners: "2. CloseAllWS(1001) + 关闭公开/内部 Hertz 与活跃 SSE 流"
-    App->>Sched: "3. 停止工作流/连接器/Watcher + 按 PGID / Windows Job Object 回收子进程树"
-    App->>DB: "4. 清理自身 run/server.json -> 关闭 ReaderDB/WriterDB -> Flush OTel Spans"
+    CLI->>App: 收到 SIGINT / SIGTERM -> 触发 5s 有界 Shutdown
+    App->>App: 1. 开启 DrainState（新写请求立即返回 503 SERVER_DRAINING）
+    App->>Listeners: 2. CloseAllWS(1001) + 关闭公开/内部 Hertz 与活跃 SSE 流
+    App->>Sched: 3. 停止工作流/连接器/Watcher + 按 PGID / Windows Job Object 回收子进程树
+    App->>DB: 4. 清理自身 run/server.json -> 关闭 ReaderDB/WriterDB -> Flush OTel Spans
 ```
 
 ---
@@ -252,7 +252,7 @@ sequenceDiagram
 2. **Swarm 派发 `active_dispatch_id` 原子 Fencing**：
    - 跨 Bot 并行派发遇到超时改派时，迟到的旧 Worker 回写会覆盖新 Worker 成果。控制库在 `WriteTx` 内强制比对 `dispatch_id == swarm_tasks.active_dispatch_id`，过期回写直接拒为 `409 STALE_DISPATCH`（业务状态机见 [跨 Bot 邮箱与 Swarm 编排](../product/10-mailbox-and-swarm-orchestration.md)）。
 3. **同会话跨引擎 `session_harness_threads` 增量交接**：
-   - 按 `(session_id, harness_id)` 记录各外部引擎原生线程号与 `last_synced_seq`。用户在同会话内来回切换引擎时，复用已有外部线程并仅同步 `seq > last_synced_seq` 的新增对话（自动剥离厂商私有加密推理块），兼顾上游缓存命中率与上下文连续性（详见 [多引擎执行协议](../backend/harness-protocols.md)）。
+   - 按 `(session_id, harness_id)` 记录各外部引擎原生引用 `native_ref` 与已同步节点锚点 `synced_up_to_node_id`。用户在同会话内来回切换引擎时，复用已有外部线程并仅同步 `synced_up_to_node_id` 之后的新增对话节点（自动剥离厂商私有加密推理块），兼顾上游缓存命中率与上下文连续性（详见 [多引擎执行协议](../backend/harness-protocols.md)）。
 
 ### 6.2 核心扩展接口清单
 
