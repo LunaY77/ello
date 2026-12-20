@@ -76,6 +76,7 @@ type domainBundle struct {
 	observabilitySvc *harnesssvc.ObservabilityService
 	harnessRegistry  *harnesssvc.Registry
 	sessionSvc       *sessionsvc.Service
+	activityPub      *sessjournal.SessionActivityPublisher
 	sessionHandler   *sessionhandler.Handler
 	hostBridge       *hbhub.Bridge
 	swarmSvc         *swarm.Service
@@ -294,15 +295,15 @@ func initBotAndSessionAndHarness(
 			return b.harnessRegistry.QuotaForUsage(baseCtx)
 		},
 		BotOfferCreator: &botOfferCreatorAdapter{bundle: b},
-		OnBotOfferResolved: func(cbCtx context.Context, ev sessionsvc.BotOfferResolvedEvent) {
-			notifyBotOfferResolved(cbCtx, b.mailboxSvc, ev)
-		},
 	})
 	if err != nil {
 		return fmt.Errorf("init session service: %w", err)
 	}
 	wireSessionPromptAssembler(sessSvc, dataDir, redactor)
 	b.sessionSvc = sessSvc
+	actPub := sessjournal.NewActivityPublisher(b.sessionSvc.Journal(), b.sessionSvc.Bus())
+	b.activityPub = actPub
+	b.workItemSvc.SetActivityPublisher(actPub)
 	b.botSvc.SetRunCanceller(sessSvc.CancelSessionRun)
 	b.slotCoord = newRunSlotCoordinator(pair, sessSvc)
 	b.workItemSvc.SetCommentWakePort(&workItemCommentWakeAdapter{sessions: sessSvc})

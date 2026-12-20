@@ -33,6 +33,7 @@ import (
 
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
+	"github.com/LunaY77/ello/server/biz/dal/query"
 	"github.com/LunaY77/ello/server/biz/handler/realtime"
 	"github.com/LunaY77/ello/server/biz/middleware"
 	authsvc "github.com/LunaY77/ello/server/biz/service/auth"
@@ -247,7 +248,7 @@ func wireSubsystems(
 	reclaimCtx := context.WithoutCancel(ctx)
 	pair.SetOnCommittedChange(func(row *model.ChangeEvent) {
 		changePub(row)
-		dispatchLifecycleLeaseReclaim(reclaimCtx, liveDomains.Load(), row)
+		dispatchLifecycleLeaseReclaim(reclaimCtx, pair, liveDomains.Load(), row)
 	})
 
 	domains, err := assembleDomains(ctx, opts, dataDir, pair, hub, drain, redactor, idemStore, errWriter)
@@ -382,14 +383,12 @@ func initPublicListenerAndHub(
 }
 
 // dispatchLifecycleLeaseReclaim triggers asynchronous 4-tier workbench process
-// lease reclamation whenever a run reaches a terminal status, a session is
-// archived or deleted, or a work item closes. When zero active leases exist, it
-// returns immediately with zero allocations or goroutines.
-func dispatchLifecycleLeaseReclaim(ctx context.Context, b *domainBundle, row *model.ChangeEvent) {
-	if b == nil || b.workbenchSvc == nil || b.workbenchSvc.LeaseManager() == nil || row == nil {
-		return
-	}
-	if len(b.workbenchSvc.LeaseManager().List("", false)) == 0 {
+// lease reclamation and exited-lease reconciliation whenever a run reaches a
+// terminal status, a session is archived or deleted, or a work item closes.
+// On session archive/delete, it also releases any SQLite worktree_leases rows
+// still held by that session so zombie leases never linger.
+func dispatchLifecycleLeaseReclaim(ctx context.Context, pair *dal.DBPair, b *domainBundle, row *model.ChangeEvent) {
+	if row == nil {
 		return
 	}
 	entityID := strings.TrimSpace(row.EntityID)
@@ -400,9 +399,11 @@ func dispatchLifecycleLeaseReclaim(ctx context.Context, b *domainBundle, row *mo
 	if row.PatchJSON != nil {
 		patchRaw = strings.TrimSpace(*row.PatchJSON)
 	}
+	hasWBLeases := b != nil && b.workbenchSvc != nil && b.workbenchSvc.LeaseManager() != nil && len(b.workbenchSvc.LeaseManager().List("", false)) > 0
+
 	switch row.Entity {
 	case "run":
-		if patchRaw == "" {
+		if !hasWBLeases || patchRaw == "" {
 			return
 		}
 		var patch struct {
@@ -419,6 +420,7 @@ func dispatchLifecycleLeaseReclaim(ctx context.Context, b *domainBundle, row *mo
 			wb := b.workbenchSvc
 			gopool.CtxGo(ctx, func() {
 				wb.ReclaimRun(ctx, entityID)
+				wb.ReconcileExitedLeases(ctx, "")
 			})
 		}
 	case "session":
@@ -432,12 +434,23 @@ func dispatchLifecycleLeaseReclaim(ctx context.Context, b *domainBundle, row *mo
 			}
 		}
 		if reclaim {
-			wb := b.workbenchSvc
-			gopool.CtxGo(ctx, func() {
-				wb.ReclaimSession(ctx, entityID, "session_closed")
-			})
+			if hasWBLeases {
+				wb := b.workbenchSvc
+				gopool.CtxGo(ctx, func() {
+					wb.ReclaimSession(ctx, entityID, "session_closed")
+					wb.ReconcileExitedLeases(ctx, "")
+				})
+			}
+			if pair != nil {
+				gopool.CtxGo(ctx, func() {
+					releaseSessionWorktreeLeases(ctx, pair, entityID)
+				})
+			}
 		}
 	case "work_item":
+		if !hasWBLeases {
+			return
+		}
 		reclaim := row.Action == dal.ChangeActionDeleted
 		if !reclaim && patchRaw != "" {
 			var patch struct {
@@ -454,4 +467,21 @@ func dispatchLifecycleLeaseReclaim(ctx context.Context, b *domainBundle, row *mo
 			})
 		}
 	}
+}
+
+func releaseSessionWorktreeLeases(ctx context.Context, pair *dal.DBPair, sessionID string) {
+	if pair == nil || strings.TrimSpace(sessionID) == "" {
+		return
+	}
+	l := pair.ReaderQuery.WorktreeLease
+	cnt, err := l.WithContext(ctx).Where(l.HolderSessionID.Eq(sessionID)).Count()
+	if err != nil || cnt == 0 {
+		return
+	}
+	_ = pair.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		_, dErr := tx.WorktreeLease.WithContext(ctx).
+			Where(tx.WorktreeLease.HolderSessionID.Eq(sessionID)).
+			Delete()
+		return nil, dErr
+	})
 }

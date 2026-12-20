@@ -826,10 +826,13 @@ func TestMailboxDeliveryLeaderCancelReleasesClaimsAndFollowerTakesOver(t *testin
 		},
 	}
 
+	// Use a 500ms coalescing window with an explicit goroutine readiness barrier
+	// so all 4 concurrent Reply SQLite writes reliably land inside one batch even
+	// under slow shared CI VMs with -race enabled.
 	mailSvc, err := mailbox.NewMailboxService(
 		db,
 		mailbox.WithMailboxScheduler(sched),
-		mailbox.WithMailboxCoalesceWindow(120*time.Millisecond),
+		mailbox.WithMailboxCoalesceWindow(500*time.Millisecond),
 	)
 	if err != nil {
 		t.Fatalf("NewMailboxService: %v", err)
@@ -952,10 +955,13 @@ func TestMailboxDeliveryServerDrainingNoRetryStorm(t *testing.T) {
 		},
 	}
 
+	// Use a 500ms coalescing window with an explicit goroutine readiness barrier
+	// so all 4 concurrent Reply SQLite writes reliably land inside one batch even
+	// under slow shared CI VMs with -race enabled.
 	mailSvc, err := mailbox.NewMailboxService(
 		db,
 		mailbox.WithMailboxScheduler(sched),
-		mailbox.WithMailboxCoalesceWindow(120*time.Millisecond),
+		mailbox.WithMailboxCoalesceWindow(500*time.Millisecond),
 	)
 	if err != nil {
 		t.Fatalf("NewMailboxService: %v", err)
@@ -977,13 +983,16 @@ func TestMailboxDeliveryServerDrainingNoRetryStorm(t *testing.T) {
 	}
 
 	startGate := make(chan struct{})
+	var readyWG sync.WaitGroup
 	var wg sync.WaitGroup
 	results := make([]*mailbox.MailSendResult, len(workers))
 	errs := make([]error, len(workers))
 	for i, w := range workers {
+		readyWG.Add(1)
 		wg.Add(1)
 		go func(idx int, worker seededActor, qID string) {
 			defer wg.Done()
+			readyWG.Done()
 			<-startGate
 			results[idx], errs[idx] = mailSvc.Reply(ctx, mailbox.MailReplyInput{
 				ReplyToMsgID: qID, FromSessionID: worker.SessionID, FromBotID: worker.BotID,
@@ -991,6 +1000,7 @@ func TestMailboxDeliveryServerDrainingNoRetryStorm(t *testing.T) {
 			})
 		}(i, w, qIDs[i])
 	}
+	readyWG.Wait()
 	close(startGate)
 	wg.Wait()
 

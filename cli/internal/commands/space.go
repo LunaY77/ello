@@ -17,13 +17,21 @@ var (
 	validFileModes   = []string{"preview", "source", "diff"}
 )
 
+const (
+	defaultSpaceTerminalLines = 80
+	maxSpaceTerminalLines     = 2000
+)
+
 type spaceTerminalRunOpts struct {
 	cmd         string
+	command     string
 	name        string
 	reuse       bool
 	waitPort    int32
 	waitHTTP    string
 	waitPattern string
+	waitExit    bool
+	tailLines   int32
 	timeoutSec  float64
 	lease       string
 	leaseID     string
@@ -33,8 +41,19 @@ type spaceTerminalRunOpts struct {
 	cwd         string
 }
 
+type spaceTerminalWaitOpts struct {
+	terminalID  string
+	waitPattern string
+	waitPort    int32
+	waitHTTP    string
+	waitExit    bool
+	timeoutSec  float64
+	lines       int32
+}
+
 type spaceStageOpts struct {
 	cmd         string
+	command     string
 	name        string
 	reuse       bool
 	waitPort    int32
@@ -47,6 +66,7 @@ type spaceStageOpts struct {
 	split       string
 	reuseOrigin bool
 	focus       bool
+	noOpen      bool
 	title       string
 	summary     string
 	cwd         string
@@ -62,7 +82,12 @@ func newSpaceCmd(rt *cliRuntime) *cobra.Command {
 		Use:   "terminal",
 		Short: "Manage leased PTY terminals inside the active Bot Space",
 	}
-	terminalCmd.AddCommand(newSpaceTerminalRunCmd(rt))
+	terminalCmd.AddCommand(
+		newSpaceTerminalRunCmd(rt),
+		newSpaceTerminalReadCmd(rt),
+		newSpaceTerminalWaitCmd(rt),
+		newSpaceTerminalKillCmd(rt),
+	)
 
 	browserCmd := &cobra.Command{
 		Use:   "browser",
@@ -89,25 +114,29 @@ func newSpaceCmd(rt *cliRuntime) *cobra.Command {
 
 func newSpaceTerminalRunCmd(rt *cliRuntime) *cobra.Command {
 	opts := &spaceTerminalRunOpts{
+		tailLines:  defaultSpaceTerminalLines,
 		timeoutSec: 30.0,
 		lease:      "run",
 		split:      "right",
 	}
 	cmd := &cobra.Command{
 		Use:   "run",
-		Short: "Run a shell command in a managed PTY with optional readiness probes",
+		Short: "Run a shell command in a managed PTY with optional readiness probes or exit wait",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return runSpaceTerminalRun(cmd, rt, opts)
 		},
 	}
 	cmd.Flags().StringVar(&opts.cmd, "cmd", "", "Shell command to execute in managed PTY")
+	cmd.Flags().StringVar(&opts.command, "command", "", "Shell command to execute in managed PTY (alias for --cmd)")
 	cmd.Flags().StringVar(&opts.name, "name", "", "Terminal tab label (used with --reuse)")
 	cmd.Flags().BoolVar(&opts.reuse, "reuse", false, "Reuse an existing running terminal with the same name")
 	cmd.Flags().Int32Var(&opts.waitPort, "wait-port", 0, "Wait for local TCP port readiness (1-65535)")
 	cmd.Flags().StringVar(&opts.waitHTTP, "wait-http", "", "Wait for HTTP 2xx/3xx probe (URL or /path)")
 	cmd.Flags().StringVar(&opts.waitPattern, "wait-pattern", "", "Wait for PTY output matching regex")
-	cmd.Flags().Float64Var(&opts.timeoutSec, "timeout", opts.timeoutSec, "Readiness probe timeout in seconds (0.5-300)")
+	cmd.Flags().BoolVar(&opts.waitExit, "wait-exit", false, "Wait until the process exits and return exit_code + tail_output")
+	cmd.Flags().Int32Var(&opts.tailLines, "lines", opts.tailLines, "Trailing output lines to return with --wait-exit (1-2000)")
+	cmd.Flags().Float64Var(&opts.timeoutSec, "timeout", opts.timeoutSec, "Readiness or exit wait timeout in seconds (0.5-300)")
 	cmd.Flags().StringVar(&opts.lease, "lease", opts.lease, "Lease level: run|session|acceptance|manual")
 	cmd.Flags().StringVar(&opts.leaseID, "lease-id", "", "Attach terminal to an existing lease ID")
 	cmd.Flags().StringVar(&opts.itemID, "item-id", "", "Bind lease to a WorkItem ID")
@@ -118,9 +147,19 @@ func newSpaceTerminalRunCmd(rt *cliRuntime) *cobra.Command {
 }
 
 func runSpaceTerminalRun(cmd *cobra.Command, rt *cliRuntime, opts *spaceTerminalRunOpts) error {
-	const hint = "ello space terminal run --cmd '<shell>' [--wait-port <port>] [--lease run|session|acceptance|manual] --json"
-	if err := validateSpaceRunArgs(opts.cmd, opts.waitPort, opts.timeoutSec, opts.lease, opts.split); err != nil {
+	const hint = "ello space terminal run --command '<shell>' [--wait-exit | --wait-port <port> | --wait-http <url> | --wait-pattern <regex>] [--timeout 30] --json"
+	shellCmd, err := resolveSpaceCommandFlag(opts.cmd, opts.command)
+	if err != nil {
 		return rt.failValidation(err.Error(), hint)
+	}
+	if err := validateSpaceRunArgs(shellCmd, opts.waitPort, opts.timeoutSec, opts.lease, opts.split); err != nil {
+		return rt.failValidation(err.Error(), hint)
+	}
+	if opts.waitExit && (opts.waitPort > 0 || strings.TrimSpace(opts.waitHTTP) != "") {
+		return rt.failValidation("--wait-exit cannot be combined with --wait-port or --wait-http.", hint)
+	}
+	if opts.tailLines < 1 || opts.tailLines > maxSpaceTerminalLines {
+		return rt.failValidation(fmt.Sprintf("--lines must be between 1 and %d.", maxSpaceTerminalLines), hint)
 	}
 	client, _, err := rt.bridgeClient(cmd, hint)
 	if err != nil {
@@ -130,7 +169,7 @@ func runSpaceTerminalRun(cmd *cobra.Command, rt *cliRuntime, opts *spaceTerminal
 	focus := opts.focus
 	timeout := opts.timeoutSec
 	payload := &api.SpaceTerminalRunPayload{
-		Cmd:            opts.cmd,
+		Cmd:            shellCmd,
 		Name:           opts.name,
 		Reuse:          &reuse,
 		WaitHTTP:       opts.waitHTTP,
@@ -147,6 +186,15 @@ func runSpaceTerminalRun(cmd *cobra.Command, rt *cliRuntime, opts *spaceTerminal
 		wp := opts.waitPort
 		payload.WaitPort = &wp
 	}
+	if opts.waitExit {
+		we := true
+		tl := opts.tailLines
+		payload.WaitExit = &we
+		payload.TailLines = &tl
+	} else if cmd.Flags().Changed("lines") {
+		tl := opts.tailLines
+		payload.TailLines = &tl
+	}
 	client = client.WithTimeout(time.Duration(timeout*float64(time.Second)) + waitTimeoutBuffer)
 	resp, err := client.SpaceTerminalRun(cmd.Context(), payload)
 	if err != nil {
@@ -155,12 +203,229 @@ func runSpaceTerminalRun(cmd *cobra.Command, rt *cliRuntime, opts *spaceTerminal
 	if rt.isJSON() {
 		return rt.printer().WriteJSON(resp)
 	}
-	return rt.printer().WriteKV([][2]string{
-		{"TERMINAL_ID", resp.TerminalId},
-		{"LEASE_ID", resp.LeaseId},
-		{"PGID", fmt.Sprintf("%d", resp.Pgid)},
+	rows := [][2]string{
+		{"TERMINAL_ID", resp.TerminalID},
+		{"LEASE_ID", resp.LeaseID},
+		{"PGID", fmt.Sprintf("%d", resp.PGID)},
 		{"ACK_STATUS", resp.AckStatus},
-	})
+	}
+	if resp.Exited {
+		rows = append(rows, [2]string{"EXITED", "true"})
+		if resp.ExitCode != nil {
+			rows = append(rows, [2]string{"EXIT_CODE", fmt.Sprintf("%d", *resp.ExitCode)})
+		}
+		rows = append(rows, [2]string{"LEASE_RELEASED", fmt.Sprintf("%t", resp.LeaseReleased)})
+	}
+	if err := rt.printer().WriteKV(rows); err != nil {
+		return err
+	}
+	if resp.TailOutput != "" {
+		_, err = fmt.Fprintf(rt.out, "\n%s\n", resp.TailOutput)
+		return err
+	}
+	return nil
+}
+
+func newSpaceTerminalReadCmd(rt *cliRuntime) *cobra.Command {
+	var (
+		terminalID string
+		lines      int32 = defaultSpaceTerminalLines
+	)
+	cmd := &cobra.Command{
+		Use:   "read [terminal_id]",
+		Short: "Read recent redacted output and runtime status of a managed PTY terminal",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			const hint = "ello space terminal read --terminal-id '<tid>' [--lines 80] --json"
+			tid, err := resolveSpaceTerminalID(terminalID, args)
+			if err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
+			if lines < 1 || lines > maxSpaceTerminalLines {
+				return rt.failValidation(fmt.Sprintf("--lines must be between 1 and %d.", maxSpaceTerminalLines), hint)
+			}
+			client, _, err := rt.bridgeClient(cmd, hint)
+			if err != nil {
+				return err
+			}
+			resp, err := client.SpaceTerminalRead(cmd.Context(), &api.SpaceTerminalReadPayload{
+				TerminalID: tid,
+				Lines:      lines,
+			})
+			if err != nil {
+				return rt.failAPI(err, hint)
+			}
+			if rt.isJSON() {
+				return rt.printer().WriteJSON(resp)
+			}
+			exitStr := "-"
+			if resp.ExitCode != nil {
+				exitStr = fmt.Sprintf("%d", *resp.ExitCode)
+			}
+			if err := rt.printer().WriteKV([][2]string{
+				{"TERMINAL_ID", resp.TerminalID},
+				{"ALIVE", fmt.Sprintf("%t", resp.Alive)},
+				{"EXIT_CODE", exitStr},
+				{"TRUNCATED", fmt.Sprintf("%t", resp.Truncated)},
+			}); err != nil {
+				return err
+			}
+			if resp.Output != "" {
+				_, err = fmt.Fprintf(rt.out, "\n%s\n", resp.Output)
+				return err
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&terminalID, "terminal-id", "", "Managed terminal ID to read")
+	cmd.Flags().Int32Var(&lines, "lines", lines, "Maximum number of trailing lines to return (1-2000)")
+	return cmd
+}
+
+func newSpaceTerminalWaitCmd(rt *cliRuntime) *cobra.Command {
+	opts := &spaceTerminalWaitOpts{
+		timeoutSec: 30.0,
+		lines:      defaultSpaceTerminalLines,
+	}
+	cmd := &cobra.Command{
+		Use:   "wait [terminal_id]",
+		Short: "Wait for a managed PTY terminal to satisfy probes or exit",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runSpaceTerminalWait(cmd, rt, args, opts)
+		},
+	}
+	cmd.Flags().StringVar(&opts.terminalID, "terminal-id", "", "Managed terminal ID to wait on")
+	cmd.Flags().StringVar(&opts.waitPattern, "wait-pattern", "", "Wait for PTY output matching regex")
+	cmd.Flags().Int32Var(&opts.waitPort, "wait-port", 0, "Wait for local TCP port listening (1-65535)")
+	cmd.Flags().StringVar(&opts.waitHTTP, "wait-http", "", "Wait for HTTP 2xx/3xx probe (URL or /path)")
+	cmd.Flags().BoolVar(&opts.waitExit, "wait-exit", false, "Wait until the managed terminal process exits")
+	cmd.Flags().Float64Var(&opts.timeoutSec, "timeout", opts.timeoutSec, "Wait timeout in seconds (0.5-300)")
+	cmd.Flags().Int32Var(&opts.lines, "lines", opts.lines, "Maximum number of trailing output lines to return (1-2000)")
+	return cmd
+}
+
+func runSpaceTerminalWait(cmd *cobra.Command, rt *cliRuntime, args []string, opts *spaceTerminalWaitOpts) error {
+	const hint = "ello space terminal wait --terminal-id '<tid>' [--wait-pattern '<regex>' | --wait-port <port> | --wait-http '<url>' | --wait-exit] [--timeout 30] [--lines 80] --json"
+	tid, err := resolveSpaceTerminalID(opts.terminalID, args)
+	if err != nil {
+		return rt.failValidation(err.Error(), hint)
+	}
+	if opts.waitPort < 0 || opts.waitPort > 65535 {
+		return rt.failValidation("--wait-port must be between 1 and 65535.", hint)
+	}
+	if opts.waitPort == 0 && strings.TrimSpace(opts.waitHTTP) == "" && strings.TrimSpace(opts.waitPattern) == "" && !opts.waitExit {
+		return rt.failValidation("Specify at least one of --wait-pattern, --wait-port, --wait-http, or --wait-exit.", hint)
+	}
+	if opts.waitExit && (opts.waitPort > 0 || strings.TrimSpace(opts.waitHTTP) != "") {
+		return rt.failValidation("--wait-exit cannot be combined with --wait-port or --wait-http.", hint)
+	}
+	if opts.timeoutSec < 0.5 || opts.timeoutSec > 300.0 {
+		return rt.failValidation("--timeout must be between 0.5 and 300 seconds.", hint)
+	}
+	if opts.lines < 1 || opts.lines > maxSpaceTerminalLines {
+		return rt.failValidation(fmt.Sprintf("--lines must be between 1 and %d.", maxSpaceTerminalLines), hint)
+	}
+	client, _, err := rt.bridgeClient(cmd, hint)
+	if err != nil {
+		return err
+	}
+	timeout := opts.timeoutSec
+	lines := opts.lines
+	payload := &api.SpaceTerminalWaitPayload{
+		TerminalID:  tid,
+		WaitPattern: opts.waitPattern,
+		WaitHTTP:    opts.waitHTTP,
+		TimeoutSec:  &timeout,
+		TailLines:   &lines,
+	}
+	if opts.waitPort > 0 {
+		wp := opts.waitPort
+		payload.WaitPort = &wp
+	}
+	if opts.waitExit {
+		we := true
+		payload.WaitExit = &we
+	}
+	client = client.WithTimeout(time.Duration(timeout*float64(time.Second)) + waitTimeoutBuffer)
+	resp, err := client.SpaceTerminalWait(cmd.Context(), payload)
+	if err != nil {
+		return rt.failAPI(err, hint)
+	}
+	if rt.isJSON() {
+		return rt.printer().WriteJSON(resp)
+	}
+	exitStr := "-"
+	if resp.ExitCode != nil {
+		exitStr = fmt.Sprintf("%d", *resp.ExitCode)
+	}
+	if err := rt.printer().WriteKV([][2]string{
+		{"TERMINAL_ID", resp.TerminalID},
+		{"MATCHED", fmt.Sprintf("%t", resp.Matched)},
+		{"ALIVE", fmt.Sprintf("%t", resp.Alive)},
+		{"EXITED", fmt.Sprintf("%t", resp.Exited)},
+		{"EXIT_CODE", exitStr},
+		{"READY_MS", fmt.Sprintf("%d", resp.ReadyMS)},
+		{"LEASE_RELEASED", fmt.Sprintf("%t", resp.LeaseReleased)},
+	}); err != nil {
+		return err
+	}
+	if resp.Output != "" {
+		_, err = fmt.Fprintf(rt.out, "\n%s\n", resp.Output)
+		return err
+	}
+	return nil
+}
+
+func newSpaceTerminalKillCmd(rt *cliRuntime) *cobra.Command {
+	var (
+		terminalID string
+		graceSec   float64
+	)
+	cmd := &cobra.Command{
+		Use:   "kill [terminal_id]",
+		Short: "Terminate a managed PTY terminal process group and release its idle lease",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			const hint = "ello space terminal kill --terminal-id '<tid>' --json"
+			tid, err := resolveSpaceTerminalID(terminalID, args)
+			if err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
+			if graceSec < 0 || graceSec > 60 {
+				return rt.failValidation("--grace must be between 0 and 60 seconds.", hint)
+			}
+			client, _, err := rt.bridgeClient(cmd, hint)
+			if err != nil {
+				return err
+			}
+			payload := &api.SpaceTerminalKillPayload{TerminalID: tid}
+			if graceSec > 0 {
+				g := graceSec
+				payload.GraceSeconds = &g
+			}
+			resp, err := client.SpaceTerminalKill(cmd.Context(), payload)
+			if err != nil {
+				return rt.failAPI(err, hint)
+			}
+			if rt.isJSON() {
+				return rt.printer().WriteJSON(resp)
+			}
+			portsStr := make([]string, len(resp.ReleasedPorts))
+			for i, p := range resp.ReleasedPorts {
+				portsStr[i] = fmt.Sprintf("%d", p)
+			}
+			return rt.printer().WriteKV([][2]string{
+				{"TERMINAL_ID", resp.TerminalID},
+				{"KILLED", fmt.Sprintf("%t", resp.Killed)},
+				{"RELEASED_LEASES", strings.Join(resp.ReleasedLeaseIDs, ",")},
+				{"RELEASED_PORTS", strings.Join(portsStr, ",")},
+			})
+		},
+	}
+	cmd.Flags().StringVar(&terminalID, "terminal-id", "", "Managed terminal ID to terminate")
+	cmd.Flags().Float64Var(&graceSec, "grace", 0, "Optional graceful shutdown timeout in seconds before forced kill")
+	return cmd
 }
 
 func newSpaceBrowserOpenCmd(rt *cliRuntime) *cobra.Command {
@@ -169,6 +434,7 @@ func newSpaceBrowserOpenCmd(rt *cliRuntime) *cobra.Command {
 		split       string
 		reuseOrigin bool
 		focus       bool
+		noOpen      bool
 		title       string
 		leaseID     string
 		summary     string
@@ -178,7 +444,7 @@ func newSpaceBrowserOpenCmd(rt *cliRuntime) *cobra.Command {
 		Short: "Open an http(s) URL or local .html file in the Bot Space browser",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			const hint = "ello space browser open <url_or_local_html> [--split right|current] [--reuse-origin] [--focus] --json"
+			const hint = "ello space browser open <url_or_local_html> [--split right|current] [--reuse-origin] [--focus] [--no-open] --json"
 			target := strings.TrimSpace(urlFlag)
 			if target == "" && len(args) == 1 {
 				target = strings.TrimSpace(args[0])
@@ -195,7 +461,7 @@ func newSpaceBrowserOpenCmd(rt *cliRuntime) *cobra.Command {
 			}
 			ro := reuseOrigin
 			fc := focus
-			resp, err := client.SpaceBrowserOpen(cmd.Context(), &api.SpaceBrowserOpenPayload{
+			payload := &api.SpaceBrowserOpenPayload{
 				URL:         target,
 				Split:       split,
 				ReuseOrigin: &ro,
@@ -203,25 +469,36 @@ func newSpaceBrowserOpenCmd(rt *cliRuntime) *cobra.Command {
 				Title:       title,
 				LeaseID:     leaseID,
 				Summary:     summary,
-			})
+			}
+			if noOpen {
+				no := true
+				payload.NoOpen = &no
+			}
+			resp, err := client.SpaceBrowserOpen(cmd.Context(), payload)
 			if err != nil {
 				return rt.failAPI(err, hint)
 			}
 			if rt.isJSON() {
 				return rt.printer().WriteJSON(resp)
 			}
-			return rt.printer().WriteKV([][2]string{
-				{"COMMAND_ID", resp.CommandId},
-				{"URL", resp.Url},
+			rows := [][2]string{
+				{"COMMAND_ID", resp.CommandID},
+				{"URL", resp.URL},
 				{"PANE", resp.Pane},
+				{"REUSED", fmt.Sprintf("%t", resp.Reused)},
 				{"ACK_STATUS", resp.AckStatus},
-			})
+			}
+			if resp.BrowserTabID != nil && *resp.BrowserTabID != "" {
+				rows = append(rows, [2]string{"BROWSER_TAB_ID", *resp.BrowserTabID})
+			}
+			return rt.printer().WriteKV(rows)
 		},
 	}
 	cmd.Flags().StringVar(&urlFlag, "url", "", "Target URL or local .html path")
 	cmd.Flags().StringVar(&split, "split", "right", "Pane split: right|current")
 	cmd.Flags().BoolVar(&reuseOrigin, "reuse-origin", true, "Reuse an existing tab on the same origin")
 	cmd.Flags().BoolVar(&focus, "focus", true, "Focus the opened browser tab")
+	cmd.Flags().BoolVar(&noOpen, "no-open", false, "Validate URL without opening a foreground browser tab")
 	cmd.Flags().StringVar(&title, "title", "", "Optional tab title")
 	cmd.Flags().StringVar(&leaseID, "lease-id", "", "Optional associated lease ID")
 	cmd.Flags().StringVar(&summary, "summary", "", "Optional readiness summary for background staging")
@@ -333,6 +610,7 @@ func newSpaceStageCmd(rt *cliRuntime) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&opts.cmd, "cmd", "", "Shell command starting the target service")
+	cmd.Flags().StringVar(&opts.command, "command", "", "Shell command starting the target service (alias for --cmd)")
 	cmd.Flags().StringVar(&opts.name, "name", "", "Managed terminal label")
 	cmd.Flags().BoolVar(&opts.reuse, "reuse", false, "Reuse an existing active terminal with the same name")
 	cmd.Flags().Int32Var(&opts.waitPort, "wait-port", 0, "Wait for local TCP port listening (1-65535)")
@@ -345,6 +623,7 @@ func newSpaceStageCmd(rt *cliRuntime) *cobra.Command {
 	cmd.Flags().StringVar(&opts.split, "split", opts.split, "Browser pane split: right|current")
 	cmd.Flags().BoolVar(&opts.reuseOrigin, "reuse-origin", true, "Reuse an existing browser tab on the same origin")
 	cmd.Flags().BoolVar(&opts.focus, "focus", true, "Focus the staged browser tab")
+	cmd.Flags().BoolVar(&opts.noOpen, "no-open", false, "Start and probe the service without opening a browser tab")
 	cmd.Flags().StringVar(&opts.title, "title", "", "Optional browser tab title")
 	cmd.Flags().StringVar(&opts.summary, "summary", "", "Optional readiness summary")
 	cmd.Flags().StringVar(&opts.cwd, "cwd", "", "Optional relative working directory")
@@ -352,8 +631,12 @@ func newSpaceStageCmd(rt *cliRuntime) *cobra.Command {
 }
 
 func runSpaceStage(cmd *cobra.Command, rt *cliRuntime, opts *spaceStageOpts) error {
-	const hint = "ello space stage --cmd '<shell>' --wait-port <port> [--url http://127.0.0.1:<port>] [--lease acceptance] --json"
-	if err := validateSpaceRunArgs(opts.cmd, opts.waitPort, opts.timeoutSec, opts.lease, opts.split); err != nil {
+	const hint = "ello space stage --command '<shell>' [--wait-port <port>] [--url http://127.0.0.1:<port>] [--no-open] [--lease acceptance] --json"
+	shellCmd, err := resolveSpaceCommandFlag(opts.cmd, opts.command)
+	if err != nil {
+		return rt.failValidation(err.Error(), hint)
+	}
+	if err := validateSpaceRunArgs(shellCmd, opts.waitPort, opts.timeoutSec, opts.lease, opts.split); err != nil {
 		return rt.failValidation(err.Error(), hint)
 	}
 	client, _, err := rt.bridgeClient(cmd, hint)
@@ -365,7 +648,7 @@ func runSpaceStage(cmd *cobra.Command, rt *cliRuntime, opts *spaceStageOpts) err
 	fc := opts.focus
 	timeout := opts.timeoutSec
 	payload := &api.SpaceStagePayload{
-		Cmd:            opts.cmd,
+		Cmd:            shellCmd,
 		Name:           opts.name,
 		Reuse:          &reuse,
 		WaitHTTP:       opts.waitHTTP,
@@ -385,6 +668,10 @@ func runSpaceStage(cmd *cobra.Command, rt *cliRuntime, opts *spaceStageOpts) err
 		wp := opts.waitPort
 		payload.WaitPort = &wp
 	}
+	if opts.noOpen {
+		no := true
+		payload.NoOpen = &no
+	}
 	client = client.WithTimeout(time.Duration(timeout*float64(time.Second)) + waitTimeoutBuffer)
 	resp, err := client.SpaceStage(cmd.Context(), payload)
 	if err != nil {
@@ -393,12 +680,18 @@ func runSpaceStage(cmd *cobra.Command, rt *cliRuntime, opts *spaceStageOpts) err
 	if rt.isJSON() {
 		return rt.printer().WriteJSON(resp)
 	}
-	return rt.printer().WriteKV([][2]string{
-		{"TERMINAL_ID", resp.TerminalId},
-		{"LEASE_ID", resp.LeaseId},
-		{"URL", resp.Url},
+	rows := [][2]string{
+		{"TERMINAL_ID", resp.TerminalID},
+		{"LEASE_ID", resp.LeaseID},
+		{"URL", resp.URL},
+		{"REUSED", fmt.Sprintf("%t", resp.Reused)},
+		{"NO_OPEN", fmt.Sprintf("%t", resp.NoOpen)},
 		{"ACK_STATUS", resp.AckStatus},
-	})
+	}
+	if resp.BrowserTabID != nil && *resp.BrowserTabID != "" {
+		rows = append(rows, [2]string{"BROWSER_TAB_ID", *resp.BrowserTabID})
+	}
+	return rt.printer().WriteKV(rows)
 }
 
 func newSpaceListCmd(rt *cliRuntime) *cobra.Command {
@@ -412,7 +705,7 @@ func newSpaceListCmd(rt *cliRuntime) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			resp, err := client.InternalWorkbenchList(cmd.Context(), &api.InternalWorkbenchListRequest{})
+			resp, err := client.SpaceList(cmd.Context())
 			if err != nil {
 				return rt.failAPI(err, hint)
 			}
@@ -422,9 +715,9 @@ func newSpaceListCmd(rt *cliRuntime) *cobra.Command {
 			rows := make([][]string, 0, len(resp.Leases))
 			for _, lease := range resp.Leases {
 				rows = append(rows, []string{
-					lease.LeaseId,
+					lease.LeaseID,
 					lease.Level,
-					fmt.Sprintf("%d", len(lease.TerminalIds)),
+					fmt.Sprintf("%d", len(lease.TerminalIDs)),
 					fmt.Sprintf("%d", lease.BrowserTabs),
 					fmt.Sprintf("%t", lease.Released),
 				})
@@ -480,9 +773,38 @@ func newSpaceCleanupCmd(rt *cliRuntime) *cobra.Command {
 	return cmd
 }
 
+func resolveSpaceCommandFlag(cmdFlag, commandFlag string) (string, error) {
+	c1 := strings.TrimSpace(cmdFlag)
+	c2 := strings.TrimSpace(commandFlag)
+	if c1 != "" && c2 != "" && c1 != c2 {
+		return "", fmt.Errorf("specify either --command or --cmd, not conflicting values")
+	}
+	resolved := firstNonEmpty(c2, c1)
+	if resolved == "" {
+		return "", fmt.Errorf("--command (or --cmd) is required")
+	}
+	return resolved, nil
+}
+
+func resolveSpaceTerminalID(flagVal string, args []string) (string, error) {
+	f := strings.TrimSpace(flagVal)
+	p := ""
+	if len(args) == 1 {
+		p = strings.TrimSpace(args[0])
+	}
+	if f != "" && p != "" && f != p {
+		return "", fmt.Errorf("specify either --terminal-id or a positional terminal ID, not conflicting values")
+	}
+	resolved := firstNonEmpty(f, p)
+	if resolved == "" {
+		return "", fmt.Errorf("--terminal-id is required")
+	}
+	return resolved, nil
+}
+
 func validateSpaceRunArgs(shellCmd string, waitPort int32, timeoutSec float64, lease, split string) error {
 	if strings.TrimSpace(shellCmd) == "" {
-		return fmt.Errorf("--cmd is required")
+		return fmt.Errorf("--command (or --cmd) is required")
 	}
 	if waitPort < 0 || waitPort > 65535 {
 		return fmt.Errorf("--wait-port must be between 1 and 65535")

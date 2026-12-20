@@ -711,6 +711,8 @@ message InternalWorkbenchTerminalRunRequest {
   optional string bot_id = 14 [(api.body) = "bot_id"];
   optional string session_id = 15 [(api.body) = "session_id"];
   optional string worktree_id = 16 [(api.body) = "worktree_id"];
+  optional bool wait_exit = 17 [(api.body) = "wait_exit"];
+  optional int32 tail_lines = 18 [(api.body) = "tail_lines"];
 }
 
 // InternalWorkbenchTerminalRunResponse reports terminal startup, lease, and readiness probe outcome.
@@ -728,6 +730,94 @@ message InternalWorkbenchTerminalRunResponse {
   optional string matched_pattern = 11;
   optional string command_id = 12;
   string ack_status = 13 [(api.go_tag) = 'json:"ack_status"'];
+  bool exited = 14 [(api.go_tag) = 'json:"exited,omitempty"'];
+  optional int32 exit_code = 15;
+  string tail_output = 16 [(api.go_tag) = 'json:"tail_output,omitempty"'];
+  bool lease_released = 17 [(api.go_tag) = 'json:"lease_released,omitempty"'];
+}
+
+// InternalWorkbenchTerminalReadRequest reads recent output and runtime state of a managed terminal.
+message InternalWorkbenchTerminalReadRequest {
+  string terminal_id = 1 [(api.query) = "terminal_id"];
+  optional int32 lines = 2 [(api.query) = "lines"];
+  string bot_id = 3 [(api.query) = "bot_id"];
+  string session_id = 4 [(api.query) = "session_id"];
+  string worktree_id = 5 [(api.query) = "worktree_id"];
+}
+
+// InternalWorkbenchTerminalReadResponse reports redacted tail output and runtime state of a terminal.
+message InternalWorkbenchTerminalReadResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  string terminal_id = 2 [(api.go_tag) = 'json:"terminal_id"'];
+  string name = 3 [(api.go_tag) = 'json:"name"'];
+  string cmd = 4 [(api.go_tag) = 'json:"cmd"'];
+  bool alive = 5 [(api.go_tag) = 'json:"alive"'];
+  int32 pgid = 6 [(api.go_tag) = 'json:"pgid"'];
+  optional int32 exit_code = 7;
+  repeated int32 ports = 8 [(api.go_tag) = 'json:"ports"'];
+  string tail_output = 9 [(api.go_tag) = 'json:"tail_output"'];
+  string output = 10 [(api.go_tag) = 'json:"output"'];
+  bool truncated = 11 [(api.go_tag) = 'json:"truncated"'];
+  optional string lease_id = 12;
+  string started_at = 13 [(api.go_tag) = 'json:"started_at"'];
+}
+
+// InternalWorkbenchTerminalWaitRequest blocks until a managed terminal matches probes or exits.
+message InternalWorkbenchTerminalWaitRequest {
+  string terminal_id = 1 [(api.body) = "terminal_id"];
+  optional string wait_pattern = 2 [(api.body) = "wait_pattern"];
+  optional int32 wait_port = 3 [(api.body) = "wait_port"];
+  optional string wait_http = 4 [(api.body) = "wait_http"];
+  optional bool wait_exit = 5 [(api.body) = "wait_exit"];
+  optional double timeout_sec = 6 [(api.body) = "timeout_sec"];
+  optional double timeout_seconds = 7 [(api.body) = "timeout_seconds"];
+  optional int32 tail_lines = 8 [(api.body) = "tail_lines"];
+  optional int32 lines = 9 [(api.body) = "lines"];
+  optional string bot_id = 10 [(api.body) = "bot_id"];
+  optional string session_id = 11 [(api.body) = "session_id"];
+  optional string worktree_id = 12 [(api.body) = "worktree_id"];
+}
+
+// InternalWorkbenchTerminalWaitResponse reports readiness or process-exit outcome for a terminal wait.
+message InternalWorkbenchTerminalWaitResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  string terminal_id = 2 [(api.go_tag) = 'json:"terminal_id"'];
+  string name = 3 [(api.go_tag) = 'json:"name"'];
+  bool matched = 4 [(api.go_tag) = 'json:"matched"'];
+  bool alive = 5 [(api.go_tag) = 'json:"alive"'];
+  bool exited = 6 [(api.go_tag) = 'json:"exited"'];
+  optional int32 exit_code = 7;
+  int64 ready_ms = 8 [(api.go_tag) = 'json:"ready_ms"'];
+  optional int32 port = 9;
+  optional int32 http_status = 10;
+  optional string matched_pattern = 11;
+  string tail_output = 12 [(api.go_tag) = 'json:"tail_output"'];
+  string output = 13 [(api.go_tag) = 'json:"output"'];
+  optional string lease_id = 14;
+  bool lease_released = 15 [(api.go_tag) = 'json:"lease_released"'];
+}
+
+// InternalWorkbenchTerminalKillRequest terminates a managed terminal's process group and releases idle leases.
+message InternalWorkbenchTerminalKillRequest {
+  string terminal_id = 1 [(api.body) = "terminal_id"];
+  optional double grace_seconds = 2 [(api.body) = "grace_seconds"];
+  optional string bot_id = 3 [(api.body) = "bot_id"];
+  optional string session_id = 4 [(api.body) = "session_id"];
+  optional string worktree_id = 5 [(api.body) = "worktree_id"];
+}
+
+// InternalWorkbenchTerminalKillResponse reports terminal termination, released leases, and freed ports.
+message InternalWorkbenchTerminalKillResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  string terminal_id = 2 [(api.go_tag) = 'json:"terminal_id"'];
+  string name = 3 [(api.go_tag) = 'json:"name"'];
+  bool killed = 4 [(api.go_tag) = 'json:"killed"'];
+  int32 pgid = 5 [(api.go_tag) = 'json:"pgid"'];
+  optional int32 exit_code = 6;
+  optional string lease_id = 7;
+  bool lease_released = 8 [(api.go_tag) = 'json:"lease_released"'];
+  repeated string released_lease_ids = 9 [(api.go_tag) = 'json:"released_lease_ids"'];
+  repeated int32 released_ports = 10 [(api.go_tag) = 'json:"released_ports"'];
 }
 
 // InternalWorkbenchBrowserOpenRequest opens an embedded browser tab in the caller's Bot Space.
@@ -742,6 +832,7 @@ message InternalWorkbenchBrowserOpenRequest {
   optional string bot_id = 8 [(api.body) = "bot_id"];
   optional string session_id = 9 [(api.body) = "session_id"];
   optional string worktree_id = 10 [(api.body) = "worktree_id"];
+  optional bool no_open = 11 [(api.body) = "no_open"];
 }
 
 // InternalWorkbenchBrowserOpenResponse reports browser tab staging and ack status.
@@ -754,6 +845,9 @@ message InternalWorkbenchBrowserOpenResponse {
   bool reuse_origin = 6 [(api.go_tag) = 'json:"reuse_origin"'];
   optional string lease_id = 7;
   string ack_status = 8 [(api.go_tag) = 'json:"ack_status"'];
+  bool reused = 9 [(api.go_tag) = 'json:"reused"'];
+  bool no_open = 10 [(api.go_tag) = 'json:"no_open,omitempty"'];
+  optional string browser_tab_id = 11;
 }
 
 // InternalWorkbenchFileOpenRequest opens a confined workspace or scratch file in the Bot Space.
@@ -803,6 +897,7 @@ message InternalWorkbenchStageRequest {
   optional string bot_id = 17 [(api.body) = "bot_id"];
   optional string session_id = 18 [(api.body) = "session_id"];
   optional string worktree_id = 19 [(api.body) = "worktree_id"];
+  optional bool no_open = 20 [(api.body) = "no_open"];
 }
 
 // InternalWorkbenchStageResponse reports atomic stage outcome.
@@ -819,12 +914,28 @@ message InternalWorkbenchStageResponse {
   optional string terminal_command_id = 10;
   string browser_command_id = 11 [(api.go_tag) = 'json:"browser_command_id"'];
   string ack_status = 12 [(api.go_tag) = 'json:"ack_status"'];
+  bool reused = 13 [(api.go_tag) = 'json:"reused"'];
+  bool no_open = 14 [(api.go_tag) = 'json:"no_open,omitempty"'];
+  optional string browser_tab_id = 15;
 }
 
 // InternalWorkbenchListRequest lists active leases and managed terminals in the caller's Bot Space.
 message InternalWorkbenchListRequest {
   string bot_id = 1 [(api.query) = "bot_id"];
   string session_id = 2 [(api.query) = "session_id"];
+}
+
+// InternalWorkbenchTerminalView summarizes one managed PTY terminal in a Bot Space.
+message InternalWorkbenchTerminalView {
+  string terminal_id = 1 [(api.go_tag) = 'json:"terminal_id"'];
+  string name = 2 [(api.go_tag) = 'json:"name"'];
+  string cmd = 3 [(api.go_tag) = 'json:"cmd"'];
+  bool alive = 4 [(api.go_tag) = 'json:"alive"'];
+  int32 pgid = 5 [(api.go_tag) = 'json:"pgid"'];
+  optional int32 exit_code = 6;
+  repeated int32 ports = 7 [(api.go_tag) = 'json:"ports"'];
+  optional string lease_id = 8;
+  string started_at = 9 [(api.go_tag) = 'json:"started_at"'];
 }
 
 // InternalWorkbenchLeaseView describes one active lease owned by a Bot Space.
@@ -838,6 +949,7 @@ message InternalWorkbenchLeaseView {
   repeated string terminal_ids = 7 [(api.go_tag) = 'json:"terminal_ids"'];
   int32 browser_tabs = 8 [(api.go_tag) = 'json:"browser_tabs"'];
   bool released = 9 [(api.go_tag) = 'json:"released"'];
+  repeated InternalWorkbenchTerminalView terminals = 10 [(api.go_tag) = 'json:"terminals"'];
 }
 
 // InternalWorkbenchListResponse returns active leases for a Bot Space.
@@ -847,6 +959,7 @@ message InternalWorkbenchListResponse {
   string session_id = 3 [(api.go_tag) = 'json:"session_id"'];
   optional string worktree_id = 4;
   repeated InternalWorkbenchLeaseView leases = 5 [(api.go_tag) = 'json:"leases"'];
+  repeated InternalWorkbenchTerminalView terminals = 6 [(api.go_tag) = 'json:"terminals"'];
 }
 
 // InternalWorkbenchCleanupRequest cleans up one lease or all owned leases in the Bot Space.
@@ -1069,8 +1182,20 @@ service AgentBridgeService {
     option (api.post) = "/internal/v1/workbench/stage";
   }
 
+  rpc InternalWorkbenchTerminalKill(InternalWorkbenchTerminalKillRequest) returns (InternalWorkbenchTerminalKillResponse) {
+    option (api.post) = "/internal/v1/workbench/terminal/kill";
+  }
+
+  rpc InternalWorkbenchTerminalRead(InternalWorkbenchTerminalReadRequest) returns (InternalWorkbenchTerminalReadResponse) {
+    option (api.get) = "/internal/v1/workbench/terminal/read";
+  }
+
   rpc InternalWorkbenchTerminalRun(InternalWorkbenchTerminalRunRequest) returns (InternalWorkbenchTerminalRunResponse) {
     option (api.post) = "/internal/v1/workbench/terminal/run";
+  }
+
+  rpc InternalWorkbenchTerminalWait(InternalWorkbenchTerminalWaitRequest) returns (InternalWorkbenchTerminalWaitResponse) {
+    option (api.post) = "/internal/v1/workbench/terminal/wait";
   }
 
   // Worktree Control Bridge

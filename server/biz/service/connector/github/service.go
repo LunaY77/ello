@@ -16,6 +16,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/dal/query"
 	"github.com/LunaY77/ello/server/biz/service/connector/core"
+	sessjournal "github.com/LunaY77/ello/server/biz/service/session/journal"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
@@ -63,9 +64,44 @@ type Service struct {
 	client   *HTTPClient
 	redactor core.SecretRedactor
 
+	activityMu sync.RWMutex
+	activity   sessjournal.ActivityPublisher
+
 	watchMu      sync.Mutex
 	webhookSeen  map[watchTargetKey]time.Time
 	activePoller map[*WatchPoller]struct{}
+}
+
+// SetActivityPublisher attaches or replaces the session.activity publisher used
+// to record PR watch arming and cancellation events in the originating session.
+func (s *Service) SetActivityPublisher(pub sessjournal.ActivityPublisher) {
+	if s == nil {
+		return
+	}
+	s.activityMu.Lock()
+	s.activity = pub
+	s.activityMu.Unlock()
+}
+
+func (s *Service) activityPublisher() sessjournal.ActivityPublisher {
+	if s == nil {
+		return nil
+	}
+	s.activityMu.RLock()
+	pub := s.activity
+	s.activityMu.RUnlock()
+	return pub
+}
+
+func (s *Service) emitWatchActivity(ctx context.Context, sessionID string, ev sessjournal.SessionActivityEvent) {
+	pub := s.activityPublisher()
+	cleanSID := strings.TrimSpace(sessionID)
+	if pub == nil || cleanSID == "" {
+		return
+	}
+	if _, err := pub.PublishActivity(ctx, cleanSID, ev, nil); err != nil {
+		hlog.Warnf("github: failed to publish session.activity notice session_id=%s verb=%s: %v", cleanSID, ev.Verb, err)
+	}
 }
 
 // NewGitHubService constructs a Service backed by db.
@@ -749,6 +785,20 @@ func (s *Service) WatchPR(ctx context.Context, in WatchPRInput) (WatchPRView, er
 		return WatchPRView{}, err
 	}
 	s.wakePollers()
+	if row.OwnerSessionID != nil && strings.TrimSpace(*row.OwnerSessionID) != "" {
+		prURL := fmt.Sprintf("https://%s/%s/%s/pull/%d", parsed.Host, parsed.Owner, parsed.Repo, parsed.Number)
+		s.emitWatchActivity(ctx, *row.OwnerSessionID, sessjournal.SessionActivityEvent{
+			ActivityID:   "watch:" + wid,
+			Domain:       sessjournal.ActivityDomainWatch,
+			Verb:         sessjournal.ActivityVerbWatchArmed,
+			EntityID:     wid,
+			State:        "running",
+			SubjectLabel: fmt.Sprintf("PR %s/%s#%d", parsed.Owner, parsed.Repo, parsed.Number),
+			Summary:      fmt.Sprintf("Watching PR %s", canonicalSubject),
+			TargetKind:   sessjournal.ActivityTargetURL,
+			TargetID:     prURL,
+		})
+	}
 
 	return WatchPRView{
 		WaitID:         wid,
@@ -829,7 +879,10 @@ func (s *Service) CancelWatchPR(ctx context.Context, waitID, callerBotID string)
 
 	now := s.db.NowISO()
 	outcomeJSON := `{"reason":"cancelled"}`
-	var finalRow *model.OnceWait
+	var (
+		finalRow     *model.OnceWait
+		transitioned bool
+	)
 	if err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
 		w := tx.OnceWait
 		res, updErr := w.WithContext(ctx).
@@ -850,6 +903,7 @@ func (s *Service) CancelWatchPR(ctx context.Context, waitID, callerBotID string)
 		if res.RowsAffected == 0 {
 			return nil, nil
 		}
+		transitioned = true
 		return []dal.OutboxEvent{{
 			Entity:   "once_wait",
 			Action:   dal.ChangeActionStateChanged,
@@ -859,6 +913,20 @@ func (s *Service) CancelWatchPR(ctx context.Context, waitID, callerBotID string)
 		}}, nil
 	}); err != nil {
 		return CancelWatchResult{}, err
+	}
+	if transitioned && finalRow != nil && finalRow.OwnerSessionID != nil && strings.TrimSpace(*finalRow.OwnerSessionID) != "" {
+		subjectLabel, targetKind, targetID := describeWatchActivityTarget(finalRow.EventFilterJSON, finalRow.ID, *finalRow.OwnerSessionID)
+		s.emitWatchActivity(ctx, *finalRow.OwnerSessionID, sessjournal.SessionActivityEvent{
+			ActivityID:   "watch:" + finalRow.ID,
+			Domain:       sessjournal.ActivityDomainWatch,
+			Verb:         sessjournal.ActivityVerbWatchCancelled,
+			EntityID:     finalRow.ID,
+			State:        "cancelled",
+			SubjectLabel: subjectLabel,
+			Summary:      "Watch cancelled",
+			TargetKind:   targetKind,
+			TargetID:     targetID,
+		})
 	}
 	return CancelWatchResult{
 		ID:             finalRow.ID,
@@ -871,6 +939,21 @@ func (s *Service) CancelWatchPR(ctx context.Context, waitID, callerBotID string)
 		State:          finalRow.State,
 		ConsumedAt:     finalRow.ConsumedAt,
 	}, nil
+}
+
+func describeWatchActivityTarget(
+	filterJSON, fallbackID, sessionID string,
+) (subjectLabel string, targetKind sessjournal.ActivityTargetKind, targetID string) {
+	var fp watchFilterPayload
+	if json.Unmarshal([]byte(filterJSON), &fp) == nil && strings.TrimSpace(fp.Subject) != "" {
+		if parsed, err := ParseGitHubRef(fp.Subject, fp.Host, "pr"); err == nil {
+			return fmt.Sprintf("PR %s/%s#%d", parsed.Owner, parsed.Repo, parsed.Number),
+				sessjournal.ActivityTargetURL,
+				fmt.Sprintf("https://%s/%s/%s/pull/%d", parsed.Host, parsed.Owner, parsed.Repo, parsed.Number)
+		}
+		return "PR " + strings.TrimSpace(fp.Subject), sessjournal.ActivityTargetSession, sessionID
+	}
+	return fallbackID, sessjournal.ActivityTargetSession, sessionID
 }
 
 func (s *Service) countActiveWatches(ctx context.Context) (int, error) {

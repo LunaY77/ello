@@ -156,7 +156,7 @@ func (s *Service) InternalCreateItem(ctx context.Context, caller InternalCallerS
 			return nil, err
 		}
 	}
-	return s.CreateItem(ctx, in)
+	return s.createItem(ctx, in, caller.SessionID, caller.RunID)
 }
 
 // InternalUpdateItem enforces write scope, forbids unbinding swarm_task_id, and forbids force=true.
@@ -192,7 +192,7 @@ func (s *Service) InternalUpdateItem(ctx context.Context, caller InternalCallerS
 	in.Force = false
 	in.ForceReason = nil
 	in.AllowReopen = false
-	return s.UpdateItem(ctx, itemID, in)
+	return s.updateItem(ctx, itemID, in, caller.SessionID, caller.RunID)
 }
 
 // InternalAddComment enforces write scope and binds author_kind="bot" + author_bot_id=caller.BotID.

@@ -131,6 +131,12 @@ func initAutomationDomain(
 	b.headlessPool = pool
 	b.browserSvc = browserSvc
 	b.computerSvc = computerSvc
+	if b.workbenchSvc != nil {
+		b.workbenchSvc.SetBrowserOpener(&workbenchBrowserOpenerAdapter{
+			db:      pair,
+			browser: browserSvc,
+		})
+	}
 	return nil
 }
 
@@ -149,6 +155,7 @@ func initConnectorDomain(
 	}
 
 	ghSvc := github.NewGitHubService(pair, nil, nil, redactor.Redactor())
+	ghSvc.SetActivityPublisher(b.activityPub)
 	onGitHubEvent := func(evCtx context.Context, ev github.NormalizedEvent) error {
 		if b.workflowEngine == nil || strings.TrimSpace(ev.EventType) == "" {
 			return nil
@@ -224,14 +231,16 @@ func initOrchestrateDomain(
 	if err != nil {
 		return fmt.Errorf("init swarm service: %w", err)
 	}
+	swarmSvc.SetActivityPublisher(b.activityPub)
 	mailboxSvc, err := mailbox.NewMailboxService(
 		pair, mailbox.WithMailboxRouter(botRouter), mailbox.WithMailboxScheduler(schedAdapter), mailbox.WithMailboxRedactor(redactor.Redactor()),
 	)
 	if err != nil {
 		return fmt.Errorf("init mailbox service: %w", err)
 	}
+	mailboxSvc.SetActivityPublisher(b.activityPub)
 	wfEngine, err := workflow.NewWorkflowEngine(
-		pair, workflow.WithWorkflowExecutor(&workflowExecutorAdapter{db: pair, sessions: b.sessionSvc}), workflow.WithWorkflowDelivery(&workflowDeliveryAdapter{outbox: b.connectorOutbox}), workflow.WithWorkflowAuthResolver(&harnessAuthModeAdapter{registry: b.harnessRegistry}), workflow.WithWorkflowInboxRecorder(&workflowInboxAdapter{inbox: b.inboxSvc}), workflow.WithWorkflowRedactor(redactor.Redactor()), workflow.WithWorkflowDrainChecker(drain), workflow.WithWorkflowWorkspaceRoot(dataDir),
+		pair, workflow.WithWorkflowExecutor(&workflowExecutorAdapter{db: pair, sessions: b.sessionSvc, activity: b.activityPub}), workflow.WithWorkflowDelivery(&workflowDeliveryAdapter{outbox: b.connectorOutbox}), workflow.WithWorkflowAuthResolver(&harnessAuthModeAdapter{registry: b.harnessRegistry}), workflow.WithWorkflowInboxRecorder(&workflowInboxAdapter{inbox: b.inboxSvc}), workflow.WithWorkflowRedactor(redactor.Redactor()), workflow.WithWorkflowDrainChecker(drain), workflow.WithWorkflowWorkspaceRoot(dataDir),
 	)
 	if err != nil {
 		return fmt.Errorf("init workflow engine: %w", err)

@@ -131,6 +131,7 @@ func (a *App) startBackgroundMaintenance(ctx context.Context, wg *sync.WaitGroup
 				}
 			case <-leaseTicker.C:
 				if wb != nil && wb.LeaseManager() != nil && len(wb.LeaseManager().List("", false)) > 0 {
+					wb.ReconcileExitedLeases(ctx, "")
 					wb.ReclaimExpired(ctx)
 				}
 			}

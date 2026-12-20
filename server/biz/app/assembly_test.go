@@ -89,8 +89,8 @@ func TestInternalBridgeRunTokenSubprocessEnvAndIsolation(t *testing.T) {
 	for _, r := range rt.InternalHertz.Routes() {
 		intRoutes[r.Method+" "+normalizeHertzRoute(r.Path)] = struct{}{}
 	}
-	if len(intRoutes) != 54 {
-		t.Fatalf("expected 54 internal routes on internal Hertz engine, got %d", len(intRoutes))
+	if len(intRoutes) != 57 {
+		t.Fatalf("expected 57 internal routes on internal Hertz engine, got %d", len(intRoutes))
 	}
 	if _, ok := pubRoutes["GET /v1/terminals/{param}/ws"]; !ok {
 		t.Fatal("missing PTY WS route GET /v1/terminals/:tid/ws on public Hertz engine")
@@ -527,8 +527,8 @@ func TestFullRuntimeAssembly199PublicAnd36InternalRoutes(t *testing.T) {
 			t.Errorf("missing WebSocket route %s on public Hertz engine", wsRoute)
 		}
 	}
-	if len(intRoutes) != 54 {
-		t.Fatalf("expected 54 internal routes on InternalHertz, got %d", len(intRoutes))
+	if len(intRoutes) != 57 {
+		t.Fatalf("expected 57 internal routes on InternalHertz, got %d", len(intRoutes))
 	}
 
 	runCtx, cancelRun := context.WithCancel(ctx)
@@ -902,11 +902,12 @@ func TestPermissionApprovalBridgeFullAccessAllowsL2AndHardBlocksL3(t *testing.T)
 	}
 }
 
-// TestResolveBotOfferDeliversNonBlockingStatusMailToProposer verifies that
-// resolving an inline bot offer via session.Service.ResolveBotOffer delivers a
-// silent non-blocking status receipt to the proposer session's mailbox without
-// triggering any extra scheduler wake run.
-func TestResolveBotOfferDeliversNonBlockingStatusMailToProposer(t *testing.T) {
+// TestResolveBotOfferRecordsSessionNoticeWithoutMailboxSpam verifies that
+// resolving an inline bot offer via session.Service.ResolveBotOffer persists
+// the canonical `bot.create_offer.resolved` notice in the proposer's session
+// journal without polluting `ello mail inbox` with self-sent `status`
+// bot_messages or creating an empty swarm.
+func TestResolveBotOfferRecordsSessionNoticeWithoutMailboxSpam(t *testing.T) {
 	ctx := context.Background()
 	tmp := t.TempDir()
 	t.Setenv("HOME", tmp)
@@ -969,30 +970,44 @@ func TestResolveBotOfferDeliversNonBlockingStatusMailToProposer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mailbox Inbox: %v", err)
 	}
-	if len(msgs) != 1 {
-		t.Fatalf("expected 1 non-blocking status receipt in proposer inbox, got %d", len(msgs))
+	if len(msgs) != 0 {
+		t.Fatalf("expected 0 mailbox status messages after ResolveBotOffer, got %d: %+v", len(msgs), msgs)
 	}
-	if msgs[0].Kind != mailbox.BotMessageKindStatus || msgs[0].Status != mailbox.BotMessageStatusPending {
-		t.Fatalf("expected pending status message, got kind=%s status=%s", msgs[0].Kind, msgs[0].Status)
+	var msgCount int64
+	if err := rt.DB.ReaderDB.Model(&model.BotMessage{}).Count(&msgCount).Error; err != nil {
+		t.Fatalf("count bot_messages: %v", err)
 	}
-	var payload map[string]any
-	if err := json.Unmarshal(msgs[0].Payload, &payload); err != nil {
-		t.Fatalf("unmarshal receipt payload: %v", err)
-	}
-	if payload["offer_id"] != offer.OfferID ||
-		payload["status"] != "created" ||
-		payload["created_bot_id"] != createdBotID ||
-		payload["created_bot_name"] != createdBotName {
-		t.Fatalf("unexpected offer status receipt payload: %+v", payload)
+	if msgCount != 0 {
+		t.Fatalf("expected 0 bot_messages rows after ResolveBotOffer, got %d", msgCount)
 	}
 
-	// Verify zero extra runs were woken for the proposer session.
+	// Verify the session journal persisted the canonical bot.create_offer.resolved notice.
+	_, recs, err := rt.Sessions.Journal().ReadActiveRecords(ctx, sessID)
+	if err != nil {
+		t.Fatalf("ReadActiveRecords: %v", err)
+	}
+	foundResolvedNotice := false
+	for _, rec := range recs {
+		raw := string(rec.Data)
+		if strings.Contains(raw, sessionsvc.BotCreateOfferResolvedCode) &&
+			strings.Contains(raw, offer.OfferID) &&
+			strings.Contains(raw, createdBotID) &&
+			strings.Contains(raw, createdBotName) {
+			foundResolvedNotice = true
+			break
+		}
+	}
+	if !foundResolvedNotice {
+		t.Fatalf("expected bot.create_offer.resolved session notice for offer %s in journal", offer.OfferID)
+	}
+
+	// Verify zero extra runs were woken for explicit status=created resolution.
 	var runCount int64
 	if err := rt.DB.ReaderDB.Model(&model.Run{}).Where("session_id = ?", sessID).Count(&runCount).Error; err != nil {
 		t.Fatalf("count runs: %v", err)
 	}
 	if runCount != 0 {
-		t.Fatalf("expected 0 woken runs for non-blocking status receipt, got %d", runCount)
+		t.Fatalf("expected 0 woken runs for explicit status=created resolution, got %d", runCount)
 	}
 }
 
