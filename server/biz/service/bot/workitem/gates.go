@@ -21,12 +21,15 @@ type verificationPolicyConfig struct {
 	RequireIndependentReview bool `json:"require_independent_review"`
 }
 
-func assertLegalTransition(row *model.WorkItem, target Status, force bool) error {
+func assertLegalTransition(row *model.WorkItem, target Status, force, allowReopen bool) error {
 	if force {
 		return nil
 	}
 	current := Status(row.Status)
 	if isTerminalStatus(current) {
+		if allowReopen && target == StatusInProgress {
+			return nil
+		}
 		return errno.WorkItemIllegalTransition.WithMessage(
 			fmt.Sprintf("Work item %q cannot transition from terminal status %q to %q.", row.ID, current, target),
 		).WithDetails(map[string]string{
@@ -39,10 +42,21 @@ func assertLegalTransition(row *model.WorkItem, target Status, force bool) error
 }
 
 // ensurePendingInboxForNeedsYouInTx rejects orphan transitions into "needs_you"
-// when the work item has no linked pending inbox decision card. Callers should
-// use AskNeedsYou / AskOnItem (or 'ello ask') to create the decision card
-// atomically instead of setting status="needs_you" directly.
+// when the work item has neither an open ask comment nor a linked pending inbox
+// decision card. Callers should use AskOnWorkItem / AskNeedsYou (or 'ello ask')
+// to create the decision card atomically instead of setting status="needs_you" directly.
 func ensurePendingInboxForNeedsYouInTx(ctx context.Context, tx *query.Query, itemID string) error {
+	askRows, err := tx.WorkItemComment.WithContext(ctx).
+		Where(tx.WorkItemComment.ItemID.Eq(itemID), tx.WorkItemComment.Kind.Eq(string(CommentKindAsk))).
+		Find()
+	if err != nil {
+		return err
+	}
+	for _, cmt := range askRows {
+		if ask := parseAskJSON(cmt.AskJSON, cmt.ID); ask != nil && ask.State == AskStateOpen {
+			return nil
+		}
+	}
 	links, err := tx.WorkItemLink.WithContext(ctx).
 		Where(tx.WorkItemLink.ItemID.Eq(itemID), tx.WorkItemLink.InboxItemID.IsNotNull()).
 		Find()
@@ -67,7 +81,7 @@ func ensurePendingInboxForNeedsYouInTx(ctx context.Context, tx *query.Query, ite
 		}
 	}
 	return errno.ValidationError.WithMessage(
-		"Cannot transition work item to 'needs_you' without at least one linked pending decision card; use 'ello ask' or AskOnItem instead.",
+		"Cannot transition work item to 'needs_you' without at least one open ask or linked pending decision card; use 'ello ask' or AskOnWorkItem instead.",
 	).WithDetails(map[string]string{
 		"item_id": itemID,
 		"field":   "status",
@@ -108,6 +122,7 @@ func enforceDoneClosingGatesInTx(
 			ID:              cid,
 			ItemID:          row.ID,
 			AuthorKind:      string(CommentAuthorSystem),
+			Kind:            string(CommentKindStatusChange),
 			Body:            "Force-closed work item (gate override): " + strings.TrimSpace(*forceReason),
 			AttachmentsJSON: "[]",
 			CreatedAt:       now,
@@ -164,7 +179,7 @@ func checkOpenChildrenAndDepsInTx(ctx context.Context, tx *query.Query, itemID s
 	}
 	incomplete, err := tx.WorkItem.WithContext(ctx).
 		Select(tx.WorkItem.ID).
-		Where(tx.WorkItem.ID.In(depIDs...), tx.WorkItem.Status.Neq("done")).
+		Where(tx.WorkItem.ID.In(depIDs...), tx.WorkItem.Status.NotIn("done", "cancelled")).
 		Limit(5).
 		Find()
 	if err != nil {
@@ -181,6 +196,22 @@ func checkOpenChildrenAndDepsInTx(ctx context.Context, tx *query.Query, itemID s
 }
 
 func checkPendingInboxLinksInTx(ctx context.Context, tx *query.Query, itemID string, failed *[]string) error {
+	askRows, err := tx.WorkItemComment.WithContext(ctx).
+		Where(tx.WorkItemComment.ItemID.Eq(itemID), tx.WorkItemComment.Kind.Eq(string(CommentKindAsk))).
+		Find()
+	if err != nil {
+		return err
+	}
+	var openAskIDs []string
+	for _, cmt := range askRows {
+		if ask := parseAskJSON(cmt.AskJSON, cmt.ID); ask != nil && ask.State == AskStateOpen {
+			openAskIDs = append(openAskIDs, cmt.ID)
+		}
+	}
+	if len(openAskIDs) > 0 {
+		*failed = append(*failed, "open ask question(s): "+strings.Join(openAskIDs, ", "))
+	}
+
 	links, err := tx.WorkItemLink.WithContext(ctx).
 		Where(tx.WorkItemLink.ItemID.Eq(itemID), tx.WorkItemLink.InboxItemID.IsNotNull()).
 		Find()

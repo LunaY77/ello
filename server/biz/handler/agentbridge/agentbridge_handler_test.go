@@ -1063,7 +1063,7 @@ func TestInternalBridgeBotsIntrospectOffersAndSharingE2E(t *testing.T) {
 	r, b = doReq(t, http.MethodGet, bridgeBase+"/internal/v1/session", "run-tok-a", nil, nil)
 	if r.StatusCode != http.StatusOK ||
 		!strings.Contains(string(b), `"pending_ask_count":1`) ||
-		!strings.Contains(string(b), `"work_item_count":1`) ||
+		!strings.Contains(string(b), `"work_item_count":3`) ||
 		!strings.Contains(string(b), `"branch":"feat/introspect"`) {
 		t.Fatalf("GET /internal/v1/session = %d (%s)", r.StatusCode, string(b))
 	}

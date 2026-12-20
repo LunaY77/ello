@@ -32,8 +32,12 @@ func newWorkItemComment(db *gorm.DB, opts ...gen.DOOption) workItemComment {
 	_workItemComment.ItemID = field.NewString(tableName, "item_id")
 	_workItemComment.AuthorKind = field.NewString(tableName, "author_kind")
 	_workItemComment.AuthorBotID = field.NewString(tableName, "author_bot_id")
+	_workItemComment.Kind = field.NewString(tableName, "kind")
 	_workItemComment.Body = field.NewString(tableName, "body")
 	_workItemComment.AttachmentsJSON = field.NewString(tableName, "attachments_json")
+	_workItemComment.AskJSON = field.NewString(tableName, "ask_json")
+	_workItemComment.ReplyToCommentID = field.NewString(tableName, "reply_to_comment_id")
+	_workItemComment.ReplyToQuestion = field.NewString(tableName, "reply_to_question")
 	_workItemComment.CreatedAt = field.NewString(tableName, "created_at")
 
 	_workItemComment.fillFieldMap()
@@ -44,14 +48,18 @@ func newWorkItemComment(db *gorm.DB, opts ...gen.DOOption) workItemComment {
 type workItemComment struct {
 	workItemCommentDo workItemCommentDo
 
-	ALL             field.Asterisk
-	ID              field.String
-	ItemID          field.String
-	AuthorKind      field.String
-	AuthorBotID     field.String
-	Body            field.String
-	AttachmentsJSON field.String
-	CreatedAt       field.String
+	ALL              field.Asterisk
+	ID               field.String
+	ItemID           field.String
+	AuthorKind       field.String
+	AuthorBotID      field.String
+	Kind             field.String
+	Body             field.String
+	AttachmentsJSON  field.String
+	AskJSON          field.String
+	ReplyToCommentID field.String
+	ReplyToQuestion  field.String
+	CreatedAt        field.String
 
 	fieldMap map[string]field.Expr
 }
@@ -72,8 +80,12 @@ func (w *workItemComment) updateTableName(table string) *workItemComment {
 	w.ItemID = field.NewString(table, "item_id")
 	w.AuthorKind = field.NewString(table, "author_kind")
 	w.AuthorBotID = field.NewString(table, "author_bot_id")
+	w.Kind = field.NewString(table, "kind")
 	w.Body = field.NewString(table, "body")
 	w.AttachmentsJSON = field.NewString(table, "attachments_json")
+	w.AskJSON = field.NewString(table, "ask_json")
+	w.ReplyToCommentID = field.NewString(table, "reply_to_comment_id")
+	w.ReplyToQuestion = field.NewString(table, "reply_to_question")
 	w.CreatedAt = field.NewString(table, "created_at")
 
 	w.fillFieldMap()
@@ -103,13 +115,17 @@ func (w *workItemComment) GetFieldByName(fieldName string) (field.OrderExpr, boo
 }
 
 func (w *workItemComment) fillFieldMap() {
-	w.fieldMap = make(map[string]field.Expr, 7)
+	w.fieldMap = make(map[string]field.Expr, 11)
 	w.fieldMap["id"] = w.ID
 	w.fieldMap["item_id"] = w.ItemID
 	w.fieldMap["author_kind"] = w.AuthorKind
 	w.fieldMap["author_bot_id"] = w.AuthorBotID
+	w.fieldMap["kind"] = w.Kind
 	w.fieldMap["body"] = w.Body
 	w.fieldMap["attachments_json"] = w.AttachmentsJSON
+	w.fieldMap["ask_json"] = w.AskJSON
+	w.fieldMap["reply_to_comment_id"] = w.ReplyToCommentID
+	w.fieldMap["reply_to_question"] = w.ReplyToQuestion
 	w.fieldMap["created_at"] = w.CreatedAt
 }
 

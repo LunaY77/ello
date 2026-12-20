@@ -39,6 +39,15 @@ func (h *Handler) GetWorkItemAttachment(ctx context.Context, c *app.RequestConte
 		pack.Error(c, err)
 		return
 	}
+	if strings.EqualFold(strings.TrimSpace(req.GetEncoding()), "base64") {
+		view, bErr := h.items.ReadAttachmentBase64(ctx, itemID, filename)
+		if bErr != nil {
+			pack.Error(c, bErr)
+			return
+		}
+		pack.OK(c, view)
+		return
+	}
 	if _, err := h.items.GetItem(ctx, itemID); err != nil {
 		pack.Error(c, err)
 		return

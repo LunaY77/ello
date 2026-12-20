@@ -42,7 +42,7 @@
         "type": "object"
       },
       "AddWorkItemCommentRequest": {
-        "description": "AddWorkItemCommentRequest appends a comment to a work item.",
+        "description": "AddWorkItemCommentRequest appends a comment or ask answer to a work item.",
         "properties": {
           "attachments": {
             "items": {
@@ -58,6 +58,18 @@
             "$ref": "#/components/schemas/WorkItemCommentAuthorKind"
           },
           "body": {
+            "type": "string"
+          },
+          "plain": {
+            "nullable": true,
+            "type": "boolean"
+          },
+          "reply_to_ask_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "selected_option_id": {
+            "nullable": true,
             "type": "string"
           }
         },
@@ -7376,6 +7388,34 @@
         ],
         "type": "string"
       },
+      "PendingApprovalSummary": {
+        "description": "PendingApprovalSummary describes a pending user approval blocking a Swarm task session.",
+        "properties": {
+          "created_at": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "summary": {
+            "nullable": true,
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "created_at",
+          "id",
+          "kind",
+          "title"
+        ],
+        "type": "object"
+      },
       "PrCheckItem": {
         "description": "PrCheckItem represents one CI check status entry on a Pull Request.",
         "properties": {
@@ -8521,6 +8561,11 @@
           "expected_args_hash": {
             "nullable": true,
             "type": "string"
+          },
+          "expected_control_epoch": {
+            "format": "int64",
+            "nullable": true,
+            "type": "integer"
           },
           "note": {
             "nullable": true,
@@ -9850,6 +9895,10 @@
             "nullable": true,
             "type": "string"
           },
+          "active_run_status": {
+            "nullable": true,
+            "type": "string"
+          },
           "assigned_bot_id": {
             "nullable": true,
             "type": "string"
@@ -9871,6 +9920,10 @@
           "id": {
             "type": "string"
           },
+          "last_progress_at": {
+            "nullable": true,
+            "type": "string"
+          },
           "origin_bot_id": {
             "nullable": true,
             "type": "string"
@@ -9878,6 +9931,16 @@
           "origin_bot_name": {
             "nullable": true,
             "type": "string"
+          },
+          "pending_approval_count": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "pending_approvals": {
+            "items": {
+              "$ref": "#/components/schemas/PendingApprovalSummary"
+            },
+            "type": "array"
           },
           "result": {
             "additionalProperties": true,
@@ -9904,6 +9967,9 @@
           "updated_at": {
             "type": "string"
           },
+          "waiting_for_user": {
+            "type": "boolean"
+          },
           "worktree_branch": {
             "nullable": true,
             "type": "string"
@@ -9917,18 +9983,25 @@
           "coordinator_session_id",
           "created_at",
           "id",
+          "pending_approval_count",
           "revision",
           "spec",
           "status",
           "swarm_id",
           "title",
-          "updated_at"
+          "updated_at",
+          "waiting_for_user"
         ],
         "type": "object"
       },
       "TakeoverBrowserTabHandoffRequest": {
         "description": "TakeoverBrowserTabHandoffRequest transfers control of a tab to a human operator.",
         "properties": {
+          "expected_control_epoch": {
+            "format": "int64",
+            "nullable": true,
+            "type": "integer"
+          },
           "note": {
             "nullable": true,
             "type": "string"
@@ -10654,6 +10727,14 @@
             "format": "int64",
             "type": "integer"
           },
+          "force": {
+            "nullable": true,
+            "type": "boolean"
+          },
+          "force_reason": {
+            "nullable": true,
+            "type": "string"
+          },
           "owner_bot_id": {
             "nullable": true,
             "type": "string"
@@ -10778,6 +10859,24 @@
             "nullable": true
           },
           "worktree_id": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "UploadWorkItemAttachmentRequest": {
+        "description": "UploadWorkItemAttachmentRequest uploads a comment image or file attachment to a work item.",
+        "properties": {
+          "content_type": {
+            "nullable": true,
+            "type": "string"
+          },
+          "data_base64": {
+            "nullable": true,
+            "type": "string"
+          },
+          "filename": {
             "nullable": true,
             "type": "string"
           }
@@ -11225,6 +11324,98 @@
         ],
         "type": "string"
       },
+      "WorkItemAskOptionView": {
+        "description": "WorkItemAskOptionView describes a single preset choice inside a Needs you ask comment.",
+        "properties": {
+          "description": {
+            "nullable": true,
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "recommended": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "recommended"
+        ],
+        "type": "object"
+      },
+      "WorkItemAskView": {
+        "description": "WorkItemAskView is the structured question payload embedded on kind=\"ask\" comments and projected on WorkItemView.active_ask.",
+        "properties": {
+          "comment_id": {
+            "type": "string"
+          },
+          "inbox_item_id": {
+            "type": "string"
+          },
+          "options": {
+            "items": {
+              "$ref": "#/components/schemas/WorkItemAskOptionView"
+            },
+            "type": "array"
+          },
+          "question": {
+            "type": "string"
+          },
+          "recommended": {
+            "nullable": true,
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "comment_id",
+          "inbox_item_id",
+          "options",
+          "question",
+          "state"
+        ],
+        "type": "object"
+      },
+      "WorkItemAttachmentView": {
+        "description": "WorkItemAttachmentView describes a persisted work item attachment ready to reference in comments.",
+        "properties": {
+          "content_type": {
+            "type": "string"
+          },
+          "data_base64": {
+            "nullable": true,
+            "type": "string"
+          },
+          "filename": {
+            "type": "string"
+          },
+          "item_id": {
+            "type": "string"
+          },
+          "size_bytes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "uri": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "content_type",
+          "filename",
+          "item_id",
+          "size_bytes",
+          "uri"
+        ],
+        "type": "object"
+      },
       "WorkItemCommentAuthorKind": {
         "enum": [
           "user",
@@ -11259,6 +11450,14 @@
       "WorkItemCommentView": {
         "description": "WorkItemCommentView represents a single work_item_comments entry.",
         "properties": {
+          "ask": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/WorkItemAskView"
+              }
+            ],
+            "nullable": true
+          },
           "attachments": {
             "items": {
               "type": "string"
@@ -11282,6 +11481,18 @@
             "type": "string"
           },
           "item_id": {
+            "type": "string"
+          },
+          "kind": {
+            "nullable": true,
+            "type": "string"
+          },
+          "reply_to_comment_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "reply_to_question": {
+            "nullable": true,
             "type": "string"
           }
         },
@@ -11318,6 +11529,14 @@
       "WorkItemDetailView": {
         "description": "WorkItemDetailView extends WorkItemView with children, dependencies, and links.",
         "properties": {
+          "active_ask": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/WorkItemAskView"
+              }
+            ],
+            "nullable": true
+          },
           "blocked_by_item_ids": {
             "items": {
               "type": "string"
@@ -11606,6 +11825,14 @@
       "WorkItemView": {
         "description": "WorkItemView is the canonical read-only projection of a work_items record.",
         "properties": {
+          "active_ask": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/WorkItemAskView"
+              }
+            ],
+            "nullable": true
+          },
           "blocked_by_item_ids": {
             "items": {
               "type": "string"
@@ -15947,6 +16174,46 @@
         ]
       }
     },
+    "/v1/items/{item_id}/attachments": {
+      "post": {
+        "operationId": "BotService_UploadWorkItemAttachment",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UploadWorkItemAttachmentRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkItemAttachmentView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "BotService"
+        ]
+      }
+    },
     "/v1/items/{item_id}/attachments/{filename}": {
       "get": {
         "operationId": "BotService_GetWorkItemAttachment",
@@ -15970,6 +16237,14 @@
           {
             "in": "query",
             "name": "range",
+            "schema": {
+              "nullable": true,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "encoding",
             "schema": {
               "nullable": true,
               "type": "string"

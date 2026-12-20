@@ -50,6 +50,9 @@ describe('choice inbox helpers', () => {
       'item-choice-42',
     );
     expect(extractLinkedWorkItemId({ item_id: ' wi_01XYZ ' })).toBe('wi_01XYZ');
+    expect(extractLinkedWorkItemId({ work_item_id: ' witem_01AUTO ' })).toBe(
+      'witem_01AUTO',
+    );
   });
 
   it('parses structured and string choice options and feature flags', () => {

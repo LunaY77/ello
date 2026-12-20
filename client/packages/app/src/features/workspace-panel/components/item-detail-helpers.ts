@@ -1,16 +1,91 @@
 import { pureBotName } from './items-helpers';
 
-import type { WorkItemComment, WorkItemStatus, WorkItemView } from '@/lib/api';
+import {
+  createIdempotencyKey,
+  type ApiClient,
+  type WorkItemComment,
+  type WorkItemStatus,
+  type WorkItemView,
+} from '@/lib/api';
+
+export interface WorkItemAttachmentPayload {
+  item_id: string;
+  filename: string;
+  uri: string;
+  content_type: string;
+  size_bytes: number;
+  data_base64?: string | null;
+}
+
+export interface PendingAttachmentItem {
+  uri: string;
+  filename: string;
+  contentType: string;
+  sizeBytes: number;
+}
+
+export function readFileAsBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const res = typeof reader.result === 'string' ? reader.result : '';
+      const commaIdx = res.indexOf(',');
+      resolve(commaIdx >= 0 ? res.slice(commaIdx + 1) : res);
+    };
+    reader.onerror = () => {
+      reject(reader.error ?? new Error('Failed to read file'));
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+export async function uploadAttachmentFiles(
+  api: Pick<ApiClient, 'requestJson'>,
+  itemId: string,
+  files: readonly File[],
+): Promise<PendingAttachmentItem[]> {
+  const uploaded: PendingAttachmentItem[] = [];
+  for (const file of files) {
+    const dataBase64 = await readFileAsBase64(file);
+    const res = await api.requestJson<WorkItemAttachmentPayload>(
+      'POST',
+      `/v1/items/${encodeURIComponent(itemId)}/attachments`,
+      {
+        body: {
+          filename: file.name || 'attachment.bin',
+          content_type: file.type || 'application/octet-stream',
+          data_base64: dataBase64,
+        },
+        headers: { 'Idempotency-Key': createIdempotencyKey() },
+      },
+    );
+    uploaded.push({
+      uri: res.uri,
+      filename: res.filename,
+      contentType: res.content_type,
+      sizeBytes: res.size_bytes,
+    });
+  }
+  return uploaded;
+}
+
+export type AskCardState = 'open' | 'answered' | 'superseded' | 'voided';
 
 export interface AskOptionItem {
+  id: string;
   label: string;
+  description?: string | null;
   recommended?: boolean;
 }
 
 export interface ParsedAskPayload {
+  commentId: string;
+  inboxItemId?: string;
   question: string;
   options: AskOptionItem[];
-  answered?: boolean;
+  recommended?: string | null;
+  state: AskCardState;
+  answered: boolean;
   quoteCommentId?: string;
   quoteSummary?: string;
 }
@@ -21,17 +96,67 @@ export interface ParsedCommentAttachment {
   replyToLabel?: string;
 }
 
+function normalizeAskState(
+  rawState: unknown,
+  legacyAnswered?: boolean,
+): AskCardState {
+  if (
+    rawState === 'open' ||
+    rawState === 'answered' ||
+    rawState === 'superseded' ||
+    rawState === 'voided'
+  ) {
+    return rawState;
+  }
+  return legacyAnswered ? 'answered' : 'open';
+}
+
+function normalizeAskOptions(rawOptions: unknown): AskOptionItem[] {
+  if (!Array.isArray(rawOptions)) return [];
+  const list: readonly unknown[] = rawOptions;
+  const options: AskOptionItem[] = [];
+  for (let i = 0; i < list.length; i += 1) {
+    const entry = list[i];
+    const fallbackId = `opt_${String(i + 1)}`;
+    if (typeof entry === 'string' && entry.trim()) {
+      options.push({ id: fallbackId, label: entry.trim() });
+    } else if (entry && typeof entry === 'object') {
+      const optObj = entry as Record<string, unknown>;
+      if (typeof optObj.label === 'string' && optObj.label.trim()) {
+        const id =
+          typeof optObj.id === 'string' && optObj.id.trim()
+            ? optObj.id.trim()
+            : fallbackId;
+        const description =
+          typeof optObj.description === 'string' && optObj.description.trim()
+            ? optObj.description.trim()
+            : null;
+        options.push({
+          id,
+          label: optObj.label.trim(),
+          description,
+          recommended: Boolean(optObj.recommended),
+        });
+      }
+    }
+  }
+  return options;
+}
+
 /**
- * 解析 `WorkItemComment.attachments_json` 中的可选结构化元信息（提问选项、引用回复等）。
+ * 解析 `WorkItemComment.attachments_json` 中的可选结构化元信息（兼容测试夹具与历史记录）。
  * 解析失败或无结构化字段时安全返回 `null`，不抛出异常。
  */
 export function parseCommentAttachment(
   raw: string | undefined,
+  fallbackCommentId = '',
 ): ParsedCommentAttachment | null {
   if (!raw || !raw.trim()) return null;
   try {
     const parsed: unknown = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object') return null;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return null;
+    }
     const obj = parsed as Record<string, unknown>;
     const result: ParsedCommentAttachment = {};
 
@@ -39,26 +164,27 @@ export function parseCommentAttachment(
       const askObj = obj.ask as Record<string, unknown>;
       const question =
         typeof askObj.question === 'string' ? askObj.question.trim() : '';
-      const rawOptions = Array.isArray(askObj.options) ? askObj.options : [];
-      const options: AskOptionItem[] = [];
-      for (const entry of rawOptions) {
-        if (typeof entry === 'string' && entry.trim()) {
-          options.push({ label: entry.trim() });
-        } else if (entry && typeof entry === 'object') {
-          const optObj = entry as Record<string, unknown>;
-          if (typeof optObj.label === 'string' && optObj.label.trim()) {
-            options.push({
-              label: optObj.label.trim(),
-              recommended: Boolean(optObj.recommended),
-            });
-          }
-        }
-      }
+      const options = normalizeAskOptions(askObj.options);
       if (question || options.length > 0) {
+        const state = normalizeAskState(askObj.state, Boolean(askObj.answered));
         result.ask = {
+          commentId:
+            typeof askObj.comment_id === 'string' && askObj.comment_id.trim()
+              ? askObj.comment_id.trim()
+              : fallbackCommentId,
+          inboxItemId:
+            typeof askObj.inbox_item_id === 'string' &&
+            askObj.inbox_item_id.trim()
+              ? askObj.inbox_item_id.trim()
+              : undefined,
           question,
           options,
-          answered: Boolean(askObj.answered),
+          recommended:
+            typeof askObj.recommended === 'string' && askObj.recommended.trim()
+              ? askObj.recommended.trim()
+              : null,
+          state,
+          answered: state === 'answered',
         };
       }
     }
@@ -76,6 +202,125 @@ export function parseCommentAttachment(
   } catch {
     return null;
   }
+}
+
+/**
+ * 提取时间线评论上的结构化提问负载：
+ * 优先消费原生 `comment.ask`（`kind === 'ask'`），并兼容 `attachments_json` 夹具回退。
+ */
+export function extractCommentAsk(
+  comment: WorkItemComment,
+  answeredIds: ReadonlySet<string>,
+): ParsedAskPayload | null {
+  if (comment.ask) {
+    const rawAsk = comment.ask;
+    const baseState = normalizeAskState(rawAsk.state);
+    const effectiveState: AskCardState = answeredIds.has(comment.id)
+      ? 'answered'
+      : baseState;
+    return {
+      commentId: rawAsk.comment_id || comment.id,
+      inboxItemId: rawAsk.inbox_item_id || undefined,
+      question: rawAsk.question.trim(),
+      options: normalizeAskOptions(rawAsk.options),
+      recommended: rawAsk.recommended ?? null,
+      state: effectiveState,
+      answered: effectiveState === 'answered',
+    };
+  }
+  const legacy = parseCommentAttachment(comment.attachments_json, comment.id);
+  if (!legacy?.ask) return null;
+  if (answeredIds.has(comment.id) && legacy.ask.state === 'open') {
+    return {
+      ...legacy.ask,
+      state: 'answered',
+      answered: true,
+    };
+  }
+  return legacy.ask;
+}
+
+/**
+ * 提取答复评论关联的原提问引用（`reply_to_comment_id` + `reply_to_question`），
+ * 支持一键点击滚动高亮对应提问卡。
+ */
+export function extractCommentReplyQuote(comment: WorkItemComment): {
+  replyToCommentId: string;
+  replyToLabel: string;
+} | null {
+  if (comment.reply_to_comment_id) {
+    return {
+      replyToCommentId: comment.reply_to_comment_id,
+      replyToLabel: comment.reply_to_question?.trim() ?? '',
+    };
+  }
+  const legacy = parseCommentAttachment(comment.attachments_json, comment.id);
+  if (legacy?.replyToCommentId) {
+    return {
+      replyToCommentId: legacy.replyToCommentId,
+      replyToLabel: legacy.replyToLabel ?? '',
+    };
+  }
+  return null;
+}
+
+export interface OpenAskTarget {
+  commentId: string;
+  ask: ParsedAskPayload;
+  comment: WorkItemComment | null;
+}
+
+export function findOpenAskComment(
+  comments: readonly WorkItemComment[],
+  answeredIds: ReadonlySet<string>,
+  activeAsk?: WorkItemView['active_ask'],
+): OpenAskTarget | null {
+  for (let i = comments.length - 1; i >= 0; i -= 1) {
+    const comment = comments[i];
+    if (!comment || comment.author_kind !== 'bot') continue;
+    const ask = extractCommentAsk(comment, answeredIds);
+    if (!ask || ask.state !== 'open') continue;
+    return { commentId: comment.id, ask, comment };
+  }
+  if (
+    activeAsk &&
+    activeAsk.comment_id &&
+    normalizeAskState(activeAsk.state) === 'open' &&
+    !answeredIds.has(activeAsk.comment_id)
+  ) {
+    return {
+      commentId: activeAsk.comment_id,
+      comment: null,
+      ask: {
+        commentId: activeAsk.comment_id,
+        inboxItemId: activeAsk.inbox_item_id || undefined,
+        question: activeAsk.question.trim(),
+        options: normalizeAskOptions(activeAsk.options),
+        recommended: activeAsk.recommended ?? null,
+        state: 'open',
+        answered: false,
+      },
+    };
+  }
+  return null;
+}
+
+/**
+ * 校验人类在 `ItemDetailView` 状态下拉菜单中的手动状态迁移合法性：
+ * - 无活跃 `open` 提问时禁止手切至孤儿 `needs_you`；
+ * - 终态（`done` / `cancelled`）仅允许重开回 `in_progress`。
+ */
+export function isLegalManualStatusTransition(
+  current: WorkItemStatus,
+  target: WorkItemStatus,
+  hasOpenAsk: boolean,
+): boolean {
+  if (target === current) return true;
+  if (target === 'needs_you' && !hasOpenAsk) return false;
+  if (current === 'done' || current === 'cancelled') {
+    return target === 'in_progress';
+  }
+  return true;
 }
 
 export interface RelayChainModel {
@@ -219,21 +464,6 @@ export function botInitials(name: string): string {
   return clean.slice(0, 2).toUpperCase();
 }
 
-export function findOpenAskComment(
-  comments: readonly WorkItemComment[],
-  answeredIds: ReadonlySet<string>,
-): { comment: WorkItemComment; ask: ParsedAskPayload } | null {
-  for (let i = comments.length - 1; i >= 0; i -= 1) {
-    const comment = comments[i];
-    if (!comment || comment.author_kind !== 'bot') continue;
-    const meta = parseCommentAttachment(comment.attachments_json);
-    if (!meta?.ask) continue;
-    if (meta.ask.answered || answeredIds.has(comment.id)) continue;
-    return { comment, ask: meta.ask };
-  }
-  return null;
-}
-
 export interface ReadOnlyChecklistStep {
   text: string;
   done: boolean;
@@ -267,4 +497,24 @@ export function extractReadOnlyChecklist(description: string): {
     steps,
     cleanDescription: keptLines.join('\n').trim(),
   };
+}
+
+/**
+ * 从 `/v1/items/{item_id}/attachments/{filename}` URI 中安全提取 `{ itemId, filename }`。
+ */
+export function parseWorkItemAttachmentUri(
+  uri: string,
+): { itemId: string; filename: string } | null {
+  const match = /^\/v1\/items\/([^/]+)\/attachments\/([^/?#]+)$/.exec(
+    uri.trim(),
+  );
+  if (!match?.[1] || !match[2]) return null;
+  try {
+    return {
+      itemId: decodeURIComponent(match[1]),
+      filename: decodeURIComponent(match[2]),
+    };
+  } catch {
+    return null;
+  }
 }

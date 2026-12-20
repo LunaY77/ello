@@ -806,8 +806,8 @@ func TestPublicRoutesOpenAPIContractAndIsolation(t *testing.T) {
 			assertOpenAPINoPathParamLeak(t, method, routePath, genDoc.Components.Schemas, genOp)
 		}
 	}
-	if matchedCount != 51 {
-		t.Fatalf("expected 51 public bot/work-item routes in docs/openapi.json, got %d", matchedCount)
+	if matchedCount != 52 {
+		t.Fatalf("expected 52 public bot/work-item routes in docs/openapi.json, got %d", matchedCount)
 	}
 
 	// 3. Verify attachment Range endpoint is also present in docs/openapi.json.

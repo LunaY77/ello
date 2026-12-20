@@ -8,16 +8,16 @@ import { cn } from '@/utils/cn';
 const INBOX_ID_PREFIX_RE = /^inb[_-]/i;
 
 export interface NeedsYouInlinePromptProps {
-  /** 关联的真实 WorkItem ID（`witem_...` / `item-...`）；存在时打开右栏 `ItemDetailView`。 */
+  /** 关联的真实 WorkItem ID（`witem_...` / `item-...`）；点击 100% 打开右栏 `ItemDetailView`。 */
   itemId?: string | null;
-  /** 独立 `ello ask` 收件箱项 ID（`inb_...`）；无有效 WorkItem ID 时打开右栏 `InboxDecisionDetail`。 */
+  /** 关联的收件箱项 ID（`inb_...`，仅用于 DOM 属性与回调追溯，绝不打开独立 Inbox 详情）。 */
   inboxId?: string | null;
   title: string;
   /** 已答复态：永久原位收敛为安静单行记录，绝不凭空消失。 */
   resolvedAnswer?: string | null;
   /** 当前右栏是否正聚焦该项。 */
   active?: boolean;
-  /** 点击整行打开右栏详情后的回调，参数为打开的目标 ID（`linkedItemId` 或 `inboxId`）。 */
+  /** 点击整行打开右栏工作项详情后的回调，参数为打开的 WorkItem ID（或兜底 inboxId）。 */
   onOpen?: (targetId: string) => void;
 }
 
@@ -50,12 +50,11 @@ export function NeedsYouInlinePrompt({
     getPrefsActions().setRightPanelOpen(true);
     const workbench = getWorkbenchActions();
     workbench.setActiveTab('info');
+    workbench.setInspectorTab('home');
+    workbench.setBotDrill(null);
+    workbench.selectInbox(null);
     if (hasValidWorkItemId) {
-      workbench.selectInbox(null);
       workbench.selectItem(normalizedItemId);
-    } else {
-      workbench.selectItem(null);
-      workbench.selectInbox(normalizedInboxId);
     }
     onOpen?.(targetId);
   };

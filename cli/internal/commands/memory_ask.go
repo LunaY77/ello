@@ -232,6 +232,7 @@ func newMemoryWriteCmd(rt *cliRuntime) *cobra.Command {
 }
 
 type askCmdOpts struct {
+	itemID         string
 	question       string
 	options        []string
 	recommended    string
@@ -244,20 +245,22 @@ func newAskCmd(rt *cliRuntime) *cobra.Command {
 	opts := &askCmdOpts{timeoutSeconds: 300}
 	cmd := &cobra.Command{
 		Use:   "ask",
-		Short: "Send a structured decision question to the owner inbox or list existing asks",
-		Long: "Send a structured decision question card to the owner's Inbox.\n\n" +
-			"By default the command returns immediately with status=\"pending\" and the created inbox_item_id.\n" +
-			"Pass --wait to block until the owner resolves the card with real-time inline wakeup.\n" +
+		Short: "Send a structured Needs you question bound to a work item or list existing asks",
+		Long: "Send a structured Needs you decision question on an existing work item (--item) or auto-create one.\n\n" +
+			"By default the command returns immediately with status=\"pending\", work_item_id, comment_id, and inbox_item_id.\n" +
+			"Pass --wait to block until the owner answers the question with real-time inline wakeup.\n" +
+			"Omit --option to ask an open-ended free-text/attachment question.\n" +
 			"Note: --timeout ONLY takes effect when combined with --wait; without --wait it has no effect.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return runAskCmd(cmd, rt, opts)
 		},
 	}
+	cmd.Flags().StringVar(&opts.itemID, "item", "", "Target work item ID (auto-creates a work item when omitted)")
 	cmd.Flags().StringVarP(&opts.question, "question", "q", "", "Question to present to the user")
-	cmd.Flags().StringArrayVar(&opts.options, "option", nil, "Candidate choice option (repeatable)")
-	cmd.Flags().StringVar(&opts.recommended, "recommended", "", "Recommended option matching one of --option")
-	cmd.Flags().StringVar(&opts.note, "note", "", "Additional context note")
+	cmd.Flags().StringArrayVar(&opts.options, "option", nil, "Candidate choice option, optionally 'label | description' (repeatable)")
+	cmd.Flags().StringVar(&opts.recommended, "recommended", "", "Recommended option label or 1-based option number")
+	cmd.Flags().StringVar(&opts.note, "note", "", "Additional background context note")
 	cmd.Flags().BoolVar(&opts.wait, "wait", false, "Wait for user resolution with real-time inline wakeup")
 	cmd.Flags().Float64Var(&opts.timeoutSeconds, "timeout", 300, "Wait timeout in seconds (1-3600); only takes effect when --wait is set")
 	cmd.AddCommand(newAskListCmd(rt))
@@ -272,16 +275,16 @@ func newAskListCmd(rt *cliRuntime) *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "list",
-		Short: "List pending or all choice ask cards in the active session/Bot scope",
+		Short: "List pending, resolved, or all choice ask cards in the active session/Bot scope",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			const hint = "ello ask list [--state pending|all] [--limit 50] [--json|--text]"
+			const hint = "ello ask list [--state pending|resolved|all] [--cursor <cursor>] [--limit 50] [--json|--text]"
 			normState := strings.ToLower(strings.TrimSpace(state))
 			if normState == "" {
 				normState = "pending"
 			}
-			if normState != "pending" && normState != "all" {
-				return rt.failValidation(fmt.Sprintf("Invalid --state %q (allowed: pending, all).", state), hint)
+			if normState != "pending" && normState != "resolved" && normState != "all" {
+				return rt.failValidation(fmt.Sprintf("Invalid --state %q (allowed: pending, resolved, all).", state), hint)
 			}
 			if limit < 1 || limit > 200 {
 				return rt.failValidation("--limit must be between 1 and 200.", hint)
@@ -303,6 +306,10 @@ func newAskListCmd(rt *cliRuntime) *cobra.Command {
 			}
 			rows := make([][]string, 0, len(resp.Items))
 			for _, it := range resp.Items {
+				wiID := it.WorkItemId
+				if wiID == "" {
+					wiID = "-"
+				}
 				choice := it.Choice
 				if choice == "" {
 					choice = "-"
@@ -311,19 +318,19 @@ func newAskListCmd(rt *cliRuntime) *cobra.Command {
 				if rec == "" {
 					rec = "-"
 				}
-				rows = append(rows, []string{it.InboxItemId, it.State, rec, choice, it.Question})
+				rows = append(rows, []string{it.InboxItemId, wiID, it.State, rec, choice, it.Question})
 			}
-			return rt.printer().WriteTable([]string{"INBOX_ITEM_ID", "STATE", "RECOMMENDED", "CHOICE", "QUESTION"}, rows)
+			return rt.printer().WriteTable([]string{"INBOX_ITEM_ID", "WORK_ITEM_ID", "STATE", "RECOMMENDED", "CHOICE", "QUESTION"}, rows)
 		},
 	}
-	cmd.Flags().StringVar(&state, "state", "pending", "Filter by ask state: pending|all")
+	cmd.Flags().StringVar(&state, "state", "pending", "Filter by ask state: pending|resolved|all")
 	cmd.Flags().Int32Var(&limit, "limit", 50, "Maximum ask items to return (1-200)")
 	cmd.Flags().StringVar(&cursor, "cursor", "", "Pagination cursor")
 	return cmd
 }
 
 func runAskCmd(cmd *cobra.Command, rt *cliRuntime, opts *askCmdOpts) error {
-	const hint = "ello ask --question '<question>' [--option '<A>' --option '<B>'] [--recommended '<A>'] [--wait] [--timeout 300] --json"
+	const hint = "ello ask [--item <item_id>] --question '<question>' [--option '<A>' --option '<B>'] [--recommended '<A|1>'] [--wait] [--timeout 300] --json"
 	timeoutChanged := cmd.Flags().Changed("timeout")
 	if err := validateAskOpts(opts, timeoutChanged); err != nil {
 		return rt.failValidation(err.Error(), hint)
@@ -333,9 +340,10 @@ func runAskCmd(cmd *cobra.Command, rt *cliRuntime, opts *askCmdOpts) error {
 		return err
 	}
 	req := &api.AskUserRequest{
+		ItemId:      strings.TrimSpace(opts.itemID),
 		Question:    strings.TrimSpace(opts.question),
 		Options:     opts.options,
-		Recommended: opts.recommended,
+		Recommended: strings.TrimSpace(opts.recommended),
 		Note:        opts.note,
 		Wait:        opts.wait,
 	}
@@ -357,18 +365,43 @@ func runAskCmd(cmd *cobra.Command, rt *cliRuntime, opts *askCmdOpts) error {
 		return rt.printer().WriteJSON(resp)
 	}
 	return rt.printer().WriteKV([][2]string{
+		{"WORK_ITEM_ID", resp.WorkItemId},
+		{"COMMENT_ID", resp.CommentId},
 		{"INBOX_ITEM_ID", resp.InboxItemId},
 		{"STATUS", resp.Status},
 		{"CHOICE", resp.Choice},
 	})
 }
 
+func matchesAskRecommended(rec string, options []string) bool {
+	trimmedRec := strings.TrimSpace(rec)
+	for i, raw := range options {
+		trimmedOpt := strings.TrimSpace(raw)
+		label := trimmedOpt
+		if left, _, ok := strings.Cut(trimmedOpt, " | "); ok && strings.TrimSpace(left) != "" {
+			label = strings.TrimSpace(left)
+		}
+		if trimmedRec == trimmedOpt ||
+			trimmedRec == label ||
+			trimmedRec == fmt.Sprintf("%d", i+1) ||
+			trimmedRec == fmt.Sprintf("opt_%d", i+1) {
+			return true
+		}
+	}
+	return false
+}
+
 func validateAskOpts(opts *askCmdOpts, timeoutChanged bool) error {
 	if strings.TrimSpace(opts.question) == "" {
 		return fmt.Errorf("--question is required")
 	}
-	if opts.recommended != "" && len(opts.options) > 0 && !slices.Contains(opts.options, opts.recommended) {
-		return fmt.Errorf("--recommended must match one of the provided --option values")
+	if strings.TrimSpace(opts.recommended) != "" {
+		if len(opts.options) == 0 {
+			return fmt.Errorf("--recommended cannot be specified when no --option values are provided")
+		}
+		if !matchesAskRecommended(opts.recommended, opts.options) {
+			return fmt.Errorf("--recommended must match one of the provided --option values or its 1-based index")
+		}
 	}
 	if timeoutChanged && (opts.timeoutSeconds <= 0 || opts.timeoutSeconds > 3600) {
 		return fmt.Errorf("--timeout must be between 1 and 3600 seconds")

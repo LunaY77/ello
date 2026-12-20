@@ -1,6 +1,6 @@
 package model
 
-// WorkItem represents a row in the work_items table (DB-039).
+// WorkItem represents a row in the work_items table.
 type WorkItem struct {
 	ID                     string  `gorm:"column:id;primaryKey"`
 	ParentItemID           *string `gorm:"column:parent_item_id"`
@@ -30,15 +30,19 @@ func (WorkItem) TableName() string {
 	return "work_items"
 }
 
-// WorkItemComment represents a row in the work_item_comments table (DB-037).
+// WorkItemComment represents a row in the work_item_comments table.
 type WorkItemComment struct {
-	ID              string  `gorm:"column:id;primaryKey"`
-	ItemID          string  `gorm:"column:item_id;not null"`
-	AuthorKind      string  `gorm:"column:author_kind;not null"`
-	AuthorBotID     *string `gorm:"column:author_bot_id"`
-	Body            string  `gorm:"column:body;not null"`
-	AttachmentsJSON string  `gorm:"column:attachments_json;not null;default:'[]'"`
-	CreatedAt       string  `gorm:"column:created_at;not null"`
+	ID               string  `gorm:"column:id;primaryKey"`
+	ItemID           string  `gorm:"column:item_id;not null"`
+	AuthorKind       string  `gorm:"column:author_kind;not null"`
+	AuthorBotID      *string `gorm:"column:author_bot_id"`
+	Kind             string  `gorm:"column:kind;not null;default:'comment'"`
+	Body             string  `gorm:"column:body;not null"`
+	AttachmentsJSON  string  `gorm:"column:attachments_json;not null;default:'[]'"`
+	AskJSON          *string `gorm:"column:ask_json"`
+	ReplyToCommentID *string `gorm:"column:reply_to_comment_id"`
+	ReplyToQuestion  *string `gorm:"column:reply_to_question"`
+	CreatedAt        string  `gorm:"column:created_at;not null"`
 }
 
 // TableName returns the SQLite table name for WorkItemComment.
@@ -46,7 +50,7 @@ func (WorkItemComment) TableName() string {
 	return "work_item_comments"
 }
 
-// WorkItemLink represents a row in the work_item_links table (DB-038).
+// WorkItemLink represents a row in the work_item_links table.
 type WorkItemLink struct {
 	ID          string  `gorm:"column:id;primaryKey"`
 	ItemID      string  `gorm:"column:item_id;not null"`
@@ -62,7 +66,7 @@ func (WorkItemLink) TableName() string {
 	return "work_item_links"
 }
 
-// ItemDependency represents a row in the item_dependencies table (DB-017).
+// ItemDependency represents a row in the item_dependencies table.
 type ItemDependency struct {
 	ItemID          string `gorm:"column:item_id;primaryKey"`
 	DependsOnItemID string `gorm:"column:depends_on_item_id;primaryKey"`

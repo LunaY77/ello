@@ -96,6 +96,15 @@ func (h *Handler) ResolveInboxItem(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	itemID := req.GetItemId()
+	if kind == inbox.KindChoice && h.items != nil {
+		view, rErr := h.items.ResolveChoiceInbox(ctx, h.inbox, itemID, in, h.waiters)
+		if rErr != nil {
+			pack.Error(c, rErr)
+			return
+		}
+		pack.OK(c, view)
+		return
+	}
 	res, err := h.inbox.Resolve(ctx, itemID, in)
 	if err != nil {
 		pack.Error(c, err)

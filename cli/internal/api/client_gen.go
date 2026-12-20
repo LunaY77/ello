@@ -28,12 +28,15 @@ type ActiveRunSummaryView struct {
 
 // AddWorkItemCommentRequest is an IDL-generated DTO for the Ello CLI.
 type AddWorkItemCommentRequest struct {
-	ItemId         string   `json:"-"`
-	IdempotencyKey string   `json:"-"`
-	AuthorKind     string   `json:"author_kind,omitempty"`
-	AuthorBotId    string   `json:"author_bot_id,omitempty"`
-	Body           string   `json:"body,omitempty"`
-	Attachments    []string `json:"attachments,omitempty"`
+	ItemId           string   `json:"-"`
+	IdempotencyKey   string   `json:"-"`
+	AuthorKind       string   `json:"author_kind,omitempty"`
+	AuthorBotId      string   `json:"author_bot_id,omitempty"`
+	Body             string   `json:"body,omitempty"`
+	Attachments      []string `json:"attachments,omitempty"`
+	ReplyToAskId     string   `json:"reply_to_ask_id,omitempty"`
+	SelectedOptionId string   `json:"selected_option_id,omitempty"`
+	Plain            bool     `json:"plain,omitempty"`
 }
 
 // AddWorkItemDependencyRequest is an IDL-generated DTO for the Ello CLI.
@@ -169,16 +172,23 @@ type AskUserRequest struct {
 	Note           string   `json:"note,omitempty"`
 	Wait           bool     `json:"wait,omitempty"`
 	TimeoutSeconds float64  `json:"timeout_seconds,omitempty"`
+	ItemId         string   `json:"item_id,omitempty"`
 }
 
 // AskUserResponse is an IDL-generated DTO for the Ello CLI.
 type AskUserResponse struct {
-	Ok          bool   `json:"ok,omitempty"`
-	InboxItemId string `json:"inbox_item_id,omitempty"`
-	Status      string `json:"status,omitempty"`
-	Approved    bool   `json:"approved,omitempty"`
-	Choice      string `json:"choice,omitempty"`
-	Note        string `json:"note,omitempty"`
+	Ok               bool     `json:"ok,omitempty"`
+	InboxItemId      string   `json:"inbox_item_id,omitempty"`
+	Status           string   `json:"status,omitempty"`
+	Approved         bool     `json:"approved,omitempty"`
+	Choice           string   `json:"choice,omitempty"`
+	Note             string   `json:"note,omitempty"`
+	WorkItemId       string   `json:"work_item_id,omitempty"`
+	CommentId        string   `json:"comment_id,omitempty"`
+	SelectedOptionId string   `json:"selected_option_id,omitempty"`
+	SelectedLabel    string   `json:"selected_label,omitempty"`
+	ReplyText        string   `json:"reply_text,omitempty"`
+	Attachments      []string `json:"attachments,omitempty"`
 }
 
 // AutomationEmptyResponse is an IDL-generated DTO for the Ello CLI.
@@ -1627,6 +1637,7 @@ type GetWorkItemAttachmentRequest struct {
 	ItemId   string `json:"-"`
 	Filename string `json:"-"`
 	Range    string `json:"-"`
+	Encoding string `json:"-"`
 }
 
 // GetWorkItemRequest is an IDL-generated DTO for the Ello CLI.
@@ -2138,6 +2149,9 @@ type InternalAskItemView struct {
 	Choice      string   `json:"choice,omitempty"`
 	CreatedAt   string   `json:"created_at,omitempty"`
 	ResolvedAt  string   `json:"resolved_at,omitempty"`
+	WorkItemId  string   `json:"work_item_id,omitempty"`
+	CommentId   string   `json:"comment_id,omitempty"`
+	ReplyText   string   `json:"reply_text,omitempty"`
 }
 
 // InternalBotCreateOfferProposal is an IDL-generated DTO for the Ello CLI.
@@ -3067,15 +3081,37 @@ type InternalWhoAmISession struct {
 	Branch       string `json:"branch,omitempty"`
 }
 
+// InternalWorkItemAskOptionView is an IDL-generated DTO for the Ello CLI.
+type InternalWorkItemAskOptionView struct {
+	Id          string `json:"id,omitempty"`
+	Label       string `json:"label,omitempty"`
+	Description string `json:"description,omitempty"`
+	Recommended bool   `json:"recommended,omitempty"`
+}
+
+// InternalWorkItemAskView is an IDL-generated DTO for the Ello CLI.
+type InternalWorkItemAskView struct {
+	CommentId   string                          `json:"comment_id,omitempty"`
+	InboxItemId string                          `json:"inbox_item_id,omitempty"`
+	Question    string                          `json:"question,omitempty"`
+	Options     []InternalWorkItemAskOptionView `json:"options,omitempty"`
+	Recommended string                          `json:"recommended,omitempty"`
+	State       string                          `json:"state,omitempty"`
+}
+
 // InternalWorkItemCommentView is an IDL-generated DTO for the Ello CLI.
 type InternalWorkItemCommentView struct {
-	Id          string   `json:"id,omitempty"`
-	ItemId      string   `json:"item_id,omitempty"`
-	AuthorKind  string   `json:"author_kind,omitempty"`
-	AuthorBotId string   `json:"author_bot_id,omitempty"`
-	Body        string   `json:"body,omitempty"`
-	Attachments []string `json:"attachments,omitempty"`
-	CreatedAt   string   `json:"created_at,omitempty"`
+	Id               string                   `json:"id,omitempty"`
+	ItemId           string                   `json:"item_id,omitempty"`
+	AuthorKind       string                   `json:"author_kind,omitempty"`
+	AuthorBotId      string                   `json:"author_bot_id,omitempty"`
+	Body             string                   `json:"body,omitempty"`
+	Attachments      []string                 `json:"attachments,omitempty"`
+	CreatedAt        string                   `json:"created_at,omitempty"`
+	Kind             string                   `json:"kind,omitempty"`
+	Ask              *InternalWorkItemAskView `json:"ask,omitempty"`
+	ReplyToCommentId string                   `json:"reply_to_comment_id,omitempty"`
+	ReplyToQuestion  string                   `json:"reply_to_question,omitempty"`
 }
 
 // InternalWorkItemDependencyView is an IDL-generated DTO for the Ello CLI.
@@ -3116,6 +3152,7 @@ type InternalWorkItemDetailView struct {
 	Children          []InternalWorkItemView           `json:"children,omitempty"`
 	Dependencies      []InternalWorkItemDependencyView `json:"dependencies,omitempty"`
 	Links             []InternalWorkItemLinkView       `json:"links,omitempty"`
+	ActiveAsk         *InternalWorkItemAskView         `json:"active_ask,omitempty"`
 }
 
 // InternalWorkItemLinkView is an IDL-generated DTO for the Ello CLI.
@@ -3184,6 +3221,7 @@ type InternalWorkItemView struct {
 	CreatedAt         string                           `json:"created_at,omitempty"`
 	UpdatedAt         string                           `json:"updated_at,omitempty"`
 	ClosedAt          string                           `json:"closed_at,omitempty"`
+	ActiveAsk         *InternalWorkItemAskView         `json:"active_ask,omitempty"`
 }
 
 // InternalWorkbenchBrowserOpenRequest is an IDL-generated DTO for the Ello CLI.
@@ -3941,6 +3979,15 @@ type PatchSessionRequest struct {
 	ComputerTargetOverride string `json:"computer_target_override,omitempty"`
 }
 
+// PendingApprovalSummary is an IDL-generated DTO for the Ello CLI.
+type PendingApprovalSummary struct {
+	Id        string `json:"id,omitempty"`
+	Kind      string `json:"kind,omitempty"`
+	Title     string `json:"title,omitempty"`
+	Summary   string `json:"summary,omitempty"`
+	CreatedAt string `json:"created_at,omitempty"`
+}
+
 // PrCheckItem is an IDL-generated DTO for the Ello CLI.
 type PrCheckItem struct {
 	Name   string `json:"name,omitempty"`
@@ -4348,11 +4395,12 @@ type RestoreSessionView struct {
 
 // ResumeBrowserTabHandoffRequest is an IDL-generated DTO for the Ello CLI.
 type ResumeBrowserTabHandoffRequest struct {
-	BrowserTabId     string `json:"-"`
-	Action           string `json:"action,omitempty"`
-	Note             string `json:"note,omitempty"`
-	ExpectedArgsHash string `json:"expected_args_hash,omitempty"`
-	DecidedVia       string `json:"decided_via,omitempty"`
+	BrowserTabId         string `json:"-"`
+	Action               string `json:"action,omitempty"`
+	Note                 string `json:"note,omitempty"`
+	ExpectedArgsHash     string `json:"expected_args_hash,omitempty"`
+	DecidedVia           string `json:"decided_via,omitempty"`
+	ExpectedControlEpoch int64  `json:"expected_control_epoch,omitempty"`
 }
 
 // ResumeSessionRequest is an IDL-generated DTO for the Ello CLI.
@@ -4770,31 +4818,37 @@ type SwarmTaskListResponse struct {
 
 // SwarmTaskView is an IDL-generated DTO for the Ello CLI.
 type SwarmTaskView struct {
-	Id                   string         `json:"id,omitempty"`
-	SwarmId              string         `json:"swarm_id,omitempty"`
-	CoordinatorSessionId string         `json:"coordinator_session_id,omitempty"`
-	OriginBotId          string         `json:"origin_bot_id,omitempty"`
-	OriginBotName        string         `json:"origin_bot_name,omitempty"`
-	Title                string         `json:"title,omitempty"`
-	Spec                 map[string]any `json:"spec,omitempty"`
-	Status               string         `json:"status,omitempty"`
-	ActiveDispatchId     string         `json:"active_dispatch_id,omitempty"`
-	AssignedBotId        string         `json:"assigned_bot_id,omitempty"`
-	AssignedBotName      string         `json:"assigned_bot_name,omitempty"`
-	AssignedSessionId    string         `json:"assigned_session_id,omitempty"`
-	WorktreeId           string         `json:"worktree_id,omitempty"`
-	WorktreeBranch       string         `json:"worktree_branch,omitempty"`
-	Result               map[string]any `json:"result,omitempty"`
-	Revision             int64          `json:"revision,omitempty"`
-	CreatedAt            string         `json:"created_at,omitempty"`
-	UpdatedAt            string         `json:"updated_at,omitempty"`
+	Id                   string                   `json:"id,omitempty"`
+	SwarmId              string                   `json:"swarm_id,omitempty"`
+	CoordinatorSessionId string                   `json:"coordinator_session_id,omitempty"`
+	OriginBotId          string                   `json:"origin_bot_id,omitempty"`
+	OriginBotName        string                   `json:"origin_bot_name,omitempty"`
+	Title                string                   `json:"title,omitempty"`
+	Spec                 map[string]any           `json:"spec,omitempty"`
+	Status               string                   `json:"status,omitempty"`
+	ActiveDispatchId     string                   `json:"active_dispatch_id,omitempty"`
+	AssignedBotId        string                   `json:"assigned_bot_id,omitempty"`
+	AssignedBotName      string                   `json:"assigned_bot_name,omitempty"`
+	AssignedSessionId    string                   `json:"assigned_session_id,omitempty"`
+	WorktreeId           string                   `json:"worktree_id,omitempty"`
+	WorktreeBranch       string                   `json:"worktree_branch,omitempty"`
+	Result               map[string]any           `json:"result,omitempty"`
+	Revision             int64                    `json:"revision,omitempty"`
+	CreatedAt            string                   `json:"created_at,omitempty"`
+	UpdatedAt            string                   `json:"updated_at,omitempty"`
+	WaitingForUser       bool                     `json:"waiting_for_user,omitempty"`
+	PendingApprovalCount int32                    `json:"pending_approval_count,omitempty"`
+	PendingApprovals     []PendingApprovalSummary `json:"pending_approvals,omitempty"`
+	ActiveRunStatus      string                   `json:"active_run_status,omitempty"`
+	LastProgressAt       string                   `json:"last_progress_at,omitempty"`
 }
 
 // TakeoverBrowserTabHandoffRequest is an IDL-generated DTO for the Ello CLI.
 type TakeoverBrowserTabHandoffRequest struct {
-	BrowserTabId string `json:"-"`
-	Reason       string `json:"reason,omitempty"`
-	Note         string `json:"note,omitempty"`
+	BrowserTabId         string `json:"-"`
+	Reason               string `json:"reason,omitempty"`
+	Note                 string `json:"note,omitempty"`
+	ExpectedControlEpoch int64  `json:"expected_control_epoch,omitempty"`
 }
 
 // TerminalListResponse is an IDL-generated DTO for the Ello CLI.
@@ -5001,6 +5055,8 @@ type UpdateWorkItemRequest struct {
 	WorktreeId       string `json:"worktree_id,omitempty"`
 	SessionId        string `json:"session_id,omitempty"`
 	SwarmTaskId      string `json:"swarm_task_id,omitempty"`
+	Force            bool   `json:"force,omitempty"`
+	ForceReason      string `json:"force_reason,omitempty"`
 }
 
 // UpdateWorkflowRequest is an IDL-generated DTO for the Ello CLI.
@@ -5026,6 +5082,14 @@ type UpdateWorkflowRequest struct {
 // UploadHostArtifactRequest is an IDL-generated DTO for the Ello CLI.
 type UploadHostArtifactRequest struct {
 	HostId string `json:"-"`
+}
+
+// UploadWorkItemAttachmentRequest is an IDL-generated DTO for the Ello CLI.
+type UploadWorkItemAttachmentRequest struct {
+	ItemId      string `json:"-"`
+	Filename    string `json:"filename,omitempty"`
+	ContentType string `json:"content_type,omitempty"`
+	DataBase64  string `json:"data_base64,omitempty"`
 }
 
 // UpsertConnectorWhitelistRequest is an IDL-generated DTO for the Ello CLI.
@@ -5131,6 +5195,34 @@ type UsageReportResponse struct {
 	Limits             []UsageLimitItemView     `json:"limits,omitempty"`
 }
 
+// WorkItemAskOptionView is an IDL-generated DTO for the Ello CLI.
+type WorkItemAskOptionView struct {
+	Id          string `json:"id,omitempty"`
+	Label       string `json:"label,omitempty"`
+	Description string `json:"description,omitempty"`
+	Recommended bool   `json:"recommended,omitempty"`
+}
+
+// WorkItemAskView is an IDL-generated DTO for the Ello CLI.
+type WorkItemAskView struct {
+	CommentId   string                  `json:"comment_id,omitempty"`
+	InboxItemId string                  `json:"inbox_item_id,omitempty"`
+	Question    string                  `json:"question,omitempty"`
+	Options     []WorkItemAskOptionView `json:"options,omitempty"`
+	Recommended string                  `json:"recommended,omitempty"`
+	State       string                  `json:"state,omitempty"`
+}
+
+// WorkItemAttachmentView is an IDL-generated DTO for the Ello CLI.
+type WorkItemAttachmentView struct {
+	ItemId      string `json:"item_id,omitempty"`
+	Filename    string `json:"filename,omitempty"`
+	Uri         string `json:"uri,omitempty"`
+	ContentType string `json:"content_type,omitempty"`
+	SizeBytes   int64  `json:"size_bytes,omitempty"`
+	DataBase64  string `json:"data_base64,omitempty"`
+}
+
 // WorkItemCommentListResponse is an IDL-generated DTO for the Ello CLI.
 type WorkItemCommentListResponse struct {
 	Items      []WorkItemCommentView `json:"items,omitempty"`
@@ -5140,13 +5232,17 @@ type WorkItemCommentListResponse struct {
 
 // WorkItemCommentView is an IDL-generated DTO for the Ello CLI.
 type WorkItemCommentView struct {
-	Id          string   `json:"id,omitempty"`
-	ItemId      string   `json:"item_id,omitempty"`
-	AuthorKind  string   `json:"author_kind,omitempty"`
-	AuthorBotId string   `json:"author_bot_id,omitempty"`
-	Body        string   `json:"body,omitempty"`
-	Attachments []string `json:"attachments,omitempty"`
-	CreatedAt   string   `json:"created_at,omitempty"`
+	Id               string           `json:"id,omitempty"`
+	ItemId           string           `json:"item_id,omitempty"`
+	AuthorKind       string           `json:"author_kind,omitempty"`
+	AuthorBotId      string           `json:"author_bot_id,omitempty"`
+	Body             string           `json:"body,omitempty"`
+	Attachments      []string         `json:"attachments,omitempty"`
+	CreatedAt        string           `json:"created_at,omitempty"`
+	Kind             string           `json:"kind,omitempty"`
+	Ask              *WorkItemAskView `json:"ask,omitempty"`
+	ReplyToCommentId string           `json:"reply_to_comment_id,omitempty"`
+	ReplyToQuestion  string           `json:"reply_to_question,omitempty"`
 }
 
 // WorkItemDependencyView is an IDL-generated DTO for the Ello CLI.
@@ -5188,6 +5284,7 @@ type WorkItemDetailView struct {
 	Dependencies      []WorkItemDependencyView `json:"dependencies,omitempty"`
 	Links             []WorkItemLinkView       `json:"links,omitempty"`
 	GithubPrSnapshot  *GitHubLinkSnapshotView  `json:"github_pr_snapshot,omitempty"`
+	ActiveAsk         *WorkItemAskView         `json:"active_ask,omitempty"`
 }
 
 // WorkItemLinkView is an IDL-generated DTO for the Ello CLI.
@@ -5248,6 +5345,7 @@ type WorkItemView struct {
 	UpdatedAt         string                   `json:"updated_at,omitempty"`
 	ClosedAt          string                   `json:"closed_at,omitempty"`
 	GithubPrSnapshot  *GitHubLinkSnapshotView  `json:"github_pr_snapshot,omitempty"`
+	ActiveAsk         *WorkItemAskView         `json:"active_ask,omitempty"`
 }
 
 // WorkbenchAckRequest is an IDL-generated DTO for the Ello CLI.
@@ -7198,6 +7296,12 @@ func (c *Client) GetWorkItemAttachment(ctx context.Context, req *GetWorkItemAtta
 	}
 	routePath = strings.ReplaceAll(routePath, ":filename", encodedFilename)
 	routePath = strings.ReplaceAll(routePath, "{filename}", encodedFilename)
+	if req != nil {
+		query = make(url.Values)
+		if req.Encoding != "" {
+			query.Set("encoding", req.Encoding)
+		}
+	}
 	var body any
 	var resp BotEmptyResponse
 	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
@@ -11000,6 +11104,30 @@ func (c *Client) UploadArtifact(ctx context.Context, req *UploadHostArtifactRequ
 	var resp HostArtifactUploadResponse
 	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
 		return nil, fmt.Errorf("UploadArtifact: %w", err)
+	}
+	return &resp, nil
+}
+
+// UploadWorkItemAttachment calls POST /v1/items/:item_id/attachments.
+func (c *Client) UploadWorkItemAttachment(ctx context.Context, req *UploadWorkItemAttachmentRequest) (*WorkItemAttachmentView, error) {
+	routePath := "/v1/items/:item_id/attachments"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("UploadWorkItemAttachment: request with required path parameters is nil")
+	}
+	encodedItemId, err := encodePathParam("item_id", req.ItemId)
+	if err != nil {
+		return nil, fmt.Errorf("UploadWorkItemAttachment: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":item_id", encodedItemId)
+	routePath = strings.ReplaceAll(routePath, "{item_id}", encodedItemId)
+	var body any
+	if req != nil {
+		body = req
+	}
+	var resp WorkItemAttachmentView
+	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("UploadWorkItemAttachment: %w", err)
 	}
 	return &resp, nil
 }

@@ -306,6 +306,7 @@ message TakeoverBrowserTabHandoffRequest {
   string browser_tab_id = 1 [(api.path) = "browser_tab_id"];
   optional string reason = 2 [(api.body) = "reason"];
   optional string note = 3 [(api.body) = "note"];
+  optional int64 expected_control_epoch = 4 [(api.body) = "expected_control_epoch"];
 }
 
 // BrowserHandoffTakeoverResponse is returned by POST /v1/browser/tabs/:browser_tab_id/handoff/takeover.
@@ -320,6 +321,7 @@ message ResumeBrowserTabHandoffRequest {
   optional string note = 3 [(api.body) = "note"];
   optional string expected_args_hash = 4 [(api.body) = "expected_args_hash"];
   string decided_via = 5 [(api.body) = "decided_via"];
+  optional int64 expected_control_epoch = 6 [(api.body) = "expected_control_epoch"];
 }
 
 // BrowserHandoffResumeResponse is returned by POST /v1/browser/tabs/:browser_tab_id/handoff/resume.

@@ -156,6 +156,28 @@ describe('Mission Control (C27 v3 Phase 1) pure helpers', () => {
     expect(sections[0]?.rows[0]?.variant).toBe('projected');
     expect(sections[0]?.rows[0]?.item.id).toBe('witem_183');
     expect(sections[3]?.rows[0]?.item.id).toBe('witem_186');
+
+    // Depth-3 grandchild needs_you item whose ancestor is off page 1 STILL projects into top Needs you
+    const grandchildNeedsYou = makeWorkItem({
+      id: 'witem_324_d3',
+      parent_item_id: 'witem_offpage_d2',
+      parent_title: '第二层跨端迁移子项',
+      depth: 3,
+      status: 'needs_you',
+      title: '第三层孙项待拍板提问',
+    });
+    const d3Sections = buildMissionControlSections({
+      rootItems: [parent],
+      expandedParentIds: new Set(),
+      childrenByParent: {},
+      doneExpanded: false,
+      doneRootItems: [],
+      scope: 'active',
+      isSearchMode: false,
+      needsYouChildren: [grandchildNeedsYou],
+    }).sections;
+    expect(d3Sections[0]?.rows[0]?.item.id).toBe('witem_324_d3');
+    expect(d3Sections[0]?.rows[0]?.parentTitle).toBe('第二层跨端迁移子项');
   });
 
   it('union-matches parent-child trees on multi-select bots and auto-expands matched parents', () => {
@@ -699,5 +721,65 @@ describe('Mission Control (C27 v3 Phase 1) UI & interactions', () => {
     expect(
       document.querySelectorAll('[data-slot="bot-avatar"]').length,
     ).toBeGreaterThanOrEqual(2);
+  });
+
+  it('surfaces depth-3 grandchild needs_you items and keeps paused bots with active work items selectable in BotMultiSelectBar', async () => {
+    const backend = new FakeBackend();
+    const roster = makeNineBots(backend);
+    const [lead, pausedOwner, pausedIdle] = roster;
+    if (!lead || !pausedOwner || !pausedIdle) throw new Error('missing roster');
+
+    pausedOwner.paused = true;
+    pausedOwner.enabled = false;
+    pausedIdle.paused = true;
+    pausedIdle.enabled = false;
+
+    backend.workItems = [
+      makeWorkItem({
+        id: 'witem_root_1',
+        depth: 1,
+        owner_bot_id: lead.id,
+        owner_bot_name: lead.name,
+        title: '三层任务树根项',
+        status: 'in_progress',
+      }),
+      makeWorkItem({
+        id: 'witem_child_2',
+        parent_item_id: 'witem_root_1',
+        depth: 2,
+        owner_bot_id: lead.id,
+        owner_bot_name: lead.name,
+        title: '第二层子任务',
+        status: 'in_progress',
+      }),
+      makeWorkItem({
+        id: 'witem_grandchild_3',
+        parent_item_id: 'witem_child_2',
+        parent_title: '第二层子任务',
+        depth: 3,
+        owner_bot_id: pausedOwner.id,
+        owner_bot_name: pausedOwner.name,
+        title: '第三层孙任务紧急提问',
+        status: 'needs_you',
+      }),
+    ];
+
+    renderWithProviders(<MissionControlPage initialOpenDetailItemId={null} />, {
+      shell: createTestShell(backend),
+    });
+
+    // Depth-3 grandchild needs_you surfaces directly in Mission Control list
+    expect(await screen.findByText('第三层孙任务紧急提问')).toBeInTheDocument();
+
+    // Open Bot picker: pausedOwner (owns active work item) is listed with (已暂停), while pausedIdle (0 active items) is excluded
+    fireEvent.keyDown(window, { key: 'B', shiftKey: true });
+    const popover = await screen.findByTestId('mc-bot-picker-popover');
+    const pausedOpt = within(popover).getByTestId(
+      `mc-bot-option-${pausedOwner.name}`,
+    );
+    expect(pausedOpt).toHaveTextContent('已暂停');
+    expect(
+      within(popover).queryByTestId(`mc-bot-option-${pausedIdle.name}`),
+    ).toBeNull();
   });
 });

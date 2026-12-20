@@ -383,6 +383,8 @@ func updateWorkItem(
 	itemID string,
 	expectedRev int64,
 	status, owner, title, description, doneMeans, waitingNote, priority string,
+	force bool,
+	forceReason string,
 	changedFields []string,
 	hint string,
 ) error {
@@ -390,6 +392,9 @@ func updateWorkItem(
 		changedFields = []string{}
 	}
 	if rt.hasBridgeConfig(cmd) {
+		if force {
+			return rt.failValidation("--force is restricted to human operators on the public control plane.", hint)
+		}
 		client, _, err := rt.bridgeClient(cmd, hint)
 		if err != nil {
 			return err
@@ -449,6 +454,8 @@ func updateWorkItem(
 		DoneMeans:        doneMeans,
 		WaitingNote:      waitingNote,
 		Priority:         priority,
+		Force:            force,
+		ForceReason:      strings.TrimSpace(forceReason),
 	})
 	if err != nil {
 		return rt.failAPI(err, hint)
@@ -516,7 +523,7 @@ func newItemsUpdateCmd(rt *cliRuntime) *cobra.Command {
 				return rt.failValidation(fmt.Sprintf("Invalid --priority %q.", priority), hint)
 			}
 			changed := collectUpdatedItemFields(cmd)
-			return updateWorkItem(cmd.Context(), cmd, rt, itemID, expectedRev, status, owner, title, description, doneMeans, waitingNote, priority, changed, hint)
+			return updateWorkItem(cmd.Context(), cmd, rt, itemID, expectedRev, status, owner, title, description, doneMeans, waitingNote, priority, false, "", changed, hint)
 		},
 	}
 	cmd.Flags().Int64Var(&expectedRev, "expected-revision", 0, "Optional expected revision for optimistic lock (auto-fetched if omitted or <= 0)")
@@ -531,13 +538,17 @@ func newItemsUpdateCmd(rt *cliRuntime) *cobra.Command {
 }
 
 func newItemsDoneCmd(rt *cliRuntime) *cobra.Command {
-	var expectedRev int64
+	var (
+		expectedRev int64
+		force       bool
+		reason      string
+	)
 	cmd := &cobra.Command{
 		Use:   "done <item_id>",
-		Short: "Mark a work item as done (auto-resolving revision if omitted)",
+		Short: "Mark a work item as done (auto-resolving revision if omitted; human --force --reason overrides closing gates)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			const hint = "ello items done <item_id> [--expected-revision <n>] --json"
+			const hint = "ello items done <item_id> [--expected-revision <n>] [--force --reason '<why>'] --json"
 			itemID := strings.TrimSpace(args[0])
 			if itemID == "" {
 				return rt.failValidation("item_id must not be empty.", hint)
@@ -545,10 +556,22 @@ func newItemsDoneCmd(rt *cliRuntime) *cobra.Command {
 			if cmd.Flags().Changed("expected-revision") && expectedRev < 1 {
 				return rt.failValidation("--expected-revision must be >= 1.", hint)
 			}
-			return updateWorkItem(cmd.Context(), cmd, rt, itemID, expectedRev, "done", "", "", "", "", "", "", []string{"status"}, hint)
+			if force && strings.TrimSpace(reason) == "" {
+				return rt.failValidation("--reason is required when --force is set.", hint)
+			}
+			if !force && strings.TrimSpace(reason) != "" {
+				return rt.failValidation("--reason can only be used together with --force.", hint)
+			}
+			changed := []string{"status"}
+			if force {
+				changed = append(changed, "force", "force_reason")
+			}
+			return updateWorkItem(cmd.Context(), cmd, rt, itemID, expectedRev, "done", "", "", "", "", "", "", force, reason, changed, hint)
 		},
 	}
 	cmd.Flags().Int64Var(&expectedRev, "expected-revision", 0, "Expected revision (auto-fetched if omitted)")
+	cmd.Flags().BoolVar(&force, "force", false, "Human operator override for done closing gates (requires --reason)")
+	cmd.Flags().StringVar(&reason, "reason", "", "Audit reason recorded when --force is set")
 	return cmd
 }
 

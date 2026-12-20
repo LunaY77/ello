@@ -102,18 +102,34 @@ func (s *Service) CreateItem(ctx context.Context, in CreateItemInput) (*ItemView
 			}
 			return nil, err
 		}
+		var extraEvents []dal.OutboxEvent
+		if in.Kind == KindChoice {
+			ev, bindErr := s.ensureChoiceBoundWorkItemInTx(ctx, tx, in, row, now)
+			if bindErr != nil {
+				return nil, bindErr
+			}
+			extraEvents = append(extraEvents, ev...)
+		}
 		if err := tx.InboxItem.WithContext(ctx).Create(row); err != nil {
 			return nil, err
 		}
+		if in.Kind == KindChoice {
+			if linkErr := s.createChoiceWorkItemLinkInTx(ctx, tx, row, now); linkErr != nil {
+				return nil, linkErr
+			}
+		}
 		rev := int64(1)
-		return []dal.OutboxEvent{{
+		events := make([]dal.OutboxEvent, 0, len(extraEvents)+1)
+		events = append(events, extraEvents...)
+		events = append(events, dal.OutboxEvent{
 			Entity:   "inbox",
 			Action:   dal.ChangeActionCreated,
 			EntityID: itemID,
 			Scope:    outboxScope(in.BotID, in.SessionID),
 			Revision: &rev,
 			Patch:    CreatedPatch{Kind: in.Kind, State: StatePending, Title: row.Title},
-		}}, nil
+		})
+		return events, nil
 	}); err != nil {
 		return nil, err
 	}
@@ -121,13 +137,208 @@ func (s *Service) CreateItem(ctx context.Context, in CreateItemInput) (*ItemView
 	return &v, nil
 }
 
+type autoBoundAskPayload struct {
+	CommentID   string         `json:"comment_id"`
+	InboxItemID string         `json:"inbox_item_id"`
+	Question    string         `json:"question"`
+	Options     []ChoiceOption `json:"options"`
+	Recommended *string        `json:"recommended,omitempty"`
+	State       string         `json:"state"`
+}
+
+func (s *Service) ensureChoiceBoundWorkItemInTx(
+	ctx context.Context,
+	tx *query.Query,
+	in CreateItemInput,
+	row *model.InboxItem,
+	now string,
+) ([]dal.OutboxEvent, error) {
+	var cp choicePayload
+	if err := json.Unmarshal([]byte(row.PayloadJSON), &cp); err != nil {
+		return nil, err
+	}
+	if cp.WorkItemID != nil && *cp.WorkItemID != "" && cp.CommentID != nil && *cp.CommentID != "" {
+		return nil, nil
+	}
+
+	workItemID, err := constants.NewPrefixedID(constants.PrefixWorkItem)
+	if err != nil {
+		return nil, fmt.Errorf("generate work item id for choice card: %w", err)
+	}
+	commentID, err := constants.NewPrefixedID(constants.PrefixWorkItemComment)
+	if err != nil {
+		return nil, fmt.Errorf("generate ask comment id for choice card: %w", err)
+	}
+
+	var validSessionID, projectID, worktreeID *string
+	if in.SessionID != nil && strings.TrimSpace(*in.SessionID) != "" {
+		sess, sErr := tx.Session.WithContext(ctx).Where(tx.Session.ID.Eq(strings.TrimSpace(*in.SessionID))).First()
+		if sErr == nil && sess != nil {
+			sid := sess.ID
+			validSessionID = &sid
+			projectID = sess.ProjectID
+			worktreeID = sess.WorktreeID
+		}
+	}
+
+	titleRunes := []rune(strings.TrimSpace(cp.Question))
+	if len(titleRunes) > 240 {
+		titleRunes = titleRunes[:240]
+	}
+	wiTitle := string(titleRunes)
+	if wiTitle == "" {
+		wiTitle = row.Title
+	}
+	originBotID := in.BotID
+	wiRow := &model.WorkItem{
+		ID:          workItemID,
+		Depth:       1,
+		OwnerBotID:  in.BotID,
+		OriginBotID: &originBotID,
+		ProjectID:   projectID,
+		WorktreeID:  worktreeID,
+		SessionID:   validSessionID,
+		Title:       wiTitle,
+		Description: "",
+		DoneMeans:   "",
+		Status:      "needs_you",
+		Priority:    "p2",
+		Revision:    1,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
+	if err := tx.WorkItem.WithContext(ctx).Create(wiRow); err != nil {
+		return nil, err
+	}
+
+	opts := cp.Options
+	if opts == nil {
+		opts = []ChoiceOption{}
+	}
+	rec := cp.Recommended
+	if rec == nil {
+		for _, opt := range opts {
+			if opt.Recommended {
+				id := opt.ID
+				rec = &id
+				break
+			}
+		}
+	}
+	askBytes, err := EncodeJSONNoEscape(autoBoundAskPayload{
+		CommentID:   commentID,
+		InboxItemID: row.ID,
+		Question:    strings.TrimSpace(cp.Question),
+		Options:     opts,
+		Recommended: rec,
+		State:       "open",
+	})
+	if err != nil {
+		return nil, err
+	}
+	askStr := string(askBytes)
+	noteBody := ""
+	if cp.Context != nil {
+		noteBody = strings.TrimSpace(*cp.Context)
+	}
+	if err := tx.WorkItemComment.WithContext(ctx).Create(&model.WorkItemComment{
+		ID:              commentID,
+		ItemID:          workItemID,
+		AuthorKind:      "bot",
+		AuthorBotID:     &originBotID,
+		Kind:            "ask",
+		Body:            noteBody,
+		AttachmentsJSON: "[]",
+		AskJSON:         &askStr,
+		CreatedAt:       now,
+	}); err != nil {
+		return nil, err
+	}
+
+	cp.ItemID = &workItemID
+	cp.WorkItemID = &workItemID
+	cp.CommentID = &commentID
+	cp.Options = opts
+	enrichedPayload, err := MarshalCanonicalJSON(cp)
+	if err != nil {
+		return nil, err
+	}
+	digest, err := ComputeArgsHash(KindChoice, json.RawMessage(enrichedPayload))
+	if err != nil {
+		return nil, err
+	}
+	row.PayloadJSON = string(enrichedPayload)
+	row.ArgsHash = &digest
+
+	wiRev := int64(1)
+	scope := map[string]string{"owner_bot_id": in.BotID}
+	if validSessionID != nil {
+		scope["session_id"] = *validSessionID
+	}
+	return []dal.OutboxEvent{{
+		Entity:   "work_item",
+		Action:   dal.ChangeActionCreated,
+		EntityID: workItemID,
+		Scope:    scope,
+		Revision: &wiRev,
+		Patch: struct {
+			Status string `json:"status"`
+			Title  string `json:"title"`
+		}{Status: wiRow.Status, Title: wiRow.Title},
+	}}, nil
+}
+
+func (s *Service) createChoiceWorkItemLinkInTx(
+	ctx context.Context,
+	tx *query.Query,
+	row *model.InboxItem,
+	now string,
+) error {
+	var cp choicePayload
+	if err := json.Unmarshal([]byte(row.PayloadJSON), &cp); err != nil {
+		return nil
+	}
+	if cp.WorkItemID == nil || *cp.WorkItemID == "" {
+		return nil
+	}
+	existingCnt, err := tx.WorkItemLink.WithContext(ctx).
+		Where(tx.WorkItemLink.ItemID.Eq(*cp.WorkItemID), tx.WorkItemLink.InboxItemID.Eq(row.ID)).
+		Count()
+	if err != nil || existingCnt > 0 {
+		return err
+	}
+	linkID, err := constants.NewPrefixedID(constants.PrefixWorkItemLink)
+	if err != nil {
+		return err
+	}
+	inboxID := row.ID
+	return tx.WorkItemLink.WithContext(ctx).Create(&model.WorkItemLink{
+		ID:          linkID,
+		ItemID:      *cp.WorkItemID,
+		LinkKind:    "inbox_item",
+		TargetRef:   inboxID,
+		InboxItemID: &inboxID,
+		Label:       row.Title,
+		CreatedAt:   now,
+	})
+}
+
 // CreateChoiceItem creates a validated "choice" Inbox item from strongly typed fields.
 func (s *Service) CreateChoiceItem(ctx context.Context, in ChoiceInboxInput) (*ItemView, error) {
 	allowNote := in.AllowNote
+	opts := in.Options
+	if opts == nil {
+		opts = []ChoiceOption{}
+	}
 	payload, err := MarshalCanonicalJSON(choicePayload{
+		ItemID:      in.ItemID,
+		WorkItemID:  in.WorkItemID,
+		CommentID:   in.CommentID,
 		Question:    in.Question,
+		Context:     in.Context,
+		Recommended: in.Recommended,
 		MultiSelect: in.MultiSelect,
-		Options:     in.Options,
+		Options:     opts,
 		AllowNote:   &allowNote,
 	})
 	if err != nil {
@@ -274,6 +485,15 @@ func (s *Service) Resolve(ctx context.Context, itemID string, in ResolveInput) (
 		if upd.RowsAffected == 0 {
 			return nil, errno.RevisionConflict.WithMessage(fmt.Sprintf("Concurrent modification on inbox item %q.", itemID))
 		}
+		if row.Kind == string(KindChoice) {
+			targetAskState := "voided"
+			if newState == StateResolved {
+				targetAskState = "answered"
+			}
+			if _, syncErr := s.syncLinkedChoiceAskStateInTx(ctx, tx, row, targetAskState); syncErr != nil {
+				return nil, syncErr
+			}
+		}
 		updated, err := tx.InboxItem.WithContext(ctx).Where(tx.InboxItem.ID.Eq(itemID)).First()
 		if err != nil {
 			return nil, err
@@ -337,6 +557,11 @@ func (s *Service) ExpireDue(ctx context.Context, cutoff *time.Time) (int, error)
 				return nil, err
 			}
 			expired++
+			if row.Kind == string(KindChoice) {
+				if _, syncErr := s.syncLinkedChoiceAskStateInTx(ctx, tx, row, "voided"); syncErr != nil {
+					return nil, syncErr
+				}
+			}
 			events = append(events, dal.OutboxEvent{
 				Entity:   "inbox",
 				Action:   dal.ChangeActionStateChanged,
@@ -407,6 +632,13 @@ func (s *Service) IgnorePendingForSession(
 				Revision: &nextRev,
 				Patch:    StatePatch{State: StateIgnored, Reason: reason},
 			})
+			if row.Kind == string(KindChoice) {
+				wiEvs, vErr := s.voidLinkedWorkItemAskOnDismissInTx(ctx, tx, row, reason, nowISO)
+				if vErr != nil {
+					return nil, vErr
+				}
+				events = append(events, wiEvs...)
+			}
 		}
 		return events, nil
 	}); err != nil {
@@ -418,6 +650,158 @@ func (s *Service) IgnorePendingForSession(
 		views[i] = RowToView(r)
 	}
 	return views, nil
+}
+
+func (s *Service) syncLinkedChoiceAskStateInTx(
+	ctx context.Context,
+	tx *query.Query,
+	inboxRow *model.InboxItem,
+	targetState string,
+) (string, error) {
+	var cp choicePayload
+	if err := json.Unmarshal([]byte(inboxRow.PayloadJSON), &cp); err != nil {
+		return "", nil
+	}
+	workItemID := ""
+	if cp.WorkItemID != nil && *cp.WorkItemID != "" {
+		workItemID = *cp.WorkItemID
+	} else if cp.ItemID != nil && *cp.ItemID != "" {
+		workItemID = *cp.ItemID
+	}
+	if workItemID == "" {
+		link, lErr := tx.WorkItemLink.WithContext(ctx).
+			Where(tx.WorkItemLink.InboxItemID.Eq(inboxRow.ID)).
+			First()
+		if lErr == nil && link != nil {
+			workItemID = link.ItemID
+		}
+	}
+	if workItemID == "" {
+		return "", nil
+	}
+
+	askComments, err := tx.WorkItemComment.WithContext(ctx).
+		Where(tx.WorkItemComment.ItemID.Eq(workItemID), tx.WorkItemComment.Kind.Eq("ask")).
+		Find()
+	if err != nil {
+		return "", err
+	}
+	for _, cmt := range askComments {
+		if cmt.AskJSON == nil || *cmt.AskJSON == "" {
+			continue
+		}
+		var askObj autoBoundAskPayload
+		if uErr := json.Unmarshal([]byte(*cmt.AskJSON), &askObj); uErr != nil {
+			continue
+		}
+		if (askObj.InboxItemID == inboxRow.ID || (cp.CommentID != nil && *cp.CommentID == cmt.ID)) && askObj.State == "open" {
+			askObj.State = targetState
+			if updatedBytes, mErr := EncodeJSONNoEscape(askObj); mErr == nil {
+				updatedStr := string(updatedBytes)
+				if _, uErr := tx.WorkItemComment.WithContext(ctx).
+					Where(tx.WorkItemComment.ID.Eq(cmt.ID)).
+					Update(tx.WorkItemComment.AskJSON, updatedStr); uErr != nil {
+					return "", uErr
+				}
+			}
+		}
+	}
+	return workItemID, nil
+}
+
+func (s *Service) voidLinkedWorkItemAskOnDismissInTx(
+	ctx context.Context,
+	tx *query.Query,
+	inboxRow *model.InboxItem,
+	reason, nowISO string,
+) ([]dal.OutboxEvent, error) {
+	workItemID, err := s.syncLinkedChoiceAskStateInTx(ctx, tx, inboxRow, "voided")
+	if err != nil || workItemID == "" {
+		return nil, err
+	}
+
+	item, err := tx.WorkItem.WithContext(ctx).Where(tx.WorkItem.ID.Eq(workItemID)).First()
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if item.Status != "needs_you" {
+		return nil, nil
+	}
+
+	// Only transition out of needs_you when no other pending inbox items remain linked.
+	links, err := tx.WorkItemLink.WithContext(ctx).
+		Where(tx.WorkItemLink.ItemID.Eq(workItemID), tx.WorkItemLink.InboxItemID.IsNotNull()).
+		Find()
+	if err != nil {
+		return nil, err
+	}
+	otherIDs := make([]string, 0, len(links))
+	for _, l := range links {
+		if l.InboxItemID != nil && *l.InboxItemID != "" && *l.InboxItemID != inboxRow.ID {
+			otherIDs = append(otherIDs, *l.InboxItemID)
+		}
+	}
+	if len(otherIDs) > 0 {
+		cnt, cErr := tx.InboxItem.WithContext(ctx).
+			Where(tx.InboxItem.ID.In(otherIDs...), tx.InboxItem.State.Eq(string(StatePending))).
+			Count()
+		if cErr != nil {
+			return nil, cErr
+		}
+		if cnt > 0 {
+			return nil, nil
+		}
+	}
+
+	cid, err := constants.NewPrefixedID(constants.PrefixWorkItemComment)
+	if err != nil {
+		return nil, err
+	}
+	noteText := "Session reset; pending question voided."
+	if strings.TrimSpace(reason) != "" {
+		noteText = fmt.Sprintf("Pending question voided (%s).", strings.TrimSpace(reason))
+	}
+	if err := tx.WorkItemComment.WithContext(ctx).Create(&model.WorkItemComment{
+		ID:              cid,
+		ItemID:          workItemID,
+		AuthorKind:      "system",
+		Kind:            "status_change",
+		Body:            noteText,
+		AttachmentsJSON: "[]",
+		CreatedAt:       nowISO,
+	}); err != nil {
+		return nil, err
+	}
+
+	nextRev := item.Revision + 1
+	if _, err := tx.WorkItem.WithContext(ctx).
+		Where(tx.WorkItem.ID.Eq(workItemID)).
+		UpdateSimple(
+			tx.WorkItem.Status.Value("in_progress"),
+			tx.WorkItem.ClosedAt.Null(),
+			tx.WorkItem.Revision.Value(nextRev),
+			tx.WorkItem.UpdatedAt.Value(nowISO),
+		); err != nil {
+		return nil, err
+	}
+	scope := map[string]string{"owner_bot_id": item.OwnerBotID}
+	if item.SessionID != nil {
+		scope["session_id"] = *item.SessionID
+	}
+	return []dal.OutboxEvent{{
+		Entity:   "work_item",
+		Action:   dal.ChangeActionStateChanged,
+		EntityID: workItemID,
+		Scope:    scope,
+		Revision: &nextRev,
+		Patch: struct {
+			Status string `json:"status"`
+			Title  string `json:"title"`
+		}{Status: "in_progress", Title: item.Title},
+	}}, nil
 }
 
 func (s *Service) expireSingleIfPending(ctx context.Context, itemID, nowISO string) error {
@@ -441,6 +825,11 @@ func (s *Service) expireSingleIfPending(ctx context.Context, itemID, nowISO stri
 				tx.InboxItem.Revision.Value(nextRev),
 			); err != nil {
 			return nil, err
+		}
+		if row.Kind == string(KindChoice) {
+			if _, syncErr := s.syncLinkedChoiceAskStateInTx(ctx, tx, row, "voided"); syncErr != nil {
+				return nil, syncErr
+			}
 		}
 		return []dal.OutboxEvent{{
 			Entity:   "inbox",

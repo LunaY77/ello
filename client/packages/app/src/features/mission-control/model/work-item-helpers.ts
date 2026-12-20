@@ -187,7 +187,7 @@ export interface BuildBucketsInput {
   scope: MissionControlScope;
   /** 是否处于关键词搜索态（搜索结果可能包含孤儿子项）。 */
   isSearchMode: boolean;
-  /** 额外查询到的 `depth 2` 待审批/需确认子项（确保父项未展开时也能零漏报置顶投影）。 */
+  /** 额外查询到的全深度（depth 2 / 3）待审批/需确认子项（确保祖先未展开或分页截断时也能零漏报置顶投影）。 */
   needsYouChildren?: WorkItemView[];
   /** 已知父项标题索引（用于孤儿项与置顶投影面包屑）。 */
   parentTitleById?: Readonly<Record<string, string>>;
@@ -243,17 +243,18 @@ export function buildMissionControlSections(input: BuildBucketsInput): {
     done: [],
   };
 
-  // 1. 收集 depth 2 待审批/需确认子项（父项在 in_progress / waiting / planned），置顶投影到 Needs you
+  // 1. 收集全深度（depth 2 / 3）待审批/需确认子项（父项未处于 needs_you / done，或祖先不在第一页根列表内），置顶投影到 Needs you
   const projectedChildIds = new Set<string>();
   const candidateChildren: WorkItemView[] = [...needsYouChildren];
-  for (const children of Object.values(childrenByParent)) {
+  for (const [parentId, children] of Object.entries(childrenByParent)) {
+    if (!rootById.has(parentId)) continue;
     for (const child of children) {
       candidateChildren.push(child);
     }
   }
 
   for (const child of candidateChildren) {
-    if (child.depth !== 2 || !child.parent_item_id) continue;
+    if (!child.parent_item_id) continue;
     if (isTerminalWorkItemStatus(child.status)) continue;
     const childNeedsAttention =
       child.status === 'needs_you' || child.pending_inbox_count > 0;
@@ -262,11 +263,7 @@ export function buildMissionControlSections(input: BuildBucketsInput): {
 
     const parent = rootById.get(child.parent_item_id);
     const parentBucket = parent ? getWorkItemBucket(parent) : null;
-    if (
-      parentBucket === 'in_progress' ||
-      parentBucket === 'waiting' ||
-      parentBucket === 'planned'
-    ) {
+    if (parentBucket !== 'needs_you' && parentBucket !== 'done') {
       projectedChildIds.add(child.id);
       buckets.needs_you.push({
         rowKey: `projected:${child.id}`,
@@ -274,7 +271,7 @@ export function buildMissionControlSections(input: BuildBucketsInput): {
         bucket: 'needs_you',
         variant: 'projected',
         isLastChild: false,
-        parentTitle: titleLookup(child.parent_item_id),
+        parentTitle: child.parent_title || titleLookup(child.parent_item_id),
       });
     }
   }

@@ -61,6 +61,7 @@ type ServiceHandler interface {
 	UpdateBot(ctx context.Context, c *app.RequestContext)
 	UpdateBotFolder(ctx context.Context, c *app.RequestContext)
 	UpdateWorkItem(ctx context.Context, c *app.RequestContext)
+	UploadWorkItemAttachment(ctx context.Context, c *app.RequestContext)
 }
 
 // Register mounts all BotService routes onto r with optional common middleware.
@@ -124,6 +125,7 @@ func RegisterWithMiddleware(
 	mount("DELETE", "/v1/items/:item_id", "DeleteWorkItem", h.DeleteWorkItem)
 	mount("GET", "/v1/items/:item_id", "GetWorkItem", h.GetWorkItem)
 	mount("PATCH", "/v1/items/:item_id", "UpdateWorkItem", h.UpdateWorkItem)
+	mount("POST", "/v1/items/:item_id/attachments", "UploadWorkItemAttachment", h.UploadWorkItemAttachment)
 	mount("GET", "/v1/items/:item_id/attachments/:filename", "GetWorkItemAttachment", h.GetWorkItemAttachment)
 	mount("GET", "/v1/items/:item_id/comments", "ListWorkItemComments", h.ListWorkItemComments)
 	mount("POST", "/v1/items/:item_id/comments", "AddWorkItemComment", h.AddWorkItemComment)

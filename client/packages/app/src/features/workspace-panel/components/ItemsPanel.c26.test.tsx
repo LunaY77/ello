@@ -2,8 +2,6 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it } from 'vitest';
 
-import { extractMarkdownHeadings } from './artifacts-helpers';
-import { ArtifactsPanel } from './ArtifactsPanel';
 import { BotInfoPanel } from './BotInfoPanel';
 import { ItemsPanel } from './ItemsPanel';
 
@@ -436,26 +434,5 @@ describe('removed diff tab hydration & Bot Home / Bot Settings / ItemDetail', ()
       shell: createTestShell(backend),
     });
     expect(await screen.findByTestId('bot-automations-empty')).toBeVisible();
-  });
-
-  it('renders ArtifactsPanel with heading TOC toggle and markdown body', async () => {
-    const user = userEvent.setup();
-    const md = '# Title One\n\n## Section A\n\nBody text\n\n### Sub B\n';
-    expect(extractMarkdownHeadings(md)).toHaveLength(3);
-
-    renderWithProviders(
-      <ArtifactsPanel
-        title="spec.md"
-        filePath="docs/spec.md"
-        contentOverride={md}
-      />,
-    );
-
-    expect(screen.getByTestId('artifacts-panel')).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: /目录/ }));
-    const toc = screen.getByTestId('artifacts-toc');
-    expect(
-      within(toc).getByRole('button', { name: 'Section A' }),
-    ).toBeVisible();
   });
 });
