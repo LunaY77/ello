@@ -1,12 +1,15 @@
+import { useQueryClient } from '@tanstack/react-query';
 import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useEffect, useState } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { SoulEditProposalData } from '../model/soul-edit';
 
 import { SoulEditProposalCard } from './SoulEditProposalCard';
 
-import { ApiError } from '@/lib/api';
+import { queryKeys, useInbox } from '@/features/connection';
+import { ApiError, type InboxItem } from '@/lib/api';
 import { getPrefsActions } from '@/store/prefs';
 import { FakeBackend } from '@/testing/fake-backend';
 import {
@@ -250,5 +253,123 @@ describe('SoulEditProposalCard', () => {
       authorization: `Bearer ${backend.token}`,
     });
     expect(res422.status).toBe(422);
+  });
+
+  it('safely hydrates diff from real useInbox InfiniteData ({ pages }) and direct inboxItem cache without crashing', async () => {
+    const backend = new FakeBackend();
+    const infiniteItem: InboxItem = {
+      id: 'inb_soul_inf_1',
+      kind: 'soul_edit' as never,
+      state: 'pending',
+      bot_id: 'bot_coder',
+      session_id: 'ses_1',
+      run_id: 'run_1',
+      title: 'Update SOUL.md',
+      summary: '来自 InfiniteData 缓存',
+      payload: {
+        inbox_item_id: 'inb_soul_inf_1',
+        bot_id: 'bot_coder',
+        bot_name: 'coder',
+        unified_diff: [
+          '@@ -1,1 +1,2 @@',
+          ' # coder',
+          '+Hydrated from InfiniteData pages cache.',
+        ].join('\n'),
+        added_lines: 1,
+        removed_lines: 0,
+      },
+      resolution: null,
+      created_at: backend.stamp(),
+      resolved_at: null,
+      expires_at: null,
+      revision: 1,
+    };
+    backend.inbox.push(infiniteItem);
+
+    const directItem: InboxItem = {
+      ...infiniteItem,
+      id: 'inb_soul_direct_1',
+      payload: {
+        inbox_item_id: 'inb_soul_direct_1',
+        bot_id: 'bot_coder',
+        bot_name: 'coder',
+        unified_diff: [
+          '@@ -1,1 +1,2 @@',
+          ' # coder',
+          '+Hydrated from direct inboxItem cache.',
+        ].join('\n'),
+        added_lines: 1,
+        removed_lines: 0,
+      },
+    };
+
+    function MixedCacheHarness() {
+      const queryClient = useQueryClient();
+      const inboxQuery = useInbox({ state: 'pending', limit: 100 });
+      const [seeded, setSeeded] = useState(false);
+
+      useEffect(() => {
+        // Seed both a null ['inbox', 'item', ...] entry and a populated single-item cache entry
+        queryClient.setQueryData(queryKeys.inboxItem('inb_other_null'), null);
+        queryClient.setQueryData(
+          queryKeys.inboxItem('inb_soul_direct_1'),
+          directItem,
+        );
+        setSeeded(true);
+      }, [queryClient]);
+
+      if (!seeded || inboxQuery.items.length === 0) return null;
+
+      return (
+        <>
+          <div data-testid="card-from-infinite">
+            <SoulEditProposalCard
+              proposal={{
+                inboxItemId: 'inb_soul_inf_1',
+                botId: 'bot_coder',
+                botName: 'coder',
+                baseSha256: 'b1',
+                proposedSha256: 'p1',
+                unifiedDiff: '',
+                addedLines: 1,
+                removedLines: 0,
+                reason: null,
+                status: 'pending',
+              }}
+            />
+          </div>
+          <div data-testid="card-from-direct">
+            <SoulEditProposalCard
+              proposal={{
+                inboxItemId: 'inb_soul_direct_1',
+                botId: 'bot_coder',
+                botName: 'coder',
+                baseSha256: 'b2',
+                proposedSha256: 'p2',
+                unifiedDiff: '',
+                addedLines: 1,
+                removedLines: 0,
+                reason: null,
+                status: 'pending',
+              }}
+            />
+          </div>
+        </>
+      );
+    }
+
+    renderWithProviders(<MixedCacheHarness />, {
+      shell: createTestShell(backend),
+    });
+
+    const infiniteHost = await screen.findByTestId('card-from-infinite');
+    expect(infiniteHost).toHaveTextContent(
+      'Hydrated from InfiniteData pages cache.',
+    );
+
+    const directHost = screen.getByTestId('card-from-direct');
+    expect(directHost).toHaveTextContent(
+      'Hydrated from direct inboxItem cache.',
+    );
   });
 });

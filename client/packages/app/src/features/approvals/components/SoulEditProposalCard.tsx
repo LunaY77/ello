@@ -16,15 +16,73 @@ import { CollapsibleRegion } from '@/components/motion';
 import { Button } from '@/components/ui/button';
 import { queryKeys, useShell } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
-import {
-  createIdempotencyKey,
-  type InboxItem,
-  type InboxListResponse,
-} from '@/lib/api';
+import { createIdempotencyKey, type InboxItem } from '@/lib/api';
 import { describeError, isConflict } from '@/lib/errors';
 import { cn } from '@/utils/cn';
 
 const DIFF_COLLAPSE_LINE_THRESHOLD = 10;
+
+function isInboxItemRecord(value: unknown): value is InboxItem {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    typeof (value as { id?: unknown }).id === 'string' &&
+    typeof (value as { kind?: unknown }).kind === 'string'
+  );
+}
+
+/**
+ * 安全查找 React Query 缓存中的目标 `InboxItem`：
+ * 1. 优先直查 `queryKeys.inboxItem(inboxItemId)`；
+ * 2. 遍历 `['inbox']` 前缀缓存时按运行时类型守卫兼容 `useInbox` 的 `InfiniteData`
+ *    （`{ pages: InboxListResponse[] }`）、扁平 `InboxListResponse`（`{ items: [...] }`）
+ *    以及单条 `InboxItem` / `null` 缓存，彻底杜绝 `undefined.find` 崩溃。
+ */
+function findCachedInboxItem(
+  queryClient: ReturnType<typeof useQueryClient>,
+  inboxItemId: string,
+): InboxItem | undefined {
+  const direct = queryClient.getQueryData(queryKeys.inboxItem(inboxItemId));
+  if (isInboxItemRecord(direct) && direct.id === inboxItemId) {
+    return direct;
+  }
+
+  const entries = queryClient.getQueriesData({
+    queryKey: ['inbox'],
+  });
+  for (const [, raw] of entries) {
+    if (!raw || typeof raw !== 'object') continue;
+    const record = raw as {
+      pages?: unknown;
+      items?: unknown;
+    };
+    if (Array.isArray(record.pages)) {
+      for (const page of record.pages) {
+        if (!page || typeof page !== 'object') continue;
+        const pageItems = (page as { items?: unknown }).items;
+        if (!Array.isArray(pageItems)) continue;
+        for (const entry of pageItems) {
+          if (isInboxItemRecord(entry) && entry.id === inboxItemId) {
+            return entry;
+          }
+        }
+      }
+      continue;
+    }
+    if (Array.isArray(record.items)) {
+      for (const entry of record.items) {
+        if (isInboxItemRecord(entry) && entry.id === inboxItemId) {
+          return entry;
+        }
+      }
+      continue;
+    }
+    if (isInboxItemRecord(raw) && raw.id === inboxItemId) {
+      return raw;
+    }
+  }
+  return undefined;
+}
 
 export interface SoulEditProposalCardProps {
   proposal: SoulEditProposalData;
@@ -180,20 +238,11 @@ export function SoulEditProposalCard({
 
   const cachedInboxItem = useMemo<InboxItem | undefined>(() => {
     if (!needsInboxHydration) return undefined;
-    const listEntries = queryClient.getQueriesData<InboxListResponse>({
-      queryKey: ['inbox'],
-    });
-    for (const [, data] of listEntries) {
-      const found = data?.items.find(
-        (entry) => entry.id === proposal.inboxItemId,
-      );
-      if (found) return found;
-    }
-    return undefined;
+    return findCachedInboxItem(queryClient, proposal.inboxItemId);
   }, [needsInboxHydration, proposal.inboxItemId, queryClient]);
 
   const hydratedInboxQuery = useQuery<InboxItem | null>({
-    queryKey: ['inbox', 'item', proposal.inboxItemId],
+    queryKey: queryKeys.inboxItem(proposal.inboxItemId),
     queryFn: ({ signal }) => {
       if (!shell) return Promise.resolve(null);
       return shell.api
