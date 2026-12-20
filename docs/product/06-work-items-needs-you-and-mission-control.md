@@ -10,7 +10,7 @@
 - **全局总控台（`/mission-control`）专注跨 Bot 列表分诊**：提供覆盖全 3 层待拍板项置顶、多 Bot 过滤与纯键盘高速批处理的列表分诊台 + 右侧推挤 `ItemDetailView` 抽屉，不做复杂节点连线拓扑画布。
 
 **功能范围**：
-- **本次覆盖**：6 态工作项状态机、3 层父子树、前置依赖解阻（含上游 `cancelled` 自动解阻）、跨 Bot `work_item_shares`、5 道完成门禁与人类 `--force --reason` 强关/终态重开、`Needs you` 四处入口联动、`ItemDetailView` 时间线提问卡与唯一吸底 `Replying to` 回复栏、同步释槽与热/冷双模唤醒、以及全局总控台分诊规则。
+- **本次覆盖**：6 态工作项状态机与右栏 5 组列表（含「已规划」`planned` 分组）、3 层父子树、前置依赖解阻（含上游 `cancelled` 自动解阻）、跨 Bot `work_item_shares`（含共享撤销）、5 道完成门禁与人类 `--force --reason` 强关/终态重开、低干扰 `Needs you` 四态与运行中底部 `34px` 锚条、`ItemDetailView` 时间线提问卡、评论与回复框 `56×56px` 图片缩略图预览与唯一吸底 `Replying to` 回复栏、同步释槽与热/冷双模唤醒、以及全局总控台分诊规则。
 - **明确不做**：独立 `InboxDecisionDetail` 页面、提问卡内部嵌套第二个文本输入框、多人会签审批流、超时自动代选默认项、总控台拓扑画布与截图墙。
 
 ---
@@ -23,8 +23,10 @@
 
 1. **全局四处统一提醒与跳转入口**：
    - **左侧栏 `BotRow`**：名称下方展示暖琥珀色 `N 项待处理`（统计该 Bot 名下全部 `status = 'needs_you'` 工作项及挂起审批）。
-   - **对话流单行锚定入口（`NeedsYouInlinePrompt`）**：在产生提问的对话轮次原位渲染 `38px` 中性单行条（左 `7px` 暖琥珀圆点 + 暖琥珀粗体 `Needs you` + 单行问题标题 + 右 `↗`），不随滚动吸底，作答后原位收敛为 `34px` 的 `✓ 已答复 · <标题> → <答案>` 记录条。
-   - **右侧栏 `主页` 页签**：页签亮待处理数字角标，点击任意待办行或对话流单行提示条直接展开 **`ItemDetailView`**。
+   - **对话流低干扰四态单行提示与底部 `34px` 锚条（`NeedsYouInlinePrompt`）**：
+     - 对话流原位严格按 4 种状态呈现：`pending` 为 `36–38px` 轻中性底整行可点按钮（左 `7px` 暖琥珀实心圆点 + 暖琥珀粗体 `Needs you` + 单行截断问题标题 + 右 `↗`，零大面积琥珀铺底）；`answered` 为 `32–34px` 安静中性单行 `✓ 已答复 · <标题> → <答案>`；`superseded` 折叠为无框单行 `▸ N 条旧提问已被取代`；`voided` 为无框极弱单行 `⊘ 已作废 · <标题>`（点击仍可查看详情）。
+     - 当当前会话存在待答提问时，Composer 顶部（`ComposerQueueBar` 上方）同步挂载固定 **`34px`** 纯中性底（`bg-card`）底部锚条，确保长对话滚动或运行期间一键直达 `ItemDetailView`。
+   - **右侧栏 `主页` 页签（含「已规划」分组）**：页签亮待处理数字角标；工作项清单严格按 5 个状态分组依次展示——**`待你处理 (needs_you)` → `进行中 (in_progress)` → `等待中 (waiting)` → `已规划 (planned)` → `已结束 (closed)`**，点击任意行或对话流提示条直接展开 **`ItemDetailView`**。
    - **全局总控台 `/mission-control`（上图）**：由后端独立按 `status = 'needs_you'` 拉取全量待拍板项，**覆盖 `depth = 1..3` 全部层级且不受首页 50 条分页截断**（第 2、3 层子项附 `↳ <父项标题>` 面包屑浮出置顶）；筛选栏同时包含名下仍有活跃工作项的已暂停 Bot（标注「已暂停」）。
    - **统一落地与键盘分诊**：点击上述任意入口或系统桌面通知，均打开目标工作项的 **`ItemDetailView`**（绝不跳转旧式独立问卷页）；在总控台支持五重输入法/弹层键盘守卫下的 `j / k` 换行、`B` 键按 Bot 过滤、`Enter` 展开右侧可拖拽调宽（`300–680px`）的详情抽屉、`Esc` 单次干净关闭抽屉并将焦点归还当前列表行（`stopPropagation` 防重复触发）。
 
@@ -38,7 +40,7 @@
 2. **吸底 `Replying to` 绑定与三种人类交互动作**：
    - 只要工作项存在未答提问（`active_ask != null`）且未手动收起提示条，底部评论框上方自动挂载 `● 回复：<问题标题> ×` 提示条：
      1. **一键点选作答**：单击预设选项（或在非编辑焦点的详情页内按数字键 `1`–`9`）立即防连点禁用并提交（直接传 `selected_option_id`，不重复拼接选项文案进 `body`）；`Shift + 点击`（或 `Alt + 点击`）预设项则将 `<选项标题> — ` 预填至底部输入框并聚焦，供补充附言后发出。
-     2. **自由文本 / 带附件作答**：点击 `其他…`（或按数字键 `N+1`）自动聚焦底部输入框；支持直接输入文字、粘贴/拖拽文件或点 `+` 经 `POST /v1/items/:item_id/attachments` 上传图片与文件（单文件上限 `20 MiB`）后回车提交。
+     2. **自由文本 / 带附件作答（`56×56px` 图片缩略图预览）**：点击 `其他…`（或按数字键 `N+1`）自动聚焦底部输入框；支持直接输入文字、粘贴/拖拽文件或点 `+` 经 `POST /v1/items/:item_id/attachments` 上传图片与文件（单文件上限 `20 MiB`）后回车提交。回复框待发附件条与已发出评论附件区与主对话保持一致视觉规格：图片（PNG / JPEG / GIF / WebP / AVIF）渲染 **`56×56px`（`size-14`）** 圆角缩略图，左下角带 `#1` / `#2` 编号微标、右上角带移除钮，点击弹出全局 `ImageLightboxModal`（自动避让 Electron 原生浏览器视口）；非图片文件渲染 `h-14` 齐平文件芯片，上传中展示 `size-14` 脉冲骨架块。
      3. **暂不拍板、先留普通补充评论**：点击提示条右侧 `×` 隐藏回复条（占位文案切为「发表普通评论（保留待你处理状态）…」），发出的评论携带 **`plain = true`** 仅追加至时间线，**保持 `needs_you` 状态与原提问 `open`，且绝不提前唤醒 Bot**，待最终正式作答时由后端一并收集期间普通评论转交 Bot；点击提问卡右下角「答复此提问」可随时重新挂回 `回复：` 提示条。
    - **弹层安全 `Esc` 守卫**：当工作项内下拉菜单或弹层处于打开态时，`Esc` 仅关闭当前弹层；若底部输入框已有草稿或待发附件，首次 `Esc` 仅失焦不丢草稿；否则干净返回列表或关闭抽屉。
 3. **作答、取代与作废后的原地折叠**：
@@ -197,8 +199,8 @@ erDiagram
 
 ### 5.1 Internal Agent Bridge（供四引擎运行期调用）
 
-- **`POST /internal/v1/ask`** / **`GET /internal/v1/ask`**：发起绑定工作项（传 `item_id` 覆盖 3 层祖先/Swarm 写权限校验，省略时自动建单）的 `Needs you` 提问并可选同步挂起等待（返回 `work_item_id`、`comment_id`、`inbox_item_id`、`selected_option_id`、`selected_label`、`reply_text`、`attachments[]`）；列表查询支持 `state`、`cursor`、`limit 1..200`。
-- **`GET /internal/v1/items`** / **`POST /internal/v1/items`** / **`GET /internal/v1/items/:item_id`** / **`PATCH /internal/v1/items/:item_id`**（禁止直设 `status = "needs_you"`，服务端强制清空 `force`/`force_reason`）/ **`POST /internal/v1/items/:item_id/comments`** / **`POST /internal/v1/items/:item_id/links`** / **`POST /internal/v1/items/:item_id/share`**（请求 `{ with, access: "read" | "write" }` 授予跨 Bot 共享）。
+- **`POST /internal/v1/ask`** / **`GET /internal/v1/ask`** / **`POST /internal/v1/ask/:inbox_item_id/cancel`**：发起绑定工作项（传 `item_id` 覆盖 3 层祖先/Swarm 写权限校验，省略时自动建单；传 `--option` 时至少 2 个去重非空选项）的 `Needs you` 提问并可选同步挂起等待；列表查询支持 `state=pending|resolved|ignored|superseded|all`、`cursor`、`limit 1..200`；`cancel` 支持发起方 Bot 主动撤回未答提问。
+- **`GET /internal/v1/items`** / **`POST /internal/v1/items`** / **`GET /internal/v1/items/:item_id`**（响应 `dependencies` 数组与 `blocked_by_item_ids`）/ **`PATCH /internal/v1/items/:item_id`**（`expected_revision` 可选自动获取重试，禁止直设 `status = "needs_you"`，服务端强制清空 `force`/`force_reason`）/ **`DELETE /internal/v1/items/:item_id`**（仅允许删除本 Bot 自己创建的 `origin_bot_id == self` 工作项，人类或跨 Bot 工作项返 `403 WORK_ITEM_SCOPE_FORBIDDEN`）/ **`POST /internal/v1/items/:item_id/comments`** / **`POST /internal/v1/items/:item_id/links`** / **`GET /internal/v1/items/:item_id/attachments/:attachment_id`**（支持 `?encoding=base64` 与 RFC 9110 `Range`）/ **`POST /internal/v1/items/:item_id/share`** / **`DELETE /internal/v1/items/:item_id/share/:bot_id`**。
 
 ### 5.2 Public Control Plane（供桌面端 / Web / 终端人类调用）
 
@@ -214,22 +216,28 @@ erDiagram
 ### 5.3 `ello` CLI 契约
 
 ```bash
-# 1. 工作项查询、建单、更新、跨 Bot 共享与人类强关
+# 1. 工作项查询、建单、更新、评论、进度汇报、附件下载、共享撤销、安全删除与人类强关
 ello items list [--status planned|in_progress|needs_you|waiting|done|cancelled] [--parent <item_id>] [--root-only] [--q '<keyword>'] [--cursor <cur>] [--limit 1..200] [--json|--text]
-ello items show <item_id> [--json|--text]
+ello items show <item_id> [--json|--text]   # JSON 依赖字段精确键名为 dependencies 与 blocked_by_item_ids
 ello items create --title '...' [--description '...'] [--done-means '...'] [--owner <bot>] [--parent <item_id>] [--project <proj>] [--worktree <wt>] [--swarm-task <tid>] [--priority p0|p1|p2|p3] [--status planned|in_progress|waiting] [--depends-on <upstream_id>]... [--json|--text]
 ello items update <item_id> [--expected-revision <n>] [--status planned|in_progress|waiting|done|cancelled] [--owner <bot>] [--title '...'] [--description '...'] [--done-means '...'] [--waiting-note '...'] [--priority p0..p3] [--json|--text]
+ello items comment <item_id> (--body '...' | --body-file <path>) [--attachment <uri>]... [--json|--text]
+ello items progress <item_id> --percent <0-100> [--note '...'] [--json|--text]
+ello items attachment get <item_id_or_url> [attachment_id] --out <file> [--json|--text]
 ello items share <item_id> --with <bot_id_or_name> [--access read|write] [--json|--text]
+ello items unshare <item_id> --with <bot_id_or_name> [--json|--text]
+ello items delete <item_id> [--force] [--json|--text]   # Agent 仅可删 origin_bot_id == self，--force 仅限宿主机人类操作
 ello items done <item_id> [--expected-revision <n>] [--force --reason '线上紧急止血已人工核验通过'] [--json|--text]
 
-# 2. 发起 Needs you 拍板提问与状态自查（支持传 --item 或省略自动建单；省略 --option 为开放式提问）
+# 2. 发起、列表查询与取消 Needs you 拍板提问（传 --option 时至少 2 个去重非空选项；省略 --option 为开放式提问）
 ello ask [--item <item_id>] --question '本次发版合并到哪条目标分支？' \
   --note '预发 23 项回归门禁与双平台实测已全绿，准备推送合并。' \
   --option 'dev | 合入日常集成主线' \
   --option 'release/v1.0 | 合入冻结候选发布分支' \
   --recommended 1 [--wait] [--timeout 300] [--json|--text]
 
-ello ask list [--state pending|resolved|all] [--cursor <cur>] [--limit 1..200] [--json|--text]
+ello ask list [--state pending|resolved|ignored|superseded|all] [--cursor <cur>] [--limit 1..200] [--json|--text]
+ello ask cancel <inbox_item_id> [--reason '阻塞已自动解除'] [--json|--text]
 ```
 
 ---

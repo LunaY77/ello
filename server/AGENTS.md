@@ -18,7 +18,7 @@
 1. **`cli/` → 二进制 `ello`**（纯控制面与 Agent CLI）
    - `cli/go.mod` 严禁依赖 `github.com/LunaY77/ello/server`、Hertz、GORM、SQLite 或任何大模型 SDK。
    - 仅依赖 `github.com/spf13/cobra` 与 Go 标准库 `net/http`（支持回环 HTTP、HTTPS 与 `unix://` UDS）。
-   - 提供 **54 条**面向控制面与本机桥接（42 条内部路由）的可执行子命令，不包含 `serve` 与 `db migrate`；默认支持 `--json` 结构化输出，非 TTY 自动关闭终端装饰，错误遵循 `{ok: false, error_code, message, usage_hint}`。
+   - 提供 **73 条**面向控制面与本机桥接（57 条内部路由）的可执行子命令，不包含 `serve` 与 `db migrate`；默认支持 `--json` 结构化输出，非 TTY 自动关闭终端装饰，错误遵循 `{ok: false, error_code, message, usage_hint}`。
 2. **`server/cmd/ello-server/` → 二进制 `ello-server`**
    - `cmd/ello-server/main.go` 保持 **≤ 120 行薄入口**，Cobra 命令行定义位于 `cmd/ello-server/cli.go`（`serve`、`version`、`db migrate`、`devices list|revoke`、`telemetry export`）；所有运行时依赖注入装配、公开/内部双 Hertz 服务、优雅停机、`run/server.json` 发布与本地 `api.token` 管理集中在 **`server/biz/app/`**（`app.New(...) (*App, error)`，绝不在 `init()` 中 `panic`）。
 3. **`server/cmd/ello-node/` → 二进制 `ello-node`**
@@ -53,12 +53,12 @@
    - SSE 使用 Hertz 内置 `pkg/protocol/sse`，必须启用 **15 秒 `: ping\n\n` 心跳断连检测** + 显式 `/cancel` 路由（避免跨平台断连感知差异）。
    - WebSocket 统一采用 Hertz `pkg/common/adaptor.HertzHandler` + `github.com/gorilla/websocket`，优雅停机采用原子关闭标记 + 锁协调一次性踢出并等待 `wg`/`ctx` 完成；**严禁引入 `hertz-contrib/websocket` 或 `hertz-contrib/swagger`**。
 2. **IDL 驱动与 OpenAPI 零漂移**：
-   - `idl/public/*.proto` 为公开控制面的唯一契约定义，驱动 `cmd/idlgen`（`server/biz/{router,model}`）、`docs/openapi.json`（159 条路径 / 208 个操作）与 `cli/internal/api/`，连续运行两次必须 100% 幂等（零 `git diff`）。
-   - `idl/internal/*.proto` 仅生成本机 Internal Agent Bridge（42 条内部路由）与 CLI 内部客户端，**严禁泄漏任何 `/internal/` 路径到 `docs/openapi.json`**。
+   - `idl/public/*.proto` 为公开控制面的唯一契约定义，驱动 `cmd/idlgen`（`server/biz/{router,model}`）、`docs/openapi.json`（161 条路径 / 211 个操作）与 `cli/internal/api/`，连续运行两次必须 100% 幂等（零 `git diff`）。
+   - `idl/internal/*.proto` 仅生成本机 Internal Agent Bridge（57 条内部路由）与 CLI 内部客户端，**严禁泄漏任何 `/internal/` 路径到 `docs/openapi.json`**。
    - 严禁使用 `cloudwego/cwgo`。
 3. **透明可控的自研 Agent 工具箱**：
    - **严禁引入 `cloudwego/eino`**。基于官方一等 Go SDK（`openai-go/v3`、`anthropic-sdk-go/v2`、`google.golang.org/genai`）、官方 `modelcontextprotocol/go-sdk` 与离线 `tiktoken-go` 实现 `server/pkg/agent/` 的 Loop、Tool Scheduler、Compaction、MCP 与 Skill 能力。
-4. **SQLite WAL 显式双池（零 CGo，43 张控制表）**：
+4. **SQLite WAL 显式双池（零 CGo，44 张控制表）**：
    - 使用 `gorm.io/gorm`（开启 `TranslateError: true`）+ `gorm/gen` + `github.com/ncruces/go-sqlite3/gormlite`（`CGO_ENABLED=0`）+ `pressly/goose/v3`（`//go:embed`）。
    - **严禁使用 `gorm.io/plugin/dbresolver`**。在 `biz/dal/` 显式维护 `WriterDB`（`MaxOpenConns=1` + `_txlock=immediate`）与 `ReaderDB`（`MaxOpenConns=4` + `query_only=1`），并在 `WriteTx` 内原子写入 `change_events` 与记录 `>100ms` 慢事务告警。
 5. **并发惯用法与跨平台安全防线**：

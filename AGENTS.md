@@ -21,10 +21,10 @@
   - 所有新能力严格按 **`IDL -> ello-server -> ello CLI (--json) -> GUI`** 顺序交付，不制造 GUI 专属孤岛；能力权限统一通过 Token Scope 管控，不人为割裂界面公开功能与 Agent 内部功能；前端（React / Zustand）保持薄投影，严禁内置业务状态机、后台重试循环或跨步编排。
 - **依赖严格单向流动**：前端（`@ello/app` + `@ello/desktop-electron`）→ HTTP/SSE/WS → 控制面（`server/biz/app` → `biz/router` → `biz/handler` → `biz/service` → `biz/dal`）→ `server/pkg/`（含领域无关工具箱 `server/pkg/agent/`）。
 - **三二进制物理隔离**：
-  - `cli/`（二进制 `ello`，54 条可执行子命令）独立维护 `cli/go.mod`，严禁依赖 `github.com/LunaY77/ello/server`、Hertz、GORM、SQLite 或任何模型 SDK；
+  - `cli/`（二进制 `ello`，73 条可执行子命令）独立维护 `cli/go.mod`，严禁依赖 `github.com/LunaY77/ello/server`、Hertz、GORM、SQLite 或任何模型 SDK；
   - `server/cmd/ello-node/`（二进制 `ello-node`）无状态运行，严禁 import `server/biz/dal/**`、GORM、SQLite 或 Hertz；
   - `server/pkg/agent/` 保持领域无关，严禁 import `server/biz/**`。
-- **IDL 驱动零漂移**：顶层 `idl/public/*.proto` 是公开控制面的唯一契约定义，经 `make openapi`（`bash server/script/gen_idl.sh`）统一生成 Go DI 路由与 DTO、`docs/openapi.json`（159 条路径 / 208 个操作 / 0 条 `/internal/` 路径）和 `cli/internal/api/`；`idl/internal/*.proto` 仅生成本机 Internal Agent Bridge（42 条内部路由）与 CLI 内部客户端。
+- **IDL 驱动零漂移**：顶层 `idl/public/*.proto` 是公开控制面的唯一契约定义，经 `make openapi`（`bash server/script/gen_idl.sh`）统一生成 Go DI 路由与 DTO、`docs/openapi.json`（161 条路径 / 211 个操作 / 0 条 `/internal/` 路径）和 `cli/internal/api/`；`idl/internal/*.proto` 仅生成本机 Internal Agent Bridge（57 条内部路由）与 CLI 内部客户端。
 
 ---
 
@@ -32,7 +32,7 @@
 
 - **Go 后端与 CLI**：
   - 全平台统一使用 CloudWeGo Hertz + `standard.NewTransporter`（严禁在 Windows 引入 `netpoll`）；SSE 统一使用 `pkg/protocol/sse` 并启用 15 秒 `: ping\n\n` 心跳与 `/cancel` 路由；WebSocket 统一使用 `adaptor.HertzHandler` + `gorilla/websocket`。
-  - 数据库使用 GORM + `gorm/gen` + `ncruces/go-sqlite3/gormlite`（`CGO_ENABLED=0`）显式分离 `WriterDB(1, _txlock=immediate)` 与 `ReaderDB(4, query_only=1)`，通过 `goose` 管理 43 张控制表迁移，并在 `WriteTx` 内原子落盘 `change_events` 配合 `DBPair.SetOnCommittedChange` 有序广播；禁止使用 `gorm.io/plugin/dbresolver`。
+  - 数据库使用 GORM + `gorm/gen` + `ncruces/go-sqlite3/gormlite`（`CGO_ENABLED=0`）显式分离 `WriterDB(1, _txlock=immediate)` 与 `ReaderDB(4, query_only=1)`，通过 `goose` 管理 44 张控制表迁移，并在 `WriteTx` 内原子落盘 `change_events` 配合 `DBPair.SetOnCommittedChange` 有序广播；禁止使用 `gorm.io/plugin/dbresolver`。
   - `biz/handler/**` 必须经 `server/biz/pack/` 的 `StrictBinder`（`pack.Bind` / `pack.BindPatch`）完成强类型绑定，严禁手写私有请求结构体或 `map[string]any`；`biz/service/**` 允许在动态 JSON 载荷场景下合法使用 `map[string]any`，核心领域配置保持强类型 struct。
   - **四项 Go 工程品质要求**：
     1. **优先成熟开源库**：TOML、Cron、POSIX Shell AST、`.gitignore`、Unified Diff 等通用能力优先选用成熟 Go 开源库，不重复造轮子；

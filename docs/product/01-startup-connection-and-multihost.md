@@ -176,7 +176,7 @@ erDiagram
 | 维度 | `ello-server`（控制面主脑） | `ello-node`（v1 无状态执行节点） |
 | :--- | :--- | :--- |
 | **二进制依赖边界** | 完整 `biz/`、`dal/`（SQLite WAL）、公开/内部双 Hertz、四引擎调度器 | **严禁 import `biz/dal`、GORM、SQLite 或 Hertz**（由 `check_arch.sh` 门禁强制阻断） |
-| **持久化状态** | 持有全部 43 张控制表与会话 `.v4.jsonl` | 仅持有本地 `node.json` 配对配置与 `node-jobs.json` 进程租约，零业务数据落盘 |
+| **持久化状态** | 持有全部 44 张控制表与会话 `.v4.jsonl` | 仅持有本地 `node.json` 配对配置与 `node-jobs.json` 进程租约，零业务数据落盘 |
 | **支持的能力标签** | 全局编排与策略判定 | `linux_shell`、`local_git`、`local_fs`、`docker_ops`（支持 `--cwd` 限定沙箱根目录） |
 | **心跳与吊销行为** | 维护在线主机注册表；吊销设备时下发 WS `4401` | 每 `heartbeat-interval`（`1s..60s`）发送 `host.heartbeat`；收到 `4401` 立即以非零退出码停机，禁止盲目重连 |
 

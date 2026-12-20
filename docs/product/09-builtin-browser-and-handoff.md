@@ -9,7 +9,7 @@
 - **Agent 语义自动化与人工接力（`ello browser *`）**：桌面端在线时优先通过本机 `HostBridge` 驱动用户眼前的 `WebContentsView`（增量语义快照 `@e1`/`@e2` + 实时动作光标），桌面端离线时自动回退至服务端无头浏览器池（`HeadlessBrowserPool`）。
 
 **功能范围**：
-- **本次覆盖**：Electron `WebContentsView` 视口同步、浮层遮挡自动避让与 `6-LRU` 隐藏标签回收池、受管 `~/.ello/worktrees/` 本地 `.html` 安全预览、元素圈选裁剪图批注（删除无路由的 `page_annotations` 死表）、服务端启动自动初始化 `default` Profile、本机 `HostBridge` 桌面优先同屏操控 `ello browser *`、以及带 `expected_control_epoch` 乐观锁的登录/2FA 人工接力 `Handoff`（对话流单行跳转提示 + 点击“继续执行”自动唤醒 Bot 续跑）。
+- **本次覆盖**：Electron `WebContentsView` 视口同步、浮层遮挡自动避让与 `6-LRU` 隐藏标签回收池、受管 `~/.ello/worktrees/` 本地 `.html` 安全预览、元素圈选裁剪图批注（删除无路由的 `page_annotations` 死表）、服务端启动自动初始化 `default` Profile、本机 `HostBridge` 桌面优先同屏操控与无头 CDP 自动回退、浏览器人工接管归属展示与 Agent 触发本地文件下载放行确认条（`BrowserDownloadBanner`）、消除 `screenshot` base64 误触 Handoff 误报、`ello browser action --action screenshot --out <file>` 安全落盘与 `--action dialog` 原生弹窗处理、以及带 `expected_control_epoch` 乐观锁的人工接力恢复唤醒。
 - **明确不做**：任何自动破解或绕过 CAPTCHA / 2FA / 反爬门禁的行为、已废弃的 `ello-preview://` 独立沙箱预览协议、以及系统级外部桌面窗口 GUI 操控（`automation/computer` 暂不开放外部入口，留待后续迭代）。
 
 ---
@@ -35,9 +35,12 @@
 
 1. **同屏动作光标（`BrowserAgentCursor`）**：
    - Electron 桌面端启动时默认建立与本机 `ello-server` 的 `HostBridge` 连接。当 Agent 执行 `ello browser action` 或 `batch` 操作该桌面标签时，服务端经会话实时流推送 `browser.agent_cursor`（目标坐标、动作类型与目标元素摘要），视口上方同步渲染轻量化动作光标标签，让用户直观掌握 Agent 正在点击或填写的位置。
-2. **人工接力触发与对话流引流（`Handoff`）**：
-   - 当 Agent 操作命中登录页、Passkey 生物认证、短信/TOTP 双因素验证、CAPTCHA 挑战或支付确认等 18 类需人工介入边界时，服务端立即暂停自动化步骤，将该标签的 `control_owner` 原子切换为 `human` 并递增 `control_epoch`。
-   - **双处同步提示**：① 对话流当前轮次插入一条永久锚定的单行接力跳转条（标明原因与站点域名，点击直接在右分屏定位并聚焦该 `BrowserTab`）；② 浏览器工具栏下方展开暖琥珀色点缀的 `BrowserHandoffBanner`（提示“需要你接管 · 完成后点击「继续执行」交回 Agent”）。
+2. **人工接力归属明确展示与文件下载放行拦截（`BrowserHandoffBanner` & `BrowserDownloadBanner`）**：
+   - 当 Agent 操作命中登录页、Passkey 生物认证、短信/TOTP 双因素验证、CAPTCHA 挑战或支付确认等 18 类需人工介入边界时（已彻底消除 `screenshot` 返回 base64 数据误触 Handoff 的误报），服务端立即暂停自动化步骤，将该标签的 `control_owner` 原子切换为 `human` 并递增 `control_epoch`，并在事件载荷中记录归属字段（`initiated_by_bot_id`、`initiated_by_bot_name`、`trigger_action`、`category`、`reason_label`、`domain`）。
+   - **三态清晰提示条（严禁大面积琥珀铺底）**：
+     - **Agent 正在操控态**（`control_owner === 'agent'` 且活跃）：渲染紧凑状态条与「接管控制」按钮，人类可随时原子抢占控制权；
+     - **本地文件下载确认态**（`BrowserDownloadBanner`，`category === 'download'`）：当 Agent 操控页面触发文件下载时默认拦截挂起，横幅采用 `.security-surface` 中性底 + `7px` 暖琥珀圆点，明确展示触发 Bot 纯名（零 `@` 前缀）、动作 `download`、目标文件名与文件体积，提供一键 **「拦截」** 或 **「允许下载」**（放行后由 Electron 主进程受控完成下载落盘）；
+     - **人工接力 / 主动接管态**：同样使用 `.security-surface` 中性底 + `7px` 暖琥珀圆点，单行展示触发 Bot 纯名、动作芯片与面向终端用户的可读原因短语（绝不裸露内部英文规则码），同时在对话流当前轮次插入永久锚定的单行接力跳转条。
 3. **完成验证交还与自动唤醒续跑**：
    - 人工接管期间（`control_owner = 'human'`），原生视图完全交由人类自由点击与输入，服务端拒绝一切并发的 Agent 自动化写指令。
    - 用户完成登录或验证后点击横幅右侧 **「继续执行」**（或点击「取消」中止任务），前端携带 `expected_control_epoch` 调用 `/v1/browser/tabs/:browser_tab_id/handoff/resume`；服务端校验版本号通过后将控制权切回 `agent`（`control_epoch + 1`），收起接管横幅，并自动唤醒正在等待或已空闲的关联会话继续推进后续步骤。
@@ -152,7 +155,7 @@ erDiagram
 | :--- | :--- | :--- |
 | `browser_tab_id` | `btab_<id>` | 全链路唯一标签主键；请求体或查询参数出现旧字段 `browser_page_id` 时由路由中间件直接拒绝返回 `422` |
 | `partition_key` | `persist:ello-profile-<id>` | Electron `session.fromPartition` 与服务端 `browser_profiles` 严格使用同一命名格式；默认初始化 `persist:ello-profile-default` |
-| `action` | `goto`, `click`, `fill`, `type`, `select`, `press`, `scroll`, `hover`, `wait`, `upload`, `dialog`, `eval`, `read`, `screenshot`, `snapshot` | 单步或批量（`batch`）支持的全量浏览器动作；`fill`/`type` 支持 `--secret-ref` 仅在最终执行进程经 `stdin` 注入凭据 |
+| `action` | `goto`, `click`, `fill`, `type`, `select`, `press`, `scroll`, `hover`, `wait`, `upload`, `dialog`, `eval`, `read`, `screenshot`, `snapshot` | 单步或批量（`batch`）支持的全量浏览器动作；`fill`/`type` 支持 `--secret-ref` 仅在最终执行进程经 `stdin` 注入凭据；`screenshot` 支持 `--out <file>` 原子写入 `0600` PNG；`dialog` 处理原生 `alert`/`confirm`/`prompt`；任何动作或步骤失败均返回非 0 退出码与顶层 `ok: false` |
 | `expected_control_epoch` | `int64 >= 1` | `takeover` 与 `resume` 接口显式声明的乐观锁版本号；与服务端当前 `control_epoch` 不一致时返回 `409 CONFLICT` |
 
 ### 4.3 核心领域不变量
@@ -191,7 +194,7 @@ erDiagram
 
 - **Session SSE（`GET /v1/sessions/:sid/stream`）**：
   - `browser.agent_cursor`：`{ browser_tab_id, x, y, action, label }`，驱动 `BrowserTab` 渲染实时动作光标；
-  - `browser.handoff_required`：`{ browser_tab_id, reason, origin, control_epoch }`，驱动对话流单行接力提示与 `BrowserHandoffBanner`。
+  - `browser.handoff_required`：`{ browser_tab_id, category, reason, reason_label, origin, domain, initiated_by_bot_id, initiated_by_bot_name, trigger_action, filename?, size_bytes?, control_epoch }`，驱动对话流单行接力提示、`BrowserHandoffBanner` 归属展示及 `BrowserDownloadBanner` 本地下载放行确认条。
 - **Global Delta SSE（`GET /v1/events/stream`）**：
   - `browser.tab_updated`：广播标签 URL、标题、`host_kind`、`is_pinned`、`control_owner` 与 `control_epoch` 变更，确保多窗口及 `takeover`/`resume` 后状态一致。
 
@@ -208,9 +211,11 @@ ello space browser open './design/prototype.html' --split right --reuse-origin -
 # 3. 获取增量无障碍语义快照（带 @e1/@e2 元素引用编号，大幅节省上下文 Token）
 ello browser snapshot --tab-id btab_01JFD... --delta=true --interactive-only=true --compact=true --json
 
-# 4. 执行单步或批量自动化操作（支持 --secret-ref 安全填充凭据，遇登录墙自动转 Handoff）
+# 4. 执行单步或批量自动化操作（支持 --secret-ref、--action screenshot --out 直接落盘 PNG 与 --action dialog；失败返退出码 1 与 ok: false）
 ello browser action --tab-id btab_01JFD... --action click --ref '@e4' --timeout-ms 15000 --json
 ello browser action --tab-id btab_01JFD... --action fill --ref '@e2' --secret-ref 'env:TEST_ACCOUNT_PWD' --json
+ello browser action --tab-id btab_01JFD... --action screenshot --out './page.png' --json
+ello browser action --tab-id btab_01JFD... --action dialog --value 'accept' --json
 ello browser batch --tab-id btab_01JFD... --steps-json '[{"action":"click","ref":"@e1"},{"action":"wait","value":"500"}]' --bail=true --json
 
 # 5. 查询标签列表、恢复人工接力或关闭 Agent 自建标签

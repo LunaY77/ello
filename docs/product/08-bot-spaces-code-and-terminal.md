@@ -9,7 +9,7 @@
 - **进程级工作台租约（`LeaseLevel`）**：由服务端进程管理器按 `run`、`session`、`acceptance`、`manual` 四档生命周期追踪受管 PTY 子进程树与监听端口，到期或显式清场时终止整棵进程树，并经全局事件流联动关闭前端关联临时标签。
 
 **功能范围**：
-- **本次覆盖**：粘性 `Home` 与多标签 `1–2` 分屏工作台、全页新标签启动器（`NewTabLauncher`）、全局 SSE 驱动的跨工作台 `StageReadyBanner`、`ello space stage` 默认 `acceptance` 租约与 4 档进程租约自动回收关标签、Git 项目接入与隔离 `Worktree` 生命周期、左侧目录树与 Diff Hunk 审阅、行级 `code_comments` 随消息原子展开送入模型、Markdown 三态预览、真实附着 Agent PTY 的 `TerminalTab`（128 KiB 缓冲回放与人机接管）及端口探测胶囊（`TerminalPortPill`）。
+- **本次覆盖**：粘性 `Home` 与多标签 `1–2` 分屏工作台、全页新标签启动器（`NewTabLauncher`）、终端活进程关闭就地气泡与顶栏右侧后台进程胶囊、全局 SSE 驱动的跨工作台 `StageReadyBanner`、`ello space stage` 默认 `acceptance` 租约（含 `--no-open` 与返回 `browser_tab_id`/`reused`）、`ello space terminal run|read|wait|kill` 全生命周期与进程退出/会话归档租约自动回收、Git 项目接入与隔离 `Worktree` 管理（含未绑定项目会话的 `ello worktree list` 自动枚举）、左侧目录树与 Diff Hunk 审阅、行级 `code_comments` 随消息原子展开送入模型、Markdown 三态预览、真实附着 Agent PTY 的 `TerminalTab`（128 KiB 缓冲回放与人机接管）及端口探测胶囊（`TerminalPortPill`）。
 - **明确不做**：3 栏及以上自由网格平铺、重型 LSP 代码补全与全量 IDE 编辑器、客户端内置 `node-pty` 双套终端进程、以及已下线的旧版右侧混合标签栏（彻底删除未挂载的 `PrTab`、`ArtifactsPanel`、`WorkspaceTabBar` 与启动器内无响应的 PR 列表）。
 
 ---
@@ -23,7 +23,7 @@
 1. **三段式顶栏导航（`SpaceTabBar`）**：
    - **左端粘性 `Home`**：主分屏最左侧固定钉住该 Bot 的 `Home` 主会话标签（无关闭按钮、点击左侧栏同名 Bot 永不重复开新 `Home` 标签、横向滚动时不滚走）。
    - **中段滚动标签带**：容纳子会话、草稿、终端、内置浏览器、文件、旁路线程（`btw`）及每 Bot 至多 1 个的「提示词与上下文（`PromptContextTab`）」；支持滚轮横滑、中键关闭、活跃前景进程蓝点与未读暖琥珀圆点。单分屏上限 `25` 个标签，超限按 LRU 淘汰最早的非固定非激活标签；持久标签在应用重启后自动恢复（瞬态草稿与启动器不落盘）。
-   - **右端收纳与分屏区**：当标签数 `> 5` 或发生宽度溢出时展示 `N ▾` 全量标签搜索弹层；右侧紧接新建标签 `+` 与分屏切换按钮（快捷键对齐全局命令注册表，避免抢占右侧检查器折叠键）。
+   - **右端收纳、后台进程胶囊与分屏区**：最右钉死区永不挤压，依次容纳**后台进程胶囊**（当前工作区存在活跃后台终端进程时显示，单进程带端口时呈 `1 后台进程 · :port`，多进程呈 `N 后台进程`，点击弹出后台进程列表浮层，支持一键聚焦/重新打开终端或终止进程）、当标签数 `> 5` 或发生宽度溢出时展示的 `N ▾` 全量标签搜索弹层、新建标签 `+` 与分屏切换按钮（所有弹层打开时均对称隐藏 Electron 原生浏览器视图防遮挡）。
 2. **`0ms` 跟手双栏分屏（`BotSpaceWorkspace`）**：
    - 单栏状态下将任意非 `Home` 标签拖入主区右侧 `35%` 热区松手即开启右分屏；双栏间支持标签跨栏互拖。
    - 中间 `1px` 分隔线采用 `setPointerCapture` 直写两侧容器 `flexBasis`（`0ms` 零帧延迟，松手后一次性写回 Store；双击分隔线复位 `50/50`）；拖拽期间自动通知桌面桥隐藏原生 `WebContentsView` 并屏蔽 `iframe` 指针事件。
@@ -46,7 +46,7 @@
    - 按 `Enter` 原地替换启动器标签；按 `⌘+Enter` 或点击行尾分屏图标直接开入右分屏。
 2. **真实附着后端 PTY 的终端与端口胶囊（`TerminalTab`）**：
    - **同源附着与历史回放**：当标签携带 Agent 通过 `ello space terminal run` 或 `ello space stage` 创建的 `terminal_id`（`term_<ULID>`）时，`TerminalTab` 直接申请 `channel="terminal"` 的 30 秒一次性流票据并连接该已有后端 PTY（绝不忽略 `terminal_id` 另起空白 Shell），先完整回放最近 `128 KiB` 环形输出缓冲，再进入实时双向输入——人类可随时查看服务日志、输入交互命令或按 `Ctrl+C` 接管。
-   - **跨切页保活与多窗格**：`pty-pool` 在标签切走或路由切换时保持 WebSocket 连接与输出缓冲不断连（仅按需释放后台闲置 WebGL 上下文）；单标签内支持 `⌘D` 左右、`⇧⌘D` 上下拆出最多 `4` 个窗格，按 `⌘F` 呼出右上角紧凑查找条，活跃前景进程关闭前弹二次确认框（默认聚焦取消），进程退出后底部展示退出码与一键「重启」条（`TerminalExitBanner`）。
+   - **跨切页保活、活进程关闭就地气泡与多窗格**：`pty-pool` 在标签切走或路由切换时保持 WebSocket 连接与输出缓冲不断连（仅按需释放后台闲置 WebGL 上下文）；单标签内支持 `⌘D` 左右、`⇧⌘D` 上下拆出最多 `4` 个窗格，按 `⌘F` 呼出右上角紧凑查找条。点击含运行中前景进程的终端标签关闭钮时，在标签原位弹出紧凑确认气泡（`终端有运行中进程`），明确区分 **「保留后台运行」**（仅关闭视图标签，进程继续在后台保活并收进顶栏「后台进程」胶囊随时可重开）与 **「终止进程并关闭」**（立即终止进程组并释放租约），不再用重型全屏模态打断操作；进程自然退出后底部展示退出码与一键「重启」条（`TerminalExitBanner`），同时服务端自动对账回收该终端对应的僵尸租约。
    - **端口自动探测胶囊（`TerminalPortPill`）**：后端 `PortScanner` 围绕终端进程树（同时覆盖绑定真实 `worktree_id` 与未绑工作树 Bot 的 `botws_<bot_id>` 合成工作区）探测本机回环 TCP 监听端口，终端顶栏浮现 `localhost:<port>` 胶囊（超出 3 个收纳为 `+N` 下拉），点击即在右分屏打开或同源复用内置浏览器预览。
 3. **跨工作台非打断自动铺场（`StageReadyBanner`）**：
    - Agent 调用 `ello space stage` 完成服务启动与就绪探活后，服务端通过 **Global Delta SSE（`/v1/events/stream`）** 与关联会话流同步广播 `workbench.command`。
@@ -204,14 +204,17 @@ erDiagram
 
 ### 5.1 Internal Agent Bridge（供运行期 Bot 调用）
 
-- **工作台铺场与清场**：
-  - `POST /internal/v1/workbench/stage`：请求 `{ cmd: string, url?: string, wait_port?: int, wait_http?: string, wait_pattern?: string, timeout_seconds?: float, lease?: "acceptance" | "session" | "run" | "manual", item_id?: string, split?: "right" | "current", reuse_origin?: bool, focus?: bool, title?: string, summary?: string, cwd?: string }`（省略 `url` 时由 `wait_port` 或 `wait_http` 自动推导；`lease` 缺省为 `"acceptance"`）。
-  - `POST /internal/v1/workbench/terminal/run`：启动受管 PTY 并下发 `terminal_id`（`lease` 缺省为 `"run"`，`reuse` 前后端统一默认 `false`）。
+- **工作台铺场、终端生命周期与清场**：
+  - `POST /internal/v1/workbench/stage`：请求 `{ cmd: string, url?: string, wait_port?: int, wait_http?: string, wait_pattern?: string, timeout_seconds?: float, lease?: "acceptance" | "session" | "run" | "manual", no_open?: bool, item_id?: string, split?: "right" | "current", reuse_origin?: bool, focus?: bool, title?: string, summary?: string, cwd?: string }`（省略 `url` 时由 `wait_port` 或 `wait_http` 自动推导；`lease` 缺省为 `"acceptance"`；返回真实托管的 `browser_tab_id` 与同源复用标记 `reused`，传 `no_open=true` 时仅登记后台服务与标签句柄而不强制前台弹出 UI）。
+  - `POST /internal/v1/workbench/terminal/run`：启动受管 PTY 并下发 `terminal_id`（支持 `wait_exit`、`tail_lines` 返回 `exited`、`exit_code` 与 `tail_output`；`lease` 缺省为 `"run"`，`reuse` 默认 `false`）。
+  - `GET /internal/v1/workbench/terminal/read`：按 `terminal_id` 与 `lines` 读取活跃或刚退出终端的实时状态与尾部输出（`alive`、`exit_code`、`output`、`truncated`）。
+  - `POST /internal/v1/workbench/terminal/wait`：阻塞等待目标终端满足输出正则（`wait_pattern`）、本地端口（`wait_port`）、HTTP 探活（`wait_http`）或进程退出（`wait_exit`），返回 `matched`、`alive`、`exited`、`exit_code` 与尾部输出。
+  - `POST /internal/v1/workbench/terminal/kill`：立即终止目标终端进程组并原子释放关联租约与端口（返回 `killed`、`released_lease_ids`、`released_ports`）。
   - `POST /internal/v1/workbench/file/open`：打开工作区文件（支持 `line` 与 `mode: "preview" | "source" | "diff"`）。
-  - `POST /internal/v1/workbench/browser/open`：在分屏打开受管预览地址或工作树本地 `.html`。
-  - `GET /internal/v1/workbench/list` 与 `POST /internal/v1/workbench/cleanup`（按 `lease_id` 或 `all_owned=true` 终止进程并下发前端关标签事件）。
-- **隔离工作树管理**：
-  - `GET /internal/v1/worktree`、`POST /internal/v1/worktree/create`（默认 `create_branch=true` 并写入一致的 `holder_key` 租约前缀）、`POST /internal/v1/worktree/handover`、`POST /internal/v1/worktree/release`。
+  - `POST /internal/v1/workbench/browser/open`：在分屏打开受管预览地址或工作树本地 `.html`（同步返回托管 `browser_tab_id` 与 `reused`）。
+  - `GET /internal/v1/workbench/list`（查询时同步对账并自动回收已自然退出进程的僵尸租约）与 `POST /internal/v1/workbench/cleanup`（按 `lease_id` 或 `all_owned=true` 终止进程并下发前端关标签事件）。
+- **项目枚举与隔离工作树管理**：
+  - `GET /internal/v1/projects`、`GET /internal/v1/worktree`、`POST /internal/v1/worktree/create`（默认 `create_branch=true` 并写入一致的 `holder_key` 租约前缀）、`POST /internal/v1/worktree/handover`、`POST /internal/v1/worktree/release`；未绑定具体项目的会话调用 `ello worktree list` 时自动经 `GET /internal/v1/projects` 枚举关联项目并汇总其工作树。
 
 ### 5.2 Public Control Plane（供桌面端 / Web / 人类 CLI 调用）
 
@@ -235,30 +238,35 @@ erDiagram
 ### 5.4 `ello` CLI 契约
 
 ```bash
-# 1. 一键启动本地服务并铺设右分屏验收现场（默认 acceptance 租约，省略 --url 自动按端口推导）
+# 1. 一键启动本地服务并铺设右分屏验收现场（默认 acceptance 租约，返回 browser_tab_id 与 reused；支持 --no-open 后台登记）
 ello space stage \
-  --cmd 'pnpm --filter @ello/app dev --port 5173' \
+  --command 'pnpm --filter @ello/app dev --port 5173' \
   --wait-http 'http://127.0.0.1:5173' \
+  --url 'http://127.0.0.1:5173' \
+  [--no-open] \
   --summary '前端分屏工作台热更新预览' \
   --json
 
-# 2. 在受管 PTY 中运行测试命令并铺到右分屏（前端按返回的 terminal_id 真实附着同一 PTY）
+# 2. 受管 PTY 终端完整生命周期（run 支持 --wait-exit，配套 read / wait / kill）
 ello space terminal run \
-  --cmd 'go test -race ./biz/service/workspacert/...' \
+  --command 'go test -race ./biz/service/workspacert/...' \
   --name 'workspacert-test' \
-  --lease session \
-  --split right \
-  --json
+  [--wait-exit] [--wait-pattern '<regex>'] [--wait-port <port>] [--wait-http '<url>'] \
+  [--timeout 30] --lease session --split right --json
+
+ello space terminal read --terminal-id '<tid>' [--lines 80] [--json]
+ello space terminal wait --terminal-id '<tid>' [--wait-pattern '<regex>'] [--wait-port <port>] [--wait-http '<url>'] [--wait-exit] [--timeout 30] [--lines 80] [--json]
+ello space terminal kill --terminal-id '<tid>' [--json]
 
 # 3. 直接在右分屏打开指定文件的 Diff 审阅视图或定位到具体行号
 ello space file open 'server/biz/service/workspacert/workbench/service.go' --mode diff --split right --json
 
-# 4. 查看当前活跃铺场租约或一键回收清场（同步关闭前端关联临时标签）
+# 4. 查看当前活跃铺场租约（自动回收已退出进程租约）或一键回收清场
 ello space list --json
 ello space cleanup --lease-id <lease_id> --json
 ello space cleanup --all-owned --json
 
-# 5. 创建隔离 Git Worktree、移交归属（同步迁移租约）与安全释放
+# 5. 查看工作树（未绑定项目会话亦自动枚举关联项目）、创建隔离 Worktree、移交归属与释放
 ello worktree list [--project <project_id>] --json
 ello worktree create --branch 'feat/space-lease' --base-branch 'dev' --lease-mode exclusive --json
 ello worktree handover <worktree_id> --to <bot_name_or_id> --instruction '请继续完成前端联调' --json

@@ -9,7 +9,7 @@
 - **时光倒流的作用域诚实边界**：`Rewind` 通过回拨会话 DAG 头指针与可选 Git 检查点还原「当前会话上下文 + 工作区磁盘文件」，**明确不回滚已派发给其他 Bot 的邮件/Swarm 任务或已落库的工作项**。
 
 **功能范围**：
-- **本次覆盖**：4 类正式会话与右分屏 `btw` 分叉/晋升/合并持久化、跨 Bot 会话移交（`Handover`）真实注入、多模态图片/代码与网页批注/引用芯片传输（删除空表 `page_annotations` 与空壳 `ultracode`）、`run_queue_items` 排队与转向、`ChangedFilesCard` 与隔离沙箱 `ElloVisualCard`、`PromptContextTab` 6 层透视、`/compact` 真实上下文压缩、以及四引擎一致的 `Rewind / Restore`。
+- **本次覆盖**：4 类正式会话与右分屏 `btw` 分叉/晋升/合并持久化、长汇报自然分段与 `N updates` 四域统一活动流（`session.activity`）、低干扰 `Needs you` 4 态单行提示与运行中底部 `34px` 锚条、跨 Bot 会话移交（`Handover`）真实注入、多模态图片/代码与网页批注/引用芯片传输（删除空表 `page_annotations` 与空壳 `ultracode`）、`run_queue_items` 诚实队列与 `⇧⌘↩` 打断发送、`ChangedFilesCard` 与隔离沙箱 `ElloVisualCard`、`PromptContextTab` 6 层透视、`/compact` 真实上下文压缩、以及四引擎一致的 `Rewind / Restore`。
 - **明确不做**：多 Bot 同房间群聊、同一会话中途原地切换底层执行引擎（跨引擎统一走 `Handover`）、回撤外部系统副作用。
 
 ---
@@ -29,11 +29,15 @@
 2. **多模态输入框（`SessionComposer`）与运行中队列条（`ComposerQueueBar`）**：
    - 支持粘贴/拖拽图片（`input_image`）、`@` 引用（Bot 纯名 / 项目文件 / 历史会话）、`/` 技能与直达命令（`/compact`、`/btw`、`/terminal`、`/soul`）、消息回复引用、主区代码选区/行级批注芯片（封装为 `parts` 中的 `code_comment_batch`）以及内置浏览器圈选截图草稿。
    - 底栏放置工作树分支选择器、模型与思考强度选择器（仅在引擎模型真实支持时显示 `fast` 开关，彻底移除无后端语义的 `ultracode`）、会话级权限覆盖触发器与右下角 `ContextPopover` 占用环。
-   - 当会话正在运行时，新消息按当前模式进入 **`queue`（排队等待本轮结束）** 或 **`steer`（即时转向注入当前轮）**；输入框上方浮出 `ComposerQueueBar`，支持一键提至队首（`promote`）、撤回回填原输入框重新编辑（完整保留引用与附件）或立即停止当前运行。
-3. **对话流三级折叠、当轮变更卡与时光倒流交互**：
-   - 支持「完整过程 / 折叠成功工具 / 极简阅读」三级视图，**工具报错、运行失败卡与内联待审批卡在任何折叠档位下均强制展开可见**；单条消息渲染异常由局部错误边界隔离，不白屏整条会话。
-   - 每轮运行结束写入当轮真实改动文件统计，渲染可展开内联 Diff 的 `ChangedFilesCard`；生成的交互式图表在无同源权限沙箱 `ElloVisualCard` 内渲染并提供「在右分屏打开 ↗」。
-   - 悬停任意历史用户消息点击「时光倒流」，在 `RewindDialog` 中选择「仅回退对话」或「同时还原工作区磁盘文件」（弹窗明示外部引擎摘要续接机制及不撤销跨 Bot 任务/工作项边界）；确认后原消息回填输入框，会话顶部挂载 `RewindRestoreBanner` 支持一键撤销倒流。
+   - **诚实队列与打断发送（`ComposerQueueBar` + `⇧⌘↩`）**：当会话正在运行时，新消息按当前模式进入 **`queue`（排队等待本轮结束）** 或 **`steer`（即时转向注入当前轮）**；输入框上方浮出 `ComposerQueueBar`，并按引擎真实能力 `supportsLiveSteer` 诚实区分行为：
+     - 支持运行中热注入时，队首操作区显示「立即发送（`⇧⌘↩`）」并将消息热注入当前运行；
+     - 不支持运行中热注入的引擎诚实切换为 **「打断并立即发送（`⇧⌘↩`）」**（调用 `POST /v1/sessions/:sid/queue/:qid/promote` 并传 `interrupt: true`，中断当前运行轮次后立刻发出队首消息）；
+     - 队列超过 1 条时，非队首项提供「置顶优先」按钮调整执行顺序，并支持 `⌥↑` 撤回末条排队消息回填原输入框重新编辑（完整保留引用与附件）。
+3. **长汇报自然分段、`N updates` 统一活动流与低干扰 `Needs you` 锚条**：
+   - **长汇报自然分段**：无论是正在流式输出的 `liveDraft` 还是已落盘的历史回合，均复用同一套分段构建器（`segmentDraftItems`），将实质 Markdown 汇报正文与穿插其中的工具过程时间线按时间顺序自然交错呈现，避免整轮长报告被压缩在最后才一次性跳出或与过程块错位。
+   - **`N updates` 统一活动流（`SessionActivityRow`）**：多智能体邮件（`mail`）、Swarm 并行派发（`swarm`）、工作项状态迁移（`work_item`）与 GitHub `watch-pr` 盯单生命周期（`watch`）四大领域变更，统一由控制面写入 `system.notice`（`code = "session.activity"`），在对话流中聚合渲染为紧凑的 `N updates` 折叠活动流（尾部直显最新一条事件单行摘要，点击展开全量时间线并支持跳转对应工作项或委派会话）；同轮中用于触发这些操作的底层 `ello items/mail/swarm/github` Bash 工具调用自动并入折叠过程组，避免同一动作重复刷屏。
+   - **低干扰 `Needs you` 4 态与底部 `34px` 锚条**：对话流内的 `NeedsYouInlinePrompt` 严格区分为 4 种语义状态——`pending`（`36–38px` 中性轻底整行可点按钮，左 `7px` 暖琥珀实心圆点 + 暖琥珀粗体 `Needs you` + 单行截断标题 + 右 `↗`）、`answered`（`32–34px` 安静中性单行 `✓ 已答复 · <标题> → <答案>`）、`superseded`（无框单行折叠条 `▸ N 条旧提问已被取代`）与 `voided`（无框极弱单行 `⊘ 已作废 · <标题>`）。当会话存在未答提问时，同时在 Composer 顶部（`ComposerQueueBar` 上方）挂载固定高度 **`34px`** 的纯中性底（`bg-card` + `border-b`，零大面积琥珀铺底）底部锚条，保障用户在长对话滚动或模型运行期间随时一键跳至右栏 `ItemDetailView` 拍板。
+   - **三级折叠、当轮变更卡与时光倒流**：支持「完整过程 / 折叠成功工具 / 极简阅读」三级视图，**工具报错、运行失败卡、内联待审批卡与 `SOUL.md` Diff 审批卡在任何折叠档位下均强制展开可见**；单条消息渲染异常由局部错误边界隔离，不白屏整条会话。每轮运行结束写入当轮真实改动文件统计，渲染可展开内联 Diff 的 `ChangedFilesCard`；生成的交互式图表在无同源权限沙箱 `ElloVisualCard` 内渲染并提供「在右分屏打开 ↗」。悬停任意历史用户消息点击「时光倒流」，在 `RewindDialog` 中选择「仅回退对话」或「同时还原工作区磁盘文件」（弹窗明示外部引擎摘要续接机制及不撤销跨 Bot 任务/工作项边界）；确认后原消息回填输入框，会话顶部挂载 `RewindRestoreBanner` 支持一键撤销倒流。
 
 ### 2.2 `PromptContextTab` 6 层系统提示词与上下文实时透视
 
@@ -192,7 +196,7 @@ erDiagram
 - **会话创建、消息多模态入站与运行队列**：
   - `GET /v1/sessions` / `POST /v1/sessions` / `GET /v1/sessions/:sid` / `PATCH /v1/sessions/:sid` / `DELETE /v1/sessions/:sid`。
   - `POST /v1/sessions/:sid/messages`：携带 `Idempotency-Key` 头与 `{ segments, parts, delivery_mode?: "auto" | "queue" | "steer", reply_to_node_id? }`（行级代码批注通过 `parts` 数组内的 `{ type: "code_comment_batch", comment_ids: string[] }` 提交，无顶层 `code_comment_ids` 字段），返回 `disposition`（`started` / `queued` / `steered`）。
-  - `GET /v1/sessions/:sid/queue` / `PATCH /v1/sessions/:sid/queue/:qid` / `POST /v1/sessions/:sid/queue/:qid/promote` / `DELETE /v1/sessions/:sid/queue/:qid`。
+  - `GET /v1/sessions/:sid/queue` / `PATCH /v1/sessions/:sid/queue/:qid` / `POST /v1/sessions/:sid/queue/:qid/promote`（可选传 `{ interrupt?: boolean }`：非热注入引擎传 `interrupt: true` 打断当前运行轮次并立即启动队首项，未传则置顶或热注入）/ `DELETE /v1/sessions/:sid/queue/:qid`。
   - `POST /v1/sessions/:sid/stop` / `POST /v1/sessions/:sid/cancel` / `POST /v1/sessions/:sid/resume`。
 - **分叉合并、跨 Bot 移交、提示词透视、压缩与时光倒流**：
   - `POST /v1/sessions/:sid/fork`（创建 `btw` 或分支会话）、`POST /v1/sessions/:sid/promote`（`btw` 晋升正式会话）、`POST /v1/sessions/:sid/side-chats/:side_id/merge`（合并结论回主会话）。
@@ -204,7 +208,7 @@ erDiagram
 ### 5.2 Internal Agent Bridge 与实时 SSE 流
 
 - **Internal Bridge**：`GET /internal/v1/whoami`、`GET /internal/v1/session`（供运行中 Agent 自省当前 `bot_id`、`session_id`、`session_kind`、`worktree_id` 与权限档位）。
-- **Per-Session SSE（`GET /v1/sessions/:sid/stream?ticket=<stk>`）**：实时推送 `run.state`、`text.delta`、`thinking.delta`、`tool.started`、`tool.delta`、`tool.finished`、`approval.requested`、`approval.resolved`、`context.updated`、`subagent.started / subagent.progress / subagent.completed`、`queue.updated`、`browser.agent_cursor / browser.handoff_required`、`workbench.command`、`suggestion.generated`、`system.notice`（含 `side_chat.merged` 等通知码）、`error` 与 `resync_required`（注：`run.started`、`run.ended` 与 `compaction` 为 `.v4.jsonl` 持久记录 `kind`，非 SSE 事件名）。
+- **Per-Session SSE（`GET /v1/sessions/:sid/stream?ticket=<stk>`）**：实时推送 `run.state`、`text.delta`、`thinking.delta`、`tool.started`、`tool.delta`、`tool.finished`、`approval.requested`、`approval.resolved`、`context.updated`、`subagent.started / subagent.progress / subagent.completed`、`queue.updated`、`browser.agent_cursor / browser.handoff_required`、`workbench.command`、`suggestion.generated`、`system.notice`（含 `session.activity` 四域统一活动事件、`bot.soul_proposal`、`bot.create_offer.resolved` 与 `side_chat.merged` 等通知码）、`error` 与 `resync_required`（注：`run.started`、`run.ended` 与 `compaction` 为 `.v4.jsonl` 持久记录 `kind`，非 SSE 事件名）。
 
 ### 5.3 `ello` CLI 契约
 

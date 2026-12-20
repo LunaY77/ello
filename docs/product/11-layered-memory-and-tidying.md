@@ -6,11 +6,11 @@
 
 在作用域与读写权限上，四类上下文文件边界严格固定：
 - **全局工程规则（`$ELLO_HOME/RULES.md`）**：跨所有 Bot 通用的用户偏好与红线规范，随每次会话拼入系统提示词，取代且彻底移除未落地的 `personal` 个人记忆层。
-- **Bot 人设（`$ELLO_HOME/bots/<bot_id>/SOUL.md`）**：定义单个 Bot 的职责边界与行为准则，受 16 位 SHA-256 强 `ETag` 乐观锁与 `256 KiB` 大小上限保护。
+- **Bot 人设（`$ELLO_HOME/bots/<bot_id>/SOUL.md`）**：定义单个 Bot 的职责边界与行为准则，受 16 位 SHA-256 强 `ETag` 乐观锁与 `256 KiB` 大小上限保护；Bot 严禁绕过控制面直接写磁盘 `SOUL.md`，必须通过 `ello bot soul propose-edit` 发起 `kind="soul_edit"` Unified Diff 审批卡，经人类批准后由控制面原子落盘。
 - **两层主题记忆（`Bot 记忆` + `项目共享记忆`）**：分别存放在 `$ELLO_HOME/bots/<bot_id>/memory/<topic>.md` 与 `$ELLO_HOME/projects/<project_id>/memory/<topic>.md`；每层根目录下的 **`MEMORY.md` 为系统按各 Topic Frontmatter 自动重建的只读索引文件**（随系统提示词注入目录摘要，正文由 Bot 按需检索读取，禁止人工直接编辑 `MEMORY.md` 以防重建时静默丢失）。
 
 **功能范围**：
-- **本次覆盖**：`Bot 记忆` 与 `项目共享记忆` 目录沙箱与提示词分层组装、只读自动索引 `MEMORY.md`、右栏「记忆」页对单篇 Topic 的查看/新建/编辑/删除与 `maintenance: auto | manual` 保护标记、`SOUL.md` 与 `RULES.md` 强 ETag 乐观锁及同屏 `PromptContextTab` 实时透视、手动触发会话扫描整理回执（`MemoryTidyReceipt`）、快照一键撤回（`undo`）以及右栏顶部候选记忆（`memory_candidate`）确认晋升。
+- **本次覆盖**：`Bot 记忆` 与 `项目共享记忆` 目录沙箱与提示词分层组装、只读自动索引 `MEMORY.md`、右栏「记忆」页对单篇 Topic 的查看/新建/编辑/删除与 `maintenance: auto | manual` 保护标记（及 CLI `list` / `delete` / `--content-file` / `--stdin`）、`SOUL.md` 与 `RULES.md` 强 ETag 乐观锁、`SOUL.md` Diff 审批提案卡（`SoulEditProposalCard` + `kind="soul_edit"`）及同屏 `PromptContextTab` 实时透视、手动触发会话扫描整理回执（`MemoryTidyReceipt`）、快照一键撤回（`undo`）以及右栏顶部候选记忆（`memory_candidate`）确认晋升。
 - **明确不做**：`personal` 第三层记忆（从 CLI、技能文档与接口校验中全面移除）、直接手动编辑保存 `MEMORY.md` 索引文件、隐藏在后台无调度器支撑的“每晚自动整理”假开关、以及黑盒向量数据库 RAG。
 
 ---
@@ -31,13 +31,17 @@
    - 点击「手动整理记忆」后，服务端先对当前记忆目录打快照，再扫描该 Bot 近期未归档会话提炼变更，完成后在 `Home` 主会话流插入一张可展开的 `MemoryTidyReceipt` 回执卡（列出本次新增、更新、删除的 Topic 摘要，以及因 `maintenance_manual` 受保护跳过的条目）。
    - 若用户对整理结果不满意，点击回执卡右侧 **「撤回本次整理」** 即可从整理前快照一键恢复主题文件与 `MEMORY.md` 索引。
 
-### 2.2 `SOUL.md` 编辑与「提示词与上下文（`PromptContextTab`）」同屏实时透视
+### 2.2 `SOUL.md` Diff 审批卡与「提示词与上下文（`PromptContextTab`）」同屏实时透视
 
 ![中间分屏展开 PromptContextTab 分层 Token 占用与只读标识，右侧栏编辑并保存 SOUL.md](./assets/p11-prompt-context-layers-preview.png)
 
-1. **双入口打开唯一 `PromptContextTab`**：
+1. **`SOUL.md` Diff 审批卡（`SoulEditProposalCard`）**：
+   - 运行中的 Bot 需要修订自身人设时，先用 `ello bot soul show` 读取当前正文与 SHA-256 摘要，再通过 `ello bot soul propose-edit` 提交新全文与修改理由；控制面计算标准 Unified Diff 与 `+added / -removed` 行数，写入 `inbox_items (kind = 'soul_edit')` 并在当前会话插入 `system.notice (code = 'bot.soul_proposal')`。
+   - 对话流原位渲染 `SoulEditProposalCard`：顶部展示 Bot 纯名、修改理由与增删行统计；Diff 预览区自带行号（超过 `10` 行默认折叠，支持一键展开查看完整 Diff）；底部提供 **「批准更新」** 与 **「拒绝」**，点击后调用 `POST /v1/inbox/:inbox_id/resolve`（`{ kind: "soul_edit", decision: "allow" | "deny" }`）。
+   - 批准时控制面校验 `base_sha256` 一致后原子落盘 `SOUL.md` 并更新 `bots.soul_revision`（若期间已被其他编辑改写则返回 `409` 并在卡片原位弹出刷新提示条）；审批完成后卡片以平滑过渡坍缩为 **`34px`** 单行记录（如 `已批准更新 <Bot> 的 SOUL.md (+N -M)` 或 `已拒绝更新 <Bot> 的 SOUL.md`），点击仍可随时展开回看历史只读 Diff。
+2. **双入口打开唯一 `PromptContextTab`**：
    - 点击右栏 `SOUL.md` 卡片右上角「预览完整提示词」或点击输入框底部上下文进度胶囊（`ContextPopover` →「查看完整上下文」），均在当前 Bot Space 右分屏打开（或原地复用）唯一的 `PromptContextTab` 标签。
-2. **分层 Token 计量与只读索引保护**：
+3. **分层 Token 计量与只读索引保护**：
    - 顶部展示当前会话上下文总占用（`提示词`、`工具定义`、`对话历史` 与 `剩余窗口` 单色进度条）及一键 `/compact` 手动压缩入口。
    - 下方按真实注入顺序列出宿主环境、官方技能、全局规则（`RULES.md`）、`SOUL.md`、只读记忆索引（`MEMORY.md`，含 Bot 级与已绑定项目级索引）及行为规范各层精确 Token 数；其中宿主环境、技能规范与 **`MEMORY.md` 明确标为 `只读`**，点击 `MEMORY.md` 的「去管理主题」引导至右栏 Topic 列表编辑源文件；在右栏保存 `SOUL.md` 后，同屏 `PromptContextTab` 实时同步最新内容与 Token 计数。
 
@@ -96,7 +100,7 @@ sequenceDiagram
 ```mermaid
 erDiagram
     BOTS ||--o{ MEMORY_TIDY_RUNS : "1:N 整理记录与快照"
-    BOTS ||--o{ INBOX_ITEMS : "1:N kind=memory_candidate"
+    BOTS ||--o{ INBOX_ITEMS : "1:N kind=memory_candidate|soul_edit"
     BOTS ||--o{ BOT_MEMORY_FILES : "1:N bots/{bot_id}/memory/{topic}.md"
     PROJECTS ||--o{ PROJECT_MEMORY_FILES : "1:N projects/{project_id}/memory/{topic}.md"
 
@@ -155,9 +159,12 @@ erDiagram
 
 ### 5.1 Internal Agent Bridge & Native 工具（供运行期 Bot 调用）
 
+- **`GET /internal/v1/memory`**：按 `scope: "bot" | "project"`、`cursor` 与 `limit (1..200)` 分页列举可用主题记忆清单。
 - **`POST /internal/v1/memory/search`**：请求 `{ scope: "bot" | "project", query: string, limit?: int }`（`1..50`），返回匹配 Topic 摘要、相关度片段与 `revision`。
 - **`POST /internal/v1/memory/read`**：请求 `{ scope: "bot" | "project", topic: string }`，返回完整 Frontmatter 元数据、正文与 `revision`。
-- **`POST /internal/v1/memory/write`**：请求 `{ scope: "bot" | "project", topic: string, content: string, expected_revision?: string }`（内部桥接接口以 `content` 传递含可选 YAML Frontmatter 的完整 Markdown 文本；公开控制面 `PUT /v1/bots/:bot_id/memory/:topic` 则采用结构化 `type` / `description` / `body` / `maintenance` 字段），写入或更新 Topic 并自动重建对应 `MEMORY.md`。
+- **`POST /internal/v1/memory/write`**：请求 `{ scope: "bot" | "project", topic: string, content: string, expected_revision?: string }`（省略 `expected_revision` 时自动重试最新版本；支持 CLI `--content-file` / `--stdin` 免转义写入多行 Markdown），写入或更新 Topic 并自动重建对应 `MEMORY.md`。
+- **`POST /internal/v1/memory/delete`**：请求 `{ scope: "bot" | "project", topic: string, expected_revision?: string }`，安全删除指定主题并重建 `MEMORY.md`。
+- **`GET /internal/v1/bots/soul`** / **`POST /internal/v1/bots/soul/propose`**：读取当前 Bot 的 `SOUL.md` 正文与 SHA-256 摘要，或提交 `kind="soul_edit"` Unified Diff 审批提案（支持 `--wait` 释槽等待人类批准后原子写入）。
 - Native 引擎内置工具 `memory_search`、`memory_read`、`memory_write` 参数与上述两层契约 1:1 对齐，并完整注入当前会话关联的 `project_id`。
 
 ### 5.2 Public Control Plane（供桌面端 / Web UI 调用）
@@ -173,7 +180,7 @@ erDiagram
 - **记忆整理、撤回与候选确认**：
   - `POST /v1/bots/:bot_id/memory/tidy`：真实扫描该 Bot 近期新增会话节点，生成整理变更计划、写入快照并返回包含 `TidyDiffSummary`（每个变更项含 `topic`、`action`、`description` 与 `reason`）的 `MemoryTidyRunView`。
   - `GET /v1/bots/:bot_id/memory/tidy-runs`、`GET /v1/bots/:bot_id/memory/tidy-runs/:run_id`、`POST /v1/bots/:bot_id/memory/tidy-runs/:run_id/undo`（支持 `scope: "full" | "index_only"`）。
-  - `POST /v1/inbox/:item_id/resolve`：对 `kind = "memory_candidate"` 执行 `approve`（可附编辑后的正文）时，在同一操作内完成正式 Topic 落盘、`MEMORY.md` 重建、`inferred/` 草稿清理与状态更新。
+  - `POST /v1/inbox/:item_id/resolve`：对 `kind = "memory_candidate"` 执行 `approve`（可附编辑后的正文）时，在同一操作内完成正式 Topic 落盘、`MEMORY.md` 重建、`inferred/` 草稿清理与状态更新；对 `kind = "soul_edit"` 执行 `{ kind: "soul_edit", decision: "allow" | "deny" }` 时，校验 `base_sha256`（冲突返 `409`）并原子写入 `SOUL.md` 与刷新 `bots.soul_revision`。
 
 ### 5.3 实时同步事件
 
@@ -183,21 +190,21 @@ erDiagram
 ### 5.4 `ello` CLI 契约
 
 ```bash
-# 1. 在当前 Bot 私有记忆或关联项目共享记忆中检索关键词（仅支持 bot | project 两层）
+# 1. 列举、检索、读取与删除两层主题记忆（仅支持 bot | project，默认 bot）
+ello memory list [--scope bot|project] [--limit 50] [--cursor <cur>] [--json|--text]
 ello memory search --scope bot --query '租约回收' --limit 10 [--json|--text]
 ello memory search --scope project --query 'OpenAPI 契约' [--json|--text]
-
-# 2. 读取指定主题完整正文与当前 revision 版本号
 ello memory read --scope bot --topic lease-reclaim-rules [--json|--text]
-ello memory read --scope project --topic cli-parity-contract [--json|--text]
+ello memory read --scope project --topic cli-contract [--json|--text]
+ello memory delete --scope bot --topic obsolete-notes [--expected-revision 9f3c1a2b4d8e] --json
 
-# 3. 写入或按 expected_revision 安全更新主题记忆（--content 携带含 YAML Frontmatter 的 Markdown，自动重建只读 MEMORY.md）
-ello memory write \
-  --scope project \
-  --topic cli-parity-contract \
-  --content $'---\ntype: project\ndescription: CLI 与 GUI 能力对等及错误信封约定\nmaintenance: auto\n---\n所有 CLI 子命令默认输出 --json，错误统一写往 stderr 并附 usage_hint。' \
-  [--expected-revision 9f3c1a2b4d8e] \
-  --json
+# 2. 写入或更新主题记忆（支持 --content、--content-file 或 --stdin 免转义写入多行 Markdown，自动重建只读 MEMORY.md）
+ello memory write --scope project --topic cli-contract --content-file ./cli-contract.md [--expected-revision 9f3c1a2b4d8e] --json
+cat ./cli-contract.md | ello memory write --scope project --topic cli-contract --stdin --json
+
+# 3. 读取与提议修改 SOUL.md（严禁直接写磁盘 SOUL.md，必须走 Diff 审批卡）
+ello bot soul show [--json|--text]
+ello bot soul propose-edit --content-file ./proposed-soul.md --reason '补充 PR 校验清单' [--wait] [--timeout 300] [--json|--text]
 ```
 
 ---

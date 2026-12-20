@@ -1,6 +1,6 @@
 # Bots, Introspection, Diagnostics, Work Items, and Owner Decisions
 
-Use this reference for active-run introspection (`whoami`, `session show`), environment diagnostics (`doctor`, `config check`, `devices`), Bot inspection and creation proposals (`bot list`, `bot create --offer`, `bot offer status`), cross-Bot Work Item lifecycle and sharing (`items`), and Work-Item-backed owner decision prompts (`ask`, `ask list`).
+Use this reference for active-run introspection (`whoami`, `session show`), environment diagnostics (`doctor`, `config check`, `devices`), Bot inspection, offer management, `SOUL.md` diff proposals, and host-only Bot deletion (`bot`), cross-Bot Work Item lifecycle, comments, progress checkpoints, attachments, sharing, and deletion (`items`), and Work-Item-backed owner decision prompts (`ask`, `ask list`, `ask cancel`).
 
 ---
 
@@ -73,7 +73,7 @@ ello devices revoke '<device_id>' --json
 
 ---
 
-## 3. Bots (`ello bot`)
+## 3. Bots, Offers, and `SOUL.md` Proposals (`ello bot`)
 
 ### `ello bot list` (Dual-Mode: Bridge or Public Control-Plane)
 
@@ -92,7 +92,7 @@ ello bot list [--folder-id '<folder_id>'] [--limit 50] --json
 
 Propose a new Bot to the user via an interactive confirmation card in the active session.
 
-**Hard rule — never create Bots silently**: Direct Bot creation from the CLI is forbidden. Omitting `--offer` always fails with `OFFER_REQUIRED` (exit code `2`). Bot `--name` must also omit any leading `@` prefix. Tool disable flags (`--no-web`, `--no-browser`, `--no-terminal`) and `--tool` allowlists are strictly respected across all engines, including `agy` (when no tool flags are passed, `web`, `browser`, and `terminal` default to enabled). The offer card explicitly displays requested `--connector` permissions, and upon owner approval the server atomically creates the Bot and wakes the originating session if idle.
+**Hard rule — never create Bots silently**: Direct Bot creation from the CLI is forbidden. Omitting `--offer` always fails with `OFFER_REQUIRED` (exit code `2`). Bot `--name` must also omit any leading `@` prefix. Tool disable flags (`--no-web`, `--no-browser`, `--no-terminal`) and `--tool` allowlists are strictly respected across all engines, including `agy` (when no tool flags are passed, `web`, `browser`, and `terminal` default to enabled). The offer card explicitly displays requested `--connector` permissions, and upon owner approval the server atomically creates the Bot and wakes the originating session if idle (without injecting redundant status messages into `ello mail inbox`).
 
 ```bash
 ello bot create --offer \
@@ -125,27 +125,83 @@ ello bot create --offer \
 | `--no-terminal` | `false` | Disable terminal command capability |
 | `--connector` | `[]` | Repeatable authorized connector ID |
 
-### `ello bot offer status <offer_id>` (Internal Agent Bridge)
+### `ello bot offer status|list|cancel` (Internal Agent Bridge)
 
-Check the resolution state of a previously emitted Bot creation offer card (`pending`, `accepted`, `created`, or `dismissed`), including `created_bot_id`, `created_bot_name`, `proposal.connector_ids`, `offered_at`, and `resolved_at`. Scoped to the proposer Bot or originating session.
+Inspect, list, or cancel inline Bot creation offer cards scoped to the proposer Bot or originating session.
 
 ```bash
+# Check one offer's resolution state (pending | created | dismissed | cancelled)
 ello bot offer status '<offer_id>' [--json|--text]
+
+# List offers in the active session
+ello bot offer list [--status pending|created|dismissed|cancelled|all] [--limit 50] [--json|--text]
+
+# Cancel a still-pending offer
+ello bot offer cancel '<offer_id>' [--reason 'Superseded by updated role'] [--json|--text]
 ```
+
+| Subcommand & Flag | Default | Description |
+| --- | --- | --- |
+| `status <offer_id>` | — | Returns `status`, `created_bot_id`, `created_bot_name`, `proposal.connector_ids`, `offered_at`, `resolved_at` |
+| `list --status` | `""` | Optional filter: `pending`, `created`, `dismissed`, `cancelled`, or `all` |
+| `list --limit` | `50` | Maximum offers to return (`1`–`200`) |
+| `cancel <offer_id> --reason` | `""` | Optional cancellation reason recorded on the offer |
+
+### `ello bot soul show|propose-edit` (Internal Agent Bridge)
+
+Inspect the calling Bot's `SOUL.md` and propose persona edits via a human-approved Unified Diff card.
+
+**Hard rule — never edit `SOUL.md` directly on disk**: Bots must **never** overwrite `$ELLO_HOME/bots/<bot_id>/SOUL.md` via shell or file tools. Always read the current file with `ello bot soul show`, prepare the complete proposed content, and submit it with `ello bot soul propose-edit`. The server generates a standard Unified Diff (`+added / -removed`), posts an inline `kind="soul_edit"` approval card in the active session, and atomically writes `SOUL.md` (with `base_sha256` optimistic concurrency check) only after the owner clicks Approve. Passing content identical to the current `SOUL.md` is rejected with `422 VALIDATION_ERROR`.
+
+```bash
+# 1. Read current SOUL.md content, SHA-256 digest, and revision
+ello bot soul show --json
+
+# 2. Propose an updated SOUL.md from a file (or inline --content) for owner diff approval
+ello bot soul propose-edit \
+  --content-file './proposed-soul.md' \
+  --reason 'Add release checklist and PR scope boundaries' \
+  --wait \
+  --timeout 300 \
+  --json
+```
+
+| Flag (`propose-edit`) | Default | Description |
+| --- | --- | --- |
+| `--content` | `""` | Proposed full `SOUL.md` Markdown content (mutually exclusive with `--content-file`) |
+| `--content-file` | `""` | Local file containing the proposed full `SOUL.md` content (preferred for multiline Markdown) |
+| `--reason` | `""` | Concise rationale displayed on the inline Diff approval card |
+| `--wait` | `false` | Release the engine concurrency slot and wait until the owner approves/rejects or timeout expires |
+| `--timeout` | `300` | Wait timeout in seconds (`1`–`3600`); only takes effect when combined with `--wait` |
+
+### `ello bot delete <id_or_name>` (Host Public Control-Plane ONLY)
+
+Archive or hard-delete a Bot. **Host control-plane credentials only**: invoking `ello bot delete` inside an Agent run with `ELLO_RUN_TOKEN` (and without a host public API token) is always blocked with `HOST_TOKEN_REQUIRED` (HTTP `403` on the control plane).
+
+```bash
+ello bot delete '<id_or_name>' --yes [--mode archive|hard] [--reassign-to '<target_bot>'] [--allow-orphan-archive] --json
+```
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--yes` | `false` | **Required.** Explicit confirmation flag |
+| `--mode` | `archive` | `archive` or `hard` |
+| `--reassign-to` | `""` | Target Bot ID or name for hard-delete asset reassignment |
+| `--allow-orphan-archive` | `false` | Allow archiving orphaned sessions during hard delete |
 
 ---
 
 ## 4. Work Items (`ello items`)
 
-`ello items list|show|create|update|done` are **Dual-Mode** (Internal Agent Bridge when configured, otherwise Public Control-Plane); `ello items share` requires the **Internal Agent Bridge**.
-
+- **Dual-Mode (Bridge or Public Control-Plane)**: `list`, `show`, `create`, `update`, `done`, `comment`, `progress`, `attachment get`, `delete`
+- **Internal Agent Bridge Only**: `share`, `unshare`
 - **Valid statuses**: `planned`, `in_progress`, `needs_you`, `waiting`, `done`, `cancelled`
 - **Valid priorities**: `p0`, `p1`, `p2`, `p3`
 
 ### `ello items list`
 
 ```bash
-ello items list [--status in_progress] [--parent '<item_id>'] [--root-only] [--q '<keyword>'] [--cursor '<cursor>'] [--limit 50] --json
+ello items list [--status planned|in_progress|needs_you|waiting|done|cancelled] [--parent '<item_id>'] [--root-only] [--q '<keyword>'] [--cursor '<cursor>'] [--limit 50] --json
 ```
 
 | Flag | Default | Description |
@@ -159,7 +215,9 @@ ello items list [--status in_progress] [--parent '<item_id>'] [--root-only] [--q
 
 ### `ello items show <item_id>`
 
-Inspect metadata, revision, owner, `active_ask`, dependencies (`blocked_by_item_ids`), and `waiting_note`.
+Inspect metadata, revision, owner, `active_ask`, `waiting_note`, children, comments, links, and dependency fields.
+
+**Exact JSON dependency key names**: `ello items show <item_id> --json` returns **`dependencies`** (array of dependency records containing `depends_on_item_id`, **not** `depends_on`) alongside **`blocked_by_item_ids`** (currently open upstream blocker IDs).
 
 ```bash
 ello items show '<item_id>' --json
@@ -193,13 +251,13 @@ ello items create \
 | `--swarm-task` | `""` | Associated Swarm task ID |
 | `--priority` | `p2` | `p0`, `p1`, `p2`, `p3` |
 | `--status` | `planned` | `planned`, `in_progress`, `waiting`, `done`, `cancelled` (`needs_you` is forbidden) |
-| `--depends-on` | `[]` | Repeatable prerequisite Work Item ID |
+| `--depends-on` | `[]` | Repeatable or comma-separated prerequisite Work Item ID |
 
 ### `ello items update <item_id>`
 
 Update fields or status on an existing Work Item.
 
-**Auto-fetched revision & `needs_you` guard**: If `--expected-revision` is omitted (or `<= 0`), `ello` automatically fetches the item's current revision before issuing the update. Pass `--expected-revision <n>` explicitly whenever you need strict optimistic concurrency protection against concurrent edits. Passing `--status needs_you` to `ello items update` is rejected locally by the CLI (`INVALID_ARGS`, exit code `2`); always invoke `ello ask --item '<item_id>'` to ask the owner a question and transition the item to `needs_you`.
+**Optional `--expected-revision` & `needs_you` guard**: `--expected-revision` is optional. When omitted (or `<= 0`), `ello` fetches the current revision automatically and delegates atomic CAS retry on concurrent conflicts; pass `--expected-revision <n>` (`>= 1`) explicitly whenever you need strict optimistic concurrency rejection. Passing `--status needs_you` is rejected locally (`INVALID_ARGS`, exit code `2`); always invoke `ello ask --item '<item_id>'` instead.
 
 ```bash
 ello items update '<item_id>' \
@@ -210,8 +268,8 @@ ello items update '<item_id>' \
 
 | Flag | Default | Description |
 | --- | --- | --- |
-| `--expected-revision` | `0` | Optional expected revision (`>= 1` for strict optimistic lock; auto-fetched if omitted or `<= 0`) |
-| `--status` | `""` | Target status (`planned\|in_progress\|waiting\|done\|cancelled`; `needs_you` is rejected locally — use `ello ask --item`) |
+| `--expected-revision` | `0` | Optional expected revision (`>= 1` for strict optimistic lock; auto-resolved if omitted) |
+| `--status` | `""` | Target status (`planned\|in_progress\|waiting\|done\|cancelled`; `needs_you` is rejected — use `ello ask --item`) |
 | `--owner` | `""` | New owner Bot ID or name |
 | `--title` | `""` | Updated title |
 | `--description` | `""` | Updated description |
@@ -219,22 +277,76 @@ ello items update '<item_id>' \
 | `--waiting-note` | `""` | Waiting reason note |
 | `--priority` | `""` | `p0`, `p1`, `p2`, `p3` |
 
-### `ello items share <item_id>` (Internal Agent Bridge)
+### `ello items comment <item_id>`
 
-Grant another Bot explicit read or write visibility to a Work Item owned or writable by the caller (in addition to automatic read visibility for Swarm tasks linked via `--work-item`).
+Append a timeline comment (and optional attachment URIs) to a Work Item without incrementing `work_items.revision`.
+
+```bash
+ello items comment '<item_id>' --body 'Verified local tests pass.' --json
+# Or read multiline Markdown from a local file:
+ello items comment '<item_id>' --body-file './report.md' --json
+```
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--body` | `""` | Comment text (mutually exclusive with `--body-file`) |
+| `--body-file` | `""` | Path to local file containing comment text |
+| `--attachment` | `[]` | Repeatable or comma-separated attachment URI reference |
+
+### `ello items progress <item_id>`
+
+Record a structured `[progress: N%]` checkpoint comment (`0`–`100`) on a Work Item.
+
+```bash
+ello items progress '<item_id>' --percent 60 --note 'Backend routes green; running UI verification' --json
+```
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--percent` | `-1` | **Required.** Integer progress percentage (`0`–`100`) |
+| `--note` | `""` | Optional checkpoint summary |
+
+### `ello items attachment get <item_id_or_url> [attachment_id]`
+
+Download a Work Item comment attachment (image or file) safely to a local file with strict path/symlink guards. Accepts either `<item_id> <attachment_id>`, `<item_id>/<attachment_id>`, or an attachment URI such as `/v1/items/<item_id>/attachments/<attachment_id>`.
+
+```bash
+ello items attachment get '<item_id>' '<attachment_id>' --out './downloaded.png' --json
+# Or pass the attachment URI directly:
+ello items attachment get '/v1/items/<item_id>/attachments/<attachment_id>' --out './downloaded.png' --json
+```
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--out`, `-o` | `""` | **Required.** Destination local file path |
+
+### `ello items share <item_id>` & `ello items unshare <item_id>` (Internal Agent Bridge)
+
+Grant or revoke another Bot's visibility to a Work Item owned or writable by the caller (in addition to automatic read visibility for Swarm tasks linked via `--work-item`).
 
 ```bash
 ello items share '<item_id>' --with '<bot_id_or_name>' [--access read|write] --json
+ello items unshare '<item_id>' --with '<bot_id_or_name>' --json
 ```
 
 | Flag | Default | Description |
 | --- | --- | --- |
 | `--with` | `""` | **Required.** Target Bot ID or name |
-| `--access` | `read` | Access level: `read` (`show`/`list` only) or `write` (`update`/comments/links) |
+| `--access` (`share` only) | `read` | Access level: `read` (`show`/`list` only) or `write` (`update`/comments/links) |
+
+### `ello items delete <item_id>`
+
+Delete a Work Item.
+
+**Strict Agent ownership boundary**: Inside an Internal Agent Bridge run, a Bot may **only delete Work Items it originated itself (`origin_bot_id == self`)**. Attempting to delete a human-created Work Item or another Bot's Work Item always returns HTTP **`403`** (`WORK_ITEM_SCOPE_FORBIDDEN`). The `--force` flag is restricted to human operators on the public control plane.
+
+```bash
+ello items delete '<item_id>' --json
+```
 
 ### `ello items done <item_id>`
 
-Shortcut to mark a Work Item `done` (enforcing the 5 completion gates, including zero unresolved asks/approvals and completed/cancelled prerequisites). Auto-fetches the current revision if `--expected-revision` is omitted (when provided, `--expected-revision` must be `>= 1`).
+Shortcut to mark a Work Item `done` (enforcing the 5 completion gates, including zero unresolved asks/approvals and completed/cancelled prerequisites). Auto-fetches the current revision if `--expected-revision` is omitted (`>= 1` when provided). On the public control plane, human operators may pass `--force --reason '<why>'` to override closing gates (rejected on the internal bridge).
 
 ```bash
 ello items done '<item_id>' [--expected-revision 3] --json
@@ -242,20 +354,20 @@ ello items done '<item_id>' [--expected-revision 3] --json
 
 ---
 
-## 5. Owner Decision Prompts (`ello ask`, `ello ask list`)
+## 5. Owner Decision Prompts (`ello ask`, `ello ask list`, `ello ask cancel`)
 
 Requires **Internal Agent Bridge**. Every `Needs you` question in Ello lives on a real Work Item timeline (`ItemDetailView` ask card + sticky bottom `Replying to` bar):
 
 - **Bind or auto-create a Work Item (`--item`)**: Pass `--item '<item_id>'` to post the question onto an existing Work Item (atomically superseding any prior unanswered question on that item and setting its status to `needs_you`). If `--item` is omitted, the server atomically creates a new `needs_you` Work Item owned by the current Bot and session, returning `work_item_id`, `comment_id`, and `inbox_item_id`.
-- **Preset options or open-ended input**: Pass repeatable `--option` flags (and optional `--recommended`) for structured choices, or omit `--option` for an open-ended free-text question.
+- **Preset options or open-ended input**: When using `--option`, provide **at least 2 unique non-empty options** (optionally formatted as `'label | description'`, and optional `--recommended` matching an option label or 1-based index). Omit `--option` for an open-ended free-text or attachment question.
 - **Automatic resume**: When the owner answers the question, the server atomically records the reply comment, transitions the Work Item back to `in_progress`, and wakes the caller (inline via `--wait`, or asynchronously on the session if `--wait` was not set or timed out).
 
 ```bash
 ello ask \
   --item '<item_id>' \
   --question 'Which release target should this PR merge into?' \
-  --option 'dev' \
-  --option 'release/v0.2' \
+  --option 'dev | Integration branch for next release' \
+  --option 'release/v0.2 | Maintenance branch' \
   --recommended 'dev' \
   --note 'All regression checks are green on dev.' \
   --wait \
@@ -267,28 +379,42 @@ ello ask \
 | --- | --- | --- |
 | `--item` | `""` | Target Work Item ID to attach the ask to (auto-creates a new `needs_you` Work Item if omitted) |
 | `--question`, `-q` | `""` | **Required.** Clear decision question for the owner |
-| `--option` | `[]` | Repeatable candidate choice option (omit for open-ended free-text questions) |
-| `--recommended` | `""` | Recommended choice; when `--option` is provided, must match one option exactly |
+| `--option` | `[]` | Repeatable candidate choice (`>= 2` unique non-empty items when specified; supports `'label \| description'`); omit for open-ended questions |
+| `--recommended` | `""` | Recommended choice label or 1-based index (`1`, `2`, ...); requires `--option` |
 | `--note` | `""` | Concise context note supporting the decision |
 | `--wait` | `false` | Release the engine concurrency slot and wait on the hot path until the owner answers or timeout expires |
 | `--timeout` | `300` | Wait timeout in seconds (`1`–`3600`); only takes effect when combined with `--wait` |
 
 ### `ello ask list`
 
-List pending or historical `choice` decision prompts scoped to the current session/Bot (`inbox_item_id`, `work_item_id`, `comment_id`, `state`, `question`, `options`, `recommended`, `choice`, `created_at`, `resolved_at`).
+List decision prompts scoped to the current session/Bot (`inbox_item_id`, `work_item_id`, `comment_id`, `state`, `question`, `options`, `recommended`, `choice`, `created_at`, `resolved_at`).
 
 ```bash
-ello ask list [--state pending|all] [--cursor '<cursor>'] [--limit 50] [--json|--text]
+ello ask list [--state pending|resolved|ignored|superseded|all] [--cursor '<cursor>'] [--limit 50] [--json|--text]
 ```
 
 | Flag | Default | Description |
 | --- | --- | --- |
-| `--state` | `pending` | Filter decision prompts: `pending` or `all` |
+| `--state` | `pending` | Filter prompts: `pending`, `resolved`, `ignored`, `superseded`, or `all` |
 | `--cursor` | `""` | Pagination cursor |
 | `--limit` | `50` | Maximum decision prompts to return (`1`–`200`) |
+
+### `ello ask cancel <inbox_item_id>`
+
+Cancel a still-pending `Needs you` ask card created by the caller Bot when the question is no longer relevant.
+
+```bash
+ello ask cancel '<inb_...>' [--reason 'Resolved automatically after rebase'] [--json|--text]
+```
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `<inbox_item_id>` | — | **Required positional argument.** Pending Inbox ask ID (`inb_...`) |
+| `--reason` | `""` | Optional cancellation reason |
 
 ### Recommended Pattern: Work Item + Owner Decision
 
 1. Create and track the deliverable in `in_progress` with `ello items create` (`<item_id>`).
-2. When blocked on an owner decision, run `ello ask --item '<item_id>' --question '...' [--option '...' --recommended '...'] [--wait] --json`. The item automatically enters `needs_you` and returns to `in_progress` once the owner answers.
-3. Complete the deliverable and close it with `ello items done '<item_id>' --json`.
+2. Post concise progress checkpoints (`ello items progress` / `ello items comment`) as milestones complete.
+3. When blocked on an owner decision, run `ello ask --item '<item_id>' --question '...' [--option '...' --option '...' --recommended '...'] [--wait] --json`. The item automatically enters `needs_you` and returns to `in_progress` once the owner answers (or call `ello ask cancel '<inb_...>'` if the block clears on its own).
+4. Complete the deliverable and close it with `ello items done '<item_id>' --json`.

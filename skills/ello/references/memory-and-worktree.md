@@ -1,6 +1,6 @@
-# Scoped Memory, Git Worktrees, and GitHub PR Watches
+# Scoped Memory, Git Worktrees, and GitHub Connector & Audit
 
-Use this reference to search, read, and update two-tier Ello Memory (`ello memory`), manage isolated Git worktrees (`ello worktree`), inspect or watch GitHub PRs (`ello github`), and understand current workflow automation boundaries.
+Use this reference to list, search, read, write, and delete two-tier Ello Memory (`ello memory`), manage isolated Git worktrees (`ello worktree`), inspect/watch GitHub PRs and query per-Bot GitHub access policies and audit logs (`ello github`), and understand current workflow automation boundaries.
 
 ---
 
@@ -8,9 +8,23 @@ Use this reference to search, read, and update two-tier Ello Memory (`ello memor
 
 All `ello memory` commands require **Internal Agent Bridge** credentials.
 
-- **Valid scopes (two-tier model)**: `bot` (default, per-Bot durable memory) and `project` (shared repository conventions visible to Bots bound to that project). Cross-Bot global user rules belong in `RULES.md` (there is no `personal` memory scope).
-- **Read-only `MEMORY.md` index**: `MEMORY.md` is a system-maintained read-only index automatically rebuilt from individual topic files. Always read and write named topic files through `ello memory` rather than manually editing `MEMORY.md`.
-- **Memory hygiene**: Store durable decisions, conventions, and verified facts — never bearer tokens, passwords, or transient task status (use `ello items` for task state). Read a topic before updating it and pass `--expected-revision` to prevent overwriting concurrent updates.
+- **Valid `--scope` values (strictly two-tier)**: `bot` (default, per-Bot durable memory) and `project` (shared repository conventions visible to Bots bound to that project). Passing `personal` is rejected by the server (`400 INVALID_REQUEST`); cross-Bot global user rules live in `RULES.md`.
+- **Read-only `MEMORY.md` index**: `MEMORY.md` is a system-maintained read-only index automatically rebuilt from individual topic files. Always manage named topic files through `ello memory` rather than manually editing `MEMORY.md`.
+- **Memory hygiene**: Store durable decisions, conventions, and verified facts — never bearer tokens, passwords, or transient task status (use `ello items` for task state). For multiline Markdown, prefer `--content-file <path>` or `--stdin` to avoid shell escaping errors.
+
+### `ello memory list`
+
+List memory topics available within a scope.
+
+```bash
+ello memory list [--scope bot|project] [--limit 50] [--cursor '<cursor>'] --json
+```
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--scope` | `bot` | `bot` or `project` |
+| `--limit` | `50` | Maximum topics to return (`1`–`200`) |
+| `--cursor` | `""` | Pagination cursor |
 
 ### `ello memory search`
 
@@ -45,21 +59,44 @@ ello memory read --topic 'release-process' --scope project --json
 
 ### `ello memory write`
 
-Create or update a memory topic with optional optimistic locking.
+Create or update a memory topic with inline text, a local Markdown file, or standard input. When `--expected-revision` is omitted, the server handles revision retry automatically; pass `--expected-revision` explicitly for strict optimistic locking.
 
 ```bash
+# Inline short note
 ello memory write \
   --topic 'release-process' \
   --content 'All PRs target dev and require Conventional Commits.' \
   --expected-revision '<rev>' \
   --scope project \
   --json
+
+# Multiline Markdown from file (no shell escaping needed)
+ello memory write 'release-process' --content-file './notes.md' --scope project --json
+
+# Multiline Markdown from stdin
+cat './notes.md' | ello memory write --topic 'release-process' --stdin --scope bot --json
 ```
 
 | Flag | Default | Description |
 | --- | --- | --- |
-| `--topic`, `-t` | `""` | **Required.** Target memory topic name |
-| `--content`, `-c` | `""` | **Required.** Markdown content to write |
+| `[topic]` / `--topic`, `-t` | `""` | **Required** (positional or flag, mutually exclusive). Target topic name |
+| `--content`, `-c` | `""` | Inline Markdown content (mutually exclusive with `--content-file` and `--stdin`) |
+| `--content-file` | `""` | Local file path containing Markdown content |
+| `--stdin` | `false` | Read Markdown content from standard input |
+| `--expected-revision` | `""` | Optional expected revision for optimistic locking |
+| `--scope` | `bot` | `bot` or `project` |
+
+### `ello memory delete`
+
+Delete a memory topic within `bot` or `project` scope, optionally guarded by `--expected-revision`.
+
+```bash
+ello memory delete 'obsolete-notes' [--scope bot|project] [--expected-revision '<rev>'] --json
+```
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `[topic]` / `--topic`, `-t` | `""` | **Required** (positional or flag, mutually exclusive). Topic name to delete |
 | `--expected-revision` | `""` | Optional expected revision for optimistic locking |
 | `--scope` | `bot` | `bot` or `project` |
 
@@ -71,7 +108,10 @@ ello memory write \
 
 List project worktrees, branches, primary status, and lease ownership.
 
-**Single-project automatic fallback**: When `--project` is omitted (and no `X-Ello-Project-Id` scope header is set in the active run), `ello` queries `/v1/projects`. If exactly one project is registered, it selects that project automatically. If zero projects (`NO_PROJECTS`) or multiple projects (`AMBIGUOUS_PROJECT`) exist, it exits with a structured list of available project IDs and names so you can pass `--project <id>` explicitly.
+**Automatic project discovery (including unbound sessions)**:
+- Inside a project-bound Agent run (`X-Ello-Project-Id` present), omitting `--project` lists that project's worktrees directly.
+- Inside an **unbound** Agent run (no `X-Ello-Project-Id` header and no public host token), omitting `--project` automatically enumerates the Bot's visible associated projects via the internal bridge (`GET /internal/v1/projects`) and aggregates their worktrees — it never fails with `401 MISSING_AUTH`.
+- In standalone host terminals without `--project`, `ello` queries `/v1/projects`, auto-selects when a single project exists, or returns structured `NO_PROJECTS` / `AMBIGUOUS_PROJECT` output listing available project IDs.
 
 ```bash
 ello worktree list [--project '<project_id>'] [--hide-bot-workspaces] [--cursor '<cursor>'] [--limit 50] --json
@@ -79,7 +119,7 @@ ello worktree list [--project '<project_id>'] [--hide-bot-workspaces] [--cursor 
 
 | Flag | Default | Description |
 | --- | --- | --- |
-| `--project` | `""` | Project ID (defaults to active Run scope or the sole registered project) |
+| `--project` | `""` | Project ID (auto-resolved from Run scope or associated projects when omitted) |
 | `--hide-bot-workspaces` | `false` | Exclude dedicated Bot workspaces |
 | `--cursor` | `""` | Pagination cursor |
 | `--limit` | `50` | Maximum worktrees to return (`1`–`200`) |
@@ -155,11 +195,15 @@ ello worktree release '<worktree_id>' [--delete] [--delete-branch] --json
 
 ---
 
-## 3. GitHub Status & One-Shot PR Watches (`ello github`)
+## 3. GitHub Status, PR Watches, Per-Bot Policy, and Audit (`ello github`)
 
-All `ello github` subcommands require **Internal Agent Bridge** credentials.
+### Per-Bot Credential Access Policy & Audit Semantics
 
-### `ello github status`
+- **Per-Bot authorization (`all` / `allowlist`)**: Owners configure in `Settings -> Connectors -> GitHub` (or via host-only `ello github policy set`) whether host GitHub credentials are accessible to `all` Bots or restricted to an explicit `allowlist` of Bots.
+- **Unauthorized calls fail closed**: When a Bot outside the active `allowlist` calls any GitHub bridge command (`status`, `pr-view`, `watch-pr`, `unwatch`), `ello-server` rejects the call with HTTP **`403 GITHUB_BOT_FORBIDDEN`** and records a `denied` row in `connector_audit_logs`.
+- **`owner/repo#number` shorthand**: Both `pr-view` and `watch-pr` accept `owner/repo#number` (e.g. `LunaY77/ello#363`) as well as full GitHub PR URLs.
+
+### `ello github status` (Internal Agent Bridge)
 
 Check local `gh` authentication, token scopes, and API quota headroom.
 
@@ -169,7 +213,7 @@ ello github status [--require-workflow-scope] --json
 
 - `--require-workflow-scope`: Verify GitHub `workflow` token scope is present.
 
-### `ello github pr-view <owner/repo#n>`
+### `ello github pr-view <owner/repo#n>` (Internal Agent Bridge)
 
 Fetch a PR snapshot using conditional ETag caching to conserve GitHub API quota.
 
@@ -182,7 +226,7 @@ ello github pr-view 'owner/repo#284' [--host 'github.com'] [--refresh] --json
 | `--host` | `github.com` | GitHub hostname |
 | `--refresh` | `false` | Bypass ETag cache and force a fresh fetch |
 
-### `ello github watch-pr <owner/repo#n>`
+### `ello github watch-pr <owner/repo#n>` (Internal Agent Bridge)
 
 Register an event-driven one-shot PR watch (backed by GitHub webhooks or on-demand `ETag 304` polling in local `gh_cli` mode, waking back into the originating session) with bounded auto-fix attempts instead of polling in a shell loop.
 
@@ -207,13 +251,43 @@ ello github watch-pr 'owner/repo#284' \
 | `--host` | `github.com` | GitHub hostname |
 | `--prompt` | `""` | Custom wake-up prompt |
 
-### `ello github unwatch <wait_id>`
+### `ello github unwatch <wait_id>` (Internal Agent Bridge)
 
 Cancel a previously armed PR watch.
 
 ```bash
 ello github unwatch '<wait_id>' --json
 ```
+
+### `ello github audit` (Dual-Mode: Self-Scoped in Agent Runs, Global on Host)
+
+Query persisted GitHub invocation audit records (`created_at`, `bot_name`/`bot_id`, `operation`, `target_ref`, `outcome`, `detail`). Inside a scoped Agent run, `ello github audit` queries the calling Bot's own audit records via the internal bridge (`--bot` is disallowed); with host public credentials, it queries all Bots with optional `--bot` filtering.
+
+```bash
+ello github audit [--outcome allowed|denied|error] [--bot '<id_or_name>'] [--cursor '<cursor>'] [--limit 50] --json
+```
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--outcome` | `""` | Filter by outcome: `allowed`, `denied`, or `error` |
+| `--bot` | `""` | Filter by Bot ID or name (host public token only) |
+| `--cursor` | `""` | Pagination cursor |
+| `--limit` | `50` | Maximum entries to return (`1`–`200`) |
+
+### `ello github policy show|set` (Host Public Control-Plane ONLY)
+
+Inspect or update the per-Bot GitHub credential access policy. Invoking these subcommands with an internal `ELLO_RUN_TOKEN` is blocked with `HOST_TOKEN_REQUIRED` (HTTP `403`).
+
+```bash
+ello github policy show --json
+ello github policy set --mode allowlist --allow-bot 'lead' --allow-bot 'developer' --json
+ello github policy set --mode all --json
+```
+
+| Flag (`policy set`) | Default | Description |
+| --- | --- | --- |
+| `--mode` | `""` | **Required.** Access policy mode: `all` or `allowlist` |
+| `--allow-bot` | `[]` | Repeatable or comma-separated authorized Bot ID or name (used with `allowlist`) |
 
 ---
 

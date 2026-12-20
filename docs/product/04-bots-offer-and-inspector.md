@@ -7,10 +7,10 @@
 在身份模型与安全边界上，本规范确立三项硬约束：
 - **全栈统一单名制（零 `@` 前缀）**：每个 Bot 仅有一个可读名称 `bots.name`（支持中文与空格，全库忽略大小写唯一），取消 `display_name + @handle` 双套命名，界面任何位置均不拼接 `@` 前缀。
 - **极简二态生命周期（合并 `paused`，取消 `archive`）**：移除 `bots.enabled` 双轨字段与无恢复入口的半成品归档态（`archived_at`），Bot 生命周期简化为 **`活跃 (active) ↔ 已暂停 (paused) → 删除 (deleted)`**。
-- **人类确认建 Bot 铁律**：无论 Agent 处于何种权限档位，均禁止静默直接创建常驻 Bot；必须通过 `ello bot create --offer` 渲染内联提案卡（明示待授予连接器），由人类点击批准后在服务端单接口原子落盘。
+- **人类确认建 Bot 与人设变更铁律**：无论 Agent 处于何种权限档位，均禁止静默直接创建常驻 Bot 或直接改写磁盘 `SOUL.md`；招募新成员必须通过 `ello bot create --offer` 渲染内联提案卡（明示待授予连接器），调整自身人设必须通过 `ello bot soul propose-edit` 渲染 Unified Diff 审批卡（`SoulEditProposalCard`，详见 [11 两层记忆与人设审批](./11-layered-memory-and-tidying.md)），均由人类点击批准后由控制面原子落盘。
 
 **功能范围**：
-- **本次覆盖**：统一单名制、人工一屏新建弹窗（`NewBotDialog`）、单一 `paused` 暂停语义、重置主会话（真实杀进程与 `needs_you` 工作项回退）、带全表资产转交或单 Bot 孤儿清理的彻底删除、服务端单事务原子 `Bot Offer`（明示连接器 + 空闲自动唤醒）、以及右侧固定四切页检查器（`主页 | 会话 | 记忆 | 设置`）。
+- **本次覆盖**：统一单名制、人工一屏新建弹窗（`NewBotDialog`）、单一 `paused` 暂停语义、重置主会话（真实杀进程与 `needs_you` 工作项回退）、带全表资产转交或单 Bot 孤儿清理的彻底删除（`ello bot delete` 仅限宿主机令牌可用）、服务端单事务原子 `Bot Offer`（明示连接器 + `list`/`cancel` 管理 + 空闲自动唤醒且零邮箱噪声）、`SOUL.md` Diff 审批流入口、以及右侧固定四切页检查器（`主页 | 会话 | 记忆 | 设置`）。
 - **明确不做**：Agent 免确认自动建常驻 Bot、跨远端主脑分布式 Offer 事务、右侧栏混放代码编辑器或终端面板。
 
 ---
@@ -91,13 +91,13 @@ sequenceDiagram
     Bridge-->>Agent: 返回 offer_id 与 status="pending"
 
     UI->>Server: POST /v1/sessions/:sid/bot-offers/:offer_id (action="approve", override_proposal?)
-    Server->>DB: 单次幂等 WriteTx：锁校验 offer=pending -> 插入 bots & home session -> 插入 bot_projects & connector_bot_acl -> 追加 bot.create_offer.resolved(created) -> 写入回执 bot_messages
+    Server->>DB: 单次幂等 WriteTx：锁校验 offer=pending -> 插入 bots & home session -> 插入 bot_projects & connector_bot_acl -> 追加 bot.create_offer.resolved(created)（不向 bot_messages 自发冗余 status 邮件）
     DB-->>UI: SSE 推送新 Bot 上线 & 提案卡原地收拢为单行已创建回执
 
     alt 发起会话当前无活跃 Run (空闲态)
-        Server->>Agent: 自动触发 mailbox_wake 新一轮 Run，注入已创建 Bot ID 与名称继续推进
+        Server->>Agent: 自动触发会话级 [System Receipt] 唤醒新一轮 Run，注入已创建 Bot ID 与名称继续推进
     else 发起会话仍在运行中
-        Server->>DB: 回执保留于发起方收件箱，供当前或下一轮 ello bot offer status 读取
+        Server->>DB: 保留 bot.create_offer.resolved 决议记录，供发起方经 ello bot offer status/list 读取
     end
 ```
 
@@ -183,14 +183,14 @@ erDiagram
 
 ### 5.2 Internal Agent Bridge 接口
 
-- **`POST /internal/v1/bots/offer`**：校验项目与连接器引用并向当前会话写入 `pending` 提案卡，返回 `{ offer_id, session_id, status: "pending" }`。
-- **`GET /internal/v1/bots/offers/:offer_id`**：按提案索引精确查询提案状态与已创建的 `created_bot_id` / `created_bot_name`（不受长会话 4,000 条记录扫描截断，仅限同会话或原发起 Bot 查询）。
+- **`POST /internal/v1/bots/offer`** / **`GET /internal/v1/bots/offers`** / **`GET /internal/v1/bots/offers/:offer_id`** / **`POST /internal/v1/bots/offers/:offer_id/cancel`**：发起提案卡、分页列出当前会话提案、按提案索引精确查询状态与已创建 Bot 元数据，或取消仍处于 `pending` 的提案。
+- **`GET /internal/v1/bots/soul`** / **`POST /internal/v1/bots/soul/propose`**：读取当前 Bot 的 `SOUL.md` 正文与 SHA-256 摘要，或提交 Unified Diff 人设变更提案卡（`kind="soul_edit"`）等待人类批准后原子落盘。
 - **`GET /internal/v1/bots`**：供运行中 Agent 查询团队内可用协作 Bot 清单及职责摘要。
 
 ### 5.3 `ello` CLI 契约
 
 ```bash
-# 1. Agent 在运行中发起建 Bot 提案与查询回执（缺少 --offer 直接拒绝并返回 OFFER_REQUIRED, exit 2）
+# 1. Agent 在运行中发起/管理建 Bot 提案与 SOUL.md 变更提案（缺少 --offer 返 OFFER_REQUIRED, exit 2）
 ello bot create --offer \
   --name '安全巡检专员' \
   --role '每日扫描依赖漏洞与权限边界漂移' \
@@ -198,21 +198,20 @@ ello bot create --offer \
   --effort high \
   --perm accept_edits \
   --project ello-core \
-  --tool web --tool browser --tool terminal --tool computer_use \
+  --tool web --tool browser --tool terminal \
   --connector conn_feishu_main \
   --soul '你是团队的专职安全巡检工程师...'
 
+ello bot offer list [--status pending|created|dismissed|cancelled|all] [--limit 50] [--json|--text]
 ello bot offer status <offer_id> [--json|--text]
+ello bot offer cancel <offer_id> [--reason '已更新职责方案'] [--json|--text]
 
-# 2. 人类用户在独立终端管理 Bot 全生命周期（直连 Public API，无需 ELLO_RUN_TOKEN）
-ello bot list [--include-paused] [--folder-id <id>] [--json|--text]
-ello bot show <bot_id_or_name> [--json|--text]
-ello bot update <bot_id_or_name> [--name '...'] [--role '...'] [--model '...'] [--effort high] [--perm accept_edits]
-ello bot pause <bot_id_or_name>
-ello bot resume <bot_id_or_name>
-ello bot reset-home <bot_id_or_name> [--force-stop]
-ello bot projects <bot_id_or_name> [--add <project>|--remove <project>]
-ello bot delete <bot_id_or_name> (--reassign-to <target_bot> | --allow-orphan-archive)
+ello bot soul show [--json|--text]
+ello bot soul propose-edit --content-file ./soul-next.md --reason '补充发布前校验步骤' [--wait] [--timeout 300] [--json|--text]
+
+# 2. 人类用户在宿主机终端管理 Bot（ello bot delete 仅宿主机公开令牌可用；Agent 运行令牌调用必返 HOST_TOKEN_REQUIRED / 403）
+ello bot list [--folder-id <id>] [--limit 50] [--json|--text]
+ello bot delete <bot_id_or_name> --yes [--mode archive|hard] [--reassign-to <target_bot>] [--allow-orphan-archive] [--json|--text]
 ```
 
 ---
