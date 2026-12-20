@@ -18,7 +18,7 @@ flowchart LR
 
     subgraph Daemon["ello-server 守护进程 (server/biz/app/)"]
         InternalHertz["独立 Internal Agent Bridge Hertz\n默认 127.0.0.1:0 或 0600 unix://\n42 条 /internal/v1/* 路由 · BindModeLoopback"]
-        PublicHertz["公开控制面 Hertz (127.0.0.1:18421)\n158 条 /v1/* 路径 / 207 个操作 · 0 条 /internal/"]
+        PublicHertz["公开控制面 Hertz (127.0.0.1:18421)\n159 条 /v1/* 路径 / 208 个操作 · 0 条 /internal/"]
         TokStore["RunTokenStore (SHA-256 哈希内存表)\n绑定不可变 {RunID, SessionID, BotID, ProjectID}"]
         Services["受作用域约束的领域服务\n(workitem / memory / mailbox / swarm / workbench / browser)"]
     end

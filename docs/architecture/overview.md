@@ -44,7 +44,7 @@ flowchart TB
     end
 
     subgraph Server["控制面守护进程：ello-server（server/）"]
-        PublicHertz["公开控制面 Hertz\n(standard.NewTransporter · 默认 127.0.0.1:18421 · /v1/* 158 路径 / 207 操作 · SSE / WS)"]
+        PublicHertz["公开控制面 Hertz\n(standard.NewTransporter · 默认 127.0.0.1:18421 · /v1/* 159 路径 / 208 操作 · SSE / WS)"]
         InternalHertz["本机 Internal Agent Bridge\n(独立 Hertz · 127.0.0.1:0 或 0600 UDS · /internal/v1/* 42 条路由)"]
         AppRoot["server/biz/app 组合根\n(构造器 DI · DrainState 停机 · RunTokenStore)"]
         Services["11 个领域服务（server/biz/service/）\n(auth / automation / bot / connector / harness / hostbridge / orchestrate / permission / session / workspace / workspacert)"]

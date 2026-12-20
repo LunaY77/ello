@@ -233,7 +233,7 @@ ello mail ask \
   --json
 
 # 2. 发送交接邮件或对收到的提问回信（--text 模式输出完整消息 ID、目标与状态摘要）
-ello mail send --to reviewer --kind handoff --body 'PR #321 本地校验已通过，请接手审查。' --json
+ello mail send --to reviewer --kind handoff --body 'PR #42 本地校验已通过，请接手审查。' --json
 ello mail reply --to-msg bmsg_01JFD... --body '由部分唯一索引 idx_worktree_leases_exclusive 保证。' --json
 ello mail inbox [--consume] [--limit 50] [--json|--text]
 

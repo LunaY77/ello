@@ -47,7 +47,7 @@ flowchart TB
   end
 
   subgraph Kernel["Go 控制面（ello-server · CloudWeGo Hertz）"]
-    PublicRest["REST API（/v1/* · 158 路径 / 207 操作）"]
+    PublicRest["REST API（/v1/* · 159 路径 / 208 操作）"]
     DualSse["Global Delta SSE + Per-Session SSE（15s 心跳）"]
     PtyAndHostWs["PTY WebSocket（/v1/terminals/:tid/ws）+ HostBridge（/v1/hosts/bridge）"]
   end
