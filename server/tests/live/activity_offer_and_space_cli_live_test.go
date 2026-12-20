@@ -51,16 +51,23 @@ func TestL1FourDomainActivityOfferSilenceAndSpaceCLI(t *testing.T) {
 		actWebhookDone  = make(chan struct{})
 		actWebhookOnce  sync.Once
 
-		// Scenario B (OfferClean): bot offer accept/dismiss without inbox/swarm spam
-		offerTurn      int
-		offerCreateOut string
-		offerWakeText  string
-		offerInboxOut  string
-		offerWhoAmIOut string
-		offerReadyCh   = make(chan struct{})
-		offerReadyOnce sync.Once
-		offerDoneCh    = make(chan struct{})
-		offerDoneOnce  sync.Once
+		// Scenario B (OfferClean): bot offer accept + dismiss without inbox/swarm spam
+		offerTurn             int
+		offerCreateOut        string
+		offerWakeText         string
+		offerInboxOut         string
+		offerWhoAmIOut        string
+		offerReadyCh          = make(chan struct{})
+		offerReadyOnce        sync.Once
+		offerDoneCh           = make(chan struct{})
+		offerDoneOnce         sync.Once
+		offerDismissCreateOut string
+		offerDismissInboxOut  string
+		offerDismissWhoAmIOut string
+		offerDismissReadyCh   = make(chan struct{})
+		offerDismissReadyOnce sync.Once
+		offerDismissDoneCh    = make(chan struct{})
+		offerDismissDoneOnce  sync.Once
 
 		// Scenario C (SpaceBot): space terminal read/wait/kill, run --wait-exit, stage --no-open, browser_tab_id + reused, exited lease reconcile
 		spaceTurn        int
@@ -184,8 +191,8 @@ func TestL1FourDomainActivityOfferSilenceAndSpaceCLI(t *testing.T) {
 		// --- Scenario A: LeadAct (4-domain session.activity) ---
 		case strings.Contains(firstUser, "SCENARIO_ACTIVITY_362"):
 			if strings.Contains(latestUser, "LunaY77/ello#363") && strings.Contains(latestUser, "wake-up") {
-				actWebhookOnce.Do(func() { close(actWebhookDone) })
 				writeChunk(stopSSE("c-act-wake", "watch-over-handled"))
+				actWebhookOnce.Do(func() { close(actWebhookDone) })
 				return
 			}
 			mu.Lock()
@@ -234,23 +241,62 @@ func TestL1FourDomainActivityOfferSilenceAndSpaceCLI(t *testing.T) {
 			case 8:
 				writeChunk(toolCallSSE("c-act-8", "call_act_watch_fire", `ello github watch-pr LunaY77/ello#363 --json`))
 			default:
+				writeChunk(stopSSE("c-act-done", "activity-steps-complete"))
 				actWatchOnce.Do(func() { close(actWatchReady) })
 				actDoneOnce.Do(func() { close(actDoneCh) })
-				writeChunk(stopSSE("c-act-done", "activity-steps-complete"))
 			}
 
-		// --- Scenario B: OfferCleanBot (bot offer accept/dismiss zero inbox pollution) ---
+		// --- Scenario B: OfferCleanBot (bot offer accept + dismiss zero inbox pollution) ---
 		case strings.Contains(firstUser, "SCENARIO_OFFER_CLEAN_362"):
-			if strings.Contains(latestUser, "[System Receipt: Bot Offer Accepted]") {
+			switch {
+			case strings.Contains(latestUser, "SCENARIO_OFFER_DISMISS_CHECK_362"):
+				inboxOut := extractToolOut(reqPayload.Messages, "call_offer_dismiss_inbox")
+				whoamiOut := extractToolOut(reqPayload.Messages, "call_offer_dismiss_whoami")
+				mu.Lock()
+				if inboxOut != "" {
+					offerDismissInboxOut = inboxOut
+				}
+				if whoamiOut != "" {
+					offerDismissWhoAmIOut = whoamiOut
+				}
+				mu.Unlock()
+				if inboxOut == "" {
+					writeChunk(toolCallSSE("c-off-dismiss-inbox", "call_offer_dismiss_inbox", `ello mail inbox --json`))
+					return
+				}
+				if whoamiOut == "" {
+					writeChunk(toolCallSSE("c-off-dismiss-whoami", "call_offer_dismiss_whoami", `ello whoami --json`))
+					return
+				}
+				writeChunk(stopSSE("c-off-dismiss-check-done", "offer-dismiss-checked"))
+				offerDismissDoneOnce.Do(func() { close(offerDismissDoneCh) })
+				return
+
+			case strings.Contains(latestUser, "SCENARIO_OFFER_DISMISS_362"):
+				createOut := extractToolOut(reqPayload.Messages, "call_offer_dismiss_create")
+				mu.Lock()
+				if createOut != "" {
+					offerDismissCreateOut = createOut
+				}
+				mu.Unlock()
+				if createOut == "" {
+					writeChunk(toolCallSSE("c-off-dismiss-1", "call_offer_dismiss_create", `ello bot create --offer --name "OfferDismissHelper362" --role "Dismissed Helper" --json`))
+					return
+				}
+				writeChunk(stopSSE("c-off-dismiss-2", "offer-dismiss-submitted"))
+				offerDismissReadyOnce.Do(func() { close(offerDismissReadyCh) })
+				return
+
+			case strings.Contains(latestUser, "[System Receipt: Bot Offer Accepted]"):
+				inboxOut := extractToolOut(reqPayload.Messages, "call_offer_inbox")
+				whoamiOut := extractToolOut(reqPayload.Messages, "call_offer_whoami")
 				mu.Lock()
 				if offerWakeText == "" {
 					offerWakeText = latestUser
 				}
-				inboxOut := extractToolOut(reqPayload.Messages, "call_offer_inbox")
 				if inboxOut != "" {
 					offerInboxOut = inboxOut
 				}
-				whoamiOut := extractToolOut(reqPayload.Messages, "call_offer_whoami")
 				if whoamiOut != "" {
 					offerWhoAmIOut = whoamiOut
 				}
@@ -263,22 +309,24 @@ func TestL1FourDomainActivityOfferSilenceAndSpaceCLI(t *testing.T) {
 					writeChunk(toolCallSSE("c-off-whoami", "call_offer_whoami", `ello whoami --json`))
 					return
 				}
-				offerDoneOnce.Do(func() { close(offerDoneCh) })
 				writeChunk(stopSSE("c-off-wake-done", "offer-wake-checked"))
+				offerDoneOnce.Do(func() { close(offerDoneCh) })
 				return
-			}
-			mu.Lock()
-			offerTurn++
-			turn := offerTurn
-			if out := extractToolOut(reqPayload.Messages, "call_offer_create"); out != "" {
-				offerCreateOut = out
-			}
-			mu.Unlock()
-			if turn == 1 {
-				writeChunk(toolCallSSE("c-off-1", "call_offer_create", `ello bot create --offer --name "OfferCleanHelper362" --role "Clean Helper" --json`))
-			} else {
-				offerReadyOnce.Do(func() { close(offerReadyCh) })
-				writeChunk(stopSSE("c-off-2", "offer-submitted"))
+
+			default:
+				mu.Lock()
+				offerTurn++
+				turn := offerTurn
+				if out := extractToolOut(reqPayload.Messages, "call_offer_create"); out != "" {
+					offerCreateOut = out
+				}
+				mu.Unlock()
+				if turn == 1 {
+					writeChunk(toolCallSSE("c-off-1", "call_offer_create", `ello bot create --offer --name "OfferCleanHelper362" --role "Clean Helper" --json`))
+				} else {
+					writeChunk(stopSSE("c-off-2", "offer-submitted"))
+					offerReadyOnce.Do(func() { close(offerReadyCh) })
+				}
 			}
 
 		// --- Scenario C: SpaceBot (space terminal read/wait/kill, run --wait-exit, stage --no-open, browser_tab_id + reused, exited lease reconcile) ---
@@ -375,8 +423,8 @@ func TestL1FourDomainActivityOfferSilenceAndSpaceCLI(t *testing.T) {
 			case 12:
 				writeChunk(toolCallSSE("c-sp-12", "call_sp_cleanup", `ello space cleanup --all-owned --json`))
 			default:
-				spaceDoneOnce.Do(func() { close(spaceDoneCh) })
 				writeChunk(stopSSE("c-sp-done", "space-steps-complete"))
+				spaceDoneOnce.Do(func() { close(spaceDoneCh) })
 			}
 
 		default:
@@ -454,6 +502,57 @@ func TestL1FourDomainActivityOfferSilenceAndSpaceCLI(t *testing.T) {
 		}
 	}
 
+	// waitIdle polls public session + records APIs until no run is active/queued
+	// and at least minRunEnded terminal "run.ended" records have been persisted,
+	// eliminating any race with post-stream finalization before waking a session.
+	waitIdle := func(sid string, minRunEnded int) {
+		t.Helper()
+		deadline := time.Now().Add(30 * time.Second)
+		ticker := time.NewTicker(50 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			sr, sb := doJSONRequest(ctx, t, http.MethodGet, srv.BaseURL+"/v1/sessions/"+sid, srv.APIToken, nil)
+			if sr.StatusCode == http.StatusOK {
+				var sv struct {
+					ActiveRun *struct {
+						ID string `json:"id"`
+					} `json:"active_run"`
+					QueuedCount int `json:"queued_count"`
+				}
+				if json.Unmarshal(sb, &sv) == nil && sv.ActiveRun == nil && sv.QueuedCount == 0 {
+					rr, rb := doJSONRequest(ctx, t, http.MethodGet, srv.BaseURL+"/v1/sessions/"+sid+"/records?limit=200", srv.APIToken, nil)
+					if rr.StatusCode == http.StatusOK {
+						var page struct {
+							Items []struct {
+								Kind string `json:"kind"`
+							} `json:"items"`
+						}
+						if json.Unmarshal(rb, &page) == nil {
+							ended := 0
+							for _, it := range page.Items {
+								if it.Kind == "run.ended" {
+									ended++
+								}
+							}
+							if ended >= minRunEnded {
+								return
+							}
+						}
+					}
+				}
+			}
+			if !time.Now().Before(deadline) {
+				t.Fatalf("timed out waiting for session %s to become idle (minRunEnded=%d)\nserver logs:\n%s",
+					sid, minRunEnded, srv.CombinedLogs())
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatalf("context cancelled while waiting for session %s to become idle: %v", sid, ctx.Err())
+			case <-ticker.C:
+			}
+		}
+	}
+
 	// Create a GitHub connector with a webhook secret so we can fire once_waits via real HTTP webhook.
 	whSecret := "whsec_live_362_watch_over_secret"
 	connResp, connBody := doJSONRequest(ctx, t, http.MethodPost, srv.BaseURL+"/v1/connectors", srv.APIToken, map[string]any{
@@ -481,6 +580,7 @@ func TestL1FourDomainActivityOfferSilenceAndSpaceCLI(t *testing.T) {
 	// ---- Scenario B FIRST (while zero swarms exist globally!) ----
 	sendUserMsg(offerHomeSID, "SCENARIO_OFFER_CLEAN_362")
 	waitCh(offerReadyCh, "OfferClean362 offer creation")
+	waitIdle(offerHomeSID, 1)
 
 	mu.Lock()
 	rawOffer := offerCreateOut
@@ -493,14 +593,30 @@ func TestL1FourDomainActivityOfferSilenceAndSpaceCLI(t *testing.T) {
 		t.Fatalf("Scenario B failed: missing offer_id in output:\n%s", rawOffer)
 	}
 
-	// Atomically accept the offer so the session wakes via [System Receipt: Bot Offer Accepted].
+	// Atomically accept the offer so the idle session wakes via [System Receipt: Bot Offer Accepted].
 	accResp, accBody := doJSONRequest(ctx, t, http.MethodPost, srv.BaseURL+"/v1/sessions/"+offerHomeSID+"/bot-offers/"+offerResp.OfferID, srv.APIToken, map[string]any{
 		"status": "accepted",
 	})
 	if accResp.StatusCode != http.StatusOK {
 		t.Fatalf("POST bot-offers accept = %d (%s)", accResp.StatusCode, string(accBody))
 	}
+	var accResult struct {
+		Status       string  `json:"status"`
+		CreatedBotID *string `json:"created_bot_id"`
+		SessionWoken *bool   `json:"session_woken"`
+		WakeRunID    *string `json:"wake_run_id"`
+	}
+	if err := json.Unmarshal(accBody, &accResult); err != nil {
+		t.Fatalf("decode bot-offers accept response: %v (%s)", err, string(accBody))
+	}
+	if accResult.Status != "accepted" || accResult.CreatedBotID == nil || *accResult.CreatedBotID == "" {
+		t.Fatalf("Scenario B failed: unexpected accept result: %+v (%s)", accResult, string(accBody))
+	}
+	if accResult.SessionWoken == nil || !*accResult.SessionWoken || accResult.WakeRunID == nil || *accResult.WakeRunID == "" {
+		t.Fatalf("Scenario B failed: expected session_woken=true and wake_run_id set, got %+v (%s)", accResult, string(accBody))
+	}
 	waitCh(offerDoneCh, "OfferClean362 wake and inbox verification")
+	waitIdle(offerHomeSID, 2)
 
 	mu.Lock()
 	gotOfferWake := offerWakeText
@@ -510,18 +626,34 @@ func TestL1FourDomainActivityOfferSilenceAndSpaceCLI(t *testing.T) {
 	if !strings.Contains(gotOfferWake, "[System Receipt: Bot Offer Accepted]") || !strings.Contains(gotOfferWake, offerResp.OfferID) {
 		t.Fatalf("Scenario B failed: missing [System Receipt] wake prompt:\n%s", gotOfferWake)
 	}
-	if strings.Contains(gotOfferInbox, offerResp.OfferID) || strings.Contains(gotOfferInbox, `"status"`) {
-		t.Fatalf("Scenario B failed: ello mail inbox polluted after offer accept:\n%s", gotOfferInbox)
+	assertCleanOfferInbox := func(stage, rawInbox, rawWhoAmI string, forbiddenOfferIDs ...string) {
+		t.Helper()
+		var inbox struct {
+			OK    bool              `json:"ok"`
+			Items []json.RawMessage `json:"items"`
+		}
+		decodeFirstJSON(rawInbox, &inbox)
+		if !inbox.OK || len(inbox.Items) != 0 {
+			t.Fatalf("Scenario B (%s) failed: expected empty ello mail inbox, got %+v\nraw:\n%s", stage, inbox, rawInbox)
+		}
+		if strings.Contains(rawInbox, `"status"`) {
+			t.Fatalf("Scenario B (%s) failed: ello mail inbox polluted with status message:\n%s", stage, rawInbox)
+		}
+		for _, oid := range forbiddenOfferIDs {
+			if oid != "" && strings.Contains(rawInbox, oid) {
+				t.Fatalf("Scenario B (%s) failed: ello mail inbox mentions offer %s:\n%s", stage, oid, rawInbox)
+			}
+		}
+		var whoAmI struct {
+			SwarmID *string `json:"swarm_id"`
+		}
+		decodeFirstJSON(rawWhoAmI, &whoAmI)
+		if whoAmI.SwarmID != nil && *whoAmI.SwarmID != "" {
+			t.Fatalf("Scenario B (%s) failed: expected no swarm_id after bot offer resolution, got %q (%s)", stage, *whoAmI.SwarmID, rawWhoAmI)
+		}
 	}
-	// Confirm ZERO empty swarm was bound to OfferClean362's session after resolving the bot offer.
-	var whoAmI struct {
-		SwarmID *string `json:"swarm_id"`
-	}
-	decodeFirstJSON(gotOfferWhoAmI, &whoAmI)
-	if whoAmI.SwarmID != nil && *whoAmI.SwarmID != "" {
-		t.Fatalf("Scenario B failed: expected no swarm_id after bot offer resolution, got %q (%s)", *whoAmI.SwarmID, gotOfferWhoAmI)
-	}
-	offerRecResp, offerRecBody := doJSONRequest(ctx, t, http.MethodGet, srv.BaseURL+"/v1/sessions/"+offerHomeSID+"/records", srv.APIToken, nil)
+	assertCleanOfferInbox("accept", gotOfferInbox, gotOfferWhoAmI, offerResp.OfferID)
+	offerRecResp, offerRecBody := doJSONRequest(ctx, t, http.MethodGet, srv.BaseURL+"/v1/sessions/"+offerHomeSID+"/records?limit=200", srv.APIToken, nil)
 	if offerRecResp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /v1/sessions/%s/records = %d (%s)", offerHomeSID, offerRecResp.StatusCode, string(offerRecBody))
 	}
@@ -529,10 +661,63 @@ func TestL1FourDomainActivityOfferSilenceAndSpaceCLI(t *testing.T) {
 		t.Fatalf("Scenario B failed: missing bot.create_offer.resolved notice in session records:\n%s", string(offerRecBody))
 	}
 
+	// Scenario B2: dismissing a bot offer persists bot.create_offer.resolved with
+	// status="dismissed" and likewise creates ZERO mail inbox pollution or swarms.
+	sendUserMsg(offerHomeSID, "SCENARIO_OFFER_DISMISS_362")
+	waitCh(offerDismissReadyCh, "OfferClean362 dismiss offer creation")
+	waitIdle(offerHomeSID, 3)
+
+	mu.Lock()
+	rawDismissOffer := offerDismissCreateOut
+	mu.Unlock()
+	var dismissOfferResp struct {
+		OfferID string `json:"offer_id"`
+	}
+	decodeFirstJSON(rawDismissOffer, &dismissOfferResp)
+	if dismissOfferResp.OfferID == "" || dismissOfferResp.OfferID == offerResp.OfferID {
+		t.Fatalf("Scenario B2 failed: missing distinct dismiss offer_id in output:\n%s", rawDismissOffer)
+	}
+	disResp, disBody := doJSONRequest(ctx, t, http.MethodPost, srv.BaseURL+"/v1/sessions/"+offerHomeSID+"/bot-offers/"+dismissOfferResp.OfferID, srv.APIToken, map[string]any{
+		"status": "dismissed",
+	})
+	if disResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST bot-offers dismiss = %d (%s)", disResp.StatusCode, string(disBody))
+	}
+	var disResult struct {
+		Status       string  `json:"status"`
+		CreatedBotID *string `json:"created_bot_id"`
+		SessionWoken *bool   `json:"session_woken"`
+	}
+	if err := json.Unmarshal(disBody, &disResult); err != nil {
+		t.Fatalf("decode bot-offers dismiss response: %v (%s)", err, string(disBody))
+	}
+	if disResult.Status != "dismissed" || disResult.CreatedBotID != nil || (disResult.SessionWoken != nil && *disResult.SessionWoken) {
+		t.Fatalf("Scenario B2 failed: unexpected dismiss result: %+v (%s)", disResult, string(disBody))
+	}
+	disRecResp, disRecBody := doJSONRequest(ctx, t, http.MethodGet, srv.BaseURL+"/v1/sessions/"+offerHomeSID+"/records?limit=200", srv.APIToken, nil)
+	if disRecResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /v1/sessions/%s/records after dismiss = %d (%s)", offerHomeSID, disRecResp.StatusCode, string(disRecBody))
+	}
+	disRecStr := string(disRecBody)
+	if !strings.Contains(disRecStr, "bot.create_offer.resolved") || !strings.Contains(disRecStr, dismissOfferResp.OfferID) || !strings.Contains(disRecStr, `"dismissed"`) {
+		t.Fatalf("Scenario B2 failed: missing dismissed bot.create_offer.resolved notice in session records:\n%s", disRecStr)
+	}
+
+	sendUserMsg(offerHomeSID, "SCENARIO_OFFER_DISMISS_CHECK_362")
+	waitCh(offerDismissDoneCh, "OfferClean362 dismiss inbox verification")
+	waitIdle(offerHomeSID, 4)
+
+	mu.Lock()
+	gotDismissInbox := offerDismissInboxOut
+	gotDismissWhoAmI := offerDismissWhoAmIOut
+	mu.Unlock()
+	assertCleanOfferInbox("dismiss", gotDismissInbox, gotDismissWhoAmI, offerResp.OfferID, dismissOfferResp.OfferID)
+
 	// ---- Scenario A: Four-domain session.activity + webhook watch_over ----
 	sendUserMsg(leadHomeSID, "SCENARIO_ACTIVITY_362")
 	waitCh(actDoneCh, "LeadAct362 4-domain commands")
 	waitCh(actWatchReady, "LeadAct362 watch-pr registration")
+	waitIdle(leadHomeSID, 1)
 
 	// Fire a real HMAC-SHA256 signed pull_request merged webhook for LunaY77/ello#363 to trigger once_waits watch_over.
 	whBody := []byte(`{"action":"closed","repository":{"full_name":"LunaY77/ello","html_url":"https://github.com/LunaY77/ello"},"pull_request":{"number":363,"title":"Live 362 Watch","html_url":"https://github.com/LunaY77/ello/pull/363","state":"closed","merged":true,"merged_at":"2026-12-21T00:00:00Z","head":{"sha":"abc363"},"base":{"ref":"dev"}},"sender":{"id":1,"login":"LunaY77"}}`)
@@ -557,6 +742,7 @@ func TestL1FourDomainActivityOfferSilenceAndSpaceCLI(t *testing.T) {
 		t.Fatalf("POST github webhook = %d (%s)", whResp.StatusCode, string(whRespBody))
 	}
 	waitCh(actWebhookDone, "LeadAct362 once_waits watch_over wake")
+	waitIdle(leadHomeSID, 2)
 
 	recResp, recBody := doJSONRequest(ctx, t, http.MethodGet, srv.BaseURL+"/v1/sessions/"+leadHomeSID+"/records?limit=200", srv.APIToken, nil)
 	if recResp.StatusCode != http.StatusOK {
@@ -590,6 +776,7 @@ func TestL1FourDomainActivityOfferSilenceAndSpaceCLI(t *testing.T) {
 	// ---- Scenario C: space terminal read/wait/kill, run --wait-exit, stage --no-open, browser_tab_id + reused, exited lease reconcile ----
 	sendUserMsg(spaceHomeSID, "SCENARIO_SPACE_362")
 	waitCh(spaceDoneCh, "SpaceBot362 full workbench CLI workflow")
+	waitIdle(spaceHomeSID, 1)
 
 	mu.Lock()
 	gotRunExit := spaceRunExitOut

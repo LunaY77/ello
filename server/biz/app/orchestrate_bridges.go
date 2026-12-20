@@ -929,18 +929,20 @@ func describeOnceWaitActivityTarget(
 	row *model.OnceWait,
 	fallbackID, sessionID string,
 ) (subjectLabel string, targetKind sessionjournal.ActivityTargetKind, targetID string) {
-	if row != nil && strings.TrimSpace(row.EventFilterJSON) != "" {
-		var filter struct {
-			Host    string `json:"host"`
-			Subject string `json:"subject"`
-		}
-		if json.Unmarshal([]byte(row.EventFilterJSON), &filter) == nil && strings.TrimSpace(filter.Subject) != "" {
-			if parsed, err := github.ParseGitHubRef(filter.Subject, filter.Host, "pr"); err == nil {
-				return fmt.Sprintf("PR %s/%s#%d", parsed.Owner, parsed.Repo, parsed.Number),
-					sessionjournal.ActivityTargetURL,
-					fmt.Sprintf("https://%s/%s/%s/pull/%d", parsed.Host, parsed.Owner, parsed.Repo, parsed.Number)
+	if row != nil {
+		if strings.TrimSpace(row.EventFilterJSON) != "" {
+			var filter struct {
+				Host    string `json:"host"`
+				Subject string `json:"subject"`
 			}
-			return "PR " + strings.TrimSpace(filter.Subject), sessionjournal.ActivityTargetSession, sessionID
+			if json.Unmarshal([]byte(row.EventFilterJSON), &filter) == nil && strings.TrimSpace(filter.Subject) != "" {
+				if parsed, err := github.ParseGitHubRef(filter.Subject, filter.Host, "pr"); err == nil {
+					return fmt.Sprintf("PR %s/%s#%d", parsed.Owner, parsed.Repo, parsed.Number),
+						sessionjournal.ActivityTargetURL,
+						fmt.Sprintf("https://%s/%s/%s/pull/%d", parsed.Host, parsed.Owner, parsed.Repo, parsed.Number)
+				}
+				return "PR " + strings.TrimSpace(filter.Subject), sessionjournal.ActivityTargetSession, sessionID
+			}
 		}
 		if row.WorkItemID != nil && strings.TrimSpace(*row.WorkItemID) != "" {
 			wid := strings.TrimSpace(*row.WorkItemID)

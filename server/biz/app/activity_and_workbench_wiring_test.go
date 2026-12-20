@@ -353,3 +353,65 @@ func readSessionActivityNotices(
 	}
 	return out
 }
+
+func TestDescribeOnceWaitActivityTarget(t *testing.T) {
+	t.Parallel()
+
+	wiID := "  wi_362_target  "
+	cases := []struct {
+		name      string
+		row       *model.OnceWait
+		wantLabel string
+		wantKind  sessjournal.ActivityTargetKind
+		wantID    string
+	}{
+		{
+			name:      "nil row falls back to session",
+			row:       nil,
+			wantLabel: "ow_fallback",
+			wantKind:  sessjournal.ActivityTargetSession,
+			wantID:    "sess_1",
+		},
+		{
+			name: "github PR subject takes precedence over work_item_id",
+			row: &model.OnceWait{
+				EventFilterJSON: `{"host":"github.com","subject":"LunaY77/ello#362"}`,
+				WorkItemID:      &wiID,
+			},
+			wantLabel: "PR LunaY77/ello#362",
+			wantKind:  sessjournal.ActivityTargetURL,
+			wantID:    "https://github.com/LunaY77/ello/pull/362",
+		},
+		{
+			name: "empty event filter still resolves linked work_item_id",
+			row: &model.OnceWait{
+				EventFilterJSON: "",
+				WorkItemID:      &wiID,
+			},
+			wantLabel: "ow_fallback",
+			wantKind:  sessjournal.ActivityTargetWorkItem,
+			wantID:    "wi_362_target",
+		},
+		{
+			name: "event filter without subject resolves linked work_item_id",
+			row: &model.OnceWait{
+				EventFilterJSON: `{"host":"github.com"}`,
+				WorkItemID:      &wiID,
+			},
+			wantLabel: "ow_fallback",
+			wantKind:  sessjournal.ActivityTargetWorkItem,
+			wantID:    "wi_362_target",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			gotLabel, gotKind, gotID := describeOnceWaitActivityTarget(tc.row, "ow_fallback", "sess_1")
+			if gotLabel != tc.wantLabel || gotKind != tc.wantKind || gotID != tc.wantID {
+				t.Fatalf("describeOnceWaitActivityTarget() = (%q, %q, %q), want (%q, %q, %q)",
+					gotLabel, gotKind, gotID, tc.wantLabel, tc.wantKind, tc.wantID)
+			}
+		})
+	}
+}
