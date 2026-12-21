@@ -21,10 +21,10 @@
   - 所有新能力严格按 **`IDL -> ello-server -> ello CLI (--json) -> GUI`** 顺序交付，不制造 GUI 专属孤岛；能力权限统一通过 Token Scope 管控，不人为割裂界面公开功能与 Agent 内部功能；前端（React / Zustand）保持薄投影，严禁内置业务状态机、后台重试循环或跨步编排。
 - **依赖严格单向流动**：前端（`@ello/app` + `@ello/desktop-electron`）→ HTTP/SSE/WS → 控制面（`server/biz/app` → `biz/router` → `biz/handler` → `biz/service` → `biz/dal`）→ `server/pkg/`（含领域无关工具箱 `server/pkg/agent/`）。
 - **三二进制物理隔离**：
-  - `cli/`（二进制 `ello`，75 条可执行子命令）独立维护 `cli/go.mod`，严禁依赖 `github.com/LunaY77/ello/server`、Hertz、GORM、SQLite 或任何模型 SDK；
+  - `cli/`（二进制 `ello`，87 条可执行子命令）独立维护 `cli/go.mod`，严禁依赖 `github.com/LunaY77/ello/server`、Hertz、GORM、SQLite 或任何模型 SDK；
   - `server/cmd/ello-node/`（二进制 `ello-node`）无状态运行，严禁 import `server/biz/dal/**`、GORM、SQLite 或 Hertz；
   - `server/pkg/agent/` 保持领域无关，严禁 import `server/biz/**`。
-- **IDL 驱动零漂移**：顶层 `idl/public/*.proto` 是公开控制面的唯一契约定义，经 `make openapi`（`bash server/script/gen_idl.sh`）统一生成 Go DI 路由与 DTO、`docs/openapi.json`（161 条路径 / 211 个操作 / 0 条 `/internal/` 路径）和 `cli/internal/api/`；`idl/internal/*.proto` 仅生成本机 Internal Agent Bridge（58 条内部路由）与 CLI 内部客户端。
+- **IDL 驱动零漂移**：顶层 `idl/public/*.proto` 是公开控制面的唯一契约定义，经 `make openapi`（`bash server/script/gen_idl.sh`）统一生成 Go DI 路由与 DTO、`docs/openapi.json`（163 条路径 / 213 个操作 / 0 条 `/internal/` 路径）和 `cli/internal/api/`；`idl/internal/*.proto` 仅生成本机 Internal Agent Bridge（59 条内部路由）与 CLI 内部客户端。
 
 ---
 

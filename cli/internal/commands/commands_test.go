@@ -666,20 +666,20 @@ func TestHelpNeverLeaksTokensFromEnvAndLazyResolutionWorks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("--help failed: %v", err)
 	}
-	for _, marker := range []string{"[env: ELLO_API_TOKEN]", "[env: ELLO_RUN_TOKEN]", "/v1/workflows"} {
+	for _, marker := range []string{"[env: ELLO_API_TOKEN]", "[env: ELLO_RUN_TOKEN]", "\n  workflow "} {
 		if !strings.Contains(rootHelp, marker) {
 			t.Fatalf("expected %q in root --help:\n%s", marker, rootHelp)
 		}
 	}
-	if strings.Contains(rootHelp, "\n  workflow ") {
-		t.Fatalf("root --help must not expose a fake workflow stub command:\n%s", rootHelp)
-	}
 
-	// Verify unknown `workflow` command returns structured INVALID_ARGS with clear guidance.
-	_, errOut, err := runCLI([]string{"workflow", "list"}, nil)
-	var exitErr *ExitError
-	if !errors.As(err, &exitErr) || exitErr.Code != 2 || !strings.Contains(errOut, `"error_code":"INVALID_ARGS"`) || !strings.Contains(errOut, "/v1/workflows") {
-		t.Fatalf("expected structured workflow hint error, got err=%v stderr=%q", err, errOut)
+	wfHelp, _, err := runCLI([]string{"workflow", "--help"}, nil)
+	if err != nil {
+		t.Fatalf("workflow --help failed: %v", err)
+	}
+	for _, sub := range []string{"list", "show", "create", "update", "enable", "disable", "run ", "runs ", "run-show", "constraints", "delete"} {
+		if !strings.Contains(wfHelp, sub) {
+			t.Fatalf("expected subcommand %q in workflow --help:\n%s", sub, wfHelp)
+		}
 	}
 
 	// Verify lazy env resolution still sends Bearer tokens on actual calls.

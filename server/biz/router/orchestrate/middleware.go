@@ -15,7 +15,7 @@ type MiddlewareConfig struct {
 	Idempotency middleware.IdempotencyStore
 }
 
-// RegisterProtected mounts all 10 public Orchestrate routes onto r with
+// RegisterProtected mounts all 12 public Orchestrate routes onto r with
 // control-plane RBAC (local_admin and ui_client only) and per-operation
 // idempotency replay protection on CreateWorkflow and RunWorkflow.
 func RegisterProtected(r route.IRouter, h ServiceHandler, cfg MiddlewareConfig, extraMW ...app.HandlerFunc) {

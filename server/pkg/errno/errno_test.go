@@ -77,13 +77,13 @@ func TestRateLimitedRetryAfterHeader(t *testing.T) {
 	}
 }
 
-// TestRegistryInvariantsAll96ErrorCodes asserts that the errno registry
-// contains all 96 canonical error codes with unique string keys, unique
+// TestRegistryInvariantsAll97ErrorCodes asserts that the errno registry
+// contains all 97 canonical error codes with unique string keys, unique
 // numeric codes, valid HTTP statuses, non-empty messages, and Lookup round-trips.
-func TestRegistryInvariantsAll96ErrorCodes(t *testing.T) {
+func TestRegistryInvariantsAll97ErrorCodes(t *testing.T) {
 	registered := All()
-	if len(registered) != 96 {
-		t.Fatalf("errno.All() count = %d, want 96", len(registered))
+	if len(registered) != 97 {
+		t.Fatalf("errno.All() count = %d, want 97", len(registered))
 	}
 
 	seenKeys := make(map[string]struct{}, len(registered))

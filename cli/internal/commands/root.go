@@ -6,7 +6,6 @@ package commands
 import (
 	"errors"
 	"io"
-	"strings"
 
 	"github.com/spf13/cobra"
 )
@@ -31,25 +30,8 @@ func Execute(args []string, in io.Reader, out, errOut io.Writer) error {
 		return err
 	}
 	hint := "Run 'ello --help' to inspect available commands and flags."
-	if isUnsupportedWorkflowCommand(args) {
-		hint = "No 'ello workflow' subcommand is implemented yet; manage workflows via the HTTP control-plane API (/v1/workflows) or the Ello desktop UI. Run 'ello --help' for supported subcommands."
-	}
 	_ = rt.printer().WriteError("INVALID_ARGS", err.Error(), hint)
 	return &ExitError{Code: 2, Err: err, Reported: true}
-}
-
-// isUnsupportedWorkflowCommand reports whether the first positional CLI token
-// targets the not-yet-implemented workflow command group so callers get an
-// explicit, non-stub usage hint.
-func isUnsupportedWorkflowCommand(args []string) bool {
-	for _, arg := range args {
-		trimmed := strings.TrimSpace(arg)
-		if trimmed == "" || strings.HasPrefix(trimmed, "-") {
-			continue
-		}
-		return trimmed == "workflow" || trimmed == "workflows"
-	}
-	return false
 }
 
 // NewRootCmd constructs the standalone ello control-plane CLI command tree.
@@ -74,11 +56,9 @@ func newRootCmdWithRuntime(out, errOut io.Writer) (*cobra.Command, *cliRuntime) 
 	}
 
 	root := &cobra.Command{
-		Use:   "ello",
-		Short: "Ello lightweight control-plane and Agent CLI",
-		Long: "Ello lightweight control-plane and Agent CLI.\n\n" +
-			"Note: Workflow automation is managed via the HTTP control-plane API (/v1/workflows)\n" +
-			"and desktop UI; there is currently no standalone 'ello workflow' subcommand.",
+		Use:           "ello",
+		Short:         "Ello lightweight control-plane and Agent CLI",
+		Long:          "Ello lightweight control-plane and Agent CLI.",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
@@ -111,6 +91,7 @@ func newRootCmdWithRuntime(out, errOut io.Writer) (*cobra.Command, *cliRuntime) 
 		newSpaceCmd(rt),
 		newSwarmCmd(rt),
 		newMailCmd(rt),
+		newWorkflowCmd(rt),
 		newWorktreeCmd(rt),
 		newWhoAmICmd(rt),
 		newSessionCmd(rt),

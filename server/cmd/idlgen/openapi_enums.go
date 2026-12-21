@@ -96,6 +96,7 @@ var openAPIEnumDefs = map[string]openAPIEnumDef{
 	"WorkItemStatus":            {Type: "string", Values: []any{"planned", "in_progress", "needs_you", "waiting", "done", "cancelled"}},
 	"WorkbenchAckStatus":        {Type: "string", Values: []any{"layout_applied", "ignored", "failed"}},
 	"WorkflowDeliveryPolicy":    {Type: "string", Values: []any{"always", "on_non_empty", "on_alert", "never"}},
+	"WorkflowDeliveryReason":    {Type: "string", Values: []any{"no_target", "policy_never", "empty_output", "not_alert", "precheck_skipped", "run_failed", "delivery_error"}},
 	"WorkflowDeliveryStatus":    {Type: "string", Values: []any{"pending", "sent", "failed", "skipped"}},
 	"WorkflowLastStatus":        {Type: "string", Values: []any{"idle", "running", "completed", "failed", "skipped_precheck"}},
 	"WorkflowOverlapPolicy":     {Type: "string", Values: []any{"skip", "queue", "parallel"}},
@@ -176,6 +177,7 @@ var openAPIQueryEnumBindings = map[string]string{
 	"GET /v1/usage:harness":                                                  "HarnessId",
 	"GET /v1/usage:window":                                                   "UsageWindow",
 	"GET /v1/workflows:trigger_kind":                                         "WorkflowTriggerKind",
+	"GET /v1/workflows/constraints:harness_id":                               "HarnessId",
 	"GET /v1/worktrees/{worktree_id}/search:mode":                            "SearchMode",
 	"POST /v1/auth/stream-ticket:channel":                                    "StreamChannel",
 }

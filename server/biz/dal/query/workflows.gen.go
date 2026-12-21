@@ -46,6 +46,7 @@ func newWorkflow(db *gorm.DB, opts ...gen.DOOption) workflow {
 	_workflow.Enabled = field.NewInt64(tableName, "enabled")
 	_workflow.NextFireAt = field.NewString(tableName, "next_fire_at")
 	_workflow.LastRunID = field.NewString(tableName, "last_run_id")
+	_workflow.LastRunAt = field.NewString(tableName, "last_run_at")
 	_workflow.LastStatus = field.NewString(tableName, "last_status")
 	_workflow.Revision = field.NewInt64(tableName, "revision")
 	_workflow.CreatedAt = field.NewString(tableName, "created_at")
@@ -82,6 +83,7 @@ type workflow struct {
 	Enabled           field.Int64
 	NextFireAt        field.String
 	LastRunID         field.String
+	LastRunAt         field.String
 	LastStatus        field.String
 	Revision          field.Int64
 	CreatedAt         field.String
@@ -124,6 +126,7 @@ func (w *workflow) updateTableName(table string) *workflow {
 	w.Enabled = field.NewInt64(table, "enabled")
 	w.NextFireAt = field.NewString(table, "next_fire_at")
 	w.LastRunID = field.NewString(table, "last_run_id")
+	w.LastRunAt = field.NewString(table, "last_run_at")
 	w.LastStatus = field.NewString(table, "last_status")
 	w.Revision = field.NewInt64(table, "revision")
 	w.CreatedAt = field.NewString(table, "created_at")
@@ -156,7 +159,7 @@ func (w *workflow) GetFieldByName(fieldName string) (field.OrderExpr, bool) {
 }
 
 func (w *workflow) fillFieldMap() {
-	w.fieldMap = make(map[string]field.Expr, 26)
+	w.fieldMap = make(map[string]field.Expr, 27)
 	w.fieldMap["id"] = w.ID
 	w.fieldMap["name"] = w.Name
 	w.fieldMap["bot_id"] = w.BotID
@@ -175,6 +178,7 @@ func (w *workflow) fillFieldMap() {
 	w.fieldMap["enabled"] = w.Enabled
 	w.fieldMap["next_fire_at"] = w.NextFireAt
 	w.fieldMap["last_run_id"] = w.LastRunID
+	w.fieldMap["last_run_at"] = w.LastRunAt
 	w.fieldMap["last_status"] = w.LastStatus
 	w.fieldMap["revision"] = w.Revision
 	w.fieldMap["created_at"] = w.CreatedAt

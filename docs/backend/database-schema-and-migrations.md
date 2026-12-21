@@ -61,7 +61,7 @@ sequenceDiagram
 
 ## 3. 全库 44 张 SQLite 控制表分域总览
 
-控制库共包含 **44 张业务与系统表**（定义于 `00001_init.sql` 与 `00002_work_item_shares.sql`，由 `00003_work_item_asks.sql` 为 `work_item_comments` 扩展结构化提问列与索引，由 `00004_drop_page_annotations.sql` 下线无路由的 `page_annotations` 空表，由 `00005_connector_audit_logs.sql` 新增第 44 张表 `connector_audit_logs` 且扩展 `inbox_items.kind` 支持 `soul_edit`，由 `00006` 迁移移除 `bots` 表冗余的工具配置 JSON 列，并由 `00007_bot_message_queued_at.sql` 为 `bot_messages` 新增可空 `queued_at` 列以支持三阶段投递状态机），实体主键统一采用 `server/pkg/constants/` 定义的带业务前缀时间排序 ULID（如 `bot_<ULID>`、`sess_<ULID>`、`witem_<ULID>`、`caud_<ULID>`），天然支持按创建时间排序且不在 API 中暴露易遍历的自增整数。各领域完整业务状态机请查阅对应的 `docs/product/01..13-*.md`：
+控制库共包含 **44 张业务与系统表**（定义于 `00001_init.sql` 与 `00002_work_item_shares.sql`，由 `00003_work_item_asks.sql` 为 `work_item_comments` 扩展结构化提问列与索引，由 `00004_drop_page_annotations.sql` 下线无路由的 `page_annotations` 空表，由 `00005_connector_audit_logs.sql` 新增第 44 张表 `connector_audit_logs` 且扩展 `inbox_items.kind` 支持 `soul_edit`，由 `00006` 迁移移除 `bots` 表冗余的工具配置 JSON 列，由 `00007_bot_message_queued_at.sql` 为 `bot_messages` 新增可空 `queued_at` 列以支持三阶段投递状态机，并由 `00008_workflow_observability.sql` 为 `workflows` 新增 `last_run_at` 及为 `workflow_runs` 新增 `delivery_reason`、`output_summary` 以支持工作流运行可观测性），实体主键统一采用 `server/pkg/constants/` 定义的带业务前缀时间排序 ULID（如 `bot_<ULID>`、`sess_<ULID>`、`witem_<ULID>`、`caud_<ULID>`），天然支持按创建时间排序且不在 API 中暴露易遍历的自增整数。各领域完整业务状态机请查阅对应的 `docs/product/01..13-*.md`：
 
 | 业务分域 | 表名清单（合计 44 张） | 主键前缀 / 复合键 | 核心存储职责与关键演进字段 | 关联纵向规范 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -71,7 +71,7 @@ sequenceDiagram
 | **4. 审批与交互收件箱 (1)** | `inbox_items` | `inb_` | 工具风险审批（`cmd / browser_write / computer_foreground`，带 `args_hash` 防篡改）、工作项提问联动（`choice`，支持关联 `work_item_id`/`comment_id` 与无预设开放提问）、浏览器接力（`browser_handoff`）、记忆候选（`memory_candidate`）以及 `00005_connector_audit_logs.sql` 扩展的 `SOUL.md` 人设变更审批（`soul_edit`） | [07 三层权限与审批](../product/07-permissions-and-inline-approvals.md)<br>[11 两层记忆](../product/11-layered-memory-and-tidying.md) |
 | **5. 工作项树、拍板与共享 (5)** | `work_items`<br>`work_item_comments`<br>`work_item_links`<br>`item_dependencies`<br>**`work_item_shares`** | `witem_`<br>`wicmt_`<br>`wilnk_`<br>`(item_id, depends_on_item_id)`<br>`(item_id, bot_id)` | 最多 3 层工作项树、时间线评论与 `00003_work_item_asks.sql` 落地的结构化 `Needs you` 提问列（`kind`: `comment\|ask\|answer\|status_change`、`ask_json`、`reply_to_comment_id`、`reply_to_question` 与索引 `idx_work_item_comments_item_kind`）、会话/PR/Swarm 资源链接、DAG 前置依赖边、跨 Bot `read\|write` 协办共享授权 | [06 工作项、`Needs you` 与总控台](../product/06-work-items-needs-you-and-mission-control.md) |
 | **6. Swarm 编排与跨 Bot 邮箱 (7)** | `swarm_tasks`<br>`swarm_dispatches`<br>`worktree_leases`<br>`verification_receipts`<br>`swarm_telemetry_summaries`<br>`bot_messages`<br>`mailbox_deliveries` | `stask_`<br>`sdsp_`<br>`(worktree_id, holder_key)`<br>`vrc_`<br>`swarm_id`<br>`bmsg_`<br>`(session_id, message_id)` | Swarm 任务 DAG 与 `active_dispatch_id` 围栏、Worker 派发尝试记录、独占/共享工作树租约、独立校验回执、Swarm 汇总统计、跨 Bot 邮件及按目标会话去重的邮件投递追踪 | [10 跨 Bot 邮箱与 Swarm](../product/10-mailbox-and-swarm-orchestration.md) |
-| **7. 工作流与一次性等待 (3)** | `workflows`<br>`workflow_runs`<br>`once_waits` | `wf_`<br>`wfr_`<br>`wait_` | Cron / Interval / Event 自动化定义（含 `precheck_cmd` 与重叠策略）、真实完赛耗时与投递历史、一次性事件/截止时间等待器（如 `ello github watch-pr`，支持回到原会话唤醒） | [12 工作流与连接器](../product/12-workflows-and-connectors.md) |
+| **7. 工作流与一次性等待 (3)** | `workflows`<br>`workflow_runs`<br>`once_waits` | `wf_`<br>`wfr_`<br>`wait_` | Cron / Interval / Event / Manual 自动化定义（含 `precheck_cmd`、重叠策略与 `last_run_at`）、真实完赛耗时、`delivery_reason` 与脱敏 `output_summary` 历史、一次性事件/截止时间等待器（如 `ello github watch-pr`，支持回到原会话唤醒） | [12 工作流与连接器](../product/12-workflows-and-connectors.md) |
 | **8. 外部渠道、调用审计与可靠外发 (6)** | `connectors`<br>`connector_whitelist`<br>`connector_bot_acl`<br>`connector_routes`<br>**`connector_audit_logs`**<br>`outbox_items` | `conn_`<br>`(connector_id, peer_id)`<br>`(connector_id, bot_id)`<br>`(connector_id, peer_id, bot_id)`<br>`caud_`<br>`obx_` | 飞书/GitHub 连接器实例（密文存 `secret_ref`）、入站白名单、按 Bot 访问控制表、外部对端与目标 Bot 到 Ello 会话的三元复合键路由映射、`00005_connector_audit_logs.sql` 新增的连接器调用审计表（记录 `bot_id`/`bot_name`/`session_id`/`run_id`/`operation`/`target_ref`/`outcome` 及 4 条组合查询索引）、带退避重试与 `uncertain` 人工兜底的外发队列 | [12 工作流与连接器](../product/12-workflows-and-connectors.md) |
 | **9. 浏览器与外部对象快照 (3)** | `browser_profiles`<br>`browser_tabs`<br>`github_object_snapshots` | `bprof_`<br>`btab_`<br>`ghs_` | 持久化 Cookie 配置档（默认自动初始化 `default`）、受管标签页与归属控制元数据、GitHub PR/Issue ETag 缓存快照 | [09 内置浏览器与接力](../product/09-builtin-browser-and-handoff.md)<br>[12 工作流与连接器](../product/12-workflows-and-connectors.md) |
 | **10. 设备配对与系统控制 (5)** | `paired_devices`<br>`pairing_sessions`<br>`change_events`<br>`idempotency_keys`<br>`app_settings` | `dev_`<br>`pair_`<br>自增 `seq` (`INTEGER`)<br>`idem_key`<br>`key` | 已配对客户端与 `ello-node` 凭据哈希及角色、短期 Ed25519 配对会话、Global Delta SSE 单调递增变更事件流、HTTP 写接口幂等响应缓存（以复合作用域派生的 `idem_key` 为主键）、跨端同步全局设置与 DND 偏好 | [01 启动连接与多机](../product/01-startup-connection-and-multihost.md)<br>[13 全局设置与用量](../product/13-settings-and-usage.md) |
@@ -90,10 +90,11 @@ sequenceDiagram
 2. **重建 `inbox_items` 约束以支持 `soul_edit`**：
    - 将 `ck_inbox_items_kind` 扩展为 `('cmd', 'choice', 'fail', 'memory_candidate', 'browser_handoff', 'browser_write', 'computer_foreground', 'soul_edit')`，保留 `idx_inbox_state_created` 与 `idx_inbox_session_call` 索引。
 
-### 3.2 迁移 `00006` 与 `00007` 明细（移除 `bots` 工具配置列、`bot_messages.queued_at`）
+### 3.2 迁移 `00006`、`00007` 与 `00008` 明细
 
 - **`00006`**：通过 `ALTER TABLE bots DROP COLUMN` 移除 `bots` 表中不再使用的工具配置 JSON 列（全库表数量保持 **44 张** 不变），所有 Bot 统一拥有完整内置工具集，由三层权限模式与项目/连接器授权控制边界；回滚块对称恢复该列默认值。
 - **`00007_bot_message_queued_at.sql`**：通过 `ALTER TABLE bot_messages ADD COLUMN queued_at TEXT` 新增可空列记录邮箱唤醒消息进入 `run_queue_items` 排队的时间戳（全库表数量保持 **44 张** 不变），支撑 `pending -> queued -> consumed` 三阶段投递可见性与 `ello swarm status` 的 `coordinator_wake` 视图；回滚块通过 `ALTER TABLE bot_messages DROP COLUMN queued_at` 可逆撤销。
+- **`00008_workflow_observability.sql`**：通过 `ALTER TABLE workflows ADD COLUMN last_run_at TEXT`、`ALTER TABLE workflow_runs ADD COLUMN delivery_reason TEXT` 与 `ALTER TABLE workflow_runs ADD COLUMN output_summary TEXT` 为工作流及运行记录补充最近完赛时间、确定性外发原因与脱敏摘要（全库表数量保持 **44 张** 不变）；回滚块通过对应 `DROP COLUMN` 可逆撤销。
 
 ---
 
@@ -124,7 +125,7 @@ Ello 将高危并发不变量直接下沉为 SQLite 内核级部分唯一索引�
 
 ### 5.1 新增或演进表结构的标准 4 步
 
-1. **编写双向递增迁移脚本**：在 `server/biz/dal/migrations/` 下新建递增序号文件（如 `00007_<feature>.sql`），同时提供 `-- +goose Up` 与 `-- +goose Down` 语句块，**严禁篡改已合入主干的历史编号 `.sql` 文件**；
+1. **编写双向递增迁移脚本**：在 `server/biz/dal/migrations/` 下新建递增序号文件（如 `00009_<feature>.sql`），同时提供 `-- +goose Up` 与 `-- +goose Down` 语句块，**严禁篡改已合入主干的历史编号 `.sql` 文件**；
 2. **同步手工模型并重新生成强类型查询器**：先在手工维护的 `server/biz/dal/model/*.go` 中新增或更新对应结构体并注册至 `model.AllModels()`，再运行 `bash server/script/gen_dal.sh`（调用 `server/cmd/gen` 读取 `model.AllModels()`，仅自动生成 `server/biz/dal/query/` 下的 `*.gen.go` 与 `gen.go`，不会自动生成 `biz/dal/model/*.go`），**严禁手改 `server/biz/dal/query/*.gen.go` 生成物**；
 3. **验证迁移往返与外键完整性**：运行 `cd server && CGO_ENABLED=0 go test -race -count=1 ./biz/dal/...`，自动覆盖 `MigrateUp -> VerifyForeignKeys -> MigrateDown -> MigrateUp` 全周期测试；
 4. **所有查询强制透传 `ctx`**：业务层调用生成查询器时一律书写 `tx.WorkItem.WithContext(ctx)...` 或 `db.ReaderQuery.Session.WithContext(ctx)...`，确保请求取消与超时能立即中断底层 SQLite 操作。

@@ -1,0 +1,63 @@
+package app
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	hertzapp "github.com/cloudwego/hertz/pkg/app"
+	"github.com/cloudwego/hertz/pkg/app/server"
+
+	"github.com/LunaY77/ello/server/biz/pack"
+	"github.com/LunaY77/ello/server/pkg/errno"
+)
+
+const maxRouteErrorDetailLen = 256
+
+// registerJSONRouteErrorHandlers installs uniform JSON 404 (RESOURCE_NOT_FOUND)
+// and 405 (METHOD_NOT_ALLOWED) handlers on a Hertz server instance so unmatched
+// routes and wrong HTTP methods never fall back to text/plain bodies.
+//
+// Precondition: the Hertz engine must be created with
+// server.WithHandleMethodNotAllowed(true) so wrong HTTP methods on existing
+// paths dispatch to NoMethod rather than NoRoute.
+func registerJSONRouteErrorHandlers(h *server.Hertz) {
+	if h == nil {
+		return
+	}
+	h.NoRoute(func(_ context.Context, c *hertzapp.RequestContext) {
+		method := sanitizeRouteErrorToken(string(c.Request.Method()), 32)
+		reqPath := sanitizeRouteErrorToken(string(c.Request.URI().Path()), maxRouteErrorDetailLen)
+		pack.Error(c, errno.ResourceNotFound.
+			WithMessage(fmt.Sprintf("Route %q was not found.", method+" "+reqPath)).
+			WithDetails(map[string]string{
+				"method": method,
+				"path":   reqPath,
+			}),
+		)
+	})
+	h.NoMethod(func(_ context.Context, c *hertzapp.RequestContext) {
+		method := sanitizeRouteErrorToken(string(c.Request.Method()), 32)
+		reqPath := sanitizeRouteErrorToken(string(c.Request.URI().Path()), maxRouteErrorDetailLen)
+		pack.Error(c, errno.MethodNotAllowed.
+			WithMessage(fmt.Sprintf("Method %q is not allowed for %q.", method, reqPath)).
+			WithDetails(map[string]string{
+				"method": method,
+				"path":   reqPath,
+			}),
+		)
+	})
+}
+
+func sanitizeRouteErrorToken(raw string, maxBytes int) string {
+	cleaned := strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, strings.TrimSpace(raw))
+	if maxBytes > 0 && len(cleaned) > maxBytes {
+		return cleaned[:maxBytes]
+	}
+	return cleaned
+}

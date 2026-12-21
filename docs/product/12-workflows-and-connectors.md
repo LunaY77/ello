@@ -147,6 +147,17 @@ erDiagram
         string target_peer_id "外发接收人或群组 ID"
         int enabled
         string last_status "idle | running | completed | failed | skipped_precheck"
+        string last_run_at "最近一次完赛时间"
+    }
+    WORKFLOW_RUNS {
+        string id PK
+        string workflow_id FK
+        string trigger_source "schedule | manual | event"
+        string status "queued | prechecking | running | completed | failed | skipped_precheck"
+        string delivery_status "pending | sent | failed | skipped"
+        string delivery_reason "no_target | policy_never | empty_output | not_alert | precheck_skipped | run_failed | delivery_error"
+        string output_summary "脱敏并截断至 4000 UTF-8 字符"
+        string ended_at
     }
     ONCE_WAITS {
         string id PK
@@ -204,10 +215,11 @@ erDiagram
 
 ### 4.3 核心领域不变量
 
-1. **真实完赛回写不变量**：`workflowExecutorAdapter` 严禁“入队即标完成”；必须订阅或等待目标 `Run` 进入终态后，再原子回写 `workflow_runs.status`、真实 `duration_ms` 与 `workflows.last_status`，保证 `overlap_policy="skip"` 在长任务运行期间真实互斥生效，且外发内容为 Bot 真实推理产出。
-2. **订阅制外部 CLI 真实认证模式合规判定**：合规检查器实时解析引擎真实认证方式（`api_key` vs 个人 OAuth 订阅）；仅当确认使用非 API Key 的个人订阅 CLI 时，拦截 `overlap_policy="parallel"`、触发间隔 `< 900 秒`（15 分钟）的定时任务以及非 `owner_only` 的外部群聊入站调用，既守住服务商条款又不误杀自备 API Key 的引擎。
-3. **三级门卫默认拒绝与默认 Bot 解绑保护**：`connector_whitelist` 为空时无条件丢弃一切入站消息；即使未设置 `default_bot_id`，显式 `@Bot` 路由也必须通过 `connector_bot_acl` 校验；当某 Bot 正被引用为连接器的 `default_bot_id` 时，拒绝直接删除其 `connector_bot_acl` 记录（返回 `409` 提示先更换默认回复 Bot）。
-4. **GitHub 写操作红线**：内置 GitHub 桥接与 CLI 严格限定于状态查询、PR 快照读取与监听挂载，在控制面硬拦截自动合并 PR（`pr merge`）、删除仓库、强制推送受保护分支或篡改分支保护规则。
+1. **真实完赛回写与运行可观测性不变量**：`workflowExecutorAdapter` 严禁“入队即标完成”；必须订阅或等待目标 `Run` 进入终态后，再原子回写 `workflow_runs.status`、真实 `duration_ms`、`delivery_reason`（投递成功时为 `null`，跳过/失败时落盘确定性原因 `no_target | policy_never | empty_output | not_alert | precheck_skipped | run_failed | delivery_error`）、经 `SecretRedactor` 脱敏并按 UTF-8 rune 边界安全截断至最多 `4000` 字符的 `output_summary`，以及 `workflows.last_status`、`last_run_id` 与 `last_run_at`（与 `ended_at` 严格一致）。列表接口 `GET /v1/workflows/:wf_id/runs` 返回前 `200` 字符 `output_preview` 与 `delivery_reason`，单条详情接口 `GET /v1/workflows/:wf_id/runs/:wfr_id` 严格校验 `run.WorkflowID == wf_id` 并返回完整脱敏 `output_summary`。
+2. **订阅制外部 CLI 真实认证模式与诚实 `900s` 安全护栏**：`harnessAuthModeAdapter` 对接 `harness.Registry` 的真实探针/本地配置鉴权状态（不再硬编码 `agy/claude/codex`），可通过只读接口 `GET /v1/workflows/constraints`（支持 `?harness_id=` / `?bot_id=`）查询各引擎实时 `auth_mode`、`subscription_guardrail_active`、`min_interval_seconds` 与合法枚举。仅当引擎识别为个人 OAuth 订阅或未探测/未知态（fail-closed）时启用 Ello 工作流安全护栏（最短周期 `900s` / 15m、禁止 `overlap_policy="parallel"`，报错明确归属 `Ello workflow safety guardrail` 并给出 3 种解法，且创建 `*/15 * * * *` 后可立即通过 `ello workflow run <id>` 实测同一执行链路）；明确识别为 `api_key` 或 `enterprise_adc` 时自动放行。
+3. **422 合法枚举提示与定义层/运行层触发口径**：非法 `trigger_kind`、`overlap_policy`、`delivery_policy` 的 `422` 错误消息完整列出全部合法枚举；定义层 `trigger_kind`（`cron | interval | event | manual`）与运行层 `trigger_source`（`schedule | manual | event`）明确区分。
+4. **三级门卫默认拒绝与默认 Bot 解绑保护**：`connector_whitelist` 为空时无条件丢弃一切入站消息；即使未设置 `default_bot_id`，显式 `@Bot` 路由也必须通过 `connector_bot_acl` 校验；当某 Bot 正被引用为连接器的 `default_bot_id` 时，拒绝直接删除其 `connector_bot_acl` 记录（返回 `409` 提示先更换默认回复 Bot）。
+5. **GitHub 写操作红线**：内置 GitHub 桥接与 CLI 严格限定于状态查询、PR 快照读取与监听挂载，在控制面硬拦截自动合并 PR（`pr merge`）、删除仓库、强制推送受保护分支或篡改分支保护规则。
 
 ---
 
@@ -224,8 +236,9 @@ erDiagram
 ### 5.2 Public Control Plane（供桌面端 / Web UI 调用）
 
 - **常驻工作流与一次性等待**：
+  - `GET /v1/workflows/constraints`（只读查询各引擎实时鉴权模式、`900s` 护栏激活态与合法枚举，支持 `?harness_id=` / `?bot_id=`）
   - `GET /v1/workflows`、`POST /v1/workflows`、`GET /v1/workflows/:wf_id`、`PATCH /v1/workflows/:wf_id`、`DELETE /v1/workflows/:wf_id`
-  - `POST /v1/workflows/:wf_id/run`、`GET /v1/workflows/:wf_id/runs`
+  - `POST /v1/workflows/:wf_id/run`、`GET /v1/workflows/:wf_id/runs`（返回 `delivery_reason` 与 200 字 `output_preview`）、`GET /v1/workflows/:wf_id/runs/:wfr_id`（严格校验归属并返回完整脱敏 `output_summary`）
   - `GET /v1/once-waits`（按 `state=armed|all` 分页查询一次性条件等待）、`DELETE /v1/once-waits/:wait_id`（手动取消等待）
 - **外部连接器与可靠外发队列**：
   - `GET /v1/connectors`、`POST /v1/connectors`（仅接受 `kind: "feishu" | "github"`）、`PATCH /v1/connectors/:cid`、`DELETE /v1/connectors/:cid`
@@ -244,6 +257,19 @@ erDiagram
 ### 5.4 `ello` CLI 契约
 
 ```bash
+# 0. 工作流生命周期、实时护栏探测与运行可观测性（11 条子命令，走公开控制面 /v1/workflows*）
+ello workflow constraints [--harness-id native|claude|codex|agy] [--bot-id <bot_id>] [--json|--text]
+ello workflow create --name 'Repo Check' --bot-id <bot_id> --trigger-kind cron --schedule-expr '*/15 * * * *' --prompt '检查构建与阻塞项' --json
+ello workflow list [--bot-id <bot_id>] [--enabled-only] [--trigger-kind cron|interval|event|manual] [--json|--text]
+ello workflow show <wf_id> [--json|--text]
+ello workflow update <wf_id> [--schedule-expr '*/30 * * * *'] [--delivery-policy always] [--json|--text]
+ello workflow enable <wf_id> [--json|--text]
+ello workflow disable <wf_id> [--json|--text]
+ello workflow run <wf_id> [--override-prompt '...'] [--event-payload-json '{...}'] [--json|--text]
+ello workflow runs <wf_id> [--limit 50] [--cursor <cur>] [--json|--text]
+ello workflow run-show <wf_id> <wfr_id> [--json|--text]
+ello workflow delete <wf_id> [--json|--text]
+
 # 1. 检查 GitHub 认证、Scope 权限与 API 速率余量
 ello github status [--require-workflow-scope] [--json|--text]
 

@@ -18,7 +18,6 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/dal/query"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/ports"
-	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
 )
@@ -123,9 +122,9 @@ type queuedWorkflowTrigger struct {
 	tracestate     *string
 }
 
-// Engine manages workflow CRUD, CLI compliance enforcement, overlap
-// control, precheck short-circuiting, one-shot waits, and the gopool-managed
-// background scheduler.
+// Engine manages workflow CRUD, CLI safety guardrail enforcement, overlap
+// control, precheck short-circuiting, run output observability, one-shot waits,
+// and the gopool-managed background scheduler.
 //
 // Concurrency & fail-closed invariants:
 //   - activeRuns and queuedRuns are guarded by mu; overlap_policy="skip"
@@ -166,7 +165,7 @@ type Engine struct {
 	schedWG     sync.WaitGroup
 }
 
-// NewWorkflowEngine constructs a Engine backed by db.
+// NewWorkflowEngine constructs an Engine backed by db.
 func NewWorkflowEngine(db *dal.DBPair, opts ...Option) (*Engine, error) {
 	if db == nil {
 		return nil, errno.InternalError.WithMessage("database pair is required")
@@ -208,7 +207,7 @@ func (e *Engine) IsDraining() bool {
 }
 
 // CreateWorkflow validates references, schedule syntax, precheck pipeline, and
-// CLI compliance before persisting a new workflow and atomic Outbox event.
+// safety guardrails before persisting a new workflow and atomic Outbox event.
 func (e *Engine) CreateWorkflow(ctx context.Context, in CreateWorkflowInput) (*View, error) {
 	if e.IsDraining() {
 		return nil, errno.ServerDraining
@@ -256,7 +255,7 @@ func (e *Engine) ListWorkflows(ctx context.Context, opts ListWorkflowsOptions) (
 		return nil, err
 	}
 	if opts.TriggerKind != nil && !isValidWorkflowTriggerKind(*opts.TriggerKind) {
-		return nil, errno.WorkflowValidationError.WithMessage(fmt.Sprintf("Invalid trigger_kind %q.", *opts.TriggerKind))
+		return nil, invalidTriggerKindError(*opts.TriggerKind)
 	}
 	db := e.db.ReaderDB.WithContext(ctx).Model(&model.Workflow{})
 	if opts.BotID != nil && strings.TrimSpace(*opts.BotID) != "" {
@@ -356,6 +355,7 @@ func (e *Engine) UpdateWorkflow(ctx context.Context, workflowID string, in Updat
 				TriggerKind: row.TriggerKind,
 				Enabled:     &en,
 				LastStatus:  row.LastStatus,
+				LastRunAt:   row.LastRunAt,
 				NextFireAt:  row.NextFireAt,
 			},
 		}}, nil
@@ -402,7 +402,8 @@ func (e *Engine) DeleteWorkflow(ctx context.Context, workflowID string) error {
 }
 
 // ListWorkflowRuns returns cursor-paginated execution history for workflowID
-// ordered by (started_at DESC, id DESC).
+// ordered by (started_at DESC, id DESC). Each item exposes output_preview
+// (first 200 UTF-8 runes) and delivery_reason while omitting full output_summary.
 func (e *Engine) ListWorkflowRuns(ctx context.Context, workflowID string, opts ListWorkflowRunsOptions) (*RunPage, error) {
 	if _, err := e.getWorkflowRow(ctx, workflowID); err != nil {
 		return nil, err
@@ -426,7 +427,7 @@ func (e *Engine) ListWorkflowRuns(ctx context.Context, workflowID string, opts L
 	}
 	items := make([]RunView, len(rows))
 	for i, r := range rows {
-		items[i] = rowToWorkflowRunView(r)
+		items[i] = rowToWorkflowRunView(r, false)
 	}
 	var nextCursor *string
 	if hasMore && len(rows) > 0 {
@@ -437,878 +438,31 @@ func (e *Engine) ListWorkflowRuns(ctx context.Context, workflowID string, opts L
 	return &RunPage{Items: items, NextCursor: nextCursor, HasMore: hasMore}, nil
 }
 
-// Start launches the gopool-managed background Cron and OnceWait scheduler loop.
-// Calling Start on an already-started engine is an idempotent no-op.
-func (e *Engine) Start(ctx context.Context) error {
-	if e.IsDraining() {
-		return errno.ServerDraining
-	}
-	e.mu.Lock()
-	if e.started {
-		e.mu.Unlock()
-		return nil
-	}
-	e.started = true
-	e.stopped.Store(false)
-	e.stopCh = make(chan struct{})
-	loopCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	e.schedCancel = cancel
-	e.schedWG.Add(1)
-	e.mu.Unlock()
-
-	e.spawn(loopCtx, func() {
-		defer e.schedWG.Done()
-		e.schedulerLoop(loopCtx)
-	})
-	return nil
-}
-
-// Close gracefully stops the background scheduler and waits for all in-flight
-// workflow run goroutines to finish, ensuring zero goroutine leaks.
-func (e *Engine) Close() {
-	e.stopped.Store(true)
-	e.mu.Lock()
-	wasStarted := e.started
-	e.started = false
-	schedCancel := e.schedCancel
-	e.schedCancel = nil
-	stopCh := e.stopCh
-	cancels := make([]context.CancelFunc, 0, len(e.runCancels))
-	for k, fn := range e.runCancels {
-		cancels = append(cancels, fn)
-		delete(e.runCancels, k)
-	}
-	e.mu.Unlock()
-
-	if wasStarted {
-		select {
-		case <-stopCh:
-		default:
-			close(stopCh)
-		}
-	}
-	e.wakeScheduler()
-	if schedCancel != nil {
-		schedCancel()
-	}
-	e.schedWG.Wait()
-	for _, fn := range cancels {
-		fn()
-	}
-	e.wg.Wait()
-}
-
-// WaitIdle blocks until all currently spawned workflow runs finish or ctx ends.
-func (e *Engine) WaitIdle(ctx context.Context) error {
-	done := make(chan struct{})
-	e.spawn(ctx, func() {
-		e.wg.Wait()
-		close(done)
-	})
-	select {
-	case <-done:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
-// TriggerWorkflow persists a queued workflow_runs record and dispatches it
-// asynchronously according to overlap_policy (skip, queue, or parallel).
-func (e *Engine) TriggerWorkflow(ctx context.Context, workflowID string, in TriggerWorkflowInput) (*TriggerWorkflowResponse, error) {
-	if e.IsDraining() {
-		return nil, errno.ServerDraining
-	}
-	wf, err := e.getWorkflowRow(ctx, workflowID)
-	if err != nil {
-		return nil, err
-	}
-	botRow, err := e.requireBot(ctx, wf.BotID)
-	if err != nil {
-		return nil, err
-	}
-	if err := EnforceWorkflowCLICompliance(
-		botRow.DefaultHarnessID,
-		e.resolveAuthMode(ctx, botRow.DefaultHarnessID),
-		TriggerKind(wf.TriggerKind),
-		wf.ScheduleExpr,
-		OverlapPolicy(wf.OverlapPolicy),
-	); err != nil {
-		return nil, err
-	}
-	source := in.Source
-	if source == "" {
-		source = WorkflowSourceManual
-	}
-	payloadJSON, err := ports.NormalizeJSONObject(in.EventPayload, false)
-	if err != nil {
-		return nil, err
-	}
-	runID, shouldQueue, skippedResp, err := e.reserveWorkflowRunSlot(workflowID, OverlapPolicy(wf.OverlapPolicy))
-	if err != nil || skippedResp != nil {
-		return skippedResp, err
-	}
-	runRow, err := e.createWorkflowRunRow(ctx, runID, wf.ID, source)
-	if err != nil {
-		if !shouldQueue {
-			e.releaseActiveSlot(workflowID, runID)
-		}
-		return nil, err
-	}
-
-	trig := queuedWorkflowTrigger{
-		workflowID:     wf.ID,
-		workflowRunID:  runRow.ID,
-		triggerSource:  source,
-		eventName:      ports.CleanOptionalText(in.EventName),
-		eventPayload:   payloadJSON,
-		eventTrust:     in.EventTrust,
-		overridePrompt: ports.CleanOptionalText(in.OverridePrompt),
-		traceparent:    ports.CleanOptionalText(in.Traceparent),
-		tracestate:     ports.CleanOptionalText(in.Tracestate),
-	}
-	e.dispatchOrQueueTrigger(ctx, workflowID, shouldQueue, trig)
-
-	st := WorkflowRunQueued
-	return &TriggerWorkflowResponse{
-		WorkflowID:    wf.ID,
-		WorkflowRunID: &runRow.ID,
-		SessionID:     runRow.SessionID,
-		Status:        &st,
-		Accepted:      true,
-		Disposition:   TriggerDispositionQueued,
-	}, nil
-}
-
-// TriggerEvent dispatches eventName to armed OnceWaits and all enabled event
-// workflows matching eventName. Optional server-verified trust metadata may be
-// supplied via trust; untrusted payload fields are never promoted to trust headers.
-func (e *Engine) TriggerEvent(ctx context.Context, eventName string, payload json.RawMessage, trust ...*EventTrustContext) (*TriggerEventResponse, error) {
-	if e.IsDraining() {
-		return nil, errno.ServerDraining
-	}
-	normalized, err := ValidateEventPattern(eventName)
-	if err != nil {
-		return nil, err
-	}
-	normPayload, err := ports.NormalizeJSONObject(payload, false)
-	if err != nil {
-		return nil, err
-	}
-	var verifiedTrust *EventTrustContext
-	if len(trust) > 0 {
-		verifiedTrust = trust[0]
-	}
-	if _, wErr := e.onceWaits.DispatchEvent(ctx, normalized, normPayload, verifiedTrust); wErr != nil {
-		e.logger.Warn("workflow: once_wait event dispatch failed", "event_name", normalized, "err", wErr)
-	}
-
-	candidates, err := e.db.ReaderQuery.Workflow.WithContext(ctx).
-		Where(
-			e.db.ReaderQuery.Workflow.Enabled.Eq(1),
-			e.db.ReaderQuery.Workflow.TriggerKind.Eq(string(WorkflowTriggerEvent)),
-		).
-		Order(e.db.ReaderQuery.Workflow.CreatedAt.Asc(), e.db.ReaderQuery.Workflow.ID.Asc()).
-		Find()
-	if err != nil {
-		return nil, err
-	}
-	triggered := make([]TriggerWorkflowResponse, 0)
-	for _, wf := range candidates {
-		if wf.ScheduleExpr == nil || !MatchesEventPattern(*wf.ScheduleExpr, normalized) {
-			continue
-		}
-		if wf.EventFilterJSON != nil && !MatchesEventFilter(ports.ParseStoredJSONObject(*wf.EventFilterJSON), normPayload, normalized) {
-			continue
-		}
-		if wf.Once != 0 {
-			claimed, cErr := e.claimOnceWorkflow(ctx, wf)
-			if cErr != nil {
-				return nil, cErr
-			}
-			if !claimed {
-				continue
-			}
-		}
-		res, tErr := e.TriggerWorkflow(ctx, wf.ID, TriggerWorkflowInput{
-			Source:       WorkflowSourceEvent,
-			EventName:    &normalized,
-			EventPayload: normPayload,
-			EventTrust:   verifiedTrust,
-		})
-		if tErr != nil {
-			return nil, tErr
-		}
-		triggered = append(triggered, *res)
-	}
-	return &TriggerEventResponse{
-		EventName:    normalized,
-		MatchedCount: len(triggered),
-		Triggered:    triggered,
-	}, nil
-}
-
-// TickDue sweeps expired OnceWaits and fires all enabled cron/interval
-// workflows whose next_fire_at <= now, advancing next_fire_at atomically.
-func (e *Engine) TickDue(ctx context.Context) ([]TriggerWorkflowResponse, error) {
-	if e.IsDraining() {
-		return []TriggerWorkflowResponse{}, nil
-	}
-	now := e.db.Now()
-	if _, sErr := e.onceWaits.SweepExpired(ctx, now); sErr != nil {
-		e.logger.Warn("workflow: once_wait expiry sweep failed", "err", sErr)
-	}
-
-	enabledRows, err := e.db.ReaderQuery.Workflow.WithContext(ctx).
-		Where(e.db.ReaderQuery.Workflow.Enabled.Eq(1)).
-		Order(e.db.ReaderQuery.Workflow.NextFireAt.Asc(), e.db.ReaderQuery.Workflow.ID.Asc()).
-		Find()
-	if err != nil {
-		return nil, err
-	}
-	results := make([]TriggerWorkflowResponse, 0)
-	for _, wf := range enabledRows {
-		if res, fired := e.evaluateDueWorkflow(ctx, wf, now); fired {
-			results = append(results, res)
-		}
-	}
-	return results, nil
-}
-
-func (e *Engine) evaluateDueWorkflow(ctx context.Context, wf *model.Workflow, now time.Time) (TriggerWorkflowResponse, bool) {
-	if wf.Once != 0 && wf.DeadlineAt != nil {
-		if dl, pErr := dal.ParseISO(*wf.DeadlineAt); pErr == nil && !dl.After(now) {
-			return e.fireOnceDeadlineWorkflow(ctx, wf)
-		}
-	}
-	if wf.NextFireAt == nil {
-		return TriggerWorkflowResponse{}, false
-	}
-	dueAt, pErr := dal.ParseISO(*wf.NextFireAt)
-	if pErr != nil || dueAt.After(now) {
-		return TriggerWorkflowResponse{}, false
-	}
-	return e.fireScheduledWorkflow(ctx, wf, now)
-}
-
-func (e *Engine) fireOnceDeadlineWorkflow(ctx context.Context, wf *model.Workflow) (TriggerWorkflowResponse, bool) {
-	claimed, err := e.claimOnceWorkflow(ctx, wf)
-	if err != nil {
-		e.logger.Warn("workflow: failed to claim once-deadline workflow", "workflow_id", wf.ID, "err", err)
-		return TriggerWorkflowResponse{}, false
-	}
-	if !claimed {
-		return TriggerWorkflowResponse{}, false
-	}
-	botRow, err := e.requireBot(ctx, wf.BotID)
-	if err != nil || botRow.Enabled == 0 || botRow.Paused != 0 || botRow.ArchivedAt != nil {
-		return TriggerWorkflowResponse{}, false
-	}
-	res, err := e.TriggerWorkflow(ctx, wf.ID, TriggerWorkflowInput{Source: WorkflowSourceSchedule})
-	if err != nil {
-		e.logger.Warn("workflow: failed to trigger claimed once-deadline workflow", "workflow_id", wf.ID, "err", err)
-		return TriggerWorkflowResponse{}, false
-	}
-	return *res, true
-}
-
-func (e *Engine) fireScheduledWorkflow(ctx context.Context, wf *model.Workflow, now time.Time) (TriggerWorkflowResponse, bool) {
-	if wf.Once != 0 {
-		claimed, err := e.claimOnceWorkflow(ctx, wf)
-		if err != nil {
-			e.logger.Warn("workflow: failed to claim once scheduled workflow", "workflow_id", wf.ID, "err", err)
-			return TriggerWorkflowResponse{}, false
-		}
-		if !claimed {
-			return TriggerWorkflowResponse{}, false
-		}
-	} else {
-		nextFire, hasNext, err := ComputeNextFireAt(TriggerKind(wf.TriggerKind), wf.ScheduleExpr, wf.Timezone, now, wf.Enabled != 0)
-		var nextISO *string
-		if err != nil {
-			e.logger.Error("workflow: failed to compute next_fire_at; skipping trigger to prevent retry storm",
-				"workflow_id", wf.ID, "err", err)
-			return TriggerWorkflowResponse{}, false
-		}
-		if hasNext {
-			s := dal.FormatISO(nextFire)
-			nextISO = &s
-		}
-		// Advance next_fire_at BEFORE launching the run; if SQLite cannot
-		// persist the new timestamp, abort this tick to avoid an infinite
-		// fire storm on every scheduler iteration.
-		if uErr := e.updateWorkflowRuntimeFields(ctx, wf.ID, wf.BotID, nil, nil, true, nextISO); uErr != nil {
-			e.logger.Error("workflow: failed to persist next_fire_at; skipping trigger to prevent fire storm",
-				"workflow_id", wf.ID, "err", uErr)
-			return TriggerWorkflowResponse{}, false
-		}
-	}
-
-	botRow, err := e.requireBot(ctx, wf.BotID)
-	if err != nil || botRow.Enabled == 0 || botRow.Paused != 0 || botRow.ArchivedAt != nil {
-		return TriggerWorkflowResponse{}, false
-	}
-	res, err := e.TriggerWorkflow(ctx, wf.ID, TriggerWorkflowInput{Source: WorkflowSourceSchedule})
-	if err != nil {
-		if !errors.Is(err, errno.ServerDraining) && e.inboxRecorder != nil {
-			appErr := errno.FromError(err)
-			if rErr := e.inboxRecorder.RecordFailure(ctx, ports.InboxFailureInput{
-				BotID:        wf.BotID,
-				RefID:        wf.ID,
-				Title:        fmt.Sprintf("Workflow %q blocked at schedule trigger", wf.Name),
-				ErrorCode:    appErr.Key,
-				ErrorMessage: appErr.Message,
-				HarnessID:    &botRow.DefaultHarnessID,
-				Retryable:    false,
-			}); rErr != nil {
-				e.logger.Warn("workflow: failed to record blocked schedule trigger in inbox", "workflow_id", wf.ID, "err", rErr)
-			}
-		}
-		return TriggerWorkflowResponse{}, false
-	}
-	return *res, true
-}
-
-func (e *Engine) executeRun(ctx context.Context, trig queuedWorkflowTrigger) {
-	started := e.db.Now()
-	wf, err := e.getWorkflowRow(ctx, trig.workflowID)
-	if err != nil {
-		e.logger.Warn("workflow: failed to load workflow for execution", "workflow_id", trig.workflowID, "err", err)
-		return
-	}
-	botRow, err := e.requireBot(ctx, wf.BotID)
-	if err != nil {
-		e.markRunFailed(ctx, wf, trig.workflowRunID, "native", "BOT_NOT_FOUND", err.Error(), started, nil, nil, nil, nil)
-		return
-	}
-
-	var (
-		precheckExit *int64
-		precheckOut  *string
-	)
-	if wf.PrecheckCmd != nil && strings.TrimSpace(*wf.PrecheckCmd) != "" {
-		passed, pExit, pOut := e.runPrecheckStage(ctx, wf, botRow, trig.workflowRunID, started)
-		precheckExit = pExit
-		precheckOut = pOut
-		if !passed {
-			return
-		}
-	}
-
-	if _, uErr := e.updateWorkflowRunRow(ctx, trig.workflowRunID, workflowRunUpdate{
-		status:         WorkflowRunRunning,
-		precheckExit:   precheckExit,
-		precheckOutput: precheckOut,
-	}); uErr != nil {
-		e.logger.Warn("workflow: failed to mark workflow_run running", "workflow_run_id", trig.workflowRunID, "err", uErr)
-	}
-	lsRun := WorkflowLastRunning
-	if uErr := e.updateWorkflowRuntimeFields(ctx, wf.ID, wf.BotID, &trig.workflowRunID, &lsRun, false, nil); uErr != nil {
-		e.logger.Warn("workflow: failed to update workflow last_status=running", "workflow_id", wf.ID, "err", uErr)
-	}
-
-	promptBase := wf.Prompt
-	if trig.overridePrompt != nil && *trig.overridePrompt != "" {
-		promptBase = *trig.overridePrompt
-	}
-	rendered := RenderWorkflowPrompt(promptBase, precheckOut, trig.eventName, trig.eventPayload, trig.eventTrust)
-
-	outcome, boundSID, boundRID, execErr := e.invokeWorkflowExecutor(ctx, wf, botRow, trig, rendered, precheckOut)
-	if execErr != nil {
-		e.markRunFailed(ctx, wf, trig.workflowRunID, botRow.DefaultHarnessID, "WORKFLOW_EXECUTION_ERROR", execErr.Error(), started, boundSID, boundRID, precheckExit, precheckOut)
-		return
-	}
-	finalSID := coalescePtr(outcome.SessionID, boundSID)
-	finalRID := coalescePtr(outcome.RunID, boundRID)
-	if outcome.Status != "" && outcome.Status != "completed" {
-		code := "WORKFLOW_RUN_FAILED"
-		if outcome.ErrorCode != nil && *outcome.ErrorCode != "" {
-			code = *outcome.ErrorCode
-		}
-		msg := fmt.Sprintf("Workflow run ended with status %q.", outcome.Status)
-		if outcome.ErrorMessage != nil && *outcome.ErrorMessage != "" {
-			msg = *outcome.ErrorMessage
-		}
-		e.markRunFailed(ctx, wf, trig.workflowRunID, botRow.DefaultHarnessID, code, msg, started, finalSID, finalRID, precheckExit, precheckOut)
-		return
-	}
-
-	delivStatus, delivErr := e.dispatchDelivery(ctx, wf, botRow, trig.workflowRunID, outcome, finalSID, finalRID)
-	dur := e.db.Now().Sub(started).Milliseconds()
-	if _, uErr := e.updateWorkflowRunRow(ctx, trig.workflowRunID, workflowRunUpdate{
-		status:         WorkflowRunCompleted,
-		sessionID:      finalSID,
-		runID:          finalRID,
-		precheckExit:   precheckExit,
-		precheckOutput: precheckOut,
-		deliveryStatus: &delivStatus,
-		durationMS:     &dur,
-		errorMessage:   delivErr,
-	}); uErr != nil {
-		e.logger.Error("workflow: failed to persist completed workflow_run", "workflow_run_id", trig.workflowRunID, "err", uErr)
-	}
-	lsDone := WorkflowLastCompleted
-	if uErr := e.updateWorkflowRuntimeFields(ctx, wf.ID, wf.BotID, &trig.workflowRunID, &lsDone, false, nil); uErr != nil {
-		e.logger.Error("workflow: failed to persist workflow last_status=completed", "workflow_id", wf.ID, "err", uErr)
-	}
-}
-
-func (e *Engine) runPrecheckStage(
-	ctx context.Context,
-	wf *model.Workflow,
-	botRow *model.Bot,
-	wfrID string,
-	started time.Time,
-) (bool, *int64, *string) {
-	if _, uErr := e.updateWorkflowRunRow(ctx, wfrID, workflowRunUpdate{status: WorkflowRunPrechecking}); uErr != nil {
-		e.logger.Warn("workflow: failed to mark workflow_run prechecking", "workflow_run_id", wfrID, "err", uErr)
-	}
-	cwd := e.resolvePrecheckCWD(ctx, wf)
-	res := e.precheck.Run(ctx, *wf.PrecheckCmd, cwd, time.Duration(wf.PrecheckTimeoutS)*time.Second)
-	exit64 := int64(res.ExitCode)
-	outCopy := res.Output
-	if res.TimedOut || res.Error != "" {
-		code := "PRECHECK_ERROR"
-		if res.TimedOut {
-			code = "PRECHECK_TIMEOUT"
-		}
-		errMsg := res.Error
-		if errMsg == "" {
-			errMsg = "Precheck execution failed."
-		}
-		e.markRunFailed(ctx, wf, wfrID, botRow.DefaultHarnessID, code, errMsg, started, nil, nil, &exit64, &outCopy)
-		return false, &exit64, &outCopy
-	}
-	if res.Skipped() {
-		dur := max(res.DurationMS, e.db.Now().Sub(started).Milliseconds())
-		deliv := WorkflowDeliveryStatusSkipped
-		if _, uErr := e.updateWorkflowRunRow(ctx, wfrID, workflowRunUpdate{
-			status:         WorkflowRunSkippedPrecheck,
-			precheckExit:   &exit64,
-			precheckOutput: &outCopy,
-			deliveryStatus: &deliv,
-			durationMS:     &dur,
-		}); uErr != nil {
-			e.logger.Warn("workflow: failed to persist skipped_precheck run", "workflow_run_id", wfrID, "err", uErr)
-		}
-		ls := WorkflowLastSkippedPrecheck
-		if uErr := e.updateWorkflowRuntimeFields(ctx, wf.ID, wf.BotID, &wfrID, &ls, false, nil); uErr != nil {
-			e.logger.Warn("workflow: failed to persist workflow last_status=skipped_precheck", "workflow_id", wf.ID, "err", uErr)
-		}
-		return false, &exit64, &outCopy
-	}
-	return true, &exit64, &outCopy
-}
-
-// invokeWorkflowExecutor dispatches the rendered prompt to the injected
-// WorkflowExecutorPort. Missing executor fails closed with ServiceUnavailable
-// instead of fabricating a completed outcome.
-func (e *Engine) invokeWorkflowExecutor(
-	ctx context.Context,
-	wf *model.Workflow,
-	botRow *model.Bot,
-	trig queuedWorkflowTrigger,
-	rendered string,
-	precheckOut *string,
-) (ports.WorkflowExecutionOutcome, *string, *string, error) {
-	if e.executor == nil {
-		return ports.WorkflowExecutionOutcome{}, nil, nil, errno.ServiceUnavailable.WithMessage("Workflow executor is not configured.")
-	}
-	var boundSID, boundRID *string
-	outcome, err := e.executor.Execute(ctx, ports.WorkflowExecutionRequest{
-		WorkflowID:     wf.ID,
-		WorkflowRunID:  trig.workflowRunID,
-		BotID:          wf.BotID,
-		HarnessID:      botRow.DefaultHarnessID,
-		Prompt:         rendered,
-		TriggerSource:  trig.triggerSource,
-		WorkflowName:   wf.Name,
-		ProjectID:      wf.ProjectID,
-		WorktreeID:     wf.WorktreeID,
-		PrecheckOutput: precheckOut,
-		EventName:      trig.eventName,
-		EventPayload:   trig.eventPayload,
-		Traceparent:    trig.traceparent,
-		Tracestate:     trig.tracestate,
-		OnSessionCreated: func(cbCtx context.Context, sid string, rid *string) error {
-			sCopy := sid
-			boundSID = &sCopy
-			if rid != nil {
-				boundRID = rid
-			}
-			if _, uErr := e.updateWorkflowRunRow(cbCtx, trig.workflowRunID, workflowRunUpdate{
-				status:    WorkflowRunRunning,
-				sessionID: boundSID,
-				runID:     boundRID,
-			}); uErr != nil {
-				e.logger.Warn("workflow: failed to persist session/run binding", "workflow_run_id", trig.workflowRunID, "err", uErr)
-			}
-			return nil
-		},
-	})
-	return outcome, boundSID, boundRID, err
-}
-
-func (e *Engine) dispatchDelivery(
-	ctx context.Context,
-	wf *model.Workflow,
-	botRow *model.Bot,
-	wfrID string,
-	outcome ports.WorkflowExecutionOutcome,
-	sid, rid *string,
-) (DeliveryStatus, *string) {
-	if e.delivery == nil || !ShouldDeliverSummary(DeliveryPolicy(wf.DeliveryPolicy), outcome.Summary, outcome.IsAlert, wf.TargetConnectorID, wf.TargetPeerID) {
-		return WorkflowDeliveryStatusSkipped, nil
-	}
-	summary := e.redactText(outcome.Summary)
-	res, err := e.delivery.Deliver(ctx, ports.WorkflowDeliveryRequest{
-		WorkflowID:    wf.ID,
-		WorkflowRunID: wfrID,
-		BotID:         wf.BotID,
-		ConnectorID:   *wf.TargetConnectorID,
-		PeerID:        *wf.TargetPeerID,
-		Summary:       summary,
-		IdemKey:       "workflow:" + wfrID,
-		SessionID:     sid,
-		RunID:         rid,
-		IsAlert:       outcome.IsAlert,
-	})
-	if err != nil {
-		safeErr := e.redactText(err.Error())
-		e.recordInboxFailure(ctx, wf, wfrID, botRow.DefaultHarnessID, "WORKFLOW_DELIVERY_FAILED", safeErr, sid, rid, wf.TargetConnectorID, true)
-		return WorkflowDeliveryStatusFailed, &safeErr
-	}
-	if res.Delivered {
-		return WorkflowDeliveryStatusSent, nil
-	}
-	errMsg := "Workflow summary delivery failed."
-	if res.ErrorMessage != nil && *res.ErrorMessage != "" {
-		errMsg = *res.ErrorMessage
-	}
-	code := "WORKFLOW_DELIVERY_FAILED"
-	if res.ErrorCode != nil && *res.ErrorCode != "" {
-		code = *res.ErrorCode
-	}
-	safeErr := e.redactText(errMsg)
-	e.recordInboxFailure(ctx, wf, wfrID, botRow.DefaultHarnessID, code, safeErr, sid, rid, wf.TargetConnectorID, res.Retryable)
-	return WorkflowDeliveryStatusFailed, &safeErr
-}
-
-func (e *Engine) markRunFailed(
-	ctx context.Context,
-	wf *model.Workflow,
-	wfrID, harnessID, code, message string,
-	started time.Time,
-	sid, rid *string,
-	precheckExit *int64,
-	precheckOut *string,
-) {
-	safeMsg := strings.TrimSpace(e.redactText(message))
-	if safeMsg == "" {
-		safeMsg = "Workflow execution failed."
-	}
-	dur := e.db.Now().Sub(started).Milliseconds()
-	deliv := WorkflowDeliveryStatusSkipped
-	if _, uErr := e.updateWorkflowRunRow(ctx, wfrID, workflowRunUpdate{
-		status:         WorkflowRunFailed,
-		sessionID:      sid,
-		runID:          rid,
-		precheckExit:   precheckExit,
-		precheckOutput: precheckOut,
-		deliveryStatus: &deliv,
-		durationMS:     &dur,
-		errorMessage:   &safeMsg,
-	}); uErr != nil {
-		e.logger.Error("workflow: failed to persist failed workflow_run", "workflow_run_id", wfrID, "err", uErr)
-	}
-	lsFail := WorkflowLastFailed
-	if uErr := e.updateWorkflowRuntimeFields(ctx, wf.ID, wf.BotID, &wfrID, &lsFail, false, nil); uErr != nil {
-		e.logger.Error("workflow: failed to persist workflow last_status=failed", "workflow_id", wf.ID, "err", uErr)
-	}
-	e.recordInboxFailure(ctx, wf, wfrID, harnessID, code, safeMsg, sid, rid, nil, true)
-}
-
-func (e *Engine) handleOnceWaitWake(ctx context.Context, wait *model.OnceWait, state OnceWaitState, outcome json.RawMessage, trust ...*EventTrustContext) {
-	if strings.TrimSpace(wait.Prompt) == "" || e.IsDraining() {
-		return
-	}
-	if e.executor == nil {
-		e.logger.Error("workflow: once_wait wake dropped because workflow executor is not configured", "wait_id", wait.ID)
-		return
-	}
-	botRow, err := e.requireBot(ctx, wait.OwnerBotID)
-	if err != nil || botRow.Enabled == 0 || botRow.Paused != 0 || botRow.ArchivedAt != nil {
-		return
-	}
-	var (
-		rendered   string
-		src        RunSource
-		evName     *string
-		sessionID  *string
-		projectID  *string
-		worktreeID *string
-	)
-	if wait.OwnerSessionID != nil && strings.TrimSpace(*wait.OwnerSessionID) != "" {
-		ownerSID := strings.TrimSpace(*wait.OwnerSessionID)
-		if sessRow, sErr := e.db.ReaderQuery.Session.WithContext(ctx).
-			Where(e.db.ReaderQuery.Session.ID.Eq(ownerSID)).
-			First(); sErr == nil && sessRow != nil && sessRow.ArchivedAt == nil {
-			sessionID = &sessRow.ID
-			projectID = ports.CleanOptionalText(sessRow.ProjectID)
-			worktreeID = ports.CleanOptionalText(sessRow.WorktreeID)
-		}
-	}
-	if state == OnceWaitExpired {
-		src = WorkflowSourceSchedule
-		rendered = fmt.Sprintf(
-			"[Ello once-wait deadline reached (%s)]\nNo matching event arrived before the deadline; inspect current state now.\n\n%s",
-			wait.DeadlineAt, wait.Prompt,
+// GetWorkflowRun fetches a single workflow run detail strictly scoped to
+// workflowID. Missing runs or cross-workflow ID mismatches uniformly return
+// 404 RESOURCE_NOT_FOUND.
+func (e *Engine) GetWorkflowRun(ctx context.Context, workflowID, workflowRunID string) (*RunView, error) {
+	wfID := strings.TrimSpace(workflowID)
+	wfrID := strings.TrimSpace(workflowRunID)
+	if wfID == "" || wfrID == "" {
+		return nil, errno.ResourceNotFound.WithMessage(
+			fmt.Sprintf("Workflow run %q was not found for workflow %q.", workflowRunID, workflowID),
 		)
-	} else {
-		src = WorkflowSourceEvent
-		et := wait.EventType
-		evName = &et
-		var verifiedTrust *EventTrustContext
-		if len(trust) > 0 {
-			verifiedTrust = trust[0]
-		}
-		rendered = RenderWorkflowPrompt(wait.Prompt, nil, evName, outcome, verifiedTrust)
 	}
-	runCtx, cleanup := e.registerAsyncRun(ctx)
-	e.spawn(runCtx, func() {
-		defer cleanup()
-		execOutcome, execErr := e.executor.Execute(runCtx, ports.WorkflowExecutionRequest{
-			WorkflowID:    wait.ID,
-			WorkflowRunID: wait.ID,
-			BotID:         wait.OwnerBotID,
-			HarnessID:     botRow.DefaultHarnessID,
-			SessionID:     sessionID,
-			ProjectID:     projectID,
-			WorktreeID:    worktreeID,
-			Prompt:        rendered,
-			TriggerSource: src,
-			WorkflowName:  "once-wait:" + wait.EventType,
-			EventName:     evName,
-			EventPayload:  outcome,
-		})
-		if execErr != nil {
-			e.logger.Error("workflow: once_wait wake execution failed", "wait_id", wait.ID, "event_type", wait.EventType, "err", execErr)
-			if e.inboxRecorder != nil {
-				h := botRow.DefaultHarnessID
-				_ = e.inboxRecorder.RecordFailure(context.WithoutCancel(runCtx), ports.InboxFailureInput{
-					BotID:        wait.OwnerBotID,
-					RefID:        wait.ID,
-					Title:        fmt.Sprintf("Once-wait %q execution failed", wait.EventType),
-					ErrorCode:    "ONCE_WAIT_EXECUTION_ERROR",
-					ErrorMessage: e.redactText(execErr.Error()),
-					HarnessID:    &h,
-					Retryable:    true,
-				})
-			}
-			return
-		}
-		if execOutcome.Status != "" && execOutcome.Status != "completed" {
-			e.logger.Warn("workflow: once_wait wake ended non-completed", "wait_id", wait.ID, "status", execOutcome.Status)
-		}
-	})
-}
-
-func (e *Engine) reserveWorkflowRunSlot(
-	workflowID string,
-	policy OverlapPolicy,
-) (runID string, shouldQueue bool, skipped *TriggerWorkflowResponse, err error) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	active := e.activeRuns[workflowID]
-	if len(active) > 0 && policy == WorkflowOverlapSkip {
-		var activeID string
-		for id := range active {
-			activeID = id
-			break
-		}
-		return "", false, &TriggerWorkflowResponse{
-			WorkflowID:          workflowID,
-			Accepted:            false,
-			Disposition:         TriggerDispositionSkippedOverlap,
-			ActiveWorkflowRunID: &activeID,
-		}, nil
-	}
-	runID, err = constants.NewPrefixedID(constants.PrefixWorkflowRun)
+	row, err := e.db.ReaderQuery.WorkflowRun.WithContext(ctx).
+		Where(
+			e.db.ReaderQuery.WorkflowRun.ID.Eq(wfrID),
+			e.db.ReaderQuery.WorkflowRun.WorkflowID.Eq(wfID),
+		).
+		First()
 	if err != nil {
-		return "", false, nil, err
-	}
-	shouldQueue = len(active) > 0 && policy == WorkflowOverlapQueue
-	if !shouldQueue {
-		if active == nil {
-			active = make(map[string]struct{})
-			e.activeRuns[workflowID] = active
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, errno.ResourceNotFound.WithMessage(
+				fmt.Sprintf("Workflow run %q was not found for workflow %q.", wfrID, wfID),
+			)
 		}
-		active[runID] = struct{}{}
+		return nil, err
 	}
-	return runID, shouldQueue, nil, nil
-}
-
-func (e *Engine) dispatchOrQueueTrigger(ctx context.Context, workflowID string, shouldQueue bool, trig queuedWorkflowTrigger) {
-	if !shouldQueue {
-		e.spawnRun(ctx, trig)
-		return
-	}
-	e.mu.Lock()
-	if len(e.activeRuns[workflowID]) == 0 {
-		if e.activeRuns[workflowID] == nil {
-			e.activeRuns[workflowID] = make(map[string]struct{})
-		}
-		e.activeRuns[workflowID][trig.workflowRunID] = struct{}{}
-		e.mu.Unlock()
-		e.spawnRun(ctx, trig)
-		return
-	}
-	e.queuedRuns[workflowID] = append(e.queuedRuns[workflowID], trig)
-	e.mu.Unlock()
-}
-
-func (e *Engine) schedulerLoop(ctx context.Context) {
-	for !e.IsDraining() {
-		if _, err := e.TickDue(ctx); err != nil {
-			e.logger.Warn("workflow: background TickDue failed", "err", err)
-		}
-		waitDur := e.computeNextSleepDuration(ctx)
-		timer := time.NewTimer(waitDur)
-		select {
-		case <-e.stopCh:
-			timer.Stop()
-			return
-		case <-ctx.Done():
-			timer.Stop()
-			return
-		case <-e.wakeCh:
-			timer.Stop()
-		case <-timer.C:
-		}
-	}
-}
-
-func (e *Engine) computeNextSleepDuration(ctx context.Context) time.Duration {
-	now := e.db.Now()
-	best := e.pollInterval
-
-	rows, err := e.db.ReaderQuery.Workflow.WithContext(ctx).
-		Select(e.db.ReaderQuery.Workflow.NextFireAt, e.db.ReaderQuery.Workflow.DeadlineAt, e.db.ReaderQuery.Workflow.Once).
-		Where(e.db.ReaderQuery.Workflow.Enabled.Eq(1)).
-		Find()
-	if err == nil {
-		for _, r := range rows {
-			if r.NextFireAt != nil {
-				if t, pErr := dal.ParseISO(*r.NextFireAt); pErr == nil {
-					best = minPositiveDuration(best, t.Sub(now))
-				}
-			}
-			if r.Once != 0 && r.DeadlineAt != nil {
-				if t, pErr := dal.ParseISO(*r.DeadlineAt); pErr == nil {
-					best = minPositiveDuration(best, t.Sub(now))
-				}
-			}
-		}
-	}
-	if dl, err := e.onceWaits.EarliestDeadline(ctx); err == nil && dl != nil {
-		best = minPositiveDuration(best, dl.Sub(now))
-	}
-	return best
-}
-
-func minPositiveDuration(cur, candidate time.Duration) time.Duration {
-	if candidate <= 0 {
-		return 10 * time.Millisecond
-	}
-	if candidate < cur {
-		return candidate
-	}
-	return cur
-}
-
-func (e *Engine) wakeScheduler() {
-	select {
-	case e.wakeCh <- struct{}{}:
-	default:
-	}
-}
-
-func (e *Engine) registerAsyncRun(parentCtx context.Context) (context.Context, func()) {
-	runCtx, cancel := context.WithCancel(context.WithoutCancel(parentCtx))
-	e.mu.Lock()
-	e.nextCancel++
-	id := e.nextCancel
-	e.runCancels[id] = cancel
-	e.wg.Add(1)
-	e.mu.Unlock()
-	cleanup := func() {
-		cancel()
-		e.mu.Lock()
-		delete(e.runCancels, id)
-		e.mu.Unlock()
-		e.wg.Done()
-	}
-	return runCtx, cleanup
-}
-
-func (e *Engine) spawnRun(ctx context.Context, trig queuedWorkflowTrigger) {
-	runCtx, cleanup := e.registerAsyncRun(ctx)
-	e.spawn(runCtx, func() {
-		defer cleanup()
-		defer e.releaseAndDrainQueue(runCtx, trig.workflowID, trig.workflowRunID)
-		e.executeRun(runCtx, trig)
-	})
-}
-
-func (e *Engine) releaseActiveSlot(workflowID, runID string) {
-	e.mu.Lock()
-	if set, ok := e.activeRuns[workflowID]; ok {
-		delete(set, runID)
-		if len(set) == 0 {
-			delete(e.activeRuns, workflowID)
-		}
-	}
-	e.mu.Unlock()
-}
-
-func (e *Engine) releaseAndDrainQueue(ctx context.Context, workflowID, runID string) {
-	e.mu.Lock()
-	if set, ok := e.activeRuns[workflowID]; ok {
-		delete(set, runID)
-		if len(set) == 0 {
-			delete(e.activeRuns, workflowID)
-		}
-	}
-	if e.IsDraining() {
-		e.mu.Unlock()
-		return
-	}
-	queue := e.queuedRuns[workflowID]
-	if len(queue) > 0 && len(e.activeRuns[workflowID]) == 0 {
-		next := queue[0]
-		if len(queue) == 1 {
-			delete(e.queuedRuns, workflowID)
-		} else {
-			e.queuedRuns[workflowID] = queue[1:]
-		}
-		e.activeRuns[workflowID] = map[string]struct{}{next.workflowRunID: {}}
-		e.mu.Unlock()
-		e.spawnRun(ctx, next)
-		return
-	}
-	e.mu.Unlock()
-}
-
-func (e *Engine) redactText(s string) string {
-	if e.redactor == nil || s == "" {
-		return s
-	}
-	return e.redactor.RedactText(s)
-}
-
-func coalescePtr(primary, fallback *string) *string {
-	if primary != nil {
-		return primary
-	}
-	return fallback
+	view := rowToWorkflowRunView(row, true)
+	return &view, nil
 }

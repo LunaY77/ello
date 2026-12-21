@@ -124,6 +124,50 @@ func (h *Handler) ListWorkflowRuns(ctx context.Context, c *app.RequestContext) {
 	pack.OK(c, page)
 }
 
+// GetWorkflowRun handles GET /v1/workflows/:wf_id/runs/:wfr_id, returning the
+// complete redacted WorkflowRunView (including output_summary and delivery_reason)
+// or 404 RESOURCE_NOT_FOUND when missing or belonging to another workflow.
+func (h *Handler) GetWorkflowRun(ctx context.Context, c *app.RequestContext) {
+	if h.workflow == nil {
+		pack.Error(c, errno.ServiceUnavailable.WithMessage("Workflow engine is not configured."))
+		return
+	}
+	var req orchmodel.GetWorkflowRunRequest
+	if err := pack.Bind(c, &req); err != nil {
+		pack.Error(c, err)
+		return
+	}
+	view, err := h.workflow.GetWorkflowRun(ctx, req.GetWfId(), req.GetWfrId())
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	pack.OK(c, view)
+}
+
+// GetWorkflowConstraints handles GET /v1/workflows/constraints, exposing active
+// harness auth modes, Ello workflow safety guardrails, and legal validation enums.
+func (h *Handler) GetWorkflowConstraints(ctx context.Context, c *app.RequestContext) {
+	if h.workflow == nil {
+		pack.Error(c, errno.ServiceUnavailable.WithMessage("Workflow engine is not configured."))
+		return
+	}
+	var req orchmodel.GetWorkflowConstraintsRequest
+	if err := pack.Bind(c, &req); err != nil {
+		pack.Error(c, err)
+		return
+	}
+	view, err := h.workflow.GetWorkflowConstraints(ctx, workflow.GetConstraintsOptions{
+		HarnessID: req.HarnessId,
+		BotID:     req.BotId,
+	})
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	pack.OK(c, view)
+}
+
 // ListWorkflows handles GET /v1/workflows.
 func (h *Handler) ListWorkflows(ctx context.Context, c *app.RequestContext) {
 	if h.workflow == nil {
