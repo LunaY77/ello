@@ -22,10 +22,26 @@ import {
   type ElectronRectangle,
   type ElectronRuntime,
   type ElectronSession,
+  type ElectronWebContents,
   type ElectronWebContentsView,
   type ElectronWindowCloseEvent,
 } from './electron-types.js';
 import { attachElloVisualFrameGuard } from './visual-frame-guard.js';
+import {
+  DEFAULT_CAPTURE_LOAD_WAIT_TIMEOUT_MS,
+  DEFAULT_LOAD_SETTLE_AFTER_COMMIT_MS,
+  DEFAULT_OFFSCREEN_CAPTURE_HEIGHT,
+  DEFAULT_OFFSCREEN_CAPTURE_WIDTH,
+  FIRST_PAINT_RAF_TIMEOUT_MS,
+  UNPAINTED_FRAME_RETRY_DELAY_MS,
+  isLikelyUnpaintedSolidPng,
+  isMainFrameFatalLoadFailure,
+  isWebContentsLoading,
+  parsePngDimensions,
+  sleepCancellable,
+  waitForWebContentsFirstPaint,
+  waitForWebContentsLoadSettle,
+} from './screenshot-readiness.js';
 import {
   DEFAULT_MAX_IDLE_VIEWS,
   WebContentsViewPool,
@@ -86,6 +102,12 @@ interface ManagedBrowserTab {
   lastAccessedSeq: number;
   /** 视图来自池回收（曾导航空白页）时为 `true`，首次导航真实目标页后裁剪内部空白历史。 */
   clearHistoryOnFirstNav: boolean;
+  /** 当前在途受管导航（`createTab` / `navigate` / `switchProfile`）加载 Promise，供截图前等待落地。 */
+  activeLoadPromise: Promise<void> | null;
+  /** 标记最近一次导航尚未完成首帧绘制校验（完成首次截图校验后置 `false`）。 */
+  needsFirstPaintSync: boolean;
+  /** 正在等待该标签页加载或首帧就绪的全部取消/解绑钩子（销毁或切分区时统一回收防泄漏）。 */
+  pendingWaitCleanups: Set<() => void>;
   /** 最近一次经 HostBridge 驱动该标签页的 Agent 归属上下文（用于将 `will-download` 下载拦截归属到发起 Bot）。 */
   lastAgentAction: {
     action: string;
@@ -1366,6 +1388,9 @@ export class WindowManager implements CdpTargetResolver {
         allowedLocalRoot: normalizedLocalRoot,
         lastAccessedSeq: ++this.accessSeq,
         clearHistoryOnFirstNav: shouldTrimBlankHistory,
+        activeLoadPromise: null,
+        needsFirstPaintSync: Boolean(targetUrl),
+        pendingWaitCleanups: new Set(),
         lastAgentAction: null,
         detachWebContentsListeners: () => undefined,
       };
@@ -1599,6 +1624,7 @@ export class WindowManager implements CdpTargetResolver {
       const oldAttached = existing.attachedToWindow;
       const oldDetach = existing.detachWebContentsListeners;
       existing.detachWebContentsListeners = () => undefined;
+      this.cancelTabPendingWaits(existing);
 
       const nextLease = new ElectronDebuggerLease(nextWc);
       const nextLiveUrl = nextWc.getURL();
@@ -1619,6 +1645,8 @@ export class WindowManager implements CdpTargetResolver {
       existing.pinNonce = null;
       existing.faviconUrl = '';
       existing.clearHistoryOnFirstNav = shouldTrimBlankHistory;
+      existing.activeLoadPromise = null;
+      existing.needsFirstPaintSync = Boolean(preservedUrl.trim());
 
       try {
         oldDetach();
@@ -1656,23 +1684,145 @@ export class WindowManager implements CdpTargetResolver {
     });
   }
 
+  private cancelTabPendingWaits(tab: ManagedBrowserTab): void {
+    const cleanups = [...tab.pendingWaitCleanups];
+    tab.pendingWaitCleanups.clear();
+    for (const cleanup of cleanups) {
+      try {
+        cleanup();
+      } catch {
+        // 忽略单个等待取消钩子异常，确保其余监听器与定时器均被释放
+      }
+    }
+  }
+
+  /**
+   * 等待受管标签页的在途初始主文档导航（`activeLoadPromise` 及 `isLoadingMainFrame`/`isLoading`）
+   * 全部落地，受 `timeoutMs` 上限保护；返回是否经历了刚完成的加载/首帧待同步窗口。
+   */
+  private async waitForTabLoadSettled(
+    tab: ManagedBrowserTab,
+    timeoutMs: number,
+  ): Promise<boolean> {
+    const deadline = Date.now() + Math.max(0, timeoutMs);
+    let shouldVerifyFirstPaint = tab.needsFirstPaintSync;
+
+    const inFlightLoad = tab.activeLoadPromise;
+    if (inFlightLoad) {
+      shouldVerifyFirstPaint = true;
+      const remaining = Math.max(0, deadline - Date.now());
+      if (remaining > 0) {
+        await new Promise<void>((resolve) => {
+          let settled = false;
+          let timer: ReturnType<typeof setTimeout> | null = null;
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            if (timer !== null) {
+              clearTimeout(timer);
+              timer = null;
+            }
+            tab.pendingWaitCleanups.delete(finish);
+            resolve();
+          };
+          tab.pendingWaitCleanups.add(finish);
+          timer = setTimeout(finish, remaining);
+          void inFlightLoad.then(finish, finish);
+        });
+      }
+    }
+
+    const wc = getWebContentsSafe(tab.view);
+    if (!wc || isWebContentsDestroyed(wc)) {
+      return shouldVerifyFirstPaint;
+    }
+
+    const remainingAfterActive = Math.max(0, deadline - Date.now());
+    if (
+      (tab.isLoading || isWebContentsLoading(wc)) &&
+      remainingAfterActive > 0
+    ) {
+      shouldVerifyFirstPaint = true;
+      await waitForWebContentsLoadSettle(wc, {
+        timeoutMs: remainingAfterActive,
+        isStillLoading: () => tab.isLoading || isWebContentsLoading(wc),
+        pendingWaitCleanups: tab.pendingWaitCleanups,
+      });
+    }
+
+    return shouldVerifyFirstPaint;
+  }
+
   private async captureTabPngWithFallback(
     tab: ManagedBrowserTab,
     clipped: ElectronRectangle | undefined,
+    timeoutMs: number = DEFAULT_CAPTURE_LOAD_WAIT_TIMEOUT_MS,
   ): Promise<{ png: Buffer; width: number; height: number }> {
-    const wc = tab.view.webContents;
+    const effectiveTimeoutMs =
+      Number.isFinite(timeoutMs) && timeoutMs > 0
+        ? Math.floor(timeoutMs)
+        : DEFAULT_CAPTURE_LOAD_WAIT_TIMEOUT_MS;
+    const deadline = Date.now() + effectiveTimeoutMs;
+
+    const shouldVerifyFirstPaint = await this.waitForTabLoadSettled(
+      tab,
+      Math.max(0, deadline - Date.now()),
+    );
+
+    const assertTabStillActive = (): ElectronWebContents => {
+      if (this.tabs.get(tab.browserTabId) !== tab) {
+        throw new Error(
+          `Browser tab "${tab.browserTabId}" was closed during capture`,
+        );
+      }
+      const currentWc = getWebContentsSafe(tab.view);
+      if (!currentWc || isWebContentsDestroyed(currentWc)) {
+        throw new Error('Target WebContents has been destroyed');
+      }
+      return currentWc;
+    };
+
+    const wc = assertTabStillActive();
+
     const fallbackWidth = clipped?.width ?? tab.bounds.width;
     const fallbackHeight = clipped?.height ?? tab.bounds.height;
+    const isVisibleAttached =
+      tab.attachedToWindow &&
+      tab.visible &&
+      tab.bounds.width > 0 &&
+      tab.bounds.height > 0;
+
+    // 对已挂载可见视图执行超时保护的双 requestAnimationFrame，确保渲染进程完成首帧光栅化合成后再截图。
+    // 未挂载或隐藏视图上 Chromium 会节流挂起 rAF，跳过 rAF 直接交由下方 CDP 视口截图驱动 BeginMainFrame。
+    if (isVisibleAttached) {
+      await waitForWebContentsFirstPaint(wc, {
+        timeoutMs: Math.min(
+          FIRST_PAINT_RAF_TIMEOUT_MS,
+          Math.max(0, deadline - Date.now()),
+        ),
+        pendingWaitCleanups: tab.pendingWaitCleanups,
+      });
+      assertTabStillActive();
+    }
 
     if (wc.capturePage) {
-      try {
+      const captureNativeOnce = async (): Promise<{
+        png: Buffer;
+        width: number;
+        height: number;
+      }> => {
+        const currentWc = assertTabStillActive();
+        if (!currentWc.capturePage) {
+          throw new Error('capturePage is unavailable on this WebContents');
+        }
         const image = clipped
-          ? await wc.capturePage(clipped)
-          : await wc.capturePage();
+          ? await currentWc.capturePage(clipped)
+          : await currentWc.capturePage();
         const png = image.toPNG();
         const size = image.getSize?.();
-        const width = size?.width ?? fallbackWidth;
-        const height = size?.height ?? fallbackHeight;
+        const parsedDims = parsePngDimensions(png);
+        const width = size?.width ?? parsedDims?.width ?? fallbackWidth;
+        const height = size?.height ?? parsedDims?.height ?? fallbackHeight;
         // 隐藏或尚未挂载到窗口的 WebContentsView 可能返回 0x0 空图像，触发 CDP 兜底截图。
         if (
           png.length > 0 &&
@@ -1681,15 +1831,73 @@ export class WindowManager implements CdpTargetResolver {
           return { png, width, height };
         }
         throw new Error('capturePage returned empty image');
+      };
+
+      try {
+        let captured = await captureNativeOnce();
+        // 刚完成初始加载时若首次捕获仍命中极小纯色未就绪合成帧（如 ~4KB 纯暗缓冲帧），短间隔重采一次兜底。
+        if (shouldVerifyFirstPaint && isLikelyUnpaintedSolidPng(captured.png)) {
+          const retryDelay = Math.min(
+            UNPAINTED_FRAME_RETRY_DELAY_MS,
+            Math.max(0, deadline - Date.now()),
+          );
+          if (retryDelay > 0) {
+            await sleepCancellable(retryDelay, tab.pendingWaitCleanups);
+          }
+          if (isVisibleAttached && !isWebContentsDestroyed(wc)) {
+            await waitForWebContentsFirstPaint(wc, {
+              timeoutMs: Math.min(400, Math.max(0, deadline - Date.now())),
+              pendingWaitCleanups: tab.pendingWaitCleanups,
+            });
+          }
+          try {
+            captured = await captureNativeOnce();
+          } catch {
+            // 重采异常时保留首次有效截图结果，不降级报错
+          }
+        }
+        tab.needsFirstPaintSync = false;
+        return captured;
       } catch (captureErr) {
+        // 若标签页在等待或截图期间已被关闭/销毁，直接向外抛错，绝不复用已归还预热池的视图执行 CDP 截图。
+        if (
+          this.tabs.get(tab.browserTabId) !== tab ||
+          isWebContentsDestroyed(getWebContentsSafe(tab.view))
+        ) {
+          throw captureErr;
+        }
         // macOS 锁屏/后台 Space 或未挂载视图下 `capturePage` 不可用时，临时租用 CDP 降级到 Page.captureScreenshot 保障零中断。
-        let res: { data?: unknown } | null;
+        // 未挂载且无有效布局尺寸的 WebContentsView 必须先临时设置设备视口度量，否则 Chromium 不会触发 BeginMainFrame 导致截图挂起。
+        const needsOffscreenMetrics = !isVisibleAttached;
+        const captureViewportWidth =
+          clipped && clipped.width > 0
+            ? clipped.width
+            : tab.bounds.width > 0
+              ? tab.bounds.width
+              : DEFAULT_OFFSCREEN_CAPTURE_WIDTH;
+        const captureViewportHeight =
+          clipped && clipped.height > 0
+            ? clipped.height
+            : tab.bounds.height > 0
+              ? tab.bounds.height
+              : DEFAULT_OFFSCREEN_CAPTURE_HEIGHT;
+
         const consumerId = `screenshot-${randomBytes(4).toString('hex')}`;
         let acquired = false;
+        let appliedMetricsOverride = false;
         try {
           tab.lease.acquire(consumerId);
           acquired = true;
-          res = (await tab.lease.sendCommand('Page.captureScreenshot', {
+          if (needsOffscreenMetrics) {
+            await tab.lease.sendCommand('Emulation.setDeviceMetricsOverride', {
+              width: captureViewportWidth,
+              height: captureViewportHeight,
+              deviceScaleFactor: 1,
+              mobile: false,
+            });
+            appliedMetricsOverride = true;
+          }
+          const cdpParams: Record<string, unknown> = {
             format: 'png',
             ...(clipped
               ? {
@@ -1702,20 +1910,56 @@ export class WindowManager implements CdpTargetResolver {
                   },
                 }
               : {}),
-          })) as { data?: unknown } | null;
+          };
+          const res = (await tab.lease.sendCommand(
+            'Page.captureScreenshot',
+            cdpParams,
+          )) as { data?: unknown } | null;
+
+          if (res && typeof res.data === 'string' && res.data.length > 0) {
+            let png = Buffer.from(res.data, 'base64');
+            if (shouldVerifyFirstPaint && isLikelyUnpaintedSolidPng(png)) {
+              const retryDelay = Math.min(
+                UNPAINTED_FRAME_RETRY_DELAY_MS,
+                Math.max(0, deadline - Date.now()),
+              );
+              if (retryDelay > 0) {
+                await sleepCancellable(retryDelay, tab.pendingWaitCleanups);
+              }
+              const retryRes = (await tab.lease
+                .sendCommand('Page.captureScreenshot', cdpParams)
+                .catch(() => null)) as { data?: unknown } | null;
+              if (
+                retryRes &&
+                typeof retryRes.data === 'string' &&
+                retryRes.data.length > 0
+              ) {
+                png = Buffer.from(retryRes.data, 'base64');
+              }
+            }
+            const parsedDims = parsePngDimensions(png);
+            tab.needsFirstPaintSync = false;
+            return {
+              png,
+              width:
+                parsedDims?.width ??
+                (fallbackWidth > 0 ? fallbackWidth : captureViewportWidth),
+              height:
+                parsedDims?.height ??
+                (fallbackHeight > 0 ? fallbackHeight : captureViewportHeight),
+            };
+          }
         } catch {
-          res = null;
+          // CDP 兜底失败时落回原始 captureErr，确保调用方拿到明确错误原因
         } finally {
+          if (appliedMetricsOverride && !isWebContentsDestroyed(wc)) {
+            await tab.lease
+              .sendCommand('Emulation.clearDeviceMetricsOverride')
+              .catch(() => undefined);
+          }
           if (acquired) {
             tab.lease.release(consumerId);
           }
-        }
-        if (res && typeof res.data === 'string' && res.data.length > 0) {
-          return {
-            png: Buffer.from(res.data, 'base64'),
-            width: fallbackWidth,
-            height: fallbackHeight,
-          };
         }
         throw captureErr;
       }
@@ -1723,10 +1967,11 @@ export class WindowManager implements CdpTargetResolver {
     throw new Error('capturePage is unavailable on this WebContents');
   }
 
-  /** 截取指定标签页原生 `WebContentsView` 的 PNG 原始字节（可选安全裁剪矩形）。 */
+  /** 截取指定标签页原生 `WebContentsView` 的 PNG 原始字节（可选安全裁剪矩形与超时上限）。 */
   async captureTabScreenshot(
     browserTabId: string,
     rect?: ElectronRectangle,
+    options?: { timeoutMs?: number },
   ): Promise<Buffer> {
     const tab = this.requireTab(browserTabId);
     const clipped = rect
@@ -1736,7 +1981,11 @@ export class WindowManager implements CdpTargetResolver {
           0,
         )
       : undefined;
-    const { png } = await this.captureTabPngWithFallback(tab, clipped);
+    const { png } = await this.captureTabPngWithFallback(
+      tab,
+      clipped,
+      options?.timeoutMs,
+    );
     return png;
   }
 
@@ -1744,9 +1993,9 @@ export class WindowManager implements CdpTargetResolver {
   async captureTabScreenshotResult(
     browserTabId: string,
     rect?: ElectronRectangle,
+    options?: { timeoutMs?: number },
   ): Promise<BrowserScreenshotResult> {
     const tab = this.requireTab(browserTabId);
-    const wc = getWebContentsSafe(tab.view);
     const clipped = rect
       ? (await this.loadInspectScriptModule()).clampCaptureRect(
           rect,
@@ -1757,7 +2006,9 @@ export class WindowManager implements CdpTargetResolver {
     const { png, width, height } = await this.captureTabPngWithFallback(
       tab,
       clipped,
+      options?.timeoutMs,
     );
+    const wc = getWebContentsSafe(tab.view);
     return {
       dataUrl: `data:image/png;base64,${png.toString('base64')}`,
       width,
@@ -2063,6 +2314,7 @@ export class WindowManager implements CdpTargetResolver {
 
     const onStartLoading = () => {
       tab.isLoading = true;
+      tab.needsFirstPaintSync = true;
       tab.loadError = null;
       this.emitTabUpdated(tab);
     };
@@ -2104,6 +2356,7 @@ export class WindowManager implements CdpTargetResolver {
         }
       }
       tab.loadError = null;
+      tab.needsFirstPaintSync = true;
       if (tab.inspectMode || tab.inspectNonce) {
         tab.inspectMode = false;
         tab.inspectNonce = null;
@@ -2321,40 +2574,105 @@ export class WindowManager implements CdpTargetResolver {
   ): Promise<void> {
     const wc = getWebContentsSafe(tab.view);
     if (!wc || isWebContentsDestroyed(wc)) return;
-    const stopState = { stopped: false };
-    let resolveStop: (() => void) | null = null;
-    const onStop = () => {
-      stopState.stopped = true;
-      resolveStop?.();
-    };
-    wc.on('did-stop-loading', onStop);
+
+    tab.needsFirstPaintSync = true;
+    const loadPromise = this.runTrackedLoadUrl(tab, wc, targetUrl);
+    tab.activeLoadPromise = loadPromise;
     try {
-      await wc.loadURL(targetUrl);
-      // Electron 40 下 loadURL() 在 did-finish-load 阶段即可 resolve，此时 did-stop-loading 尚未到达；
-      // 轻等 did-stop-loading 落地后同步 is_loading=false，保证 createTab/navigate 快照状态完全静止。
-      if (
-        !stopState.stopped &&
-        !isWebContentsDestroyed(wc) &&
-        wc.isLoading?.()
-      ) {
-        await new Promise<void>((resolve) => {
-          const timer = setTimeout(() => {
-            resolveStop = null;
-            resolve();
-          }, 1500);
-          resolveStop = () => {
-            clearTimeout(timer);
-            resolveStop = null;
-            resolve();
-          };
-          if (stopState.stopped || !wc.isLoading?.()) {
-            clearTimeout(timer);
-            resolveStop = null;
-            resolve();
+      await loadPromise;
+    } finally {
+      if (tab.activeLoadPromise === loadPromise) {
+        tab.activeLoadPromise = null;
+      }
+    }
+  }
+
+  private async runTrackedLoadUrl(
+    tab: ManagedBrowserTab,
+    wc: ElectronWebContents,
+    targetUrl: string,
+  ): Promise<void> {
+    const loadState = {
+      finishedLoad: false,
+      stoppedLoading: false,
+      failedMainFrame: false,
+    };
+
+    const onFinish = () => {
+      loadState.finishedLoad = true;
+    };
+    const onStop = () => {
+      loadState.stoppedLoading = true;
+    };
+    const onFail = (...args: unknown[]) => {
+      if (isMainFrameFatalLoadFailure(args)) {
+        loadState.failedMainFrame = true;
+      }
+    };
+
+    const detachTracking = () => {
+      tab.pendingWaitCleanups.delete(detachTracking);
+      if (isWebContentsDestroyed(wc)) return;
+      try {
+        wc.removeListener('did-finish-load', onFinish);
+        wc.removeListener('did-stop-loading', onStop);
+        wc.removeListener('did-fail-load', onFail);
+      } catch {
+        // 忽略销毁阶段解绑异常
+      }
+    };
+
+    tab.pendingWaitCleanups.add(detachTracking);
+    wc.on('did-finish-load', onFinish);
+    wc.on('did-stop-loading', onStop);
+    wc.on('did-fail-load', onFail);
+
+    try {
+      try {
+        await wc.loadURL(targetUrl);
+      } catch (err) {
+        if (isErrAborted(err)) {
+          // HTTP 重定向触发的 ERR_ABORTED 不视为错误；若后续重定向导航仍在途，继续等待其落地。
+          if (
+            !loadState.stoppedLoading &&
+            !loadState.failedMainFrame &&
+            !isWebContentsDestroyed(wc) &&
+            isWebContentsLoading(wc)
+          ) {
+            await waitForWebContentsLoadSettle(wc, {
+              timeoutMs: DEFAULT_LOAD_SETTLE_AFTER_COMMIT_MS,
+              alreadyFinishedLoad: loadState.finishedLoad,
+              pendingWaitCleanups: tab.pendingWaitCleanups,
+            });
           }
+          return;
+        }
+        // 网络拒绝（如 ERR_CONNECTION_REFUSED）、超时或 DNS 失败转为结构化 loadError，不向主进程抛未捕获异常。
+        tab.isLoading = false;
+        tab.loadError = {
+          code: extractBrowserLoadErrorCode(err),
+          message: err instanceof Error ? err.message : String(err),
+          url: targetUrl,
+        };
+        this.emitTabUpdated(tab);
+        return;
+      }
+
+      // Electron 40 下 loadURL() 在 did-finish-load 阶段即可 resolve，此时 isLoadingMainFrame() 与 did-stop-loading 可能尚未归零；
+      // 等待加载落地后同步 is_loading=false，保证 createTab/navigate 返回及紧随其后的 screenshot 状态完全静止。
+      if (
+        !loadState.stoppedLoading &&
+        !loadState.failedMainFrame &&
+        !isWebContentsDestroyed(wc) &&
+        isWebContentsLoading(wc)
+      ) {
+        await waitForWebContentsLoadSettle(wc, {
+          timeoutMs: DEFAULT_LOAD_SETTLE_AFTER_COMMIT_MS,
+          alreadyFinishedLoad: loadState.finishedLoad,
+          pendingWaitCleanups: tab.pendingWaitCleanups,
         });
       }
-      if (!isWebContentsDestroyed(wc) && !wc.isLoading?.()) {
+      if (!isWebContentsDestroyed(wc) && !isWebContentsLoading(wc)) {
         tab.isLoading = false;
       }
       if (
@@ -2369,26 +2687,8 @@ export class WindowManager implements CdpTargetResolver {
           // 忽略历史清理异常
         }
       }
-    } catch (err) {
-      if (isErrAborted(err)) {
-        return;
-      }
-      // 网络拒绝（如 ERR_CONNECTION_REFUSED）、超时或 DNS 失败转为结构化 loadError，不向主进程抛未捕获异常。
-      tab.isLoading = false;
-      tab.loadError = {
-        code: extractBrowserLoadErrorCode(err),
-        message: err instanceof Error ? err.message : String(err),
-        url: targetUrl,
-      };
-      this.emitTabUpdated(tab);
     } finally {
-      if (!isWebContentsDestroyed(wc)) {
-        try {
-          wc.removeListener('did-stop-loading', onStop);
-        } catch {
-          // 忽略销毁阶段解绑异常
-        }
-      }
+      detachTracking();
     }
   }
 
@@ -2414,6 +2714,8 @@ export class WindowManager implements CdpTargetResolver {
     tab: ManagedBrowserTab,
     allowRecycle: boolean,
   ): void {
+    this.cancelTabPendingWaits(tab);
+    tab.activeLoadPromise = null;
     const detachListeners = tab.detachWebContentsListeners;
     tab.detachWebContentsListeners = () => undefined;
     detachListeners();
@@ -2457,7 +2759,7 @@ export class WindowManager implements CdpTargetResolver {
       devtools_open: !destroyed && wc ? wc.isDevToolsOpened() : false,
       inspect_mode: tab.inspectMode,
       is_loading:
-        !destroyed && wc ? tab.isLoading || (wc.isLoading?.() ?? false) : false,
+        !destroyed && wc ? tab.isLoading || isWebContentsLoading(wc) : false,
       load_error: tab.loadError ? { ...tab.loadError } : null,
       visible: tab.visible,
       bounds: { ...tab.bounds },

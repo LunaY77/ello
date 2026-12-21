@@ -68,6 +68,7 @@ export interface ElectronWebContents {
   getUserAgent?(): string;
   setUserAgent?(userAgent: string): void;
   isLoading?(): boolean;
+  isLoadingMainFrame?(): boolean;
   canGoBack?(): boolean;
   canGoForward?(): boolean;
   goBack?(): void;

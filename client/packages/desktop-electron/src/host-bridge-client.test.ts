@@ -512,4 +512,125 @@ describe('HostBridgeClient', () => {
     client.dispose();
     await cdpProxy.close();
   });
+
+  it('awaits initial navigation and offscreen CDP metrics before immediate browser.action screenshot after open', async () => {
+    vi.useFakeTimers();
+    const mock = createMockElectronRuntime();
+    const origCreateView = mock.runtime.createWebContentsView.bind(
+      mock.runtime,
+    );
+    const loadGate: { finish: (() => void) | null } = { finish: null };
+    mock.runtime.createWebContentsView = (opts) => {
+      const view = origCreateView(opts);
+      const created = mock.createdViews.at(-1)?.webContents;
+      if (created) {
+        created.setLoadUrlHandler((url) => {
+          created.pushHistoryUrl(url);
+          created.setTitle('Canvas Fixture');
+          // Simulate Electron 40 resolving loadURL while main frame is still loading
+          created.setLoadingState({ loading: true, mainFrame: true });
+          loadGate.finish = () => {
+            created.emit('did-finish-load');
+            created.emit('did-stop-loading');
+          };
+          return Promise.resolve();
+        });
+        created.capturePage = () =>
+          Promise.resolve({
+            toPNG: () => Buffer.alloc(0),
+            getSize: () => ({ width: 0, height: 0 }),
+          });
+        created.mockDebugger.setCommandResponder((method) => {
+          if (method === 'Page.captureScreenshot') {
+            return {
+              data: Buffer.from('rendered-canvas-png').toString('base64'),
+            };
+          }
+          return {};
+        });
+      }
+      return view;
+    };
+
+    const windowManager = new WindowManager(mock.runtime);
+    await windowManager.createMainWindow({ appUrl: 'http://127.0.0.1:4198' });
+    const cdpProxy = new CdpWsProxy(windowManager);
+    await cdpProxy.start();
+
+    const sockets: FakeWebSocket[] = [];
+    const client = new HostBridgeClient({
+      bridgeUrl: 'ws://127.0.0.1:18421/v1/hosts/bridge',
+      ticket: 't',
+      hostId: 'desktop_darwin',
+      autoReconnect: false,
+      windowManager,
+      cdpProxy,
+      lookupTabUrl: (tabId) =>
+        Promise.resolve(
+          tabId === 'btab_open_shot'
+            ? 'http://127.0.0.1:9999/canvas.html'
+            : null,
+        ),
+      webSocketFactory: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+    });
+    client.connect();
+    const ws = sockets[0];
+    ws?.simulateOpen();
+
+    ws?.simulateMessage({
+      jsonrpc: '2.0',
+      id: 'srv-open-immediate-shot',
+      method: 'browser.action',
+      params: {
+        browser_tab_id: 'btab_open_shot',
+        profile_id: 'default',
+        action: 'screenshot',
+      },
+    });
+    await vi.advanceTimersByTimeAsync(0);
+
+    // Screenshot MUST NOT complete until main-frame loading finishes
+    const beforeLoadResp = ws?.sent
+      .map((raw) => JSON.parse(raw) as { id?: string })
+      .find((frame) => frame.id === 'srv-open-immediate-shot');
+    expect(beforeLoadResp).toBeUndefined();
+
+    loadGate.finish?.();
+    await vi.advanceTimersByTimeAsync(0);
+
+    const shotResp = ws?.sent
+      .map(
+        (raw) =>
+          JSON.parse(raw) as {
+            id?: string;
+            result?: {
+              ok: boolean;
+              output: string;
+              url: string;
+              title: string;
+            };
+          },
+      )
+      .find((frame) => frame.id === 'srv-open-immediate-shot');
+    expect(shotResp?.result).toMatchObject({
+      ok: true,
+      url: 'http://127.0.0.1:9999/canvas.html',
+      title: 'Canvas Fixture',
+      output: `data:image/png;base64,${Buffer.from('rendered-canvas-png').toString('base64')}`,
+    });
+
+    const tabWc = mock.createdViews[0]?.webContents;
+    expect(tabWc?.mockDebugger.commands.map((c) => c.method)).toEqual([
+      'Emulation.setDeviceMetricsOverride',
+      'Page.captureScreenshot',
+      'Emulation.clearDeviceMetricsOverride',
+    ]);
+
+    client.dispose();
+    await cdpProxy.close();
+  });
 });
