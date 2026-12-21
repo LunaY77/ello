@@ -519,6 +519,24 @@ describe('ItemDetailView unified Needs you & timeline interactions', () => {
         size_bytes: 68,
         data_base64: tinyPngB64,
       },
+      {
+        item_id: item.id,
+        filename: 'same-origin-shot.png',
+        uri: `/v1/items/${item.id}/attachments/same-origin-shot.png`,
+        content_type: 'image/png',
+        size_bytes: 68,
+        data_base64: tinyPngB64,
+      },
+    ];
+    backend.workItemAttachments['witem_other_999'] = [
+      {
+        item_id: 'witem_other_999',
+        filename: 'cross-item-secret.png',
+        uri: '/v1/items/witem_other_999/attachments/cross-item-secret.png',
+        content_type: 'image/png',
+        size_bytes: 68,
+        data_base64: tinyPngB64,
+      },
     ];
     const commentWithAttachments: WorkItemCommentView = {
       id: 'wicmt_att_366',
@@ -529,6 +547,9 @@ describe('ItemDetailView unified Needs you & timeline interactions', () => {
       attachments: [
         'b8b7a5e9-uat-thumb.png',
         `/v1/items/${item.id}/attachments/full-path-shot.png`,
+        `http://127.0.0.1:8765/v1/items/${item.id}/attachments/same-origin-shot.png`,
+        '/v1/items/witem_other_999/attachments/cross-item-secret.png',
+        `https://evil.example/v1/items/${item.id}/attachments/evil-origin.png`,
         '../escape.png',
         'javascript:alert(1)',
       ],
@@ -556,19 +577,29 @@ describe('ItemDetailView unified Needs you & timeline interactions', () => {
     const fullThumbBtn = await screen.findByTestId(
       'comment-attachment-image-full-path-shot.png',
     );
+    const sameOriginThumbBtn = await screen.findByTestId(
+      'comment-attachment-image-same-origin-shot.png',
+    );
     expect(bareThumbBtn.className).toContain('size-14');
     expect(fullThumbBtn.className).toContain('size-14');
+    expect(sameOriginThumbBtn.className).toContain('size-14');
     expect(
       within(bareThumbBtn).getByRole('img', { name: 'b8b7a5e9-uat-thumb.png' }),
     ).toHaveAttribute('src', `data:image/png;base64,${tinyPngB64}`);
 
-    // Unsafe traversal and script schemes are rejected fail-closed.
-    expect(
-      screen.queryByTestId('comment-attachment-image-escape.png'),
-    ).toBeNull();
-    expect(
-      screen.queryByTestId('comment-attachment-file-escape.png'),
-    ).toBeNull();
+    // Unsafe traversal, script schemes, cross-item paths, and cross-origin URLs are rejected fail-closed.
+    for (const blocked of [
+      'escape.png',
+      'cross-item-secret.png',
+      'evil-origin.png',
+    ]) {
+      expect(
+        screen.queryByTestId(`comment-attachment-image-${blocked}`),
+      ).toBeNull();
+      expect(
+        screen.queryByTestId(`comment-attachment-file-${blocked}`),
+      ).toBeNull();
+    }
 
     // Clicking the 56x56 thumbnail opens ImageLightboxModal preview.
     await user.click(bareThumbBtn);

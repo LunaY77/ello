@@ -156,6 +156,23 @@ func (m *cdpHeadlessManager) closeAll(ctx context.Context) error {
 	return firstErr
 }
 
+// hasNonBlankSession reports whether profileDir currently holds a live native
+// headless Chromium session already navigated away from about:blank.
+func (m *cdpHeadlessManager) hasNonBlankSession(profileDir string) bool {
+	if m == nil || strings.TrimSpace(profileDir) == "" {
+		return false
+	}
+	clean := filepath.Clean(profileDir)
+	m.mu.Lock()
+	sess := m.sessions[clean]
+	m.mu.Unlock()
+	if sess == nil || sess.isDead() {
+		return false
+	}
+	lastURL, _ := sess.cachedPageMeta()
+	return !isBlankPageURL(lastURL)
+}
+
 // dropSession removes target from m.sessions only if it is still the active
 // entry for profileDir, then closes target outside m.mu.
 func (m *cdpHeadlessManager) dropSession(ctx context.Context, profileDir string, target *cdpSession) {

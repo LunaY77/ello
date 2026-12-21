@@ -41,7 +41,7 @@ func (h *Handler) HandleInternalBrowser(ctx context.Context, c *app.RequestConte
 		return
 	}
 	scope, ok := resolveInternalCallerScope(ctx, c)
-	if !ok {
+	if !ok || strings.TrimSpace(scope.BotID) == "" {
 		pack.Error(c, errno.Unauthorized.WithMessage("Missing or invalid internal run token scope."))
 		return
 	}
@@ -182,6 +182,10 @@ func (h *Handler) internalOpen(ctx context.Context, c *app.RequestContext, scope
 	computerTarget := req.ComputerTarget
 	if (computerTarget == nil || strings.TrimSpace(*computerTarget) == "") && h.resolveInternalExecCtx != nil {
 		computerTarget = h.resolveInternalExecCtx(ctx, scope).ComputerTarget
+	}
+	openExecCtx := h.buildInternalExecCtx(ctx, scope, computerTarget, req.GetIsBackgroundWorkflow(), req.PreferredHostId)
+	if err := h.browser.CheckOpenURLPolicy(ctx, req.GetUrl(), openExecCtx); err != nil {
+		return nil, err
 	}
 	sessionID := scope.SessionID
 	return h.browser.CreateTab(ctx, browser.CreateTabInput{
@@ -479,7 +483,9 @@ func (h *Handler) buildInternalExecCtx(
 	sessionID := scope.SessionID
 	runID := scope.RunID
 	execCtx := browser.ExecutionContext{
-		BotID:                scope.BotID,
+		BotID: scope.BotID,
+		// Security invariant: internal Agent bridge requests NEVER obtain host control privileges.
+		HostControl:          false,
 		SessionID:            &sessionID,
 		RunID:                &runID,
 		ComputerTarget:       computerTarget,

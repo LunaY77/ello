@@ -2065,62 +2065,10 @@ func TestL1Issue355BrowserHandoffCLIAndWorkbenchLeases(t *testing.T) {
 		t.Fatalf("write models.json: %v", err)
 	}
 
-	extraEnv := map[string]string{"ELLO_DISABLE_LIVE_HARNESS_PROBE": "1"}
-	for _, envKey := range []string{"ELLO_HEADLESS_BROWSER_BIN", "ELLO_CHROME_BIN"} {
-		if v := strings.TrimSpace(os.Getenv(envKey)); v != "" {
-			extraEnv[envKey] = v
-		}
-	}
-	if runtime.GOOS == "windows" {
-		// Pre-create isolated AppData directories so Windows Chromium Crashpad/profile
-		// init succeeds without reading or writing the host user's profile directories.
-		localAppData := filepath.Join(homeDir, "AppData", "Local")
-		roamingAppData := filepath.Join(homeDir, "AppData", "Roaming")
-		if err := os.MkdirAll(localAppData, 0o700); err != nil {
-			t.Fatalf("mkdir isolated AppData/Local: %v", err)
-		}
-		if err := os.MkdirAll(roamingAppData, 0o700); err != nil {
-			t.Fatalf("mkdir isolated AppData/Roaming: %v", err)
-		}
-		// Preserve Windows browser-discovery and Winsock/Crashpad system env vars
-		// that minimalSystemEnv strips, while keeping USERPROFILE/LOCALAPPDATA
-		// isolated inside homeDir.
-		for _, envKey := range []string{
-			"ProgramFiles",
-			"ProgramFiles(x86)",
-			"CommonProgramFiles",
-			"ProgramData",
-			"CHROMEWEBDRIVER",
-			"EDGEWEBDRIVER",
-			"SystemRoot",
-			"WINDIR",
-			"TEMP",
-			"TMP",
-			"HOMEDRIVE",
-			"HOMEPATH",
-		} {
-			if v := strings.TrimSpace(os.Getenv(envKey)); v != "" {
-				extraEnv[envKey] = v
-			}
-		}
-		extraEnv["USERPROFILE"] = homeDir
-		extraEnv["LOCALAPPDATA"] = localAppData
-		extraEnv["APPDATA"] = roamingAppData
-		// If the host browser is installed exclusively under the user's host
-		// LOCALAPPDATA (per-user Chrome install), forward its exact binary path so
-		// isolated LOCALAPPDATA does not hide it while keeping host data untouched.
-		if hostLocal := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); hostLocal != "" &&
-			chromeBin != "" &&
-			extraEnv["ELLO_HEADLESS_BROWSER_BIN"] == "" &&
-			strings.HasPrefix(strings.ToLower(chromeBin), strings.ToLower(hostLocal)) {
-			extraEnv["ELLO_HEADLESS_BROWSER_BIN"] = chromeBin
-		}
-	}
-
 	srv := startLiveServer(t, liveServerOpts{
 		HomeDir:  homeDir,
 		ElloHome: elloHome,
-		ExtraEnv: extraEnv,
+		ExtraEnv: buildL1HeadlessBrowserExtraEnv(t, homeDir, chromeBin),
 	})
 
 	// Seed a global browser profile so headless browser open auto-resolves cleanly.
@@ -2566,16 +2514,10 @@ ctx.fillRect(40, 40, 240, 120);
 		t.Fatalf("write models.json: %v", err)
 	}
 
-	extraEnv := map[string]string{
-		"ELLO_DISABLE_LIVE_HARNESS_PROBE": "1",
-	}
-	if chromeBin != "" {
-		extraEnv["ELLO_HEADLESS_BROWSER_BIN"] = chromeBin
-	}
 	srv := startLiveServer(t, liveServerOpts{
 		HomeDir:  homeDir,
 		ElloHome: elloHome,
-		ExtraEnv: extraEnv,
+		ExtraEnv: buildL1HeadlessBrowserExtraEnv(t, homeDir, chromeBin),
 	})
 
 	// 1. Create bot + work item and run scoped Agent CLI flow (browser open --url -> direct screenshot & snapshot + 3x repeated ello ask).
@@ -2747,4 +2689,54 @@ ctx.fillRect(40, 40, 240, 120);
 	}
 
 	t.Logf("L1 browser open initial nav + host public action/batch + ask activity dedup passed: server_pid=%d has_chrome=%v work_item=%s needs_you_activities=%d", srv.PID, hasChrome, createdWI.ID, needsYouActivities)
+}
+
+// buildL1HeadlessBrowserExtraEnv builds the isolated server ExtraEnv shared by
+// headless Chromium/Edge L1 tests across macOS, Linux, and Windows. On Windows
+// it pre-creates isolated AppData/{Local,Roaming} directories inside homeDir
+// and preserves browser-discovery and Winsock/Crashpad system env vars stripped
+// by minimalSystemEnv without reading or writing the host user's profile.
+func buildL1HeadlessBrowserExtraEnv(t *testing.T, homeDir, chromeBin string) map[string]string {
+	t.Helper()
+	extraEnv := map[string]string{"ELLO_DISABLE_LIVE_HARNESS_PROBE": "1"}
+	for _, envKey := range []string{"ELLO_HEADLESS_BROWSER_BIN", "ELLO_CHROME_BIN"} {
+		if v := strings.TrimSpace(os.Getenv(envKey)); v != "" {
+			extraEnv[envKey] = v
+		}
+	}
+	if chromeBin != "" && extraEnv["ELLO_HEADLESS_BROWSER_BIN"] == "" {
+		extraEnv["ELLO_HEADLESS_BROWSER_BIN"] = chromeBin
+	}
+	if runtime.GOOS == "windows" {
+		localAppData := filepath.Join(homeDir, "AppData", "Local")
+		roamingAppData := filepath.Join(homeDir, "AppData", "Roaming")
+		if err := os.MkdirAll(localAppData, 0o700); err != nil {
+			t.Fatalf("mkdir isolated AppData/Local: %v", err)
+		}
+		if err := os.MkdirAll(roamingAppData, 0o700); err != nil {
+			t.Fatalf("mkdir isolated AppData/Roaming: %v", err)
+		}
+		for _, envKey := range []string{
+			"ProgramFiles",
+			"ProgramFiles(x86)",
+			"CommonProgramFiles",
+			"ProgramData",
+			"CHROMEWEBDRIVER",
+			"EDGEWEBDRIVER",
+			"SystemRoot",
+			"WINDIR",
+			"TEMP",
+			"TMP",
+			"HOMEDRIVE",
+			"HOMEPATH",
+		} {
+			if v := strings.TrimSpace(os.Getenv(envKey)); v != "" {
+				extraEnv[envKey] = v
+			}
+		}
+		extraEnv["USERPROFILE"] = homeDir
+		extraEnv["LOCALAPPDATA"] = localAppData
+		extraEnv["APPDATA"] = roamingAppData
+	}
+	return extraEnv
 }

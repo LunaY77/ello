@@ -670,28 +670,61 @@ export interface NormalizedWorkItemAttachmentRef {
   uri: string;
 }
 
+function resolveAllowedAttachmentOrigin(
+  allowedOrigin?: string | null,
+): string | null {
+  if (typeof allowedOrigin === 'string' && allowedOrigin.trim() !== '') {
+    try {
+      const parsed = new URL(allowedOrigin.trim());
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        return parsed.origin;
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
+  if (typeof window !== 'undefined') {
+    const { protocol, origin } = window.location;
+    if ((protocol === 'http:' || protocol === 'https:') && origin !== 'null') {
+      return origin;
+    }
+  }
+  return null;
+}
+
 /**
  * 将工作项评论中落库的附件引用统一解析为规范 `{ itemId, filename, uri }`：
  * - 兼容规范路径 `/v1/items/{id}/attachments/{name}`（含可选查询串）；
  * - 兼容裸文件名（如 `b8b7a5e9-uat-thumb.png`）与相对 `attachments/{name}`（回退绑定当前 `fallbackItemId`）；
- * - 兼容同服务端完整 HTTP(S) 附件 URL；
- * - 拒绝路径穿越（`..` / 反斜杠）及非安全 scheme，防止跨项越权。
+ * - 兼容同服务端完整 HTTP(S) 附件 URL（校验与 `allowedOrigin` 同源）；
+ * - 当 `fallbackItemId` 非空时强制校验 `parsed.itemId === fallbackItemId`，并拒绝路径穿越（`..` / 反斜杠）及非安全 scheme，防止跨项越权。
  */
 export function normalizeWorkItemAttachmentRef(
   raw: string,
   fallbackItemId?: string | null,
+  allowedOrigin?: string | null,
 ): NormalizedWorkItemAttachmentRef | null {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
   if (!trimmed) return null;
 
+  const expectedItemId =
+    typeof fallbackItemId === 'string' ? fallbackItemId.trim() : '';
+
   let candidatePath = trimmed;
   if (/^https?:\/\//i.test(trimmed)) {
+    let parsedUrl: URL;
     try {
-      candidatePath = new URL(trimmed).pathname;
+      parsedUrl = new URL(trimmed);
     } catch {
       return null;
     }
+    const expectedOrigin = resolveAllowedAttachmentOrigin(allowedOrigin);
+    if (!expectedOrigin || parsedUrl.origin !== expectedOrigin) {
+      return null;
+    }
+    candidatePath = parsedUrl.pathname;
   } else if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) {
     // Reject non-HTTP schemes such as javascript:, data:, file:, vbscript:.
     return null;
@@ -707,6 +740,9 @@ export function normalizeWorkItemAttachmentRef(
     : candidatePath;
   const parsed = parseWorkItemAttachmentUri(normalizedSlash);
   if (parsed) {
+    if (expectedItemId && parsed.itemId !== expectedItemId) {
+      return null;
+    }
     return {
       itemId: parsed.itemId,
       filename: parsed.filename,
@@ -714,9 +750,7 @@ export function normalizeWorkItemAttachmentRef(
     };
   }
 
-  const itemId =
-    typeof fallbackItemId === 'string' ? fallbackItemId.trim() : '';
-  if (!isSafeAttachmentSegment(itemId)) return null;
+  if (!isSafeAttachmentSegment(expectedItemId)) return null;
 
   const bareName = candidatePath.replace(/^\/?attachments\//, '');
   let decodedName: string;
@@ -728,9 +762,9 @@ export function normalizeWorkItemAttachmentRef(
   if (!isSafeAttachmentSegment(decodedName)) return null;
 
   return {
-    itemId,
+    itemId: expectedItemId,
     filename: decodedName,
-    uri: `/v1/items/${encodeURIComponent(itemId)}/attachments/${encodeURIComponent(decodedName)}`,
+    uri: `/v1/items/${encodeURIComponent(expectedItemId)}/attachments/${encodeURIComponent(decodedName)}`,
   };
 }
 

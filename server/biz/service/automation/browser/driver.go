@@ -329,6 +329,13 @@ func (d *HeadlessDriver) shouldUseNativeCDP(cdpWSURL, profileDir string) bool {
 	return err != nil
 }
 
+func (d *HeadlessDriver) needsInitialCDPNav(profileDir string) bool {
+	if d == nil || !d.shouldUseNativeCDP("", profileDir) {
+		return false
+	}
+	return !d.cdp.hasNonBlankSession(profileDir)
+}
+
 // ReleaseProfileDir closes any persistent native headless Chromium process
 // attached to profileDir.
 func (d *HeadlessDriver) ReleaseProfileDir(profileDir string) {
@@ -1430,6 +1437,32 @@ func (p *HeadlessBrowserPool) ProfileDirFor(profileID string) (string, error) {
 		return "", err
 	}
 	return filepath.Join(p.profilesRoot, safeID), nil
+}
+
+// usesNativeCDP reports whether profileID executes on the built-in headless
+// Chromium CDP backend (which supports automatic initial tab URL navigation).
+func (p *HeadlessBrowserPool) usesNativeCDP(profileID string) bool {
+	if p == nil || p.driver == nil {
+		return false
+	}
+	dir, err := p.ProfileDirFor(profileID)
+	if err != nil {
+		return false
+	}
+	return p.driver.shouldUseNativeCDP("", dir)
+}
+
+// needsInitialCDPNav reports whether profileID's native headless CDP session
+// is not yet running or is still positioned at about:blank.
+func (p *HeadlessBrowserPool) needsInitialCDPNav(profileID string) bool {
+	if p == nil || p.driver == nil {
+		return false
+	}
+	dir, err := p.ProfileDirFor(profileID)
+	if err != nil {
+		return false
+	}
+	return p.driver.needsInitialCDPNav(dir)
 }
 
 // ExecuteAction runs a single headless action serialized per profileID.

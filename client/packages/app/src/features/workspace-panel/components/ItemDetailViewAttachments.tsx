@@ -315,10 +315,12 @@ export function CommentAttachmentsList({
   itemId?: string;
   attachments?: readonly string[];
 }) {
+  const shell = useShell();
+  const allowedOrigin = shell?.api.baseUrl;
   const seen = new Set<string>();
   const resolved: NormalizedWorkItemAttachmentRef[] = [];
   for (const raw of attachments ?? []) {
-    const entry = normalizeWorkItemAttachmentRef(raw, itemId);
+    const entry = normalizeWorkItemAttachmentRef(raw, itemId, allowedOrigin);
     if (!entry || seen.has(entry.uri)) continue;
     seen.add(entry.uri);
     resolved.push(entry);

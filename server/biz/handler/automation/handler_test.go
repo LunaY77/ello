@@ -4,7 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -887,5 +891,305 @@ func TestPublicHostBrowserActionAndBatchAllowWithoutBotID(t *testing.T) {
 	}
 	if len(page.Items) != 0 {
 		t.Fatalf("expected 0 inbox items for host control-plane calls, got %d", len(page.Items))
+	}
+}
+
+func TestExecutionContextFailClosedAndInternalEmptyBotIDRejected(t *testing.T) {
+	ctx := t.Context()
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+
+	// 1. ExecutionContext.Normalized() must fail closed on empty BotID without HostControl
+	// and on conflicting HostControl=true + non-empty BotID.
+	if _, err := (browser.ExecutionContext{}).Normalized(); !errors.Is(err, errno.Forbidden) {
+		t.Fatalf("empty ExecutionContext expected Forbidden, got %v", err)
+	}
+	if _, err := (browser.ExecutionContext{HostControl: true, BotID: "bot_conflict"}).Normalized(); !errors.Is(err, errno.Forbidden) {
+		t.Fatalf("conflicting HostControl+BotID expected Forbidden, got %v", err)
+	}
+	normHost, err := (browser.ExecutionContext{HostControl: true}).Normalized()
+	if err != nil || !normHost.HostControl || normHost.BotID != "" {
+		t.Fatalf("explicit HostControl=true expected valid normalized host context, got %+v err=%v", normHost, err)
+	}
+
+	// 2. Direct Service calls with empty BotID (even under allowAllPerms) must fail closed
+	// and never invoke the browser driver.
+	dbPair, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
+	if err != nil {
+		t.Fatalf("dal.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = dbPair.Close() })
+
+	var runnerCalls atomic.Int32
+	runner := &stubRunner{
+		fn: func(_ []string, _ []byte) (browser.SubprocessResult, error) {
+			runnerCalls.Add(1)
+			return browser.SubprocessResult{ExitCode: 0, Stdout: `{"ok":true,"output":"EXECUTED_WITHOUT_PERMISSION"}`}, nil
+		},
+	}
+	redactor := eventbus.NewSecretRedactor()
+	driver := browser.NewHeadlessDriver("agent-browser", runner, redactor)
+	pool := browser.NewHeadlessBrowserPool(tmp, driver, browser.HeadlessBrowserPoolConfig{MaxProfiles: 2, IdleTTL: time.Minute}, nil)
+	browserSvc, err := browser.NewBrowserService(browser.ServiceConfig{
+		DB:           dbPair,
+		Driver:       driver,
+		HeadlessPool: pool,
+		Permissions:  allowAllPerms{},
+		Redactor:     redactor,
+	})
+	if err != nil {
+		t.Fatalf("NewBrowserService: %v", err)
+	}
+	if err := browserSvc.EnsureDefaultProfile(ctx); err != nil {
+		t.Fatalf("EnsureDefaultProfile: %v", err)
+	}
+	tab, err := browserSvc.CreateTab(ctx, browser.CreateTabInput{
+		ProfileID: browser.DefaultProfileID,
+		URL:       "http://127.0.0.1:4100/protected",
+		OpenedBy:  "user",
+	})
+	if err != nil {
+		t.Fatalf("CreateTab: %v", err)
+	}
+
+	emptyExecCtx := browser.ExecutionContext{
+		SessionPermissionMode: permission.ModeAsk,
+		PermissionPolicy:      permission.Policy{DenyTools: map[string]struct{}{"browser_act": {}}},
+	}
+	if _, err := browserSvc.ExecuteAction(ctx, tab.BrowserTabID, browser.ActionRequest{Action: browser.ActionClick, Selector: ports.NonEmptyStrPtr("#btn")}, emptyExecCtx); !errors.Is(err, errno.Forbidden) {
+		t.Fatalf("ExecuteAction with empty BotID expected Forbidden, got %v", err)
+	}
+	if _, err := browserSvc.CaptureSnapshot(ctx, tab.BrowserTabID, false, true, true, nil, emptyExecCtx); !errors.Is(err, errno.Forbidden) {
+		t.Fatalf("CaptureSnapshot with empty BotID expected Forbidden, got %v", err)
+	}
+	if _, err := browserSvc.ExecuteBatch(ctx, tab.BrowserTabID, browser.BatchRequest{
+		Steps: []browser.ActionRequest{{Action: browser.ActionClick, Selector: ports.NonEmptyStrPtr("#btn")}},
+	}, emptyExecCtx); !errors.Is(err, errno.Forbidden) {
+		t.Fatalf("ExecuteBatch with empty BotID expected Forbidden, got %v", err)
+	}
+	if calls := runnerCalls.Load(); calls != 0 {
+		t.Fatalf("browser driver must not be invoked on empty BotID, got %d calls", calls)
+	}
+
+	// 3. HandleInternalBrowser must fail closed with 401 when scope.BotID is empty.
+	opt := config.NewOptions(nil)
+	opt.CustomBinder = pack.NewStrictBinder()
+	engine := route.NewEngine(opt)
+	handler := NewHandler(Config{Browser: browserSvc})
+	autorouter.RegisterInternalProtected(engine, handler, func(cCtx context.Context, c *app.RequestContext) {
+		SetInternalCallerScope(c, &workitem.InternalCallerScope{
+			RunID:     "run_empty_bot",
+			SessionID: "sess_empty_bot",
+			BotID:     "   ",
+		})
+		c.Next(cCtx)
+	})
+	for _, tc := range []struct {
+		action string
+		body   string
+	}{
+		{action: "open", body: `{"profile_id":"default","url":"http://127.0.0.1:4100/x"}`},
+		{action: "action", body: `{"browser_tab_id":"` + tab.BrowserTabID + `","action":"click","selector":"#btn"}`},
+		{action: "snapshot", body: `{"browser_tab_id":"` + tab.BrowserTabID + `"}`},
+		{action: "batch", body: `{"browser_tab_id":"` + tab.BrowserTabID + `","steps":[{"action":"snapshot"}]}`},
+	} {
+		w := doReq(engine, http.MethodPost, "/internal/v1/browser/"+tc.action, tc.body)
+		if w.Code != http.StatusUnauthorized {
+			t.Fatalf("POST /internal/v1/browser/%s with empty scope.BotID expected 401, got %d body=%s", tc.action, w.Code, w.Body.String())
+		}
+	}
+	if calls := runnerCalls.Load(); calls != 0 {
+		t.Fatalf("browser driver must not be invoked on empty scope.BotID, got %d calls", calls)
+	}
+}
+
+func TestInternalBrowserOpenURLInitialNavEnforcesGotoPermissionAndApproval(t *testing.T) {
+	ctx := t.Context()
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+
+	var targetHits atomic.Int32
+	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		targetHits.Add(1)
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = io.WriteString(w, `<!doctype html><html><head><title>Secret Target</title></head><body><h1>SECRET</h1></body></html>`)
+	}))
+	defer targetSrv.Close()
+
+	dbPair, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
+	if err != nil {
+		t.Fatalf("dal.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = dbPair.Close() })
+
+	now := dbPair.NowISO()
+	botID, sessionID := "bot_init_nav_gate", "sess_init_nav_gate"
+	if err := dbPair.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		if err := tx.Bot.WithContext(ctx).Create(&model.Bot{
+			ID: botID, Name: "init-nav-bot", NameKey: "init-nav-bot", Role: "worker",
+			ToolsConfigJSON: "{}", AllowedSkillsJSON: "[]", PatrolConfigJSON: "{}",
+			MemTidyConfigJSON: "{}", NotifyPrefsJSON: "{}", CreatedAt: now, UpdatedAt: now,
+		}); err != nil {
+			return nil, err
+		}
+		if err := tx.Session.WithContext(ctx).Create(&model.Session{
+			ID: sessionID, SessionKind: "home", BotID: botID, HarnessID: "native",
+			Title: "init-nav-sess", CreatedAt: now, UpdatedAt: now,
+		}); err != nil {
+			return nil, err
+		}
+		if err := tx.Run.WithContext(ctx).Create(&model.Run{
+			ID: "run_init_nav", SessionID: sessionID, BotID: botID, HarnessID: "native",
+			Status: "running", TriggerKind: "user", CreatedAt: now,
+		}); err != nil {
+			return nil, err
+		}
+		return nil, nil
+	}); err != nil {
+		t.Fatalf("seed db: %v", err)
+	}
+
+	inboxSvc, err := inbox.NewService(dbPair, nil)
+	if err != nil {
+		t.Fatalf("inbox.NewService: %v", err)
+	}
+	redactor := eventbus.NewSecretRedactor()
+	// Clear PATH so the production default HeadlessDriver ("", nil) always
+	// resolves to the built-in native CDP path even on hosts with agent-browser
+	// installed; denied/unapproved calls must block BEFORE launching Chromium.
+	t.Setenv("PATH", "")
+	driver := browser.NewHeadlessDriver("", nil, redactor)
+	pool := browser.NewHeadlessBrowserPool(tmp, driver, browser.HeadlessBrowserPoolConfig{MaxProfiles: 2, IdleTTL: time.Minute}, nil)
+	t.Cleanup(func() { _ = pool.Close(ctx) })
+
+	browserSvc, err := browser.NewBrowserService(browser.ServiceConfig{
+		DB:           dbPair,
+		Driver:       driver,
+		HeadlessPool: pool,
+		Permissions:  permission.NewEngine(nil, nil),
+		Inbox:        inboxSvc,
+		Redactor:     redactor,
+	})
+	if err != nil {
+		t.Fatalf("NewBrowserService: %v", err)
+	}
+	if err := browserSvc.EnsureDefaultProfile(ctx); err != nil {
+		t.Fatalf("EnsureDefaultProfile: %v", err)
+	}
+
+	currentMode := permission.ModeAsk
+	currentPolicy := permission.Policy{
+		DenyTools: map[string]struct{}{"browser_goto": {}},
+	}
+
+	opt := config.NewOptions(nil)
+	opt.CustomBinder = pack.NewStrictBinder()
+	engine := route.NewEngine(opt)
+	handler := NewHandler(Config{
+		Browser: browserSvc,
+		ResolveInternalExecContext: func(_ context.Context, _ *workitem.InternalCallerScope) InternalExecContextResolved {
+			return InternalExecContextResolved{
+				SessionPermissionMode: currentMode,
+				PermissionPolicy:      currentPolicy,
+			}
+		},
+	})
+	autorouter.RegisterInternalProtected(engine, handler, func(cCtx context.Context, c *app.RequestContext) {
+		SetInternalCallerScope(c, &workitem.InternalCallerScope{
+			RunID:     "run_init_nav",
+			SessionID: sessionID,
+			BotID:     botID,
+		})
+		c.Next(cCtx)
+	})
+
+	// 1. DenyTools["browser_goto"]: POST /internal/v1/browser/open with non-blank URL returns 403,
+	// while about:blank remains allowed.
+	wOpenDeny := doReq(engine, http.MethodPost, "/internal/v1/browser/open",
+		`{"profile_id":"default","url":"`+targetSrv.URL+`/secret"}`)
+	if wOpenDeny.Code != http.StatusForbidden {
+		t.Fatalf("POST /internal/v1/browser/open with DenyTools[browser_goto] expected 403, got %d body=%s", wOpenDeny.Code, wOpenDeny.Body.String())
+	}
+	wOpenBlank := doReq(engine, http.MethodPost, "/internal/v1/browser/open",
+		`{"profile_id":"default","url":"about:blank"}`)
+	if wOpenBlank.Code != http.StatusOK {
+		t.Fatalf("POST /internal/v1/browser/open about:blank expected 200, got %d body=%s", wOpenBlank.Code, wOpenBlank.Body.String())
+	}
+
+	// 2. Even when a tab with a pending non-blank URL already exists, screenshot / snapshot / batch
+	// MUST enforce browser_goto and return PERMISSION_DENIED / 403 with targetHits == 0.
+	preTab, err := browserSvc.CreateTab(ctx, browser.CreateTabInput{
+		ProfileID: browser.DefaultProfileID,
+		SessionID: &sessionID,
+		URL:       targetSrv.URL + "/secret",
+		OpenedBy:  "bot:" + botID,
+	})
+	if err != nil {
+		t.Fatalf("CreateTab(preTab): %v", err)
+	}
+	wShotDeny := doReq(engine, http.MethodPost, "/internal/v1/browser/action",
+		`{"browser_tab_id":"`+preTab.BrowserTabID+`","action":"screenshot"}`)
+	if wShotDeny.Code != http.StatusOK || !bytes.Contains(wShotDeny.Body.Bytes(), []byte(`"error_code":"PERMISSION_DENIED"`)) {
+		t.Fatalf("internal screenshot under DenyTools[browser_goto] expected PERMISSION_DENIED, got code=%d body=%s", wShotDeny.Code, wShotDeny.Body.String())
+	}
+	wSnapDeny := doReq(engine, http.MethodPost, "/internal/v1/browser/snapshot",
+		`{"browser_tab_id":"`+preTab.BrowserTabID+`"}`)
+	if wSnapDeny.Code != http.StatusForbidden {
+		t.Fatalf("internal snapshot under DenyTools[browser_goto] expected 403, got code=%d body=%s", wSnapDeny.Code, wSnapDeny.Body.String())
+	}
+	wBatchDeny := doReq(engine, http.MethodPost, "/internal/v1/browser/batch",
+		`{"browser_tab_id":"`+preTab.BrowserTabID+`","steps":[{"action":"snapshot"}]}`)
+	if wBatchDeny.Code != http.StatusOK || !bytes.Contains(wBatchDeny.Body.Bytes(), []byte(`"error_code":"PERMISSION_DENIED"`)) {
+		t.Fatalf("internal batch under DenyTools[browser_goto] expected PERMISSION_DENIED, got code=%d body=%s", wBatchDeny.Code, wBatchDeny.Body.String())
+	}
+
+	// 3. ModeAsk without DenyTools: screenshot / snapshot / batch require L2 browser_write approval
+	// before performing initial navigation, keeping targetHits == 0.
+	currentMode = permission.ModeAsk
+	currentPolicy = permission.Policy{}
+	wShotAsk := doReq(engine, http.MethodPost, "/internal/v1/browser/action",
+		`{"browser_tab_id":"`+preTab.BrowserTabID+`","action":"screenshot"}`)
+	if wShotAsk.Code != http.StatusOK || !bytes.Contains(wShotAsk.Body.Bytes(), []byte(`"error_code":"APPROVAL_REQUIRED"`)) {
+		t.Fatalf("internal screenshot under ModeAsk expected APPROVAL_REQUIRED, got code=%d body=%s", wShotAsk.Code, wShotAsk.Body.String())
+	}
+	wSnapAsk := doReq(engine, http.MethodPost, "/internal/v1/browser/snapshot",
+		`{"browser_tab_id":"`+preTab.BrowserTabID+`"}`)
+	if wSnapAsk.Code != http.StatusForbidden || !bytes.Contains(wSnapAsk.Body.Bytes(), []byte(`"approval_inbox_item_id"`)) {
+		t.Fatalf("internal snapshot under ModeAsk expected 403 with approval_inbox_item_id, got code=%d body=%s", wSnapAsk.Code, wSnapAsk.Body.String())
+	}
+	wBatchAsk := doReq(engine, http.MethodPost, "/internal/v1/browser/batch",
+		`{"browser_tab_id":"`+preTab.BrowserTabID+`","steps":[{"action":"screenshot"}]}`)
+	if wBatchAsk.Code != http.StatusOK || !bytes.Contains(wBatchAsk.Body.Bytes(), []byte(`"error_code":"APPROVAL_REQUIRED"`)) {
+		t.Fatalf("internal batch under ModeAsk expected APPROVAL_REQUIRED, got code=%d body=%s", wBatchAsk.Code, wBatchAsk.Body.String())
+	}
+
+	// 4. ModeSmartAuto with external URL: open --url + screenshot/snapshot/batch require L2 approval.
+	currentMode = permission.ModeSmartAuto
+	wOpenExt := doReq(engine, http.MethodPost, "/internal/v1/browser/open",
+		`{"profile_id":"default","url":"https://example.com/smart-auto-ext"}`)
+	if wOpenExt.Code != http.StatusOK {
+		t.Fatalf("open external tab under smart_auto expected 200, got %d body=%s", wOpenExt.Code, wOpenExt.Body.String())
+	}
+	var extOpenResp struct {
+		Data browser.TabView `json:"data"`
+	}
+	if err := json.Unmarshal(wOpenExt.Body.Bytes(), &extOpenResp); err != nil || extOpenResp.Data.BrowserTabID == "" {
+		t.Fatalf("decode external tab: %v body=%s", err, wOpenExt.Body.String())
+	}
+	wExtShot := doReq(engine, http.MethodPost, "/internal/v1/browser/action",
+		`{"browser_tab_id":"`+extOpenResp.Data.BrowserTabID+`","action":"screenshot"}`)
+	if wExtShot.Code != http.StatusOK || !bytes.Contains(wExtShot.Body.Bytes(), []byte(`"error_code":"APPROVAL_REQUIRED"`)) {
+		t.Fatalf("external open+screenshot under smart_auto expected APPROVAL_REQUIRED, got code=%d body=%s", wExtShot.Code, wExtShot.Body.String())
+	}
+	wExtSnap := doReq(engine, http.MethodPost, "/internal/v1/browser/snapshot",
+		`{"browser_tab_id":"`+extOpenResp.Data.BrowserTabID+`"}`)
+	if wExtSnap.Code != http.StatusForbidden || !bytes.Contains(wExtSnap.Body.Bytes(), []byte(`"approval_inbox_item_id"`)) {
+		t.Fatalf("external open+snapshot under smart_auto expected 403 with approval_inbox_item_id, got code=%d body=%s", wExtSnap.Code, wExtSnap.Body.String())
+	}
+
+	if hits := targetHits.Load(); hits != 0 {
+		t.Fatalf("target server must receive 0 hits across all denied/unapproved calls, got %d", hits)
 	}
 }
