@@ -240,7 +240,7 @@ func initOrchestrateDomain(
 	}
 	mailboxSvc.SetActivityPublisher(b.activityPub)
 	wfEngine, err := workflow.NewWorkflowEngine(
-		pair, workflow.WithWorkflowExecutor(&workflowExecutorAdapter{db: pair, sessions: b.sessionSvc, activity: b.activityPub}), workflow.WithWorkflowDelivery(&workflowDeliveryAdapter{outbox: b.connectorOutbox}), workflow.WithWorkflowAuthResolver(&harnessAuthModeAdapter{registry: b.harnessRegistry}), workflow.WithWorkflowInboxRecorder(&workflowInboxAdapter{inbox: b.inboxSvc}), workflow.WithWorkflowRedactor(redactor.Redactor()), workflow.WithWorkflowDrainChecker(drain), workflow.WithWorkflowWorkspaceRoot(dataDir),
+		pair, workflow.WithWorkflowExecutor(&workflowExecutorAdapter{db: pair, sessions: b.sessionSvc, activity: b.activityPub, workItems: b.workItemSvc}), workflow.WithWorkflowDelivery(&workflowDeliveryAdapter{outbox: b.connectorOutbox}), workflow.WithWorkflowAuthResolver(&harnessAuthModeAdapter{registry: b.harnessRegistry}), workflow.WithWorkflowInboxRecorder(&workflowInboxAdapter{inbox: b.inboxSvc}), workflow.WithWorkflowRedactor(redactor.Redactor()), workflow.WithWorkflowDrainChecker(drain), workflow.WithWorkflowWorkspaceRoot(dataDir),
 	)
 	if err != nil {
 		return fmt.Errorf("init workflow engine: %w", err)

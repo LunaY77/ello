@@ -15,6 +15,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/dal/query"
+	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
 	"github.com/LunaY77/ello/server/biz/service/connector/core"
 	sessjournal "github.com/LunaY77/ello/server/biz/service/session/journal"
 	"github.com/LunaY77/ello/server/pkg/constants"
@@ -731,6 +732,17 @@ func (s *Service) WatchPR(ctx context.Context, in WatchPRInput) (WatchPRView, er
 
 	var reusedExisting bool
 	if err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		resolvedWorkItemID := workItemID
+		if resolvedWorkItemID == nil {
+			autoID, resErr := resolveUniqueSessionActiveWorkItemTx(ctx, tx, ownerSessionID)
+			if resErr != nil {
+				return nil, resErr
+			}
+			if autoID != "" {
+				resolvedWorkItemID = &autoID
+			}
+		}
+		row.WorkItemID = resolvedWorkItemID
 		if refErr := ensureWatchPRRefsTx(ctx, tx, botID, row.WorkItemID); refErr != nil {
 			return nil, refErr
 		}
@@ -740,9 +752,12 @@ func (s *Service) WatchPR(ctx context.Context, in WatchPRInput) (WatchPRView, er
 		}
 		if foundExisting && existingRow != nil {
 			reusedExisting = true
+			prevWorkItemID := existingRow.WorkItemID
 			effWorkItem := existingRow.WorkItemID
 			if workItemID != nil {
 				effWorkItem = workItemID
+			} else if effWorkItem == nil && resolvedWorkItemID != nil {
+				effWorkItem = resolvedWorkItemID
 			}
 			if _, uErr := tx.OnceWait.WithContext(ctx).
 				Where(tx.OnceWait.ID.Eq(existingRow.ID), tx.OnceWait.State.Eq("armed")).
@@ -764,6 +779,15 @@ func (s *Service) WatchPR(ctx context.Context, in WatchPRInput) (WatchPRView, er
 				if linkErr := ensureWorkItemPRLinkTx(ctx, tx, *row.WorkItemID, canonicalSubject, parsed.Number, now); linkErr != nil {
 					return nil, linkErr
 				}
+				if prevWorkItemID == nil || *prevWorkItemID != *row.WorkItemID {
+					return workitem.RecordSystemEventInTx(
+						ctx,
+						tx,
+						*row.WorkItemID,
+						workitem.FormatWatchPRStartedEvent(canonicalSubject),
+						now,
+					)
+				}
 			}
 			return nil, nil
 		}
@@ -771,18 +795,30 @@ func (s *Service) WatchPR(ctx context.Context, in WatchPRInput) (WatchPRView, er
 		if createErr := tx.OnceWait.WithContext(ctx).Create(row); createErr != nil {
 			return nil, fmt.Errorf("create watch-pr once_wait: %w", createErr)
 		}
-		if row.WorkItemID != nil {
-			if linkErr := ensureWorkItemPRLinkTx(ctx, tx, *row.WorkItemID, canonicalSubject, parsed.Number, now); linkErr != nil {
-				return nil, linkErr
-			}
-		}
-		return []dal.OutboxEvent{{
+		events := []dal.OutboxEvent{{
 			Entity:   "once_wait",
 			Action:   dal.ChangeActionCreated,
 			EntityID: wid,
 			Scope:    map[string]string{"bot_id": botID},
 			Patch:    watchOutboxPatch{WaitID: wid, State: "armed", EventType: row.EventType, WorkItemID: row.WorkItemID},
-		}}, nil
+		}}
+		if row.WorkItemID != nil {
+			if linkErr := ensureWorkItemPRLinkTx(ctx, tx, *row.WorkItemID, canonicalSubject, parsed.Number, now); linkErr != nil {
+				return nil, linkErr
+			}
+			wiEvs, wiErr := workitem.RecordSystemEventInTx(
+				ctx,
+				tx,
+				*row.WorkItemID,
+				workitem.FormatWatchPRStartedEvent(canonicalSubject),
+				now,
+			)
+			if wiErr != nil {
+				return nil, wiErr
+			}
+			events = append(events, wiEvs...)
+		}
+		return events, nil
 	}); err != nil {
 		return WatchPRView{}, err
 	}
@@ -906,13 +942,28 @@ func (s *Service) CancelWatchPR(ctx context.Context, waitID, callerBotID string)
 			return nil, nil
 		}
 		transitioned = true
-		return []dal.OutboxEvent{{
+		events := []dal.OutboxEvent{{
 			Entity:   "once_wait",
 			Action:   dal.ChangeActionStateChanged,
 			EntityID: cur.ID,
 			Scope:    map[string]string{"bot_id": cur.OwnerBotID},
 			Patch:    watchOutboxPatch{WaitID: cur.ID, State: "cancelled", EventType: cur.EventType, WorkItemID: cur.WorkItemID},
-		}}, nil
+		}}
+		if cur.WorkItemID != nil && strings.TrimSpace(*cur.WorkItemID) != "" {
+			prSubject := extractWatchPRSubject(cur.EventFilterJSON, cur.ID)
+			wiEvs, wiErr := workitem.RecordSystemEventInTx(
+				ctx,
+				tx,
+				*cur.WorkItemID,
+				workitem.FormatWatchPRCancelledEvent(prSubject),
+				now,
+			)
+			if wiErr != nil {
+				return nil, wiErr
+			}
+			events = append(events, wiEvs...)
+		}
+		return events, nil
 	}); err != nil {
 		return CancelWatchResult{}, err
 	}
@@ -956,6 +1007,94 @@ func describeWatchActivityTarget(
 		return "PR " + strings.TrimSpace(fp.Subject), sessjournal.ActivityTargetSession, sessionID
 	}
 	return fallbackID, sessjournal.ActivityTargetSession, sessionID
+}
+
+// extractWatchPRSubject returns the canonical "owner/repo#number" PR subject
+// encoded in filterJSON, falling back to fallbackID when absent or malformed.
+func extractWatchPRSubject(filterJSON, fallbackID string) string {
+	var fp watchFilterPayload
+	if json.Unmarshal([]byte(filterJSON), &fp) == nil && strings.TrimSpace(fp.Subject) != "" {
+		if parsed, err := ParseGitHubRef(fp.Subject, fp.Host, "pr"); err == nil {
+			return fmt.Sprintf("%s/%s#%d", parsed.Owner, parsed.Repo, parsed.Number)
+		}
+		return strings.TrimSpace(fp.Subject)
+	}
+	return strings.TrimSpace(fallbackID)
+}
+
+// resolveUniqueSessionActiveWorkItemTx looks up active (non-done, non-cancelled)
+// work items bound to sessionID via either work_items.session_id or
+// work_item_links(link_kind="session"). It returns a work item ID strictly when
+// exactly one unique active work item matches, avoiding ambiguous bindings.
+func resolveUniqueSessionActiveWorkItemTx(
+	ctx context.Context,
+	tx *query.Query,
+	sessionID *string,
+) (string, error) {
+	if sessionID == nil || strings.TrimSpace(*sessionID) == "" {
+		return "", nil
+	}
+	cleanSID := strings.TrimSpace(*sessionID)
+	terminalStatuses := []string{string(workitem.StatusDone), string(workitem.StatusCancelled)}
+
+	directRows, err := tx.WorkItem.WithContext(ctx).
+		Select(tx.WorkItem.ID).
+		Where(
+			tx.WorkItem.SessionID.Eq(cleanSID),
+			tx.WorkItem.Status.NotIn(terminalStatuses...),
+		).
+		Limit(2).
+		Find()
+	if err != nil {
+		return "", err
+	}
+	activeIDs := make(map[string]struct{}, 2)
+	for _, r := range directRows {
+		activeIDs[r.ID] = struct{}{}
+	}
+	if len(activeIDs) > 1 {
+		return "", nil
+	}
+
+	linkRows, err := tx.WorkItemLink.WithContext(ctx).
+		Select(tx.WorkItemLink.ItemID).
+		Where(
+			tx.WorkItemLink.LinkKind.Eq(string(workitem.LinkKindSession)),
+			tx.WorkItemLink.TargetRef.Eq(cleanSID),
+		).
+		Find()
+	if err != nil {
+		return "", err
+	}
+	candidateIDs := make([]string, 0, len(linkRows))
+	for _, l := range linkRows {
+		if _, seen := activeIDs[l.ItemID]; !seen {
+			candidateIDs = append(candidateIDs, l.ItemID)
+		}
+	}
+	if len(candidateIDs) > 0 {
+		linkedRows, lErr := tx.WorkItem.WithContext(ctx).
+			Select(tx.WorkItem.ID).
+			Where(
+				tx.WorkItem.ID.In(candidateIDs...),
+				tx.WorkItem.Status.NotIn(terminalStatuses...),
+			).
+			Limit(2).
+			Find()
+		if lErr != nil {
+			return "", lErr
+		}
+		for _, r := range linkedRows {
+			activeIDs[r.ID] = struct{}{}
+		}
+	}
+	if len(activeIDs) != 1 {
+		return "", nil
+	}
+	for id := range activeIDs {
+		return id, nil
+	}
+	return "", nil
 }
 
 func (s *Service) countActiveWatches(ctx context.Context) (int, error) {

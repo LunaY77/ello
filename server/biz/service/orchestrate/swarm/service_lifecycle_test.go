@@ -14,6 +14,7 @@ import (
 	daljournal "github.com/LunaY77/ello/server/biz/dal/journal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/dal/query"
+	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/mailbox"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/ports"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/swarm"
@@ -436,4 +437,157 @@ func TestSwarmEmitsUnifiedSessionActivityOnSpawnAndSettle(t *testing.T) {
 		!strings.Contains(settledEv.Metadata.Summary, "Policy enforced on all 4 engines") {
 		t.Fatalf("unexpected settled swarm activity event: %+v", settledEv)
 	}
+}
+
+func TestSwarmSpawnAndTerminalSettlementRecordWorkItemTimelineEvents(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := openSwarmTestDB(t)
+
+	lead := seedSwarmActor(t, db, "LeadTimeline", `{}`)
+	worker := seedSwarmActor(t, db, "DevTimeline", `{}`)
+
+	wiSvc, err := workitem.NewService(db, "", nil)
+	if err != nil {
+		t.Fatalf("workitem.NewService: %v", err)
+	}
+	item, err := wiSvc.CreateItem(ctx, workitem.CreateInput{
+		OwnerBotID: lead.BotID,
+		SessionID:  &lead.SessionID,
+		Title:      "交付工作项自动动态",
+		Status:     workitem.StatusInProgress,
+	})
+	if err != nil {
+		t.Fatalf("CreateItem: %v", err)
+	}
+
+	svc, err := swarm.NewSwarmService(db)
+	if err != nil {
+		t.Fatalf("NewSwarmService: %v", err)
+	}
+
+	// 1. Spawn linked subtask #1 -> completes cleanly (single dispatch entry, no duplicate share noise).
+	sp1, err := svc.Spawn(ctx, swarm.SpawnTaskInput{
+		CoordinatorSessionID: lead.SessionID,
+		CoordinatorBotID:     lead.BotID,
+		Spec: swarm.SpawnSpec{
+			To:         worker.BotName,
+			Title:      "后端六类自动动态",
+			WorkItemID: &item.ID,
+		},
+		DispatchRun: true,
+	})
+	if err != nil {
+		t.Fatalf("Spawn #1: %v", err)
+	}
+	if _, err := svc.Complete(ctx, swarm.CompleteTaskInput{
+		TaskID:          sp1.Task.ID,
+		DispatchID:      sp1.Dispatch.ID,
+		CallerSessionID: sp1.Target.SessionID,
+		CallerBotID:     worker.BotID,
+		Status:          swarm.SwarmTaskCompleted,
+	}); err != nil {
+		t.Fatalf("Complete #1: %v", err)
+	}
+
+	// 2. Spawn linked subtask #2 -> settles as failed.
+	sp2, err := svc.Spawn(ctx, swarm.SpawnTaskInput{
+		CoordinatorSessionID: lead.SessionID,
+		CoordinatorBotID:     lead.BotID,
+		SwarmID:              &sp1.Task.SwarmID,
+		Spec: swarm.SpawnSpec{
+			To:         worker.BotName,
+			Title:      "端到端回归检查",
+			WorkItemID: &item.ID,
+		},
+		DispatchRun: true,
+	})
+	if err != nil {
+		t.Fatalf("Spawn #2: %v", err)
+	}
+	if _, err := svc.Complete(ctx, swarm.CompleteTaskInput{
+		TaskID:          sp2.Task.ID,
+		DispatchID:      sp2.Dispatch.ID,
+		CallerSessionID: sp2.Target.SessionID,
+		CallerBotID:     worker.BotID,
+		Status:          swarm.SwarmTaskFailed,
+	}); err != nil {
+		t.Fatalf("Fail #2: %v", err)
+	}
+
+	// 3. Spawn linked subtask #3 whose external worktree lease fails -> compensated as cancelled.
+	wtID := "wt_cancel_369"
+	projID := "proj_cancel_369"
+	now := db.NowISO()
+	if err := db.WriterDB.Create(&model.Project{
+		ID: projID, Name: "CancelProj", RootPath: t.TempDir(), Revision: 1, CreatedAt: now, UpdatedAt: now,
+	}).Error; err != nil {
+		t.Fatalf("seed project: %v", err)
+	}
+	if err := db.WriterDB.Create(&model.Worktree{
+		ID: wtID, ProjectID: projID, Path: t.TempDir(), Branch: "main",
+		IsPrimary: 1, SleepState: "active", Revision: 1, CreatedAt: now, UpdatedAt: now,
+	}).Error; err != nil {
+		t.Fatalf("seed worktree: %v", err)
+	}
+	svcFailLease, err := swarm.NewSwarmService(db, swarm.WithSwarmWorktreePort(failingSwarmLeasePort{}))
+	if err != nil {
+		t.Fatalf("NewSwarmService failing lease: %v", err)
+	}
+	if _, err := svcFailLease.Spawn(ctx, swarm.SpawnTaskInput{
+		CoordinatorSessionID: lead.SessionID,
+		CoordinatorBotID:     lead.BotID,
+		SwarmID:              &sp1.Task.SwarmID,
+		Spec: swarm.SpawnSpec{
+			To:           worker.BotName,
+			Title:        "租约冲突回滚子任务",
+			WorkItemID:   &item.ID,
+			WorktreeID:   &wtID,
+			WorktreeMode: swarm.WorktreeModeExistingExclusive,
+		},
+		DispatchRun: true,
+	}); err == nil {
+		t.Fatalf("expected external lease conflict error on spawn #3")
+	}
+
+	detail, err := wiSvc.GetItem(ctx, item.ID)
+	if err != nil {
+		t.Fatalf("GetItem: %v", err)
+	}
+	var got []string
+	for _, c := range detail.Comments {
+		if c.AuthorKind == workitem.CommentAuthorSystem {
+			got = append(got, c.Body)
+		}
+	}
+	want := []string{
+		"已派发子任务给 DevTimeline：后端六类自动动态",
+		"子任务已完成（DevTimeline）：后端六类自动动态",
+		"已派发子任务给 DevTimeline：端到端回归检查",
+		"子任务失败（DevTimeline）：端到端回归检查",
+		"已派发子任务给 DevTimeline：租约冲突回滚子任务",
+		"子任务已取消（DevTimeline）：租约冲突回滚子任务",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("system comments len = %d, want %d: %#v", len(got), len(want), got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("system comment[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
+}
+
+type failingSwarmLeasePort struct{}
+
+func (failingSwarmLeasePort) CreateChildWorktree(_ context.Context, _ string, _ *string, _, _ string) (string, error) {
+	return "", nil
+}
+
+func (failingSwarmLeasePort) AcquireLease(_ context.Context, _, _, _, _ string) error {
+	return errors.New("simulated external worktree lease conflict")
+}
+
+func (failingSwarmLeasePort) ReleaseDispatchLeases(_ context.Context, _ string) error {
+	return nil
 }

@@ -40,8 +40,8 @@ import { toast } from 'sonner';
 
 import { ITEM_DETAIL_COPY } from './item-detail-copy';
 import {
-  botInitials,
   buildHonestRelayChain,
+  classifySystemEventTone,
   extractCommentReplyQuote,
   extractLinkedSwarmId,
   extractReadOnlyChecklist,
@@ -49,6 +49,7 @@ import {
   findOpenAskComment,
   groupActivityComments,
   isLegalManualStatusTransition,
+  localizeSystemCommentBody,
   MVP_STATUS_MENU_ITEMS,
   revokePendingAttachmentPreview,
   uploadAttachmentFiles,
@@ -57,6 +58,7 @@ import {
   type PendingAttachmentItem,
   type SwarmDispatchEntry,
   type SwarmEntryStatus,
+  type SystemEventTone,
 } from './item-detail-helpers';
 import { ItemDetailViewAskCard } from './ItemDetailViewAskCard';
 import {
@@ -103,6 +105,7 @@ import {
   type Bot,
   type InboxItem,
   type InboxResolveRequest,
+  type WorkItemComment,
   type WorkItemCommentListResponse,
   type WorkItemDetailView,
   type WorkItemLink,
@@ -273,6 +276,21 @@ function MiniAvatar({ label, size = 18 }: { label: string; size?: 18 | 20 }) {
   );
 }
 
+function systemEventDotClass(tone: SystemEventTone): string {
+  switch (tone) {
+    case 'positive':
+      return 'bg-emerald-500/80';
+    case 'danger':
+      return 'bg-destructive/80';
+    case 'warning':
+      return 'bg-amber-500/80';
+    case 'accent':
+      return 'bg-primary/70';
+    default:
+      return 'bg-muted-foreground/50';
+  }
+}
+
 export interface ItemDetailViewProps {
   item: WorkItemView;
   /** 'panel' = 单会话右栏（Batch 7B 默认）；'drawer' = Mission Control 同层共享抽屉（Batch 8 v3）。 */
@@ -321,6 +339,8 @@ export function ItemDetailView({
   onInboxResolved,
 }: ItemDetailViewProps) {
   const { t, pick } = useI18n();
+  const systemLang: 'zh' | 'en' =
+    pick({ zh: 'zh', en: 'en' }) === 'en' ? 'en' : 'zh';
   const shell = useShell();
   const queryClient = useQueryClient();
   const navigate = useNavigate();
@@ -413,6 +433,9 @@ export function ItemDetailView({
   const [expandedSupersededRunIds, setExpandedSupersededRunIds] = useState<
     Set<string>
   >(() => new Set());
+  const [expandedSystemRunIds, setExpandedSystemRunIds] = useState<Set<string>>(
+    () => new Set(),
+  );
   const pendingAttachmentsRef = useRef<PendingAttachmentItem[]>([]);
   pendingAttachmentsRef.current = pendingAttachments;
   const mountedRef = useRef(true);
@@ -476,6 +499,7 @@ export function ItemDetailView({
     setAnsweredAskIds(new Set());
     setExpandedAnsweredIds(new Set());
     setExpandedSupersededRunIds(new Set());
+    setExpandedSystemRunIds(new Set());
     setPrefilledOption(null);
     for (const att of pendingAttachmentsRef.current) {
       revokePendingAttachmentPreview(att.previewUrl);
@@ -2491,6 +2515,119 @@ export function ItemDetailView({
                   );
                 }
 
+                const renderSystemEventRow = (
+                  sysComment: WorkItemComment,
+                  highlighted: boolean,
+                ) => {
+                  const localizedBody = localizeSystemCommentBody(
+                    sysComment.body,
+                    systemLang,
+                  );
+                  const tone = classifySystemEventTone(localizedBody);
+                  return (
+                    <div
+                      key={sysComment.id}
+                      ref={(node) => {
+                        if (node) commentRefs.current.set(sysComment.id, node);
+                        else commentRefs.current.delete(sysComment.id);
+                      }}
+                      data-testid={`system-event-row-${sysComment.id}`}
+                      data-system-event="true"
+                      className={cn(
+                        'flex items-start gap-2 px-1 py-0.5 text-[12px] leading-[1.45] text-muted-foreground',
+                        highlighted &&
+                          'rounded-[6px] bg-foreground/[0.04] text-foreground',
+                      )}
+                    >
+                      <span
+                        aria-hidden="true"
+                        className={cn(
+                          'mt-[6px] size-1.5 shrink-0 rounded-full',
+                          systemEventDotClass(tone),
+                        )}
+                      />
+                      <span className="min-w-0 flex-1 break-words">
+                        {localizedBody}
+                      </span>
+                      <span className="shrink-0 pt-[1px] text-[11px] text-muted-foreground tabular-nums">
+                        <RelativeTime value={sysComment.created_at} />
+                      </span>
+                    </div>
+                  );
+                };
+
+                // Consecutive >4 pure system events fold earlier rows into an expandable compact toggle
+                if (entry.kind === 'system-event-run') {
+                  const isSysExpanded = expandedSystemRunIds.has(entry.id);
+                  const count = entry.items.length;
+                  const collapsedLabel = pick({
+                    zh: `${String(count)} 条早期系统动态`,
+                    en: `${String(count)} earlier system events`,
+                  });
+                  const expandedLabel = pick({
+                    zh: `收起 ${String(count)} 条早期系统动态`,
+                    en: `Hide ${String(count)} earlier system events`,
+                  });
+                  const sysRegionId = `system-run-region-${entry.id}`;
+
+                  return (
+                    <div
+                      key={entry.id}
+                      data-testid="item-system-event-run"
+                      data-system-event-count={String(count)}
+                      className="flex flex-col"
+                    >
+                      <button
+                        type="button"
+                        data-testid="item-system-event-run-toggle"
+                        aria-expanded={isSysExpanded}
+                        aria-controls={sysRegionId}
+                        onClick={() => {
+                          setExpandedSystemRunIds((prev) => {
+                            const next = new Set(prev);
+                            if (next.has(entry.id)) next.delete(entry.id);
+                            else next.add(entry.id);
+                            return next;
+                          });
+                        }}
+                        className="flex min-h-[24px] w-full cursor-pointer items-center gap-1.5 rounded-[6px] px-1 py-0.5 text-left text-[12px] text-muted-foreground transition-colors hover:bg-foreground/[0.03] hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
+                      >
+                        <ChevronRight
+                          aria-hidden
+                          className={cn(
+                            'size-3 shrink-0 transition-transform duration-[150ms] ease-[var(--ease-out)]',
+                            isSysExpanded && 'rotate-90',
+                          )}
+                        />
+                        <span className="min-w-0 flex-1 break-words">
+                          {isSysExpanded ? expandedLabel : collapsedLabel}
+                        </span>
+                        <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">
+                          <RelativeTime value={entry.latestCreatedAt} />
+                        </span>
+                      </button>
+
+                      <CollapsibleRegion
+                        id={sysRegionId}
+                        open={isSysExpanded}
+                        slot="item-system-events"
+                      >
+                        <div
+                          data-testid="item-system-event-run-list"
+                          className="mt-0.5 ml-[5px] flex flex-col gap-1 border-l border-border/60 pl-2.5"
+                        >
+                          {entry.items.map((sysComment) =>
+                            renderSystemEventRow(
+                              sysComment,
+                              highlightedCommentId === sysComment.id,
+                            ),
+                          )}
+                        </div>
+                      </CollapsibleRegion>
+                    </div>
+                  );
+                }
+
                 const { comment, ask: askPayload } = entry;
                 const replyQuote = extractCommentReplyQuote(comment);
                 const resolvedBotName = comment.author_bot_id
@@ -2514,26 +2651,9 @@ export function ItemDetailView({
                       : pick({ zh: '系统', en: 'System' });
                 const isHighlighted = highlightedCommentId === comment.id;
 
-                // Card 1: System single-line event card
+                // System lifecycle event: borderless compact timeline row
                 if (comment.author_kind === 'system') {
-                  return (
-                    <div
-                      key={comment.id}
-                      ref={(node) => {
-                        if (node) commentRefs.current.set(comment.id, node);
-                        else commentRefs.current.delete(comment.id);
-                      }}
-                      className="flex items-center gap-2 rounded-[11px] border border-border bg-foreground/[0.02] px-3 py-2 text-[12px] text-muted-foreground"
-                    >
-                      <MiniAvatar label={botInitials(authorName)} size={20} />
-                      <span className="min-w-0 flex-1 truncate">
-                        {comment.body}
-                      </span>
-                      <span className="shrink-0 text-[11px] tabular-nums">
-                        <RelativeTime value={comment.created_at} />
-                      </span>
-                    </div>
-                  );
+                  return renderSystemEventRow(comment, isHighlighted);
                 }
 
                 // Card 3 & 5: Bot Ask card (open Needs you / collapsed Answered)

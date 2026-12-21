@@ -629,18 +629,7 @@ func (s *Service) CancelAsk(
 					}
 				}
 				if !otherPending {
-					cid, cErr := constants.NewPrefixedID(constants.PrefixWorkItemComment)
-					if cErr == nil {
-						_ = tx.WorkItemComment.WithContext(ctx).Create(&model.WorkItemComment{
-							ID:              cid,
-							ItemID:          linkedWI,
-							AuthorKind:      string(CommentAuthorSystem),
-							Kind:            string(CommentKindStatusChange),
-							Body:            fmt.Sprintf("Ask cancelled (%s).", cleanReason),
-							AttachmentsJSON: "[]",
-							CreatedAt:       now,
-						})
-					}
+					_ = AppendSystemEventInTx(ctx, tx, linkedWI, FormatAskCancelledEvent(cleanReason), now)
 					wiRev := wi.Revision + 1
 					if _, uErr := tx.WorkItem.WithContext(ctx).
 						Where(tx.WorkItem.ID.Eq(linkedWI)).
@@ -1514,23 +1503,7 @@ func transitionWorkItemAfterAskClosedInTx(
 		return nil, nil, err
 	}
 
-	scID, err := constants.NewPrefixedID(constants.PrefixWorkItemComment)
-	if err != nil {
-		return nil, nil, err
-	}
-	scBody := "Answered question; moved back to In progress"
-	if isDismissed {
-		scBody = "Dismissed question; moved back to In progress"
-	}
-	if err := tx.WorkItemComment.WithContext(ctx).Create(&model.WorkItemComment{
-		ID:              scID,
-		ItemID:          item.ID,
-		AuthorKind:      string(CommentAuthorSystem),
-		Kind:            string(CommentKindStatusChange),
-		Body:            scBody,
-		AttachmentsJSON: "[]",
-		CreatedAt:       now,
-	}); err != nil {
+	if err := AppendSystemEventInTx(ctx, tx, item.ID, FormatAskClosedStatusEvent(isDismissed), now); err != nil {
 		return nil, nil, err
 	}
 

@@ -542,9 +542,10 @@ func (a *workflowDeliveryAdapter) Deliver(ctx context.Context, req ports.Workflo
 // workflowExecutorAdapter executes workflow runs through session.Service and
 // awaits the triggered session Run's terminal outcome before returning.
 type workflowExecutorAdapter struct {
-	db       *dal.DBPair
-	sessions *sessionsvc.Service
-	activity sessionjournal.ActivityPublisher
+	db        *dal.DBPair
+	sessions  *sessionsvc.Service
+	activity  sessionjournal.ActivityPublisher
+	workItems *workitem.Service
 }
 
 var _ ports.WorkflowExecutorPort = (*workflowExecutorAdapter)(nil)
@@ -561,7 +562,7 @@ func (a *workflowExecutorAdapter) Execute(ctx context.Context, req ports.Workflo
 		return ports.WorkflowExecutionOutcome{}, err
 	}
 	if strings.HasPrefix(req.WorkflowName, "once-wait:") {
-		a.emitOnceWaitOverActivity(ctx, sessID, req)
+		a.handleOnceWaitTriggeredNotices(ctx, sessID, req)
 	}
 	if req.OnSessionCreated != nil {
 		if err := req.OnSessionCreated(ctx, sessID, nil); err != nil {
@@ -883,20 +884,19 @@ func summaryIndicatesAlert(summary string) bool {
 	return false
 }
 
-// emitOnceWaitOverActivity records a terminal watch_over session.activity
-// notice on the originating session when a once_wait wakes it up due to a
-// matched event or deadline expiry.
-func (a *workflowExecutorAdapter) emitOnceWaitOverActivity(
+// handleOnceWaitTriggeredNotices records both the terminal watch_over
+// session.activity notice and the corresponding system lifecycle timeline entry
+// on any linked work item when a once_wait fires or reaches its deadline.
+func (a *workflowExecutorAdapter) handleOnceWaitTriggeredNotices(
 	ctx context.Context,
 	sessionID string,
 	req ports.WorkflowExecutionRequest,
 ) {
-	if a == nil || a.activity == nil {
+	if a == nil {
 		return
 	}
-	cleanSID := strings.TrimSpace(sessionID)
 	waitID := strings.TrimSpace(req.WorkflowID)
-	if cleanSID == "" || waitID == "" {
+	if waitID == "" {
 		return
 	}
 	var waitRow *model.OnceWait
@@ -906,6 +906,26 @@ func (a *workflowExecutorAdapter) emitOnceWaitOverActivity(
 			First(); err == nil && row != nil {
 			waitRow = row
 		}
+	}
+	a.emitOnceWaitOverActivity(ctx, sessionID, waitID, waitRow, req)
+	a.recordOnceWaitWorkItemEvent(ctx, waitID, waitRow, req)
+}
+
+// emitOnceWaitOverActivity records a terminal watch_over session.activity
+// notice on the originating session when a once_wait wakes it up due to a
+// matched event or deadline expiry.
+func (a *workflowExecutorAdapter) emitOnceWaitOverActivity(
+	ctx context.Context,
+	sessionID, waitID string,
+	waitRow *model.OnceWait,
+	req ports.WorkflowExecutionRequest,
+) {
+	if a == nil || a.activity == nil {
+		return
+	}
+	cleanSID := strings.TrimSpace(sessionID)
+	if cleanSID == "" || waitID == "" {
+		return
 	}
 	subjectLabel, targetKind, targetID := describeOnceWaitActivityTarget(waitRow, waitID, cleanSID)
 	summary := resolveOnceWaitTriggerSummary(waitRow, req)
@@ -923,6 +943,126 @@ func (a *workflowExecutorAdapter) emitOnceWaitOverActivity(
 		slog.WarnContext(ctx, "once_wait: failed to publish watch_over session.activity",
 			"wait_id", waitID, "session_id", cleanSID, "err", err)
 	}
+}
+
+func (a *workflowExecutorAdapter) recordOnceWaitWorkItemEvent(
+	ctx context.Context,
+	waitID string,
+	waitRow *model.OnceWait,
+	req ports.WorkflowExecutionRequest,
+) {
+	if a == nil || waitRow == nil || waitRow.WorkItemID == nil || strings.TrimSpace(*waitRow.WorkItemID) == "" {
+		return
+	}
+	itemID := strings.TrimSpace(*waitRow.WorkItemID)
+	prSubject := extractOnceWaitPRSubject(waitRow)
+	summaryZH := formatOnceWaitTriggerSummaryZH(waitRow, req)
+	body := workitem.FormatWatchPRTriggeredEvent(prSubject, summaryZH)
+
+	var err error
+	if a.workItems != nil {
+		err = a.workItems.RecordSystemEvent(ctx, itemID, body)
+	} else if a.db != nil {
+		err = workitem.RecordSystemEventWithDB(ctx, a.db, itemID, body)
+	}
+	if err != nil {
+		slog.WarnContext(ctx, "once_wait: failed to record work_item timeline event",
+			"wait_id", waitID, "work_item_id", itemID, "err", err)
+	}
+}
+
+func extractOnceWaitPRSubject(row *model.OnceWait) string {
+	if row == nil || strings.TrimSpace(row.EventFilterJSON) == "" {
+		return ""
+	}
+	var filter struct {
+		Host    string `json:"host"`
+		Subject string `json:"subject"`
+	}
+	if json.Unmarshal([]byte(row.EventFilterJSON), &filter) != nil {
+		return ""
+	}
+	subj := strings.TrimSpace(filter.Subject)
+	if subj == "" {
+		return ""
+	}
+	if parsed, err := github.ParseGitHubRef(subj, filter.Host, "pr"); err == nil {
+		return fmt.Sprintf("%s/%s#%d", parsed.Owner, parsed.Repo, parsed.Number)
+	}
+	return subj
+}
+
+func formatOnceWaitTriggerSummaryZH(row *model.OnceWait, req ports.WorkflowExecutionRequest) string {
+	raw := strings.ToLower(strings.TrimSpace(resolveOnceWaitTriggerSummary(row, req)))
+	switch raw {
+	case "github.ci_passed":
+		return "CI 检查已通过"
+	case "github.ci_failed":
+		return "CI 检查失败"
+	case "github.ci_finished":
+		return "CI 检查已完成"
+	case "github.pr_merged":
+		return "PR 已合并"
+	case "github.pr_closed":
+		return "PR 已关闭"
+	case "github.pr_conflicted":
+		return "PR 出现合并冲突"
+	case "github.pr_review_submitted":
+		switch extractOnceWaitReviewState(row, req) {
+		case "APPROVED":
+			return "收到评审通过"
+		case "CHANGES_REQUESTED":
+			return "收到评审修改意见"
+		default:
+			return "收到新评审"
+		}
+	case "github.pr_review_comment":
+		return "收到新评审评论"
+	case "github.issue_comment":
+		return "收到新评论"
+	case "deadline_expired":
+		return "到达等待截止时间"
+	default:
+		if row != nil && strings.TrimSpace(row.State) == "expired" {
+			return "到达等待截止时间"
+		}
+		if raw == "" || raw == "triggered" {
+			return "监听事件已触发"
+		}
+		return resolveOnceWaitTriggerSummary(row, req)
+	}
+}
+
+func extractOnceWaitReviewState(row *model.OnceWait, req ports.WorkflowExecutionRequest) string {
+	parseState := func(raw []byte) string {
+		if len(raw) == 0 {
+			return ""
+		}
+		var env struct {
+			Extra struct {
+				ReviewState string `json:"review_state"`
+			} `json:"extra"`
+			Payload struct {
+				Extra struct {
+					ReviewState string `json:"review_state"`
+				} `json:"extra"`
+			} `json:"payload"`
+		}
+		if json.Unmarshal(raw, &env) != nil {
+			return ""
+		}
+		if s := strings.ToUpper(strings.TrimSpace(env.Extra.ReviewState)); s != "" {
+			return s
+		}
+		return strings.ToUpper(strings.TrimSpace(env.Payload.Extra.ReviewState))
+	}
+	if s := parseState(req.EventPayload); s != "" {
+		return s
+	}
+	if row != nil && row.OutcomeJSON != nil {
+		return parseState([]byte(*row.OutcomeJSON))
+	}
+	return ""
 }
 
 func describeOnceWaitActivityTarget(

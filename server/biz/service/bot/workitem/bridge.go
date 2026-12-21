@@ -8,9 +8,7 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
-	"github.com/LunaY77/ello/server/biz/dal/query"
 	"github.com/LunaY77/ello/server/biz/service/bot/inbox"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
@@ -245,73 +243,8 @@ func (s *Service) InternalShareItem(
 	if err := s.assertInternalScope(ctx, row, caller, false); err != nil {
 		return nil, err
 	}
-	if accessLevel == "" {
-		accessLevel = ShareAccessRead
-	}
-	if accessLevel != ShareAccessRead && accessLevel != ShareAccessWrite {
-		return nil, errno.ValidationError.WithMessage(
-			fmt.Sprintf("Invalid share access_level %q (allowed: read, write).", accessLevel),
-		)
-	}
-	targetBotID, err := s.ResolveOwnerBotID(ctx, targetBotRef)
-	if err != nil {
-		return nil, err
-	}
-	targetBotRow, err := s.db.ReaderQuery.Bot.WithContext(ctx).
-		Select(s.db.ReaderQuery.Bot.ID, s.db.ReaderQuery.Bot.Name).
-		Where(s.db.ReaderQuery.Bot.ID.Eq(targetBotID)).
-		First()
-	if err != nil {
-		return nil, err
-	}
-
-	now := s.db.NowISO()
 	grantedBy := caller.BotID
-	if err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
-		item, err := loadWorkItemOr404InTx(ctx, tx, itemID)
-		if err != nil {
-			return nil, err
-		}
-		sh := tx.WorkItemShare
-		existing, findErr := sh.WithContext(ctx).
-			Where(sh.ItemID.Eq(itemID), sh.BotID.Eq(targetBotID)).
-			First()
-		switch {
-		case findErr == nil && existing != nil:
-			if _, err := sh.WithContext(ctx).
-				Where(sh.ItemID.Eq(itemID), sh.BotID.Eq(targetBotID)).
-				UpdateSimple(
-					sh.AccessLevel.Value(string(accessLevel)),
-					sh.GrantedByBotID.Value(grantedBy),
-					sh.CreatedAt.Value(now),
-				); err != nil {
-				return nil, err
-			}
-		case errors.Is(findErr, gorm.ErrRecordNotFound):
-			if err := sh.WithContext(ctx).Create(&model.WorkItemShare{
-				ItemID:         itemID,
-				BotID:          targetBotID,
-				AccessLevel:    string(accessLevel),
-				GrantedByBotID: &grantedBy,
-				CreatedAt:      now,
-			}); err != nil {
-				return nil, err
-			}
-		default:
-			return nil, findErr
-		}
-		return touchWorkItemInTx(ctx, tx, item, now)
-	}); err != nil {
-		return nil, err
-	}
-	return &ShareView{
-		ItemID:         itemID,
-		BotID:          targetBotID,
-		BotName:        targetBotRow.Name,
-		AccessLevel:    accessLevel,
-		GrantedByBotID: &grantedBy,
-		CreatedAt:      now,
-	}, nil
+	return s.ShareWorkItem(ctx, itemID, targetBotRef, accessLevel, &grantedBy)
 }
 
 // CountSessionItems returns the number of work items directly associated with sessionID.
@@ -363,46 +296,7 @@ func (s *Service) InternalUnshareItem(
 	if err := s.assertInternalScope(ctx, row, caller, false); err != nil {
 		return "", false, err
 	}
-	cleanTarget := strings.TrimSpace(targetBotRef)
-	if cleanTarget == "" {
-		return "", false, errno.ValidationError.WithMessage("bot_id must not be empty.")
-	}
-	targetID := cleanTarget
-	if resolved, rErr := s.ResolveOwnerBotID(ctx, cleanTarget); rErr == nil {
-		targetID = resolved
-	} else {
-		// Allow revoking a share referencing an archived Bot ID directly.
-		var cnt int64
-		if cErr := s.db.ReaderDB.WithContext(ctx).Model(&model.WorkItemShare{}).
-			Where("item_id = ? AND bot_id = ?", itemID, cleanTarget).Count(&cnt).Error; cErr != nil {
-			return "", false, cErr
-		}
-		if cnt == 0 {
-			return "", false, rErr
-		}
-	}
-	now := s.db.NowISO()
-	if err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
-		item, lErr := loadWorkItemOr404InTx(ctx, tx, itemID)
-		if lErr != nil {
-			return nil, lErr
-		}
-		sh := tx.WorkItemShare
-		res, dErr := sh.WithContext(ctx).
-			Where(sh.ItemID.Eq(itemID), sh.BotID.Eq(targetID)).
-			Delete()
-		if dErr != nil {
-			return nil, dErr
-		}
-		if res.RowsAffected == 0 {
-			return nil, nil
-		}
-		unshared = true
-		return touchWorkItemInTx(ctx, tx, item, now)
-	}); err != nil {
-		return "", false, err
-	}
-	return targetID, unshared, nil
+	return s.UnshareWorkItem(ctx, itemID, targetBotRef)
 }
 
 func (s *Service) loadReadRow(ctx context.Context, itemID string) (*model.WorkItem, error) {

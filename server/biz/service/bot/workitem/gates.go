@@ -13,7 +13,6 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/dal/query"
 	"github.com/LunaY77/ello/server/biz/service/bot/inbox"
-	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -114,19 +113,13 @@ func enforceDoneClosingGatesInTx(
 		if forceReason == nil || strings.TrimSpace(*forceReason) == "" {
 			return errno.WorkItemGateFailed.WithMessage("force=true requires a non-empty force_reason.")
 		}
-		cid, err := constants.NewPrefixedID(constants.PrefixWorkItemComment)
-		if err != nil {
-			return err
-		}
-		return tx.WorkItemComment.WithContext(ctx).Create(&model.WorkItemComment{
-			ID:              cid,
-			ItemID:          row.ID,
-			AuthorKind:      string(CommentAuthorSystem),
-			Kind:            string(CommentKindStatusChange),
-			Body:            "Force-closed work item (gate override): " + strings.TrimSpace(*forceReason),
-			AttachmentsJSON: "[]",
-			CreatedAt:       now,
-		})
+		return AppendSystemEventInTx(
+			ctx,
+			tx,
+			row.ID,
+			FormatStatusTransitionEvent(Status(row.Status), StatusDone, nil, nil, forceReason, true),
+			now,
+		)
 	}
 
 	var failed []string
