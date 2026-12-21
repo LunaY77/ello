@@ -724,4 +724,87 @@ describe('ItemDetailView unified Needs you & timeline interactions', () => {
     expect(toggleBtn).toHaveAttribute('aria-expanded', 'false');
     expect(toggleBtn).toHaveTextContent('4 条早期系统动态');
   });
+
+  it('renders user icon avatar without duplicate "我" label, localizes header relative time, and localizes untitled chat fallback', async () => {
+    const backend = new FakeBackend();
+    const recentIso = new Date(Date.now() - 2 * 60_000).toISOString();
+    const item = makeDetailWorkItem({
+      id: 'witem_372_polish',
+      status: 'in_progress',
+      pending_inbox_count: 0,
+      pending_inbox_ids: [],
+      created_at: recentIso,
+      updated_at: recentIso,
+      links: [],
+    });
+    const userComment: WorkItemCommentView = {
+      id: 'wicmt_user_372',
+      item_id: item.id,
+      author_kind: 'user',
+      author_bot_id: null,
+      body: '已核对最新截图',
+      created_at: recentIso,
+    };
+    backend.setWorkItems([item], { comments: { [item.id]: [userComment] } });
+
+    const { unmount } = renderWithProviders(
+      <ItemDetailView
+        item={item}
+        canStepPrev={false}
+        canStepNext={false}
+        onBack={vi.fn()}
+        onStepPrev={vi.fn()}
+        onStepNext={vi.fn()}
+      />,
+      { shell: createTestShell(backend) },
+    );
+
+    const detail = await screen.findByTestId('item-detail-view');
+    // 1. User comment avatar renders an SVG User icon with zero text, so "我" appears only once in the card header.
+    const userAvatar = await within(detail).findByTestId('user-comment-avatar');
+    expect(userAvatar.querySelector('svg')).not.toBeNull();
+    expect(userAvatar.textContent).toBe('');
+    const headerText = userAvatar.parentElement?.textContent ?? '';
+    expect(headerText).toContain('我');
+    expect(headerText.match(/我/g)).toHaveLength(1);
+
+    // 2. Top status meta uses localized Chinese relative time (2 分钟前), not English shorthand (2m / now).
+    const statusMeta = within(detail).getByTestId('item-status-meta');
+    expect(statusMeta.textContent).toContain('2 分钟前');
+    expect(statusMeta.textContent).not.toMatch(/\b(?:now|\d+[mhd])\b/);
+
+    // 3. Untitled session fallback renders "<bot> 会话" in zh-CN.
+    expect(within(detail).getByTestId('item-chat-row')).toHaveTextContent(
+      'developer 会话',
+    );
+    unmount();
+
+    // Verify English locale keeps "<bot> chat", "You", and localized English relative time.
+    getPrefsActions().setLocale('en');
+    renderWithProviders(
+      <ItemDetailView
+        item={item}
+        canStepPrev={false}
+        canStepNext={false}
+        onBack={vi.fn()}
+        onStepPrev={vi.fn()}
+        onStepNext={vi.fn()}
+      />,
+      { shell: createTestShell(backend) },
+    );
+
+    const detailEn = await screen.findByTestId('item-detail-view');
+    const userAvatarEn = await within(detailEn).findByTestId(
+      'user-comment-avatar',
+    );
+    expect(userAvatarEn.textContent).toBe('');
+    const headerTextEn = userAvatarEn.parentElement?.textContent ?? '';
+    expect(headerTextEn.match(/You/g)).toHaveLength(1);
+    expect(within(detailEn).getByTestId('item-status-meta')).toHaveTextContent(
+      '2m ago',
+    );
+    expect(within(detailEn).getByTestId('item-chat-row')).toHaveTextContent(
+      'developer chat',
+    );
+  });
 });

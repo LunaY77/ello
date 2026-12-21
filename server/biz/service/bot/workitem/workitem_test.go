@@ -766,4 +766,260 @@ func TestAttachmentUploadImageMagicByteVerification(t *testing.T) {
 	}
 }
 
+func TestUserCommentWakeIncludesAttachmentsAndDownloadHint(t *testing.T) {
+	ctx := context.Background()
+	fx := newTestFixture(t)
+
+	wakePort := &recordingWakePort{}
+	fx.svc.SetCommentWakePort(wakePort)
+
+	item, err := fx.svc.CreateItem(ctx, workitem.CreateInput{
+		OwnerBotID: fx.botA,
+		SessionID:  &fx.sessA,
+		Title:      "Verify comment attachment wakeups",
+		Status:     workitem.StatusInProgress,
+	})
+	if err != nil {
+		t.Fatalf("CreateItem: %v", err)
+	}
+
+	// 1. User comment with text + uploaded API URI attachment must pass filename & CLI download hint.
+	attURI := "/v1/items/" + item.ID + "/attachments/8f3a1b2c-thumb-test.png"
+	if _, err := fx.svc.AddComment(ctx, item.ID, workitem.CreateCommentInput{
+		AuthorKind:  workitem.CommentAuthorUser,
+		Body:        "请看一下评论里的截图",
+		Attachments: []string{attURI},
+	}); err != nil {
+		t.Fatalf("AddComment with text+attachment: %v", err)
+	}
+
+	wakes := wakePort.snapshot()
+	if len(wakes) != 1 {
+		t.Fatalf("expected 1 wake request, got %d", len(wakes))
+	}
+	wantCmd1 := "ello items attachment get " + item.ID + " 8f3a1b2c-thumb-test.png --out <local_path> --json"
+	if !strings.Contains(wakes[0].Text, "请看一下评论里的截图") ||
+		!strings.Contains(wakes[0].Text, "Attachments: 8f3a1b2c-thumb-test.png") ||
+		!strings.Contains(wakes[0].Text, wantCmd1) {
+		t.Fatalf("unexpected wake text for comment with attachment:\n%s", wakes[0].Text)
+	}
+
+	// 2. Attachment-only comment (empty body) with multiple attachments (including duplicate & traversal input).
+	if _, err := fx.svc.AddComment(ctx, item.ID, workitem.CreateCommentInput{
+		AuthorKind: workitem.CommentAuthorUser,
+		Body:       "",
+		Attachments: []string{
+			"/v1/items/" + item.ID + "/attachments/shot-a.png",
+			"shot-a.png",
+			"http://127.0.0.1:18421/v1/items/" + item.ID + "/attachments/shot-b.webp?encoding=base64",
+			"../escape.png",
+		},
+	}); err != nil {
+		t.Fatalf("AddComment attachment-only: %v", err)
+	}
+
+	wakes = wakePort.snapshot()
+	if len(wakes) != 2 {
+		t.Fatalf("expected 2 wake requests, got %d", len(wakes))
+	}
+	wantCmdA := "ello items attachment get " + item.ID + " shot-a.png --out <local_path> --json"
+	wantCmdB := "ello items attachment get " + item.ID + " shot-b.webp --out <local_path> --json"
+	if !strings.Contains(wakes[1].Text, "attachment-only comment") ||
+		!strings.Contains(wakes[1].Text, "Attachments: shot-a.png, shot-b.webp") ||
+		!strings.Contains(wakes[1].Text, wantCmdA) ||
+		!strings.Contains(wakes[1].Text, wantCmdB) ||
+		strings.Contains(wakes[1].Text, "escape.png") {
+		t.Fatalf("unexpected wake text for attachment-only comment:\n%s", wakes[1].Text)
+	}
+
+	// 3. Needs you ask + supplementary plain comments carrying attachments + answer with attachment
+	//    must forward all filenames and CLI download commands in the cold wake prompt.
+	callerA := workitem.InternalCallerScope{BotID: fx.botA, SessionID: fx.sessA, RunID: "run_att_ask"}
+	askRes, err := fx.svc.AskOnWorkItem(ctx, callerA, workitem.AskOnWorkItemInput{
+		ItemID:   &item.ID,
+		Question: "Confirm updated layout?",
+		Options:  []workitem.AskOption{{ID: "opt_1", Label: "Looks good", Recommended: true}},
+	}, nil)
+	if err != nil {
+		t.Fatalf("AskOnWorkItem: %v", err)
+	}
+	if _, err := fx.svc.AddComment(ctx, item.ID, workitem.CreateCommentInput{
+		AuthorKind:  workitem.CommentAuthorUser,
+		Body:        "附一张亮色截图供参考",
+		Attachments: []string{"/v1/items/" + item.ID + "/attachments/plain-light.png"},
+		Plain:       true,
+	}); err != nil {
+		t.Fatalf("AddComment plain text+image: %v", err)
+	}
+	if _, err := fx.svc.AddComment(ctx, item.ID, workitem.CreateCommentInput{
+		AuthorKind:  workitem.CommentAuthorUser,
+		Body:        "",
+		Attachments: []string{"/v1/items/" + item.ID + "/attachments/plain-dark.png"},
+		Plain:       true,
+	}); err != nil {
+		t.Fatalf("AddComment plain image-only: %v", err)
+	}
+	if len(wakePort.snapshot()) != 2 {
+		t.Fatalf("plain comments during needs_you must not prematurely wake session")
+	}
+
+	if _, err := fx.svc.AddComment(ctx, item.ID, workitem.CreateCommentInput{
+		AuthorKind:       workitem.CommentAuthorUser,
+		Body:             "补充细节见附图",
+		Attachments:      []string{"/v1/items/" + item.ID + "/attachments/answer-crop.png"},
+		ReplyToAskID:     &askRes.Comment.ID,
+		SelectedOptionID: strPtr("opt_1"),
+	}); err != nil {
+		t.Fatalf("AddComment answer with attachment: %v", err)
+	}
+
+	wakes = wakePort.snapshot()
+	if len(wakes) != 3 {
+		t.Fatalf("expected 3 wake requests after ask answer, got %d", len(wakes))
+	}
+	askWakeText := wakes[2].Text
+	for _, needle := range []string{
+		"Attachments: answer-crop.png, plain-light.png, plain-dark.png",
+		"ello items attachment get " + item.ID + " answer-crop.png --out <local_path> --json",
+		"ello items attachment get " + item.ID + " plain-light.png --out <local_path> --json",
+		"ello items attachment get " + item.ID + " plain-dark.png --out <local_path> --json",
+		"附一张亮色截图供参考 (attachments: plain-light.png)",
+		"[attachments: plain-dark.png]",
+	} {
+		if !strings.Contains(askWakeText, needle) {
+			t.Fatalf("ask answer wake text missing %q:\n%s", needle, askWakeText)
+		}
+	}
+}
+
+func TestWaitingNoteAutoClearedWhenLeavingWaiting(t *testing.T) {
+	ctx := context.Background()
+	fx := newTestFixture(t)
+
+	item, err := fx.svc.CreateItem(ctx, workitem.CreateInput{
+		OwnerBotID: fx.botA,
+		SessionID:  &fx.sessA,
+		Title:      "Waiting note cleanup verification",
+		Status:     workitem.StatusInProgress,
+	})
+	if err != nil {
+		t.Fatalf("CreateItem: %v", err)
+	}
+
+	setWaiting := func(note string) *workitem.View {
+		t.Helper()
+		stWaiting := workitem.StatusWaiting
+		v, uErr := fx.svc.UpdateItem(ctx, item.ID, workitem.UpdateInput{
+			AutoRevision:   true,
+			Status:         &stWaiting,
+			SetWaitingNote: true,
+			WaitingNote:    &note,
+		})
+		if uErr != nil {
+			t.Fatalf("enter waiting(%q): %v", note, uErr)
+		}
+		if v.WaitingNote == nil || *v.WaitingNote != note {
+			t.Fatalf("expected waiting_note=%q, got %v", note, v.WaitingNote)
+		}
+		return v
+	}
+
+	// 1. Staying in waiting while editing title preserves waiting_note.
+	setWaiting("等待 CI 完成")
+	renamed := "Waiting note cleanup verification (v2)"
+	stayed, err := fx.svc.UpdateItem(ctx, item.ID, workitem.UpdateInput{
+		AutoRevision: true,
+		Title:        &renamed,
+	})
+	if err != nil {
+		t.Fatalf("title update while waiting: %v", err)
+	}
+	if stayed.WaitingNote == nil || *stayed.WaitingNote != "等待 CI 完成" {
+		t.Fatalf("expected waiting_note preserved while staying in waiting, got %v", stayed.WaitingNote)
+	}
+
+	// 2. waiting -> in_progress (without explicit waiting_note) clears waiting_note to nil in DB.
+	stInProg := workitem.StatusInProgress
+	resumed, err := fx.svc.UpdateItem(ctx, item.ID, workitem.UpdateInput{
+		AutoRevision: true,
+		Status:       &stInProg,
+	})
+	if err != nil {
+		t.Fatalf("waiting -> in_progress: %v", err)
+	}
+	if resumed.WaitingNote != nil {
+		t.Fatalf("expected waiting_note cleared after leaving waiting -> in_progress, got %q", *resumed.WaitingNote)
+	}
+	detail, err := fx.svc.GetItem(ctx, item.ID)
+	if err != nil || detail.WaitingNote != nil {
+		t.Fatalf("expected persisted waiting_note=nil in DB after leaving waiting, got %+v err=%v", detail, err)
+	}
+
+	// 3. waiting -> done clears waiting_note.
+	setWaiting("等待部署确认")
+	stDone := workitem.StatusDone
+	doneView, err := fx.svc.UpdateItem(ctx, item.ID, workitem.UpdateInput{
+		AutoRevision: true,
+		Status:       &stDone,
+	})
+	if err != nil {
+		t.Fatalf("waiting -> done: %v", err)
+	}
+	if doneView.WaitingNote != nil {
+		t.Fatalf("expected waiting_note cleared after waiting -> done, got %q", *doneView.WaitingNote)
+	}
+
+	// 4. Reopen -> waiting -> AskOnWorkItem (needs_you) clears waiting_note.
+	if _, err := fx.svc.UpdateItem(ctx, item.ID, workitem.UpdateInput{
+		AutoRevision: true,
+		Status:       &stInProg,
+		AllowReopen:  true,
+	}); err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	setWaiting("等待外部接口")
+	callerA := workitem.InternalCallerScope{BotID: fx.botA, SessionID: fx.sessA, RunID: "run_wait_ask"}
+	askRes, err := fx.svc.AskOnWorkItem(ctx, callerA, workitem.AskOnWorkItemInput{
+		ItemID:   &item.ID,
+		Question: "是否改用备用接口？",
+		Options:  []workitem.AskOption{{ID: "opt_1", Label: "是"}},
+	}, nil)
+	if err != nil {
+		t.Fatalf("AskOnWorkItem from waiting: %v", err)
+	}
+	if askRes.Item.WaitingNote != nil {
+		t.Fatalf("expected waiting_note cleared on waiting -> needs_you via AskOnWorkItem, got %q", *askRes.Item.WaitingNote)
+	}
+
+	// 5. Transitioning out of waiting WITH explicit SetWaitingNote keeps the caller's explicit value.
+	setWaiting("等待第一轮检查")
+	explicitNote := "保留备注给排查参考"
+	withExplicit, err := fx.svc.UpdateItem(ctx, item.ID, workitem.UpdateInput{
+		AutoRevision:   true,
+		Status:         &stInProg,
+		SetWaitingNote: true,
+		WaitingNote:    &explicitNote,
+	})
+	if err != nil {
+		t.Fatalf("waiting -> in_progress with explicit waiting_note: %v", err)
+	}
+	if withExplicit.WaitingNote == nil || *withExplicit.WaitingNote != explicitNote {
+		t.Fatalf("expected explicit waiting_note %q to be honored, got %v", explicitNote, withExplicit.WaitingNote)
+	}
+
+	// 6. waiting -> AskNeedsYou clears waiting_note.
+	curWait := setWaiting("等待上线窗口")
+	pubAsk, err := fx.svc.AskNeedsYou(ctx, item.ID, workitem.AskNeedsYouInput{
+		ExpectedRevision: curWait.Revision,
+		Question:         "提前发布吗？",
+		Options:          []inbox.ChoiceOption{{ID: "opt_1", Label: "提前"}},
+	})
+	if err != nil {
+		t.Fatalf("AskNeedsYou from waiting: %v", err)
+	}
+	if pubAsk.Item.WaitingNote != nil {
+		t.Fatalf("expected waiting_note cleared on waiting -> needs_you via AskNeedsYou, got %q", *pubAsk.Item.WaitingNote)
+	}
+}
+
 func strPtr(v string) *string { return &v }

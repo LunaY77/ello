@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -950,6 +951,9 @@ func (s *Service) AskNeedsYou(ctx context.Context, itemID string, in AskNeedsYou
 			return nil, err
 		}
 
+		if prevStatus == StatusWaiting {
+			row.WaitingNote = nil
+		}
 		row.Status = string(StatusNeedsYou)
 		row.ClosedAt = nil
 		row.Revision++
@@ -958,6 +962,7 @@ func (s *Service) AskNeedsYou(ctx context.Context, itemID string, in AskNeedsYou
 			Where(tx.WorkItem.ID.Eq(itemID)).
 			UpdateSimple(
 				tx.WorkItem.Status.Value(row.Status),
+				nullableStringAssign(tx.WorkItem.WaitingNote, row.WaitingNote),
 				tx.WorkItem.ClosedAt.Null(),
 				tx.WorkItem.Revision.Value(row.Revision),
 				tx.WorkItem.UpdatedAt.Value(now),
@@ -1121,7 +1126,7 @@ func (s *Service) AddComment(ctx context.Context, itemID string, in CreateCommen
 	// in needs_you never prematurely wake the Bot; they are delivered together
 	// with the user's formal decision.
 	if authorKind == CommentAuthorUser && !in.Plain && s.commentWake != nil && itemSnapshot != nil && itemSnapshot.Status != string(StatusNeedsYou) {
-		s.wakeSessionForUserComment(ctx, itemSnapshot, cid, in.Body)
+		s.wakeSessionForUserComment(ctx, itemSnapshot, cid, in.Body, attachments)
 	}
 	return &CommentView{
 		ID:          cid,
@@ -1135,7 +1140,12 @@ func (s *Service) AddComment(ctx context.Context, itemID string, in CreateCommen
 	}, nil
 }
 
-func (s *Service) wakeSessionForUserComment(ctx context.Context, item *model.WorkItem, commentID, body string) {
+func (s *Service) wakeSessionForUserComment(
+	ctx context.Context,
+	item *model.WorkItem,
+	commentID, body string,
+	attachments []string,
+) {
 	sess, ok := s.resolveCommentWakeSession(ctx, item, commentID)
 	if !ok {
 		return
@@ -1157,7 +1167,7 @@ func (s *Service) wakeSessionForUserComment(ctx context.Context, item *model.Wor
 	req := CommentWakeRequest{
 		SessionID:   sess.ID,
 		InputID:     "wicmt:" + commentID,
-		Text:        formatUserCommentWakeText(item, commentID, body),
+		Text:        formatUserCommentWakeText(item, commentID, body, attachments),
 		SourceKind:  "work_item_comment",
 		TriggerKind: "user",
 	}
@@ -1217,19 +1227,110 @@ func formatWorkItemShortCode(itemID string) string {
 	return "WI-" + strings.ToUpper(suffix)
 }
 
-func formatUserCommentWakeText(item *model.WorkItem, commentID, body string) string {
+// extractWakeAttachmentName normalizes an attachment reference (bare filename,
+// /v1/items/<id>/attachments/<name> URI, or HTTP URL) into a single safe
+// attachment filename suitable for display and `ello items attachment get`.
+func extractWakeAttachmentName(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if idx := strings.IndexAny(trimmed, "?#"); idx >= 0 {
+		trimmed = trimmed[:idx]
+	}
+	normalized := strings.ReplaceAll(trimmed, "\\", "/")
+	if strings.HasPrefix(normalized, "../") || strings.Contains(normalized, "/../") || strings.HasSuffix(normalized, "/..") {
+		return ""
+	}
+	normalized = strings.TrimRight(normalized, "/")
+	if idx := strings.LastIndex(normalized, "/"); idx >= 0 {
+		normalized = normalized[idx+1:]
+	}
+	if unescaped, err := url.PathUnescape(normalized); err == nil {
+		normalized = unescaped
+	}
+	normalized = strings.TrimSpace(normalized)
+	if normalized == "" || normalized == "." || normalized == ".." || strings.ContainsAny(normalized, "/\\\r\n") {
+		return ""
+	}
+	return normalized
+}
+
+// normalizeWakeAttachmentNames extracts clean, deduplicated attachment
+// filenames from raw comment attachment references while preserving order.
+func normalizeWakeAttachmentNames(raw []string) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, entry := range raw {
+		name := extractWakeAttachmentName(entry)
+		if name == "" {
+			continue
+		}
+		if _, dup := seen[name]; dup {
+			continue
+		}
+		seen[name] = struct{}{}
+		out = append(out, name)
+	}
+	return out
+}
+
+func formatWakeCLIArg(arg string) string {
+	for i := 0; i < len(arg); i++ {
+		c := arg[i]
+		safe := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+			c == '.' || c == '-' || c == '_'
+		if !safe {
+			return "'" + strings.ReplaceAll(arg, "'", `'\''`) + "'"
+		}
+	}
+	return arg
+}
+
+// writeWakeAttachmentsSection appends an explicit attachment list together with
+// exact `ello items attachment get` download commands so the awakened Bot can
+// immediately inspect images or files uploaded with a work item comment.
+func writeWakeAttachmentsSection(b *strings.Builder, itemID string, attNames []string) {
+	if len(attNames) == 0 {
+		return
+	}
+	fmt.Fprintf(b, "Attachments: %s\n", strings.Join(attNames, ", "))
+	if len(attNames) == 1 {
+		fmt.Fprintf(b, "Download/inspect via: ello items attachment get %s %s --out <local_path> --json",
+			itemID, formatWakeCLIArg(attNames[0]))
+		return
+	}
+	b.WriteString("Download/inspect via:\n")
+	for i, name := range attNames {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		fmt.Fprintf(b, "- ello items attachment get %s %s --out <local_path> --json",
+			itemID, formatWakeCLIArg(name))
+	}
+}
+
+func formatUserCommentWakeText(item *model.WorkItem, commentID, body string, attachments []string) string {
 	shortCode := formatWorkItemShortCode(item.ID)
-	return fmt.Sprintf(
-		"[work_item_comment] item=%s (%s) status=%s title=%q comment_id=%s\nUser comment on work item %s (%q):\n%s",
-		item.ID,
-		shortCode,
-		item.Status,
-		item.Title,
-		commentID,
-		shortCode,
-		item.Title,
-		body,
-	)
+	attNames := normalizeWakeAttachmentNames(attachments)
+	var b strings.Builder
+	fmt.Fprintf(&b, "[work_item_comment] item=%s (%s) status=%s title=%q comment_id=%s\n",
+		item.ID, shortCode, item.Status, item.Title, commentID)
+	if strings.TrimSpace(body) != "" {
+		fmt.Fprintf(&b, "User comment on work item %s (%q):\n%s", shortCode, item.Title, body)
+	} else if len(attNames) > 0 {
+		fmt.Fprintf(&b, "User posted an attachment-only comment on work item %s (%q).", shortCode, item.Title)
+	} else {
+		fmt.Fprintf(&b, "User comment on work item %s (%q):\n%s", shortCode, item.Title, body)
+	}
+	if len(attNames) > 0 {
+		b.WriteByte('\n')
+		writeWakeAttachmentsSection(&b, item.ID, attNames)
+	}
+	return b.String()
 }
 
 // AddLink idempotently binds an external resource, session, or inbox card to
@@ -1813,7 +1914,11 @@ func applyMutFields(row *model.WorkItem, in UpdateInput, now string) {
 		row.SwarmTaskID = in.SwarmTaskID
 	}
 	if in.Status != nil {
+		prevStatus := Status(row.Status)
 		row.Status = string(*in.Status)
+		if prevStatus == StatusWaiting && *in.Status != StatusWaiting && !in.SetWaitingNote {
+			row.WaitingNote = nil
+		}
 		if isTerminalStatus(*in.Status) {
 			row.ClosedAt = &now
 		} else {

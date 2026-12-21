@@ -22,6 +22,7 @@ import {
   Plus,
   ShieldAlert,
   Sparkles,
+  User,
   X,
 } from 'lucide-react';
 import {
@@ -67,7 +68,6 @@ import {
 } from './ItemDetailViewAttachments';
 import {
   computeChildrenProgress,
-  formatCompactAge,
   formatWorkItemNum,
   pureBotName,
   toBotItemStatusIcon,
@@ -262,16 +262,20 @@ function MicroProgressRing({ done, total }: { done: number; total: number }) {
   );
 }
 
-function MiniAvatar({ label, size = 18 }: { label: string; size?: 18 | 20 }) {
+function UserAvatar({ size = 20 }: { size?: 18 | 20 }) {
   return (
     <span
-      aria-hidden
+      aria-hidden="true"
+      data-testid="user-comment-avatar"
       className={cn(
-        'inline-flex shrink-0 items-center justify-center rounded-[5px] border border-border bg-secondary font-semibold tracking-tight text-foreground',
-        size === 18 ? 'size-[18px] text-[8.5px]' : 'size-5 text-[9px]',
+        'inline-flex shrink-0 items-center justify-center rounded-[5px] border border-border bg-secondary text-foreground',
+        size === 18 ? 'size-[18px]' : 'size-5',
       )}
     >
-      {label}
+      <User
+        aria-hidden="true"
+        className={size === 18 ? 'size-2.5' : 'size-3'}
+      />
     </span>
   );
 }
@@ -1239,9 +1243,11 @@ export function ItemDetailView({
     botNameById.get(item.owner_bot_id) ||
     pureBotName(item.owner_bot_id);
   const itemNum = formatWorkItemNum(item.id);
-  const compactCreatedAge = formatCompactAge(item.created_at);
+  const hasValidCreatedAt = Number.isFinite(Date.parse(item.created_at));
   const chatSessionId = sessionLink?.target_ref ?? item.session_id;
-  const chatTitle = sessionLink?.label || `${ownerName} chat`;
+  const chatTitle =
+    sessionLink?.label ||
+    pick({ zh: `${ownerName} 会话`, en: `${ownerName} chat` });
 
   const activityEntries = useMemo<ActivityTimelineEntry[]>(
     () => groupActivityComments(comments, answeredAskIds),
@@ -1404,7 +1410,12 @@ export function ItemDetailView({
               zh: `工作项 ${itemNum.replace('#', '')}`,
               en: `Item ${itemNum.replace('#', '')}`,
             })}
-            {compactCreatedAge ? ` · ${compactCreatedAge}` : ''}
+            {hasValidCreatedAt ? (
+              <>
+                {' · '}
+                <RelativeTime value={item.created_at} mode="ago" />
+              </>
+            ) : null}
           </span>
         </div>
 
@@ -2713,10 +2724,7 @@ export function ItemDetailView({
                           20,
                         )
                       ) : (
-                        <MiniAvatar
-                          label={pick({ zh: '我', en: 'You' })}
-                          size={20}
-                        />
+                        <UserAvatar size={20} />
                       )}
                       <strong className="min-w-0 truncate text-[12.5px] font-medium text-foreground">
                         {authorName}
