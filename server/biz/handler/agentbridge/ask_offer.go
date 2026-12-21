@@ -3,7 +3,9 @@ package agentbridge
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -21,6 +23,11 @@ import (
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
+
+// shortAskWaitSlotSkipThreshold is the strict upper bound (in seconds) below
+// which POST /internal/v1/ask --wait keeps its concurrency slot instead of
+// releasing and reacquiring it, avoiding unnecessary slot churn on brief probes.
+const shortAskWaitSlotSkipThreshold = 5.0
 
 // AskUser handles POST /internal/v1/ask.
 func (h *Handler) AskUser(ctx context.Context, c *app.RequestContext) {
@@ -44,8 +51,9 @@ func (h *Handler) AskUser(ctx context.Context, c *app.RequestContext) {
 	}
 
 	var (
-		preItemID string
-		waitCh    <-chan *inbox.ResolutionResult
+		preItemID    string
+		waitCh       <-chan *inbox.ResolutionResult
+		cancelWaiter func()
 	)
 	if req.GetWait() {
 		preItemID, err = constants.NewPrefixedID(constants.PrefixInboxItem)
@@ -57,7 +65,6 @@ func (h *Handler) AskUser(ctx context.Context, c *app.RequestContext) {
 		// concurrent Resolve/Reset calls occurring immediately after commit
 		// always find and wake this waiter without any lost-wakeup window.
 		if h.waiters != nil {
-			var cancelWaiter func()
 			waitCh, cancelWaiter = h.waiters.RegisterWithCancel(preItemID)
 			defer cancelWaiter()
 		}
@@ -76,6 +83,7 @@ func (h *Handler) AskUser(ctx context.Context, c *app.RequestContext) {
 			Note:           req.Note,
 			Options:        askOpts,
 			Recommended:    recLabel,
+			MultiSelect:    req.GetMultiSelect(),
 		}, h.waiters)
 		if aErr != nil {
 			WriteDomainError(c, aErr)
@@ -105,7 +113,13 @@ func (h *Handler) AskUser(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	resp := h.waitForAskResolution(ctx, *scope, item, workItemID, commentID, waitCh, req.TimeoutSeconds)
+	resp, waitErr := h.waitForAskResolution(
+		ctx, *scope, item, workItemID, commentID, waitCh, cancelWaiter, req.TimeoutSeconds, req.GetCancelOnTimeout(),
+	)
+	if waitErr != nil {
+		WriteDomainError(c, waitErr)
+		return
+	}
 	pack.OK(c, resp)
 }
 
@@ -132,6 +146,9 @@ func validateAskRequest(req *bridgemodel.AskUserRequest) ([]workitem.AskOption, 
 	}
 	if len(options) == 1 {
 		return nil, nil, errno.ValidationError.WithMessage("At least 2 options are required when options are specified.")
+	}
+	if req.GetMultiSelect() && len(options) < 2 {
+		return nil, nil, errno.ValidationError.WithMessage("multi_select requires at least 2 options.")
 	}
 	if req.TimeoutSeconds != nil && (*req.TimeoutSeconds <= 0 || *req.TimeoutSeconds > 3600) {
 		return nil, nil, errno.ValidationError.WithMessage("timeout_seconds must be > 0 and <= 3600.")
@@ -220,7 +237,7 @@ func (h *Handler) createAskInboxItem(
 		Question:    question,
 		Context:     ctxPtr,
 		Recommended: recLabel,
-		MultiSelect: false,
+		MultiSelect: req.GetMultiSelect(),
 		Options:     choiceOpts,
 		AllowNote:   true,
 	})
@@ -248,29 +265,72 @@ func (h *Handler) waitForAskResolution(
 	item *inbox.ItemView,
 	workItemID, commentID string,
 	ch <-chan *inbox.ResolutionResult,
+	cancelWaiter func(),
 	timeoutSeconds *float64,
-) inbox.AskUserResult {
+	cancelOnTimeout bool,
+) (inbox.AskUserResult, error) {
 	if ch == nil {
 		approved := false
 		note := "Ask waiter registry is not configured."
 		return inbox.AskUserResult{
 			OK: true, InboxItemID: item.ID, WorkItemID: workItemID, CommentID: commentID,
 			Status: "cancelled", Approved: &approved, Note: &note,
-		}
+		}, nil
 	}
 
+	// Skip releasing the concurrency slot for very short wait probes (<5s) to
+	// avoid gratuitous slot churn. For normal waits (>=5s or unbounded), once a
+	// slot is released it MUST be fully reacquired via ReacquireSlot(ctx, ...)
+	// before returning an active HTTP 200 so the parent run never resumes as an
+	// uncounted ghost run stuck in waiting_for_user.
+	shouldReleaseSlot := h.slots != nil &&
+		(timeoutSeconds == nil || *timeoutSeconds <= 0 || *timeoutSeconds >= shortAskWaitSlotSkipThreshold)
 	slotReleased := false
-	if h.slots != nil {
+	reacquired := false
+	if shouldReleaseSlot {
 		if err := h.slots.ReleaseSlot(ctx, scope, item.ID); err == nil {
 			slotReleased = true
 			defer func() {
-				if slotReleased {
-					_ = h.slots.ReacquireSlot(context.WithoutCancel(ctx), scope, item.ID)
+				if slotReleased && !reacquired {
+					_ = h.slots.ReacquireSlot(ctx, scope, item.ID)
 				}
 			}()
 		}
 	}
 
+	result := h.awaitAskOutcome(ctx, scope, item, workItemID, commentID, ch, cancelWaiter, timeoutSeconds, cancelOnTimeout)
+
+	if slotReleased {
+		reacquired = true
+		if err := h.slots.ReacquireSlot(ctx, scope, item.ID); err != nil {
+			slog.WarnContext(ctx, "agentbridge: failed to reacquire concurrency slot after ask wait",
+				"run_id", scope.RunID,
+				"inbox_item_id", item.ID,
+				"error", err,
+			)
+			if ctx.Err() != nil {
+				approved := false
+				return inbox.AskUserResult{
+					OK: true, InboxItemID: item.ID, WorkItemID: workItemID, CommentID: commentID,
+					Status: "cancelled", Approved: &approved,
+				}, nil
+			}
+			return inbox.AskUserResult{}, errno.ServiceUnavailable.WithMessage("Failed to reacquire concurrency slot after ask wait.")
+		}
+	}
+	return result, nil
+}
+
+func (h *Handler) awaitAskOutcome(
+	ctx context.Context,
+	scope workitem.InternalCallerScope,
+	item *inbox.ItemView,
+	workItemID, commentID string,
+	ch <-chan *inbox.ResolutionResult,
+	cancelWaiter func(),
+	timeoutSeconds *float64,
+	cancelOnTimeout bool,
+) inbox.AskUserResult {
 	waitCtx := ctx
 	var cancel context.CancelFunc
 	if timeoutSeconds != nil && *timeoutSeconds > 0 {
@@ -282,6 +342,23 @@ func (h *Handler) waitForAskResolution(
 	case res := <-ch:
 		return h.buildAskResolutionResponse(item.ID, workItemID, commentID, res)
 	case <-waitCtx.Done():
+		// Unregister the inline waiter FIRST (atomic under AskWaiterRegistry.mu)
+		// before CancelAsk or ReacquireSlot runs. Because Notify sends into the
+		// buffered channel under the same mutex, any human answer committed
+		// strictly before cancelWaiter() is guaranteed to be readable below, and
+		// any answer arriving after cancelWaiter() observes Notify()==false and
+		// wakes the session via durable_resume (zero lost answers).
+		if cancelWaiter != nil {
+			cancelWaiter()
+		}
+		select {
+		case raced := <-ch:
+			if raced != nil {
+				return h.buildAskResolutionResponse(item.ID, workItemID, commentID, raced)
+			}
+		default:
+		}
+
 		approved := false
 		if ctx.Err() != nil {
 			return inbox.AskUserResult{
@@ -289,10 +366,35 @@ func (h *Handler) waitForAskResolution(
 				Status: "cancelled", Approved: &approved,
 			}
 		}
+		cancelled := false
+		if cancelOnTimeout {
+			reason := "wait_timeout"
+			if h.items != nil {
+				_, cErr := h.items.CancelAsk(ctx, scope, item.ID, &reason, h.waiters)
+				if cErr == nil {
+					cancelled = true
+				} else if !errors.Is(cErr, errno.InboxAlreadyResolved) {
+					slog.WarnContext(ctx, "agentbridge: auto-cancel ask on wait timeout failed",
+						"inbox_item_id", item.ID, "run_id", scope.RunID, "error", cErr)
+				}
+			} else if h.inbox != nil {
+				_, cErr := h.inbox.Resolve(ctx, item.ID, inbox.ResolveInput{
+					Decision:   "dismissed",
+					DecidedVia: "agent_cli",
+					Note:       &reason,
+				})
+				if cErr == nil {
+					cancelled = true
+				} else if !errors.Is(cErr, errno.InboxAlreadyResolved) {
+					slog.WarnContext(ctx, "agentbridge: auto-dismiss ask on wait timeout failed",
+						"inbox_item_id", item.ID, "run_id", scope.RunID, "error", cErr)
+				}
+			}
+		}
 		note := "Timed out waiting for user decision."
 		return inbox.AskUserResult{
 			OK: true, InboxItemID: item.ID, WorkItemID: workItemID, CommentID: commentID,
-			Status: "timeout", Approved: &approved, Note: &note,
+			Status: "timeout", Cancelled: cancelled, Approved: &approved, Note: &note,
 		}
 	}
 }
@@ -340,18 +442,19 @@ func (h *Handler) buildAskResolutionResponse(
 		approvedPtr = &v
 	}
 	return inbox.AskUserResult{
-		OK:               true,
-		InboxItemID:      inboxItemID,
-		WorkItemID:       workItemID,
-		CommentID:        commentID,
-		Status:           status,
-		Approved:         approvedPtr,
-		Choice:           redactOpt(detail.Choice),
-		Note:             redactOpt(detail.Note),
-		SelectedOptionID: redactOpt(detail.SelectedOptionID),
-		SelectedLabel:    redactOpt(detail.SelectedLabel),
-		ReplyText:        redactOpt(detail.ReplyText),
-		Attachments:      redactedAtts,
+		OK:                true,
+		InboxItemID:       inboxItemID,
+		WorkItemID:        workItemID,
+		CommentID:         commentID,
+		Status:            status,
+		Approved:          approvedPtr,
+		Choice:            redactOpt(detail.Choice),
+		Note:              redactOpt(detail.Note),
+		SelectedOptionID:  redactOpt(detail.SelectedOptionID),
+		SelectedOptionIDs: detail.SelectedOptionIDs,
+		SelectedLabel:     redactOpt(detail.SelectedLabel),
+		ReplyText:         redactOpt(detail.ReplyText),
+		Attachments:       redactedAtts,
 	}
 }
 

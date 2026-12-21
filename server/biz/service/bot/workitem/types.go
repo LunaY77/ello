@@ -367,6 +367,7 @@ type AskOnWorkItemInput struct {
 	Note           *string
 	Options        []AskOption
 	Recommended    *string
+	MultiSelect    bool
 }
 
 // AskOnWorkItemResult summarizes the persisted work item, ask comment, and choice inbox card.

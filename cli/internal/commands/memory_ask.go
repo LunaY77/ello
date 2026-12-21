@@ -240,7 +240,7 @@ func newMemoryReadCmd(rt *cliRuntime) *cobra.Command {
 		Short: "Read a memory topic and its revision",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			const hint = "ello memory read --topic '<topic>' [--scope bot|project|personal] --json"
+			const hint = "ello memory read <topic> [--scope bot|project|personal] --json (or --topic '<topic>')"
 			if len(args) == 1 && cmd.Flags().Changed("topic") {
 				return rt.failValidation("Provide either positional topic or --topic, not both.", hint)
 			}
@@ -376,13 +376,15 @@ func newMemoryWriteCmd(rt *cliRuntime) *cobra.Command {
 }
 
 type askCmdOpts struct {
-	itemID         string
-	question       string
-	options        []string
-	recommended    string
-	note           string
-	wait           bool
-	timeoutSeconds float64
+	itemID          string
+	question        string
+	options         []string
+	recommended     string
+	note            string
+	multi           bool
+	wait            bool
+	timeoutSeconds  float64
+	cancelOnTimeout bool
 }
 
 func newAskCmd(rt *cliRuntime) *cobra.Command {
@@ -392,9 +394,10 @@ func newAskCmd(rt *cliRuntime) *cobra.Command {
 		Short: "Send a structured Needs you question bound to a work item or list existing asks",
 		Long: "Send a structured Needs you decision question on an existing work item (--item) or auto-create one.\n\n" +
 			"By default the command returns immediately with status=\"pending\", work_item_id, comment_id, and inbox_item_id.\n" +
-			"Pass --wait to block until the owner answers the question with real-time inline wakeup.\n" +
+			"Pass --multi with at least 2 --option flags to allow multiple selections.\n" +
+			"Pass --wait to block until the owner answers the question with real-time inline wakeup (default timeout: 300s).\n" +
 			"Omit --option to ask an open-ended free-text/attachment question.\n" +
-			"Note: --timeout ONLY takes effect when combined with --wait; without --wait it has no effect.",
+			"Note: --timeout and --cancel-on-timeout ONLY take effect when combined with --wait.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return runAskCmd(cmd, rt, opts)
@@ -405,8 +408,10 @@ func newAskCmd(rt *cliRuntime) *cobra.Command {
 	cmd.Flags().StringArrayVar(&opts.options, "option", nil, "Candidate choice option, optionally 'label | description' (repeatable)")
 	cmd.Flags().StringVar(&opts.recommended, "recommended", "", "Recommended option label or 1-based option number")
 	cmd.Flags().StringVar(&opts.note, "note", "", "Additional background context note")
+	cmd.Flags().BoolVar(&opts.multi, "multi", false, "Allow selecting multiple options (requires at least 2 --option values)")
 	cmd.Flags().BoolVar(&opts.wait, "wait", false, "Wait for user resolution with real-time inline wakeup")
 	cmd.Flags().Float64Var(&opts.timeoutSeconds, "timeout", 300, "Wait timeout in seconds (1-3600); only takes effect when --wait is set")
+	cmd.Flags().BoolVar(&opts.cancelOnTimeout, "cancel-on-timeout", false, "Automatically cancel the pending ask card if --wait times out (only takes effect when --wait is set)")
 	cmd.AddCommand(newAskListCmd(rt), newAskCancelCmd(rt))
 	return cmd
 }
@@ -489,7 +494,19 @@ func newAskListCmd(rt *cliRuntime) *cobra.Command {
 				return rt.failAPI(err, hint)
 			}
 			if rt.isJSON() {
-				return rt.writeJSONOK(resp)
+				items := resp.Items
+				if items == nil {
+					items = []api.InternalAskItemView{}
+				}
+				return rt.writeJSONOK(struct {
+					Items      []api.InternalAskItemView `json:"items"`
+					NextCursor string                    `json:"next_cursor,omitempty"`
+					HasMore    bool                      `json:"has_more"`
+				}{
+					Items:      items,
+					NextCursor: resp.NextCursor,
+					HasMore:    resp.HasMore,
+				})
 			}
 			rows := make([][]string, 0, len(resp.Items))
 			for _, it := range resp.Items {
@@ -516,8 +533,13 @@ func newAskListCmd(rt *cliRuntime) *cobra.Command {
 	return cmd
 }
 
+// askWaitTimeoutBuffer provides generous headroom above the server-side ask
+// wait deadline so ReacquireSlot can wait for a concurrency slot to free up
+// and still return HTTP 200 status="timeout" without client transport timeout.
+const askWaitTimeoutBuffer = 120 * time.Second
+
 func runAskCmd(cmd *cobra.Command, rt *cliRuntime, opts *askCmdOpts) error {
-	const hint = "ello ask [--item <item_id>] --question '<question>' [--option '<A>' --option '<B>'] [--recommended '<A|1>'] [--wait] [--timeout 300] --json"
+	const hint = "ello ask [--item <item_id>] --question '<question>' [--option '<A>' --option '<B>'] [--multi] [--recommended '<A|1>'] [--wait] [--timeout 300] [--cancel-on-timeout] --json"
 	timeoutChanged := cmd.Flags().Changed("timeout")
 	if err := validateAskOpts(opts, timeoutChanged); err != nil {
 		return rt.failValidation(err.Error(), hint)
@@ -527,22 +549,27 @@ func runAskCmd(cmd *cobra.Command, rt *cliRuntime, opts *askCmdOpts) error {
 		return err
 	}
 	req := &api.AskUserRequest{
-		ItemId:      strings.TrimSpace(opts.itemID),
-		Question:    strings.TrimSpace(opts.question),
-		Options:     opts.options,
-		Recommended: strings.TrimSpace(opts.recommended),
-		Note:        opts.note,
-		Wait:        opts.wait,
-	}
-	if timeoutChanged {
-		req.TimeoutSeconds = opts.timeoutSeconds
+		ItemId:          strings.TrimSpace(opts.itemID),
+		Question:        strings.TrimSpace(opts.question),
+		Options:         opts.options,
+		Recommended:     strings.TrimSpace(opts.recommended),
+		Note:            opts.note,
+		MultiSelect:     opts.multi,
+		Wait:            opts.wait,
+		CancelOnTimeout: opts.cancelOnTimeout,
 	}
 	if opts.wait {
+		// Always transmit an explicit positive timeout_seconds whenever --wait
+		// is enabled so the server enforces the same deadline as waitCap
+		// instead of waiting indefinitely until the client transport times out.
 		waitCap := 300.0
 		if timeoutChanged {
 			waitCap = opts.timeoutSeconds
 		}
-		client = client.WithTimeout(time.Duration(waitCap*float64(time.Second)) + waitTimeoutBuffer)
+		req.TimeoutSeconds = waitCap
+		client = client.WithTimeout(time.Duration(waitCap*float64(time.Second)) + askWaitTimeoutBuffer)
+	} else if timeoutChanged {
+		req.TimeoutSeconds = opts.timeoutSeconds
 	}
 	resp, err := client.AskUserRaw(cmd.Context(), req)
 	if err != nil {
@@ -556,6 +583,9 @@ func runAskCmd(cmd *cobra.Command, rt *cliRuntime, opts *askCmdOpts) error {
 		{"COMMENT_ID", mapString(resp, "comment_id")},
 		{"INBOX_ITEM_ID", mapString(resp, "inbox_item_id")},
 		{"STATUS", mapString(resp, "status")},
+	}
+	if cancelled, ok := resp["cancelled"].(bool); ok && cancelled {
+		pairs = append(pairs, [2]string{"CANCELLED", "true"})
 	}
 	if choice := mapString(resp, "choice"); choice != "" {
 		pairs = append(pairs, [2]string{"CHOICE", choice})
@@ -611,6 +641,9 @@ func validateAskOpts(opts *askCmdOpts, timeoutChanged bool) error {
 			}
 			seen[norm] = struct{}{}
 		}
+	}
+	if opts.multi && len(opts.options) < 2 {
+		return fmt.Errorf("--multi requires at least 2 --option values")
 	}
 	if strings.TrimSpace(opts.recommended) != "" {
 		if len(opts.options) == 0 {

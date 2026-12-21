@@ -908,17 +908,24 @@ export function ItemDetailView({
           );
         } catch (firstErr) {
           // Mock FakeBackend still requires non-empty body (error code A0005);
-          // real ello-server accepts body="" alongside selected_option_id directly.
+          // real ello-server accepts body="" alongside selected_option_id or
+          // attachments directly.
+          const fallbackNonEmptyBody =
+            params.selectedOptionLabel ||
+            (attachmentUris.length > 0
+              ? pendingAttachments.map((att) => att.filename).join(', ') ||
+                'attachments'
+              : '');
           if (
             firstErr instanceof ApiError &&
             firstErr.status === 422 &&
             firstErr.code === 'A0005' &&
             effectiveBody === '' &&
-            params.selectedOptionLabel
+            fallbackNonEmptyBody
           ) {
             created = await shell.api.createWorkItemComment(
               item.id,
-              buildCommentPayload(params.selectedOptionLabel),
+              buildCommentPayload(fallbackNonEmptyBody),
               { idempotencyKey: createIdempotencyKey() },
             );
           } else {
@@ -1042,6 +1049,165 @@ export function ItemDetailView({
       });
     },
     [submitAnswerOrComment],
+  );
+
+  const handleSubmitMultiSelect = useCallback(
+    async (params: {
+      askCommentId: string;
+      inboxItemId?: string;
+      selectedOptionIds: string[];
+      selectedLabels: string[];
+    }) => {
+      const trimmedNote = replyDraft.trim();
+      const hasAttachments = pendingAttachments.length > 0;
+      if (
+        (params.selectedOptionIds.length === 0 &&
+          !trimmedNote &&
+          !hasAttachments) ||
+        submittingReply ||
+        uploadingAttachments ||
+        !shell
+      ) {
+        return;
+      }
+
+      // 未勾选预设选项但填写了补充说明或上传了附件：走统一答复评论接口，完整保留附件与文字。
+      if (params.selectedOptionIds.length === 0) {
+        await submitAnswerOrComment({
+          text: trimmedNote,
+          replyToAskId: params.askCommentId,
+        });
+        return;
+      }
+
+      const pendingChoiceInboxes = inboxItems.filter(
+        (entry) => entry.kind === 'choice' && entry.state === 'pending',
+      );
+      const fallbackChoiceInbox =
+        pendingChoiceInboxes.find(
+          (entry) =>
+            typeof entry.payload.comment_id === 'string' &&
+            entry.payload.comment_id === params.askCommentId,
+        ) ?? pendingChoiceInboxes[0];
+      const targetInboxId =
+        params.inboxItemId?.trim() || fallbackChoiceInbox?.id || '';
+
+      if (!targetInboxId) {
+        const fallbackBody = [params.selectedLabels.join(', '), trimmedNote]
+          .filter(Boolean)
+          .join('\n');
+        await submitAnswerOrComment({
+          text: fallbackBody,
+          replyToAskId: params.askCommentId,
+        });
+        return;
+      }
+
+      setSubmittingReply(true);
+      try {
+        // 同时勾选多选项并携带待发附件时，先以 plain: true 落地附件评论（失败直接中止，
+        // 绝不静默销毁 pendingAttachments）；后端 collectPlainUserNotesSinceInTx 会把这些
+        // 附件一并带入随后 resolveInboxItem 触发的工作项回答唤醒报文。
+        if (hasAttachments) {
+          const attachmentUris = pendingAttachments.map((att) => att.uri);
+          const attachmentFallbackBody = pendingAttachments
+            .map((att) => att.filename)
+            .join(', ');
+          try {
+            await shell.api.createWorkItemComment(
+              item.id,
+              {
+                body: '',
+                author_kind: 'user',
+                attachments: attachmentUris,
+                plain: true,
+              },
+              { idempotencyKey: createIdempotencyKey() },
+            );
+          } catch (attErr) {
+            if (
+              attErr instanceof ApiError &&
+              attErr.status === 422 &&
+              attErr.code === 'A0005'
+            ) {
+              await shell.api.createWorkItemComment(
+                item.id,
+                {
+                  body: attachmentFallbackBody || 'attachments',
+                  author_kind: 'user',
+                  attachments: attachmentUris,
+                  plain: true,
+                },
+                { idempotencyKey: createIdempotencyKey() },
+              );
+            } else {
+              throw attErr;
+            }
+          }
+          for (const att of pendingAttachments) {
+            revokePendingAttachmentPreview(att.previewUrl);
+          }
+          setPendingAttachments([]);
+        }
+
+        const payload: InboxResolveRequest = {
+          kind: 'choice',
+          decision: 'selected',
+          selected_option_ids: params.selectedOptionIds,
+          decided_via: 'app',
+          ...(trimmedNote ? { note: trimmedNote } : {}),
+        };
+        await shell.api.resolveInboxItem(targetInboxId, payload);
+        setAnsweredAskIds((prev) => {
+          const next = new Set(prev);
+          next.add(params.askCommentId);
+          return next;
+        });
+        invalidateWorkItemQueries(queryClient, item.id);
+        void queryClient.invalidateQueries({
+          queryKey: queryKeys.inboxItem(targetInboxId),
+        });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.inbox() });
+        try {
+          const latest = await shell.api.getWorkItem(item.id);
+          syncDetailCache(latest, latest.children);
+          onItemUpdated?.(latest);
+        } catch {
+          invalidateWorkItemQueries(queryClient, item.id);
+        }
+        onInboxResolved?.(targetInboxId, item.id);
+        setReplyDraft('');
+        setPrefilledOption(null);
+      } catch (err) {
+        if (
+          err instanceof ApiError &&
+          (err.status === 409 || err.code === 'INBOX_ALREADY_RESOLVED')
+        ) {
+          toast.warning(pick(ITEM_DETAIL_COPY.askAlreadyHandled));
+          invalidateWorkItemQueries(queryClient, item.id);
+          void queryClient.invalidateQueries({ queryKey: queryKeys.inbox() });
+        } else {
+          toast.error(describeError(err).text);
+        }
+      } finally {
+        setSubmittingReply(false);
+      }
+    },
+    [
+      item.id,
+      inboxItems,
+      onInboxResolved,
+      onItemUpdated,
+      pendingAttachments,
+      pick,
+      queryClient,
+      replyDraft,
+      shell,
+      submitAnswerOrComment,
+      submittingReply,
+      syncDetailCache,
+      uploadingAttachments,
+    ],
   );
 
   const handleOpenSwarmDispatch = useCallback(
@@ -2685,6 +2851,10 @@ export function ItemDetailView({
                       isHighlighted={isHighlighted}
                       submittingReply={submittingReply}
                       replyStripHidden={replyStripHidden}
+                      hasSupplementNote={
+                        replyDraft.trim().length > 0 ||
+                        pendingAttachments.length > 0
+                      }
                       onToggleExpand={(cid, expand) => {
                         setExpandedAnsweredIds((prev) => {
                           const next = new Set(prev);
@@ -2694,6 +2864,9 @@ export function ItemDetailView({
                         });
                       }}
                       onOptionClick={handleOptionClick}
+                      onSubmitMultiSelect={(multiParams) => {
+                        void handleSubmitMultiSelect(multiParams);
+                      }}
                       onFocusBottomReply={focusBottomReplyForAsk}
                       registerRef={(node) => {
                         if (node) commentRefs.current.set(comment.id, node);
@@ -2712,7 +2885,7 @@ export function ItemDetailView({
                       else commentRefs.current.delete(comment.id);
                     }}
                     className={cn(
-                      'rounded-[11px] border border-border bg-foreground/[0.03] px-3 py-2.5',
+                      'min-w-0 overflow-hidden rounded-[11px] border border-border bg-foreground/[0.03] px-3 py-2.5',
                       isHighlighted && 'border-[var(--ring)]',
                     )}
                   >
@@ -2757,7 +2930,7 @@ export function ItemDetailView({
                     ) : null}
 
                     {comment.body ? (
-                      <p className="mt-1.5 text-[12.5px] leading-relaxed whitespace-pre-wrap text-foreground">
+                      <p className="mt-1.5 min-w-0 text-[12.5px] leading-relaxed [overflow-wrap:anywhere] break-words whitespace-pre-wrap text-foreground">
                         {comment.body}
                       </p>
                     ) : null}

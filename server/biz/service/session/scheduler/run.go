@@ -1119,10 +1119,12 @@ func (s *RunScheduler) scheduleQueueDrain(ctx context.Context, sessionID string)
 	})
 }
 
-// drainNextQueuedItem pops the next due queued message for an idle session and
-// launches a managed run. If launching the run fails after consuming the queue
-// item, the queue item is rolled back to QueueStatusQueued and an explicit
-// SSE error event is broadcast so queued user messages are never silently lost.
+// drainNextQueuedItem pops the next due queued message (or a contiguous front
+// batch of due work_item_ask_answered / work_item_comment wake items in
+// compareQueueItems order) for an idle session and launches a single managed
+// run. If launching the run fails after consuming the batch, every consumed
+// queue item is rolled back to QueueStatusQueued and an explicit SSE error
+// event is broadcast so queued user messages are never silently lost.
 func (s *RunScheduler) drainNextQueuedItem(ctx context.Context, sessionID string) {
 	unlock := s.LockSession(sessionID)
 	defer unlock()
@@ -1151,35 +1153,79 @@ func (s *RunScheduler) drainNextQueuedItem(ctx context.Context, sessionID string
 		return
 	}
 	now := s.db.NowISO()
-	var nextRow *model.RunQueueItem
+	dueRows := make([]*model.RunQueueItem, 0, len(rows))
 	for _, row := range rows {
 		if row.NotBeforeAt != nil && *row.NotBeforeAt > now {
 			continue
 		}
-		if nextRow == nil || queueItemOutranks(row, nextRow) {
-			nextRow = row
-		}
+		dueRows = append(dueRows, row)
 	}
-	if nextRow == nil {
+	if len(dueRows) == 0 {
 		return
 	}
-	consumed, runID, err := s.consumeQueuedItemLocked(ctx, sessRow, nextRow)
+	slices.SortStableFunc(dueRows, compareQueueItems)
+
+	batchRows, batchInputs := collectLeadingWorkItemWakeBatch(dueRows)
+	consumedRows, runID, err := s.consumeQueuedBatchLocked(ctx, sessRow, batchRows, batchInputs)
 	if err != nil {
-		s.logger.ErrorContext(ctx, "failed to consume queued item for drain", "session_id", sessionID, "queue_item_id", nextRow.ID, "error", err)
+		s.logger.ErrorContext(ctx, "failed to consume queued batch for drain", "session_id", sessionID, "queue_item_id", batchRows[0].ID, "batch_size", len(batchRows), "error", err)
 		s.publishError(sessionID, sse.NormalizeHarnessID(sessRow.HarnessID), nil, "QUEUE_DISPATCH_FAILED", fmt.Sprintf("Failed to prepare queued message: %v", err))
 		return
 	}
-	nextInput := deserializeQueueInput(consumed)
-	if err := s.spawnManagedRunLocked(ctx, sessRow, []RunInputItem{nextInput}, consumed.TriggerKind, consumed.Priority, runID, consumed.DispatchID); err != nil {
-		s.logger.ErrorContext(ctx, "failed to spawn run for drained queue item; rolling back queue item",
+	leadRow := consumedRows[0]
+	if err := s.spawnManagedRunLocked(ctx, sessRow, batchInputs, leadRow.TriggerKind, leadRow.Priority, runID, leadRow.DispatchID); err != nil {
+		s.logger.ErrorContext(ctx, "failed to spawn run for drained queue batch; rolling back queue items",
 			"session_id", sessionID,
-			"queue_item_id", consumed.ID,
+			"queue_item_id", leadRow.ID,
+			"batch_size", len(consumedRows),
 			"run_id", runID,
 			"error", err,
 		)
-		s.rollbackConsumedQueueItemLocked(ctx, sessRow, consumed.ID, err)
+		for _, row := range consumedRows {
+			s.rollbackConsumedQueueItemLocked(ctx, sessRow, row.ID, err)
+		}
 		s.publishError(sessionID, sse.NormalizeHarnessID(sessRow.HarnessID), &runID, "QUEUE_DISPATCH_FAILED", fmt.Sprintf("Failed to start queued run: %v", err))
 	}
+}
+
+// collectLeadingWorkItemWakeBatch selects the front item from a
+// compareQueueItems-ordered slice of due queue items. When the front item is a
+// work_item_ask_answered or work_item_comment wake, it greedily coalesces all
+// immediately following contiguous work item wake items sharing the same
+// dispatch scope into a single RunInputItem slice so rapid multi-card answers
+// wake the Bot in one combined turn instead of N serial runs.
+func collectLeadingWorkItemWakeBatch(dueRows []*model.RunQueueItem) ([]*model.RunQueueItem, []RunInputItem) {
+	firstRow := dueRows[0]
+	firstInput := deserializeQueueInput(firstRow)
+	if !isWorkItemWakeSource(firstInput.SourceKind) {
+		return []*model.RunQueueItem{firstRow}, []RunInputItem{firstInput}
+	}
+	batchRows := make([]*model.RunQueueItem, 0, len(dueRows))
+	batchInputs := make([]RunInputItem, 0, len(dueRows))
+	batchRows = append(batchRows, firstRow)
+	batchInputs = append(batchInputs, firstInput)
+	for _, cand := range dueRows[1:] {
+		if !equalOptionalStringPtr(cand.DispatchID, firstRow.DispatchID) {
+			break
+		}
+		candInput := deserializeQueueInput(cand)
+		if !isWorkItemWakeSource(candInput.SourceKind) {
+			break
+		}
+		batchRows = append(batchRows, cand)
+		batchInputs = append(batchInputs, candInput)
+	}
+	return batchRows, batchInputs
+}
+
+func equalOptionalStringPtr(a, b *string) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return *a == *b
 }
 
 func (s *RunScheduler) consumeQueuedItemLocked(
@@ -1187,20 +1233,47 @@ func (s *RunScheduler) consumeQueuedItemLocked(
 	sessRow *model.Session,
 	qRow *model.RunQueueItem,
 ) (*model.RunQueueItem, string, error) {
-	runID := constants.MustNewPrefixedID(constants.PrefixRun)
 	nextInput := deserializeQueueInput(qRow)
-	if _, err := s.appendUserTurnNode(ctx, sessRow, nextInput, &runID); err != nil {
-		return nil, "", err
-	}
-	consumedStatus := string(QueueStatusConsumed)
-	consumed, err := s.applyQueueItemUpdates(ctx, sessRow, qRow.ID, queueItemUpdateSpec{
-		status:    &consumedStatus,
-		updatedAt: s.db.NowISO(),
-	}, dal.ChangeActionStateChanged)
+	consumed, runID, err := s.consumeQueuedBatchLocked(ctx, sessRow, []*model.RunQueueItem{qRow}, []RunInputItem{nextInput})
 	if err != nil {
 		return nil, "", err
 	}
-	s.publishQueueUpdated(sessRow, consumed)
+	return consumed[0], runID, nil
+}
+
+// consumeQueuedBatchLocked writes user turn nodes bound to a single fresh runID
+// and marks every row in batchRows as QueueStatusConsumed. If any step fails
+// partway through the batch, all already-consumed rows are rolled back to
+// QueueStatusQueued before returning the error.
+func (s *RunScheduler) consumeQueuedBatchLocked(
+	ctx context.Context,
+	sessRow *model.Session,
+	batchRows []*model.RunQueueItem,
+	batchInputs []RunInputItem,
+) ([]*model.RunQueueItem, string, error) {
+	runID := constants.MustNewPrefixedID(constants.PrefixRun)
+	consumedStatus := string(QueueStatusConsumed)
+	consumed := make([]*model.RunQueueItem, 0, len(batchRows))
+	for i, qRow := range batchRows {
+		if _, err := s.appendUserTurnNode(ctx, sessRow, batchInputs[i], &runID); err != nil {
+			for _, prev := range consumed {
+				s.rollbackConsumedQueueItemLocked(ctx, sessRow, prev.ID, err)
+			}
+			return nil, "", err
+		}
+		updated, err := s.applyQueueItemUpdates(ctx, sessRow, qRow.ID, queueItemUpdateSpec{
+			status:    &consumedStatus,
+			updatedAt: s.db.NowISO(),
+		}, dal.ChangeActionStateChanged)
+		if err != nil {
+			for _, prev := range consumed {
+				s.rollbackConsumedQueueItemLocked(ctx, sessRow, prev.ID, err)
+			}
+			return nil, "", err
+		}
+		s.publishQueueUpdated(sessRow, updated)
+		consumed = append(consumed, updated)
+	}
 	return consumed, runID, nil
 }
 
@@ -1276,9 +1349,4 @@ func compareQueueItems(a, b *model.RunQueueItem) int {
 		return 1
 	}
 	return 0
-}
-
-// queueItemOutranks reports whether cand should be drained before best.
-func queueItemOutranks(cand, best *model.RunQueueItem) bool {
-	return compareQueueItems(cand, best) < 0
 }

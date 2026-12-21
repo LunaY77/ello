@@ -1239,26 +1239,26 @@ func (r *AskWaiterRegistry) Discard(inboxItemID string) {
 }
 
 // Notify delivers res non-blockingly to every registered waiter channel for
-// inboxItemID and returns true when at least one inline waiter was woken
-// (resumed_via="inline").
+// inboxItemID while holding r.mu and returns true when at least one inline
+// waiter was woken (resumed_via="inline").
+//
+// Concurrency invariant: every registered channel has buffer capacity 1 and
+// uses a non-blocking send, so delivering inside r.mu never blocks while
+// establishing a strict happens-before relationship with RegisterWithCancel's
+// unsubscribe closure (discardChan). If Notify returns true, the result is
+// guaranteed to be buffered in ch before a racing cancelWaiter() returns.
 func (r *AskWaiterRegistry) Notify(inboxItemID string, res *ResolutionResult) bool {
 	if r == nil {
 		return false
 	}
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	bucket, ok := r.waiters[inboxItemID]
 	if !ok || len(bucket) == 0 {
-		r.mu.Unlock()
 		return false
 	}
-	channels := make([]chan *ResolutionResult, 0, len(bucket))
-	for ch := range bucket {
-		channels = append(channels, ch)
-	}
 	delete(r.waiters, inboxItemID)
-	r.mu.Unlock()
-
-	for _, ch := range channels {
+	for ch := range bucket {
 		select {
 		case ch <- res:
 		default:

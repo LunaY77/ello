@@ -578,3 +578,74 @@ export const ItemDetailOpenEndedAsk: Story = {
     },
   },
 };
+
+/** 13. 多选复选框提问 + 超长无空格串防横向撑爆验证（Storybook 双主题 + axe） */
+export const ItemDetailMultiSelectAndLongStringAsk: Story = {
+  args: {
+    initialSelectedId: 'wi_378_multi',
+    setup: (backend) => {
+      const longToken = 'x'.repeat(210);
+      seedStoryBackend(backend, {
+        items: [
+          makeItem({
+            id: 'wi_378_multi',
+            title: '多选门禁与超长串折行验收',
+            status: 'needs_you',
+            pending_inbox_count: 1,
+            pending_inbox_ids: ['inb_378_multi'],
+            progress: {
+              total: 0,
+              done: 0,
+              in_progress: 0,
+              needs_you: 0,
+              waiting: 0,
+              cancelled: 0,
+            },
+          }),
+        ],
+        children: [],
+        comments: {
+          wi_378_multi: [
+            {
+              id: 'cmt_multi_378',
+              item_id: 'wi_378_multi',
+              author_kind: 'bot',
+              author_bot_id: SEED_BOT_IDS.devLead,
+              kind: 'ask',
+              body: `超长无空格备注验证：${longToken}`,
+              ask: {
+                comment_id: 'cmt_multi_378',
+                inbox_item_id: 'inb_378_multi',
+                question: `请选择首批需要启用的验证平台（可多选）_${longToken.slice(0, 80)}`,
+                options: [
+                  {
+                    id: 'opt_1',
+                    label: 'macOS Apple Silicon',
+                    description: '本地编译 + 真实双二进制探针回归',
+                    recommended: true,
+                  },
+                  {
+                    id: 'opt_2',
+                    label: 'Windows x64',
+                    description: `跨平台安全边界校验_${longToken.slice(0, 72)}`,
+                    recommended: false,
+                  },
+                  {
+                    id: 'opt_3',
+                    label: 'Linux Headless CI',
+                    description: '自动化门禁与并发竞态回归',
+                    recommended: false,
+                  },
+                ],
+                recommended: 'opt_1',
+                state: 'open',
+                multi_select: true,
+              },
+              created_at: NOW,
+            },
+          ],
+        },
+      });
+    },
+  },
+};

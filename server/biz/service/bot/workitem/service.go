@@ -955,6 +955,7 @@ func (s *Service) AskNeedsYou(ctx context.Context, itemID string, in AskNeedsYou
 			Options:     askOpts,
 			Recommended: recPtr,
 			State:       AskStateOpen,
+			MultiSelect: in.MultiSelect,
 		})
 		if aErr != nil {
 			return nil, aErr

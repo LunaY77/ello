@@ -188,18 +188,20 @@ type ResolveView struct {
 
 // AskUserResult is the response returned by POST /internal/v1/ask.
 type AskUserResult struct {
-	OK               bool     `json:"ok"`
-	InboxItemID      string   `json:"inbox_item_id"`
-	WorkItemID       string   `json:"work_item_id,omitempty"`
-	CommentID        string   `json:"comment_id,omitempty"`
-	Status           string   `json:"status"`
-	Approved         *bool    `json:"approved,omitempty"`
-	Choice           *string  `json:"choice,omitempty"`
-	Note             *string  `json:"note,omitempty"`
-	SelectedOptionID *string  `json:"selected_option_id,omitempty"`
-	SelectedLabel    *string  `json:"selected_label,omitempty"`
-	ReplyText        *string  `json:"reply_text,omitempty"`
-	Attachments      []string `json:"attachments,omitempty"`
+	OK                bool     `json:"ok"`
+	InboxItemID       string   `json:"inbox_item_id"`
+	WorkItemID        string   `json:"work_item_id,omitempty"`
+	CommentID         string   `json:"comment_id,omitempty"`
+	Status            string   `json:"status"`
+	Cancelled         bool     `json:"cancelled,omitempty"`
+	Approved          *bool    `json:"approved,omitempty"`
+	Choice            *string  `json:"choice,omitempty"`
+	Note              *string  `json:"note,omitempty"`
+	SelectedOptionID  *string  `json:"selected_option_id,omitempty"`
+	SelectedOptionIDs []string `json:"selected_option_ids,omitempty"`
+	SelectedLabel     *string  `json:"selected_label,omitempty"`
+	ReplyText         *string  `json:"reply_text,omitempty"`
+	Attachments       []string `json:"attachments,omitempty"`
 }
 
 // CmdResolutionDecision is the typed decision payload for a "cmd" inbox card.
@@ -308,7 +310,7 @@ type StatePatch struct {
 }
 
 // ChoiceOutcomeDetail holds the parsed answer components extracted from a
-// resolved "choice" ResolutionResult, supporting both preset option selection
+// resolved "choice" ResolutionResult, supporting single-select, multi-select,
 // and open-ended free-form text/attachment replies.
 type ChoiceOutcomeDetail struct {
 	Approved           bool
@@ -317,7 +319,9 @@ type ChoiceOutcomeDetail struct {
 	Choice             string
 	Note               string
 	SelectedOptionID   string
+	SelectedOptionIDs  []string
 	SelectedLabel      string
+	SelectedLabels     []string
 	ReplyText          string
 	Attachments        []string
 }
@@ -387,26 +391,62 @@ func ExtractChoiceOutcomeDetail(res *ResolutionResult) ChoiceOutcomeDetail {
 			slog.Warn("inbox: failed to decode stored choice payload", "item_id", res.Item.ID, "error", err)
 		}
 	}
-	if len(dec.SelectedOptionIDs) > 0 && dec.SelectedOptionIDs[0] != "" {
-		optID := dec.SelectedOptionIDs[0]
-		out.SelectedOptionID = optID
-		out.SelectedLabel = optID
-		out.Choice = optID
-		for _, opt := range stored.Options {
-			if opt.ID == optID && opt.Label != "" {
-				out.SelectedLabel = opt.Label
-				out.Choice = opt.Label
-				break
+	if len(dec.SelectedOptionIDs) > 0 {
+		selectedSet := make(map[string]struct{}, len(dec.SelectedOptionIDs))
+		for _, rawID := range dec.SelectedOptionIDs {
+			trimmedID := strings.TrimSpace(rawID)
+			if trimmedID != "" {
+				selectedSet[trimmedID] = struct{}{}
 			}
 		}
-		// Keep Note only when it supplements an option selection without matching the label.
-		if trimmedNote != "" && !strings.EqualFold(trimmedNote, strings.TrimSpace(out.SelectedLabel)) {
-			out.Note = trimmedNote
-		}
-		if res.Item.State == StateResolved {
-			isBool, boolVal := classifyBooleanChoiceOptions(stored.Options, out.SelectedLabel)
-			out.HasBooleanApproval = isBool
-			out.BooleanApproved = boolVal
+		if len(selectedSet) > 0 {
+			orderedIDs := make([]string, 0, len(selectedSet))
+			orderedLabels := make([]string, 0, len(selectedSet))
+			emitted := make(map[string]struct{}, len(selectedSet))
+			// Emit matched options in their canonical option-definition order.
+			for _, opt := range stored.Options {
+				if _, picked := selectedSet[opt.ID]; !picked {
+					continue
+				}
+				if _, dup := emitted[opt.ID]; dup {
+					continue
+				}
+				emitted[opt.ID] = struct{}{}
+				orderedIDs = append(orderedIDs, opt.ID)
+				if opt.Label != "" {
+					orderedLabels = append(orderedLabels, opt.Label)
+				} else {
+					orderedLabels = append(orderedLabels, opt.ID)
+				}
+			}
+			// Preserve any non-cataloged option IDs verbatim as fallback.
+			for _, rawID := range dec.SelectedOptionIDs {
+				trimmedID := strings.TrimSpace(rawID)
+				if trimmedID == "" {
+					continue
+				}
+				if _, dup := emitted[trimmedID]; dup {
+					continue
+				}
+				emitted[trimmedID] = struct{}{}
+				orderedIDs = append(orderedIDs, trimmedID)
+				orderedLabels = append(orderedLabels, trimmedID)
+			}
+			out.SelectedOptionIDs = orderedIDs
+			out.SelectedLabels = orderedLabels
+			out.SelectedOptionID = orderedIDs[0]
+			joinedLabels := strings.Join(orderedLabels, ", ")
+			out.SelectedLabel = joinedLabels
+			out.Choice = joinedLabels
+			// Keep Note only when it supplements an option selection without matching the label.
+			if trimmedNote != "" && !strings.EqualFold(trimmedNote, strings.TrimSpace(out.SelectedLabel)) {
+				out.Note = trimmedNote
+			}
+			if res.Item.State == StateResolved && !stored.MultiSelect && len(orderedIDs) == 1 {
+				isBool, boolVal := classifyBooleanChoiceOptions(stored.Options, out.SelectedLabel)
+				out.HasBooleanApproval = isBool
+				out.BooleanApproved = boolVal
+			}
 		}
 	}
 	return out

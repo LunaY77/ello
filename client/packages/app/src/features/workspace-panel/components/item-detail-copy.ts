@@ -80,4 +80,16 @@ export const ITEM_DETAIL_COPY = {
     zh: '推荐',
     en: 'Recommended',
   },
+  multiSelectBadge: {
+    zh: '可多选',
+    en: 'Multi-select',
+  },
+  multiSelectConfirm: {
+    zh: '确认提交',
+    en: 'Confirm',
+  },
+  multiSelectAddNote: {
+    zh: '补充说明…',
+    en: 'Add note…',
+  },
 } as const;

@@ -808,4 +808,392 @@ describe('ItemDetailView unified Needs you & timeline interactions', () => {
       'developer chat',
     );
   });
+
+  it('submits multi_select ask choices via resolveInboxItem with full selected_option_ids array', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const item = makeDetailWorkItem({
+      id: 'witem_378_multi',
+      pending_inbox_count: 1,
+      pending_inbox_ids: ['inb_choice_378'],
+    });
+    const choiceInbox: InboxItem = {
+      id: 'inb_choice_378',
+      kind: 'choice',
+      state: 'pending',
+      bot_id: SEED_BOT_IDS.devLead,
+      session_id: 'sess_324',
+      title: '请选择需要执行的门禁？',
+      summary: '',
+      payload: {
+        work_item_id: item.id,
+        question: '请选择需要执行的门禁？',
+        multi_select: true,
+        options: [
+          { id: 'opt_1', label: 'Unit Tests', recommended: true },
+          { id: 'opt_2', label: 'Lint', recommended: false },
+          { id: 'opt_3', label: 'Storybook', recommended: false },
+        ],
+      },
+      resolution: null,
+      created_at: '2026-12-21T08:00:00.000Z',
+      resolved_at: null,
+      expires_at: null,
+      revision: 1,
+    };
+    const askComment: WorkItemCommentView = {
+      id: 'wicmt_ask_378',
+      item_id: item.id,
+      author_kind: 'bot',
+      author_bot_id: SEED_BOT_IDS.devLead,
+      kind: 'ask',
+      body: '勾选至少一项后点击确认提交。',
+      ask: {
+        comment_id: 'wicmt_ask_378',
+        inbox_item_id: 'inb_choice_378',
+        question: '请选择需要执行的门禁？',
+        options: [
+          { id: 'opt_1', label: 'Unit Tests', recommended: true },
+          { id: 'opt_2', label: 'Lint', recommended: false },
+          { id: 'opt_3', label: 'Storybook', recommended: false },
+        ],
+        recommended: 'opt_1',
+        state: 'open',
+        multi_select: true,
+      },
+      attachments: [],
+      created_at: '2026-12-21T08:00:00.000Z',
+    };
+
+    backend.setWorkItems([item], { comments: { [item.id]: [askComment] } });
+    backend.inbox = [choiceInbox];
+
+    const shell = createTestShell(backend);
+
+    renderWithProviders(
+      <ItemDetailView
+        item={item}
+        canStepPrev={false}
+        canStepNext={false}
+        onBack={vi.fn()}
+        onStepPrev={vi.fn()}
+        onStepNext={vi.fn()}
+      />,
+      { shell },
+    );
+
+    const card = await screen.findByTestId('ask-card-wicmt_ask_378');
+    const [firstBox, secondBox, thirdBox] =
+      within(card).getAllByRole('checkbox');
+    expect(firstBox).toBeDefined();
+    expect(secondBox).toBeDefined();
+    expect(thirdBox).toBeDefined();
+    if (!firstBox || !thirdBox) {
+      throw new Error('Expected 3 checkboxes');
+    }
+
+    await user.click(thirdBox);
+    await user.click(firstBox);
+    await user.click(
+      within(card).getByTestId('ask-multi-submit-wicmt_ask_378'),
+    );
+
+    await waitFor(() => {
+      const updatedInbox = backend.inbox.find(
+        (entry) => entry.id === 'inb_choice_378',
+      );
+      expect(updatedInbox?.state).toBe('resolved');
+      expect(updatedInbox?.resolution).toMatchObject({
+        kind: 'choice',
+        decision: 'selected',
+        selected_option_ids: ['opt_1', 'opt_3'],
+        decided_via: 'app',
+      });
+    });
+  });
+
+  it('preserves uploaded attachments on multi_select ask both when submitting attachment-only and when combining with selected options', async () => {
+    const user = userEvent.setup();
+
+    // Case A: zero options checked + uploaded attachment -> Confirm routes to answer comment without dead-button drop.
+    {
+      const backend = new FakeBackend();
+      const item = makeDetailWorkItem({
+        id: 'witem_378_att_only',
+        pending_inbox_count: 1,
+        pending_inbox_ids: ['inb_choice_att_only'],
+      });
+      const askComment: WorkItemCommentView = {
+        id: 'wicmt_ask_att_only',
+        item_id: item.id,
+        author_kind: 'bot',
+        author_bot_id: SEED_BOT_IDS.devLead,
+        kind: 'ask',
+        body: '可选择或直接上传截图。',
+        ask: {
+          comment_id: 'wicmt_ask_att_only',
+          inbox_item_id: 'inb_choice_att_only',
+          question: '请确认验收结果',
+          options: [
+            { id: 'opt_1', label: '通过', recommended: true },
+            { id: 'opt_2', label: '打回', recommended: false },
+          ],
+          state: 'open',
+          multi_select: true,
+        },
+        attachments: [],
+        created_at: '2026-12-21T08:00:00.000Z',
+      };
+      backend.setWorkItems([item], { comments: { [item.id]: [askComment] } });
+      backend.inbox = [
+        {
+          id: 'inb_choice_att_only',
+          kind: 'choice',
+          state: 'pending',
+          bot_id: SEED_BOT_IDS.devLead,
+          session_id: 'sess_324',
+          title: '请确认验收结果',
+          summary: '',
+          payload: { work_item_id: item.id, multi_select: true },
+          resolution: null,
+          created_at: '2026-12-21T08:00:00.000Z',
+          resolved_at: null,
+          expires_at: null,
+          revision: 1,
+        },
+      ];
+
+      const shell = createTestShell(backend);
+      const { unmount } = renderWithProviders(
+        <ItemDetailView
+          item={item}
+          canStepPrev={false}
+          canStepNext={false}
+          onBack={vi.fn()}
+          onStepPrev={vi.fn()}
+          onStepNext={vi.fn()}
+        />,
+        { shell },
+      );
+
+      await screen.findByTestId('ask-card-wicmt_ask_att_only');
+      const fileInput = screen.getByTestId('item-attachment-file-input');
+      const file = new File(['proof'], 'evidence.txt', { type: 'text/plain' });
+      await user.upload(fileInput, file);
+      await screen.findByText('evidence.txt');
+
+      // Truly zero checkboxes + zero text + 1 attachment: Confirm MUST be enabled and submit cleanly.
+      const confirmBtn = screen.getByTestId(
+        'ask-multi-submit-wicmt_ask_att_only',
+      );
+      expect(confirmBtn).toBeEnabled();
+      await user.click(confirmBtn);
+
+      await waitFor(() => {
+        const savedComments = backend.workItemComments[item.id] ?? [];
+        expect(
+          savedComments.some(
+            (c) =>
+              c.author_kind === 'user' && (c.attachments?.length ?? 0) === 1,
+          ),
+        ).toBe(true);
+      });
+      unmount();
+    }
+
+    // Case B: multi options checked + uploaded attachment -> persists attachment comment BEFORE resolveInboxItem.
+    {
+      const backend = new FakeBackend();
+      const item = makeDetailWorkItem({
+        id: 'witem_378_att_multi',
+        pending_inbox_count: 1,
+        pending_inbox_ids: ['inb_choice_att_multi'],
+      });
+      const askComment: WorkItemCommentView = {
+        id: 'wicmt_ask_att_multi',
+        item_id: item.id,
+        author_kind: 'bot',
+        author_bot_id: SEED_BOT_IDS.devLead,
+        kind: 'ask',
+        body: '多选并可附带日志。',
+        ask: {
+          comment_id: 'wicmt_ask_att_multi',
+          inbox_item_id: 'inb_choice_att_multi',
+          question: '选择要开启的通道',
+          options: [
+            { id: 'opt_1', label: 'macOS', recommended: true },
+            { id: 'opt_2', label: 'Linux', recommended: false },
+          ],
+          state: 'open',
+          multi_select: true,
+        },
+        attachments: [],
+        created_at: '2026-12-21T08:00:00.000Z',
+      };
+      backend.setWorkItems([item], { comments: { [item.id]: [askComment] } });
+      backend.inbox = [
+        {
+          id: 'inb_choice_att_multi',
+          kind: 'choice',
+          state: 'pending',
+          bot_id: SEED_BOT_IDS.devLead,
+          session_id: 'sess_324',
+          title: '选择要开启的通道',
+          summary: '',
+          payload: { work_item_id: item.id, multi_select: true },
+          resolution: null,
+          created_at: '2026-12-21T08:00:00.000Z',
+          resolved_at: null,
+          expires_at: null,
+          revision: 1,
+        },
+      ];
+
+      const shell = createTestShell(backend);
+      const { unmount } = renderWithProviders(
+        <ItemDetailView
+          item={item}
+          canStepPrev={false}
+          canStepNext={false}
+          onBack={vi.fn()}
+          onStepPrev={vi.fn()}
+          onStepNext={vi.fn()}
+        />,
+        { shell },
+      );
+
+      const card = await screen.findByTestId('ask-card-wicmt_ask_att_multi');
+      const [firstBox, secondBox] = within(card).getAllByRole('checkbox');
+      if (!firstBox || !secondBox) {
+        throw new Error('Expected 2 checkboxes');
+      }
+      await user.click(firstBox);
+      await user.click(secondBox);
+
+      const fileInput = screen.getByTestId('item-attachment-file-input');
+      const file = new File(['trace-log'], 'trace.log', { type: 'text/plain' });
+      await user.upload(fileInput, file);
+      await screen.findByText('trace.log');
+
+      await user.click(
+        within(card).getByTestId('ask-multi-submit-wicmt_ask_att_multi'),
+      );
+
+      await waitFor(() => {
+        const updatedInbox = backend.inbox.find(
+          (entry) => entry.id === 'inb_choice_att_multi',
+        );
+        expect(updatedInbox?.state).toBe('resolved');
+        expect(updatedInbox?.resolution).toMatchObject({
+          kind: 'choice',
+          decision: 'selected',
+          selected_option_ids: ['opt_1', 'opt_2'],
+        });
+      });
+
+      const savedComments = backend.workItemComments[item.id] ?? [];
+      expect(
+        savedComments.some(
+          (c) => c.author_kind === 'user' && (c.attachments?.length ?? 0) === 1,
+        ),
+      ).toBe(true);
+      unmount();
+    }
+
+    // Case C: when persisting the attachment comment fails, keep pendingAttachments intact and abort resolveInboxItem.
+    {
+      const backend = new FakeBackend();
+      const item = makeDetailWorkItem({
+        id: 'witem_378_att_fail',
+        pending_inbox_count: 1,
+        pending_inbox_ids: ['inb_choice_att_fail'],
+      });
+      const askComment: WorkItemCommentView = {
+        id: 'wicmt_ask_att_fail',
+        item_id: item.id,
+        author_kind: 'bot',
+        author_bot_id: SEED_BOT_IDS.devLead,
+        kind: 'ask',
+        body: '测试附件落库失败保护。',
+        ask: {
+          comment_id: 'wicmt_ask_att_fail',
+          inbox_item_id: 'inb_choice_att_fail',
+          question: '选择环境',
+          options: [
+            { id: 'opt_1', label: 'Staging', recommended: true },
+            { id: 'opt_2', label: 'Prod', recommended: false },
+          ],
+          state: 'open',
+          multi_select: true,
+        },
+        attachments: [],
+        created_at: '2026-12-21T08:00:00.000Z',
+      };
+      backend.setWorkItems([item], { comments: { [item.id]: [askComment] } });
+      backend.inbox = [
+        {
+          id: 'inb_choice_att_fail',
+          kind: 'choice',
+          state: 'pending',
+          bot_id: SEED_BOT_IDS.devLead,
+          session_id: 'sess_324',
+          title: '选择环境',
+          summary: '',
+          payload: { work_item_id: item.id, multi_select: true },
+          resolution: null,
+          created_at: '2026-12-21T08:00:00.000Z',
+          resolved_at: null,
+          expires_at: null,
+          revision: 1,
+        },
+      ];
+
+      const shell = createTestShell(backend);
+      backend.failNext(
+        (req) =>
+          req.method === 'POST' && req.path === `/v1/items/${item.id}/comments`,
+        {
+          status: 500,
+          code: 'INTERNAL_ERROR',
+          message: 'attachment write boom',
+        },
+      );
+      const { unmount } = renderWithProviders(
+        <ItemDetailView
+          item={item}
+          canStepPrev={false}
+          canStepNext={false}
+          onBack={vi.fn()}
+          onStepPrev={vi.fn()}
+          onStepNext={vi.fn()}
+        />,
+        { shell },
+      );
+
+      const card = await screen.findByTestId('ask-card-wicmt_ask_att_fail');
+      const [firstBox] = within(card).getAllByRole('checkbox');
+      if (!firstBox) {
+        throw new Error('Expected checkbox');
+      }
+      await user.click(firstBox);
+
+      const fileInput = screen.getByTestId('item-attachment-file-input');
+      const file = new File(['keep-me'], 'keep-me.txt', { type: 'text/plain' });
+      await user.upload(fileInput, file);
+      await screen.findByText('keep-me.txt');
+
+      await user.click(
+        within(card).getByTestId('ask-multi-submit-wicmt_ask_att_fail'),
+      );
+
+      await waitFor(() => {
+        expect(screen.getByText('keep-me.txt')).toBeInTheDocument();
+        const unchangedInbox = backend.inbox.find(
+          (entry) => entry.id === 'inb_choice_att_fail',
+        );
+        expect(unchangedInbox?.state).toBe('pending');
+      });
+      unmount();
+    }
+  });
 });

@@ -127,6 +127,9 @@ func (s *Service) AskOnWorkItem(
 	if len(in.Options) > 16 {
 		return nil, errno.ValidationError.WithMessage("options must have at most 16 entries.")
 	}
+	if in.MultiSelect && len(in.Options) < 2 {
+		return nil, errno.ValidationError.WithMessage("multi_select requires at least 2 options.")
+	}
 	opts := in.Options
 	if opts == nil {
 		opts = []AskOption{}
@@ -284,6 +287,7 @@ func (s *Service) AskOnWorkItem(
 			Options:     opts,
 			Recommended: recommended,
 			State:       AskStateOpen,
+			MultiSelect: in.MultiSelect,
 		}
 		askBytes, err := inbox.EncodeJSONNoEscape(askPayload)
 		if err != nil {
@@ -330,7 +334,7 @@ func (s *Service) AskOnWorkItem(
 			Question:    question,
 			Context:     ctxPtr,
 			Recommended: recommended,
-			MultiSelect: false,
+			MultiSelect: in.MultiSelect,
 			Options:     askOptionsToInboxOptions(opts),
 			AllowNote:   &allowNote,
 		})
@@ -815,6 +819,8 @@ type askAnswerExecution struct {
 	itemSnapshot     *model.WorkItem
 	prevStatus       Status
 	question         string
+	multiSelect      bool
+	selectedCount    int
 	selectedLabel    string
 	replyText        string
 	attachments      []string
@@ -929,6 +935,8 @@ func (s *Service) dispatchAskAnswerWakeup(
 			execRes.itemSnapshot,
 			execRes.commentView.ID,
 			execRes.question,
+			execRes.multiSelect,
+			execRes.selectedCount,
 			execRes.selectedLabel,
 			execRes.replyText,
 			wakeAttachments,
@@ -979,7 +987,7 @@ func (s *Service) executeAskAnswer(
 			}
 		}
 
-		resolvedDec, selectedOptID, selectedLabel, customNote, atts, isDismissed, vErr := normalizeAskAnswerDecision(
+		resolvedDec, selectedOptIDs, selectedLabel, customNote, atts, isDismissed, vErr := normalizeAskAnswerDecision(
 			askPayload, inbRow, in, explicitAttachments,
 		)
 		if vErr != nil {
@@ -1120,9 +1128,9 @@ func (s *Service) executeAskAnswer(
 			createdAnswerView = &cv
 			if resResult == nil && resolvedInboxID != "" {
 				// Construct synthetic resolution result if no inbox_items row existed.
-				var selIDs []string
-				if selectedOptID != "" {
-					selIDs = []string{selectedOptID}
+				selIDs := selectedOptIDs
+				if selIDs == nil {
+					selIDs = []string{}
 				}
 				var notePtr *string
 				if customNote != "" {
@@ -1162,6 +1170,8 @@ func (s *Service) executeAskAnswer(
 			itemSnapshot:     &cp,
 			prevStatus:       prevStatus,
 			question:         askPayload.Question,
+			multiSelect:      askPayload.MultiSelect,
+			selectedCount:    len(selectedOptIDs),
 			selectedLabel:    selectedLabel,
 			replyText:        customNote,
 			attachments:      atts,
@@ -1313,7 +1323,8 @@ func normalizeAskAnswerDecision(
 	explicitAttachments []string,
 ) (
 	decision inbox.ChoiceResolutionDecision,
-	selectedOptID, selectedLabel, customNote string,
+	selectedOptIDs []string,
+	selectedLabel, customNote string,
 	attachments []string,
 	isDismissed bool,
 	err error,
@@ -1366,53 +1377,70 @@ func normalizeAskAnswerDecision(
 			Kind:              string(inbox.KindChoice),
 			Decision:          &dec,
 			SelectedOptionIDs: []string{},
-		}, "", "", customNote, attachments, true, nil
+		}, nil, "", customNote, attachments, true, nil
 	}
 
-	if len(rawSelected) > 1 {
-		return inbox.ChoiceResolutionDecision{}, "", "", "", nil, false,
+	if !askPayload.MultiSelect && len(rawSelected) > 1 {
+		return inbox.ChoiceResolutionDecision{}, nil, "", "", nil, false,
 			errno.ValidationError.WithMessage("Multiple options selected for a single-select ask question.")
 	}
-	if len(rawSelected) == 1 && strings.TrimSpace(rawSelected[0]) != "" {
-		candidate := strings.TrimSpace(rawSelected[0])
-		matched := false
+
+	pickedIDs := make(map[string]struct{}, len(rawSelected))
+	for _, rawEntry := range rawSelected {
+		candidate := strings.TrimSpace(rawEntry)
+		if candidate == "" {
+			return inbox.ChoiceResolutionDecision{}, nil, "", "", nil, false,
+				errno.InboxInvalidResolution.WithMessage(fmt.Sprintf("Selected option %q is not present in ask options.", rawEntry))
+		}
+		matchedID := ""
 		for _, opt := range askPayload.Options {
 			if opt.ID == candidate || opt.Label == candidate {
-				selectedOptID = opt.ID
-				selectedLabel = opt.Label
-				matched = true
+				matchedID = opt.ID
 				break
 			}
 		}
-		if !matched {
-			return inbox.ChoiceResolutionDecision{}, "", "", "", nil, false,
+		if matchedID == "" {
+			return inbox.ChoiceResolutionDecision{}, nil, "", "", nil, false,
 				errno.InboxInvalidResolution.WithMessage(fmt.Sprintf("Selected option %q is not present in ask options.", candidate))
 		}
+		pickedIDs[matchedID] = struct{}{}
 	}
+	if !askPayload.MultiSelect && len(pickedIDs) > 1 {
+		return inbox.ChoiceResolutionDecision{}, nil, "", "", nil, false,
+			errno.ValidationError.WithMessage("Multiple options selected for a single-select ask question.")
+	}
+
+	// Preserve option-definition order after deduplication so comments,
+	// resolutions, and session wake prompts are deterministic.
+	selectedOptIDs = make([]string, 0, len(pickedIDs))
+	selectedLabels := make([]string, 0, len(pickedIDs))
+	for _, opt := range askPayload.Options {
+		if _, ok := pickedIDs[opt.ID]; !ok {
+			continue
+		}
+		selectedOptIDs = append(selectedOptIDs, opt.ID)
+		selectedLabels = append(selectedLabels, opt.Label)
+	}
+	selectedLabel = strings.Join(selectedLabels, ", ")
+
 	// Strip redundant note when a caller echoes the exact preset option label
-	// into body/note alongside selected_option_id.
+	// into body/note alongside selected_option_ids.
 	if selectedLabel != "" && strings.TrimSpace(customNote) == strings.TrimSpace(selectedLabel) {
 		customNote = ""
 	}
 
-	if selectedOptID == "" && customNote == "" && len(attachments) == 0 {
-		return inbox.ChoiceResolutionDecision{}, "", "", "", nil, false,
+	if len(selectedOptIDs) == 0 && customNote == "" && len(attachments) == 0 {
+		return inbox.ChoiceResolutionDecision{}, nil, "", "", nil, false,
 			errno.ValidationError.WithMessage("Reply requires selecting an option, entering reply text, or attaching a file.")
 	}
 
 	dec := "selected"
-	var normSelected []string
-	if selectedOptID != "" {
-		normSelected = []string{selectedOptID}
-	} else {
-		normSelected = []string{}
-	}
 	return inbox.ChoiceResolutionDecision{
 		Kind:              string(inbox.KindChoice),
 		Decision:          &dec,
-		SelectedOptionIDs: normSelected,
+		SelectedOptionIDs: selectedOptIDs,
 		Attachments:       attachments,
-	}, selectedOptID, selectedLabel, customNote, attachments, false, nil
+	}, selectedOptIDs, selectedLabel, customNote, attachments, false, nil
 }
 
 func composeAnswerCommentBody(selectedLabel, customNote string) string {
@@ -1581,7 +1609,10 @@ func hasOtherPendingAskOrInboxInTx(
 func (s *Service) wakeSessionForAskAnswer(
 	ctx context.Context,
 	item *model.WorkItem,
-	commentID, question, selectedLabel, replyText string,
+	commentID, question string,
+	multiSelect bool,
+	selectedCount int,
+	selectedLabel, replyText string,
 	attachments, plainNotes []string,
 ) {
 	sess, ok := s.resolveCommentWakeSession(ctx, item, commentID)
@@ -1604,8 +1635,8 @@ func (s *Service) wakeSessionForAskAnswer(
 	req := CommentWakeRequest{
 		SessionID:   sess.ID,
 		InputID:     "wiask:" + commentID,
-		Text:        formatAskAnswerWakeText(item, commentID, question, selectedLabel, replyText, attachments, plainNotes),
-		SourceKind:  "work_item_comment",
+		Text:        formatAskAnswerWakeText(item, commentID, question, multiSelect, selectedCount, selectedLabel, replyText, attachments, plainNotes),
+		SourceKind:  "work_item_ask_answered",
 		TriggerKind: "user",
 	}
 	if err := s.commentWake.WakeSession(ctx, req); err != nil {
@@ -1616,7 +1647,10 @@ func (s *Service) wakeSessionForAskAnswer(
 
 func formatAskAnswerWakeText(
 	item *model.WorkItem,
-	commentID, question, selectedLabel, replyText string,
+	commentID, question string,
+	multiSelect bool,
+	selectedCount int,
+	selectedLabel, replyText string,
 	attachments, plainNotes []string,
 ) string {
 	shortCode := formatWorkItemShortCode(item.ID)
@@ -1625,7 +1659,11 @@ func formatAskAnswerWakeText(
 		item.ID, shortCode, item.Status, item.Title, commentID)
 	fmt.Fprintf(&b, "Question: %s\n", question)
 	if selectedLabel != "" {
-		fmt.Fprintf(&b, "Selected option: %s\n", selectedLabel)
+		if multiSelect || selectedCount > 1 {
+			fmt.Fprintf(&b, "Selected options: %s\n", selectedLabel)
+		} else {
+			fmt.Fprintf(&b, "Selected option: %s\n", selectedLabel)
+		}
 	}
 	if replyText != "" && replyText != selectedLabel {
 		fmt.Fprintf(&b, "User reply: %s\n", replyText)
