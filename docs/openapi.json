@@ -1035,9 +1035,6 @@
           "soul_revision": {
             "type": "string"
           },
-          "tools_config": {
-            "$ref": "#/components/schemas/BotToolsConfig"
-          },
           "updated_at": {
             "type": "string"
           },
@@ -1071,7 +1068,6 @@
           "role",
           "runtime_summary",
           "soul_revision",
-          "tools_config",
           "updated_at",
           "who_can_ask"
         ],
@@ -1433,14 +1429,6 @@
           "role": {
             "nullable": true,
             "type": "string"
-          },
-          "tools_config": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/BotOfferToolsConfigOverride"
-              }
-            ],
-            "nullable": true
           }
         },
         "type": "object"
@@ -1453,28 +1441,6 @@
           "dismissed"
         ],
         "type": "string"
-      },
-      "BotOfferToolsConfigOverride": {
-        "description": "BotOfferToolsConfigOverride specifies optional per-tool toggles when resolving a Bot offer.",
-        "properties": {
-          "browser": {
-            "nullable": true,
-            "type": "boolean"
-          },
-          "computer_use": {
-            "nullable": true,
-            "type": "boolean"
-          },
-          "terminal": {
-            "nullable": true,
-            "type": "boolean"
-          },
-          "web": {
-            "nullable": true,
-            "type": "boolean"
-          }
-        },
-        "type": "object"
       },
       "BotPage": {
         "description": "BotPage returns a cursor-paginated slice of Bots.",
@@ -1600,30 +1566,6 @@
         ],
         "type": "object"
       },
-      "BotToolsConfig": {
-        "description": "BotToolsConfig defines per-Bot tool capability toggles.",
-        "properties": {
-          "browser": {
-            "type": "boolean"
-          },
-          "computer_use": {
-            "type": "boolean"
-          },
-          "terminal": {
-            "type": "boolean"
-          },
-          "web": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "browser",
-          "computer_use",
-          "terminal",
-          "web"
-        ],
-        "type": "object"
-      },
       "BotView": {
         "description": "BotView is the canonical read-only projection of a Bot control-plane resource.",
         "properties": {
@@ -1734,9 +1676,6 @@
           "soul_revision": {
             "type": "string"
           },
-          "tools_config": {
-            "$ref": "#/components/schemas/BotToolsConfig"
-          },
           "updated_at": {
             "type": "string"
           },
@@ -1769,7 +1708,6 @@
           "role",
           "runtime_summary",
           "soul_revision",
-          "tools_config",
           "updated_at",
           "who_can_ask"
         ],
@@ -3586,14 +3524,6 @@
           },
           "role": {
             "type": "string"
-          },
-          "tools_config": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/BotToolsConfig"
-              }
-            ],
-            "nullable": true
           },
           "who_can_ask": {
             "$ref": "#/components/schemas/WhoCanAskMode"
@@ -8631,14 +8561,6 @@
               }
             ],
             "nullable": true
-          },
-          "tools_config": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/BotOfferToolsConfigOverride"
-              }
-            ],
-            "nullable": true
           }
         },
         "type": "object"
@@ -10947,14 +10869,6 @@
             "nullable": true,
             "type": "string"
           },
-          "tools_config": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/BotToolsConfig"
-              }
-            ],
-            "nullable": true
-          },
           "who_can_ask": {
             "allOf": [
               {
@@ -11789,6 +11703,9 @@
           "inbox_item_id": {
             "type": "string"
           },
+          "multi_select": {
+            "type": "boolean"
+          },
           "options": {
             "items": {
               "$ref": "#/components/schemas/WorkItemAskOptionView"
@@ -11809,6 +11726,7 @@
         "required": [
           "comment_id",
           "inbox_item_id",
+          "multi_select",
           "options",
           "question",
           "state"

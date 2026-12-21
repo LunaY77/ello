@@ -17,15 +17,6 @@ import (
 
 // Swarm-specific structured domain errors returned across internal/public routes.
 var (
-	// ErrSwarmTargetTerminalDisabled is returned (HTTP 422) when spawning onto
-	// a Bot with tools_config.terminal == false without spec.allow_no_terminal=true.
-	ErrSwarmTargetTerminalDisabled = errno.New(
-		42205,
-		"SWARM_TARGET_TERMINAL_DISABLED",
-		http.StatusUnprocessableEntity,
-		false,
-		"Target bot has terminal execution disabled.",
-	)
 	// ErrTaskAlreadyTerminal is returned (HTTP 409) when attempting to report
 	// progress or complete a Swarm task that has already reached a terminal state.
 	ErrTaskAlreadyTerminal = errno.New(

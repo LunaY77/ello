@@ -137,6 +137,7 @@ describe('ItemDetailView unified Needs you & timeline interactions', () => {
         ],
         recommended: 'opt_1',
         state: 'open',
+        multi_select: false,
       },
       created_at: '2026-12-20T08:00:00.000Z',
     };

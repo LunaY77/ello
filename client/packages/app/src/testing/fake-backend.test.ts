@@ -174,12 +174,6 @@ describe('FakeBackend OpenAPI contract', () => {
       enabled: true,
       paused: false,
       muted: false,
-      tools_config: {
-        web: true,
-        browser: false,
-        terminal: true,
-        computer_use: false,
-      },
       who_can_ask: 'owner_only',
     });
     expect(created.name).toBe('temp-bot');

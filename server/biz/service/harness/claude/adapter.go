@@ -210,7 +210,6 @@ func (a *Adapter) BuildArgv(req core.RunRequest) []string {
 			argv = append(argv, "--add-dir="+r)
 		}
 	}
-	argv = append(argv, buildClaudeToolsFlags(req.ToolsPolicy)...)
 	return argv
 }
 
@@ -225,25 +224,6 @@ func combineClaudeSystemPrompt(persistent, firstRun string) string {
 	default:
 		return fr
 	}
-}
-
-func buildClaudeToolsFlags(tp core.ToolsPolicy) []string {
-	var flags, disallowed []string
-	if !tp.Web {
-		disallowed = append(disallowed, "WebSearch", "WebFetch")
-	}
-	if !tp.Browser {
-		flags = append(flags, "--no-chrome")
-		disallowed = append(disallowed, "mcp__claude-in-chrome__*")
-	}
-	if !tp.Terminal {
-		disallowed = append(disallowed, "Bash", "PowerShell")
-	}
-	if len(disallowed) > 0 {
-		flags = append(flags, "--disallowedTools")
-		flags = append(flags, disallowed...)
-	}
-	return flags
 }
 
 // Start spawns the Claude CLI child process bound to proc.TreeGuard, sends

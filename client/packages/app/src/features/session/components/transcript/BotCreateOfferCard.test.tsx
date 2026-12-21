@@ -46,7 +46,6 @@ function makeOfferNotice(seq: number, name = '发布守门员'): RecordLine {
           default_fast: false,
           default_permission_mode: 'accept_edits',
           project_ids: ['proj-ello'],
-          tools_config: { web: true, browser: false, terminal: true },
           connector_ids: [],
         },
       },
@@ -260,15 +259,15 @@ describe('BotCreateOfferCard & steps aggregation', () => {
     });
   });
 
-  it('honors tools_config.web=false for AGY proposals on display, direct create, and edit dialog', async () => {
+  it('supports AGY proposals on display, direct create, and edit dialog without tool toggles', async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
     const session = backend.addSession({
-      id: 'sess-offer-agy-web-false',
+      id: 'sess-offer-agy',
       title: 'lead',
     });
 
-    const makeAgyWebFalseNotice = (
+    const makeAgyNotice = (
       seq: number,
       offerId: string,
       name: string,
@@ -289,13 +288,12 @@ describe('BotCreateOfferCard & steps aggregation', () => {
             name,
             role: '离线分析助手',
             avatar_ref: 'preset:shiba',
-            initial_soul: '仅使用本地与浏览器工具，不启用联网搜索。',
+            initial_soul: '专注本地分析与代码核验。',
             default_harness_id: 'agy',
             default_effort: 'medium',
             default_fast: false,
             default_permission_mode: 'accept_edits',
             project_ids: [],
-            tools_config: { web: false, browser: true, terminal: true },
             connector_ids: [],
           },
         },
@@ -303,7 +301,7 @@ describe('BotCreateOfferCard & steps aggregation', () => {
     });
 
     const { steps: directSteps } = buildSteps([
-      makeAgyWebFalseNotice(1, 'offer_agy_direct', 'agy-offline-direct'),
+      makeAgyNotice(1, 'offer_agy_direct', 'agy-direct-bot'),
     ]);
     const directStep = directSteps[0];
     if (directStep?.kind !== 'bot.create_offer')
@@ -315,7 +313,7 @@ describe('BotCreateOfferCard & steps aggregation', () => {
     );
 
     const card = await screen.findByTestId('bot-create-offer-card');
-    expect(card).toHaveTextContent('工具 · 2/3');
+    expect(card).not.toHaveTextContent('工具 ·');
 
     await user.click(within(card).getByTestId('bot-offer-create'));
     await waitFor(() => {
@@ -325,19 +323,13 @@ describe('BotCreateOfferCard & steps aggregation', () => {
       );
     });
 
-    const directBot = backend.bots.find((b) => b.name === 'agy-offline-direct');
+    const directBot = backend.bots.find((b) => b.name === 'agy-direct-bot');
     expect(directBot?.default_harness_id).toBe('agy');
-    expect(directBot?.tools_config).toEqual({
-      web: false,
-      browser: true,
-      terminal: true,
-      computer_use: false,
-    });
 
     unmount();
 
     const { steps: editSteps } = buildSteps([
-      makeAgyWebFalseNotice(2, 'offer_agy_edit', 'agy-offline-edit'),
+      makeAgyNotice(2, 'offer_agy_edit', 'agy-edit-bot'),
     ]);
     const editStep = editSteps[0];
     if (editStep?.kind !== 'bot.create_offer')
@@ -353,28 +345,14 @@ describe('BotCreateOfferCard & steps aggregation', () => {
 
     await user.click(await screen.findByTestId('bot-offer-edit'));
     const dialog = await screen.findByRole('dialog');
-    const toolsTrigger = within(dialog).getByTestId('new-bot-tools-trigger');
-    expect(toolsTrigger).toHaveTextContent('2/3');
-
-    await user.click(toolsTrigger);
-    const toolsPopover = await screen.findByTestId('new-bot-tools-popover');
-    const webSwitch = within(toolsPopover).getByRole('switch', {
-      name: '联网搜索',
-    });
-    expect(webSwitch).not.toBeDisabled();
-    expect(webSwitch).toHaveAttribute('aria-checked', 'false');
-
-    await user.click(toolsTrigger);
+    expect(within(dialog).queryByTestId('new-bot-tools-trigger')).toBeNull();
     await user.click(within(dialog).getByRole('button', { name: /创建 Bot/ }));
 
     await waitFor(() => {
-      expect(backend.bots.some((b) => b.name === 'agy-offline-edit')).toBe(
-        true,
-      );
+      expect(backend.bots.some((b) => b.name === 'agy-edit-bot')).toBe(true);
     });
-    const editedBot = backend.bots.find((b) => b.name === 'agy-offline-edit');
+    const editedBot = backend.bots.find((b) => b.name === 'agy-edit-bot');
     expect(editedBot?.default_harness_id).toBe('agy');
-    expect(editedBot?.tools_config.web).toBe(false);
   });
 
   it('renders pending connector_ids and avoids duplicating # Name soul heading when creating offered bot', async () => {
@@ -409,7 +387,6 @@ describe('BotCreateOfferCard & steps aggregation', () => {
             default_fast: false,
             default_permission_mode: 'accept_edits',
             project_ids: [],
-            tools_config: { web: true, browser: true, terminal: true },
             connector_ids: [connectorId],
           },
         },
@@ -475,7 +452,6 @@ describe('BotCreateOfferCard & steps aggregation', () => {
             default_fast: false,
             default_permission_mode: 'accept_edits',
             project_ids: [],
-            tools_config: { web: true, browser: true, terminal: true },
             connector_ids: ['conn_feishu_1', 'conn_github_1'],
           },
         },
@@ -615,7 +591,6 @@ describe('BotCreateOfferCard & steps aggregation', () => {
               default_fast: false,
               default_permission_mode: 'accept_edits',
               project_ids: [],
-              tools_config: { web: true, browser: true, terminal: true },
               connector_ids: ['conn_feishu_1'],
             },
           },

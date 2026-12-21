@@ -381,14 +381,6 @@ func (h *Handler) CreateBotOffer(ctx context.Context, c *app.RequestContext) {
 		WriteDomainError(c, err)
 		return
 	}
-	var toolsCfg *sessionsvc.BotOfferToolsConfig
-	if req.ToolsConfig != nil {
-		toolsCfg = &sessionsvc.BotOfferToolsConfig{
-			Web:      req.ToolsConfig.GetWeb(),
-			Browser:  req.ToolsConfig.GetBrowser(),
-			Terminal: req.ToolsConfig.GetTerminal(),
-		}
-	}
 	var harnessID *sse.HarnessID
 	if req.DefaultHarnessId != nil {
 		hid := sse.HarnessID(*req.DefaultHarnessId)
@@ -405,7 +397,6 @@ func (h *Handler) CreateBotOffer(ctx context.Context, c *app.RequestContext) {
 		DefaultFast:           req.GetDefaultFast(),
 		DefaultPermissionMode: req.GetDefaultPermissionMode(),
 		ProjectIDs:            req.GetProjectIds(),
-		ToolsConfig:           toolsCfg,
 		ConnectorIDs:          req.GetConnectorIds(),
 	})
 	if err != nil {

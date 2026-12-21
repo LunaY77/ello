@@ -100,14 +100,6 @@ message MarkBotFolderReadResponse {
 // Bots, Lifecycle, Home Session Reset & Project Grants
 // ============================================================================
 
-// BotToolsConfig defines per-Bot tool capability toggles.
-message BotToolsConfig {
-  bool web = 1 [(api.go_tag) = 'json:"web"'];
-  bool browser = 2 [(api.go_tag) = 'json:"browser"'];
-  bool terminal = 3 [(api.go_tag) = 'json:"terminal"'];
-  bool computer_use = 4 [(api.go_tag) = 'json:"computer_use"'];
-}
-
 // BotPatrolConfig defines scheduled patrol settings for a Bot.
 message BotPatrolConfig {
   bool enabled = 1 [(api.go_tag) = 'json:"enabled"'];
@@ -166,7 +158,6 @@ message BotView {
   string default_permission_mode = 16 [(api.go_tag) = 'json:"default_permission_mode"'];
   string computer_target = 17 [(api.go_tag) = 'json:"computer_target"'];
   string who_can_ask = 18 [(api.go_tag) = 'json:"who_can_ask"'];
-  BotToolsConfig tools_config = 19 [(api.go_tag) = 'json:"tools_config"'];
   repeated string allowed_skills = 20 [(api.go_tag) = 'json:"allowed_skills"'];
   BotPatrolConfig patrol_config = 21 [(api.go_tag) = 'json:"patrol_config"'];
   BotMemoryTidyConfig mem_tidy_config = 22 [(api.go_tag) = 'json:"mem_tidy_config"'];
@@ -203,7 +194,6 @@ message BotDetailView {
   string default_permission_mode = 16 [(api.go_tag) = 'json:"default_permission_mode"'];
   string computer_target = 17 [(api.go_tag) = 'json:"computer_target"'];
   string who_can_ask = 18 [(api.go_tag) = 'json:"who_can_ask"'];
-  BotToolsConfig tools_config = 19 [(api.go_tag) = 'json:"tools_config"'];
   repeated string allowed_skills = 20 [(api.go_tag) = 'json:"allowed_skills"'];
   BotPatrolConfig patrol_config = 21 [(api.go_tag) = 'json:"patrol_config"'];
   BotMemoryTidyConfig mem_tidy_config = 22 [(api.go_tag) = 'json:"mem_tidy_config"'];
@@ -255,7 +245,6 @@ message CreateBotRequest {
   string default_permission_mode = 14 [(api.body) = "default_permission_mode"];
   string computer_target = 15 [(api.body) = "computer_target"];
   string who_can_ask = 16 [(api.body) = "who_can_ask"];
-  optional BotToolsConfig tools_config = 17 [(api.body) = "tools_config"];
   repeated string allowed_skills = 18 [(api.body) = "allowed_skills"];
   optional BotPatrolConfig patrol_config = 19 [(api.body) = "patrol_config"];
   optional BotMemoryTidyConfig mem_tidy_config = 20 [(api.body) = "mem_tidy_config"];
@@ -291,7 +280,6 @@ message UpdateBotRequest {
   optional string default_permission_mode = 16 [(api.body) = "default_permission_mode"];
   optional string computer_target = 17 [(api.body) = "computer_target"];
   optional string who_can_ask = 18 [(api.body) = "who_can_ask"];
-  optional BotToolsConfig tools_config = 19 [(api.body) = "tools_config"];
   repeated string allowed_skills = 20 [(api.body) = "allowed_skills"];
   optional BotPatrolConfig patrol_config = 21 [(api.body) = "patrol_config"];
   optional BotMemoryTidyConfig mem_tidy_config = 22 [(api.body) = "mem_tidy_config"];
@@ -764,6 +752,7 @@ message WorkItemAskView {
   repeated WorkItemAskOptionView options = 4 [(api.go_tag) = 'json:"options"'];
   optional string recommended = 5;
   string state = 6 [(api.go_tag) = 'json:"state"'];
+  bool multi_select = 7 [(api.go_tag) = 'json:"multi_select"'];
 }
 
 // WorkItemView is the canonical read-only projection of a work_items record.

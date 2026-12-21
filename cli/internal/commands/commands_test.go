@@ -307,11 +307,11 @@ func TestBrowserAndBotAndGitHubSubcommands(t *testing.T) {
 	if _, errOut, err := runCLI([]string{"bot", "create", "--name", "qa"}, nil); err == nil || !strings.Contains(errOut, "OFFER_REQUIRED") {
 		t.Fatalf("expected OFFER_REQUIRED without --offer, got err=%v stderr=%q", err, errOut)
 	}
-	if _, _, err := runCLI([]string{"bot", "create", "--offer", "--name", "qa", "--role", "tester", "--no-web", "--engine", "native"}, nil); err != nil {
+	if _, _, err := runCLI([]string{"bot", "create", "--offer", "--name", "qa", "--role", "tester", "--engine", "native"}, nil); err != nil {
 		t.Fatalf("bot create --offer failed: %v", err)
 	}
-	if req := mb.lastRequest(t); req.Path != "/internal/v1/bots/offer" || !strings.Contains(req.Body, `"web":false`) {
-		t.Fatalf("bot create --no-web did not preserve false: %+v", req)
+	if req := mb.lastRequest(t); req.Path != "/internal/v1/bots/offer" || !strings.Contains(req.Body, `"name":"qa"`) {
+		t.Fatalf("unexpected bot create --offer request: %+v", req)
 	}
 
 	// 18-21. github (4 subcommands)

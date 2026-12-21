@@ -119,7 +119,7 @@ func TestObservabilityServiceStatusTraceResolutionAndScorePersistence(t *testing
 		if err := tx.Bot.WithContext(ctx).Create(&model.Bot{
 			ID: "bot_obs", Name: "Obs Bot", NameKey: "obs bot",
 			DefaultHarnessID: "native", DefaultEffort: "medium", DefaultPermissionMode: "accept_edits",
-			ToolsConfigJSON: "{}", Enabled: 1, Revision: 1, CreatedAt: now, UpdatedAt: now,
+			Enabled: 1, Revision: 1, CreatedAt: now, UpdatedAt: now,
 		}); err != nil {
 			return nil, err
 		}

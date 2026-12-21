@@ -146,15 +146,6 @@ type ProbeRequest struct {
 	HarnessIDs []sse.HarnessID `json:"harness_ids,omitempty"`
 }
 
-// ToolsPolicy specifies per-run tool enablement flags passed to external CLIs
-// and the in-process native runtime.
-type ToolsPolicy struct {
-	Web         bool
-	Browser     bool
-	Terminal    bool
-	ComputerUse bool
-}
-
 // ExecutionBoundary specifies cwd, extra writable roots, and env overrides.
 type ExecutionBoundary struct {
 	CWD             string
@@ -264,7 +255,6 @@ type RunRequest struct {
 	HandoffMarkdown         string
 	PromptSuggestions       bool
 	Inputs                  []scheduler.RunInputItem
-	ToolsPolicy             ToolsPolicy
 	Boundary                ExecutionBoundary
 	EventSink               EventSink
 	Approval                ApprovalBridge

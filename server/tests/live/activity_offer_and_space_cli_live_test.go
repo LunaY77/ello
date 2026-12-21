@@ -463,10 +463,6 @@ func TestL1FourDomainActivityOfferSilenceAndSpaceCLI(t *testing.T) {
 			"default_harness_id":      "native",
 			"default_model":           "local/live-362-check",
 			"default_permission_mode": "full_access",
-			"tools_config": map[string]any{
-				"terminal": true,
-				"browser":  true,
-			},
 		})
 		if resp.StatusCode != http.StatusCreated {
 			t.Fatalf("POST /v1/bots (%s) = %d (%s)", name, resp.StatusCode, string(body))

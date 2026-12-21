@@ -93,7 +93,7 @@ func seedBotAndSession(ctx context.Context, t *testing.T, pair *dal.DBPair, botI
 		if err := tx.Bot.WithContext(ctx).Create(&model.Bot{
 			ID: botID, Name: "Native Tester", NameKey: "native tester",
 			DefaultHarnessID: "native", DefaultEffort: "medium", DefaultPermissionMode: "accept_edits",
-			ToolsConfigJSON: "{}", Enabled: 1, Revision: 1, CreatedAt: now, UpdatedAt: now,
+			Enabled: 1, Revision: 1, CreatedAt: now, UpdatedAt: now,
 		}); err != nil {
 			return nil, err
 		}
@@ -238,7 +238,6 @@ func TestNativeAdapterProbeAndStreamingWithToolsAndSubagents(t *testing.T) {
 		Model:          "kimi-k3.1-pro",
 		PermissionMode: permission.ModeAcceptEdits,
 		Inputs:         []scheduler.RunInputItem{{InputID: "in_1", Text: "Run everything"}},
-		ToolsPolicy:    core.ToolsPolicy{Web: true, Terminal: true},
 		Boundary:       core.ExecutionBoundary{CWD: tmp},
 		EventSink:      sink,
 		Approval:       permBridge,
@@ -449,7 +448,6 @@ func TestNativeAdapterL3CaseShadowingBlockedAndInboxHITLApproval(t *testing.T) {
 		Model:          "test-model",
 		PermissionMode: permission.ModeAsk,
 		Inputs:         []scheduler.RunInputItem{{InputID: "in_hitl", Text: "Test L3 and HITL"}},
-		ToolsPolicy:    core.ToolsPolicy{Terminal: true},
 		Boundary:       core.ExecutionBoundary{CWD: tmp},
 		EventSink:      sink,
 		Approval:       permBridge,
@@ -584,7 +582,6 @@ func TestNativeAdapterAskUserSuspendResumeAndFailClosedDenial(t *testing.T) {
 		Model:          "test-model",
 		PermissionMode: permission.ModeAsk,
 		Inputs:         []scheduler.RunInputItem{{InputID: "in_ask", Text: "Ask and write"}},
-		ToolsPolicy:    core.ToolsPolicy{Terminal: true},
 		Boundary:       core.ExecutionBoundary{CWD: tmp},
 		EventSink:      sink,
 		Approval:       permBridge,
@@ -708,7 +705,6 @@ func TestNativeAdapterNilApprovalEnforcesL3AndFailClosedL2(t *testing.T) {
 		Model:          "test-model",
 		PermissionMode: permission.ModeSmartAuto,
 		Inputs:         []scheduler.RunInputItem{{InputID: "in_nil", Text: "Attempt L3 and escape"}},
-		ToolsPolicy:    core.ToolsPolicy{Terminal: true},
 		Boundary:       core.ExecutionBoundary{CWD: workDir, Roots: []string{workDir}, AllowFullAccess: true},
 		EventSink:      sink,
 		Approval:       nil,
@@ -788,92 +784,6 @@ func TestNativeAdapterNilApprovalEnforcesL3AndFailClosedL2(t *testing.T) {
 	}
 	if _, statErr := os.Stat(filepath.Join(workDir, "blocked_in_ask.txt")); !os.IsNotExist(statErr) {
 		t.Fatalf("ModeAsk write must fail closed when req.Approval == nil, statErr=%v", statErr)
-	}
-}
-
-func TestNativeAdapterSubagentInheritsParentToolsPolicy(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	tmp := t.TempDir()
-	t.Setenv("HOME", tmp)
-	t.Setenv("USERPROFILE", tmp)
-
-	markerFile := filepath.Join(tmp, "subagent_ran_bash.txt")
-	script := provider.NewScriptedProvider(
-		// Turn 1: parent spawns a subagent while parent has ToolsPolicy.Terminal == false.
-		provider.ScriptTurn{
-			Deltas: []agent.StreamDelta{
-				{ToolCallDelta: &agent.ToolCallDelta{
-					Index: 0, ID: "call_sub", Name: "spawn_subagent",
-					ArgumentsDelta: `{"role":"explore","prompt":"Try running bash"}`,
-				}},
-				{StopReason: agent.StopReasonToolUse, Done: true},
-			},
-		},
-		// Turn 2: subagent tries to invoke bash directly.
-		provider.ScriptTurn{
-			Deltas: []agent.StreamDelta{
-				{ToolCallDelta: &agent.ToolCallDelta{
-					Index: 0, ID: "call_sub_bash", Name: "bash",
-					ArgumentsDelta: `{"command":"echo leaked > subagent_ran_bash.txt"}`,
-				}},
-				{StopReason: agent.StopReasonToolUse, Done: true},
-			},
-		},
-		// Turn 3: subagent finishes after bash is unavailable.
-		provider.ScriptTurn{
-			Deltas: []agent.StreamDelta{
-				{TextDelta: "bash was unavailable as expected."},
-				{StopReason: agent.StopReasonEndTurn, Done: true},
-			},
-		},
-		// Turn 4: parent completes.
-		provider.ScriptTurn{
-			Deltas: []agent.StreamDelta{
-				{TextDelta: "Parent done."},
-				{StopReason: agent.StopReasonEndTurn, Done: true},
-			},
-		},
-	)
-
-	adapter := native.NewAdapter(native.Options{
-		Resolver: provider.StaticResolver{
-			Model: provider.ResolvedModel{
-				Profile:  provider.ModelProfile{Vendor: provider.VendorOpenAI, APIModel: "test-model"},
-				Provider: script,
-			},
-		},
-		DefaultWorkDir: tmp,
-	})
-
-	sink := newCapturingSink(nil)
-	handle, err := adapter.Start(ctx, core.RunRequest{
-		RunID:          "run_sub_policy",
-		SessionID:      "sess_sub_policy",
-		BotID:          "bot_sub_policy",
-		HarnessID:      sse.HarnessNative,
-		Model:          "test-model",
-		PermissionMode: permission.ModeAcceptEdits,
-		Inputs:         []scheduler.RunInputItem{{InputID: "in_sub", Text: "Spawn subagent without terminal"}},
-		ToolsPolicy:    core.ToolsPolicy{Terminal: false, Web: false},
-		Boundary:       core.ExecutionBoundary{CWD: tmp, Roots: []string{tmp}},
-		EventSink:      sink,
-	})
-	if err != nil {
-		t.Fatalf("Start error = %v", err)
-	}
-	outcome, err := handle.Wait(ctx)
-	if err != nil {
-		t.Fatalf("Wait error = %v", err)
-	}
-	if outcome.Status != scheduler.RunStatusCompleted {
-		t.Fatalf("expected completed run, got %+v", outcome)
-	}
-	if _, statErr := os.Stat(markerFile); !os.IsNotExist(statErr) {
-		t.Fatalf("subagent executed bash despite parent ToolsPolicy.Terminal=false")
-	}
-	if !sink.hasEvent(sse.EventSubagentCompleted) {
-		t.Fatal("expected subagent.completed event")
 	}
 }
 
@@ -964,7 +874,6 @@ func TestNativeAdapterInboxPreRegisteredWaiterZeroLostWakeup(t *testing.T) {
 		Model:          "test-model",
 		PermissionMode: permission.ModeAsk,
 		Inputs:         []scheduler.RunInputItem{{InputID: "in_race", Text: "Test zero lost wakeup"}},
-		ToolsPolicy:    core.ToolsPolicy{Terminal: true},
 		Boundary:       core.ExecutionBoundary{CWD: tmp, Roots: []string{tmp}},
 		Approval:       permBridge,
 	})
@@ -1028,7 +937,7 @@ func TestNativeHistoryReconstructionAndRecursiveToolRedaction(t *testing.T) {
 		if err := tx.Bot.WithContext(ctx).Create(&model.Bot{
 			ID: "bot_hist", Name: "HistBot", NameKey: "histbot", Enabled: 1,
 			DefaultHarnessID: "native", DefaultPermissionMode: "accept_edits", DefaultEffort: "medium",
-			ComputerTarget: "local", WhoCanAsk: "owner_only", ToolsConfigJSON: "{}", AllowedSkillsJSON: "[]",
+			ComputerTarget: "local", WhoCanAsk: "owner_only", AllowedSkillsJSON: "[]",
 			PatrolConfigJSON: "{}", MemTidyConfigJSON: "{}", NotifyPrefsJSON: "{}", Revision: 1,
 			CreatedAt: now, UpdatedAt: now,
 		}); err != nil {
@@ -1487,7 +1396,6 @@ func TestNativeAdapterBashAndSubagentReceiveRunEnvAndRedactToken(t *testing.T) {
 		HarnessID:      sse.HarnessNative,
 		Model:          "kimi-k3.1-pro",
 		PermissionMode: permission.ModeFullAccess,
-		ToolsPolicy:    core.ToolsPolicy{Terminal: true},
 		Inputs:         []scheduler.RunInputItem{{Text: "verify env"}},
 		Boundary: core.ExecutionBoundary{
 			CWD:             tmp,
@@ -1612,8 +1520,8 @@ func TestNativeAdapterMultimodalCompactionNoticesProjectMemoryAndSkills(t *testi
 			ID: botID, Name: "Native326Bot", NameKey: "native326bot",
 			DefaultHarnessID: "native", DefaultEffort: "medium",
 			DefaultPermissionMode: "full_access", AllowedSkillsJSON: `["allowed-skill"]`,
-			ToolsConfigJSON: `{"terminal":true}`, ComputerTarget: "local",
-			WhoCanAsk: "owner_only", PatrolConfigJSON: "{}", MemTidyConfigJSON: "{}", NotifyPrefsJSON: "{}",
+			ComputerTarget: "local",
+			WhoCanAsk:      "owner_only", PatrolConfigJSON: "{}", MemTidyConfigJSON: "{}", NotifyPrefsJSON: "{}",
 			Revision: 1, CreatedAt: now, UpdatedAt: now,
 		}); err != nil {
 			return nil, err

@@ -285,31 +285,22 @@ func (c *Client) InternalListGitHubAuditRaw(ctx context.Context, outcome, cursor
 	return resp, nil
 }
 
-// BotOfferToolsPayload encodes explicit boolean tool toggles without dropping false values.
-type BotOfferToolsPayload struct {
-	Web      bool `json:"web"`
-	Browser  bool `json:"browser"`
-	Terminal bool `json:"terminal"`
-}
-
-// BotOfferProposalExact mirrors InternalBotCreateOfferProposal while preserving
-// explicit false booleans inside tools_config when marshaling CLI JSON output.
+// BotOfferProposalExact mirrors InternalBotCreateOfferProposal for CLI JSON output.
 type BotOfferProposalExact struct {
-	Name                  string               `json:"name"`
-	Role                  string               `json:"role"`
-	AvatarRef             string               `json:"avatar_ref,omitempty"`
-	InitialSoul           string               `json:"initial_soul"`
-	DefaultHarnessId      string               `json:"default_harness_id"`
-	DefaultModel          string               `json:"default_model,omitempty"`
-	DefaultEffort         string               `json:"default_effort"`
-	DefaultFast           bool                 `json:"default_fast"`
-	DefaultPermissionMode string               `json:"default_permission_mode"`
-	ProjectIds            []string             `json:"project_ids"`
-	ToolsConfig           BotOfferToolsPayload `json:"tools_config"`
-	ConnectorIds          []string             `json:"connector_ids"`
+	Name                  string   `json:"name"`
+	Role                  string   `json:"role"`
+	AvatarRef             string   `json:"avatar_ref,omitempty"`
+	InitialSoul           string   `json:"initial_soul"`
+	DefaultHarnessId      string   `json:"default_harness_id"`
+	DefaultModel          string   `json:"default_model,omitempty"`
+	DefaultEffort         string   `json:"default_effort"`
+	DefaultFast           bool     `json:"default_fast"`
+	DefaultPermissionMode string   `json:"default_permission_mode"`
+	ProjectIds            []string `json:"project_ids"`
+	ConnectorIds          []string `json:"connector_ids"`
 }
 
-// BotOfferExactResponse preserves explicit tools_config booleans from POST /internal/v1/bots/offer.
+// BotOfferExactResponse decodes POST /internal/v1/bots/offer responses.
 type BotOfferExactResponse struct {
 	OfferId         string                 `json:"offer_id"`
 	SessionId       string                 `json:"session_id"`
@@ -323,7 +314,7 @@ type BotOfferExactResponse struct {
 	OfferedAt       string                 `json:"offered_at"`
 }
 
-// BotOfferStatusExactResponse preserves explicit tools_config booleans from GET/POST /internal/v1/bots/offers*.
+// BotOfferStatusExactResponse decodes GET/POST /internal/v1/bots/offers* responses.
 type BotOfferStatusExactResponse struct {
 	OfferId         string                 `json:"offer_id"`
 	SessionId       string                 `json:"session_id"`
@@ -338,7 +329,7 @@ type BotOfferStatusExactResponse struct {
 	RawStatus       string                 `json:"raw_status,omitempty"`
 }
 
-// BotOfferListExactResponse wraps GET /internal/v1/bots/offers preserving explicit tools_config booleans.
+// BotOfferListExactResponse wraps GET /internal/v1/bots/offers responses.
 type BotOfferListExactResponse struct {
 	Ok    bool                           `json:"ok"`
 	Items []*BotOfferStatusExactResponse `json:"items"`
@@ -346,21 +337,20 @@ type BotOfferListExactResponse struct {
 
 // BotOfferPayload submits a Bot creation proposal card via POST /internal/v1/bots/offer.
 type BotOfferPayload struct {
-	Name                  string                `json:"name"`
-	Role                  string                `json:"role"`
-	AvatarRef             string                `json:"avatar_ref,omitempty"`
-	InitialSoul           string                `json:"initial_soul"`
-	DefaultHarnessID      string                `json:"default_harness_id,omitempty"`
-	DefaultModel          string                `json:"default_model,omitempty"`
-	DefaultEffort         string                `json:"default_effort"`
-	DefaultFast           bool                  `json:"default_fast"`
-	DefaultPermissionMode string                `json:"default_permission_mode"`
-	ProjectIDs            []string              `json:"project_ids,omitempty"`
-	ToolsConfig           *BotOfferToolsPayload `json:"tools_config,omitempty"`
-	ConnectorIDs          []string              `json:"connector_ids,omitempty"`
+	Name                  string   `json:"name"`
+	Role                  string   `json:"role"`
+	AvatarRef             string   `json:"avatar_ref,omitempty"`
+	InitialSoul           string   `json:"initial_soul"`
+	DefaultHarnessID      string   `json:"default_harness_id,omitempty"`
+	DefaultModel          string   `json:"default_model,omitempty"`
+	DefaultEffort         string   `json:"default_effort"`
+	DefaultFast           bool     `json:"default_fast"`
+	DefaultPermissionMode string   `json:"default_permission_mode"`
+	ProjectIDs            []string `json:"project_ids,omitempty"`
+	ConnectorIDs          []string `json:"connector_ids,omitempty"`
 }
 
-// SubmitBotOffer calls POST /internal/v1/bots/offer preserving explicit false tool toggles.
+// SubmitBotOffer calls POST /internal/v1/bots/offer.
 func (c *Client) SubmitBotOffer(ctx context.Context, req *BotOfferPayload) (*BotOfferExactResponse, error) {
 	var resp BotOfferExactResponse
 	if err := c.tr.DoJSON(ctx, http.MethodPost, "/internal/v1/bots/offer", nil, req, &resp); err != nil {
@@ -369,7 +359,7 @@ func (c *Client) SubmitBotOffer(ctx context.Context, req *BotOfferPayload) (*Bot
 	return &resp, nil
 }
 
-// GetBotOfferExact calls GET /internal/v1/bots/offers/{offer_id} preserving explicit tools_config booleans.
+// GetBotOfferExact calls GET /internal/v1/bots/offers/{offer_id}.
 func (c *Client) GetBotOfferExact(ctx context.Context, offerID string) (*BotOfferStatusExactResponse, error) {
 	encoded, err := encodePathParam("offer_id", offerID)
 	if err != nil {
@@ -382,7 +372,7 @@ func (c *Client) GetBotOfferExact(ctx context.Context, offerID string) (*BotOffe
 	return &resp, nil
 }
 
-// ListBotOffersExact calls GET /internal/v1/bots/offers preserving explicit tools_config booleans.
+// ListBotOffersExact calls GET /internal/v1/bots/offers.
 func (c *Client) ListBotOffersExact(ctx context.Context, status string, limit int32) (*BotOfferListExactResponse, error) {
 	q := make(url.Values)
 	if status != "" {

@@ -117,6 +117,8 @@ message AskUserRequest {
   bool wait = 5 [(api.body) = "wait"];
   optional double timeout_seconds = 6 [(api.body) = "timeout_seconds"];
   optional string item_id = 7 [(api.body) = "item_id"];
+  bool multi_select = 8 [(api.body) = "multi_select"];
+  optional bool cancel_on_timeout = 9 [(api.body) = "cancel_on_timeout"];
 }
 
 // AskUserResponse returns the created or resolved choice Inbox card and bound work item state.
@@ -281,13 +283,6 @@ message InternalSessionSummaryResponse {
 // Internal Bot Creation Offer Bridge
 // ============================================================================
 
-// InternalBotOfferToolsConfig aligns proposed tool capability toggles.
-message InternalBotOfferToolsConfig {
-  bool web = 1 [(api.go_tag) = 'json:"web"'];
-  bool browser = 2 [(api.go_tag) = 'json:"browser"'];
-  bool terminal = 3 [(api.go_tag) = 'json:"terminal"'];
-}
-
 // InternalBotCreateOfferProposal is the normalized pending Bot offer payload.
 message InternalBotCreateOfferProposal {
   string name = 1 [(api.go_tag) = 'json:"name"'];
@@ -300,7 +295,6 @@ message InternalBotCreateOfferProposal {
   bool default_fast = 8 [(api.go_tag) = 'json:"default_fast"'];
   string default_permission_mode = 9 [(api.go_tag) = 'json:"default_permission_mode"'];
   repeated string project_ids = 10 [(api.go_tag) = 'json:"project_ids"'];
-  InternalBotOfferToolsConfig tools_config = 11 [(api.go_tag) = 'json:"tools_config"'];
   repeated string connector_ids = 12 [(api.go_tag) = 'json:"connector_ids"'];
 }
 
@@ -316,7 +310,6 @@ message InternalBotOfferRequest {
   bool default_fast = 8 [(api.body) = "default_fast"];
   string default_permission_mode = 9 [(api.body) = "default_permission_mode"];
   repeated string project_ids = 10 [(api.body) = "project_ids"];
-  optional InternalBotOfferToolsConfig tools_config = 11 [(api.body) = "tools_config"];
   repeated string connector_ids = 12 [(api.body) = "connector_ids"];
 }
 
@@ -448,6 +441,7 @@ message InternalWorkItemAskView {
   repeated InternalWorkItemAskOptionView options = 4 [(api.go_tag) = 'json:"options"'];
   optional string recommended = 5;
   string state = 6 [(api.go_tag) = 'json:"state"'];
+  bool multi_select = 7 [(api.go_tag) = 'json:"multi_select"'];
 }
 
 // InternalWorkItemView mirrors WorkItemView for internal Agent Bridge responses.

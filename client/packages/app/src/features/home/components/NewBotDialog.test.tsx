@@ -20,9 +20,9 @@ describe('NewBotDialog v2.1', () => {
     getOverlaysActions().openDialog('new-bot');
   });
 
-  it('defaults blank template tools to web/browser/terminal all enabled and submits them as true', async () => {
+  it('creates a blank bot cleanly without tool toggle controls', async () => {
     const blank = BOT_TEMPLATES.find((tpl) => tpl.key === 'blank');
-    expect(blank?.tools).toEqual({ web: true, browser: true, terminal: true });
+    expect(blank?.engine).toBe('native');
 
     const user = userEvent.setup();
     const backend = new FakeBackend();
@@ -30,23 +30,8 @@ describe('NewBotDialog v2.1', () => {
     renderWithProviders(<NewBotDialog />, { shell: createTestShell(backend) });
 
     const dialog = await screen.findByRole('dialog');
-    // Row 3 tools pill displays 3/3 by default
-    const toolsTrigger = within(dialog).getByTestId('new-bot-tools-trigger');
-    expect(toolsTrigger).toHaveTextContent('3/3');
+    expect(within(dialog).queryByTestId('new-bot-tools-trigger')).toBeNull();
 
-    await user.click(toolsTrigger);
-    const toolsPopover = await screen.findByTestId('new-bot-tools-popover');
-    expect(
-      within(toolsPopover).getByRole('switch', { name: '联网搜索' }),
-    ).toHaveAttribute('aria-checked', 'true');
-    expect(
-      within(toolsPopover).getByRole('switch', { name: '内嵌浏览器' }),
-    ).toHaveAttribute('aria-checked', 'true');
-    expect(
-      within(toolsPopover).getByRole('switch', { name: '终端命令' }),
-    ).toHaveAttribute('aria-checked', 'true');
-
-    await user.click(toolsTrigger);
     await user.type(within(dialog).getByLabelText('名称'), 'blank-default-bot');
     await user.click(within(dialog).getByRole('button', { name: /创建 Bot/ }));
 
@@ -56,30 +41,17 @@ describe('NewBotDialog v2.1', () => {
       );
     });
     const created = backend.bots.find((b) => b.name === 'blank-default-bot');
-    expect(created?.tools_config).toEqual({
-      web: true,
-      browser: true,
-      terminal: true,
-      computer_use: false,
-    });
+    expect(created?.default_harness_id).toBe('native');
+    expect(created?.default_permission_mode).toBe('accept_edits');
   });
 
-  it('allows toggling web search off for Antigravity and submits tools_config.web=false', async () => {
+  it('switches engines and applies the Antigravity research template', async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
 
     renderWithProviders(<NewBotDialog />, { shell: createTestShell(backend) });
 
     const dialog = await screen.findByRole('dialog');
-    // Turn off web search while on default native engine first, then switch engine to Antigravity
-    await user.click(within(dialog).getByTestId('new-bot-tools-trigger'));
-    const toolsPop1 = await screen.findByTestId('new-bot-tools-popover');
-    const initialWebSwitch = within(toolsPop1).getByRole('switch', {
-      name: '联网搜索',
-    });
-    await user.click(initialWebSwitch);
-    expect(initialWebSwitch).toHaveAttribute('aria-checked', 'false');
-
     await user.click(within(dialog).getByTestId('new-bot-model-trigger'));
     const enginePop = await screen.findByTestId('new-bot-engine-popover');
     await user.click(within(enginePop).getByRole('tab', { name: 'AGY' }));
@@ -87,36 +59,11 @@ describe('NewBotDialog v2.1', () => {
     if (!firstAgyModel) throw new Error('expected at least one AGY model');
     await user.click(firstAgyModel);
 
-    // Switching engine to AGY preserves web=false instead of forcing it back to true
-    expect(
-      within(dialog).getByTestId('new-bot-tools-trigger'),
-    ).toHaveTextContent('2/3');
-
-    // Switch to the AGY template (深度调研: default web=true, browser=true, terminal=false)
+    // Switch to the AGY template (深度调研)
     await user.click(within(dialog).getByTestId('new-bot-template-trigger'));
     const tplPop = await screen.findByTestId('new-bot-template-popover');
     await user.click(within(tplPop).getByRole('option', { name: '深度调研' }));
 
-    // Re-open tools popover: AGY web switch defaults to true, is NOT locked, and can be toggled off
-    await user.click(within(dialog).getByTestId('new-bot-tools-trigger'));
-    const toolsPop2 = await screen.findByTestId('new-bot-tools-popover');
-    expect(
-      within(toolsPop2).queryByTestId('new-bot-tool-web-agy-locked'),
-    ).toBeNull();
-    const agyWebSwitch = within(toolsPop2).getByRole('switch', {
-      name: '联网搜索',
-    });
-    expect(agyWebSwitch).not.toBeDisabled();
-    expect(agyWebSwitch).toHaveAttribute('aria-checked', 'true');
-
-    await user.click(agyWebSwitch);
-    expect(agyWebSwitch).toHaveAttribute('aria-checked', 'false');
-
-    // Close popover and submit, verifying tools_config.web is persisted as false
-    await user.click(within(dialog).getByTestId('new-bot-tools-trigger'));
-    expect(
-      within(dialog).getByTestId('new-bot-tools-trigger'),
-    ).toHaveTextContent('1/3');
     await user.click(within(dialog).getByRole('button', { name: /创建 Bot/ }));
 
     await waitFor(() => {
@@ -124,12 +71,7 @@ describe('NewBotDialog v2.1', () => {
     });
     const created = backend.bots.find((b) => b.name === 'deep-dive');
     expect(created?.default_harness_id).toBe('agy');
-    expect(created?.tools_config).toEqual({
-      web: false,
-      browser: true,
-      terminal: false,
-      computer_use: false,
-    });
+    expect(created?.default_permission_mode).toBe('ask');
   });
 
   it('supports 1-click segmented effort control and prefilled offer submission', async () => {
@@ -151,7 +93,6 @@ describe('NewBotDialog v2.1', () => {
         default_harness_id: 'claude',
         default_effort: 'high',
         default_permission_mode: 'accept_edits',
-        tools_config: { web: true, browser: false, terminal: true },
       },
     });
 

@@ -52,7 +52,6 @@ func (s *Service) GetSessionPromptPreview(ctx context.Context, sessionID string)
 
 	globalPerm := scheduler.ReadGlobalDefaultPermissionMode(ctx, s.db)
 	eff := scheduler.ResolveEffectiveConfig(sessRow, botRow, globalPerm)
-	toolsPolicy := scheduler.ParseBotToolsPolicy(botRow)
 	harnessID := sse.NormalizeHarnessID(sessRow.HarnessID)
 	ws := s.resolveSessionWorkspaceForPreview(ctx, sessRow)
 
@@ -76,13 +75,7 @@ func (s *Service) GetSessionPromptPreview(ctx context.Context, sessionID string)
 		WorktreeBranch:         ws.worktreeBranch,
 		WorktreePath:           ws.worktreePath,
 		PermissionMode:         eff.PermissionMode,
-		Tools: sessionprompt.ToolsPolicy{
-			Web:         toolsPolicy.Web,
-			Browser:     toolsPolicy.Browser,
-			Terminal:    toolsPolicy.Terminal,
-			ComputerUse: toolsPolicy.ComputerUse,
-		},
-		FirstRun: s.scheduler.IsFirstRun(ctx, sessRow, ""),
+		FirstRun:               s.scheduler.IsFirstRun(ctx, sessRow, ""),
 	})
 	if err != nil {
 		return nil, err
@@ -104,7 +97,6 @@ func (s *Service) GetBotPromptPreview(ctx context.Context, botID string) (*sessi
 	if botRow.DefaultPermissionMode != "" && botRow.DefaultPermissionMode != "inherit" {
 		permMode = botRow.DefaultPermissionMode
 	}
-	toolsPolicy := scheduler.ParseBotToolsPolicy(botRow)
 	ws := s.resolveDefaultBotWorkspaceForPreview(ctx, botRow.ID)
 
 	botName := botRow.ID
@@ -127,13 +119,7 @@ func (s *Service) GetBotPromptPreview(ctx context.Context, botID string) (*sessi
 		WorktreeBranch:         ws.worktreeBranch,
 		WorktreePath:           ws.worktreePath,
 		PermissionMode:         permMode,
-		Tools: sessionprompt.ToolsPolicy{
-			Web:         toolsPolicy.Web,
-			Browser:     toolsPolicy.Browser,
-			Terminal:    toolsPolicy.Terminal,
-			ComputerUse: toolsPolicy.ComputerUse,
-		},
-		FirstRun: false,
+		FirstRun:               false,
 	})
 	if err != nil {
 		return nil, err

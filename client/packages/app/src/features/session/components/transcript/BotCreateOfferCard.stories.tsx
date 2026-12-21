@@ -42,7 +42,6 @@ function createBaseStep(
       default_fast: false,
       default_permission_mode: 'accept_edits',
       project_ids: ['ello'],
-      tools_config: { web: true, browser: false, terminal: true },
       connector_ids: [],
     },
     ...overrides,

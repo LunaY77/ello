@@ -405,9 +405,6 @@ func TestL1OrchestrateVisibilityAutoShareBatchAndOfferNotify(t *testing.T) {
 			"default_harness_id":      "native",
 			"default_model":           "local/live-312-check",
 			"default_permission_mode": permMode,
-			"tools_config": map[string]any{
-				"terminal": true,
-			},
 		})
 		if resp.StatusCode != http.StatusCreated {
 			t.Fatalf("POST /v1/bots (%s) = %d (%s)", name, resp.StatusCode, string(body))

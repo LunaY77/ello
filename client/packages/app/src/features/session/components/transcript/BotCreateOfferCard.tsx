@@ -6,7 +6,6 @@ import {
   Pencil,
   Plug,
   Shield,
-  Wrench,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
@@ -90,14 +89,6 @@ export function BotCreateOfferCard({
   const proposal = step.proposal;
   const engine: HarnessId = proposal.default_harness_id ?? 'native';
   const perm = proposal.default_permission_mode ?? 'accept_edits';
-  const rawTools = proposal.tools_config ?? {
-    web: true,
-    browser: true,
-    terminal: true,
-  };
-  const toolCount = [rawTools.web, rawTools.browser, rawTools.terminal].filter(
-    Boolean,
-  ).length;
 
   const projectNames = useMemo(() => {
     const map = new Map(projects.map((p) => [p.id, p.name]));
@@ -200,12 +191,6 @@ export function BotCreateOfferCard({
           muted: false,
           paused: false,
           project_ids: proposal.project_ids ?? [],
-          tools_config: {
-            web: rawTools.web,
-            browser: rawTools.browser,
-            terminal: rawTools.terminal,
-            computer_use: false,
-          },
           initial_soul: (() => {
             const trimmedSoul = proposal.initial_soul?.trim() ?? '';
             if (!trimmedSoul) return `# ${proposal.name}\n\n`;
@@ -461,16 +446,6 @@ export function BotCreateOfferCard({
                 <span>{proj}</span>
               </span>
             ))}
-
-            <span className="inline-flex h-6 items-center gap-1.5 rounded-[6px] border border-border bg-popover px-2 text-[11.5px] font-medium whitespace-nowrap text-foreground tabular-nums">
-              <Wrench
-                aria-hidden="true"
-                className="size-3 shrink-0 text-muted-foreground"
-              />
-              <span>
-                {pick(BOT_OFFER_COPY.tools)} · {toolCount}/3
-              </span>
-            </span>
 
             {connectorItems.length > 0 && (
               <span

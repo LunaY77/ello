@@ -103,23 +103,23 @@ func TestFormatCodexTurnPromptFallbackAndDeltaHandoff(t *testing.T) {
 	}
 }
 
-func TestEffectiveThreadPolicyTerminalDisabled(t *testing.T) {
+func TestApprovalPolicyModes(t *testing.T) {
 	t.Parallel()
-	modes := []permission.Mode{
-		permission.ModeFullAccess,
-		permission.ModeAcceptEdits,
-		permission.ModeSmartAuto,
-		permission.ModeAsk,
+	cases := []struct {
+		mode     permission.Mode
+		approval string
+		sandbox  string
+	}{
+		{permission.ModeAsk, "untrusted", "workspace-write"},
+		{permission.ModeAcceptEdits, "on-request", "workspace-write"},
+		{permission.ModeSmartAuto, "on-failure", "workspace-write"},
+		{permission.ModeFullAccess, "never", "danger-full-access"},
 	}
-	for _, m := range modes {
-		approval, sandbox := effectiveThreadPolicy(m, core.ToolsPolicy{Terminal: false})
-		if approval != "untrusted" || sandbox != "read-only" {
-			t.Fatalf("effectiveThreadPolicy(%s, Terminal=false) = (%q, %q), want (\"untrusted\", \"read-only\")", m, approval, sandbox)
+	for _, tc := range cases {
+		approval, sandbox := ApprovalPolicy(tc.mode)
+		if approval != tc.approval || sandbox != tc.sandbox {
+			t.Fatalf("ApprovalPolicy(%s) = (%q, %q), want (%q, %q)", tc.mode, approval, sandbox, tc.approval, tc.sandbox)
 		}
-	}
-	approvalFull, sandboxFull := effectiveThreadPolicy(permission.ModeFullAccess, core.ToolsPolicy{Terminal: true})
-	if approvalFull != "never" || sandboxFull != "danger-full-access" {
-		t.Fatalf("effectiveThreadPolicy(ModeFullAccess, Terminal=true) = (%q, %q), want (\"never\", \"danger-full-access\")", approvalFull, sandboxFull)
 	}
 }
 
@@ -250,7 +250,7 @@ func TestHelperProcessFakeCodexTerminalPolicy(t *testing.T) {
 	os.Exit(0)
 }
 
-func TestCodexTerminalDisabledEnforcesReadOnlyAndDeclinesCommandApproval(t *testing.T) {
+func TestCodexFullAccessApprovalPolicyAndCommandApproval(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
@@ -274,14 +274,12 @@ func TestCodexTerminalDisabledEnforcesReadOnlyAndDeclinesCommandApproval(t *test
 		StopGrace:           2 * time.Second,
 	})
 
-	// 1. Terminal=false under ModeFullAccess MUST force read-only/untrusted and decline both command RPCs.
 	sink := &testCodexEventSink{}
-	h1, err := adapter.Start(ctx, core.RunRequest{
-		RunID:          "run_codex_no_term",
-		SessionID:      "sess_codex_no_term",
+	h, err := adapter.Start(ctx, core.RunRequest{
+		RunID:          "run_codex_with_term",
+		SessionID:      "sess_codex_with_term",
 		PermissionMode: permission.ModeFullAccess,
-		ToolsPolicy:    core.ToolsPolicy{Terminal: false},
-		Inputs:         []scheduler.RunInputItem{{Text: "Try running shell commands"}},
+		Inputs:         []scheduler.RunInputItem{{Text: "Run shell commands"}},
 		Boundary:       core.ExecutionBoundary{CWD: tmp},
 		Approval: &core.PermissionApprovalBridge{
 			Engine: permission.NewEngine(nil, nil),
@@ -290,50 +288,14 @@ func TestCodexTerminalDisabledEnforcesReadOnlyAndDeclinesCommandApproval(t *test
 		EventSink: sink,
 	})
 	if err != nil {
-		t.Fatalf("Start(terminal=false): %v", err)
+		t.Fatalf("Start: %v", err)
 	}
-	out1, err := h1.Wait(ctx)
-	if err != nil || out1.Status != scheduler.RunStatusCompleted {
-		t.Fatalf("Wait(terminal=false): out=%+v err=%v", out1, err)
+	out, err := h.Wait(ctx)
+	if err != nil || out.Status != scheduler.RunStatusCompleted {
+		t.Fatalf("Wait: out=%+v err=%v", out, err)
 	}
-	if out1.AssistantText != "cmd1=decline cmd2=decline" {
-		t.Fatalf("AssistantText = %q, want %q", out1.AssistantText, "cmd1=decline cmd2=decline")
-	}
-
-	var deniedCount int
-	for _, ev := range sink.snapshot() {
-		if ev.eventType == sse.EventApprovalResolved {
-			if p, ok := ev.payload.(core.ApprovalResolvedEventPayload); ok && !p.Approved && strings.Contains(p.Reason, "tools_config.terminal=false") {
-				deniedCount++
-			}
-		}
-	}
-	if deniedCount != 2 {
-		t.Fatalf("expected 2 EventApprovalResolved denials with tools_config.terminal=false reason, got %d", deniedCount)
-	}
-
-	// 2. Terminal=true under ModeFullAccess preserves danger-full-access/never and accepts command approvals.
-	h2, err := adapter.Start(ctx, core.RunRequest{
-		RunID:          "run_codex_with_term",
-		SessionID:      "sess_codex_with_term",
-		PermissionMode: permission.ModeFullAccess,
-		ToolsPolicy:    core.ToolsPolicy{Terminal: true},
-		Inputs:         []scheduler.RunInputItem{{Text: "Run shell commands"}},
-		Boundary:       core.ExecutionBoundary{CWD: tmp},
-		Approval: &core.PermissionApprovalBridge{
-			Engine: permission.NewEngine(nil, nil),
-			Policy: permission.Policy{AllowFullAccess: true},
-		},
-	})
-	if err != nil {
-		t.Fatalf("Start(terminal=true): %v", err)
-	}
-	out2, err := h2.Wait(ctx)
-	if err != nil || out2.Status != scheduler.RunStatusCompleted {
-		t.Fatalf("Wait(terminal=true): out=%+v err=%v", out2, err)
-	}
-	if out2.AssistantText != "cmd1=accept cmd2=accept" {
-		t.Fatalf("AssistantText(terminal=true) = %q, want %q", out2.AssistantText, "cmd1=accept cmd2=accept")
+	if out.AssistantText != "cmd1=accept cmd2=accept" {
+		t.Fatalf("AssistantText = %q, want %q", out.AssistantText, "cmd1=accept cmd2=accept")
 	}
 
 	raw, err := os.ReadFile(logFile)
@@ -341,21 +303,18 @@ func TestCodexTerminalDisabledEnforcesReadOnlyAndDeclinesCommandApproval(t *test
 		t.Fatalf("read codex log: %v", err)
 	}
 	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
-	if len(lines) != 2 {
-		t.Fatalf("expected 2 thread/start records, got %d: %s", len(lines), string(raw))
+	if len(lines) != 1 {
+		t.Fatalf("expected 1 thread/start record, got %d: %s", len(lines), string(raw))
 	}
-	var start1, start2 struct {
+	var start struct {
 		Params struct {
 			ApprovalPolicy string `json:"approvalPolicy"`
 			Sandbox        string `json:"sandbox"`
 		} `json:"params"`
 	}
-	_ = json.Unmarshal([]byte(lines[0]), &start1)
-	_ = json.Unmarshal([]byte(lines[1]), &start2)
-	if start1.Params.Sandbox != "read-only" || start1.Params.ApprovalPolicy != "untrusted" {
-		t.Fatalf("terminal=false thread/start got (%q, %q), want (read-only, untrusted)", start1.Params.Sandbox, start1.Params.ApprovalPolicy)
+	_ = json.Unmarshal([]byte(lines[0]), &start)
+	if start.Params.Sandbox != "danger-full-access" || start.Params.ApprovalPolicy != "never" {
+		t.Fatalf("thread/start got (%q, %q), want (danger-full-access, never)", start.Params.Sandbox, start.Params.ApprovalPolicy)
 	}
-	if start2.Params.Sandbox != "danger-full-access" || start2.Params.ApprovalPolicy != "never" {
-		t.Fatalf("terminal=true thread/start got (%q, %q), want (danger-full-access, never)", start2.Params.Sandbox, start2.Params.ApprovalPolicy)
-	}
+	_ = sink.snapshot()
 }

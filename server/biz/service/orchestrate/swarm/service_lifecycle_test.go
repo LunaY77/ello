@@ -68,7 +68,7 @@ func openSwarmTestDB(t *testing.T) *dal.DBPair {
 	return db
 }
 
-func seedSwarmActor(t *testing.T, db *dal.DBPair, name, toolsConfigJSON string) swarmTestActor {
+func seedSwarmActor(t *testing.T, db *dal.DBPair, name string) swarmTestActor {
 	t.Helper()
 	ctx := context.Background()
 	botID, err := constants.NewPrefixedID(constants.PrefixBot)
@@ -79,9 +79,6 @@ func seedSwarmActor(t *testing.T, db *dal.DBPair, name, toolsConfigJSON string) 
 	if err != nil {
 		t.Fatalf("sess id: %v", err)
 	}
-	if strings.TrimSpace(toolsConfigJSON) == "" {
-		toolsConfigJSON = "{}"
-	}
 	now := db.NowISO()
 	err = db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
 		if cErr := tx.Bot.WithContext(ctx).Create(&model.Bot{
@@ -89,7 +86,6 @@ func seedSwarmActor(t *testing.T, db *dal.DBPair, name, toolsConfigJSON string) 
 			Name:             name,
 			NameKey:          strings.ToLower(name),
 			DefaultHarnessID: "native",
-			ToolsConfigJSON:  toolsConfigJSON,
 			Enabled:          1,
 			Revision:         1,
 			CreatedAt:        now,
@@ -117,14 +113,14 @@ func seedSwarmActor(t *testing.T, db *dal.DBPair, name, toolsConfigJSON string) 
 	return swarmTestActor{BotID: botID, BotName: name, SessionID: sessID}
 }
 
-func TestSwarmSpawnPreflightTerminalDisabledAndAllowOptIn(t *testing.T) {
+func TestSwarmSpawnPreflightMissingTargetLeavesZeroOrphans(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	db := openSwarmTestDB(t)
 	sched := &stubSwarmScheduler{}
 
-	lead := seedSwarmActor(t, db, "LeadBot", `{"terminal":true}`)
-	chatOnly := seedSwarmActor(t, db, "ChatOnlyBot", `{"terminal":false}`)
+	lead := seedSwarmActor(t, db, "LeadBot")
+	worker := seedSwarmActor(t, db, "WorkerBot")
 
 	svc, err := swarm.NewSwarmService(db, swarm.WithSwarmScheduler(sched))
 	if err != nil {
@@ -136,21 +132,20 @@ func TestSwarmSpawnPreflightTerminalDisabledAndAllowOptIn(t *testing.T) {
 		t.Fatalf("count sessions: %v", err)
 	}
 
-	// 1. Spawning a terminal=false Bot without allow_no_terminal fails preflight with 422 SWARM_TARGET_TERMINAL_DISABLED.
+	// 1. Spawning onto a missing target fails preflight without leaking rows.
 	_, err = svc.Spawn(ctx, swarm.SpawnTaskInput{
 		CoordinatorSessionID: lead.SessionID,
 		CoordinatorBotID:     lead.BotID,
 		Spec: swarm.SpawnSpec{
-			To:    "ChatOnlyBot",
+			To:    "NonExistentBot",
 			Title: "Run go test",
 		},
 		DispatchRun: true,
 	})
-	if !errors.Is(err, swarm.ErrSwarmTargetTerminalDisabled) {
-		t.Fatalf("expected 422 SWARM_TARGET_TERMINAL_DISABLED, got %v", err)
+	if err == nil {
+		t.Fatal("expected preflight error for missing target bot, got nil")
 	}
 
-	// Verify zero orphan delegation sessions, swarm_tasks, or swarm_dispatches were created.
 	var afterSessions, taskCount, dispatchCount int64
 	_ = db.ReaderDB.WithContext(ctx).Model(&model.Session{}).Count(&afterSessions).Error
 	_ = db.ReaderDB.WithContext(ctx).Model(&model.SwarmTask{}).Count(&taskCount).Error
@@ -159,21 +154,20 @@ func TestSwarmSpawnPreflightTerminalDisabledAndAllowOptIn(t *testing.T) {
 		t.Fatalf("preflight rejection leaked rows: sessions %d->%d tasks=%d dispatches=%d", beforeSessions, afterSessions, taskCount, dispatchCount)
 	}
 
-	// 2. Explicit opt-in via spec.allow_no_terminal=true succeeds.
+	// 2. Spawning onto an existing Bot succeeds directly without any extra flag.
 	spawned, err := svc.Spawn(ctx, swarm.SpawnTaskInput{
 		CoordinatorSessionID: lead.SessionID,
 		CoordinatorBotID:     lead.BotID,
 		Spec: swarm.SpawnSpec{
-			To:    chatOnly.BotID,
+			To:    worker.BotID,
 			Title: "Summarize specification",
-			Spec:  json.RawMessage(`{"allow_no_terminal":true}`),
 		},
 		DispatchRun: true,
 	})
 	if err != nil {
-		t.Fatalf("Spawn with allow_no_terminal=true failed: %v", err)
+		t.Fatalf("Spawn onto existing bot failed: %v", err)
 	}
-	if spawned.Task.AssignedBotID == nil || *spawned.Task.AssignedBotID != chatOnly.BotID {
+	if spawned.Task.AssignedBotID == nil || *spawned.Task.AssignedBotID != worker.BotID {
 		t.Fatalf("unexpected assigned bot: %+v", spawned.Task)
 	}
 	if sched.count() != 1 {
@@ -187,8 +181,8 @@ func TestSwarmDispatchRunFalsePendingProgressAndRepeatComplete409(t *testing.T) 
 	db := openSwarmTestDB(t)
 	sched := &stubSwarmScheduler{}
 
-	lead := seedSwarmActor(t, db, "LeadLifecycle", `{"terminal":true}`)
-	worker := seedSwarmActor(t, db, "WorkerLifecycle", `{"terminal":true}`)
+	lead := seedSwarmActor(t, db, "LeadLifecycle")
+	worker := seedSwarmActor(t, db, "WorkerLifecycle")
 
 	svc, err := swarm.NewSwarmService(db, swarm.WithSwarmScheduler(sched))
 	if err != nil {
@@ -346,8 +340,8 @@ func TestSwarmEmitsUnifiedSessionActivityOnSpawnAndSettle(t *testing.T) {
 	coord := sessjournal.NewCoordinator(db, store)
 	activityPub := sessjournal.NewActivityPublisher(coord, bus)
 
-	lead := seedSwarmActor(t, db, "LeadAct", `{"terminal":true}`)
-	worker := seedSwarmActor(t, db, "WorkerAct", `{"terminal":true}`)
+	lead := seedSwarmActor(t, db, "LeadAct")
+	worker := seedSwarmActor(t, db, "WorkerAct")
 	if _, err := coord.InitSession(ctx, lead.SessionID, "", "native", "default", nil, nil); err != nil {
 		t.Fatalf("InitSession lead: %v", err)
 	}
@@ -444,8 +438,8 @@ func TestSwarmSpawnAndTerminalSettlementRecordWorkItemTimelineEvents(t *testing.
 	ctx := context.Background()
 	db := openSwarmTestDB(t)
 
-	lead := seedSwarmActor(t, db, "LeadTimeline", `{}`)
-	worker := seedSwarmActor(t, db, "DevTimeline", `{}`)
+	lead := seedSwarmActor(t, db, "LeadTimeline")
+	worker := seedSwarmActor(t, db, "DevTimeline")
 
 	wiSvc, err := workitem.NewService(db, "", nil)
 	if err != nil {

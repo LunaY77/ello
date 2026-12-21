@@ -106,14 +106,6 @@ func (p AssembledPrompt) TotalTokens() int64 {
 	return total
 }
 
-// ToolsPolicy mirrors a Bot's enabled runtime tool flags for Runtime Context.
-type ToolsPolicy struct {
-	Web         bool
-	Browser     bool
-	Terminal    bool
-	ComputerUse bool
-}
-
 // Input supplies runtime metadata for assembling one run's host system prompt.
 type Input struct {
 	BotID                  string
@@ -129,7 +121,6 @@ type Input struct {
 	WorktreeBranch         string
 	WorktreePath           string
 	PermissionMode         string
-	Tools                  ToolsPolicy
 	FirstRun               bool
 }
 
@@ -493,15 +484,7 @@ func renderRuntimeContextLayer(
 	if permMode == "" {
 		permMode = "accept_edits"
 	}
-	fmt.Fprintf(
-		&b,
-		"- Execution policy: permission mode `%s`; enabled tools: `web=%s`, `browser=%s`, `terminal=%s`, `computer_use=%s`.",
-		permMode,
-		onOff(in.Tools.Web),
-		onOff(in.Tools.Browser),
-		onOff(in.Tools.Terminal),
-		onOff(in.Tools.ComputerUse),
-	)
+	fmt.Fprintf(&b, "- Execution policy: permission mode `%s`.", permMode)
 	return b.String()
 }
 
@@ -586,11 +569,4 @@ func renderMemoryLayer(raw string, maxLines int, maxTokens int64) (string, int) 
 	}
 	b.WriteString("\n>>>")
 	return b.String(), truncated
-}
-
-func onOff(v bool) string {
-	if v {
-		return "on"
-	}
-	return "off"
 }

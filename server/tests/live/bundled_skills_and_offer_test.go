@@ -27,27 +27,17 @@ import (
 //     for a clean unbound Bot inject the exact canonical `$ELLO_HOME/skills/ello/SKILL.md`
 //     path at the end of `## Tools`, and that exact path is directly readable on disk.
 //  3. Real `POST /internal/v1/bots/offer` invoked via the real `ello` CLI inside
-//     an active Bot run preserves `tools_config.web == false` for `--engine agy --no-web`
-//     and defaults `tools_config.web == true` when no `--no-web` flag is passed.
-func TestL1BundledSkillsAndAGYOfferNoWeb(t *testing.T) {
+//     an active Bot run creates an AGY offer cleanly.
+func TestL1BundledSkillsAndAGYOffer(t *testing.T) {
 	ctx := t.Context()
 
-	var (
-		noWebCmd   string
-		defaultCmd string
-	)
+	var defaultCmd string
 	if runtime.GOOS == "windows" {
-		noWebCmd = `ello bot create --offer --name "AGY Live NoWeb" --role "Offline verifier" --engine agy --no-web --json; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }`
 		defaultCmd = `ello bot create --offer --name "AGY Live Default" --role "Default verifier" --engine agy --json; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }`
 	} else {
-		noWebCmd = `ello bot create --offer --name 'AGY Live NoWeb' --role 'Offline verifier' --engine agy --no-web --json`
 		defaultCmd = `ello bot create --offer --name 'AGY Live Default' --role 'Default verifier' --engine agy --json`
 	}
 
-	noWebArgs, err := json.Marshal(map[string]any{"command": noWebCmd, "timeout": 30})
-	if err != nil {
-		t.Fatalf("marshal no-web args: %v", err)
-	}
 	defaultArgs, err := json.Marshal(map[string]any{"command": defaultCmd, "timeout": 30})
 	if err != nil {
 		t.Fatalf("marshal default args: %v", err)
@@ -56,7 +46,6 @@ func TestL1BundledSkillsAndAGYOfferNoWeb(t *testing.T) {
 	var (
 		mu         sync.Mutex
 		turnCount  int
-		noWebOut   string
 		defaultOut string
 		doneCh     = make(chan struct{})
 		doneOnce   sync.Once
@@ -86,10 +75,7 @@ func TestL1BundledSkillsAndAGYOfferNoWeb(t *testing.T) {
 			} else if raw, mErr := json.Marshal(m.Content); mErr == nil {
 				contentStr = string(raw)
 			}
-			switch m.ToolCallID {
-			case "call_offer_agy_noweb":
-				noWebOut = contentStr
-			case "call_offer_agy_default":
+			if m.ToolCallID == "call_offer_agy_default" {
 				defaultOut = contentStr
 			}
 		}
@@ -112,29 +98,6 @@ func TestL1BundledSkillsAndAGYOfferNoWeb(t *testing.T) {
 						"role": "assistant",
 						"tool_calls": []map[string]any{{
 							"index": 0,
-							"id":    "call_offer_agy_noweb",
-							"type":  "function",
-							"function": map[string]any{
-								"name":      "bash",
-								"arguments": string(noWebArgs),
-							},
-						}},
-					},
-					"finish_reason": "tool_calls",
-				}},
-			})
-		case 2:
-			chunkBytes, _ = json.Marshal(map[string]any{
-				"id":      "chatcmpl-live-306-2",
-				"object":  "chat.completion.chunk",
-				"created": 2,
-				"model":   "local/live-306-check",
-				"choices": []map[string]any{{
-					"index": 0,
-					"delta": map[string]any{
-						"role": "assistant",
-						"tool_calls": []map[string]any{{
-							"index": 0,
 							"id":    "call_offer_agy_default",
 							"type":  "function",
 							"function": map[string]any{
@@ -147,7 +110,7 @@ func TestL1BundledSkillsAndAGYOfferNoWeb(t *testing.T) {
 				}},
 			})
 		default:
-			chunkBytes = []byte(`{"id":"chatcmpl-live-306-3","object":"chat.completion.chunk","created":3,"model":"local/live-306-check","choices":[{"index":0,"delta":{"role":"assistant","content":"live-306-verified"},"finish_reason":"stop"}]}`)
+			chunkBytes = []byte(`{"id":"chatcmpl-live-306-2","object":"chat.completion.chunk","created":2,"model":"local/live-306-check","choices":[{"index":0,"delta":{"role":"assistant","content":"live-306-verified"},"finish_reason":"stop"}]}`)
 			doneOnce.Do(func() { close(doneCh) })
 		}
 		_, _ = fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", chunkBytes)
@@ -209,9 +172,6 @@ func TestL1BundledSkillsAndAGYOfferNoWeb(t *testing.T) {
 		"default_harness_id":      "native",
 		"default_model":           "local/live-306-check",
 		"default_permission_mode": "full_access",
-		"tools_config": map[string]any{
-			"terminal": true,
-		},
 	})
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("POST /v1/bots = %d (%s)", resp.StatusCode, string(body))
@@ -266,10 +226,10 @@ func TestL1BundledSkillsAndAGYOfferNoWeb(t *testing.T) {
 		t.Fatalf("failed to read aligned SKILL.md at %s: err=%v", wantSkillPath, err)
 	}
 
-	// 3. Drive real `ello bot create --offer --engine agy --no-web` and default AGY offer via live bridge.
+	// 3. Drive real `ello bot create --offer --engine agy` via live bridge.
 	msgResp, msgBody := doJSONRequest(ctx, t, http.MethodPost, srv.BaseURL+"/v1/sessions/"+*botCreated.HomeSessionID+"/messages", srv.APIToken, map[string]any{
 		"parts": []map[string]any{
-			{"type": "text", "text": "Run AGY bot offers with and without --no-web"},
+			{"type": "text", "text": "Run AGY bot offer"},
 		},
 	})
 	if msgResp.StatusCode != http.StatusAccepted {
@@ -282,14 +242,13 @@ func TestL1BundledSkillsAndAGYOfferNoWeb(t *testing.T) {
 	case <-doneCh:
 	case <-timer.C:
 		mu.Lock()
-		tCount, nw, df := turnCount, noWebOut, defaultOut
+		tCount, df := turnCount, defaultOut
 		mu.Unlock()
-		t.Fatalf("timed out waiting for AGY offer run (turns=%d noWebOut=%q defaultOut=%q)\nserver logs:\n%s",
-			tCount, nw, df, srv.CombinedLogs())
+		t.Fatalf("timed out waiting for AGY offer run (turns=%d defaultOut=%q)\nserver logs:\n%s",
+			tCount, df, srv.CombinedLogs())
 	}
 
 	mu.Lock()
-	gotNoWebOut := noWebOut
 	gotDefaultOut := defaultOut
 	mu.Unlock()
 
@@ -299,11 +258,6 @@ func TestL1BundledSkillsAndAGYOfferNoWeb(t *testing.T) {
 		Proposal struct {
 			Name             string `json:"name"`
 			DefaultHarnessID string `json:"default_harness_id"`
-			ToolsConfig      struct {
-				Web      bool `json:"web"`
-				Browser  bool `json:"browser"`
-				Terminal bool `json:"terminal"`
-			} `json:"tools_config"`
 		} `json:"proposal"`
 	}
 	decodeOffer := func(label, raw string) offerPayload {
@@ -319,27 +273,13 @@ func TestL1BundledSkillsAndAGYOfferNoWeb(t *testing.T) {
 		return out
 	}
 
-	noWebOffer := decodeOffer("agy --no-web offer", gotNoWebOut)
-	if noWebOffer.OfferID == "" || noWebOffer.Proposal.DefaultHarnessID != "agy" {
-		t.Fatalf("unexpected agy --no-web offer: %+v", noWebOffer)
-	}
-	if noWebOffer.Proposal.ToolsConfig.Web {
-		t.Fatalf("expected agy --no-web offer tools_config.web == false, got true: %+v", noWebOffer.Proposal)
-	}
-	if !noWebOffer.Proposal.ToolsConfig.Browser || !noWebOffer.Proposal.ToolsConfig.Terminal {
-		t.Fatalf("expected agy --no-web offer browser/terminal to remain true, got %+v", noWebOffer.Proposal.ToolsConfig)
-	}
-
 	defaultOffer := decodeOffer("agy default offer", gotDefaultOut)
 	if defaultOffer.OfferID == "" || defaultOffer.Proposal.DefaultHarnessID != "agy" {
 		t.Fatalf("unexpected agy default offer: %+v", defaultOffer)
 	}
-	if !defaultOffer.Proposal.ToolsConfig.Web || !defaultOffer.Proposal.ToolsConfig.Browser || !defaultOffer.Proposal.ToolsConfig.Terminal {
-		t.Fatalf("expected agy default offer tools_config all true, got %+v", defaultOffer.Proposal.ToolsConfig)
-	}
 
-	t.Logf("live compiled ello-server pid=%d verified bundled skills at %s, prompt-preview absolute path, and AGY offer web=false (%s) vs default web=true (%s)",
-		srv.PID, wantSkillPath, noWebOffer.OfferID, defaultOffer.OfferID)
+	t.Logf("live compiled ello-server pid=%d verified bundled skills at %s, prompt-preview absolute path, and AGY offer (%s)",
+		srv.PID, wantSkillPath, defaultOffer.OfferID)
 }
 
 // TestL1BundledSkillsFailClosedOnPoisonedSymlink verifies end-to-end against a

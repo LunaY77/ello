@@ -139,8 +139,8 @@ func (b *SessionRunnerBridge) Capabilities(harnessID sse.HarnessID) scheduler.Ru
 }
 
 // StartRun adapts session.RunExecRequest into core.RunRequest — forwarding the
-// caller's resolved ToolsPolicy, SystemPrompt, FallbackModel, and execution
-// boundary settings — and launches the target adapter.
+// caller's resolved SystemPrompt, FallbackModel, and execution boundary
+// settings — and launches the target adapter.
 func (b *SessionRunnerBridge) StartRun(ctx context.Context, req scheduler.RunExecRequest) (scheduler.RunHandle, error) {
 	if b == nil || b.Registry == nil {
 		return nil, errno.ServiceUnavailable.WithMessage("Harness registry is not configured.")
@@ -158,7 +158,6 @@ func (b *SessionRunnerBridge) StartRun(ctx context.Context, req scheduler.RunExe
 	if mode == "" {
 		mode = permission.ModeAcceptEdits
 	}
-	toolsPolicy := resolveToolsPolicy(req.ToolsPolicy)
 	boundary := core.ExecutionBoundary{
 		CWD:             req.CWD,
 		Roots:           slices.Clone(req.BoundaryRoots),
@@ -191,7 +190,6 @@ func (b *SessionRunnerBridge) StartRun(ctx context.Context, req scheduler.RunExe
 		FirstRunPrompt:          req.FirstRunPrompt,
 		HandoffMarkdown:         req.HandoffMarkdown,
 		Inputs:                  req.Inputs,
-		ToolsPolicy:             toolsPolicy,
 		Boundary:                boundary,
 		EventSink:               sink,
 		Approval:                b.Approval,
@@ -209,22 +207,4 @@ func (b *SessionRunnerBridge) StartRun(ctx context.Context, req scheduler.RunExe
 		modelID:   req.Model,
 		cleanup:   cleanup,
 	}, nil
-}
-
-func resolveToolsPolicy(in *scheduler.RunToolsPolicy) core.ToolsPolicy {
-	if in == nil {
-		def := scheduler.DefaultRunToolsPolicy()
-		return core.ToolsPolicy{
-			Web:         def.Web,
-			Browser:     def.Browser,
-			Terminal:    def.Terminal,
-			ComputerUse: def.ComputerUse,
-		}
-	}
-	return core.ToolsPolicy{
-		Web:         in.Web,
-		Browser:     in.Browser,
-		Terminal:    in.Terminal,
-		ComputerUse: in.ComputerUse,
-	}
 }

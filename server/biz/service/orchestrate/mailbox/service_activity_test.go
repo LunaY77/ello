@@ -83,7 +83,6 @@ func seedMailActor(t *testing.T, db *dal.DBPair, name string) mailTestActor {
 			Name:             name,
 			NameKey:          strings.ToLower(name),
 			DefaultHarnessID: "native",
-			ToolsConfigJSON:  `{"terminal":true}`,
 			Enabled:          1,
 			Revision:         1,
 			CreatedAt:        now,

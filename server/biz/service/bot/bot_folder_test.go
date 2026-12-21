@@ -502,9 +502,6 @@ func TestBotViewConfigDefaultsAndPartialOverrideHydration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create default bot: %v", err)
 	}
-	if !def.ToolsConfig.Web || def.ToolsConfig.Browser || !def.ToolsConfig.Terminal || def.ToolsConfig.ComputerUse {
-		t.Fatalf("unexpected default ToolsConfig: %+v", def.ToolsConfig)
-	}
 	if def.PatrolConfig.Enabled || def.PatrolConfig.EverySec != 14400 || def.PatrolConfig.PrecheckCmd != nil {
 		t.Fatalf("unexpected default PatrolConfig: %+v", def.PatrolConfig)
 	}
@@ -519,7 +516,6 @@ func TestBotViewConfigDefaultsAndPartialOverrideHydration(t *testing.T) {
 	if _, err := db.WriterQuery.Bot.WithContext(ctx).
 		Where(db.WriterQuery.Bot.ID.Eq(def.ID)).
 		UpdateSimple(
-			db.WriterQuery.Bot.ToolsConfigJSON.Value(`{"web":false,"browser":true}`),
 			db.WriterQuery.Bot.PatrolConfigJSON.Value(`{"enabled":true}`),
 			db.WriterQuery.Bot.MemTidyConfigJSON.Value(`{"enabled":false}`),
 			db.WriterQuery.Bot.NotifyPrefsJSON.Value(`{"ask":false,"done":true}`),
@@ -530,9 +526,6 @@ func TestBotViewConfigDefaultsAndPartialOverrideHydration(t *testing.T) {
 	hydrated, err := botSvc.Get(ctx, def.ID)
 	if err != nil {
 		t.Fatalf("Get bot after partial JSON: %v", err)
-	}
-	if hydrated.ToolsConfig.Web || !hydrated.ToolsConfig.Browser || !hydrated.ToolsConfig.Terminal || hydrated.ToolsConfig.ComputerUse {
-		t.Fatalf("partial ToolsConfig mismatch: %+v", hydrated.ToolsConfig)
 	}
 	if !hydrated.PatrolConfig.Enabled || hydrated.PatrolConfig.EverySec != 14400 {
 		t.Fatalf("partial PatrolConfig mismatch: %+v", hydrated.PatrolConfig)

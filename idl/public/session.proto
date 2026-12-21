@@ -541,14 +541,6 @@ message HandoverSessionView {
   bool active_run_interrupted = 11 [(api.go_tag) = 'json:"active_run_interrupted"'];
 }
 
-// BotOfferToolsConfigOverride specifies optional per-tool toggles when resolving a Bot offer.
-message BotOfferToolsConfigOverride {
-  optional bool web = 1 [(api.body) = "web"];
-  optional bool browser = 2 [(api.body) = "browser"];
-  optional bool terminal = 3 [(api.body) = "terminal"];
-  optional bool computer_use = 4 [(api.body) = "computer_use"];
-}
-
 // BotOfferProposalOverride carries optional overrides applied on top of the
 // original Bot creation proposal when approving an offer atomically on the server.
 message BotOfferProposalOverride {
@@ -562,7 +554,6 @@ message BotOfferProposalOverride {
   optional bool default_fast = 8 [(api.body) = "default_fast"];
   optional string default_permission_mode = 9 [(api.body) = "default_permission_mode"];
   repeated string project_ids = 10 [(api.body) = "project_ids"];
-  optional BotOfferToolsConfigOverride tools_config = 11 [(api.body) = "tools_config"];
   repeated string connector_ids = 12 [(api.body) = "connector_ids"];
 }
 
@@ -588,7 +579,6 @@ message ResolveBotOfferRequest {
   optional bool default_fast = 16 [(api.body) = "default_fast"];
   optional string default_permission_mode = 17 [(api.body) = "default_permission_mode"];
   repeated string project_ids = 18 [(api.body) = "project_ids"];
-  optional BotOfferToolsConfigOverride tools_config = 19 [(api.body) = "tools_config"];
   repeated string connector_ids = 20 [(api.body) = "connector_ids"];
 }
 

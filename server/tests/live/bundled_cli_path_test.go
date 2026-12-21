@@ -176,9 +176,6 @@ func TestL1BundledElloCLIBareCommandInNativeBash(t *testing.T) {
 		"default_harness_id":      "native",
 		"default_model":           "local/live-cli-check",
 		"default_permission_mode": "accept_edits",
-		"tools_config": map[string]any{
-			"terminal": true,
-		},
 	})
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("POST /v1/bots = %d (%s)", resp.StatusCode, string(body))

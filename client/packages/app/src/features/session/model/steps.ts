@@ -166,12 +166,7 @@ function parseBotOfferProposal(raw: unknown): BotCreateOfferProposal | null {
   const obj = raw as Record<string, unknown>;
   const name = typeof obj.name === 'string' ? obj.name.trim() : '';
   if (!name) return null;
-  const rawTools =
-    obj.tools_config && typeof obj.tools_config === 'object'
-      ? (obj.tools_config as Record<string, unknown>)
-      : null;
   const harness = parseHarnessId(obj.default_harness_id);
-  const web = typeof rawTools?.web === 'boolean' ? rawTools.web : true;
   return {
     name,
     role: typeof obj.role === 'string' ? obj.role : '',
@@ -192,12 +187,6 @@ function parseBotOfferProposal(raw: unknown): BotCreateOfferProposal | null {
     default_permission_mode:
       parsePermissionMode(obj.default_permission_mode) ?? 'accept_edits',
     project_ids: parseStringList(obj.project_ids),
-    tools_config: {
-      web,
-      browser: typeof rawTools?.browser === 'boolean' ? rawTools.browser : true,
-      terminal:
-        typeof rawTools?.terminal === 'boolean' ? rawTools.terminal : true,
-    },
     connector_ids: parseStringList(obj.connector_ids),
   };
 }

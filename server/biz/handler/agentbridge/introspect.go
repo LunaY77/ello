@@ -461,12 +461,7 @@ func (h *Handler) buildInternalOfferStatusView(
 			DefaultFast:           p.DefaultFast,
 			DefaultPermissionMode: p.DefaultPermissionMode,
 			ProjectIds:            p.ProjectIDs,
-			ToolsConfig: &bridgemodel.InternalBotOfferToolsConfig{
-				Web:      p.ToolsConfig.Web,
-				Browser:  p.ToolsConfig.Browser,
-				Terminal: p.ToolsConfig.Terminal,
-			},
-			ConnectorIds: p.ConnectorIDs,
+			ConnectorIds:          p.ConnectorIDs,
 		},
 		CreatedBotId:   createdBotID,
 		CreatedBotName: createdBotName,

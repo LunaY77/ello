@@ -752,21 +752,16 @@ func TestWorkItemMemoryAskOfferAndProjectsBridgeEnhancements(t *testing.T) {
 	if resp.StatusCode != http.StatusConflict {
 		t.Fatalf("duplicate offer name expected 409, got %d (%s)", resp.StatusCode, string(body))
 	}
-	// Valid offer outputs explicit tools_config booleans (all false).
+	// Valid offer creates a pending proposal.
 	resp, body = doReq(t, http.MethodPost, env.bridgeBase+"/internal/v1/bots/offer", "run-tok-a", nil, map[string]any{
 		"name": "gamma_cp",
 		"role": "Specialist",
-		"tools_config": map[string]bool{
-			"web":      false,
-			"browser":  false,
-			"terminal": false,
-		},
 	})
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("create bot offer = %d (%s)", resp.StatusCode, string(body))
 	}
-	if !strings.Contains(string(body), `"web":false`) || !strings.Contains(string(body), `"browser":false`) || !strings.Contains(string(body), `"terminal":false`) {
-		t.Fatalf("expected explicit false booleans in tools_config, got %s", string(body))
+	if !strings.Contains(string(body), `"gamma_cp"`) {
+		t.Fatalf("expected created offer proposal name in response, got %s", string(body))
 	}
 	var createdOffer struct {
 		OfferID string `json:"offer_id"`

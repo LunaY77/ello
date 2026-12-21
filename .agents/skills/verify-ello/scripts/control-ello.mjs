@@ -1976,7 +1976,7 @@ async function cmdInspect(flags) {
     inspectedAt: new Date().toISOString(),
     bots: querySqliteReadOnly(
       dbPath,
-      'SELECT id, name, default_harness_id, default_model, default_permission_mode, tools_config_json, allowed_skills_json, soul_revision FROM bots ORDER BY created_at ASC;',
+      'SELECT id, name, default_harness_id, default_model, default_permission_mode, allowed_skills_json, soul_revision FROM bots ORDER BY created_at ASC;',
     ),
     sessions: querySqliteReadOnly(
       dbPath,
