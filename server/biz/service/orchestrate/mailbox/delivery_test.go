@@ -536,3 +536,235 @@ func TestMailSendInvalidKindReturnsAllFiveKindsHint(t *testing.T) {
 		t.Fatalf("expected message & usage_hint to list %q, got msg=%q details=%+v", wantKinds, eno.Message, eno.Details)
 	}
 }
+
+func TestDedicatedHandoffAndTaskDedupeBeforeSessionAllocation(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
+	if err != nil {
+		t.Fatalf("dal.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	leadBot, leadSess := seedDeliveryActor(t, db, "LeadDedupe")
+	workerBot, _ := seedDeliveryActor(t, db, "WorkerDedupe")
+	svc, err := NewMailboxService(db, WithMailboxCoalesceWindow(0))
+	if err != nil {
+		t.Fatalf("NewMailboxService: %v", err)
+	}
+	defer svc.Close()
+
+	callerRunID := "run_same_turn_handoff_1"
+	first, err := svc.Send(ctx, MailSendInput{
+		FromBotID:     leadBot,
+		FromSessionID: leadSess,
+		CallerRunID:   &callerRunID,
+		To:            "WorkerDedupe",
+		Kind:          BotMessageKindHandoff,
+		Body:          "Identical handoff retry in same turn",
+		WakeTarget:    false,
+	})
+	if err != nil {
+		t.Fatalf("Send handoff #1: %v", err)
+	}
+	if !first.CreatedSession || first.ResolvedToSessionID == nil || *first.ResolvedToSessionID == "" {
+		t.Fatalf("expected first handoff to create dedicated session, got %+v", first)
+	}
+
+	// Retry with identical payload & same CallerRunID (even with @-prefixed case variant):
+	// MUST deduplicate BEFORE router.Resolve so zero orphan delegation sessions are created.
+	second, err := svc.Send(ctx, MailSendInput{
+		FromBotID:     leadBot,
+		FromSessionID: leadSess,
+		CallerRunID:   &callerRunID,
+		To:            "@workerdedupe",
+		Kind:          BotMessageKindHandoff,
+		Body:          "Identical handoff retry in same turn",
+		WakeTarget:    false,
+	})
+	if err != nil {
+		t.Fatalf("Send handoff #2: %v", err)
+	}
+	if second.DeliveryDisposition == nil || *second.DeliveryDisposition != "deduplicated" {
+		t.Fatalf("expected deduplicated disposition on retry, got %+v", second)
+	}
+	if second.Message.ID != first.Message.ID {
+		t.Fatalf("expected deduplicated message ID %s, got %s", first.Message.ID, second.Message.ID)
+	}
+	if second.CreatedSession {
+		t.Fatalf("deduplicated retry must NOT allocate a new delegation session: %+v", second)
+	}
+	if second.ResolvedToSessionID == nil || *second.ResolvedToSessionID != *first.ResolvedToSessionID {
+		t.Fatalf("expected deduplicated ResolvedToSessionID %s, got %v", *first.ResolvedToSessionID, second.ResolvedToSessionID)
+	}
+
+	// Verify SQLite has exactly 1 delegation session for WorkerDedupe (zero orphan leak).
+	var delegationCount int64
+	if err := db.ReaderDB.WithContext(ctx).
+		Model(&model.Session{}).
+		Where("bot_id = ? AND session_kind = ?", workerBot, "delegation").
+		Count(&delegationCount).Error; err != nil {
+		t.Fatalf("count delegation sessions: %v", err)
+	}
+	if delegationCount != 1 {
+		t.Fatalf("expected exactly 1 delegation session for WorkerDedupe (no orphan leak), got %d", delegationCount)
+	}
+
+	// Same check for kind=task: retry deduplicates without leaking a second task session.
+	task1, err := svc.Send(ctx, MailSendInput{
+		FromBotID:     leadBot,
+		FromSessionID: leadSess,
+		CallerRunID:   &callerRunID,
+		To:            "WorkerDedupe",
+		Kind:          BotMessageKindTask,
+		Body:          "Identical task retry in same turn",
+		WakeTarget:    false,
+	})
+	if err != nil {
+		t.Fatalf("Send task #1: %v", err)
+	}
+	task2, err := svc.Send(ctx, MailSendInput{
+		FromBotID:     leadBot,
+		FromSessionID: leadSess,
+		CallerRunID:   &callerRunID,
+		To:            "WorkerDedupe",
+		Kind:          BotMessageKindTask,
+		Body:          "Identical task retry in same turn",
+		WakeTarget:    false,
+	})
+	if err != nil {
+		t.Fatalf("Send task #2: %v", err)
+	}
+	if task2.DeliveryDisposition == nil || *task2.DeliveryDisposition != "deduplicated" || task2.Message.ID != task1.Message.ID || task2.CreatedSession {
+		t.Fatalf("expected task retry to deduplicate cleanly, got %+v (orig=%+v)", task2, task1)
+	}
+	if err := db.ReaderDB.WithContext(ctx).
+		Model(&model.Session{}).
+		Where("bot_id = ? AND session_kind = ?", workerBot, "delegation").
+		Count(&delegationCount).Error; err != nil {
+		t.Fatalf("count delegation sessions after task: %v", err)
+	}
+	if delegationCount != 2 {
+		t.Fatalf("expected exactly 2 delegation sessions (1 handoff + 1 task), got %d", delegationCount)
+	}
+}
+
+func TestAskQueuedBehindBusyRunDoesNotBlameOldRunWhenWokenRunStillRunning(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+
+	db, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
+	if err != nil {
+		t.Fatalf("dal.Open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	store, err := daljournal.NewStore(daljournal.Options{BaseDir: filepath.Join(tmp, "sessions")})
+	if err != nil {
+		t.Fatalf("journal.NewStore: %v", err)
+	}
+	bus := sse.NewEventBus(sse.BusOptions{})
+	defer bus.Close()
+	coord := sessjournal.NewCoordinator(db, store)
+	runner := &testBusyRunner{startedCh: make(chan startedRunEvent, 16)}
+	gate := scheduler.NewConcurrencyGate(nil, nil)
+	sched := scheduler.NewRunScheduler(scheduler.RunSchedulerOptions{
+		DB:      db,
+		Journal: coord,
+		Runner:  runner,
+		Bus:     bus,
+		Gate:    gate,
+	})
+
+	aliceBot, aliceSess := seedDeliveryActor(t, db, "AliceQueuedAsk")
+	_, bobSess := seedDeliveryActor(t, db, "BobQueuedAsk")
+
+	mailSvc, err := NewMailboxService(
+		db,
+		WithMailboxScheduler(&realSchedulerPort{sched: sched}),
+		WithMailboxCoalesceWindow(0),
+	)
+	if err != nil {
+		t.Fatalf("NewMailboxService: %v", err)
+	}
+	defer mailSvc.Close()
+
+	// 1. Put Bob's session into an unrelated pre-existing busy run (oldRun).
+	if _, err := sched.SubmitMessage(ctx, bobSess, scheduler.RunInputItem{
+		InputID: "old_busy_turn",
+		Text:    "Unrelated prior work",
+	}, scheduler.DeliveryAuto, "user", nil); err != nil {
+		t.Fatalf("start old busy run: %v", err)
+	}
+	oldRun := <-runner.startedCh
+
+	// 2. Alice asks Bob with Wait=true; Bob is busy so the wake is queued (DispositionQueued).
+	type askOutcome struct {
+		res *MailAskResult
+		err error
+	}
+	askCh := make(chan askOutcome, 1)
+	go func() {
+		res, aErr := mailSvc.Ask(ctx, MailAskInput{
+			FromBotID:     aliceBot,
+			FromSessionID: aliceSess,
+			To:            bobSess,
+			Question:      "Check queued wakeup run attribution",
+			Wait:          true,
+			Timeout:       600 * time.Millisecond,
+		})
+		askCh <- askOutcome{res: res, err: aErr}
+	}()
+
+	// Wait until the mailbox_wake queue item is persisted on bobSess, then complete oldRun.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		qItems, qErr := sched.ListQueue(ctx, bobSess)
+		if qErr == nil && len(qItems) > 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	oldRun.handle.releaseCh <- scheduler.RunOutcome{Status: scheduler.RunStatusCompleted}
+
+	// 3. Bob drains the queued Ask wakeup and starts wokenRun; hold wokenRun active
+	//    until Alice's Ask times out.
+	var wokenRun startedRunEvent
+	select {
+	case wokenRun = <-runner.startedCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for queued Ask wakeup run to start")
+	}
+
+	out := <-askCh
+	if out.err != nil {
+		t.Fatalf("Ask returned error: %v", out.err)
+	}
+	if out.res.Status != MailAskTimeout || out.res.WakeMode != MailWakeHot {
+		t.Fatalf("expected timeout/hot, got status=%s wake_mode=%s", out.res.Status, out.res.WakeMode)
+	}
+	if out.res.TargetState == nil || *out.res.TargetState != "running" {
+		t.Fatalf("expected target_state=running while wokenRun is active, got %v", out.res.TargetState)
+	}
+	if out.res.TargetActiveRunID == nil || *out.res.TargetActiveRunID != wokenRun.req.RunID {
+		t.Fatalf("expected target_active_run_id=%s, got %v", wokenRun.req.RunID, out.res.TargetActiveRunID)
+	}
+	// CRITICAL: Must NOT falsely report that oldRun finished without calling ello mail reply!
+	if out.res.UsageHint != nil && strings.Contains(*out.res.UsageHint, oldRun.req.RunID) {
+		t.Fatalf("Ask timeout falsely blamed unrelated prior run %s while woken run %s is still running: %q",
+			oldRun.req.RunID, wokenRun.req.RunID, *out.res.UsageHint)
+	}
+	if out.res.UsageHint != nil && *out.res.UsageHint != "" {
+		t.Fatalf("expected empty usage_hint while woken run is still actively running, got %q", *out.res.UsageHint)
+	}
+
+	// Release wokenRun cleanly so DB closes with zero active goroutines.
+	wokenRun.handle.releaseCh <- scheduler.RunOutcome{Status: scheduler.RunStatusCompleted}
+	if err := sched.WaitActiveRun(ctx, bobSess); err != nil {
+		t.Fatalf("WaitActiveRun: %v", err)
+	}
+}

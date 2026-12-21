@@ -1271,28 +1271,58 @@ func (s *RunScheduler) rollbackConsumedQueueItemLocked(
 	s.publishQueueUpdated(sessRow, reverted)
 }
 
-// queueItemOutranks reports whether cand should be drained before best.
-// Explicitly promoted items (position <= 0) always take precedence in ascending
-// position order; among normal queued items, higher scheduling priority
+// compareQueueItems defines the canonical drain and display ordering shared by
+// drainNextQueuedItem and ListQueue. Explicitly promoted items (position <= 0)
+// always precede normal queued items (position >= 1) in ascending position
+// order; among normal queued items, higher scheduling priority
 // (interactive > delegation/mailbox_wake > connector > background) drains first,
-// breaking ties in FIFO position order.
-func queueItemOutranks(cand, best *model.RunQueueItem) bool {
-	candPromoted := cand.Position <= 0
-	bestPromoted := best.Position <= 0
-	if candPromoted != bestPromoted {
-		return candPromoted
-	}
-	if candPromoted {
-		if cand.Position != best.Position {
-			return cand.Position < best.Position
+// breaking ties in FIFO position and creation-time order.
+func compareQueueItems(a, b *model.RunQueueItem) int {
+	aPromoted := a.Position <= 0
+	bPromoted := b.Position <= 0
+	if aPromoted != bPromoted {
+		if aPromoted {
+			return -1
 		}
-		return cand.CreatedAt < best.CreatedAt
+		return 1
 	}
-	if cand.Priority != best.Priority {
-		return cand.Priority > best.Priority
+	if aPromoted {
+		if a.Position != b.Position {
+			if a.Position < b.Position {
+				return -1
+			}
+			return 1
+		}
+		if a.CreatedAt < b.CreatedAt {
+			return -1
+		}
+		if a.CreatedAt > b.CreatedAt {
+			return 1
+		}
+		return 0
 	}
-	if cand.Position != best.Position {
-		return cand.Position < best.Position
+	if a.Priority != b.Priority {
+		if a.Priority > b.Priority {
+			return -1
+		}
+		return 1
 	}
-	return cand.CreatedAt < best.CreatedAt
+	if a.Position != b.Position {
+		if a.Position < b.Position {
+			return -1
+		}
+		return 1
+	}
+	if a.CreatedAt < b.CreatedAt {
+		return -1
+	}
+	if a.CreatedAt > b.CreatedAt {
+		return 1
+	}
+	return 0
+}
+
+// queueItemOutranks reports whether cand should be drained before best.
+func queueItemOutranks(cand, best *model.RunQueueItem) bool {
+	return compareQueueItems(cand, best) < 0
 }

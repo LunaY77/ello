@@ -605,3 +605,141 @@ func TestWorkbenchStageAndBrowserOpenManagedBrowserOpenerAndNoOpen(t *testing.T)
 		t.Fatalf("unexpected scratch stat error: %v", err)
 	}
 }
+
+// TestSingleLeaseCleanupPreservesActiveLeaseExitedTerminal verifies that
+// Cleanup(lease_id: L1) prunes standalone and L1-owned exited terminals while
+// preserving exited terminals still attached to another active lease L2 so
+// L2's ListSpace metadata and TerminalRead remain intact until L2 itself is
+// reclaimed.
+func TestSingleLeaseCleanupPreservesActiveLeaseExitedTerminal(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+
+	termSvc := wsterm.NewService(wsterm.ServiceConfig{})
+	defer func() { _ = termSvc.Close() }()
+	sh := newTestShellCmds(t, termSvc.DefaultShell())
+	wb := NewService(ServiceConfig{
+		ElloHome:      tmp,
+		Terminals:     termSvc,
+		Leases:        proc.NewLeaseManager(proc.WithTermGrace(200 * time.Millisecond)),
+		ProbeInterval: 20 * time.Millisecond,
+	})
+	caller := CallerScope{
+		RunID:     "run_dual_lease_1",
+		SessionID: "sess_dual_lease_1",
+		BotID:     "bot_dual_lease_1",
+	}
+
+	// 1. Lease L1: independent long-running terminal to be cleaned up first.
+	l1Run, err := wb.TerminalRun(ctx, caller, SpaceTerminalRunRequest{
+		Cmd:         sh.keepAlive("L1_READY"),
+		Name:        "l1-worker",
+		WaitPattern: "L1_READY",
+		Timeout:     10 * time.Second,
+		Lease:       proc.LeaseLevelSession,
+	})
+	if err != nil {
+		t.Fatalf("TerminalRun(L1): %v", err)
+	}
+
+	// 2. Lease L2: holds BOTH a live server and an exited init-step terminal.
+	l2Live, err := wb.TerminalRun(ctx, caller, SpaceTerminalRunRequest{
+		Cmd:         sh.keepAlive("L2_LIVE_READY"),
+		Name:        "live-server",
+		WaitPattern: "L2_LIVE_READY",
+		Timeout:     10 * time.Second,
+		Lease:       proc.LeaseLevelSession,
+	})
+	if err != nil {
+		t.Fatalf("TerminalRun(L2 live): %v", err)
+	}
+	l2Init, err := wb.TerminalRun(ctx, caller, SpaceTerminalRunRequest{
+		Cmd:      sh.oneShot("INIT_STEP_DONE", 0),
+		Name:     "init-step",
+		WaitExit: true,
+		Timeout:  10 * time.Second,
+		LeaseID:  l2Live.LeaseID,
+	})
+	if err != nil {
+		t.Fatalf("TerminalRun(L2 init-step): %v", err)
+	}
+	if !l2Init.Exited || l2Init.LeaseID != l2Live.LeaseID || l2Init.LeaseReleased {
+		t.Fatalf("expected init-step exited under active lease %s, got %+v", l2Live.LeaseID, l2Init)
+	}
+
+	// 3. Standalone exited one-shot terminal (no active lease) should be pruned by Cleanup(L1).
+	standalone, err := wb.TerminalRun(ctx, caller, SpaceTerminalRunRequest{
+		Cmd:      sh.oneShot("STANDALONE_DONE", 0),
+		Name:     "standalone-oneshot",
+		WaitExit: true,
+		Timeout:  10 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("TerminalRun(standalone): %v", err)
+	}
+
+	// 4. Clean up ONLY Lease L1.
+	cleanL1, err := wb.Cleanup(ctx, caller, SpaceCleanupRequest{LeaseID: l1Run.LeaseID})
+	if err != nil {
+		t.Fatalf("Cleanup(L1): %v", err)
+	}
+	if cleanL1.Report.PrunedExitedTerminals < 1 {
+		t.Fatalf("expected Cleanup(L1) to prune standalone/L1 exited terminals, got %+v", cleanL1.Report)
+	}
+	if _, err := wb.TerminalRead(ctx, caller, SpaceTerminalReadRequest{TerminalID: standalone.TerminalID}); !errors.Is(err, errno.ResourceNotFound) {
+		t.Fatalf("expected standalone exited terminal to be pruned after Cleanup(L1), got err=%v", err)
+	}
+
+	// 5. CRITICAL: init-step on active Lease L2 MUST remain readable and keep full metadata!
+	initRead, err := wb.TerminalRead(ctx, caller, SpaceTerminalReadRequest{TerminalID: l2Init.TerminalID})
+	if err != nil {
+		t.Fatalf("TerminalRead(L2 init-step) after Cleanup(L1) failed: %v", err)
+	}
+	if initRead.Name != "init-step" || initRead.ExitCode == nil || *initRead.ExitCode != 0 || !strings.Contains(initRead.TailOutput, "INIT_STEP_DONE") {
+		t.Fatalf("unexpected L2 init-step read after Cleanup(L1): %+v", initRead)
+	}
+
+	listed, err := wb.ListSpaceWithOptions(ctx, caller, SpaceListOptions{IncludeExited: true})
+	if err != nil {
+		t.Fatalf("ListSpaceWithOptions after Cleanup(L1): %v", err)
+	}
+	foundL2Init := false
+	for _, lv := range listed.Leases {
+		if lv.LeaseID != l2Live.LeaseID {
+			continue
+		}
+		for _, tv := range lv.Terminals {
+			if tv.TerminalID == l2Init.TerminalID {
+				foundL2Init = true
+				if tv.Name != "init-step" || tv.Cmd == "" || tv.ExitCode == nil || *tv.ExitCode != 0 {
+					t.Fatalf("L2 init-step degenerated into empty ghost terminal view: %+v", tv)
+				}
+			}
+		}
+	}
+	if !foundL2Init {
+		t.Fatalf("expected active lease %s to still expose init-step terminal %s, got leases=%+v",
+			l2Live.LeaseID, l2Init.TerminalID, listed.Leases)
+	}
+
+	// 6. Now clean up Lease L2 -> init-step is no longer protected and MUST be pruned cleanly.
+	cleanL2, err := wb.Cleanup(ctx, caller, SpaceCleanupRequest{LeaseID: l2Live.LeaseID})
+	if err != nil {
+		t.Fatalf("Cleanup(L2): %v", err)
+	}
+	if cleanL2.Report.PrunedExitedTerminals < 1 {
+		t.Fatalf("expected Cleanup(L2) to prune L2's exited terminals, got %+v", cleanL2.Report)
+	}
+	listedFinal, err := wb.ListSpaceWithOptions(ctx, caller, SpaceListOptions{IncludeExited: true})
+	if err != nil {
+		t.Fatalf("ListSpaceWithOptions after Cleanup(L2): %v", err)
+	}
+	if len(listedFinal.Terminals) != 0 || len(listedFinal.Leases) != 0 {
+		t.Fatalf("expected zero terminals/leases after Cleanup(L2), got terminals=%+v leases=%+v",
+			listedFinal.Terminals, listedFinal.Leases)
+	}
+}

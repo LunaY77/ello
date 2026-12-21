@@ -207,11 +207,48 @@ func (s *Service) Send(ctx context.Context, in MailSendInput) (*MailSendResult, 
 		return nil, err
 	}
 	swarmCreated := boundSwarm == "" && explicitSwarm == nil
+	threadID := ports.CleanOptionalText(in.ThreadID)
+	hopCount := int64(0)
+	if threadID != nil && kind != BotMessageKindStatus {
+		maxHop, hErr := s.maxHopInThread(ctx, *threadID)
+		if hErr != nil {
+			return nil, hErr
+		}
+		hopCount = maxHop + 1
+		if int(hopCount) > s.maxThreadHops {
+			return nil, hopLimitExceededErr(*threadID, hopCount, s.maxThreadHops)
+		}
+	}
+
+	activeRunID := resolveActiveRunID(in.CallerRunID, in.FromSessionID, s.scheduler)
 	// When delegating work via handoff/task without pinning an explicit target
-	// session ID, allocate a dedicated delegation session so busy peer sessions
-	// never stall incoming handoffs behind long-running turns.
+	// session ID, check same-turn SHA-256 deduplication BEFORE allocating a
+	// dedicated delegation session using the stable logical target ("bot:<id>").
+	// Otherwise every same-turn retry would allocate and leak an orphan
+	// delegation session and compute a fresh dedupe key that never matches.
 	dedicatedSession := (kind == BotMessageKindHandoff || kind == BotMessageKindTask) &&
 		!strings.HasPrefix(strings.TrimSpace(in.To), constants.PrefixSession)
+	var preDedupeKey string
+	if dedicatedSession {
+		targetBot, lErr := s.router.LookupTargetBot(ctx, in.To)
+		if lErr != nil {
+			return nil, lErr
+		}
+		preDedupeKey = computeMailDedupeKey(in.FromSessionID, "bot:"+targetBot.ID, string(kind), activeRunID, ports.CleanOptionalText(in.DispatchID), threadID, mergedPayload)
+		if dup, found, dErr := s.findByDedupeKey(ctx, preDedupeKey, activeRunID == ""); dErr != nil {
+			return nil, dErr
+		} else if found {
+			disp := "deduplicated"
+			return &MailSendResult{
+				Message:             rowToBotMessageView(dup, s.redactor),
+				DeliveryDisposition: &disp,
+				SwarmCreated:        swarmCreated,
+				CreatedSession:      false,
+				ResolvedToSessionID: dup.ToSessionID,
+			}, nil
+		}
+	}
+
 	target, err := s.router.Resolve(ctx, routing.ResolvePeerOptions{
 		SwarmID:               resolvedSwarm,
 		Target:                in.To,
@@ -231,37 +268,26 @@ func (s *Service) Send(ctx context.Context, in MailSendInput) (*MailSendResult, 
 	}
 	routingNote := buildMailSendRoutingNote(in.FromBotID, in.FromSessionID, resolvedSwarm, swarmCreated, target)
 
-	threadID := ports.CleanOptionalText(in.ThreadID)
-	hopCount := int64(0)
-	if threadID != nil && kind != BotMessageKindStatus {
-		maxHop, hErr := s.maxHopInThread(ctx, *threadID)
-		if hErr != nil {
-			return nil, hErr
+	dedupeKey := preDedupeKey
+	if dedupeKey == "" {
+		dedupeTarget := target.SessionID
+		if dedupeTarget == "" {
+			dedupeTarget = "bot:" + target.BotID
 		}
-		hopCount = maxHop + 1
-		if int(hopCount) > s.maxThreadHops {
-			return nil, hopLimitExceededErr(*threadID, hopCount, s.maxThreadHops)
+		dedupeKey = computeMailDedupeKey(in.FromSessionID, dedupeTarget, string(kind), activeRunID, ports.CleanOptionalText(in.DispatchID), threadID, mergedPayload)
+		if dup, found, dErr := s.findByDedupeKey(ctx, dedupeKey, activeRunID == ""); dErr != nil {
+			return nil, dErr
+		} else if found {
+			disp := "deduplicated"
+			return &MailSendResult{
+				Message:             rowToBotMessageView(dup, s.redactor),
+				DeliveryDisposition: &disp,
+				SwarmCreated:        swarmCreated,
+				CreatedSession:      target.CreatedSession,
+				ResolvedToSessionID: resolvedToSIDPtr,
+				RoutingNote:         routingNote,
+			}, nil
 		}
-	}
-
-	activeRunID := resolveActiveRunID(in.CallerRunID, in.FromSessionID, s.scheduler)
-	dedupeTarget := target.SessionID
-	if dedupeTarget == "" {
-		dedupeTarget = "bot:" + target.BotID
-	}
-	dedupeKey := computeMailDedupeKey(in.FromSessionID, dedupeTarget, string(kind), activeRunID, ports.CleanOptionalText(in.DispatchID), threadID, mergedPayload)
-	if dup, found, dErr := s.findByDedupeKey(ctx, dedupeKey, activeRunID == ""); dErr != nil {
-		return nil, dErr
-	} else if found {
-		disp := "deduplicated"
-		return &MailSendResult{
-			Message:             rowToBotMessageView(dup, s.redactor),
-			DeliveryDisposition: &disp,
-			SwarmCreated:        swarmCreated,
-			CreatedSession:      target.CreatedSession,
-			ResolvedToSessionID: resolvedToSIDPtr,
-			RoutingNote:         routingNote,
-		}, nil
 	}
 
 	awaits := int64(0)
@@ -462,7 +488,16 @@ func (s *Service) Ask(ctx context.Context, in MailAskInput) (*MailAskResult, err
 	if err != nil {
 		return nil, err
 	}
-	_, wokeRID, _, questionRow := s.deliverViaScheduler(ctx, questionRow)
+	_, wokeRID, wakeDisp, questionRow := s.deliverViaScheduler(ctx, questionRow)
+	// Only attribute wokeRID as this Ask's woken run when the scheduler started
+	// a fresh run or live-steered the active run. When wakeDisp is "queued",
+	// wokeRID refers to the pre-existing unrelated busy run; using it for
+	// timeout diagnostics would falsely blame the old run once it completes
+	// while the queued wakeup run is still executing.
+	var attributedWakeRunID *string
+	if wakeDisp != nil && (*wakeDisp == "started" || *wakeDisp == "steered") {
+		attributedWakeRunID = wokeRID
+	}
 	s.emitMailActivity(ctx, in.FromSessionID, ports.CleanOptionalText(in.CallerRunID), sessjournal.SessionActivityEvent{
 		ActivityID:   "mail:" + questionRow.ID,
 		Domain:       sessjournal.ActivityDomainMail,
@@ -481,7 +516,7 @@ func (s *Service) Ask(ctx context.Context, in MailAskInput) (*MailAskResult, err
 			Status:   MailAskCancelled,
 			WakeMode: MailWakeNone,
 		}
-		s.attachTargetDiagnostics(ctx, res, target.SessionID, wokeRID, questionRow.ID)
+		s.attachTargetDiagnostics(ctx, res, target.SessionID, attributedWakeRunID, questionRow.ID)
 		return res, nil
 	}
 	if deadlockBroken {
@@ -490,7 +525,7 @@ func (s *Service) Ask(ctx context.Context, in MailAskInput) (*MailAskResult, err
 			Status:   MailAskPending,
 			WakeMode: MailWakeColdFallback,
 		}
-		s.attachTargetDiagnostics(ctx, res, target.SessionID, wokeRID, questionRow.ID)
+		s.attachTargetDiagnostics(ctx, res, target.SessionID, attributedWakeRunID, questionRow.ID)
 		return res, nil
 	}
 	if !in.Wait || waiter == nil {
@@ -499,7 +534,7 @@ func (s *Service) Ask(ctx context.Context, in MailAskInput) (*MailAskResult, err
 			Status:   MailAskPending,
 			WakeMode: MailWakeNone,
 		}
-		s.attachTargetDiagnostics(ctx, res, target.SessionID, wokeRID, questionRow.ID)
+		s.attachTargetDiagnostics(ctx, res, target.SessionID, attributedWakeRunID, questionRow.ID)
 		return res, nil
 	}
 	res, err := s.awaitHotReply(ctx, questionRow, waiter, in.Timeout)
@@ -508,7 +543,7 @@ func (s *Service) Ask(ctx context.Context, in MailAskInput) (*MailAskResult, err
 	}
 	if res != nil && res.Status != MailAskReplied {
 		// Use WithoutCancel so cancelled Ask calls still collect SQLite target diagnostics.
-		s.attachTargetDiagnostics(context.WithoutCancel(ctx), res, target.SessionID, wokeRID, questionRow.ID)
+		s.attachTargetDiagnostics(context.WithoutCancel(ctx), res, target.SessionID, attributedWakeRunID, questionRow.ID)
 	}
 	return res, nil
 }

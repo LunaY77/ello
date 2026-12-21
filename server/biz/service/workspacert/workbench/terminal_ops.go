@@ -996,14 +996,57 @@ func commandOKFromExitCode(exitCode *int) *bool {
 	return &ok
 }
 
+// activeLeaseProtectedSet returns the lease IDs and terminal IDs currently
+// attached to active (unreleased) leases in ownerScope so pruning exited
+// historical terminals never strips metadata or PTY records still referenced
+// by another live lease (for example, during single-lease Cleanup).
+func (s *Service) activeLeaseProtectedSet(ownerScope string) (map[string]struct{}, map[string]struct{}) {
+	activeLeases := make(map[string]struct{})
+	activeTerms := make(map[string]struct{})
+	if s.leases == nil {
+		return activeLeases, activeTerms
+	}
+	for _, sn := range s.leases.List(ownerScope, false) {
+		if sn.LeaseID != "" {
+			activeLeases[sn.LeaseID] = struct{}{}
+		}
+		for _, tid := range sn.TerminalIDs {
+			if tid != "" {
+				activeTerms[tid] = struct{}{}
+			}
+		}
+	}
+	return activeLeases, activeTerms
+}
+
+func isProtectedByActiveLease(
+	tid string,
+	meta *workbenchTerminalMeta,
+	activeLeases, activeTerms map[string]struct{},
+) bool {
+	if _, pinned := activeTerms[tid]; pinned {
+		return true
+	}
+	if meta != nil && meta.leaseID != "" {
+		if _, alive := activeLeases[meta.leaseID]; alive {
+			return true
+		}
+	}
+	return false
+}
+
 // pruneExitedTerminals removes exited (alive=false, non-probing) terminal
-// records belonging to ownerScope from both the workbench metadata registry and
-// the underlying terminal service, returning the number of pruned records.
+// records belonging to ownerScope that are NOT referenced by any still-active
+// lease from both the workbench metadata registry and the underlying terminal
+// service, returning the number of pruned records.
 func (s *Service) pruneExitedTerminals(ownerScope string) int {
+	activeLeases, activeTerms := s.activeLeaseProtectedSet(ownerScope)
+
 	s.metaMu.Lock()
 	candidates := make([]string, 0)
 	for tid, meta := range s.termMeta {
-		if meta.ownerScope == ownerScope && s.probingTerms[tid] == 0 {
+		if meta.ownerScope == ownerScope && s.probingTerms[tid] == 0 &&
+			!isProtectedByActiveLease(tid, meta, activeLeases, activeTerms) {
 			candidates = append(candidates, tid)
 		}
 	}
@@ -1019,11 +1062,16 @@ func (s *Service) pruneExitedTerminals(ownerScope string) int {
 		return 0
 	}
 
+	// Re-snapshot active leases right before deletion so a lease created or
+	// extended concurrently while probing liveness is never stripped.
+	activeLeases, activeTerms = s.activeLeaseProtectedSet(ownerScope)
+
 	s.metaMu.Lock()
 	prunedIDs := make([]string, 0, len(deadSet))
 	for tid := range deadSet {
 		meta, exists := s.termMeta[tid]
-		if !exists || meta.ownerScope != ownerScope || s.probingTerms[tid] > 0 {
+		if !exists || meta.ownerScope != ownerScope || s.probingTerms[tid] > 0 ||
+			isProtectedByActiveLease(tid, meta, activeLeases, activeTerms) {
 			continue
 		}
 		delete(s.termMeta, tid)
