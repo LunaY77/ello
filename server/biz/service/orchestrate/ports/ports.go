@@ -161,6 +161,13 @@ type RunCancelPort interface {
 	CancelDispatchRun(ctx context.Context, sessionID, dispatchID, runID string) (bool, error)
 }
 
+// QueueCancelPort is an optional narrow seam implemented by RunSchedulerPort
+// adapters so `ello mail inbox --mark-consumed` cancels pending queued wakeup
+// items for messages already consumed inline during a turn.
+type QueueCancelPort interface {
+	CancelQueueItem(ctx context.Context, sessionID, queueItemID string) error
+}
+
 // WorktreePort is the optional seam for creating isolated child worktrees and
 // managing exclusive or shared-readonly worktree leases.
 type WorktreePort interface {

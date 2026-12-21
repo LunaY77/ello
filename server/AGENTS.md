@@ -18,7 +18,7 @@
 1. **`cli/` → 二进制 `ello`**（纯控制面与 Agent CLI）
    - `cli/go.mod` 严禁依赖 `github.com/LunaY77/ello/server`、Hertz、GORM、SQLite 或任何大模型 SDK。
    - 仅依赖 `github.com/spf13/cobra` 与 Go 标准库 `net/http`（支持回环 HTTP、HTTPS 与 `unix://` UDS）。
-   - 提供 **75 条**面向控制面与本机桥接（58 条内部路由）的可执行子命令，不包含 `serve` 与 `db migrate`；默认支持 `--json` 结构化输出，非 TTY 自动关闭终端装饰，错误遵循 `{ok: false, error_code, message, usage_hint}`。
+   - 提供 **76 条**面向控制面与本机桥接（59 条内部路由）的可执行子命令，不包含 `serve` 与 `db migrate`；默认支持 `--json` 结构化输出，非 TTY 自动关闭终端装饰，错误遵循 `{ok: false, error_code, message, usage_hint}`。
 2. **`server/cmd/ello-server/` → 二进制 `ello-server`**
    - `cmd/ello-server/main.go` 保持 **≤ 120 行薄入口**，Cobra 命令行定义位于 `cmd/ello-server/cli.go`（`serve`、`version`、`db migrate`、`devices list|revoke`、`telemetry export`）；所有运行时依赖注入装配、公开/内部双 Hertz 服务、优雅停机、`run/server.json` 发布与本地 `api.token` 管理集中在 **`server/biz/app/`**（`app.New(...) (*App, error)`，绝不在 `init()` 中 `panic`）。
 3. **`server/cmd/ello-node/` → 二进制 `ello-node`**

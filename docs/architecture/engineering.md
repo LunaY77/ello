@@ -37,7 +37,7 @@ ello/
 ├── cli/                            # 独立命令行模块（github.com/LunaY77/ello/cli，零 server/ 依赖）
 │   ├── .golangci.yml               # CLI 模块独立 golangci-lint v2 配置
 │   ├── cmd/ello/                   # ello 二进制薄入口
-│   └── internal/                   # api（生成客户端）、commands（75 条子命令）、output、transport（HTTP/UDS）
+│   └── internal/                   # api（生成客户端）、commands（76 条子命令）、output、transport（HTTP/UDS）
 ├── client/                         # 前端 pnpm 10 工作区（Node >= 22.18.0，推荐 Node 24 LTS）
 │   └── packages/
 │       ├── app/                    # @ello/app：React 19 + Compiler 1.0 渲染层与 7 个扁平 Zustand Store

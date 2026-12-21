@@ -223,8 +223,14 @@ func (b *domainBundle) closeAll(ctx context.Context) {
 	if b.workflowEngine != nil {
 		b.workflowEngine.Close()
 	}
+	if b.swarmSvc != nil {
+		b.swarmSvc.Close()
+	}
 	if b.mailboxSvc != nil {
 		b.mailboxSvc.Close()
+	}
+	if b.sessionSvc != nil && b.sessionSvc.Scheduler() != nil {
+		b.sessionSvc.Scheduler().Close()
 	}
 	if b.connectorMgr != nil {
 		_ = b.connectorMgr.Close(ctx)

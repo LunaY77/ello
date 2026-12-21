@@ -182,7 +182,7 @@ func (h *Handler) InternalMailInbox(ctx context.Context, c *app.RequestContext) 
 		h.writeInternalDomainError(ctx, c, err)
 		return
 	}
-	if err := rejectNullFields(fields, errno.ValidationError, "mark_consumed", "limit"); err != nil {
+	if err := rejectNullFields(fields, errno.ValidationError, "mark_consumed", "include_queued", "limit"); err != nil {
 		h.writeInternalDomainError(ctx, c, err)
 		return
 	}
@@ -197,11 +197,12 @@ func (h *Handler) InternalMailInbox(ctx context.Context, c *app.RequestContext) 
 		return
 	}
 	items, err := h.mailbox.Inbox(ctx, mailbox.MailInboxInput{
-		SessionID:    scope.SessionID,
-		BotID:        scope.BotID,
-		SwarmID:      optionalStringPtr(scopedSwarm),
-		MarkConsumed: req.GetMarkConsumed(),
-		Limit:        limit,
+		SessionID:     scope.SessionID,
+		BotID:         scope.BotID,
+		SwarmID:       optionalStringPtr(scopedSwarm),
+		MarkConsumed:  req.GetMarkConsumed(),
+		IncludeQueued: req.IncludeQueued,
+		Limit:         limit,
 	})
 	if err != nil {
 		h.writeInternalDomainError(ctx, c, err)

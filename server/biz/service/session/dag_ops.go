@@ -1683,6 +1683,8 @@ func (s *Service) MergeSideChat(
 		return events, nil
 	}); archErr != nil {
 		s.logger.WarnContext(ctx, "failed to archive merged side-chat session", "side_chat_id", sideRow.ID, "error", archErr)
+	} else if s.onSessionTerminated != nil {
+		s.onSessionTerminated(sideRow.ID)
 	}
 
 	return &MergeSideChatResponse{

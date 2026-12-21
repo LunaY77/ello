@@ -99,10 +99,11 @@ const (
 
 // Priority tiers for run scheduling.
 const (
-	PriorityInteractive int64 = 100
-	PriorityDelegation  int64 = 80
-	PriorityConnector   int64 = 60
-	PriorityBackground  int64 = 20
+	PriorityInteractive   int64 = 100
+	PrioritySwarmCritical int64 = 90
+	PriorityDelegation    int64 = 80
+	PriorityConnector     int64 = 60
+	PriorityBackground    int64 = 20
 )
 
 // DefaultPriorityForTrigger returns the canonical scheduling priority for triggerKind.
@@ -110,6 +111,8 @@ func DefaultPriorityForTrigger(triggerKind string) int64 {
 	switch triggerKind {
 	case "user", "approval_resume":
 		return PriorityInteractive
+	case "swarm_critical_wake":
+		return PrioritySwarmCritical
 	case "delegation", "mailbox_wake":
 		return PriorityDelegation
 	case "connector":
@@ -398,7 +401,7 @@ func (s *RunScheduler) spawnManagedRunWithHandoffLocked(
 		BotID:       sessRow.BotID,
 		HarnessID:   sessRow.HarnessID,
 		Status:      string(RunStatusQueued),
-		TriggerKind: triggerKind,
+		TriggerKind: persistedRunTriggerKind(triggerKind),
 		Priority:    priority,
 		CreatedAt:   now,
 		DispatchID:  sse.CloneStringPtr(dispatchID),
@@ -1185,7 +1188,9 @@ func (s *RunScheduler) drainNextQueuedItem(ctx context.Context, sessionID string
 			s.rollbackConsumedQueueItemLocked(ctx, sessRow, row.ID, err)
 		}
 		s.publishError(sessionID, sse.NormalizeHarnessID(sessRow.HarnessID), &runID, "QUEUE_DISPATCH_FAILED", fmt.Sprintf("Failed to start queued run: %v", err))
+		return
 	}
+	s.onQueueItemsDispatched(ctx, sessRow, consumedRows, runID)
 }
 
 // collectLeadingWorkItemWakeBatch selects the front item from a

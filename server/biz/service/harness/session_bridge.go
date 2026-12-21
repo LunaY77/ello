@@ -52,8 +52,9 @@ func (h *bridgedRunHandle) Steer(ctx context.Context, item scheduler.RunInputIte
 
 // Cancel revokes per-run credentials immediately and requests cooperative cancellation.
 func (h *bridgedRunHandle) Cancel(ctx context.Context) error {
+	err := h.inner.Cancel(ctx)
 	h.runCleanup()
-	return h.inner.Cancel(ctx)
+	return err
 }
 
 // ForceKill terminates the wrapped RunHandle and revokes per-run credentials once.
@@ -63,9 +64,16 @@ func (h *bridgedRunHandle) ForceKill(ctx context.Context) error {
 }
 
 // Wait awaits run completion on the wrapped RunHandle, backfills reference cost
-// estimates if needed, and revokes per-run credentials once.
+// estimates if needed, and revokes per-run credentials once unless the wrapped
+// adapter retains bridge token ownership across idle turns.
 func (h *bridgedRunHandle) Wait(ctx context.Context) (scheduler.RunOutcome, error) {
-	defer h.runCleanup()
+	retainsToken := false
+	if retainer, ok := h.inner.(core.BridgeTokenRetainer); ok && retainer.RetainsBridgeToken() {
+		retainsToken = true
+	}
+	if !retainsToken {
+		defer h.runCleanup()
+	}
 	out, err := h.inner.Wait(ctx)
 	if out.Usage != nil && strings.TrimSpace(out.Usage.Model) == "" && strings.TrimSpace(h.modelID) != "" {
 		out.Usage.Model = strings.TrimSpace(h.modelID)
@@ -163,12 +171,20 @@ func (b *SessionRunnerBridge) StartRun(ctx context.Context, req scheduler.RunExe
 		Roots:           slices.Clone(req.BoundaryRoots),
 		AllowFullAccess: req.AllowFullAccess,
 	}
-	var cleanup func()
+	var (
+		cleanup        func()
+		mintBridgeAuth func(context.Context) (map[string]string, func(), error)
+	)
 	if b.EnvBuilder != nil {
 		env, extraPass, fn := b.EnvBuilder(ctx, req)
 		boundary.Env = env
 		boundary.ExtraPass = extraPass
 		cleanup = fn
+		reqCopy := req
+		mintBridgeAuth = func(mCtx context.Context) (map[string]string, func(), error) {
+			mEnv, _, mCleanup := b.EnvBuilder(mCtx, reqCopy)
+			return mEnv, mCleanup, nil
+		}
 	}
 	handle, startErr := adapter.Start(ctx, core.RunRequest{
 		RunID:                   req.RunID,
@@ -194,6 +210,8 @@ func (b *SessionRunnerBridge) StartRun(ctx context.Context, req scheduler.RunExe
 		EventSink:               sink,
 		Approval:                b.Approval,
 		Redactor:                redactor,
+		BridgeTokenCleanup:      cleanup,
+		MintBridgeAuth:          mintBridgeAuth,
 	})
 	if startErr != nil {
 		if cleanup != nil {
@@ -201,10 +219,14 @@ func (b *SessionRunnerBridge) StartRun(ctx context.Context, req scheduler.RunExe
 		}
 		return nil, startErr
 	}
+	bridgedCleanup := cleanup
+	if retainer, ok := handle.(core.BridgeTokenRetainer); ok && retainer.RetainsBridgeToken() {
+		bridgedCleanup = nil
+	}
 	return &bridgedRunHandle{
 		inner:     handle,
 		harnessID: req.HarnessID,
 		modelID:   req.Model,
-		cleanup:   cleanup,
+		cleanup:   bridgedCleanup,
 	}, nil
 }

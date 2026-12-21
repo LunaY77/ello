@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -16,11 +17,17 @@ import (
 	"github.com/LunaY77/ello/cli/internal/transport"
 )
 
+const (
+	defaultSwarmWaitSeconds    = 300.0
+	swarmWaitHTTPTimeoutBuffer = 120 * time.Second
+)
+
 var (
 	validSwarmStatuses         = []string{"pending", "running", "awaiting_verification", "blocked", "completed", "failed", "cancelled"}
 	validSwarmCompleteStatuses = []string{"completed", "failed", "blocked", "running"}
 	validReviewVerdicts        = []string{"approved", "changes_requested"}
 	validSwarmWorktreeModes    = []string{"new_child", "existing_shared_readonly", "existing_exclusive"}
+	validSwarmWaitUntilModes   = []string{"actionable", "awaiting_verification", "terminal"}
 )
 
 type swarmSpawnOpts struct {
@@ -85,6 +92,7 @@ func newSwarmCmd(rt *cliRuntime) *cobra.Command {
 	swarmCmd.AddCommand(
 		newSwarmSpawnCmd(rt),
 		newSwarmStatusCmd(rt),
+		newSwarmWaitCmd(rt),
 		newSwarmReassignCmd(rt),
 		newSwarmSubmitCmd(rt),
 		newSwarmReviewCmd(rt),
@@ -662,6 +670,97 @@ func newSwarmCancelCmd(rt *cliRuntime) *cobra.Command {
 	return cmd
 }
 
+func newSwarmWaitCmd(rt *cliRuntime) *cobra.Command {
+	var (
+		taskID         string
+		until          string
+		timeoutSeconds float64
+		swarmID        string
+	)
+	cmd := &cobra.Command{
+		Use:   "wait",
+		Short: "Synchronously wait for a Swarm task to enter an actionable or terminal state",
+		Long: "Block until a Swarm task reaches awaiting_verification or a terminal state in the same turn.\n\n" +
+			"  --until actionable (default): returns when status becomes awaiting_verification, completed, failed, or cancelled.\n" +
+			"  --until awaiting_verification: returns on awaiting_verification, or early-exits with matched_until=false if the task terminates.\n" +
+			"  --until terminal: returns when status becomes completed, failed, or cancelled.\n\n" +
+			"Waits >= 5s automatically release and reacquire the caller's LLM concurrency slot, and consume the coordinator wake inline.",
+		Example: "  ello swarm wait --task 'stask_01...' --until actionable --timeout 300 --json",
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			const hint = "ello swarm wait --task '<stask_id>' [--until actionable|awaiting_verification|terminal] [--timeout 300] --json"
+			if strings.TrimSpace(taskID) == "" {
+				return rt.failValidation("--task is required.", hint)
+			}
+			cleanUntil := strings.TrimSpace(until)
+			if cleanUntil == "" {
+				cleanUntil = "actionable"
+			}
+			if !slices.Contains(validSwarmWaitUntilModes, cleanUntil) {
+				return rt.failValidation(fmt.Sprintf("Invalid --until %q (allowed: actionable, awaiting_verification, terminal).", cleanUntil), hint)
+			}
+			if cmd.Flags().Changed("timeout") && (timeoutSeconds <= 0 || timeoutSeconds > 3600) {
+				return rt.failValidation("--timeout must be between 1 and 3600 seconds.", hint)
+			}
+			waitWindow := defaultSwarmWaitSeconds
+			if cmd.Flags().Changed("timeout") {
+				waitWindow = timeoutSeconds
+			}
+			httpTimeout := time.Duration(waitWindow*float64(time.Second)) + swarmWaitHTTPTimeoutBuffer
+			client, _, err := rt.bridgeClientWithTimeout(cmd, hint, httpTimeout)
+			if err != nil {
+				return err
+			}
+			req := &api.SwarmWaitRequest{
+				TaskID:  strings.TrimSpace(taskID),
+				Until:   cleanUntil,
+				SwarmID: strings.TrimSpace(swarmID),
+			}
+			if cmd.Flags().Changed("timeout") {
+				tVal := timeoutSeconds
+				req.TimeoutSeconds = &tVal
+			}
+			resp, err := client.SwarmWait(cmd.Context(), req)
+			if err != nil {
+				return rt.failAPI(err, hint)
+			}
+			return renderSwarmWaitResult(rt, resp)
+		},
+	}
+	cmd.Flags().StringVar(&taskID, "task", "", "Target task ID (stask_...)")
+	cmd.Flags().StringVar(&until, "until", "actionable", "Target state condition: actionable|awaiting_verification|terminal")
+	cmd.Flags().Float64Var(&timeoutSeconds, "timeout", defaultSwarmWaitSeconds, "Wait timeout in seconds (1-3600)")
+	cmd.Flags().StringVar(&swarmID, "swarm-id", "", "Optional Swarm ID verification")
+	return cmd
+}
+
+func renderSwarmWaitResult(rt *cliRuntime, resp map[string]any) error {
+	resp = ensureSuccessOK(resp)
+	p := rt.printer()
+	if rt.isJSON() {
+		return p.WriteJSON(resp)
+	}
+	pairs := make([][2]string, 0, 10)
+	appendKVIfPresent(&pairs, "OK", resp["ok"])
+	appendKVIfPresent(&pairs, "TASK_ID", mapString(resp, "task_id"))
+	appendKVIfPresent(&pairs, "STATUS", mapString(resp, "status"))
+	appendKVIfPresent(&pairs, "WAIT_STATUS", mapString(resp, "wait_status"))
+	appendKVIfPresent(&pairs, "UNTIL", mapString(resp, "until"))
+	if matched, ok := resp["matched_until"].(bool); ok {
+		pairs = append(pairs, [2]string{"MATCHED_UNTIL", fmt.Sprint(matched)})
+	}
+	if timedOut, ok := resp["timed_out"].(bool); ok {
+		pairs = append(pairs, [2]string{"TIMED_OUT", fmt.Sprint(timedOut)})
+	}
+	appendKVIfPresent(&pairs, "ACTIVE_RECEIPT_ID", mapString(resp, "active_receipt_id"))
+	appendKVIfPresent(&pairs, "REVIEW_COMMAND", mapString(resp, "review_command"))
+	appendKVIfPresent(&pairs, "INLINE_CONSUMED_MESSAGE_ID", mapString(resp, "inline_consumed_message_id"))
+	if len(pairs) == 0 {
+		return p.WriteJSON(resp)
+	}
+	return p.WriteKV(pairs)
+}
+
 func renderSwarmCancelResult(rt *cliRuntime, resp map[string]any) error {
 	resp = ensureSuccessOK(resp)
 	p := rt.printer()
@@ -701,6 +800,7 @@ func renderSwarmStatusResult(rt *cliRuntime, resp map[string]any) error {
 		"PENDING_APPROVALS",
 		"ACTIVE_RUN",
 		"ACTIVE_RECEIPT",
+		"COORD_WAKE",
 		"LAST_PROGRESS_AT",
 		"PROGRESS",
 		"TITLE",
@@ -723,6 +823,7 @@ func renderSwarmStatusResult(rt *cliRuntime, resp map[string]any) error {
 		}
 		activeRun := firstNonEmpty(mapString(task, "active_run_status"), "-")
 		activeReceipt := firstNonEmpty(mapString(task, "active_receipt_id"), "-")
+		coordWake := firstNonEmpty(nestedMapString(task, "coordinator_wake", "state"), "-")
 		lastProgress := firstNonEmpty(mapString(task, "last_progress_at"), mapString(task, "updated_at"), "-")
 		progressSummary := firstNonEmpty(mapString(task, "progress_summary"), nestedMapString(task, "result", "summary"), nestedMapString(task, "result", "failure_summary"), "-")
 		rows = append(rows, []string{
@@ -733,6 +834,7 @@ func renderSwarmStatusResult(rt *cliRuntime, resp map[string]any) error {
 			pendingCell,
 			activeRun,
 			activeReceipt,
+			coordWake,
 			lastProgress,
 			progressSummary,
 			mapString(task, "title"),

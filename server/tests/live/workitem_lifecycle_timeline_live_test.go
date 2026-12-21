@@ -40,18 +40,20 @@ func TestL1WorkItemAutoLifecycleTimelineAllSixCategories(t *testing.T) {
 	var (
 		mu sync.Mutex
 
-		leadTurn        int
-		itemID          string
-		cancelWatchID   string
-		swarmTaskDoneCh = make(chan struct{})
-		swarmTaskOnce   sync.Once
-		leadPhase1Ch    = make(chan struct{})
-		leadPhase1Once  sync.Once
-		leadWebhookCh   = make(chan struct{})
-		leadWebhookOnce sync.Once
-		leadFinishCh    = make(chan struct{})
-		leadFinishOnce  sync.Once
-		workerTurn      int
+		itemID                string
+		cancelWatchID         string
+		phase1Completed       bool
+		sawMidPhase1LiveSteer bool
+		slowStepWaitOnce      sync.Once
+		swarmTaskDoneCh       = make(chan struct{})
+		swarmTaskOnce         sync.Once
+		leadPhase1Ch          = make(chan struct{})
+		leadPhase1Once        sync.Once
+		leadWebhookCh         = make(chan struct{})
+		leadWebhookOnce       sync.Once
+		leadFinishCh          = make(chan struct{})
+		leadFinishOnce        sync.Once
+		workerTurn            int
 	)
 
 	toolCallSSE := func(id, callID, cmd string) []byte {
@@ -151,6 +153,14 @@ func TestL1WorkItemAutoLifecycleTimelineAllSixCategories(t *testing.T) {
 			}
 		}
 
+		isWebhook := strings.Contains(latestUserText, "LunaY77/ello#369") && strings.Contains(latestUserText, "Pull request")
+		isPhase2 := strings.Contains(latestUserText, "LIVE_369_PHASE_DONE")
+		isSettledMail := strings.Contains(latestUserText, "[mail:") && strings.Contains(latestUserText, "settled with status=completed")
+
+		mu.Lock()
+		isPhase1Done := phase1Completed
+		mu.Unlock()
+
 		switch {
 		// Worker receives delegated Swarm task and completes it.
 		case strings.Contains(firstUserText, "[swarm:task]") && strings.Contains(firstUserText, "执行六类动态联调"):
@@ -170,17 +180,13 @@ func TestL1WorkItemAutoLifecycleTimelineAllSixCategories(t *testing.T) {
 				writeChunk(stopSSE("w-369-2", "worker-done-369"))
 			}
 
-		// Lead receives settled swarm reply wakeup -> quietly acknowledge.
-		case strings.Contains(latestUserText, "[mail:") && strings.Contains(latestUserText, "settled with status=completed"):
-			writeChunk(stopSSE("l-369-swarm-ack", "swarm-settled-ack"))
-
 		// Lead receives webhook-triggered once_wait wakeup -> acknowledge.
-		case strings.Contains(latestUserText, "LunaY77/ello#369") && strings.Contains(latestUserText, "Pull request"):
+		case isWebhook:
 			leadWebhookOnce.Do(func() { close(leadWebhookCh) })
 			writeChunk(stopSSE("l-369-watch-ack", "watch-triggered-ack"))
 
 		// Lead phase 2: close work item via `ello items done`.
-		case strings.Contains(latestUserText, "LIVE_369_PHASE_DONE"):
+		case isPhase2:
 			mu.Lock()
 			curItem := itemID
 			hasDoneOut := extractToolOut(reqPayload.Messages, "call_369_done") != ""
@@ -192,11 +198,15 @@ func TestL1WorkItemAutoLifecycleTimelineAllSixCategories(t *testing.T) {
 				writeChunk(stopSSE("l-369-done-ok", "done-369"))
 			}
 
-		// Lead phase 1: exercise create, status transitions, owner reassignment, share/unshare, swarm spawn, and watch-pr/unwatch.
-		case strings.Contains(firstUserText, "LIVE_369_PHASE_LIFECYCLE"):
+		// Lead phase 1: exercise create, status transitions, owner reassignment, share/unshare,
+		// swarm spawn, and watch-pr/unwatch. Checked BEFORE settled-mail ack so mid-Phase-1
+		// LiveSteer injection of `[mail:...] settled with status=completed` never aborts Phase 1;
+		// steps advance idempotently based on observed tool outputs.
+		case strings.Contains(firstUserText, "LIVE_369_PHASE_LIFECYCLE") && !isPhase1Done:
 			mu.Lock()
-			leadTurn++
-			turn := leadTurn
+			if isSettledMail {
+				sawMidPhase1LiveSteer = true
+			}
 			if out := extractToolOut(reqPayload.Messages, "call_369_create"); out != "" && itemID == "" {
 				var created struct {
 					ID string `json:"id"`
@@ -215,38 +225,55 @@ func TestL1WorkItemAutoLifecycleTimelineAllSixCategories(t *testing.T) {
 			curCancelWID := cancelWatchID
 			mu.Unlock()
 
-			switch turn {
-			case 1:
+			switch {
+			case extractToolOut(reqPayload.Messages, "call_369_create") == "":
 				writeChunk(toolCallSSE("l-369-1", "call_369_create", `ello items create --title "工作项六类自动动态实机验证" --json`))
-			case 2:
+			case extractToolOut(reqPayload.Messages, "call_369_inprog") == "":
 				writeChunk(toolCallSSE("l-369-2", "call_369_inprog", fmt.Sprintf(`ello items update %s --status in_progress --json`, curItem)))
-			case 3:
+			case extractToolOut(reqPayload.Messages, "call_369_waiting") == "":
 				writeChunk(toolCallSSE("l-369-3", "call_369_waiting", fmt.Sprintf(`ello items update %s --status waiting --waiting-note "等待 CI 与独立审查" --json`, curItem)))
-			case 4:
+			case extractToolOut(reqPayload.Messages, "call_369_owner") == "":
 				writeChunk(toolCallSSE("l-369-4", "call_369_owner", fmt.Sprintf(`ello items update %s --owner WorkerTimeline369 --json`, curItem)))
-			case 5:
+			case extractToolOut(reqPayload.Messages, "call_369_share1") == "":
 				writeChunk(toolCallSSE("l-369-5", "call_369_share1", fmt.Sprintf(`ello items share %s --with ReviewerTimeline369 --access read --json`, curItem)))
-			case 6:
+			case extractToolOut(reqPayload.Messages, "call_369_share_dup") == "":
 				// Idempotent re-share with same level must produce zero duplicate entry.
 				writeChunk(toolCallSSE("l-369-6", "call_369_share_dup", fmt.Sprintf(`ello items share %s --with ReviewerTimeline369 --access read --json`, curItem)))
-			case 7:
+			case extractToolOut(reqPayload.Messages, "call_369_share_write") == "":
 				writeChunk(toolCallSSE("l-369-7", "call_369_share_write", fmt.Sprintf(`ello items share %s --with ReviewerTimeline369 --access write --json`, curItem)))
-			case 8:
+			case extractToolOut(reqPayload.Messages, "call_369_unshare") == "":
 				writeChunk(toolCallSSE("l-369-8", "call_369_unshare", fmt.Sprintf(`ello items unshare %s --with ReviewerTimeline369 --json`, curItem)))
-			case 9:
+			case extractToolOut(reqPayload.Messages, "call_369_spawn") == "":
 				writeChunk(toolCallSSE("l-369-9", "call_369_spawn", fmt.Sprintf(`ello swarm spawn --to WorkerTimeline369 --title "执行六类动态联调" --work-item %s --json`, curItem)))
-			case 10:
+			case extractToolOut(reqPayload.Messages, "call_369_watch_cancel") == "":
 				// Explicit --item watch-pr followed by unwatch.
 				writeChunk(toolCallSSE("l-369-10", "call_369_watch_cancel", fmt.Sprintf(`ello github watch-pr LunaY77/ello#368 --item %s --json`, curItem)))
-			case 11:
+			case extractToolOut(reqPayload.Messages, "call_369_unwatch") == "":
+				// Simulate a slow step after swarm spawn so WorkerTimeline369's
+				// `swarm complete` deterministically injects `settled with status=completed`
+				// via LiveSteer mid-Phase-1 across both fast and slow CI runners.
+				slowStepWaitOnce.Do(func() {
+					select {
+					case <-swarmTaskDoneCh:
+					case <-r.Context().Done():
+					case <-time.After(15 * time.Second):
+					}
+				})
 				writeChunk(toolCallSSE("l-369-11", "call_369_unwatch", fmt.Sprintf(`ello github unwatch %s --json`, curCancelWID)))
-			case 12:
+			case extractToolOut(reqPayload.Messages, "call_369_watch_fire") == "":
 				// Omit --item so server auto-resolves the unique active work item bound to this session!
 				writeChunk(toolCallSSE("l-369-12", "call_369_watch_fire", `ello github watch-pr LunaY77/ello#369 --json`))
 			default:
+				mu.Lock()
+				phase1Completed = true
+				mu.Unlock()
 				leadPhase1Once.Do(func() { close(leadPhase1Ch) })
 				writeChunk(stopSSE("l-369-13", "phase1-complete"))
 			}
+
+		// Lead receives settled swarm reply wakeup after Phase 1 -> quietly acknowledge.
+		case isSettledMail:
+			writeChunk(stopSSE("l-369-swarm-ack", "swarm-settled-ack"))
 
 		default:
 			writeChunk(stopSSE("l-369-def", "ok"))
@@ -347,9 +374,13 @@ func TestL1WorkItemAutoLifecycleTimelineAllSixCategories(t *testing.T) {
 
 	mu.Lock()
 	createdItemID := itemID
+	gotMidPhase1Steer := sawMidPhase1LiveSteer
 	mu.Unlock()
 	if createdItemID == "" {
 		t.Fatalf("expected created work item ID from phase 1")
+	}
+	if !gotMidPhase1Steer {
+		t.Fatalf("expected worker swarm settlement LiveSteer message to inject during lead phase 1")
 	}
 
 	// Category 4: add an external PR link (twice to confirm idempotent dedup) and a URL link, then remove URL link.

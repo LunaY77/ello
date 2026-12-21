@@ -221,7 +221,16 @@ func initOrchestrateDomain(
 	b *domainBundle,
 ) error {
 	botRouter := routing.NewScopedBotRouter(pair)
-	schedAdapter := &orchestrateSchedulerAdapter{db: pair, sessions: b.sessionSvc, slots: b.slotCoord}
+	schedAdapter := &orchestrateSchedulerAdapter{
+		db:       pair,
+		sessions: b.sessionSvc,
+		slots:    b.slotCoord,
+		onSessionCancelled: func(sessionID string) {
+			if b.harnessRegistry != nil {
+				b.harnessRegistry.RevokeSession(sessionID, true)
+			}
+		},
+	}
 	wtAdapter := &swarmWorktreeAdapter{db: pair, workspace: b.workspaceSvc}
 	globalPub := globalEventBusAdapter{bus: hub.Bus()}
 

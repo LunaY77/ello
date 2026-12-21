@@ -102,6 +102,7 @@ func (s *Service) archiveBot(ctx context.Context, botID string, expectedRev *int
 	if err != nil {
 		return nil, err
 	}
+	s.invalidateBotSessions(botID)
 	return &DeleteBotResult{
 		BotID:       botID,
 		Mode:        DeleteArchive,
@@ -135,6 +136,7 @@ func (s *Service) hardDeleteBot(ctx context.Context, botID string, opts DeleteBo
 		return nil, err
 	}
 	if res.HardDeleted {
+		s.invalidateBotSessions(botID)
 		if rmErr := s.sandbox.RemoveSubtree("bots/" + botID); rmErr != nil {
 			s.logger.WarnContext(ctx, "bot: failed to remove bot sandbox directory after hard delete",
 				"bot_id", botID, "error", rmErr)
@@ -517,6 +519,12 @@ func (s *Service) ResetHomeSession(ctx context.Context, botID string, in HomeSes
 	})
 	if err != nil {
 		return nil, err
+	}
+	// Revoke any retained idle AGY bridge credentials and idle reactive routes
+	// on the archived Home session when ForceStop was false (ForceStop=true
+	// already invoked canceller on archivedID before the write transaction).
+	if !in.ForceStop && archivedID != "" && canceller != nil {
+		_ = canceller(ctx, archivedID)
 	}
 	waiters := in.Waiters
 	if waiters == nil {

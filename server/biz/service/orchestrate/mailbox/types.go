@@ -97,10 +97,14 @@ type BotMessageView struct {
 	Kind          BotMessageKind   `json:"kind"`
 	Payload       json.RawMessage  `json:"payload"`
 	Status        BotMessageStatus `json:"status"`
+	DeliveryState string           `json:"delivery_state"`
 	DispatchID    *string          `json:"dispatch_id,omitempty"`
 	Traceparent   *string          `json:"traceparent,omitempty"`
 	Tracestate    *string          `json:"tracestate,omitempty"`
 	CreatedAt     string           `json:"created_at"`
+	QueuedAt      *string          `json:"queued_at,omitempty"`
+	QueuedReason  *string          `json:"queued_reason,omitempty"`
+	QueueItemID   *string          `json:"queue_item_id,omitempty"`
 	DeliveredAt   *string          `json:"delivered_at,omitempty"`
 	ConsumedAt    *string          `json:"consumed_at,omitempty"`
 }
@@ -189,12 +193,13 @@ type MailReplyInput struct {
 
 // MailInboxInput captures parameters for Service.Inbox.
 type MailInboxInput struct {
-	SessionID    string
-	BotID        string
-	SwarmID      *string
-	Statuses     []BotMessageStatus
-	MarkConsumed bool
-	Limit        int
+	SessionID     string
+	BotID         string
+	SwarmID       *string
+	Statuses      []BotMessageStatus
+	MarkConsumed  bool
+	IncludeQueued *bool
+	Limit         int
 }
 
 // ListSwarmMessagesInput configures paginated read-only message listing.
@@ -210,6 +215,7 @@ type ListSwarmMessagesInput struct {
 type botMessageOutboxPatch struct {
 	Kind         string  `json:"kind,omitempty"`
 	Status       string  `json:"status"`
+	QueuedAt     *string `json:"queued_at,omitempty"`
 	ThreadID     *string `json:"thread_id,omitempty"`
 	ReplyToMsgID *string `json:"reply_to_msg_id,omitempty"`
 }
@@ -252,8 +258,32 @@ func kindAwaitsAnswer(k BotMessageKind) bool {
 	return k == BotMessageKindQuestion || k == BotMessageKindHandoff || k == BotMessageKindTask
 }
 
+func deriveBotMessageDeliveryState(row *model.BotMessage, queueItemID string) (state string, queuedReason, qidPtr *string) {
+	switch BotMessageStatus(row.Status) {
+	case BotMessageStatusConsumed:
+		return "consumed", nil, nil
+	case BotMessageStatusExpired:
+		return "expired", nil, nil
+	default:
+		if row.QueuedAt != nil && *row.QueuedAt != "" && row.DeliveredAt == nil {
+			reason := queuedReasonSessionBusy
+			if queueItemID != "" {
+				qCopy := queueItemID
+				qidPtr = &qCopy
+			}
+			return "queued", &reason, qidPtr
+		}
+		return "pending", nil, nil
+	}
+}
+
 func rowToBotMessageView(row *model.BotMessage, redactor ports.SecretRedactor) BotMessageView {
+	return rowToBotMessageViewWithQueue(row, redactor, "")
+}
+
+func rowToBotMessageViewWithQueue(row *model.BotMessage, redactor ports.SecretRedactor, queueItemID string) BotMessageView {
 	payload := ports.RedactJSONObject(ports.ParseStoredJSONObject(row.PayloadJSON), redactor)
+	deliveryState, queuedReason, qidPtr := deriveBotMessageDeliveryState(row, queueItemID)
 	return BotMessageView{
 		ID:            row.ID,
 		SwarmID:       row.SwarmID,
@@ -266,10 +296,14 @@ func rowToBotMessageView(row *model.BotMessage, redactor ports.SecretRedactor) B
 		Kind:          BotMessageKind(row.Kind),
 		Payload:       payload,
 		Status:        BotMessageStatus(row.Status),
+		DeliveryState: deliveryState,
 		DispatchID:    row.DispatchID,
 		Traceparent:   row.Traceparent,
 		Tracestate:    row.Tracestate,
 		CreatedAt:     row.CreatedAt,
+		QueuedAt:      row.QueuedAt,
+		QueuedReason:  queuedReason,
+		QueueItemID:   qidPtr,
 		DeliveredAt:   row.DeliveredAt,
 		ConsumedAt:    row.ConsumedAt,
 	}

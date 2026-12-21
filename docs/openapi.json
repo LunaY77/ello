@@ -1287,6 +1287,10 @@
             "nullable": true,
             "type": "string"
           },
+          "delivery_state": {
+            "nullable": true,
+            "type": "string"
+          },
           "dispatch_id": {
             "nullable": true,
             "type": "string"
@@ -1307,6 +1311,18 @@
           "payload": {
             "additionalProperties": true,
             "type": "object"
+          },
+          "queue_item_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "queued_at": {
+            "nullable": true,
+            "type": "string"
+          },
+          "queued_reason": {
+            "nullable": true,
+            "type": "string"
           },
           "reply_to_msg_id": {
             "nullable": true,
@@ -3400,6 +3416,30 @@
           "prev_tokens",
           "tokens",
           "window"
+        ],
+        "type": "object"
+      },
+      "CoordinatorWakeView": {
+        "description": "CoordinatorWakeView summarizes the delivery status of the coordinator\n notification for a Swarm task's active dispatch.",
+        "properties": {
+          "delivered_at": {
+            "nullable": true,
+            "type": "string"
+          },
+          "message_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "queued_at": {
+            "nullable": true,
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "state"
         ],
         "type": "object"
       },
@@ -10157,6 +10197,14 @@
           },
           "coordinator_session_id": {
             "type": "string"
+          },
+          "coordinator_wake": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CoordinatorWakeView"
+              }
+            ],
+            "nullable": true
           },
           "created_at": {
             "type": "string"

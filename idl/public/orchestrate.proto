@@ -20,6 +20,15 @@ message PendingApprovalSummary {
   string created_at = 5 [(api.go_tag) = 'json:"created_at"'];
 }
 
+// CoordinatorWakeView summarizes the delivery status of the coordinator
+// notification for a Swarm task's active dispatch.
+message CoordinatorWakeView {
+  optional string message_id = 1;
+  string state = 2 [(api.go_tag) = 'json:"state"'];
+  optional string queued_at = 3;
+  optional string delivered_at = 4;
+}
+
 // SwarmTaskView is the redacted read-only projection of a Swarm task.
 message SwarmTaskView {
   string id = 1 [(api.go_tag) = 'json:"id"'];
@@ -45,6 +54,7 @@ message SwarmTaskView {
   repeated PendingApprovalSummary pending_approvals = 21 [(api.go_tag) = 'json:"pending_approvals,omitempty"'];
   optional string active_run_status = 22;
   optional string last_progress_at = 23;
+  optional CoordinatorWakeView coordinator_wake = 24;
 }
 
 // ListSwarmTasksRequest queries paginated tasks for a Swarm.
@@ -81,6 +91,10 @@ message BotMessageView {
   string created_at = 15 [(api.go_tag) = 'json:"created_at"'];
   optional string delivered_at = 16;
   optional string consumed_at = 17;
+  optional string queued_at = 18;
+  optional string delivery_state = 19;
+  optional string queued_reason = 20;
+  optional string queue_item_id = 21;
 }
 
 // ListSwarmMessagesRequest queries paginated messages in a Swarm mailbox.

@@ -22,6 +22,7 @@ type InternalServiceHandler interface {
 	InternalSwarmSpawn(ctx context.Context, c *app.RequestContext)
 	InternalSwarmStatus(ctx context.Context, c *app.RequestContext)
 	InternalSwarmSubmit(ctx context.Context, c *app.RequestContext)
+	InternalSwarmWait(ctx context.Context, c *app.RequestContext)
 }
 
 // RegisterInternal mounts all InternalOrchestrateService routes onto r with optional common middleware.
@@ -57,4 +58,5 @@ func RegisterInternalWithMiddleware(
 	mount("POST", "/internal/v1/swarm/spawn", "InternalSwarmSpawn", h.InternalSwarmSpawn)
 	mount("POST", "/internal/v1/swarm/status", "InternalSwarmStatus", h.InternalSwarmStatus)
 	mount("POST", "/internal/v1/swarm/submit", "InternalSwarmSubmit", h.InternalSwarmSubmit)
+	mount("POST", "/internal/v1/swarm/wait", "InternalSwarmWait", h.InternalSwarmWait)
 }

@@ -112,6 +112,8 @@ type Service struct {
 
 	autoMu         sync.Mutex
 	noAutoDispatch map[string]struct{}
+
+	taskWaiters *swarmTaskWaiterRegistry
 }
 
 // SetActivityPublisher attaches or replaces the session.activity publisher
@@ -147,6 +149,7 @@ func NewSwarmService(db *dal.DBPair, opts ...Option) (*Service, error) {
 		redactor:       eventbus.NewSecretRedactor(),
 		logger:         slog.Default(),
 		noAutoDispatch: make(map[string]struct{}),
+		taskWaiters:    newSwarmTaskWaiterRegistry(),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -1057,22 +1060,10 @@ func (s *Service) dispatchToScheduler(
 		return nil, &d, dispatch
 	}
 	if msgID != "" {
-		now := s.db.NowISO()
-		compCtx := context.WithoutCancel(ctx)
-		if uErr := s.db.WriteTx(compCtx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
-			// Task message has been injected directly into the worker session's
-			// dialogue stream/queue; mark it consumed immediately to prevent
-			// duplicate visibility in `ello mail inbox`.
-			_, err := tx.BotMessage.WithContext(compCtx).
-				Where(tx.BotMessage.ID.Eq(msgID), tx.BotMessage.Status.Eq("pending")).
-				UpdateSimple(
-					tx.BotMessage.Status.Value("consumed"),
-					tx.BotMessage.DeliveredAt.Value(now),
-					tx.BotMessage.ConsumedAt.Value(now),
-				)
-			return nil, err
-		}); uErr != nil {
-			s.logger.Warn("swarm: failed to mark task message consumed", "msg_id", msgID, "err", uErr)
+		if uErr := s.persistSubmittedBotMessageReceipt(
+			ctx, task.SwarmID, dispatch.BotID, dispatch.SessionID, msgID, "task", sub,
+		); uErr != nil {
+			s.logger.Warn("swarm: failed to persist task message delivery receipt", "msg_id", msgID, "err", uErr)
 		}
 	}
 	disp := sub.Disposition
@@ -1215,7 +1206,9 @@ func (s *Service) notifyCoordinatorSettled(
 	if err != nil {
 		return err
 	}
-	return s.deliverCoordinatorNotification(ctx, task, dispatchID, workerSID, workerBotID, string(payloadBytes))
+	return s.deliverCoordinatorNotification(ctx, task, dispatchID, workerSID, workerBotID, string(payloadBytes), coordinatorNotifyMeta{
+		status: status,
+	})
 }
 
 func formatSettledReplyWakeText(row *model.BotMessage) string {
@@ -1314,6 +1307,7 @@ func (s *Service) hydrateTasks(ctx context.Context, rows []*model.SwarmTask) ([]
 		pendingApprovalCounts: make(map[string]int),
 		pendingApprovals:      make(map[string][]PendingApprovalSummary),
 		sessionLastActivity:   make(map[string]string),
+		coordinatorWakes:      make(map[string]*CoordinatorWakeView),
 	}
 	missingOriginSIDs := make([]string, 0)
 	botIDSet := make(map[string]struct{})
@@ -1421,6 +1415,9 @@ func (s *Service) hydrateTasks(ctx context.Context, rows []*model.SwarmTask) ([]
 			return nil, err
 		}
 	}
+	if err := s.hydrateCoordinatorWakes(ctx, rows, &maps); err != nil {
+		return nil, err
+	}
 	views := make([]TaskView, len(rows))
 	for i, row := range rows {
 		originID, originName, assignedName, wtBranch := maps.resolve(row)
@@ -1437,7 +1434,11 @@ func (s *Service) hydrateTasks(ctx context.Context, rows []*model.SwarmTask) ([]
 			activeReceipt = &ridCopy
 		}
 		runtimeDiag := maps.resolveRuntime(row)
-		views[i] = rowToSwarmTaskView(row, s.redactor, originID, originName, assignedName, wtBranch, dispProgress, activeReceipt, runtimeDiag)
+		coordWake := maps.coordinatorWakes[row.ID]
+		if coordWake == nil {
+			coordWake = &CoordinatorWakeView{State: "none"}
+		}
+		views[i] = rowToSwarmTaskView(row, s.redactor, originID, originName, assignedName, wtBranch, dispProgress, activeReceipt, runtimeDiag, coordWake)
 	}
 	return views, nil
 }

@@ -2985,6 +2985,7 @@ export interface components {
       consumed_at?: string | null;
       created_at: string;
       delivered_at?: string | null;
+      delivery_state?: string | null;
       dispatch_id?: string | null;
       from_bot_id: string;
       from_session_id?: string | null;
@@ -2993,6 +2994,9 @@ export interface components {
       payload: {
         [key: string]: unknown;
       };
+      queue_item_id?: string | null;
+      queued_at?: string | null;
+      queued_reason?: string | null;
       reply_to_msg_id?: string | null;
       status: components['schemas']['BotMessageStatus'];
       swarm_id: string;
@@ -3615,6 +3619,16 @@ export interface components {
       tokens: number;
       /** Format: int64 */
       window: number;
+    };
+    /**
+     * @description CoordinatorWakeView summarizes the delivery status of the coordinator
+     *      notification for a Swarm task's active dispatch.
+     */
+    CoordinatorWakeView: {
+      delivered_at?: string | null;
+      message_id?: string | null;
+      queued_at?: string | null;
+      state: string;
     };
     /** @description CreateBotFolderInput creates a Bot folder with optional position and member bots. */
     CreateBotFolderInput: {
@@ -5617,6 +5631,7 @@ export interface components {
       assigned_bot_name?: string | null;
       assigned_session_id?: string | null;
       coordinator_session_id: string;
+      coordinator_wake?: components['schemas']['CoordinatorWakeView'] | null;
       created_at: string;
       id: string;
       last_progress_at?: string | null;

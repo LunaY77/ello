@@ -119,6 +119,7 @@ type BotMessage struct {
 	Traceparent   *string `gorm:"column:traceparent"`
 	Tracestate    *string `gorm:"column:tracestate"`
 	CreatedAt     string  `gorm:"column:created_at;not null"`
+	QueuedAt      *string `gorm:"column:queued_at"`
 	DeliveredAt   *string `gorm:"column:delivered_at"`
 	ConsumedAt    *string `gorm:"column:consumed_at"`
 	HopCount      int64   `gorm:"column:hop_count;not null"`

@@ -13,7 +13,7 @@ Ello 采用 **「无头状态内核（`ello-server`） + 零依赖对等命令�
    - 多 Bot 编排、会话排队、工作项树、三层权限审批、Git Worktree、PTY 终端与外部连接器统一由 `server/biz/` 11 个领域服务管理。
 2. **三二进制职责正交、依赖零耦合**：
    - `ello-server`（`server/cmd/ello-server/`）：常驻控制面守护进程与离线直连 SQLite 运维工具，默认监听 `127.0.0.1:18421`，统一管理 `~/.ello` 数据目录；
-   - `ello`（`cli/`）：独立 `go.mod` 构建的轻量命令行（17 个顶层命令组、75 条可执行子命令），仅依赖 `cobra` 与标准库 `net/http`，**零 `server/` / SQLite / Hertz 依赖**，同时服务人类终端用户与外部 Agent 子进程；
+   - `ello`（`cli/`）：独立 `go.mod` 构建的轻量命令行（17 个顶层命令组、76 条可执行子命令），仅依赖 `cobra` 与标准库 `net/http`，**零 `server/` / SQLite / Hertz 依赖**，同时服务人类终端用户与外部 Agent 子进程；
    - `ello-node`（`server/cmd/ello-node/`）：无状态跨主机执行节点，零数据库与 Web 框架依赖，通过反向 WebSocket 隧道接入主控端执行远端宿主指令。
 3. **单进程零外部中间件**：控制面在单进程内通过 `ncruces/go-sqlite3/gormlite`（`CGO_ENABLED=0`）显式分离 `WriterDB(1)` 与 `ReaderDB(4)` 驱动 SQLite WAL 控制库，配合追加式 `.v4.jsonl` 存储会话正文，不依赖 Redis、Kafka 或外部数据库。
 4. **崩溃恢复绝不重放外部副作用**：进程异常中断时，未走完的工具调用、挂起的审批单与结果未知的外发消息在重启后统一转入 `interrupted`、`failed` 或 `uncertain`，交由人类或上层显式续跑，杜绝重复改文件、重复发外部消息或重复扣费。
@@ -40,12 +40,12 @@ flowchart TB
     end
 
     subgraph CLI["独立命令行：ello（cli/ · 零 server/ 依赖）"]
-        ElloCLI["ello CLI\n(17 命令组 / 75 条可执行子命令 · Loopback HTTP / UDS)"]
+        ElloCLI["ello CLI\n(17 命令组 / 76 条可执行子命令 · Loopback HTTP / UDS)"]
     end
 
     subgraph Server["控制面守护进程：ello-server（server/）"]
         PublicHertz["公开控制面 Hertz\n(standard.NewTransporter · 默认 127.0.0.1:18421 · /v1/* 161 路径 / 211 操作 · SSE / WS)"]
-        InternalHertz["本机 Internal Agent Bridge\n(独立 Hertz · 127.0.0.1:0 或 0600 UDS · /internal/v1/* 58 条路由)"]
+        InternalHertz["本机 Internal Agent Bridge\n(独立 Hertz · 127.0.0.1:0 或 0600 UDS · /internal/v1/* 59 条路由)"]
         AppRoot["server/biz/app 组合根\n(构造器 DI · DrainState 停机 · RunTokenStore)"]
         Services["11 个领域服务（server/biz/service/）\n(auth / automation / bot / connector / harness / hostbridge / orchestrate / permission / session / workspace / workspacert)"]
         Harnesses["4 大执行引擎（biz/service/harness/）\n(native / claude / codex / agy)"]
@@ -206,7 +206,7 @@ erDiagram
 | **数据访问层** | `server/biz/dal/` | `DBPair`、`WriteTx` + Outbox、`goose` 迁移、`gorm/gen` 强类型模型与 `journal.Store` | 禁止 `biz/dal/adapters/` 二次包装；所有查询强制 `.WithContext(ctx)` |
 | **Agent 内核层** | `server/pkg/agent/` | `loop`、`provider`、`tool`、`builtin`（17 工具）、`compaction`、`mcp`、`skill` | **严禁 import `server/biz/**`**；禁止引入黑盒 Agent 框架 |
 | **通用基础库** | `server/pkg/{configs,constants,envguard,errno,eventbus,keylock,netguard,pairing,proc,pty,safefs,tracer,watcher}/` | 沙箱文件 `os.Root`、进程树/Job Object 回收、伪终端、防抖文件监听、SSRF 防护、96 项错误码与实时脱敏 | 跨包共享基础设施，零业务域依赖 |
-| **独立 CLI** | `cli/` | `cmd/ello` 与 `internal/{api,commands,output,transport}`（75 条可执行子命令） | `cli/go.mod` 严禁依赖 `server/`、GORM、SQLite、Hertz 或各大 LLM SDK |
+| **独立 CLI** | `cli/` | `cmd/ello` 与 `internal/{api,commands,output,transport}`（76 条可执行子命令） | `cli/go.mod` 严禁依赖 `server/`、GORM、SQLite、Hertz 或各大 LLM SDK |
 | **无状态节点** | `server/cmd/ello-node/` | `join` / `start` / `status` / `doctor` / `probe` / `version` | 依赖图传递闭包严禁引入 `biz/dal`、`hostbridge/hub`、GORM、SQLite 或 Hertz |
 
 ---
@@ -249,7 +249,7 @@ sequenceDiagram
 
 1. **采用「独立 `ello` CLI + 本机 Internal Agent Bridge」，而非向外部 CLI 注入临时 MCP 配置**：
    - 在多会话并发下改写宿主机 `~/.claude` 或 `~/.codex` 的 MCP 配置文件会污染用户自身环境，且无法按单次 Run 粒度吊销权限。
-   - Ello 改为在控制面内开启物理隔离的回环监听器（`/internal/v1/*` 共 58 条路由），每轮 Run 签发一次性 `ELLO_RUN_TOKEN`（绑定不可变 `RunID / SessionID / BotID / ProjectID`，Run 结束即刻作废），配合内置 `$ELLO_HOME/skills/ello/SKILL.md` 让四大引擎零污染调用宿主能力（详见 [本机 Internal Agent Bridge](../backend/internal-agent-bridge.md)）。
+   - Ello 改为在控制面内开启物理隔离的回环监听器（`/internal/v1/*` 共 59 条路由），每轮 Run 签发一次性 `ELLO_RUN_TOKEN`（绑定不可变 `RunID / SessionID / BotID / ProjectID`，Run 结束即刻作废），配合内置 `$ELLO_HOME/skills/ello/SKILL.md` 让四大引擎零污染调用宿主能力（详见 [本机 Internal Agent Bridge](../backend/internal-agent-bridge.md)）。
 2. **Swarm 派发 `active_dispatch_id` 原子 Fencing**：
    - 跨 Bot 并行派发遇到超时改派时，迟到的旧 Worker 回写会覆盖新 Worker 成果。控制库在 `WriteTx` 内强制比对 `dispatch_id == swarm_tasks.active_dispatch_id`，过期回写直接拒为 `409 STALE_DISPATCH`（业务状态机见 [跨 Bot 邮箱与 Swarm 编排](../product/10-mailbox-and-swarm-orchestration.md)）。
 3. **同会话跨引擎 `session_harness_threads` 增量交接**：

@@ -61,7 +61,7 @@ sequenceDiagram
 
 ## 3. 全库 44 张 SQLite 控制表分域总览
 
-控制库共包含 **44 张业务与系统表**（定义于 `00001_init.sql` 与 `00002_work_item_shares.sql`，由 `00003_work_item_asks.sql` 为 `work_item_comments` 扩展结构化提问列与索引，由 `00004_drop_page_annotations.sql` 下线无路由的 `page_annotations` 空表，由 `00005_connector_audit_logs.sql` 新增第 44 张表 `connector_audit_logs` 且扩展 `inbox_items.kind` 支持 `soul_edit`，并由 `00006` 迁移移除 `bots` 表冗余的工具配置 JSON 列），实体主键统一采用 `server/pkg/constants/` 定义的带业务前缀时间排序 ULID（如 `bot_<ULID>`、`sess_<ULID>`、`witem_<ULID>`、`caud_<ULID>`），天然支持按创建时间排序且不在 API 中暴露易遍历的自增整数。各领域完整业务状态机请查阅对应的 `docs/product/01..13-*.md`：
+控制库共包含 **44 张业务与系统表**（定义于 `00001_init.sql` 与 `00002_work_item_shares.sql`，由 `00003_work_item_asks.sql` 为 `work_item_comments` 扩展结构化提问列与索引，由 `00004_drop_page_annotations.sql` 下线无路由的 `page_annotations` 空表，由 `00005_connector_audit_logs.sql` 新增第 44 张表 `connector_audit_logs` 且扩展 `inbox_items.kind` 支持 `soul_edit`，由 `00006` 迁移移除 `bots` 表冗余的工具配置 JSON 列，并由 `00007_bot_message_queued_at.sql` 为 `bot_messages` 新增可空 `queued_at` 列以支持三阶段投递状态机），实体主键统一采用 `server/pkg/constants/` 定义的带业务前缀时间排序 ULID（如 `bot_<ULID>`、`sess_<ULID>`、`witem_<ULID>`、`caud_<ULID>`），天然支持按创建时间排序且不在 API 中暴露易遍历的自增整数。各领域完整业务状态机请查阅对应的 `docs/product/01..13-*.md`：
 
 | 业务分域 | 表名清单（合计 44 张） | 主键前缀 / 复合键 | 核心存储职责与关键演进字段 | 关联纵向规范 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -90,9 +90,10 @@ sequenceDiagram
 2. **重建 `inbox_items` 约束以支持 `soul_edit`**：
    - 将 `ck_inbox_items_kind` 扩展为 `('cmd', 'choice', 'fail', 'memory_candidate', 'browser_handoff', 'browser_write', 'computer_foreground', 'soul_edit')`，保留 `idx_inbox_state_created` 与 `idx_inbox_session_call` 索引。
 
-### 3.2 迁移 `00006` 明细（移除 `bots` 工具配置列）
+### 3.2 迁移 `00006` 与 `00007` 明细（移除 `bots` 工具配置列、`bot_messages.queued_at`）
 
-- 通过 `ALTER TABLE bots DROP COLUMN` 移除 `bots` 表中不再使用的工具配置 JSON 列（全库表数量保持 **44 张** 不变），所有 Bot 统一拥有完整内置工具集，由三层权限模式与项目/连接器授权控制边界；回滚块对称恢复该列默认值。
+- **`00006`**：通过 `ALTER TABLE bots DROP COLUMN` 移除 `bots` 表中不再使用的工具配置 JSON 列（全库表数量保持 **44 张** 不变），所有 Bot 统一拥有完整内置工具集，由三层权限模式与项目/连接器授权控制边界；回滚块对称恢复该列默认值。
+- **`00007_bot_message_queued_at.sql`**：通过 `ALTER TABLE bot_messages ADD COLUMN queued_at TEXT` 新增可空列记录邮箱唤醒消息进入 `run_queue_items` 排队的时间戳（全库表数量保持 **44 张** 不变），支撑 `pending -> queued -> consumed` 三阶段投递可见性与 `ello swarm status` 的 `coordinator_wake` 视图；回滚块通过 `ALTER TABLE bot_messages DROP COLUMN queued_at` 可逆撤销。
 
 ---
 

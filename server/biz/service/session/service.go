@@ -49,6 +49,7 @@ type Options struct {
 	AGYFallbackHostContextProvider func(ctx context.Context) bool
 	BotOfferCreator                BotOfferCreatorPort
 	OnBotOfferResolved             func(ctx context.Context, ev BotOfferResolvedEvent)
+	OnSessionTerminated            func(sessionID string)
 	Logger                         *slog.Logger
 }
 
@@ -72,6 +73,7 @@ type Service struct {
 	agyFallbackProvider func(ctx context.Context) bool
 	botOfferCreator     BotOfferCreatorPort
 	onBotOfferResolved  func(ctx context.Context, ev BotOfferResolvedEvent)
+	onSessionTerminated func(sessionID string)
 }
 
 // NewService constructs a Service wiring DAL, JSONL v4 Journal, RunScheduler,
@@ -103,13 +105,14 @@ func NewService(opts Options) (*Service, error) {
 		jCoord = sessionjournal.NewCoordinator(opts.DB, opts.JournalStore)
 	}
 	sched := scheduler.NewRunScheduler(scheduler.RunSchedulerOptions{
-		DB:            opts.DB,
-		Journal:       jCoord,
-		Runner:        opts.Runner,
-		Bus:           bus,
-		Gate:          gate,
-		GitCheckpoint: opts.GitCheckpoint,
-		Logger:        logger,
+		DB:               opts.DB,
+		Journal:          jCoord,
+		Runner:           opts.Runner,
+		Bus:              bus,
+		Gate:             gate,
+		GitCheckpoint:    opts.GitCheckpoint,
+		OnSessionStopped: opts.OnSessionTerminated,
+		Logger:           logger,
 	})
 	var vis *visuals.VisualScratchService
 	if strings.TrimSpace(opts.ElloHome) != "" {
@@ -135,6 +138,7 @@ func NewService(opts Options) (*Service, error) {
 		agyFallbackProvider: opts.AGYFallbackHostContextProvider,
 		botOfferCreator:     opts.BotOfferCreator,
 		onBotOfferResolved:  opts.OnBotOfferResolved,
+		onSessionTerminated: opts.OnSessionTerminated,
 	}, nil
 }
 
@@ -391,6 +395,9 @@ func (s *Service) PatchSession(ctx context.Context, sessionID string, req PatchR
 	if err != nil {
 		return nil, err
 	}
+	if req.Archived.Set && req.Archived.Value != nil && *req.Archived.Value && s.onSessionTerminated != nil {
+		s.onSessionTerminated(sessionID)
+	}
 	return s.GetSession(ctx, sessionID)
 }
 
@@ -425,6 +432,9 @@ func (s *Service) DeleteSession(ctx context.Context, sessionID string) error {
 	})
 	if err != nil {
 		return err
+	}
+	if s.onSessionTerminated != nil {
+		s.onSessionTerminated(sessionID)
 	}
 	s.bus.ClearSession(sessionID)
 

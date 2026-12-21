@@ -54,12 +54,13 @@ var (
 // optimistic concurrency, Home Chat rotation, project authorization, and safe
 // deletion policies.
 type Service struct {
-	db           *dal.DBPair
-	sandbox      *memory.RootSandbox
-	memory       *memory.Service
-	waiters      *inbox.AskWaiterRegistry
-	runCanceller RunCanceller
-	logger       *slog.Logger
+	db                 *dal.DBPair
+	sandbox            *memory.RootSandbox
+	memory             *memory.Service
+	waiters            *inbox.AskWaiterRegistry
+	runCanceller       RunCanceller
+	sessionInvalidator func(botID string)
+	logger             *slog.Logger
 }
 
 // NewService constructs a Bot Service backed by db and homeDir.
@@ -110,6 +111,21 @@ func (s *Service) SetAskWaiters(waiters *inbox.AskWaiterRegistry) {
 func (s *Service) SetRunCanceller(fn RunCanceller) {
 	if s != nil {
 		s.runCanceller = fn
+	}
+}
+
+// SetSessionInvalidator attaches an optional hook invoked whenever a Bot is
+// paused, disabled, archived, or deleted so long-lived harness session bridge
+// credentials and idle reactive routes are immediately revoked.
+func (s *Service) SetSessionInvalidator(fn func(botID string)) {
+	if s != nil {
+		s.sessionInvalidator = fn
+	}
+}
+
+func (s *Service) invalidateBotSessions(botID string) {
+	if s != nil && s.sessionInvalidator != nil && strings.TrimSpace(botID) != "" {
+		s.sessionInvalidator(botID)
 	}
 }
 
@@ -391,6 +407,9 @@ func (s *Service) Update(ctx context.Context, botID string, in UpdateBotInput) (
 				"bot_id", updatedRow.ID, "name", updatedRow.Name, "error", syncErr)
 		}
 	}
+	if updatedRow != nil && (updatedRow.Paused != 0 || updatedRow.Enabled == 0) {
+		s.invalidateBotSessions(updatedRow.ID)
+	}
 	views, err := s.hydrateBots(ctx, []*model.Bot{updatedRow})
 	if err != nil {
 		return nil, err
@@ -481,6 +500,9 @@ func (s *Service) setToggleFlag(ctx context.Context, botID, flagName string, val
 	})
 	if err != nil {
 		return nil, err
+	}
+	if flagName == "paused" && value {
+		s.invalidateBotSessions(botID)
 	}
 	views, err := s.hydrateBots(ctx, []*model.Bot{updated})
 	if err != nil {

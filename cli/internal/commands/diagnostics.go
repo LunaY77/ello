@@ -131,11 +131,11 @@ func runConfigCheck(cmd *cobra.Command, rt *cliRuntime, ping bool) error {
 func validateConfigInternalBridge(cmd *cobra.Command, rt *cliRuntime) error {
 	intURL := rt.resolveBridgeURL(cmd)
 	if intURL == "" {
-		if authPath := strings.TrimSpace(os.Getenv("ELLO_RUN_AUTH_FILE")); authPath != "" {
-			loaded, err := loadRunAuthFile(authPath)
-			if err != nil {
-				return err
-			}
+		loaded, err := loadFallbackRunAuthFile()
+		if err != nil {
+			return err
+		}
+		if loaded != nil {
 			intURL = firstNonEmpty(loaded.InternalURL, loaded.BridgeURL)
 		}
 	}

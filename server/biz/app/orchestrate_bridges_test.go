@@ -1372,3 +1372,118 @@ func TestAppSwarmCancelDoesNotKillUnrelatedUserRunOnDelegationSession(t *testing
 	_ = rt.Sessions.Scheduler().WaitActiveRun(waitCtx, sp.Target.SessionID)
 	cancelWait()
 }
+
+// TestRunSlotCoordinatorReacquiresAndRestoresRunningWhenWaitRequestCtxCancelled
+// verifies that cancelling ONLY the ephemeral HTTP wait request context (while
+// the underlying Run remains active) still reacquires the ConcurrencyGate
+// permit and restores `runs.status = "running"` instead of abandoning the
+// permit and leaving the active Run stuck in `waiting_for_peer`.
+func TestRunSlotCoordinatorReacquiresAndRestoresRunningWhenWaitRequestCtxCancelled(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+
+	entered := make(chan struct{}, 1)
+	testDone := make(chan struct{})
+	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		select {
+		case <-r.Context().Done():
+		case <-testDone:
+		}
+	}))
+	defer func() {
+		close(testDone)
+		llmSrv.Close()
+	}()
+
+	modelsJSON := fmt.Sprintf(`{
+  "default": "local/test-slot-reacq",
+  "base_url": %q,
+  "api_key": "sk-test-slot-reacq-123456",
+  "models": [
+    {"id": "local/test-slot-reacq", "name": "Local Slot", "context": 64000, "output": 4096}
+  ]
+}`, llmSrv.URL+"/v1")
+	if err := os.WriteFile(filepath.Join(tmp, "models.json"), []byte(modelsJSON), 0o600); err != nil {
+		t.Fatalf("write models.json: %v", err)
+	}
+
+	cfg := DefaultConfig()
+	cfg.Server.Addr = "127.0.0.1:0"
+	cfg.Database.Path = filepath.Join(tmp, "slot-reacquire.db")
+	rt, err := New(ctx, Options{
+		Config:       cfg,
+		DataDir:      tmp,
+		InternalAddr: "127.0.0.1:0",
+		RefusePublic: true,
+	})
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+	t.Cleanup(func() { _ = rt.Shutdown(context.Background()) })
+
+	now := rt.DB.NowISO()
+	modelRef := "local/test-slot-reacq"
+	botID := "bot_slot_reacq_1"
+	if err := rt.DB.WriterDB.Create(&model.Bot{
+		ID: botID, Name: "SlotReacqBot", NameKey: "slotreacqbot",
+		DefaultHarnessID: "native", DefaultModel: &modelRef,
+		WhoCanAsk: "owner_only", Enabled: 1, Revision: 1, CreatedAt: now, UpdatedAt: now,
+	}).Error; err != nil {
+		t.Fatalf("seed bot: %v", err)
+	}
+	sess, err := rt.Sessions.CreateSession(ctx, sessionsvc.CreateRequest{
+		BotID: botID, Title: "Slot Reacquire Session",
+	}, "")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	sub, err := rt.Sessions.Scheduler().SubmitMessage(ctx, sess.ID, scheduler.RunInputItem{
+		InputID: "in_slot_reacq_1",
+		Text:    "Hold active run",
+	}, scheduler.DeliveryAuto, "user", nil)
+	if err != nil || sub.RunID == nil {
+		t.Fatalf("SubmitMessage: (%+v, %v)", sub, err)
+	}
+	runID := *sub.RunID
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for active run to enter LLM stream")
+	}
+
+	slotCoord := newRunSlotCoordinator(rt.DB, rt.Sessions)
+	if err := slotCoord.release(ctx, runID, string(scheduler.RunStatusWaitingForPeer)); err != nil {
+		t.Fatalf("slotCoord.release: %v", err)
+	}
+	runRow, err := rt.DB.ReaderQuery.Run.WithContext(ctx).Where(rt.DB.ReaderQuery.Run.ID.Eq(runID)).First()
+	if err != nil || runRow.Status != string(scheduler.RunStatusWaitingForPeer) {
+		t.Fatalf("expected run status waiting_for_peer after release, got (%+v, %v)", runRow, err)
+	}
+
+	// Cancel ONLY the HTTP wait request context while the Run stays active, and
+	// call reacquire with the already-cancelled request context.
+	cancelledReqCtx, cancelReq := context.WithCancel(ctx)
+	cancelReq()
+	if err := slotCoord.reacquire(cancelledReqCtx, runID); err != nil {
+		t.Fatalf("slotCoord.reacquire with cancelled request ctx failed: %v", err)
+	}
+
+	runRowAfter, err := rt.DB.ReaderQuery.Run.WithContext(ctx).Where(rt.DB.ReaderQuery.Run.ID.Eq(runID)).First()
+	if err != nil || runRowAfter.Status != string(scheduler.RunStatusRunning) {
+		t.Fatalf("expected run status restored to running after cancelled wait request ctx, got (%+v, %v)", runRowAfter, err)
+	}
+
+	// Cleanly stop the active run.
+	_, _, _ = rt.Sessions.Scheduler().StopSession(ctx, sess.ID)
+	waitCtx, cancelWait := context.WithTimeout(ctx, 5*time.Second)
+	_ = rt.Sessions.Scheduler().WaitActiveRun(waitCtx, sess.ID)
+	cancelWait()
+}

@@ -9,7 +9,7 @@
 - **Swarm 任务编排（`ello swarm`）**：面向总控拆解并行子任务（`spawn` / DAG 依赖）、独占工作树租约（`worktree_leases`）、超时改派防旧结果覆盖（`active_dispatch_id` Fencing）、机器命令验收（`VerificationReceipt`）与独立第三方复审（`review`）。
 
 **功能范围**：
-- **本次覆盖**：6 类邮箱消息与防回声循环机制（`status` 与 `--wake=false` 静默落库零幽灵委派会话、调度器已注入会话的邮件与任务回执自动标 `consumed` 零收件箱重复滞留）、隔离委派会话路由与左侧栏 `← <sourceBot>` 展示、同会话 `80ms` 合批 `[mail:batch count=N]` 唤醒与前端多封拆条解包、对话流 `N updates` 统一活动流（`session.activity` `mail`/`swarm` 域）、`ello mail ask --wait` `180s` 并发槽释放（`ReleaseLLMSlot`）与目标阻塞诊断、Swarm 任务/派发双层状态机、服务重启孤儿 `running` 任务自动收敛与 `active_run_status` 对齐、`awaiting_verification` 独立评审态立即唤醒协调者与 `active_receipt_id`/`verification_policy` 透出、`ello swarm cancel` 真实终止运行/排队 Run、`VerificationPolicy` 工作区前置校验与 `expected_outputs` 产物门禁、统一前缀的 `worktree_leases` 互斥锁、DAG 下游就绪自动派发与 Coordinator 完工自动唤醒、结构化验收回执与独立复审、以及 `ItemDetailView` 内的轻量状态投影与点击跳会话。
+- **本次覆盖**：6 类邮箱消息与防回声循环机制（`status` 与 `--wake=false` 静默落库零幽灵委派会话、三阶段投递状态机 `pending -> queued -> consumed` 消除排队误标已读并在 `ello mail inbox` / `ello swarm status` 完整透出 `delivery_state`、`queued_at`、`queued_reason`、`queue_item_id` 与 `coordinator_wake`）、隔离委派会话路由与左侧栏 `← <sourceBot>` 展示、同会话 `80ms` 合批 `[mail:batch count=N]` 唤醒与前端多封拆条解包、对话流 `N updates` 统一活动流（`session.activity` `mail`/`swarm` 域）、`ello mail ask --wait` 与 `ello swarm wait` 同步让槽等待原语（`ReleaseLLMSlot` / 同 turn 毫秒级唤醒免二次冷唤醒）、`PrioritySwarmCritical` 关键唤醒高优调度与 `LiveSteer` 安全步边界实时转向（含 AGY 长驻 ACP 跨轮免杀进程与空闲期响应式路由）、超过 `30s` 的 `wake_delivery_delayed` 结构化告警、Swarm 任务/派发双层状态机、服务重启孤儿 `running` 任务自动收敛与 `active_run_status` 对齐、`awaiting_verification` 独立评审态立即唤醒协调者与 `active_receipt_id`/`verification_policy` 透出、`ello swarm cancel` 真实终止运行/排队 Run、`VerificationPolicy` 工作区前置校验与 `expected_outputs` 产物门禁、统一前缀的 `worktree_leases` 互斥锁、DAG 下游就绪自动派发与 Coordinator 完工自动唤醒、结构化验收回执与独立复审、以及 `ItemDetailView` 内的轻量状态投影与点击跳会话。
 - **明确不做**：独立的节点连线拓扑大画布或专门的 Swarm 管理大页面、已删除的多 Bot 自由群聊室、状态汇报自动唤醒对方导致的客套死循环、以及允许执行者绕过验收门禁或自行审核本人产出。
 
 ---
@@ -25,7 +25,7 @@
    - 委派会话处于活跃运行或已在工作台打开时，自动浮现在左侧栏 `developer` 下方，并在标题右侧标注来源 `← lead`（全链路采用纯 Bot 单名，零 `@` 前缀）；关闭非活跃标签后自动退回右侧栏 `会话` 历史列表。
 2. **对话流无框 `DelegationStreamRow`、`N updates` 活动流与合批展开**：
    - 单封 `[mail:<kind>]`、`[swarm:task]`（均携带完整 `from`、`from_bot_id`、`from_session_id`）及 `80ms` 合批 `[mail:batch count=N]` 唤醒消息进入目标会话后，由 `event-input` 解析器拆解为干净的无外框流式行，彻底隐藏底层机器头、`msg_id`、`---` 分隔符与原始 JSON；同时主发起会话中通过 `session.activity` 统一写入结构化 `mail` / `swarm` 事件并渲染为折叠式 `N updates` 活动流（附最新状态摘要与直跳链接）。
-   - **已注入邮件自动 `consumed`**：调度器一旦将邮箱消息、Swarm 派发指令或完工回执成功注入目标会话流/队列，服务端立即在同一链路中标记 `status = 'consumed'`（记录 `delivered_at` 与 `consumed_at`），避免同一封消息在 `ello mail inbox` 重复滞留。
+   - **三阶段投递状态机（`pending -> queued -> consumed`）**：当目标会话空闲且成功启动新 Run 或通过 `LiveSteer` 注入活跃 Run 时，服务端同步将消息置为 `status = 'consumed'`（落库 `delivered_at` 与 `consumed_at`）；若目标会话正忙于不可抢占步而排入 `run_queue_items`，服务端**严禁提前标 `consumed`**，仅记录 `bot_messages.queued_at` 并将 `mailbox_deliveries.operation_id` 绑定为 `queue_item_id`，直到底层调度器真正消费该队列项进入 Run 时才原子跃迁为 `consumed`（队列项被取消则清除占位与 `queued_at` 回到 `pending`；若目标 Agent 提前调用 `ello mail inbox --consume/--mark-consumed` 读取并消费了排队邮件，服务端同步取消对应的 `run_queue_item` 杜绝 turn 结束后重复唤醒）。
    - **交互分区**：点击发件人头像或名称直接跳转到发起该消息的源会话（`from_session_id`）对应位置；点击该行其余区域原地展开完整任务指令或多封合批来信明细。
    - **人类随时介入**：每条委派会话均配备完整可用的底部 `Composer`，人类可在任意时刻直接向正在执行子任务的 Worker 补充指令或纠偏。
 
@@ -167,6 +167,7 @@ erDiagram
         string reply_to_msg_id FK
         string kind "task | question | reply | broadcast | handoff | status"
         string status "pending | delivered | consumed | expired"
+        string queued_at "可空，进入 run_queue_items 排队时间"
         int hop_count "连续跳数 <= 6"
         int awaits_answer "仅 task/question/handoff 为 1"
     }
@@ -201,11 +202,12 @@ erDiagram
 - **跨 Bot 邮箱接口**：
   - `POST /internal/v1/mail/send`：发送 `status`（默认）/ `task` / `question` / `handoff` / `broadcast` 消息。
   - `POST /internal/v1/mail/ask`：发起提问；`wait=true` 时经 `ReleaseLLMSlot` 挂起等待（默认 `180s`），超时或异常返回 `target_state`、`waiting_for_user`、`pending_approvals`。
-  - `POST /internal/v1/mail/inbox`：按 `swarm_id` 拉取收件箱并支持 `consume=true` 批量标为已读。
-  - `POST /internal/v1/mail/reply`：仅允许原收件 Bot/会话对 `awaits_answer=1` 的消息回信。
+  - `POST /internal/v1/mail/inbox`：按 `swarm_id` 拉取收件箱（默认 `include_queued=true` 一并返回排在 `run_queue_items` 中的消息及其 `delivery_state` / `queued_at` / `queued_reason` / `queue_item_id`），支持 `consume=true` 批量标为已读并自动取消对应的重复排队唤醒项。
+  - `POST /internal/v1/mail/reply`：仅允许原收件 Bot/会话对 `awaits_answer=1` 的消息回信（冷唤醒默认走 `PrioritySwarmCritical` 高优先级）。
 - **Swarm 编排接口**：
   - `POST /internal/v1/swarm/spawn`：支持单任务与批量任务数组（`items[]` <= 100），完整接收 `work_item_id`、`worktree_id`、`worktree_mode`（`new_child` / `existing_shared_readonly` / `existing_exclusive`）、`depends_on_task_ids`、`verification_policy`、`max_attempts` 与 `dispatch_run`。
-  - `POST /internal/v1/swarm/status`：返回任务清单、统计计数及每个活跃任务的实时运行态与阻塞审批诊断（统一对外透出 `awaiting_verification` 独立状态、`active_receipt_id` 与水合后的 `verification_policy`；终态与 `awaiting_verification` 清空 `active_run_status`，排队中返回 `"queued"`）。
+  - `POST /internal/v1/swarm/status`：返回任务清单、统计计数及每个活跃任务的实时运行态、阻塞审批诊断与 `coordinator_wake`（`{message_id, state, queued_at, delivered_at}`，经 O(1) 批量查询水合；统一对外透出 `awaiting_verification` 独立状态、`active_receipt_id` 与水合后的 `verification_policy`；终态与 `awaiting_verification` 清空 `active_run_status`，排队中返回 `"queued"`）。
+  - `POST /internal/v1/swarm/wait`：同步等待指定 Swarm 任务进入目标态（`until`: `actionable` / `awaiting_verification` / `terminal`，默认超时 `300s`、上限 `3600s`）。等待窗口 `>= 5s` 时复用 `ReleaseLLMSlot` 让出引擎并发槽防活锁，异常进入终态时即使 `--until awaiting_verification` 也立即返回 `matched_until: false` 防傻等；被内联唤醒的 Coordinator 直接将通知 `bot_message` 置为已消费并免除冗余二次冷唤醒。
   - `POST /internal/v1/swarm/reassign`：原子作废旧派发、迁移工作树租约并唤醒新执行者（支持恢复孤儿收敛或熔断后的 `failed` 任务）。
   - `POST /internal/v1/swarm/submit`：校验 `<= 4 KiB` 结构化交接单并执行干净工作区校验命令与 `expected_outputs` 门禁生成 `vrc_*` 回执（记录 `cwd`、`stdout_tail`/`stderr_tail`；进入 `awaiting_verification` 立即唤醒协调者；无 `verification_policy` 时校验通过直接完结）。
   - `POST /internal/v1/swarm/review`：第三方审阅 Bot 提交 `approved` 或 `changes_requested`（触发自动返工或超限熔断）。
@@ -215,7 +217,7 @@ erDiagram
 ### 5.2 Public Control Plane（供桌面端 / Web UI 调用）
 
 - **`GET /v1/swarms/:swarm_id/tasks`** 与 **`GET /v1/swarms/:swarm_id/messages`**：
-  - `idl/public/orchestrate.proto` 的 `SwarmTaskView` 完整声明 `waiting_for_user`、`target_state`、`pending_approvals`、`latest_receipt`、`active_dispatch_id` 等诊断字段，保障 `docs/openapi.json` 与前端 `schema.d.ts` 零漂移。
+  - `idl/public/orchestrate.proto` 的 `SwarmTaskView` 完整声明 `waiting_for_user`、`target_state`、`pending_approvals`、`latest_receipt`、`active_dispatch_id`、`coordinator_wake` 等诊断字段，`BotMessageView` 声明 `queued_at`、`delivery_state`、`queued_reason`、`queue_item_id` 排队可见性字段，保障 `docs/openapi.json` 与前端 `schema.d.ts` 零漂移。
 - **`GET /v1/items/:item_id`**：
   - 返回关联的 `links`（含 `swarm_task`、`swarm_dispatch`、`session`、`github_pr`）与最新验收回执摘要，供 `ItemDetailView` 渲染状态与直跳对应 Worker 会话。
 
@@ -239,7 +241,7 @@ ello mail ask \
 ello mail send --to reviewer --kind handoff --body 'PR #42 本地校验已通过，请接手审查。' --json
 ello mail send --to lead --kind status --wake=false --body '本地单测已通过，准备提 PR。' --json
 ello mail reply --to-msg bmsg_01JFD... --body '由部分唯一索引 idx_worktree_leases_exclusive 保证。' --json
-ello mail inbox [--consume] [--limit 50] [--json|--text]
+ello mail inbox [--include-queued] [--consume|--mark-consumed] [--limit 50] [--json|--text]
 
 # 3. 派发带工作项绑定、新建隔离工作树、DAG 前置依赖与机器验收门禁的 Swarm 任务
 # （command 为直接 argv 无 Shell 操作符；带校验/产物策略必须绑定有效工作区否则返 422）
@@ -253,8 +255,9 @@ ello swarm spawn \
   --max-attempts 3 \
   --json
 
-# 4. 巡检任务进展与阻塞点、改派、提交结构化交接单、独立复审、完结与取消
+# 4. 巡检任务进展与阻塞点、同步让槽等待、改派、提交结构化交接单、独立复审、完结与取消
 ello swarm status [--swarm-id swarm_...] [--status running|awaiting_verification] [--json|--text]
+ello swarm wait --task stask_01JFD... --until actionable --timeout 300 --json
 ello swarm reassign --task stask_01JFD... --to developer --reason '原会话长时间等待外部响应' --json
 ello swarm submit --task stask_01JFD... --handoff-file ./handoff.json --json
 ello swarm review --task stask_01JFD... --receipt vrc_01JFD... --verdict approved --notes '单测与竞态检查通过' --json
