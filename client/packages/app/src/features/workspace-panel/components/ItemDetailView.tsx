@@ -2540,7 +2540,7 @@ export function ItemDetailView({
                       )}
                     >
                       <span
-                        aria-hidden
+                        aria-hidden="true"
                         className={cn(
                           'mt-[6px] size-1.5 shrink-0 rounded-full',
                           systemEventDotClass(tone),
@@ -2549,7 +2549,7 @@ export function ItemDetailView({
                       <span className="min-w-0 flex-1 break-words">
                         {localizedBody}
                       </span>
-                      <span className="shrink-0 pt-[1px] text-[11px] text-muted-foreground/75 tabular-nums">
+                      <span className="shrink-0 pt-[1px] text-[11px] text-muted-foreground tabular-nums">
                         <RelativeTime value={sysComment.created_at} />
                       </span>
                     </div>
@@ -2602,7 +2602,7 @@ export function ItemDetailView({
                         <span className="min-w-0 flex-1 break-words">
                           {isSysExpanded ? expandedLabel : collapsedLabel}
                         </span>
-                        <span className="shrink-0 text-[11px] text-muted-foreground/75 tabular-nums">
+                        <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">
                           <RelativeTime value={entry.latestCreatedAt} />
                         </span>
                       </button>
