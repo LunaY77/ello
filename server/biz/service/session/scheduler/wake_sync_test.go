@@ -77,7 +77,7 @@ func (r *steerableTestRunner) StartRun(_ context.Context, req RunExecRequest) (R
 
 // TestSwarmCriticalPriorityLiveSteerAndWakeDelayWarning verifies:
 //  1. `swarm_critical_wake` gets PrioritySwarmCritical (90), outranking
-//     `mailbox_wake` (60) while remaining below interactive user (100).
+//     `mailbox_wake` (PriorityDelegation = 80) while remaining below interactive user (100).
 //  2. `mailbox_wake` and `swarm_critical_wake` trigger LiveSteer when the
 //     active runner advertises LiveSteer=true and dispatchID is nil.
 //  3. CheckDelayedWakeQueueItems emits `wake_delivery_delayed` once per
@@ -136,7 +136,7 @@ func TestSwarmCriticalPriorityLiveSteerAndWakeDelayWarning(t *testing.T) {
 	}
 	hActive.mu.Unlock()
 
-	// Explicit DeliveryQueue checks priority ordering: interactive(100) > swarm_critical(90) > mailbox_wake(60).
+	// Explicit DeliveryQueue checks priority ordering: interactive(100) > swarm_critical(90) > mailbox_wake(80).
 	qMail, err := sched.SubmitMessage(ctx, sessID, RunInputItem{InputID: "qm", Text: "normal mail"}, DeliveryQueue, "mailbox_wake", nil)
 	if err != nil || qMail.QueueItemID == nil {
 		t.Fatalf("queue mailbox_wake: (%+v, %v)", qMail, err)

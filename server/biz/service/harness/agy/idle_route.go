@@ -6,20 +6,29 @@ package agy
 // Invariants:
 //   - When an AGY turn completes normally (`end_turn`) on a healthy long-lived
 //     ACPClient, an agyIdleSessionRoute remains registered for its acpSessionID
-//     so AGY-internal `schedule` timers and background tasks that fire while the
-//     session is idle still route `session/update` outputs into the session
-//     Journal + SSE and evaluate `session/request_permission` through Ello's
-//     permission engine & L3 guardrails (never returning `-32602 No active route`).
-//   - When a new active agyHandle attaches to the same acpSessionID, it first
-//     flushes and detaches the idle route atomically so chronological journal
-//     order is preserved with zero lost frames.
-//   - On StopSession, CancelDispatchRun, session archive/delete, bot pause/
-//     disable/delete, ACPClient.Close, or server shutdown, idle routes are
-//     flushed and unregistered immediately.
+//     (always constructing a brand-new ProcessJournalRecorder lazily, never
+//     reusing a completed turn handle's flushed recorder) so AGY-internal
+//     `schedule` timers and background tasks that fire while the session is
+//     idle still route `session/update` outputs into the session Journal + SSE
+//     and evaluate `session/request_permission` through Ello's permission
+//     engine & L3 guardrails (never returning `-32602 No active route`).
+//   - All in-memory recorder mutations (`RecordText`, `RecordThinking`,
+//     `RecordToolStartedWithHint`, `RecordToolFinishedWithMeta`) execute inside
+//     `r.mu` strictly mutually exclusive with `flushBurst` swapping
+//     `r.recorder = nil`; SSE broadcasts and `FlushTerminal` I/O stay outside `r.mu`.
+//   - `handleApproval` checks `r.closed` at entry, cancels in-flight HITL
+//     approval evaluation immediately when `r.stopCh` closes, and re-checks
+//     `r.closed` before returning so a closed/revoked route NEVER approves a
+//     tool call (fail-closed).
+//   - `agyIdleRouteManager` serializes `byACPSID` map updates together with
+//     `ACPClient.RegisterSessionRoutes` / `UnregisterSessionRoutes` under `m.mu`
+//     (strictly ordered `m.mu -> c.mu` / `m.mu -> r.mu`, zero AB-BA cycles) so
+//     `detachMatching` and `installIfAllowed` can never re-register a closed route.
 
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -119,6 +128,13 @@ func (r *agyIdleSessionRoute) ensureRecorderLocked() *core.ProcessJournalRecorde
 	return r.recorder
 }
 
+func (r *agyIdleSessionRoute) isClosed() bool {
+	r.mu.Lock()
+	closed := r.closed
+	r.mu.Unlock()
+	return closed
+}
+
 func (r *agyIdleSessionRoute) armFlushTimerLocked() {
 	if r.closed {
 		return
@@ -131,7 +147,7 @@ func (r *agyIdleSessionRoute) armFlushTimerLocked() {
 
 func (r *agyIdleSessionRoute) startFlushLoop(baseCtx context.Context) {
 	r.mu.Lock()
-	if r.started {
+	if r.started || r.closed {
 		r.mu.Unlock()
 		return
 	}
@@ -140,22 +156,23 @@ func (r *agyIdleSessionRoute) startFlushLoop(baseCtx context.Context) {
 
 	gopool.CtxGo(baseCtx, func() {
 		defer close(r.doneCh)
-		var (
-			timer  *time.Timer
-			timerC <-chan time.Time
-		)
+		var timer *time.Timer
+		var timerC <-chan time.Time
 		stopTimer := func() {
-			if timer == nil {
-				return
-			}
-			if !timer.Stop() {
-				select {
-				case <-timer.C:
-				default:
+			if timer != nil {
+				if !timer.Stop() {
+					select {
+					case <-timer.C:
+					default:
+					}
 				}
+				timer, timerC = nil, nil
 			}
-			timer = nil
-			timerC = nil
+		}
+		flushWithTimeout := func() {
+			flushCtx, cancel := context.WithTimeout(baseCtx, 5*time.Second)
+			r.flushBurst(flushCtx)
+			cancel()
 		}
 		for {
 			select {
@@ -164,16 +181,11 @@ func (r *agyIdleSessionRoute) startFlushLoop(baseCtx context.Context) {
 				timer = time.NewTimer(r.flushDebounce)
 				timerC = timer.C
 			case <-timerC:
-				timer = nil
-				timerC = nil
-				flushCtx, cancel := context.WithTimeout(baseCtx, 5*time.Second)
-				r.flushBurst(flushCtx)
-				cancel()
+				timer, timerC = nil, nil
+				flushWithTimeout()
 			case <-r.stopCh:
 				stopTimer()
-				flushCtx, cancel := context.WithTimeout(baseCtx, 5*time.Second)
-				r.flushBurst(flushCtx)
-				cancel()
+				flushWithTimeout()
 				return
 			}
 		}
@@ -183,28 +195,11 @@ func (r *agyIdleSessionRoute) startFlushLoop(baseCtx context.Context) {
 func (r *agyIdleSessionRoute) handleNotification(n ACPNotification) {
 	upd := ParseACPUpdate(n.Params)
 	switch upd.Kind {
-	case "agent_message_chunk", "text_delta":
+	case "agent_message_chunk", "text_delta", "agent_thought_chunk", "thinking_delta":
 		if upd.Text == "" {
 			return
 		}
-		r.mu.Lock()
-		if r.closed {
-			r.mu.Unlock()
-			return
-		}
-		rec := r.ensureRecorderLocked()
-		r.textChunks = append(r.textChunks, upd.Text)
-		itemIdx := r.deltaPhase.CurrentItemIndex()
-		r.armFlushTimerLocked()
-		r.mu.Unlock()
-
-		r.emitEvent(sse.EventTextDelta, core.DeltaEventPayload{Delta: upd.Text, ItemIndex: itemIdx})
-		rec.RecordText(upd.Text)
-
-	case "agent_thought_chunk", "thinking_delta":
-		if upd.Text == "" {
-			return
-		}
+		isThinking := upd.Kind == "agent_thought_chunk" || upd.Kind == "thinking_delta"
 		r.mu.Lock()
 		if r.closed {
 			r.mu.Unlock()
@@ -212,11 +207,20 @@ func (r *agyIdleSessionRoute) handleNotification(n ACPNotification) {
 		}
 		rec := r.ensureRecorderLocked()
 		itemIdx := r.deltaPhase.CurrentItemIndex()
+		if isThinking {
+			rec.RecordThinking(upd.Text)
+		} else {
+			r.textChunks = append(r.textChunks, upd.Text)
+			rec.RecordText(upd.Text)
+		}
 		r.armFlushTimerLocked()
 		r.mu.Unlock()
 
-		r.emitEvent(sse.EventThinkingDelta, core.DeltaEventPayload{Delta: upd.Text, ItemIndex: itemIdx})
-		rec.RecordThinking(upd.Text)
+		evType := sse.EventTextDelta
+		if isThinking {
+			evType = sse.EventThinkingDelta
+		}
+		r.emitEvent(evType, core.DeltaEventPayload{Delta: upd.Text, ItemIndex: itemIdx})
 
 	case "tool_call":
 		r.mu.Lock()
@@ -227,6 +231,7 @@ func (r *agyIdleSessionRoute) handleNotification(n ACPNotification) {
 		rec := r.ensureRecorderLocked()
 		r.deltaPhase.MarkToolPhase()
 		r.toolMetaByID[upd.ToolID] = agyToolMeta{name: upd.ToolName, kind: upd.ToolKind}
+		rec.RecordToolStartedWithHint(upd.ToolID, upd.ToolName, upd.RawInput, isACPFileMutatingKind(upd.ToolKind))
 		r.armFlushTimerLocked()
 		r.mu.Unlock()
 
@@ -236,7 +241,6 @@ func (r *agyIdleSessionRoute) handleNotification(n ACPNotification) {
 			DisplayTitle: upd.ToolName,
 			Arguments:    core.RedactRawJSON(r.redactor, upd.RawInput),
 		})
-		rec.RecordToolStartedWithHint(upd.ToolID, upd.ToolName, upd.RawInput, isACPFileMutatingKind(upd.ToolKind))
 
 	case "tool_call_update":
 		if upd.Status != "completed" && upd.Status != "failed" && upd.Status != "error" {
@@ -250,9 +254,6 @@ func (r *agyIdleSessionRoute) handleNotification(n ACPNotification) {
 		rec := r.ensureRecorderLocked()
 		r.deltaPhase.MarkToolPhase()
 		meta := r.toolMetaByID[upd.ToolID]
-		r.armFlushTimerLocked()
-		r.mu.Unlock()
-
 		toolName := upd.ToolName
 		if (toolName == "" || toolName == "tool") && meta.name != "" {
 			toolName = meta.name
@@ -262,17 +263,26 @@ func (r *agyIdleSessionRoute) handleNotification(n ACPNotification) {
 		if upd.Status != "completed" {
 			outStatus = "failed"
 		}
+		rec.RecordToolFinishedWithMeta(upd.ToolID, toolName, outStatus, upd.RawOutput, nil, isACPFileMutatingKind(toolKind))
+		r.armFlushTimerLocked()
+		r.mu.Unlock()
+
 		r.emitEvent(sse.EventToolFinished, core.ToolFinishedEventPayload{
 			CallID:  upd.ToolID,
 			Name:    toolName,
 			Outcome: outStatus,
 			Output:  core.RedactRawJSON(r.redactor, upd.RawOutput),
 		})
-		rec.RecordToolFinishedWithMeta(upd.ToolID, toolName, outStatus, upd.RawOutput, nil, isACPFileMutatingKind(toolKind))
 	}
 }
 
 func (r *agyIdleSessionRoute) handleApproval(ctx context.Context, method string, rawParams json.RawMessage) (any, *core.JSONRPCError) {
+	if r.isClosed() {
+		return nil, &core.JSONRPCError{
+			Code:    -32602,
+			Message: fmt.Sprintf("Idle route closed for sessionId=%q", r.acpSessionID),
+		}
+	}
 	if method != "session/request_permission" {
 		return acpPermissionResponse{Outcome: acpPermissionOutcome{Outcome: "cancelled"}}, nil
 	}
@@ -294,14 +304,31 @@ func (r *agyIdleSessionRoute) handleApproval(ctx context.Context, method string,
 	toolName := core.FirstNonEmpty(name, title, kind, "tool")
 	rawArgs := core.NormalizeJSONObjectRaw(toolCall.RawInput)
 
+	// Cancel in-flight approval evaluation immediately if this idle route is
+	// closed/revoked while waiting on HITL approval.
+	evalCtx, evalCancel := context.WithCancel(ctx)
+	defer evalCancel()
+	doneWatch := make(chan struct{})
+	defer close(doneWatch)
+	go func() {
+		select {
+		case <-r.stopCh:
+			evalCancel()
+		case <-doneWatch:
+		}
+	}()
+
 	decision := core.DecideApprovalWithEvents(
-		ctx,
+		evalCtx,
 		r.reqTemplate,
 		r.redactor, sse.HarnessAgy, reqID,
 		toolName,
 		permission.ToolInputFromJSON(rawArgs),
 		rawArgs,
 	)
+	if r.isClosed() {
+		return acpPermissionResponse{Outcome: acpPermissionOutcome{Outcome: "cancelled"}}, nil
+	}
 	return acpPermissionResponse{
 		Outcome: selectACPPermissionOutcome(decision, params.Options),
 	}, nil
@@ -327,19 +354,24 @@ func (r *agyIdleSessionRoute) flushBurst(ctx context.Context) {
 	}
 }
 
-func (r *agyIdleSessionRoute) closeAndFlush() {
+// markClosed marks the route closed and signals stopCh without blocking on
+// flush completion so agyIdleRouteManager can update state atomically under m.mu.
+func (r *agyIdleSessionRoute) markClosed() bool {
 	r.mu.Lock()
 	r.closed = true
 	started := r.started
 	r.mu.Unlock()
+	r.stopOnce.Do(func() { close(r.stopCh) })
+	return started
+}
 
-	r.stopOnce.Do(func() {
-		close(r.stopCh)
-	})
+func (r *agyIdleSessionRoute) waitFlushDone(started bool) {
 	if started {
 		<-r.doneCh
 	}
 }
+
+func (r *agyIdleSessionRoute) closeAndFlush() { r.waitFlushDone(r.markClosed()) }
 
 // agyIdleRouteManager tracks installed idle routes for live ACP sessions so
 // active handles, session stops, bot disables, and client closures can
@@ -350,26 +382,41 @@ type agyIdleRouteManager struct {
 }
 
 func newAGYIdleRouteManager() *agyIdleRouteManager {
-	return &agyIdleRouteManager{
-		byACPSID: make(map[string]*agyIdleSessionRoute),
-	}
+	return &agyIdleRouteManager{byACPSID: make(map[string]*agyIdleSessionRoute)}
 }
 
-func (m *agyIdleRouteManager) install(ctx context.Context, route *agyIdleSessionRoute) {
+// installIfAllowed atomically verifies allowFn (when non-nil), records route
+// in m.byACPSID, starts its flush loop, and registers its handlers on
+// ACPClient under m.mu so concurrent detachMatching calls can never race with
+// registration and leave a closed route registered on ACPClient.
+func (m *agyIdleRouteManager) installIfAllowed(
+	ctx context.Context,
+	route *agyIdleSessionRoute,
+	allowFn func() bool,
+) bool {
 	if m == nil || route == nil || route.client == nil || route.acpSessionID == "" {
-		return
+		return false
 	}
-	route.startFlushLoop(context.WithoutCancel(ctx))
 
 	m.mu.Lock()
+	if (allowFn != nil && !allowFn()) || route.isClosed() || !route.client.IsHealthy() {
+		m.mu.Unlock()
+		return false
+	}
 	prev := m.byACPSID[route.acpSessionID]
+	var prevStarted bool
+	if prev != nil && prev != route {
+		prevStarted = prev.markClosed()
+	}
 	m.byACPSID[route.acpSessionID] = route
+	route.startFlushLoop(context.WithoutCancel(ctx))
+	route.client.RegisterSessionRoutes(route.acpSessionID, route.handleNotification, route.handleApproval)
 	m.mu.Unlock()
 
 	if prev != nil && prev != route {
-		prev.closeAndFlush()
+		prev.waitFlushDone(prevStarted)
 	}
-	route.client.RegisterSessionRoutes(route.acpSessionID, route.handleNotification, route.handleApproval)
+	return true
 }
 
 // takeOver flushes and detaches any idle route for acpSessionID right before
@@ -380,11 +427,18 @@ func (m *agyIdleRouteManager) takeOver(_ context.Context, acpSessionID string) {
 	}
 	m.mu.Lock()
 	route := m.byACPSID[acpSessionID]
-	delete(m.byACPSID, acpSessionID)
+	var started bool
+	if route != nil {
+		delete(m.byACPSID, acpSessionID)
+		started = route.markClosed()
+		if route.client != nil {
+			route.client.UnregisterSessionRoutes(route.acpSessionID)
+		}
+	}
 	m.mu.Unlock()
 
 	if route != nil {
-		route.closeAndFlush()
+		route.waitFlushDone(started)
 	}
 }
 
@@ -392,54 +446,48 @@ func (m *agyIdleRouteManager) detachMatching(match func(*agyIdleSessionRoute) bo
 	if m == nil {
 		return
 	}
+	type detachedRoute struct {
+		route   *agyIdleSessionRoute
+		started bool
+	}
 	m.mu.Lock()
-	targets := make([]*agyIdleSessionRoute, 0)
+	targets := make([]detachedRoute, 0)
 	for sid, route := range m.byACPSID {
 		if match(route) {
-			targets = append(targets, route)
 			delete(m.byACPSID, sid)
+			started := route.markClosed()
+			if route.client != nil {
+				route.client.UnregisterSessionRoutes(route.acpSessionID)
+			}
+			targets = append(targets, detachedRoute{route: route, started: started})
 		}
 	}
 	m.mu.Unlock()
 
-	for _, route := range targets {
-		route.closeAndFlush()
-		if route.client != nil {
-			route.client.UnregisterSessionRoutes(route.acpSessionID)
-			if cancelACP && route.client.IsHealthy() {
-				_ = route.client.CancelSession(route.acpSessionID)
-			}
+	for _, target := range targets {
+		target.route.waitFlushDone(target.started)
+		if cancelACP && target.route.client != nil && target.route.client.IsHealthy() {
+			_ = target.route.client.CancelSession(target.route.acpSessionID)
 		}
 	}
 }
 
 func (m *agyIdleRouteManager) detachBySession(elloSessionID string, cancelACP bool) {
-	sid := strings.TrimSpace(elloSessionID)
-	if sid == "" {
-		return
+	if sid := strings.TrimSpace(elloSessionID); sid != "" {
+		m.detachMatching(func(r *agyIdleSessionRoute) bool { return r.elloSessionID == sid }, cancelACP)
 	}
-	m.detachMatching(func(r *agyIdleSessionRoute) bool {
-		return r.elloSessionID == sid
-	}, cancelACP)
 }
 
 func (m *agyIdleRouteManager) detachByBot(botID string, cancelACP bool) {
-	bid := strings.TrimSpace(botID)
-	if bid == "" {
-		return
+	if bid := strings.TrimSpace(botID); bid != "" {
+		m.detachMatching(func(r *agyIdleSessionRoute) bool { return r.botID == bid }, cancelACP)
 	}
-	m.detachMatching(func(r *agyIdleSessionRoute) bool {
-		return r.botID == bid
-	}, cancelACP)
 }
 
 func (m *agyIdleRouteManager) detachByClient(client *ACPClient) {
-	if client == nil {
-		return
+	if client != nil {
+		m.detachMatching(func(r *agyIdleSessionRoute) bool { return r.client == client }, false)
 	}
-	m.detachMatching(func(r *agyIdleSessionRoute) bool {
-		return r.client == client
-	}, false)
 }
 
 func (m *agyIdleRouteManager) closeAll() {

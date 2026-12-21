@@ -95,6 +95,13 @@ func (c *runSlotCoordinator) isInMemoryRunActive(sessionID, runID string) bool {
 	return active != nil && *active == runID
 }
 
+func (c *runSlotCoordinator) runDoneChannel(runID string) <-chan struct{} {
+	if c == nil || c.sessions == nil || c.sessions.Scheduler() == nil {
+		return nil
+	}
+	return c.sessions.Scheduler().RunDoneChannel(runID)
+}
+
 func (c *runSlotCoordinator) release(ctx context.Context, runID, waitStatus string) error {
 	gate := c.gate()
 	cleanRunID := strings.TrimSpace(runID)
@@ -138,6 +145,13 @@ func (c *runSlotCoordinator) release(ctx context.Context, runID, waitStatus stri
 	return nil
 }
 
+// reacquire restores the ConcurrencyGate permit and `runs.status = "running"`
+// for cleanRunID. Reacquisition is bound strictly to the active Run's lifetime
+// (`runDoneChannel`) rather than the ephemeral HTTP request ctx: if a single
+// `ello swarm wait` / `ello mail ask --wait` / `ello ask --wait` HTTP call is
+// cancelled (e.g. CLI timeout or SIGINT) while the Run itself keeps executing,
+// reacquire MUST still regain the slot permit and restore `running` status so
+// the Run never continues without a permit or stuck in `waiting_for_peer`.
 func (c *runSlotCoordinator) reacquire(ctx context.Context, runID string) error {
 	gate := c.gate()
 	cleanRunID := strings.TrimSpace(runID)
@@ -154,15 +168,28 @@ func (c *runSlotCoordinator) reacquire(ctx context.Context, runID string) error 
 	if !ok {
 		return nil
 	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
 	if !c.isInMemoryRunActive(entry.sessionID, cleanRunID) {
 		return nil
 	}
 
+	runDone := c.runDoneChannel(cleanRunID)
+	if runDone == nil {
+		return nil
+	}
+	reacquireCtx, cancelReacquire := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancelReacquire()
+	stopWatch := make(chan struct{})
+	defer close(stopWatch)
+	go func() {
+		select {
+		case <-runDone:
+			cancelReacquire()
+		case <-stopWatch:
+		}
+	}()
+
 	newPermit, err := gate.Acquire(
-		ctx,
+		reacquireCtx,
 		entry.permit.RunID,
 		entry.permit.BotID,
 		entry.permit.HarnessID,
@@ -170,13 +197,16 @@ func (c *runSlotCoordinator) reacquire(ctx context.Context, runID string) error 
 		entry.permit.IsBackground,
 	)
 	if err != nil {
+		if !c.isInMemoryRunActive(entry.sessionID, cleanRunID) {
+			return nil
+		}
 		return err
 	}
 	if !c.isInMemoryRunActive(entry.sessionID, cleanRunID) {
 		gate.Release(newPermit)
 		return nil
 	}
-	c.transitionWaitingRunStatus(ctx, cleanRunID, entry.sessionID, entry.permit.BotID, entry.permit.HarnessID, entry.waitStatus, string(scheduler.RunStatusRunning))
+	c.transitionWaitingRunStatus(reacquireCtx, cleanRunID, entry.sessionID, entry.permit.BotID, entry.permit.HarnessID, entry.waitStatus, string(scheduler.RunStatusRunning))
 	return nil
 }
 

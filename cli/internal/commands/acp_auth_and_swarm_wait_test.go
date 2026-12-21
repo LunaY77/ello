@@ -139,7 +139,7 @@ func TestCLISwarmWaitAndMailInboxQueuedFlags(t *testing.T) {
 		case "/internal/v1/mail/inbox":
 			_, _ = w.Write([]byte(`{
 				"ok": true,
-				"items": [{"id":"bmsg_q1","kind":"handoff","status":"pending","delivery_state":"queued","queued_at":"2026-12-21T00:00:00.000Z","queued_reason":"session_busy","queue_item_id":"rqi_1","from_bot_id":"bot_w","swarm_id":"swm_w1","payload":{"body":"hello"}}]
+				"items": [{"id":"bmsg_q1","kind":"handoff","status":"pending","delivery_state":"queued","queued_at":"2026-12-21T00:00:00.000Z","queued_reason":"session_busy","queue_item_id":"rq_1","from_bot_id":"bot_w","swarm_id":"swm_w1","payload":{"body":"hello"}}]
 			}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)

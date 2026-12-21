@@ -217,6 +217,23 @@ func (s *RunScheduler) ActiveRunID(sessionID string) *string {
 	return nil
 }
 
+// RunDoneChannel returns the completion channel for an active runID (closed
+// when the run exits or is cancelled), or nil if runID is no longer active.
+// Callers use this to tie concurrency-slot reacquisition to the true Run
+// lifetime instead of an ephemeral tool/HTTP request context.
+func (s *RunScheduler) RunDoneChannel(runID string) <-chan struct{} {
+	cleanID := strings.TrimSpace(runID)
+	if s == nil || cleanID == "" {
+		return nil
+	}
+	s.activeMu.Lock()
+	defer s.activeMu.Unlock()
+	if act, ok := s.activeByRun[cleanID]; ok && act != nil {
+		return act.done
+	}
+	return nil
+}
+
 // WaitActiveRun blocks until any currently active run for sessionID finishes or ctx cancels.
 func (s *RunScheduler) WaitActiveRun(ctx context.Context, sessionID string) error {
 	s.activeMu.Lock()

@@ -11,21 +11,21 @@ package agy
 //     and bundled `ello` CLI PATH.
 //   - `agy acp` automatically exports ANTIGRAVITY_CONVERSATION_ID=<acpSessionId>
 //     into every tool shell. This manager atomically publishes credentials to
-//     `$ELLO_HOME/run/acp-sessions/<acpSessionId>.json` via 0600 temp file +
-//     os.Rename serialized per acpSessionId.
-//   - acpSessionId is strictly validated against [A-Za-z0-9._-]+ (rejecting
-//     empty, `.`, `..`, trailing dots, path separators, ADS colons, and Windows
-//     reserved device names) before any filesystem touch.
+//     `$ELLO_HOME/run/acp-sessions/<acpSessionId>.json` via
+//     `safefs.ReplaceFileAtomic(..., 0o600, true)` (fsync + atomic rename +
+//     Windows current-user SID DACL), serialized per acpSessionId.
+//   - acpSessionId is strictly validated against [A-Za-z0-9._-]+ (<= 128 chars,
+//     rejecting empty, `.`, `..`, trailing dots, path separators, ADS colons,
+//     and Windows reserved device names via `safefs.IsWindowsReservedDeviceName`)
+//     before any filesystem touch.
 //   - On rotation (new Run or LiveSteer on an existing acpSessionId), the new
-//     auth file is atomically renamed into place BEFORE revoking the previous
-//     token so tool calls never observe a revoked token on disk.
-//   - On StopSession, CancelDispatchRun, session archive/delete, bot pause/
-//     disable/delete, ACPClient.Close, or server shutdown, tokens are revoked
-//     immediately and `<acpSessionId>.json` is removed from disk.
+//     auth file is atomically replaced BEFORE revoking the previous token so
+//     tool calls never observe a revoked token on disk. Publish returns its
+//     monotonic generation so callers racing with Cancel/Revoke can atomically
+//     roll back via RevokeByGeneration without touching newer valid tokens.
+//   - All file removals execute strictly inside `os.OpenRoot(m.dir)`.
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -70,8 +70,8 @@ type ACPSessionAuthPayload struct {
 }
 
 // ValidateACPSessionID verifies that id is a safe single-segment file stem
-// matching `[A-Za-z0-9._-]+`, rejecting path traversal, trailing dots/spaces,
-// and Windows reserved device names.
+// matching `[A-Za-z0-9._-]+` (<= 128 chars), rejecting path traversal,
+// trailing dots/spaces, and Windows reserved device names.
 func ValidateACPSessionID(id string) error {
 	if id == "" {
 		return errors.New("acp session id must not be empty")
@@ -95,25 +95,10 @@ func ValidateACPSessionID(id string) error {
 			return fmt.Errorf("invalid acp session id %q: disallowed character", id)
 		}
 	}
-	if isWindowsReservedStem(id) {
+	if safefs.IsWindowsReservedDeviceName(id) {
 		return fmt.Errorf("invalid acp session id %q: reserved device name", id)
 	}
 	return nil
-}
-
-func isWindowsReservedStem(seg string) bool {
-	base := seg
-	if dot := strings.IndexByte(base, '.'); dot >= 0 {
-		base = base[:dot]
-	}
-	switch strings.ToUpper(base) {
-	case "CON", "PRN", "AUX", "NUL",
-		"COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
-		"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9":
-		return true
-	default:
-		return false
-	}
 }
 
 // ExtractSessionAuthPayload extracts per-run bridge credentials from a run's
@@ -174,7 +159,6 @@ type publishedACPSessionAuth struct {
 	elloSessionID string
 	botID         string
 	client        *ACPClient
-	filePath      string
 	revokeFn      func()
 	generation    uint64
 }
@@ -244,8 +228,9 @@ func (m *ACPSessionAuthManager) CleanStaleFiles() {
 }
 
 // Publish atomically writes payload to `<dir>/<acpSessionId>.json` with 0600
-// permissions (temp file + os.Rename), updates ownership metadata, and revokes
-// any prior token bound to acpSessionID only AFTER the new file is in place.
+// permissions + fsync + Windows current-user SID DACL via `safefs.ReplaceFileAtomic`,
+// updates ownership metadata, revokes any prior token bound to acpSessionID only
+// AFTER the new file is in place, and returns the monotonic publication generation.
 func (m *ACPSessionAuthManager) Publish(
 	acpSessionID string,
 	elloSessionID string,
@@ -253,24 +238,23 @@ func (m *ACPSessionAuthManager) Publish(
 	client *ACPClient,
 	payload ACPSessionAuthPayload,
 	revokeFn func(),
-) error {
+) (uint64, error) {
 	if m == nil {
-		return nil
+		return 0, nil
 	}
 	if err := ValidateACPSessionID(acpSessionID); err != nil {
-		return err
+		return 0, err
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {
-		return fmt.Errorf("marshal acp session auth payload: %w", err)
+		return 0, fmt.Errorf("marshal acp session auth payload: %w", err)
 	}
 
 	unlock := m.fileLocks.Lock(acpSessionID)
 	defer unlock()
 
-	filePath, err := m.writeAtomicLocked(acpSessionID, raw)
-	if err != nil {
-		return err
+	if err := m.writeAtomicLocked(acpSessionID, raw); err != nil {
+		return 0, err
 	}
 
 	m.mu.Lock()
@@ -282,7 +266,6 @@ func (m *ACPSessionAuthManager) Publish(
 		elloSessionID: strings.TrimSpace(elloSessionID),
 		botID:         strings.TrimSpace(botID),
 		client:        client,
-		filePath:      filePath,
 		revokeFn:      revokeFn,
 		generation:    gen,
 	}
@@ -291,7 +274,19 @@ func (m *ACPSessionAuthManager) Publish(
 	if prev != nil && prev.revokeFn != nil {
 		prev.revokeFn()
 	}
-	return nil
+	return gen, nil
+}
+
+// RevokeByGeneration revokes and removes `<acpSessionId>.json` ONLY when the
+// currently published generation equals gen (used to roll back a racing Steer
+// or initial Publish after Cancel/Revoke without disturbing newer valid turns).
+func (m *ACPSessionAuthManager) RevokeByGeneration(acpSessionID string, gen uint64) {
+	if m == nil || strings.TrimSpace(acpSessionID) == "" || gen == 0 {
+		return
+	}
+	m.revokeMatching(func(e *publishedACPSessionAuth) bool {
+		return e.acpSessionID == acpSessionID && e.generation == gen
+	})
 }
 
 // RevokeByACPSession revokes the active token and deletes `<acpSessionId>.json`.
@@ -329,7 +324,7 @@ func (m *ACPSessionAuthManager) RevokeByBot(botID string) []string {
 }
 
 // RevokeByClient revokes all published AGY auth entries bound to client (called
-// automatically when an ACPClient closes).
+// automatically when an ACPClient closes or exits unexpectedly).
 func (m *ACPSessionAuthManager) RevokeByClient(client *ACPClient) []string {
 	if m == nil || client == nil {
 		return nil
@@ -370,7 +365,7 @@ func (m *ACPSessionAuthManager) revokeMatching(match func(*publishedACPSessionAu
 		m.mu.Unlock()
 
 		if removed {
-			_ = os.Remove(target.filePath)
+			m.removeAuthFileLocked(target.acpSessionID)
 			revokedIDs = append(revokedIDs, target.acpSessionID)
 		}
 		unlock()
@@ -382,46 +377,37 @@ func (m *ACPSessionAuthManager) revokeMatching(match func(*publishedACPSessionAu
 	return revokedIDs
 }
 
-func (m *ACPSessionAuthManager) writeAtomicLocked(acpSessionID string, data []byte) (string, error) {
+func (m *ACPSessionAuthManager) writeAtomicLocked(acpSessionID string, data []byte) error {
 	if err := safefs.AssertSafeParentDirChain(m.dir); err != nil {
-		return "", fmt.Errorf("unsafe acp session env dir %q: %w", m.dir, err)
+		return fmt.Errorf("unsafe acp session env dir %q: %w", m.dir, err)
 	}
 	if err := os.MkdirAll(m.dir, 0o700); err != nil {
-		return "", fmt.Errorf("create acp session env dir %q: %w", m.dir, err)
+		return fmt.Errorf("create acp session env dir %q: %w", m.dir, err)
 	}
 	if err := safefs.AssertSafeParentDirChain(m.dir); err != nil {
-		return "", fmt.Errorf("unsafe acp session env dir %q after mkdir: %w", m.dir, err)
+		return fmt.Errorf("unsafe acp session env dir %q after mkdir: %w", m.dir, err)
 	}
 	finalPath := filepath.Join(m.dir, acpSessionID+".json")
-	if fi, err := os.Lstat(finalPath); err == nil {
-		if err := safefs.AssertSafeRegularFile(finalPath, fi); err != nil {
-			return "", err
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return "", err
+	if err := safefs.ReplaceFileAtomic(finalPath, data, 0o600, true); err != nil {
+		return fmt.Errorf("publish acp session auth file %q: %w", finalPath, err)
 	}
+	return nil
+}
 
-	var rnd [6]byte
-	if _, err := rand.Read(rnd[:]); err != nil {
-		return "", fmt.Errorf("generate acp auth temp suffix: %w", err)
+// removeAuthFileLocked removes `<acpSessionId>.json` strictly inside an
+// `os.OpenRoot(m.dir)` directory boundary after verifying no symlink/junction
+// exists on the ancestor chain.
+func (m *ACPSessionAuthManager) removeAuthFileLocked(acpSessionID string) {
+	if m == nil || m.dir == "" || ValidateACPSessionID(acpSessionID) != nil {
+		return
 	}
-	tmpPath := fmt.Sprintf("%s.%s.tmp", finalPath, hex.EncodeToString(rnd[:]))
-	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err := safefs.AssertSafeParentDirChain(m.dir); err != nil {
+		return
+	}
+	root, err := os.OpenRoot(m.dir)
 	if err != nil {
-		return "", fmt.Errorf("create staged acp auth file: %w", err)
+		return
 	}
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		_ = os.Remove(tmpPath)
-		return "", fmt.Errorf("write staged acp auth file: %w", err)
-	}
-	if err := f.Close(); err != nil {
-		_ = os.Remove(tmpPath)
-		return "", fmt.Errorf("close staged acp auth file: %w", err)
-	}
-	if err := os.Rename(tmpPath, finalPath); err != nil {
-		_ = os.Remove(tmpPath)
-		return "", fmt.Errorf("rename staged acp auth file: %w", err)
-	}
-	return finalPath, nil
+	defer func() { _ = root.Close() }()
+	_ = root.Remove(acpSessionID + ".json")
 }

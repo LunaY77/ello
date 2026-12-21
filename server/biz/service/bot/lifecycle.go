@@ -520,6 +520,12 @@ func (s *Service) ResetHomeSession(ctx context.Context, botID string, in HomeSes
 	if err != nil {
 		return nil, err
 	}
+	// Revoke any retained idle AGY bridge credentials and idle reactive routes
+	// on the archived Home session when ForceStop was false (ForceStop=true
+	// already invoked canceller on archivedID before the write transaction).
+	if !in.ForceStop && archivedID != "" && canceller != nil {
+		_ = canceller(ctx, archivedID)
+	}
 	waiters := in.Waiters
 	if waiters == nil {
 		waiters = s.waiters

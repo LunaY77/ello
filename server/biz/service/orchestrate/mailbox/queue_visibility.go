@@ -7,7 +7,7 @@ package mailbox
 //   - While a mailbox message is queued in run_queue_items (`status == "pending"`
 //     and `queued_at != nil`), `ello mail inbox` surfaces it with
 //     `delivery_state = "queued"`, `queued_reason = "session_busy"`, and the
-//     bound `queue_item_id` (`rqi_...`) resolved from `mailbox_deliveries`.
+//     bound `queue_item_id` (`rq_...`) resolved from `mailbox_deliveries`.
 //   - If an agent explicitly consumes a queued message via `ello mail inbox
 //     --consume` / `--mark-consumed`, any pending `run_queue_item` whose linked
 //     messages are now all consumed is cancelled immediately so the turn ending

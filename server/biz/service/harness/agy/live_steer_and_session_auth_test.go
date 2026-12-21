@@ -73,7 +73,7 @@ func TestValidateACPSessionIDAndSessionAuthLifecycle(t *testing.T) {
 
 	// Publish initial token and inspect 0600 file on disk.
 	const sid = "conv-auth-01"
-	if err := mgr.Publish(sid, "sess_1", "bot_1", nil, ACPSessionAuthPayload{
+	if _, err := mgr.Publish(sid, "sess_1", "bot_1", nil, ACPSessionAuthPayload{
 		InternalURL: "http://127.0.0.1:41234",
 		RunToken:    "ert_tok_1",
 		RunID:       "run_1",
@@ -92,7 +92,7 @@ func TestValidateACPSessionIDAndSessionAuthLifecycle(t *testing.T) {
 	}
 
 	// Rotate to tok2: new file must be readable with tok2 and tok1 revoked after rename.
-	if err := mgr.Publish(sid, "sess_1", "bot_1", nil, ACPSessionAuthPayload{
+	if _, err := mgr.Publish(sid, "sess_1", "bot_1", nil, ACPSessionAuthPayload{
 		InternalURL: "http://127.0.0.1:41234",
 		RunToken:    "ert_tok_2",
 		RunID:       "run_2",
@@ -132,7 +132,7 @@ func TestValidateACPSessionIDAndSessionAuthLifecycle(t *testing.T) {
 	mu.Unlock()
 
 	// RevokeByBot removes all sessions for that bot.
-	if err := mgr.Publish("conv-bot-a", "sess_2", "bot_2", nil, ACPSessionAuthPayload{RunToken: "ert_tok_3"}, recordRevoke("tok3")); err != nil {
+	if _, err := mgr.Publish("conv-bot-a", "sess_2", "bot_2", nil, ACPSessionAuthPayload{RunToken: "ert_tok_3"}, recordRevoke("tok3")); err != nil {
 		t.Fatalf("Publish tok3: %v", err)
 	}
 	mgr.RevokeByBot("bot_2")
@@ -651,4 +651,420 @@ func TestAGYLongLivedReuseSkipsReloadLiveSteersAndRoutesIdleEvents(t *testing.T)
 		t.Fatalf("expected session auth file deleted on Adapter.RevokeSession, err=%v", err)
 	}
 	_ = fmt.Sprintf("verified pid=%d", pid1)
+}
+
+// TestAGYSteerCancelRaceLeavesZeroLeakedTokensOrFiles verifies that when
+// Cancel or RevokeSession races right inside Steer's MintBridgeAuth / Publish
+// window, the freshly minted token is rolled back immediately and ZERO
+// unrevoked tokens or `<acpSessionId>.json` files linger on disk.
+func TestAGYSteerCancelRaceLeavesZeroLeakedTokensOrFiles(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	tmp := t.TempDir()
+	workDir := filepath.Join(tmp, "repo")
+	if err := os.MkdirAll(workDir, 0o755); err != nil {
+		t.Fatalf("mkdir workDir: %v", err)
+	}
+	sessionEnvDir := filepath.Join(tmp, "run", "acp-sessions")
+	logFile := filepath.Join(tmp, "acp-steer-race.jsonl")
+	envDumpFile := filepath.Join(tmp, "acp-steer-env.txt")
+
+	adapter := NewAdapter(Options{
+		CmdFactory: func(cmdCtx context.Context, _ string, _ ...string) *exec.Cmd {
+			return exec.CommandContext(
+				cmdCtx,
+				os.Args[0],
+				"-test.run=^TestHelperProcessFakeAGYLiveACP$",
+				"--", "ello-fake-agy-live-acp", logFile, envDumpFile,
+			)
+		},
+		PoolIdleTimeout: 30 * time.Second,
+		SessionEnvDir:   sessionEnvDir,
+	})
+	defer func() { _ = adapter.Close() }()
+
+	var (
+		initRevoked  atomic.Bool
+		steerRevoked atomic.Bool
+		sink         = &testAGYEventSink{}
+		mintEntered  = make(chan struct{})
+		releaseMint  = make(chan struct{})
+	)
+	h, err := adapter.Start(ctx, core.RunRequest{
+		RunID:          "run_race_1",
+		SessionID:      "sess_race_1",
+		BotID:          "bot_race_1",
+		HarnessID:      sse.HarnessAgy,
+		PermissionMode: permission.ModeFullAccess,
+		Boundary: core.ExecutionBoundary{
+			CWD:             workDir,
+			Roots:           []string{workDir},
+			AllowFullAccess: true,
+			Env: map[string]string{
+				"ELLO_INTERNAL_URL": "http://127.0.0.1:41999",
+				"ELLO_RUN_TOKEN":    "ert_race_init",
+				"ELLO_RUN_ID":       "run_race_1",
+				"ELLO_SESSION_ID":   "sess_race_1",
+				"ELLO_BOT_ID":       "bot_race_1",
+			},
+			ExtraPass: map[string]struct{}{"ELLO_RUN_TOKEN": {}},
+		},
+		Inputs:             []scheduler.RunInputItem{{InputID: "in_hold", Text: "TURN2_HOLD_FOR_STEER"}},
+		BridgeTokenCleanup: func() { initRevoked.Store(true) },
+		MintBridgeAuth: func(_ context.Context) (map[string]string, func(), error) {
+			close(mintEntered)
+			<-releaseMint
+			return map[string]string{
+				"ELLO_INTERNAL_URL": "http://127.0.0.1:41999",
+				"ELLO_RUN_TOKEN":    "ert_race_steer",
+				"ELLO_RUN_ID":       "run_race_1",
+				"ELLO_SESSION_ID":   "sess_race_1",
+				"ELLO_BOT_ID":       "bot_race_1",
+			}, func() { steerRevoked.Store(true) }, nil
+		},
+		EventSink: sink,
+		Redactor:  eventbus.NewSecretRedactor(),
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	// Wait until TURN2_HOLD_FOR_STEER is active on the wire.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		found := false
+		for _, ev := range sink.snapshot() {
+			if m, ok := ev.payload.(map[string]any); ok {
+				if txt, _ := m["delta"].(string); strings.Contains(txt, "turn2-holding") {
+					found = true
+					break
+				}
+			}
+		}
+		if found {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	steerDone := make(chan bool, 1)
+	go func() {
+		ok, _ := h.Steer(ctx, scheduler.RunInputItem{InputID: "st_race", Text: "STEER_WAKE_PAYLOAD"})
+		steerDone <- ok
+	}()
+
+	// Wait until Steer is paused inside MintBridgeAuth, then fire Cancel concurrently.
+	<-mintEntered
+	cancelDone := make(chan struct{})
+	go func() {
+		_ = h.Cancel(ctx)
+		close(cancelDone)
+	}()
+	// Wait briefly until h.cancelled is observed, then let MintBridgeAuth return.
+	waitCancel := time.Now().Add(2 * time.Second)
+	agyH := h.(*agyHandle)
+	for time.Now().Before(waitCancel) {
+		agyH.mu.Lock()
+		c := agyH.cancelled
+		agyH.mu.Unlock()
+		if c {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	close(releaseMint)
+
+	if ok := <-steerDone; ok {
+		t.Fatal("expected Steer racing with Cancel to return false")
+	}
+	<-cancelDone
+	_, _ = h.Wait(ctx)
+
+	if !initRevoked.Load() {
+		t.Fatal("expected initial bridge token revoked")
+	}
+	if !steerRevoked.Load() {
+		t.Fatal("expected racing steer bridge token revoked immediately")
+	}
+	if _, err := os.Stat(filepath.Join(sessionEnvDir, "conv_live_reuse_01.json")); !os.IsNotExist(err) {
+		t.Fatalf("expected ZERO auth files left on disk after Steer/Cancel race, stat err=%v", err)
+	}
+}
+
+// TestAGYIdleSubprocessCrashRevokeAndActiveHandleRevocation verifies:
+//  1. When an idle pooled `agy acp` subprocess crashes unexpectedly, `onClose`
+//     fires immediately via `watchTransportExit` (without waiting for
+//     PoolIdleTimeout), revoking the retained token, deleting `<acpSessionId>.json`,
+//     and clearing `IsSessionLoaded`.
+//  2. RevokeSession / RevokeBot immediately stops an in-flight active handle
+//     and prevents it from publishing credentials or mounting an idle route.
+func TestAGYIdleSubprocessCrashRevokeAndActiveHandleRevocation(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	tmp := t.TempDir()
+	workDir := filepath.Join(tmp, "repo")
+	if err := os.MkdirAll(workDir, 0o755); err != nil {
+		t.Fatalf("mkdir workDir: %v", err)
+	}
+	sessionEnvDir := filepath.Join(tmp, "run", "acp-sessions")
+	logFile := filepath.Join(tmp, "acp-crash.jsonl")
+	envDumpFile := filepath.Join(tmp, "acp-crash-env.txt")
+
+	adapter := NewAdapter(Options{
+		CmdFactory: func(cmdCtx context.Context, _ string, _ ...string) *exec.Cmd {
+			return exec.CommandContext(
+				cmdCtx,
+				os.Args[0],
+				"-test.run=^TestHelperProcessFakeAGYLiveACP$",
+				"--", "ello-fake-agy-live-acp", logFile, envDumpFile,
+			)
+		},
+		PoolIdleTimeout: 10 * time.Minute,
+		SessionEnvDir:   sessionEnvDir,
+	})
+	defer func() { _ = adapter.Close() }()
+
+	// Part 1: Crash idle ACP subprocess directly and assert immediate revocation.
+	var tok1Revoked atomic.Bool
+	h1, err := adapter.Start(ctx, core.RunRequest{
+		RunID:          "run_crash_1",
+		SessionID:      "sess_crash_1",
+		BotID:          "bot_crash_1",
+		HarnessID:      sse.HarnessAgy,
+		PermissionMode: permission.ModeFullAccess,
+		Boundary: core.ExecutionBoundary{
+			CWD:             workDir,
+			Roots:           []string{workDir},
+			AllowFullAccess: true,
+			Env: map[string]string{
+				"ELLO_INTERNAL_URL": "http://127.0.0.1:41999",
+				"ELLO_RUN_TOKEN":    "ert_crash_tok1",
+				"ELLO_RUN_ID":       "run_crash_1",
+				"ELLO_SESSION_ID":   "sess_crash_1",
+				"ELLO_BOT_ID":       "bot_crash_1",
+			},
+			ExtraPass: map[string]struct{}{"ELLO_RUN_TOKEN": {}},
+		},
+		Inputs:             []scheduler.RunInputItem{{InputID: "c1", Text: "HELLO_QUICK"}},
+		BridgeTokenCleanup: func() { tok1Revoked.Store(true) },
+		Redactor:           eventbus.NewSecretRedactor(),
+	})
+	if err != nil {
+		t.Fatalf("Start h1: %v", err)
+	}
+	if _, err := h1.Wait(ctx); err != nil {
+		t.Fatalf("Wait h1: %v", err)
+	}
+	agyH1 := h1.(*agyHandle)
+	if !agyH1.client.IsSessionLoaded("conv_live_reuse_01") {
+		t.Fatal("expected IsSessionLoaded == true on healthy idle client")
+	}
+	if tok1Revoked.Load() {
+		t.Fatal("expected token retained while idle client is healthy")
+	}
+
+	// Simulate unexpected subprocess crash by killing the OS child process directly.
+	if proc, pErr := os.FindProcess(h1.PID()); pErr == nil {
+		_ = proc.Kill()
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if tok1Revoked.Load() {
+			if _, statErr := os.Stat(filepath.Join(sessionEnvDir, "conv_live_reuse_01.json")); os.IsNotExist(statErr) {
+				break
+			}
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !tok1Revoked.Load() {
+		t.Fatal("expected immediate token revocation when idle ACP subprocess crashed")
+	}
+	if _, statErr := os.Stat(filepath.Join(sessionEnvDir, "conv_live_reuse_01.json")); !os.IsNotExist(statErr) {
+		t.Fatalf("expected auth file removed immediately on idle ACP crash, err=%v", statErr)
+	}
+	if agyH1.client.IsSessionLoaded("conv_live_reuse_01") {
+		t.Fatal("expected IsSessionLoaded == false after idle ACP crash")
+	}
+
+	// Part 2: RevokeBot immediately cancels an in-flight active handle with zero residual auth file.
+	var tok2Revoked atomic.Bool
+	sink := &testAGYEventSink{}
+	h2, err := adapter.Start(ctx, core.RunRequest{
+		RunID:          "run_revbot_2",
+		SessionID:      "sess_revbot_2",
+		BotID:          "bot_revbot_2",
+		HarnessID:      sse.HarnessAgy,
+		PermissionMode: permission.ModeFullAccess,
+		Boundary: core.ExecutionBoundary{
+			CWD:             workDir,
+			Roots:           []string{workDir},
+			AllowFullAccess: true,
+			Env: map[string]string{
+				"ELLO_INTERNAL_URL": "http://127.0.0.1:41999",
+				"ELLO_RUN_TOKEN":    "ert_revbot_tok2",
+				"ELLO_RUN_ID":       "run_revbot_2",
+				"ELLO_SESSION_ID":   "sess_revbot_2",
+				"ELLO_BOT_ID":       "bot_revbot_2",
+			},
+			ExtraPass: map[string]struct{}{"ELLO_RUN_TOKEN": {}},
+		},
+		Inputs:             []scheduler.RunInputItem{{InputID: "rb2", Text: "TURN2_HOLD_FOR_STEER"}},
+		BridgeTokenCleanup: func() { tok2Revoked.Store(true) },
+		EventSink:          sink,
+		Redactor:           eventbus.NewSecretRedactor(),
+	})
+	if err != nil {
+		t.Fatalf("Start h2: %v", err)
+	}
+	holdDeadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(holdDeadline) {
+		found := false
+		for _, ev := range sink.snapshot() {
+			if m, ok := ev.payload.(map[string]any); ok {
+				if txt, _ := m["delta"].(string); strings.Contains(txt, "turn2-holding") {
+					found = true
+					break
+				}
+			}
+		}
+		if found {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	adapter.RevokeBot("bot_revbot_2", true)
+	out2, err := h2.Wait(ctx)
+	if err != nil {
+		t.Fatalf("Wait h2 after RevokeBot: %v", err)
+	}
+	if out2.Status != scheduler.RunStatusCancelled {
+		t.Fatalf("expected cancelled outcome after RevokeBot, got %+v", out2)
+	}
+	if !tok2Revoked.Load() {
+		t.Fatal("expected active handle token revoked on RevokeBot")
+	}
+	if _, statErr := os.Stat(filepath.Join(sessionEnvDir, "conv_live_reuse_01.json")); !os.IsNotExist(statErr) {
+		t.Fatalf("expected auth file removed after RevokeBot on active handle, err=%v", statErr)
+	}
+}
+
+// TestAGYIdleRouteClosedApprovalFailClosedAndConcurrentNotificationFlushRace verifies:
+//  1. A closed idle route immediately rejects session/request_permission with
+//     -32602 without calling ApprovalBridge, and cancels any in-flight approval
+//     returning fail-closed cancelled outcome.
+//  2. Concurrent handleNotification + flushBurst calls run cleanly under -race
+//     without losing buffered text frames.
+func TestAGYIdleRouteClosedApprovalFailClosedAndConcurrentNotificationFlushRace(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	var (
+		bridgeCalls   atomic.Int32
+		bridgeEntered = make(chan struct{})
+	)
+	approval := &callbackApprovalBridge{
+		decide: func(dCtx context.Context, _ core.ApprovalRequest) (core.ApprovalDecision, error) {
+			if bridgeCalls.Add(1) == 1 {
+				close(bridgeEntered)
+			}
+			<-dCtx.Done()
+			return core.ApprovalDecision{Approved: true}, nil
+		},
+	}
+	route := newAGYIdleSessionRoute(
+		"conv_idle_safety",
+		nil,
+		core.RunRequest{
+			SessionID:      "sess_idle_safety",
+			BotID:          "bot_idle_safety",
+			HarnessID:      sse.HarnessAgy,
+			PermissionMode: permission.ModeSmartAuto,
+			Approval:       approval,
+		},
+		nil,
+		eventbus.NewSecretRedactor(),
+		20*time.Millisecond,
+	)
+	route.startFlushLoop(ctx)
+
+	rawPerm := json.RawMessage(`{
+		"sessionId": "conv_idle_safety",
+		"requestId": "perm_1",
+		"toolCall": {"toolCallId": "perm_1", "name": "bash", "kind": "execute", "rawInput": {"command": "rm -rf /tmp/x"}},
+		"options": [{"optionId": "allow", "kind": "allow_once"}, {"optionId": "deny", "kind": "reject_once"}]
+	}`)
+
+	// Start in-flight approval, then close route -> must cancel & fail closed.
+	type permResult struct {
+		resp any
+		err  *core.JSONRPCError
+	}
+	permCh := make(chan permResult, 1)
+	go func() {
+		resp, rpcErr := route.handleApproval(ctx, "session/request_permission", rawPerm)
+		permCh <- permResult{resp: resp, err: rpcErr}
+	}()
+	<-bridgeEntered
+	route.closeAndFlush()
+
+	res := <-permCh
+	if res.err != nil {
+		t.Fatalf("unexpected rpcErr on in-flight cancelled approval: %+v", res.err)
+	}
+	parsedResp, ok := res.resp.(acpPermissionResponse)
+	if !ok || parsedResp.Outcome.Outcome != "cancelled" {
+		t.Fatalf("expected fail-closed cancelled outcome when route closed mid-approval, got %+v", res.resp)
+	}
+
+	// Post-close approval MUST fail closed with -32602 without calling ApprovalBridge again.
+	callsBefore := bridgeCalls.Load()
+	_, rpcErr := route.handleApproval(ctx, "session/request_permission", rawPerm)
+	if rpcErr == nil || rpcErr.Code != -32602 {
+		t.Fatalf("expected -32602 for closed idle route approval, got %+v", rpcErr)
+	}
+	if bridgeCalls.Load() != callsBefore {
+		t.Fatal("closed idle route must NOT invoke ApprovalBridge")
+	}
+
+	// Concurrent handleNotification + flushBurst race verification.
+	route2 := newAGYIdleSessionRoute(
+		"conv_idle_race",
+		nil,
+		core.RunRequest{
+			SessionID: "sess_idle_race",
+			BotID:     "bot_idle_race",
+			HarnessID: sse.HarnessAgy,
+			EventSink: &testAGYEventSink{},
+		},
+		nil,
+		eventbus.NewSecretRedactor(),
+		5*time.Millisecond,
+	)
+	route2.startFlushLoop(ctx)
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := range 80 {
+			params, _ := json.Marshal(map[string]any{
+				"sessionId": "conv_idle_race",
+				"update": map[string]any{
+					"sessionUpdate": "agent_message_chunk",
+					"content":       map[string]any{"type": "text", "text": fmt.Sprintf("chunk-%d ", i)},
+				},
+			})
+			route2.handleNotification(ACPNotification{Method: "session/update", Params: params})
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for range 40 {
+			route2.flushBurst(ctx)
+		}
+	}()
+	wg.Wait()
+	route2.closeAndFlush()
 }

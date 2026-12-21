@@ -23,6 +23,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bytedance/gopkg/util/gopool"
+
 	"github.com/LunaY77/ello/server/biz/service/harness/core"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
@@ -163,6 +165,7 @@ type ACPClient struct {
 	sessionConfigOpts        map[string][]ACPConfigOption
 	sessionModels            map[string]string
 	onClose                  func(*ACPClient)
+	onCloseOnce              sync.Once
 	nativeSystemPromptAppend bool
 	closed                   bool
 	unhealthy                bool
@@ -225,6 +228,7 @@ func newACPClientWithArgs(
 		sessionModels:     make(map[string]string),
 	}
 	client.rpc = core.NewJSONRPCClient(procCtx, mp, client.dispatchServerRequest, client.dispatchNotification)
+	client.watchTransportExit(procCtx)
 
 	if err := client.initialize(ctx); err != nil {
 		stderr := strings.TrimSpace(client.StderrText())
@@ -276,23 +280,69 @@ func (c *ACPClient) SupportsNativeSystemPromptAppend() bool {
 	return c.nativeSystemPromptAppend
 }
 
-// SetOnClose registers a callback invoked once when Close tears down this client
-// (used by Adapter to revoke per-session auth files and detach idle routes).
+// SetOnClose registers a callback invoked once when Close tears down this
+// client OR when the underlying `agy acp` subprocess exits unexpectedly
+// (used by Adapter to revoke per-session auth files and detach idle routes
+// immediately without waiting for PoolIdleTimeout).
 func (c *ACPClient) SetOnClose(fn func(*ACPClient)) {
 	c.mu.Lock()
 	c.onClose = fn
+	alreadyDead := c.closed || c.unhealthy
 	c.mu.Unlock()
+	if !alreadyDead && c.rpc != nil {
+		select {
+		case <-c.rpc.Done():
+			alreadyDead = true
+		default:
+		}
+	}
+	if alreadyDead {
+		c.fireOnClose()
+	}
+}
+
+func (c *ACPClient) fireOnClose() {
+	c.mu.Lock()
+	fn := c.onClose
+	c.mu.Unlock()
+	if fn == nil {
+		return
+	}
+	c.onCloseOnce.Do(func() {
+		fn(c)
+	})
+}
+
+// watchTransportExit listens for unexpected subprocess / JSON-RPC transport
+// exits on pooled idle or active clients so session credentials and idle
+// routes are revoked immediately instead of lingering until PoolIdleTimeout.
+func (c *ACPClient) watchTransportExit(procCtx context.Context) {
+	gopool.CtxGo(procCtx, func() {
+		<-c.rpc.Done()
+		c.mu.Lock()
+		c.unhealthy = true
+		c.sinks = make(map[string]ACPNotificationHandler)
+		c.approvalHandlers = make(map[string]core.RPCRequestHandler)
+		c.earlyBuffer = make(map[string][]ACPNotification)
+		c.suppressNotify = make(map[string]int)
+		c.loadedSessions = make(map[string]bool)
+		c.sessionConfigOpts = make(map[string][]ACPConfigOption)
+		c.sessionModels = make(map[string]string)
+		c.mu.Unlock()
+		c.fireOnClose()
+	})
 }
 
 // IsSessionLoaded reports whether sessionID has already been created or loaded
-// in this live ACPClient instance so subsequent turns skip duplicate session/load.
+// in this healthy, live ACPClient instance so subsequent turns skip duplicate
+// session/load.
 func (c *ACPClient) IsSessionLoaded(sessionID string) bool {
-	if strings.TrimSpace(sessionID) == "" {
+	if strings.TrimSpace(sessionID) == "" || !c.IsHealthy() {
 		return false
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return !c.closed && c.loadedSessions[sessionID]
+	return !c.closed && !c.unhealthy && c.loadedSessions[sessionID]
 }
 
 // CachedSessionConfigOptions returns a defensive copy of the most recently
@@ -597,7 +647,7 @@ func (c *ACPClient) Close() error {
 		return nil
 	}
 	c.closed = true
-	onClose := c.onClose
+	c.unhealthy = true
 	c.sinks = make(map[string]ACPNotificationHandler)
 	c.approvalHandlers = make(map[string]core.RPCRequestHandler)
 	c.earlyBuffer = make(map[string][]ACPNotification)
@@ -607,9 +657,7 @@ func (c *ACPClient) Close() error {
 	c.sessionModels = make(map[string]string)
 	c.mu.Unlock()
 
-	if onClose != nil {
-		onClose(c)
-	}
+	c.fireOnClose()
 	c.rpc.Close()
 	if c.procCancel != nil {
 		c.procCancel()

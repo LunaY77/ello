@@ -60,16 +60,25 @@ func (h *agyHandle) RetainsBridgeToken() bool {
 // Steer enqueues item for concurrent `session/prompt` delivery on the active
 // AGY ACP session without issuing `session/cancel`. Returns (false, nil) when
 // the ACP session is not yet ready, has already finished its prompt loop, was
-// cancelled, or the underlying ACPClient is unhealthy so RunScheduler degrades
-// cleanly to queuing.
+// cancelled/revoked, or the underlying ACPClient is unhealthy so RunScheduler
+// degrades cleanly to queuing.
+//
+// Token-leakage invariant: token minting, atomic file rotation, and
+// pendingSteers enqueue execute under h.authMu; if Cancel/ForceKill/Revoke or
+// promptFinished races at any point before enqueue commits, the freshly minted
+// token and `<acpSessionId>.json` are immediately rolled back via
+// RevokeByGeneration so zero unrevoked credentials can ever linger.
 func (h *agyHandle) Steer(ctx context.Context, item scheduler.RunInputItem) (bool, error) {
 	h.mu.Lock()
-	if h.cancelled || h.promptFinished || h.acpSessionID == "" || !h.client.IsHealthy() {
+	if h.cancelled || h.revoked || h.promptFinished || h.acpSessionID == "" || !h.client.IsHealthy() {
 		h.mu.Unlock()
 		return false, nil
 	}
 	sid := h.acpSessionID
 	h.mu.Unlock()
+	if h.adapter.isHandleRevoked(h) {
+		return false, nil
+	}
 
 	images := core.ExtractRunInputImages([]scheduler.RunInputItem{item}, h.req.ScratchDir)
 	promptText := strings.TrimSpace(core.RenderRunInputs([]scheduler.RunInputItem{item}))
@@ -84,14 +93,29 @@ func (h *agyHandle) Steer(ctx context.Context, item scheduler.RunInputItem) (boo
 	// appends the steered user turn node so transcript ordering stays intact.
 	h.recorder.FlushPhase(ctx)
 
+	h.authMu.Lock()
+	h.mu.Lock()
+	canSteer := !h.cancelled && !h.revoked && !h.promptFinished && h.acpSessionID == sid && h.client.IsHealthy()
+	h.mu.Unlock()
+	if !canSteer || h.adapter.isHandleRevoked(h) {
+		h.authMu.Unlock()
+		return false, nil
+	}
+
 	// Rotate the per-session bridge auth token atomically on Steer when a
 	// minter is configured so the steered turn runs with a fresh scoped token
 	// and the prior token is immediately revoked.
-	h.rotateSessionAuthOnSteer(ctx, sid)
+	rotatedGen, rotated := h.rotateSessionAuthOnSteer(ctx, sid)
 
 	h.mu.Lock()
-	if h.cancelled || h.promptFinished || h.acpSessionID != sid || !h.client.IsHealthy() {
+	stillValid := !h.cancelled && !h.revoked && !h.promptFinished && h.acpSessionID == sid && h.client.IsHealthy()
+	revokedByAdapter := h.adapter.isHandleRevoked(h)
+	if !stillValid || revokedByAdapter {
 		h.mu.Unlock()
+		if rotated && h.adapter.sessionAuth != nil {
+			h.adapter.sessionAuth.RevokeByGeneration(sid, rotatedGen)
+		}
+		h.authMu.Unlock()
 		return false, nil
 	}
 	h.pendingSteers = append(h.pendingSteers, agySteerPrompt{
@@ -99,6 +123,7 @@ func (h *agyHandle) Steer(ctx context.Context, item scheduler.RunInputItem) (boo
 		images: images,
 	})
 	h.mu.Unlock()
+	h.authMu.Unlock()
 
 	select {
 	case h.steerWakeCh <- struct{}{}:
@@ -107,9 +132,9 @@ func (h *agyHandle) Steer(ctx context.Context, item scheduler.RunInputItem) (boo
 	return true, nil
 }
 
-func (h *agyHandle) rotateSessionAuthOnSteer(ctx context.Context, acpSessionID string) {
+func (h *agyHandle) rotateSessionAuthOnSteer(ctx context.Context, acpSessionID string) (uint64, bool) {
 	if h.adapter.sessionAuth == nil || h.req.MintBridgeAuth == nil || acpSessionID == "" {
-		return
+		return 0, false
 	}
 	env, cleanup, err := h.req.MintBridgeAuth(ctx)
 	if err != nil {
@@ -119,16 +144,27 @@ func (h *agyHandle) rotateSessionAuthOnSteer(ctx context.Context, acpSessionID s
 			"acp_session_id", acpSessionID,
 			"error", err,
 		)
-		return
+		return 0, false
 	}
 	payload, ok := ExtractSessionAuthPayload(env)
 	if !ok {
 		if cleanup != nil {
 			cleanup()
 		}
-		return
+		return 0, false
 	}
-	if pubErr := h.adapter.sessionAuth.Publish(acpSessionID, h.req.SessionID, h.req.BotID, h.client, payload, cleanup); pubErr != nil {
+	// Pre-publish abort if cancel/revoke/finish raced during MintBridgeAuth.
+	h.mu.Lock()
+	abort := h.cancelled || h.revoked || h.promptFinished || h.acpSessionID != acpSessionID || !h.client.IsHealthy()
+	h.mu.Unlock()
+	if abort || h.adapter.isHandleRevoked(h) {
+		if cleanup != nil {
+			cleanup()
+		}
+		return 0, false
+	}
+	gen, pubErr := h.adapter.sessionAuth.Publish(acpSessionID, h.req.SessionID, h.req.BotID, h.client, payload, cleanup)
+	if pubErr != nil {
 		if cleanup != nil {
 			cleanup()
 		}
@@ -138,7 +174,9 @@ func (h *agyHandle) rotateSessionAuthOnSteer(ctx context.Context, acpSessionID s
 			"acp_session_id", acpSessionID,
 			"error", pubErr,
 		)
+		return 0, false
 	}
+	return gen, true
 }
 
 func (h *agyHandle) launchPromptCall(

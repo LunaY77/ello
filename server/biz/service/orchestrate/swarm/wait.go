@@ -138,11 +138,6 @@ func (s *Service) Wait(ctx context.Context, in WaitTaskInput) (*WaitTaskResult, 
 		return nil, err
 	}
 
-	// Fast pre-registration check.
-	if done, matched := evaluateWaitCondition(projectPublicSwarmTaskStatus(taskRow.Status), until); done {
-		return s.buildWaitResultFromRow(ctx, taskRow, until, matched, false, false, "")
-	}
-
 	callerRunID := ""
 	if in.CallerRunID != nil {
 		callerRunID = strings.TrimSpace(*in.CallerRunID)
@@ -150,6 +145,18 @@ func (s *Service) Wait(ctx context.Context, in WaitTaskInput) (*WaitTaskResult, 
 	if callerRunID == "" && s.scheduler != nil && strings.TrimSpace(in.CallerSessionID) != "" {
 		callerRunID = strings.TrimSpace(s.scheduler.ActiveRunID(in.CallerSessionID))
 	}
+
+	// Fast pre-registration check: only exit on awaiting_verification once the
+	// deterministic gate has finished and a pending verification receipt exists
+	// for a task requiring independent review. Also consume any coordinator
+	// wake notification for this active dispatch inline to avoid a double wake.
+	if done, matched, rErr := s.isTaskReadyForWaitCondition(ctx, taskRow, until); rErr != nil {
+		return nil, rErr
+	} else if done {
+		inlineMsgID := s.consumeCoordinatorWakeIfApplicable(ctx, taskRow, in.CallerSessionID, callerRunID, "")
+		return s.buildWaitResultFromRow(ctx, taskRow, until, matched, false, false, inlineMsgID)
+	}
+
 	var runIDPtr *string
 	if callerRunID != "" {
 		rCopy := callerRunID
@@ -179,10 +186,13 @@ func (s *Service) Wait(ctx context.Context, in WaitTaskInput) (*WaitTaskResult, 
 	if err != nil {
 		return nil, err
 	}
-	if done, matched := evaluateWaitCondition(projectPublicSwarmTaskStatus(latestRow.Status), until); done {
+	if done, matched, rErr := s.isTaskReadyForWaitCondition(ctx, latestRow, until); rErr != nil {
+		return nil, rErr
+	} else if done {
 		ev, _ := s.taskWaiters.unregisterAndDrain(waiter)
 		registered = false
-		return s.buildWaitResultFromRow(ctx, latestRow, until, matched, false, false, ev.inlineMessageID)
+		inlineMsgID := s.consumeCoordinatorWakeIfApplicable(ctx, latestRow, in.CallerSessionID, callerRunID, ev.inlineMessageID)
+		return s.buildWaitResultFromRow(ctx, latestRow, until, matched, false, false, inlineMsgID)
 	}
 
 	slotReleased := false
@@ -200,7 +210,7 @@ func (s *Service) Wait(ctx context.Context, in WaitTaskInput) (*WaitTaskResult, 
 	reacquireCount := 0
 	defer func() {
 		if slotReleased && s.scheduler != nil && callerRunID != "" {
-			if rErr := s.scheduler.ReacquireLLMSlot(ctx, callerRunID, taskRow.ID, reacquireCount); rErr != nil &&
+			if rErr := s.scheduler.ReacquireLLMSlot(context.WithoutCancel(ctx), callerRunID, taskRow.ID, reacquireCount); rErr != nil &&
 				!errors.Is(rErr, context.Canceled) && !errors.Is(rErr, context.DeadlineExceeded) {
 				s.logger.Warn("swarm: failed to reacquire LLM slot after swarm wait", "run_id", callerRunID, "task_id", taskRow.ID, "err", rErr)
 			}
@@ -226,9 +236,10 @@ func (s *Service) Wait(ctx context.Context, in WaitTaskInput) (*WaitTaskResult, 
 		if rErr != nil {
 			freshRow = latestRow
 		}
-		if done, matched := evaluateWaitCondition(projectPublicSwarmTaskStatus(freshRow.Status), until); done {
+		if done, matched, cErr := s.isTaskReadyForWaitCondition(ctx, freshRow, until); cErr == nil && done {
 			reacquireCount = 1
-			return s.buildWaitResultFromRow(ctx, freshRow, until, matched, false, false, "")
+			inlineMsgID := s.consumeCoordinatorWakeIfApplicable(ctx, freshRow, in.CallerSessionID, callerRunID, "")
+			return s.buildWaitResultFromRow(ctx, freshRow, until, matched, false, false, inlineMsgID)
 		}
 		return s.buildWaitResultFromRow(ctx, freshRow, until, false, true, false, "")
 	case <-ctx.Done():
@@ -326,4 +337,48 @@ func (s *Service) buildWaitResultFromRow(
 		ReviewCommand:           reviewCmd,
 		InlineConsumedMessageID: inlinePtr,
 	}, nil
+}
+
+// isTaskReadyForWaitCondition verifies whether row genuinely satisfies until.
+// In particular, Submit marks a task `awaiting_verification` BEFORE executing
+// the potentially slow RunDeterministicGate; this guard ensures `Wait` does
+// NOT wake prematurely while the deterministic gate is still running or for
+// tasks that do not require independent review, requiring both
+// `policy.RequireIndependentReview == true` and an already-persisted pending
+// verification receipt for `row.ActiveDispatchID`.
+func (s *Service) isTaskReadyForWaitCondition(
+	ctx context.Context,
+	row *model.SwarmTask,
+	until WaitUntilMode,
+) (done bool, matched bool, err error) {
+	if row == nil {
+		return false, false, nil
+	}
+	status := projectPublicSwarmTaskStatus(row.Status)
+	done, matched = evaluateWaitCondition(status, until)
+	if !done || status != SwarmTaskAwaitingVerification {
+		return done, matched, nil
+	}
+	policy, _, pErr := loadStoredVerificationPolicy(row)
+	if pErr != nil || policy == nil || !policy.RequireIndependentReview {
+		return false, false, nil
+	}
+	if row.ActiveDispatchID == nil || strings.TrimSpace(*row.ActiveDispatchID) == "" {
+		return false, false, nil
+	}
+	vr := s.db.ReaderQuery.VerificationReceipt
+	cnt, qErr := vr.WithContext(ctx).
+		Where(
+			vr.TaskID.Eq(row.ID),
+			vr.DispatchID.Eq(strings.TrimSpace(*row.ActiveDispatchID)),
+			vr.ReviewVerdict.IsNull(),
+		).
+		Count()
+	if qErr != nil {
+		return false, false, qErr
+	}
+	if cnt == 0 {
+		return false, false, nil
+	}
+	return true, matched, nil
 }

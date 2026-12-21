@@ -80,6 +80,10 @@ type Adapter struct {
 	nativePromptSupported     *bool
 	sessionAuth               *ACPSessionAuthManager
 	idleRoutes                *agyIdleRouteManager
+	activeMu                  sync.Mutex
+	activeHandles             map[*agyHandle]struct{}
+	sessionRevGen             map[string]uint64
+	botRevGen                 map[string]uint64
 
 	Breaker *CircuitBreaker
 	Pool    *ACPPool
@@ -134,6 +138,9 @@ func NewAdapter(opts Options) *Adapter {
 		probeCache:                newAgyProbeCache(),
 		sessionAuth:               NewACPSessionAuthManager(opts.SessionEnvDir),
 		idleRoutes:                newAGYIdleRouteManager(),
+		activeHandles:             make(map[*agyHandle]struct{}),
+		sessionRevGen:             make(map[string]uint64),
+		botRevGen:                 make(map[string]uint64),
 		Breaker:                   breaker,
 	}
 
@@ -337,6 +344,7 @@ func (a *Adapter) Start(ctx context.Context, req core.RunRequest) (core.RunHandl
 		steerWakeCh:        make(chan struct{}, 1),
 		done:               make(chan struct{}),
 	}
+	a.registerActiveHandle(h)
 
 	gopool.CtxGo(ctx, func() {
 		h.execute(ctx)
@@ -344,30 +352,116 @@ func (a *Adapter) Start(ctx context.Context, req core.RunRequest) (core.RunHandl
 	return h, nil
 }
 
-// RevokeSession immediately revokes published AGY session bridge credentials,
-// removes `<acpSessionId>.json`, and detaches idle reactive routes for
-// elloSessionID (sending best-effort ACP cancellation when cancelACP is true).
+func (a *Adapter) registerActiveHandle(h *agyHandle) {
+	if a == nil || h == nil {
+		return
+	}
+	a.activeMu.Lock()
+	h.sessionRevGen = a.sessionRevGen[strings.TrimSpace(h.req.SessionID)]
+	h.botRevGen = a.botRevGen[strings.TrimSpace(h.req.BotID)]
+	a.activeHandles[h] = struct{}{}
+	a.activeMu.Unlock()
+}
+
+func (a *Adapter) unregisterActiveHandle(h *agyHandle) {
+	if a == nil || h == nil {
+		return
+	}
+	a.activeMu.Lock()
+	delete(a.activeHandles, h)
+	a.activeMu.Unlock()
+}
+
+func (a *Adapter) isHandleRevoked(h *agyHandle) bool {
+	if a == nil || h == nil {
+		return false
+	}
+	a.activeMu.Lock()
+	defer a.activeMu.Unlock()
+	if sid := strings.TrimSpace(h.req.SessionID); sid != "" && a.sessionRevGen[sid] != h.sessionRevGen {
+		return true
+	}
+	if bid := strings.TrimSpace(h.req.BotID); bid != "" && a.botRevGen[bid] != h.botRevGen {
+		return true
+	}
+	return false
+}
+
+// RevokeSession immediately marks elloSessionID revoked (blocking any in-flight
+// handle from publishing new tokens or mounting idle routes), cancels matching
+// active handles, detaches idle reactive routes, and deletes `<acpSessionId>.json`.
 func (a *Adapter) RevokeSession(elloSessionID string, cancelACP bool) {
 	if a == nil {
 		return
 	}
-	a.idleRoutes.detachBySession(elloSessionID, cancelACP)
-	a.sessionAuth.RevokeBySession(elloSessionID)
+	sid := strings.TrimSpace(elloSessionID)
+	if sid == "" {
+		return
+	}
+	a.activeMu.Lock()
+	a.sessionRevGen[sid]++
+	targets := make([]*agyHandle, 0)
+	for h := range a.activeHandles {
+		if strings.TrimSpace(h.req.SessionID) == sid {
+			targets = append(targets, h)
+		}
+	}
+	a.activeMu.Unlock()
+
+	for _, h := range targets {
+		h.cancelFromRevocation(cancelACP)
+	}
+	a.idleRoutes.detachBySession(sid, cancelACP)
+	a.sessionAuth.RevokeBySession(sid)
 }
 
-// RevokeBot immediately revokes all published AGY session bridge credentials,
-// removes `<acpSessionId>.json`, and detaches idle reactive routes for botID.
+// RevokeBot immediately marks botID revoked, cancels matching active handles,
+// detaches idle reactive routes, and deletes all `<acpSessionId>.json` files
+// belonging to botID.
 func (a *Adapter) RevokeBot(botID string, cancelACP bool) {
 	if a == nil {
 		return
 	}
-	a.idleRoutes.detachByBot(botID, cancelACP)
-	a.sessionAuth.RevokeByBot(botID)
+	bid := strings.TrimSpace(botID)
+	if bid == "" {
+		return
+	}
+	a.activeMu.Lock()
+	a.botRevGen[bid]++
+	targets := make([]*agyHandle, 0)
+	for h := range a.activeHandles {
+		if strings.TrimSpace(h.req.BotID) == bid {
+			targets = append(targets, h)
+		}
+	}
+	a.activeMu.Unlock()
+
+	for _, h := range targets {
+		h.cancelFromRevocation(cancelACP)
+	}
+	a.idleRoutes.detachByBot(bid, cancelACP)
+	a.sessionAuth.RevokeByBot(bid)
 }
 
-// Close shuts down the AGY sign-in manager, idle reactive routes, ACP pool,
-// and revokes all remaining session auth files.
+// Close cancels all active handles, shuts down the AGY sign-in manager, idle
+// reactive routes, ACP pool, and revokes all remaining session auth files.
 func (a *Adapter) Close() error {
+	a.activeMu.Lock()
+	targets := make([]*agyHandle, 0, len(a.activeHandles))
+	for h := range a.activeHandles {
+		if sid := strings.TrimSpace(h.req.SessionID); sid != "" {
+			a.sessionRevGen[sid]++
+		}
+		if bid := strings.TrimSpace(h.req.BotID); bid != "" {
+			a.botRevGen[bid]++
+		}
+		targets = append(targets, h)
+	}
+	a.activeMu.Unlock()
+
+	for _, h := range targets {
+		h.cancelFromRevocation(false)
+	}
 	a.idleRoutes.closeAll()
 	_ = a.SignIn.Close()
 	err := a.Pool.Close()
@@ -490,6 +584,14 @@ type agyHandle struct {
 	contextWindow  int64
 	authPayload    ACPSessionAuthPayload
 	hasSessionAuth bool
+	sessionRevGen  uint64
+	botRevGen      uint64
+
+	// authMu serializes per-handle session auth publication, Steer token
+	// rotation, and revocation/cancellation so a racing Steer or initial
+	// Publish can never resurrect a token or `<acpSessionId>.json` after Cancel
+	// or RevokeSession/RevokeBot.
+	authMu sync.Mutex
 
 	mu                 sync.Mutex
 	acpSessionID       string
@@ -504,6 +606,7 @@ type agyHandle struct {
 	textAfterDenial    bool
 	streamedTextInCall bool
 	cancelled          bool
+	revoked            bool
 	promptFinished     bool
 	pendingSteers      []agySteerPrompt
 	steerWakeCh        chan struct{}
@@ -527,7 +630,9 @@ func (h *agyHandle) Cancel(_ context.Context) error {
 	sid := h.acpSessionID
 	h.mu.Unlock()
 
+	h.authMu.Lock()
 	h.revokeAuthForSession(sid)
+	h.authMu.Unlock()
 	if sid != "" {
 		return h.client.CancelSession(sid)
 	}
@@ -543,9 +648,47 @@ func (h *agyHandle) ForceKill(_ context.Context) error {
 	sid := h.acpSessionID
 	h.mu.Unlock()
 
+	h.authMu.Lock()
 	h.revokeAuthForSession(sid)
+	h.authMu.Unlock()
 	h.client.MarkUnhealthy()
 	return h.client.Close()
+}
+
+// cancelFromRevocation is invoked by Adapter.RevokeSession / RevokeBot / Close
+// to stop an active handle without recursing back into Adapter.RevokeSession.
+func (h *agyHandle) cancelFromRevocation(cancelACP bool) {
+	h.mu.Lock()
+	h.cancelled = true
+	h.revoked = true
+	h.pendingSteers = nil
+	sid := h.acpSessionID
+	h.mu.Unlock()
+
+	h.authMu.Lock()
+	h.revokePendingToken()
+	if sid != "" && h.adapter.sessionAuth != nil {
+		h.adapter.sessionAuth.RevokeByACPSession(sid)
+	}
+	h.authMu.Unlock()
+
+	if cancelACP && sid != "" && h.client != nil && h.client.IsHealthy() {
+		_ = h.client.CancelSession(sid)
+	}
+}
+
+func (h *agyHandle) isRevokedOrCancelled() bool {
+	h.mu.Lock()
+	stop := h.cancelled || h.revoked
+	h.mu.Unlock()
+	if stop {
+		return true
+	}
+	return h.adapter.isHandleRevoked(h)
+}
+
+func (h *agyHandle) canInstallIdleRoute(ctx context.Context) bool {
+	return !h.isCancelled(ctx) && !h.isRevokedOrCancelled() && h.client.IsHealthy()
 }
 
 func (h *agyHandle) revokePendingToken() {
@@ -560,11 +703,12 @@ func (h *agyHandle) revokePendingToken() {
 
 func (h *agyHandle) revokeAuthForSession(acpSessionID string) {
 	h.revokePendingToken()
-	if acpSessionID != "" {
+	if acpSessionID != "" && h.adapter.sessionAuth != nil {
 		h.adapter.sessionAuth.RevokeByACPSession(acpSessionID)
 	}
 	if h.req.SessionID != "" {
-		h.adapter.RevokeSession(h.req.SessionID, false)
+		h.adapter.idleRoutes.detachBySession(h.req.SessionID, false)
+		h.adapter.sessionAuth.RevokeBySession(h.req.SessionID)
 	}
 }
 
@@ -572,21 +716,28 @@ func (h *agyHandle) publishSessionAuth(acpSessionID string) error {
 	if !h.hasSessionAuth || h.adapter.sessionAuth == nil {
 		return nil
 	}
-	h.mu.Lock()
-	if h.cancelled {
-		h.mu.Unlock()
+	h.authMu.Lock()
+	defer h.authMu.Unlock()
+
+	if h.isRevokedOrCancelled() {
 		h.revokePendingToken()
 		return context.Canceled
 	}
+	h.mu.Lock()
 	revokeFn := h.pendingTokenRevoke
 	h.pendingTokenRevoke = nil
 	h.mu.Unlock()
 
-	if err := h.adapter.sessionAuth.Publish(acpSessionID, h.req.SessionID, h.req.BotID, h.client, h.authPayload, revokeFn); err != nil {
+	gen, err := h.adapter.sessionAuth.Publish(acpSessionID, h.req.SessionID, h.req.BotID, h.client, h.authPayload, revokeFn)
+	if err != nil {
 		if revokeFn != nil {
 			revokeFn()
 		}
 		return err
+	}
+	if h.isRevokedOrCancelled() {
+		h.adapter.sessionAuth.RevokeByGeneration(acpSessionID, gen)
+		return context.Canceled
 	}
 	return nil
 }
@@ -605,13 +756,20 @@ func (h *agyHandle) Wait(ctx context.Context) (scheduler.RunOutcome, error) {
 
 func (h *agyHandle) execute(ctx context.Context) {
 	defer close(h.done)
+	defer h.adapter.unregisterActiveHandle(h)
 	defer h.recorder.Discard()
 	defer h.adapter.Pool.Release(h.poolKey, h.client)
+
+	if h.isRevokedOrCancelled() {
+		h.revokePendingToken()
+		h.finishCancelled(ctx, "")
+		return
+	}
 
 	sid, isNewSession, nativePromptInjected, err := h.openOrResumeSession(ctx)
 	if err != nil {
 		h.revokePendingToken()
-		if ctx.Err() != nil && h.client.IsHealthy() {
+		if (ctx.Err() != nil || h.isRevokedOrCancelled()) && h.client.IsHealthy() {
 			h.finishCancelled(ctx, "")
 			return
 		}
@@ -624,7 +782,7 @@ func (h *agyHandle) execute(ctx context.Context) {
 	h.mu.Unlock()
 
 	if authErr := h.publishSessionAuth(sid); authErr != nil {
-		if h.isCancelled(ctx) {
+		if h.isCancelled(ctx) || h.isRevokedOrCancelled() {
 			h.finishCancelled(ctx, sid)
 			return
 		}
@@ -652,32 +810,42 @@ func (h *agyHandle) execute(ctx context.Context) {
 	}
 
 	lastRes, cancelled, promptErr := h.runPromptPipeline(ctx, sid, currentPrompt, images)
-	if cancelled {
+	if cancelled || h.isRevokedOrCancelled() {
+		h.authMu.Lock()
 		h.revokeAuthForSession(sid)
+		h.authMu.Unlock()
 		h.finishCancelled(ctx, sid)
 		return
 	}
 	if promptErr != nil {
+		h.authMu.Lock()
 		h.revokeAuthForSession(sid)
+		h.authMu.Unlock()
 		h.client.MarkUnhealthy()
 		h.finishError(ctx, promptErr)
 		return
 	}
 
 	h.finishSuccess(ctx, sid, lastRes)
-	if h.client.IsHealthy() && !h.isCancelled(ctx) {
-		idleRoute := newAGYIdleSessionRoute(
-			sid,
-			h.client,
-			h.req,
-			h.adapter.journalCoord,
-			h.redactor,
-			h.adapter.idleReactiveFlushDebounce,
-		)
-		h.adapter.idleRoutes.install(ctx, idleRoute)
+	// Always construct a fresh idle route (lazy brand-new ProcessJournalRecorder,
+	// never reusing h.recorder which finishSuccess already flushed) and install
+	// atomically only if the session/bot has not been revoked or cancelled.
+	idleRoute := newAGYIdleSessionRoute(
+		sid,
+		h.client,
+		h.req,
+		h.adapter.journalCoord,
+		h.redactor,
+		h.adapter.idleReactiveFlushDebounce,
+	)
+	if h.adapter.idleRoutes.installIfAllowed(ctx, idleRoute, func() bool {
+		return h.canInstallIdleRoute(ctx)
+	}) {
 		keepIdleRoute = true
 	} else {
+		h.authMu.Lock()
 		h.revokeAuthForSession(sid)
+		h.authMu.Unlock()
 	}
 }
 

@@ -14,13 +14,21 @@ import (
 )
 
 type slotTrackingSwarmScheduler struct {
-	mu          sync.Mutex
-	activeRun   string
-	submissions []ports.RunSubmissionRequest
-	releases    []string
-	reacquires  []string
-	disposition string
-	queueItemID string
+	mu           sync.Mutex
+	activeRun    string
+	submissions  []ports.RunSubmissionRequest
+	releases     []string
+	reacquires   []string
+	cancelledQID []string
+	disposition  string
+	queueItemID  string
+}
+
+func (s *slotTrackingSwarmScheduler) CancelQueueItem(_ context.Context, _ string, queueItemID string) error {
+	s.mu.Lock()
+	s.cancelledQID = append(s.cancelledQID, queueItemID)
+	s.mu.Unlock()
+	return nil
 }
 
 func (s *slotTrackingSwarmScheduler) SubmitMessage(_ context.Context, req ports.RunSubmissionRequest) (ports.RunSubmissionResult, error) {
@@ -336,4 +344,237 @@ func TestSwarmWaitTerminalEarlyExitAndCoordinatorWakeHydration(t *testing.T) {
 	if cw == nil || cw.State != "queued" || cw.QueuedAt == nil || cw.DeliveredAt != nil || cw.MessageID == nil {
 		t.Fatalf("expected hydrated coordinator_wake state=queued with queued_at!=nil delivered_at=nil, got %+v", cw)
 	}
+}
+
+// TestSwarmWaitDoesNotWakePrematurelyDuringDeterministicGate verifies that when
+// a task has temporarily entered `awaiting_verification` BEFORE
+// RunDeterministicGate finishes persisting a verification receipt (or when
+// require_independent_review is false), `Wait` does NOT return early.
+func TestSwarmWaitDoesNotWakePrematurelyDuringDeterministicGate(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	db := openSwarmTestDB(t)
+	coord := seedSwarmActor(t, db, "CoordGate")
+	worker := seedSwarmActor(t, db, "WorkerGate")
+	sched := &slotTrackingSwarmScheduler{}
+	svc, err := swarm.NewSwarmService(db, swarm.WithSwarmScheduler(sched))
+	if err != nil {
+		t.Fatalf("NewSwarmService: %v", err)
+	}
+	defer svc.Close()
+
+	now := db.NowISO()
+	wtDir := t.TempDir()
+	const (
+		projID = "proj_gate_1"
+		wtID   = "wt_gate_1"
+	)
+	if err := db.WriterQuery.Project.WithContext(ctx).Create(&model.Project{
+		ID: projID, Name: "GateProj", RootPath: wtDir, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("seed project: %v", err)
+	}
+	if err := db.WriterQuery.Worktree.WithContext(ctx).Create(&model.Worktree{
+		ID: wtID, ProjectID: projID, Path: wtDir, Branch: "main", CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("seed worktree: %v", err)
+	}
+	wtPtr := wtID
+	spawnRes, err := svc.Spawn(ctx, swarm.SpawnTaskInput{
+		CoordinatorSessionID: coord.SessionID,
+		CoordinatorBotID:     coord.BotID,
+		Spec: swarm.SpawnSpec{
+			To:                 worker.BotID,
+			Title:              "Slow gate task",
+			WorktreeID:         &wtPtr,
+			VerificationPolicy: json.RawMessage(`{"require_clean_git":false,"require_independent_review":true}`),
+		},
+		DispatchRun: true,
+	})
+	if err != nil {
+		t.Fatalf("Spawn: %v", err)
+	}
+	taskID := spawnRes.Task.ID
+	dispID := spawnRes.Dispatch.ID
+
+	// Simulate Submit having updated status='awaiting_verification' while
+	// RunDeterministicGate is still running (no verification_receipt row yet).
+	if _, err := db.WriterQuery.SwarmTask.WithContext(ctx).
+		Where(db.WriterQuery.SwarmTask.ID.Eq(taskID)).
+		UpdateSimple(db.WriterQuery.SwarmTask.Status.Value(string(swarm.SwarmTaskAwaitingVerification))); err != nil {
+		t.Fatalf("set mid-gate status: %v", err)
+	}
+
+	midGateRes, err := svc.Wait(ctx, swarm.WaitTaskInput{
+		TaskID:          taskID,
+		Until:           swarm.WaitUntilActionable,
+		Timeout:         120 * time.Millisecond,
+		CallerSessionID: coord.SessionID,
+		CallerBotID:     coord.BotID,
+	})
+	if err != nil {
+		t.Fatalf("Wait during mid-gate: %v", err)
+	}
+	if !midGateRes.TimedOut || midGateRes.MatchedUntil {
+		t.Fatalf("expected Wait to keep waiting while no verification receipt exists yet, got %+v", midGateRes)
+	}
+
+	// Once a pending receipt for active_dispatch_id is persisted, Wait returns immediately with active_receipt_id & review_command.
+	if err := db.WriterQuery.VerificationReceipt.WithContext(ctx).Create(&model.VerificationReceipt{
+		ID: "vrc_gate_ready_01", TaskID: taskID, DispatchID: dispID,
+		HeadSHA: "abc123", Command: "", ExitCode: 0, VerifiedAt: now,
+	}); err != nil {
+		t.Fatalf("seed receipt: %v", err)
+	}
+	readyRes, err := svc.Wait(ctx, swarm.WaitTaskInput{
+		TaskID:          taskID,
+		Until:           swarm.WaitUntilActionable,
+		Timeout:         2 * time.Second,
+		CallerSessionID: coord.SessionID,
+		CallerBotID:     coord.BotID,
+	})
+	if err != nil {
+		t.Fatalf("Wait after receipt persisted: %v", err)
+	}
+	if readyRes.TimedOut || !readyRes.MatchedUntil || readyRes.ActiveReceiptID == nil || *readyRes.ActiveReceiptID != "vrc_gate_ready_01" {
+		t.Fatalf("expected immediate match with receipt vrc_gate_ready_01, got %+v", readyRes)
+	}
+	if readyRes.ReviewCommand == nil || !strings.Contains(*readyRes.ReviewCommand, "vrc_gate_ready_01") {
+		t.Fatalf("expected non-empty review_command referencing vrc_gate_ready_01, got %+v", readyRes.ReviewCommand)
+	}
+}
+
+// TestSwarmWaitDirectFastPathConsumesCoordinatorWakeAndCancelsQueueItem verifies
+// that when a worker finishes Submit BEFORE the coordinator calls Wait, Wait's
+// direct fast-path consumes ONLY that task's active dispatch coordinator wake,
+// cancels its bound `rq_...` queue item, populates inline_consumed_message_id,
+// and never touches unrelated unread messages on the same session.
+func TestSwarmWaitDirectFastPathConsumesCoordinatorWakeAndCancelsQueueItem(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	db := openSwarmTestDB(t)
+	coord := seedSwarmActor(t, db, "CoordFast")
+	worker := seedSwarmActor(t, db, "WorkerFast")
+
+	now := db.NowISO()
+	wtDir := t.TempDir()
+	const (
+		projID = "proj_fast_1"
+		wtID   = "wt_fast_1"
+		qid    = "rq_fast_wake_01"
+	)
+	if err := db.WriterQuery.Project.WithContext(ctx).Create(&model.Project{
+		ID: projID, Name: "FastProj", RootPath: wtDir, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("seed project: %v", err)
+	}
+	if err := db.WriterQuery.Worktree.WithContext(ctx).Create(&model.Worktree{
+		ID: wtID, ProjectID: projID, Path: wtDir, Branch: "main", CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("seed worktree: %v", err)
+	}
+	if err := db.WriterQuery.RunQueueItem.WithContext(ctx).Create(&model.RunQueueItem{
+		ID: qid, SessionID: coord.SessionID, InputID: "in_fw_1", PayloadJSON: `{"text":"wake"}`,
+		Position: 1, Priority: 90, Status: "queued", TriggerKind: "swarm_critical_wake", CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("seed run_queue_item: %v", err)
+	}
+
+	sched := &slotTrackingSwarmScheduler{
+		disposition: "queued",
+		queueItemID: qid,
+	}
+	svc, err := swarm.NewSwarmService(db, swarm.WithSwarmScheduler(sched))
+	if err != nil {
+		t.Fatalf("NewSwarmService: %v", err)
+	}
+	defer svc.Close()
+
+	wtPtr := wtID
+	spawnRes, err := svc.Spawn(ctx, swarm.SpawnTaskInput{
+		CoordinatorSessionID: coord.SessionID,
+		CoordinatorBotID:     coord.BotID,
+		Spec: swarm.SpawnSpec{
+			To:                 worker.BotID,
+			Title:              "Fast worker task",
+			WorktreeID:         &wtPtr,
+			VerificationPolicy: json.RawMessage(`{"require_clean_git":false,"require_independent_review":true}`),
+		},
+		DispatchRun: true,
+	})
+	if err != nil {
+		t.Fatalf("Spawn: %v", err)
+	}
+	taskID := spawnRes.Task.ID
+	dispID := spawnRes.Dispatch.ID
+	workerSessID := *spawnRes.Task.AssignedSessionID
+
+	// Seed an UNRELATED unread message on coord.SessionID to verify strict dispatch scoping.
+	if err := db.WriterQuery.BotMessage.WithContext(ctx).Create(&model.BotMessage{
+		ID: "bmsg_unrelated_fast_1", SwarmID: spawnRes.Task.SwarmID, FromBotID: worker.BotID,
+		ToBotID: coord.BotID, ToSessionID: &coord.SessionID, Kind: "handoff",
+		PayloadJSON: `{"body":"unrelated"}`, Status: "pending", CreatedAt: now,
+	}); err != nil {
+		t.Fatalf("seed unrelated msg: %v", err)
+	}
+
+	// Worker finishes Submit BEFORE Coordinator calls Wait -> notification queues on qid.
+	handoffJSON, _ := json.Marshal(map[string]any{
+		"schema_version": "1.0",
+		"task_id":        taskID,
+		"dispatch_id":    dispID,
+		"summary":        "Already finished before Wait",
+	})
+	if _, err := svc.Submit(ctx, swarm.SubmitTaskInput{
+		TaskID: taskID, DispatchID: dispID, HandoffPayload: handoffJSON,
+		CallerSessionID: workerSessID, CallerBotID: worker.BotID,
+	}); err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+
+	// Now Coordinator calls Wait -> hits fast pre-registration direct exit!
+	waitRunID := "run_coord_fast_1"
+	fastRes, err := svc.Wait(ctx, swarm.WaitTaskInput{
+		TaskID:          taskID,
+		Until:           swarm.WaitUntilActionable,
+		Timeout:         10 * time.Second,
+		CallerSessionID: coord.SessionID,
+		CallerBotID:     coord.BotID,
+		CallerRunID:     &waitRunID,
+	})
+	if err != nil {
+		t.Fatalf("Wait fast-path: %v", err)
+	}
+	if fastRes.Status != swarm.SwarmTaskAwaitingVerification || !fastRes.MatchedUntil || fastRes.TimedOut {
+		t.Fatalf("unexpected fast-path Wait result: %+v", fastRes)
+	}
+	if fastRes.InlineConsumedMessageID == nil || *fastRes.InlineConsumedMessageID == "" {
+		t.Fatalf("expected fast-path Wait to populate inline_consumed_message_id, got %+v", fastRes)
+	}
+	if *fastRes.InlineConsumedMessageID == "bmsg_unrelated_fast_1" {
+		t.Fatal("fast-path Wait must NEVER consume an unrelated bot_message")
+	}
+
+	consumedMsg, err := db.ReaderQuery.BotMessage.WithContext(ctx).Where(db.ReaderQuery.BotMessage.ID.Eq(*fastRes.InlineConsumedMessageID)).First()
+	if err != nil {
+		t.Fatalf("load consumed notification: %v", err)
+	}
+	if consumedMsg.Status != "consumed" || consumedMsg.ConsumedAt == nil || consumedMsg.DeliveredAt == nil {
+		t.Fatalf("expected coordinator notification marked consumed on fast-path Wait, got %+v", consumedMsg)
+	}
+	unrelatedMsg, err := db.ReaderQuery.BotMessage.WithContext(ctx).Where(db.ReaderQuery.BotMessage.ID.Eq("bmsg_unrelated_fast_1")).First()
+	if err != nil {
+		t.Fatalf("load unrelated msg: %v", err)
+	}
+	if unrelatedMsg.Status != "pending" {
+		t.Fatalf("expected unrelated message to stay pending, got %+v", unrelatedMsg)
+	}
+	sched.mu.Lock()
+	if len(sched.cancelledQID) != 1 || sched.cancelledQID[0] != qid {
+		sched.mu.Unlock()
+		t.Fatalf("expected bound queue item %q cancelled on fast-path inline consume, got %v", qid, sched.cancelledQID)
+	}
+	sched.mu.Unlock()
 }
