@@ -331,7 +331,7 @@ export interface OpenAskTarget {
   comment: WorkItemComment | null;
 }
 
-/** `ItemDetailView` 动态流连续旧提问聚合后的渲染条目。 */
+/** `ItemDetailView` 动态流连续旧提问或连续系统动态聚合后的渲染条目。 */
 export type ActivityTimelineEntry =
   | {
       kind: 'comment';
@@ -347,46 +347,338 @@ export type ActivityTimelineEntry =
       }[];
       hasVoided: boolean;
       latestCreatedAt: string;
+    }
+  | {
+      kind: 'system-event-run';
+      id: string;
+      items: readonly WorkItemComment[];
+      latestCreatedAt: string;
     };
 
+/** 连续纯系统动态超过此阈值时自动折叠早期项，始终保留最新 2 条直显。 */
+export const SYSTEM_EVENT_FOLD_THRESHOLD = 4;
+export const SYSTEM_EVENT_VISIBLE_TAIL_COUNT = 2;
+
+export type SystemEventTone =
+  'positive' | 'warning' | 'danger' | 'accent' | 'neutral';
+
+const ZH_STATUS_TO_EN: Readonly<Record<string, string>> = {
+  已规划: 'Planned',
+  进行中: 'In progress',
+  等待中: 'Waiting',
+  待你处理: 'Needs you',
+  已完成: 'Done',
+  已取消: 'Cancelled',
+};
+
+const ZH_LINK_KIND_TO_EN: Readonly<Record<string, string>> = {
+  PR: 'PR',
+  Issue: 'Issue',
+  会话: 'session',
+  子任务: 'subtask',
+  子任务派发: 'dispatch',
+  浏览器标签: 'browser tab',
+  链接: 'link',
+  资源: 'resource',
+};
+
+const ZH_WATCH_SUMMARY_TO_EN: Readonly<Record<string, string>> = {
+  'CI 检查已通过': 'CI checks passed',
+  'CI 检查失败': 'CI checks failed',
+  'CI 检查已完成': 'CI checks finished',
+  'PR 已合并': 'PR merged',
+  'PR 已关闭': 'PR closed',
+  'PR 出现合并冲突': 'PR has merge conflicts',
+  收到评审通过: 'Review approved',
+  收到评审修改意见: 'Changes requested in review',
+  收到新评审: 'New review submitted',
+  收到新评审评论: 'New review comment',
+  收到新评论: 'New comment',
+  到达等待截止时间: 'Watch deadline reached',
+  监听事件已触发: 'Watch event triggered',
+};
+
 /**
- * 将 `ItemDetailView` 动态流中连续出现的 `superseded` / `voided` 旧提问归并为 `superseded-ask-run`：
- * - `count >= 2` 自动折叠为单行虚线弱化摘要条（根除连续 7 张重复头像卡片刷屏）；
- * - `count === 1` 亦归入单元素段以便渲染为 `28px` 无头像极简灰行。
+ * 将工作项系统动态文案统一本地化，消除中英文串台：
+ * - 中文模式下将历史英文系统动态（重开、问答恢复、取消提问、强制关闭）映射为自然中文；
+ * - 英文模式下将后端中文生命周期动态映射为自然英文，并保留未知自定义文案原样输出。
+ */
+export function localizeSystemCommentBody(
+  rawBody: string,
+  lang: 'zh' | 'en',
+): string {
+  const body = rawBody.trim();
+  if (!body) return '';
+
+  const askCancelEnMatch = /^Ask cancelled(?:\s*\(([^)]*)\))?\.?$/i.exec(body);
+  const forceCloseEnMatch =
+    /^Force-closed work item\s*\(gate override\):\s*(.+)$/i.exec(body);
+
+  if (lang === 'zh') {
+    if (/^Reopened work item to In progress\.?$/i.test(body)) {
+      return '已重新开启为进行中';
+    }
+    if (/^Answered question;\s*moved back to In progress\.?$/i.test(body)) {
+      return '已回答提问，恢复为进行中';
+    }
+    if (/^Dismissed question;\s*moved back to In progress\.?$/i.test(body)) {
+      return '已忽略提问，恢复为进行中';
+    }
+    if (askCancelEnMatch) {
+      const reason = askCancelEnMatch[1]?.trim() ?? '';
+      return !reason || reason === 'cancelled_by_bot'
+        ? '提问已取消'
+        : `提问已取消：${reason}`;
+    }
+    if (forceCloseEnMatch?.[1]) {
+      return `状态变更为 已完成（强制覆盖门禁）：${forceCloseEnMatch[1].trim()}`;
+    }
+    return body;
+  }
+
+  // English localization path for canonical Chinese backend system events
+  if (askCancelEnMatch) {
+    const reason = askCancelEnMatch[1]?.trim() ?? '';
+    return !reason || reason === 'cancelled_by_bot'
+      ? 'Question cancelled'
+      : `Question cancelled: ${reason}`;
+  }
+  if (forceCloseEnMatch?.[1]) {
+    return `Status changed to Done (gate override): ${forceCloseEnMatch[1].trim()}`;
+  }
+  if (body === '已重新开启为进行中') {
+    return 'Reopened work item to In progress';
+  }
+  if (body === '已回答提问，恢复为进行中') {
+    return 'Answered question; moved back to In progress';
+  }
+  if (body === '已忽略提问，恢复为进行中') {
+    return 'Dismissed question; moved back to In progress';
+  }
+  if (body === '提问已取消') {
+    return 'Question cancelled';
+  }
+  const askCancelZhMatch = /^提问已取消：(.+)$/.exec(body);
+  if (askCancelZhMatch?.[1]) {
+    return `Question cancelled: ${askCancelZhMatch[1].trim()}`;
+  }
+  if (body === '主会话已重置，原提问已作废') {
+    return 'Home session reset; pending question voided';
+  }
+  const forceCloseZhMatch = /^状态变更为 已完成（强制覆盖门禁）：(.+)$/.exec(
+    body,
+  );
+  if (forceCloseZhMatch?.[1]) {
+    return `Status changed to Done (gate override): ${forceCloseZhMatch[1].trim()}`;
+  }
+  const statusFromToMatch = /^状态由 (.+?) 变更为 (.+)$/.exec(body);
+  if (statusFromToMatch?.[1] && statusFromToMatch[2]) {
+    const fromEn =
+      ZH_STATUS_TO_EN[statusFromToMatch[1]] ?? statusFromToMatch[1];
+    const toEn = ZH_STATUS_TO_EN[statusFromToMatch[2]] ?? statusFromToMatch[2];
+    return `Status changed from ${fromEn} to ${toEn}`;
+  }
+  const statusToMatch =
+    /^状态变更为 (已规划|进行中|等待中|待你处理|已完成|已取消)(?:：(.+))?$/.exec(
+      body,
+    );
+  if (statusToMatch?.[1]) {
+    const toEn = ZH_STATUS_TO_EN[statusToMatch[1]] ?? statusToMatch[1];
+    const detail = statusToMatch[2]?.trim();
+    return detail
+      ? `Status changed to ${toEn}: ${detail}`
+      : `Status changed to ${toEn}`;
+  }
+  const ownerChangeMatch = /^负责人由 (.+?) 变更为 (.+)$/.exec(body);
+  if (ownerChangeMatch?.[1] && ownerChangeMatch[2]) {
+    return `Owner changed from ${ownerChangeMatch[1]} to ${ownerChangeMatch[2]}`;
+  }
+  const shareAddMatch = /^已共享给 (.+?)（(只读|可写)）$/.exec(body);
+  if (shareAddMatch?.[1] && shareAddMatch[2]) {
+    const level = shareAddMatch[2] === '可写' ? 'write' : 'read';
+    return `Shared with ${shareAddMatch[1]} (${level})`;
+  }
+  const shareRemoveMatch = /^已取消对 (.+?) 的共享$/.exec(body);
+  if (shareRemoveMatch?.[1]) {
+    return `Revoked share from ${shareRemoveMatch[1]}`;
+  }
+  const linkAddMatch = /^已关联 (.+?)：(.+)$/.exec(body);
+  if (linkAddMatch?.[1] && linkAddMatch[2]) {
+    const kindEn = ZH_LINK_KIND_TO_EN[linkAddMatch[1]] ?? linkAddMatch[1];
+    return `Linked ${kindEn}: ${linkAddMatch[2]}`;
+  }
+  const linkRemoveMatch = /^已移除关联：(.+)$/.exec(body);
+  if (linkRemoveMatch?.[1]) {
+    return `Removed link: ${linkRemoveMatch[1]}`;
+  }
+  const swarmSpawnMatch = /^已派发子任务给 (.+?)：(.+)$/.exec(body);
+  if (swarmSpawnMatch?.[1] && swarmSpawnMatch[2]) {
+    return `Dispatched subtask to ${swarmSpawnMatch[1]}: ${swarmSpawnMatch[2]}`;
+  }
+  const swarmSettledMatch = /^子任务(已完成|失败|已取消)（(.+?)）：(.+)$/.exec(
+    body,
+  );
+  if (swarmSettledMatch?.[1] && swarmSettledMatch[2] && swarmSettledMatch[3]) {
+    const outcomeEn =
+      swarmSettledMatch[1] === '已完成'
+        ? 'completed'
+        : swarmSettledMatch[1] === '失败'
+          ? 'failed'
+          : 'cancelled';
+    return `Subtask ${outcomeEn} (${swarmSettledMatch[2]}): ${swarmSettledMatch[3]}`;
+  }
+  const watchStartMatch = /^开始监听 PR (.+)$/.exec(body);
+  if (watchStartMatch?.[1]) {
+    return `Watching PR ${watchStartMatch[1]}`;
+  }
+  const watchCancelMatch = /^已取消监听 PR (.+)$/.exec(body);
+  if (watchCancelMatch?.[1]) {
+    return `Cancelled PR watch ${watchCancelMatch[1]}`;
+  }
+  const watchTriggerMatch = /^PR 监听触发（(.+?)）：(.+)$/.exec(body);
+  if (watchTriggerMatch?.[1] && watchTriggerMatch[2]) {
+    const detail = watchTriggerMatch[2].trim();
+    const mapped = ZH_WATCH_SUMMARY_TO_EN[detail] ?? detail;
+    return `PR watch triggered (${watchTriggerMatch[1]}): ${mapped}`;
+  }
+  return body;
+}
+
+/** 根据系统动态正文推断左侧 6px 语义时间线圆点色调。 */
+export function classifySystemEventTone(rawBody: string): SystemEventTone {
+  const body = rawBody.trim();
+  const lower = body.toLowerCase();
+  if (
+    body.includes('已完成') ||
+    body.includes('CI 检查已通过') ||
+    body.includes('PR 已合并') ||
+    body.includes('评审通过') ||
+    body.includes('已回答提问') ||
+    lower.includes('answered question') ||
+    lower.includes('ci checks passed') ||
+    lower.includes('pr merged')
+  ) {
+    return 'positive';
+  }
+  if (
+    body.includes('失败') ||
+    body.includes('已取消') ||
+    body.includes('已关闭') ||
+    body.includes('合并冲突') ||
+    body.includes('已作废') ||
+    lower.includes('failed') ||
+    lower.includes('cancelled') ||
+    lower.includes('conflict')
+  ) {
+    return 'danger';
+  }
+  if (
+    body.includes('等待中') ||
+    body.includes('截止时间') ||
+    body.includes('已忽略') ||
+    body.includes('修改意见') ||
+    lower.includes('waiting') ||
+    lower.includes('dismissed') ||
+    lower.includes('deadline')
+  ) {
+    return 'warning';
+  }
+  if (
+    body.includes('开始监听') ||
+    body.includes('监听触发') ||
+    body.includes('已派发子任务') ||
+    body.includes('重新开启') ||
+    body.includes('变更为 进行中') ||
+    lower.includes('reopened') ||
+    lower.includes('dispatched subtask') ||
+    lower.includes('watching pr')
+  ) {
+    return 'accent';
+  }
+  return 'neutral';
+}
+
+/**
+ * 将 `ItemDetailView` 动态流中的连续低噪条目归并整理：
+ * - 连续 `superseded` / `voided` 旧提问归并为 `superseded-ask-run`；
+ * - 连续 `> 4` 条纯 `system` 系统动态自动将较早项归并为 `system-event-run` 折叠组，
+ *   始终保留最新 2 条直接展示，确保长周期工作项时间线清爽可读。
  */
 export function groupActivityComments(
   comments: readonly WorkItemComment[],
   answeredIds: ReadonlySet<string>,
 ): ActivityTimelineEntry[] {
   const entries: ActivityTimelineEntry[] = [];
-  let pendingRun: { comment: WorkItemComment; ask: ParsedAskPayload }[] = [];
+  let pendingSupersededRun: {
+    comment: WorkItemComment;
+    ask: ParsedAskPayload;
+  }[] = [];
+  let pendingSystemRun: WorkItemComment[] = [];
 
-  const flushRun = () => {
-    if (pendingRun.length === 0) return;
-    const first = pendingRun[0];
-    const last = pendingRun[pendingRun.length - 1];
+  const flushSupersededRun = () => {
+    if (pendingSupersededRun.length === 0) return;
+    const first = pendingSupersededRun[0];
+    const last = pendingSupersededRun[pendingSupersededRun.length - 1];
     if (first && last) {
       entries.push({
         kind: 'superseded-ask-run',
         id: `superseded-run:${first.comment.id}`,
-        items: pendingRun,
-        hasVoided: pendingRun.some((entry) => entry.ask.state === 'voided'),
+        items: pendingSupersededRun,
+        hasVoided: pendingSupersededRun.some(
+          (entry) => entry.ask.state === 'voided',
+        ),
         latestCreatedAt: last.comment.created_at,
       });
     }
-    pendingRun = [];
+    pendingSupersededRun = [];
+  };
+
+  const flushSystemRun = () => {
+    if (pendingSystemRun.length === 0) return;
+    if (pendingSystemRun.length > SYSTEM_EVENT_FOLD_THRESHOLD) {
+      const splitIdx =
+        pendingSystemRun.length - SYSTEM_EVENT_VISIBLE_TAIL_COUNT;
+      const collapsed = pendingSystemRun.slice(0, splitIdx);
+      const visibleTail = pendingSystemRun.slice(splitIdx);
+      const firstCollapsed = collapsed[0];
+      const lastCollapsed = collapsed[collapsed.length - 1];
+      if (firstCollapsed && lastCollapsed) {
+        entries.push({
+          kind: 'system-event-run',
+          id: `system-run:${firstCollapsed.id}`,
+          items: collapsed,
+          latestCreatedAt: lastCollapsed.created_at,
+        });
+      }
+      for (const tailComment of visibleTail) {
+        entries.push({ kind: 'comment', comment: tailComment, ask: null });
+      }
+    } else {
+      for (const sysComment of pendingSystemRun) {
+        entries.push({ kind: 'comment', comment: sysComment, ask: null });
+      }
+    }
+    pendingSystemRun = [];
   };
 
   for (const comment of comments) {
     const ask = extractCommentAsk(comment, answeredIds);
     if (ask && (ask.state === 'superseded' || ask.state === 'voided')) {
-      pendingRun.push({ comment, ask });
+      flushSystemRun();
+      pendingSupersededRun.push({ comment, ask });
       continue;
     }
-    flushRun();
+    if (comment.author_kind === 'system' && !ask) {
+      flushSupersededRun();
+      pendingSystemRun.push(comment);
+      continue;
+    }
+    flushSupersededRun();
+    flushSystemRun();
     entries.push({ kind: 'comment', comment, ask });
   }
-  flushRun();
+  flushSupersededRun();
+  flushSystemRun();
   return entries;
 }
 

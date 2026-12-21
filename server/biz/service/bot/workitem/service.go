@@ -579,6 +579,8 @@ func (s *Service) updateWorkItemInTx(
 		)
 	}
 	prevStatus := Status(row.Status)
+	prevOwnerBotID := row.OwnerBotID
+	prevWaitingNote := trimmedOptionalStr(row.WaitingNote)
 	// Short-circuit empty updates and idempotent duplicate transitions (such as
 	// setting an already-done item to done) without bumping revision.
 	if !hasEffectiveWorkItemChange(row, in) {
@@ -592,7 +594,8 @@ func (s *Service) updateWorkItemInTx(
 		extraEvents  []dal.OutboxEvent
 		dismissedIDs []string
 	)
-	if in.Status != nil && string(*in.Status) != row.Status {
+	statusChanged := in.Status != nil && string(*in.Status) != row.Status
+	if statusChanged {
 		if err := assertLegalTransition(row, *in.Status, in.Force, in.AllowReopen); err != nil {
 			return nil, "", nil, nil, false, err
 		}
@@ -622,23 +625,6 @@ func (s *Service) updateWorkItemInTx(
 			}
 			extraEvents = append(extraEvents, evs...)
 			dismissedIDs = ids
-		}
-		if isTerminalStatus(prevStatus) && *in.Status == StatusInProgress {
-			cid, cErr := constants.NewPrefixedID(constants.PrefixWorkItemComment)
-			if cErr != nil {
-				return nil, "", nil, nil, false, cErr
-			}
-			if err := tx.WorkItemComment.WithContext(ctx).Create(&model.WorkItemComment{
-				ID:              cid,
-				ItemID:          row.ID,
-				AuthorKind:      string(CommentAuthorSystem),
-				Kind:            string(CommentKindStatusChange),
-				Body:            "Reopened work item to In progress",
-				AttachmentsJSON: "[]",
-				CreatedAt:       now,
-			}); err != nil {
-				return nil, "", nil, nil, false, err
-			}
 		}
 	}
 	if err := ensureForeignRefsInTx(
@@ -689,6 +675,40 @@ func (s *Service) updateWorkItemInTx(
 		return nil, "", nil, nil, false, errno.RevisionConflict.WithMessage(
 			fmt.Sprintf("Concurrent modification on work item %q.", itemID),
 		)
+	}
+
+	// Auto-record system lifecycle events inside the same write transaction:
+	//   - Status transitions emit strictly 1 record (force-done already recorded
+	//     its gate-override status entry inside enforceDoneClosingGatesInTx).
+	//   - Waiting-note updates while staying in waiting record the updated note.
+	//   - Owner reassignments resolve pure Bot names (zero "@" prefix).
+	forceDoneRecorded := statusChanged && Status(row.Status) == StatusDone && in.Force
+	if statusChanged && !forceDoneRecorded {
+		body := FormatStatusTransitionEvent(
+			prevStatus,
+			Status(row.Status),
+			row.WaitingNote,
+			in.CancelReason,
+			in.ForceReason,
+			in.Force,
+		)
+		if cErr := AppendSystemEventInTx(ctx, tx, row.ID, body, now); cErr != nil {
+			return nil, "", nil, nil, false, cErr
+		}
+	} else if !statusChanged && prevStatus == StatusWaiting && in.SetWaitingNote {
+		newWaitingNote := trimmedOptionalStr(row.WaitingNote)
+		if newWaitingNote != prevWaitingNote && newWaitingNote != "" {
+			if cErr := AppendSystemEventInTx(ctx, tx, row.ID, FormatWaitingNoteUpdatedEvent(newWaitingNote), now); cErr != nil {
+				return nil, "", nil, nil, false, cErr
+			}
+		}
+	}
+	if row.OwnerBotID != prevOwnerBotID {
+		prevOwnerName := LookupPureBotNameInTx(ctx, tx, prevOwnerBotID)
+		newOwnerName := LookupPureBotNameInTx(ctx, tx, row.OwnerBotID)
+		if cErr := AppendSystemEventInTx(ctx, tx, row.ID, FormatOwnerChangedEvent(prevOwnerName, newOwnerName), now); cErr != nil {
+			return nil, "", nil, nil, false, cErr
+		}
 	}
 	return row, prevStatus, extraEvents, dismissedIDs, true, nil
 }
@@ -1212,17 +1232,20 @@ func formatUserCommentWakeText(item *model.WorkItem, commentID, body string) str
 	)
 }
 
-// AddLink binds an external resource, session, or inbox card to itemID.
+// AddLink idempotently binds an external resource, session, or inbox card to
+// itemID and records a system timeline entry for non-inbox links when newly added.
 func (s *Service) AddLink(ctx context.Context, itemID string, in CreateLinkInput) (*LinkView, error) {
 	if _, ok := validLinkKinds[in.LinkKind]; !ok {
 		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid link_kind %q.", in.LinkKind))
 	}
-	if strings.TrimSpace(in.TargetRef) == "" {
+	targetRef := strings.TrimSpace(in.TargetRef)
+	if targetRef == "" {
 		return nil, errno.ValidationError.WithMessage("target_ref must not be empty.")
 	}
+	label := strings.TrimSpace(in.Label)
 	inboxID := in.InboxItemID
 	if in.LinkKind == LinkKindInboxItem && inboxID == nil {
-		ref := in.TargetRef
+		ref := targetRef
 		inboxID = &ref
 	}
 	linkID, err := constants.NewPrefixedID(constants.PrefixWorkItemLink)
@@ -1230,6 +1253,7 @@ func (s *Service) AddLink(ctx context.Context, itemID string, in CreateLinkInput
 		return nil, err
 	}
 	now := s.db.NowISO()
+	var saved *model.WorkItemLink
 	if err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
 		item, err := loadWorkItemOr404InTx(ctx, tx, itemID)
 		if err != nil {
@@ -1243,23 +1267,52 @@ func (s *Service) AddLink(ctx context.Context, itemID string, in CreateLinkInput
 				return nil, err
 			}
 		}
-		if err := tx.WorkItemLink.WithContext(ctx).Create(&model.WorkItemLink{
-			ID: linkID, ItemID: itemID, LinkKind: string(in.LinkKind),
-			TargetRef: in.TargetRef, InboxItemID: inboxID, Label: in.Label, CreatedAt: now,
-		}); err != nil {
+		existingLinks, err := tx.WorkItemLink.WithContext(ctx).
+			Where(tx.WorkItemLink.ItemID.Eq(itemID), tx.WorkItemLink.LinkKind.Eq(string(in.LinkKind))).
+			Find()
+		if err != nil {
 			return nil, err
+		}
+		for _, cand := range existingLinks {
+			if linkTargetMatches(in.LinkKind, cand.TargetRef, targetRef) {
+				saved = cand
+				return nil, nil
+			}
+		}
+		created := &model.WorkItemLink{
+			ID: linkID, ItemID: itemID, LinkKind: string(in.LinkKind),
+			TargetRef: targetRef, InboxItemID: inboxID, Label: label, CreatedAt: now,
+		}
+		if err := tx.WorkItemLink.WithContext(ctx).Create(created); err != nil {
+			return nil, err
+		}
+		saved = created
+		if in.LinkKind != LinkKindInboxItem {
+			if cErr := AppendSystemEventInTx(ctx, tx, itemID, FormatLinkAddedEvent(in.LinkKind, label, targetRef), now); cErr != nil {
+				return nil, cErr
+			}
 		}
 		return touchWorkItemInTx(ctx, tx, item, now)
 	}); err != nil {
 		return nil, err
 	}
 	return &LinkView{
-		ID: linkID, ItemID: itemID, LinkKind: in.LinkKind,
-		TargetRef: in.TargetRef, InboxItemID: inboxID, Label: in.Label, CreatedAt: now,
+		ID: saved.ID, ItemID: saved.ItemID, LinkKind: LinkKind(saved.LinkKind),
+		TargetRef: saved.TargetRef, InboxItemID: saved.InboxItemID, Label: saved.Label, CreatedAt: saved.CreatedAt,
 	}, nil
 }
 
-// DeleteLink unbinds a resource link from itemID.
+func linkTargetMatches(kind LinkKind, existingRef, candidateRef string) bool {
+	a := strings.TrimSpace(existingRef)
+	b := strings.TrimSpace(candidateRef)
+	if kind == LinkKindGitHubPR || kind == LinkKindGitHubIssue {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
+}
+
+// DeleteLink unbinds a resource link from itemID and records a system timeline
+// entry when a non-inbox link is removed.
 func (s *Service) DeleteLink(ctx context.Context, itemID, linkID string) error {
 	now := s.db.NowISO()
 	return s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
@@ -1277,8 +1330,164 @@ func (s *Service) DeleteLink(ctx context.Context, itemID, linkID string) error {
 		if _, err := tx.WorkItemLink.WithContext(ctx).Where(tx.WorkItemLink.ID.Eq(linkID)).Delete(); err != nil {
 			return nil, err
 		}
+		if LinkKind(link.LinkKind) != LinkKindInboxItem {
+			if cErr := AppendSystemEventInTx(
+				ctx,
+				tx,
+				itemID,
+				FormatLinkRemovedEvent(LinkKind(link.LinkKind), link.Label, link.TargetRef),
+				now,
+			); cErr != nil {
+				return nil, cErr
+			}
+		}
 		return touchWorkItemInTx(ctx, tx, item, now)
 	})
+}
+
+// ShareWorkItem grants or updates explicit read/write visibility for
+// targetBotRef on itemID. Idempotent re-shares with the same access level are
+// no-ops and do not emit duplicate system timeline entries.
+func (s *Service) ShareWorkItem(
+	ctx context.Context,
+	itemID, targetBotRef string,
+	accessLevel ShareAccessLevel,
+	grantedByBotID *string,
+) (*ShareView, error) {
+	if accessLevel == "" {
+		accessLevel = ShareAccessRead
+	}
+	if accessLevel != ShareAccessRead && accessLevel != ShareAccessWrite {
+		return nil, errno.ValidationError.WithMessage(
+			fmt.Sprintf("Invalid share access_level %q (allowed: read, write).", accessLevel),
+		)
+	}
+	targetBotID, err := s.ResolveOwnerBotID(ctx, targetBotRef)
+	if err != nil {
+		return nil, err
+	}
+	targetBotRow, err := s.db.ReaderQuery.Bot.WithContext(ctx).
+		Select(s.db.ReaderQuery.Bot.ID, s.db.ReaderQuery.Bot.Name).
+		Where(s.db.ReaderQuery.Bot.ID.Eq(targetBotID)).
+		First()
+	if err != nil {
+		return nil, err
+	}
+	pureTargetName := cleanPureBotDisplayName(targetBotRow.Name)
+	if pureTargetName == "" {
+		pureTargetName = targetBotID
+	}
+
+	now := s.db.NowISO()
+	var (
+		effectiveGrantedBy = grantedByBotID
+		effectiveCreatedAt = now
+	)
+	if err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		item, lErr := loadWorkItemOr404InTx(ctx, tx, itemID)
+		if lErr != nil {
+			return nil, lErr
+		}
+		sh := tx.WorkItemShare
+		existing, findErr := sh.WithContext(ctx).
+			Where(sh.ItemID.Eq(itemID), sh.BotID.Eq(targetBotID)).
+			First()
+		switch {
+		case findErr == nil && existing != nil:
+			if existing.AccessLevel == string(accessLevel) {
+				effectiveGrantedBy = existing.GrantedByBotID
+				effectiveCreatedAt = existing.CreatedAt
+				return nil, nil
+			}
+			if _, uErr := sh.WithContext(ctx).
+				Where(sh.ItemID.Eq(itemID), sh.BotID.Eq(targetBotID)).
+				UpdateSimple(
+					sh.AccessLevel.Value(string(accessLevel)),
+					nullableStringAssign(sh.GrantedByBotID, grantedByBotID),
+					sh.CreatedAt.Value(now),
+				); uErr != nil {
+				return nil, uErr
+			}
+		case errors.Is(findErr, gorm.ErrRecordNotFound):
+			if cErr := sh.WithContext(ctx).Create(&model.WorkItemShare{
+				ItemID:         itemID,
+				BotID:          targetBotID,
+				AccessLevel:    string(accessLevel),
+				GrantedByBotID: grantedByBotID,
+				CreatedAt:      now,
+			}); cErr != nil {
+				return nil, cErr
+			}
+		default:
+			return nil, findErr
+		}
+		if cErr := AppendSystemEventInTx(ctx, tx, itemID, FormatShareAddedEvent(pureTargetName, accessLevel), now); cErr != nil {
+			return nil, cErr
+		}
+		return touchWorkItemInTx(ctx, tx, item, now)
+	}); err != nil {
+		return nil, err
+	}
+	return &ShareView{
+		ItemID:         itemID,
+		BotID:          targetBotID,
+		BotName:        pureTargetName,
+		AccessLevel:    accessLevel,
+		GrantedByBotID: effectiveGrantedBy,
+		CreatedAt:      effectiveCreatedAt,
+	}, nil
+}
+
+// UnshareWorkItem revokes targetBotRef's share grant on itemID and records a
+// system timeline entry when an existing share is actually removed.
+func (s *Service) UnshareWorkItem(
+	ctx context.Context,
+	itemID, targetBotRef string,
+) (resolvedBotID string, unshared bool, err error) {
+	cleanTarget := strings.TrimSpace(targetBotRef)
+	if cleanTarget == "" {
+		return "", false, errno.ValidationError.WithMessage("bot_id must not be empty.")
+	}
+	targetID := cleanTarget
+	if resolved, rErr := s.ResolveOwnerBotID(ctx, cleanTarget); rErr == nil {
+		targetID = resolved
+	} else {
+		// Allow revoking a share referencing an archived Bot ID directly.
+		var cnt int64
+		if cErr := s.db.ReaderDB.WithContext(ctx).Model(&model.WorkItemShare{}).
+			Where("item_id = ? AND bot_id = ?", itemID, cleanTarget).Count(&cnt).Error; cErr != nil {
+			return "", false, cErr
+		}
+		if cnt == 0 {
+			return "", false, rErr
+		}
+	}
+	now := s.db.NowISO()
+	if err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		item, lErr := loadWorkItemOr404InTx(ctx, tx, itemID)
+		if lErr != nil {
+			return nil, lErr
+		}
+		sh := tx.WorkItemShare
+		res, dErr := sh.WithContext(ctx).
+			Where(sh.ItemID.Eq(itemID), sh.BotID.Eq(targetID)).
+			Delete()
+		if dErr != nil {
+			return nil, dErr
+		}
+		if res.RowsAffected == 0 {
+			return nil, nil
+		}
+		unshared = true
+		pureName := LookupPureBotNameInTx(ctx, tx, targetID)
+		if cErr := AppendSystemEventInTx(ctx, tx, itemID, FormatShareRemovedEvent(pureName), now); cErr != nil {
+			return nil, cErr
+		}
+		return touchWorkItemInTx(ctx, tx, item, now)
+	}); err != nil {
+		return "", false, err
+	}
+	return targetID, unshared, nil
 }
 
 // AddDependency adds a directed dependency edge with bounded BFS cycle detection.

@@ -415,3 +415,134 @@ func TestDescribeOnceWaitActivityTarget(t *testing.T) {
 		})
 	}
 }
+
+func TestOnceWaitTriggerAndExpiryRecordWorkItemTimelineEvents(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+
+	cfg := DefaultConfig()
+	cfg.Server.Addr = "127.0.0.1:0"
+	cfg.Database.Path = filepath.Join(tmp, "once_wait_wi.db")
+
+	rt, err := New(ctx, Options{
+		Config:       cfg,
+		DataDir:      tmp,
+		InternalAddr: "127.0.0.1:0",
+		RefusePublic: true,
+	})
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+	t.Cleanup(func() { _ = rt.Shutdown(context.Background()) })
+
+	leadBot, err := rt.domains.botSvc.Create(ctx, botsvc.CreateBotInput{
+		Name:             "WatchTimelineBot",
+		Role:             "Lead",
+		DefaultHarnessID: "native",
+	})
+	if err != nil || leadBot.HomeSessionID == nil {
+		t.Fatalf("create bot: %v", err)
+	}
+	leadSID := *leadBot.HomeSessionID
+	if _, err := rt.Sessions.Journal().InitSession(ctx, leadSID, "", "native", "", nil, nil); err != nil {
+		t.Fatalf("InitSession: %v", err)
+	}
+
+	item, err := rt.domains.workItemSvc.CreateItem(ctx, workitem.CreateInput{
+		OwnerBotID: leadBot.ID,
+		SessionID:  &leadSID,
+		Title:      "PR 监听生命周期回写验证",
+		Status:     workitem.StatusInProgress,
+	})
+	if err != nil {
+		t.Fatalf("CreateItem: %v", err)
+	}
+
+	// 1. Event-triggered watch-pr (auto-resolved to the unique active item).
+	wFire, err := rt.GitHub.WatchPR(ctx, github.WatchPRInput{
+		Subject:        "LunaY77/ello#369",
+		BotID:          leadBot.ID,
+		SessionID:      &leadSID,
+		TimeoutSeconds: 3600,
+		FixAttempt:     1,
+		MaxFix:         2,
+	})
+	if err != nil || wFire.WorkItemID == nil || *wFire.WorkItemID != item.ID {
+		t.Fatalf("WatchPR fire: %+v err=%v", wFire, err)
+	}
+	evPayload, _ := json.Marshal(github.NormalizedEvent{
+		EventType: "github.ci_passed",
+		Host:      "github.com",
+		Owner:     "LunaY77",
+		Repo:      "ello",
+		Number:    369,
+		Subject:   "LunaY77/ello#369",
+	})
+	if _, err := rt.Workflows.OnceWaits().DispatchEvent(ctx, "github.ci_passed", evPayload); err != nil {
+		t.Fatalf("OnceWaits.DispatchEvent: %v", err)
+	}
+
+	// 2. Deadline-expired watch-pr with explicit WorkItemID.
+	if _, err := rt.GitHub.WatchPR(ctx, github.WatchPRInput{
+		Subject:        "LunaY77/ello#370",
+		BotID:          leadBot.ID,
+		SessionID:      &leadSID,
+		WorkItemID:     &item.ID,
+		TimeoutSeconds: 60,
+		FixAttempt:     1,
+		MaxFix:         2,
+	}); err != nil {
+		t.Fatalf("WatchPR expire: %v", err)
+	}
+	if _, err := rt.Workflows.OnceWaits().SweepExpired(ctx, rt.DB.Now().Add(2*time.Minute)); err != nil {
+		t.Fatalf("SweepExpired: %v", err)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	var bodies []string
+	for time.Now().Before(deadline) {
+		detail, gErr := rt.domains.workItemSvc.GetItem(ctx, item.ID)
+		if gErr == nil {
+			bodies = nil
+			for _, c := range detail.Comments {
+				if c.AuthorKind == workitem.CommentAuthorSystem {
+					bodies = append(bodies, c.Body)
+				}
+			}
+			var hasFired, hasExpired bool
+			for _, b := range bodies {
+				if b == "PR 监听触发（LunaY77/ello#369）：CI 检查已通过" {
+					hasFired = true
+				}
+				if b == "PR 监听触发（LunaY77/ello#370）：到达等待截止时间" {
+					hasExpired = true
+				}
+			}
+			if hasFired && hasExpired {
+				break
+			}
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	required := []string{
+		"开始监听 PR LunaY77/ello#369",
+		"开始监听 PR LunaY77/ello#370",
+		"PR 监听触发（LunaY77/ello#369）：CI 检查已通过",
+		"PR 监听触发（LunaY77/ello#370）：到达等待截止时间",
+	}
+	for _, want := range required {
+		found := false
+		for _, got := range bodies {
+			if got == want {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("missing expected work item system comment %q in %#v", want, bodies)
+		}
+	}
+}

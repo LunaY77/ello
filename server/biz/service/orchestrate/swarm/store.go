@@ -15,6 +15,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/dal/query"
+	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/ports"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/routing"
 	"github.com/LunaY77/ello/server/pkg/constants"
@@ -190,7 +191,7 @@ func (s *Service) persistSpawnedTask(ctx context.Context, p spawnPersistParams) 
 
 		events := make([]dal.OutboxEvent, 0, 4)
 		if p.workItemID != nil {
-			wiEv, ok, wiErr := syncLinkedWorkItemInTx(ctx, tx, *p.workItemID, taskID, p.assignedBotID, p.coordinatorBotID, now)
+			wiEv, ok, wiErr := syncLinkedWorkItemInTx(ctx, tx, *p.workItemID, taskID, p.title, p.assignedBotID, p.coordinatorBotID, now)
 			if wiErr != nil {
 				return nil, wiErr
 			}
@@ -236,17 +237,23 @@ func (s *Service) persistSpawnedTask(ctx context.Context, p spawnPersistParams) 
 			leaseMode = "shared_readonly"
 		}
 		if leaseErr := s.worktrees.AcquireLease(ctx, *p.worktreeID, dispID, p.assignedSID, leaseMode); leaseErr != nil {
-			s.compensateFailedSpawnLease(ctx, taskID, dispID, p.swarmID, p.assignedBotID, p.assignedSID)
+			s.compensateFailedSpawnLease(ctx, taskID, dispID, p.swarmID, p.assignedBotID, p.assignedSID, p.workItemID, p.title)
 			return nil, nil, nil, leaseErr
 		}
 	}
 	return taskRow, dispatchRow, msgRow, nil
 }
 
-// compensateFailedSpawnLease marks a newly spawned task and dispatch cancelled
-// and removes its SQLite worktree lease if external WorktreePort.AcquireLease
-// fails after the initial transaction committed.
-func (s *Service) compensateFailedSpawnLease(ctx context.Context, taskID, dispID, swarmID, botID, sessionID string) {
+// compensateFailedSpawnLease marks a newly spawned task and dispatch cancelled,
+// removes its SQLite worktree lease, and records a cancelled subtask system
+// entry on any linked work item if external WorktreePort.AcquireLease fails
+// after the initial transaction committed.
+func (s *Service) compensateFailedSpawnLease(
+	ctx context.Context,
+	taskID, dispID, swarmID, botID, sessionID string,
+	workItemID *string,
+	taskTitle string,
+) {
 	compCtx := context.WithoutCancel(ctx)
 	now := s.db.NowISO()
 	if err := s.db.WriteTx(compCtx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
@@ -274,7 +281,7 @@ func (s *Service) compensateFailedSpawnLease(ctx context.Context, taskID, dispID
 		}
 		rev := int64(2)
 		scope := map[string]string{"swarm_id": swarmID, "bot_id": botID, "session_id": sessionID}
-		return []dal.OutboxEvent{
+		events := []dal.OutboxEvent{
 			{
 				Entity:   "swarm_task",
 				Action:   dal.ChangeActionUpdated,
@@ -290,7 +297,17 @@ func (s *Service) compensateFailedSpawnLease(ctx context.Context, taskID, dispID
 				Scope:    scope,
 				Patch:    swarmDispatchPatch{TaskID: taskID, Status: string(SwarmDispatchCancelled)},
 			},
-		}, nil
+		}
+		if workItemID != nil && strings.TrimSpace(*workItemID) != "" {
+			targetName := workitem.LookupPureBotNameInTx(compCtx, tx, botID)
+			body := workitem.FormatSwarmTaskSettledEvent(string(SwarmTaskCancelled), targetName, taskTitle)
+			if wiEvs, wiErr := workitem.RecordSystemEventInTx(compCtx, tx, *workItemID, body, now); wiErr != nil {
+				return nil, wiErr
+			} else {
+				events = append(events, wiEvs...)
+			}
+		}
+		return events, nil
 	}); err != nil {
 		s.logger.Error("swarm: failed to compensate task after worktree lease failure",
 			"task_id", taskID, "dispatch_id", dispID, "err", err)
@@ -582,7 +599,20 @@ func (s *Service) fencedUpdateTask(ctx context.Context, p fencedUpdateParams) (f
 			}
 		}
 
-		events := make([]dal.OutboxEvent, 0, 4)
+		events := make([]dal.OutboxEvent, 0, 5)
+		if isTerminalSwarmTaskStatus(p.newStatus) && task.WorkItemID != nil && strings.TrimSpace(*task.WorkItemID) != "" {
+			targetBotID := disp.BotID
+			if task.AssignedBotID != nil && strings.TrimSpace(*task.AssignedBotID) != "" {
+				targetBotID = *task.AssignedBotID
+			}
+			targetName := workitem.LookupPureBotNameInTx(ctx, tx, targetBotID)
+			body := workitem.FormatSwarmTaskSettledEvent(string(p.newStatus), targetName, task.Title)
+			wiEvs, wiErr := workitem.RecordSystemEventInTx(ctx, tx, *task.WorkItemID, body, now)
+			if wiErr != nil {
+				return nil, wiErr
+			}
+			events = append(events, wiEvs...)
+		}
 		promoted := []string{}
 		if p.newStatus == SwarmTaskCompleted {
 			promIDs, promEvents, pErr := promoteReadyTasksInTx(ctx, tx, task.SwarmID, now)
@@ -1068,53 +1098,66 @@ func (s *Service) claimPromotedReadyTask(ctx context.Context, taskID string) (*m
 	return claimedTask, activeDisp, taskMsgID, claimed, err
 }
 
-// syncLinkedWorkItemInTx links a newly spawned Swarm task to workItemID.
+// syncLinkedWorkItemInTx links a newly spawned Swarm task to workItemID and
+// records a single dispatch system timeline entry on the work item.
 //
 // Permission & audit invariant:
 //   - When assignedBotID differs from item.OwnerBotID, ownership stays with the
-//     owner and an idempotent read-only work_item_shares row is granted to
-//     assignedBotID (never downgrading an existing write grant) so the assigned
-//     Bot can read the item via `ello items show` even after task completion or
-//     reassignment while unauthorized writes remain strictly forbidden.
+//     owner and an idempotent read-only work_item_shares row is granted silently
+//     to assignedBotID (never downgrading an existing write grant) so the
+//     timeline records only the single subtask dispatch entry without extra
+//     share noise.
 //   - Only self-assigned tasks (assignedBotID == item.OwnerBotID) bind the
 //     forward work_items.swarm_task_id column if unset.
 func syncLinkedWorkItemInTx(
 	ctx context.Context,
 	tx *query.Query,
-	workItemID, taskID, assignedBotID, originBotID string,
+	workItemID, taskID, taskTitle, assignedBotID, originBotID string,
 	now string,
 ) (dal.OutboxEvent, bool, error) {
 	item, err := tx.WorkItem.WithContext(ctx).Where(tx.WorkItem.ID.Eq(workItemID)).First()
 	if err != nil {
 		return dal.OutboxEvent{}, false, err
 	}
+	targetBotName := workitem.LookupPureBotNameInTx(ctx, tx, assignedBotID)
+	spawnBody := workitem.FormatSwarmTaskSpawnedEvent(targetBotName, taskTitle)
+	if cErr := workitem.AppendSystemEventInTx(ctx, tx, item.ID, spawnBody, now); cErr != nil {
+		return dal.OutboxEvent{}, false, cErr
+	}
+
+	nextRev := item.Revision + 1
+	patch := linkedWorkItemSyncPatch{
+		Status: item.Status,
+		Title:  item.Title,
+	}
+	assigns := []field.AssignExpr{
+		tx.WorkItem.Revision.Value(nextRev),
+		tx.WorkItem.UpdatedAt.Value(now),
+	}
 	if assignedBotID != item.OwnerBotID {
 		if sErr := ensureWorkItemReadShareInTx(ctx, tx, item, assignedBotID, originBotID, now); sErr != nil {
 			return dal.OutboxEvent{}, false, sErr
 		}
-		return dal.OutboxEvent{}, false, nil
+	} else if item.SwarmTaskID == nil {
+		assigns = append(assigns, tx.WorkItem.SwarmTaskID.Value(taskID))
+		patch.SwarmTaskID = &taskID
 	}
-	if item.SwarmTaskID != nil {
-		return dal.OutboxEvent{}, false, nil
-	}
-	patch := linkedWorkItemSyncPatch{
-		Status:      item.Status,
-		Title:       item.Title,
-		SwarmTaskID: &taskID,
-	}
-	if _, err := tx.WorkItem.WithContext(ctx).Where(tx.WorkItem.ID.Eq(item.ID)).UpdateSimple(
-		tx.WorkItem.SwarmTaskID.Value(taskID),
-		tx.WorkItem.UpdatedAt.Value(now),
-	); err != nil {
+	if _, err := tx.WorkItem.WithContext(ctx).Where(tx.WorkItem.ID.Eq(item.ID)).UpdateSimple(assigns...); err != nil {
 		return dal.OutboxEvent{}, false, err
 	}
-	rev := item.Revision
+	scope := map[string]string{"bot_id": item.OwnerBotID, "item_id": item.ID}
+	if item.ProjectID != nil {
+		scope["project_id"] = *item.ProjectID
+	}
+	if item.SessionID != nil {
+		scope["session_id"] = *item.SessionID
+	}
 	return dal.OutboxEvent{
 		Entity:   "work_item",
 		Action:   dal.ChangeActionUpdated,
 		EntityID: item.ID,
-		Scope:    map[string]string{"bot_id": item.OwnerBotID, "item_id": item.ID},
-		Revision: &rev,
+		Scope:    scope,
+		Revision: &nextRev,
 		Patch:    patch,
 	}, true, nil
 }

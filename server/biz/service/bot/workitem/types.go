@@ -326,6 +326,7 @@ type UpdateInput struct {
 	SwarmTaskID      *string
 	Force            bool
 	ForceReason      *string
+	CancelReason     *string
 	AllowReopen      bool
 	Waiters          *inbox.AskWaiterRegistry
 }

@@ -610,4 +610,118 @@ describe('ItemDetailView unified Needs you & timeline interactions', () => {
       }),
     ).toBeInTheDocument();
   });
+
+  it('renders borderless wrapped system timeline rows, localizes historical English entries to natural Chinese, and folds >4 consecutive system events with expandable toggle', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const item = makeDetailWorkItem({
+      id: 'witem_sys_369',
+      status: 'in_progress',
+      pending_inbox_count: 0,
+      pending_inbox_ids: [],
+    });
+
+    const systemComments: WorkItemCommentView[] = [
+      {
+        id: 'wicmt_sys_1',
+        item_id: item.id,
+        author_kind: 'system',
+        kind: 'status_change',
+        body: 'Reopened work item to In progress',
+        created_at: '2026-12-21T01:01:00.000Z',
+      },
+      {
+        id: 'wicmt_sys_2',
+        item_id: item.id,
+        author_kind: 'system',
+        kind: 'status_change',
+        body: 'Answered question; moved back to In progress',
+        created_at: '2026-12-21T01:02:00.000Z',
+      },
+      {
+        id: 'wicmt_sys_3',
+        item_id: item.id,
+        author_kind: 'system',
+        kind: 'status_change',
+        body: 'Dismissed question; moved back to In progress',
+        created_at: '2026-12-21T01:03:00.000Z',
+      },
+      {
+        id: 'wicmt_sys_4',
+        item_id: item.id,
+        author_kind: 'system',
+        kind: 'status_change',
+        body: 'Ask cancelled (cancelled_by_bot).',
+        created_at: '2026-12-21T01:04:00.000Z',
+      },
+      {
+        id: 'wicmt_sys_5',
+        item_id: item.id,
+        author_kind: 'system',
+        kind: 'status_change',
+        body: '状态变更为 等待中：等待 CI 流水线与独立盲审结果全部返回后再继续收尾',
+        created_at: '2026-12-21T01:05:00.000Z',
+      },
+      {
+        id: 'wicmt_sys_6',
+        item_id: item.id,
+        author_kind: 'system',
+        kind: 'status_change',
+        body: 'PR 监听触发（LunaY77/ello#369）：CI 检查已通过',
+        created_at: '2026-12-21T01:06:00.000Z',
+      },
+    ];
+    backend.setWorkItems([item], { comments: { [item.id]: systemComments } });
+
+    renderWithProviders(
+      <ItemDetailView
+        item={item}
+        canStepPrev={false}
+        canStepNext={false}
+        onBack={vi.fn()}
+        onStepPrev={vi.fn()}
+        onStepNext={vi.fn()}
+      />,
+      { shell: createTestShell(backend) },
+    );
+
+    // 1. Consecutive 6 system events fold the earlier 4 into a toggle and always show the latest 2 directly.
+    const toggleBtn = await screen.findByTestId('item-system-event-run-toggle');
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'false');
+    expect(toggleBtn).toHaveTextContent('4 条早期系统动态');
+
+    const tail5 = await screen.findByTestId('system-event-row-wicmt_sys_5');
+    const tail6 = await screen.findByTestId('system-event-row-wicmt_sys_6');
+    expect(tail5).toHaveTextContent(
+      '状态变更为 等待中：等待 CI 流水线与独立盲审结果全部返回后再继续收尾',
+    );
+    expect(tail6).toHaveTextContent(
+      'PR 监听触发（LunaY77/ello#369）：CI 检查已通过',
+    );
+    // Borderless compact row: no card border, no "系" avatar box, and break-words instead of truncate.
+    expect(tail5.className).not.toContain('border-border');
+    expect(tail5).not.toHaveTextContent('系');
+    expect(tail5.querySelector('.break-words')).not.toBeNull();
+    expect(tail5.querySelector('.truncate')).toBeNull();
+
+    // 2. Expanding the toggle reveals all 4 earlier events localized cleanly into Chinese (zero English leak).
+    await user.click(toggleBtn);
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'true');
+    expect(toggleBtn).toHaveTextContent('收起 4 条早期系统动态');
+
+    const foldedList = screen.getByTestId('item-system-event-run-list');
+    expect(foldedList).toHaveTextContent('已重新开启为进行中');
+    expect(foldedList).toHaveTextContent('已回答提问，恢复为进行中');
+    expect(foldedList).toHaveTextContent('已忽略提问，恢复为进行中');
+    expect(foldedList).toHaveTextContent('提问已取消');
+    expect(foldedList).not.toHaveTextContent('Reopened work item');
+    expect(foldedList).not.toHaveTextContent('Answered question');
+    expect(foldedList).not.toHaveTextContent('Dismissed question');
+    expect(foldedList).not.toHaveTextContent('Ask cancelled');
+
+    // 3. Clicking toggle again collapses the group cleanly.
+    await user.click(toggleBtn);
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'false');
+    expect(toggleBtn).toHaveTextContent('4 条早期系统动态');
+  });
 });
