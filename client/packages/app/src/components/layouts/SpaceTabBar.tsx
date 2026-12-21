@@ -17,6 +17,7 @@ import {
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -25,6 +26,12 @@ import {
   type WheelEvent,
 } from 'react';
 import { createPortal } from 'react-dom';
+
+import {
+  computeTerminalClosePopoverPlacement,
+  TERMINAL_CLOSE_POPOVER_EDGE_PADDING,
+  type TerminalClosePopoverPlacement,
+} from './space-tab-popover';
 
 import { BotAvatar } from '@/components/bot-avatar';
 import { Button } from '@/components/ui/button';
@@ -260,8 +267,10 @@ function PaneTabStrip({
   onTabDragStateChange,
 }: PaneTabStripProps) {
   const { pick } = useI18n();
+  const stripRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const tabElsRef = useRef<Map<string, HTMLDivElement>>(new Map());
+  const pendingCloseTriggerRef = useRef<HTMLButtonElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const suppressClickTabIdRef = useRef<string | null>(null);
 
@@ -270,6 +279,11 @@ function PaneTabStrip({
   const [allTabsOpen, setAllTabsOpen] = useState(false);
   const [allTabsQuery, setAllTabsQuery] = useState('');
   const [bgProcessesOpen, setBgProcessesOpen] = useState(false);
+  const [closePopoverPlacement, setClosePopoverPlacement] =
+    useState<TerminalClosePopoverPlacement>({
+      align: 'start',
+      alignOffset: 0,
+    });
   const viewOnlyCloseBtnRef = useRef<HTMLButtonElement>(null);
 
   const activeDrag = useActiveTabDrag();
@@ -311,6 +325,49 @@ function PaneTabStrip({
         : paneState.tabs,
     [paneState.tabs, pinnedTab],
   );
+
+  const syncClosePopoverPlacement = useCallback(() => {
+    if (!pendingCloseTerminal || pendingCloseTerminal.pane !== pane) return;
+    const targetTabId = pendingCloseTerminal.tabId;
+    const scrollableIdx = scrollableTabs.findIndex(
+      (tab) => tab.id === targetTabId,
+    );
+    const next = computeTerminalClosePopoverPlacement({
+      stripRect: stripRef.current?.getBoundingClientRect() ?? null,
+      tabRect:
+        tabElsRef.current.get(targetTabId)?.getBoundingClientRect() ?? null,
+      triggerRect:
+        pendingCloseTriggerRef.current?.getBoundingClientRect() ?? null,
+      scrollableIndex: scrollableIdx >= 0 ? scrollableIdx : 0,
+    });
+    setClosePopoverPlacement((prev) =>
+      prev.align === next.align && prev.alignOffset === next.alignOffset
+        ? prev
+        : next,
+    );
+  }, [pane, pendingCloseTerminal, scrollableTabs]);
+
+  useLayoutEffect(() => {
+    if (!hasAnchoredClosePopover) return;
+    syncClosePopoverPlacement();
+    const stripEl = stripRef.current;
+    const scrollEl = scrollRef.current;
+    const onGeometryChange = () => {
+      syncClosePopoverPlacement();
+    };
+    window.addEventListener('resize', onGeometryChange);
+    scrollEl?.addEventListener('scroll', onGeometryChange, { passive: true });
+    let ro: ResizeObserver | null = null;
+    if (stripEl && typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(onGeometryChange);
+      ro.observe(stripEl);
+    }
+    return () => {
+      window.removeEventListener('resize', onGeometryChange);
+      scrollEl?.removeEventListener('scroll', onGeometryChange);
+      ro?.disconnect();
+    };
+  }, [hasAnchoredClosePopover, syncClosePopoverPlacement]);
 
   const syncScrollMetrics = useCallback(() => {
     const el = scrollRef.current;
@@ -464,6 +521,7 @@ function PaneTabStrip({
 
   return (
     <div
+      ref={stripRef}
       data-testid={`space-tab-strip-${pane}`}
       data-pane-focused={isFocused ? 'true' : 'false'}
       style={widthStyle ? { width: widthStyle } : undefined}
@@ -664,6 +722,7 @@ function PaneTabStrip({
                   >
                     <PopoverTrigger asChild>
                       <button
+                        ref={pendingCloseTriggerRef}
                         type="button"
                         data-tab-close-btn="true"
                         aria-label={pick({
@@ -682,10 +741,15 @@ function PaneTabStrip({
                     </PopoverTrigger>
                     <PopoverContent
                       side="bottom"
-                      align="end"
+                      align={closePopoverPlacement.align}
+                      alignOffset={closePopoverPlacement.alignOffset}
                       sideOffset={6}
-                      collisionPadding={8}
+                      collisionPadding={TERMINAL_CLOSE_POPOVER_EDGE_PADDING}
                       data-testid="terminal-close-confirm-popover"
+                      data-popover-align={closePopoverPlacement.align}
+                      data-popover-align-offset={String(
+                        closePopoverPlacement.alignOffset,
+                      )}
                       className="w-[272px] rounded-[10px] border border-border bg-popover p-3 text-popover-foreground shadow-md"
                     >
                       <div className="flex items-center gap-2">

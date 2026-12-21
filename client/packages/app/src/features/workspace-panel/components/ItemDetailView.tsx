@@ -2634,7 +2634,10 @@ export function ItemDetailView({
                       </p>
                     ) : null}
 
-                    <CommentAttachmentsList attachments={comment.attachments} />
+                    <CommentAttachmentsList
+                      itemId={comment.item_id || item.id}
+                      attachments={comment.attachments}
+                    />
                   </div>
                 );
               })}

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"gorm.io/gen/field"
@@ -72,6 +73,12 @@ type Service struct {
 	allowedFileRoots     []string
 	allowedRootsProvider func(ctx context.Context) []string
 	logger               *slog.Logger
+
+	// initialNavMu guards pendingInitialNav, which tracks tabs opened with a
+	// non-blank URL that have not yet executed an action or navigation on the
+	// underlying browser session.
+	initialNavMu      sync.Mutex
+	pendingInitialNav map[string]string
 }
 
 // NewBrowserService constructs a Service with production-safe defaults.
@@ -136,6 +143,7 @@ func NewBrowserService(cfg ServiceConfig) (*Service, error) {
 		allowedFileRoots:     roots,
 		allowedRootsProvider: cfg.AllowedRootsProvider,
 		logger:               logger,
+		pendingInitialNav:    make(map[string]string),
 	}, nil
 }
 
@@ -465,6 +473,9 @@ func (s *Service) CreateTab(ctx context.Context, in CreateTabInput) (TabView, er
 	if err != nil {
 		return TabView{}, err
 	}
+	if !isBlankPageURL(safeURL) {
+		s.markPendingInitialNav(tabID, safeURL)
+	}
 	return tabRowToView(row, &entry), nil
 }
 
@@ -642,6 +653,7 @@ func (s *Service) CloseTab(ctx context.Context, browserTabID, actor string, forc
 	if _, err := s.ledger.RecordClose(validID, actor, force); err != nil {
 		return err
 	}
+	s.clearPendingInitialNav(validID)
 	s.snapshots.Clear(validID)
 	return nil
 }
@@ -1082,4 +1094,61 @@ func boolToInt64(v bool) int64 {
 		return 1
 	}
 	return 0
+}
+
+func isBlankPageURL(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	return trimmed == "" || strings.EqualFold(trimmed, "about:blank")
+}
+
+func (s *Service) markPendingInitialNav(tabID, targetURL string) {
+	if s == nil || tabID == "" || isBlankPageURL(targetURL) {
+		return
+	}
+	s.initialNavMu.Lock()
+	if s.pendingInitialNav == nil {
+		s.pendingInitialNav = make(map[string]string)
+	}
+	s.pendingInitialNav[tabID] = targetURL
+	s.initialNavMu.Unlock()
+}
+
+func (s *Service) clearPendingInitialNav(tabID string) {
+	if s == nil || tabID == "" {
+		return
+	}
+	s.initialNavMu.Lock()
+	delete(s.pendingInitialNav, tabID)
+	s.initialNavMu.Unlock()
+}
+
+// initialNavForTab builds the validated headless initial-navigation hint for
+// tab. If tab was just created with a non-blank URL, force is true so even a
+// profile with an existing headless session navigates to the newly opened tab
+// URL before running the first non-goto action or snapshot.
+func (s *Service) initialNavForTab(ctx context.Context, tab TabView) headlessInitialNav {
+	targetURL := strings.TrimSpace(tab.URL)
+	force := false
+	if s != nil {
+		s.initialNavMu.Lock()
+		if pendingURL, ok := s.pendingInitialNav[tab.BrowserTabID]; ok {
+			force = true
+			if isBlankPageURL(targetURL) {
+				targetURL = strings.TrimSpace(pendingURL)
+			}
+		}
+		s.initialNavMu.Unlock()
+	}
+	if isBlankPageURL(targetURL) {
+		return headlessInitialNav{}
+	}
+	// Defense in depth: re-verify URL scheme and file:// root containment
+	// before triggering any automatic headless navigation.
+	if err := ValidateNavigationURL(targetURL, s.effectiveAllowedRoots(ctx), false); err != nil {
+		return headlessInitialNav{}
+	}
+	return headlessInitialNav{
+		url:   targetURL,
+		force: force,
+	}
 }

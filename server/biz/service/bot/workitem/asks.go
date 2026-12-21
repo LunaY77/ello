@@ -182,11 +182,12 @@ func (s *Service) AskOnWorkItem(
 	now := s.db.NowISO()
 
 	var (
-		persistedItem    *model.WorkItem
-		persistedComment *model.WorkItemComment
-		persistedInbox   *model.InboxItem
-		persistedLink    *model.WorkItemLink
-		supersededIDs    []string
+		persistedItem      *model.WorkItem
+		persistedComment   *model.WorkItemComment
+		persistedInbox     *model.InboxItem
+		persistedLink      *model.WorkItemLink
+		supersededIDs      []string
+		shouldEmitActivity bool
 	)
 
 	err = s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
@@ -206,8 +207,10 @@ func (s *Service) AskOnWorkItem(
 			if err := assertLegalTransition(loaded, StatusNeedsYou, false, false); err != nil {
 				return nil, err
 			}
+			shouldEmitActivity = Status(loaded.Status) != StatusNeedsYou
 			itemRow = loaded
 		} else {
+			shouldEmitActivity = true
 			newItemID, idErr := constants.NewPrefixedID(constants.PrefixWorkItem)
 			if idErr != nil {
 				return nil, idErr
@@ -454,16 +457,18 @@ func (s *Service) AskOnWorkItem(
 	if err != nil {
 		return nil, err
 	}
-	if targetSID := resolveActivitySessionID(caller.SessionID, views[0].SessionID); targetSID != "" {
-		s.emitWorkItemActivity(
-			ctx,
-			targetSID,
-			optionalNonEmptyPtr(caller.RunID),
-			views[0].ID,
-			views[0].Title,
-			StatusNeedsYou,
-			strings.TrimSpace(question),
-		)
+	if shouldEmitActivity {
+		if targetSID := resolveActivitySessionID(caller.SessionID, views[0].SessionID); targetSID != "" {
+			s.emitWorkItemActivity(
+				ctx,
+				targetSID,
+				optionalNonEmptyPtr(caller.RunID),
+				views[0].ID,
+				views[0].Title,
+				StatusNeedsYou,
+				strings.TrimSpace(question),
+			)
+		}
 	}
 	return &AskOnWorkItemResult{
 		Item:      views[0],

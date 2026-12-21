@@ -2,6 +2,7 @@ package automation
 
 import (
 	"context"
+	"strings"
 
 	"github.com/cloudwego/hertz/pkg/app"
 
@@ -244,6 +245,7 @@ func (h *Handler) GetBrowserTabSnapshot(ctx context.Context, c *app.RequestConte
 	compact := req.Compact == nil || *req.Compact
 	execCtx := browser.ExecutionContext{
 		BotID:                 req.GetBotId(),
+		HostControl:           strings.TrimSpace(req.GetBotId()) == "",
 		SessionID:             req.SessionId,
 		SessionPermissionMode: permission.Mode(req.GetSessionPermissionMode()),
 		ComputerTarget:        req.ComputerTarget,
@@ -331,6 +333,7 @@ func publicActionToDomain(req *automodel.ExecuteBrowserTabActionRequest) (browse
 		ExtraArgs:       publicExtraArgsToDomain(req.ExtraArgs),
 	}, browser.ExecutionContext{
 		BotID:                 req.GetBotId(),
+		HostControl:           strings.TrimSpace(req.GetBotId()) == "",
 		SessionID:             req.SessionId,
 		RunID:                 req.RunId,
 		SessionPermissionMode: permission.Mode(req.GetSessionPermissionMode()),
@@ -373,6 +376,7 @@ func publicBatchToDomain(req *automodel.ExecuteBrowserTabBatchRequest) (browser.
 		ExpectURL: req.ExpectUrl,
 	}, browser.ExecutionContext{
 		BotID:                 req.GetBotId(),
+		HostControl:           strings.TrimSpace(req.GetBotId()) == "",
 		SessionID:             req.SessionId,
 		RunID:                 req.RunId,
 		SessionPermissionMode: permission.Mode(req.GetSessionPermissionMode()),

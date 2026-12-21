@@ -433,7 +433,12 @@ type SnapshotResult struct {
 // ExecutionContext carries caller permission, routing, and session
 // metadata for browser actions and snapshots.
 type ExecutionContext struct {
-	BotID                 string
+	BotID string
+	// HostControl marks authenticated host control-plane calls (public
+	// /v1/browser/* endpoints invoked without an Agent bot_id). Host calls
+	// execute directly as the authenticated host operator without looking up a
+	// synthetic bot row or creating human-facing Inbox approval cards.
+	HostControl           bool
 	SessionID             *string
 	RunID                 *string
 	SessionPermissionMode permission.Mode
@@ -455,10 +460,22 @@ type ExecutionContext struct {
 }
 
 // Normalized returns a copy of c populated with safe defaults.
+// Security invariant (fail-closed): empty BotID is NEVER promoted to
+// HostControl; callers MUST either pass an explicit non-empty BotID (Agent
+// runs) or explicitly set HostControl=true from an authenticated host
+// control-plane route. Conflicting HostControl+BotID identities are also rejected.
 func (c ExecutionContext) Normalized() (ExecutionContext, error) {
 	out := c
-	if strings.TrimSpace(out.BotID) == "" {
-		out.BotID = "bot_system"
+	out.BotID = strings.TrimSpace(out.BotID)
+	if out.HostControl && out.BotID != "" {
+		return ExecutionContext{}, errno.Forbidden.WithMessage(
+			"Conflicting browser execution identity: host control context cannot specify bot_id.",
+		)
+	}
+	if !out.HostControl && out.BotID == "" {
+		return ExecutionContext{}, errno.Forbidden.WithMessage(
+			"Browser execution requires an authenticated host control context or a non-empty bot_id.",
+		)
 	}
 	if out.SessionPermissionMode == "" {
 		out.SessionPermissionMode = permission.ModeAcceptEdits

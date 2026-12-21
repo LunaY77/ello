@@ -576,7 +576,7 @@ export function GitHubConnectorPanel({
                     data-testid={`github-bot-acl-row-${bot.id}`}
                     className="flex h-10 items-center justify-between gap-3 px-3"
                   >
-                    <div className="flex min-w-0 items-center gap-2.5">
+                    <div className="flex min-w-0 flex-1 items-center gap-2.5">
                       <BotAvatar
                         botId={bot.id}
                         icon={isBotIconName(bot.icon) ? bot.icon : undefined}
@@ -588,11 +588,15 @@ export function GitHubConnectorPanel({
                         size="xs"
                         className="size-[22px] shrink-0"
                       />
-                      <span className="truncate text-[13px] font-medium text-foreground">
+                      <span className="max-w-[180px] shrink-0 truncate text-[13px] font-medium text-foreground">
                         {pureName}
                       </span>
                       {roleLabel && roleLabel !== pureName ? (
-                        <span className="inline-flex h-[18px] max-w-[140px] shrink-0 items-center truncate rounded-[5px] bg-secondary px-1.5 text-[11px] text-muted-foreground">
+                        <span
+                          title={roleLabel}
+                          data-testid={`github-bot-acl-role-${bot.id}`}
+                          className="inline-block h-[18px] max-w-[200px] min-w-0 truncate rounded-[5px] bg-secondary px-1.5 align-middle text-[11px] leading-[18px] text-muted-foreground"
+                        >
                           {roleLabel}
                         </span>
                       ) : null}
@@ -717,18 +721,18 @@ export function GitHubConnectorPanel({
           data-testid="github-audit-table"
           className="mt-2.5 overflow-hidden rounded-[9px] border border-border bg-card"
         >
-          <div className="flex h-8 items-center gap-2 border-b border-border bg-muted/45 px-3 text-[11px] font-medium text-muted-foreground">
-            <span className="w-[76px] shrink-0">
+          <div className="flex h-8 items-center gap-2.5 border-b border-border bg-muted/45 px-3 text-[11px] font-medium text-muted-foreground">
+            <span className="w-[68px] shrink-0">
               {pick({ zh: '时间', en: 'Time' })}
             </span>
-            <span className="w-[132px] shrink-0">Bot</span>
-            <span className="w-[104px] shrink-0">
+            <span className="w-[116px] shrink-0">Bot</span>
+            <span className="w-[164px] shrink-0 whitespace-nowrap">
               {pick({ zh: '操作', en: 'Operation' })}
             </span>
             <span className="min-w-0 flex-1">
               {pick({ zh: '目标', en: 'Target' })}
             </span>
-            <span className="w-[76px] shrink-0 text-right">
+            <span className="w-[72px] shrink-0 text-right">
               {pick({ zh: '结果', en: 'Outcome' })}
             </span>
           </div>
@@ -756,12 +760,12 @@ export function GitHubConnectorPanel({
                     key={entry.id}
                     data-testid="github-audit-row"
                     data-audit-outcome={entry.outcome}
-                    className="flex h-9 items-center gap-2 px-3 text-[12px] hover:bg-accent/40"
+                    className="flex h-9 items-center gap-2.5 px-3 text-[12px] hover:bg-accent/40"
                   >
-                    <span className="w-[76px] shrink-0 font-mono text-[11.5px] text-muted-foreground tabular-nums">
+                    <span className="w-[68px] shrink-0 font-mono text-[11.5px] text-muted-foreground tabular-nums">
                       {formatAuditTime(entry.created_at)}
                     </span>
-                    <div className="flex w-[132px] min-w-0 shrink-0 items-center gap-1.5">
+                    <div className="flex w-[116px] min-w-0 shrink-0 items-center gap-1.5">
                       <BotAvatar
                         botId={matchedBot?.id ?? entry.bot_id ?? pureName}
                         icon={
@@ -783,10 +787,11 @@ export function GitHubConnectorPanel({
                         {pureName}
                       </span>
                     </div>
-                    <div className="w-[104px] shrink-0 overflow-hidden">
+                    <div className="w-[164px] shrink-0 whitespace-nowrap">
                       <span
                         title={entry.operation}
-                        className="inline-flex h-5 max-w-full items-center truncate rounded-[4px] border border-border bg-secondary px-1.5 font-mono text-[11px] text-foreground"
+                        data-testid="github-audit-operation"
+                        className="inline-block h-5 max-w-full truncate rounded-[4px] border border-border bg-secondary px-1.5 align-middle font-mono text-[11px] leading-[18px] whitespace-nowrap text-foreground"
                       >
                         {entry.operation}
                       </span>
@@ -800,7 +805,7 @@ export function GitHubConnectorPanel({
                     <span
                       title={entry.detail || badge.label}
                       className={cn(
-                        'inline-flex w-[76px] shrink-0 items-center justify-end gap-1.5 text-[11.5px] font-medium',
+                        'inline-flex w-[72px] shrink-0 items-center justify-end gap-1.5 text-[11.5px] font-medium whitespace-nowrap',
                         badge.textClass,
                       )}
                     >

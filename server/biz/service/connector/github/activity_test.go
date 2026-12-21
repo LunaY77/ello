@@ -87,6 +87,17 @@ func TestWatchPRAndCancelEmitSessionActivity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("WatchPR: %v", err)
 	}
+	// Re-arming the same active PR watch is idempotent and must NOT emit a duplicate watch_armed event.
+	if _, err := svc.WatchPR(ctx, github.WatchPRInput{
+		Subject:        "LunaY77/ello#362",
+		BotID:          botID,
+		SessionID:      &sid,
+		TimeoutSeconds: 3600,
+		FixAttempt:     1,
+		MaxFix:         2,
+	}); err != nil {
+		t.Fatalf("WatchPR second call: %v", err)
+	}
 
 	if _, err := svc.CancelWatchPR(ctx, view.WaitID, botID); err != nil {
 		t.Fatalf("CancelWatchPR: %v", err)
@@ -107,6 +118,7 @@ func TestWatchPRAndCancelEmitSessionActivity(t *testing.T) {
 		armed.event.Verb != sessjournal.ActivityVerbWatchArmed ||
 		armed.event.State != "running" ||
 		armed.event.SubjectLabel != "PR LunaY77/ello#362" ||
+		armed.event.Summary != "" ||
 		armed.event.TargetKind != sessjournal.ActivityTargetURL ||
 		armed.event.TargetID != "https://github.com/LunaY77/ello/pull/362" ||
 		armed.event.ActivityID != "watch:"+view.WaitID {
@@ -119,6 +131,7 @@ func TestWatchPRAndCancelEmitSessionActivity(t *testing.T) {
 		cancelled.event.Verb != sessjournal.ActivityVerbWatchCancelled ||
 		cancelled.event.State != "cancelled" ||
 		cancelled.event.SubjectLabel != "PR LunaY77/ello#362" ||
+		cancelled.event.Summary != "" ||
 		cancelled.event.TargetKind != sessjournal.ActivityTargetURL ||
 		cancelled.event.TargetID != "https://github.com/LunaY77/ello/pull/362" ||
 		cancelled.event.ActivityID != "watch:"+view.WaitID {

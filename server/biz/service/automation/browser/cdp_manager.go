@@ -93,21 +93,23 @@ func newCDPHeadlessManager(redactor *eventbus.SecretRedactor) *cdpHeadlessManage
 	}
 }
 
-// executeAction routes one validated browser action to the profile's persistent
-// headless Chromium session, dropping and reaping the session if the underlying
-// browser connection dies mid-action.
-func (m *cdpHeadlessManager) executeAction(
+// executeActionWithInitialNav routes one validated browser action to the
+// profile's persistent headless Chromium session, optionally synchronizing the
+// tab's initial URL before non-goto actions and dropping the session if the
+// underlying browser connection dies mid-action.
+func (m *cdpHeadlessManager) executeActionWithInitialNav(
 	ctx context.Context,
 	profileDir string,
 	req ActionRequest,
 	resolvedSecret string,
 	hasSecret bool,
+	initNav headlessInitialNav,
 ) (DriverOutput, error) {
 	sess, err := m.getOrStartSession(ctx, profileDir)
 	if err != nil {
 		return DriverOutput{}, err
 	}
-	out, err := sess.executeAction(ctx, req, resolvedSecret, hasSecret)
+	out, err := sess.executeActionWithInitialNav(ctx, req, resolvedSecret, hasSecret, initNav)
 	if err != nil && sess.isDead() {
 		m.dropSession(ctx, profileDir, sess)
 	}
@@ -152,6 +154,23 @@ func (m *cdpHeadlessManager) closeAll(ctx context.Context) error {
 		}
 	}
 	return firstErr
+}
+
+// hasNonBlankSession reports whether profileDir currently holds a live native
+// headless Chromium session already navigated away from about:blank.
+func (m *cdpHeadlessManager) hasNonBlankSession(profileDir string) bool {
+	if m == nil || strings.TrimSpace(profileDir) == "" {
+		return false
+	}
+	clean := filepath.Clean(profileDir)
+	m.mu.Lock()
+	sess := m.sessions[clean]
+	m.mu.Unlock()
+	if sess == nil || sess.isDead() {
+		return false
+	}
+	lastURL, _ := sess.cachedPageMeta()
+	return !isBlankPageURL(lastURL)
 }
 
 // dropSession removes target from m.sessions only if it is still the active

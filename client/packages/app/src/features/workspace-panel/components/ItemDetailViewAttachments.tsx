@@ -6,7 +6,8 @@ import { ITEM_DETAIL_COPY } from './item-detail-copy';
 import {
   formatAttachmentBytes,
   isPreviewableImageAttachment,
-  parseWorkItemAttachmentUri,
+  normalizeWorkItemAttachmentRef,
+  type NormalizedWorkItemAttachmentRef,
   type PendingAttachmentItem,
   type WorkItemAttachmentPayload,
 } from './item-detail-helpers';
@@ -195,28 +196,30 @@ function triggerBase64Download(
   }
 }
 
-function CommentAttachmentChip({ uri }: { uri: string }) {
+function CommentAttachmentChip({
+  attachment,
+}: {
+  attachment: NormalizedWorkItemAttachmentRef;
+}) {
   const { pick } = useI18n();
   const shell = useShell();
   const [zoomOpen, setZoomOpen] = useState(false);
-  const parsed = parseWorkItemAttachmentUri(uri);
 
   const attQuery = useQuery({
-    queryKey: ['work-item-attachment-b64', uri],
-    enabled: Boolean(shell && parsed),
+    queryKey: ['work-item-attachment-b64', attachment.uri],
+    enabled: Boolean(shell),
     staleTime: 5 * 60_000,
     queryFn: async ({ signal }) => {
-      if (!shell || !parsed) return null;
+      if (!shell) return null;
       return shell.api.requestJson<WorkItemAttachmentPayload>(
         'GET',
-        `/v1/items/${encodeURIComponent(parsed.itemId)}/attachments/${encodeURIComponent(parsed.filename)}?encoding=base64`,
+        `${attachment.uri}?encoding=base64`,
         { signal },
       );
     },
   });
 
-  const displayFilename =
-    attQuery.data?.filename ?? parsed?.filename ?? uri.split('/').pop() ?? uri;
+  const displayFilename = attQuery.data?.filename ?? attachment.filename;
   const contentType = (attQuery.data?.content_type ?? '')
     .split(';')[0]
     ?.trim()
@@ -225,6 +228,25 @@ function CommentAttachmentChip({ uri }: { uri: string }) {
   const isSafeImage = Boolean(
     dataBase64 && contentType && SAFE_RASTER_IMAGE_MIMES.has(contentType),
   );
+  const looksLikeImage = isPreviewableImageAttachment({
+    contentType: contentType ?? '',
+    filename: displayFilename,
+  });
+
+  if (attQuery.isLoading && looksLikeImage) {
+    return (
+      <div
+        data-testid={`comment-attachment-loading-${displayFilename}`}
+        aria-label={displayFilename}
+        className="flex size-14 animate-pulse items-center justify-center rounded-[8px] border border-border bg-muted"
+      >
+        <Loader2
+          aria-hidden
+          className="size-4 animate-spin text-muted-foreground"
+        />
+      </div>
+    );
+  }
 
   if (isSafeImage) {
     const dataUrl = `data:${contentType};base64,${dataBase64}`;
@@ -233,15 +255,19 @@ function CommentAttachmentChip({ uri }: { uri: string }) {
         <button
           type="button"
           data-testid={`comment-attachment-image-${displayFilename}`}
+          aria-label={pick({
+            zh: `预览图片: ${displayFilename}`,
+            en: `Preview image: ${displayFilename}`,
+          })}
           onClick={() => {
             setZoomOpen(true);
           }}
-          className="cursor-pointer overflow-hidden rounded-[8px] border border-border bg-secondary transition-opacity hover:opacity-90 focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
+          className="ello-press relative block size-14 cursor-pointer overflow-hidden rounded-[8px] border border-border bg-background transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-ring"
         >
           <img
             src={dataUrl}
             alt={displayFilename}
-            className="max-h-[132px] max-w-[200px] object-cover"
+            className="size-full object-cover"
           />
         </button>
 
@@ -283,22 +309,31 @@ function CommentAttachmentChip({ uri }: { uri: string }) {
 }
 
 export function CommentAttachmentsList({
+  itemId,
   attachments,
 }: {
+  itemId?: string;
   attachments?: readonly string[];
 }) {
-  const validUris = (attachments ?? []).filter(
-    (u) => typeof u === 'string' && u.trim().startsWith('/v1/items/'),
-  );
-  if (validUris.length === 0) return null;
+  const shell = useShell();
+  const allowedOrigin = shell?.api.baseUrl;
+  const seen = new Set<string>();
+  const resolved: NormalizedWorkItemAttachmentRef[] = [];
+  for (const raw of attachments ?? []) {
+    const entry = normalizeWorkItemAttachmentRef(raw, itemId, allowedOrigin);
+    if (!entry || seen.has(entry.uri)) continue;
+    seen.add(entry.uri);
+    resolved.push(entry);
+  }
+  if (resolved.length === 0) return null;
 
   return (
     <div
       data-testid="comment-attachments-list"
-      className="mt-2 flex flex-wrap items-center gap-1.5"
+      className="mt-2 flex flex-wrap items-center gap-2"
     >
-      {validUris.map((uri) => (
-        <CommentAttachmentChip key={uri} uri={uri} />
+      {resolved.map((attachment) => (
+        <CommentAttachmentChip key={attachment.uri} attachment={attachment} />
       ))}
     </div>
   );

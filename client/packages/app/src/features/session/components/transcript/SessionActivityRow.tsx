@@ -102,6 +102,81 @@ function formatWatchSubject(raw: string): string {
   return `PR ${trimmed}`;
 }
 
+/** 归一化活动摘要文本，用于识别与 `verb + subject_label` 语义重复的冗余后缀。 */
+function normalizeActivityToken(raw: string): string {
+  return raw
+    .toLowerCase()
+    .replace(/[·•:|()[\]]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * 过滤空摘要或与行首 `verb + subject_label` 语义重复的尾随摘要：
+ * 例如 `Watching · PR owner/repo` 不再重复拼接 `· Watching PR owner/repo`
+ * 或 `· PR owner/repo (running)`。
+ */
+function resolveVisibleActivitySummary(
+  step: SessionActivityStep,
+  verbPrefix: string | null,
+  displaySubject: string,
+): string | null {
+  const trimmed = step.summary.trim();
+  if (!trimmed) return null;
+
+  const normSummary = normalizeActivityToken(trimmed);
+  if (!normSummary) return null;
+
+  const normSubject = normalizeActivityToken(displaySubject);
+  const normVerb = verbPrefix ? normalizeActivityToken(verbPrefix) : '';
+  const normCombined = normalizeActivityToken(
+    `${verbPrefix ?? ''} ${displaySubject}`,
+  );
+  const normSubjectWithState = step.state
+    ? normalizeActivityToken(`${displaySubject} ${step.state}`)
+    : '';
+
+  if (
+    normSummary === normSubject ||
+    normSummary === normCombined ||
+    (normSubjectWithState && normSummary === normSubjectWithState)
+  ) {
+    return null;
+  }
+
+  if (step.verb === 'watch_armed') {
+    const bareSubject = normSubject.replace(/^pr\s+/, '');
+    if (
+      normSummary === 'watching' ||
+      normSummary === `watching ${bareSubject}` ||
+      normSummary === `watching pr ${bareSubject}`
+    ) {
+      return null;
+    }
+  }
+
+  if (step.verb === 'watch_cancelled') {
+    const bareSubject = normSubject.replace(/^pr\s+/, '');
+    if (
+      normSummary === 'watch cancelled' ||
+      normSummary === 'watch canceled' ||
+      normSummary === 'cancelled' ||
+      normSummary === 'canceled' ||
+      normSummary === `cancelled ${bareSubject}` ||
+      normSummary === `canceled ${bareSubject}` ||
+      normSummary === `cancelled pr ${bareSubject}` ||
+      normSummary === `canceled pr ${bareSubject}`
+    ) {
+      return null;
+    }
+  }
+
+  if (normVerb && normSummary === normVerb) {
+    return null;
+  }
+  return trimmed;
+}
+
 /** 提取 `N updates` 聚合折叠头尾部展示的最新一条事件单行摘要。 */
 function formatActivityLatestSummary(
   step: SessionActivityStep,
@@ -113,24 +188,39 @@ function formatActivityLatestSummary(
   }
   const cleanName = step.subjectLabel.replace(/^@+/, '').trim();
   switch (step.verb) {
-    case 'asked':
-      return step.summary
-        ? `Asked ${cleanName} · ${step.summary}`
-        : `Asked ${cleanName}`;
-    case 'handed':
-      return step.summary
-        ? `Handed to ${cleanName} · ${step.summary}`
+    case 'asked': {
+      const visible = resolveVisibleActivitySummary(step, 'Asked', cleanName);
+      return visible ? `Asked ${cleanName} · ${visible}` : `Asked ${cleanName}`;
+    }
+    case 'handed': {
+      const visible = resolveVisibleActivitySummary(
+        step,
+        'Handed to',
+        cleanName,
+      );
+      return visible
+        ? `Handed to ${cleanName} · ${visible}`
         : `Handed to ${cleanName}`;
-    case 'spawned':
-      return step.summary
-        ? `Spawned ${cleanName} · ${step.summary}`
+    }
+    case 'spawned': {
+      const visible = resolveVisibleActivitySummary(step, 'Spawned', cleanName);
+      return visible
+        ? `Spawned ${cleanName} · ${visible}`
         : `Spawned ${cleanName}`;
+    }
     case 'watch_armed':
       return `Watching · ${formatWatchSubject(step.subjectLabel)}`;
-    case 'watch_over':
-      return step.summary
-        ? `Wait over · ${formatWatchSubject(step.subjectLabel)} · ${step.summary}`
-        : `Wait over · ${formatWatchSubject(step.subjectLabel)}`;
+    case 'watch_over': {
+      const watchSubject = formatWatchSubject(step.subjectLabel);
+      const visible = resolveVisibleActivitySummary(
+        step,
+        'Wait over ·',
+        watchSubject,
+      );
+      return visible
+        ? `Wait over · ${watchSubject} · ${visible}`
+        : `Wait over · ${watchSubject}`;
+    }
     case 'watch_cancelled':
       return `Cancelled · ${formatWatchSubject(step.subjectLabel)}`;
   }
@@ -404,6 +494,9 @@ export const SessionActivityStreamRow = memo(function SessionActivityStreamRow({
   const workItemStateLabel = isWorkItem
     ? formatWorkItemStateLabel(step.state, pick)
     : null;
+  const visibleSummary = isWorkItem
+    ? null
+    : resolveVisibleActivitySummary(step, verbPrefix, displaySubject);
 
   return (
     <div
@@ -452,13 +545,13 @@ export const SessionActivityStreamRow = memo(function SessionActivityStreamRow({
                 {workItemStateLabel}
               </span>
             </>
-          ) : step.summary ? (
+          ) : visibleSummary ? (
             <span
               data-testid="activity-summary"
-              title={step.summary}
+              title={visibleSummary}
               className="min-w-0 flex-1 truncate"
             >
-              · {step.summary}
+              · {visibleSummary}
             </span>
           ) : null}
         </span>

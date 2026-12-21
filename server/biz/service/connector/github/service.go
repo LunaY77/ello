@@ -729,6 +729,7 @@ func (s *Service) WatchPR(ctx context.Context, in WatchPRInput) (WatchPRView, er
 		CreatedAt:       now,
 	}
 
+	var reusedExisting bool
 	if err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
 		if refErr := ensureWatchPRRefsTx(ctx, tx, botID, row.WorkItemID); refErr != nil {
 			return nil, refErr
@@ -738,6 +739,7 @@ func (s *Service) WatchPR(ctx context.Context, in WatchPRInput) (WatchPRView, er
 			return nil, findErr
 		}
 		if foundExisting && existingRow != nil {
+			reusedExisting = true
 			effWorkItem := existingRow.WorkItemID
 			if workItemID != nil {
 				effWorkItem = workItemID
@@ -785,7 +787,7 @@ func (s *Service) WatchPR(ctx context.Context, in WatchPRInput) (WatchPRView, er
 		return WatchPRView{}, err
 	}
 	s.wakePollers()
-	if row.OwnerSessionID != nil && strings.TrimSpace(*row.OwnerSessionID) != "" {
+	if !reusedExisting && row.OwnerSessionID != nil && strings.TrimSpace(*row.OwnerSessionID) != "" {
 		prURL := fmt.Sprintf("https://%s/%s/%s/pull/%d", parsed.Host, parsed.Owner, parsed.Repo, parsed.Number)
 		s.emitWatchActivity(ctx, *row.OwnerSessionID, sessjournal.SessionActivityEvent{
 			ActivityID:   "watch:" + wid,
@@ -794,7 +796,7 @@ func (s *Service) WatchPR(ctx context.Context, in WatchPRInput) (WatchPRView, er
 			EntityID:     wid,
 			State:        "running",
 			SubjectLabel: fmt.Sprintf("PR %s/%s#%d", parsed.Owner, parsed.Repo, parsed.Number),
-			Summary:      fmt.Sprintf("Watching PR %s", canonicalSubject),
+			Summary:      "",
 			TargetKind:   sessjournal.ActivityTargetURL,
 			TargetID:     prURL,
 		})
@@ -923,7 +925,7 @@ func (s *Service) CancelWatchPR(ctx context.Context, waitID, callerBotID string)
 			EntityID:     finalRow.ID,
 			State:        "cancelled",
 			SubjectLabel: subjectLabel,
-			Summary:      "Watch cancelled",
+			Summary:      "",
 			TargetKind:   targetKind,
 			TargetID:     targetID,
 		})

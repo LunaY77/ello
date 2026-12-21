@@ -144,7 +144,10 @@ export function ItemDetailViewAskCard({
         </p>
       ) : null}
 
-      <CommentAttachmentsList attachments={comment.attachments} />
+      <CommentAttachmentsList
+        itemId={comment.item_id}
+        attachments={comment.attachments}
+      />
 
       {ask.question ? (
         <div className="mt-1.5 text-[12.5px] font-semibold text-foreground">

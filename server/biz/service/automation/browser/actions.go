@@ -109,6 +109,22 @@ func (s *Service) ExecuteAction(
 	}
 	mu.Unlock()
 
+	route := ports.ResolveBrowserRoute(s.dispatcher, ports.DerefStr(normCtx.ComputerTarget), normCtx.IsBackgroundWorkflow, ports.DerefStr(normCtx.PreferredHostID))
+	authorizedInitNav, willAutoNav := s.planHeadlessInitialNav(ctx, tab, req.Action, route)
+	var consumedInitIDs []string
+	if willAutoNav && !normCtx.HostControl {
+		initOutcome, initErr := s.authorizeInitialNavigation(ctx, tab, authorizedInitNav, normCtx)
+		if initErr != nil {
+			return ActionResult{}, initErr
+		}
+		if !initOutcome.Allowed {
+			return permissionDeniedActionResult(tab, req.Action, initOutcome.ApprovalRequired, initOutcome.ApprovalInboxItemID, initOutcome.Reason), nil
+		}
+		if initOutcome.ConsumedInboxItemID != "" {
+			consumedInitIDs = append(consumedInitIDs, initOutcome.ConsumedInboxItemID)
+		}
+	}
+
 	targetURL := tab.URL
 	if req.URL != nil && strings.TrimSpace(*req.URL) != "" {
 		targetURL = *req.URL
@@ -119,9 +135,11 @@ func (s *Service) ExecuteAction(
 		selectTargetPointer(req), normCtx,
 	)
 	if err != nil {
+		s.releaseConsumedApprovals(consumedInitIDs)
 		return ActionResult{}, err
 	}
 	if !outcome.Allowed {
+		s.releaseConsumedApprovals(consumedInitIDs)
 		return permissionDeniedActionResult(tab, req.Action, outcome.ApprovalRequired, outcome.ApprovalInboxItemID, outcome.Reason), nil
 	}
 
@@ -129,12 +147,14 @@ func (s *Service) ExecuteAction(
 	defer mu.Unlock()
 	liveTab, err := s.GetTab(ctx, validID)
 	if err != nil {
+		s.releaseConsumedApprovals(consumedInitIDs)
 		return ActionResult{}, err
 	}
 	if liveTab.ControlOwner != ControlOwnerAgent || liveTab.HandoffActive || liveTab.ControlEpoch != capturedEpoch {
+		s.releaseConsumedApprovals(consumedInitIDs)
 		return handoffBlockedActionResult(liveTab, req.Action), nil
 	}
-	return s.executeActionUnderLock(ctx, liveTab, req, normCtx)
+	return s.executeActionUnderLock(ctx, liveTab, req, normCtx, route, authorizedInitNav)
 }
 
 func (s *Service) executeActionUnderLock(
@@ -142,6 +162,8 @@ func (s *Service) executeActionUnderLock(
 	tab TabView,
 	req ActionRequest,
 	execCtx ExecutionContext,
+	route protocol.RouteDecision,
+	authorizedInitNav headlessInitialNav,
 ) (ActionResult, error) {
 	s.broadcastAgentCursor(ctx, tab, req, execCtx)
 
@@ -150,14 +172,18 @@ func (s *Service) executeActionUnderLock(
 		return ActionResult{}, err
 	}
 
-	hostKind, driverOut, err := s.dispatchBrowserAction(ctx, tab, req, execCtx, resolvedSecret, hasSecret)
+	hostKind, driverOut, err := s.dispatchBrowserAction(ctx, route, tab, req, execCtx, resolvedSecret, hasSecret, authorizedInitNav)
 	if err != nil {
 		return ActionResult{}, s.scrubError(err, resolvedSecret, hasSecret)
 	}
+	if driverOut.OK || req.Action == ActionGoto {
+		s.clearPendingInitialNav(tab.BrowserTabID)
+	}
 
-	botName := s.lookupBotName(ctx, execCtx.BotID)
+	attrBotID := resolveReadOnlyAttributionBotID(execCtx, tab)
+	botName := s.lookupBotName(ctx, attrBotID)
 	effects := driverOutputToEffects(driverOut)
-	effects.Downloads = attributeDownloads(effects.Downloads, execCtx.BotID, botName)
+	effects.Downloads = attributeDownloads(effects.Downloads, attrBotID, botName)
 	if driverOut.Snapshot != nil {
 		diff := s.snapshots.ComputeDelta(tab.BrowserTabID, *driverOut.Snapshot, req.EffectiveDelta())
 		effects.DeltaSnapshot = &diff.Text
@@ -184,7 +210,7 @@ func (s *Service) executeActionUnderLock(
 	detection := s.handoffDetector.Detect(HandoffDetectInput{
 		Action:       req.Action,
 		Selector:     ports.DerefStr(selectTargetPointer(req)),
-		BotID:        execCtx.BotID,
+		BotID:        attrBotID,
 		BotName:      botName,
 		URL:          effectiveURL,
 		Title:        effectiveTitle,
@@ -231,37 +257,75 @@ func (s *Service) CaptureSnapshot(
 		return SnapshotResult{}, err
 	}
 
-	isWrite := false
-	decision, err := s.permissions.Enforce(
-		ctx,
-		normCtx.PermissionPolicy,
-		normCtx.SessionPermissionMode,
-		"browser_snapshot",
-		permission.ToolInputFromAny(struct {
-			BrowserTabID string `json:"browser_tab_id"`
-			Delta        bool   `json:"delta"`
-		}{BrowserTabID: tab.BrowserTabID, Delta: delta}),
-		&permission.RiskMetadata{URLOrigin: tab.URL, IsWriteAction: &isWrite},
-		normCtx.BotPermissionMode,
-	)
-	if err != nil {
-		return SnapshotResult{}, err
-	}
-	if decision.Action != permission.ActionAllow {
-		msg := ports.FirstNonEmpty(decision.Reason, "Browser snapshot requires approval or was denied.")
-		return SnapshotResult{}, errno.Forbidden.
-			WithMessage(msg).
-			WithDetails(map[string]string{
-				"browser_tab_id": tab.BrowserTabID,
-				"tool":           "browser_snapshot",
-				"decision":       string(decision.Action),
-			})
+	route := ports.ResolveBrowserRoute(s.dispatcher, ports.DerefStr(normCtx.ComputerTarget), normCtx.IsBackgroundWorkflow, ports.DerefStr(normCtx.PreferredHostID))
+	authorizedInitNav, willAutoNav := s.planHeadlessInitialNav(ctx, tab, ActionSnapshot, route)
+	var consumedInitIDs []string
+	if !normCtx.HostControl {
+		if strings.TrimSpace(normCtx.BotID) == "" {
+			return SnapshotResult{}, errno.Forbidden.WithMessage("Browser snapshot requires an authenticated host control context or a non-empty bot_id.")
+		}
+		if willAutoNav {
+			initOutcome, initErr := s.authorizeInitialNavigation(ctx, tab, authorizedInitNav, normCtx)
+			if initErr != nil {
+				return SnapshotResult{}, initErr
+			}
+			if !initOutcome.Allowed {
+				msg := ports.FirstNonEmpty(initOutcome.Reason, "Initial browser navigation requires approval or was denied.")
+				details := map[string]string{
+					"browser_tab_id": tab.BrowserTabID,
+					"tool":           "browser_goto",
+				}
+				if initOutcome.ApprovalRequired {
+					details["decision"] = string(permission.ActionAsk)
+				} else {
+					details["decision"] = string(permission.ActionDeny)
+				}
+				if initOutcome.ApprovalInboxItemID != nil {
+					details["approval_inbox_item_id"] = *initOutcome.ApprovalInboxItemID
+				}
+				return SnapshotResult{}, errno.Forbidden.WithMessage(msg).WithDetails(details)
+			}
+			if initOutcome.ConsumedInboxItemID != "" {
+				consumedInitIDs = append(consumedInitIDs, initOutcome.ConsumedInboxItemID)
+			}
+		}
+
+		isWrite := false
+		decision, err := s.permissions.Enforce(
+			ctx,
+			normCtx.PermissionPolicy,
+			normCtx.SessionPermissionMode,
+			"browser_snapshot",
+			permission.ToolInputFromAny(struct {
+				BrowserTabID string `json:"browser_tab_id"`
+				Delta        bool   `json:"delta"`
+			}{BrowserTabID: tab.BrowserTabID, Delta: delta}),
+			&permission.RiskMetadata{URLOrigin: tab.URL, IsWriteAction: &isWrite},
+			normCtx.BotPermissionMode,
+		)
+		if err != nil {
+			s.releaseConsumedApprovals(consumedInitIDs)
+			return SnapshotResult{}, err
+		}
+		if decision.Action != permission.ActionAllow {
+			s.releaseConsumedApprovals(consumedInitIDs)
+			msg := ports.FirstNonEmpty(decision.Reason, "Browser snapshot requires approval or was denied.")
+			return SnapshotResult{}, errno.Forbidden.
+				WithMessage(msg).
+				WithDetails(map[string]string{
+					"browser_tab_id": tab.BrowserTabID,
+					"tool":           "browser_snapshot",
+					"decision":       string(decision.Action),
+				})
+		}
 	}
 
-	route := ports.ResolveBrowserRoute(s.dispatcher, ports.DerefStr(normCtx.ComputerTarget), normCtx.IsBackgroundWorkflow, ports.DerefStr(normCtx.PreferredHostID))
-	hostKind, out, err := s.dispatchSnapshot(ctx, route, tab, delta, interactiveOnly, compact, selector)
+	hostKind, out, err := s.dispatchSnapshot(ctx, route, tab, normCtx, delta, interactiveOnly, compact, selector, authorizedInitNav)
 	if err != nil {
 		return SnapshotResult{}, err
+	}
+	if out.OK {
+		s.clearPendingInitialNav(tab.BrowserTabID)
 	}
 	rawSnap := out.Output
 	if out.Snapshot != nil {
@@ -350,7 +414,14 @@ func (s *Service) ExecuteBatch(
 	}
 	mu.Unlock()
 
-	blockedRes, consumedIDs, blocked, err := s.preflightBatchPermissions(ctx, tab, batchReq, normCtx)
+	route := ports.ResolveBrowserRoute(s.dispatcher, ports.DerefStr(normCtx.ComputerTarget), normCtx.IsBackgroundWorkflow, ports.DerefStr(normCtx.PreferredHostID))
+	var firstStepInitNav headlessInitialNav
+	var willAutoNav bool
+	if len(batchReq.Steps) > 0 {
+		firstStepInitNav, willAutoNav = s.planHeadlessInitialNav(ctx, tab, batchReq.Steps[0].Action, route)
+	}
+
+	blockedRes, consumedIDs, blocked, err := s.preflightBatchPermissions(ctx, tab, batchReq, normCtx, firstStepInitNav, willAutoNav)
 	if err != nil {
 		return BatchResult{}, err
 	}
@@ -381,8 +452,12 @@ func (s *Service) ExecuteBatch(
 	}
 	bail := batchReq.EffectiveBail()
 	for i, step := range batchReq.Steps {
+		stepInitNav := headlessInitialNav{}
+		if i == 0 {
+			stepInitNav = firstStepInitNav
+		}
 		blockedStep, shouldStop, sErr := s.executeBatchStepLocked(
-			ctx, acc, validID, i, step, batchReq, normCtx, capturedEpoch, bail, resolvedSecrets,
+			ctx, acc, validID, i, step, batchReq, normCtx, route, stepInitNav, capturedEpoch, bail, resolvedSecrets,
 		)
 		if sErr != nil {
 			return BatchResult{}, sErr
@@ -405,6 +480,8 @@ func (s *Service) executeBatchStepLocked(
 	step ActionRequest,
 	batchReq BatchRequest,
 	execCtx ExecutionContext,
+	route protocol.RouteDecision,
+	authorizedInitNav headlessInitialNav,
 	capturedEpoch int64,
 	bail bool,
 	resolvedSecrets map[int]string,
@@ -424,9 +501,12 @@ func (s *Service) executeBatchStepLocked(
 
 	sec, hasSec := resolvedSecrets[idx]
 	s.broadcastAgentCursor(ctx, liveTab, step, execCtx)
-	hostKind, stepOut, err := s.dispatchBatchStep(ctx, liveTab, idx, step, batchReq, execCtx, sec, hasSec)
+	hostKind, stepOut, err := s.dispatchBatchStep(ctx, route, liveTab, idx, step, batchReq, execCtx, sec, hasSec, authorizedInitNav)
 	if err != nil {
 		return nil, true, s.scrubError(err, sec, hasSec)
+	}
+	if stepOut.OK || step.Action == ActionGoto {
+		s.clearPendingInitialNav(liveTab.BrowserTabID)
 	}
 	acc.hostKind = hostKind
 	shouldStop, err := s.recordBatchStep(ctx, acc, liveTab, idx, step, stepOut, bail, execCtx)
@@ -494,8 +574,9 @@ func (s *Service) recordBatchStep(
 		stepDelta = &diff.Text
 		acc.lastDeltaSnapshot = &diff.Text
 	}
-	botName := s.lookupBotName(ctx, execCtx.BotID)
-	stepDownloads := attributeDownloads(raw.Downloads, execCtx.BotID, botName)
+	attrBotID := resolveReadOnlyAttributionBotID(execCtx, tab)
+	botName := s.lookupBotName(ctx, attrBotID)
+	stepDownloads := attributeDownloads(raw.Downloads, attrBotID, botName)
 	acc.latestURL = s.resolveEffectiveURL(batchStepToDriverOutput(raw), step, acc.latestURL)
 	acc.latestTitle = ports.FirstNonEmpty(raw.Title, acc.latestTitle)
 	acc.anyNavigated = acc.anyNavigated || raw.Navigated
@@ -511,7 +592,7 @@ func (s *Service) recordBatchStep(
 	detection := s.handoffDetector.Detect(HandoffDetectInput{
 		Action:       step.Action,
 		Selector:     ports.DerefStr(selectTargetPointer(step)),
-		BotID:        execCtx.BotID,
+		BotID:        attrBotID,
 		BotName:      botName,
 		URL:          acc.latestURL,
 		Title:        acc.latestTitle,
@@ -576,13 +657,14 @@ func (s *Service) recordBatchStep(
 
 func (s *Service) dispatchBrowserAction(
 	ctx context.Context,
+	route protocol.RouteDecision,
 	tab TabView,
 	req ActionRequest,
 	execCtx ExecutionContext,
 	resolvedSecret string,
 	hasSecret bool,
+	authorizedInitNav headlessInitialNav,
 ) (HostKind, DriverOutput, error) {
-	route := ports.ResolveBrowserRoute(s.dispatcher, ports.DerefStr(execCtx.ComputerTarget), execCtx.IsBackgroundWorkflow, ports.DerefStr(execCtx.PreferredHostID))
 	if route.Target == protocol.BrowserTargetDesktop && route.HostID != "" {
 		out, err := s.runDesktopAction(ctx, route.HostID, route.CDPWSURL, tab, req, resolvedSecret, hasSecret)
 		if err == nil {
@@ -599,8 +681,15 @@ func (s *Service) dispatchBrowserAction(
 			"host_id", route.HostID,
 			"action", string(req.Action),
 		)
+		// Security invariant: never perform unapproved headless initial
+		// navigation on an unexpected desktop-to-headless fallback for Agents.
+		if execCtx.HostControl {
+			authorizedInitNav = s.initialNavForTab(ctx, tab)
+		} else {
+			authorizedInitNav = headlessInitialNav{}
+		}
 	}
-	out, err := s.headlessPool.ExecuteAction(ctx, tab.ProfileID, req, resolvedSecret, hasSecret)
+	out, err := s.headlessPool.executeActionWithInitialNav(ctx, tab.ProfileID, req, resolvedSecret, hasSecret, authorizedInitNav)
 	return HostKindHeadless, out, err
 }
 
@@ -646,8 +735,10 @@ func (s *Service) dispatchSnapshot(
 	ctx context.Context,
 	route protocol.RouteDecision,
 	tab TabView,
+	execCtx ExecutionContext,
 	delta, interactiveOnly, compact bool,
 	selector *string,
+	authorizedInitNav headlessInitialNav,
 ) (HostKind, DriverOutput, error) {
 	if route.Target == protocol.BrowserTargetDesktop && route.HostID != "" {
 		var (
@@ -684,13 +775,19 @@ func (s *Service) dispatchSnapshot(
 			"browser_tab_id", tab.BrowserTabID,
 			"host_id", route.HostID,
 		)
+		if execCtx.HostControl {
+			authorizedInitNav = s.initialNavForTab(ctx, tab)
+		} else {
+			authorizedInitNav = headlessInitialNav{}
+		}
 	}
-	out, err := s.headlessPool.ExecuteSnapshot(ctx, tab.ProfileID, delta, interactiveOnly, compact, selector)
+	out, err := s.headlessPool.executeSnapshotWithInitialNav(ctx, tab.ProfileID, delta, interactiveOnly, compact, selector, authorizedInitNav)
 	return HostKindHeadless, out, err
 }
 
 func (s *Service) dispatchBatchStep(
 	ctx context.Context,
+	route protocol.RouteDecision,
 	tab TabView,
 	idx int,
 	step ActionRequest,
@@ -698,8 +795,8 @@ func (s *Service) dispatchBatchStep(
 	execCtx ExecutionContext,
 	resolvedSecret string,
 	hasSecret bool,
+	authorizedInitNav headlessInitialNav,
 ) (HostKind, DriverBatchStepOutput, error) {
-	route := ports.ResolveBrowserRoute(s.dispatcher, ports.DerefStr(execCtx.ComputerTarget), execCtx.IsBackgroundWorkflow, ports.DerefStr(execCtx.PreferredHostID))
 	expectURL := step.ExpectURL
 	if idx == 0 && batchReq.ExpectURL != nil {
 		expectURL = batchReq.ExpectURL
@@ -717,9 +814,14 @@ func (s *Service) dispatchBatchStep(
 		if ok {
 			return HostKindDesktop, out, nil
 		}
+		if idx == 0 && execCtx.HostControl {
+			authorizedInitNav = s.initialNavForTab(ctx, tab)
+		} else {
+			authorizedInitNav = headlessInitialNav{}
+		}
 	}
 
-	steps, err := s.headlessPool.ExecuteBatch(ctx, tab.ProfileID, []ActionRequest{step}, batchReq.EffectiveBail(), expectURL, stepSecrets)
+	steps, err := s.headlessPool.executeBatchWithInitialNav(ctx, tab.ProfileID, []ActionRequest{step}, batchReq.EffectiveBail(), expectURL, stepSecrets, authorizedInitNav)
 	if err != nil {
 		return HostKindHeadless, DriverBatchStepOutput{}, err
 	}
@@ -775,13 +877,38 @@ func (s *Service) preflightBatchPermissions(
 	tab TabView,
 	batchReq BatchRequest,
 	execCtx ExecutionContext,
+	firstStepInitNav headlessInitialNav,
+	willAutoNav bool,
 ) (BatchResult, []string, bool, error) {
 	runningURL := tab.URL
-	consumedIDs := make([]string, 0, len(batchReq.Steps))
+	consumedIDs := make([]string, 0, len(batchReq.Steps)+1)
 	hasWaitBudget := execCtx.WaitForApproval && execCtx.ApprovalWaitTimeout > 0
 	var waitDeadline time.Time
 	if hasWaitBudget {
 		waitDeadline = time.Now().Add(execCtx.ApprovalWaitTimeout)
+	}
+
+	if willAutoNav && !execCtx.HostControl && len(batchReq.Steps) > 0 {
+		initExecCtx := execCtx
+		if hasWaitBudget {
+			remaining := time.Until(waitDeadline)
+			if remaining <= 0 {
+				initExecCtx.WaitForApproval = false
+				initExecCtx.ApprovalWaitTimeout = 0
+			} else {
+				initExecCtx.ApprovalWaitTimeout = remaining
+			}
+		}
+		initOutcome, initErr := s.authorizeInitialNavigation(ctx, tab, firstStepInitNav, initExecCtx)
+		if initErr != nil {
+			return BatchResult{}, nil, false, initErr
+		}
+		if !initOutcome.Allowed {
+			return permissionDeniedBatchResult(tab, batchReq, 0, batchReq.Steps[0].Action, initOutcome.ApprovalRequired, initOutcome.ApprovalInboxItemID, initOutcome.Reason), nil, true, nil
+		}
+		if initOutcome.ConsumedInboxItemID != "" {
+			consumedIDs = append(consumedIDs, initOutcome.ConsumedInboxItemID)
+		}
 	}
 
 	for i, step := range batchReq.Steps {
@@ -851,6 +978,22 @@ func (s *Service) checkBrowserPermission(
 	targetSelector *string,
 	execCtx ExecutionContext,
 ) (ports.ApprovalOutcome, error) {
+	if execCtx.HostControl {
+		if strings.TrimSpace(execCtx.BotID) != "" {
+			return ports.ApprovalOutcome{}, errno.Forbidden.WithMessage(
+				"Conflicting browser execution identity: host control context cannot specify bot_id.",
+			)
+		}
+		// Authenticated host control-plane calls operate directly on behalf of
+		// the host operator and never emit human-facing approval cards against
+		// a nonexistent bot record.
+		return ports.ApprovalOutcome{Allowed: true}, nil
+	}
+	if strings.TrimSpace(execCtx.BotID) == "" {
+		return ports.ApprovalOutcome{}, errno.Forbidden.WithMessage(
+			"Browser execution requires an authenticated host control context or a non-empty bot_id.",
+		)
+	}
 	writeFlag := isWrite
 	decision, err := s.permissions.Enforce(
 		ctx,
@@ -925,7 +1068,7 @@ func (s *Service) pauseForHandoff(
 		detection.Domain = ExtractDomain(ports.FirstNonEmpty(detection.Origin, tab.URL))
 	}
 	if detection.InitiatedByBotID == "" {
-		detection.InitiatedByBotID = strings.TrimSpace(execCtx.BotID)
+		detection.InitiatedByBotID = resolveReadOnlyAttributionBotID(execCtx, tab)
 	}
 	if detection.InitiatedByBotName == "" && detection.InitiatedByBotID != "" {
 		detection.InitiatedByBotName = s.lookupBotName(ctx, detection.InitiatedByBotID)
@@ -939,7 +1082,7 @@ func (s *Service) pauseForHandoff(
 		sessionID = tab.SessionID
 	}
 	var inboxID *string
-	if s.inbox != nil {
+	if s.inbox != nil && !execCtx.HostControl && strings.TrimSpace(execCtx.BotID) != "" {
 		instruction := fmt.Sprintf("[%s] %s", detection.Category, detection.Instruction)
 		fullPayload, err := json.Marshal(browserHandoffInboxPayload{
 			Reason:             detection.InboxReason,
@@ -1408,4 +1551,122 @@ func selectTargetPointer(req ActionRequest) *string {
 		return req.Ref
 	}
 	return req.Selector
+}
+
+// CheckOpenURLPolicy enforces explicit browser_goto deny policies (such as
+// DenyTools["browser_goto"] or read-only plan mode) when an Agent opens a tab
+// with a non-blank initial URL via POST /internal/v1/browser/open.
+func (s *Service) CheckOpenURLPolicy(ctx context.Context, rawURL string, execCtx ExecutionContext) error {
+	trimmed := strings.TrimSpace(rawURL)
+	if isBlankPageURL(trimmed) {
+		return nil
+	}
+	normCtx, err := execCtx.Normalized()
+	if err != nil {
+		return err
+	}
+	if normCtx.HostControl {
+		return nil
+	}
+	if err := ValidateNavigationURL(trimmed, s.effectiveAllowedRoots(ctx), false); err != nil {
+		return err
+	}
+	redacted := RedactURL(s.redactor, trimmed)
+	gotoReq := ActionRequest{Action: ActionGoto, URL: &redacted}
+	isWrite := true
+	decision, err := s.permissions.Enforce(
+		ctx,
+		normCtx.PermissionPolicy,
+		normCtx.SessionPermissionMode,
+		"browser_goto",
+		permission.ToolInputFromAny(gotoReq.BuildSafeAudit(nil)),
+		&permission.RiskMetadata{
+			URLOrigin:     trimmed,
+			IsWriteAction: &isWrite,
+		},
+		normCtx.BotPermissionMode,
+	)
+	if err != nil {
+		return err
+	}
+	if decision.Action == permission.ActionDeny {
+		msg := ports.FirstNonEmpty(decision.Reason, "Tool 'browser_goto' is denied by policy.")
+		return errno.Forbidden.
+			WithMessage(msg).
+			WithDetails(map[string]string{
+				"tool":     "browser_goto",
+				"decision": string(decision.Action),
+			})
+	}
+	return nil
+}
+
+// planHeadlessInitialNav determines whether an upcoming action will trigger an
+// automatic native headless CDP navigation to tab.URL. Returning (_, false)
+// guarantees an empty headlessInitialNav is forwarded to the headless driver so
+// CDP can never auto-navigate without an explicit browser_goto permission check.
+func (s *Service) planHeadlessInitialNav(
+	ctx context.Context,
+	tab TabView,
+	action ActionKind,
+	route protocol.RouteDecision,
+) (headlessInitialNav, bool) {
+	if action == ActionGoto || action == ActionDialog {
+		return headlessInitialNav{}, false
+	}
+	if route.Target == protocol.BrowserTargetDesktop && route.HostID != "" {
+		return headlessInitialNav{}, false
+	}
+	if s.headlessPool == nil || !s.headlessPool.usesNativeCDP(tab.ProfileID) {
+		return headlessInitialNav{}, false
+	}
+	initNav := s.initialNavForTab(ctx, tab)
+	if isBlankPageURL(initNav.url) {
+		return headlessInitialNav{}, false
+	}
+	if !initNav.force && !s.headlessPool.needsInitialCDPNav(tab.ProfileID) {
+		return headlessInitialNav{}, false
+	}
+	return initNav, true
+}
+
+// authorizeInitialNavigation runs the exact same browser_goto permission and
+// L2 external-origin approval gate as ActionGoto before automatic initial
+// headless CDP navigation to initNav.url.
+func (s *Service) authorizeInitialNavigation(
+	ctx context.Context,
+	tab TabView,
+	initNav headlessInitialNav,
+	execCtx ExecutionContext,
+) (ports.ApprovalOutcome, error) {
+	if isBlankPageURL(initNav.url) {
+		return ports.ApprovalOutcome{Allowed: true}, nil
+	}
+	navURL := strings.TrimSpace(initNav.url)
+	gotoReq := ActionRequest{Action: ActionGoto, URL: &navURL}
+	return s.checkBrowserPermission(
+		ctx,
+		tab,
+		"browser_goto",
+		true,
+		navURL,
+		gotoReq.BuildSafeAudit(nil),
+		fmt.Sprintf("goto on %s", ExtractOrigin(navURL)),
+		nil,
+		execCtx,
+	)
+}
+
+// resolveReadOnlyAttributionBotID returns the Bot ID used strictly for
+// read-only attribution display (downloads, handoff banners). Authenticated
+// host calls with no explicit BotID fall back to the tab's owning Bot if any,
+// otherwise returning "" so host identity is preserved without fake bot IDs.
+func resolveReadOnlyAttributionBotID(execCtx ExecutionContext, tab TabView) string {
+	if id := strings.TrimSpace(execCtx.BotID); id != "" {
+		return id
+	}
+	if strings.HasPrefix(tab.OpenedBy, "bot:") {
+		return strings.TrimSpace(strings.TrimPrefix(tab.OpenedBy, "bot:"))
+	}
+	return ""
 }

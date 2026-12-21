@@ -333,4 +333,100 @@ describe('ConnectorsView', () => {
       expect(sw).toHaveAttribute('data-state', 'unchecked');
     }
   });
+
+  it('shows green connected badge when GitHub gh CLI is ready, prevents github-main mark wrapping, truncates Bot roles with ellipsis, and widens audit operation column', async () => {
+    const backend = new FakeBackend();
+    const coderBot = backend.bots[0];
+    if (coderBot) {
+      coderBot.role = '纯文本记录 Bot（无终端权限、仅负责只读汇总与归档）';
+    }
+    backend.githubPolicy = {
+      mode: 'allowlist',
+      allowed_bot_ids: coderBot ? [coderBot.id] : [],
+    };
+    backend.connectors.push({
+      id: 'conn_gh_main',
+      kind: 'github',
+      name: 'GitHub Main',
+      mark: 'github-main',
+      enabled: true,
+      transport_mode: 'polling',
+      endpoint: null,
+      app_id: null,
+      has_secret: false,
+      secret_source: 'none',
+      has_encrypt_key: false,
+      encrypt_key_source: 'none',
+      config: { auth_mode: 'gh_cli', host: 'github.com' },
+      default_bot_id: coderBot?.id ?? null,
+      // Even when connector_state is still 'disconnected', live gh CLI status ok=true shows green 已连接.
+      connection_state: 'disconnected',
+      last_error: null,
+      last_connected_at: null,
+      whitelist_count: 0,
+      allowed_bot_ids: coderBot ? [coderBot.id] : [],
+      revision: 1,
+      created_at: '2026-12-20T08:00:00Z',
+      updated_at: '2026-12-20T08:00:00Z',
+    });
+    backend.connectorAuditLogs.unshift({
+      id: 'caud_unwatch_1',
+      connector_id: 'conn_gh_main',
+      connector_kind: 'github',
+      bot_id: coderBot?.id ?? 'bot_1',
+      bot_name: coderBot?.name ?? 'Coder',
+      operation: 'github.unwatch_pr',
+      target_ref: 'LunaY77/ello#241',
+      outcome: 'allowed',
+      detail: 'Unwatched PR cleanly',
+      created_at: '2026-12-20T09:15:00Z',
+    });
+
+    renderWithProviders(<ConnectorsView />, {
+      shell: createTestShell(backend),
+    });
+
+    const ghCard = await screen.findByRole('article', { name: 'GitHub Main' });
+
+    // 1. Top status badge shows green 已连接 (never 未配置) once gh CLI status resolves.
+    await waitFor(() => {
+      const badge = within(ghCard).getByTestId('connector-status-badge');
+      expect(badge).toHaveTextContent('已连接');
+      expect(badge).not.toHaveTextContent('未配置');
+      expect(badge.className).toContain('bg-diff-add-bg');
+    });
+
+    // 2. Top-left mark badge prevents word-wrapping on github-main.
+    const markBadge = within(ghCard).getByTestId('connector-mark-badge');
+    expect(markBadge).toHaveTextContent('github-main');
+    expect(markBadge.className).toContain('whitespace-nowrap');
+    expect(markBadge.className).toContain('shrink-0');
+
+    // 3. Bot ACL role pill uses block/inline-block min-w-0 truncate (not inline-flex) for real ellipsis.
+    if (coderBot) {
+      const rolePill = await within(ghCard).findByTestId(
+        `github-bot-acl-role-${coderBot.id}`,
+      );
+      expect(rolePill.className).toContain('min-w-0');
+      expect(rolePill.className).toContain('truncate');
+      expect(rolePill.className).not.toContain('inline-flex');
+    }
+
+    // 4. Five-column audit table operation column is widened with whitespace-nowrap for github.unwatch_pr.
+    const auditSection = within(ghCard).getByTestId(
+      'github-audit-logs-section',
+    );
+    await waitFor(() => {
+      const ops = within(auditSection).getAllByTestId('github-audit-operation');
+      const unwatchBadge = ops.find(
+        (el) => el.textContent === 'github.unwatch_pr',
+      );
+      expect(unwatchBadge).toBeDefined();
+      expect(unwatchBadge?.className).toContain('whitespace-nowrap');
+      expect(unwatchBadge?.parentElement?.className).toContain('w-[164px]');
+      expect(unwatchBadge?.parentElement?.className).toContain(
+        'whitespace-nowrap',
+      );
+    });
+  });
 });
