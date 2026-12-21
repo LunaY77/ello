@@ -45,6 +45,7 @@ export {
 export {
   DARK_WINDOW_BACKGROUND_COLOR,
   LIGHT_WINDOW_BACKGROUND_COLOR,
+  buildElloApplicationMenuTemplate,
   loadElectronRuntime,
   resolveStartupBackgroundColor,
   type ElectronApp,
@@ -195,6 +196,7 @@ export {
   normalizeAllowedLocalRoot,
   sanitizeBounds,
   sanitizeBrowserUserAgent,
+  scaleCssBoundsToDip,
   validateBrowserNavigationUrl,
   type BrowserScreenshotResult,
   type BrowserTabBoundsInput,

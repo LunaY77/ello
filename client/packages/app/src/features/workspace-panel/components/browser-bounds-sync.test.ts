@@ -57,6 +57,14 @@ describe('BrowserTabBoundsSync (pure logic)', () => {
       ),
     ).toEqual({ x: 320, y: 83, width: 640, height: 720, visible: true });
 
+    // 四边对齐取整：left=528.51 + width=466.51 -> right=995.02 取整 995，width=466（避免独立四舍五入叠加成 996 造成 18px 缩放 2px 漂移）
+    expect(
+      computeNormalizedBounds(
+        { left: 528.51, top: 59.51, width: 466.51, height: 544.51 },
+        true,
+      ),
+    ).toEqual({ x: 529, y: 60, width: 466, height: 544, visible: true });
+
     // 局部越过左边界时，收缩可见宽度而非右移覆盖右侧内容
     expect(
       computeNormalizedBounds(

@@ -749,6 +749,20 @@ export function BrowserTab({
   const showControlBanner =
     liveHandoff !== null || controlOwner === 'human' || agentActive;
 
+  const lastSyncedFontSizeRef = useRef(fontSize);
+
+  // 桌面字号缩放变更时强制清空去重缓存并立即重发边界，确保即使某轴 CSS 数值巧合不变也能触发主进程 DIP 重算
+  useEffect(() => {
+    if (lastSyncedFontSizeRef.current === fontSize) return;
+    lastSyncedFontSizeRef.current = fontSize;
+    if (mode !== 'desktop' || !nativeViewVisibleRef.current) return;
+    const scheduler = boundsSchedulerRef.current;
+    if (!scheduler) return;
+    scheduler.resetLastSent();
+    scheduler.syncNow({ force: true });
+    scheduler.scheduleSettle({ minFrames: 6, stableFrames: 4 });
+  }, [fontSize, mode]);
+
   // 布局 store 状态变化（左侧栏折叠/宽、右侧栏开关/宽、分屏比例、激活标签、子标签条或接管横幅显隐）时主动启动帧同步
   useEffect(() => {
     if (mode !== 'desktop' || !nativeViewVisibleRef.current) return;
@@ -762,7 +776,6 @@ export function BrowserTab({
     sidebarPrefs.width,
     rightPanelPrefs.open,
     rightPanelPrefs.width,
-    fontSize,
     rpMax,
     activeSpaceKey,
     activeSplitRatio,

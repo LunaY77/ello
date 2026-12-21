@@ -1591,4 +1591,73 @@ describe('BrowserTab', () => {
       screen.queryByTestId('browser-download-banner'),
     ).not.toBeInTheDocument();
   });
+
+  it('forces setBrowserTabBounds resync on fontSize changes across 12/13/14/15/18 even when CSS rect stays identical, and keeps hidden tab hidden', async () => {
+    const { bridge, setHostRect } = installMockElectronBridge();
+    getPrefsActions().setFontSize(14);
+    setHostRect({ left: 817, top: 71, width: 524, height: 1073 });
+
+    try {
+      renderWithProviders(
+        <ControlledBrowserTab
+          sessionId="s1"
+          browserTabId="btab_zoom_resync"
+          initialUrl="http://localhost:5173"
+        />,
+      );
+
+      await waitFor(() => {
+        expect(bridge.setBrowserTabBounds).toHaveBeenLastCalledWith(
+          'btab_zoom_resync',
+          { x: 817, y: 71, width: 524, height: 1073, visible: true },
+        );
+      });
+
+      // 即使宿主 CSS 矩形数值巧合完全不变，切换 fontSize (15 -> 18 -> 13 -> 12 -> 14) 也必须清除去重缓存并强制重发
+      for (const nextSize of [15, 18, 13, 12, 14]) {
+        vi.mocked(bridge.setBrowserTabBounds).mockClear();
+        act(() => {
+          getPrefsActions().setFontSize(nextSize);
+        });
+        await waitFor(() => {
+          expect(bridge.setBrowserTabBounds).toHaveBeenCalledWith(
+            'btab_zoom_resync',
+            { x: 817, y: 71, width: 524, height: 1073, visible: true },
+          );
+        });
+      }
+
+      // 遮挡隐藏态（如打开设置弹窗调字号）下切换 fontSize 绝不得误把原生视图重新显露出来
+      act(() => {
+        getOverlaysActions().pushNativeBrowserOcclusion();
+      });
+      await waitFor(() => {
+        expect(bridge.setBrowserTabBounds).toHaveBeenLastCalledWith(
+          'btab_zoom_resync',
+          { x: 0, y: 0, width: 0, height: 0, visible: false },
+        );
+      });
+
+      vi.mocked(bridge.setBrowserTabBounds).mockClear();
+      act(() => {
+        getPrefsActions().setFontSize(16);
+      });
+      expect(bridge.setBrowserTabBounds).not.toHaveBeenCalledWith(
+        'btab_zoom_resync',
+        expect.objectContaining({ visible: true }),
+      );
+
+      act(() => {
+        getOverlaysActions().popNativeBrowserOcclusion();
+      });
+      await waitFor(() => {
+        expect(bridge.setBrowserTabBounds).toHaveBeenLastCalledWith(
+          'btab_zoom_resync',
+          { x: 817, y: 71, width: 524, height: 1073, visible: true },
+        );
+      });
+    } finally {
+      getPrefsActions().setFontSize(14);
+    }
+  });
 });

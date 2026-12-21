@@ -95,10 +95,17 @@ export function computeNormalizedBounds(
   const clippedWidth = left < 0 ? rawW + left : rawW;
   const clippedHeight = top < 0 ? rawH + top : rawH;
 
+  if (clippedWidth <= 0 || clippedHeight <= 0) {
+    return HIDDEN_BROWSER_BOUNDS;
+  }
+
+  // 采用四边对齐取整，与主进程 scaleCssBoundsToDip 叠加后在全字号区间 [0.75, 1.5] 数学保证四边误差 <= 1 DIP
   const x = Math.max(0, Math.round(clippedLeft));
   const y = Math.max(0, Math.round(clippedTop));
-  const width = Math.max(0, Math.round(clippedWidth));
-  const height = Math.max(0, Math.round(clippedHeight));
+  const right = Math.max(x, Math.round(clippedLeft + clippedWidth));
+  const bottom = Math.max(y, Math.round(clippedTop + clippedHeight));
+  const width = Math.max(0, right - x);
+  const height = Math.max(0, bottom - y);
 
   if (width <= 0 || height <= 0) {
     return HIDDEN_BROWSER_BOUNDS;

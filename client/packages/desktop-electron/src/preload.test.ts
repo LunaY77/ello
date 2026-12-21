@@ -8,7 +8,10 @@ import { describe, expect, it } from 'vitest';
 import { buildSelfContainedPreloadBundle } from '../scripts/finalize-preload.mjs';
 
 import { DESKTOP_IPC_CHANNELS } from './desktop-ipc.js';
-import type { ElectronIpcRenderer } from './electron-types.js';
+import {
+  buildElloApplicationMenuTemplate,
+  type ElectronIpcRenderer,
+} from './electron-types.js';
 import { createElloDesktopApp } from './main.js';
 import { clampZoomFactor, exposeDesktopBridge } from './preload.js';
 import { createMockElectronRuntime } from './test-helpers.js';
@@ -60,8 +63,10 @@ describe('preload & main bootstrap', () => {
     expect('readLocalToken' in api).toBe(false);
     expect('loadRemoteToken' in api).toBe(false);
 
-    // 缩放倍率安全限幅 0.75..1.5，非有限值回退 1
+    // 缩放倍率安全限幅 0.75..1.5，非有限值或非正数回退 1，并同步向主进程发送 setZoomFactor IPC
     expect(clampZoomFactor(Number.NaN)).toBe(1);
+    expect(clampZoomFactor(0)).toBe(1);
+    expect(clampZoomFactor(-1)).toBe(1);
     expect(api.setZoomFactor(0.2)).toBe(0.75);
     expect(api.setZoomFactor(18 / 14)).toBeCloseTo(18 / 14, 6);
     expect(api.setZoomFactor(3)).toBe(1.5);
@@ -84,6 +89,9 @@ describe('preload & main bootstrap', () => {
     await api.resolveBrowserDownload('btab_01', 'dl_1', 'allow');
 
     expect(invoked.map((entry) => entry.channel)).toEqual([
+      DESKTOP_IPC_CHANNELS.setZoomFactor,
+      DESKTOP_IPC_CHANNELS.setZoomFactor,
+      DESKTOP_IPC_CHANNELS.setZoomFactor,
       DESKTOP_IPC_CHANNELS.localApiPort,
       DESKTOP_IPC_CHANNELS.openIn,
       DESKTOP_IPC_CHANNELS.setKeepAwake,
@@ -99,6 +107,11 @@ describe('preload & main bootstrap', () => {
       DESKTOP_IPC_CHANNELS.setUnreadBadge,
       DESKTOP_IPC_CHANNELS.windowFocus,
       DESKTOP_IPC_CHANNELS.browserResolveDownload,
+    ]);
+    expect(invoked.slice(0, 3)).toEqual([
+      { channel: DESKTOP_IPC_CHANNELS.setZoomFactor, args: [0.75] },
+      { channel: DESKTOP_IPC_CHANNELS.setZoomFactor, args: [18 / 14] },
+      { channel: DESKTOP_IPC_CHANNELS.setZoomFactor, args: [1.5] },
     ]);
 
     const handoffs: unknown[] = [];
@@ -212,16 +225,50 @@ describe('preload & main bootstrap', () => {
     expect(bridge && 'loadRemoteToken' in bridge).toBe(false);
 
     const setZoom = bridge?.setZoomFactor as (factor: number) => number;
-    expect(setZoom(16 / 14)).toBeCloseTo(16 / 14, 6);
-    expect(zoomCalls).toEqual([16 / 14]);
+    for (const fontSize of [12, 13, 14, 15, 18]) {
+      const expected = fontSize / 14;
+      expect(setZoom(expected)).toBeCloseTo(expected, 6);
+    }
+    expect(zoomCalls).toEqual([12 / 14, 13 / 14, 1, 15 / 14, 18 / 14]);
 
     const proxyHasToken = bridge?.proxyHasToken as (
       src: string,
     ) => Promise<boolean>;
     await proxyHasToken('local');
     expect(invoked).toEqual([
+      { channel: DESKTOP_IPC_CHANNELS.setZoomFactor, args: [12 / 14] },
+      { channel: DESKTOP_IPC_CHANNELS.setZoomFactor, args: [13 / 14] },
+      { channel: DESKTOP_IPC_CHANNELS.setZoomFactor, args: [1] },
+      { channel: DESKTOP_IPC_CHANNELS.setZoomFactor, args: [15 / 14] },
+      { channel: DESKTOP_IPC_CHANNELS.setZoomFactor, args: [18 / 14] },
       { channel: DESKTOP_IPC_CHANNELS.proxyHasToken, args: ['local'] },
     ]);
+  });
+
+  it('builds application menu without default zoomIn/zoomOut/resetZoom roles across macOS and Windows', () => {
+    for (const targetPlatform of ['darwin', 'win32', 'linux'] as const) {
+      const template = buildElloApplicationMenuTemplate(targetPlatform);
+      const allRoles = new Set<string>();
+      for (const item of template) {
+        if (typeof item.role === 'string') {
+          allRoles.add(item.role.toLowerCase());
+        }
+        if (Array.isArray(item.submenu)) {
+          for (const sub of item.submenu as Record<string, unknown>[]) {
+            if (typeof sub.role === 'string') {
+              allRoles.add(sub.role.toLowerCase());
+            }
+          }
+        }
+      }
+      expect(allRoles.has('editmenu')).toBe(true);
+      expect(allRoles.has('filemenu')).toBe(true);
+      expect(allRoles.has('windowmenu')).toBe(true);
+      expect(allRoles.has('appmenu')).toBe(targetPlatform === 'darwin');
+      expect(allRoles.has('zoomin')).toBe(false);
+      expect(allRoles.has('zoomout')).toBe(false);
+      expect(allRoles.has('resetzoom')).toBe(false);
+    }
   });
 
   it('starts and disposes createElloDesktopApp cleanly with single-instance lock, tray, notification, and Quit: Hold', async () => {
@@ -237,6 +284,7 @@ describe('preload & main bootstrap', () => {
     expect(cdpPort).toBeGreaterThan(0);
     expect(appHandle.windowManager.getMainWindow()).not.toBeNull();
     expect(mock.trayCreatedCount).toBe(1);
+    expect(mock.applicationMenuConfiguredCount).toBe(1);
 
     // 触发系统通知及点击事件
     const notifyHandler = mock.ipcHandlers.get(

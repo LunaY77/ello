@@ -67,6 +67,12 @@ export interface ElectronWebContents {
   getTitle(): string;
   getUserAgent?(): string;
   setUserAgent?(userAgent: string): void;
+  getZoomFactor?(): number;
+  setZoomFactor?(factor: number): void;
+  setVisualZoomLevelLimits?(
+    minimumLevel: number,
+    maximumLevel: number,
+  ): Promise<void>;
   isLoading?(): boolean;
   isLoadingMainFrame?(): boolean;
   canGoBack?(): boolean;
@@ -338,6 +344,11 @@ export interface ElectronRuntime {
     onShow: () => void;
     onQuit: () => void;
   }): ElectronTrayHandle | null;
+  /**
+   * 安装移除默认 `zoomIn` / `zoomOut` / `resetZoom` 快捷键的应用菜单，
+   * 避免 Electron 原生菜单越权修改主窗口 `webContents` 缩放倍率导致与 `prefs.fontSize` 脱节。
+   */
+  configureApplicationMenu?(): void;
   showNotification?(options: {
     id: number;
     title: string;
@@ -366,6 +377,7 @@ interface RawElectronModule {
   ) => ElectronWebContentsView;
   Menu?: {
     buildFromTemplate(template: Record<string, unknown>[]): unknown;
+    setApplicationMenu?(menu: unknown): void;
   };
   Tray?: new (image: unknown) => {
     setToolTip(tip: string): void;
@@ -380,6 +392,36 @@ interface RawElectronModule {
     isSupported(): boolean;
   };
   nativeImage?: MinimalNativeImageFactory;
+}
+
+/**
+ * 构造移除原生 `resetZoom` / `zoomIn` / `zoomOut` 项的应用菜单模板：
+ * 保留 `appMenu`（macOS）、`fileMenu`、`editMenu`、`windowMenu` 与 `View`（刷新/DevTools/全屏），
+ * 确保 `⌘=` / `⌘-` / `⌘0`（Win/Linux `Ctrl+=` / `Ctrl+-` / `Ctrl+0`）唯一经由渲染器字号系统与 `setZoomFactor` 控制。
+ */
+export function buildElloApplicationMenuTemplate(
+  platform: NodeJS.Platform = process.platform,
+): Record<string, unknown>[] {
+  const template: Record<string, unknown>[] = [];
+  if (platform === 'darwin') {
+    template.push({ role: 'appMenu' });
+  }
+  template.push(
+    { role: 'fileMenu' },
+    { role: 'editMenu' },
+    {
+      label: 'View',
+      submenu: [
+        { role: 'reload' },
+        { role: 'forceReload' },
+        { role: 'toggleDevTools' },
+        { type: 'separator' },
+        { role: 'togglefullscreen' },
+      ],
+    },
+    { role: 'windowMenu' },
+  );
+  return template;
 }
 
 /** 根据给定主题源与 `nativeTheme` 状态计算匹配的首帧窗口背景色。 */
@@ -500,6 +542,15 @@ export function loadElectronRuntime(): ElectronRuntime {
       } catch {
         return null;
       }
+    },
+    configureApplicationMenu: () => {
+      if (!mod.Menu?.buildFromTemplate || !mod.Menu.setApplicationMenu) {
+        return;
+      }
+      const menu = mod.Menu.buildFromTemplate(
+        buildElloApplicationMenuTemplate(process.platform),
+      );
+      mod.Menu.setApplicationMenu(menu);
     },
     showNotification: ({ id, title, body, onClick }) => {
       const Notif = mod.Notification;
