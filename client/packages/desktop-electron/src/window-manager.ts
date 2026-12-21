@@ -725,16 +725,28 @@ export function scaleCssBoundsToDip(
   if (rawWidth <= 0 || rawHeight <= 0) {
     return { x: 0, y: 0, width: 0, height: 0 };
   }
-  const x = Math.max(0, Math.round(rawX * zoom));
-  const y = Math.max(0, Math.round(rawY * zoom));
-  const right = Math.max(x, Math.round((rawX + rawWidth) * zoom));
-  const bottom = Math.max(y, Math.round((rawY + rawHeight) * zoom));
-  return {
-    x,
-    y,
-    width: Math.max(0, right - x),
-    height: Math.max(0, bottom - y),
-  };
+  const scaledX = Math.round(rawX * zoom);
+  const scaledY = Math.round(rawY * zoom);
+  const scaledRight = Math.round((rawX + rawWidth) * zoom);
+  const scaledBottom = Math.round((rawY + rawHeight) * zoom);
+  if (
+    !Number.isFinite(scaledX) ||
+    !Number.isFinite(scaledY) ||
+    !Number.isFinite(scaledRight) ||
+    !Number.isFinite(scaledBottom)
+  ) {
+    return { x: 0, y: 0, width: 0, height: 0 };
+  }
+  const x = Math.max(0, scaledX);
+  const y = Math.max(0, scaledY);
+  const right = Math.max(x, scaledRight);
+  const bottom = Math.max(y, scaledBottom);
+  const width = Math.max(0, right - x);
+  const height = Math.max(0, bottom - y);
+  if (width <= 0 || height <= 0) {
+    return { x: 0, y: 0, width: 0, height: 0 };
+  }
+  return { x, y, width, height };
 }
 
 const ZOOM_INPUT_KEYS = new Set(['=', '+', '-', '_', '0']);
@@ -1238,13 +1250,16 @@ export class WindowManager implements CdpTargetResolver {
     });
     win.setBackgroundColor?.(backgroundColor);
     this.mainWindow = win;
-    const detachVisualFrameGuard = attachElloVisualFrameGuard(win.webContents);
+    // 立即缓存 webContents 引用：Electron 40 中 BrowserWindow 触发 closed 事件时原生对象已销毁，
+    // 在 closed 回调内再访问 win.webContents getter 会抛 TypeError("Object has been destroyed")。
+    const mainWebContents = win.webContents;
+    const detachVisualFrameGuard = attachElloVisualFrameGuard(mainWebContents);
 
     // 同步主窗口初始缩放倍率并禁用触控板捏合视觉缩放，确保主壳缩放唯一受控于 setZoomFactor。
     if (this.hasExplicitRendererZoom) {
-      win.webContents.setZoomFactor?.(this.rendererZoomFactor);
+      mainWebContents.setZoomFactor?.(this.rendererZoomFactor);
     } else {
-      const liveZoom = win.webContents.getZoomFactor?.();
+      const liveZoom = mainWebContents.getZoomFactor?.();
       if (
         typeof liveZoom === 'number' &&
         Number.isFinite(liveZoom) &&
@@ -1253,24 +1268,24 @@ export class WindowManager implements CdpTargetResolver {
         this.rendererZoomFactor = clampZoomFactor(liveZoom);
       }
     }
-    if (win.webContents.setVisualZoomLevelLimits) {
-      void win.webContents
+    if (mainWebContents.setVisualZoomLevelLimits) {
+      void mainWebContents
         .setVisualZoomLevelLimits(1, 1)
         .catch(() => undefined);
     }
 
     const reconcileMainWindowZoom = () => {
-      if (win.isDestroyed() || isWebContentsDestroyed(win.webContents)) {
+      if (win.isDestroyed() || isWebContentsDestroyed(mainWebContents)) {
         return;
       }
-      const liveZoom = win.webContents.getZoomFactor?.();
+      const liveZoom = mainWebContents.getZoomFactor?.();
       if (this.hasExplicitRendererZoom) {
         if (
           typeof liveZoom === 'number' &&
           Number.isFinite(liveZoom) &&
           Math.abs(liveZoom - this.rendererZoomFactor) > 1e-4
         ) {
-          win.webContents.setZoomFactor?.(this.rendererZoomFactor);
+          mainWebContents.setZoomFactor?.(this.rendererZoomFactor);
         }
       } else if (
         typeof liveZoom === 'number' &&
@@ -1292,8 +1307,8 @@ export class WindowManager implements CdpTargetResolver {
       // 放行快捷键到达渲染器 use-global-shortcuts（不调用 preventDefault），仅做缩放一致性兜底重算。
       reconcileMainWindowZoom();
     };
-    win.webContents.on('zoom-changed', onMainWindowZoomChanged);
-    win.webContents.on('before-input-event', onMainWindowBeforeInputEvent);
+    mainWebContents.on('zoom-changed', onMainWindowZoomChanged);
+    mainWebContents.on('before-input-event', onMainWindowBeforeInputEvent);
 
     // macOS 上关闭窗口只是隐藏，点 Dock / 托盘可重新显示；退出时才真正销毁。
     win.on('close', (rawEvent: unknown) => {
@@ -1305,13 +1320,24 @@ export class WindowManager implements CdpTargetResolver {
     });
 
     win.on('closed', () => {
-      detachVisualFrameGuard();
-      if (!isWebContentsDestroyed(win.webContents)) {
-        win.webContents.removeListener('zoom-changed', onMainWindowZoomChanged);
-        win.webContents.removeListener(
-          'before-input-event',
-          onMainWindowBeforeInputEvent,
-        );
+      try {
+        detachVisualFrameGuard();
+      } catch {
+        // 忽略主窗口 WebContents 已销毁导致的解绑异常，确保后续标签与窗口引用清理必达。
+      }
+      try {
+        if (!isWebContentsDestroyed(mainWebContents)) {
+          mainWebContents.removeListener(
+            'zoom-changed',
+            onMainWindowZoomChanged,
+          );
+          mainWebContents.removeListener(
+            'before-input-event',
+            onMainWindowBeforeInputEvent,
+          );
+        }
+      } catch {
+        // 忽略主窗口 WebContents 已销毁导致的解绑异常。
       }
       this.disposeAllTabs();
       if (this.mainWindow === win) {
@@ -1325,6 +1351,14 @@ export class WindowManager implements CdpTargetResolver {
       await win.loadURL(options.appUrl);
     } else {
       throw new Error('createMainWindow requires appUrl or distHtmlPath');
+    }
+    // Electron/Chromium 在 loadURL/loadFile 提交新源后会重置该源默认缩放，提交后复写显式缩放确保首帧与重开一致。
+    if (
+      this.hasExplicitRendererZoom &&
+      !win.isDestroyed() &&
+      !isWebContentsDestroyed(mainWebContents)
+    ) {
+      mainWebContents.setZoomFactor?.(this.rendererZoomFactor);
     }
     this.resyncAllVisibleTabBounds();
     return win;
@@ -1626,8 +1660,9 @@ export class WindowManager implements CdpTargetResolver {
     };
     const zoom = this.resolveRendererZoomFactor();
     const dipBounds = scaleCssBoundsToDip(cssBounds, zoom);
+    const rawVisible: unknown = boundsInput.visible;
     const shouldShow =
-      boundsInput.visible &&
+      Boolean(rawVisible) &&
       cssBounds.width > 0 &&
       cssBounds.height > 0 &&
       dipBounds.width > 0 &&

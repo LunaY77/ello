@@ -99,7 +99,8 @@ export function computeNormalizedBounds(
     return HIDDEN_BROWSER_BOUNDS;
   }
 
-  // 采用四边对齐取整，与主进程 scaleCssBoundsToDip 叠加后在全字号区间 [0.75, 1.5] 数学保证四边误差 <= 1 DIP
+  // 采用四边对齐取整，与主进程 scaleCssBoundsToDip 叠加后显著抑制独立宽高舍入缝隙
+  // （双次取整最坏理论误差：zoom=18/14 时 <= 1.07 DIP，zoom=1.5 时 <= 1.25 DIP）
   const x = Math.max(0, Math.round(clippedLeft));
   const y = Math.max(0, Math.round(clippedTop));
   const right = Math.max(x, Math.round(clippedLeft + clippedWidth));

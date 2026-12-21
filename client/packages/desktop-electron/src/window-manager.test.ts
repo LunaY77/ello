@@ -1554,6 +1554,16 @@ describe('WindowManager', () => {
     expect(
       scaleCssBoundsToDip({ x: 100, y: 40, width: 0, height: 200 }, 15 / 14),
     ).toEqual({ x: 0, y: 0, width: 0, height: 0 });
+    // 极端超大浮点乘 zoom 上溢为 Infinity 或取整后宽高塌缩为 0 时统一安全归零
+    expect(
+      scaleCssBoundsToDip(
+        { x: Number.MAX_VALUE, y: 40, width: 500, height: 200 },
+        1.5,
+      ),
+    ).toEqual({ x: 0, y: 0, width: 0, height: 0 });
+    expect(
+      scaleCssBoundsToDip({ x: 100, y: 40, width: 0.1, height: 200 }, 1),
+    ).toEqual({ x: 0, y: 0, width: 0, height: 0 });
   });
 
   it('live-resyncs visible WebContentsView bounds on setRendererZoomFactor, prevents double-scaling on switchProfile, and guards mainWindow zoom drift', async () => {
@@ -1682,10 +1692,76 @@ describe('WindowManager', () => {
       height: 920,
     });
 
-    // 关窗清理所有主窗口缩放监听器，零泄漏
+    // 关窗清理所有主窗口缩放监听器、销毁全部标签页且置空 mainWindow，即使已销毁窗口访问 win.webContents 抛 TypeError 也不中断
+    const closedTabs: string[] = [];
+    manager.onTabClosed((tabId) => closedTabs.push(tabId));
+    const mainWin = manager.getMainWindow();
+    expect(mainWin).not.toBeNull();
     manager.setQuitting(true);
-    manager.getMainWindow()?.close();
+    expect(() => {
+      mainWin?.close();
+    }).not.toThrow();
+    expect(() => mainWin?.webContents).toThrow(/Object has been destroyed/);
     expect(mainWc.listenerCount('zoom-changed')).toBe(0);
     expect(mainWc.listenerCount('before-input-event')).toBe(0);
+    expect(manager.listTabs()).toHaveLength(0);
+    expect(manager.getMainWindow()).toBeNull();
+    expect(closedTabs).toEqual(['btab_zoom_vis', 'btab_zoom_hid']);
+  });
+
+  it('preserves explicit rendererZoomFactor set before createMainWindow and across close/reopen, even when webContents throws during teardown', async () => {
+    const mock = createMockElectronRuntime();
+    const manager = new WindowManager(mock.runtime, { platform: 'win32' });
+
+    // 1. 主窗口创建前先设置显式缩放倍率 -> 首开主窗口自动应用
+    expect(manager.setRendererZoomFactor(15 / 14)).toBeCloseTo(15 / 14, 6);
+    const firstWin = await manager.createMainWindow({
+      appUrl: 'http://127.0.0.1:4198',
+    });
+    const firstWc = mock.getMainWebContents();
+    expect(firstWc?.getZoomFactor?.()).toBeCloseTo(15 / 14, 6);
+
+    await manager.createTab({
+      browserTabId: 'btab_reopen',
+      url: 'http://localhost:5173',
+      bounds: { x: 817, y: 71, width: 524, height: 1073, visible: true },
+    });
+    expect(manager.getTabSnapshot('btab_reopen')?.bounds).toEqual({
+      x: 875,
+      y: 76,
+      width: 562,
+      height: 1150,
+    });
+
+    // 2. 模拟关窗瞬间底层 webContents.removeListener 也抛错 -> 仍安全执行 disposeAllTabs 与 mainWindow 置空
+    if (firstWc) {
+      firstWc.removeListener = () => {
+        throw new TypeError('Object has been destroyed');
+      };
+    }
+    expect(() => {
+      firstWin.close();
+    }).not.toThrow();
+    expect(manager.listTabs()).toHaveLength(0);
+    expect(manager.getMainWindow()).toBeNull();
+
+    // 3. 重新打开主窗口后仍保持之前显式设置的 15/14 缩放倍率
+    await manager.createMainWindow({ appUrl: 'http://127.0.0.1:4198' });
+    const reopenedWc = mock.getMainWebContents();
+    expect(reopenedWc).not.toBe(firstWc);
+    expect(reopenedWc?.getZoomFactor?.()).toBeCloseTo(15 / 14, 6);
+    expect(manager.resolveRendererZoomFactor()).toBeCloseTo(15 / 14, 6);
+
+    const reopenedTab = await manager.createTab({
+      browserTabId: 'btab_reopen_2',
+      url: 'http://localhost:5173',
+      bounds: { x: 817, y: 71, width: 524, height: 1073, visible: true },
+    });
+    expect(reopenedTab.bounds).toEqual({
+      x: 875,
+      y: 76,
+      width: 562,
+      height: 1150,
+    });
   });
 });

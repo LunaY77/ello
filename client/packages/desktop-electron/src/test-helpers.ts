@@ -693,7 +693,13 @@ export function createMockElectronRuntime(options?: {
         Set<(...args: unknown[]) => void>
       >();
       const win: ElectronBrowserWindow = {
-        webContents: wc,
+        // 对齐真实 Electron 40：BrowserWindow 销毁后访问 `win.webContents` getter 立即抛出 TypeError。
+        get webContents() {
+          if (destroyed) {
+            throw new TypeError('Object has been destroyed');
+          }
+          return wc;
+        },
         contentView: {
           addChildView: (view) => {
             childViews.add(view);
