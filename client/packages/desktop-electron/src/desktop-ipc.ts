@@ -576,6 +576,7 @@ export function registerDesktopIpcHandlers(
       themeSource: nativeTheme?.themeSource ?? currentThemeSource,
       unreadCount: currentUnreadCount,
       hasNeedsYou: currentHasNeedsYou,
+      zoomFactor: windowManager.resolveRendererZoomFactor(),
       localServerUrl: srv?.url ?? null,
       managedServerPid: srv?.managedPid ?? null,
     };
@@ -1154,6 +1155,18 @@ export function registerDesktopIpcHandlers(
       };
       onUnreadBadgeChanged?.(result);
       return result;
+    },
+  );
+
+  // 渲染进程字号缩放同步通道：更新主进程缩放缓存、同步主窗口 webContents 并实时重算全部可见 WebContentsView DIP 边界
+  register(
+    DESKTOP_IPC_CHANNELS.setZoomFactor,
+    (_event, rawFactor: unknown): { zoomFactor: number } => {
+      if (typeof rawFactor !== 'number') {
+        throw new Error('setZoomFactor requires a numeric factor');
+      }
+      const zoomFactor = windowManager.setRendererZoomFactor(rawFactor);
+      return { zoomFactor };
     },
   );
 

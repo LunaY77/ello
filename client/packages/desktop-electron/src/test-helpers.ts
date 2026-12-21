@@ -127,6 +127,8 @@ export interface MockWebContents extends ElectronWebContents {
   readonly destroyCount: number;
   readonly historyClearCount: number;
   readonly internalListenerIntact: boolean;
+  readonly zoomFactorHistory: number[];
+  readonly visualZoomLimits: { min: number; max: number } | null;
   userAgent: string;
   setTitle(nextTitle: string): void;
   setLoadingState(state: { loading?: boolean; mainFrame?: boolean }): void;
@@ -160,6 +162,9 @@ export function createMockWebContents(): MockWebContents {
   let closeCount = 0;
   let destroyCount = 0;
   let historyClearCount = 0;
+  let zoomFactor = 1;
+  const zoomFactorHistory: number[] = [];
+  let visualZoomLimits: { min: number; max: number } | null = null;
   let windowOpenHandler:
     ((details: { url: string }) => { action: 'allow' | 'deny' }) | null = null;
   let customLoadUrlHandler: ((url: string) => Promise<void>) | null = null;
@@ -208,6 +213,10 @@ export function createMockWebContents(): MockWebContents {
       return Boolean(
         listeners.get('-console-message')?.has(internalConsoleBridge),
       );
+    },
+    zoomFactorHistory,
+    get visualZoomLimits() {
+      return visualZoomLimits;
     },
     get userAgent() {
       return userAgent;
@@ -258,6 +267,15 @@ export function createMockWebContents(): MockWebContents {
     getUserAgent: () => userAgent,
     setUserAgent: (nextUa: string) => {
       userAgent = nextUa;
+    },
+    getZoomFactor: () => zoomFactor,
+    setZoomFactor: (nextFactor: number) => {
+      zoomFactor = nextFactor;
+      zoomFactorHistory.push(nextFactor);
+    },
+    setVisualZoomLevelLimits: (minimumLevel: number, maximumLevel: number) => {
+      visualZoomLimits = { min: minimumLevel, max: maximumLevel };
+      return Promise.resolve();
     },
     isLoading: () => loading,
     isLoadingMainFrame: () => loadingMainFrame,
@@ -407,6 +425,7 @@ export interface MockElectronRuntimeHandle {
   }[];
   trayCreatedCount: number;
   trayDestroyedCount: number;
+  applicationMenuConfiguredCount: number;
   powerBlockerState: {
     activeIds: Set<number>;
     nextId: number;
@@ -471,6 +490,7 @@ export function createMockElectronRuntime(options?: {
   }[] = [];
   let trayCreatedCount = 0;
   let trayDestroyedCount = 0;
+  let applicationMenuConfiguredCount = 0;
   let singleInstanceLockResult = true;
   const powerBlockerState = {
     activeIds: new Set<number>(),
@@ -673,7 +693,13 @@ export function createMockElectronRuntime(options?: {
         Set<(...args: unknown[]) => void>
       >();
       const win: ElectronBrowserWindow = {
-        webContents: wc,
+        // 对齐真实 Electron 40：BrowserWindow 销毁后访问 `win.webContents` getter 立即抛出 TypeError。
+        get webContents() {
+          if (destroyed) {
+            throw new TypeError('Object has been destroyed');
+          }
+          return wc;
+        },
         contentView: {
           addChildView: (view) => {
             childViews.add(view);
@@ -760,6 +786,9 @@ export function createMockElectronRuntime(options?: {
         },
       };
     },
+    configureApplicationMenu: () => {
+      applicationMenuConfiguredCount += 1;
+    },
     showNotification: ({ id, title, body, onClick }) => {
       shownNotifications.push({
         id,
@@ -787,6 +816,9 @@ export function createMockElectronRuntime(options?: {
     },
     get trayDestroyedCount() {
       return trayDestroyedCount;
+    },
+    get applicationMenuConfiguredCount() {
+      return applicationMenuConfiguredCount;
     },
     powerBlockerState,
     get quitCalls() {

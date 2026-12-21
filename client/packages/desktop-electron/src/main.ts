@@ -416,6 +416,8 @@ export function createElloDesktopApp(
 
     runtime.app.on('second-instance', handleSecondInstance);
     await runtime.app.whenReady();
+    // 移除 Electron 默认菜单中的 zoomIn/zoomOut/resetZoom，避免原生菜单快捷键越权改写主窗口缩放倍率。
+    runtime.configureApplicationMenu?.();
     // 必须在 ensureStarted() 之前注册 before-quit，确保托管子进程在 /healthz 就绪前的启动窗口期退出也能被优雅回收。
     runtime.app.on('before-quit', handleBeforeQuit);
 

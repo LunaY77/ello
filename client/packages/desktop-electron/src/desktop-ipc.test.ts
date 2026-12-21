@@ -628,4 +628,95 @@ describe('KeepAwakeController & QuitHoldGuard', () => {
 
     unregister();
   });
+
+  it('syncs renderer zoomFactor over IPC, updates getState, and immediately rescales visible WebContentsView DIP bounds', async () => {
+    const mock = createMockElectronRuntime();
+    const windowManager = new WindowManager(mock.runtime, {
+      platform: 'darwin',
+    });
+    await windowManager.createMainWindow({
+      appUrl: 'http://127.0.0.1:4198',
+    });
+
+    const cdpProxy = new CdpWsProxy(windowManager);
+    const keepAwake = new KeepAwakeController(mock.runtime.powerSaveBlocker);
+    const quitHold = new QuitHoldGuard();
+    const unregister = registerDesktopIpcHandlers({
+      ipcMain: mock.runtime.ipcMain,
+      app: mock.runtime.app,
+      shell: mock.runtime.shell,
+      windowManager,
+      cdpProxy,
+      keepAwake,
+      quitHold,
+      platform: 'darwin',
+    });
+
+    const setZoomHandler = mock.ipcHandlers.get(
+      DESKTOP_IPC_CHANNELS.setZoomFactor,
+    );
+    const createTabHandler = mock.ipcHandlers.get(
+      DESKTOP_IPC_CHANNELS.browserCreateTab,
+    );
+    const getStateHandler = mock.ipcHandlers.get(DESKTOP_IPC_CHANNELS.getState);
+    expect(setZoomHandler).toBeDefined();
+    expect(createTabHandler).toBeDefined();
+    expect(getStateHandler).toBeDefined();
+
+    // 先以默认 14px (zoom=1) 打开可见浏览器标签页，采用实测 CSS 坐标 {817, 71, 524, 1073}
+    await createTabHandler?.(
+      {},
+      {
+        browserTabId: 'btab_zoom_ipc',
+        url: 'http://localhost:5173',
+        bounds: { x: 817, y: 71, width: 524, height: 1073, visible: true },
+      },
+    );
+    const view = mock.createdViews[0]?.view;
+    expect(view?.getBounds()).toEqual({
+      x: 817,
+      y: 71,
+      width: 524,
+      height: 1073,
+    });
+
+    // 运行期通过 setZoomFactor IPC 切到 fontSize=15 (15/14)：无需重建标签页即精确换算为 DIP {875, 76, 562, 1150}
+    expect(setZoomHandler?.({}, 15 / 14)).toEqual({ zoomFactor: 15 / 14 });
+    expect(mock.getMainWebContents()?.getZoomFactor?.()).toBeCloseTo(
+      15 / 14,
+      6,
+    );
+    expect(view?.getBounds()).toEqual({
+      x: 875,
+      y: 76,
+      width: 562,
+      height: 1150,
+    });
+
+    const state = getStateHandler?.({}) as {
+      zoomFactor?: number;
+      tabs: {
+        bounds: { x: number; y: number; width: number; height: number };
+      }[];
+    };
+    expect(state.zoomFactor).toBeCloseTo(15 / 14, 6);
+    expect(state.tabs[0]?.bounds).toEqual({
+      x: 875,
+      y: 76,
+      width: 562,
+      height: 1150,
+    });
+
+    // 切到多档字号（12 / 13 / 14 / 18）并校验非数值入参被拒
+    for (const fontSize of [12, 13, 14, 18]) {
+      expect(setZoomHandler?.({}, fontSize / 14)).toEqual({
+        zoomFactor: fontSize / 14,
+      });
+    }
+    expect(() => setZoomHandler?.({}, '1.25')).toThrow(/numeric factor/);
+    expect(setZoomHandler?.({}, Number.NaN)).toEqual({ zoomFactor: 1 });
+
+    unregister();
+    windowManager.disposeAllTabs();
+  });
 });

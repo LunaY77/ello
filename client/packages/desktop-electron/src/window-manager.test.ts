@@ -33,6 +33,7 @@ import {
   normalizeAllowedLocalRoot,
   sanitizeBounds,
   sanitizeBrowserUserAgent,
+  scaleCssBoundsToDip,
   validateBrowserNavigationUrl,
 } from './window-manager.js';
 
@@ -1504,5 +1505,263 @@ describe('WindowManager', () => {
     expect(slowWc.listenerCount('did-finish-load')).toBe(0);
     expect(slowWc.listenerCount('did-stop-loading')).toBe(0);
     expect(slowWc.listenerCount('did-fail-load')).toBe(0);
+  });
+
+  it('scales CSS bounds to edge-aligned DIP across fontSize 12/13/14/15/18 and rejects invalid zoom factors', () => {
+    // 复现 MacBook Pro fontSize=15 (zoom=15/14) 实测坐标：右边界对齐取整消除 1px 缝隙
+    expect(
+      scaleCssBoundsToDip({ x: 817, y: 71, width: 524, height: 1073 }, 15 / 14),
+    ).toEqual({ x: 875, y: 76, width: 562, height: 1150 });
+
+    const cases: {
+      fontSize: number;
+      expected: { x: number; y: number; width: number; height: number };
+    }[] = [
+      { fontSize: 12, expected: { x: 700, y: 61, width: 449, height: 920 } },
+      { fontSize: 13, expected: { x: 759, y: 66, width: 486, height: 996 } },
+      { fontSize: 14, expected: { x: 817, y: 71, width: 524, height: 1073 } },
+      { fontSize: 15, expected: { x: 875, y: 76, width: 562, height: 1150 } },
+      { fontSize: 18, expected: { x: 1050, y: 91, width: 674, height: 1380 } },
+    ];
+    for (const { fontSize, expected } of cases) {
+      expect(
+        scaleCssBoundsToDip(
+          { x: 817, y: 71, width: 524, height: 1073 },
+          fontSize / 14,
+        ),
+      ).toEqual(expected);
+    }
+
+    // 异常倍率回退 1，越界正数钳制在 [0.75, 1.5]，零宽高归零
+    expect(
+      scaleCssBoundsToDip(
+        { x: 100, y: 50, width: 400, height: 300 },
+        Number.NaN,
+      ),
+    ).toEqual({ x: 100, y: 50, width: 400, height: 300 });
+    expect(
+      scaleCssBoundsToDip({ x: 100, y: 50, width: 400, height: 300 }, 0),
+    ).toEqual({ x: 100, y: 50, width: 400, height: 300 });
+    expect(
+      scaleCssBoundsToDip({ x: 100, y: 50, width: 400, height: 300 }, -2),
+    ).toEqual({ x: 100, y: 50, width: 400, height: 300 });
+    expect(
+      scaleCssBoundsToDip({ x: 100, y: 40, width: 400, height: 200 }, 0.2),
+    ).toEqual({ x: 75, y: 30, width: 300, height: 150 });
+    expect(
+      scaleCssBoundsToDip({ x: 100, y: 40, width: 400, height: 200 }, 4),
+    ).toEqual({ x: 150, y: 60, width: 600, height: 300 });
+    expect(
+      scaleCssBoundsToDip({ x: 100, y: 40, width: 0, height: 200 }, 15 / 14),
+    ).toEqual({ x: 0, y: 0, width: 0, height: 0 });
+    // 极端超大浮点乘 zoom 上溢为 Infinity 或取整后宽高塌缩为 0 时统一安全归零
+    expect(
+      scaleCssBoundsToDip(
+        { x: Number.MAX_VALUE, y: 40, width: 500, height: 200 },
+        1.5,
+      ),
+    ).toEqual({ x: 0, y: 0, width: 0, height: 0 });
+    expect(
+      scaleCssBoundsToDip({ x: 100, y: 40, width: 0.1, height: 200 }, 1),
+    ).toEqual({ x: 0, y: 0, width: 0, height: 0 });
+  });
+
+  it('live-resyncs visible WebContentsView bounds on setRendererZoomFactor, prevents double-scaling on switchProfile, and guards mainWindow zoom drift', async () => {
+    const mock = createMockElectronRuntime();
+    const manager = new WindowManager(mock.runtime, { platform: 'darwin' });
+    await manager.createMainWindow({ appUrl: 'http://127.0.0.1:4198' });
+    const mainWc = mock.getMainWebContents();
+    expect(mainWc).not.toBeNull();
+    if (!mainWc) return;
+
+    // 禁用主窗口触控板捏合缩放，挂载缩放一致性监听
+    expect(mainWc.visualZoomLimits).toEqual({ min: 1, max: 1 });
+    expect(mainWc.listenerCount('zoom-changed')).toBe(1);
+    expect(mainWc.listenerCount('before-input-event')).toBe(1);
+
+    // 尚未显式调用 setRendererZoomFactor 前，优先跟随主窗口 getZoomFactor()
+    mainWc.setZoomFactor?.(13 / 14);
+    expect(manager.resolveRendererZoomFactor()).toBeCloseTo(13 / 14, 6);
+
+    const visibleTab = await manager.createTab({
+      browserTabId: 'btab_zoom_vis',
+      url: 'http://localhost:5173',
+      bounds: { x: 817, y: 71, width: 524, height: 1073, visible: true },
+    });
+    await manager.createTab({
+      browserTabId: 'btab_zoom_hid',
+      url: 'http://localhost:5173/hidden',
+      bounds: { x: 817, y: 71, width: 524, height: 1073, visible: false },
+    });
+
+    expect(visibleTab.bounds).toEqual({
+      x: 759,
+      y: 66,
+      width: 486,
+      height: 996,
+    });
+    const visibleView = mock.createdViews[0]?.view;
+    const hiddenView = mock.createdViews[1]?.view;
+    expect(visibleView?.getBounds()).toEqual({
+      x: 759,
+      y: 66,
+      width: 486,
+      height: 996,
+    });
+    expect(hiddenView?.getBounds()).toEqual({
+      x: 0,
+      y: 0,
+      width: 0,
+      height: 0,
+    });
+
+    // 运行期动态切换至 fontSize=15 / 18 / 12 / 14：无需重建视图即刻更新可见 tab DIP 边界，隐藏 tab 保持归零
+    const createdCountBefore = mock.createdViews.length;
+    manager.setRendererZoomFactor(15 / 14);
+    expect(mock.createdViews.length).toBe(createdCountBefore);
+    expect(mainWc.getZoomFactor?.()).toBeCloseTo(15 / 14, 6);
+    expect(visibleView?.getBounds()).toEqual({
+      x: 875,
+      y: 76,
+      width: 562,
+      height: 1150,
+    });
+    expect(manager.getTabSnapshot('btab_zoom_vis')?.bounds).toEqual({
+      x: 875,
+      y: 76,
+      width: 562,
+      height: 1150,
+    });
+    expect(hiddenView?.getBounds()).toEqual({
+      x: 0,
+      y: 0,
+      width: 0,
+      height: 0,
+    });
+
+    // 模拟 Chromium Mojo 滞后：即便主进程 getZoomFactor() 仍返回旧值 1，显式缓存的 15/14 仍优先避免瞬时竞态
+    mainWc.getZoomFactor = () => 1;
+    expect(manager.resolveRendererZoomFactor()).toBeCloseTo(15 / 14, 6);
+
+    // 切换 Profile 时复用原始 cssBounds 而非已换算的 DIP bounds，杜绝二次叠乘缩放
+    const switched = await manager.switchProfile('btab_zoom_vis', 'work');
+    expect(switched.bounds).toEqual({
+      x: 875,
+      y: 76,
+      width: 562,
+      height: 1150,
+    });
+
+    // 恢复正常 getZoomFactor 追踪：模拟外部原生滚轮/菜单试图把主窗口改漂为 1.25 -> zoom-changed / before-input-event 自动拉回 15/14，且不阻断渲染器快捷键
+    let simulatedLiveZoom = 15 / 14;
+    mainWc.getZoomFactor = () => simulatedLiveZoom;
+    mainWc.setZoomFactor = (next: number) => {
+      simulatedLiveZoom = next;
+    };
+    simulatedLiveZoom = 1.25;
+    mainWc.emit('zoom-changed', {}, 'in');
+    expect(simulatedLiveZoom).toBeCloseTo(15 / 14, 6);
+
+    let inputPrevented = false;
+    simulatedLiveZoom = 1.3;
+    mainWc.emit(
+      'before-input-event',
+      {
+        preventDefault: () => {
+          inputPrevented = true;
+        },
+      },
+      { type: 'keyDown', key: '=', code: 'Equal', meta: true, alt: false },
+    );
+    expect(inputPrevented).toBe(false);
+    expect(simulatedLiveZoom).toBeCloseTo(15 / 14, 6);
+
+    // 切到 fontSize=18 和 fontSize=12
+    manager.setRendererZoomFactor(18 / 14);
+    expect(manager.getTabSnapshot('btab_zoom_vis')?.bounds).toEqual({
+      x: 1050,
+      y: 91,
+      width: 674,
+      height: 1380,
+    });
+    manager.setRendererZoomFactor(12 / 14);
+    expect(manager.getTabSnapshot('btab_zoom_vis')?.bounds).toEqual({
+      x: 700,
+      y: 61,
+      width: 449,
+      height: 920,
+    });
+
+    // 关窗清理所有主窗口缩放监听器、销毁全部标签页且置空 mainWindow，即使已销毁窗口访问 win.webContents 抛 TypeError 也不中断
+    const closedTabs: string[] = [];
+    manager.onTabClosed((tabId) => closedTabs.push(tabId));
+    const mainWin = manager.getMainWindow();
+    expect(mainWin).not.toBeNull();
+    manager.setQuitting(true);
+    expect(() => {
+      mainWin?.close();
+    }).not.toThrow();
+    expect(() => mainWin?.webContents).toThrow(/Object has been destroyed/);
+    expect(mainWc.listenerCount('zoom-changed')).toBe(0);
+    expect(mainWc.listenerCount('before-input-event')).toBe(0);
+    expect(manager.listTabs()).toHaveLength(0);
+    expect(manager.getMainWindow()).toBeNull();
+    expect(closedTabs).toEqual(['btab_zoom_vis', 'btab_zoom_hid']);
+  });
+
+  it('preserves explicit rendererZoomFactor set before createMainWindow and across close/reopen, even when webContents throws during teardown', async () => {
+    const mock = createMockElectronRuntime();
+    const manager = new WindowManager(mock.runtime, { platform: 'win32' });
+
+    // 1. 主窗口创建前先设置显式缩放倍率 -> 首开主窗口自动应用
+    expect(manager.setRendererZoomFactor(15 / 14)).toBeCloseTo(15 / 14, 6);
+    const firstWin = await manager.createMainWindow({
+      appUrl: 'http://127.0.0.1:4198',
+    });
+    const firstWc = mock.getMainWebContents();
+    expect(firstWc?.getZoomFactor?.()).toBeCloseTo(15 / 14, 6);
+
+    await manager.createTab({
+      browserTabId: 'btab_reopen',
+      url: 'http://localhost:5173',
+      bounds: { x: 817, y: 71, width: 524, height: 1073, visible: true },
+    });
+    expect(manager.getTabSnapshot('btab_reopen')?.bounds).toEqual({
+      x: 875,
+      y: 76,
+      width: 562,
+      height: 1150,
+    });
+
+    // 2. 模拟关窗瞬间底层 webContents.removeListener 也抛错 -> 仍安全执行 disposeAllTabs 与 mainWindow 置空
+    if (firstWc) {
+      firstWc.removeListener = () => {
+        throw new TypeError('Object has been destroyed');
+      };
+    }
+    expect(() => {
+      firstWin.close();
+    }).not.toThrow();
+    expect(manager.listTabs()).toHaveLength(0);
+    expect(manager.getMainWindow()).toBeNull();
+
+    // 3. 重新打开主窗口后仍保持之前显式设置的 15/14 缩放倍率
+    await manager.createMainWindow({ appUrl: 'http://127.0.0.1:4198' });
+    const reopenedWc = mock.getMainWebContents();
+    expect(reopenedWc).not.toBe(firstWc);
+    expect(reopenedWc?.getZoomFactor?.()).toBeCloseTo(15 / 14, 6);
+    expect(manager.resolveRendererZoomFactor()).toBeCloseTo(15 / 14, 6);
+
+    const reopenedTab = await manager.createTab({
+      browserTabId: 'btab_reopen_2',
+      url: 'http://localhost:5173',
+      bounds: { x: 817, y: 71, width: 524, height: 1073, visible: true },
+    });
+    expect(reopenedTab.bounds).toEqual({
+      x: 875,
+      y: 76,
+      width: 562,
+      height: 1150,
+    });
   });
 });

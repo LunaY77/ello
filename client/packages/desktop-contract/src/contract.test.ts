@@ -40,6 +40,8 @@ describe('@ello/desktop-contract', () => {
   it('clamps zoom factor safely to [0.75, 1.5]', () => {
     expect(clampZoomFactor(Number.NaN)).toBe(1);
     expect(clampZoomFactor(Number.POSITIVE_INFINITY)).toBe(1);
+    expect(clampZoomFactor(0)).toBe(1);
+    expect(clampZoomFactor(-1.2)).toBe(1);
     expect(clampZoomFactor(0.1)).toBe(MIN_ZOOM_FACTOR);
     expect(clampZoomFactor(1.25)).toBe(1.25);
     expect(clampZoomFactor(4)).toBe(MAX_ZOOM_FACTOR);
@@ -103,6 +105,7 @@ describe('@ello/desktop-contract', () => {
     await bridge.resolveBrowserDownload('btab_1', 'dl_abc123', 'allow');
 
     expect(invoked).toEqual([
+      { channel: DESKTOP_IPC_CHANNELS.setZoomFactor, args: [16 / 14] },
       { channel: DESKTOP_IPC_CHANNELS.localApiPort, args: [] },
       { channel: DESKTOP_IPC_CHANNELS.proxyHasToken, args: ['local'] },
       { channel: DESKTOP_IPC_CHANNELS.remoteTokenSave, args: ['secret'] },

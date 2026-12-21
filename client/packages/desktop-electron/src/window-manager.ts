@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 import {
   DESKTOP_IPC_CHANNELS,
+  clampZoomFactor,
   type BrowserScreenshotResult,
   type BrowserTabBounds,
   type BrowserTabLoadError,
@@ -85,6 +86,9 @@ interface ManagedBrowserTab {
   lease: ElectronDebuggerLease;
   attachedToWindow: boolean;
   visible: boolean;
+  /** 渲染进程上报的未乘缩放 CSS 逻辑像素矩形（用于缩放倍率变更或切分区时无损重算）。 */
+  cssBounds: ElectronRectangle;
+  /** 换算后的主窗口原生 DIP 布局矩形（仅在 `visible === true` 且宽高 `> 0` 时非零）。 */
   bounds: ElectronRectangle;
   lastUrl: string;
   faviconUrl: string;
@@ -694,6 +698,85 @@ export function sanitizeBounds(input: {
   };
 }
 
+/**
+ * 将渲染进程缩放后的 CSS 坐标矩形换算为主窗口原生 DIP 坐标矩形：
+ * - 校验 `zoomFactor` 为有限正数并钳制在 `[MIN_ZOOM_FACTOR, MAX_ZOOM_FACTOR]`（异常回退 `1`）；
+ * - 采用四边对齐取整（先对 `left/top/right/bottom` 分别乘 `zoom` 后取整，再做差求宽高），
+ *   彻底消除 `width * zoom` 独立四舍五入在分屏 `1px` 分隔线旁产生的舍入漏缝。
+ */
+export function scaleCssBoundsToDip(
+  cssBounds: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  },
+  zoomFactor: number,
+): ElectronRectangle {
+  const zoom = clampZoomFactor(zoomFactor);
+  const rawX = Number.isFinite(cssBounds.x) ? Math.max(0, cssBounds.x) : 0;
+  const rawY = Number.isFinite(cssBounds.y) ? Math.max(0, cssBounds.y) : 0;
+  const rawWidth = Number.isFinite(cssBounds.width)
+    ? Math.max(0, cssBounds.width)
+    : 0;
+  const rawHeight = Number.isFinite(cssBounds.height)
+    ? Math.max(0, cssBounds.height)
+    : 0;
+  if (rawWidth <= 0 || rawHeight <= 0) {
+    return { x: 0, y: 0, width: 0, height: 0 };
+  }
+  const scaledX = Math.round(rawX * zoom);
+  const scaledY = Math.round(rawY * zoom);
+  const scaledRight = Math.round((rawX + rawWidth) * zoom);
+  const scaledBottom = Math.round((rawY + rawHeight) * zoom);
+  if (
+    !Number.isFinite(scaledX) ||
+    !Number.isFinite(scaledY) ||
+    !Number.isFinite(scaledRight) ||
+    !Number.isFinite(scaledBottom)
+  ) {
+    return { x: 0, y: 0, width: 0, height: 0 };
+  }
+  const x = Math.max(0, scaledX);
+  const y = Math.max(0, scaledY);
+  const right = Math.max(x, scaledRight);
+  const bottom = Math.max(y, scaledBottom);
+  const width = Math.max(0, right - x);
+  const height = Math.max(0, bottom - y);
+  if (width <= 0 || height <= 0) {
+    return { x: 0, y: 0, width: 0, height: 0 };
+  }
+  return { x, y, width, height };
+}
+
+const ZOOM_INPUT_KEYS = new Set(['=', '+', '-', '_', '0']);
+const ZOOM_INPUT_CODES = new Set([
+  'Equal',
+  'Minus',
+  'Digit0',
+  'NumpadAdd',
+  'NumpadSubtract',
+  'Numpad0',
+]);
+
+function isMainWindowZoomInput(rawInput: unknown): boolean {
+  if (!rawInput || typeof rawInput !== 'object') return false;
+  const input = rawInput as {
+    type?: unknown;
+    key?: unknown;
+    code?: unknown;
+    meta?: unknown;
+    control?: unknown;
+    alt?: unknown;
+  };
+  if (input.type !== 'keyDown') return false;
+  if (input.alt === true) return false;
+  if (input.meta !== true && input.control !== true) return false;
+  const key = typeof input.key === 'string' ? input.key : '';
+  const code = typeof input.code === 'string' ? input.code : '';
+  return ZOOM_INPUT_KEYS.has(key) || ZOOM_INPUT_CODES.has(code);
+}
+
 /** 生成统一 `btab_` 前缀的标签页唯一标识（遵循 A2 裁决）。 */
 export function generateBrowserTabId(): string {
   return `btab_${randomBytes(8).toString('hex')}`;
@@ -713,6 +796,8 @@ export class WindowManager implements CdpTargetResolver {
   private inspectScriptModulePromise: Promise<InspectScriptModule> | null =
     null;
   private mainWindow: ElectronBrowserWindow | null = null;
+  private rendererZoomFactor = 1;
+  private hasExplicitRendererZoom = false;
   private quitting = false;
   private disposeEpoch = 0;
   private accessSeq = 0;
@@ -1165,7 +1250,65 @@ export class WindowManager implements CdpTargetResolver {
     });
     win.setBackgroundColor?.(backgroundColor);
     this.mainWindow = win;
-    const detachVisualFrameGuard = attachElloVisualFrameGuard(win.webContents);
+    // 立即缓存 webContents 引用：Electron 40 中 BrowserWindow 触发 closed 事件时原生对象已销毁，
+    // 在 closed 回调内再访问 win.webContents getter 会抛 TypeError("Object has been destroyed")。
+    const mainWebContents = win.webContents;
+    const detachVisualFrameGuard = attachElloVisualFrameGuard(mainWebContents);
+
+    // 同步主窗口初始缩放倍率并禁用触控板捏合视觉缩放，确保主壳缩放唯一受控于 setZoomFactor。
+    if (this.hasExplicitRendererZoom) {
+      mainWebContents.setZoomFactor?.(this.rendererZoomFactor);
+    } else {
+      const liveZoom = mainWebContents.getZoomFactor?.();
+      if (
+        typeof liveZoom === 'number' &&
+        Number.isFinite(liveZoom) &&
+        liveZoom > 0
+      ) {
+        this.rendererZoomFactor = clampZoomFactor(liveZoom);
+      }
+    }
+    if (mainWebContents.setVisualZoomLevelLimits) {
+      void mainWebContents
+        .setVisualZoomLevelLimits(1, 1)
+        .catch(() => undefined);
+    }
+
+    const reconcileMainWindowZoom = () => {
+      if (win.isDestroyed() || isWebContentsDestroyed(mainWebContents)) {
+        return;
+      }
+      const liveZoom = mainWebContents.getZoomFactor?.();
+      if (this.hasExplicitRendererZoom) {
+        if (
+          typeof liveZoom === 'number' &&
+          Number.isFinite(liveZoom) &&
+          Math.abs(liveZoom - this.rendererZoomFactor) > 1e-4
+        ) {
+          mainWebContents.setZoomFactor?.(this.rendererZoomFactor);
+        }
+      } else if (
+        typeof liveZoom === 'number' &&
+        Number.isFinite(liveZoom) &&
+        liveZoom > 0
+      ) {
+        this.rendererZoomFactor = clampZoomFactor(liveZoom);
+      }
+      this.resyncAllVisibleTabBounds();
+    };
+    const onMainWindowZoomChanged = () => {
+      reconcileMainWindowZoom();
+    };
+    const onMainWindowBeforeInputEvent = (
+      _event: unknown,
+      rawInput: unknown,
+    ) => {
+      if (!isMainWindowZoomInput(rawInput)) return;
+      // 放行快捷键到达渲染器 use-global-shortcuts（不调用 preventDefault），仅做缩放一致性兜底重算。
+      reconcileMainWindowZoom();
+    };
+    mainWebContents.on('zoom-changed', onMainWindowZoomChanged);
+    mainWebContents.on('before-input-event', onMainWindowBeforeInputEvent);
 
     // macOS 上关闭窗口只是隐藏，点 Dock / 托盘可重新显示；退出时才真正销毁。
     win.on('close', (rawEvent: unknown) => {
@@ -1177,7 +1320,25 @@ export class WindowManager implements CdpTargetResolver {
     });
 
     win.on('closed', () => {
-      detachVisualFrameGuard();
+      try {
+        detachVisualFrameGuard();
+      } catch {
+        // 忽略主窗口 WebContents 已销毁导致的解绑异常，确保后续标签与窗口引用清理必达。
+      }
+      try {
+        if (!isWebContentsDestroyed(mainWebContents)) {
+          mainWebContents.removeListener(
+            'zoom-changed',
+            onMainWindowZoomChanged,
+          );
+          mainWebContents.removeListener(
+            'before-input-event',
+            onMainWindowBeforeInputEvent,
+          );
+        }
+      } catch {
+        // 忽略主窗口 WebContents 已销毁导致的解绑异常。
+      }
       this.disposeAllTabs();
       if (this.mainWindow === win) {
         this.mainWindow = null;
@@ -1191,7 +1352,72 @@ export class WindowManager implements CdpTargetResolver {
     } else {
       throw new Error('createMainWindow requires appUrl or distHtmlPath');
     }
+    // Electron/Chromium 在 loadURL/loadFile 提交新源后会重置该源默认缩放，提交后复写显式缩放确保首帧与重开一致。
+    if (
+      this.hasExplicitRendererZoom &&
+      !win.isDestroyed() &&
+      !isWebContentsDestroyed(mainWebContents)
+    ) {
+      mainWebContents.setZoomFactor?.(this.rendererZoomFactor);
+    }
+    this.resyncAllVisibleTabBounds();
     return win;
+  }
+
+  /**
+   * 解析当前主窗口渲染进程生效的缩放倍率：
+   * - 一旦收到 `setRendererZoomFactor` 显式同步，优先使用缓存倍率（消除 Chromium Mojo 异步同步竞态）；
+   * - 尚未显式同步前，优先读取 `mainWindow.webContents.getZoomFactor()`，异常或缺失时回退缓存值（默认 `1`）。
+   */
+  resolveRendererZoomFactor(): number {
+    if (this.hasExplicitRendererZoom) {
+      return this.rendererZoomFactor;
+    }
+    const win = this.getMainWindow();
+    if (win && !isWebContentsDestroyed(win.webContents)) {
+      const liveZoom = win.webContents.getZoomFactor?.();
+      if (
+        typeof liveZoom === 'number' &&
+        Number.isFinite(liveZoom) &&
+        liveZoom > 0
+      ) {
+        const clamped = clampZoomFactor(liveZoom);
+        this.rendererZoomFactor = clamped;
+        return clamped;
+      }
+    }
+    return this.rendererZoomFactor;
+  }
+
+  /**
+   * 更新主进程缓存的渲染进程缩放倍率、同步主窗口 `webContents.setZoomFactor`，
+   * 并立即重算所有当前可见 `WebContentsView` 的原生 DIP 边界。
+   */
+  setRendererZoomFactor(factor: number): number {
+    const clamped = clampZoomFactor(factor);
+    this.rendererZoomFactor = clamped;
+    this.hasExplicitRendererZoom = true;
+    const win = this.getMainWindow();
+    if (win && !isWebContentsDestroyed(win.webContents)) {
+      win.webContents.setZoomFactor?.(clamped);
+    }
+    this.resyncAllVisibleTabBounds();
+    return clamped;
+  }
+
+  /** 基于最新缩放倍率立即重算并下发所有 `visible === true` 的 `WebContentsView` 原生 DIP 边界。 */
+  resyncAllVisibleTabBounds(): number {
+    const zoom = this.resolveRendererZoomFactor();
+    let updatedCount = 0;
+    for (const tab of this.tabs.values()) {
+      if (!tab.visible) continue;
+      const dipBounds = scaleCssBoundsToDip(tab.cssBounds, zoom);
+      if (dipBounds.width <= 0 || dipBounds.height <= 0) continue;
+      tab.bounds = dipBounds;
+      tab.view.setBounds(dipBounds);
+      updatedCount += 1;
+    }
+    return updatedCount;
   }
 
   /** 显示、取消最小化并置顶聚焦主窗口；主窗口存在且未销毁时返回 `true`。 */
@@ -1374,6 +1600,7 @@ export class WindowManager implements CdpTargetResolver {
         lease,
         attachedToWindow: false,
         visible: false,
+        cssBounds: { x: 0, y: 0, width: 0, height: 0 },
         bounds: { x: 0, y: 0, width: 0, height: 0 },
         lastUrl: targetUrl,
         faviconUrl: '',
@@ -1411,21 +1638,40 @@ export class WindowManager implements CdpTargetResolver {
   }
 
   /**
-   * 同步渲染器上报的 `WebContentsView` 布局位置与可见态：
-   * - 不可见或宽/高 `<= 0` 时立即将缓存坐标与原生视图双双归零并从窗口摘除，杜绝旧坐标滞留覆盖对话区；
-   * - 可见态在挂载前后显式应用最新整数矩形，避免 macOS 重新挂载时闪现旧坐标帧。
+   * 同步渲染器上报的 `WebContentsView` CSS 布局位置与可见态，并按当前主窗口 `zoomFactor` 边对齐换算为主窗口原生 DIP 坐标：
+   * - 分别保存原始 `cssBounds` 与换算后的 DIP `bounds`，以便运行期字号缩放变更时直接无损重排；
+   * - 不可见或宽/高 `<= 0` 时立即将两份坐标与原生视图归零并从窗口摘除，杜绝旧坐标滞留覆盖对话区；
+   * - 可见态在挂载前后显式应用最新 DIP 矩形，避免 macOS 重新挂载时闪现旧坐标帧。
    */
   setTabBounds(
     browserTabId: string,
     boundsInput: BrowserTabBoundsInput,
   ): BrowserTabSnapshot {
     const tab = this.requireTab(browserTabId);
-    const bounds = sanitizeBounds(boundsInput);
+    const cssBounds: ElectronRectangle = {
+      x: Number.isFinite(boundsInput.x) ? Math.max(0, boundsInput.x) : 0,
+      y: Number.isFinite(boundsInput.y) ? Math.max(0, boundsInput.y) : 0,
+      width: Number.isFinite(boundsInput.width)
+        ? Math.max(0, boundsInput.width)
+        : 0,
+      height: Number.isFinite(boundsInput.height)
+        ? Math.max(0, boundsInput.height)
+        : 0,
+    };
+    const zoom = this.resolveRendererZoomFactor();
+    const dipBounds = scaleCssBoundsToDip(cssBounds, zoom);
+    const rawVisible: unknown = boundsInput.visible;
     const shouldShow =
-      boundsInput.visible && bounds.width > 0 && bounds.height > 0;
+      Boolean(rawVisible) &&
+      cssBounds.width > 0 &&
+      cssBounds.height > 0 &&
+      dipBounds.width > 0 &&
+      dipBounds.height > 0;
+    const zeroBounds: ElectronRectangle = { x: 0, y: 0, width: 0, height: 0 };
     const effectiveBounds: ElectronRectangle = shouldShow
-      ? bounds
-      : { x: 0, y: 0, width: 0, height: 0 };
+      ? dipBounds
+      : zeroBounds;
+    tab.cssBounds = shouldShow ? cssBounds : zeroBounds;
     tab.bounds = effectiveBounds;
     tab.visible = shouldShow;
     if (shouldShow) {
@@ -1615,7 +1861,7 @@ export class WindowManager implements CdpTargetResolver {
         normalizeTabUrl(getWebContentsSafe(existing.view)?.getURL()) ||
         normalizeTabUrl(existing.lastUrl);
       const preservedBounds: BrowserTabBoundsInput = {
-        ...existing.bounds,
+        ...existing.cssBounds,
         visible: existing.visible,
       };
       const oldPartitionKey = existing.partitionKey;

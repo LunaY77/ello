@@ -241,6 +241,7 @@ export interface DesktopShellState {
   themeSource?: DesktopThemeSource;
   unreadCount?: number;
   hasNeedsYou?: boolean;
+  zoomFactor?: number;
   localServerUrl?: string | null;
   managedServerPid?: number | null;
 }

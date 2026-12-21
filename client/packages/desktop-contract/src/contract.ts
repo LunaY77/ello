@@ -235,6 +235,11 @@ export interface DesktopInvokeMap {
     [request: DesktopUnreadBadgeRequest],
     DesktopUnreadBadgeResult
   >;
+  setZoomFactor: DesktopInvokeRoute<
+    'ello:desktop:set-zoom-factor',
+    [factor: number],
+    { zoomFactor: number }
+  >;
 }
 
 /** 全部受控主进程推送事件 IPC 契约映射表（唯一事实源）。 */
