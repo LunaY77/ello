@@ -782,43 +782,52 @@ func TestAgyUsageRealJSONAndSingleflight(t *testing.T) {
 	}
 
 	// 2. Concurrent singleflight deduplication: 8 simultaneous Get() calls run probeFn ONCE.
-	var probeCalls atomic.Int32
-	gate := make(chan struct{})
-	poller := hagy.NewQuotaPoller(hagy.QuotaOptions{
-		ProbeFunc: func(_ context.Context) ([]byte, error) {
-			probeCalls.Add(1)
-			<-gate
-			return []byte(`{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"AGY","buckets":[{"id":"b1","name":"5h","window":"5h","remaining_fraction":0.9}]}]}}}`), nil
-		},
-	})
+	// Use Go 1.25 testing/synctest so all 8 callers deterministically reach durable
+	// blocking inside singleflight.DoChan before the leader's probe gate is released,
+	// eliminating multi-core scheduler races on loaded CI runners.
+	synctest.Test(t, func(t *testing.T) {
+		var probeCalls atomic.Int32
+		gate := make(chan struct{})
+		poller := hagy.NewQuotaPoller(hagy.QuotaOptions{
+			ProbeFunc: func(_ context.Context) ([]byte, error) {
+				probeCalls.Add(1)
+				<-gate
+				return []byte(`{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"AGY","buckets":[{"id":"b1","name":"5h","window":"5h","remaining_fraction":0.9}]}]}}}`), nil
+			},
+		})
 
-	const callers = 8
-	var wg sync.WaitGroup
-	wg.Add(callers)
-	snaps := make([]hagy.QuotaSnapshot, callers)
-	for i := 0; i < callers; i++ {
-		go func(idx int) {
-			defer wg.Done()
-			s, _ := poller.Get(ctx)
-			snaps[idx] = s
-		}(i)
-	}
-	// Wait until leader enters ProbeFunc, then release all coalesced callers.
-	deadline := time.Now().Add(3 * time.Second)
-	for probeCalls.Load() == 0 && time.Now().Before(deadline) {
-		runtimeGoschedWait()
-	}
-	close(gate)
-	wg.Wait()
-
-	if got := probeCalls.Load(); got != 1 {
-		t.Fatalf("expected singleflight to invoke ProbeFunc exactly 1 time for %d concurrent callers, got %d", callers, got)
-	}
-	for i, s := range snaps {
-		if s.Status != hagy.QuotaStatusOK || len(s.Buckets) != 1 {
-			t.Fatalf("caller %d got unexpected coalesced snapshot: %+v", i, s)
+		const callers = 8
+		var wg sync.WaitGroup
+		wg.Add(callers)
+		snaps := make([]hagy.QuotaSnapshot, callers)
+		bubbleCtx := t.Context()
+		for i := 0; i < callers; i++ {
+			go func(idx int) {
+				defer wg.Done()
+				s, _ := poller.Get(bubbleCtx)
+				snaps[idx] = s
+			}(i)
 		}
-	}
+		// Wait until the leader is durably blocked on <-gate and all 7 followers are
+		// durably blocked on singleflight.DoChan, then release all coalesced callers.
+		synctest.Wait()
+		if got := probeCalls.Load(); got != 1 {
+			close(gate)
+			wg.Wait()
+			t.Fatalf("expected exactly 1 in-flight probe before releasing gate, got %d", got)
+		}
+		close(gate)
+		wg.Wait()
+
+		if got := probeCalls.Load(); got != 1 {
+			t.Fatalf("expected singleflight to invoke ProbeFunc exactly 1 time for %d concurrent callers, got %d", callers, got)
+		}
+		for i, s := range snaps {
+			if s.Status != hagy.QuotaStatusOK || len(s.Buckets) != 1 {
+				t.Fatalf("caller %d got unexpected coalesced snapshot: %+v", i, s)
+			}
+		}
+	})
 }
 
 type blockingTestRunHandle struct {
