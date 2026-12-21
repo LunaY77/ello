@@ -797,7 +797,7 @@ func TestUserCommentWakeIncludesAttachmentsAndDownloadHint(t *testing.T) {
 	if len(wakes) != 1 {
 		t.Fatalf("expected 1 wake request, got %d", len(wakes))
 	}
-	wantCmd1 := "ello items attachment get " + item.ID + " 8f3a1b2c-thumb-test.png --out <local_path> --json"
+	wantCmd1 := "ello items attachment get " + item.ID + " 8f3a1b2c-thumb-test.png --out ./8f3a1b2c-thumb-test.png --json"
 	if !strings.Contains(wakes[0].Text, "请看一下评论里的截图") ||
 		!strings.Contains(wakes[0].Text, "Attachments: 8f3a1b2c-thumb-test.png") ||
 		!strings.Contains(wakes[0].Text, wantCmd1) {
@@ -822,8 +822,8 @@ func TestUserCommentWakeIncludesAttachmentsAndDownloadHint(t *testing.T) {
 	if len(wakes) != 2 {
 		t.Fatalf("expected 2 wake requests, got %d", len(wakes))
 	}
-	wantCmdA := "ello items attachment get " + item.ID + " shot-a.png --out <local_path> --json"
-	wantCmdB := "ello items attachment get " + item.ID + " shot-b.webp --out <local_path> --json"
+	wantCmdA := "ello items attachment get " + item.ID + " shot-a.png --out ./shot-a.png --json"
+	wantCmdB := "ello items attachment get " + item.ID + " shot-b.webp --out ./shot-b.webp --json"
 	if !strings.Contains(wakes[1].Text, "attachment-only comment") ||
 		!strings.Contains(wakes[1].Text, "Attachments: shot-a.png, shot-b.webp") ||
 		!strings.Contains(wakes[1].Text, wantCmdA) ||
@@ -880,9 +880,9 @@ func TestUserCommentWakeIncludesAttachmentsAndDownloadHint(t *testing.T) {
 	askWakeText := wakes[2].Text
 	for _, needle := range []string{
 		"Attachments: answer-crop.png, plain-light.png, plain-dark.png",
-		"ello items attachment get " + item.ID + " answer-crop.png --out <local_path> --json",
-		"ello items attachment get " + item.ID + " plain-light.png --out <local_path> --json",
-		"ello items attachment get " + item.ID + " plain-dark.png --out <local_path> --json",
+		"ello items attachment get " + item.ID + " answer-crop.png --out ./answer-crop.png --json",
+		"ello items attachment get " + item.ID + " plain-light.png --out ./plain-light.png --json",
+		"ello items attachment get " + item.ID + " plain-dark.png --out ./plain-dark.png --json",
 		"附一张亮色截图供参考 (attachments: plain-light.png)",
 		"[attachments: plain-dark.png]",
 	} {
@@ -1019,6 +1019,61 @@ func TestWaitingNoteAutoClearedWhenLeavingWaiting(t *testing.T) {
 	}
 	if pubAsk.Item.WaitingNote != nil {
 		t.Fatalf("expected waiting_note cleared on waiting -> needs_you via AskNeedsYou, got %q", *pubAsk.Item.WaitingNote)
+	}
+}
+
+func TestCreateItemResolvesOwnerBotNameAndRejectsOverlongComment(t *testing.T) {
+	ctx := context.Background()
+	fx := newTestFixture(t)
+
+	// 1. CreateItem resolves active Bot name (including case-insensitive / @-prefixed forms) to canonical bot_ ID.
+	byName, err := fx.svc.CreateItem(ctx, workitem.CreateInput{
+		OwnerBotID: "alpha",
+		Title:      "Item created by bot name",
+	})
+	if err != nil {
+		t.Fatalf("CreateItem by bot name: %v", err)
+	}
+	if byName.OwnerBotID != fx.botA {
+		t.Fatalf("expected resolved owner_bot_id=%q, got %q", fx.botA, byName.OwnerBotID)
+	}
+
+	// 2. Nonexistent bot name fails with 404 ResourceNotFound instead of silently persisting raw name.
+	_, err = fx.svc.CreateItem(ctx, workitem.CreateInput{
+		OwnerBotID: "NoSuchBotName",
+		Title:      "Should fail",
+	})
+	if !errors.Is(err, errno.ResourceNotFound) {
+		t.Fatalf("expected ResourceNotFound for unknown owner bot name, got %v", err)
+	}
+
+	// 3. Comment body exceeding 16,000 runes returns ValidationError with exact untruncated counts.
+	tooLong := strings.Repeat("中", workitem.MaxCommentBodyRunes+1)
+	_, err = fx.svc.AddComment(ctx, byName.ID, workitem.CreateCommentInput{
+		AuthorKind: workitem.CommentAuthorUser,
+		Body:       tooLong,
+	})
+	if !errors.Is(err, errno.ValidationError) {
+		t.Fatalf("expected ValidationError for 16001-rune comment, got %v", err)
+	}
+	var eno errno.ErrNo
+	if !errors.As(err, &eno) {
+		t.Fatalf("expected errno.ErrNo, got %T", err)
+	}
+	if !strings.Contains(eno.Message, "16000") || !strings.Contains(eno.Message, "16001") {
+		t.Fatalf("expected untruncated rune counts in error message, got %q", eno.Message)
+	}
+	if eno.Details["max_runes"] != "16000" || eno.Details["got_runes"] != "16001" {
+		t.Fatalf("expected max_runes=16000 got_runes=16001 in details, got %+v", eno.Details)
+	}
+
+	// 4. Exact 16,000-rune comment succeeds.
+	exactLimit := strings.Repeat("a", workitem.MaxCommentBodyRunes)
+	if _, err := fx.svc.AddComment(ctx, byName.ID, workitem.CreateCommentInput{
+		AuthorKind: workitem.CommentAuthorUser,
+		Body:       exactLimit,
+	}); err != nil {
+		t.Fatalf("expected exact 16000-rune comment to succeed, got %v", err)
 	}
 }
 

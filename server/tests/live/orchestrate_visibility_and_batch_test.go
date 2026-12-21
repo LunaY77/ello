@@ -619,7 +619,7 @@ func TestL1OrchestrateVisibilityAutoShareBatchAndOfferNotify(t *testing.T) {
 	if idx := strings.Index(gotMailAsk, "{"); idx >= 0 {
 		_ = json.NewDecoder(strings.NewReader(gotMailAsk[idx:])).Decode(&mailAskParsed)
 	}
-	if !mailAskParsed.OK || mailAskParsed.Status != "timeout" || mailAskParsed.WakeMode != "cold_fallback" ||
+	if !mailAskParsed.OK || mailAskParsed.Status != "timeout" || mailAskParsed.WakeMode != "hot" ||
 		mailAskParsed.TargetState != "waiting_for_user" || mailAskParsed.TargetPendingApprovalCount < 1 ||
 		len(mailAskParsed.TargetPendingApprovals) < 1 || mailAskParsed.TargetLastActivityAt == "" {
 		t.Fatalf("Scenario 4 failed: mail ask timeout diagnostics mismatch: %+v\nraw:\n%s", mailAskParsed, gotMailAsk)

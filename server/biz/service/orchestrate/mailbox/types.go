@@ -65,6 +65,9 @@ const (
 	DefaultMaxThreadHops          = 6
 	DefaultDeliveryCoalesceWindow = 80 * time.Millisecond
 	DefaultMaxDeliveryBatchSize   = 20
+
+	// MailSendUsageHint documents all 5 message kinds accepted by `ello mail send`.
+	MailSendUsageHint = "ello mail send --to '<Bot Name>' --body '<message>' [--kind status|broadcast|handoff|task|question] --json"
 )
 
 // PendingApprovalSummary describes a pending user approval blocking a target session.
@@ -163,6 +166,7 @@ type MailAskResult struct {
 	Status                     MailAskStatus            `json:"status"`
 	Reply                      *BotMessageView          `json:"reply,omitempty"`
 	WakeMode                   MailWakeMode             `json:"wake_mode"`
+	UsageHint                  *string                  `json:"usage_hint,omitempty"`
 	TargetState                *string                  `json:"target_state,omitempty"`
 	TargetActiveRunID          *string                  `json:"target_active_run_id,omitempty"`
 	TargetPendingApprovalCount int                      `json:"target_pending_approval_count,omitempty"`
@@ -214,6 +218,16 @@ func isValidBotMessageKind(k BotMessageKind) bool {
 	switch k {
 	case BotMessageKindTask, BotMessageKindQuestion, BotMessageKindReply,
 		BotMessageKindBroadcast, BotMessageKindHandoff, BotMessageKindStatus:
+		return true
+	default:
+		return false
+	}
+}
+
+func isValidMailSendKind(k BotMessageKind) bool {
+	switch k {
+	case BotMessageKindStatus, BotMessageKindBroadcast, BotMessageKindHandoff,
+		BotMessageKindTask, BotMessageKindQuestion:
 		return true
 	default:
 		return false

@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
@@ -682,6 +683,8 @@ func buildInternalUpdateBodyMap(status, owner, title, description, doneMeans, wa
 	return body
 }
 
+const maxItemCommentBodyRunes = 16000
+
 func newItemsCommentCmd(rt *cliRuntime) *cobra.Command {
 	var (
 		body        string
@@ -690,7 +693,7 @@ func newItemsCommentCmd(rt *cliRuntime) *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "comment <item_id>",
-		Short: "Append a comment to a work item without incrementing work_items.revision",
+		Short: "Append a comment (up to 16000 characters) to a work item without incrementing work_items.revision",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			const hint = "ello items comment <item_id> (--body '...' | --body-file <path>) [--json|--text]"
@@ -714,6 +717,12 @@ func newItemsCommentCmd(rt *cliRuntime) *cobra.Command {
 			cleanAtts := normalizeCSVFlags(attachments)
 			if strings.TrimSpace(resolvedBody) == "" && len(cleanAtts) == 0 {
 				return rt.failValidation("Either --body, --body-file, or --attachment is required.", hint)
+			}
+			if gotRunes := utf8.RuneCountInString(resolvedBody); gotRunes > maxItemCommentBodyRunes {
+				return rt.failValidation(
+					fmt.Sprintf("Comment body exceeds maximum length of %d characters (got %d).", maxItemCommentBodyRunes, gotRunes),
+					hint,
+				)
 			}
 
 			if rt.hasBridgeConfig(cmd) {

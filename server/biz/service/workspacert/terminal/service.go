@@ -823,6 +823,32 @@ func (s *Service) DeleteTerminal(ctx context.Context, terminalID string) (*Delet
 	}, nil
 }
 
+// PruneExitedByIDs removes any exited (non-running) terminals matching ids
+// from the service registry and underlying PTY manager without touching live
+// terminals, returning the number of pruned entries.
+func (s *Service) PruneExitedByIDs(ids []string) int {
+	if s == nil || len(ids) == 0 {
+		return 0
+	}
+	s.mu.Lock()
+	removed := make([]*ManagedTerminal, 0, len(ids))
+	for _, tid := range ids {
+		term, ok := s.terminals[tid]
+		if !ok || term.Status() == "running" {
+			continue
+		}
+		delete(s.terminals, tid)
+		removed = append(removed, term)
+	}
+	s.mu.Unlock()
+
+	for _, term := range removed {
+		_ = s.ptyMgr.Delete(term.id)
+		s.emitTerminalEvent("deleted", term)
+	}
+	return len(removed)
+}
+
 // SleepWorktree terminates every active terminal belonging to worktreeID.
 func (s *Service) SleepWorktree(_ context.Context, worktreeID string) int {
 	s.mu.Lock()

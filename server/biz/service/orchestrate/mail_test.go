@@ -155,8 +155,11 @@ func TestMailboxAskTimeoutSynctest(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Ask timeout: %v", err)
 		}
-		if res.Status != mailbox.MailAskTimeout || res.WakeMode != mailbox.MailWakeColdFallback {
-			t.Fatalf("expected timeout/cold_fallback, got status=%s wake=%s", res.Status, res.WakeMode)
+		if res.Status != mailbox.MailAskTimeout || res.WakeMode != mailbox.MailWakeHot {
+			t.Fatalf("expected timeout/hot, got status=%s wake=%s", res.Status, res.WakeMode)
+		}
+		if res.UsageHint == nil || !strings.Contains(*res.UsageHint, "ello mail reply --to-msg "+res.Message.ID) {
+			t.Fatalf("expected idle timeout usage_hint pointing to ello mail reply, got %v", res.UsageHint)
 		}
 		if mailSvc.PendingWaiterCount() != 0 {
 			t.Fatalf("expected 0 pending waiters after timeout, got %d", mailSvc.PendingWaiterCount())
@@ -454,8 +457,8 @@ func TestMailboxAskTimeoutPopulatesTargetLiveDiagnostics(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Ask timeout with diagnostics: %v", err)
 		}
-		if res.Status != mailbox.MailAskTimeout || res.WakeMode != mailbox.MailWakeColdFallback {
-			t.Fatalf("expected timeout/cold_fallback, got %s/%s", res.Status, res.WakeMode)
+		if res.Status != mailbox.MailAskTimeout || res.WakeMode != mailbox.MailWakeHot {
+			t.Fatalf("expected timeout/hot, got %s/%s", res.Status, res.WakeMode)
 		}
 		if res.TargetState == nil || *res.TargetState != "waiting_for_user" {
 			t.Fatalf("expected target_state=waiting_for_user, got %v", res.TargetState)
@@ -643,7 +646,8 @@ func TestMailboxSendSelfReportsSwarmCreatedAndRoutingNote(t *testing.T) {
 		t.Fatalf("expected informative routing_note referencing swarm and session, got %v", res1.RoutingNote)
 	}
 
-	// 2. Second self-send handoff reuses the bound swarm and existing delegation session.
+	// 2. Second self-send handoff allocates a fresh dedicated delegation session
+	//    inside the bound swarm so concurrent handoffs never stall behind busy turns.
 	res2, err := mailSvc.Send(ctx, mailbox.MailSendInput{
 		FromSessionID: self.SessionID,
 		FromBotID:     self.BotID,
@@ -655,14 +659,33 @@ func TestMailboxSendSelfReportsSwarmCreatedAndRoutingNote(t *testing.T) {
 	if err != nil {
 		t.Fatalf("self Send 2: %v", err)
 	}
-	if res2.SwarmCreated || res2.CreatedSession {
-		t.Fatalf("expected swarm_created=false, created_session=false on second self-send, got swarm=%v sess=%v", res2.SwarmCreated, res2.CreatedSession)
+	if res2.SwarmCreated || !res2.CreatedSession {
+		t.Fatalf("expected swarm_created=false, created_session=true on second self-send handoff, got swarm=%v sess=%v", res2.SwarmCreated, res2.CreatedSession)
 	}
-	if res2.ResolvedToSessionID == nil || *res2.ResolvedToSessionID != *res1.ResolvedToSessionID {
-		t.Fatalf("expected second self-send to reuse %s, got %v", *res1.ResolvedToSessionID, res2.ResolvedToSessionID)
+	if res2.ResolvedToSessionID == nil || *res2.ResolvedToSessionID == "" || *res2.ResolvedToSessionID == *res1.ResolvedToSessionID || *res2.ResolvedToSessionID == self.SessionID {
+		t.Fatalf("expected second self-send handoff to use fresh delegation session distinct from %s and %s, got %v", self.SessionID, *res1.ResolvedToSessionID, res2.ResolvedToSessionID)
 	}
 	if res2.RoutingNote == nil || *res2.RoutingNote == "" {
 		t.Fatalf("expected non-empty routing_note on second self-send")
+	}
+
+	// 3. Explicit target session ID reuses that exact session without creating a new one.
+	res3, err := mailSvc.Send(ctx, mailbox.MailSendInput{
+		FromSessionID: self.SessionID,
+		FromBotID:     self.BotID,
+		To:            *res1.ResolvedToSessionID,
+		Kind:          mailbox.BotMessageKindHandoff,
+		Body:          "self checkpoint 3 pinned session",
+		WakeTarget:    false,
+	})
+	if err != nil {
+		t.Fatalf("self Send 3 explicit session: %v", err)
+	}
+	if res3.SwarmCreated || res3.CreatedSession {
+		t.Fatalf("expected explicit session handoff to reuse without creation, got swarm=%v sess=%v", res3.SwarmCreated, res3.CreatedSession)
+	}
+	if res3.ResolvedToSessionID == nil || *res3.ResolvedToSessionID != *res1.ResolvedToSessionID {
+		t.Fatalf("expected explicit session handoff to target %s, got %v", *res1.ResolvedToSessionID, res3.ResolvedToSessionID)
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"gorm.io/gen/field"
@@ -27,7 +28,10 @@ type queueItemUpdateSpec struct {
 
 // --- Queue CRUD & promotion ---
 
-// ListQueue returns pending (queued/steering) queue items for sessionID in order.
+// ListQueue returns pending (queued/steering) queue items for sessionID in the
+// exact effective execution order used by drainNextQueuedItem (explicitly
+// promoted items with position <= 0 first, then higher scheduling priority,
+// then FIFO position).
 func (s *RunScheduler) ListQueue(ctx context.Context, sessionID string) ([]*model.RunQueueItem, error) {
 	if _, err := s.RequireSession(ctx, sessionID); err != nil {
 		return nil, err
@@ -43,6 +47,7 @@ func (s *RunScheduler) ListQueue(ctx context.Context, sessionID string) ([]*mode
 	if err != nil {
 		return nil, fmt.Errorf("list queue for session %q: %w", sessionID, err)
 	}
+	slices.SortStableFunc(rows, compareQueueItems)
 	return rows, nil
 }
 
@@ -344,6 +349,13 @@ func (s *RunScheduler) handleMidRunSubmissionLocked(
 	if err != nil {
 		return RunSubmissionResult{}, err
 	}
+	// Guarantee newly enqueued mailbox/delegation wakes are drained as soon as
+	// the active turn exits, even if an earlier StopSession cleared the flag.
+	if triggerKind == "mailbox_wake" || triggerKind == "delegation" {
+		active.mu.Lock()
+		active.drainQueueOnExit = true
+		active.mu.Unlock()
+	}
 	s.publishQueueUpdated(sessRow, queued)
 	runID := active.runID
 	return RunSubmissionResult{
@@ -409,6 +421,12 @@ func (s *RunScheduler) handleSteerSubmissionLocked(
 	if updated.Status == string(QueueStatusInjected) {
 		disp = DispositionSteered
 		resMode = DeliverySteer
+	} else if triggerKind == "mailbox_wake" || triggerKind == "delegation" {
+		// Live steer degraded to queued: ensure the queued delegation wake drains
+		// immediately once the active run exits.
+		active.mu.Lock()
+		active.drainQueueOnExit = true
+		active.mu.Unlock()
 	}
 	runID := active.runID
 	return RunSubmissionResult{
@@ -530,7 +548,7 @@ func (s *RunScheduler) enqueueItem(
 		if lErr != nil && !errors.Is(lErr, gorm.ErrRecordNotFound) {
 			return nil, fmt.Errorf("query max queue position for session %q: %w", sessRow.ID, lErr)
 		}
-		if lErr == nil && last != nil {
+		if lErr == nil && last != nil && last.Position >= 1 {
 			nextPos = last.Position + 1
 		}
 		row := &model.RunQueueItem{
@@ -574,8 +592,14 @@ func (s *RunScheduler) promoteQueueItemRow(ctx context.Context, sessRow *model.S
 		if fErr != nil && !errors.Is(fErr, gorm.ErrRecordNotFound) {
 			return nil, fmt.Errorf("query front queue position for session %q: %w", sessRow.ID, fErr)
 		}
+		// Invariant: explicitly promoted items MUST occupy position <= 0 (while
+		// normal queued items occupy position >= 1) so compareQueueItems always
+		// prioritizes explicit PromoteQueueItem / DeliveryInterrupt ahead of
+		// non-promoted higher-priority turns, even after prior rows pushed
+		// pending positions above 1. Repeated promotions decrement strictly below
+		// the current front promoted position so the newest promotion runs first.
 		var newPos int64
-		if fErr == nil && first != nil {
+		if fErr == nil && first != nil && first.Position <= 0 {
 			newPos = first.Position - 1
 		}
 		if _, uErr := rq.WithContext(ctx).Where(rq.ID.Eq(queueItemID)).UpdateSimple(

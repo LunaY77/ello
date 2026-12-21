@@ -407,6 +407,41 @@ func (s *Service) GetTab(ctx context.Context, browserTabID string) (TabView, err
 	return tabRowToView(row, &entry), nil
 }
 
+// ResolveLatestOpenTabForSession returns the browser_tab_id of the most
+// recently active open managed tab belonging to sessionID. When sessionID has
+// no open managed tabs, it returns errno.InvalidRequest with an actionable
+// `ello browser open --url ...` usage_hint.
+func (s *Service) ResolveLatestOpenTabForSession(ctx context.Context, sessionID string) (string, error) {
+	const openTabHint = "ello browser open --url 'https://...' --json"
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return "", errno.InvalidRequest.WithMessage(
+			"browser_tab_id is required when no session_id is present; open a tab first or pass --tab-id.",
+		).WithDetails(map[string]string{
+			"reason":     "NO_OPEN_BROWSER_TAB",
+			"usage_hint": openTabHint,
+		})
+	}
+	bt := s.db.ReaderQuery.BrowserTab
+	row, err := bt.WithContext(ctx).
+		Where(bt.SessionID.Eq(sid)).
+		Order(bt.LastActiveAt.Desc(), bt.CreatedAt.Desc(), bt.ID.Desc()).
+		First()
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return "", errno.InvalidRequest.WithMessage(
+				"No open managed browser tab found for the current session; open one first with 'ello browser open --url ...' or pass --tab-id.",
+			).WithDetails(map[string]string{
+				"reason":     "NO_OPEN_BROWSER_TAB",
+				"session_id": sid,
+				"usage_hint": openTabHint,
+			})
+		}
+		return "", fmt.Errorf("resolve latest open browser tab for session %q: %w", sid, err)
+	}
+	return row.ID, nil
+}
+
 // CreateTab validates profile/URL/owner, resolves desktop vs headless routing,
 // persists the browser_tabs row, updates PageLedger, and emits browser.tab_updated.
 func (s *Service) CreateTab(ctx context.Context, in CreateTabInput) (TabView, error) {

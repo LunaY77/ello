@@ -273,6 +273,11 @@ func buildAPIErrorHint(apiErr *transport.APIError, baseHint string, inBridgeRun 
 		}
 		return fmt.Sprintf("Authentication failed for %s. Run 'ello doctor' to inspect token status, or pass --token / set ELLO_API_TOKEN. Usage: %s", firstNonEmpty(apiErr.Endpoint, "control plane"), baseHint)
 	}
+	if apiErr.Details != nil {
+		if srvHint, ok := apiErr.Details["usage_hint"].(string); ok && strings.TrimSpace(srvHint) != "" {
+			return strings.TrimSpace(srvHint)
+		}
+	}
 	return baseHint
 }
 

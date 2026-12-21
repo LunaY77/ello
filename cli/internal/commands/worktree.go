@@ -268,7 +268,11 @@ func newWorktreeCreateCmd(rt *cliRuntime) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "create",
 		Short: "Create an isolated Git worktree and optionally acquire an exclusive lease",
-		Args:  cobra.NoArgs,
+		Long: "Create an isolated Git worktree and optionally acquire an exclusive or shared_readonly lease.\n\n" +
+			"Project binding: in a project-bound session, --project defaults to the active Run scope. " +
+			"In an unbound session (for example, a Bot Home session without a bound project), --project <project_id> is REQUIRED " +
+			"(discover project IDs with 'ello worktree list --json' or 'ello whoami --json').",
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			const hint = "ello worktree create --branch '<branch>' [--project <id>] [--lease-mode exclusive|shared_readonly] --json"
 			if strings.TrimSpace(branch) == "" {
@@ -301,7 +305,7 @@ func newWorktreeCreateCmd(rt *cliRuntime) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&branch, "branch", "", "New Git branch name")
-	cmd.Flags().StringVar(&projectID, "project", "", "Project ID (defaults to active Run scope)")
+	cmd.Flags().StringVar(&projectID, "project", "", "Project ID (defaults to active project-bound session scope; required when running in an unbound session)")
 	cmd.Flags().StringVar(&baseBranch, "base-branch", "", "Base branch or Git ref")
 	cmd.Flags().StringVar(&displayName, "name", "", "Display name for the worktree")
 	cmd.Flags().StringVar(&parentWorktreeID, "parent", "", "Parent worktree ID")
@@ -317,8 +321,12 @@ func newWorktreeReleaseCmd(rt *cliRuntime) *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "release <worktree_id>",
-		Short: "Release the caller's worktree lease and optionally remove a clean non-primary worktree",
-		Args:  cobra.ExactArgs(1),
+		Short: "Release the caller's worktree lease and optionally delete a clean non-primary worktree",
+		Long: "Release the caller's lease on a Git worktree.\n\n" +
+			"Deletion semantics:\n" +
+			"  - Without --delete: ONLY releases the caller's lease while preserving the worktree directory and Git branch on disk.\n" +
+			"  - With --delete: releases the lease AND deletes the clean non-primary worktree directory from disk (add --delete-branch to also delete its local Git branch).",
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			const hint = "ello worktree release <worktree_id> [--delete] [--delete-branch] --json"
 			wtID := strings.TrimSpace(args[0])
@@ -343,7 +351,7 @@ func newWorktreeReleaseCmd(rt *cliRuntime) *cobra.Command {
 			return renderMapOrJSON(rt, resp.Data, "worktree_id", "released", "deleted")
 		},
 	}
-	cmd.Flags().BoolVar(&deleteWorktree, "delete", false, "Delete the non-primary worktree after releasing lease")
+	cmd.Flags().BoolVar(&deleteWorktree, "delete", false, "Delete the clean non-primary worktree directory after releasing the lease (without --delete, only releases the lease and preserves directory and branch)")
 	cmd.Flags().BoolVar(&deleteBranch, "delete-branch", false, "Also delete the local Git branch when deleting worktree")
 	return cmd
 }

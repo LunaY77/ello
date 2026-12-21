@@ -2012,9 +2012,9 @@ func TestL1Issue355BrowserHandoffCLIAndWorkbenchLeases(t *testing.T) {
 					fmt.Sprintf(`ello space terminal run --name oneshot-l1 --cmd %q --wait-pattern ONESHOT_L1_OK --lease session --json`, `printf 'ONESHOT_L1_OK\n'`)))
 			}
 		case 16:
-			sleepThenList := fmt.Sprintf(`sleep 0.3 && %q -fetch-list`, listenerBin)
+			sleepThenList := `sleep 0.3 && ello space list --json && printf '\n---ALL---\n' && ello space list --all --json`
 			if runtime.GOOS == "windows" {
-				sleepThenList = fmt.Sprintf(`Start-Sleep -Milliseconds 400; & %s -fetch-list`, psQuote(listenerBin))
+				sleepThenList = `Start-Sleep -Milliseconds 400; ello space list --json; Write-Output '---ALL---'; ello space list --all --json`
 			}
 			writeChunk(toolCallSSE("i-16", "c_os_list", sleepThenList))
 		case 17:
@@ -2248,14 +2248,17 @@ func TestL1Issue355BrowserHandoffCLIAndWorkbenchLeases(t *testing.T) {
 		}
 	}
 
-	// 6. Workbench one-shot PTY auto-reconciled its lease (0 active leases, terminal exit_code=0 visible).
+	// 6. Workbench one-shot PTY auto-reconciled its lease (0 active leases; default
+	//    space list hides the exited terminal with exited_hidden_count >= 1, while
+	//    space list --all exposes the exited terminal metadata with exit_code=0).
 	if !strings.Contains(gotOSRun, "oneshot-l1") {
 		t.Fatalf("unexpected oneshot terminal run output:\n%s", gotOSRun)
 	}
-	var listOS struct {
-		OK        bool  `json:"ok"`
-		Leases    []any `json:"leases"`
-		Terminals []struct {
+	type spaceListPayload struct {
+		OK                bool  `json:"ok"`
+		Leases            []any `json:"leases"`
+		ExitedHiddenCount int   `json:"exited_hidden_count"`
+		Terminals         []struct {
 			TerminalID string `json:"terminal_id"`
 			Name       string `json:"name"`
 			Cmd        string `json:"cmd"`
@@ -2264,11 +2267,23 @@ func TestL1Issue355BrowserHandoffCLIAndWorkbenchLeases(t *testing.T) {
 			StartedAt  string `json:"started_at"`
 		} `json:"terminals"`
 	}
-	if idx := strings.Index(gotListAfterOS, "{"); idx < 0 || json.NewDecoder(strings.NewReader(gotListAfterOS[idx:])).Decode(&listOS) != nil {
-		t.Fatalf("decode space list after oneshot: %q", gotListAfterOS)
+	osListParts := strings.SplitN(gotListAfterOS, "---ALL---", 2)
+	if len(osListParts) != 2 {
+		t.Fatalf("expected default and --all space list outputs separated by ---ALL---, got:\n%s", gotListAfterOS)
 	}
-	if !listOS.OK || len(listOS.Leases) != 0 || len(listOS.Terminals) == 0 || listOS.Terminals[0].Alive || listOS.Terminals[0].ExitCode == nil || *listOS.Terminals[0].ExitCode != 0 {
-		t.Fatalf("expected 0 zombie leases and exited terminal metadata after oneshot, got %+v\nraw:\n%s", listOS, gotListAfterOS)
+	var listOSDefault spaceListPayload
+	if idx := strings.Index(osListParts[0], "{"); idx < 0 || json.NewDecoder(strings.NewReader(osListParts[0][idx:])).Decode(&listOSDefault) != nil {
+		t.Fatalf("decode default space list after oneshot: %q", osListParts[0])
+	}
+	if !listOSDefault.OK || len(listOSDefault.Leases) != 0 || len(listOSDefault.Terminals) != 0 || listOSDefault.ExitedHiddenCount < 1 {
+		t.Fatalf("expected 0 zombie leases and hidden exited terminal in default space list, got %+v\nraw:\n%s", listOSDefault, osListParts[0])
+	}
+	var listOSAll spaceListPayload
+	if idx := strings.Index(osListParts[1], "{"); idx < 0 || json.NewDecoder(strings.NewReader(osListParts[1][idx:])).Decode(&listOSAll) != nil {
+		t.Fatalf("decode space list --all after oneshot: %q", osListParts[1])
+	}
+	if !listOSAll.OK || len(listOSAll.Leases) != 0 || len(listOSAll.Terminals) == 0 || listOSAll.Terminals[0].Alive || listOSAll.Terminals[0].ExitCode == nil || *listOSAll.Terminals[0].ExitCode != 0 {
+		t.Fatalf("expected 0 zombie leases and exited terminal metadata in space list --all after oneshot, got %+v\nraw:\n%s", listOSAll, osListParts[1])
 	}
 
 	// 7. Real TCP listening PTY server -> space list alive + space cleanup snake_case report with real released_ports.

@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -282,8 +283,13 @@ func (s *Service) ReadAttachmentBase64(ctx context.Context, itemID, filename str
 	return s.attachments.ReadBase64(ctx, itemID, filename)
 }
 
+// MaxCommentBodyRunes caps work item comment bodies across both HTTP and CLI validation.
+const MaxCommentBodyRunes = 16000
+
 // CreateItem creates a work item inside BEGIN IMMEDIATE, enforcing tree depth
-// <= 3 and acyclic initial dependencies.
+// <= 3 and acyclic initial dependencies. Non-"bot_"-prefixed OwnerBotID values
+// are resolved by active Bot name so both public and internal callers can pass
+// either a Bot ID or Bot name.
 func (s *Service) CreateItem(ctx context.Context, in CreateInput) (*View, error) {
 	return s.createItem(ctx, in, "", "")
 }
@@ -292,6 +298,16 @@ func (s *Service) createItem(ctx context.Context, in CreateInput, callerSessionI
 	title, status, priority, err := validateCreateWorkItem(in)
 	if err != nil {
 		return nil, err
+	}
+	rawOwner := strings.TrimSpace(in.OwnerBotID)
+	if !strings.HasPrefix(rawOwner, constants.PrefixBot) {
+		resolvedOwner, rErr := s.ResolveOwnerBotID(ctx, rawOwner)
+		if rErr != nil {
+			return nil, rErr
+		}
+		in.OwnerBotID = resolvedOwner
+	} else {
+		in.OwnerBotID = rawOwner
 	}
 	itemID, err := constants.NewPrefixedID(constants.PrefixWorkItem)
 	if err != nil {
@@ -490,6 +506,18 @@ func (s *Service) UpdateItem(ctx context.Context, itemID string, in UpdateInput)
 func (s *Service) updateItem(ctx context.Context, itemID string, in UpdateInput, callerSessionID, callerRunID string) (*View, error) {
 	if err := validateUpdateWorkItem(in); err != nil {
 		return nil, err
+	}
+	if in.OwnerBotID != nil {
+		rawOwner := strings.TrimSpace(*in.OwnerBotID)
+		if rawOwner != "" && !strings.HasPrefix(rawOwner, constants.PrefixBot) {
+			resolvedOwner, rErr := s.ResolveOwnerBotID(ctx, rawOwner)
+			if rErr != nil {
+				return nil, rErr
+			}
+			in.OwnerBotID = &resolvedOwner
+		} else if rawOwner != *in.OwnerBotID {
+			in.OwnerBotID = &rawOwner
+		}
 	}
 	maxAttempts := 1
 	if in.AutoRevision {
@@ -1083,8 +1111,20 @@ func (s *Service) AddComment(ctx context.Context, itemID string, in CreateCommen
 	if attachments == nil {
 		attachments = []string{}
 	}
-	if (strings.TrimSpace(in.Body) == "" && len(attachments) == 0) || utf8.RuneCountInString(in.Body) > 16000 {
-		return nil, errno.ValidationError.WithMessage("Comment body length must be between 1 and 16000 characters (or include attachments).")
+	bodyRunes := utf8.RuneCountInString(in.Body)
+	if bodyRunes > MaxCommentBodyRunes {
+		return nil, errno.ValidationError.WithMessage(
+			fmt.Sprintf("Comment body exceeds maximum length of %d characters (got %d).", MaxCommentBodyRunes, bodyRunes),
+		).WithDetails(map[string]string{
+			"field":     "body",
+			"max_runes": strconv.Itoa(MaxCommentBodyRunes),
+			"got_runes": strconv.Itoa(bodyRunes),
+		})
+	}
+	if strings.TrimSpace(in.Body) == "" && len(attachments) == 0 {
+		return nil, errno.ValidationError.WithMessage(
+			fmt.Sprintf("Comment body length must be between 1 and %d characters (or include attachments).", MaxCommentBodyRunes),
+		)
 	}
 	attBytes, err := json.Marshal(attachments)
 	if err != nil {
@@ -1290,8 +1330,22 @@ func formatWakeCLIArg(arg string) string {
 	return arg
 }
 
+func formatWakeOutArg(safeName string) string {
+	outPath := "./" + safeName
+	for i := 0; i < len(safeName); i++ {
+		c := safeName[i]
+		safe := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+			c == '.' || c == '-' || c == '_'
+		if !safe {
+			return "'" + strings.ReplaceAll(outPath, "'", `'\''`) + "'"
+		}
+	}
+	return outPath
+}
+
 // writeWakeAttachmentsSection appends an explicit attachment list together with
-// exact `ello items attachment get` download commands so the awakened Bot can
+// exact, copy-pasteable `ello items attachment get` download commands using a
+// ready-to-use `--out ./<filename> --json` output path so the awakened Bot can
 // immediately inspect images or files uploaded with a work item comment.
 func writeWakeAttachmentsSection(b *strings.Builder, itemID string, attNames []string) {
 	if len(attNames) == 0 {
@@ -1299,8 +1353,8 @@ func writeWakeAttachmentsSection(b *strings.Builder, itemID string, attNames []s
 	}
 	fmt.Fprintf(b, "Attachments: %s\n", strings.Join(attNames, ", "))
 	if len(attNames) == 1 {
-		fmt.Fprintf(b, "Download/inspect via: ello items attachment get %s %s --out <local_path> --json",
-			itemID, formatWakeCLIArg(attNames[0]))
+		fmt.Fprintf(b, "Download/inspect via: ello items attachment get %s %s --out %s --json",
+			itemID, formatWakeCLIArg(attNames[0]), formatWakeOutArg(attNames[0]))
 		return
 	}
 	b.WriteString("Download/inspect via:\n")
@@ -1308,8 +1362,8 @@ func writeWakeAttachmentsSection(b *strings.Builder, itemID string, attNames []s
 		if i > 0 {
 			b.WriteByte('\n')
 		}
-		fmt.Fprintf(b, "- ello items attachment get %s %s --out <local_path> --json",
-			itemID, formatWakeCLIArg(name))
+		fmt.Fprintf(b, "- ello items attachment get %s %s --out %s --json",
+			itemID, formatWakeCLIArg(name), formatWakeOutArg(name))
 	}
 }
 

@@ -1153,9 +1153,11 @@ func (s *RunScheduler) drainNextQueuedItem(ctx context.Context, sessionID string
 	now := s.db.NowISO()
 	var nextRow *model.RunQueueItem
 	for _, row := range rows {
-		if row.NotBeforeAt == nil || *row.NotBeforeAt <= now {
+		if row.NotBeforeAt != nil && *row.NotBeforeAt > now {
+			continue
+		}
+		if nextRow == nil || queueItemOutranks(row, nextRow) {
 			nextRow = row
-			break
 		}
 	}
 	if nextRow == nil {
@@ -1223,4 +1225,60 @@ func (s *RunScheduler) rollbackConsumedQueueItemLocked(
 		return
 	}
 	s.publishQueueUpdated(sessRow, reverted)
+}
+
+// compareQueueItems defines the canonical drain and display ordering shared by
+// drainNextQueuedItem and ListQueue. Explicitly promoted items (position <= 0)
+// always precede normal queued items (position >= 1) in ascending position
+// order; among normal queued items, higher scheduling priority
+// (interactive > delegation/mailbox_wake > connector > background) drains first,
+// breaking ties in FIFO position and creation-time order.
+func compareQueueItems(a, b *model.RunQueueItem) int {
+	aPromoted := a.Position <= 0
+	bPromoted := b.Position <= 0
+	if aPromoted != bPromoted {
+		if aPromoted {
+			return -1
+		}
+		return 1
+	}
+	if aPromoted {
+		if a.Position != b.Position {
+			if a.Position < b.Position {
+				return -1
+			}
+			return 1
+		}
+		if a.CreatedAt < b.CreatedAt {
+			return -1
+		}
+		if a.CreatedAt > b.CreatedAt {
+			return 1
+		}
+		return 0
+	}
+	if a.Priority != b.Priority {
+		if a.Priority > b.Priority {
+			return -1
+		}
+		return 1
+	}
+	if a.Position != b.Position {
+		if a.Position < b.Position {
+			return -1
+		}
+		return 1
+	}
+	if a.CreatedAt < b.CreatedAt {
+		return -1
+	}
+	if a.CreatedAt > b.CreatedAt {
+		return 1
+	}
+	return 0
+}
+
+// queueItemOutranks reports whether cand should be drained before best.
+func queueItemOutranks(cand, best *model.RunQueueItem) bool {
+	return compareQueueItems(cand, best) < 0
 }

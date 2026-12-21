@@ -13,7 +13,7 @@ import (
 
 const defaultMailHotWaitSeconds = 180.0
 
-var validMailKinds = []string{"task", "question", "reply", "broadcast", "handoff", "status"}
+var validMailKinds = []string{"status", "broadcast", "handoff", "task", "question"}
 
 func newMailCmd(rt *cliRuntime) *cobra.Command {
 	mailCmd := &cobra.Command{
@@ -45,12 +45,12 @@ func newMailSendCmd(rt *cliRuntime) *cobra.Command {
 		Short: "Send a persistent mailbox message to a peer Bot",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			const hint = "ello mail send --to '<Bot Name>' --body '<message>' [--kind status|broadcast|handoff] --json"
+			const hint = "ello mail send --to '<Bot Name>' --body '<message>' [--kind status|broadcast|handoff|task|question] --json"
 			if strings.TrimSpace(to) == "" {
 				return rt.failValidation("--to is required.", hint)
 			}
 			if !slices.Contains(validMailKinds, kind) {
-				return rt.failValidation(fmt.Sprintf("Invalid --kind %q.", kind), hint)
+				return rt.failValidation(fmt.Sprintf("Invalid --kind %q (allowed: status|broadcast|handoff|task|question).", kind), hint)
 			}
 			extraPayload, err := parseJSONObjectOption(payloadJSON, "--payload-json")
 			if err != nil {
@@ -78,7 +78,7 @@ func newMailSendCmd(rt *cliRuntime) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&to, "to", "", "Target Bot name, bot_id, or session_id")
 	cmd.Flags().StringVar(&body, "body", "", "Message body text")
-	cmd.Flags().StringVar(&kind, "kind", "status", "Message kind: task|question|reply|broadcast|handoff|status")
+	cmd.Flags().StringVar(&kind, "kind", "status", "Message kind: status|broadcast|handoff|task|question")
 	cmd.Flags().StringVar(&payloadJSON, "payload-json", "", "Optional JSON object metadata payload")
 	cmd.Flags().StringVar(&swarmID, "swarm-id", "", "Optional Swarm ID")
 	cmd.Flags().StringVar(&threadID, "thread-id", "", "Optional discussion thread ID")
@@ -298,6 +298,7 @@ func renderMailAskResult(rt *cliRuntime, resp map[string]any) error {
 	}
 	appendKVIfPresent(&pairs, "STATUS", resp["status"])
 	appendKVIfPresent(&pairs, "WAKE_MODE", resp["wake_mode"])
+	appendKVIfPresent(&pairs, "USAGE_HINT", resp["usage_hint"])
 	if replyBody := firstNonEmpty(mapString(resp, "reply_body"), nestedReplyBody(resp)); replyBody != "" {
 		pairs = append(pairs, [2]string{"REPLY_BODY", replyBody})
 	}

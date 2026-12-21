@@ -294,18 +294,26 @@ func pickPreferredProfile(candidates []browser.ProfileView) string {
 
 func (h *Handler) internalSnapshot(ctx context.Context, c *app.RequestContext, scope *workitem.InternalCallerScope) (any, error) {
 	var req bridgemodel.InternalBrowserSnapshotPayload
-	fields, err := pack.BindPatch(c, &req)
+	fields, err := pack.BindOptional(c, &req)
 	if err != nil {
 		return nil, err
 	}
 	if err := rejectNullFields(fields, "browser_tab_id", "delta", "interactive_only", "compact", "is_background_workflow"); err != nil {
 		return nil, err
 	}
+	tabID := strings.TrimSpace(req.GetBrowserTabId())
+	if tabID == "" {
+		resolvedID, rErr := h.browser.ResolveLatestOpenTabForSession(ctx, scope.SessionID)
+		if rErr != nil {
+			return nil, rErr
+		}
+		tabID = resolvedID
+	}
 	delta := req.Delta == nil || *req.Delta
 	interactiveOnly := req.InteractiveOnly == nil || *req.InteractiveOnly
 	compact := req.Compact == nil || *req.Compact
 	return h.browser.CaptureSnapshot(
-		ctx, req.GetBrowserTabId(), delta, interactiveOnly, compact, req.Selector,
+		ctx, tabID, delta, interactiveOnly, compact, req.Selector,
 		h.buildInternalExecCtx(ctx, scope, req.ComputerTarget, req.GetIsBackgroundWorkflow(), req.PreferredHostId),
 	)
 }
@@ -322,12 +330,20 @@ func (h *Handler) internalAction(ctx context.Context, c *app.RequestContext, sco
 	if err := rejectNullFields(fields, "browser_tab_id", "action", "delta", "interactive_only", "compact", "timeout_ms", "is_background_workflow"); err != nil {
 		return nil, err
 	}
-	tabID := req.GetBrowserTabId()
+	tabID := strings.TrimSpace(req.GetBrowserTabId())
+	actionKind := browser.ActionKind(strings.TrimSpace(req.GetAction()))
+	if tabID == "" && (actionKind == browser.ActionScreenshot || actionKind == browser.ActionSnapshot) {
+		resolvedID, rErr := h.browser.ResolveLatestOpenTabForSession(ctx, scope.SessionID)
+		if rErr != nil {
+			return nil, rErr
+		}
+		tabID = resolvedID
+	}
 	res, err := h.browser.ExecuteAction(
 		ctx,
 		tabID,
 		browser.ActionRequest{
-			Action:          browser.ActionKind(req.GetAction()),
+			Action:          actionKind,
 			URL:             req.Url,
 			Selector:        req.Selector,
 			Ref:             req.Ref,

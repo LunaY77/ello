@@ -38,6 +38,7 @@ func newBrowserCmd(rt *cliRuntime) *cobra.Command {
 		newBrowserTabsCmd(rt),
 		newBrowserOpenCmd(rt),
 		newBrowserSnapshotCmd(rt),
+		newBrowserScreenshotCmd(rt),
 		newBrowserActionCmd(rt),
 		newBrowserBatchCmd(rt),
 		newBrowserCloseCmd(rt),
@@ -340,13 +341,10 @@ func newBrowserSnapshotCmd(rt *cliRuntime) *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "snapshot",
-		Short: "Capture a DOM/accessibility snapshot of a browser tab",
+		Short: "Capture a DOM/accessibility snapshot of a browser tab (defaults to the current session's latest active tab)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			const hint = "ello browser snapshot --tab-id 'btab_...' [--delta=true|false] [--selector '<css>'] --json"
-			if strings.TrimSpace(tabID) == "" {
-				return rt.failValidation("--tab-id is required.", hint)
-			}
+			const hint = "ello browser snapshot [--tab-id 'btab_...'] [--delta=true|false] [--selector '<css>'] --json"
 			client, _, err := rt.bridgeClient(cmd, hint)
 			if err != nil {
 				return err
@@ -368,11 +366,71 @@ func newBrowserSnapshotCmd(rt *cliRuntime) *cobra.Command {
 			return renderMapOrJSON(rt, resp, "ok", "browser_tab_id", "url", "title")
 		},
 	}
-	cmd.Flags().StringVar(&tabID, "tab-id", "", "Unified browser tab ID (btab_...)")
+	cmd.Flags().StringVar(&tabID, "tab-id", "", "Unified browser tab ID (btab_...); defaults to the current session's most recently active open tab")
 	cmd.Flags().BoolVar(&delta, "delta", true, "Emit incremental delta snapshot")
 	cmd.Flags().BoolVar(&interactiveOnly, "interactive-only", true, "Include interactive element references only")
 	cmd.Flags().BoolVar(&compact, "compact", true, "Collapse empty container nodes")
 	cmd.Flags().StringVar(&selector, "selector", "", "Optional CSS selector scope")
+	return cmd
+}
+
+func newBrowserScreenshotCmd(rt *cliRuntime) *cobra.Command {
+	var (
+		tabID     string
+		selector  string
+		expectURL string
+		outPath   string
+		timeoutMS int
+	)
+	cmd := &cobra.Command{
+		Use:   "screenshot",
+		Short: "Capture a screenshot of a browser tab (defaults to the current session's latest active tab)",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			const hint = "ello browser screenshot [--tab-id 'btab_...'] [--out '<file.png>'] [--selector '<css>'] --json"
+			trimmedOut := strings.TrimSpace(outPath)
+			if trimmedOut != "" {
+				if err := validateLocalFilePath(trimmedOut); err != nil {
+					return rt.failValidation(fmt.Sprintf("Invalid --out path: %v", err), hint)
+				}
+			}
+			if timeoutMS < 100 || timeoutMS > 120000 {
+				return rt.failValidation("--timeout-ms must be between 100 and 120000.", hint)
+			}
+			req := &api.BrowserActionRequest{
+				BrowserTabID: strings.TrimSpace(tabID),
+				Action:       "screenshot",
+				Selector:     selector,
+				ExpectURL:    strings.TrimSpace(expectURL),
+				TimeoutMS:    timeoutMS,
+			}
+			actionTimeout := time.Duration(timeoutMS) * time.Millisecond
+			client, _, err := rt.bridgeClientWithTimeout(cmd, hint, browserApprovalWaitTimeout+actionTimeout+waitTimeoutBuffer)
+			if err != nil {
+				return err
+			}
+			resp, err := client.BrowserAction(cmd.Context(), req)
+			if err != nil {
+				return rt.failAPI(err, hint)
+			}
+			if failed, errCode, errMsg := inspectBrowserActionFailure(resp); failed {
+				return renderBrowserFailureResult(rt, resp, errCode, errMsg)
+			}
+			if trimmedOut != "" {
+				return writeBrowserScreenshotOut(rt, resp, trimmedOut, hint)
+			}
+			if resp == nil {
+				resp = map[string]any{}
+			}
+			resp["ok"] = true
+			return renderMapOrJSON(rt, resp, "ok", "browser_tab_id", "action", "status", "url")
+		},
+	}
+	cmd.Flags().StringVar(&tabID, "tab-id", "", "Unified browser tab ID (btab_...); defaults to the current session's most recently active open tab")
+	cmd.Flags().StringVar(&selector, "selector", "", "Optional CSS selector scope")
+	cmd.Flags().StringVar(&expectURL, "expect-url", "", "Expected current URL guard")
+	cmd.Flags().StringVar(&outPath, "out", "", "Write decoded screenshot bytes directly to file and print compact metadata")
+	cmd.Flags().IntVar(&timeoutMS, "timeout-ms", 15000, "Action timeout in milliseconds (100-120000)")
 	return cmd
 }
 
@@ -395,13 +453,14 @@ func newBrowserActionCmd(rt *cliRuntime) *cobra.Command {
 		Short: "Execute a single controlled browser action",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			const hint = "ello browser action --tab-id 'btab_...' --action click|fill|goto|screenshot|... [--ref '@e1'] [--selector '<css>'] [--value '<text>'] [--out '<file>'] --json"
-			if strings.TrimSpace(tabID) == "" {
-				return rt.failValidation("--tab-id is required.", hint)
-			}
+			const hint = "ello browser action [--tab-id 'btab_...'] --action click|fill|goto|screenshot|... [--ref '@e1'] [--selector '<css>'] [--value '<text>'] [--out '<file>'] --json"
 			trimmedAction := strings.TrimSpace(action)
 			if trimmedAction == "" {
 				return rt.failValidation("--action is required.", hint)
+			}
+			allowDefaultTab := strings.EqualFold(trimmedAction, "screenshot") || strings.EqualFold(trimmedAction, "snapshot")
+			if strings.TrimSpace(tabID) == "" && !allowDefaultTab {
+				return rt.failValidation("--tab-id is required.", hint)
 			}
 			trimmedOut := strings.TrimSpace(outPath)
 			if trimmedOut != "" {

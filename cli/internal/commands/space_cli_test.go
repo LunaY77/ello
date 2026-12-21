@@ -65,6 +65,7 @@ func TestSpaceTerminalLifecycleAndStageFlags(t *testing.T) {
 				"alive": false,
 				"exited": true,
 				"exit_code": 0,
+				"command_ok": true,
 				"ready_ms": 120,
 				"matched_pattern": "READY",
 				"tail_output": "READY\ndone",
@@ -99,9 +100,10 @@ func TestSpaceTerminalLifecycleAndStageFlags(t *testing.T) {
 				"ready_ms": 42,
 				"exited": true,
 				"exit_code": 0,
+				"command_ok": true,
 				"tail_output": "hello-exit-zero",
 				"lease_released": true,
-				"ack_status": "no_subscriber"
+				"ack_status": "headless_ready"
 			}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/internal/v1/workbench/stage":
 			body := record(r)
@@ -194,8 +196,8 @@ func TestSpaceTerminalLifecycleAndStageFlags(t *testing.T) {
 	if err != nil {
 		t.Fatalf("space terminal run --command --wait-exit: %v", err)
 	}
-	if !strings.Contains(out, `"exited": true`) || !strings.Contains(out, `"exit_code": 0`) || !strings.Contains(out, `"hello-exit-zero"`) {
-		t.Fatalf("space terminal run --wait-exit JSON lost exit_code=0 or tail_output:\n%s", out)
+	if !strings.Contains(out, `"exited": true`) || !strings.Contains(out, `"exit_code": 0`) || !strings.Contains(out, `"command_ok": true`) || !strings.Contains(out, `"hello-exit-zero"`) {
+		t.Fatalf("space terminal run --wait-exit JSON lost exit_code=0, command_ok=true, or tail_output:\n%s", out)
 	}
 
 	// 5. space stage --command --url --no-open --json and normal stage with browser_tab_id
@@ -261,5 +263,106 @@ func TestSpaceTerminalLifecycleAndStageFlags(t *testing.T) {
 		if _, errOut, err := runCLI(argv, nil); err == nil || !strings.Contains(errOut, "VALIDATION_ERROR") {
 			t.Fatalf("expected VALIDATION_ERROR for %v, got err=%v stderr=%q", argv, err, errOut)
 		}
+	}
+}
+
+func TestSpaceListFilterAllCleanupPruneAndNonZeroCommandOK(t *testing.T) {
+	var lastListQuery string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/internal/v1/workbench/terminal/run":
+			_, _ = w.Write([]byte(`{
+				"ok": true,
+				"terminal_id": "term_fail",
+				"pgid": 7171,
+				"name": "failing",
+				"reused": false,
+				"lease_id": "lease_fail",
+				"lease_level": "run",
+				"ready_ms": 18,
+				"exited": true,
+				"exit_code": 2,
+				"command_ok": false,
+				"tail_output": "boom",
+				"lease_released": true,
+				"ack_status": "headless_ready"
+			}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/internal/v1/workbench/list":
+			lastListQuery = r.URL.RawQuery
+			if strings.Contains(r.URL.RawQuery, "include_exited=true") {
+				_, _ = w.Write([]byte(`{
+					"ok": true,
+					"bot_id": "bot_1",
+					"session_id": "sess_1",
+					"leases": [],
+					"terminals": [{"terminal_id":"term_fail","name":"failing","cmd":"exit 2","alive":false,"pgid":7171,"exit_code":2,"ports":[],"started_at":"2026-12-21T00:00:00Z"}],
+					"exited_hidden_count": 0
+				}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{
+				"ok": true,
+				"bot_id": "bot_1",
+				"session_id": "sess_1",
+				"leases": [],
+				"terminals": [],
+				"exited_hidden_count": 1
+			}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/internal/v1/workbench/cleanup":
+			_, _ = w.Write([]byte(`{
+				"ok": true,
+				"report": {
+					"cleaned_leases": [],
+					"terminated_terminals": [],
+					"pruned_exited_terminals": 1,
+					"closed_tabs": 0,
+					"released_ports": [],
+					"errors": [],
+					"stopped_count": 0,
+					"failed_count": 0
+				}
+			}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	setupBridgeEnv(t, srv.URL)
+
+	// 1. Non-zero exit command preserves ok=true and command_ok=false in JSON and text.
+	out, _, err := runCLI([]string{"space", "terminal", "run", "--command", "exit 2", "--wait-exit", "--json"}, nil)
+	if err != nil {
+		t.Fatalf("space terminal run non-zero: %v", err)
+	}
+	if !strings.Contains(out, `"ok": true`) || !strings.Contains(out, `"exit_code": 2`) || !strings.Contains(out, `"command_ok": false`) || !strings.Contains(out, `"ack_status": "headless_ready"`) {
+		t.Fatalf("expected command_ok=false and headless_ready:\n%s", out)
+	}
+
+	// 2. space list omits include_exited by default and reports exited_hidden_count.
+	listOut, _, err := runCLI([]string{"space", "list", "--json"}, nil)
+	if err != nil {
+		t.Fatalf("space list default: %v", err)
+	}
+	if lastListQuery != "" || !strings.Contains(listOut, `"exited_hidden_count": 1`) {
+		t.Fatalf("unexpected default space list: query=%q out=%s", lastListQuery, listOut)
+	}
+
+	// 3. space list --all passes include_exited=true and returns exited terminals.
+	listAllOut, _, err := runCLI([]string{"space", "list", "--all", "--json"}, nil)
+	if err != nil {
+		t.Fatalf("space list --all: %v", err)
+	}
+	if lastListQuery != "include_exited=true" || !strings.Contains(listAllOut, `"term_fail"`) {
+		t.Fatalf("unexpected space list --all: query=%q out=%s", lastListQuery, listAllOut)
+	}
+
+	// 4. space cleanup --all-owned returns report.pruned_exited_terminals.
+	cleanOut, _, err := runCLI([]string{"space", "cleanup", "--all-owned", "--json"}, nil)
+	if err != nil {
+		t.Fatalf("space cleanup: %v", err)
+	}
+	if !strings.Contains(cleanOut, `"pruned_exited_terminals": 1`) {
+		t.Fatalf("space cleanup JSON missing pruned_exited_terminals:\n%s", cleanOut)
 	}
 }
