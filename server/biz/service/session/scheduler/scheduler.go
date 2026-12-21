@@ -56,14 +56,18 @@ const (
 
 // RunSchedulerOptions configures a RunScheduler instance.
 type RunSchedulerOptions struct {
-	DB              *dal.DBPair
-	Journal         *sessionjournal.Coordinator
-	Runner          RunnerPort
-	Bus             *sse.EventBus
-	Gate            *ConcurrencyGate
-	GitCheckpoint   GitCheckpointPort
-	PromptAssembler *sessionprompt.Assembler
-	Logger          *slog.Logger
+	DB                     *dal.DBPair
+	Journal                *sessionjournal.Coordinator
+	Runner                 RunnerPort
+	Bus                    *sse.EventBus
+	Gate                   *ConcurrencyGate
+	GitCheckpoint          GitCheckpointPort
+	PromptAssembler        *sessionprompt.Assembler
+	OnSessionStopped       func(sessionID string)
+	WakeDelayThreshold     time.Duration
+	WakeDelaySweepInterval time.Duration
+	Clock                  func() time.Time
+	Logger                 *slog.Logger
 }
 
 type activeRunState struct {
@@ -83,14 +87,18 @@ type activeRunState struct {
 // RunScheduler coordinates single-session serial run execution, multi-axis
 // concurrency quotas, Steer/Queue/Interrupt mid-run delivery, and crash recovery.
 type RunScheduler struct {
-	db              *dal.DBPair
-	journal         *sessionjournal.Coordinator
-	runner          RunnerPort
-	bus             *sse.EventBus
-	gate            *ConcurrencyGate
-	gitCheckpoint   GitCheckpointPort
-	promptAssembler *sessionprompt.Assembler
-	logger          *slog.Logger
+	db                     *dal.DBPair
+	journal                *sessionjournal.Coordinator
+	runner                 RunnerPort
+	bus                    *sse.EventBus
+	gate                   *ConcurrencyGate
+	gitCheckpoint          GitCheckpointPort
+	promptAssembler        *sessionprompt.Assembler
+	onSessionStopped       func(sessionID string)
+	wakeDelayThreshold     time.Duration
+	wakeDelaySweepInterval time.Duration
+	clock                  func() time.Time
+	logger                 *slog.Logger
 
 	sessionLocks *keylock.Map[string]
 
@@ -99,6 +107,11 @@ type RunScheduler struct {
 	activeByRun             map[string]*activeRunState
 	consumedOrphanApprovals map[string]struct{}
 	orphanWakeCh            chan struct{}
+
+	wakeMonitorMu           sync.Mutex
+	wakeMonitorCancel       context.CancelFunc
+	wakeMonitorDone         chan struct{}
+	warnedDelayedQueueItems map[string]struct{}
 }
 
 // NewRunScheduler constructs a RunScheduler with its concurrency gate and
@@ -112,6 +125,18 @@ func NewRunScheduler(opts RunSchedulerOptions) *RunScheduler {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	wakeThreshold := opts.WakeDelayThreshold
+	if wakeThreshold <= 0 {
+		wakeThreshold = defaultWakeDelayThreshold
+	}
+	wakeSweep := opts.WakeDelaySweepInterval
+	if wakeSweep <= 0 {
+		wakeSweep = defaultWakeDelaySweepInterval
+	}
+	clk := opts.Clock
+	if clk == nil {
+		clk = func() time.Time { return time.Now().UTC() }
+	}
 	return &RunScheduler{
 		db:                      opts.DB,
 		journal:                 opts.Journal,
@@ -120,12 +145,17 @@ func NewRunScheduler(opts RunSchedulerOptions) *RunScheduler {
 		gate:                    gate,
 		gitCheckpoint:           opts.GitCheckpoint,
 		promptAssembler:         opts.PromptAssembler,
+		onSessionStopped:        opts.OnSessionStopped,
+		wakeDelayThreshold:      wakeThreshold,
+		wakeDelaySweepInterval:  wakeSweep,
+		clock:                   clk,
 		logger:                  logger,
 		sessionLocks:            keylock.New[string](),
 		activeBySession:         make(map[string]*activeRunState),
 		activeByRun:             make(map[string]*activeRunState),
 		consumedOrphanApprovals: make(map[string]struct{}),
 		orphanWakeCh:            make(chan struct{}, 1),
+		warnedDelayedQueueItems: make(map[string]struct{}),
 	}
 }
 
@@ -264,6 +294,9 @@ func (s *RunScheduler) StopSession(ctx context.Context, sessionID string) (*mode
 	if _, err := s.RequireSession(ctx, sessionID); err != nil {
 		return nil, false, err
 	}
+	if s.onSessionStopped != nil {
+		s.onSessionStopped(sessionID)
+	}
 	s.activeMu.Lock()
 	active := s.activeBySession[sessionID]
 	s.activeMu.Unlock()
@@ -319,18 +352,21 @@ func (s *RunScheduler) ResumeSession(
 		}
 	}
 
-	runID, inputs, triggerKind, dispatchID, consumedItemIDs, claimedApprovalID, err := s.prepareResumeInputsLocked(ctx, sessRow, pendingItems)
+	runID, inputs, triggerKind, dispatchID, consumedRows, claimedApprovalID, err := s.prepareResumeInputsLocked(ctx, sessRow, pendingItems)
 	if err != nil {
 		return nil, err
 	}
 	if err := s.spawnManagedRunWithHandoffLocked(ctx, sessRow, inputs, triggerKind, PriorityInteractive, runID, dispatchID, handoffContext); err != nil {
-		for _, cid := range consumedItemIDs {
-			s.rollbackConsumedQueueItemLocked(ctx, sessRow, cid, err)
+		for _, row := range consumedRows {
+			s.rollbackConsumedQueueItemLocked(ctx, sessRow, row.ID, err)
 		}
 		if claimedApprovalID != "" {
 			s.unclaimOrphanApproval(claimedApprovalID)
 		}
 		return nil, err
+	}
+	if len(consumedRows) > 0 {
+		s.onQueueItemsDispatched(ctx, sessRow, consumedRows, runID)
 	}
 	return s.loadRunByID(ctx, runID)
 }
@@ -379,7 +415,7 @@ func (s *RunScheduler) prepareResumeInputsLocked(
 	ctx context.Context,
 	sessRow *model.Session,
 	pendingItems []*model.RunQueueItem,
-) (runID string, inputs []RunInputItem, triggerKind string, dispatchID *string, consumedItemIDs []string, claimedApprovalID string, err error) {
+) (runID string, inputs []RunInputItem, triggerKind string, dispatchID *string, consumedRows []*model.RunQueueItem, claimedApprovalID string, err error) {
 	if len(pendingItems) > 0 {
 		now := s.db.NowISO()
 		dueItems := make([]*model.RunQueueItem, 0, len(pendingItems))
@@ -392,11 +428,11 @@ func (s *RunScheduler) prepareResumeInputsLocked(
 		if len(dueItems) > 0 {
 			slices.SortStableFunc(dueItems, compareQueueItems)
 			batchRows, batchInputs := collectLeadingWorkItemWakeBatch(dueItems)
-			consumedRows, consumedRunID, cErr := s.consumeQueuedBatchLocked(ctx, sessRow, batchRows, batchInputs)
+			consumed, consumedRunID, cErr := s.consumeQueuedBatchLocked(ctx, sessRow, batchRows, batchInputs)
 			if cErr != nil {
 				return "", nil, "", nil, nil, "", cErr
 			}
-			lead := consumedRows[0]
+			lead := consumed[0]
 			trigger := lead.TriggerKind
 			if trigger == "" {
 				trigger = "user"
@@ -404,11 +440,7 @@ func (s *RunScheduler) prepareResumeInputsLocked(
 			if lead.DispatchID != nil && trigger == "user" {
 				trigger = "delegation"
 			}
-			ids := make([]string, len(consumedRows))
-			for i, row := range consumedRows {
-				ids[i] = row.ID
-			}
-			return consumedRunID, batchInputs, trigger, lead.DispatchID, ids, "", nil
+			return consumedRunID, batchInputs, trigger, lead.DispatchID, consumed, "", nil
 		}
 	}
 	if approvedItem := s.findRecentlyApprovedOrphanCard(ctx, sessRow.ID); approvedItem != nil {

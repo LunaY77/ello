@@ -82,6 +82,7 @@ type runAuthFilePayload struct {
 	SessionID   string `json:"session_id"`
 	BotID       string `json:"bot_id"`
 	ProjectID   string `json:"project_id"`
+	SwarmID     string `json:"swarm_id"`
 	DispatchID  string `json:"dispatch_id"`
 	Traceparent string `json:"traceparent"`
 	Tracestate  string `json:"tracestate"`
@@ -404,12 +405,17 @@ func (r *cliRuntime) resolvePublicToken(cmd *cobra.Command) string {
 }
 
 // hasBridgeConfig reports whether any Internal Agent Bridge endpoint, token,
-// or run auth file is configured in the current invocation.
+// explicit run auth file, or shared ACP session auth env directory is
+// configured in the current invocation.
 func (r *cliRuntime) hasBridgeConfig(cmd *cobra.Command) bool {
 	if r.resolveBridgeURL(cmd) != "" || r.resolveBridgeToken(cmd) != "" {
 		return true
 	}
-	return strings.TrimSpace(os.Getenv("ELLO_RUN_AUTH_FILE")) != ""
+	if strings.TrimSpace(os.Getenv("ELLO_RUN_AUTH_FILE")) != "" {
+		return true
+	}
+	return strings.TrimSpace(os.Getenv("ELLO_ACP_SESSION_ENV_DIR")) != "" &&
+		strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID")) != ""
 }
 
 func (r *cliRuntime) publicClient(cmd *cobra.Command, hint string) (*api.Client, error) {
@@ -443,17 +449,83 @@ func (r *cliRuntime) resolveBridgeCredentials(cmd *cobra.Command) (bridgeCredent
 
 	var fallbackAuth *runAuthFilePayload
 	if creds.URL == "" || creds.Token == "" {
-		if authPath := strings.TrimSpace(os.Getenv("ELLO_RUN_AUTH_FILE")); authPath != "" {
-			loaded, err := loadRunAuthFile(authPath)
-			if err != nil {
-				return bridgeCredentials{}, err
-			}
-			fallbackAuth = loaded
+		loaded, err := loadFallbackRunAuthFile()
+		if err != nil {
+			return bridgeCredentials{}, err
 		}
+		fallbackAuth = loaded
 	}
 	applyFallbackBridgeAuth(&creds, fallbackAuth, cmd, r.flags)
 	populateScopeHeaders(&creds, fallbackAuth)
 	return creds, nil
+}
+
+// loadFallbackRunAuthFile loads scoped bridge credentials from ELLO_RUN_AUTH_FILE
+// when set, or falls back to `$ELLO_ACP_SESSION_ENV_DIR/<ANTIGRAVITY_CONVERSATION_ID>.json`
+// for long-lived shared `agy acp` sessions.
+func loadFallbackRunAuthFile() (*runAuthFilePayload, error) {
+	if authPath := strings.TrimSpace(os.Getenv("ELLO_RUN_AUTH_FILE")); authPath != "" {
+		return loadRunAuthFile(authPath)
+	}
+	acpPath, err := resolveACPSessionAuthPath()
+	if err != nil {
+		return nil, err
+	}
+	if acpPath == "" {
+		return nil, nil
+	}
+	return loadACPSessionAuthFile(acpPath)
+}
+
+// resolveACPSessionAuthPath constructs the validated regular file path
+// `$ELLO_ACP_SESSION_ENV_DIR/<ANTIGRAVITY_CONVERSATION_ID>.json`, rejecting any
+// path traversal, separator, trailing dot, or reserved Windows device name.
+func resolveACPSessionAuthPath() (string, error) {
+	dir := strings.TrimSpace(os.Getenv("ELLO_ACP_SESSION_ENV_DIR"))
+	convID := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID"))
+	if dir == "" || convID == "" {
+		return "", nil
+	}
+	if err := validateACPSessionSegment(convID); err != nil {
+		return "", err
+	}
+	absDir, err := assertSafeLocalDir(dir, false)
+	if err != nil {
+		return "", fmt.Errorf("invalid ELLO_ACP_SESSION_ENV_DIR: %w", err)
+	}
+	return filepath.Join(absDir, convID+".json"), nil
+}
+
+func validateACPSessionSegment(convID string) error {
+	if convID == "" || len(convID) > 128 || convID == "." || convID == ".." || strings.HasSuffix(convID, ".") {
+		return fmt.Errorf("invalid ANTIGRAVITY_CONVERSATION_ID %q", convID)
+	}
+	for i := range len(convID) {
+		b := convID[i]
+		ok := (b >= 'A' && b <= 'Z') ||
+			(b >= 'a' && b <= 'z') ||
+			(b >= '0' && b <= '9') ||
+			b == '.' || b == '_' || b == '-'
+		if !ok {
+			return fmt.Errorf("invalid ANTIGRAVITY_CONVERSATION_ID %q: disallowed character", convID)
+		}
+	}
+	if isReservedWindowsName(convID) {
+		return fmt.Errorf("invalid ANTIGRAVITY_CONVERSATION_ID %q: reserved device name", convID)
+	}
+	return nil
+}
+
+func loadACPSessionAuthFile(path string) (*runAuthFilePayload, error) {
+	raw, err := readSafeRegularFile(path, maxLocalFileBytes)
+	if err != nil {
+		return nil, fmt.Errorf("read ACP session auth file: %w", err)
+	}
+	var payload runAuthFilePayload
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return nil, fmt.Errorf("parse ACP session auth file JSON: %w", err)
+	}
+	return &payload, nil
 }
 
 func (r *cliRuntime) resolveBridgeURL(cmd *cobra.Command) string {
@@ -492,6 +564,7 @@ func populateScopeHeaders(creds *bridgeCredentials, auth *runAuthFilePayload) {
 	sessionID := strings.TrimSpace(os.Getenv("ELLO_SESSION_ID"))
 	botID := strings.TrimSpace(os.Getenv("ELLO_BOT_ID"))
 	projectID := strings.TrimSpace(os.Getenv("ELLO_PROJECT_ID"))
+	swarmID := strings.TrimSpace(os.Getenv("ELLO_SWARM_ID"))
 	dispatchID := strings.TrimSpace(os.Getenv("ELLO_DISPATCH_ID"))
 	traceparent := strings.TrimSpace(os.Getenv("TRACEPARENT"))
 	tracestate := strings.TrimSpace(os.Getenv("TRACESTATE"))
@@ -500,6 +573,7 @@ func populateScopeHeaders(creds *bridgeCredentials, auth *runAuthFilePayload) {
 		sessionID = firstNonEmpty(sessionID, auth.SessionID)
 		botID = firstNonEmpty(botID, auth.BotID)
 		projectID = firstNonEmpty(projectID, auth.ProjectID)
+		swarmID = firstNonEmpty(swarmID, auth.SwarmID)
 		dispatchID = firstNonEmpty(dispatchID, auth.DispatchID)
 		traceparent = firstNonEmpty(traceparent, auth.Traceparent)
 		tracestate = firstNonEmpty(tracestate, auth.Tracestate)
@@ -508,6 +582,7 @@ func populateScopeHeaders(creds *bridgeCredentials, auth *runAuthFilePayload) {
 	setHeaderIfPresent(creds.Headers, "X-Ello-Session-Id", sessionID)
 	setHeaderIfPresent(creds.Headers, "X-Ello-Bot-Id", botID)
 	setHeaderIfPresent(creds.Headers, "X-Ello-Project-Id", projectID)
+	setHeaderIfPresent(creds.Headers, "X-Ello-Swarm-Id", swarmID)
 	setHeaderIfPresent(creds.Headers, "X-Ello-Dispatch-Id", dispatchID)
 	setHeaderIfPresent(creds.Headers, "traceparent", traceparent)
 	setHeaderIfPresent(creds.Headers, "tracestate", tracestate)

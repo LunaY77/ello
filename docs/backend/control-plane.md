@@ -115,6 +115,6 @@ Go 标准库 `encoding/json` 即使开启 `DisallowUnknownFields()`，其结构�
 | 8 | `automation` | 公开 Hertz (`/v1/*`) | 受管浏览器配置档（自动初始化 `default`）、标签页控制、语义快照与批处理、`control_epoch` 人工接力 `takeover/resume` | [09 内置浏览器与人工接力](../product/09-builtin-browser-and-handoff.md) |
 | 9 | `hostbridge` | 公开 Hertz (`/v1/*`) | 在线执行宿主列表、最大 `50 MiB` 远端产物上传下载与 `WS /v1/hosts/bridge` JSON-RPC 2.0 双向隧道 | [实时流与 WS 协议](./realtime-streaming-protocols.md) · [01 启动连接与多机](../product/01-startup-connection-and-multihost.md) |
 | 10 | `connector` | 公开 Hertz (`/v1/*`) | 飞书与 GitHub 连接器配置启停、联系人白名单、Bot ACL、会话路由表、Webhook 接入与 `outbox_items` 重试队列 | [12 工作流与连接器](../product/12-workflows-and-connectors.md) |
-| 11 | `agentbridge` | **独立本机内部监听** | **58 条 `/internal/v1/*` 路由**（仅绑 `127.0.0.1:0` 或 `0600` UDS，凭单 Run `ELLO_RUN_TOKEN` 鉴权，零公开暴露） | [本机 Internal Agent Bridge](./internal-agent-bridge.md) |
+| 11 | `agentbridge` | **独立本机内部监听** | **59 条 `/internal/v1/*` 路由**（仅绑 `127.0.0.1:0` 或 `0600` UDS，凭单 Run `ELLO_RUN_TOKEN` 鉴权，零公开暴露） | [本机 Internal Agent Bridge](./internal-agent-bridge.md) |
 
 > 公开监听器在 10 个生成路由域之外额外挂载 3 个底层基础端点：无鉴权存活探针 `GET /healthz`、SSE 显式断流端点 `POST /v1/events/cancel`，以及两路公开 WebSocket 升级端点 `GET /v1/ws` 与 `GET /v1/terminals/:tid/ws`。

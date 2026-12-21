@@ -194,15 +194,27 @@ func (s *Service) executeDeliveryBatch(
 		inputID = "bmsg_batch:" + first.ID
 	}
 
+	triggerKind := "mailbox_wake"
+	for _, m := range batch {
+		if BotMessageKind(m.Kind) == BotMessageKindReply {
+			triggerKind = "swarm_critical_wake"
+			break
+		}
+	}
+	var submitDispatchID *string
+	if BotMessageKind(first.Kind) == BotMessageKindTask {
+		submitDispatchID = first.DispatchID
+	}
+
 	sub, err := s.scheduler.SubmitMessage(ctx, ports.RunSubmissionRequest{
 		SessionID:    targetSID,
 		InputID:      inputID,
 		Text:         formatBatchDeliveryText(batch),
 		SourceKind:   "mailbox",
-		TriggerKind:  "mailbox_wake",
+		TriggerKind:  triggerKind,
 		DeliveryMode: "auto",
 		SwarmID:      &first.SwarmID,
-		DispatchID:   first.DispatchID,
+		DispatchID:   submitDispatchID,
 		Traceparent:  first.Traceparent,
 		Tracestate:   first.Tracestate,
 	})
@@ -226,16 +238,86 @@ func (s *Service) executeDeliveryBatch(
 
 	opID := resolveDeliveryOpID(first.ID, sub)
 	now := s.db.NowISO()
+	isQueued := sub.Disposition == "queued" || sub.Disposition == "interrupting"
+	var (
+		finalConsumed bool
+		finalQueued   bool
+	)
 	persistCtx, cancelPersist := context.WithTimeout(context.WithoutCancel(ctx), deliveryPersistTimeout)
 	uErr := s.db.WriteTx(persistCtx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		if isQueued && sub.QueueItemID != nil && strings.TrimSpace(*sub.QueueItemID) != "" {
+			qid := strings.TrimSpace(*sub.QueueItemID)
+			qRow, qErr := tx.RunQueueItem.WithContext(persistCtx).Where(tx.RunQueueItem.ID.Eq(qid)).First()
+			switch {
+			case qErr == nil && qRow != nil && (qRow.Status == "consumed" || qRow.Status == "injected"):
+				// Scheduler already consumed/injected the queued item before this tx ran.
+				finalConsumed = true
+			case errors.Is(qErr, gorm.ErrRecordNotFound) || (qErr == nil && qRow != nil && qRow.Status == "cancelled"):
+				// Queue item was already cancelled; drop claim and keep messages unread.
+				if _, dErr := tx.MailboxDelivery.WithContext(persistCtx).
+					Where(tx.MailboxDelivery.SessionID.Eq(targetSID), tx.MailboxDelivery.MessageID.In(msgIDs...)).
+					Delete(); dErr != nil {
+					return nil, dErr
+				}
+				return nil, nil
+			case qErr != nil:
+				return nil, qErr
+			default:
+				// Still queued in run_queue_items: NEVER mark consumed prematurely!
+				// Record queued_at + mailbox_deliveries.operation_id = queue_item_id.
+				if _, err := tx.MailboxDelivery.WithContext(persistCtx).
+					Where(tx.MailboxDelivery.SessionID.Eq(targetSID), tx.MailboxDelivery.MessageID.In(msgIDs...)).
+					UpdateSimple(tx.MailboxDelivery.OperationID.Value(qid)); err != nil {
+					return nil, err
+				}
+				if _, err := tx.BotMessage.WithContext(persistCtx).
+					Where(tx.BotMessage.ID.In(msgIDs...), tx.BotMessage.Status.Eq(string(BotMessageStatusPending))).
+					UpdateSimple(tx.BotMessage.QueuedAt.Value(now)); err != nil {
+					return nil, err
+				}
+				finalQueued = true
+				events := make([]dal.OutboxEvent, 0, len(batch))
+				for _, m := range batch {
+					if m.Status != string(BotMessageStatusPending) {
+						continue
+					}
+					ts := now
+					events = append(events, dal.OutboxEvent{
+						Entity:   "bot_message",
+						Action:   dal.ChangeActionUpdated,
+						EntityID: m.ID,
+						Scope:    map[string]string{"swarm_id": m.SwarmID, "bot_id": m.ToBotID, "session_id": targetSID},
+						Patch:    botMessageOutboxPatch{Status: string(BotMessageStatusPending), QueuedAt: &ts},
+					})
+				}
+				return events, nil
+			}
+		} else if !isQueued {
+			finalConsumed = true
+		} else {
+			// Stub scheduler returned Disposition=="queued" without a queue_item_id:
+			// still honor the three-stage invariant by marking queued_at without consumed.
+			if _, err := tx.MailboxDelivery.WithContext(persistCtx).
+				Where(tx.MailboxDelivery.SessionID.Eq(targetSID), tx.MailboxDelivery.MessageID.In(msgIDs...)).
+				UpdateSimple(tx.MailboxDelivery.OperationID.Value(opID)); err != nil {
+				return nil, err
+			}
+			if _, err := tx.BotMessage.WithContext(persistCtx).
+				Where(tx.BotMessage.ID.In(msgIDs...), tx.BotMessage.Status.Eq(string(BotMessageStatusPending))).
+				UpdateSimple(tx.BotMessage.QueuedAt.Value(now)); err != nil {
+				return nil, err
+			}
+			finalQueued = true
+			return nil, nil
+		}
+
+		// Message entered model context immediately ("started" / "steered") or was
+		// already consumed from the queue before our write transaction ran.
 		if _, err := tx.MailboxDelivery.WithContext(persistCtx).
 			Where(tx.MailboxDelivery.SessionID.Eq(targetSID), tx.MailboxDelivery.MessageID.In(msgIDs...)).
 			UpdateSimple(tx.MailboxDelivery.OperationID.Value(opID)); err != nil {
 			return nil, err
 		}
-		// Mark messages already injected into the target session's dialogue
-		// stream (woken or queued onto its run scheduler) as consumed so
-		// `ello mail inbox` only surfaces unread async messages.
 		if _, err := tx.BotMessage.WithContext(persistCtx).
 			Where(tx.BotMessage.ID.In(msgIDs...), tx.BotMessage.Status.Eq(string(BotMessageStatusPending))).
 			UpdateSimple(
@@ -245,7 +327,20 @@ func (s *Service) executeDeliveryBatch(
 			); err != nil {
 			return nil, err
 		}
-		return nil, nil
+		events := make([]dal.OutboxEvent, 0, len(batch))
+		for _, m := range batch {
+			if m.Status != string(BotMessageStatusPending) {
+				continue
+			}
+			events = append(events, dal.OutboxEvent{
+				Entity:   "bot_message",
+				Action:   dal.ChangeActionStateChanged,
+				EntityID: m.ID,
+				Scope:    map[string]string{"swarm_id": m.SwarmID, "bot_id": m.ToBotID, "session_id": targetSID},
+				Patch:    botMessageOutboxPatch{Status: string(BotMessageStatusConsumed)},
+			})
+		}
+		return events, nil
 	})
 	cancelPersist()
 	if uErr != nil {
@@ -253,9 +348,14 @@ func (s *Service) executeDeliveryBatch(
 			"message_ids", msgIDs, "session_id", targetSID, "err", uErr)
 	} else {
 		for _, m := range batch {
-			if m.Status == string(BotMessageStatusPending) {
+			if m.Status != string(BotMessageStatusPending) {
+				continue
+			}
+			ts := now
+			if finalQueued {
+				m.QueuedAt = &ts
+			} else if finalConsumed {
 				m.Status = string(BotMessageStatusConsumed)
-				ts := now
 				m.DeliveredAt = &ts
 				m.ConsumedAt = &ts
 			}

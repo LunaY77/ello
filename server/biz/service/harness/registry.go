@@ -206,6 +206,34 @@ func (r *Registry) Get(harnessID sse.HarnessID) (core.Runner, error) {
 	return adapter, nil
 }
 
+// RevokeSession immediately revokes long-lived harness session bridge
+// credentials and detaches idle reactive routes for sessionID.
+func (r *Registry) RevokeSession(sessionID string, cancelACP bool) {
+	if r == nil {
+		return
+	}
+	r.mu.RLock()
+	ag := r.agy
+	r.mu.RUnlock()
+	if ag != nil {
+		ag.RevokeSession(sessionID, cancelACP)
+	}
+}
+
+// RevokeBot immediately revokes all long-lived harness session bridge
+// credentials and detaches idle reactive routes for botID.
+func (r *Registry) RevokeBot(botID string, cancelACP bool) {
+	if r == nil {
+		return
+	}
+	r.mu.RLock()
+	ag := r.agy
+	r.mu.RUnlock()
+	if ag != nil {
+		ag.RevokeBot(botID, cancelACP)
+	}
+}
+
 type pendingHarnessProbe struct {
 	slot    int
 	id      sse.HarnessID

@@ -220,6 +220,7 @@ func (s *Service) reconcileOrphanRows(ctx context.Context, runningRows []*model.
 				s.releaseExternalLeases(ctx, releasedDispID)
 			}
 			s.setAutoDispatchSuppressed(row.ID, false)
+			_, _ = s.wakeTaskWaiters(row, SwarmTaskFailed, "", "", "")
 		}
 	}
 	for swarmID := range affectedSwarms {
@@ -614,6 +615,7 @@ func (s *Service) Cancel(ctx context.Context, in CancelTaskInput) (*CancelTaskRe
 		workerBot = *updatedTask.AssignedBotID
 	}
 	s.emitSwarmSettledActivity(ctx, updatedTask, targetSID, workerBot, SwarmTaskCancelled, &resStr)
+	_, _ = s.wakeTaskWaiters(updatedTask, SwarmTaskCancelled, "", "", "")
 
 	var respDispID *string
 	if targetDispID != "" {
@@ -820,7 +822,11 @@ func (s *Service) notifyCoordinatorAwaitingVerification(
 	if err != nil {
 		return err
 	}
-	return s.deliverCoordinatorNotification(ctx, task, dispatchID, workerSID, workerBotID, string(payloadBytes))
+	return s.deliverCoordinatorNotification(ctx, task, dispatchID, workerSID, workerBotID, string(payloadBytes), coordinatorNotifyMeta{
+		status:        SwarmTaskAwaitingVerification,
+		receiptID:     receipt.ID,
+		reviewCommand: reviewCmd,
+	})
 }
 
 func (s *Service) lookupPreviousChangesRequested(ctx context.Context, taskID, currentReceiptID string) (receiptID, notes string) {
@@ -849,21 +855,32 @@ func (s *Service) lookupPreviousChangesRequested(ctx context.Context, taskID, cu
 	return prev.ID, noteText
 }
 
-// deliverCoordinatorNotification persists a coordinator reply BotMessage and
-// immediately wakes the coordinator session via RunSchedulerPort, marking the
-// injected message consumed to prevent duplicate visibility in `ello mail inbox`.
+type coordinatorNotifyMeta struct {
+	status        TaskStatus
+	receiptID     string
+	reviewCommand string
+}
+
+// deliverCoordinatorNotification persists a coordinator reply BotMessage,
+// wakes any synchronously blocked `ello swarm wait` coordinator inline (marking
+// the notification consumed to skip redundant cold wakes), or otherwise wakes
+// the coordinator session at PrioritySwarmCritical (`swarm_critical_wake`)
+// honoring the three-stage pending -> queued -> consumed state machine.
 func (s *Service) deliverCoordinatorNotification(
 	ctx context.Context,
 	task *model.SwarmTask,
 	dispatchID, workerSID, workerBotID, payloadJSON string,
+	meta coordinatorNotifyMeta,
 ) error {
 	if task.CoordinatorSessionID == "" || task.CoordinatorSessionID == workerSID {
+		_, _ = s.wakeTaskWaiters(task, meta.status, meta.receiptID, meta.reviewCommand, "")
 		return nil
 	}
 	coordSess, err := s.db.ReaderQuery.Session.WithContext(ctx).
 		Where(s.db.ReaderQuery.Session.ID.Eq(task.CoordinatorSessionID)).
 		First()
 	if err != nil || coordSess.ArchivedAt != nil {
+		_, _ = s.wakeTaskWaiters(task, meta.status, meta.receiptID, meta.reviewCommand, "")
 		return nil
 	}
 	coordBotID := coordSess.BotID
@@ -905,6 +922,23 @@ func (s *Service) deliverCoordinatorNotification(
 		return err
 	}
 
+	// If the coordinator is already synchronously awaiting this task via
+	// `ello swarm wait`, wake it inline and mark the notification consumed so
+	// no redundant cold wake turn is queued behind the active wait.
+	if inlineWoken, wokenRunID := s.wakeTaskWaiters(task, meta.status, meta.receiptID, meta.reviewCommand, msgID); inlineWoken {
+		opID := "swarm_wait:" + msgID
+		if wokenRunID != "" {
+			opID = wokenRunID
+		}
+		if uErr := s.persistSubmittedBotMessageReceipt(
+			ctx, task.SwarmID, coordBotID, task.CoordinatorSessionID, msgID, "reply",
+			ports.RunSubmissionResult{RunID: &opID, Disposition: "started"},
+		); uErr != nil {
+			s.logger.Warn("swarm: failed to mark inline-woken coordinator notification consumed", "msg_id", msgID, "err", uErr)
+		}
+		return nil
+	}
+
 	if s.scheduler == nil {
 		return nil
 	}
@@ -915,15 +949,18 @@ func (s *Service) deliverCoordinatorNotification(
 		return nil
 	}
 	wakeText := formatSettledReplyWakeText(msgRow)
+	// Do NOT attach the worker's dispatchID to the coordinator's SubmitMessage
+	// request: the coordinator is NOT executing the worker's dispatch, and
+	// passing DispatchID: nil lets RunScheduler attempt LiveSteer seamlessly.
 	sub, subErr := s.scheduler.SubmitMessage(ctx, ports.RunSubmissionRequest{
 		SessionID:    task.CoordinatorSessionID,
 		InputID:      "mbx:" + msgID,
 		Text:         wakeText,
 		SourceKind:   "mailbox",
-		TriggerKind:  "mailbox_wake",
+		TriggerKind:  "swarm_critical_wake",
 		DeliveryMode: "auto",
 		SwarmID:      &task.SwarmID,
-		DispatchID:   &dispatchID,
+		DispatchID:   nil,
 	})
 	if subErr != nil {
 		if !errors.Is(subErr, errno.ServerDraining) {
@@ -932,39 +969,10 @@ func (s *Service) deliverCoordinatorNotification(
 		}
 		return nil
 	}
-	opID := msgID
-	if sub.Disposition == "queued" && sub.QueueItemID != nil && *sub.QueueItemID != "" {
-		opID = *sub.QueueItemID
-	} else if sub.RunID != nil && *sub.RunID != "" {
-		opID = *sub.RunID
-	}
-	deliveredAt := s.db.NowISO()
-	compCtx := context.WithoutCancel(ctx)
-	if uErr := s.db.WriteTx(compCtx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
-		_ = tx.MailboxDelivery.WithContext(compCtx).Create(&model.MailboxDelivery{
-			SessionID:   task.CoordinatorSessionID,
-			MessageID:   msgID,
-			OperationID: opID,
-			DeliveredAt: deliveredAt,
-		})
-		if _, err := tx.BotMessage.WithContext(compCtx).
-			Where(tx.BotMessage.ID.Eq(msgID), tx.BotMessage.Status.Eq("pending")).
-			UpdateSimple(
-				tx.BotMessage.Status.Value("consumed"),
-				tx.BotMessage.DeliveredAt.Value(deliveredAt),
-				tx.BotMessage.ConsumedAt.Value(deliveredAt),
-			); err != nil {
-			return nil, err
-		}
-		return []dal.OutboxEvent{{
-			Entity:   "bot_message",
-			Action:   dal.ChangeActionStateChanged,
-			EntityID: msgID,
-			Scope:    map[string]string{"swarm_id": task.SwarmID, "bot_id": coordBotID, "session_id": task.CoordinatorSessionID},
-			Patch:    botMessageOutboxPatch{Kind: "reply", Status: "consumed"},
-		}}, nil
-	}); uErr != nil {
-		s.logger.Warn("swarm: failed to mark coordinator notification consumed", "msg_id", msgID, "err", uErr)
+	if uErr := s.persistSubmittedBotMessageReceipt(
+		ctx, task.SwarmID, coordBotID, task.CoordinatorSessionID, msgID, "reply", sub,
+	); uErr != nil {
+		s.logger.Warn("swarm: failed to persist coordinator notification delivery receipt", "msg_id", msgID, "err", uErr)
 	}
 	return nil
 }

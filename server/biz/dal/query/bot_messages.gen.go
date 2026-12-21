@@ -43,6 +43,7 @@ func newBotMessage(db *gorm.DB, opts ...gen.DOOption) botMessage {
 	_botMessage.Traceparent = field.NewString(tableName, "traceparent")
 	_botMessage.Tracestate = field.NewString(tableName, "tracestate")
 	_botMessage.CreatedAt = field.NewString(tableName, "created_at")
+	_botMessage.QueuedAt = field.NewString(tableName, "queued_at")
 	_botMessage.DeliveredAt = field.NewString(tableName, "delivered_at")
 	_botMessage.ConsumedAt = field.NewString(tableName, "consumed_at")
 	_botMessage.HopCount = field.NewInt64(tableName, "hop_count")
@@ -74,6 +75,7 @@ type botMessage struct {
 	Traceparent   field.String
 	Tracestate    field.String
 	CreatedAt     field.String
+	QueuedAt      field.String
 	DeliveredAt   field.String
 	ConsumedAt    field.String
 	HopCount      field.Int64
@@ -111,6 +113,7 @@ func (b *botMessage) updateTableName(table string) *botMessage {
 	b.Traceparent = field.NewString(table, "traceparent")
 	b.Tracestate = field.NewString(table, "tracestate")
 	b.CreatedAt = field.NewString(table, "created_at")
+	b.QueuedAt = field.NewString(table, "queued_at")
 	b.DeliveredAt = field.NewString(table, "delivered_at")
 	b.ConsumedAt = field.NewString(table, "consumed_at")
 	b.HopCount = field.NewInt64(table, "hop_count")
@@ -143,7 +146,7 @@ func (b *botMessage) GetFieldByName(fieldName string) (field.OrderExpr, bool) {
 }
 
 func (b *botMessage) fillFieldMap() {
-	b.fieldMap = make(map[string]field.Expr, 21)
+	b.fieldMap = make(map[string]field.Expr, 22)
 	b.fieldMap["id"] = b.ID
 	b.fieldMap["swarm_id"] = b.SwarmID
 	b.fieldMap["from_session_id"] = b.FromSessionID
@@ -159,6 +162,7 @@ func (b *botMessage) fillFieldMap() {
 	b.fieldMap["traceparent"] = b.Traceparent
 	b.fieldMap["tracestate"] = b.Tracestate
 	b.fieldMap["created_at"] = b.CreatedAt
+	b.fieldMap["queued_at"] = b.QueuedAt
 	b.fieldMap["delivered_at"] = b.DeliveredAt
 	b.fieldMap["consumed_at"] = b.ConsumedAt
 	b.fieldMap["hop_count"] = b.HopCount

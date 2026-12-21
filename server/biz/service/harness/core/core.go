@@ -259,6 +259,22 @@ type RunRequest struct {
 	EventSink               EventSink
 	Approval                ApprovalBridge
 	Redactor                *eventbus.SecretRedactor
+	// BridgeTokenCleanup revokes the single-run bridge token minted for this run.
+	// Adapters that retain bridge credentials across idle turns (such as pooled
+	// AGY ACP sessions) take ownership of this callback and report
+	// RetainsBridgeToken() == true on their RunHandle so SessionRunnerBridge does
+	// not prematurely revoke the token on normal end_turn.
+	BridgeTokenCleanup func()
+	// MintBridgeAuth optionally mints a fresh bridge token and env snapshot for
+	// live-steered prompt rotation on long-lived session adapters.
+	MintBridgeAuth func(ctx context.Context) (env map[string]string, cleanup func(), err error)
+}
+
+// BridgeTokenRetainer is an optional interface implemented by RunHandle
+// instances whose adapter retains ownership of BridgeTokenCleanup across normal
+// end_turn idle periods (rotating on next run/steer and revoking on stop/close).
+type BridgeTokenRetainer interface {
+	RetainsBridgeToken() bool
 }
 
 // RunHandle controls a live executing harness run.

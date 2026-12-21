@@ -203,6 +203,7 @@ type TaskView struct {
 	LastProgressAt       *string                  `json:"last_progress_at,omitempty"`
 	ActiveReceiptID      *string                  `json:"active_receipt_id,omitempty"`
 	VerificationPolicy   *VerificationPolicy      `json:"verification_policy,omitempty"`
+	CoordinatorWake      *CoordinatorWakeView     `json:"coordinator_wake,omitempty"`
 }
 
 // DispatchView is the read-only projection of a swarm_dispatches record.
@@ -475,6 +476,7 @@ type swarmDAGStalledPayload struct {
 type botMessageOutboxPatch struct {
 	Kind         string  `json:"kind,omitempty"`
 	Status       string  `json:"status"`
+	QueuedAt     *string `json:"queued_at,omitempty"`
 	ThreadID     *string `json:"thread_id,omitempty"`
 	ReplyToMsgID *string `json:"reply_to_msg_id,omitempty"`
 }
@@ -507,6 +509,7 @@ type taskHydrationMaps struct {
 	pendingApprovalCounts map[string]int
 	pendingApprovals      map[string][]PendingApprovalSummary
 	sessionLastActivity   map[string]string
+	coordinatorWakes      map[string]*CoordinatorWakeView
 }
 
 func (m taskHydrationMaps) resolve(row *model.SwarmTask) (originBotID, originName, assignedName, wtBranch *string) {
@@ -592,6 +595,7 @@ func rowToSwarmTaskView(
 	redactor ports.SecretRedactor,
 	originBotID, originName, assignedName, wtBranch, dispatchProgress, activeReceiptID *string,
 	runtimeDiag taskRuntimeDiagnostics,
+	coordinatorWake *CoordinatorWakeView,
 ) TaskView {
 	spec := ports.RedactJSONObject(ports.ParseStoredJSONObject(row.SpecJSON), redactor)
 	result := ports.ParseOptionalStoredJSONObject(row.ResultJSON)
@@ -640,6 +644,7 @@ func rowToSwarmTaskView(
 		LastProgressAt:       runtimeDiag.lastProgressAt,
 		ActiveReceiptID:      activeReceiptID,
 		VerificationPolicy:   parsedPolicy,
+		CoordinatorWake:      coordinatorWake,
 	}
 }
 

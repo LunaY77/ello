@@ -37,44 +37,49 @@ import (
 
 // Options configures an AGY Adapter instance.
 type Options struct {
-	Binary               string
-	HomeDir              string
-	CmdFactory           core.CommandFactory
-	VersionProber        core.VersionProber
-	QuotaProbeFunc       UsageProbeFunc
-	DisableLiveProbe     bool
-	DefaultContextWindow int64
-	StopGrace            time.Duration
-	RPCTimeout           time.Duration
-	PoolIdleTimeout      time.Duration
-	PoolMaxClients       int
-	LoginTimeout         time.Duration
-	JournalCoordinator   *sessjournal.Coordinator
-	Redactor             *eventbus.SecretRedactor
-	Clock                func() time.Time
+	Binary                    string
+	HomeDir                   string
+	SessionEnvDir             string
+	IdleReactiveFlushDebounce time.Duration
+	CmdFactory                core.CommandFactory
+	VersionProber             core.VersionProber
+	QuotaProbeFunc            UsageProbeFunc
+	DisableLiveProbe          bool
+	DefaultContextWindow      int64
+	StopGrace                 time.Duration
+	RPCTimeout                time.Duration
+	PoolIdleTimeout           time.Duration
+	PoolMaxClients            int
+	LoginTimeout              time.Duration
+	JournalCoordinator        *sessjournal.Coordinator
+	Redactor                  *eventbus.SecretRedactor
+	Clock                     func() time.Time
 }
 
 // Adapter bridges Ello runs to Google Antigravity (`agy acp`) with pooled ACP
 // processes, Google OAuth sign-in state machine, ToS circuit breaker, and
 // zero-billing `/usage` quota polling.
 type Adapter struct {
-	binary                  string
-	homeDir                 string
-	cmdFactory              core.CommandFactory
-	versionProber           core.VersionProber
-	detailedProber          core.DetailedVersionProber
-	liveProbeEnabled        bool
-	defaultContextWindow    int64
-	stopGrace               time.Duration
-	rpcTimeout              time.Duration
-	journalCoord            *sessjournal.Coordinator
-	redactor                *eventbus.SecretRedactor
-	clock                   func() time.Time
-	probeCache              *agyProbeCache
-	probeSF                 singleflight.Group
-	hookMu                  sync.Mutex
-	onProbeCacheInvalidated func()
-	nativePromptSupported   *bool
+	binary                    string
+	homeDir                   string
+	cmdFactory                core.CommandFactory
+	versionProber             core.VersionProber
+	detailedProber            core.DetailedVersionProber
+	liveProbeEnabled          bool
+	defaultContextWindow      int64
+	stopGrace                 time.Duration
+	rpcTimeout                time.Duration
+	idleReactiveFlushDebounce time.Duration
+	journalCoord              *sessjournal.Coordinator
+	redactor                  *eventbus.SecretRedactor
+	clock                     func() time.Time
+	probeCache                *agyProbeCache
+	probeSF                   singleflight.Group
+	hookMu                    sync.Mutex
+	onProbeCacheInvalidated   func()
+	nativePromptSupported     *bool
+	sessionAuth               *ACPSessionAuthManager
+	idleRoutes                *agyIdleRouteManager
 
 	Breaker *CircuitBreaker
 	Pool    *ACPPool
@@ -113,20 +118,23 @@ func NewAdapter(opts Options) *Adapter {
 	breaker := NewCircuitBreaker(opts.Clock)
 
 	adapter := &Adapter{
-		binary:               bin,
-		homeDir:              opts.HomeDir,
-		cmdFactory:           opts.CmdFactory,
-		versionProber:        prober,
-		detailedProber:       detailed,
-		liveProbeEnabled:     liveProbeEnabled,
-		defaultContextWindow: ctxWin,
-		stopGrace:            grace,
-		rpcTimeout:           rpcTimeout,
-		journalCoord:         opts.JournalCoordinator,
-		redactor:             redactor,
-		clock:                opts.Clock,
-		probeCache:           newAgyProbeCache(),
-		Breaker:              breaker,
+		binary:                    bin,
+		homeDir:                   opts.HomeDir,
+		cmdFactory:                opts.CmdFactory,
+		versionProber:             prober,
+		detailedProber:            detailed,
+		liveProbeEnabled:          liveProbeEnabled,
+		defaultContextWindow:      ctxWin,
+		stopGrace:                 grace,
+		rpcTimeout:                rpcTimeout,
+		idleReactiveFlushDebounce: opts.IdleReactiveFlushDebounce,
+		journalCoord:              opts.JournalCoordinator,
+		redactor:                  redactor,
+		clock:                     opts.Clock,
+		probeCache:                newAgyProbeCache(),
+		sessionAuth:               NewACPSessionAuthManager(opts.SessionEnvDir),
+		idleRoutes:                newAGYIdleRouteManager(),
+		Breaker:                   breaker,
 	}
 
 	adapter.Pool = NewACPPool(ACPPoolOptions{
@@ -137,6 +145,10 @@ func NewAdapter(opts Options) *Adapter {
 			cl, err := NewACPClient(ctx, opts.CmdFactory, key.Binary, cwd, env, rpcTimeout, grace)
 			if err == nil && cl != nil {
 				adapter.recordNativePromptSupport(cl.SupportsNativeSystemPromptAppend())
+				cl.SetOnClose(func(closedClient *ACPClient) {
+					adapter.idleRoutes.detachByClient(closedClient)
+					adapter.sessionAuth.RevokeByClient(closedClient)
+				})
 			}
 			return cl, err
 		},
@@ -197,7 +209,7 @@ func (a *Adapter) Capabilities() core.Capabilities {
 		StreamingText:         true,
 		StreamingReasoning:    true,
 		StreamingToolEvents:   true,
-		LiveSteer:             false,
+		LiveSteer:             true,
 		MidRunModelSwitch:     false,
 		NativeForkAtHead:      false,
 		NativeForkAnyNode:     false,
@@ -279,7 +291,18 @@ func (a *Adapter) Start(ctx context.Context, req core.RunRequest) (core.RunHandl
 	if req.Redactor == nil {
 		redactor = a.redactor
 	}
-	env := SanitizeACPEnvWithExtraPass(core.BaseHostEnv(), req.Boundary.Env, req.Boundary.ExtraPass)
+
+	var (
+		authPayload    ACPSessionAuthPayload
+		hasSessionAuth bool
+		procEnvMap     = req.Boundary.Env
+		procExtraPass  = req.Boundary.ExtraPass
+	)
+	if a.sessionAuth != nil {
+		authPayload, hasSessionAuth = ExtractSessionAuthPayload(req.Boundary.Env)
+		procEnvMap, procExtraPass = StripPerRunBridgeEnv(req.Boundary.Env, req.Boundary.ExtraPass, a.sessionAuth.Dir())
+	}
+	env := SanitizeACPEnvWithExtraPass(core.BaseHostEnv(), procEnvMap, procExtraPass)
 	key := a.buildPoolKey(env)
 	client, err := a.Pool.Acquire(ctx, key, req.Boundary.CWD, env)
 	if err != nil {
@@ -296,17 +319,23 @@ func (a *Adapter) Start(ctx context.Context, req core.RunRequest) (core.RunHandl
 		HarnessID:   sse.HarnessAgy,
 	})
 
+	ownsBridgeToken := a.sessionAuth != nil && hasSessionAuth && req.BridgeTokenCleanup != nil
 	h := &agyHandle{
-		runID:         req.RunID,
-		adapter:       a,
-		poolKey:       key,
-		client:        client,
-		req:           req,
-		redactor:      redactor,
-		recorder:      recorder,
-		contextWindow: a.defaultContextWindow,
-		toolMetaByID:  make(map[string]agyToolMeta),
-		done:          make(chan struct{}),
+		runID:              req.RunID,
+		adapter:            a,
+		poolKey:            key,
+		client:             client,
+		req:                req,
+		redactor:           redactor,
+		recorder:           recorder,
+		contextWindow:      a.defaultContextWindow,
+		authPayload:        authPayload,
+		hasSessionAuth:     a.sessionAuth != nil && hasSessionAuth,
+		retainsBridgeToken: ownsBridgeToken,
+		pendingTokenRevoke: req.BridgeTokenCleanup,
+		toolMetaByID:       make(map[string]agyToolMeta),
+		steerWakeCh:        make(chan struct{}, 1),
+		done:               make(chan struct{}),
 	}
 
 	gopool.CtxGo(ctx, func() {
@@ -315,10 +344,35 @@ func (a *Adapter) Start(ctx context.Context, req core.RunRequest) (core.RunHandl
 	return h, nil
 }
 
-// Close shuts down the AGY sign-in manager and ACP pool.
+// RevokeSession immediately revokes published AGY session bridge credentials,
+// removes `<acpSessionId>.json`, and detaches idle reactive routes for
+// elloSessionID (sending best-effort ACP cancellation when cancelACP is true).
+func (a *Adapter) RevokeSession(elloSessionID string, cancelACP bool) {
+	if a == nil {
+		return
+	}
+	a.idleRoutes.detachBySession(elloSessionID, cancelACP)
+	a.sessionAuth.RevokeBySession(elloSessionID)
+}
+
+// RevokeBot immediately revokes all published AGY session bridge credentials,
+// removes `<acpSessionId>.json`, and detaches idle reactive routes for botID.
+func (a *Adapter) RevokeBot(botID string, cancelACP bool) {
+	if a == nil {
+		return
+	}
+	a.idleRoutes.detachByBot(botID, cancelACP)
+	a.sessionAuth.RevokeByBot(botID)
+}
+
+// Close shuts down the AGY sign-in manager, idle reactive routes, ACP pool,
+// and revokes all remaining session auth files.
 func (a *Adapter) Close() error {
+	a.idleRoutes.closeAll()
 	_ = a.SignIn.Close()
-	return a.Pool.Close()
+	err := a.Pool.Close()
+	a.sessionAuth.RevokeAll()
+	return err
 }
 
 // buildPoolKey resolves bare binary names via exec.LookPath before calling
@@ -426,17 +480,21 @@ type agyDenialRecord struct {
 }
 
 type agyHandle struct {
-	runID         string
-	adapter       *Adapter
-	poolKey       ACPPoolKey
-	client        *ACPClient
-	req           core.RunRequest
-	redactor      *eventbus.SecretRedactor
-	recorder      *core.ProcessJournalRecorder
-	contextWindow int64
+	runID          string
+	adapter        *Adapter
+	poolKey        ACPPoolKey
+	client         *ACPClient
+	req            core.RunRequest
+	redactor       *eventbus.SecretRedactor
+	recorder       *core.ProcessJournalRecorder
+	contextWindow  int64
+	authPayload    ACPSessionAuthPayload
+	hasSessionAuth bool
 
 	mu                 sync.Mutex
 	acpSessionID       string
+	retainsBridgeToken bool
+	pendingTokenRevoke func()
 	textChunks         []string
 	thinkingText       []string
 	deltaPhase         core.DeltaPhaseTracker
@@ -446,6 +504,9 @@ type agyHandle struct {
 	textAfterDenial    bool
 	streamedTextInCall bool
 	cancelled          bool
+	promptFinished     bool
+	pendingSteers      []agySteerPrompt
+	steerWakeCh        chan struct{}
 	outcome            scheduler.RunOutcome
 	waitErr            error
 	done               chan struct{}
@@ -457,30 +518,77 @@ func (h *agyHandle) RunID() string { return h.runID }
 // PID returns the OS process ID of the pooled ACP subprocess.
 func (h *agyHandle) PID() int { return h.client.PID() }
 
-// Steer reports false because AGY ACP does not support mid-turn steering.
-func (h *agyHandle) Steer(_ context.Context, _ scheduler.RunInputItem) (bool, error) {
-	return false, nil
-}
-
-// Cancel sends an ACP session/cancel notification for the active turn.
+// Cancel immediately revokes session bridge credentials, drops unstarted steers,
+// and sends an ACP session/cancel notification for the active turn.
 func (h *agyHandle) Cancel(_ context.Context) error {
 	h.mu.Lock()
 	h.cancelled = true
+	h.pendingSteers = nil
 	sid := h.acpSessionID
 	h.mu.Unlock()
+
+	h.revokeAuthForSession(sid)
 	if sid != "" {
 		return h.client.CancelSession(sid)
 	}
 	return nil
 }
 
-// ForceKill marks the pooled ACP client unhealthy and terminates its process tree.
+// ForceKill revokes session bridge credentials, marks the pooled ACP client
+// unhealthy, and terminates its process tree.
 func (h *agyHandle) ForceKill(_ context.Context) error {
 	h.mu.Lock()
 	h.cancelled = true
+	h.pendingSteers = nil
+	sid := h.acpSessionID
 	h.mu.Unlock()
+
+	h.revokeAuthForSession(sid)
 	h.client.MarkUnhealthy()
 	return h.client.Close()
+}
+
+func (h *agyHandle) revokePendingToken() {
+	h.mu.Lock()
+	fn := h.pendingTokenRevoke
+	h.pendingTokenRevoke = nil
+	h.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
+}
+
+func (h *agyHandle) revokeAuthForSession(acpSessionID string) {
+	h.revokePendingToken()
+	if acpSessionID != "" {
+		h.adapter.sessionAuth.RevokeByACPSession(acpSessionID)
+	}
+	if h.req.SessionID != "" {
+		h.adapter.RevokeSession(h.req.SessionID, false)
+	}
+}
+
+func (h *agyHandle) publishSessionAuth(acpSessionID string) error {
+	if !h.hasSessionAuth || h.adapter.sessionAuth == nil {
+		return nil
+	}
+	h.mu.Lock()
+	if h.cancelled {
+		h.mu.Unlock()
+		h.revokePendingToken()
+		return context.Canceled
+	}
+	revokeFn := h.pendingTokenRevoke
+	h.pendingTokenRevoke = nil
+	h.mu.Unlock()
+
+	if err := h.adapter.sessionAuth.Publish(acpSessionID, h.req.SessionID, h.req.BotID, h.client, h.authPayload, revokeFn); err != nil {
+		if revokeFn != nil {
+			revokeFn()
+		}
+		return err
+	}
+	return nil
 }
 
 // Wait blocks until the AGY run finishes or ctx is cancelled.
@@ -502,6 +610,7 @@ func (h *agyHandle) execute(ctx context.Context) {
 
 	sid, isNewSession, nativePromptInjected, err := h.openOrResumeSession(ctx)
 	if err != nil {
+		h.revokePendingToken()
 		if ctx.Err() != nil && h.client.IsHealthy() {
 			h.finishCancelled(ctx, "")
 			return
@@ -514,115 +623,75 @@ func (h *agyHandle) execute(ctx context.Context) {
 	h.acpSessionID = sid
 	h.mu.Unlock()
 
-	// Discard any pre-prompt buffered notifications (such as config updates or
-	// session-load setup noise) before attaching the live turn consumer.
+	if authErr := h.publishSessionAuth(sid); authErr != nil {
+		if h.isCancelled(ctx) {
+			h.finishCancelled(ctx, sid)
+			return
+		}
+		h.finishError(ctx, authErr)
+		return
+	}
+
+	// Take over any idle reactive route before attaching live turn routes so
+	// idle timer outputs commit in chronological order without frame loss.
+	h.adapter.idleRoutes.takeOver(ctx, sid)
 	h.client.ClearEarlyBuffer(sid)
 	h.client.RegisterSessionRoutes(sid, h.handleNotification, h.handleACPApproval)
-	defer h.client.UnregisterSessionRoutes(sid)
+
+	keepIdleRoute := false
+	defer func() {
+		if !keepIdleRoute {
+			h.client.UnregisterSessionRoutes(sid)
+		}
+	}()
 
 	images := core.ExtractRunInputImages(h.req.Inputs, h.req.ScratchDir)
 	currentPrompt := formatAGYWirePrompt(h.req, isNewSession, nativePromptInjected)
 	if imgPaths := core.FormatAttachedImagesBlock(images); imgPaths != "" {
 		currentPrompt = strings.TrimSpace(currentPrompt + "\n\n" + imgPaths)
 	}
-	var (
-		lastRes       ACPPromptResult
-		continuations int
-	)
-	for {
-		h.beginPromptAttempt()
-		var (
-			res ACPPromptResult
-			err error
-		)
-		if continuations == 0 && len(images) > 0 {
-			res, err = h.client.PromptBlocks(ctx, sid, buildAGYPromptBlocks(currentPrompt, images))
-		} else {
-			res, err = h.client.Prompt(ctx, sid, currentPrompt)
-		}
-		if h.isCancelled(ctx) {
-			h.client.UnregisterSessionRoutes(sid)
-			if !h.wasCancelledExplicitly() {
-				_ = h.client.CancelSession(sid)
-			}
-			h.finishCancelled(ctx, sid)
-			return
-		}
-		if err != nil {
-			denialInCall, _, lastDenial := h.snapshotDenialState()
-			if !denialInCall || !h.client.IsHealthy() || !isPeerDenialAbortError(err) {
-				h.client.UnregisterSessionRoutes(sid)
-				h.client.MarkUnhealthy()
-				h.finishError(ctx, err)
-				return
-			}
-			slog.WarnContext(ctx, "AGY ACP prompt aborted after permission denial; evaluating bounded continuation",
-				"session_id", h.req.SessionID,
-				"run_id", h.runID,
-				"acp_session_id", sid,
-				"tool_name", lastDenial.toolName,
-				"reason_code", lastDenial.reasonCode,
-				"continuations", continuations,
-				"error", h.redactor.RedactText(err.Error()),
-			)
-			res = ACPPromptResult{}
-		}
 
-		lastRes = mergeACPPromptResult(lastRes, res)
-		denialInCall, textAfterDenial, lastDenial := h.snapshotDenialState()
-		if strings.TrimSpace(res.Text) != "" {
-			textAfterDenial = true
-			if continuations > 0 && !h.hadStreamedTextInCall() {
-				h.emitAssistantTextChunk(res.Text)
-				lastRes.Text = ""
-			}
-		}
-
-		if denialInCall && !textAfterDenial {
-			if continuations < maxDenialContinuations {
-				continuations++
-				slog.WarnContext(ctx, "AGY ACP ended silently after permission denial; issuing bounded continuation",
-					"session_id", h.req.SessionID,
-					"run_id", h.runID,
-					"acp_session_id", sid,
-					"tool_name", lastDenial.toolName,
-					"reason_code", lastDenial.reasonCode,
-					"continuation", continuations,
-					"max_continuations", maxDenialContinuations,
-				)
-				currentPrompt = buildDenialContinuationPrompt(lastDenial)
-				continue
-			}
-			slog.WarnContext(ctx, "AGY ACP reached denial continuation limit without assistant text; emitting fallback notice",
-				"session_id", h.req.SessionID,
-				"run_id", h.runID,
-				"acp_session_id", sid,
-				"tool_name", lastDenial.toolName,
-				"reason_code", lastDenial.reasonCode,
-				"continuations", continuations,
-			)
-			h.emitAssistantTextChunk(buildDenialFallbackNotice(lastDenial))
-			break
-		}
-
-		if continuations > 0 && !textAfterDenial {
-			h.emitAssistantTextChunk(buildDenialFallbackNotice(lastDenial))
-		}
-		break
+	lastRes, cancelled, promptErr := h.runPromptPipeline(ctx, sid, currentPrompt, images)
+	if cancelled {
+		h.revokeAuthForSession(sid)
+		h.finishCancelled(ctx, sid)
+		return
+	}
+	if promptErr != nil {
+		h.revokeAuthForSession(sid)
+		h.client.MarkUnhealthy()
+		h.finishError(ctx, promptErr)
+		return
 	}
 
-	h.client.UnregisterSessionRoutes(sid)
 	h.finishSuccess(ctx, sid, lastRes)
+	if h.client.IsHealthy() && !h.isCancelled(ctx) {
+		idleRoute := newAGYIdleSessionRoute(
+			sid,
+			h.client,
+			h.req,
+			h.adapter.journalCoord,
+			h.redactor,
+			h.adapter.idleReactiveFlushDebounce,
+		)
+		h.adapter.idleRoutes.install(ctx, idleRoute)
+		keepIdleRoute = true
+	} else {
+		h.revokeAuthForSession(sid)
+	}
 }
 
-// openOrResumeSession prefers resuming an existing ACP session via
-// `session/load` when HarnessRef is provided.
+// openOrResumeSession prefers reusing an already-loaded ACP session in the
+// current live ACPClient (skipping duplicate `session/load` so in-memory
+// timers, subagents, and background tasks stay alive with zero server-restart
+// notices), falling back to `session/load` only when a fresh ACPClient takes
+// over an existing HarnessRef.
 //
 // System prompt & context-preservation invariants:
-//   - When resuming an existing ACP session via `session/load`, host system
-//     prompts are NEVER re-sent (AGY persists the session's `systemPrompt.append`
-//     across `session/load`, and re-sending would duplicate it; fallback peers
-//     already received `<ello_host_context>` on turn 1).
+//   - When resuming an existing ACP session (either already loaded or via
+//     `session/load`), host system prompts are NEVER re-sent (AGY persists the
+//     session's `systemPrompt.append`, and re-sending would duplicate it;
+//     fallback peers already received `<ello_host_context>` on turn 1).
 //   - If `session/load` fails, it falls back to `session/new` ONLY when the peer
 //     error clearly indicates the session no longer exists (emitting an
 //     EventSystemNotice warning). Auth, ToS, network, timeout, or process
@@ -631,6 +700,14 @@ func (h *agyHandle) execute(ctx context.Context) {
 func (h *agyHandle) openOrResumeSession(ctx context.Context) (sessionID string, isNewSession bool, nativePromptInjected bool, err error) {
 	if h.req.HarnessRef != nil && strings.TrimSpace(*h.req.HarnessRef) != "" {
 		ref := strings.TrimSpace(*h.req.HarnessRef)
+		if h.client.IsSessionLoaded(ref) {
+			h.adapter.invalidateProbeCacheIfUnhealthy()
+			cfgOpts := h.client.CachedSessionConfigOptions(ref)
+			if cfgErr := h.applySessionConfig(ctx, ref, cfgOpts); cfgErr != nil {
+				return "", false, false, cfgErr
+			}
+			return ref, false, false, nil
+		}
 		cfgOpts, loadErr := h.client.LoadSession(ctx, ref, h.req.Boundary.CWD)
 		if loadErr == nil {
 			h.adapter.invalidateProbeCacheIfUnhealthy()
@@ -776,6 +853,9 @@ func (h *agyHandle) applyModelConfig(
 			return nil, err
 		}
 		return updated, nil
+	}
+	if cached := strings.TrimSpace(h.client.CachedSessionModel(sessionID)); cached != "" && strings.EqualFold(cached, requestedModel) {
+		return nil, nil
 	}
 	if err := h.client.SetModel(ctx, sessionID, requestedModel); err != nil && !isRPCMethodNotFound(err) {
 		return nil, err

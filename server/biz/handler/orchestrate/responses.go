@@ -63,6 +63,21 @@ type InternalSwarmCancelResponse struct {
 	Dispatch     *swarm.DispatchView `json:"dispatch,omitempty"`
 }
 
+// InternalSwarmWaitResponse is the response envelope for POST /internal/v1/swarm/wait.
+type InternalSwarmWaitResponse struct {
+	OK                      bool             `json:"ok"`
+	TaskID                  string           `json:"task_id"`
+	Status                  swarm.TaskStatus `json:"status"`
+	WaitStatus              string           `json:"wait_status"`
+	Until                   string           `json:"until"`
+	MatchedUntil            bool             `json:"matched_until"`
+	TimedOut                bool             `json:"timed_out"`
+	Task                    swarm.TaskView   `json:"task"`
+	ActiveReceiptID         *string          `json:"active_receipt_id,omitempty"`
+	ReviewCommand           *string          `json:"review_command,omitempty"`
+	InlineConsumedMessageID *string          `json:"inline_consumed_message_id,omitempty"`
+}
+
 // InternalMailSendResponse is the response envelope for POST /internal/v1/mail/send.
 type InternalMailSendResponse struct {
 	OK                  bool                   `json:"ok"`

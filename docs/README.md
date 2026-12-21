@@ -61,7 +61,7 @@ flowchart TB
 - [控制面与服务架构](backend/control-plane.md)：`cmd/ello-server` 薄入口、`biz/app` 显式构造函数 DI、11 域路由装配、Hertz 中间件链与 `pack.NewStrictBinder()` 反走私绑定。
 - [控制面数据库 Schema 与迁移机制](backend/database-schema-and-migrations.md)：`ncruces/go-sqlite3` WAL 显式读写双池（`WriterDB(1)` / `ReaderDB(4)`）、`WriteTx` + `SetOnCommittedChange` 单点有序 Outbox、`goose` 嵌入式迁移与 44 张表分域总表。
 - [实时流式同步协议](backend/realtime-streaming-protocols.md)：30s 一次性流票据、Global Delta SSE、Per-Session SSE 20 类事件帧、终端与宿主桥接 WebSocket 控制帧（含 `4401` 在线踢线）与 `SecretRedactor` 实时脱敏。
-- [本机 Internal Agent Bridge 与独立 CLI](backend/internal-agent-bridge.md)：`127.0.0.1:0` / `unix://` 物理隔离实例、单 Run 临时令牌签发与子进程环境注入、`ello` CLI（58 条内部路由 / 75 条可执行子命令）零服务端依赖架构与统一错误信封。
+- [本机 Internal Agent Bridge 与独立 CLI](backend/internal-agent-bridge.md)：`127.0.0.1:0` / `unix://` 物理隔离实例、单 Run 临时令牌签发与子进程环境注入、`ello` CLI（59 条内部路由 / 76 条可执行子命令）零服务端依赖架构与统一错误信封。
 - [多引擎执行协议（Harness）](backend/harness-protocols.md)：`biz/service/harness/{core,native,claude,codex,agy,skills}` 四引擎子进程协议（`claude` `stream-json`、`codex app-server` JSON-RPC、`agy acp` ACP）与 `SessionHarnessThread` 增量同步。
 
 ### 3.5 前端与 Electron 桌面端基础设施（`docs/frontend/` · 3 篇）
@@ -106,7 +106,7 @@ flowchart TB
 | 自研 `server/pkg/agent/` 循环、17 工具、JSONL v4、MCP 或 `SKILL.md` 加载 | [Agent 循环](kernel/agent-loop.md)、[17 个内置工具](kernel/builtin-tools.md)、[JSONL v4 与压缩](kernel/journal-and-compaction.md)、[运行时与 MCP](kernel/runtime-and-extensions.md) |
 | Hertz 路由装配、`StrictBinder`、SQLite WAL 读写双池或 `goose` 44 表总览 | [控制面与服务架构](backend/control-plane.md)、[数据库 Schema 与迁移机制](backend/database-schema-and-migrations.md) |
 | 流票据、Global/Session SSE 帧协议、WebSocket 控制帧或实时密钥脱敏 | [实时流式同步协议](backend/realtime-streaming-protocols.md) |
-| 本机 Internal Agent Bridge 临时凭据注入或独立 `ello` CLI 75 条命令架构 | [本机 Internal Agent Bridge 与独立 CLI](backend/internal-agent-bridge.md) |
+| 本机 Internal Agent Bridge 临时凭据注入或独立 `ello` CLI 76 条命令架构 | [本机 Internal Agent Bridge 与独立 CLI](backend/internal-agent-bridge.md) |
 | Native / Claude / Codex (`app-server`) / Antigravity (`agy acp`) 底层协议适配 | [多引擎执行协议（Harness）](backend/harness-protocols.md) |
 | 前端三包依赖边界、6 个 Zustand Store、Electron 沙箱 IPC 或 Query/SSE 对账 | [前端架构总览](frontend/client-architecture.md)、[Electron 40 桌面端实现](frontend/desktop-electron.md)、[前端数据流与实时同步](frontend/data-flow-and-realtime-sync.md) |
 | 亮/暗语义颜色 Token、`.security-surface`、5 条视觉硬禁令或 Emil 动效覆盖曲线 | [桌面端设计规范 `DESIGN.md`](../DESIGN.md) |

@@ -16,6 +16,15 @@ message InternalPendingApprovalSummary {
   string summary = 5 [(api.go_tag) = 'json:"summary,omitempty"'];
 }
 
+// InternalCoordinatorWakeView reports the delivery state of the coordinator
+// notification for a Swarm task's active dispatch.
+message InternalCoordinatorWakeView {
+  optional string message_id = 1;
+  string state = 2 [(api.go_tag) = 'json:"state"'];
+  optional string queued_at = 3;
+  optional string delivered_at = 4;
+}
+
 // InternalSwarmTaskView is the redacted read-only projection of a Swarm task.
 message InternalSwarmTaskView {
   string id = 1 [(api.go_tag) = 'json:"id"'];
@@ -43,6 +52,7 @@ message InternalSwarmTaskView {
   optional string last_progress_at = 23;
   optional string active_receipt_id = 24;
   google.protobuf.Struct verification_policy = 25 [(api.go_tag) = 'json:"verification_policy,omitempty"'];
+  optional InternalCoordinatorWakeView coordinator_wake = 26;
 }
 
 // InternalSwarmDispatchView is the read-only projection of a Swarm dispatch attempt.
@@ -125,6 +135,10 @@ message InternalBotMessageView {
   string created_at = 15 [(api.go_tag) = 'json:"created_at"'];
   optional string delivered_at = 16;
   optional string consumed_at = 17;
+  optional string queued_at = 18;
+  string delivery_state = 19 [(api.go_tag) = 'json:"delivery_state"'];
+  optional string queued_reason = 20;
+  optional string queue_item_id = 21;
 }
 
 // InternalSwarmSpawnItemRequest defines one task inside a batch spawn request.
@@ -268,6 +282,29 @@ message InternalSwarmCancelResponse {
   optional InternalSwarmDispatchView dispatch = 8;
 }
 
+// InternalSwarmWaitRequest binds POST /internal/v1/swarm/wait.
+message InternalSwarmWaitRequest {
+  string task_id = 1 [(api.body) = "task_id"];
+  optional string until = 2 [(api.body) = "until"];
+  optional double timeout_seconds = 3 [(api.body) = "timeout_seconds"];
+  optional string swarm_id = 4 [(api.body) = "swarm_id"];
+}
+
+// InternalSwarmWaitResponse is the response envelope for POST /internal/v1/swarm/wait.
+message InternalSwarmWaitResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  string task_id = 2 [(api.go_tag) = 'json:"task_id"'];
+  string status = 3 [(api.go_tag) = 'json:"status"'];
+  string wait_status = 4 [(api.go_tag) = 'json:"wait_status"'];
+  string until = 5 [(api.go_tag) = 'json:"until"'];
+  bool matched_until = 6 [(api.go_tag) = 'json:"matched_until"'];
+  bool timed_out = 7 [(api.go_tag) = 'json:"timed_out"'];
+  InternalSwarmTaskView task = 8 [(api.go_tag) = 'json:"task"'];
+  optional string active_receipt_id = 9;
+  optional string review_command = 10;
+  optional string inline_consumed_message_id = 11;
+}
+
 // InternalMailSendRequest binds POST /internal/v1/mail/send.
 message InternalMailSendRequest {
   string to = 1 [(api.body) = "to"];
@@ -328,6 +365,7 @@ message InternalMailInboxRequest {
   optional string swarm_id = 1 [(api.body) = "swarm_id"];
   bool mark_consumed = 2 [(api.body) = "mark_consumed"];
   optional int32 limit = 3 [(api.body) = "limit"];
+  optional bool include_queued = 4 [(api.body) = "include_queued"];
 }
 
 // InternalMailInboxResponse is the response envelope for POST /internal/v1/mail/inbox.
@@ -384,6 +422,10 @@ service InternalOrchestrateService {
 
   rpc InternalSwarmCancel(InternalSwarmCancelRequest) returns (InternalSwarmCancelResponse) {
     option (api.post) = "/internal/v1/swarm/cancel";
+  }
+
+  rpc InternalSwarmWait(InternalSwarmWaitRequest) returns (InternalSwarmWaitResponse) {
+    option (api.post) = "/internal/v1/swarm/wait";
   }
 
   rpc InternalMailSend(InternalMailSendRequest) returns (InternalMailSendResponse) {

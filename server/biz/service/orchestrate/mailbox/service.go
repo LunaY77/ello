@@ -700,11 +700,18 @@ func (s *Service) Inbox(ctx context.Context, in MailInboxInput) ([]BotMessageVie
 			statusStrs[i] = string(st)
 		}
 	}
+	includeQueued := true
+	if in.IncludeQueued != nil {
+		includeQueued = *in.IncludeQueued
+	}
 	limit := ports.ClampLimit(in.Limit, 50, 200)
 
 	db := s.db.ReaderDB.WithContext(ctx).Model(&model.BotMessage{}).
 		Where("status IN ?", statusStrs).
 		Where("(to_session_id = ? OR (to_session_id IS NULL AND to_bot_id = ?))", in.SessionID, in.BotID)
+	if !includeQueued {
+		db = db.Where("queued_at IS NULL")
+	}
 	if effSwarm != "" {
 		db = db.Where("swarm_id = ?", effSwarm)
 	}
@@ -712,6 +719,7 @@ func (s *Service) Inbox(ctx context.Context, in MailInboxInput) ([]BotMessageVie
 	if err := db.Order("created_at ASC, id ASC").Limit(limit).Find(&rows).Error; err != nil {
 		return nil, err
 	}
+	var queueIDsByMsg map[string]string
 	if in.MarkConsumed && len(rows) > 0 {
 		ids := make([]string, len(rows))
 		for i, r := range rows {
@@ -722,18 +730,25 @@ func (s *Service) Inbox(ctx context.Context, in MailInboxInput) ([]BotMessageVie
 			return nil, cErr
 		}
 		byID := make(map[string]*model.BotMessage, len(consumed))
+		consumedIDs := make([]string, 0, len(consumed))
 		for _, cr := range consumed {
 			byID[cr.ID] = cr
+			consumedIDs = append(consumedIDs, cr.ID)
 		}
 		for i, r := range rows {
 			if updated, ok := byID[r.ID]; ok {
 				rows[i] = updated
 			}
 		}
+		// Anti-double-wake invariant: cancel any pending wake run_queue_item whose
+		// linked messages were just consumed inline during the active turn.
+		s.cancelSupersededQueueItemsForConsumedMessages(ctx, in.SessionID, consumedIDs)
+	} else {
+		queueIDsByMsg = s.lookupQueueItemIDsForMessages(ctx, rows)
 	}
 	views := make([]BotMessageView, len(rows))
 	for i, r := range rows {
-		views[i] = rowToBotMessageView(r, s.redactor)
+		views[i] = rowToBotMessageViewWithQueue(r, s.redactor, queueIDsByMsg[r.ID])
 	}
 	return views, nil
 }
@@ -781,9 +796,10 @@ func (s *Service) ListMessages(ctx context.Context, in ListSwarmMessagesInput) (
 	if hasMore {
 		rows = rows[:limit]
 	}
+	queueIDsByMsg := s.lookupQueueItemIDsForMessages(ctx, rows)
 	views := make([]BotMessageView, len(rows))
 	for i, r := range rows {
-		views[i] = rowToBotMessageView(r, s.redactor)
+		views[i] = rowToBotMessageViewWithQueue(r, s.redactor, queueIDsByMsg[r.ID])
 	}
 	var nextCursor *string
 	if hasMore {

@@ -126,6 +126,7 @@ func (s *RunScheduler) DeleteQueueItem(ctx context.Context, sessionID, queueItem
 	if err != nil {
 		return nil, err
 	}
+	s.forgetWarnedQueueItems([]string{queueItemID})
 	s.publishQueueUpdated(sessRow, cancelled)
 	return cancelled, nil
 }
@@ -261,6 +262,7 @@ func (s *RunScheduler) PromoteQueueItemWithOptions(
 		s.rollbackConsumedQueueItemLocked(ctx, sessRow, consumed.ID, err)
 		return nil, err
 	}
+	s.onQueueItemsDispatched(ctx, sessRow, []*model.RunQueueItem{consumed}, runID)
 	liveSteer := s.runner != nil && s.runner.Capabilities(sse.NormalizeHarnessID(sessRow.HarnessID)).LiveSteer
 	return &PromoteQueueResult{
 		Item:               consumed,
@@ -286,6 +288,7 @@ func (s *RunScheduler) CancelPendingQueueLocked(ctx context.Context, sessionID s
 			return nil, fmt.Errorf("list pending queue for cancel: %w", err)
 		}
 		events := make([]dal.OutboxEvent, 0, len(rows))
+		cancelledIDs := make([]string, 0, len(rows))
 		for _, row := range rows {
 			if _, uErr := rq.WithContext(ctx).Where(rq.ID.Eq(row.ID)).UpdateSimple(
 				rq.Status.Value(string(QueueStatusCancelled)),
@@ -296,6 +299,7 @@ func (s *RunScheduler) CancelPendingQueueLocked(ctx context.Context, sessionID s
 			row.Status = string(QueueStatusCancelled)
 			row.UpdatedAt = now
 			cancelled = append(cancelled, row)
+			cancelledIDs = append(cancelledIDs, row.ID)
 			events = append(events, dal.OutboxEvent{
 				Entity:   "run_queue",
 				Action:   dal.ChangeActionDeleted,
@@ -304,12 +308,22 @@ func (s *RunScheduler) CancelPendingQueueLocked(ctx context.Context, sessionID s
 				Patch:    queueItemStatusPatch{Status: string(QueueStatusCancelled)},
 			})
 		}
+		mbxEvents, mbxErr := releaseCancelledQueueMailboxClaimsInTx(ctx, tx, sessionID, cancelledIDs)
+		if mbxErr != nil {
+			return nil, mbxErr
+		}
+		events = append(events, mbxEvents...)
 		return events, nil
 	})
 	if err != nil {
 		return nil, err
 	}
 	if len(cancelled) > 0 {
+		ids := make([]string, len(cancelled))
+		for i, row := range cancelled {
+			ids[i] = row.ID
+		}
+		s.forgetWarnedQueueItems(ids)
 		sessRow, sErr := s.RequireSession(ctx, sessionID)
 		if sErr != nil {
 			s.logger.WarnContext(ctx, "failed to load session to broadcast cancelled queue items", "session_id", sessionID, "error", sErr)
@@ -346,14 +360,17 @@ func (s *RunScheduler) handleMidRunSubmissionLocked(
 		return s.handleInterruptSubmissionLocked(ctx, sessRow, active, item, triggerKind, priority, dispatchID)
 	}
 	allowSteer := dispatchID == nil || (active.dispatchID != nil && *dispatchID == *active.dispatchID)
-	// Work item ask answers and comments always attempt live steering when the
-	// active harness supports LiveSteer (unless the caller explicitly forced
-	// DeliveryQueue), independent of global follow_up_behavior settings.
-	preferWorkItemSteer := isWorkItemWakeSource(item.SourceKind) &&
+	// Work item ask answers/comments and mailbox/swarm critical wakes always
+	// attempt live steering when the active harness supports LiveSteer (unless
+	// the caller explicitly forced DeliveryQueue), independent of global
+	// follow_up_behavior settings.
+	preferLiveSteer := (isWorkItemWakeSource(item.SourceKind) ||
+		triggerKind == "mailbox_wake" ||
+		triggerKind == "swarm_critical_wake") &&
 		deliveryMode != DeliveryQueue &&
 		s.runner != nil &&
 		s.runner.Capabilities(active.harnessID).LiveSteer
-	if allowSteer && (preferWorkItemSteer || s.shouldTrySteer(ctx, active.harnessID, deliveryMode)) {
+	if allowSteer && (preferLiveSteer || s.shouldTrySteer(ctx, active.harnessID, deliveryMode)) {
 		return s.handleSteerSubmissionLocked(ctx, sessRow, active, item, triggerKind, priority, dispatchID)
 	}
 	storedMode := DeliveryAuto
@@ -367,7 +384,7 @@ func (s *RunScheduler) handleMidRunSubmissionLocked(
 	// Guarantee newly enqueued mailbox/delegation and work item wakes are
 	// drained as soon as the active turn exits, even if an earlier StopSession
 	// cleared the flag.
-	if triggerKind == "mailbox_wake" || triggerKind == "delegation" || isWorkItemWakeSource(item.SourceKind) {
+	if triggerKind == "mailbox_wake" || triggerKind == "swarm_critical_wake" || triggerKind == "delegation" || isWorkItemWakeSource(item.SourceKind) {
 		active.mu.Lock()
 		active.drainQueueOnExit = true
 		active.mu.Unlock()
@@ -437,7 +454,7 @@ func (s *RunScheduler) handleSteerSubmissionLocked(
 	if updated.Status == string(QueueStatusInjected) {
 		disp = DispositionSteered
 		resMode = DeliverySteer
-	} else if triggerKind == "mailbox_wake" || triggerKind == "delegation" || isWorkItemWakeSource(item.SourceKind) {
+	} else if triggerKind == "mailbox_wake" || triggerKind == "swarm_critical_wake" || triggerKind == "delegation" || isWorkItemWakeSource(item.SourceKind) {
 		// Live steer degraded to queued: ensure the queued delegation or work
 		// item wake drains immediately once the active run exits.
 		active.mu.Lock()
@@ -501,6 +518,7 @@ func (s *RunScheduler) tryLiveSteerLocked(
 				"error", jErr,
 			)
 		}
+		s.onQueueItemsDispatched(ctx, sessRow, []*model.RunQueueItem{updated}, active.runID)
 	}
 	s.publishQueueUpdated(sessRow, updated)
 	return updated, nil
@@ -668,7 +686,7 @@ func (s *RunScheduler) applyQueueItemUpdates(
 			return nil, fmt.Errorf("reload run_queue_item %q: %w", queueItemID, gErr)
 		}
 		updated = row
-		return []dal.OutboxEvent{{
+		events := []dal.OutboxEvent{{
 			Entity:   "run_queue",
 			Action:   action,
 			EntityID: queueItemID,
@@ -679,7 +697,15 @@ func (s *RunScheduler) applyQueueItemUpdates(
 				Status:       spec.status,
 				UpdatedAt:    spec.updatedAt,
 			},
-		}}, nil
+		}}
+		if spec.status != nil && *spec.status == string(QueueStatusCancelled) {
+			mbxEvents, mbxErr := releaseCancelledQueueMailboxClaimsInTx(ctx, tx, sessRow.ID, []string{queueItemID})
+			if mbxErr != nil {
+				return nil, mbxErr
+			}
+			events = append(events, mbxEvents...)
+		}
+		return events, nil
 	})
 	return updated, err
 }

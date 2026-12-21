@@ -216,14 +216,16 @@ func (c *runSlotCoordinator) transitionWaitingRunStatus(
 
 // orchestrateSchedulerAdapter bridges orchestrate.RunSchedulerPort to session.Service.
 type orchestrateSchedulerAdapter struct {
-	db       *dal.DBPair
-	sessions *sessionsvc.Service
-	slots    *runSlotCoordinator
+	db                 *dal.DBPair
+	sessions           *sessionsvc.Service
+	slots              *runSlotCoordinator
+	onSessionCancelled func(sessionID string)
 }
 
 var (
 	_ ports.RunSchedulerPort = (*orchestrateSchedulerAdapter)(nil)
 	_ ports.RunCancelPort    = (*orchestrateSchedulerAdapter)(nil)
+	_ ports.QueueCancelPort  = (*orchestrateSchedulerAdapter)(nil)
 )
 
 // SubmitMessage submits a message turn into the target session scheduler.
@@ -302,6 +304,24 @@ func (a *orchestrateSchedulerAdapter) ReacquireLLMSlot(ctx context.Context, runI
 	return a.slots.reacquire(ctx, runID)
 }
 
+// CancelQueueItem cancels a pending wake run_queue_item on sessionID when its
+// linked mailbox messages have already been consumed inline.
+func (a *orchestrateSchedulerAdapter) CancelQueueItem(ctx context.Context, sessionID, queueItemID string) error {
+	if a == nil || a.sessions == nil || a.sessions.Scheduler() == nil {
+		return nil
+	}
+	sid := strings.TrimSpace(sessionID)
+	qid := strings.TrimSpace(queueItemID)
+	if sid == "" || qid == "" {
+		return nil
+	}
+	_, err := a.sessions.Scheduler().DeleteQueueItem(ctx, sid, qid)
+	if errors.Is(err, errno.ResourceNotFound) || errors.Is(err, errno.Conflict) {
+		return nil
+	}
+	return err
+}
+
 const swarmCancelWaitGrace = 5 * time.Second
 
 // CancelDispatchRun removes any pending queued/steering run_queue_items for
@@ -360,6 +380,9 @@ func (a *orchestrateSchedulerAdapter) CancelDispatchRun(ctx context.Context, ses
 				return cancelled, fmt.Errorf("worker run did not exit within %s grace window: %w", swarmCancelWaitGrace, waitErr)
 			}
 		}
+	}
+	if a.onSessionCancelled != nil {
+		a.onSessionCancelled(sid)
 	}
 	return cancelled, nil
 }

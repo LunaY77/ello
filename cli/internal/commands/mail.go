@@ -158,16 +158,18 @@ func newMailAskCmd(rt *cliRuntime) *cobra.Command {
 
 func newMailInboxCmd(rt *cliRuntime) *cobra.Command {
 	var (
-		swarmID string
-		consume bool
-		limit   int
+		swarmID       string
+		consume       bool
+		markConsumed  bool
+		includeQueued bool
+		limit         int
 	)
 	cmd := &cobra.Command{
 		Use:   "inbox",
-		Short: "Read pending mailbox messages for the current Bot session",
+		Short: "Read pending and queued mailbox messages for the current Bot session",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			const hint = "ello mail inbox [--swarm-id '<id>'] [--consume] [--limit 50] --json"
+			const hint = "ello mail inbox [--swarm-id '<id>'] [--consume|--mark-consumed] [--include-queued=true|false] [--limit 50] --json"
 			if limit < 1 || limit > 200 {
 				return rt.failValidation("--limit must be between 1 and 200.", hint)
 			}
@@ -175,10 +177,12 @@ func newMailInboxCmd(rt *cliRuntime) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			incQueued := includeQueued
 			resp, err := client.MailInbox(cmd.Context(), &api.MailInboxRequest{
-				SwarmID:      strings.TrimSpace(swarmID),
-				MarkConsumed: consume,
-				Limit:        limit,
+				SwarmID:       strings.TrimSpace(swarmID),
+				MarkConsumed:  consume || markConsumed,
+				IncludeQueued: &incQueued,
+				Limit:         limit,
 			})
 			if err != nil {
 				return rt.failAPI(err, hint)
@@ -188,6 +192,8 @@ func newMailInboxCmd(rt *cliRuntime) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&swarmID, "swarm-id", "", "Optional Swarm ID filter")
 	cmd.Flags().BoolVar(&consume, "consume", false, "Atomically mark returned messages as consumed")
+	cmd.Flags().BoolVar(&markConsumed, "mark-consumed", false, "Atomically mark returned messages as consumed (alias for --consume)")
+	cmd.Flags().BoolVar(&includeQueued, "include-queued", true, "Include messages currently queued for a busy session")
 	cmd.Flags().IntVar(&limit, "limit", 50, "Maximum messages to return (1-200)")
 	return cmd
 }
@@ -331,7 +337,7 @@ func renderMailInboxResult(rt *cliRuntime, resp map[string]any) error {
 		}
 		return p.WriteKV(pairs)
 	}
-	headers := []string{"MESSAGE_ID", "KIND", "STATUS", "FROM_BOT_ID", "SWARM_ID", "BODY"}
+	headers := []string{"MESSAGE_ID", "KIND", "DELIVERY_STATE", "FROM_BOT_ID", "SWARM_ID", "BODY"}
 	rows := make([][]string, 0, len(rawItems))
 	for _, entry := range rawItems {
 		item, ok := entry.(map[string]any)
@@ -342,10 +348,14 @@ func renderMailInboxResult(rt *cliRuntime, resp map[string]any) error {
 		if payload, ok := item["payload"].(map[string]any); ok {
 			body = firstNonEmpty(mapString(payload, "body"), mapString(payload, "question"), mapString(payload, "title"))
 		}
+		state := firstNonEmpty(mapString(item, "delivery_state"), mapString(item, "status"), "-")
+		if reason := mapString(item, "queued_reason"); reason != "" {
+			state = fmt.Sprintf("%s (%s)", state, reason)
+		}
 		rows = append(rows, []string{
 			firstNonEmpty(mapString(item, "id"), "-"),
 			firstNonEmpty(mapString(item, "kind"), "-"),
-			firstNonEmpty(mapString(item, "status"), "-"),
+			state,
 			firstNonEmpty(mapString(item, "from_bot_id"), "-"),
 			firstNonEmpty(mapString(item, "swarm_id"), "-"),
 			body,

@@ -6,10 +6,14 @@ Use this reference for persistent peer-to-peer Bot messaging (`ello mail`) and m
 
 ## 1. Peer Bot Mailbox (`ello mail`)
 
-### Wake-Up, Silent Status, and Inbox Consumption Semantics
+### Wake-Up, Silent Status, Live Steer, and Three-Stage Delivery Semantics
 
 - **`status` and `--wake=false` NEVER wake or spawn ghost sessions**: `ello mail send --kind status` (the default kind) — as well as any `--wake=false` send — is always stored as `silent_persisted`, **never wakes** the target Bot, and **never creates an empty ghost delegation sub-session** when addressing a Bot by name or `bot_id`.
-- **Scheduler-injected messages auto-mark `consumed`**: When the scheduler delivers an actionable mailbox message (`handoff` / `task` / `question`), Swarm task prompt, or completion receipt directly into a Bot's live conversation stream/queue, `ello-server` automatically marks that message `consumed` (recording `delivered_at` and `consumed_at`), so already-injected messages do **not** remain duplicated in `ello mail inbox`.
+- **Three-stage delivery state machine (`pending -> queued -> consumed`)**:
+  - **`pending`**: Persisted in `bot_messages`, not yet queued or injected into a Run (`queued_at == null`, `delivered_at == null`).
+  - **`queued`**: Target session was busy on a non-preemptible step, so the wake sits in `run_queue_items` (`queued_at != null`, `delivered_at == null`, `delivery_state: "queued"`, `queued_reason: "session_busy"`, `queue_item_id: "rq_..."`). It is **not** marked `consumed` prematurely and remains visible in `ello mail inbox` (default `--include-queued=true`).
+  - **`consumed`**: Actually dispatched into a new Run, delivered via safe-boundary live steer (`LiveSteer`), consumed inline by a waiting `ello swarm wait` caller, or explicitly acknowledged via `ello mail inbox --consume` / `--mark-consumed` (`delivered_at != null`, `consumed_at != null`). If you manually read & mark a `queued` message consumed via `ello mail inbox --consume`, `ello-server` automatically cancels the superseded `run_queue_item` so you are not woken a second time after your turn ends.
+- **Safe-boundary live steer vs priority queueing**: On engines supporting non-destructive live steer (including long-lived `agy acp`), actionable `mailbox_wake` and `swarm_critical_wake` notifications can steer an active turn at a safe step boundary without killing background tasks or timers. Critical Swarm notifications (`awaiting_verification` review wakes, terminal task receipts, and `mail ask` replies) run at `PrioritySwarmCritical`, ahead of ordinary delegation mail.
 - **Use actionable kinds to wake a peer**: Pass `--kind handoff`, `--kind task`, or `--kind question` (or use `ello mail ask`) when the recipient must act or answer.
 - **Isolated delegation session routing (including `--to <self>`)**: Passing a Bot name or `bot_id` in `--to` for an actionable message — including your own Bot (`--to '<self>'`) — resolves inside the active Swarm scope and **creates (or reuses within that Swarm) an isolated `delegation` session** separate from the Bot's Home session, inheriting the caller's project/worktree context. To deliver directly to an existing session without creating a new delegation session, pass an explicit `sess_...` ID in `--to` (must be unbound or in the same Swarm scope), or answer an incoming message with `ello mail reply --to-msg '<msg_id>' --body '...'`.
 - **Avoid chatter loops**: Record routine progress on Work Items (`ello items progress` / `ello items comment`) rather than sending status mail. When replying via `ello mail reply`, answer only what was asked — do not send acknowledgement-only replies.
@@ -64,16 +68,17 @@ ello mail ask \
 
 ### `ello mail inbox`
 
-Read unconsumed mailbox messages for the current Bot session. Messages already injected into the active session stream by the scheduler are automatically marked `consumed` and will not reappear here.
+Read unconsumed mailbox messages for the current Bot session, including messages currently queued behind a busy turn (`delivery_state: "queued"`, `queued_reason: "session_busy"`, `queue_item_id`, `queued_at`). Messages already dispatched/injected into a Run are marked `consumed` and will not reappear here. Calling `--consume` (or alias `--mark-consumed`) on queued messages also cancels their bound `run_queue_item` to avoid a duplicate post-turn wakeup.
 
 ```bash
-ello mail inbox [--swarm-id '<swarm_id>'] [--consume] [--limit 50] --json
+ello mail inbox [--swarm-id '<swarm_id>'] [--include-queued] [--consume|--mark-consumed] [--limit 50] --json
 ```
 
 | Flag | Default | Description |
 | --- | --- | --- |
 | `--swarm-id` | `""` | Filter messages by Swarm ID |
-| `--consume` | `false` | Atomically mark returned messages as consumed |
+| `--include-queued` | `true` | Include messages currently waiting in `run_queue_items` behind a busy turn (`--include-queued=false` returns strictly unqueued `pending` mail) |
+| `--consume`, `--mark-consumed` | `false` | Atomically mark returned messages as consumed (and cancel superseded queued wake items) |
 | `--limit` | `50` | Maximum messages to return (`1`–`200`) |
 
 ### `ello mail reply`
@@ -115,6 +120,12 @@ ello mail reply \
 ## 2. Multi-Bot Swarm (`ello swarm`)
 
 Swarm tracks tasks (`stask_...`) with monotonic fencing tokens (`dispatch_id`) so reassigned or stale workers cannot overwrite newer attempts, enforces workspace & schema preflight validation, advances ready DAG downstream tasks automatically, wakes the Coordinator immediately upon settlement or independent review entry (`awaiting_verification`), converges orphaned `running` tasks after server restarts into `failed` (with `ello swarm reassign` recovery guidance), and lets Coordinators cleanly cancel running or queued tasks (`ello swarm cancel`).
+
+### Choosing Between Synchronous `ello swarm wait` and Asynchronous Parallel Fire-and-Wake
+
+- **Single blocking task (`ello swarm spawn` + `ello swarm wait`)**: When you dispatch one task and need its verification receipt or terminal result in the same turn before moving on, call `ello swarm wait --task '<stask_id>' --until actionable --timeout 300 --json`. The server releases your LLM concurrency slot while waiting (for timeouts `>= 5s`), wakes you in milliseconds when the Worker submits/finishes, returns `active_receipt_id` and the exact `review_command`, and marks the coordinator wake mail consumed inline so no redundant cold wakeup fires afterward.
+- **Parallel fan-out (`ello swarm spawn` batch + end turn)**: When dispatching multiple independent workers concurrently, fan them out and end your turn cleanly without blocking on a single task. Each worker completion or `awaiting_verification` entry wakes you automatically at `PrioritySwarmCritical` (via safe-boundary live steer on supported engines or priority queue when busy).
+- **Avoid busy polling**: Never write `sleep` + `ello swarm status` loops; use `ello swarm wait` for single-task blocking waits or end your turn and let push wakeup drive the next step.
 
 ### Choosing `ello mail send --kind handoff` vs `ello swarm submit`
 
@@ -194,13 +205,32 @@ printf 'bots-and-items\nmail-and-swarm\n' \
 
 ### `ello swarm status`
 
-Query Swarm tasks, active dispatches, target blocking diagnostics (`waiting_for_user`, `pending_approvals`), live run state (`active_run_status` — accurately reports `"queued"` while waiting in `run_queue_items`, and is always cleared when a task is terminal or in `awaiting_verification`), pending review receipt (`active_receipt_id`, always pointing to the latest pending receipt including round 2+ resubmissions), hydrated `verification_policy`, and aggregate counts. During status reconciliation and server startup, orphaned `running` tasks whose underlying run exited unexpectedly are automatically converged to `failed` with reassignment guidance.
+Query Swarm tasks, active dispatches, target blocking diagnostics (`waiting_for_user`, `pending_approvals`), live run state (`active_run_status` — accurately reports `"queued"` while waiting in `run_queue_items`, and is always cleared when a task is terminal or in `awaiting_verification`), pending review receipt (`active_receipt_id`, always pointing to the latest pending receipt including round 2+ resubmissions), coordinator wake delivery visibility (`coordinator_wake`: `{message_id, state: "none"|"pending"|"queued"|"delivered", queued_at, delivered_at}`), hydrated `verification_policy`, and aggregate counts. During status reconciliation and server startup, orphaned `running` tasks whose underlying run exited unexpectedly are automatically converged to `failed` with reassignment guidance.
 
 ```bash
 ello swarm status [--swarm-id '<swarm_id>'] [--status pending|running|awaiting_verification|blocked|completed|failed|cancelled] [--limit 100] --json
 ```
 
 - `--limit`: `1`–`200` (default `100`).
+
+### `ello swarm wait`
+
+Synchronously wait in the same turn until a Swarm task reaches an actionable, review-ready, or terminal state. For `--timeout >= 5`, `ello-server` temporarily releases your engine concurrency slot (`waiting_for_peer`) so workers can acquire slots without deadlocking and reacquires your slot before returning. Even when `--until awaiting_verification` is requested, if the task enters a terminal state (`completed`, `failed`, or `cancelled`), `ello swarm wait` returns immediately with `matched_until: false` (`wait_status: "terminal_exit"`) so you never hang on crashed or cancelled workers. When you are the task's Coordinator and woken inline, the server marks the wake notification `bot_message` consumed directly (`inline_consumed_message_id`) and skips scheduling a redundant cold wakeup.
+
+```bash
+ello swarm wait \
+  --task 'stask_01...' \
+  --until actionable \
+  --timeout 300 \
+  --json
+```
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--task` | `""` | **Required.** Target task ID (`stask_...`) |
+| `--until` | `actionable` | Condition to wait for: `actionable` (`awaiting_verification` or any terminal state), `awaiting_verification` (with immediate `matched_until: false` exit on terminal state), or `terminal` (`completed` / `failed` / `cancelled`) |
+| `--timeout` | `300` | Server-side wait timeout in seconds (`1`–`3600`; CLI HTTP client adds a `120s` transport/slot-reacquire buffer) |
+| `--swarm-id` | `""` | Optional Swarm ID verification |
 
 ### `ello swarm reassign`
 

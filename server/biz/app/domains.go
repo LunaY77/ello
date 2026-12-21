@@ -252,6 +252,7 @@ func initBotAndSessionAndHarness(
 			Redactor:           redactor.Redactor(),
 		}),
 		AGY: agy.NewAdapter(agy.Options{
+			SessionEnvDir:      filepath.Join(dataDir, "run", "acp-sessions"),
 			JournalCoordinator: journalCoord,
 			Redactor:           redactor.Redactor(),
 		}),
@@ -301,6 +302,11 @@ func initBotAndSessionAndHarness(
 			return b.harnessRegistry.QuotaForUsage(baseCtx)
 		},
 		BotOfferCreator: &botOfferCreatorAdapter{bundle: b},
+		OnSessionTerminated: func(sessionID string) {
+			if b.harnessRegistry != nil {
+				b.harnessRegistry.RevokeSession(sessionID, true)
+			}
+		},
 	})
 	if err != nil {
 		return fmt.Errorf("init session service: %w", err)
@@ -311,6 +317,11 @@ func initBotAndSessionAndHarness(
 	b.activityPub = actPub
 	b.workItemSvc.SetActivityPublisher(actPub)
 	b.botSvc.SetRunCanceller(sessSvc.CancelSessionRun)
+	b.botSvc.SetSessionInvalidator(func(botID string) {
+		if b.harnessRegistry != nil {
+			b.harnessRegistry.RevokeBot(botID, true)
+		}
+	})
 	b.slotCoord = newRunSlotCoordinator(pair, sessSvc)
 	b.workItemSvc.SetCommentWakePort(&workItemCommentWakeAdapter{sessions: sessSvc})
 	b.sessionHandler = sessionhandler.NewHandler(sessSvc)
@@ -319,6 +330,7 @@ func initBotAndSessionAndHarness(
 	if err != nil {
 		return fmt.Errorf("recover interrupted runs on startup: %w", err)
 	}
+	sessSvc.Scheduler().StartWakeDelayMonitor(baseCtx)
 	b.recoveryReport = report
 	return nil
 }

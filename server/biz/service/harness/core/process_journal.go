@@ -378,6 +378,58 @@ func (r *ProcessJournalRecorder) RecordToolFinishedWithMeta(
 	}
 }
 
+// FlushPhase synchronously flushes any currently buffered reasoning and
+// assistant commentary text (along with queued tool ops) into the session
+// journal without marking the recorder terminally flushed. Used before a
+// live-steered user turn node is appended so journal records remain strictly
+// ordered across concurrent prompt steers.
+func (r *ProcessJournalRecorder) FlushPhase(ctx context.Context) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	if r.flushed || r.writer == nil {
+		r.mu.Unlock()
+		return
+	}
+	enqueued := false
+	if thinking := strings.TrimSpace(r.redactor.RedactText(r.thinkingBuf.String())); thinking != "" {
+		r.queue = append(r.queue, journalOp{
+			kind: opReasoning,
+			text: thinking,
+		})
+		enqueued = true
+	}
+	r.thinkingBuf.Reset()
+	if commentary := r.redactor.RedactText(r.textBuf.String()); strings.TrimSpace(commentary) != "" {
+		r.queue = append(r.queue, journalOp{
+			kind: opCommentary,
+			text: commentary,
+		})
+		enqueued = true
+	}
+	r.textBuf.Reset()
+	var startCh chan struct{}
+	if enqueued {
+		startCh = r.claimWorkerLocked()
+	}
+	doneCh := r.workerDone
+	r.mu.Unlock()
+
+	if startCh != nil {
+		r.launchWorker(startCh)
+	}
+	if doneCh == nil {
+		return
+	}
+	flushCtx, cancel := context.WithTimeout(detachContext(ctx), r.flushTimeout)
+	defer cancel()
+	select {
+	case <-doneCh:
+	case <-flushCtx.Done():
+	}
+}
+
 // Discard stops any active background writer goroutine without flushing
 // remaining buffered text. Safe to call after FlushTerminal (no-op) or from
 // deferred cleanup paths on startup/execution failure.

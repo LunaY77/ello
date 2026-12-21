@@ -159,6 +159,10 @@ type ACPClient struct {
 	approvalHandlers         map[string]core.RPCRequestHandler
 	earlyBuffer              map[string][]ACPNotification
 	suppressNotify           map[string]int
+	loadedSessions           map[string]bool
+	sessionConfigOpts        map[string][]ACPConfigOption
+	sessionModels            map[string]string
+	onClose                  func(*ACPClient)
 	nativeSystemPromptAppend bool
 	closed                   bool
 	unhealthy                bool
@@ -208,14 +212,17 @@ func newACPClientWithArgs(
 		return nil, errno.HarnessProcessError.WithMessage(err.Error()).WithCause(err)
 	}
 	client := &ACPClient{
-		mp:               mp,
-		procCancel:       procCancel,
-		rpcTimeout:       rpcTimeout,
-		stopGrace:        stopGrace,
-		sinks:            make(map[string]ACPNotificationHandler),
-		approvalHandlers: make(map[string]core.RPCRequestHandler),
-		earlyBuffer:      make(map[string][]ACPNotification),
-		suppressNotify:   make(map[string]int),
+		mp:                mp,
+		procCancel:        procCancel,
+		rpcTimeout:        rpcTimeout,
+		stopGrace:         stopGrace,
+		sinks:             make(map[string]ACPNotificationHandler),
+		approvalHandlers:  make(map[string]core.RPCRequestHandler),
+		earlyBuffer:       make(map[string][]ACPNotification),
+		suppressNotify:    make(map[string]int),
+		loadedSessions:    make(map[string]bool),
+		sessionConfigOpts: make(map[string][]ACPConfigOption),
+		sessionModels:     make(map[string]string),
 	}
 	client.rpc = core.NewJSONRPCClient(procCtx, mp, client.dispatchServerRequest, client.dispatchNotification)
 
@@ -267,6 +274,40 @@ func (c *ACPClient) SupportsNativeSystemPromptAppend() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.nativeSystemPromptAppend
+}
+
+// SetOnClose registers a callback invoked once when Close tears down this client
+// (used by Adapter to revoke per-session auth files and detach idle routes).
+func (c *ACPClient) SetOnClose(fn func(*ACPClient)) {
+	c.mu.Lock()
+	c.onClose = fn
+	c.mu.Unlock()
+}
+
+// IsSessionLoaded reports whether sessionID has already been created or loaded
+// in this live ACPClient instance so subsequent turns skip duplicate session/load.
+func (c *ACPClient) IsSessionLoaded(sessionID string) bool {
+	if strings.TrimSpace(sessionID) == "" {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return !c.closed && c.loadedSessions[sessionID]
+}
+
+// CachedSessionConfigOptions returns a defensive copy of the most recently
+// observed configOptions for a loaded sessionID.
+func (c *ACPClient) CachedSessionConfigOptions(sessionID string) []ACPConfigOption {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.sessionConfigOpts[sessionID])
+}
+
+// CachedSessionModel returns the last model applied on sessionID in this client.
+func (c *ACPClient) CachedSessionModel(sessionID string) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.sessionModels[sessionID]
 }
 
 // ClearEarlyBuffer discards any buffered pre-route notifications for sessionID
@@ -363,6 +404,15 @@ func (c *ACPClient) NewSessionWithSystemPrompt(ctx context.Context, cwd, model, 
 	if parsed.SessionID == "" {
 		return ACPSessionResult{}, false, errors.New("ACP session/new returned empty sessionId")
 	}
+	c.mu.Lock()
+	if !c.closed {
+		c.loadedSessions[parsed.SessionID] = true
+		c.sessionConfigOpts[parsed.SessionID] = slices.Clone(parsed.ConfigOptions)
+		if appliedModel := strings.TrimSpace(parsed.CurrentModelID); appliedModel != "" {
+			c.sessionModels[parsed.SessionID] = appliedModel
+		}
+	}
+	c.mu.Unlock()
 	return parsed, nativeInjected, nil
 }
 
@@ -401,7 +451,14 @@ func (c *ACPClient) LoadSession(ctx context.Context, sessionID, cwd string) ([]A
 	if err != nil {
 		return nil, err
 	}
-	return decodeACPConfigOptions(res), nil
+	opts := decodeACPConfigOptions(res)
+	c.mu.Lock()
+	if !c.closed {
+		c.loadedSessions[sessionID] = true
+		c.sessionConfigOpts[sessionID] = slices.Clone(opts)
+	}
+	c.mu.Unlock()
+	return opts, nil
 }
 
 // SetConfigOption calls ACP `session/set_config_option` for sessionID and
@@ -417,7 +474,18 @@ func (c *ACPClient) SetConfigOption(ctx context.Context, sessionID, configID, va
 	if err != nil {
 		return nil, err
 	}
-	return decodeACPConfigOptions(res), nil
+	opts := decodeACPConfigOptions(res)
+	c.mu.Lock()
+	if !c.closed && c.loadedSessions[sessionID] {
+		if len(opts) > 0 {
+			c.sessionConfigOpts[sessionID] = slices.Clone(opts)
+		}
+		if strings.EqualFold(strings.TrimSpace(configID), "model") && strings.TrimSpace(value) != "" {
+			c.sessionModels[sessionID] = strings.TrimSpace(value)
+		}
+	}
+	c.mu.Unlock()
+	return opts, nil
 }
 
 // SetModel calls ACP `session/set_model` for sessionID when configOptions do
@@ -429,6 +497,13 @@ func (c *ACPClient) SetModel(ctx context.Context, sessionID, modelID string) err
 		SessionID: sessionID,
 		ModelID:   modelID,
 	})
+	if err == nil {
+		c.mu.Lock()
+		if !c.closed && c.loadedSessions[sessionID] && strings.TrimSpace(modelID) != "" {
+			c.sessionModels[sessionID] = strings.TrimSpace(modelID)
+		}
+		c.mu.Unlock()
+	}
 	return err
 }
 
@@ -473,6 +548,11 @@ func (c *ACPClient) CancelSession(sessionID string) error {
 
 // CloseSession requests clean disposal of sessionID on the ACP server.
 func (c *ACPClient) CloseSession(ctx context.Context, sessionID string) error {
+	c.mu.Lock()
+	delete(c.loadedSessions, sessionID)
+	delete(c.sessionConfigOpts, sessionID)
+	delete(c.sessionModels, sessionID)
+	c.mu.Unlock()
 	callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	_, err := c.rpc.Call(callCtx, "session/close", acpSessionIDParam{SessionID: sessionID})
@@ -517,12 +597,19 @@ func (c *ACPClient) Close() error {
 		return nil
 	}
 	c.closed = true
+	onClose := c.onClose
 	c.sinks = make(map[string]ACPNotificationHandler)
 	c.approvalHandlers = make(map[string]core.RPCRequestHandler)
 	c.earlyBuffer = make(map[string][]ACPNotification)
 	c.suppressNotify = make(map[string]int)
+	c.loadedSessions = make(map[string]bool)
+	c.sessionConfigOpts = make(map[string][]ACPConfigOption)
+	c.sessionModels = make(map[string]string)
 	c.mu.Unlock()
 
+	if onClose != nil {
+		onClose(c)
+	}
 	c.rpc.Close()
 	if c.procCancel != nil {
 		c.procCancel()

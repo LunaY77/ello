@@ -77,6 +77,15 @@ type SwarmCancelRequest struct {
 	SwarmID string `json:"swarm_id,omitempty"`
 }
 
+// SwarmWaitRequest waits synchronously for a Swarm task to reach an actionable,
+// awaiting_verification, or terminal state via POST /internal/v1/swarm/wait.
+type SwarmWaitRequest struct {
+	TaskID         string   `json:"task_id"`
+	Until          string   `json:"until,omitempty"`
+	TimeoutSeconds *float64 `json:"timeout_seconds,omitempty"`
+	SwarmID        string   `json:"swarm_id,omitempty"`
+}
+
 // MailSendRequest sends a persistent mailbox message via POST /internal/v1/mail/send.
 type MailSendRequest struct {
 	To         string          `json:"to"`
@@ -103,9 +112,10 @@ type MailAskRequest struct {
 
 // MailInboxRequest reads pending mailbox messages via POST /internal/v1/mail/inbox.
 type MailInboxRequest struct {
-	SwarmID      string `json:"swarm_id,omitempty"`
-	MarkConsumed bool   `json:"mark_consumed"`
-	Limit        int    `json:"limit,omitempty"`
+	SwarmID       string `json:"swarm_id,omitempty"`
+	MarkConsumed  bool   `json:"mark_consumed"`
+	IncludeQueued *bool  `json:"include_queued,omitempty"`
+	Limit         int    `json:"limit,omitempty"`
 }
 
 // MailReplyRequest replies to a mailbox message via POST /internal/v1/mail/reply.
@@ -149,6 +159,11 @@ func (c *Client) SwarmComplete(ctx context.Context, req *SwarmCompleteRequest) (
 // SwarmCancel calls POST /internal/v1/swarm/cancel.
 func (c *Client) SwarmCancel(ctx context.Context, req *SwarmCancelRequest) (map[string]any, error) {
 	return c.postMap(ctx, "SwarmCancel", "/internal/v1/swarm/cancel", req)
+}
+
+// SwarmWait calls POST /internal/v1/swarm/wait.
+func (c *Client) SwarmWait(ctx context.Context, req *SwarmWaitRequest) (map[string]any, error) {
+	return c.postMap(ctx, "SwarmWait", "/internal/v1/swarm/wait", req)
 }
 
 // MailSend calls POST /internal/v1/mail/send.
