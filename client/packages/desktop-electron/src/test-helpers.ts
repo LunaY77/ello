@@ -129,6 +129,7 @@ export interface MockWebContents extends ElectronWebContents {
   readonly internalListenerIntact: boolean;
   userAgent: string;
   setTitle(nextTitle: string): void;
+  setLoadingState(state: { loading?: boolean; mainFrame?: boolean }): void;
   pushHistoryUrl(nextUrl: string): void;
   emit(event: string, ...args: unknown[]): void;
   simulateCrash(reason?: string): void;
@@ -153,6 +154,7 @@ export function createMockWebContents(): MockWebContents {
   let destroyed = false;
   let crashed = false;
   let loading = false;
+  let loadingMainFrame = false;
   let reloadCount = 0;
   let stopCount = 0;
   let closeCount = 0;
@@ -249,6 +251,7 @@ export function createMockWebContents(): MockWebContents {
     stop: () => {
       stopCount += 1;
       loading = false;
+      loadingMainFrame = false;
     },
     getURL: () => (historyIndex >= 0 ? (history[historyIndex] ?? '') : ''),
     getTitle: () => title,
@@ -257,6 +260,7 @@ export function createMockWebContents(): MockWebContents {
       userAgent = nextUa;
     },
     isLoading: () => loading,
+    isLoadingMainFrame: () => loadingMainFrame,
     canGoBack: () => historyIndex > 0,
     canGoForward: () => historyIndex >= 0 && historyIndex < history.length - 1,
     goBack,
@@ -325,14 +329,40 @@ export function createMockWebContents(): MockWebContents {
     setTitle: (nextTitle: string) => {
       title = nextTitle;
     },
+    setLoadingState: (state: { loading?: boolean; mainFrame?: boolean }) => {
+      if (state.loading !== undefined) {
+        loading = state.loading;
+      }
+      if (state.mainFrame !== undefined) {
+        loadingMainFrame = state.mainFrame;
+      }
+    },
     pushHistoryUrl: (nextUrl: string) => {
       history.splice(historyIndex + 1);
       history.push(nextUrl);
       historyIndex = history.length - 1;
     },
     emit: (event: string, ...args: unknown[]) => {
-      if (event === 'did-start-loading') loading = true;
-      if (event === 'did-stop-loading') loading = false;
+      if (event === 'did-start-loading') {
+        loading = true;
+        loadingMainFrame = true;
+      }
+      if (event === 'did-finish-load') {
+        loadingMainFrame = false;
+      }
+      if (event === 'did-stop-loading') {
+        loading = false;
+        loadingMainFrame = false;
+      }
+      if (
+        event === 'did-fail-load' &&
+        args[4] !== false &&
+        args[1] !== -3 &&
+        args[2] !== 'ERR_ABORTED'
+      ) {
+        loading = false;
+        loadingMainFrame = false;
+      }
       for (const listener of [...(listeners.get(event) ?? [])]) {
         listener(...args);
       }
@@ -340,6 +370,7 @@ export function createMockWebContents(): MockWebContents {
     simulateCrash: (reason = 'crashed') => {
       crashed = true;
       loading = false;
+      loadingMainFrame = false;
       for (const listener of [
         ...(listeners.get('render-process-gone') ?? []),
       ]) {

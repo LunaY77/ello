@@ -9,6 +9,10 @@ import {
   JSONRPC_INVALID_PARAMS,
   JsonRpcMethodError,
 } from './host-bridge-client.js';
+import {
+  DEFAULT_OFFSCREEN_CAPTURE_HEIGHT,
+  DEFAULT_OFFSCREEN_CAPTURE_WIDTH,
+} from './screenshot-readiness.js';
 import type { WindowManager } from './window-manager.js';
 
 /** 最大快照字符数与元素数量上限，防止超大页面撑爆 2 MiB WebSocket 帧上限。 */
@@ -129,9 +133,12 @@ async function ensureManagedBrowserTab(
 ): Promise<{ snapshot: BrowserTabSnapshot; webContents: ElectronWebContents }> {
   const { windowManager, lookupTabUrl } = deps;
   const hasExisting = windowManager.hasTab(browserTabId);
+  const existingSnapshot = hasExisting
+    ? windowManager.getTabSnapshot(browserTabId)
+    : null;
 
   let initialUrl = isUsableTargetUrl(explicitUrl) ? explicitUrl : undefined;
-  if (!hasExisting && !initialUrl && lookupTabUrl) {
+  if ((!hasExisting || !existingSnapshot?.url) && !initialUrl && lookupTabUrl) {
     try {
       const persistedUrl = await lookupTabUrl(browserTabId);
       if (isUsableTargetUrl(persistedUrl)) {
@@ -605,8 +612,13 @@ type BoundedScreenshotResult =
 async function captureBoundedScreenshotForBridge(
   windowManager: WindowManager,
   browserTabId: string,
+  timeoutMs?: number,
 ): Promise<BoundedScreenshotResult> {
-  const captured = await windowManager.captureTabScreenshotResult(browserTabId);
+  const captured = await windowManager.captureTabScreenshotResult(
+    browserTabId,
+    undefined,
+    timeoutMs !== undefined ? { timeoutMs } : undefined,
+  );
   if (captured.dataUrl.length <= MAX_INLINE_SCREENSHOT_DATA_URL_CHARS) {
     return { ok: true, captured };
   }
@@ -614,11 +626,32 @@ async function captureBoundedScreenshotForBridge(
   // 若降质后仍超限或 CDP 不可用，绝不把超限原 PNG 发回 WS（避免触发服务端 ReadLimit 断连），而是显式报错。
   const lease = windowManager.getLease(browserTabId);
   if (lease) {
+    const snap = windowManager.getTabSnapshot(browserTabId);
+    const needsOffscreenMetrics = Boolean(
+      snap &&
+      (!snap.visible || snap.bounds.width <= 0 || snap.bounds.height <= 0),
+    );
     const consumerId = `hb-shot-${String(Date.now())}`;
     let acquired = false;
+    let appliedMetricsOverride = false;
     try {
       lease.acquire(consumerId);
       acquired = true;
+      if (needsOffscreenMetrics) {
+        await lease.sendCommand('Emulation.setDeviceMetricsOverride', {
+          width:
+            captured.width > 0
+              ? captured.width
+              : DEFAULT_OFFSCREEN_CAPTURE_WIDTH,
+          height:
+            captured.height > 0
+              ? captured.height
+              : DEFAULT_OFFSCREEN_CAPTURE_HEIGHT,
+          deviceScaleFactor: 1,
+          mobile: false,
+        });
+        appliedMetricsOverride = true;
+      }
       for (const quality of BRIDGE_JPEG_FALLBACK_QUALITIES) {
         const res = (await lease.sendCommand('Page.captureScreenshot', {
           format: 'jpeg',
@@ -640,6 +673,11 @@ async function captureBoundedScreenshotForBridge(
     } catch {
       // CDP 降质失败时 fall through 至下方结构化 SCREENSHOT_TOO_LARGE，严禁回传超限原图。
     } finally {
+      if (appliedMetricsOverride) {
+        await lease
+          .sendCommand('Emulation.clearDeviceMetricsOverride')
+          .catch(() => undefined);
+      }
       if (acquired) {
         lease.release(consumerId);
       }
@@ -679,6 +717,12 @@ export async function executeHostBridgeBrowserAction(
   const initiatedByBotName = asOptionalTrimmedString(
     params.initiated_by_bot_name,
   );
+  const actionTimeoutMs =
+    typeof params.timeout_ms === 'number' &&
+    Number.isFinite(params.timeout_ms) &&
+    params.timeout_ms > 0
+      ? Math.min(Math.floor(params.timeout_ms), MAX_WAIT_TIMEOUT_MS)
+      : undefined;
 
   if (action === 'snapshot') {
     return await executeHostBridgeBrowserSnapshot(deps, params, browserTabId);
@@ -739,6 +783,7 @@ export async function executeHostBridgeBrowserAction(
     const shotResult = await captureBoundedScreenshotForBridge(
       deps.windowManager,
       browserTabId,
+      actionTimeoutMs,
     );
     if (!shotResult.ok) {
       return buildErrorOutput(tabSnap, shotResult.code, shotResult.message);

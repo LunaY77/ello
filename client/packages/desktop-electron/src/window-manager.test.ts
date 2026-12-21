@@ -8,8 +8,9 @@ import {
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { deflateSync } from 'node:zlib';
 
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { DESKTOP_IPC_CHANNELS } from './desktop-ipc.js';
 import {
@@ -18,6 +19,10 @@ import {
   type BrowserElementCommentPayload,
 } from './inspect-script.js';
 import { createElloDesktopApp } from './main.js';
+import {
+  DOUBLE_RAF_READY_SCRIPT,
+  UNPAINTED_FRAME_RETRY_DELAY_MS,
+} from './screenshot-readiness.js';
 import { createMockElectronRuntime } from './test-helpers.js';
 import {
   WindowManager,
@@ -32,6 +37,58 @@ import {
 } from './window-manager.js';
 
 describe('WindowManager', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function makeTestPng(
+    width: number,
+    height: number,
+    pixelAt: (x: number, y: number) => [number, number, number],
+  ): Buffer {
+    const stride = width * 3 + 1;
+    const raw = Buffer.alloc(stride * height);
+    for (let y = 0; y < height; y += 1) {
+      const rowStart = y * stride;
+      raw[rowStart] = 0;
+      for (let x = 0; x < width; x += 1) {
+        const [r, g, b] = pixelAt(x, y);
+        const px = rowStart + 1 + x * 3;
+        raw[px] = r;
+        raw[px + 1] = g;
+        raw[px + 2] = b;
+      }
+    }
+    const crc32 = (buf: Buffer): number => {
+      let crc = 0xffffffff;
+      for (const byte of buf) {
+        crc ^= byte;
+        for (let bit = 0; bit < 8; bit += 1) {
+          crc = (crc & 1) !== 0 ? (crc >>> 1) ^ 0xedb88320 : crc >>> 1;
+        }
+      }
+      return (crc ^ 0xffffffff) >>> 0;
+    };
+    const chunk = (type: string, data: Buffer): Buffer => {
+      const t = Buffer.from(type, 'ascii');
+      const len = Buffer.alloc(4);
+      len.writeUInt32BE(data.length, 0);
+      const c = Buffer.alloc(4);
+      c.writeUInt32BE(crc32(Buffer.concat([t, data])), 0);
+      return Buffer.concat([len, t, data, c]);
+    };
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(width, 0);
+    ihdr.writeUInt32BE(height, 4);
+    ihdr[8] = 8;
+    ihdr[9] = 2;
+    return Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      chunk('IHDR', ihdr),
+      chunk('IDAT', deflateSync(raw)),
+      chunk('IEND', Buffer.alloc(0)),
+    ]);
+  }
   it('validates isolated profile partitions, http(s) URLs, UA sanitization, and ERR_ABORTED detection', () => {
     expect(buildProfilePartitionKey('work-1')).toEqual({
       profileId: 'work-1',
@@ -1275,5 +1332,177 @@ describe('WindowManager', () => {
     expect(orphanCancelled).toBe(false);
     manager.destroyTab('btab_dl_guard');
     expect(orphanCancelled).toBe(true);
+  });
+
+  it('awaits in-flight initial load and double requestAnimationFrame before capturePage, and retries once on an unpainted solid dark frame', async () => {
+    vi.useFakeTimers();
+    const mock = createMockElectronRuntime();
+    const manager = new WindowManager(mock.runtime);
+    await manager.createMainWindow({ appUrl: 'http://127.0.0.1:4198' });
+
+    const solidDarkPng = makeTestPng(256, 160, () => [10, 10, 11]);
+    const paintedCanvasPng = makeTestPng(256, 160, (x, y) => [
+      (x * 3) & 0xff,
+      (y * 5) & 0xff,
+      ((x + y) * 2) & 0xff,
+    ]);
+
+    // 1. Deferred initial loadURL: concurrent captureTabScreenshotResult must wait for initial load + double rAF
+    const loadGate: { release: (() => void) | null } = { release: null };
+    const origCreateView = mock.runtime.createWebContentsView.bind(
+      mock.runtime,
+    );
+    mock.runtime.createWebContentsView = (opts) => {
+      const view = origCreateView(opts);
+      const created = mock.createdViews.at(-1)?.webContents;
+      if (created) {
+        created.setLoadUrlHandler(
+          (url) =>
+            new Promise<void>((resolve) => {
+              created.emit('did-start-loading');
+              loadGate.release = () => {
+                created.pushHistoryUrl(url);
+                created.setTitle('Canvas Ready');
+                created.emit('did-finish-load');
+                created.emit('did-stop-loading');
+                resolve();
+              };
+            }),
+        );
+      }
+      return view;
+    };
+
+    const createPromise = manager.createTab({
+      browserTabId: 'btab_paint_race',
+      url: 'http://127.0.0.1:8899/canvas.html',
+      bounds: { x: 200, y: 80, width: 800, height: 600, visible: true },
+    });
+    await vi.advanceTimersByTimeAsync(0);
+
+    const tabWc = mock.createdViews[0]?.webContents;
+    expect(tabWc).toBeDefined();
+    if (!tabWc) return;
+
+    const eventsOrder: string[] = [];
+    let captureAttempt = 0;
+    tabWc.executeJavaScript = (code) => {
+      if (code === DOUBLE_RAF_READY_SCRIPT) {
+        eventsOrder.push('double-raf');
+      }
+      return Promise.resolve(true);
+    };
+    tabWc.capturePage = () => {
+      captureAttempt += 1;
+      eventsOrder.push(`capture-${String(captureAttempt)}`);
+      const bytes = captureAttempt === 1 ? solidDarkPng : paintedCanvasPng;
+      return Promise.resolve({
+        toPNG: () => bytes,
+        getSize: () => ({ width: 256, height: 160 }),
+      });
+    };
+
+    const shotPromise = manager.captureTabScreenshotResult('btab_paint_race');
+    await vi.advanceTimersByTimeAsync(0);
+    // Still blocked waiting for initial loadURL -> capturePage MUST NOT have been called yet
+    expect(captureAttempt).toBe(0);
+    expect(eventsOrder).toEqual([]);
+
+    // Complete initial load -> triggers double-rAF -> first capture returns solid dark PNG -> triggers short retry
+    loadGate.release?.();
+    await createPromise;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(eventsOrder).toEqual(['double-raf', 'capture-1']);
+
+    await vi.advanceTimersByTimeAsync(UNPAINTED_FRAME_RETRY_DELAY_MS);
+    const result = await shotPromise;
+    expect(eventsOrder).toEqual([
+      'double-raf',
+      'capture-1',
+      'double-raf',
+      'capture-2',
+    ]);
+    expect(result.url).toBe('http://127.0.0.1:8899/canvas.html');
+    expect(result.title).toBe('Canvas Ready');
+    expect(result.dataUrl).toBe(
+      `data:image/png;base64,${paintedCanvasPng.toString('base64')}`,
+    );
+  });
+
+  it('sets and clears CDP device metrics override when capturing an unattached 0x0 WebContentsView, and cleans up load listeners on tab destroy', async () => {
+    vi.useFakeTimers();
+    const mock = createMockElectronRuntime();
+    const manager = new WindowManager(mock.runtime);
+    await manager.createMainWindow({ appUrl: 'http://127.0.0.1:4198' });
+
+    // 1. Unattached tab (bounds 0x0, visible=false): capturePage returns empty 0x0 -> CDP fallback sets 1280x800 metrics and clears in finally
+    await manager.createTab({
+      browserTabId: 'btab_unattached_cdp',
+      url: 'http://127.0.0.1:8899/canvas.html',
+    });
+    const unattachedWc = mock.createdViews[0]?.webContents;
+    expect(unattachedWc).toBeDefined();
+    if (!unattachedWc) return;
+
+    const cdpPng = makeTestPng(1280, 800, (x, y) => [
+      (x * 7) & 0xff,
+      (y * 3) & 0xff,
+      180,
+    ]);
+    unattachedWc.capturePage = () =>
+      Promise.resolve({
+        toPNG: () => Buffer.alloc(0),
+        getSize: () => ({ width: 0, height: 0 }),
+      });
+    unattachedWc.mockDebugger.setCommandResponder((method) => {
+      if (method === 'Page.captureScreenshot') {
+        return { data: cdpPng.toString('base64') };
+      }
+      return {};
+    });
+
+    const shot = await manager.captureTabScreenshotResult(
+      'btab_unattached_cdp',
+    );
+    expect(shot.width).toBe(1280);
+    expect(shot.height).toBe(800);
+    expect(shot.dataUrl).toBe(
+      `data:image/png;base64,${cdpPng.toString('base64')}`,
+    );
+    expect(unattachedWc.mockDebugger.commands.map((c) => c.method)).toEqual([
+      'Emulation.setDeviceMetricsOverride',
+      'Page.captureScreenshot',
+      'Emulation.clearDeviceMetricsOverride',
+    ]);
+    expect(unattachedWc.mockDebugger.commands[0]?.params).toEqual({
+      width: 1280,
+      height: 800,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    expect(manager.getLease('btab_unattached_cdp')?.refCount).toBe(0);
+
+    // 2. Destroying a tab while screenshot is waiting for load cleans up all listeners without leaking
+    await manager.createTab({
+      browserTabId: 'btab_destroy_while_loading',
+      url: 'http://127.0.0.1:8899/slow.html',
+      bounds: { x: 0, y: 0, width: 640, height: 480, visible: true },
+    });
+    const slowWc = mock.createdViews[1]?.webContents;
+    expect(slowWc).toBeDefined();
+    if (!slowWc) return;
+
+    slowWc.setLoadingState({ loading: true, mainFrame: true });
+    const pendingShot = manager.captureTabScreenshotResult(
+      'btab_destroy_while_loading',
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(slowWc.listenerCount('did-finish-load')).toBe(1);
+
+    manager.destroyTab('btab_destroy_while_loading');
+    await expect(pendingShot).rejects.toThrow();
+    expect(slowWc.listenerCount('did-finish-load')).toBe(0);
+    expect(slowWc.listenerCount('did-stop-loading')).toBe(0);
+    expect(slowWc.listenerCount('did-fail-load')).toBe(0);
   });
 });
