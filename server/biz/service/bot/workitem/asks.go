@@ -1389,7 +1389,8 @@ func normalizeAskAnswerDecision(
 	for _, rawEntry := range rawSelected {
 		candidate := strings.TrimSpace(rawEntry)
 		if candidate == "" {
-			continue
+			return inbox.ChoiceResolutionDecision{}, nil, "", "", nil, false,
+				errno.InboxInvalidResolution.WithMessage(fmt.Sprintf("Selected option %q is not present in ask options.", rawEntry))
 		}
 		matchedID := ""
 		for _, opt := range askPayload.Options {

@@ -390,3 +390,70 @@ func TestWorkItemCoalesceRollbackOnSpawnFailure(t *testing.T) {
 		}
 	}
 }
+
+// TestResumeSessionSkipsFutureNotBeforeWorkItemWake verifies that
+// prepareResumeInputsLocked filters out queue items whose NotBeforeAt is still
+// in the future (matching drainNextQueuedItem) while coalescing only due items.
+func TestResumeSessionSkipsFutureNotBeforeWorkItemWake(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	runner := &coalesceTestRunner{
+		liveSteer: false,
+		startedCh: make(chan startedCoalesceRun, 8),
+	}
+	db, sched, sessID := newWorkItemWakeTestEnv(t, runner)
+	sessRow, err := sched.RequireSession(ctx, sessID)
+	if err != nil {
+		t.Fatalf("RequireSession: %v", err)
+	}
+
+	dueRow, err := sched.enqueueItem(ctx, sessRow, RunInputItem{
+		InputID:    "wiask:due_now",
+		Text:       "due now",
+		SourceKind: "work_item_ask_answered",
+	}, DeliveryAuto, QueueStatusQueued, "user", PriorityInteractive, nil)
+	if err != nil {
+		t.Fatalf("enqueue due row: %v", err)
+	}
+	futureRow, err := sched.enqueueItem(ctx, sessRow, RunInputItem{
+		InputID:    "wiask:future_later",
+		Text:       "future wake",
+		SourceKind: "work_item_ask_answered",
+	}, DeliveryAuto, QueueStatusQueued, "user", PriorityInteractive, nil)
+	if err != nil {
+		t.Fatalf("enqueue future row: %v", err)
+	}
+	futureISO := dal.FormatISO(db.Now().Add(1 * time.Hour))
+	if _, err := db.WriterQuery.RunQueueItem.WithContext(ctx).
+		Where(db.WriterQuery.RunQueueItem.ID.Eq(futureRow.ID)).
+		Update(db.WriterQuery.RunQueueItem.NotBeforeAt, futureISO); err != nil {
+		t.Fatalf("set future NotBeforeAt: %v", err)
+	}
+
+	if _, err := sched.ResumeSession(ctx, sessID, ResumeSessionRequest{}); err != nil {
+		t.Fatalf("ResumeSession: %v", err)
+	}
+	select {
+	case started := <-runner.startedCh:
+		if len(started.req.Inputs) != 1 || started.req.Inputs[0].InputID != "wiask:due_now" {
+			t.Fatalf("expected only due work item wake in resumed run, got %+v", started.req.Inputs)
+		}
+		started.handle.releaseCh <- RunOutcome{Status: RunStatusCompleted}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for resumed run")
+	}
+	if err := sched.WaitActiveRun(ctx, sessID); err != nil {
+		t.Fatalf("WaitActiveRun: %v", err)
+	}
+
+	rq := db.ReaderQuery.RunQueueItem
+	reloadedDue, err := rq.WithContext(ctx).Where(rq.ID.Eq(dueRow.ID)).First()
+	if err != nil || reloadedDue.Status != string(QueueStatusConsumed) {
+		t.Fatalf("expected due row consumed, got (%+v, %v)", reloadedDue, err)
+	}
+	reloadedFuture, err := rq.WithContext(ctx).Where(rq.ID.Eq(futureRow.ID)).First()
+	if err != nil || reloadedFuture.Status != string(QueueStatusQueued) {
+		t.Fatalf("expected future NotBeforeAt row to remain queued, got (%+v, %v)", reloadedFuture, err)
+	}
+}

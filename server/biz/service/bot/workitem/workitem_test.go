@@ -1119,6 +1119,16 @@ func TestMultiSelectAskPersistsNormalizesAndWakesWithAskAnsweredSourceKind(t *te
 	if err != nil {
 		t.Fatalf("inbox.NewService: %v", err)
 	}
+	// Blank option ID inside selected_option_ids MUST be rejected (not silently skipped).
+	if _, err := fx.svc.ResolveChoiceInbox(ctx, inboxSvc, askRes.InboxItem.ID, inbox.ResolveInput{
+		Decision: inbox.ChoiceResolutionDecision{
+			Kind:              string(inbox.KindChoice),
+			SelectedOptionIDs: []string{"", "opt_1"},
+		},
+		DecidedVia: "app",
+	}, nil); !errors.Is(err, errno.InboxInvalidResolution) {
+		t.Fatalf("expected InboxInvalidResolution for blank option ID, got %v", err)
+	}
 	note := "Run all in parallel"
 	resolved, err := fx.svc.ResolveChoiceInbox(ctx, inboxSvc, askRes.InboxItem.ID, inbox.ResolveInput{
 		Decision: inbox.ChoiceResolutionDecision{

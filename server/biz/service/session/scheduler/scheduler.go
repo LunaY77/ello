@@ -381,26 +381,35 @@ func (s *RunScheduler) prepareResumeInputsLocked(
 	pendingItems []*model.RunQueueItem,
 ) (runID string, inputs []RunInputItem, triggerKind string, dispatchID *string, consumedItemIDs []string, claimedApprovalID string, err error) {
 	if len(pendingItems) > 0 {
-		ordered := append([]*model.RunQueueItem(nil), pendingItems...)
-		slices.SortStableFunc(ordered, compareQueueItems)
-		batchRows, batchInputs := collectLeadingWorkItemWakeBatch(ordered)
-		consumedRows, consumedRunID, cErr := s.consumeQueuedBatchLocked(ctx, sessRow, batchRows, batchInputs)
-		if cErr != nil {
-			return "", nil, "", nil, nil, "", cErr
+		now := s.db.NowISO()
+		dueItems := make([]*model.RunQueueItem, 0, len(pendingItems))
+		for _, row := range pendingItems {
+			if row.NotBeforeAt != nil && *row.NotBeforeAt > now {
+				continue
+			}
+			dueItems = append(dueItems, row)
 		}
-		lead := consumedRows[0]
-		trigger := lead.TriggerKind
-		if trigger == "" {
-			trigger = "user"
+		if len(dueItems) > 0 {
+			slices.SortStableFunc(dueItems, compareQueueItems)
+			batchRows, batchInputs := collectLeadingWorkItemWakeBatch(dueItems)
+			consumedRows, consumedRunID, cErr := s.consumeQueuedBatchLocked(ctx, sessRow, batchRows, batchInputs)
+			if cErr != nil {
+				return "", nil, "", nil, nil, "", cErr
+			}
+			lead := consumedRows[0]
+			trigger := lead.TriggerKind
+			if trigger == "" {
+				trigger = "user"
+			}
+			if lead.DispatchID != nil && trigger == "user" {
+				trigger = "delegation"
+			}
+			ids := make([]string, len(consumedRows))
+			for i, row := range consumedRows {
+				ids[i] = row.ID
+			}
+			return consumedRunID, batchInputs, trigger, lead.DispatchID, ids, "", nil
 		}
-		if lead.DispatchID != nil && trigger == "user" {
-			trigger = "delegation"
-		}
-		ids := make([]string, len(consumedRows))
-		for i, row := range consumedRows {
-			ids[i] = row.ID
-		}
-		return consumedRunID, batchInputs, trigger, lead.DispatchID, ids, "", nil
 	}
 	if approvedItem := s.findRecentlyApprovedOrphanCard(ctx, sessRow.ID); approvedItem != nil {
 		if s.tryClaimOrphanApprovalLocked(ctx, sessRow.ID, approvedItem) {

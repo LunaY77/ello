@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -1293,5 +1294,44 @@ func TestChoiceMultiSelectResolutionDeduplicatesAndSortsInDefinitionOrder(t *tes
 		nil,
 	); !errors.Is(err, errno.InboxInvalidResolution) {
 		t.Fatalf("expected InboxInvalidResolution for single-select multi IDs, got %v", err)
+	}
+
+	// multi_select: true MUST reject payloads with 0 or 1 option (requires >= 2).
+	for _, raw := range []string{
+		`{"question":"Zero opts","multi_select":true,"options":[]}`,
+		`{"question":"Single opt","multi_select":true,"options":[{"id":"opt_1","label":"Only"}]}`,
+	} {
+		if _, err := inbox.ValidatePayload(inbox.KindChoice, json.RawMessage(raw)); !errors.Is(err, errno.InboxInvalidPayload) {
+			t.Fatalf("expected InboxInvalidPayload for multi_select payload %s, got %v", raw, err)
+		}
+	}
+
+	// AskWaiterRegistry.Notify and cancelWaiter racing concurrently MUST be
+	// strictly linearizable: whenever Notify returns true, draining ch after
+	// cancelWaiter MUST observe the delivered result (zero lost answers).
+	reg := inbox.NewAskWaiterRegistry()
+	for i := range 200 {
+		itemID := fmt.Sprintf("inb_race_%d", i)
+		ch, cancelWaiter := reg.RegisterWithCancel(itemID)
+		want := &inbox.ResolutionResult{
+			Item:    inbox.ItemView{ID: itemID, State: inbox.StateResolved},
+			Outcome: inbox.OutcomeSelected,
+		}
+		start := make(chan struct{})
+		notifyDone := make(chan bool, 1)
+		go func() {
+			<-start
+			notifyDone <- reg.Notify(itemID, want)
+		}()
+		close(start)
+		cancelWaiter()
+		var got *inbox.ResolutionResult
+		select {
+		case got = <-ch:
+		default:
+		}
+		if notified := <-notifyDone; notified && got != want {
+			t.Fatalf("iteration %d: Notify returned true (inline claimed) yet ch had %v after cancelWaiter", i, got)
+		}
 	}
 }

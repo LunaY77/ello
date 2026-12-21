@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,6 +23,9 @@ import (
 	"github.com/LunaY77/ello/server/biz/service/hostbridge/hub"
 	"github.com/LunaY77/ello/server/biz/service/hostbridge/node"
 	"github.com/LunaY77/ello/server/biz/service/hostbridge/protocol"
+	sessionsvc "github.com/LunaY77/ello/server/biz/service/session"
+	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
+	"github.com/LunaY77/ello/server/biz/service/session/sse"
 )
 
 func normHertzRoute(p string) string {
@@ -896,5 +901,284 @@ func TestCLIAskMultiSelectAndWaitTimeoutLiveProbe(t *testing.T) {
 	}
 	if err := json.Unmarshal(cancelOut, &cancelRes); err != nil || !cancelRes.OK || cancelRes.Status != "timeout" || !cancelRes.Cancelled {
 		t.Fatalf("unexpected --cancel-on-timeout output: %+v err=%v (%s)", cancelRes, err, string(cancelOut))
+	}
+}
+
+// TestAskWaitReacquiresSlotUnderRealConcurrencyGateSaturation exercises the real
+// assembled Runtime (Hertz + runSlotCoordinator + ConcurrencyGate + SQLite) to
+// prove that when an active run calls POST /internal/v1/ask with wait=true and
+// releases its concurrency slot (entering waiting_for_user), saturating the
+// bot's MaxRunsPerBot slots keeps ReacquireSlot waiting instead of returning
+// prematurely as an uncounted ghost run stuck in waiting_for_user, and releasing
+// one slot lets ReacquireSlot acquire a real permit, restore runs.status to
+// "running", and return HTTP 200 status="resolved".
+func TestAskWaitReacquiresSlotUnderRealConcurrencyGateSaturation(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+	installOfflineGHStub(t, tmp)
+
+	inLLMCh := make(chan struct{}, 1)
+	unblockLLM := make(chan struct{})
+	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case inLLMCh <- struct{}{}:
+		default:
+		}
+		select {
+		case <-unblockLLM:
+		case <-r.Context().Done():
+		}
+		w.WriteHeader(http.StatusRequestTimeout)
+	}))
+	var unblockOnce sync.Once
+	closeLLM := func() {
+		unblockOnce.Do(func() { close(unblockLLM) })
+	}
+	defer func() {
+		closeLLM()
+		llmSrv.Close()
+	}()
+
+	modelsJSON := fmt.Sprintf(
+		`{"default":"local/slot-sat","base_url":%q,"api_key":"sk-slot-sat-123","models":[{"id":"local/slot-sat","name":"SlotSat","context":32000,"output":2048}]}`,
+		llmSrv.URL+"/v1",
+	)
+	if err := os.WriteFile(filepath.Join(tmp, "models.json"), []byte(modelsJSON), 0o600); err != nil {
+		t.Fatalf("write models.json: %v", err)
+	}
+
+	cfg := app.DefaultConfig()
+	cfg.Server.Addr = "127.0.0.1:0"
+	cfg.Database.Path = filepath.Join(tmp, "slot-sat.db")
+	rt, err := app.New(ctx, app.Options{
+		Config:       cfg,
+		DataDir:      tmp,
+		InternalAddr: "127.0.0.1:0",
+		RefusePublic: true,
+	})
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+	runCtx, cancelRun := context.WithCancel(ctx)
+	serveDone := make(chan error, 1)
+	go func() { serveDone <- rt.Serve(runCtx) }()
+	defer func() {
+		closeLLM()
+		cancelRun()
+		if sErr := <-serveDone; sErr != nil {
+			t.Errorf("assembled ello-server Serve error: %v", sErr)
+		}
+		_ = rt.Shutdown(context.Background())
+	}()
+
+	healthDeadline := time.Now().Add(5 * time.Second)
+	ready := false
+	for time.Now().Before(healthDeadline) {
+		resp, gErr := http.Get(rt.BaseURL + "/healthz")
+		if gErr == nil {
+			_ = resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				ready = true
+				break
+			}
+		}
+		runtime.Gosched()
+	}
+	if !ready {
+		t.Fatal("assembled ello-server failed to become healthy")
+	}
+
+	now := rt.DB.NowISO()
+	defaultModel := "local/slot-sat"
+	const botID = "bot_slot_sat"
+	if err := rt.DB.WriterDB.Create(&model.Bot{
+		ID: botID, Name: "SlotSatBot", NameKey: "slotsatbot",
+		DefaultHarnessID: "native", DefaultModel: &defaultModel,
+		Enabled: 1, Revision: 1, CreatedAt: now, UpdatedAt: now,
+	}).Error; err != nil {
+		t.Fatalf("seed bot: %v", err)
+	}
+	sess, err := rt.Sessions.CreateSession(ctx, sessionsvc.CreateRequest{BotID: botID, Title: "Slot Saturation"}, "")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	subRes, err := rt.Sessions.Scheduler().SubmitMessage(ctx, sess.ID, scheduler.RunInputItem{
+		InputID: "inp_slot_sat_1", Text: "ask and wait under saturation", SourceKind: "app",
+	}, scheduler.DeliveryAuto, "user", nil)
+	if err != nil || subRes.RunID == nil {
+		t.Fatalf("SubmitMessage = (%+v, %v)", subRes, err)
+	}
+	runID := *subRes.RunID
+
+	select {
+	case <-inLLMCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for Run A to enter LLM call")
+	}
+
+	gate := rt.Sessions.Scheduler().Gate()
+	if snap := gate.Snapshot(); snap.ActiveByBot[botID] != 1 {
+		t.Fatalf("expected ActiveByBot[%s]=1 while in LLM call, got %+v", botID, snap)
+	}
+
+	runTok, err := rt.RunTokens.Issue(workitem.InternalCallerScope{
+		RunID:     runID,
+		SessionID: sess.ID,
+		BotID:     botID,
+	}, app.DefaultRunTokenTTL)
+	if err != nil {
+		t.Fatalf("issue run token: %v", err)
+	}
+
+	type askResp struct {
+		status int
+		body   []byte
+		err    error
+	}
+	askDone := make(chan askResp, 1)
+	go func() {
+		req, rErr := http.NewRequestWithContext(ctx, http.MethodPost, rt.InternalURL+"/internal/v1/ask",
+			strings.NewReader(`{"question":"Proceed under slot saturation?","options":["Yes","No"],"wait":true,"timeout_seconds":10}`))
+		if rErr != nil {
+			askDone <- askResp{err: rErr}
+			return
+		}
+		req.Header.Set("Authorization", "Bearer "+runTok)
+		req.Header.Set("Content-Type", "application/json")
+		resp, dErr := http.DefaultClient.Do(req)
+		if dErr != nil {
+			askDone <- askResp{err: dErr}
+			return
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		askDone <- askResp{status: resp.StatusCode, body: raw}
+	}()
+
+	// Wait until Run A releases its slot (runs.status == "waiting_for_user", ActiveByBot == 0)
+	// and its pending choice inbox item is persisted.
+	var inboxItemID string
+	waitDeadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(waitDeadline) {
+		var runRow model.Run
+		var inb model.InboxItem
+		rErr := rt.DB.ReaderDB.Where("id = ?", runID).First(&runRow).Error
+		iErr := rt.DB.ReaderDB.Where("run_id = ? AND kind = ? AND state = ?", runID, "choice", "pending").First(&inb).Error
+		if rErr == nil && iErr == nil && runRow.Status == "waiting_for_user" && gate.Snapshot().ActiveByBot[botID] == 0 {
+			inboxItemID = inb.ID
+			break
+		}
+		runtime.Gosched()
+	}
+	if inboxItemID == "" {
+		t.Fatalf("timed out waiting for Run A to enter waiting_for_user and release slot (gate=%+v)", gate.Snapshot())
+	}
+
+	// Saturate all MaxRunsPerBot slots for botID with filler permits.
+	maxPerBot := gate.Policy().MaxRunsPerBot
+	if maxPerBot <= 0 {
+		maxPerBot = 3
+	}
+	fillers := make([]scheduler.SlotPermit, 0, maxPerBot)
+	fillerReleased := make([]bool, 0, maxPerBot)
+	releaseAllFillers := func() {
+		for i, p := range fillers {
+			if !fillerReleased[i] {
+				gate.Release(p)
+				fillerReleased[i] = true
+			}
+		}
+	}
+	defer releaseAllFillers()
+	for i := 0; i < maxPerBot; i++ {
+		p, aErr := gate.Acquire(ctx, fmt.Sprintf("run_filler_sat_%d", i), botID, sse.HarnessNative, scheduler.PriorityInteractive, false)
+		if aErr != nil {
+			t.Fatalf("acquire filler permit %d: %v", i, aErr)
+		}
+		fillers = append(fillers, p)
+		fillerReleased = append(fillerReleased, false)
+	}
+	if snap := gate.Snapshot(); snap.ActiveByBot[botID] != maxPerBot {
+		t.Fatalf("expected saturated ActiveByBot[%s]=%d, got %+v", botID, maxPerBot, snap)
+	}
+
+	// Resolve the pending ask card -> wakes Run A into ReacquireSlot while slots are 100% full.
+	resolveReq, err := http.NewRequestWithContext(ctx, http.MethodPost, rt.BaseURL+"/v1/inbox/"+inboxItemID+"/resolve",
+		strings.NewReader(`{"kind":"choice","decision":"selected","selected_option_ids":["opt_1"],"decided_via":"app"}`))
+	if err != nil {
+		t.Fatalf("new resolve request: %v", err)
+	}
+	resolveReq.Header.Set("Authorization", "Bearer "+rt.APIToken)
+	resolveReq.Header.Set("Content-Type", "application/json")
+	resolveResp, err := http.DefaultClient.Do(resolveReq)
+	if err != nil {
+		t.Fatalf("resolve inbox item: %v", err)
+	}
+	resolveRaw, _ := io.ReadAll(resolveResp.Body)
+	_ = resolveResp.Body.Close()
+	if resolveResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /v1/inbox/%s/resolve = %d (%s)", inboxItemID, resolveResp.StatusCode, string(resolveRaw))
+	}
+
+	// While all slots remain occupied, POST /internal/v1/ask MUST stay blocked
+	// inside ReacquireSlot (never releasing an uncounted ghost run).
+	holdTimer := time.NewTimer(250 * time.Millisecond)
+	select {
+	case premature := <-askDone:
+		holdTimer.Stop()
+		t.Fatalf("POST /internal/v1/ask returned prematurely while bot slots were saturated: status=%d err=%v body=%s",
+			premature.status, premature.err, string(premature.body))
+	case <-holdTimer.C:
+	}
+
+	var duringSatRun model.Run
+	if err := rt.DB.ReaderDB.Where("id = ?", runID).First(&duringSatRun).Error; err != nil {
+		t.Fatalf("read run during saturation: %v", err)
+	}
+	if duringSatRun.Status != "waiting_for_user" {
+		t.Fatalf("expected runs.status=waiting_for_user while waiting to reacquire slot, got %q", duringSatRun.Status)
+	}
+
+	// Release one filler permit -> Run A must reacquire the slot, flip runs.status
+	// back to "running", and return HTTP 200 status="resolved".
+	gate.Release(fillers[0])
+	fillerReleased[0] = true
+
+	select {
+	case got := <-askDone:
+		if got.err != nil {
+			t.Fatalf("POST /internal/v1/ask error after slot freed: %v", got.err)
+		}
+		if got.status != http.StatusOK || !strings.Contains(string(got.body), `"status":"resolved"`) || !strings.Contains(string(got.body), `"selected_option_id":"opt_1"`) {
+			t.Fatalf("unexpected POST /internal/v1/ask response after reacquire: status=%d body=%s", got.status, string(got.body))
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for POST /internal/v1/ask to finish after releasing a slot")
+	}
+
+	var afterReacquireRun model.Run
+	if err := rt.DB.ReaderDB.Where("id = ?", runID).First(&afterReacquireRun).Error; err != nil {
+		t.Fatalf("read run after reacquire: %v", err)
+	}
+	if afterReacquireRun.Status != "running" {
+		t.Fatalf("expected runs.status=running after ReacquireSlot succeeded, got %q", afterReacquireRun.Status)
+	}
+	if snap := gate.Snapshot(); snap.ActiveByBot[botID] != maxPerBot {
+		t.Fatalf("expected ActiveByBot[%s]=%d after Run A reacquired freed slot, got %+v", botID, maxPerBot, snap)
+	}
+
+	// Clean up filler permits and finish Run A cleanly with zero leaked permits.
+	releaseAllFillers()
+	closeLLM()
+	if err := rt.Sessions.Scheduler().WaitActiveRun(ctx, sess.ID); err != nil {
+		t.Fatalf("WaitActiveRun: %v", err)
+	}
+	if snap := gate.Snapshot(); snap.ActiveGlobal != 0 || snap.ActiveByBot[botID] != 0 {
+		t.Fatalf("expected zero active permits after cleanup, got %+v", snap)
 	}
 }

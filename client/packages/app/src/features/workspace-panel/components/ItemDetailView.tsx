@@ -908,17 +908,24 @@ export function ItemDetailView({
           );
         } catch (firstErr) {
           // Mock FakeBackend still requires non-empty body (error code A0005);
-          // real ello-server accepts body="" alongside selected_option_id directly.
+          // real ello-server accepts body="" alongside selected_option_id or
+          // attachments directly.
+          const fallbackNonEmptyBody =
+            params.selectedOptionLabel ||
+            (attachmentUris.length > 0
+              ? pendingAttachments.map((att) => att.filename).join(', ') ||
+                'attachments'
+              : '');
           if (
             firstErr instanceof ApiError &&
             firstErr.status === 422 &&
             firstErr.code === 'A0005' &&
             effectiveBody === '' &&
-            params.selectedOptionLabel
+            fallbackNonEmptyBody
           ) {
             created = await shell.api.createWorkItemComment(
               item.id,
-              buildCommentPayload(params.selectedOptionLabel),
+              buildCommentPayload(fallbackNonEmptyBody),
               { idempotencyKey: createIdempotencyKey() },
             );
           } else {
@@ -1052,8 +1059,11 @@ export function ItemDetailView({
       selectedLabels: string[];
     }) => {
       const trimmedNote = replyDraft.trim();
+      const hasAttachments = pendingAttachments.length > 0;
       if (
-        (params.selectedOptionIds.length === 0 && !trimmedNote) ||
+        (params.selectedOptionIds.length === 0 &&
+          !trimmedNote &&
+          !hasAttachments) ||
         submittingReply ||
         uploadingAttachments ||
         !shell
@@ -1061,9 +1071,24 @@ export function ItemDetailView({
         return;
       }
 
-      const fallbackChoiceInbox = inboxItems.find(
-        (entry) => entry.kind === 'choice',
+      // 未勾选预设选项但填写了补充说明或上传了附件：走统一答复评论接口，完整保留附件与文字。
+      if (params.selectedOptionIds.length === 0) {
+        await submitAnswerOrComment({
+          text: trimmedNote,
+          replyToAskId: params.askCommentId,
+        });
+        return;
+      }
+
+      const pendingChoiceInboxes = inboxItems.filter(
+        (entry) => entry.kind === 'choice' && entry.state === 'pending',
       );
+      const fallbackChoiceInbox =
+        pendingChoiceInboxes.find(
+          (entry) =>
+            typeof entry.payload.comment_id === 'string' &&
+            entry.payload.comment_id === params.askCommentId,
+        ) ?? pendingChoiceInboxes[0];
       const targetInboxId =
         params.inboxItemId?.trim() || fallbackChoiceInbox?.id || '';
 
@@ -1080,6 +1105,51 @@ export function ItemDetailView({
 
       setSubmittingReply(true);
       try {
+        // 同时勾选多选项并携带待发附件时，先以 plain: true 落地附件评论（失败直接中止，
+        // 绝不静默销毁 pendingAttachments）；后端 collectPlainUserNotesSinceInTx 会把这些
+        // 附件一并带入随后 resolveInboxItem 触发的工作项回答唤醒报文。
+        if (hasAttachments) {
+          const attachmentUris = pendingAttachments.map((att) => att.uri);
+          const attachmentFallbackBody = pendingAttachments
+            .map((att) => att.filename)
+            .join(', ');
+          try {
+            await shell.api.createWorkItemComment(
+              item.id,
+              {
+                body: '',
+                author_kind: 'user',
+                attachments: attachmentUris,
+                plain: true,
+              },
+              { idempotencyKey: createIdempotencyKey() },
+            );
+          } catch (attErr) {
+            if (
+              attErr instanceof ApiError &&
+              attErr.status === 422 &&
+              attErr.code === 'A0005'
+            ) {
+              await shell.api.createWorkItemComment(
+                item.id,
+                {
+                  body: attachmentFallbackBody || 'attachments',
+                  author_kind: 'user',
+                  attachments: attachmentUris,
+                  plain: true,
+                },
+                { idempotencyKey: createIdempotencyKey() },
+              );
+            } else {
+              throw attErr;
+            }
+          }
+          for (const att of pendingAttachments) {
+            revokePendingAttachmentPreview(att.previewUrl);
+          }
+          setPendingAttachments([]);
+        }
+
         const payload: InboxResolveRequest = {
           kind: 'choice',
           decision: 'selected',
@@ -1108,10 +1178,6 @@ export function ItemDetailView({
         onInboxResolved?.(targetInboxId, item.id);
         setReplyDraft('');
         setPrefilledOption(null);
-        for (const att of pendingAttachments) {
-          revokePendingAttachmentPreview(att.previewUrl);
-        }
-        setPendingAttachments([]);
       } catch (err) {
         if (
           err instanceof ApiError &&

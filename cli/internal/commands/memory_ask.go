@@ -533,6 +533,11 @@ func newAskListCmd(rt *cliRuntime) *cobra.Command {
 	return cmd
 }
 
+// askWaitTimeoutBuffer provides generous headroom above the server-side ask
+// wait deadline so ReacquireSlot can wait for a concurrency slot to free up
+// and still return HTTP 200 status="timeout" without client transport timeout.
+const askWaitTimeoutBuffer = 120 * time.Second
+
 func runAskCmd(cmd *cobra.Command, rt *cliRuntime, opts *askCmdOpts) error {
 	const hint = "ello ask [--item <item_id>] --question '<question>' [--option '<A>' --option '<B>'] [--multi] [--recommended '<A|1>'] [--wait] [--timeout 300] [--cancel-on-timeout] --json"
 	timeoutChanged := cmd.Flags().Changed("timeout")
@@ -562,7 +567,7 @@ func runAskCmd(cmd *cobra.Command, rt *cliRuntime, opts *askCmdOpts) error {
 			waitCap = opts.timeoutSeconds
 		}
 		req.TimeoutSeconds = waitCap
-		client = client.WithTimeout(time.Duration(waitCap*float64(time.Second)) + waitTimeoutBuffer)
+		client = client.WithTimeout(time.Duration(waitCap*float64(time.Second)) + askWaitTimeoutBuffer)
 	} else if timeoutChanged {
 		req.TimeoutSeconds = opts.timeoutSeconds
 	}

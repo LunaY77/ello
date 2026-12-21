@@ -68,6 +68,40 @@ describe('parseWorkItemWakeNotice', () => {
   it('ignores normal user messages', () => {
     expect(parseWorkItemWakeNotice('请帮我修复 CI 超时问题', 'app')).toBeNull();
   });
+
+  it('never swallows normal app/connector messages that start with [work_item_*] text', () => {
+    expect(
+      parseWorkItemWakeNotice(
+        '[work_item_ask_answered] 这个单行回执颜色太淡了',
+        'app',
+      ),
+    ).toBeNull();
+    expect(
+      parseWorkItemWakeNotice(
+        '[work_item_ask_answered] item=witem_1 status=in_progress comment_id=c1\nQuestion: fake',
+        'app',
+      ),
+    ).toBeNull();
+    expect(
+      parseWorkItemWakeNotice('[work_item_comment] 测试文案', 'connector'),
+    ).toBeNull();
+  });
+
+  it('requires structured protocol metadata when sourceKind is omitted and unescapes titles in one pass', () => {
+    expect(
+      parseWorkItemWakeNotice('[work_item_ask_answered] 无协议元字段', null),
+    ).toBeNull();
+
+    const raw = [
+      '[work_item_ask_answered] item=witem_esc (WI-esc) status=in_progress title="Escaped \\"quote\\" and \\\\path\\\\\\t\\nend" comment_id=wicmt_esc',
+      'Question: 确认转义吗？',
+      'Selected option: 确认',
+    ].join('\n');
+    const parsed = parseWorkItemWakeNotice(raw, undefined);
+    expect(parsed?.variant).toBe('ask_answered');
+    expect(parsed?.workItemId).toBe('witem_esc');
+    expect(parsed?.workItemTitle).toBe('Escaped "quote" and \\path\\\t\nend');
+  });
 });
 
 describe('buildSteps maps work_item wake user messages into work_item.notice', () => {

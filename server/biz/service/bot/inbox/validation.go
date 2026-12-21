@@ -364,7 +364,7 @@ func validateChoicePayload(raw json.RawMessage) (json.RawMessage, error) {
 	if p.Options == nil {
 		p.Options = []ChoiceOption{}
 	}
-	if p.MultiSelect && len(p.Options) == 0 {
+	if p.MultiSelect && len(p.Options) < 2 {
 		return nil, errno.InboxInvalidPayload.WithMessage("multi_select choice payload requires at least 2 options.")
 	}
 	seen := make(map[string]struct{}, len(p.Options))

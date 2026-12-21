@@ -223,25 +223,44 @@ func TestInternalAskAutoCreatesWorkItemOpenEndedAndWakesFromCommentAnswer(t *tes
 	}
 }
 
-type blockingSlotReleaser struct {
-	released   atomic.Int32
-	reacquired atomic.Int32
-	canceled   atomic.Int32
+type controlledSlotReleaser struct {
+	released      atomic.Int32
+	reacquired    atomic.Int32
+	reacqCanceled atomic.Int32
+	onRelease     func(inboxItemID string)
+	onReacquire   func(ctx context.Context, inboxItemID string) error
 }
 
-func (s *blockingSlotReleaser) ReleaseSlot(_ context.Context, _ workitem.InternalCallerScope, _ string) error {
+func (s *controlledSlotReleaser) ReleaseSlot(_ context.Context, _ workitem.InternalCallerScope, inboxItemID string) error {
 	s.released.Add(1)
+	if s.onRelease != nil {
+		s.onRelease(inboxItemID)
+	}
 	return nil
 }
 
-func (s *blockingSlotReleaser) ReacquireSlot(ctx context.Context, _ workitem.InternalCallerScope, _ string) error {
+func (s *controlledSlotReleaser) ReacquireSlot(ctx context.Context, _ workitem.InternalCallerScope, inboxItemID string) error {
 	s.reacquired.Add(1)
-	<-ctx.Done()
-	s.canceled.Add(1)
-	return ctx.Err()
+	if s.onReacquire != nil {
+		err := s.onReacquire(ctx, inboxItemID)
+		if ctx.Err() != nil {
+			s.reacqCanceled.Add(1)
+		}
+		return err
+	}
+	return nil
 }
 
-func TestInternalAskMultiSelectWaitTimeoutSaturatedSlotsAndCancelOnTimeout(t *testing.T) {
+type askTestWakeRecorder struct {
+	ch chan workitem.CommentWakeRequest
+}
+
+func (w *askTestWakeRecorder) WakeSession(_ context.Context, req workitem.CommentWakeRequest) error {
+	w.ch <- req
+	return nil
+}
+
+func TestInternalAskMultiSelectShortWaitSkipsSlotChurnAndCancelOnTimeout(t *testing.T) {
 	middleware.RegisterGoPoolPanicHandler(nil)
 
 	bundle, err := botsvc.OpenSQLiteBundle(context.Background(), botsvc.SQLiteBundleConfig{
@@ -269,7 +288,7 @@ func TestInternalAskMultiSelectWaitTimeoutSaturatedSlotsAndCancelOnTimeout(t *te
 		},
 	}
 
-	slots := &blockingSlotReleaser{}
+	slots := &controlledSlotReleaser{}
 	bh := bridgehandler.NewHandler(
 		nil,
 		bundle.Memory,
@@ -277,7 +296,6 @@ func TestInternalAskMultiSelectWaitTimeoutSaturatedSlotsAndCancelOnTimeout(t *te
 		bundle.Inbox,
 		bundle.Waiters,
 		bridgehandler.WithSlotReleaser(slots),
-		bridgehandler.WithSlotReacquireTimeout(120*time.Millisecond),
 	)
 	botH := bothandler.NewHandler(bundle.Bots, bundle.Folders, bundle.Memory, bundle.Items, bundle.Inbox, bundle.Waiters)
 
@@ -360,22 +378,16 @@ func TestInternalAskMultiSelectWaitTimeoutSaturatedSlotsAndCancelOnTimeout(t *te
 		t.Fatalf("expected normalized [opt_1 opt_3], got %+v", resolved.Resolution.SelectedOptionIDs)
 	}
 
-	// 4. --wait with short timeout under saturated slots (ReacquireSlot blocks until ctx cancel)
-	// returns HTTP 200 status="timeout" promptly without blocking past waitTimeoutBuffer,
-	// leaving the ask card pending when cancel_on_timeout is false.
-	start := time.Now()
+	// 4. Short wait (<5s) skips ReleaseSlot to avoid unnecessary slot churn and
+	// returns HTTP 200 status="timeout" cleanly, keeping the card pending by default.
 	toResp, toBody := doReq(t, http.MethodPost, bridgeBase+"/internal/v1/ask", "run-tok-multi", nil, map[string]any{
 		"question":        "Will stay open on timeout?",
 		"options":         []string{"Keep", "Drop"},
 		"wait":            true,
 		"timeout_seconds": 0.15,
 	})
-	elapsed := time.Since(start)
 	if toResp.StatusCode != http.StatusOK {
 		t.Fatalf("timeout ask (default keep) = %d (%s)", toResp.StatusCode, string(toBody))
-	}
-	if elapsed > 3*time.Second {
-		t.Fatalf("saturated slot ReacquireSlot stalled timeout ask response for %v", elapsed)
 	}
 	var toOut struct {
 		OK          bool   `json:"ok"`
@@ -388,9 +400,9 @@ func TestInternalAskMultiSelectWaitTimeoutSaturatedSlotsAndCancelOnTimeout(t *te
 	if err := json.Unmarshal(toBody, &toOut); err != nil || !toOut.OK || toOut.Status != "timeout" || toOut.Cancelled || toOut.InboxItemID == "" || toOut.WorkItemID == "" || toOut.CommentID == "" {
 		t.Fatalf("unexpected default timeout output: %+v err=%v (%s)", toOut, err, string(toBody))
 	}
-	if slots.released.Load() < 1 || slots.reacquired.Load() < 1 || slots.canceled.Load() < 1 {
-		t.Fatalf("expected bounded ReacquireSlot cancel under saturation, got rel=%d reacq=%d cancel=%d",
-			slots.released.Load(), slots.reacquired.Load(), slots.canceled.Load())
+	if slots.released.Load() != 0 || slots.reacquired.Load() != 0 {
+		t.Fatalf("expected short wait (<5s) to skip ReleaseSlot/ReacquireSlot, got rel=%d reacq=%d",
+			slots.released.Load(), slots.reacquired.Load())
 	}
 	// Card must remain pending / work item remains needs_you.
 	keptWIResp, keptWIBody := doReq(t, http.MethodGet, pubBase+"/v1/items/"+toOut.WorkItemID, "admin-tok", nil, nil)
@@ -426,5 +438,158 @@ func TestInternalAskMultiSelectWaitTimeoutSaturatedSlotsAndCancelOnTimeout(t *te
 	inbResp, inbBody := doReq(t, http.MethodGet, pubBase+"/v1/inbox/"+cancelOut.InboxItemID, "admin-tok", nil, nil)
 	if inbResp.StatusCode != http.StatusOK || !strings.Contains(string(inbBody), `"state":"ignored"`) {
 		t.Fatalf("expected inbox card to be ignored after cancel_on_timeout, got %d (%s)", inbResp.StatusCode, string(inbBody))
+	}
+}
+
+// TestInternalAskTimeoutConcurrentResolveZeroLostAnswer proves that once
+// waitCtx expires (even while ReacquireSlot is still waiting for a concurrency
+// slot), the inline waiter has already been unregistered atomically under
+// AskWaiterRegistry.mu so a human answer arriving during ReacquireSlot receives
+// resumed_via="durable_resume" and wakes the session instead of being swallowed
+// into an unread channel.
+func TestInternalAskTimeoutConcurrentResolveZeroLostAnswer(t *testing.T) {
+	middleware.RegisterGoPoolPanicHandler(nil)
+
+	bundle, err := botsvc.OpenSQLiteBundle(context.Background(), botsvc.SQLiteBundleConfig{
+		DBPath:  ":memory:",
+		HomeDir: filepath.Join(t.TempDir(), "home"),
+	})
+	if err != nil {
+		t.Fatalf("OpenSQLiteBundle: %v", err)
+	}
+	defer func() { _ = bundle.Close() }()
+
+	wakeRec := &askTestWakeRecorder{ch: make(chan workitem.CommentWakeRequest, 4)}
+	bundle.Items.SetCommentWakePort(wakeRec)
+
+	botA, err := bundle.Bots.Create(context.Background(), botsvc.CreateBotInput{Name: "ask_race_bot", Role: "Race"})
+	if err != nil {
+		t.Fatalf("Create botA: %v", err)
+	}
+	seedTestRun(t, bundle, "run_ask_race", *botA.HomeSessionID, botA.ID)
+
+	verifier := mapRunVerifier{
+		scopes: map[string]*workitem.InternalCallerScope{
+			"run-tok-race-zero-loss": {
+				RunID:     "run_ask_race",
+				SessionID: *botA.HomeSessionID,
+				BotID:     botA.ID,
+			},
+		},
+	}
+
+	enteredReacquire := make(chan string, 1)
+	unblockReacquire := make(chan struct{})
+	slots := &controlledSlotReleaser{
+		onReacquire: func(ctx context.Context, inboxItemID string) error {
+			enteredReacquire <- inboxItemID
+			select {
+			case <-unblockReacquire:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		},
+	}
+
+	bh := bridgehandler.NewHandler(
+		nil,
+		bundle.Memory,
+		bundle.Items,
+		bundle.Inbox,
+		bundle.Waiters,
+		bridgehandler.WithSlotReleaser(slots),
+	)
+	botH := bothandler.NewHandler(bundle.Bots, bundle.Folders, bundle.Memory, bundle.Items, bundle.Inbox, bundle.Waiters)
+
+	bridgeBase, stopBridge := startHertz(t, func(h *server.Hertz) {
+		bridgerouter.RegisterProtected(h, bh, bridgerouter.MiddlewareConfig{
+			RunTokens:   verifier,
+			Idempotency: middleware.NewMemoryIdempotencyStore(),
+		})
+	})
+	defer stopBridge()
+
+	pubBase, stopPub := startHertz(t, func(h *server.Hertz) {
+		botrouter.RegisterWithMiddleware(
+			h,
+			botH,
+			nil,
+			middleware.Auth(staticAdminVerifier{token: "admin-tok"}),
+			middleware.RequireRole(middleware.RoleLocalAdmin, middleware.RoleUIClient),
+			middleware.Idempotency(middleware.NewMemoryIdempotencyStore()),
+		)
+	})
+	defer stopPub()
+
+	type askOutcome struct {
+		status int
+		body   []byte
+	}
+	askDone := make(chan askOutcome, 1)
+	go func() {
+		// Use timeout_seconds=5 (at threshold) so ReleaseSlot/ReacquireSlot engage,
+		// and trigger a real waitCtx timeout while ReacquireSlot blocks.
+		r, b := doReq(t, http.MethodPost, bridgeBase+"/internal/v1/ask", "run-tok-race-zero-loss", nil, map[string]any{
+			"question":        "Race between timeout and human answer?",
+			"options":         []string{"Proceed", "Hold"},
+			"wait":            true,
+			"timeout_seconds": 5,
+		})
+		askDone <- askOutcome{status: r.StatusCode, body: b}
+	}()
+
+	var inboxItemID string
+	select {
+	case inboxItemID = <-enteredReacquire:
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for ask --wait to time out and enter ReacquireSlot")
+	}
+
+	// While ask_offer.go is blocked inside ReacquireSlot after waitCtx expired,
+	// resolve the ask as a human user. Because cancelWaiter() ran BEFORE
+	// ReacquireSlot, Notify MUST return false so ResolveChoiceInbox wakes the
+	// session via durable_resume instead of swallowing the answer.
+	resResp, resBody := doReq(t, http.MethodPost, pubBase+"/v1/inbox/"+inboxItemID+"/resolve", "admin-tok", nil, map[string]any{
+		"kind":                "choice",
+		"decision":            "selected",
+		"selected_option_ids": []string{"opt_1"},
+	})
+	if resResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /v1/inbox/%s/resolve = %d (%s)", inboxItemID, resResp.StatusCode, string(resBody))
+	}
+	var resParsed struct {
+		ResumedVia string `json:"resumed_via"`
+	}
+	if err := json.Unmarshal(resBody, &resParsed); err != nil || resParsed.ResumedVia != "durable_resume" {
+		t.Fatalf("expected resumed_via=durable_resume when answering during post-timeout ReacquireSlot, got %+v err=%v (%s)",
+			resParsed, err, string(resBody))
+	}
+
+	select {
+	case wake := <-wakeRec.ch:
+		if wake.SourceKind != "work_item_ask_answered" || !strings.Contains(wake.Text, "Selected option: Proceed") {
+			t.Fatalf("unexpected durable wake payload: %+v", wake)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("expected durable_resume wake after concurrent answer during post-timeout ReacquireSlot")
+	}
+
+	// Verify ask HTTP request is still waiting for full ReacquireSlot before returning.
+	select {
+	case premature := <-askDone:
+		t.Fatalf("ask returned prematurely before ReacquireSlot finished: status=%d body=%s", premature.status, string(premature.body))
+	default:
+	}
+
+	// Allow ReacquireSlot to complete -> CLI receives clean HTTP 200 status="timeout".
+	close(unblockReacquire)
+	select {
+	case got := <-askDone:
+		if got.status != http.StatusOK || !strings.Contains(string(got.body), `"status":"timeout"`) {
+			t.Fatalf("expected HTTP 200 status=timeout after ReacquireSlot completes, got %d (%s)", got.status, string(got.body))
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for ask HTTP response after unblocking ReacquireSlot")
 	}
 }

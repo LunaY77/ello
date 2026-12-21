@@ -21,8 +21,13 @@ export interface ParsedWorkItemWakeNotice {
 const ASK_ANSWERED_HEADER_RE = /^\[work_item_ask_answered\]\s*(.*)$/i;
 const WORK_ITEM_COMMENT_HEADER_RE = /^\[work_item_comment\]\s*(.*)$/i;
 const ITEM_ID_RE = /(?:^|\s)item=([^\s(]+)/i;
+const STATUS_RE = /(?:^|\s)status=([^\s]+)/i;
 const COMMENT_ID_RE = /(?:^|\s)comment_id=([^\s]+)/i;
 const QUOTED_TITLE_RE = /(?:^|\s)title="((?:[^"\\]|\\.)*)"/;
+const WORK_ITEM_SOURCE_KINDS = new Set([
+  'work_item_ask_answered',
+  'work_item_comment',
+]);
 const USER_COMMENT_LEAD_RE =
   /^User comment on work item\s+\S+(?:\s+\(".*"\))?:\s*$/i;
 const ATTACHMENT_ONLY_LEAD_RE =
@@ -32,7 +37,25 @@ const DOWNLOAD_SECTION_RE = /^Download\/inspect via:/i;
 const EARLIER_NOTES_SECTION_RE = /^Earlier user notes on this work item:/i;
 
 function unescapeHeaderTitle(raw: string): string {
-  return raw.replace(/\\"/g, '"').replace(/\\\\/g, '\\').trim();
+  return raw
+    .replace(/\\(["\\nt])/g, (_match, ch: string) => {
+      switch (ch) {
+        case 'n':
+          return '\n';
+        case 't':
+          return '\t';
+        default:
+          return ch;
+      }
+    })
+    .trim();
+}
+
+function hasStructuredHeaderMeta(headerRest: string): boolean {
+  return (
+    ITEM_ID_RE.test(headerRest) &&
+    (COMMENT_ID_RE.test(headerRest) || STATUS_RE.test(headerRest))
+  );
 }
 
 function parseHeaderMeta(headerRest: string): {
@@ -200,7 +223,11 @@ function parseWorkItemCommentBody(bodyLines: readonly string[]): {
 
 /**
  * 识别并解析工作项答复或工作项评论唤醒消息；非此类消息返回 `null`。
- * 同时支持按 `source_kind` 判定以及按历史报文头 `[work_item_ask_answered]` / `[work_item_comment]` 兜底。
+ * - 严格按 `sourceKind` 白名单守卫：当 `sourceKind` 显式存在且不属于
+ *   `work_item_ask_answered` / `work_item_comment`（例如普通聊天 `'app'`）时直接返回 `null`，
+ *   绝不误吞用户在输入框手打的 `[work_item_*]` 文本；
+ * - 仅当 `sourceKind` 缺省/为空或为工作项来源时启用报文头解析，且缺省 `sourceKind` 兜底必须
+ *   匹配完整的结构化协议头（含 `item=` 与 `comment_id=` 或 `status=`）。
  */
 export function parseWorkItemWakeNotice(
   text: string,
@@ -209,13 +236,22 @@ export function parseWorkItemWakeNotice(
   const trimmed = text.trim();
   if (!trimmed) return null;
 
+  const normalizedSource = sourceKind?.trim() || '';
+  if (normalizedSource && !WORK_ITEM_SOURCE_KINDS.has(normalizedSource)) {
+    return null;
+  }
+
   const lines = trimmed.split('\n');
   const firstLine = lines[0]?.trim() ?? '';
 
   const askHeader = ASK_ANSWERED_HEADER_RE.exec(firstLine);
-  if (askHeader || sourceKind === 'work_item_ask_answered') {
+  const askHeaderRest = askHeader?.[1] ?? '';
+  const askHeaderValid =
+    askHeader !== null &&
+    (normalizedSource !== '' || hasStructuredHeaderMeta(askHeaderRest));
+  if (askHeaderValid || normalizedSource === 'work_item_ask_answered') {
     const meta = askHeader
-      ? parseHeaderMeta(askHeader[1] ?? '')
+      ? parseHeaderMeta(askHeaderRest)
       : { workItemId: null, workItemTitle: null, commentId: null };
     const bodyLines = askHeader ? lines.slice(1) : lines;
     const { question, answerSummary, attachments } = parseAskAnsweredBody(
@@ -235,9 +271,13 @@ export function parseWorkItemWakeNotice(
   }
 
   const commentHeader = WORK_ITEM_COMMENT_HEADER_RE.exec(firstLine);
-  if (commentHeader || sourceKind === 'work_item_comment') {
+  const commentHeaderRest = commentHeader?.[1] ?? '';
+  const commentHeaderValid =
+    commentHeader !== null &&
+    (normalizedSource !== '' || hasStructuredHeaderMeta(commentHeaderRest));
+  if (commentHeaderValid || normalizedSource === 'work_item_comment') {
     const meta = commentHeader
-      ? parseHeaderMeta(commentHeader[1] ?? '')
+      ? parseHeaderMeta(commentHeaderRest)
       : { workItemId: null, workItemTitle: null, commentId: null };
     const bodyLines = commentHeader ? lines.slice(1) : lines;
     const { commentBody, attachments } = parseWorkItemCommentBody(bodyLines);
