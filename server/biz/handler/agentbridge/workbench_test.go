@@ -136,14 +136,82 @@ func TestWorkbenchTerminalReadWaitKillAndStageRoutes(t *testing.T) {
 		TerminalID    string `json:"terminal_id"`
 		Exited        bool   `json:"exited"`
 		ExitCode      *int   `json:"exit_code"`
+		CommandOK     *bool  `json:"command_ok"`
 		TailOutput    string `json:"tail_output"`
 		LeaseReleased bool   `json:"lease_released"`
+		AckStatus     string `json:"ack_status"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &runResp); err != nil {
 		t.Fatalf("decode runResp: %v (%s)", err, rec.Body.String())
 	}
-	if !runResp.OK || !runResp.Exited || runResp.ExitCode == nil || *runResp.ExitCode != 0 || !strings.Contains(runResp.TailOutput, "L3") {
+	if !runResp.OK || !runResp.Exited || runResp.ExitCode == nil || *runResp.ExitCode != 0 ||
+		runResp.CommandOK == nil || !*runResp.CommandOK ||
+		runResp.AckStatus != "headless_ready" ||
+		!strings.Contains(runResp.TailOutput, "L3") {
 		t.Fatalf("unexpected wait_exit runResp: %+v", runResp)
+	}
+
+	// 1b. Non-zero wait_exit returns ok=true, exit_code!=0, command_ok=false.
+	failCmd := "printf 'FAIL_LINE\\n'; exit 7"
+	if runtime.GOOS == "windows" {
+		failCmd = "Write-Output 'FAIL_LINE'; exit 7"
+	}
+	recFail := doReq(http.MethodPost, "/internal/v1/workbench/terminal/run", map[string]any{
+		"cmd":        failCmd,
+		"name":       "oneshot-fail",
+		"wait_exit":  true,
+		"tail_lines": 10,
+	})
+	if recFail.Code != http.StatusOK {
+		t.Fatalf("terminal/run non-zero wait_exit = %d %s", recFail.Code, recFail.Body.String())
+	}
+	var failResp struct {
+		OK        bool   `json:"ok"`
+		Exited    bool   `json:"exited"`
+		ExitCode  *int   `json:"exit_code"`
+		CommandOK *bool  `json:"command_ok"`
+		AckStatus string `json:"ack_status"`
+	}
+	if err := json.Unmarshal(recFail.Body.Bytes(), &failResp); err != nil {
+		t.Fatalf("decode failResp: %v (%s)", err, recFail.Body.String())
+	}
+	if !failResp.OK || !failResp.Exited || failResp.ExitCode == nil || *failResp.ExitCode == 0 ||
+		failResp.CommandOK == nil || *failResp.CommandOK || failResp.AckStatus != "headless_ready" {
+		t.Fatalf("expected command_ok=false and headless_ready on non-zero exit, got %+v (body=%s)", failResp, recFail.Body.String())
+	}
+
+	// 1c. GET /internal/v1/workbench/list hides exited terminals by default, shows them with ?include_exited=true,
+	//     and POST /internal/v1/workbench/cleanup prunes exited terminal records.
+	recListDefault := doReq(http.MethodGet, "/internal/v1/workbench/list", nil)
+	if recListDefault.Code != http.StatusOK {
+		t.Fatalf("workbench/list default = %d %s", recListDefault.Code, recListDefault.Body.String())
+	}
+	var listDefault struct {
+		OK                bool  `json:"ok"`
+		Terminals         []any `json:"terminals"`
+		ExitedHiddenCount int   `json:"exited_hidden_count"`
+	}
+	if err := json.Unmarshal(recListDefault.Body.Bytes(), &listDefault); err != nil {
+		t.Fatalf("decode listDefault: %v (%s)", err, recListDefault.Body.String())
+	}
+	if !listDefault.OK || len(listDefault.Terminals) != 0 || listDefault.ExitedHiddenCount < 2 {
+		t.Fatalf("expected default list to hide >=2 exited terminals, got %+v", listDefault)
+	}
+
+	recListAll := doReq(http.MethodGet, "/internal/v1/workbench/list?include_exited=true", nil)
+	if recListAll.Code != http.StatusOK {
+		t.Fatalf("workbench/list?include_exited=true = %d %s", recListAll.Code, recListAll.Body.String())
+	}
+	var listAll struct {
+		OK                bool  `json:"ok"`
+		Terminals         []any `json:"terminals"`
+		ExitedHiddenCount int   `json:"exited_hidden_count"`
+	}
+	if err := json.Unmarshal(recListAll.Body.Bytes(), &listAll); err != nil {
+		t.Fatalf("decode listAll: %v (%s)", err, recListAll.Body.String())
+	}
+	if !listAll.OK || len(listAll.Terminals) < 2 || listAll.ExitedHiddenCount != 0 {
+		t.Fatalf("expected include_exited=true to reveal >=2 exited terminals, got %+v", listAll)
 	}
 
 	// 2. terminal/read with lines=2 clips tail and reports truncated=true.
@@ -251,7 +319,19 @@ func TestWorkbenchTerminalReadWaitKillAndStageRoutes(t *testing.T) {
 	if !stageNoOpen.OK || !stageNoOpen.NoOpen || stageNoOpen.BrowserTabID != nil || opener.calls != 0 {
 		t.Fatalf("stage no_open unexpectedly opened browser: resp=%+v calls=%d", stageNoOpen, opener.calls)
 	}
-	_ = doReq(http.MethodPost, "/internal/v1/workbench/cleanup", map[string]any{"lease_id": stageNoOpen.LeaseID})
+	recClean1 := doReq(http.MethodPost, "/internal/v1/workbench/cleanup", map[string]any{"lease_id": stageNoOpen.LeaseID})
+	if recClean1.Code != http.StatusOK {
+		t.Fatalf("cleanup stageNoOpen = %d %s", recClean1.Code, recClean1.Body.String())
+	}
+	var cleanResp1 struct {
+		OK     bool `json:"ok"`
+		Report struct {
+			PrunedExitedTerminals int `json:"pruned_exited_terminals"`
+		} `json:"report"`
+	}
+	if err := json.Unmarshal(recClean1.Body.Bytes(), &cleanResp1); err != nil || !cleanResp1.OK || cleanResp1.Report.PrunedExitedTerminals < 3 {
+		t.Fatalf("expected first cleanup to prune >=3 exited terminals, got %+v (body=%s)", cleanResp1, recClean1.Body.String())
+	}
 
 	rec = doReq(http.MethodPost, "/internal/v1/workbench/stage", map[string]any{
 		"cmd":  longCmd,
@@ -289,7 +369,32 @@ func TestWorkbenchTerminalReadWaitKillAndStageRoutes(t *testing.T) {
 	if open2.BrowserTabID == nil || *open2.BrowserTabID != "btab_stub_1" || !open2.Reused {
 		t.Fatalf("expected reused btab_stub_1 on second open, got %+v", open2)
 	}
-	_ = doReq(http.MethodPost, "/internal/v1/workbench/cleanup", map[string]any{"all_owned": true})
+	recClean := doReq(http.MethodPost, "/internal/v1/workbench/cleanup", map[string]any{"all_owned": true})
+	if recClean.Code != http.StatusOK {
+		t.Fatalf("final cleanup = %d %s", recClean.Code, recClean.Body.String())
+	}
+	var cleanResp struct {
+		OK     bool `json:"ok"`
+		Report struct {
+			PrunedExitedTerminals int `json:"pruned_exited_terminals"`
+		} `json:"report"`
+	}
+	if err := json.Unmarshal(recClean.Body.Bytes(), &cleanResp); err != nil {
+		t.Fatalf("decode cleanResp: %v (%s)", err, recClean.Body.String())
+	}
+	if !cleanResp.OK || cleanResp.Report.PrunedExitedTerminals < 1 {
+		t.Fatalf("expected cleanup to prune >=1 exited terminal, got %+v (body=%s)", cleanResp, recClean.Body.String())
+	}
+	recListAfterClean := doReq(http.MethodGet, "/internal/v1/workbench/list?include_exited=true", nil)
+	if recListAfterClean.Code != http.StatusOK {
+		t.Fatalf("list after cleanup = %d %s", recListAfterClean.Code, recListAfterClean.Body.String())
+	}
+	var listAfterClean struct {
+		Terminals []any `json:"terminals"`
+	}
+	if err := json.Unmarshal(recListAfterClean.Body.Bytes(), &listAfterClean); err != nil || len(listAfterClean.Terminals) != 0 {
+		t.Fatalf("expected 0 terminals after cleanup prune, got %s", recListAfterClean.Body.String())
+	}
 }
 
 type staticRunTokenVerifier struct {

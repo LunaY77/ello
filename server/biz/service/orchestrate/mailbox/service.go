@@ -184,8 +184,14 @@ func (s *Service) Send(ctx context.Context, in MailSendInput) (*MailSendResult, 
 	if kind == "" {
 		kind = BotMessageKindStatus
 	}
-	if !isValidBotMessageKind(kind) {
-		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid message kind %q.", kind))
+	if !isValidMailSendKind(kind) {
+		return nil, errno.ValidationError.WithMessage(
+			fmt.Sprintf("Invalid message kind %q (allowed: status|broadcast|handoff|task|question).", kind),
+		).WithDetails(map[string]string{
+			"field":      "kind",
+			"kind":       string(kind),
+			"usage_hint": MailSendUsageHint,
+		})
 	}
 	mergedPayload, err := mergeBodyPayload(in.Payload, "body", in.Body, true)
 	if err != nil {
@@ -201,12 +207,17 @@ func (s *Service) Send(ctx context.Context, in MailSendInput) (*MailSendResult, 
 		return nil, err
 	}
 	swarmCreated := boundSwarm == "" && explicitSwarm == nil
+	// When delegating work via handoff/task without pinning an explicit target
+	// session ID, allocate a dedicated delegation session so busy peer sessions
+	// never stall incoming handoffs behind long-running turns.
+	dedicatedSession := (kind == BotMessageKindHandoff || kind == BotMessageKindTask) &&
+		!strings.HasPrefix(strings.TrimSpace(in.To), constants.PrefixSession)
 	target, err := s.router.Resolve(ctx, routing.ResolvePeerOptions{
 		SwarmID:               resolvedSwarm,
 		Target:                in.To,
 		CallerSessionID:       in.FromSessionID,
 		WorktreeID:            ports.CleanOptionalText(in.WorktreeID),
-		DedicatedSession:      false,
+		DedicatedSession:      dedicatedSession,
 		NoCreateSession:       kind == BotMessageKindStatus,
 		InheritCallerWorktree: true,
 	})
@@ -417,14 +428,16 @@ func (s *Service) Ask(ctx context.Context, in MailAskInput) (*MailAskResult, err
 	var (
 		waiter         *peerWaiter
 		deadlockBroken bool
+		waiterClosed   bool
 	)
 	if in.Wait {
-		w, broken, regErr := s.waitMu.register(preMsgID, resolvedSwarm, in.FromSessionID, target.SessionID, ports.CleanOptionalText(in.CallerRunID), s.maxPendingWaiters)
+		w, broken, closed, regErr := s.waitMu.register(preMsgID, resolvedSwarm, in.FromSessionID, target.SessionID, ports.CleanOptionalText(in.CallerRunID), s.maxPendingWaiters)
 		if regErr != nil {
 			return nil, regErr
 		}
 		waiter = w
 		deadlockBroken = broken
+		waiterClosed = closed
 		if waiter != nil {
 			defer s.waitMu.unregister(preMsgID, in.FromSessionID, target.SessionID)
 		}
@@ -449,7 +462,7 @@ func (s *Service) Ask(ctx context.Context, in MailAskInput) (*MailAskResult, err
 	if err != nil {
 		return nil, err
 	}
-	_, _, _, questionRow = s.deliverViaScheduler(ctx, questionRow)
+	_, wokeRID, _, questionRow := s.deliverViaScheduler(ctx, questionRow)
 	s.emitMailActivity(ctx, in.FromSessionID, ports.CleanOptionalText(in.CallerRunID), sessjournal.SessionActivityEvent{
 		ActivityID:   "mail:" + questionRow.ID,
 		Domain:       sessjournal.ActivityDomainMail,
@@ -462,13 +475,22 @@ func (s *Service) Ask(ctx context.Context, in MailAskInput) (*MailAskResult, err
 		TargetID:     target.SessionID,
 	})
 
+	if waiterClosed {
+		res := &MailAskResult{
+			Message:  rowToBotMessageView(questionRow, s.redactor),
+			Status:   MailAskCancelled,
+			WakeMode: MailWakeNone,
+		}
+		s.attachTargetDiagnostics(ctx, res, target.SessionID, wokeRID, questionRow.ID)
+		return res, nil
+	}
 	if deadlockBroken {
 		res := &MailAskResult{
 			Message:  rowToBotMessageView(questionRow, s.redactor),
 			Status:   MailAskPending,
 			WakeMode: MailWakeColdFallback,
 		}
-		s.attachTargetDiagnostics(ctx, res, target.SessionID)
+		s.attachTargetDiagnostics(ctx, res, target.SessionID, wokeRID, questionRow.ID)
 		return res, nil
 	}
 	if !in.Wait || waiter == nil {
@@ -477,7 +499,7 @@ func (s *Service) Ask(ctx context.Context, in MailAskInput) (*MailAskResult, err
 			Status:   MailAskPending,
 			WakeMode: MailWakeNone,
 		}
-		s.attachTargetDiagnostics(ctx, res, target.SessionID)
+		s.attachTargetDiagnostics(ctx, res, target.SessionID, wokeRID, questionRow.ID)
 		return res, nil
 	}
 	res, err := s.awaitHotReply(ctx, questionRow, waiter, in.Timeout)
@@ -486,12 +508,18 @@ func (s *Service) Ask(ctx context.Context, in MailAskInput) (*MailAskResult, err
 	}
 	if res != nil && res.Status != MailAskReplied {
 		// Use WithoutCancel so cancelled Ask calls still collect SQLite target diagnostics.
-		s.attachTargetDiagnostics(context.WithoutCancel(ctx), res, target.SessionID)
+		s.attachTargetDiagnostics(context.WithoutCancel(ctx), res, target.SessionID, wokeRID, questionRow.ID)
 	}
 	return res, nil
 }
 
-func (s *Service) attachTargetDiagnostics(ctx context.Context, res *MailAskResult, targetSessionID string) {
+func (s *Service) attachTargetDiagnostics(
+	ctx context.Context,
+	res *MailAskResult,
+	targetSessionID string,
+	wokeRunID *string,
+	questionMsgID string,
+) {
 	if res == nil || strings.TrimSpace(targetSessionID) == "" {
 		return
 	}
@@ -502,6 +530,36 @@ func (s *Service) attachTargetDiagnostics(ctx context.Context, res *MailAskResul
 	res.TargetPendingApprovalCount = diag.PendingApprovalCount
 	res.TargetPendingApprovals = diag.PendingApprovals
 	res.TargetLastActivityAt = diag.LastActivityAt
+
+	if res.Status == MailAskTimeout {
+		if hint := s.buildAskTimeoutUsageHint(ctx, targetSessionID, wokeRunID, questionMsgID, diag.State); hint != "" {
+			res.UsageHint = &hint
+		}
+	}
+}
+
+func (s *Service) buildAskTimeoutUsageHint(
+	ctx context.Context,
+	targetSessionID string,
+	wokeRunID *string,
+	questionMsgID string,
+	targetState string,
+) string {
+	if wokeRunID != nil && strings.TrimSpace(*wokeRunID) != "" {
+		if status, finished := s.lookupTerminalRunStatus(ctx, strings.TrimSpace(*wokeRunID)); finished {
+			return fmt.Sprintf(
+				"Target session %s finished its woken run %s (status=%s) without calling 'ello mail reply --to-msg %s --body \"...\"'. Check its session or send a follow-up asking it to reply with --to-msg %s.",
+				targetSessionID, strings.TrimSpace(*wokeRunID), status, questionMsgID, questionMsgID,
+			)
+		}
+	}
+	if targetState == "idle" {
+		return fmt.Sprintf(
+			"Target session %s is idle and ended its turn without calling 'ello mail reply --to-msg %s --body \"...\"'. Check its session or ask it to reply with --to-msg %s.",
+			targetSessionID, questionMsgID, questionMsgID,
+		)
+	}
+	return ""
 }
 
 // Reply persists a reply to an existing question/handoff/task message, marks
@@ -665,7 +723,9 @@ func (s *Service) ListMessages(ctx context.Context, in ListSwarmMessagesInput) (
 	}
 	if in.Kind != nil && *in.Kind != "" {
 		if !isValidBotMessageKind(*in.Kind) {
-			return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid message kind %q.", *in.Kind))
+			return nil, errno.ValidationError.WithMessage(
+				fmt.Sprintf("Invalid message kind %q (allowed: status|broadcast|handoff|task|question|reply).", *in.Kind),
+			)
 		}
 		q = q.Where(s.db.ReaderQuery.BotMessage.Kind.Eq(string(*in.Kind)))
 	}
@@ -792,19 +852,19 @@ func (w *mailboxWaitState) register(
 	questionMsgID, swarmID, fromSID, targetSID string,
 	callerRunID *string,
 	maxPending int,
-) (*peerWaiter, bool, error) {
+) (pw *peerWaiter, deadlockBroken bool, closed bool, err error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.closed {
-		return nil, true, nil
+		return nil, false, true, nil
 	}
 	if w.wouldCreateCycleLocked(fromSID, targetSID) {
-		return nil, true, nil
+		return nil, true, false, nil
 	}
 	if len(w.waiters) >= maxPending {
-		return nil, false, errno.ServiceUnavailable.WithMessage("Mailbox hot waiter capacity reached.")
+		return nil, false, false, errno.ServiceUnavailable.WithMessage("Mailbox hot waiter capacity reached.")
 	}
-	pw := &peerWaiter{
+	pw = &peerWaiter{
 		questionMsgID:   questionMsgID,
 		swarmID:         swarmID,
 		callerSessionID: fromSID,
@@ -818,7 +878,7 @@ func (w *mailboxWaitState) register(
 		w.waitingEdges[fromSID] = edges
 	}
 	edges[targetSID]++
-	return pw, false, nil
+	return pw, false, false, nil
 }
 
 func (w *mailboxWaitState) unregister(questionMsgID, fromSID, targetSID string) {
@@ -921,22 +981,24 @@ func (s *Service) awaitHotReply(
 		reacquireCount = 1
 		return s.consumeAndReturnHotReply(ctx, questionRow, reply)
 	case <-timer.C:
+		// The request entered the normal hot-wait path (no mutual deadlock cycle),
+		// so report wake_mode="hot" honestly when waiting times out.
 		return &MailAskResult{
 			Message:  rowToBotMessageView(questionRow, s.redactor),
 			Status:   MailAskTimeout,
-			WakeMode: MailWakeColdFallback,
+			WakeMode: MailWakeHot,
 		}, nil
 	case <-ctx.Done():
 		return &MailAskResult{
 			Message:  rowToBotMessageView(questionRow, s.redactor),
 			Status:   MailAskCancelled,
-			WakeMode: MailWakeColdFallback,
+			WakeMode: MailWakeHot,
 		}, nil
 	case <-s.waitMu.closedCh:
 		return &MailAskResult{
 			Message:  rowToBotMessageView(questionRow, s.redactor),
 			Status:   MailAskCancelled,
-			WakeMode: MailWakeColdFallback,
+			WakeMode: MailWakeHot,
 		}, nil
 	}
 }

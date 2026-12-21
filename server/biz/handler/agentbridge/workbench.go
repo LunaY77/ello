@@ -197,23 +197,7 @@ func (h *Handler) InternalWorkbenchTerminalWait(ctx context.Context, c *app.Requ
 		WriteDomainError(c, err)
 		return
 	}
-	pack.OK(c, &bridgemodel.InternalWorkbenchTerminalWaitResponse{
-		Ok:             resp.OK,
-		TerminalId:     resp.TerminalID,
-		Name:           resp.Name,
-		Matched:        true,
-		Alive:          resp.Alive,
-		Exited:         resp.Exited,
-		ExitCode:       int32PtrFromInt(resp.ExitCode),
-		ReadyMs:        resp.ReadyMS,
-		Port:           int32PtrFromInt(resp.Port),
-		HttpStatus:     int32PtrFromInt(resp.HTTPStatus),
-		MatchedPattern: resp.MatchedPattern,
-		TailOutput:     resp.TailOutput,
-		Output:         resp.TailOutput,
-		LeaseId:        nonEmptyPtr(resp.LeaseID),
-		LeaseReleased:  resp.LeaseReleased,
-	})
+	pack.OK(c, resp)
 }
 
 // InternalWorkbenchTerminalKill handles POST /internal/v1/workbench/terminal/kill.
@@ -412,12 +396,39 @@ func (h *Handler) InternalWorkbenchList(ctx context.Context, c *app.RequestConte
 		WriteDomainError(c, err)
 		return
 	}
-	resp, err := svc.ListSpace(ctx, toWorkbenchCallerScope(scope), req.GetBotId(), req.GetSessionId())
+	includeExited, err := parseOptionalWorkbenchBoolQuery(c, "include_exited", "all")
+	if err != nil {
+		WriteDomainError(c, err)
+		return
+	}
+	resp, err := svc.ListSpaceWithOptions(ctx, toWorkbenchCallerScope(scope), workbench.SpaceListOptions{
+		BotID:         req.GetBotId(),
+		SessionID:     req.GetSessionId(),
+		IncludeExited: includeExited,
+	})
 	if err != nil {
 		WriteDomainError(c, err)
 		return
 	}
 	pack.OK(c, resp)
+}
+
+func parseOptionalWorkbenchBoolQuery(c *app.RequestContext, keys ...string) (bool, error) {
+	for _, key := range keys {
+		raw := strings.TrimSpace(c.Query(key))
+		if raw == "" {
+			continue
+		}
+		switch strings.ToLower(raw) {
+		case "true", "1":
+			return true, nil
+		case "false", "0":
+			return false, nil
+		default:
+			return false, errno.ValidationError.WithMessage(key + " query parameter must be true or false.")
+		}
+	}
+	return false, nil
 }
 
 // InternalWorkbenchCleanup handles POST /internal/v1/workbench/cleanup.

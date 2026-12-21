@@ -72,20 +72,41 @@ var (
 	}
 )
 
+const (
+	// TopicNameRuleHint explains the canonical slug format enforced by ValidateTopicName.
+	TopicNameRuleHint = "Allowed format: 1-64 lowercase ASCII characters matching [a-z0-9_-] (must start with [a-z0-9]; no spaces, no Chinese/non-ASCII characters, and no .md suffix; put Chinese or descriptive titles inside the Markdown body)."
+	// TopicNameUsageHint is the actionable CLI usage_hint attached to invalid topic errors.
+	TopicNameUsageHint = "Use a lowercase ASCII topic slug matching [a-z0-9_-] (1-64 chars, no spaces, no Chinese, no .md suffix, e.g. 'project_notes'); write Chinese or descriptive titles inside the Markdown body."
+)
+
 // ValidateTopicName enforces safe, non-reserved memory topic slugs.
 func ValidateTopicName(topic string) error {
 	if topic == "" || !topicNameRe.MatchString(topic) {
-		return errno.MemoryInvalid.WithMessage(fmt.Sprintf("Invalid or reserved memory topic name: %q", topic)).WithDetails(map[string]string{
-			"topic": topic,
+		return errno.MemoryInvalid.WithMessage(
+			fmt.Sprintf("Invalid memory topic name %q. %s", topic, TopicNameRuleHint),
+		).WithDetails(map[string]string{
+			"topic":      topic,
+			"pattern":    "^[a-z0-9][a-z0-9_-]{0,63}$",
+			"usage_hint": TopicNameUsageHint,
 		})
 	}
 	if _, reserved := reservedTopicNames[strings.ToLower(topic)]; reserved {
-		return errno.MemoryInvalid.WithMessage(fmt.Sprintf("Invalid or reserved memory topic name: %q", topic)).WithDetails(map[string]string{
-			"topic": topic,
+		return errno.MemoryInvalid.WithMessage(
+			fmt.Sprintf("Reserved memory topic name %q is not allowed. %s", topic, TopicNameRuleHint),
+		).WithDetails(map[string]string{
+			"topic":      topic,
+			"pattern":    "^[a-z0-9][a-z0-9_-]{0,63}$",
+			"usage_hint": TopicNameUsageHint,
 		})
 	}
 	if err := checkWindowsSegmentRules(topic); err != nil {
-		return errno.MemoryInvalid.WithMessage(fmt.Sprintf("Invalid or reserved memory topic name: %q", topic))
+		return errno.MemoryInvalid.WithMessage(
+			fmt.Sprintf("Invalid or reserved memory topic name %q. %s", topic, TopicNameRuleHint),
+		).WithDetails(map[string]string{
+			"topic":      topic,
+			"pattern":    "^[a-z0-9][a-z0-9_-]{0,63}$",
+			"usage_hint": TopicNameUsageHint,
+		})
 	}
 	return nil
 }

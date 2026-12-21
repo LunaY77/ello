@@ -61,16 +61,18 @@ type TerminalView struct {
 }
 
 // SpaceCleanupReport summarizes the verified outcome of reclaiming one or more
-// workbench leases, serialized strictly with snake_case JSON keys.
+// workbench leases and pruning exited historical terminals, serialized strictly
+// with snake_case JSON keys.
 type SpaceCleanupReport struct {
-	CleanedLeases       []string `json:"cleaned_leases"`
-	TerminatedTerminals []string `json:"terminated_terminals"`
-	ClosedTabs          int      `json:"closed_tabs"`
-	ReleasedPorts       []int    `json:"released_ports"`
-	Errors              []string `json:"errors"`
-	Reason              string   `json:"reason,omitempty"`
-	StoppedCount        int      `json:"stopped_count"`
-	FailedCount         int      `json:"failed_count"`
+	CleanedLeases         []string `json:"cleaned_leases"`
+	TerminatedTerminals   []string `json:"terminated_terminals"`
+	PrunedExitedTerminals int      `json:"pruned_exited_terminals"`
+	ClosedTabs            int      `json:"closed_tabs"`
+	ReleasedPorts         []int    `json:"released_ports"`
+	Errors                []string `json:"errors"`
+	Reason                string   `json:"reason,omitempty"`
+	StoppedCount          int      `json:"stopped_count"`
+	FailedCount           int      `json:"failed_count"`
 }
 
 // SpaceTerminalReadRequest configures TerminalRead.
@@ -116,14 +118,17 @@ type SpaceTerminalWaitResponse struct {
 	OK             bool    `json:"ok"`
 	TerminalID     string  `json:"terminal_id"`
 	Name           string  `json:"name"`
+	Matched        bool    `json:"matched"`
 	Alive          bool    `json:"alive"`
 	Exited         bool    `json:"exited"`
 	ExitCode       *int    `json:"exit_code"`
+	CommandOK      *bool   `json:"command_ok,omitempty"`
 	ReadyMS        int64   `json:"ready_ms"`
 	Port           *int    `json:"port"`
 	HTTPStatus     *int    `json:"http_status"`
 	MatchedPattern *string `json:"matched_pattern"`
 	TailOutput     string  `json:"tail_output"`
+	Output         string  `json:"output"`
 	LeaseID        string  `json:"lease_id,omitempty"`
 	LeaseReleased  bool    `json:"lease_released"`
 }
@@ -297,11 +302,14 @@ func (s *Service) TerminalWait(
 			OK:             true,
 			TerminalID:     termID,
 			Name:           termName,
+			Matched:        true,
 			Alive:          false,
 			Exited:         true,
 			ExitCode:       exitCode,
+			CommandOK:      commandOKFromExitCode(exitCode),
 			MatchedPattern: matchedPat,
 			TailOutput:     tail,
+			Output:         tail,
 			LeaseID:        leaseID,
 			LeaseReleased:  leaseID != "" && !s.hasActiveLease(ownerScope, leaseID),
 		}, nil
@@ -332,12 +340,15 @@ func (s *Service) TerminalWait(
 			OK:             true,
 			TerminalID:     termID,
 			Name:           termName,
+			Matched:        true,
 			Alive:          false,
 			Exited:         true,
 			ExitCode:       &code,
+			CommandOK:      commandOKFromExitCode(&code),
 			ReadyMS:        exitOut.readyMS,
 			MatchedPattern: exitOut.matchedPattern,
 			TailOutput:     exitOut.tailOutput,
+			Output:         exitOut.tailOutput,
 			LeaseID:        leaseID,
 			LeaseReleased:  leaseID != "" && !s.hasActiveLease(ownerScope, leaseID),
 		}, nil
@@ -359,14 +370,17 @@ func (s *Service) TerminalWait(
 		OK:             true,
 		TerminalID:     termID,
 		Name:           termName,
+		Matched:        true,
 		Alive:          term.Status() == "running",
 		Exited:         term.Status() != "running",
 		ExitCode:       exitCode,
+		CommandOK:      commandOKFromExitCode(exitCode),
 		ReadyMS:        probeOut.readyMS,
 		Port:           probeOut.port,
 		HTTPStatus:     probeOut.httpStatus,
 		MatchedPattern: probeOut.matchedPattern,
 		TailOutput:     tail,
+		Output:         tail,
 		LeaseID:        leaseID,
 		LeaseReleased:  leaseID != "" && !s.hasActiveLease(ownerScope, leaseID),
 	}, nil
@@ -943,6 +957,7 @@ func (s *Service) buildSpaceCleanupReport(
 	raw proc.CleanupReport,
 	closedTabs int,
 	prePorts []int,
+	prunedExited int,
 ) SpaceCleanupReport {
 	cleanedLeases := make([]string, 0, len(raw.LeaseIDs))
 	cleanedLeases = append(cleanedLeases, raw.LeaseIDs...)
@@ -961,15 +976,84 @@ func (s *Service) buildSpaceCleanupReport(
 
 	releasedPorts := s.verifyReleasedPorts(ctx, prePorts)
 	return SpaceCleanupReport{
-		CleanedLeases:       cleanedLeases,
-		TerminatedTerminals: terminatedTerminals,
-		ClosedTabs:          closedTabs,
-		ReleasedPorts:       releasedPorts,
-		Errors:              errs,
-		Reason:              raw.Reason,
-		StoppedCount:        raw.StoppedCount,
-		FailedCount:         raw.FailedCount,
+		CleanedLeases:         cleanedLeases,
+		TerminatedTerminals:   terminatedTerminals,
+		PrunedExitedTerminals: prunedExited,
+		ClosedTabs:            closedTabs,
+		ReleasedPorts:         releasedPorts,
+		Errors:                errs,
+		Reason:                raw.Reason,
+		StoppedCount:          raw.StoppedCount,
+		FailedCount:           raw.FailedCount,
 	}
+}
+
+func commandOKFromExitCode(exitCode *int) *bool {
+	if exitCode == nil {
+		return nil
+	}
+	ok := *exitCode == 0
+	return &ok
+}
+
+// pruneExitedTerminals removes exited (alive=false, non-probing) terminal
+// records belonging to ownerScope from both the workbench metadata registry and
+// the underlying terminal service, returning the number of pruned records.
+func (s *Service) pruneExitedTerminals(ownerScope string) int {
+	s.metaMu.Lock()
+	candidates := make([]string, 0)
+	for tid, meta := range s.termMeta {
+		if meta.ownerScope == ownerScope && s.probingTerms[tid] == 0 {
+			candidates = append(candidates, tid)
+		}
+	}
+	s.metaMu.Unlock()
+
+	deadSet := make(map[string]struct{}, len(candidates))
+	for _, tid := range candidates {
+		if !s.isTerminalAlive(tid) {
+			deadSet[tid] = struct{}{}
+		}
+	}
+	if len(deadSet) == 0 {
+		return 0
+	}
+
+	s.metaMu.Lock()
+	prunedIDs := make([]string, 0, len(deadSet))
+	for tid := range deadSet {
+		meta, exists := s.termMeta[tid]
+		if !exists || meta.ownerScope != ownerScope || s.probingTerms[tid] > 0 {
+			continue
+		}
+		delete(s.termMeta, tid)
+		if meta.name != "" {
+			key := ownerScope + "::" + meta.name
+			if cur, ok := s.namedTerms[key]; ok && cur.terminalID == tid {
+				delete(s.namedTerms, key)
+			}
+		}
+		prunedIDs = append(prunedIDs, tid)
+	}
+	if len(prunedIDs) > 0 {
+		prunedSet := make(map[string]struct{}, len(prunedIDs))
+		for _, tid := range prunedIDs {
+			prunedSet[tid] = struct{}{}
+		}
+		keptOrder := s.termOrder[:0]
+		for _, tid := range s.termOrder {
+			if _, removed := prunedSet[tid]; !removed {
+				keptOrder = append(keptOrder, tid)
+			}
+		}
+		s.termOrder = keptOrder
+	}
+	s.metaMu.Unlock()
+
+	if s.terminals != nil && len(prunedIDs) > 0 {
+		s.terminals.PruneExitedByIDs(prunedIDs)
+	}
+	return len(prunedIDs)
 }
 
 func (s *Service) trackOpenedOrigin(ownerScope, safeURL string, reuseOrigin bool) bool {

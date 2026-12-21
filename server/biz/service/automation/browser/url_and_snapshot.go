@@ -87,22 +87,46 @@ func validateHTTPNavigationURL(raw string, parsed *url.URL) error {
 	return nil
 }
 
+// FileURLAlternativeHint provides an immediately executable loopback HTTP
+// server alternative whenever local file:// navigation is rejected.
+const FileURLAlternativeHint = "Start a local HTTP server bound to 127.0.0.1 (e.g. python3 -m http.server --bind 127.0.0.1 0) and open http://127.0.0.1:<port>/... instead, or run inside a project worktree session."
+
 func validateWorkspaceFileURL(rawURI string, allowedRoots []string) error {
 	if len(allowedRoots) == 0 {
-		return errno.PathAccessDenied.WithMessage("Local file:// navigation requires configured workspace roots.")
+		return errno.PathAccessDenied.WithMessage(
+			"Local file:// navigation requires configured workspace roots. " + FileURLAlternativeHint,
+		).WithDetails(map[string]string{
+			"reason":     "FILE_URL_NO_WORKSPACE_ROOT",
+			"usage_hint": FileURLAlternativeHint,
+		})
 	}
 	if hasForbiddenRawFilePattern(rawURI) {
-		return errno.PathAccessDenied.WithMessage("Local file:// URL contains forbidden prefix or mixed-slash smuggling.")
+		return errno.PathAccessDenied.WithMessage(
+			"Local file:// URL contains forbidden prefix or mixed-slash smuggling. " + FileURLAlternativeHint,
+		).WithDetails(map[string]string{
+			"reason":     "FILE_URL_FORBIDDEN_PATTERN",
+			"usage_hint": FileURLAlternativeHint,
+		})
 	}
 	localPath, err := netguard.ValidateFileURI(rawURI, netguard.FileURIOptions{
 		AllowRemoteHost: false,
 	})
 	if err != nil {
-		return errno.PathAccessDenied.WithMessage(fmt.Sprintf("Unsafe local file:// URL: %v", err))
+		return errno.PathAccessDenied.WithMessage(
+			fmt.Sprintf("Unsafe local file:// URL: %v. %s", err, FileURLAlternativeHint),
+		).WithDetails(map[string]string{
+			"reason":     "FILE_URL_UNSAFE",
+			"usage_hint": FileURLAlternativeHint,
+		})
 	}
 	canonRoot, relPath, ok := matchAllowedRoot(localPath, allowedRoots)
 	if !ok {
-		return errno.PathAccessDenied.WithMessage("Local file:// URL is outside allowed workspace roots.")
+		return errno.PathAccessDenied.WithMessage(
+			"Local file:// URL is outside allowed workspace roots. " + FileURLAlternativeHint,
+		).WithDetails(map[string]string{
+			"reason":     "FILE_URL_OUTSIDE_WORKSPACE_ROOT",
+			"usage_hint": FileURLAlternativeHint,
+		})
 	}
 	canonicalTarget := canonRoot
 	if relPath != "" && relPath != "." {

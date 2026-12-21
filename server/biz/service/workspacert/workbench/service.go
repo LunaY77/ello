@@ -119,6 +119,7 @@ type SpaceTerminalRunResponse struct {
 	MatchedPattern *string         `json:"matched_pattern"`
 	Exited         bool            `json:"exited,omitempty"`
 	ExitCode       *int            `json:"exit_code,omitempty"`
+	CommandOK      *bool           `json:"command_ok,omitempty"`
 	TailOutput     string          `json:"tail_output,omitempty"`
 	LeaseReleased  bool            `json:"lease_released,omitempty"`
 	CommandID      *string         `json:"command_id"`
@@ -238,14 +239,22 @@ type LeaseView struct {
 	Released    bool            `json:"released"`
 }
 
+// SpaceListOptions configures ListSpaceWithOptions.
+type SpaceListOptions struct {
+	BotID         string
+	SessionID     string
+	IncludeExited bool
+}
+
 // SpaceListResponse is returned by GET /internal/v1/workbench/list.
 type SpaceListResponse struct {
-	OK         bool           `json:"ok"`
-	BotID      string         `json:"bot_id"`
-	SessionID  string         `json:"session_id"`
-	WorktreeID *string        `json:"worktree_id"`
-	Leases     []LeaseView    `json:"leases"`
-	Terminals  []TerminalView `json:"terminals"`
+	OK                bool           `json:"ok"`
+	BotID             string         `json:"bot_id"`
+	SessionID         string         `json:"session_id"`
+	WorktreeID        *string        `json:"worktree_id"`
+	Leases            []LeaseView    `json:"leases"`
+	Terminals         []TerminalView `json:"terminals"`
+	ExitedHiddenCount int            `json:"exited_hidden_count"`
 }
 
 // SpaceCleanupRequest configures POST /internal/v1/workbench/cleanup.
@@ -533,15 +542,31 @@ func (s *Service) RecordAck(commandID, status string, detail *string) (AckRecord
 	return rec, nil
 }
 
-// ListSpace returns all active leases and managed terminal states belonging to
-// caller's (bot_id, session_id) scope after automatically reconciling any
-// exited PTY processes whose leases should be released.
+// ListSpace returns active leases and running (alive=true) managed terminals
+// belonging to caller's (bot_id, session_id) scope after automatically
+// reconciling any exited PTY processes whose leases should be released.
 func (s *Service) ListSpace(
 	ctx context.Context,
 	caller CallerScope,
 	requestedBotID, requestedSessionID string,
 ) (*SpaceListResponse, error) {
-	wtID, _, _, err := s.assertCallerScope(ctx, caller, requestedBotID, requestedSessionID, "")
+	return s.ListSpaceWithOptions(ctx, caller, SpaceListOptions{
+		BotID:         requestedBotID,
+		SessionID:     requestedSessionID,
+		IncludeExited: false,
+	})
+}
+
+// ListSpaceWithOptions returns active leases and managed terminals belonging to
+// caller's (bot_id, session_id) scope. By default (IncludeExited=false) only
+// alive terminals are returned and hidden exited terminals are counted in
+// ExitedHiddenCount; when IncludeExited=true all retained terminals are included.
+func (s *Service) ListSpaceWithOptions(
+	ctx context.Context,
+	caller CallerScope,
+	opts SpaceListOptions,
+) (*SpaceListResponse, error) {
+	wtID, _, _, err := s.assertCallerScope(ctx, caller, opts.BotID, opts.SessionID, "")
 	if err != nil {
 		return nil, err
 	}
@@ -570,24 +595,38 @@ func (s *Service) ListSpace(
 		})
 	}
 	allTerminals := s.listScopeTerminalViews(ctx, ownerScope)
+	visibleTerminals := allTerminals
+	exitedHidden := 0
+	if !opts.IncludeExited {
+		visibleTerminals = make([]TerminalView, 0, len(allTerminals))
+		for _, tv := range allTerminals {
+			if tv.Alive {
+				visibleTerminals = append(visibleTerminals, tv)
+			} else {
+				exitedHidden++
+			}
+		}
+	}
 
 	var wtPtr *string
 	if wtID != "" {
 		wtPtr = &wtID
 	}
 	return &SpaceListResponse{
-		OK:         true,
-		BotID:      caller.BotID,
-		SessionID:  caller.SessionID,
-		WorktreeID: wtPtr,
-		Leases:     views,
-		Terminals:  allTerminals,
+		OK:                true,
+		BotID:             caller.BotID,
+		SessionID:         caller.SessionID,
+		WorktreeID:        wtPtr,
+		Leases:            views,
+		Terminals:         visibleTerminals,
+		ExitedHiddenCount: exitedHidden,
 	}, nil
 }
 
 // Cleanup reclaims either a specific lease_id or all leases owned by caller's
-// (bot_id, session_id) scope, enforcing 403 on cross-scope access, scanning
-// real listening ports before/after termination, and returning a snake_case
+// (bot_id, session_id) scope, prunes exited (alive=false) historical terminal
+// records from the workbench registry, enforces 403 on cross-scope access,
+// scans real listening ports before/after termination, and returns a snake_case
 // SpaceCleanupReport.
 func (s *Service) Cleanup(
 	ctx context.Context,
@@ -615,10 +654,12 @@ func (s *Service) Cleanup(
 			return nil, err
 		}
 		s.finalizeReclaimedLeases(rawReport.LeaseIDs)
-		report := s.buildSpaceCleanupReport(ctx, rawReport, closedTabs, prePorts)
+		pruned := s.pruneExitedTerminals(ownerScope)
+		report := s.buildSpaceCleanupReport(ctx, rawReport, closedTabs, prePorts, pruned)
 		return &SpaceCleanupResponse{OK: true, Report: report}, nil
 	}
 	if req.AllOwned {
+		s.ReconcileExitedLeases(ctx, ownerScope)
 		owned := s.leases.List(ownerScope, false)
 		closedTabs := s.countBrowserTabsForLeases(owned)
 		prePorts := s.scanLeasesListeningPorts(ctx, owned)
@@ -626,7 +667,8 @@ func (s *Service) Cleanup(
 		rawReport := s.leases.ReclaimAllOwned(ctx, ownerScope, "cli_cleanup_all_owned")
 		s.purgeScopeMetadata(ownerScope, owned)
 		s.finalizeReclaimedLeases(rawReport.LeaseIDs)
-		report := s.buildSpaceCleanupReport(ctx, rawReport, closedTabs, prePorts)
+		pruned := s.pruneExitedTerminals(ownerScope)
+		report := s.buildSpaceCleanupReport(ctx, rawReport, closedTabs, prePorts, pruned)
 		return &SpaceCleanupResponse{OK: true, Report: report}, nil
 	}
 	return nil, errno.ValidationError.WithMessage("Specify lease_id or all_owned=true.")
@@ -771,7 +813,7 @@ func (s *Service) emitCommandAndAwaitAck(
 		payload.SessionID = caller.SessionID
 	}
 	if s.sessionPub == nil && s.globalPub == nil {
-		return cmdID, "no_subscriber"
+		return cmdID, "headless_ready"
 	}
 	hasSub := s.sessionPub != nil && s.sessionPub.SubscriberCount(caller.SessionID) > 0
 	var waiter chan AckRecord
@@ -788,7 +830,7 @@ func (s *Service) emitCommandAndAwaitAck(
 	}
 	s.publishWorkbenchCommand(caller.SessionID, harness, caller.RunID, payload)
 	if waiter == nil {
-		return cmdID, "no_subscriber"
+		return cmdID, "headless_ready"
 	}
 
 	timer := time.NewTimer(s.ackWait)
@@ -1216,6 +1258,7 @@ func (s *Service) TerminalRun(
 		}
 		releaseProbe(true)
 		exitCode := exitOut.exitCode
+		cmdOK := exitCode == 0
 		leaseReleased := !s.hasActiveLease(ownerScope, leaseSnap.LeaseID)
 		return &SpaceTerminalRunResponse{
 			OK:             true,
@@ -1229,6 +1272,7 @@ func (s *Service) TerminalRun(
 			MatchedPattern: exitOut.matchedPattern,
 			Exited:         true,
 			ExitCode:       &exitCode,
+			CommandOK:      &cmdOK,
 			TailOutput:     exitOut.tailOutput,
 			LeaseReleased:  leaseReleased,
 			CommandID:      &cmdID,

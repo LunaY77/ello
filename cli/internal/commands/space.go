@@ -2,6 +2,8 @@ package commands
 
 import (
 	"fmt"
+	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -9,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/LunaY77/ello/cli/internal/api"
+	"github.com/LunaY77/ello/cli/internal/transport"
 )
 
 var (
@@ -146,6 +149,91 @@ func newSpaceTerminalRunCmd(rt *cliRuntime) *cobra.Command {
 	return cmd
 }
 
+type spaceTerminalRunResult struct {
+	OK             bool    `json:"ok"`
+	TerminalID     string  `json:"terminal_id"`
+	PGID           int32   `json:"pgid"`
+	Name           string  `json:"name"`
+	Reused         bool    `json:"reused"`
+	LeaseID        string  `json:"lease_id"`
+	LeaseLevel     string  `json:"lease_level"`
+	ReadyMS        int64   `json:"ready_ms"`
+	Port           *int32  `json:"port,omitempty"`
+	HTTPStatus     *int32  `json:"http_status,omitempty"`
+	MatchedPattern *string `json:"matched_pattern,omitempty"`
+	Exited         bool    `json:"exited,omitempty"`
+	ExitCode       *int32  `json:"exit_code,omitempty"`
+	CommandOK      *bool   `json:"command_ok,omitempty"`
+	TailOutput     string  `json:"tail_output,omitempty"`
+	LeaseReleased  bool    `json:"lease_released,omitempty"`
+	CommandID      *string `json:"command_id,omitempty"`
+	AckStatus      string  `json:"ack_status"`
+}
+
+type spaceTerminalWaitResult struct {
+	OK             bool    `json:"ok"`
+	TerminalID     string  `json:"terminal_id"`
+	Name           string  `json:"name"`
+	Matched        bool    `json:"matched"`
+	Alive          bool    `json:"alive"`
+	Exited         bool    `json:"exited"`
+	ExitCode       *int32  `json:"exit_code"`
+	CommandOK      *bool   `json:"command_ok,omitempty"`
+	ReadyMS        int64   `json:"ready_ms"`
+	Port           *int32  `json:"port,omitempty"`
+	HTTPStatus     *int32  `json:"http_status,omitempty"`
+	MatchedPattern *string `json:"matched_pattern,omitempty"`
+	TailOutput     string  `json:"tail_output"`
+	Output         string  `json:"output"`
+	LeaseID        string  `json:"lease_id,omitempty"`
+	LeaseReleased  bool    `json:"lease_released"`
+}
+
+type spaceListResult struct {
+	OK                bool                    `json:"ok"`
+	BotID             string                  `json:"bot_id"`
+	SessionID         string                  `json:"session_id"`
+	WorktreeID        *string                 `json:"worktree_id,omitempty"`
+	Leases            []api.SpaceLeaseView    `json:"leases"`
+	Terminals         []api.SpaceTerminalView `json:"terminals"`
+	ExitedHiddenCount int                     `json:"exited_hidden_count"`
+}
+
+type spaceCleanupReport struct {
+	CleanedLeases         []string `json:"cleaned_leases"`
+	TerminatedTerminals   []string `json:"terminated_terminals"`
+	PrunedExitedTerminals int      `json:"pruned_exited_terminals"`
+	ClosedTabs            int      `json:"closed_tabs"`
+	ReleasedPorts         []int    `json:"released_ports"`
+	Errors                []string `json:"errors"`
+	Reason                string   `json:"reason,omitempty"`
+	StoppedCount          int      `json:"stopped_count"`
+	FailedCount           int      `json:"failed_count"`
+}
+
+type spaceCleanupResponse struct {
+	OK     bool               `json:"ok"`
+	Report spaceCleanupReport `json:"report"`
+}
+
+func newSpaceBridgeTransport(cmd *cobra.Command, rt *cliRuntime, hint string, timeout time.Duration) (*transport.Client, error) {
+	_, creds, err := rt.bridgeClient(cmd, hint)
+	if err != nil {
+		return nil, err
+	}
+	tr, err := transport.NewClient(transport.Config{
+		BaseURL:      creds.URL,
+		Token:        creds.Token,
+		Headers:      creds.Headers,
+		RequireLocal: true,
+		Timeout:      timeout,
+	})
+	if err != nil {
+		return nil, rt.fail("INVALID_BRIDGE_URL", err.Error(), hint, 1, nil)
+	}
+	return tr, nil
+}
+
 func runSpaceTerminalRun(cmd *cobra.Command, rt *cliRuntime, opts *spaceTerminalRunOpts) error {
 	const hint = "ello space terminal run --command '<shell>' [--wait-exit | --wait-port <port> | --wait-http <url> | --wait-pattern <regex>] [--timeout 30] --json"
 	shellCmd, err := resolveSpaceCommandFlag(opts.cmd, opts.command)
@@ -160,10 +248,6 @@ func runSpaceTerminalRun(cmd *cobra.Command, rt *cliRuntime, opts *spaceTerminal
 	}
 	if opts.tailLines < 1 || opts.tailLines > maxSpaceTerminalLines {
 		return rt.failValidation(fmt.Sprintf("--lines must be between 1 and %d.", maxSpaceTerminalLines), hint)
-	}
-	client, _, err := rt.bridgeClient(cmd, hint)
-	if err != nil {
-		return err
 	}
 	reuse := opts.reuse
 	focus := opts.focus
@@ -195,13 +279,16 @@ func runSpaceTerminalRun(cmd *cobra.Command, rt *cliRuntime, opts *spaceTerminal
 		tl := opts.tailLines
 		payload.TailLines = &tl
 	}
-	client = client.WithTimeout(time.Duration(timeout*float64(time.Second)) + waitTimeoutBuffer)
-	resp, err := client.SpaceTerminalRun(cmd.Context(), payload)
+	tr, err := newSpaceBridgeTransport(cmd, rt, hint, time.Duration(timeout*float64(time.Second))+waitTimeoutBuffer)
 	if err != nil {
+		return err
+	}
+	var resp spaceTerminalRunResult
+	if err := tr.DoJSON(cmd.Context(), http.MethodPost, "/internal/v1/workbench/terminal/run", nil, payload, &resp); err != nil {
 		return rt.failAPI(err, hint)
 	}
 	if rt.isJSON() {
-		return rt.printer().WriteJSON(resp)
+		return rt.printer().WriteJSON(&resp)
 	}
 	rows := [][2]string{
 		{"TERMINAL_ID", resp.TerminalID},
@@ -213,6 +300,9 @@ func runSpaceTerminalRun(cmd *cobra.Command, rt *cliRuntime, opts *spaceTerminal
 		rows = append(rows, [2]string{"EXITED", "true"})
 		if resp.ExitCode != nil {
 			rows = append(rows, [2]string{"EXIT_CODE", fmt.Sprintf("%d", *resp.ExitCode)})
+		}
+		if resp.CommandOK != nil {
+			rows = append(rows, [2]string{"COMMAND_OK", fmt.Sprintf("%t", *resp.CommandOK)})
 		}
 		rows = append(rows, [2]string{"LEASE_RELEASED", fmt.Sprintf("%t", resp.LeaseReleased)})
 	}
@@ -326,10 +416,6 @@ func runSpaceTerminalWait(cmd *cobra.Command, rt *cliRuntime, args []string, opt
 	if opts.lines < 1 || opts.lines > maxSpaceTerminalLines {
 		return rt.failValidation(fmt.Sprintf("--lines must be between 1 and %d.", maxSpaceTerminalLines), hint)
 	}
-	client, _, err := rt.bridgeClient(cmd, hint)
-	if err != nil {
-		return err
-	}
 	timeout := opts.timeoutSec
 	lines := opts.lines
 	payload := &api.SpaceTerminalWaitPayload{
@@ -347,27 +433,36 @@ func runSpaceTerminalWait(cmd *cobra.Command, rt *cliRuntime, args []string, opt
 		we := true
 		payload.WaitExit = &we
 	}
-	client = client.WithTimeout(time.Duration(timeout*float64(time.Second)) + waitTimeoutBuffer)
-	resp, err := client.SpaceTerminalWait(cmd.Context(), payload)
+	tr, err := newSpaceBridgeTransport(cmd, rt, hint, time.Duration(timeout*float64(time.Second))+waitTimeoutBuffer)
 	if err != nil {
+		return err
+	}
+	var resp spaceTerminalWaitResult
+	if err := tr.DoJSON(cmd.Context(), http.MethodPost, "/internal/v1/workbench/terminal/wait", nil, payload, &resp); err != nil {
 		return rt.failAPI(err, hint)
 	}
 	if rt.isJSON() {
-		return rt.printer().WriteJSON(resp)
+		return rt.printer().WriteJSON(&resp)
 	}
 	exitStr := "-"
 	if resp.ExitCode != nil {
 		exitStr = fmt.Sprintf("%d", *resp.ExitCode)
 	}
-	if err := rt.printer().WriteKV([][2]string{
+	rows := [][2]string{
 		{"TERMINAL_ID", resp.TerminalID},
 		{"MATCHED", fmt.Sprintf("%t", resp.Matched)},
 		{"ALIVE", fmt.Sprintf("%t", resp.Alive)},
 		{"EXITED", fmt.Sprintf("%t", resp.Exited)},
 		{"EXIT_CODE", exitStr},
-		{"READY_MS", fmt.Sprintf("%d", resp.ReadyMS)},
-		{"LEASE_RELEASED", fmt.Sprintf("%t", resp.LeaseReleased)},
-	}); err != nil {
+	}
+	if resp.CommandOK != nil {
+		rows = append(rows, [2]string{"COMMAND_OK", fmt.Sprintf("%t", *resp.CommandOK)})
+	}
+	rows = append(rows,
+		[2]string{"READY_MS", fmt.Sprintf("%d", resp.ReadyMS)},
+		[2]string{"LEASE_RELEASED", fmt.Sprintf("%t", resp.LeaseReleased)},
+	)
+	if err := rt.printer().WriteKV(rows); err != nil {
 		return err
 	}
 	if resp.Output != "" {
@@ -695,22 +790,33 @@ func runSpaceStage(cmd *cobra.Command, rt *cliRuntime, opts *spaceStageOpts) err
 }
 
 func newSpaceListCmd(rt *cliRuntime) *cobra.Command {
-	return &cobra.Command{
+	var includeAll bool
+	cmd := &cobra.Command{
 		Use:   "list",
-		Short: "List active process leases and managed services in the Bot Space",
+		Short: "List active process leases and managed services in the Bot Space (hides exited terminals by default)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			const hint = "ello space list --json"
-			client, _, err := rt.bridgeClient(cmd, hint)
+			const hint = "ello space list [--all] --json"
+			tr, err := newSpaceBridgeTransport(cmd, rt, hint, 0)
 			if err != nil {
 				return err
 			}
-			resp, err := client.SpaceList(cmd.Context())
-			if err != nil {
+			var q url.Values
+			if includeAll {
+				q = url.Values{"include_exited": []string{"true"}}
+			}
+			var resp spaceListResult
+			if err := tr.DoJSON(cmd.Context(), http.MethodGet, "/internal/v1/workbench/list", q, nil, &resp); err != nil {
 				return rt.failAPI(err, hint)
 			}
+			if resp.Leases == nil {
+				resp.Leases = []api.SpaceLeaseView{}
+			}
+			if resp.Terminals == nil {
+				resp.Terminals = []api.SpaceTerminalView{}
+			}
 			if rt.isJSON() {
-				return rt.printer().WriteJSON(resp)
+				return rt.printer().WriteJSON(&resp)
 			}
 			rows := make([][]string, 0, len(resp.Leases))
 			for _, lease := range resp.Leases {
@@ -722,9 +828,18 @@ func newSpaceListCmd(rt *cliRuntime) *cobra.Command {
 					fmt.Sprintf("%t", lease.Released),
 				})
 			}
-			return rt.printer().WriteTable([]string{"LEASE_ID", "LEVEL", "TERMINALS", "BROWSER_TABS", "RELEASED"}, rows)
+			if err := rt.printer().WriteTable([]string{"LEASE_ID", "LEVEL", "TERMINALS", "BROWSER_TABS", "RELEASED"}, rows); err != nil {
+				return err
+			}
+			if resp.ExitedHiddenCount > 0 {
+				_, err = fmt.Fprintf(rt.out, "\n(%d exited terminals hidden; pass --all to view them or run 'ello space cleanup --all-owned' to prune)\n", resp.ExitedHiddenCount)
+				return err
+			}
+			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&includeAll, "all", false, "Include exited (alive=false) historical terminals in output")
+	return cmd
 }
 
 func newSpaceCleanupCmd(rt *cliRuntime) *cobra.Command {
@@ -735,7 +850,7 @@ func newSpaceCleanupCmd(rt *cliRuntime) *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "cleanup",
-		Short: "Terminate leased process groups and verify cleanup verdict",
+		Short: "Terminate leased process groups, prune exited terminal records, and verify cleanup verdict",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			const hint = "ello space cleanup --lease-id <lease_id> | --all-owned --json"
@@ -748,28 +863,42 @@ func newSpaceCleanupCmd(rt *cliRuntime) *cobra.Command {
 			if resolvedLease == "" && !allOwned {
 				return rt.failValidation("Specify --lease-id <lease_id> (or --lease <lease_id>) or --all-owned.", hint)
 			}
-			client, _, err := rt.bridgeClient(cmd, hint)
+			tr, err := newSpaceBridgeTransport(cmd, rt, hint, 0)
 			if err != nil {
 				return err
 			}
-			resp, err := client.InternalWorkbenchCleanup(cmd.Context(), &api.InternalWorkbenchCleanupRequest{
+			var resp spaceCleanupResponse
+			if err := tr.DoJSON(cmd.Context(), http.MethodPost, "/internal/v1/workbench/cleanup", nil, &api.InternalWorkbenchCleanupRequest{
 				LeaseId:  resolvedLease,
 				AllOwned: allOwned,
-			})
-			if err != nil {
+			}, &resp); err != nil {
 				return rt.failAPI(err, hint)
 			}
+			if resp.Report.CleanedLeases == nil {
+				resp.Report.CleanedLeases = []string{}
+			}
+			if resp.Report.TerminatedTerminals == nil {
+				resp.Report.TerminatedTerminals = []string{}
+			}
+			if resp.Report.ReleasedPorts == nil {
+				resp.Report.ReleasedPorts = []int{}
+			}
+			if resp.Report.Errors == nil {
+				resp.Report.Errors = []string{}
+			}
 			if rt.isJSON() {
-				return rt.printer().WriteJSON(resp)
+				return rt.printer().WriteJSON(&resp)
 			}
 			return rt.printer().WriteKV([][2]string{
-				{"OK", fmt.Sprintf("%t", resp.Ok)},
+				{"OK", fmt.Sprintf("%t", resp.OK)},
+				{"CLEANED_LEASES", fmt.Sprintf("%d", len(resp.Report.CleanedLeases))},
+				{"PRUNED_EXITED_TERMINALS", fmt.Sprintf("%d", resp.Report.PrunedExitedTerminals)},
 			})
 		},
 	}
 	cmd.Flags().StringVar(&leaseID, "lease-id", "", "Specific lease ID to clean up")
 	cmd.Flags().StringVar(&leaseAlias, "lease", "", "Backwards-compatible alias for --lease-id")
-	cmd.Flags().BoolVar(&allOwned, "all-owned", false, "Clean up all active leases owned by the caller")
+	cmd.Flags().BoolVar(&allOwned, "all-owned", false, "Clean up all active leases and exited terminal records owned by the caller")
 	return cmd
 }
 

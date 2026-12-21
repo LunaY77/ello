@@ -344,6 +344,13 @@ func (s *RunScheduler) handleMidRunSubmissionLocked(
 	if err != nil {
 		return RunSubmissionResult{}, err
 	}
+	// Guarantee newly enqueued mailbox/delegation wakes are drained as soon as
+	// the active turn exits, even if an earlier StopSession cleared the flag.
+	if triggerKind == "mailbox_wake" || triggerKind == "delegation" {
+		active.mu.Lock()
+		active.drainQueueOnExit = true
+		active.mu.Unlock()
+	}
 	s.publishQueueUpdated(sessRow, queued)
 	runID := active.runID
 	return RunSubmissionResult{
@@ -409,6 +416,12 @@ func (s *RunScheduler) handleSteerSubmissionLocked(
 	if updated.Status == string(QueueStatusInjected) {
 		disp = DispositionSteered
 		resMode = DeliverySteer
+	} else if triggerKind == "mailbox_wake" || triggerKind == "delegation" {
+		// Live steer degraded to queued: ensure the queued delegation wake drains
+		// immediately once the active run exits.
+		active.mu.Lock()
+		active.drainQueueOnExit = true
+		active.mu.Unlock()
 	}
 	runID := active.runID
 	return RunSubmissionResult{

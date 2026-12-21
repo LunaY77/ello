@@ -190,17 +190,23 @@ func (s *Service) validateBrowserURL(rawURL, wtID, wtRoot, scratchDir string) (s
 //   - ELLO_HOME root files (ello.db*, api.token, server_identity.json), run/,
 //     bots/, chat-scratch/, unbound worktrees, and symlink/junction escapes
 //     are unconditionally rejected.
+const localFileHTTPAlternativeHint = "Start a local HTTP server bound to 127.0.0.1 (e.g. python3 -m http.server --bind 127.0.0.1 0) and open http://127.0.0.1:<port>/... instead, or run inside a project worktree session."
+
 func (s *Service) assertBrowserLocalHTMLAllowed(resolved, scratchDir, wtID, wtRoot string) error {
 	realResolved, err := wsgit.CanonicalizePath(resolved)
 	if err != nil {
 		return errno.WorkbenchPathForbidden.WithMessage(
-			"Local file:// browser open target path could not be canonicalized.",
-		)
+			"Local file:// browser open target path could not be canonicalized. " + localFileHTTPAlternativeHint,
+		).WithDetails(map[string]string{
+			"usage_hint": localFileHTTPAlternativeHint,
+		})
 	}
 	if s.isWithinScratchBoundary(realResolved, scratchDir) {
 		return errno.ValidationError.WithMessage(
-			"Local file:// browser open is not allowed inside ELLO_CHAT_SCRATCH_DIR.",
-		)
+			"Local file:// browser open is not allowed inside ELLO_CHAT_SCRATCH_DIR. " + localFileHTTPAlternativeHint,
+		).WithDetails(map[string]string{
+			"usage_hint": localFileHTTPAlternativeHint,
+		})
 	}
 
 	realWorktreeRoot := canonicalBoundWorktreeRoot(wtID, wtRoot)
@@ -211,20 +217,26 @@ func (s *Service) assertBrowserLocalHTMLAllowed(resolved, scratchDir, wtID, wtRo
 		}
 		if !isManagedWorktreeLocalHTML(realFH, realWorktreeRoot, realResolved) {
 			return errno.ValidationError.WithMessage(
-				"Local file:// browser open requires an .html file inside a bound project worktree (managed worktrees must reside under ELLO_HOME/worktrees/<project_id>/<worktree>/).",
-			)
+				"Local file:// browser open requires an .html file inside a bound project worktree (managed worktrees must reside under ELLO_HOME/worktrees/<project_id>/<worktree>/). " + localFileHTTPAlternativeHint,
+			).WithDetails(map[string]string{
+				"usage_hint": localFileHTTPAlternativeHint,
+			})
 		}
 	}
 
 	if strings.TrimSpace(wtID) == "" || realWorktreeRoot == "" {
 		return errno.ValidationError.WithMessage(
-			"Local file:// browser open requires a bound project worktree.",
-		)
+			"Local file:// browser open requires a bound project worktree. " + localFileHTTPAlternativeHint,
+		).WithDetails(map[string]string{
+			"usage_hint": localFileHTTPAlternativeHint,
+		})
 	}
 	if !isStrictDescendant(realWorktreeRoot, realResolved) {
 		return errno.WorkbenchPathForbidden.WithMessage(
-			"Local file:// browser open target escapes the bound project worktree.",
-		)
+			"Local file:// browser open target escapes the bound project worktree. " + localFileHTTPAlternativeHint,
+		).WithDetails(map[string]string{
+			"usage_hint": localFileHTTPAlternativeHint,
+		})
 	}
 	return nil
 }

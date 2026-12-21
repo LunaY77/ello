@@ -155,6 +155,7 @@ func (h *Handler) InternalMailAsk(ctx context.Context, c *app.RequestContext) {
 		OK:                         true,
 		Status:                     res.Status,
 		WakeMode:                   res.WakeMode,
+		UsageHint:                  res.UsageHint,
 		Message:                    res.Message,
 		Reply:                      res.Reply,
 		TargetState:                res.TargetState,

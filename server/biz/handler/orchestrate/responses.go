@@ -69,6 +69,7 @@ type InternalMailAskResponse struct {
 	OK                         bool                             `json:"ok"`
 	Status                     mailbox.MailAskStatus            `json:"status"`
 	WakeMode                   mailbox.MailWakeMode             `json:"wake_mode"`
+	UsageHint                  *string                          `json:"usage_hint,omitempty"`
 	Message                    mailbox.BotMessageView           `json:"message"`
 	Reply                      *mailbox.BotMessageView          `json:"reply,omitempty"`
 	TargetState                *string                          `json:"target_state,omitempty"`

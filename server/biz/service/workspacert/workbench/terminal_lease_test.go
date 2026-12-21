@@ -255,11 +255,13 @@ func TestWorkbenchTerminalReadWaitKillAndAutoLeaseReconcile(t *testing.T) {
 		t.Fatalf("TerminalWait(WaitExit=true): %v", err)
 	}
 	if !waitRes.OK || !waitRes.Exited || waitRes.ExitCode == nil || *waitRes.ExitCode != 0 ||
+		waitRes.CommandOK == nil || !*waitRes.CommandOK ||
 		waitRes.MatchedPattern == nil || *waitRes.MatchedPattern != "ASYNC_DONE_MARKER" ||
 		!waitRes.LeaseReleased {
 		t.Fatalf("unexpected TerminalWait response: %+v", waitRes)
 	}
 
+	// Default ListSpace filters out exited (alive=false) terminals and reports ExitedHiddenCount.
 	listAfterExit, err := wb.ListSpace(ctx, caller, "", "")
 	if err != nil {
 		t.Fatalf("ListSpace after exit: %v", err)
@@ -267,10 +269,22 @@ func TestWorkbenchTerminalReadWaitKillAndAutoLeaseReconcile(t *testing.T) {
 	if len(listAfterExit.Leases) != 0 {
 		t.Fatalf("expected 0 active zombie leases after exited commands, got %+v", listAfterExit.Leases)
 	}
-	if len(listAfterExit.Terminals) < 2 {
-		t.Fatalf("expected exited terminals visible in ListSpace.Terminals, got %+v", listAfterExit.Terminals)
+	if len(listAfterExit.Terminals) != 0 {
+		t.Fatalf("expected default ListSpace to hide exited terminals, got %+v", listAfterExit.Terminals)
 	}
-	for _, tv := range listAfterExit.Terminals {
+	if listAfterExit.ExitedHiddenCount < 2 {
+		t.Fatalf("expected ExitedHiddenCount >= 2 after exited commands, got %d", listAfterExit.ExitedHiddenCount)
+	}
+
+	// ListSpaceWithOptions(IncludeExited=true) surfaces exited terminals with rich metadata.
+	listAllAfterExit, err := wb.ListSpaceWithOptions(ctx, caller, SpaceListOptions{IncludeExited: true})
+	if err != nil {
+		t.Fatalf("ListSpaceWithOptions(IncludeExited=true) after exit: %v", err)
+	}
+	if listAllAfterExit.ExitedHiddenCount != 0 || len(listAllAfterExit.Terminals) < 2 {
+		t.Fatalf("expected exited terminals visible with IncludeExited=true, got %+v", listAllAfterExit)
+	}
+	for _, tv := range listAllAfterExit.Terminals {
 		if tv.TerminalID == "" || tv.Name == "" || tv.Cmd == "" || tv.StartedAt == "" || tv.Alive || tv.ExitCode == nil || tv.Ports == nil {
 			t.Fatalf("incomplete TerminalView in ListSpace: %+v", tv)
 		}
@@ -410,7 +424,7 @@ func TestWorkbenchSpaceCleanupReportSnakeCaseAndRealReleasedPorts(t *testing.T) 
 	if err := json.Unmarshal(raw, &decoded); err != nil {
 		t.Fatalf("json.Unmarshal: %v", err)
 	}
-	for _, wantKey := range []string{"cleaned_leases", "terminated_terminals", "closed_tabs", "released_ports", "errors"} {
+	for _, wantKey := range []string{"cleaned_leases", "terminated_terminals", "pruned_exited_terminals", "closed_tabs", "released_ports", "errors"} {
 		if _, ok := decoded.Report[wantKey]; !ok {
 			t.Fatalf("SpaceCleanupReport JSON missing snake_case key %q: %s", wantKey, string(raw))
 		}

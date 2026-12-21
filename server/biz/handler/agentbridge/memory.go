@@ -10,6 +10,7 @@ import (
 
 	bridgemodel "github.com/LunaY77/ello/server/biz/model/agentbridge"
 	"github.com/LunaY77/ello/server/biz/pack"
+	botmemory "github.com/LunaY77/ello/server/biz/service/bot/memory"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -68,8 +69,13 @@ func (h *Handler) ReadMemory(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	topic := req.GetTopic()
-	if strings.TrimSpace(topic) == "" || utf8.RuneCountInString(topic) > 256 {
-		WriteDomainError(c, errno.ValidationError.WithMessage("topic length must be between 1 and 256 characters."))
+	if strings.TrimSpace(topic) == "" || utf8.RuneCountInString(topic) > 64 {
+		WriteDomainError(c, errno.ValidationError.WithMessage(
+			"topic must be 1-64 characters matching [a-z0-9_-] (no .md suffix). "+botmemory.TopicNameRuleHint,
+		).WithDetails(map[string]string{
+			"field":      "topic",
+			"usage_hint": botmemory.TopicNameUsageHint,
+		}))
 		return
 	}
 	res, err := h.memory.InternalRead(ctx, scope.BotID, scope.ProjectID, topic, req.GetScope())
@@ -98,8 +104,13 @@ func (h *Handler) WriteMemory(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	topic := req.GetTopic()
-	if strings.TrimSpace(topic) == "" || utf8.RuneCountInString(topic) > 256 || !fields.Has("content") || fields.IsNull("content") {
-		WriteDomainError(c, errno.ValidationError.WithMessage("topic (1..256 chars) and content are required."))
+	if strings.TrimSpace(topic) == "" || utf8.RuneCountInString(topic) > 64 || !fields.Has("content") || fields.IsNull("content") {
+		WriteDomainError(c, errno.ValidationError.WithMessage(
+			"topic (1-64 chars matching [a-z0-9_-], no .md suffix) and content are required. "+botmemory.TopicNameRuleHint,
+		).WithDetails(map[string]string{
+			"field":      "topic",
+			"usage_hint": botmemory.TopicNameUsageHint,
+		}))
 		return
 	}
 	if req.ExpectedRevision != nil && strings.TrimSpace(*req.ExpectedRevision) == "" {
@@ -164,8 +175,13 @@ func (h *Handler) DeleteMemory(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	topic := req.GetTopic()
-	if strings.TrimSpace(topic) == "" || utf8.RuneCountInString(topic) > 256 {
-		WriteDomainError(c, errno.ValidationError.WithMessage("topic length must be between 1 and 256 characters."))
+	if strings.TrimSpace(topic) == "" || utf8.RuneCountInString(topic) > 64 {
+		WriteDomainError(c, errno.ValidationError.WithMessage(
+			"topic must be 1-64 characters matching [a-z0-9_-] (no .md suffix). "+botmemory.TopicNameRuleHint,
+		).WithDetails(map[string]string{
+			"field":      "topic",
+			"usage_hint": botmemory.TopicNameUsageHint,
+		}))
 		return
 	}
 	if req.ExpectedRevision != nil && strings.TrimSpace(*req.ExpectedRevision) == "" {

@@ -275,3 +275,94 @@ func TestBrowserActionScreenshotOutWritesDecodedPNGAndValidatesPathSafety(t *tes
 		}
 	}
 }
+
+func TestBrowserDefaultActiveTabAndFileURLHint(t *testing.T) {
+	pngBytes := []byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01, 0x02, 0x03}
+	dataURI := "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngBytes)
+
+	var (
+		gotSnapBody map[string]any
+		gotShotBody map[string]any
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/internal/v1/browser/snapshot":
+			_ = json.NewDecoder(r.Body).Decode(&gotSnapBody)
+			_, _ = w.Write([]byte(`{"ok":true,"action":"snapshot","data":{"browser_tab_id":"btab_recent","snapshot":"ok"}}`))
+		case "/internal/v1/browser/action":
+			_ = json.NewDecoder(r.Body).Decode(&gotShotBody)
+			resp, _ := json.Marshal(map[string]any{
+				"ok":     true,
+				"action": "action",
+				"data": map[string]any{
+					"ok":             true,
+					"browser_tab_id": "btab_recent",
+					"output":         dataURI,
+				},
+			})
+			_, _ = w.Write(resp)
+		case "/internal/v1/browser/open":
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{
+				"ok": false,
+				"error_code": "PATH_ACCESS_DENIED",
+				"message": "Local file:// navigation requires configured workspace roots. Start a local HTTP server bound to 127.0.0.1 (e.g. python3 -m http.server --bind 127.0.0.1 0) and open http://127.0.0.1:<port>/... instead, or run inside a project worktree session.",
+				"details": {
+					"usage_hint": "Start a local HTTP server bound to 127.0.0.1 (e.g. python3 -m http.server --bind 127.0.0.1 0) and open http://127.0.0.1:<port>/... instead, or run inside a project worktree session."
+				}
+			}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	setupBridgeEnv(t, srv.URL)
+
+	// 1. snapshot omitting --tab-id calls bridge with omitted/empty browser_tab_id and succeeds.
+	snapOut, snapErr, err := runCLI([]string{"browser", "snapshot", "--json"}, nil)
+	if err != nil {
+		t.Fatalf("browser snapshot without --tab-id failed: err=%v stderr=%q", err, snapErr)
+	}
+	if !strings.Contains(snapOut, `"btab_recent"`) {
+		t.Fatalf("expected btab_recent in snapshot output:\n%s", snapOut)
+	}
+	if tabVal, _ := gotSnapBody["browser_tab_id"].(string); tabVal != "" {
+		t.Fatalf("expected empty browser_tab_id in snapshot payload, got %+v", gotSnapBody)
+	}
+
+	// 2. screenshot subcommand omitting --tab-id with --out saves PNG cleanly.
+	shotPath := filepath.Join(t.TempDir(), "default_tab.png")
+	shotOut, shotErr, err := runCLI([]string{"browser", "screenshot", "--out", shotPath, "--json"}, nil)
+	if err != nil {
+		t.Fatalf("browser screenshot without --tab-id failed: err=%v stderr=%q", err, shotErr)
+	}
+	if !strings.Contains(shotOut, `"ok": true`) || gotShotBody["action"] != "screenshot" {
+		t.Fatalf("unexpected screenshot result: out=%s req=%+v", shotOut, gotShotBody)
+	}
+
+	// 3. browser action --action screenshot omitting --tab-id also succeeds, while click still requires --tab-id.
+	if _, _, err := runCLI([]string{"browser", "action", "--action", "screenshot", "--json"}, nil); err != nil {
+		t.Fatalf("browser action --action screenshot without --tab-id failed: %v", err)
+	}
+	if _, clickErr, err := runCLI([]string{"browser", "action", "--action", "click", "--selector", "#go", "--json"}, nil); err == nil || !strings.Contains(clickErr, "VALIDATION_ERROR") {
+		t.Fatalf("expected VALIDATION_ERROR when click omits --tab-id, got err=%v stderr=%q", err, clickErr)
+	}
+
+	// 4. file:// error surfaces server-provided 127.0.0.1 HTTP server alternative in top-level usage_hint.
+	_, fileErrOut, err := runCLI([]string{"browser", "open", "file:///tmp/demo.html", "--json"}, nil)
+	if err == nil {
+		t.Fatal("expected error for file:// open")
+	}
+	var env struct {
+		ErrorCode string `json:"error_code"`
+		Message   string `json:"message"`
+		UsageHint string `json:"usage_hint"`
+	}
+	if decErr := json.Unmarshal([]byte(fileErrOut), &env); decErr != nil {
+		t.Fatalf("decode file:// error JSON: %v (%q)", decErr, fileErrOut)
+	}
+	if env.ErrorCode != "PATH_ACCESS_DENIED" || !strings.Contains(env.UsageHint, "127.0.0.1") || !strings.Contains(env.UsageHint, "http.server") {
+		t.Fatalf("expected 127.0.0.1 HTTP alternative in usage_hint, got %+v", env)
+	}
+}

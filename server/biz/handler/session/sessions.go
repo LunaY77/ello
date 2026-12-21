@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 
 	"github.com/cloudwego/hertz/pkg/app"
@@ -61,6 +62,17 @@ func (h *Handler) CreateSession(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, errno.ValidationError.WithMessage("bot_id is required."))
 		return
 	}
+	rawKind := strings.TrimSpace(req.GetSessionKind())
+	if rawKind != "" && !isValidSessionKind(sessionsvc.Kind(rawKind)) {
+		pack.Error(c, errno.ValidationError.WithMessage(
+			fmt.Sprintf("Invalid session_kind %q (allowed: home, project, btw, delegation, workflow).", rawKind),
+		).WithDetails(map[string]string{
+			"field":        "session_kind",
+			"session_kind": rawKind,
+			"allowed":      "home,project,btw,delegation,workflow",
+		}))
+		return
+	}
 	var harnessPtr *sse.HarnessID
 	if req.HarnessId != nil {
 		hid := sse.HarnessID(*req.HarnessId)
@@ -68,7 +80,7 @@ func (h *Handler) CreateSession(ctx context.Context, c *app.RequestContext) {
 	}
 	svcReq := sessionsvc.CreateRequest{
 		BotID:                  req.GetBotId(),
-		SessionKind:            sessionsvc.Kind(req.GetSessionKind()),
+		SessionKind:            sessionsvc.Kind(rawKind),
 		ProjectID:              req.ProjectId,
 		WorktreeID:             req.WorktreeId,
 		HarnessID:              harnessPtr,
@@ -299,6 +311,19 @@ func (h *Handler) PromoteSessionQueueItem(ctx context.Context, c *app.RequestCon
 		return
 	}
 	pack.OK(c, resp)
+}
+
+func isValidSessionKind(kind sessionsvc.Kind) bool {
+	switch kind {
+	case sessionsvc.KindHome,
+		sessionsvc.KindProject,
+		sessionsvc.KindBtw,
+		sessionsvc.KindDelegation,
+		sessionsvc.KindWorkflow:
+		return true
+	default:
+		return false
+	}
 }
 
 func parseOptionalInterruptQuery(c *app.RequestContext) (bool, error) {

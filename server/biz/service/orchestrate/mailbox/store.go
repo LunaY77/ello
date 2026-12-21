@@ -384,6 +384,29 @@ func (s *Service) inspectTargetSessionState(ctx context.Context, targetSID strin
 	return diag
 }
 
+// lookupTerminalRunStatus checks whether runID has already entered a terminal
+// run status (completed, failed, cancelled, interrupted). Used by Ask timeout
+// diagnostics to tell callers when the woken peer run finished without calling
+// `ello mail reply`.
+func (s *Service) lookupTerminalRunStatus(ctx context.Context, runID string) (string, bool) {
+	if s == nil || s.db == nil || strings.TrimSpace(runID) == "" {
+		return "", false
+	}
+	row, err := s.db.ReaderQuery.Run.WithContext(ctx).
+		Select(s.db.ReaderQuery.Run.Status).
+		Where(s.db.ReaderQuery.Run.ID.Eq(strings.TrimSpace(runID))).
+		First()
+	if err != nil || row == nil {
+		return "", false
+	}
+	switch row.Status {
+	case "completed", "failed", "cancelled", "interrupted":
+		return row.Status, true
+	default:
+		return row.Status, false
+	}
+}
+
 func pickPrimaryActiveRun(runs []*model.Run) *model.Run {
 	var best *model.Run
 	bestRank := -1

@@ -1197,9 +1197,11 @@ func (s *RunScheduler) drainNextQueuedItem(ctx context.Context, sessionID string
 	now := s.db.NowISO()
 	var nextRow *model.RunQueueItem
 	for _, row := range rows {
-		if row.NotBeforeAt == nil || *row.NotBeforeAt <= now {
+		if row.NotBeforeAt != nil && *row.NotBeforeAt > now {
+			continue
+		}
+		if nextRow == nil || queueItemOutranks(row, nextRow) {
 			nextRow = row
-			break
 		}
 	}
 	if nextRow == nil {
@@ -1267,4 +1269,30 @@ func (s *RunScheduler) rollbackConsumedQueueItemLocked(
 		return
 	}
 	s.publishQueueUpdated(sessRow, reverted)
+}
+
+// queueItemOutranks reports whether cand should be drained before best.
+// Explicitly promoted items (position <= 0) always take precedence in ascending
+// position order; among normal queued items, higher scheduling priority
+// (interactive > delegation/mailbox_wake > connector > background) drains first,
+// breaking ties in FIFO position order.
+func queueItemOutranks(cand, best *model.RunQueueItem) bool {
+	candPromoted := cand.Position <= 0
+	bestPromoted := best.Position <= 0
+	if candPromoted != bestPromoted {
+		return candPromoted
+	}
+	if candPromoted {
+		if cand.Position != best.Position {
+			return cand.Position < best.Position
+		}
+		return cand.CreatedAt < best.CreatedAt
+	}
+	if cand.Priority != best.Priority {
+		return cand.Priority > best.Priority
+	}
+	if cand.Position != best.Position {
+		return cand.Position < best.Position
+	}
+	return cand.CreatedAt < best.CreatedAt
 }
