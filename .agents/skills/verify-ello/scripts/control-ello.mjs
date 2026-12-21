@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { createServer as createHttpServer } from 'node:http';
 import {
   chmodSync,
   existsSync,
@@ -950,31 +951,413 @@ function isMainWorkbenchAppUrl(rawUrl) {
   return expectedUrls.has(baseUrl);
 }
 
+const CDP_WS_MAGIC_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
+const CDP_MAX_WS_FRAME_BYTES = 64 * 1024 * 1024;
+
+function encodeCdpServerWsFrame(opcode, payload) {
+  const len = payload.length;
+  let header;
+  if (len < 126) {
+    header = Buffer.alloc(2);
+    header[0] = 0x80 | (opcode & 0x0f);
+    header[1] = len;
+  } else if (len < 65536) {
+    header = Buffer.alloc(4);
+    header[0] = 0x80 | (opcode & 0x0f);
+    header[1] = 126;
+    header.writeUInt16BE(len, 2);
+  } else {
+    header = Buffer.alloc(10);
+    header[0] = 0x80 | (opcode & 0x0f);
+    header[1] = 127;
+    header.writeBigUInt64BE(BigInt(len), 2);
+  }
+  return Buffer.concat([header, payload]);
+}
+
+function decodeCdpClientWsFrame(buffer) {
+  if (buffer.length < 2) return null;
+  const firstByte = buffer[0];
+  const secondByte = buffer[1];
+  const fin = (firstByte & 0x80) !== 0;
+  const opcode = firstByte & 0x0f;
+  const masked = (secondByte & 0x80) !== 0;
+  let payloadLen = secondByte & 0x7f;
+  let offset = 2;
+
+  if (payloadLen === 126) {
+    if (buffer.length < offset + 2) return null;
+    payloadLen = buffer.readUInt16BE(offset);
+    offset += 2;
+  } else if (payloadLen === 127) {
+    if (buffer.length < offset + 8) return null;
+    const bigLen = buffer.readBigUInt64BE(offset);
+    if (bigLen > BigInt(CDP_MAX_WS_FRAME_BYTES)) {
+      throw new Error('CDP WebSocket frame exceeds maximum allowed size');
+    }
+    payloadLen = Number(bigLen);
+    offset += 8;
+  }
+
+  if (payloadLen > CDP_MAX_WS_FRAME_BYTES) {
+    throw new Error('CDP WebSocket frame exceeds maximum allowed size');
+  }
+
+  const maskLen = masked ? 4 : 0;
+  const totalLen = offset + maskLen + payloadLen;
+  if (buffer.length < totalLen) return null;
+
+  const payload = Buffer.alloc(payloadLen);
+  if (masked) {
+    const maskKey = buffer.subarray(offset, offset + 4);
+    const dataStart = offset + 4;
+    for (let i = 0; i < payloadLen; i += 1) {
+      payload[i] = buffer[dataStart + i] ^ maskKey[i % 4];
+    }
+  } else {
+    buffer.copy(payload, 0, offset, offset + payloadLen);
+  }
+
+  return { fin, opcode, payload, bytesConsumed: totalLen };
+}
+
+/**
+ * Start a loopback-only filtering CDP WebSocket proxy in front of Electron's
+ * browser debugging endpoint.
+ *
+ * Electron 40 exposes internal `type === "page"` targets with `url === ""` on
+ * `Target.setAutoAttach`. Playwright's `connectOverCDP` waits indefinitely for
+ * any empty-URL page target to commit a first navigation, hitting the 30s
+ * connect timeout. This proxy drops empty-URL page target attachments and
+ * detaches them upstream so `connectOverCDP` attaches cleanly in milliseconds.
+ */
+async function startFilteredCdpProxy(cdpHttpEndpoint) {
+  const versionRes = await fetch(`${cdpHttpEndpoint}/json/version`);
+  if (!versionRes.ok) {
+    throw new Error(`Failed to fetch CDP /json/version from ${cdpHttpEndpoint}: HTTP ${versionRes.status}`);
+  }
+  const versionJson = await versionRes.json();
+  const upstreamWsUrl = versionJson?.webSocketDebuggerUrl;
+  if (typeof upstreamWsUrl !== 'string' || !upstreamWsUrl.startsWith('ws://')) {
+    throw new Error(`Missing webSocketDebuggerUrl in CDP /json/version from ${cdpHttpEndpoint}`);
+  }
+
+  const activeSockets = new Set();
+  const activeUpstreams = new Set();
+
+  const server = createHttpServer((_req, res) => {
+    res.writeHead(404, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: 'Not found' }));
+  });
+
+  server.on('upgrade', (req, socket, head) => {
+    const wsKey = req.headers['sec-websocket-key'];
+    if (typeof wsKey !== 'string' || !wsKey.trim()) {
+      socket.destroy();
+      return;
+    }
+
+    const acceptKey = createHash('sha1')
+      .update(`${wsKey.trim()}${CDP_WS_MAGIC_GUID}`)
+      .digest('base64');
+
+    socket.write(
+      [
+        'HTTP/1.1 101 Switching Protocols',
+        'Upgrade: websocket',
+        'Connection: Upgrade',
+        `Sec-WebSocket-Accept: ${acceptKey}`,
+        '',
+        '',
+      ].join('\r\n'),
+    );
+
+    activeSockets.add(socket);
+    const upstream = new WebSocket(upstreamWsUrl);
+    activeUpstreams.add(upstream);
+
+    const queuedToUpstream = [];
+    const droppedSessionIds = new Set();
+    const internalCmdIds = new Set();
+    let nextInternalId = -1;
+
+    const allocInternalId = () => {
+      const id = nextInternalId;
+      nextInternalId -= 1;
+      internalCmdIds.add(id);
+      return id;
+    };
+
+    const sendUpstream = (text) => {
+      if (upstream.readyState === WebSocket.OPEN) {
+        upstream.send(text);
+      } else if (upstream.readyState === WebSocket.CONNECTING) {
+        queuedToUpstream.push(text);
+      }
+    };
+
+    const cleanupBridge = () => {
+      activeSockets.delete(socket);
+      activeUpstreams.delete(upstream);
+      if (upstream.readyState === WebSocket.CONNECTING || upstream.readyState === WebSocket.OPEN) {
+        try {
+          upstream.close();
+        } catch {}
+      }
+      if (!socket.destroyed) {
+        socket.destroy();
+      }
+    };
+
+    upstream.addEventListener('open', () => {
+      while (queuedToUpstream.length > 0 && upstream.readyState === WebSocket.OPEN) {
+        upstream.send(queuedToUpstream.shift());
+      }
+    });
+
+    upstream.addEventListener('message', (event) => {
+      if (socket.destroyed) return;
+      const rawText = typeof event.data === 'string' ? event.data : Buffer.from(event.data).toString('utf8');
+      let outText = rawText;
+      try {
+        const msg = JSON.parse(rawText);
+        if (typeof msg?.id === 'number' && internalCmdIds.has(msg.id)) {
+          internalCmdIds.delete(msg.id);
+          return;
+        }
+        if (typeof msg?.sessionId === 'string' && droppedSessionIds.has(msg.sessionId)) {
+          return;
+        }
+        if (msg?.method === 'Target.attachedToTarget') {
+          const info = msg.params?.targetInfo;
+          const targetUrl = typeof info?.url === 'string' ? info.url.trim() : '';
+          if (info?.type === 'page' && targetUrl === '') {
+            const droppedSid = msg.params?.sessionId;
+            if (typeof droppedSid === 'string' && droppedSid) {
+              droppedSessionIds.add(droppedSid);
+              if (msg.params?.waitingForDebugger) {
+                sendUpstream(
+                  JSON.stringify({
+                    id: allocInternalId(),
+                    sessionId: droppedSid,
+                    method: 'Runtime.runIfWaitingForDebugger',
+                  }),
+                );
+              }
+              sendUpstream(
+                JSON.stringify({
+                  id: allocInternalId(),
+                  method: 'Target.detachFromTarget',
+                  params: { sessionId: droppedSid },
+                }),
+              );
+            }
+            return;
+          }
+        }
+        if (msg?.method === 'Target.detachedFromTarget') {
+          const detachedSid = msg.params?.sessionId;
+          if (typeof detachedSid === 'string' && droppedSessionIds.has(detachedSid)) {
+            droppedSessionIds.delete(detachedSid);
+            return;
+          }
+        }
+        if (Array.isArray(msg?.result?.targetInfos)) {
+          const filtered = msg.result.targetInfos.filter(
+            (info) => !(info?.type === 'page' && String(info?.url ?? '').trim() === ''),
+          );
+          if (filtered.length !== msg.result.targetInfos.length) {
+            outText = JSON.stringify({
+              ...msg,
+              result: { ...msg.result, targetInfos: filtered },
+            });
+          }
+        }
+      } catch {}
+      socket.write(encodeCdpServerWsFrame(0x1, Buffer.from(outText, 'utf8')));
+    });
+
+    upstream.addEventListener('close', cleanupBridge);
+    upstream.addEventListener('error', cleanupBridge);
+
+    let pendingBuffer = head.length > 0 ? Buffer.from(head) : Buffer.alloc(0);
+    let fragmentedChunks = [];
+    let fragmentedOpcode = null;
+
+    const processBuffer = () => {
+      while (pendingBuffer.length > 0) {
+        let frame;
+        try {
+          frame = decodeCdpClientWsFrame(pendingBuffer);
+        } catch {
+          cleanupBridge();
+          return;
+        }
+        if (!frame) break;
+        pendingBuffer = pendingBuffer.subarray(frame.bytesConsumed);
+
+        if (frame.opcode === 0x8) {
+          cleanupBridge();
+          return;
+        }
+        if (frame.opcode === 0x9) {
+          if (!socket.destroyed) {
+            socket.write(encodeCdpServerWsFrame(0x0a, frame.payload));
+          }
+          continue;
+        }
+        if (frame.opcode === 0x0a) {
+          continue;
+        }
+        if (frame.opcode === 0x1 || frame.opcode === 0x2) {
+          if (frame.fin) {
+            sendUpstream(frame.payload.toString('utf8'));
+          } else {
+            fragmentedOpcode = frame.opcode;
+            fragmentedChunks = [frame.payload];
+          }
+        } else if (frame.opcode === 0x0 && fragmentedOpcode !== null) {
+          fragmentedChunks.push(frame.payload);
+          if (frame.fin) {
+            const fullText = Buffer.concat(fragmentedChunks).toString('utf8');
+            fragmentedChunks = [];
+            fragmentedOpcode = null;
+            sendUpstream(fullText);
+          }
+        }
+      }
+    };
+
+    socket.on('data', (chunk) => {
+      pendingBuffer = Buffer.concat([pendingBuffer, chunk]);
+      processBuffer();
+    });
+    socket.on('close', cleanupBridge);
+    socket.on('error', cleanupBridge);
+
+    if (pendingBuffer.length > 0) {
+      processBuffer();
+    }
+  });
+
+  await new Promise((resolveListen, rejectListen) => {
+    server.once('error', rejectListen);
+    server.listen(0, '127.0.0.1', () => {
+      server.off('error', rejectListen);
+      resolveListen();
+    });
+  });
+
+  const address = server.address();
+  if (!address || typeof address === 'string') {
+    server.close();
+    throw new Error('Failed to bind filtered CDP proxy on 127.0.0.1');
+  }
+
+  let closed = false;
+  const close = async () => {
+    if (closed) return;
+    closed = true;
+    for (const ws of [...activeUpstreams]) {
+      try {
+        ws.close();
+      } catch {}
+    }
+    activeUpstreams.clear();
+    for (const sock of [...activeSockets]) {
+      try {
+        sock.destroy();
+      } catch {}
+    }
+    activeSockets.clear();
+    await new Promise((done) => {
+      server.close(() => done());
+    });
+  };
+
+  return {
+    wsEndpoint: `ws://127.0.0.1:${address.port}/devtools/browser/filtered`,
+    close,
+  };
+}
+
+/**
+ * Evaluate a predicate on a Playwright page with a bounded timeout so an
+ * unresponsive internal or background Electron target never causes a 30s hang.
+ */
+async function probePageDesktopBridge(candidate, timeoutMs = 3_000) {
+  let timer = null;
+  try {
+    return await Promise.race([
+      candidate
+        .evaluate(() => Boolean(window.elloDesktop && window.elloDesktop.isElectron === true))
+        .catch(() => false),
+      new Promise((resolvePromise) => {
+        timer = setTimeout(() => resolvePromise(false), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== null) {
+      clearTimeout(timer);
+    }
+  }
+}
+
 /**
  * Connect Playwright over CDP to the main Electron workbench renderer page.
- * Prioritizes pages exposing `window.elloDesktop.isElectron === true` and falls
- * back only to the main app `dist/index.html` URL so guest `file://`
- * `WebContentsView` tabs are never selected as the workbench target.
+ * Routes through a loopback filtering proxy that skips Electron 40 internal
+ * targets with `url === ""` (which would otherwise hang `connectOverCDP` for
+ * 30s), prioritizes pages matching the built workbench `dist/index.html` URL
+ * exposing `window.elloDesktop.isElectron === true`, and never selects guest
+ * `file://` `WebContentsView` tabs as the workbench target.
  */
 async function connectWorkbenchOverCdp(state) {
   const playwright = loadPlaywright();
-  const browser = await playwright.chromium.connectOverCDP(state.cdpEndpoint);
+  const proxy = await startFilteredCdpProxy(state.cdpEndpoint);
+  let browser;
+  try {
+    browser = await playwright.chromium.connectOverCDP(proxy.wsEndpoint);
+  } catch (err) {
+    await proxy.close();
+    throw err;
+  }
+
+  const origClose = browser.close.bind(browser);
+  browser.close = async (...args) => {
+    try {
+      return await origClose(...args);
+    } finally {
+      await proxy.close();
+    }
+  };
+  browser.on('disconnected', () => {
+    void proxy.close();
+  });
+
   let workbenchPage = null;
   let mainAppUrlFallback = null;
+  const candidates = [];
   for (const context of browser.contexts()) {
     for (const candidate of context.pages()) {
-      const isDesktop = await candidate
-        .evaluate(() => Boolean(window.elloDesktop && window.elloDesktop.isElectron === true))
-        .catch(() => false);
-      if (isDesktop) {
-        workbenchPage = candidate;
-        break;
+      const candidateUrl = typeof candidate.url === 'function' ? candidate.url().trim() : '';
+      if (!candidateUrl || candidateUrl.startsWith('devtools://')) {
+        continue;
       }
-      if (!mainAppUrlFallback && isMainWorkbenchAppUrl(candidate.url())) {
-        mainAppUrlFallback = candidate;
+      if (isMainWorkbenchAppUrl(candidateUrl)) {
+        candidates.unshift(candidate);
+      } else {
+        candidates.push(candidate);
       }
     }
-    if (workbenchPage) break;
+  }
+  for (const candidate of candidates) {
+    const candidateUrl = candidate.url();
+    if (!mainAppUrlFallback && isMainWorkbenchAppUrl(candidateUrl)) {
+      mainAppUrlFallback = candidate;
+    }
+    if (await probePageDesktopBridge(candidate)) {
+      workbenchPage = candidate;
+      break;
+    }
   }
   workbenchPage = workbenchPage ?? mainAppUrlFallback;
   if (!workbenchPage) {

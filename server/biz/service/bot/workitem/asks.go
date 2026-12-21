@@ -399,6 +399,9 @@ func (s *Service) AskOnWorkItem(
 		}
 
 		if targetID != "" {
+			if Status(itemRow.Status) == StatusWaiting {
+				itemRow.WaitingNote = nil
+			}
 			itemRow.Status = string(StatusNeedsYou)
 			itemRow.ClosedAt = nil
 			itemRow.Revision++
@@ -407,6 +410,7 @@ func (s *Service) AskOnWorkItem(
 				Where(tx.WorkItem.ID.Eq(itemRow.ID)).
 				UpdateSimple(
 					tx.WorkItem.Status.Value(itemRow.Status),
+					nullableStringAssign(tx.WorkItem.WaitingNote, itemRow.WaitingNote),
 					tx.WorkItem.ClosedAt.Null(),
 					tx.WorkItem.Revision.Value(itemRow.Revision),
 					tx.WorkItem.UpdatedAt.Value(now),
@@ -805,17 +809,18 @@ func (s *Service) notifyDismissedWaiters(waiters *inbox.AskWaiterRegistry, inbox
 }
 
 type askAnswerExecution struct {
-	commentView   *CommentView
-	resolutionRes *inbox.ResolutionResult
-	inboxID       string
-	itemSnapshot  *model.WorkItem
-	prevStatus    Status
-	question      string
-	selectedLabel string
-	replyText     string
-	attachments   []string
-	plainNotes    []string
-	isDismissed   bool
+	commentView      *CommentView
+	resolutionRes    *inbox.ResolutionResult
+	inboxID          string
+	itemSnapshot     *model.WorkItem
+	prevStatus       Status
+	question         string
+	selectedLabel    string
+	replyText        string
+	attachments      []string
+	plainNotes       []string
+	plainAttachments []string
+	isDismissed      bool
 }
 
 func (s *Service) answerAskFromComment(
@@ -916,6 +921,9 @@ func (s *Service) dispatchAskAnswerWakeup(
 		return "inline"
 	}
 	if !execRes.isDismissed && s.commentWake != nil && execRes.itemSnapshot != nil && execRes.commentView != nil {
+		wakeAttachments := make([]string, 0, len(execRes.attachments)+len(execRes.plainAttachments))
+		wakeAttachments = append(wakeAttachments, execRes.attachments...)
+		wakeAttachments = append(wakeAttachments, execRes.plainAttachments...)
 		s.wakeSessionForAskAnswer(
 			ctx,
 			execRes.itemSnapshot,
@@ -923,7 +931,7 @@ func (s *Service) dispatchAskAnswerWakeup(
 			execRes.question,
 			execRes.selectedLabel,
 			execRes.replyText,
-			execRes.attachments,
+			wakeAttachments,
 			execRes.plainNotes,
 		)
 		return "durable_resume"
@@ -1073,7 +1081,7 @@ func (s *Service) executeAskAnswer(
 			return nil, err
 		}
 
-		plainNotes, err := collectPlainUserNotesSinceInTx(ctx, tx, itemRow.ID, askRow.CreatedAt, askRow.ID)
+		plainNotes, plainAttachments, err := collectPlainUserNotesSinceInTx(ctx, tx, itemRow.ID, askRow.CreatedAt, askRow.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -1148,17 +1156,18 @@ func (s *Service) executeAskAnswer(
 		events = append(events, wiEvents...)
 		cp := *updatedItem
 		out = &askAnswerExecution{
-			commentView:   createdAnswerView,
-			resolutionRes: resResult,
-			inboxID:       resolvedInboxID,
-			itemSnapshot:  &cp,
-			prevStatus:    prevStatus,
-			question:      askPayload.Question,
-			selectedLabel: selectedLabel,
-			replyText:     customNote,
-			attachments:   atts,
-			plainNotes:    plainNotes,
-			isDismissed:   isDismissed,
+			commentView:      createdAnswerView,
+			resolutionRes:    resResult,
+			inboxID:          resolvedInboxID,
+			itemSnapshot:     &cp,
+			prevStatus:       prevStatus,
+			question:         askPayload.Question,
+			selectedLabel:    selectedLabel,
+			replyText:        customNote,
+			attachments:      atts,
+			plainNotes:       plainNotes,
+			plainAttachments: plainAttachments,
+			isDismissed:      isDismissed,
 		}
 		return events, nil
 	})
@@ -1426,7 +1435,7 @@ func collectPlainUserNotesSinceInTx(
 	ctx context.Context,
 	tx *query.Query,
 	itemID, sinceISO, excludeCommentID string,
-) ([]string, error) {
+) ([]string, []string, error) {
 	rows, err := tx.WorkItemComment.WithContext(ctx).
 		Where(
 			tx.WorkItemComment.ItemID.Eq(itemID),
@@ -1437,18 +1446,29 @@ func collectPlainUserNotesSinceInTx(
 		Order(tx.WorkItemComment.CreatedAt.Asc(), tx.WorkItemComment.ID.Asc()).
 		Find()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	notes := make([]string, 0, len(rows))
+	var plainAttachments []string
 	for _, r := range rows {
 		if r.ID == excludeCommentID {
 			continue
 		}
-		if t := strings.TrimSpace(r.Body); t != "" {
-			notes = append(notes, t)
+		text := strings.TrimSpace(r.Body)
+		attNames := normalizeWakeAttachmentNames(parseStringSliceJSON(r.AttachmentsJSON, r.ID))
+		if len(attNames) > 0 {
+			plainAttachments = append(plainAttachments, attNames...)
+		}
+		switch {
+		case text != "" && len(attNames) > 0:
+			notes = append(notes, fmt.Sprintf("%s (attachments: %s)", text, strings.Join(attNames, ", ")))
+		case text != "":
+			notes = append(notes, text)
+		case len(attNames) > 0:
+			notes = append(notes, fmt.Sprintf("[attachments: %s]", strings.Join(attNames, ", ")))
 		}
 	}
-	return notes, nil
+	return notes, normalizeWakeAttachmentNames(plainAttachments), nil
 }
 
 func transitionWorkItemAfterAskClosedInTx(
@@ -1610,8 +1630,9 @@ func formatAskAnswerWakeText(
 	if replyText != "" && replyText != selectedLabel {
 		fmt.Fprintf(&b, "User reply: %s\n", replyText)
 	}
-	if len(attachments) > 0 {
-		fmt.Fprintf(&b, "Attachments: %s\n", strings.Join(attachments, ", "))
+	if attNames := normalizeWakeAttachmentNames(attachments); len(attNames) > 0 {
+		writeWakeAttachmentsSection(&b, item.ID, attNames)
+		b.WriteByte('\n')
 	}
 	if len(plainNotes) > 0 {
 		fmt.Fprintf(&b, "Earlier user notes on this work item:\n- %s\n", strings.Join(plainNotes, "\n- "))
