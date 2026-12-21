@@ -364,6 +364,9 @@ func validateChoicePayload(raw json.RawMessage) (json.RawMessage, error) {
 	if p.Options == nil {
 		p.Options = []ChoiceOption{}
 	}
+	if p.MultiSelect && len(p.Options) == 0 {
+		return nil, errno.InboxInvalidPayload.WithMessage("multi_select choice payload requires at least 2 options.")
+	}
 	seen := make(map[string]struct{}, len(p.Options))
 	for _, opt := range p.Options {
 		if strings.TrimSpace(opt.ID) == "" || strings.TrimSpace(opt.Label) == "" {
@@ -831,9 +834,11 @@ func validateChoiceResolution(raw, storedPayload json.RawMessage) (State, Resolu
 		return "", "", nil, errno.InboxInvalidResolution.WithMessage("choice resolution decision must be 'selected' or 'dismissed'.")
 	}
 	if r.Decision == "selected" {
-		if err := validateSelectedChoiceOptions(r.SelectedOptionIDs, r.Note, r.Attachments, storedPayload); err != nil {
-			return "", "", nil, err
+		normSelected, vErr := validateAndNormalizeSelectedChoiceOptions(r.SelectedOptionIDs, r.Note, r.Attachments, storedPayload)
+		if vErr != nil {
+			return "", "", nil, vErr
 		}
+		r.SelectedOptionIDs = normSelected
 	}
 	if r.SelectedOptionIDs == nil {
 		r.SelectedOptionIDs = []string{}
@@ -856,10 +861,18 @@ func validateChoiceResolution(raw, storedPayload json.RawMessage) (State, Resolu
 	return state, outcome, json.RawMessage(out), nil
 }
 
-func validateSelectedChoiceOptions(selected []string, note *string, attachments []string, storedPayload json.RawMessage) error {
+// validateAndNormalizeSelectedChoiceOptions validates selected option IDs
+// against the stored choice payload, deduplicating multi-select submissions and
+// sorting them into the canonical option-definition order.
+func validateAndNormalizeSelectedChoiceOptions(
+	selected []string,
+	note *string,
+	attachments []string,
+	storedPayload json.RawMessage,
+) ([]string, error) {
 	var payload choicePayload
 	if err := json.Unmarshal(storedPayload, &payload); err != nil {
-		return errno.InboxInvalidResolution.WithMessage(fmt.Sprintf("Corrupted stored choice payload: %v", err))
+		return nil, errno.InboxInvalidResolution.WithMessage(fmt.Sprintf("Corrupted stored choice payload: %v", err))
 	}
 	allowNote := true
 	if payload.AllowNote != nil {
@@ -867,27 +880,38 @@ func validateSelectedChoiceOptions(selected []string, note *string, attachments 
 	}
 	hasNote := note != nil && strings.TrimSpace(*note) != ""
 	if hasNote && !allowNote {
-		return errno.InboxInvalidResolution.WithMessage("Notes are not permitted for this 'choice' item.")
+		return nil, errno.InboxInvalidResolution.WithMessage("Notes are not permitted for this 'choice' item.")
 	}
 	if len(selected) == 0 {
 		if !hasNote && len(attachments) == 0 {
-			return errno.InboxInvalidResolution.WithMessage("At least one selected option, free-form reply note, or attachment is required when resolving a 'choice' item.")
+			return nil, errno.InboxInvalidResolution.WithMessage("At least one selected option, free-form reply note, or attachment is required when resolving a 'choice' item.")
 		}
-		return nil
+		return []string{}, nil
 	}
 	if !payload.MultiSelect && len(selected) > 1 {
-		return errno.InboxInvalidResolution.WithMessage("Multiple options selected for a single-select 'choice' item.")
+		return nil, errno.InboxInvalidResolution.WithMessage("Multiple options selected for a single-select 'choice' item.")
 	}
 	validIDs := make(map[string]struct{}, len(payload.Options))
 	for _, opt := range payload.Options {
 		validIDs[opt.ID] = struct{}{}
 	}
-	for _, optID := range selected {
+	picked := make(map[string]struct{}, len(selected))
+	for _, rawOptID := range selected {
+		optID := strings.TrimSpace(rawOptID)
 		if _, ok := validIDs[optID]; !ok {
-			return errno.InboxInvalidResolution.WithMessage(fmt.Sprintf("Selected option id %q is not present in choice options.", optID))
+			return nil, errno.InboxInvalidResolution.WithMessage(fmt.Sprintf("Selected option id %q is not present in choice options.", rawOptID))
+		}
+		picked[optID] = struct{}{}
+	}
+	// Preserve canonical option-definition order after deduplication so
+	// downstream resolution digests, labels, and wake prompts are deterministic.
+	normalized := make([]string, 0, len(picked))
+	for _, opt := range payload.Options {
+		if _, ok := picked[opt.ID]; ok {
+			normalized = append(normalized, opt.ID)
 		}
 	}
-	return nil
+	return normalized, nil
 }
 
 func validateFailResolution(raw json.RawMessage) (State, ResolutionOutcome, json.RawMessage, error) {

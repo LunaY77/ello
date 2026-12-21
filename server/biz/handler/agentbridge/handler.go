@@ -89,20 +89,21 @@ type WorktreeEnvelope struct {
 // biz/service/session, biz/service/bot, and biz/service/workspacert via explicit
 // constructor injection.
 type Handler struct {
-	botOffers        BotOfferService
-	bots             BotDirectoryService
-	sessions         SessionIntrospectService
-	memory           *botmemory.Service
-	items            *workitem.Service
-	inbox            *botinbox.Service
-	waiters          *botinbox.AskWaiterRegistry
-	workbench        *wsworkbench.Service
-	worktrees        *wsrt.InternalWorktreeService
-	worktreePathFn   WorktreePathResolver
-	publicURLFn      PublicURLProvider
-	bundledSkillPath string
-	redactor         SecretRedactor
-	slots            SlotReleaser
+	botOffers            BotOfferService
+	bots                 BotDirectoryService
+	sessions             SessionIntrospectService
+	memory               *botmemory.Service
+	items                *workitem.Service
+	inbox                *botinbox.Service
+	waiters              *botinbox.AskWaiterRegistry
+	workbench            *wsworkbench.Service
+	worktrees            *wsrt.InternalWorktreeService
+	worktreePathFn       WorktreePathResolver
+	publicURLFn          PublicURLProvider
+	bundledSkillPath     string
+	redactor             SecretRedactor
+	slots                SlotReleaser
+	slotReacquireTimeout time.Duration
 }
 
 // HandlerOption customizes optional dependencies on the Agent Bridge Handler.
@@ -158,6 +159,16 @@ func WithRedactor(r SecretRedactor) HandlerOption {
 func WithSlotReleaser(s SlotReleaser) HandlerOption {
 	return func(h *Handler) {
 		h.slots = s
+	}
+}
+
+// WithSlotReacquireTimeout overrides the bounded deadline used when reacquiring
+// a released concurrency slot before returning an inline ask response.
+func WithSlotReacquireTimeout(d time.Duration) HandlerOption {
+	return func(h *Handler) {
+		if d > 0 {
+			h.slotReacquireTimeout = d
+		}
 	}
 }
 

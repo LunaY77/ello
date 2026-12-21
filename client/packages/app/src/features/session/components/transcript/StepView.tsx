@@ -30,6 +30,7 @@ import { MergedSideChatNotice } from './MergedSideChatNotice';
 import { TimelineThoughtRow } from './ProcessTimelineThought';
 import type { ProcessNoiseLevel, ReplyQuote } from './transcript-state';
 import { UserMessage } from './UserMessage';
+import { WorkItemAnswerNoticeRow } from './WorkItemAnswerNoticeRow';
 
 import { Breathing } from '@/components/status';
 import { SoulEditProposalCard } from '@/features/approvals';
@@ -327,6 +328,8 @@ export const StepView = memo(function StepView({
       return <CleanupReceipt processes={step.processes} />;
     case 'session.activity':
       return <SessionActivityStreamRow step={step} />;
+    case 'work_item.notice':
+      return <WorkItemAnswerNoticeRow step={step} />;
     case 'delegation':
       return <DelegationCard step={step} />;
     case 'delegation.more':

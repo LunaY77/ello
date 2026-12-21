@@ -1253,3 +1253,45 @@ func TestAskWaiterRegistryMultiChannelFanOutAndExactCancel(t *testing.T) {
 	default:
 	}
 }
+
+func TestChoiceMultiSelectResolutionDeduplicatesAndSortsInDefinitionOrder(t *testing.T) {
+	multiPayload := json.RawMessage(`{"allow_note":true,"multi_select":true,"options":[{"id":"opt_1","label":"Alpha","recommended":false},{"id":"opt_2","label":"Beta","recommended":false},{"id":"opt_3","label":"Gamma","recommended":false}],"question":"Pick targets"}`)
+	state, outcome, normRes, err := inbox.ValidateAndNormalizeResolution(
+		inbox.KindChoice,
+		multiPayload,
+		inbox.ChoiceResolutionDecision{
+			Kind:              string(inbox.KindChoice),
+			SelectedOptionIDs: []string{"opt_3", "opt_1", "opt_3"},
+		},
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("ValidateAndNormalizeResolution(multi): %v", err)
+	}
+	if state != inbox.StateResolved || outcome != inbox.OutcomeSelected {
+		t.Fatalf("unexpected state/outcome: %s/%s", state, outcome)
+	}
+	var parsed struct {
+		SelectedOptionIDs []string `json:"selected_option_ids"`
+	}
+	if err := json.Unmarshal(normRes, &parsed); err != nil {
+		t.Fatalf("unmarshal normRes: %v", err)
+	}
+	if len(parsed.SelectedOptionIDs) != 2 || parsed.SelectedOptionIDs[0] != "opt_1" || parsed.SelectedOptionIDs[1] != "opt_3" {
+		t.Fatalf("expected deduplicated definition-order [opt_1 opt_3], got %+v", parsed.SelectedOptionIDs)
+	}
+
+	// Single-select choice still rejects multiple IDs.
+	singlePayload := json.RawMessage(`{"allow_note":true,"multi_select":false,"options":[{"id":"opt_1","label":"Alpha","recommended":false},{"id":"opt_2","label":"Beta","recommended":false}],"question":"Pick one"}`)
+	if _, _, _, err := inbox.ValidateAndNormalizeResolution(
+		inbox.KindChoice,
+		singlePayload,
+		inbox.ChoiceResolutionDecision{
+			Kind:              string(inbox.KindChoice),
+			SelectedOptionIDs: []string{"opt_1", "opt_2"},
+		},
+		nil,
+	); !errors.Is(err, errno.InboxInvalidResolution) {
+		t.Fatalf("expected InboxInvalidResolution for single-select multi IDs, got %v", err)
+	}
+}

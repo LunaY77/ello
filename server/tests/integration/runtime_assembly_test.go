@@ -728,3 +728,173 @@ func TestAssembledServerMailWakeWorkItemCommentWakeAndWorkbenchHints(t *testing.
 		t.Fatalf("workbench error message missing root hint: %q", wbErr.Message)
 	}
 }
+
+// TestCLIAskMultiSelectAndWaitTimeoutLiveProbe builds the real standalone
+// `ello` CLI binary against a live assembled Runtime (public + internal Hertz
+// listeners + real SQLite WAL + real runSlotCoordinator) and exercises:
+//  1. `ello ask list --json` empty response returning explicit `"items": []`;
+//  2. `ello ask --multi` creating a multi-select Needs you ask and resolving
+//     multiple options via POST /v1/inbox/:id/resolve;
+//  3. `ello ask --wait --timeout 2` returning HTTP 200 status="timeout" cleanly
+//     (keeping the ask card pending);
+//  4. `ello ask --wait --timeout 2 --cancel-on-timeout` returning status="timeout"
+//     with cancelled=true and closing the ask card.
+func TestCLIAskMultiSelectAndWaitTimeoutLiveProbe(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	repoRoot, err := filepath.Abs(filepath.Join("..", "..", ".."))
+	if err != nil {
+		t.Fatalf("resolve repo root: %v", err)
+	}
+	goCacheEnv := captureHostGoCacheEnv(t)
+
+	rt, tmp, cleanup := startAssembledTestServer(t)
+	defer cleanup()
+
+	binName := "ello"
+	if runtime.GOOS == "windows" {
+		binName = "ello.exe"
+	}
+	cliBin := filepath.Join(tmp, binName)
+	buildOverrides := map[string]string{"CGO_ENABLED": "0"}
+	for _, key := range []string{"GOPATH", "GOMODCACHE", "GOCACHE"} {
+		if val := strings.TrimSpace(goCacheEnv[key]); val != "" {
+			buildOverrides[key] = val
+		}
+	}
+	buildCmd := exec.CommandContext(ctx, "go", "build", "-o", cliBin, "./cmd/ello")
+	buildCmd.Dir = filepath.Join(repoRoot, "cli")
+	buildCmd.Env = withEnvOverrides(os.Environ(), buildOverrides)
+	if out, bErr := buildCmd.CombinedOutput(); bErr != nil {
+		t.Fatalf("build standalone ello CLI: %v\n%s", bErr, string(out))
+	}
+
+	now := rt.DB.NowISO()
+	if err := rt.DB.WriterDB.Create(&model.Bot{
+		ID: "bot_ask_live", Name: "ask-live-bot", NameKey: "ask-live-bot", DefaultHarnessID: "native", Enabled: 1, Revision: 1, CreatedAt: now, UpdatedAt: now,
+	}).Error; err != nil {
+		t.Fatalf("seed bot: %v", err)
+	}
+	if err := rt.DB.WriterDB.Create(&model.Session{
+		ID: "sess_ask_live", SessionKind: "home", BotID: "bot_ask_live", HarnessID: "native", Title: "Ask Live Probe", Revision: 1, CreatedAt: now, UpdatedAt: now,
+	}).Error; err != nil {
+		t.Fatalf("seed session: %v", err)
+	}
+	runTok, err := rt.RunTokens.Issue(workitem.InternalCallerScope{
+		RunID:     "run_ask_live",
+		SessionID: "sess_ask_live",
+		BotID:     "bot_ask_live",
+	}, app.DefaultRunTokenTTL)
+	if err != nil {
+		t.Fatalf("issue run token: %v", err)
+	}
+
+	runCLI := func(args ...string) []byte {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, cliBin, args...)
+		cmd.Env = append(os.Environ(),
+			"ELLO_URL="+rt.BaseURL,
+			"ELLO_TOKEN="+rt.APIToken,
+			"ELLO_INTERNAL_URL="+rt.InternalURL,
+			"ELLO_RUN_TOKEN="+runTok,
+			"ELLO_DATA_DIR="+tmp,
+		)
+		out, cErr := cmd.CombinedOutput()
+		if cErr != nil {
+			t.Fatalf("ello %v failed: %v\noutput: %s", args, cErr, string(out))
+		}
+		return out
+	}
+
+	// 1. Empty `ello ask list --json` MUST include explicit `"items": []`.
+	emptyList := runCLI("ask", "list", "--json")
+	var rawEmpty map[string]any
+	if err := json.Unmarshal(emptyList, &rawEmpty); err != nil {
+		t.Fatalf("decode empty ask list: %v (%s)", err, string(emptyList))
+	}
+	if arr, ok := rawEmpty["items"].([]any); !ok || len(arr) != 0 {
+		t.Fatalf("expected explicit empty items array, got %s", string(emptyList))
+	}
+
+	// 2. `ello ask --multi` creates a multi-select ask and resolves multiple options cleanly.
+	multiOut := runCLI(
+		"ask",
+		"--question", "Select release targets",
+		"--option", "macOS",
+		"--option", "Windows",
+		"--option", "Linux",
+		"--multi",
+		"--json",
+	)
+	var multiRes struct {
+		OK          bool   `json:"ok"`
+		Status      string `json:"status"`
+		InboxItemID string `json:"inbox_item_id"`
+		WorkItemID  string `json:"work_item_id"`
+	}
+	if err := json.Unmarshal(multiOut, &multiRes); err != nil || !multiRes.OK || multiRes.Status != "pending" || multiRes.InboxItemID == "" {
+		t.Fatalf("unexpected multi ask output: %+v err=%v (%s)", multiRes, err, string(multiOut))
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, rt.BaseURL+"/v1/inbox/"+multiRes.InboxItemID+"/resolve",
+		strings.NewReader(`{"kind":"choice","decision":"selected","selected_option_ids":["opt_3","opt_1","opt_3"],"decided_via":"app"}`))
+	if err != nil {
+		t.Fatalf("new resolve request: %v", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+rt.APIToken)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("resolve multi ask: %v", err)
+	}
+	resolveBody, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(resolveBody), `["opt_1","opt_3"]`) {
+		t.Fatalf("POST /v1/inbox/%s/resolve = %d (%s), want normalized [opt_1,opt_3]", multiRes.InboxItemID, resp.StatusCode, string(resolveBody))
+	}
+
+	// 3. `ello ask --wait --timeout 2` returns HTTP 200 status="timeout" without REQUEST_TIMEOUT, keeping card open.
+	waitOut := runCLI(
+		"ask",
+		"--question", "Keep open on wait timeout?",
+		"--option", "Keep",
+		"--option", "Drop",
+		"--wait",
+		"--timeout", "2",
+		"--json",
+	)
+	var waitRes struct {
+		OK          bool   `json:"ok"`
+		Status      string `json:"status"`
+		Cancelled   bool   `json:"cancelled"`
+		InboxItemID string `json:"inbox_item_id"`
+		WorkItemID  string `json:"work_item_id"`
+		CommentID   string `json:"comment_id"`
+	}
+	if err := json.Unmarshal(waitOut, &waitRes); err != nil || !waitRes.OK || waitRes.Status != "timeout" || waitRes.Cancelled || waitRes.InboxItemID == "" || waitRes.WorkItemID == "" || waitRes.CommentID == "" {
+		t.Fatalf("unexpected --wait --timeout 2 output: %+v err=%v (%s)", waitRes, err, string(waitOut))
+	}
+
+	// 4. `ello ask --wait --timeout 2 --cancel-on-timeout` auto-cancels the ask and reports cancelled=true.
+	cancelOut := runCLI(
+		"ask",
+		"--question", "Auto-cancel on wait timeout?",
+		"--option", "Yes",
+		"--option", "No",
+		"--wait",
+		"--timeout", "2",
+		"--cancel-on-timeout",
+		"--json",
+	)
+	var cancelRes struct {
+		OK          bool   `json:"ok"`
+		Status      string `json:"status"`
+		Cancelled   bool   `json:"cancelled"`
+		InboxItemID string `json:"inbox_item_id"`
+		WorkItemID  string `json:"work_item_id"`
+	}
+	if err := json.Unmarshal(cancelOut, &cancelRes); err != nil || !cancelRes.OK || cancelRes.Status != "timeout" || !cancelRes.Cancelled {
+		t.Fatalf("unexpected --cancel-on-timeout output: %+v err=%v (%s)", cancelRes, err, string(cancelOut))
+	}
+}

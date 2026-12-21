@@ -1781,6 +1781,7 @@ function TurnView({
   const renderSegment = (
     segment: TurnRenderSegment,
     isFirstInParent: boolean,
+    prevSegment?: TurnRenderSegment,
   ): ReactNode => {
     const wrapSegment = (key: string, node: ReactNode): ReactNode => (
       <TranscriptErrorBoundary
@@ -1892,13 +1893,22 @@ function TurnView({
     }
 
     const { step } = segment;
+    const isCompactWorkItemChain =
+      !isFirstInParent &&
+      step.kind === 'work_item.notice' &&
+      prevSegment?.kind === 'step' &&
+      prevSegment.step.kind === 'work_item.notice';
     const matchedReply =
       step.kind === 'owner' && sentReplies
         ? sentReplies[step.input.body.trim()]
         : undefined;
     return wrapSegment(
       step.key,
-      <div className={cn(!isFirstInParent && 'mt-3')}>
+      <div
+        className={cn(
+          !isFirstInParent && (isCompactWorkItemChain ? 'mt-1' : 'mt-3'),
+        )}
+      >
         <StepView
           step={step}
           sessionId={sessionId}
@@ -1957,13 +1967,23 @@ function TurnView({
     >
       {liveGroupStartIndex < 0 ? (
         segments.map((segment, segIndex) =>
-          renderSegment(segment, segIndex === 0),
+          renderSegment(
+            segment,
+            segIndex === 0,
+            segIndex > 0 ? segments[segIndex - 1] : undefined,
+          ),
         )
       ) : (
         <>
           {segments
             .slice(0, liveGroupStartIndex)
-            .map((segment, segIndex) => renderSegment(segment, segIndex === 0))}
+            .map((segment, segIndex) =>
+              renderSegment(
+                segment,
+                segIndex === 0,
+                segIndex > 0 ? segments[segIndex - 1] : undefined,
+              ),
+            )}
           <div
             data-draft
             aria-busy="true"
@@ -1976,7 +1996,15 @@ function TurnView({
           >
             {segments
               .slice(liveGroupStartIndex)
-              .map((segment, offset) => renderSegment(segment, offset === 0))}
+              .map((segment, offset) =>
+                renderSegment(
+                  segment,
+                  offset === 0,
+                  offset > 0
+                    ? segments[liveGroupStartIndex + offset - 1]
+                    : undefined,
+                ),
+              )}
           </div>
         </>
       )}
@@ -2003,14 +2031,20 @@ function groupTurns(steps: readonly Step[]): Turn[] {
   const turns: Turn[] = [];
   for (const step of steps) {
     const last = turns[turns.length - 1];
+    const lastOnlyWorkItemNotices =
+      last !== undefined &&
+      last.steps.length > 0 &&
+      last.steps.every((s) => s.kind === 'work_item.notice');
     const afterStart =
       last?.steps.length === 1 && last.steps[0]?.kind === 'run.started';
     const afterOwner =
       last !== undefined &&
       step.kind === 'run.started' &&
-      last.steps.length === 1 &&
-      last.steps[0]?.kind === 'owner';
-    if (afterOwner) {
+      ((last.steps.length === 1 && last.steps[0]?.kind === 'owner') ||
+        lastOnlyWorkItemNotices);
+    const coalesceWorkItemNotice =
+      step.kind === 'work_item.notice' && lastOnlyWorkItemNotices;
+    if (afterOwner || coalesceWorkItemNotice) {
       last.steps.push(step);
     } else if (step.kind === 'run.started' || (step.turn && !afterStart)) {
       turns.push({ key: step.key, steps: [step] });

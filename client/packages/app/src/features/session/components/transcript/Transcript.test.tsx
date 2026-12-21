@@ -1839,4 +1839,124 @@ describe('Transcript', () => {
       ]?.secondary?.tabs.some((t) => t.browserTabId === 'btab_login_77'),
     ).toBe(true);
   });
+
+  it('renders work_item_ask_answered and work_item_comment as compact borderless notices instead of raw user bubbles and jumps to work item detail on click', async () => {
+    resetWorkbenchState();
+    getPrefsActions().setLocale('zh-CN');
+    const user = userEvent.setup();
+    const records: RecordLine[] = [
+      {
+        seq: 1,
+        kind: 'item',
+        source_kind: 'work_item_ask_answered',
+        data: {
+          item: {
+            type: 'message',
+            role: 'user',
+            content: [
+              {
+                type: 'input_text',
+                text: '[work_item_ask_answered] item=witem_378_a (WI-378a) status=in_progress title="平台选择" comment_id=wicmt_1\nQuestion: 首批发布目标平台？\nSelected options: macOS, Linux',
+              },
+            ],
+          },
+          meta: {
+            at: '2026-12-21T08:00:00Z',
+            input_id: 'wiask:wicmt_1',
+            run_id: 'run_coalesced_378',
+          },
+        },
+      },
+      {
+        seq: 2,
+        kind: 'item',
+        source_kind: 'work_item_comment',
+        data: {
+          item: {
+            type: 'message',
+            role: 'user',
+            content: [
+              {
+                type: 'input_text',
+                text: '[work_item_comment] item=witem_378_b (WI-378b) status=in_progress title="对比度检查" comment_id=wicmt_2\nUser comment on work item WI-378b ("对比度检查"):\n请同步核对暗色模式下的文字对比度\nAttachments on work item witem_378_b (WI-378b):\n- dark.png (uri: /v1/items/witem_378_b/attachments/dark.png)',
+              },
+            ],
+          },
+          meta: {
+            at: '2026-12-21T08:00:01Z',
+            input_id: 'wicmt:wicmt_2',
+            run_id: 'run_coalesced_378',
+          },
+        },
+      },
+      {
+        seq: 3,
+        kind: 'run.started',
+        data: {
+          run_id: 'run_coalesced_378',
+          at: '2026-12-21T08:00:02Z',
+        },
+      },
+      {
+        seq: 4,
+        kind: 'item',
+        data: {
+          item: {
+            type: 'message',
+            role: 'assistant',
+            content: [
+              { type: 'output_text', text: '收到两项工作项更新，已合并处理。' },
+            ],
+          },
+          meta: { at: '2026-12-21T08:00:05Z', run_id: 'run_coalesced_378' },
+        },
+      },
+      {
+        seq: 5,
+        kind: 'run.ended',
+        data: {
+          run_id: 'run_coalesced_378',
+          status: 'completed',
+          at: '2026-12-21T08:00:06Z',
+        },
+      },
+    ];
+
+    renderWithProviders(
+      <Transcript
+        sessionId="s-378-notices"
+        transcript={loaded(records)}
+        outgoing={[]}
+        runningRunId={null}
+      />,
+    );
+
+    // Must NOT render raw protocol headers anywhere in the DOM.
+    expect(screen.queryByText(/\[work_item_ask_answered\]/)).toBeNull();
+    expect(screen.queryByText(/\[work_item_comment\]/)).toBeNull();
+
+    // Ask-answered notice renders compact Orca-style row with hover title and jumps to work item detail on click.
+    const askNotice = screen.getByTestId('work-item-ask-answered-notice');
+    expect(askNotice).toHaveTextContent('已回答');
+    expect(askNotice).toHaveTextContent('首批发布目标平台？');
+    const askBtn = within(askNotice).getByRole('button');
+    expect(askBtn).toHaveAttribute(
+      'title',
+      '首批发布目标平台？ → macOS, Linux',
+    );
+    await user.click(askBtn);
+    expect(getWorkbenchState().selectedItemId).toBe('witem_378_a');
+
+    // Work item comment notice renders clean comment body + attachment count and jumps on click.
+    const commentNotice = screen.getByTestId('work-item-comment-notice');
+    expect(commentNotice).toHaveTextContent('工作项留言');
+    expect(commentNotice).toHaveTextContent('请同步核对暗色模式下的文字对比度');
+    expect(commentNotice).toHaveTextContent('dark.png');
+    await user.click(within(commentNotice).getByRole('button'));
+    expect(getWorkbenchState().selectedItemId).toBe('witem_378_b');
+
+    // Coalesced notices and the following run.started share ONE single Turn container.
+    const turnNodes = document.querySelectorAll('[data-turn-key]');
+    expect(turnNodes).toHaveLength(1);
+  });
 });

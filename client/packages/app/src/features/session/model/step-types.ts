@@ -147,6 +147,7 @@ export type Step =
   | SoulEditProposalStep
   | CleanupReceiptStep
   | SessionActivityStep
+  | WorkItemNoticeStep
   | DelegationStep
   | {
       /** 追加指令：同一个子会话再追加一件事。卡片在第一次分派那里，这里只留一行指向它。 */
@@ -282,6 +283,28 @@ export interface SessionActivityStep {
   callId: string | null;
   detailBody: string | null;
   at: string | null;
+}
+
+/**
+ * 持久化在 `.v4.jsonl` 中的工作项答复 / 工作项留言会话唤醒单行回执
+ *（`source_kind === 'work_item_ask_answered' | 'work_item_comment'` 或匹配历史报文头），
+ * 以无框弱化单行替代裸协议用户气泡。
+ */
+export interface WorkItemNoticeStep {
+  kind: 'work_item.notice';
+  key: string;
+  turn: true;
+  seq: number;
+  at: Timestamp;
+  runId?: string;
+  variant: 'ask_answered' | 'comment';
+  workItemId: string | null;
+  workItemTitle: string | null;
+  commentId: string | null;
+  question: string | null;
+  answerSummary: string | null;
+  commentBody: string | null;
+  attachments: readonly string[];
 }
 
 /** `delegate(action="cancel")` 结果里的 `was` 字段。 */

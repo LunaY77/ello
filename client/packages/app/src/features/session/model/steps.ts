@@ -24,6 +24,7 @@ import type {
   TurnChangedFile,
 } from './step-types';
 import type { ToolCall } from './tool-view';
+import { parseWorkItemWakeNotice } from './workitem-wake-parser';
 
 import {
   extractSoulEditProposalFromNotice,
@@ -859,6 +860,28 @@ function applyRecord(state: BuilderState, line: RecordLine): void {
             seq: line.seq,
             at: meta.at,
             text,
+          });
+          break;
+        }
+        const workItemNotice = !meta.event
+          ? parseWorkItemWakeNotice(text, line.source_kind)
+          : null;
+        if (workItemNotice) {
+          state.steps.push({
+            kind: 'work_item.notice',
+            key,
+            turn: true,
+            seq: line.seq,
+            at: meta.at,
+            runId: itemRunId,
+            variant: workItemNotice.variant,
+            workItemId: workItemNotice.workItemId,
+            workItemTitle: workItemNotice.workItemTitle,
+            commentId: workItemNotice.commentId,
+            question: workItemNotice.question,
+            answerSummary: workItemNotice.answerSummary,
+            commentBody: workItemNotice.commentBody,
+            attachments: workItemNotice.attachments,
           });
           break;
         }

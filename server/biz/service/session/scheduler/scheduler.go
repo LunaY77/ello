@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -318,13 +319,13 @@ func (s *RunScheduler) ResumeSession(
 		}
 	}
 
-	runID, inputs, triggerKind, dispatchID, consumedItemID, claimedApprovalID, err := s.prepareResumeInputsLocked(ctx, sessRow, pendingItems)
+	runID, inputs, triggerKind, dispatchID, consumedItemIDs, claimedApprovalID, err := s.prepareResumeInputsLocked(ctx, sessRow, pendingItems)
 	if err != nil {
 		return nil, err
 	}
 	if err := s.spawnManagedRunWithHandoffLocked(ctx, sessRow, inputs, triggerKind, PriorityInteractive, runID, dispatchID, handoffContext); err != nil {
-		if consumedItemID != "" {
-			s.rollbackConsumedQueueItemLocked(ctx, sessRow, consumedItemID, err)
+		for _, cid := range consumedItemIDs {
+			s.rollbackConsumedQueueItemLocked(ctx, sessRow, cid, err)
 		}
 		if claimedApprovalID != "" {
 			s.unclaimOrphanApproval(claimedApprovalID)
@@ -378,20 +379,28 @@ func (s *RunScheduler) prepareResumeInputsLocked(
 	ctx context.Context,
 	sessRow *model.Session,
 	pendingItems []*model.RunQueueItem,
-) (runID string, inputs []RunInputItem, triggerKind string, dispatchID *string, consumedItemID, claimedApprovalID string, err error) {
+) (runID string, inputs []RunInputItem, triggerKind string, dispatchID *string, consumedItemIDs []string, claimedApprovalID string, err error) {
 	if len(pendingItems) > 0 {
-		consumed, consumedRunID, cErr := s.consumeQueuedItemLocked(ctx, sessRow, pendingItems[0])
+		ordered := append([]*model.RunQueueItem(nil), pendingItems...)
+		slices.SortStableFunc(ordered, compareQueueItems)
+		batchRows, batchInputs := collectLeadingWorkItemWakeBatch(ordered)
+		consumedRows, consumedRunID, cErr := s.consumeQueuedBatchLocked(ctx, sessRow, batchRows, batchInputs)
 		if cErr != nil {
-			return "", nil, "", nil, "", "", cErr
+			return "", nil, "", nil, nil, "", cErr
 		}
-		trigger := consumed.TriggerKind
+		lead := consumedRows[0]
+		trigger := lead.TriggerKind
 		if trigger == "" {
 			trigger = "user"
 		}
-		if consumed.DispatchID != nil && trigger == "user" {
+		if lead.DispatchID != nil && trigger == "user" {
 			trigger = "delegation"
 		}
-		return consumedRunID, []RunInputItem{deserializeQueueInput(consumed)}, trigger, consumed.DispatchID, consumed.ID, "", nil
+		ids := make([]string, len(consumedRows))
+		for i, row := range consumedRows {
+			ids[i] = row.ID
+		}
+		return consumedRunID, batchInputs, trigger, lead.DispatchID, ids, "", nil
 	}
 	if approvedItem := s.findRecentlyApprovedOrphanCard(ctx, sessRow.ID); approvedItem != nil {
 		if s.tryClaimOrphanApprovalLocked(ctx, sessRow.ID, approvedItem) {
@@ -400,17 +409,17 @@ func (s *RunScheduler) prepareResumeInputsLocked(
 			contInput := buildApprovalResumeInput(approvedItem)
 			if _, aErr := s.appendUserTurnNode(ctx, sessRow, contInput, &runID); aErr != nil {
 				s.unclaimOrphanApproval(approvedItem.ID)
-				return "", nil, "", nil, "", "", aErr
+				return "", nil, "", nil, nil, "", aErr
 			}
 			s.signalOrphanWatcher()
-			return runID, []RunInputItem{contInput}, "approval_resume", nil, "", approvedItem.ID, nil
+			return runID, []RunInputItem{contInput}, "approval_resume", nil, nil, approvedItem.ID, nil
 		}
 	}
 	return constants.MustNewPrefixedID(constants.PrefixRun), []RunInputItem{{
 		InputID:    constants.MustNewPrefixedID("inp_"),
 		Text:       "Continue from the previous interrupted state.",
 		SourceKind: "app",
-	}}, "user", nil, "", "", nil
+	}}, "user", nil, nil, "", nil
 }
 
 type fallbackEpochNoticeMeta struct {

@@ -145,6 +145,7 @@ export interface ParsedAskPayload {
   question: string;
   options: AskOptionItem[];
   recommended?: string | null;
+  multiSelect: boolean;
   state: AskCardState;
   answered: boolean;
   quoteCommentId?: string;
@@ -244,6 +245,7 @@ export function parseCommentAttachment(
             typeof askObj.recommended === 'string' && askObj.recommended.trim()
               ? askObj.recommended.trim()
               : null,
+          multiSelect: Boolean(askObj.multi_select),
           state,
           answered: state === 'answered',
         };
@@ -285,6 +287,7 @@ export function extractCommentAsk(
       question: rawAsk.question.trim(),
       options: normalizeAskOptions(rawAsk.options),
       recommended: rawAsk.recommended ?? null,
+      multiSelect: rawAsk.multi_select,
       state: effectiveState,
       answered: effectiveState === 'answered',
     };
@@ -709,6 +712,7 @@ export function findOpenAskComment(
         question: activeAsk.question.trim(),
         options: normalizeAskOptions(activeAsk.options),
         recommended: activeAsk.recommended ?? null,
+        multiSelect: activeAsk.multi_select,
         state: 'open',
         answered: false,
       },

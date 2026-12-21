@@ -808,4 +808,107 @@ describe('ItemDetailView unified Needs you & timeline interactions', () => {
       'developer chat',
     );
   });
+
+  it('submits multi_select ask choices via resolveInboxItem with full selected_option_ids array', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const item = makeDetailWorkItem({
+      id: 'witem_378_multi',
+      pending_inbox_count: 1,
+      pending_inbox_ids: ['inb_choice_378'],
+    });
+    const choiceInbox: InboxItem = {
+      id: 'inb_choice_378',
+      kind: 'choice',
+      state: 'pending',
+      bot_id: SEED_BOT_IDS.devLead,
+      session_id: 'sess_324',
+      title: '请选择需要执行的门禁？',
+      summary: '',
+      payload: {
+        work_item_id: item.id,
+        question: '请选择需要执行的门禁？',
+        multi_select: true,
+        options: [
+          { id: 'opt_1', label: 'Unit Tests', recommended: true },
+          { id: 'opt_2', label: 'Lint', recommended: false },
+          { id: 'opt_3', label: 'Storybook', recommended: false },
+        ],
+      },
+      resolution: null,
+      created_at: '2026-12-21T08:00:00.000Z',
+      resolved_at: null,
+      expires_at: null,
+      revision: 1,
+    };
+    const askComment: WorkItemCommentView = {
+      id: 'wicmt_ask_378',
+      item_id: item.id,
+      author_kind: 'bot',
+      author_bot_id: SEED_BOT_IDS.devLead,
+      kind: 'ask',
+      body: '勾选至少一项后点击确认提交。',
+      ask: {
+        comment_id: 'wicmt_ask_378',
+        inbox_item_id: 'inb_choice_378',
+        question: '请选择需要执行的门禁？',
+        options: [
+          { id: 'opt_1', label: 'Unit Tests', recommended: true },
+          { id: 'opt_2', label: 'Lint', recommended: false },
+          { id: 'opt_3', label: 'Storybook', recommended: false },
+        ],
+        recommended: 'opt_1',
+        state: 'open',
+        multi_select: true,
+      },
+      attachments: [],
+      created_at: '2026-12-21T08:00:00.000Z',
+    };
+
+    backend.setWorkItems([item], { comments: { [item.id]: [askComment] } });
+    backend.inbox = [choiceInbox];
+
+    const shell = createTestShell(backend);
+
+    renderWithProviders(
+      <ItemDetailView
+        item={item}
+        canStepPrev={false}
+        canStepNext={false}
+        onBack={vi.fn()}
+        onStepPrev={vi.fn()}
+        onStepNext={vi.fn()}
+      />,
+      { shell },
+    );
+
+    const card = await screen.findByTestId('ask-card-wicmt_ask_378');
+    const [firstBox, secondBox, thirdBox] =
+      within(card).getAllByRole('checkbox');
+    expect(firstBox).toBeDefined();
+    expect(secondBox).toBeDefined();
+    expect(thirdBox).toBeDefined();
+    if (!firstBox || !thirdBox) {
+      throw new Error('Expected 3 checkboxes');
+    }
+
+    await user.click(thirdBox);
+    await user.click(firstBox);
+    await user.click(
+      within(card).getByTestId('ask-multi-submit-wicmt_ask_378'),
+    );
+
+    await waitFor(() => {
+      const updatedInbox = backend.inbox.find(
+        (entry) => entry.id === 'inb_choice_378',
+      );
+      expect(updatedInbox?.state).toBe('resolved');
+      expect(updatedInbox?.resolution).toMatchObject({
+        kind: 'choice',
+        decision: 'selected',
+        selected_option_ids: ['opt_1', 'opt_3'],
+        decided_via: 'app',
+      });
+    });
+  });
 });

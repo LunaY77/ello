@@ -1044,6 +1044,106 @@ export function ItemDetailView({
     [submitAnswerOrComment],
   );
 
+  const handleSubmitMultiSelect = useCallback(
+    async (params: {
+      askCommentId: string;
+      inboxItemId?: string;
+      selectedOptionIds: string[];
+      selectedLabels: string[];
+    }) => {
+      const trimmedNote = replyDraft.trim();
+      if (
+        (params.selectedOptionIds.length === 0 && !trimmedNote) ||
+        submittingReply ||
+        uploadingAttachments ||
+        !shell
+      ) {
+        return;
+      }
+
+      const fallbackChoiceInbox = inboxItems.find(
+        (entry) => entry.kind === 'choice',
+      );
+      const targetInboxId =
+        params.inboxItemId?.trim() || fallbackChoiceInbox?.id || '';
+
+      if (!targetInboxId) {
+        const fallbackBody = [params.selectedLabels.join(', '), trimmedNote]
+          .filter(Boolean)
+          .join('\n');
+        await submitAnswerOrComment({
+          text: fallbackBody,
+          replyToAskId: params.askCommentId,
+        });
+        return;
+      }
+
+      setSubmittingReply(true);
+      try {
+        const payload: InboxResolveRequest = {
+          kind: 'choice',
+          decision: 'selected',
+          selected_option_ids: params.selectedOptionIds,
+          decided_via: 'app',
+          ...(trimmedNote ? { note: trimmedNote } : {}),
+        };
+        await shell.api.resolveInboxItem(targetInboxId, payload);
+        setAnsweredAskIds((prev) => {
+          const next = new Set(prev);
+          next.add(params.askCommentId);
+          return next;
+        });
+        invalidateWorkItemQueries(queryClient, item.id);
+        void queryClient.invalidateQueries({
+          queryKey: queryKeys.inboxItem(targetInboxId),
+        });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.inbox() });
+        try {
+          const latest = await shell.api.getWorkItem(item.id);
+          syncDetailCache(latest, latest.children);
+          onItemUpdated?.(latest);
+        } catch {
+          invalidateWorkItemQueries(queryClient, item.id);
+        }
+        onInboxResolved?.(targetInboxId, item.id);
+        setReplyDraft('');
+        setPrefilledOption(null);
+        for (const att of pendingAttachments) {
+          revokePendingAttachmentPreview(att.previewUrl);
+        }
+        setPendingAttachments([]);
+      } catch (err) {
+        if (
+          err instanceof ApiError &&
+          (err.status === 409 || err.code === 'INBOX_ALREADY_RESOLVED')
+        ) {
+          toast.warning(pick(ITEM_DETAIL_COPY.askAlreadyHandled));
+          invalidateWorkItemQueries(queryClient, item.id);
+          void queryClient.invalidateQueries({ queryKey: queryKeys.inbox() });
+        } else {
+          toast.error(describeError(err).text);
+        }
+      } finally {
+        setSubmittingReply(false);
+      }
+    },
+    [
+      item.id,
+      inboxItems,
+      onInboxResolved,
+      onItemUpdated,
+      pendingAttachments,
+      pick,
+      queryClient,
+      replyDraft,
+      shell,
+      submitAnswerOrComment,
+      submittingReply,
+      syncDetailCache,
+      uploadingAttachments,
+    ],
+  );
+
   const handleOpenSwarmDispatch = useCallback(
     (entry: SwarmDispatchEntry) => {
       if (entry.sessionId) {
@@ -2685,6 +2785,10 @@ export function ItemDetailView({
                       isHighlighted={isHighlighted}
                       submittingReply={submittingReply}
                       replyStripHidden={replyStripHidden}
+                      hasSupplementNote={
+                        replyDraft.trim().length > 0 ||
+                        pendingAttachments.length > 0
+                      }
                       onToggleExpand={(cid, expand) => {
                         setExpandedAnsweredIds((prev) => {
                           const next = new Set(prev);
@@ -2694,6 +2798,9 @@ export function ItemDetailView({
                         });
                       }}
                       onOptionClick={handleOptionClick}
+                      onSubmitMultiSelect={(multiParams) => {
+                        void handleSubmitMultiSelect(multiParams);
+                      }}
                       onFocusBottomReply={focusBottomReplyForAsk}
                       registerRef={(node) => {
                         if (node) commentRefs.current.set(comment.id, node);
@@ -2712,7 +2819,7 @@ export function ItemDetailView({
                       else commentRefs.current.delete(comment.id);
                     }}
                     className={cn(
-                      'rounded-[11px] border border-border bg-foreground/[0.03] px-3 py-2.5',
+                      'min-w-0 overflow-hidden rounded-[11px] border border-border bg-foreground/[0.03] px-3 py-2.5',
                       isHighlighted && 'border-[var(--ring)]',
                     )}
                   >
@@ -2757,7 +2864,7 @@ export function ItemDetailView({
                     ) : null}
 
                     {comment.body ? (
-                      <p className="mt-1.5 text-[12.5px] leading-relaxed whitespace-pre-wrap text-foreground">
+                      <p className="mt-1.5 min-w-0 text-[12.5px] leading-relaxed [overflow-wrap:anywhere] break-words whitespace-pre-wrap text-foreground">
                         {comment.body}
                       </p>
                     ) : null}

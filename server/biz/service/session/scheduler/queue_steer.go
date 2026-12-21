@@ -322,6 +322,14 @@ func (s *RunScheduler) CancelPendingQueueLocked(ctx context.Context, sessionID s
 	return cancelled, nil
 }
 
+// isWorkItemWakeSource reports whether sourceKind originates from a human
+// answering a Needs you ask card or commenting on a work item. Such wakes
+// prefer mid-run live steering when supported by the active harness and
+// coalesce consecutively at queue drain time when queued.
+func isWorkItemWakeSource(sourceKind string) bool {
+	return sourceKind == "work_item_ask_answered" || sourceKind == "work_item_comment"
+}
+
 // --- Mid-run Steer / Interrupt / Queue state machine ---
 
 func (s *RunScheduler) handleMidRunSubmissionLocked(
@@ -338,7 +346,14 @@ func (s *RunScheduler) handleMidRunSubmissionLocked(
 		return s.handleInterruptSubmissionLocked(ctx, sessRow, active, item, triggerKind, priority, dispatchID)
 	}
 	allowSteer := dispatchID == nil || (active.dispatchID != nil && *dispatchID == *active.dispatchID)
-	if allowSteer && s.shouldTrySteer(ctx, active.harnessID, deliveryMode) {
+	// Work item ask answers and comments always attempt live steering when the
+	// active harness supports LiveSteer (unless the caller explicitly forced
+	// DeliveryQueue), independent of global follow_up_behavior settings.
+	preferWorkItemSteer := isWorkItemWakeSource(item.SourceKind) &&
+		deliveryMode != DeliveryQueue &&
+		s.runner != nil &&
+		s.runner.Capabilities(active.harnessID).LiveSteer
+	if allowSteer && (preferWorkItemSteer || s.shouldTrySteer(ctx, active.harnessID, deliveryMode)) {
 		return s.handleSteerSubmissionLocked(ctx, sessRow, active, item, triggerKind, priority, dispatchID)
 	}
 	storedMode := DeliveryAuto
@@ -349,9 +364,10 @@ func (s *RunScheduler) handleMidRunSubmissionLocked(
 	if err != nil {
 		return RunSubmissionResult{}, err
 	}
-	// Guarantee newly enqueued mailbox/delegation wakes are drained as soon as
-	// the active turn exits, even if an earlier StopSession cleared the flag.
-	if triggerKind == "mailbox_wake" || triggerKind == "delegation" {
+	// Guarantee newly enqueued mailbox/delegation and work item wakes are
+	// drained as soon as the active turn exits, even if an earlier StopSession
+	// cleared the flag.
+	if triggerKind == "mailbox_wake" || triggerKind == "delegation" || isWorkItemWakeSource(item.SourceKind) {
 		active.mu.Lock()
 		active.drainQueueOnExit = true
 		active.mu.Unlock()
@@ -421,9 +437,9 @@ func (s *RunScheduler) handleSteerSubmissionLocked(
 	if updated.Status == string(QueueStatusInjected) {
 		disp = DispositionSteered
 		resMode = DeliverySteer
-	} else if triggerKind == "mailbox_wake" || triggerKind == "delegation" {
-		// Live steer degraded to queued: ensure the queued delegation wake drains
-		// immediately once the active run exits.
+	} else if triggerKind == "mailbox_wake" || triggerKind == "delegation" || isWorkItemWakeSource(item.SourceKind) {
+		// Live steer degraded to queued: ensure the queued delegation or work
+		// item wake drains immediately once the active run exits.
 		active.mu.Lock()
 		active.drainQueueOnExit = true
 		active.mu.Unlock()

@@ -1077,4 +1077,78 @@ func TestCreateItemResolvesOwnerBotNameAndRejectsOverlongComment(t *testing.T) {
 	}
 }
 
+func TestMultiSelectAskPersistsNormalizesAndWakesWithAskAnsweredSourceKind(t *testing.T) {
+	ctx := context.Background()
+	fx := newTestFixture(t)
+	wake := &recordingWakePort{}
+	fx.svc.SetCommentWakePort(wake)
+
+	// Open-ended multi_select must be rejected.
+	if _, err := fx.svc.AskOnWorkItem(ctx, workitem.InternalCallerScope{
+		BotID:     fx.botA,
+		SessionID: fx.sessA,
+	}, workitem.AskOnWorkItemInput{
+		Question:    "No options with multi?",
+		MultiSelect: true,
+	}, nil); !errors.Is(err, errno.ValidationError) {
+		t.Fatalf("expected ValidationError for open-ended multi_select, got %v", err)
+	}
+
+	// Create multi-select ask with 3 options.
+	askRes, err := fx.svc.AskOnWorkItem(ctx, workitem.InternalCallerScope{
+		BotID:     fx.botA,
+		SessionID: fx.sessA,
+	}, workitem.AskOnWorkItemInput{
+		Question:    "Which gates should run?",
+		MultiSelect: true,
+		Options: []workitem.AskOption{
+			{ID: "opt_1", Label: "Unit Tests"},
+			{ID: "opt_2", Label: "Lint"},
+			{ID: "opt_3", Label: "Storybook"},
+		},
+	}, nil)
+	if err != nil {
+		t.Fatalf("AskOnWorkItem(multi): %v", err)
+	}
+	if askRes.Item.ActiveAsk == nil || !askRes.Item.ActiveAsk.MultiSelect {
+		t.Fatalf("expected ActiveAsk.MultiSelect=true, got %+v", askRes.Item.ActiveAsk)
+	}
+
+	// Resolve with out-of-order + duplicate option IDs -> normalized in definition order.
+	inboxSvc, err := inbox.NewService(fx.db, nil)
+	if err != nil {
+		t.Fatalf("inbox.NewService: %v", err)
+	}
+	note := "Run all in parallel"
+	resolved, err := fx.svc.ResolveChoiceInbox(ctx, inboxSvc, askRes.InboxItem.ID, inbox.ResolveInput{
+		Decision: inbox.ChoiceResolutionDecision{
+			Kind:              string(inbox.KindChoice),
+			SelectedOptionIDs: []string{"opt_3", "opt_1", "opt_3"},
+		},
+		Note:       &note,
+		DecidedVia: "app",
+	}, nil)
+	if err != nil {
+		t.Fatalf("ResolveChoiceInbox(multi): %v", err)
+	}
+	if resolved.ResumedVia != "durable_resume" {
+		t.Fatalf("expected durable_resume, got %q", resolved.ResumedVia)
+	}
+	detail := inbox.ExtractChoiceOutcomeDetail(&resolved.ResolutionResult)
+	if detail.SelectedLabel != "Unit Tests, Storybook" || len(detail.SelectedOptionIDs) != 2 {
+		t.Fatalf("unexpected ExtractChoiceOutcomeDetail: %+v", detail)
+	}
+	reqs := wake.snapshot()
+	if len(reqs) != 1 {
+		t.Fatalf("expected 1 wake request, got %d", len(reqs))
+	}
+	req := reqs[0]
+	if req.SourceKind != "work_item_ask_answered" || req.TriggerKind != "user" {
+		t.Fatalf("expected SourceKind=work_item_ask_answered TriggerKind=user, got %+v", req)
+	}
+	if !strings.Contains(req.Text, "Selected options: Unit Tests, Storybook") {
+		t.Fatalf("expected plural 'Selected options: Unit Tests, Storybook' in wake text, got:\n%s", req.Text)
+	}
+}
+
 func strPtr(v string) *string { return &v }

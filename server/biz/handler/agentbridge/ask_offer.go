@@ -3,6 +3,7 @@ package agentbridge
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -21,6 +22,15 @@ import (
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
+
+const defaultAskSlotReacquireTimeout = 2 * time.Second
+
+func (h *Handler) effectiveSlotReacquireTimeout() time.Duration {
+	if h != nil && h.slotReacquireTimeout > 0 {
+		return h.slotReacquireTimeout
+	}
+	return defaultAskSlotReacquireTimeout
+}
 
 // AskUser handles POST /internal/v1/ask.
 func (h *Handler) AskUser(ctx context.Context, c *app.RequestContext) {
@@ -76,6 +86,7 @@ func (h *Handler) AskUser(ctx context.Context, c *app.RequestContext) {
 			Note:           req.Note,
 			Options:        askOpts,
 			Recommended:    recLabel,
+			MultiSelect:    req.GetMultiSelect(),
 		}, h.waiters)
 		if aErr != nil {
 			WriteDomainError(c, aErr)
@@ -105,7 +116,9 @@ func (h *Handler) AskUser(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
-	resp := h.waitForAskResolution(ctx, *scope, item, workItemID, commentID, waitCh, req.TimeoutSeconds)
+	resp := h.waitForAskResolution(
+		ctx, *scope, item, workItemID, commentID, waitCh, req.TimeoutSeconds, req.GetCancelOnTimeout(),
+	)
 	pack.OK(c, resp)
 }
 
@@ -132,6 +145,9 @@ func validateAskRequest(req *bridgemodel.AskUserRequest) ([]workitem.AskOption, 
 	}
 	if len(options) == 1 {
 		return nil, nil, errno.ValidationError.WithMessage("At least 2 options are required when options are specified.")
+	}
+	if req.GetMultiSelect() && len(options) < 2 {
+		return nil, nil, errno.ValidationError.WithMessage("multi_select requires at least 2 options.")
 	}
 	if req.TimeoutSeconds != nil && (*req.TimeoutSeconds <= 0 || *req.TimeoutSeconds > 3600) {
 		return nil, nil, errno.ValidationError.WithMessage("timeout_seconds must be > 0 and <= 3600.")
@@ -220,7 +236,7 @@ func (h *Handler) createAskInboxItem(
 		Question:    question,
 		Context:     ctxPtr,
 		Recommended: recLabel,
-		MultiSelect: false,
+		MultiSelect: req.GetMultiSelect(),
 		Options:     choiceOpts,
 		AllowNote:   true,
 	})
@@ -249,6 +265,7 @@ func (h *Handler) waitForAskResolution(
 	workItemID, commentID string,
 	ch <-chan *inbox.ResolutionResult,
 	timeoutSeconds *float64,
+	cancelOnTimeout bool,
 ) inbox.AskUserResult {
 	if ch == nil {
 		approved := false
@@ -264,9 +281,22 @@ func (h *Handler) waitForAskResolution(
 		if err := h.slots.ReleaseSlot(ctx, scope, item.ID); err == nil {
 			slotReleased = true
 			defer func() {
-				if slotReleased {
-					_ = h.slots.ReacquireSlot(context.WithoutCancel(ctx), scope, item.ID)
+				if !slotReleased {
+					return
 				}
+				// Bind slot reacquisition to the request context with a short
+				// bounded timeout well below the CLI waitTimeoutBuffer so:
+				//  1. a saturated concurrency gate never stalls the HTTP 200
+				//     response into a client-side REQUEST_TIMEOUT, and
+				//  2. client disconnect immediately aborts reacquisition and
+				//     cleans coordinator state without leaking goroutines.
+				if ctx.Err() != nil {
+					_ = h.slots.ReacquireSlot(ctx, scope, item.ID)
+					return
+				}
+				reacqCtx, reacqCancel := context.WithTimeout(ctx, h.effectiveSlotReacquireTimeout())
+				defer reacqCancel()
+				_ = h.slots.ReacquireSlot(reacqCtx, scope, item.ID)
 			}()
 		}
 	}
@@ -289,10 +319,39 @@ func (h *Handler) waitForAskResolution(
 				Status: "cancelled", Approved: &approved,
 			}
 		}
+		cancelled := false
+		if cancelOnTimeout {
+			reason := "wait_timeout"
+			if h.items != nil {
+				_, cErr := h.items.CancelAsk(ctx, scope, item.ID, &reason, h.waiters)
+				if cErr == nil {
+					cancelled = true
+				} else if errors.Is(cErr, errno.InboxAlreadyResolved) {
+					// A human answer raced with the deadline and committed first;
+					// surface that resolution immediately if already buffered.
+					select {
+					case res := <-ch:
+						if res != nil {
+							return h.buildAskResolutionResponse(item.ID, workItemID, commentID, res)
+						}
+					default:
+					}
+				}
+			} else if h.inbox != nil {
+				_, cErr := h.inbox.Resolve(ctx, item.ID, inbox.ResolveInput{
+					Decision:   "dismissed",
+					DecidedVia: "agent_cli",
+					Note:       &reason,
+				})
+				if cErr == nil {
+					cancelled = true
+				}
+			}
+		}
 		note := "Timed out waiting for user decision."
 		return inbox.AskUserResult{
 			OK: true, InboxItemID: item.ID, WorkItemID: workItemID, CommentID: commentID,
-			Status: "timeout", Approved: &approved, Note: &note,
+			Status: "timeout", Cancelled: cancelled, Approved: &approved, Note: &note,
 		}
 	}
 }
@@ -340,18 +399,19 @@ func (h *Handler) buildAskResolutionResponse(
 		approvedPtr = &v
 	}
 	return inbox.AskUserResult{
-		OK:               true,
-		InboxItemID:      inboxItemID,
-		WorkItemID:       workItemID,
-		CommentID:        commentID,
-		Status:           status,
-		Approved:         approvedPtr,
-		Choice:           redactOpt(detail.Choice),
-		Note:             redactOpt(detail.Note),
-		SelectedOptionID: redactOpt(detail.SelectedOptionID),
-		SelectedLabel:    redactOpt(detail.SelectedLabel),
-		ReplyText:        redactOpt(detail.ReplyText),
-		Attachments:      redactedAtts,
+		OK:                true,
+		InboxItemID:       inboxItemID,
+		WorkItemID:        workItemID,
+		CommentID:         commentID,
+		Status:            status,
+		Approved:          approvedPtr,
+		Choice:            redactOpt(detail.Choice),
+		Note:              redactOpt(detail.Note),
+		SelectedOptionID:  redactOpt(detail.SelectedOptionID),
+		SelectedOptionIDs: detail.SelectedOptionIDs,
+		SelectedLabel:     redactOpt(detail.SelectedLabel),
+		ReplyText:         redactOpt(detail.ReplyText),
+		Attachments:       redactedAtts,
 	}
 }
 

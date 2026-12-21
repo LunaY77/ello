@@ -105,15 +105,18 @@ func (a *botOfferCreatorAdapter) CreateBotForOffer(
 }
 
 // workItemCommentWakeAdapter bridges workitem.CommentWakePort to the Session
-// RunScheduler so user comments on a Work Item wake the associated Bot session.
+// RunScheduler so user comments and Needs you ask answers on a Work Item wake
+// the associated Bot session with their distinct SourceKind preserved.
 type workItemCommentWakeAdapter struct {
 	sessions *sessionsvc.Service
 }
 
 var _ workitem.CommentWakePort = (*workItemCommentWakeAdapter)(nil)
 
-// WakeSession submits a user-triggered work item comment turn into the target
-// session scheduler.
+// WakeSession submits a user-triggered work item comment or ask-answer wake
+// turn into the target session scheduler, preserving req.SourceKind
+// ("work_item_ask_answered" or "work_item_comment") for scheduler live-steer
+// and batch-coalescing policies.
 func (a *workItemCommentWakeAdapter) WakeSession(ctx context.Context, req workitem.CommentWakeRequest) error {
 	if a == nil || a.sessions == nil || a.sessions.Scheduler() == nil {
 		return errno.ServiceUnavailable.WithMessage("Session scheduler is not configured.")
