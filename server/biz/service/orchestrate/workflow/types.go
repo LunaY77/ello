@@ -14,6 +14,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/ports"
 	"github.com/LunaY77/ello/server/pkg/errno"
+	"github.com/LunaY77/ello/server/pkg/eventbus"
 )
 
 // Run output persistence and preview rune limits.
@@ -430,7 +431,11 @@ func rowToWorkflowRunView(row *model.WorkflowRun, includeSummary bool) RunView {
 	var preview *string
 	var summary *string
 	if row.OutputSummary != nil && *row.OutputSummary != "" {
-		p := ports.TruncateRunes(*row.OutputSummary, MaxWorkflowOutputPreviewRunes)
+		p := eventbus.TruncateRunesPreservingPlaceholder(
+			*row.OutputSummary,
+			MaxWorkflowOutputPreviewRunes,
+			eventbus.DefaultReplacement,
+		)
 		preview = &p
 		if includeSummary {
 			s := *row.OutputSummary

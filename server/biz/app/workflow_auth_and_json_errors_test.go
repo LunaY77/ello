@@ -8,7 +8,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
+	"unicode/utf8"
 
 	"github.com/LunaY77/ello/server/biz/app"
 	"github.com/LunaY77/ello/server/biz/service/harness"
@@ -110,6 +113,168 @@ func TestHarnessAuthModeProbingAndRealRegistryIntegration(t *testing.T) {
 	}
 }
 
+func TestCodexAuthModeFailClosedAndCacheHotInvalidation(t *testing.T) {
+	ctx := context.Background()
+	installedProber := func(_ context.Context, _ string) (bool, string) { return true, "0.42.0" }
+	disableLive := false
+
+	// 1. P1-1: auth_mode="apikey" / "api_key" MUST fail closed to personal_subscription
+	//    whenever OPENAI_API_KEY is empty, whitespace, null, or omitted.
+	failClosedPayloads := []struct {
+		name string
+		body string
+	}{
+		{"empty_key", `{"auth_mode":"apikey","OPENAI_API_KEY":""}`},
+		{"whitespace_key", `{"auth_mode":"apikey","OPENAI_API_KEY":"   "}`},
+		{"null_key", `{"auth_mode":"api_key","OPENAI_API_KEY":null}`},
+		{"missing_key", `{"auth_mode":"apikey"}`},
+	}
+	for _, tc := range failClosedPayloads {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "auth.json"), []byte(tc.body), 0o600); err != nil {
+				t.Fatalf("write auth.json: %v", err)
+			}
+			adapter := codex.NewAdapter(codex.Options{
+				VersionProber:       installedProber,
+				ConfigDir:           dir,
+				EnableLiveDiscovery: &disableLive,
+				LookupEnv:           func(string) string { return "" },
+			})
+			reg := harness.NewRegistry(harness.RegistryOptions{Codex: adapter})
+			mode, err := reg.ResolveAuthMode(ctx, "codex")
+			if err != nil || mode != core.AuthModePersonalSubscription {
+				t.Fatalf("%s: ResolveAuthMode(codex) = (%q, %v), want personal_subscription", tc.name, mode, err)
+			}
+		})
+	}
+
+	// 2. P1-2: hot-switching auth.json (apikey -> chatgpt), deleting auth.json,
+	//    and toggling OPENAI_API_KEY env var MUST immediately mark IsProbeCacheStale() == true
+	//    and update ResolveAuthMode without restarting the server.
+	dir := t.TempDir()
+	authPath := filepath.Join(dir, "auth.json")
+	if err := os.WriteFile(authPath, []byte(`{"auth_mode":"apikey","OPENAI_API_KEY":"sk-live-codex-key"}`), 0o600); err != nil {
+		t.Fatalf("write initial auth.json: %v", err)
+	}
+	var envMu sync.Mutex
+	envMap := map[string]string{}
+	adapter := codex.NewAdapter(codex.Options{
+		VersionProber:       installedProber,
+		ConfigDir:           dir,
+		EnableLiveDiscovery: &disableLive,
+		LookupEnv: func(k string) string {
+			envMu.Lock()
+			defer envMu.Unlock()
+			return envMap[k]
+		},
+	})
+	reg := harness.NewRegistry(harness.RegistryOptions{Codex: adapter})
+
+	if mode, err := reg.ResolveAuthMode(ctx, "codex"); err != nil || mode != core.AuthModeAPIKey {
+		t.Fatalf("initial ResolveAuthMode(codex) = (%q, %v), want api_key", mode, err)
+	}
+	if adapter.IsProbeCacheStale() {
+		t.Fatal("expected codex probe cache fresh immediately after Probe")
+	}
+
+	// Switch auth.json from apikey to chatgpt subscription.
+	if err := os.WriteFile(authPath, []byte(`{"auth_mode":"chatgpt","OPENAI_API_KEY":null}`), 0o600); err != nil {
+		t.Fatalf("overwrite auth.json chatgpt: %v", err)
+	}
+	future := time.Now().Add(2 * time.Second)
+	_ = os.Chtimes(authPath, future, future)
+	if !adapter.IsProbeCacheStale() {
+		t.Fatal("expected IsProbeCacheStale() == true after switching auth.json from apikey to chatgpt")
+	}
+	if mode, err := reg.ResolveAuthMode(ctx, "codex"); err != nil || mode != core.AuthModePersonalSubscription {
+		t.Fatalf("after chatgpt switch ResolveAuthMode(codex) = (%q, %v), want personal_subscription", mode, err)
+	}
+
+	// Switch back to apikey, then delete auth.json.
+	if err := os.WriteFile(authPath, []byte(`{"auth_mode":"apikey","OPENAI_API_KEY":"sk-live-codex-key-2"}`), 0o600); err != nil {
+		t.Fatalf("restore apikey auth.json: %v", err)
+	}
+	future2 := future.Add(2 * time.Second)
+	_ = os.Chtimes(authPath, future2, future2)
+	if mode, err := reg.ResolveAuthMode(ctx, "codex"); err != nil || mode != core.AuthModeAPIKey {
+		t.Fatalf("restored apikey ResolveAuthMode(codex) = (%q, %v), want api_key", mode, err)
+	}
+	if err := os.Remove(authPath); err != nil {
+		t.Fatalf("remove auth.json: %v", err)
+	}
+	if !adapter.IsProbeCacheStale() {
+		t.Fatal("expected IsProbeCacheStale() == true after deleting auth.json")
+	}
+	if mode, err := reg.ResolveAuthMode(ctx, "codex"); err != nil || mode != core.AuthModePersonalSubscription {
+		t.Fatalf("after deleting auth.json ResolveAuthMode(codex) = (%q, %v), want personal_subscription", mode, err)
+	}
+
+	// Toggle OPENAI_API_KEY env var on and off.
+	envMu.Lock()
+	envMap["OPENAI_API_KEY"] = "sk-env-codex-key"
+	envMu.Unlock()
+	if !adapter.IsProbeCacheStale() {
+		t.Fatal("expected IsProbeCacheStale() == true after setting OPENAI_API_KEY env")
+	}
+	if mode, err := reg.ResolveAuthMode(ctx, "codex"); err != nil || mode != core.AuthModeAPIKey {
+		t.Fatalf("after setting OPENAI_API_KEY ResolveAuthMode(codex) = (%q, %v), want api_key", mode, err)
+	}
+	envMu.Lock()
+	delete(envMap, "OPENAI_API_KEY")
+	envMu.Unlock()
+	if !adapter.IsProbeCacheStale() {
+		t.Fatal("expected IsProbeCacheStale() == true after clearing OPENAI_API_KEY env")
+	}
+	if mode, err := reg.ResolveAuthMode(ctx, "codex"); err != nil || mode != core.AuthModePersonalSubscription {
+		t.Fatalf("after clearing OPENAI_API_KEY ResolveAuthMode(codex) = (%q, %v), want personal_subscription", mode, err)
+	}
+}
+
+func TestClaudeAuthEnvHotInvalidation(t *testing.T) {
+	ctx := context.Background()
+	installedProber := func(_ context.Context, _ string) (bool, string) { return true, "2.1.0" }
+	var envMu sync.Mutex
+	envMap := map[string]string{"ANTHROPIC_API_KEY": "sk-ant-initial"}
+	adapter := claude.NewAdapter(claude.Options{
+		VersionProber: installedProber,
+		ConfigDir:     t.TempDir(),
+		LookupEnv: func(k string) string {
+			envMu.Lock()
+			defer envMu.Unlock()
+			return envMap[k]
+		},
+	})
+	reg := harness.NewRegistry(harness.RegistryOptions{Claude: adapter})
+
+	if mode, err := reg.ResolveAuthMode(ctx, "claude"); err != nil || mode != core.AuthModeAPIKey {
+		t.Fatalf("initial ResolveAuthMode(claude) = (%q, %v), want api_key", mode, err)
+	}
+	if adapter.IsProbeCacheStale() {
+		t.Fatal("expected claude probe cache fresh immediately after Probe")
+	}
+
+	envMu.Lock()
+	delete(envMap, "ANTHROPIC_API_KEY")
+	envMu.Unlock()
+	if !adapter.IsProbeCacheStale() {
+		t.Fatal("expected IsProbeCacheStale() == true after clearing ANTHROPIC_API_KEY")
+	}
+	if mode, err := reg.ResolveAuthMode(ctx, "claude"); err != nil || mode != core.AuthModePersonalSubscription {
+		t.Fatalf("after clearing ANTHROPIC_API_KEY ResolveAuthMode(claude) = (%q, %v), want personal_subscription", mode, err)
+	}
+
+	envMu.Lock()
+	envMap["CLAUDE_CODE_USE_VERTEX"] = "1"
+	envMu.Unlock()
+	if !adapter.IsProbeCacheStale() {
+		t.Fatal("expected IsProbeCacheStale() == true after setting CLAUDE_CODE_USE_VERTEX=1")
+	}
+	if mode, err := reg.ResolveAuthMode(ctx, "claude"); err != nil || mode != core.AuthModeEnterpriseADC {
+		t.Fatalf("after enabling Vertex ResolveAuthMode(claude) = (%q, %v), want enterprise_adc", mode, err)
+	}
+}
+
 func TestDualHertzJSON404And405ErrorEnvelopes(t *testing.T) {
 	ctx := context.Background()
 	tmp := t.TempDir()
@@ -203,4 +368,28 @@ func TestDualHertzJSON404And405ErrorEnvelopes(t *testing.T) {
 	// Internal Agent Bridge Hertz: 404 NoRoute and 405 NoMethod return JSON envelopes.
 	checkJSONErr(t, http.MethodGet, rt.InternalURL+"/internal/v1/nonexistent", "", http.StatusNotFound, errno.ResourceNotFound.Key)
 	checkJSONErr(t, http.MethodDelete, rt.InternalURL+"/internal/v1/whoami", "", http.StatusMethodNotAllowed, errno.MethodNotAllowed.Key)
+
+	// Multi-byte UTF-8 path exceeding 256 bytes must truncate on rune boundary (valid UTF-8).
+	longUTF8Path := "/v1/" + strings.Repeat("汉", 120)
+	utf8Req, _ := http.NewRequestWithContext(ctx, http.MethodGet, rt.BaseURL+longUTF8Path, nil)
+	utf8Req.Header.Set("Authorization", "Bearer "+rt.APIToken)
+	utf8Resp, err := http.DefaultClient.Do(utf8Req)
+	if err != nil {
+		t.Fatalf("GET long UTF-8 404 path: %v", err)
+	}
+	utf8Raw, _ := io.ReadAll(utf8Resp.Body)
+	_ = utf8Resp.Body.Close()
+	if utf8Resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("long UTF-8 path status = %d, want 404 (%s)", utf8Resp.StatusCode, string(utf8Raw))
+	}
+	var utf8Env errno.Envelope
+	if err := json.Unmarshal(utf8Raw, &utf8Env); err != nil {
+		t.Fatalf("decode long UTF-8 404 JSON: %v (%s)", err, string(utf8Raw))
+	}
+	if !utf8.ValidString(utf8Env.Error.Message) {
+		t.Fatalf("invalid UTF-8 in 404 message: %q", utf8Env.Error.Message)
+	}
+	if pathVal, ok := utf8Env.Error.Details["path"]; !ok || !utf8.ValidString(pathVal) || len(pathVal) > 256 {
+		t.Fatalf("expected valid UTF-8 path detail <= 256 bytes, got %q (len=%d)", pathVal, len(pathVal))
+	}
 }

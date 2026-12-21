@@ -2,6 +2,7 @@ package commands
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -177,6 +178,39 @@ func TestWorkflowCLIAllElevenSubcommands(t *testing.T) {
 	out, _, err = runCLI([]string{"workflow", "delete", "wf_1", "--json"}, nil)
 	if err != nil || !strings.Contains(out, `"deleted": true`) {
 		t.Fatalf("workflow delete failed: err=%v out=%s", err, out)
+	}
+
+	// 12. Explicit invalid --expected-revision (0 or negative) must fail locally with exit code 2 (no HTTP call).
+	mu.Lock()
+	reqCountBeforeInvalid := len(requests)
+	mu.Unlock()
+	for _, badArgs := range [][]string{
+		{"workflow", "update", "wf_1", "--name", "Renamed", "--expected-revision", "0", "--json"},
+		{"workflow", "enable", "wf_1", "--expected-revision", "0", "--json"},
+		{"workflow", "disable", "wf_1", "--expected-revision", "-3", "--json"},
+	} {
+		_, errOut, badErr := runCLI(badArgs, nil)
+		var exitErr *ExitError
+		if !errors.As(badErr, &exitErr) || exitErr.Code != 2 {
+			t.Fatalf("expected ExitError(code=2) for %v, got err=%v stderr=%s", badArgs, badErr, errOut)
+		}
+		var errEnv struct {
+			OK        bool   `json:"ok"`
+			ErrorCode string `json:"error_code"`
+			Message   string `json:"message"`
+		}
+		if uErr := json.Unmarshal([]byte(errOut), &errEnv); uErr != nil {
+			t.Fatalf("expected valid JSON error envelope for %v: err=%v stderr=%s", badArgs, uErr, errOut)
+		}
+		if errEnv.OK || errEnv.ErrorCode != "VALIDATION_ERROR" || !strings.Contains(errEnv.Message, "--expected-revision must be >= 1") {
+			t.Fatalf("unexpected error envelope for %v: %+v", badArgs, errEnv)
+		}
+	}
+	mu.Lock()
+	reqCountAfterInvalid := len(requests)
+	mu.Unlock()
+	if reqCountAfterInvalid != reqCountBeforeInvalid {
+		t.Fatalf("expected zero HTTP requests for invalid --expected-revision, got %d extra requests", reqCountAfterInvalid-reqCountBeforeInvalid)
 	}
 
 	// Verify JSON validity of a sample output and exact CLI command counts (18 groups / 87 leaf commands).

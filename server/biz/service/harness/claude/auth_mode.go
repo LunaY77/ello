@@ -8,6 +8,32 @@ import (
 	"github.com/LunaY77/ello/server/biz/service/harness/core"
 )
 
+// claudeAuthEnvFingerprint captures ONLY non-secret boolean presence/toggle
+// indicators of Claude auth environment variables so IsProbeCacheStale detects
+// runtime env changes without ever retaining credential values.
+type claudeAuthEnvFingerprint struct {
+	hasAnthropicAPIKey  bool
+	hasAnthropicAuthTok bool
+	useBedrock          bool
+	useVertex           bool
+	useFoundry          bool
+}
+
+func (a *Adapter) captureAuthEnvFingerprint() claudeAuthEnvFingerprint {
+	return claudeAuthEnvFingerprint{
+		hasAnthropicAPIKey:  strings.TrimSpace(a.getenv("ANTHROPIC_API_KEY")) != "",
+		hasAnthropicAuthTok: strings.TrimSpace(a.getenv("ANTHROPIC_AUTH_TOKEN")) != "",
+		useBedrock:          isEnvTruthyBool(a.getenv("CLAUDE_CODE_USE_BEDROCK")),
+		useVertex:           isEnvTruthyBool(a.getenv("CLAUDE_CODE_USE_VERTEX")),
+		useFoundry:          isEnvTruthyBool(a.getenv("CLAUDE_CODE_USE_FOUNDRY")),
+	}
+}
+
+func isEnvTruthyBool(raw string) bool {
+	b, ok := core.ParseLooseBool(raw)
+	return ok && b
+}
+
 // detectAuthMode classifies how the installed Claude CLI authenticates using
 // strict presence-only checks over environment variables and local settings
 // files without retaining, logging, or exposing any credential values.
@@ -17,11 +43,11 @@ import (
 //  2. Explicit API key / auth token / apiKeyHelper          -> api_key
 //  3. Default for an installed CLI binary                   -> personal_subscription
 func (a *Adapter) detectAuthMode() core.AuthMode {
-	if a.hasEnterpriseCloudEnv() {
+	envFP := a.captureAuthEnvFingerprint()
+	if envFP.useBedrock || envFP.useVertex || envFP.useFoundry {
 		return core.AuthModeEnterpriseADC
 	}
-	if strings.TrimSpace(a.getenv("ANTHROPIC_API_KEY")) != "" ||
-		strings.TrimSpace(a.getenv("ANTHROPIC_AUTH_TOKEN")) != "" {
+	if envFP.hasAnthropicAPIKey || envFP.hasAnthropicAuthTok {
 		return core.AuthModeAPIKey
 	}
 
@@ -34,19 +60,6 @@ func (a *Adapter) detectAuthMode() core.AuthMode {
 		}
 	}
 	return core.AuthModePersonalSubscription
-}
-
-func (a *Adapter) hasEnterpriseCloudEnv() bool {
-	for _, key := range []string{
-		"CLAUDE_CODE_USE_BEDROCK",
-		"CLAUDE_CODE_USE_VERTEX",
-		"CLAUDE_CODE_USE_FOUNDRY",
-	} {
-		if b, ok := core.ParseLooseBool(a.getenv(key)); ok && b {
-			return true
-		}
-	}
-	return false
 }
 
 // claudeAuthPresenceDoc decodes ONLY auth-mode indicators so detectClaudeSettingsAuthMode

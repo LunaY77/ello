@@ -374,13 +374,35 @@ func TestWorkflowValidationEnumHintsHonestGuardrailAndConstraints(t *testing.T) 
 		t.Fatalf("unexpected agy subscription constraint: %+v", byHarness["agy"])
 	}
 
-	// Filter by bot_id.
+	// Filter by bot_id, matching bot_id + harness_id, standalone harness_id, and conflicting pair.
 	botConstraints, err := eng.GetWorkflowConstraints(ctx, workflow.GetConstraintsOptions{BotID: &botAgy.BotID})
 	if err != nil {
 		t.Fatalf("GetWorkflowConstraints(bot_id): %v", err)
 	}
 	if botConstraints.ResolvedHarnessID == nil || *botConstraints.ResolvedHarnessID != "agy" || len(botConstraints.Harnesses) != 1 {
 		t.Fatalf("unexpected bot-filtered constraints: %+v", botConstraints)
+	}
+
+	matchHarness := "agy"
+	bothMatch, err := eng.GetWorkflowConstraints(ctx, workflow.GetConstraintsOptions{BotID: &botAgy.BotID, HarnessID: &matchHarness})
+	if err != nil {
+		t.Fatalf("GetWorkflowConstraints(matching bot_id+harness_id): %v", err)
+	}
+	if bothMatch.ResolvedHarnessID == nil || *bothMatch.ResolvedHarnessID != "agy" || len(bothMatch.Harnesses) != 1 || bothMatch.Harnesses[0].HarnessID != "agy" {
+		t.Fatalf("unexpected matching bot_id+harness_id constraints: %+v", bothMatch)
+	}
+
+	conflictHarness := "claude"
+	if _, err := eng.GetWorkflowConstraints(ctx, workflow.GetConstraintsOptions{BotID: &botAgy.BotID, HarnessID: &conflictHarness}); !errors.Is(err, errno.WorkflowValidationError) {
+		t.Fatalf("expected 422 conflict for mismatched bot_id + harness_id, got %v", err)
+	}
+
+	onlyClaude, err := eng.GetWorkflowConstraints(ctx, workflow.GetConstraintsOptions{HarnessID: &conflictHarness})
+	if err != nil {
+		t.Fatalf("GetWorkflowConstraints(harness_id=claude): %v", err)
+	}
+	if onlyClaude.ResolvedHarnessID == nil || *onlyClaude.ResolvedHarnessID != "claude" || len(onlyClaude.Harnesses) != 1 || onlyClaude.Harnesses[0].HarnessID != "claude" {
+		t.Fatalf("expected resolved_harness_id=claude matching harnesses list, got %+v", onlyClaude)
 	}
 
 	// Invalid harness_id -> 422, missing bot_id -> 404.
@@ -391,6 +413,73 @@ func TestWorkflowValidationEnumHintsHonestGuardrailAndConstraints(t *testing.T) 
 	missingBot := "bot_missing_123"
 	if _, err := eng.GetWorkflowConstraints(ctx, workflow.GetConstraintsOptions{BotID: &missingBot}); !errors.Is(err, errno.ResourceNotFound) {
 		t.Fatalf("expected 404 for missing bot_id, got %v", err)
+	}
+}
+
+func TestWorkflowSummaryAndPreviewPreserveRedactedPlaceholderAcrossBoundaries(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := openTestDB(t)
+	bot := seedBotAndSession(t, db, "boundary-bot", "native", nil, nil)
+
+	secret1 := "sk-ant-api03-BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+	secret2 := "sk-ant-api03-CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"
+	// Place secret1 after a space so its "[REDACTED]" (10 runes) starts at rune
+	// 196 and straddles the 200-rune output_preview boundary (196..206).
+	// Place secret2 after a space so its "[REDACTED]" (10 runes) starts at rune
+	// 3995 and straddles the 4000-rune output_summary boundary (3995..4005).
+	prefix1 := strings.Repeat("a", 195) + " "
+	middleLen := 3995 - (196 + len("[REDACTED]"))
+	middle := " " + strings.Repeat("汉", middleLen-2) + " "
+	summaryInput := prefix1 + secret1 + middle + secret2 + " TAIL_AFTER_4000"
+
+	eng, err := workflow.NewWorkflowEngine(
+		db,
+		workflow.WithWorkflowSpawner(func(_ context.Context, fn func()) { fn() }),
+		workflow.WithWorkflowExecutor(stubExecutor{fn: func(_ context.Context, _ ports.WorkflowExecutionRequest) (ports.WorkflowExecutionOutcome, error) {
+			return ports.WorkflowExecutionOutcome{Status: "completed", Summary: summaryInput}, nil
+		}}),
+	)
+	if err != nil {
+		t.Fatalf("NewWorkflowEngine: %v", err)
+	}
+	defer eng.Close()
+
+	wf, err := eng.CreateWorkflow(ctx, workflow.CreateWorkflowInput{
+		Name:        "Redaction Boundary WF",
+		BotID:       bot.BotID,
+		TriggerKind: workflow.WorkflowTriggerManual,
+		Prompt:      "check redaction boundaries",
+	})
+	if err != nil {
+		t.Fatalf("CreateWorkflow: %v", err)
+	}
+	trig, err := eng.TriggerWorkflow(ctx, wf.ID, workflow.TriggerWorkflowInput{Source: ports.WorkflowSourceManual})
+	if err != nil || trig.WorkflowRunID == nil {
+		t.Fatalf("TriggerWorkflow: trig=%+v err=%v", trig, err)
+	}
+
+	detail, err := eng.GetWorkflowRun(ctx, wf.ID, *trig.WorkflowRunID)
+	if err != nil {
+		t.Fatalf("GetWorkflowRun: %v", err)
+	}
+	if detail.OutputPreview == nil || detail.OutputSummary == nil {
+		t.Fatalf("expected non-nil output_preview and output_summary, got %+v", detail)
+	}
+	// Preview must back up before rune 196 so "[REDACTED]" is never sliced into "[RED".
+	if *detail.OutputPreview != prefix1 {
+		t.Fatalf("output_preview sliced [REDACTED] or mismatched: len=%d tail=%q",
+			utf8.RuneCountInString(*detail.OutputPreview), (*detail.OutputPreview)[max(0, len(*detail.OutputPreview)-16):])
+	}
+	// Summary must back up before rune 3995 so second "[REDACTED]" is never sliced into "[REDA",
+	// while preserving the first intact "[REDACTED]" at rune 196.
+	wantSummary := prefix1 + "[REDACTED]" + middle
+	if *detail.OutputSummary != wantSummary {
+		t.Fatalf("output_summary sliced [REDACTED] or mismatched: gotRunes=%d wantRunes=%d",
+			utf8.RuneCountInString(*detail.OutputSummary), utf8.RuneCountInString(wantSummary))
+	}
+	if strings.Contains(*detail.OutputSummary, secret1) || strings.Contains(*detail.OutputSummary, secret2) {
+		t.Fatal("raw secret leaked into output_summary")
 	}
 }
 

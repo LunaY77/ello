@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	hertzapp "github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
@@ -57,7 +58,11 @@ func sanitizeRouteErrorToken(raw string, maxBytes int) string {
 		return r
 	}, strings.TrimSpace(raw))
 	if maxBytes > 0 && len(cleaned) > maxBytes {
-		return cleaned[:maxBytes]
+		cut := maxBytes
+		for cut > 0 && !utf8.RuneStart(cleaned[cut]) {
+			cut--
+		}
+		return cleaned[:cut]
 	}
 	return cleaned
 }

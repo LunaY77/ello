@@ -81,9 +81,9 @@ Workflow execution and external connector delivery are decoupled:
 | `sent` | `null` (omitted) | Outbound message was enqueued/delivered to the target connector successfully. |
 | `skipped` | `no_target` | **Normal for local-only workflows.** The workflow completed and saved `output_summary`, and skipped external IM push solely because no `target_connector_id` / `target_peer_id` is configured. Read the output via `ello workflow run-show <wf_id> <wfr_id>`. |
 | `skipped` | `policy_never` | `delivery_policy` is explicitly set to `never`. |
-| `skipped` | `empty_output` | Model summary was empty under `on_non_empty` or `on_alert`. |
-| `skipped` | `not_alert` | `delivery_policy` is `on_alert` and the summary did not match alert markers. |
-| `skipped` | `precheck_skipped` | `precheck_cmd` exited non-zero or produced empty stdout (zero-token short-circuit). |
+| `skipped` | `empty_output` | Model summary was empty under `on_non_empty` (`on_alert` reports `not_alert` instead). |
+| `skipped` | `not_alert` | `delivery_policy` is `on_alert` and the run was not flagged as an alert. |
+| `skipped` | `precheck_skipped` | `precheck_cmd` exited with a non-zero exit code (zero-token short-circuit; exit code `0` proceeds even with empty stdout). |
 | `skipped` | `run_failed` | The workflow run failed before delivery. |
 | `failed` | `delivery_error` | Connector outbox delivery returned an error (see `error_message` or outbox logs). |
 

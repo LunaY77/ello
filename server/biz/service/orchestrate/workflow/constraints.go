@@ -263,6 +263,22 @@ func (e *Engine) GetWorkflowConstraints(ctx context.Context, opts GetConstraints
 				"usage_hint": "Use one of: " + AllowedHarnessesPipe,
 			})
 		}
+		if resolvedHarnID != nil && *resolvedHarnID != hNorm {
+			return nil, errno.WorkflowValidationError.WithMessage(
+				fmt.Sprintf(
+					"Conflicting filters: bot %q uses default harness %q, which does not match harness_id %q. Pass either bot_id or a matching harness_id.",
+					*botIDOut, *resolvedHarnID, hNorm,
+				),
+			).WithDetails(map[string]string{
+				"field":          "harness_id",
+				"bot_id":         *botIDOut,
+				"bot_harness_id": *resolvedHarnID,
+				"harness_id":     hNorm,
+				"usage_hint":     "Pass either --bot-id or --harness-id (or ensure they refer to the same harness).",
+			})
+		}
+		hCopy := hNorm
+		resolvedHarnID = &hCopy
 		targets = []string{hNorm}
 	}
 	if len(targets) == 0 {

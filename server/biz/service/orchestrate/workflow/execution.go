@@ -10,6 +10,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/ports"
 	"github.com/LunaY77/ello/server/pkg/errno"
+	"github.com/LunaY77/ello/server/pkg/eventbus"
 )
 
 // executeRun drives a single workflow_runs lifecycle through precheck,
@@ -392,7 +393,8 @@ func (e *Engine) handleOnceWaitWake(ctx context.Context, wait *model.OnceWait, s
 
 // formatPersistedOutputSummary redacts secrets from raw model output and
 // truncates strictly on UTF-8 rune boundaries to MaxWorkflowOutputSummaryRunes
-// so multi-byte characters (such as CJK or emoji) are never split.
+// while keeping [REDACTED] placeholders intact (never splitting multi-byte
+// characters or cutting a redaction marker into "[REDA").
 func (e *Engine) formatPersistedOutputSummary(raw string) *string {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
@@ -402,7 +404,11 @@ func (e *Engine) formatPersistedOutputSummary(raw string) *string {
 	if redacted == "" {
 		return nil
 	}
-	bounded := ports.TruncateRunes(redacted, MaxWorkflowOutputSummaryRunes)
+	placeholder := eventbus.DefaultReplacement
+	if rp, ok := e.redactor.(interface{ Replacement() string }); ok && rp.Replacement() != "" {
+		placeholder = rp.Replacement()
+	}
+	bounded := eventbus.TruncateRunesPreservingPlaceholder(redacted, MaxWorkflowOutputSummaryRunes, placeholder)
 	return &bounded
 }
 

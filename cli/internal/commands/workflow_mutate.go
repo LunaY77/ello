@@ -223,6 +223,9 @@ func runWorkflowUpdate(cmd *cobra.Command, rt *cliRuntime, wfID string, f *workf
 	if wfID == "" {
 		return rt.failValidation("wf_id must not be empty.", hint)
 	}
+	if cmd.Flags().Changed("expected-revision") && f.expectedRevision < 1 {
+		return rt.failValidation("--expected-revision must be >= 1.", hint)
+	}
 	patch, err := buildWorkflowPatchBody(cmd, f)
 	if err != nil {
 		return rt.failValidation(err.Error(), hint)
@@ -274,6 +277,9 @@ func newWorkflowToggleCmd(rt *cliRuntime, enable bool) *cobra.Command {
 			wfID := strings.TrimSpace(args[0])
 			if wfID == "" {
 				return rt.failValidation("wf_id must not be empty.", hint)
+			}
+			if cmd.Flags().Changed("expected-revision") && expectedRevision < 1 {
+				return rt.failValidation("--expected-revision must be >= 1.", hint)
 			}
 			client, err := rt.publicClient(cmd, hint)
 			if err != nil {

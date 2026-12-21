@@ -54,7 +54,10 @@ func parseWorkflowJSONObjectMap(raw, flagName string) (map[string]any, error) {
 }
 
 func resolveWorkflowRevision(cmd *cobra.Command, client *api.Client, wfID string, explicit int64) (int64, error) {
-	if explicit > 0 {
+	if cmd.Flags().Changed("expected-revision") {
+		if explicit < 1 {
+			return 0, fmt.Errorf("--expected-revision must be >= 1")
+		}
 		return explicit, nil
 	}
 	wf, err := client.GetWorkflowExact(cmd.Context(), wfID)
