@@ -169,3 +169,35 @@ func TestTreeGuardRejectsProtectedPIDs(t *testing.T) {
 		}
 	}
 }
+
+// TestTreeGuardAttachExitedProcessReturnsErrProcessExited verifies that
+// attaching a child process that has already exited reports ErrProcessExited
+// cleanly rather than failing with an opaque OS error.
+func TestTreeGuardAttachExitedProcessReturnsErrProcessExited(t *testing.T) {
+	guard, err := proc.NewTreeGuard()
+	if err != nil {
+		t.Fatalf("NewTreeGuard: %v", err)
+	}
+	defer func() {
+		_ = guard.Close()
+	}()
+
+	var cmd *exec.Cmd
+	if runtime.GOOS == "windows" {
+		cmd = exec.Command("cmd.exe", "/c", "exit", "0")
+	} else {
+		cmd = exec.Command("true")
+	}
+	guard.ConfigureCmd(cmd)
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start fast child: %v", err)
+	}
+	pid := cmd.Process.Pid
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("wait fast child: %v", err)
+	}
+
+	if err := guard.Attach(pid); !errors.Is(err, proc.ErrProcessExited) {
+		t.Fatalf("Attach(%d) on exited child = %v, want ErrProcessExited", pid, err)
+	}
+}

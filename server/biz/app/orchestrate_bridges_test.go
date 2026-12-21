@@ -1238,3 +1238,137 @@ func TestAppSwarmCancelStopsLiveAndQueuedRunAndStartupRecoversOrphan(t *testing.
 		t.Fatalf("orphan task %s not found after restart", spOrphan.Task.ID)
 	}
 }
+
+// TestAppSwarmCancelDoesNotKillUnrelatedUserRunOnDelegationSession verifies
+// that CancelDispatchRun strictly matches DispatchID and never terminates an
+// unrelated foreground user run (dispatch_id == nil) or another dispatch's run
+// on a delegation session.
+func TestAppSwarmCancelDoesNotKillUnrelatedUserRunOnDelegationSession(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+
+	entered := make(chan struct{}, 1)
+	canceledByClient := make(chan struct{}, 1)
+	testDone := make(chan struct{})
+	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		select {
+		case <-r.Context().Done():
+			select {
+			case canceledByClient <- struct{}{}:
+			default:
+			}
+		case <-testDone:
+		}
+	}))
+	defer func() {
+		close(testDone)
+		llmSrv.Close()
+	}()
+
+	modelsJSON := fmt.Sprintf(`{
+  "default": "local/test-isolation",
+  "base_url": %q,
+  "api_key": "sk-test-iso-key-12345678",
+  "models": [
+    {"id": "local/test-isolation", "name": "Local Iso", "context": 64000, "output": 4096}
+  ]
+}`, llmSrv.URL+"/v1")
+	if err := os.WriteFile(filepath.Join(tmp, "models.json"), []byte(modelsJSON), 0o600); err != nil {
+		t.Fatalf("write models.json: %v", err)
+	}
+
+	cfg := DefaultConfig()
+	cfg.Server.Addr = "127.0.0.1:0"
+	cfg.Database.Path = filepath.Join(tmp, "swarm-cancel-isolation.db")
+	rt, err := New(ctx, Options{
+		Config:       cfg,
+		DataDir:      tmp,
+		InternalAddr: "127.0.0.1:0",
+		RefusePublic: true,
+	})
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+	t.Cleanup(func() { _ = rt.Shutdown(context.Background()) })
+
+	now := rt.DB.NowISO()
+	modelRef := "local/test-isolation"
+	coordBotID := "bot_coord_iso_379"
+	workerBotID := "bot_worker_iso_379"
+	for _, b := range []model.Bot{
+		{ID: coordBotID, Name: "CoordIso", NameKey: "coordiso", DefaultHarnessID: "native", DefaultModel: &modelRef, WhoCanAsk: "owner_only", Enabled: 1, Revision: 1, CreatedAt: now, UpdatedAt: now},
+		{ID: workerBotID, Name: "WorkerIso", NameKey: "workeriso", DefaultHarnessID: "native", DefaultModel: &modelRef, WhoCanAsk: "owner_only", Enabled: 1, Revision: 1, CreatedAt: now, UpdatedAt: now},
+	} {
+		if err := rt.DB.WriterDB.Create(&b).Error; err != nil {
+			t.Fatalf("seed bot %s: %v", b.ID, err)
+		}
+	}
+	coordSess, err := rt.Sessions.CreateSession(ctx, sessionsvc.CreateRequest{
+		BotID: coordBotID,
+		Title: "Coord Iso Home",
+	}, "")
+	if err != nil {
+		t.Fatalf("CreateSession coord: %v", err)
+	}
+
+	// 1. Spawn a non-dispatched task onto workerBot -> creates delegation session.
+	sp, err := rt.Swarm.Spawn(ctx, swarm.SpawnTaskInput{
+		CoordinatorSessionID: coordSess.ID,
+		CoordinatorBotID:     coordBotID,
+		DispatchRun:          false,
+		Spec:                 swarm.SpawnSpec{To: workerBotID, Title: "Pending task on delegation session"},
+	})
+	if err != nil {
+		t.Fatalf("Spawn pending task: %v", err)
+	}
+
+	// 2. Launch a live foreground user run (dispatch_id == nil) directly on that delegation session.
+	if _, err := rt.Sessions.Scheduler().SubmitMessage(ctx, sp.Target.SessionID, scheduler.RunInputItem{
+		InputID: "user_fg_iso_1",
+		Text:    "Human foreground message on delegation session",
+	}, scheduler.DeliveryAuto, "user", nil); err != nil {
+		t.Fatalf("SubmitMessage foreground user run: %v", err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for foreground user run to enter LLM stream")
+	}
+
+	// 3. Cancel the Swarm task -> MUST NOT kill the unrelated foreground user run!
+	cancelRes, err := rt.Swarm.Cancel(ctx, swarm.CancelTaskInput{
+		TaskID:          sp.Task.ID,
+		CallerSessionID: coordSess.ID,
+		CallerBotID:     coordBotID,
+	})
+	if err != nil {
+		t.Fatalf("Swarm.Cancel: %v", err)
+	}
+	if cancelRes.Status != swarm.SwarmTaskCancelled {
+		t.Fatalf("Cancel status = %s, want cancelled", cancelRes.Status)
+	}
+	if cancelRes.RunCancelled {
+		t.Fatal("Swarm.Cancel reported run_cancelled=true for an unrelated foreground user run (dispatch_id=nil)")
+	}
+	select {
+	case <-canceledByClient:
+		t.Fatal("Swarm.Cancel killed an unrelated foreground user run on the delegation session")
+	default:
+	}
+	if activeID := rt.Sessions.Scheduler().ActiveRunID(sp.Target.SessionID); activeID == nil || *activeID == "" {
+		t.Fatal("expected foreground user run to remain active on delegation session")
+	}
+
+	// Cleanly stop the foreground user run before cleanup.
+	_, _, _ = rt.Sessions.Scheduler().StopSession(ctx, sp.Target.SessionID)
+	waitCtx, cancelWait := context.WithTimeout(ctx, 5*time.Second)
+	_ = rt.Sessions.Scheduler().WaitActiveRun(waitCtx, sp.Target.SessionID)
+	cancelWait()
+}

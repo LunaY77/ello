@@ -271,15 +271,23 @@ func (s *Service) hasTerminatedRunEvidence(ctx context.Context, task *model.Swar
 			return true, nil
 		}
 	}
-	if task.AssignedSessionID != nil && strings.TrimSpace(*task.AssignedSessionID) != "" {
+	if task.AssignedSessionID != nil && strings.TrimSpace(*task.AssignedSessionID) != "" &&
+		disp != nil && strings.TrimSpace(disp.StartedAt) != "" {
+		// Fallback for untagged legacy/manual runs (dispatch_id IS NULL) on the
+		// assigned session. Never treat another dispatch's run or a user
+		// foreground turn as termination evidence, and require strict
+		// latest.CreatedAt > disp.StartedAt via dal.ParseISO so same-millisecond
+		// prior failures cannot falsely kill a freshly spawned dispatch.
 		sid := strings.TrimSpace(*task.AssignedSessionID)
 		var latest model.Run
 		err := s.db.ReaderDB.WithContext(ctx).
-			Where("session_id = ?", sid).
+			Where("session_id = ? AND dispatch_id IS NULL AND trigger_kind <> ?", sid, "user").
 			Order("created_at DESC, id DESC").
 			Take(&latest).Error
 		if err == nil {
-			if disp != nil && disp.StartedAt != "" && latest.CreatedAt < disp.StartedAt {
+			latestTime, lErr := dal.ParseISO(latest.CreatedAt)
+			startedTime, sErr := dal.ParseISO(disp.StartedAt)
+			if lErr != nil || sErr != nil || !latestTime.After(startedTime) {
 				return false, nil
 			}
 			for _, st := range abnormalStatuses {
@@ -406,18 +414,19 @@ func (s *Service) convergeOrphanTaskToFailed(ctx context.Context, taskID string)
 
 // Cancel atomically cancels a non-terminal Swarm task and its active dispatch,
 // terminates any live or queued worker run via RunCancelPort (releasing its
-// concurrency slot), frees worktree leases, and clears active_run_status.
+// concurrency slot), releases worktree leases ONLY after the worker run is
+// confirmed stopped, and clears active_run_status.
 //
-// Authorization invariant: only the task's coordinator (coordinator_session_id,
-// origin_bot_id, or an ancestor coordinator in the same Swarm) may cancel a
-// task; assigned workers and out-of-swarm callers are rejected with 403
-// SWARM_SCOPE_FORBIDDEN.
+// Authorization invariant: only the task's coordinator session or an ancestor
+// coordinator session in the same Swarm may cancel a task; assigned worker
+// dispatches/sessions (including self-delegated --to <self> and nested A->B->A
+// workers) and out-of-swarm callers are rejected with 403 SWARM_SCOPE_FORBIDDEN.
 func (s *Service) Cancel(ctx context.Context, in CancelTaskInput) (*CancelTaskResult, error) {
 	taskRow, err := s.getTaskRow(ctx, in.TaskID)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.verifyCancelAuthority(ctx, taskRow, in.CallerSessionID, in.CallerBotID, in.ExpectedSwarmID); err != nil {
+	if err := s.verifyCancelAuthority(ctx, taskRow, in.CallerSessionID, in.CallerBotID, in.CallerDispatchID, in.ExpectedSwarmID); err != nil {
 		return nil, err
 	}
 	if isTerminalSwarmTaskStatus(TaskStatus(taskRow.Status)) {
@@ -546,11 +555,6 @@ func (s *Service) Cancel(ctx context.Context, in CancelTaskInput) (*CancelTaskRe
 				}
 				updatedDisp = disp
 			}
-			if _, lErr := tx.WorktreeLease.WithContext(ctx).
-				Where(tx.WorktreeLease.HolderDispatchID.Eq(dispID)).
-				Delete(); lErr != nil {
-				return nil, lErr
-			}
 		}
 
 		if task.WorkItemID != nil && strings.TrimSpace(*task.WorkItemID) != "" {
@@ -568,19 +572,29 @@ func (s *Service) Cancel(ctx context.Context, in CancelTaskInput) (*CancelTaskRe
 	}
 
 	s.setAutoDispatchSuppressed(updatedTask.ID, false)
-	if targetDispID != "" {
-		s.releaseExternalLeases(ctx, targetDispID)
-	}
 
+	// Terminate active/queued worker runs BEFORE releasing worktree leases so no
+	// concurrent Spawn(existing_exclusive) or Reassign can acquire the worktree
+	// while the cancelled worker process is still writing to disk.
 	runCancelled := false
+	safeToReleaseLease := true
 	if canceller := s.runCanceller(); canceller != nil && targetSID != "" {
 		stopped, cErr := canceller.CancelDispatchRun(ctx, targetSID, targetDispID, targetRunID)
+		runCancelled = stopped
 		if cErr != nil {
-			s.logger.Warn("swarm: failed to cancel worker run during swarm cancel",
+			safeToReleaseLease = false
+			s.logger.Warn("swarm: worker run did not confirm exit during swarm cancel; retaining worktree lease",
 				"task_id", updatedTask.ID, "dispatch_id", targetDispID, "session_id", targetSID, "err", cErr)
-		} else {
-			runCancelled = stopped
 		}
+	}
+
+	if safeToReleaseLease && targetDispID != "" {
+		releaseCtx := context.WithoutCancel(ctx)
+		if lErr := s.releaseDispatchWorktreeLeases(releaseCtx, targetDispID); lErr != nil {
+			s.logger.Warn("swarm: failed to delete worktree_leases after cancel",
+				"task_id", updatedTask.ID, "dispatch_id", targetDispID, "err", lErr)
+		}
+		s.releaseExternalLeases(releaseCtx, targetDispID)
 	}
 
 	taskView, err := s.hydrateSingleTask(ctx, updatedTask)
@@ -630,29 +644,78 @@ func (s *Service) runCanceller() ports.RunCancelPort {
 	return nil
 }
 
+func (s *Service) releaseDispatchWorktreeLeases(ctx context.Context, dispatchID string) error {
+	cleanID := strings.TrimSpace(dispatchID)
+	if cleanID == "" {
+		return nil
+	}
+	holderKey := "dispatch:" + cleanID
+	return s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		if _, err := tx.WorktreeLease.WithContext(ctx).
+			Where(tx.WorktreeLease.HolderDispatchID.Eq(cleanID)).
+			Delete(); err != nil {
+			return nil, err
+		}
+		if _, err := tx.WorktreeLease.WithContext(ctx).
+			Where(tx.WorktreeLease.HolderKey.Eq(holderKey)).
+			Delete(); err != nil {
+			return nil, err
+		}
+		return nil, nil
+	})
+}
+
 func (s *Service) verifyCancelAuthority(
 	ctx context.Context,
 	task *model.SwarmTask,
 	callerSID, callerBotID string,
-	expectedSwarm *string,
+	callerDispatchID, expectedSwarm *string,
 ) error {
 	if err := s.verifyTaskMutationScope(ctx, task, callerSID, expectedSwarm); err != nil {
 		return err
 	}
-	if strings.TrimSpace(callerSID) != "" && task.CoordinatorSessionID == callerSID {
+	cleanCallerSID := strings.TrimSpace(callerSID)
+	cleanCoordSID := strings.TrimSpace(task.CoordinatorSessionID)
+
+	// Hard worker self-cancel guard: reject the task's own active dispatch or
+	// assigned worker session even under self-delegation (--to <self>) or nested
+	// A->B->A delegation where OriginBotID == AssignedBotID == callerBotID.
+	if callerDispatchID != nil && strings.TrimSpace(*callerDispatchID) != "" &&
+		task.ActiveDispatchID != nil && strings.TrimSpace(*task.ActiveDispatchID) == strings.TrimSpace(*callerDispatchID) {
+		return errno.SwarmScopeForbidden.WithMessage(
+			fmt.Sprintf("Assigned worker dispatch %q cannot cancel its own task %q.", *callerDispatchID, task.ID),
+		).WithDetails(map[string]string{
+			"task_id":                task.ID,
+			"coordinator_session_id": task.CoordinatorSessionID,
+		})
+	}
+	if cleanCallerSID != "" && task.AssignedSessionID != nil &&
+		strings.TrimSpace(*task.AssignedSessionID) == cleanCallerSID &&
+		cleanCoordSID != cleanCallerSID {
+		return errno.SwarmScopeForbidden.WithMessage(
+			fmt.Sprintf("Assigned worker session %q cannot cancel its own task %q.", cleanCallerSID, task.ID),
+		).WithDetails(map[string]string{
+			"task_id":                task.ID,
+			"coordinator_session_id": task.CoordinatorSessionID,
+		})
+	}
+
+	// Direct coordinator session match.
+	if cleanCallerSID != "" && cleanCoordSID == cleanCallerSID {
 		return nil
 	}
-	if task.OriginBotID != nil && strings.TrimSpace(*task.OriginBotID) != "" && strings.TrimSpace(*task.OriginBotID) == callerBotID {
-		return nil
-	}
-	// Walk up nested coordinator lineage within the same Swarm (bounded by NestedWorkerMaxDepth).
-	curCoordSID := task.CoordinatorSessionID
+
+	// Walk up nested coordinator session lineage within the same Swarm (bounded
+	// by NestedWorkerMaxDepth). Strictly verify session ancestry rather than
+	// OriginBotID so a delegated worker session belonging to the same Bot cannot
+	// cancel its own or an ancestor's task.
+	curCoordSID := cleanCoordSID
 	for range NestedWorkerMaxDepth {
-		if strings.TrimSpace(curCoordSID) == "" {
+		if curCoordSID == "" {
 			break
 		}
 		parentTask, err := s.db.ReaderQuery.SwarmTask.WithContext(ctx).
-			Select(s.db.ReaderQuery.SwarmTask.CoordinatorSessionID, s.db.ReaderQuery.SwarmTask.OriginBotID).
+			Select(s.db.ReaderQuery.SwarmTask.CoordinatorSessionID).
 			Where(
 				s.db.ReaderQuery.SwarmTask.SwarmID.Eq(task.SwarmID),
 				s.db.ReaderQuery.SwarmTask.AssignedSessionID.Eq(curCoordSID),
@@ -662,17 +725,17 @@ func (s *Service) verifyCancelAuthority(
 		if err != nil {
 			break
 		}
-		if parentTask.CoordinatorSessionID == callerSID ||
-			(parentTask.OriginBotID != nil && *parentTask.OriginBotID == callerBotID) {
+		parentCoordSID := strings.TrimSpace(parentTask.CoordinatorSessionID)
+		if cleanCallerSID != "" && parentCoordSID == cleanCallerSID {
 			return nil
 		}
-		if parentTask.CoordinatorSessionID == curCoordSID {
+		if parentCoordSID == curCoordSID {
 			break
 		}
-		curCoordSID = parentTask.CoordinatorSessionID
+		curCoordSID = parentCoordSID
 	}
 	return errno.SwarmScopeForbidden.WithMessage(
-		fmt.Sprintf("Caller %q is not the coordinator of task %q and cannot cancel it.", callerBotID, task.ID),
+		fmt.Sprintf("Caller %q (session %q) is not a coordinator of task %q and cannot cancel it.", callerBotID, cleanCallerSID, task.ID),
 	).WithDetails(map[string]string{
 		"task_id":                task.ID,
 		"coordinator_session_id": task.CoordinatorSessionID,

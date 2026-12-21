@@ -406,11 +406,12 @@ type ReviewTaskInput struct {
 // CancelTaskInput captures parameters for coordinator-initiated cancellation of
 // a pending, running, blocked, or awaiting_verification Swarm task.
 type CancelTaskInput struct {
-	TaskID          string
-	CallerSessionID string
-	CallerBotID     string
-	ExpectedSwarmID *string
-	Reason          *string
+	TaskID           string
+	CallerSessionID  string
+	CallerBotID      string
+	CallerDispatchID *string
+	ExpectedSwarmID  *string
+	Reason           *string
 }
 
 // CancelTaskResult reports the atomic cancellation outcome and whether an

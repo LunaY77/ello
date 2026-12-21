@@ -343,8 +343,9 @@ func (a *orchestrateSchedulerAdapter) CancelDispatchRun(ctx context.Context, ses
 		}
 	}
 
-	// 2. Check whether the session has an active in-memory or DB run that belongs
-	// to this dispatch (never killing an unrelated run on a shared Home session).
+	// 2. Check whether the session has an active in-memory or DB run strictly
+	// belonging to this dispatch (never killing a foreground user turn or another
+	// dispatch's run on the same session).
 	if a.sessionActiveRunMatchesDispatch(ctx, sid, did, rid) {
 		_, stopped, err := sched.StopSession(ctx, sid)
 		if err != nil {
@@ -353,8 +354,11 @@ func (a *orchestrateSchedulerAdapter) CancelDispatchRun(ctx context.Context, ses
 		if stopped {
 			cancelled = true
 			waitCtx, cancelWait := context.WithTimeout(ctx, swarmCancelWaitGrace)
-			_ = sched.WaitActiveRun(waitCtx, sid)
+			waitErr := sched.WaitActiveRun(waitCtx, sid)
 			cancelWait()
+			if waitErr != nil {
+				return cancelled, fmt.Errorf("worker run did not exit within %s grace window: %w", swarmCancelWaitGrace, waitErr)
+			}
 		}
 	}
 	return cancelled, nil
@@ -368,30 +372,23 @@ func (a *orchestrateSchedulerAdapter) sessionActiveRunMatchesDispatch(ctx contex
 		if runID != "" && aid == runID {
 			return true
 		}
+		if dispatchID == "" {
+			return runID == ""
+		}
 		if a.db == nil {
-			return true
+			return false
 		}
 		r := a.db.ReaderQuery.Run
-		if row, err := r.WithContext(ctx).Where(r.ID.Eq(aid)).First(); err == nil && row != nil {
-			if dispatchID != "" && row.DispatchID != nil && strings.TrimSpace(*row.DispatchID) == dispatchID {
-				return true
-			}
-			if row.DispatchID != nil && strings.TrimSpace(*row.DispatchID) != "" {
-				return false
-			}
+		row, err := r.WithContext(ctx).Where(r.ID.Eq(aid)).First()
+		if err != nil || row == nil {
+			return false
 		}
-		// Active run has no explicit dispatch_id: permit stopping if this is a
-		// dedicated delegation session (typical for Swarm workers).
-		if sess, err := a.db.ReaderQuery.Session.WithContext(ctx).
-			Select(a.db.ReaderQuery.Session.SessionKind).
-			Where(a.db.ReaderQuery.Session.ID.Eq(sessionID)).
-			First(); err == nil && sess != nil && sess.SessionKind == "delegation" {
-			return true
-		}
-		return dispatchID == ""
+		return row.DispatchID != nil && strings.TrimSpace(*row.DispatchID) == dispatchID
 	}
 
-	// Fallback: check for an orphan active run row in SQLite linked to this dispatch.
+	// Fallback: inspect ONLY the latest active DB run row (matching
+	// RunScheduler.cancelOrphanActiveRow's ORDER BY created_at DESC, id DESC) so
+	// StopSession can never mutate an unrelated orphan run on the same session.
 	if a.db == nil {
 		return false
 	}
@@ -401,21 +398,23 @@ func (a *orchestrateSchedulerAdapter) sessionActiveRunMatchesDispatch(ctx contex
 		string(scheduler.RunStatusWaitingForUser),
 		string(scheduler.RunStatusWaitingForPeer),
 	}
-	var cnt int64
-	q := a.db.ReaderDB.WithContext(ctx).Model(&model.Run{}).
-		Where("session_id = ? AND status IN ?", sessionID, activeStatuses)
-	switch {
-	case dispatchID != "" && runID != "":
-		q = q.Where("(dispatch_id = ? OR id = ?)", dispatchID, runID)
-	case dispatchID != "":
-		q = q.Where("dispatch_id = ?", dispatchID)
-	case runID != "":
-		q = q.Where("id = ?", runID)
+	var latestActive model.Run
+	err := a.db.ReaderDB.WithContext(ctx).
+		Model(&model.Run{}).
+		Select("id, dispatch_id").
+		Where("session_id = ? AND status IN ?", sessionID, activeStatuses).
+		Order("created_at DESC, id DESC").
+		Take(&latestActive).Error
+	if err != nil {
+		return false
 	}
-	if err := q.Count(&cnt).Error; err == nil && cnt > 0 {
+	if runID != "" && latestActive.ID == runID {
 		return true
 	}
-	return false
+	if dispatchID != "" {
+		return latestActive.DispatchID != nil && strings.TrimSpace(*latestActive.DispatchID) == dispatchID
+	}
+	return runID == ""
 }
 
 // swarmWorktreeAdapter bridges orchestrate.WorktreePort to workspace.Service and DAL leases.

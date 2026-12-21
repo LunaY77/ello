@@ -561,7 +561,7 @@ func checkExpectedOutputsInDir(wtPath string, expected []string) string {
 
 	var failures []string
 	for _, rel := range expected {
-		relSlash, absPath, rErr := sb.Resolve(rel, false)
+		relSlash, _, rErr := sb.Resolve(rel, false)
 		if rErr != nil {
 			failures = append(failures, fmt.Sprintf("%s (unsafe path: %v)", rel, rErr))
 			continue
@@ -576,8 +576,14 @@ func checkExpectedOutputsInDir(wtPath string, expected []string) string {
 			continue
 		}
 		if info.IsDir() {
-			entries, dErr := os.ReadDir(absPath)
-			if dErr != nil {
+			dirFile, oErr := sb.OSRoot().Open(relSlash)
+			if oErr != nil {
+				failures = append(failures, fmt.Sprintf("%s (open dir error: %v)", rel, oErr))
+				continue
+			}
+			entries, dErr := dirFile.ReadDir(1)
+			_ = dirFile.Close()
+			if dErr != nil && !errors.Is(dErr, io.EOF) {
 				failures = append(failures, fmt.Sprintf("%s (read dir error: %v)", rel, dErr))
 			} else if len(entries) == 0 {
 				failures = append(failures, fmt.Sprintf("%s (empty directory)", rel))

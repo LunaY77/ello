@@ -942,6 +942,24 @@ func (s *Service) prepareSpawnParams(ctx context.Context, in SpawnTaskInput) (sp
 	}, target, nil
 }
 
+func (s *Service) isDispatchStillActiveRunning(ctx context.Context, taskID, dispatchID string) bool {
+	tRow, tErr := s.db.ReaderQuery.SwarmTask.WithContext(ctx).
+		Select(s.db.ReaderQuery.SwarmTask.Status, s.db.ReaderQuery.SwarmTask.ActiveDispatchID).
+		Where(s.db.ReaderQuery.SwarmTask.ID.Eq(taskID)).
+		First()
+	if tErr != nil || tRow == nil || tRow.Status != string(SwarmTaskRunning) {
+		return false
+	}
+	if tRow.ActiveDispatchID == nil || strings.TrimSpace(*tRow.ActiveDispatchID) != dispatchID {
+		return false
+	}
+	dRow, dErr := s.db.ReaderQuery.SwarmDispatch.WithContext(ctx).
+		Select(s.db.ReaderQuery.SwarmDispatch.Status).
+		Where(s.db.ReaderQuery.SwarmDispatch.ID.Eq(dispatchID)).
+		First()
+	return dErr == nil && dRow != nil && dRow.Status == string(SwarmDispatchRunning)
+}
+
 func (s *Service) dispatchToScheduler(
 	ctx context.Context,
 	task *model.SwarmTask,
@@ -951,6 +969,12 @@ func (s *Service) dispatchToScheduler(
 ) (*string, *string, *model.SwarmDispatch) {
 	if !dispatchRun || s.scheduler == nil {
 		d := "skipped"
+		return nil, &d, dispatch
+	}
+	// Pre-submit concurrency guard: if the task or dispatch was cancelled or
+	// superseded between persistSpawnedTask and here, do not launch a zombie run.
+	if !s.isDispatchStillActiveRunning(ctx, task.ID, dispatch.ID) {
+		d := "cancelled"
 		return nil, &d, dispatch
 	}
 	originBotID, originBotName := s.resolveTaskOriginIdentity(ctx, task)
@@ -977,17 +1001,60 @@ func (s *Service) dispatchToScheduler(
 		d := "failed"
 		return nil, &d, dispatch
 	}
+
+	// Post-submit concurrency guard: atomically check that the task/dispatch
+	// stayed running while persisting run_id. If a concurrent Cancel/Reassign
+	// won the race during SubmitMessage, immediately stop the newly submitted
+	// run / purge the queued item so zero zombie worker runs survive.
+	cancelledDuringSubmit := false
 	if sub.Disposition == "started" && sub.RunID != nil && *sub.RunID != "" {
 		if uErr := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
-			_, err := tx.SwarmDispatch.WithContext(ctx).
-				Where(tx.SwarmDispatch.ID.Eq(dispatch.ID)).
+			tRow, tErr := tx.SwarmTask.WithContext(ctx).
+				Select(tx.SwarmTask.Status, tx.SwarmTask.ActiveDispatchID).
+				Where(tx.SwarmTask.ID.Eq(task.ID)).
+				First()
+			if tErr != nil {
+				return nil, tErr
+			}
+			if tRow.Status != string(SwarmTaskRunning) || tRow.ActiveDispatchID == nil || *tRow.ActiveDispatchID != dispatch.ID {
+				cancelledDuringSubmit = true
+				return nil, nil
+			}
+			info, err := tx.SwarmDispatch.WithContext(ctx).
+				Where(
+					tx.SwarmDispatch.ID.Eq(dispatch.ID),
+					tx.SwarmDispatch.Status.Eq(string(SwarmDispatchRunning)),
+				).
 				UpdateSimple(tx.SwarmDispatch.RunID.Value(*sub.RunID))
-			return nil, err
+			if err != nil {
+				return nil, err
+			}
+			if info.RowsAffected == 0 {
+				cancelledDuringSubmit = true
+			}
+			return nil, nil
 		}); uErr != nil {
 			s.logger.Warn("swarm: failed to persist dispatch run_id", "dispatch_id", dispatch.ID, "err", uErr)
-		} else {
+		} else if !cancelledDuringSubmit {
 			dispatch.RunID = sub.RunID
 		}
+	} else if !s.isDispatchStillActiveRunning(ctx, task.ID, dispatch.ID) {
+		cancelledDuringSubmit = true
+	}
+
+	if cancelledDuringSubmit {
+		runIDStr := ""
+		if sub.RunID != nil {
+			runIDStr = strings.TrimSpace(*sub.RunID)
+		}
+		if canceller := s.runCanceller(); canceller != nil {
+			if _, cErr := canceller.CancelDispatchRun(context.WithoutCancel(ctx), dispatch.SessionID, dispatch.ID, runIDStr); cErr != nil {
+				s.logger.Warn("swarm: failed to rollback concurrently cancelled dispatch run",
+					"task_id", task.ID, "dispatch_id", dispatch.ID, "run_id", runIDStr, "err", cErr)
+			}
+		}
+		d := "cancelled"
+		return nil, &d, dispatch
 	}
 	if msgID != "" {
 		now := s.db.NowISO()

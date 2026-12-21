@@ -497,11 +497,12 @@ func (h *Handler) InternalSwarmCancel(ctx context.Context, c *app.RequestContext
 		return
 	}
 	res, err := h.swarm.Cancel(ctx, swarm.CancelTaskInput{
-		TaskID:          strings.TrimSpace(req.GetTaskId()),
-		CallerSessionID: scope.SessionID,
-		CallerBotID:     scope.BotID,
-		ExpectedSwarmID: optionalStringPtr(scopedSwarm),
-		Reason:          req.Reason,
+		TaskID:           strings.TrimSpace(req.GetTaskId()),
+		CallerSessionID:  scope.SessionID,
+		CallerBotID:      scope.BotID,
+		CallerDispatchID: scope.DispatchID,
+		ExpectedSwarmID:  optionalStringPtr(scopedSwarm),
+		Reason:           req.Reason,
 	})
 	if err != nil {
 		h.writeInternalDomainError(ctx, c, err)

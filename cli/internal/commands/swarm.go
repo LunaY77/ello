@@ -106,7 +106,7 @@ func newSwarmSpawnCmd(rt *cliRuntime) *cobra.Command {
 			"VerificationPolicy JSON schema (--verification-policy):\n" +
 			"  Allowed fields: command, expected_outputs, timeout_seconds, require_clean_git, require_independent_review, reviewer_bot_id.\n" +
 			"  - command: single direct-argv command (NO shell operators such as '&&', '|', ';', or redirections), executed with cwd set to the task worktree root.\n" +
-			"  - expected_outputs: optional array of relative paths inside the worktree that must exist and be non-empty on submit.\n" +
+			"  - expected_outputs: optional array of relative paths inside the worktree (files must exist; directories must be non-empty on submit).\n" +
 			"  - require_clean_git: defaults to true; deterministic verification (command, require_clean_git=true, or expected_outputs) requires a valid bound worktree (returns 422 at spawn if unbound).\n" +
 			"  - When no verification_policy is set, worker 'ello swarm submit' validates HandoffPayload and completes the task directly.",
 		Example: `  # Single task with VerificationPolicy (direct argv + expected outputs + independent review)
