@@ -154,6 +154,13 @@ type RunSchedulerPort interface {
 	ReacquireLLMSlot(ctx context.Context, runID, eventID string, messageCount int) error
 }
 
+// RunCancelPort is an optional narrow seam implemented by RunSchedulerPort
+// adapters to terminate an active worker run or remove a pending queued item
+// for a Swarm dispatch, freeing occupied execution slots immediately.
+type RunCancelPort interface {
+	CancelDispatchRun(ctx context.Context, sessionID, dispatchID, runID string) (bool, error)
+}
+
 // WorktreePort is the optional seam for creating isolated child worktrees and
 // managing exclusive or shared-readonly worktree leases.
 type WorktreePort interface {

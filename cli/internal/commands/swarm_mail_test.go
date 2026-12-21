@@ -260,3 +260,85 @@ func TestSwarmSpawnBatchProgressAndJSONOKEnvelope(t *testing.T) {
 		t.Fatalf("mail inbox --json = (%q, %v), want ok:true", inboxOut, err)
 	}
 }
+
+func TestSwarmCancelAwaitingVerificationStatusAndHelpExamples(t *testing.T) {
+	var (
+		mu       sync.Mutex
+		requests []recordedRequest
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		requests = append(requests, recordedRequest{Method: r.Method, Path: r.URL.Path, Body: string(raw)})
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/internal/v1/swarm/cancel":
+			_, _ = w.Write([]byte(`{"ok":true,"task_id":"stask_379","dispatch_id":"sdsp_379","status":"cancelled","run_cancelled":true,"reason":"Superseded"}`))
+		case "/internal/v1/swarm/status":
+			_, _ = w.Write([]byte(`{"ok":true,"swarm_id":"swm_379","tasks":[{"id":"stask_379","status":"awaiting_verification","assigned_bot_name":"Worker379","active_receipt_id":"vrc_379","title":"Reviewable slice"}],"dispatches":[]}`))
+		default:
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		}
+	}))
+	defer srv.Close()
+
+	_ = setupBridgeEnv(t, srv.URL)
+
+	// 1. ello swarm cancel --json and --text.
+	cancelJSON, _, err := runCLI([]string{"swarm", "cancel", "--task", "stask_379", "--reason", "Superseded", "--json"}, nil)
+	if err != nil {
+		t.Fatalf("swarm cancel --json: %v", err)
+	}
+	for _, want := range []string{`"ok": true`, `"task_id": "stask_379"`, `"status": "cancelled"`, `"run_cancelled": true`} {
+		if !strings.Contains(cancelJSON, want) {
+			t.Fatalf("swarm cancel --json missing %q:\n%s", want, cancelJSON)
+		}
+	}
+	cancelText, _, err := runCLI([]string{"swarm", "cancel", "--task", "stask_379", "--reason", "Superseded", "--text"}, nil)
+	if err != nil {
+		t.Fatalf("swarm cancel --text: %v", err)
+	}
+	for _, want := range []string{"TASK_ID", "stask_379", "STATUS", "cancelled", "RUN_CANCELLED", "true"} {
+		if !strings.Contains(cancelText, want) {
+			t.Fatalf("swarm cancel --text missing %q:\n%s", want, cancelText)
+		}
+	}
+	mu.Lock()
+	cancelBody := requests[len(requests)-1].Body
+	mu.Unlock()
+	if !strings.Contains(cancelBody, `"task_id":"stask_379"`) || !strings.Contains(cancelBody, `"reason":"Superseded"`) {
+		t.Fatalf("unexpected swarm cancel request body: %s", cancelBody)
+	}
+
+	// 2. ello swarm status --status awaiting_verification renders ACTIVE_RECEIPT.
+	statusOut, _, err := runCLI([]string{"swarm", "status", "--swarm-id", "swm_379", "--status", "awaiting_verification", "--text"}, nil)
+	if err != nil {
+		t.Fatalf("swarm status --status awaiting_verification: %v", err)
+	}
+	for _, want := range []string{"ACTIVE_RECEIPT", "vrc_379", "awaiting_verification"} {
+		if !strings.Contains(statusOut, want) {
+			t.Fatalf("swarm status --text missing %q:\n%s", want, statusOut)
+		}
+	}
+
+	// 3. ello swarm spawn --help and submit --help document complete JSON schemas and no-policy semantics.
+	spawnHelp, _, err := runCLI([]string{"swarm", "spawn", "--help"}, nil)
+	if err != nil {
+		t.Fatalf("swarm spawn --help: %v", err)
+	}
+	for _, want := range []string{"expected_outputs", "require_independent_review", "require_clean_git", "completes the task directly"} {
+		if !strings.Contains(spawnHelp, want) {
+			t.Fatalf("swarm spawn --help missing %q:\n%s", want, spawnHelp)
+		}
+	}
+	submitHelp, _, err := runCLI([]string{"swarm", "submit", "--help"}, nil)
+	if err != nil {
+		t.Fatalf("swarm submit --help: %v", err)
+	}
+	for _, want := range []string{"schema_version", "changed_files", "unresolved_risks", "NO verification_policy"} {
+		if !strings.Contains(submitHelp, want) {
+			t.Fatalf("swarm submit --help missing %q:\n%s", want, submitHelp)
+		}
+	}
+}

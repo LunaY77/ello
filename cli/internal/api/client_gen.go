@@ -3046,6 +3046,25 @@ type InternalShareWorkItemRequest struct {
 	Access string `json:"access,omitempty"`
 }
 
+// InternalSwarmCancelRequest is an IDL-generated DTO for the Ello CLI.
+type InternalSwarmCancelRequest struct {
+	TaskId  string `json:"task_id,omitempty"`
+	Reason  string `json:"reason,omitempty"`
+	SwarmId string `json:"swarm_id,omitempty"`
+}
+
+// InternalSwarmCancelResponse is an IDL-generated DTO for the Ello CLI.
+type InternalSwarmCancelResponse struct {
+	Ok           bool                       `json:"ok,omitempty"`
+	TaskId       string                     `json:"task_id,omitempty"`
+	DispatchId   string                     `json:"dispatch_id,omitempty"`
+	Status       string                     `json:"status,omitempty"`
+	RunCancelled bool                       `json:"run_cancelled,omitempty"`
+	Reason       string                     `json:"reason,omitempty"`
+	Task         *InternalSwarmTaskView     `json:"task,omitempty"`
+	Dispatch     *InternalSwarmDispatchView `json:"dispatch,omitempty"`
+}
+
 // InternalSwarmCompleteRequest is an IDL-generated DTO for the Ello CLI.
 type InternalSwarmCompleteRequest struct {
 	TaskId     string         `json:"task_id,omitempty"`
@@ -3217,6 +3236,8 @@ type InternalSwarmTaskView struct {
 	PendingApprovals     []InternalPendingApprovalSummary `json:"pending_approvals,omitempty"`
 	ActiveRunStatus      string                           `json:"active_run_status,omitempty"`
 	LastProgressAt       string                           `json:"last_progress_at,omitempty"`
+	ActiveReceiptId      string                           `json:"active_receipt_id,omitempty"`
+	VerificationPolicy   map[string]any                   `json:"verification_policy,omitempty"`
 }
 
 // InternalSwarmVerificationOutcome is an IDL-generated DTO for the Ello CLI.
@@ -3275,6 +3296,8 @@ type InternalVerificationReceiptView struct {
 	ReviewVerdict string `json:"review_verdict,omitempty"`
 	ReviewNotes   string `json:"review_notes,omitempty"`
 	VerifiedAt    string `json:"verified_at,omitempty"`
+	Cwd           string `json:"cwd,omitempty"`
+	StderrTail    string `json:"stderr_tail,omitempty"`
 }
 
 // InternalWhoAmIBot is an IDL-generated DTO for the Ello CLI.
@@ -8912,6 +8935,21 @@ func (c *Client) InternalShareWorkItem(ctx context.Context, req *InternalShareWo
 	var resp InternalWorkItemShareView
 	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
 		return nil, fmt.Errorf("InternalShareWorkItem: %w", err)
+	}
+	return &resp, nil
+}
+
+// InternalSwarmCancel calls POST /internal/v1/swarm/cancel.
+func (c *Client) InternalSwarmCancel(ctx context.Context, req *InternalSwarmCancelRequest) (*InternalSwarmCancelResponse, error) {
+	routePath := "/internal/v1/swarm/cancel"
+	var query url.Values
+	var body any
+	if req != nil {
+		body = req
+	}
+	var resp InternalSwarmCancelResponse
+	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("InternalSwarmCancel: %w", err)
 	}
 	return &resp, nil
 }

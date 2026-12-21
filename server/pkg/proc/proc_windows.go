@@ -81,6 +81,9 @@ func (g *winJobGuard) Attach(pid int) error {
 		uint32(pid),
 	)
 	if err != nil {
+		if !IsProcessAlive(pid) {
+			return fmt.Errorf("%w: open process %d: %w", ErrProcessExited, pid, err)
+		}
 		return fmt.Errorf("open process %d: %w", pid, err)
 	}
 	defer func() {
@@ -88,6 +91,9 @@ func (g *winJobGuard) Attach(pid int) error {
 	}()
 
 	if err := windows.AssignProcessToJobObject(g.job, hProc); err != nil {
+		if !IsProcessAlive(pid) {
+			return fmt.Errorf("%w: assign process %d to job object: %w", ErrProcessExited, pid, err)
+		}
 		return fmt.Errorf("assign process %d to job object: %w", pid, err)
 	}
 	g.attached[pid] = struct{}{}

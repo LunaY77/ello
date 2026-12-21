@@ -9,13 +9,18 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
+	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
+	"github.com/LunaY77/ello/server/biz/dal/query"
 	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/ports"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/swarm"
+	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -389,7 +394,7 @@ func TestSwarmVerifierReworkCircuitBreakerAndIndependentReview(t *testing.T) {
 		t.Fatalf("expected circuit_broken/failed, got verdict=%s task=%s disp=%s", out2.Verdict, out2.Task.Status, out2.Dispatch.Status)
 	}
 
-	// Independent review test: pass deterministic gate -> awaiting_independent_review;
+	// Independent review test: pass deterministic gate -> awaiting_verification;
 	// worker self-review rejected 403; reviewer approves -> verified_completed.
 	failNext = false
 	if err := os.WriteFile(filepath.Join(wtDir, "ok.txt"), []byte("ok"), 0o600); err != nil {
@@ -417,8 +422,11 @@ func TestSwarmVerifierReworkCircuitBreakerAndIndependentReview(t *testing.T) {
 		CallerSessionID: revTask.Target.SessionID,
 		CallerBotID:     worker.BotID,
 	})
-	if err != nil || subRes.Verdict != "awaiting_independent_review" || subRes.Receipt == nil {
-		t.Fatalf("expected awaiting_independent_review with receipt, got res=%+v err=%v", subRes, err)
+	if err != nil || subRes.Verdict != string(swarm.SwarmTaskAwaitingVerification) || subRes.Receipt == nil {
+		t.Fatalf("expected awaiting_verification with receipt, got res=%+v err=%v", subRes, err)
+	}
+	if subRes.Task.Status != swarm.SwarmTaskAwaitingVerification || subRes.Task.ActiveReceiptID == nil || *subRes.Task.ActiveReceiptID != subRes.Receipt.ID {
+		t.Fatalf("expected task status=awaiting_verification with active_receipt_id=%s, got %+v", subRes.Receipt.ID, subRes.Task)
 	}
 
 	// Worker cannot self-review -> 403 SWARM_SCOPE_FORBIDDEN.
@@ -498,8 +506,9 @@ func TestSwarmFailClosedCorruptedJSONAndCountsConsistency(t *testing.T) {
 		t.Fatal("expected Submit to fail closed on corrupted verification_policy_json, got nil error")
 	}
 
-	// 2. RequireCleanGit with empty worktreePath MUST fail closed via Submit.
-	task2, err := swarmSvc.Spawn(ctx, swarm.SpawnTaskInput{
+	// 2. RequireCleanGit without a bound worktree MUST fail preflight at Spawn with 422 + usage_hint,
+	//    and VerifierGate.RunDeterministicGate with empty worktreePath still fails closed as defense-in-depth.
+	_, spawnNoWTErr := swarmSvc.Spawn(ctx, swarm.SpawnTaskInput{
 		CoordinatorSessionID: coord.SessionID,
 		CoordinatorBotID:     coord.BotID,
 		SwarmID:              &task1.Task.SwarmID,
@@ -510,21 +519,21 @@ func TestSwarmFailClosedCorruptedJSONAndCountsConsistency(t *testing.T) {
 			MaxAttempts:        1,
 		},
 	})
-	if err != nil {
-		t.Fatalf("spawn task2: %v", err)
+	if !errors.Is(spawnNoWTErr, errno.ValidationError) {
+		t.Fatalf("expected 422 ValidationError when spawning verification_policy without worktree, got %v", spawnNoWTErr)
 	}
-	cleanRes, err := swarmSvc.Submit(ctx, swarm.SubmitTaskInput{
-		TaskID:          task2.Task.ID,
-		DispatchID:      task2.Dispatch.ID,
-		HandoffPayload:  makeHandoff(task2.Task.ID, task2.Dispatch.ID),
-		CallerSessionID: task2.Target.SessionID,
-		CallerBotID:     worker.BotID,
+	if appErr := errno.FromError(spawnNoWTErr); strings.TrimSpace(appErr.Details["usage_hint"]) == "" {
+		t.Fatalf("expected actionable usage_hint on unbound verification_policy spawn error, got %+v", appErr.Details)
+	}
+	directGate := swarm.NewSwarmVerifierGate(db)
+	gateOut, gateErr := directGate.RunDeterministicGate(ctx, swarm.DeterministicGateInput{
+		TaskID:       task1.Task.ID,
+		DispatchID:   task1.Dispatch.ID,
+		WorktreePath: "",
+		Policy:       swarm.VerificationPolicy{RequireCleanGit: true, TimeoutSeconds: 60},
 	})
-	if err != nil {
-		t.Fatalf("Submit task2 error: %v", err)
-	}
-	if cleanRes.Verdict == "verified_completed" || cleanRes.Task.Status == swarm.SwarmTaskCompleted {
-		t.Fatalf("expected RequireCleanGit with empty worktree path to fail closed, got %+v", cleanRes)
+	if gateErr != nil || gateOut.Passed {
+		t.Fatalf("expected RunDeterministicGate with empty worktreePath to fail closed, got out=%+v err=%v", gateOut, gateErr)
 	}
 
 	// 3. Corrupted depends_on_task_ids_json MUST fail closed when completing upstream.
@@ -1087,10 +1096,12 @@ func TestSwarmDAGAutoAdvanceCoordinatorWakeStatusProjectionAndReassignRollback(t
 		t.Fatal("expected coordinator session to receive [mail:reply] settled wakeup")
 	}
 
-	// Verify status filter projection alignment:
-	// awaiting_verification projects as "running"; ready projects as "pending".
+	// Verify unified status projection & filtering:
+	// awaiting_verification stays first-class "awaiting_verification" (not collapsed to "running")
+	// and exposes active_receipt_id + verification_policy in Status.
 	revPolicy, _ := json.Marshal(map[string]any{
 		"command":                    "echo ok",
+		"require_clean_git":          false,
 		"require_independent_review": true,
 		"reviewer_bot_id":            reviewer.BotID,
 	})
@@ -1118,14 +1129,49 @@ func TestSwarmDAGAutoAdvanceCoordinatorWakeStatusProjectionAndReassignRollback(t
 		"changed_files":    []any{},
 		"unresolved_risks": []string{},
 	})
-	if _, err := swarmSvc.Submit(ctx, swarm.SubmitTaskInput{
+	gatedSubmit, err := swarmSvc.Submit(ctx, swarm.SubmitTaskInput{
 		TaskID:          gatedTask.Task.ID,
 		DispatchID:      gatedTask.Dispatch.ID,
 		HandoffPayload:  handoffRaw,
 		CallerSessionID: gatedTask.Target.SessionID,
 		CallerBotID:     workerA.BotID,
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("Submit gatedTask: %v", err)
+	}
+	if gatedSubmit.Verdict != string(swarm.SwarmTaskAwaitingVerification) || gatedSubmit.Receipt == nil {
+		t.Fatalf("expected awaiting_verification with receipt, got %+v", gatedSubmit)
+	}
+
+	awaitingFilter := swarm.SwarmTaskAwaitingVerification
+	snapAwaiting, err := swarmSvc.Status(ctx, swarm.StatusInput{
+		SwarmID:         &upTask.Task.SwarmID,
+		CallerSessionID: coord.SessionID,
+		Status:          &awaitingFilter,
+	})
+	if err != nil {
+		t.Fatalf("Status(--status awaiting_verification): %v", err)
+	}
+	foundAwaiting := false
+	for _, tk := range snapAwaiting.Tasks {
+		if tk.ID == gatedTask.Task.ID {
+			foundAwaiting = true
+			if tk.Status != swarm.SwarmTaskAwaitingVerification {
+				t.Fatalf("expected task status awaiting_verification, got %s", tk.Status)
+			}
+			if tk.ActiveReceiptID == nil || *tk.ActiveReceiptID != gatedSubmit.Receipt.ID {
+				t.Fatalf("expected active_receipt_id=%s, got %v", gatedSubmit.Receipt.ID, tk.ActiveReceiptID)
+			}
+			if tk.VerificationPolicy == nil || !tk.VerificationPolicy.RequireIndependentReview {
+				t.Fatalf("expected verification_policy hydrated in Status, got %+v", tk.VerificationPolicy)
+			}
+			if tk.ActiveRunStatus != nil {
+				t.Fatalf("expected empty active_run_status in awaiting_verification, got %q", *tk.ActiveRunStatus)
+			}
+		}
+	}
+	if !foundAwaiting {
+		t.Fatalf("expected awaiting_verification task %s to be returned by --status awaiting_verification, got %+v", gatedTask.Task.ID, snapAwaiting.Tasks)
 	}
 
 	runningFilter := swarm.SwarmTaskRunning
@@ -1137,13 +1183,1046 @@ func TestSwarmDAGAutoAdvanceCoordinatorWakeStatusProjectionAndReassignRollback(t
 	if err != nil {
 		t.Fatalf("Status(--status running): %v", err)
 	}
-	foundAwaitingInRunning := false
 	for _, tk := range snapRunning.Tasks {
 		if tk.ID == gatedTask.Task.ID {
-			foundAwaitingInRunning = true
+			t.Fatalf("awaiting_verification task %s must not be conflated under --status running", gatedTask.Task.ID)
 		}
 	}
-	if !foundAwaitingInRunning {
-		t.Fatalf("expected awaiting_verification task %s to be returned by --status running, got %+v", gatedTask.Task.ID, snapRunning.Tasks)
+}
+
+type stubRunCanceller struct {
+	mu       sync.Mutex
+	calls    [][3]string
+	retValue bool
+	retErr   error
+}
+
+func (c *stubRunCanceller) CancelDispatchRun(_ context.Context, sessionID, dispatchID, runID string) (bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.calls = append(c.calls, [3]string{sessionID, dispatchID, runID})
+	return c.retValue, c.retErr
+}
+
+// TestSwarmOrphanRecoveryActiveRunStatusAndReassign verifies startup and runtime
+// orphan running task convergence, active_run_status clearing on terminal and
+// awaiting_verification states, queued status reporting from run_queue_items,
+// and coordinator reassign recovery from failed tasks.
+func TestSwarmOrphanRecoveryActiveRunStatusAndReassign(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := openTestDB(t)
+	sched := newStubScheduler()
+
+	projDir := t.TempDir()
+	projID, wtID, _ := seedProjectWorktreeConnector(t, db, projDir)
+	coord := seedBotAndSession(t, db, "coord-orphan", "native", &projID, &wtID)
+	workerOrphan := seedBotAndSession(t, db, "worker-orphan", "native", &projID, &wtID)
+	workerAlive := seedBotAndSession(t, db, "worker-alive", "native", &projID, &wtID)
+	workerQueued := seedBotAndSession(t, db, "worker-queued", "native", &projID, &wtID)
+
+	swarmSvc, err := swarm.NewSwarmService(db, swarm.WithSwarmScheduler(sched))
+	if err != nil {
+		t.Fatalf("NewSwarmService: %v", err)
+	}
+
+	spawnOrphan, err := swarmSvc.Spawn(ctx, swarm.SpawnTaskInput{
+		CoordinatorSessionID: coord.SessionID,
+		CoordinatorBotID:     coord.BotID,
+		DispatchRun:          true,
+		Spec: swarm.SpawnSpec{
+			To:           workerOrphan.BotID,
+			Title:        "Orphan after crash",
+			WorktreeID:   &wtID,
+			WorktreeMode: swarm.WorktreeModeExistingExclusive,
+		},
+	})
+	if err != nil {
+		t.Fatalf("spawn orphan: %v", err)
+	}
+	spawnAlive, err := swarmSvc.Spawn(ctx, swarm.SpawnTaskInput{
+		CoordinatorSessionID: coord.SessionID,
+		CoordinatorBotID:     coord.BotID,
+		SwarmID:              &spawnOrphan.Task.SwarmID,
+		DispatchRun:          true,
+		Spec:                 swarm.SpawnSpec{To: workerAlive.BotID, Title: "Alive worker"},
+	})
+	if err != nil {
+		t.Fatalf("spawn alive: %v", err)
+	}
+	spawnQueued, err := swarmSvc.Spawn(ctx, swarm.SpawnTaskInput{
+		CoordinatorSessionID: coord.SessionID,
+		CoordinatorBotID:     coord.BotID,
+		SwarmID:              &spawnOrphan.Task.SwarmID,
+		DispatchRun:          true,
+		Spec:                 swarm.SpawnSpec{To: workerQueued.BotID, Title: "Queued worker"},
+	})
+	if err != nil {
+		t.Fatalf("spawn queued: %v", err)
+	}
+
+	now := db.NowISO()
+	runInterruptedID, _ := constants.NewPrefixedID(constants.PrefixRun)
+	runAliveID, _ := constants.NewPrefixedID(constants.PrefixRun)
+	queueItemID, _ := constants.NewPrefixedID(constants.PrefixRunQueue)
+	if err := db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		if err := tx.Run.WithContext(ctx).Create(&model.Run{
+			ID:          runInterruptedID,
+			SessionID:   spawnOrphan.Target.SessionID,
+			BotID:       workerOrphan.BotID,
+			HarnessID:   "native",
+			Status:      "interrupted",
+			TriggerKind: "delegation",
+			CreatedAt:   now,
+		}); err != nil {
+			return nil, err
+		}
+		if _, err := tx.SwarmDispatch.WithContext(ctx).
+			Where(tx.SwarmDispatch.ID.Eq(spawnOrphan.Dispatch.ID)).
+			UpdateSimple(tx.SwarmDispatch.RunID.Value(runInterruptedID)); err != nil {
+			return nil, err
+		}
+		if err := tx.Run.WithContext(ctx).Create(&model.Run{
+			ID:          runAliveID,
+			SessionID:   spawnAlive.Target.SessionID,
+			BotID:       workerAlive.BotID,
+			HarnessID:   "native",
+			Status:      "running",
+			TriggerKind: "delegation",
+			CreatedAt:   now,
+		}); err != nil {
+			return nil, err
+		}
+		if _, err := tx.SwarmDispatch.WithContext(ctx).
+			Where(tx.SwarmDispatch.ID.Eq(spawnAlive.Dispatch.ID)).
+			UpdateSimple(tx.SwarmDispatch.RunID.Value(runAliveID)); err != nil {
+			return nil, err
+		}
+		if err := tx.RunQueueItem.WithContext(ctx).Create(&model.RunQueueItem{
+			ID:           queueItemID,
+			SessionID:    spawnQueued.Target.SessionID,
+			DeliveryMode: "auto",
+			Status:       "queued",
+			InputID:      "inp_" + queueItemID,
+			PayloadJSON:  `{"text":"Swarm dispatch queued"}`,
+			Position:     1,
+			CreatedAt:    now,
+			UpdatedAt:    now,
+			TriggerKind:  "delegation",
+			DispatchID:   &spawnQueued.Dispatch.ID,
+		}); err != nil {
+			return nil, err
+		}
+		return nil, nil
+	}); err != nil {
+		t.Fatalf("seed runs and queue item: %v", err)
+	}
+
+	recovered, err := swarmSvc.RecoverOrphanRunningTasks(ctx)
+	if err != nil {
+		t.Fatalf("RecoverOrphanRunningTasks: %v", err)
+	}
+	if len(recovered) != 1 || recovered[0] != spawnOrphan.Task.ID {
+		t.Fatalf("RecoverOrphanRunningTasks = %v, want [%s]", recovered, spawnOrphan.Task.ID)
+	}
+
+	snap, err := swarmSvc.Status(ctx, swarm.StatusInput{
+		SwarmID:         &spawnOrphan.Task.SwarmID,
+		CallerSessionID: coord.SessionID,
+	})
+	if err != nil {
+		t.Fatalf("Status after recovery: %v", err)
+	}
+	byID := make(map[string]swarm.TaskView, len(snap.Tasks))
+	for _, tk := range snap.Tasks {
+		byID[tk.ID] = tk
+	}
+	gotOrphan := byID[spawnOrphan.Task.ID]
+	if gotOrphan.Status != swarm.SwarmTaskFailed {
+		t.Fatalf("orphan status = %s, want failed", gotOrphan.Status)
+	}
+	if gotOrphan.ActiveRunStatus != nil {
+		t.Fatalf("orphan active_run_status = %v, want nil", *gotOrphan.ActiveRunStatus)
+	}
+	if !strings.Contains(string(gotOrphan.Result), swarm.OrphanTaskFailureSummary) {
+		t.Fatalf("orphan result missing recovery guidance: %s", string(gotOrphan.Result))
+	}
+	if leases, lErr := db.ReaderQuery.WorktreeLease.WithContext(ctx).Where(db.ReaderQuery.WorktreeLease.WorktreeID.Eq(wtID)).Find(); lErr != nil || len(leases) != 0 {
+		t.Fatalf("expected worktree lease released on orphan convergence, got len=%d err=%v", len(leases), lErr)
+	}
+
+	gotAlive := byID[spawnAlive.Task.ID]
+	if gotAlive.Status != swarm.SwarmTaskRunning || gotAlive.ActiveRunStatus == nil || *gotAlive.ActiveRunStatus != "running" {
+		t.Fatalf("alive task = (%s, %v), want (running, running)", gotAlive.Status, gotAlive.ActiveRunStatus)
+	}
+	gotQueued := byID[spawnQueued.Task.ID]
+	if gotQueued.Status != swarm.SwarmTaskRunning || gotQueued.ActiveRunStatus == nil || *gotQueued.ActiveRunStatus != "queued" {
+		t.Fatalf("queued task = (%s, %v), want (running, queued)", gotQueued.Status, gotQueued.ActiveRunStatus)
+	}
+
+	// Coordinator can revive the failed orphan task via Reassign.
+	revived, err := swarmSvc.Reassign(ctx, swarm.ReassignTaskInput{
+		TaskID:          spawnOrphan.Task.ID,
+		To:              workerOrphan.BotID,
+		CallerSessionID: coord.SessionID,
+		CallerBotID:     coord.BotID,
+		Reason:          strPtr("resume after server restart"),
+		DispatchRun:     true,
+	})
+	if err != nil {
+		t.Fatalf("Reassign failed orphan task: %v", err)
+	}
+	if revived.Task.Status != swarm.SwarmTaskRunning || revived.Dispatch.Attempt != 2 {
+		t.Fatalf("revived task = (%s, attempt=%d), want (running, 2)", revived.Task.Status, revived.Dispatch.Attempt)
+	}
+
+	// Completing alive task MUST clear active_run_status even while the DB run row is still "running".
+	if _, err := swarmSvc.Complete(ctx, swarm.CompleteTaskInput{
+		TaskID:          spawnAlive.Task.ID,
+		DispatchID:      spawnAlive.Dispatch.ID,
+		Status:          swarm.SwarmTaskCompleted,
+		CallerSessionID: spawnAlive.Target.SessionID,
+		CallerBotID:     workerAlive.BotID,
+	}); err != nil {
+		t.Fatalf("Complete alive task: %v", err)
+	}
+	snapAfterComplete, err := swarmSvc.Status(ctx, swarm.StatusInput{
+		SwarmID:         &spawnOrphan.Task.SwarmID,
+		CallerSessionID: coord.SessionID,
+	})
+	if err != nil {
+		t.Fatalf("Status after complete: %v", err)
+	}
+	for _, tk := range snapAfterComplete.Tasks {
+		if tk.ID == spawnAlive.Task.ID && tk.ActiveRunStatus != nil {
+			t.Fatalf("completed task retained stale active_run_status=%q", *tk.ActiveRunStatus)
+		}
+	}
+}
+
+// TestSwarmAwaitingVerificationCoordinatorWakeupAndResubmission verifies that
+// entering awaiting_verification immediately wakes the coordinator with the
+// receipt ID and executable review command, and that a round-2 resubmission
+// carries previous changes_requested notes and updates active_receipt_id.
+func TestSwarmAwaitingVerificationCoordinatorWakeupAndResubmission(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := openTestDB(t)
+	sched := newStubScheduler()
+
+	projDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(projDir, "report.md"), []byte("# Ready\n"), 0o600); err != nil {
+		t.Fatalf("write report.md: %v", err)
+	}
+	projID, wtID, _ := seedProjectWorktreeConnector(t, db, projDir)
+	coord := seedBotAndSession(t, db, "coord-rev", "native", &projID, &wtID)
+	worker := seedBotAndSession(t, db, "worker-rev", "native", &projID, &wtID)
+
+	swarmSvc, err := swarm.NewSwarmService(db, swarm.WithSwarmScheduler(sched))
+	if err != nil {
+		t.Fatalf("NewSwarmService: %v", err)
+	}
+	policyRaw, _ := json.Marshal(map[string]any{
+		"command":                    "echo ok",
+		"expected_outputs":           []string{"report.md"},
+		"require_clean_git":          false,
+		"require_independent_review": true,
+	})
+	sp, err := swarmSvc.Spawn(ctx, swarm.SpawnTaskInput{
+		CoordinatorSessionID: coord.SessionID,
+		CoordinatorBotID:     coord.BotID,
+		DispatchRun:          true,
+		Spec: swarm.SpawnSpec{
+			To:                 worker.BotID,
+			Title:              "Deliver report with review",
+			WorktreeID:         &wtID,
+			WorktreeMode:       swarm.WorktreeModeExistingExclusive,
+			VerificationPolicy: policyRaw,
+		},
+	})
+	if err != nil {
+		t.Fatalf("Spawn: %v", err)
+	}
+
+	// Verify dispatch prompt includes authorized workspace boundary and expected_outputs.
+	sched.mu.Lock()
+	var spawnPrompt string
+	for _, sub := range sched.submissions {
+		if sub.SessionID == sp.Target.SessionID {
+			spawnPrompt = sub.Text
+		}
+	}
+	sched.mu.Unlock()
+	if !strings.Contains(spawnPrompt, projDir) || !strings.Contains(spawnPrompt, "report.md") {
+		t.Fatalf("worker dispatch prompt missing workspace boundary or expected_outputs:\n%s", spawnPrompt)
+	}
+
+	// Round 1 Submit -> awaiting_verification -> immediate coordinator wakeup.
+	sub1, err := swarmSvc.Submit(ctx, swarm.SubmitTaskInput{
+		TaskID:          sp.Task.ID,
+		DispatchID:      sp.Dispatch.ID,
+		HandoffPayload:  mustJSONRaw(t, swarm.HandoffPayload{SchemaVersion: "1.0", TaskID: sp.Task.ID, DispatchID: sp.Dispatch.ID, Summary: "Round 1 report completed", ChangedFiles: []swarm.HandoffChangedFile{}, UnresolvedRisks: []string{}}),
+		CallerSessionID: sp.Target.SessionID,
+		CallerBotID:     worker.BotID,
+	})
+	if err != nil {
+		t.Fatalf("Submit round 1: %v", err)
+	}
+	if sub1.Verdict != string(swarm.SwarmTaskAwaitingVerification) || sub1.Receipt == nil {
+		t.Fatalf("round 1 submit = %+v, want awaiting_verification with receipt", sub1)
+	}
+	if sub1.Receipt.Cwd != projDir {
+		t.Fatalf("round 1 receipt cwd = %q, want %q", sub1.Receipt.Cwd, projDir)
+	}
+
+	sched.mu.Lock()
+	var wake1 string
+	for _, sub := range sched.submissions {
+		if sub.SessionID == coord.SessionID && strings.Contains(sub.Text, sub1.Receipt.ID) {
+			wake1 = sub.Text
+		}
+	}
+	sched.mu.Unlock()
+	for _, want := range []string{sp.Task.ID, sp.Dispatch.ID, sub1.Receipt.ID, "Round 1 report completed", "ello swarm review --task"} {
+		if !strings.Contains(wake1, want) {
+			t.Fatalf("round 1 coordinator wakeup missing %q:\n%s", want, wake1)
+		}
+	}
+
+	// Coordinator requests changes with concrete notes -> attempt 2 dispatched.
+	const priorNotes = "Add concrete error handling table in section 2"
+	rev1, err := swarmSvc.Review(ctx, swarm.ReviewTaskInput{
+		TaskID:          sp.Task.ID,
+		ReceiptID:       sub1.Receipt.ID,
+		Verdict:         swarm.VerdictChangesRequested,
+		Notes:           strPtr(priorNotes),
+		CallerSessionID: coord.SessionID,
+		ReviewerBotID:   coord.BotID,
+	})
+	if err != nil {
+		t.Fatalf("Review changes_requested: %v", err)
+	}
+	if rev1.Dispatch.Attempt != 2 {
+		t.Fatalf("expected attempt 2 after changes_requested, got %d", rev1.Dispatch.Attempt)
+	}
+
+	// Round 2 Submit -> new receipt vrc_2, wakeup carries previous changes_requested notes.
+	sub2, err := swarmSvc.Submit(ctx, swarm.SubmitTaskInput{
+		TaskID:          sp.Task.ID,
+		DispatchID:      rev1.Dispatch.ID,
+		HandoffPayload:  mustJSONRaw(t, swarm.HandoffPayload{SchemaVersion: "1.0", TaskID: sp.Task.ID, DispatchID: rev1.Dispatch.ID, Summary: "Round 2 added error table", ChangedFiles: []swarm.HandoffChangedFile{}, UnresolvedRisks: []string{}}),
+		CallerSessionID: rev1.Dispatch.SessionID,
+		CallerBotID:     worker.BotID,
+	})
+	if err != nil {
+		t.Fatalf("Submit round 2: %v", err)
+	}
+	if sub2.Receipt == nil || sub2.Receipt.ID == sub1.Receipt.ID {
+		t.Fatalf("expected fresh round 2 receipt, got %+v", sub2.Receipt)
+	}
+
+	sched.mu.Lock()
+	var wake2 string
+	for _, sub := range sched.submissions {
+		if sub.SessionID == coord.SessionID && strings.Contains(sub.Text, sub2.Receipt.ID) {
+			wake2 = sub.Text
+		}
+	}
+	sched.mu.Unlock()
+	for _, want := range []string{sub2.Receipt.ID, "Round 2 added error table", priorNotes, "ello swarm review --task"} {
+		if !strings.Contains(wake2, want) {
+			t.Fatalf("round 2 coordinator wakeup missing %q:\n%s", want, wake2)
+		}
+	}
+
+	// Status exposes round-2 active_receipt_id and non-nil verification_policy.
+	snap2, err := swarmSvc.Status(ctx, swarm.StatusInput{
+		SwarmID:         &sp.Task.SwarmID,
+		CallerSessionID: coord.SessionID,
+	})
+	if err != nil || len(snap2.Tasks) != 1 {
+		t.Fatalf("Status round 2: err=%v tasks=%+v", err, snap2.Tasks)
+	}
+	if snap2.Tasks[0].ActiveReceiptID == nil || *snap2.Tasks[0].ActiveReceiptID != sub2.Receipt.ID {
+		t.Fatalf("Status active_receipt_id = %v, want %q", snap2.Tasks[0].ActiveReceiptID, sub2.Receipt.ID)
+	}
+	if snap2.Tasks[0].VerificationPolicy == nil || len(snap2.Tasks[0].VerificationPolicy.ExpectedOutputs) != 1 {
+		t.Fatalf("Status verification_policy = %+v, want hydrated policy", snap2.Tasks[0].VerificationPolicy)
+	}
+}
+
+// TestSwarmCancelAuthorizationAndRunStop verifies coordinator-only cancel
+// authorization, invocation of RunCancelPort, lease cleanup, and terminal 409.
+func TestSwarmCancelAuthorizationAndRunStop(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := openTestDB(t)
+	canceller := &stubRunCanceller{retValue: true}
+
+	projDir := t.TempDir()
+	projID, wtID, _ := seedProjectWorktreeConnector(t, db, projDir)
+	coord := seedBotAndSession(t, db, "coord-cancel", "native", &projID, &wtID)
+	worker := seedBotAndSession(t, db, "worker-cancel", "native", &projID, &wtID)
+	outsider := seedBotAndSession(t, db, "outsider-cancel", "native", &projID, &wtID)
+
+	swarmSvc, err := swarm.NewSwarmService(db, swarm.WithSwarmRunCanceller(canceller))
+	if err != nil {
+		t.Fatalf("NewSwarmService: %v", err)
+	}
+	sp, err := swarmSvc.Spawn(ctx, swarm.SpawnTaskInput{
+		CoordinatorSessionID: coord.SessionID,
+		CoordinatorBotID:     coord.BotID,
+		DispatchRun:          false,
+		Spec: swarm.SpawnSpec{
+			To:           worker.BotID,
+			Title:        "Cancellable work",
+			WorktreeID:   &wtID,
+			WorktreeMode: swarm.WorktreeModeExistingExclusive,
+		},
+	})
+	if err != nil {
+		t.Fatalf("Spawn: %v", err)
+	}
+
+	// Worker and outsider are rejected with 403 SWARM_SCOPE_FORBIDDEN.
+	if _, err := swarmSvc.Cancel(ctx, swarm.CancelTaskInput{
+		TaskID:          sp.Task.ID,
+		CallerSessionID: sp.Target.SessionID,
+		CallerBotID:     worker.BotID,
+	}); !errors.Is(err, errno.SwarmScopeForbidden) {
+		t.Fatalf("worker Cancel = %v, want SWARM_SCOPE_FORBIDDEN", err)
+	}
+	if _, err := swarmSvc.Cancel(ctx, swarm.CancelTaskInput{
+		TaskID:          sp.Task.ID,
+		CallerSessionID: outsider.SessionID,
+		CallerBotID:     outsider.BotID,
+	}); !errors.Is(err, errno.SwarmScopeForbidden) {
+		t.Fatalf("outsider Cancel = %v, want SWARM_SCOPE_FORBIDDEN", err)
+	}
+
+	// Coordinator cancels task -> run stopped, task/dispatch cancelled, lease freed.
+	res, err := swarmSvc.Cancel(ctx, swarm.CancelTaskInput{
+		TaskID:          sp.Task.ID,
+		Reason:          strPtr("Superseded by new architecture"),
+		CallerSessionID: coord.SessionID,
+		CallerBotID:     coord.BotID,
+	})
+	if err != nil {
+		t.Fatalf("coordinator Cancel: %v", err)
+	}
+	if res.Status != swarm.SwarmTaskCancelled || !res.RunCancelled || res.DispatchID == nil || *res.DispatchID != sp.Dispatch.ID {
+		t.Fatalf("unexpected Cancel result: %+v", res)
+	}
+	if res.Task.ActiveRunStatus != nil {
+		t.Fatalf("cancelled task active_run_status = %q, want nil", *res.Task.ActiveRunStatus)
+	}
+	canceller.mu.Lock()
+	cancelCalls := len(canceller.calls)
+	canceller.mu.Unlock()
+	if cancelCalls != 1 {
+		t.Fatalf("expected 1 RunCancelPort call, got %d", cancelCalls)
+	}
+	if leases, lErr := db.ReaderQuery.WorktreeLease.WithContext(ctx).Where(db.ReaderQuery.WorktreeLease.WorktreeID.Eq(wtID)).Find(); lErr != nil || len(leases) != 0 {
+		t.Fatalf("expected leases released on cancel, got len=%d err=%v", len(leases), lErr)
+	}
+
+	// Second Cancel on already-cancelled task returns 409 SWARM_INVALID_STATE.
+	if _, err := swarmSvc.Cancel(ctx, swarm.CancelTaskInput{
+		TaskID:          sp.Task.ID,
+		CallerSessionID: coord.SessionID,
+		CallerBotID:     coord.BotID,
+	}); !errors.Is(err, errno.SwarmInvalidState) {
+		t.Fatalf("duplicate Cancel = %v, want SWARM_INVALID_STATE", err)
+	}
+}
+
+// TestSwarmVerificationPreflightExpectedOutputsAndDiagnostics verifies spawn
+// workspace preflight, expected_outputs path safety and missing/empty-dir
+// rejection, concise failure_summary capping, and full legal field lists on
+// unknown VerificationPolicy / HandoffPayload JSON fields.
+func TestSwarmVerificationPreflightExpectedOutputsAndDiagnostics(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := openTestDB(t)
+
+	// 1. Unknown JSON fields return 422 ValidationError listing every legal field + usage_hint.
+	_, _, vpErr := swarm.ParseVerificationPolicy(json.RawMessage(`{"cmd":"go test ./..."}`))
+	if !errors.Is(vpErr, errno.ValidationError) {
+		t.Fatalf("unknown VerificationPolicy field err = %v, want ValidationError (422)", vpErr)
+	}
+	vpAppErr := errno.FromError(vpErr)
+	for _, field := range []string{"command", "expected_outputs", "require_clean_git", "require_independent_review", "reviewer_bot_id", "timeout_seconds"} {
+		if !strings.Contains(vpAppErr.Message, field) || !strings.Contains(vpAppErr.Details["allowed_fields"], field) {
+			t.Fatalf("VerificationPolicy 422 missing field %q: msg=%q details=%+v", field, vpAppErr.Message, vpAppErr.Details)
+		}
+	}
+	if vpAppErr.Details["usage_hint"] == "" {
+		t.Fatalf("VerificationPolicy 422 missing usage_hint: %+v", vpAppErr.Details)
+	}
+
+	_, _, hpErr := swarm.ValidateHandoffPayload(json.RawMessage(`{"schema_version":"1.0","task_id":"stask_1","dispatch_id":"sdsp_1","summary":"hi","bogus_key":true}`))
+	if !errors.Is(hpErr, errno.ValidationError) {
+		t.Fatalf("unknown HandoffPayload field err = %v, want ValidationError (422)", hpErr)
+	}
+	hpAppErr := errno.FromError(hpErr)
+	for _, field := range []string{"schema_version", "task_id", "dispatch_id", "summary", "changed_files", "unresolved_risks", "verification_receipt_id"} {
+		if !strings.Contains(hpAppErr.Message, field) || !strings.Contains(hpAppErr.Details["allowed_fields"], field) {
+			t.Fatalf("HandoffPayload 422 missing field %q: msg=%q details=%+v", field, hpAppErr.Message, hpAppErr.Details)
+		}
+	}
+
+	// 2. expected_outputs rejects path traversal, absolute, drive-relative, ADS, reserved device names, and trailing dot.
+	for _, badPath := range []string{"../secret.txt", "/etc/passwd", "C:rel.txt", "out.txt::$DATA", "CON", "report.md."} {
+		raw, _ := json.Marshal(map[string]any{"expected_outputs": []string{badPath}, "require_clean_git": false})
+		if _, _, err := swarm.ParseVerificationPolicy(raw); !errors.Is(err, errno.ValidationError) {
+			t.Fatalf("ParseVerificationPolicy(expected_outputs=%q) = %v, want ValidationError", badPath, err)
+		}
+	}
+
+	// 3. Spawn preflight rejects VerificationPolicy when no workspace/worktree is bound.
+	coordNoWT := seedBotAndSession(t, db, "coord-nowt", "native", nil, nil)
+	workerNoWT := seedBotAndSession(t, db, "worker-nowt", "native", nil, nil)
+	swarmSvc, err := swarm.NewSwarmService(db)
+	if err != nil {
+		t.Fatalf("NewSwarmService: %v", err)
+	}
+	if _, err := swarmSvc.Spawn(ctx, swarm.SpawnTaskInput{
+		CoordinatorSessionID: coordNoWT.SessionID,
+		CoordinatorBotID:     coordNoWT.BotID,
+		Spec: swarm.SpawnSpec{
+			To:                 workerNoWT.BotID,
+			Title:              "Missing worktree preflight",
+			VerificationPolicy: json.RawMessage(`{"expected_outputs":["out.md"],"require_clean_git":false}`),
+		},
+	}); !errors.Is(err, errno.ValidationError) {
+		t.Fatalf("Spawn without workspace + VerificationPolicy = %v, want ValidationError (422)", err)
+	}
+
+	// 4. Deterministic gate fails on missing expected_outputs or empty directory, and caps failure_summary <= 1000 runes.
+	projDir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(projDir, "empty_dir"), 0o755); err != nil {
+		t.Fatalf("mkdir empty_dir: %v", err)
+	}
+	projID, wtID, _ := seedProjectWorktreeConnector(t, db, projDir)
+	coordWT := seedBotAndSession(t, db, "coord-wt", "native", &projID, &wtID)
+	workerWT := seedBotAndSession(t, db, "worker-wt", "native", &projID, &wtID)
+
+	bigErr := "HEAD_MARKER_" + strings.Repeat("verbose-error-line-", 120) + "_TAIL_MARKER"
+	gate := swarm.NewSwarmVerifierGate(db)
+	gate.SetExecFunc(func(_ context.Context, _ []string, _ string, _ time.Duration) (int, string) {
+		return 1, bigErr
+	})
+	swarmSvcWithGate, err := swarm.NewSwarmService(db, swarm.WithSwarmVerifier(gate))
+	if err != nil {
+		t.Fatalf("NewSwarmService with gate: %v", err)
+	}
+	spFail, err := swarmSvcWithGate.Spawn(ctx, swarm.SpawnTaskInput{
+		CoordinatorSessionID: coordWT.SessionID,
+		CoordinatorBotID:     coordWT.BotID,
+		DispatchRun:          false,
+		Spec: swarm.SpawnSpec{
+			To:                 workerWT.BotID,
+			Title:              "Verify failure summary cap",
+			WorktreeID:         &wtID,
+			WorktreeMode:       swarm.WorktreeModeExistingSharedReadonly,
+			VerificationPolicy: json.RawMessage(`{"command":"go test ./...","require_clean_git":false}`),
+		},
+	})
+	if err != nil {
+		t.Fatalf("Spawn spFail: %v", err)
+	}
+	failOut, err := swarmSvcWithGate.Submit(ctx, swarm.SubmitTaskInput{
+		TaskID:          spFail.Task.ID,
+		DispatchID:      spFail.Dispatch.ID,
+		HandoffPayload:  mustJSONRaw(t, swarm.HandoffPayload{SchemaVersion: "1.0", TaskID: spFail.Task.ID, DispatchID: spFail.Dispatch.ID, Summary: "Attempt 1", ChangedFiles: []swarm.HandoffChangedFile{}, UnresolvedRisks: []string{}}),
+		CallerSessionID: spFail.Target.SessionID,
+		CallerBotID:     workerWT.BotID,
+	})
+	if err != nil {
+		t.Fatalf("Submit spFail: %v", err)
+	}
+	var resMap map[string]any
+	if err := json.Unmarshal(failOut.Task.Result, &resMap); err != nil {
+		t.Fatalf("unmarshal fail result: %v", err)
+	}
+	fs, _ := resMap["failure_summary"].(string)
+	if utf8.RuneCountInString(fs) > swarm.MaxFailureSummaryRunes || !strings.Contains(fs, "HEAD_MARKER_") || !strings.Contains(fs, "_TAIL_MARKER") {
+		t.Fatalf("expected bounded head+tail failure_summary (<= %d runes), got len=%d: %q", swarm.MaxFailureSummaryRunes, utf8.RuneCountInString(fs), fs)
+	}
+	if failOut.Receipt == nil || !strings.Contains(failOut.Receipt.StdoutTail, "verbose-error-line-") {
+		t.Fatalf("expected full output preserved in receipt stdout_tail: %+v", failOut.Receipt)
+	}
+	if _, err := swarmSvcWithGate.Cancel(ctx, swarm.CancelTaskInput{
+		TaskID:          spFail.Task.ID,
+		CallerSessionID: coordWT.SessionID,
+		CallerBotID:     coordWT.BotID,
+	}); err != nil {
+		t.Fatalf("Cancel spFail to release lease: %v", err)
+	}
+
+	// Missing expected_outputs and empty directory fail deterministic gate automatically.
+	gate.SetExecFunc(func(_ context.Context, _ []string, _ string, _ time.Duration) (int, string) {
+		return 0, "tests passed"
+	})
+	spMissing, err := swarmSvcWithGate.Spawn(ctx, swarm.SpawnTaskInput{
+		CoordinatorSessionID: coordWT.SessionID,
+		CoordinatorBotID:     coordWT.BotID,
+		DispatchRun:          false,
+		Spec: swarm.SpawnSpec{
+			To:                 workerWT.BotID,
+			Title:              "Check expected outputs",
+			WorktreeID:         &wtID,
+			WorktreeMode:       swarm.WorktreeModeExistingSharedReadonly,
+			VerificationPolicy: json.RawMessage(`{"expected_outputs":["missing.md","empty_dir"],"require_clean_git":false}`),
+		},
+	})
+	if err != nil {
+		t.Fatalf("Spawn spMissing: %v", err)
+	}
+	missOut, err := swarmSvcWithGate.Submit(ctx, swarm.SubmitTaskInput{
+		TaskID:          spMissing.Task.ID,
+		DispatchID:      spMissing.Dispatch.ID,
+		HandoffPayload:  mustJSONRaw(t, swarm.HandoffPayload{SchemaVersion: "1.0", TaskID: spMissing.Task.ID, DispatchID: spMissing.Dispatch.ID, Summary: "Forgot outputs", ChangedFiles: []swarm.HandoffChangedFile{}, UnresolvedRisks: []string{}}),
+		CallerSessionID: spMissing.Target.SessionID,
+		CallerBotID:     workerWT.BotID,
+	})
+	if err != nil {
+		t.Fatalf("Submit spMissing: %v", err)
+	}
+	if missOut.Verdict != "rework_dispatched" || missOut.Receipt == nil || missOut.Receipt.ExitCode == 0 {
+		t.Fatalf("expected missing/empty expected_outputs to fail gate, got %+v", missOut)
+	}
+	if !strings.Contains(missOut.Receipt.StderrTail, "missing.md") || !strings.Contains(missOut.Receipt.StderrTail, "empty_dir") {
+		t.Fatalf("expected stderr_tail to report missing.md and empty_dir, got %q", missOut.Receipt.StderrTail)
+	}
+}
+
+// TestSwarmCancelBlocksSelfDelegationAndNestedABASelfCancel verifies that
+// neither a self-delegated worker (--to <self>) nor a nested A->B->A worker
+// session can cancel its own task or its parent task via OriginBotID fallback,
+// while the true root/parent coordinator session retains cancel authority.
+func TestSwarmCancelBlocksSelfDelegationAndNestedABASelfCancel(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := openTestDB(t)
+
+	botA := seedBotAndSession(t, db, "bot-a-self", "native", nil, nil)
+	botB := seedBotAndSession(t, db, "bot-b-mid", "native", nil, nil)
+	swarmSvc, err := swarm.NewSwarmService(db)
+	if err != nil {
+		t.Fatalf("NewSwarmService: %v", err)
+	}
+
+	// 1. Self-delegation: Bot A spawns a task onto itself (dedicated delegation session).
+	selfTask, err := swarmSvc.Spawn(ctx, swarm.SpawnTaskInput{
+		CoordinatorSessionID: botA.SessionID,
+		CoordinatorBotID:     botA.BotID,
+		DispatchRun:          false,
+		Spec:                 swarm.SpawnSpec{To: botA.BotID, Title: "Self-delegated task"},
+	})
+	if err != nil {
+		t.Fatalf("Spawn self-delegated task: %v", err)
+	}
+	if selfTask.Target.SessionID == botA.SessionID {
+		t.Fatalf("expected isolated delegation session for --to <self>, got coordinator session %s", selfTask.Target.SessionID)
+	}
+
+	// Self-delegated worker session MUST NOT cancel its own task (with or without CallerDispatchID).
+	if _, err := swarmSvc.Cancel(ctx, swarm.CancelTaskInput{
+		TaskID:          selfTask.Task.ID,
+		CallerSessionID: selfTask.Target.SessionID,
+		CallerBotID:     botA.BotID,
+	}); !errors.Is(err, errno.SwarmScopeForbidden) {
+		t.Fatalf("self-delegated worker Cancel (without dispatch_id) = %v, want SWARM_SCOPE_FORBIDDEN", err)
+	}
+	if _, err := swarmSvc.Cancel(ctx, swarm.CancelTaskInput{
+		TaskID:           selfTask.Task.ID,
+		CallerSessionID:  selfTask.Target.SessionID,
+		CallerBotID:      botA.BotID,
+		CallerDispatchID: &selfTask.Dispatch.ID,
+	}); !errors.Is(err, errno.SwarmScopeForbidden) {
+		t.Fatalf("self-delegated worker Cancel (with dispatch_id) = %v, want SWARM_SCOPE_FORBIDDEN", err)
+	}
+
+	// True coordinator session CAN cancel the self-delegated task.
+	if res, err := swarmSvc.Cancel(ctx, swarm.CancelTaskInput{
+		TaskID:          selfTask.Task.ID,
+		CallerSessionID: botA.SessionID,
+		CallerBotID:     botA.BotID,
+	}); err != nil || res.Status != swarm.SwarmTaskCancelled {
+		t.Fatalf("coordinator Cancel self-delegated task = (%+v, %v), want cancelled", res, err)
+	}
+
+	// 2. Nested A -> B -> A delegation: Bot A spawns taskB to Bot B, Bot B spawns taskA2 back to Bot A.
+	taskB, err := swarmSvc.Spawn(ctx, swarm.SpawnTaskInput{
+		CoordinatorSessionID: botA.SessionID,
+		CoordinatorBotID:     botA.BotID,
+		SwarmID:              &selfTask.Task.SwarmID,
+		DispatchRun:          false,
+		Spec:                 swarm.SpawnSpec{To: botB.BotID, Title: "Mid task B"},
+	})
+	if err != nil {
+		t.Fatalf("Spawn taskB: %v", err)
+	}
+	taskA2, err := swarmSvc.Spawn(ctx, swarm.SpawnTaskInput{
+		CoordinatorSessionID: taskB.Target.SessionID,
+		CoordinatorBotID:     botB.BotID,
+		SwarmID:              &selfTask.Task.SwarmID,
+		DispatchRun:          false,
+		Spec:                 swarm.SpawnSpec{To: botA.BotID, Title: "Nested task A2"},
+	})
+	if err != nil {
+		t.Fatalf("Spawn taskA2: %v", err)
+	}
+
+	// Nested worker A2 (same BotID as root coordinator A) MUST NOT cancel taskA2 OR parent taskB.
+	if _, err := swarmSvc.Cancel(ctx, swarm.CancelTaskInput{
+		TaskID:           taskA2.Task.ID,
+		CallerSessionID:  taskA2.Target.SessionID,
+		CallerBotID:      botA.BotID,
+		CallerDispatchID: &taskA2.Dispatch.ID,
+	}); !errors.Is(err, errno.SwarmScopeForbidden) {
+		t.Fatalf("nested worker A2 Cancel(taskA2) = %v, want SWARM_SCOPE_FORBIDDEN", err)
+	}
+	if _, err := swarmSvc.Cancel(ctx, swarm.CancelTaskInput{
+		TaskID:           taskB.Task.ID,
+		CallerSessionID:  taskA2.Target.SessionID,
+		CallerBotID:      botA.BotID,
+		CallerDispatchID: &taskA2.Dispatch.ID,
+	}); !errors.Is(err, errno.SwarmScopeForbidden) {
+		t.Fatalf("nested worker A2 Cancel(parent taskB) = %v, want SWARM_SCOPE_FORBIDDEN", err)
+	}
+	// Mid worker B MUST NOT cancel its own taskB.
+	if _, err := swarmSvc.Cancel(ctx, swarm.CancelTaskInput{
+		TaskID:           taskB.Task.ID,
+		CallerSessionID:  taskB.Target.SessionID,
+		CallerBotID:      botB.BotID,
+		CallerDispatchID: &taskB.Dispatch.ID,
+	}); !errors.Is(err, errno.SwarmScopeForbidden) {
+		t.Fatalf("mid worker B Cancel(taskB) = %v, want SWARM_SCOPE_FORBIDDEN", err)
+	}
+	// Root coordinator session A (ancestor in session lineage) CAN cancel nested taskA2.
+	if res, err := swarmSvc.Cancel(ctx, swarm.CancelTaskInput{
+		TaskID:          taskA2.Task.ID,
+		CallerSessionID: botA.SessionID,
+		CallerBotID:     botA.BotID,
+	}); err != nil || res.Status != swarm.SwarmTaskCancelled {
+		t.Fatalf("root ancestor coordinator Cancel(taskA2) = (%+v, %v), want cancelled", res, err)
+	}
+}
+
+type blockingRunCanceller struct {
+	entered chan struct{}
+	release chan struct{}
+	retErr  error
+	mu      sync.Mutex
+	calls   [][3]string
+}
+
+func (c *blockingRunCanceller) CancelDispatchRun(_ context.Context, sessionID, dispatchID, runID string) (bool, error) {
+	c.mu.Lock()
+	c.calls = append(c.calls, [3]string{sessionID, dispatchID, runID})
+	c.mu.Unlock()
+	if c.entered != nil {
+		select {
+		case c.entered <- struct{}{}:
+		default:
+		}
+	}
+	if c.release != nil {
+		<-c.release
+	}
+	return true, c.retErr
+}
+
+type cancelDuringSubmitScheduler struct {
+	*stubScheduler
+	onSubmit func(req ports.RunSubmissionRequest)
+}
+
+func (s *cancelDuringSubmitScheduler) SubmitMessage(ctx context.Context, req ports.RunSubmissionRequest) (ports.RunSubmissionResult, error) {
+	res, err := s.stubScheduler.SubmitMessage(ctx, req)
+	if s.onSubmit != nil {
+		s.onSubmit(req)
+	}
+	return res, err
+}
+
+// TestSwarmCancelRetainsExclusiveLeaseUntilRunStopsAndGuardsConcurrentDispatch
+// verifies that Cancel holds the exclusive worktree lease until CancelDispatchRun
+// confirms the worker exited (blocking concurrent exclusive Spawn with 409),
+// keeps the lease if cancellation fails/times out, and rolls back a dispatch run
+// if Cancel wins concurrently during dispatchToScheduler.
+func TestSwarmCancelRetainsExclusiveLeaseUntilRunStopsAndGuardsConcurrentDispatch(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := openTestDB(t)
+
+	projDir := t.TempDir()
+	projID, wtID, _ := seedProjectWorktreeConnector(t, db, projDir)
+	coord := seedBotAndSession(t, db, "coord-lease-order", "native", &projID, &wtID)
+	worker1 := seedBotAndSession(t, db, "worker-lease-1", "native", &projID, &wtID)
+	worker2 := seedBotAndSession(t, db, "worker-lease-2", "native", &projID, &wtID)
+
+	blocker := &blockingRunCanceller{
+		entered: make(chan struct{}, 1),
+		release: make(chan struct{}),
+	}
+	swarmSvc, err := swarm.NewSwarmService(db, swarm.WithSwarmRunCanceller(blocker))
+	if err != nil {
+		t.Fatalf("NewSwarmService: %v", err)
+	}
+
+	sp1, err := swarmSvc.Spawn(ctx, swarm.SpawnTaskInput{
+		CoordinatorSessionID: coord.SessionID,
+		CoordinatorBotID:     coord.BotID,
+		DispatchRun:          false,
+		Spec: swarm.SpawnSpec{
+			To:           worker1.BotID,
+			Title:        "Exclusive writer 1",
+			WorktreeID:   &wtID,
+			WorktreeMode: swarm.WorktreeModeExistingExclusive,
+		},
+	})
+	if err != nil {
+		t.Fatalf("Spawn sp1: %v", err)
+	}
+
+	cancelDone := make(chan error, 1)
+	go func() {
+		_, cErr := swarmSvc.Cancel(ctx, swarm.CancelTaskInput{
+			TaskID:          sp1.Task.ID,
+			CallerSessionID: coord.SessionID,
+			CallerBotID:     coord.BotID,
+		})
+		cancelDone <- cErr
+	}()
+
+	select {
+	case <-blocker.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for Cancel to enter CancelDispatchRun")
+	}
+
+	// While CancelDispatchRun is still waiting for worker 1 to stop, a concurrent
+	// exclusive Spawn on the same worktree MUST fail with 409 WORKSPACE_CONFLICT.
+	if _, err := swarmSvc.Spawn(ctx, swarm.SpawnTaskInput{
+		CoordinatorSessionID: coord.SessionID,
+		CoordinatorBotID:     coord.BotID,
+		SwarmID:              &sp1.Task.SwarmID,
+		DispatchRun:          false,
+		Spec: swarm.SpawnSpec{
+			To:           worker2.BotID,
+			Title:        "Concurrent exclusive writer 2",
+			WorktreeID:   &wtID,
+			WorktreeMode: swarm.WorktreeModeExistingExclusive,
+		},
+	}); !errors.Is(err, errno.WorkspaceConflict) {
+		t.Fatalf("concurrent exclusive Spawn while worker still stopping = %v, want 409 WORKSPACE_CONFLICT", err)
+	}
+
+	// Release CancelDispatchRun -> lease is now freed -> exclusive Spawn succeeds.
+	close(blocker.release)
+	if err := <-cancelDone; err != nil {
+		t.Fatalf("Cancel sp1: %v", err)
+	}
+	sp2, err := swarmSvc.Spawn(ctx, swarm.SpawnTaskInput{
+		CoordinatorSessionID: coord.SessionID,
+		CoordinatorBotID:     coord.BotID,
+		SwarmID:              &sp1.Task.SwarmID,
+		DispatchRun:          false,
+		Spec: swarm.SpawnSpec{
+			To:           worker2.BotID,
+			Title:        "Exclusive writer 2 after stop",
+			WorktreeID:   &wtID,
+			WorktreeMode: swarm.WorktreeModeExistingExclusive,
+		},
+	})
+	if err != nil {
+		t.Fatalf("exclusive Spawn after worker stopped failed: %v", err)
+	}
+
+	// If CancelDispatchRun fails/times out, the worktree lease MUST stay held (fail closed).
+	failCanceller := &stubRunCanceller{retValue: true, retErr: context.DeadlineExceeded}
+	swarmSvcFail, err := swarm.NewSwarmService(db, swarm.WithSwarmRunCanceller(failCanceller))
+	if err != nil {
+		t.Fatalf("NewSwarmService failCanceller: %v", err)
+	}
+	if _, err := swarmSvcFail.Cancel(ctx, swarm.CancelTaskInput{
+		TaskID:          sp2.Task.ID,
+		CallerSessionID: coord.SessionID,
+		CallerBotID:     coord.BotID,
+	}); err != nil {
+		t.Fatalf("Cancel sp2 with timeout canceller: %v", err)
+	}
+	if _, err := swarmSvcFail.Spawn(ctx, swarm.SpawnTaskInput{
+		CoordinatorSessionID: coord.SessionID,
+		CoordinatorBotID:     coord.BotID,
+		SwarmID:              &sp1.Task.SwarmID,
+		DispatchRun:          false,
+		Spec: swarm.SpawnSpec{
+			To:           worker1.BotID,
+			Title:        "Exclusive writer 3 while stop timed out",
+			WorktreeID:   &wtID,
+			WorktreeMode: swarm.WorktreeModeExistingExclusive,
+		},
+	}); !errors.Is(err, errno.WorkspaceConflict) {
+		t.Fatalf("exclusive Spawn after CancelDispatchRun timeout = %v, want 409 WORKSPACE_CONFLICT", err)
+	}
+
+	// Concurrent Cancel winning during dispatchToScheduler triggers post-submit rollback.
+	rollbackCanceller := &stubRunCanceller{retValue: true}
+	var raceSvc *swarm.Service
+	raceSched := &cancelDuringSubmitScheduler{
+		stubScheduler: newStubScheduler(),
+		onSubmit: func(req ports.RunSubmissionRequest) {
+			if req.DispatchID == nil {
+				return
+			}
+			// Simulate Cancel mutating DB to cancelled right as SubmitMessage returns.
+			_ = db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+				dRow, dErr := tx.SwarmDispatch.WithContext(ctx).Where(tx.SwarmDispatch.ID.Eq(*req.DispatchID)).First()
+				if dErr != nil {
+					return nil, dErr
+				}
+				_, _ = tx.SwarmTask.WithContext(ctx).Where(tx.SwarmTask.ID.Eq(dRow.TaskID)).UpdateSimple(tx.SwarmTask.Status.Value(string(swarm.SwarmTaskCancelled)))
+				_, _ = tx.SwarmDispatch.WithContext(ctx).Where(tx.SwarmDispatch.ID.Eq(dRow.ID)).UpdateSimple(tx.SwarmDispatch.Status.Value(string(swarm.SwarmDispatchCancelled)))
+				return nil, nil
+			})
+		},
+	}
+	raceSvc, err = swarm.NewSwarmService(db, swarm.WithSwarmScheduler(raceSched), swarm.WithSwarmRunCanceller(rollbackCanceller))
+	if err != nil {
+		t.Fatalf("NewSwarmService raceSvc: %v", err)
+	}
+	spRace, err := raceSvc.Spawn(ctx, swarm.SpawnTaskInput{
+		CoordinatorSessionID: coord.SessionID,
+		CoordinatorBotID:     coord.BotID,
+		DispatchRun:          true,
+		Spec:                 swarm.SpawnSpec{To: worker1.BotID, Title: "Race cancel during submit"},
+	})
+	if err != nil {
+		t.Fatalf("Spawn spRace: %v", err)
+	}
+	if spRace.DeliveryDisposition == nil || *spRace.DeliveryDisposition != "cancelled" {
+		t.Fatalf("expected delivery_disposition=cancelled after mid-submit cancel, got %v", spRace.DeliveryDisposition)
+	}
+	rollbackCanceller.mu.Lock()
+	rollbacks := len(rollbackCanceller.calls)
+	rollbackCanceller.mu.Unlock()
+	if rollbacks != 1 {
+		t.Fatalf("expected 1 post-submit rollback CancelDispatchRun call, got %d", rollbacks)
+	}
+}
+
+// TestSwarmStatusReconcileIgnoresUnrelatedDispatchUserAndSameMsRuns verifies
+// that runtime orphan reconciliation on a shared/reused session never falsely
+// kills a running task because of another dispatch's cancelled run, a user
+// foreground run, or a same-millisecond prior untagged failure.
+func TestSwarmStatusReconcileIgnoresUnrelatedDispatchUserAndSameMsRuns(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := openTestDB(t)
+	sched := newStubScheduler()
+
+	coord := seedBotAndSession(t, db, "coord-reconcile", "native", nil, nil)
+	worker := seedBotAndSession(t, db, "worker-reconcile", "native", nil, nil)
+
+	swarmSvc, err := swarm.NewSwarmService(db, swarm.WithSwarmScheduler(sched))
+	if err != nil {
+		t.Fatalf("NewSwarmService: %v", err)
+	}
+
+	// Target the explicit existing session (--to sess_...) to simulate a shared/reused session.
+	spA, err := swarmSvc.Spawn(ctx, swarm.SpawnTaskInput{
+		CoordinatorSessionID: coord.SessionID,
+		CoordinatorBotID:     coord.BotID,
+		DispatchRun:          true,
+		Spec:                 swarm.SpawnSpec{To: worker.SessionID, Title: "Shared session Task A"},
+	})
+	if err != nil {
+		t.Fatalf("Spawn Task A: %v", err)
+	}
+	spOther, err := swarmSvc.Spawn(ctx, swarm.SpawnTaskInput{
+		CoordinatorSessionID: coord.SessionID,
+		CoordinatorBotID:     coord.BotID,
+		SwarmID:              &spA.Task.SwarmID,
+		DispatchRun:          false,
+		Spec:                 swarm.SpawnSpec{To: worker.SessionID, Title: "Unrelated Task B"},
+	})
+	if err != nil {
+		t.Fatalf("Spawn Task B: %v", err)
+	}
+
+	dispAStartedAt := spA.Dispatch.StartedAt
+	startedT, err := dal.ParseISO(dispAStartedAt)
+	if err != nil {
+		t.Fatalf("ParseISO(StartedAt): %v", err)
+	}
+	laterISO := startedT.Add(2 * time.Second).UTC().Format("2006-01-02T15:04:05.000Z")
+
+	// Seed 3 unrelated terminated runs on the SAME worker session:
+	// 1) cancelled run for unrelated dispatch B after Task A started
+	// 2) failed foreground user run (dispatch_id=nil, trigger_kind="user") after Task A started
+	// 3) failed untagged delegation run with created_at == dispA.StartedAt (same millisecond)
+	runOtherID, _ := constants.NewPrefixedID(constants.PrefixRun)
+	runUserID, _ := constants.NewPrefixedID(constants.PrefixRun)
+	runSameMsID, _ := constants.NewPrefixedID(constants.PrefixRun)
+	if err := db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		for _, r := range []*model.Run{
+			{ID: runOtherID, SessionID: worker.SessionID, BotID: worker.BotID, HarnessID: "native", Status: "cancelled", TriggerKind: "delegation", DispatchID: &spOther.Dispatch.ID, CreatedAt: laterISO},
+			{ID: runUserID, SessionID: worker.SessionID, BotID: worker.BotID, HarnessID: "native", Status: "failed", TriggerKind: "user", CreatedAt: laterISO},
+			{ID: runSameMsID, SessionID: worker.SessionID, BotID: worker.BotID, HarnessID: "native", Status: "failed", TriggerKind: "delegation", CreatedAt: dispAStartedAt},
+		} {
+			if cErr := tx.Run.WithContext(ctx).Create(r); cErr != nil {
+				return nil, cErr
+			}
+		}
+		return nil, nil
+	}); err != nil {
+		t.Fatalf("seed unrelated runs: %v", err)
+	}
+
+	// Status MUST NOT falsely kill Task A.
+	snap1, err := swarmSvc.Status(ctx, swarm.StatusInput{
+		SwarmID:         &spA.Task.SwarmID,
+		CallerSessionID: coord.SessionID,
+	})
+	if err != nil {
+		t.Fatalf("Status 1: %v", err)
+	}
+	for _, tk := range snap1.Tasks {
+		if tk.ID == spA.Task.ID && tk.Status != swarm.SwarmTaskRunning {
+			t.Fatalf("Task A falsely converged to %s by unrelated/user/same-ms runs", tk.Status)
+		}
+	}
+
+	// Now seed an actual interrupted run belonging to Task A's dispatch -> Status MUST converge Task A to failed.
+	runOwnID, _ := constants.NewPrefixedID(constants.PrefixRun)
+	if err := db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		return nil, tx.Run.WithContext(ctx).Create(&model.Run{
+			ID:          runOwnID,
+			SessionID:   worker.SessionID,
+			BotID:       worker.BotID,
+			HarnessID:   "native",
+			Status:      "interrupted",
+			TriggerKind: "delegation",
+			DispatchID:  &spA.Dispatch.ID,
+			CreatedAt:   laterISO,
+		})
+	}); err != nil {
+		t.Fatalf("seed Task A interrupted run: %v", err)
+	}
+	snap2, err := swarmSvc.Status(ctx, swarm.StatusInput{
+		SwarmID:         &spA.Task.SwarmID,
+		CallerSessionID: coord.SessionID,
+	})
+	if err != nil {
+		t.Fatalf("Status 2: %v", err)
+	}
+	for _, tk := range snap2.Tasks {
+		if tk.ID == spA.Task.ID && tk.Status != swarm.SwarmTaskFailed {
+			t.Fatalf("Task A status = %s after own dispatch run interrupted, want failed", tk.Status)
+		}
 	}
 }

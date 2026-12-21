@@ -208,13 +208,14 @@ ello browser profiles [--scope-kind global|bot|project] [--json|--text]
 ello browser open 'http://127.0.0.1:5173' [--profile-id default] [--title '本地预览'] [--pinned] --json
 ello space browser open './design/prototype.html' --split right --reuse-origin --json
 
-# 3. 获取增量无障碍语义快照（带 @e1/@e2 元素引用编号，大幅节省上下文 Token）
-ello browser snapshot --tab-id btab_01JFD... --delta=true --interactive-only=true --compact=true --json
+# 3. 获取增量无障碍语义快照或页面截图（省略 --tab-id 时自动默认当前会话最近活跃的打开标签页）
+ello browser snapshot [--tab-id btab_01JFD...] --delta=true --interactive-only=true --compact=true --json
+ello browser screenshot [--tab-id btab_01JFD...] [--out './page.png'] [--selector '<css>'] --json
 
-# 4. 执行单步或批量自动化操作（支持 --secret-ref、--action screenshot --out 直接落盘 PNG 与 --action dialog；失败返退出码 1 与 ok: false）
+# 4. 执行单步或批量自动化操作（支持 --secret-ref、--action screenshot --out 直接落盘 PNG 与 --action dialog；screenshot/snapshot 可省略 --tab-id；失败返退出码 1 与 ok: false）
 ello browser action --tab-id btab_01JFD... --action click --ref '@e4' --timeout-ms 15000 --json
 ello browser action --tab-id btab_01JFD... --action fill --ref '@e2' --secret-ref 'env:TEST_ACCOUNT_PWD' --json
-ello browser action --tab-id btab_01JFD... --action screenshot --out './page.png' --json
+ello browser action [--tab-id btab_01JFD...] --action screenshot --out './page.png' --json
 ello browser action --tab-id btab_01JFD... --action dialog --value 'accept' --json
 ello browser batch --tab-id btab_01JFD... --steps-json '[{"action":"click","ref":"@e1"},{"action":"wait","value":"500"}]' --bail=true --json
 

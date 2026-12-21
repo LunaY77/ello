@@ -158,6 +158,12 @@ func assembleDomains(
 		b.closeAll(context.WithoutCancel(ctx))
 		return nil, err
 	}
+	if b.swarmSvc != nil {
+		if _, err := b.swarmSvc.RecoverOrphanRunningTasks(ctx); err != nil {
+			b.closeAll(context.WithoutCancel(ctx))
+			return nil, fmt.Errorf("recover orphan running swarm tasks on startup: %w", err)
+		}
+	}
 	b.internalHertz = buildInternalBridgeServer(opts, pair, b, drain, redactor, idemStore, errWriter)
 	return b, nil
 }

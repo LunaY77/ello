@@ -467,6 +467,59 @@ func (h *Handler) InternalSwarmReview(ctx context.Context, c *app.RequestContext
 	pack.OK(c, InternalSwarmReviewResponse{OK: true, Data: *res})
 }
 
+// InternalSwarmCancel handles POST /internal/v1/swarm/cancel.
+func (h *Handler) InternalSwarmCancel(ctx context.Context, c *app.RequestContext) {
+	scope, ok := h.requireInternalScope(ctx, c)
+	if !ok {
+		return
+	}
+	if h.swarm == nil {
+		WriteInternalError(c, http.StatusServiceUnavailable, "SWARM_PORT_UNAVAILABLE", "Swarm service port is not configured.", false, nil)
+		return
+	}
+	var req bridgemodel.InternalSwarmCancelRequest
+	fields, err := pack.BindPatch(c, &req)
+	if err != nil {
+		h.writeInternalDomainError(ctx, c, err)
+		return
+	}
+	if err := rejectNullFields(fields, errno.ValidationError, "task_id"); err != nil {
+		h.writeInternalDomainError(ctx, c, err)
+		return
+	}
+	if strings.TrimSpace(req.GetTaskId()) == "" {
+		h.writeInternalDomainError(ctx, c, errno.ValidationError.WithMessage("task_id is required."))
+		return
+	}
+	scopedSwarm, err := resolveScopedSwarmID(scope, req.SwarmId)
+	if err != nil {
+		h.writeInternalDomainError(ctx, c, err)
+		return
+	}
+	res, err := h.swarm.Cancel(ctx, swarm.CancelTaskInput{
+		TaskID:           strings.TrimSpace(req.GetTaskId()),
+		CallerSessionID:  scope.SessionID,
+		CallerBotID:      scope.BotID,
+		CallerDispatchID: scope.DispatchID,
+		ExpectedSwarmID:  optionalStringPtr(scopedSwarm),
+		Reason:           req.Reason,
+	})
+	if err != nil {
+		h.writeInternalDomainError(ctx, c, err)
+		return
+	}
+	pack.OK(c, InternalSwarmCancelResponse{
+		OK:           true,
+		TaskID:       res.TaskID,
+		DispatchID:   res.DispatchID,
+		Status:       res.Status,
+		RunCancelled: res.RunCancelled,
+		Reason:       res.Reason,
+		Task:         res.Task,
+		Dispatch:     res.Dispatch,
+	})
+}
+
 func parseWorktreeMode(raw string) (swarm.WorktreeMode, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
