@@ -1,6 +1,6 @@
 # Peer Bot Mail and Multi-Bot Swarm
 
-Use this reference for persistent peer-to-peer Bot messaging (`ello mail`) and multi-Bot task orchestration with fencing tokens, `terminal=false` preflight checks, and independent verification (`ello swarm`). All commands in this guide require **Internal Agent Bridge** credentials.
+Use this reference for persistent peer-to-peer Bot messaging (`ello mail`) and multi-Bot task orchestration with fencing tokens, deterministic verification, independent review wakeups, task cancellation, and orphan recovery (`ello swarm`). All commands in this guide require **Internal Agent Bridge** credentials.
 
 ---
 
@@ -114,33 +114,44 @@ ello mail reply \
 
 ## 2. Multi-Bot Swarm (`ello swarm`)
 
-Swarm tracks tasks (`stask_...`) with monotonic fencing tokens (`dispatch_id`) so reassigned or stale workers cannot overwrite newer attempts, enforces target Bot capability preflight checks, advances ready DAG downstream tasks automatically, wakes the Coordinator upon settlement, and supports structured verification receipts (`vrc_...`).
+Swarm tracks tasks (`stask_...`) with monotonic fencing tokens (`dispatch_id`) so reassigned or stale workers cannot overwrite newer attempts, enforces workspace & schema preflight validation, advances ready DAG downstream tasks automatically, wakes the Coordinator immediately upon settlement or independent review entry (`awaiting_verification`), converges orphaned `running` tasks after server restarts into `failed` (with `ello swarm reassign` recovery guidance), and lets Coordinators cleanly cancel running or queued tasks (`ello swarm cancel`).
+
+### Choosing `ello mail send --kind handoff` vs `ello swarm submit`
+
+- Use **`ello mail send --kind handoff`** for free-form peer-to-peer responsibility transfer outside a Swarm verification gate (or to ping a teammate in a standalone delegation thread).
+- Use **`ello swarm submit --task <stask_id> --handoff-file <path>`** when you are an assigned Swarm Worker delivering a Swarm task. It validates the `<= 4 KB` structured `HandoffPayload` under the active `dispatch_id` fence, runs the task's `VerificationPolicy` gate (if configured), persists a `vrc_...` receipt with execution `cwd` and `stdout_tail`/`stderr_tail`, and either completes the task or transitions it to `awaiting_verification` and wakes the Coordinator. If the task was spawned **without** a `VerificationPolicy`, `submit` (or `ello swarm complete`) completes the task directly.
 
 ### `ello swarm spawn`
 
 Dispatch a single task or fan out a batch from `stdin`.
 
-**Default `terminal=false` preflight guard**: By default, `ello swarm spawn` rejects dispatching to any target Bot whose `tools_config.terminal` is `false` with HTTP **`422 SWARM_TARGET_TERMINAL_DISABLED`** (because coding/verification workers cannot run commands or `ello` CLI without terminal access). For pure read-only Q&A, synthesis, or text-analysis tasks that genuinely do not need shell access, pass **`--allow-no-terminal`** explicitly (which merges `"allow_no_terminal": true` into the task `spec`).
+**Workspace preflight & `VerificationPolicy` contract**:
+- If `--verification-policy` requires a workspace (`command`, `expected_outputs`, or `require_clean_git: true`) and neither `--worktree-id`, `--worktree-mode new_child`, nor the caller session binds a valid workspace directory, `ello swarm spawn` rejects the request immediately with HTTP **`422 VALIDATION_ERROR`** and a `usage_hint`.
+- `VerificationPolicy.command` is executed as **direct `argv` without a shell** (shell operators such as `&&`, `||`, `|`, `;`, or redirects are rejected with `422` — run a script file or single test binary directly).
+- `VerificationPolicy.expected_outputs` accepts workspace-relative file or non-empty directory paths (strictly blocking `..`, absolute paths, Windows drive-relative paths, NTFS ADS, reserved device names, and symlink escapes). Missing files or empty directories fail the deterministic gate automatically.
+- Passing any unknown JSON field in `--verification-policy` returns HTTP **`422 VALIDATION_ERROR`** listing every legal field name (`command`, `expected_outputs`, `require_clean_git`, `require_independent_review`, `reviewer_bot_id`, `timeout_seconds`) and a `usage_hint`.
+- Dispatched worker prompts explicitly include the resolved authorized writable workspace directory (`cwd`) and any required `expected_outputs`.
 
-**Single dispatch:**
+**Single dispatch (with deterministic verification + independent review):**
 
 ```bash
 ello swarm spawn \
   --to 'developer' \
   --title 'Write official ello skill references' \
-  --spec-json '{"issue":363,"scope":"skills/ello/**"}' \
+  --spec-json '{"scope":"skills/ello/**"}' \
   --work-item '<item_id>' \
   --worktree-mode new_child \
+  --verification-policy '{"command":"go test ./biz/service/session/prompt/...","expected_outputs":["skills/ello/SKILL.md"],"timeout_seconds":300,"require_clean_git":true,"require_independent_review":true}' \
+  --max-attempts 3 \
   --json
 ```
 
-**Read-only Q&A dispatch onto a `terminal=false` Bot:**
+**Single dispatch (no `VerificationPolicy` — direct completion via `submit` or `complete`):**
 
 ```bash
 ello swarm spawn \
-  --to 'writer-readonly' \
-  --title 'Draft release notes summary' \
-  --allow-no-terminal \
+  --to 'researcher' \
+  --title 'Draft architecture comparison summary' \
   --json
 ```
 
@@ -174,9 +185,8 @@ printf 'bots-and-items\nmail-and-swarm\n' \
 | `--worktree-id` | `""` | Optional linked Worktree ID |
 | `--worktree-mode` | `""` | Worktree allocation mode: `new_child`, `existing_shared_readonly`, or `existing_exclusive` |
 | `--depends-on` | `[]` | Comma-separated or repeated upstream Swarm task IDs (DAG gating) |
-| `--verification-policy` | `""` | Optional JSON object verification policy |
+| `--verification-policy` | `""` | Optional JSON object (`command`, `expected_outputs`, `timeout_seconds`, `require_clean_git`, `require_independent_review`, `reviewer_bot_id`); omit for direct-complete tasks |
 | `--max-attempts` | `0` | Maximum execution/verification attempts (`1`–`10`) |
-| `--allow-no-terminal` | `false` | Explicitly allow spawning onto a target Bot with `tools_config.terminal == false` (sets `spec.allow_no_terminal=true`) |
 | `--stdin-jsonl` | `false` | Read JSONL task objects from stdin (mutually exclusive with `--stdin-lines`) |
 | `--stdin-lines` | `false` | Read plain lines from stdin and fan out to `--to` |
 | `--title-template` | `{item}` | Title template for `--stdin-lines` |
@@ -184,17 +194,17 @@ printf 'bots-and-items\nmail-and-swarm\n' \
 
 ### `ello swarm status`
 
-Query Swarm tasks, active dispatches, target blocking diagnostics (`waiting_for_user`, `pending_approvals`), and aggregate counts.
+Query Swarm tasks, active dispatches, target blocking diagnostics (`waiting_for_user`, `pending_approvals`), live run state (`active_run_status` — accurately reports `"queued"` while waiting in `run_queue_items`, and is always cleared when a task is terminal or in `awaiting_verification`), pending review receipt (`active_receipt_id`, always pointing to the latest pending receipt including round 2+ resubmissions), hydrated `verification_policy`, and aggregate counts. During status reconciliation and server startup, orphaned `running` tasks whose underlying run exited unexpectedly are automatically converged to `failed` with reassignment guidance.
 
 ```bash
-ello swarm status [--swarm-id '<swarm_id>'] [--status pending|running|blocked|completed|failed|cancelled] [--limit 100] --json
+ello swarm status [--swarm-id '<swarm_id>'] [--status pending|running|awaiting_verification|blocked|completed|failed|cancelled] [--limit 100] --json
 ```
 
 - `--limit`: `1`–`200` (default `100`).
 
 ### `ello swarm reassign`
 
-Atomically reassign a task to a new Bot with a fresh fencing `dispatch_id`, invalidating stale dispatches.
+Atomically reassign a non-completed/non-cancelled task (including `failed` tasks after orphan recovery or circuit breaking) to a new or existing Bot with a fresh fencing `dispatch_id`, invalidating stale dispatches.
 
 ```bash
 ello swarm reassign \
@@ -215,7 +225,22 @@ ello swarm reassign \
 
 ### `ello swarm submit`
 
-Submit a structured JSON `HandoffPayload` file (`<= 4 KB`, regular JSON object file) for deterministic verification and receipt generation (`vrc_...`).
+Submit a structured JSON `HandoffPayload` file (`<= 4 KB`, regular JSON object file) for deterministic verification and receipt generation (`vrc_...`). Unknown JSON keys return HTTP `422 VALIDATION_ERROR` listing every legal field name (`base_sha`, `branch`, `changed_files`, `detail_session_ref`, `dispatch_id`, `head_sha`, `schema_version`, `summary`, `task_id`, `unresolved_risks`, `verification_receipt_id`, `worktree_id`). Receipts record the execution `cwd` alongside bounded `stdout_tail` and `stderr_tail` (while `failure_summary` stays concise at `<= 1000` runes).
+
+When `require_independent_review` is `true` and the deterministic gate passes, the task enters `awaiting_verification` and immediately sends a structured wakeup mail to the Coordinator containing `task_id`, `dispatch_id`, `verification_receipt_id`, `handoff.summary`, previous round `changes_requested` notes (on resubmissions), and the exact executable `ello swarm review` command.
+
+**Example `handoff.json`:**
+
+```json
+{
+  "schema_version": "1.0",
+  "task_id": "stask_01...",
+  "dispatch_id": "sdsp_01...",
+  "summary": "Implemented lifecycle recovery and synced docs",
+  "changed_files": [{"path": "server/biz/service/orchestrate/swarm/lifecycle.go", "added": 120, "removed": 0}],
+  "unresolved_risks": []
+}
+```
 
 ```bash
 ello swarm submit \
@@ -254,7 +279,7 @@ ello swarm review \
 
 ### `ello swarm complete`
 
-Report task progress or final outcome using the authoritative dispatch fencing token. Final completion receipts injected into the Coordinator session are automatically marked `consumed`.
+Report task progress or final outcome using the authoritative dispatch fencing token (for tasks without a `VerificationPolicy`, or for intermediate `--status running` / `blocked` / `failed` updates). Final completion receipts injected into the Coordinator session are automatically marked `consumed`.
 
 ```bash
 ello swarm complete \
@@ -273,4 +298,21 @@ ello swarm complete \
 | `--status` | `completed` | `completed`, `failed`, `blocked`, `running` |
 | `--result-json` | `""` | Optional structured JSON object result |
 | `--summary` | `""` | Optional concise summary |
+| `--swarm-id` | `""` | Optional Swarm ID verification |
+
+### `ello swarm cancel`
+
+Cancel a non-terminal Swarm task as its Coordinator (`coordinator_session_id`, `origin_bot_id`, or ancestor Coordinator in the same Swarm). Atomically transitions the task and active dispatch to `cancelled`, stops any active worker run or queued turn (releasing occupied execution slots), frees held worktree leases, clears `active_run_status`, and returns `{ok, task_id, dispatch_id, status: "cancelled", run_cancelled, reason}`. Assigned workers and out-of-swarm callers are rejected with `403 SWARM_SCOPE_FORBIDDEN`; already-terminal tasks return `409 SWARM_INVALID_STATE`.
+
+```bash
+ello swarm cancel \
+  --task 'stask_01...' \
+  --reason 'Superseded by updated plan' \
+  --json
+```
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--task` | `""` | **Required.** Target task ID (`stask_...`) |
+| `--reason` | `""` | Optional cancellation reason |
 | `--swarm-id` | `""` | Optional Swarm ID verification |

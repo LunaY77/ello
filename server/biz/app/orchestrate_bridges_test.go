@@ -15,7 +15,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
+	"github.com/LunaY77/ello/server/biz/dal/query"
 	"github.com/LunaY77/ello/server/biz/service/automation/browser"
 	autoports "github.com/LunaY77/ello/server/biz/service/automation/ports"
 	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
@@ -30,6 +32,7 @@ import (
 	sessionsvc "github.com/LunaY77/ello/server/biz/service/session"
 	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
+	"github.com/LunaY77/ello/server/pkg/constants"
 )
 
 type stubFeishuLoopbackAPI struct {
@@ -1032,5 +1035,206 @@ func TestMatchMentionedAllowedBotUTF8BoundariesAndEmailGuard(t *testing.T) {
 				t.Fatalf("matchMentionedAllowedBot(%q) = %q, want %q", tc.text, gotID, tc.wantBotID)
 			}
 		})
+	}
+}
+
+// TestAppSwarmCancelStopsLiveAndQueuedRunAndStartupRecoversOrphan verifies the
+// end-to-end wired RunCancelPort against a live blocking LLM Run + queued
+// run_queue_items entry, and verifies app.New startup automatically converges
+// orphaned running Swarm tasks into failed state.
+func TestAppSwarmCancelStopsLiveAndQueuedRunAndStartupRecoversOrphan(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+
+	entered := make(chan struct{}, 1)
+	canceledByClient := make(chan struct{}, 1)
+	testDone := make(chan struct{})
+	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Drain r.Body so net/http enters backgroundRead and observes client cancellation immediately.
+		_, _ = io.ReadAll(r.Body)
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		select {
+		case <-r.Context().Done():
+			select {
+			case canceledByClient <- struct{}{}:
+			default:
+			}
+		case <-testDone:
+		}
+	}))
+	defer func() {
+		close(testDone)
+		llmSrv.Close()
+	}()
+
+	modelsJSON := fmt.Sprintf(`{
+  "default": "local/test-cancel",
+  "base_url": %q,
+  "api_key": "sk-test-cancel-key-12345678",
+  "models": [
+    {"id": "local/test-cancel", "name": "Local Cancel", "context": 64000, "output": 4096}
+  ]
+}`, llmSrv.URL+"/v1")
+	if err := os.WriteFile(filepath.Join(tmp, "models.json"), []byte(modelsJSON), 0o600); err != nil {
+		t.Fatalf("write models.json: %v", err)
+	}
+
+	dbPath := filepath.Join(tmp, "swarm-cancel-orphan.db")
+	cfg := DefaultConfig()
+	cfg.Server.Addr = "127.0.0.1:0"
+	cfg.Database.Path = dbPath
+
+	rt1, err := New(ctx, Options{
+		Config:       cfg,
+		DataDir:      tmp,
+		InternalAddr: "127.0.0.1:0",
+		RefusePublic: true,
+	})
+	if err != nil {
+		t.Fatalf("app.New rt1: %v", err)
+	}
+
+	nowSeed := rt1.DB.NowISO()
+	modelRef := "local/test-cancel"
+	coordBotID := "bot_coord_cancel_379"
+	workerBotID := "bot_worker_cancel_379"
+	for _, b := range []model.Bot{
+		{ID: coordBotID, Name: "CoordCancel", NameKey: "coordcancel", DefaultHarnessID: "native", DefaultModel: &modelRef, WhoCanAsk: "owner_only", Enabled: 1, Revision: 1, CreatedAt: nowSeed, UpdatedAt: nowSeed},
+		{ID: workerBotID, Name: "WorkerCancel", NameKey: "workercancel", DefaultHarnessID: "native", DefaultModel: &modelRef, WhoCanAsk: "owner_only", Enabled: 1, Revision: 1, CreatedAt: nowSeed, UpdatedAt: nowSeed},
+	} {
+		if err := rt1.DB.WriterDB.Create(&b).Error; err != nil {
+			t.Fatalf("seed bot %s: %v", b.ID, err)
+		}
+	}
+	coordSess, err := rt1.Sessions.CreateSession(ctx, sessionsvc.CreateRequest{
+		BotID: coordBotID,
+		Title: "Coord Home",
+	}, "")
+	if err != nil {
+		t.Fatalf("CreateSession coord: %v", err)
+	}
+
+	// 1. Spawn a live blocking worker run and cancel it via rt1.Swarm.Cancel.
+	spLive, err := rt1.Swarm.Spawn(ctx, swarm.SpawnTaskInput{
+		CoordinatorSessionID: coordSess.ID,
+		CoordinatorBotID:     coordBotID,
+		DispatchRun:          true,
+		Spec:                 swarm.SpawnSpec{To: workerBotID, Title: "Long blocking worker"},
+	})
+	if err != nil {
+		t.Fatalf("Spawn live: %v", err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for worker run to enter blocking LLM stream")
+	}
+
+	// Enqueue an additional queued turn on the same worker session to verify queue cleanup too.
+	qID, _ := constants.NewPrefixedID(constants.PrefixRunQueue)
+	qNow := rt1.DB.NowISO()
+	if err := rt1.DB.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		return nil, tx.RunQueueItem.WithContext(ctx).Create(&model.RunQueueItem{
+			ID:           qID,
+			SessionID:    spLive.Target.SessionID,
+			DeliveryMode: "auto",
+			Status:       "queued",
+			InputID:      "inp_" + qID,
+			PayloadJSON:  `{"text":"Queued follow-up"}`,
+			Position:     1,
+			CreatedAt:    qNow,
+			UpdatedAt:    qNow,
+			TriggerKind:  "delegation",
+			DispatchID:   &spLive.Dispatch.ID,
+		})
+	}); err != nil {
+		t.Fatalf("seed queued turn: %v", err)
+	}
+
+	reason := "Stop active worker"
+	cancelRes, err := rt1.Swarm.Cancel(ctx, swarm.CancelTaskInput{
+		TaskID:          spLive.Task.ID,
+		Reason:          &reason,
+		CallerSessionID: coordSess.ID,
+		CallerBotID:     coordBotID,
+	})
+	if err != nil {
+		t.Fatalf("Swarm.Cancel live: %v", err)
+	}
+	if cancelRes.Status != swarm.SwarmTaskCancelled || !cancelRes.RunCancelled {
+		t.Fatalf("expected cancelled + run_cancelled=true, got %+v", cancelRes)
+	}
+	select {
+	case <-canceledByClient:
+	case <-time.After(5 * time.Second):
+		t.Fatal("expected blocking LLM HTTP request context to be cancelled")
+	}
+	if remaining, lErr := rt1.Sessions.Scheduler().ListQueue(ctx, spLive.Target.SessionID); lErr != nil || len(remaining) != 0 {
+		t.Fatalf("expected queued turns cleared on cancel, got len=%d err=%v", len(remaining), lErr)
+	}
+
+	// 2. Seed an orphan running Swarm task (no live run), shut down rt1, boot rt2 on same DB.
+	spOrphan, err := rt1.Swarm.Spawn(ctx, swarm.SpawnTaskInput{
+		CoordinatorSessionID: coordSess.ID,
+		CoordinatorBotID:     coordBotID,
+		SwarmID:              &spLive.Task.SwarmID,
+		DispatchRun:          false,
+		Spec:                 swarm.SpawnSpec{To: workerBotID, Title: "Orphan across restart"},
+	})
+	if err != nil {
+		t.Fatalf("Spawn orphan: %v", err)
+	}
+	if err := rt1.DB.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		_, err := tx.SwarmTask.WithContext(ctx).
+			Where(tx.SwarmTask.ID.Eq(spOrphan.Task.ID)).
+			UpdateSimple(tx.SwarmTask.Status.Value(string(swarm.SwarmTaskRunning)))
+		return nil, err
+	}); err != nil {
+		t.Fatalf("mark orphan task running: %v", err)
+	}
+	if err := rt1.Shutdown(ctx); err != nil {
+		t.Fatalf("rt1.Shutdown: %v", err)
+	}
+
+	rt2, err := New(ctx, Options{
+		Config:       cfg,
+		DataDir:      tmp,
+		InternalAddr: "127.0.0.1:0",
+		RefusePublic: true,
+	})
+	if err != nil {
+		t.Fatalf("app.New rt2: %v", err)
+	}
+	t.Cleanup(func() { _ = rt2.Shutdown(context.Background()) })
+
+	snap, err := rt2.Swarm.Status(ctx, swarm.StatusInput{
+		SwarmID:         &spLive.Task.SwarmID,
+		CallerSessionID: coordSess.ID,
+	})
+	if err != nil {
+		t.Fatalf("rt2.Swarm.Status: %v", err)
+	}
+	foundOrphan := false
+	for _, tk := range snap.Tasks {
+		if tk.ID == spOrphan.Task.ID {
+			foundOrphan = true
+			if tk.Status != swarm.SwarmTaskFailed {
+				t.Fatalf("orphan task after restart = %s, want failed", tk.Status)
+			}
+			if tk.ActiveRunStatus != nil {
+				t.Fatalf("orphan active_run_status = %q, want nil", *tk.ActiveRunStatus)
+			}
+			if !strings.Contains(string(tk.Result), swarm.OrphanTaskFailureSummary) {
+				t.Fatalf("orphan failure_summary missing recovery hint: %s", string(tk.Result))
+			}
+		}
+	}
+	if !foundOrphan {
+		t.Fatalf("orphan task %s not found after restart", spOrphan.Task.ID)
 	}
 }

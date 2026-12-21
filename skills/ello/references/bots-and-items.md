@@ -92,7 +92,7 @@ ello bot list [--folder-id '<folder_id>'] [--limit 50] --json
 
 Propose a new Bot to the user via an interactive confirmation card in the active session.
 
-**Hard rule — never create Bots silently**: Direct Bot creation from the CLI is forbidden. Omitting `--offer` always fails with `OFFER_REQUIRED` (exit code `2`). Bot `--name` must also omit any leading `@` prefix. Tool disable flags (`--no-web`, `--no-browser`, `--no-terminal`) and `--tool` allowlists are strictly respected across all engines, including `agy` (when no tool flags are passed, `web`, `browser`, and `terminal` default to enabled). The offer card explicitly displays requested `--connector` permissions, and upon owner approval the server atomically creates the Bot and wakes the originating session if idle (without injecting redundant status messages into `ello mail inbox`).
+**Hard rule — never create Bots silently**: Direct Bot creation from the CLI is forbidden. Omitting `--offer` always fails with `OFFER_REQUIRED` (exit code `2`). Bot `--name` must also omit any leading `@` prefix. Every Bot has full built-in tool capabilities governed by its permission mode (`--perm`) and authorized projects/connectors (there are no per-Bot web/browser/terminal toggle flags). The offer card explicitly displays requested `--connector` permissions, and upon owner approval the server atomically creates the Bot and wakes the originating session if idle (without injecting redundant status messages into `ello mail inbox`).
 
 ```bash
 ello bot create --offer \
@@ -119,10 +119,6 @@ ello bot create --offer \
 | `--fast` | `false` | Enable fast mode on supported engine models |
 | `--perm` | `accept_edits` | `inherit`, `ask`, `accept_edits`, `smart_auto`, `full_access` |
 | `--project` | `[]` | Repeatable associated project ID or name |
-| `--tool` | `[]` | Repeatable allowlist (`web`, `browser`, `terminal`). Specifying any `--tool` disables unlisted tools |
-| `--no-web` | `false` | Disable web search capability |
-| `--no-browser` | `false` | Disable embedded browser capability |
-| `--no-terminal` | `false` | Disable terminal command capability |
 | `--connector` | `[]` | Repeatable authorized connector ID |
 
 ### `ello bot offer status|list|cancel` (Internal Agent Bridge)
@@ -257,7 +253,7 @@ ello items create \
 
 Update fields or status on an existing Work Item.
 
-**Optional `--expected-revision` & `needs_you` guard**: `--expected-revision` is optional. When omitted (or `<= 0`), `ello` fetches the current revision automatically and delegates atomic CAS retry on concurrent conflicts; pass `--expected-revision <n>` (`>= 1`) explicitly whenever you need strict optimistic concurrency rejection. Passing `--status needs_you` is rejected locally (`INVALID_ARGS`, exit code `2`); always invoke `ello ask --item '<item_id>'` instead.
+**Optional `--expected-revision`, dependency gate, & `needs_you` guard**: `--expected-revision` is optional. When omitted (or `<= 0`), `ello` fetches the current revision automatically and delegates atomic CAS retry on concurrent conflicts; pass `--expected-revision <n>` (`>= 1`) explicitly whenever you need strict optimistic concurrency rejection. Moving an item to `--status in_progress` is allowed even while upstream prerequisites are still open so preparatory work can proceed; the dependency completion gate is enforced when transitioning to `done` (via `ello items done` or `--status done`). Passing `--status needs_you` is rejected locally (`INVALID_ARGS`, exit code `2`); always invoke `ello ask --item '<item_id>'` instead.
 
 ```bash
 ello items update '<item_id>' \
@@ -359,8 +355,8 @@ ello items done '<item_id>' [--expected-revision 3] --json
 Requires **Internal Agent Bridge**. Every `Needs you` question in Ello lives on a real Work Item timeline (`ItemDetailView` ask card + sticky bottom `Replying to` bar):
 
 - **Bind or auto-create a Work Item (`--item`)**: Pass `--item '<item_id>'` to post the question onto an existing Work Item (atomically superseding any prior unanswered question on that item and setting its status to `needs_you`). If `--item` is omitted, the server atomically creates a new `needs_you` Work Item owned by the current Bot and session, returning `work_item_id`, `comment_id`, and `inbox_item_id`.
-- **Preset options or open-ended input**: When using `--option`, provide **at least 2 unique non-empty options** (optionally formatted as `'label | description'`, and optional `--recommended` matching an option label or 1-based index). Omit `--option` for an open-ended free-text or attachment question.
-- **Automatic resume**: When the owner answers the question, the server atomically records the reply comment, transitions the Work Item back to `in_progress`, and wakes the caller (inline via `--wait`, or asynchronously on the session if `--wait` was not set or timed out).
+- **Preset options, multi-select, or open-ended input**: When using `--option`, provide **at least 2 unique non-empty options** (optionally formatted as `'label | description'`, and optional `--recommended` matching an option label or 1-based index). Pass `--multi` to allow the owner to select multiple choices on the ask card. Omit `--option` for an open-ended free-text or attachment question.
+- **Automatic resume and `--wait` timeout semantics**: When `--wait` is set, the server releases the caller's concurrency slot while awaiting the owner's reply. If the owner answers before `--timeout`, `ello ask` returns immediately on the hot path; if `--timeout` expires first, `ello ask` returns `status: "timeout"` and keeps the ask pending by default (so a later owner reply wakes the session on the cold path), unless `--cancel-on-timeout` is passed to automatically cancel the unanswered ask upon timeout.
 
 ```bash
 ello ask \
@@ -373,6 +369,19 @@ ello ask \
   --wait \
   --timeout 300 \
   --json
+
+# Multi-select ask with auto-cancel if the wait window expires:
+ello ask \
+  --item '<item_id>' \
+  --question 'Which verification targets should run before release?' \
+  --option 'macOS | Run Darwin CI and live check' \
+  --option 'Windows | Run Windows CI' \
+  --option 'Electron | Run desktop smoke check' \
+  --multi \
+  --wait \
+  --timeout 180 \
+  --cancel-on-timeout \
+  --json
 ```
 
 | Flag | Default | Description |
@@ -380,10 +389,12 @@ ello ask \
 | `--item` | `""` | Target Work Item ID to attach the ask to (auto-creates a new `needs_you` Work Item if omitted) |
 | `--question`, `-q` | `""` | **Required.** Clear decision question for the owner |
 | `--option` | `[]` | Repeatable candidate choice (`>= 2` unique non-empty items when specified; supports `'label \| description'`); omit for open-ended questions |
+| `--multi` | `false` | Allow selecting multiple options (requires `--option`) |
 | `--recommended` | `""` | Recommended choice label or 1-based index (`1`, `2`, ...); requires `--option` |
 | `--note` | `""` | Concise context note supporting the decision |
-| `--wait` | `false` | Release the engine concurrency slot and wait on the hot path until the owner answers or timeout expires |
+| `--wait` | `false` | Release the engine concurrency slot and wait on the hot path until the owner answers or timeout expires (`status: "timeout"`) |
 | `--timeout` | `300` | Wait timeout in seconds (`1`–`3600`); only takes effect when combined with `--wait` |
+| `--cancel-on-timeout` | `false` | Automatically cancel the pending ask card if `--wait` times out (requires `--wait`) |
 
 ### `ello ask list`
 

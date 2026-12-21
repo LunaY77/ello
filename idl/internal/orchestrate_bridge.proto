@@ -41,6 +41,8 @@ message InternalSwarmTaskView {
   repeated InternalPendingApprovalSummary pending_approvals = 21 [(api.go_tag) = 'json:"pending_approvals,omitempty"'];
   optional string active_run_status = 22;
   optional string last_progress_at = 23;
+  optional string active_receipt_id = 24;
+  google.protobuf.Struct verification_policy = 25 [(api.go_tag) = 'json:"verification_policy,omitempty"'];
 }
 
 // InternalSwarmDispatchView is the read-only projection of a Swarm dispatch attempt.
@@ -90,6 +92,8 @@ message InternalVerificationReceiptView {
   optional string review_verdict = 9;
   optional string review_notes = 10;
   string verified_at = 11 [(api.go_tag) = 'json:"verified_at"'];
+  string cwd = 12 [(api.go_tag) = 'json:"cwd,omitempty"'];
+  string stderr_tail = 13 [(api.go_tag) = 'json:"stderr_tail,omitempty"'];
 }
 
 // InternalSwarmVerificationOutcome reports the result of swarm submit or review.
@@ -245,6 +249,25 @@ message InternalSwarmReviewResponse {
   InternalSwarmVerificationOutcome data = 2 [(api.go_tag) = 'json:"data"'];
 }
 
+// InternalSwarmCancelRequest binds POST /internal/v1/swarm/cancel.
+message InternalSwarmCancelRequest {
+  string task_id = 1 [(api.body) = "task_id"];
+  optional string reason = 2 [(api.body) = "reason"];
+  optional string swarm_id = 3 [(api.body) = "swarm_id"];
+}
+
+// InternalSwarmCancelResponse is the response envelope for POST /internal/v1/swarm/cancel.
+message InternalSwarmCancelResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  string task_id = 2 [(api.go_tag) = 'json:"task_id"'];
+  optional string dispatch_id = 3;
+  string status = 4 [(api.go_tag) = 'json:"status"'];
+  bool run_cancelled = 5 [(api.go_tag) = 'json:"run_cancelled"'];
+  optional string reason = 6;
+  optional InternalSwarmTaskView task = 7;
+  optional InternalSwarmDispatchView dispatch = 8;
+}
+
 // InternalMailSendRequest binds POST /internal/v1/mail/send.
 message InternalMailSendRequest {
   string to = 1 [(api.body) = "to"];
@@ -357,6 +380,10 @@ service InternalOrchestrateService {
 
   rpc InternalSwarmReview(InternalSwarmReviewRequest) returns (InternalSwarmReviewResponse) {
     option (api.post) = "/internal/v1/swarm/review";
+  }
+
+  rpc InternalSwarmCancel(InternalSwarmCancelRequest) returns (InternalSwarmCancelResponse) {
+    option (api.post) = "/internal/v1/swarm/cancel";
   }
 
   rpc InternalMailSend(InternalMailSendRequest) returns (InternalMailSendResponse) {

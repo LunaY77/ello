@@ -37,7 +37,7 @@ ello space terminal run \
 | `--command` (alias `--cmd`) | `""` | **Required.** Shell command to run in the managed PTY |
 | `--name` | `""` | Terminal tab label (matched when `--reuse` is set) |
 | `--reuse` | `false` | Reuse an existing running terminal with the same `--name` |
-| `--wait-exit` | `false` | Wait for the command process to exit and return `exited`, `exit_code`, and `tail_output` |
+| `--wait-exit` | `false` | Wait for the command process to exit and return `exited`, `exit_code`, `command_ok` (`exit_code == 0`, distinct from top-level RPC `ok: true`), `tail_output`, and `ack_status` (`headless_ready` when headless / no UI subscriber, or `layout_applied` when UI applied layout) |
 | `--wait-port` | `0` | Wait for local TCP port readiness (`1`–`65535`) |
 | `--wait-http` | `""` | Wait for HTTP 2xx/3xx probe (full URL or `/path`) |
 | `--wait-pattern` | `""` | Wait for PTY output matching regex |
@@ -64,7 +64,7 @@ ello space terminal read --terminal-id '<tid>' [--lines 80] [--json]
 
 ### `ello space terminal wait`
 
-Wait until a running managed terminal satisfies an output regex, local TCP port, HTTP 2xx/3xx probe, or process exit condition, returning `matched`, `alive`, `exited`, `exit_code`, and tail `output`.
+Wait until a running managed terminal satisfies an output regex, local TCP port, HTTP 2xx/3xx probe, or process exit condition, returning `matched`, `alive`, `exited`, `exit_code`, `command_ok` (`exit_code == 0` when exited), and tail `output`.
 
 ```bash
 ello space terminal wait \
@@ -157,15 +157,19 @@ Supports all `space terminal run` flags (`--command`/`--cmd`, `--name`, `--reuse
 
 ### `ello space list`
 
-List active process leases, managed terminals, and browser tabs in the current Bot Space (automatically reconciling and releasing exited terminal leases).
+List active process leases, managed terminals, and browser tabs in the current Bot Space (automatically reconciling and releasing exited terminal leases). By default, already-exited terminals are hidden and counted in `exited_hidden_count`; pass `--all` to include exited terminals.
 
 ```bash
-ello space list --json
+ello space list [--all] --json
 ```
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--all` | `false` | Include exited terminals in the listing (`include_exited=true`) |
 
 ### `ello space cleanup`
 
-Terminate leased process groups, close their temporary Space tabs, and verify cleanup. Always clean up verification leases before ending a task.
+Terminate leased process groups, prune exited terminal records (returned as `report.pruned_exited_terminals`), close temporary Space tabs, and verify cleanup. Always clean up verification leases before ending a task.
 
 ```bash
 # Clean up a specific lease (--lease is a backwards-compatible alias for --lease-id)
@@ -228,25 +232,42 @@ ello browser tabs [--session-id '<session_id>'] [--project-id '<project_id>'] --
 
 ### `ello browser snapshot`
 
-Capture a DOM/accessibility snapshot with stable element references (`@e1`, `@e2`, ...).
+Capture a DOM/accessibility snapshot with stable element references (`@e1`, `@e2`, ...). When `--tab-id` is omitted, defaults to the current session's most recently active open tab.
 
 ```bash
-ello browser snapshot --tab-id 'btab_01...' --delta=true --interactive-only=true --compact=true --json
+ello browser snapshot [--tab-id 'btab_01...'] --delta=true --interactive-only=true --compact=true --json
 ```
 
 | Flag | Default | Description |
 | --- | --- | --- |
-| `--tab-id` | `""` | **Required.** Browser tab ID (`btab_...`) |
+| `--tab-id` | `""` | Browser tab ID (`btab_...`); defaults to the current session's most recently active open tab when omitted |
 | `--delta` | `true` | Emit incremental delta snapshot |
 | `--interactive-only` | `true` | Include interactive element references only |
 | `--compact` | `true` | Collapse empty container nodes |
 | `--selector` | `""` | Optional CSS selector scope |
+
+### `ello browser screenshot`
+
+Shortcut to capture a screenshot of a managed browser tab. Defaults `--tab-id` to the current session's most recently active open tab when omitted, and supports `--out '<file.png>'` to save the decoded PNG atomically (`0600`) and emit compact metadata `{ok, saved_path, bytes}`.
+
+```bash
+ello browser screenshot [--tab-id 'btab_01...'] [--out './artifacts/page.png'] [--selector '<css>'] [--timeout-ms 15000] --json
+```
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--tab-id` | `""` | Browser tab ID (`btab_...`); defaults to the current session's most recently active open tab when omitted |
+| `--out` | `""` | Atomically save decoded PNG (`0600`) to file and emit `{ok, saved_path, bytes}` |
+| `--selector` | `""` | Optional CSS selector to capture a specific element |
+| `--timeout-ms` | `15000` | Capture timeout in milliseconds (`100`–`120000`) |
 
 ### `ello browser action`
 
 Execute a single controlled browser action against a tab.
 
 Supported action kinds: `goto`, `click`, `fill`, `type`, `select`, `press`, `scroll`, `hover`, `wait`, `upload`, `dialog`, `eval`, `read`, `screenshot`, `snapshot`.
+
+- **Default recent tab**: `--tab-id` may be omitted for `--action screenshot` and `--action snapshot` (defaults to the current session's most recently active open tab); mutating actions (`click`, `fill`, `goto`, etc.) require an explicit `--tab-id`.
 
 - **Direct PNG screenshot export (`--action screenshot --out '<file>'`)**: Pass `--out '<file>'` to atomically decode and write the PNG directly to disk (file mode `0600` with strict path and symlink/Junction checks) and return compact metadata `{ok, saved_path, bytes}` instead of flooding output with raw base64. `--out` is only permitted with `--action screenshot`.
 - **Native JavaScript dialogs (`--action dialog`)**: Handle native browser `alert`, `confirm`, and `prompt` dialogs cleanly without hanging page execution (pass `--value` to accept/dismiss or supply prompt input).
@@ -278,7 +299,7 @@ ello browser action \
 
 | Flag | Default | Description |
 | --- | --- | --- |
-| `--tab-id` | `""` | **Required.** Browser tab ID (`btab_...`) |
+| `--tab-id` | `""` | Browser tab ID (`btab_...`); required for mutating actions, optional for `screenshot`/`snapshot` (defaults to latest active session tab) |
 | `--action` | `""` | **Required.** Browser action kind (see list above) |
 | `--url` | `""` | Navigation URL for `goto` |
 | `--ref` | `""` | Snapshot element ref (e.g. `@e1`) |

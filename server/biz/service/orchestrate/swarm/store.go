@@ -343,7 +343,7 @@ func (s *Service) persistReassign(
 			}
 			return nil, qErr
 		}
-		if isTerminalSwarmTaskStatus(TaskStatus(task.Status)) {
+		if task.Status == string(SwarmTaskCompleted) || task.Status == string(SwarmTaskCancelled) {
 			return nil, errno.SwarmInvalidState.WithMessage(
 				fmt.Sprintf("Task %q is already in terminal status %q and cannot be reassigned.", task.ID, task.Status),
 			)
@@ -402,6 +402,12 @@ func (s *Service) persistReassign(
 			reassignStatus = SwarmTaskPending
 		}
 		nextRev := task.Revision + 1
+		nextFailureCount := task.FailureCount
+		if task.Status == string(SwarmTaskFailed) {
+			// Reviving a failed/orphaned task via explicit coordinator Reassign
+			// starts a fresh verification budget for the new assignee.
+			nextFailureCount = 0
+		}
 		if _, err := tx.SwarmTask.WithContext(ctx).
 			Where(tx.SwarmTask.ID.Eq(task.ID)).
 			UpdateSimple(
@@ -410,6 +416,7 @@ func (s *Service) persistReassign(
 				tx.SwarmTask.AssignedSessionID.Value(target.SessionID),
 				ports.NullableStringAssign(tx.SwarmTask.WorktreeID, effWT),
 				tx.SwarmTask.Status.Value(string(reassignStatus)),
+				tx.SwarmTask.FailureCount.Value(nextFailureCount),
 				tx.SwarmTask.Revision.Value(nextRev),
 				tx.SwarmTask.UpdatedAt.Value(now),
 			); err != nil {
@@ -430,6 +437,7 @@ func (s *Service) persistReassign(
 		task.AssignedSessionID = &target.SessionID
 		task.WorktreeID = effWT
 		task.Status = string(reassignStatus)
+		task.FailureCount = nextFailureCount
 		task.Revision = nextRev
 		task.UpdatedAt = now
 		updatedTask = task

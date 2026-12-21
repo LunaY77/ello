@@ -16,6 +16,9 @@ var (
 	ErrGuardClosed = errors.New("process tree guard is already closed")
 	// ErrInvalidPID indicates a non-positive or protected host PID/PGID.
 	ErrInvalidPID = errors.New("invalid or protected process identifier")
+	// ErrProcessExited indicates that the target process (and its isolated
+	// process group, if any) already exited before TreeGuard.Attach ran.
+	ErrProcessExited = errors.New("process already exited")
 	// ErrLeaseNotFound indicates that the requested lease ID does not exist.
 	ErrLeaseNotFound = errors.New("lease not found")
 	// ErrLeaseReleased indicates that the lease has already been released.

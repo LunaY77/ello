@@ -9,6 +9,8 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -23,9 +25,46 @@ import (
 	"github.com/LunaY77/ello/server/pkg/envguard"
 	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/proc"
+	"github.com/LunaY77/ello/server/pkg/safefs"
 )
 
-const verifierKillGrace = 2 * time.Second
+const (
+	verifierKillGrace   = 2 * time.Second
+	maxExpectedOutputs  = 100
+	maxOutputPathLength = 512
+)
+
+var (
+	handoffPayloadAllowedFields = []string{
+		"base_sha",
+		"branch",
+		"changed_files",
+		"detail_session_ref",
+		"dispatch_id",
+		"head_sha",
+		"schema_version",
+		"summary",
+		"task_id",
+		"unresolved_risks",
+		"verification_receipt_id",
+		"worktree_id",
+	}
+
+	verificationPolicyAllowedFields = []string{
+		"command",
+		"expected_outputs",
+		"require_clean_git",
+		"require_independent_review",
+		"reviewer_bot_id",
+		"timeout_seconds",
+	}
+)
+
+const (
+	handoffPayloadUsageHint = `Allowed HandoffPayload fields: base_sha, branch, changed_files, detail_session_ref, dispatch_id, head_sha, schema_version, summary, task_id, unresolved_risks, verification_receipt_id, worktree_id. Example: {"schema_version":"1.0","task_id":"stask_...","dispatch_id":"sdsp_...","summary":"Implemented and tested","changed_files":[{"path":"main.go","added":10,"removed":2}],"unresolved_risks":[]}`
+
+	verificationPolicyUsageHint = `Allowed VerificationPolicy fields: command, expected_outputs, require_clean_git, require_independent_review, reviewer_bot_id, timeout_seconds. Example: {"command":"go test ./...","expected_outputs":["report.md"],"timeout_seconds":300,"require_clean_git":true,"require_independent_review":false,"reviewer_bot_id":"bot_..."}`
+)
 
 // VerifierExecFunc executes a tokenized verification command without invoking a
 // shell and returns (exitCode, combinedStdoutStderr).
@@ -33,28 +72,17 @@ type VerifierExecFunc func(ctx context.Context, argv []string, cwd string, timeo
 
 // ValidateHandoffPayload strictly validates a worker HandoffPayload JSON object
 // (exact case-sensitive keys, required non-null fields, schema_version="1.0",
-// and the 4 KB UTF-8 hard size cap).
+// and the 4 KB UTF-8 hard size cap). Unknown fields return HTTP 422
+// VALIDATION_ERROR listing every legal field name and an actionable usage_hint.
 func ValidateHandoffPayload(raw json.RawMessage) (HandoffPayload, string, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || trimmed[0] != '{' {
-		return HandoffPayload{}, "", errno.SwarmInvalidState.WithMessage("HandoffPayload must be a JSON object.")
+		return HandoffPayload{}, "", errno.ValidationError.WithMessage("HandoffPayload must be a JSON object.").
+			WithDetails(map[string]string{"usage_hint": handoffPayloadUsageHint})
 	}
-	allowedKeys := map[string]bool{
-		"schema_version":          true,
-		"task_id":                 true,
-		"dispatch_id":             true,
-		"worktree_id":             true,
-		"branch":                  true,
-		"base_sha":                true,
-		"head_sha":                true,
-		"summary":                 true,
-		"changed_files":           true,
-		"verification_receipt_id": true,
-		"unresolved_risks":        true,
-		"detail_session_ref":      true,
-	}
+	allowedKeys := sliceToSet(handoffPayloadAllowedFields)
 	nonNullKeys := []string{"schema_version", "task_id", "dispatch_id", "summary", "changed_files", "unresolved_risks"}
-	if err := checkStrictObjectKeys(trimmed, allowedKeys, nonNullKeys, errno.SwarmInvalidState); err != nil {
+	if err := checkStrictObjectKeys(trimmed, "HandoffPayload", handoffPayloadAllowedFields, allowedKeys, nonNullKeys, handoffPayloadUsageHint, errno.ValidationError); err != nil {
 		return HandoffPayload{}, "", err
 	}
 
@@ -63,24 +91,28 @@ func ValidateHandoffPayload(raw json.RawMessage) (HandoffPayload, string, error)
 	dec := json.NewDecoder(bytes.NewReader(trimmed))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&payload); err != nil {
-		return HandoffPayload{}, "", errno.SwarmInvalidState.WithMessage(fmt.Sprintf("Invalid HandoffPayload schema: %v", err))
+		return HandoffPayload{}, "", errno.ValidationError.WithMessage(fmt.Sprintf("Invalid HandoffPayload schema: %v", err)).
+			WithDetails(map[string]string{
+				"allowed_fields": strings.Join(handoffPayloadAllowedFields, ", "),
+				"usage_hint":     handoffPayloadUsageHint,
+			})
 	}
 	if err := dec.Decode(&struct{}{}); err != io.EOF {
-		return HandoffPayload{}, "", errno.SwarmInvalidState.WithMessage("Unexpected trailing tokens in HandoffPayload.")
+		return HandoffPayload{}, "", errno.ValidationError.WithMessage("Unexpected trailing tokens in HandoffPayload.")
 	}
 	if payload.SchemaVersion != "1.0" {
-		return HandoffPayload{}, "", errno.SwarmInvalidState.WithMessage("HandoffPayload schema_version must be '1.0'.")
+		return HandoffPayload{}, "", errno.ValidationError.WithMessage("HandoffPayload schema_version must be '1.0'.")
 	}
 	if strings.TrimSpace(payload.TaskID) == "" || strings.TrimSpace(payload.DispatchID) == "" {
-		return HandoffPayload{}, "", errno.SwarmInvalidState.WithMessage("HandoffPayload requires non-empty task_id and dispatch_id.")
+		return HandoffPayload{}, "", errno.ValidationError.WithMessage("HandoffPayload requires non-empty task_id and dispatch_id.")
 	}
 	summaryLen := utf8.RuneCountInString(strings.TrimSpace(payload.Summary))
 	if summaryLen == 0 || summaryLen > 2000 {
-		return HandoffPayload{}, "", errno.SwarmInvalidState.WithMessage("HandoffPayload summary length must be between 1 and 2000 characters.")
+		return HandoffPayload{}, "", errno.ValidationError.WithMessage("HandoffPayload summary length must be between 1 and 2000 characters.")
 	}
 	for _, cf := range payload.ChangedFiles {
-		if strings.TrimSpace(cf.Path) == "" || len(cf.Path) > 512 || cf.Added < 0 || cf.Removed < 0 {
-			return HandoffPayload{}, "", errno.SwarmInvalidState.WithMessage("Invalid changed_files entry in HandoffPayload.")
+		if strings.TrimSpace(cf.Path) == "" || len(cf.Path) > maxOutputPathLength || cf.Added < 0 || cf.Removed < 0 {
+			return HandoffPayload{}, "", errno.ValidationError.WithMessage("Invalid changed_files entry in HandoffPayload.")
 		}
 	}
 	if payload.ChangedFiles == nil {
@@ -104,24 +136,21 @@ func ValidateHandoffPayload(raw json.RawMessage) (HandoffPayload, string, error)
 	return payload, string(encoded), nil
 }
 
-// ParseVerificationPolicy strictly validates and normalizes a VerificationPolicy JSON object.
+// ParseVerificationPolicy strictly validates and normalizes a VerificationPolicy
+// JSON object, including safe relative paths in expected_outputs and direct-argv
+// command syntax (rejecting shell operators like '&&' or '|').
 func ParseVerificationPolicy(raw json.RawMessage) (*VerificationPolicy, string, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return nil, "", nil
 	}
 	if trimmed[0] != '{' {
-		return nil, "", errno.ValidationError.WithMessage("verification_policy must be a JSON object.")
+		return nil, "", errno.ValidationError.WithMessage("verification_policy must be a JSON object.").
+			WithDetails(map[string]string{"usage_hint": verificationPolicyUsageHint})
 	}
-	allowedKeys := map[string]bool{
-		"command":                    true,
-		"timeout_seconds":            true,
-		"require_clean_git":          true,
-		"require_independent_review": true,
-		"reviewer_bot_id":            true,
-	}
+	allowedKeys := sliceToSet(verificationPolicyAllowedFields)
 	nonNullKeys := []string{"timeout_seconds", "require_clean_git", "require_independent_review"}
-	if err := checkStrictObjectKeys(trimmed, allowedKeys, nonNullKeys, errno.ValidationError); err != nil {
+	if err := checkStrictObjectKeys(trimmed, "VerificationPolicy", verificationPolicyAllowedFields, allowedKeys, nonNullKeys, verificationPolicyUsageHint, errno.ValidationError); err != nil {
 		return nil, "", err
 	}
 
@@ -132,7 +161,11 @@ func ParseVerificationPolicy(raw json.RawMessage) (*VerificationPolicy, string, 
 	dec := json.NewDecoder(bytes.NewReader(trimmed))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&policy); err != nil {
-		return nil, "", errno.ValidationError.WithMessage(fmt.Sprintf("Invalid verification_policy: %v", err))
+		return nil, "", errno.ValidationError.WithMessage(fmt.Sprintf("Invalid verification_policy: %v", err)).
+			WithDetails(map[string]string{
+				"allowed_fields": strings.Join(verificationPolicyAllowedFields, ", "),
+				"usage_hint":     verificationPolicyUsageHint,
+			})
 	}
 	if err := dec.Decode(&struct{}{}); err != io.EOF {
 		return nil, "", errno.ValidationError.WithMessage("Unexpected trailing tokens in verification_policy.")
@@ -145,7 +178,22 @@ func ParseVerificationPolicy(raw json.RawMessage) (*VerificationPolicy, string, 
 		if cmdTrim == "" || len(cmdTrim) > 2000 {
 			return nil, "", errno.ValidationError.WithMessage("verification_policy command length must be between 1 and 2000.")
 		}
+		if _, argvErr := ports.SplitPOSIXArgv(cmdTrim); argvErr != nil {
+			return nil, "", errno.ValidationError.WithMessage(
+				fmt.Sprintf("Invalid verification_policy command syntax (direct argv only, no shell operators like '&&' or '|'): %v", argvErr),
+			).WithDetails(map[string]string{
+				"field":      "command",
+				"usage_hint": "Pass a single direct-argv command without shell operators (e.g. \"go test ./...\" instead of \"cd server && go test ./...\"); commands execute with cwd set to the task worktree root.",
+			})
+		}
 		policy.Command = &cmdTrim
+	}
+	if len(policy.ExpectedOutputs) > 0 {
+		normalized, outErr := validateExpectedOutputs(policy.ExpectedOutputs)
+		if outErr != nil {
+			return nil, "", outErr
+		}
+		policy.ExpectedOutputs = normalized
 	}
 	policy.ReviewerBotID = ports.CleanOptionalText(policy.ReviewerBotID)
 	encoded, err := ports.MarshalJSONNoEscape(policy)
@@ -155,29 +203,153 @@ func ParseVerificationPolicy(raw json.RawMessage) (*VerificationPolicy, string, 
 	return &policy, string(encoded), nil
 }
 
-func checkStrictObjectKeys(raw []byte, allowed map[string]bool, nonNull []string, baseErr errno.ErrNo) error {
+// policyNeedsWorkspace reports whether policy requires a valid on-disk worktree
+// directory during deterministic verification (command execution, git cleanliness
+// checks, or expected_outputs artifact checks).
+func policyNeedsWorkspace(policy *VerificationPolicy) bool {
+	if policy == nil {
+		return false
+	}
+	if policy.RequireCleanGit {
+		return true
+	}
+	if policy.Command != nil && strings.TrimSpace(*policy.Command) != "" {
+		return true
+	}
+	return len(policy.ExpectedOutputs) > 0
+}
+
+// validateExpectedOutputs strictly verifies that every expected_outputs entry is
+// a safe relative path confined within the task's working directory (rejecting
+// absolute paths, drive-relative paths, '..' traversal, NTFS ADS, Windows
+// extended prefixes, trailing dots/spaces, and Windows reserved device names).
+func validateExpectedOutputs(raw []string) ([]string, error) {
+	if len(raw) > maxExpectedOutputs {
+		return nil, errno.ValidationError.WithMessage(
+			fmt.Sprintf("verification_policy expected_outputs supports at most %d entries.", maxExpectedOutputs),
+		)
+	}
+	seen := make(map[string]struct{}, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, entry := range raw {
+		trimmed := strings.TrimSpace(entry)
+		if trimmed == "" || len(trimmed) > maxOutputPathLength {
+			return nil, errno.ValidationError.WithMessage("Each expected_outputs entry must be a non-empty relative path (<= 512 chars).")
+		}
+		if err := safefs.RejectForbiddenRawSyntax(trimmed); err != nil {
+			return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid expected_outputs path %q: %v", entry, err))
+		}
+		if filepath.IsAbs(trimmed) || strings.HasPrefix(trimmed, "/") || strings.HasPrefix(trimmed, `\`) ||
+			(len(trimmed) >= 2 && safefs.IsASCIIAlpha(trimmed[0]) && trimmed[1] == ':') {
+			return nil, errno.ValidationError.WithMessage(fmt.Sprintf("expected_outputs path %q must be a relative path inside the workspace.", entry))
+		}
+		slash := strings.ReplaceAll(trimmed, `\`, "/")
+		if safefs.HasUnsafeSegment(slash) {
+			return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Unsafe segment in expected_outputs path %q (traversal, trailing dot/space, and reserved device names are forbidden).", entry))
+		}
+		cleaned := filepath.ToSlash(filepath.Clean(filepath.FromSlash(slash)))
+		if cleaned == "" || cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") || strings.HasPrefix(cleaned, "/") {
+			return nil, errno.ValidationError.WithMessage(fmt.Sprintf("expected_outputs path %q escapes workspace root.", entry))
+		}
+		if safefs.HasUnsafeSegment(cleaned) {
+			return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Unsafe segment in expected_outputs path %q.", entry))
+		}
+		if _, dup := seen[cleaned]; !dup {
+			seen[cleaned] = struct{}{}
+			out = append(out, cleaned)
+		}
+	}
+	return out, nil
+}
+
+func sliceToSet(items []string) map[string]bool {
+	set := make(map[string]bool, len(items))
+	for _, item := range items {
+		set[item] = true
+	}
+	return set
+}
+
+func checkStrictObjectKeys(
+	raw []byte,
+	schemaName string,
+	allowedList []string,
+	allowed map[string]bool,
+	nonNull []string,
+	usageHint string,
+	baseErr errno.ErrNo,
+) error {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
-		return baseErr.WithMessage("Expected a valid JSON object.")
+		return baseErr.WithMessage(fmt.Sprintf("Expected a valid %s JSON object.", schemaName)).
+			WithDetails(map[string]string{
+				"schema":         schemaName,
+				"allowed_fields": strings.Join(allowedList, ", "),
+				"usage_hint":     usageHint,
+			})
 	}
+	var unknown []string
 	for k := range fields {
 		if !allowed[k] {
-			return baseErr.WithMessage(fmt.Sprintf("Unknown field %q.", k))
+			unknown = append(unknown, k)
 		}
+	}
+	if len(unknown) > 0 {
+		sort.Strings(unknown)
+		allowedJoined := strings.Join(allowedList, ", ")
+		return baseErr.WithMessage(
+			fmt.Sprintf("Unknown field %q in %s. Allowed fields: %s.", unknown[0], schemaName, allowedJoined),
+		).WithDetails(map[string]string{
+			"schema":         schemaName,
+			"unknown_field":  unknown[0],
+			"allowed_fields": allowedJoined,
+			"usage_hint":     usageHint,
+		})
 	}
 	for _, k := range nonNull {
 		if val, ok := fields[k]; ok && bytes.Equal(bytes.TrimSpace(val), []byte("null")) {
-			return baseErr.WithMessage(fmt.Sprintf("Field %q cannot be null.", k))
+			return baseErr.WithMessage(fmt.Sprintf("Field %q in %s cannot be null.", k, schemaName)).
+				WithDetails(map[string]string{
+					"schema":     schemaName,
+					"field":      k,
+					"usage_hint": usageHint,
+				})
 		}
 	}
 	return nil
 }
 
+// summarizeFailureHeadTail compacts long deterministic failure output into a
+// bounded head+tail summary (at most maxRunes Unicode code points) so rework
+// notes and coordinator notifications stay concise while preserving both the
+// leading context and trailing error lines. Full output remains in the receipt's
+// stdout_tail and stderr_tail fields.
+func summarizeFailureHeadTail(raw string, maxRunes int) string {
+	trimmed := strings.TrimSpace(raw)
+	if maxRunes <= 0 {
+		maxRunes = MaxFailureSummaryRunes
+	}
+	runes := []rune(trimmed)
+	if len(runes) <= maxRunes {
+		return trimmed
+	}
+	const sep = "\n... [truncated; full output in receipt stdout_tail/stderr_tail] ...\n"
+	sepRunes := []rune(sep)
+	if maxRunes <= len(sepRunes)+20 {
+		return string(runes[:maxRunes])
+	}
+	budget := maxRunes - len(sepRunes)
+	headLen := budget / 2
+	tailLen := budget - headLen
+	return strings.TrimRight(string(runes[:headLen]), " \t\n") + sep + strings.TrimLeft(string(runes[len(runes)-tailLen:]), " \t\n")
+}
+
 // VerifierGate executes deterministic verification commands in a target
 // worktree under process-tree confinement and records independent reviewer verdicts.
 type VerifierGate struct {
-	db      *dal.DBPair
-	runExec VerifierExecFunc
+	db             *dal.DBPair
+	runExec        VerifierExecFunc
+	customExecUsed bool
 }
 
 // NewSwarmVerifierGate constructs a VerifierGate backed by db.
@@ -192,6 +364,7 @@ func NewSwarmVerifierGate(db *dal.DBPair) *VerifierGate {
 func (g *VerifierGate) SetExecFunc(fn VerifierExecFunc) {
 	if fn != nil {
 		g.runExec = fn
+		g.customExecUsed = true
 	}
 }
 
@@ -204,9 +377,20 @@ type DeterministicGateInput struct {
 	FallbackHeadSHA string
 }
 
-// RunDeterministicGate executes git cleanliness and command verification, then
-// persists a verification_receipts record atomically.
-func (g *VerifierGate) RunDeterministicGate(ctx context.Context, in DeterministicGateInput) (*model.VerificationReceipt, bool, error) {
+// DeterministicGateOutcome carries the persisted receipt row alongside runtime
+// execution metadata (resolved cwd and separate stdout/stderr tails).
+type DeterministicGateOutcome struct {
+	Receipt    *model.VerificationReceipt
+	Passed     bool
+	Cwd        string
+	StdoutTail string
+	StderrTail string
+}
+
+// RunDeterministicGate executes git cleanliness, command verification, and
+// expected_outputs artifact verification, then persists a verification_receipts
+// record atomically.
+func (g *VerifierGate) RunDeterministicGate(ctx context.Context, in DeterministicGateInput) (DeterministicGateOutcome, error) {
 	headSHA := strings.TrimSpace(in.FallbackHeadSHA)
 	if headSHA == "" {
 		headSHA = "no-worktree"
@@ -224,19 +408,38 @@ func (g *VerifierGate) RunDeterministicGate(ctx context.Context, in Deterministi
 		gitErrMsg  string
 	)
 	if wtPath != "" && wtExists {
-		headSHA, dirtyLines, gitErrMsg = g.readWorktreeGitState(ctx, wtPath)
+		gitHead, gitDirty, gitErr := g.readWorktreeGitState(ctx, wtPath)
+		if gitErr == "" && gitHead != "" {
+			headSHA = gitHead
+		}
+		dirtyLines = gitDirty
+		gitErrMsg = gitErr
 	}
 
 	cmdStr := "git-clean-check"
-	if in.Policy.Command != nil && strings.TrimSpace(*in.Policy.Command) != "" {
+	switch {
+	case in.Policy.Command != nil && strings.TrimSpace(*in.Policy.Command) != "":
 		cmdStr = strings.TrimSpace(*in.Policy.Command)
+	case !in.Policy.RequireCleanGit && len(in.Policy.ExpectedOutputs) > 0:
+		cmdStr = "expected-outputs-check"
 	}
 
-	exitCode, stdoutTail := g.evaluateGateOutcome(ctx, wtPath, wtExists, dirtyLines, gitErrMsg, in.Policy)
+	exitCode, stdoutTail, stderrTail := g.evaluateGateOutcome(ctx, wtPath, wtExists, dirtyLines, gitErrMsg, in.Policy)
+	stdoutTail = truncateUTF8Tail(stdoutTail, MaxReceiptStdoutBytes)
+	stderrTail = truncateUTF8Tail(stderrTail, MaxReceiptStdoutBytes)
+
+	persistedTail := stdoutTail
+	if stderrTail != "" {
+		if persistedTail != "" {
+			persistedTail = truncateUTF8Tail(persistedTail+"\n[stderr]\n"+stderrTail, MaxReceiptStdoutBytes)
+		} else {
+			persistedTail = stderrTail
+		}
+	}
 
 	receiptID, err := constants.NewPrefixedID(constants.PrefixVerificationReceipt)
 	if err != nil {
-		return nil, false, err
+		return DeterministicGateOutcome{}, err
 	}
 	receipt := &model.VerificationReceipt{
 		ID:         receiptID,
@@ -245,20 +448,25 @@ func (g *VerifierGate) RunDeterministicGate(ctx context.Context, in Deterministi
 		HeadSHA:    headSHA,
 		Command:    cmdStr,
 		ExitCode:   int64(exitCode),
-		StdoutTail: truncateUTF8Tail(stdoutTail, MaxReceiptStdoutBytes),
+		StdoutTail: persistedTail,
 		VerifiedAt: g.db.NowISO(),
 	}
 	if err := g.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
 		return nil, tx.VerificationReceipt.WithContext(ctx).Create(receipt)
 	}); err != nil {
-		return nil, false, err
+		return DeterministicGateOutcome{}, err
 	}
-	return receipt, exitCode == 0, nil
+	return DeterministicGateOutcome{
+		Receipt:    receipt,
+		Passed:     exitCode == 0,
+		Cwd:        wtPath,
+		StdoutTail: stdoutTail,
+		StderrTail: stderrTail,
+	}, nil
 }
 
-// evaluateGateOutcome enforces fail-closed worktree, git-cleanliness, and
-// verification command checks. Notably, RequireCleanGit with an empty wtPath
-// fails closed rather than silently succeeding without a repository check.
+// evaluateGateOutcome enforces fail-closed worktree, git-cleanliness,
+// verification command, and expected_outputs artifact checks.
 func (g *VerifierGate) evaluateGateOutcome(
 	ctx context.Context,
 	wtPath string,
@@ -266,44 +474,120 @@ func (g *VerifierGate) evaluateGateOutcome(
 	dirtyLines []string,
 	gitErrMsg string,
 	policy VerificationPolicy,
-) (int, string) {
-	if wtPath == "" && policy.RequireCleanGit {
-		return 1, "Worktree path is required when require_clean_git is enabled."
+) (exitCode int, stdoutTail string, stderrTail string) {
+	if wtPath == "" && policyNeedsWorkspace(&policy) {
+		return 1, "", "Worktree path is required when deterministic verification (command, require_clean_git, or expected_outputs) is enabled."
 	}
-	if wtPath != "" && !wtExists {
-		return 1, "Target worktree directory does not exist for deterministic verification."
+	if wtPath != "" && !wtExists && policyNeedsWorkspace(&policy) {
+		return 1, "", "Target worktree directory does not exist for deterministic verification."
 	}
-	if wtPath != "" && gitErrMsg != "" {
-		return 1, truncateUTF8Tail("Failed to read git state for verification: "+gitErrMsg, MaxReceiptStdoutBytes)
-	}
-	if wtPath != "" && policy.RequireCleanGit && len(dirtyLines) > 0 {
-		shown := dirtyLines
-		if len(shown) > 20 {
-			shown = shown[:20]
+	if policy.RequireCleanGit {
+		if wtPath != "" && gitErrMsg != "" {
+			return 1, "", truncateUTF8Tail("Failed to read git state for verification: "+gitErrMsg, MaxReceiptStdoutBytes)
 		}
-		return 1, truncateUTF8Tail(
-			fmt.Sprintf("Dirty worktree detected (%d uncommitted entries):\n%s", len(dirtyLines), strings.Join(shown, "\n")),
-			MaxReceiptStdoutBytes,
-		)
+		if wtPath != "" && len(dirtyLines) > 0 {
+			shown := dirtyLines
+			if len(shown) > 20 {
+				shown = shown[:20]
+			}
+			return 1, "", truncateUTF8Tail(
+				fmt.Sprintf("Dirty worktree detected (%d uncommitted entries):\n%s", len(dirtyLines), strings.Join(shown, "\n")),
+				MaxReceiptStdoutBytes,
+			)
+		}
 	}
-	if policy.Command == nil || strings.TrimSpace(*policy.Command) == "" {
-		return 0, "Clean worktree verified."
+
+	var cmdOut, cmdErr string
+	if policy.Command != nil && strings.TrimSpace(*policy.Command) != "" {
+		argv, err := ports.SplitPOSIXArgv(*policy.Command)
+		if err != nil {
+			return 1, "", truncateUTF8Tail("Invalid verification command syntax: "+err.Error(), MaxReceiptStdoutBytes)
+		}
+		if len(argv) == 0 {
+			return 1, "", "Empty verification command."
+		}
+		timeout := time.Duration(policy.TimeoutSeconds) * time.Second
+		if timeout <= 0 {
+			timeout = DefaultVerifierTimeoutSeconds * time.Second
+		}
+		if g.customExecUsed {
+			code, combined := g.runExec(ctx, argv, wtPath, timeout)
+			cmdOut = combined
+			if code != 0 {
+				return code, cmdOut, ""
+			}
+		} else {
+			code, outStr, errStr := defaultVerifierExecSplit(ctx, argv, wtPath, timeout)
+			cmdOut, cmdErr = outStr, errStr
+			if code != 0 {
+				return code, cmdOut, cmdErr
+			}
+		}
 	}
-	if wtPath == "" {
-		return 1, "Target worktree directory does not exist for deterministic verification."
+
+	if len(policy.ExpectedOutputs) > 0 {
+		if missingMsg := checkExpectedOutputsInDir(wtPath, policy.ExpectedOutputs); missingMsg != "" {
+			if cmdErr != "" {
+				cmdErr = cmdErr + "\n" + missingMsg
+			} else {
+				cmdErr = missingMsg
+			}
+			return 1, cmdOut, cmdErr
+		}
 	}
-	argv, err := ports.SplitPOSIXArgv(*policy.Command)
+
+	if cmdOut == "" && cmdErr == "" {
+		switch {
+		case len(policy.ExpectedOutputs) > 0:
+			cmdOut = fmt.Sprintf("Verified %d expected output(s).", len(policy.ExpectedOutputs))
+		case policy.RequireCleanGit:
+			cmdOut = "Clean worktree verified."
+		default:
+			cmdOut = "Verification passed."
+		}
+	}
+	return 0, cmdOut, cmdErr
+}
+
+// checkExpectedOutputsInDir confines verification strictly inside wtPath using
+// safefs.Sandbox (Go 1.25 os.Root + ancestor symlink/NTFS junction checks) and
+// reports any missing file or empty directory.
+func checkExpectedOutputsInDir(wtPath string, expected []string) string {
+	sb, err := safefs.Open(wtPath)
 	if err != nil {
-		return 1, truncateUTF8Tail("Invalid verification command syntax: "+err.Error(), MaxReceiptStdoutBytes)
+		return fmt.Sprintf("Failed to open workspace sandbox for expected_outputs check: %v", err)
 	}
-	if len(argv) == 0 {
-		return 1, "Empty verification command."
+	defer func() { _ = sb.Close() }()
+
+	var failures []string
+	for _, rel := range expected {
+		relSlash, absPath, rErr := sb.Resolve(rel, false)
+		if rErr != nil {
+			failures = append(failures, fmt.Sprintf("%s (unsafe path: %v)", rel, rErr))
+			continue
+		}
+		info, sErr := sb.OSRoot().Stat(relSlash)
+		if sErr != nil {
+			if errors.Is(sErr, os.ErrNotExist) {
+				failures = append(failures, fmt.Sprintf("%s (missing)", rel))
+			} else {
+				failures = append(failures, fmt.Sprintf("%s (stat error: %v)", rel, sErr))
+			}
+			continue
+		}
+		if info.IsDir() {
+			entries, dErr := os.ReadDir(absPath)
+			if dErr != nil {
+				failures = append(failures, fmt.Sprintf("%s (read dir error: %v)", rel, dErr))
+			} else if len(entries) == 0 {
+				failures = append(failures, fmt.Sprintf("%s (empty directory)", rel))
+			}
+		}
 	}
-	timeout := time.Duration(policy.TimeoutSeconds) * time.Second
-	if timeout <= 0 {
-		timeout = DefaultVerifierTimeoutSeconds * time.Second
+	if len(failures) == 0 {
+		return ""
 	}
-	return g.runExec(ctx, argv, wtPath, timeout)
+	return fmt.Sprintf("Missing or empty expected_outputs under %s: %s", sb.RootDir(), strings.Join(failures, ", "))
 }
 
 func (g *VerifierGate) readWorktreeGitState(ctx context.Context, wtPath string) (headSHA string, dirty []string, errMsg string) {
@@ -416,19 +700,33 @@ func (g *VerifierGate) RecordIndependentReview(ctx context.Context, in RecordRev
 }
 
 // defaultVerifierExec executes argv directly (no shell) under a mandatory
-// proc.TreeGuard and sanitized environment (via pkg/envguard). Failure to
+// proc.TreeGuard and returns combined output for single-string callers.
+func defaultVerifierExec(ctx context.Context, argv []string, cwd string, timeout time.Duration) (int, string) {
+	code, outStr, errStr := defaultVerifierExecSplit(ctx, argv, cwd, timeout)
+	if errStr == "" {
+		return code, outStr
+	}
+	if outStr == "" {
+		return code, errStr
+	}
+	return code, truncateUTF8Tail(outStr+"\n"+errStr, MaxReceiptStdoutBytes)
+}
+
+// defaultVerifierExecSplit executes argv directly (no shell) under a mandatory
+// proc.TreeGuard and sanitized environment (via pkg/envguard), capturing stdout
+// and stderr separately so receipts retain both streams cleanly. Failure to
 // initialize or attach the process tree guard fails closed so verification
 // commands can never leak orphaned child processes.
-func defaultVerifierExec(ctx context.Context, argv []string, cwd string, timeout time.Duration) (int, string) {
+func defaultVerifierExecSplit(ctx context.Context, argv []string, cwd string, timeout time.Duration) (int, string, string) {
 	if len(argv) == 0 {
-		return 1, "Empty command."
+		return 1, "", "Empty command."
 	}
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	guard, guardErr := proc.NewTreeGuard()
 	if guardErr != nil {
-		return 1, truncateUTF8Tail(fmt.Sprintf("Failed to initialize process tree guard: %v", guardErr), MaxReceiptStdoutBytes)
+		return 1, "", truncateUTF8Tail(fmt.Sprintf("Failed to initialize process tree guard: %v", guardErr), MaxReceiptStdoutBytes)
 	}
 	defer func() { _ = guard.Close() }()
 
@@ -447,37 +745,49 @@ func defaultVerifierExec(ctx context.Context, argv []string, cwd string, timeout
 	}
 	guard.ConfigureCmd(cmd)
 
-	var outBuf bytes.Buffer
+	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout = &outBuf
-	cmd.Stderr = &outBuf
+	cmd.Stderr = &errBuf
 
 	if err := cmd.Start(); err != nil {
-		return 127, truncateUTF8Tail(fmt.Sprintf("Failed to execute command %q: %v", argv[0], err), MaxReceiptStdoutBytes)
+		return 127, "", truncateUTF8Tail(fmt.Sprintf("Failed to execute command %q: %v", argv[0], err), MaxReceiptStdoutBytes)
 	}
 	if cmd.Process != nil {
-		if attachErr := guard.Attach(cmd.Process.Pid); attachErr != nil {
+		if attachErr := guard.Attach(cmd.Process.Pid); attachErr != nil && !errors.Is(attachErr, proc.ErrProcessExited) {
 			_ = cmd.Process.Kill()
 			_ = cmd.Wait()
-			return 1, truncateUTF8Tail(fmt.Sprintf("Failed to attach process tree guard: %v", attachErr), MaxReceiptStdoutBytes)
+			return 1, "", truncateUTF8Tail(fmt.Sprintf("Failed to attach process tree guard: %v", attachErr), MaxReceiptStdoutBytes)
 		}
 	}
 
 	waitErr := cmd.Wait()
+	stdout := truncateUTF8Tail(strings.TrimSpace(outBuf.String()), MaxReceiptStdoutBytes)
+	stderr := truncateUTF8Tail(strings.TrimSpace(errBuf.String()), MaxReceiptStdoutBytes)
 	if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
 		termCtx, termCancel := context.WithTimeout(context.WithoutCancel(ctx), verifierKillGrace)
 		_, _ = guard.Terminate(termCtx, verifierKillGrace)
 		termCancel()
-		return 124, fmt.Sprintf("Verification command timed out after %ds.", int(timeout.Seconds()))
+		timeoutMsg := fmt.Sprintf("Verification command timed out after %ds.", int(timeout.Seconds()))
+		if stderr != "" {
+			stderr = truncateUTF8Tail(stderr+"\n"+timeoutMsg, MaxReceiptStdoutBytes)
+		} else {
+			stderr = timeoutMsg
+		}
+		return 124, stdout, stderr
 	}
-	output := strings.TrimSpace(outBuf.String())
 	if waitErr == nil {
-		return 0, truncateUTF8Tail(output, MaxReceiptStdoutBytes)
+		return 0, stdout, stderr
 	}
 	var exitErr *exec.ExitError
 	if errors.As(waitErr, &exitErr) {
-		return exitErr.ExitCode(), truncateUTF8Tail(output, MaxReceiptStdoutBytes)
+		return exitErr.ExitCode(), stdout, stderr
 	}
-	return 1, truncateUTF8Tail(fmt.Sprintf("%s\n%v", output, waitErr), MaxReceiptStdoutBytes)
+	if stderr != "" {
+		stderr = truncateUTF8Tail(fmt.Sprintf("%s\n%v", stderr, waitErr), MaxReceiptStdoutBytes)
+	} else {
+		stderr = truncateUTF8Tail(waitErr.Error(), MaxReceiptStdoutBytes)
+	}
+	return 1, stdout, stderr
 }
 
 func truncateUTF8Tail(text string, maxBytes int) string {

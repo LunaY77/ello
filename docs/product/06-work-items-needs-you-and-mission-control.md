@@ -199,8 +199,8 @@ erDiagram
 
 ### 5.1 Internal Agent Bridge（供四引擎运行期调用）
 
-- **`POST /internal/v1/ask`** / **`GET /internal/v1/ask`** / **`POST /internal/v1/ask/:inbox_item_id/cancel`**：发起绑定工作项（传 `item_id` 覆盖 3 层祖先/Swarm 写权限校验，省略时自动建单；传 `--option` 时至少 2 个去重非空选项）的 `Needs you` 提问并可选同步挂起等待；列表查询支持 `state=pending|resolved|ignored|superseded|all`、`cursor`、`limit 1..200`；`cancel` 支持发起方 Bot 主动撤回未答提问。
-- **`GET /internal/v1/items`** / **`POST /internal/v1/items`** / **`GET /internal/v1/items/:item_id`**（响应 `dependencies` 数组与 `blocked_by_item_ids`）/ **`PATCH /internal/v1/items/:item_id`**（`expected_revision` 可选自动获取重试，禁止直设 `status = "needs_you"`，服务端强制清空 `force`/`force_reason`）/ **`DELETE /internal/v1/items/:item_id`**（仅允许删除本 Bot 自己创建的 `origin_bot_id == self` 工作项，人类或跨 Bot 工作项返 `403 WORK_ITEM_SCOPE_FORBIDDEN`）/ **`POST /internal/v1/items/:item_id/comments`** / **`POST /internal/v1/items/:item_id/links`** / **`GET /internal/v1/items/:item_id/attachments/:attachment_id`**（支持 `?encoding=base64` 与 RFC 9110 `Range`）/ **`POST /internal/v1/items/:item_id/share`** / **`DELETE /internal/v1/items/:item_id/share/:bot_id`**。
+- **`POST /internal/v1/ask`** / **`GET /internal/v1/ask`** / **`POST /internal/v1/ask/:inbox_item_id/cancel`**：发起绑定工作项（传 `item_id` 覆盖 3 层祖先/Swarm 写权限校验，省略时自动建单；传 `--option` 时至少 2 个去重非空选项，支持 `--multi` 多选、同步 `--wait` 超时返回 `status="timeout"` 及可选 `--cancel-on-timeout` 超时自动撤回）的 `Needs you` 提问并可选同步挂起等待；列表查询支持 `state=pending|resolved|ignored|superseded|all`、`cursor`、`limit 1..200`；`cancel` 支持发起方 Bot 主动撤回未答提问。
+- **`GET /internal/v1/items`** / **`POST /internal/v1/items`** / **`GET /internal/v1/items/:item_id`**（响应 `dependencies` 数组与 `blocked_by_item_ids`）/ **`PATCH /internal/v1/items/:item_id`**（`expected_revision` 可选自动获取重试，允许带未完成前置依赖推进至 `in_progress` 而仅在流转 `done` 时执行依赖完成门禁，禁止直设 `status = "needs_you"`，服务端强制清空 `force`/`force_reason`）/ **`DELETE /internal/v1/items/:item_id`**（仅允许删除本 Bot 自己创建的 `origin_bot_id == self` 工作项，人类或跨 Bot 工作项返 `403 WORK_ITEM_SCOPE_FORBIDDEN`）/ **`POST /internal/v1/items/:item_id/comments`** / **`POST /internal/v1/items/:item_id/links`** / **`GET /internal/v1/items/:item_id/attachments/:attachment_id`**（支持 `?encoding=base64` 与 RFC 9110 `Range`）/ **`POST /internal/v1/items/:item_id/share`** / **`DELETE /internal/v1/items/:item_id/share/:bot_id`**。
 
 ### 5.2 Public Control Plane（供桌面端 / Web / 终端人类调用）
 
@@ -229,12 +229,12 @@ ello items unshare <item_id> --with <bot_id_or_name> [--json|--text]
 ello items delete <item_id> [--force] [--json|--text]   # Agent 仅可删 origin_bot_id == self，--force 仅限宿主机人类操作
 ello items done <item_id> [--expected-revision <n>] [--force --reason '线上紧急止血已人工核验通过'] [--json|--text]
 
-# 2. 发起、列表查询与取消 Needs you 拍板提问（传 --option 时至少 2 个去重非空选项；省略 --option 为开放式提问）
+# 2. 发起、列表查询与取消 Needs you 拍板提问（传 --option 时至少 2 个去重非空选项；支持 --multi 多选；--wait 超时返回 status="timeout"，可选 --cancel-on-timeout 自动撤回；省略 --option 为开放式提问）
 ello ask [--item <item_id>] --question '本次发版合并到哪条目标分支？' \
   --note '预发 23 项回归门禁与双平台实测已全绿，准备推送合并。' \
   --option 'dev | 合入日常集成主线' \
   --option 'release/v1.0 | 合入冻结候选发布分支' \
-  --recommended 1 [--wait] [--timeout 300] [--json|--text]
+  --recommended 1 [--multi] [--wait] [--timeout 300] [--cancel-on-timeout] [--json|--text]
 
 ello ask list [--state pending|resolved|ignored|superseded|all] [--cursor <cur>] [--limit 1..200] [--json|--text]
 ello ask cancel <inbox_item_id> [--reason '阻塞已自动解除'] [--json|--text]

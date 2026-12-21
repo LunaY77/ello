@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"gorm.io/gorm"
 
@@ -220,7 +221,10 @@ type orchestrateSchedulerAdapter struct {
 	slots    *runSlotCoordinator
 }
 
-var _ ports.RunSchedulerPort = (*orchestrateSchedulerAdapter)(nil)
+var (
+	_ ports.RunSchedulerPort = (*orchestrateSchedulerAdapter)(nil)
+	_ ports.RunCancelPort    = (*orchestrateSchedulerAdapter)(nil)
+)
 
 // SubmitMessage submits a message turn into the target session scheduler.
 func (a *orchestrateSchedulerAdapter) SubmitMessage(ctx context.Context, req ports.RunSubmissionRequest) (ports.RunSubmissionResult, error) {
@@ -296,6 +300,122 @@ func (a *orchestrateSchedulerAdapter) ReacquireLLMSlot(ctx context.Context, runI
 		return nil
 	}
 	return a.slots.reacquire(ctx, runID)
+}
+
+const swarmCancelWaitGrace = 5 * time.Second
+
+// CancelDispatchRun removes any pending queued/steering run_queue_items for
+// dispatchID and stops an active run belonging to dispatchID (or its dedicated
+// delegation session) via RunScheduler's public methods, waiting up to a
+// bounded grace window for subprocess cleanup and concurrency-slot release.
+func (a *orchestrateSchedulerAdapter) CancelDispatchRun(ctx context.Context, sessionID, dispatchID, runID string) (bool, error) {
+	if a == nil || a.sessions == nil || a.sessions.Scheduler() == nil {
+		return false, nil
+	}
+	sid := strings.TrimSpace(sessionID)
+	did := strings.TrimSpace(dispatchID)
+	rid := strings.TrimSpace(runID)
+	if sid == "" {
+		return false, nil
+	}
+	sched := a.sessions.Scheduler()
+	cancelled := false
+
+	// 1. Remove any queued/steering queue items matching this dispatch first so
+	// stopping an active run cannot promote a stale queued entry for the same task.
+	if items, err := sched.ListQueue(ctx, sid); err == nil {
+		expectedInputID := ""
+		if did != "" {
+			expectedInputID = "sdsp:" + did
+		}
+		for _, item := range items {
+			if item == nil {
+				continue
+			}
+			matchesDispatch := did != "" && item.DispatchID != nil && strings.TrimSpace(*item.DispatchID) == did
+			matchesInput := expectedInputID != "" && strings.TrimSpace(item.InputID) == expectedInputID
+			if !matchesDispatch && !matchesInput {
+				continue
+			}
+			if _, dErr := sched.DeleteQueueItem(ctx, sid, item.ID); dErr == nil {
+				cancelled = true
+			}
+		}
+	}
+
+	// 2. Check whether the session has an active in-memory or DB run that belongs
+	// to this dispatch (never killing an unrelated run on a shared Home session).
+	if a.sessionActiveRunMatchesDispatch(ctx, sid, did, rid) {
+		_, stopped, err := sched.StopSession(ctx, sid)
+		if err != nil {
+			return cancelled, err
+		}
+		if stopped {
+			cancelled = true
+			waitCtx, cancelWait := context.WithTimeout(ctx, swarmCancelWaitGrace)
+			_ = sched.WaitActiveRun(waitCtx, sid)
+			cancelWait()
+		}
+	}
+	return cancelled, nil
+}
+
+func (a *orchestrateSchedulerAdapter) sessionActiveRunMatchesDispatch(ctx context.Context, sessionID, dispatchID, runID string) bool {
+	sched := a.sessions.Scheduler()
+	activeID := sched.ActiveRunID(sessionID)
+	if activeID != nil {
+		aid := strings.TrimSpace(*activeID)
+		if runID != "" && aid == runID {
+			return true
+		}
+		if a.db == nil {
+			return true
+		}
+		r := a.db.ReaderQuery.Run
+		if row, err := r.WithContext(ctx).Where(r.ID.Eq(aid)).First(); err == nil && row != nil {
+			if dispatchID != "" && row.DispatchID != nil && strings.TrimSpace(*row.DispatchID) == dispatchID {
+				return true
+			}
+			if row.DispatchID != nil && strings.TrimSpace(*row.DispatchID) != "" {
+				return false
+			}
+		}
+		// Active run has no explicit dispatch_id: permit stopping if this is a
+		// dedicated delegation session (typical for Swarm workers).
+		if sess, err := a.db.ReaderQuery.Session.WithContext(ctx).
+			Select(a.db.ReaderQuery.Session.SessionKind).
+			Where(a.db.ReaderQuery.Session.ID.Eq(sessionID)).
+			First(); err == nil && sess != nil && sess.SessionKind == "delegation" {
+			return true
+		}
+		return dispatchID == ""
+	}
+
+	// Fallback: check for an orphan active run row in SQLite linked to this dispatch.
+	if a.db == nil {
+		return false
+	}
+	activeStatuses := []string{
+		string(scheduler.RunStatusRunning),
+		string(scheduler.RunStatusQueued),
+		string(scheduler.RunStatusWaitingForUser),
+		string(scheduler.RunStatusWaitingForPeer),
+	}
+	var cnt int64
+	q := a.db.ReaderDB.WithContext(ctx).Model(&model.Run{}).
+		Where("session_id = ? AND status IN ?", sessionID, activeStatuses)
+	switch {
+	case dispatchID != "" && runID != "":
+		q = q.Where("(dispatch_id = ? OR id = ?)", dispatchID, runID)
+	case dispatchID != "":
+		q = q.Where("dispatch_id = ?", dispatchID)
+	case runID != "":
+		q = q.Where("id = ?", runID)
+	}
+	if err := q.Count(&cnt).Error; err == nil && cnt > 0 {
+		return true
+	}
+	return false
 }
 
 // swarmWorktreeAdapter bridges orchestrate.WorktreePort to workspace.Service and DAL leases.

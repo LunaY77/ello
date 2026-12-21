@@ -169,16 +169,20 @@ ello worktree handover '<worktree_id>' \
 
 ### `ello worktree release <worktree_id>` (Internal Agent Bridge)
 
-Release the caller's worktree lease and optionally remove a clean non-primary worktree (and its local Git branch).
+Release the caller's worktree lease. **Important**: invoking `ello worktree release <worktree_id>` **without `--delete`** only releases the caller's lease and preserves the worktree directory and Git branch on disk; pass `--delete` explicitly to delete a clean non-primary worktree directory (and `--delete-branch` to also delete its local Git branch).
 
 ```bash
-ello worktree release '<worktree_id>' [--delete] [--delete-branch] --json
+# Release lease only (keeps directory and branch intact):
+ello worktree release '<worktree_id>' --json
+
+# Release lease and remove clean non-primary directory (and optionally local branch):
+ello worktree release '<worktree_id>' --delete [--delete-branch] --json
 ```
 
 | Flag | Default | Description |
 | --- | --- | --- |
-| `--delete` | `false` | Delete the clean non-primary worktree after releasing lease |
-| `--delete-branch` | `false` | Also delete the local Git branch when deleting the worktree |
+| `--delete` | `false` | Delete the clean non-primary worktree directory after releasing the lease (omitting `--delete` keeps directory and branch intact) |
+| `--delete-branch` | `false` | Also delete the local Git branch when deleting the worktree (requires `--delete`) |
 
 ### Multi-Step Recipe: Isolated Worktree Lifecycle
 

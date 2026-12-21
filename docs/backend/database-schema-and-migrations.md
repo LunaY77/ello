@@ -61,11 +61,11 @@ sequenceDiagram
 
 ## 3. 全库 44 张 SQLite 控制表分域总览
 
-控制库共包含 **44 张业务与系统表**（定义于 `00001_init.sql` 与 `00002_work_item_shares.sql`，由 `00003_work_item_asks.sql` 为 `work_item_comments` 扩展结构化提问列与索引，由 `00004_drop_page_annotations.sql` 下线无路由的 `page_annotations` 空表，并由 `00005_connector_audit_logs.sql` 新增第 44 张表 `connector_audit_logs` 且扩展 `inbox_items.kind` 支持 `soul_edit`），实体主键统一采用 `server/pkg/constants/` 定义的带业务前缀时间排序 ULID（如 `bot_<ULID>`、`sess_<ULID>`、`witem_<ULID>`、`caud_<ULID>`），天然支持按创建时间排序且不在 API 中暴露易遍历的自增整数。各领域完整业务状态机请查阅对应的 `docs/product/01..13-*.md`：
+控制库共包含 **44 张业务与系统表**（定义于 `00001_init.sql` 与 `00002_work_item_shares.sql`，由 `00003_work_item_asks.sql` 为 `work_item_comments` 扩展结构化提问列与索引，由 `00004_drop_page_annotations.sql` 下线无路由的 `page_annotations` 空表，由 `00005_connector_audit_logs.sql` 新增第 44 张表 `connector_audit_logs` 且扩展 `inbox_items.kind` 支持 `soul_edit`，并由 `00006` 迁移移除 `bots` 表冗余的工具配置 JSON 列），实体主键统一采用 `server/pkg/constants/` 定义的带业务前缀时间排序 ULID（如 `bot_<ULID>`、`sess_<ULID>`、`witem_<ULID>`、`caud_<ULID>`），天然支持按创建时间排序且不在 API 中暴露易遍历的自增整数。各领域完整业务状态机请查阅对应的 `docs/product/01..13-*.md`：
 
 | 业务分域 | 表名清单（合计 44 张） | 主键前缀 / 复合键 | 核心存储职责与关键演进字段 | 关联纵向规范 |
 | :--- | :--- | :--- | :--- | :--- |
-| **1. Bot、分组与记忆整理 (4)** | `bot_folders`<br>`bots`<br>`bot_projects`<br>`memory_tidy_runs` | `bfld_`<br>`bot_`<br>`(bot_id, project_id)`<br>`mtr_` | 单层文件夹（解散 `ON DELETE SET NULL` 不删 Bot）、Bot 身份与唯一 `paused` 状态及引擎/权限/工具配置、多项目 M:N 绑定、记忆整理任务快照与撤回记录 | [02 壳层与侧栏](../product/02-app-shell-sidebar-and-navigation.md)<br>[04 Bot 生命周期](../product/04-bots-offer-and-inspector.md)<br>[11 两层记忆](../product/11-layered-memory-and-tidying.md) |
+| **1. Bot、分组与记忆整理 (4)** | `bot_folders`<br>`bots`<br>`bot_projects`<br>`memory_tidy_runs` | `bfld_`<br>`bot_`<br>`(bot_id, project_id)`<br>`mtr_` | 单层文件夹（解散 `ON DELETE SET NULL` 不删 Bot）、Bot 身份与唯一 `paused` 状态及引擎/权限配置、多项目 M:N 绑定、记忆整理任务快照与撤回记录 | [02 壳层与侧栏](../product/02-app-shell-sidebar-and-navigation.md)<br>[04 Bot 生命周期](../product/04-bots-offer-and-inspector.md)<br>[11 两层记忆](../product/11-layered-memory-and-tidying.md) |
 | **2. 工作区与代码批注 (4)** | `projects`<br>`worktrees`<br>`retired_worktree_names`<br>`code_comments` | `proj_`<br>`wt_`<br>`(project_id, dir_basename)`<br>`cmt_` | 本地/克隆 Git 仓库注册、隔离 Git Worktree（看板状态、`active\|sleeping` 休眠态与 `owner_bot_id`）、已回收工作树目录名防撞表、行级代码批注（`open -> sent -> resolved`） | [08 分屏工作台、代码与终端](../product/08-bot-spaces-code-and-terminal.md) |
 | **3. 会话、DAG 索引与运行调度 (6)** | `sessions`<br>`session_nodes`<br>`session_rewinds`<br>`session_harness_threads`<br>`runs`<br>`run_queue_items` | `sess_`<br>`nd_`<br>`rw_`<br>`(session_id, harness_id)`<br>`run_`<br>`rq_` | 四类会话与 `btw` 元数据（含 `active_head_node_id`、`latest_seq`、`last_read_seq`、`muted`）、`.v4.jsonl` 字节偏移 `(byte_offset, byte_length)` 索引、时光倒流审计、跨引擎原生引用 `native_ref` 与 `synced_up_to_node_id` 节点锚点、单活 Run 状态与 Token/费用统计、排队与转向输入队列 | [03 未读与通知](../product/03-unread-dnd-and-notifications.md)<br>[05 四类会话与上下文](../product/05-sessions-composer-and-context.md) |
 | **4. 审批与交互收件箱 (1)** | `inbox_items` | `inb_` | 工具风险审批（`cmd / browser_write / computer_foreground`，带 `args_hash` 防篡改）、工作项提问联动（`choice`，支持关联 `work_item_id`/`comment_id` 与无预设开放提问）、浏览器接力（`browser_handoff`）、记忆候选（`memory_candidate`）以及 `00005_connector_audit_logs.sql` 扩展的 `SOUL.md` 人设变更审批（`soul_edit`） | [07 三层权限与审批](../product/07-permissions-and-inline-approvals.md)<br>[11 两层记忆](../product/11-layered-memory-and-tidying.md) |
@@ -89,6 +89,10 @@ sequenceDiagram
      - `idx_connector_audit_logs_connector (connector_id, created_at DESC, id DESC) WHERE connector_id IS NOT NULL`：按连接器实例定向检索。
 2. **重建 `inbox_items` 约束以支持 `soul_edit`**：
    - 将 `ck_inbox_items_kind` 扩展为 `('cmd', 'choice', 'fail', 'memory_candidate', 'browser_handoff', 'browser_write', 'computer_foreground', 'soul_edit')`，保留 `idx_inbox_state_created` 与 `idx_inbox_session_call` 索引。
+
+### 3.2 迁移 `00006` 明细（移除 `bots` 工具配置列）
+
+- 通过 `ALTER TABLE bots DROP COLUMN` 移除 `bots` 表中不再使用的工具配置 JSON 列（全库表数量保持 **44 张** 不变），所有 Bot 统一拥有完整内置工具集，由三层权限模式与项目/连接器授权控制边界；回滚块对称恢复该列默认值。
 
 ---
 
@@ -119,7 +123,7 @@ Ello 将高危并发不变量直接下沉为 SQLite 内核级部分唯一索引�
 
 ### 5.1 新增或演进表结构的标准 4 步
 
-1. **编写双向递增迁移脚本**：在 `server/biz/dal/migrations/` 下新建递增序号文件（如 `00006_<feature>.sql`），同时提供 `-- +goose Up` 与 `-- +goose Down` 语句块，**严禁篡改已合入主干的历史编号 `.sql` 文件**；
+1. **编写双向递增迁移脚本**：在 `server/biz/dal/migrations/` 下新建递增序号文件（如 `00007_<feature>.sql`），同时提供 `-- +goose Up` 与 `-- +goose Down` 语句块，**严禁篡改已合入主干的历史编号 `.sql` 文件**；
 2. **同步手工模型并重新生成强类型查询器**：先在手工维护的 `server/biz/dal/model/*.go` 中新增或更新对应结构体并注册至 `model.AllModels()`，再运行 `bash server/script/gen_dal.sh`（调用 `server/cmd/gen` 读取 `model.AllModels()`，仅自动生成 `server/biz/dal/query/` 下的 `*.gen.go` 与 `gen.go`，不会自动生成 `biz/dal/model/*.go`），**严禁手改 `server/biz/dal/query/*.gen.go` 生成物**；
 3. **验证迁移往返与外键完整性**：运行 `cd server && CGO_ENABLED=0 go test -race -count=1 ./biz/dal/...`，自动覆盖 `MigrateUp -> VerifyForeignKeys -> MigrateDown -> MigrateUp` 全周期测试；
 4. **所有查询强制透传 `ctx`**：业务层调用生成查询器时一律书写 `tx.WorkItem.WithContext(ctx)...` 或 `db.ReaderQuery.Session.WithContext(ctx)...`，确保请求取消与超时能立即中断底层 SQLite 操作。

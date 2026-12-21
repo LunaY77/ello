@@ -56,6 +56,18 @@ func (g *unixPGIDGuard) Attach(pid int) error {
 	}
 	pgid, err := syscall.Getpgid(pid)
 	if err != nil {
+		if errors.Is(err, syscall.ESRCH) {
+			// On macOS/XNU, getpgid returns ESRCH once a fast child enters zombie
+			// state before Wait() reaps it. If ConfigureCmd placed it in PGID==pid
+			// and any descendant in that process group is still alive, continue
+			// tracking that PGID; otherwise report ErrProcessExited so callers can
+			// distinguish clean instant exit from real attach failures.
+			if !isProtectedPGID(pid) && anyPGIDAlive([]int{pid}) {
+				g.pgids[pid] = struct{}{}
+				return nil
+			}
+			return fmt.Errorf("%w: resolve pgid for pid %d: %w", ErrProcessExited, pid, err)
+		}
 		return fmt.Errorf("resolve pgid for pid %d: %w", pid, err)
 	}
 	if isProtectedPGID(pgid) {

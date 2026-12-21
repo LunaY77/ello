@@ -9,7 +9,7 @@
 - **Swarm 任务编排（`ello swarm`）**：面向总控拆解并行子任务（`spawn` / DAG 依赖）、独占工作树租约（`worktree_leases`）、超时改派防旧结果覆盖（`active_dispatch_id` Fencing）、机器命令验收（`VerificationReceipt`）与独立第三方复审（`review`）。
 
 **功能范围**：
-- **本次覆盖**：6 类邮箱消息与防回声循环机制（`status` 与 `--wake=false` 静默落库零幽灵委派会话、调度器已注入会话的邮件与任务回执自动标 `consumed` 零收件箱重复滞留）、隔离委派会话路由与左侧栏 `← <sourceBot>` 展示、同会话 `80ms` 合批 `[mail:batch count=N]` 唤醒与前端多封拆条解包、对话流 `N updates` 统一活动流（`session.activity` `mail`/`swarm` 域）、`ello mail ask --wait` `180s` 并发槽释放（`ReleaseLLMSlot`）与目标阻塞诊断、Swarm 任务/派发双层状态机、默认拦截 `tools_config.terminal == false`（`422 SWARM_TARGET_TERMINAL_DISABLED`，纯只读问答需显式 `--allow-no-terminal`）、统一前缀的 `worktree_leases` 互斥锁、DAG 下游就绪自动派发与 Coordinator 完工自动唤醒、结构化验收回执与独立复审、以及 `ItemDetailView` 内的轻量状态投影与点击跳会话。
+- **本次覆盖**：6 类邮箱消息与防回声循环机制（`status` 与 `--wake=false` 静默落库零幽灵委派会话、调度器已注入会话的邮件与任务回执自动标 `consumed` 零收件箱重复滞留）、隔离委派会话路由与左侧栏 `← <sourceBot>` 展示、同会话 `80ms` 合批 `[mail:batch count=N]` 唤醒与前端多封拆条解包、对话流 `N updates` 统一活动流（`session.activity` `mail`/`swarm` 域）、`ello mail ask --wait` `180s` 并发槽释放（`ReleaseLLMSlot`）与目标阻塞诊断、Swarm 任务/派发双层状态机、服务重启孤儿 `running` 任务自动收敛与 `active_run_status` 对齐、`awaiting_verification` 独立评审态立即唤醒协调者与 `active_receipt_id`/`verification_policy` 透出、`ello swarm cancel` 真实终止运行/排队 Run、`VerificationPolicy` 工作区前置校验与 `expected_outputs` 产物门禁、统一前缀的 `worktree_leases` 互斥锁、DAG 下游就绪自动派发与 Coordinator 完工自动唤醒、结构化验收回执与独立复审、以及 `ItemDetailView` 内的轻量状态投影与点击跳会话。
 - **明确不做**：独立的节点连线拓扑大画布或专门的 Swarm 管理大页面、已删除的多 Bot 自由群聊室、状态汇报自动唤醒对方导致的客套死循环、以及允许执行者绕过验收门禁或自行审核本人产出。
 
 ---
@@ -188,8 +188,8 @@ erDiagram
 1. **单调派发令牌防覆盖（Dispatch Fencing）**：`swarm_tasks.active_dispatch_id` 是该任务当前唯一有效的写入凭证。任何 `submit`、`review`、`complete` 请求携带的 `dispatch_id` 若不等于当前 `active_dispatch_id` 或派发状态已非 `running`（例如已被 `reassign` 置为 `stale`），服务端必须立即拒绝，杜绝超时旧 Worker 醒来冲掉新 Worker 成果。
 2. **工作树独占租约一致性**：`persistSpawnedTask` 事务内与 `WorktreeBridge.AcquireLease` 统一采用 `dispatch:<dispatch_id>` 作为 `holder_key`（会话级直持采用 `session:<session_id>`），部分唯一索引 `WHERE mode = 'exclusive'` 从数据库层保证同一工作树同一时刻最多只有 1 个独占写者；自动新建子工作树强制启用 `CreateBranch: true`，任务进入任意终态或发生 `reassign` 时原子释放旧租约。
 3. **自动只读共享与反向关单保护**：`swarm spawn --work-item <id>` 对非该工作项负责人的目标 Worker 自动授予 `work_item_shares(access_level='read')`（若已有 `write` 权限则保留不降级）；当工作项名下仍存在未完成或未通过 `verification_policy` 的关联 Swarm 任务时，拒绝将该工作项流转为 `done`。
-4. **干净环境校验与禁止自审**：验收命令不经 Shell 解释器直接执行，强制剥离宿主凭据环境变量并要求 Git 工作区无未提交脏改动（默认超时 `300s`）；启用独立复审策略时，`reviewer_bot_id` 严禁等于该任务的执行者 `assigned_bot_id` 或发起者 `origin_bot_id`。
-5. **目标 Bot 终端能力预检不变量**：`ello swarm spawn` 默认拒绝把任务派发给 `tools_config.terminal == false` 的目标 Bot（直接返回 **`422 SWARM_TARGET_TERMINAL_DISABLED`**），防止无命令执行权限的 Bot 接单后无法跑测试或调 `ello` CLI；纯只读问答或文本总结场景必须显式传入 `--allow-no-terminal`（写入 `spec.allow_no_terminal = true`）方才放行。
+4. **干净环境校验、`expected_outputs` 与禁止自审**：带确定性校验/产物要求的 `--verification-policy` 在未绑定有效工作区时于 `Spawn` 阶段立即返回 `422`；验收命令不经 Shell 解释器直接执行（拒绝 `&&`/`|` 等 Shell 操作符），强制剥离宿主凭据环境变量，支持 `expected_outputs` 相对路径产物存在性与非空校验（严格防路径穿越），回执记录执行 `cwd` 与分离的 `stdout_tail`/`stderr_tail` 并收敛 `failure_summary` 长度（`<= 1000` 字符）；未知 JSON 字段返回 `422` 并列出全部合法字段名；启用独立复审策略时，确定性门禁通过进入 `awaiting_verification` 立即向协调者发送含 `vrc_*`、上一轮 `changes_requested` 意见与可执行 `ello swarm review` 命令的唤醒邮件，且 `reviewer_bot_id` 严禁等于该任务的执行者 `assigned_bot_id` 或发起者 `origin_bot_id`。
+5. **孤儿运行收敛与真实取消不变量**：服务重启（`RunScheduler.RecoverOnStartup` 之后）与状态对账时，若 `running` 任务既无活跃 Run 也无排队中 `run_queue_items`，自动收敛为 `failed` 并附 `ello swarm reassign` 恢复指引；任务处于终态或 `awaiting_verification` 时清空 `active_run_status`（排队中准确返回 `"queued"`）；`ello swarm cancel` 仅限协调者/同 Swarm 祖先协调者调用，经 `RunCancelPort` 真实终止运行中或排队中 Run 并原子置任务与派发为 `cancelled`。
 6. **阻塞透视凭据脱敏**：`mail ask` 与 `swarm status` 返回的 `pending_approvals` 摘要（单目标上限 `20` 条、单条上限 `240` 字符）必须先经过 `SecretRedactor` 清洗并折叠多行空白，严禁跨 Bot 泄露命令行中的密钥或令牌原文。
 
 ---
@@ -205,11 +205,12 @@ erDiagram
   - `POST /internal/v1/mail/reply`：仅允许原收件 Bot/会话对 `awaits_answer=1` 的消息回信。
 - **Swarm 编排接口**：
   - `POST /internal/v1/swarm/spawn`：支持单任务与批量任务数组（`items[]` <= 100），完整接收 `work_item_id`、`worktree_id`、`worktree_mode`（`new_child` / `existing_shared_readonly` / `existing_exclusive`）、`depends_on_task_ids`、`verification_policy`、`max_attempts` 与 `dispatch_run`。
-  - `POST /internal/v1/swarm/status`：返回任务清单、统计计数及每个活跃任务的实时运行态与阻塞审批诊断（`--status` 过滤自动对齐对外状态枚举，查询 `pending` 含内部 `ready`，查询 `running` 含 `awaiting_verification`）。
-  - `POST /internal/v1/swarm/reassign`：原子作废旧派发、迁移工作树租约并唤醒新执行者。
-  - `POST /internal/v1/swarm/submit`：校验 `<= 4 KiB` 结构化交接单并执行干净工作区校验命令生成 `vrc_*` 回执。
+  - `POST /internal/v1/swarm/status`：返回任务清单、统计计数及每个活跃任务的实时运行态与阻塞审批诊断（统一对外透出 `awaiting_verification` 独立状态、`active_receipt_id` 与水合后的 `verification_policy`；终态与 `awaiting_verification` 清空 `active_run_status`，排队中返回 `"queued"`）。
+  - `POST /internal/v1/swarm/reassign`：原子作废旧派发、迁移工作树租约并唤醒新执行者（支持恢复孤儿收敛或熔断后的 `failed` 任务）。
+  - `POST /internal/v1/swarm/submit`：校验 `<= 4 KiB` 结构化交接单并执行干净工作区校验命令与 `expected_outputs` 门禁生成 `vrc_*` 回执（记录 `cwd`、`stdout_tail`/`stderr_tail`；进入 `awaiting_verification` 立即唤醒协调者；无 `verification_policy` 时校验通过直接完结）。
   - `POST /internal/v1/swarm/review`：第三方审阅 Bot 提交 `approved` 或 `changes_requested`（触发自动返工或超限熔断）。
   - `POST /internal/v1/swarm/complete`：完结无校验门禁任务或上报 `blocked` / `failed`，终态自动投递完工通知并调用 `SubmitMessage` 唤醒空闲 Coordinator。
+  - `POST /internal/v1/swarm/cancel`：协调者取消非终态任务，真实终止运行中或排队中的 Worker Run、释放工作树租约并原子置为 `cancelled`（Worker 或跨 Swarm 调用返 `403`，终态返 `409`）。
 
 ### 5.2 Public Control Plane（供桌面端 / Web UI 调用）
 
@@ -241,24 +242,24 @@ ello mail reply --to-msg bmsg_01JFD... --body '由部分唯一索引 idx_worktre
 ello mail inbox [--consume] [--limit 50] [--json|--text]
 
 # 3. 派发带工作项绑定、新建隔离工作树、DAG 前置依赖与机器验收门禁的 Swarm 任务
-# （目标 Bot 若禁用 terminal 默认返 422 SWARM_TARGET_TERMINAL_DISABLED；纯只读问答显式加 --allow-no-terminal）
+# （command 为直接 argv 无 Shell 操作符；带校验/产物策略必须绑定有效工作区否则返 422）
 ello swarm spawn \
   --to developer \
   --title '实现 StageReadyBanner 全局 SSE 广播' \
   --work-item witem_01JFD... \
   --worktree-mode new_child \
   --depends-on stask_01JFC... \
-  --verification-policy '{"command":"go test -race ./biz/service/workspacert/...","require_clean_git":true,"require_independent_review":true}' \
+  --verification-policy '{"command":"go test -race ./biz/service/workspacert/...","expected_outputs":["report.md"],"require_clean_git":true,"require_independent_review":true}' \
   --max-attempts 3 \
-  [--allow-no-terminal] \
   --json
 
-# 4. 巡检任务进展与阻塞点、超时改派、提交结构化交接单与独立复审
-ello swarm status [--swarm-id swarm_...] [--status running] [--json|--text]
+# 4. 巡检任务进展与阻塞点、改派、提交结构化交接单、独立复审、完结与取消
+ello swarm status [--swarm-id swarm_...] [--status running|awaiting_verification] [--json|--text]
 ello swarm reassign --task stask_01JFD... --to developer --reason '原会话长时间等待外部响应' --json
 ello swarm submit --task stask_01JFD... --handoff-file ./handoff.json --json
 ello swarm review --task stask_01JFD... --receipt vrc_01JFD... --verdict approved --notes '单测与竞态检查通过' --json
 ello swarm complete --task stask_01JFD... --status completed --summary '已完成交付' --json
+ello swarm cancel --task stask_01JFD... --reason '需求变更取消当前任务' --json
 ```
 
 ---

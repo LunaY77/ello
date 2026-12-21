@@ -51,6 +51,18 @@ type InternalSwarmReviewResponse struct {
 	Data swarm.VerificationOutcome `json:"data"`
 }
 
+// InternalSwarmCancelResponse is the response envelope for POST /internal/v1/swarm/cancel.
+type InternalSwarmCancelResponse struct {
+	OK           bool                `json:"ok"`
+	TaskID       string              `json:"task_id"`
+	DispatchID   *string             `json:"dispatch_id,omitempty"`
+	Status       swarm.TaskStatus    `json:"status"`
+	RunCancelled bool                `json:"run_cancelled"`
+	Reason       *string             `json:"reason,omitempty"`
+	Task         swarm.TaskView      `json:"task"`
+	Dispatch     *swarm.DispatchView `json:"dispatch,omitempty"`
+}
+
 // InternalMailSendResponse is the response envelope for POST /internal/v1/mail/send.
 type InternalMailSendResponse struct {
 	OK                  bool                   `json:"ok"`

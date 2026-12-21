@@ -978,63 +978,75 @@ func TestMailboxDeliveryServerDrainingNoRetryStorm(t *testing.T) {
 		},
 	}
 
-	// Use a 500ms coalescing window with an explicit goroutine readiness barrier
-	// so all 4 concurrent Reply SQLite writes reliably land inside one batch even
-	// under slow shared CI VMs with -race enabled.
-	mailSvc, err := mailbox.NewMailboxService(
-		db,
-		mailbox.WithMailboxScheduler(sched),
-		mailbox.WithMailboxCoalesceWindow(500*time.Millisecond),
-	)
+	// Seed initial questions before entering synctest so SQLite's WriterDB
+	// single connection is already warm outside the bubble.
+	seedMailSvc, err := mailbox.NewMailboxService(db, mailbox.WithMailboxCoalesceWindow(0))
 	if err != nil {
-		t.Fatalf("NewMailboxService: %v", err)
+		t.Fatalf("seed NewMailboxService: %v", err)
 	}
-	defer mailSvc.Close()
-
 	swarmID := "swm_drain_storm_4"
 	qIDs := make([]string, len(workers))
 	for i, w := range workers {
-		q, sErr := mailSvc.Send(ctx, mailbox.MailSendInput{
+		q, sErr := seedMailSvc.Send(ctx, mailbox.MailSendInput{
 			FromSessionID: coord.SessionID, FromBotID: coord.BotID, To: w.SessionID,
 			SwarmID: &swarmID, Kind: mailbox.BotMessageKindQuestion,
 			Body: fmt.Sprintf("drain-q-%d", i+1), WakeTarget: false,
 		})
 		if sErr != nil {
+			seedMailSvc.Close()
 			t.Fatalf("send q%d: %v", i+1, sErr)
 		}
 		qIDs[i] = q.Message.ID
 	}
+	seedMailSvc.Close()
 
-	startGate := make(chan struct{})
-	var readyWG sync.WaitGroup
-	var wg sync.WaitGroup
-	results := make([]*mailbox.MailSendResult, len(workers))
-	errs := make([]error, len(workers))
-	for i, w := range workers {
-		readyWG.Add(1)
-		wg.Add(1)
-		go func(idx int, worker seededActor, qID string) {
-			defer wg.Done()
-			readyWG.Done()
-			<-startGate
-			results[idx], errs[idx] = mailSvc.Reply(ctx, mailbox.MailReplyInput{
-				ReplyToMsgID: qID, FromSessionID: worker.SessionID, FromBotID: worker.BotID,
-				Body: fmt.Sprintf("drain-reply-%d", idx+1), ExpectedSwarmID: &swarmID,
-			})
-		}(i, w, qIDs[i])
-	}
-	readyWG.Wait()
-	close(startGate)
-	wg.Wait()
+	// Run concurrent draining replies inside a Go 1.25 synctest bubble so the
+	// virtual coalesce clock only advances once all 4 goroutines finish their
+	// serialized SQLite WriteTx commits and are durably blocked on the shared
+	// leader cycle — eliminating slow-transaction timer splits on Windows -race
+	// without real wall-clock sleeps.
+	synctest.Test(t, func(t *testing.T) {
+		mailSvc, mErr := mailbox.NewMailboxService(
+			db,
+			mailbox.WithMailboxScheduler(sched),
+			mailbox.WithMailboxCoalesceWindow(500*time.Millisecond),
+		)
+		if mErr != nil {
+			t.Fatalf("NewMailboxService: %v", mErr)
+		}
+		defer mailSvc.Close()
 
-	for i, rErr := range errs {
-		if rErr != nil {
-			t.Fatalf("worker %d Reply error: %v", i+1, rErr)
+		startGate := make(chan struct{})
+		var readyWG sync.WaitGroup
+		var wg sync.WaitGroup
+		results := make([]*mailbox.MailSendResult, len(workers))
+		errs := make([]error, len(workers))
+		for i, w := range workers {
+			readyWG.Add(1)
+			wg.Add(1)
+			go func(idx int, worker seededActor, qID string) {
+				defer wg.Done()
+				readyWG.Done()
+				<-startGate
+				results[idx], errs[idx] = mailSvc.Reply(ctx, mailbox.MailReplyInput{
+					ReplyToMsgID: qID, FromSessionID: worker.SessionID, FromBotID: worker.BotID,
+					Body: fmt.Sprintf("drain-reply-%d", idx+1), ExpectedSwarmID: &swarmID,
+				})
+			}(i, w, qIDs[i])
 		}
-		if results[i] == nil || results[i].DeliveryDisposition == nil || *results[i].DeliveryDisposition != "cold_deferred_draining" {
-			t.Fatalf("worker %d expected cold_deferred_draining, got %+v", i+1, results[i])
+		readyWG.Wait()
+		close(startGate)
+		wg.Wait()
+
+		for i, rErr := range errs {
+			if rErr != nil {
+				t.Fatalf("worker %d Reply error: %v", i+1, rErr)
+			}
+			if results[i] == nil || results[i].DeliveryDisposition == nil || *results[i].DeliveryDisposition != "cold_deferred_draining" {
+				t.Fatalf("worker %d expected cold_deferred_draining, got %+v", i+1, results[i])
+			}
 		}
-	}
+	})
 
 	submitMu.Lock()
 	gotCalls := submitCalls

@@ -206,13 +206,13 @@ erDiagram
 
 - **工作台铺场、终端生命周期与清场**：
   - `POST /internal/v1/workbench/stage`：请求 `{ cmd: string, url?: string, wait_port?: int, wait_http?: string, wait_pattern?: string, timeout_seconds?: float, lease?: "acceptance" | "session" | "run" | "manual", no_open?: bool, item_id?: string, split?: "right" | "current", reuse_origin?: bool, focus?: bool, title?: string, summary?: string, cwd?: string }`（省略 `url` 时由 `wait_port` 或 `wait_http` 自动推导；`lease` 缺省为 `"acceptance"`；返回真实托管的 `browser_tab_id` 与同源复用标记 `reused`，传 `no_open=true` 时仅登记后台服务与标签句柄而不强制前台弹出 UI）。
-  - `POST /internal/v1/workbench/terminal/run`：启动受管 PTY 并下发 `terminal_id`（支持 `wait_exit`、`tail_lines` 返回 `exited`、`exit_code` 与 `tail_output`；`lease` 缺省为 `"run"`，`reuse` 默认 `false`）。
+  - `POST /internal/v1/workbench/terminal/run`：启动受管 PTY 并下发 `terminal_id`（支持 `wait_exit`、`tail_lines` 返回 `exited`、`exit_code`、`command_ok`（`exit_code == 0`，独立于顶层 RPC `ok: true`）、`tail_output` 与 `ack_status`（无 UI 订阅者或无头态为 `headless_ready`，桌面 UI 已应用布局为 `layout_applied`）；`lease` 缺省为 `"run"`，`reuse` 默认 `false`）。
   - `GET /internal/v1/workbench/terminal/read`：按 `terminal_id` 与 `lines` 读取活跃或刚退出终端的实时状态与尾部输出（`alive`、`exit_code`、`output`、`truncated`）。
-  - `POST /internal/v1/workbench/terminal/wait`：阻塞等待目标终端满足输出正则（`wait_pattern`）、本地端口（`wait_port`）、HTTP 探活（`wait_http`）或进程退出（`wait_exit`），返回 `matched`、`alive`、`exited`、`exit_code` 与尾部输出。
+  - `POST /internal/v1/workbench/terminal/wait`：阻塞等待目标终端满足输出正则（`wait_pattern`）、本地端口（`wait_port`）、HTTP 探活（`wait_http`）或进程退出（`wait_exit`），返回 `matched`、`alive`、`exited`、`exit_code`、`command_ok` 与尾部输出。
   - `POST /internal/v1/workbench/terminal/kill`：立即终止目标终端进程组并原子释放关联租约与端口（返回 `killed`、`released_lease_ids`、`released_ports`）。
   - `POST /internal/v1/workbench/file/open`：打开工作区文件（支持 `line` 与 `mode: "preview" | "source" | "diff"`）。
   - `POST /internal/v1/workbench/browser/open`：在分屏打开受管预览地址或工作树本地 `.html`（同步返回托管 `browser_tab_id` 与 `reused`）。
-  - `GET /internal/v1/workbench/list`（查询时同步对账并自动回收已自然退出进程的僵尸租约）与 `POST /internal/v1/workbench/cleanup`（按 `lease_id` 或 `all_owned=true` 终止进程并下发前端关标签事件）。
+  - `GET /internal/v1/workbench/list`（查询时同步对账并自动回收已自然退出进程的僵尸租约；默认隐藏已退出终端并在 `exited_hidden_count` 汇报隐藏数，传 `include_exited=true` / `--all` 显示全量终端）与 `POST /internal/v1/workbench/cleanup`（按 `lease_id` 或 `all_owned=true` 终止进程、清理已退出终端记录返回 `report.pruned_exited_terminals` 并下发前端关标签事件）。
 - **项目枚举与隔离工作树管理**：
   - `GET /internal/v1/projects`、`GET /internal/v1/worktree`、`POST /internal/v1/worktree/create`（默认 `create_branch=true` 并写入一致的 `holder_key` 租约前缀）、`POST /internal/v1/worktree/handover`、`POST /internal/v1/worktree/release`；未绑定具体项目的会话调用 `ello worktree list` 时自动经 `GET /internal/v1/projects` 枚举关联项目并汇总其工作树。
 
@@ -261,12 +261,12 @@ ello space terminal kill --terminal-id '<tid>' [--json]
 # 3. 直接在右分屏打开指定文件的 Diff 审阅视图或定位到具体行号
 ello space file open 'server/biz/service/workspacert/workbench/service.go' --mode diff --split right --json
 
-# 4. 查看当前活跃铺场租约（自动回收已退出进程租约）或一键回收清场
-ello space list --json
+# 4. 查看当前活跃铺场租约（默认隐藏已退出终端并汇报 exited_hidden_count，--all 展示全部）或一键回收清场（含 report.pruned_exited_terminals）
+ello space list [--all] --json
 ello space cleanup --lease-id <lease_id> --json
 ello space cleanup --all-owned --json
 
-# 5. 查看工作树（未绑定项目会话亦自动枚举关联项目）、创建隔离 Worktree、移交归属与释放
+# 5. 查看工作树（未绑定项目会话亦自动枚举关联项目）、创建隔离 Worktree、移交归属与释放（不传 --delete 仅释放租约并保留目录与分支）
 ello worktree list [--project <project_id>] --json
 ello worktree create --branch 'feat/space-lease' --base-branch 'dev' --lease-mode exclusive --json
 ello worktree handover <worktree_id> --to <bot_name_or_id> --instruction '请继续完成前端联调' --json

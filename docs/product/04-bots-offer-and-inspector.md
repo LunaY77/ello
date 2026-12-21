@@ -24,7 +24,7 @@
 1. **一屏新建流程（`NewBotDialog`，上图）**：
    - 从左栏 `+ → 新建 Bot`、首页就绪卡、`⌘K` 面板或提案卡「编辑…」唤起；顶部可选快速模板（空白 / 代码开发 / 每日简报 / 深度调研 / 质量巡检，自动生成不冲突默认名）与可选所属单层文件夹。
    - **身份与指令区**：选择预设矢量图标/配色或上传头像图片（经服务端静态资源落盘返回轻量 URI，严禁将数兆 Base64 塞入数据库字段）、填写唯一名称（`1..64` 字符，前后端统一上限）与一句话职责 `role`、编写初始 `SOUL.md`（若文本已含一级标题则原样写入，不重复拼接双行 `# Name`）。
-   - **三行紧凑属性表**：第 1 行选执行引擎、默认模型与支持的快速模式；第 2 行选思考强度（`low | medium | high | xhigh | max`）与默认权限档位；第 3 行多选关联项目、开启内置工具集（`web / browser / terminal / computer_use` 四项对齐）与外部连接器。按下 `⌘↵` 创建后立即初始化专属目录与 `Home` 主会话并跳入该 Bot 空间。
+   - **三行紧凑属性表**：第 1 行选执行引擎、默认模型与支持的快速模式；第 2 行选思考强度（`low | medium | high | xhigh | max`）与默认权限档位；第 3 行多选关联项目与外部连接器授权（所有 Bot 均完整开放内置工具能力，能力边界由权限档位与项目/连接器授权统一收敛）。按下 `⌘↵` 创建后立即初始化专属目录与 `Home` 主会话并跳入该 Bot 空间。
 2. **单一暂停态（`paused`）与重置主会话**：
    - 在左栏右键、右栏顶栏 `⋯` 或右栏设置页切换「暂停 Bot」：统一更新 `bots.paused`，立即挂起该 Bot 名下所有定时/事件工作流与工作项/邮箱自动唤醒，主对话顶部挂载单行暂停横幅（附一键「恢复」按钮），同时保留人类手动发消息对话能力。
    - 点击「开启全新主会话」：空闲态直接将旧 `Home` 归档并创建已初始化日志的新 `Home` 会话；若存在运行中回合或未决提问/审批，弹出二次确认框（零 `@` 前缀，默认聚焦「取消」），确认强停后真实终止运行子进程组、清空排队队列、归档附属 `btw` 线程，并将关联的 `needs_you` 工作项作废提问后退回 `in_progress`。
@@ -38,7 +38,7 @@
 ![对话流内联 Bot 创建提案卡与右侧固定四切页检查器（主页 | 会话 | 记忆 | 设置）](./assets/p04-bot-offer-and-inspector.png)
 
 1. **内联建 Bot 提案卡（`BotCreateOfferCard`，上图主区）**：
-   - Agent 调用 `ello bot create --offer` 后，在当前对话流原位插入 `pending` 态提案卡：完整摊开头像、提议名称、职责、引擎/模型、思考强度、权限档位、绑定项目、四项工具开关、**显式列出的待授权外部连接器芯片（`connector_ids`，绝不隐藏静默授权）**及可展开预览的 `SOUL.md`。
+   - Agent 调用 `ello bot create --offer` 后，在当前对话流原位插入 `pending` 态提案卡：完整摊开头像、提议名称、职责、引擎/模型、思考强度、权限档位、绑定项目、**显式列出的待授权外部连接器芯片（`connector_ids`，绝不隐藏静默授权）**及可展开预览的 `SOUL.md`。
    - **三种人类拍板动作**：
      - **一键「创建」**（无重名时）：调用服务端原子接口一次完成建 Bot + 绑项目 + 授连接器 + 写 `created` 终态，卡片原地收拢为单行回执并附「打开会话 ↗」（后续若该 Bot 被删则自然回退为中性「已删除」文字）；若发起会话此时已空闲，服务端自动唤醒发起方 Agent 继续后续编排。
      - **「编辑…」或重名冲突时的「重命名并创建…」**：携带提案全套预设打开 `NewBotDialog`（底部注明提议来源 Bot），重名时自动选中名称输入框，提交后原提案卡同步流转为 `created` 且不强行切走当前对话。
@@ -48,7 +48,7 @@
      1. **`主页`**：展示头像（含 `Needs you` 暖琥珀点或 `running` 蓝点）、纯名、实时状态副标题、以及按状态分组的工作项清单与关联自动化。
      2. **`会话`**：提供搜索框、`+ 新建`、置顶 `Home` 主会话以及按 `parent_session_id / forked_from_session_id` 组织的 0–4 级封顶缩进子会话树（单击在主区打开，`⌘Click` 在右分屏并排打开）。
      3. **`记忆`**：顶部展示待确认的 `memory_candidate` 建议条；下方分 `SOUL.md`（支持阅读/编辑、`⌘S` 强 ETag 乐观锁保存、一键打开 `PromptContextTab` 完整提示词透视）与 `MEMORY.md`（展示只读自动索引正文、查看/新建/编辑单篇 `memory/<topic>.md`、手动触发会话扫描整理与一键快照撤回）。
-     4. **`设置`**：面包屑支持 `Esc` / `⌘[` 逐级退回；每次开关或选项变更以最新 `revision` 串行即时保存（防连续快切触发 `409`）；支持修改头像、名称、**职责 `role`**、引擎/模型、默认权限、**多项目多选钻取页（不会因单选下拉误删其余已绑项目）**、四项工具开关（含 `computer_use`）与连接器授权；未接入后台调度的每晚自动整理与定时巡检开关不在现网界面露出。
+     4. **`设置`**：面包屑支持 `Esc` / `⌘[` 逐级退回；每次开关或选项变更以最新 `revision` 串行即时保存（防连续快切触发 `409`）；支持修改头像、名称、**职责 `role`**、引擎/模型、默认权限、**多项目多选钻取页（不会因单选下拉误删其余已绑项目）**与连接器授权；未接入后台调度的每晚自动整理与定时巡检开关不在现网界面露出。
 
 ---
 
@@ -131,7 +131,6 @@ erDiagram
         string default_model "默认模型 ID"
         string default_effort "low | medium | high | xhigh | max"
         string default_permission_mode "inherit | ask | accept_edits | smart_auto | full_access"
-        json tools_config_json "web, browser, terminal, computer_use"
         string soul_revision "SOUL.md 强 ETag 摘要"
         string folder_id FK "所属文件夹 ID"
         int revision "乐观锁版本号"
@@ -172,7 +171,7 @@ erDiagram
 ### 5.1 Public Control Plane 接口
 
 - **Bot 生命周期与状态控制**：
-  - `GET /v1/bots` / `POST /v1/bots` / `GET /v1/bots/:bot_id` / `PATCH /v1/bots/:bot_id`（支持更新 `name`、`role`、`avatar_ref`、引擎模型、权限、工具集与文件夹，校验 `expected_revision`）。
+  - `GET /v1/bots` / `POST /v1/bots` / `GET /v1/bots/:bot_id` / `PATCH /v1/bots/:bot_id`（支持更新 `name`、`role`、`avatar_ref`、引擎模型、权限与文件夹，校验 `expected_revision`）。
   - `POST /v1/bots/:bot_id/pause` / `POST /v1/bots/:bot_id/resume`：切换单一 `paused` 状态。
   - `POST /v1/bots/:bot_id/home-session/reset`：携带可选 `Idempotency-Key` 头与 `{ force_stop?: boolean, expected_revision?: number }`，轮换全新 `Home` 主会话并返回 `{ session: SessionResponse, archived_session_id: string }`。
   - `DELETE /v1/bots/:bot_id`：查询参数 `mode=hard`、`reassign_to_bot_id=<bot_id>` 或 `allow_orphan_archive=true`、`expected_revision=<rev>`。
@@ -198,7 +197,6 @@ ello bot create --offer \
   --effort high \
   --perm accept_edits \
   --project ello-core \
-  --tool web --tool browser --tool terminal \
   --connector conn_feishu_main \
   --soul '你是团队的专职安全巡检工程师...'
 

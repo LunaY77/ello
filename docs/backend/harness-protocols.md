@@ -55,7 +55,7 @@ Ello 支持同一工作台内的不同 Bot（乃至同一会话的不同轮次�
 
 ### 3.2 `claude`（`server/biz/service/harness/claude/`）
 
-- **标准启动参数**：`claude -p --verbose --input-format stream-json --output-format stream-json --include-partial-messages --replay-user-messages --forward-subagent-text`（按 `ToolsPolicy` 动态追加 `--no-chrome` 与 `--disallowedTools WebSearch WebFetch Bash PowerShell`）；
+- **标准启动参数**：`claude -p --verbose --input-format stream-json --output-format stream-json --include-partial-messages --replay-user-messages --forward-subagent-text`（权限档位经 `--permission-mode` 与宿主审批通道统一控制，不再维护按 Bot 的工具开关裁切）；
 - **双向流式协议**：通过 `stdin` 写入 `stream-json` 用户消息帧（及运行期实时 `LiveSteer` 转向帧）；后台解析 `stdout` NDJSON 流中的部分消息增量、工具事件与 `control_request`（严格校验 JSON 对象防 `null` 走私），经权限判定或人类收件箱决议后，向 `stdin` 回写匹配的 `control_response` 帧继续执行。
 
 ### 3.3 `codex`（`server/biz/service/harness/codex/`）

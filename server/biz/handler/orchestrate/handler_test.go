@@ -796,3 +796,57 @@ func TestInternalSwarmStatusAndMailAskExposeRedactedApprovalSummary(t *testing.T
 		t.Fatalf("mail ask summary %q != swarm status summary %q", askSummary, swarmSummary)
 	}
 }
+
+func TestInternalSwarmCancelAndUnknownFieldDiagnostics(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	leadHdr := ut.Header{Key: "X-Test-Run-Token", Value: "lead-run"}
+	devHdr := ut.Header{Key: "X-Test-Run-Token", Value: "dev-run"}
+
+	// 1. Unknown VerificationPolicy field returns 422 listing legal fields + usage_hint.
+	badSpawn := doJSON(env.engine, http.MethodPost, "/internal/v1/swarm/spawn",
+		`{"to":"dev","title":"Bad policy","verification_policy":{"cmd":"go test ./..."},"dispatch_run":false}`, leadHdr)
+	if badSpawn.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("unknown verification_policy field = %d, want 422: %s", badSpawn.Code, badSpawn.Body.String())
+	}
+	for _, want := range []string{"expected_outputs", "require_independent_review", "usage_hint"} {
+		if !strings.Contains(badSpawn.Body.String(), want) {
+			t.Fatalf("422 verification_policy body missing %q: %s", want, badSpawn.Body.String())
+		}
+	}
+
+	// 2. Spawn a task, verify worker cancel -> 403, coordinator cancel -> 200, duplicate cancel -> 409, missing task_id -> 422.
+	spawnRec := doJSON(env.engine, http.MethodPost, "/internal/v1/swarm/spawn",
+		`{"to":"dev","title":"Cancel via HTTP","dispatch_run":false}`, leadHdr)
+	if spawnRec.Code != http.StatusOK {
+		t.Fatalf("spawn = %d body=%s", spawnRec.Code, spawnRec.Body.String())
+	}
+	var spResp InternalSwarmSpawnResponse
+	if err := json.Unmarshal(spawnRec.Body.Bytes(), &spResp); err != nil || spResp.Task == nil || spResp.Dispatch == nil {
+		t.Fatalf("decode spawn response: err=%v body=%s", err, spawnRec.Body.String())
+	}
+
+	if rec := doJSON(env.engine, http.MethodPost, "/internal/v1/swarm/cancel", `{"reason":"missing id"}`, leadHdr); rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("cancel without task_id = %d, want 422: %s", rec.Code, rec.Body.String())
+	}
+	if rec := doJSON(env.engine, http.MethodPost, "/internal/v1/swarm/cancel", `{"task_id":"`+spResp.Task.ID+`"}`, devHdr); rec.Code != http.StatusForbidden {
+		t.Fatalf("worker cancel = %d, want 403: %s", rec.Code, rec.Body.String())
+	}
+
+	cancelRec := doJSON(env.engine, http.MethodPost, "/internal/v1/swarm/cancel",
+		`{"task_id":"`+spResp.Task.ID+`","reason":"No longer needed"}`, leadHdr)
+	if cancelRec.Code != http.StatusOK {
+		t.Fatalf("coordinator cancel = %d, want 200: %s", cancelRec.Code, cancelRec.Body.String())
+	}
+	var cancelResp InternalSwarmCancelResponse
+	if err := json.Unmarshal(cancelRec.Body.Bytes(), &cancelResp); err != nil {
+		t.Fatalf("decode cancel response: %v", err)
+	}
+	if !cancelResp.OK || cancelResp.Status != "cancelled" || cancelResp.TaskID != spResp.Task.ID || cancelResp.DispatchID == nil || *cancelResp.DispatchID != spResp.Dispatch.ID {
+		t.Fatalf("unexpected cancel response: %+v", cancelResp)
+	}
+
+	if dupRec := doJSON(env.engine, http.MethodPost, "/internal/v1/swarm/cancel", `{"task_id":"`+spResp.Task.ID+`"}`, leadHdr); dupRec.Code != http.StatusConflict {
+		t.Fatalf("duplicate cancel = %d, want 409: %s", dupRec.Code, dupRec.Body.String())
+	}
+}

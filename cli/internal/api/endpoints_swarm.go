@@ -69,6 +69,14 @@ type SwarmCompleteRequest struct {
 	SwarmID    string          `json:"swarm_id,omitempty"`
 }
 
+// SwarmCancelRequest cancels a non-terminal Swarm task and stops its active or
+// queued worker run via POST /internal/v1/swarm/cancel.
+type SwarmCancelRequest struct {
+	TaskID  string `json:"task_id"`
+	Reason  string `json:"reason,omitempty"`
+	SwarmID string `json:"swarm_id,omitempty"`
+}
+
 // MailSendRequest sends a persistent mailbox message via POST /internal/v1/mail/send.
 type MailSendRequest struct {
 	To         string          `json:"to"`
@@ -136,6 +144,11 @@ func (c *Client) SwarmReview(ctx context.Context, req *SwarmReviewRequest) (map[
 // SwarmComplete calls POST /internal/v1/swarm/complete.
 func (c *Client) SwarmComplete(ctx context.Context, req *SwarmCompleteRequest) (map[string]any, error) {
 	return c.postMap(ctx, "SwarmComplete", "/internal/v1/swarm/complete", req)
+}
+
+// SwarmCancel calls POST /internal/v1/swarm/cancel.
+func (c *Client) SwarmCancel(ctx context.Context, req *SwarmCancelRequest) (map[string]any, error) {
+	return c.postMap(ctx, "SwarmCancel", "/internal/v1/swarm/cancel", req)
 }
 
 // MailSend calls POST /internal/v1/mail/send.

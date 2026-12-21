@@ -76,14 +76,21 @@ const (
 	VerdictChangesRequested VerificationVerdict = "changes_requested"
 )
 
-// Swarm orchestration safety limits.
+// Swarm orchestration safety limits and canonical recovery diagnostics.
 const (
 	NestedWorkerMaxDepth          = 4
 	MaxHandoffPayloadBytes        = 4096
 	MaxReceiptStdoutBytes         = 8192
+	MaxFailureSummaryRunes        = 1000
 	DefaultVerifierTimeoutSeconds = 300
 	DefaultMaxAttempts            = 3
 	MaxTaskAttempts               = 10
+
+	// OrphanTaskFailureSummary is recorded on running Swarm tasks whose
+	// underlying worker run terminated unexpectedly (for example, across a
+	// server restart or process exit) so coordinators can immediately identify
+	// and reassign the stranded task.
+	OrphanTaskFailureSummary = "Worker run terminated unexpectedly (server restart or process exit); use 'ello swarm reassign' to resume."
 )
 
 var terminalSwarmTaskStatuses = map[TaskStatus]struct{}{
@@ -152,16 +159,14 @@ func isLegalSwarmTaskTransition(from, to TaskStatus) bool {
 	return permitted
 }
 
-// projectPublicSwarmTaskStatus collapses internal scheduling states (ready and
-// awaiting_verification) into the public API projection (pending and running)
-// so both task lists and Status().CountsByStatus report one consistent view.
+// projectPublicSwarmTaskStatus collapses the internal scheduling ready state
+// into pending while preserving awaiting_verification as a first-class status
+// across swarm status, task listings, verification outcomes, and review checks.
 func projectPublicSwarmTaskStatus(raw string) TaskStatus {
 	st := TaskStatus(raw)
 	switch st {
 	case SwarmTaskReady:
 		return SwarmTaskPending
-	case SwarmTaskAwaitingVerification:
-		return SwarmTaskRunning
 	default:
 		return st
 	}
@@ -196,6 +201,8 @@ type TaskView struct {
 	PendingApprovals     []PendingApprovalSummary `json:"pending_approvals,omitempty"`
 	ActiveRunStatus      *string                  `json:"active_run_status,omitempty"`
 	LastProgressAt       *string                  `json:"last_progress_at,omitempty"`
+	ActiveReceiptID      *string                  `json:"active_receipt_id,omitempty"`
+	VerificationPolicy   *VerificationPolicy      `json:"verification_policy,omitempty"`
 }
 
 // DispatchView is the read-only projection of a swarm_dispatches record.
@@ -221,8 +228,10 @@ type VerificationReceiptView struct {
 	DispatchID    string               `json:"dispatch_id"`
 	HeadSHA       string               `json:"head_sha"`
 	Command       string               `json:"command"`
+	Cwd           string               `json:"cwd,omitempty"`
 	ExitCode      int64                `json:"exit_code"`
 	StdoutTail    string               `json:"stdout_tail"`
+	StderrTail    string               `json:"stderr_tail,omitempty"`
 	ReviewerBotID *string              `json:"reviewer_bot_id,omitempty"`
 	ReviewVerdict *VerificationVerdict `json:"review_verdict,omitempty"`
 	ReviewNotes   *string              `json:"review_notes,omitempty"`
@@ -252,14 +261,15 @@ type HandoffPayload struct {
 	DetailSessionRef      *string              `json:"detail_session_ref,omitempty"`
 }
 
-// VerificationPolicy configures deterministic verification and optional
-// independent review for a Swarm task.
+// VerificationPolicy configures deterministic verification, expected output
+// artifacts, and optional independent review for a Swarm task.
 type VerificationPolicy struct {
-	Command                  *string `json:"command,omitempty"`
-	TimeoutSeconds           int     `json:"timeout_seconds"`
-	RequireCleanGit          bool    `json:"require_clean_git"`
-	RequireIndependentReview bool    `json:"require_independent_review"`
-	ReviewerBotID            *string `json:"reviewer_bot_id,omitempty"`
+	Command                  *string  `json:"command,omitempty"`
+	TimeoutSeconds           int      `json:"timeout_seconds"`
+	RequireCleanGit          bool     `json:"require_clean_git"`
+	RequireIndependentReview bool     `json:"require_independent_review"`
+	ReviewerBotID            *string  `json:"reviewer_bot_id,omitempty"`
+	ExpectedOutputs          []string `json:"expected_outputs,omitempty"`
 }
 
 // SpawnSpec defines a single Swarm task assignment.
@@ -393,6 +403,28 @@ type ReviewTaskInput struct {
 	ExpectedSwarmID *string
 }
 
+// CancelTaskInput captures parameters for coordinator-initiated cancellation of
+// a pending, running, blocked, or awaiting_verification Swarm task.
+type CancelTaskInput struct {
+	TaskID          string
+	CallerSessionID string
+	CallerBotID     string
+	ExpectedSwarmID *string
+	Reason          *string
+}
+
+// CancelTaskResult reports the atomic cancellation outcome and whether an
+// underlying active or queued worker run was stopped.
+type CancelTaskResult struct {
+	TaskID       string        `json:"task_id"`
+	DispatchID   *string       `json:"dispatch_id,omitempty"`
+	Status       TaskStatus    `json:"status"`
+	RunCancelled bool          `json:"run_cancelled"`
+	Reason       *string       `json:"reason,omitempty"`
+	Task         TaskView      `json:"task"`
+	Dispatch     *DispatchView `json:"dispatch,omitempty"`
+}
+
 // VerificationOutcome is the structured result returned by Submit and Review.
 type VerificationOutcome struct {
 	Task            TaskView                 `json:"task"`
@@ -466,7 +498,11 @@ type taskHydrationMaps struct {
 	botNames              map[string]string
 	worktreeBranches      map[string]string
 	dispatchProgressNotes map[string]string
+	activeReceiptIDs      map[string]string
+	dispatchRunStatus     map[string]string
+	queuedDispatchIDs     map[string]bool
 	activeRunStatus       map[string]string
+	queuedSessionIDs      map[string]bool
 	pendingApprovalCounts map[string]int
 	pendingApprovals      map[string][]PendingApprovalSummary
 	sessionLastActivity   map[string]string
@@ -503,21 +539,46 @@ func (m taskHydrationMaps) resolve(row *model.SwarmTask) (originBotID, originNam
 func (m taskHydrationMaps) resolveRuntime(row *model.SwarmTask) taskRuntimeDiagnostics {
 	var diag taskRuntimeDiagnostics
 	lastTS := row.UpdatedAt
+	rawStatus := TaskStatus(row.Status)
+	isTerminal := isTerminalSwarmTaskStatus(rawStatus)
+	suppressActiveRun := isTerminal || rawStatus == SwarmTaskAwaitingVerification
+
+	if !suppressActiveRun {
+		if row.ActiveDispatchID != nil && *row.ActiveDispatchID != "" {
+			dispID := *row.ActiveDispatchID
+			if st, ok := m.dispatchRunStatus[dispID]; ok && st != "" {
+				stCopy := st
+				diag.activeRunStatus = &stCopy
+			} else if m.queuedDispatchIDs[dispID] {
+				q := "queued"
+				diag.activeRunStatus = &q
+			}
+		}
+		if diag.activeRunStatus == nil && row.AssignedSessionID != nil && *row.AssignedSessionID != "" {
+			sid := *row.AssignedSessionID
+			if st, ok := m.activeRunStatus[sid]; ok && st != "" {
+				stCopy := st
+				diag.activeRunStatus = &stCopy
+			} else if m.queuedSessionIDs[sid] {
+				q := "queued"
+				diag.activeRunStatus = &q
+			}
+		}
+	}
+
 	if row.AssignedSessionID != nil && *row.AssignedSessionID != "" {
 		sid := *row.AssignedSessionID
-		if st, ok := m.activeRunStatus[sid]; ok && st != "" {
-			stCopy := st
-			diag.activeRunStatus = &stCopy
-		}
-		if cnt := m.pendingApprovalCounts[sid]; cnt > 0 {
-			diag.pendingApprovalCount = cnt
-			diag.pendingApprovals = m.pendingApprovals[sid]
+		if !isTerminal {
+			if cnt := m.pendingApprovalCounts[sid]; cnt > 0 {
+				diag.pendingApprovalCount = cnt
+				diag.pendingApprovals = m.pendingApprovals[sid]
+			}
 		}
 		if sessTS := m.sessionLastActivity[sid]; sessTS > lastTS {
 			lastTS = sessTS
 		}
 	}
-	diag.waitingForUser = diag.pendingApprovalCount > 0 || (diag.activeRunStatus != nil && *diag.activeRunStatus == "waiting_for_user")
+	diag.waitingForUser = !isTerminal && (diag.pendingApprovalCount > 0 || (diag.activeRunStatus != nil && *diag.activeRunStatus == "waiting_for_user"))
 	if lastTS != "" {
 		tsCopy := lastTS
 		diag.lastProgressAt = &tsCopy
@@ -528,7 +589,7 @@ func (m taskHydrationMaps) resolveRuntime(row *model.SwarmTask) taskRuntimeDiagn
 func rowToSwarmTaskView(
 	row *model.SwarmTask,
 	redactor ports.SecretRedactor,
-	originBotID, originName, assignedName, wtBranch, dispatchProgress *string,
+	originBotID, originName, assignedName, wtBranch, dispatchProgress, activeReceiptID *string,
 	runtimeDiag taskRuntimeDiagnostics,
 ) TaskView {
 	spec := ports.RedactJSONObject(ports.ParseStoredJSONObject(row.SpecJSON), redactor)
@@ -540,6 +601,16 @@ func rowToSwarmTaskView(
 	resolvedOrigin := originBotID
 	if resolvedOrigin == nil {
 		resolvedOrigin = row.OriginBotID
+	}
+	var parsedPolicy *VerificationPolicy
+	if row.VerificationPolicyJSON != nil && strings.TrimSpace(*row.VerificationPolicyJSON) != "" {
+		if pol, _, pErr := ParseVerificationPolicy(json.RawMessage(*row.VerificationPolicyJSON)); pErr == nil && pol != nil {
+			if redactor != nil && pol.Command != nil {
+				redactedCmd := redactor.RedactText(*pol.Command)
+				pol.Command = &redactedCmd
+			}
+			parsedPolicy = pol
+		}
 	}
 	return TaskView{
 		ID:                   row.ID,
@@ -566,6 +637,8 @@ func rowToSwarmTaskView(
 		PendingApprovals:     runtimeDiag.pendingApprovals,
 		ActiveRunStatus:      runtimeDiag.activeRunStatus,
 		LastProgressAt:       runtimeDiag.lastProgressAt,
+		ActiveReceiptID:      activeReceiptID,
+		VerificationPolicy:   parsedPolicy,
 	}
 }
 
@@ -580,11 +653,15 @@ func resolveTaskProgressSummary(dispatchProgress *string, redactedResult json.Ra
 	}
 	if len(redactedResult) > 0 {
 		var body struct {
-			Summary string `json:"summary"`
+			Summary        string `json:"summary"`
+			FailureSummary string `json:"failure_summary"`
+			Reason         string `json:"reason"`
 		}
 		if json.Unmarshal(redactedResult, &body) == nil {
-			if trimmed := strings.TrimSpace(body.Summary); trimmed != "" {
-				return &trimmed
+			for _, cand := range []string{body.Summary, body.FailureSummary, body.Reason} {
+				if trimmed := strings.TrimSpace(cand); trimmed != "" {
+					return &trimmed
+				}
 			}
 		}
 	}
@@ -623,7 +700,7 @@ func rowToSwarmDispatchView(row *model.SwarmDispatch, redactor ports.SecretRedac
 	}
 }
 
-func rowToVerificationReceiptView(row *model.VerificationReceipt) VerificationReceiptView {
+func rowToVerificationReceiptView(row *model.VerificationReceipt, cwd, stderrTail string) VerificationReceiptView {
 	var verdict *VerificationVerdict
 	if row.ReviewVerdict != nil {
 		v := VerificationVerdict(*row.ReviewVerdict)
@@ -635,8 +712,10 @@ func rowToVerificationReceiptView(row *model.VerificationReceipt) VerificationRe
 		DispatchID:    row.DispatchID,
 		HeadSHA:       row.HeadSHA,
 		Command:       row.Command,
+		Cwd:           strings.TrimSpace(cwd),
 		ExitCode:      row.ExitCode,
 		StdoutTail:    row.StdoutTail,
+		StderrTail:    stderrTail,
 		ReviewerBotID: row.ReviewerBotID,
 		ReviewVerdict: verdict,
 		ReviewNotes:   row.ReviewNotes,
