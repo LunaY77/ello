@@ -23,8 +23,6 @@ import (
 // MinCodexVersion is the recommended minimum Codex CLI version.
 const MinCodexVersion = "0.20.0"
 
-const codexTerminalDisabledReason = "Terminal execution is disabled for this bot (tools_config.terminal=false)."
-
 // DefaultCodexCommands lists canonical Codex slash commands.
 var DefaultCodexCommands = []core.SlashCommandSpec{
 	{Name: "/compact", Description: "Compact active Codex thread context", Source: "provider"},
@@ -77,26 +75,6 @@ func ApprovalPolicy(mode permission.Mode) (approvalPolicy, sandbox string) {
 		return "never", "danger-full-access"
 	default:
 		return "on-request", "workspace-write"
-	}
-}
-
-// effectiveThreadPolicy tightens Codex's thread sandbox and approval policy
-// whenever ToolsPolicy.Terminal is false so Codex cannot silently execute
-// shell commands even under ModeSmartAuto or ModeFullAccess.
-func effectiveThreadPolicy(mode permission.Mode, tp core.ToolsPolicy) (approvalPolicy, sandbox string) {
-	approvalPolicy, sandbox = ApprovalPolicy(mode)
-	if !tp.Terminal {
-		return "untrusted", "read-only"
-	}
-	return approvalPolicy, sandbox
-}
-
-func isCodexCommandApprovalMethod(method string) bool {
-	switch method {
-	case "item/commandExecution/requestApproval", "execCommandApproval":
-		return true
-	default:
-		return false
 	}
 }
 
@@ -303,26 +281,6 @@ func (h *codexHandle) decideApprovalRPC(ctx context.Context, method string, rawP
 	itemID, _ := core.ExtractStrictJSONString(meta.ItemID)
 	callID, _ := core.ExtractStrictJSONString(meta.CallID)
 	reqID := core.FirstNonEmpty(itemID, callID, method)
-
-	// Enforce Bot ToolsPolicy.Terminal == false strictly at the RPC boundary
-	// before consulting permission.Engine so FullAccess/SmartAuto cannot bypass it.
-	if !h.req.ToolsPolicy.Terminal && isCodexCommandApprovalMethod(method) {
-		r := core.DefaultRedactor(h.redactor)
-		core.EmitEvent(h.req, sse.EventApprovalRequested, core.ApprovalRequestedEventPayload{
-			RequestID: reqID,
-			ToolName:  toolName,
-			Arguments: core.NormalizeJSONObjectRaw(core.RedactRawJSON(r, normParams)),
-		})
-		core.EmitEvent(h.req, sse.EventApprovalResolved, core.ApprovalResolvedEventPayload{
-			RequestID: reqID,
-			Approved:  false,
-			Reason:    codexTerminalDisabledReason,
-		})
-		return codexApprovalDecisionResult{
-			Decision: "decline",
-			Reason:   codexTerminalDisabledReason,
-		}
-	}
 
 	decision := core.DecideApprovalWithEvents(
 		ctx,

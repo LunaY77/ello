@@ -281,26 +281,6 @@ type RunnerCapabilities struct {
 	NativeCompact       bool
 }
 
-// RunToolsPolicy carries bot-level tool enablement toggles forwarded from
-// RunScheduler through SessionRunnerBridge into concrete harness runners.
-type RunToolsPolicy struct {
-	Web         bool `json:"web"`
-	Browser     bool `json:"browser"`
-	Terminal    bool `json:"terminal"`
-	ComputerUse bool `json:"computer_use"`
-}
-
-// DefaultRunToolsPolicy returns the canonical bot tools defaults aligned with
-// bot.DefaultToolsConfig().
-func DefaultRunToolsPolicy() RunToolsPolicy {
-	return RunToolsPolicy{
-		Web:         true,
-		Browser:     false,
-		Terminal:    true,
-		ComputerUse: false,
-	}
-}
-
 // RunExecRequest provides all context required by RunnerPort to execute a single run.
 type RunExecRequest struct {
 	RunID                   string
@@ -323,7 +303,6 @@ type RunExecRequest struct {
 	CWD                     string
 	BoundaryRoots           []string
 	AllowFullAccess         bool
-	ToolsPolicy             *RunToolsPolicy
 	Inputs                  []RunInputItem
 	HandoffMarkdown         string
 	EventBus                *sse.EventBus
@@ -621,7 +600,6 @@ func (s *RunScheduler) buildRunExecRequest(
 	if eff.FallbackModel != nil {
 		fallbackModel = *eff.FallbackModel
 	}
-	toolsPolicy := parseBotToolsPolicy(botRow)
 	allowedSkills := parseBotAllowedSkills(botRow)
 
 	var (
@@ -700,13 +678,7 @@ func (s *RunScheduler) buildRunExecRequest(
 			WorktreeBranch:  wtBranch,
 			WorktreePath:    wtPath,
 			PermissionMode:  eff.PermissionMode,
-			Tools: sessionprompt.ToolsPolicy{
-				Web:         toolsPolicy.Web,
-				Browser:     toolsPolicy.Browser,
-				Terminal:    toolsPolicy.Terminal,
-				ComputerUse: toolsPolicy.ComputerUse,
-			},
-			FirstRun: s.isFirstRun(ctx, sessRow, active.runID),
+			FirstRun:        s.isFirstRun(ctx, sessRow, active.runID),
 		})
 		if err != nil {
 			s.logger.WarnContext(ctx, "failed to assemble host system prompt for run",
@@ -759,7 +731,6 @@ func (s *RunScheduler) buildRunExecRequest(
 		CWD:                     cwd,
 		BoundaryRoots:           boundaryRoots,
 		AllowFullAccess:         eff.PermissionMode == "full_access",
-		ToolsPolicy:             &toolsPolicy,
 		HandoffMarkdown:         resolvedHandoff,
 		Inputs:                  inputs,
 		EventBus:                s.bus,
@@ -1115,21 +1086,6 @@ func ensureUnboundBotWorkspace(elloHome, botID string) string {
 		return ""
 	}
 	return filepath.Join(filepath.Clean(trimmedHome), "bots", safeID, "workspace")
-}
-
-// ParseBotToolsPolicy decodes a Bot's tools_config_json onto the canonical
-// default RunToolsPolicy.
-func ParseBotToolsPolicy(botRow *model.Bot) RunToolsPolicy {
-	policy := DefaultRunToolsPolicy()
-	if botRow == nil || strings.TrimSpace(botRow.ToolsConfigJSON) == "" {
-		return policy
-	}
-	_ = json.Unmarshal([]byte(botRow.ToolsConfigJSON), &policy)
-	return policy
-}
-
-func parseBotToolsPolicy(botRow *model.Bot) RunToolsPolicy {
-	return ParseBotToolsPolicy(botRow)
 }
 
 func (s *RunScheduler) finalizeActiveRun(ctx context.Context, active *activeRunState) {

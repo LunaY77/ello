@@ -97,7 +97,6 @@ func seedBot(t *testing.T, db *dal.DBPair, botID, name, harness string, archived
 			DefaultPermissionMode: "inherit",
 			ComputerTarget:        "local",
 			WhoCanAsk:             "owner_only",
-			ToolsConfigJSON:       "{}",
 			AllowedSkillsJSON:     "[]",
 			PatrolConfigJSON:      "{}",
 			MemTidyConfigJSON:     "{}",

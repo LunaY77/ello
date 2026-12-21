@@ -42,6 +42,7 @@ describe('item-detail-helpers (pure domain logic)', () => {
       ],
       recommended: 'opt_1',
       state: 'open',
+      multi_select: false,
     };
     const baseComment: WorkItemComment = {
       id: 'wicmt_ask_1',
@@ -106,6 +107,7 @@ describe('item-detail-helpers (pure domain logic)', () => {
       question: '请输入自定义发布标签',
       options: [],
       state: 'open',
+      multi_select: false,
     });
     expect(fallbackTarget?.commentId).toBe('wicmt_live_open');
     expect(fallbackTarget?.ask.options).toEqual([]);
@@ -157,6 +159,7 @@ describe('item-detail-helpers (pure domain logic)', () => {
         question: `问题 ${id}`,
         options: [],
         state,
+        multi_select: false,
       },
       created_at: '2026-12-20T00:00:00.000Z',
     });

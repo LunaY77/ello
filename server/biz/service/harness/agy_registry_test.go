@@ -667,7 +667,6 @@ func TestAgyACPPoolPerSessionApprovalIsolation(t *testing.T) {
 		RunID:          "run_perm_A",
 		SessionID:      "sess_perm_A",
 		PermissionMode: permission.ModeAsk,
-		ToolsPolicy:    core.ToolsPolicy{Terminal: true},
 		Inputs:         []scheduler.RunInputItem{{Text: "ASK_PERM:A"}},
 		Boundary:       core.ExecutionBoundary{CWD: cwd},
 		EventSink:      sinkA,
@@ -680,7 +679,6 @@ func TestAgyACPPoolPerSessionApprovalIsolation(t *testing.T) {
 		RunID:          "run_perm_B",
 		SessionID:      "sess_perm_B",
 		PermissionMode: permission.ModeFullAccess,
-		ToolsPolicy:    core.ToolsPolicy{Terminal: true},
 		Inputs:         []scheduler.RunInputItem{{Text: "ASK_PERM:B"}},
 		Boundary:       core.ExecutionBoundary{CWD: cwd},
 		EventSink:      sinkB,
@@ -1153,7 +1151,7 @@ func TestNativeProbeAdapterUnwiredAndSessionRunnerBridgeForwarding(t *testing.T)
 		t.Fatalf("NativeProbeAdapter must align PromptSuggestions=false with NativeAdapter")
 	}
 
-	// 2. SessionRunnerBridge forwards ToolsPolicy, SystemPrompt, FallbackModel, BoundaryRoots, AllowFullAccess.
+	// 2. SessionRunnerBridge forwards SystemPrompt, FallbackModel, BoundaryRoots, AllowFullAccess.
 	capRunner := &captureRunRequestRunner{}
 	reg := harness.NewRegistry(harness.RegistryOptions{Native: capRunner})
 	defer func() { _ = reg.Close() }()
@@ -1170,12 +1168,6 @@ func TestNativeProbeAdapterUnwiredAndSessionRunnerBridgeForwarding(t *testing.T)
 		CWD:             "/workspace/repo",
 		BoundaryRoots:   []string{"/workspace/repo", "/workspace/shared"},
 		AllowFullAccess: true,
-		ToolsPolicy: &scheduler.RunToolsPolicy{
-			Web:         false,
-			Browser:     false,
-			Terminal:    true,
-			ComputerUse: true,
-		},
 	})
 	if err != nil {
 		t.Fatalf("StartRun: %v", err)
@@ -1187,9 +1179,6 @@ func TestNativeProbeAdapterUnwiredAndSessionRunnerBridgeForwarding(t *testing.T)
 	capRunner.mu.Unlock()
 	if got.FallbackModel != "kimi-k3" || got.SystemPrompt != "Be concise." {
 		t.Fatalf("expected FallbackModel and SystemPrompt forwarded, got %+v", got)
-	}
-	if got.ToolsPolicy.Web || got.ToolsPolicy.Browser || !got.ToolsPolicy.Terminal || !got.ToolsPolicy.ComputerUse {
-		t.Fatalf("expected ToolsPolicy forwarded faithfully, got %+v", got.ToolsPolicy)
 	}
 	if !got.Boundary.AllowFullAccess || len(got.Boundary.Roots) != 2 {
 		t.Fatalf("expected Boundary roots and AllowFullAccess forwarded, got %+v", got.Boundary)
@@ -1417,7 +1406,6 @@ func TestAgyApprovalDynamicOptionIDAndPhasedItemIndex(t *testing.T) {
 		RunID:          "run_opt_allow",
 		SessionID:      "sess_opt_allow",
 		PermissionMode: permission.ModeFullAccess,
-		ToolsPolicy:    core.ToolsPolicy{Terminal: true},
 		Inputs:         []scheduler.RunInputItem{{Text: "approve"}},
 		Boundary:       core.ExecutionBoundary{CWD: cwd},
 		EventSink:      sinkApprove,

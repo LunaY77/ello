@@ -265,13 +265,6 @@ func (a *Adapter) buildToolRegistry(
 			return nil, err
 		}
 	}
-	if !req.ToolsPolicy.Web {
-		reg.Unregister("web_search")
-	}
-	if !req.ToolsPolicy.Terminal {
-		reg.Unregister("bash")
-		reg.Unregister("bash_output")
-	}
 	return reg, nil
 }
 
@@ -1616,19 +1609,17 @@ func (r *nativeSubagentRunner) buildChildRegistry(allowed []string) (*tool.Regis
 		return nil, err
 	}
 	fsState := tool.NewFileState()
+	shells := builtin.NewShellManager(builtin.WithShellExtraEnv(r.req.Boundary.Env, r.req.Boundary.ExtraPass))
 	candidates := []tool.Tool{
 		builtin.NewReadTool(r.workDir, fsState),
 		builtin.NewGlobTool(r.workDir),
 		builtin.NewGrepTool(r.workDir),
-	}
-	if r.req.ToolsPolicy.Terminal {
-		shells := builtin.NewShellManager(builtin.WithShellExtraEnv(r.req.Boundary.Env, r.req.Boundary.ExtraPass))
-		candidates = append(candidates, builtin.NewBashTool(
+		builtin.NewBashTool(
 			r.workDir,
 			shells,
 			r.redactor,
 			builtin.WithBashExtraEnv(r.req.Boundary.Env, r.req.Boundary.ExtraPass),
-		))
+		),
 	}
 	for _, t := range candidates {
 		if len(allowed) == 0 || slices.Contains(allowed, t.Name()) {

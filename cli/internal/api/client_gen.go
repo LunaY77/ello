@@ -166,13 +166,15 @@ type AppSettingsView struct {
 
 // AskUserRequest is an IDL-generated DTO for the Ello CLI.
 type AskUserRequest struct {
-	Question       string   `json:"question,omitempty"`
-	Options        []string `json:"options,omitempty"`
-	Recommended    string   `json:"recommended,omitempty"`
-	Note           string   `json:"note,omitempty"`
-	Wait           bool     `json:"wait,omitempty"`
-	TimeoutSeconds float64  `json:"timeout_seconds,omitempty"`
-	ItemId         string   `json:"item_id,omitempty"`
+	Question        string   `json:"question,omitempty"`
+	Options         []string `json:"options,omitempty"`
+	Recommended     string   `json:"recommended,omitempty"`
+	Note            string   `json:"note,omitempty"`
+	Wait            bool     `json:"wait,omitempty"`
+	TimeoutSeconds  float64  `json:"timeout_seconds,omitempty"`
+	ItemId          string   `json:"item_id,omitempty"`
+	MultiSelect     bool     `json:"multi_select,omitempty"`
+	CancelOnTimeout bool     `json:"cancel_on_timeout,omitempty"`
 }
 
 // AskUserResponse is an IDL-generated DTO for the Ello CLI.
@@ -319,7 +321,6 @@ type BotDetailView struct {
 	DefaultPermissionMode string               `json:"default_permission_mode,omitempty"`
 	ComputerTarget        string               `json:"computer_target,omitempty"`
 	WhoCanAsk             string               `json:"who_can_ask,omitempty"`
-	ToolsConfig           *BotToolsConfig      `json:"tools_config,omitempty"`
 	AllowedSkills         []string             `json:"allowed_skills,omitempty"`
 	PatrolConfig          *BotPatrolConfig     `json:"patrol_config,omitempty"`
 	MemTidyConfig         *BotMemoryTidyConfig `json:"mem_tidy_config,omitempty"`
@@ -422,26 +423,17 @@ type BotNotifyPrefs struct {
 
 // BotOfferProposalOverride is an IDL-generated DTO for the Ello CLI.
 type BotOfferProposalOverride struct {
-	Name                  string                       `json:"name,omitempty"`
-	Role                  string                       `json:"role,omitempty"`
-	AvatarRef             string                       `json:"avatar_ref,omitempty"`
-	InitialSoul           string                       `json:"initial_soul,omitempty"`
-	DefaultHarnessId      string                       `json:"default_harness_id,omitempty"`
-	DefaultModel          string                       `json:"default_model,omitempty"`
-	DefaultEffort         string                       `json:"default_effort,omitempty"`
-	DefaultFast           bool                         `json:"default_fast,omitempty"`
-	DefaultPermissionMode string                       `json:"default_permission_mode,omitempty"`
-	ProjectIds            []string                     `json:"project_ids,omitempty"`
-	ToolsConfig           *BotOfferToolsConfigOverride `json:"tools_config,omitempty"`
-	ConnectorIds          []string                     `json:"connector_ids,omitempty"`
-}
-
-// BotOfferToolsConfigOverride is an IDL-generated DTO for the Ello CLI.
-type BotOfferToolsConfigOverride struct {
-	Web         bool `json:"web,omitempty"`
-	Browser     bool `json:"browser,omitempty"`
-	Terminal    bool `json:"terminal,omitempty"`
-	ComputerUse bool `json:"computer_use,omitempty"`
+	Name                  string   `json:"name,omitempty"`
+	Role                  string   `json:"role,omitempty"`
+	AvatarRef             string   `json:"avatar_ref,omitempty"`
+	InitialSoul           string   `json:"initial_soul,omitempty"`
+	DefaultHarnessId      string   `json:"default_harness_id,omitempty"`
+	DefaultModel          string   `json:"default_model,omitempty"`
+	DefaultEffort         string   `json:"default_effort,omitempty"`
+	DefaultFast           bool     `json:"default_fast,omitempty"`
+	DefaultPermissionMode string   `json:"default_permission_mode,omitempty"`
+	ProjectIds            []string `json:"project_ids,omitempty"`
+	ConnectorIds          []string `json:"connector_ids,omitempty"`
 }
 
 // BotPage is an IDL-generated DTO for the Ello CLI.
@@ -491,14 +483,6 @@ type BotSummary struct {
 	UpdatedAt string `json:"updated_at,omitempty"`
 }
 
-// BotToolsConfig is an IDL-generated DTO for the Ello CLI.
-type BotToolsConfig struct {
-	Web         bool `json:"web,omitempty"`
-	Browser     bool `json:"browser,omitempty"`
-	Terminal    bool `json:"terminal,omitempty"`
-	ComputerUse bool `json:"computer_use,omitempty"`
-}
-
 // BotView is an IDL-generated DTO for the Ello CLI.
 type BotView struct {
 	Id                    string               `json:"id,omitempty"`
@@ -519,7 +503,6 @@ type BotView struct {
 	DefaultPermissionMode string               `json:"default_permission_mode,omitempty"`
 	ComputerTarget        string               `json:"computer_target,omitempty"`
 	WhoCanAsk             string               `json:"who_can_ask,omitempty"`
-	ToolsConfig           *BotToolsConfig      `json:"tools_config,omitempty"`
 	AllowedSkills         []string             `json:"allowed_skills,omitempty"`
 	PatrolConfig          *BotPatrolConfig     `json:"patrol_config,omitempty"`
 	MemTidyConfig         *BotMemoryTidyConfig `json:"mem_tidy_config,omitempty"`
@@ -1011,7 +994,6 @@ type CreateBotRequest struct {
 	DefaultPermissionMode string               `json:"default_permission_mode,omitempty"`
 	ComputerTarget        string               `json:"computer_target,omitempty"`
 	WhoCanAsk             string               `json:"who_can_ask,omitempty"`
-	ToolsConfig           *BotToolsConfig      `json:"tools_config,omitempty"`
 	AllowedSkills         []string             `json:"allowed_skills,omitempty"`
 	PatrolConfig          *BotPatrolConfig     `json:"patrol_config,omitempty"`
 	MemTidyConfig         *BotMemoryTidyConfig `json:"mem_tidy_config,omitempty"`
@@ -2218,18 +2200,17 @@ type InternalAskItemView struct {
 
 // InternalBotCreateOfferProposal is an IDL-generated DTO for the Ello CLI.
 type InternalBotCreateOfferProposal struct {
-	Name                  string                       `json:"name,omitempty"`
-	Role                  string                       `json:"role,omitempty"`
-	AvatarRef             string                       `json:"avatar_ref,omitempty"`
-	InitialSoul           string                       `json:"initial_soul,omitempty"`
-	DefaultHarnessId      string                       `json:"default_harness_id,omitempty"`
-	DefaultModel          string                       `json:"default_model,omitempty"`
-	DefaultEffort         string                       `json:"default_effort,omitempty"`
-	DefaultFast           bool                         `json:"default_fast,omitempty"`
-	DefaultPermissionMode string                       `json:"default_permission_mode,omitempty"`
-	ProjectIds            []string                     `json:"project_ids,omitempty"`
-	ToolsConfig           *InternalBotOfferToolsConfig `json:"tools_config,omitempty"`
-	ConnectorIds          []string                     `json:"connector_ids,omitempty"`
+	Name                  string   `json:"name,omitempty"`
+	Role                  string   `json:"role,omitempty"`
+	AvatarRef             string   `json:"avatar_ref,omitempty"`
+	InitialSoul           string   `json:"initial_soul,omitempty"`
+	DefaultHarnessId      string   `json:"default_harness_id,omitempty"`
+	DefaultModel          string   `json:"default_model,omitempty"`
+	DefaultEffort         string   `json:"default_effort,omitempty"`
+	DefaultFast           bool     `json:"default_fast,omitempty"`
+	DefaultPermissionMode string   `json:"default_permission_mode,omitempty"`
+	ProjectIds            []string `json:"project_ids,omitempty"`
+	ConnectorIds          []string `json:"connector_ids,omitempty"`
 }
 
 // InternalBotMessageView is an IDL-generated DTO for the Ello CLI.
@@ -2255,18 +2236,17 @@ type InternalBotMessageView struct {
 
 // InternalBotOfferRequest is an IDL-generated DTO for the Ello CLI.
 type InternalBotOfferRequest struct {
-	Name                  string                       `json:"name,omitempty"`
-	Role                  string                       `json:"role,omitempty"`
-	AvatarRef             string                       `json:"avatar_ref,omitempty"`
-	InitialSoul           string                       `json:"initial_soul,omitempty"`
-	DefaultHarnessId      string                       `json:"default_harness_id,omitempty"`
-	DefaultModel          string                       `json:"default_model,omitempty"`
-	DefaultEffort         string                       `json:"default_effort,omitempty"`
-	DefaultFast           bool                         `json:"default_fast,omitempty"`
-	DefaultPermissionMode string                       `json:"default_permission_mode,omitempty"`
-	ProjectIds            []string                     `json:"project_ids,omitempty"`
-	ToolsConfig           *InternalBotOfferToolsConfig `json:"tools_config,omitempty"`
-	ConnectorIds          []string                     `json:"connector_ids,omitempty"`
+	Name                  string   `json:"name,omitempty"`
+	Role                  string   `json:"role,omitempty"`
+	AvatarRef             string   `json:"avatar_ref,omitempty"`
+	InitialSoul           string   `json:"initial_soul,omitempty"`
+	DefaultHarnessId      string   `json:"default_harness_id,omitempty"`
+	DefaultModel          string   `json:"default_model,omitempty"`
+	DefaultEffort         string   `json:"default_effort,omitempty"`
+	DefaultFast           bool     `json:"default_fast,omitempty"`
+	DefaultPermissionMode string   `json:"default_permission_mode,omitempty"`
+	ProjectIds            []string `json:"project_ids,omitempty"`
+	ConnectorIds          []string `json:"connector_ids,omitempty"`
 }
 
 // InternalBotOfferResponse is an IDL-generated DTO for the Ello CLI.
@@ -2296,13 +2276,6 @@ type InternalBotOfferStatusResponse struct {
 	OfferedAt       string                          `json:"offered_at,omitempty"`
 	ResolvedAt      string                          `json:"resolved_at,omitempty"`
 	RawStatus       string                          `json:"raw_status,omitempty"`
-}
-
-// InternalBotOfferToolsConfig is an IDL-generated DTO for the Ello CLI.
-type InternalBotOfferToolsConfig struct {
-	Web      bool `json:"web,omitempty"`
-	Browser  bool `json:"browser,omitempty"`
-	Terminal bool `json:"terminal,omitempty"`
 }
 
 // InternalBotSoulResponse is an IDL-generated DTO for the Ello CLI.
@@ -3356,6 +3329,7 @@ type InternalWorkItemAskView struct {
 	Options     []InternalWorkItemAskOptionView `json:"options,omitempty"`
 	Recommended string                          `json:"recommended,omitempty"`
 	State       string                          `json:"state,omitempty"`
+	MultiSelect bool                            `json:"multi_select,omitempty"`
 }
 
 // InternalWorkItemAttachmentResponse is an IDL-generated DTO for the Ello CLI.
@@ -4717,26 +4691,25 @@ type ResizeTerminalRequest struct {
 
 // ResolveBotOfferRequest is an IDL-generated DTO for the Ello CLI.
 type ResolveBotOfferRequest struct {
-	Sid                   string                       `json:"-"`
-	OfferId               string                       `json:"-"`
-	Status                string                       `json:"status,omitempty"`
-	CreatedBotId          string                       `json:"created_bot_id,omitempty"`
-	CreatedBotName        string                       `json:"created_bot_name,omitempty"`
-	CreatedBotAvatarRef   string                       `json:"created_bot_avatar_ref,omitempty"`
-	Action                string                       `json:"action,omitempty"`
-	OverrideProposal      *BotOfferProposalOverride    `json:"override_proposal,omitempty"`
-	Name                  string                       `json:"name,omitempty"`
-	Role                  string                       `json:"role,omitempty"`
-	AvatarRef             string                       `json:"avatar_ref,omitempty"`
-	InitialSoul           string                       `json:"initial_soul,omitempty"`
-	DefaultHarnessId      string                       `json:"default_harness_id,omitempty"`
-	DefaultModel          string                       `json:"default_model,omitempty"`
-	DefaultEffort         string                       `json:"default_effort,omitempty"`
-	DefaultFast           bool                         `json:"default_fast,omitempty"`
-	DefaultPermissionMode string                       `json:"default_permission_mode,omitempty"`
-	ProjectIds            []string                     `json:"project_ids,omitempty"`
-	ToolsConfig           *BotOfferToolsConfigOverride `json:"tools_config,omitempty"`
-	ConnectorIds          []string                     `json:"connector_ids,omitempty"`
+	Sid                   string                    `json:"-"`
+	OfferId               string                    `json:"-"`
+	Status                string                    `json:"status,omitempty"`
+	CreatedBotId          string                    `json:"created_bot_id,omitempty"`
+	CreatedBotName        string                    `json:"created_bot_name,omitempty"`
+	CreatedBotAvatarRef   string                    `json:"created_bot_avatar_ref,omitempty"`
+	Action                string                    `json:"action,omitempty"`
+	OverrideProposal      *BotOfferProposalOverride `json:"override_proposal,omitempty"`
+	Name                  string                    `json:"name,omitempty"`
+	Role                  string                    `json:"role,omitempty"`
+	AvatarRef             string                    `json:"avatar_ref,omitempty"`
+	InitialSoul           string                    `json:"initial_soul,omitempty"`
+	DefaultHarnessId      string                    `json:"default_harness_id,omitempty"`
+	DefaultModel          string                    `json:"default_model,omitempty"`
+	DefaultEffort         string                    `json:"default_effort,omitempty"`
+	DefaultFast           bool                      `json:"default_fast,omitempty"`
+	DefaultPermissionMode string                    `json:"default_permission_mode,omitempty"`
+	ProjectIds            []string                  `json:"project_ids,omitempty"`
+	ConnectorIds          []string                  `json:"connector_ids,omitempty"`
 }
 
 // ResolveBotOfferResponse is an IDL-generated DTO for the Ello CLI.
@@ -5425,7 +5398,6 @@ type UpdateBotRequest struct {
 	DefaultPermissionMode string               `json:"default_permission_mode,omitempty"`
 	ComputerTarget        string               `json:"computer_target,omitempty"`
 	WhoCanAsk             string               `json:"who_can_ask,omitempty"`
-	ToolsConfig           *BotToolsConfig      `json:"tools_config,omitempty"`
 	AllowedSkills         []string             `json:"allowed_skills,omitempty"`
 	PatrolConfig          *BotPatrolConfig     `json:"patrol_config,omitempty"`
 	MemTidyConfig         *BotMemoryTidyConfig `json:"mem_tidy_config,omitempty"`
@@ -5658,6 +5630,7 @@ type WorkItemAskView struct {
 	Options     []WorkItemAskOptionView `json:"options,omitempty"`
 	Recommended string                  `json:"recommended,omitempty"`
 	State       string                  `json:"state,omitempty"`
+	MultiSelect bool                    `json:"multi_select,omitempty"`
 }
 
 // WorkItemAttachmentView is an IDL-generated DTO for the Ello CLI.

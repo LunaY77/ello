@@ -329,7 +329,7 @@ func (h *codexHandle) bootstrapTurn(ctx context.Context) error {
 //     emits an EventSystemNotice warning). Auth, network, timeout, or process
 //     errors fail fast so conversation history is never silently discarded.
 func (h *codexHandle) startOrResumeThread(ctx context.Context) (threadID string, isNewThread bool, err error) {
-	approvalPol, sandbox := effectiveThreadPolicy(h.req.PermissionMode, h.req.ToolsPolicy)
+	approvalPol, sandbox := ApprovalPolicy(h.req.PermissionMode)
 	if h.req.HarnessRef != nil && strings.TrimSpace(*h.req.HarnessRef) != "" {
 		ref := strings.TrimSpace(*h.req.HarnessRef)
 		res, resumeErr := h.rpc.Call(ctx, "thread/resume", codexThreadResumeParams{

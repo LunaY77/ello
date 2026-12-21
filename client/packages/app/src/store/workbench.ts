@@ -152,7 +152,6 @@ export type BotDrillSection =
   | 'connectors'
   | 'projects'
   | 'who_can_ask'
-  | 'tools'
   | 'skills'
   | 'soul'
   | 'memory'

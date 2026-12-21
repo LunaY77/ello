@@ -283,7 +283,6 @@ func seedTestFixtures(t *testing.T, dbPair *dal.DBPair) (botID, sessionID, proje
 			Name:              "auto-bot",
 			NameKey:           "auto-bot",
 			Role:              "worker",
-			ToolsConfigJSON:   "{}",
 			AllowedSkillsJSON: "[]",
 			PatrolConfigJSON:  "{}",
 			MemTidyConfigJSON: "{}",

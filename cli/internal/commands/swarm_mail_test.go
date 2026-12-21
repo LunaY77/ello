@@ -140,7 +140,7 @@ func TestSwarmMailStageAndGitHubFlagsAndReadableTextOutput(t *testing.T) {
 	}
 }
 
-func TestSwarmAllowNoTerminalProgressAndJSONOKEnvelope(t *testing.T) {
+func TestSwarmSpawnBatchProgressAndJSONOKEnvelope(t *testing.T) {
 	var (
 		mu       sync.Mutex
 		requests []recordedRequest
@@ -175,17 +175,16 @@ func TestSwarmAllowNoTerminalProgressAndJSONOKEnvelope(t *testing.T) {
 
 	_ = setupBridgeEnv(t, srv.URL)
 
-	// 1. Single spawn with --allow-no-terminal merges allow_no_terminal=true into --spec and ensures "ok": true in --json.
+	// 1. Single spawn forwards --spec-json and ensures "ok": true in --json.
 	outSingle, _, err := runCLI([]string{
 		"swarm", "spawn",
 		"--to", "ChatBot",
 		"--title", "Audit spec",
 		"--spec-json", `{"scope":"docs"}`,
-		"--allow-no-terminal",
 		"--json",
 	}, nil)
 	if err != nil {
-		t.Fatalf("swarm spawn --allow-no-terminal: %v", err)
+		t.Fatalf("swarm spawn: %v", err)
 	}
 	if !strings.Contains(outSingle, `"ok": true`) {
 		t.Fatalf("expected top-level ok:true in swarm spawn --json, got:\n%s", outSingle)
@@ -193,41 +192,39 @@ func TestSwarmAllowNoTerminalProgressAndJSONOKEnvelope(t *testing.T) {
 	mu.Lock()
 	singleBody := requests[len(requests)-1].Body
 	mu.Unlock()
-	if !strings.Contains(singleBody, `"allow_no_terminal":true`) || !strings.Contains(singleBody, `"scope":"docs"`) {
-		t.Fatalf("expected merged spec with allow_no_terminal=true and scope=docs, got:\n%s", singleBody)
+	if !strings.Contains(singleBody, `"scope":"docs"`) {
+		t.Fatalf("expected spec with scope=docs, got:\n%s", singleBody)
 	}
 
-	// 2. Batch --stdin-lines and --stdin-jsonl both propagate --allow-no-terminal.
+	// 2. Batch --stdin-lines and --stdin-jsonl fan out cleanly.
 	if _, _, err := runCLI([]string{
 		"swarm", "spawn",
 		"--to", "ChatBot",
-		"--allow-no-terminal",
 		"--stdin-lines",
 		"--json",
 	}, strings.NewReader("task-1\ntask-2\n")); err != nil {
-		t.Fatalf("swarm spawn --stdin-lines --allow-no-terminal: %v", err)
+		t.Fatalf("swarm spawn --stdin-lines: %v", err)
 	}
 	mu.Lock()
 	linesBody := requests[len(requests)-1].Body
 	mu.Unlock()
-	if strings.Count(linesBody, `"allow_no_terminal":true`) != 2 {
-		t.Fatalf("expected allow_no_terminal=true in both stdin-lines items, got:\n%s", linesBody)
+	if !strings.Contains(linesBody, `"task-1"`) || !strings.Contains(linesBody, `"task-2"`) {
+		t.Fatalf("expected both stdin-lines items in payload, got:\n%s", linesBody)
 	}
 
 	if _, _, err := runCLI([]string{
 		"swarm", "spawn",
 		"--to", "ChatBot",
-		"--allow-no-terminal",
 		"--stdin-jsonl",
 		"--json",
 	}, strings.NewReader("{\"title\":\"jsonl-1\",\"spec\":{\"k\":\"v\"}}\n")); err != nil {
-		t.Fatalf("swarm spawn --stdin-jsonl --allow-no-terminal: %v", err)
+		t.Fatalf("swarm spawn --stdin-jsonl: %v", err)
 	}
 	mu.Lock()
 	jsonlBody := requests[len(requests)-1].Body
 	mu.Unlock()
-	if !strings.Contains(jsonlBody, `"allow_no_terminal":true`) || !strings.Contains(jsonlBody, `"k":"v"`) {
-		t.Fatalf("expected allow_no_terminal=true merged into stdin-jsonl item spec, got:\n%s", jsonlBody)
+	if !strings.Contains(jsonlBody, `"k":"v"`) {
+		t.Fatalf("expected stdin-jsonl item spec, got:\n%s", jsonlBody)
 	}
 
 	// 3. swarm complete --status running --summary and swarm status --text showing PROGRESS.

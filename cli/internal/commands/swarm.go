@@ -38,7 +38,6 @@ type swarmSpawnOpts struct {
 	stdinLines         bool
 	titleTemplate      string
 	dispatchRun        bool
-	allowNoTerminal    bool
 }
 
 type swarmSpawnWireItem struct {
@@ -76,7 +75,6 @@ type swarmSpawnDefaults struct {
 	dependsOn          []string
 	verificationPolicy json.RawMessage
 	maxAttempts        int64
-	allowNoTerminal    bool
 }
 
 func newSwarmCmd(rt *cliRuntime) *cobra.Command {
@@ -123,12 +121,11 @@ func newSwarmSpawnCmd(rt *cliRuntime) *cobra.Command {
 	cmd.Flags().BoolVar(&opts.stdinLines, "stdin-lines", false, "Read plain lines from stdin and fan out with --to")
 	cmd.Flags().StringVar(&opts.titleTemplate, "title-template", opts.titleTemplate, "Title template for --stdin-lines (uses {item})")
 	cmd.Flags().BoolVar(&opts.dispatchRun, "dispatch-run", true, "Immediately schedule dispatched task runs")
-	cmd.Flags().BoolVar(&opts.allowNoTerminal, "allow-no-terminal", false, "Allow spawning onto a target Bot with terminal disabled (sets spec.allow_no_terminal=true)")
 	return cmd
 }
 
 func runSwarmSpawn(cmd *cobra.Command, rt *cliRuntime, opts *swarmSpawnOpts) error {
-	const hint = "ello swarm spawn --to '<Bot>' --title '<task>' [--worktree-mode new_child|existing_shared_readonly|existing_exclusive] [--depends-on '<task_id>'] [--verification-policy '{...}'] [--max-attempts 3] [--spec-json '{...}'] [--allow-no-terminal] [--stdin-jsonl|--stdin-lines] --json"
+	const hint = "ello swarm spawn --to '<Bot>' --title '<task>' [--worktree-mode new_child|existing_shared_readonly|existing_exclusive] [--depends-on '<task_id>'] [--verification-policy '{...}'] [--max-attempts 3] [--spec-json '{...}'] [--stdin-jsonl|--stdin-lines] --json"
 	if opts.stdinJSONL && opts.stdinLines {
 		return rt.failValidation("Specify at most one of --stdin-jsonl or --stdin-lines.", hint)
 	}
@@ -143,12 +140,6 @@ func runSwarmSpawn(cmd *cobra.Command, rt *cliRuntime, opts *swarmSpawnOpts) err
 	if err != nil {
 		return rt.failValidation(err.Error(), hint)
 	}
-	if opts.allowNoTerminal {
-		baseSpec, err = mergeAllowNoTerminalSpec(baseSpec)
-		if err != nil {
-			return rt.failValidation(err.Error(), hint)
-		}
-	}
 	verPolicy, err := parseJSONObjectOption(opts.verificationPolicy, "--verification-policy")
 	if err != nil {
 		return rt.failValidation(err.Error(), hint)
@@ -162,7 +153,6 @@ func runSwarmSpawn(cmd *cobra.Command, rt *cliRuntime, opts *swarmSpawnOpts) err
 		dependsOn:          dependsOn,
 		verificationPolicy: verPolicy,
 		maxAttempts:        opts.maxAttempts,
-		allowNoTerminal:    opts.allowNoTerminal,
 	}
 
 	req := &swarmSpawnWireRequest{
@@ -272,13 +262,6 @@ func readStdinJSONLItems(in io.Reader, defaults swarmSpawnDefaults) ([]swarmSpaw
 		}
 		if item.MaxAttempts <= 0 && defaults.maxAttempts > 0 {
 			item.MaxAttempts = defaults.maxAttempts
-		}
-		if defaults.allowNoTerminal {
-			merged, mErr := mergeAllowNoTerminalSpec(item.Spec)
-			if mErr != nil {
-				return nil, fmt.Errorf("stdin line %d invalid spec: %w", i+1, mErr)
-			}
-			item.Spec = merged
 		}
 		if item.WorktreeMode != "" && !slices.Contains(validSwarmWorktreeModes, strings.TrimSpace(item.WorktreeMode)) {
 			return nil, fmt.Errorf("stdin line %d has invalid worktree_mode %q", i+1, item.WorktreeMode)
@@ -597,21 +580,6 @@ func newSwarmCompleteCmd(rt *cliRuntime) *cobra.Command {
 	cmd.Flags().StringVar(&summary, "summary", "", "Optional concise summary")
 	cmd.Flags().StringVar(&swarmID, "swarm-id", "", "Optional Swarm ID verification")
 	return cmd
-}
-
-func mergeAllowNoTerminalSpec(raw json.RawMessage) (json.RawMessage, error) {
-	obj := map[string]any{}
-	if trimmed := bytes.TrimSpace(raw); len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
-		if err := json.Unmarshal(trimmed, &obj); err != nil || obj == nil {
-			return nil, fmt.Errorf("spec must be a JSON object")
-		}
-	}
-	obj["allow_no_terminal"] = true
-	encoded, err := json.Marshal(obj)
-	if err != nil {
-		return nil, fmt.Errorf("encode spec with allow_no_terminal: %w", err)
-	}
-	return json.RawMessage(encoded), nil
 }
 
 func renderSwarmStatusResult(rt *cliRuntime, resp map[string]any) error {

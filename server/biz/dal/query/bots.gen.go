@@ -47,7 +47,6 @@ func newBot(db *gorm.DB, opts ...gen.DOOption) bot {
 	_bot.DefaultPermissionMode = field.NewString(tableName, "default_permission_mode")
 	_bot.ComputerTarget = field.NewString(tableName, "computer_target")
 	_bot.WhoCanAsk = field.NewString(tableName, "who_can_ask")
-	_bot.ToolsConfigJSON = field.NewString(tableName, "tools_config_json")
 	_bot.AllowedSkillsJSON = field.NewString(tableName, "allowed_skills_json")
 	_bot.PatrolConfigJSON = field.NewString(tableName, "patrol_config_json")
 	_bot.MemTidyConfigJSON = field.NewString(tableName, "mem_tidy_config_json")
@@ -87,7 +86,6 @@ type bot struct {
 	DefaultPermissionMode field.String
 	ComputerTarget        field.String
 	WhoCanAsk             field.String
-	ToolsConfigJSON       field.String
 	AllowedSkillsJSON     field.String
 	PatrolConfigJSON      field.String
 	MemTidyConfigJSON     field.String
@@ -133,7 +131,6 @@ func (b *bot) updateTableName(table string) *bot {
 	b.DefaultPermissionMode = field.NewString(table, "default_permission_mode")
 	b.ComputerTarget = field.NewString(table, "computer_target")
 	b.WhoCanAsk = field.NewString(table, "who_can_ask")
-	b.ToolsConfigJSON = field.NewString(table, "tools_config_json")
 	b.AllowedSkillsJSON = field.NewString(table, "allowed_skills_json")
 	b.PatrolConfigJSON = field.NewString(table, "patrol_config_json")
 	b.MemTidyConfigJSON = field.NewString(table, "mem_tidy_config_json")
@@ -168,7 +165,7 @@ func (b *bot) GetFieldByName(fieldName string) (field.OrderExpr, bool) {
 }
 
 func (b *bot) fillFieldMap() {
-	b.fieldMap = make(map[string]field.Expr, 30)
+	b.fieldMap = make(map[string]field.Expr, 29)
 	b.fieldMap["id"] = b.ID
 	b.fieldMap["name"] = b.Name
 	b.fieldMap["name_key"] = b.NameKey
@@ -188,7 +185,6 @@ func (b *bot) fillFieldMap() {
 	b.fieldMap["default_permission_mode"] = b.DefaultPermissionMode
 	b.fieldMap["computer_target"] = b.ComputerTarget
 	b.fieldMap["who_can_ask"] = b.WhoCanAsk
-	b.fieldMap["tools_config_json"] = b.ToolsConfigJSON
 	b.fieldMap["allowed_skills_json"] = b.AllowedSkillsJSON
 	b.fieldMap["patrol_config_json"] = b.PatrolConfigJSON
 	b.fieldMap["mem_tidy_config_json"] = b.MemTidyConfigJSON

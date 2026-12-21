@@ -73,7 +73,6 @@ type View struct {
 	DefaultPermissionMode string           `json:"default_permission_mode"`
 	ComputerTarget        string           `json:"computer_target"`
 	WhoCanAsk             string           `json:"who_can_ask"`
-	ToolsConfig           ToolsConfig      `json:"tools_config"`
 	AllowedSkills         []string         `json:"allowed_skills"`
 	PatrolConfig          PatrolConfig     `json:"patrol_config"`
 	MemTidyConfig         MemoryTidyConfig `json:"mem_tidy_config"`
@@ -101,19 +100,6 @@ type Page struct {
 	Items      []View  `json:"items"`
 	NextCursor *string `json:"next_cursor,omitempty"`
 	HasMore    bool    `json:"has_more"`
-}
-
-// ToolsConfig defines per-Bot tool capability toggles.
-type ToolsConfig struct {
-	Web         bool `json:"web"`
-	Browser     bool `json:"browser"`
-	Terminal    bool `json:"terminal"`
-	ComputerUse bool `json:"computer_use"`
-}
-
-// DefaultToolsConfig returns the canonical OpenAPI defaults for BotToolsConfig.
-func DefaultToolsConfig() ToolsConfig {
-	return ToolsConfig{Web: true, Browser: false, Terminal: true, ComputerUse: false}
 }
 
 // PatrolConfig defines scheduled patrol settings for a Bot.
@@ -170,7 +156,6 @@ type CreateBotInput struct {
 	DefaultPermissionMode string
 	ComputerTarget        string
 	WhoCanAsk             string
-	ToolsConfig           *ToolsConfig
 	AllowedSkills         []string
 	PatrolConfig          *PatrolConfig
 	MemTidyConfig         *MemoryTidyConfig
@@ -205,7 +190,6 @@ type UpdateBotInput struct {
 	DefaultPermissionMode *string
 	ComputerTarget        *string
 	WhoCanAsk             *string
-	ToolsConfig           *ToolsConfig
 	AllowedSkills         *[]string
 	PatrolConfig          *PatrolConfig
 	MemTidyConfig         *MemoryTidyConfig
@@ -449,7 +433,6 @@ type botUpdatePlan struct {
 	muted                 *bool
 	defaultFast           *bool
 	allowedSkills         *[]string
-	toolsConfig           *ToolsConfig
 	patrolConfig          *PatrolConfig
 	memTidyConfig         *MemoryTidyConfig
 	notifyPrefs           *NotifyPrefs
@@ -483,7 +466,6 @@ func (p botUpdatePlan) MarshalJSON() ([]byte, error) {
 		{p.muted != nil, "muted", p.muted},
 		{p.defaultFast != nil, "default_fast", p.defaultFast},
 		{p.allowedSkills != nil, "allowed_skills", p.allowedSkills},
-		{p.toolsConfig != nil, "tools_config", p.toolsConfig},
 		{p.patrolConfig != nil, "patrol_config", p.patrolConfig},
 		{p.memTidyConfig != nil, "mem_tidy_config", p.memTidyConfig},
 		{p.notifyPrefs != nil, "notify_prefs", p.notifyPrefs},

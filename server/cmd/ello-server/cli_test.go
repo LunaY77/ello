@@ -168,7 +168,7 @@ func seedTelemetryFixture(t *testing.T) (dataDir, dbPath string) {
 	if err := pair.WriterDB.Create(&model.Bot{
 		ID: "bot_1", Name: "developer", Role: "engineer", Icon: "bot", Color: "#000000",
 		Enabled: 1, DefaultHarnessID: "native", DefaultEffort: "medium",
-		DefaultPermissionMode: "accept_edits", ComputerTarget: "local", WhoCanAsk: "owner_only", ToolsConfigJSON: "{}",
+		DefaultPermissionMode: "accept_edits", ComputerTarget: "local", WhoCanAsk: "owner_only",
 		AllowedSkillsJSON: "[]", PatrolConfigJSON: "{}", MemTidyConfigJSON: "{}", NotifyPrefsJSON: "{}",
 		Revision: 1, CreatedAt: "2026-12-10T00:00:00.000Z", UpdatedAt: "2026-12-10T00:00:00.000Z",
 	}).Error; err != nil {

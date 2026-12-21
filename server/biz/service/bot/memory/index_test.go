@@ -47,7 +47,6 @@ func seedBotRow(t *testing.T, pair *dal.DBPair, botID string) {
 		DefaultPermissionMode: "inherit",
 		ComputerTarget:        "local",
 		WhoCanAsk:             "owner_only",
-		ToolsConfigJSON:       "{}",
 		AllowedSkillsJSON:     "[]",
 		PatrolConfigJSON:      "{}",
 		MemTidyConfigJSON:     "{}",

@@ -326,7 +326,6 @@ export type Bot = components['schemas']['BotView'];
 export type BotDetail = components['schemas']['BotDetailView'];
 export type BotPage = components['schemas']['BotPage'];
 export type BotRuntimeSummary = components['schemas']['BotRuntimeSummary'];
-export type BotToolsConfig = components['schemas']['BotToolsConfig'];
 export type BotPatrolConfig = components['schemas']['BotPatrolConfig'];
 export type BotMemoryTidyConfig = components['schemas']['BotMemoryTidyConfig'];
 export type BotNotifyPrefs = components['schemas']['BotNotifyPrefs'];
@@ -786,12 +785,6 @@ export type SessionStreamFrame =
 
 export type BotOfferStatus = 'pending' | 'created' | 'dismissed';
 
-export interface BotCreateOfferToolsConfig {
-  web: boolean;
-  browser: boolean;
-  terminal: boolean;
-}
-
 /** `ello bot create --offer` 提案数据结构（与 `CreateBotInput` 1:1 对齐）。 */
 export interface BotCreateOfferProposal {
   name: string;
@@ -804,7 +797,6 @@ export interface BotCreateOfferProposal {
   default_fast?: boolean;
   default_permission_mode?: BotPermissionMode;
   project_ids?: string[];
-  tools_config?: BotCreateOfferToolsConfig;
   connector_ids?: string[];
 }
 

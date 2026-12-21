@@ -61,11 +61,11 @@ func TestControlPlaneCLICommandsAndGuardrails(t *testing.T) {
 		case r.Method == http.MethodPost && r.URL.Path == "/internal/v1/bots/soul/propose":
 			_, _ = w.Write([]byte(`{"ok":true,"inbox_item_id":"inb_soul_1","status":"approved","approved":true,"bot_id":"bot_1","bot_name":"developer","unified_diff":"--- a\n+++ b\n","added_lines":1,"removed_lines":0}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/internal/v1/bots/offers":
-			_, _ = w.Write([]byte(`{"ok":true,"items":[{"offer_id":"off_1","session_id":"sess_1","proposer_bot_id":"bot_1","status":"pending","proposal":{"name":"qa","role":"QA","tools_config":{"web":false,"browser":false,"terminal":false}},"offered_at":"2026-12-21T00:00:00Z"}]}`))
+			_, _ = w.Write([]byte(`{"ok":true,"items":[{"offer_id":"off_1","session_id":"sess_1","proposer_bot_id":"bot_1","status":"pending","proposal":{"name":"qa","role":"QA"},"offered_at":"2026-12-21T00:00:00Z"}]}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/internal/v1/bots/offers/off_1/cancel":
 			_, _ = w.Write([]byte(`{"offer_id":"off_1","session_id":"sess_1","proposer_bot_id":"bot_1","status":"cancelled"}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/internal/v1/bots/offer":
-			_, _ = w.Write([]byte(`{"offer_id":"off_2","session_id":"sess_1","proposer_bot_id":"bot_1","status":"pending","proposal":{"name":"qa2","role":"QA","tools_config":{"web":false,"browser":false,"terminal":false}},"offered_at":"2026-12-21T00:00:00Z"}`))
+			_, _ = w.Write([]byte(`{"offer_id":"off_2","session_id":"sess_1","proposer_bot_id":"bot_1","status":"pending","proposal":{"name":"qa2","role":"QA"},"offered_at":"2026-12-21T00:00:00Z"}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/bots":
 			if r.URL.Query().Get("cursor") == "cur_page_2" {
 				_, _ = w.Write([]byte(`{"items":[{"id":"bot_01DISP","name":"bot_disposable","role":"Temp"}],"has_more":false}`))
@@ -165,14 +165,14 @@ func TestControlPlaneCLICommandsAndGuardrails(t *testing.T) {
 	}
 	assertJSONHasOKTrue(t, out)
 
-	// 3. Bot offer create (explicit false booleans), list, cancel.
+	// 3. Bot offer create, list, cancel.
 	out, stderr, err = runCLI([]string{"bot", "create", "--offer", "--name", "qa2", "--role", "QA", "--json"}, nil)
 	if err != nil {
 		t.Fatalf("bot create --offer failed: %v (stderr=%s)", err, stderr)
 	}
 	assertJSONHasOKTrue(t, out)
-	if !strings.Contains(out, `"web": false`) && !strings.Contains(out, `"web":false`) {
-		t.Fatalf("expected explicit tools_config booleans in CLI offer output, got:\n%s", out)
+	if !strings.Contains(out, `"offer_id": "off_2"`) && !strings.Contains(out, `"offer_id":"off_2"`) {
+		t.Fatalf("expected offer_id in CLI offer output, got:\n%s", out)
 	}
 
 	out, stderr, err = runCLI([]string{"bot", "offer", "list", "--json"}, nil)

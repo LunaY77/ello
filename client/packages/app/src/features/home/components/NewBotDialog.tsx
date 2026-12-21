@@ -71,7 +71,6 @@ interface DraftBotForm {
   fast: boolean;
   perm: BotPermissionMode;
   projects: string[];
-  tools: { web: boolean; browser: boolean; terminal: boolean };
   connectorIds: string[];
 }
 
@@ -92,9 +91,6 @@ export interface NewBotDialogProps {
 
 function createBlankForm(defaultModel = ''): DraftBotForm {
   const blank = BOT_TEMPLATES[0];
-  const defaultTools = blank
-    ? { ...blank.tools }
-    : { web: true, browser: true, terminal: true };
   return {
     template: 'blank',
     icon: blank?.icon ?? 'spark',
@@ -109,7 +105,6 @@ function createBlankForm(defaultModel = ''): DraftBotForm {
     fast: false,
     perm: blank?.perm ?? 'accept_edits',
     projects: [],
-    tools: defaultTools,
     connectorIds: [],
   };
 }
@@ -146,11 +141,6 @@ function createFormFromOffer(
 ): DraftBotForm {
   const p = draft.proposal;
   const engine: HarnessId = p.default_harness_id ?? 'native';
-  const rawTools = p.tools_config ?? {
-    web: true,
-    browser: true,
-    terminal: true,
-  };
   return {
     template: 'blank',
     icon: 'spark',
@@ -170,11 +160,6 @@ function createFormFromOffer(
     fast: p.default_fast ?? false,
     perm: p.default_permission_mode ?? 'accept_edits',
     projects: [...(p.project_ids ?? [])],
-    tools: {
-      web: rawTools.web,
-      browser: rawTools.browser,
-      terminal: rawTools.terminal,
-    },
     connectorIds: [...(p.connector_ids ?? [])],
   };
 }
@@ -256,7 +241,6 @@ export function NewBotDialog({
         fast: tpl.fast,
         perm: tpl.perm,
         projects: [],
-        tools: { ...tpl.tools },
         connectorIds: [],
       };
     },
@@ -334,16 +318,6 @@ export function NewBotDialog({
     [],
   );
 
-  const handleToggleTool = useCallback(
-    (tool: 'web' | 'browser' | 'terminal') => {
-      setForm((prev) => ({
-        ...prev,
-        tools: { ...prev.tools, [tool]: !prev.tools[tool] },
-      }));
-    },
-    [],
-  );
-
   const handleSubmit = useCallback(async () => {
     const check = validateNewBotName(form.name, existingNames);
     if (check.errorKey) {
@@ -374,12 +348,6 @@ export function NewBotDialog({
         muted: false,
         paused: false,
         project_ids: form.projects,
-        tools_config: {
-          web: form.tools.web,
-          browser: form.tools.browser,
-          terminal: form.tools.terminal,
-          computer_use: false,
-        },
         initial_soul: buildInitialSoulDocument(check.name, form.soul),
       });
       if (form.connectorIds.length > 0) {
@@ -556,7 +524,6 @@ export function NewBotDialog({
             fast={form.fast}
             perm={form.perm}
             projectIds={form.projects}
-            tools={form.tools}
             connectorIds={form.connectorIds}
             orderedHarnessIds={orderedHarnessIds}
             harnessCatalog={harnessCatalog}
@@ -582,7 +549,6 @@ export function NewBotDialog({
                   : [...prev.projects, projectId],
               }));
             }}
-            onToggleTool={handleToggleTool}
             onToggleConnector={(connectorId) => {
               setForm((prev) => ({
                 ...prev,

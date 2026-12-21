@@ -134,7 +134,7 @@ func NewAdapter(opts Options) *Adapter {
 		MaxClients:  opts.PoolMaxClients,
 		Clock:       opts.Clock,
 		Dial: func(ctx context.Context, key ACPPoolKey, cwd string, env []string) (*ACPClient, error) {
-			cl, err := newACPClientWithCapabilities(ctx, opts.CmdFactory, key.Binary, nil, cwd, env, rpcTimeout, grace, key.TerminalEnabled)
+			cl, err := NewACPClient(ctx, opts.CmdFactory, key.Binary, cwd, env, rpcTimeout, grace)
 			if err == nil && cl != nil {
 				adapter.recordNativePromptSupport(cl.SupportsNativeSystemPromptAppend())
 			}
@@ -280,7 +280,7 @@ func (a *Adapter) Start(ctx context.Context, req core.RunRequest) (core.RunHandl
 		redactor = a.redactor
 	}
 	env := SanitizeACPEnvWithExtraPass(core.BaseHostEnv(), req.Boundary.Env, req.Boundary.ExtraPass)
-	key := a.buildPoolKey(env, req.ToolsPolicy.Terminal)
+	key := a.buildPoolKey(env)
 	client, err := a.Pool.Acquire(ctx, key, req.Boundary.CWD, env)
 	if err != nil {
 		return nil, a.classifyAndMaybeTrip(redactor.RedactText(err.Error()), err)
@@ -323,9 +323,8 @@ func (a *Adapter) Close() error {
 
 // buildPoolKey resolves bare binary names via exec.LookPath before calling
 // os.Stat so upgrading `agy` on $PATH updates BinaryMtimeNS and automatically
-// evicts stale pooled ACP subprocesses. TerminalEnabled isolates ACP processes
-// initialized with `clientCapabilities.terminal: false` from terminal-enabled runs.
-func (a *Adapter) buildPoolKey(env []string, terminalEnabled bool) ACPPoolKey {
+// evicts stale pooled ACP subprocesses.
+func (a *Adapter) buildPoolKey(env []string) ACPPoolKey {
 	var mtimeNS int64
 	binPath := a.binary
 	if resolved, err := exec.LookPath(a.binary); err == nil && resolved != "" {
@@ -335,13 +334,12 @@ func (a *Adapter) buildPoolKey(env []string, terminalEnabled bool) ACPPoolKey {
 		mtimeNS = fi.ModTime().UnixNano()
 	}
 	return ACPPoolKey{
-		Binary:          a.binary,
-		BinaryMtimeNS:   mtimeNS,
-		EnvHash:         ComputeEnvHash(env),
-		HomeDir:         a.homeDir,
-		LoginRevision:   a.Pool.LoginRevision(),
-		SingleRun:       hasPerRunUniqueEnv(env),
-		TerminalEnabled: terminalEnabled,
+		Binary:        a.binary,
+		BinaryMtimeNS: mtimeNS,
+		EnvHash:       ComputeEnvHash(env),
+		HomeDir:       a.homeDir,
+		LoginRevision: a.Pool.LoginRevision(),
+		SingleRun:     hasPerRunUniqueEnv(env),
 	}
 }
 
@@ -411,10 +409,9 @@ const (
 	// maxDenialContinuations bounds automatic same-session continuation prompts
 	// issued when an ACP peer ends a turn silently right after an Ello
 	// permission or L3 guardrail denial, guaranteeing strict convergence.
-	maxDenialContinuations    = 2
-	maxDenialToolNameRunes    = 80
-	maxDenialReasonRunes      = 300
-	agyTerminalDisabledReason = "Terminal execution is disabled for this bot (tools_config.terminal=false)."
+	maxDenialContinuations = 2
+	maxDenialToolNameRunes = 80
+	maxDenialReasonRunes   = 300
 )
 
 type agyToolMeta struct {
@@ -932,32 +929,6 @@ func (h *agyHandle) handleACPApproval(ctx context.Context, method string, rawPar
 	toolName := core.FirstNonEmpty(name, title, kind, "tool")
 	rawArgs := core.NormalizeJSONObjectRaw(toolCall.RawInput)
 
-	// Enforce Bot ToolsPolicy.Terminal == false strictly before delegating to
-	// permission.Engine so shell/terminal execution cannot bypass policy under
-	// ModeFullAccess or ModeSmartAuto while file read/search tools remain allowed.
-	if !h.req.ToolsPolicy.Terminal && isACPTerminalToolCall(name, title, kind) {
-		r := core.DefaultRedactor(h.redactor)
-		core.EmitEvent(h.req, sse.EventApprovalRequested, core.ApprovalRequestedEventPayload{
-			RequestID: reqID,
-			ToolName:  toolName,
-			Arguments: core.NormalizeJSONObjectRaw(core.RedactRawJSON(r, rawArgs)),
-		})
-		decision := core.ApprovalDecision{
-			Approved:   false,
-			ReasonCode: "terminal_disabled",
-			Reason:     agyTerminalDisabledReason,
-		}
-		core.EmitEvent(h.req, sse.EventApprovalResolved, core.ApprovalResolvedEventPayload{
-			RequestID: reqID,
-			Approved:  false,
-			Reason:    decision.Reason,
-		})
-		h.recordApprovalDenial(toolName, decision.ReasonCode, decision.Reason)
-		return acpPermissionResponse{
-			Outcome: selectACPPermissionOutcome(decision, params.Options),
-		}, nil
-	}
-
 	decision := core.DecideApprovalWithEvents(
 		ctx,
 		h.req,
@@ -972,34 +943,6 @@ func (h *agyHandle) handleACPApproval(ctx context.Context, method string, rawPar
 	return acpPermissionResponse{
 		Outcome: selectACPPermissionOutcome(decision, params.Options),
 	}, nil
-}
-
-// isACPTerminalToolCall identifies ACP permission requests that attempt to run
-// shell or terminal commands while permitting read-only file inspection,
-// search, and non-terminal tools.
-func isACPTerminalToolCall(name, title, kind string) bool {
-	switch strings.ToLower(strings.TrimSpace(kind)) {
-	case "execute", "terminal", "shell", "command", "run_command", "bash":
-		return true
-	}
-	if isTerminalToolName(name) {
-		return true
-	}
-	if strings.TrimSpace(name) == "" && isTerminalToolName(title) {
-		return true
-	}
-	return false
-}
-
-func isTerminalToolName(raw string) bool {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "bash", "sh", "zsh", "shell", "terminal", "run_command", "execute",
-		"exec", "exec_command", "command", "command_execution", "commandexecution",
-		"powershell", "pwsh", "cmd", "run_shell_command", "run_terminal_cmd", "execute_command":
-		return true
-	default:
-		return false
-	}
 }
 
 func (h *agyHandle) beginPromptAttempt() {
@@ -1422,13 +1365,12 @@ const (
 // Release closes and removes the entry immediately instead of leaving an
 // unreusable idle subprocess in the pool until idle timeout or LRU eviction.
 type ACPPoolKey struct {
-	Binary          string
-	BinaryMtimeNS   int64
-	EnvHash         string
-	HomeDir         string
-	LoginRevision   int64
-	SingleRun       bool
-	TerminalEnabled bool
+	Binary        string
+	BinaryMtimeNS int64
+	EnvHash       string
+	HomeDir       string
+	LoginRevision int64
+	SingleRun     bool
 }
 
 // ACPPoolStats summarizes live pool health and eviction counters.

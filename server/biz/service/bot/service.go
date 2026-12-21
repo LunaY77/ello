@@ -753,7 +753,6 @@ func buildNewBotRow(botID, name, nameKey, soulETag string, d normalizedBotDefaul
 		DefaultPermissionMode: d.permMode,
 		ComputerTarget:        d.computerTarget,
 		WhoCanAsk:             d.whoCanAsk,
-		ToolsConfigJSON:       marshalOptionalJSON(in.ToolsConfig, "{}"),
 		AllowedSkillsJSON:     marshalJSONOrDefault(skills, "[]"),
 		PatrolConfigJSON:      marshalOptionalJSON(in.PatrolConfig, "{}"),
 		MemTidyConfigJSON:     marshalOptionalJSON(in.MemTidyConfig, "{}"),
@@ -910,7 +909,6 @@ func buildBotUpdatePlan(in UpdateBotInput) (botUpdatePlan, string, error) {
 		muted:            in.Muted,
 		defaultFast:      in.DefaultFast,
 		allowedSkills:    in.AllowedSkills,
-		toolsConfig:      in.ToolsConfig,
 		patrolConfig:     in.PatrolConfig,
 		memTidyConfig:    in.MemTidyConfig,
 		notifyPrefs:      in.NotifyPrefs,
@@ -1017,9 +1015,6 @@ func buildBotUpdateAssigns(tx *query.Query, p botUpdatePlan, nextRev int64, now 
 	}
 	if p.allowedSkills != nil {
 		assigns = append(assigns, b.AllowedSkillsJSON.Value(marshalJSONOrDefault(*p.allowedSkills, "[]")))
-	}
-	if p.toolsConfig != nil {
-		assigns = append(assigns, b.ToolsConfigJSON.Value(marshalJSONOrDefault(p.toolsConfig, "{}")))
 	}
 	if p.patrolConfig != nil {
 		assigns = append(assigns, b.PatrolConfigJSON.Value(marshalJSONOrDefault(p.patrolConfig, "{}")))
@@ -1226,7 +1221,6 @@ func assembleBotView(row *model.Bot, m *botHydrationMaps) View {
 		DefaultPermissionMode: row.DefaultPermissionMode,
 		ComputerTarget:        row.ComputerTarget,
 		WhoCanAsk:             row.WhoCanAsk,
-		ToolsConfig:           parseJSONStructWithDefaults(row.ToolsConfigJSON, DefaultToolsConfig()),
 		AllowedSkills:         parseJSONStringSlice(row.AllowedSkillsJSON),
 		PatrolConfig:          parseJSONStructWithDefaults(row.PatrolConfigJSON, DefaultPatrolConfig()),
 		MemTidyConfig:         parseJSONStructWithDefaults(row.MemTidyConfigJSON, DefaultMemoryTidyConfig()),

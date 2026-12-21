@@ -355,7 +355,7 @@ ctx.fillRect(0, 0, 240, 160);
 	if err := dbPair.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
 		if err := tx.Bot.WithContext(ctx).Create(&model.Bot{
 			ID: botID, Name: "cdp-policy-bot", NameKey: "cdp-policy-bot", Role: "worker",
-			ToolsConfigJSON: "{}", AllowedSkillsJSON: "[]", PatrolConfigJSON: "{}",
+			AllowedSkillsJSON: "[]", PatrolConfigJSON: "{}",
 			MemTidyConfigJSON: "{}", NotifyPrefsJSON: "{}", CreatedAt: now, UpdatedAt: now,
 		}); err != nil {
 			return nil, err

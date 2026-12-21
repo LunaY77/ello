@@ -63,7 +63,6 @@ func (h *Handler) CreateBot(ctx context.Context, c *app.RequestContext) {
 		DefaultPermissionMode: req.GetDefaultPermissionMode(),
 		ComputerTarget:        req.GetComputerTarget(),
 		WhoCanAsk:             req.GetWhoCanAsk(),
-		ToolsConfig:           toBotToolsConfig(req.ToolsConfig),
 		AllowedSkills:         req.GetAllowedSkills(),
 		PatrolConfig:          toBotPatrolConfig(req.PatrolConfig),
 		MemTidyConfig:         toBotMemTidyConfig(req.MemTidyConfig),
@@ -140,7 +139,6 @@ func (h *Handler) UpdateBot(ctx context.Context, c *app.RequestContext) {
 		DefaultPermissionMode: req.DefaultPermissionMode,
 		ComputerTarget:        req.ComputerTarget,
 		WhoCanAsk:             req.WhoCanAsk,
-		ToolsConfig:           toBotToolsConfig(req.ToolsConfig),
 		AllowedSkills:         allowedSkillsPtr,
 		PatrolConfig:          toBotPatrolConfig(req.PatrolConfig),
 		MemTidyConfig:         toBotMemTidyConfig(req.MemTidyConfig),
@@ -288,18 +286,6 @@ func (h *Handler) RevokeBotProject(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	pack.NoContent(c)
-}
-
-func toBotToolsConfig(cfg *botmodel.BotToolsConfig) *botsvc.ToolsConfig {
-	if cfg == nil {
-		return nil
-	}
-	return &botsvc.ToolsConfig{
-		Web:         cfg.GetWeb(),
-		Browser:     cfg.GetBrowser(),
-		Terminal:    cfg.GetTerminal(),
-		ComputerUse: cfg.GetComputerUse(),
-	}
 }
 
 func toBotPatrolConfig(cfg *botmodel.BotPatrolConfig) *botsvc.PatrolConfig {

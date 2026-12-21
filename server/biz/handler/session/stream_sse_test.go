@@ -89,7 +89,6 @@ func TestSessionSSEEmptyStreamImmediateConnectedHeaderAndFirstEvent(t *testing.T
 			DefaultEffort:         "medium",
 			ComputerTarget:        "local",
 			WhoCanAsk:             "owner_only",
-			ToolsConfigJSON:       "{}",
 			AllowedSkillsJSON:     "[]",
 			PatrolConfigJSON:      "{}",
 			MemTidyConfigJSON:     "{}",

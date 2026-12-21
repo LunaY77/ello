@@ -29,10 +29,6 @@ type botCreateOptions struct {
 	fast       bool
 	perm       string
 	projects   []string
-	tools      []string
-	noWeb      bool
-	noBrowser  bool
-	noTerminal bool
 	connectors []string
 }
 
@@ -492,10 +488,6 @@ func newBotCreateCmd(rt *cliRuntime) *cobra.Command {
 	cmd.Flags().BoolVar(&opts.fast, "fast", false, "Enable fast mode by default")
 	cmd.Flags().StringVar(&opts.perm, "perm", opts.perm, "Permission mode: inherit|ask|accept_edits|smart_auto|full_access")
 	cmd.Flags().StringArrayVar(&opts.projects, "project", nil, "Associated project ID or name (repeatable)")
-	cmd.Flags().StringArrayVar(&opts.tools, "tool", nil, "Explicit tool allowlist entry: web|browser|terminal (repeatable)")
-	cmd.Flags().BoolVar(&opts.noWeb, "no-web", false, "Disable web search capability")
-	cmd.Flags().BoolVar(&opts.noBrowser, "no-browser", false, "Disable embedded browser capability")
-	cmd.Flags().BoolVar(&opts.noTerminal, "no-terminal", false, "Disable terminal command capability")
 	cmd.Flags().StringArrayVar(&opts.connectors, "connector", nil, "Authorized connector ID (repeatable)")
 	return cmd
 }
@@ -527,10 +519,6 @@ func runBotCreate(cmd *cobra.Command, rt *cliRuntime, opts *botCreateOptions) er
 	if !slices.Contains(validBotPerms, opts.perm) {
 		return rt.failValidation(fmt.Sprintf("Invalid --perm %q.", opts.perm), hint)
 	}
-	toolsCfg, err := resolveBotToolsConfig(opts.tools, opts.noWeb, opts.noBrowser, opts.noTerminal)
-	if err != nil {
-		return rt.failValidation(err.Error(), hint)
-	}
 	client, _, err := rt.bridgeClient(cmd, hint)
 	if err != nil {
 		return err
@@ -546,7 +534,6 @@ func runBotCreate(cmd *cobra.Command, rt *cliRuntime, opts *botCreateOptions) er
 		DefaultFast:           opts.fast,
 		DefaultPermissionMode: opts.perm,
 		ProjectIDs:            opts.projects,
-		ToolsConfig:           toolsCfg,
 		ConnectorIDs:          opts.connectors,
 	})
 	if err != nil {
@@ -560,37 +547,4 @@ func runBotCreate(cmd *cobra.Command, rt *cliRuntime, opts *botCreateOptions) er
 		{"STATUS", resp.Status},
 		{"SESSION_ID", resp.SessionId},
 	})
-}
-
-func resolveBotToolsConfig(tools []string, noWeb, noBrowser, noTerminal bool) (*api.BotOfferToolsPayload, error) {
-	cfg := &api.BotOfferToolsPayload{Web: true, Browser: true, Terminal: true}
-	if len(tools) > 0 {
-		cfg.Web = false
-		cfg.Browser = false
-		cfg.Terminal = false
-		for _, item := range tools {
-			switch strings.ToLower(strings.TrimSpace(item)) {
-			case "":
-				continue
-			case "web":
-				cfg.Web = true
-			case "browser":
-				cfg.Browser = true
-			case "terminal":
-				cfg.Terminal = true
-			default:
-				return nil, fmt.Errorf("unsupported --tool value %q (allowed: web, browser, terminal)", item)
-			}
-		}
-	}
-	if noWeb {
-		cfg.Web = false
-	}
-	if noBrowser {
-		cfg.Browser = false
-	}
-	if noTerminal {
-		cfg.Terminal = false
-	}
-	return cfg, nil
 }

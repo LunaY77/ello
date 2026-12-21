@@ -63,13 +63,7 @@ func TestAssemblerSevenSectionOrderAndMetadata(t *testing.T) {
 		WorktreeBranch: "feat/prompt",
 		WorktreePath:   "/repos/ello/worktrees/prompt",
 		PermissionMode: "smart_auto",
-		Tools: ToolsPolicy{
-			Web:         true,
-			Browser:     true,
-			Terminal:    true,
-			ComputerUse: false,
-		},
-		FirstRun: true,
+		FirstRun:       true,
 	})
 	if err != nil {
 		t.Fatalf("Assemble: %v", err)
@@ -136,8 +130,8 @@ func TestAssemblerSevenSectionOrderAndMetadata(t *testing.T) {
 	if !strings.Contains(res.Layers[0].Content, "bound to project `ello` (`proj_01ELLO`), worktree `feat/prompt` at `/repos/ello/worktrees/prompt`") {
 		t.Fatalf("runtime context missing bound worktree clause:\n%s", res.Layers[0].Content)
 	}
-	if !strings.Contains(res.Layers[0].Content, "`web=on`, `browser=on`, `terminal=on`, `computer_use=off`") {
-		t.Fatalf("runtime context missing tools policy flags:\n%s", res.Layers[0].Content)
+	if !strings.Contains(res.Layers[0].Content, "- Execution policy: permission mode `smart_auto`.") {
+		t.Fatalf("runtime context missing execution policy:\n%s", res.Layers[0].Content)
 	}
 	if strings.Contains(res.PersistentText, "## First Run") {
 		t.Fatalf("PersistentText must exclude ## First Run")

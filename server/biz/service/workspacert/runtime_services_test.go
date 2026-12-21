@@ -892,8 +892,8 @@ func TestInternalWorktreeServiceAll4Routes(t *testing.T) {
 	db := openTestDB(t)
 	now := db.NowISO()
 	for _, b := range []model.Bot{
-		{ID: "bot_dev", Name: "DevBot", NameKey: "devbot", Icon: "code", Color: "indigo", Enabled: 1, DefaultHarnessID: "native", DefaultEffort: "medium", DefaultPermissionMode: "inherit", ComputerTarget: "local", WhoCanAsk: "owner_only", ToolsConfigJSON: "{}", AllowedSkillsJSON: "[]", PatrolConfigJSON: "{}", MemTidyConfigJSON: "{}", NotifyPrefsJSON: "{}", Revision: 1, CreatedAt: now, UpdatedAt: now},
-		{ID: "bot_rev", Name: "RevBot", NameKey: "revbot", Icon: "code", Color: "indigo", Enabled: 1, DefaultHarnessID: "native", DefaultEffort: "medium", DefaultPermissionMode: "inherit", ComputerTarget: "local", WhoCanAsk: "owner_only", ToolsConfigJSON: "{}", AllowedSkillsJSON: "[]", PatrolConfigJSON: "{}", MemTidyConfigJSON: "{}", NotifyPrefsJSON: "{}", Revision: 1, CreatedAt: now, UpdatedAt: now},
+		{ID: "bot_dev", Name: "DevBot", NameKey: "devbot", Icon: "code", Color: "indigo", Enabled: 1, DefaultHarnessID: "native", DefaultEffort: "medium", DefaultPermissionMode: "inherit", ComputerTarget: "local", WhoCanAsk: "owner_only", AllowedSkillsJSON: "[]", PatrolConfigJSON: "{}", MemTidyConfigJSON: "{}", NotifyPrefsJSON: "{}", Revision: 1, CreatedAt: now, UpdatedAt: now},
+		{ID: "bot_rev", Name: "RevBot", NameKey: "revbot", Icon: "code", Color: "indigo", Enabled: 1, DefaultHarnessID: "native", DefaultEffort: "medium", DefaultPermissionMode: "inherit", ComputerTarget: "local", WhoCanAsk: "owner_only", AllowedSkillsJSON: "[]", PatrolConfigJSON: "{}", MemTidyConfigJSON: "{}", NotifyPrefsJSON: "{}", Revision: 1, CreatedAt: now, UpdatedAt: now},
 	} {
 		if err := db.WriterQuery.Bot.WithContext(ctx).Create(&b); err != nil {
 			t.Fatalf("seed bot %s: %v", b.ID, err)

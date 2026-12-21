@@ -102,8 +102,8 @@ func (r *ScopedBotRouter) Resolve(ctx context.Context, opts ResolvePeerOptions) 
 
 // LookupTargetBot performs a read-only lookup of the active target Bot for
 // target (explicit sess_* ID, bot_* ID, bot:<id>, @name, or Bot name) without
-// creating any sessions or worktrees. Callers use it for capability preflight
-// checks (such as tools_config_json.terminal) before allocating resources.
+// creating any sessions or worktrees. Callers use it for target validation
+// before allocating resources.
 func (r *ScopedBotRouter) LookupTargetBot(ctx context.Context, target string) (*model.Bot, error) {
 	cleaned := strings.TrimSpace(target)
 	if cleaned == "" {

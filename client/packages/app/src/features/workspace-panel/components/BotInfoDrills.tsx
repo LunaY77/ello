@@ -1,12 +1,4 @@
-import {
-  Check,
-  Folder,
-  Globe,
-  MessageSquare,
-  Monitor,
-  Sparkles,
-  Terminal,
-} from 'lucide-react';
+import { Check, Folder, MessageSquare, Sparkles } from 'lucide-react';
 import type { ReactNode } from 'react';
 
 import { SESSION_PERMS } from '../model/panel-helpers';
@@ -304,58 +296,6 @@ export function BotInfoDrills({
             />
           );
         })}
-      </div>
-    );
-  }
-
-  if (drill === 'tools') {
-    return (
-      <div className="divide-y divide-border/70 overflow-hidden rounded-lg border border-border bg-card">
-        <DrillRow
-          icon={<Globe aria-hidden className="size-4" />}
-          label={t('bot.tWeb')}
-          control={
-            <Switch
-              checked={bot.tools_config.web}
-              aria-label={t('bot.tWeb')}
-              onCheckedChange={(web) => {
-                void onUpdateBot({
-                  tools_config: { ...bot.tools_config, web },
-                });
-              }}
-            />
-          }
-        />
-        <DrillRow
-          icon={<Monitor aria-hidden className="size-4" />}
-          label={t('bot.tBrowser')}
-          control={
-            <Switch
-              checked={bot.tools_config.browser}
-              aria-label={t('bot.tBrowser')}
-              onCheckedChange={(browser) => {
-                void onUpdateBot({
-                  tools_config: { ...bot.tools_config, browser },
-                });
-              }}
-            />
-          }
-        />
-        <DrillRow
-          icon={<Terminal aria-hidden className="size-4" />}
-          label={t('bot.tTerm')}
-          control={
-            <Switch
-              checked={bot.tools_config.terminal}
-              aria-label={t('bot.tTerm')}
-              onCheckedChange={(terminal) => {
-                void onUpdateBot({
-                  tools_config: { ...bot.tools_config, terminal },
-                });
-              }}
-            />
-          }
-        />
       </div>
     );
   }

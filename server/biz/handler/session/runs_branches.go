@@ -323,10 +323,6 @@ func buildBotOfferOverride(
 			ov.ConnectorIDs = nested.GetConnectorIds()
 			anySet = true
 		}
-		if nested.ToolsConfig != nil {
-			ov.ToolsConfig = mergeBotOfferToolsOverride(ov.ToolsConfig, nested.ToolsConfig)
-			anySet = true
-		}
 	}
 
 	// Flat optional override fields take precedence when supplied directly on the body.
@@ -377,39 +373,10 @@ func buildBotOfferOverride(
 		ov.ConnectorIDs = req.GetConnectorIds()
 		anySet = true
 	}
-	if req.ToolsConfig != nil {
-		ov.ToolsConfig = mergeBotOfferToolsOverride(ov.ToolsConfig, req.ToolsConfig)
-		anySet = true
-	}
 	if !anySet {
 		return nil
 	}
 	return ov
-}
-
-func mergeBotOfferToolsOverride(
-	dst *sessionsvc.BotOfferToolsOverride,
-	src *sessionmodel.BotOfferToolsConfigOverride,
-) *sessionsvc.BotOfferToolsOverride {
-	if src == nil {
-		return dst
-	}
-	if dst == nil {
-		dst = &sessionsvc.BotOfferToolsOverride{}
-	}
-	if src.Web != nil {
-		dst.Web = src.Web
-	}
-	if src.Browser != nil {
-		dst.Browser = src.Browser
-	}
-	if src.Terminal != nil {
-		dst.Terminal = src.Terminal
-	}
-	if src.ComputerUse != nil {
-		dst.ComputerUse = src.ComputerUse
-	}
-	return dst
 }
 
 // GetUsage handles GET /v1/usage.

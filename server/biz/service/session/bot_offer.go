@@ -300,10 +300,6 @@ func (s *Service) buildOfferProposal(
 	if inheritedModel == nil && validated.harness == nil {
 		inheritedModel = botDefaultModel
 	}
-	tools := BotOfferToolsConfig{Web: true, Browser: true, Terminal: true}
-	if req.ToolsConfig != nil {
-		tools = *req.ToolsConfig
-	}
 	projectIDs, err := s.resolveProjectRefs(ctx, req.ProjectIDs)
 	if err != nil {
 		return "", BotCreateOfferProposal{}, err
@@ -323,7 +319,6 @@ func (s *Service) buildOfferProposal(
 		DefaultFast:           req.DefaultFast,
 		DefaultPermissionMode: validated.permissionMode,
 		ProjectIDs:            projectIDs,
-		ToolsConfig:           tools,
 		ConnectorIDs:          connectorIDs,
 	}, nil
 }
@@ -581,11 +576,8 @@ func (s *Service) mergeOfferCreateInput(
 		DefaultFast:           base.DefaultFast,
 		DefaultPermissionMode: base.DefaultPermissionMode,
 		ProjectIDs:            base.ProjectIDs,
-		ToolsConfig:           &base.ToolsConfig,
 		ConnectorIDs:          base.ConnectorIDs,
 	}
-	tools := base.ToolsConfig
-	computerUse := false
 	if ov != nil {
 		if ov.Name != nil {
 			req.Name = *ov.Name
@@ -620,20 +612,6 @@ func (s *Service) mergeOfferCreateInput(
 		if ov.HasConnectorIDs {
 			req.ConnectorIDs = ov.ConnectorIDs
 		}
-		if ov.ToolsConfig != nil {
-			if ov.ToolsConfig.Web != nil {
-				tools.Web = *ov.ToolsConfig.Web
-			}
-			if ov.ToolsConfig.Browser != nil {
-				tools.Browser = *ov.ToolsConfig.Browser
-			}
-			if ov.ToolsConfig.Terminal != nil {
-				tools.Terminal = *ov.ToolsConfig.Terminal
-			}
-			if ov.ToolsConfig.ComputerUse != nil {
-				computerUse = *ov.ToolsConfig.ComputerUse
-			}
-		}
 	}
 	validated, err := validateBotCreateOfferRequest(req)
 	if err != nil {
@@ -662,8 +640,6 @@ func (s *Service) mergeOfferCreateInput(
 		DefaultFast:           req.DefaultFast,
 		DefaultPermissionMode: validated.permissionMode,
 		ProjectIDs:            projectIDs,
-		ToolsConfig:           tools,
-		ComputerUse:           computerUse,
 		ConnectorIDs:          connectorIDs,
 	}, nil
 }

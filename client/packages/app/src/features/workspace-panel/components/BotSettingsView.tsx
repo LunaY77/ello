@@ -12,7 +12,6 @@ import {
   Smile,
   Trash2,
   Users,
-  Wrench,
 } from 'lucide-react';
 import {
   useEffect,
@@ -306,8 +305,6 @@ export function BotSettingsView({
         return t('bot.linkedProj');
       case 'who_can_ask':
         return t('bot.whoCanAsk');
-      case 'tools':
-        return t('bot.tools');
       case 'skills':
         return t('bot.skills');
       case 'soul':
@@ -324,11 +321,6 @@ export function BotSettingsView({
   const connCount = connectors.filter((c) =>
     c.allowed_bot_ids.includes(bot.id),
   ).length;
-  const toolCount = [
-    bot.tools_config.web,
-    bot.tools_config.browser,
-    bot.tools_config.terminal,
-  ].filter(Boolean).length;
 
   const linkedProjects = projects.filter((p) => bot.project_ids.includes(p.id));
   const linkedProjectSummary =
@@ -613,14 +605,6 @@ export function BotSettingsView({
               value={whoCanAskLabel}
               onClick={() => {
                 onSetBotDrill('who_can_ask');
-              }}
-            />
-            <SettingsDrillRow
-              icon={<Wrench className="size-3.5" />}
-              label={t('bot.tools')}
-              value={String(toolCount)}
-              onClick={() => {
-                onSetBotDrill('tools');
               }}
             />
           </SettingsGroup>

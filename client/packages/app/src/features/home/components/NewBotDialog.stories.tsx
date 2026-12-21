@@ -34,7 +34,6 @@ const SAMPLE_OFFER_DRAFT: NewBotOfferDraft = {
     default_fast: false,
     default_permission_mode: 'accept_edits',
     project_ids: ['proj-ello'],
-    tools_config: { web: true, browser: false, terminal: true },
     connector_ids: [],
   },
 };
@@ -104,14 +103,6 @@ export const DefaultBlank: Story = {
 
 export const TemplatePrefilled: Story = {
   args: { locale: 'zh-CN', initialTemplate: 'dev' },
-};
-
-export const ToolsPopover: Story = {
-  args: {
-    locale: 'zh-CN',
-    initialTemplate: 'research',
-    initialPopover: 'tools',
-  },
 };
 
 export const EngineSegmentedPopover: Story = {

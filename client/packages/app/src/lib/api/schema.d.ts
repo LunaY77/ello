@@ -2919,7 +2919,6 @@ export interface components {
       role: string;
       runtime_summary: components['schemas']['BotRuntimeSummary'];
       soul_revision: string;
-      tools_config: components['schemas']['BotToolsConfig'];
       updated_at: string;
       who_can_ask: components['schemas']['WhoCanAskMode'];
     };
@@ -3027,18 +3026,9 @@ export interface components {
       name?: string | null;
       project_ids?: string[];
       role?: string | null;
-      tools_config?:
-        components['schemas']['BotOfferToolsConfigOverride'] | null;
     };
     /** @enum {string} */
     BotOfferStatus: 'pending' | 'created' | 'accepted' | 'dismissed';
-    /** @description BotOfferToolsConfigOverride specifies optional per-tool toggles when resolving a Bot offer. */
-    BotOfferToolsConfigOverride: {
-      browser?: boolean | null;
-      computer_use?: boolean | null;
-      terminal?: boolean | null;
-      web?: boolean | null;
-    };
     /** @description BotPage returns a cursor-paginated slice of Bots. */
     BotPage: {
       has_more: boolean;
@@ -3077,13 +3067,6 @@ export interface components {
       /** Format: int32 */
       unread_session_count: number;
     };
-    /** @description BotToolsConfig defines per-Bot tool capability toggles. */
-    BotToolsConfig: {
-      browser: boolean;
-      computer_use: boolean;
-      terminal: boolean;
-      web: boolean;
-    };
     /** @description BotView is the canonical read-only projection of a Bot control-plane resource. */
     BotView: {
       allowed_skills: string[];
@@ -3118,7 +3101,6 @@ export interface components {
       role: string;
       runtime_summary: components['schemas']['BotRuntimeSummary'];
       soul_revision: string;
-      tools_config: components['schemas']['BotToolsConfig'];
       updated_at: string;
       who_can_ask: components['schemas']['WhoCanAskMode'];
     };
@@ -3667,7 +3649,6 @@ export interface components {
       paused?: boolean | null;
       project_ids?: string[];
       role?: string;
-      tools_config?: components['schemas']['BotToolsConfig'] | null;
       who_can_ask?: components['schemas']['WhoCanAskMode'];
     };
     /** @description CreateBrowserProfileRequest creates a new isolated browser profile. */
@@ -5169,8 +5150,6 @@ export interface components {
       project_ids?: string[];
       role?: string | null;
       status?: components['schemas']['BotOfferStatus'] | null;
-      tools_config?:
-        components['schemas']['BotOfferToolsConfigOverride'] | null;
     };
     /** @description ResolveBotOfferResponse returns the persisted bot offer resolution metadata. */
     ResolveBotOfferResponse: {
@@ -5842,7 +5821,6 @@ export interface components {
       paused?: boolean | null;
       project_ids?: string[];
       role?: string | null;
-      tools_config?: components['schemas']['BotToolsConfig'] | null;
       who_can_ask?: components['schemas']['WhoCanAskMode'] | null;
     };
     /** @description UpdateCodeCommentRequest patches a code comment under optimistic revision CAS. */
@@ -6110,6 +6088,7 @@ export interface components {
     WorkItemAskView: {
       comment_id: string;
       inbox_item_id: string;
+      multi_select: boolean;
       options: components['schemas']['WorkItemAskOptionView'][];
       question: string;
       recommended?: string | null;

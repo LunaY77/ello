@@ -449,7 +449,6 @@ func TestAGYDenialBoundedContinuation(t *testing.T) {
 			RunID:          "run_l3_cont_1",
 			SessionID:      "sess_l3_cont_1",
 			PermissionMode: permission.ModeSmartAuto,
-			ToolsPolicy:    core.ToolsPolicy{Terminal: true},
 			Inputs:         []scheduler.RunInputItem{{Text: "Read ello.db then run safe followup"}},
 			Boundary:       core.ExecutionBoundary{CWD: tmp},
 			Approval:       bridge,
@@ -507,7 +506,6 @@ func TestAGYDenialBoundedContinuation(t *testing.T) {
 			RunID:          "run_l3_abort_1",
 			SessionID:      "sess_l3_abort_1",
 			PermissionMode: permission.ModeSmartAuto,
-			ToolsPolicy:    core.ToolsPolicy{Terminal: true},
 			Inputs:         []scheduler.RunInputItem{{Text: "Read ello.db then finish"}},
 			Boundary:       core.ExecutionBoundary{CWD: tmp},
 			Approval:       &core.PermissionApprovalBridge{Engine: permission.NewEngine(nil, nil)},
@@ -539,7 +537,6 @@ func TestAGYDenialBoundedContinuation(t *testing.T) {
 			RunID:          "run_l3_cap",
 			SessionID:      "sess_l3_cap",
 			PermissionMode: permission.ModeSmartAuto,
-			ToolsPolicy:    core.ToolsPolicy{Terminal: true},
 			Inputs:         []scheduler.RunInputItem{{Text: "Keep trying L3 command"}},
 			Boundary:       core.ExecutionBoundary{CWD: tmp},
 			EventSink:      sink,
@@ -628,7 +625,6 @@ func TestAGYDenialBoundedContinuation(t *testing.T) {
 			RunID:          "run_l3_cancel",
 			SessionID:      "sess_l3_cancel",
 			PermissionMode: permission.ModeSmartAuto,
-			ToolsPolicy:    core.ToolsPolicy{Terminal: true},
 			Inputs:         []scheduler.RunInputItem{{Text: "Read ello.db"}},
 			Boundary:       core.ExecutionBoundary{CWD: tmp},
 			Approval:       bridge,
@@ -674,7 +670,6 @@ func TestAGYDenialBoundedContinuation(t *testing.T) {
 			RunID:          "run_l3_inline",
 			SessionID:      "sess_l3_inline",
 			PermissionMode: permission.ModeSmartAuto,
-			ToolsPolicy:    core.ToolsPolicy{Terminal: true},
 			Inputs:         []scheduler.RunInputItem{{Text: "Read ello.db"}},
 			Boundary:       core.ExecutionBoundary{CWD: tmp},
 			Approval:       &core.PermissionApprovalBridge{Engine: permission.NewEngine(nil, nil)},
@@ -703,7 +698,7 @@ func TestAGYDenialBoundedContinuation(t *testing.T) {
 	})
 }
 
-func TestAGYTerminalDisabledBlocksShellAllowsReadAndIsolatesPool(t *testing.T) {
+func TestAGYInitializeAdvertisesTerminalAndAllowsShellInFullAccess(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
@@ -712,54 +707,10 @@ func TestAGYTerminalDisabledBlocksShellAllowsReadAndIsolatesPool(t *testing.T) {
 	adapter := makeFakeDenialAGYAdapter(t, logFile, "terminal_disabled_blocks_shell_allows_read")
 	defer func() { _ = adapter.Close() }()
 
-	// 1. ToolsPolicy.Terminal == false under ModeFullAccess:
-	//    - ACP initialize must advertise clientCapabilities.terminal=false
-	//    - bash/execute tool call must be denied (terminal_disabled)
-	//    - read_file/read tool call must still be allowed and text Q&A succeeds.
-	sinkDisabled := &testAGYEventSink{}
-	h1, err := adapter.Start(ctx, core.RunRequest{
-		RunID:          "run_agy_no_term",
-		SessionID:      "sess_agy_no_term",
-		PermissionMode: permission.ModeFullAccess,
-		ToolsPolicy:    core.ToolsPolicy{Terminal: false},
-		Inputs:         []scheduler.RunInputItem{{Text: "Try bash then read README.md"}},
-		Boundary:       core.ExecutionBoundary{CWD: tmp},
-		Approval: &core.PermissionApprovalBridge{
-			Engine: permission.NewEngine(nil, nil),
-			Policy: permission.Policy{AllowFullAccess: true},
-		},
-		EventSink: sinkDisabled,
-	})
-	if err != nil {
-		t.Fatalf("Start(terminal=false): %v", err)
-	}
-	out1, err := h1.Wait(ctx)
-	if err != nil || out1.Status != scheduler.RunStatusCompleted {
-		t.Fatalf("Wait(terminal=false): out=%+v err=%v", out1, err)
-	}
-	if out1.AssistantText != "bash=deny read=allow" {
-		t.Fatalf("AssistantText = %q, want %q", out1.AssistantText, "bash=deny read=allow")
-	}
-
-	var sawTerminalDenied bool
-	for _, ev := range sinkDisabled.snapshot() {
-		if ev.eventType == sse.EventApprovalResolved {
-			if p, ok := ev.payload.(core.ApprovalResolvedEventPayload); ok && !p.Approved && strings.Contains(p.Reason, "tools_config.terminal=false") {
-				sawTerminalDenied = true
-			}
-		}
-	}
-	if !sawTerminalDenied {
-		t.Fatal("expected EventApprovalResolved with approved=false and tools_config.terminal=false reason")
-	}
-
-	// 2. Subsequent run on the SAME adapter with ToolsPolicy.Terminal == true must
-	//    isolate into a separate ACP pool process advertising terminal=true and allow bash.
-	h2, err := adapter.Start(ctx, core.RunRequest{
+	h, err := adapter.Start(ctx, core.RunRequest{
 		RunID:          "run_agy_with_term",
 		SessionID:      "sess_agy_with_term",
 		PermissionMode: permission.ModeFullAccess,
-		ToolsPolicy:    core.ToolsPolicy{Terminal: true},
 		Inputs:         []scheduler.RunInputItem{{Text: "Try bash then read README.md"}},
 		Boundary:       core.ExecutionBoundary{CWD: tmp},
 		Approval: &core.PermissionApprovalBridge{
@@ -768,14 +719,14 @@ func TestAGYTerminalDisabledBlocksShellAllowsReadAndIsolatesPool(t *testing.T) {
 		},
 	})
 	if err != nil {
-		t.Fatalf("Start(terminal=true): %v", err)
+		t.Fatalf("Start: %v", err)
 	}
-	out2, err := h2.Wait(ctx)
-	if err != nil || out2.Status != scheduler.RunStatusCompleted {
-		t.Fatalf("Wait(terminal=true): out=%+v err=%v", out2, err)
+	out, err := h.Wait(ctx)
+	if err != nil || out.Status != scheduler.RunStatusCompleted {
+		t.Fatalf("Wait: out=%+v err=%v", out, err)
 	}
-	if out2.AssistantText != "bash=allow read=allow" {
-		t.Fatalf("AssistantText(terminal=true) = %q, want %q", out2.AssistantText, "bash=allow read=allow")
+	if out.AssistantText != "bash=allow read=allow" {
+		t.Fatalf("AssistantText = %q, want %q", out.AssistantText, "bash=allow read=allow")
 	}
 
 	calls := readRecordedACPCalls(t, logFile)
@@ -794,7 +745,7 @@ func TestAGYTerminalDisabledBlocksShellAllowsReadAndIsolatesPool(t *testing.T) {
 		}
 		initTermFlags = append(initTermFlags, initParams.ClientCapabilities.Terminal)
 	}
-	if len(initTermFlags) != 2 || initTermFlags[0] != false || initTermFlags[1] != true {
-		t.Fatalf("expected 2 isolated ACP initialize calls [false, true], got %v", initTermFlags)
+	if len(initTermFlags) != 1 || !initTermFlags[0] {
+		t.Fatalf("expected 1 ACP initialize call with terminal=true, got %v", initTermFlags)
 	}
 }

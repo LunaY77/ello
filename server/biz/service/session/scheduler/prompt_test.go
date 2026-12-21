@@ -103,7 +103,6 @@ func TestRunSchedulerAssemblesPromptAndStopsFirstRunAfterTurnOne(t *testing.T) {
 			Role:                  "Verification specialist",
 			DefaultHarnessID:      string(sse.HarnessAgy),
 			DefaultPermissionMode: "smart_auto",
-			ToolsConfigJSON:       `{"web":true,"browser":false,"terminal":true,"computer_use":false}`,
 			CreatedAt:             now,
 			UpdatedAt:             now,
 		}); err != nil {

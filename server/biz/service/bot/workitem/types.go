@@ -105,6 +105,7 @@ type AskPayload struct {
 	Options     []AskOption `json:"options"`
 	Recommended *string     `json:"recommended,omitempty"`
 	State       AskState    `json:"state"`
+	MultiSelect bool        `json:"multi_select"`
 }
 
 // AttachmentView describes a persisted work item attachment.

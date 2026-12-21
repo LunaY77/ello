@@ -845,23 +845,10 @@ func (s *Service) prepareSpawnParams(ctx context.Context, in SpawnTaskInput) (sp
 	if err != nil {
 		return spawnPersistParams{}, routing.ResolvedPeerTarget{}, err
 	}
-	// Preflight target Bot terminal capability BEFORE allocating child worktrees
+	// Preflight target Bot existence BEFORE allocating child worktrees
 	// or delegation sessions so rejected spawns leave zero orphan resources.
-	targetBot, err := s.router.LookupTargetBot(ctx, in.Spec.To)
-	if err != nil {
+	if _, err := s.router.LookupTargetBot(ctx, in.Spec.To); err != nil {
 		return spawnPersistParams{}, routing.ResolvedPeerTarget{}, err
-	}
-	if !botHasTerminalEnabled(targetBot.ToolsConfigJSON) && !specAllowsNoTerminal(specJSON) {
-		return spawnPersistParams{}, routing.ResolvedPeerTarget{}, ErrSwarmTargetTerminalDisabled.WithMessage(
-			fmt.Sprintf(
-				"Target bot %q (%s) has tools_config.terminal disabled; enable terminal access on the target bot or pass --allow-no-terminal (spec.allow_no_terminal=true).",
-				targetBot.Name, targetBot.ID,
-			),
-		).WithDetails(map[string]string{
-			"bot_id":   targetBot.ID,
-			"bot_name": targetBot.Name,
-			"hint":     "Enable terminal on the target bot or pass --allow-no-terminal.",
-		})
 	}
 	resolvedSwarm, err := routing.ResolveCallerSwarmID(ctx, s.db, in.CoordinatorSessionID, in.SwarmID, true)
 	if err != nil {
@@ -1850,34 +1837,4 @@ func (s *Service) summarizeSwarmText(raw, fallback string) string {
 		text = s.redactor.RedactText(text)
 	}
 	return ports.TruncateRunes(strings.Join(strings.Fields(text), " "), 160)
-}
-
-func botHasTerminalEnabled(toolsConfigJSON string) bool {
-	trimmed := strings.TrimSpace(toolsConfigJSON)
-	if trimmed == "" || trimmed == "{}" {
-		return true
-	}
-	var cfg struct {
-		Terminal *bool `json:"terminal"`
-	}
-	if err := json.Unmarshal([]byte(trimmed), &cfg); err != nil {
-		return true
-	}
-	if cfg.Terminal == nil {
-		return true
-	}
-	return *cfg.Terminal
-}
-
-func specAllowsNoTerminal(specJSON json.RawMessage) bool {
-	if len(specJSON) == 0 {
-		return false
-	}
-	var spec struct {
-		AllowNoTerminal bool `json:"allow_no_terminal"`
-	}
-	if err := json.Unmarshal(specJSON, &spec); err != nil {
-		return false
-	}
-	return spec.AllowNoTerminal
 }

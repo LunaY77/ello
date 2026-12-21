@@ -86,7 +86,7 @@ func newTestFixture(t *testing.T, runner scheduler.RunnerPort, quotaFn func() *s
 				DefaultHarnessID: string(sse.HarnessClaude), DefaultModel: strPtr("claude-sonnet-4-6"),
 				DefaultPermissionMode: "accept_edits", DefaultEffort: "medium",
 				ComputerTarget: "local", WhoCanAsk: "owner_only",
-				ToolsConfigJSON: "{}", AllowedSkillsJSON: "[]", PatrolConfigJSON: "{}",
+				AllowedSkillsJSON: "[]", PatrolConfigJSON: "{}",
 				MemTidyConfigJSON: "{}", NotifyPrefsJSON: "{}", Revision: 1,
 				CreatedAt: now, UpdatedAt: now,
 			},
@@ -95,7 +95,7 @@ func newTestFixture(t *testing.T, runner scheduler.RunnerPort, quotaFn func() *s
 				DefaultHarnessID: string(sse.HarnessCodex), DefaultModel: strPtr("gpt-5.4"),
 				DefaultPermissionMode: "accept_edits", DefaultEffort: "medium",
 				ComputerTarget: "local", WhoCanAsk: "owner_only",
-				ToolsConfigJSON: "{}", AllowedSkillsJSON: "[]", PatrolConfigJSON: "{}",
+				AllowedSkillsJSON: "[]", PatrolConfigJSON: "{}",
 				MemTidyConfigJSON: "{}", NotifyPrefsJSON: "{}", Revision: 1,
 				CreatedAt: now, UpdatedAt: now,
 			},
@@ -400,8 +400,7 @@ func TestSessionBotOffersLifecycle(t *testing.T) {
 		t.Fatalf("expected ValidationError for unknown offer status, got %v", err)
 	}
 
-	// Verify antigravity alias normalization (maps to agy with default web=true when ToolsConfig is nil)
-	// and targeted project lookup.
+	// Verify antigravity alias normalization (maps to agy) and targeted project lookup.
 	agyAlias := sse.HarnessID("antigravity")
 	offerAgy, err := fx.svc.CreateBotOffer(ctx, sess.ID, fx.botA, nil, session.BotCreateOfferRequest{
 		Name:             "AGY Helper",
@@ -412,39 +411,14 @@ func TestSessionBotOffersLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateBotOffer(antigravity): %v", err)
 	}
-	if offerAgy.Proposal.DefaultHarnessID != sse.HarnessAgy ||
-		!offerAgy.Proposal.ToolsConfig.Web ||
-		!offerAgy.Proposal.ToolsConfig.Browser ||
-		!offerAgy.Proposal.ToolsConfig.Terminal {
-		t.Fatalf("expected antigravity alias normalized to agy with default tools enabled, got %+v", offerAgy.Proposal)
+	if offerAgy.Proposal.DefaultHarnessID != sse.HarnessAgy {
+		t.Fatalf("expected antigravity alias normalized to agy, got %+v", offerAgy.Proposal)
 	}
 	if len(offerAgy.Proposal.ProjectIDs) != 2 || offerAgy.Proposal.ProjectIDs[0] != fx.projID || offerAgy.Proposal.ProjectIDs[1] != "unmatched_ref" {
 		t.Fatalf("unexpected resolved ProjectIDs: %+v", offerAgy.Proposal.ProjectIDs)
 	}
 
-	// Verify explicit ToolsConfig.Web=false is strictly preserved for AGY (no hardcoded override).
-	agyHarness := sse.HarnessAgy
-	offerAgyNoWeb, err := fx.svc.CreateBotOffer(ctx, sess.ID, fx.botA, nil, session.BotCreateOfferRequest{
-		Name:             "AGY Offline Helper",
-		Role:             "Local-only reviewer",
-		DefaultHarnessID: &agyHarness,
-		ToolsConfig: &session.BotOfferToolsConfig{
-			Web:      false,
-			Browser:  true,
-			Terminal: true,
-		},
-	})
-	if err != nil {
-		t.Fatalf("CreateBotOffer(agy no-web): %v", err)
-	}
-	if offerAgyNoWeb.Proposal.DefaultHarnessID != sse.HarnessAgy ||
-		offerAgyNoWeb.Proposal.ToolsConfig.Web ||
-		!offerAgyNoWeb.Proposal.ToolsConfig.Browser ||
-		!offerAgyNoWeb.Proposal.ToolsConfig.Terminal {
-		t.Fatalf("expected AGY offer with explicit web=false to preserve tools_config, got %+v", offerAgyNoWeb.Proposal)
-	}
-
-	// Verify inherited AGY proposer bot harness also preserves explicit ToolsConfig.Web=false.
+	// Verify inherited AGY proposer bot harness is preserved on offer proposals.
 	now := fx.db.NowISO()
 	const botAGY = "bot_agy_proposer"
 	if err := fx.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
@@ -452,7 +426,7 @@ func TestSessionBotOffersLifecycle(t *testing.T) {
 			ID: botAGY, Name: "AGY Proposer", NameKey: "agy proposer", Enabled: 1,
 			DefaultHarnessID: string(sse.HarnessAgy), DefaultPermissionMode: "accept_edits",
 			DefaultEffort: "medium", ComputerTarget: "local", WhoCanAsk: "owner_only",
-			ToolsConfigJSON: "{}", AllowedSkillsJSON: "[]", PatrolConfigJSON: "{}",
+			AllowedSkillsJSON: "[]", PatrolConfigJSON: "{}",
 			MemTidyConfigJSON: "{}", NotifyPrefsJSON: "{}", Revision: 1,
 			CreatedAt: now, UpdatedAt: now,
 		})
@@ -465,22 +439,14 @@ func TestSessionBotOffersLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateSession(agy): %v", err)
 	}
-	offerInheritedNoWeb, err := fx.svc.CreateBotOffer(ctx, agySess.ID, botAGY, nil, session.BotCreateOfferRequest{
-		Name: "AGY Inherited NoWeb",
-		ToolsConfig: &session.BotOfferToolsConfig{
-			Web:      false,
-			Browser:  false,
-			Terminal: true,
-		},
+	offerInheritedAGY, err := fx.svc.CreateBotOffer(ctx, agySess.ID, botAGY, nil, session.BotCreateOfferRequest{
+		Name: "AGY Inherited Helper",
 	})
 	if err != nil {
-		t.Fatalf("CreateBotOffer(inherited agy no-web): %v", err)
+		t.Fatalf("CreateBotOffer(inherited agy): %v", err)
 	}
-	if offerInheritedNoWeb.Proposal.DefaultHarnessID != sse.HarnessAgy ||
-		offerInheritedNoWeb.Proposal.ToolsConfig.Web ||
-		offerInheritedNoWeb.Proposal.ToolsConfig.Browser ||
-		!offerInheritedNoWeb.Proposal.ToolsConfig.Terminal {
-		t.Fatalf("expected inherited AGY offer to preserve tools_config, got %+v", offerInheritedNoWeb.Proposal)
+	if offerInheritedAGY.Proposal.DefaultHarnessID != sse.HarnessAgy {
+		t.Fatalf("expected inherited AGY offer harness, got %+v", offerInheritedAGY.Proposal)
 	}
 
 	// Verify permission mode "inherit" is accepted to match CLI/Bot service contract.

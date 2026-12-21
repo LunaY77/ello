@@ -501,43 +501,34 @@ type HandoverResponse struct {
 	ActiveRunInterrupted   bool                  `json:"active_run_interrupted"`
 }
 
-// BotOfferToolsConfig configures default tool toggles on an inline bot offer.
-type BotOfferToolsConfig struct {
-	Web      bool `json:"web"`
-	Browser  bool `json:"browser"`
-	Terminal bool `json:"terminal"`
-}
-
 // BotCreateOfferProposal represents the structured bot creation offer payload.
 type BotCreateOfferProposal struct {
-	Name                  string              `json:"name"`
-	Role                  string              `json:"role"`
-	AvatarRef             *string             `json:"avatar_ref"`
-	InitialSoul           string              `json:"initial_soul"`
-	DefaultHarnessID      sse.HarnessID       `json:"default_harness_id"`
-	DefaultModel          *string             `json:"default_model"`
-	DefaultEffort         string              `json:"default_effort"`
-	DefaultFast           bool                `json:"default_fast"`
-	DefaultPermissionMode string              `json:"default_permission_mode"`
-	ProjectIDs            []string            `json:"project_ids"`
-	ToolsConfig           BotOfferToolsConfig `json:"tools_config"`
-	ConnectorIDs          []string            `json:"connector_ids"`
+	Name                  string        `json:"name"`
+	Role                  string        `json:"role"`
+	AvatarRef             *string       `json:"avatar_ref"`
+	InitialSoul           string        `json:"initial_soul"`
+	DefaultHarnessID      sse.HarnessID `json:"default_harness_id"`
+	DefaultModel          *string       `json:"default_model"`
+	DefaultEffort         string        `json:"default_effort"`
+	DefaultFast           bool          `json:"default_fast"`
+	DefaultPermissionMode string        `json:"default_permission_mode"`
+	ProjectIDs            []string      `json:"project_ids"`
+	ConnectorIDs          []string      `json:"connector_ids"`
 }
 
 // BotCreateOfferRequest creates a pending inline bot creation proposal.
 type BotCreateOfferRequest struct {
-	Name                  string               `json:"name"`
-	Role                  string               `json:"role,omitempty"`
-	AvatarRef             *string              `json:"avatar_ref,omitempty"`
-	InitialSoul           string               `json:"initial_soul,omitempty"`
-	DefaultHarnessID      *sse.HarnessID       `json:"default_harness_id,omitempty"`
-	DefaultModel          *string              `json:"default_model,omitempty"`
-	DefaultEffort         string               `json:"default_effort,omitempty"`
-	DefaultFast           bool                 `json:"default_fast,omitempty"`
-	DefaultPermissionMode string               `json:"default_permission_mode,omitempty"`
-	ProjectIDs            []string             `json:"project_ids,omitempty"`
-	ToolsConfig           *BotOfferToolsConfig `json:"tools_config,omitempty"`
-	ConnectorIDs          []string             `json:"connector_ids,omitempty"`
+	Name                  string         `json:"name"`
+	Role                  string         `json:"role,omitempty"`
+	AvatarRef             *string        `json:"avatar_ref,omitempty"`
+	InitialSoul           string         `json:"initial_soul,omitempty"`
+	DefaultHarnessID      *sse.HarnessID `json:"default_harness_id,omitempty"`
+	DefaultModel          *string        `json:"default_model,omitempty"`
+	DefaultEffort         string         `json:"default_effort,omitempty"`
+	DefaultFast           bool           `json:"default_fast,omitempty"`
+	DefaultPermissionMode string         `json:"default_permission_mode,omitempty"`
+	ProjectIDs            []string       `json:"project_ids,omitempty"`
+	ConnectorIDs          []string       `json:"connector_ids,omitempty"`
 }
 
 // BotCreateOfferResponse is the receipt returned after appending a bot.create_offer notice.
@@ -554,32 +545,22 @@ type BotCreateOfferResponse struct {
 	OfferedAt       string                 `json:"offered_at"`
 }
 
-// BotOfferToolsOverride captures optional per-tool toggle overrides when
-// atomically approving an inline Bot creation offer on the server.
-type BotOfferToolsOverride struct {
-	Web         *bool `json:"web,omitempty"`
-	Browser     *bool `json:"browser,omitempty"`
-	Terminal    *bool `json:"terminal,omitempty"`
-	ComputerUse *bool `json:"computer_use,omitempty"`
-}
-
 // BotOfferProposalOverride captures optional proposal fields overridden by the
 // user when atomically approving an inline Bot creation offer.
 type BotOfferProposalOverride struct {
-	Name                  *string                `json:"name,omitempty"`
-	Role                  *string                `json:"role,omitempty"`
-	AvatarRef             *string                `json:"avatar_ref,omitempty"`
-	InitialSoul           *string                `json:"initial_soul,omitempty"`
-	DefaultHarnessID      *sse.HarnessID         `json:"default_harness_id,omitempty"`
-	DefaultModel          *string                `json:"default_model,omitempty"`
-	DefaultEffort         *string                `json:"default_effort,omitempty"`
-	DefaultFast           *bool                  `json:"default_fast,omitempty"`
-	DefaultPermissionMode *string                `json:"default_permission_mode,omitempty"`
-	HasProjectIDs         bool                   `json:"-"`
-	ProjectIDs            []string               `json:"project_ids,omitempty"`
-	ToolsConfig           *BotOfferToolsOverride `json:"tools_config,omitempty"`
-	HasConnectorIDs       bool                   `json:"-"`
-	ConnectorIDs          []string               `json:"connector_ids,omitempty"`
+	Name                  *string        `json:"name,omitempty"`
+	Role                  *string        `json:"role,omitempty"`
+	AvatarRef             *string        `json:"avatar_ref,omitempty"`
+	InitialSoul           *string        `json:"initial_soul,omitempty"`
+	DefaultHarnessID      *sse.HarnessID `json:"default_harness_id,omitempty"`
+	DefaultModel          *string        `json:"default_model,omitempty"`
+	DefaultEffort         *string        `json:"default_effort,omitempty"`
+	DefaultFast           *bool          `json:"default_fast,omitempty"`
+	DefaultPermissionMode *string        `json:"default_permission_mode,omitempty"`
+	HasProjectIDs         bool           `json:"-"`
+	ProjectIDs            []string       `json:"project_ids,omitempty"`
+	HasConnectorIDs       bool           `json:"-"`
+	ConnectorIDs          []string       `json:"connector_ids,omitempty"`
 }
 
 // AtomicBotOfferCreateInput is passed to BotOfferCreatorPort to atomically
@@ -595,8 +576,6 @@ type AtomicBotOfferCreateInput struct {
 	DefaultFast           bool
 	DefaultPermissionMode string
 	ProjectIDs            []string
-	ToolsConfig           BotOfferToolsConfig
-	ComputerUse           bool
 	ConnectorIDs          []string
 }
 

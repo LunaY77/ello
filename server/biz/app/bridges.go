@@ -79,14 +79,8 @@ func (a *botOfferCreatorAdapter) CreateBotForOffer(
 		DefaultEffort:         in.DefaultEffort,
 		DefaultFast:           in.DefaultFast,
 		DefaultPermissionMode: in.DefaultPermissionMode,
-		ToolsConfig: &botsvc.ToolsConfig{
-			Web:         in.ToolsConfig.Web,
-			Browser:     in.ToolsConfig.Browser,
-			Terminal:    in.ToolsConfig.Terminal,
-			ComputerUse: in.ComputerUse,
-		},
-		ProjectIDs:  in.ProjectIDs,
-		InitialSoul: initialSoul,
+		ProjectIDs:            in.ProjectIDs,
+		InitialSoul:           initialSoul,
 	})
 	if err != nil {
 		return nil, err

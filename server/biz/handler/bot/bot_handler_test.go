@@ -1072,9 +1072,6 @@ func TestCreateBotPreservesEnabledPausedMuted(t *testing.T) {
 	// Strongly typed config structs bind cleanly via IDL DTOs without map[string]any.
 	r, b = doReq(t, http.MethodPost, env.baseURL+"/v1/bots", env.token, nil, map[string]any{
 		"name": "typed_cfg_bot",
-		"tools_config": map[string]any{
-			"web": true, "browser": false, "terminal": true, "computer_use": false,
-		},
 		"patrol_config": map[string]any{
 			"enabled": true, "every_sec": 300, "precheck_cmd": "git status -s",
 		},
@@ -1090,12 +1087,11 @@ func TestCreateBotPreservesEnabledPausedMuted(t *testing.T) {
 	}
 	var typed botsvc.View
 	mustUnmarshal(t, b, &typed)
-	if !typed.ToolsConfig.Web || !typed.ToolsConfig.Terminal ||
-		typed.PatrolConfig.PrecheckCmd == nil || *typed.PatrolConfig.PrecheckCmd != "git status -s" ||
+	if typed.PatrolConfig.PrecheckCmd == nil || *typed.PatrolConfig.PrecheckCmd != "git status -s" ||
 		typed.MemTidyConfig.Cron != "0 3 * * *" ||
 		!typed.NotifyPrefs.Fail {
-		t.Fatalf("typed config roundtrip mismatch: tools=%+v patrol=%+v tidy=%+v notify=%+v",
-			typed.ToolsConfig, typed.PatrolConfig, typed.MemTidyConfig, typed.NotifyPrefs)
+		t.Fatalf("typed config roundtrip mismatch: patrol=%+v tidy=%+v notify=%+v",
+			typed.PatrolConfig, typed.MemTidyConfig, typed.NotifyPrefs)
 	}
 }
 

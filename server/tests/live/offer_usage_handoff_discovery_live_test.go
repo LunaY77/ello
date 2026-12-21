@@ -294,7 +294,6 @@ func TestL1OfferUsageHandoffDiscoveryAndForceStop(t *testing.T) {
 		"default_harness_id":      "native",
 		"default_model":           "local/live-offer-usage-model",
 		"default_permission_mode": "full_access",
-		"tools_config":            map[string]any{"terminal": true},
 	})
 	if botResp.StatusCode != http.StatusCreated {
 		t.Fatalf("POST /v1/bots = %d (%s)", botResp.StatusCode, string(botBody))
