@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -106,16 +105,6 @@ var (
 	}
 )
 
-// IsPersonalSubscriptionCLI reports whether harnessID with authMode falls under
-// personal-subscription CLI anti-ban guardrails (fail-closed on unknown auth).
-func IsPersonalSubscriptionCLI(harnessID string, authMode ports.AuthMode) bool {
-	base := normalizeExecutableBasename(extractFirstCommandToken(harnessID))
-	if _, ok := cliSubscriptionHarnesses[base]; !ok {
-		return false
-	}
-	return authMode != ports.AuthModeAPIKey && authMode != ports.AuthModeEnterpriseADC
-}
-
 func extractFirstCommandToken(raw string) string {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
@@ -159,68 +148,6 @@ func normalizeExecutableBasename(token string) string {
 		}
 	}
 	return cleaned
-}
-
-// EnforceWorkflowCLICompliance enforces personal-subscription CLI safety
-// guardrails, returning 422 WORKFLOW_CLI_COMPLIANCE_VIOLATION on violation.
-func EnforceWorkflowCLICompliance(
-	harnessID string,
-	authMode ports.AuthMode,
-	triggerKind TriggerKind,
-	scheduleExpr *string,
-	overlapPolicy OverlapPolicy,
-) error {
-	if !IsPersonalSubscriptionCLI(harnessID, authMode) {
-		return nil
-	}
-	if overlapPolicy == WorkflowOverlapParallel {
-		return errno.WorkflowCLIComplianceViolation.WithMessage(
-			fmt.Sprintf("Personal-subscription CLI harness %q forbids overlap_policy='parallel'.", harnessID),
-		).WithDetails(map[string]string{
-			"harness_id": harnessID,
-			"auth_mode":  string(authMode),
-			"violation":  "parallel_overlap_forbidden",
-		})
-	}
-	expr := ""
-	if scheduleExpr != nil {
-		expr = strings.TrimSpace(*scheduleExpr)
-	}
-	if triggerKind == WorkflowTriggerInterval && expr != "" {
-		sec, err := ParseIntervalSeconds(expr)
-		if err != nil {
-			return err
-		}
-		if sec < CLIMinCadenceSeconds {
-			return errno.WorkflowCLIComplianceViolation.WithMessage(
-				fmt.Sprintf("Personal-subscription CLI harness %q rejects interval %ds (< %ds).", harnessID, sec, CLIMinCadenceSeconds),
-			).WithDetails(map[string]string{
-				"harness_id":                harnessID,
-				"auth_mode":                 string(authMode),
-				"violation":                 "cadence_too_frequent",
-				"min_interval_seconds":      strconv.Itoa(CLIMinCadenceSeconds),
-				"observed_interval_seconds": strconv.Itoa(sec),
-			})
-		}
-	}
-	if triggerKind == WorkflowTriggerCron && expr != "" {
-		minGap, ok, err := MinCronIntervalSeconds(expr, CLIMinCadenceSeconds)
-		if err != nil {
-			return err
-		}
-		if ok && minGap < CLIMinCadenceSeconds {
-			return errno.WorkflowCLIComplianceViolation.WithMessage(
-				fmt.Sprintf("Personal-subscription CLI harness %q rejects cron %q whose minimum interval is %ds (< %ds).", harnessID, expr, minGap, CLIMinCadenceSeconds),
-			).WithDetails(map[string]string{
-				"harness_id":                harnessID,
-				"auth_mode":                 string(authMode),
-				"violation":                 "cadence_too_frequent",
-				"min_interval_seconds":      strconv.Itoa(CLIMinCadenceSeconds),
-				"observed_interval_seconds": strconv.Itoa(minGap),
-			})
-		}
-	}
-	return nil
 }
 
 // ParsePrecheckPipeline strictly parses a precheck command into pure-argv

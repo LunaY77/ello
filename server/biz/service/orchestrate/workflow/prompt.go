@@ -192,21 +192,42 @@ func truncateJSONObject(trimmed json.RawMessage, maxChars int) json.RawMessage {
 	return json.RawMessage(b.Bytes())
 }
 
-// ShouldDeliverSummary evaluates delivery_policy against run outcome.
-func ShouldDeliverSummary(policy DeliveryPolicy, summary string, isAlert bool, connectorID, peerID *string) bool {
+// EvaluateDeliveryDecision evaluates delivery_policy and external target
+// presence against a completed run outcome, returning whether outbound delivery
+// should proceed and the deterministic skip reason when it should not.
+func EvaluateDeliveryDecision(
+	policy DeliveryPolicy,
+	summary string,
+	isAlert bool,
+	connectorID, peerID *string,
+) (bool, DeliveryReason) {
+	if policy == WorkflowDeliveryNever {
+		return false, DeliveryReasonPolicyNever
+	}
 	if connectorID == nil || strings.TrimSpace(*connectorID) == "" || peerID == nil || strings.TrimSpace(*peerID) == "" {
-		return false
+		return false, DeliveryReasonNoTarget
 	}
 	switch policy {
-	case WorkflowDeliveryNever:
-		return false
 	case WorkflowDeliveryAlways:
-		return true
+		return true, ""
 	case WorkflowDeliveryOnAlert:
-		return isAlert
+		if !isAlert {
+			return false, DeliveryReasonNotAlert
+		}
+		return true, ""
 	case WorkflowDeliveryOnNonEmpty:
-		return strings.TrimSpace(summary) != ""
+		if strings.TrimSpace(summary) == "" {
+			return false, DeliveryReasonEmptyOutput
+		}
+		return true, ""
 	default:
-		return false
+		return false, DeliveryReasonPolicyNever
 	}
+}
+
+// ShouldDeliverSummary reports whether outbound connector delivery should run
+// for the given delivery policy, summary, alert flag, and external target.
+func ShouldDeliverSummary(policy DeliveryPolicy, summary string, isAlert bool, connectorID, peerID *string) bool {
+	shouldDeliver, _ := EvaluateDeliveryDecision(policy, summary, isAlert, connectorID, peerID)
+	return shouldDeliver
 }

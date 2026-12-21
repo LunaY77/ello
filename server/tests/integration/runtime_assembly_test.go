@@ -178,7 +178,7 @@ func startAssembledTestServer(t *testing.T) (*app.App, string, func()) {
 }
 
 // TestAssembledServerAll199PublicAnd42InternalOpenAPIContract verifies that the
-// assembled ello-server mounts all 199+ public OpenAPI routes and all 42 internal
+// assembled ello-server mounts all 213 public OpenAPI routes and all 59 internal
 // Agent Bridge routes with zero /internal/ leakage into OpenAPI specs or the
 // public HTTP listener.
 func TestAssembledServerAll199PublicAnd42InternalOpenAPIContract(t *testing.T) {
@@ -213,8 +213,8 @@ func TestAssembledServerAll199PublicAnd42InternalOpenAPIContract(t *testing.T) {
 	}
 
 	fullOps := loadSpecOps(filepath.Join(repoRoot, "docs", "openapi.json"))
-	if len(fullOps) < 200 {
-		t.Fatalf("expected at least 200 operations in docs/openapi.json, got %d", len(fullOps))
+	if len(fullOps) != 213 {
+		t.Fatalf("expected 213 operations in docs/openapi.json, got %d", len(fullOps))
 	}
 	for op := range fullOps {
 		if strings.Contains(op, "/internal/") {

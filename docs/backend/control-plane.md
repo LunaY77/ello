@@ -58,7 +58,7 @@ stateDiagram-v2
 
 ## 3. Hertz 公开中间件链与网络边界防护
 
-公开控制面 Hertz 实例在全平台统一强制绑定 **`standard.NewTransporter`**（禁用 Windows 不兼容的 `netpoll`）、开启 `server.WithStreamBody(true)`，请求从外向内依次穿过 7 层防线：
+公开控制面与本机 Internal Agent Bridge 两个 Hertz 实例在全平台统一强制绑定 **`standard.NewTransporter`**（禁用 Windows 不兼容的 `netpoll`）、开启 `server.WithStreamBody(true)` 与 `server.WithHandleMethodNotAllowed(true)`，并统一注册 `NoRoute`（HTTP `404`，`RESOURCE_NOT_FOUND`）与 `NoMethod`（HTTP `405`，`METHOD_NOT_ALLOWED`）全局 JSON 错误信封处理器（彻底消灭 `text/plain` 裸错误体，同时保留 `OPTIONS` CORS 预检 `204`）。公开控制面请求从外向内依次穿过 7 层防线：
 
 ```mermaid
 flowchart LR
@@ -109,7 +109,7 @@ Go 标准库 `encoding/json` 即使开启 `DisallowUnknownFields()`，其结构�
 | 2 | `bot` | 公开 Hertz (`/v1/*`) | Bot 生命周期（活跃/`paused`/安全删除转交）、单层 `bot_folders`、两层记忆与整理、`inbox_items` 决议、3 层 `work_items` 树与 `Needs you` 答复 | [04 Bot 生命周期与检查器](../product/04-bots-offer-and-inspector.md) · [06 工作项与总控台](../product/06-work-items-needs-you-and-mission-control.md) · [11 两层记忆体系](../product/11-layered-memory-and-tidying.md) |
 | 3 | `session` | 公开 Hertz (`/v1/*`) | 四类会话与 `btw` 旁路、多模态消息与队列转向、`PromptContextTab` 预览、`/compact` 压缩、`Rewind/Restore`、用量聚合与单会话 SSE | [05 四类会话与上下文](../product/05-sessions-composer-and-context.md) · [03 未读与桌面通知](../product/03-unread-dnd-and-notifications.md) |
 | 4 | `harness` | 公开 Hertz (`/v1/*`) | 四大执行引擎健康探测、AGY 登录与配额查询、五级 `SKILL.md` 扫描、OTel 可观测状态与运行评分 | [多引擎执行协议](./harness-protocols.md) · [13 全局设置与用量](../product/13-settings-and-usage.md) |
-| 5 | `orchestrate` | 公开 Hertz (`/v1/*`) | Swarm 任务与派发查询、Bot 邮箱记录、Cron/Interval/Event 工作流管理与 `once_waits` 一次性等待列表/取消 | [10 跨 Bot 邮箱与 Swarm](../product/10-mailbox-and-swarm-orchestration.md) · [12 工作流与连接器](../product/12-workflows-and-connectors.md) |
+| 5 | `orchestrate` | 公开 Hertz (`/v1/*`) | Swarm 任务与派发查询、Bot 邮箱记录、Cron/Interval/Event/Manual 工作流管理（含单条运行详情 `/v1/workflows/:wf_id/runs/:wfr_id` 与约束探测 `/v1/workflows/constraints`）及 `once_waits` 一次性等待列表/取消 | [10 跨 Bot 邮箱与 Swarm](../product/10-mailbox-and-swarm-orchestration.md) · [12 工作流与连接器](../product/12-workflows-and-connectors.md) |
 | 6 | `workspace` | 公开 Hertz (`/v1/*`) | 本地目录浏览、项目注册与克隆、Git Worktree 生命周期与休眠、结构化 Git Diff / Hunk 暂存 / 提交 / PR 摘要 | [08 分屏工作台、代码与终端](../product/08-bot-spaces-code-and-terminal.md) |
 | 7 | `workspacert` | 公开 Hertz (`/v1/*`) | `os.Root` 沙箱文件读写（强 ETag）、`rg` 代码搜索、行级 `code_comments`、真 PTY 终端管理、监听端口发现与工作台铺场 | [08 分屏工作台、代码与终端](../product/08-bot-spaces-code-and-terminal.md) |
 | 8 | `automation` | 公开 Hertz (`/v1/*`) | 受管浏览器配置档（自动初始化 `default`）、标签页控制、语义快照与批处理、`control_epoch` 人工接力 `takeover/resume` | [09 内置浏览器与人工接力](../product/09-builtin-browser-and-handoff.md) |

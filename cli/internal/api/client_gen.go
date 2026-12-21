@@ -1692,9 +1692,21 @@ type GetWorkItemRequest struct {
 	ItemId string `json:"-"`
 }
 
+// GetWorkflowConstraintsRequest is an IDL-generated DTO for the Ello CLI.
+type GetWorkflowConstraintsRequest struct {
+	HarnessId string `json:"-"`
+	BotId     string `json:"-"`
+}
+
 // GetWorkflowRequest is an IDL-generated DTO for the Ello CLI.
 type GetWorkflowRequest struct {
 	WfId string `json:"-"`
+}
+
+// GetWorkflowRunRequest is an IDL-generated DTO for the Ello CLI.
+type GetWorkflowRunRequest struct {
+	WfId  string `json:"-"`
+	WfrId string `json:"-"`
 }
 
 // GetWorktreeRequest is an IDL-generated DTO for the Ello CLI.
@@ -5854,6 +5866,27 @@ type WorkbenchAckResponse struct {
 	Ok bool `json:"ok,omitempty"`
 }
 
+// WorkflowConstraintsResponse is an IDL-generated DTO for the Ello CLI.
+type WorkflowConstraintsResponse struct {
+	BotId                   string                          `json:"bot_id,omitempty"`
+	ResolvedHarnessId       string                          `json:"resolved_harness_id,omitempty"`
+	CliMinCadenceSeconds    int64                           `json:"cli_min_cadence_seconds,omitempty"`
+	AllowedTriggerKinds     []string                        `json:"allowed_trigger_kinds,omitempty"`
+	AllowedDeliveryPolicies []string                        `json:"allowed_delivery_policies,omitempty"`
+	AllowedOverlapPolicies  []string                        `json:"allowed_overlap_policies,omitempty"`
+	Harnesses               []WorkflowHarnessConstraintView `json:"harnesses,omitempty"`
+}
+
+// WorkflowHarnessConstraintView is an IDL-generated DTO for the Ello CLI.
+type WorkflowHarnessConstraintView struct {
+	HarnessId                   string   `json:"harness_id,omitempty"`
+	AuthMode                    string   `json:"auth_mode,omitempty"`
+	SubscriptionGuardrailActive bool     `json:"subscription_guardrail_active,omitempty"`
+	MinIntervalSeconds          int64    `json:"min_interval_seconds,omitempty"`
+	AllowedOverlapPolicies      []string `json:"allowed_overlap_policies,omitempty"`
+	GuardrailNote               string   `json:"guardrail_note,omitempty"`
+}
+
 // WorkflowPage is an IDL-generated DTO for the Ello CLI.
 type WorkflowPage struct {
 	Items      []WorkflowView `json:"items,omitempty"`
@@ -5883,6 +5916,9 @@ type WorkflowRunView struct {
 	ErrorMessage   string `json:"error_message,omitempty"`
 	StartedAt      string `json:"started_at,omitempty"`
 	EndedAt        string `json:"ended_at,omitempty"`
+	DeliveryReason string `json:"delivery_reason,omitempty"`
+	OutputPreview  string `json:"output_preview,omitempty"`
+	OutputSummary  string `json:"output_summary,omitempty"`
 }
 
 // WorkflowView is an IDL-generated DTO for the Ello CLI.
@@ -5912,6 +5948,7 @@ type WorkflowView struct {
 	Once              bool   `json:"once,omitempty"`
 	DeadlineAt        string `json:"deadline_at,omitempty"`
 	WorkItemId        string `json:"work_item_id,omitempty"`
+	LastRunAt         string `json:"last_run_at,omitempty"`
 }
 
 // WorkspaceEmptyResponse is an IDL-generated DTO for the Ello CLI.
@@ -7848,6 +7885,54 @@ func (c *Client) GetWorkflow(ctx context.Context, req *GetWorkflowRequest) (*Wor
 	var resp WorkflowView
 	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
 		return nil, fmt.Errorf("GetWorkflow: %w", err)
+	}
+	return &resp, nil
+}
+
+// GetWorkflowConstraints calls GET /v1/workflows/constraints.
+func (c *Client) GetWorkflowConstraints(ctx context.Context, req *GetWorkflowConstraintsRequest) (*WorkflowConstraintsResponse, error) {
+	routePath := "/v1/workflows/constraints"
+	var query url.Values
+	if req != nil {
+		query = make(url.Values)
+		if req.HarnessId != "" {
+			query.Set("harness_id", req.HarnessId)
+		}
+		if req.BotId != "" {
+			query.Set("bot_id", req.BotId)
+		}
+	}
+	var body any
+	var resp WorkflowConstraintsResponse
+	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("GetWorkflowConstraints: %w", err)
+	}
+	return &resp, nil
+}
+
+// GetWorkflowRun calls GET /v1/workflows/:wf_id/runs/:wfr_id.
+func (c *Client) GetWorkflowRun(ctx context.Context, req *GetWorkflowRunRequest) (*WorkflowRunView, error) {
+	routePath := "/v1/workflows/:wf_id/runs/:wfr_id"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("GetWorkflowRun: request with required path parameters is nil")
+	}
+	encodedWfId, err := encodePathParam("wf_id", req.WfId)
+	if err != nil {
+		return nil, fmt.Errorf("GetWorkflowRun: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":wf_id", encodedWfId)
+	routePath = strings.ReplaceAll(routePath, "{wf_id}", encodedWfId)
+	encodedWfrId, err := encodePathParam("wfr_id", req.WfrId)
+	if err != nil {
+		return nil, fmt.Errorf("GetWorkflowRun: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":wfr_id", encodedWfrId)
+	routePath = strings.ReplaceAll(routePath, "{wfr_id}", encodedWfrId)
+	var body any
+	var resp WorkflowRunView
+	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("GetWorkflowRun: %w", err)
 	}
 	return &resp, nil
 }

@@ -432,9 +432,9 @@ func installOfflineGHStub(t *testing.T, root string) {
 	t.Setenv("PATH", stubDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
-// TestFullRuntimeAssembly199PublicAnd36InternalRoutes verifies that app.New
-// mounts all 199 public OpenAPI routes + WebSocket gateways (with zero
-// /internal/ leakage) and all 36 internal Agent Bridge routes, enforces static
+// TestFullRuntimeAssemblyPublicAndInternalRoutes verifies that app.New
+// mounts all 213 public OpenAPI routes + WebSocket gateways (with zero
+// /internal/ leakage) and all 59 internal Agent Bridge routes, enforces static
 // route priority, route-level 50 MiB artifact body limits without relaxing the
 // global limit, webhook HMAC + 1 MiB body limit without Bearer auth, internal
 // run-token scope anti-forgery, and clean zero-leak graceful shutdown.
@@ -481,7 +481,7 @@ func TestFullRuntimeAssembly199PublicAnd36InternalRoutes(t *testing.T) {
 	}
 	defer func() { _ = stopRuntime() }()
 
-	// 1. Verify all 199 public OpenAPI routes and 36 internal routes mounted cleanly.
+	// 1. Verify all 213 public OpenAPI routes and 59 internal routes mounted cleanly.
 	openapiRaw, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "openapi.json"))
 	if err != nil {
 		t.Fatalf("read docs/openapi.json: %v", err)
@@ -519,8 +519,8 @@ func TestFullRuntimeAssembly199PublicAnd36InternalRoutes(t *testing.T) {
 			}
 		}
 	}
-	if expectedPublic != 211 {
-		t.Fatalf("expected 211 public routes in docs/openapi.json, got %d", expectedPublic)
+	if expectedPublic != 213 {
+		t.Fatalf("expected 213 public routes in docs/openapi.json, got %d", expectedPublic)
 	}
 	for _, wsRoute := range []string{"GET /v1/ws", "GET /v1/hosts/bridge", "GET /v1/terminals/{param}/ws"} {
 		if _, ok := pubRoutes[wsRoute]; !ok {
@@ -1191,6 +1191,19 @@ func TestForceStopHomeSessionResetCancelsRealActiveRun(t *testing.T) {
 // connector_bot_acl, marks the offer accepted idempotently, wakes the idle
 // originating session, and rolls back Bot creation when connector ACL fails.
 func TestAtomicBotOfferAcceptCreatesBotGrantsConnectorsAndWakesIdleSession(t *testing.T) {
+	// Isolate host Claude CLI config/env so the ToS rollback check deterministically
+	// evaluates a personal-subscription/unknown Claude harness instead of reading
+	// any API key configured in the developer's host ~/.claude/settings.json.
+	isolatedHome := t.TempDir()
+	t.Setenv("HOME", isolatedHome)
+	t.Setenv("USERPROFILE", isolatedHome)
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(isolatedHome, ".claude"))
+	t.Setenv("ANTHROPIC_API_KEY", "")
+	t.Setenv("ANTHROPIC_AUTH_TOKEN", "")
+	t.Setenv("CLAUDE_CODE_USE_BEDROCK", "")
+	t.Setenv("CLAUDE_CODE_USE_VERTEX", "")
+	t.Setenv("CLAUDE_CODE_USE_FOUNDRY", "")
+
 	wakeReceived := make(chan string, 2)
 	rt, tmp := startAssembledHTTPAppWithMockLLM(t, func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)

@@ -1,8 +1,9 @@
 // Package workflow implements scheduled (Cron/Interval), event-driven, manual,
 // and one-shot (OnceWait) Workflow automation: strict schedule validation over
-// robfig/cron/v3, personal-subscription CLI compliance guardrails, pure-argv
-// precheck pipelines over mvdan.cc/sh/v3, trust-fenced prompt rendering,
-// atomic once-wait CAS claims, and a gopool-managed background scheduler.
+// robfig/cron/v3, Ello workflow safety guardrails, pure-argv precheck pipelines
+// over mvdan.cc/sh/v3, trust-fenced prompt rendering, run output observability
+// with secret redaction, atomic once-wait CAS claims, and a gopool-managed
+// background scheduler.
 package workflow
 
 import (
@@ -13,6 +14,17 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/ports"
 	"github.com/LunaY77/ello/server/pkg/errno"
+	"github.com/LunaY77/ello/server/pkg/eventbus"
+)
+
+// Run output persistence and preview rune limits.
+const (
+	// MaxWorkflowOutputSummaryRunes bounds persisted workflow_runs.output_summary
+	// after SecretRedactor scrubbing, sliced strictly on UTF-8 rune boundaries.
+	MaxWorkflowOutputSummaryRunes = 4000
+	// MaxWorkflowOutputPreviewRunes bounds WorkflowRunView.output_preview in run
+	// listings and single-run detail responses.
+	MaxWorkflowOutputPreviewRunes = 200
 )
 
 // TriggerKind identifies how a workflow is triggered.
@@ -59,7 +71,7 @@ const (
 	WorkflowLastSkippedPrecheck LastStatus = "skipped_precheck"
 )
 
-// RunSource re-exports ports.RunSource for workflow callers.
+// RunSource re-exports ports.WorkflowRunSource for workflow callers.
 type RunSource = ports.WorkflowRunSource
 
 // Canonical workflow run trigger sources.
@@ -93,15 +105,19 @@ const (
 	WorkflowDeliveryStatusSkipped DeliveryStatus = "skipped"
 )
 
-// OnceWaitState represents the lifecycle state of a once_waits row.
-type OnceWaitState string
+// DeliveryReason records the deterministic reason outbound delivery was skipped
+// or failed on a workflow run. Successful deliveries leave delivery_reason nil.
+type DeliveryReason string
 
-// Canonical once_waits states.
+// Canonical workflow delivery skip/failure reasons.
 const (
-	OnceWaitArmed     OnceWaitState = "armed"
-	OnceWaitFired     OnceWaitState = "fired"
-	OnceWaitExpired   OnceWaitState = "expired"
-	OnceWaitCancelled OnceWaitState = "cancelled"
+	DeliveryReasonNoTarget        DeliveryReason = "no_target"
+	DeliveryReasonPolicyNever     DeliveryReason = "policy_never"
+	DeliveryReasonEmptyOutput     DeliveryReason = "empty_output"
+	DeliveryReasonNotAlert        DeliveryReason = "not_alert"
+	DeliveryReasonPrecheckSkipped DeliveryReason = "precheck_skipped"
+	DeliveryReasonRunFailed       DeliveryReason = "run_failed"
+	DeliveryReasonDeliveryError   DeliveryReason = "delivery_error"
 )
 
 // TriggerDisposition reports whether a workflow trigger was queued or skipped.
@@ -145,6 +161,7 @@ type View struct {
 	Enabled           bool           `json:"enabled"`
 	NextFireAt        *string        `json:"next_fire_at,omitempty"`
 	LastRunID         *string        `json:"last_run_id,omitempty"`
+	LastRunAt         *string        `json:"last_run_at,omitempty"`
 	LastStatus        LastStatus     `json:"last_status"`
 	Revision          int64          `json:"revision"`
 	CreatedAt         string         `json:"created_at"`
@@ -155,6 +172,8 @@ type View struct {
 }
 
 // RunView is the immutable read-only projection of a workflow_runs row.
+// ListWorkflowRuns populates OutputPreview while leaving OutputSummary nil;
+// GetWorkflowRun populates both OutputPreview and the full redacted OutputSummary.
 type RunView struct {
 	ID             string          `json:"id"`
 	WorkflowID     string          `json:"workflow_id"`
@@ -165,6 +184,9 @@ type RunView struct {
 	PrecheckExit   *int64          `json:"precheck_exit,omitempty"`
 	PrecheckOutput *string         `json:"precheck_output,omitempty"`
 	DeliveryStatus *DeliveryStatus `json:"delivery_status,omitempty"`
+	DeliveryReason *DeliveryReason `json:"delivery_reason,omitempty"`
+	OutputPreview  *string         `json:"output_preview,omitempty"`
+	OutputSummary  *string         `json:"output_summary,omitempty"`
 	DurationMS     *int64          `json:"duration_ms,omitempty"`
 	ErrorMessage   *string         `json:"error_message,omitempty"`
 	StartedAt      string          `json:"started_at"`
@@ -201,22 +223,6 @@ type TriggerEventResponse struct {
 	EventName    string                    `json:"event_name"`
 	MatchedCount int                       `json:"matched_count"`
 	Triggered    []TriggerWorkflowResponse `json:"triggered"`
-}
-
-// OnceWaitView is the immutable read-only projection of a once_waits row.
-type OnceWaitView struct {
-	ID             string          `json:"id"`
-	OwnerBotID     string          `json:"owner_bot_id"`
-	OwnerSessionID *string         `json:"owner_session_id,omitempty"`
-	WorkItemID     *string         `json:"work_item_id,omitempty"`
-	EventType      string          `json:"event_type"`
-	EventFilter    json.RawMessage `json:"event_filter"`
-	Prompt         string          `json:"prompt"`
-	DeadlineAt     string          `json:"deadline_at"`
-	State          OnceWaitState   `json:"state"`
-	Outcome        json.RawMessage `json:"outcome,omitempty"`
-	CreatedAt      string          `json:"created_at"`
-	ConsumedAt     *string         `json:"consumed_at,omitempty"`
 }
 
 // CreateWorkflowInput captures parameters for creating a workflow definition.
@@ -294,18 +300,7 @@ type TriggerWorkflowInput struct {
 	Tracestate     *string
 }
 
-// CreateOnceWaitInput captures parameters for arming a one-shot event/deadline wait.
-type CreateOnceWaitInput struct {
-	OwnerBotID     string
-	OwnerSessionID *string
-	WorkItemID     *string
-	EventType      string
-	EventFilter    json.RawMessage
-	Prompt         string
-	DeadlineAt     string
-}
-
-// Outbox event patches for workflows, workflow runs, and once-waits.
+// Outbox event patches for workflows and workflow runs.
 type workflowCreatedPatch struct {
 	Name        string `json:"name"`
 	TriggerKind string `json:"trigger_kind"`
@@ -319,6 +314,7 @@ type workflowUpdatedPatch struct {
 	Enabled     *bool   `json:"enabled,omitempty"`
 	LastStatus  string  `json:"last_status,omitempty"`
 	LastRunID   *string `json:"last_run_id,omitempty"`
+	LastRunAt   *string `json:"last_run_at,omitempty"`
 	NextFireAt  *string `json:"next_fire_at,omitempty"`
 }
 
@@ -335,15 +331,9 @@ type workflowRunOutboxPatch struct {
 	Status         string  `json:"status"`
 	PrecheckExit   *int64  `json:"precheck_exit,omitempty"`
 	DeliveryStatus *string `json:"delivery_status,omitempty"`
+	DeliveryReason *string `json:"delivery_reason,omitempty"`
 	DurationMS     *int64  `json:"duration_ms,omitempty"`
 	ErrorMessage   *string `json:"error_message,omitempty"`
-}
-
-type onceWaitOutboxPatch struct {
-	WaitID     string  `json:"wait_id"`
-	State      string  `json:"state"`
-	EventType  string  `json:"event_type"`
-	WorkItemID *string `json:"work_item_id,omitempty"`
 }
 
 // EncodePairCursor encodes a (timestamp, id) keyset pagination pair using
@@ -416,6 +406,7 @@ func rowToWorkflowView(row *model.Workflow) View {
 		Enabled:           row.Enabled != 0,
 		NextFireAt:        row.NextFireAt,
 		LastRunID:         row.LastRunID,
+		LastRunAt:         row.LastRunAt,
 		LastStatus:        LastStatus(row.LastStatus),
 		Revision:          row.Revision,
 		CreatedAt:         row.CreatedAt,
@@ -426,11 +417,30 @@ func rowToWorkflowView(row *model.Workflow) View {
 	}
 }
 
-func rowToWorkflowRunView(row *model.WorkflowRun) RunView {
+func rowToWorkflowRunView(row *model.WorkflowRun, includeSummary bool) RunView {
 	var deliv *DeliveryStatus
 	if row.DeliveryStatus != nil {
 		d := DeliveryStatus(*row.DeliveryStatus)
 		deliv = &d
+	}
+	var reason *DeliveryReason
+	if row.DeliveryReason != nil && strings.TrimSpace(*row.DeliveryReason) != "" {
+		r := DeliveryReason(*row.DeliveryReason)
+		reason = &r
+	}
+	var preview *string
+	var summary *string
+	if row.OutputSummary != nil && *row.OutputSummary != "" {
+		p := eventbus.TruncateRunesPreservingPlaceholder(
+			*row.OutputSummary,
+			MaxWorkflowOutputPreviewRunes,
+			eventbus.DefaultReplacement,
+		)
+		preview = &p
+		if includeSummary {
+			s := *row.OutputSummary
+			summary = &s
+		}
 	}
 	return RunView{
 		ID:             row.ID,
@@ -442,26 +452,12 @@ func rowToWorkflowRunView(row *model.WorkflowRun) RunView {
 		PrecheckExit:   row.PrecheckExit,
 		PrecheckOutput: row.PrecheckOutput,
 		DeliveryStatus: deliv,
+		DeliveryReason: reason,
+		OutputPreview:  preview,
+		OutputSummary:  summary,
 		DurationMS:     row.DurationMS,
 		ErrorMessage:   row.ErrorMessage,
 		StartedAt:      row.StartedAt,
 		EndedAt:        row.EndedAt,
-	}
-}
-
-func rowToOnceWaitView(row *model.OnceWait) OnceWaitView {
-	return OnceWaitView{
-		ID:             row.ID,
-		OwnerBotID:     row.OwnerBotID,
-		OwnerSessionID: row.OwnerSessionID,
-		WorkItemID:     row.WorkItemID,
-		EventType:      row.EventType,
-		EventFilter:    ports.ParseStoredJSONObject(row.EventFilterJSON),
-		Prompt:         row.Prompt,
-		DeadlineAt:     row.DeadlineAt,
-		State:          OnceWaitState(row.State),
-		Outcome:        ports.ParseOptionalStoredJSONObject(row.OutcomeJSON),
-		CreatedAt:      row.CreatedAt,
-		ConsumedAt:     row.ConsumedAt,
 	}
 }

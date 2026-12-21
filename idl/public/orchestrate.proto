@@ -141,6 +141,7 @@ message WorkflowView {
   bool once = 23 [(api.go_tag) = 'json:"once,omitempty"'];
   optional string deadline_at = 24;
   optional string work_item_id = 25;
+  optional string last_run_at = 26;
 }
 
 // WorkflowPage returns cursor-paginated workflows.
@@ -165,6 +166,9 @@ message WorkflowRunView {
   optional string error_message = 11;
   string started_at = 12 [(api.go_tag) = 'json:"started_at"'];
   optional string ended_at = 13;
+  optional string delivery_reason = 14;
+  optional string output_preview = 15;
+  optional string output_summary = 16;
 }
 
 // WorkflowRunPage returns cursor-paginated workflow runs.
@@ -268,6 +272,42 @@ message ListWorkflowRunsRequest {
   optional int32 limit = 3 [(api.query) = "limit"];
 }
 
+// GetWorkflowRunRequest fetches a single workflow run detail by workflow and run ID.
+message GetWorkflowRunRequest {
+  string wf_id = 1 [(api.path) = "wf_id"];
+  string wfr_id = 2 [(api.path) = "wfr_id"];
+}
+
+// GetWorkflowConstraintsRequest queries workflow validation enums and per-harness
+// safety guardrails, optionally filtered by harness_id or bot_id.
+message GetWorkflowConstraintsRequest {
+  optional string harness_id = 1 [(api.query) = "harness_id"];
+  optional string bot_id = 2 [(api.query) = "bot_id"];
+}
+
+// WorkflowHarnessConstraintView describes the resolved auth mode and active
+// Ello workflow safety guardrails for a single execution harness.
+message WorkflowHarnessConstraintView {
+  string harness_id = 1 [(api.go_tag) = 'json:"harness_id"'];
+  string auth_mode = 2 [(api.go_tag) = 'json:"auth_mode"'];
+  bool subscription_guardrail_active = 3 [(api.go_tag) = 'json:"subscription_guardrail_active"'];
+  int64 min_interval_seconds = 4 [(api.go_tag) = 'json:"min_interval_seconds"'];
+  repeated string allowed_overlap_policies = 5 [(api.go_tag) = 'json:"allowed_overlap_policies"'];
+  optional string guardrail_note = 6;
+}
+
+// WorkflowConstraintsResponse reports allowed workflow enums and active
+// harness safety guardrails for GET /v1/workflows/constraints.
+message WorkflowConstraintsResponse {
+  optional string bot_id = 1;
+  optional string resolved_harness_id = 2;
+  int64 cli_min_cadence_seconds = 3 [(api.go_tag) = 'json:"cli_min_cadence_seconds"'];
+  repeated string allowed_trigger_kinds = 4 [(api.go_tag) = 'json:"allowed_trigger_kinds"'];
+  repeated string allowed_delivery_policies = 5 [(api.go_tag) = 'json:"allowed_delivery_policies"'];
+  repeated string allowed_overlap_policies = 6 [(api.go_tag) = 'json:"allowed_overlap_policies"'];
+  repeated WorkflowHarnessConstraintView harnesses = 7 [(api.go_tag) = 'json:"harnesses"'];
+}
+
 // TriggerEventWorkflowsRequest dispatches a named event to matching event workflows.
 message TriggerEventWorkflowsRequest {
   string event_name = 1 [(api.path) = "event_name"];
@@ -348,6 +388,20 @@ service OrchestrateService {
     option (api.get) = "/v1/workflows/:wf_id/runs";
     option (google.api.http) = {
       get: "/v1/workflows/{wf_id}/runs"
+    };
+  }
+
+  rpc GetWorkflowRun(GetWorkflowRunRequest) returns (WorkflowRunView) {
+    option (api.get) = "/v1/workflows/:wf_id/runs/:wfr_id";
+    option (google.api.http) = {
+      get: "/v1/workflows/{wf_id}/runs/{wfr_id}"
+    };
+  }
+
+  rpc GetWorkflowConstraints(GetWorkflowConstraintsRequest) returns (WorkflowConstraintsResponse) {
+    option (api.get) = "/v1/workflows/constraints";
+    option (google.api.http) = {
+      get: "/v1/workflows/constraints"
     };
   }
 }

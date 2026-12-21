@@ -225,6 +225,105 @@ func TestMigration00007BotMessageQueuedAtRoundTrip(t *testing.T) {
 	}
 }
 
+// TestMigration00008WorkflowObservabilityRoundTrip validates Up -> Down (7) -> Up (8)
+// reversibility of migration 00008 (`workflows.last_run_at`, `workflow_runs.delivery_reason`,
+// and `workflow_runs.output_summary`) while preserving all 44 tables and surviving rows.
+func TestMigration00008WorkflowObservabilityRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	pair, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
+	if err != nil {
+		t.Fatalf("dal.Open: %v", err)
+	}
+	defer func() { _ = pair.Close() }()
+
+	hasCol := func(table, colName string) bool {
+		for _, col := range listTableColumns(ctx, t, pair.WriterSQL(), table) {
+			if col == colName {
+				return true
+			}
+		}
+		return false
+	}
+	if !hasCol("workflows", "last_run_at") ||
+		!hasCol("workflow_runs", "delivery_reason") ||
+		!hasCol("workflow_runs", "output_summary") {
+		t.Fatal("expected migration 00008 columns after initial Up")
+	}
+
+	now := pair.NowISO()
+	botID := constants.MustNewPrefixedID(constants.PrefixBot)
+	wfID := constants.MustNewPrefixedID(constants.PrefixWorkflow)
+	wfrID := constants.MustNewPrefixedID(constants.PrefixWorkflowRun)
+	lastRunAt := now
+	delivStatus := "skipped"
+	delivReason := "no_target"
+	summary := "Patrol finished with 0 alerts."
+
+	if err := pair.WriterQuery.Bot.WithContext(ctx).Create(&model.Bot{
+		ID: botID, Name: "M008", NameKey: "m008", Enabled: 1, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("seed bot: %v", err)
+	}
+	if err := pair.WriterQuery.Workflow.WithContext(ctx).Create(&model.Workflow{
+		ID: wfID, Name: "Obs WF", BotID: botID, TriggerKind: "manual", Prompt: "check",
+		Enabled: 1, LastRunAt: &lastRunAt, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("seed workflow: %v", err)
+	}
+	if err := pair.WriterQuery.WorkflowRun.WithContext(ctx).Create(&model.WorkflowRun{
+		ID: wfrID, WorkflowID: wfID, TriggerSource: "manual", Status: "completed",
+		DeliveryStatus: &delivStatus, DeliveryReason: &delivReason, OutputSummary: &summary,
+		StartedAt: now, EndedAt: &lastRunAt,
+	}); err != nil {
+		t.Fatalf("seed workflow_run: %v", err)
+	}
+
+	provider, err := goose.NewProvider(goose.DialectSQLite3, pair.WriterSQL(), migrations.FS)
+	if err != nil {
+		t.Fatalf("goose.NewProvider: %v", err)
+	}
+	if _, err := provider.DownTo(ctx, 7); err != nil {
+		t.Fatalf("goose DownTo(7): %v", err)
+	}
+	if hasCol("workflows", "last_run_at") ||
+		hasCol("workflow_runs", "delivery_reason") ||
+		hasCol("workflow_runs", "output_summary") {
+		t.Fatal("expected migration 00008 columns dropped after DownTo(7)")
+	}
+	if got := len(listUserTables(ctx, t, pair.WriterSQL())); got != 44 {
+		t.Fatalf("expected 44 tables at version 7, got %d", got)
+	}
+
+	if _, err := provider.Up(ctx); err != nil {
+		t.Fatalf("goose Up back to 8: %v", err)
+	}
+	if !hasCol("workflows", "last_run_at") ||
+		!hasCol("workflow_runs", "delivery_reason") ||
+		!hasCol("workflow_runs", "output_summary") {
+		t.Fatal("expected migration 00008 columns restored after re-Up to 8")
+	}
+	if got := len(listUserTables(ctx, t, pair.WriterSQL())); got != 44 {
+		t.Fatalf("expected 44 tables after re-Up to 8, got %d", got)
+	}
+	wfRow, err := pair.ReaderQuery.Workflow.WithContext(ctx).Where(pair.ReaderQuery.Workflow.ID.Eq(wfID)).First()
+	if err != nil {
+		t.Fatalf("read surviving workflow after 00008 Down->Up: %v", err)
+	}
+	if wfRow.LastRunAt != nil {
+		t.Fatalf("expected restored nullable workflows.last_run_at to be nil, got %q", *wfRow.LastRunAt)
+	}
+	wfrRow, err := pair.ReaderQuery.WorkflowRun.WithContext(ctx).Where(pair.ReaderQuery.WorkflowRun.ID.Eq(wfrID)).First()
+	if err != nil {
+		t.Fatalf("read surviving workflow_run after 00008 Down->Up: %v", err)
+	}
+	if wfrRow.DeliveryReason != nil || wfrRow.OutputSummary != nil {
+		t.Fatalf("expected restored nullable workflow_runs columns to be nil, got reason=%v summary=%v", wfrRow.DeliveryReason, wfrRow.OutputSummary)
+	}
+	if err := dal.VerifyForeignKeys(ctx, pair.WriterSQL()); err != nil {
+		t.Fatalf("VerifyForeignKeys after 00008 round-trip: %v", err)
+	}
+}
+
 // TestAll44TablesCRUDAndConstraints inserts valid rows into all 44 tables via
 // generated gorm/gen DAOs, checks PRAGMA foreign_key_check == 0, and verifies
 // critical CHECK, UNIQUE, partial unique index, and FK ON DELETE constraints.

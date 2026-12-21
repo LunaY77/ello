@@ -262,7 +262,7 @@ func ValidateScheduleForTrigger(triggerKind TriggerKind, scheduleExpr *string, t
 		}
 		return nil, normTZ, nil
 	default:
-		return nil, "", errno.WorkflowValidationError.WithMessage(fmt.Sprintf("Unsupported trigger_kind %q.", triggerKind))
+		return nil, "", invalidTriggerKindError(triggerKind)
 	}
 }
 

@@ -87,6 +87,7 @@ func buildPublicServer(
 		server.WithListener(ln),
 		server.WithTransport(standard.NewTransporter),
 		server.WithCustomBinder(pack.NewStrictBinder()),
+		server.WithHandleMethodNotAllowed(true),
 		server.WithStreamBody(true),
 		server.WithExitWaitTime(2*time.Second),
 		otelOpt,
@@ -120,6 +121,7 @@ func buildPublicServer(
 		hub.CancelHandler(),
 	)
 	h.GET("/v1/ws", wrapTrackedWSHandler(hub, wsTracker, makeWSAuthenticator(deviceSvc, "events", false)))
+	registerJSONRouteErrorHandlers(h)
 	return h
 }
 

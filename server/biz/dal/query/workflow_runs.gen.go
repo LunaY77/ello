@@ -37,6 +37,8 @@ func newWorkflowRun(db *gorm.DB, opts ...gen.DOOption) workflowRun {
 	_workflowRun.PrecheckExit = field.NewInt64(tableName, "precheck_exit")
 	_workflowRun.PrecheckOutput = field.NewString(tableName, "precheck_output")
 	_workflowRun.DeliveryStatus = field.NewString(tableName, "delivery_status")
+	_workflowRun.DeliveryReason = field.NewString(tableName, "delivery_reason")
+	_workflowRun.OutputSummary = field.NewString(tableName, "output_summary")
 	_workflowRun.DurationMS = field.NewInt64(tableName, "duration_ms")
 	_workflowRun.ErrorMessage = field.NewString(tableName, "error_message")
 	_workflowRun.StartedAt = field.NewString(tableName, "started_at")
@@ -60,6 +62,8 @@ type workflowRun struct {
 	PrecheckExit   field.Int64
 	PrecheckOutput field.String
 	DeliveryStatus field.String
+	DeliveryReason field.String
+	OutputSummary  field.String
 	DurationMS     field.Int64
 	ErrorMessage   field.String
 	StartedAt      field.String
@@ -89,6 +93,8 @@ func (w *workflowRun) updateTableName(table string) *workflowRun {
 	w.PrecheckExit = field.NewInt64(table, "precheck_exit")
 	w.PrecheckOutput = field.NewString(table, "precheck_output")
 	w.DeliveryStatus = field.NewString(table, "delivery_status")
+	w.DeliveryReason = field.NewString(table, "delivery_reason")
+	w.OutputSummary = field.NewString(table, "output_summary")
 	w.DurationMS = field.NewInt64(table, "duration_ms")
 	w.ErrorMessage = field.NewString(table, "error_message")
 	w.StartedAt = field.NewString(table, "started_at")
@@ -119,7 +125,7 @@ func (w *workflowRun) GetFieldByName(fieldName string) (field.OrderExpr, bool) {
 }
 
 func (w *workflowRun) fillFieldMap() {
-	w.fieldMap = make(map[string]field.Expr, 13)
+	w.fieldMap = make(map[string]field.Expr, 15)
 	w.fieldMap["id"] = w.ID
 	w.fieldMap["workflow_id"] = w.WorkflowID
 	w.fieldMap["session_id"] = w.SessionID
@@ -129,6 +135,8 @@ func (w *workflowRun) fillFieldMap() {
 	w.fieldMap["precheck_exit"] = w.PrecheckExit
 	w.fieldMap["precheck_output"] = w.PrecheckOutput
 	w.fieldMap["delivery_status"] = w.DeliveryStatus
+	w.fieldMap["delivery_reason"] = w.DeliveryReason
+	w.fieldMap["output_summary"] = w.OutputSummary
 	w.fieldMap["duration_ms"] = w.DurationMS
 	w.fieldMap["error_message"] = w.ErrorMessage
 	w.fieldMap["started_at"] = w.StartedAt

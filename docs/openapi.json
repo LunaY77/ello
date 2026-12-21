@@ -12399,12 +12399,73 @@
         ],
         "type": "string"
       },
+      "WorkflowConstraintsResponse": {
+        "description": "WorkflowConstraintsResponse reports allowed workflow enums and active\n harness safety guardrails for GET /v1/workflows/constraints.",
+        "properties": {
+          "allowed_delivery_policies": {
+            "items": {
+              "$ref": "#/components/schemas/WorkflowDeliveryPolicy"
+            },
+            "type": "array"
+          },
+          "allowed_overlap_policies": {
+            "items": {
+              "$ref": "#/components/schemas/WorkflowOverlapPolicy"
+            },
+            "type": "array"
+          },
+          "allowed_trigger_kinds": {
+            "items": {
+              "$ref": "#/components/schemas/WorkflowTriggerKind"
+            },
+            "type": "array"
+          },
+          "bot_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "cli_min_cadence_seconds": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "harnesses": {
+            "items": {
+              "$ref": "#/components/schemas/WorkflowHarnessConstraintView"
+            },
+            "type": "array"
+          },
+          "resolved_harness_id": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "allowed_delivery_policies",
+          "allowed_overlap_policies",
+          "allowed_trigger_kinds",
+          "cli_min_cadence_seconds",
+          "harnesses"
+        ],
+        "type": "object"
+      },
       "WorkflowDeliveryPolicy": {
         "enum": [
           "always",
           "on_non_empty",
           "on_alert",
           "never"
+        ],
+        "type": "string"
+      },
+      "WorkflowDeliveryReason": {
+        "enum": [
+          "no_target",
+          "policy_never",
+          "empty_output",
+          "not_alert",
+          "precheck_skipped",
+          "run_failed",
+          "delivery_error"
         ],
         "type": "string"
       },
@@ -12416,6 +12477,42 @@
           "skipped"
         ],
         "type": "string"
+      },
+      "WorkflowHarnessConstraintView": {
+        "description": "WorkflowHarnessConstraintView describes the resolved auth mode and active\n Ello workflow safety guardrails for a single execution harness.",
+        "properties": {
+          "allowed_overlap_policies": {
+            "items": {
+              "$ref": "#/components/schemas/WorkflowOverlapPolicy"
+            },
+            "type": "array"
+          },
+          "auth_mode": {
+            "$ref": "#/components/schemas/AuthMode"
+          },
+          "guardrail_note": {
+            "nullable": true,
+            "type": "string"
+          },
+          "harness_id": {
+            "$ref": "#/components/schemas/HarnessId"
+          },
+          "min_interval_seconds": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "subscription_guardrail_active": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "allowed_overlap_policies",
+          "auth_mode",
+          "harness_id",
+          "min_interval_seconds",
+          "subscription_guardrail_active"
+        ],
+        "type": "object"
       },
       "WorkflowLastStatus": {
         "enum": [
@@ -12503,6 +12600,14 @@
       "WorkflowRunView": {
         "description": "WorkflowRunView is the immutable read-only projection of a workflow run.",
         "properties": {
+          "delivery_reason": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/WorkflowDeliveryReason"
+              }
+            ],
+            "nullable": true
+          },
           "delivery_status": {
             "allOf": [
               {
@@ -12525,6 +12630,14 @@
             "type": "string"
           },
           "id": {
+            "type": "string"
+          },
+          "output_preview": {
+            "nullable": true,
+            "type": "string"
+          },
+          "output_summary": {
+            "nullable": true,
             "type": "string"
           },
           "precheck_exit": {
@@ -12595,6 +12708,10 @@
             "type": "boolean"
           },
           "id": {
+            "type": "string"
+          },
+          "last_run_at": {
+            "nullable": true,
             "type": "string"
           },
           "last_run_id": {
@@ -19542,6 +19659,48 @@
         ]
       }
     },
+    "/v1/workflows/constraints": {
+      "get": {
+        "operationId": "OrchestrateService_GetWorkflowConstraints",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "harness_id",
+            "schema": {
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/HarnessId"
+                }
+              ],
+              "nullable": true
+            }
+          },
+          {
+            "in": "query",
+            "name": "bot_id",
+            "schema": {
+              "nullable": true,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowConstraintsResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "OrchestrateService"
+        ]
+      }
+    },
     "/v1/workflows/events/{event_name}": {
       "post": {
         "operationId": "OrchestrateService_TriggerEventWorkflows",
@@ -19747,6 +19906,44 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/WorkflowRunPage"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "OrchestrateService"
+        ]
+      }
+    },
+    "/v1/workflows/{wf_id}/runs/{wfr_id}": {
+      "get": {
+        "operationId": "OrchestrateService_GetWorkflowRun",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "wf_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "wfr_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkflowRunView"
                 }
               }
             },

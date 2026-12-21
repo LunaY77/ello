@@ -134,19 +134,41 @@ func (r *SecretRedactor) RedactAndTruncate(text string, maxRunes int, extraSecre
 	if maxRunes <= 3 {
 		return string(runes[:maxRunes])
 	}
-	cut := maxRunes - 3
-	// Avoid slicing through the middle of a replacement placeholder token.
-	repRunes := []rune(r.replacement)
-	if len(repRunes) > 1 {
-		start := max(0, cut-len(repRunes)+1)
-		for idx := start; idx < cut; idx++ {
-			if idx+len(repRunes) <= len(runes) && runesEqual(runes[idx:idx+len(repRunes)], repRunes) {
-				cut = idx
-				break
-			}
+	cut := adjustCutForPlaceholder(runes, maxRunes-3, []rune(r.replacement))
+	return string(runes[:cut]) + "..."
+}
+
+// TruncateRunesPreservingPlaceholder truncates already-redacted text to at most
+// maxRunes Unicode code points without slicing through the middle of
+// placeholder (defaulting to DefaultReplacement when empty). If placeholder
+// straddles the truncation boundary, truncation backs up immediately before
+// that placeholder so a partial marker such as "[REDA" is never emitted.
+func TruncateRunesPreservingPlaceholder(text string, maxRunes int, placeholder string) string {
+	if maxRunes <= 0 || text == "" {
+		return ""
+	}
+	runes := []rune(text)
+	if len(runes) <= maxRunes {
+		return text
+	}
+	if placeholder == "" {
+		placeholder = DefaultReplacement
+	}
+	cut := adjustCutForPlaceholder(runes, maxRunes, []rune(placeholder))
+	return string(runes[:cut])
+}
+
+func adjustCutForPlaceholder(runes []rune, cut int, repRunes []rune) int {
+	if cut <= 0 || len(repRunes) <= 1 {
+		return cut
+	}
+	start := max(0, cut-len(repRunes)+1)
+	for idx := start; idx < cut; idx++ {
+		if idx+len(repRunes) <= len(runes) && runesEqual(runes[idx:idx+len(repRunes)], repRunes) {
+			return idx
 		}
 	}
-	return string(runes[:cut]) + "..."
+	return cut
 }
 
 func runesEqual(a, b []rune) bool {

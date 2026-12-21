@@ -1,6 +1,6 @@
 # Scoped Memory, Git Worktrees, and GitHub Connector & Audit
 
-Use this reference to list, search, read, write, and delete two-tier Ello Memory (`ello memory`), manage isolated Git worktrees (`ello worktree`), inspect/watch GitHub PRs and query per-Bot GitHub access policies and audit logs (`ello github`), and understand current workflow automation boundaries.
+Use this reference to list, search, read, write, and delete two-tier Ello Memory (`ello memory`), manage isolated Git worktrees (`ello worktree`), and inspect/watch GitHub PRs and query per-Bot GitHub access policies and audit logs (`ello github`). For automated workflow management (`ello workflow`), see [references/workflows.md](workflows.md).
 
 ---
 
@@ -295,11 +295,6 @@ ello github policy set --mode all --json
 
 ---
 
-## 4. Workflow Automation (No `ello workflow` Subcommand Yet)
+## 4. Automated Workflows (`ello workflow`)
 
-There is currently **no `ello workflow` (or `ello workflows`) CLI subcommand**. Invoking `ello workflow ...` returns `INVALID_ARGS` (exit code `2`) with a hint pointing callers to the supported surfaces:
-
-- **HTTP control-plane API**: `/v1/workflows`
-- **Ello desktop UI**: Workflow management panel (including the one-shot waiting tab)
-
-Never invent `ello workflow` subcommands or flags when guiding users or automating tasks.
+Use the `ello workflow` command group (`constraints`, `list`, `show`, `create`, `update`, `enable`, `disable`, `run`, `runs`, `run-show`, `delete`) over the public control-plane API (`/v1/workflows`). See [references/workflows.md](workflows.md) for the `trigger_kind` vs `trigger_source` mapping, `delivery_reason` values (including normal `no_target` behavior), and the `900s` workflow safety guardrail.

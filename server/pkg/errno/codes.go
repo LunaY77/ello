@@ -2,7 +2,7 @@ package errno
 
 import "net/http"
 
-// Canonical 96-entry control-plane error code registry.
+// Canonical 97-entry control-plane error code registry.
 var (
 	// Core control-plane, auth, and memory error codes.
 	InvalidRequest      = New(40001, "INVALID_REQUEST", http.StatusBadRequest, false, "Invalid request.")
@@ -11,6 +11,7 @@ var (
 	MissingAuth         = New(40102, "MISSING_AUTH", http.StatusUnauthorized, false, "Missing authentication credentials.")
 	PairingCodeInvalid  = New(40103, "PAIRING_CODE_INVALID", http.StatusUnauthorized, false, "Pairing code is invalid or expired.")
 	Forbidden           = New(40301, "FORBIDDEN", http.StatusForbidden, false, "Operation is forbidden.")
+	MethodNotAllowed    = New(40501, "METHOD_NOT_ALLOWED", http.StatusMethodNotAllowed, false, "HTTP method is not allowed for this route.")
 	Conflict            = New(40901, "CONFLICT", http.StatusConflict, false, "Resource state conflict.")
 	PayloadTooLarge     = New(41301, "PAYLOAD_TOO_LARGE", http.StatusRequestEntityTooLarge, false, "Request payload exceeds allowed limit.")
 	RateLimited         = New(42901, "RATE_LIMITED", http.StatusTooManyRequests, true, "Too many requests; retry later.")
@@ -105,7 +106,7 @@ var (
 	// Workflow error codes.
 	WorkflowInvalidSchedule        = New(42202, "WORKFLOW_INVALID_SCHEDULE", http.StatusUnprocessableEntity, false, "Invalid workflow cron expression or schedule configuration.")
 	WorkflowValidationError        = New(42203, "WORKFLOW_VALIDATION_ERROR", http.StatusUnprocessableEntity, false, "Workflow definition validation failed.")
-	WorkflowCLIComplianceViolation = New(42204, "WORKFLOW_CLI_COMPLIANCE_VIOLATION", http.StatusUnprocessableEntity, false, "Workflow command violates CLI compliance allowlist.")
+	WorkflowCLIComplianceViolation = New(42204, "WORKFLOW_CLI_COMPLIANCE_VIOLATION", http.StatusUnprocessableEntity, false, "Workflow schedule or overlap policy violates Ello workflow safety guardrail.")
 	WorkflowOverlapSkipped         = New(40922, "WORKFLOW_OVERLAP_SKIPPED", http.StatusConflict, true, "Workflow run skipped due to active overlapping run.")
 	WorkflowInvalidCursor          = New(40030, "WORKFLOW_INVALID_CURSOR", http.StatusBadRequest, false, "Invalid workflow pagination cursor.")
 
@@ -133,6 +134,7 @@ var allRegisteredErrors = []ErrNo{
 	MissingAuth,
 	PairingCodeInvalid,
 	Forbidden,
+	MethodNotAllowed,
 	Conflict,
 	PayloadTooLarge,
 	RateLimited,

@@ -20,6 +20,7 @@ type Workflow struct {
 	Enabled           int64   `gorm:"column:enabled;not null"`
 	NextFireAt        *string `gorm:"column:next_fire_at"`
 	LastRunID         *string `gorm:"column:last_run_id"`
+	LastRunAt         *string `gorm:"column:last_run_at"`
 	LastStatus        string  `gorm:"column:last_status;not null;default:'idle'"`
 	Revision          int64   `gorm:"column:revision;not null;default:1"`
 	CreatedAt         string  `gorm:"column:created_at;not null"`
@@ -46,6 +47,8 @@ type WorkflowRun struct {
 	PrecheckExit   *int64  `gorm:"column:precheck_exit"`
 	PrecheckOutput *string `gorm:"column:precheck_output"`
 	DeliveryStatus *string `gorm:"column:delivery_status"`
+	DeliveryReason *string `gorm:"column:delivery_reason"`
+	OutputSummary  *string `gorm:"column:output_summary"`
 	DurationMS     *int64  `gorm:"column:duration_ms"`
 	ErrorMessage   *string `gorm:"column:error_message"`
 	StartedAt      string  `gorm:"column:started_at;not null"`

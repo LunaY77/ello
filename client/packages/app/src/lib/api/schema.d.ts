@@ -2094,6 +2094,22 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/v1/workflows/constraints': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['OrchestrateService_GetWorkflowConstraints'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/v1/workflows/events/{event_name}': {
     parameters: {
       query?: never;
@@ -2150,6 +2166,22 @@ export interface paths {
       cookie?: never;
     };
     get: operations['OrchestrateService_ListWorkflowRuns'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/workflows/{wf_id}/runs/{wfr_id}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['OrchestrateService_GetWorkflowRun'];
     put?: never;
     post?: never;
     delete?: never;
@@ -6285,10 +6317,46 @@ export interface components {
     };
     /** @enum {string} */
     WorkbenchAckStatus: 'layout_applied' | 'ignored' | 'failed';
+    /**
+     * @description WorkflowConstraintsResponse reports allowed workflow enums and active
+     *      harness safety guardrails for GET /v1/workflows/constraints.
+     */
+    WorkflowConstraintsResponse: {
+      allowed_delivery_policies: components['schemas']['WorkflowDeliveryPolicy'][];
+      allowed_overlap_policies: components['schemas']['WorkflowOverlapPolicy'][];
+      allowed_trigger_kinds: components['schemas']['WorkflowTriggerKind'][];
+      bot_id?: string | null;
+      /** Format: int64 */
+      cli_min_cadence_seconds: number;
+      harnesses: components['schemas']['WorkflowHarnessConstraintView'][];
+      resolved_harness_id?: string | null;
+    };
     /** @enum {string} */
     WorkflowDeliveryPolicy: 'always' | 'on_non_empty' | 'on_alert' | 'never';
     /** @enum {string} */
+    WorkflowDeliveryReason:
+      | 'no_target'
+      | 'policy_never'
+      | 'empty_output'
+      | 'not_alert'
+      | 'precheck_skipped'
+      | 'run_failed'
+      | 'delivery_error';
+    /** @enum {string} */
     WorkflowDeliveryStatus: 'pending' | 'sent' | 'failed' | 'skipped';
+    /**
+     * @description WorkflowHarnessConstraintView describes the resolved auth mode and active
+     *      Ello workflow safety guardrails for a single execution harness.
+     */
+    WorkflowHarnessConstraintView: {
+      allowed_overlap_policies: components['schemas']['WorkflowOverlapPolicy'][];
+      auth_mode: components['schemas']['AuthMode'];
+      guardrail_note?: string | null;
+      harness_id: components['schemas']['HarnessId'];
+      /** Format: int64 */
+      min_interval_seconds: number;
+      subscription_guardrail_active: boolean;
+    };
     /** @enum {string} */
     WorkflowLastStatus:
       'idle' | 'running' | 'completed' | 'failed' | 'skipped_precheck';
@@ -6318,12 +6386,15 @@ export interface components {
       | 'failed';
     /** @description WorkflowRunView is the immutable read-only projection of a workflow run. */
     WorkflowRunView: {
+      delivery_reason?: components['schemas']['WorkflowDeliveryReason'] | null;
       delivery_status?: components['schemas']['WorkflowDeliveryStatus'] | null;
       /** Format: int64 */
       duration_ms?: number | null;
       ended_at?: string | null;
       error_message?: string | null;
       id: string;
+      output_preview?: string | null;
+      output_summary?: string | null;
       /** Format: int64 */
       precheck_exit?: number | null;
       precheck_output?: string | null;
@@ -6344,6 +6415,7 @@ export interface components {
       delivery_policy: components['schemas']['WorkflowDeliveryPolicy'];
       enabled: boolean;
       id: string;
+      last_run_at?: string | null;
       last_run_id?: string | null;
       last_status: components['schemas']['WorkflowLastStatus'];
       name: string;
@@ -10613,6 +10685,29 @@ export interface operations {
       };
     };
   };
+  OrchestrateService_GetWorkflowConstraints: {
+    parameters: {
+      query?: {
+        harness_id?: components['schemas']['HarnessId'] | null;
+        bot_id?: string | null;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['WorkflowConstraintsResponse'];
+        };
+      };
+    };
+  };
   OrchestrateService_TriggerEventWorkflows: {
     parameters: {
       query?: never;
@@ -10754,6 +10849,29 @@ export interface operations {
         };
         content: {
           'application/json': components['schemas']['WorkflowRunPage'];
+        };
+      };
+    };
+  };
+  OrchestrateService_GetWorkflowRun: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        wf_id: string;
+        wfr_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['WorkflowRunView'];
         };
       };
     };
