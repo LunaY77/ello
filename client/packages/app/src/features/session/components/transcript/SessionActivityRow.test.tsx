@@ -124,4 +124,80 @@ describe('SessionActivityRow & SessionActivityRunGroup', () => {
       /下周排期任务.*已规划/,
     );
   });
+
+  it('omits empty or redundant watch-pr summaries so Watching / Cancelled rows never duplicate PR labels', () => {
+    const view1 = renderWithProviders(
+      <SessionActivityStreamRow
+        step={makeActivity({
+          domain: 'watch',
+          verb: 'watch_armed',
+          state: 'running',
+          subjectLabel: 'PR LunaY77/ello#241',
+          summary: '',
+          targetKind: 'url',
+          targetId: 'https://github.com/LunaY77/ello/pull/241',
+        })}
+      />,
+    );
+    const row = screen.getByTestId('session-activity-row');
+    expect(row).toHaveTextContent('Watching ·');
+    expect(row).toHaveTextContent('PR LunaY77/ello#241');
+    expect(screen.queryByTestId('activity-summary')).toBeNull();
+    view1.unmount();
+
+    // Redundant historical summary ("Watching PR LunaY77/ello#241") must also be suppressed.
+    const view2 = renderWithProviders(
+      <SessionActivityStreamRow
+        step={makeActivity({
+          domain: 'watch',
+          verb: 'watch_armed',
+          state: 'running',
+          subjectLabel: 'PR LunaY77/ello#241',
+          summary: 'Watching PR LunaY77/ello#241',
+          targetKind: 'url',
+          targetId: 'https://github.com/LunaY77/ello/pull/241',
+        })}
+      />,
+    );
+    expect(screen.queryByTestId('activity-summary')).toBeNull();
+    view2.unmount();
+
+    // Redundant watch_cancelled summary ("Watch cancelled") must also be suppressed.
+    const view3 = renderWithProviders(
+      <SessionActivityStreamRow
+        step={makeActivity({
+          domain: 'watch',
+          verb: 'watch_cancelled',
+          state: 'cancelled',
+          subjectLabel: 'PR LunaY77/ello#241',
+          summary: 'Watch cancelled',
+          targetKind: 'url',
+          targetId: 'https://github.com/LunaY77/ello/pull/241',
+        })}
+      />,
+    );
+    expect(screen.getByTestId('session-activity-row')).toHaveTextContent(
+      /Cancelled ·.*PR LunaY77\/ello#241/,
+    );
+    expect(screen.queryByTestId('activity-summary')).toBeNull();
+    view3.unmount();
+
+    // Meaningful non-redundant watch_over summary still renders cleanly.
+    renderWithProviders(
+      <SessionActivityStreamRow
+        step={makeActivity({
+          domain: 'watch',
+          verb: 'watch_over',
+          state: 'done',
+          subjectLabel: 'PR LunaY77/ello#241',
+          summary: 'All checks passed',
+          targetKind: 'url',
+          targetId: 'https://github.com/LunaY77/ello/pull/241',
+        })}
+      />,
+    );
+    expect(screen.getByTestId('activity-summary')).toHaveTextContent(
+      '· All checks passed',
+    );
+  });
 });

@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"image/png"
 	"io"
 	"net"
 	"net/http"
@@ -2362,4 +2363,388 @@ func TestL1Issue355BrowserHandoffCLIAndWorkbenchLeases(t *testing.T) {
 	}
 
 	t.Logf("L1 Issue #355 passed: server_pid=%d has_chrome=%v tab_id=%s tcp_port=%d released_ports=%v", srv.PID, hasChrome, gotTabID, gotTCPPort, cleanResp.Report.ReleasedPorts)
+}
+
+// TestL1BrowserOpenInitialNavHostActionAndActivityDedup boots a real compiled
+// ello-server + ello CLI in an isolated ELLO_HOME (zero host writes, exact PID
+// cleanup) and verifies:
+//  1. `ello browser open --url <canvas>` followed directly by
+//     `ello browser action --action screenshot --out <png>` and `snapshot`
+//     (WITHOUT calling `goto`) renders the real page in headless Chrome (never
+//     staying on about:blank) and keeps the real URL/title in GET /v1/browser/tabs.
+//  2. Public host API POST /v1/browser/tabs/:id/action (`goto` / `snapshot`)
+//     and POST /v1/browser/tabs/:id/batch without bot_id succeed with 200 OK
+//     (never returning 404 Bot "bot_system" was not found).
+//  3. Consecutive same-status `ello ask --item <id>` calls on a work item
+//     already in `needs_you` emit only a single `item_updated` (`needs_you`)
+//     `session.activity` record in the session journal.
+func TestL1BrowserOpenInitialNavHostActionAndActivityDedup(t *testing.T) {
+	ctx := t.Context()
+
+	chromeBin := findLocalHeadlessChromeForL1()
+	hasChrome := chromeBin != ""
+
+	canvasSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		if r.URL.Path == "/host-target" {
+			_, _ = io.WriteString(w, `<!doctype html><html><head><title>Host API Target</title></head><body><button id="host-ok">Host Action Ready</button></body></html>`)
+			return
+		}
+		_, _ = io.WriteString(w, `<!doctype html><html><head><title>Canvas Safe L1</title><style>html,body{margin:0;background:#c62828;}</style></head><body>
+<canvas id="c" width="320" height="200" style="display:block;width:320px;height:200px;"></canvas>
+<button id="canvas-btn">Canvas Rendered Button</button>
+<script>
+const ctx = document.getElementById('c').getContext('2d');
+ctx.fillStyle = '#c62828';
+ctx.fillRect(0, 0, 320, 200);
+ctx.fillStyle = '#2e7d32';
+ctx.fillRect(40, 40, 240, 120);
+</script>
+</body></html>`)
+	}))
+	defer canvasSrv.Close()
+
+	var (
+		mu           sync.Mutex
+		runTurn      int
+		askItem      string
+		openedTabID  string
+		shotFilePath = filepath.Join(t.TempDir(), "canvas-cli-direct.png")
+		cliShotOut   string
+		cliSnapOut   string
+		runDone      = make(chan struct{})
+		doneOnce     sync.Once
+		canvasURL    = canvasSrv.URL + "/canvas-safe.html"
+	)
+	extractToolOutput := func(msgs []struct {
+		Role       string `json:"role"`
+		ToolCallID string `json:"tool_call_id"`
+		Content    any    `json:"content"`
+	}, callID string,
+	) string {
+		for _, m := range msgs {
+			if m.Role != "tool" || m.ToolCallID != callID {
+				continue
+			}
+			if s, ok := m.Content.(string); ok {
+				return s
+			}
+			if raw, err := json.Marshal(m.Content); err == nil {
+				return string(raw)
+			}
+		}
+		return ""
+	}
+	toolCallSSE := func(id, callID, cmd string) []byte {
+		args, _ := json.Marshal(map[string]any{"command": cmd, "timeout": 45})
+		b, _ := json.Marshal(map[string]any{
+			"id":      id,
+			"object":  "chat.completion.chunk",
+			"created": 1,
+			"model":   "local/live-browser-open-nav",
+			"choices": []map[string]any{{
+				"index": 0,
+				"delta": map[string]any{
+					"role": "assistant",
+					"tool_calls": []map[string]any{{
+						"index": 0,
+						"id":    callID,
+						"type":  "function",
+						"function": map[string]any{
+							"name":      "bash",
+							"arguments": string(args),
+						},
+					}},
+				},
+				"finish_reason": "tool_calls",
+			}},
+		})
+		return b
+	}
+	stopSSE := func(id, text string) []byte {
+		b, _ := json.Marshal(map[string]any{
+			"id":      id,
+			"object":  "chat.completion.chunk",
+			"created": 1,
+			"model":   "local/live-browser-open-nav",
+			"choices": []map[string]any{{
+				"index":         0,
+				"delta":         map[string]any{"role": "assistant", "content": text},
+				"finish_reason": "stop",
+			}},
+		})
+		return b
+	}
+
+	llmServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var reqPayload struct {
+			Messages []struct {
+				Role       string `json:"role"`
+				ToolCallID string `json:"tool_call_id"`
+				Content    any    `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.Unmarshal(body, &reqPayload)
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher, _ := w.(http.Flusher)
+		writeChunk := func(chunk []byte) {
+			_, _ = fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", chunk)
+			if flusher != nil {
+				flusher.Flush()
+			}
+		}
+
+		mu.Lock()
+		if out := extractToolOutput(reqPayload.Messages, "call_open_canvas"); out != "" && openedTabID == "" {
+			var openEnv struct {
+				Data struct {
+					BrowserTabID string `json:"browser_tab_id"`
+				} `json:"data"`
+			}
+			if idx := strings.Index(out, "{"); idx >= 0 && json.NewDecoder(strings.NewReader(out[idx:])).Decode(&openEnv) == nil {
+				openedTabID = openEnv.Data.BrowserTabID
+			}
+		}
+		if out := extractToolOutput(reqPayload.Messages, "call_direct_shot"); out != "" {
+			cliShotOut = out
+		}
+		if out := extractToolOutput(reqPayload.Messages, "call_direct_snap"); out != "" {
+			cliSnapOut = out
+		}
+		runTurn++
+		turn := runTurn
+		itemID := askItem
+		tabID := openedTabID
+		mu.Unlock()
+
+		if hasChrome {
+			switch turn {
+			case 1:
+				writeChunk(toolCallSSE("br-open", "call_open_canvas", fmt.Sprintf(`ello browser open --url %q --json`, canvasURL)))
+				return
+			case 2:
+				// Directly screenshot WITHOUT calling goto first.
+				writeChunk(toolCallSSE("br-shot", "call_direct_shot", fmt.Sprintf(`ello browser action --tab-id %s --action screenshot --out %q --json`, tabID, shotFilePath)))
+				return
+			case 3:
+				writeChunk(toolCallSSE("br-snap", "call_direct_snap", fmt.Sprintf(`ello browser action --tab-id %s --action snapshot --json`, tabID)))
+				return
+			}
+			turn -= 3
+		}
+
+		switch turn {
+		case 1:
+			writeChunk(toolCallSSE("ask-1", "call_ask_1", fmt.Sprintf(`ello ask --item %s --question "Confirm deploy step 1?" --option "Proceed" --option "Hold" --json`, itemID)))
+		case 2:
+			writeChunk(toolCallSSE("ask-2", "call_ask_2", fmt.Sprintf(`ello ask --item %s --question "Confirm deploy step 2?" --option "Proceed" --option "Hold" --json`, itemID)))
+		case 3:
+			writeChunk(toolCallSSE("ask-3", "call_ask_3", fmt.Sprintf(`ello ask --item %s --question "Confirm deploy step 3?" --option "Proceed" --option "Hold" --json`, itemID)))
+		default:
+			doneOnce.Do(func() { close(runDone) })
+			writeChunk(stopSSE("ask-4", "all-l1-checks-done"))
+		}
+	}))
+	defer llmServer.Close()
+
+	homeDir := t.TempDir()
+	elloHome := filepath.Join(homeDir, "ello-home")
+	if err := os.MkdirAll(elloHome, 0o700); err != nil {
+		t.Fatalf("mkdir elloHome: %v", err)
+	}
+	modelsJSON := fmt.Sprintf(`{
+  "default": "local/live-browser-open-nav",
+  "base_url": %q,
+  "api_key": "sk-local-live-browser-open-nav-123456",
+  "models": [
+    {"id": "local/live-browser-open-nav", "name": "Local Live Browser Open Nav", "context": 128000, "output": 4096, "images": false, "efforts": []}
+  ]
+}`, llmServer.URL+"/v1")
+	if err := os.WriteFile(filepath.Join(elloHome, "models.json"), []byte(modelsJSON), 0o600); err != nil {
+		t.Fatalf("write models.json: %v", err)
+	}
+
+	extraEnv := map[string]string{
+		"ELLO_DISABLE_LIVE_HARNESS_PROBE": "1",
+	}
+	if chromeBin != "" {
+		extraEnv["ELLO_HEADLESS_BROWSER_BIN"] = chromeBin
+	}
+	srv := startLiveServer(t, liveServerOpts{
+		HomeDir:  homeDir,
+		ElloHome: elloHome,
+		ExtraEnv: extraEnv,
+	})
+
+	// 1. Create bot + work item and run scoped Agent CLI flow (browser open --url -> direct screenshot & snapshot + 3x repeated ello ask).
+	botResp, botBody := doJSONRequest(ctx, t, http.MethodPost, srv.BaseURL+"/v1/bots", srv.APIToken, map[string]any{
+		"name":                    "ActivityDedupBot",
+		"role":                    "Browser & Activity Verifier",
+		"default_harness_id":      "native",
+		"default_model":           "local/live-browser-open-nav",
+		"default_permission_mode": "full_access",
+		"tools_config":            map[string]any{"terminal": true, "browser": true},
+	})
+	if botResp.StatusCode != http.StatusCreated {
+		t.Fatalf("create bot = %d (%s)", botResp.StatusCode, string(botBody))
+	}
+	var createdBot struct {
+		ID            string  `json:"id"`
+		HomeSessionID *string `json:"home_session_id"`
+	}
+	if err := json.Unmarshal(botBody, &createdBot); err != nil || createdBot.ID == "" || createdBot.HomeSessionID == nil {
+		t.Fatalf("decode bot: %v (%s)", err, string(botBody))
+	}
+	wiResp, wiBody := doJSONRequest(ctx, t, http.MethodPost, srv.BaseURL+"/v1/items", srv.APIToken, map[string]any{
+		"owner_bot_id": createdBot.ID,
+		"session_id":   *createdBot.HomeSessionID,
+		"title":        "Repeated Ask Dedup Check",
+		"status":       "in_progress",
+	})
+	if wiResp.StatusCode != http.StatusCreated {
+		t.Fatalf("create work item = %d (%s)", wiResp.StatusCode, string(wiBody))
+	}
+	var createdWI struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(wiBody, &createdWI); err != nil || createdWI.ID == "" {
+		t.Fatalf("decode work item: %v (%s)", err, string(wiBody))
+	}
+	mu.Lock()
+	askItem = createdWI.ID
+	mu.Unlock()
+
+	msgResp, msgBody := doJSONRequest(ctx, t, http.MethodPost, srv.BaseURL+"/v1/sessions/"+*createdBot.HomeSessionID+"/messages", srv.APIToken, map[string]any{
+		"parts": []map[string]any{{"type": "text", "text": "RUN_BROWSER_OPEN_AND_REPEATED_ASKS"}},
+	})
+	if msgResp.StatusCode != http.StatusAccepted {
+		t.Fatalf("POST /messages = %d (%s)", msgResp.StatusCode, string(msgBody))
+	}
+
+	timer := time.NewTimer(90 * time.Second)
+	defer timer.Stop()
+	select {
+	case <-runDone:
+	case <-timer.C:
+		t.Fatalf("timed out waiting for L1 CLI run\nserver logs:\n%s", srv.CombinedLogs())
+	}
+
+	// 2. Verify real Chrome direct screenshot + snapshot after `ello browser open --url` (NO goto) + public host API POST /action & /batch.
+	if hasChrome {
+		mu.Lock()
+		gotTabID := openedTabID
+		gotShotOut := cliShotOut
+		gotSnapOut := cliSnapOut
+		mu.Unlock()
+
+		if gotTabID == "" {
+			t.Fatalf("expected non-empty browser_tab_id from ello browser open --url")
+		}
+		if !strings.Contains(gotShotOut, `"ok": true`) && !strings.Contains(gotShotOut, `"ok":true`) {
+			t.Fatalf("ello browser action screenshot failed: %s", gotShotOut)
+		}
+		pngBytes, err := os.ReadFile(shotFilePath)
+		if err != nil {
+			t.Fatalf("read screenshot file %s: %v", shotFilePath, err)
+		}
+		img, err := png.Decode(bytes.NewReader(pngBytes))
+		if err != nil {
+			t.Fatalf("decode screenshot PNG: %v", err)
+		}
+		r, g, b, _ := img.At(120, 100).RGBA()
+		if g>>8 <= 90 || r>>8 >= 90 || b>>8 >= 90 {
+			t.Fatalf("direct screenshot stayed blank/about:blank at (120,100), got rgb=(%d,%d,%d)", r>>8, g>>8, b>>8)
+		}
+		if !strings.Contains(gotSnapOut, "Canvas Rendered Button") {
+			t.Fatalf("direct snapshot after open --url missed rendered button: %s", gotSnapOut)
+		}
+
+		// GET /v1/browser/tabs must keep real canvas URL & title (never revert to about:blank).
+		tabsResp, tabsBody := doJSONRequest(ctx, t, http.MethodGet, srv.BaseURL+"/v1/browser/tabs", srv.APIToken, nil)
+		if tabsResp.StatusCode != http.StatusOK || !strings.Contains(string(tabsBody), canvasURL) || !strings.Contains(string(tabsBody), "Canvas Safe L1") {
+			t.Fatalf("GET /v1/browser/tabs regressed after screenshot/snapshot: status=%d body=%s", tabsResp.StatusCode, string(tabsBody))
+		}
+
+		// Public host API POST /v1/browser/tabs (without bot_id) -> direct screenshot, goto, snapshot, and batch must all return 200 OK (never 404 bot_system).
+		hostTabResp, hostTabBody := doJSONRequest(ctx, t, http.MethodPost, srv.BaseURL+"/v1/browser/tabs", srv.APIToken, map[string]any{
+			"profile_id": "default",
+			"url":        canvasURL,
+		})
+		if hostTabResp.StatusCode != http.StatusCreated {
+			t.Fatalf("POST /v1/browser/tabs = %d (%s), want 201", hostTabResp.StatusCode, string(hostTabBody))
+		}
+		var hostTab struct {
+			BrowserTabID string `json:"browser_tab_id"`
+		}
+		if err := json.Unmarshal(hostTabBody, &hostTab); err != nil || hostTab.BrowserTabID == "" {
+			t.Fatalf("decode host tab: %v (%s)", err, string(hostTabBody))
+		}
+		hostTargetURL := canvasSrv.URL + "/host-target"
+		gotoResp, gotoBody := doJSONRequest(ctx, t, http.MethodPost, srv.BaseURL+"/v1/browser/tabs/"+hostTab.BrowserTabID+"/action", srv.APIToken, map[string]any{
+			"action": "goto",
+			"url":    hostTargetURL,
+		})
+		if gotoResp.StatusCode != http.StatusOK || !strings.Contains(string(gotoBody), `"ok":true`) {
+			t.Fatalf("public POST /v1/browser/tabs/:id/action (goto) = %d (%s), want 200 ok", gotoResp.StatusCode, string(gotoBody))
+		}
+		snapResp, snapBody := doJSONRequest(ctx, t, http.MethodPost, srv.BaseURL+"/v1/browser/tabs/"+hostTab.BrowserTabID+"/action", srv.APIToken, map[string]any{
+			"action": "snapshot",
+		})
+		if snapResp.StatusCode != http.StatusOK || !strings.Contains(string(snapBody), "Host Action Ready") {
+			t.Fatalf("public POST /v1/browser/tabs/:id/action (snapshot) = %d (%s), want 200 with Host Action Ready", snapResp.StatusCode, string(snapBody))
+		}
+		batchResp, batchBody := doJSONRequest(ctx, t, http.MethodPost, srv.BaseURL+"/v1/browser/tabs/"+hostTab.BrowserTabID+"/batch", srv.APIToken, map[string]any{
+			"steps": []map[string]any{
+				{"action": "snapshot"},
+			},
+		})
+		if batchResp.StatusCode != http.StatusOK || !strings.Contains(string(batchBody), `"completed_steps":1`) {
+			t.Fatalf("public POST /v1/browser/tabs/:id/batch = %d (%s), want 200 completed_steps=1", batchResp.StatusCode, string(batchBody))
+		}
+	}
+
+	// 3. Repeated same-status `ello ask --item <id>` emits only 1 needs_you session.activity record.
+	recResp, recBody := doJSONRequest(ctx, t, http.MethodGet, srv.BaseURL+"/v1/sessions/"+*createdBot.HomeSessionID+"/records?limit=100", srv.APIToken, nil)
+	if recResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET session records = %d (%s)", recResp.StatusCode, string(recBody))
+	}
+	var recPage struct {
+		Items []struct {
+			Kind string          `json:"kind"`
+			Data json.RawMessage `json:"data"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(recBody, &recPage); err != nil {
+		t.Fatalf("decode records: %v (%s)", err, string(recBody))
+	}
+	needsYouActivities := 0
+	for _, rec := range recPage.Items {
+		if rec.Kind != "system.notice" {
+			continue
+		}
+		var notice struct {
+			Code     string `json:"code"`
+			Metadata struct {
+				Domain   string `json:"domain"`
+				Verb     string `json:"verb"`
+				EntityID string `json:"entity_id"`
+				State    string `json:"state"`
+			} `json:"metadata"`
+		}
+		if json.Unmarshal(rec.Data, &notice) == nil &&
+			notice.Code == "session.activity" &&
+			notice.Metadata.Domain == "work_item" &&
+			notice.Metadata.Verb == "item_updated" &&
+			notice.Metadata.EntityID == createdWI.ID &&
+			notice.Metadata.State == "needs_you" {
+			needsYouActivities++
+		}
+	}
+	if needsYouActivities != 1 {
+		t.Fatalf("expected exactly 1 needs_you session.activity for %s after 3 consecutive asks, got %d (records=%s)", createdWI.ID, needsYouActivities, string(recBody))
+	}
+
+	t.Logf("L1 browser open initial nav + host public action/batch + ask activity dedup passed: server_pid=%d has_chrome=%v work_item=%s needs_you_activities=%d", srv.PID, hasChrome, createdWI.ID, needsYouActivities)
 }

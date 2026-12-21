@@ -358,6 +358,14 @@ func (d *HeadlessDriver) BuildBaseArgv(cdpWSURL, profileDir string, pinTab, head
 	return argv
 }
 
+// headlessInitialNav carries optional initial tab URL synchronization for
+// native headless CDP sessions so tabs opened with CreateTab(url) navigate
+// before executing their first non-goto action or snapshot.
+type headlessInitialNav struct {
+	url   string
+	force bool
+}
+
 // ExecuteAction runs one browser action and scrubs any resolvedSecret from all
 // outputs and error strings. Resolved secrets are sent strictly via stdin.
 // Non-JSON or malformed JSON driver output fails closed with BrowserDriverError.
@@ -368,6 +376,18 @@ func (d *HeadlessDriver) ExecuteAction(
 	headless bool,
 	resolvedSecret string,
 	hasSecret bool,
+) (DriverOutput, error) {
+	return d.executeActionWithInitialNav(ctx, req, cdpWSURL, profileDir, headless, resolvedSecret, hasSecret, headlessInitialNav{})
+}
+
+func (d *HeadlessDriver) executeActionWithInitialNav(
+	ctx context.Context,
+	req ActionRequest,
+	cdpWSURL, profileDir string,
+	headless bool,
+	resolvedSecret string,
+	hasSecret bool,
+	initNav headlessInitialNav,
 ) (DriverOutput, error) {
 	if err := validateDriverBaseArgs(cdpWSURL, profileDir); err != nil {
 		return DriverOutput{}, err
@@ -381,7 +401,7 @@ func (d *HeadlessDriver) ExecuteAction(
 		return DriverOutput{}, err
 	}
 	if d.shouldUseNativeCDP(cdpWSURL, profileDir) {
-		out, err := d.cdp.executeAction(ctx, profileDir, req, resolvedSecret, hasSecret)
+		out, err := d.cdp.executeActionWithInitialNav(ctx, profileDir, req, resolvedSecret, hasSecret, initNav)
 		if err != nil {
 			return DriverOutput{}, d.redactErr(err, resolvedSecret, hasSecret)
 		}
@@ -418,6 +438,16 @@ func (d *HeadlessDriver) ExecuteSnapshot(
 	headless, delta, interactiveOnly, compact bool,
 	selector *string,
 ) (DriverOutput, error) {
+	return d.executeSnapshotWithInitialNav(ctx, cdpWSURL, profileDir, headless, delta, interactiveOnly, compact, selector, headlessInitialNav{})
+}
+
+func (d *HeadlessDriver) executeSnapshotWithInitialNav(
+	ctx context.Context,
+	cdpWSURL, profileDir string,
+	headless, delta, interactiveOnly, compact bool,
+	selector *string,
+	initNav headlessInitialNav,
+) (DriverOutput, error) {
 	req := ActionRequest{
 		Action:          ActionSnapshot,
 		Selector:        selector,
@@ -426,7 +456,7 @@ func (d *HeadlessDriver) ExecuteSnapshot(
 		Compact:         &compact,
 		TimeoutMS:       int(d.defaultTimeout / time.Millisecond),
 	}
-	return d.ExecuteAction(ctx, req, cdpWSURL, profileDir, headless, "", false)
+	return d.executeActionWithInitialNav(ctx, req, cdpWSURL, profileDir, headless, "", false, initNav)
 }
 
 // ExecuteBatch dispatches a multi-step batch payload over stdin JSON.
@@ -439,6 +469,19 @@ func (d *HeadlessDriver) ExecuteBatch(
 	cdpWSURL, profileDir string,
 	headless bool,
 	resolvedSecrets map[int]string,
+) ([]DriverBatchStepOutput, error) {
+	return d.executeBatchWithInitialNav(ctx, steps, bail, expectURL, cdpWSURL, profileDir, headless, resolvedSecrets, headlessInitialNav{})
+}
+
+func (d *HeadlessDriver) executeBatchWithInitialNav(
+	ctx context.Context,
+	steps []ActionRequest,
+	bail bool,
+	expectURL *string,
+	cdpWSURL, profileDir string,
+	headless bool,
+	resolvedSecrets map[int]string,
+	initNav headlessInitialNav,
 ) ([]DriverBatchStepOutput, error) {
 	if err := validateDriverBaseArgs(cdpWSURL, profileDir); err != nil {
 		return nil, err
@@ -464,7 +507,11 @@ func (d *HeadlessDriver) ExecuteBatch(
 			if i == 0 && expectURL != nil && *expectURL != "" && step.ExpectURL == nil {
 				step.ExpectURL = expectURL
 			}
-			stepOut, err := d.cdp.executeAction(ctx, profileDir, step, sec, hasSec)
+			stepInitNav := headlessInitialNav{}
+			if i == 0 {
+				stepInitNav = initNav
+			}
+			stepOut, err := d.cdp.executeActionWithInitialNav(ctx, profileDir, step, sec, hasSec, stepInitNav)
 			if err != nil {
 				return nil, d.redactErr(err, sec, hasSec)
 			}
@@ -1393,6 +1440,17 @@ func (p *HeadlessBrowserPool) ExecuteAction(
 	resolvedSecret string,
 	hasSecret bool,
 ) (DriverOutput, error) {
+	return p.executeActionWithInitialNav(ctx, profileID, req, resolvedSecret, hasSecret, headlessInitialNav{})
+}
+
+func (p *HeadlessBrowserPool) executeActionWithInitialNav(
+	ctx context.Context,
+	profileID string,
+	req ActionRequest,
+	resolvedSecret string,
+	hasSecret bool,
+	initNav headlessInitialNav,
+) (DriverOutput, error) {
 	lease, err := p.acquireLease(profileID)
 	if err != nil {
 		return DriverOutput{}, err
@@ -1400,7 +1458,7 @@ func (p *HeadlessBrowserPool) ExecuteAction(
 	lease.mu.Lock()
 	defer lease.mu.Unlock()
 	lease.touch(p.clock())
-	return p.driver.ExecuteAction(ctx, req, "", lease.profileDir, true, resolvedSecret, hasSecret)
+	return p.driver.executeActionWithInitialNav(ctx, req, "", lease.profileDir, true, resolvedSecret, hasSecret, initNav)
 }
 
 // ExecuteBatch runs a multi-step headless batch serialized per profileID.
@@ -1412,6 +1470,18 @@ func (p *HeadlessBrowserPool) ExecuteBatch(
 	expectURL *string,
 	resolvedSecrets map[int]string,
 ) ([]DriverBatchStepOutput, error) {
+	return p.executeBatchWithInitialNav(ctx, profileID, steps, bail, expectURL, resolvedSecrets, headlessInitialNav{})
+}
+
+func (p *HeadlessBrowserPool) executeBatchWithInitialNav(
+	ctx context.Context,
+	profileID string,
+	steps []ActionRequest,
+	bail bool,
+	expectURL *string,
+	resolvedSecrets map[int]string,
+	initNav headlessInitialNav,
+) ([]DriverBatchStepOutput, error) {
 	lease, err := p.acquireLease(profileID)
 	if err != nil {
 		return nil, err
@@ -1419,7 +1489,7 @@ func (p *HeadlessBrowserPool) ExecuteBatch(
 	lease.mu.Lock()
 	defer lease.mu.Unlock()
 	lease.touch(p.clock())
-	return p.driver.ExecuteBatch(ctx, steps, bail, expectURL, "", lease.profileDir, true, resolvedSecrets)
+	return p.driver.executeBatchWithInitialNav(ctx, steps, bail, expectURL, "", lease.profileDir, true, resolvedSecrets, initNav)
 }
 
 // ExecuteSnapshot runs a headless snapshot serialized per profileID.
@@ -1429,6 +1499,16 @@ func (p *HeadlessBrowserPool) ExecuteSnapshot(
 	delta, interactiveOnly, compact bool,
 	selector *string,
 ) (DriverOutput, error) {
+	return p.executeSnapshotWithInitialNav(ctx, profileID, delta, interactiveOnly, compact, selector, headlessInitialNav{})
+}
+
+func (p *HeadlessBrowserPool) executeSnapshotWithInitialNav(
+	ctx context.Context,
+	profileID string,
+	delta, interactiveOnly, compact bool,
+	selector *string,
+	initNav headlessInitialNav,
+) (DriverOutput, error) {
 	lease, err := p.acquireLease(profileID)
 	if err != nil {
 		return DriverOutput{}, err
@@ -1436,7 +1516,7 @@ func (p *HeadlessBrowserPool) ExecuteSnapshot(
 	lease.mu.Lock()
 	defer lease.mu.Unlock()
 	lease.touch(p.clock())
-	return p.driver.ExecuteSnapshot(ctx, "", lease.profileDir, true, delta, interactiveOnly, compact, selector)
+	return p.driver.executeSnapshotWithInitialNav(ctx, "", lease.profileDir, true, delta, interactiveOnly, compact, selector, initNav)
 }
 
 // ReleaseProfile evicts the in-memory lease for profileID and closes any

@@ -841,6 +841,7 @@ func (s *Service) AskNeedsYou(ctx context.Context, itemID string, in AskNeedsYou
 		createdInb    *model.InboxItem
 		createdLink   *model.WorkItemLink
 		supersededIDs []string
+		prevStatus    Status
 	)
 	err = s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
 		row, err := loadWorkItemOr404InTx(ctx, tx, itemID)
@@ -853,6 +854,7 @@ func (s *Service) AskNeedsYou(ctx context.Context, itemID string, in AskNeedsYou
 		if err := assertLegalTransition(row, StatusNeedsYou, false, false); err != nil {
 			return nil, err
 		}
+		prevStatus = Status(row.Status)
 		supEvs, supIDs, sErr := supersedeOrVoidOpenAsksInTx(ctx, tx, itemID, AskStateSuperseded, "superseded_by_new_ask", now)
 		if sErr != nil {
 			return nil, sErr
@@ -969,16 +971,18 @@ func (s *Service) AskNeedsYou(ctx context.Context, itemID string, in AskNeedsYou
 	if err != nil {
 		return nil, err
 	}
-	if targetSID := resolveActivitySessionID("", views[0].SessionID); targetSID != "" {
-		s.emitWorkItemActivity(
-			ctx,
-			targetSID,
-			nil,
-			views[0].ID,
-			views[0].Title,
-			StatusNeedsYou,
-			strings.TrimSpace(in.Question),
-		)
+	if prevStatus != StatusNeedsYou {
+		if targetSID := resolveActivitySessionID("", views[0].SessionID); targetSID != "" {
+			s.emitWorkItemActivity(
+				ctx,
+				targetSID,
+				nil,
+				views[0].ID,
+				views[0].Title,
+				StatusNeedsYou,
+				strings.TrimSpace(in.Question),
+			)
+		}
 	}
 	return &AskNeedsYouResult{
 		Item:      views[0],

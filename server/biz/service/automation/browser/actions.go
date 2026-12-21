@@ -154,10 +154,14 @@ func (s *Service) executeActionUnderLock(
 	if err != nil {
 		return ActionResult{}, s.scrubError(err, resolvedSecret, hasSecret)
 	}
+	if driverOut.OK || req.Action == ActionGoto {
+		s.clearPendingInitialNav(tab.BrowserTabID)
+	}
 
-	botName := s.lookupBotName(ctx, execCtx.BotID)
+	attrBotID := resolveReadOnlyAttributionBotID(execCtx, tab)
+	botName := s.lookupBotName(ctx, attrBotID)
 	effects := driverOutputToEffects(driverOut)
-	effects.Downloads = attributeDownloads(effects.Downloads, execCtx.BotID, botName)
+	effects.Downloads = attributeDownloads(effects.Downloads, attrBotID, botName)
 	if driverOut.Snapshot != nil {
 		diff := s.snapshots.ComputeDelta(tab.BrowserTabID, *driverOut.Snapshot, req.EffectiveDelta())
 		effects.DeltaSnapshot = &diff.Text
@@ -184,7 +188,7 @@ func (s *Service) executeActionUnderLock(
 	detection := s.handoffDetector.Detect(HandoffDetectInput{
 		Action:       req.Action,
 		Selector:     ports.DerefStr(selectTargetPointer(req)),
-		BotID:        execCtx.BotID,
+		BotID:        attrBotID,
 		BotName:      botName,
 		URL:          effectiveURL,
 		Title:        effectiveTitle,
@@ -231,37 +235,42 @@ func (s *Service) CaptureSnapshot(
 		return SnapshotResult{}, err
 	}
 
-	isWrite := false
-	decision, err := s.permissions.Enforce(
-		ctx,
-		normCtx.PermissionPolicy,
-		normCtx.SessionPermissionMode,
-		"browser_snapshot",
-		permission.ToolInputFromAny(struct {
-			BrowserTabID string `json:"browser_tab_id"`
-			Delta        bool   `json:"delta"`
-		}{BrowserTabID: tab.BrowserTabID, Delta: delta}),
-		&permission.RiskMetadata{URLOrigin: tab.URL, IsWriteAction: &isWrite},
-		normCtx.BotPermissionMode,
-	)
-	if err != nil {
-		return SnapshotResult{}, err
-	}
-	if decision.Action != permission.ActionAllow {
-		msg := ports.FirstNonEmpty(decision.Reason, "Browser snapshot requires approval or was denied.")
-		return SnapshotResult{}, errno.Forbidden.
-			WithMessage(msg).
-			WithDetails(map[string]string{
-				"browser_tab_id": tab.BrowserTabID,
-				"tool":           "browser_snapshot",
-				"decision":       string(decision.Action),
-			})
+	if !normCtx.HostControl {
+		isWrite := false
+		decision, err := s.permissions.Enforce(
+			ctx,
+			normCtx.PermissionPolicy,
+			normCtx.SessionPermissionMode,
+			"browser_snapshot",
+			permission.ToolInputFromAny(struct {
+				BrowserTabID string `json:"browser_tab_id"`
+				Delta        bool   `json:"delta"`
+			}{BrowserTabID: tab.BrowserTabID, Delta: delta}),
+			&permission.RiskMetadata{URLOrigin: tab.URL, IsWriteAction: &isWrite},
+			normCtx.BotPermissionMode,
+		)
+		if err != nil {
+			return SnapshotResult{}, err
+		}
+		if decision.Action != permission.ActionAllow {
+			msg := ports.FirstNonEmpty(decision.Reason, "Browser snapshot requires approval or was denied.")
+			return SnapshotResult{}, errno.Forbidden.
+				WithMessage(msg).
+				WithDetails(map[string]string{
+					"browser_tab_id": tab.BrowserTabID,
+					"tool":           "browser_snapshot",
+					"decision":       string(decision.Action),
+				})
+		}
 	}
 
 	route := ports.ResolveBrowserRoute(s.dispatcher, ports.DerefStr(normCtx.ComputerTarget), normCtx.IsBackgroundWorkflow, ports.DerefStr(normCtx.PreferredHostID))
 	hostKind, out, err := s.dispatchSnapshot(ctx, route, tab, delta, interactiveOnly, compact, selector)
 	if err != nil {
 		return SnapshotResult{}, err
+	}
+	if out.OK {
+		s.clearPendingInitialNav(tab.BrowserTabID)
 	}
 	rawSnap := out.Output
 	if out.Snapshot != nil {
@@ -428,6 +437,9 @@ func (s *Service) executeBatchStepLocked(
 	if err != nil {
 		return nil, true, s.scrubError(err, sec, hasSec)
 	}
+	if stepOut.OK || step.Action == ActionGoto {
+		s.clearPendingInitialNav(liveTab.BrowserTabID)
+	}
 	acc.hostKind = hostKind
 	shouldStop, err := s.recordBatchStep(ctx, acc, liveTab, idx, step, stepOut, bail, execCtx)
 	if err != nil {
@@ -494,8 +506,9 @@ func (s *Service) recordBatchStep(
 		stepDelta = &diff.Text
 		acc.lastDeltaSnapshot = &diff.Text
 	}
-	botName := s.lookupBotName(ctx, execCtx.BotID)
-	stepDownloads := attributeDownloads(raw.Downloads, execCtx.BotID, botName)
+	attrBotID := resolveReadOnlyAttributionBotID(execCtx, tab)
+	botName := s.lookupBotName(ctx, attrBotID)
+	stepDownloads := attributeDownloads(raw.Downloads, attrBotID, botName)
 	acc.latestURL = s.resolveEffectiveURL(batchStepToDriverOutput(raw), step, acc.latestURL)
 	acc.latestTitle = ports.FirstNonEmpty(raw.Title, acc.latestTitle)
 	acc.anyNavigated = acc.anyNavigated || raw.Navigated
@@ -511,7 +524,7 @@ func (s *Service) recordBatchStep(
 	detection := s.handoffDetector.Detect(HandoffDetectInput{
 		Action:       step.Action,
 		Selector:     ports.DerefStr(selectTargetPointer(step)),
-		BotID:        execCtx.BotID,
+		BotID:        attrBotID,
 		BotName:      botName,
 		URL:          acc.latestURL,
 		Title:        acc.latestTitle,
@@ -600,7 +613,7 @@ func (s *Service) dispatchBrowserAction(
 			"action", string(req.Action),
 		)
 	}
-	out, err := s.headlessPool.ExecuteAction(ctx, tab.ProfileID, req, resolvedSecret, hasSecret)
+	out, err := s.headlessPool.executeActionWithInitialNav(ctx, tab.ProfileID, req, resolvedSecret, hasSecret, s.initialNavForTab(ctx, tab))
 	return HostKindHeadless, out, err
 }
 
@@ -685,7 +698,7 @@ func (s *Service) dispatchSnapshot(
 			"host_id", route.HostID,
 		)
 	}
-	out, err := s.headlessPool.ExecuteSnapshot(ctx, tab.ProfileID, delta, interactiveOnly, compact, selector)
+	out, err := s.headlessPool.executeSnapshotWithInitialNav(ctx, tab.ProfileID, delta, interactiveOnly, compact, selector, s.initialNavForTab(ctx, tab))
 	return HostKindHeadless, out, err
 }
 
@@ -719,7 +732,7 @@ func (s *Service) dispatchBatchStep(
 		}
 	}
 
-	steps, err := s.headlessPool.ExecuteBatch(ctx, tab.ProfileID, []ActionRequest{step}, batchReq.EffectiveBail(), expectURL, stepSecrets)
+	steps, err := s.headlessPool.executeBatchWithInitialNav(ctx, tab.ProfileID, []ActionRequest{step}, batchReq.EffectiveBail(), expectURL, stepSecrets, s.initialNavForTab(ctx, tab))
 	if err != nil {
 		return HostKindHeadless, DriverBatchStepOutput{}, err
 	}
@@ -851,6 +864,12 @@ func (s *Service) checkBrowserPermission(
 	targetSelector *string,
 	execCtx ExecutionContext,
 ) (ports.ApprovalOutcome, error) {
+	if execCtx.HostControl {
+		// Authenticated host control-plane calls operate directly on behalf of
+		// the host operator and never emit human-facing approval cards against
+		// a nonexistent bot record.
+		return ports.ApprovalOutcome{Allowed: true}, nil
+	}
 	writeFlag := isWrite
 	decision, err := s.permissions.Enforce(
 		ctx,
@@ -925,7 +944,7 @@ func (s *Service) pauseForHandoff(
 		detection.Domain = ExtractDomain(ports.FirstNonEmpty(detection.Origin, tab.URL))
 	}
 	if detection.InitiatedByBotID == "" {
-		detection.InitiatedByBotID = strings.TrimSpace(execCtx.BotID)
+		detection.InitiatedByBotID = resolveReadOnlyAttributionBotID(execCtx, tab)
 	}
 	if detection.InitiatedByBotName == "" && detection.InitiatedByBotID != "" {
 		detection.InitiatedByBotName = s.lookupBotName(ctx, detection.InitiatedByBotID)
@@ -939,7 +958,7 @@ func (s *Service) pauseForHandoff(
 		sessionID = tab.SessionID
 	}
 	var inboxID *string
-	if s.inbox != nil {
+	if s.inbox != nil && !execCtx.HostControl && strings.TrimSpace(execCtx.BotID) != "" {
 		instruction := fmt.Sprintf("[%s] %s", detection.Category, detection.Instruction)
 		fullPayload, err := json.Marshal(browserHandoffInboxPayload{
 			Reason:             detection.InboxReason,
@@ -1408,4 +1427,18 @@ func selectTargetPointer(req ActionRequest) *string {
 		return req.Ref
 	}
 	return req.Selector
+}
+
+// resolveReadOnlyAttributionBotID returns the Bot ID used strictly for
+// read-only attribution display (downloads, handoff banners). Authenticated
+// host calls with no explicit BotID fall back to the tab's owning Bot if any,
+// otherwise returning "" so host identity is preserved without fake bot IDs.
+func resolveReadOnlyAttributionBotID(execCtx ExecutionContext, tab TabView) string {
+	if id := strings.TrimSpace(execCtx.BotID); id != "" {
+		return id
+	}
+	if strings.HasPrefix(tab.OpenedBy, "bot:") {
+		return strings.TrimSpace(strings.TrimPrefix(tab.OpenedBy, "bot:"))
+	}
+	return ""
 }

@@ -291,6 +291,17 @@ export class FakeBackend {
   codeComments: CodeComment[];
   workItems: WorkItemView[] = [];
   workItemComments: Record<string, WorkItemCommentView[]> = {};
+  workItemAttachments: Record<
+    string,
+    {
+      item_id: string;
+      filename: string;
+      uri: string;
+      content_type: string;
+      size_bytes: number;
+      data_base64: string;
+    }[]
+  > = {};
   workItemLinks: Record<string, WorkItemLinkView[]> = {};
   workItemDependencies: Record<string, WorkItemDependencyView[]> = {};
   botFolders: BotFolderView[] = [];
@@ -5308,6 +5319,41 @@ export class FakeBackend {
           { bot_id: item.owner_bot_id, item_id: item.id },
         );
         return jsonOk(comment, 201);
+      }
+    }
+
+    if (sub === 'attachments') {
+      const list = this.workItemAttachments[item.id] ?? [];
+      if (subId && req.method === 'GET') {
+        const decoded = decodeURIComponent(subId);
+        const found = list.find((a) => a.filename === decoded);
+        if (!found) {
+          return jsonErr(
+            404,
+            'RESOURCE_NOT_FOUND',
+            `Attachment ${decoded} not found`,
+          );
+        }
+        return jsonOk(found);
+      }
+      if (!subId && req.method === 'POST') {
+        const body = (req.body ?? {}) as {
+          filename?: string;
+          content_type?: string;
+          data_base64?: string;
+        };
+        const filename = (body.filename ?? 'attachment.bin').trim();
+        const dataBase64 = body.data_base64 ?? '';
+        const entry = {
+          item_id: item.id,
+          filename,
+          uri: `/v1/items/${item.id}/attachments/${filename}`,
+          content_type: body.content_type ?? 'application/octet-stream',
+          size_bytes: Math.floor((dataBase64.length * 3) / 4),
+          data_base64: dataBase64,
+        };
+        this.workItemAttachments[item.id] = [...list, entry];
+        return jsonOk(entry, 200);
       }
     }
 

@@ -93,21 +93,23 @@ func newCDPHeadlessManager(redactor *eventbus.SecretRedactor) *cdpHeadlessManage
 	}
 }
 
-// executeAction routes one validated browser action to the profile's persistent
-// headless Chromium session, dropping and reaping the session if the underlying
-// browser connection dies mid-action.
-func (m *cdpHeadlessManager) executeAction(
+// executeActionWithInitialNav routes one validated browser action to the
+// profile's persistent headless Chromium session, optionally synchronizing the
+// tab's initial URL before non-goto actions and dropping the session if the
+// underlying browser connection dies mid-action.
+func (m *cdpHeadlessManager) executeActionWithInitialNav(
 	ctx context.Context,
 	profileDir string,
 	req ActionRequest,
 	resolvedSecret string,
 	hasSecret bool,
+	initNav headlessInitialNav,
 ) (DriverOutput, error) {
 	sess, err := m.getOrStartSession(ctx, profileDir)
 	if err != nil {
 		return DriverOutput{}, err
 	}
-	out, err := sess.executeAction(ctx, req, resolvedSecret, hasSecret)
+	out, err := sess.executeActionWithInitialNav(ctx, req, resolvedSecret, hasSecret, initNav)
 	if err != nil && sess.isDead() {
 		m.dropSession(ctx, profileDir, sess)
 	}

@@ -433,7 +433,12 @@ type SnapshotResult struct {
 // ExecutionContext carries caller permission, routing, and session
 // metadata for browser actions and snapshots.
 type ExecutionContext struct {
-	BotID                 string
+	BotID string
+	// HostControl marks authenticated host control-plane calls (public
+	// /v1/browser/* endpoints invoked without an Agent bot_id). Host calls
+	// execute directly as the authenticated host operator without looking up a
+	// synthetic bot row or creating human-facing Inbox approval cards.
+	HostControl           bool
 	SessionID             *string
 	RunID                 *string
 	SessionPermissionMode permission.Mode
@@ -454,11 +459,13 @@ type ExecutionContext struct {
 	ApprovalWaitTimeout time.Duration
 }
 
-// Normalized returns a copy of c populated with safe defaults.
+// Normalized returns a copy of c populated with safe defaults. Calls with an
+// empty BotID are marked HostControl instead of synthesizing a nonexistent bot.
 func (c ExecutionContext) Normalized() (ExecutionContext, error) {
 	out := c
-	if strings.TrimSpace(out.BotID) == "" {
-		out.BotID = "bot_system"
+	out.BotID = strings.TrimSpace(out.BotID)
+	if out.BotID == "" {
+		out.HostControl = true
 	}
 	if out.SessionPermissionMode == "" {
 		out.SessionPermissionMode = permission.ModeAcceptEdits

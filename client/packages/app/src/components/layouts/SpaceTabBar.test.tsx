@@ -2,6 +2,7 @@ import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { computeTerminalClosePopoverPlacement } from './space-tab-popover';
 import {
   SpaceTabBar,
   type BackgroundProcessItem,
@@ -140,5 +141,62 @@ describe('SpaceTabBar active terminal close popover & background process pill', 
       within(popover).getByTestId('space-bg-processes-stop-all'),
     );
     expect(onStopAll).toHaveBeenCalledTimes(1);
+  });
+
+  it('clamps the 272px terminal close popover inside the SpaceTabBar left boundary so left-side tabs never overlap the sidebar divider', async () => {
+    // 1. Left-side tab next to sidebar (sidebar 0..240, center strip 240..1040, tab 332..460, trigger 440..456)
+    const leftTabPlacement = computeTerminalClosePopoverPlacement({
+      stripRect: { left: 240, right: 1040, width: 800 },
+      tabRect: { left: 332, right: 460, width: 128 },
+      triggerRect: { left: 440, right: 456, width: 16 },
+      scrollableIndex: 0,
+    });
+    expect(leftTabPlacement.align).toBe('start');
+    const leftPopoverX = 440 + leftTabPlacement.alignOffset;
+    expect(leftPopoverX).toBeGreaterThanOrEqual(248);
+    expect(leftPopoverX + 272).toBeLessThanOrEqual(1032);
+
+    // 2. Extreme left tab (tab starts at strip.left + 2) clamps strictly to strip.left + 8
+    const extremeLeftPlacement = computeTerminalClosePopoverPlacement({
+      stripRect: { left: 240, right: 1040, width: 800 },
+      tabRect: { left: 242, right: 356, width: 114 },
+      triggerRect: { left: 336, right: 352, width: 16 },
+      scrollableIndex: 0,
+    });
+    expect(extremeLeftPlacement.align).toBe('start');
+    expect(336 + extremeLeftPlacement.alignOffset).toBe(248);
+
+    // 3. Right-side tab with ample room keeps end alignment inside strip bounds
+    const rightTabPlacement = computeTerminalClosePopoverPlacement({
+      stripRect: { left: 240, right: 1040, width: 800 },
+      tabRect: { left: 720, right: 848, width: 128 },
+      triggerRect: { left: 828, right: 844, width: 16 },
+      scrollableIndex: 3,
+    });
+    expect(rightTabPlacement).toEqual({ align: 'end', alignOffset: 0 });
+    expect(844 - 272).toBeGreaterThanOrEqual(248);
+
+    // 4. Rendered first terminal tab defaults to start alignment in SpaceTabBar
+    const pending: PendingCloseTerminalTarget = {
+      pane: 'primary',
+      tabId: 'term-1',
+      commandLabel: 'pnpm dev',
+      pid: 9012,
+    };
+    renderWithProviders(
+      <SpaceTabBar
+        spaceKind="bot"
+        layout={SAMPLE_LAYOUT}
+        pendingCloseTerminal={pending}
+        onSelectTab={vi.fn()}
+        onCloseTab={vi.fn()}
+        onReorderTab={vi.fn()}
+        onMoveTabAcrossPanes={vi.fn()}
+        onToggleSplit={vi.fn()}
+        onFocusPane={vi.fn()}
+      />,
+    );
+    const popover = await screen.findByTestId('terminal-close-confirm-popover');
+    expect(popover).toHaveAttribute('data-popover-align', 'start');
   });
 });

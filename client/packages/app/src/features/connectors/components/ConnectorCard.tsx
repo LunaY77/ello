@@ -1,3 +1,4 @@
+import { useQuery } from '@tanstack/react-query';
 import {
   Activity,
   AlertTriangle,
@@ -35,7 +36,13 @@ import {
   useShell,
 } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
-import type { Bot, Connector, PeerKind, UpdateConnectorInput } from '@/lib/api';
+import type {
+  Bot,
+  Connector,
+  GitHubConnectorStatusView,
+  PeerKind,
+  UpdateConnectorInput,
+} from '@/lib/api';
 import { describeError } from '@/lib/errors';
 import { cn } from '@/utils/cn';
 
@@ -79,12 +86,34 @@ export function ConnectorCard({
   const { members: whitelistMembers, refetch: refetchWhitelist } =
     useConnectorWhitelist(connector.id, cfgOpen);
 
+  // 与 GitHubConnectorPanel 共用同一 TanStack Query 缓存键，避免重复探测并同步顶部状态徽章
+  const githubStatusQuery = useQuery<GitHubConnectorStatusView>({
+    queryKey: ['connectors', connector.id, 'github', 'status'],
+    queryFn: ({ signal }) => {
+      if (!shell) {
+        throw new Error('Shell unavailable');
+      }
+      return shell.api.getGitHubConnectorStatus(connector.id, signal);
+    },
+    enabled: Boolean(shell) && connector.kind === 'github',
+    staleTime: 30_000,
+  });
+
   useEffect(() => {
     setAppIdDraft(connector.app_id ?? '');
   }, [connector.app_id]);
 
-  const isConnected = connector.connection_state === 'connected';
-  const isError = connector.connection_state === 'error';
+  const githubAuthReady =
+    connector.kind === 'github' &&
+    Boolean(githubStatusQuery.data?.ok) &&
+    !githubStatusQuery.data?.error &&
+    (githubStatusQuery.data?.auth_mode === 'gh_cli' ||
+      Boolean(githubStatusQuery.data?.active_user));
+  const isAdapterRunning = connector.connection_state === 'connected';
+  const isConnected =
+    isAdapterRunning ||
+    (connector.connection_state !== 'connecting' && githubAuthReady);
+  const isError = connector.connection_state === 'error' && !githubAuthReady;
   const allowedBotIds = connector.allowed_bot_ids;
   const defaultBotObj = bots.find((b) => b.id === connector.default_bot_id);
   const defaultBotName = defaultBotObj?.name ?? connector.default_bot_id ?? '—';
@@ -232,8 +261,12 @@ export function ConnectorCard({
       <div className="flex flex-wrap items-center gap-2.5 px-4 py-3.5 sm:flex-nowrap">
         <span
           aria-hidden="true"
+          data-testid="connector-mark-badge"
           className={cn(
-            'flex size-9 shrink-0 items-center justify-center rounded-lg text-xs font-semibold',
+            'inline-flex h-9 min-w-9 shrink-0 items-center justify-center rounded-lg text-xs font-semibold whitespace-nowrap',
+            connector.mark && connector.mark.trim().length > 2
+              ? 'px-2.5'
+              : 'w-9',
             badgeTone,
           )}
         >
@@ -253,8 +286,9 @@ export function ConnectorCard({
         </div>
 
         <span
+          data-testid="connector-status-badge"
           className={cn(
-            'inline-flex shrink-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-2xs font-medium',
+            'inline-flex shrink-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-2xs font-medium whitespace-nowrap',
             isConnected
               ? 'bg-diff-add-bg text-diff-add-fg'
               : isError
@@ -304,15 +338,15 @@ export function ConnectorCard({
             variant="ghost"
             size="xs"
             onClick={() => {
-              onLifecycle(isConnected ? 'stop' : 'start');
+              onLifecycle(isAdapterRunning ? 'stop' : 'start');
             }}
             aria-label={
-              isConnected
+              isAdapterRunning
                 ? pick({ zh: '断开连接器', en: 'Disconnect' })
                 : pick({ zh: '启动连接器', en: 'Connect' })
             }
             title={
-              isConnected
+              isAdapterRunning
                 ? pick({ zh: '断开连接器', en: 'Disconnect' })
                 : pick({ zh: '启动连接器', en: 'Connect' })
             }

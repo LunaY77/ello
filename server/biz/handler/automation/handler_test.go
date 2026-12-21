@@ -793,3 +793,99 @@ func TestInternalBrowserThreeTierPermissionsAndInlineApproval(t *testing.T) {
 		t.Fatalf("expected inline-approved external goto to execute and return ok, got code=%d body=%s", wExt.Code, wExt.Body.String())
 	}
 }
+
+func TestPublicHostBrowserActionAndBatchAllowWithoutBotID(t *testing.T) {
+	ctx := t.Context()
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+
+	dbPair, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
+	if err != nil {
+		t.Fatalf("dal.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = dbPair.Close() })
+
+	inboxSvc, err := inbox.NewService(dbPair, nil)
+	if err != nil {
+		t.Fatalf("inbox.NewService: %v", err)
+	}
+	runner := &stubRunner{
+		fn: func(argv []string, _ []byte) (browser.SubprocessResult, error) {
+			for _, arg := range argv {
+				if arg == "snapshot" {
+					return browser.SubprocessResult{
+						ExitCode: 0,
+						Stdout:   `{"ok":true,"url":"http://127.0.0.1:4100/canvas","title":"Canvas Host","snapshot":"page \"Canvas Host\""}`,
+					}, nil
+				}
+			}
+			return browser.SubprocessResult{
+				ExitCode: 0,
+				Stdout:   `{"ok":true,"output":"host-ok","url":"http://127.0.0.1:4100/canvas","title":"Canvas Host"}`,
+			}, nil
+		},
+	}
+	redactor := eventbus.NewSecretRedactor()
+	driver := browser.NewHeadlessDriver("agent-browser", runner, redactor)
+	pool := browser.NewHeadlessBrowserPool(tmp, driver, browser.HeadlessBrowserPoolConfig{MaxProfiles: 2, IdleTTL: time.Minute}, nil)
+	browserSvc, err := browser.NewBrowserService(browser.ServiceConfig{
+		DB:           dbPair,
+		Driver:       driver,
+		HeadlessPool: pool,
+		Permissions:  permission.NewEngine(nil, nil),
+		Inbox:        inboxSvc,
+		Redactor:     redactor,
+	})
+	if err != nil {
+		t.Fatalf("NewBrowserService: %v", err)
+	}
+	if err := browserSvc.EnsureDefaultProfile(ctx); err != nil {
+		t.Fatalf("EnsureDefaultProfile: %v", err)
+	}
+
+	opt := config.NewOptions(nil)
+	opt.CustomBinder = pack.NewStrictBinder()
+	engine := route.NewEngine(opt)
+	handler := NewHandler(Config{Browser: browserSvc})
+	autorouter.Register(engine, handler)
+
+	// Open tab via public host API (no bot_id, no bots seeded in DB at all).
+	wCreate := doReq(engine, http.MethodPost, "/v1/browser/tabs", `{"profile_id":"default","url":"http://127.0.0.1:4100/init"}`)
+	if wCreate.Code != http.StatusCreated {
+		t.Fatalf("POST /v1/browser/tabs expected 201, got %d body=%s", wCreate.Code, wCreate.Body.String())
+	}
+	var tab browser.TabView
+	if err := json.Unmarshal(wCreate.Body.Bytes(), &tab); err != nil || tab.BrowserTabID == "" {
+		t.Fatalf("decode created tab: %v body=%s", err, wCreate.Body.String())
+	}
+
+	// Public host POST /v1/browser/tabs/:id/action (goto + snapshot) without bot_id must succeed with 200
+	// and never fail with 404 Bot "bot_system" was not found.
+	wGoto := doReq(engine, http.MethodPost, "/v1/browser/tabs/"+tab.BrowserTabID+"/action",
+		`{"action":"goto","url":"http://127.0.0.1:4100/canvas"}`)
+	if wGoto.Code != http.StatusOK || !bytes.Contains(wGoto.Body.Bytes(), []byte(`"ok":true`)) {
+		t.Fatalf("public host POST /action (goto) expected 200 ok, got %d body=%s", wGoto.Code, wGoto.Body.String())
+	}
+	wSnap := doReq(engine, http.MethodPost, "/v1/browser/tabs/"+tab.BrowserTabID+"/action",
+		`{"action":"snapshot"}`)
+	if wSnap.Code != http.StatusOK || !bytes.Contains(wSnap.Body.Bytes(), []byte(`"ok":true`)) {
+		t.Fatalf("public host POST /action (snapshot) expected 200 ok, got %d body=%s", wSnap.Code, wSnap.Body.String())
+	}
+
+	// Public host POST /v1/browser/tabs/:id/batch without bot_id must also succeed with 200.
+	wBatch := doReq(engine, http.MethodPost, "/v1/browser/tabs/"+tab.BrowserTabID+"/batch",
+		`{"steps":[{"action":"goto","url":"http://127.0.0.1:4100/canvas"},{"action":"click","selector":"#run"}]}`)
+	if wBatch.Code != http.StatusOK || !bytes.Contains(wBatch.Body.Bytes(), []byte(`"completed_steps":2`)) {
+		t.Fatalf("public host POST /batch expected 200 completed_steps=2, got %d body=%s", wBatch.Code, wBatch.Body.String())
+	}
+
+	// Host control-plane calls must never create human-facing approval inbox cards.
+	page, err := inboxSvc.ListItems(ctx, inbox.ListOptions{Limit: 20})
+	if err != nil {
+		t.Fatalf("ListItems: %v", err)
+	}
+	if len(page.Items) != 0 {
+		t.Fatalf("expected 0 inbox items for host control-plane calls, got %d", len(page.Items))
+	}
+}

@@ -30,13 +30,27 @@ import (
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
-// executeAction serializes one browser action under execMu, enforces optional
-// expect_url checks, and dispatches to the action-specific CDP handler.
+// executeAction serializes one browser action under execMu without initial tab
+// URL synchronization.
 func (s *cdpSession) executeAction(
 	ctx context.Context,
 	req ActionRequest,
 	resolvedSecret string,
 	hasSecret bool,
+) (DriverOutput, error) {
+	return s.executeActionWithInitialNav(ctx, req, resolvedSecret, hasSecret, headlessInitialNav{})
+}
+
+// executeActionWithInitialNav serializes one browser action under execMu,
+// triggers automatic initial navigation when a tab opened with a non-blank URL
+// attaches to a headless session (or still sits on about:blank), enforces
+// optional expect_url checks, and dispatches to the action-specific CDP handler.
+func (s *cdpSession) executeActionWithInitialNav(
+	ctx context.Context,
+	req ActionRequest,
+	resolvedSecret string,
+	hasSecret bool,
+	initNav headlessInitialNav,
 ) (DriverOutput, error) {
 	s.execMu.Lock()
 	defer s.execMu.Unlock()
@@ -61,6 +75,42 @@ func (s *cdpSession) executeAction(
 		prevURL, prevTitle = s.cachedPageMeta()
 	} else {
 		prevURL, prevTitle = s.currentPageMeta(runCtx)
+	}
+
+	// When a tab was opened with a non-blank URL via OpenTab/CreateTab and the
+	// first headless action is not goto/dialog, navigate and wait for load first
+	// so screenshot/snapshot/eval/DOM actions never silently operate on about:blank.
+	if req.Action != ActionGoto &&
+		req.Action != ActionDialog &&
+		!s.isDialogOpen() &&
+		!isBlankPageURL(initNav.url) &&
+		(initNav.force || isBlankPageURL(prevURL)) {
+		navURL := strings.TrimSpace(initNav.url)
+		navOut, navErr := s.execGoto(
+			runCtx,
+			ActionRequest{
+				Action:    ActionGoto,
+				URL:       &navURL,
+				TimeoutMS: req.EffectiveTimeoutMS(),
+			},
+			prevURL,
+			prevTitle,
+			s.resetActionEvents(),
+			extraSecrets,
+		)
+		if navErr != nil {
+			return DriverOutput{}, navErr
+		}
+		if !navOut.OK || s.isDialogOpen() {
+			return navOut, nil
+		}
+		prevURL = ports.FirstNonEmpty(navOut.URL, navURL)
+		prevTitle = navOut.Title
+		if prevTitle == "" {
+			curURL, curTitle := s.currentPageMeta(runCtx)
+			prevURL = ports.FirstNonEmpty(curURL, prevURL)
+			prevTitle = curTitle
+		}
 	}
 
 	if req.ExpectURL != nil && strings.TrimSpace(*req.ExpectURL) != "" && prevURL != strings.TrimSpace(*req.ExpectURL) {

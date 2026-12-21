@@ -490,4 +490,93 @@ describe('ItemDetailView unified Needs you & timeline interactions', () => {
       '/s/sess_swarm_worker_343',
     );
   });
+
+  it('resolves bare-filename and relative image attachments in published comments to authenticated 56x56 thumbnails with lightbox preview', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const item = makeDetailWorkItem({
+      id: 'witem_att_366',
+      status: 'in_progress',
+      pending_inbox_count: 0,
+      pending_inbox_ids: [],
+    });
+    const tinyPngB64 =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2XcAAAAASUVORK5CYII=';
+    backend.workItemAttachments[item.id] = [
+      {
+        item_id: item.id,
+        filename: 'b8b7a5e9-uat-thumb.png',
+        uri: `/v1/items/${item.id}/attachments/b8b7a5e9-uat-thumb.png`,
+        content_type: 'image/png',
+        size_bytes: 68,
+        data_base64: tinyPngB64,
+      },
+      {
+        item_id: item.id,
+        filename: 'full-path-shot.png',
+        uri: `/v1/items/${item.id}/attachments/full-path-shot.png`,
+        content_type: 'image/png',
+        size_bytes: 68,
+        data_base64: tinyPngB64,
+      },
+    ];
+    const commentWithAttachments: WorkItemCommentView = {
+      id: 'wicmt_att_366',
+      item_id: item.id,
+      author_kind: 'user',
+      author_bot_id: null,
+      body: '已上传验收截图',
+      attachments: [
+        'b8b7a5e9-uat-thumb.png',
+        `/v1/items/${item.id}/attachments/full-path-shot.png`,
+        '../escape.png',
+        'javascript:alert(1)',
+      ],
+      created_at: '2026-12-20T09:00:00.000Z',
+    };
+    backend.setWorkItems([item], {
+      comments: { [item.id]: [commentWithAttachments] },
+    });
+
+    renderWithProviders(
+      <ItemDetailView
+        item={item}
+        canStepPrev={false}
+        canStepNext={false}
+        onBack={vi.fn()}
+        onStepPrev={vi.fn()}
+        onStepNext={vi.fn()}
+      />,
+      { shell: createTestShell(backend) },
+    );
+
+    const bareThumbBtn = await screen.findByTestId(
+      'comment-attachment-image-b8b7a5e9-uat-thumb.png',
+    );
+    const fullThumbBtn = await screen.findByTestId(
+      'comment-attachment-image-full-path-shot.png',
+    );
+    expect(bareThumbBtn.className).toContain('size-14');
+    expect(fullThumbBtn.className).toContain('size-14');
+    expect(
+      within(bareThumbBtn).getByRole('img', { name: 'b8b7a5e9-uat-thumb.png' }),
+    ).toHaveAttribute('src', `data:image/png;base64,${tinyPngB64}`);
+
+    // Unsafe traversal and script schemes are rejected fail-closed.
+    expect(
+      screen.queryByTestId('comment-attachment-image-escape.png'),
+    ).toBeNull();
+    expect(
+      screen.queryByTestId('comment-attachment-file-escape.png'),
+    ).toBeNull();
+
+    // Clicking the 56x56 thumbnail opens ImageLightboxModal preview.
+    await user.click(bareThumbBtn);
+    const lightboxDialog = await screen.findByRole('dialog');
+    expect(
+      within(lightboxDialog).getByRole('img', {
+        name: 'b8b7a5e9-uat-thumb.png',
+      }),
+    ).toBeInTheDocument();
+  });
 });

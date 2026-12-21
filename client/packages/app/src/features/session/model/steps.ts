@@ -439,10 +439,11 @@ function parseSessionActivityStep(
         : null;
 
   const summary =
-    str('summary') ??
-    (typeof rawText === 'string' && rawText.trim() !== subjectLabel
-      ? rawText.trim()
-      : '');
+    typeof meta.summary === 'string'
+      ? meta.summary.trim()
+      : typeof rawText === 'string' && rawText.trim() !== subjectLabel
+        ? rawText.trim()
+        : '';
   const detailBody =
     str('detail_body') ??
     str('body') ??

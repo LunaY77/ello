@@ -630,13 +630,108 @@ export function parseWorkItemAttachmentUri(
   );
   if (!match?.[1] || !match[2]) return null;
   try {
-    return {
-      itemId: decodeURIComponent(match[1]),
-      filename: decodeURIComponent(match[2]),
-    };
+    const itemId = decodeURIComponent(match[1]);
+    const filename = decodeURIComponent(match[2]);
+    if (
+      !isSafeAttachmentSegment(itemId) ||
+      !isSafeAttachmentSegment(filename)
+    ) {
+      return null;
+    }
+    return { itemId, filename };
   } catch {
     return null;
   }
+}
+
+function isSafeAttachmentSegment(seg: string): boolean {
+  const trimmed = seg.trim();
+  if (!trimmed || trimmed === '.' || trimmed === '..') return false;
+  if (
+    trimmed.includes('/') ||
+    trimmed.includes('\\') ||
+    trimmed.includes('..') ||
+    trimmed.includes('?') ||
+    trimmed.includes('#')
+  ) {
+    return false;
+  }
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const code = trimmed.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return false;
+  }
+  return true;
+}
+
+export interface NormalizedWorkItemAttachmentRef {
+  itemId: string;
+  filename: string;
+  /** 规范相对 API 路径：`/v1/items/{itemId}/attachments/{filename}`。 */
+  uri: string;
+}
+
+/**
+ * 将工作项评论中落库的附件引用统一解析为规范 `{ itemId, filename, uri }`：
+ * - 兼容规范路径 `/v1/items/{id}/attachments/{name}`（含可选查询串）；
+ * - 兼容裸文件名（如 `b8b7a5e9-uat-thumb.png`）与相对 `attachments/{name}`（回退绑定当前 `fallbackItemId`）；
+ * - 兼容同服务端完整 HTTP(S) 附件 URL；
+ * - 拒绝路径穿越（`..` / 反斜杠）及非安全 scheme，防止跨项越权。
+ */
+export function normalizeWorkItemAttachmentRef(
+  raw: string,
+  fallbackItemId?: string | null,
+): NormalizedWorkItemAttachmentRef | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  let candidatePath = trimmed;
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      candidatePath = new URL(trimmed).pathname;
+    } catch {
+      return null;
+    }
+  } else if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) {
+    // Reject non-HTTP schemes such as javascript:, data:, file:, vbscript:.
+    return null;
+  } else {
+    const qIdx = candidatePath.search(/[?#]/);
+    if (qIdx >= 0) {
+      candidatePath = candidatePath.slice(0, qIdx);
+    }
+  }
+
+  const normalizedSlash = candidatePath.startsWith('v1/items/')
+    ? `/${candidatePath}`
+    : candidatePath;
+  const parsed = parseWorkItemAttachmentUri(normalizedSlash);
+  if (parsed) {
+    return {
+      itemId: parsed.itemId,
+      filename: parsed.filename,
+      uri: `/v1/items/${encodeURIComponent(parsed.itemId)}/attachments/${encodeURIComponent(parsed.filename)}`,
+    };
+  }
+
+  const itemId =
+    typeof fallbackItemId === 'string' ? fallbackItemId.trim() : '';
+  if (!isSafeAttachmentSegment(itemId)) return null;
+
+  const bareName = candidatePath.replace(/^\/?attachments\//, '');
+  let decodedName: string;
+  try {
+    decodedName = decodeURIComponent(bareName);
+  } catch {
+    return null;
+  }
+  if (!isSafeAttachmentSegment(decodedName)) return null;
+
+  return {
+    itemId,
+    filename: decodedName,
+    uri: `/v1/items/${encodeURIComponent(itemId)}/attachments/${encodeURIComponent(decodedName)}`,
+  };
 }
 
 export type SwarmEntryStatus =
