@@ -4,6 +4,7 @@ import type {
   ElectronBeforeRequestDetails,
   ElectronBrowserWindow,
   ElectronDebugger,
+  ElectronDownloadItem,
   ElectronIpcMain,
   ElectronPowerSaveBlocker,
   ElectronRectangle,
@@ -119,12 +120,22 @@ export interface MockWebContents extends ElectronWebContents {
   readonly sentMessages: { channel: string; args: unknown[] }[];
   readonly executedScripts: string[];
   readonly captureCalls: (ElectronRectangle | undefined)[];
+  readonly loadUrlCalls: string[];
   readonly reloadCount: number;
   readonly stopCount: number;
+  readonly closeCount: number;
+  readonly destroyCount: number;
+  readonly historyClearCount: number;
+  readonly internalListenerIntact: boolean;
+  readonly zoomFactorHistory: number[];
+  readonly visualZoomLimits: { min: number; max: number } | null;
   userAgent: string;
   setTitle(nextTitle: string): void;
+  setLoadingState(state: { loading?: boolean; mainFrame?: boolean }): void;
   pushHistoryUrl(nextUrl: string): void;
   emit(event: string, ...args: unknown[]): void;
+  simulateCrash(reason?: string): void;
+  listenerCount(event?: string): number;
   triggerWindowOpen(url: string): { action: 'allow' | 'deny' } | null;
   setLoadUrlHandler(handler: ((url: string) => Promise<void>) | null): void;
 }
@@ -143,16 +154,28 @@ export function createMockWebContents(): MockWebContents {
     'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) ello/0.1.0 Chrome/136.0.0.0 Electron/40.10.6 Safari/537.36';
   let devToolsOpen = false;
   let destroyed = false;
+  let crashed = false;
   let loading = false;
+  let loadingMainFrame = false;
   let reloadCount = 0;
   let stopCount = 0;
+  let closeCount = 0;
+  let destroyCount = 0;
+  let historyClearCount = 0;
+  let zoomFactor = 1;
+  const zoomFactorHistory: number[] = [];
+  let visualZoomLimits: { min: number; max: number } | null = null;
   let windowOpenHandler:
     ((details: { url: string }) => { action: 'allow' | 'deny' }) | null = null;
   let customLoadUrlHandler: ((url: string) => Promise<void>) | null = null;
   const sentMessages: { channel: string; args: unknown[] }[] = [];
   const executedScripts: string[] = [];
   const captureCalls: (ElectronRectangle | undefined)[] = [];
+  const loadUrlCalls: string[] = [];
   const listeners = new Map<string, Set<(...args: unknown[]) => void>>();
+  // 模拟真实 Electron 40 内置 `-console-message` 桥接监听：若误调无参 removeAllListeners() 将被清除
+  const internalConsoleBridge = () => undefined;
+  listeners.set('-console-message', new Set([internalConsoleBridge]));
 
   const goBack = () => {
     if (historyIndex > 0) historyIndex -= 1;
@@ -170,11 +193,30 @@ export function createMockWebContents(): MockWebContents {
     sentMessages,
     executedScripts,
     captureCalls,
+    loadUrlCalls,
     get reloadCount() {
       return reloadCount;
     },
     get stopCount() {
       return stopCount;
+    },
+    get closeCount() {
+      return closeCount;
+    },
+    get destroyCount() {
+      return destroyCount;
+    },
+    get historyClearCount() {
+      return historyClearCount;
+    },
+    get internalListenerIntact() {
+      return Boolean(
+        listeners.get('-console-message')?.has(internalConsoleBridge),
+      );
+    },
+    zoomFactorHistory,
+    get visualZoomLimits() {
+      return visualZoomLimits;
     },
     get userAgent() {
       return userAgent;
@@ -188,8 +230,22 @@ export function createMockWebContents(): MockWebContents {
         historyIndex >= 0 && historyIndex < history.length - 1,
       goBack,
       goForward,
+      clear: () => {
+        // 真实 Electron `navigationHistory.clear()` 仅清除其余历史条目并保留当前页
+        historyClearCount += 1;
+        const current = historyIndex >= 0 ? history[historyIndex] : undefined;
+        if (current !== undefined) {
+          history.length = 0;
+          history.push(current);
+          historyIndex = 0;
+        } else {
+          history.length = 0;
+          historyIndex = -1;
+        }
+      },
     },
     loadURL: async (url: string) => {
+      loadUrlCalls.push(url);
       if (customLoadUrlHandler) {
         await customLoadUrlHandler(url);
         return;
@@ -204,6 +260,7 @@ export function createMockWebContents(): MockWebContents {
     stop: () => {
       stopCount += 1;
       loading = false;
+      loadingMainFrame = false;
     },
     getURL: () => (historyIndex >= 0 ? (history[historyIndex] ?? '') : ''),
     getTitle: () => title,
@@ -211,7 +268,17 @@ export function createMockWebContents(): MockWebContents {
     setUserAgent: (nextUa: string) => {
       userAgent = nextUa;
     },
+    getZoomFactor: () => zoomFactor,
+    setZoomFactor: (nextFactor: number) => {
+      zoomFactor = nextFactor;
+      zoomFactorHistory.push(nextFactor);
+    },
+    setVisualZoomLevelLimits: (minimumLevel: number, maximumLevel: number) => {
+      visualZoomLimits = { min: minimumLevel, max: maximumLevel };
+      return Promise.resolve();
+    },
     isLoading: () => loading,
+    isLoadingMainFrame: () => loadingMainFrame,
     canGoBack: () => historyIndex > 0,
     canGoForward: () => historyIndex >= 0 && historyIndex < history.length - 1,
     goBack,
@@ -224,7 +291,12 @@ export function createMockWebContents(): MockWebContents {
     },
     isDevToolsOpened: () => devToolsOpen,
     isDestroyed: () => destroyed,
+    isCrashed: () => crashed,
+    close: () => {
+      closeCount += 1;
+    },
     destroy: () => {
+      destroyCount += 1;
       destroyed = true;
     },
     setWindowOpenHandler: (handler) => {
@@ -255,8 +327,33 @@ export function createMockWebContents(): MockWebContents {
     removeListener: (event: string, listener: (...args: unknown[]) => void) => {
       listeners.get(event)?.delete(listener);
     },
+    removeAllListeners: (event?: string) => {
+      if (event) {
+        listeners.delete(event);
+      } else {
+        listeners.clear();
+      }
+    },
+    listenerCount: (event?: string) => {
+      if (event) {
+        return listeners.get(event)?.size ?? 0;
+      }
+      let total = 0;
+      for (const set of listeners.values()) {
+        total += set.size;
+      }
+      return total;
+    },
     setTitle: (nextTitle: string) => {
       title = nextTitle;
+    },
+    setLoadingState: (state: { loading?: boolean; mainFrame?: boolean }) => {
+      if (state.loading !== undefined) {
+        loading = state.loading;
+      }
+      if (state.mainFrame !== undefined) {
+        loadingMainFrame = state.mainFrame;
+      }
     },
     pushHistoryUrl: (nextUrl: string) => {
       history.splice(historyIndex + 1);
@@ -264,10 +361,38 @@ export function createMockWebContents(): MockWebContents {
       historyIndex = history.length - 1;
     },
     emit: (event: string, ...args: unknown[]) => {
-      if (event === 'did-start-loading') loading = true;
-      if (event === 'did-stop-loading') loading = false;
-      for (const listener of listeners.get(event) ?? []) {
+      if (event === 'did-start-loading') {
+        loading = true;
+        loadingMainFrame = true;
+      }
+      if (event === 'did-finish-load') {
+        loadingMainFrame = false;
+      }
+      if (event === 'did-stop-loading') {
+        loading = false;
+        loadingMainFrame = false;
+      }
+      if (
+        event === 'did-fail-load' &&
+        args[4] !== false &&
+        args[1] !== -3 &&
+        args[2] !== 'ERR_ABORTED'
+      ) {
+        loading = false;
+        loadingMainFrame = false;
+      }
+      for (const listener of [...(listeners.get(event) ?? [])]) {
         listener(...args);
+      }
+    },
+    simulateCrash: (reason = 'crashed') => {
+      crashed = true;
+      loading = false;
+      loadingMainFrame = false;
+      for (const listener of [
+        ...(listeners.get('render-process-gone') ?? []),
+      ]) {
+        listener({}, { reason, exitCode: 2 });
       }
     },
     triggerWindowOpen: (url: string) => {
@@ -300,13 +425,25 @@ export interface MockElectronRuntimeHandle {
   }[];
   trayCreatedCount: number;
   trayDestroyedCount: number;
+  applicationMenuConfiguredCount: number;
   powerBlockerState: {
     activeIds: Set<number>;
     nextId: number;
   };
   quitCalls: number;
+  appFocusCalls: number;
+  badgeCount: number;
+  dockBadgeText: string;
+  dockShowCalls: number;
+  trayTooltip: string;
   mainWindowVisible: boolean;
   mainWindowFocusCount: number;
+  mainWindowBackgroundColor: string;
+  mainWindowTitle: string;
+  nativeThemeState: {
+    themeSource: 'system' | 'light' | 'dark';
+    shouldUseDarkColors: boolean;
+  };
   beforeRequestListeners: Map<
     string,
     (
@@ -319,11 +456,17 @@ export interface MockElectronRuntimeHandle {
   triggerMainWindowClose(): { prevented: boolean };
   triggerSecondInstance(): void;
   triggerActivate(): void;
+  triggerWillDownload(
+    partition: string,
+    item: ElectronDownloadItem,
+    webContents: ElectronWebContents,
+  ): void;
   getMainWebContents(): MockWebContents | null;
 }
 
 export function createMockElectronRuntime(options?: {
   userDataDir?: string;
+  systemDark?: boolean;
 }): MockElectronRuntimeHandle {
   const ipcHandlers = new Map<
     string,
@@ -347,15 +490,35 @@ export function createMockElectronRuntime(options?: {
   }[] = [];
   let trayCreatedCount = 0;
   let trayDestroyedCount = 0;
+  let applicationMenuConfiguredCount = 0;
   let singleInstanceLockResult = true;
   const powerBlockerState = {
     activeIds: new Set<number>(),
     nextId: 1,
   };
   let quitCalls = 0;
+  let appFocusCalls = 0;
+  let badgeCount = 0;
+  let dockBadgeText = '';
+  let dockShowCalls = 0;
+  let trayTooltip = 'Ello';
   let mainWebContents: MockWebContents | null = null;
   let mainWindowVisible = true;
   let mainWindowFocusCount = 0;
+  let mainWindowBackgroundColor = '#0a0a0b';
+  let mainWindowTitle = 'Ello';
+  const systemDark = options?.systemDark ?? true;
+  const nativeThemeState: {
+    themeSource: 'system' | 'light' | 'dark';
+    shouldUseDarkColors: boolean;
+  } = {
+    themeSource: 'system',
+    get shouldUseDarkColors() {
+      if (this.themeSource === 'dark') return true;
+      if (this.themeSource === 'light') return false;
+      return systemDark;
+    },
+  };
   let mainWindowListeners = new Map<
     string,
     Set<(...args: unknown[]) => void>
@@ -385,6 +548,22 @@ export function createMockElectronRuntime(options?: {
     whenReady: () => Promise.resolve(),
     quit: () => {
       quitCalls += 1;
+    },
+    focus: () => {
+      appFocusCalls += 1;
+    },
+    setBadgeCount: (count = 0) => {
+      badgeCount = count;
+      return true;
+    },
+    dock: {
+      setBadge: (text: string) => {
+        dockBadgeText = text;
+      },
+      getBadge: () => dockBadgeText,
+      show: () => {
+        dockShowCalls += 1;
+      },
     },
     requestSingleInstanceLock: () => singleInstanceLockResult,
     getPath: (name) =>
@@ -466,6 +645,14 @@ export function createMockElectronRuntime(options?: {
       callback: (response: { cancel?: boolean }) => void,
     ) => void
   >();
+  const willDownloadListeners = new Map<
+    string,
+    (
+      event: unknown,
+      item: ElectronDownloadItem,
+      webContents: ElectronWebContents,
+    ) => void
+  >();
 
   const runtime: ElectronRuntime = {
     app,
@@ -473,6 +660,7 @@ export function createMockElectronRuntime(options?: {
     powerSaveBlocker,
     shell,
     safeStorage,
+    nativeTheme: nativeThemeState,
     session: {
       fromPartition: (partition) => {
         createdPartitions.push(partition);
@@ -487,20 +675,31 @@ export function createMockElectronRuntime(options?: {
               }
             },
           },
+          on: (_event, listener) => {
+            willDownloadListeners.set(partition, listener);
+          },
         };
       },
     },
-    createBrowserWindow: () => {
+    createBrowserWindow: (winOpts) => {
       const wc = createMockWebContents();
       mainWebContents = wc;
       mainWindowVisible = true;
+      mainWindowBackgroundColor = winOpts.backgroundColor ?? '#0a0a0b';
+      mainWindowTitle = 'Ello';
       let destroyed = false;
       mainWindowListeners = new Map<
         string,
         Set<(...args: unknown[]) => void>
       >();
       const win: ElectronBrowserWindow = {
-        webContents: wc,
+        // 对齐真实 Electron 40：BrowserWindow 销毁后访问 `win.webContents` getter 立即抛出 TypeError。
+        get webContents() {
+          if (destroyed) {
+            throw new TypeError('Object has been destroyed');
+          }
+          return wc;
+        },
         contentView: {
           addChildView: (view) => {
             childViews.add(view);
@@ -515,6 +714,13 @@ export function createMockElectronRuntime(options?: {
         loadFile: async (filePath) => {
           await wc.loadURL(`file://${filePath}`);
         },
+        setBackgroundColor: (bg) => {
+          mainWindowBackgroundColor = bg;
+        },
+        setTitle: (nextTitle) => {
+          mainWindowTitle = nextTitle;
+        },
+        getTitle: () => mainWindowTitle,
         show: () => {
           mainWindowVisible = true;
         },
@@ -549,7 +755,10 @@ export function createMockElectronRuntime(options?: {
       let bounds: ElectronRectangle = { x: 0, y: 0, width: 0, height: 0 };
       let visible = true;
       const view: ElectronWebContentsView = {
-        webContents: wc,
+        // 真实 Electron 40 销毁 WebContentsView 后读取 `view.webContents` 返回 `undefined`
+        get webContents() {
+          return (wc.isDestroyed() ? undefined : wc) as ElectronWebContents;
+        },
         setBounds: (nextBounds) => {
           bounds = { ...nextBounds };
         },
@@ -569,10 +778,16 @@ export function createMockElectronRuntime(options?: {
     createTray: () => {
       trayCreatedCount += 1;
       return {
+        setToolTip: (tip: string) => {
+          trayTooltip = tip;
+        },
         destroy: () => {
           trayDestroyedCount += 1;
         },
       };
+    },
+    configureApplicationMenu: () => {
+      applicationMenuConfiguredCount += 1;
     },
     showNotification: ({ id, title, body, onClick }) => {
       shownNotifications.push({
@@ -602,9 +817,27 @@ export function createMockElectronRuntime(options?: {
     get trayDestroyedCount() {
       return trayDestroyedCount;
     },
+    get applicationMenuConfiguredCount() {
+      return applicationMenuConfiguredCount;
+    },
     powerBlockerState,
     get quitCalls() {
       return quitCalls;
+    },
+    get appFocusCalls() {
+      return appFocusCalls;
+    },
+    get badgeCount() {
+      return badgeCount;
+    },
+    get dockBadgeText() {
+      return dockBadgeText;
+    },
+    get dockShowCalls() {
+      return dockShowCalls;
+    },
+    get trayTooltip() {
+      return trayTooltip;
     },
     get mainWindowVisible() {
       return mainWindowVisible;
@@ -612,6 +845,13 @@ export function createMockElectronRuntime(options?: {
     get mainWindowFocusCount() {
       return mainWindowFocusCount;
     },
+    get mainWindowBackgroundColor() {
+      return mainWindowBackgroundColor;
+    },
+    get mainWindowTitle() {
+      return mainWindowTitle;
+    },
+    nativeThemeState,
     setSingleInstanceLockResult: (acquired: boolean) => {
       singleInstanceLockResult = acquired;
     },
@@ -648,6 +888,14 @@ export function createMockElectronRuntime(options?: {
       for (const listener of activateListeners) {
         listener();
       }
+    },
+    triggerWillDownload: (
+      partition: string,
+      item: ElectronDownloadItem,
+      webContents: ElectronWebContents,
+    ) => {
+      const listener = willDownloadListeners.get(partition);
+      listener?.({}, item, webContents);
     },
     getMainWebContents: () => mainWebContents,
   };

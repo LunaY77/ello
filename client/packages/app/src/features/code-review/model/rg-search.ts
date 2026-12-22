@@ -29,7 +29,7 @@ export function groupSearchMatches(
   const byFile = new Map<string, RgMatch[]>();
   for (const item of items) {
     const lineText = item.line_text ?? '';
-    const sub = item.submatches?.[0];
+    const sub = item.submatches[0];
     const matchStart = sub?.start ?? 0;
     const matchEnd = sub?.end ?? Math.min(lineText.length, matchStart);
     const match: RgMatch = {

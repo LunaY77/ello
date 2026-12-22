@@ -11,6 +11,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { CodeBrowserPanel } from './CodeBrowserPanel';
 import { CodeTreeDrawer } from './CodeTreeDrawer';
 
+import { Composer } from '@/features/session';
 import type { TreeNode } from '@/lib/api';
 import {
   getComposerDraftsActions,
@@ -32,6 +33,7 @@ function resetStores() {
   getWorkbenchActions().setCodeTreeOpen(false);
   getWorkbenchActions().setCodeFlash(null);
   getComposerDraftsActions().clearComposerChips('s-acl', false);
+  getComposerDraftsActions().clearComposerChips('new', false);
   getComposerDraftsActions().clearComposerChips('__new__', false);
 }
 
@@ -157,13 +159,12 @@ describe('CodeBrowserPanel', () => {
         (c) => c.body === '请确认这里的异常处理' && c.start_line === 20,
       ),
     ).toBe(true);
+    // Persisted DB comments render via CommentChipPopover; no duplicate client-side note chip
     expect(
-      getComposerDraftsState().composerChips['s-acl'] ?? [],
-    ).toContainEqual({
-      id: `note:${SAMPLE_FILE}#L20-22`,
-      type: 'note',
-      label: '__init__.py#L20-22',
-    });
+      (getComposerDraftsState().composerChips['s-acl'] ?? []).some(
+        (c) => c.type === 'note',
+      ),
+    ).toBe(false);
 
     // Delete the newly created comment
     const createdText = screen.getByText('请确认这里的异常处理');
@@ -304,6 +305,7 @@ describe('CodeBrowserPanel', () => {
                                 kind: 'file',
                                 has_children: false,
                                 ignored: false,
+                                children: [],
                               },
                             ],
                           },
@@ -425,5 +427,240 @@ describe('CodeBrowserPanel', () => {
       const chips = getComposerDraftsState().composerChips['s-acl'] ?? [];
       expect(chips.some((c) => c.id === `file:${SAMPLE_FILE}#L11`)).toBe(true);
     });
+  });
+
+  it('supports Contents (rg) search with Case Sensitive and Whole Word toggles and jumps to line on click', async () => {
+    const user = userEvent.setup();
+    renderWithProviders(
+      <CodeBrowserPanel
+        file={SAMPLE_FILE}
+        sessionId="s-acl"
+        worktreeId={SEED_WORKTREE_IDS.elloMain}
+      />,
+    );
+
+    await screen.findByRole('region', { name: '__init__.py' });
+
+    await user.click(screen.getByRole('button', { name: '全文搜索' }));
+    const drawer = await screen.findByRole('navigation', { name: '工作区' });
+    const searchInput = within(drawer).getByPlaceholderText(/rg 全文检索/);
+
+    await user.type(searchInput, 'permission');
+    expect(await within(drawer).findByText(/处匹配/)).toBeInTheDocument();
+
+    const caseBtn = within(drawer).getByRole('button', { name: '区分大小写' });
+    await user.click(caseBtn);
+    expect(caseBtn).toHaveAttribute('aria-pressed', 'true');
+
+    const wholeWordBtn = within(drawer).getByRole('button', {
+      name: '全词匹配',
+    });
+    await user.click(wholeWordBtn);
+    expect(wholeWordBtn).toHaveAttribute('aria-pressed', 'true');
+
+    await user.clear(searchInput);
+    await user.type(searchInput, 'PermissionMode');
+    await within(drawer).findByText(/StrEnum/);
+    const hitButtons = within(drawer)
+      .getAllByRole('button')
+      .filter((btn) => btn.textContent.includes('StrEnum'));
+    expect(hitButtons.length).toBeGreaterThan(0);
+    const firstHit = hitButtons[0];
+    if (!firstHit) throw new Error('missing search hit button');
+    await user.click(firstHit);
+
+    await waitFor(() => {
+      expect(getWorkbenchState().activeTab).toBe(
+        'file:python/ello/agents/permissions.py',
+      );
+    });
+  });
+
+  it('switches to Diff mode with Split/Unified toggle, Hunk stage/unstage/discard, and inline CodeCommentCard review', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    renderWithProviders(
+      <CodeBrowserPanel
+        file={SAMPLE_FILE}
+        sessionId="s-acl"
+        worktreeId={SEED_WORKTREE_IDS.elloMain}
+      />,
+      { shell: createTestShell(backend) },
+    );
+
+    const diffTab = await screen.findByTestId('code-browser-mode-diff');
+    await user.click(diffTab);
+
+    const diffViewer = await screen.findByTestId('code-browser-pierre-diff');
+    expect(diffViewer).toHaveAttribute('data-diff-style', 'unified');
+
+    // Toggle to Split view and back
+    await user.click(within(diffViewer).getByTestId('diff-mode-split'));
+    expect(diffViewer).toHaveAttribute('data-diff-style', 'split');
+    await user.click(within(diffViewer).getByTestId('diff-mode-unified'));
+    expect(diffViewer).toHaveAttribute('data-diff-style', 'unified');
+
+    // Select an addition line in Diff mode and add an inline CodeCommentCard
+    const addRow = diffViewer.querySelector<HTMLElement>(
+      'tr[data-diff-line="add"]',
+    );
+    if (!addRow) throw new Error('missing diff add row');
+    fireEvent.click(addRow);
+
+    await user.click(screen.getByRole('button', { name: '批注' }));
+    const editor = screen.getByPlaceholderText('写下批注…');
+    await user.type(editor, 'Diff 行内审阅意见');
+    await user.click(screen.getByRole('button', { name: '保存' }));
+
+    expect(await screen.findByText('Diff 行内审阅意见')).toBeInTheDocument();
+
+    // Select a deletion line in Diff mode, open inline comment editor on deletions side, and save
+    const delRow = diffViewer.querySelector<HTMLElement>(
+      'tr[data-diff-line="del"]',
+    );
+    if (!delRow) throw new Error('missing diff del row');
+    fireEvent.click(delRow);
+
+    await user.click(screen.getByRole('button', { name: '批注' }));
+    const delEditor = await screen.findByPlaceholderText('写下批注…');
+    expect(delEditor).toBeVisible();
+    await user.type(delEditor, '删除行批注回显验证');
+    await user.click(screen.getByRole('button', { name: '保存' }));
+
+    expect(await screen.findByText('删除行批注回显验证')).toBeInTheDocument();
+    expect(
+      backend.codeComments.some(
+        (c) => c.body === '删除行批注回显验证' && c.side === 'old',
+      ),
+    ).toBe(true);
+
+    // Hunk-level Stage -> Unstage -> Discard against FakeBackend
+    await user.click(
+      within(diffViewer).getByRole('button', { name: '暂存变更块 #1' }),
+    );
+    await waitFor(() => {
+      expect(
+        within(diffViewer).getByRole('button', { name: '取消暂存变更块 #1' }),
+      ).toBeInTheDocument();
+    });
+
+    await user.click(
+      within(diffViewer).getByRole('button', { name: '取消暂存变更块 #1' }),
+    );
+    await waitFor(() => {
+      expect(
+        within(diffViewer).getByRole('button', { name: '暂存变更块 #1' }),
+      ).toBeInTheDocument();
+    });
+
+    await user.click(
+      within(diffViewer).getByRole('button', { name: '丢弃变更块 #1' }),
+    );
+    await waitFor(() => {
+      expect(
+        within(diffViewer).getByTestId('diff-empty-placeholder'),
+      ).toBeInTheDocument();
+    });
+  });
+
+  it('stages draft code comments locally without calling POST /v1/code-comments until session creation and serializes multi-line selection quotes into structured start_line/end_line segments', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const onSubmit = vi.fn();
+
+    renderWithProviders(
+      <div>
+        <CodeBrowserPanel
+          file={SAMPLE_FILE}
+          sessionId={null}
+          worktreeId={SEED_WORKTREE_IDS.elloMain}
+        />
+        <Composer
+          sessionId={null}
+          defaultWorktreeId={SEED_WORKTREE_IDS.elloMain}
+          onSubmit={onSubmit}
+        />
+      </div>,
+      { shell: createTestShell(backend) },
+    );
+
+    // __new__ must never have pre-seeded @dev-lead mock chips
+    expect(getComposerDraftsState().composerChips['__new__'] ?? []).toEqual([]);
+
+    const region = await screen.findByRole('region', { name: '__init__.py' });
+    const line14 = await waitFor(() => {
+      const el = region.querySelector<HTMLElement>(
+        '.code-line[data-line="14"]',
+      );
+      if (!el) throw new Error('missing line 14');
+      return el;
+    });
+    const line16 = region.querySelector<HTMLElement>(
+      '.code-line[data-line="16"]',
+    );
+    if (!line16) throw new Error('missing line 16');
+
+    // 1. Add a code comment while sessionId is null -> staged locally (ZERO POST /v1/code-comments that would 422 on real backend!)
+    fireEvent.pointerDown(line14, { button: 0 });
+    fireEvent.pointerUp(window);
+    await user.click(screen.getByRole('button', { name: '批注' }));
+    const editor = screen.getByPlaceholderText('写下批注…');
+    await user.type(editor, '无会话草稿态代码批注');
+    await user.click(screen.getByRole('button', { name: '保存' }));
+
+    expect(
+      backend.requests.filter(
+        (req) => req.method === 'POST' && req.path === '/v1/code-comments',
+      ),
+    ).toHaveLength(0);
+    expect(screen.getByText('无会话草稿态代码批注')).toBeInTheDocument();
+
+    // 2. Also quote multi-line range L14-16 via Quote button
+    fireEvent.pointerDown(line14, { button: 0 });
+    fireEvent.pointerEnter(line16);
+    fireEvent.pointerUp(window);
+    await user.click(screen.getByRole('button', { name: '引用' }));
+
+    // 3. Send button is enabled even without editor text and emits structured start_line/end_line + draftCodeComments
+    const sendBtn = await waitFor(() => {
+      const btn = screen.getByRole('button', { name: '发送' });
+      expect(btn).toBeEnabled();
+      return btn;
+    });
+    await user.click(sendBtn);
+
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    const [submittedText, , submittedMeta] = onSubmit.mock.calls[0] as [
+      string,
+      unknown,
+      {
+        codeCommentIds?: string[];
+        draftCodeComments?: Array<{
+          file_path: string;
+          start_line: number;
+          end_line: number;
+          body: string;
+        }>;
+        apiSegments?: Array<Record<string, unknown>>;
+      },
+    ];
+    expect(submittedText).toContain(`@${SAMPLE_FILE}#L14-L16`);
+    expect(submittedMeta.codeCommentIds).toBeUndefined();
+    expect(submittedMeta.draftCodeComments).toEqual([
+      expect.objectContaining({
+        file_path: SAMPLE_FILE,
+        start_line: 14,
+        end_line: 14,
+        body: '无会话草稿态代码批注',
+      }),
+    ]);
+    expect(submittedMeta.apiSegments).toEqual([
+      {
+        type: 'file',
+        path: SAMPLE_FILE,
+        start_line: 14,
+        end_line: 16,
+      },
+    ]);
   });
 });

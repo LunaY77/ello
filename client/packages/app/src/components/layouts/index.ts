@@ -20,10 +20,11 @@ export {
 } from './shell-context';
 export {
   SpaceTabBar,
+  type BackgroundProcessItem,
   type NewSpaceTabAction,
+  type PendingCloseTerminalTarget,
   type SpaceBotMeta,
   type SpaceTabBarProps,
   type SpaceTabDragPayload,
 } from './SpaceTabBar';
-export { TabBar, type TabBarProps } from './TabBar';
 export { useMacTrafficLightInset } from './use-mac-traffic-lights';

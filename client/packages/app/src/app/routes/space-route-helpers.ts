@@ -13,6 +13,7 @@ const TOOL_TAB_KINDS: ReadonlySet<SpaceTabKind> = new Set([
   'terminal',
   'browser',
   'fork',
+  'context',
 ]);
 
 function hasBoundWorkspace(
@@ -66,8 +67,26 @@ export function resolveWorkspaceContextSessionId(params: {
   if (focused?.kind === 'session' && focused.sessionId) {
     return focused.sessionId;
   }
+  // 未物化的新建子会话草稿标签严格返回 null，绝不回退至 homeSessionId，避免分屏代码批注或工具动作错绑进 Home 会话。
+  if (focused?.kind === 'draft') {
+    return null;
+  }
 
   if (focused && TOOL_TAB_KINDS.has(focused.kind)) {
+    // 分屏对侧当前激活的是未物化草稿子会话时，工具标签必须与其保持草稿态隔离，不回退到已有 Home 或其他旧会话。
+    if (otherActive?.kind === 'draft') {
+      return null;
+    }
+    // 右分屏文件查看器标签（kind === 'file'）在分屏配对场景下始终跟随对侧当前激活的主对话上下文，
+    // 避免首次从 Home 打开文件后切到新建已物化侧聊时，点击代码分屏导致批注仍回落到旧的 focused.sessionId。
+    if (focused.kind === 'file') {
+      if (otherActive?.kind === 'session' && otherActive.sessionId) {
+        return otherActive.sessionId;
+      }
+      if (otherActive?.kind === 'home') {
+        return homeSessionId;
+      }
+    }
     if (focused.sessionId) {
       return focused.sessionId;
     }
@@ -86,6 +105,9 @@ export function resolveWorkspaceContextSessionId(params: {
       visited.add(cursorReturnId);
       const origin = tabById.get(cursorReturnId);
       if (!origin) break;
+      if (origin.kind === 'draft') {
+        return null;
+      }
       if (origin.kind === 'session' && origin.sessionId) {
         return origin.sessionId;
       }
@@ -142,6 +164,9 @@ export function resolveWorkspaceContextSessionId(params: {
     return homeSessionId;
   }
 
+  if (primaryActiveTab?.kind === 'draft') {
+    return null;
+  }
   if (primaryActiveTab?.kind === 'session' && primaryActiveTab.sessionId) {
     return primaryActiveTab.sessionId;
   }
@@ -258,6 +283,7 @@ export function resolveCompanionChatDraftKey(params: {
   pane: SpacePaneKey;
   primaryActiveTab: SpaceTab | null;
   secondaryActiveTab: SpaceTab | null;
+  allTabs?: readonly SpaceTab[];
   botId: string | null;
   homeSessionId: string | null;
   contextSessionId: string | null;
@@ -266,10 +292,12 @@ export function resolveCompanionChatDraftKey(params: {
     pane,
     primaryActiveTab,
     secondaryActiveTab,
+    allTabs = [],
     botId,
     homeSessionId,
     contextSessionId,
   } = params;
+  const selfTab = pane === 'secondary' ? secondaryActiveTab : primaryActiveTab;
   const partnerTab =
     pane === 'secondary' ? primaryActiveTab : secondaryActiveTab;
   const partnerKey = resolveChatTabDraftKey(partnerTab, botId, homeSessionId);
@@ -282,7 +310,49 @@ export function resolveCompanionChatDraftKey(params: {
   );
   if (primaryKey) return primaryKey;
 
+  // 单栏模式下从草稿子会话打开的工具标签（沿 returnTabId 回溯）保持绑定原草稿键。
+  if (selfTab?.returnTabId && allTabs.length > 0) {
+    const tabById = new Map(allTabs.map((t) => [t.id, t]));
+    let cursor: string | undefined = selfTab.returnTabId;
+    const visited = new Set<string>([selfTab.id]);
+    for (let hop = 0; hop < 4 && cursor; hop += 1) {
+      if (visited.has(cursor)) break;
+      visited.add(cursor);
+      const origin = tabById.get(cursor);
+      if (!origin) break;
+      const originKey = resolveChatTabDraftKey(origin, botId, homeSessionId);
+      if (originKey) return originKey;
+      cursor = origin.returnTabId;
+    }
+  }
+
   if (contextSessionId) return draftKey(contextSessionId);
   if (homeSessionId) return draftKey(homeSessionId);
   return botId ? `new:bot:${botId}` : draftKey(null);
+}
+
+/**
+ * 解析单个标签页应绑定的上下文会话 ID。
+ * - 草稿标签（`draft`）以及与草稿子会话配对的工具分屏标签（`file`/`browser`，`companionDraftKey` 以 `draft:` 开头）
+ *   严格返回 `null`，避免草稿态批注或工具动作污染 `Home` 会话；
+ * - 文件查看器标签（`file`）始终跟随当前工作区激活主对话上下文 `contextSessionId`，
+ *   不优先取首次打开文件时固化在 `tab.sessionId` 上的旧会话 ID（避免从 `Home` 开文件后切到已物化侧聊时批注仍发回 `Home`）；
+ * - 其余工具标签优先保留自身 `tab.sessionId`，缺失时回退 `contextSessionId`。
+ */
+export function resolveTabContextSessionId(params: {
+  tab: Pick<SpaceTab, 'kind' | 'sessionId'>;
+  contextSessionId: string | null;
+  companionDraftKey: string;
+}): string | null {
+  const { tab, contextSessionId, companionDraftKey } = params;
+  const isCompanionDraftTool =
+    (tab.kind === 'file' || tab.kind === 'browser') &&
+    companionDraftKey.startsWith('draft:');
+  if (tab.kind === 'draft' || isCompanionDraftTool) {
+    return null;
+  }
+  if (tab.kind === 'file') {
+    return contextSessionId;
+  }
+  return tab.sessionId ?? contextSessionId;
 }

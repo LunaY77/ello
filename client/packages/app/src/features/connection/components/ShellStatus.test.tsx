@@ -144,7 +144,7 @@ describe('ShellStatus (C07 24px StatusBar)', () => {
     backend.agyQuota = {
       ...backend.agyQuota,
       most_constrained_percent: 64,
-      buckets: (backend.agyQuota.buckets ?? []).map((b) =>
+      buckets: backend.agyQuota.buckets.map((b) =>
         b.id === 'gemini-weekly'
           ? { ...b, used_percent: 64, remaining_fraction: 0.36 }
           : b,

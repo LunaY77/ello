@@ -81,7 +81,10 @@ export const desktopCredentials: Credentials = {
     if (connection.source === 'local' && !isLoopbackUrl(connection.baseUrl)) {
       throw new LocalAddressError(connection.baseUrl);
     }
-    return hasDesktopToken(connection.source);
+    return hasDesktopToken(
+      connection.source,
+      connection.source === 'local' ? undefined : connection.profileId,
+    );
   },
   load: (connection) => {
     if (connection.source === 'local' && !isLoopbackUrl(connection.baseUrl)) {
@@ -91,24 +94,53 @@ export const desktopCredentials: Credentials = {
     return Promise.resolve(null);
   },
   save: async (connection, token) => {
-    if (connection.source === 'manual') await saveRemoteToken(token);
+    if (connection.source !== 'local') {
+      await saveRemoteToken(token, connection.profileId);
+    }
   },
   clear: async (connection) => {
-    if (connection.source === 'manual') await clearRemoteToken();
+    if (connection.source !== 'local') {
+      await clearRemoteToken(connection.profileId);
+    }
   },
 };
 
+function webTokenKey(connection: SavedConnection): string {
+  return connection.profileId
+    ? `${SESSION_TOKEN_KEY}.${connection.profileId}`
+    : SESSION_TOKEN_KEY;
+}
+
 export const webCredentials: Credentials = {
   localAvailable: false,
-  has: () =>
-    Promise.resolve(Boolean(sessionStorage.getItem(SESSION_TOKEN_KEY))),
-  load: () => Promise.resolve(sessionStorage.getItem(SESSION_TOKEN_KEY)),
-  save: (_connection, token) => {
-    sessionStorage.setItem(SESSION_TOKEN_KEY, token);
+  has: (connection) =>
+    Promise.resolve(
+      Boolean(
+        sessionStorage.getItem(webTokenKey(connection)) ??
+        (connection.profileId
+          ? null
+          : sessionStorage.getItem(SESSION_TOKEN_KEY)),
+      ),
+    ),
+  load: (connection) =>
+    Promise.resolve(
+      sessionStorage.getItem(webTokenKey(connection)) ??
+        (connection.profileId
+          ? null
+          : sessionStorage.getItem(SESSION_TOKEN_KEY)),
+    ),
+  save: (connection, token) => {
+    sessionStorage.setItem(webTokenKey(connection), token);
+    if (!connection.profileId) {
+      sessionStorage.setItem(SESSION_TOKEN_KEY, token);
+    }
     return Promise.resolve();
   },
-  clear: () => {
-    sessionStorage.removeItem(SESSION_TOKEN_KEY);
+  clear: (connection) => {
+    sessionStorage.removeItem(webTokenKey(connection));
+    if (!connection.profileId) {
+      sessionStorage.removeItem(SESSION_TOKEN_KEY);
+    }
     return Promise.resolve();
   },
 };

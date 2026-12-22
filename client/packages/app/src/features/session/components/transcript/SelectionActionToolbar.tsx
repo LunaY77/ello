@@ -155,7 +155,9 @@ export function SelectionActionToolbar({
   const [active, setActive] = useState<ActiveSelectionState | null>(null);
   const toolbarWrapRef = useRef<HTMLDivElement>(null);
   const activeRef = useRef<ActiveSelectionState | null>(null);
-  activeRef.current = active;
+  useEffect(() => {
+    activeRef.current = active;
+  }, [active]);
 
   const clearSelectionAndClose = useCallback(() => {
     setActive(null);

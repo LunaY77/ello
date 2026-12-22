@@ -74,7 +74,8 @@ export function useAnswer(
       const payload: InboxResolveRequest = {
         kind: resolveKind,
         decision,
-        remember_scope: 'once',
+        // 仅 cmd 审批允许携带 remember_scope；browser_write / computer_foreground 高危审批禁止持久化免审字段。
+        ...(resolveKind === 'cmd' ? { remember_scope: 'once' } : {}),
         decided_via: 'app',
         ...(expectedRevision !== undefined
           ? { expected_revision: expectedRevision }

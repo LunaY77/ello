@@ -1,15 +1,32 @@
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useEffect } from 'react';
 import { Route, Routes, useNavigate, useParams } from 'react-router';
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { NewSessionView } from './NewSessionView';
+import { SessionHeader } from './SessionHeader';
 import { SessionView } from './SessionView';
+import { getSideChatState } from './transcript/side-chat-store';
+import { getTranscriptState } from './transcript/transcript-state';
 
+import { Toaster } from '@/components/ui/sonner';
 import { ConnectionBanner } from '@/features/connection';
 import { registerNavigator } from '@/lib/navigation';
+import {
+  draftKey,
+  getComposerDraftsActions,
+  getComposerDraftsState,
+} from '@/store/composer-drafts';
+import { getPrefsActions, getPrefsState } from '@/store/prefs';
+import {
+  botSpaceKey,
+  getWorkbenchActions,
+  getWorkbenchState,
+  resetWorkbenchState,
+} from '@/store/workbench';
 import { FakeBackend, type FakeRequest } from '@/testing/fake-backend';
+import { SEED_BOT_IDS, SEED_PROJECT_IDS } from '@/testing/fake-seed';
 import {
   createTestShell,
   renderWithProviders,
@@ -147,8 +164,9 @@ describe('SessionView', () => {
     expect(keys[0]).toBe(keys[1]);
   });
 
-  it('hides composer in a child delegation session', async () => {
+  it('renders a full interactive composer in a child delegation session without locking notice', async () => {
     const backend = new FakeBackend();
+    const user = userEvent.setup();
     const parent = backend.addSession({ title: '父会话' });
     const child = backend.addSession({
       title: '子任务',
@@ -156,12 +174,28 @@ describe('SessionView', () => {
       session_kind: 'delegation',
     });
     open(backend, `/s/${child.id}`);
+    const box = await screen.findByRole('textbox', { name: '消息' });
+    expect(box).toBeEnabled();
     expect(
-      await screen.findByText(
+      screen.queryByText(
         '这是分派出去的子任务会话，要调整请返回父会话继续对话。',
       ),
+    ).toBeNull();
+
+    await user.type(box, '请顺便检查边界用例{Enter}');
+    await waitFor(() => {
+      expect(
+        backend.requests.some(
+          (req) =>
+            req.method === 'POST' &&
+            req.path === `/v1/sessions/${child.id}/messages`,
+        ),
+      ).toBe(true);
+    });
+    const log = screen.getByRole('log', { name: '对话' });
+    expect(
+      await within(log).findByText('请顺便检查边界用例'),
     ).toBeInTheDocument();
-    expect(screen.queryByRole('textbox', { name: '消息' })).toBeNull();
   });
 
   it('pages older records automatically', async () => {
@@ -255,7 +289,7 @@ describe('SessionView', () => {
     });
     expect(draft).toHaveAttribute('aria-busy', 'true');
     expect(
-      within(draft).getByRole('button', { name: /思考/ }),
+      within(draft).getByTestId('timeline-live-thought'),
     ).toHaveTextContent('先看看目录');
     expect(draft).toHaveTextContent('完成。');
 
@@ -386,5 +420,397 @@ describe('SessionView', () => {
       expect(body.up_to_node_id).toBe('node-a1');
       expect(body.up_to_node_id).not.toBe('node-u2');
     });
+  });
+});
+
+function BotHomeRoute() {
+  const { botId = '' } = useParams();
+  return <SessionView key={`home-${botId}`} sessionId={`home-${botId}`} />;
+}
+
+function WorkbenchRoutedApp() {
+  const go = useNavigate();
+  useEffect(
+    () => registerNavigator((to, options) => void go(to, options)),
+    [go],
+  );
+  return (
+    <>
+      <Routes>
+        <Route path="/s/:sessionId" element={<SessionRoute />} />
+        <Route path="/b/:botId" element={<BotHomeRoute />} />
+      </Routes>
+      <Toaster />
+    </>
+  );
+}
+
+describe('Session Workbench (Actions, Header, Split View, Owner Switcher)', () => {
+  beforeEach(() => {
+    getTranscriptState().reset();
+    getSideChatState().reset();
+  });
+
+  it('opens safe dual-mode Rewind dialog defaulting focus to Cancel, prefills draft, and restores via top banner', async () => {
+    const backend = new FakeBackend();
+    const session = backend.addSession({ title: '回退测试' });
+    backend.startRun(session.id);
+    backend.appendItem(session.id, {
+      type: 'message',
+      role: 'user',
+      content: '请帮我重构 permissions.py',
+    });
+    backend.appendItem(session.id, {
+      type: 'message',
+      role: 'assistant',
+      content: [{ type: 'output_text', text: '好的，已经完成初步拆分。' }],
+    });
+    backend.endRun(session.id);
+
+    const user = userEvent.setup();
+    renderWithProviders(<WorkbenchRoutedApp />, {
+      route: `/s/${session.id}`,
+      shell: createTestShell(backend),
+    });
+
+    const log = await screen.findByRole('log', { name: '对话' });
+    await within(log).findByText('请帮我重构 permissions.py');
+    await within(log).findByText('好的，已经完成初步拆分。');
+
+    const rewindBtn = within(log).getByRole('button', { name: '回退到此处' });
+    const userActionBar = rewindBtn.parentElement;
+    expect(userActionBar).not.toBeNull();
+    const children = Array.from(userActionBar?.children ?? []);
+    expect(children[0]).toHaveAttribute('aria-label', '复制消息');
+    expect(children[1]?.tagName).toBe('SPAN');
+    expect(children[2]).toHaveAttribute('aria-label', '回退到此处');
+
+    await user.click(rewindBtn);
+    const dialog = await screen.findByRole('dialog');
+    const cancelBtn = within(dialog).getByRole('button', { name: '取消' });
+    await waitFor(() => {
+      expect(cancelBtn).toHaveFocus();
+    });
+    expect(
+      within(dialog).getByRole('button', { name: '同时还原文件' }),
+    ).toBeDisabled();
+
+    await user.click(
+      within(dialog).getByRole('button', { name: '回退并保留文件改动' }),
+    );
+    await waitFor(() => {
+      expect(getComposerDraftsState().drafts[draftKey(session.id)]?.text).toBe(
+        '请帮我重构 permissions.py',
+      );
+    });
+    await waitFor(() => {
+      expect(within(log).queryByText('好的，已经完成初步拆分。')).toBeNull();
+    });
+
+    const restoreBanner = await screen.findByRole('region', { name: '恢复' });
+    expect(restoreBanner).toHaveAttribute('data-rewind-id');
+    await user.click(
+      within(restoreBanner).getByRole('button', { name: '恢复' }),
+    );
+    expect(
+      await within(log).findByText('好的，已经完成初步拆分。'),
+    ).toBeInTheDocument();
+  });
+
+  it('renders AI reply bottom actions with Reply quote bar and opens a btw fork tab registered in side_chats', async () => {
+    const backend = new FakeBackend();
+    const session = backend.addSession({ title: '主分支会话' });
+    backend.startRun(session.id);
+    backend.appendItem(session.id, {
+      type: 'message',
+      role: 'user',
+      content: '给出方案 A 和 B',
+    });
+    backend.appendItem(session.id, {
+      type: 'message',
+      role: 'assistant',
+      content: [{ type: 'output_text', text: '方案 A 更稳妥。' }],
+    });
+    backend.endRun(session.id);
+
+    getPrefsActions().setRightPanelOpen(false);
+    const user = userEvent.setup();
+    renderWithProviders(<WorkbenchRoutedApp />, {
+      route: `/s/${session.id}`,
+      shell: createTestShell(backend),
+    });
+
+    const log = await screen.findByRole('log', { name: '对话' });
+    await within(log).findByText('方案 A 更稳妥。');
+
+    const forkBtn = within(log).getByRole('button', { name: '从此回复分支' });
+    const aiBar = forkBtn.parentElement;
+    const items = Array.from(aiBar?.children ?? []);
+    expect(items[0]).toHaveAttribute('aria-label', '复制消息');
+    expect(items[1]).toHaveAttribute('aria-label', '引用回复');
+    expect(items[2]).toHaveAttribute('aria-label', '从此回复分支');
+    expect(items[3]).toHaveAttribute('aria-label', '滚动到顶部');
+    expect(items[4]?.tagName).toBe('SPAN');
+
+    const replyBtn = within(log).getByRole('button', { name: '引用回复' });
+    await user.click(replyBtn);
+    const quoteBar = await screen.findByTestId('reply-quote-bar');
+    expect(quoteBar).toHaveTextContent('方案 A 更稳妥。');
+    expect(quoteBar).toHaveAttribute('data-reply-node-id');
+    await user.click(
+      within(quoteBar).getByRole('button', { name: '取消引用' }),
+    );
+    expect(screen.queryByTestId('reply-quote-bar')).toBeNull();
+
+    await user.click(forkBtn);
+    await waitFor(() => {
+      expect(getPrefsState().rightPanel.open).toBe(true);
+      const forkTab = getWorkbenchState().rpTabs.find(
+        (tab) => tab.kind === 'fork',
+      );
+      expect(forkTab).toBeDefined();
+      expect(forkTab?.sourceSessionId).toBe(session.id);
+      expect(getWorkbenchState().activeTab).toBe(forkTab?.id);
+    });
+    expect(await screen.findByTestId('side-chats-trigger')).toHaveTextContent(
+      '1',
+    );
+    expect(within(log).getByText('方案 A 更稳妥。')).toBeInTheDocument();
+  });
+
+  it('shows right panel toggle ONLY when right panel is closed and renders project breadcrumb + Bot pill', async () => {
+    const backend = new FakeBackend();
+    const session = backend.addSession({
+      title: 'ACL 收紧',
+      bot_id: SEED_BOT_IDS.devLead,
+      project_id: SEED_PROJECT_IDS.ello,
+      context: { tokens: 52_800, prev_tokens: 47_500, window: 1_000_000 },
+    });
+    getPrefsActions().setRightPanelOpen(true);
+
+    const user = userEvent.setup();
+    renderWithProviders(<WorkbenchRoutedApp />, {
+      route: `/s/${session.id}`,
+      shell: createTestShell(backend),
+    });
+
+    await waitFor(() => {
+      expect(
+        within(screen.getByRole('banner')).getByText('ello'),
+      ).toBeInTheDocument();
+    });
+    const header = screen.getByRole('banner');
+    expect(
+      within(header).getByRole('button', {
+        name: '负责 Bot Dev Lead',
+      }),
+    ).toBeInTheDocument();
+    expect(
+      within(header).queryByRole('button', { name: '打开右侧栏' }),
+    ).toBeNull();
+
+    act(() => {
+      getPrefsActions().setRightPanelOpen(false);
+    });
+    const openBtn = await within(header).findByRole('button', {
+      name: '打开右侧栏',
+    });
+    await user.click(openBtn);
+    expect(getPrefsState().rightPanel.open).toBe(true);
+    await waitFor(() => {
+      expect(
+        within(header).queryByRole('button', { name: '打开右侧栏' }),
+      ).toBeNull();
+    });
+  });
+
+  it('renders split view with secondary header and closes split on X click', async () => {
+    const backend = new FakeBackend();
+    const s1 = backend.addSession({
+      title: '左侧主会话',
+      bot_id: SEED_BOT_IDS.devLead,
+      project_id: SEED_PROJECT_IDS.ello,
+      context: { tokens: 50_000, prev_tokens: 48_000, window: 1_000_000 },
+    });
+    const s2 = backend.addSession({
+      title: '右侧对照会话',
+      bot_id: SEED_BOT_IDS.qaWatch,
+      project_id: SEED_PROJECT_IDS.ello,
+      context: { tokens: 60_000, prev_tokens: 55_000, window: 1_000_000 },
+    });
+    getWorkbenchActions().setSplit({ sessionId: s2.id, direction: 'right' });
+
+    const user = userEvent.setup();
+    renderWithProviders(<WorkbenchRoutedApp />, {
+      route: `/s/${s1.id}`,
+      shell: createTestShell(backend),
+    });
+
+    const splitContainer = await screen.findByTestId('split-view');
+    expect(splitContainer).toHaveClass('flex-row');
+    expect(await screen.findByText('右侧对照会话')).toBeInTheDocument();
+    expect(screen.getAllByText('QA Watch').length).toBeGreaterThan(0);
+    expect(document.querySelectorAll('#composer')).toHaveLength(1);
+
+    await user.click(screen.getByRole('button', { name: '关闭拆分' }));
+    await waitFor(() => {
+      expect(screen.queryByTestId('split-view')).toBeNull();
+    });
+  });
+
+  it('shows responsible Bot switcher on empty project session and updates session meta', async () => {
+    const backend = new FakeBackend();
+    const session = backend.addSession({
+      title: '空白新会话',
+      bot_id: SEED_BOT_IDS.devLead,
+      project_id: SEED_PROJECT_IDS.ello,
+      context: { tokens: 48_000, prev_tokens: 48_000, window: 1_000_000 },
+    });
+
+    const user = userEvent.setup();
+    renderWithProviders(<WorkbenchRoutedApp />, {
+      route: `/s/${session.id}`,
+      shell: createTestShell(backend),
+    });
+
+    const log = await screen.findByRole('log', { name: '对话' });
+    const ownerTrigger = await within(log).findByRole('button', {
+      name: /负责 Bot Dev Lead/,
+    });
+    await user.click(ownerTrigger);
+    await user.click(await screen.findByRole('menuitem', { name: /QA Watch/ }));
+
+    await waitFor(() => {
+      const updated = backend.session(session.id);
+      expect(updated?.bot_id).toBe(SEED_BOT_IDS.qaWatch);
+    });
+  });
+
+  it('hides handoff trigger on empty Home session and opens secondary terminal without opening right inspector or fabricating CLI resume commands', async () => {
+    resetWorkbenchState();
+    getPrefsActions().setRightPanelOpen(false);
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const shell = createTestShell(backend);
+
+    const emptyHome = backend.addSession({
+      id: 'sess-empty-home',
+      title: 'Home',
+      session_kind: 'home',
+      latest_seq: 0,
+    });
+    const { unmount: unmountEmptyHome } = renderWithProviders(
+      <SessionHeader session={emptyHome} />,
+      { shell },
+    );
+    expect(screen.queryByTestId('handoff-trigger')).toBeNull();
+    unmountEmptyHome();
+
+    const cliSession = backend.addSession({
+      id: 'sess-cli-resume',
+      title: 'CLI 接力',
+      cli_resume_command: 'claude --resume ext_conv_99',
+    });
+    const { unmount: unmountCli } = renderWithProviders(
+      <SessionHeader session={cliSession} />,
+      { shell },
+    );
+    await user.click(screen.getByTestId('continue-in-terminal-btn'));
+    expect(getPrefsState().rightPanel.open).toBe(false);
+    expect(
+      getWorkbenchState().spacesByKey[botSpaceKey(cliSession.bot_id)]?.secondary
+        ?.tabs[0]?.kind,
+    ).toBe('terminal');
+    unmountCli();
+
+    const clipboardSpy = vi
+      .spyOn(navigator.clipboard, 'writeText')
+      .mockResolvedValue(undefined);
+    const noCliResumeSession = backend.addSession({
+      id: 'sess-no-cli-cmd',
+      title: '无外部 CLI 命令的项目会话',
+      worktree_id: 'wt-ello-main',
+      cli_resume_command: null,
+    });
+    renderWithProviders(<SessionHeader session={noCliResumeSession} />, {
+      shell,
+    });
+    await user.click(screen.getByTestId('continue-in-terminal-btn'));
+    expect(clipboardSpy).not.toHaveBeenCalled();
+    expect(getPrefsState().rightPanel.open).toBe(false);
+    clipboardSpy.mockRestore();
+  });
+
+  it('materializes new session before persisting staged draft code comments and sends linked code_comment_batch', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const shell = createTestShell(backend);
+    const onSessionCreated = vi.fn();
+    const draftStorageKey = 'draft:new-project-comment';
+
+    getComposerDraftsActions().addDraftCodeComment(draftStorageKey, {
+      id: 'draft_cmt_local_1',
+      worktree_id: 'wt-ello-main',
+      project_id: SEED_PROJECT_IDS.ello,
+      file_path: 'README.md',
+      side: 'file',
+      start_line: 1,
+      end_line: 3,
+      body: '草稿首条消息落库后再关联批注',
+      created_at: '2026-12-20T05:00:00Z',
+    });
+
+    renderWithProviders(
+      <NewSessionView
+        lockedBotId={SEED_BOT_IDS.devLead}
+        sessionKind="project"
+        defaultProjectId={SEED_PROJECT_IDS.ello}
+        defaultWorktreeId="wt-ello-main"
+        draftKeyOverride={draftStorageKey}
+        onSessionCreated={onSessionCreated}
+      />,
+      { shell },
+    );
+
+    const sendBtn = await waitFor(() => {
+      const btn = screen.getByRole('button', { name: '发送' });
+      expect(btn).toBeEnabled();
+      return btn;
+    });
+    await user.click(sendBtn);
+
+    await waitFor(() => {
+      expect(onSessionCreated).toHaveBeenCalledTimes(1);
+    });
+    const createdSession = onSessionCreated.mock.calls[0]?.[0] as {
+      id: string;
+    };
+    const commentPost = backend.requests.find(
+      (r) => r.method === 'POST' && r.path === '/v1/code-comments',
+    );
+    expect(commentPost).toBeDefined();
+    expect((commentPost?.body as Record<string, unknown>).session_id).toBe(
+      createdSession.id,
+    );
+
+    const msgPost = backend.requests.find(
+      (r) =>
+        r.method === 'POST' &&
+        r.path === `/v1/sessions/${createdSession.id}/messages`,
+    );
+    expect(msgPost).toBeDefined();
+    const parts = (
+      msgPost?.body as {
+        parts?: Array<{ type: string; comment_ids?: string[] }>;
+      }
+    ).parts;
+    expect(parts).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: 'code_comment_batch',
+          comment_ids: [expect.any(String)],
+        }),
+      ]),
+    );
   });
 });

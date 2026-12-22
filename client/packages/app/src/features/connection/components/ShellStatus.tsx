@@ -26,6 +26,7 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import { useI18n } from '@/hooks/use-i18n';
+import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
 import type { AgyQuotaSnapshot, Health } from '@/lib/api';
 import { describeError } from '@/lib/errors';
 import { healthReasons, openReason } from '@/lib/health';
@@ -33,7 +34,12 @@ import { shortcutText } from '@/lib/keymap';
 import { logger } from '@/lib/logger';
 import { useConnectionView } from '@/store/connection';
 import { getOverlaysActions } from '@/store/overlays';
-import { useDndPrefs, usePrefsActions } from '@/store/prefs';
+import {
+  untilTomorrowMorningIso,
+  useDndPrefs,
+  useIsDndActive,
+  usePrefsActions,
+} from '@/store/prefs';
 import { cn } from '@/utils/cn';
 import { formatTokens } from '@/utils/format';
 
@@ -60,13 +66,6 @@ function addMinutesIso(minutes: number): string {
   return new Date(Date.now() + minutes * 60_000).toISOString();
 }
 
-function untilTomorrowIso(): string {
-  const next = new Date();
-  next.setDate(next.getDate() + 1);
-  next.setHours(9, 0, 0, 0);
-  return next.toISOString();
-}
-
 /**
  * C07 · 24px 极低存在感底部 StatusBar（独立升级 ShellStatus.tsx）：
  * - 左侧：配额微芯片（点击开 UsageRoster ⌘U，>=90% 琥珀预警，100% 红警）+ 刷新钮
@@ -91,11 +90,15 @@ export function ShellStatus({
   const agyQuotaQuery = useAgyQuota(shouldFetchAgyQuota);
   const sessionQuery = useSession(sessionId);
   const dnd = useDndPrefs();
+  const dndActive = useIsDndActive();
   const setDnd = usePrefsActions().setDnd;
 
   const [refreshing, setRefreshing] = useState(false);
   const [agyRefreshing, setAgyRefreshing] = useState(false);
   const [dndOpen, setDndOpen] = useState(false);
+
+  // 状态栏 DND 浮层展开期间避让 Electron 原生浏览器 WebContentsView
+  useNativeBrowserOcclusion(dndOpen);
 
   const health: Health | null = connection.health;
   const effectivePhase: 'live' | 'degraded' | 'reconnecting' | 'disconnected' =
@@ -436,23 +439,23 @@ export function ShellStatus({
                   type="button"
                   data-testid="status-dnd-trigger"
                   aria-label={
-                    dnd.enabled
+                    dndActive
                       ? pick({
                           zh: 'DND 免打扰已开启',
                           en: 'DND · Do Not Disturb is on',
                         })
                       : pick({ zh: '免打扰设置', en: 'Do Not Disturb' })
                   }
-                  aria-pressed={dnd.enabled}
+                  aria-pressed={dndActive}
                   className={cn(
                     'inline-flex h-[18px] items-center gap-1 rounded-[4px] transition-colors',
                     FOCUS_RING,
-                    dnd.enabled
+                    dndActive
                       ? 'bg-accent/80 px-1.5 text-foreground'
                       : 'px-1 hover:bg-accent hover:text-foreground',
                   )}
                 >
-                  {dnd.enabled ? (
+                  {dndActive ? (
                     <>
                       <BellOff aria-hidden className="size-3" />
                       <span>DND</span>
@@ -464,7 +467,7 @@ export function ShellStatus({
               </PopoverTrigger>
             </TooltipTrigger>
             <TooltipContent side="top" align="end">
-              {dnd.enabled
+              {dndActive
                 ? pick({ zh: '免打扰已开启', en: 'Do Not Disturb: On' })
                 : pick({ zh: '免打扰', en: 'Do Not Disturb' })}
             </TooltipContent>
@@ -481,11 +484,16 @@ export function ShellStatus({
               </span>
               <Switch
                 aria-label={pick({ zh: '切换免打扰', en: 'Toggle DND' })}
-                checked={dnd.enabled}
+                checked={dndActive}
                 onCheckedChange={(checked) => {
                   setDnd({
                     enabled: checked,
-                    untilIso: checked ? dnd.untilIso : null,
+                    untilIso: null,
+                    ...(!checked && dnd.schedule.enabled
+                      ? {
+                          schedule: { ...dnd.schedule, enabled: false },
+                        }
+                      : {}),
                   });
                 }}
               />
@@ -513,11 +521,14 @@ export function ShellStatus({
               <button
                 type="button"
                 onClick={() => {
-                  setDnd({ enabled: true, untilIso: untilTomorrowIso() });
+                  setDnd({
+                    enabled: true,
+                    untilIso: untilTomorrowMorningIso(),
+                  });
                 }}
                 className="rounded-[4px] border border-border bg-secondary/60 px-1 py-1 text-2xs text-foreground transition-colors hover:bg-accent"
               >
-                {pick({ zh: '至明早', en: 'Tomorrow' })}
+                {pick({ zh: '至明早 08:00', en: 'Until 08:00' })}
               </button>
             </div>
 

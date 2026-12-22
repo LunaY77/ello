@@ -1,0 +1,1474 @@
+syntax = "proto3";
+
+package ello.public.bot;
+
+import "api/api.proto";
+import "google/api/annotations.proto";
+import "google/protobuf/struct.proto";
+import "public/base.proto";
+
+option go_package = "public/bot";
+
+// BotEmptyResponse represents an empty HTTP 204 No Content or binary-stream response.
+message BotEmptyResponse {}
+
+// ============================================================================
+// Compact CLI Compatibility DTOs
+// ============================================================================
+
+// BotSummary represents a compact Bot summary retained for CLI compatibility.
+message BotSummary {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  string name = 2 [(api.go_tag) = 'json:"name"'];
+  string role = 3 [(api.go_tag) = 'json:"role"'];
+  string folder_id = 4 [(api.go_tag) = 'json:"folder_id"'];
+  int64 revision = 5 [(api.go_tag) = 'json:"revision"'];
+  string created_at = 6 [(api.go_tag) = 'json:"created_at"'];
+  string updated_at = 7 [(api.go_tag) = 'json:"updated_at"'];
+}
+
+// ListBotsResponse is retained for CLI unit test compatibility.
+message ListBotsResponse {
+  repeated BotSummary items = 1 [(api.go_tag) = 'json:"items"'];
+  ello.public.base.PageMeta page = 2 [(api.go_tag) = 'json:"page"'];
+}
+
+// GetBotResponse is retained for CLI unit test compatibility.
+message GetBotResponse {
+  BotSummary bot = 1 [(api.go_tag) = 'json:"bot"'];
+}
+
+// ============================================================================
+// Bot Folders
+// ============================================================================
+
+// ListBotFoldersRequest lists all Bot folders ordered by position ASC.
+message ListBotFoldersRequest {}
+
+// BotFolderItem represents a single-level sidebar Bot folder returned by /v1/bot-folders*.
+message BotFolderItem {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  string name = 2 [(api.go_tag) = 'json:"name"'];
+  int64 position = 3 [(api.go_tag) = 'json:"position"'];
+  int64 revision = 4 [(api.go_tag) = 'json:"revision"'];
+  string created_at = 5 [(api.go_tag) = 'json:"created_at"'];
+  string updated_at = 6 [(api.go_tag) = 'json:"updated_at"'];
+}
+
+// BotFolderListResponse returns all sidebar Bot folders.
+message BotFolderListResponse {
+  repeated BotFolderItem items = 1 [(api.go_tag) = 'json:"items"'];
+}
+
+// CreateBotFolderInput creates a Bot folder with optional position and member bots.
+message CreateBotFolderInput {
+  string name = 1 [(api.body) = "name"];
+  optional int64 position = 2 [(api.body) = "position"];
+  repeated string bot_ids = 3 [(api.body) = "bot_ids"];
+}
+
+// ReorderBotFoldersInput reorders Bot folders according to ordered_ids.
+message ReorderBotFoldersInput {
+  repeated string ordered_ids = 1 [(api.body) = "ordered_ids"];
+}
+
+// UpdateBotFolderRequest updates a Bot folder name or position under optional expected_revision.
+message UpdateBotFolderRequest {
+  string folder_id = 1 [(api.path) = "folder_id"];
+  optional int64 expected_revision = 2 [(api.body) = "expected_revision"];
+  optional string name = 3 [(api.body) = "name"];
+  optional int64 position = 4 [(api.body) = "position"];
+}
+
+// DeleteBotFolderRequest dissolves a Bot folder without deleting member Bots.
+message DeleteBotFolderRequest {
+  string folder_id = 1 [(api.path) = "folder_id"];
+}
+
+// MarkBotFolderReadRequest marks all unread sessions of Bots in folder_id as read.
+message MarkBotFolderReadRequest {
+  string folder_id = 1 [(api.path) = "folder_id"];
+}
+
+// MarkBotFolderReadResponse reports how many unread sessions were marked read.
+message MarkBotFolderReadResponse {
+  string folder_id = 1 [(api.go_tag) = 'json:"folder_id"'];
+  int32 marked_session_count = 2 [(api.go_tag) = 'json:"marked_session_count"'];
+}
+
+// ============================================================================
+// Bots, Lifecycle, Home Session Reset & Project Grants
+// ============================================================================
+
+// BotPatrolConfig defines scheduled patrol settings for a Bot.
+message BotPatrolConfig {
+  bool enabled = 1 [(api.go_tag) = 'json:"enabled"'];
+  int32 every_sec = 2 [(api.go_tag) = 'json:"every_sec"'];
+  optional string precheck_cmd = 3;
+}
+
+// BotMemoryTidyConfig defines automated memory tidy scheduling settings.
+message BotMemoryTidyConfig {
+  bool enabled = 1 [(api.go_tag) = 'json:"enabled"'];
+  string cron = 2 [(api.go_tag) = 'json:"cron"'];
+  int32 stale_days = 3 [(api.go_tag) = 'json:"stale_days"'];
+}
+
+// BotNotifyPrefs configures system notification preferences for a Bot.
+message BotNotifyPrefs {
+  bool ask = 1 [(api.go_tag) = 'json:"ask"'];
+  bool done = 2 [(api.go_tag) = 'json:"done"'];
+  bool fail = 3 [(api.go_tag) = 'json:"fail"'];
+}
+
+// BotProjectGrant represents a Bot's authorized access grant on a Project.
+message BotProjectGrant {
+  string bot_id = 1 [(api.go_tag) = 'json:"bot_id"'];
+  string project_id = 2 [(api.go_tag) = 'json:"project_id"'];
+  string access_role = 3 [(api.go_tag) = 'json:"access_role"'];
+  string created_at = 4 [(api.go_tag) = 'json:"created_at"'];
+}
+
+// BotRuntimeSummary contains read-only runtime counts hydrated for a Bot.
+message BotRuntimeSummary {
+  int32 active_run_count = 1 [(api.go_tag) = 'json:"active_run_count"'];
+  int32 pending_inbox_count = 2 [(api.go_tag) = 'json:"pending_inbox_count"'];
+  int32 unread_session_count = 3 [(api.go_tag) = 'json:"unread_session_count"'];
+  optional string last_active_at = 4;
+  optional string next_scheduled_at = 5;
+}
+
+// BotView is the canonical read-only projection of a Bot control-plane resource.
+message BotView {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  string name = 2 [(api.go_tag) = 'json:"name"'];
+  string role = 3 [(api.go_tag) = 'json:"role"'];
+  string icon = 4 [(api.go_tag) = 'json:"icon"'];
+  string color = 5 [(api.go_tag) = 'json:"color"'];
+  optional string avatar_ref = 6;
+  bool enabled = 7 [(api.go_tag) = 'json:"enabled"'];
+  bool paused = 8 [(api.go_tag) = 'json:"paused"'];
+  bool muted = 9 [(api.go_tag) = 'json:"muted"'];
+  optional string archived_at = 10;
+  string default_harness_id = 11 [(api.go_tag) = 'json:"default_harness_id"'];
+  optional string default_model = 12;
+  optional string fallback_model = 13;
+  string default_effort = 14 [(api.go_tag) = 'json:"default_effort"'];
+  bool default_fast = 15 [(api.go_tag) = 'json:"default_fast"'];
+  string default_permission_mode = 16 [(api.go_tag) = 'json:"default_permission_mode"'];
+  string computer_target = 17 [(api.go_tag) = 'json:"computer_target"'];
+  string who_can_ask = 18 [(api.go_tag) = 'json:"who_can_ask"'];
+  repeated string allowed_skills = 20 [(api.go_tag) = 'json:"allowed_skills"'];
+  BotPatrolConfig patrol_config = 21 [(api.go_tag) = 'json:"patrol_config"'];
+  BotMemoryTidyConfig mem_tidy_config = 22 [(api.go_tag) = 'json:"mem_tidy_config"'];
+  BotNotifyPrefs notify_prefs = 23 [(api.go_tag) = 'json:"notify_prefs"'];
+  repeated string project_ids = 24 [(api.go_tag) = 'json:"project_ids"'];
+  repeated BotProjectGrant projects = 25 [(api.go_tag) = 'json:"projects"'];
+  optional string folder_id = 26;
+  int64 folder_position = 27 [(api.go_tag) = 'json:"folder_position"'];
+  optional string home_session_id = 28;
+  string soul_revision = 29 [(api.go_tag) = 'json:"soul_revision"'];
+  int64 revision = 30 [(api.go_tag) = 'json:"revision"'];
+  string created_at = 31 [(api.go_tag) = 'json:"created_at"'];
+  string updated_at = 32 [(api.go_tag) = 'json:"updated_at"'];
+  BotRuntimeSummary runtime_summary = 33 [(api.go_tag) = 'json:"runtime_summary"'];
+}
+
+// BotDetailView extends BotView with lightweight memory statistics.
+message BotDetailView {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  string name = 2 [(api.go_tag) = 'json:"name"'];
+  string role = 3 [(api.go_tag) = 'json:"role"'];
+  string icon = 4 [(api.go_tag) = 'json:"icon"'];
+  string color = 5 [(api.go_tag) = 'json:"color"'];
+  optional string avatar_ref = 6;
+  bool enabled = 7 [(api.go_tag) = 'json:"enabled"'];
+  bool paused = 8 [(api.go_tag) = 'json:"paused"'];
+  bool muted = 9 [(api.go_tag) = 'json:"muted"'];
+  optional string archived_at = 10;
+  string default_harness_id = 11 [(api.go_tag) = 'json:"default_harness_id"'];
+  optional string default_model = 12;
+  optional string fallback_model = 13;
+  string default_effort = 14 [(api.go_tag) = 'json:"default_effort"'];
+  bool default_fast = 15 [(api.go_tag) = 'json:"default_fast"'];
+  string default_permission_mode = 16 [(api.go_tag) = 'json:"default_permission_mode"'];
+  string computer_target = 17 [(api.go_tag) = 'json:"computer_target"'];
+  string who_can_ask = 18 [(api.go_tag) = 'json:"who_can_ask"'];
+  repeated string allowed_skills = 20 [(api.go_tag) = 'json:"allowed_skills"'];
+  BotPatrolConfig patrol_config = 21 [(api.go_tag) = 'json:"patrol_config"'];
+  BotMemoryTidyConfig mem_tidy_config = 22 [(api.go_tag) = 'json:"mem_tidy_config"'];
+  BotNotifyPrefs notify_prefs = 23 [(api.go_tag) = 'json:"notify_prefs"'];
+  repeated string project_ids = 24 [(api.go_tag) = 'json:"project_ids"'];
+  repeated BotProjectGrant projects = 25 [(api.go_tag) = 'json:"projects"'];
+  optional string folder_id = 26;
+  int64 folder_position = 27 [(api.go_tag) = 'json:"folder_position"'];
+  optional string home_session_id = 28;
+  string soul_revision = 29 [(api.go_tag) = 'json:"soul_revision"'];
+  int64 revision = 30 [(api.go_tag) = 'json:"revision"'];
+  string created_at = 31 [(api.go_tag) = 'json:"created_at"'];
+  string updated_at = 32 [(api.go_tag) = 'json:"updated_at"'];
+  BotRuntimeSummary runtime_summary = 33 [(api.go_tag) = 'json:"runtime_summary"'];
+  MemoryStats memory_stats = 34 [(api.go_tag) = 'json:"memory_stats"'];
+}
+
+// BotPage returns a cursor-paginated slice of Bots.
+message BotPage {
+  repeated BotView items = 1 [(api.go_tag) = 'json:"items"'];
+  optional string next_cursor = 2;
+  bool has_more = 3 [(api.go_tag) = 'json:"has_more"'];
+}
+
+// ListBotsRequest defines filtering and keyset pagination for GET /v1/bots.
+message ListBotsRequest {
+  bool include_archived = 1 [(api.query) = "include_archived"];
+  optional bool include_paused = 2 [(api.query) = "include_paused"];
+  string cursor = 3 [(api.query) = "cursor"];
+  optional int32 limit = 4 [(api.query) = "limit"];
+  string folder_id = 5 [(api.query) = "folder_id"];
+}
+
+// CreateBotRequest defines the fields accepted by POST /v1/bots.
+message CreateBotRequest {
+  string name = 1 [(api.body) = "name"];
+  string role = 2 [(api.body) = "role"];
+  string icon = 3 [(api.body) = "icon"];
+  string color = 4 [(api.body) = "color"];
+  optional string avatar_ref = 5 [(api.body) = "avatar_ref"];
+  optional bool enabled = 6 [(api.body) = "enabled"];
+  optional bool paused = 7 [(api.body) = "paused"];
+  optional bool muted = 8 [(api.body) = "muted"];
+  string default_harness_id = 9 [(api.body) = "default_harness_id"];
+  optional string default_model = 10 [(api.body) = "default_model"];
+  optional string fallback_model = 11 [(api.body) = "fallback_model"];
+  string default_effort = 12 [(api.body) = "default_effort"];
+  bool default_fast = 13 [(api.body) = "default_fast"];
+  string default_permission_mode = 14 [(api.body) = "default_permission_mode"];
+  string computer_target = 15 [(api.body) = "computer_target"];
+  string who_can_ask = 16 [(api.body) = "who_can_ask"];
+  repeated string allowed_skills = 18 [(api.body) = "allowed_skills"];
+  optional BotPatrolConfig patrol_config = 19 [(api.body) = "patrol_config"];
+  optional BotMemoryTidyConfig mem_tidy_config = 20 [(api.body) = "mem_tidy_config"];
+  optional BotNotifyPrefs notify_prefs = 21 [(api.body) = "notify_prefs"];
+  repeated string project_ids = 22 [(api.body) = "project_ids"];
+  optional string folder_id = 23 [(api.body) = "folder_id"];
+  int64 folder_position = 24 [(api.body) = "folder_position"];
+  optional string initial_soul = 25 [(api.body) = "initial_soul"];
+}
+
+// GetBotRequest identifies a Bot by its immutable prefixed ULID.
+message GetBotRequest {
+  string bot_id = 1 [(api.path) = "bot_id"];
+}
+
+// UpdateBotRequest applies optimistic-locked partial updates to a Bot.
+message UpdateBotRequest {
+  string bot_id = 1 [(api.path) = "bot_id"];
+  int64 expected_revision = 2 [(api.body) = "expected_revision"];
+  optional string name = 3 [(api.body) = "name"];
+  optional string role = 4 [(api.body) = "role"];
+  optional string icon = 5 [(api.body) = "icon"];
+  optional string color = 6 [(api.body) = "color"];
+  optional string avatar_ref = 7 [(api.body) = "avatar_ref"];
+  optional bool enabled = 8 [(api.body) = "enabled"];
+  optional bool paused = 9 [(api.body) = "paused"];
+  optional bool muted = 10 [(api.body) = "muted"];
+  optional string default_harness_id = 11 [(api.body) = "default_harness_id"];
+  optional string default_model = 12 [(api.body) = "default_model"];
+  optional string fallback_model = 13 [(api.body) = "fallback_model"];
+  optional string default_effort = 14 [(api.body) = "default_effort"];
+  optional bool default_fast = 15 [(api.body) = "default_fast"];
+  optional string default_permission_mode = 16 [(api.body) = "default_permission_mode"];
+  optional string computer_target = 17 [(api.body) = "computer_target"];
+  optional string who_can_ask = 18 [(api.body) = "who_can_ask"];
+  repeated string allowed_skills = 20 [(api.body) = "allowed_skills"];
+  optional BotPatrolConfig patrol_config = 21 [(api.body) = "patrol_config"];
+  optional BotMemoryTidyConfig mem_tidy_config = 22 [(api.body) = "mem_tidy_config"];
+  optional BotNotifyPrefs notify_prefs = 23 [(api.body) = "notify_prefs"];
+  repeated string project_ids = 24 [(api.body) = "project_ids"];
+  optional string folder_id = 25 [(api.body) = "folder_id"];
+  optional int64 folder_position = 26 [(api.body) = "folder_position"];
+}
+
+// DeleteBotRequest configures soft archival or hard deletion for DELETE /v1/bots/{bot_id}.
+message DeleteBotRequest {
+  string bot_id = 1 [(api.path) = "bot_id"];
+  string mode = 2 [(api.query) = "mode"];
+  string reassign_to_bot_id = 3 [(api.query) = "reassign_to_bot_id"];
+  bool allow_orphan_archive = 4 [(api.query) = "allow_orphan_archive"];
+  optional int64 expected_revision = 5 [(api.query) = "expected_revision"];
+}
+
+// DeleteBotResult summarizes soft archival, hard reassignment, or orphan archival.
+message DeleteBotResult {
+  string bot_id = 1 [(api.go_tag) = 'json:"bot_id"'];
+  string mode = 2 [(api.go_tag) = 'json:"mode"'];
+  bool hard_deleted = 3 [(api.go_tag) = 'json:"hard_deleted"'];
+  bool bot_archived = 4 [(api.go_tag) = 'json:"bot_archived"'];
+  bool orphan_archived = 5 [(api.go_tag) = 'json:"orphan_archived"'];
+  optional string archived_at = 6;
+  optional string reassign_to_bot_id = 7;
+  int64 reassigned_project_count = 8 [(api.go_tag) = 'json:"reassigned_project_count"'];
+  int64 reassigned_connector_count = 9 [(api.go_tag) = 'json:"reassigned_connector_count"'];
+  int64 reassigned_worktree_count = 10 [(api.go_tag) = 'json:"reassigned_worktree_count"'];
+  int64 reassigned_session_count = 11 [(api.go_tag) = 'json:"reassigned_session_count"'];
+  int64 reassigned_run_count = 12 [(api.go_tag) = 'json:"reassigned_run_count"'];
+  int64 reassigned_workflow_count = 13 [(api.go_tag) = 'json:"reassigned_workflow_count"'];
+  int64 archived_session_count = 14 [(api.go_tag) = 'json:"archived_session_count"'];
+}
+
+// BotActionRequest carries an optional expected_revision for pause/resume/mute/unmute.
+message BotActionRequest {
+  string bot_id = 1 [(api.path) = "bot_id"];
+  optional int64 expected_revision = 2 [(api.body) = "expected_revision"];
+}
+
+// HomeSessionResetRequest resets a Bot's Home Chat atomically.
+message HomeSessionResetRequest {
+  string bot_id = 1 [(api.path) = "bot_id"];
+  string idempotency_key = 2 [(api.header) = "Idempotency-Key"];
+  optional int64 expected_revision = 3 [(api.body) = "expected_revision"];
+  bool force_stop = 4 [(api.body) = "force_stop"];
+}
+
+// SessionOverrides captures per-session overrides returned inside SessionResponse.
+message SessionOverrides {
+  optional string model = 1;
+  optional string effort = 2;
+  optional bool fast = 3;
+  optional string permission_mode = 4;
+  optional string computer_target = 5;
+}
+
+// SessionEffectiveConfig captures resolved runtime defaults on a session.
+message SessionEffectiveConfig {
+  optional string model = 1;
+  optional string fallback_model = 2;
+  string effort = 3 [(api.go_tag) = 'json:"effort"'];
+  bool fast = 4 [(api.go_tag) = 'json:"fast"'];
+  string permission_mode = 5 [(api.go_tag) = 'json:"permission_mode"'];
+  string computer_target = 6 [(api.go_tag) = 'json:"computer_target"'];
+}
+
+// SessionContextStats reports token window statistics on a session.
+message SessionContextStats {
+  int32 tokens = 1 [(api.go_tag) = 'json:"tokens"'];
+  int32 prev_tokens = 2 [(api.go_tag) = 'json:"prev_tokens"'];
+  int32 window = 3 [(api.go_tag) = 'json:"window"'];
+  map<string, int32> breakdown = 4 [(api.go_tag) = 'json:"breakdown"'];
+}
+
+// SideChatSummary describes a forked side-chat attached to a session.
+message SideChatSummary {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  string title = 2 [(api.go_tag) = 'json:"title"'];
+  optional string forked_at_node_id = 3;
+  string updated_at = 4 [(api.go_tag) = 'json:"updated_at"'];
+}
+
+// ActiveRunSummary describes a currently running run on a session.
+message ActiveRunSummary {
+  string run_id = 1 [(api.go_tag) = 'json:"run_id"'];
+  string status = 2 [(api.go_tag) = 'json:"status"'];
+  optional string started_at = 3;
+}
+
+// SessionResponse matches the canonical session view returned by home-session reset.
+message SessionResponse {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  string session_kind = 2 [(api.go_tag) = 'json:"session_kind"'];
+  string bot_id = 3 [(api.go_tag) = 'json:"bot_id"'];
+  string bot_name = 4 [(api.go_tag) = 'json:"bot_name"'];
+  optional string project_id = 5;
+  optional string worktree_id = 6;
+  optional string branch = 7;
+  string harness_id = 8 [(api.go_tag) = 'json:"harness_id"'];
+  bool harness_ref_valid = 9 [(api.go_tag) = 'json:"harness_ref_valid"'];
+  string title = 10 [(api.go_tag) = 'json:"title"'];
+  bool pinned = 11 [(api.go_tag) = 'json:"pinned"'];
+  bool muted = 12 [(api.go_tag) = 'json:"muted"'];
+  bool ephemeral = 13 [(api.go_tag) = 'json:"ephemeral"'];
+  optional string archived_at = 14;
+  optional string parent_session_id = 15;
+  optional string parent_call_id = 16;
+  optional string forked_from_session_id = 17;
+  optional string forked_at_node_id = 18;
+  int64 latest_seq = 19 [(api.go_tag) = 'json:"latest_seq"'];
+  int64 last_read_seq = 20 [(api.go_tag) = 'json:"last_read_seq"'];
+  int64 unread_count = 21 [(api.go_tag) = 'json:"unread_count"'];
+  int64 revision = 22 [(api.go_tag) = 'json:"revision"'];
+  string created_at = 23 [(api.go_tag) = 'json:"created_at"'];
+  string updated_at = 24 [(api.go_tag) = 'json:"updated_at"'];
+  SessionOverrides overrides = 25 [(api.go_tag) = 'json:"overrides"'];
+  SessionEffectiveConfig effective_config = 26 [(api.go_tag) = 'json:"effective_config"'];
+  SessionContextStats context = 27 [(api.go_tag) = 'json:"context"'];
+  optional ActiveRunSummary active_run = 28;
+  int32 queued_count = 29 [(api.go_tag) = 'json:"queued_count"'];
+  repeated SideChatSummary side_chats = 30 [(api.go_tag) = 'json:"side_chats"'];
+  optional string last_suggestion = 31;
+  optional string cli_resume_command = 32;
+}
+
+// HomeSessionResetResponse returns the newly rotated Home Chat and archived session ID.
+message HomeSessionResetResponse {
+  SessionResponse session = 1 [(api.go_tag) = 'json:"session"'];
+  string archived_session_id = 2 [(api.go_tag) = 'json:"archived_session_id"'];
+}
+
+// ListBotProjectsRequest lists all Project grants for a Bot.
+message ListBotProjectsRequest {
+  string bot_id = 1 [(api.path) = "bot_id"];
+}
+
+// BotProjectListResponse returns the list of Project grants for a Bot.
+message BotProjectListResponse {
+  repeated BotProjectGrant items = 1 [(api.go_tag) = 'json:"items"'];
+}
+
+// GrantBotProjectRequest grants or updates a Bot's access_role on project_id.
+message GrantBotProjectRequest {
+  string bot_id = 1 [(api.path) = "bot_id"];
+  string project_id = 2 [(api.path) = "project_id"];
+  optional string access_role = 3 [(api.body) = "access_role"];
+}
+
+// RevokeBotProjectRequest revokes a Bot's access to project_id.
+message RevokeBotProjectRequest {
+  string bot_id = 1 [(api.path) = "bot_id"];
+  string project_id = 2 [(api.path) = "project_id"];
+}
+
+// ============================================================================
+// SOUL.md, Bot/Project Memory & Memory Tidy
+// ============================================================================
+
+// GetBotSoulRequest fetches a Bot's SOUL.md document and strong ETag.
+message GetBotSoulRequest {
+  string bot_id = 1 [(api.path) = "bot_id"];
+}
+
+// PutBotSoulRequest updates SOUL.md under strong ETag optimistic locking.
+message PutBotSoulRequest {
+  string bot_id = 1 [(api.path) = "bot_id"];
+  string content = 2 [(api.body) = "content"];
+  string expected_etag = 3 [(api.body) = "expected_etag"];
+}
+
+// SoulDocument represents a Bot's SOUL.md content and ETag.
+message SoulDocument {
+  string bot_id = 1 [(api.go_tag) = 'json:"bot_id"'];
+  string content = 2 [(api.go_tag) = 'json:"content"'];
+  string etag = 3 [(api.go_tag) = 'json:"etag"'];
+  string revision = 4 [(api.go_tag) = 'json:"revision"'];
+  string updated_at = 5 [(api.go_tag) = 'json:"updated_at"'];
+  optional string sha256 = 6;
+}
+
+// GetBotMemoryIndexRequest fetches a Bot's authoritative MEMORY.md document and strong ETag.
+message GetBotMemoryIndexRequest {
+  string bot_id = 1 [(api.path) = "bot_id"];
+}
+
+// PutBotMemoryIndexRequest updates a Bot's MEMORY.md under strong ETag optimistic locking.
+message PutBotMemoryIndexRequest {
+  string bot_id = 1 [(api.path) = "bot_id"];
+  string content = 2 [(api.body) = "content"];
+  string expected_etag = 3 [(api.body) = "expected_etag"];
+}
+
+// BotMemoryIndexDocument represents a Bot's authoritative MEMORY.md content and strong ETag.
+message BotMemoryIndexDocument {
+  string bot_id = 1 [(api.go_tag) = 'json:"bot_id"'];
+  string content = 2 [(api.go_tag) = 'json:"content"'];
+  string etag = 3 [(api.go_tag) = 'json:"etag"'];
+  string updated_at = 4 [(api.go_tag) = 'json:"updated_at"'];
+}
+
+// MemoryTopicItem summarizes a single memory topic in list responses.
+message MemoryTopicItem {
+  string uri = 1 [(api.go_tag) = 'json:"uri"'];
+  string name = 2 [(api.go_tag) = 'json:"name"'];
+  string description = 3 [(api.go_tag) = 'json:"description"'];
+  string type = 4 [(api.go_tag) = 'json:"type"'];
+  string maintenance = 5 [(api.go_tag) = 'json:"maintenance"'];
+  string revision = 6 [(api.go_tag) = 'json:"revision"'];
+  string updated_at = 7 [(api.go_tag) = 'json:"updated_at"'];
+}
+
+// MemoryTopicDetail extends MemoryTopicItem with the Markdown body.
+message MemoryTopicDetail {
+  string uri = 1 [(api.go_tag) = 'json:"uri"'];
+  string name = 2 [(api.go_tag) = 'json:"name"'];
+  string description = 3 [(api.go_tag) = 'json:"description"'];
+  string type = 4 [(api.go_tag) = 'json:"type"'];
+  string maintenance = 5 [(api.go_tag) = 'json:"maintenance"'];
+  string revision = 6 [(api.go_tag) = 'json:"revision"'];
+  string updated_at = 7 [(api.go_tag) = 'json:"updated_at"'];
+  string body = 8 [(api.go_tag) = 'json:"body"'];
+}
+
+// MemoryProblemItem describes a corrupt or unreadable memory topic file.
+message MemoryProblemItem {
+  string file = 1 [(api.go_tag) = 'json:"file"'];
+  string message = 2 [(api.go_tag) = 'json:"message"'];
+  string revision = 3 [(api.go_tag) = 'json:"revision"'];
+}
+
+// TidyUpdateEntry records before/after revisions for a tidy-updated topic.
+message TidyUpdateEntry {
+  string uri = 1 [(api.go_tag) = 'json:"uri"'];
+  string before_rev = 2 [(api.go_tag) = 'json:"before_rev"'];
+  string after_rev = 3 [(api.go_tag) = 'json:"after_rev"'];
+}
+
+// TidySkippedEntry records a topic skipped during memory tidy.
+message TidySkippedEntry {
+  string uri = 1 [(api.go_tag) = 'json:"uri"'];
+  string reason_code = 2 [(api.go_tag) = 'json:"reason_code"'];
+}
+
+// TidyDiffSummary captures the structured diff persisted on memory_tidy_runs.
+message TidyDiffSummary {
+  repeated string adds = 1 [(api.go_tag) = 'json:"adds"'];
+  repeated TidyUpdateEntry updates = 2 [(api.go_tag) = 'json:"updates"'];
+  repeated string deletes = 3 [(api.go_tag) = 'json:"deletes"'];
+  repeated TidySkippedEntry skipped = 4 [(api.go_tag) = 'json:"skipped"'];
+  string memory_md_diff = 5 [(api.go_tag) = 'json:"memory_md_diff"'];
+}
+
+// MemoryTidyRunView is the read-only audit record for a memory tidy run.
+message MemoryTidyRunView {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  string bot_id = 2 [(api.go_tag) = 'json:"bot_id"'];
+  optional string session_id = 3;
+  string status = 4 [(api.go_tag) = 'json:"status"'];
+  string snapshot_dir = 5 [(api.go_tag) = 'json:"snapshot_dir"'];
+  int64 sessions_scanned = 6 [(api.go_tag) = 'json:"sessions_scanned"'];
+  int64 changes_count = 7 [(api.go_tag) = 'json:"changes_count"'];
+  TidyDiffSummary diff_summary = 8 [(api.go_tag) = 'json:"diff_summary"'];
+  int64 duration_ms = 9 [(api.go_tag) = 'json:"duration_ms"'];
+  string created_at = 10 [(api.go_tag) = 'json:"created_at"'];
+  optional string undone_at = 11;
+}
+
+// MemoryStats provides lightweight topic and tidy stats for BotDetailView.
+message MemoryStats {
+  int32 topic_count = 1 [(api.go_tag) = 'json:"topic_count"'];
+  int32 manual_topic_count = 2 [(api.go_tag) = 'json:"manual_topic_count"'];
+  int32 problem_count = 3 [(api.go_tag) = 'json:"problem_count"'];
+  int32 inferred_count = 4 [(api.go_tag) = 'json:"inferred_count"'];
+  optional MemoryTidyRunView last_tidy_run = 5;
+}
+
+// ListBotMemoryRequest queries a Bot's memory topics with keyset pagination.
+message ListBotMemoryRequest {
+  string bot_id = 1 [(api.path) = "bot_id"];
+  string cursor = 2 [(api.query) = "cursor"];
+  optional int32 limit = 3 [(api.query) = "limit"];
+  optional bool include_manual = 4 [(api.query) = "include_manual"];
+}
+
+// BotMemoryListView is returned by GET /v1/bots/{bot_id}/memory.
+message BotMemoryListView {
+  string bot_id = 1 [(api.go_tag) = 'json:"bot_id"'];
+  repeated MemoryTopicItem items = 2 [(api.go_tag) = 'json:"items"'];
+  optional string next_cursor = 3;
+  bool has_more = 4 [(api.go_tag) = 'json:"has_more"'];
+  repeated MemoryProblemItem problems = 5 [(api.go_tag) = 'json:"problems"'];
+  int32 inferred_count = 6 [(api.go_tag) = 'json:"inferred_count"'];
+  optional MemoryTidyRunView latest_tidy_run = 7;
+}
+
+// GetBotMemoryTopicRequest reads a single Bot memory topic.
+message GetBotMemoryTopicRequest {
+  string bot_id = 1 [(api.path) = "bot_id"];
+  string topic = 2 [(api.path) = "topic"];
+}
+
+// PutBotMemoryTopicRequest creates or updates a single Bot memory topic.
+message PutBotMemoryTopicRequest {
+  string bot_id = 1 [(api.path) = "bot_id"];
+  string topic = 2 [(api.path) = "topic"];
+  string description = 3 [(api.body) = "description"];
+  string type = 4 [(api.body) = "type"];
+  string body = 5 [(api.body) = "body"];
+  optional string expected_revision = 6 [(api.body) = "expected_revision"];
+  optional string maintenance = 7 [(api.body) = "maintenance"];
+}
+
+// DeleteBotMemoryTopicRequest deletes a single Bot memory topic under expected_revision.
+message DeleteBotMemoryTopicRequest {
+  string bot_id = 1 [(api.path) = "bot_id"];
+  string topic = 2 [(api.path) = "topic"];
+  string expected_revision = 3 [(api.query) = "expected_revision"];
+}
+
+// TriggerBotMemoryTidyRequest triggers an asynchronous memory tidy run.
+message TriggerBotMemoryTidyRequest {
+  string bot_id = 1 [(api.path) = "bot_id"];
+  optional string session_id = 2 [(api.body) = "session_id"];
+}
+
+// MemoryTidyTriggerResponse is returned with HTTP 202 Accepted on POST /v1/bots/{bot_id}/memory/tidy.
+message MemoryTidyTriggerResponse {
+  string tidy_run_id = 1 [(api.go_tag) = 'json:"tidy_run_id"'];
+  string bot_id = 2 [(api.go_tag) = 'json:"bot_id"'];
+  string status = 3 [(api.go_tag) = 'json:"status"'];
+}
+
+// ListBotTidyRunsRequest lists tidy audit history for a Bot.
+message ListBotTidyRunsRequest {
+  string bot_id = 1 [(api.path) = "bot_id"];
+  string cursor = 2 [(api.query) = "cursor"];
+  optional int32 limit = 3 [(api.query) = "limit"];
+}
+
+// MemoryTidyRunPage returns a paginated list of MemoryTidyRunView rows.
+message MemoryTidyRunPage {
+  repeated MemoryTidyRunView items = 1 [(api.go_tag) = 'json:"items"'];
+  optional string next_cursor = 2;
+  bool has_more = 3 [(api.go_tag) = 'json:"has_more"'];
+}
+
+// GetBotTidyRunRequest reads a single tidy run audit record.
+message GetBotTidyRunRequest {
+  string bot_id = 1 [(api.path) = "bot_id"];
+  string run_id = 2 [(api.path) = "run_id"];
+}
+
+// UndoBotTidyRunRequest rolls back a completed tidy run.
+message UndoBotTidyRunRequest {
+  string bot_id = 1 [(api.path) = "bot_id"];
+  string run_id = 2 [(api.path) = "run_id"];
+  optional string scope = 3 [(api.body) = "scope"];
+}
+
+// SkippedModifiedTopic identifies a topic skipped during tidy rollback.
+message SkippedModifiedTopic {
+  string uri = 1 [(api.go_tag) = 'json:"uri"'];
+  string topic = 2 [(api.go_tag) = 'json:"topic"'];
+  string reason_code = 3 [(api.go_tag) = 'json:"reason_code"'];
+}
+
+// UndoTidyResult summarizes a completed Memory Tidy rollback.
+message UndoTidyResult {
+  string tidy_run_id = 1 [(api.go_tag) = 'json:"tidy_run_id"'];
+  string bot_id = 2 [(api.go_tag) = 'json:"bot_id"'];
+  string scope = 3 [(api.go_tag) = 'json:"scope"'];
+  string status = 4 [(api.go_tag) = 'json:"status"'];
+  string undone_at = 5 [(api.go_tag) = 'json:"undone_at"'];
+  bool memory_md_restored = 6 [(api.go_tag) = 'json:"memory_md_restored"'];
+  repeated string restored_topics = 7 [(api.go_tag) = 'json:"restored_topics"'];
+  repeated string deleted_topics = 8 [(api.go_tag) = 'json:"deleted_topics"'];
+  repeated SkippedModifiedTopic skipped_modified_topics = 9 [(api.go_tag) = 'json:"skipped_modified_topics"'];
+}
+
+// ListProjectMemoryRequest lists shared memory topics under a Project.
+message ListProjectMemoryRequest {
+  string project_id = 1 [(api.path) = "project_id"];
+  string cursor = 2 [(api.query) = "cursor"];
+  optional int32 limit = 3 [(api.query) = "limit"];
+  optional bool include_manual = 4 [(api.query) = "include_manual"];
+}
+
+// ProjectMemoryListView is returned by GET /v1/projects/{project_id}/memory.
+message ProjectMemoryListView {
+  string project_id = 1 [(api.go_tag) = 'json:"project_id"'];
+  repeated MemoryTopicItem items = 2 [(api.go_tag) = 'json:"items"'];
+  optional string next_cursor = 3;
+  bool has_more = 4 [(api.go_tag) = 'json:"has_more"'];
+  repeated MemoryProblemItem problems = 5 [(api.go_tag) = 'json:"problems"'];
+}
+
+// GetProjectMemoryTopicRequest reads a shared Project memory topic.
+message GetProjectMemoryTopicRequest {
+  string project_id = 1 [(api.path) = "project_id"];
+  string topic = 2 [(api.path) = "topic"];
+}
+
+// PutProjectMemoryTopicRequest creates or updates a shared Project memory topic.
+message PutProjectMemoryTopicRequest {
+  string project_id = 1 [(api.path) = "project_id"];
+  string topic = 2 [(api.path) = "topic"];
+  string description = 3 [(api.body) = "description"];
+  string type = 4 [(api.body) = "type"];
+  string body = 5 [(api.body) = "body"];
+  optional string expected_revision = 6 [(api.body) = "expected_revision"];
+  optional string maintenance = 7 [(api.body) = "maintenance"];
+}
+
+// DeleteProjectMemoryTopicRequest deletes a shared Project memory topic under expected_revision.
+message DeleteProjectMemoryTopicRequest {
+  string project_id = 1 [(api.path) = "project_id"];
+  string topic = 2 [(api.path) = "topic"];
+  string expected_revision = 3 [(api.query) = "expected_revision"];
+}
+
+// ============================================================================
+// Work Items, Comments, Dependencies, Links & Attachments (with HTTP Range)
+// ============================================================================
+
+// GitHubLinkSnapshotView is a read-only PR/Issue status snapshot attached to work items/links.
+message GitHubLinkSnapshotView {
+  string host = 1 [(api.go_tag) = 'json:"host"'];
+  string owner = 2 [(api.go_tag) = 'json:"owner"'];
+  string repo = 3 [(api.go_tag) = 'json:"repo"'];
+  int32 number = 4 [(api.go_tag) = 'json:"number"'];
+  string kind = 5 [(api.go_tag) = 'json:"kind"'];
+  string state = 6 [(api.go_tag) = 'json:"state"'];
+  string title = 7 [(api.go_tag) = 'json:"title"'];
+  string url = 8 [(api.go_tag) = 'json:"url"'];
+  optional string head_sha = 9;
+  optional string base_branch = 10;
+  string ci_status = 11 [(api.go_tag) = 'json:"ci_status"'];
+  string ci_summary = 12 [(api.go_tag) = 'json:"ci_summary"'];
+  string mergeable = 13 [(api.go_tag) = 'json:"mergeable"'];
+  int32 unresolved_threads = 14 [(api.go_tag) = 'json:"unresolved_threads"'];
+  string synced_at = 15 [(api.go_tag) = 'json:"synced_at"'];
+}
+
+// WorkItemProgressSummary aggregates direct child item counts by status.
+message WorkItemProgressSummary {
+  int32 total = 1 [(api.go_tag) = 'json:"total"'];
+  int32 done = 2 [(api.go_tag) = 'json:"done"'];
+  int32 in_progress = 3 [(api.go_tag) = 'json:"in_progress"'];
+  int32 needs_you = 4 [(api.go_tag) = 'json:"needs_you"'];
+  int32 waiting = 5 [(api.go_tag) = 'json:"waiting"'];
+  int32 cancelled = 6 [(api.go_tag) = 'json:"cancelled"'];
+}
+
+// WorkItemAskOptionView describes a single preset choice inside a Needs you ask comment.
+message WorkItemAskOptionView {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  string label = 2 [(api.go_tag) = 'json:"label"'];
+  optional string description = 3;
+  bool recommended = 4 [(api.go_tag) = 'json:"recommended"'];
+}
+
+// WorkItemAskView is the structured question payload embedded on kind="ask" comments and projected on WorkItemView.active_ask.
+message WorkItemAskView {
+  string comment_id = 1 [(api.go_tag) = 'json:"comment_id"'];
+  string inbox_item_id = 2 [(api.go_tag) = 'json:"inbox_item_id"'];
+  string question = 3 [(api.go_tag) = 'json:"question"'];
+  repeated WorkItemAskOptionView options = 4 [(api.go_tag) = 'json:"options"'];
+  optional string recommended = 5;
+  string state = 6 [(api.go_tag) = 'json:"state"'];
+  bool multi_select = 7 [(api.go_tag) = 'json:"multi_select"'];
+}
+
+// WorkItemView is the canonical read-only projection of a work_items record.
+message WorkItemView {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  optional string parent_item_id = 2;
+  int64 depth = 3 [(api.go_tag) = 'json:"depth"'];
+  string owner_bot_id = 4 [(api.go_tag) = 'json:"owner_bot_id"'];
+  string owner_bot_name = 5 [(api.go_tag) = 'json:"owner_bot_name"'];
+  optional string origin_bot_id = 6;
+  optional string origin_bot_name = 7;
+  optional string project_id = 8;
+  optional string worktree_id = 9;
+  optional string worktree_branch = 10;
+  optional string session_id = 11;
+  optional string swarm_task_id = 12;
+  string title = 13 [(api.go_tag) = 'json:"title"'];
+  string description = 14 [(api.go_tag) = 'json:"description"'];
+  string done_means = 15 [(api.go_tag) = 'json:"done_means"'];
+  string status = 16 [(api.go_tag) = 'json:"status"'];
+  optional string waiting_note = 17;
+  string priority = 18 [(api.go_tag) = 'json:"priority"'];
+  int32 pending_inbox_count = 19 [(api.go_tag) = 'json:"pending_inbox_count"'];
+  repeated string pending_inbox_ids = 20 [(api.go_tag) = 'json:"pending_inbox_ids"'];
+  repeated string blocked_by_item_ids = 21 [(api.go_tag) = 'json:"blocked_by_item_ids"'];
+  WorkItemProgressSummary progress = 22 [(api.go_tag) = 'json:"progress"'];
+  int64 revision = 23 [(api.go_tag) = 'json:"revision"'];
+  string created_at = 24 [(api.go_tag) = 'json:"created_at"'];
+  string updated_at = 25 [(api.go_tag) = 'json:"updated_at"'];
+  optional string closed_at = 26;
+  optional GitHubLinkSnapshotView github_pr_snapshot = 27;
+  optional WorkItemAskView active_ask = 28;
+}
+
+// WorkItemCommentView represents a single work_item_comments entry.
+message WorkItemCommentView {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  string item_id = 2 [(api.go_tag) = 'json:"item_id"'];
+  string author_kind = 3 [(api.go_tag) = 'json:"author_kind"'];
+  optional string author_bot_id = 4;
+  string body = 5 [(api.go_tag) = 'json:"body"'];
+  repeated string attachments = 6 [(api.go_tag) = 'json:"attachments"'];
+  string created_at = 7 [(api.go_tag) = 'json:"created_at"'];
+  optional string kind = 8;
+  optional WorkItemAskView ask = 9;
+  optional string reply_to_comment_id = 10;
+  optional string reply_to_question = 11;
+}
+
+// WorkItemLinkView represents a single work_item_links entry.
+message WorkItemLinkView {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  string item_id = 2 [(api.go_tag) = 'json:"item_id"'];
+  string link_kind = 3 [(api.go_tag) = 'json:"link_kind"'];
+  string target_ref = 4 [(api.go_tag) = 'json:"target_ref"'];
+  optional string inbox_item_id = 5;
+  string label = 6 [(api.go_tag) = 'json:"label"'];
+  string created_at = 7 [(api.go_tag) = 'json:"created_at"'];
+  optional GitHubLinkSnapshotView github_snapshot = 8;
+}
+
+// WorkItemDependencyView represents a single directed dependency edge.
+message WorkItemDependencyView {
+  string item_id = 1 [(api.go_tag) = 'json:"item_id"'];
+  string depends_on_item_id = 2 [(api.go_tag) = 'json:"depends_on_item_id"'];
+  string created_at = 3 [(api.go_tag) = 'json:"created_at"'];
+}
+
+// WorkItemDetailView extends WorkItemView with children, dependencies, and links.
+message WorkItemDetailView {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  optional string parent_item_id = 2;
+  int64 depth = 3 [(api.go_tag) = 'json:"depth"'];
+  string owner_bot_id = 4 [(api.go_tag) = 'json:"owner_bot_id"'];
+  string owner_bot_name = 5 [(api.go_tag) = 'json:"owner_bot_name"'];
+  optional string origin_bot_id = 6;
+  optional string origin_bot_name = 7;
+  optional string project_id = 8;
+  optional string worktree_id = 9;
+  optional string worktree_branch = 10;
+  optional string session_id = 11;
+  optional string swarm_task_id = 12;
+  string title = 13 [(api.go_tag) = 'json:"title"'];
+  string description = 14 [(api.go_tag) = 'json:"description"'];
+  string done_means = 15 [(api.go_tag) = 'json:"done_means"'];
+  string status = 16 [(api.go_tag) = 'json:"status"'];
+  optional string waiting_note = 17;
+  string priority = 18 [(api.go_tag) = 'json:"priority"'];
+  int32 pending_inbox_count = 19 [(api.go_tag) = 'json:"pending_inbox_count"'];
+  repeated string pending_inbox_ids = 20 [(api.go_tag) = 'json:"pending_inbox_ids"'];
+  repeated string blocked_by_item_ids = 21 [(api.go_tag) = 'json:"blocked_by_item_ids"'];
+  WorkItemProgressSummary progress = 22 [(api.go_tag) = 'json:"progress"'];
+  int64 revision = 23 [(api.go_tag) = 'json:"revision"'];
+  string created_at = 24 [(api.go_tag) = 'json:"created_at"'];
+  string updated_at = 25 [(api.go_tag) = 'json:"updated_at"'];
+  optional string closed_at = 26;
+  repeated WorkItemView children = 27 [(api.go_tag) = 'json:"children"'];
+  repeated WorkItemDependencyView dependencies = 28 [(api.go_tag) = 'json:"dependencies"'];
+  repeated WorkItemLinkView links = 29 [(api.go_tag) = 'json:"links"'];
+  optional GitHubLinkSnapshotView github_pr_snapshot = 30;
+  optional WorkItemAskView active_ask = 31;
+  repeated WorkItemCommentView comments = 32 [(api.go_tag) = 'json:"comments,omitempty"'];
+}
+
+// ListWorkItemsRequest filters and paginates cross-Bot work items.
+message ListWorkItemsRequest {
+  string status = 1 [(api.query) = "status"];
+  string owner_bot_id = 2 [(api.query) = "owner_bot_id"];
+  string origin_bot_id = 3 [(api.query) = "origin_bot_id"];
+  string project_id = 4 [(api.query) = "project_id"];
+  string parent_item_id = 5 [(api.query) = "parent_item_id"];
+  bool root_only = 6 [(api.query) = "root_only"];
+  string q = 7 [(api.query) = "q"];
+  string cursor = 8 [(api.query) = "cursor"];
+  optional int32 limit = 9 [(api.query) = "limit"];
+}
+
+// WorkItemListResponse returns keyset-paginated work items.
+message WorkItemListResponse {
+  repeated WorkItemView items = 1 [(api.go_tag) = 'json:"items"'];
+  optional string next_cursor = 2;
+  bool has_more = 3 [(api.go_tag) = 'json:"has_more"'];
+}
+
+// CreateWorkItemRequest creates a new work item.
+message CreateWorkItemRequest {
+  string idempotency_key = 1 [(api.header) = "Idempotency-Key"];
+  string owner_bot_id = 2 [(api.body) = "owner_bot_id"];
+  optional string origin_bot_id = 3 [(api.body) = "origin_bot_id"];
+  optional string parent_item_id = 4 [(api.body) = "parent_item_id"];
+  optional string project_id = 5 [(api.body) = "project_id"];
+  optional string worktree_id = 6 [(api.body) = "worktree_id"];
+  optional string session_id = 7 [(api.body) = "session_id"];
+  optional string swarm_task_id = 8 [(api.body) = "swarm_task_id"];
+  string title = 9 [(api.body) = "title"];
+  string description = 10 [(api.body) = "description"];
+  string done_means = 11 [(api.body) = "done_means"];
+  string status = 12 [(api.body) = "status"];
+  optional string waiting_note = 13 [(api.body) = "waiting_note"];
+  string priority = 14 [(api.body) = "priority"];
+  repeated string depends_on_item_ids = 15 [(api.body) = "depends_on_item_ids"];
+}
+
+// GetWorkItemRequest fetches a work item detail by ID.
+message GetWorkItemRequest {
+  string item_id = 1 [(api.path) = "item_id"];
+}
+
+// UpdateWorkItemRequest applies optimistic-locked updates to a work item.
+message UpdateWorkItemRequest {
+  string item_id = 1 [(api.path) = "item_id"];
+  int64 expected_revision = 2 [(api.body) = "expected_revision"];
+  optional string title = 3 [(api.body) = "title"];
+  optional string description = 4 [(api.body) = "description"];
+  optional string done_means = 5 [(api.body) = "done_means"];
+  optional string status = 6 [(api.body) = "status"];
+  optional string waiting_note = 7 [(api.body) = "waiting_note"];
+  optional string priority = 8 [(api.body) = "priority"];
+  optional string owner_bot_id = 9 [(api.body) = "owner_bot_id"];
+  optional string parent_item_id = 10 [(api.body) = "parent_item_id"];
+  optional string project_id = 11 [(api.body) = "project_id"];
+  optional string worktree_id = 12 [(api.body) = "worktree_id"];
+  optional string session_id = 13 [(api.body) = "session_id"];
+  optional string swarm_task_id = 14 [(api.body) = "swarm_task_id"];
+  optional bool force = 15 [(api.body) = "force"];
+  optional string force_reason = 16 [(api.body) = "force_reason"];
+}
+
+// DeleteWorkItemRequest deletes a work item (with optional force=true).
+message DeleteWorkItemRequest {
+  string item_id = 1 [(api.path) = "item_id"];
+  bool force = 2 [(api.query) = "force"];
+}
+
+// ListWorkItemCommentsRequest paginates comments on a work item.
+message ListWorkItemCommentsRequest {
+  string item_id = 1 [(api.path) = "item_id"];
+  string cursor = 2 [(api.query) = "cursor"];
+  optional int32 limit = 3 [(api.query) = "limit"];
+}
+
+// WorkItemCommentListResponse returns keyset-paginated comments.
+message WorkItemCommentListResponse {
+  repeated WorkItemCommentView items = 1 [(api.go_tag) = 'json:"items"'];
+  optional string next_cursor = 2;
+  bool has_more = 3 [(api.go_tag) = 'json:"has_more"'];
+}
+
+// AddWorkItemCommentRequest appends a comment or ask answer to a work item.
+message AddWorkItemCommentRequest {
+  string item_id = 1 [(api.path) = "item_id"];
+  string idempotency_key = 2 [(api.header) = "Idempotency-Key"];
+  string author_kind = 3 [(api.body) = "author_kind"];
+  optional string author_bot_id = 4 [(api.body) = "author_bot_id"];
+  string body = 5 [(api.body) = "body"];
+  repeated string attachments = 6 [(api.body) = "attachments"];
+  optional string reply_to_ask_id = 7 [(api.body) = "reply_to_ask_id"];
+  optional string selected_option_id = 8 [(api.body) = "selected_option_id"];
+  optional bool plain = 9 [(api.body) = "plain"];
+}
+
+// AddWorkItemDependencyRequest adds a directed dependency edge.
+message AddWorkItemDependencyRequest {
+  string item_id = 1 [(api.path) = "item_id"];
+  string depends_on_item_id = 2 [(api.body) = "depends_on_item_id"];
+}
+
+// RemoveWorkItemDependencyRequest removes a directed dependency edge.
+message RemoveWorkItemDependencyRequest {
+  string item_id = 1 [(api.path) = "item_id"];
+  string depends_on_item_id = 2 [(api.path) = "depends_on_item_id"];
+}
+
+// AddWorkItemLinkRequest binds an external resource, session, or inbox card to a work item.
+message AddWorkItemLinkRequest {
+  string item_id = 1 [(api.path) = "item_id"];
+  string link_kind = 2 [(api.body) = "link_kind"];
+  string target_ref = 3 [(api.body) = "target_ref"];
+  optional string inbox_item_id = 4 [(api.body) = "inbox_item_id"];
+  string label = 5 [(api.body) = "label"];
+}
+
+// DeleteWorkItemLinkRequest unbinds a link from a work item.
+message DeleteWorkItemLinkRequest {
+  string item_id = 1 [(api.path) = "item_id"];
+  string link_id = 2 [(api.path) = "link_id"];
+}
+
+// UploadWorkItemAttachmentRequest uploads a comment image or file attachment to a work item.
+message UploadWorkItemAttachmentRequest {
+  string item_id = 1 [(api.path) = "item_id"];
+  optional string filename = 2 [(api.body) = "filename"];
+  optional string content_type = 3 [(api.body) = "content_type"];
+  optional string data_base64 = 4 [(api.body) = "data_base64"];
+}
+
+// WorkItemAttachmentView describes a persisted work item attachment ready to reference in comments.
+message WorkItemAttachmentView {
+  string item_id = 1 [(api.go_tag) = 'json:"item_id"'];
+  string filename = 2 [(api.go_tag) = 'json:"filename"'];
+  string uri = 3 [(api.go_tag) = 'json:"uri"'];
+  string content_type = 4 [(api.go_tag) = 'json:"content_type"'];
+  int64 size_bytes = 5 [(api.go_tag) = 'json:"size_bytes"'];
+  optional string data_base64 = 6;
+}
+
+// GetWorkItemAttachmentRequest streams a work item attachment with HTTP Range support (200/206/416).
+message GetWorkItemAttachmentRequest {
+  string item_id = 1 [(api.path) = "item_id"];
+  string filename = 2 [(api.path) = "filename"];
+  string range = 3 [(api.header) = "Range"];
+  optional string encoding = 4 [(api.query) = "encoding"];
+}
+
+// ============================================================================
+// Unified Inbox
+// ============================================================================
+
+// InboxItemView is the read-only projection of an inbox_items approval card.
+message InboxItemView {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  string kind = 2 [(api.go_tag) = 'json:"kind"'];
+  string state = 3 [(api.go_tag) = 'json:"state"'];
+  optional string outcome = 4;
+  string bot_id = 5 [(api.go_tag) = 'json:"bot_id"'];
+  optional string session_id = 6;
+  optional string run_id = 7;
+  optional string call_id = 8;
+  string title = 9 [(api.go_tag) = 'json:"title"'];
+  string summary = 10 [(api.go_tag) = 'json:"summary"'];
+  google.protobuf.Struct payload = 11 [(api.go_tag) = 'json:"payload"'];
+  optional string args_hash = 12;
+  google.protobuf.Struct resolution = 13 [(api.go_tag) = 'json:"resolution,omitempty"'];
+  optional string decided_via = 14;
+  optional string expires_at = 15;
+  int64 revision = 16 [(api.go_tag) = 'json:"revision"'];
+  string created_at = 17 [(api.go_tag) = 'json:"created_at"'];
+  optional string resolved_at = 18;
+}
+
+// ListInboxItemsRequest filters and paginates unified Inbox cards.
+message ListInboxItemsRequest {
+  string state = 1 [(api.query) = "state"];
+  string kind = 2 [(api.query) = "kind"];
+  string bot_id = 3 [(api.query) = "bot_id"];
+  string session_id = 4 [(api.query) = "session_id"];
+  string cursor = 5 [(api.query) = "cursor"];
+  optional int32 limit = 6 [(api.query) = "limit"];
+}
+
+// InboxListResponse returns keyset-paginated Inbox items.
+message InboxListResponse {
+  repeated InboxItemView items = 1 [(api.go_tag) = 'json:"items"'];
+  optional string next_cursor = 2;
+  bool has_more = 3 [(api.go_tag) = 'json:"has_more"'];
+}
+
+// GetInboxItemRequest fetches a single Inbox card by ID.
+message GetInboxItemRequest {
+  string item_id = 1 [(api.path) = "item_id"];
+}
+
+// ResolveInboxItemRequest submits a discriminated-union resolution for a pending Inbox card.
+message ResolveInboxItemRequest {
+  string item_id = 1 [(api.path) = "item_id"];
+  string idempotency_key = 2 [(api.header) = "Idempotency-Key"];
+  string kind = 3 [(api.body) = "kind"];
+  optional string decision = 4 [(api.body) = "decision"];
+  optional string action = 5 [(api.body) = "action"];
+  optional string remember_scope = 6 [(api.body) = "remember_scope"];
+  repeated string selected_option_ids = 7 [(api.body) = "selected_option_ids"];
+  optional string edited_body = 8 [(api.body) = "edited_body"];
+  optional string expected_args_hash = 9 [(api.body) = "expected_args_hash"];
+  optional int64 expected_revision = 10 [(api.body) = "expected_revision"];
+  optional string decided_via = 11 [(api.body) = "decided_via"];
+  optional string note = 12 [(api.body) = "note"];
+  optional bool force = 13 [(api.body) = "force"];
+}
+
+// InboxResolveResponse is returned by POST /v1/inbox/{item_id}/resolve.
+message InboxResolveResponse {
+  InboxItemView item = 1 [(api.go_tag) = 'json:"item"'];
+  string outcome = 2 [(api.go_tag) = 'json:"outcome"'];
+  google.protobuf.Struct resolution = 3 [(api.go_tag) = 'json:"resolution"'];
+  string resumed_via = 4 [(api.go_tag) = 'json:"resumed_via"'];
+}
+
+// ============================================================================
+// Public Bot, Folder, Memory, WorkItem (+Range), and Inbox Control-Plane Service
+// ============================================================================
+
+service BotService {
+  // --- Bot Folders ---
+  rpc ListBotFolders(ListBotFoldersRequest) returns (BotFolderListResponse) {
+    option (api.get) = "/v1/bot-folders";
+    option (google.api.http) = {
+      get: "/v1/bot-folders"
+    };
+  }
+
+  rpc CreateBotFolder(CreateBotFolderInput) returns (BotFolderItem) {
+    option (api.post) = "/v1/bot-folders";
+    option (google.api.http) = {
+      post: "/v1/bot-folders"
+      body: "*"
+    };
+  }
+
+  rpc ReorderBotFolders(ReorderBotFoldersInput) returns (BotFolderListResponse) {
+    option (api.post) = "/v1/bot-folders/reorder";
+    option (google.api.http) = {
+      post: "/v1/bot-folders/reorder"
+      body: "*"
+    };
+  }
+
+  rpc UpdateBotFolder(UpdateBotFolderRequest) returns (BotFolderItem) {
+    option (api.patch) = "/v1/bot-folders/:folder_id";
+    option (google.api.http) = {
+      patch: "/v1/bot-folders/{folder_id}"
+      body: "*"
+    };
+  }
+
+  rpc DeleteBotFolder(DeleteBotFolderRequest) returns (BotEmptyResponse) {
+    option (api.delete) = "/v1/bot-folders/:folder_id";
+    option (google.api.http) = {
+      delete: "/v1/bot-folders/{folder_id}"
+    };
+  }
+
+  rpc MarkBotFolderRead(MarkBotFolderReadRequest) returns (MarkBotFolderReadResponse) {
+    option (api.post) = "/v1/bot-folders/:folder_id/mark-read";
+    option (google.api.http) = {
+      post: "/v1/bot-folders/{folder_id}/mark-read"
+    };
+  }
+
+  // --- Bots & Lifecycle & Projects ---
+  rpc ListBots(ListBotsRequest) returns (BotPage) {
+    option (api.get) = "/v1/bots";
+    option (google.api.http) = {
+      get: "/v1/bots"
+    };
+  }
+
+  rpc CreateBot(CreateBotRequest) returns (BotView) {
+    option (api.post) = "/v1/bots";
+    option (google.api.http) = {
+      post: "/v1/bots"
+      body: "*"
+    };
+  }
+
+  rpc GetBot(GetBotRequest) returns (BotDetailView) {
+    option (api.get) = "/v1/bots/:bot_id";
+    option (google.api.http) = {
+      get: "/v1/bots/{bot_id}"
+    };
+  }
+
+  rpc UpdateBot(UpdateBotRequest) returns (BotView) {
+    option (api.patch) = "/v1/bots/:bot_id";
+    option (google.api.http) = {
+      patch: "/v1/bots/{bot_id}"
+      body: "*"
+    };
+  }
+
+  rpc DeleteBot(DeleteBotRequest) returns (DeleteBotResult) {
+    option (api.delete) = "/v1/bots/:bot_id";
+    option (google.api.http) = {
+      delete: "/v1/bots/{bot_id}"
+    };
+  }
+
+  rpc ResetBotHomeSession(HomeSessionResetRequest) returns (HomeSessionResetResponse) {
+    option (api.post) = "/v1/bots/:bot_id/home-session/reset";
+    option (google.api.http) = {
+      post: "/v1/bots/{bot_id}/home-session/reset"
+      body: "*"
+    };
+  }
+
+  rpc PauseBot(BotActionRequest) returns (BotView) {
+    option (api.post) = "/v1/bots/:bot_id/pause";
+    option (google.api.http) = {
+      post: "/v1/bots/{bot_id}/pause"
+      body: "*"
+    };
+  }
+
+  rpc ResumeBot(BotActionRequest) returns (BotView) {
+    option (api.post) = "/v1/bots/:bot_id/resume";
+    option (google.api.http) = {
+      post: "/v1/bots/{bot_id}/resume"
+      body: "*"
+    };
+  }
+
+  rpc MuteBot(BotActionRequest) returns (BotView) {
+    option (api.post) = "/v1/bots/:bot_id/mute";
+    option (google.api.http) = {
+      post: "/v1/bots/{bot_id}/mute"
+      body: "*"
+    };
+  }
+
+  rpc UnmuteBot(BotActionRequest) returns (BotView) {
+    option (api.post) = "/v1/bots/:bot_id/unmute";
+    option (google.api.http) = {
+      post: "/v1/bots/{bot_id}/unmute"
+      body: "*"
+    };
+  }
+
+  rpc ListBotProjects(ListBotProjectsRequest) returns (BotProjectListResponse) {
+    option (api.get) = "/v1/bots/:bot_id/projects";
+    option (google.api.http) = {
+      get: "/v1/bots/{bot_id}/projects"
+    };
+  }
+
+  rpc GrantBotProject(GrantBotProjectRequest) returns (BotProjectGrant) {
+    option (api.put) = "/v1/bots/:bot_id/projects/:project_id";
+    option (google.api.http) = {
+      put: "/v1/bots/{bot_id}/projects/{project_id}"
+      body: "*"
+    };
+  }
+
+  rpc RevokeBotProject(RevokeBotProjectRequest) returns (BotEmptyResponse) {
+    option (api.delete) = "/v1/bots/:bot_id/projects/:project_id";
+    option (google.api.http) = {
+      delete: "/v1/bots/{bot_id}/projects/{project_id}"
+    };
+  }
+
+  // --- SOUL.md & Bot Memory & Tidy ---
+  rpc GetBotSoul(GetBotSoulRequest) returns (SoulDocument) {
+    option (api.get) = "/v1/bots/:bot_id/soul";
+    option (google.api.http) = {
+      get: "/v1/bots/{bot_id}/soul"
+    };
+  }
+
+  rpc PutBotSoul(PutBotSoulRequest) returns (SoulDocument) {
+    option (api.put) = "/v1/bots/:bot_id/soul";
+    option (google.api.http) = {
+      put: "/v1/bots/{bot_id}/soul"
+      body: "*"
+    };
+  }
+
+  rpc GetBotMemoryIndex(GetBotMemoryIndexRequest) returns (BotMemoryIndexDocument) {
+    option (api.get) = "/v1/bots/:bot_id/memory-index";
+    option (google.api.http) = {
+      get: "/v1/bots/{bot_id}/memory-index"
+    };
+  }
+
+  rpc PutBotMemoryIndex(PutBotMemoryIndexRequest) returns (BotMemoryIndexDocument) {
+    option (api.put) = "/v1/bots/:bot_id/memory-index";
+    option (google.api.http) = {
+      put: "/v1/bots/{bot_id}/memory-index"
+      body: "*"
+    };
+  }
+
+  rpc ListBotMemory(ListBotMemoryRequest) returns (BotMemoryListView) {
+    option (api.get) = "/v1/bots/:bot_id/memory";
+    option (google.api.http) = {
+      get: "/v1/bots/{bot_id}/memory"
+    };
+  }
+
+  rpc TriggerBotMemoryTidy(TriggerBotMemoryTidyRequest) returns (MemoryTidyTriggerResponse) {
+    option (api.post) = "/v1/bots/:bot_id/memory/tidy";
+    option (google.api.http) = {
+      post: "/v1/bots/{bot_id}/memory/tidy"
+      body: "*"
+    };
+  }
+
+  rpc ListBotTidyRuns(ListBotTidyRunsRequest) returns (MemoryTidyRunPage) {
+    option (api.get) = "/v1/bots/:bot_id/memory/tidy-runs";
+    option (google.api.http) = {
+      get: "/v1/bots/{bot_id}/memory/tidy-runs"
+    };
+  }
+
+  rpc GetBotTidyRun(GetBotTidyRunRequest) returns (MemoryTidyRunView) {
+    option (api.get) = "/v1/bots/:bot_id/memory/tidy-runs/:run_id";
+    option (google.api.http) = {
+      get: "/v1/bots/{bot_id}/memory/tidy-runs/{run_id}"
+    };
+  }
+
+  rpc UndoBotTidyRun(UndoBotTidyRunRequest) returns (UndoTidyResult) {
+    option (api.post) = "/v1/bots/:bot_id/memory/tidy-runs/:run_id/undo";
+    option (google.api.http) = {
+      post: "/v1/bots/{bot_id}/memory/tidy-runs/{run_id}/undo"
+      body: "*"
+    };
+  }
+
+  rpc GetBotMemoryTopic(GetBotMemoryTopicRequest) returns (MemoryTopicDetail) {
+    option (api.get) = "/v1/bots/:bot_id/memory/:topic";
+    option (google.api.http) = {
+      get: "/v1/bots/{bot_id}/memory/{topic}"
+    };
+  }
+
+  rpc PutBotMemoryTopic(PutBotMemoryTopicRequest) returns (MemoryTopicDetail) {
+    option (api.put) = "/v1/bots/:bot_id/memory/:topic";
+    option (google.api.http) = {
+      put: "/v1/bots/{bot_id}/memory/{topic}"
+      body: "*"
+    };
+  }
+
+  rpc DeleteBotMemoryTopic(DeleteBotMemoryTopicRequest) returns (BotEmptyResponse) {
+    option (api.delete) = "/v1/bots/:bot_id/memory/:topic";
+    option (google.api.http) = {
+      delete: "/v1/bots/{bot_id}/memory/{topic}"
+    };
+  }
+
+  // --- Shared Project Memory ---
+  rpc ListProjectMemory(ListProjectMemoryRequest) returns (ProjectMemoryListView) {
+    option (api.get) = "/v1/projects/:project_id/memory";
+    option (google.api.http) = {
+      get: "/v1/projects/{project_id}/memory"
+    };
+  }
+
+  rpc GetProjectMemoryTopic(GetProjectMemoryTopicRequest) returns (MemoryTopicDetail) {
+    option (api.get) = "/v1/projects/:project_id/memory/:topic";
+    option (google.api.http) = {
+      get: "/v1/projects/{project_id}/memory/{topic}"
+    };
+  }
+
+  rpc PutProjectMemoryTopic(PutProjectMemoryTopicRequest) returns (MemoryTopicDetail) {
+    option (api.put) = "/v1/projects/:project_id/memory/:topic";
+    option (google.api.http) = {
+      put: "/v1/projects/{project_id}/memory/{topic}"
+      body: "*"
+    };
+  }
+
+  rpc DeleteProjectMemoryTopic(DeleteProjectMemoryTopicRequest) returns (BotEmptyResponse) {
+    option (api.delete) = "/v1/projects/:project_id/memory/:topic";
+    option (google.api.http) = {
+      delete: "/v1/projects/{project_id}/memory/{topic}"
+    };
+  }
+
+  // --- Work Items, Comments, Dependencies, Links & Attachments ---
+  rpc ListWorkItems(ListWorkItemsRequest) returns (WorkItemListResponse) {
+    option (api.get) = "/v1/items";
+    option (google.api.http) = {
+      get: "/v1/items"
+    };
+  }
+
+  rpc CreateWorkItem(CreateWorkItemRequest) returns (WorkItemView) {
+    option (api.post) = "/v1/items";
+    option (google.api.http) = {
+      post: "/v1/items"
+      body: "*"
+    };
+  }
+
+  rpc GetWorkItem(GetWorkItemRequest) returns (WorkItemDetailView) {
+    option (api.get) = "/v1/items/:item_id";
+    option (google.api.http) = {
+      get: "/v1/items/{item_id}"
+    };
+  }
+
+  rpc UpdateWorkItem(UpdateWorkItemRequest) returns (WorkItemView) {
+    option (api.patch) = "/v1/items/:item_id";
+    option (google.api.http) = {
+      patch: "/v1/items/{item_id}"
+      body: "*"
+    };
+  }
+
+  rpc DeleteWorkItem(DeleteWorkItemRequest) returns (BotEmptyResponse) {
+    option (api.delete) = "/v1/items/:item_id";
+    option (google.api.http) = {
+      delete: "/v1/items/{item_id}"
+    };
+  }
+
+  rpc ListWorkItemComments(ListWorkItemCommentsRequest) returns (WorkItemCommentListResponse) {
+    option (api.get) = "/v1/items/:item_id/comments";
+    option (google.api.http) = {
+      get: "/v1/items/{item_id}/comments"
+    };
+  }
+
+  rpc AddWorkItemComment(AddWorkItemCommentRequest) returns (WorkItemCommentView) {
+    option (api.post) = "/v1/items/:item_id/comments";
+    option (google.api.http) = {
+      post: "/v1/items/{item_id}/comments"
+      body: "*"
+    };
+  }
+
+  rpc AddWorkItemDependency(AddWorkItemDependencyRequest) returns (WorkItemDependencyView) {
+    option (api.post) = "/v1/items/:item_id/dependencies";
+    option (google.api.http) = {
+      post: "/v1/items/{item_id}/dependencies"
+      body: "*"
+    };
+  }
+
+  rpc RemoveWorkItemDependency(RemoveWorkItemDependencyRequest) returns (BotEmptyResponse) {
+    option (api.delete) = "/v1/items/:item_id/dependencies/:depends_on_item_id";
+    option (google.api.http) = {
+      delete: "/v1/items/{item_id}/dependencies/{depends_on_item_id}"
+    };
+  }
+
+  rpc AddWorkItemLink(AddWorkItemLinkRequest) returns (WorkItemLinkView) {
+    option (api.post) = "/v1/items/:item_id/links";
+    option (google.api.http) = {
+      post: "/v1/items/{item_id}/links"
+      body: "*"
+    };
+  }
+
+  rpc DeleteWorkItemLink(DeleteWorkItemLinkRequest) returns (BotEmptyResponse) {
+    option (api.delete) = "/v1/items/:item_id/links/:link_id";
+    option (google.api.http) = {
+      delete: "/v1/items/{item_id}/links/{link_id}"
+    };
+  }
+
+  rpc UploadWorkItemAttachment(UploadWorkItemAttachmentRequest) returns (WorkItemAttachmentView) {
+    option (api.post) = "/v1/items/:item_id/attachments";
+    option (google.api.http) = {
+      post: "/v1/items/{item_id}/attachments"
+      body: "*"
+    };
+  }
+
+  rpc GetWorkItemAttachment(GetWorkItemAttachmentRequest) returns (BotEmptyResponse) {
+    option (api.get) = "/v1/items/:item_id/attachments/:filename";
+    option (google.api.http) = {
+      get: "/v1/items/{item_id}/attachments/{filename}"
+    };
+  }
+
+  // --- Unified Inbox ---
+  rpc ListInboxItems(ListInboxItemsRequest) returns (InboxListResponse) {
+    option (api.get) = "/v1/inbox";
+    option (google.api.http) = {
+      get: "/v1/inbox"
+    };
+  }
+
+  rpc GetInboxItem(GetInboxItemRequest) returns (InboxItemView) {
+    option (api.get) = "/v1/inbox/:item_id";
+    option (google.api.http) = {
+      get: "/v1/inbox/{item_id}"
+    };
+  }
+
+  rpc ResolveInboxItem(ResolveInboxItemRequest) returns (InboxResolveResponse) {
+    option (api.post) = "/v1/inbox/:item_id/resolve";
+    option (google.api.http) = {
+      post: "/v1/inbox/{item_id}/resolve"
+      body: "*"
+    };
+  }
+}

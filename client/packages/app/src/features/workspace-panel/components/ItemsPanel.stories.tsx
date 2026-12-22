@@ -323,31 +323,16 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-/** 1. 纯净 Bot Home（Light） */
-export const BotHomeLight: Story = {};
+/** 1. 纯净 Bot Home（自动接受全局 Light/Dark 巡检） */
+export const BotHome: Story = {};
 
-/** 2. 纯净 Bot Home（Dark） */
-export const BotHomeDark: Story = {
-  globals: { theme: 'dark' },
-};
-
-/** 3. 纯净 Bot Home（360px 窄右栏压测） */
+/** 2. 纯净 Bot Home（360px 窄右栏压测） */
 export const BotHomeNarrow360px: Story = {
   args: { paneWidthClass: 'w-[360px]' },
 };
 
-/** 4. 1:1 Orca 结构 Bot Settings（Light） */
-export const BotSettingsLight: Story = {
-  args: {
-    renderContent: () => (
-      <BotInfoPanel botId={SEED_BOT_IDS.devLead} initialSettingsOpen />
-    ),
-  },
-};
-
-/** 5. 1:1 Orca 结构 Bot Settings（Dark） */
-export const BotSettingsDark: Story = {
-  globals: { theme: 'dark' },
+/** 3. 1:1 Orca 结构 Bot Settings */
+export const BotSettings: Story = {
   args: {
     renderContent: () => (
       <BotInfoPanel botId={SEED_BOT_IDS.devLead} initialSettingsOpen />
@@ -403,17 +388,6 @@ export const ItemDetailSingleStep: Story = {
   },
 };
 
-/** 9. 方案 A+ ItemDetail（Dark 主题） */
-export const ItemDetailDark: Story = {
-  globals: { theme: 'dark' },
-  args: {
-    initialSelectedId: 'wi_183',
-    setup: (backend) => {
-      seedStoryBackend(backend, { children: SUB_ITEMS_WITH_PLANNED_NEXT });
-    },
-  },
-};
-
 /** 10. WorstCase：360px 窄栏 + .security-surface 待审投影 */
 export const ItemDetailWorstCaseConflict360px: Story = {
   args: {
@@ -430,6 +404,247 @@ export const ItemDetailWorstCaseConflict360px: Story = {
         ],
         children: SUB_ITEMS_WITH_PLANNED_NEXT,
         inbox: SAMPLE_INBOX_ITEMS,
+      });
+    },
+  },
+};
+
+/** 11. 原生结构化提问时间线（含选项副标题、已被取代旧问、已答复折叠与引用回复） */
+export const ItemDetailStructuredAskTimeline: Story = {
+  args: {
+    initialSelectedId: 'wi_324_ask',
+    setup: (backend) => {
+      seedStoryBackend(backend, {
+        items: [
+          makeItem({
+            id: 'wi_324_ask',
+            depth: 2,
+            parent_item_id: 'wi_183',
+            parent_title: '共创定稿：Ello 特色 Bot Home & ItemDetail 方案',
+            blocked_by_item_ids: ['wi_179'],
+            status: 'needs_you',
+            active_ask: {
+              comment_id: 'cmt_ask_open',
+              inbox_item_id: 'inb_324_open',
+              question: '确认本轮迁移在哪个存储引擎上执行？',
+              options: [
+                {
+                  id: 'opt_1',
+                  label: 'SQLite WAL 单写多读',
+                  description: '零外部依赖，支持 BEGIN IMMEDIATE 原子 Outbox',
+                  recommended: true,
+                },
+                {
+                  id: 'opt_2',
+                  label: '内存临时库',
+                  description: '仅用于单测沙箱回归',
+                  recommended: false,
+                },
+              ],
+              recommended: 'opt_1',
+              state: 'open',
+              multi_select: false,
+            },
+          }),
+        ],
+        children: [],
+        comments: {
+          wi_324_ask: [
+            {
+              id: 'cmt_ask_old',
+              item_id: 'wi_324_ask',
+              author_kind: 'bot',
+              author_bot_id: SEED_BOT_IDS.devLead,
+              kind: 'ask',
+              body: '',
+              ask: {
+                comment_id: 'cmt_ask_old',
+                inbox_item_id: 'inb_324_old',
+                question: '是否先备份旧表快照？',
+                options: [{ id: 'opt_1', label: '是', recommended: true }],
+                state: 'answered',
+                multi_select: false,
+              },
+              created_at: '2026-12-20T07:50:00.000Z',
+            },
+            {
+              id: 'cmt_ans_old',
+              item_id: 'wi_324_ask',
+              author_kind: 'user',
+              kind: 'answer',
+              body: '是 — 已完成快照归档',
+              reply_to_comment_id: 'cmt_ask_old',
+              reply_to_question: '是否先备份旧表快照？',
+              created_at: '2026-12-20T07:52:00.000Z',
+            },
+            {
+              id: 'cmt_ask_superseded',
+              item_id: 'wi_324_ask',
+              author_kind: 'bot',
+              author_bot_id: SEED_BOT_IDS.devLead,
+              kind: 'ask',
+              body: '',
+              ask: {
+                comment_id: 'cmt_ask_superseded',
+                inbox_item_id: 'inb_324_sup',
+                question: '旧版连接池参数确认',
+                options: [],
+                state: 'superseded',
+                multi_select: false,
+              },
+              created_at: '2026-12-20T07:55:00.000Z',
+            },
+            {
+              id: 'cmt_ask_open',
+              item_id: 'wi_324_ask',
+              author_kind: 'bot',
+              author_bot_id: SEED_BOT_IDS.devLead,
+              kind: 'ask',
+              body: '已完成迁移脚本干跑验证。',
+              ask: {
+                comment_id: 'cmt_ask_open',
+                inbox_item_id: 'inb_324_open',
+                question: '确认本轮迁移在哪个存储引擎上执行？',
+                options: [
+                  {
+                    id: 'opt_1',
+                    label: 'SQLite WAL 单写多读',
+                    description: '零外部依赖，支持 BEGIN IMMEDIATE 原子 Outbox',
+                    recommended: true,
+                  },
+                  {
+                    id: 'opt_2',
+                    label: '内存临时库',
+                    description: '仅用于单测沙箱回归',
+                    recommended: false,
+                  },
+                ],
+                recommended: 'opt_1',
+                state: 'open',
+                multi_select: false,
+              },
+              created_at: NOW,
+            },
+          ],
+        },
+      });
+    },
+  },
+};
+
+/** 12. 开放式无预设选项提问（options: []，引导聚焦唯一吸底输入框或附件作答） */
+export const ItemDetailOpenEndedAsk: Story = {
+  args: {
+    initialSelectedId: 'wi_324_open_ended',
+    setup: (backend) => {
+      seedStoryBackend(backend, {
+        items: [
+          makeItem({
+            id: 'wi_324_open_ended',
+            status: 'needs_you',
+            progress: {
+              total: 0,
+              done: 0,
+              in_progress: 0,
+              needs_you: 0,
+              waiting: 0,
+              cancelled: 0,
+            },
+          }),
+        ],
+        children: [],
+        comments: {
+          wi_324_open_ended: [
+            {
+              id: 'cmt_open_ended',
+              item_id: 'wi_324_open_ended',
+              author_kind: 'bot',
+              author_bot_id: SEED_BOT_IDS.devLead,
+              kind: 'ask',
+              body: '请提供期望的正式发版版本号或上传验收截图。',
+              ask: {
+                comment_id: 'cmt_open_ended',
+                inbox_item_id: 'inb_open_ended',
+                question: '正式版 Release Tag 命名是什么？',
+                options: [],
+                state: 'open',
+                multi_select: false,
+              },
+              created_at: NOW,
+            },
+          ],
+        },
+      });
+    },
+  },
+};
+
+/** 13. 多选复选框提问 + 超长无空格串防横向撑爆验证（Storybook 双主题 + axe） */
+export const ItemDetailMultiSelectAndLongStringAsk: Story = {
+  args: {
+    initialSelectedId: 'wi_378_multi',
+    setup: (backend) => {
+      const longToken = 'x'.repeat(210);
+      seedStoryBackend(backend, {
+        items: [
+          makeItem({
+            id: 'wi_378_multi',
+            title: '多选门禁与超长串折行验收',
+            status: 'needs_you',
+            pending_inbox_count: 1,
+            pending_inbox_ids: ['inb_378_multi'],
+            progress: {
+              total: 0,
+              done: 0,
+              in_progress: 0,
+              needs_you: 0,
+              waiting: 0,
+              cancelled: 0,
+            },
+          }),
+        ],
+        children: [],
+        comments: {
+          wi_378_multi: [
+            {
+              id: 'cmt_multi_378',
+              item_id: 'wi_378_multi',
+              author_kind: 'bot',
+              author_bot_id: SEED_BOT_IDS.devLead,
+              kind: 'ask',
+              body: `超长无空格备注验证：${longToken}`,
+              ask: {
+                comment_id: 'cmt_multi_378',
+                inbox_item_id: 'inb_378_multi',
+                question: `请选择首批需要启用的验证平台（可多选）_${longToken.slice(0, 80)}`,
+                options: [
+                  {
+                    id: 'opt_1',
+                    label: 'macOS Apple Silicon',
+                    description: '本地编译 + 真实双二进制探针回归',
+                    recommended: true,
+                  },
+                  {
+                    id: 'opt_2',
+                    label: 'Windows x64',
+                    description: `跨平台安全边界校验_${longToken.slice(0, 72)}`,
+                    recommended: false,
+                  },
+                  {
+                    id: 'opt_3',
+                    label: 'Linux Headless CI',
+                    description: '自动化门禁与并发竞态回归',
+                    recommended: false,
+                  },
+                ],
+                recommended: 'opt_1',
+                state: 'open',
+                multi_select: true,
+              },
+              created_at: NOW,
+            },
+          ],
+        },
       });
     },
   },

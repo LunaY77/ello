@@ -2,12 +2,14 @@ import type { InfiniteData, QueryClient } from '@tanstack/react-query';
 
 import { queryKeys } from './query-keys';
 import { workItemQueryKeys } from './work-item-queries';
+import { dispatchWorkbenchCommand } from './workbench-command-dispatcher';
 
 import {
   ApiError,
   isAbort,
   watchChanges,
   type ApiClient,
+  type Bootstrap,
   type Bot,
   type Connector,
   type GlobalDeltaEvent,
@@ -17,6 +19,7 @@ import {
   type Watcher,
   type Workflow,
 } from '@/lib/api';
+import { closeDesktopBrowserTab, isElectronDesktop } from '@/lib/desktop';
 import { describeError } from '@/lib/errors';
 import { logger } from '@/lib/logger';
 import {
@@ -24,6 +27,12 @@ import {
   getConnectionState,
   type OfflineReason,
 } from '@/store/connection';
+import {
+  extractBotIdFromSpaceKey,
+  getWorkbenchActions,
+  getWorkbenchState,
+  type SpaceKey,
+} from '@/store/workbench';
 
 export type ChangeListener = (deltas: GlobalDeltaEvent[] | 'reset') => void;
 
@@ -31,6 +40,8 @@ export interface ChangeSyncOptions {
   api: ApiClient;
   queryClient: QueryClient;
   signal: AbortSignal;
+  /** 可选初始全局变更游标；缺省读取 `queryClient` 中已缓存的 `bootstrap.latest_change_seq`。 */
+  initialSeq?: number;
   sleep?: Sleep;
   visibility?: Visibility;
   hiddenInterval?: number;
@@ -55,10 +66,30 @@ function patchSessionRecord(
   if (typeof patch.latest_seq === 'number') next.latest_seq = patch.latest_seq;
   if (typeof patch.last_read_seq === 'number')
     next.last_read_seq = patch.last_read_seq;
+  if (typeof patch.mark_read_seq === 'number') {
+    next.last_read_seq = Math.max(next.last_read_seq, patch.mark_read_seq);
+  }
+  if (
+    typeof patch.unread_count !== 'number' &&
+    (typeof patch.last_read_seq === 'number' ||
+      typeof patch.mark_read_seq === 'number' ||
+      typeof patch.latest_seq === 'number')
+  ) {
+    next.unread_count =
+      next.last_read_seq >= next.latest_seq
+        ? 0
+        : Math.max(0, next.latest_seq - next.last_read_seq);
+  }
   if (typeof patch.queued_count === 'number')
     next.queued_count = patch.queued_count;
   if (typeof patch.bot_id === 'string') next.bot_id = patch.bot_id;
   if (typeof patch.bot_name === 'string') next.bot_name = patch.bot_name;
+  if (typeof patch.project_id === 'string' || patch.project_id === null) {
+    next.project_id = patch.project_id;
+  }
+  if (typeof patch.worktree_id === 'string' || patch.worktree_id === null) {
+    next.worktree_id = patch.worktree_id;
+  }
   if (typeof patch.harness_id === 'string') next.harness_id = patch.harness_id;
   if (typeof patch.ephemeral === 'boolean') next.ephemeral = patch.ephemeral;
   if (typeof patch.archived_at === 'string' || patch.archived_at === null) {
@@ -158,8 +189,36 @@ export class ChangeSyncBridge {
 
   start(): void {
     if (this.#watcher) return;
+    const readBootstrapSeq = (): number | undefined => {
+      const cached = this.#opts.queryClient.getQueryData<Bootstrap>(
+        queryKeys.bootstrap(),
+      );
+      return typeof cached?.latest_change_seq === 'number' &&
+        cached.latest_change_seq >= 0
+        ? cached.latest_change_seq
+        : undefined;
+    };
+    const initialSeq = this.#opts.initialSeq ?? readBootstrapSeq();
+    const watchClient: Pick<ApiClient, 'streamGlobalEvents' | 'listChanges'> = {
+      streamGlobalEvents: (after, handlers, signal) =>
+        this.#opts.api.streamGlobalEvents(
+          after ?? readBootstrapSeq(),
+          handlers,
+          signal,
+        ),
+      listChanges: (query, signal) => {
+        const currentAfter = query?.after ?? 0;
+        const resolvedAfter =
+          currentAfter > 0 ? currentAfter : (readBootstrapSeq() ?? 0);
+        return this.#opts.api.listChanges(
+          { ...query, after: resolvedAfter },
+          signal,
+        );
+      },
+    };
     this.#watcher = watchChanges({
-      client: this.#opts.api,
+      client: watchClient,
+      initialSeq,
       sleep: this.#opts.sleep,
       visibility: this.#opts.visibility,
       hiddenInterval: this.#opts.hiddenInterval,
@@ -270,47 +329,139 @@ export class ChangeSyncBridge {
 
     for (const delta of deltas) {
       const { entity, entity_id: id, op, payload, scope, revision } = delta;
+      const isUpdateOp = op === 'updated' || op === 'state_changed';
+
+      if (
+        delta.event === 'workbench.command' ||
+        entity === 'workbench' ||
+        entity === 'workbench_command' ||
+        entity === 'workbench.command' ||
+        (entity === 'lease' &&
+          (op === 'revoked' ||
+            op === 'deleted' ||
+            payload.action === 'cleanup_lease'))
+      ) {
+        const sid = scope.session_id;
+        const cachedSession = sid
+          ? qc.getQueryData<Session>(queryKeys.session(sid))
+          : undefined;
+        const fallbackBotId = scope.bot_id ?? cachedSession?.bot_id ?? null;
+        const botsPage = qc.getQueryData<{ items?: Bot[] }>(['bots']);
+        const matchedBot = fallbackBotId
+          ? botsPage?.items?.find((b) => b.id === fallbackBotId)
+          : undefined;
+        const normalizedPayload: Record<string, unknown> =
+          entity === 'lease' && !payload.action
+            ? {
+                ...payload,
+                action: 'cleanup_lease',
+                lease_id: payload.lease_id ?? scope.lease_id ?? id,
+              }
+            : {
+                ...payload,
+                ...(payload.command_id === undefined && id.startsWith('cmd_')
+                  ? { command_id: id }
+                  : {}),
+                ...(payload.lease_id === undefined && scope.lease_id
+                  ? { lease_id: scope.lease_id }
+                  : {}),
+              };
+        const result = dispatchWorkbenchCommand(normalizedPayload, {
+          fallbackBotId,
+          fallbackBotName: matchedBot?.name ?? cachedSession?.bot_name ?? null,
+        });
+        const commandId =
+          typeof normalizedPayload.command_id === 'string'
+            ? normalizedPayload.command_id.trim()
+            : '';
+        if (
+          commandId &&
+          !result.deduped &&
+          typeof this.#opts.api.ackWorkbenchCommand === 'function'
+        ) {
+          void this.#opts.api
+            .ackWorkbenchCommand({
+              command_id: commandId,
+              status: result.applied ? 'layout_applied' : 'ignored',
+            })
+            .catch(() => {
+              // 后端未开启或已超时的回执静默降级，不阻塞全局同步流。
+            });
+        }
+        continue;
+      }
 
       switch (entity) {
         case 'session': {
-          if (op === 'updated' && Object.keys(payload).length > 0) {
+          if (isUpdateOp && Object.keys(payload).length > 0) {
             qc.setQueryData<Session>(queryKeys.session(id), (prev) =>
               prev ? patchSessionRecord(prev, payload, revision) : prev,
             );
             this.#patchPagedLists<Session>(['sessions'], (s) =>
               s.id === id ? patchSessionRecord(s, payload, revision) : s,
             );
-            if (typeof payload.latest_seq === 'number') {
+            const noticeCode =
+              typeof payload.code === 'string' ? payload.code : '';
+            if (
+              typeof payload.latest_seq === 'number' ||
+              typeof payload.seq === 'number' ||
+              noticeCode === 'bot.create_offer' ||
+              noticeCode === 'bot.create_offer.resolved'
+            ) {
               void qc.invalidateQueries({ queryKey: queryKeys.transcript(id) });
             }
-            if (
+            if (noticeCode === 'bot.create_offer.resolved') {
+              needsBots = true;
+              needsBootstrap = true;
+            }
+            const affectsUnreadOrRun =
+              op === 'state_changed' ||
               typeof payload.unread_count === 'number' ||
               typeof payload.last_read_seq === 'number' ||
+              typeof payload.mark_read_seq === 'number' ||
               typeof payload.latest_seq === 'number' ||
               'archived_at' in payload ||
-              typeof payload.muted === 'boolean'
-            ) {
-              // 会话未读/已读/归档变更会影响 Bot.runtime_summary.unread_session_count（折叠文件夹聚合徽标）
+              typeof payload.muted === 'boolean';
+            if (affectsUnreadOrRun) {
+              // 会话状态/未读/已读/归档/静音变更会影响 Bot.runtime_summary（unread_session_count / active_run_count）
               needsBots = true;
+              if (scope.bot_id) {
+                void qc.invalidateQueries({
+                  queryKey: queryKeys.botDetail(scope.bot_id),
+                });
+              }
+            }
+            if (op === 'state_changed') {
+              void qc.invalidateQueries({ queryKey: queryKeys.session(id) });
+              void qc.invalidateQueries({ queryKey: ['sessions'] });
             }
           } else if (op === 'deleted') {
             qc.removeQueries({ queryKey: queryKeys.session(id) });
             this.#filterPagedLists(['sessions'], (s) => s.id !== id);
             needsBots = true;
+            needsBootstrap = true;
           } else {
             void qc.invalidateQueries({ queryKey: ['sessions'] });
             void qc.invalidateQueries({ queryKey: queryKeys.session(id) });
             void qc.invalidateQueries({ queryKey: queryKeys.transcript(id) });
             needsBots = true;
+            needsBootstrap = true;
           }
           break;
         }
         case 'run': {
           needsHealth = true;
+          needsBots = true;
+          needsBootstrap = true;
           const sid = scope.session_id;
           if (sid) {
             void qc.invalidateQueries({ queryKey: queryKeys.session(sid) });
             void qc.invalidateQueries({ queryKey: queryKeys.transcript(sid) });
+          }
+          if (scope.bot_id) {
+            void qc.invalidateQueries({
+              queryKey: queryKeys.botDetail(scope.bot_id),
+            });
           }
           void qc.invalidateQueries({ queryKey: ['sessions'] });
           break;
@@ -323,7 +474,7 @@ export class ChangeSyncBridge {
         }
         case 'bot': {
           needsBootstrap = true;
-          if (op === 'updated' && Object.keys(payload).length > 0) {
+          if (isUpdateOp && Object.keys(payload).length > 0) {
             this.#patchPagedLists<Bot>(['bots'], (b) =>
               b.id === id ? patchBotRecord(b, payload, revision) : b,
             );
@@ -332,6 +483,15 @@ export class ChangeSyncBridge {
             void qc.invalidateQueries({ queryKey: ['bots'] });
             void qc.invalidateQueries({ queryKey: queryKeys.botDetail(id) });
           }
+          void qc.invalidateQueries({ queryKey: queryKeys.botSoul(id) });
+          void qc.invalidateQueries({ queryKey: queryKeys.botMemoryIndex(id) });
+          void qc.invalidateQueries({
+            queryKey: queryKeys.botPromptPreview(id),
+          });
+          void qc.invalidateQueries({
+            predicate: (q) =>
+              q.queryKey[0] === 'session' && q.queryKey[2] === 'prompt-preview',
+          });
           void qc.invalidateQueries({ queryKey: queryKeys.botFolders() });
           break;
         }
@@ -365,6 +525,7 @@ export class ChangeSyncBridge {
         }
         case 'inbox': {
           needsBootstrap = true;
+          needsBots = true;
           void qc.invalidateQueries({ queryKey: ['inbox'] });
           void qc.invalidateQueries({ queryKey: workItemQueryKeys.all() });
           break;
@@ -384,8 +545,13 @@ export class ChangeSyncBridge {
           void qc.invalidateQueries({ queryKey: workItemQueryKeys.all() });
           break;
         }
-        case 'workflow': {
-          if (op === 'updated' && Object.keys(payload).length > 0) {
+        case 'workflow':
+        case 'once_wait': {
+          if (
+            entity === 'workflow' &&
+            isUpdateOp &&
+            Object.keys(payload).length > 0
+          ) {
             this.#patchPagedLists<Workflow>(['workflows'], (w) =>
               w.id === id ? patchWorkflowRecord(w, payload, revision) : w,
             );
@@ -406,7 +572,7 @@ export class ChangeSyncBridge {
         }
         case 'connector': {
           needsHealth = true;
-          if (op === 'updated' && Object.keys(payload).length > 0) {
+          if (isUpdateOp && Object.keys(payload).length > 0) {
             this.#patchPagedLists<Connector>(['connectors'], (c) =>
               c.id === id ? patchConnectorRecord(c, payload, revision) : c,
             );
@@ -428,17 +594,33 @@ export class ChangeSyncBridge {
           if (botId) {
             void qc.invalidateQueries({ queryKey: queryKeys.botMemory(botId) });
             void qc.invalidateQueries({
+              queryKey: queryKeys.botMemoryIndex(botId),
+            });
+            void qc.invalidateQueries({
               queryKey: queryKeys.botMemoryTidyRuns(botId),
             });
             void qc.invalidateQueries({ queryKey: queryKeys.botSoul(botId) });
+            void qc.invalidateQueries({
+              queryKey: queryKeys.botPromptPreview(botId),
+            });
           } else {
             void qc.invalidateQueries({ queryKey: ['bot'] });
           }
+          void qc.invalidateQueries({
+            predicate: (q) =>
+              q.queryKey[0] === 'session' && q.queryKey[2] === 'prompt-preview',
+          });
           break;
         }
         case 'settings': {
           needsBootstrap = true;
           void qc.invalidateQueries({ queryKey: queryKeys.settings() });
+          void qc.invalidateQueries({ queryKey: queryKeys.globalRules() });
+          void qc.invalidateQueries({
+            predicate: (q) =>
+              (q.queryKey[0] === 'session' || q.queryKey[0] === 'bot') &&
+              q.queryKey[2] === 'prompt-preview',
+          });
           break;
         }
         case 'harness':
@@ -476,9 +658,126 @@ export class ChangeSyncBridge {
           }
           break;
         }
+        case 'device': {
+          void qc.invalidateQueries({ queryKey: queryKeys.devices() });
+          void qc.invalidateQueries({ queryKey: queryKeys.hosts() });
+          break;
+        }
         case 'host_bridge': {
           needsHealth = true;
           void qc.invalidateQueries({ queryKey: queryKeys.hosts() });
+          void qc.invalidateQueries({ queryKey: queryKeys.devices() });
+          break;
+        }
+        case 'browser': {
+          const browserTabId =
+            typeof payload.browser_tab_id === 'string' &&
+            payload.browser_tab_id.startsWith('btab_')
+              ? payload.browser_tab_id
+              : id.startsWith('btab_')
+                ? id
+                : '';
+          if (!browserTabId) break;
+          const wbState = getWorkbenchState();
+          const wbActions = getWorkbenchActions();
+
+          if (op === 'deleted') {
+            if (isElectronDesktop()) {
+              void closeDesktopBrowserTab(browserTabId).catch(() => undefined);
+            }
+            for (const spaceKey of Object.keys(
+              wbState.spacesByKey,
+            ) as SpaceKey[]) {
+              const layout = wbState.spacesByKey[spaceKey];
+              if (!layout) continue;
+              for (const tab of layout.primary.tabs) {
+                if (
+                  tab.kind === 'browser' &&
+                  tab.browserTabId === browserTabId
+                ) {
+                  wbActions.closeSpaceTab(spaceKey, 'primary', tab.id);
+                }
+              }
+              for (const tab of layout.secondary?.tabs ?? []) {
+                if (
+                  tab.kind === 'browser' &&
+                  tab.browserTabId === browserTabId
+                ) {
+                  wbActions.closeSpaceTab(spaceKey, 'secondary', tab.id);
+                }
+              }
+            }
+            break;
+          }
+
+          const rawUrl =
+            typeof payload.url === 'string' ? payload.url.trim() : '';
+          const effectiveUrl =
+            rawUrl && rawUrl.toLowerCase() !== 'about:blank' ? rawUrl : '';
+          const rawTitle =
+            typeof payload.title === 'string' ? payload.title.trim() : '';
+
+          let updatedExisting = false;
+          for (const spaceKey of Object.keys(
+            wbState.spacesByKey,
+          ) as SpaceKey[]) {
+            const layout = wbState.spacesByKey[spaceKey];
+            if (!layout) continue;
+            const existingTab = [
+              ...layout.primary.tabs,
+              ...(layout.secondary?.tabs ?? []),
+            ].find(
+              (tab) =>
+                tab.kind === 'browser' && tab.browserTabId === browserTabId,
+            );
+            if (existingTab) {
+              wbActions.updateSpaceTab(spaceKey, existingTab.id, {
+                ...(effectiveUrl ? { url: effectiveUrl } : {}),
+                ...(rawTitle ? { title: rawTitle } : {}),
+              });
+              updatedExisting = true;
+            }
+          }
+
+          if (!updatedExisting && (op === 'created' || Boolean(effectiveUrl))) {
+            const sid = scope.session_id;
+            const cachedSession = sid
+              ? qc.getQueryData<Session>(queryKeys.session(sid))
+              : undefined;
+            const cachedBootstrap = qc.getQueryData<Bootstrap>(
+              queryKeys.bootstrap(),
+            );
+            const fallbackBotId =
+              scope.bot_id ??
+              cachedSession?.bot_id ??
+              extractBotIdFromSpaceKey(wbState.activeSpaceKey) ??
+              extractBotIdFromSpaceKey(wbState.lastBotSpaceKey) ??
+              cachedBootstrap?.bots[0]?.id ??
+              null;
+            if (fallbackBotId) {
+              const botsPage = qc.getQueryData<{ items?: Bot[] }>(['bots']);
+              const matchedBot = botsPage?.items?.find(
+                (b) => b.id === fallbackBotId,
+              );
+              dispatchWorkbenchCommand(
+                {
+                  action: 'open_tab',
+                  bot_id: fallbackBotId,
+                  tab_kind: 'browser',
+                  browser_tab_id: browserTabId,
+                  ...(effectiveUrl ? { url: effectiveUrl } : {}),
+                  ...(rawTitle ? { title: rawTitle } : {}),
+                  pane: 'secondary',
+                  focus: true,
+                },
+                {
+                  fallbackBotId,
+                  fallbackBotName:
+                    matchedBot?.name ?? cachedSession?.bot_name ?? null,
+                },
+              );
+            }
+          }
           break;
         }
         default:

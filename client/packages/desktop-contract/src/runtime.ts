@@ -81,10 +81,17 @@ export const DESKTOP_INVOKE_ROUTES: Readonly<DesktopInvokeMap> =
     browserFocusComment: defineInvokeRoute(
       'ello:desktop:browser:focus-comment',
     ),
+    browserResolveDownload: defineInvokeRoute(
+      'ello:desktop:browser:resolve-download',
+    ),
     readLocalTextFile: defineInvokeRoute('ello:desktop:fs:read-local-text'),
     windowTitlebarDoubleClick: defineInvokeRoute(
       'ello:desktop:window:titlebar-double-click',
     ),
+    windowFocus: defineInvokeRoute('ello:desktop:window:focus'),
+    setThemeSource: defineInvokeRoute('ello:desktop:set-theme-source'),
+    setUnreadBadge: defineInvokeRoute('ello:desktop:set-unread-badge'),
+    setZoomFactor: defineInvokeRoute('ello:desktop:set-zoom-factor'),
   });
 
 /** 全部受控主进程推送事件 IPC 路由注册表（与 `DesktopEventMap` 编译期双向锁死）。 */
@@ -145,9 +152,14 @@ export const DESKTOP_IPC_CHANNELS: DesktopIpcChannels = Object.freeze({
   browserSetInspectMode: DESKTOP_INVOKE_ROUTES.browserSetInspectMode.channel,
   browserSyncComments: DESKTOP_INVOKE_ROUTES.browserSyncComments.channel,
   browserFocusComment: DESKTOP_INVOKE_ROUTES.browserFocusComment.channel,
+  browserResolveDownload: DESKTOP_INVOKE_ROUTES.browserResolveDownload.channel,
   readLocalTextFile: DESKTOP_INVOKE_ROUTES.readLocalTextFile.channel,
   windowTitlebarDoubleClick:
     DESKTOP_INVOKE_ROUTES.windowTitlebarDoubleClick.channel,
+  windowFocus: DESKTOP_INVOKE_ROUTES.windowFocus.channel,
+  setThemeSource: DESKTOP_INVOKE_ROUTES.setThemeSource.channel,
+  setUnreadBadge: DESKTOP_INVOKE_ROUTES.setUnreadBadge.channel,
+  setZoomFactor: DESKTOP_INVOKE_ROUTES.setZoomFactor.channel,
   eventAgentCursor: DESKTOP_EVENT_ROUTES.eventAgentCursor.channel,
   eventHandoffRequired: DESKTOP_EVENT_ROUTES.eventHandoffRequired.channel,
   eventTabUpdated: DESKTOP_EVENT_ROUTES.eventTabUpdated.channel,
@@ -166,9 +178,9 @@ export const DESKTOP_IPC_CHANNELS: DesktopIpcChannels = Object.freeze({
 export const MIN_ZOOM_FACTOR = 0.75;
 export const MAX_ZOOM_FACTOR = 1.5;
 
-/** 将缩放倍率安全限幅到 `[0.75, 1.5]`；非有限数值回退为 `1`。 */
+/** 将缩放倍率安全限幅到 `[0.75, 1.5]`；非有限数值或非正数回退为 `1`。 */
 export function clampZoomFactor(factor: number): number {
-  if (typeof factor !== 'number' || !Number.isFinite(factor)) {
+  if (typeof factor !== 'number' || !Number.isFinite(factor) || factor <= 0) {
     return 1;
   }
   return Math.min(MAX_ZOOM_FACTOR, Math.max(MIN_ZOOM_FACTOR, factor));
@@ -186,7 +198,7 @@ export interface CreateDesktopBridgeOptions {
  */
 export function createElloDesktopBridge(
   options: CreateDesktopBridgeOptions,
-): ElloDesktopBridge {
+): Required<ElloDesktopBridge> {
   const { ipcRenderer, platform, webFrame } = options;
 
   const invoke = <K extends DesktopInvokeKey>(
@@ -211,12 +223,20 @@ export function createElloDesktopBridge(
     };
   };
 
-  const bridge: ElloDesktopBridge = {
+  const bridge: Required<ElloDesktopBridge> = {
     isElectron: true,
     platform,
     setZoomFactor: (factor) => {
       const clamped = clampZoomFactor(factor);
       webFrame?.setZoomFactor(clamped);
+      // 同步返回 clamped 保持既有契约 100% 兼容，同时通过 FIFO IPC 通道通知主进程更新缓存并重算可见 WebContentsView DIP 边界。
+      try {
+        void Promise.resolve(invoke('setZoomFactor', clamped)).catch(
+          () => undefined,
+        );
+      } catch {
+        // 忽略渲染进程卸载或极简 stub 期间的同步 IPC 异常，避免打断首帧缩放。
+      }
       return clamped;
     },
     getLocalApiPort: () => invoke('localApiPort'),
@@ -227,9 +247,18 @@ export function createElloDesktopBridge(
     setQuitHold: (enabled) => invoke('setQuitHold', enabled),
     confirmQuit: () => invoke('confirmQuit'),
     getDesktopState: () => invoke('getState'),
-    saveRemoteToken: (token) => invoke('remoteTokenSave', token),
-    clearRemoteToken: () => invoke('remoteTokenClear'),
-    proxyHasToken: (source) => invoke('proxyHasToken', source),
+    saveRemoteToken: (token, profileId) =>
+      profileId !== undefined
+        ? invoke('remoteTokenSave', token, profileId)
+        : invoke('remoteTokenSave', token),
+    clearRemoteToken: (profileId) =>
+      profileId !== undefined
+        ? invoke('remoteTokenClear', profileId)
+        : invoke('remoteTokenClear'),
+    proxyHasToken: (source, profileId) =>
+      profileId !== undefined
+        ? invoke('proxyHasToken', source, profileId)
+        : invoke('proxyHasToken', source),
     proxyHttp: (request) => invoke('proxyHttp', request),
     proxySseStart: (request) => invoke('proxySseStart', request),
     proxySseStop: (streamId) => invoke('proxySseStop', streamId),
@@ -261,8 +290,13 @@ export function createElloDesktopBridge(
       invoke('browserSyncComments', browserTabId, comments, labels),
     focusBrowserComment: (browserTabId, commentId, labels) =>
       invoke('browserFocusComment', browserTabId, commentId, labels),
+    resolveBrowserDownload: (browserTabId, downloadId, decision) =>
+      invoke('browserResolveDownload', browserTabId, downloadId, decision),
     readLocalTextFile: (request) => invoke('readLocalTextFile', request),
     windowTitlebarDoubleClick: () => invoke('windowTitlebarDoubleClick'),
+    focusWindow: () => invoke('windowFocus'),
+    setThemeSource: (theme) => invoke('setThemeSource', theme),
+    setUnreadBadge: (request) => invoke('setUnreadBadge', request),
     onAgentCursor: (listener) => subscribe('eventAgentCursor', listener),
     onHandoffRequired: (listener) =>
       subscribe('eventHandoffRequired', listener),

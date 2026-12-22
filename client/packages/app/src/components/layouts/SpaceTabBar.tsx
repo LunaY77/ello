@@ -2,18 +2,22 @@ import {
   Check,
   ChevronDown,
   Columns2,
+  ExternalLink,
   FileCode2,
   Globe,
+  Layers,
   MessageSquare,
   PanelRightOpen,
   Plus,
   Search,
+  Square,
   Terminal,
   X,
 } from 'lucide-react';
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -23,7 +27,14 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 
+import {
+  computeTerminalClosePopoverPlacement,
+  TERMINAL_CLOSE_POPOVER_EDGE_PADDING,
+  type TerminalClosePopoverPlacement,
+} from './space-tab-popover';
+
 import { BotAvatar } from '@/components/bot-avatar';
+import { Button } from '@/components/ui/button';
 import {
   Popover,
   PopoverContent,
@@ -72,6 +83,65 @@ export interface SpaceBotMeta {
   avatarRef?: string | null;
 }
 
+/** 关闭含活进程/租约的终端标签时，在标签 `×` 原点锚定的轻量确认气泡上下文。 */
+export interface PendingCloseTerminalTarget {
+  pane: SpacePaneKey;
+  tabId: string;
+  commandLabel: string;
+  pid?: number | null;
+  ports?: readonly number[];
+}
+
+/** 顶栏「N 后台进程」胶囊展示的活跃后台进程条目（包含已隐藏标签但保活的终端进程）。 */
+export interface BackgroundProcessItem {
+  id: string;
+  terminalId: string;
+  tabId?: string;
+  pane?: SpacePaneKey;
+  label: string;
+  pid?: number | null;
+  ports?: readonly number[];
+  hasOpenTab: boolean;
+}
+
+function formatProcessMetaSummary(
+  commandLabel: string,
+  pid?: number | null,
+  ports?: readonly number[],
+): string {
+  const parts: string[] = [];
+  if (commandLabel.trim()) parts.push(commandLabel.trim());
+  if (typeof pid === 'number' && Number.isFinite(pid) && pid > 0) {
+    parts.push(`PID ${String(pid)}`);
+  }
+  if (ports && ports.length > 0) {
+    for (const port of ports) {
+      if (Number.isFinite(port) && port > 0) {
+        parts.push(`:${String(port)}`);
+      }
+    }
+  }
+  return parts.join(' · ');
+}
+
+function formatProcessMetaTail(
+  pid?: number | null,
+  ports?: readonly number[],
+): string {
+  const parts: string[] = [];
+  if (typeof pid === 'number' && Number.isFinite(pid) && pid > 0) {
+    parts.push(`PID ${String(pid)}`);
+  }
+  if (ports && ports.length > 0) {
+    for (const port of ports) {
+      if (Number.isFinite(port) && port > 0) {
+        parts.push(`:${String(port)}`);
+      }
+    }
+  }
+  return parts.join(' · ');
+}
+
 export interface SpaceTabBarProps {
   spaceKind: 'bot';
   layout: BotSpaceLayout;
@@ -79,6 +149,16 @@ export interface SpaceTabBarProps {
   /** 单聊 Bot Space 展示右侧栏展开钮（当右栏收起时）。 */
   showExpandRightPanel?: boolean;
   onExpandRightPanel?: () => void;
+  /** 当前锚定在终端标签 `×` 原点的活进程关窗确认气泡。 */
+  pendingCloseTerminal?: PendingCloseTerminalTarget | null;
+  onDismissCloseTerminal?: () => void;
+  onCloseTerminalViewOnly?: (target: PendingCloseTerminalTarget) => void;
+  onTerminateAndCloseTerminal?: (target: PendingCloseTerminalTarget) => void;
+  /** 当前工作区存在的后台活跃进程列表（含仅关标签后保活的进程），驱动顶栏胶囊与列表浮层。 */
+  backgroundProcesses?: readonly BackgroundProcessItem[];
+  onFocusBackgroundProcess?: (item: BackgroundProcessItem) => void;
+  onStopBackgroundProcess?: (item: BackgroundProcessItem) => void;
+  onStopAllBackgroundProcesses?: () => void;
   onSelectTab: (pane: SpacePaneKey, tabId: string) => void;
   onCloseTab: (pane: SpacePaneKey, tabId: string) => void;
   /** Retained for backward compatibility with Root/Storybook; `+` now opens full-page NewTabLauncher directly. */
@@ -111,6 +191,8 @@ function renderTabKindIcon(kind: SpaceTabKind) {
       return <Globe aria-hidden className="size-3.5 shrink-0 opacity-80" />;
     case 'file':
       return <FileCode2 aria-hidden className="size-3.5 shrink-0 opacity-80" />;
+    case 'context':
+      return <Layers aria-hidden className="size-3.5 shrink-0 opacity-80" />;
     case 'session':
     case 'draft':
     default:
@@ -129,6 +211,14 @@ interface PaneTabStripProps {
   showExpandRightPanel: boolean;
   botMeta?: SpaceBotMeta | null;
   widthStyle?: string;
+  pendingCloseTerminal?: PendingCloseTerminalTarget | null;
+  onDismissCloseTerminal?: () => void;
+  onCloseTerminalViewOnly?: (target: PendingCloseTerminalTarget) => void;
+  onTerminateAndCloseTerminal?: (target: PendingCloseTerminalTarget) => void;
+  backgroundProcesses?: readonly BackgroundProcessItem[];
+  onFocusBackgroundProcess?: (item: BackgroundProcessItem) => void;
+  onStopBackgroundProcess?: (item: BackgroundProcessItem) => void;
+  onStopAllBackgroundProcesses?: () => void;
   onSelectTab: (pane: SpacePaneKey, tabId: string) => void;
   onCloseTab: (pane: SpacePaneKey, tabId: string) => void;
   onOpenLauncher: (targetPane: SpacePaneKey) => void;
@@ -158,6 +248,14 @@ function PaneTabStrip({
   showExpandRightPanel,
   botMeta,
   widthStyle,
+  pendingCloseTerminal = null,
+  onDismissCloseTerminal,
+  onCloseTerminalViewOnly,
+  onTerminateAndCloseTerminal,
+  backgroundProcesses = [],
+  onFocusBackgroundProcess,
+  onStopBackgroundProcess,
+  onStopAllBackgroundProcesses,
   onSelectTab,
   onCloseTab,
   onOpenLauncher,
@@ -169,8 +267,10 @@ function PaneTabStrip({
   onTabDragStateChange,
 }: PaneTabStripProps) {
   const { pick } = useI18n();
+  const stripRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const tabElsRef = useRef<Map<string, HTMLDivElement>>(new Map());
+  const pendingCloseTriggerRef = useRef<HTMLButtonElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const suppressClickTabIdRef = useRef<string | null>(null);
 
@@ -178,11 +278,38 @@ function PaneTabStrip({
   const [isOverflowing, setIsOverflowing] = useState(false);
   const [allTabsOpen, setAllTabsOpen] = useState(false);
   const [allTabsQuery, setAllTabsQuery] = useState('');
+  const [bgProcessesOpen, setBgProcessesOpen] = useState(false);
+  const [closePopoverPlacement, setClosePopoverPlacement] =
+    useState<TerminalClosePopoverPlacement>({
+      align: 'start',
+      alignOffset: 0,
+    });
+  const viewOnlyCloseBtnRef = useRef<HTMLButtonElement>(null);
 
   const activeDrag = useActiveTabDrag();
+  const hasAnchoredClosePopover =
+    pendingCloseTerminal !== null && pendingCloseTerminal.pane === pane;
 
-  // 弹出菜单或标签拖拽期间对称隐藏 Electron 原生浏览器视图，避免遮挡或吞事件
-  useNativeBrowserOcclusion(allTabsOpen || activeDrag !== null);
+  // 弹出菜单、活进程确认气泡、后台进程浮层或标签拖拽期间对称隐藏 Electron 原生浏览器视图，避免遮挡或吞事件
+  useNativeBrowserOcclusion(
+    allTabsOpen ||
+      bgProcessesOpen ||
+      hasAnchoredClosePopover ||
+      activeDrag !== null,
+  );
+
+  useEffect(() => {
+    if (!hasAnchoredClosePopover) return;
+    requestAnimationFrame(() => {
+      viewOnlyCloseBtnRef.current?.focus();
+    });
+  }, [hasAnchoredClosePopover, pendingCloseTerminal?.tabId]);
+
+  useEffect(() => {
+    if (backgroundProcesses.length === 0 && bgProcessesOpen) {
+      setBgProcessesOpen(false);
+    }
+  }, [backgroundProcesses.length, bgProcessesOpen]);
 
   const pinnedTab = useMemo(
     () =>
@@ -198,6 +325,49 @@ function PaneTabStrip({
         : paneState.tabs,
     [paneState.tabs, pinnedTab],
   );
+
+  const syncClosePopoverPlacement = useCallback(() => {
+    if (!pendingCloseTerminal || pendingCloseTerminal.pane !== pane) return;
+    const targetTabId = pendingCloseTerminal.tabId;
+    const scrollableIdx = scrollableTabs.findIndex(
+      (tab) => tab.id === targetTabId,
+    );
+    const next = computeTerminalClosePopoverPlacement({
+      stripRect: stripRef.current?.getBoundingClientRect() ?? null,
+      tabRect:
+        tabElsRef.current.get(targetTabId)?.getBoundingClientRect() ?? null,
+      triggerRect:
+        pendingCloseTriggerRef.current?.getBoundingClientRect() ?? null,
+      scrollableIndex: scrollableIdx >= 0 ? scrollableIdx : 0,
+    });
+    setClosePopoverPlacement((prev) =>
+      prev.align === next.align && prev.alignOffset === next.alignOffset
+        ? prev
+        : next,
+    );
+  }, [pane, pendingCloseTerminal, scrollableTabs]);
+
+  useLayoutEffect(() => {
+    if (!hasAnchoredClosePopover) return;
+    syncClosePopoverPlacement();
+    const stripEl = stripRef.current;
+    const scrollEl = scrollRef.current;
+    const onGeometryChange = () => {
+      syncClosePopoverPlacement();
+    };
+    window.addEventListener('resize', onGeometryChange);
+    scrollEl?.addEventListener('scroll', onGeometryChange, { passive: true });
+    let ro: ResizeObserver | null = null;
+    if (stripEl && typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(onGeometryChange);
+      ro.observe(stripEl);
+    }
+    return () => {
+      window.removeEventListener('resize', onGeometryChange);
+      scrollEl?.removeEventListener('scroll', onGeometryChange);
+      ro?.disconnect();
+    };
+  }, [hasAnchoredClosePopover, syncClosePopoverPlacement]);
 
   const syncScrollMetrics = useCallback(() => {
     const el = scrollRef.current;
@@ -351,6 +521,7 @@ function PaneTabStrip({
 
   return (
     <div
+      ref={stripRef}
       data-testid={`space-tab-strip-${pane}`}
       data-pane-focused={isFocused ? 'true' : 'false'}
       style={widthStyle ? { width: widthStyle } : undefined}
@@ -540,27 +711,128 @@ function PaneTabStrip({
                     />
                   ) : null}
                 </button>
-                <button
-                  type="button"
-                  data-tab-close-btn="true"
-                  aria-label={pick({
-                    zh: `关闭 ${tab.title}`,
-                    en: `Close ${tab.title}`,
-                  })}
-                  data-testid={`space-tab-close-${tab.id}`}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    onCloseTab(pane, tab.id);
-                  }}
-                  className={cn(
-                    'inline-flex size-4 shrink-0 items-center justify-center rounded-[4px] text-muted-foreground hover:bg-accent hover:text-foreground',
-                    active
-                      ? 'opacity-70 hover:opacity-100'
-                      : 'opacity-0 group-focus-within:opacity-100 group-hover:opacity-80 focus-visible:opacity-100',
-                  )}
-                >
-                  <X aria-hidden className="size-3" />
-                </button>
+                {pendingCloseTerminal !== null &&
+                pendingCloseTerminal.pane === pane &&
+                pendingCloseTerminal.tabId === tab.id ? (
+                  <Popover
+                    open
+                    onOpenChange={(nextOpen) => {
+                      if (!nextOpen) onDismissCloseTerminal?.();
+                    }}
+                  >
+                    <PopoverTrigger asChild>
+                      <button
+                        ref={pendingCloseTriggerRef}
+                        type="button"
+                        data-tab-close-btn="true"
+                        aria-label={pick({
+                          zh: `关闭 ${tab.title}`,
+                          en: `Close ${tab.title}`,
+                        })}
+                        data-testid={`space-tab-close-${tab.id}`}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          onDismissCloseTerminal?.();
+                        }}
+                        className="inline-flex size-4 shrink-0 items-center justify-center rounded-[4px] bg-accent text-foreground opacity-100"
+                      >
+                        <X aria-hidden className="size-3" />
+                      </button>
+                    </PopoverTrigger>
+                    <PopoverContent
+                      side="bottom"
+                      align={closePopoverPlacement.align}
+                      alignOffset={closePopoverPlacement.alignOffset}
+                      sideOffset={6}
+                      collisionPadding={TERMINAL_CLOSE_POPOVER_EDGE_PADDING}
+                      data-testid="terminal-close-confirm-popover"
+                      data-popover-align={closePopoverPlacement.align}
+                      data-popover-align-offset={String(
+                        closePopoverPlacement.alignOffset,
+                      )}
+                      className="w-[272px] rounded-[10px] border border-border bg-popover p-3 text-popover-foreground shadow-md"
+                    >
+                      <div className="flex items-center gap-2">
+                        <span
+                          aria-hidden
+                          className="size-1.5 shrink-0 animate-pulse rounded-full bg-running"
+                        />
+                        <span className="truncate text-[13px] font-semibold text-foreground">
+                          {pick({
+                            zh: '终端有运行中进程',
+                            en: 'Running process in terminal',
+                          })}
+                        </span>
+                      </div>
+                      <p
+                        data-testid="terminal-close-confirm-summary"
+                        title={formatProcessMetaSummary(
+                          pendingCloseTerminal.commandLabel,
+                          pendingCloseTerminal.pid,
+                          pendingCloseTerminal.ports,
+                        )}
+                        className="mt-1 truncate font-mono text-[11.5px] text-muted-foreground tabular-nums"
+                      >
+                        {formatProcessMetaSummary(
+                          pendingCloseTerminal.commandLabel,
+                          pendingCloseTerminal.pid,
+                          pendingCloseTerminal.ports,
+                        )}
+                      </p>
+                      <div className="flex items-center justify-end gap-1.5 pt-2.5">
+                        <Button
+                          ref={viewOnlyCloseBtnRef}
+                          type="button"
+                          variant="outline"
+                          size="xs"
+                          data-testid="terminal-close-view-only-btn"
+                          title={pick({
+                            zh: '保留后台运行',
+                            en: 'Keep running in background',
+                          })}
+                          onClick={() => {
+                            onCloseTerminalViewOnly?.(pendingCloseTerminal);
+                          }}
+                        >
+                          {pick({ zh: '仅关标签', en: 'Close tab only' })}
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="destructive"
+                          size="xs"
+                          data-testid="terminal-close-terminate-btn"
+                          onClick={() => {
+                            onTerminateAndCloseTerminal?.(pendingCloseTerminal);
+                          }}
+                        >
+                          {pick({ zh: '终止并关闭', en: 'Stop & close' })}
+                        </Button>
+                      </div>
+                    </PopoverContent>
+                  </Popover>
+                ) : (
+                  <button
+                    type="button"
+                    data-tab-close-btn="true"
+                    aria-label={pick({
+                      zh: `关闭 ${tab.title}`,
+                      en: `Close ${tab.title}`,
+                    })}
+                    data-testid={`space-tab-close-${tab.id}`}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      onCloseTab(pane, tab.id);
+                    }}
+                    className={cn(
+                      'inline-flex size-4 shrink-0 items-center justify-center rounded-[4px] text-muted-foreground hover:bg-accent hover:text-foreground',
+                      active
+                        ? 'opacity-70 hover:opacity-100'
+                        : 'opacity-0 group-focus-within:opacity-100 group-hover:opacity-80 focus-visible:opacity-100',
+                    )}
+                  >
+                    <X aria-hidden className="size-3" />
+                  </button>
+                )}
               </div>
             );
           })}
@@ -572,8 +844,142 @@ function PaneTabStrip({
         </div>
       </div>
 
-      {/* Zone 3: 最右钉死操作区（永不挤压：N ▾ 全量搜索 + `+` 全页新标签启动器 + ⌘\ 分屏开关） */}
+      {/* Zone 3: 最右钉死操作区（永不挤压：后台进程胶囊 + N ▾ 全量搜索 + `+` 全页新标签启动器 + ⌘\ 分屏开关） */}
       <div className="flex h-full shrink-0 items-center gap-0.5 border-l border-border/60 bg-background px-1">
+        {showSplitToggle && backgroundProcesses.length > 0 ? (
+          <Popover open={bgProcessesOpen} onOpenChange={setBgProcessesOpen}>
+            <PopoverTrigger asChild>
+              <button
+                type="button"
+                data-testid="space-bg-processes-pill"
+                className="ello-press app-no-drag mr-0.5 inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full border border-border bg-secondary/75 px-2 text-[11px] font-medium text-foreground tabular-nums hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+              >
+                <span
+                  aria-hidden
+                  className="size-1.5 shrink-0 rounded-full bg-running"
+                />
+                <span>
+                  {backgroundProcesses.length === 1 &&
+                  backgroundProcesses[0]?.ports?.[0]
+                    ? pick({
+                        zh: `1 后台进程 · :${String(backgroundProcesses[0].ports[0])}`,
+                        en: `1 background · :${String(backgroundProcesses[0].ports[0])}`,
+                      })
+                    : pick({
+                        zh: `${String(backgroundProcesses.length)} 后台进程`,
+                        en: `${String(backgroundProcesses.length)} background`,
+                      })}
+                </span>
+              </button>
+            </PopoverTrigger>
+            <PopoverContent
+              side="bottom"
+              align="end"
+              sideOffset={6}
+              collisionPadding={8}
+              data-testid="space-bg-processes-popover"
+              className="w-[300px] overflow-hidden rounded-[10px] border border-border bg-popover p-0 text-popover-foreground shadow-md"
+            >
+              <div className="flex items-center justify-between border-b border-border px-3 py-2">
+                <span className="text-xs font-semibold text-foreground tabular-nums">
+                  {pick({
+                    zh: `后台进程 (${String(backgroundProcesses.length)})`,
+                    en: `Background processes (${String(backgroundProcesses.length)})`,
+                  })}
+                </span>
+                {backgroundProcesses.length >= 2 &&
+                onStopAllBackgroundProcesses ? (
+                  <button
+                    type="button"
+                    data-testid="space-bg-processes-stop-all"
+                    onClick={() => {
+                      onStopAllBackgroundProcesses();
+                      setBgProcessesOpen(false);
+                    }}
+                    className="rounded-sm px-1.5 py-0.5 text-[11px] font-medium text-destructive hover:bg-destructive/10 focus-visible:outline-2 focus-visible:outline-ring"
+                  >
+                    {pick({ zh: '全部停止', en: 'Stop all' })}
+                  </button>
+                ) : null}
+              </div>
+              <div className="max-h-64 divide-y divide-border/70 overflow-y-auto">
+                {backgroundProcesses.map((proc) => {
+                  const metaTail = formatProcessMetaTail(proc.pid, proc.ports);
+                  return (
+                    <div
+                      key={proc.id}
+                      data-testid={`space-bg-process-row-${proc.id}`}
+                      className="flex items-center justify-between gap-2 px-3 py-2"
+                    >
+                      <div className="flex min-w-0 flex-1 items-start gap-2">
+                        <span
+                          aria-hidden
+                          className="mt-1.5 size-1.5 shrink-0 rounded-full bg-running"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-[12.5px] font-medium text-foreground">
+                            {proc.label}
+                          </div>
+                          {metaTail ? (
+                            <div className="truncate font-mono text-[11px] text-muted-foreground tabular-nums">
+                              {metaTail}
+                            </div>
+                          ) : null}
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1">
+                        {onFocusBackgroundProcess ? (
+                          <button
+                            type="button"
+                            data-testid={`space-bg-process-open-${proc.id}`}
+                            aria-label={
+                              proc.hasOpenTab
+                                ? pick({ zh: '聚焦终端', en: 'Focus terminal' })
+                                : pick({ zh: '打开终端', en: 'Open terminal' })
+                            }
+                            onClick={() => {
+                              onFocusBackgroundProcess(proc);
+                              setBgProcessesOpen(false);
+                            }}
+                            className="inline-flex h-6 items-center gap-1 rounded-[5px] px-1.5 text-[11px] font-medium text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                          >
+                            <ExternalLink aria-hidden className="size-3" />
+                            <span>
+                              {proc.hasOpenTab
+                                ? pick({ zh: '聚焦', en: 'Focus' })
+                                : pick({ zh: '打开终端', en: 'Open' })}
+                            </span>
+                          </button>
+                        ) : null}
+                        {onStopBackgroundProcess ? (
+                          <button
+                            type="button"
+                            data-testid={`space-bg-process-stop-${proc.id}`}
+                            aria-label={pick({
+                              zh: `停止 ${proc.label}`,
+                              en: `Stop ${proc.label}`,
+                            })}
+                            onClick={() => {
+                              onStopBackgroundProcess(proc);
+                            }}
+                            className="inline-flex h-6 items-center gap-1 rounded-[5px] px-1.5 text-[11px] font-medium text-destructive hover:bg-destructive/10 focus-visible:outline-2 focus-visible:outline-ring"
+                          >
+                            <Square
+                              aria-hidden
+                              className="size-2.5 fill-current"
+                            />
+                            <span>{pick({ zh: '停止', en: 'Stop' })}</span>
+                          </button>
+                        ) : null}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </PopoverContent>
+          </Popover>
+        ) : null}
+
         {showAllTabsTrigger ? (
           <Popover open={allTabsOpen} onOpenChange={setAllTabsOpen}>
             <PopoverTrigger asChild>
@@ -774,6 +1180,14 @@ export function SpaceTabBar({
   botMeta,
   showExpandRightPanel = false,
   onExpandRightPanel,
+  pendingCloseTerminal = null,
+  onDismissCloseTerminal,
+  onCloseTerminalViewOnly,
+  onTerminateAndCloseTerminal,
+  backgroundProcesses = [],
+  onFocusBackgroundProcess,
+  onStopBackgroundProcess,
+  onStopAllBackgroundProcesses,
   onSelectTab,
   onCloseTab,
   onCreateTab,
@@ -830,6 +1244,14 @@ export function SpaceTabBar({
         showExpandRightPanel={!isSplit && showExpandRightPanel}
         botMeta={botMeta}
         widthStyle={isSplit ? `${String(layout.splitRatio * 100)}%` : undefined}
+        pendingCloseTerminal={pendingCloseTerminal}
+        onDismissCloseTerminal={onDismissCloseTerminal}
+        onCloseTerminalViewOnly={onCloseTerminalViewOnly}
+        onTerminateAndCloseTerminal={onTerminateAndCloseTerminal}
+        backgroundProcesses={backgroundProcesses}
+        onFocusBackgroundProcess={onFocusBackgroundProcess}
+        onStopBackgroundProcess={onStopBackgroundProcess}
+        onStopAllBackgroundProcesses={onStopAllBackgroundProcesses}
         onSelectTab={onSelectTab}
         onCloseTab={onCloseTab}
         onOpenLauncher={handleOpenLauncher}
@@ -850,6 +1272,14 @@ export function SpaceTabBar({
           showSplitToggle
           showExpandRightPanel={showExpandRightPanel}
           botMeta={botMeta}
+          pendingCloseTerminal={pendingCloseTerminal}
+          onDismissCloseTerminal={onDismissCloseTerminal}
+          onCloseTerminalViewOnly={onCloseTerminalViewOnly}
+          onTerminateAndCloseTerminal={onTerminateAndCloseTerminal}
+          backgroundProcesses={backgroundProcesses}
+          onFocusBackgroundProcess={onFocusBackgroundProcess}
+          onStopBackgroundProcess={onStopBackgroundProcess}
+          onStopAllBackgroundProcesses={onStopAllBackgroundProcesses}
           onSelectTab={onSelectTab}
           onCloseTab={onCloseTab}
           onOpenLauncher={handleOpenLauncher}

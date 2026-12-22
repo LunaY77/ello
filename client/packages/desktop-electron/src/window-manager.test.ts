@@ -1,4 +1,16 @@
-import { describe, expect, it } from 'vitest';
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { deflateSync } from 'node:zlib';
+
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { DESKTOP_IPC_CHANNELS } from './desktop-ipc.js';
 import {
@@ -6,18 +18,78 @@ import {
   parseInspectConsoleMessage,
   type BrowserElementCommentPayload,
 } from './inspect-script.js';
+import { createElloDesktopApp } from './main.js';
+import {
+  DOUBLE_RAF_READY_SCRIPT,
+  UNPAINTED_FRAME_RETRY_DELAY_MS,
+} from './screenshot-readiness.js';
 import { createMockElectronRuntime } from './test-helpers.js';
 import {
   WindowManager,
   buildProfilePartitionKey,
   isErrAborted,
   isForbiddenLocalRoot,
+  isLocalFileUrlAllowed,
+  normalizeAllowedLocalRoot,
   sanitizeBounds,
   sanitizeBrowserUserAgent,
+  scaleCssBoundsToDip,
   validateBrowserNavigationUrl,
 } from './window-manager.js';
 
 describe('WindowManager', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function makeTestPng(
+    width: number,
+    height: number,
+    pixelAt: (x: number, y: number) => [number, number, number],
+  ): Buffer {
+    const stride = width * 3 + 1;
+    const raw = Buffer.alloc(stride * height);
+    for (let y = 0; y < height; y += 1) {
+      const rowStart = y * stride;
+      raw[rowStart] = 0;
+      for (let x = 0; x < width; x += 1) {
+        const [r, g, b] = pixelAt(x, y);
+        const px = rowStart + 1 + x * 3;
+        raw[px] = r;
+        raw[px + 1] = g;
+        raw[px + 2] = b;
+      }
+    }
+    const crc32 = (buf: Buffer): number => {
+      let crc = 0xffffffff;
+      for (const byte of buf) {
+        crc ^= byte;
+        for (let bit = 0; bit < 8; bit += 1) {
+          crc = (crc & 1) !== 0 ? (crc >>> 1) ^ 0xedb88320 : crc >>> 1;
+        }
+      }
+      return (crc ^ 0xffffffff) >>> 0;
+    };
+    const chunk = (type: string, data: Buffer): Buffer => {
+      const t = Buffer.from(type, 'ascii');
+      const len = Buffer.alloc(4);
+      len.writeUInt32BE(data.length, 0);
+      const c = Buffer.alloc(4);
+      c.writeUInt32BE(crc32(Buffer.concat([t, data])), 0);
+      return Buffer.concat([len, t, data, c]);
+    };
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(width, 0);
+    ihdr.writeUInt32BE(height, 4);
+    ihdr[8] = 8;
+    ihdr[9] = 2;
+    return Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      chunk('IHDR', ihdr),
+      chunk('IDAT', deflateSync(raw)),
+      chunk('IEND', Buffer.alloc(0)),
+    ]);
+  }
   it('validates isolated profile partitions, http(s) URLs, UA sanitization, and ERR_ABORTED detection', () => {
     expect(buildProfilePartitionKey('work-1')).toEqual({
       profileId: 'work-1',
@@ -590,9 +662,36 @@ describe('WindowManager', () => {
       true,
     );
 
-    // Windows 路径下的敏感凭据目录应拦截，普通工作区目录与前缀相似目录应放行
+    // Windows 路径下的敏感凭据目录与 .ello 控制面应拦截，受管工作树 .ello/worktrees/<proj>/<wt> 应精准放行
     expect(isForbiddenLocalRoot('C:\\Users\\Alice\\.ssh', winHome)).toBe(true);
     expect(isForbiddenLocalRoot('C:\\Users\\Alice\\.ello', winHome)).toBe(true);
+    expect(
+      isForbiddenLocalRoot('C:\\Users\\Alice\\.ello\\api.token', winHome),
+    ).toBe(true);
+    expect(
+      isForbiddenLocalRoot('C:\\Users\\Alice\\.ello\\ello.db', winHome),
+    ).toBe(true);
+    expect(
+      isForbiddenLocalRoot('C:\\Users\\Alice\\.ello\\worktrees', winHome),
+    ).toBe(true);
+    expect(
+      isForbiddenLocalRoot(
+        'C:\\Users\\Alice\\.ello\\worktrees\\proj_1',
+        winHome,
+      ),
+    ).toBe(true);
+    expect(
+      isForbiddenLocalRoot(
+        'C:\\Users\\Alice\\.ello\\worktrees\\proj_1\\wt_1',
+        winHome,
+      ),
+    ).toBe(false);
+    expect(
+      isForbiddenLocalRoot(
+        'C:\\Users\\Alice\\.ello\\worktrees\\proj_1\\wt_1\\index.html',
+        winHome,
+      ),
+    ).toBe(false);
     expect(
       isForbiddenLocalRoot('C:\\Users\\Alice\\projects\\ello', winHome),
     ).toBe(false);
@@ -618,7 +717,7 @@ describe('WindowManager', () => {
       true,
     );
 
-    // `\\?\` 形态的 $ELLO_HOME 及其子目录同样应被拦截
+    // `\\?\` 形态的 $ELLO_HOME 控制面子目录应被拦截，仅 worktrees/<proj>/<wt> 子树放行
     const prevElloHome = process.env.ELLO_HOME;
     try {
       process.env.ELLO_HOME = '\\\\?\\C:\\custom\\ello-state';
@@ -629,6 +728,12 @@ describe('WindowManager', () => {
         isForbiddenLocalRoot('\\\\?\\c:\\custom\\ello-state\\run', winHome),
       ).toBe(true);
       expect(
+        isForbiddenLocalRoot(
+          '\\\\?\\c:\\custom\\ello-state\\worktrees\\proj_1\\wt_1',
+          winHome,
+        ),
+      ).toBe(false);
+      expect(
         isForbiddenLocalRoot('C:\\custom\\ello-state-other\\repo', winHome),
       ).toBe(false);
     } finally {
@@ -638,5 +743,1025 @@ describe('WindowManager', () => {
         process.env.ELLO_HOME = prevElloHome;
       }
     }
+  });
+
+  it('allows realpath-verified $ELLO_HOME/worktrees/<proj>/<wt>/ local HTML preview while strictly blocking $ELLO_HOME control-plane files and symlink/junction escapes', async () => {
+    const fakeUserHome = mkdtempSync(path.join(tmpdir(), 'ello-wt-home-'));
+    const customElloHome = path.join(fakeUserHome, '.ello');
+    const prevElloHome = process.env.ELLO_HOME;
+    process.env.ELLO_HOME = customElloHome;
+
+    try {
+      // 构造完整的 $ELLO_HOME 控制面敏感文件与受管工作树结构
+      const managedWt = path.join(
+        customElloHome,
+        'worktrees',
+        'proj_demo',
+        'wt_preview',
+      );
+      mkdirSync(path.join(managedWt, 'assets'), { recursive: true });
+      mkdirSync(path.join(customElloHome, 'run'), { recursive: true });
+      mkdirSync(path.join(customElloHome, 'bots', 'bot_1'), {
+        recursive: true,
+      });
+      mkdirSync(path.join(customElloHome, 'sessions', 'sess_1'), {
+        recursive: true,
+      });
+      mkdirSync(path.join(customElloHome, 'traces'), { recursive: true });
+
+      const indexHtml = path.join(managedWt, 'index.html');
+      const styleCss = path.join(managedWt, 'assets', 'style.css');
+      const apiToken = path.join(customElloHome, 'api.token');
+      const elloDb = path.join(customElloHome, 'ello.db');
+      const elloDbWal = path.join(customElloHome, 'ello.db-wal');
+      const serverIdentity = path.join(customElloHome, 'server_identity.json');
+      const runServerJson = path.join(customElloHome, 'run', 'server.json');
+      const botSoul = path.join(customElloHome, 'bots', 'bot_1', 'SOUL.md');
+      const sessionLog = path.join(
+        customElloHome,
+        'sessions',
+        'sess_1',
+        'events.jsonl',
+      );
+      const traceFile = path.join(customElloHome, 'traces', 'span.json');
+
+      writeFileSync(indexHtml, '<!doctype html><h1>Managed Worktree</h1>');
+      writeFileSync(styleCss, 'body { color: #111; }');
+      writeFileSync(apiToken, 'super-secret-admin-token\n');
+      writeFileSync(elloDb, 'sqlite-bytes');
+      writeFileSync(elloDbWal, 'sqlite-wal-bytes');
+      writeFileSync(serverIdentity, '{"private_key":"secret"}');
+      writeFileSync(runServerJson, '{"url":"http://127.0.0.1:18421","pid":1}');
+      writeFileSync(botSoul, '# Secret Bot Soul');
+      writeFileSync(sessionLog, '{"secret":"transcript"}');
+      writeFileSync(traceFile, '{"trace":"span"}');
+
+      // 构造指向 $ELLO_HOME/bots 的重解析点/目录符号链接逃逸，以及指向 api.token 的文件符号链接逃逸
+      const junctionToBots = path.join(managedWt, 'linked-bots');
+      symlinkSync(
+        path.join(customElloHome, 'bots'),
+        junctionToBots,
+        process.platform === 'win32' ? 'junction' : undefined,
+      );
+      const symlinkToToken = path.join(managedWt, 'stolen-token.html');
+      let hasTokenSymlink = false;
+      try {
+        symlinkSync(apiToken, symlinkToToken);
+        hasTokenSymlink = true;
+      } catch {
+        hasTokenSymlink = false;
+      }
+
+      // 1. 正向验证：受管工作树根与内部 HTML / 静态资源均被允许
+      const authorizedRoot = normalizeAllowedLocalRoot(managedWt, fakeUserHome);
+      const indexUrl = pathToFileURL(indexHtml).toString();
+      const cssUrl = pathToFileURL(styleCss).toString();
+      expect(
+        validateBrowserNavigationUrl(indexUrl, {
+          allowedLocalRoot: authorizedRoot,
+          homeDirectory: fakeUserHome,
+        }),
+      ).toBe(indexUrl);
+      expect(isLocalFileUrlAllowed(cssUrl, authorizedRoot, fakeUserHome)).toBe(
+        true,
+      );
+
+      // 真实通过 WindowManager.createTab + session.webRequest.onBeforeRequest 验证放行与拦截
+      const mock = createMockElectronRuntime();
+      const manager = new WindowManager(mock.runtime, {
+        homeDirectory: fakeUserHome,
+      });
+      await manager.createMainWindow({ appUrl: 'http://127.0.0.1:5173' });
+      const snap = await manager.createTab({
+        browserTabId: 'btab_managed_wt',
+        url: indexUrl,
+        allowedLocalRoot: managedWt,
+      });
+      expect(snap.url).toBe(indexUrl);
+
+      // 2. 反向验证：$ELLO_HOME 根、worktrees 父目录与全部控制面子目录均不可授权为 allowedLocalRoot
+      for (const forbiddenDir of [
+        fakeUserHome,
+        customElloHome,
+        path.join(customElloHome, 'worktrees'),
+        path.join(customElloHome, 'worktrees', 'proj_demo'),
+        path.join(customElloHome, 'run'),
+        path.join(customElloHome, 'bots'),
+        path.join(customElloHome, 'bots', 'bot_1'),
+        path.join(customElloHome, 'sessions'),
+        path.join(customElloHome, 'traces'),
+        junctionToBots,
+      ]) {
+        expect(() =>
+          normalizeAllowedLocalRoot(forbiddenDir, fakeUserHome),
+        ).toThrow(/Refused to authorize sensitive local directory/);
+      }
+
+      // 3. 反向验证：从已授权的受管工作树导航或子资源加载任何控制面敏感文件 / 符号链接逃逸均被严拦
+      const forbiddenFiles = [
+        apiToken,
+        elloDb,
+        elloDbWal,
+        serverIdentity,
+        runServerJson,
+        botSoul,
+        sessionLog,
+        traceFile,
+        path.join(junctionToBots, 'bot_1', 'SOUL.md'),
+        ...(hasTokenSymlink ? [symlinkToToken] : []),
+      ];
+      const guard = mock.beforeRequestListeners.get(
+        'persist:ello-profile-default',
+      );
+      const tabWcId = mock.createdViews[0]?.webContents.id;
+      expect(guard).toBeDefined();
+      expect(tabWcId).toBeDefined();
+
+      for (const badFile of forbiddenFiles) {
+        const badUrl = pathToFileURL(badFile).toString();
+        expect(
+          isLocalFileUrlAllowed(badUrl, authorizedRoot, fakeUserHome),
+        ).toBe(false);
+        await expect(
+          manager.navigate('btab_managed_wt', badUrl, managedWt),
+        ).rejects.toThrow(/outside authorized workspace root/);
+
+        let guardDecision: { cancel?: boolean } = {};
+        guard?.(
+          { url: badUrl, resourceType: 'subFrame', webContentsId: tabWcId },
+          (decision) => {
+            guardDecision = decision;
+          },
+        );
+        expect(guardDecision.cancel).toBe(true);
+      }
+
+      manager.disposeAllTabs();
+    } finally {
+      if (prevElloHome === undefined) {
+        delete process.env.ELLO_HOME;
+      } else {
+        process.env.ELLO_HOME = prevElloHome;
+      }
+      rmSync(fakeUserHome, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects createTab and switchProfile without leaking views when disposeAllTabs runs synchronously before serializeTabOp microtask', async () => {
+    // 1. createTab + 同步 disposeAllTabs：微任务启动前 epoch 已推进，绝不调用 acquire 或残留僵尸 tab
+    const createMock = createMockElectronRuntime();
+    const createManager = new WindowManager(createMock.runtime);
+    await createManager.createMainWindow({ appUrl: 'http://127.0.0.1:4198' });
+
+    const createPromise = createManager.createTab({
+      browserTabId: 'btab_zomb',
+    });
+    createManager.disposeAllTabs();
+
+    await expect(createPromise).rejects.toThrow(
+      /WindowManager was disposed while creating tab/,
+    );
+    expect(createManager.listTabs()).toHaveLength(0);
+    expect(createMock.createdViews).toHaveLength(0);
+    expect(createManager.getWebContentsPoolStats().idleCount).toBe(0);
+
+    // 2. switchProfile + 同步 disposeAllTabs：清场后绝不创建新视图且已存在视图全部彻底销毁
+    const switchMock = createMockElectronRuntime();
+    const switchManager = new WindowManager(switchMock.runtime);
+    await switchManager.createMainWindow({ appUrl: 'http://127.0.0.1:4198' });
+
+    await switchManager.createTab({
+      browserTabId: 'btab_sw_zomb',
+      profileId: 'default',
+    });
+    expect(switchMock.createdViews).toHaveLength(1);
+
+    const switchPromise = switchManager.switchProfile(
+      'btab_sw_zomb',
+      'staging',
+    );
+    switchManager.disposeAllTabs();
+
+    await expect(switchPromise).rejects.toThrow(
+      /WindowManager was disposed while switching profile/,
+    );
+    expect(switchManager.listTabs()).toHaveLength(0);
+    expect(switchMock.createdViews).toHaveLength(1);
+    expect(
+      switchMock.createdViews.filter((view) => !view.webContents.isDestroyed()),
+    ).toHaveLength(0);
+    expect(switchManager.getWebContentsPoolStats().idleCount).toBe(0);
+
+    // 3. quitting 态同步调用 createTab / switchProfile 立即拒绝且不创建任何视图
+    const quitMock = createMockElectronRuntime();
+    const quitManager = new WindowManager(quitMock.runtime);
+    await quitManager.createMainWindow({ appUrl: 'http://127.0.0.1:4198' });
+    quitManager.setQuitting(true);
+
+    await expect(
+      quitManager.createTab({ browserTabId: 'btab_quit' }),
+    ).rejects.toThrow(/WindowManager is quitting/);
+    await expect(
+      quitManager.switchProfile('btab_quit', 'staging'),
+    ).rejects.toThrow(/WindowManager is quitting/);
+    expect(quitManager.listTabs()).toHaveLength(0);
+    expect(quitMock.createdViews).toHaveLength(0);
+  });
+
+  it('zeroes cached and native bounds immediately when hidden or zero-sized, and tracks horizontal x shifts without stale coordinates', async () => {
+    const mock = createMockElectronRuntime();
+    const manager = new WindowManager(mock.runtime);
+    await manager.createMainWindow({ appUrl: 'http://127.0.0.1:4198' });
+
+    await manager.createTab({
+      browserTabId: 'btab_bounds01',
+      url: 'https://example.com',
+      bounds: { x: 320, y: 84, width: 640, height: 720, visible: true },
+    });
+
+    const view = mock.createdViews[0]?.view;
+    expect(view?.getBounds()).toEqual({
+      x: 320,
+      y: 84,
+      width: 640,
+      height: 720,
+    });
+
+    // 仅 x 平移（侧栏收起导致左移），宽高不变时立即更新原生视图坐标
+    const shifted = manager.setTabBounds('btab_bounds01', {
+      x: 68,
+      y: 84,
+      width: 640,
+      height: 720,
+      visible: true,
+    });
+    expect(shifted.visible).toBe(true);
+    expect(shifted.bounds).toEqual({ x: 68, y: 84, width: 640, height: 720 });
+    expect(view?.getBounds()).toEqual({
+      x: 68,
+      y: 84,
+      width: 640,
+      height: 720,
+    });
+
+    // 不可见时必须同步归零缓存与原生视图 bounds，避免滞留旧坐标
+    const hidden = manager.setTabBounds('btab_bounds01', {
+      x: 68,
+      y: 84,
+      width: 640,
+      height: 720,
+      visible: false,
+    });
+    expect(hidden.visible).toBe(false);
+    expect(hidden.bounds).toEqual({ x: 0, y: 0, width: 0, height: 0 });
+    expect(view?.getBounds()).toEqual({ x: 0, y: 0, width: 0, height: 0 });
+    expect(mock.childViews.size).toBe(0);
+
+    // 重新显示后按新坐标重新挂载，且宽/高 <= 0 时同样立即归零摘除
+    const shown = manager.setTabBounds('btab_bounds01', {
+      x: 420,
+      y: 84,
+      width: 540,
+      height: 720,
+      visible: true,
+    });
+    expect(shown.visible).toBe(true);
+    expect(shown.bounds).toEqual({ x: 420, y: 84, width: 540, height: 720 });
+    expect(mock.childViews.size).toBe(1);
+
+    const zeroWidth = manager.setTabBounds('btab_bounds01', {
+      x: 420,
+      y: 84,
+      width: 0,
+      height: 720,
+      visible: true,
+    });
+    expect(zeroWidth.visible).toBe(false);
+    expect(zeroWidth.bounds).toEqual({ x: 0, y: 0, width: 0, height: 0 });
+    expect(view?.getBounds()).toEqual({ x: 0, y: 0, width: 0, height: 0 });
+    expect(mock.childViews.size).toBe(0);
+  });
+
+  it('blocks macOS APFS and Windows uppercase path bypasses and propagates explicit elloHome option without env reliance', async () => {
+    const sandboxDir = mkdtempSync(path.join(tmpdir(), 'ello-apfs-case-'));
+    const fakeUserHome = path.join(sandboxDir, 'UserHome');
+    const customElloHome = path.join(sandboxDir, 'CustomElloState');
+    mkdirSync(fakeUserHome, { recursive: true });
+
+    const prevElloHome = process.env.ELLO_HOME;
+    const prevElloDataDir = process.env.ELLO_DATA_DIR;
+    delete process.env.ELLO_HOME;
+    delete process.env.ELLO_DATA_DIR;
+
+    try {
+      const botDir = path.join(customElloHome, 'bots', 'bot_rev');
+      const runDir = path.join(customElloHome, 'run');
+      const wtDir = path.join(
+        customElloHome,
+        'worktrees',
+        'proj_rev',
+        'wt_rev',
+      );
+      mkdirSync(botDir, { recursive: true });
+      mkdirSync(runDir, { recursive: true });
+      mkdirSync(wtDir, { recursive: true });
+
+      const botSoul = path.join(botDir, 'SOUL.md');
+      const apiToken = path.join(customElloHome, 'api.token');
+      const indexHtml = path.join(wtDir, 'index.html');
+      writeFileSync(botSoul, 'TOP_SECRET_BOT_SOUL');
+      writeFileSync(apiToken, 'secret-token');
+      writeFileSync(indexHtml, '<!doctype html><h1>Case Safe</h1>');
+
+      // 1. 系统敏感根目录与用户主目录大写变体在 darwin / win32 语义下一律严拦
+      for (const upperSysPath of [
+        '/SYSTEM',
+        '/SYSTEM/LIBRARY',
+        '/PRIVATE/ETC',
+        '/PRIVATE/ETC/passwd',
+        '/ETC/hosts',
+        '/VAR/DB',
+        '/PRIVATE/VAR/DB',
+        '/VAR/root',
+        '/PRIVATE/VAR/ROOT',
+        fakeUserHome.toUpperCase(),
+      ]) {
+        expect(
+          isForbiddenLocalRoot(upperSysPath, fakeUserHome, {
+            elloHome: customElloHome,
+            platform: 'darwin',
+          }),
+        ).toBe(true);
+      }
+
+      // 2. 脱离环境变量仅靠 options.elloHome 注入时，大写 <UPPER($ELLO_HOME)>/BOTS/... 等控制面路径一律严拦
+      const upperElloHome = customElloHome.toUpperCase();
+      const upperBotDir = path.join(upperElloHome, 'BOTS', 'bot_rev');
+      const upperRunDir = path.join(upperElloHome, 'RUN');
+      const upperWtParent = path.join(upperElloHome, 'WORKTREES', 'proj_rev');
+      const upperManagedWt = path.join(
+        upperElloHome,
+        'WORKTREES',
+        'PROJ_REV',
+        'WT_REV',
+      );
+
+      for (const blockedCandidate of [
+        customElloHome,
+        upperElloHome,
+        botDir,
+        upperBotDir,
+        upperRunDir,
+        upperWtParent,
+      ]) {
+        expect(
+          isForbiddenLocalRoot(blockedCandidate, fakeUserHome, {
+            elloHome: customElloHome,
+            platform: 'darwin',
+          }),
+        ).toBe(true);
+      }
+      expect(
+        isForbiddenLocalRoot(upperManagedWt, fakeUserHome, {
+          elloHome: customElloHome,
+          platform: 'darwin',
+        }),
+      ).toBe(false);
+
+      // 3. 在真实大小写不敏感文件系统（macOS APFS / Windows NTFS）上验证 realpathSync.native 规范化后拦截
+      if (process.platform === 'darwin' || process.platform === 'win32') {
+        expect(() =>
+          normalizeAllowedLocalRoot(upperBotDir, fakeUserHome, {
+            elloHome: customElloHome,
+            platform: process.platform,
+          }),
+        ).toThrow(/Refused to authorize sensitive local directory/);
+        expect(
+          isLocalFileUrlAllowed(
+            pathToFileURL(path.join(upperBotDir, 'SOUL.md')).toString(),
+            wtDir,
+            fakeUserHome,
+            { elloHome: customElloHome, platform: process.platform },
+          ),
+        ).toBe(false);
+      }
+
+      // 4. 验证 createElloDesktopApp 将 options.elloHome 透传至 WindowManager（无 process.env.ELLO_HOME）
+      const mock = createMockElectronRuntime();
+      const appHandle = createElloDesktopApp({
+        runtime: mock.runtime,
+        platform: 'darwin',
+        elloHome: customElloHome,
+        appUrl: 'http://127.0.0.1:4198',
+        enableSingleInstanceLock: false,
+        enableTray: false,
+      });
+      await appHandle.start();
+
+      await expect(
+        appHandle.windowManager.createTab({
+          browserTabId: 'btab_ello_opt_block',
+          url: pathToFileURL(botSoul).toString(),
+          allowedLocalRoot: botDir,
+        }),
+      ).rejects.toThrow(/Refused to authorize sensitive local directory/);
+
+      if (process.platform === 'darwin' || process.platform === 'win32') {
+        await expect(
+          appHandle.windowManager.createTab({
+            browserTabId: 'btab_apfs_upper_block',
+            url: pathToFileURL(path.join(upperBotDir, 'SOUL.md')).toString(),
+            allowedLocalRoot: upperBotDir,
+          }),
+        ).rejects.toThrow(/Refused to authorize sensitive local directory/);
+      }
+
+      const okSnap = await appHandle.windowManager.createTab({
+        browserTabId: 'btab_ello_opt_allow',
+        url: pathToFileURL(indexHtml).toString(),
+        allowedLocalRoot: wtDir,
+      });
+      expect(okSnap.url).toBe(pathToFileURL(indexHtml).toString());
+
+      await appHandle.dispose();
+    } finally {
+      if (prevElloHome === undefined) {
+        delete process.env.ELLO_HOME;
+      } else {
+        process.env.ELLO_HOME = prevElloHome;
+      }
+      if (prevElloDataDir === undefined) {
+        delete process.env.ELLO_DATA_DIR;
+      } else {
+        process.env.ELLO_DATA_DIR = prevElloDataDir;
+      }
+      rmSync(sandboxDir, { recursive: true, force: true });
+    }
+  });
+
+  it('pauses agent-triggered will-download, emits download_id, supports allow/cancel resolution, and cleans up on tab close', async () => {
+    const mock = createMockElectronRuntime();
+    const manager = new WindowManager(mock.runtime);
+    await manager.createMainWindow({ appUrl: 'http://127.0.0.1:4198' });
+
+    await manager.createTab({
+      browserTabId: 'btab_dl_guard',
+      url: 'https://github.com/LunaY77/ello/releases',
+    });
+    manager.recordTabAgentAction('btab_dl_guard', {
+      action: 'click',
+      selector: 'a.download-csv',
+      botId: 'bot_coder',
+      botName: '@coder',
+    });
+
+    const tabWc = mock.createdViews[0]?.webContents;
+    expect(tabWc).toBeDefined();
+    if (!tabWc) return;
+
+    // 1. Agent download pauses item (does not immediately cancel), emits download_id, and resumes on allow
+    let paused = false;
+    let resumed = false;
+    let cancelled = false;
+    mock.triggerWillDownload(
+      'persist:ello-profile-default',
+      {
+        getFilename: () => 'report-2026.csv',
+        getTotalBytes: () => 1_468_006,
+        getURL: () =>
+          'https://github.com/LunaY77/ello/releases/report-2026.csv',
+        pause: () => {
+          paused = true;
+        },
+        resume: () => {
+          resumed = true;
+        },
+        cancel: () => {
+          cancelled = true;
+        },
+      },
+      tabWc,
+    );
+
+    expect(paused).toBe(true);
+    expect(cancelled).toBe(false);
+    const mainWc = mock.getMainWebContents();
+    const handoffMsg = mainWc?.sentMessages.find(
+      (m) => m.channel === DESKTOP_IPC_CHANNELS.eventHandoffRequired,
+    );
+    const payload = handoffMsg?.args[0] as
+      { download_id?: string; [k: string]: unknown } | undefined;
+    expect(payload).toMatchObject({
+      browser_tab_id: 'btab_dl_guard',
+      category: 'download',
+      trigger_action: 'download',
+      initiated_by_bot_id: 'bot_coder',
+      initiated_by_bot_name: 'coder',
+      domain: 'github.com',
+      filename: 'report-2026.csv',
+      size_bytes: 1_468_006,
+    });
+    expect(typeof payload?.download_id).toBe('string');
+    const firstDownloadId = payload?.download_id ?? '';
+    expect(firstDownloadId.startsWith('dl_')).toBe(true);
+
+    // Cross-tab resolution is rejected
+    expect(
+      manager.resolveBrowserDownload('btab_other', firstDownloadId, 'allow'),
+    ).toMatchObject({ ok: false, reason: 'not_found' });
+    expect(resumed).toBe(false);
+
+    // Legitimate allow resumes item and consumes single-use entry
+    expect(
+      manager.resolveBrowserDownload('btab_dl_guard', firstDownloadId, 'allow'),
+    ).toEqual({
+      ok: true,
+      download_id: firstDownloadId,
+      decision: 'allow',
+      reason: 'resolved',
+    });
+    expect(resumed).toBe(true);
+    expect(cancelled).toBe(false);
+    expect(
+      manager.resolveBrowserDownload('btab_dl_guard', firstDownloadId, 'allow'),
+    ).toMatchObject({ ok: false, reason: 'not_found' });
+
+    // 2. Second download cancelled explicitly via resolveBrowserDownload('cancel')
+    let secondCancelled = false;
+    mock.triggerWillDownload(
+      'persist:ello-profile-default',
+      {
+        getFilename: () => 'malware.bin',
+        getTotalBytes: () => 4096,
+        getURL: () => 'https://github.com/LunaY77/ello/releases/malware.bin',
+        pause: () => undefined,
+        resume: () => undefined,
+        cancel: () => {
+          secondCancelled = true;
+        },
+      },
+      tabWc,
+    );
+    const secondPayload = mainWc?.sentMessages
+      .filter((m) => m.channel === DESKTOP_IPC_CHANNELS.eventHandoffRequired)
+      .at(-1)?.args[0] as { download_id?: string } | undefined;
+    expect(
+      manager.resolveBrowserDownload(
+        'btab_dl_guard',
+        secondPayload?.download_id ?? '',
+        'cancel',
+      ),
+    ).toMatchObject({ ok: true, decision: 'cancel', reason: 'resolved' });
+    expect(secondCancelled).toBe(true);
+
+    // 3. Pending download is automatically cancelled when its browser tab closes
+    let orphanCancelled = false;
+    mock.triggerWillDownload(
+      'persist:ello-profile-default',
+      {
+        getFilename: () => 'orphan.zip',
+        getTotalBytes: () => 1024,
+        getURL: () => 'https://github.com/LunaY77/ello/releases/orphan.zip',
+        pause: () => undefined,
+        resume: () => undefined,
+        cancel: () => {
+          orphanCancelled = true;
+        },
+      },
+      tabWc,
+    );
+    expect(orphanCancelled).toBe(false);
+    manager.destroyTab('btab_dl_guard');
+    expect(orphanCancelled).toBe(true);
+  });
+
+  it('awaits in-flight initial load and double requestAnimationFrame before capturePage, and retries once on an unpainted solid dark frame', async () => {
+    vi.useFakeTimers();
+    const mock = createMockElectronRuntime();
+    const manager = new WindowManager(mock.runtime);
+    await manager.createMainWindow({ appUrl: 'http://127.0.0.1:4198' });
+
+    const solidDarkPng = makeTestPng(256, 160, () => [10, 10, 11]);
+    const paintedCanvasPng = makeTestPng(256, 160, (x, y) => [
+      (x * 3) & 0xff,
+      (y * 5) & 0xff,
+      ((x + y) * 2) & 0xff,
+    ]);
+
+    // 1. Deferred initial loadURL: concurrent captureTabScreenshotResult must wait for initial load + double rAF
+    const loadGate: { release: (() => void) | null } = { release: null };
+    const origCreateView = mock.runtime.createWebContentsView.bind(
+      mock.runtime,
+    );
+    mock.runtime.createWebContentsView = (opts) => {
+      const view = origCreateView(opts);
+      const created = mock.createdViews.at(-1)?.webContents;
+      if (created) {
+        created.setLoadUrlHandler(
+          (url) =>
+            new Promise<void>((resolve) => {
+              created.emit('did-start-loading');
+              loadGate.release = () => {
+                created.pushHistoryUrl(url);
+                created.setTitle('Canvas Ready');
+                created.emit('did-finish-load');
+                created.emit('did-stop-loading');
+                resolve();
+              };
+            }),
+        );
+      }
+      return view;
+    };
+
+    const createPromise = manager.createTab({
+      browserTabId: 'btab_paint_race',
+      url: 'http://127.0.0.1:8899/canvas.html',
+      bounds: { x: 200, y: 80, width: 800, height: 600, visible: true },
+    });
+    await vi.advanceTimersByTimeAsync(0);
+
+    const tabWc = mock.createdViews[0]?.webContents;
+    expect(tabWc).toBeDefined();
+    if (!tabWc) return;
+
+    const eventsOrder: string[] = [];
+    let captureAttempt = 0;
+    tabWc.executeJavaScript = (code) => {
+      if (code === DOUBLE_RAF_READY_SCRIPT) {
+        eventsOrder.push('double-raf');
+      }
+      return Promise.resolve(true);
+    };
+    tabWc.capturePage = () => {
+      captureAttempt += 1;
+      eventsOrder.push(`capture-${String(captureAttempt)}`);
+      const bytes = captureAttempt === 1 ? solidDarkPng : paintedCanvasPng;
+      return Promise.resolve({
+        toPNG: () => bytes,
+        getSize: () => ({ width: 256, height: 160 }),
+      });
+    };
+
+    const shotPromise = manager.captureTabScreenshotResult('btab_paint_race');
+    await vi.advanceTimersByTimeAsync(0);
+    // Still blocked waiting for initial loadURL -> capturePage MUST NOT have been called yet
+    expect(captureAttempt).toBe(0);
+    expect(eventsOrder).toEqual([]);
+
+    // Complete initial load -> triggers double-rAF -> first capture returns solid dark PNG -> triggers short retry
+    loadGate.release?.();
+    await createPromise;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(eventsOrder).toEqual(['double-raf', 'capture-1']);
+
+    await vi.advanceTimersByTimeAsync(UNPAINTED_FRAME_RETRY_DELAY_MS);
+    const result = await shotPromise;
+    expect(eventsOrder).toEqual([
+      'double-raf',
+      'capture-1',
+      'double-raf',
+      'capture-2',
+    ]);
+    expect(result.url).toBe('http://127.0.0.1:8899/canvas.html');
+    expect(result.title).toBe('Canvas Ready');
+    expect(result.dataUrl).toBe(
+      `data:image/png;base64,${paintedCanvasPng.toString('base64')}`,
+    );
+  });
+
+  it('sets and clears CDP device metrics override when capturing an unattached 0x0 WebContentsView, and cleans up load listeners on tab destroy', async () => {
+    vi.useFakeTimers();
+    const mock = createMockElectronRuntime();
+    const manager = new WindowManager(mock.runtime);
+    await manager.createMainWindow({ appUrl: 'http://127.0.0.1:4198' });
+
+    // 1. Unattached tab (bounds 0x0, visible=false): capturePage returns empty 0x0 -> CDP fallback sets 1280x800 metrics and clears in finally
+    await manager.createTab({
+      browserTabId: 'btab_unattached_cdp',
+      url: 'http://127.0.0.1:8899/canvas.html',
+    });
+    const unattachedWc = mock.createdViews[0]?.webContents;
+    expect(unattachedWc).toBeDefined();
+    if (!unattachedWc) return;
+
+    const cdpPng = makeTestPng(1280, 800, (x, y) => [
+      (x * 7) & 0xff,
+      (y * 3) & 0xff,
+      180,
+    ]);
+    unattachedWc.capturePage = () =>
+      Promise.resolve({
+        toPNG: () => Buffer.alloc(0),
+        getSize: () => ({ width: 0, height: 0 }),
+      });
+    unattachedWc.mockDebugger.setCommandResponder((method) => {
+      if (method === 'Page.captureScreenshot') {
+        return { data: cdpPng.toString('base64') };
+      }
+      return {};
+    });
+
+    const shot = await manager.captureTabScreenshotResult(
+      'btab_unattached_cdp',
+    );
+    expect(shot.width).toBe(1280);
+    expect(shot.height).toBe(800);
+    expect(shot.dataUrl).toBe(
+      `data:image/png;base64,${cdpPng.toString('base64')}`,
+    );
+    expect(unattachedWc.mockDebugger.commands.map((c) => c.method)).toEqual([
+      'Emulation.setDeviceMetricsOverride',
+      'Page.captureScreenshot',
+      'Emulation.clearDeviceMetricsOverride',
+    ]);
+    expect(unattachedWc.mockDebugger.commands[0]?.params).toEqual({
+      width: 1280,
+      height: 800,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    expect(manager.getLease('btab_unattached_cdp')?.refCount).toBe(0);
+
+    // 2. Destroying a tab while screenshot is waiting for load cleans up all listeners without leaking
+    await manager.createTab({
+      browserTabId: 'btab_destroy_while_loading',
+      url: 'http://127.0.0.1:8899/slow.html',
+      bounds: { x: 0, y: 0, width: 640, height: 480, visible: true },
+    });
+    const slowWc = mock.createdViews[1]?.webContents;
+    expect(slowWc).toBeDefined();
+    if (!slowWc) return;
+
+    slowWc.setLoadingState({ loading: true, mainFrame: true });
+    const pendingShot = manager.captureTabScreenshotResult(
+      'btab_destroy_while_loading',
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(slowWc.listenerCount('did-finish-load')).toBe(1);
+
+    manager.destroyTab('btab_destroy_while_loading');
+    await expect(pendingShot).rejects.toThrow();
+    expect(slowWc.listenerCount('did-finish-load')).toBe(0);
+    expect(slowWc.listenerCount('did-stop-loading')).toBe(0);
+    expect(slowWc.listenerCount('did-fail-load')).toBe(0);
+  });
+
+  it('scales CSS bounds to edge-aligned DIP across fontSize 12/13/14/15/18 and rejects invalid zoom factors', () => {
+    // 复现 MacBook Pro fontSize=15 (zoom=15/14) 实测坐标：右边界对齐取整消除 1px 缝隙
+    expect(
+      scaleCssBoundsToDip({ x: 817, y: 71, width: 524, height: 1073 }, 15 / 14),
+    ).toEqual({ x: 875, y: 76, width: 562, height: 1150 });
+
+    const cases: {
+      fontSize: number;
+      expected: { x: number; y: number; width: number; height: number };
+    }[] = [
+      { fontSize: 12, expected: { x: 700, y: 61, width: 449, height: 920 } },
+      { fontSize: 13, expected: { x: 759, y: 66, width: 486, height: 996 } },
+      { fontSize: 14, expected: { x: 817, y: 71, width: 524, height: 1073 } },
+      { fontSize: 15, expected: { x: 875, y: 76, width: 562, height: 1150 } },
+      { fontSize: 18, expected: { x: 1050, y: 91, width: 674, height: 1380 } },
+    ];
+    for (const { fontSize, expected } of cases) {
+      expect(
+        scaleCssBoundsToDip(
+          { x: 817, y: 71, width: 524, height: 1073 },
+          fontSize / 14,
+        ),
+      ).toEqual(expected);
+    }
+
+    // 异常倍率回退 1，越界正数钳制在 [0.75, 1.5]，零宽高归零
+    expect(
+      scaleCssBoundsToDip(
+        { x: 100, y: 50, width: 400, height: 300 },
+        Number.NaN,
+      ),
+    ).toEqual({ x: 100, y: 50, width: 400, height: 300 });
+    expect(
+      scaleCssBoundsToDip({ x: 100, y: 50, width: 400, height: 300 }, 0),
+    ).toEqual({ x: 100, y: 50, width: 400, height: 300 });
+    expect(
+      scaleCssBoundsToDip({ x: 100, y: 50, width: 400, height: 300 }, -2),
+    ).toEqual({ x: 100, y: 50, width: 400, height: 300 });
+    expect(
+      scaleCssBoundsToDip({ x: 100, y: 40, width: 400, height: 200 }, 0.2),
+    ).toEqual({ x: 75, y: 30, width: 300, height: 150 });
+    expect(
+      scaleCssBoundsToDip({ x: 100, y: 40, width: 400, height: 200 }, 4),
+    ).toEqual({ x: 150, y: 60, width: 600, height: 300 });
+    expect(
+      scaleCssBoundsToDip({ x: 100, y: 40, width: 0, height: 200 }, 15 / 14),
+    ).toEqual({ x: 0, y: 0, width: 0, height: 0 });
+    // 极端超大浮点乘 zoom 上溢为 Infinity 或取整后宽高塌缩为 0 时统一安全归零
+    expect(
+      scaleCssBoundsToDip(
+        { x: Number.MAX_VALUE, y: 40, width: 500, height: 200 },
+        1.5,
+      ),
+    ).toEqual({ x: 0, y: 0, width: 0, height: 0 });
+    expect(
+      scaleCssBoundsToDip({ x: 100, y: 40, width: 0.1, height: 200 }, 1),
+    ).toEqual({ x: 0, y: 0, width: 0, height: 0 });
+  });
+
+  it('live-resyncs visible WebContentsView bounds on setRendererZoomFactor, prevents double-scaling on switchProfile, and guards mainWindow zoom drift', async () => {
+    const mock = createMockElectronRuntime();
+    const manager = new WindowManager(mock.runtime, { platform: 'darwin' });
+    await manager.createMainWindow({ appUrl: 'http://127.0.0.1:4198' });
+    const mainWc = mock.getMainWebContents();
+    expect(mainWc).not.toBeNull();
+    if (!mainWc) return;
+
+    // 禁用主窗口触控板捏合缩放，挂载缩放一致性监听
+    expect(mainWc.visualZoomLimits).toEqual({ min: 1, max: 1 });
+    expect(mainWc.listenerCount('zoom-changed')).toBe(1);
+    expect(mainWc.listenerCount('before-input-event')).toBe(1);
+
+    // 尚未显式调用 setRendererZoomFactor 前，优先跟随主窗口 getZoomFactor()
+    mainWc.setZoomFactor?.(13 / 14);
+    expect(manager.resolveRendererZoomFactor()).toBeCloseTo(13 / 14, 6);
+
+    const visibleTab = await manager.createTab({
+      browserTabId: 'btab_zoom_vis',
+      url: 'http://localhost:5173',
+      bounds: { x: 817, y: 71, width: 524, height: 1073, visible: true },
+    });
+    await manager.createTab({
+      browserTabId: 'btab_zoom_hid',
+      url: 'http://localhost:5173/hidden',
+      bounds: { x: 817, y: 71, width: 524, height: 1073, visible: false },
+    });
+
+    expect(visibleTab.bounds).toEqual({
+      x: 759,
+      y: 66,
+      width: 486,
+      height: 996,
+    });
+    const visibleView = mock.createdViews[0]?.view;
+    const hiddenView = mock.createdViews[1]?.view;
+    expect(visibleView?.getBounds()).toEqual({
+      x: 759,
+      y: 66,
+      width: 486,
+      height: 996,
+    });
+    expect(hiddenView?.getBounds()).toEqual({
+      x: 0,
+      y: 0,
+      width: 0,
+      height: 0,
+    });
+
+    // 运行期动态切换至 fontSize=15 / 18 / 12 / 14：无需重建视图即刻更新可见 tab DIP 边界，隐藏 tab 保持归零
+    const createdCountBefore = mock.createdViews.length;
+    manager.setRendererZoomFactor(15 / 14);
+    expect(mock.createdViews.length).toBe(createdCountBefore);
+    expect(mainWc.getZoomFactor?.()).toBeCloseTo(15 / 14, 6);
+    expect(visibleView?.getBounds()).toEqual({
+      x: 875,
+      y: 76,
+      width: 562,
+      height: 1150,
+    });
+    expect(manager.getTabSnapshot('btab_zoom_vis')?.bounds).toEqual({
+      x: 875,
+      y: 76,
+      width: 562,
+      height: 1150,
+    });
+    expect(hiddenView?.getBounds()).toEqual({
+      x: 0,
+      y: 0,
+      width: 0,
+      height: 0,
+    });
+
+    // 模拟 Chromium Mojo 滞后：即便主进程 getZoomFactor() 仍返回旧值 1，显式缓存的 15/14 仍优先避免瞬时竞态
+    mainWc.getZoomFactor = () => 1;
+    expect(manager.resolveRendererZoomFactor()).toBeCloseTo(15 / 14, 6);
+
+    // 切换 Profile 时复用原始 cssBounds 而非已换算的 DIP bounds，杜绝二次叠乘缩放
+    const switched = await manager.switchProfile('btab_zoom_vis', 'work');
+    expect(switched.bounds).toEqual({
+      x: 875,
+      y: 76,
+      width: 562,
+      height: 1150,
+    });
+
+    // 恢复正常 getZoomFactor 追踪：模拟外部原生滚轮/菜单试图把主窗口改漂为 1.25 -> zoom-changed / before-input-event 自动拉回 15/14，且不阻断渲染器快捷键
+    let simulatedLiveZoom = 15 / 14;
+    mainWc.getZoomFactor = () => simulatedLiveZoom;
+    mainWc.setZoomFactor = (next: number) => {
+      simulatedLiveZoom = next;
+    };
+    simulatedLiveZoom = 1.25;
+    mainWc.emit('zoom-changed', {}, 'in');
+    expect(simulatedLiveZoom).toBeCloseTo(15 / 14, 6);
+
+    let inputPrevented = false;
+    simulatedLiveZoom = 1.3;
+    mainWc.emit(
+      'before-input-event',
+      {
+        preventDefault: () => {
+          inputPrevented = true;
+        },
+      },
+      { type: 'keyDown', key: '=', code: 'Equal', meta: true, alt: false },
+    );
+    expect(inputPrevented).toBe(false);
+    expect(simulatedLiveZoom).toBeCloseTo(15 / 14, 6);
+
+    // 切到 fontSize=18 和 fontSize=12
+    manager.setRendererZoomFactor(18 / 14);
+    expect(manager.getTabSnapshot('btab_zoom_vis')?.bounds).toEqual({
+      x: 1050,
+      y: 91,
+      width: 674,
+      height: 1380,
+    });
+    manager.setRendererZoomFactor(12 / 14);
+    expect(manager.getTabSnapshot('btab_zoom_vis')?.bounds).toEqual({
+      x: 700,
+      y: 61,
+      width: 449,
+      height: 920,
+    });
+
+    // 关窗清理所有主窗口缩放监听器、销毁全部标签页且置空 mainWindow，即使已销毁窗口访问 win.webContents 抛 TypeError 也不中断
+    const closedTabs: string[] = [];
+    manager.onTabClosed((tabId) => closedTabs.push(tabId));
+    const mainWin = manager.getMainWindow();
+    expect(mainWin).not.toBeNull();
+    manager.setQuitting(true);
+    expect(() => {
+      mainWin?.close();
+    }).not.toThrow();
+    expect(() => mainWin?.webContents).toThrow(/Object has been destroyed/);
+    expect(mainWc.listenerCount('zoom-changed')).toBe(0);
+    expect(mainWc.listenerCount('before-input-event')).toBe(0);
+    expect(manager.listTabs()).toHaveLength(0);
+    expect(manager.getMainWindow()).toBeNull();
+    expect(closedTabs).toEqual(['btab_zoom_vis', 'btab_zoom_hid']);
+  });
+
+  it('preserves explicit rendererZoomFactor set before createMainWindow and across close/reopen, even when webContents throws during teardown', async () => {
+    const mock = createMockElectronRuntime();
+    const manager = new WindowManager(mock.runtime, { platform: 'win32' });
+
+    // 1. 主窗口创建前先设置显式缩放倍率 -> 首开主窗口自动应用
+    expect(manager.setRendererZoomFactor(15 / 14)).toBeCloseTo(15 / 14, 6);
+    const firstWin = await manager.createMainWindow({
+      appUrl: 'http://127.0.0.1:4198',
+    });
+    const firstWc = mock.getMainWebContents();
+    expect(firstWc?.getZoomFactor?.()).toBeCloseTo(15 / 14, 6);
+
+    await manager.createTab({
+      browserTabId: 'btab_reopen',
+      url: 'http://localhost:5173',
+      bounds: { x: 817, y: 71, width: 524, height: 1073, visible: true },
+    });
+    expect(manager.getTabSnapshot('btab_reopen')?.bounds).toEqual({
+      x: 875,
+      y: 76,
+      width: 562,
+      height: 1150,
+    });
+
+    // 2. 模拟关窗瞬间底层 webContents.removeListener 也抛错 -> 仍安全执行 disposeAllTabs 与 mainWindow 置空
+    if (firstWc) {
+      firstWc.removeListener = () => {
+        throw new TypeError('Object has been destroyed');
+      };
+    }
+    expect(() => {
+      firstWin.close();
+    }).not.toThrow();
+    expect(manager.listTabs()).toHaveLength(0);
+    expect(manager.getMainWindow()).toBeNull();
+
+    // 3. 重新打开主窗口后仍保持之前显式设置的 15/14 缩放倍率
+    await manager.createMainWindow({ appUrl: 'http://127.0.0.1:4198' });
+    const reopenedWc = mock.getMainWebContents();
+    expect(reopenedWc).not.toBe(firstWc);
+    expect(reopenedWc?.getZoomFactor?.()).toBeCloseTo(15 / 14, 6);
+    expect(manager.resolveRendererZoomFactor()).toBeCloseTo(15 / 14, 6);
+
+    const reopenedTab = await manager.createTab({
+      browserTabId: 'btab_reopen_2',
+      url: 'http://localhost:5173',
+      bounds: { x: 817, y: 71, width: 524, height: 1073, visible: true },
+    });
+    expect(reopenedTab.bounds).toEqual({
+      x: 875,
+      y: 76,
+      width: 562,
+      height: 1150,
+    });
   });
 });

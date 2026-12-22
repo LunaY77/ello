@@ -4,11 +4,18 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { useWorkbenchWorktreesStore } from '../model/workbench-worktrees';
 
+import { BotRow, type BotRowProps } from './BotRow';
 import { Sidebar } from './Sidebar';
 
+import type { Bot } from '@/lib/api';
 import { getOverlaysActions, getOverlaysState } from '@/store/overlays';
 import { getPrefsActions, getPrefsState } from '@/store/prefs';
-import { getWorkbenchActions, getWorkbenchState } from '@/store/workbench';
+import {
+  botSpaceKey,
+  getWorkbenchActions,
+  getWorkbenchState,
+  resetWorkbenchState,
+} from '@/store/workbench';
 import { FakeBackend } from '@/testing/fake-backend';
 import { SEED_BOT_IDS, SEED_PROJECT_IDS } from '@/testing/fake-seed';
 import {
@@ -57,6 +64,7 @@ function seedBackend(): FakeBackend {
 
 describe('Sidebar (C09-C12 pure Bot-First)', () => {
   beforeEach(() => {
+    resetWorkbenchState();
     useWorkbenchWorktreesStore.getState().reset();
     const prefs = getPrefsActions();
     prefs.setLocale('zh-CN');
@@ -593,5 +601,519 @@ describe('Sidebar (C09-C12 pure Bot-First)', () => {
     expect(
       backend.bots.find((b) => b.id === created.id)?.folder_id ?? null,
     ).toBeNull();
+  });
+});
+
+describe('BotRow (deduplicate line 2 bot name)', () => {
+  beforeEach(() => {
+    getPrefsActions().setLocale('zh-CN');
+  });
+
+  function makeBot(overrides: Partial<Bot> = {}): Bot {
+    const seed = new FakeBackend().bots[0];
+    if (!seed) throw new Error('expected seed bot');
+    return {
+      ...seed,
+      id: 'bot_1',
+      name: 'Claude Helper',
+      role: '',
+      ...overrides,
+    };
+  }
+
+  function makeProps(overrides: Partial<BotRowProps> = {}): BotRowProps {
+    return {
+      bot: makeBot(),
+      current: false,
+      childCount: 0,
+      expanded: false,
+      pinned: false,
+      attention: {
+        needsYouCount: 0,
+        isRunning: false,
+        unreadCount: 0,
+        lastActiveAt: null,
+        latestPreview: null,
+        avatarStatus: 'none',
+      },
+      folders: [],
+      onToggle: vi.fn(),
+      onOpenHome: vi.fn(),
+      onNewChat: vi.fn(),
+      onStartFreshHomeChat: vi.fn(),
+      onTogglePin: vi.fn(),
+      onMoveToFolder: vi.fn(),
+      onOpenSettings: vi.fn(),
+      onTogglePause: vi.fn(),
+      onToggleMute: vi.fn(),
+      onDeleteBot: vi.fn(),
+      ...overrides,
+    };
+  }
+
+  it('hides line 2 when latestPreview and role both duplicate bot.name or @bot.name', () => {
+    const props = makeProps({
+      bot: makeBot({ name: 'Claude Helper', role: '@claude helper' }),
+      attention: {
+        needsYouCount: 0,
+        isRunning: false,
+        unreadCount: 0,
+        lastActiveAt: null,
+        latestPreview: 'Claude Helper',
+        avatarStatus: 'none',
+      },
+    });
+
+    renderWithProviders(<BotRow {...props} />);
+    expect(screen.getAllByText('Claude Helper')).toHaveLength(1);
+    expect(screen.queryByText('@claude helper')).not.toBeInTheDocument();
+  });
+
+  it('falls back to non-duplicate role when latestPreview equals @bot.name', () => {
+    const props = makeProps({
+      bot: makeBot({ name: 'Claude Helper', role: '代码与架构助手' }),
+      attention: {
+        needsYouCount: 0,
+        isRunning: false,
+        unreadCount: 0,
+        lastActiveAt: null,
+        latestPreview: '@Claude Helper',
+        avatarStatus: 'none',
+      },
+    });
+
+    renderWithProviders(<BotRow {...props} />);
+    expect(screen.getAllByText('Claude Helper')).toHaveLength(1);
+    expect(screen.getByText('代码与架构助手')).toBeInTheDocument();
+  });
+});
+
+describe('Sidebar workbench: BotFolder 4-item menu, inline rename, Move to folder, safe ungroup, zero WorktreeRow, and Bot actions', () => {
+  beforeEach(() => {
+    resetWorkbenchState();
+    useWorkbenchWorktreesStore.getState().reset();
+    const prefs = getPrefsActions();
+    prefs.setLocale('zh-CN');
+    prefs.setTheme('light');
+    prefs.setSidebarSort('recent');
+    prefs.setPinnedBotIds([]);
+    prefs.setCollapsedFolderIds([]);
+    getOverlaysActions().openDialog(null);
+  });
+
+  it('exposes 4-item folder context menu and supports inline rename & mark-all-read', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    backend.seedBotFolder({
+      id: 'bfld_eng',
+      name: '工程研发',
+      bot_ids: [SEED_BOT_IDS.devLead, SEED_BOT_IDS.qaWatch],
+    });
+    backend.addSession({
+      id: 's-unread-eng',
+      title: '未读任务',
+      bot_id: SEED_BOT_IDS.devLead,
+      unread_count: 2,
+    });
+
+    renderWithProviders(<Sidebar />, {
+      shell: createTestShell(backend),
+    });
+
+    await screen.findByText('工程研发');
+    fireEvent.contextMenu(screen.getByText('工程研发'));
+
+    expect(
+      await screen.findByRole('menuitem', { name: '在此新建 Bot' }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('menuitem', { name: '重命名' }),
+    ).toBeInTheDocument();
+    const markReadItem = screen.getByRole('menuitem', { name: '全部标记已读' });
+    expect(markReadItem).toBeInTheDocument();
+    expect(
+      screen.getByRole('menuitem', { name: '解散文件夹' }),
+    ).toBeInTheDocument();
+
+    await user.click(markReadItem);
+    await waitFor(() => {
+      expect(
+        backend.requests.some(
+          (req) =>
+            req.method === 'POST' &&
+            req.path === '/v1/bot-folders/bfld_eng/mark-read',
+        ),
+      ).toBe(true);
+    });
+
+    fireEvent.contextMenu(screen.getByText('工程研发'));
+    await user.click(await screen.findByRole('menuitem', { name: '重命名' }));
+    const renameInput = await screen.findByTestId(
+      'folder-rename-input-bfld_eng',
+    );
+    await user.clear(renameInput);
+    await user.type(renameInput, '核心研发{Enter}');
+
+    await waitFor(() => {
+      expect(backend.botFolders.find((f) => f.id === 'bfld_eng')?.name).toBe(
+        '核心研发',
+      );
+    });
+  });
+
+  it('moves a bot into and out of a folder via BotRow Move to folder submenu', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    backend.seedBotFolder({
+      id: 'bfld_eng',
+      name: '工程研发',
+      bot_ids: [SEED_BOT_IDS.devLead],
+    });
+
+    renderWithProviders(<Sidebar />, {
+      shell: createTestShell(backend),
+    });
+
+    await screen.findByText('Researcher');
+    fireEvent.contextMenu(screen.getByText('Researcher'));
+    const moveTrigger = await screen.findByRole('menuitem', {
+      name: '移至文件夹',
+    });
+    await user.hover(moveTrigger);
+
+    const folderChoice = await screen.findByTestId(
+      'bot-move-to-folder-bfld_eng',
+    );
+    fireEvent.click(folderChoice);
+
+    await waitFor(() => {
+      expect(
+        backend.bots.find((b) => b.id === SEED_BOT_IDS.researcher)?.folder_id,
+      ).toBe('bfld_eng');
+    });
+
+    fireEvent.contextMenu(screen.getByText('Researcher'));
+    await user.hover(
+      await screen.findByRole('menuitem', { name: '移至文件夹' }),
+    );
+    const removeChoice = await screen.findByTestId('bot-remove-from-folder');
+    fireEvent.click(removeChoice);
+
+    await waitFor(() => {
+      expect(
+        backend.bots.find((b) => b.id === SEED_BOT_IDS.researcher)?.folder_id,
+      ).toBeNull();
+    });
+  });
+
+  it('ungroups a folder immediately without deleting any member bots and leaves bots in ungrouped area', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    backend.seedBotFolder({
+      id: 'bfld_eng',
+      name: '工程研发',
+      bot_ids: [SEED_BOT_IDS.devLead, SEED_BOT_IDS.qaWatch],
+    });
+
+    renderWithProviders(<Sidebar />, {
+      shell: createTestShell(backend),
+    });
+
+    await screen.findByText('工程研发');
+    fireEvent.contextMenu(screen.getByText('工程研发'));
+    await user.click(
+      await screen.findByRole('menuitem', { name: '解散文件夹' }),
+    );
+
+    await waitFor(() => {
+      expect(backend.botFolders).toHaveLength(0);
+    });
+    const devLead = backend.bots.find((b) => b.id === SEED_BOT_IDS.devLead);
+    const qaWatch = backend.bots.find((b) => b.id === SEED_BOT_IDS.qaWatch);
+    expect(devLead).toBeDefined();
+    expect(devLead?.folder_id).toBeNull();
+    expect(qaWatch).toBeDefined();
+    expect(qaWatch?.folder_id).toBeNull();
+    expect(screen.getByText('Dev Lead')).toBeInTheDocument();
+    expect(screen.getByText('QA Watch')).toBeInTheDocument();
+  });
+
+  it('keeps sidebar 100% Bot-First with zero WorktreeRow entries and omits fake Finder/Terminal/Editor menu items on sessions', async () => {
+    const backend = new FakeBackend();
+    backend.addSession({
+      id: 's-branch-chat',
+      title: 'Branch-bound side chat',
+      bot_id: SEED_BOT_IDS.devLead,
+      branch: 'feat/connectors',
+      worktree_id: 'wt-connectors',
+      session_kind: 'project',
+    });
+    getWorkbenchActions().openSessionTab({
+      botId: SEED_BOT_IDS.devLead,
+      sessionId: 's-branch-chat',
+      title: 'Branch-bound side chat',
+    });
+    renderWithProviders(<Sidebar />, {
+      shell: createTestShell(backend),
+    });
+
+    const sessionNode = await screen.findByText('Branch-bound side chat');
+    expect(document.querySelector('[data-slot="worktree-row"]')).toBeNull();
+    expect(screen.queryByText('Connectors daemon')).toBeNull();
+
+    fireEvent.contextMenu(sessionNode);
+    expect(
+      await screen.findByRole('menuitem', { name: '移交会话…' }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: '在…中打开' })).toBeNull();
+  });
+
+  it('shows active incoming delegation with ArrowDownLeft + pure source bot chip, opens workspace tab on click, and removes closed inactive tabs immediately', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    backend.addSession({
+      id: 's-parent-researcher',
+      title: 'Origin Research',
+      bot_id: SEED_BOT_IDS.researcher,
+      bot_name: '@Researcher',
+      session_kind: 'project',
+    });
+    backend.addSession({
+      id: 's-incoming-delegation',
+      title: '复原 Needs you 单行',
+      bot_id: SEED_BOT_IDS.devLead,
+      parent_session_id: 's-parent-researcher',
+      session_kind: 'delegation',
+      unread_count: 1,
+      active_run: {
+        id: 'd'.repeat(32),
+        status: 'running',
+        started_at: '2026-11-23T09:59:00.000Z',
+      },
+    });
+    backend.addSession({
+      id: 's-open-workspace-chat',
+      title: '工作区已开标签',
+      bot_id: SEED_BOT_IDS.devLead,
+      session_kind: 'project',
+      unread_count: 0,
+    });
+    backend.addSession({
+      id: 's-closed-history-chat',
+      title: '已关闭历史会话',
+      bot_id: SEED_BOT_IDS.devLead,
+      session_kind: 'project',
+      unread_count: 0,
+    });
+
+    getWorkbenchActions().openSessionTab({
+      botId: SEED_BOT_IDS.devLead,
+      sessionId: 's-open-workspace-chat',
+      title: '工作区已开标签',
+    });
+
+    renderWithProviders(<Sidebar />, {
+      shell: createTestShell(backend),
+    });
+
+    // Active incoming delegation renders under target Bot with ArrowDownLeft + compact `← Researcher` chip (zero `@`)
+    const delRow = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>(
+        '[data-session-id="s-incoming-delegation"]',
+      );
+      if (!el) throw new Error('incoming delegation row not rendered');
+      return el;
+    });
+    expect(delRow.querySelector('[data-icon="delegation"]')).not.toBeNull();
+    const chip = delRow.querySelector<HTMLElement>(
+      '[data-slot="delegation-source-chip"]',
+    );
+    expect(chip).not.toBeNull();
+    expect(chip?.textContent).toBe('← Researcher');
+    expect(chip?.textContent).not.toContain('@');
+
+    // Open workspace tab is shown; closed inactive history session retreats to right-panel Chats
+    expect(screen.getByText('工作区已开标签')).toBeInTheDocument();
+    expect(screen.queryByText('已关闭历史会话')).toBeNull();
+
+    // Clicking the incoming delegation row opens it as a workspace session tab
+    await user.click(within(delRow).getByRole('link'));
+    expect(
+      getWorkbenchState().spacesByKey[
+        botSpaceKey(SEED_BOT_IDS.devLead)
+      ]?.primary.tabs.some(
+        (t) => t.kind === 'session' && t.sessionId === 's-incoming-delegation',
+      ),
+    ).toBe(true);
+
+    // Closing the inactive workspace tab (`×`) immediately removes it from left sidebar
+    getWorkbenchActions().closeSpaceTab(
+      botSpaceKey(SEED_BOT_IDS.devLead),
+      'primary',
+      'session:s-open-workspace-chat',
+    );
+    await waitFor(() => {
+      expect(screen.queryByText('工作区已开标签')).toBeNull();
+    });
+  });
+
+  it('supports Bot action menu (Pause, Mark read, Hard Delete with reassignment & single-bot orphan delete) and Hide paused bots filter', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    backend.addSession({
+      id: 's-daily-unread',
+      bot_id: SEED_BOT_IDS.dailyBrief,
+      session_kind: 'project',
+      title: 'Unread Digest',
+      latest_seq: 3,
+      last_read_seq: 0,
+      unread_count: 3,
+    });
+
+    renderWithProviders(<Sidebar />, {
+      shell: createTestShell(backend),
+    });
+
+    expect(await screen.findByText('QA Watch')).toBeInTheDocument();
+
+    // Mark single Bot unread sessions as read from context menu
+    fireEvent.contextMenu(screen.getByText('Daily Brief'));
+    await user.click(await screen.findByRole('menuitem', { name: '标为已读' }));
+    await waitFor(() => {
+      expect(backend.session('s-daily-unread')?.unread_count).toBe(0);
+    });
+
+    fireEvent.contextMenu(screen.getByText('Dev Lead'));
+    await user.click(await screen.findByRole('menuitem', { name: '暂停 Bot' }));
+    await waitFor(() => {
+      expect(
+        backend.bots.find((b) => b.id === SEED_BOT_IDS.devLead)?.paused,
+      ).toBe(true);
+    });
+
+    await user.click(screen.getByTestId('sidebar-sort-menu'));
+    await user.click(
+      await screen.findByRole('menuitemcheckbox', { name: '隐藏已暂停 Bot' }),
+    );
+    await waitFor(() => {
+      expect(screen.queryByText('Dev Lead')).toBeNull();
+      expect(screen.queryByText('QA Watch')).toBeNull();
+    });
+    await user.keyboard('{Escape}');
+
+    // Single-step hard delete (no half-baked archive option)
+    fireEvent.contextMenu(screen.getByText('Daily Brief'));
+    await user.click(
+      await screen.findByRole('menuitem', { name: '删除 Bot…' }),
+    );
+    const dialog = await screen.findByRole('dialog');
+    expect(
+      within(dialog).queryByRole('button', { name: '确认停用归档' }),
+    ).toBeNull();
+    await user.click(
+      within(dialog).getByRole('button', { name: '确认删除并移交' }),
+    );
+    await waitFor(() => {
+      expect(backend.bots.some((b) => b.id === SEED_BOT_IDS.dailyBrief)).toBe(
+        false,
+      );
+    });
+  });
+
+  it('allows deleting the last remaining Bot via allow_orphan_archive without deadlocking', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    backend.bots = backend.bots.filter((b) => b.id === SEED_BOT_IDS.devLead);
+
+    renderWithProviders(<Sidebar />, {
+      shell: createTestShell(backend),
+    });
+
+    expect(await screen.findByText('Dev Lead')).toBeInTheDocument();
+    fireEvent.contextMenu(screen.getByText('Dev Lead'));
+    await user.click(
+      await screen.findByRole('menuitem', { name: '删除 Bot…' }),
+    );
+    const dialog = await screen.findByRole('dialog');
+    const confirmBtn = within(dialog).getByRole('button', {
+      name: '确认彻底删除',
+    });
+    expect(confirmBtn).not.toBeDisabled();
+    await user.click(confirmBtn);
+
+    await waitFor(() => {
+      expect(backend.bots).toHaveLength(0);
+    });
+  });
+
+  it('opens right panel to Home tab (clearing stale item drill) when clicking a BotRow with Needs you pending items and never nests buttons', async () => {
+    const user = userEvent.setup();
+    const backend = seedBackend();
+    // Ensure Dev Lead has a pending Needs you item while Daily Brief has 0
+    backend.inbox = [
+      {
+        id: 'inb_needs_you_sidebar',
+        kind: 'choice',
+        state: 'pending',
+        bot_id: SEED_BOT_IDS.devLead,
+        session_id: null,
+        run_id: null,
+        title: '确认发布窗口',
+        summary: '请选择发布时间',
+        payload: { question: '确认发布窗口？', options: [] },
+        resolution: null,
+        created_at: '2026-12-20T09:00:00.000Z',
+        resolved_at: null,
+        expires_at: null,
+        revision: 1,
+      },
+    ];
+    for (const bot of backend.bots) {
+      bot.runtime_summary = {
+        ...bot.runtime_summary,
+        pending_inbox_count: bot.id === SEED_BOT_IDS.devLead ? 1 : 0,
+      };
+    }
+
+    // Start with right panel collapsed and pointing at settings + stale selected item
+    getPrefsActions().setRightPanelOpen(false);
+    const wb = getWorkbenchActions();
+    wb.selectItem('witem_stale_99');
+    wb.setInspectorTab('settings');
+
+    renderWithProviders(<Sidebar />, {
+      shell: createTestShell(backend),
+    });
+
+    const devLeadRow = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>(
+        `[data-bot-id="${SEED_BOT_IDS.devLead}"]`,
+      );
+      if (!el) throw new Error('devLead row not found');
+      return el;
+    });
+    // Strictly forbid nested <button> inside <button>
+    expect(devLeadRow.querySelector('button button')).toBeNull();
+
+    const needsPrompt = within(devLeadRow).getByTestId('bot-row-needs-you');
+    expect(needsPrompt).toHaveTextContent('待处理');
+    await user.click(needsPrompt);
+
+    expect(getPrefsState().rightPanel.open).toBe(true);
+    expect(getWorkbenchState().inspectorTab).toBe('home');
+    expect(getWorkbenchState().selectedItemId).toBeNull();
+    expect(getWorkbenchState().selectedInboxId).toBeNull();
+
+    // Clicking a Bot without Needs you keeps right panel collapsed
+    getPrefsActions().setRightPanelOpen(false);
+    wb.setInspectorTab('memory');
+    const dailyBriefRow = document.querySelector<HTMLElement>(
+      `[data-bot-id="${SEED_BOT_IDS.dailyBrief}"]`,
+    );
+    if (!dailyBriefRow) throw new Error('dailyBrief row not found');
+    expect(within(dailyBriefRow).queryByTestId('bot-row-needs-you')).toBeNull();
+    await user.click(within(dailyBriefRow).getByText('Daily Brief'));
+    expect(getPrefsState().rightPanel.open).toBe(false);
+    expect(getWorkbenchState().inspectorTab).toBe('memory');
   });
 });

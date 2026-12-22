@@ -6,13 +6,12 @@ import { TerminalSection } from './TerminalSection';
 
 import { getPrefsActions } from '@/store/prefs';
 
-function SeedCustomShellError() {
+function SeedCustomFontAndScrollback() {
   useEffect(() => {
     getPrefsActions().setTerminalPrefs({
-      shellMode: 'custom',
-      customShellPath: '/bin/zsh --bad arg',
-      shellArgsMode: 'custom',
-      customShellArgs: '-l -i',
+      fontFamily: 'custom',
+      customFontFamily: 'Berkeley Mono',
+      scrollback: 12000,
     });
     return () => {
       getPrefsActions().resetTerminalPrefs();
@@ -39,33 +38,21 @@ const meta: Meta<typeof TerminalSection> = {
 export default meta;
 type Story = StoryObj<typeof TerminalSection>;
 
-export const Light: Story = {
+export const Default: Story = {
   decorators: [
     (Story) => (
-      <SettingsStoryBoundary theme="light">
+      <SettingsStoryBoundary>
         <Story />
       </SettingsStoryBoundary>
     ),
   ],
 };
 
-export const Dark: Story = {
+export const CustomFontAndScrollback: Story = {
   decorators: [
     (Story) => (
-      <div className="dark rounded-xl bg-background p-6 text-foreground">
-        <SettingsStoryBoundary theme="dark">
-          <Story />
-        </SettingsStoryBoundary>
-      </div>
-    ),
-  ],
-};
-
-export const CustomShellError: Story = {
-  decorators: [
-    (Story) => (
-      <SettingsStoryBoundary theme="light">
-        <SeedCustomShellError />
+      <SettingsStoryBoundary>
+        <SeedCustomFontAndScrollback />
         <Story />
       </SettingsStoryBoundary>
     ),
@@ -76,7 +63,7 @@ export const WorstCaseNarrow: Story = {
   decorators: [
     (Story) => (
       <div className="w-[360px] border border-border bg-background p-4">
-        <SettingsStoryBoundary theme="light">
+        <SettingsStoryBoundary>
           <Story />
         </SettingsStoryBoundary>
       </div>

@@ -1,79 +1,36 @@
 import { memo, useMemo } from 'react';
 
+import { buildDraftTimelineSegments } from '../../model/process-timeline';
+
 import { Markdown } from './Markdown';
-import { StreamingToolTrace } from './StreamingToolTrace';
-import { Thinking } from './Thinking';
+import { ProcessTimeline } from './ProcessTimeline';
+import type { ProcessNoiseLevel } from './transcript-state';
 
 import { useI18n } from '@/hooks/use-i18n';
-import type {
-  StreamBuffer as Draft,
-  StreamBufferItem,
-  StreamToolItem,
-} from '@/store/stream-buffer';
-
-type DraftSegment =
-  | { kind: 'reasoning'; itemIndex: number; text: string }
-  | { kind: 'text'; itemIndex: number; text: string }
-  | { kind: 'tools'; key: string; tools: StreamToolItem[] };
+import type { StreamBuffer as Draft } from '@/store/stream-buffer';
 
 /**
- * 将流式草稿按到达顺序分段（相邻工具调用归并为同一段 `StreamingToolTrace`）。
- * 若同一 `itemIndex` 同时存在 `reasoning` 与 `text`，保证 `reasoning` 稳居其上方不跳底。
- */
-function segmentDraftItems(items: readonly StreamBufferItem[]): DraftSegment[] {
-  const ordered: StreamBufferItem[] = [];
-  const textPositions = new Map<number, number>();
-  for (const item of items) {
-    if (item.kind === 'reasoning') {
-      const sameIndexTextAt = textPositions.get(item.itemIndex);
-      if (sameIndexTextAt !== undefined) {
-        ordered.splice(sameIndexTextAt, 0, item);
-        for (const [idx, pos] of textPositions) {
-          if (pos >= sameIndexTextAt) textPositions.set(idx, pos + 1);
-        }
-        continue;
-      }
-    }
-    if (item.kind === 'text' && !textPositions.has(item.itemIndex)) {
-      textPositions.set(item.itemIndex, ordered.length);
-    }
-    ordered.push(item);
-  }
-
-  const segments: DraftSegment[] = [];
-  for (const item of ordered) {
-    if (item.kind === 'tool') {
-      const prev = segments.at(-1);
-      if (prev?.kind === 'tools') {
-        prev.tools.push(item);
-      } else {
-        segments.push({
-          kind: 'tools',
-          key: `tools:${item.callId}`,
-          tools: [item],
-        });
-      }
-    } else {
-      segments.push(item);
-    }
-  }
-  return segments;
-}
-
-/**
- * 流式输出的一份实时响应：推理摘要用“思考”的样式，工具调用用实时活动轨迹，回答正文用回答的样式，
- * 按时序排列且保证思考块稳居正文上方。记录读到后整份换成记录里的步骤。
+ * 流式输出的实时响应（与落盘 `TurnView` 100% 同构）：
+ * - 按实质正文自然切分为交替的局部 `ProcessTimeline` 与永久外露正文段；
+ * - 同一轮内仅最后一个活跃局部过程组显示唯一蓝色呼吸点，落盘替换零结构跳变。
  */
 export const DraftView = memo(function DraftView({
   sessionId,
   draft,
+  startedAt = null,
+  noiseLevel = 'show_all',
 }: {
   sessionId: string;
   draft: Draft;
+  startedAt?: string | null;
+  noiseLevel?: ProcessNoiseLevel;
 }) {
   const { pick } = useI18n();
   const live = !draft.ended;
-  const segments = useMemo(() => segmentDraftItems(draft.items), [draft.items]);
+  const { segments } = useMemo(
+    () => buildDraftTimelineSegments(draft, { startedAt }),
+    [draft, startedAt],
+  );
 
   return (
     <div
@@ -81,38 +38,31 @@ export const DraftView = memo(function DraftView({
       aria-busy={live}
       aria-label={pick({ zh: '正在输出的回答', en: 'Streaming response' })}
       role="group"
-      className="flex flex-col gap-3 select-none"
+      className="flex flex-col gap-3.5"
     >
-      {segments.map((segment) => {
-        if (segment.kind === 'reasoning') {
-          return (
-            <Thinking
-              key={`reasoning:${segment.itemIndex}`}
-              sessionId={sessionId}
-              stepKey={`draft:${draft.runId}:${segment.itemIndex}`}
-              text={segment.text}
-              live={live}
-            />
-          );
-        }
-        if (segment.kind === 'tools') {
-          return (
-            <StreamingToolTrace
-              key={segment.key}
-              tools={segment.tools}
-              live={live}
-            />
-          );
-        }
-        return (
+      {segments.map((seg, idx) =>
+        seg.kind === 'timeline' ? (
+          <ProcessTimeline
+            key={seg.key}
+            sessionId={sessionId}
+            timelineKey={seg.timelineKey}
+            model={seg.model}
+            noiseLevel={noiseLevel}
+          />
+        ) : (
           <div
-            key={`text:${segment.itemIndex}`}
-            className="w-full max-w-full min-w-0 text-[14px] leading-[1.65]"
+            key={seg.key}
+            className="w-full max-w-full min-w-0 text-[14px] leading-[1.68] text-foreground"
           >
-            <Markdown text={segment.text} streaming={live} draft />
+            <Markdown
+              text={seg.text}
+              streaming={live && idx === segments.length - 1}
+              draft
+              sessionId={sessionId}
+            />
           </div>
-        );
-      })}
+        ),
+      )}
     </div>
   );
 });

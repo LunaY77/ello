@@ -1,219 +1,172 @@
-# Electron 桌面端架构、原生浏览器与排障专篇
+# Electron 40 桌面端主进程与原生浏览器实现
 
-> **Agent 速查卡**
-> - **源码入口**：主进程与 Preload 在 `client/packages/desktop-electron/src/`（入口 `entry.ts` / `main.ts`、`desktop-ipc.ts`、`preload.ts`、`preload-entry.ts`、`token-store.ts`、`api-proxy.ts`、`window-manager.ts`、`inspect-script.ts`、`cdp-proxy.ts`、`host-bridge-client.ts`）；渲染层适配在 `client/packages/app/src/lib/desktop/`
-> - **启动与构建**：`pnpm --dir client desktop:dev`（对接本机 `ello serve`）、`pnpm --dir client desktop:dev:mock`（自带 `fake-backend`）、`make app-desktop`
-> - **不可违反的边界**：`sandbox: true` 下新增或修改任何 IPC 通道必须 **3 处同步**（`desktop-ipc.ts`、`preload.ts`、`preload-entry.ts`）；绝不向渲染进程暴露 `ipcRenderer` 或 Node 原语；`OpenIn` 仅接受校验后的绝对路径且禁止 shell 元字符；`client/` 不包含 `node-pty`（真 PTY 由 Python `ello serve` 托管）
-> - **相关文档**：[前端总览](client-architecture.md)、[数据流与实时同步](data-flow-and-realtime-sync.md)、[测试与真机排障](../sop/frontend-testing-and-debugging.md)
-> - **验证命令**：`pnpm --dir client --filter @ello/desktop-electron typecheck && pnpm --dir client --filter @ello/desktop-electron lint && pnpm --dir client --filter @ello/desktop-electron test && pnpm --dir client --filter @ello/desktop-electron build`
+本文档详述 `@ello/desktop-electron` 主进程的服务发现与守护进程自启机制、`sandbox: true` 双 Preload IPC 安全桥、凭据隔离与 API 代理、原生 `WebContentsView` 6-LRU 视口池、受管本地 HTML 安全预览、本机 `HostBridgeClient` 同屏联动以及 Dock 角标与系统通知路由。
+- **源码目录**：`client/packages/desktop-electron/src/`、`client/packages/desktop-contract/src/`、`client/packages/app/src/lib/desktop/`
+- **关联文档**：[前端与桌面端架构总览](client-architecture.md) · [启动、连接与多机节点规范](../product/01-startup-connection-and-multihost.md) · [内置浏览器与人工接力规范](../product/09-builtin-browser-and-handoff.md) · [未读、免打扰与桌面通知规范](../product/03-unread-dnd-and-notifications.md)
 
 ---
 
-## 1. 启动链路、环境变量矩阵与生命周期
+## 1. 服务发现、守护进程托管启动与生命周期
 
-`@ello/desktop-electron` 基于 **Electron 40**，构建后由 `dist/entry.js` 启动并加载同目录的 `dist/preload-entry.cjs`。
+为保证新用户双击桌面应用即可零配置进入工作台，同时避免重复拉起控制面或退出窗口时误杀后台长跑任务，Electron 主进程实现了基于 `$ELLO_HOME/run/server.json` 的探测与托管机制。
 
-### 页面加载优先级（`entry.ts`）
+### 1.1 内置 Go 二进制打包与四级寻址（`runtime-binaries.ts`）
 
-主进程按以下优先级决定渲染层来源：
-1. 若设置了 `ELLO_DESKTOP_APP_URL`，加载该 URL（开发模式默认由 `scripts/dev.mjs` 传入 `http://127.0.0.1:${ELLO_DEV_APP_PORT}`）；
-2. 否则若设置了 `ELLO_DESKTOP_DIST_HTML`，加载指定的本地 HTML 文件；
-3. 否则检测 `../../app/dist/index.html` 是否存在，存在则加载该静态产物；
-4. 以上皆无时回退到默认开发地址 `http://127.0.0.1:5173`。
+Electron `extraResources` 严格**仅随包分发 `ello-server` 与 `ello`**（跨主机执行节点 `ello-node` 独立部署，绝不混入桌面安装包）。`resolveRuntimeBinary(name)` 按固定优先级定位可执行文件（Windows 自动处理 `.exe` 与 `win32-x64 ↔ windows-amd64` 映射）：
 
-### 环境变量矩阵
+1. **显式环境变量**：`ELLO_SERVER_BIN` / `ELLO_GO_SERVER_BIN`（控制面），`ELLO_CLI_BIN` / `ELLO_BIN`（CLI）；
+2. **安装包资源目录**：`<process.resourcesPath>/bin/<platform>-<arch>/`（macOS 支持 `darwin-universal` 回退）→ `<process.resourcesPath>/bin/`；
+3. **开发期暂存目录**：`bash server/script/build.sh --stage-electron` 写入的 `<packageRoot>/resources/bin/<platform>-<arch>/`；
+4. **仓库构建产物目录**：`make build` 产出的 `<repoRoot>/dist/bin/<goos>-<goarch>/`。
 
-| 环境变量 | 生效位置 | 默认值 | 说明 |
-| --- | --- | --- | --- |
-| `ELLO_DESKTOP_APP_URL` | `entry.ts` | 未设置（回退 `http://127.0.0.1:5173`） | 指定渲染进程加载的开发服 URL |
-| `ELLO_DESKTOP_DIST_HTML` | `entry.ts` | 未设置（检测 `../../app/dist/index.html`） | 指定本地构建 HTML 文件路径 |
-| `ELLO_DESKTOP_DISABLE_TRAY` | `entry.ts` | 未设置（默认启用托盘） | 设为 `1` 时禁用系统托盘图标 |
-| `ELLO_DESKTOP_DISABLE_SINGLE_INSTANCE` | `entry.ts` | 未设置（默认启用单实例锁） | 设为 `1` 时关闭单实例锁，允许同机多开调试 |
-| `ELLO_HOST_BRIDGE_URL` | `entry.ts` | 未设置（不启用） | 后端宿主桥接 WebSocket 地址（`WS /v1/hosts/bridge`） |
-| `ELLO_HOST_BRIDGE_TICKET` | `entry.ts` | 未设置 | 连接宿主桥接时使用的鉴权短票据 |
-| `ELLO_DEV_APP_PORT` | `scripts/dev.mjs` | `5173` | `pnpm desktop:dev` 启动 Vite 的端口（支持多 worktree 并行） |
+### 1.2 本机控制面发现与自动拉起流程
 
-> **排障防坑**：`scripts/dev.mjs` 在 `spawn` Electron 二进制前会显式执行 `delete electronEnv.ELECTRON_RUN_AS_NODE`。在部分 IDE 集成终端或 CI 环境中父进程可能注入 `ELECTRON_RUN_AS_NODE=1`，导致 Electron 退化为普通 Node 进程而无法初始化 GUI；若手工直接启动 Electron，务必先 `unset ELECTRON_RUN_AS_NODE`。
+主进程在打包态与开发态统一以 **`~/.ello`**（可经 `ELLO_HOME` 覆盖）为默认数据目录、以 **`18421`** 为默认端口：
 
-### 单实例锁与 macOS 生命周期
-
-- **单实例锁**：默认调用 `app.requestSingleInstanceLock()`；未抢到锁的第二个实例直接 `app.quit()` 并返回 `acquiredLock: false`，已运行实例收到 `second-instance` 事件时唤醒并聚焦主窗口。
-- **macOS 关窗与唤醒**：macOS 上关闭主窗口不会退出应用，而是隐藏窗口并保持后台常驻；点击 Dock 图标（`activate`）或托盘菜单重新显示并聚焦主窗口，只有按 `⌘Q` 或通过托盘退出菜单才会触发 `before-quit` 彻底清理并退出。非 macOS 平台在 `window-all-closed` 时直接退出。
-
-### 四方通信边界
+1. **探测存活实例**：安全读取 `$ELLO_HOME/run/server.json`（`{ url, pid, started_at }`），校验文件非符号链接、`pid` 进程存活且 `GET <url>/healthz` 返回健康状态；若已运行则直接复用该实例。
+2. **自动托管拉起**：若无存活实例，主进程合并用户登录 Shell 环境变量（确保 `claude` / `codex` / `agy` / `git` / `PATH` 可见），拉起内置 `ello-server serve --data-dir <ELLO_HOME> --addr 127.0.0.1:18421`，等待就绪文件与 `run/server.json` 落盘后加载主窗口。
+3. **首帧防白屏与窗口生命周期**：主窗口创建时预设与当前主题匹配的 `backgroundColor` 并同步 `nativeTheme.themeSource`；应用默认启用 `app.requestSingleInstanceLock()` 单实例锁；macOS 点击左上角关闭钮默认隐藏至后台，通过 `⌘Q`（开启 `quit_hold` 时需 1200ms 长按或二次确认）或托盘菜单退出时优雅断开连接。
 
 ```mermaid
 flowchart LR
-  subgraph Renderer["渲染进程（@ello/app, sandbox: true）"]
-    UI["React UI / BrowserTab / ConnectionProvider"]
-    DesktopBridge["lib/desktop/bridge.ts"]
-    UI --> DesktopBridge
+  subgraph Renderer["渲染进程（@ello/app · sandbox: true）"]
+    AppUI["React 19 UI / BrowserTab / Notifier"]
+    BridgeAdapter["lib/desktop/"]
+    AppUI --> BridgeAdapter
   end
 
-  subgraph Main["Electron 主进程（@ello/desktop-electron）"]
+  subgraph Main["Electron 40 主进程（@ello/desktop-electron）"]
     Preload["preload-entry.cjs（contextBridge -> window.elloDesktop）"]
-    Ipc["desktop-ipc.ts（39 通道 / OpenIn / KeepAwake / QuitHold）"]
-    Token["token-store.ts（api.token + safeStorage）"]
-    Proxy["api-proxy.ts（HTTP / SSE 受控代理）"]
-    Win["window-manager.ts（WebContentsView 标签池）"]
-    Cdp["cdp-proxy.ts（127.0.0.1 随机端口 + 256-bit 令牌）"]
-    Bridge["host-bridge-client.ts（JSON-RPC 2.0）"]
+    Ipc["desktop-ipc.ts（IPC 路由 / OpenIn / KeepAwake / QuitHold / Badge & Notify）"]
+    Daemon["runtime-binaries + server.json 发现与自启"]
+    Token["token-store.ts（防 TOCTOU api.token + safeStorage）"]
+    Proxy["api-proxy.ts（HTTP / SSE 白名单代理）"]
+    WinMgr["window-manager.ts + webcontents-pool.ts（6-LRU 视口池 + file:// 围栏）"]
+    Cdp["cdp-proxy.ts（127.0.0.1:0 + 256-bit 令牌）"]
+    HostClient["host-bridge-client.ts（JSON-RPC 2.0 同屏驱动）"]
 
-    Preload <-->|"ipcRenderer.invoke / on"| Ipc
+    Preload <--> Ipc
     Ipc --> Token
     Ipc --> Proxy
-    Ipc --> Win
-    Win --> Cdp
-    Bridge --> Win
-    Bridge --> Cdp
+    Ipc --> WinMgr
+    WinMgr --> Cdp
+    HostClient --> WinMgr
+    HostClient --> Cdp
   end
 
-  subgraph NativeBrowser["原生浏览器视图（WebContentsView）"]
-    WebPage["目标网页（persist:ello-profile-<id>）"]
-    Inspect["inspect-script.ts（Closed Shadow DOM + Nonce）"]
-    WebPage --- Inspect
+  subgraph NativeViews["原生浏览器视口池（WebContentsView）"]
+    View["persist:ello-profile-{id}（默认 default）"]
+    Inspect["inspect-script.ts（Closed Shadow DOM + 随机 Nonce）"]
+    View --- Inspect
   end
 
-  subgraph Backend["Python 后端（ello serve）"]
-    RestSse["REST /v1/* + Global & Session SSE"]
-    PtyWs["WS /v1/terminals/{tid}/ws"]
-    HostWs["WS /v1/hosts/bridge"]
+  subgraph Server["Go 控制面（ello-server · :18421）"]
+    HttpSse["REST /v1/* + Global & Session SSE"]
+    PtyWs["WS /v1/terminals/:tid/ws"]
+    BridgeWs["WS /v1/hosts/bridge"]
   end
 
-  DesktopBridge <-->|"window.elloDesktop"| Preload
-  UI -.->|"当前默认：loadToken + 渲染层 fetch"| RestSse
-  UI -->|"xterm.js + 30s 短票据"| PtyWs
-  Proxy -.->|"可选代理路径（createProxyFetch）"| RestSse
-  Win <-->|"addChildView / setBounds / console-message"| NativeBrowser
-  Bridge <-->|"双向 JSON-RPC 2.0"| HostWs
+  BridgeAdapter <--> Preload
+  Daemon -->|"复用或自动拉起"| Server
+  Proxy -->|"注入 Bearer 转发"| HttpSse
+  AppUI -->|"30s 短票据"| PtyWs
+  WinMgr <-->|"addChildView / setBounds"| NativeViews
+  HostClient <-->|"本机优先同屏联动"| BridgeWs
 ```
 
 ---
 
-## 2. 双 Preload 架构与 39 个 IPC 通道
+## 2. 双 Preload 沙箱桥与 IPC 安全边界
 
-### 为什么有两份 Preload 文件
+Electron 渲染进程强制开启 `sandbox: true`、`contextIsolation: true`、`nodeIntegration: false`。由于沙箱化 Preload 禁止在运行期按相对路径加载本地模块，桌面桥采用**共享契约 + 双入口**结构：
 
-Electron 开启 `sandbox: true` 后，Preload 脚本在受限沙箱里执行，**不能在运行时 `import` 或 `require` 其他相对路径模块**，因此项目维护了两份职责清晰的源码：
+| 模块文件 | 职责与构建产物 |
+| :--- | :--- |
+| `packages/desktop-contract/src/` | 唯一 IPC 通道名与请求/事件类型定义，主进程与渲染层共同引用 |
+| `packages/desktop-electron/src/preload.ts` | 纯依赖注入工厂函数，无 Electron 全局耦合，供 Vitest 直接注入假 `ipcRenderer` 单测 |
+| `packages/desktop-electron/src/preload-entry.ts` | 零外部相对导入的自包含入口，经 `tsconfig.preload.json` 与 `scripts/finalize-preload.mjs` 编译为单文件 `dist/preload-entry.cjs`，仅通过 `contextBridge.exposeInMainWorld('elloDesktop', ...)` 暴露白名单方法 |
 
-1. **`src/preload.ts`**：面向对象/依赖注入形态的工厂函数，导入共享类型与 `DESKTOP_IPC_CHANNELS`，专供 Vitest 单元测试和类型推导。
-2. **`src/preload-entry.ts`**：**零外部相对导入的单文件自包含入口**，内联同一套通道常量并直接调用 `contextBridge.exposeInMainWorld('elloDesktop', ...)`。编译阶段由 `tsconfig.preload.json` 编译为 CommonJS，再经 `scripts/finalize-preload.mjs` 重命名为 `dist/preload-entry.cjs`。
-
-> **3 处同步铁律**：凡新增、删除或改名任何 IPC 通道，必须同时更新 `src/desktop-ipc.ts`、`src/preload.ts` 和 `src/preload-entry.ts`（并同步调整 `client/packages/app/src/lib/desktop/` 封装），否则单测通过但真实 Electron 运行时报错。
-
-### 全部 39 个 IPC 通道分类表（30 `invoke` + 9 主进程推送）
-
-| 分组 | 方向 | 通道清单（前缀 `ello:desktop:`） | 说明 |
-| --- | --- | --- | --- |
-| **系统与应用控制（6）** | 渲染 → 主进程（`invoke`） | `open-in`、`open-external-url`、`set-keep-awake`、`set-quit-hold`、`confirm-quit`、`get-state` | 外部工具打开、防休眠、二次确认退出、桌面态快照 |
-| **Token 凭据（4）** | 渲染 → 主进程（`invoke`） | `token:local`、`token:remote-load`、`token:remote-save`、`token:remote-clear` | 本机 Token 读取与远端 Token 加密存取/清理 |
-| **HTTP/SSE 代理（4）** | 渲染 → 主进程（`invoke`） | `proxy:has-token`、`proxy:http`、`proxy:sse-start`、`proxy:sse-stop` | 主进程代发请求与 SSE 建流/停流 |
-| **通知与日志（2）** | 渲染 → 主进程（`invoke`） | `notification:show`、`log` | 原生系统通知与结构化日志落盘 |
-| **原生浏览器控制（14）** | 渲染 → 主进程（`invoke`） | `browser:create-tab`、`browser:set-bounds`、`browser:navigate`、`browser:history`、`browser:reload`、`browser:stop`、`browser:toggle-devtools`、`browser:switch-profile`、`browser:close-tab`、`browser:get-cdp-endpoint`、`browser:capture-screenshot`、`browser:set-inspect-mode`、`browser:sync-comments`、`browser:focus-comment` | `WebContentsView` 生命周期、几何布局、Profile 切换、截图与网页批注 |
-| **主进程事件推送（9）** | 主进程 → 渲染（`on`） | `event:agent-cursor`、`event:handoff-required`、`event:tab-updated`、`event:element-comment-added`、`event:element-comment-updated`、`event:element-comment-deleted`、`event:quit-hold-prompt`、`event:proxy-sse`、`event:notification-click` | Agent 指针、人工接管、标签页快照、元素批注、退出提示、SSE 块与通知点击 |
-
-### 关键安全与交互守卫（`desktop-ipc.ts`）
-
-- **`OpenIn` 安全防护**：仅接受 `finder`、`vscode`、`terminal`、`custom` 四种目标；路径经 `validateOpenInPath` 校验（必须为绝对路径或 `~/` 开头，拒绝控制字符与 `..` 路径穿越）；`custom` 应用名经 `CUSTOM_APP_SAFE_PATTERN` 与 `SHELL_META_PATTERN` 双重过滤；底层全部使用 `execFile`（不经 shell 解释），杜绝命令注入。
-- **`KeepAwakeController`**：封装 `powerSaveBlocker.start('prevent-display-sleep')`，幂等开关并在应用退出时自动释放。
-- **`QuitHoldGuard`**：默认窗口期 `1200ms`。开启后首次触发 `before-quit` 会拦截退出并向渲染器推送 `event:quit-hold-prompt`（带 `remainingMs`），只有在 1200ms 窗口内二次触发退出，或渲染器显式调用 `confirmQuit()` 才真正放行。
+**IPC 变更铁律与系统命令防注入**：
+- 新增、修改或删除任何 IPC 通道，必须在同一提交内同步更新 `@ello/desktop-contract`、`desktop-ipc.ts`、`preload.ts`、`preload-entry.ts` 与 `app/src/lib/desktop/`，绝不直接向 `window` 暴露原始 `ipcRenderer`。
+- `OpenIn` 外部打开能力仅接受枚举目标（`finder` / `vscode` / `terminal` / `custom`），主进程强制校验绝对路径、拒绝 `..` 与控制字符，自定义应用名拒绝 Shell 元字符，并一律调用 `execFile` 直接拉起可执行文件，禁止经过 Shell 拼接解释。
+- `KeepAwakeController`（`powerSaveBlocker` 防休眠）与 `QuitHoldGuard`（长按 `⌘Q` 二次确认退出）与通用设置实时联动，主进程退出时无条件释放系统电源锁。
 
 ---
 
-## 3. 凭据存储、受控代理与当前真实接线现状
+## 3. 凭据安全存储与受控 HTTP/SSE 代理
 
-### `DesktopTokenStore`（`token-store.ts`）
+为确保 Bearer Token 永不落地 `localStorage` 且不被渲染层第三方脚本窃取，主进程提供两层凭据保护：
 
-- **本机 Token（`$ELLO_HOME/run/api.token`）**：先对直接父目录与目标文件执行 `lstatSync` 拒绝符号链接；在 POSIX 下以 `O_RDONLY | O_NOFOLLOW | O_NONBLOCK` 打开后立即 `fstatSync` 对比 `dev` / `ino` 防止 TOCTOU 竞争；限制最大 `4096` 字节并拒绝换行与空值。
-- **远端手工 Token（`remote-token.enc`）**：调用 Electron `safeStorage.encryptString` 加密后原子写入 App `userData` 目录（权限 `0600`）。
-- **macOS 开发版防 Keychain 弹窗**：无正式签名证书的本地开发构建调用 `safeStorage` 时，macOS 可能反复弹出 Keychain 授权框；开发调试启动 Electron 时可附带 `--use-mock-keychain` 规避。
-
-### `DesktopApiProxy`（`api-proxy.ts`）与真实接线现状
-
-`DesktopApiProxy` 已在主进程完整实现，同时渲染层在 `client/packages/app/src/lib/desktop/bridge.ts` 也已封装 `createProxyFetch`：
-- 仅允许 `GET`/`POST`/`PUT`/`PATCH`/`DELETE`/`HEAD`；
-- 剥离渲染进程传入的 `authorization`、`host`、`cookie`、`proxy-authorization`、`content-length`，统一由主进程根据 `source`（`local` / `manual`）注入 `Authorization: Bearer`；
-- 路径强制限定 `/v1` 前缀且拒绝 `..`、`.`、反斜杠、`@` 与控制字符；`local` 仅放行回环地址，`manual` 仅放行 `https:` 或回环 `http:`；
-- 单次响应体上限 `32 MB`，SSE 流以 `chunkBase64` 通过 `event:proxy-sse` 通道逐块回推渲染进程。
-
-> **重要现状说明（切勿误读）**：截至当前版本，生产路径 `ConnectionProvider.tsx` 仍调用 `loadToken(credentials, saved)` 读取明文 Token 后交给渲染层原生 `fetch` 直连后端，**尚未将 `createProxyFetch` 切换为默认传输层**。因此在桌面端现状下，渲染进程在内存中仍短暂持有 Token；后续计划是将 `ConnectionProvider` 切至 `createProxyFetch` 实现“凭据完全不出主进程”。
+1. **`DesktopTokenStore`（`token-store.ts`）**：
+   - **本机 `api.token` 防竞争读取**：校验 `$ELLO_HOME` 与目标文件非符号链接，POSIX 下以 `O_RDONLY | O_NOFOLLOW | O_NONBLOCK` 打开句柄并通过 `fstatSync` 比对 `dev` / `ino`，阻断 TOCTOU 符号链接替换攻击。
+   - **远端主机凭据钥匙串加密**：配对换发或手动保存的远端主机 Token 按主机书签隔离，经系统钥匙串 `safeStorage.encryptString` 加密后以 `0600` 权限原子写入磁盘。
+2. **`DesktopApiProxy`（`api-proxy.ts`）**：
+   - 严格校验 HTTP 方法白名单与 `/v1/*` 路径规范（拦截 `..`、反斜杠、`@` 用户信息走私与控制字符）；
+   - 远端连接仅放行 `https://` 或受信任的 Tailscale（`100.64.0.0/10`、`*.ts.net`）/ 私网局域网地址，拒绝公网明文 `http://`；
+   - 剥离渲染层伪造的鉴权头，由主进程按目标书签注入 `Authorization: Bearer`，支持 `32 MB` 单次响应上限与流式分块 SSE 转发。
 
 ---
 
-## 4. `WebContentsView` 原生浏览器池与双保险遮挡避让
+## 4. 原生 `WebContentsView` 视口池、受管本地 HTML 预览与遮挡避让
 
-### 生命周期、隔离与降级（`window-manager.ts`）
+### 4.1 6-LRU 视口保活池与双路径截图
 
-- **会话分区隔离**：每个浏览器 Profile 绑定独立持久化分区 `persist:ello-profile-<profileId>`（ID 限制 `[a-zA-Z0-9_-]{1,64}`），导航 URL 仅放行 `http:` 与 `https:`。
-- **忽略正常重定向中断**：`loadURL` 与 `did-fail-load` 自动忽略 `errorCode === -3`（`ERR_ABORTED`）及子 frame 失败，避免 SSO 跳转或 SPA 路由切换误报加载错误页。
-- **截图双路径降级**：`captureTabScreenshotResult` 优先调用 `webContents.capturePage(rect)`；在 macOS 锁屏或后台 Space 下 `capturePage` 可能因 display surface 不可用而抛错，此时自动临时租用 `ElectronDebuggerLease` 降级调用 CDP `Page.captureScreenshot`（并在 `finally` 中释放租约），确保截图零中断。
+- **Profile 会话隔离**：每个浏览器 Profile 映射到独立的 Chromium 持久化分区 `persist:ello-profile-<profileId>`（默认自动使用 `default` Profile，与服务端初始化对齐）。
+- **6-LRU 跨空间后台保活（`MAX_HIDDEN_KEEP_ALIVE_TABS = 6`）**：用户在多个 Bot Space 间切换时，主进程通过 `lastAccessedSeq` 保留最近访问的最多 **6 个**隐藏 `WebContentsView` 实例免重载；超出上限的最久未访问隐藏视图自动解绑事件、清空导航并归还 `WebContentsViewPool` 预热池，兼顾多空间秒切与内存上限。
+- **沙箱内嵌帧隔离（`visual-frame-guard.ts`）**：拦截 `ello-visual:*` 内联可视化沙箱 iframe 的越权顶层跳转与新窗口派生。
+- **双路径可靠截图**：常规状态直接调用 `webContents.capturePage(rect)`；当 macOS 处于锁屏或后台桌面 Space 导致合成器表面不可用时，自动临时租用 `ElectronDebuggerLease` 回退至 CDP `Page.captureScreenshot`。
 
-### DOM 浮层遮挡避让双保险机制
+### 4.2 受管 Worktree 本地 `file://` HTML 安全守卫
 
-Electron 原生 `WebContentsView` 由操作系统合成在页面 DOM 之上，若不主动隐藏，任何模态框或下拉菜单都会被原生浏览器盖住。前端在 `BrowserTab.tsx` 采用**显式计数 + DOM 自动探测**双保险避让：
+Agent 在开发前端原型或验收报告时，经常需要在内置浏览器直接预览本地生成的 `.html` 文件，但无约束开放 `file://` 会导致本地私钥与 `api.token` 泄露。`window-manager.ts` 对主文档导航与子资源加载实施双向围栏校验：
 
-1. **显式遮挡计数**：读取 `store/ui` 的 `nativeBrowserOccludedCount`（打开全屏遮罩或主动声明遮挡的组件递增计数）。
-2. **DOM `MutationObserver` 自动探测**：`hasActiveDomOverlay()` 扫描活跃的 `[role="dialog"]`、`[role="alertdialog"]`、`[role="menu"]`、`[role="listbox"]` 及打开态 `[data-radix-popper-content-wrapper]`。
-3. **精准豁免**：显式忽略纯悬停提示（`[data-slot="tooltip-content"]`）与标注 `data-ello-allow-native-browser="true"` 的不重叠浮窗（如左侧批注详情 Popover），防止悬停图标或看批注时右侧浏览器闪烁。
+| 访问目标类别 | 判定策略 | 安全校验细则 |
+| :--- | :--- | :--- |
+| **`http://` 与 `https://`** | 放行 | 经 URL 解析校验合法协议与主机格式 |
+| **用户授权项目目录与 `~/.ello/worktrees/<project>/<wt>/` 受管工作树** | **受控放行** | 必须经 `realpathSync` 消除全部符号链接/NTFS Junction 后严格位于授权工作树根目录之内，专门豁免 `$ELLO_HOME/worktrees/` 子树下的合法静态页面与相对子资源 |
+| **`~/.ello` 根与控制面敏感区**（`api.token`、`ello.db`、`run/`、`secrets/`、`bots/`） | **硬性拒绝** | 任何落入 `$ELLO_HOME` 非 `worktrees/` 子目录的路径一律拦截 |
+| **系统与用户凭据目录 / 敏感文件名** | **硬性拒绝** | 拦截 `/`、`C:\`、用户主目录根、`/etc`、`~/.ssh`、`~/.aws`、`~/.gnupg`、`~/.kube`，以及匹配 `.env*`、`*.pem`、`*.key`、`id_ed25519`、`*secret*`、`*credential*` 的一切文件 |
+
+### 4.3 DOM 浮层遮挡避让双保险
+
+由于 Electron 原生 `WebContentsView` 由操作系统窗口合成器直接叠绘在网页 DOM 之上，前端与主进程通过双重信号协同控制原生视口显隐：
 
 ```mermaid
 sequenceDiagram
-  participant User as 用户 / 界面操作
-  participant DOM as Radix 浮层 / UI Store
-  participant Tab as BrowserTab.tsx
-  participant IPC as Preload + desktop-ipc
-  participant WM as WindowManager
+  participant User as "用户交互（弹窗 / 菜单 / 拖拽分屏或侧栏）"
+  participant Guard as "store/overlays 计数 + DOM MutationObserver"
+  participant Tab as "BrowserTab 视口同步器"
+  participant WM as "主进程 WindowManager"
 
-  User->>DOM: 打开弹窗 / 下拉菜单（非 Tooltip 且无豁免标记）
-  DOM-->>Tab: MutationObserver 触发或 nativeBrowserOccludedCount > 0
-  Tab->>IPC: setBrowserTabBounds({ x, y, width, height, visible: false })
-  IPC->>WM: 更新标签几何并检测 visible=false
-  WM->>WM: mainWindow.contentView.removeChildView(tab.view)
-  Note over DOM,WM: 原生浏览器临时移出，DOM 浮层完整可见
+  User->>Guard: "打开命令面板/设置弹层，或按住 ResizeHandle 拖拽"
+  Guard-->>Tab: "occludedCount > 0 或命中 dialog/menu/popper 选择器"
+  Tab->>WM: "setBrowserTabBounds({ visible: false })"
+  WM->>WM: "mainWindow.contentView.removeChildView(view)"
+  Note over User,WM: 原生视口移出窗口合成层，DOM 浮层完整显示且拖拽事件零丢失
 
-  User->>DOM: 关闭弹窗 / 菜单
-  DOM-->>Tab: MutationObserver 检测无活跃遮挡浮层
-  Tab->>IPC: setBrowserTabBounds({ x, y, width, height, visible: true })
-  IPC->>WM: 恢复挂载并重设边界
-  WM->>WM: addChildView(tab.view) + tab.view.setBounds(...)
+  User->>Guard: "关闭浮层或松开拖拽手柄"
+  Guard-->>Tab: "遮挡归零"
+  Tab->>WM: "setBrowserTabBounds({ x, y, width, height, visible: true })"
+  WM->>WM: "addChildView + setBounds 精确贴合占位容器"
 ```
 
----
-
-## 5. 网页元素拾取、跨页批注 Pin、CDP 代理与宿主桥接
-
-### `inspect-script.ts` 拾取与跨页批注
-
-- **Closed Shadow DOM 隔离**：注入目标网页的高亮框、拾取工具栏和批注 Pin 全部挂载在 `host.attachShadow({ mode: 'closed' })` 内，既不污染宿主页面样式，也不被目标网页 CSS 覆盖。
-- **Nonce 校验与 `console-message` 回传**：每次启用拾取或同步 Pin 时主进程生成随机 Nonce；注入脚本仅将带 Nonce 前缀的结构化 JSON 输出到 `console`，主进程监听 `webContents` 的 `console-message` 事件并严格校验 Nonce 后才解析为批注事件（新增/更新/删除）转发给渲染进程。
-- **跨页匹配**：通过 `normalizeCommentPageKey(rawUrl)` 规范化 URL（归一化 origin + pathname + search、忽略无意义的 hash/尾斜杠差异），在页面跳转时仅渲染属于当前页的批注 Pin。
-
-### `CdpWsProxy`（`cdp-proxy.ts`）
-
-- 启动时绑定 `127.0.0.1:0`（动态回环端口），生成 **256-bit CSPRNG** 认证令牌，提供 `ws://127.0.0.1:<port>/cdp/<browserTabId>?token=<token>`。
-- **安全校验**：升级握手时校验 `Host` 头（`isLoopbackHostHeader` 防 DNS Rebinding）、校验 `Origin` 头（`isAllowedOriginHeader` 防跨站 WebSocket 劫持 CSWSH）、使用 `timingSafeEqual` 比对令牌，单帧上限 16 MB。
-- **`ElectronDebuggerLease`**：以引用计数管理单个标签页的 `webContents.debugger`（CDP 1.3），允许多消费者（CDP 代理、锁屏截图降级等）共享附加会话，归零或视图销毁时自动分离。
-
-### `HostBridgeClient`（`host-bridge-client.ts`）
-
-配置 `ELLO_HOST_BRIDGE_URL` 后，桌面主进程主动连接 Python 后端的 `WS /v1/hosts/bridge`，上行通告 `capabilities: ["webview_browser"]` 与周期心跳，下行响应后端发起的 **JSON-RPC 2.0** 方法：
-
-| RPC 方法 | 作用 |
-| --- | --- |
-| `browser.tabs.list` | 列出当前托管的所有 `WebContentsView` 标签页快照 |
-| `browser.tabs.create` | 按指定 Profile 与 URL 创建新标签页 |
-| `browser.tabs.navigate` | 控制指定标签页跳转到目标 URL |
-| `browser.tabs.close` | 关闭指定标签页并释放调试租约 |
-| `browser.tabs.cdp_endpoint` | 获取该标签页带令牌的本地 CDP WebSocket 地址 |
-| `browser.tabs.set_profile` | 切换标签页的持久化会话分区 Profile |
-| `browser.tabs.toggle_devtools` | 打开或关闭该标签页的 DevTools |
-| `browser.agent_cursor` | 向渲染进程转发 Agent 操作光标叠加层坐标与动作 |
-| `browser.handoff_required` | 通知渲染进程展示人工接管提示（验证码、登录、Passkey、支付等） |
+- **覆盖范围**：除 Radix Dialog/Menu/Popover 自动监测外，`⌘K` 命令面板、`HostSwitcher`、`AppRail` 底部菜单、`ShellStatus` 免打扰浮层以及左右侧栏与中栏分屏 `ResizeHandle` 拖拽期间均显式递增遮挡计数，彻底消除浮层被挡和拖拽指针被原生视图吞噬问题（纯 Tooltip 与声明 `data-ello-allow-native-browser="true"` 的无交集微浮窗予以豁免）。
 
 ---
 
-## 6. 打包与 `file://` 加载注意点
+## 5. 本机 `HostBridgeClient` 同屏自动化与人工接力
 
-- **当前 `vite.config.ts` 的 `base` 现状**：`client/packages/app/vite.config.ts` 目前未显式配置 `base: './'`（Vite 默认 `base: '/'`），因此构建产出的 `dist/index.html` 引用的是 `/assets/...` 与 `/theme-boot.js` 绝对根路径。
-- **直接影响**：如果仅通过 `ELLO_DESKTOP_DIST_HTML` 或默认 `file://` 协议直接打开 `packages/app/dist/index.html`，Electron 渲染进程会按文件系统根目录解析 `/assets/...` 导致静态资源 404 与白屏。
-- **当前应对与后续演进**：本地开发与验收请优先走 `pnpm --dir client desktop:dev`（HTTP 加载 Vite 开发服）或使用静态 HTTP 服务承载 `dist/`；后续做正式桌面安装包（dmg / appimage）前，需先为 `vite.config.ts` 补齐 `base: './'` 并调整 `public/theme-boot.js` 相对路径引用。
+桌面端启动并连接本机或受信任控制面时，默认自动激活 `HostBridgeClient`（`WS /v1/hosts/bridge`）与本机随机回环端口的 `CdpWsProxy`（`127.0.0.1:0` + 256-bit 随机令牌 + `Host`/`Origin` 防重绑校验，单帧上限 16 MB）：
+
+1. **桌面优先同屏联动**：`HostBridgeClient` 向 `ello-server` 注册 `webview_browser` 能力与受控 CDP/动作处理器。当 Bot 调用 `ello browser open|snapshot|action|batch` 时，若桌面宿主在线，控制面优先驱动用户眼前对应的 `BrowserTab`（`WebContentsView`）实时同步导航、渲染 `browser.agent_cursor` 虚拟光标并执行快照/点击；仅当桌面端离线时，服务端才自动回退至后台无头浏览器池。
+2. **Closed Shadow DOM 元素拾取（`inspect-script.ts`）**：人工开启元素批注时，高亮框与编号图钉全部封装在 Closed Shadow DOM 内，并以单次随机 Nonce 签名校验回传消息，杜绝目标网页 CSS 污染或恶意页面脚本伪造批注事件。
+3. **登录/2FA 人工接力（Handoff）**：遇到登录态失效、MFA 或验证码时，服务端推送 `browser.handoff_required`，对话流展示单行跳转提示引导用户切入该 `BrowserTab` 手动完成验证；点击“我已完成”后携带 `expected_control_epoch` 归还控制权并自动唤醒 Bot 继续后续步骤（完整交互与状态机见 [内置浏览器与人工接力规范](../product/09-builtin-browser-and-handoff.md)）。
+
+---
+
+## 6. 原生桌面通知、Dock 角标与精准跳转
+
+主进程与渲染层通知中心紧密配合，提供克制且信息明确的原生提醒（业务分级与免打扰规则见 [未读、免打扰与桌面通知规范](../product/03-unread-dnd-and-notifications.md)）：
+
+- **macOS Dock 角标与窗口标题同步**：渲染层按统一口径汇总当前 `P0 Needs you` 与「未静音的未读会话数」，经 IPC 实时同步 `app.dock.setBadge` / `app.setBadgeCount` 与窗口标题未读提示；系统托盘使用清晰实体矢量图标并反映在线/未读状态。
+- **高信噪比原生通知与一键直达**：后台触发系统通知前严格执行免打扰（含定时与倒计时到期判定）、P0 穿透、Bot/会话静音以及前台窗口获焦静默过滤。每条系统通知标题明确标出**发送方 Bot 纯名与事件类型**，正文展示**真实回复摘要或具体提问标题**；用户点击系统通知后，主进程唤起并置顶主窗口，经 `DesktopNotificationClickEvent` 将路由精准导航至目标会话或右侧对应的 `ItemDetailView` 工作项详情。

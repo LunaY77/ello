@@ -269,7 +269,7 @@ export function parseWorkspaceFileRef(raw: string): WorkspaceFileRef | null {
   }
 
   if (parsed.isDir) {
-    // 显式以 `/` 结尾的目录路径（如 `python/packages/ello/`、`src/`）
+    // 显式以 `/` 结尾的目录路径（如 `server/biz/service/`、`src/`）
     if (!segments.every((seg) => DIR_SEGMENT_RE.test(seg))) return null;
     if (segments.every((seg) => /^\d+$/.test(seg))) return null;
     return parsed;

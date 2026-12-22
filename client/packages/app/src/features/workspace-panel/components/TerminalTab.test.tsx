@@ -1,11 +1,13 @@
 import {
   act,
   fireEvent,
+  render,
   screen,
   waitFor,
   within,
 } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createMockZshSession } from '../model/mock-zsh';
@@ -16,18 +18,21 @@ import {
 } from '../model/pty-theme';
 
 import { PtyTerminalPane } from './PtyTerminalPane';
-import ptyTerminalPaneSource from './PtyTerminalPane.tsx?raw';
 import { findFileLinksInLine } from './terminal-links';
+import { TerminalPortPill } from './TerminalPortPill';
 import { TerminalTab } from './TerminalTab';
 
 import { PaneActiveContext } from '@/components/layouts';
+import { ConnectionProvider } from '@/features/connection';
 import cssRaw from '@/index.css?raw';
+import type { ListeningPortListResponse } from '@/lib/api';
 import { getPrefsActions } from '@/store/prefs';
 import { getWorkbenchActions, getWorkbenchState } from '@/store/workbench';
 import { FakeBackend } from '@/testing/fake-backend';
 import {
   createTestShell,
   renderWithProviders,
+  TEST_BASE_URL,
 } from '@/testing/RenderWithProviders';
 
 function extractCssTokens(selector: string): Record<string, string> {
@@ -158,15 +163,6 @@ describe('TerminalTab & C24 minimalist terminal', () => {
         tokenMap['--term-match-active-bg'],
       );
     }
-  });
-
-  it('removes data-accent and enforces allowProposedApi, text-term-fg, term.refresh, and grid-cols-[minmax(0,1fr)]', () => {
-    expect(ptyTerminalPaneSource).toContain("attributeFilter: ['class']");
-    expect(ptyTerminalPaneSource).not.toContain('data-accent');
-    expect(ptyTerminalPaneSource).toContain('allowProposedApi: true');
-    expect(ptyTerminalPaneSource).toContain('grid-cols-[minmax(0,1fr)]');
-    expect(ptyTerminalPaneSource).toContain('text-term-fg');
-    expect(ptyTerminalPaneSource).toContain('.refresh(0,');
   });
 
   it('parses common file paths with line numbers and ignores URLs', () => {
@@ -496,20 +492,352 @@ describe('TerminalTab & C24 minimalist terminal', () => {
       }
     });
 
-    expect(ptyTerminalPaneSource).toContain(
-      'if (rect.width === 0 || rect.height === 0) return;',
-    );
-    expect(ptyTerminalPaneSource).toContain(
-      'if (!paneActiveRef.current) return;',
-    );
-
     rerender(
       <PaneActiveContext.Provider value={true}>
         <PtyTerminalPane paneId="pane-keepalive" cwd="~/ello" branch="main" />
       </PaneActiveContext.Provider>,
     );
 
+    expect(screen.getByTestId('terminal-surface')).toBeInTheDocument();
     unmount();
     vi.unstubAllGlobals();
+  });
+
+  it('parses real backend { worktree_id, items, next_cursor, has_more } payload in TerminalPortPill and opens preview URL', async () => {
+    function extractRequestUrl(input: RequestInfo | URL): string {
+      if (typeof input === 'string') return input;
+      if (input instanceof URL) return input.toString();
+      return input.url;
+    }
+
+    function renderWithInterceptedFetch(
+      ui: ReactNode,
+      interceptor?: (
+        url: string,
+        init?: RequestInit,
+      ) => Response | Promise<Response> | null,
+    ) {
+      getPrefsActions().saveConnection({
+        source: 'local',
+        baseUrl: TEST_BASE_URL,
+      });
+      const shell = createTestShell();
+      const baseFetch = shell.backend.fetch;
+      const wrappedFetch: typeof fetch = async (input, init) => {
+        const url = extractRequestUrl(input);
+        const intercepted = interceptor ? await interceptor(url, init) : null;
+        if (intercepted) return intercepted;
+        return await baseFetch(input, init);
+      };
+
+      return render(
+        <ConnectionProvider
+          credentials={shell.credentials}
+          shellOptions={{ ...shell.shellOptions, fetch: wrappedFetch }}
+        >
+          {ui}
+        </ConnectionProvider>,
+      );
+    }
+
+    const realPayload: ListeningPortListResponse = {
+      worktree_id: 'wt_real_01',
+      items: [
+        {
+          worktree_id: 'wt_real_01',
+          host: '127.0.0.1',
+          port: 8000,
+          pid: 42100,
+          process_name: 'python3',
+          terminal_id: 'term_01',
+          url: 'http://127.0.0.1:8000',
+        },
+        {
+          worktree_id: 'wt_real_01',
+          host: 'localhost',
+          port: 5173,
+          pid: 42101,
+          process_name: 'vite',
+          terminal_id: 'term_02',
+          url: 'http://localhost:5173',
+        },
+      ],
+      next_cursor: null,
+      has_more: false,
+    };
+
+    const requestedUrls: string[] = [];
+    const onOpenPreview = vi.fn();
+
+    renderWithInterceptedFetch(
+      <TerminalPortPill
+        worktreeId="wt_real_01"
+        onOpenPreview={onOpenPreview}
+        pollIntervalMs={60_000}
+      />,
+      (url) => {
+        if (url.includes('/v1/worktrees/wt_real_01/ports')) {
+          requestedUrls.push(url);
+          return new Response(JSON.stringify(realPayload), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json; charset=utf-8' },
+          });
+        }
+        return null;
+      },
+    );
+
+    const pill8000 = await screen.findByTestId('terminal-port-pill-8000');
+    const pill5173 = await screen.findByTestId('terminal-port-pill-5173');
+    expect(pill8000).toBeInTheDocument();
+    expect(pill5173).toBeInTheDocument();
+    expect(requestedUrls.length).toBeGreaterThan(0);
+
+    fireEvent.click(pill8000);
+    expect(onOpenPreview).toHaveBeenCalledWith('http://127.0.0.1:8000');
+    fireEvent.click(pill5173);
+    expect(onOpenPreview).toHaveBeenCalledWith('http://localhost:5173');
+  });
+
+  it('silently falls back without console.error or unhandledrejection when terminalRenderer is ghostty in jsdom', () => {
+    const consoleErrorSpy = vi
+      .spyOn(console, 'error')
+      .mockImplementation(() => undefined);
+    const rejections: unknown[] = [];
+    const onRejection = (reason: unknown) => {
+      rejections.push(reason);
+    };
+    process.on('unhandledRejection', onRejection);
+
+    try {
+      getPrefsActions().setTerminalPrefs({ terminalRenderer: 'ghostty' });
+      const backend = new FakeBackend();
+      const { container, unmount } = renderWithProviders(
+        <PtyTerminalPane
+          paneId="pane-ghostty-fallback"
+          cwd="~/code/ello"
+          branch="dev"
+          initialLogs={[{ id: 'l1', kind: 'out', text: 'ghostty fallback ok' }]}
+        />,
+        { shell: createTestShell(backend) },
+      );
+
+      expect(screen.getByText('ghostty fallback ok')).toBeInTheDocument();
+      const paneEl = container.querySelector(
+        '[data-pty-pane="pane-ghostty-fallback"]',
+      );
+      expect(paneEl).not.toBeNull();
+      unmount();
+      expect(consoleErrorSpy).not.toHaveBeenCalled();
+      expect(rejections).toHaveLength(0);
+    } finally {
+      process.off('unhandledRejection', onRejection);
+      consoleErrorSpy.mockRestore();
+      getPrefsActions().resetTerminalPrefs();
+    }
+  });
+
+  it('attaches directly to backendTerminalId without calling createWorktreeTerminal, never kills backend PTY on unmount, and differentiates Close View Only vs Stop Process & Close', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const testShell = createTestShell(backend);
+
+    const createTerminalCalls: string[] = [];
+    const ticketCalls: string[] = [];
+    const deleteTerminalCalls: string[] = [];
+    const baseFetch = testShell.backend.fetch;
+    testShell.shellOptions = {
+      ...testShell.shellOptions,
+      fetch: async (input, init) => {
+        const url =
+          typeof input === 'string'
+            ? input
+            : input instanceof URL
+              ? input.toString()
+              : input.url;
+        const method = (
+          init?.method ?? (input instanceof Request ? input.method : 'GET')
+        ).toUpperCase();
+        if (
+          method === 'POST' &&
+          url.includes('/v1/worktrees/') &&
+          url.endsWith('/terminals')
+        ) {
+          createTerminalCalls.push(url);
+          return new Response(
+            JSON.stringify({ terminal: { id: 'term_unexpected' } }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (method === 'POST' && url.includes('/stream-ticket')) {
+          ticketCalls.push(url);
+          return new Response(
+            JSON.stringify({
+              ticket: 'ticket_attach_1',
+              expires_at: '2026-12-20T12:00:00Z',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (
+          method === 'DELETE' &&
+          url.endsWith('/v1/terminals/term_01JSTAGE99')
+        ) {
+          deleteTerminalCalls.push(url);
+          return new Response(
+            JSON.stringify({ deleted: true, terminal_id: 'term_01JSTAGE99' }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return baseFetch(input, init);
+      },
+    };
+
+    const onCloseViewOnly = vi.fn();
+    const onStopAndClose = vi.fn();
+
+    const { unmount } = renderWithProviders(
+      <TerminalTab
+        sessionId="s-acl"
+        tabId="term:term_01JSTAGE99"
+        backendTerminalId="term_01JSTAGE99"
+        botId="dev-lead"
+        worktreeId={null}
+        leaseId="lease_acc_01"
+        onCloseViewOnly={onCloseViewOnly}
+        onStopAndClose={onStopAndClose}
+      />,
+      { shell: testShell },
+    );
+
+    await waitFor(() => {
+      expect(ticketCalls.length).toBeGreaterThan(0);
+    });
+    expect(createTerminalCalls).toEqual([]);
+
+    // Close button opens attached PTY modal with 3 choices
+    await user.click(screen.getByTestId('terminal-attached-close-btn'));
+    const dialog1 = await screen.findByRole('dialog');
+    expect(dialog1).toBeInTheDocument();
+
+    // Choice 1: Close View Only -> calls onCloseViewOnly and NEVER calls deleteTerminal (even after unmount!)
+    await user.click(within(dialog1).getByTestId('terminal-close-view-only'));
+    expect(onCloseViewOnly).toHaveBeenCalledTimes(1);
+    expect(deleteTerminalCalls).toEqual([]);
+    unmount();
+    await Promise.resolve();
+    expect(deleteTerminalCalls).toEqual([]);
+
+    // Choice 2: Stop Process & Close -> explicitly calls DELETE + onStopAndClose
+    renderWithProviders(
+      <TerminalTab
+        sessionId="s-acl"
+        tabId="term:term_01JSTAGE99_2"
+        backendTerminalId="term_01JSTAGE99"
+        botId="dev-lead"
+        worktreeId={null}
+        onCloseViewOnly={onCloseViewOnly}
+        onStopAndClose={onStopAndClose}
+      />,
+      { shell: testShell },
+    );
+
+    await user.click(await screen.findByTestId('terminal-attached-close-btn'));
+    const dialog2 = await screen.findByRole('dialog');
+    await user.click(within(dialog2).getByTestId('terminal-stop-and-close'));
+    expect(onStopAndClose).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(deleteTerminalCalls).toHaveLength(1);
+    });
+  });
+
+  it('shows ended banner on 4404 missing attached PTY and falls back to creating a new worktree terminal without sending DELETE', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const testShell = createTestShell(backend);
+    const createTerminalCalls: string[] = [];
+    const deleteTerminalCalls: string[] = [];
+    let streamTicketAttempts = 0;
+    const baseFetch = testShell.backend.fetch;
+    testShell.shellOptions = {
+      ...testShell.shellOptions,
+      fetch: async (input, init) => {
+        const url =
+          typeof input === 'string'
+            ? input
+            : input instanceof URL
+              ? input.toString()
+              : input.url;
+        const method = (
+          init?.method ?? (input instanceof Request ? input.method : 'GET')
+        ).toUpperCase();
+        if (
+          method === 'POST' &&
+          url.includes('/v1/worktrees/') &&
+          url.endsWith('/terminals')
+        ) {
+          createTerminalCalls.push(url);
+          return new Response(
+            JSON.stringify({
+              id: 'term_01JFRESH99',
+              worktree_id: 'wt-ello-main',
+              status: 'running',
+            }),
+            { status: 201, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (method === 'POST' && url.includes('/stream-ticket')) {
+          streamTicketAttempts += 1;
+          if (streamTicketAttempts === 1) {
+            return new Response(
+              JSON.stringify({
+                error: {
+                  code: 'RESOURCE_NOT_FOUND',
+                  message: 'Terminal not found',
+                },
+              }),
+              { status: 404, headers: { 'Content-Type': 'application/json' } },
+            );
+          }
+          return new Response(
+            JSON.stringify({
+              ticket: 'ticket_fresh_99',
+              expires_at: '2026-12-20T12:00:00Z',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (method === 'DELETE' && url.includes('/v1/terminals/')) {
+          deleteTerminalCalls.push(url);
+          return new Response(JSON.stringify({ deleted: false }), {
+            status: 404,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return baseFetch(input, init);
+      },
+    };
+
+    renderWithProviders(
+      <TerminalTab
+        sessionId="s-acl"
+        tabId="term:term_01JMISSING404"
+        backendTerminalId="term_01JMISSING404"
+        botId="dev-lead"
+        worktreeId="wt-ello-main"
+      />,
+      { shell: testShell },
+    );
+
+    const exitBanner = await screen.findByTestId('terminal-exit-banner');
+    expect(exitBanner).toHaveAttribute('data-exit-reason', 'not_found');
+    expect(exitBanner).toHaveTextContent(/原附着终端会话已结束或不存在/);
+    expect(createTerminalCalls).toEqual([]);
+
+    await user.click(screen.getByTestId('terminal-restart-new-btn'));
+    await waitFor(() => {
+      expect(createTerminalCalls).toHaveLength(1);
+    });
+    expect(deleteTerminalCalls).toEqual([]);
   });
 });

@@ -50,11 +50,18 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import {
+  extractChoiceQuestionTitle,
+  extractLinkedWorkItemId,
+  resolveChoiceSemanticState,
+  type DockedNeedsYouItem,
+} from '@/features/approvals';
+import {
   ConnectionBanner,
   queryKeys,
   useBotMemoryTidyRuns,
   useBots,
   useHarnesses,
+  useInbox,
   usePrimaryWorktreeId,
   useProjects,
   useSession,
@@ -74,7 +81,6 @@ import {
   getComposerDraftsState,
 } from '@/store/composer-drafts';
 import { useOutgoingMap } from '@/store/connection';
-import { getPrefsActions } from '@/store/prefs';
 import { useStreamBuffers, useStreamRunErrors } from '@/store/stream-buffer';
 import {
   getWorkbenchActions,
@@ -351,6 +357,32 @@ function SessionPane({
     (session.active_run.status === 'running' ||
       session.active_run.status === 'waiting_for_peer' ||
       session.active_run.status === 'queued');
+
+  const pendingInboxForDock = useInbox(
+    { state: 'pending', limit: 100 },
+    isRunningIndicator && transcript.status === 'ready',
+  );
+
+  const dockedNeedsYouItems = useMemo<DockedNeedsYouItem[]>(() => {
+    if (!isRunningIndicator) return [];
+    const items: DockedNeedsYouItem[] = [];
+    for (const entry of pendingInboxForDock.items) {
+      if (
+        entry.session_id !== sessionId ||
+        entry.kind !== 'choice' ||
+        resolveChoiceSemanticState(entry) !== 'pending'
+      ) {
+        continue;
+      }
+      const payload = entry.payload as Record<string, unknown>;
+      items.push({
+        id: entry.id,
+        itemId: extractLinkedWorkItemId(payload),
+        title: extractChoiceQuestionTitle(entry),
+      });
+    }
+    return items;
+  }, [isRunningIndicator, pendingInboxForDock.items, sessionId]);
 
   const markReadStateRef = useRef<{
     sessionId: string;
@@ -635,20 +667,52 @@ function SessionPane({
     [queryClient, restoring, sessionId, shell, t],
   );
 
-  const handleInspectSideChat = useCallback((sideChatId: string) => {
-    const thread = getSideChatState().threads[sideChatId];
-    if (!thread) return;
-    getPrefsActions().setRightPanelOpen(true);
-    getWorkbenchActions().openPanelTab({
-      id: thread.id,
-      kind: 'fork',
-      sourceSessionId: thread.sourceSessionId,
-      sourceSeq: thread.sourceSeq,
-      botId: thread.botId ?? undefined,
-      title: thread.title,
-      excerpt: thread.excerpt,
-    });
-  }, []);
+  const handleInspectSideChat = useCallback(
+    (sideChatId: string) => {
+      const threads = Object.values(getSideChatState().threads);
+      const thread = threads.find(
+        (item) => item.id === sideChatId || item.sideSessionId === sideChatId,
+      );
+      const sideSummary = session?.side_chats.find(
+        (item) => item.id === sideChatId,
+      );
+      const resolvedBotId = thread?.botId ?? session?.bot_id ?? null;
+      const tabId = thread?.id ?? `fork:${sessionId}:${sideChatId}`;
+      const resolvedSideSessionId =
+        thread?.sideSessionId ??
+        sideSummary?.id ??
+        (!thread ? sideChatId : undefined);
+      const resolvedTitle =
+        thread?.title ?? sideSummary?.title ?? t('panel.tabFork');
+      const forkTab = {
+        id: tabId,
+        kind: 'fork' as const,
+        sourceSessionId: thread?.sourceSessionId ?? sessionId,
+        sourceSeq: thread?.sourceSeq,
+        sourceNodeId:
+          thread?.sourceNodeId ?? sideSummary?.forked_at_node_id ?? undefined,
+        sideSessionId: resolvedSideSessionId,
+        botId: resolvedBotId ?? undefined,
+        title: resolvedTitle,
+        excerpt: thread?.excerpt,
+      };
+      if (resolvedBotId) {
+        getWorkbenchActions().openToolTab(
+          resolvedBotId,
+          {
+            kind: 'fork',
+            id: tabId,
+            title: resolvedTitle,
+            forkTab,
+          },
+          'secondary',
+        );
+        return;
+      }
+      getWorkbenchActions().openPanelTab(forkTab);
+    },
+    [session?.bot_id, session?.side_chats, sessionId, t],
+  );
 
   const lastEndedStep = useMemo(() => {
     for (let i = stepsResult.steps.length - 1; i >= 0; i -= 1) {
@@ -854,29 +918,11 @@ function SessionPane({
     );
   }
   const running = isRunningIndicator || activeRunId !== null;
-  if (session && child) {
-    return (
-      <SessionFrame header={header} banner={banner}>
-        <Transcript
-          sessionId={sessionId}
-          transcript={transcript}
-          stepsResult={stepsResult}
-          outgoing={outgoing}
-          runningRunId={activeRunId}
-          drafts={drafts}
-          outbox={NO_OUTBOX}
-          noiseLevel={noiseLevel}
-        />
-        <p className="shrink-0 border-t border-border px-6 py-3 text-center text-xs text-muted-foreground">
-          这是分派出去的子任务会话，要调整请返回父会话继续对话。
-        </p>
-      </SessionFrame>
-    );
-  }
 
   const showOwnerPicker =
     !running &&
     !ctx.isHome &&
+    !child &&
     stepsResult.steps.length === 0 &&
     outgoing.length === 0 &&
     promotedTurns.length === 0 &&
@@ -1015,6 +1061,7 @@ function SessionPane({
         onSelectBranch={handleSelectBranch}
         jumpHandleRef={jumpHandleRef}
         worktreeId={effectiveWorktreeId}
+        dockPendingChoices={isRunningIndicator}
         emptyState={
           showOwnerPicker && ctx.bot ? (
             <EmptySessionOwnerPicker
@@ -1058,6 +1105,7 @@ function SessionPane({
         history={history}
         running={running}
         isSplitPane={isSplitPane}
+        dockedNeedsYouItems={dockedNeedsYouItems}
         editingBanner={
           editingTurn
             ? {
@@ -1091,7 +1139,13 @@ function SessionPane({
                 await shell.send(forked.session.id, text, attachments, {
                   deliveryMode: meta?.deliveryMode,
                   segments: meta?.apiSegments,
+                  codeCommentIds: meta?.codeCommentIds,
                 });
+                if (meta?.codeCommentIds?.length) {
+                  void queryClient.invalidateQueries({
+                    queryKey: queryKeys.codeCommentsRoot(),
+                  });
+                }
                 void queryClient.invalidateQueries({
                   queryKey: ['session-branches', forked.session.id],
                 });
@@ -1106,11 +1160,20 @@ function SessionPane({
             getTranscriptState().recordSentReply(sessionId, text, activeQuote);
             getTranscriptState().setReplyQuote(sessionId, null);
           }
-          void shell?.send(sessionId, text, attachments, {
-            deliveryMode: meta?.deliveryMode,
-            segments: meta?.apiSegments,
-            replyToNodeId: activeQuote?.nodeId ?? null,
-          });
+          void shell
+            ?.send(sessionId, text, attachments, {
+              deliveryMode: meta?.deliveryMode,
+              segments: meta?.apiSegments,
+              replyToNodeId: activeQuote?.nodeId ?? null,
+              codeCommentIds: meta?.codeCommentIds,
+            })
+            .then(() => {
+              if (meta?.codeCommentIds?.length) {
+                void queryClient.invalidateQueries({
+                  queryKey: queryKeys.codeCommentsRoot(),
+                });
+              }
+            });
         }}
       />
 

@@ -25,15 +25,11 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-function wrapFrame(width: number, dark = false) {
+function wrapFrame(width: number) {
   return (Story: () => React.JSX.Element) => (
     <div
       style={{ width: `${width}px`, height: '720px' }}
-      className={
-        dark
-          ? 'dark overflow-hidden border border-border bg-background text-foreground'
-          : 'overflow-hidden border border-border bg-background text-foreground'
-      }
+      className="overflow-hidden border border-border bg-background text-foreground"
     >
       <SettingsStoryBoundary
         connection={connectionOf({ health: HEALTHY_HEALTH })}
@@ -41,7 +37,6 @@ function wrapFrame(width: number, dark = false) {
         models={{ status: 'ready', source: SAMPLE_MODEL_SOURCE }}
         projects={SAMPLE_PROJECTS}
         worktrees={SAMPLE_WORKTREES}
-        theme={dark ? 'dark' : 'light'}
       >
         <Story />
       </SettingsStoryBoundary>
@@ -49,24 +44,19 @@ function wrapFrame(width: number, dark = false) {
   );
 }
 
-export const Light1280: Story = {
+export const Desktop1280: Story = {
   args: { activeTab: 'general', viewportWidthOverride: 1280 },
-  decorators: [wrapFrame(1280, false)],
-};
-
-export const Dark1280: Story = {
-  args: { activeTab: 'general', viewportWidthOverride: 1280 },
-  decorators: [wrapFrame(1280, true)],
+  decorators: [wrapFrame(1280)],
 };
 
 export const Mid960: Story = {
   args: { activeTab: 'appearance', viewportWidthOverride: 960 },
-  decorators: [wrapFrame(960, false)],
+  decorators: [wrapFrame(960)],
 };
 
 export const Narrow720: Story = {
   args: { activeTab: 'general', viewportWidthOverride: 720 },
-  decorators: [wrapFrame(720, false)],
+  decorators: [wrapFrame(720)],
 };
 
 export const SearchEmptyGroupHidden: Story = {
@@ -75,7 +65,7 @@ export const SearchEmptyGroupHidden: Story = {
     initialSearchQuery: 'sendKeyMode',
     viewportWidthOverride: 1280,
   },
-  decorators: [wrapFrame(1280, false)],
+  decorators: [wrapFrame(1280)],
 };
 
 export const SearchZeroMatch: Story = {
@@ -84,7 +74,7 @@ export const SearchZeroMatch: Story = {
     initialSearchQuery: 'not-existing-setting-key',
     viewportWidthOverride: 1280,
   },
-  decorators: [wrapFrame(1280, false)],
+  decorators: [wrapFrame(1280)],
 };
 
 export const WorstCaseWorkspaces20Plus: Story = {
@@ -99,7 +89,6 @@ export const WorstCaseWorkspaces20Plus: Story = {
           connection={connectionOf({ health: HEALTHY_HEALTH })}
           projects={OVERFLOW_PROJECTS}
           worktrees={SAMPLE_WORKTREES}
-          theme="light"
         >
           <Story />
         </SettingsStoryBoundary>

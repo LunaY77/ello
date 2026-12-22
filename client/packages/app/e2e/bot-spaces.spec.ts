@@ -1,11 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 
-import {
-  SHELL_TOKEN,
-  SHELL_URL,
-  startFakeShell,
-  type FakeShell,
-} from './fake-shell';
+import { connectToShell, openBotHistoryChat } from './connect-helper';
+import { startFakeShell, type FakeShell } from './fake-shell';
 
 let shell: FakeShell | null = null;
 
@@ -14,13 +10,8 @@ test.afterEach(async () => {
   shell = null;
 });
 
-async function connect(page: Page) {
-  await page.goto('/');
-  await expect(page.getByRole('heading', { name: '连接 Ello' })).toBeVisible();
-  await page.getByLabel('地址').fill(SHELL_URL);
-  await page.getByLabel('Token').fill(SHELL_TOKEN);
-  await page.getByRole('button', { name: '连接' }).click();
-  await expect(page.getByRole('navigation', { name: 'Bots' })).toBeVisible();
+async function connect(page: Page, url: string) {
+  await connectToShell(page, url);
 }
 
 test('Bot Spaces v2: Home dedup, cross-Bot Space isolation, 2-Pane Split, N▾ overflow search, and slimmed Orca 3-tab right inspector', async ({
@@ -28,7 +19,7 @@ test('Bot Spaces v2: Home dedup, cross-Bot Space isolation, 2-Pane Split, N▾ o
 }) => {
   shell = await startFakeShell();
   await page.setViewportSize({ width: 1440, height: 900 });
-  await connect(page);
+  await connect(page, shell.url);
 
   const nav = page.getByRole('navigation', { name: 'Bots' });
 
@@ -133,7 +124,7 @@ test('Bot Spaces v2 regression: switching bots with secondary terminal focused n
 }) => {
   shell = await startFakeShell();
   await page.setViewportSize({ width: 1440, height: 900 });
-  await connect(page);
+  await connect(page, shell.url);
 
   const nav = page.getByRole('navigation', { name: 'Bots' });
 
@@ -157,7 +148,10 @@ test('Bot Spaces v2 regression: switching bots with secondary terminal focused n
   await expect(secStrip.locator('[data-tab-kind="terminal"]')).toHaveCount(1);
   await expect(secStrip.locator('[data-tab-kind="session"]')).toHaveCount(0);
 
-  // 3. Re-focus secondary terminal pane, then click a side session in Sidebar -> lands in primary pane, secondary terminal untouched
+  // 3. Open historical chat into primary pane, switch back to Home, re-focus secondary terminal pane,
+  //    then click that open side session in Sidebar -> lands in primary pane, secondary terminal untouched
+  await openBotHistoryChat(page, 'Dev Lead', 'AgentCatalog 权限审查');
+  await page.getByTestId('space-tab-pinned-home').click();
   await secStrip.locator('[data-tab-kind="terminal"]').first().click();
   await expect(secStrip).toHaveAttribute('data-pane-focused', 'true');
   await nav.getByText('AgentCatalog 权限审查').first().click();
@@ -169,4 +163,47 @@ test('Bot Spaces v2 regression: switching bots with secondary terminal focused n
   ).toBeVisible();
   await expect(secStrip.locator('[data-tab-kind="terminal"]')).toHaveCount(1);
   await expect(secStrip.locator('[data-tab-kind="session"]')).toHaveCount(0);
+});
+
+test('left sidebar rules 1 & 3: opening a historical chat from right Chats adds it to left sidebar, and closing its tab with × removes it from left sidebar while keeping it in right Chats', async ({
+  page,
+}) => {
+  shell = await startFakeShell();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await connect(page, shell.url);
+
+  const nav = page.getByRole('navigation', { name: 'Bots' });
+  const primStrip = page.getByTestId('space-tab-strip-primary');
+
+  // Inactive historical chat stays in right-panel Chats initially (not cluttering left sidebar)
+  await nav.getByText('Dev Lead', { exact: true }).first().click();
+  await expect(nav.getByText('AgentCatalog 权限审查')).toHaveCount(0);
+
+  // Open historical chat from right-panel Chats -> immediately appears in left sidebar and top tab bar
+  await openBotHistoryChat(page, 'Dev Lead', 'AgentCatalog 权限审查', {
+    returnToHomeTab: false,
+  });
+  await expect(nav.getByText('AgentCatalog 权限审查').first()).toBeVisible();
+  const sessionTab = primStrip
+    .locator('[data-tab-kind="session"]')
+    .filter({ hasText: 'AgentCatalog 权限审查' })
+    .first();
+  await expect(sessionTab).toBeVisible();
+
+  // Open a non-session tab (Draft) so the URL remains on `/#/s/<sid>`, then close the inactive session tab via ×
+  await page.getByTestId('space-tab-add-primary').click();
+  await page.getByTestId('launcher-row-new-chat').click();
+  const tabTestId = await sessionTab.getAttribute('data-testid');
+  const closeTestId =
+    tabTestId?.replace('space-tab-', 'space-tab-close-') ?? '';
+  await page.getByTestId(closeTestId).click();
+
+  // Closed inactive session immediately disappears from left sidebar, while remaining accessible in right-panel Chats
+  await expect(nav.getByText('AgentCatalog 权限审查')).toHaveCount(0);
+  await expect(
+    page
+      .getByTestId('bot-chats-panel')
+      .getByText('AgentCatalog 权限审查')
+      .first(),
+  ).toBeVisible();
 });

@@ -4,6 +4,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
@@ -35,7 +36,11 @@ import {
   type WorkItemView,
 } from '@/lib/api';
 import { describeError } from '@/lib/errors';
-import { usePendingItemDetailId, useWorkbenchActions } from '@/store/workbench';
+import {
+  usePendingItemDetailId,
+  useSelectedItemId,
+  useWorkbenchActions,
+} from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
 export interface AutomationSummaryRow {
@@ -47,7 +52,7 @@ export interface AutomationSummaryRow {
 }
 
 export type ItemFilterGroup =
-  'all' | 'needs_you' | 'in_progress' | 'waiting' | 'closed';
+  'all' | 'needs_you' | 'in_progress' | 'waiting' | 'planned' | 'closed';
 
 export interface ItemsPanelProps {
   botId: string;
@@ -60,7 +65,7 @@ export interface ItemsPanelProps {
   onNeedsCountChange?: (count: number) => void;
 }
 
-type GroupKey = 'needs_you' | 'in_progress' | 'waiting' | 'closed';
+type GroupKey = 'needs_you' | 'in_progress' | 'waiting' | 'planned' | 'closed';
 
 interface ItemGroup {
   key: GroupKey;
@@ -75,7 +80,7 @@ const EMPTY_AUTOMATIONS: readonly AutomationSummaryRow[] = [];
 /**
  * C26 · 100% 纯净无框分组清单（方案 A+ 定稿）：
  * - 服务端工作项数据 100% 归 TanStack Query（与 MissionControlPage 共享 `workItemQueryKeys` 缓存）
- * - 分组顺序：Needs you → In progress → Waiting → Closed（默认展示最近 5 条，超出缩进 ml-[24px] Show N more）；空分组不渲染
+ * - 分组顺序：Needs you → In progress → Waiting → Planned → Closed（默认展示最近 5 条，超出缩进 ml-[24px] Show N more）；空分组不渲染
  * - 单行 30px BotItemRow：10×10px 状态图标 + #编号 + 单行截断标题 + 右端静息态（可选 2/3 进度微签 + 5px 未读点 + 极短时间）
  * - 开放项 Hover / Focus 原地替换为 ✓ Done / × Cancel 快捷钮
  * - 底部保留 Automations + 安静引导文案
@@ -101,15 +106,39 @@ export function ItemsPanel({
   });
 
   const [closedExpanded, setClosedExpanded] = useState(false);
+  const storeSelectedItemId = useSelectedItemId();
   const [selectedId, setSelectedId] = useState<string | null>(
-    initialSelectedId,
+    initialSelectedId ?? storeSelectedItemId,
   );
   const [mutatingId, setMutatingId] = useState<string | null>(null);
   const pendingItemDetailId = usePendingItemDetailId();
-  const setPendingItemDetailId = useWorkbenchActions().setPendingItemDetailId;
+  const { selectItem, selectInbox, setPendingItemDetailId } =
+    useWorkbenchActions();
+
+  // 切换 Bot 时立即清空残留选择（无跨 Bot 直跳目标时重置 selectedId / selectedItemId），
+  // 防止上一个 Bot 打开的工作项详情滞留劫持新 Bot 的右侧栏。
+  const prevBotIdRef = useRef(botId);
+  const isSwitchingBot = prevBotIdRef.current !== botId;
+  useEffect(() => {
+    if (prevBotIdRef.current === botId) return;
+    prevBotIdRef.current = botId;
+    selectInbox(null);
+    if (!pendingItemDetailId) {
+      setSelectedId(null);
+      selectItem(null);
+    }
+  }, [botId, pendingItemDetailId, selectInbox, selectItem]);
+
+  // 同步外部（如对话流 NeedsYouInlinePrompt 或 MissionControl）发起的 selectItem 切换
+  useEffect(() => {
+    if (storeSelectedItemId) {
+      setSelectedId(storeSelectedItemId);
+    }
+  }, [storeSelectedItemId]);
 
   // 若待查看项不在当前 Bot 的分页列表内（如跨 Bot 子项或 Mission Control 直跳），通过共享 detail query 补拉
-  const activeTargetId = pendingItemDetailId ?? selectedId;
+  const activeTargetId =
+    pendingItemDetailId ?? storeSelectedItemId ?? selectedId;
   const targetMissingFromList =
     Boolean(activeTargetId) &&
     !listQuery.items.some((entry) => entry.id === activeTargetId);
@@ -168,6 +197,7 @@ export function ItemsPanel({
     const needsYou: WorkItemView[] = [];
     const inProgress: WorkItemView[] = [];
     const waiting: WorkItemView[] = [];
+    const planned: WorkItemView[] = [];
     const closed: WorkItemView[] = [];
 
     for (const item of items) {
@@ -177,6 +207,8 @@ export function ItemsPanel({
         needsYou.push(item);
       } else if (item.status === 'waiting') {
         waiting.push(item);
+      } else if (item.status === 'planned') {
+        planned.push(item);
       } else {
         inProgress.push(item);
       }
@@ -197,6 +229,11 @@ export function ItemsPanel({
         key: 'waiting',
         label: pick({ zh: '等待中', en: 'Waiting' }),
         items: waiting,
+      },
+      {
+        key: 'planned',
+        label: pick({ zh: '已规划', en: 'Planned' }),
+        items: planned,
       },
       {
         key: 'closed',
@@ -309,15 +346,26 @@ export function ItemsPanel({
     [handleItemUpdated, mutatingId, pick, queryClient, shell],
   );
 
-  const handleDrillChildItem = useCallback((child: WorkItemView) => {
-    setSelectedId(child.id);
-  }, []);
+  const handleDrillChildItem = useCallback(
+    (child: WorkItemView) => {
+      setSelectedId(child.id);
+      selectItem(child.id);
+    },
+    [selectItem],
+  );
 
-  const handleDrillParentItem = useCallback((parentId: string) => {
-    setSelectedId(parentId);
-  }, []);
+  const handleDrillParentItem = useCallback(
+    (parentId: string) => {
+      setSelectedId(parentId);
+      selectItem(parentId);
+    },
+    [selectItem],
+  );
 
-  if (selectedContext?.item) {
+  if (
+    (!isSwitchingBot || Boolean(pendingItemDetailId)) &&
+    selectedContext?.item
+  ) {
     const { group, idx, item } = selectedContext;
     const parentObj = item.parent_item_id
       ? items.find((entry) => entry.id === item.parent_item_id)
@@ -340,14 +388,21 @@ export function ItemsPanel({
         stepTotal={group.items.length}
         onBack={() => {
           setSelectedId(null);
+          selectItem(null);
         }}
         onStepPrev={() => {
           const prev = group.items[idx - 1];
-          if (prev) setSelectedId(prev.id);
+          if (prev) {
+            setSelectedId(prev.id);
+            selectItem(prev.id);
+          }
         }}
         onStepNext={() => {
           const next = group.items[idx + 1];
-          if (next) setSelectedId(next.id);
+          if (next) {
+            setSelectedId(next.id);
+            selectItem(next.id);
+          }
         }}
         onItemUpdated={handleItemUpdated}
         onSelectChildItem={handleDrillChildItem}
@@ -402,7 +457,7 @@ export function ItemsPanel({
                         !isRowClosed &&
                         (item.status === 'needs_you' ||
                           item.pending_inbox_count > 0);
-                      const hasProgress = (item.progress?.total ?? 0) > 0;
+                      const hasProgress = item.progress.total > 0;
                       const compactAge = formatCompactAge(item.updated_at);
                       const busy = mutatingId === item.id;
 
@@ -416,6 +471,7 @@ export function ItemsPanel({
                             type="button"
                             onClick={() => {
                               setSelectedId(item.id);
+                              selectItem(item.id);
                             }}
                             className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2 text-left focus-visible:outline-none"
                           >
@@ -453,8 +509,7 @@ export function ItemsPanel({
                                 data-testid={`item-progress-${item.id}`}
                                 className="rounded-[4px] bg-secondary px-1 font-mono text-[10.5px] text-muted-foreground tabular-nums"
                               >
-                                {item.progress?.done ?? 0}/
-                                {item.progress?.total ?? 0}
+                                {item.progress.done}/{item.progress.total}
                               </span>
                             ) : null}
                             {isUnread ? (

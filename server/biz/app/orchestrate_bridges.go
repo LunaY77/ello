@@ -1,0 +1,1303 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"gorm.io/gorm"
+
+	"github.com/LunaY77/ello/server/biz/dal"
+	daljournal "github.com/LunaY77/ello/server/biz/dal/journal"
+	"github.com/LunaY77/ello/server/biz/dal/model"
+	"github.com/LunaY77/ello/server/biz/dal/query"
+	bridgehandler "github.com/LunaY77/ello/server/biz/handler/agentbridge"
+	botinbox "github.com/LunaY77/ello/server/biz/service/bot/inbox"
+	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
+	"github.com/LunaY77/ello/server/biz/service/connector/core"
+	"github.com/LunaY77/ello/server/biz/service/connector/github"
+	"github.com/LunaY77/ello/server/biz/service/orchestrate/ports"
+	sessionsvc "github.com/LunaY77/ello/server/biz/service/session"
+	sessionjournal "github.com/LunaY77/ello/server/biz/service/session/journal"
+	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
+	"github.com/LunaY77/ello/server/biz/service/session/sse"
+	wssvc "github.com/LunaY77/ello/server/biz/service/workspace"
+	"github.com/LunaY77/ello/server/pkg/constants"
+	"github.com/LunaY77/ello/server/pkg/errno"
+)
+
+type releasedRunSlot struct {
+	permit     scheduler.SlotPermit
+	sessionID  string
+	waitStatus string
+}
+
+type runStatusOutboxPatch struct {
+	Status         string `json:"status"`
+	PreviousStatus string `json:"previous_status,omitempty"`
+}
+
+// runSlotCoordinator releases and reacquires RunScheduler ConcurrencyGate
+// permits while an active run blocks on `ello mail ask --wait` or `ello ask --wait`,
+// preventing multi-Bot or user-approval concurrency deadlocks under external
+// harness quotas.
+//
+// Concurrency & accounting invariant:
+//   - At most one release may be active per runID at a time.
+//   - If a run exits or is cancelled before Reacquire finishes, any newly
+//     reacquired permit is immediately returned to Gate so active counts never leak.
+type runSlotCoordinator struct {
+	db       *dal.DBPair
+	sessions *sessionsvc.Service
+
+	mu       sync.Mutex
+	released map[string]releasedRunSlot
+}
+
+var _ bridgehandler.SlotReleaser = (*runSlotCoordinator)(nil)
+
+func newRunSlotCoordinator(db *dal.DBPair, sessions *sessionsvc.Service) *runSlotCoordinator {
+	return &runSlotCoordinator{
+		db:       db,
+		sessions: sessions,
+		released: make(map[string]releasedRunSlot),
+	}
+}
+
+// ReleaseSlot implements agentbridge.SlotReleaser for POST /internal/v1/ask (wait=true).
+func (c *runSlotCoordinator) ReleaseSlot(ctx context.Context, scope workitem.InternalCallerScope, _ string) error {
+	return c.release(ctx, scope.RunID, string(scheduler.RunStatusWaitingForUser))
+}
+
+// ReacquireSlot implements agentbridge.SlotReleaser for POST /internal/v1/ask (wait=true).
+func (c *runSlotCoordinator) ReacquireSlot(ctx context.Context, scope workitem.InternalCallerScope, _ string) error {
+	return c.reacquire(ctx, scope.RunID)
+}
+
+func (c *runSlotCoordinator) gate() *scheduler.ConcurrencyGate {
+	if c == nil || c.sessions == nil || c.sessions.Scheduler() == nil {
+		return nil
+	}
+	return c.sessions.Scheduler().Gate()
+}
+
+func (c *runSlotCoordinator) isInMemoryRunActive(sessionID, runID string) bool {
+	if c == nil || c.sessions == nil || c.sessions.Scheduler() == nil {
+		return false
+	}
+	active := c.sessions.Scheduler().ActiveRunID(sessionID)
+	return active != nil && *active == runID
+}
+
+func (c *runSlotCoordinator) runDoneChannel(runID string) <-chan struct{} {
+	if c == nil || c.sessions == nil || c.sessions.Scheduler() == nil {
+		return nil
+	}
+	return c.sessions.Scheduler().RunDoneChannel(runID)
+}
+
+func (c *runSlotCoordinator) release(ctx context.Context, runID, waitStatus string) error {
+	gate := c.gate()
+	cleanRunID := strings.TrimSpace(runID)
+	if gate == nil || c.db == nil || cleanRunID == "" {
+		return nil
+	}
+	if waitStatus != string(scheduler.RunStatusWaitingForPeer) && waitStatus != string(scheduler.RunStatusWaitingForUser) {
+		waitStatus = string(scheduler.RunStatusWaitingForPeer)
+	}
+
+	r := c.db.ReaderQuery.Run
+	row, err := r.WithContext(ctx).Where(r.ID.Eq(cleanRunID)).First()
+	if err != nil || row == nil {
+		return err
+	}
+	if !c.isInMemoryRunActive(row.SessionID, cleanRunID) {
+		return nil
+	}
+
+	permit := scheduler.SlotPermit{
+		RunID:        cleanRunID,
+		BotID:        row.BotID,
+		HarnessID:    sse.NormalizeHarnessID(row.HarnessID),
+		IsBackground: scheduler.IsBackgroundTrigger(row.TriggerKind),
+	}
+
+	c.mu.Lock()
+	if _, already := c.released[cleanRunID]; already {
+		c.mu.Unlock()
+		return nil
+	}
+	c.released[cleanRunID] = releasedRunSlot{
+		permit:     permit,
+		sessionID:  row.SessionID,
+		waitStatus: waitStatus,
+	}
+	c.mu.Unlock()
+
+	gate.Release(permit)
+	c.transitionWaitingRunStatus(ctx, cleanRunID, row.SessionID, row.BotID, permit.HarnessID, string(scheduler.RunStatusRunning), waitStatus)
+	return nil
+}
+
+// reacquire restores the ConcurrencyGate permit and `runs.status = "running"`
+// for cleanRunID. Reacquisition is bound strictly to the active Run's lifetime
+// (`runDoneChannel`) rather than the ephemeral HTTP request ctx: if a single
+// `ello swarm wait` / `ello mail ask --wait` / `ello ask --wait` HTTP call is
+// cancelled (e.g. CLI timeout or SIGINT) while the Run itself keeps executing,
+// reacquire MUST still regain the slot permit and restore `running` status so
+// the Run never continues without a permit or stuck in `waiting_for_peer`.
+func (c *runSlotCoordinator) reacquire(ctx context.Context, runID string) error {
+	gate := c.gate()
+	cleanRunID := strings.TrimSpace(runID)
+	if gate == nil || c.db == nil || cleanRunID == "" {
+		return nil
+	}
+
+	c.mu.Lock()
+	entry, ok := c.released[cleanRunID]
+	if ok {
+		delete(c.released, cleanRunID)
+	}
+	c.mu.Unlock()
+	if !ok {
+		return nil
+	}
+	if !c.isInMemoryRunActive(entry.sessionID, cleanRunID) {
+		return nil
+	}
+
+	runDone := c.runDoneChannel(cleanRunID)
+	if runDone == nil {
+		return nil
+	}
+	reacquireCtx, cancelReacquire := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancelReacquire()
+	stopWatch := make(chan struct{})
+	defer close(stopWatch)
+	go func() {
+		select {
+		case <-runDone:
+			cancelReacquire()
+		case <-stopWatch:
+		}
+	}()
+
+	newPermit, err := gate.Acquire(
+		reacquireCtx,
+		entry.permit.RunID,
+		entry.permit.BotID,
+		entry.permit.HarnessID,
+		scheduler.PriorityInteractive,
+		entry.permit.IsBackground,
+	)
+	if err != nil {
+		if !c.isInMemoryRunActive(entry.sessionID, cleanRunID) {
+			return nil
+		}
+		return err
+	}
+	if !c.isInMemoryRunActive(entry.sessionID, cleanRunID) {
+		gate.Release(newPermit)
+		return nil
+	}
+	c.transitionWaitingRunStatus(reacquireCtx, cleanRunID, entry.sessionID, entry.permit.BotID, entry.permit.HarnessID, entry.waitStatus, string(scheduler.RunStatusRunning))
+	return nil
+}
+
+func (c *runSlotCoordinator) transitionWaitingRunStatus(
+	ctx context.Context,
+	runID, sessionID, botID string,
+	harnessID sse.HarnessID,
+	fromStatus, toStatus string,
+) {
+	if c == nil || c.db == nil {
+		return
+	}
+	var updated bool
+	_ = c.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		res, err := tx.Run.WithContext(ctx).
+			Where(tx.Run.ID.Eq(runID), tx.Run.Status.Eq(fromStatus)).
+			UpdateSimple(tx.Run.Status.Value(toStatus))
+		if err != nil || res.RowsAffected == 0 {
+			return nil, err
+		}
+		updated = true
+		return []dal.OutboxEvent{{
+			Entity:   "run",
+			Action:   dal.ChangeActionStateChanged,
+			EntityID: runID,
+			Scope:    map[string]string{"bot_id": botID, "session_id": sessionID, "run_id": runID},
+			Patch:    runStatusOutboxPatch{Status: toStatus, PreviousStatus: fromStatus},
+		}}, nil
+	})
+	if updated && c.sessions != nil && c.sessions.Bus() != nil && !c.sessions.Bus().IsClosed() {
+		rid := runID
+		_, _ = c.sessions.Bus().Publish(sessionID, sse.EventRunState, harnessID, &rid, map[string]string{
+			"status": toStatus,
+		})
+	}
+}
+
+// orchestrateSchedulerAdapter bridges orchestrate.RunSchedulerPort to session.Service.
+type orchestrateSchedulerAdapter struct {
+	db                 *dal.DBPair
+	sessions           *sessionsvc.Service
+	slots              *runSlotCoordinator
+	onSessionCancelled func(sessionID string)
+}
+
+var (
+	_ ports.RunSchedulerPort = (*orchestrateSchedulerAdapter)(nil)
+	_ ports.RunCancelPort    = (*orchestrateSchedulerAdapter)(nil)
+	_ ports.QueueCancelPort  = (*orchestrateSchedulerAdapter)(nil)
+)
+
+// SubmitMessage submits a message turn into the target session scheduler.
+func (a *orchestrateSchedulerAdapter) SubmitMessage(ctx context.Context, req ports.RunSubmissionRequest) (ports.RunSubmissionResult, error) {
+	if a == nil || a.sessions == nil || a.sessions.Scheduler() == nil {
+		return ports.RunSubmissionResult{}, errno.ServiceUnavailable.WithMessage("Session scheduler is not configured.")
+	}
+	inputID := strings.TrimSpace(req.InputID)
+	if inputID == "" {
+		inputID = constants.MustNewPrefixedID(constants.PrefixBotMessage)
+	}
+	res, err := a.sessions.Scheduler().SubmitMessage(
+		ctx,
+		req.SessionID, scheduler.RunInputItem{
+			InputID:    inputID,
+			Text:       req.Text,
+			SourceKind: req.SourceKind,
+		}, scheduler.DeliveryMode(req.DeliveryMode), req.TriggerKind,
+		req.DispatchID,
+	)
+	if err != nil {
+		return ports.RunSubmissionResult{}, err
+	}
+	return ports.RunSubmissionResult{
+		RunID:       res.RunID,
+		QueueItemID: res.QueueItemID,
+		Disposition: string(res.Disposition),
+	}, nil
+}
+
+// IsRunActive reports whether runID is currently active (including waiting states).
+func (a *orchestrateSchedulerAdapter) IsRunActive(runID string) bool {
+	if a == nil || a.db == nil || strings.TrimSpace(runID) == "" {
+		return false
+	}
+	r := a.db.ReaderQuery.Run
+	row, err := r.WithContext(context.Background()).Where(r.ID.Eq(runID)).First()
+	if err != nil || row == nil {
+		return false
+	}
+	switch row.Status {
+	case string(scheduler.RunStatusRunning),
+		string(scheduler.RunStatusQueued),
+		string(scheduler.RunStatusWaitingForPeer),
+		string(scheduler.RunStatusWaitingForUser):
+		return true
+	default:
+		return false
+	}
+}
+
+// ActiveRunID returns the active run ID for sessionID, if any.
+func (a *orchestrateSchedulerAdapter) ActiveRunID(sessionID string) string {
+	if a == nil || a.sessions == nil || a.sessions.Scheduler() == nil {
+		return ""
+	}
+	if id := a.sessions.Scheduler().ActiveRunID(sessionID); id != nil {
+		return *id
+	}
+	return ""
+}
+
+// ReleaseLLMSlot releases the active run's concurrency slot while awaiting a peer reply.
+func (a *orchestrateSchedulerAdapter) ReleaseLLMSlot(ctx context.Context, runID, status, _, _ string) error {
+	if a == nil || a.slots == nil {
+		return nil
+	}
+	return a.slots.release(ctx, runID, status)
+}
+
+// ReacquireLLMSlot reacquires the run's concurrency slot once the peer wait completes.
+func (a *orchestrateSchedulerAdapter) ReacquireLLMSlot(ctx context.Context, runID, _ string, _ int) error {
+	if a == nil || a.slots == nil {
+		return nil
+	}
+	return a.slots.reacquire(ctx, runID)
+}
+
+// CancelQueueItem cancels a pending wake run_queue_item on sessionID when its
+// linked mailbox messages have already been consumed inline.
+func (a *orchestrateSchedulerAdapter) CancelQueueItem(ctx context.Context, sessionID, queueItemID string) error {
+	if a == nil || a.sessions == nil || a.sessions.Scheduler() == nil {
+		return nil
+	}
+	sid := strings.TrimSpace(sessionID)
+	qid := strings.TrimSpace(queueItemID)
+	if sid == "" || qid == "" {
+		return nil
+	}
+	_, err := a.sessions.Scheduler().DeleteQueueItem(ctx, sid, qid)
+	if errors.Is(err, errno.ResourceNotFound) || errors.Is(err, errno.Conflict) {
+		return nil
+	}
+	return err
+}
+
+const swarmCancelWaitGrace = 5 * time.Second
+
+// CancelDispatchRun removes any pending queued/steering run_queue_items for
+// dispatchID and stops an active run belonging to dispatchID (or its dedicated
+// delegation session) via RunScheduler's public methods, waiting up to a
+// bounded grace window for subprocess cleanup and concurrency-slot release.
+func (a *orchestrateSchedulerAdapter) CancelDispatchRun(ctx context.Context, sessionID, dispatchID, runID string) (bool, error) {
+	if a == nil || a.sessions == nil || a.sessions.Scheduler() == nil {
+		return false, nil
+	}
+	sid := strings.TrimSpace(sessionID)
+	did := strings.TrimSpace(dispatchID)
+	rid := strings.TrimSpace(runID)
+	if sid == "" {
+		return false, nil
+	}
+	sched := a.sessions.Scheduler()
+	cancelled := false
+
+	// 1. Remove any queued/steering queue items matching this dispatch first so
+	// stopping an active run cannot promote a stale queued entry for the same task.
+	if items, err := sched.ListQueue(ctx, sid); err == nil {
+		expectedInputID := ""
+		if did != "" {
+			expectedInputID = "sdsp:" + did
+		}
+		for _, item := range items {
+			if item == nil {
+				continue
+			}
+			matchesDispatch := did != "" && item.DispatchID != nil && strings.TrimSpace(*item.DispatchID) == did
+			matchesInput := expectedInputID != "" && strings.TrimSpace(item.InputID) == expectedInputID
+			if !matchesDispatch && !matchesInput {
+				continue
+			}
+			if _, dErr := sched.DeleteQueueItem(ctx, sid, item.ID); dErr == nil {
+				cancelled = true
+			}
+		}
+	}
+
+	// 2. Check whether the session has an active in-memory or DB run strictly
+	// belonging to this dispatch (never killing a foreground user turn or another
+	// dispatch's run on the same session).
+	if a.sessionActiveRunMatchesDispatch(ctx, sid, did, rid) {
+		_, stopped, err := sched.StopSession(ctx, sid)
+		if err != nil {
+			return cancelled, err
+		}
+		if stopped {
+			cancelled = true
+			waitCtx, cancelWait := context.WithTimeout(ctx, swarmCancelWaitGrace)
+			waitErr := sched.WaitActiveRun(waitCtx, sid)
+			cancelWait()
+			if waitErr != nil {
+				return cancelled, fmt.Errorf("worker run did not exit within %s grace window: %w", swarmCancelWaitGrace, waitErr)
+			}
+		}
+	}
+	if a.onSessionCancelled != nil {
+		a.onSessionCancelled(sid)
+	}
+	return cancelled, nil
+}
+
+func (a *orchestrateSchedulerAdapter) sessionActiveRunMatchesDispatch(ctx context.Context, sessionID, dispatchID, runID string) bool {
+	sched := a.sessions.Scheduler()
+	activeID := sched.ActiveRunID(sessionID)
+	if activeID != nil {
+		aid := strings.TrimSpace(*activeID)
+		if runID != "" && aid == runID {
+			return true
+		}
+		if dispatchID == "" {
+			return runID == ""
+		}
+		if a.db == nil {
+			return false
+		}
+		r := a.db.ReaderQuery.Run
+		row, err := r.WithContext(ctx).Where(r.ID.Eq(aid)).First()
+		if err != nil || row == nil {
+			return false
+		}
+		return row.DispatchID != nil && strings.TrimSpace(*row.DispatchID) == dispatchID
+	}
+
+	// Fallback: inspect ONLY the latest active DB run row (matching
+	// RunScheduler.cancelOrphanActiveRow's ORDER BY created_at DESC, id DESC) so
+	// StopSession can never mutate an unrelated orphan run on the same session.
+	if a.db == nil {
+		return false
+	}
+	activeStatuses := []string{
+		string(scheduler.RunStatusRunning),
+		string(scheduler.RunStatusQueued),
+		string(scheduler.RunStatusWaitingForUser),
+		string(scheduler.RunStatusWaitingForPeer),
+	}
+	var latestActive model.Run
+	err := a.db.ReaderDB.WithContext(ctx).
+		Model(&model.Run{}).
+		Select("id, dispatch_id").
+		Where("session_id = ? AND status IN ?", sessionID, activeStatuses).
+		Order("created_at DESC, id DESC").
+		Take(&latestActive).Error
+	if err != nil {
+		return false
+	}
+	if runID != "" && latestActive.ID == runID {
+		return true
+	}
+	if dispatchID != "" {
+		return latestActive.DispatchID != nil && strings.TrimSpace(*latestActive.DispatchID) == dispatchID
+	}
+	return runID == ""
+}
+
+// swarmWorktreeAdapter bridges orchestrate.WorktreePort to workspace.Service and DAL leases.
+type swarmWorktreeAdapter struct {
+	db        *dal.DBPair
+	workspace *wssvc.Service
+}
+
+var _ ports.WorktreePort = (*swarmWorktreeAdapter)(nil)
+
+// CreateChildWorktree allocates a new child Git worktree and branch for a Swarm task.
+func (a *swarmWorktreeAdapter) CreateChildWorktree(
+	ctx context.Context,
+	projectID string,
+	parentWorktreeID *string,
+	branch, displayName string,
+) (string, error) {
+	if a == nil || a.workspace == nil {
+		return "", errno.ServiceUnavailable.WithMessage("Workspace service is not configured.")
+	}
+	var baseBranch *string
+	if a.db != nil && parentWorktreeID != nil && strings.TrimSpace(*parentWorktreeID) != "" {
+		w := a.db.ReaderQuery.Worktree
+		if parentWT, err := w.WithContext(ctx).Select(w.Branch).Where(w.ID.Eq(strings.TrimSpace(*parentWorktreeID))).First(); err == nil && parentWT != nil {
+			if b := strings.TrimSpace(parentWT.Branch); b != "" && b != "HEAD" {
+				baseBranch = &b
+			}
+		}
+	}
+	res, err := a.workspace.CreateWorktree(ctx, projectID, wssvc.WorktreeCreateInput{
+		Branch:           branch,
+		BaseBranch:       baseBranch,
+		CreateBranch:     true,
+		DisplayName:      &displayName,
+		ParentWorktreeID: parentWorktreeID,
+	})
+	if err != nil {
+		return "", err
+	}
+	if res == nil || res.GetWorktree() == nil {
+		return "", errno.InternalError.WithMessage("Created worktree response was empty.")
+	}
+	return res.GetWorktree().GetId(), nil
+}
+
+// AcquireLease records an exclusive or shared-readonly worktree lease for a dispatch.
+func (a *swarmWorktreeAdapter) AcquireLease(ctx context.Context, worktreeID, holderDispatchID, holderSessionID, mode string) error {
+	if a == nil || a.db == nil {
+		return nil
+	}
+	leaseMode := firstNonEmptyStr(strings.TrimSpace(mode), "exclusive")
+	holderKey := formatCanonicalLeaseHolderKey(holderDispatchID, holderSessionID)
+	now := a.db.NowISO()
+	return a.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		l := tx.WorktreeLease
+		existing, err := l.WithContext(ctx).Where(l.WorktreeID.Eq(worktreeID)).Find()
+		if err != nil {
+			return nil, err
+		}
+		expiredKeys, alreadyHeld, conflictErr := inspectWorktreeLeases(existing, holderKey, leaseMode, now)
+		if conflictErr != nil {
+			return nil, conflictErr
+		}
+		if len(expiredKeys) > 0 {
+			if _, dErr := l.WithContext(ctx).
+				Where(l.WorktreeID.Eq(worktreeID), l.HolderKey.In(expiredKeys...)).
+				Delete(); dErr != nil {
+				return nil, dErr
+			}
+		}
+		if alreadyHeld {
+			_, uErr := l.WithContext(ctx).
+				Where(l.WorktreeID.Eq(worktreeID), l.HolderKey.Eq(holderKey)).
+				UpdateSimple(
+					l.Mode.Value(leaseMode),
+					l.AcquiredAt.Value(now),
+				)
+			return nil, uErr
+		}
+		return nil, l.WithContext(ctx).Create(&model.WorktreeLease{
+			WorktreeID:       worktreeID,
+			HolderKey:        holderKey,
+			HolderDispatchID: optionalStrPtr(strings.TrimSpace(holderDispatchID)),
+			HolderSessionID:  optionalStrPtr(strings.TrimSpace(holderSessionID)),
+			Mode:             leaseMode,
+			AcquiredAt:       now,
+		})
+	})
+}
+
+func formatCanonicalLeaseHolderKey(holderDispatchID, holderSessionID string) string {
+	if disp := strings.TrimSpace(holderDispatchID); disp != "" {
+		if strings.HasPrefix(disp, "dispatch:") {
+			return disp
+		}
+		return "dispatch:" + disp
+	}
+	sess := strings.TrimSpace(holderSessionID)
+	if strings.HasPrefix(sess, "session:") {
+		return sess
+	}
+	return "session:" + sess
+}
+
+func inspectWorktreeLeases(existing []*model.WorktreeLease, holderKey, leaseMode, now string) (expiredKeys []string, alreadyHeld bool, err error) {
+	for _, row := range existing {
+		if row.ExpiresAt != nil && strings.TrimSpace(*row.ExpiresAt) != "" && *row.ExpiresAt <= now {
+			expiredKeys = append(expiredKeys, row.HolderKey)
+			continue
+		}
+		if row.HolderKey == holderKey {
+			alreadyHeld = true
+			continue
+		}
+		if row.Mode == "exclusive" || leaseMode == "exclusive" {
+			return nil, false, errno.WorkspaceConflict.WithMessage("Target worktree is leased by another active dispatch.")
+		}
+	}
+	return expiredKeys, alreadyHeld, nil
+}
+
+func firstNonEmptyStr(primary, fallback string) string {
+	if primary != "" {
+		return primary
+	}
+	return fallback
+}
+
+func optionalStrPtr(s string) *string {
+	if s == "" {
+		return nil
+	}
+	v := s
+	return &v
+}
+
+// ReleaseDispatchLeases frees all worktree leases held by dispatchID.
+func (a *swarmWorktreeAdapter) ReleaseDispatchLeases(ctx context.Context, dispatchID string) error {
+	if a == nil || a.db == nil || strings.TrimSpace(dispatchID) == "" {
+		return nil
+	}
+	return a.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		l := tx.WorktreeLease
+		_, err := l.WithContext(ctx).Where(l.HolderDispatchID.Eq(dispatchID)).Delete()
+		return nil, err
+	})
+}
+
+// workflowInboxAdapter records workflow trigger/delivery failures into the Bot Inbox.
+type workflowInboxAdapter struct {
+	inbox *botinbox.Service
+}
+
+var _ ports.InboxFailureRecorder = (*workflowInboxAdapter)(nil)
+
+// RecordFailure inserts a pending failure notice into the Inbox service.
+func (a *workflowInboxAdapter) RecordFailure(ctx context.Context, in ports.InboxFailureInput) error {
+	if a == nil || a.inbox == nil {
+		return nil
+	}
+	payload := struct {
+		RefID        string  `json:"ref_id"`
+		ErrorCode    string  `json:"error_code"`
+		ErrorMessage string  `json:"error_message"`
+		ConnectorID  *string `json:"connector_id,omitempty"`
+		HarnessID    *string `json:"harness_id,omitempty"`
+		Retryable    bool    `json:"retryable"`
+	}{
+		RefID:        in.RefID,
+		ErrorCode:    in.ErrorCode,
+		ErrorMessage: in.ErrorMessage,
+		ConnectorID:  in.ConnectorID,
+		HarnessID:    in.HarnessID,
+		Retryable:    in.Retryable,
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	_, err = a.inbox.CreateItem(ctx, botinbox.CreateItemInput{
+		Kind:      botinbox.KindFail,
+		Title:     in.Title,
+		Summary:   in.ErrorMessage,
+		BotID:     in.BotID,
+		SessionID: in.SessionID,
+		RunID:     in.RunID,
+		Payload:   raw,
+	})
+	return err
+}
+
+// workflowDeliveryAdapter routes workflow summaries through connector.Outbox.
+type workflowDeliveryAdapter struct {
+	outbox *core.Outbox
+}
+
+var _ ports.DeliveryPort = (*workflowDeliveryAdapter)(nil)
+
+// Deliver enqueues and attempts delivery of a workflow run summary.
+func (a *workflowDeliveryAdapter) Deliver(ctx context.Context, req ports.WorkflowDeliveryRequest) (ports.WorkflowDeliveryResult, error) {
+	if a == nil || a.outbox == nil {
+		msg := "Connector outbox is not configured."
+		code := errno.ServiceUnavailable.Key
+		return ports.WorkflowDeliveryResult{Delivered: false, ErrorCode: &code, ErrorMessage: &msg}, nil
+	}
+	item, err := a.outbox.Enqueue(ctx, core.OutboxEnqueueInput{
+		ConnectorID: req.ConnectorID,
+		PeerID:      req.PeerID,
+		Text:        req.Summary,
+		IdemKey:     req.IdemKey,
+		Kind:        core.OutboxKindWorkflow,
+		SessionID:   req.SessionID,
+		RunID:       req.RunID,
+		Metadata: map[string]string{
+			"workflow_id":     req.WorkflowID,
+			"workflow_run_id": req.WorkflowRunID,
+			"is_alert":        strconv.FormatBool(req.IsAlert),
+		},
+	})
+	if err != nil {
+		appErr := errno.FromError(err)
+		return ports.WorkflowDeliveryResult{
+			Delivered:    false,
+			ErrorCode:    &appErr.Key,
+			ErrorMessage: &appErr.Message,
+			Retryable:    appErr.Retryable,
+		}, nil
+	}
+	res, err := a.outbox.DeliverItem(ctx, item.ID)
+	if err != nil {
+		appErr := errno.FromError(err)
+		return ports.WorkflowDeliveryResult{
+			Delivered:    false,
+			ErrorCode:    &appErr.Key,
+			ErrorMessage: &appErr.Message,
+			Retryable:    appErr.Retryable,
+		}, nil
+	}
+	return ports.WorkflowDeliveryResult{
+		Delivered: res.Status == core.OutboxStatusSent,
+	}, nil
+}
+
+// workflowExecutorAdapter executes workflow runs through session.Service and
+// awaits the triggered session Run's terminal outcome before returning.
+type workflowExecutorAdapter struct {
+	db        *dal.DBPair
+	sessions  *sessionsvc.Service
+	activity  sessionjournal.ActivityPublisher
+	workItems *workitem.Service
+}
+
+var _ ports.WorkflowExecutorPort = (*workflowExecutorAdapter)(nil)
+
+// Execute resolves or creates a workflow session, submits the prompt turn,
+// waits for the session Run to reach a terminal status, and extracts the
+// assistant's final output summary and alert classification.
+func (a *workflowExecutorAdapter) Execute(ctx context.Context, req ports.WorkflowExecutionRequest) (ports.WorkflowExecutionOutcome, error) {
+	if a == nil || a.sessions == nil || a.sessions.Scheduler() == nil {
+		return ports.WorkflowExecutionOutcome{}, errno.ServiceUnavailable.WithMessage("Session service is not configured.")
+	}
+	sessID, err := a.resolveOrCreateExecutionSession(ctx, req)
+	if err != nil {
+		return ports.WorkflowExecutionOutcome{}, err
+	}
+	if strings.HasPrefix(req.WorkflowName, "once-wait:") {
+		a.handleOnceWaitTriggeredNotices(ctx, sessID, req)
+	}
+	if req.OnSessionCreated != nil {
+		if err := req.OnSessionCreated(ctx, sessID, nil); err != nil {
+			return ports.WorkflowExecutionOutcome{}, err
+		}
+	}
+
+	var sub *sse.Subscription
+	if a.sessions.Bus() != nil && !a.sessions.Bus().IsClosed() {
+		sub, _ = a.sessions.Bus().Subscribe(sessID, "")
+		if sub != nil {
+			defer sub.Close()
+		}
+	}
+
+	subRes, err := a.sessions.Scheduler().SubmitMessage(
+		ctx,
+		sessID, scheduler.RunInputItem{
+			InputID:    constants.MustNewPrefixedID(constants.PrefixWorkflowRun),
+			Text:       req.Prompt,
+			SourceKind: "workflow",
+		}, scheduler.DeliveryAuto, "workflow",
+		nil,
+	)
+	if err != nil {
+		return ports.WorkflowExecutionOutcome{}, err
+	}
+	isQueuedSubmission := subRes.Disposition == scheduler.DispositionQueued || subRes.Disposition == scheduler.DispositionInterrupting
+	var initialBoundRunID *string
+	if !isQueuedSubmission && subRes.RunID != nil {
+		initialBoundRunID = subRes.RunID
+	}
+	if req.OnSessionCreated != nil {
+		_ = req.OnSessionCreated(ctx, sessID, initialBoundRunID)
+	}
+
+	finalRun, summary, waitErr := awaitSubmittedTurnCompletion(ctx, a.db, a.sessions, sessID, subRes, sub)
+	if waitErr != nil {
+		return ports.WorkflowExecutionOutcome{}, waitErr
+	}
+	var finalRunID *string
+	if finalRun != nil && finalRun.ID != "" {
+		idCopy := finalRun.ID
+		finalRunID = &idCopy
+		if req.OnSessionCreated != nil && (initialBoundRunID == nil || *initialBoundRunID != idCopy) {
+			_ = req.OnSessionCreated(ctx, sessID, finalRunID)
+		}
+	} else if !isQueuedSubmission {
+		finalRunID = subRes.RunID
+	}
+
+	status := "completed"
+	var errCode, errMsg *string
+	if finalRun != nil {
+		if finalRun.Status != string(scheduler.RunStatusCompleted) {
+			status = "failed"
+			errCode = finalRun.ErrorCode
+			errMsg = finalRun.ErrorMessage
+			if errMsg == nil || strings.TrimSpace(*errMsg) == "" {
+				m := fmt.Sprintf("Session run %s finished with status %q.", finalRun.ID, finalRun.Status)
+				errMsg = &m
+			}
+		}
+	}
+	isAlert := status != "completed" || summaryIndicatesAlert(summary)
+	return ports.WorkflowExecutionOutcome{
+		Status:       status,
+		SessionID:    &sessID,
+		RunID:        finalRunID,
+		Summary:      summary,
+		IsAlert:      isAlert,
+		ErrorCode:    errCode,
+		ErrorMessage: errMsg,
+	}, nil
+}
+
+func (a *workflowExecutorAdapter) resolveOrCreateExecutionSession(ctx context.Context, req ports.WorkflowExecutionRequest) (string, error) {
+	if req.SessionID != nil && strings.TrimSpace(*req.SessionID) != "" && a.db != nil {
+		candID := strings.TrimSpace(*req.SessionID)
+		s := a.db.ReaderQuery.Session
+		if row, err := s.WithContext(ctx).Where(s.ID.Eq(candID)).First(); err == nil && row != nil && row.ArchivedAt == nil && row.BotID == req.BotID {
+			return row.ID, nil
+		}
+	}
+	title := fmt.Sprintf("Workflow: %s", strings.TrimSpace(req.WorkflowName))
+	var harnessPtr *sse.HarnessID
+	if trimmed := strings.TrimSpace(req.HarnessID); trimmed != "" {
+		hid := sse.NormalizeHarnessID(trimmed)
+		harnessPtr = &hid
+	}
+	sessResp, err := a.sessions.CreateSession(ctx, sessionsvc.CreateRequest{
+		BotID:      req.BotID,
+		HarnessID:  harnessPtr,
+		ProjectID:  req.ProjectID,
+		WorktreeID: req.WorktreeID,
+		Title:      title,
+	}, "")
+	if err != nil {
+		return "", err
+	}
+	return sessResp.ID, nil
+}
+
+// awaitSubmittedTurnCompletion blocks until a submitted session turn reaches a
+// terminal Run status (handling direct started, steered, and queued
+// submissions) and extracts the assistant's persisted reply text for that run.
+func awaitSubmittedTurnCompletion(
+	ctx context.Context,
+	db *dal.DBPair,
+	sessions *sessionsvc.Service,
+	sessionID string,
+	subRes scheduler.RunSubmissionResult,
+	sub *sse.Subscription,
+) (*model.Run, string, error) {
+	if db == nil || sessions == nil {
+		return nil, "", nil
+	}
+	var targetRunID, prevRunID string
+	isQueued := subRes.Disposition == scheduler.DispositionQueued || subRes.Disposition == scheduler.DispositionInterrupting
+	if subRes.RunID != nil {
+		trimmed := strings.TrimSpace(*subRes.RunID)
+		if isQueued {
+			// For queued/interrupting submissions, subRes.RunID identifies the
+			// currently running predecessor run, NOT the queued turn's future run.
+			prevRunID = trimmed
+		} else {
+			targetRunID = trimmed
+		}
+	}
+	queueItemID := ""
+	if subRes.QueueItemID != nil {
+		queueItemID = strings.TrimSpace(*subRes.QueueItemID)
+	}
+
+	if sub == nil && sessions.Bus() != nil && !sessions.Bus().IsClosed() {
+		var sErr error
+		sub, sErr = sessions.Bus().Subscribe(sessionID, "")
+		if sErr == nil && sub != nil {
+			defer sub.Close()
+		}
+	}
+
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, "", err
+		}
+		if targetRunID == "" && queueItemID != "" {
+			resolvedRunID, cancelled, qErr := lookupPromotedQueueRunID(ctx, db, sessionID, queueItemID, prevRunID)
+			if qErr != nil {
+				return nil, "", qErr
+			}
+			if cancelled {
+				msg := "Queued turn was cancelled before execution."
+				code := "RUN_CANCELLED"
+				return &model.Run{
+					SessionID:    sessionID,
+					Status:       string(scheduler.RunStatusCancelled),
+					ErrorCode:    &code,
+					ErrorMessage: &msg,
+				}, "", nil
+			}
+			targetRunID = resolvedRunID
+		}
+
+		if targetRunID != "" {
+			runRow, terminal, rErr := lookupRunIfTerminal(ctx, db, targetRunID)
+			if rErr != nil {
+				return nil, "", rErr
+			}
+			if terminal {
+				summary := extractRunAssistantSummary(ctx, sessions, sessionID, targetRunID)
+				return runRow, summary, nil
+			}
+		}
+
+		if sub == nil {
+			if wErr := sessions.Scheduler().WaitActiveRun(ctx, sessionID); wErr != nil {
+				return nil, "", wErr
+			}
+			if targetRunID == "" && queueItemID == "" {
+				return nil, "", nil
+			}
+			continue
+		}
+		if _, ok := sub.Next(ctx); !ok {
+			if err := ctx.Err(); err != nil {
+				return nil, "", err
+			}
+			sub = nil
+		}
+	}
+}
+
+func lookupPromotedQueueRunID(
+	ctx context.Context,
+	db *dal.DBPair,
+	sessionID, queueItemID, prevRunID string,
+) (runID string, cancelled bool, err error) {
+	q := db.ReaderQuery.RunQueueItem
+	item, qErr := q.WithContext(ctx).Where(q.ID.Eq(queueItemID)).First()
+	if qErr != nil {
+		if errors.Is(qErr, gorm.ErrRecordNotFound) {
+			return "", true, nil
+		}
+		return "", false, qErr
+	}
+	switch item.Status {
+	case string(scheduler.QueueStatusCancelled):
+		return "", true, nil
+	case string(scheduler.QueueStatusQueued), string(scheduler.QueueStatusSteering):
+		return "", false, nil
+	default:
+		// First try an exact 1-to-1 lookup via session_nodes(session_id, input_id)
+		// written when the scheduler promotes or injects the queued item.
+		if cleanInputID := strings.TrimSpace(item.InputID); cleanInputID != "" {
+			sn := db.ReaderQuery.SessionNode
+			nodeQuery := sn.WithContext(ctx).Where(
+				sn.SessionID.Eq(sessionID),
+				sn.InputID.Eq(cleanInputID),
+				sn.RunID.IsNotNull(),
+			)
+			if prevRunID != "" && item.Status != string(scheduler.QueueStatusInjected) {
+				nodeQuery = nodeQuery.Where(sn.RunID.Neq(prevRunID))
+			}
+			if nodeRow, nErr := nodeQuery.Order(sn.Seq.Desc()).First(); nErr == nil && nodeRow != nil && nodeRow.RunID != nil {
+				if trimmed := strings.TrimSpace(*nodeRow.RunID); trimmed != "" {
+					return trimmed, false, nil
+				}
+			}
+		}
+
+		// Fallback: locate the earliest run created at or after item.CreatedAt,
+		// explicitly excluding the predecessor run that was active when queued.
+		r := db.ReaderQuery.Run
+		runQuery := r.WithContext(ctx).Where(r.SessionID.Eq(sessionID), r.CreatedAt.Gte(item.CreatedAt))
+		if prevRunID != "" && item.Status != string(scheduler.QueueStatusInjected) {
+			runQuery = runQuery.Where(r.ID.Neq(prevRunID))
+		}
+		row, rErr := runQuery.Order(r.CreatedAt.Asc(), r.ID.Asc()).First()
+		if rErr != nil {
+			if errors.Is(rErr, gorm.ErrRecordNotFound) {
+				return "", false, nil
+			}
+			return "", false, rErr
+		}
+		return row.ID, false, nil
+	}
+}
+
+func lookupRunIfTerminal(ctx context.Context, db *dal.DBPair, runID string) (*model.Run, bool, error) {
+	r := db.ReaderQuery.Run
+	row, err := r.WithContext(ctx).Where(r.ID.Eq(runID)).First()
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	switch row.Status {
+	case string(scheduler.RunStatusCompleted),
+		string(scheduler.RunStatusFailed),
+		string(scheduler.RunStatusCancelled),
+		string(scheduler.RunStatusInterrupted):
+		return row, true, nil
+	default:
+		return row, false, nil
+	}
+}
+
+func extractRunAssistantSummary(ctx context.Context, sessions *sessionsvc.Service, sessionID, runID string) string {
+	if sessions == nil || sessions.Journal() == nil || strings.TrimSpace(sessionID) == "" {
+		return ""
+	}
+	_, recs, err := sessions.Journal().ReadActiveRecords(ctx, sessionID)
+	if err != nil || len(recs) == 0 {
+		return ""
+	}
+	var parts []string
+	var fallbackLast string
+	for _, rec := range recs {
+		if rec == nil || rec.Kind != daljournal.KindItem {
+			continue
+		}
+		var env struct {
+			Item *sessionjournal.StoredJournalItem `json:"item"`
+		}
+		if err := json.Unmarshal(rec.Data, &env); err != nil || env.Item == nil || env.Item.Role != "assistant" {
+			continue
+		}
+		txt := strings.TrimSpace(sessionjournal.ExtractContentText(env.Item.Content))
+		if txt == "" {
+			continue
+		}
+		fallbackLast = txt
+		if runID != "" && rec.RunID != nil && *rec.RunID == runID {
+			parts = append(parts, txt)
+		}
+	}
+	if len(parts) > 0 {
+		return strings.Join(parts, "\n\n")
+	}
+	if runID == "" {
+		return fallbackLast
+	}
+	return ""
+}
+
+func summaryIndicatesAlert(summary string) bool {
+	trimmed := strings.TrimSpace(summary)
+	if trimmed == "" {
+		return false
+	}
+	upper := strings.ToUpper(trimmed)
+	for _, prefix := range []string{"[ALERT]", "[ELLO_ALERT]", "ALERT:"} {
+		if strings.HasPrefix(upper, prefix) || strings.Contains(upper, "\n"+prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// handleOnceWaitTriggeredNotices records both the terminal watch_over
+// session.activity notice and the corresponding system lifecycle timeline entry
+// on any linked work item when a once_wait fires or reaches its deadline.
+func (a *workflowExecutorAdapter) handleOnceWaitTriggeredNotices(
+	ctx context.Context,
+	sessionID string,
+	req ports.WorkflowExecutionRequest,
+) {
+	if a == nil {
+		return
+	}
+	waitID := strings.TrimSpace(req.WorkflowID)
+	if waitID == "" {
+		return
+	}
+	var waitRow *model.OnceWait
+	if a.db != nil {
+		if row, err := a.db.ReaderQuery.OnceWait.WithContext(ctx).
+			Where(a.db.ReaderQuery.OnceWait.ID.Eq(waitID)).
+			First(); err == nil && row != nil {
+			waitRow = row
+		}
+	}
+	a.emitOnceWaitOverActivity(ctx, sessionID, waitID, waitRow, req)
+	a.recordOnceWaitWorkItemEvent(ctx, waitID, waitRow, req)
+}
+
+// emitOnceWaitOverActivity records a terminal watch_over session.activity
+// notice on the originating session when a once_wait wakes it up due to a
+// matched event or deadline expiry.
+func (a *workflowExecutorAdapter) emitOnceWaitOverActivity(
+	ctx context.Context,
+	sessionID, waitID string,
+	waitRow *model.OnceWait,
+	req ports.WorkflowExecutionRequest,
+) {
+	if a == nil || a.activity == nil {
+		return
+	}
+	cleanSID := strings.TrimSpace(sessionID)
+	if cleanSID == "" || waitID == "" {
+		return
+	}
+	subjectLabel, targetKind, targetID := describeOnceWaitActivityTarget(waitRow, waitID, cleanSID)
+	summary := resolveOnceWaitTriggerSummary(waitRow, req)
+	if _, err := a.activity.PublishActivity(ctx, cleanSID, sessionjournal.SessionActivityEvent{
+		ActivityID:   "watch:" + waitID,
+		Domain:       sessionjournal.ActivityDomainWatch,
+		Verb:         sessionjournal.ActivityVerbWatchOver,
+		EntityID:     waitID,
+		State:        "done",
+		SubjectLabel: subjectLabel,
+		Summary:      summary,
+		TargetKind:   targetKind,
+		TargetID:     targetID,
+	}, nil); err != nil {
+		slog.WarnContext(ctx, "once_wait: failed to publish watch_over session.activity",
+			"wait_id", waitID, "session_id", cleanSID, "err", err)
+	}
+}
+
+func (a *workflowExecutorAdapter) recordOnceWaitWorkItemEvent(
+	ctx context.Context,
+	waitID string,
+	waitRow *model.OnceWait,
+	req ports.WorkflowExecutionRequest,
+) {
+	if a == nil || waitRow == nil || waitRow.WorkItemID == nil || strings.TrimSpace(*waitRow.WorkItemID) == "" {
+		return
+	}
+	itemID := strings.TrimSpace(*waitRow.WorkItemID)
+	prSubject := extractOnceWaitPRSubject(waitRow)
+	summaryZH := formatOnceWaitTriggerSummaryZH(waitRow, req)
+	body := workitem.FormatWatchPRTriggeredEvent(prSubject, summaryZH)
+
+	var err error
+	if a.workItems != nil {
+		err = a.workItems.RecordSystemEvent(ctx, itemID, body)
+	} else if a.db != nil {
+		err = workitem.RecordSystemEventWithDB(ctx, a.db, itemID, body)
+	}
+	if err != nil {
+		slog.WarnContext(ctx, "once_wait: failed to record work_item timeline event",
+			"wait_id", waitID, "work_item_id", itemID, "err", err)
+	}
+}
+
+func extractOnceWaitPRSubject(row *model.OnceWait) string {
+	if row == nil || strings.TrimSpace(row.EventFilterJSON) == "" {
+		return ""
+	}
+	var filter struct {
+		Host    string `json:"host"`
+		Subject string `json:"subject"`
+	}
+	if json.Unmarshal([]byte(row.EventFilterJSON), &filter) != nil {
+		return ""
+	}
+	subj := strings.TrimSpace(filter.Subject)
+	if subj == "" {
+		return ""
+	}
+	if parsed, err := github.ParseGitHubRef(subj, filter.Host, "pr"); err == nil {
+		return fmt.Sprintf("%s/%s#%d", parsed.Owner, parsed.Repo, parsed.Number)
+	}
+	return subj
+}
+
+func formatOnceWaitTriggerSummaryZH(row *model.OnceWait, req ports.WorkflowExecutionRequest) string {
+	raw := strings.ToLower(strings.TrimSpace(resolveOnceWaitTriggerSummary(row, req)))
+	switch raw {
+	case "github.ci_passed":
+		return "CI 检查已通过"
+	case "github.ci_failed":
+		return "CI 检查失败"
+	case "github.ci_finished":
+		return "CI 检查已完成"
+	case "github.pr_merged":
+		return "PR 已合并"
+	case "github.pr_closed":
+		return "PR 已关闭"
+	case "github.pr_conflicted":
+		return "PR 出现合并冲突"
+	case "github.pr_review_submitted":
+		switch extractOnceWaitReviewState(row, req) {
+		case "APPROVED":
+			return "收到评审通过"
+		case "CHANGES_REQUESTED":
+			return "收到评审修改意见"
+		default:
+			return "收到新评审"
+		}
+	case "github.pr_review_comment":
+		return "收到新评审评论"
+	case "github.issue_comment":
+		return "收到新评论"
+	case "deadline_expired":
+		return "到达等待截止时间"
+	default:
+		if row != nil && strings.TrimSpace(row.State) == "expired" {
+			return "到达等待截止时间"
+		}
+		if raw == "" || raw == "triggered" {
+			return "监听事件已触发"
+		}
+		return resolveOnceWaitTriggerSummary(row, req)
+	}
+}
+
+func extractOnceWaitReviewState(row *model.OnceWait, req ports.WorkflowExecutionRequest) string {
+	parseState := func(raw []byte) string {
+		if len(raw) == 0 {
+			return ""
+		}
+		var env struct {
+			Extra struct {
+				ReviewState string `json:"review_state"`
+			} `json:"extra"`
+			Payload struct {
+				Extra struct {
+					ReviewState string `json:"review_state"`
+				} `json:"extra"`
+			} `json:"payload"`
+		}
+		if json.Unmarshal(raw, &env) != nil {
+			return ""
+		}
+		if s := strings.ToUpper(strings.TrimSpace(env.Extra.ReviewState)); s != "" {
+			return s
+		}
+		return strings.ToUpper(strings.TrimSpace(env.Payload.Extra.ReviewState))
+	}
+	if s := parseState(req.EventPayload); s != "" {
+		return s
+	}
+	if row != nil && row.OutcomeJSON != nil {
+		return parseState([]byte(*row.OutcomeJSON))
+	}
+	return ""
+}
+
+func describeOnceWaitActivityTarget(
+	row *model.OnceWait,
+	fallbackID, sessionID string,
+) (subjectLabel string, targetKind sessionjournal.ActivityTargetKind, targetID string) {
+	if row != nil {
+		if strings.TrimSpace(row.EventFilterJSON) != "" {
+			var filter struct {
+				Host    string `json:"host"`
+				Subject string `json:"subject"`
+			}
+			if json.Unmarshal([]byte(row.EventFilterJSON), &filter) == nil && strings.TrimSpace(filter.Subject) != "" {
+				if parsed, err := github.ParseGitHubRef(filter.Subject, filter.Host, "pr"); err == nil {
+					return fmt.Sprintf("PR %s/%s#%d", parsed.Owner, parsed.Repo, parsed.Number),
+						sessionjournal.ActivityTargetURL,
+						fmt.Sprintf("https://%s/%s/%s/pull/%d", parsed.Host, parsed.Owner, parsed.Repo, parsed.Number)
+				}
+				return "PR " + strings.TrimSpace(filter.Subject), sessionjournal.ActivityTargetSession, sessionID
+			}
+		}
+		if row.WorkItemID != nil && strings.TrimSpace(*row.WorkItemID) != "" {
+			wid := strings.TrimSpace(*row.WorkItemID)
+			return fallbackID, sessionjournal.ActivityTargetWorkItem, wid
+		}
+	}
+	return fallbackID, sessionjournal.ActivityTargetSession, sessionID
+}
+
+func resolveOnceWaitTriggerSummary(row *model.OnceWait, req ports.WorkflowExecutionRequest) string {
+	if row != nil && row.OutcomeJSON != nil && strings.TrimSpace(*row.OutcomeJSON) != "" {
+		var outcome struct {
+			EventType string `json:"event_type"`
+			Reason    string `json:"reason"`
+		}
+		if json.Unmarshal([]byte(*row.OutcomeJSON), &outcome) == nil {
+			if et := strings.TrimSpace(outcome.EventType); et != "" {
+				return et
+			}
+			if reason := strings.TrimSpace(outcome.Reason); reason != "" {
+				return reason
+			}
+		}
+	}
+	if len(req.EventPayload) > 0 {
+		var ev struct {
+			EventType string `json:"event_type"`
+			Reason    string `json:"reason"`
+		}
+		if json.Unmarshal(req.EventPayload, &ev) == nil {
+			if et := strings.TrimSpace(ev.EventType); et != "" {
+				return et
+			}
+			if reason := strings.TrimSpace(ev.Reason); reason != "" {
+				return reason
+			}
+		}
+	}
+	if req.EventName != nil && strings.TrimSpace(*req.EventName) != "" {
+		return strings.TrimSpace(*req.EventName)
+	}
+	if row != nil && strings.TrimSpace(row.State) == "expired" {
+		return "deadline_expired"
+	}
+	return "triggered"
+}

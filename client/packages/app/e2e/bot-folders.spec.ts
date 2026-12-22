@@ -1,11 +1,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 
-import {
-  SHELL_TOKEN,
-  SHELL_URL,
-  startFakeShell,
-  type FakeShell,
-} from './fake-shell';
+import { connectToShell } from './connect-helper';
+import { startFakeShell, type FakeShell } from './fake-shell';
 
 let shell: FakeShell | null = null;
 
@@ -14,13 +10,8 @@ test.afterEach(async () => {
   shell = null;
 });
 
-async function connect(page: Page) {
-  await page.goto('/');
-  await expect(page.getByRole('heading', { name: '连接 Ello' })).toBeVisible();
-  await page.getByLabel('地址').fill(SHELL_URL);
-  await page.getByLabel('Token').fill(SHELL_TOKEN);
-  await page.getByRole('button', { name: '连接' }).click();
-  await expect(page.getByRole('navigation', { name: 'Bots' })).toBeVisible();
+async function connect(page: Page, url: string) {
+  await connectToShell(page, url);
 }
 
 interface RectBox {
@@ -80,7 +71,7 @@ test('Bot folders end-to-end: inline create/rename, Move to folder, Pointer drag
 }) => {
   shell = await startFakeShell();
   await page.setViewportSize({ width: 1440, height: 900 });
-  await connect(page);
+  await connect(page, shell.url);
 
   const nav = page.getByRole('navigation', { name: 'Bots' });
   await expect(nav.getByText('Dev Lead').first()).toBeVisible();

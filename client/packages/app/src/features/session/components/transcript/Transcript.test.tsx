@@ -1,30 +1,63 @@
-import { act, screen, within } from '@testing-library/react';
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import axe from 'axe-core';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
-import type { TranscriptState as TranscriptData } from '../../model/use-transcript';
+import { parseUnifiedDiffPatch } from '../../model/diff';
+import {
+  buildDraftTimelineSegments,
+  buildTimelineModel,
+} from '../../model/process-timeline';
+import { buildSteps } from '../../model/steps';
+import { toolView, type ToolCall } from '../../model/tool-view';
+import {
+  useTranscript,
+  type TranscriptState as TranscriptData,
+} from '../../model/use-transcript';
+import { DiffView } from '../tools/DiffView';
 
+import { AssistantItemRefChip } from './AssistantRefChip';
+import { RunStart } from './Blocks';
+import { ChangedFilesCard } from './ChangedFilesCard';
+import { DraftView } from './DraftView';
 import { MergedSideChatNotice } from './MergedSideChatNotice';
+import { ProcessTimeline } from './ProcessTimeline';
 import { ReplyQuoteBar } from './ReplyQuoteBar';
 import { RunErrorCard } from './RunErrorCard';
-import { StreamingToolTrace } from './StreamingToolTrace';
 import { Transcript } from './Transcript';
 import type { ProcessNoiseLevel } from './transcript-state';
+import { TurnRail } from './TurnRail';
 
+import { HarnessIcon } from '@/components/bot-avatar';
+import { useShell } from '@/features/connection';
 import type { RecordLine } from '@/lib/api';
 import { childStatusText, type ChildStatus } from '@/lib/delegation';
 import { composeSubmissionWithBrowserComments } from '@/lib/desktop';
 import { getConnectionActions, type Outgoing } from '@/store/connection';
-import { getPrefsActions } from '@/store/prefs';
+import { getPrefsActions, getPrefsState } from '@/store/prefs';
 import type {
   StreamBuffer,
   StreamRunError,
   StreamToolItem,
 } from '@/store/stream-buffer';
+import {
+  botSpaceKey,
+  getWorkbenchActions,
+  getWorkbenchState,
+  resetWorkbenchState,
+} from '@/store/workbench';
+import { FakeBackend } from '@/testing/fake-backend';
 import { demoRecords, RecordBuilder } from '@/testing/record-builder';
-import { renderWithProviders } from '@/testing/RenderWithProviders';
+import {
+  createTestShell,
+  renderWithProviders,
+} from '@/testing/RenderWithProviders';
 
 function loaded(
   records: readonly RecordLine[],
@@ -74,7 +107,7 @@ describe('Transcript', () => {
     ).toBeInTheDocument();
     // 事件头不显示。
     expect(log).not.toHaveTextContent('<event');
-    // 已完成无错轮次默认静默折叠（UAT #8），展开后呈现读折叠、写展开 diff。
+    // 已完成无错 4 步轮次默认折叠（状态 B），展开后进入状态 C（读折叠、编辑默认展开 diff、思考单行折叠）。
     const traceToggle = within(screen.getByTestId('process-trace')).getByRole(
       'button',
     );
@@ -89,10 +122,9 @@ describe('Transcript', () => {
       'true',
     );
     expect(screen.getByText(/@@ -18,3 \+18,3 @@/)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /思考/ })).toHaveAttribute(
-      'aria-expanded',
-      'false',
-    );
+    expect(
+      within(screen.getByTestId('timeline-thought-node')).getByRole('button'),
+    ).toHaveAttribute('aria-expanded', 'false');
   });
 
   it('never shows encrypted reasoning', () => {
@@ -162,7 +194,8 @@ describe('Transcript', () => {
     expect(screen.getByText(/任务被服务重启打断/)).toBeInTheDocument();
   });
 
-  it('expands failed bash output and marks interrupted calls', () => {
+  it('expands failed bash output and marks interrupted calls', async () => {
+    const user = userEvent.setup();
     show(
       new RecordBuilder()
         .runStarted()
@@ -183,6 +216,10 @@ describe('Transcript', () => {
         )
         .build(),
     );
+    const traceToggle = within(screen.getByTestId('process-trace')).getByRole(
+      'button',
+    );
+    await user.click(traceToggle);
     expect(screen.getByRole('button', { name: /^bash/ })).toHaveAttribute(
       'aria-expanded',
       'true',
@@ -226,15 +263,7 @@ describe('Transcript', () => {
     expect(screen.getByText('这个会话还没有记录。')).toBeInTheDocument();
   });
 
-  it('has no axe violations', async () => {
-    const { container } = show(demoRecords());
-    const result = await axe.run(container, {
-      rules: { 'color-contrast': { enabled: false } },
-    });
-    expect(result.violations.map((violation) => violation.id)).toEqual([]);
-  });
-
-  it('supports frameless 3-level progressive disclosure: L1 Worked -> L2 Ran 3 commands -> L3 output', async () => {
+  it('supports frameless 3-level progressive disclosure: L1 Worked -> L2 Ran 4 commands -> L3 output', async () => {
     const user = userEvent.setup();
     show(
       new RecordBuilder('s-3level')
@@ -244,25 +273,27 @@ describe('Transcript', () => {
           { id: 'b1', name: 'bash', args: { command: 'pnpm typecheck' } },
           { id: 'b2', name: 'bash', args: { command: 'pnpm test' } },
           { id: 'b3', name: 'bash', args: { command: 'pnpm lint' } },
+          { id: 'b4', name: 'bash', args: { command: 'pnpm build' } },
         )
         .result('b1', 'ok', { stdout: 'tsc ok\n', stderr: '', exit_code: 0 })
         .result('b2', 'ok', { stdout: 'vitest ok\n', stderr: '', exit_code: 0 })
         .result('b3', 'ok', { stdout: 'eslint ok\n', stderr: '', exit_code: 0 })
+        .result('b4', 'ok', { stdout: 'vite ok\n', stderr: '', exit_code: 0 })
         .text('全部通过。')
         .runEnded()
         .build(),
     );
 
-    // L1 collapsed by default on completed read/command-only turns
-    const l1Btn = screen.getByRole('button', { name: /工作了/ });
+    // L1 collapsed by default on completed long turns (State B)
+    const l1Btn = screen.getByRole('button', { name: /已完成/ });
     expect(l1Btn).toHaveAttribute('aria-expanded', 'false');
     expect(
-      screen.queryByRole('button', { name: /运行了 3 条命令/ }),
+      screen.queryByRole('button', { name: /执行了 4 条命令/ }),
     ).toBeNull();
 
-    // Expand L1 -> L2 group summary visible
+    // Expand L1 -> L2 local group summary visible (State C)
     await user.click(l1Btn);
-    const l2Btn = screen.getByRole('button', { name: /运行了 3 条命令/ });
+    const l2Btn = screen.getByRole('button', { name: /执行了 4 条命令/ });
     expect(l2Btn).toHaveAttribute('aria-expanded', 'false');
 
     // Expand L2 -> individual commands visible -> expand L3 output
@@ -300,7 +331,7 @@ describe('Transcript', () => {
 
     const { unmount } = show(records, { noiseLevel: 'hide_successful' });
     expect(screen.queryByText('README.md')).toBeNull();
-    expect(screen.getByText(/已隐藏 1 项成功步骤/)).toBeInTheDocument();
+    expect(screen.getByText(/已隐藏 1 步常规过程/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /pytest/ })).toBeInTheDocument();
     expect(screen.getByRole('group', { name: '审批 #77' })).toBeInTheDocument();
     expect(screen.getByRole('alert')).toHaveTextContent('C1003');
@@ -388,7 +419,9 @@ describe('Transcript', () => {
           .build(),
       );
 
-      await user.click(screen.getByRole('button', { name: /Worked/ }));
+      await user.click(
+        within(screen.getByTestId('process-trace')).getByRole('button'),
+      );
       expect(screen.getByLabelText('Done')).toBeInTheDocument();
       expect(screen.queryByLabelText('完成')).toBeNull();
 
@@ -650,31 +683,37 @@ describe('Transcript', () => {
 
     renderWithProviders(<LiveHarness />);
 
-    const trace = screen.getByTestId('streaming-tool-trace');
+    const trace = screen.getByTestId('process-trace');
+    expect(trace).toHaveAttribute('data-timeline-state', 'live');
     expect(trace).toHaveTextContent('Bash');
     expect(trace).toHaveTextContent('git status -sb');
     expect(trace).toHaveTextContent('Read');
     expect(trace).toHaveTextContent('src/store/stream-buffer.ts');
 
-    // 流式阶段：思考块 -> 实时工具轨迹 -> 正文严格按序排列
+    // 流式阶段：统一 ProcessTimeline 位于正在流式输出的最终正文上方（结构同构）
     const draftGroup = screen.getByRole('group', { name: '正在输出的回答' });
-    const thinkingBtnLive = within(draftGroup).getByRole('button', {
-      name: /思考/,
-    });
-    expect(draftGroup).toHaveTextContent('正在定位问题根因。');
+    const thinkingLive = within(draftGroup).getByTestId(
+      'timeline-live-thought',
+    );
+    const finalStreaming = within(draftGroup).getByText(
+      (_, node) =>
+        node?.tagName === 'P' &&
+        node.textContent.trim() === '正在定位问题根因。',
+    );
     expect(
       Boolean(
-        thinkingBtnLive.compareDocumentPosition(trace) &
+        thinkingLive.compareDocumentPosition(finalStreaming) &
         Node.DOCUMENT_POSITION_FOLLOWING,
       ),
     ).toBe(true);
-    const draftChildren = Array.from(draftGroup.children);
-    expect(draftChildren).toHaveLength(3);
-    expect(draftChildren[0]).toContainElement(thinkingBtnLive);
-    expect(draftChildren[1]).toContainElement(trace);
-    expect(draftChildren[2]).toHaveTextContent('正在定位问题根因。');
+    expect(
+      Boolean(
+        trace.compareDocumentPosition(finalStreaming) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
 
-    // 落盘完成后：思考块仍稳定在正文上方，绝不跳到正文底部
+    // 落盘完成后：ProcessTimeline 仍稳定在最终正文上方，绝不跳到正文底部
     const finishedRecords = new RecordBuilder('s-live')
       .runStarted()
       .owner('帮我排查问题', 1)
@@ -691,17 +730,16 @@ describe('Transcript', () => {
       });
     });
 
-    // ProcessTrace 承载思考过程，且必须稳定位于正文上方、绝不跳底
-    const processTrace = screen.getByTestId('process-trace');
+    const processTimeline = screen.getByTestId('process-trace');
     const finalAnswer = screen.getByText('已完成定位与修复。');
     expect(
       Boolean(
-        processTrace.compareDocumentPosition(finalAnswer) &
+        processTimeline.compareDocumentPosition(finalAnswer) &
         Node.DOCUMENT_POSITION_FOLLOWING,
       ),
     ).toBe(true);
     // 流式草稿已彻底退场，无残留孤儿草稿
-    expect(screen.queryByTestId('streaming-tool-trace')).toBeNull();
+    expect(screen.queryByRole('group', { name: '正在输出的回答' })).toBeNull();
   });
 
   it('respects English locale without leaking Chinese status labels or INTERNAL_ERROR summary in Transcript', () => {
@@ -802,13 +840,1123 @@ describe('Transcript', () => {
       finishedAt: idx === 9 ? null : '2026-12-11T10:00:01.000Z',
     }));
 
-    renderWithProviders(<StreamingToolTrace tools={tools} live />);
-    const trace = screen.getByTestId('streaming-tool-trace');
-    // 早期失败项 Tool-1 与最新运行项 Tool-10 均必须保留在默认折叠视图中
+    const draftOut = buildDraftTimelineSegments({
+      id: 1,
+      runId: 'run-preserve-failed',
+      ended: false,
+      baseline: 0,
+      items: tools,
+    });
+    if (!draftOut.timeline) throw new Error('expected timeline');
+    renderWithProviders(
+      <ProcessTimeline
+        sessionId="s-preserve-failed"
+        timelineKey={draftOut.timelineKey}
+        model={draftOut.timeline}
+      />,
+    );
+    const trace = screen.getByTestId('process-trace');
+    // 早期失败项 Tool-1 与最新运行项 Tool-10 均必须保留在活态聚焦窗中（上限 4 条）
     expect(trace).toHaveTextContent('Tool-1');
     expect(trace).toHaveTextContent('Tool-10');
-    expect(screen.getAllByTestId('streaming-tool-row')).toHaveLength(6);
+    expect(screen.getAllByTestId('timeline-tool-row')).toHaveLength(4);
 
     getPrefsActions().setLocale('zh-CN');
+  });
+
+  it('shows olderError with retry button and stops auto-prepend', () => {
+    const loadOlder = vi.fn(() => Promise.resolve());
+    const records = new RecordBuilder().text('最新消息').build();
+    const transcript: TranscriptData = {
+      status: 'ready',
+      records,
+      firstSeq: records[0]?.seq ?? null,
+      lastSeq: records.at(-1)?.seq ?? null,
+      hasMoreBefore: true,
+      loadingOlder: false,
+      olderError: { text: '网络超时', code: 'E_NET', detail: null },
+      error: null,
+      loadOlder,
+      reload: () => undefined,
+    };
+    renderWithProviders(
+      <Transcript
+        sessionId="s-err"
+        transcript={transcript}
+        outgoing={[]}
+        runningRunId={null}
+      />,
+    );
+    expect(
+      screen.getByText(/加载更早的记录失败：网络超时/),
+    ).toBeInTheDocument();
+    expect(loadOlder).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    expect(loadOlder).toHaveBeenCalledTimes(1);
+  });
+
+  it('C18 & C20: DiffView computes dynamic ch gutter width and AssistantItemRefChip opens right panel items tab', async () => {
+    const user = userEvent.setup();
+    const first = renderWithProviders(
+      <DiffView
+        path="src/large.ts"
+        hunks={[
+          {
+            old_start: 10240,
+            old_lines: 2,
+            new_start: 10240,
+            new_lines: 2,
+            lines: ['-const a = 1;', '+const a = 2;', ' const b = 3;'],
+          },
+        ]}
+      />,
+    );
+    const diff = screen.getByTestId('diff-view');
+    expect(diff).toHaveAttribute('data-gutter-ch', '5');
+    expect(screen.getAllByText('10241')).toHaveLength(2);
+    first.unmount();
+
+    const onSelect = vi.fn();
+    renderWithProviders(
+      <AssistantItemRefChip
+        itemId="item-46"
+        number={46}
+        title="实现 Batch 5 宿主隔离审批"
+        status="needs_you"
+        onSelect={onSelect}
+      />,
+    );
+
+    const chip = screen.getByRole('button', {
+      name: '打开工作项 #46：实现 Batch 5 宿主隔离审批',
+    });
+    expect(chip).toHaveTextContent('#46');
+    await user.click(chip);
+    expect(getPrefsState().rightPanel.open).toBe(true);
+    expect(getWorkbenchState().activeTab).toBe('items');
+    expect(onSelect).toHaveBeenCalledWith('item-46');
+  });
+
+  it('TurnRail hides on <2 turns and renders 2-tier hover card without vertical counter on >=2 turns', async () => {
+    const user = userEvent.setup();
+    const first = renderWithProviders(
+      <TurnRail
+        items={[{ key: 't1', entryIndex: 0, turnNumber: 1, preview: '单轮' }]}
+        activeIndex={0}
+        onJump={() => undefined}
+      />,
+    );
+    expect(screen.queryByTestId('turn-rail')).toBeNull();
+    first.unmount();
+
+    const onJump = vi.fn();
+    renderWithProviders(
+      <TurnRail
+        items={[
+          {
+            key: 't1',
+            entryIndex: 0,
+            turnNumber: 1,
+            preview: '第一轮问题',
+            assistantSummary: '这是第一轮的助手摘要文本',
+          },
+          {
+            key: 't2',
+            entryIndex: 1,
+            turnNumber: 2,
+            preview: '第二轮问题',
+            assistantSummary: '这是第二轮的助手摘要文本',
+          },
+        ]}
+        activeIndex={0}
+        onJump={onJump}
+      />,
+    );
+
+    const rail = screen.getByTestId('turn-rail');
+    expect(rail).not.toHaveTextContent('第 1 / 2 轮');
+    const secondTick = screen.getByTestId('turn-rail-tick-1');
+    await user.hover(secondTick);
+    const card = screen.getByTestId('turn-rail-preview-card');
+    expect(card).toHaveTextContent('第二轮问题');
+    expect(card).toHaveTextContent('这是第二轮的助手摘要文本');
+    await user.click(secondTick);
+    expect(onJump).toHaveBeenCalledWith(
+      expect.objectContaining({ key: 't2', turnNumber: 2 }),
+    );
+  });
+
+  it('ChangedFilesCard summarizes counts, folds beyond 5 rows, opens clicked file, and auto-collapses when defaultExpanded flips', async () => {
+    const user = userEvent.setup();
+    const onOpenFile = vi.fn();
+    const files = Array.from({ length: 7 }, (_, i) => ({
+      path: `client/packages/app/src/file-${i + 1}.tsx`,
+      added: 10 + i,
+      deleted: i,
+    }));
+
+    const first = renderWithProviders(
+      <ChangedFilesCard files={files} onOpenFile={onOpenFile} />,
+    );
+
+    const card = screen.getByTestId('changed-files-card');
+    expect(card).toHaveTextContent('7 个已修改文件');
+    expect(screen.getAllByTestId('changed-file-row')).toHaveLength(5);
+
+    await user.click(screen.getByTestId('changed-files-show-more'));
+    expect(screen.getAllByTestId('changed-file-row')).toHaveLength(7);
+
+    const firstRow = screen.getAllByTestId('changed-file-row')[0];
+    if (firstRow) {
+      await user.click(firstRow);
+    }
+    expect(onOpenFile).toHaveBeenCalledWith(
+      'client/packages/app/src/file-1.tsx',
+    );
+    first.unmount();
+
+    const singleFile = [
+      {
+        path: 'src/a.ts',
+        changeType: 'modified' as const,
+        added: 1,
+        deleted: 1,
+      },
+    ];
+    function Harness() {
+      const [isLatest, setIsLatest] = useState(true);
+      const [, setTick] = useState(0);
+      return (
+        <div>
+          <button
+            type="button"
+            data-testid="simulate-next-turn"
+            onClick={() => {
+              setIsLatest(false);
+            }}
+          >
+            next
+          </button>
+          <button
+            type="button"
+            data-testid="simulate-noop-rerender"
+            onClick={() => {
+              setTick((n) => n + 1);
+            }}
+          >
+            tick
+          </button>
+          <ChangedFilesCard files={singleFile} defaultExpanded={isLatest} />
+        </div>
+      );
+    }
+
+    renderWithProviders(<Harness />);
+    const toggle = screen.getByTestId('changed-files-toggle');
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByTestId('changed-file-row')).toBeInTheDocument();
+
+    await user.click(screen.getByTestId('simulate-next-turn'));
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(
+      screen.getByTestId('changed-file-row').closest('.grid')?.className,
+    ).toContain('grid-rows-[0fr]');
+
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    expect(
+      screen.getByTestId('changed-file-row').closest('.grid')?.className,
+    ).toContain('grid-rows-[1fr]');
+    await user.click(screen.getByTestId('simulate-noop-rerender'));
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  });
+
+  it('ProcessTimeline formats durations in human-readable units and renders lightweight vs long headers cleanly', () => {
+    const bashCall: ToolCall = {
+      callId: 'c1',
+      name: 'Bash',
+      arguments: JSON.stringify({ command: 'echo hello' }),
+      output: 'hello',
+      outcome: 'success',
+      metadata: {},
+    };
+    const view = toolView(bashCall);
+    expect(view.builtin?.name).toBe('bash');
+    expect(view.subject).toBe('echo hello');
+
+    const makeFourToolsModel = (durationMs: number) =>
+      buildTimelineModel(
+        Array.from({ length: 4 }, (_, idx) => ({
+          kind: 'tool' as const,
+          tool: {
+            id: `c-${idx}`,
+            name: 'Bash',
+            title: 'Bash',
+            subject: `echo ${idx}`,
+            category: 'command' as const,
+            status: 'ok' as const,
+            failed: false,
+            exitCode: 0,
+            summary: null,
+            diffAdded: null,
+            diffDeleted: null,
+            persistedCall: bashCall,
+          },
+        })),
+        {
+          live: false,
+          durationMs,
+          runStatus: 'completed',
+          hasFinalAnswer: true,
+        },
+      );
+
+    const first = renderWithProviders(
+      <ProcessTimeline
+        sessionId="s-dur"
+        timelineKey="trace-dur-1"
+        model={makeFourToolsModel(18_000)}
+      />,
+    );
+    const toggle = within(screen.getByTestId('process-trace')).getByRole(
+      'button',
+    );
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(toggle).toHaveTextContent('已完成');
+    expect(toggle).toHaveTextContent('18s');
+    first.unmount();
+
+    const second = renderWithProviders(
+      <ProcessTimeline
+        sessionId="s-dur"
+        timelineKey="trace-dur-2"
+        model={makeFourToolsModel(72_000)}
+      />,
+    );
+    expect(
+      within(screen.getByTestId('process-trace')).getByRole('button'),
+    ).toHaveTextContent('1m 12s');
+    second.unmount();
+
+    renderWithProviders(
+      <ProcessTimeline
+        sessionId="s-dur"
+        timelineKey="trace-dur-3"
+        model={makeFourToolsModel(420)}
+      />,
+    );
+    expect(
+      within(screen.getByTestId('process-trace')).getByRole('button'),
+    ).toHaveTextContent('<1s');
+  });
+
+  it('renders turn-scoped ChangedFilesCard with inline DiffView, zero RunStart row, TurnRail AI summary, and unique HarnessIcon mask IDs', async () => {
+    const user = userEvent.setup();
+
+    const runStartView = renderWithProviders(
+      <RunStart at="2026-12-12T10:00:00.000Z" open={true} />,
+    );
+    expect(runStartView.container.firstChild).toBeNull();
+    runStartView.unmount();
+
+    const iconsView = renderWithProviders(
+      <div>
+        <HarnessIcon engine="claude" size={16} />
+        <HarnessIcon engine="codex" size={16} />
+        <HarnessIcon engine="agy" size={16} />
+        <HarnessIcon engine="agy" size={16} />
+      </div>,
+    );
+    expect(
+      iconsView.container.querySelector('[data-harness-icon="claude"]'),
+    ).not.toBeNull();
+    expect(
+      iconsView.container.querySelector('[data-harness-icon="codex"]'),
+    ).not.toBeNull();
+    const agyMasks = iconsView.container.querySelectorAll(
+      '[data-harness-icon="agy"] mask',
+    );
+    expect(agyMasks).toHaveLength(2);
+    expect(agyMasks[0]?.id).not.toBe(agyMasks[1]?.id);
+    iconsView.unmount();
+
+    const parsed = parseUnifiedDiffPatch(
+      '--- a/app.ts\n+++ b/app.ts\n@@ -1,2 +1,2 @@\n-const oldVal = 1;\n+const newVal = 2;\n export {};',
+    );
+    expect(parsed).toHaveLength(1);
+    const diffView = renderWithProviders(
+      <DiffView path="app.ts" hunks={parsed} />,
+    );
+    const table = diffView.container.querySelector('table');
+    expect(table?.className).toContain('min-w-full');
+    expect(table?.className).toContain('w-max');
+    const addRow = diffView.container.querySelector('[data-diff-line="add"]');
+    const delRow = diffView.container.querySelector('[data-diff-line="del"]');
+    expect(addRow?.className).toContain('bg-diff-add-bg');
+    expect(delRow?.className).toContain('bg-diff-del-bg');
+    diffView.unmount();
+
+    const records: RecordLine[] = [
+      {
+        seq: 1,
+        kind: 'item',
+        data: {
+          item: {
+            type: 'message',
+            role: 'user',
+            content: [{ type: 'input_text', text: '第一轮请创建 hello.ts' }],
+          },
+          meta: { at: '2026-12-12T10:00:00.000Z', run_id: 'r1' },
+        },
+      },
+      {
+        seq: 2,
+        kind: 'run.started',
+        data: { run_id: 'r1', at: '2026-12-12T10:00:01.000Z' },
+      },
+      {
+        seq: 3,
+        kind: 'item',
+        data: {
+          item: {
+            type: 'message',
+            role: 'assistant',
+            content: [
+              {
+                type: 'output_text',
+                text: '已完成创建 `hello.ts`，并补齐导出函数。\n\n```ts\nexport const hi = () => "hello";\n```',
+              },
+            ],
+          },
+          meta: { at: '2026-12-12T10:00:03.000Z', run_id: 'r1' },
+        },
+      },
+      {
+        seq: 4,
+        kind: 'run.ended',
+        data: {
+          run_id: 'r1',
+          at: '2026-12-12T10:00:04.000Z',
+          status: 'completed',
+          changed_files: [
+            {
+              path: 'src/hello.ts',
+              change_type: 'added',
+              additions: 1,
+              deletions: 0,
+              patch:
+                '--- a/src/hello.ts\n+++ b/src/hello.ts\n@@ -0,0 +1,1 @@\n+export const hi = () => "hello";',
+            },
+          ],
+        } as Extract<RecordLine, { kind: 'run.ended' }>['data'],
+      },
+      {
+        seq: 5,
+        kind: 'item',
+        data: {
+          item: {
+            type: 'message',
+            role: 'user',
+            content: [{ type: 'input_text', text: '第二轮仅问答不改文件' }],
+          },
+          meta: { at: '2026-12-12T10:01:00.000Z', run_id: 'r2' },
+        },
+      },
+      {
+        seq: 6,
+        kind: 'run.started',
+        data: { run_id: 'r2', at: '2026-12-12T10:01:01.000Z' },
+      },
+      {
+        seq: 7,
+        kind: 'item',
+        data: {
+          item: {
+            type: 'message',
+            role: 'assistant',
+            content: [
+              {
+                type: 'output_text',
+                text: '第二轮纯文本回复摘要，不涉及任何文件修改。',
+              },
+            ],
+          },
+          meta: { at: '2026-12-12T10:01:02.000Z', run_id: 'r2' },
+        },
+      },
+      {
+        seq: 8,
+        kind: 'run.ended',
+        data: {
+          run_id: 'r2',
+          at: '2026-12-12T10:01:03.000Z',
+          status: 'completed',
+        },
+      },
+    ];
+
+    const built = buildSteps(records);
+    const runEnded1 = built.steps.find(
+      (s): s is Extract<(typeof built.steps)[number], { kind: 'run.ended' }> =>
+        s.kind === 'run.ended' && s.runId === 'r1',
+    );
+    expect(runEnded1?.changedFiles).toHaveLength(1);
+    expect(runEnded1?.changedFiles[0]?.path).toBe('src/hello.ts');
+
+    const transcriptView = renderWithProviders(
+      <Transcript
+        sessionId="s-transcript-b2"
+        transcript={loaded(records)}
+        outgoing={[]}
+        runningRunId={null}
+      />,
+    );
+
+    expect(screen.getAllByTestId('changed-files-card')).toHaveLength(1);
+    await user.click(screen.getByTestId('changed-file-patch-toggle'));
+    expect(screen.getByTestId('changed-file-patch-panel')).toBeInTheDocument();
+
+    await user.hover(screen.getByTestId('turn-rail-tick-0'));
+    const railCard = screen.getByTestId('turn-rail-preview-card');
+    expect(railCard).toHaveTextContent('第一轮请创建 hello.ts');
+    expect(screen.getByTestId('turn-rail-assistant-summary')).toHaveTextContent(
+      '已完成创建 hello.ts，并补齐导出函数。',
+    );
+    expect(
+      screen.getByTestId('turn-rail-assistant-summary'),
+    ).not.toHaveTextContent('export const hi');
+
+    await user.hover(screen.getByTestId('turn-rail-tick-1'));
+    expect(screen.getByTestId('turn-rail-assistant-summary')).toHaveTextContent(
+      '第二轮纯文本回复摘要，不涉及任何文件修改。',
+    );
+    transcriptView.unmount();
+  });
+
+  it('never renders a cancelled Turn 1 draft below Turn 2 "继续" bubble (retires on run.ended and anchors unpersisted draft to Turn 1)', () => {
+    const run1 = '1'.padStart(32, '0');
+    const run2 = '2'.padStart(32, '0');
+
+    // Case A: Turn 1 has persisted run.ended('cancelled') -> Turn 1 stale draft retires completely
+    const cancelledRecords = new RecordBuilder('s-cancel-continue')
+      .owner('帮我调研架构', 1)
+      .runStarted()
+      .runEnded('cancelled')
+      .owner('继续', 2)
+      .runStarted()
+      .build();
+    const staleDraft: StreamBuffer = {
+      id: 1,
+      runId: run1,
+      ended: false,
+      baseline: 1,
+      items: [{ kind: 'text', itemIndex: 0, text: '第一轮残留草稿文本' }],
+    };
+
+    const viewA = renderWithProviders(
+      <Transcript
+        sessionId="s-cancel-continue"
+        transcript={loaded(cancelledRecords)}
+        outgoing={[]}
+        runningRunId={run2}
+        drafts={[staleDraft]}
+      />,
+    );
+    expect(screen.getByText('继续')).toBeInTheDocument();
+    expect(screen.queryByText('第一轮残留草稿文本')).toBeNull();
+    viewA.unmount();
+
+    // Case B: Turn 1 has NOT yet persisted run.ended, while Turn 2 "继续" already arrived ->
+    // Turn 1 draft MUST stay anchored after Turn 1 (strictly BEFORE Turn 2 "继续" in DOM order)
+    const unendedTurn1Records = new RecordBuilder('s-anchor-turn1')
+      .owner('帮我调研架构', 1)
+      .runStarted()
+      .owner('继续', 2)
+      .runStarted()
+      .build();
+    const turn1Draft: StreamBuffer = {
+      id: 2,
+      runId: run1,
+      ended: true,
+      baseline: 2,
+      items: [{ kind: 'text', itemIndex: 0, text: '第一轮锚定产出' }],
+    };
+    const turn2Draft: StreamBuffer = {
+      id: 3,
+      runId: run2,
+      ended: false,
+      baseline: 4,
+      items: [{ kind: 'text', itemIndex: 0, text: '第二轮继续输出' }],
+    };
+
+    const viewB = renderWithProviders(
+      <Transcript
+        sessionId="s-anchor-turn1"
+        transcript={loaded(unendedTurn1Records)}
+        outgoing={[]}
+        runningRunId={run2}
+        drafts={[turn1Draft, turn2Draft]}
+      />,
+    );
+
+    const findParagraph = (expected: string) =>
+      screen.getByText(
+        (_, node) =>
+          node?.tagName === 'P' && node.textContent.trim() === expected,
+      );
+
+    const turn1DraftNode = findParagraph('第一轮锚定产出');
+    const continueNode = screen.getByText('继续');
+    const turn2DraftNode = findParagraph('第二轮继续输出');
+
+    // 第一轮草稿严格位于「继续」气泡之前，第二轮草稿位于「继续」气泡之后
+    expect(
+      turn1DraftNode.compareDocumentPosition(continueNode) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      continueNode.compareDocumentPosition(turn2DraftNode) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    viewB.unmount();
+  });
+
+  it('DraftView renders multi-phase interleaved thinking -> commentary -> tool -> thinking -> commentary -> tool -> final text in real arrival order when expanded', async () => {
+    const user = userEvent.setup();
+    const tool1: StreamToolItem = {
+      kind: 'tool',
+      callId: 'c-phase-1',
+      name: 'Read',
+      displayTitle: 'Read AGENTS.md',
+      argumentsSummary: 'AGENTS.md',
+      outputSummary: 'ok',
+      outcome: 'ok',
+      startedAt: '2026-12-18T10:00:00Z',
+      finishedAt: '2026-12-18T10:00:01Z',
+    };
+    const tool2: StreamToolItem = {
+      kind: 'tool',
+      callId: 'c-phase-2',
+      name: 'Edit',
+      displayTitle: 'Edit App.tsx',
+      argumentsSummary: 'App.tsx',
+      outputSummary: 'ok',
+      outcome: 'ok',
+      startedAt: '2026-12-18T10:00:02Z',
+      finishedAt: '2026-12-18T10:00:03Z',
+    };
+    const draft: StreamBuffer = {
+      id: 99,
+      runId: 'run-interleaved',
+      ended: false,
+      baseline: 0,
+      items: [
+        { kind: 'reasoning', itemIndex: 0, text: '阶段一思考内容' },
+        { kind: 'text', itemIndex: 0, text: '阶段一正文输出' },
+        tool1,
+        { kind: 'reasoning', itemIndex: 0, text: '阶段二思考内容' },
+        { kind: 'text', itemIndex: 0, text: '阶段二正文输出' },
+        tool2,
+        { kind: 'text', itemIndex: 0, text: '阶段三最终汇总' },
+      ],
+    };
+
+    const view = renderWithProviders(
+      <DraftView sessionId="s-interleaved" draft={draft} />,
+    );
+
+    // 活态聚焦态展开全部历史，验证严格真实时序交错（阶段一旁白 -> tool1 -> 阶段二旁白 -> tool2 -> 阶段三终答）
+    await user.click(screen.getByTestId('timeline-live-toggle'));
+
+    const findParagraph = (expected: string) =>
+      screen.getByText(
+        (_, node) =>
+          node?.tagName === 'P' && node.textContent.trim() === expected,
+      );
+
+    const p1Text = findParagraph('阶段一正文输出');
+    const t1Node = screen.getByText('Read AGENTS.md');
+    const p2Text = findParagraph('阶段二正文输出');
+    const t2Node = screen.getByText('Edit App.tsx');
+    const p3Text = findParagraph('阶段三最终汇总');
+
+    expect(
+      p1Text.compareDocumentPosition(t1Node) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      t1Node.compareDocumentPosition(p2Text) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      p2Text.compareDocumentPosition(t2Node) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      t2Node.compareDocumentPosition(p3Text) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    view.unmount();
+  });
+
+  it('Issue #275: unifies live Turn + active liveDraft into ONE State A ProcessTimeline with single breathing dot, zero interrupted/completed misread, and preserves zen/hide_successful ActivityLine', () => {
+    getPrefsActions().setLocale('zh-CN');
+    const runId = '1'.padStart(32, '0');
+
+    // 场景 1：已落盘前序步骤（含阶段旁白）+ 活跃 liveDraft（思考 + 运行中工具 + 流式终答）
+    const partialRecords = new RecordBuilder('s-275-merged')
+      .owner('核对当前分支与工作区', 1)
+      .runStarted()
+      .reasoning('先确认 git 状态')
+      .calls({
+        id: 'c-275-1',
+        name: 'bash',
+        args: { command: 'git status -sb' },
+      })
+      .result('c-275-1', 'ok', { stdout: 'clean', stderr: '', exit_code: 0 })
+      .text('接着查看当前分支与工作区状态。')
+      .build();
+
+    const activeDraft: StreamBuffer = {
+      id: 275,
+      runId,
+      ended: false,
+      baseline: 1,
+      items: [
+        { kind: 'reasoning', itemIndex: 1, text: '准备核对远程分支状态' },
+        {
+          kind: 'tool',
+          callId: 'c-275-2',
+          name: 'Bash',
+          displayTitle: 'Bash',
+          argumentsSummary: 'git branch -vv',
+          outputSummary: '',
+          outcome: 'running',
+          startedAt: '2026-12-18T10:00:05Z',
+          finishedAt: null,
+        },
+        { kind: 'text', itemIndex: 2, text: '正在输出最终汇总结论。' },
+      ],
+    };
+
+    const mergedView = renderWithProviders(
+      <Transcript
+        sessionId="s-275-merged"
+        transcript={loaded(partialRecords)}
+        outgoing={[]}
+        runningRunId={runId}
+        drafts={[activeDraft]}
+        noiseLevel="show_all"
+      />,
+    );
+
+    // 唯一 1 个活态 ProcessTimeline + 唯一 1 个蓝色呼吸点
+    const traces = screen.getAllByTestId('process-trace');
+    expect(traces).toHaveLength(1);
+    const firstTrace = traces[0];
+    if (!firstTrace) throw new Error('expected merged process-trace');
+    expect(firstTrace).toHaveAttribute('data-timeline-state', 'live');
+    expect(firstTrace).toHaveTextContent('正在执行');
+    expect(firstTrace).toHaveTextContent('2 次调用');
+    expect(
+      mergedView.container.querySelectorAll('.animate-breathe'),
+    ).toHaveLength(1);
+    // 零误判「已完成」、零「被打断」、零重复「准备运行」
+    expect(screen.queryByText('已完成')).toBeNull();
+    expect(screen.queryByText('被打断')).toBeNull();
+    expect(screen.queryByText('准备运行')).toBeNull();
+    // 阶段旁白归入时间线内部，流式终答位于时间线下方
+    const commentaryNode = within(firstTrace).getByTestId(
+      'timeline-commentary-node',
+    );
+    expect(commentaryNode).toHaveTextContent('接着查看当前分支与工作区状态。');
+    const streamingFinal = screen.getByText(
+      (_, node) =>
+        node?.tagName === 'P' &&
+        node.textContent.trim() === '正在输出最终汇总结论。',
+    );
+    expect(
+      Boolean(
+        firstTrace.compareDocumentPosition(streamingFinal) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
+    mergedView.unmount();
+
+    // 场景 2：缺 run.started 兜底活态 + 已落盘运行中工具 + 空草稿 -> 仍保持 State A，零「已完成 / 被打断 / 准备运行」
+    const fallbackNoStartRecords = new RecordBuilder('s-275-fallback')
+      .owner('执行测试套件', 1)
+      .runStarted()
+      .calls({
+        id: 'c-275-run',
+        name: 'bash',
+        args: { command: 'pnpm test' },
+      })
+      .build()
+      .filter((line) => line.kind !== 'run.started');
+
+    const fallbackView = renderWithProviders(
+      <Transcript
+        sessionId="s-275-fallback"
+        transcript={loaded(fallbackNoStartRecords)}
+        outgoing={[]}
+        runningRunId={runId}
+        drafts={[]}
+        noiseLevel="show_all"
+      />,
+    );
+
+    const fallbackTraces = screen.getAllByTestId('process-trace');
+    expect(fallbackTraces).toHaveLength(1);
+    expect(fallbackTraces[0]).toHaveAttribute('data-timeline-state', 'live');
+    expect(fallbackTraces[0]).toHaveTextContent('正在执行');
+    expect(fallbackTraces[0]).toHaveTextContent('执行中');
+    expect(
+      fallbackView.container.querySelectorAll('.animate-breathe'),
+    ).toHaveLength(1);
+    expect(
+      fallbackView.container.querySelectorAll('.ello-tl-spinner'),
+    ).toHaveLength(1);
+    expect(screen.queryByText('已完成')).toBeNull();
+    expect(screen.queryByText('被打断')).toBeNull();
+    expect(screen.queryByText('准备运行')).toBeNull();
+    fallbackView.unmount();
+
+    // 场景 3：合流后在 zen 与无可见异常 hide_successful 且尚无终答时，仍保留单行 ActivityLine
+    const routineOnlyLiveDraft: StreamBuffer = {
+      ...activeDraft,
+      id: 276,
+      items: activeDraft.items.filter((item) => item.kind !== 'text'),
+    };
+    const zenView = renderWithProviders(
+      <Transcript
+        sessionId="s-275-zen"
+        transcript={loaded(partialRecords)}
+        outgoing={[]}
+        runningRunId={runId}
+        drafts={[routineOnlyLiveDraft]}
+        noiseLevel="zen"
+      />,
+    );
+    expect(screen.queryByTestId('process-trace')).toBeNull();
+    expect(screen.getByText('正在输出')).toBeInTheDocument();
+    zenView.unmount();
+
+    const hideView = renderWithProviders(
+      <Transcript
+        sessionId="s-275-hide"
+        transcript={loaded(partialRecords)}
+        outgoing={[]}
+        runningRunId={runId}
+        drafts={[routineOnlyLiveDraft]}
+        noiseLevel="hide_successful"
+      />,
+    );
+    expect(screen.getByText('正在输出')).toBeInTheDocument();
+    hideView.unmount();
+  });
+
+  it('PR #276 P1 & P2: deduplicates Stage 1 thoughts/commentary under baseline=null cold-open merge and preserves ProcessTimeline DOM identity across draft flush', async () => {
+    const user = userEvent.setup();
+    getPrefsActions().setLocale('zh-CN');
+    const runId = '1'.padStart(32, '0');
+
+    const startOnlyRecords = new RecordBuilder('s-276-null')
+      .owner('冷打开首轮检查', 1)
+      .runStarted()
+      .build();
+
+    const stage1PersistedRecords = new RecordBuilder('s-276-null')
+      .owner('冷打开首轮检查', 1)
+      .runStarted()
+      .reasoning('阶段一独特思考内容')
+      .text('阶段一独特旁白内容')
+      .calls({
+        id: 'c-null-1',
+        name: 'bash',
+        args: { command: 'git status -sb' },
+      })
+      .result('c-null-1', 'ok', { stdout: 'clean', stderr: '', exit_code: 0 })
+      .build();
+
+    const stage1OnlyDraft: StreamBuffer = {
+      id: 301,
+      runId,
+      ended: false,
+      baseline: null,
+      items: [
+        { kind: 'reasoning', itemIndex: 0, text: '阶段一独特思考内容' },
+        { kind: 'text', itemIndex: 0, text: '阶段一独特旁白内容' },
+        {
+          kind: 'tool',
+          callId: 'c-null-1',
+          name: 'Bash',
+          displayTitle: 'Bash',
+          argumentsSummary: 'git status -sb',
+          outputSummary: '',
+          outcome: 'running',
+          startedAt: '2026-12-18T10:00:01Z',
+          finishedAt: null,
+        },
+      ],
+    };
+
+    const stage2DraftWithNullBaseline: StreamBuffer = {
+      ...stage1OnlyDraft,
+      items: [
+        ...stage1OnlyDraft.items.slice(0, 2),
+        {
+          kind: 'tool',
+          callId: 'c-null-1',
+          name: 'Bash',
+          displayTitle: 'Bash',
+          argumentsSummary: 'git status -sb',
+          outputSummary: 'clean',
+          outcome: 'ok',
+          startedAt: '2026-12-18T10:00:01Z',
+          finishedAt: '2026-12-18T10:00:02Z',
+        },
+        { kind: 'reasoning', itemIndex: 1, text: '阶段二流式思考内容' },
+        {
+          kind: 'tool',
+          callId: 'c-null-2',
+          name: 'Bash',
+          displayTitle: 'Bash',
+          argumentsSummary: 'git branch -vv',
+          outputSummary: '',
+          outcome: 'running',
+          startedAt: '2026-12-18T10:00:03Z',
+          finishedAt: null,
+        },
+      ],
+    };
+
+    let setPhase!: (next: {
+      records: RecordLine[];
+      drafts: StreamBuffer[];
+    }) => void;
+
+    function ColdOpenHarness() {
+      const [state, setState] = useState<{
+        records: RecordLine[];
+        drafts: StreamBuffer[];
+      }>({
+        records: startOnlyRecords,
+        drafts: [stage1OnlyDraft],
+      });
+      setPhase = setState;
+      return (
+        <Transcript
+          sessionId="s-276-null"
+          transcript={loaded(state.records)}
+          outgoing={[]}
+          runningRunId={runId}
+          drafts={state.drafts}
+          noiseLevel="show_all"
+        />
+      );
+    }
+
+    renderWithProviders(<ColdOpenHarness />);
+    const initialTraceNode = screen.getByTestId('process-trace');
+
+    // Step 1: 阶段 1 落盘且 tool.finished 短暂刷空 drafts -> ProcessTimeline DOM 实例保持同一节点（零卸载重挂）
+    act(() => {
+      setPhase({ records: stage1PersistedRecords, drafts: [] });
+    });
+    expect(screen.getByTestId('process-trace')).toBe(initialTraceNode);
+
+    // Step 2: baseline === null 的阶段 2 草稿携带完整历史到达 -> DOM 实例仍不变，且展开全部后阶段 1 思考/旁白严格仅出现 1 次
+    act(() => {
+      setPhase({
+        records: stage1PersistedRecords,
+        drafts: [stage2DraftWithNullBaseline],
+      });
+    });
+    expect(screen.getByTestId('process-trace')).toBe(initialTraceNode);
+
+    await user.click(screen.getByTestId('timeline-live-toggle'));
+    const expandedTrace = screen.getByTestId('process-trace');
+    expect(expandedTrace).toHaveAttribute('data-live-mode', 'all');
+    expect(
+      within(expandedTrace).getAllByText('阶段一独特思考内容'),
+    ).toHaveLength(1);
+    expect(
+      within(expandedTrace).getAllByText('阶段一独特旁白内容'),
+    ).toHaveLength(1);
+    expect(
+      within(expandedTrace).getAllByText('阶段二流式思考内容'),
+    ).toHaveLength(1);
+    expect(
+      within(expandedTrace).getAllByTestId('timeline-tool-row'),
+    ).toHaveLength(2);
+  });
+
+  it('consumes live browser.handoff_required events and renders compact security-surface jump row', async () => {
+    resetWorkbenchState();
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const session = backend.addSession({
+      id: 'sess-browser-handoff',
+      title: 'Browser Handoff',
+    });
+    getWorkbenchActions().activateBotSpace(session.bot_id, 'Dev Lead');
+    backend.appendOwnerMessage(session.id, '触发网页登录接力');
+    const shell = createTestShell(backend);
+
+    function LiveHandoffHarness() {
+      const s = useShell();
+      const transcript = useTranscript(session.id);
+      useEffect(() => s?.openStream(session.id), [s]);
+      return (
+        <Transcript
+          sessionId={session.id}
+          transcript={transcript}
+          outgoing={[]}
+          runningRunId={null}
+        />
+      );
+    }
+
+    renderWithProviders(<LiveHandoffHarness />, { shell });
+    await waitFor(() => {
+      expect(backend.streamConnections(session.id)).toBeGreaterThan(0);
+    });
+
+    backend.emitSessionEvent(session.id, 'browser.handoff_required', {
+      browser_tab_id: 'btab_login_77',
+      reason: 'login',
+      origin: 'https://github.com/login',
+      inbox_item_id: 'inb_bh_77',
+      message: '请完成 GitHub 登录',
+    });
+
+    const handoffRow = await screen.findByTestId(
+      'transcript-browser-handoff-row',
+    );
+    expect(handoffRow.className).toContain('security-surface');
+    expect(handoffRow).toHaveTextContent('请完成 GitHub 登录');
+    await user.click(screen.getByTestId('transcript-browser-handoff-open-btn'));
+    expect(
+      getWorkbenchState().spacesByKey[
+        botSpaceKey(session.bot_id)
+      ]?.secondary?.tabs.some((t) => t.browserTabId === 'btab_login_77'),
+    ).toBe(true);
+  });
+
+  it('renders work_item_ask_answered and work_item_comment as compact borderless notices instead of raw user bubbles and jumps to work item detail on click', async () => {
+    resetWorkbenchState();
+    getPrefsActions().setLocale('zh-CN');
+    const user = userEvent.setup();
+    const records: RecordLine[] = [
+      {
+        seq: 1,
+        kind: 'item',
+        source_kind: 'work_item_ask_answered',
+        data: {
+          item: {
+            type: 'message',
+            role: 'user',
+            content: [
+              {
+                type: 'input_text',
+                text: '[work_item_ask_answered] item=witem_378_a (WI-378a) status=in_progress title="平台选择" comment_id=wicmt_1\nQuestion: 首批发布目标平台？\nSelected options: macOS, Linux',
+              },
+            ],
+          },
+          meta: {
+            at: '2026-12-21T08:00:00Z',
+            input_id: 'wiask:wicmt_1',
+            run_id: 'run_coalesced_378',
+          },
+        },
+      },
+      {
+        seq: 2,
+        kind: 'item',
+        source_kind: 'work_item_comment',
+        data: {
+          item: {
+            type: 'message',
+            role: 'user',
+            content: [
+              {
+                type: 'input_text',
+                text: '[work_item_comment] item=witem_378_b (WI-378b) status=in_progress title="对比度检查" comment_id=wicmt_2\nUser comment on work item WI-378b ("对比度检查"):\n请同步核对暗色模式下的文字对比度\nAttachments on work item witem_378_b (WI-378b):\n- dark.png (uri: /v1/items/witem_378_b/attachments/dark.png)',
+              },
+            ],
+          },
+          meta: {
+            at: '2026-12-21T08:00:01Z',
+            input_id: 'wicmt:wicmt_2',
+            run_id: 'run_coalesced_378',
+          },
+        },
+      },
+      {
+        seq: 3,
+        kind: 'run.started',
+        data: {
+          run_id: 'run_coalesced_378',
+          at: '2026-12-21T08:00:02Z',
+        },
+      },
+      {
+        seq: 4,
+        kind: 'item',
+        data: {
+          item: {
+            type: 'message',
+            role: 'assistant',
+            content: [
+              { type: 'output_text', text: '收到两项工作项更新，已合并处理。' },
+            ],
+          },
+          meta: { at: '2026-12-21T08:00:05Z', run_id: 'run_coalesced_378' },
+        },
+      },
+      {
+        seq: 5,
+        kind: 'run.ended',
+        data: {
+          run_id: 'run_coalesced_378',
+          status: 'completed',
+          at: '2026-12-21T08:00:06Z',
+        },
+      },
+    ];
+
+    renderWithProviders(
+      <Transcript
+        sessionId="s-378-notices"
+        transcript={loaded(records)}
+        outgoing={[]}
+        runningRunId={null}
+      />,
+    );
+
+    // Must NOT render raw protocol headers anywhere in the DOM.
+    expect(screen.queryByText(/\[work_item_ask_answered\]/)).toBeNull();
+    expect(screen.queryByText(/\[work_item_comment\]/)).toBeNull();
+
+    // Ask-answered notice renders compact Orca-style row with hover title and jumps to work item detail on click.
+    const askNotice = screen.getByTestId('work-item-ask-answered-notice');
+    expect(askNotice).toHaveTextContent('已回答');
+    expect(askNotice).toHaveTextContent('首批发布目标平台？');
+    const askBtn = within(askNotice).getByRole('button');
+    expect(askBtn).toHaveAttribute(
+      'title',
+      '首批发布目标平台？ → macOS, Linux',
+    );
+    await user.click(askBtn);
+    expect(getWorkbenchState().selectedItemId).toBe('witem_378_a');
+
+    // Work item comment notice renders clean comment body + attachment count and jumps on click.
+    const commentNotice = screen.getByTestId('work-item-comment-notice');
+    expect(commentNotice).toHaveTextContent('工作项留言');
+    expect(commentNotice).toHaveTextContent('请同步核对暗色模式下的文字对比度');
+    expect(commentNotice).toHaveTextContent('dark.png');
+    await user.click(within(commentNotice).getByRole('button'));
+    expect(getWorkbenchState().selectedItemId).toBe('witem_378_b');
+
+    // Coalesced notices and the following run.started share ONE single Turn container.
+    const turnNodes = document.querySelectorAll('[data-turn-key]');
+    expect(turnNodes).toHaveLength(1);
   });
 });

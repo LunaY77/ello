@@ -1,4 +1,10 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
 import { type ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -7,7 +13,11 @@ import { MarkdownRichPreview } from './MarkdownRichPreview';
 
 import { ConnectionProvider } from '@/features/connection';
 import { getPrefsActions } from '@/store/prefs';
-import { createTestShell } from '@/testing/RenderWithProviders';
+import { FakeBackend } from '@/testing/fake-backend';
+import {
+  createTestShell,
+  renderWithProviders,
+} from '@/testing/RenderWithProviders';
 
 function TestWrapper({ children }: { children: ReactNode }) {
   const shell = createTestShell();
@@ -193,5 +203,170 @@ flowchart LR
     expect(dialog.className).toContain('w-[calc(100vw-32px)]');
     expect(dialog.className).toContain('h-[calc(100vh-32px)]');
     expect(dialog.textContent).toContain('100%');
+  });
+
+  it('distinguishes all 4 remote states: loading, missing worktreeId, request error with retry, and genuinely empty file', async () => {
+    // 1) Missing worktreeId + no contentOverride -> explicit unbound workspace message (NOT "文档为空")
+    const unboundView = renderWithProviders(
+      <MarkdownRichPreview
+        worktreeId={null}
+        filePath="AGENTS.md"
+        viewMode="preview"
+        onViewModeChange={() => undefined}
+      />,
+      { shell: createTestShell() },
+    );
+    expect(
+      screen.getByTestId('markdown-preview-no-workspace'),
+    ).toHaveTextContent('未绑定工作区');
+    expect(screen.queryByTestId('markdown-preview-empty')).toBeNull();
+    unboundView.unmount();
+
+    // 2) Loading state -> "正在加载文档…" while fetch is in flight (NOT "文档为空")
+    const backendLoading = new FakeBackend();
+    const loadingShell = createTestShell(backendLoading);
+    loadingShell.shellOptions.fetch = (input, init) => {
+      const url =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url;
+      if (url.includes('/files/content')) {
+        return new Promise<Response>(() => {});
+      }
+      return backendLoading.fetch(input, init);
+    };
+    const loadingView = renderWithProviders(
+      <MarkdownRichPreview
+        worktreeId="wt_1"
+        filePath="AGENTS.md"
+        viewMode="preview"
+        onViewModeChange={() => undefined}
+      />,
+      { shell: loadingShell },
+    );
+    expect(screen.getByTestId('markdown-preview-loading')).toHaveTextContent(
+      '正在加载文档…',
+    );
+    expect(screen.queryByTestId('markdown-preview-empty')).toBeNull();
+    loadingView.unmount();
+
+    // 3) Request error -> displays concrete error + Retry button, and recovers when retry succeeds
+    let attempts = 0;
+    const backendError = new FakeBackend();
+    const errorShell = createTestShell(backendError);
+    errorShell.shellOptions.fetch = (input, init) => {
+      const url =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url;
+      if (url.includes('/files/content')) {
+        attempts += 1;
+        if (attempts === 1) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                error: { code: 'NOT_FOUND', message: 'AGENTS.md not found' },
+              }),
+              {
+                status: 404,
+                headers: { 'Content-Type': 'application/json' },
+              },
+            ),
+          );
+        }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              path: 'AGENTS.md',
+              content: '# Agents Handbook\n\nLoaded after retry.',
+              etag: 'etag-1',
+              is_binary: false,
+              language: 'markdown',
+              size_bytes: 38,
+              truncated: false,
+            }),
+            {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            },
+          ),
+        );
+      }
+      if (url.includes('/search')) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ items: [] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
+      return backendError.fetch(input, init);
+    };
+    const errorView = renderWithProviders(
+      <MarkdownRichPreview
+        worktreeId="wt_1"
+        filePath="AGENTS.md"
+        viewMode="preview"
+        onViewModeChange={() => undefined}
+      />,
+      { shell: errorShell },
+    );
+    const errorBox = await screen.findByTestId('markdown-preview-error');
+    expect(errorBox).toHaveTextContent('未找到请求的资源');
+    expect(screen.queryByTestId('markdown-preview-empty')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    await waitFor(() => {
+      expect(screen.getByText('Loaded after retry.')).toBeInTheDocument();
+    });
+    errorView.unmount();
+
+    // 4) Genuine empty file (HTTP 200 with content === "") -> displays "文档为空"
+    const backendEmpty = new FakeBackend();
+    const emptyShell = createTestShell(backendEmpty);
+    emptyShell.shellOptions.fetch = (input, init) => {
+      const url =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url;
+      if (url.includes('/files/content')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              path: 'EMPTY.md',
+              content: '',
+              etag: 'etag-empty',
+              is_binary: false,
+              language: 'markdown',
+              size_bytes: 0,
+              truncated: false,
+            }),
+            {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            },
+          ),
+        );
+      }
+      return backendEmpty.fetch(input, init);
+    };
+    const emptyView = renderWithProviders(
+      <MarkdownRichPreview
+        worktreeId="wt_1"
+        filePath="EMPTY.md"
+        viewMode="preview"
+        onViewModeChange={() => undefined}
+      />,
+      { shell: emptyShell },
+    );
+    const emptyEl = await screen.findByTestId('markdown-preview-empty');
+    expect(emptyEl).toHaveTextContent('文档为空');
+    emptyView.unmount();
   });
 });

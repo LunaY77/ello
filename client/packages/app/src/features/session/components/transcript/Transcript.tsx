@@ -1,6 +1,6 @@
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { ArrowDown, GitFork } from 'lucide-react';
+import { ArrowDown, ArrowUpRight, GitFork } from 'lucide-react';
 import {
   useCallback,
   useEffect,
@@ -11,18 +11,20 @@ import {
 } from 'react';
 import { Streamdown } from 'streamdown';
 
-import { visibleDrafts } from '../../model/drafts';
+import { placeDrafts, visibleDrafts } from '../../model/drafts';
 import {
   collectRenderedApprovalIds,
+  placeSessionApprovals,
   selectUnrenderedSessionApprovals,
 } from '../../model/live-approvals';
 import { placeOutbox, type OutboxRow } from '../../model/outbox-placement';
 import {
-  buildSteps,
-  type DelegationStep,
-  type Step,
-  type StepsResult,
-} from '../../model/steps';
+  buildDraftTimelineSegments,
+  buildTurnTimelineSegments,
+  isTurnLiveForRun,
+  type TurnRenderSegment,
+} from '../../model/process-timeline';
+import { buildSteps, type Step, type StepsResult } from '../../model/steps';
 import {
   observeVirtualRect,
   useStickyScroll,
@@ -30,13 +32,14 @@ import {
 import type { TranscriptState as TranscriptData } from '../../model/use-transcript';
 
 import { ChangedFilesCard, type ChangedFileItem } from './ChangedFilesCard';
-import { DelegationStreamGroup } from './Delegation';
+import { DelegationStreamGroup, SessionActivityRunGroup } from './Delegation';
 import { extractDeliverables } from './deliverables';
 import { DraftView } from './DraftView';
+import { Markdown } from './Markdown';
 import { MergedSideChatNotice } from './MergedSideChatNotice';
 import { OutboxItem } from './OutboxItem';
 import { PendingMessage } from './PendingMessage';
-import { ProcessTrace, type ProcessStep } from './ProcessTrace';
+import { ProcessTimeline } from './ProcessTimeline';
 import { RunErrorCard } from './RunErrorCard';
 import { type TranscriptSelectionPayload } from './selection-toolbar-position';
 import { SelectionActionToolbar } from './SelectionActionToolbar';
@@ -47,28 +50,51 @@ import {
 } from './side-chat-store';
 import { ActivityLine, StepView } from './StepView';
 import type { ProcessNoiseLevel, ReplyQuote } from './transcript-state';
+import { TranscriptErrorBoundary } from './TranscriptErrorBoundary';
 import { TurnRail, type TurnRailItem } from './TurnRail';
 
 import { Breathing } from '@/components/status';
 import {
   ApprovalCallCard,
+  SupersededChoicesFoldRow,
   approvalArgumentsOf,
+  approvalIdOf,
   approvalToolOf,
+  extractChoiceQuestionTitle,
+  extractLinkedWorkItemId,
+  resolveChoiceSemanticState,
   useWatchApprovals,
+  type SupersededChoiceEntry,
 } from '@/features/approvals';
 import { queryKeys, useBootstrapWorktrees } from '@/features/connection';
+import {
+  extractBrowserHandoffAttribution,
+  extractHandoffDomain,
+  formatDownloadBytes,
+  isDownloadHandoffEvent,
+  resolveHandoffReasonLabel,
+} from '@/features/workspace-panel';
 import { useI18n } from '@/hooks/use-i18n';
 import { useNow } from '@/hooks/use-now';
-import type { Session, SessionBranchGroup, Worktree } from '@/lib/api';
+import type {
+  InboxItem,
+  Session,
+  SessionBranchGroup,
+  Worktree,
+} from '@/lib/api';
+import type { AttributedBrowserHandoffEvent } from '@/lib/desktop';
 import { draftKey, getComposerDraftsActions } from '@/store/composer-drafts';
 import { type Outgoing, useDeliveredClientMap } from '@/store/connection';
-import { getPrefsActions } from '@/store/prefs';
 import {
   EMPTY_STREAM_RUN_ERRORS,
   type StreamBuffer as Draft,
   type StreamRunError,
 } from '@/store/stream-buffer';
-import { getWorkbenchActions } from '@/store/workbench';
+import {
+  botSpaceKey,
+  getWorkbenchActions,
+  getWorkbenchState,
+} from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
 const NO_DRAFTS: readonly Draft[] = [];
@@ -127,27 +153,17 @@ interface Props {
   worktreeId?: string | null;
   /** 可选自定义空态内容（例如新建项目对话的负责 Bot 切换器）。 */
   emptyState?: ReactNode;
+  /**
+   * 为 `true` 时，当前会话活跃的待答 `choice`（Needs you）由 Composer 顶部 34px 轻提示条接管，
+   * 不在滚动时间线中重复渲染，二者严格互斥。
+   */
+  dockPendingChoices?: boolean;
 }
 
 interface Turn {
   key: string;
   steps: Step[];
 }
-
-type TurnSegment =
-  | { kind: 'step'; step: Step; index: number }
-  | {
-      kind: 'process';
-      key: string;
-      steps: ProcessStep[];
-      firstIndex: number;
-    }
-  | {
-      kind: 'delegations';
-      key: string;
-      steps: DelegationStep[];
-      firstIndex: number;
-    };
 
 type OpenBrowserCommentsTarget = {
   clientId?: string;
@@ -172,11 +188,28 @@ function matchesOwnerCommentsTarget(
 
 type VirtualEntry =
   | { kind: 'leading-outbox'; key: string; row: OutboxRow }
-  | { kind: 'turn'; key: string; turn: Turn; hasPrevTurn: boolean }
+  | {
+      kind: 'turn';
+      key: string;
+      turn: Turn;
+      hasPrevTurn: boolean;
+      liveDraft: Draft | null;
+    }
   | { kind: 'tail-outbox'; key: string; row: OutboxRow }
   | { kind: 'merged-side-chat'; key: string; receipt: MergedSideChatReceipt }
   | { kind: 'promoted-turns'; key: string; turns: readonly SideChatTurn[] }
   | { kind: 'draft'; key: string; draft: Draft }
+  | { kind: 'live-approval'; key: string; approval: InboxItem }
+  | {
+      kind: 'superseded-choices';
+      key: string;
+      items: readonly SupersededChoiceEntry[];
+    }
+  | {
+      kind: 'browser-handoff';
+      key: string;
+      handoff: AttributedBrowserHandoffEvent;
+    }
   | { kind: 'run-error'; key: string; error: StreamRunError }
   | { kind: 'outgoing'; key: string; item: Outgoing };
 
@@ -186,64 +219,6 @@ function prefersReducedMotion(): boolean {
     typeof window.matchMedia === 'function' &&
     window.matchMedia('(prefers-reduced-motion: reduce)').matches
   );
-}
-
-/** 将同一轮次内连续的 `reasoning`/`tools` 归并为 `ProcessTrace`，连续 `delegation` 归并为无框流式派发轨。 */
-function segmentTurnSteps(steps: readonly Step[]): TurnSegment[] {
-  const segments: TurnSegment[] = [];
-  let i = 0;
-  while (i < steps.length) {
-    const step = steps[i];
-    if (!step) {
-      i += 1;
-      continue;
-    }
-    if (step.kind === 'reasoning' || step.kind === 'tools') {
-      const grouped: ProcessStep[] = [step];
-      const firstIndex = i;
-      let j = i + 1;
-      while (j < steps.length) {
-        const next = steps[j];
-        if (next && (next.kind === 'reasoning' || next.kind === 'tools')) {
-          grouped.push(next);
-          j += 1;
-        } else {
-          break;
-        }
-      }
-      segments.push({
-        kind: 'process',
-        key: `${step.key}:proc`,
-        steps: grouped,
-        firstIndex,
-      });
-      i = j;
-    } else if (step.kind === 'delegation') {
-      const grouped: DelegationStep[] = [step];
-      const firstIndex = i;
-      let j = i + 1;
-      while (j < steps.length) {
-        const next = steps[j];
-        if (next && next.kind === 'delegation') {
-          grouped.push(next);
-          j += 1;
-        } else {
-          break;
-        }
-      }
-      segments.push({
-        kind: 'delegations',
-        key: `${step.key}:del`,
-        steps: grouped,
-        firstIndex,
-      });
-      i = j;
-    } else {
-      segments.push({ kind: 'step', step, index: i });
-      i += 1;
-    }
-  }
-  return segments;
 }
 
 /** 剥离 Markdown 围栏代码块、图表语法与行内格式符号，生成单行纯文本摘要。 */
@@ -372,8 +347,14 @@ export function Transcript({
   jumpHandleRef,
   worktreeId,
   emptyState,
+  dockPendingChoices = false,
 }: Props) {
-  const { t, pick } = useI18n();
+  // @tanstack/react-virtual 的 useVirtualizer() 返回带内部可变状态的稳定实例方法，
+  // 不可由 React Compiler 自动缓存整个 Transcript 函数（子组件 TurnRow/MarkdownMessage 仍正常编译优化）。
+  'use no memo';
+
+  const { t, pick, locale } = useI18n();
+  const lang = locale.startsWith('en') ? 'en' : 'zh';
   const queryClient = useQueryClient();
   const computedSteps = useMemo(
     () => stepsResult ?? buildSteps(transcript.records),
@@ -394,18 +375,173 @@ export function Transcript({
     return runErrors.filter((err) => !persistedFailedRunIds.has(err.runId));
   }, [runErrors, steps]);
   const approvals = useWatchApprovals();
+  const pendingApprovalIds = useMemo(
+    () => new Set(approvals.pending.items.map((item) => item.id)),
+    [approvals.pending.items],
+  );
+  const dockedChoiceApprovalIds = useMemo(() => {
+    if (!dockPendingChoices) return new Set<string>();
+    const ids = new Set<string>();
+    for (const item of approvals.pending.items) {
+      if (
+        item.session_id === sessionId &&
+        item.kind === 'choice' &&
+        resolveChoiceSemanticState(item) === 'pending'
+      ) {
+        ids.add(item.id);
+      }
+    }
+    return ids;
+  }, [approvals.pending.items, dockPendingChoices, sessionId]);
   const renderedApprovalIds = useMemo(
     () => collectRenderedApprovalIds(steps),
     [steps],
   );
-  const liveApprovals = useMemo(
-    () =>
-      selectUnrenderedSessionApprovals(
-        approvals.pending.items,
+  const liveApprovals = useMemo(() => {
+    const selected = selectUnrenderedSessionApprovals(
+      approvals.pending.items,
+      sessionId,
+      renderedApprovalIds,
+      approvals.history.items,
+    );
+    if (!dockPendingChoices) return selected;
+    return selected.filter(
+      (item) =>
+        !(
+          item.kind === 'choice' &&
+          resolveChoiceSemanticState(item) === 'pending'
+        ),
+    );
+  }, [
+    approvals.history.items,
+    approvals.pending.items,
+    dockPendingChoices,
+    renderedApprovalIds,
+    sessionId,
+  ]);
+  const pendingLiveApprovalCount = useMemo(
+    () => liveApprovals.filter((item) => item.state === 'pending').length,
+    [liveApprovals],
+  );
+  const sseBrowserHandoffsQuery = useQuery<
+    readonly AttributedBrowserHandoffEvent[]
+  >({
+    queryKey: ['session', sessionId, 'browser-handoffs'],
+    queryFn: () =>
+      queryClient.getQueryData<readonly AttributedBrowserHandoffEvent[]>([
+        'session',
         sessionId,
-        renderedApprovalIds,
+        'browser-handoffs',
+      ]) ?? [],
+    initialData: () =>
+      queryClient.getQueryData<readonly AttributedBrowserHandoffEvent[]>([
+        'session',
+        sessionId,
+        'browser-handoffs',
+      ]) ?? [],
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+  const liveBrowserHandoffs = useMemo<AttributedBrowserHandoffEvent[]>(() => {
+    const out: AttributedBrowserHandoffEvent[] = [];
+    const seen = new Set<string>();
+    const pendingHandoffInboxIds = new Set<string>();
+    const resolvedHandoffInboxIds = new Set<string>();
+    for (const item of approvals.history.items) {
+      if (item.kind === 'browser_handoff') {
+        resolvedHandoffInboxIds.add(item.id);
+      }
+    }
+    for (const item of approvals.pending.items) {
+      if (
+        item.state !== 'pending' ||
+        item.kind !== 'browser_handoff' ||
+        item.session_id !== sessionId
+      ) {
+        continue;
+      }
+      pendingHandoffInboxIds.add(item.id);
+      const rawPayload =
+        typeof item.payload === 'object'
+          ? (item.payload as Record<string, unknown>)
+          : {};
+      const browserTabId =
+        typeof rawPayload.browser_tab_id === 'string' &&
+        rawPayload.browser_tab_id.trim().length > 0
+          ? rawPayload.browser_tab_id.trim()
+          : '';
+      const rawReason = rawPayload.reason;
+      const reason: AttributedBrowserHandoffEvent['reason'] =
+        rawReason === 'passkey' ||
+        rawReason === 'captcha' ||
+        rawReason === 'login' ||
+        rawReason === 'payment' ||
+        rawReason === 'permission' ||
+        rawReason === 'other'
+          ? rawReason
+          : 'login';
+      const origin =
+        typeof rawPayload.origin === 'string' ? rawPayload.origin.trim() : '';
+      const message =
+        typeof rawPayload.message === 'string' &&
+        rawPayload.message.trim().length > 0
+          ? rawPayload.message.trim()
+          : item.summary.trim();
+      const attribution = extractBrowserHandoffAttribution(rawPayload);
+      const dedupeKey = item.id || browserTabId;
+      if (!dedupeKey || seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+      if (browserTabId) seen.add(`tab:${browserTabId}`);
+      out.push({
+        browser_tab_id: browserTabId || item.id,
+        reason,
+        origin,
+        inbox_item_id: item.id,
+        message,
+        ...attribution,
+      });
+    }
+    for (const evt of sseBrowserHandoffsQuery.data) {
+      if (
+        evt.inbox_item_id &&
+        resolvedHandoffInboxIds.has(evt.inbox_item_id) &&
+        !pendingHandoffInboxIds.has(evt.inbox_item_id)
+      ) {
+        continue;
+      }
+      const dedupeKey = evt.inbox_item_id || evt.browser_tab_id;
+      if (
+        !dedupeKey ||
+        seen.has(dedupeKey) ||
+        seen.has(`tab:${evt.browser_tab_id}`)
+      ) {
+        continue;
+      }
+      seen.add(dedupeKey);
+      seen.add(`tab:${evt.browser_tab_id}`);
+      out.push(evt);
+    }
+    return out;
+  }, [
+    approvals.history.items,
+    approvals.pending.items,
+    sessionId,
+    sseBrowserHandoffsQuery.data,
+  ]);
+  const persistedMergedSideChatIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const step of steps) {
+      if (step.kind === 'side_chat.merged') {
+        ids.add(step.sideChatId);
+      }
+    }
+    return ids;
+  }, [steps]);
+  const unpersistedMergedSideChats = useMemo(
+    () =>
+      mergedSideChats.filter(
+        (receipt) => !persistedMergedSideChatIds.has(receipt.sideChatId),
       ),
-    [approvals.pending.items, renderedApprovalIds, sessionId],
+    [mergedSideChats, persistedMergedSideChatIds],
   );
   const shownDrafts = useMemo(
     () => visibleDrafts(drafts, transcript.records),
@@ -469,8 +605,88 @@ export function Transcript({
     }
     prevCompletedRunsRef.current = completedRunsCount;
   }, [completedRunsCount, queryClient, worktreeId]);
+  const draftPlacement = useMemo(
+    () => placeDrafts(turns, shownDrafts, runningRunId),
+    [turns, shownDrafts, runningRunId],
+  );
+  const approvalPlacement = useMemo(
+    () => placeSessionApprovals(turns, liveApprovals),
+    [turns, liveApprovals],
+  );
+  // 统一活态 Turn 查找（主路径 run.started + 兜底步骤 runId 双保险）
+  const liveTurnKey = useMemo(() => {
+    if (runningRunId === null) return null;
+    for (let i = turns.length - 1; i >= 0; i -= 1) {
+      const turn = turns[i];
+      if (turn && isTurnLiveForRun(turn, runningRunId, effectiveOpenRun)) {
+        return turn.key;
+      }
+    }
+    return null;
+  }, [effectiveOpenRun, runningRunId, turns]);
+  // 若活态 Turn 存在同 runId 的未结束草稿（无论锚定在 afterTurn 还是 tail），合流进该 TurnView 而不再独立渲染 DraftView
+  const mergedLiveDraft = useMemo<Draft | null>(() => {
+    if (liveTurnKey === null || runningRunId === null) return null;
+    const anchored = draftPlacement.afterTurn.get(liveTurnKey) ?? [];
+    for (let i = anchored.length - 1; i >= 0; i -= 1) {
+      const draft = anchored[i];
+      if (draft && !draft.ended && draft.runId === runningRunId) {
+        return draft;
+      }
+    }
+    for (let i = draftPlacement.tail.length - 1; i >= 0; i -= 1) {
+      const draft = draftPlacement.tail[i];
+      if (draft && !draft.ended && draft.runId === runningRunId) {
+        return draft;
+      }
+    }
+    return null;
+  }, [draftPlacement, liveTurnKey, runningRunId]);
   const entries = useMemo<VirtualEntry[]>(() => {
     const list: VirtualEntry[] = [];
+    const pushApprovalEntries = (
+      items: readonly InboxItem[],
+      scopeKey: string,
+    ) => {
+      let supersededBuf: SupersededChoiceEntry[] = [];
+      const flushSuperseded = () => {
+        if (supersededBuf.length === 0) return;
+        const first = supersededBuf[0];
+        if (first) {
+          list.push({
+            kind: 'superseded-choices',
+            key: `superseded-choices:${scopeKey}:${first.id}`,
+            items: supersededBuf,
+          });
+        }
+        supersededBuf = [];
+      };
+
+      for (const approval of items) {
+        if (approval.kind === 'choice') {
+          const semState = resolveChoiceSemanticState(approval);
+          if (semState === 'superseded' || semState === 'voided') {
+            const payload = approval.payload as Record<string, unknown>;
+            supersededBuf.push({
+              id: approval.id,
+              itemId: extractLinkedWorkItemId(payload),
+              inboxId: approval.id,
+              title: extractChoiceQuestionTitle(approval),
+              state: semState,
+            });
+            continue;
+          }
+        }
+        flushSuperseded();
+        list.push({
+          kind: 'live-approval',
+          key: `live-approval:${approval.id}`,
+          approval,
+        });
+      }
+      flushSuperseded();
+    };
+
     for (const row of placement.leading) {
       list.push({ kind: 'leading-outbox', key: `outbox:${row.id}`, row });
     }
@@ -480,7 +696,19 @@ export function Transcript({
         key: turn.key,
         turn,
         hasPrevTurn: idx > 0,
+        liveDraft: turn.key === liveTurnKey ? mergedLiveDraft : null,
       });
+      const anchoredDrafts = draftPlacement.afterTurn.get(turn.key);
+      if (anchoredDrafts) {
+        for (const draft of anchoredDrafts) {
+          if (mergedLiveDraft && draft.id === mergedLiveDraft.id) continue;
+          list.push({ kind: 'draft', key: `draft:${draft.id}`, draft });
+        }
+      }
+      const anchoredApprovals = approvalPlacement.afterTurn.get(turn.key);
+      if (anchoredApprovals) {
+        pushApprovalEntries(anchoredApprovals, turn.key);
+      }
     });
     for (const row of placement.tail) {
       list.push({ kind: 'tail-outbox', key: `outbox:${row.id}`, row });
@@ -492,14 +720,15 @@ export function Transcript({
         turns: promotedTurns,
       });
     }
-    for (const receipt of mergedSideChats) {
+    for (const receipt of unpersistedMergedSideChats) {
       list.push({
         kind: 'merged-side-chat',
         key: `merged:${receipt.id}`,
         receipt,
       });
     }
-    for (const draft of shownDrafts) {
+    for (const draft of draftPlacement.tail) {
+      if (mergedLiveDraft && draft.id === mergedLiveDraft.id) continue;
       list.push({ kind: 'draft', key: `draft:${draft.id}`, draft });
     }
     for (const err of unpersistedRunErrors) {
@@ -507,6 +736,14 @@ export function Transcript({
         kind: 'run-error',
         key: `run-error:${err.runId}:${err.seq}`,
         error: err,
+      });
+    }
+    pushApprovalEntries(approvalPlacement.tail, 'tail');
+    for (const handoff of liveBrowserHandoffs) {
+      list.push({
+        kind: 'browser-handoff',
+        key: `browser-handoff:${handoff.inbox_item_id || handoff.browser_tab_id}`,
+        handoff,
       });
     }
     for (const item of outgoing) {
@@ -520,11 +757,15 @@ export function Transcript({
     placement.leading,
     placement.tail,
     turns,
+    liveTurnKey,
+    mergedLiveDraft,
+    draftPlacement,
+    approvalPlacement,
     promotedTurns,
     sessionId,
-    mergedSideChats,
-    shownDrafts,
+    unpersistedMergedSideChats,
     unpersistedRunErrors,
+    liveBrowserHandoffs,
     outgoing,
     deliveredInputIds,
   ]);
@@ -558,18 +799,14 @@ export function Transcript({
         }
       }
 
-      const turnRunId = entry.turn.steps.find(
-        (step): step is Extract<Step, { kind: 'run.started' }> =>
-          step.kind === 'run.started',
-      )?.runId;
       const isLiveTurn =
-        running &&
-        ((turnRunId !== undefined && turnRunId === runningRunId) ||
-          entryIndex === entries.length - 1);
+        isTurnLiveForRun(entry.turn, runningRunId, effectiveOpenRun) ||
+        (running && entryIndex === entries.length - 1);
+      const turnLiveDraft = entry.liveDraft ?? liveDraft;
 
-      if (!assistantSummary && liveDraft && isLiveTurn) {
-        for (let i = liveDraft.items.length - 1; i >= 0; i -= 1) {
-          const item = liveDraft.items[i];
+      if (!assistantSummary && turnLiveDraft && isLiveTurn) {
+        for (let i = turnLiveDraft.items.length - 1; i >= 0; i -= 1) {
+          const item = turnLiveDraft.items[i];
           if (item?.kind === 'text' && item.text.trim().length > 0) {
             const cleaned = stripMarkdownForRail(item.text);
             if (cleaned) {
@@ -590,7 +827,7 @@ export function Transcript({
       });
     });
     return items;
-  }, [entries, pick, running, runningRunId, shownDrafts]);
+  }, [effectiveOpenRun, entries, pick, running, runningRunId, shownDrafts]);
 
   const loadOlder = useCallback(() => {
     void transcript.loadOlder();
@@ -625,7 +862,7 @@ export function Transcript({
   const { showJump, toBottom, onScroll } = useStickyScroll({
     scrollerRef,
     sessionId,
-    itemCount: entries.length + liveApprovals.length,
+    itemCount: entries.length,
     firstKey: entries[0]?.key ?? null,
     contentVersion: `${virtualizer.getTotalSize()}:${running}:${liveApprovals.length}`,
     canLoadOlder,
@@ -834,36 +1071,155 @@ export function Transcript({
         sourceStepKey: payload.stepKey,
       });
 
-      getPrefsActions().setRightPanelOpen(true);
-      getWorkbenchActions().openPanelTab({
+      const forkTab = {
         id: forkTabId,
-        kind: 'fork',
+        kind: 'fork' as const,
         sourceSessionId: sessionId,
         sourceSeq: resolvedSeq,
         sourceNodeId: resolvedNodeId,
         botId: resolvedBotId ?? undefined,
         title: resolvedTitle,
         excerpt,
-      });
+      };
+      if (resolvedBotId) {
+        getWorkbenchActions().openToolTab(
+          resolvedBotId,
+          {
+            kind: 'fork',
+            id: forkTabId,
+            title: resolvedTitle,
+            forkTab,
+          },
+          'secondary',
+        );
+      } else {
+        getWorkbenchActions().openPanelTab(forkTab);
+      }
     },
     [queryClient, sessionId, steps, t],
   );
 
-  const empty = entries.length === 0 && liveApprovals.length === 0;
+  const handleOpenBrowserHandoff = useCallback(
+    (handoff: AttributedBrowserHandoffEvent) => {
+      const currentSession = queryClient.getQueryData<Session>(
+        queryKeys.session(sessionId),
+      );
+      const wb = getWorkbenchState();
+      const activeSpace = wb.activeSpaceKey ?? wb.lastBotSpaceKey;
+      const fallbackBotId =
+        activeSpace && activeSpace.startsWith('bot:')
+          ? activeSpace.slice(4)
+          : null;
+      const targetBotId = currentSession?.bot_id ?? fallbackBotId;
+      if (!targetBotId) {
+        getWorkbenchActions().openPanelTab({
+          id: `browser:${handoff.browser_tab_id}`,
+          kind: 'browser',
+          title: handoff.origin || 'Browser',
+        });
+        return;
+      }
+      const layout = wb.spacesByKey[botSpaceKey(targetBotId)];
+      const existing = [
+        ...(layout?.primary.tabs ?? []),
+        ...(layout?.secondary?.tabs ?? []),
+      ].find(
+        (item) =>
+          item.kind === 'browser' &&
+          (item.browserTabId === handoff.browser_tab_id ||
+            item.id === `browser:${handoff.browser_tab_id}`),
+      );
+      getWorkbenchActions().openToolTab(
+        targetBotId,
+        {
+          kind: 'browser',
+          id: existing?.id ?? `browser:${handoff.browser_tab_id}`,
+          browserTabId: existing?.browserTabId ?? handoff.browser_tab_id,
+          title:
+            existing?.title ??
+            (handoff.origin || pick({ zh: '内置浏览器', en: 'Browser' })),
+          url: existing?.url ?? (handoff.origin || undefined),
+          sessionId,
+          worktreeId: worktreeId ?? undefined,
+          focus: true,
+        },
+        'secondary',
+      );
+    },
+    [pick, queryClient, sessionId, worktreeId],
+  );
+
+  const empty = entries.length === 0;
   const showTurnRail = !empty && turnRailItems.length >= 2;
-  // 流式单状态行不变量：当实时草稿或活跃轮次已展示过程轨迹/思考/正文时，隐藏底部 ActivityLine，严禁双行计时
-  const hasActiveTraceOrDraftContent =
-    shownDrafts.some((d) => !d.ended && d.items.length > 0) ||
-    turns.some(
-      (turn) =>
-        turn.steps.some(
-          (step) =>
-            step.kind === 'run.started' && step.runId === effectiveOpenRun,
-        ) &&
-        turn.steps.some(
-          (step) => step.kind === 'tools' || step.kind === 'reasoning',
-        ),
-    );
+  // 流式单状态行不变量：仅当活态 ProcessTimeline 确实可见（show_all，或 hide_successful 下存在可见失败/待审批）
+  // 或已有终答正文输出时才隐藏底部 ActivityLine；在 zen / hide_successful 隐藏常规过程且尚无终答时保留 ActivityLine。
+  const hasActiveTraceOrDraftContent = useMemo(() => {
+    const standaloneDraftVisible = shownDrafts.some((draft) => {
+      if (mergedLiveDraft && draft.id === mergedLiveDraft.id) return false;
+      if (draft.ended || draft.items.length === 0) return false;
+      if (noiseLevel === 'show_all') return true;
+      const out = buildDraftTimelineSegments(draft);
+      if (out.finalTexts.length > 0) return true;
+      if (noiseLevel === 'hide_successful') {
+        return out.segments.some(
+          (seg) =>
+            seg.kind === 'timeline' && seg.model.abnormalTools.length > 0,
+        );
+      }
+      return false;
+    });
+    if (standaloneDraftVisible) return true;
+
+    if (noiseLevel === 'hide_successful' && pendingLiveApprovalCount > 0) {
+      return true;
+    }
+
+    return turns.some((turn) => {
+      if (!isTurnLiveForRun(turn, runningRunId, effectiveOpenRun)) {
+        return false;
+      }
+      const turnLiveDraft = turn.key === liveTurnKey ? mergedLiveDraft : null;
+      const segs = buildTurnTimelineSegments(turn.steps, {
+        durationMs: null,
+        live: true,
+        liveDraft: turnLiveDraft,
+      });
+      if (noiseLevel === 'show_all') {
+        return segs.some(
+          (seg) =>
+            seg.kind === 'timeline' ||
+            seg.kind === 'live-text' ||
+            (seg.kind === 'step' && seg.step.kind === 'text'),
+        );
+      }
+      if (
+        segs.some(
+          (seg) =>
+            seg.kind === 'live-text' ||
+            (seg.kind === 'step' && seg.step.kind === 'text'),
+        )
+      ) {
+        return true;
+      }
+      if (noiseLevel === 'hide_successful') {
+        return segs.some(
+          (seg) =>
+            seg.kind === 'approval' ||
+            (seg.kind === 'timeline' && seg.model.abnormalTools.length > 0),
+        );
+      }
+      return false;
+    });
+  }, [
+    effectiveOpenRun,
+    liveTurnKey,
+    mergedLiveDraft,
+    noiseLevel,
+    pendingLiveApprovalCount,
+    runningRunId,
+    shownDrafts,
+    turns,
+  ]);
   return (
     <div className="@container relative min-h-0 flex-1">
       <div
@@ -953,163 +1309,305 @@ export function Transcript({
                       transform: `translateY(${virtualItem.start}px)`,
                     }}
                   >
-                    {entry.kind === 'leading-outbox' && (
-                      <div className="mb-3">
-                        <OutboxItem row={entry.row} now={clockNow} />
-                      </div>
-                    )}
-                    {entry.kind === 'turn' && (
-                      <TurnView
-                        sessionId={sessionId}
-                        turn={entry.turn}
-                        hasPrevTurn={entry.hasPrevTurn}
-                        openRun={effectiveOpenRun}
-                        noiseLevel={noiseLevel}
-                        highlightedStepKey={highlightedStepKey}
-                        placementAfter={placement.after}
-                        clockNow={clockNow}
-                        sentReplies={sentReplies}
-                        onRequestRewind={onRequestRewind}
-                        onEditAndFork={onEditAndFork}
-                        nativeRewindSupported={nativeRewindSupported}
-                        running={running}
-                        branchGroupsByNodeId={branchGroupsByNodeId}
-                        onSelectBranch={onSelectBranch}
-                        onReply={onReply}
-                        onJumpToStep={jumpToStep}
-                        openCommentsTarget={openCommentsTarget}
-                        deliveredClientByInputId={deliveredClientByInputId}
-                        turnChangedFiles={
-                          turnChangedFilesByKey.get(entry.turn.key) ?? []
-                        }
-                        isLatestChangedTurn={
-                          latestChangedTurnKey === entry.turn.key
-                        }
-                        worktrees={bootstrapWorktrees}
-                        onOwnerCommentsOpenChange={(step, nextOpen) => {
-                          setOpenCommentsTarget((prev) => {
-                            if (nextOpen) {
-                              return {
-                                stepKey: step.key,
-                                inputId: step.inputId ?? undefined,
-                              };
-                            }
-                            return matchesOwnerCommentsTarget(
-                              prev,
-                              step,
-                              deliveredClientByInputId,
-                            )
-                              ? null
-                              : prev;
-                          });
-                        }}
-                      />
-                    )}
-                    {entry.kind === 'tail-outbox' && (
-                      <div className="mt-3">
-                        <OutboxItem row={entry.row} now={clockNow} />
-                      </div>
-                    )}
-                    {entry.kind === 'promoted-turns' && (
-                      <div
-                        data-testid="promoted-side-chat-turns"
-                        className="mt-6 space-y-3 border-t border-border pt-4"
-                      >
-                        <div className="flex items-center gap-1.5 text-2xs text-muted-foreground">
-                          <GitFork aria-hidden className="size-3" />
-                          <span>
-                            {t('fork.promotedHeader', {
-                              n: entry.turns.length,
-                            })}
-                          </span>
+                    <TranscriptErrorBoundary
+                      resetKey={`${sessionId}:${entry.key}`}
+                    >
+                      {entry.kind === 'leading-outbox' && (
+                        <div className="mb-3">
+                          <OutboxItem row={entry.row} now={clockNow} />
                         </div>
-                        {entry.turns.map((turn) =>
-                          turn.role === 'user' ? (
-                            <div key={turn.id} className="flex justify-end">
-                              <div className="max-w-[80%] rounded-xl bg-muted px-3 py-2 text-sm text-foreground">
-                                {turn.text}
-                              </div>
-                            </div>
-                          ) : (
-                            <div
-                              key={turn.id}
-                              className="text-base leading-[1.6] text-foreground"
-                            >
-                              <Streamdown>{turn.text}</Streamdown>
-                            </div>
-                          ),
-                        )}
-                      </div>
-                    )}
-                    {entry.kind === 'merged-side-chat' && (
-                      <div className="mt-4">
-                        <MergedSideChatNotice
-                          receipt={entry.receipt}
+                      )}
+                      {entry.kind === 'turn' && (
+                        <TurnView
+                          sessionId={sessionId}
+                          turn={entry.turn}
+                          hasPrevTurn={entry.hasPrevTurn}
+                          runningRunId={runningRunId}
+                          openRun={effectiveOpenRun}
+                          liveDraft={entry.liveDraft}
+                          noiseLevel={noiseLevel}
+                          pendingApprovalIds={pendingApprovalIds}
+                          dockedChoiceApprovalIds={dockedChoiceApprovalIds}
+                          highlightedStepKey={highlightedStepKey}
+                          placementAfter={placement.after}
+                          clockNow={clockNow}
+                          sentReplies={sentReplies}
+                          onRequestRewind={onRequestRewind}
+                          onEditAndFork={onEditAndFork}
+                          nativeRewindSupported={nativeRewindSupported}
+                          running={running}
+                          branchGroupsByNodeId={branchGroupsByNodeId}
+                          onSelectBranch={onSelectBranch}
+                          onReply={onReply}
+                          onJumpToStep={jumpToStep}
                           onInspectSideChat={onInspectSideChat}
-                        />
-                      </div>
-                    )}
-                    {entry.kind === 'draft' && (
-                      <div className="mt-3">
-                        <DraftView sessionId={sessionId} draft={entry.draft} />
-                      </div>
-                    )}
-                    {entry.kind === 'run-error' && (
-                      <div className="mt-3">
-                        <RunErrorCard
-                          errorCode={entry.error.code}
-                          errorMessage={entry.error.message}
-                          at={entry.error.at}
-                        />
-                      </div>
-                    )}
-                    {entry.kind === 'outgoing' && (
-                      <div className="mt-8">
-                        <PendingMessage
-                          item={entry.item}
-                          browserCommentsOpen={
-                            openCommentsTarget?.clientId === entry.item.clientId
+                          openCommentsTarget={openCommentsTarget}
+                          deliveredClientByInputId={deliveredClientByInputId}
+                          turnChangedFiles={
+                            turnChangedFilesByKey.get(entry.turn.key) ?? []
                           }
-                          onBrowserCommentsOpenChange={(nextOpen) => {
+                          isLatestChangedTurn={
+                            latestChangedTurnKey === entry.turn.key
+                          }
+                          worktrees={bootstrapWorktrees}
+                          worktreeId={worktreeId}
+                          onOwnerCommentsOpenChange={(step, nextOpen) => {
                             setOpenCommentsTarget((prev) => {
                               if (nextOpen) {
                                 return {
-                                  clientId: entry.item.clientId,
-                                  inputId: entry.item.inputId ?? undefined,
+                                  stepKey: step.key,
+                                  inputId: step.inputId ?? undefined,
                                 };
                               }
-                              return prev?.clientId === entry.item.clientId
+                              return matchesOwnerCommentsTarget(
+                                prev,
+                                step,
+                                deliveredClientByInputId,
+                              )
                                 ? null
                                 : prev;
                             });
                           }}
                         />
-                      </div>
-                    )}
+                      )}
+                      {entry.kind === 'tail-outbox' && (
+                        <div className="mt-3">
+                          <OutboxItem row={entry.row} now={clockNow} />
+                        </div>
+                      )}
+                      {entry.kind === 'promoted-turns' && (
+                        <div
+                          data-testid="promoted-side-chat-turns"
+                          className="mt-6 space-y-3 border-t border-border pt-4"
+                        >
+                          <div className="flex items-center gap-1.5 text-2xs text-muted-foreground">
+                            <GitFork aria-hidden className="size-3" />
+                            <span>
+                              {t('fork.promotedHeader', {
+                                n: entry.turns.length,
+                              })}
+                            </span>
+                          </div>
+                          {entry.turns.map((turn) =>
+                            turn.role === 'user' ? (
+                              <div key={turn.id} className="flex justify-end">
+                                <div className="max-w-[80%] rounded-xl bg-muted px-3 py-2 text-sm text-foreground">
+                                  {turn.text}
+                                </div>
+                              </div>
+                            ) : (
+                              <div
+                                key={turn.id}
+                                className="text-base leading-[1.6] text-foreground"
+                              >
+                                <Streamdown>{turn.text}</Streamdown>
+                              </div>
+                            ),
+                          )}
+                        </div>
+                      )}
+                      {entry.kind === 'merged-side-chat' && (
+                        <div className="mt-4">
+                          <MergedSideChatNotice
+                            receipt={entry.receipt}
+                            onInspectSideChat={onInspectSideChat}
+                          />
+                        </div>
+                      )}
+                      {entry.kind === 'draft' && (
+                        <div className="mt-3">
+                          <DraftView
+                            sessionId={sessionId}
+                            draft={entry.draft}
+                            startedAt={runStartedAt(steps, entry.draft.runId)}
+                            noiseLevel={noiseLevel}
+                          />
+                        </div>
+                      )}
+                      {entry.kind === 'live-approval' && (
+                        <div
+                          data-testid="transcript-anchored-approval"
+                          data-approval-id={entry.approval.id}
+                          className="mt-3"
+                        >
+                          <ApprovalCallCard
+                            approvalId={entry.approval.id}
+                            tool={approvalToolOf(entry.approval)}
+                            args={approvalArgumentsOf(entry.approval)}
+                          />
+                        </div>
+                      )}
+                      {entry.kind === 'superseded-choices' && (
+                        <div className="mt-2">
+                          <SupersededChoicesFoldRow items={entry.items} />
+                        </div>
+                      )}
+                      {entry.kind === 'browser-handoff' &&
+                        (() => {
+                          const h = entry.handoff;
+                          const isDownload = isDownloadHandoffEvent(h);
+                          const domain = extractHandoffDomain(h);
+                          const botName =
+                            h.initiated_by_bot_name
+                              ?.trim()
+                              .replace(/^@+/, '') || '';
+                          const triggerAction =
+                            h.trigger_action?.trim() ||
+                            (isDownload ? 'download' : '');
+                          const reasonPhrase = resolveHandoffReasonLabel(
+                            h,
+                            lang,
+                          );
+                          const sizeLabel = formatDownloadBytes(h.size_bytes);
+                          return (
+                            <div
+                              data-testid="transcript-browser-handoff-row"
+                              data-browser-tab-id={h.browser_tab_id}
+                              className="security-surface mt-3 flex min-w-0 items-center justify-between gap-2.5 px-3 py-2 text-xs"
+                            >
+                              <div className="flex min-w-0 flex-1 items-start gap-2">
+                                <span
+                                  aria-hidden
+                                  className="mt-1.5 size-[7px] shrink-0 rounded-full bg-warning-dot"
+                                />
+                                <div className="min-w-0 flex-1 space-y-0.5">
+                                  <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+                                    <span className="shrink-0 font-semibold text-foreground">
+                                      {isDownload
+                                        ? pick({
+                                            zh: '确认下载文件',
+                                            en: 'Confirm file download',
+                                          })
+                                        : pick({
+                                            zh: '需要人工接管浏览器',
+                                            en: 'Browser handoff required',
+                                          })}
+                                    </span>
+                                    {domain ? (
+                                      <span className="truncate font-mono text-[11px] text-muted-foreground">
+                                        {domain}
+                                      </span>
+                                    ) : null}
+                                  </div>
+                                  <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-muted-foreground">
+                                    {botName ? (
+                                      <>
+                                        <span>
+                                          {pick({ zh: '由', en: 'By' })}{' '}
+                                          <span className="font-medium text-foreground">
+                                            {botName}
+                                          </span>{' '}
+                                          {pick({ zh: '发起', en: '' })}
+                                        </span>
+                                        <span aria-hidden>·</span>
+                                      </>
+                                    ) : null}
+                                    {triggerAction ? (
+                                      <>
+                                        <span className="inline-flex items-center gap-1">
+                                          <span>
+                                            {pick({
+                                              zh: '动作:',
+                                              en: 'Action:',
+                                            })}
+                                          </span>
+                                          <code className="rounded bg-muted px-1 py-0.25 font-mono text-[11px] text-foreground">
+                                            {triggerAction}
+                                          </code>
+                                        </span>
+                                        <span aria-hidden>·</span>
+                                      </>
+                                    ) : null}
+                                    {isDownload && h.filename ? (
+                                      <span className="truncate">
+                                        <span className="font-medium text-foreground">
+                                          {h.filename}
+                                        </span>
+                                        {sizeLabel ? ` ${sizeLabel}` : ''}
+                                      </span>
+                                    ) : (
+                                      <span className="truncate">
+                                        {pick({ zh: '原因: ', en: 'Reason: ' })}
+                                        {reasonPhrase}
+                                        {h.message?.trim() &&
+                                        !/^[A-Z][A-Z0-9_]{2,}$/.test(
+                                          h.message.trim(),
+                                        ) &&
+                                        h.message.trim() !== reasonPhrase
+                                          ? ` · ${h.message.trim()}`
+                                          : ''}
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                data-testid="transcript-browser-handoff-open-btn"
+                                onClick={() => {
+                                  handleOpenBrowserHandoff(h);
+                                }}
+                                className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-[6px] border border-border bg-popover px-2 text-2xs font-medium text-foreground transition-colors duration-[120ms] hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+                              >
+                                <span>
+                                  {pick({
+                                    zh: '打开内置浏览器',
+                                    en: 'Open browser',
+                                  })}
+                                </span>
+                                <ArrowUpRight
+                                  aria-hidden
+                                  className="size-3 shrink-0"
+                                />
+                              </button>
+                            </div>
+                          );
+                        })()}
+                      {entry.kind === 'run-error' && (
+                        <div className="mt-3">
+                          <RunErrorCard
+                            errorCode={entry.error.code}
+                            errorMessage={entry.error.message}
+                            at={entry.error.at}
+                          />
+                        </div>
+                      )}
+                      {entry.kind === 'outgoing' && (
+                        <div className="mt-8">
+                          <PendingMessage
+                            item={entry.item}
+                            browserCommentsOpen={
+                              openCommentsTarget?.clientId ===
+                              entry.item.clientId
+                            }
+                            onBrowserCommentsOpenChange={(nextOpen) => {
+                              setOpenCommentsTarget((prev) => {
+                                if (nextOpen) {
+                                  return {
+                                    clientId: entry.item.clientId,
+                                    inputId: entry.item.inputId ?? undefined,
+                                  };
+                                }
+                                return prev?.clientId === entry.item.clientId
+                                  ? null
+                                  : prev;
+                              });
+                            }}
+                          />
+                        </div>
+                      )}
+                    </TranscriptErrorBoundary>
                   </div>
                 );
               })}
             </div>
           )}
-          {liveApprovals.length > 0 && (
-            <div
-              data-testid="transcript-live-approvals"
-              className="mt-4 flex flex-col gap-3"
-            >
-              {liveApprovals.map((item) => (
-                <ApprovalCallCard
-                  key={item.id}
-                  approvalId={item.id}
-                  tool={approvalToolOf(item)}
-                  args={approvalArgumentsOf(item)}
-                />
-              ))}
-            </div>
-          )}
           {running && !hasActiveTraceOrDraftContent && (
             <ActivityLine
               startedAt={runStartedAt(steps, runningRunId)}
-              waiting={effectiveOpenRun !== runningRunId}
+              waiting={
+                effectiveOpenRun !== runningRunId && liveTurnKey === null
+              }
               streaming={streaming}
             />
           )}
@@ -1154,8 +1652,12 @@ function TurnView({
   sessionId,
   turn,
   hasPrevTurn,
+  runningRunId,
   openRun,
+  liveDraft = null,
   noiseLevel,
+  pendingApprovalIds,
+  dockedChoiceApprovalIds,
   highlightedStepKey,
   placementAfter,
   clockNow,
@@ -1168,18 +1670,24 @@ function TurnView({
   onSelectBranch,
   onReply,
   onJumpToStep,
+  onInspectSideChat,
   openCommentsTarget,
   deliveredClientByInputId,
   turnChangedFiles,
   isLatestChangedTurn,
   worktrees,
+  worktreeId,
   onOwnerCommentsOpenChange,
 }: {
   sessionId: string;
   turn: Turn;
   hasPrevTurn: boolean;
+  runningRunId: string | null;
   openRun: string | null;
+  liveDraft?: Draft | null;
   noiseLevel: ProcessNoiseLevel;
+  pendingApprovalIds: ReadonlySet<string>;
+  dockedChoiceApprovalIds: ReadonlySet<string>;
   highlightedStepKey: string | null;
   placementAfter: Map<string, OutboxRow[]>;
   clockNow: number;
@@ -1192,128 +1700,321 @@ function TurnView({
   onSelectBranch?: (sessionId: string) => void;
   onReply?: (quote: ReplyQuote) => void;
   onJumpToStep: (stepKey: string) => void;
+  onInspectSideChat?: (sideChatId: string) => void;
   openCommentsTarget: OpenBrowserCommentsTarget | null;
   deliveredClientByInputId: Record<string, string>;
   turnChangedFiles: readonly ChangedFileItem[];
   isLatestChangedTurn: boolean;
   worktrees: readonly Pick<Worktree, 'id' | 'path'>[];
+  worktreeId?: string | null;
   onOwnerCommentsOpenChange: (
     step: Extract<Step, { kind: 'owner' }>,
     open: boolean,
   ) => void;
 }) {
-  const segments = useMemo(() => segmentTurnSteps(turn.steps), [turn.steps]);
+  const { pick } = useI18n();
   const durationMs = useMemo(() => turnDurationMs(turn), [turn]);
-  const isTurnLive = turn.steps.some(
-    (step) => step.kind === 'run.started' && step.runId === openRun,
+  const isTurnLive = useMemo(
+    () => isTurnLiveForRun(turn, runningRunId, openRun),
+    [openRun, runningRunId, turn],
   );
+  const activeLiveDraft =
+    isTurnLive && liveDraft && !liveDraft.ended && liveDraft.items.length > 0
+      ? liveDraft
+      : null;
+  const hasPendingApproval = useMemo(() => {
+    for (const step of turn.steps) {
+      if (step.kind !== 'tools') continue;
+      for (const call of step.calls) {
+        const aprId = approvalIdOf(call.metadata);
+        if (aprId !== null && pendingApprovalIds.has(aprId)) return true;
+      }
+    }
+    return false;
+  }, [pendingApprovalIds, turn.steps]);
+  const segments = useMemo(
+    () =>
+      buildTurnTimelineSegments(turn.steps, {
+        durationMs,
+        live: isTurnLive,
+        hasPendingApproval,
+        liveDraft: activeLiveDraft,
+      }),
+    [activeLiveDraft, durationMs, hasPendingApproval, isTurnLive, turn.steps],
+  );
+  const emittedOutboxKeys = new Set<string>();
+  const takeOutboxRows = (keys: readonly string[]): OutboxRow[] => {
+    const rows: OutboxRow[] = [];
+    for (const key of keys) {
+      if (emittedOutboxKeys.has(key)) continue;
+      emittedOutboxKeys.add(key);
+      const attached = placementAfter.get(key);
+      if (attached) rows.push(...attached);
+    }
+    return rows;
+  };
+
+  // 整个活态 State A 周期内（isTurnLive === true）保持尾部活态助手区（活态时间线 + 流式正文）的 data-draft 包裹稳定，
+  // 避免每次 tool.finished 刷空 liveDraft 时触发 ProcessTimeline 父节点切换与卸载重挂抖动；run.ended 后自动退场。
+  let liveGroupStartIndex = -1;
+  if (isTurnLive) {
+    let liveTimelineIdx = -1;
+    for (let idx = segments.length - 1; idx >= 0; idx -= 1) {
+      const seg = segments[idx];
+      if (seg?.kind === 'timeline' && seg.model.live) {
+        liveTimelineIdx = idx;
+        break;
+      }
+    }
+    const firstLiveTextIdx = segments.findIndex(
+      (seg) => seg.kind === 'live-text',
+    );
+    if (liveTimelineIdx >= 0 && firstLiveTextIdx >= 0) {
+      liveGroupStartIndex = Math.min(liveTimelineIdx, firstLiveTextIdx);
+    } else if (liveTimelineIdx >= 0) {
+      liveGroupStartIndex = liveTimelineIdx;
+    } else if (firstLiveTextIdx >= 0) {
+      liveGroupStartIndex = firstLiveTextIdx;
+    }
+  }
+
+  const renderSegment = (
+    segment: TurnRenderSegment,
+    isFirstInParent: boolean,
+    prevSegment?: TurnRenderSegment,
+  ): ReactNode => {
+    const wrapSegment = (key: string, node: ReactNode): ReactNode => (
+      <TranscriptErrorBoundary
+        key={key}
+        resetKey={`${sessionId}:${turn.key}:${key}`}
+      >
+        {node}
+      </TranscriptErrorBoundary>
+    );
+
+    if (segment.kind === 'timeline') {
+      const outboxRows = takeOutboxRows(segment.sourceStepKeys);
+      return wrapSegment(
+        segment.key,
+        <div className={cn(!isFirstInParent && 'mt-3')}>
+          <ProcessTimeline
+            sessionId={sessionId}
+            timelineKey={segment.timelineKey}
+            model={segment.model}
+            noiseLevel={noiseLevel}
+          />
+          {outboxRows.map((row) => (
+            <div key={`outbox:${row.id}`} className="mt-3">
+              <OutboxItem row={row} now={clockNow} />
+            </div>
+          ))}
+        </div>,
+      );
+    }
+
+    if (segment.kind === 'live-text') {
+      return wrapSegment(
+        segment.key,
+        <div
+          className={cn(
+            !isFirstInParent && 'mt-3',
+            'w-full max-w-full min-w-0 text-[14px] leading-[1.68] text-foreground',
+          )}
+        >
+          <Markdown text={segment.text} streaming draft sessionId={sessionId} />
+        </div>,
+      );
+    }
+
+    if (segment.kind === 'approval') {
+      const approvalId = approvalIdOf(segment.call.metadata);
+      const outboxRows = takeOutboxRows([segment.sourceStepKey]);
+      if (approvalId === null) return null;
+      // 运行中活跃 Needs you 已由 Composer 顶部 34px 轻提示条接管，严禁双份重复渲染
+      if (dockedChoiceApprovalIds.has(approvalId)) {
+        return outboxRows.length > 0
+          ? wrapSegment(
+              segment.key,
+              <div>
+                {outboxRows.map((row) => (
+                  <div key={`outbox:${row.id}`} className="mt-3">
+                    <OutboxItem row={row} now={clockNow} />
+                  </div>
+                ))}
+              </div>,
+            )
+          : null;
+      }
+      return wrapSegment(
+        segment.key,
+        <div className={cn(!isFirstInParent && 'mt-3')}>
+          <ApprovalCallCard
+            approvalId={approvalId}
+            tool={segment.call.name}
+            args={segment.call.arguments}
+          />
+          {outboxRows.map((row) => (
+            <div key={`outbox:${row.id}`} className="mt-3">
+              <OutboxItem row={row} now={clockNow} />
+            </div>
+          ))}
+        </div>,
+      );
+    }
+
+    if (segment.kind === 'activities') {
+      const outboxRows = takeOutboxRows(segment.steps.map((step) => step.key));
+      return wrapSegment(
+        segment.key,
+        <div className={cn(!isFirstInParent && 'mt-2.5')}>
+          <SessionActivityRunGroup steps={segment.steps} />
+          {outboxRows.map((row) => (
+            <div key={`outbox:${row.id}`} className="mt-3">
+              <OutboxItem row={row} now={clockNow} />
+            </div>
+          ))}
+        </div>,
+      );
+    }
+
+    if (segment.kind === 'delegations') {
+      const outboxRows = takeOutboxRows(segment.steps.map((step) => step.key));
+      return wrapSegment(
+        segment.key,
+        <div className={cn(!isFirstInParent && 'mt-3')}>
+          <DelegationStreamGroup steps={segment.steps} />
+          {outboxRows.map((row) => (
+            <div key={`outbox:${row.id}`} className="mt-3">
+              <OutboxItem row={row} now={clockNow} />
+            </div>
+          ))}
+        </div>,
+      );
+    }
+
+    const { step } = segment;
+    const isCompactWorkItemChain =
+      !isFirstInParent &&
+      step.kind === 'work_item.notice' &&
+      prevSegment?.kind === 'step' &&
+      prevSegment.step.kind === 'work_item.notice';
+    const matchedReply =
+      step.kind === 'owner' && sentReplies
+        ? sentReplies[step.input.body.trim()]
+        : undefined;
+    return wrapSegment(
+      step.key,
+      <div
+        className={cn(
+          !isFirstInParent && (isCompactWorkItemChain ? 'mt-1' : 'mt-3'),
+        )}
+      >
+        <StepView
+          step={step}
+          sessionId={sessionId}
+          open={step.kind === 'run.started' && step.runId === openRun}
+          noiseLevel={noiseLevel}
+          highlighted={highlightedStepKey === step.key}
+          replyQuote={matchedReply}
+          onRequestRewind={onRequestRewind}
+          onEditAndFork={onEditAndFork}
+          nativeRewindSupported={nativeRewindSupported}
+          running={running}
+          branchGroup={
+            step.kind === 'owner' && branchGroupsByNodeId
+              ? ((step.parentNodeId
+                  ? branchGroupsByNodeId.get(step.parentNodeId)
+                  : undefined) ??
+                (step.nodeId
+                  ? branchGroupsByNodeId.get(step.nodeId)
+                  : undefined))
+              : undefined
+          }
+          onSelectBranch={onSelectBranch}
+          onReply={onReply}
+          onJumpToStep={onJumpToStep}
+          onInspectSideChat={onInspectSideChat}
+          browserCommentsOpen={
+            step.kind === 'owner'
+              ? matchesOwnerCommentsTarget(
+                  openCommentsTarget,
+                  step,
+                  deliveredClientByInputId,
+                )
+              : undefined
+          }
+          onBrowserCommentsOpenChange={
+            step.kind === 'owner'
+              ? (nextOpen) => {
+                  onOwnerCommentsOpenChange(step, nextOpen);
+                }
+              : undefined
+          }
+        />
+        {takeOutboxRows([step.key]).map((row) => (
+          <div key={`outbox:${row.id}`} className="mt-3">
+            <OutboxItem row={row} now={clockNow} />
+          </div>
+        ))}
+      </div>,
+    );
+  };
 
   return (
     <div
       data-turn-key={turn.key}
       className={cn('group/turn flex flex-col', hasPrevTurn && 'mt-8')}
     >
-      {segments.map((segment, segIndex) => {
-        if (segment.kind === 'process') {
-          const outboxRows = segment.steps.flatMap(
-            (step) => placementAfter.get(step.key) ?? [],
-          );
-          return (
-            <div key={segment.key} className={cn(segIndex > 0 && 'mt-3')}>
-              <ProcessTrace
-                sessionId={sessionId}
-                traceKey={segment.key}
-                steps={segment.steps}
-                noiseLevel={noiseLevel}
-                durationMs={durationMs}
-                live={isTurnLive}
-              />
-              {outboxRows.map((row) => (
-                <div key={`outbox:${row.id}`} className="mt-3">
-                  <OutboxItem row={row} now={clockNow} />
-                </div>
-              ))}
-            </div>
-          );
-        }
-
-        if (segment.kind === 'delegations') {
-          const outboxRows = segment.steps.flatMap(
-            (step) => placementAfter.get(step.key) ?? [],
-          );
-          return (
-            <div key={segment.key} className={cn(segIndex > 0 && 'mt-3')}>
-              <DelegationStreamGroup steps={segment.steps} />
-              {outboxRows.map((row) => (
-                <div key={`outbox:${row.id}`} className="mt-3">
-                  <OutboxItem row={row} now={clockNow} />
-                </div>
-              ))}
-            </div>
-          );
-        }
-
-        const { step } = segment;
-        const matchedReply =
-          step.kind === 'owner' && sentReplies
-            ? sentReplies[step.input.body.trim()]
-            : undefined;
-        return (
-          <div key={step.key} className={cn(segIndex > 0 && 'mt-3')}>
-            <StepView
-              step={step}
-              sessionId={sessionId}
-              open={step.kind === 'run.started' && step.runId === openRun}
-              noiseLevel={noiseLevel}
-              highlighted={highlightedStepKey === step.key}
-              replyQuote={matchedReply}
-              onRequestRewind={onRequestRewind}
-              onEditAndFork={onEditAndFork}
-              nativeRewindSupported={nativeRewindSupported}
-              running={running}
-              branchGroup={
-                step.kind === 'owner' && branchGroupsByNodeId
-                  ? ((step.parentNodeId
-                      ? branchGroupsByNodeId.get(step.parentNodeId)
-                      : undefined) ??
-                    (step.nodeId
-                      ? branchGroupsByNodeId.get(step.nodeId)
-                      : undefined))
-                  : undefined
-              }
-              onSelectBranch={onSelectBranch}
-              onReply={onReply}
-              onJumpToStep={onJumpToStep}
-              browserCommentsOpen={
-                step.kind === 'owner'
-                  ? matchesOwnerCommentsTarget(
-                      openCommentsTarget,
-                      step,
-                      deliveredClientByInputId,
-                    )
-                  : undefined
-              }
-              onBrowserCommentsOpenChange={
-                step.kind === 'owner'
-                  ? (nextOpen) => {
-                      onOwnerCommentsOpenChange(step, nextOpen);
-                    }
-                  : undefined
-              }
-            />
-            {placementAfter.get(step.key)?.map((row) => (
-              <div key={`outbox:${row.id}`} className="mt-3">
-                <OutboxItem row={row} now={clockNow} />
-              </div>
-            ))}
+      {liveGroupStartIndex < 0 ? (
+        segments.map((segment, segIndex) =>
+          renderSegment(
+            segment,
+            segIndex === 0,
+            segIndex > 0 ? segments[segIndex - 1] : undefined,
+          ),
+        )
+      ) : (
+        <>
+          {segments
+            .slice(0, liveGroupStartIndex)
+            .map((segment, segIndex) =>
+              renderSegment(
+                segment,
+                segIndex === 0,
+                segIndex > 0 ? segments[segIndex - 1] : undefined,
+              ),
+            )}
+          <div
+            data-draft
+            aria-busy="true"
+            aria-label={pick({
+              zh: '正在输出的回答',
+              en: 'Streaming response',
+            })}
+            role="group"
+            className={cn('flex flex-col', liveGroupStartIndex > 0 && 'mt-3')}
+          >
+            {segments
+              .slice(liveGroupStartIndex)
+              .map((segment, offset) =>
+                renderSegment(
+                  segment,
+                  offset === 0,
+                  offset > 0
+                    ? segments[liveGroupStartIndex + offset - 1]
+                    : undefined,
+                ),
+              )}
           </div>
-        );
-      })}
+        </>
+      )}
       {turnChangedFiles.length > 0 && (
         <ChangedFilesCard
           files={turnChangedFiles}
           defaultExpanded={isLatestChangedTurn && turnChangedFiles.length <= 6}
           worktrees={worktrees}
+          worktreeId={worktreeId}
+          sessionId={sessionId}
         />
       )}
     </div>
@@ -1330,14 +2031,20 @@ function groupTurns(steps: readonly Step[]): Turn[] {
   const turns: Turn[] = [];
   for (const step of steps) {
     const last = turns[turns.length - 1];
+    const lastOnlyWorkItemNotices =
+      last !== undefined &&
+      last.steps.length > 0 &&
+      last.steps.every((s) => s.kind === 'work_item.notice');
     const afterStart =
       last?.steps.length === 1 && last.steps[0]?.kind === 'run.started';
     const afterOwner =
       last !== undefined &&
       step.kind === 'run.started' &&
-      last.steps.length === 1 &&
-      last.steps[0]?.kind === 'owner';
-    if (afterOwner) {
+      ((last.steps.length === 1 && last.steps[0]?.kind === 'owner') ||
+        lastOnlyWorkItemNotices);
+    const coalesceWorkItemNotice =
+      step.kind === 'work_item.notice' && lastOnlyWorkItemNotices;
+    if (afterOwner || coalesceWorkItemNotice) {
       last.steps.push(step);
     } else if (step.kind === 'run.started' || (step.turn && !afterStart)) {
       turns.push({ key: step.key, steps: [step] });

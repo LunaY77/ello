@@ -1,4 +1,8 @@
-import type { ElloDesktopBridge, OpenInTarget } from '@ello/desktop-contract';
+import type {
+  BrowserHandoffEvent,
+  ElloDesktopBridge,
+  OpenInTarget,
+} from '@ello/desktop-contract';
 
 export type {
   BrowserAgentCursorEvent,
@@ -15,6 +19,7 @@ export type {
   BrowserTabBounds,
   BrowserTabLoadError,
   BrowserTabSnapshot,
+  DesktopBrowserDownloadDecision,
   DesktopEventChannel,
   DesktopEventKey,
   DesktopEventMap,
@@ -28,8 +33,14 @@ export type {
   DesktopReadLocalTextFileRequest,
   DesktopReadLocalTextFileResult,
   DesktopRect,
+  DesktopResolveBrowserDownloadResult,
   DesktopShellState,
+  DesktopThemeSource,
+  DesktopThemeState,
   DesktopTitlebarDoubleClickResult,
+  DesktopUnreadBadgeRequest,
+  DesktopUnreadBadgeResult,
+  DesktopWindowFocusResult,
   ElloDesktopBridge,
   OpenInTarget,
   ProxyHttpRequest,
@@ -66,6 +77,24 @@ export interface BrowserDevServer {
   processName: string;
   worktreeId?: string;
 }
+
+/** 浏览器人工接管与 Agent 触发文件下载的跨端归属元数据（不改动冻结的 `@ello/desktop-contract`）。 */
+export interface BrowserHandoffAttribution {
+  category?: string | null;
+  reason_label?: string | null;
+  trigger_action?: string | null;
+  trigger_selector?: string | null;
+  initiated_by_bot_id?: string | null;
+  initiated_by_bot_name?: string | null;
+  domain?: string | null;
+  filename?: string | null;
+  size_bytes?: number | null;
+  download_id?: string | null;
+}
+
+/** 携带可选来源归属与下载元数据的浏览器接管事件。 */
+export type AttributedBrowserHandoffEvent = BrowserHandoffEvent &
+  BrowserHandoffAttribution;
 
 declare global {
   interface Window {

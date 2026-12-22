@@ -205,6 +205,8 @@ export interface HarnessCapabilitySchema {
   installed: boolean;
   healthy: boolean;
   supportsSmartAuto: boolean;
+  /** 是否支持运行中实时热注入（如 Codex / Claude）；为 false 时 UI 隐藏假「插队」切换并提供诚实排队与打断立即发送。 */
+  supportsLiveSteer: boolean;
   cli_upgrade_hint?: {
     latestVersion: string;
     command: string;

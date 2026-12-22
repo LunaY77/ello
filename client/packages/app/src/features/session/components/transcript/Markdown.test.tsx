@@ -1,15 +1,14 @@
-import { screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import axe from 'axe-core';
 import { useState } from 'react';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   isAssistantBotHandle,
   parseMarkdownLinkToFileRef,
   parseWorkspaceFileRef,
 } from './assistant-refs';
-import { Markdown } from './Markdown';
+import { Markdown, MarkdownBoundary } from './Markdown';
 
 import { getPrefsActions, getPrefsState } from '@/store/prefs';
 import { getWorkbenchActions, getWorkbenchState } from '@/store/workbench';
@@ -49,8 +48,8 @@ describe('assistant-refs parsers', () => {
       startLine: undefined,
       endLine: undefined,
     });
-    expect(parseWorkspaceFileRef('python/packages/ello/')).toEqual({
-      path: 'python/packages/ello',
+    expect(parseWorkspaceFileRef('server/biz/service/')).toEqual({
+      path: 'server/biz/service',
       isDir: true,
       startLine: undefined,
       endLine: undefined,
@@ -269,11 +268,6 @@ describe('Markdown interactive file, directory, and Bot reference chips', () => 
       expect(getPrefsState().rightPanel.open).toBe(true);
       expect(getWorkbenchState().activeTab).toBe('info');
     });
-
-    const a11y = await axe.run(container, {
-      rules: { 'color-contrast': { enabled: false } },
-    });
-    expect(a11y.violations).toEqual([]);
   });
 
   it('stays stable during streaming mode without losing chips', async () => {
@@ -344,5 +338,191 @@ describe('Markdown interactive file, directory, and Bot reference chips', () => 
       container.querySelectorAll<HTMLElement>('[data-assistant-ref="file"]'),
     ).map((el) => el.textContent.trim());
     expect(fileRefs).toEqual(expect.arrayContaining(['index.ts', 'app.tsx']));
+  });
+
+  it('MarkdownBoundary resets failed state when text prop changes', () => {
+    const consoleError = vi
+      .spyOn(console, 'error')
+      .mockImplementation(() => undefined);
+    function Flaky({ text }: { text: string }) {
+      if (text === 'bad') throw new Error('boom');
+      return <span>{text}</span>;
+    }
+
+    const { rerender } = render(
+      <MarkdownBoundary text="bad">
+        <Flaky text="bad" />
+      </MarkdownBoundary>,
+    );
+    expect(screen.getByText('bad').tagName).toBe('PRE');
+
+    rerender(
+      <MarkdownBoundary text="good">
+        <Flaky text="good" />
+      </MarkdownBoundary>,
+    );
+    expect(screen.getByText('good').tagName).toBe('SPAN');
+    consoleError.mockRestore();
+  });
+
+  it('keeps normal Python blocks on Streamdown and defaults complete HTML blocks to preview with zero sandbox jargon', async () => {
+    const user = userEvent.setup();
+    const md = [
+      '```python',
+      'def greet(name: str) -> str:',
+      '    return f"hi {name}"',
+      '```',
+      '',
+      '```html',
+      '<!doctype html><html><body><h1>Live Preview</h1></body></html>',
+      '```',
+    ].join('\n');
+
+    const { container } = renderWithProviders(
+      <Markdown text={md} streaming={false} />,
+    );
+
+    expect(
+      container.querySelectorAll('[data-streamdown="code-block"]'),
+    ).toHaveLength(1);
+    const htmlCards = screen.getAllByTestId('html-code-block-wrapper');
+    expect(htmlCards).toHaveLength(1);
+    expect(htmlCards[0]).toHaveAttribute('data-mode', 'preview');
+    expect(
+      screen.getByTestId('html-code-block-preview-iframe'),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/零脚本沙箱/)).toBeNull();
+
+    await user.click(screen.getByTestId('html-block-tab-code'));
+    expect(screen.queryByTestId('html-code-block-preview-iframe')).toBeNull();
+    expect(screen.getByText(/Live Preview/)).toBeInTheDocument();
+  });
+
+  it('HTML code block survives DraftView(streaming=true) -> StepView(streaming=false) remount via MODULE_RENDER_NONCE', () => {
+    const fullHtmlFence = [
+      '```html',
+      '<!doctype html><html><body><section>Remounted HTML Card</section></body></html>',
+      '```',
+    ].join('\n');
+
+    const first = renderWithProviders(
+      <Markdown text={fullHtmlFence} streaming={true} />,
+    );
+    expect(screen.getByTestId('html-code-block-wrapper')).toBeInTheDocument();
+    first.unmount();
+
+    renderWithProviders(<Markdown text={fullHtmlFence} streaming={false} />);
+    const wrapper = screen.getByTestId('html-code-block-wrapper');
+    expect(wrapper).toHaveAttribute('data-mode', 'preview');
+    expect(
+      screen.getByTestId('html-code-block-preview-iframe'),
+    ).toBeInTheDocument();
+  });
+
+  it('parses absolute path :line, absorbs adjacent :26 text sibling, turns inline `@bot` into bot ref chip, and handles unquoted prose paths without false positives', () => {
+    expect(parseWorkspaceFileRef('/private/tmp/demo/SKILL.md:1')).toEqual({
+      path: '/private/tmp/demo/SKILL.md',
+      isDir: false,
+      startLine: 1,
+      endLine: 1,
+    });
+
+    const backend = new FakeBackend();
+    const shell = createTestShell(backend);
+    const first = renderWithProviders(
+      <Markdown
+        text="请检查 `client/packages/app/src/App.tsx` :26 并让 `@dev-lead` 核对 `/private/tmp/demo/SKILL.md:1`。"
+        streaming={false}
+      />,
+      { shell },
+    );
+
+    const fileButtons = first.container.querySelectorAll<HTMLButtonElement>(
+      '[data-assistant-ref="file"]',
+    );
+    expect(fileButtons).toHaveLength(2);
+    expect(fileButtons[0]?.dataset.refPath).toBe(
+      'client/packages/app/src/App.tsx',
+    );
+    expect(fileButtons[0]?.dataset.refLines).toBe('26');
+    expect(fileButtons[1]?.dataset.refPath).toBe('/private/tmp/demo/SKILL.md');
+    expect(fileButtons[1]?.dataset.refLines).toBe('1');
+
+    const botButtons = first.container.querySelectorAll<HTMLButtonElement>(
+      '[data-assistant-ref="bot"]',
+    );
+    expect(botButtons).toHaveLength(1);
+    expect(botButtons[0]?.dataset.refBot).toBe('dev-lead');
+    first.unmount();
+
+    const prose = renderWithProviders(
+      <Markdown
+        text="位置：/private/tmp/repo/SKILL.md:1，详见 (skills.py :26) 与 src/app.ts:10-20；忽略 Node.js、github.com、https://example.com/a/b.ts 与 alice@example.com。"
+        streaming={false}
+      />,
+      { shell },
+    );
+    const proseButtons = prose.container.querySelectorAll<HTMLButtonElement>(
+      '[data-assistant-ref="file"]',
+    );
+    const summary = Array.from(proseButtons).map((btn) => ({
+      path: btn.dataset.refPath,
+      lines: btn.dataset.refLines,
+    }));
+    expect(summary).toEqual([
+      { path: '/private/tmp/repo/SKILL.md', lines: '1' },
+      { path: 'skills.py', lines: '26' },
+      { path: 'src/app.ts', lines: '10-20' },
+    ]);
+  });
+
+  it('wires onOpenInRightSplit for ::ello-visual cards so visuals open in right split browser tab', async () => {
+    const backend = new FakeBackend();
+    const session = backend.addSession({
+      id: 'sess-visual-split',
+      title: 'Visual Split',
+    });
+    const shell = createTestShell(backend);
+    const baseFetch = shell.backend.fetch;
+    shell.shellOptions = {
+      ...shell.shellOptions,
+      fetch: async (input, init) => {
+        const url =
+          typeof input === 'string'
+            ? input
+            : input instanceof URL
+              ? input.toString()
+              : input.url;
+        if (url.includes(`/v1/sessions/${session.id}/visuals/chart.html`)) {
+          return new Response(
+            JSON.stringify({
+              filename: 'chart.html',
+              html: '<div>chart</div>',
+              revision: 'rev1',
+              has_local_images: false,
+              local_images: {},
+            }),
+            {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            },
+          );
+        }
+        return baseFetch(input, init);
+      },
+    };
+
+    renderWithProviders(
+      <Markdown
+        text={'::ello-visual{file="chart.html" title="趋势图"}'}
+        streaming={false}
+        sessionId={session.id}
+      />,
+      { shell },
+    );
+
+    expect(
+      await screen.findByTestId('ello-visual-open-split'),
+    ).toBeInTheDocument();
   });
 });

@@ -2,7 +2,8 @@ import type { HarnessId, UsageWindow } from '@/lib/api';
 
 export type UsageRange = UsageWindow;
 export type UsageViewTab = 'cost' | 'tokens' | 'limits';
-export type UsageBreakdownMode = 'model' | 'day';
+export type UsageBreakdownMode = 'bot' | 'model' | 'day';
+export type UsageBreakdownDimension = 'bot' | 'provider';
 
 export interface UsageProviderSummary {
   harness: HarnessId;
@@ -74,11 +75,8 @@ export interface UsageReport {
   totalSessions: number;
   netSpendUsd: number;
   cacheSavingsUsd: number;
-  costByType: {
-    inputUsd: number;
-    cacheReadUsd: number;
-    outputUsd: number;
-  };
+  /** 明细排行的真实维度：`by_bot` 非空时为 `'bot'`，退化到 `by_harness` 时为 `'provider'`。 */
+  breakdownDimension: UsageBreakdownDimension;
   tokens: {
     input: number;
     output: number;
@@ -90,5 +88,7 @@ export interface UsageReport {
   daily: UsageDailyPoint[];
   activity: UsageActivityCalendar;
   models: UsageModelBreakdown[];
+  /** 可选按模型明细（仅当后端 `/v1/usage` 返回 `by_model` 时填充）。 */
+  byModel?: UsageModelBreakdown[];
   limits: UsageLimitWindow[];
 }

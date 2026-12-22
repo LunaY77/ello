@@ -1,0 +1,362 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"strings"
+	"time"
+
+	hertzapp "github.com/cloudwego/hertz/pkg/app"
+	"github.com/cloudwego/hertz/pkg/app/server"
+	"github.com/cloudwego/hertz/pkg/network/standard"
+
+	"github.com/LunaY77/ello/server/biz/dal"
+	"github.com/LunaY77/ello/server/biz/dal/model"
+	authhandler "github.com/LunaY77/ello/server/biz/handler/auth"
+	bothandler "github.com/LunaY77/ello/server/biz/handler/bot"
+	harnesshandler "github.com/LunaY77/ello/server/biz/handler/harness"
+	hbhandler "github.com/LunaY77/ello/server/biz/handler/hostbridge"
+	"github.com/LunaY77/ello/server/biz/handler/realtime"
+	workspacehandler "github.com/LunaY77/ello/server/biz/handler/workspace"
+	wsrthandler "github.com/LunaY77/ello/server/biz/handler/workspacert"
+	"github.com/LunaY77/ello/server/biz/middleware"
+	"github.com/LunaY77/ello/server/biz/pack"
+	authrouter "github.com/LunaY77/ello/server/biz/router/auth"
+	botrouter "github.com/LunaY77/ello/server/biz/router/bot"
+	harnessrouter "github.com/LunaY77/ello/server/biz/router/harness"
+	sessionrouter "github.com/LunaY77/ello/server/biz/router/session"
+	workspacerouter "github.com/LunaY77/ello/server/biz/router/workspace"
+	wsrtrouter "github.com/LunaY77/ello/server/biz/router/workspacert"
+	authsvc "github.com/LunaY77/ello/server/biz/service/auth"
+	"github.com/LunaY77/ello/server/pkg/constants"
+	"github.com/LunaY77/ello/server/pkg/errno"
+	"github.com/LunaY77/ello/server/pkg/netguard"
+)
+
+const (
+	wsCloseForbidden     = 4403
+	defaultReadyWaitTime = 5 * time.Second
+)
+
+type healthzResponse struct {
+	OK      bool   `json:"ok"`
+	Version string `json:"version"`
+}
+
+func buildPublicServer(
+	opts Options,
+	version string,
+	ln net.Listener,
+	redactor *SecretRedactorAdapter,
+	deviceSvc *authsvc.DeviceAuthService,
+	settingsSvc *authsvc.SettingsService,
+	eventsSvc *authsvc.EventsService,
+	bootstrapSvc *authsvc.BootstrapService,
+	domains *domainBundle,
+	hub *realtime.Hub,
+	wsTracker *wsShutdownTracker,
+	drain *DrainState,
+	idemStore middleware.IdempotencyStore,
+	errWriter io.Writer,
+) *server.Hertz {
+	if domains != nil && ln != nil {
+		domains.setPublicURL("http://" + ln.Addr().String())
+	}
+
+	peerClassifier := NewNetGuardPeerClassifier(PeerClassifierConfig{
+		Policy: netguard.SourcePolicy{
+			AllowPublic:  opts.AllowPublic,
+			RefusePublic: opts.RefusePublic,
+		},
+		TailscaleClient:       opts.TailscaleClient,
+		RequireTailscaleWhoIs: opts.RequireTailscaleWhoIs,
+	})
+
+	maxBody := opts.Config.Server.MaxBodyBytes
+	if maxBody <= 0 {
+		maxBody = middleware.DefaultMaxBodyBytes
+	}
+
+	otelOpt, otelMw := middleware.NewOTelTracing()
+	h := server.New(
+		server.WithListener(ln),
+		server.WithTransport(standard.NewTransporter),
+		server.WithCustomBinder(pack.NewStrictBinder()),
+		server.WithHandleMethodNotAllowed(true),
+		server.WithStreamBody(true),
+		server.WithExitWaitTime(2*time.Second),
+		otelOpt,
+	)
+	h.Use(
+		middleware.RecoveryWithHook(func(_ context.Context, _ *hertzapp.RequestContext, r any, stack []byte) {
+			msg := redactor.RedactText(fmt.Sprintf("http panic recovered: %v\n%s\n", r, string(stack)))
+			_, _ = io.WriteString(errWriter, msg)
+		}),
+		middleware.RequestID(),
+		otelMw,
+		middleware.NetworkBoundary(peerClassifier),
+		loopbackCORSMiddleware(),
+		middleware.BodyLimit(middleware.BodyLimitConfig{
+			DefaultMaxBytes: maxBody,
+			RouteOverrides: []middleware.RouteBodyLimit{
+				hbhandler.ArtifactBodyLimitOverride(),
+			},
+		}),
+	)
+
+	mountPublicDomainRouters(h, deviceSvc, settingsSvc, eventsSvc, bootstrapSvc, domains, hub, drain, idemStore, redactor)
+
+	h.GET("/healthz", func(_ context.Context, c *hertzapp.RequestContext) {
+		pack.OK(c, healthzResponse{OK: true, Version: version})
+	})
+	h.POST(
+		"/v1/events/cancel",
+		middleware.Auth(deviceSvc),
+		middleware.RequireRole(middleware.RoleLocalAdmin, middleware.RoleUIClient),
+		hub.CancelHandler(),
+	)
+	h.GET("/v1/ws", wrapTrackedWSHandler(hub, wsTracker, makeWSAuthenticator(deviceSvc, "events", false)))
+	registerJSONRouteErrorHandlers(h)
+	return h
+}
+
+func mountPublicDomainRouters(
+	h *server.Hertz,
+	deviceSvc *authsvc.DeviceAuthService,
+	settingsSvc *authsvc.SettingsService,
+	eventsSvc *authsvc.EventsService,
+	bootstrapSvc *authsvc.BootstrapService,
+	domains *domainBundle,
+	hub *realtime.Hub,
+	drain *DrainState,
+	idemStore middleware.IdempotencyStore,
+	redactor *SecretRedactorAdapter,
+) {
+	// Mount all 10 public control-plane domains via explicit constructor injection;
+	// NEVER mount /internal/v1/* on the public listener.
+	authHandler := authhandler.NewHandler(deviceSvc, settingsSvc, eventsSvc, bootstrapSvc, hub)
+	authrouter.RegisterProtected(h, authHandler, authrouter.MiddlewareConfig{
+		Verifier:    deviceSvc,
+		DrainCheck:  drain,
+		Idempotency: idemStore,
+	})
+	cpMW := controlPlaneMiddleware(deviceSvc, drain, idemStore)
+	wsHandler := workspacehandler.NewHandler(domains.dirBrowser, domains.workspaceSvc, domains.prSvc)
+	workspacerouter.RegisterWithMiddleware(h, wsHandler, nil, cpMW...)
+	wsrtHandler := wsrthandler.NewHandler(
+		domains.codeComments, domains.fileSvc, domains.searchSvc, domains.terminalSvc, domains.portScanner, domains.workbenchSvc,
+	)
+	wsrtrouter.RegisterWithMiddleware(h, wsrtHandler, nil, cpMW...)
+	hHandler := harnesshandler.NewHandler(
+		domains.harnessRegistry,
+		harnesshandler.WithSkillService(domains.skillSvc),
+		harnesshandler.WithObservabilityService(domains.observabilitySvc),
+	)
+	harnessrouter.RegisterWithMiddleware(h, hHandler, nil, cpMW...)
+	botHandler := bothandler.NewHandler(domains.botSvc, domains.folderSvc, domains.memorySvc, domains.workItemSvc, domains.inboxSvc, domains.askWaiters)
+	botrouter.RegisterWithMiddleware(h, botHandler, nil, cpMW...)
+	sessionrouter.RegisterProtected(h, domains.sessionHandler, sessionrouter.MiddlewareConfig{
+		Verifier:    deviceSvc,
+		DrainCheck:  drain,
+		Idempotency: idemStore,
+	})
+	domains.ptyWSGateway = realtime.NewPTYWSGateway(realtime.PTYWSGatewayConfig{
+		Hub: hub,
+		LookupSession: func(terminalID string) (realtime.PTYSessionHandle, error) {
+			return domains.terminalSvc.GetManagedTerminal(terminalID)
+		},
+		Authenticator: makePTYWSAuthenticator(deviceSvc),
+	})
+	h.GET("/v1/terminals/:tid/ws", domains.ptyWSGateway.HertzHandler())
+	mountExtendedPublicRouters(h, deviceSvc, domains, drain, idemStore, redactor)
+}
+
+func controlPlaneMiddleware(
+	verifier middleware.TokenVerifier,
+	drain middleware.DrainChecker,
+	idemStore middleware.IdempotencyStore,
+) []hertzapp.HandlerFunc {
+	if verifier == nil {
+		if idemStore != nil {
+			return []hertzapp.HandlerFunc{middleware.Idempotency(idemStore)}
+		}
+		return nil
+	}
+	var opts []middleware.AuthOption
+	if drain != nil {
+		opts = append(opts, middleware.WithDrainChecker(drain))
+	}
+	chain := []hertzapp.HandlerFunc{
+		middleware.Auth(verifier, opts...),
+		middleware.RequireRole(middleware.RoleLocalAdmin, middleware.RoleUIClient),
+	}
+	if idemStore != nil {
+		chain = append(chain, middleware.Idempotency(idemStore))
+	}
+	return chain
+}
+
+func makeHubPublisher(
+	hub *realtime.Hub,
+	revNotifier *multiRevocationNotifier,
+	redactor *SecretRedactorAdapter,
+) func(*model.ChangeEvent) {
+	return func(row *model.ChangeEvent) {
+		if row == nil {
+			return
+		}
+		if row.Entity == "device" && row.Action == dal.ChangeActionDeleted && row.EntityID != "" {
+			if revNotifier != nil {
+				revNotifier.KickDevice(row.EntityID, constants.WSCloseDeviceRevoked, "Device revoked")
+			} else {
+				hub.KickDevice(row.EntityID, constants.WSCloseDeviceRevoked, "Device revoked")
+			}
+		}
+		payload := decodePatchPayload(row.PatchJSON)
+		payload["db_seq"] = row.Seq
+		scrubbed := redactor.RedactMap(payload)
+		scope := decodeScopeStringMap(row.ScopeJSON)
+		eventName := resolveGlobalSSEEventName(row.Entity, row.Action)
+		hub.Bus().PublishNamed(eventName, row.Entity, row.EntityID, row.Action, row.Revision, scrubbed, scope, row.Seq)
+	}
+}
+
+func decodeScopeStringMap(raw string) map[string]string {
+	out := make(map[string]string)
+	if strings.TrimSpace(raw) == "" || raw == "{}" {
+		return out
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &fields); err != nil {
+		return out
+	}
+	for k, v := range fields {
+		var s string
+		if err := json.Unmarshal(v, &s); err == nil {
+			out[k] = s
+		}
+	}
+	return out
+}
+
+func decodePatchPayload(raw *string) map[string]any {
+	out := make(map[string]any)
+	if raw == nil || strings.TrimSpace(*raw) == "" {
+		return out
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(*raw), &fields); err != nil {
+		return out
+	}
+	for k, v := range fields {
+		if string(v) == "null" {
+			continue
+		}
+		var s string
+		if err := json.Unmarshal(v, &s); err == nil {
+			out[k] = s
+			continue
+		}
+		out[k] = string(v)
+	}
+	return out
+}
+
+func resolveGlobalSSEEventName(entity, action string) string {
+	switch entity {
+	case "device":
+		switch action {
+		case dal.ChangeActionCreated:
+			return "device.created"
+		case dal.ChangeActionDeleted:
+			return "device.revoked"
+		default:
+			return "device.updated"
+		}
+	case "swarm_task":
+		return "swarm.task_updated"
+	case "swarm_dispatch":
+		return "swarm.dispatch_updated"
+	case "bot_message":
+		if action == dal.ChangeActionCreated {
+			return "bot.message_created"
+		}
+		return "bot.message_consumed"
+	default:
+		return "entity.changed"
+	}
+}
+
+func makeWSAuthenticator(deviceSvc *authsvc.DeviceAuthService, channel string, requireHostBridge bool) realtime.WSAuthenticator {
+	return func(r *http.Request) (string, int, string) {
+		principal, err := authenticateWSRequest(r, deviceSvc, channel)
+		if err != nil {
+			if errors.Is(err, errno.Forbidden) {
+				return "", wsCloseForbidden, "Forbidden"
+			}
+			return "", constants.WSCloseDeviceRevoked, "Unauthorized"
+		}
+		if principal == nil {
+			return "", constants.WSCloseDeviceRevoked, "Unauthorized"
+		}
+		if requireHostBridge && !principal.CanConnectHostBridge() {
+			return "", wsCloseForbidden, "Forbidden"
+		}
+		if !requireHostBridge && !principal.CanManageControlPlane() {
+			return "", wsCloseForbidden, "Forbidden"
+		}
+		return principal.DeviceID, constants.WSCloseNormal, ""
+	}
+}
+
+func makePTYWSAuthenticator(deviceSvc *authsvc.DeviceAuthService) realtime.PTYWSAuthenticator {
+	return func(r *http.Request) realtime.PTYWSAuthResult {
+		principal, err := authenticateWSRequest(r, deviceSvc, "terminal")
+		if err != nil {
+			if errors.Is(err, errno.Forbidden) {
+				return realtime.PTYWSAuthResult{CloseCode: wsCloseForbidden, Reason: "Forbidden"}
+			}
+			return realtime.PTYWSAuthResult{CloseCode: constants.WSCloseDeviceRevoked, Reason: "Unauthorized"}
+		}
+		if principal == nil {
+			return realtime.PTYWSAuthResult{CloseCode: constants.WSCloseDeviceRevoked, Reason: "Unauthorized"}
+		}
+		if !principal.CanManageControlPlane() {
+			return realtime.PTYWSAuthResult{CloseCode: wsCloseForbidden, Reason: "Forbidden"}
+		}
+		return realtime.PTYWSAuthResult{
+			DeviceID:  principal.DeviceID,
+			Role:      string(principal.Role),
+			CloseCode: constants.WSCloseNormal,
+		}
+	}
+}
+
+func authenticateWSRequest(r *http.Request, deviceSvc *authsvc.DeviceAuthService, channel string) (*middleware.Principal, error) {
+	if rawAuth := strings.TrimSpace(r.Header.Get("Authorization")); rawAuth != "" {
+		parts := strings.SplitN(rawAuth, " ", 2)
+		if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") || strings.TrimSpace(parts[1]) == "" {
+			return nil, errors.New("invalid authorization header")
+		}
+		return deviceSvc.VerifyBearerToken(r.Context(), strings.TrimSpace(parts[1]), extractHTTPPeerIP(r.RemoteAddr))
+	}
+	if ticket := strings.TrimSpace(r.URL.Query().Get("ticket")); ticket != "" {
+		return deviceSvc.VerifyStreamTicket(r.Context(), ticket, channel)
+	}
+	return nil, errors.New("missing credentials")
+}
+
+func extractHTTPPeerIP(remoteAddr string) string {
+	if host, _, err := net.SplitHostPort(strings.TrimSpace(remoteAddr)); err == nil && host != "" {
+		return host
+	}
+	if trimmed := strings.TrimSpace(remoteAddr); trimmed != "" {
+		return trimmed
+	}
+	return "127.0.0.1"
+}

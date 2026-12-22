@@ -10,7 +10,7 @@ export interface PtyLogEntry {
 
 export interface PtyExitInfo {
   code: number | null;
-  reason: 'exit' | 'disconnect';
+  reason: 'exit' | 'disconnect' | 'not_found';
 }
 
 export interface PtyTransportOptions {
@@ -252,8 +252,18 @@ export function createPtyTransport(options: PtyTransportOptions): PtyTransport {
         if (isDisposed()) return;
         fallbackToMock();
       });
-      ws.addEventListener('close', () => {
+      ws.addEventListener('close', (event) => {
         if (isDisposed()) return;
+        // 后端关闭码 4404 表示原附着 PTY 已结束或不存在：绝不回退为假 mock 或静默重连死循环。
+        if (event.code === 4404) {
+          socket = null;
+          setMode('error');
+          if (!exitReported) {
+            exitReported = true;
+            options.onExit?.({ code: 4404, reason: 'not_found' });
+          }
+          return;
+        }
         if (mode === 'ws') {
           socket = null;
           setMode('error');

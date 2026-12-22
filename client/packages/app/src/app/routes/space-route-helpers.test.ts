@@ -4,6 +4,7 @@ import {
   resolveCodeWorktreeId,
   resolveCompanionChatDraftKey,
   resolveSessionRouteOwnership,
+  resolveTabContextSessionId,
   resolveWorkspaceContextSessionId,
 } from './space-route-helpers';
 
@@ -301,5 +302,246 @@ describe('space-route-helpers', () => {
         homeSessionId: 'sess_home_unbound',
       }),
     ).toBe('sess_home_unbound');
+  });
+
+  it('returns null contextSessionId when active or companion pane is a draft sub-session so draft comments never leak into Home', () => {
+    const homeTab = {
+      id: 'home:bot_dev',
+      kind: 'home' as const,
+      pinned: true,
+      title: 'Home',
+      botId: 'bot_dev',
+    };
+    const draftTab = {
+      id: 'draft:bot_dev:1',
+      kind: 'draft' as const,
+      title: '新子会话',
+      botId: 'bot_dev',
+    };
+    const fileTab = {
+      id: 'file:README.md',
+      kind: 'file' as const,
+      title: 'README.md',
+      filePath: 'README.md',
+      worktreeId: 'wt_repo_1',
+    };
+
+    // 1) Primary focused on draft tab -> strictly null (must NOT fall back to homeSessionId)
+    const primaryDraftLayout: BotSpaceLayout = {
+      primary: { tabs: [homeTab, draftTab], activeTabId: draftTab.id },
+      secondary: { tabs: [fileTab], activeTabId: fileTab.id },
+      splitRatio: 0.5,
+      focusedPane: 'primary',
+    };
+    expect(
+      resolveWorkspaceContextSessionId({
+        layout: primaryDraftLayout,
+        primaryActiveTab: draftTab,
+        secondaryActiveTab: fileTab,
+        lastActiveSessionId: 'sess_home_dev',
+        homeSessionId: 'sess_home_dev',
+      }),
+    ).toBeNull();
+
+    // 2) Secondary focused on split CodeBrowserPanel while primary is draft -> strictly null
+    const secondaryFileLayout: BotSpaceLayout = {
+      ...primaryDraftLayout,
+      focusedPane: 'secondary',
+    };
+    expect(
+      resolveWorkspaceContextSessionId({
+        layout: secondaryFileLayout,
+        primaryActiveTab: draftTab,
+        secondaryActiveTab: fileTab,
+        lastActiveSessionId: 'sess_home_dev',
+        homeSessionId: 'sess_home_dev',
+      }),
+    ).toBeNull();
+
+    // 3) Single-pane file tab opened from draft via returnTabId -> null context & draft key preserved
+    const singlePaneFileTab = { ...fileTab, returnTabId: draftTab.id };
+    const singlePaneLayout: BotSpaceLayout = {
+      primary: {
+        tabs: [homeTab, draftTab, singlePaneFileTab],
+        activeTabId: singlePaneFileTab.id,
+      },
+      secondary: null,
+      splitRatio: 0.5,
+      focusedPane: 'primary',
+    };
+    expect(
+      resolveWorkspaceContextSessionId({
+        layout: singlePaneLayout,
+        primaryActiveTab: singlePaneFileTab,
+        secondaryActiveTab: null,
+        lastActiveSessionId: null,
+        homeSessionId: 'sess_home_dev',
+      }),
+    ).toBeNull();
+    expect(
+      resolveCompanionChatDraftKey({
+        pane: 'primary',
+        primaryActiveTab: singlePaneFileTab,
+        secondaryActiveTab: null,
+        allTabs: singlePaneLayout.primary.tabs,
+        botId: 'bot_dev',
+        homeSessionId: 'sess_home_dev',
+        contextSessionId: null,
+      }),
+    ).toBe('draft:draft:bot_dev:1');
+  });
+
+  it('always binds split file viewer code annotations to the active primary chat context instead of stale tab.sessionId', () => {
+    const homeTab = {
+      id: 'home:bot_dev',
+      kind: 'home' as const,
+      pinned: true,
+      title: 'Home',
+      botId: 'bot_dev',
+    };
+    const sideSessionTab = {
+      id: 'session:sess_side_1',
+      kind: 'session' as const,
+      title: 'Materialized side chat',
+      botId: 'bot_dev',
+      sessionId: 'sess_side_1',
+    };
+    const draftTab = {
+      id: 'draft:bot_dev:2',
+      kind: 'draft' as const,
+      title: 'New draft chat',
+      botId: 'bot_dev',
+    };
+    // File tab originally opened from Home retains stale tab.sessionId = 'sess_home_dev'.
+    const fileOpenedFromHome = {
+      id: 'file:src/main.ts',
+      kind: 'file' as const,
+      title: 'main.ts',
+      filePath: 'src/main.ts',
+      sessionId: 'sess_home_dev',
+      worktreeId: 'wt_repo_1',
+    };
+
+    // 1) User switches primary pane to materialized side chat -> both primary-focused and
+    //    secondary-focused (clicking inside code viewer) resolve to sess_side_1, never Home.
+    for (const focusedPane of ['primary', 'secondary'] as const) {
+      const splitSideLayout: BotSpaceLayout = {
+        primary: {
+          tabs: [homeTab, sideSessionTab],
+          activeTabId: sideSessionTab.id,
+        },
+        secondary: {
+          tabs: [fileOpenedFromHome],
+          activeTabId: fileOpenedFromHome.id,
+        },
+        splitRatio: 0.5,
+        focusedPane,
+      };
+      const ctxSid = resolveWorkspaceContextSessionId({
+        layout: splitSideLayout,
+        primaryActiveTab: sideSessionTab,
+        secondaryActiveTab: fileOpenedFromHome,
+        lastActiveSessionId: 'sess_side_1',
+        homeSessionId: 'sess_home_dev',
+      });
+      expect(ctxSid).toBe('sess_side_1');
+
+      const companionKey = resolveCompanionChatDraftKey({
+        pane: 'secondary',
+        primaryActiveTab: sideSessionTab,
+        secondaryActiveTab: fileOpenedFromHome,
+        allTabs: [homeTab, sideSessionTab, fileOpenedFromHome],
+        botId: 'bot_dev',
+        homeSessionId: 'sess_home_dev',
+        contextSessionId: ctxSid,
+      });
+      expect(
+        resolveTabContextSessionId({
+          tab: fileOpenedFromHome,
+          contextSessionId: ctxSid,
+          companionDraftKey: companionKey,
+        }),
+      ).toBe('sess_side_1');
+    }
+
+    // 2) User opens an unmaterialized draft tab in primary pane -> strictly null even with stale tab.sessionId.
+    const splitDraftLayout: BotSpaceLayout = {
+      primary: {
+        tabs: [homeTab, draftTab],
+        activeTabId: draftTab.id,
+      },
+      secondary: {
+        tabs: [fileOpenedFromHome],
+        activeTabId: fileOpenedFromHome.id,
+      },
+      splitRatio: 0.5,
+      focusedPane: 'secondary',
+    };
+    const draftCtxSid = resolveWorkspaceContextSessionId({
+      layout: splitDraftLayout,
+      primaryActiveTab: draftTab,
+      secondaryActiveTab: fileOpenedFromHome,
+      lastActiveSessionId: 'sess_side_1',
+      homeSessionId: 'sess_home_dev',
+    });
+    expect(draftCtxSid).toBeNull();
+    const draftCompanionKey = resolveCompanionChatDraftKey({
+      pane: 'secondary',
+      primaryActiveTab: draftTab,
+      secondaryActiveTab: fileOpenedFromHome,
+      allTabs: [homeTab, draftTab, fileOpenedFromHome],
+      botId: 'bot_dev',
+      homeSessionId: 'sess_home_dev',
+      contextSessionId: draftCtxSid,
+    });
+    expect(draftCompanionKey).toBe('draft:draft:bot_dev:2');
+    expect(
+      resolveTabContextSessionId({
+        tab: fileOpenedFromHome,
+        contextSessionId: draftCtxSid,
+        companionDraftKey: draftCompanionKey,
+      }),
+    ).toBeNull();
+
+    // 3) User switches primary pane back to Home -> follows back to sess_home_dev even if file had side sessionId.
+    const fileOpenedFromSide = {
+      ...fileOpenedFromHome,
+      sessionId: 'sess_side_1',
+    };
+    const splitHomeLayout: BotSpaceLayout = {
+      primary: {
+        tabs: [homeTab, sideSessionTab],
+        activeTabId: homeTab.id,
+      },
+      secondary: {
+        tabs: [fileOpenedFromSide],
+        activeTabId: fileOpenedFromSide.id,
+      },
+      splitRatio: 0.5,
+      focusedPane: 'secondary',
+    };
+    const homeCtxSid = resolveWorkspaceContextSessionId({
+      layout: splitHomeLayout,
+      primaryActiveTab: homeTab,
+      secondaryActiveTab: fileOpenedFromSide,
+      lastActiveSessionId: 'sess_side_1',
+      homeSessionId: 'sess_home_dev',
+    });
+    expect(homeCtxSid).toBe('sess_home_dev');
+    expect(
+      resolveTabContextSessionId({
+        tab: fileOpenedFromSide,
+        contextSessionId: homeCtxSid,
+        companionDraftKey: resolveCompanionChatDraftKey({
+          pane: 'secondary',
+          primaryActiveTab: homeTab,
+          secondaryActiveTab: fileOpenedFromSide,
+          allTabs: [homeTab, sideSessionTab, fileOpenedFromSide],
+          botId: 'bot_dev',
+          homeSessionId: 'sess_home_dev',
+          contextSessionId: homeCtxSid,
+        }),
+      }),
+    ).toBe('sess_home_dev');
   });
 });

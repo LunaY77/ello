@@ -26,7 +26,6 @@ import {
   type NotificationPrefs,
   type SavedConnection,
   type SendKeyMode,
-  type Theme,
   patchPrefsState,
 } from '@/store/prefs';
 import { FakeBackend } from '@/testing/fake-backend';
@@ -51,7 +50,6 @@ interface SettingsStoryProps {
   dialog?: Dialog;
   settingsTab?: SettingsTab;
   sendKeyMode?: SendKeyMode;
-  theme?: Theme;
   notifications?: NotificationPrefs;
   notificationPermission?: NotificationPermission | 'pending';
   /** 需要 `useConnection().boot.kind === 'ready'` 时传入。 */
@@ -77,7 +75,7 @@ export function SettingsStoryBoundary({
   const [liveShell] = useState(() => {
     if (savedConnection === undefined) return null;
     const shell = createTestShell(new FakeBackend());
-    if (savedConnection?.source === 'manual') {
+    if (savedConnection && savedConnection.source !== 'local') {
       shell.credentials.tokens.set(
         savedConnection.baseUrl,
         shell.backend.token,

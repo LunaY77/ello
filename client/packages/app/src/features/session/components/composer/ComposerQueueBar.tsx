@@ -1,4 +1,5 @@
 import {
+  ArrowUpToLine,
   BookMarked,
   Bot,
   CornerDownRight,
@@ -10,6 +11,7 @@ import {
   Send,
   Terminal,
   X,
+  Zap,
 } from 'lucide-react';
 
 import { isHumanComposerQueueItem } from './queue-filter';
@@ -38,30 +40,37 @@ function queueTokenClass(
 export interface ComposerQueueBarProps {
   items: readonly QueuedComposerItem[];
   bots?: readonly BotEntity[];
+  /** 引擎是否支持运行中热注入；为 `false` 时诚实切换为「打断并立即发送」并开放非队首项「置顶优先」。 */
+  supportsLiveSteer?: boolean;
   onPromoteHead: () => void;
+  onPromoteToFront?: (id: string) => void;
   onRecallItem: (id: string) => void;
   onRemoveItem: (id: string) => void;
 }
 
-/** 运行中追问排队条：展示无符号芯片预览、队首即时发射（⇧⌘↩）与末条撤回编辑（⌥↑）。 */
+/** 运行中追问排队条：按 `supportsLiveSteer` 诚实区分热注入队首 vs 打断并立即发送，支持非队首项置顶优先与末条撤回编辑（⌥↑）。 */
 export function ComposerQueueBar({
   items,
   bots = [],
+  supportsLiveSteer = true,
   onPromoteHead,
+  onPromoteToFront,
   onRecallItem,
   onRemoveItem,
 }: ComposerQueueBarProps) {
-  const { t } = useI18n();
+  const { t, pick } = useI18n();
   const visibleItems = items.filter((item) => isHumanComposerQueueItem(item));
   if (visibleItems.length === 0) return null;
 
   const lastItem = visibleItems[visibleItems.length - 1];
   const recallHint = t('composer.queueRecallHint');
   const recallLabel = recallHint.replace(/^⌥↑\s*/, '');
+  const moveToFrontLabel = pick({ zh: '置顶优先', en: 'Move to front' });
 
   return (
     <div
       data-testid="composer-queue-bar"
+      data-live-steer={supportsLiveSteer ? 'true' : 'false'}
       className="flex flex-col gap-1 border-b border-border/80 bg-muted/35 px-3 py-2"
     >
       <div className="flex items-center justify-between gap-2 text-2xs">
@@ -83,11 +92,32 @@ export function ComposerQueueBar({
           </button>
           <button
             type="button"
+            data-testid={
+              supportsLiveSteer
+                ? 'composer-queue-promote-now'
+                : 'composer-queue-interrupt-now'
+            }
             onClick={onPromoteHead}
-            className="ello-press inline-flex h-5 items-center gap-1 rounded-[5px] border border-border bg-card px-1.5 text-2xs font-medium text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+            className={cn(
+              'ello-press inline-flex h-5 items-center gap-1 rounded-[5px] border border-border bg-card px-1.5 text-2xs font-medium text-foreground transition-colors focus-visible:outline-2 focus-visible:outline-ring',
+              supportsLiveSteer
+                ? 'hover:bg-accent'
+                : 'hover:border-destructive/40 hover:text-destructive',
+            )}
           >
-            <Send aria-hidden className="size-2.5" />
-            <span>{t('composer.queuePromoteNow')}</span>
+            {supportsLiveSteer ? (
+              <Send aria-hidden className="size-2.5" />
+            ) : (
+              <Zap aria-hidden className="size-2.5" />
+            )}
+            <span>
+              {supportsLiveSteer
+                ? t('composer.queuePromoteNow')
+                : pick({
+                    zh: '打断并立即发送',
+                    en: 'Interrupt & send now',
+                  })}
+            </span>
             <span className="font-mono text-muted-foreground">⇧⌘↩</span>
           </button>
         </div>
@@ -98,27 +128,36 @@ export function ComposerQueueBar({
           <div
             key={item.id}
             data-testid="composer-queue-item"
-            className="ello-enter-chip flex items-center gap-2 rounded-md border border-border/70 bg-card px-2 py-1 text-xs"
+            className="ello-enter-chip group flex items-center gap-2 rounded-md border border-border/70 bg-card px-2 py-1 text-xs"
           >
-            <span
-              className={cn(
-                'inline-flex shrink-0 items-center gap-0.5 rounded-sm px-1 py-0.25 text-2xs font-medium',
-                item.deliveryMode === 'steer'
-                  ? 'bg-running/15 text-foreground'
-                  : 'bg-secondary text-muted-foreground',
-              )}
-            >
-              {item.deliveryMode === 'steer' ? (
-                <CornerDownRight aria-hidden className="size-2.5" />
-              ) : (
-                <ListEnd aria-hidden className="size-2.5" />
-              )}
-              <span>
-                {item.deliveryMode === 'steer'
-                  ? t('composer.steer')
-                  : t('composer.queue')}
+            {supportsLiveSteer ? (
+              <span
+                className={cn(
+                  'inline-flex shrink-0 items-center gap-0.5 rounded-sm px-1 py-0.25 text-2xs font-medium',
+                  item.deliveryMode === 'steer'
+                    ? 'bg-running/15 text-foreground'
+                    : 'bg-secondary text-muted-foreground',
+                )}
+              >
+                {item.deliveryMode === 'steer' ? (
+                  <CornerDownRight aria-hidden className="size-2.5" />
+                ) : (
+                  <ListEnd aria-hidden className="size-2.5" />
+                )}
+                <span>
+                  {item.deliveryMode === 'steer'
+                    ? t('composer.steer')
+                    : t('composer.queue')}
+                </span>
               </span>
-            </span>
+            ) : (
+              <span
+                data-testid="composer-queue-item-order"
+                className="inline-flex shrink-0 items-center rounded-sm bg-secondary px-1 py-0.25 font-mono text-2xs font-medium text-muted-foreground tabular-nums"
+              >
+                #{idx + 1}
+              </span>
+            )}
 
             <span className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden text-foreground">
               {item.segments.length > 0 ? (
@@ -204,6 +243,28 @@ export function ComposerQueueBar({
                 </span>
               )}
             </span>
+
+            {!supportsLiveSteer &&
+              visibleItems.length >= 2 &&
+              idx > 0 &&
+              onPromoteToFront && (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <button
+                      type="button"
+                      data-testid={`composer-queue-promote-front-${item.id}`}
+                      aria-label={moveToFrontLabel}
+                      onClick={() => {
+                        onPromoteToFront(item.id);
+                      }}
+                      className="ello-press inline-flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 hover:bg-accent hover:text-foreground focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-ring"
+                    >
+                      <ArrowUpToLine aria-hidden className="size-3" />
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent>{moveToFrontLabel}</TooltipContent>
+                </Tooltip>
+              )}
 
             <Tooltip>
               <TooltipTrigger asChild>

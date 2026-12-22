@@ -1,4 +1,8 @@
-import { type InfiniteData, useQueryClient } from '@tanstack/react-query';
+import {
+  type InfiniteData,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 import {
   AlertCircle,
   ArrowLeft,
@@ -6,6 +10,7 @@ import {
   ArrowUpRight,
   Check,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   CornerDownRight,
   ExternalLink,
@@ -17,6 +22,7 @@ import {
   Plus,
   ShieldAlert,
   Sparkles,
+  User,
   X,
 } from 'lucide-react';
 import {
@@ -25,29 +31,50 @@ import {
   useMemo,
   useRef,
   useState,
+  type ClipboardEvent,
+  type DragEvent,
   type KeyboardEvent,
   type MouseEvent,
 } from 'react';
 import { useNavigate } from 'react-router';
 import { toast } from 'sonner';
 
+import { ITEM_DETAIL_COPY } from './item-detail-copy';
 import {
-  botInitials,
   buildHonestRelayChain,
+  classifySystemEventTone,
+  extractCommentReplyQuote,
+  extractLinkedSwarmId,
   extractReadOnlyChecklist,
+  extractSwarmDispatches,
   findOpenAskComment,
+  groupActivityComments,
+  isLegalManualStatusTransition,
+  localizeSystemCommentBody,
   MVP_STATUS_MENU_ITEMS,
-  parseCommentAttachment,
+  revokePendingAttachmentPreview,
+  uploadAttachmentFiles,
+  type ActivityTimelineEntry,
+  type AskOptionItem,
+  type PendingAttachmentItem,
+  type SwarmDispatchEntry,
+  type SwarmEntryStatus,
+  type SystemEventTone,
 } from './item-detail-helpers';
+import { ItemDetailViewAskCard } from './ItemDetailViewAskCard';
+import {
+  CommentAttachmentsList,
+  PendingAttachmentStrip,
+} from './ItemDetailViewAttachments';
 import {
   computeChildrenProgress,
-  formatCompactAge,
   formatWorkItemNum,
   pureBotName,
   toBotItemStatusIcon,
 } from './items-helpers';
 
 import { BotAvatar } from '@/components/bot-avatar';
+import { CollapsibleRegion } from '@/components/motion';
 import { BotItemStatusIcon } from '@/components/status';
 import { RelativeTime } from '@/components/time';
 import { Button } from '@/components/ui/button';
@@ -78,6 +105,7 @@ import {
   type Bot,
   type InboxItem,
   type InboxResolveRequest,
+  type WorkItemComment,
   type WorkItemCommentListResponse,
   type WorkItemDetailView,
   type WorkItemLink,
@@ -97,12 +125,88 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return Boolean(target.closest('[contenteditable="true"]'));
 }
 
+const OPEN_OVERLAY_SELECTOR =
+  '[role="menu"], [role="listbox"], [role="dialog"], [role="alertdialog"]';
+
+function hasOpenInteractiveOverlay(target: EventTarget | null): boolean {
+  if (
+    target instanceof Element &&
+    Boolean(
+      target.closest(
+        `${OPEN_OVERLAY_SELECTOR}, [data-radix-popper-content-wrapper]`,
+      ),
+    )
+  ) {
+    return true;
+  }
+  if (document.querySelector(OPEN_OVERLAY_SELECTOR)) {
+    return true;
+  }
+  const poppers = document.querySelectorAll(
+    '[data-radix-popper-content-wrapper]',
+  );
+  for (const popper of poppers) {
+    if (!popper.querySelector('[data-slot="tooltip-content"]')) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function extractCommand(payload: Record<string, unknown>): string | undefined {
   if (typeof payload.command === 'string') return payload.command;
   if (typeof payload.command_or_args === 'string') {
     return payload.command_or_args;
   }
   return undefined;
+}
+
+function swarmStatusMeta(
+  status: SwarmEntryStatus,
+  pick: (labels: { zh: string; en: string }) => string,
+): { label: string; dotClass: string } {
+  switch (status) {
+    case 'running':
+      return {
+        label: pick({ zh: '运行中', en: 'Running' }),
+        dotClass: 'bg-running',
+      };
+    case 'needs_you':
+      return {
+        label: pick({ zh: '待确认', en: 'Needs you' }),
+        dotClass: 'bg-warning-dot',
+      };
+    case 'waiting':
+      return {
+        label: pick({ zh: '等待中', en: 'Waiting' }),
+        dotClass: 'bg-muted-foreground/70',
+      };
+    case 'submitted':
+      return {
+        label: pick({ zh: '已提交', en: 'Submitted' }),
+        dotClass: 'bg-primary',
+      };
+    case 'done':
+      return {
+        label: pick({ zh: '已完成', en: 'Done' }),
+        dotClass: 'bg-success',
+      };
+    case 'failed':
+      return {
+        label: pick({ zh: '失败', en: 'Failed' }),
+        dotClass: 'bg-destructive',
+      };
+    case 'cancelled':
+      return {
+        label: pick({ zh: '已取消', en: 'Cancelled' }),
+        dotClass: 'bg-muted-foreground/50',
+      };
+    case 'queued':
+      return {
+        label: pick({ zh: '排队中', en: 'Queued' }),
+        dotClass: 'bg-muted-foreground/60',
+      };
+  }
 }
 
 function LinkKindIcon({ kind }: { kind: WorkItemLink['link_kind'] }) {
@@ -158,18 +262,37 @@ function MicroProgressRing({ done, total }: { done: number; total: number }) {
   );
 }
 
-function MiniAvatar({ label, size = 18 }: { label: string; size?: 18 | 20 }) {
+function UserAvatar({ size = 20 }: { size?: 18 | 20 }) {
   return (
     <span
-      aria-hidden
+      aria-hidden="true"
+      data-testid="user-comment-avatar"
       className={cn(
-        'inline-flex shrink-0 items-center justify-center rounded-[5px] border border-border bg-secondary font-semibold tracking-tight text-foreground',
-        size === 18 ? 'size-[18px] text-[8.5px]' : 'size-5 text-[9px]',
+        'inline-flex shrink-0 items-center justify-center rounded-[5px] border border-border bg-secondary text-foreground',
+        size === 18 ? 'size-[18px]' : 'size-5',
       )}
     >
-      {label}
+      <User
+        aria-hidden="true"
+        className={size === 18 ? 'size-2.5' : 'size-3'}
+      />
     </span>
   );
+}
+
+function systemEventDotClass(tone: SystemEventTone): string {
+  switch (tone) {
+    case 'positive':
+      return 'bg-emerald-500/80';
+    case 'danger':
+      return 'bg-destructive/80';
+    case 'warning':
+      return 'bg-amber-500/80';
+    case 'accent':
+      return 'bg-primary/70';
+    default:
+      return 'bg-muted-foreground/50';
+  }
 }
 
 export interface ItemDetailViewProps {
@@ -220,6 +343,8 @@ export function ItemDetailView({
   onInboxResolved,
 }: ItemDetailViewProps) {
   const { t, pick } = useI18n();
+  const systemLang: 'zh' | 'en' =
+    pick({ zh: 'zh', en: 'en' }) === 'en' ? 'en' : 'zh';
   const shell = useShell();
   const queryClient = useQueryClient();
   const navigate = useNavigate();
@@ -240,8 +365,41 @@ export function ItemDetailView({
   const loadingComments =
     commentsQuery.isLoading || commentsQuery.isFetchingNextPage;
   const inboxItems = useWorkItemPendingInboxQueries(item.pending_inbox_ids);
+  const securityInboxItems = useMemo(
+    () => inboxItems.filter((entry) => entry.kind !== 'choice'),
+    [inboxItems],
+  );
+  const dependencies = useMemo(
+    () => detailQuery.data?.dependencies ?? [],
+    [detailQuery.data?.dependencies],
+  );
+
+  const linkedSwarmId = useMemo(
+    () => extractLinkedSwarmId(item, children),
+    [children, item],
+  );
+  const swarmTasksQuery = useQuery({
+    queryKey: linkedSwarmId
+      ? queryKeys.swarmTasks(linkedSwarmId)
+      : (['swarm', 'none', 'tasks'] as const),
+    queryFn: ({ signal }) =>
+      shell && linkedSwarmId
+        ? shell.api.listSwarmTasks(linkedSwarmId, signal)
+        : Promise.resolve({ items: [], has_more: false, next_cursor: null }),
+    enabled: Boolean(shell && linkedSwarmId),
+    staleTime: 10_000,
+    retry: false,
+  });
+
+  const swarmDispatches = useMemo<SwarmDispatchEntry[]>(
+    () => extractSwarmDispatches(item, children, swarmTasksQuery.data?.items),
+    [children, item, swarmTasksQuery.data?.items],
+  );
 
   const [updatingStatus, setUpdatingStatus] = useState(false);
+  const [forceDoneOpen, setForceDoneOpen] = useState(false);
+  const [forceDoneReason, setForceDoneReason] = useState('');
+  const [forceDoneGateMsg, setForceDoneGateMsg] = useState<string | null>(null);
   const [togglingChildId, setTogglingChildId] = useState<string | null>(null);
   const [newSubTitle, setNewSubTitle] = useState('');
   const [creatingSub, setCreatingSub] = useState(false);
@@ -257,24 +415,45 @@ export function ItemDetailView({
     Record<string, string>
   >({});
 
-  // Ask / Reply interaction state
+  // Ask / Reply / Attachment interaction state
   const [answeredAskIds, setAnsweredAskIds] = useState<Set<string>>(
     () => new Set(),
   );
   const [expandedAnsweredIds, setExpandedAnsweredIds] = useState<Set<string>>(
     () => new Set(),
   );
-  const [otherDraft, setOtherDraft] = useState('');
+  const [prefilledOption, setPrefilledOption] = useState<{
+    id: string;
+    prefix: string;
+  } | null>(null);
   const [replyDraft, setReplyDraft] = useState('');
   const [replyStripHidden, setReplyStripHidden] = useState(false);
   const [submittingReply, setSubmittingReply] = useState(false);
+  const [pendingAttachments, setPendingAttachments] = useState<
+    PendingAttachmentItem[]
+  >([]);
+  const [uploadingCount, setUploadingCount] = useState(0);
+  const uploadingAttachments = uploadingCount > 0;
+  const [expandedSupersededRunIds, setExpandedSupersededRunIds] = useState<
+    Set<string>
+  >(() => new Set());
+  const [expandedSystemRunIds, setExpandedSystemRunIds] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const pendingAttachmentsRef = useRef<PendingAttachmentItem[]>([]);
+  pendingAttachmentsRef.current = pendingAttachments;
+  const mountedRef = useRef(true);
+  const activeItemIdRef = useRef(item.id);
+  activeItemIdRef.current = item.id;
   const [highlightedCommentId, setHighlightedCommentId] = useState<
     string | null
   >(null);
 
   const rootRef = useRef<HTMLDivElement>(null);
+  const suppressEscapeOnceRef = useRef(false);
   const descRef = useRef<HTMLParagraphElement>(null);
   const replyInputRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const commentRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const highlightTimerRef = useRef<number | null>(null);
 
@@ -318,18 +497,33 @@ export function ItemDetailView({
     setDescExpanded(false);
     setReplyStripHidden(false);
     setConflictNotice(null);
+    setForceDoneOpen(false);
+    setForceDoneReason('');
+    setForceDoneGateMsg(null);
     setAnsweredAskIds(new Set());
     setExpandedAnsweredIds(new Set());
-    setOtherDraft('');
+    setExpandedSupersededRunIds(new Set());
+    setExpandedSystemRunIds(new Set());
+    setPrefilledOption(null);
+    for (const att of pendingAttachmentsRef.current) {
+      revokePendingAttachmentPreview(att.previewUrl);
+    }
+    setPendingAttachments([]);
+    setUploadingCount(0);
     if (mode === 'panel') {
       rootRef.current?.focus();
     }
   }, [initialItem.id, mode]);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       if (highlightTimerRef.current !== null) {
         window.clearTimeout(highlightTimerRef.current);
+      }
+      for (const att of pendingAttachmentsRef.current) {
+        revokePendingAttachmentPreview(att.previewUrl);
       }
     };
   }, []);
@@ -373,7 +567,10 @@ export function ItemDetailView({
   }, []);
 
   const handleStatusChange = useCallback(
-    async (nextStatus: WorkItemStatus) => {
+    async (
+      nextStatus: WorkItemStatus,
+      forceOpts?: { force: true; reason: string },
+    ) => {
       if (nextStatus === item.status || updatingStatus || !shell) return;
       setUpdatingStatus(true);
       setConflictNotice(null);
@@ -381,10 +578,26 @@ export function ItemDetailView({
         const updated = await shell.api.patchWorkItem(item.id, {
           status: nextStatus,
           expected_revision: item.revision,
+          ...(forceOpts
+            ? { force: true, force_reason: forceOpts.reason.trim() }
+            : {}),
         });
+        setForceDoneOpen(false);
+        setForceDoneReason('');
+        setForceDoneGateMsg(null);
         syncDetailCache(updated);
         onItemUpdated?.(updated);
       } catch (err) {
+        if (
+          nextStatus === 'done' &&
+          !forceOpts &&
+          err instanceof ApiError &&
+          err.code === 'WORK_ITEM_GATE_FAILED'
+        ) {
+          setForceDoneGateMsg(describeError(err).text);
+          setForceDoneOpen(true);
+          return;
+        }
         const isConflict =
           err instanceof ApiError &&
           (err.status === 409 || err.code === 'REVISION_CONFLICT');
@@ -492,29 +705,38 @@ export function ItemDetailView({
   ) => {
     if (resolvingInboxId || !shell) return;
     setResolvingInboxId(inboxItem.id);
+    const trimmedDenyNote =
+      decision === 'deny' && denyReason?.trim() ? denyReason.trim() : undefined;
+    const commonGuards = {
+      decided_via: 'app' as const,
+      expected_revision: inboxItem.revision,
+      expected_args_hash: inboxItem.args_hash ?? undefined,
+      note: trimmedDenyNote,
+    };
     const payload: InboxResolveRequest =
       inboxItem.kind === 'browser_write'
-        ? { kind: 'browser_write', decision, decided_via: 'app' }
+        ? { kind: 'browser_write', decision, ...commonGuards }
         : inboxItem.kind === 'computer_foreground'
-          ? { kind: 'computer_foreground', decision, decided_via: 'app' }
+          ? { kind: 'computer_foreground', decision, ...commonGuards }
           : {
               kind: 'cmd',
               decision,
               remember_scope: rememberScope,
-              decided_via: 'app',
+              ...commonGuards,
             };
     try {
       await shell.api.resolveInboxItem(inboxItem.id, payload);
-      if (decision === 'deny' && denyReason?.trim()) {
+      if (trimmedDenyNote) {
         await shell.api
           .createWorkItemComment(
             item.id,
             {
               body: pick({
-                zh: `拒绝原因：${denyReason.trim()}`,
-                en: `Denial reason: ${denyReason.trim()}`,
+                zh: `拒绝原因：${trimmedDenyNote}`,
+                en: `Denial reason: ${trimmedDenyNote}`,
               }),
               author_kind: 'user',
+              plain: true,
             },
             { idempotencyKey: createIdempotencyKey() },
           )
@@ -559,21 +781,157 @@ export function ItemDetailView({
   };
 
   const openAsk = useMemo(
-    () => findOpenAskComment(comments, answeredAskIds),
-    [answeredAskIds, comments],
+    () => findOpenAskComment(comments, answeredAskIds, item.active_ask),
+    [answeredAskIds, comments, item.active_ask],
   );
 
+  const handleFilesSelected = useCallback(
+    async (files: FileList | File[] | null) => {
+      if (!files || files.length === 0 || !shell) return;
+      const list = Array.from(files);
+      const targetItemId = item.id;
+      setUploadingCount((prev) => prev + list.length);
+      try {
+        const uploaded = await uploadAttachmentFiles(
+          shell.api,
+          targetItemId,
+          list,
+        );
+        // 异步上传完成前若已切换工作项或卸载组件，立即回收 blob: 预览 URL 并丢弃结果防串单
+        if (!mountedRef.current || activeItemIdRef.current !== targetItemId) {
+          for (const att of uploaded) {
+            revokePendingAttachmentPreview(att.previewUrl);
+          }
+          return;
+        }
+        setPendingAttachments((prev) => [...prev, ...uploaded]);
+      } catch (err) {
+        if (mountedRef.current && activeItemIdRef.current === targetItemId) {
+          toast.error(describeError(err).text);
+        }
+      } finally {
+        if (mountedRef.current && activeItemIdRef.current === targetItemId) {
+          setUploadingCount((prev) => Math.max(0, prev - list.length));
+        }
+      }
+    },
+    [item.id, shell],
+  );
+
+  const handleReplyPaste = useCallback(
+    (event: ClipboardEvent<HTMLTextAreaElement>) => {
+      const { files } = event.clipboardData;
+      if (files.length > 0) {
+        event.preventDefault();
+        void handleFilesSelected(files);
+      }
+    },
+    [handleFilesSelected],
+  );
+
+  const handleDockDrop = useCallback(
+    (event: DragEvent<HTMLDivElement>) => {
+      const { files } = event.dataTransfer;
+      if (files.length > 0) {
+        event.preventDefault();
+        void handleFilesSelected(files);
+      }
+    },
+    [handleFilesSelected],
+  );
+
+  const focusBottomReplyForAsk = useCallback(() => {
+    setReplyStripHidden(false);
+    requestAnimationFrame(() => {
+      replyInputRef.current?.focus();
+    });
+  }, []);
+
   const submitAnswerOrComment = useCallback(
-    async (text: string, replyToAskId?: string, _replyToQuestion?: string) => {
-      const trimmed = text.trim();
-      if (!trimmed || submittingReply || !shell) return;
+    async (params: {
+      text: string;
+      replyToAskId?: string;
+      selectedOptionId?: string;
+      selectedOptionLabel?: string;
+      plainOverride?: boolean;
+    }) => {
+      const trimmed = params.text.trim();
+      const attachmentUris = pendingAttachments.map((att) => att.uri);
+      if (
+        (!trimmed && !params.selectedOptionId && attachmentUris.length === 0) ||
+        submittingReply ||
+        uploadingAttachments ||
+        !shell
+      ) {
+        return;
+      }
+
+      let effectiveSelectedId = params.selectedOptionId;
+      let effectiveBody = trimmed;
+      if (
+        !effectiveSelectedId &&
+        params.replyToAskId &&
+        prefilledOption &&
+        trimmed.startsWith(prefilledOption.prefix.trim())
+      ) {
+        effectiveSelectedId = prefilledOption.id;
+        effectiveBody = trimmed.slice(prefilledOption.prefix.length).trim();
+      }
+
+      const isPlainWhileOpenAsk = Boolean(
+        params.plainOverride ?? (!params.replyToAskId && openAsk),
+      );
+
       setSubmittingReply(true);
       try {
-        const created = await shell.api.createWorkItemComment(
-          item.id,
-          { body: trimmed, author_kind: 'user' },
-          { idempotencyKey: createIdempotencyKey() },
-        );
+        const buildCommentPayload = (bodyText: string) => ({
+          body: bodyText,
+          author_kind: 'user' as const,
+          attachments: attachmentUris,
+          ...(params.replyToAskId
+            ? {
+                reply_to_ask_id: params.replyToAskId,
+                ...(effectiveSelectedId
+                  ? { selected_option_id: effectiveSelectedId }
+                  : {}),
+              }
+            : {}),
+          ...(isPlainWhileOpenAsk ? { plain: true } : {}),
+        });
+
+        let created;
+        try {
+          created = await shell.api.createWorkItemComment(
+            item.id,
+            buildCommentPayload(effectiveBody),
+            { idempotencyKey: createIdempotencyKey() },
+          );
+        } catch (firstErr) {
+          // Mock FakeBackend still requires non-empty body (error code A0005);
+          // real ello-server accepts body="" alongside selected_option_id or
+          // attachments directly.
+          const fallbackNonEmptyBody =
+            params.selectedOptionLabel ||
+            (attachmentUris.length > 0
+              ? pendingAttachments.map((att) => att.filename).join(', ') ||
+                'attachments'
+              : '');
+          if (
+            firstErr instanceof ApiError &&
+            firstErr.status === 422 &&
+            firstErr.code === 'A0005' &&
+            effectiveBody === '' &&
+            fallbackNonEmptyBody
+          ) {
+            created = await shell.api.createWorkItemComment(
+              item.id,
+              buildCommentPayload(fallbackNonEmptyBody),
+              { idempotencyKey: createIdempotencyKey() },
+            );
+          } else {
+            throw firstErr;
+          }
+        }
         queryClient.setQueryData<InfiniteData<WorkItemCommentListResponse>>(
           workItemQueryKeys.comments(item.id),
           (prev) => {
@@ -605,51 +963,264 @@ export function ItemDetailView({
           },
         );
         invalidateWorkItemQueries(queryClient, item.id);
-        if (replyToAskId) {
+        if (params.replyToAskId) {
           setAnsweredAskIds((prev) => {
             const next = new Set(prev);
-            next.add(replyToAskId);
+            next.add(params.replyToAskId ?? '');
             return next;
           });
-          if (item.status === 'needs_you') {
-            void handleStatusChange('in_progress');
+          void queryClient.invalidateQueries({ queryKey: queryKeys.inbox() });
+          try {
+            const latest = await shell.api.getWorkItem(item.id);
+            if (created.kind !== 'answer' && latest.status === 'needs_you') {
+              const patched = await shell.api.patchWorkItem(item.id, {
+                status: 'in_progress',
+                expected_revision: latest.revision,
+              });
+              syncDetailCache(patched, latest.children);
+              onItemUpdated?.(patched);
+            } else {
+              syncDetailCache(latest, latest.children);
+              onItemUpdated?.(latest);
+            }
+          } catch {
+            invalidateWorkItemQueries(queryClient, item.id);
           }
         }
         setReplyDraft('');
-        setOtherDraft('');
+        setPrefilledOption(null);
+        for (const att of pendingAttachments) {
+          revokePendingAttachmentPreview(att.previewUrl);
+        }
+        setPendingAttachments([]);
       } catch (err) {
-        toast.error(describeError(err).text);
+        if (
+          params.replyToAskId &&
+          err instanceof ApiError &&
+          (err.status === 409 || err.code === 'INBOX_ALREADY_RESOLVED')
+        ) {
+          toast.warning(pick(ITEM_DETAIL_COPY.askAlreadyHandled));
+          invalidateWorkItemQueries(queryClient, item.id);
+          void queryClient.invalidateQueries({ queryKey: queryKeys.inbox() });
+        } else {
+          toast.error(describeError(err).text);
+        }
       } finally {
         setSubmittingReply(false);
       }
     },
     [
-      handleStatusChange,
       item.id,
-      item.status,
+      onItemUpdated,
+      openAsk,
+      pendingAttachments,
+      pick,
+      prefilledOption,
       queryClient,
       shell,
       submittingReply,
+      syncDetailCache,
+      uploadingAttachments,
     ],
   );
 
   const handleOptionClick = useCallback(
     (
       event: MouseEvent<HTMLButtonElement>,
-      optionLabel: string,
+      option: AskOptionItem,
       askCommentId: string,
-      askQuestion: string,
+      _askQuestion: string,
     ) => {
       if (event.shiftKey || event.altKey) {
-        setReplyDraft(`${optionLabel} — `);
+        const prefix = `${option.label} — `;
+        setPrefilledOption({ id: option.id, prefix });
+        setReplyDraft(prefix);
+        setReplyStripHidden(false);
         requestAnimationFrame(() => {
           replyInputRef.current?.focus();
         });
         return;
       }
-      void submitAnswerOrComment(optionLabel, askCommentId, askQuestion);
+      void submitAnswerOrComment({
+        text: '',
+        replyToAskId: askCommentId,
+        selectedOptionId: option.id,
+        selectedOptionLabel: option.label,
+      });
     },
     [submitAnswerOrComment],
+  );
+
+  const handleSubmitMultiSelect = useCallback(
+    async (params: {
+      askCommentId: string;
+      inboxItemId?: string;
+      selectedOptionIds: string[];
+      selectedLabels: string[];
+    }) => {
+      const trimmedNote = replyDraft.trim();
+      const hasAttachments = pendingAttachments.length > 0;
+      if (
+        (params.selectedOptionIds.length === 0 &&
+          !trimmedNote &&
+          !hasAttachments) ||
+        submittingReply ||
+        uploadingAttachments ||
+        !shell
+      ) {
+        return;
+      }
+
+      // 未勾选预设选项但填写了补充说明或上传了附件：走统一答复评论接口，完整保留附件与文字。
+      if (params.selectedOptionIds.length === 0) {
+        await submitAnswerOrComment({
+          text: trimmedNote,
+          replyToAskId: params.askCommentId,
+        });
+        return;
+      }
+
+      const pendingChoiceInboxes = inboxItems.filter(
+        (entry) => entry.kind === 'choice' && entry.state === 'pending',
+      );
+      const fallbackChoiceInbox =
+        pendingChoiceInboxes.find(
+          (entry) =>
+            typeof entry.payload.comment_id === 'string' &&
+            entry.payload.comment_id === params.askCommentId,
+        ) ?? pendingChoiceInboxes[0];
+      const targetInboxId =
+        params.inboxItemId?.trim() || fallbackChoiceInbox?.id || '';
+
+      if (!targetInboxId) {
+        const fallbackBody = [params.selectedLabels.join(', '), trimmedNote]
+          .filter(Boolean)
+          .join('\n');
+        await submitAnswerOrComment({
+          text: fallbackBody,
+          replyToAskId: params.askCommentId,
+        });
+        return;
+      }
+
+      setSubmittingReply(true);
+      try {
+        // 同时勾选多选项并携带待发附件时，先以 plain: true 落地附件评论（失败直接中止，
+        // 绝不静默销毁 pendingAttachments）；后端 collectPlainUserNotesSinceInTx 会把这些
+        // 附件一并带入随后 resolveInboxItem 触发的工作项回答唤醒报文。
+        if (hasAttachments) {
+          const attachmentUris = pendingAttachments.map((att) => att.uri);
+          const attachmentFallbackBody = pendingAttachments
+            .map((att) => att.filename)
+            .join(', ');
+          try {
+            await shell.api.createWorkItemComment(
+              item.id,
+              {
+                body: '',
+                author_kind: 'user',
+                attachments: attachmentUris,
+                plain: true,
+              },
+              { idempotencyKey: createIdempotencyKey() },
+            );
+          } catch (attErr) {
+            if (
+              attErr instanceof ApiError &&
+              attErr.status === 422 &&
+              attErr.code === 'A0005'
+            ) {
+              await shell.api.createWorkItemComment(
+                item.id,
+                {
+                  body: attachmentFallbackBody || 'attachments',
+                  author_kind: 'user',
+                  attachments: attachmentUris,
+                  plain: true,
+                },
+                { idempotencyKey: createIdempotencyKey() },
+              );
+            } else {
+              throw attErr;
+            }
+          }
+          for (const att of pendingAttachments) {
+            revokePendingAttachmentPreview(att.previewUrl);
+          }
+          setPendingAttachments([]);
+        }
+
+        const payload: InboxResolveRequest = {
+          kind: 'choice',
+          decision: 'selected',
+          selected_option_ids: params.selectedOptionIds,
+          decided_via: 'app',
+          ...(trimmedNote ? { note: trimmedNote } : {}),
+        };
+        await shell.api.resolveInboxItem(targetInboxId, payload);
+        setAnsweredAskIds((prev) => {
+          const next = new Set(prev);
+          next.add(params.askCommentId);
+          return next;
+        });
+        invalidateWorkItemQueries(queryClient, item.id);
+        void queryClient.invalidateQueries({
+          queryKey: queryKeys.inboxItem(targetInboxId),
+        });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.inbox() });
+        try {
+          const latest = await shell.api.getWorkItem(item.id);
+          syncDetailCache(latest, latest.children);
+          onItemUpdated?.(latest);
+        } catch {
+          invalidateWorkItemQueries(queryClient, item.id);
+        }
+        onInboxResolved?.(targetInboxId, item.id);
+        setReplyDraft('');
+        setPrefilledOption(null);
+      } catch (err) {
+        if (
+          err instanceof ApiError &&
+          (err.status === 409 || err.code === 'INBOX_ALREADY_RESOLVED')
+        ) {
+          toast.warning(pick(ITEM_DETAIL_COPY.askAlreadyHandled));
+          invalidateWorkItemQueries(queryClient, item.id);
+          void queryClient.invalidateQueries({ queryKey: queryKeys.inbox() });
+        } else {
+          toast.error(describeError(err).text);
+        }
+      } finally {
+        setSubmittingReply(false);
+      }
+    },
+    [
+      item.id,
+      inboxItems,
+      onInboxResolved,
+      onItemUpdated,
+      pendingAttachments,
+      pick,
+      queryClient,
+      replyDraft,
+      shell,
+      submitAnswerOrComment,
+      submittingReply,
+      syncDetailCache,
+      uploadingAttachments,
+    ],
+  );
+
+  const handleOpenSwarmDispatch = useCallback(
+    (entry: SwarmDispatchEntry) => {
+      if (entry.sessionId) {
+        void navigate(paths.session.getHref(entry.sessionId));
+        return;
+      }
+      if (entry.childItem) {
+        onSelectChildItem?.(entry.childItem);
+      }
+    },
+    [navigate, onSelectChildItem],
   );
 
   const handleOpenLink = (link: WorkItemLink) => {
@@ -669,6 +1240,19 @@ export function ItemDetailView({
       void navigate(paths.session.getHref(link.target_ref));
       return;
     }
+    if (
+      link.link_kind === 'swarm_dispatch' ||
+      link.link_kind === 'swarm_task'
+    ) {
+      const matched = swarmDispatches.find(
+        (entry) =>
+          entry.id === link.id || entry.ref.trim() === link.target_ref.trim(),
+      );
+      if (matched) {
+        handleOpenSwarmDispatch(matched);
+      }
+      return;
+    }
     if (link.link_kind === 'browser_tab' || link.link_kind === 'url') {
       if (/^https?:\/\//i.test(link.target_ref)) {
         window.open(link.target_ref, '_blank', 'noopener,noreferrer');
@@ -681,10 +1265,23 @@ export function ItemDetailView({
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key === 'Escape') {
       if (
-        document.activeElement === replyInputRef.current &&
-        replyDraft.trim().length > 0
+        event.defaultPrevented ||
+        suppressEscapeOnceRef.current ||
+        (event.target instanceof Node &&
+          rootRef.current !== null &&
+          !rootRef.current.contains(event.target)) ||
+        hasOpenInteractiveOverlay(event.target)
       ) {
-        event.preventDefault();
+        suppressEscapeOnceRef.current = false;
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      event.nativeEvent.stopPropagation();
+      if (
+        document.activeElement === replyInputRef.current &&
+        (replyDraft.trim().length > 0 || pendingAttachments.length > 0)
+      ) {
         replyInputRef.current?.blur();
         return;
       }
@@ -692,7 +1289,6 @@ export function ItemDetailView({
         (event.target as HTMLElement).blur();
         return;
       }
-      event.preventDefault();
       onBack();
       return;
     }
@@ -715,17 +1311,23 @@ export function ItemDetailView({
       return;
     }
 
-    // 1–9 quick select on active Needs you ask card
+    // 1–9 quick select on active Needs you ask card (N+1 focuses bottom reply box)
     if (openAsk && /^[1-9]$/.test(event.key)) {
       const idx = Number.parseInt(event.key, 10) - 1;
+      if (idx === openAsk.ask.options.length) {
+        event.preventDefault();
+        focusBottomReplyForAsk();
+        return;
+      }
       const option = openAsk.ask.options[idx];
       if (option) {
         event.preventDefault();
-        void submitAnswerOrComment(
-          option.label,
-          openAsk.comment.id,
-          openAsk.ask.question,
-        );
+        void submitAnswerOrComment({
+          text: '',
+          replyToAskId: openAsk.commentId,
+          selectedOptionId: option.id,
+          selectedOptionLabel: option.label,
+        });
       }
     }
   };
@@ -733,7 +1335,11 @@ export function ItemDetailView({
   const visibleLinks = useMemo(
     () =>
       (item.links ?? []).filter(
-        (l) => l.link_kind !== 'inbox_item' && l.link_kind !== 'session',
+        (l) =>
+          l.link_kind !== 'inbox_item' &&
+          l.link_kind !== 'session' &&
+          l.link_kind !== 'swarm_dispatch' &&
+          l.link_kind !== 'swarm_task',
       ),
     [item.links],
   );
@@ -783,7 +1389,7 @@ export function ItemDetailView({
 
   const showSubItemsCard = isDrawer
     ? children.length > 0
-    : children.length > 0 || (effectiveProgress?.total ?? 0) > 0;
+    : children.length > 0 || effectiveProgress.total > 0;
 
   const showDrawerRelayCard =
     isDrawer && (Boolean(relayChain) || children.length > 0);
@@ -803,9 +1409,16 @@ export function ItemDetailView({
     botNameById.get(item.owner_bot_id) ||
     pureBotName(item.owner_bot_id);
   const itemNum = formatWorkItemNum(item.id);
-  const compactCreatedAge = formatCompactAge(item.created_at);
+  const hasValidCreatedAt = Number.isFinite(Date.parse(item.created_at));
   const chatSessionId = sessionLink?.target_ref ?? item.session_id;
-  const chatTitle = sessionLink?.label || `${ownerName} chat`;
+  const chatTitle =
+    sessionLink?.label ||
+    pick({ zh: `${ownerName} 会话`, en: `${ownerName} chat` });
+
+  const activityEntries = useMemo<ActivityTimelineEntry[]>(
+    () => groupActivityComments(comments, answeredAskIds),
+    [answeredAskIds, comments],
+  );
 
   const showReplyStrip = Boolean(openAsk && !replyStripHidden);
 
@@ -904,19 +1517,34 @@ export function ItemDetailView({
             <DropdownMenuContent
               align="start"
               data-testid="item-status-menu"
+              onEscapeKeyDown={(event) => {
+                event.stopPropagation();
+                suppressEscapeOnceRef.current = true;
+                window.setTimeout(() => {
+                  suppressEscapeOnceRef.current = false;
+                }, 0);
+              }}
               className="w-[184px] rounded-[10px] border border-border bg-popover p-1 shadow-popover"
             >
               {MVP_STATUS_MENU_ITEMS.map((entry) => {
                 const isCurrent = entry.key === item.status;
+                const isAllowed = isLegalManualStatusTransition(
+                  item.status,
+                  entry.key,
+                  Boolean(openAsk),
+                );
                 return (
                   <DropdownMenuItem
                     key={entry.key}
+                    disabled={!isAllowed}
                     onClick={() => {
+                      if (!isAllowed) return;
                       void handleStatusChange(entry.key);
                     }}
                     className={cn(
                       'flex h-[29px] cursor-pointer items-center gap-2 rounded-[6px] px-2 text-[12.5px]',
                       isCurrent ? 'text-muted-foreground' : 'text-foreground',
+                      !isAllowed && 'cursor-not-allowed opacity-45',
                     )}
                   >
                     <span className="inline-flex w-[15px] justify-center">
@@ -948,7 +1576,12 @@ export function ItemDetailView({
               zh: `工作项 ${itemNum.replace('#', '')}`,
               en: `Item ${itemNum.replace('#', '')}`,
             })}
-            {compactCreatedAge ? ` · ${compactCreatedAge}` : ''}
+            {hasValidCreatedAt ? (
+              <>
+                {' · '}
+                <RelativeTime value={item.created_at} mode="ago" />
+              </>
+            ) : null}
           </span>
         </div>
 
@@ -998,6 +1631,68 @@ export function ItemDetailView({
             <span className="min-w-0 flex-1 leading-snug">
               {conflictNotice}
             </span>
+          </div>
+        ) : null}
+
+        {forceDoneOpen ? (
+          <div
+            role="region"
+            data-testid="force-done-prompt"
+            className="space-y-2 rounded-[9px] border border-border bg-foreground/[0.03] p-2.5 text-xs text-foreground"
+          >
+            <div className="flex items-start gap-1.5">
+              <AlertCircle
+                aria-hidden
+                className="mt-0.5 size-3.5 shrink-0 text-warning"
+              />
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <p className="font-medium text-foreground">
+                  {pick(ITEM_DETAIL_COPY.forceDoneBanner)}
+                </p>
+                {forceDoneGateMsg ? (
+                  <p className="text-[11px] text-muted-foreground">
+                    {forceDoneGateMsg}
+                  </p>
+                ) : null}
+              </div>
+            </div>
+            <input
+              type="text"
+              data-testid="force-done-reason-input"
+              value={forceDoneReason}
+              onChange={(event) => {
+                setForceDoneReason(event.target.value);
+              }}
+              placeholder={pick(ITEM_DETAIL_COPY.forceDoneReasonPlaceholder)}
+              className="h-7 w-full rounded-[6px] border border-border bg-background px-2 text-xs text-foreground placeholder:text-muted-foreground focus:border-[var(--input)] focus:outline-none"
+            />
+            <div className="flex items-center justify-end gap-1.5">
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                onClick={() => {
+                  setForceDoneOpen(false);
+                  setForceDoneReason('');
+                }}
+              >
+                {pick(ITEM_DETAIL_COPY.cancelAction)}
+              </Button>
+              <Button
+                type="button"
+                size="xs"
+                disabled={!forceDoneReason.trim() || updatingStatus}
+                data-testid="force-done-confirm-btn"
+                onClick={() => {
+                  void handleStatusChange('done', {
+                    force: true,
+                    reason: forceDoneReason.trim(),
+                  });
+                }}
+              >
+                {pick(ITEM_DETAIL_COPY.forceDoneConfirm)}
+              </Button>
+            </div>
           </div>
         ) : null}
 
@@ -1111,7 +1806,133 @@ export function ItemDetailView({
               <dd className="min-w-0 text-foreground">{item.done_means}</dd>
             </>
           ) : null}
+
+          {item.blocked_by_item_ids.length > 0 ? (
+            <>
+              <dt className="self-start pt-0.5 text-muted-foreground">
+                {pick(ITEM_DETAIL_COPY.blockedByLabel)}
+              </dt>
+              <dd
+                data-testid="item-blocked-by-row"
+                className="flex flex-wrap items-center gap-1"
+              >
+                {item.blocked_by_item_ids.map((depId) => (
+                  <button
+                    key={depId}
+                    type="button"
+                    onClick={() => {
+                      onSelectParentItem?.(depId);
+                    }}
+                    className="inline-flex h-5 items-center rounded-[5px] border border-border bg-secondary px-1.5 font-mono text-[11px] text-warning hover:bg-accent"
+                  >
+                    {formatWorkItemNum(depId)}
+                  </button>
+                ))}
+              </dd>
+            </>
+          ) : dependencies.length > 0 ? (
+            <>
+              <dt className="self-start pt-0.5 text-muted-foreground">
+                {pick(ITEM_DETAIL_COPY.dependsOnLabel)}
+              </dt>
+              <dd
+                data-testid="item-depends-on-row"
+                className="flex flex-wrap items-center gap-1"
+              >
+                {dependencies.map((dep) => (
+                  <button
+                    key={dep.depends_on_item_id}
+                    type="button"
+                    onClick={() => {
+                      onSelectParentItem?.(dep.depends_on_item_id);
+                    }}
+                    className="inline-flex h-5 items-center rounded-[5px] border border-border bg-secondary px-1.5 font-mono text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
+                  >
+                    {formatWorkItemNum(dep.depends_on_item_id)}
+                  </button>
+                ))}
+              </dd>
+            </>
+          ) : null}
         </dl>
+
+        {/* Lightweight restrained Swarm / dispatch:<id> status pills with direct child-session jump */}
+        {swarmDispatches.length > 0 ? (
+          <section
+            data-testid="item-swarm-dispatches"
+            className="flex flex-col gap-1.5 rounded-[9px] border border-border bg-foreground/[0.02] px-2.5 py-2"
+          >
+            <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+              <Sparkles aria-hidden className="size-3 shrink-0" />
+              <span>{pick({ zh: 'Swarm 派发', en: 'Swarm dispatches' })}</span>
+              <span className="font-mono tabular-nums">
+                {swarmDispatches.length}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {swarmDispatches.map((entry) => {
+                const statusMeta = swarmStatusMeta(entry.status, pick);
+                const clickable = Boolean(entry.sessionId || entry.childItem);
+                const pillContent = (
+                  <>
+                    <span
+                      aria-hidden="true"
+                      className={cn(
+                        'size-1.5 shrink-0 rounded-full',
+                        statusMeta.dotClass,
+                      )}
+                    />
+                    {entry.botName ? (
+                      <span className="shrink-0 font-medium text-foreground">
+                        {entry.botName}
+                      </span>
+                    ) : null}
+                    <span className="min-w-0 truncate">{entry.label}</span>
+                    <span className="shrink-0 text-[10.5px] text-muted-foreground">
+                      {statusMeta.label}
+                    </span>
+                    {entry.sessionId ? (
+                      <ArrowUpRight
+                        aria-hidden="true"
+                        className="size-3 shrink-0 text-muted-foreground"
+                      />
+                    ) : null}
+                  </>
+                );
+                if (clickable) {
+                  return (
+                    <button
+                      key={entry.id}
+                      type="button"
+                      data-testid={`swarm-dispatch-pill-${entry.id}`}
+                      title={
+                        entry.sessionId
+                          ? `${entry.ref} -> ${entry.sessionId}`
+                          : entry.ref
+                      }
+                      onClick={() => {
+                        handleOpenSwarmDispatch(entry);
+                      }}
+                      className="inline-flex h-6 max-w-full items-center gap-1.5 rounded-[6px] border border-border bg-secondary px-2 text-[11.5px] text-foreground transition-colors hover:border-[var(--input)] hover:bg-accent focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
+                    >
+                      {pillContent}
+                    </button>
+                  );
+                }
+                return (
+                  <span
+                    key={entry.id}
+                    data-testid={`swarm-dispatch-pill-${entry.id}`}
+                    title={entry.ref}
+                    className="inline-flex h-6 max-w-full items-center gap-1.5 rounded-[6px] border border-dashed border-border px-2 text-[11.5px] text-muted-foreground"
+                  >
+                    {pillContent}
+                  </span>
+                );
+              })}
+            </div>
+          </section>
+        ) : null}
 
         {/* Honest Click-to-Jump Collaboration Relay Strip (auto-hidden when single-bot) */}
         {showPanelRelayCard || showDrawerRelayCard ? (
@@ -1253,8 +2074,8 @@ export function ItemDetailView({
           >
             <div className="flex items-center gap-1.5 pb-0.5 text-[12px] font-semibold text-foreground">
               <MicroProgressRing
-                done={effectiveProgress?.done ?? 0}
-                total={effectiveProgress?.total ?? 0}
+                done={effectiveProgress.done}
+                total={effectiveProgress.total}
               />
               <span>
                 {isDrawer
@@ -1265,7 +2086,7 @@ export function ItemDetailView({
                 data-testid="sub-items-ratio"
                 className="font-normal text-muted-foreground tabular-nums"
               >
-                {effectiveProgress?.done ?? 0}/{effectiveProgress?.total ?? 0}
+                {effectiveProgress.done}/{effectiveProgress.total}
               </span>
             </div>
 
@@ -1357,8 +2178,8 @@ export function ItemDetailView({
               })}
             </div>
 
-            {/* Quick add sub-item row: only in panel mode (drawer is strictly form-free) */}
-            {!isDrawer ? (
+            {/* Quick add sub-item row: only in panel mode when depth < 3 (depth === 3 is max tree depth) */}
+            {!isDrawer && item.depth < 3 ? (
               <div className="flex items-center gap-1.5 px-1.5 pt-0.5">
                 <Plus
                   aria-hidden
@@ -1431,10 +2252,10 @@ export function ItemDetailView({
           </section>
         ) : null}
 
-        {/* Projected pending security approvals (.security-surface -> POST /v1/inbox/{id}/resolve) */}
-        {inboxItems.length > 0 ? (
+        {/* Projected pending security approvals (.security-surface -> POST /v1/inbox/{id}/resolve; choice excluded) */}
+        {securityInboxItems.length > 0 ? (
           <div className="space-y-2">
-            {inboxItems.map((inboxItem) => {
+            {securityInboxItems.map((inboxItem) => {
               const command = extractCommand(inboxItem.payload);
               const busy = resolvingInboxId === inboxItem.id;
               return (
@@ -1734,8 +2555,258 @@ export function ItemDetailView({
             </p>
           ) : (
             <div className="flex flex-col gap-[7px]">
-              {comments.map((comment) => {
-                const meta = parseCommentAttachment(comment.attachments_json);
+              {activityEntries.map((entry) => {
+                // Consecutive superseded / voided asks folded cleanly without repeating avatar cards
+                if (entry.kind === 'superseded-ask-run') {
+                  if (entry.items.length === 1 && entry.items[0]) {
+                    const single = entry.items[0];
+                    const singlePrefix =
+                      single.ask.state === 'voided'
+                        ? pick({ zh: '已作废', en: 'Voided' })
+                        : pick({ zh: '已取代', en: 'Superseded' });
+                    return (
+                      <div
+                        key={entry.id}
+                        ref={(node) => {
+                          if (node) {
+                            commentRefs.current.set(single.comment.id, node);
+                          } else {
+                            commentRefs.current.delete(single.comment.id);
+                          }
+                        }}
+                        data-testid={`ask-card-${single.comment.id}`}
+                        data-ask-state={single.ask.state}
+                        className="flex min-h-[28px] w-full items-center gap-1.5 rounded-[7px] bg-foreground/[0.02] px-2.5 py-1 text-[12px] text-muted-foreground"
+                      >
+                        <span className="shrink-0">{singlePrefix} ·</span>
+                        <span className="min-w-0 flex-1 truncate">
+                          {single.ask.question}
+                        </span>
+                        <span className="shrink-0 text-[11px] tabular-nums">
+                          <RelativeTime value={single.comment.created_at} />
+                        </span>
+                      </div>
+                    );
+                  }
+
+                  const isRunExpanded = expandedSupersededRunIds.has(entry.id);
+                  const count = entry.items.length;
+                  const collapsedLabel = entry.hasVoided
+                    ? pick({
+                        zh: `${String(count)} 条旧提问已取代或作废`,
+                        en: `${String(count)} superseded or voided questions`,
+                      })
+                    : pick({
+                        zh: `${String(count)} 条旧提问已被新提问取代`,
+                        en: `${String(count)} older questions superseded`,
+                      });
+                  const expandedLabel = pick({
+                    zh: `收起 ${String(count)} 条旧提问`,
+                    en: `Collapse ${String(count)} older questions`,
+                  });
+                  const runRegionId = `superseded-run-region-${entry.id}`;
+
+                  return (
+                    <div
+                      key={entry.id}
+                      data-testid="item-superseded-ask-run"
+                      data-superseded-count={String(count)}
+                      className="flex flex-col"
+                    >
+                      <button
+                        type="button"
+                        data-testid="item-superseded-ask-run-toggle"
+                        aria-expanded={isRunExpanded}
+                        aria-controls={runRegionId}
+                        onClick={() => {
+                          setExpandedSupersededRunIds((prev) => {
+                            const next = new Set(prev);
+                            if (next.has(entry.id)) next.delete(entry.id);
+                            else next.add(entry.id);
+                            return next;
+                          });
+                        }}
+                        className="flex min-h-[30px] w-full cursor-pointer items-center gap-1.5 rounded-[8px] border border-dashed border-border/80 bg-foreground/[0.015] px-2.5 py-1 text-left text-[12px] text-muted-foreground transition-colors hover:bg-foreground/[0.04] hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
+                      >
+                        <ChevronRight
+                          aria-hidden
+                          className={cn(
+                            'size-3 shrink-0 transition-transform duration-[150ms] ease-[var(--ease-out)]',
+                            isRunExpanded && 'rotate-90',
+                          )}
+                        />
+                        <span className="min-w-0 flex-1 truncate">
+                          {isRunExpanded ? expandedLabel : collapsedLabel}
+                        </span>
+                        <span className="shrink-0 text-[11px] tabular-nums">
+                          <RelativeTime value={entry.latestCreatedAt} />
+                        </span>
+                      </button>
+
+                      <CollapsibleRegion
+                        id={runRegionId}
+                        open={isRunExpanded}
+                        slot="item-superseded-asks"
+                      >
+                        <div
+                          data-testid="item-superseded-ask-run-list"
+                          className="mt-1 rounded-[8px] border border-border/70 bg-foreground/[0.015] px-2.5"
+                        >
+                          {entry.items.map(({ comment: runComment, ask }) => {
+                            const statusPrefix =
+                              ask.state === 'voided'
+                                ? pick({ zh: '已作废', en: 'Voided' })
+                                : pick({ zh: '已取代', en: 'Superseded' });
+                            return (
+                              <div
+                                key={runComment.id}
+                                ref={(node) => {
+                                  if (node) {
+                                    commentRefs.current.set(
+                                      runComment.id,
+                                      node,
+                                    );
+                                  } else {
+                                    commentRefs.current.delete(runComment.id);
+                                  }
+                                }}
+                                data-testid={`ask-card-${runComment.id}`}
+                                data-ask-state={ask.state}
+                                className="flex items-center gap-1.5 border-t border-border/50 py-1.5 text-[12px] text-muted-foreground first:border-t-0"
+                              >
+                                <span className="shrink-0">
+                                  {statusPrefix} ·
+                                </span>
+                                <span className="min-w-0 flex-1 truncate">
+                                  {ask.question}
+                                </span>
+                                <span className="shrink-0 text-[11px] tabular-nums">
+                                  <RelativeTime value={runComment.created_at} />
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </CollapsibleRegion>
+                    </div>
+                  );
+                }
+
+                const renderSystemEventRow = (
+                  sysComment: WorkItemComment,
+                  highlighted: boolean,
+                ) => {
+                  const localizedBody = localizeSystemCommentBody(
+                    sysComment.body,
+                    systemLang,
+                  );
+                  const tone = classifySystemEventTone(localizedBody);
+                  return (
+                    <div
+                      key={sysComment.id}
+                      ref={(node) => {
+                        if (node) commentRefs.current.set(sysComment.id, node);
+                        else commentRefs.current.delete(sysComment.id);
+                      }}
+                      data-testid={`system-event-row-${sysComment.id}`}
+                      data-system-event="true"
+                      className={cn(
+                        'flex items-start gap-2 px-1 py-0.5 text-[12px] leading-[1.45] text-muted-foreground',
+                        highlighted &&
+                          'rounded-[6px] bg-foreground/[0.04] text-foreground',
+                      )}
+                    >
+                      <span
+                        aria-hidden="true"
+                        className={cn(
+                          'mt-[6px] size-1.5 shrink-0 rounded-full',
+                          systemEventDotClass(tone),
+                        )}
+                      />
+                      <span className="min-w-0 flex-1 break-words">
+                        {localizedBody}
+                      </span>
+                      <span className="shrink-0 pt-[1px] text-[11px] text-muted-foreground tabular-nums">
+                        <RelativeTime value={sysComment.created_at} />
+                      </span>
+                    </div>
+                  );
+                };
+
+                // Consecutive >4 pure system events fold earlier rows into an expandable compact toggle
+                if (entry.kind === 'system-event-run') {
+                  const isSysExpanded = expandedSystemRunIds.has(entry.id);
+                  const count = entry.items.length;
+                  const collapsedLabel = pick({
+                    zh: `${String(count)} 条早期系统动态`,
+                    en: `${String(count)} earlier system events`,
+                  });
+                  const expandedLabel = pick({
+                    zh: `收起 ${String(count)} 条早期系统动态`,
+                    en: `Hide ${String(count)} earlier system events`,
+                  });
+                  const sysRegionId = `system-run-region-${entry.id}`;
+
+                  return (
+                    <div
+                      key={entry.id}
+                      data-testid="item-system-event-run"
+                      data-system-event-count={String(count)}
+                      className="flex flex-col"
+                    >
+                      <button
+                        type="button"
+                        data-testid="item-system-event-run-toggle"
+                        aria-expanded={isSysExpanded}
+                        aria-controls={sysRegionId}
+                        onClick={() => {
+                          setExpandedSystemRunIds((prev) => {
+                            const next = new Set(prev);
+                            if (next.has(entry.id)) next.delete(entry.id);
+                            else next.add(entry.id);
+                            return next;
+                          });
+                        }}
+                        className="flex min-h-[24px] w-full cursor-pointer items-center gap-1.5 rounded-[6px] px-1 py-0.5 text-left text-[12px] text-muted-foreground transition-colors hover:bg-foreground/[0.03] hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
+                      >
+                        <ChevronRight
+                          aria-hidden
+                          className={cn(
+                            'size-3 shrink-0 transition-transform duration-[150ms] ease-[var(--ease-out)]',
+                            isSysExpanded && 'rotate-90',
+                          )}
+                        />
+                        <span className="min-w-0 flex-1 break-words">
+                          {isSysExpanded ? expandedLabel : collapsedLabel}
+                        </span>
+                        <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">
+                          <RelativeTime value={entry.latestCreatedAt} />
+                        </span>
+                      </button>
+
+                      <CollapsibleRegion
+                        id={sysRegionId}
+                        open={isSysExpanded}
+                        slot="item-system-events"
+                      >
+                        <div
+                          data-testid="item-system-event-run-list"
+                          className="mt-0.5 ml-[5px] flex flex-col gap-1 border-l border-border/60 pl-2.5"
+                        >
+                          {entry.items.map((sysComment) =>
+                            renderSystemEventRow(
+                              sysComment,
+                              highlightedCommentId === sysComment.id,
+                            ),
+                          )}
+                        </div>
+                      </CollapsibleRegion>
+                    </div>
+                  );
+                }
+
+                const { comment, ask: askPayload } = entry;
+                const replyQuote = extractCommentReplyQuote(comment);
                 const resolvedBotName = comment.author_bot_id
                   ? botNameById.get(comment.author_bot_id)
                   : undefined;
@@ -1757,217 +2828,51 @@ export function ItemDetailView({
                       : pick({ zh: '系统', en: 'System' });
                 const isHighlighted = highlightedCommentId === comment.id;
 
-                // Card 1: System single-line event card
+                // System lifecycle event: borderless compact timeline row
                 if (comment.author_kind === 'system') {
-                  return (
-                    <div
-                      key={comment.id}
-                      ref={(node) => {
-                        if (node) commentRefs.current.set(comment.id, node);
-                        else commentRefs.current.delete(comment.id);
-                      }}
-                      className="flex items-center gap-2 rounded-[11px] border border-border bg-foreground/[0.02] px-3 py-2 text-[12px] text-muted-foreground"
-                    >
-                      <MiniAvatar label={botInitials(authorName)} size={20} />
-                      <span className="min-w-0 flex-1 truncate">
-                        {comment.body}
-                      </span>
-                      <span className="shrink-0 text-[11px] tabular-nums">
-                        <RelativeTime value={comment.created_at} />
-                      </span>
-                    </div>
-                  );
+                  return renderSystemEventRow(comment, isHighlighted);
                 }
 
-                // Card 3 & 5: Bot Ask card (open Needs you OR collapsed Answered)
-                if (meta?.ask) {
-                  const isAnswered =
-                    Boolean(meta.ask.answered) ||
-                    answeredAskIds.has(comment.id);
+                // Card 3 & 5: Bot Ask card (open Needs you / collapsed Answered)
+                if (askPayload) {
                   const isExpanded = expandedAnsweredIds.has(comment.id);
-
-                  if (isAnswered && !isExpanded) {
-                    return (
-                      <div
-                        key={comment.id}
-                        ref={(node) => {
-                          if (node) commentRefs.current.set(comment.id, node);
-                          else commentRefs.current.delete(comment.id);
-                        }}
-                        className={cn(
-                          'rounded-[11px] border border-border bg-foreground/[0.02] px-3 py-2 transition-colors',
-                          isHighlighted && 'border-[var(--ring)]',
-                        )}
-                      >
-                        <div className="flex min-w-0 items-center gap-2">
-                          {renderBotAvatar(
-                            comment.author_bot_id ?? item.owner_bot_id,
-                            authorName,
-                            20,
-                          )}
-                          <strong className="min-w-0 truncate text-[12.5px] font-medium text-foreground">
-                            {authorName}
-                          </strong>
-                          <span className="ml-auto shrink-0 text-[11px] text-muted-foreground tabular-nums">
-                            <RelativeTime value={comment.created_at} />
-                          </span>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setExpandedAnsweredIds((prev) => {
-                              const next = new Set(prev);
-                              next.add(comment.id);
-                              return next;
-                            });
-                          }}
-                          className="mt-1 text-left text-[12.5px] text-muted-foreground hover:text-foreground"
-                        >
-                          {pick({ zh: '已答复', en: 'Answered' })}{' '}
-                          <strong className="font-medium text-foreground">
-                            {meta.ask.question}
-                          </strong>
-                        </button>
-                      </div>
-                    );
-                  }
-
                   return (
-                    <div
+                    <ItemDetailViewAskCard
                       key={comment.id}
-                      data-testid={`ask-card-${comment.id}`}
-                      ref={(node) => {
+                      comment={comment}
+                      ask={askPayload}
+                      authorName={authorName}
+                      avatarNode={renderBotAvatar(
+                        comment.author_bot_id ?? item.owner_bot_id,
+                        authorName,
+                        20,
+                      )}
+                      isExpanded={isExpanded}
+                      isHighlighted={isHighlighted}
+                      submittingReply={submittingReply}
+                      replyStripHidden={replyStripHidden}
+                      hasSupplementNote={
+                        replyDraft.trim().length > 0 ||
+                        pendingAttachments.length > 0
+                      }
+                      onToggleExpand={(cid, expand) => {
+                        setExpandedAnsweredIds((prev) => {
+                          const next = new Set(prev);
+                          if (expand) next.add(cid);
+                          else next.delete(cid);
+                          return next;
+                        });
+                      }}
+                      onOptionClick={handleOptionClick}
+                      onSubmitMultiSelect={(multiParams) => {
+                        void handleSubmitMultiSelect(multiParams);
+                      }}
+                      onFocusBottomReply={focusBottomReplyForAsk}
+                      registerRef={(node) => {
                         if (node) commentRefs.current.set(comment.id, node);
                         else commentRefs.current.delete(comment.id);
                       }}
-                      className={cn(
-                        'rounded-[11px] border border-border bg-foreground/[0.03] px-3 py-2.5 transition-colors',
-                        isHighlighted && 'border-[var(--ring)]',
-                      )}
-                    >
-                      <div className="flex min-w-0 items-center gap-2">
-                        {renderBotAvatar(
-                          comment.author_bot_id ?? item.owner_bot_id,
-                          authorName,
-                          20,
-                        )}
-                        <strong className="min-w-0 truncate text-[12.5px] font-medium text-foreground">
-                          {authorName}
-                        </strong>
-                        {!isAnswered ? (
-                          <span
-                            data-testid="needs-you-pill"
-                            className="inline-flex h-[18px] shrink-0 items-center gap-1.5 rounded-full bg-warning/15 px-2 text-[11px] font-semibold text-warning"
-                          >
-                            <span
-                              aria-hidden
-                              className="size-1.5 rounded-full bg-warning-dot"
-                            />
-                            {pick({ zh: '待你处理', en: 'Needs you' })}
-                          </span>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setExpandedAnsweredIds((prev) => {
-                                const next = new Set(prev);
-                                next.delete(comment.id);
-                                return next;
-                              });
-                            }}
-                            className="shrink-0 text-[11px] text-muted-foreground hover:text-foreground"
-                          >
-                            {pick({ zh: '收起', en: 'Collapse' })}
-                          </button>
-                        )}
-                        <span className="ml-auto shrink-0 text-[11px] text-muted-foreground tabular-nums">
-                          <RelativeTime value={comment.created_at} />
-                        </span>
-                      </div>
-
-                      {comment.body ? (
-                        <p className="mt-1.5 text-[12.5px] leading-relaxed whitespace-pre-wrap text-muted-foreground">
-                          {comment.body}
-                        </p>
-                      ) : null}
-
-                      {meta.ask.question ? (
-                        <div className="mt-1.5 text-[12.5px] font-semibold text-foreground">
-                          {meta.ask.question}
-                        </div>
-                      ) : null}
-
-                      {!isAnswered && meta.ask.options.length > 0 ? (
-                        <div className="mt-2 flex flex-col gap-0.5 rounded-[9px] border border-border bg-foreground/[0.035] p-1">
-                          {meta.ask.options.map((opt, optIdx) => (
-                            <button
-                              key={`${comment.id}-opt-${String(optIdx)}`}
-                              type="button"
-                              data-ask-option={String(optIdx + 1)}
-                              onClick={(event) => {
-                                handleOptionClick(
-                                  event,
-                                  opt.label,
-                                  comment.id,
-                                  meta.ask?.question ?? '',
-                                );
-                              }}
-                              className={cn(
-                                'flex min-h-[31px] w-full items-center gap-2 rounded-[6px] px-2 py-1 text-left text-[12.5px] text-foreground transition-colors hover:bg-accent/70 focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none',
-                                opt.recommended &&
-                                  'border border-border bg-popover',
-                              )}
-                            >
-                              <span className="inline-flex size-[18px] shrink-0 items-center justify-center rounded-[4px] border border-border bg-muted text-[10.5px] text-muted-foreground tabular-nums">
-                                {optIdx + 1}
-                              </span>
-                              <span className="min-w-0 flex-1">
-                                {opt.label}
-                              </span>
-                              {opt.recommended ? (
-                                <span
-                                  aria-label="Recommended"
-                                  className="shrink-0 text-link"
-                                >
-                                  ★
-                                </span>
-                              ) : null}
-                            </button>
-                          ))}
-
-                          {/* Inline Other… row */}
-                          <div className="flex min-h-[31px] items-center gap-2 rounded-[6px] px-2 py-1">
-                            <span className="inline-flex size-[18px] shrink-0 items-center justify-center rounded-[4px] border border-border bg-muted text-[10.5px] text-muted-foreground tabular-nums">
-                              {meta.ask.options.length + 1}
-                            </span>
-                            <input
-                              type="text"
-                              value={otherDraft}
-                              onChange={(event) => {
-                                setOtherDraft(event.target.value);
-                              }}
-                              onKeyDown={(event) => {
-                                if (
-                                  event.key === 'Enter' &&
-                                  !event.nativeEvent.isComposing &&
-                                  otherDraft.trim()
-                                ) {
-                                  event.preventDefault();
-                                  void submitAnswerOrComment(
-                                    otherDraft,
-                                    comment.id,
-                                    meta.ask?.question ?? '',
-                                  );
-                                }
-                              }}
-                              placeholder={pick({ zh: '其他…', en: 'Other…' })}
-                              aria-label={pick({ zh: '其他…', en: 'Other…' })}
-                              className="min-w-0 flex-1 border-none bg-transparent text-[12px] text-foreground placeholder:text-muted-foreground focus:outline-none"
-                            />
-                          </div>
-                        </div>
-                      ) : null}
-                    </div>
+                    />
                   );
                 }
 
@@ -1980,7 +2885,7 @@ export function ItemDetailView({
                       else commentRefs.current.delete(comment.id);
                     }}
                     className={cn(
-                      'rounded-[11px] border border-border bg-foreground/[0.03] px-3 py-2.5',
+                      'min-w-0 overflow-hidden rounded-[11px] border border-border bg-foreground/[0.03] px-3 py-2.5',
                       isHighlighted && 'border-[var(--ring)]',
                     )}
                   >
@@ -1992,10 +2897,7 @@ export function ItemDetailView({
                           20,
                         )
                       ) : (
-                        <MiniAvatar
-                          label={pick({ zh: '我', en: 'You' })}
-                          size={20}
-                        />
+                        <UserAvatar size={20} />
                       )}
                       <strong className="min-w-0 truncate text-[12.5px] font-medium text-foreground">
                         {authorName}
@@ -2005,13 +2907,14 @@ export function ItemDetailView({
                       </span>
                     </div>
 
-                    {meta?.replyToCommentId ? (
+                    {replyQuote ? (
                       <button
                         type="button"
+                        data-testid={`reply-quote-${replyQuote.replyToCommentId}`}
                         onClick={() => {
-                          if (meta.replyToCommentId) {
-                            scrollToAndHighlightComment(meta.replyToCommentId);
-                          }
+                          scrollToAndHighlightComment(
+                            replyQuote.replyToCommentId,
+                          );
                         }}
                         className="mt-1 inline-flex max-w-full items-center gap-1 text-[11.5px] text-muted-foreground hover:text-foreground"
                       >
@@ -2020,15 +2923,22 @@ export function ItemDetailView({
                           className="size-3 shrink-0"
                         />
                         <span className="truncate">
-                          {meta.replyToLabel ||
+                          {replyQuote.replyToLabel ||
                             pick({ zh: '引用消息', en: 'Quoted message' })}
                         </span>
                       </button>
                     ) : null}
 
-                    <p className="mt-1.5 text-[12.5px] leading-relaxed whitespace-pre-wrap text-foreground">
-                      {comment.body}
-                    </p>
+                    {comment.body ? (
+                      <p className="mt-1.5 min-w-0 text-[12.5px] leading-relaxed [overflow-wrap:anywhere] break-words whitespace-pre-wrap text-foreground">
+                        {comment.body}
+                      </p>
+                    ) : null}
+
+                    <CommentAttachmentsList
+                      itemId={comment.item_id || item.id}
+                      attachments={comment.attachments}
+                    />
                   </div>
                 );
               })}
@@ -2054,7 +2964,27 @@ export function ItemDetailView({
 
       {/* Sticky Bottom Conversational Reply Dock */}
       <div className="shrink-0 border-t border-border bg-card px-2.5 pt-1.5 pb-2.5">
-        <div className="flex flex-col gap-1.5 rounded-[11px] border border-border bg-popover px-2 pt-1.5 pb-1.5 focus-within:border-[var(--input)]">
+        <input
+          ref={fileInputRef}
+          type="file"
+          multiple
+          data-testid="item-attachment-file-input"
+          onChange={(event) => {
+            void handleFilesSelected(event.target.files);
+            event.target.value = '';
+          }}
+          className="hidden"
+        />
+        <div
+          data-testid="item-reply-dock"
+          onDragOver={(event) => {
+            if (event.dataTransfer.types.includes('Files')) {
+              event.preventDefault();
+            }
+          }}
+          onDrop={handleDockDrop}
+          className="flex flex-col gap-1.5 rounded-[11px] border border-border bg-popover px-2 pt-1.5 pb-1.5 focus-within:border-[var(--input)]"
+        >
           {showReplyStrip && openAsk ? (
             <div
               data-testid="replying-to-strip"
@@ -2067,7 +2997,7 @@ export function ItemDetailView({
               <button
                 type="button"
                 onClick={() => {
-                  scrollToAndHighlightComment(openAsk.comment.id);
+                  scrollToAndHighlightComment(openAsk.commentId);
                 }}
                 className="min-w-0 flex-1 truncate text-left hover:text-foreground"
               >
@@ -2078,12 +3008,14 @@ export function ItemDetailView({
               </button>
               <button
                 type="button"
+                data-testid="dismiss-reply-strip-btn"
                 aria-label={pick({
                   zh: '隐藏回复提示',
                   en: 'Hide reply target',
                 })}
                 onClick={() => {
                   setReplyStripHidden(true);
+                  setPrefilledOption(null);
                 }}
                 className="inline-flex size-5 shrink-0 items-center justify-center rounded hover:bg-accent hover:text-foreground"
               >
@@ -2092,10 +3024,27 @@ export function ItemDetailView({
             </div>
           ) : null}
 
+          <PendingAttachmentStrip
+            attachments={pendingAttachments}
+            uploading={uploadingAttachments}
+            uploadingCount={uploadingCount}
+            onRemove={(uri) => {
+              setPendingAttachments((prev) => {
+                const target = prev.find((att) => att.uri === uri);
+                if (target) {
+                  revokePendingAttachmentPreview(target.previewUrl);
+                }
+                return prev.filter((att) => att.uri !== uri);
+              });
+            }}
+          />
+
           <textarea
             ref={replyInputRef}
+            data-testid="item-reply-textarea"
             aria-label={pick({ zh: '添加评论', en: 'Add comment' })}
             value={replyDraft}
+            onPaste={handleReplyPaste}
             onChange={(event) => {
               setReplyDraft(event.target.value);
             }}
@@ -2104,21 +3053,23 @@ export function ItemDetailView({
                 event.key === 'Enter' &&
                 !event.shiftKey &&
                 !event.nativeEvent.isComposing &&
-                replyDraft.trim()
+                (replyDraft.trim() || pendingAttachments.length > 0)
               ) {
                 event.preventDefault();
-                void submitAnswerOrComment(
-                  replyDraft,
-                  showReplyStrip ? openAsk?.comment.id : undefined,
-                  showReplyStrip ? openAsk?.ask.question : undefined,
-                );
+                void submitAnswerOrComment({
+                  text: replyDraft,
+                  replyToAskId: showReplyStrip ? openAsk?.commentId : undefined,
+                  plainOverride: Boolean(openAsk && replyStripHidden),
+                });
               }
             }}
             rows={1}
             placeholder={
               showReplyStrip
                 ? t('itemDetail.replyOrPickPlaceholder')
-                : t('itemDetail.addCommentPlaceholder')
+                : openAsk && replyStripHidden
+                  ? pick(ITEM_DETAIL_COPY.plainCommentPlaceholder)
+                  : t('itemDetail.addCommentPlaceholder')
             }
             className="w-full resize-none border-none bg-transparent px-1 py-0.5 text-[12.5px] text-foreground placeholder:text-muted-foreground focus:outline-none"
           />
@@ -2128,14 +3079,11 @@ export function ItemDetailView({
               type="button"
               variant="ghost"
               size="icon-xs"
+              disabled={uploadingAttachments || submittingReply}
+              data-testid="add-attachment-btn"
               aria-label={pick({ zh: '添加附件', en: 'Add attachment' })}
               onClick={() => {
-                toast(
-                  pick({
-                    zh: '暂不支持附件上传',
-                    en: 'Attachments coming soon',
-                  }),
-                );
+                fileInputRef.current?.click();
               }}
               className="text-muted-foreground hover:text-foreground"
             >
@@ -2170,14 +3118,21 @@ export function ItemDetailView({
               </Button>
               <button
                 type="button"
-                disabled={!replyDraft.trim() || submittingReply}
+                data-testid="submit-reply-btn"
+                disabled={
+                  (!replyDraft.trim() && pendingAttachments.length === 0) ||
+                  submittingReply ||
+                  uploadingAttachments
+                }
                 aria-label={pick({ zh: '发送', en: 'Send' })}
                 onClick={() => {
-                  void submitAnswerOrComment(
-                    replyDraft,
-                    showReplyStrip ? openAsk?.comment.id : undefined,
-                    showReplyStrip ? openAsk?.ask.question : undefined,
-                  );
+                  void submitAnswerOrComment({
+                    text: replyDraft,
+                    replyToAskId: showReplyStrip
+                      ? openAsk?.commentId
+                      : undefined,
+                    plainOverride: Boolean(openAsk && replyStripHidden),
+                  });
                 }}
                 className="inline-flex size-[26px] shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground transition-opacity disabled:cursor-default disabled:opacity-35"
               >

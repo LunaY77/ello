@@ -1,3 +1,4 @@
+import { useQuery } from '@tanstack/react-query';
 import {
   Activity,
   AlertTriangle,
@@ -35,7 +36,13 @@ import {
   useShell,
 } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
-import type { Bot, Connector, UpdateConnectorInput } from '@/lib/api';
+import type {
+  Bot,
+  Connector,
+  GitHubConnectorStatusView,
+  PeerKind,
+  UpdateConnectorInput,
+} from '@/lib/api';
 import { describeError } from '@/lib/errors';
 import { cn } from '@/utils/cn';
 
@@ -65,12 +72,12 @@ export function ConnectorCard({
   const { t, pick } = useI18n();
   const shell = useShell();
   const [cfgOpen, setCfgOpen] = useState(defaultExpanded);
-  const [endpointDraft, setEndpointDraft] = useState(connector.endpoint ?? '');
   const [appIdDraft, setAppIdDraft] = useState(connector.app_id ?? '');
   const [secretDraft, setSecretDraft] = useState('');
   const [encryptKeyDraft, setEncryptKeyDraft] = useState('');
   const [peerIdDraft, setPeerIdDraft] = useState('');
   const [peerNameDraft, setPeerNameDraft] = useState('');
+  const [peerKindDraft, setPeerKindDraft] = useState<PeerKind>('dm');
   const [addingPeer, setAddingPeer] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -79,16 +86,34 @@ export function ConnectorCard({
   const { members: whitelistMembers, refetch: refetchWhitelist } =
     useConnectorWhitelist(connector.id, cfgOpen);
 
-  useEffect(() => {
-    setEndpointDraft(connector.endpoint ?? '');
-  }, [connector.endpoint]);
+  // 与 GitHubConnectorPanel 共用同一 TanStack Query 缓存键，避免重复探测并同步顶部状态徽章
+  const githubStatusQuery = useQuery<GitHubConnectorStatusView>({
+    queryKey: ['connectors', connector.id, 'github', 'status'],
+    queryFn: ({ signal }) => {
+      if (!shell) {
+        throw new Error('Shell unavailable');
+      }
+      return shell.api.getGitHubConnectorStatus(connector.id, signal);
+    },
+    enabled: Boolean(shell) && connector.kind === 'github',
+    staleTime: 30_000,
+  });
 
   useEffect(() => {
     setAppIdDraft(connector.app_id ?? '');
   }, [connector.app_id]);
 
-  const isConnected = connector.connection_state === 'connected';
-  const isError = connector.connection_state === 'error';
+  const githubAuthReady =
+    connector.kind === 'github' &&
+    Boolean(githubStatusQuery.data?.ok) &&
+    !githubStatusQuery.data?.error &&
+    (githubStatusQuery.data?.auth_mode === 'gh_cli' ||
+      Boolean(githubStatusQuery.data?.active_user));
+  const isAdapterRunning = connector.connection_state === 'connected';
+  const isConnected =
+    isAdapterRunning ||
+    (connector.connection_state !== 'connecting' && githubAuthReady);
+  const isError = connector.connection_state === 'error' && !githubAuthReady;
   const allowedBotIds = connector.allowed_bot_ids;
   const defaultBotObj = bots.find((b) => b.id === connector.default_bot_id);
   const defaultBotName = defaultBotObj?.name ?? connector.default_bot_id ?? '—';
@@ -104,14 +129,12 @@ export function ConnectorCard({
             zh: 'GitHub · ETag 304 免配额轮询',
             en: 'GitHub · ETag 304 polling',
           })
-      : connector.kind === 'qq'
-        ? `OneBot v11 · ${connector.endpoint ?? ''}`
-        : connector.kind === 'feishu'
-          ? `${t('conn.longConn')}${connector.app_id ? ` · ${connector.app_id}` : ''}`
-          : connector.endpoint || t('conn.longConn');
+      : connector.kind === 'feishu'
+        ? `${t('conn.longConn')}${connector.app_id ? ` · ${connector.app_id}` : ''}`
+        : connector.endpoint || t('conn.longConn');
 
   const rawGithubAuthMode =
-    connector.kind === 'github' ? connector.config?.auth_mode : null;
+    connector.kind === 'github' ? connector.config.auth_mode : null;
   const githubAuthMode =
     connector.kind === 'github'
       ? typeof rawGithubAuthMode === 'string'
@@ -119,11 +142,8 @@ export function ConnectorCard({
         : 'gh_cli'
       : null;
 
-  const showEndpointField =
-    connector.kind !== 'feishu' && connector.kind !== 'github';
   const showAppIdField =
     connector.kind === 'feishu' ||
-    connector.kind === 'slack' ||
     githubAuthMode === 'github_app' ||
     Boolean(connector.app_id);
   const showGithubWebhookSecretField =
@@ -137,24 +157,7 @@ export function ConnectorCard({
         : githubAuthMode === 'pat'
           ? pick({ zh: 'Personal Access Token', en: 'Personal Access Token' })
           : pick({ zh: 'Webhook Secret', en: 'Webhook secret' })
-      : connector.kind === 'slack'
-        ? pick({ zh: 'Bot Token / 密钥', en: 'Bot token / secret' })
-        : connector.kind === 'webhook'
-          ? pick({ zh: 'Webhook Token / 密钥', en: 'Webhook token / secret' })
-          : pick({ zh: '应用密钥', en: 'App secret' });
-
-  const endpointPlaceholder =
-    connector.kind === 'qq'
-      ? 'ws://127.0.0.1:3001'
-      : connector.kind === 'slack'
-        ? 'https://slack.com/api'
-        : 'https://hooks.example.com/webhook';
-
-  const commitEndpoint = () => {
-    const trimmed = endpointDraft.trim();
-    if (!trimmed || trimmed === (connector.endpoint ?? '')) return;
-    onUpdate({ endpoint: trimmed });
-  };
+      : pick({ zh: '应用密钥', en: 'App secret' });
 
   const commitAppId = () => {
     const trimmed = appIdDraft.trim();
@@ -210,11 +213,12 @@ export function ConnectorCard({
       await shell.api.addConnectorWhitelist(connector.id, {
         peer_id: peerId,
         display_name: peerNameDraft.trim() || peerId,
-        peer_kind: 'dm',
+        peer_kind: peerKindDraft,
         note: '',
       });
       setPeerIdDraft('');
       setPeerNameDraft('');
+      setPeerKindDraft('dm');
       await shell.queryClient.invalidateQueries({
         queryKey: queryKeys.connectorWhitelist(connector.id),
       });
@@ -244,11 +248,9 @@ export function ConnectorCard({
   const badgeTone =
     connector.kind === 'github'
       ? 'bg-secondary text-foreground border border-border'
-      : connector.kind === 'qq'
-        ? 'bg-primary/10 text-link'
-        : connector.kind === 'feishu'
-          ? 'bg-diff-add-bg text-diff-add-fg'
-          : 'bg-muted text-muted-foreground';
+      : connector.kind === 'feishu'
+        ? 'bg-diff-add-bg text-diff-add-fg'
+        : 'bg-muted text-muted-foreground';
 
   return (
     <article
@@ -259,8 +261,12 @@ export function ConnectorCard({
       <div className="flex flex-wrap items-center gap-2.5 px-4 py-3.5 sm:flex-nowrap">
         <span
           aria-hidden="true"
+          data-testid="connector-mark-badge"
           className={cn(
-            'flex size-9 shrink-0 items-center justify-center rounded-lg text-xs font-semibold',
+            'inline-flex h-9 min-w-9 shrink-0 items-center justify-center rounded-lg text-xs font-semibold whitespace-nowrap',
+            connector.mark && connector.mark.trim().length > 2
+              ? 'px-2.5'
+              : 'w-9',
             badgeTone,
           )}
         >
@@ -280,8 +286,9 @@ export function ConnectorCard({
         </div>
 
         <span
+          data-testid="connector-status-badge"
           className={cn(
-            'inline-flex shrink-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-2xs font-medium',
+            'inline-flex shrink-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-2xs font-medium whitespace-nowrap',
             isConnected
               ? 'bg-diff-add-bg text-diff-add-fg'
               : isError
@@ -331,15 +338,15 @@ export function ConnectorCard({
             variant="ghost"
             size="xs"
             onClick={() => {
-              onLifecycle(isConnected ? 'stop' : 'start');
+              onLifecycle(isAdapterRunning ? 'stop' : 'start');
             }}
             aria-label={
-              isConnected
+              isAdapterRunning
                 ? pick({ zh: '断开连接器', en: 'Disconnect' })
                 : pick({ zh: '启动连接器', en: 'Connect' })
             }
             title={
-              isConnected
+              isAdapterRunning
                 ? pick({ zh: '断开连接器', en: 'Disconnect' })
                 : pick({ zh: '启动连接器', en: 'Connect' })
             }
@@ -400,9 +407,9 @@ export function ConnectorCard({
         </div>
       )}
 
-      {/* GitHub dedicated diagnostic panel (zero-config gh, scopes, quota, SSH mappings) */}
+      {/* GitHub dedicated diagnostic, Bot ACL policy & audit log panel */}
       {connector.kind === 'github' && (
-        <GitHubConnectorPanel connector={connector} />
+        <GitHubConnectorPanel connector={connector} bots={bots} />
       )}
 
       {/* Expandable connection configuration + write-only secret + whitelist CRUD */}
@@ -457,80 +464,6 @@ export function ConnectorCard({
                 </div>
               </>
             )}
-            {connector.kind === 'qq' && (
-              <>
-                <span className="text-muted-foreground">
-                  {t('conn.wsMode')}
-                </span>
-                <div>
-                  <div
-                    role="group"
-                    aria-label={t('conn.wsMode')}
-                    className="inline-flex rounded-md border border-border bg-background p-0.5"
-                  >
-                    <button
-                      type="button"
-                      aria-pressed={connector.transport_mode === 'forward'}
-                      onClick={() => {
-                        onUpdate({ transport_mode: 'forward' });
-                      }}
-                      className={cn(
-                        'rounded-sm px-2.5 py-1 text-xs font-medium transition-colors',
-                        connector.transport_mode === 'forward'
-                          ? 'bg-accent text-accent-foreground'
-                          : 'text-muted-foreground hover:text-foreground',
-                      )}
-                    >
-                      {t('conn.fwdWs')}
-                    </button>
-                    <button
-                      type="button"
-                      aria-pressed={connector.transport_mode === 'reverse'}
-                      onClick={() => {
-                        onUpdate({ transport_mode: 'reverse' });
-                      }}
-                      className={cn(
-                        'rounded-sm px-2.5 py-1 text-xs font-medium transition-colors',
-                        connector.transport_mode === 'reverse'
-                          ? 'bg-accent text-accent-foreground'
-                          : 'text-muted-foreground hover:text-foreground',
-                      )}
-                    >
-                      {t('conn.revWs')}
-                    </button>
-                  </div>
-                </div>
-              </>
-            )}
-
-            {showEndpointField && (
-              <>
-                <label
-                  htmlFor={`ep-${connector.id}`}
-                  className="text-muted-foreground"
-                >
-                  {t('conn.endpoint')}
-                </label>
-                <div>
-                  <Input
-                    id={`ep-${connector.id}`}
-                    value={endpointDraft}
-                    placeholder={endpointPlaceholder}
-                    onChange={(event) => {
-                      setEndpointDraft(event.target.value);
-                    }}
-                    onBlur={commitEndpoint}
-                    onKeyDown={(event) => {
-                      if (event.key === 'Enter') {
-                        event.currentTarget.blur();
-                      }
-                    }}
-                    className="h-8 max-w-sm font-mono text-xs"
-                  />
-                </div>
-              </>
-            )}
-
             {showAppIdField && (
               <>
                 <label
@@ -661,6 +594,45 @@ export function ConnectorCard({
           {/* Whitelist member CRUD */}
           <div className="space-y-2 border-t border-border/60 pt-2.5">
             <div className="flex flex-wrap items-center gap-2">
+              <div
+                role="group"
+                aria-label={pick({
+                  zh: '白名单会话类型',
+                  en: 'Whitelist peer kind',
+                })}
+                className="inline-flex h-7 items-center rounded-md border border-border bg-background p-0.5"
+              >
+                <button
+                  type="button"
+                  aria-pressed={peerKindDraft === 'dm'}
+                  onClick={() => {
+                    setPeerKindDraft('dm');
+                  }}
+                  className={cn(
+                    'rounded-sm px-2 py-0.5 text-2xs font-medium transition-colors',
+                    peerKindDraft === 'dm'
+                      ? 'bg-accent text-accent-foreground'
+                      : 'text-muted-foreground hover:text-foreground',
+                  )}
+                >
+                  {pick({ zh: '单聊', en: 'DM' })}
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={peerKindDraft === 'group'}
+                  onClick={() => {
+                    setPeerKindDraft('group');
+                  }}
+                  className={cn(
+                    'rounded-sm px-2 py-0.5 text-2xs font-medium transition-colors',
+                    peerKindDraft === 'group'
+                      ? 'bg-accent text-accent-foreground'
+                      : 'text-muted-foreground hover:text-foreground',
+                  )}
+                >
+                  {pick({ zh: '群聊', en: 'Group' })}
+                </button>
+              </div>
               <Input
                 value={peerIdDraft}
                 onChange={(e) => {
@@ -672,10 +644,15 @@ export function ConnectorCard({
                         zh: 'gh_uid:<数字 ID>',
                         en: 'gh_uid:<numeric ID>',
                       })
-                    : pick({
-                        zh: 'open_id / QQ 号',
-                        en: 'Peer ID (open_id / UID)',
-                      })
+                    : peerKindDraft === 'group'
+                      ? pick({
+                          zh: 'oc_<飞书群 chat_id>',
+                          en: 'Group ID (oc_xxx)',
+                        })
+                      : pick({
+                          zh: 'ou_<飞书 open_id>',
+                          en: 'Peer ID (ou_xxx)',
+                        })
                 }
                 aria-label={pick({
                   zh: '白名单联系人 ID',
@@ -715,6 +692,11 @@ export function ConnectorCard({
                     key={member.peer_id}
                     className="inline-flex items-center gap-1.5 rounded-full border border-border bg-background px-2.5 py-0.5 text-2xs"
                   >
+                    <span className="rounded bg-muted px-1 py-px text-[10px] font-medium text-muted-foreground">
+                      {member.peer_kind === 'group'
+                        ? pick({ zh: '群聊', en: 'Group' })
+                        : pick({ zh: '单聊', en: 'DM' })}
+                    </span>
                     <span className="font-medium text-foreground">
                       {member.display_name || member.peer_id}
                     </span>
@@ -742,34 +724,36 @@ export function ConnectorCard({
         </div>
       )}
 
-      {/* Allowed bots toggle chips */}
-      <div className="grid grid-cols-1 gap-2 border-t border-border px-4 py-3 text-xs sm:grid-cols-[140px_1fr] sm:items-center">
-        <span className="text-muted-foreground">{t('conn.allowBots')}</span>
-        <div className="flex flex-wrap gap-1.5">
-          {bots.map((bot) => {
-            const active = allowedBotIds.includes(bot.id);
-            return (
-              <button
-                key={bot.id}
-                type="button"
-                aria-pressed={active}
-                onClick={() => {
-                  onToggleBotAcl(bot.id, active);
-                }}
-                className={cn(
-                  'inline-flex h-7 items-center gap-1 rounded-full border px-2.5 font-sans text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                  active
-                    ? 'border-primary/40 bg-primary/10 font-medium text-foreground'
-                    : 'border-border bg-background text-muted-foreground hover:bg-accent hover:text-accent-foreground',
-                )}
-              >
-                <span>{bot.name}</span>
-                {active && <Check className="size-3 text-primary" />}
-              </button>
-            );
-          })}
+      {/* Allowed bots toggle chips (non-GitHub connectors; GitHub uses dedicated Bot ACL policy section) */}
+      {connector.kind !== 'github' && (
+        <div className="grid grid-cols-1 gap-2 border-t border-border px-4 py-3 text-xs sm:grid-cols-[140px_1fr] sm:items-center">
+          <span className="text-muted-foreground">{t('conn.allowBots')}</span>
+          <div className="flex flex-wrap gap-1.5">
+            {bots.map((bot) => {
+              const active = allowedBotIds.includes(bot.id);
+              return (
+                <button
+                  key={bot.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => {
+                    onToggleBotAcl(bot.id, active);
+                  }}
+                  className={cn(
+                    'inline-flex h-7 items-center gap-1 rounded-full border px-2.5 font-sans text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                    active
+                      ? 'border-primary/40 bg-primary/10 font-medium text-foreground'
+                      : 'border-border bg-background text-muted-foreground hover:bg-accent hover:text-accent-foreground',
+                  )}
+                >
+                  <span>{bot.name}</span>
+                  {active && <Check className="size-3 text-primary" />}
+                </button>
+              );
+            })}
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Default reply bot selector */}
       <div className="grid grid-cols-1 gap-2 border-t border-border px-4 py-3 text-xs sm:grid-cols-[140px_1fr] sm:items-center">

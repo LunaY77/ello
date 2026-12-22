@@ -4,8 +4,8 @@ export type OpenInTarget = 'finder' | 'vscode' | 'terminal' | 'custom';
 /** 桌面诊断日志级别。 */
 export type DesktopLogLevel = 'trace' | 'debug' | 'info' | 'warn' | 'error';
 
-/** 主进程 API 代理凭据来源：`local` 读 `$ELLO_HOME/run/api.token`，`manual` 读 `safeStorage` 密文。 */
-export type ProxyTokenSource = 'local' | 'manual';
+/** 主进程 API 代理凭据来源：`local` 读 `$ELLO_HOME/run/api.token`，`manual`/`paired` 读 `safeStorage` 密文。 */
+export type ProxyTokenSource = 'local' | 'manual' | 'paired';
 
 export interface ProxyHttpRequest {
   source: ProxyTokenSource;
@@ -15,8 +15,12 @@ export interface ProxyHttpRequest {
   headers?: Record<string, string>;
   body?: string;
   timeoutMs?: number;
+  /** 多主机场景下的主机书签 ID；主进程据此隔离读取对应 `safeStorage` 密文凭据。 */
+  profileId?: string;
   /** 仅用于连接页首次校验远端服务连通性的一次性临时 Token；落盘后主进程统一从安全存储读取。 */
   ephemeralToken?: string;
+  /** 免旧 Bearer Token 的匿名代理标记，主进程严格白名单放行 `POST /v1/pairing/exchange`。 */
+  anonymous?: boolean;
 }
 
 export interface ProxyHttpResponse {
@@ -30,6 +34,8 @@ export interface ProxySseRequest {
   baseUrl: string;
   path: string;
   headers?: Record<string, string>;
+  /** 多主机场景下的主机书签 ID；主进程据此隔离读取对应 `safeStorage` 密文凭据。 */
+  profileId?: string;
   ephemeralToken?: string;
 }
 
@@ -161,12 +167,70 @@ export interface BrowserAgentCursorEvent {
 export type BrowserHandoffReason =
   'passkey' | 'captcha' | 'login' | 'payment' | 'permission' | 'other';
 
+/** 桌面端受控文件下载确认决策（允许继续下载或拦截取消）。 */
+export type DesktopBrowserDownloadDecision = 'allow' | 'cancel';
+
+/** 桌面端受控文件下载确认 IPC 返回结果。 */
+export interface DesktopResolveBrowserDownloadResult {
+  ok: boolean;
+  download_id: string;
+  decision: DesktopBrowserDownloadDecision;
+  reason?: 'resolved' | 'expired' | 'not_found';
+}
+
 export interface BrowserHandoffEvent {
   browser_tab_id: string;
   reason: BrowserHandoffReason;
   origin: string;
   inbox_item_id?: string | null;
   message?: string | null;
+  category?: string | null;
+  reason_label?: string | null;
+  trigger_action?: string | null;
+  trigger_selector?: string | null;
+  initiated_by_bot_id?: string | null;
+  initiated_by_bot_name?: string | null;
+  domain?: string | null;
+  filename?: string | null;
+  size_bytes?: number | null;
+  download_id?: string | null;
+}
+
+/** Electron 桌面原生主题来源（对齐 `nativeTheme.themeSource`）。 */
+export type DesktopThemeSource = 'system' | 'light' | 'dark';
+
+/** 桌面主题与首帧背景色同步结果。 */
+export interface DesktopThemeState {
+  themeSource: DesktopThemeSource;
+  shouldUseDarkColors: boolean;
+  backgroundColor: string;
+}
+
+/**
+ * 桌面未读角标与窗口标题未读提示同步请求：
+ * - `count`：未静音的未读会话数；
+ * - `hasNeedsYou`：是否存在待人类拍板的 P0 `Needs you` 项；
+ * - `title`：可选的基础窗口标题（缺省 `'Ello'`）。
+ */
+export interface DesktopUnreadBadgeRequest {
+  count: number;
+  hasNeedsYou?: boolean;
+  title?: string;
+}
+
+/** 桌面未读角标同步结果。 */
+export interface DesktopUnreadBadgeResult {
+  ok: true;
+  count: number;
+  hasNeedsYou: boolean;
+  badgeText: string;
+  windowTitle: string;
+}
+
+/** 桌面主窗口唤起与聚焦结果。 */
+export interface DesktopWindowFocusResult {
+  ok: true;
+  focused: boolean;
 }
 
 export interface DesktopShellState {
@@ -174,6 +238,12 @@ export interface DesktopShellState {
   keepAwake: boolean;
   quitHold: boolean;
   tabs: BrowserTabSnapshot[];
+  themeSource?: DesktopThemeSource;
+  unreadCount?: number;
+  hasNeedsYou?: boolean;
+  zoomFactor?: number;
+  localServerUrl?: string | null;
+  managedServerPid?: number | null;
 }
 
 export interface DesktopQuitHoldPromptEvent {

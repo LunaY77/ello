@@ -1,16 +1,21 @@
-import { fireEvent, screen } from '@testing-library/react';
+import { act, fireEvent, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useLocation, useNavigate } from 'react-router';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { AppRail } from './AppRail';
 import { AppShell } from './AppShell';
 import { computeShellLayout } from './layout-math';
 import { PageHeader } from './PageHeader';
-import { TabBar } from './TabBar';
 
+import { isMac } from '@/lib/platform';
+import {
+  getNavHistoryActions,
+  resetNavHistoryState,
+} from '@/store/nav-history';
 import { getOverlaysActions, getOverlaysState } from '@/store/overlays';
 import { getPrefsActions, getPrefsState } from '@/store/prefs';
-import { getWorkbenchActions, type MainTab } from '@/store/workbench';
+import { getWorkbenchActions } from '@/store/workbench';
 import { renderWithProviders } from '@/testing/RenderWithProviders';
 
 describe('layout-math (4-tier responsive breakpoints & lossless clamping)', () => {
@@ -194,46 +199,10 @@ describe('AppRail (C05)', () => {
   });
 });
 
-describe('TabBar (C06)', () => {
-  it('selects tabs, closes via button or middle-click, and triggers + new tab', async () => {
-    const user = userEvent.setup();
-    const tabs: MainTab[] = [
-      { id: 'bot:1', kind: 'bot', botId: '1', title: '@dev-lead' },
-      { id: 'session:2', kind: 'session', sessionId: '2', title: 'PR Review' },
-    ];
-    const onSelect = vi.fn();
-    const onClose = vi.fn();
-    const onNew = vi.fn();
-
-    renderWithProviders(
-      <TabBar
-        tabs={tabs}
-        activeTabId="bot:1"
-        onSelectTab={onSelect}
-        onCloseTab={onClose}
-        onNewTab={onNew}
-      />,
-    );
-
-    const secondTab = screen.getByRole('button', { name: 'PR Review' });
-    await user.click(secondTab);
-    expect(onSelect).toHaveBeenCalledWith(tabs[1]);
-
-    // Middle click closes tab
-    fireEvent(
-      secondTab,
-      new MouseEvent('auxclick', { bubbles: true, button: 1 }),
-    );
-    expect(onClose).toHaveBeenCalledWith('session:2');
-
-    await user.click(screen.getByTestId('main-tab-new'));
-    expect(onNew).toHaveBeenCalledTimes(1);
-    expect(screen.getByTestId('main-tab-drag-spacer')).toBeInTheDocument();
-  });
-});
-
 describe('AppShell (C05–C06 geometry invariants)', () => {
   beforeEach(() => {
+    resetNavHistoryState();
+    getPrefsActions().setLocale('zh-CN');
     getPrefsActions().setSidebarCollapsed(false);
     getPrefsActions().setSidebarWidth(252);
     getPrefsActions().setRightPanelOpen(false);
@@ -316,6 +285,257 @@ describe('AppShell (C05–C06 geometry invariants)', () => {
     expect(
       screen.getByRole('button', { name: 'Collapse sidebar' }),
     ).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Previous view' }),
+    ).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Next view' })).toBeDisabled();
     expect(document.querySelectorAll('main')).toHaveLength(1);
+  });
+
+  it('renders top-left Orca-style back/forward buttons beside sidebar toggle, navigates route history without duplicating entries, and respects input guards', async () => {
+    const user = userEvent.setup();
+
+    function RoutedShellHarness() {
+      const location = useLocation();
+      const navigate = useNavigate();
+      const isBots =
+        location.pathname === '/' ||
+        location.pathname.startsWith('/b/') ||
+        location.pathname.startsWith('/s/');
+
+      return (
+        <AppShell
+          isBotsRoute={isBots}
+          simulateMacTrafficLights
+          viewportWidthOverride={1280}
+          sidebar={() => (
+            <div>
+              <button
+                type="button"
+                onClick={() => {
+                  void navigate('/b/dev-lead');
+                }}
+              >
+                go-bot
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  void navigate('/mission-control');
+                }}
+              >
+                go-tasks
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  void navigate('/settings/agents?view=skills');
+                }}
+              >
+                go-settings
+              </button>
+            </div>
+          )}
+          nonBotsContent={
+            <div data-testid="non-bots-path">
+              {location.pathname}
+              {location.search}
+            </div>
+          }
+        >
+          <div>
+            <div data-testid="current-path">
+              {location.pathname}
+              {location.search}
+            </div>
+            <input aria-label="draft-input" />
+          </div>
+        </AppShell>
+      );
+    }
+
+    renderWithProviders(<RoutedShellHarness />, { route: '/b/home' });
+
+    const backBtn = screen.getByTestId('top-chrome-nav-back');
+    const forwardBtn = screen.getByTestId('top-chrome-nav-forward');
+    expect(backBtn).toHaveAccessibleName('上一页');
+    expect(forwardBtn).toHaveAccessibleName('下一页');
+    expect(backBtn).toBeDisabled();
+    expect(forwardBtn).toBeDisabled();
+    expect(backBtn.className).toContain('app-no-drag');
+    expect(forwardBtn.className).toContain('app-no-drag');
+    expect(screen.getByTestId('current-path')).toHaveTextContent('/b/home');
+
+    // 正常导航入栈：/b/home -> /b/dev-lead -> /mission-control
+    await user.click(screen.getByRole('button', { name: 'go-bot' }));
+    expect(screen.getByTestId('current-path')).toHaveTextContent('/b/dev-lead');
+    expect(backBtn).toBeEnabled();
+    expect(forwardBtn).toBeDisabled();
+
+    await user.click(screen.getByRole('button', { name: 'go-tasks' }));
+    expect(screen.getByTestId('non-bots-path')).toHaveTextContent(
+      '/mission-control',
+    );
+
+    // 非 Bots 路由顶栏依然保留后退/前进按钮，点击后退返回 /b/dev-lead
+    const nonBotsBackBtn = screen.getByTestId('top-chrome-nav-back');
+    const nonBotsForwardBtn = screen.getByTestId('top-chrome-nav-forward');
+    expect(nonBotsBackBtn).toBeEnabled();
+    expect(nonBotsForwardBtn).toBeDisabled();
+    await user.click(nonBotsBackBtn);
+    expect(screen.getByTestId('current-path')).toHaveTextContent('/b/dev-lead');
+    expect(screen.getByTestId('top-chrome-nav-back')).toBeEnabled();
+    expect(screen.getByTestId('top-chrome-nav-forward')).toBeEnabled();
+
+    // 在输入框内触发导航快捷键不得误抢路由
+    const input = screen.getByLabelText('draft-input');
+    input.focus();
+    fireEvent.keyDown(input, {
+      key: '[',
+      code: 'BracketLeft',
+      metaKey: true,
+    });
+    fireEvent.keyDown(input, {
+      key: 'ArrowLeft',
+      code: 'ArrowLeft',
+      altKey: true,
+    });
+    expect(screen.getByTestId('current-path')).toHaveTextContent('/b/dev-lead');
+
+    // 在输入框外按历史导航快捷键（macOS ⌘[ / ⌘]，非 macOS Alt+Left / Alt+Right）可精准后退与前进
+    const isMacEnv = isMac();
+    fireEvent.keyDown(window, {
+      key: isMacEnv ? '[' : 'ArrowLeft',
+      code: isMacEnv ? 'BracketLeft' : 'ArrowLeft',
+      metaKey: isMacEnv,
+      altKey: !isMacEnv,
+    });
+    expect(screen.getByTestId('current-path')).toHaveTextContent('/b/home');
+    expect(screen.getByTestId('top-chrome-nav-back')).toBeDisabled();
+    expect(screen.getByTestId('top-chrome-nav-forward')).toBeEnabled();
+
+    fireEvent.keyDown(window, {
+      key: isMacEnv ? ']' : 'ArrowRight',
+      code: isMacEnv ? 'BracketRight' : 'ArrowRight',
+      metaKey: isMacEnv,
+      altKey: !isMacEnv,
+    });
+    expect(screen.getByTestId('current-path')).toHaveTextContent('/b/dev-lead');
+
+    // 点击前进返回 /mission-control，且前进后仍不产生重复条目
+    await user.click(screen.getByTestId('top-chrome-nav-forward'));
+    expect(screen.getByTestId('non-bots-path')).toHaveTextContent(
+      '/mission-control',
+    );
+    expect(screen.getByTestId('top-chrome-nav-forward')).toBeDisabled();
+
+    // 连退两次精确回到初始 /b/home 并禁用后退按钮
+    await user.click(screen.getByTestId('top-chrome-nav-back'));
+    expect(screen.getByTestId('current-path')).toHaveTextContent('/b/dev-lead');
+    await user.click(screen.getByTestId('top-chrome-nav-back'));
+    expect(screen.getByTestId('current-path')).toHaveTextContent('/b/home');
+    expect(screen.getByTestId('top-chrome-nav-back')).toBeDisabled();
+    expect(screen.getByTestId('top-chrome-nav-forward')).toBeEnabled();
+
+    // 从历史中间节点跳往新路径时截断前方栈
+    await user.click(screen.getByRole('button', { name: 'go-settings' }));
+    expect(screen.getByTestId('non-bots-path')).toHaveTextContent(
+      '/settings/agents?view=skills',
+    );
+    expect(screen.getByTestId('top-chrome-nav-back')).toBeEnabled();
+    expect(screen.getByTestId('top-chrome-nav-forward')).toBeDisabled();
+  });
+
+  it('skips deleted Bots/Sessions on back/forward, handles mouse side buttons, and maximizes on collapsed top-left double-click', async () => {
+    const user = userEvent.setup();
+    const windowTitlebarDoubleClick = vi
+      .fn()
+      .mockResolvedValue({ action: 'zoom' });
+    const prevDesktop = (window as { elloDesktop?: unknown }).elloDesktop;
+    (window as { elloDesktop?: unknown }).elloDesktop = {
+      isElectron: true,
+      windowTitlebarDoubleClick,
+    };
+
+    try {
+      function LiveCatalogHarness() {
+        const location = useLocation();
+        const navigate = useNavigate();
+        const isBots =
+          location.pathname.startsWith('/b/') ||
+          location.pathname.startsWith('/s/');
+        return (
+          <AppShell
+            isBotsRoute={isBots}
+            viewportWidthOverride={1280}
+            sidebar={() => (
+              <div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigate('/s/dead-sess');
+                  }}
+                >
+                  go-dead-sess
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigate('/mission-control');
+                  }}
+                >
+                  go-mc
+                </button>
+              </div>
+            )}
+            nonBotsContent={
+              <div data-testid="non-bots-loc">{location.pathname}</div>
+            }
+          >
+            <div data-testid="bots-loc">{location.pathname}</div>
+          </AppShell>
+        );
+      }
+
+      renderWithProviders(<LiveCatalogHarness />, { route: '/b/live-bot' });
+      await user.click(screen.getByRole('button', { name: 'go-dead-sess' }));
+      await user.click(screen.getByRole('button', { name: 'go-mc' }));
+      expect(screen.getByTestId('non-bots-loc')).toHaveTextContent(
+        '/mission-control',
+      );
+
+      // Mark /s/dead-sess as deleted; mouse button 3 (Back) jumps straight to /b/live-bot
+      getNavHistoryActions().setLiveCatalog({
+        validBotIds: new Set(['live-bot']),
+        validSessionIds: new Set(),
+      });
+      fireEvent(
+        window,
+        new MouseEvent('mouseup', { bubbles: true, button: 3 }),
+      );
+      expect(screen.getByTestId('bots-loc')).toHaveTextContent('/b/live-bot');
+
+      // Mouse button 4 (Forward) skips /s/dead-sess and lands on /mission-control
+      fireEvent(
+        window,
+        new MouseEvent('mouseup', { bubbles: true, button: 4 }),
+      );
+      expect(screen.getByTestId('non-bots-loc')).toHaveTextContent(
+        '/mission-control',
+      );
+
+      // Collapsed Bots top-left zone double-click invokes desktop windowTitlebarDoubleClick
+      fireEvent(
+        window,
+        new MouseEvent('mouseup', { bubbles: true, button: 3 }),
+      );
+      act(() => {
+        getPrefsActions().setSidebarCollapsed(true);
+      });
+      fireEvent.doubleClick(screen.getByTestId('top-chrome-left'));
+      expect(windowTitlebarDoubleClick).toHaveBeenCalledTimes(1);
+    } finally {
+      (window as { elloDesktop?: unknown }).elloDesktop = prevDesktop;
+    }
   });
 });

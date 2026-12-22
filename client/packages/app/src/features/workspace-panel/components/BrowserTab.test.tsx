@@ -260,10 +260,51 @@ function installMockElectronBridge() {
     ),
   };
 
+  let currentHostRect = {
+    x: 320,
+    y: 84,
+    left: 320,
+    top: 84,
+    right: 960,
+    bottom: 804,
+    width: 640,
+    height: 720,
+  };
+  const setHostRect = (next: {
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+  }) => {
+    currentHostRect = {
+      x: next.left,
+      y: next.top,
+      left: next.left,
+      top: next.top,
+      right: next.left + next.width,
+      bottom: next.top + next.height,
+      width: next.width,
+      height: next.height,
+    };
+  };
+  const origGetBoundingClientRect = HTMLElement.prototype.getBoundingClientRect;
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
+    function (this: HTMLElement): DOMRect {
+      if (this.hasAttribute('data-browser-host')) {
+        return {
+          ...currentHostRect,
+          toJSON: () => currentHostRect,
+        };
+      }
+      return origGetBoundingClientRect.call(this);
+    },
+  );
+
   window.elloDesktop = bridge;
   return {
     bridge,
     makeSnap,
+    setHostRect,
     emitCursor: (ev: BrowserAgentCursorEvent) => onCursor?.(ev),
     emitHandoff: (ev: BrowserHandoffEvent) => onHandoff?.(ev),
     emitTabUpdated: (snap: BrowserTabSnapshot) => onTabUpdated?.(snap),
@@ -329,8 +370,11 @@ describe('BrowserTab', () => {
     const urlInput = screen.getByLabelText('页面地址');
     expect(urlInput).toHaveValue('http://localhost:3000');
 
-    // Pure Web mode without headlessSnapshot shows honest guidance & desktop command
+    // Pure Web mode without headlessSnapshot shows honest guidance without dev-only mock command
     expect(screen.getByTestId('browser-web-guidance')).toHaveTextContent(
+      'http://localhost:3000',
+    );
+    expect(screen.getByTestId('browser-web-guidance')).not.toHaveTextContent(
       'pnpm --dir client desktop:dev:mock',
     );
 
@@ -646,9 +690,15 @@ describe('BrowserTab', () => {
     );
 
     const banner = screen.getByTestId('browser-handoff-banner');
+    expect(banner.className).toContain('security-surface');
+    expect(banner.className).not.toContain('warning-surface');
+    expect(
+      within(banner).getByTestId('browser-handoff-warning-dot').className,
+    ).toContain('bg-warning-dot');
     expect(banner).toHaveTextContent('Needs You');
     expect(banner).toHaveTextContent('Passkey / biometric auth');
-    expect(banner).toHaveTextContent('https://github.com');
+    expect(banner).toHaveTextContent('github.com');
+    expect(banner.textContent).not.toContain('https://github.com');
 
     await user.click(screen.getByRole('button', { name: 'Continue Agent' }));
     expect(onContinue).toHaveBeenCalledWith(
@@ -714,8 +764,15 @@ describe('BrowserTab', () => {
     popover.setAttribute('role', 'dialog');
     popover.setAttribute('data-state', 'open');
     popover.setAttribute('data-ello-allow-native-browser', 'true');
-    document.body.appendChild(popover);
-    await new Promise((r) => setTimeout(r, 30));
+    vi.useFakeTimers();
+    try {
+      document.body.appendChild(popover);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
     expect(bridge.setBrowserTabBounds).not.toHaveBeenCalledWith(
       'btab_overlay_guard',
       expect.objectContaining({ visible: false }),
@@ -1004,7 +1061,7 @@ describe('BrowserTab', () => {
   });
 
   it('exits early and hides native WebContentsView when ResizeObserver reports zero width or height', async () => {
-    const { bridge } = installMockElectronBridge();
+    const { bridge, setHostRect } = installMockElectronBridge();
     let observedCallback: ResizeObserverCallback | null = null;
     class MockResizeObserver {
       constructor(cb: ResizeObserverCallback) {
@@ -1032,8 +1089,13 @@ describe('BrowserTab', () => {
         );
       });
 
+      const hostEl = document.querySelector('[data-browser-host]');
+      expect(hostEl).not.toBeNull();
+      setHostRect({ left: 320, top: 84, width: 0, height: 600 });
+
       act(() => {
         const entry = {
+          target: hostEl,
           contentRect: { width: 0, height: 600 },
         } as unknown as ResizeObserverEntry;
         observedCallback?.([entry], {} as ResizeObserver);
@@ -1042,7 +1104,7 @@ describe('BrowserTab', () => {
       await waitFor(() => {
         expect(bridge.setBrowserTabBounds).toHaveBeenLastCalledWith(
           'btab_resize01',
-          expect.objectContaining({ visible: false }),
+          { x: 0, y: 0, width: 0, height: 0, visible: false },
         );
       });
     } finally {
@@ -1096,26 +1158,126 @@ describe('BrowserTab', () => {
       await waitFor(() => {
         expect(bridge.setBrowserTabBounds).toHaveBeenLastCalledWith(
           'btab_err_resize',
-          expect.objectContaining({ visible: false }),
+          { x: 0, y: 0, width: 0, height: 0, visible: false },
         );
       });
 
       vi.mocked(bridge.setBrowserTabBounds).mockClear();
 
+      const hostEl = document.querySelector('[data-browser-host]');
+      vi.useFakeTimers();
+      try {
+        act(() => {
+          const entry = {
+            target: hostEl,
+            contentRect: { width: 480, height: 640 },
+          } as unknown as ResizeObserverEntry;
+          observedCallback?.([entry], {} as ResizeObserver);
+        });
+
+        // 错误态下即使宿主 ResizeObserver 触发并刷过多个 rAF 帧，也绝不错误恢复 visible: true
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(120);
+        });
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(bridge.setBrowserTabBounds).not.toHaveBeenCalledWith(
+        'btab_err_resize',
+        expect.objectContaining({ visible: true }),
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('emits updated setBrowserTabBounds when hostEl shifts horizontally on sidebar collapse/expand with unchanged width/height, and zeroes bounds on unmount', async () => {
+    const { bridge, setHostRect } = installMockElectronBridge();
+    const observedElements: Element[] = [];
+    let observedCallback: ResizeObserverCallback | null = null;
+    class MockResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        observedCallback = cb;
+      }
+      observe(el: Element) {
+        observedElements.push(el);
+      }
+      unobserve() {}
+      disconnect() {}
+    }
+    vi.stubGlobal('ResizeObserver', MockResizeObserver);
+
+    getPrefsActions().setSidebarCollapsed(false);
+
+    try {
+      const rendered = renderWithProviders(
+        <div data-testid="bots-workspace-pane">
+          <aside data-landmark="sidebar" />
+          <div data-landmark="main">
+            <ControlledBrowserTab
+              sessionId="s1"
+              browserTabId="btab_drift01"
+              initialUrl="http://localhost:5173"
+            />
+          </div>
+        </div>,
+      );
+
+      await waitFor(() => {
+        expect(bridge.setBrowserTabBounds).toHaveBeenLastCalledWith(
+          'btab_drift01',
+          { x: 320, y: 84, width: 640, height: 720, visible: true },
+        );
+      });
+
+      // 除 hostEl 自身外，亦必须监听左侧栏与文档根节点等布局容器
+      const sidebarEl = document.querySelector('[data-landmark="sidebar"]');
+      expect(sidebarEl).not.toBeNull();
+      expect(observedElements).toContain(sidebarEl);
+      expect(observedElements).toContain(document.documentElement);
+
+      vi.mocked(bridge.setBrowserTabBounds).mockClear();
+
+      // 模拟左侧栏折叠：hostEl 宽高仍为 640x720，仅 left 从 320 平移至 68
+      setHostRect({ left: 68, top: 84, width: 640, height: 720 });
       act(() => {
-        const entry = {
-          contentRect: { width: 480, height: 640 },
-        } as unknown as ResizeObserverEntry;
-        observedCallback?.([entry], {} as ResizeObserver);
+        getPrefsActions().setSidebarCollapsed(true);
       });
 
       await waitFor(() => {
         expect(bridge.setBrowserTabBounds).toHaveBeenLastCalledWith(
-          'btab_err_resize',
-          expect.objectContaining({ visible: false }),
+          'btab_drift01',
+          { x: 68, y: 84, width: 640, height: 720, visible: true },
         );
       });
+
+      // 模拟侧栏展开（仅 sidebar ResizeObserver 触发宽度变化，hostEl 宽高不变仅 left 移回 320）
+      vi.mocked(bridge.setBrowserTabBounds).mockClear();
+      setHostRect({ left: 320, top: 84, width: 640, height: 720 });
+      act(() => {
+        const sidebarEntry = {
+          target: sidebarEl,
+          contentRect: { width: 252, height: 800 },
+        } as unknown as ResizeObserverEntry;
+        observedCallback?.([sidebarEntry], {} as ResizeObserver);
+      });
+
+      await waitFor(() => {
+        expect(bridge.setBrowserTabBounds).toHaveBeenLastCalledWith(
+          'btab_drift01',
+          { x: 320, y: 84, width: 640, height: 720, visible: true },
+        );
+      });
+
+      // 卸载时立即归零 bounds，绝不残留在对话区上方
+      vi.mocked(bridge.setBrowserTabBounds).mockClear();
+      rendered.unmount();
+      expect(bridge.setBrowserTabBounds).toHaveBeenLastCalledWith(
+        'btab_drift01',
+        { x: 0, y: 0, width: 0, height: 0, visible: false },
+      );
     } finally {
+      getPrefsActions().setSidebarCollapsed(false);
       vi.unstubAllGlobals();
     }
   });
@@ -1265,5 +1427,237 @@ describe('BrowserTab', () => {
     ).toHaveLength(0);
 
     unmount();
+  });
+
+  it('displays compact bot/action/reason attribution without raw rule codes and renders BrowserDownloadBanner for agent downloads', async () => {
+    const user = userEvent.setup();
+    const onAllow = vi.fn();
+    const onBlock = vi.fn();
+
+    const { unmount } = renderWithProviders(
+      <ControlledBrowserTab
+        sessionId="s1"
+        browserTabId="btab_pay01"
+        initialUrl="https://billing.stripe.com/checkout"
+        handoff={{
+          browser_tab_id: 'btab_pay01',
+          reason: 'payment',
+          category: 'payment',
+          reason_label: 'RULE_PAYMENT_INTERCEPT_V2',
+          trigger_action: 'click',
+          initiated_by_bot_name: '@coder',
+          domain: 'billing.stripe.com',
+          origin: 'https://billing.stripe.com',
+        }}
+      />,
+    );
+
+    const banner = screen.getByTestId('browser-handoff-banner');
+    expect(banner).toHaveClass('security-surface');
+    expect(banner).toHaveTextContent('coder');
+    expect(banner.textContent).not.toContain('@coder');
+    expect(banner).toHaveTextContent('click');
+    expect(banner).toHaveTextContent('命中支付确认规则');
+    expect(banner.textContent).not.toContain('RULE_PAYMENT_INTERCEPT_V2');
+    unmount();
+
+    renderWithProviders(
+      <ControlledBrowserTab
+        sessionId="s1"
+        browserTabId="btab_dl01"
+        initialUrl="https://github.com/releases"
+        handoff={{
+          browser_tab_id: 'btab_dl01',
+          reason: 'permission',
+          category: 'download',
+          trigger_action: 'download',
+          initiated_by_bot_name: '@coder',
+          domain: 'github.com',
+          origin: 'https://github.com',
+          filename: 'report-2026.csv',
+          size_bytes: 1_468_006,
+        }}
+        onHandoffContinue={onAllow}
+        onHandoffCancel={onBlock}
+      />,
+    );
+
+    const dlBanner = screen.getByTestId('browser-download-banner');
+    expect(dlBanner).toHaveClass('security-surface');
+    expect(dlBanner).toHaveTextContent('确认下载文件');
+    expect(dlBanner).toHaveTextContent('coder');
+    expect(dlBanner).toHaveTextContent('report-2026.csv');
+    expect(dlBanner).toHaveTextContent('1.4 MB');
+    await user.click(screen.getByTestId('browser-download-allow-btn'));
+    expect(onAllow).toHaveBeenCalledTimes(1);
+  });
+
+  it('routes local desktop download allow/block to desktop IPC resolveBrowserDownload and never calls server /resume', async () => {
+    const user = userEvent.setup();
+    const resolveBrowserDownload = vi.fn().mockResolvedValue({
+      ok: true,
+      download_id: 'dl_local_1',
+      decision: 'allow',
+      reason: 'resolved',
+    });
+    const { bridge } = installMockElectronBridge();
+    bridge.resolveBrowserDownload = resolveBrowserDownload;
+
+    const handoffApi: BrowserHandoffApi = {
+      getTab: vi.fn().mockResolvedValue({
+        browser_tab_id: 'btab_dl_ipc',
+        control_owner: 'agent',
+        control_epoch: 0,
+      }),
+      takeover: vi.fn(),
+      resume: vi.fn(),
+    };
+
+    const { unmount } = renderWithProviders(
+      <ControlledBrowserTab
+        sessionId="s1"
+        browserTabId="btab_dl_ipc"
+        initialUrl="https://github.com/releases"
+        handoffApi={handoffApi}
+        handoff={{
+          browser_tab_id: 'btab_dl_ipc',
+          download_id: 'dl_local_1',
+          reason: 'permission',
+          category: 'download',
+          trigger_action: 'download',
+          initiated_by_bot_name: 'coder',
+          domain: 'github.com',
+          origin: 'https://github.com',
+          filename: 'release.tar.gz',
+          size_bytes: 2_048_000,
+          inbox_item_id: null,
+        }}
+      />,
+    );
+
+    await user.click(screen.getByTestId('browser-download-allow-btn'));
+    await waitFor(() => {
+      expect(resolveBrowserDownload).toHaveBeenCalledWith(
+        'btab_dl_ipc',
+        'dl_local_1',
+        'allow',
+      );
+    });
+    expect(handoffApi.resume).not.toHaveBeenCalled();
+    expect(
+      screen.queryByTestId('browser-download-banner'),
+    ).not.toBeInTheDocument();
+    unmount();
+
+    resolveBrowserDownload.mockResolvedValueOnce({
+      ok: true,
+      download_id: 'dl_local_2',
+      decision: 'cancel',
+      reason: 'resolved',
+    });
+
+    renderWithProviders(
+      <ControlledBrowserTab
+        sessionId="s1"
+        browserTabId="btab_dl_ipc"
+        initialUrl="https://github.com/releases"
+        handoffApi={handoffApi}
+        handoff={{
+          browser_tab_id: 'btab_dl_ipc',
+          download_id: 'dl_local_2',
+          reason: 'permission',
+          category: 'download',
+          trigger_action: 'download',
+          initiated_by_bot_name: 'coder',
+          domain: 'github.com',
+          origin: 'https://github.com',
+          filename: 'blocked.bin',
+          size_bytes: 512,
+          inbox_item_id: null,
+        }}
+      />,
+    );
+
+    await user.click(screen.getByTestId('browser-download-block-btn'));
+    await waitFor(() => {
+      expect(resolveBrowserDownload).toHaveBeenCalledWith(
+        'btab_dl_ipc',
+        'dl_local_2',
+        'cancel',
+      );
+    });
+    expect(handoffApi.resume).not.toHaveBeenCalled();
+    expect(
+      screen.queryByTestId('browser-download-banner'),
+    ).not.toBeInTheDocument();
+  });
+
+  it('forces setBrowserTabBounds resync on fontSize changes across 12/13/14/15/18 even when CSS rect stays identical, and keeps hidden tab hidden', async () => {
+    const { bridge, setHostRect } = installMockElectronBridge();
+    getPrefsActions().setFontSize(14);
+    setHostRect({ left: 817, top: 71, width: 524, height: 1073 });
+
+    try {
+      renderWithProviders(
+        <ControlledBrowserTab
+          sessionId="s1"
+          browserTabId="btab_zoom_resync"
+          initialUrl="http://localhost:5173"
+        />,
+      );
+
+      await waitFor(() => {
+        expect(bridge.setBrowserTabBounds).toHaveBeenLastCalledWith(
+          'btab_zoom_resync',
+          { x: 817, y: 71, width: 524, height: 1073, visible: true },
+        );
+      });
+
+      // 即使宿主 CSS 矩形数值巧合完全不变，切换 fontSize (15 -> 18 -> 13 -> 12 -> 14) 也必须清除去重缓存并强制重发
+      for (const nextSize of [15, 18, 13, 12, 14]) {
+        vi.mocked(bridge.setBrowserTabBounds).mockClear();
+        act(() => {
+          getPrefsActions().setFontSize(nextSize);
+        });
+        await waitFor(() => {
+          expect(bridge.setBrowserTabBounds).toHaveBeenCalledWith(
+            'btab_zoom_resync',
+            { x: 817, y: 71, width: 524, height: 1073, visible: true },
+          );
+        });
+      }
+
+      // 遮挡隐藏态（如打开设置弹窗调字号）下切换 fontSize 绝不得误把原生视图重新显露出来
+      act(() => {
+        getOverlaysActions().pushNativeBrowserOcclusion();
+      });
+      await waitFor(() => {
+        expect(bridge.setBrowserTabBounds).toHaveBeenLastCalledWith(
+          'btab_zoom_resync',
+          { x: 0, y: 0, width: 0, height: 0, visible: false },
+        );
+      });
+
+      vi.mocked(bridge.setBrowserTabBounds).mockClear();
+      act(() => {
+        getPrefsActions().setFontSize(16);
+      });
+      expect(bridge.setBrowserTabBounds).not.toHaveBeenCalledWith(
+        'btab_zoom_resync',
+        expect.objectContaining({ visible: true }),
+      );
+
+      act(() => {
+        getOverlaysActions().popNativeBrowserOcclusion();
+      });
+      await waitFor(() => {
+        expect(bridge.setBrowserTabBounds).toHaveBeenLastCalledWith(
+          'btab_zoom_resync',
+          { x: 817, y: 71, width: 524, height: 1073, visible: true },
+        );
+      });
+    } finally {
+      getPrefsActions().setFontSize(14);
+    }
   });
 });

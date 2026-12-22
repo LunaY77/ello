@@ -11,13 +11,20 @@ import type {
   BrowserSyncedCommentPin,
   BrowserTabBounds,
   BrowserTabSnapshot,
+  DesktopBrowserDownloadDecision,
   DesktopLogLevel,
   DesktopNotificationClickEvent,
   DesktopQuitHoldPromptEvent,
   DesktopReadLocalTextFileRequest,
   DesktopReadLocalTextFileResult,
+  DesktopResolveBrowserDownloadResult,
   DesktopShellState,
+  DesktopThemeSource,
+  DesktopThemeState,
   DesktopTitlebarDoubleClickResult,
+  DesktopUnreadBadgeRequest,
+  DesktopUnreadBadgeResult,
+  DesktopWindowFocusResult,
   OpenInTarget,
   ProxyHttpRequest,
   ProxyHttpResponse,
@@ -82,17 +89,17 @@ export interface DesktopInvokeMap {
   localApiPort: DesktopInvokeRoute<'ello:desktop:local-api-port', [], number>;
   remoteTokenSave: DesktopInvokeRoute<
     'ello:desktop:token:remote-save',
-    [token: string],
+    [token: string, profileId?: string],
     { ok: true }
   >;
   remoteTokenClear: DesktopInvokeRoute<
     'ello:desktop:token:remote-clear',
-    [],
+    [profileId?: string],
     { ok: true }
   >;
   proxyHasToken: DesktopInvokeRoute<
     'ello:desktop:proxy:has-token',
-    [source: ProxyTokenSource],
+    [source: ProxyTokenSource, profileId?: string],
     boolean
   >;
   proxyHttp: DesktopInvokeRoute<
@@ -194,6 +201,15 @@ export interface DesktopInvokeMap {
     [browserTabId: string, commentId: string, labels?: BrowserInspectLabels],
     { focused: boolean }
   >;
+  browserResolveDownload: DesktopInvokeRoute<
+    'ello:desktop:browser:resolve-download',
+    [
+      browserTabId: string,
+      downloadId: string,
+      decision: DesktopBrowserDownloadDecision,
+    ],
+    DesktopResolveBrowserDownloadResult
+  >;
   readLocalTextFile: DesktopInvokeRoute<
     'ello:desktop:fs:read-local-text',
     [request: DesktopReadLocalTextFileRequest],
@@ -203,6 +219,26 @@ export interface DesktopInvokeMap {
     'ello:desktop:window:titlebar-double-click',
     [],
     DesktopTitlebarDoubleClickResult
+  >;
+  windowFocus: DesktopInvokeRoute<
+    'ello:desktop:window:focus',
+    [],
+    DesktopWindowFocusResult
+  >;
+  setThemeSource: DesktopInvokeRoute<
+    'ello:desktop:set-theme-source',
+    [theme: DesktopThemeSource],
+    DesktopThemeState
+  >;
+  setUnreadBadge: DesktopInvokeRoute<
+    'ello:desktop:set-unread-badge',
+    [request: DesktopUnreadBadgeRequest],
+    DesktopUnreadBadgeResult
+  >;
+  setZoomFactor: DesktopInvokeRoute<
+    'ello:desktop:set-zoom-factor',
+    [factor: number],
+    { zoomFactor: number }
   >;
 }
 
@@ -298,9 +334,9 @@ export interface ElloDesktopBridge {
   setQuitHold(enabled: boolean): Promise<{ enabled: boolean }>;
   confirmQuit(): Promise<{ ok: true }>;
   getDesktopState(): Promise<DesktopShellState>;
-  saveRemoteToken(token: string): Promise<{ ok: true }>;
-  clearRemoteToken(): Promise<{ ok: true }>;
-  proxyHasToken(source: ProxyTokenSource): Promise<boolean>;
+  saveRemoteToken(token: string, profileId?: string): Promise<{ ok: true }>;
+  clearRemoteToken(profileId?: string): Promise<{ ok: true }>;
+  proxyHasToken(source: ProxyTokenSource, profileId?: string): Promise<boolean>;
   proxyHttp(request: ProxyHttpRequest): Promise<ProxyHttpResponse>;
   proxySseStart(request: ProxySseRequest): Promise<ProxySseStartResponse>;
   proxySseStop(streamId: string): Promise<{ ok: true }>;
@@ -363,10 +399,20 @@ export interface ElloDesktopBridge {
     commentId: string,
     labels?: BrowserInspectLabels,
   ): Promise<{ focused: boolean }>;
+  resolveBrowserDownload?(
+    browserTabId: string,
+    downloadId: string,
+    decision: DesktopBrowserDownloadDecision,
+  ): Promise<DesktopResolveBrowserDownloadResult>;
   readLocalTextFile(
     request: DesktopReadLocalTextFileRequest,
   ): Promise<DesktopReadLocalTextFileResult>;
   windowTitlebarDoubleClick(): Promise<DesktopTitlebarDoubleClickResult>;
+  focusWindow?(): Promise<DesktopWindowFocusResult>;
+  setThemeSource?(theme: DesktopThemeSource): Promise<DesktopThemeState>;
+  setUnreadBadge?(
+    request: DesktopUnreadBadgeRequest,
+  ): Promise<DesktopUnreadBadgeResult>;
   onAgentCursor(
     listener: (payload: BrowserAgentCursorEvent) => void,
   ): () => void;

@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { ArrowUp, Plus, Settings, Trash2 } from 'lucide-react';
+import { ArrowUp, Plus, Settings } from 'lucide-react';
 
 import { Button } from './Button';
 
@@ -42,13 +42,6 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-export const Primary: Story = {};
-export const Destructive: Story = {
-  args: { variant: 'destructive', children: '删除' },
-};
-export const Outline: Story = {
-  args: { variant: 'outline', children: '取消' },
-};
 export const Pill: Story = { args: { variant: 'pill', children: '新会话' } };
 
 export const StateMatrix: Story = {
@@ -115,22 +108,6 @@ export const StateMatrix: Story = {
       </div>
     );
   },
-};
-
-export const Icons: Story = {
-  render: () => (
-    <div className="flex items-center gap-2">
-      <Button size="icon" aria-label="发送">
-        <ArrowUp />
-      </Button>
-      <Button variant="ghost" size="icon-sm" aria-label="设置">
-        <Settings />
-      </Button>
-      <Button variant="outline" size="icon-xs" loading aria-label="删除中">
-        <Trash2 />
-      </Button>
-    </div>
-  ),
 };
 
 export const WorstCase: Story = {

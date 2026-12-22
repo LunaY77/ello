@@ -24,7 +24,7 @@ import {
   renderWithProviders,
 } from '@/testing/RenderWithProviders';
 
-describe('Wave 1 R2 B1: BrowserTab external URL sync, file:// address parsing, NewTabLauncher & Workbench persistence', () => {
+describe('BrowserTab external URL sync, file:// address parsing, NewTabLauncher & Workbench persistence', () => {
   beforeEach(() => {
     resetWorkbenchState();
   });
@@ -140,7 +140,7 @@ describe('Wave 1 R2 B1: BrowserTab external URL sync, file:// address parsing, N
     });
   });
 
-  it('opens transient launcher tab without persisting it, promotes in-place, and drops legacy preview tabs on sanitize', () => {
+  it('opens transient launcher tab without persisting it, promotes in-place, and drops removed preview tabs on sanitize', () => {
     const actions = getWorkbenchActions();
     actions.activateBotSpace('bot_1', 'Home');
     const launcher = actions.openLauncherTab('bot_1', 'primary', '新标签页');

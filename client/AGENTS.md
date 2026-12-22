@@ -1,89 +1,98 @@
-# Client 开发规范
+# Client 开发规范（`client/`）
 
-> **Agent 速查卡**
-> - **适用包**：`client/packages/app`（`@ello/app`）与 `client/packages/desktop-electron`（桌面端壳 Desktop）。
-> - **核心架构**：`app -> features -> 共享层` 单向依赖，由 ESLint `import-x/no-restricted-paths` 强制拦截。
-> - **实时同步**：Global Delta SSE（`GET /v1/events/stream` + `Last-Event-ID`，断流兜底 `GET /v1/events/changes`）+ 单会话 SSE。
-> - **视觉与双语**：零颜色字面量、中英双语（`zh-CN` / `en`）、五态 Storybook 覆盖。
-> - **关联文档**：[前端架构](../docs/frontend/client-architecture.md)、[DESIGN.md](../DESIGN.md)、[研发与测试 SOP](../docs/sop/development-and-qa.md)。
+本文件适用于 `client/` pnpm workspace 下的 `@ello/desktop-contract`（跨进程 IPC 契约）、`@ello/desktop-electron`（Electron 40 桌面主进程）与 `@ello/app`（React 19 + React Compiler 1.0 Web/桌面渲染层）。客户端作为薄 GUI 投影，仅通过 Go `ello-server`（默认 `~/.ello` 与 `127.0.0.1:18421`）的 HTTP/SSE/WS 接口通信，不直接读写 SQLite 或本地会话 JSONL。
+- **关联文档**：[前端架构总览](../docs/frontend/client-architecture.md) · [Electron 40 桌面端实现](../docs/frontend/desktop-electron.md) · [前端数据流与实时同步](../docs/frontend/data-flow-and-realtime-sync.md) · [前端测试与调试手册](../docs/sop/frontend-testing-and-debugging.md) · [`DESIGN.md`](../DESIGN.md)
 
-适用于 `client/` 下的 `@ello/app`（Web/桌面渲染层）与 `@ello/desktop-electron`（桌面端壳 Desktop）：客户端只经 **Ello 服务端（`ello serve`）** 的 HTTP/SSE/WS 接口读写，不直接访问本地数据库或会话文件。
+---
 
-## 1. 包结构
+## 1. 包结构与目录分层
 
 ```text
-packages/app/src/
-├── app/           应用入口、Provider、HashRouter 路由与 route module
-├── features/      按业务领域组织；每个 feature 的 index.ts 是其唯一对外出口
-├── components/    无业务归属、可跨 feature 复用的基础与布局组件
-├── lib/           跨业务基础设施（强类型 API 客户端、桌面端桥接、i18n、快捷键、导航）
-├── store/         客户端本地状态（Zustand）
-├── hooks/  utils/  config/  testing/
+client/packages/
+├── desktop-contract/src/  共享 IPC 通道常量、载荷类型与运行时桥接声明
+├── desktop-electron/src/  Electron 40 主进程、双 Preload 沙箱桥、服务自启、6-LRU 原生视口池与 HostBridge
+└── app/src/
+    ├── app/               应用入口、AppProvider、HashRouter 路由拼装与全局快捷键作用域分发
+    ├── features/          13 个业务领域包；每个 feature 的 index.ts 是其唯一对外出口
+    ├── components/        无业务归属的通用布局（AppShell、SpaceTabBar）与 Radix UI 原语（ui/*）
+    ├── lib/               跨业务基础设施（openapi-fetch 客户端、桌面桥接、i18n、主题、快捷键、导航）
+    ├── store/             6 个核心扁平 Zustand Store + nav-history 应用内路由历史栈
+    └── hooks/  utils/  config/  testing/
 ```
 
-更细的模块拆解见 [前端架构](../docs/frontend/client-architecture.md)。
+---
 
-## 2. 单向依赖
+## 2. 单向依赖与跨进程同步铁律
 
 ```text
-app -> features -> components / hooks / lib / store / utils / config
+app  ──▶  features/* (跨包仅限引用对方 index.ts)  ──▶  components / hooks / lib / store / utils / config
 ```
 
-- feature 之间只能通过彼此的 `index.ts` 导入，禁止深挖其他 feature 的内部文件；同一 feature 内部使用相对路径。
-- feature 不导入 `app`；共享层（`components`、`hooks`、`lib`、`store`、`utils`、`config`）不导入 `features` 或 `app`。`testing/` 为测试装配辅助层，不受共享层 ESLint 禁令拦截（不进入生产构建产物）。
-- **Electron IPC 3 处同步铁律**：在 `@ello/desktop-electron` 中新增、删除或改名任何 IPC 通道时，必须同时同步 `src/desktop-ipc.ts`、`src/preload.ts` 与 `sandbox: true` 单文件自包含入口 `src/preload-entry.ts`（并同步更新渲染层 `src/lib/desktop/`）。
-- 需要组合两个 feature 时，在 `app/routes/` 的 route module 中拼装，被组合的组件预留 slot（如 `banner`、`footer`），不互相直接渲染。
-- 被多个 feature 复用的能力应上提到 `lib`、`components` 或独立的公共 feature（如 `features/connection`）。
-- 以上规则由 ESLint `import-x/no-restricted-paths` 守护，违规会导致 `make check` 失败。
+- **模块边界强拦截**：feature 之间严禁深挖彼此内部子文件；feature 不导入 `app`；共享层（`components`、`hooks`、`lib`、`store`、`utils`、`config`）严禁反向导入 `features` 或 `app`；`lib/` 不反向导入 `store/`。`testing/` 仅用于测试与 Story，绝不进入生产构建产物。上述边界由 ESLint `import-x/no-restricted-paths` 强制阻断。
+- **路由层组合**：需要跨两个 feature 组合界面时，统一在 `app/routes/*` 中通过插槽（props/slots）拼装，不在一个 feature 内直接耦合渲染另一个重业务面板。
+- **Electron IPC 同步铁律**：在 `sandbox: true` 下新增、删除或修改任何桌面 IPC 通道时，必须在同一提交内同步更新 `@ello/desktop-contract`、`desktop-electron/src/desktop-ipc.ts`、`src/preload.ts`、单文件自包含入口 `src/preload-entry.ts` 以及渲染层 `app/src/lib/desktop/`。
 
-## 3. 状态与数据同步
+---
 
-- **服务端状态**：由 `@tanstack/react-query` 管理。每个 `ConnectionSession` 独占一个 `QueryClient`，断开或切换服务端时销毁重建，防止跨实例数据泄漏。组件经 `useQuery` / `useInfiniteQuery` 读取，写操作统一经 `ConnectionSession` 发起并维护缓存一致性。
+## 3. 状态边界与双通道实时同步
+
+- **服务端状态唯一归属**：所有服务端实体均由当前 `ConnectionSession` 独占的 TanStack `QueryClient`（`staleTime: Infinity`、`refetchOnWindowFocus: false`）托管；切换主机或断开连接时立即中止旧流并销毁旧 `QueryClient`，彻底杜绝跨主机串台与组件私自定时轮询。
 - **双通道实时同步**：
-  - **通道一（全局控制面增量）**：`ChangeSyncBridge` 订阅 Global Delta SSE（`GET /v1/events/stream`，支持 `Last-Event-ID` 断点续传）；断流或首轮补齐时自动走 `GET /v1/events/changes` 兜底追平，按实体类型精准失效对应 query 并触发外发消息对账。
-  - **通道二（单会话流式输出）**：`SessionStreamService` 订阅 `GET /v1/sessions/{id}/stream`，经 `eventsource-parser` 解析增量帧写入 `store/shell` 的 `drafts`；服务端落盘的会话记录仍是唯一事实来源。
-- **客户端状态（Zustand）**：三个 store（`shell`、`prefs`、`ui`）均使用纯函数 `StateCreator` 按 slice 拆分（`slices/<name>/initial-state.ts`、`action.ts`、`selectors.ts`、`store.ts`、`index.ts`）。`store/shell` 仅保存 `connection`、`drafts`、`outgoing`；`store/ui` 对 `expanded` / `scroll` / `drafts` 做有界 LRU 管理并及时回收 `ObjectURL`。组件内用 `usePrefsStore(selector)`，React 之外用 `getPrefsState()`。
-- **路由与凭据**：当前会话由路由决定（`config/paths.ts`、`lib/navigation.ts`），不写入 store；`lib/` 不反向导入 `store/`。API Token 不进 `localStorage` 与偏好 store：桌面端经 `lib/desktop/` 由 Electron 主进程受控存取，Web 端存 `sessionStorage`。
-- 短暂的界面交互态（如“改名中”“正在连接”）保留在组件 `useState` 中；待发送队列状态放在 `store/shell` 的 `outgoing`。
+  - **通道一（Global Delta SSE）**：`ChangeSyncBridge` 从 `bootstrap.latest_change_seq` 起步订阅 `GET /v1/events/stream`（断流自动走 `GET /v1/events/changes` 批量追平），原地修补或定向失效对应 Query，并处理跨工作台 `workbench.command` 铺场/租约清场指令。
+  - **通道二（Per-Session SSE）**：`SessionStreamService` 订阅 `GET /v1/sessions/:sid/stream`，将高频流式增量写入内存 `store/stream-buffer.ts`；当运行到达终态或重同步时，拉取 `GET /v1/sessions/:sid/records` 以服务端 JSONL v4 落盘记录整步替换内存草稿。
+- **纯客户端扁平 Zustand Store（`src/store/`）**：
+  - **`connection.ts`**：连接握手状态机、目标地址与离线/吊销原因（纯内存，严禁存 Token）；
+  - **`stream-buffer.ts`**：按会话组织的流式增量与待发幂等对账队列（纯内存）；
+  - **`composer-drafts.ts`**：按会话隔离的未发草稿与图片附件引用（淘汰/清空时自动调用 `URL.revokeObjectURL` 释放 `blob:`）；
+  - **`prefs.ts`**：主题、语言、字号缩放、侧栏宽度与终端本机外观偏好（持久化于 `localStorage['ello.prefs']`，升级版本号须同步 `public/theme-boot.js`）；
+  - **`overlays.ts`**：全局弹窗与原生浏览器显式遮挡引用计数（纯内存）；
+  - **`workbench.ts`**：Bot Spaces v2 多标签/左右 1–2 分屏快照（持久化于 `localStorage['ello.workbench.spaces.v2']` 并按白名单清洗瞬态标签）、右侧四切页当前页签及有界 LRU 展开/滚动记录；
+  - **`nav-history.ts`**：顶栏左上角 `← / →` 最多 100 条路由历史栈（纯内存）。
+  - 组件内统一通过细粒度 selector `useXxxStore((s) => s.field)` 订阅，组件树外使用 `getXxxState()` / `getXxxActions()`。
+- **凭据安全隔离**：Bearer Token 严禁写入 `localStorage` 或任何 Zustand Store；桌面端由 Electron 主进程通过防 TOCTOU 本机 `api.token` 读取与 `safeStorage` 系统钥匙串管理，纯 Web 端仅存当前标签页会话内存。
 
-## 4. 路由
+---
 
-- 统一使用 `createHashRouter`；所有路径与链接构造集中在 `src/config/paths.ts`，禁止在业务代码中硬编码路由字符串。
-- `src/app/routes/*` 只负责读取路由参数、组装 feature 与跳转，可复用逻辑留在 feature 内部。
-- 在 React 组件树之外（如全局快捷键、发送后跳转）统一调用 `lib/navigation.ts`：`navigate()` 专用于跳转会话，通用路由使用 `navigateTo()`，Bot 空间使用 `navigateBot()`。
+## 4. 路由、视觉约束与中英双语（i18n）
 
-## 5. UI、样式与多语言（i18n）
+- **路由与作用域**：统一采用 `createHashRouter`，全部路径集中在 `src/config/paths.ts` 构造，组件树外跳转统一调 `lib/navigation.ts`；从 Bots 切往全页路由时后台保活面板必须标记 `inert` 并隔离工作区快捷键作用域。
+- **五条硬性视觉红线（详见 [`DESIGN.md`](../DESIGN.md)）**：
+  1. 业务 `.tsx` 严禁硬编码任何颜色字面量（由 `no-color-literals.test.ts` 与 `contrast.test.ts` 88 组双主题对比度测试守门）；
+  2. 严禁在高度 `> 20px` 的容器或横幅（含 `BrowserHandoffBanner`）铺设琥珀底色；
+  3. 具体 Bot 名称一律显示纯名，严禁自动拼接 `@` 前缀；
+  4. 严禁在开关、菜单或表单控件下方堆砌灰色解释副标题，严禁暴露未实现后端逻辑的假开关；
+  5. 全局总控台列表行点击只聚焦并展开右侧 `ItemDetailView`，不直接修改工作项状态。
+- **双语（`zh-CN` / `en`）**：所有可见文案统一经 `useI18n()` 的 `t(key, vars?)` 或 `pick({ zh, en })` 输出，严禁散落硬编码语言分支；按钮表面不印快捷键字符（仅展示在 Tooltip 或菜单项右侧）。
+- **原生浏览器遮挡避让**：弹出模态框、命令面板、底栏/左轨菜单或按住 `ResizeHandle` 拖拽分屏与侧栏期间，必须对称调用 `pushNativeBrowserOcclusion()` / `popNativeBrowserOcclusion()` 避让 Electron 原生 `WebContentsView`。
 
-- 基础 UI 原语位于 `src/components/ui/<name>/<Name>.tsx`（配合 `index.ts`），基于 Radix UI 与 Tailwind CSS 4，遵循 [DESIGN.md](../DESIGN.md) 中的语义 Token 与交互约束。
-- 颜色只允许引用 `src/index.css` 语义变量（配合 `color-mix()`）；业务 `.tsx` 中出现 `#hex` / `rgb()` / `hsl()` / `oklch()` 字面量会被 `no-color-literals.test.ts` 直接拦截，亮/暗双主题对比度由 `contrast.test.ts` 自动守卫。
-- **中英双语（i18n）**：通过 `src/hooks/use-i18n.ts` 的 `useI18n()` 与 `src/lib/i18n/` 提供类型安全的双语能力（默认 `zh-CN`，支持切换 `en`，持久化在 `store/prefs` 的 `locale`）。统一使用 `t(key, vars?)`（字典强类型键）与 `pick({ zh, en })`（局部或后端结构化双语对象）双轨 API，不散落硬编码 `locale === 'zh-CN'` 分支；按钮表面不印快捷键文字（仅在 Tooltip 与菜单项右侧展示）。
-- **桌面端原生视图避让**：弹出模态框、命令面板或覆盖右侧区域的浮层时，必须对称调用 `pushNativeBrowserOcclusion()` / `popNativeBrowserOcclusion()`，避免被 Electron 原生 `WebContentsView` 遮挡。
+---
 
-## 6. 命名与格式
+## 5. 命名、格式与测试分层卫生
 
-- `*.ts` 使用 `kebab-case`，`*.tsx` 使用 `PascalCase`，目录使用 `kebab-case`（由 `eslint-plugin-check-file` 检查）。
-- 跨目录导入统一使用 `@/` 别名；导入顺序为 builtin、external、parent、sibling、index、`@/`（`import-x/order`，可用 `pnpm lint:fix` 自动整理）。
-- 代码格式由 Prettier 统一（单引号、尾逗号、80 列；`@ello/app` 配合 `prettier-plugin-tailwindcss` 自动排序类名）。
+- **文件命名与导入顺序**：纯 TS 模块用 `kebab-case.ts`，React 组件用 `PascalCase.tsx`，目录用 `kebab-case`（`eslint-plugin-check-file` 校验）；跨目录导入走 `@/` 别名，由 Prettier + `prettier-plugin-tailwindcss` 统一格式化。
+- **测试卫生硬规则**：
+  - **环境严格分离**：纯逻辑、解析器、同步器与 Store 测试必须写为 **`.test.ts`**（Node 环境，零 DOM 开销）；仅挂载 React 组件的测试写为 **`.test.tsx`**（`jsdom`）；
+  - **零固定 `sleep` 与零重复主题 Story**：异步测试使用虚拟时钟与确定性事件驱动，对接内存 `testing/fake-backend.ts`（不 mock `ApiClient`）；每个组件维护覆盖五态的 `*.stories.tsx`，严禁手工复制 Light/Dark 重复变体（由 `make storybook-check` 自动在双主题下扫描全部 94 份套件并执行 `axe-core` 检查）。
 
-## 7. 测试分层
+---
 
-- **Vitest**：覆盖单元、组件、hook、store 与 Electron 主进程逻辑。接口测试使用 `testing/fake-backend.ts` 内存版 **本地假后端**（实现会话、记录、Global Delta SSE 与兜底增量接口），配合 `createTestShell` 与手动时钟；不碰真实网络或固定 `sleep`，不 mock `Shell` 或 `ApiClient`。
-- **Storybook**：共享组件与复杂交互组件必须维护 `*.stories.tsx`（覆盖正常、空态、加载、错误与极端数据），改动视觉或行为时同步更新并通过 `make storybook-check`。
-- **Playwright 离线冒烟（`./scripts/run-smoke.sh`）**：真实浏览器对接 `scripts/fake-backend.ts`，验证布局、滚动、快捷键、SSE 同步与多语言切换。
-- **Playwright 真实后端全栈冒烟（`./scripts/run-fullstack-smoke.sh`）**：零模型费用启动真实 Python `ello serve` 与临时 `ELLO_HOME`，验证前后端真实契约与 SSE 联调。
-- **Playwright 真机全栈（`make app-live`）**：在临时 `ELLO_HOME` 启动真实 `ello serve` 并调用真实模型验证主路径；改动 `lib/api`、`ConnectionSession` 或记录解析时务必运行一次。
-
-## 8. 常用命令
+## 6. 常用开发与校验命令
 
 ```bash
+# 在仓库根目录执行
+make client-check                              # typecheck + ESLint + Prettier + Vitest + 桌面端与 App 构建
+make storybook-check                           # 构建 Storybook 10 并自动巡检 Light/Dark 双主题与 axe-core
+./scripts/run-smoke.sh                         # 动态空闲端口运行 Playwright 离线冒烟（scripts/fake-backend.ts）
+make app-go-e2e                                # 临时 ELLO_HOME + 编译版 Go ello-server 契约 Playwright E2E
+./scripts/run-fullstack-smoke.sh               # 临时 ELLO_HOME + 编译版 Go ello-server 全栈工作台 Playwright 冒烟
+./scripts/run-electron-smoke.sh                # Electron 40 桌面端真实窗口冒烟
+ELLO_LIVE_LLM=1 ./scripts/run-live.sh app-live # 真模型端到端验收
+
+# 在 client/ 目录下执行日常开发
 pnpm install
-pnpm typecheck && pnpm lint && pnpm test      # 根目录 make client-check 另含两个包的生产构建
-make storybook-check                           # 构建 Storybook 并自动巡检亮/暗主题与 a11y
-./scripts/run-smoke.sh                         # 动态端口运行 Playwright 离线冒烟测试
-./scripts/run-fullstack-smoke.sh               # 动态端口运行零模型费真实 ello serve 全栈冒烟
-./scripts/run-live.sh app-live                 # 加载 .env.live 运行真实服务端全栈 E2E
-pnpm --filter @ello/app gen:api                # 从 docs/openapi.json 生成前端 API 类型
-pnpm --filter @ello/app dev                    # Web 版开发服务器（127.0.0.1:5173）
-pnpm --filter @ello/app fake-backend           # 本地假后端（127.0.0.1:8765，token: dev-token）
-pnpm --filter @ello/app storybook              # 启动 Storybook（端口 6006）
+pnpm --filter @ello/app gen:api                # 从 docs/openapi.json 生成 src/lib/api/schema.d.ts
+pnpm desktop:dev                               # 启动 Electron 桌面端（自动探测 ~/.ello/run/server.json 或拉起 :18421）
+pnpm desktop:dev:mock                          # 启动 Electron 桌面端 + 本地假后端（默认 :8765）
+pnpm --filter @ello/app dev                    # 启动纯 Web 开发服务器（http://127.0.0.1:5173）
+pnpm --filter @ello/app storybook              # 启动本地 Storybook（http://127.0.0.1:6006）
 ```

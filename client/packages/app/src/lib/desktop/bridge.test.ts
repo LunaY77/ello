@@ -1,9 +1,12 @@
+// @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  DEFAULT_LOCAL_API_PORT,
   captureDesktopBrowserScreenshot,
   clearRemoteToken,
   createProxyFetch,
+  desktopFocusWindow,
   desktopLog,
   desktopNotify,
   desktopOnNotificationClick,
@@ -11,13 +14,18 @@ import {
   desktopOpenIn,
   desktopSetKeepAwake,
   desktopSetQuitHold,
+  desktopSetThemeSource,
+  desktopSetUnreadBadge,
   desktopSetZoomFactor,
+  formatUnreadBadgeText,
+  formatUnreadWindowTitle,
   getLocalApiPort,
   hasDesktopToken,
   isElectronDesktop,
   sanitizeDesktopIpcErrorMessage,
   saveRemoteToken,
   setDesktopBrowserInspectMode,
+  setUnreadBadge,
   subscribeDesktopBrowserEvents,
   syncBrowserTabBounds,
 } from './bridge';
@@ -89,6 +97,27 @@ function makeMockBridge(): {
       ElloDesktopBridge['windowTitlebarDoubleClick']
     >(() =>
       Promise.resolve({ ok: true as const, action: 'maximize' as const }),
+    ),
+    focusWindow: vi.fn<NonNullable<ElloDesktopBridge['focusWindow']>>(() =>
+      Promise.resolve({ ok: true as const, focused: true }),
+    ),
+    setThemeSource: vi.fn<NonNullable<ElloDesktopBridge['setThemeSource']>>(
+      (themeSource) =>
+        Promise.resolve({
+          themeSource,
+          shouldUseDarkColors: themeSource !== 'light',
+          backgroundColor: themeSource === 'light' ? '#ffffff' : '#0a0a0b',
+        }),
+    ),
+    setUnreadBadge: vi.fn<NonNullable<ElloDesktopBridge['setUnreadBadge']>>(
+      ({ count, hasNeedsYou = false, title }) =>
+        Promise.resolve({
+          ok: true as const,
+          count,
+          hasNeedsYou,
+          badgeText: formatUnreadBadgeText(count, hasNeedsYou),
+          windowTitle: formatUnreadWindowTitle(count, hasNeedsYou, title),
+        }),
     ),
     setKeepAwake: vi.fn<ElloDesktopBridge['setKeepAwake']>((enabled) =>
       Promise.resolve({ enabled }),
@@ -480,8 +509,15 @@ describe('lib/desktop bridge', () => {
 
     // Pure web fallback
     delete window.elloDesktop;
-    await expect(getLocalApiPort()).resolves.toBe(8765);
+    expect(DEFAULT_LOCAL_API_PORT).toBe(18421);
+    await expect(getLocalApiPort()).resolves.toBe(18421);
     expect(desktopSetZoomFactor(16 / 14)).toBeNull();
+    await expect(desktopSetThemeSource('dark')).resolves.toBeNull();
+    await expect(
+      desktopSetUnreadBadge({ count: 4, hasNeedsYou: true }),
+    ).resolves.toBeNull();
+    expect(document.title).toBe('(4) Ello');
+    await expect(desktopFocusWindow()).resolves.toBe(false);
 
     // Electron bridge path
     const { bridge } = makeMockBridge();
@@ -489,5 +525,35 @@ describe('lib/desktop bridge', () => {
     await expect(getLocalApiPort()).resolves.toBe(18765);
     expect(desktopSetZoomFactor(16 / 14)).toBeCloseTo(16 / 14, 6);
     expect(bridge.setZoomFactor).toHaveBeenCalledWith(16 / 14);
+
+    await expect(desktopSetThemeSource('light')).resolves.toEqual({
+      themeSource: 'light',
+      shouldUseDarkColors: false,
+      backgroundColor: '#ffffff',
+    });
+    expect(bridge.setThemeSource).toHaveBeenCalledWith('light');
+
+    await expect(
+      setUnreadBadge({ count: 120, hasNeedsYou: false }),
+    ).resolves.toEqual({
+      ok: true,
+      count: 120,
+      hasNeedsYou: false,
+      badgeText: '99+',
+      windowTitle: '(99+) Ello',
+    });
+    expect(document.title).toBe('(99+) Ello');
+
+    await expect(
+      desktopSetUnreadBadge({ count: 0, hasNeedsYou: true }),
+    ).resolves.toEqual({
+      ok: true,
+      count: 0,
+      hasNeedsYou: true,
+      badgeText: '•',
+      windowTitle: '(•) Ello',
+    });
+    await expect(desktopFocusWindow()).resolves.toBe(true);
+    expect(bridge.focusWindow).toHaveBeenCalledTimes(1);
   });
 });

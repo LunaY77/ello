@@ -42,7 +42,7 @@ export interface WorkspacePanelProps {
 export function WorkspacePanel({ botId }: WorkspacePanelProps) {
   const { t, pick } = useI18n();
   const inspectorTab = useInspectorTab();
-  const setInspectorTab = useWorkbenchActions().setInspectorTab;
+  const { setInspectorTab } = useWorkbenchActions();
   const toggleRightPanel = usePrefsActions().toggleRightPanel;
   const { rightHeaderSlot, isBotsRoute, narrow } = useTopChromeSlots();
   const usePortalHeader = Boolean(isBotsRoute && !narrow && rightHeaderSlot);

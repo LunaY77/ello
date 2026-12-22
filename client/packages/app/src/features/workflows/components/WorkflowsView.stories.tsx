@@ -64,12 +64,65 @@ export const Empty: Story = {
   ],
 };
 
+function WithOnceWaitsBoundary({ children }: { children: ReactNode }) {
+  const [shell] = useState(() => {
+    const backend = new FakeBackend();
+    const botId = backend.bots[0]?.id ?? 'bot_lead';
+    backend.workflows.push({
+      id: 'wf_wait_pr_demo',
+      name: '监听 PR #343 CI 检查',
+      bot_id: botId,
+      project_id: null,
+      worktree_id: null,
+      trigger_kind: 'event',
+      schedule_expr: 'github.pr_checks_finished',
+      timezone: 'Asia/Shanghai',
+      prompt: '检查 PR #343 状态',
+      enabled: true,
+      precheck_cmd: null,
+      precheck_timeout_s: 30,
+      overlap_policy: 'skip',
+      delivery_policy: 'on_non_empty',
+      target_connector_id: null,
+      target_peer_id: null,
+      last_run_id: null,
+      last_status: 'idle',
+      next_fire_at: null,
+      revision: 1,
+      once: true,
+      deadline_at: '2026-12-21T10:00:00.000Z',
+      work_item_id: 'witem_343',
+      created_at: '2026-12-20T01:00:00.000Z',
+      updated_at: '2026-12-20T01:00:00.000Z',
+    });
+    return createTestShell(backend);
+  });
+  return (
+    <ConnectionProvider
+      credentials={shell.credentials}
+      shellOptions={shell.shellOptions}
+    >
+      {children}
+    </ConnectionProvider>
+  );
+}
+
 export const NewDialogOpen: Story = {
   decorators: [
     (Story) => (
       <OpenNewDialog>
         <Story />
       </OpenNewDialog>
+    ),
+  ],
+};
+
+export const WithOnceWaits: Story = {
+  decorators: [
+    (Story) => (
+      <WithOnceWaitsBoundary>
+        <Story />
+      </WithOnceWaitsBoundary>
     ),
   ],
 };

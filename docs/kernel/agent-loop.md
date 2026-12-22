@@ -1,183 +1,185 @@
-# Agent 执行循环与并发调度
+# Agent 执行循环、运行守护与多模型 Provider 层
 
-> **Agent 速查卡**
-> - **源码入口**：`python/packages/ello-agent/src/ello_agent/api/agent.py`、`loop/react.py`、`loop/state.py`、`events.py`、`queue/service.py`、`tools/scheduler.py`、`models/base.py`
-> - **核心职责**：驱动单 Agent 的 ReAct 闭环（输入交付 → 上下文构建与压缩 → OpenAI Responses API 流式请求 → 工具并发/串行调度 → 事件流与结果落盘）。
-> - **不可违反的边界**：同一 `Agent` 实例同一时刻只允许一个活动运行或手动压缩（并发调用抛 `RunBusyError`）；每次模型请求均以 `store=False` 无状态发出；无论工具成功、失败还是被取消，历史中绝不允许留下未配对的工具调用。
-> - **相关文档**：[会话存储、上下文与记忆](./session-context-and-memory.md) · [执行环境、Skills 与模型重试](./runtime-and-extensions.md) · [15 个内置工具参考](./builtin-tools.md) · [错误码总表](../operations/config-errors-and-observability.md#23-ello_agent-内核五位错误码总表全部-38-个-errorcode)
-> - **验证命令**：`cd python && uv run pytest tests/unit/agent/test_react.py tests/unit/agent/test_context_queue.py tests/unit/agent/test_tools.py -q`
+本篇阐述领域无关内核包 `server/pkg/agent/{loop,provider,tool}/` 的确定性 ReAct 状态机、`LoopGuard` 死循环熔断、官方三大模型 SDK 流式适配、双预算退避重试，以及 `ToolCall` 与 `ToolMessage` 1:1 强配对不变量。该层严禁导入任何 `server/biz/**` 业务包。关联阅读：[17 个原生工具与沙箱](builtin-tools.md) · [JSONL v4 日志与上下文压缩](journal-and-compaction.md) · [运行时回调、MCP 与 Skills](runtime-and-extensions.md) · [多引擎执行协议](../backend/harness-protocols.md)。
 
 ---
 
-## 1. 架构总览与装配边界
+## 1. 领域无关装配模型（`loop.Config` & `loop.RunState`）
 
-`Agent` 是 `ello-agent` 内核的对外执行入口，由 `AgentSpec`（角色规格）、`AgentRuntime`（进程级共享依赖）与 `AgentConfig`（会话级依赖）三层装配而成，**不读取任何全局状态**。
+为了使 Agent 执行内核在不启动 SQLite、Hertz 或文件监听器的前提下即可毫秒级独立编译与测试，`server/pkg/agent/loop/` 不读取任何全局配置或进程环境变量，所有能力均通过 `loop.NewEngine(cfg)` 显式注入：
 
-| 装配层 | 核心类型 | 生命周期 | 持有内容 |
+| 装配维度 | `loop.Config` 字段 | 类型与默认值 | 职责边界 |
 | :--- | :--- | :--- | :--- |
-| 角色规格 | `AgentSpec` / `AgentDefinition` | 静态配置 | `prompt`、`model`、`tools`、`max_turns`、`max_runtime`、`allowed_skills`、`model_settings`、`fast` |
-| 进程运行时 | `AgentRuntime` | 进程级共享 | `model_resolver`、`client_pool`（`ModelClientPool`）、`task_registry`（`TaskRegistry`）、`tools`、`event_sinks`、`defaults`（`AgentDefaults`）、`retry`、`compaction`、`library`、`web_search`、`tool_gate`、`secret_resolver` |
-| 会话装配 | `AgentConfig` | 单会话独占 | `environment`、`log`（`MessageLog`）、`history`、`checkpoint`、`pruned_before`、`sources`、`sinks`、`model_settings`、`agent_id`、`session_id` |
+| **模型与生成参数** | `Provider`、`Model`、`MaxOutputTokens`、`Temperature`、`TopP`、`ReasoningEffort` | `agent.Provider`（必填） | 统一屏蔽 OpenAI / Anthropic / Gemini 协议差异，透传推理强度档位 |
+| **提示词缓存亲和** | `PromptCacheKey`、`CacheControl` | `string` / `*agent.CacheControl` | 向 OpenAI 传递粘性路由缓存键，向 Anthropic 标记系统提示与历史缓存断点 |
+| **工具与权限门禁** | `Tools`、`Approval`、`WorkDir`、`MaxParallelRead` | `*tool.Registry` / `agent.ApprovalHook` / 默认并发读 `8` | 管理已注册工具集合、单路径写互斥与外部人工审批挂起钩子 |
+| **上下文预算器** | `Compactor` | `*compaction.Compactor`（可选） | 每轮请求前执行双水位裁剪与摘要压缩，并在上游报溢出时执行被动压缩 |
+| **流式重试策略** | `Retry` | `provider.RetryPolicy`（默认 `5` / `3` 次） | 区分“首帧前请求失败”与“流输出中途断连”两套独立退避预算 |
+| **运行安全上限** | `Guard` | `loop.GuardConfig`（默认最多 `50` 轮） | 限制单次 Run 最大轮次、总 Token 预算、总超时，并检测重复调用与乒乓死循环 |
 
-`Agent.stream()` 与 `Agent.run()` 共用同一条执行路径：`run()` 只是调用 `final_result(self.stream(...))` 消费完整事件流并返回 `AgentResult`（或在 `RunFailed` / `RunCancelled` 时抛出对应的 `ElloError`）。
+运行期可变状态全部封装在单次调用传入的 `*loop.RunState` 中：
+- 维护系统消息 `System`、完整对话历史 `History`、累计 `UsageTotals`、单调递增事件序号 `Sequence` 与线程安全的转向指令队列 `Steer`；
+- 外部协程可在运行途中随时向 `state.Steer` 推入用户补充转向消息，状态机在下一轮模型请求前通过 `deliverSteer` 原子排空并追加为新 `user` 消息，无需强杀重建整个循环。
 
 ---
 
-## 2. 单轮 ReAct 执行与工具并发调度
+## 2. ReAct 确定性状态机与异常自愈流转
 
-单次运行由 `Agent._drive()` 启动，内部通过 `ReActLoop._turns()` 按轮次推进：
+多步工具调用在真实生产环境中常面临四类故障：**流中途网络闪断、请求触碰模型上下文窗口上限、`max_output_tokens` 截断导致工具 JSON 残缺、模型只输出推理过程而漏掉正文与工具调用**。`Engine.Run(ctx, state, userInput)` 用确定性状态机逐一兜底：
 
-1. **首轮输入交付**：若传入 `user_input` 则追加为 `user` 消息；随后调用 `SteerQueue.drain_all()` 一次性交付队列中所有积压项（含 `steer`、`follow_up`、`task_completion`）。
-2. **后续轮次插话交付**：从第 2 轮起，每轮请求模型前调用 `SteerQueue.drain_steer()`，只交付 `steer` 与后台任务完成通知 `task_completion`；`follow_up` 留待本次运行结束后作为下一次运行的首批。
-3. **前置瘦身**：调用 `ContextManager.compactor.maybe_compact(state)`，超阈值时先尝试请求级工具输出裁剪，仍超限时自动摘要压缩。
-4. **流式模型请求**：调用 `ReActLoop._request_model()`，通过 `ResolvedModel.stream()` 向 OpenAI Responses API 发出无状态请求；若上游返回上下文溢出（`ContextOverflowError`），自动执行一次被动压缩（`reactive`）后重发。
-5. **工具调度与收口**：若模型返回工具调用，交由 `ToolScheduler.run()` 分批执行，执行完毕（含异常/取消）后统一将配对 `tool` 消息追加进历史并调用 `context.sync()` 落盘。
-6. **结束判定**：当模型不再发起工具调用且 `queue.has_steer()` 为 `False` 时，本轮响应文本即为 `AgentResult.output`；若耗尽 `max_turns` 则抛 `RunLimitError`。
+```mermaid
+stateDiagram-v2
+    [*] --> TurnCheck: Engine.Run(ctx, state, userInput)
+    TurnCheck --> Cancelled: ctx 已取消 (ErrKindCancelled)
+    TurnCheck --> LimitTripped: 超出 MaxTurns / MaxTokens / Timeout
+    TurnCheck --> PreCompact: 排空 state.Steer 转向队列
+
+    PreCompact --> StreamModel: Compactor.MaybeCompact (未超限 / 已裁剪 / 已压缩)
+    PreCompact --> LoopTripped: 连续压缩无实质工具进展 (ErrKindLoopDetected)
+
+    StreamModel --> ReactiveCompact: 上游返回 ErrKindContextOverflow (<= 2 次)
+    ReactiveCompact --> StreamModel: 被动摘要压缩成功并重建视图重发
+    StreamModel --> Failed: 不可重试错误或双预算耗尽
+
+    StreamModel --> TruncatedToolRecovery: StopReason == max_output_tokens 且工具 JSON 残缺
+    TruncatedToolRecovery --> TurnCheck: 丢弃残缺帧并注入 system-reminder 分块提示 (<= 2 次)
+    TruncatedToolRecovery --> Failed: 超过 2 次仍截断 (ErrKindIncompleteResponse)
+
+    StreamModel --> DispatchTools: 模型产出合法 ToolCalls
+    DispatchTools --> LoopTripped: LoopGuard 判定 Trip (重复>=5 / 连败>=7 / 乒乓未解)
+    DispatchTools --> TurnCheck: 1对1 写入 Tool 结果 (+ 可选 LoopGuard Nudge 纠偏提醒)
+
+    StreamModel --> AutoContinue: 无工具调用，命中截断续写(<=2) / 纯推理空输出重试(<=1) / 新 Steer
+    AutoContinue --> TurnCheck: 追加提醒或排空 Steer 进入下一轮
+
+    StreamModel --> Completed: 无工具调用且正常结束 (StopReason == end_turn)
+    Completed --> [*]
+    Failed --> [*]
+    Cancelled --> [*]
+    LimitTripped --> [*]
+    LoopTripped --> [*]
+```
+
+### 2.1 单轮核心自愈不变量
+
+1. **残缺工具参数绝不入库**：当 `StopReason == agent.StopReasonMaxOutputTokens` 且任一 `ToolCall.Arguments` 无法反序列化为非空 JSON 对象时，状态机**不将该残缺 `assistant` 消息写入 `state.History`**，而是直接注入 `<system-reminder>` 要求模型缩小单次修改粒度重试（上限 `maxIncompleteContinuations = 2`），从根源避免非法参数污染后续轮次。
+2. **被动压缩（Reactive Compaction）**：即便前置本地 Token 估算未达阈值，只要上游厂商实际返回 `ErrKindContextOverflow`，引擎立即触发最多 `maxReactiveCompactions = 2` 次紧急压缩并原地重发当前轮请求，对调用方完全透明。
+3. **纯推理空包纠偏**：部分推理模型偶发只产出 `Reasoning` 思考块而未输出任何正文或工具调用；状态机自动给予 `maxEmptyReasoningRetries = 1` 次系统提醒促使其给出明确结论或下一步工具动作。
+
+### 2.2 `LoopGuard` 死循环与空转熔断真值表（`server/pkg/agent/loop/`）
+
+`LoopGuard` 对每轮工具调用按 `(tool_name, canonical_json_args)` 计算与空白符/键顺序无关的规范化指纹 `CanonicalCallFingerprint`，分 **`nudge`（注入 `<system-reminder>` 纠偏提示）** 与 **`trip`（立即报错终止运行，保护配额）** 两档确定性拦截：
+
+| 检测维度 | `GuardConfig` 字段 | 默认 `nudge` 阈值 | 默认 `trip` 阈值 | 触发条件与工程语义 |
+| :--- | :--- | :---: | :---: | :--- |
+| **最大轮次 / Token / 时长** | `MaxTurns` / `MaxTokens` / `Timeout` | — | `50` 轮 / 按需配置 | 防止无人值守任务无限消耗模型配额 |
+| **完全相同工具重复调用** | `RepeatWarn` / `RepeatStop` | 连续 **`3`** 轮 | 连续 **`5`** 轮 | 连续多轮发起指纹完全一致的工具批次（如反复读同一文件同一行） |
+| **连续全败工具轮次** | `FailWarn` / `FailStop` | 连续 **`4`** 轮 | 连续 **`7`** 轮 | 整轮所有工具结果均为 `OutcomeFailed` 且模型盲目重试未改策略 |
+| **`A <-> B` 乒乓振荡** | `PingPongCycles` | **`3`** 个完整周期（6 轮） | **`4`** 个周期（提醒后未收敛） | 最近 16 轮指纹窗口呈现严格 `A, B, A, B, A, B` 交替往复 |
+| **压缩空转停滞** | `CompactionMinProgress` | — | 两次压缩间隔 **`< 3`** 轮工具进展 | 提示词本身过大导致“刚压缩完不到 3 轮又触发压缩”的死循环 |
+
+### 2.3 全部 14 种强类型循环事件（`loop.EventKind`）
+
+`Engine` 通过同步回调 `EventSink` 按单调递增 `Sequence` 输出 14 类事件，由上层 `NativeAdapter` 实时映射为单会话 SSE 帧与 JSONL v4 记录：
+
+| 事件分类 | `EventKind` 常量 | 关键载荷字段 | 触发时机 |
+| :--- | :--- | :--- | :--- |
+| **模型流** | `model.delta` | `TextDelta`、`ThinkingDelta` | 收到模型可见正文或推理思考流式分片（后台摘要器调用静默不发射） |
+| **模型流** | `model.completed` | `Turn` | 单轮模型流式响应完整收齐 |
+| **模型流** | `model.retrying` | `RetryAttempt`、`RetryDelay`、`Err` | 瞬时故障命中退避预算，准备等待后重发 |
+| **工具与审批** | `tool.called` | `ToolCall`、`ToolDisplay` | 工具开始调度，携带前端可读标题与参数摘要 |
+| **工具与审批** | `tool.finished` | `ToolCall`、`ToolResult`、`ToolSummary` | 工具执行、拒绝或超时结算完毕 |
+| **工具与审批** | `approval.requested` | `ApprovalRequest` | 命中需确认策略，进入 `ApprovalHook` 挂起等待决议 |
+| **工具与审批** | `approval.resolved` | `ApprovalRequest`、`ApprovalDecision` | 收到放行、改参放行或拒绝决议 |
+| **上下文与守护** | `compaction.started` | `CompactionKind`（`reactive` 等） | 启动紧急或显式上下文摘要压缩 |
+| **上下文与守护** | `context.pruned` | `TokensBefore`、`TokensAfter`、`PrunedCount` | 完成阶段一确定性旧工具输出批量裁剪 |
+| **上下文与守护** | `context.compacted` | `CompactionKind`、`TokensBefore`、`TokensAfter` | 完成阶段二结构化摘要检查点替换 |
+| **上下文与守护** | `compaction.failed` | `CompactionKind`、`Err` | 摘要压缩失败（自动压缩失败不中断主流程，满 3 次自动熔断） |
+| **上下文与守护** | `loop.nudge` | `Reason` | `LoopGuard` 触发 L1 软提醒并向上下文注入纠偏指令 |
+| **运行终态** | `run.completed` / `run.failed` | `Result` / `Err` | 整个 ReAct 运行正常收官或因异常/取消/熔断退出 |
+
+---
+
+## 3. 工具批次调度与 1:1 强配对不变量（`server/pkg/agent/tool/`）
+
+OpenAI、Anthropic 与 Gemini 协议均强制要求：**一条 `assistant` 消息中发出的每一个 `ToolCall.ID`，后续历史中必须紧跟且仅紧跟一条对应的 `tool` 结果消息**；一旦因中途取消、超时或其中某个工具报错而漏写配对结果，整个会话后续所有模型请求都会永久报 `400 Bad Request` 损坏。
+
+`tool.Round` 与 `tool.Scheduler` 通过两层机制彻底锁死该不变量：
 
 ```mermaid
 sequenceDiagram
     autonumber
-    participant Caller as "调用方 / Session"
-    participant Agent as "Agent & ReActLoop"
-    participant Queue as "SteerQueue"
-    participant Ctx as "ContextManager"
-    participant Model as "Responses API (ModelClientPool)"
-    participant Sched as "ToolScheduler"
-    participant Gate as "ToolGate (可选审批)"
+    participant Engine as loop.Engine
+    participant Round as tool.Round (1对1 配对容器)
+    participant Sched as tool.Scheduler
+    participant Pool as gopool.CtxGo (readSem <= 8)
+    participant Hook as agent.ApprovalHook
 
-    Caller->>Agent: "stream(user_input)"
-    Agent->>Agent: "检查 _exclusive_operation 与 max_runtime"
-    Agent-->>Caller: "RunStarted"
-    Agent->>Queue: "首轮 drain_all() / 后续轮 drain_steer()"
-    Queue-->>Agent: "QueueItem 列表 -> 追加 user 消息"
-    Agent->>Ctx: "compactor.maybe_compact() & build()"
-    Ctx-->>Agent: "组装系统指令 + 历史视图"
-    Agent->>Model: "responses.create(store=False, stream=True)"
-    loop 流式增量
-        Model-->>Agent: "OutputTextDelta / ReasoningDelta"
-        Agent-->>Caller: "ModelStream(kind=text|reasoning)"
-    end
-    Model-->>Agent: "ResponseCompletedEvent(output, usage)"
-    Agent->>Ctx: "追加 assistant 响应项"
-    Agent-->>Caller: "ModelCompleted"
+    Engine->>Round: NewRound(calls) 复制原始调用顺序
+    Engine->>Sched: Run(ctx, round, hooks)
+    Sched->>Sched: partitionBatches 相邻只读安全工具合批 / 有副作用工具独立成单条屏障
 
-    alt 模型返回工具调用
-        Agent->>Sched: "run(ToolRound(calls))"
-        loop 按批次划分: 相邻只读并发 / 写操作串行
-            Sched-->>Caller: "ToolCalled(call, display)"
-            opt 配置了 runtime.tool_gate
-                Sched->>Gate: "await gate(normalized_call, ctx)"
-                Gate-->>Sched: "None(放行) 或 拦截/拒绝的 tool Message"
-            end
-            alt 只读且并发安全 (parallel=True)
-                Sched->>Sched: "asyncio.TaskGroup 并发执行"
-            else 写操作或非并发安全
-                Sched->>Sched: "单条串行执行 / 提交后台 TaskRegistry"
-            end
-            Sched-->>Caller: "ToolFinished(result, summary)"
+    loop 按批次顺序推进
+        alt 只读并发批次 (len > 1)
+            Sched->>Pool: 并发派发 (受 readSem 信号量限流)
+            Pool->>Hook: 可选审批校验
+            Pool->>Round: Settle(call, msg)
+        else 有副作用或非并发工具 (单条串行屏障)
+            Note over Sched: 等待前序只读批次 wg.Wait() 全部落定
+            Sched->>Hook: Approve(ctx, req) -> Allow / Modify / Deny
+            Sched->>Sched: 若实现 PathTargeter 则获取规范路径级互斥锁
+            Sched->>Round: 执行带 Timeout 的 Execute -> Settle(call, msg)
         end
-        Agent->>Ctx: "追加全部配对 tool 消息 + sync() 落盘"
-        Note over Agent,Queue: "进入下一轮，自动拾取期间写入的 steer 插话"
-    else 无工具调用且队列无 steer
-        Agent->>Ctx: "finally: context.sync()"
-        Agent-->>Caller: "RunCompleted(AgentResult)"
     end
+
+    Engine->>Round: round.Results()
+    Note over Round: 按原始 Calls 顺序输出，未 Settle 调用自动补齐 ErrKindCancelled 失败消息
+    Round-->>Engine: 返回严格等长且顺序 1对1 对齐的 []agent.Message
 ```
 
----
-
-## 3. OpenAI Responses API 与共享连接池
-
-`ello-agent` 直接对接 OpenAI Responses API（`ello_agent/models/base.py`），不经过任何第三方多模型封装层：
-
-- **无状态请求**：每次调用 `ResolvedModel.stream()` 均传入 `store=False`，独立携带 `instructions`（合并全部 `system` 消息）、`input`（经 `project(messages)` 投影的完整历史视图）与 `tools`（JSON Schema 函数声明）。
-- **推理与优先层参数**：当 `reasoning_effort` 非空时写入 `reasoning={"effort": effort}`；只要 `effort != "none"`，自动附带 `include=["reasoning.encrypted_content"]` 以保留加密推理链；`fast=True` 且未显式指定 `service_tier` 时默认设为 `"priority"`。
-- **共享连接池 `ModelClientPool`**：进程级复用单个 `httpx.AsyncClient`（`trust_env=False, follow_redirects=False`），并按 `(base_url, api_key)` 缓存最多 32 个 `_ProfileClient`（LRU 淘汰，`max_retries=0`，重试完全交由内核 `RetryPolicy` 控制）。运行时结束时由 `AgentRuntime.aclose()` 幂等释放。
-- **强类型流事件解析**：`parse_stream_event()` 基于 Pydantic `Discriminator` 将原始事件规范为 `ResponseInProgressEvent`、`OutputTextDeltaEvent`、`ReasoningDeltaEvent`、`ResponseCompletedEvent`、`ResponseIncompleteEvent`、`ResponseFailedEvent` 或 `OtherStreamEvent`。其中 `ResponseIncompleteEvent` 仅在 `reason == "max_output_tokens"` 时接受输出，其余原因均视为 `IncompleteResponseError` 触发重试。
+- **三态工具结果语义（`agent.ToolOutcome`）**：
+  - `OutcomeSuccess`：工具正常返回；
+  - `OutcomeRetry`：工具名不存在或参数未通过 JSON Schema 校验（如缺必填项、含未声明额外字段、数值越界），自动附加 `"Fix the errors and try again."` 引导模型下一轮自纠错；
+  - `OutcomeFailed`：审批被拒、路径越界、命令非零退出、超时（`ErrKindToolTimeout`）或运行取消（`ErrKindCancelled`），错误详情作为普通 `tool` 消息交还模型决策，不直接击穿会话历史结构。
 
 ---
 
-## 4. `SteerQueue` 实时插话与幂等交付
+## 4. 多模型官方 SDK 适配与双预算退避重试（`server/pkg/agent/provider/`）
 
-`SteerQueue`（`ello_agent/queue/service.py`）负责在运行期间安全接收外部输入与后台任务完成通知：
+### 4.1 三大官方一等 SDK 直连矩阵
 
-| 队列类型（`QueueKind`） | 写入入口 | 交付边界 | `withdraw()` 是否撤回 |
-| :--- | :--- | :--- | :--- |
-| `steer` | `Agent.steer()` | 下一次模型请求前（当前阻塞工具会先完成） | 是 |
-| `task_completion` | `ToolScheduler._task_finished()` | 同 `steer`，在下一次模型请求前交付 | 否（系统通知保留） |
-| `follow_up` | `Agent.follow_up()` | 当前运行结束后，作为下一次运行的首批 | 是 |
+`server/pkg/agent/provider/` 直接封装上游官方 Go SDK，关闭 SDK 内部隐式黑盒重试，统一将流式分片归一为 `agent.StreamDelta`：
 
-关键不变量：
-- **幂等去重**：传入相同 `idempotency_id` 且内容摘要（SHA-256）一致时直接返回原 `QueueReceipt`；若同一 `idempotency_id` 被用于不同内容或不同 `kind`，立即抛出 `ValueError` 拒绝覆盖。已接收记录采用有界 LRU（默认上限 `1024` 条，TTL `3600s`），撤回后的用户 `idempotency_id` 可再次使用。
-- **关闭防泄漏**：`Agent.aclose()` 先调用 `queue.close()` 再取消该 Agent 拥有的全部后台任务，之后迟到的 `task_completion` 直接丢弃。
-
----
-
-## 5. 工具批处理、`ToolGate` 与错误收口
-
-`ToolScheduler`（`ello_agent/tools/scheduler.py`）是工具调用的唯一执行边界：
-
-1. **分批策略（`_batches`）**：扫描单条 assistant 响应中的全部 `FunctionCallItem`，把连续满足 `tool.parallel == True`（即 `read_only=True`、`concurrent_safe=True`、`execution_mode="blocking"`）的调用合并为同一批次，用 `asyncio.TaskGroup` 并发执行；一旦遇到不满足条件的调用（写文件、改记忆、执行命令等），先结算前一批，再将该调用作为单元素批次串行执行。
-2. **参数校验与重试计数**：未知工具或 Pydantic 参数校验失败不会中断运行，而是返回 `outcome="retry"` 的 `tool` 消息提示模型修正。`RunState.record_tool_round()` 按工具名统计连续 `retry` 次数，任一工具连续超过 `MAX_TOOL_RETRIES = 3` 次即抛出 `ToolRetryExhaustedError`（错误码 `B2103`）。
-3. **`ToolGate` 审批回调**：若 `AgentRuntime.tool_gate` 已配置，调度器在参数校验通过后、真正执行前，将规范化后的调用字典与 `ToolContext` 传给 `await gate(normalized_call, ctx)`。返回 `None` 表示放行；返回 `Message` 则直接作为本次调用的 `tool` 结果（例如审批拒绝、权限拦截）。
-4. **后台任务提交**：若 `await tool.start(args, ctx, task_id)` 返回了 `TaskExecutor`（如 `bash(run_in_background=True)`），调度器向 `TaskRegistry` 提交后台任务并立刻返回 `TaskAccepted(status="accepted", task_id=...)`；任务进入终态后由 `_task_finished` 将结果写入 `SteerQueue`。
-5. **异常与取消兜底**：
-   - `ToolError`（含 `ToolTimeoutError`）：转为 `outcome="failed"` 的 `tool` 消息交还模型，由模型决定下一步。
-   - 未知异常：记录 `tool_round.fault = InternalError(exc)` 并先写入失败结果，待当前批次结束后向上抛出。
-   - 取消或异常提前退出：`ReActLoop._run_tools()` 的 `finally` 块始终遍历 `tool_round.results()`，对尚未结算的调用补齐 `RunCancelledError` 的失败 `tool` 消息并落盘，彻底杜绝历史中出现悬空 `function_call`。
-
----
-
-## 6. 事件流契约、取消与超时语义
-
-一次运行通过 `RunState.emit()` 按严格递增的 `sequence`（从 1 起）同步分发给所有 `EventSink`（不得阻塞或抛异常）并写入 `stream()` 队列。
-
-| 类别 | 事件类型 | 语义与关键字段 |
+| 适配器实现 | 官方 Go SDK | 关键协议细节 |
 | :--- | :--- | :--- |
-| 生命周期 | `RunStarted` | 运行启动，必然是首条事件 |
-| 模型流 | `ModelStream` | 文本或推理增量：`kind`（`"text" \| "reasoning"`）、`text`、`item_index` |
-| 模型流 | `ModelCompleted` | 单次可见模型请求的完整输出已写入历史 |
-| 模型流 | `ModelRetrying` | 模型瞬时失败将重试：`attempt`、`delay`、`error`；消费者应丢弃本次已收到的流式增量 |
-| 工具 | `ToolCalled` / `ToolFinished` | 工具开始与结束；附带 `ToolDisplay` 与一行 `summary` |
-| 上下文 | `ContextPruned` | 请求级裁剪水位前移：`tokens_before`、`tokens_after`、`pruned` |
-| 上下文 | `CompactionStarted` / `ContextCompacted` / `CompactionFailed` | 压缩开始、完成与失败；携带 `trigger`（`"auto" \| "reactive" \| "manual"`） |
-| 终态（三选一） | `RunCompleted` / `RunFailed` / `RunCancelled` | 必然是最后一条事件；失败与取消携带 `aborted_usage`（流式中断前上游已报告的用量） |
+| **OpenAI Chat & Responses** | `github.com/openai/openai-go/v3` | 同时支持传统 `Chat Completions` 与 `Responses API`；完整透传 `ReasoningEffort`、多工具增量索引拼接与 `PromptCacheKey` |
+| **Anthropic Messages** | `github.com/anthropics/anthropic-sdk-go/v2` | 支持流式 `Extended Thinking` 思考块、工具参数流式 `input_json_delta` 组装及显式 `CacheControl`（`ephemeral`）断点 |
+| **Google Gemini** | `google.golang.org/genai` | 支持 Gemini 流式生成、多模态图片 `ContentPart` 输入与函数调用映射 |
+| **离线测试桩（`ScriptedProvider`）** | 纯内存确定性状态机 | 在单测与集成测试中按剧本精确回放流式分片、工具调用、中途断流与限流错误，零网络开销 |
 
-取消与超时行为：
-- **主动取消**：调用 `Agent.cancel()` 或提前关闭 `stream()` 异步迭代器都会取消后台 `_drive` 任务，未完成工具补齐取消结果，历史经 `context.sync()` 落盘，最后产出 `RunCancelled`。
-- **运行超时**：`Agent._drive()` 使用 `asyncio.timeout(self._max_runtime)` 包裹整个运行（`UNLIMITED = -1` 表示不限时）；超时后包装为 `RunTimeoutError`（错误码 `B2004`）并通过 `RunFailed` 收口。
-- **手动压缩互斥**：`Agent.compact(instructions)` 同样占用 `_exclusive_operation`，期间 `busy` 为 `True`，事件只发往会话级 `EventSink`（`run_id` 为空）。
+### 4.2 双预算指数退避与脱敏错误分类
 
-### 最小 `stream()` 消费示例
+流式请求在“尚未吐出任何有效字节前报错”与“已向前端推出一半文字后断流”具有截然不同的重试风险。`provider.CollectStreamWithRetry` 维护两套独立计数器：
 
-```python
-from ello_agent.events import (
-    ModelRetrying,
-    ModelStream,
-    RunCancelled,
-    RunCompleted,
-    RunFailed,
-    ToolCalled,
-    ToolFinished,
-)
+| 参数 / 行为 | 默认生产值 | 工程规则 |
+| :--- | :--- | :--- |
+| `RequestMaxRetries` | **`5` 次** | 尚未收到任何 `TextDelta / ThinkingDelta / ToolCallDelta` 前遇到可重试错误（`408 / 409 / 429 / 5xx` 或网络超时）时的最大重试次数 |
+| `StreamMaxRetries` | **`3` 次** | 流已经吐出有效分片后意外断开（含无完成信号提前关流 `ErrKindIncompleteResponse`）时的最大重试次数 |
+| `BaseDelay` / `MaxDelay` | **`500ms`** / **`75s`** | 退避计算公式 `min(MaxDelay, BaseDelay * 2^(attempt-1)) * Jitter`，其中 `Jitter` 由 `crypto/rand` 在 `[0.5, 1.0]` 均匀采样防惊群 |
+| `Retry-After` 优先 | 解析 `Retry-After-Ms` 与 `Retry-After` | 若上游返回明确退避时长且 `<= MaxDelay`，严格按上游指定时长等待；若上游要求等待超过 `MaxDelay`（如配额耗尽锁数小时），立即放弃重试直接报错，绝不无限挂死协程 |
+| `ClassifyError` 强制脱敏 | `eventbus.SecretRedactor` | 所有上游 SDK 原始报错文本在封装进 `*agent.RuntimeError` 前强制剥离 API Key、Bearer Token 与调用方额外传入密钥，且清空底层 `Cause` 引用，杜绝原始请求头中的密钥随异常冒泡泄漏 |
 
-buffer: list[str] = []
-async for event in agent.stream("总结这个仓库的架构"):
-    match event:
-        case ModelStream(kind="text", text=delta):
-            buffer.append(delta)
-        case ModelRetrying():
-            buffer.clear()  # 重试前丢弃本次半截流式增量
-        case ToolCalled(display=disp):
-            print(f"[tool] {disp.title}: {disp.summary}")
-        case ToolFinished(summary=summary):
-            print(f"[done] {summary}")
-        case RunCompleted(result=res):
-            print(res.output)
-        case RunFailed(error=err):
-            print(f"failed [{err.code.value}]: {err.message}")
-        case RunCancelled():
-            print("cancelled")
+```mermaid
+flowchart TD
+    Call["发起 Provider.Stream(ctx, req)"] --> Chunk{"报错前是否已收到\n有效内容/工具分片?"}
+    Chunk -- "无异常且收到 Done" --> Success["组装完整 StreamTurn 返回"]
+    Chunk -- "出错: ClassifyError 脱敏分类" --> Kind{"错误类别判定"}
+
+    Kind -- "ErrKindAuth (401/403)\n或 4xx 参数非法 / ctx 取消" --> Abort["立即终止返回脱敏 RuntimeError"]
+    Kind -- "ErrKindContextOverflow\n(400/413/422 匹配窗口溢出特征)" --> Overflow["不走网络重试 -> 交上层 loop 触发被动压缩"]
+    Kind -- "429 / 408 / 409 / 5xx /\n网络超时 / 提前断流" --> PickBudget{"选择对应阶段预算\n未出流 <= 5 次 | 已出流 <= 3 次"}
+
+    PickBudget -- "预算已耗尽 或 Retry-After > 75s" --> Abort
+    PickBudget -- "预算充足" --> Backoff["发射 model.retrying 事件\n按 Retry-After 或 [0.5,1.0] 抖动指数退避"]
+    Backoff --> Call
 ```
-
-全部 38 个 `ello_agent` 五位错误码（`A0xxx` / `B2xxx` / `C1xxx`）见 [配置、错误码与可观测性](../operations/config-errors-and-observability.md#23-ello_agent-内核五位错误码总表全部-38-个-errorcode)。

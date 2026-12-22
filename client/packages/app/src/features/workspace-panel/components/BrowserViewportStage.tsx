@@ -434,6 +434,16 @@ export function BrowserViewportStage({
             )}
           </div>
         </div>
+      ) : /^data:text\/html/i.test(url.trim()) ? (
+        /* Inline data:text/html visual preview in Web mode */
+        <iframe
+          data-testid="browser-data-html-iframe"
+          title={browserTabId}
+          sandbox="allow-scripts"
+          referrerPolicy="no-referrer"
+          src={url}
+          className="block h-full min-h-0 w-full flex-1 border-0 bg-background"
+        />
       ) : (
         /* Pure Web mode without headlessSnapshot: honest guidance + open in new tab */
         <div
@@ -454,14 +464,6 @@ export function BrowserViewportStage({
               <p className="text-xs leading-relaxed text-muted-foreground">
                 {t('browser.webModeGuideDesc')}
               </p>
-            </div>
-            <div className="rounded-md border border-border bg-card px-3 py-2 text-left">
-              <p className="text-2xs font-medium text-muted-foreground">
-                {t('browser.desktopLaunchCmdLabel')}
-              </p>
-              <code className="mt-1 block overflow-x-auto font-mono text-xs text-foreground">
-                pnpm --dir client desktop:dev:mock
-              </code>
             </div>
             <div className="flex flex-wrap justify-center gap-2 pt-1">
               <Button type="button" size="sm" onClick={onOpenExternal}>

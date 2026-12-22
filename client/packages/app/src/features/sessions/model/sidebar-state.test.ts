@@ -12,7 +12,13 @@ import {
 } from './sidebar-state';
 import type { SidebarWorktree } from './workbench-worktrees';
 
-import type { Bot, BotFolderView, InboxItem, Session } from '@/lib/api';
+import type {
+  Bot,
+  BotFolderView,
+  InboxItem,
+  Session,
+  WorkItemView,
+} from '@/lib/api';
 import type { NotificationDnd } from '@/store/prefs';
 import { createDefaultBots } from '@/testing/fake-seed';
 import { sessionOf } from '@/testing/record-builder';
@@ -308,5 +314,117 @@ describe('sidebar-state pure model', () => {
     ]);
     expect(moveIdByDelta(['a', 'b', 'c'], 'b', -1)).toEqual(['b', 'a', 'c']);
     expect(moveIdByDelta(['a', 'b', 'c'], 'b', 1)).toEqual(['a', 'c', 'b']);
+  });
+
+  it('counts unmuted unread sessions rather than summing message records and deducts muted sessions', () => {
+    const bot = makeBot('b1', 'alpha', {
+      runtime_summary: {
+        active_run_count: 0,
+        pending_inbox_count: 0,
+        unread_session_count: 2,
+        last_active_at: BASE_TIME,
+        next_scheduled_at: null,
+      },
+    });
+    const heavyUnreadSession = sessionOf({
+      id: 's1',
+      bot_id: 'b1',
+      unread_count: 8,
+      muted: false,
+    });
+    const secondUnreadSession = sessionOf({
+      id: 's2',
+      bot_id: 'b1',
+      unread_count: 4,
+      muted: false,
+    });
+
+    // Two unread sessions with 8 + 4 messages still report unreadCount === 2 (sessions, not 12 messages)
+    const bothUnmuted = computeBotAttention(
+      bot,
+      [heavyUnreadSession, secondUnreadSession],
+      [],
+      DND_OFF,
+      [],
+      { allSessionsLoaded: true },
+    );
+    expect(bothUnmuted.unreadCount).toBe(2);
+
+    // Muting s1 immediately drops unreadCount from 2 to 1 even before server summary refetches
+    const oneMuted = computeBotAttention(
+      bot,
+      [{ ...heavyUnreadSession, muted: true }, secondUnreadSession],
+      [],
+      DND_OFF,
+    );
+    expect(oneMuted.unreadCount).toBe(1);
+  });
+
+  it('counts standalone needs_you WorkItems without double-counting inbox-linked items', () => {
+    const bot = makeBot('b1', 'alpha');
+    const inboxItem: InboxItem = {
+      id: 'inb_1',
+      bot_id: 'b1',
+      session_id: 's1',
+      kind: 'choice',
+      state: 'pending',
+      title: 'Confirm deployment target',
+      summary: 'Pick staging or prod',
+      payload: { work_item_id: 'wi_linked' },
+      revision: 1,
+      created_at: BASE_TIME,
+    };
+    const baseWorkItem: WorkItemView = {
+      id: 'wi_linked',
+      owner_bot_id: 'b1',
+      owner_bot_name: 'alpha',
+      title: 'Deploy release',
+      description: '',
+      done_means: 'Deployed',
+      status: 'needs_you',
+      priority: 'p2',
+      depth: 0,
+      blocked_by_item_ids: [],
+      pending_inbox_count: 1,
+      pending_inbox_ids: ['inb_1'],
+      progress: {
+        total: 0,
+        done: 0,
+        in_progress: 0,
+        needs_you: 0,
+        waiting: 0,
+        cancelled: 0,
+      },
+      revision: 1,
+      created_at: BASE_TIME,
+      updated_at: BASE_TIME,
+    };
+    const standaloneWorkItem: WorkItemView = {
+      ...baseWorkItem,
+      id: 'wi_standalone',
+      title: 'Approve database migration window',
+      pending_inbox_count: 0,
+      pending_inbox_ids: [],
+    };
+
+    const deduped = computeBotAttention(bot, [], [inboxItem], DND_OFF, [
+      baseWorkItem,
+    ]);
+    expect(deduped.needsYouCount).toBe(1);
+
+    const combined = computeBotAttention(bot, [], [inboxItem], DND_OFF, [
+      baseWorkItem,
+      standaloneWorkItem,
+    ]);
+    expect(combined.needsYouCount).toBe(2);
+
+    const standaloneOnly = computeBotAttention(bot, [], [], DND_OFF, [
+      standaloneWorkItem,
+    ]);
+    expect(standaloneOnly.needsYouCount).toBe(1);
+    expect(standaloneOnly.avatarStatus).toBe('needs_you');
+    expect(standaloneOnly.pendingTitle).toBe(
+      'Approve database migration window',
+    );
   });
 });

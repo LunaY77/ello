@@ -7,7 +7,7 @@ Closes #
 
 ## Verification Checklist
 
-- [ ] `make check` passed locally (`python-check` + `client-check` + `magpie-check`)
+- [ ] `make check` passed locally (`go-check` + `client-check` + `magpie-check`)
 - [ ] OpenAPI schema & generated client types are in sync (if API changed)
 - [ ] Bilingual copy (`en` & `zh-CN`) and semantic CSS tokens verified (if UI changed)
 - [ ] Storybook 5-state matrix & `make storybook-check` + `./scripts/run-smoke.sh` passed (if UI changed)

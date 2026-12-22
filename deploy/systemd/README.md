@@ -1,21 +1,27 @@
-# Linux 原生部署（与 compose 二选一）
+# Linux 原生部署（与 Docker Compose 二选一）
 
-适用于 systemd 系统服务。准备 `/opt/ello` 源码、系统级 `/usr/local/bin/uv`、所有用户可执行的 Python 3.12 或 3.13、git、bash、curl、系统时区库；rg 由锁文件提供。不要引用管理员家目录里的 uv 或 Python，单元对家目录不可见。
+适用于 systemd 系统服务。准备好编译后的原生 Go 二进制 `ello-server` 与 `ello`（静态编译 `CGO_ENABLED=0`，无运行时语言依赖），以及系统包 `git`、`bash`、`curl`、`ripgrep` 与时区数据（`tzdata`）。不要引用管理员家目录中的二进制，systemd 单元开启了 `ProtectHome=true`，对家目录不可见。
 
-首次安装（管理员执行，以下假定系统级解释器是 `/usr/bin/python3.12`）：
+首次安装（管理员执行）：
 
 ```sh
+# 1. 在源码目录编译 Linux 静态二进制（或直接拷贝发布产物）
 cd /opt/ello
+bash server/script/build.sh --target linux/amd64
+install -m 0755 dist/bin/linux-amd64/ello-server /usr/local/bin/ello-server
+install -m 0755 dist/bin/linux-amd64/ello /usr/local/bin/ello
+
+# 2. 创建系统用户、数据目录与配置
 useradd --system --user-group --home-dir /var/lib/ello --no-create-home --shell /usr/sbin/nologin ello
 install -d -m 0700 -o ello -g ello /var/lib/ello
 install -d -m 0700 /etc/ello
 install -m 0600 deploy/docker/ello.env.example /etc/ello/ello.env
-install -m 0600 -o ello -g ello deploy/docker/config.example.toml /var/lib/ello/config.toml
-cd python
-/usr/local/bin/uv sync --locked --no-dev --python /usr/bin/python3.12
+install -m 0600 -o ello -g ello deploy/docker/config.example.yaml /var/lib/ello/config.yaml
 ```
 
-代码、解释器和 `.venv` 保持管理员所有、服务用户可读可执行，不给它写权限。用编辑器填写 `/etc/ello/ello.env`（`名称=值`，不写 `export`）；在 `/var/lib/ello/config.toml` **把 `host` 改为 `127.0.0.1`、`allow_remote` 改为 `false`**，网关在同机则用 `http://127.0.0.1:3425/v1`。按需改时区，默认不启用飞书。
+二进制文件保持 `root:root` 所有、`0755` 权限，服务用户仅可读可执行、无写权限。用编辑器填写 `/etc/ello/ello.env`（每行 `名称=值`，不写 `export`）；在 `/var/lib/ello/config.yaml` 中将 `server.addr` 改为 `"127.0.0.1:18421"`、`database.path` 改为 `"/var/lib/ello/ello.db"`，并确保 `database.writer_max_open_conns: 1`。如果模型网关在同一台机器，在 `/etc/ello/ello.env` 中指向 `http://127.0.0.1:3425/v1`。
+
+安装并启动服务：
 
 ```sh
 cd /opt/ello
@@ -27,6 +33,8 @@ systemctl status ello.service
 journalctl -u ello.service -f
 ```
 
-`Type=exec` 让缺少用户、启动程序等立即报错，不代表 API 已就绪。`uv run --offline --no-sync` 只运行预装环境。`KillMode=mixed` 先让主进程接收 TERM、服务按 recovery 宽限收尾；主进程退出或达到 40 秒后由 systemd 清理控制组余下的子进程。增大应用的停机宽限时也要相应增大此超时。故障退出等 5 秒重启，手动停止不重启。
+`Type=exec` 会在缺少用户或二进制时立即报错，但不代表 HTTP 监听已就绪。`KillMode=mixed` 会先向主进程 `ello-server` 发送 `SIGTERM` 触发排水与优雅停机；主进程退出或达到 40 秒后，systemd 会清理控制组内残留子进程。进程异常退出后间隔 5 秒自动重启，手动停止不会重启。
 
-`StateDirectory` 为严格只读系统留下可写的持久目录；临时目录私有，禁止提权，不禁止启动 bash。此单元不是恶意工具的沙箱。升级：`systemctl stop ello`、备份 `/var/lib/ello`、更新代码并重跑锁定同步，再 `systemctl start ello`。密钥轮换后 `systemctl restart ello`。SSH 隧道、反代、备份要点见[容器部署](../docker/README.md)。
+`StateDirectory=ello` 在 `ProtectSystem=strict` 下只开放 `/var/lib/ello` 写权限；私有临时目录并禁止提权，但仍允许工作流与 Agent 工具调用子进程，此单元不是恶意工具的强沙箱。
+
+升级流程：`systemctl stop ello` -> 备份 `/var/lib/ello` -> 替换 `/usr/local/bin/ello-server` 与 `/usr/local/bin/ello` -> 可选执行 `sudo -u ello /usr/local/bin/ello-server --config /var/lib/ello/config.yaml --data-dir /var/lib/ello db migrate --json` -> `systemctl start ello`。密钥轮换后执行 `systemctl restart ello`。SSH 隧道、反向代理与备份注意事项见 [容器部署](../docker/README.md)。

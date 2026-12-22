@@ -1,4 +1,4 @@
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Columns2 } from 'lucide-react';
 import {
   useCallback,
@@ -12,6 +12,7 @@ import {
 import {
   resolveCodeWorktreeId,
   resolveCompanionChatDraftKey,
+  resolveTabContextSessionId,
   resolveWorkspaceContextSessionId,
 } from './space-route-helpers';
 
@@ -27,19 +28,27 @@ import {
   useBots,
   useSession,
   useSessions,
+  useShell,
 } from '@/features/connection';
 import { NewSessionView, SessionView } from '@/features/session';
 import {
   BrowserTab,
+  destroyPtyEntriesByPrefix,
   ForkThreadTab,
   MarkdownRichPreview,
   NewTabLauncher,
+  PromptContextTab,
+  resolveAttachedBackendTerminalId,
   TerminalTab,
+  usePtyStore,
 } from '@/features/workspace-panel';
 import { useI18n } from '@/hooks/use-i18n';
 import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
-import type { Session, Worktree } from '@/lib/api';
-import { buildLocalFileUrl } from '@/lib/desktop';
+import type { Bot, Session, Worktree } from '@/lib/api';
+import {
+  buildLocalFileUrl,
+  type AttributedBrowserHandoffEvent,
+} from '@/lib/desktop';
 import { navigate } from '@/lib/navigation';
 import { useRunEndedTreeInvalidation } from '@/lib/workbench/run-ended-tree-sync';
 import { useActiveTabDrag } from '@/lib/workbench/tab-drag-sensor';
@@ -89,7 +98,12 @@ interface SpacePaneContentProps {
   codeWorktreeId: string | null;
   codeWorktreePath: string | null;
   terminalWorktreeId: string | null;
-  bootstrapWorktrees: readonly Pick<Worktree, 'id' | 'path'>[];
+  cachedSessions: readonly Pick<Session, 'id' | 'worktree_id' | 'project_id'>[];
+  botsForWorktreeFallback: readonly Pick<Bot, 'id' | 'project_ids'>[];
+  bootstrapWorktrees: readonly Pick<
+    Worktree,
+    'id' | 'path' | 'project_id' | 'is_primary'
+  >[];
   onBindWorktree: () => void;
   onCreateTab: (action: NewSpaceTabAction, targetPane: SpacePaneKey) => void;
 }
@@ -110,12 +124,24 @@ function SpacePaneContent({
   codeWorktreeId,
   codeWorktreePath,
   terminalWorktreeId,
+  cachedSessions,
+  botsForWorktreeFallback,
   bootstrapWorktrees,
   onBindWorktree,
   onCreateTab,
 }: SpacePaneContentProps) {
   const { pick } = useI18n();
+  const shell = useShell();
   const wbActions = getWorkbenchActions();
+  const btabQueryId =
+    tab?.kind === 'browser' ? (tab.browserTabId ?? tab.id) : '';
+  const { data: liveBrowserHandoff } =
+    useQuery<AttributedBrowserHandoffEvent | null>({
+      queryKey: ['browser-handoff-by-tab', btabQueryId],
+      queryFn: () => null,
+      enabled: false,
+      initialData: null,
+    });
 
   if (!tab) {
     return (
@@ -125,13 +151,25 @@ function SpacePaneContent({
     );
   }
 
-  // 工具标签携带的显式 worktreeId（经有效工作树列表校验）优先于共享回退值，防止跨标签切换或关闭源子会话后丢失目录上下文
+  // 工具标签携带的显式 worktreeId（经有效工作树列表校验）优先于共享回退值，防止跨标签切换或关闭源子会话后丢失目录上下文；
+  // 若标签未携带 worktreeId（例如历史持久化标签或旧入口打开的 file 标签），先按 tab.sessionId 反查其绑定工作区，再兜底当前工作区 codeWorktreeId。
   const tabWorktreeValid =
     Boolean(tab.worktreeId) &&
     (bootstrapWorktrees.length === 0 ||
       bootstrapWorktrees.some((wt) => wt.id === tab.worktreeId));
+  const tabSessionWorktreeId =
+    !tabWorktreeValid && tab.sessionId
+      ? resolveCodeWorktreeId({
+          contextSession: cachedSessions.find((s) => s.id === tab.sessionId),
+          botId: tab.botId ?? botId,
+          bots: botsForWorktreeFallback,
+          bootstrapWorktrees,
+        })
+      : null;
   const tabCodeWorktreeId =
-    tabWorktreeValid && tab.worktreeId ? tab.worktreeId : codeWorktreeId;
+    tabWorktreeValid && tab.worktreeId
+      ? tab.worktreeId
+      : (tabSessionWorktreeId ?? codeWorktreeId);
   const tabCodeWorktreePath =
     (tabCodeWorktreeId
       ? (bootstrapWorktrees.find((wt) => wt.id === tabCodeWorktreeId)?.path ??
@@ -139,7 +177,11 @@ function SpacePaneContent({
       : null) ?? codeWorktreePath;
   const tabTerminalWorktreeId =
     tabWorktreeValid && tab.worktreeId ? tab.worktreeId : terminalWorktreeId;
-  const tabContextSessionId = tab.sessionId ?? contextSessionId;
+  const tabContextSessionId = resolveTabContextSessionId({
+    tab,
+    contextSessionId,
+    companionDraftKey: browserDraftKey,
+  });
 
   switch (tab.kind) {
     case 'home': {
@@ -175,6 +217,7 @@ function SpacePaneContent({
           key={tab.id}
           lockedBotId={targetBotId}
           sessionKind="project"
+          defaultWorktreeId={tabCodeWorktreeId}
           draftKeyOverride={`draft:${tab.id}`}
           titleOverride={tab.title}
           onSessionCreated={(session) => {
@@ -206,14 +249,46 @@ function SpacePaneContent({
     }
     case 'terminal': {
       const tid = tab.terminalId ?? tab.id;
+      const effectiveBotId = tab.botId ?? botId;
+      const attachedTid = resolveAttachedBackendTerminalId(
+        tab.terminalId,
+        effectiveBotId,
+      );
       return (
         <TerminalTab
           key={tid}
           tabId={tid}
           tabTitle={tab.title}
+          botId={effectiveBotId}
+          backendTerminalId={attachedTid}
+          leaseId={tab.leaseId ?? null}
           sessionId={tabContextSessionId}
           worktreeId={tabTerminalWorktreeId}
           keepAlive
+          onCloseViewOnly={() => {
+            destroyPtyEntriesByPrefix(tid, undefined, {
+              preserveBackend: true,
+            });
+            usePtyStore.getState().closeSession(tid);
+            wbActions.closeSpaceTab(spaceKey, pane, tab.id);
+          }}
+          onStopAndClose={() => {
+            const deletedIds = new Set<string>();
+            destroyPtyEntriesByPrefix(
+              tid,
+              (backendId) => {
+                deletedIds.add(backendId);
+                if (!shell) return;
+                void shell.api.deleteTerminal(backendId).catch(() => undefined);
+              },
+              { preserveBackend: false },
+            );
+            if (attachedTid && !deletedIds.has(attachedTid) && shell) {
+              void shell.api.deleteTerminal(attachedTid).catch(() => undefined);
+            }
+            usePtyStore.getState().closeSession(tid);
+            wbActions.closeSpaceTab(spaceKey, pane, tab.id);
+          }}
           onActiveProcessChange={(active) => {
             wbActions.updateSpaceTab(spaceKey, tab.id, {
               hasActiveProcess: active,
@@ -253,6 +328,7 @@ function SpacePaneContent({
               );
               return;
             }
+            const hasLine = typeof line === 'number' && line > 0;
             wbActions.openToolTab(
               botId,
               {
@@ -261,10 +337,16 @@ function SpacePaneContent({
                 filePath,
                 sessionId: tabContextSessionId ?? undefined,
                 worktreeId: tabCodeWorktreeId ?? undefined,
+                viewMode: hasLine
+                  ? 'source'
+                  : MARKDOWN_EXT_RE.test(filePath)
+                    ? 'preview'
+                    : 'source',
+                revealLine: hasLine ? line : undefined,
               },
               pane,
             );
-            if (typeof line === 'number' && line > 0) {
+            if (hasLine) {
               wbActions.setCodeFlash({
                 file: filePath,
                 start: line,
@@ -291,6 +373,7 @@ function SpacePaneContent({
           draftKeyOverride={browserDraftKey}
           url={effectiveUrl}
           allowedLocalRoot={effectiveRoot}
+          handoff={liveBrowserHandoff ?? null}
           onUrlChange={(nextUrl) => {
             wbActions.updateSpaceTab(spaceKey, tab.id, { url: nextUrl });
           }}
@@ -375,19 +458,26 @@ function SpacePaneContent({
           key={tab.id}
           file={filePath}
           sessionId={tabContextSessionId}
+          draftKeyOverride={browserDraftKey}
           worktreeId={tabCodeWorktreeId}
+          defaultViewMode={tab.viewMode === 'diff' ? 'diff' : 'code'}
           onBindWorktree={onBindWorktree}
           onNavigateFile={handleCodeTreeSelect}
         />
       );
-      if (isMarkdown && tab.viewMode !== undefined) {
-        const mode = tab.viewMode;
+      if (isMarkdown) {
+        const mode =
+          tab.viewMode ??
+          (typeof tab.revealLine === 'number' && tab.revealLine > 0
+            ? 'source'
+            : 'preview');
         return (
           <MarkdownRichPreview
             key={tab.id}
             filePath={filePath}
             worktreeId={tabCodeWorktreeId}
             viewMode={mode}
+            onBindWorktree={onBindWorktree}
             onViewModeChange={(nextMode) => {
               wbActions.updateSpaceTab(spaceKey, tab.id, {
                 viewMode: nextMode,
@@ -407,6 +497,15 @@ function SpacePaneContent({
       };
       return (
         <ForkThreadTab key={tab.id} tab={forkMeta} fallbackBotId={botId} />
+      );
+    }
+    case 'context': {
+      return (
+        <PromptContextTab
+          key={tab.id}
+          botId={tab.botId ?? botId}
+          sessionId={tab.sessionId ?? null}
+        />
       );
     }
   }
@@ -577,17 +676,24 @@ export function BotSpaceWorkspace({
     ],
   );
 
+  const allSpaceTabs = useMemo(
+    () => [...layout.primary.tabs, ...(layout.secondary?.tabs ?? [])],
+    [layout.primary.tabs, layout.secondary?.tabs],
+  );
+
   const primaryBrowserDraftKey = useMemo(
     () =>
       resolveCompanionChatDraftKey({
         pane: 'primary',
         primaryActiveTab,
         secondaryActiveTab,
+        allTabs: allSpaceTabs,
         botId,
         homeSessionId,
         contextSessionId,
       }),
     [
+      allSpaceTabs,
       botId,
       contextSessionId,
       homeSessionId,
@@ -601,11 +707,13 @@ export function BotSpaceWorkspace({
         pane: 'secondary',
         primaryActiveTab,
         secondaryActiveTab,
+        allTabs: allSpaceTabs,
         botId,
         homeSessionId,
         contextSessionId,
       }),
     [
+      allSpaceTabs,
       botId,
       contextSessionId,
       homeSessionId,
@@ -615,16 +723,36 @@ export function BotSpaceWorkspace({
   );
 
   const { data: contextSession } = useSession(contextSessionId);
+  const resolvedContextSession = useMemo(
+    () =>
+      contextSession ??
+      (contextSessionId
+        ? cachedSessions.find((s) => s.id === contextSessionId)
+        : undefined),
+    [cachedSessions, contextSession, contextSessionId],
+  );
+  const botsForWorktreeFallback = useMemo(() => {
+    if (!botDetail) return bots;
+    const exists = bots.some((b) => b.id === botDetail.id);
+    return exists
+      ? bots.map((b) => (b.id === botDetail.id ? botDetail : b))
+      : [...bots, botDetail];
+  }, [botDetail, bots]);
 
   const codeWorktreeId = useMemo(
     () =>
       resolveCodeWorktreeId({
-        contextSession,
+        contextSession: resolvedContextSession,
         botId,
-        bots,
+        bots: botsForWorktreeFallback,
         bootstrapWorktrees,
       }),
-    [bootstrapWorktrees, botId, bots, contextSession],
+    [
+      bootstrapWorktrees,
+      botId,
+      botsForWorktreeFallback,
+      resolvedContextSession,
+    ],
   );
   const codeWorktreePath = useMemo(() => {
     if (!codeWorktreeId) return null;
@@ -790,6 +918,8 @@ export function BotSpaceWorkspace({
           codeWorktreeId={codeWorktreeId}
           codeWorktreePath={codeWorktreePath}
           terminalWorktreeId={terminalWorktreeId}
+          cachedSessions={cachedSessions}
+          botsForWorktreeFallback={botsForWorktreeFallback}
           bootstrapWorktrees={bootstrapWorktrees}
           onBindWorktree={handleBindWorktree}
           onCreateTab={onCreateTab}
@@ -864,6 +994,8 @@ export function BotSpaceWorkspace({
             codeWorktreeId={codeWorktreeId}
             codeWorktreePath={codeWorktreePath}
             terminalWorktreeId={terminalWorktreeId}
+            cachedSessions={cachedSessions}
+            botsForWorktreeFallback={botsForWorktreeFallback}
             bootstrapWorktrees={bootstrapWorktrees}
             onBindWorktree={handleBindWorktree}
             onCreateTab={onCreateTab}

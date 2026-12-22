@@ -1,0 +1,442 @@
+syntax = "proto3";
+
+package ello.public.automation;
+
+import "api/api.proto";
+import "google/api/annotations.proto";
+
+option go_package = "public/automation";
+
+// AutomationEmptyResponse represents an empty HTTP 204 No Content response.
+message AutomationEmptyResponse {}
+
+// BrowserProfileView is the read-only projection of a browser profile partition.
+message BrowserProfileView {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  string name = 2 [(api.go_tag) = 'json:"name"'];
+  string scope_kind = 3 [(api.go_tag) = 'json:"scope_kind"'];
+  optional string owner_id = 4;
+  string partition_key = 5 [(api.go_tag) = 'json:"partition_key"'];
+  string created_at = 6 [(api.go_tag) = 'json:"created_at"'];
+}
+
+// BrowserProfileListResponse wraps browser profile summaries.
+message BrowserProfileListResponse {
+  repeated BrowserProfileView items = 1 [(api.go_tag) = 'json:"items"'];
+}
+
+// ListBrowserProfilesRequest queries browser profiles with optional scope filtering.
+message ListBrowserProfilesRequest {
+  optional string scope_kind = 1 [(api.query) = "scope_kind"];
+}
+
+// CreateBrowserProfileRequest creates a new isolated browser profile.
+message CreateBrowserProfileRequest {
+  string name = 1 [(api.body) = "name"];
+  string scope_kind = 2 [(api.body) = "scope_kind"];
+  optional string owner_id = 3 [(api.body) = "owner_id"];
+  optional string partition_key = 4 [(api.body) = "partition_key"];
+  optional string profile_id = 5 [(api.body) = "profile_id"];
+}
+
+// GetBrowserProfileRequest fetches a browser profile by ID.
+message GetBrowserProfileRequest {
+  string profile_id = 1 [(api.path) = "profile_id"];
+}
+
+// DeleteBrowserProfileRequest deletes a browser profile by ID.
+message DeleteBrowserProfileRequest {
+  string profile_id = 1 [(api.path) = "profile_id"];
+}
+
+// BrowserTabView is the read-only projection of a controlled browser tab.
+message BrowserTabView {
+  string browser_tab_id = 1 [(api.go_tag) = 'json:"browser_tab_id"'];
+  optional string session_id = 2;
+  optional string project_id = 3;
+  string profile_id = 4 [(api.go_tag) = 'json:"profile_id"'];
+  string url = 5 [(api.go_tag) = 'json:"url"'];
+  string title = 6 [(api.go_tag) = 'json:"title"'];
+  string host_kind = 7 [(api.go_tag) = 'json:"host_kind"'];
+  bool is_pinned = 8 [(api.go_tag) = 'json:"is_pinned"'];
+  string opened_by = 9 [(api.go_tag) = 'json:"opened_by"'];
+  bool handoff_active = 10 [(api.go_tag) = 'json:"handoff_active"'];
+  optional string handoff_inbox_item_id = 11;
+  string control_owner = 12 [(api.go_tag) = 'json:"control_owner"'];
+  int64 control_epoch = 13 [(api.go_tag) = 'json:"control_epoch"'];
+  string last_active_at = 14 [(api.go_tag) = 'json:"last_active_at"'];
+  string created_at = 15 [(api.go_tag) = 'json:"created_at"'];
+}
+
+// BrowserTabListResponse wraps controlled browser tab summaries.
+message BrowserTabListResponse {
+  repeated BrowserTabView items = 1 [(api.go_tag) = 'json:"items"'];
+}
+
+// ListBrowserTabsRequest lists controlled browser tabs with optional filters.
+message ListBrowserTabsRequest {
+  optional string session_id = 1 [(api.query) = "session_id"];
+  optional string project_id = 2 [(api.query) = "project_id"];
+}
+
+// CreateBrowserTabRequest opens a new controlled browser tab.
+message CreateBrowserTabRequest {
+  string profile_id = 1 [(api.body) = "profile_id"];
+  optional string session_id = 2 [(api.body) = "session_id"];
+  optional string project_id = 3 [(api.body) = "project_id"];
+  string url = 4 [(api.body) = "url"];
+  string title = 5 [(api.body) = "title"];
+  bool is_pinned = 6 [(api.body) = "is_pinned"];
+  string opened_by = 7 [(api.body) = "opened_by"];
+  optional string computer_target = 8 [(api.body) = "computer_target"];
+  bool is_background_workflow = 9 [(api.body) = "is_background_workflow"];
+  optional string preferred_host_id = 10 [(api.body) = "preferred_host_id"];
+}
+
+// GetBrowserTabRequest fetches a controlled browser tab by browser_tab_id.
+message GetBrowserTabRequest {
+  string browser_tab_id = 1 [(api.path) = "browser_tab_id"];
+}
+
+// PatchBrowserTabRequest partially updates controlled browser tab metadata.
+message PatchBrowserTabRequest {
+  string browser_tab_id = 1 [(api.path) = "browser_tab_id"];
+  optional string url = 2 [(api.body) = "url"];
+  optional string title = 3 [(api.body) = "title"];
+  optional string host_kind = 4 [(api.body) = "host_kind"];
+  optional bool is_pinned = 5 [(api.body) = "is_pinned"];
+  optional string session_id = 6 [(api.body) = "session_id"];
+  optional string project_id = 7 [(api.body) = "project_id"];
+}
+
+// DeleteBrowserTabRequest closes and removes a controlled browser tab.
+message DeleteBrowserTabRequest {
+  string browser_tab_id = 1 [(api.path) = "browser_tab_id"];
+  string actor = 2 [(api.query) = "actor"];
+  bool force = 3 [(api.query) = "force"];
+}
+
+// BrowserSecretRefPayload wraps an opaque credential handle for fill/type actions.
+message BrowserSecretRefPayload {
+  string secret_ref = 1 [(api.body) = "secret_ref", (api.go_tag) = 'json:"secret_ref"'];
+}
+
+// BrowserCursorPosition carries optional virtual cursor coordinates.
+message BrowserCursorPosition {
+  double x = 1 [(api.body) = "x", (api.go_tag) = 'json:"x"'];
+  double y = 2 [(api.body) = "y", (api.go_tag) = 'json:"y"'];
+  optional string label = 3 [(api.body) = "label"];
+}
+
+// BrowserActionExtraArgs carries typed action-specific options.
+message BrowserActionExtraArgs {
+  bool annotate = 1 [(api.body) = "annotate", (api.go_tag) = 'json:"annotate,omitempty"'];
+  string direction = 2 [(api.body) = "direction", (api.go_tag) = 'json:"direction,omitempty"'];
+  int32 amount = 3 [(api.body) = "amount", (api.go_tag) = 'json:"amount,omitempty"'];
+  int32 ms = 4 [(api.body) = "ms", (api.go_tag) = 'json:"ms,omitempty"'];
+}
+
+// BrowserActionStep describes a single browser action step inside a batch request.
+message BrowserActionStep {
+  string action = 1 [(api.body) = "action", (api.go_tag) = 'json:"action"'];
+  optional string url = 2 [(api.body) = "url"];
+  optional string selector = 3 [(api.body) = "selector"];
+  optional string ref = 4 [(api.body) = "ref"];
+  optional string value = 5 [(api.body) = "value"];
+  optional BrowserSecretRefPayload secret_ref = 6 [(api.body) = "secret_ref"];
+  optional string key = 7 [(api.body) = "key"];
+  optional string expect_url = 8 [(api.body) = "expect_url"];
+  optional bool delta = 9 [(api.body) = "delta"];
+  optional bool interactive_only = 10 [(api.body) = "interactive_only"];
+  optional bool compact = 11 [(api.body) = "compact"];
+  int32 timeout_ms = 12 [(api.body) = "timeout_ms", (api.go_tag) = 'json:"timeout_ms,omitempty"'];
+  optional BrowserCursorPosition cursor = 13 [(api.body) = "cursor"];
+  optional BrowserActionExtraArgs extra_args = 14 [(api.body) = "extra_args"];
+}
+
+// ExecuteBrowserTabActionRequest executes a single controlled browser action.
+message ExecuteBrowserTabActionRequest {
+  string browser_tab_id = 1 [(api.path) = "browser_tab_id"];
+  string action = 2 [(api.body) = "action"];
+  optional string url = 3 [(api.body) = "url"];
+  optional string selector = 4 [(api.body) = "selector"];
+  optional string ref = 5 [(api.body) = "ref"];
+  optional string value = 6 [(api.body) = "value"];
+  optional BrowserSecretRefPayload secret_ref = 7 [(api.body) = "secret_ref"];
+  optional string key = 8 [(api.body) = "key"];
+  optional string expect_url = 9 [(api.body) = "expect_url"];
+  optional bool delta = 10 [(api.body) = "delta"];
+  optional bool interactive_only = 11 [(api.body) = "interactive_only"];
+  optional bool compact = 12 [(api.body) = "compact"];
+  int32 timeout_ms = 13 [(api.body) = "timeout_ms"];
+  optional BrowserCursorPosition cursor = 14 [(api.body) = "cursor"];
+  optional BrowserActionExtraArgs extra_args = 15 [(api.body) = "extra_args"];
+  string bot_id = 16 [(api.body) = "bot_id"];
+  optional string session_id = 17 [(api.body) = "session_id"];
+  optional string run_id = 18 [(api.body) = "run_id"];
+  string session_permission_mode = 19 [(api.body) = "session_permission_mode"];
+  string bot_permission_mode = 20 [(api.body) = "bot_permission_mode"];
+  bool allow_full_access = 21 [(api.body) = "allow_full_access"];
+  optional string computer_target = 22 [(api.body) = "computer_target"];
+  bool is_background_workflow = 23 [(api.body) = "is_background_workflow"];
+  optional string preferred_host_id = 24 [(api.body) = "preferred_host_id"];
+  string harness = 25 [(api.body) = "harness"];
+  string actor = 26 [(api.body) = "actor"];
+}
+
+// BrowserHandoffDetection describes a matched human-handoff boundary event.
+message BrowserHandoffDetection {
+  string category = 1 [(api.go_tag) = 'json:"category"'];
+  string inbox_reason = 2 [(api.go_tag) = 'json:"inbox_reason"'];
+  string realtime_reason = 3 [(api.go_tag) = 'json:"realtime_reason"'];
+  string origin = 4 [(api.go_tag) = 'json:"origin"'];
+  string matched_signal = 5 [(api.go_tag) = 'json:"matched_signal"'];
+  string instruction = 6 [(api.go_tag) = 'json:"instruction"'];
+}
+
+// BrowserActionEffects summarizes redacted side effects of a browser action.
+message BrowserActionEffects {
+  string url = 1 [(api.go_tag) = 'json:"url"'];
+  string title = 2 [(api.go_tag) = 'json:"title"'];
+  bool navigated = 3 [(api.go_tag) = 'json:"navigated"'];
+  repeated string new_tab_ids = 4 [(api.go_tag) = 'json:"new_tab_ids"'];
+  repeated string console_errors = 5 [(api.go_tag) = 'json:"console_errors"'];
+  repeated string dialogs = 6 [(api.go_tag) = 'json:"dialogs"'];
+  repeated string downloads = 7 [(api.go_tag) = 'json:"downloads"'];
+  bool blocked_print = 8 [(api.go_tag) = 'json:"blocked_print"'];
+  optional string delta_snapshot = 9;
+  optional BrowserHandoffDetection handoff_detected = 10;
+}
+
+// BrowserActionResult is the redacted outcome of a single browser action.
+message BrowserActionResult {
+  string browser_tab_id = 1 [(api.go_tag) = 'json:"browser_tab_id"'];
+  string action = 2 [(api.go_tag) = 'json:"action"'];
+  bool ok = 3 [(api.go_tag) = 'json:"ok"'];
+  string host_kind = 4 [(api.go_tag) = 'json:"host_kind"'];
+  string output = 5 [(api.go_tag) = 'json:"output"'];
+  BrowserActionEffects effects = 6 [(api.go_tag) = 'json:"effects"'];
+  bool paused_for_handoff = 7 [(api.go_tag) = 'json:"paused_for_handoff"'];
+  optional string handoff_inbox_item_id = 8;
+  bool approval_required = 9 [(api.go_tag) = 'json:"approval_required"'];
+  optional string approval_inbox_item_id = 10;
+  optional string error_code = 11;
+  optional string error_message = 12;
+}
+
+// ExecuteBrowserTabBatchRequest executes an ordered sequence of browser actions.
+message ExecuteBrowserTabBatchRequest {
+  string browser_tab_id = 1 [(api.path) = "browser_tab_id"];
+  repeated BrowserActionStep steps = 2 [(api.body) = "steps"];
+  optional bool bail = 3 [(api.body) = "bail"];
+  optional string expect_url = 4 [(api.body) = "expect_url"];
+  string bot_id = 5 [(api.body) = "bot_id"];
+  optional string session_id = 6 [(api.body) = "session_id"];
+  optional string run_id = 7 [(api.body) = "run_id"];
+  string session_permission_mode = 8 [(api.body) = "session_permission_mode"];
+  string bot_permission_mode = 9 [(api.body) = "bot_permission_mode"];
+  bool allow_full_access = 10 [(api.body) = "allow_full_access"];
+  optional string computer_target = 11 [(api.body) = "computer_target"];
+  bool is_background_workflow = 12 [(api.body) = "is_background_workflow"];
+  optional string preferred_host_id = 13 [(api.body) = "preferred_host_id"];
+  string harness = 14 [(api.body) = "harness"];
+  string actor = 15 [(api.body) = "actor"];
+}
+
+// BrowserBatchStepResult records a single step inside a batch execution.
+message BrowserBatchStepResult {
+  int32 index = 1 [(api.go_tag) = 'json:"index"'];
+  string action = 2 [(api.go_tag) = 'json:"action"'];
+  bool ok = 3 [(api.go_tag) = 'json:"ok"'];
+  string output = 4 [(api.go_tag) = 'json:"output"'];
+  BrowserActionEffects effects = 5 [(api.go_tag) = 'json:"effects"'];
+  optional string error_code = 6;
+  optional string error_message = 7;
+}
+
+// BrowserBatchResult aggregates step results and final effects for a batch.
+message BrowserBatchResult {
+  string browser_tab_id = 1 [(api.go_tag) = 'json:"browser_tab_id"'];
+  string host_kind = 2 [(api.go_tag) = 'json:"host_kind"'];
+  bool ok = 3 [(api.go_tag) = 'json:"ok"'];
+  bool bail = 4 [(api.go_tag) = 'json:"bail"'];
+  int32 completed_steps = 5 [(api.go_tag) = 'json:"completed_steps"'];
+  int32 total_steps = 6 [(api.go_tag) = 'json:"total_steps"'];
+  optional int32 stopped_at_index = 7;
+  bool paused_for_handoff = 8 [(api.go_tag) = 'json:"paused_for_handoff"'];
+  optional string handoff_inbox_item_id = 9;
+  bool approval_required = 10 [(api.go_tag) = 'json:"approval_required"'];
+  optional string approval_inbox_item_id = 11;
+  optional string error_code = 12;
+  optional string error_message = 13;
+  repeated BrowserBatchStepResult results = 14 [(api.go_tag) = 'json:"results"'];
+  BrowserActionEffects final_effects = 15 [(api.go_tag) = 'json:"final_effects"'];
+}
+
+// GetBrowserTabSnapshotRequest captures an incremental or compact DOM snapshot.
+message GetBrowserTabSnapshotRequest {
+  string browser_tab_id = 1 [(api.path) = "browser_tab_id"];
+  optional bool delta = 2 [(api.query) = "delta"];
+  optional bool interactive_only = 3 [(api.query) = "interactive_only"];
+  optional bool compact = 4 [(api.query) = "compact"];
+  optional string selector = 5 [(api.query) = "selector"];
+  string bot_id = 6 [(api.query) = "bot_id"];
+  optional string session_id = 7 [(api.query) = "session_id"];
+  string session_permission_mode = 8 [(api.query) = "session_permission_mode"];
+  optional string computer_target = 9 [(api.query) = "computer_target"];
+}
+
+// BrowserSnapshotResult holds a compacted or delta DOM/accessibility snapshot.
+message BrowserSnapshotResult {
+  string browser_tab_id = 1 [(api.go_tag) = 'json:"browser_tab_id"'];
+  string host_kind = 2 [(api.go_tag) = 'json:"host_kind"'];
+  string url = 3 [(api.go_tag) = 'json:"url"'];
+  string title = 4 [(api.go_tag) = 'json:"title"'];
+  string snapshot = 5 [(api.go_tag) = 'json:"snapshot"'];
+  bool is_delta = 6 [(api.go_tag) = 'json:"is_delta"'];
+  int32 changed_lines = 7 [(api.go_tag) = 'json:"changed_lines"'];
+  int32 full_char_count = 8 [(api.go_tag) = 'json:"full_char_count"'];
+  int32 output_char_count = 9 [(api.go_tag) = 'json:"output_char_count"'];
+  double savings_ratio = 10 [(api.go_tag) = 'json:"savings_ratio"'];
+  repeated string preserved_refs = 11 [(api.go_tag) = 'json:"preserved_refs"'];
+}
+
+// TakeoverBrowserTabHandoffRequest transfers control of a tab to a human operator.
+message TakeoverBrowserTabHandoffRequest {
+  string browser_tab_id = 1 [(api.path) = "browser_tab_id"];
+  optional string reason = 2 [(api.body) = "reason"];
+  optional string note = 3 [(api.body) = "note"];
+  optional int64 expected_control_epoch = 4 [(api.body) = "expected_control_epoch"];
+}
+
+// BrowserHandoffTakeoverResponse is returned by POST /v1/browser/tabs/:browser_tab_id/handoff/takeover.
+message BrowserHandoffTakeoverResponse {
+  BrowserTabView tab = 1 [(api.go_tag) = 'json:"tab"'];
+}
+
+// ResumeBrowserTabHandoffRequest returns tab control from human back to agent.
+message ResumeBrowserTabHandoffRequest {
+  string browser_tab_id = 1 [(api.path) = "browser_tab_id"];
+  string action = 2 [(api.body) = "action"];
+  optional string note = 3 [(api.body) = "note"];
+  optional string expected_args_hash = 4 [(api.body) = "expected_args_hash"];
+  string decided_via = 5 [(api.body) = "decided_via"];
+  optional int64 expected_control_epoch = 6 [(api.body) = "expected_control_epoch"];
+}
+
+// BrowserHandoffResumeResponse is returned by POST /v1/browser/tabs/:browser_tab_id/handoff/resume.
+message BrowserHandoffResumeResponse {
+  BrowserTabView tab = 1 [(api.go_tag) = 'json:"tab"'];
+  optional string resolved_inbox_item_id = 2;
+  optional bool session_woken = 3;
+  optional string wake_run_id = 4;
+}
+
+// AutomationService exposes all 14 public browser profile, tab, action, batch,
+// snapshot, and human-handoff routes under /v1/browser.
+service AutomationService {
+  rpc ListBrowserProfiles(ListBrowserProfilesRequest) returns (BrowserProfileListResponse) {
+    option (api.get) = "/v1/browser/profiles";
+    option (google.api.http) = {
+      get: "/v1/browser/profiles"
+    };
+  }
+
+  rpc CreateBrowserProfile(CreateBrowserProfileRequest) returns (BrowserProfileView) {
+    option (api.post) = "/v1/browser/profiles";
+    option (google.api.http) = {
+      post: "/v1/browser/profiles"
+      body: "*"
+    };
+  }
+
+  rpc GetBrowserProfile(GetBrowserProfileRequest) returns (BrowserProfileView) {
+    option (api.get) = "/v1/browser/profiles/:profile_id";
+    option (google.api.http) = {
+      get: "/v1/browser/profiles/{profile_id}"
+    };
+  }
+
+  rpc DeleteBrowserProfile(DeleteBrowserProfileRequest) returns (AutomationEmptyResponse) {
+    option (api.delete) = "/v1/browser/profiles/:profile_id";
+    option (google.api.http) = {
+      delete: "/v1/browser/profiles/{profile_id}"
+    };
+  }
+
+  rpc ListBrowserTabs(ListBrowserTabsRequest) returns (BrowserTabListResponse) {
+    option (api.get) = "/v1/browser/tabs";
+    option (google.api.http) = {
+      get: "/v1/browser/tabs"
+    };
+  }
+
+  rpc CreateBrowserTab(CreateBrowserTabRequest) returns (BrowserTabView) {
+    option (api.post) = "/v1/browser/tabs";
+    option (google.api.http) = {
+      post: "/v1/browser/tabs"
+      body: "*"
+    };
+  }
+
+  rpc GetBrowserTab(GetBrowserTabRequest) returns (BrowserTabView) {
+    option (api.get) = "/v1/browser/tabs/:browser_tab_id";
+    option (google.api.http) = {
+      get: "/v1/browser/tabs/{browser_tab_id}"
+    };
+  }
+
+  rpc PatchBrowserTab(PatchBrowserTabRequest) returns (BrowserTabView) {
+    option (api.patch) = "/v1/browser/tabs/:browser_tab_id";
+    option (google.api.http) = {
+      patch: "/v1/browser/tabs/{browser_tab_id}"
+      body: "*"
+    };
+  }
+
+  rpc DeleteBrowserTab(DeleteBrowserTabRequest) returns (AutomationEmptyResponse) {
+    option (api.delete) = "/v1/browser/tabs/:browser_tab_id";
+    option (google.api.http) = {
+      delete: "/v1/browser/tabs/{browser_tab_id}"
+    };
+  }
+
+  rpc ExecuteBrowserTabAction(ExecuteBrowserTabActionRequest) returns (BrowserActionResult) {
+    option (api.post) = "/v1/browser/tabs/:browser_tab_id/action";
+    option (google.api.http) = {
+      post: "/v1/browser/tabs/{browser_tab_id}/action"
+      body: "*"
+    };
+  }
+
+  rpc ExecuteBrowserTabBatch(ExecuteBrowserTabBatchRequest) returns (BrowserBatchResult) {
+    option (api.post) = "/v1/browser/tabs/:browser_tab_id/batch";
+    option (google.api.http) = {
+      post: "/v1/browser/tabs/{browser_tab_id}/batch"
+      body: "*"
+    };
+  }
+
+  rpc GetBrowserTabSnapshot(GetBrowserTabSnapshotRequest) returns (BrowserSnapshotResult) {
+    option (api.get) = "/v1/browser/tabs/:browser_tab_id/snapshot";
+    option (google.api.http) = {
+      get: "/v1/browser/tabs/{browser_tab_id}/snapshot"
+    };
+  }
+
+  rpc TakeoverBrowserTabHandoff(TakeoverBrowserTabHandoffRequest) returns (BrowserHandoffTakeoverResponse) {
+    option (api.post) = "/v1/browser/tabs/:browser_tab_id/handoff/takeover";
+    option (google.api.http) = {
+      post: "/v1/browser/tabs/{browser_tab_id}/handoff/takeover"
+      body: "*"
+    };
+  }
+
+  rpc ResumeBrowserTabHandoff(ResumeBrowserTabHandoffRequest) returns (BrowserHandoffResumeResponse) {
+    option (api.post) = "/v1/browser/tabs/:browser_tab_id/handoff/resume";
+    option (google.api.http) = {
+      post: "/v1/browser/tabs/{browser_tab_id}/handoff/resume"
+      body: "*"
+    };
+  }
+}

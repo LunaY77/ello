@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
-import { resolveSessionContext } from './session-meta';
+import {
+  resolveDefaultSessionWorkspace,
+  resolveSessionContext,
+} from './session-meta';
 
 import type { Bot } from '@/lib/api';
 import { FakeBackend } from '@/testing/fake-backend';
@@ -59,5 +62,47 @@ describe('resolveSessionContext (P1-2 non-first bot draft sub-session)', () => {
     expect(ctx.model).toBe(claudeModelId);
     expect(ctx.effort).toBe('low');
     expect(ctx.isHome).toBe(false);
+  });
+});
+
+describe('resolveDefaultSessionWorkspace', () => {
+  const worktrees = [
+    { id: 'wt_ello_feat', project_id: 'proj_ello', is_primary: false },
+    { id: 'wt_ello_dev', project_id: 'proj_ello', is_primary: true },
+    { id: 'wt_docs_main', project_id: 'proj_docs', is_primary: true },
+  ];
+
+  it('prefers explicit worktreeId, then explicit projectId primary worktree, then bot bound project primary worktree', () => {
+    expect(
+      resolveDefaultSessionWorkspace({
+        bot: { project_ids: ['proj_docs'] },
+        worktrees,
+        preferredWorktreeId: 'wt_ello_feat',
+      }),
+    ).toEqual({ projectId: 'proj_ello', worktreeId: 'wt_ello_feat' });
+
+    expect(
+      resolveDefaultSessionWorkspace({
+        bot: { project_ids: ['proj_docs'] },
+        worktrees,
+        preferredProjectId: 'proj_ello',
+      }),
+    ).toEqual({ projectId: 'proj_ello', worktreeId: 'wt_ello_dev' });
+
+    expect(
+      resolveDefaultSessionWorkspace({
+        bot: { project_ids: ['proj_ello'] },
+        worktrees,
+      }),
+    ).toEqual({ projectId: 'proj_ello', worktreeId: 'wt_ello_dev' });
+  });
+
+  it('returns null projectId and worktreeId when bot has no bound project (never fakes projects[0])', () => {
+    expect(
+      resolveDefaultSessionWorkspace({
+        bot: { project_ids: [] },
+        worktrees,
+      }),
+    ).toEqual({ projectId: null, worktreeId: null });
   });
 });

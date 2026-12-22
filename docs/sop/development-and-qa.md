@@ -1,127 +1,81 @@
-# 研发与测试 SOP
+# 研发流程、代码品质与三层真机验证 SOP
 
-> **Agent 速查卡**
-> - **适用范围**：Ello 全仓从立项、隔离开发、五层测试验收、PR 审查到合入 `dev` / `master` 的全流程。
-> - **隔离开发**：使用 `./scripts/wt.sh create <type>/<issue-id>-<slug> dev` 在 `../worktrees/` 开发，不在 `master` 或 `dev` 直接提交。
-> - **契约同步**：改动后端接口后立即跑 `make openapi` + 前端 `gen:api`，并同步更新本地假后端（`fake-backend`）。
-> - **五层门禁**：L1 静态与契约 → L2 单元与桥接 → L3 Storybook 双主题与 a11y → L4 Playwright 冒烟/全栈 → L5 独立只读视觉与桌面实测。
-> - **合入规则**：普通任务 `squash merge` 入 `dev`，核心 UI 以 Draft PR 等待人工审阅后再入 `dev`，里程碑总 PR 以 `rebase` 合入 `master`。
-
-本文档规定 Ello 的目录追踪边界、GitHub 分支与 PR 协作流、前端工程质量红线，以及五层自动化与人工验收标准。
+本文档规定 Ello 全仓的受控文件追踪边界、隔离 Worktree 分支与 PR 流程、Go 子包内聚与前端质量红线、测试卫生纪律，以及 L1/L2/L3 三层真实二进制验证与发版终验标准。
+- **适用范围**：全仓 `idl/`、`server/`、`cli/`、`client/`、`integrations/`、`skills/ello/`、`docs/` 与 `.github/workflows/`
+- **关联文档**：[工程基础](../architecture/engineering.md) · [前端测试与调试手册](frontend-testing-and-debugging.md) · [Go 后端与 CLI 规范](../../server/AGENTS.md) · [桌面端设计规范 `DESIGN.md`](../../DESIGN.md)
 
 ---
 
-## 一、目录与 Git 追踪边界
+## 1. 仓库追踪边界与分支研发流
 
-### 1.1 本地工作空间布局（非 Git 外层容器）
+### 1.1 受控资产与本地草稿隔离
 
-```text
-ello-workspace/                     # 外层本地工作空间根目录
-├── ello/                           # 主仓库（主分支 master，集成分支 dev）
-├── ello-bench/                     # 独立基准评测仓库（按需）
-├── worktrees/                      # 并行开发 Git Worktree 池（由 scripts/wt.sh 创建与回收）
-├── references/                     # 外部开源参考仓（只读，不入库）
-├── archive/                        # 历史归档（只读，不干扰日常上下文）
-└── .secrets/                       # 权限 700 本地测试凭据，严禁入库
-```
+- **受 Git 追踪的权威资产**：
+  - 双流水线 `.github/workflows/ci.yml`（按变更路径精准触发 OpenAPI 零漂移校验、`client_app`、`client_desktop`、`magpie`、`storybook`、离线 `e2e` 与编译版 Go `go_e2e`）与 `.github/workflows/go-server.yml`（Linux / Windows 双平台运行 `server/` 与 `cli/` 的 `golangci-lint` v2、`golangci-lint fmt --diff`、`go test -race` 及 `bash server/script/check_arch.sh`）；
+  - `go.work`、`idl/`、`server/`、`cli/`、`client/`、`skills/ello/`、`integrations/`、`deploy/`、`scripts/`、`Makefile`、`DESIGN.md`、`*AGENTS.md` 与 `docs/`（33 篇横纵双轨文档 + 自动生成的 `docs/openapi.json`）。
+- **严禁提交的本地工作目录（已列入 `.gitignore`）**：
+  - `docs/research/`、`docs/.scratch/`、`docs/implementation/`、`design/mockups/`；仓库不设 `adr/` 目录。任何自动化工具或脚本均不得触碰未入库的本地调研目录。
 
-### 1.2 主仓库目录与忽略规则
-
-- **受 Git 追踪的权威内容**：
-  - `.github/`：Actions CI（`ci.yml`，`push` 监听 `master`，`pull_request` 监听 `master` 与 `dev`，经 `changes` 路径分流触发 `python` / `client` / `storybook` / `e2e-smoke` 4 个核心 Job）、Issue 模板、PR 模板；
-  - `DESIGN.md`：桌面端视觉、设计 Token、组件交互与验收规范；
-  - `docs/`：上手指南（`guides/`）、系统架构（`architecture/`）、内核文档（`kernel/`）、服务端文档（`backend/`）、前端文档（`frontend/`）、配置与运维（`operations/`）、研发流程（`sop/`）与自动导出的 `openapi.json`；
-  - `python/`、`client/`、`integrations/`、`deploy/`、`scripts/`。
-- **严禁进入 Git 索引的本地草稿（已写入 `.gitignore`）**：
-  - `docs/research/`：调研报告、竞品截图与 RFC 草稿；
-  - `docs/.scratch/` 与 `docs/implementation/`：本地临时实施记录；
-  - `design/mockups/`：本地临时视觉草稿；
-  - 不使用 `adr/` 目录。
-
----
-
-## 二、从立项到合入的 5 阶段流程
+### 1.2 从 Issue 立项到合入的端到端流程
 
 ```mermaid
 flowchart LR
-    S1["阶段 1：细粒度 Issue 立项\n(场景 / 非目标 / 契约 / 验收标准)"] --> S2["阶段 2：契约冻结与隔离开发\n(scripts/wt.sh 基于 dev)"]
-    S2 --> S3["阶段 3：自动化门禁\n(L1 静态 -> L2 单测 -> L3 Storybook -> L4 E2E)"]
-    S3 --> S4["阶段 4：独立只读审查验收\n(独立只读后端审查 / 独立只读前端视觉验收)"]
-    S4 --> Gate{"是否核心 UI 或重大新交互？"}
-    Gate -->|"否（后端 / 契约 / 常规改动）"| S5A["提 PR -> dev + CI 全绿\n-> squash merge 入 dev -> 清理 Worktree"]
-    Gate -->|"是（核心 UI）"| S5B["提 Draft PR -> dev + CI 全绿\n-> 暂停等人工审阅确认 -> 合入 dev"]
-    S5A --> Final["里程碑收口：dev -> master 总 PR\n(人工审阅通过 -> rebase 合入 master)"]
-    S5B --> Final
+    S1["1. Issue 立项与契约对齐\n(明确边界 / IDL 契约 / 验证层级)"] --> S2["2. 独立 Worktree 开发\n(基于最新 origin/dev 隔离分支)"]
+    S2 --> S3["3. 本地静态门禁 + L1/L2/L3 实测\n(make check + 隔离 ELLO_HOME 实证)"]
+    S3 --> S4["4. 推送分支并开 PR -> dev\n(附真实运行证据与精确 PID 清场结果)"]
+    S4 --> S5["5. 双平台 CI 全绿 + 独立审查通过\n(人类确认后 squash merge 入 dev)"]
+    S5 --> S6["6. 发版阶段汇总：dev -> master\n(多 Bot 开放式亲历终验通过后合入)"]
 ```
 
-### 阶段 1：细粒度拆分与 GitHub Issue 立项
-
-1. 复杂特性或大型重构开工前先明确：**真实使用场景、明确不做的范围（Non-goals）、接口与数据结构契约、中英文文案约定、独占目录边界与验收标准**。
-2. 尽量将任务拆细、确保同波次任务修改文件互不重叠以支持并行；通过 `gh issue create` 建单并挂载 `type:*`、`area:*` 标签。
-3. 凡属**核心 UI 或重大新交互**（如富文本输入器、核心工作台面板、主导航与高频弹窗改版），在 Issue 正文中标注 **`[Core UI · 需人工审阅合并]`**，对应 PR 以 Draft PR 形式暂停合并，等待人工体验确认。
-
-### 阶段 2：契约冻结与 Worktree 隔离开发
-
-1. 使用 `./scripts/wt.sh create <type>/<issue-id>-<slug> dev` 从最新集成分支 `dev` 创建隔离 Worktree（零星独立小修可直接基于 `master`），不在 `master` 或 `dev` 直接提交业务代码。
-2. **契约同步**：后端接口改动后立即执行 `make openapi` 与 `pnpm --dir client --filter @ello/app gen:api`，确保 `docs/openapi.json` 与前端强类型定义零漂移，并同步维护离线 E2E 使用的本地假后端（`client/packages/app/scripts/fake-backend.ts`）。
-3. **中英双语与语义样式**：
-   - 所有用户可见文案必须进入中英双语字典（`zh-CN` / `en`），禁止在组件内硬编码单语种文案；
-   - 样式全部引用 `src/index.css` 语义 Token（配合 `color-mix()`），严禁硬编码 hex/rgb 颜色值。
-4. 提交信息遵循 Conventional Commits（如 `feat: ...`、`fix: ...`、`refactor: ...`、`docs: ...`、`test: ...`、`chore: ...`），**绝不添加 `Co-Authored-By` 或任何署名行**。
+**关键流程纪律**：
+1. **物理隔离开发**：所有编码严格在基于 `origin/dev` 创建的独立 Git Worktree（如 `./scripts/wt.sh create <type>/<issue-id>-<slug> dev`）中执行，严禁直接向 `dev` 或 `master` 推送，也不用裸 `git stash` 跨任务暂存。
+2. **契约先行与双目录同步**：
+   - 修改 `idl/` 后立即执行 `make openapi`（连跑两次必须零 `git diff`）与 `pnpm --dir client --filter @ello/app gen:api`，并在同一 PR 内同步更新两份 `fake-backend.ts`；
+   - 修改 `skills/ello/**` 时必须与 `server/biz/service/session/prompt/bundled/ello/**` 保持字节级一致（由 `go test ./biz/service/session/prompt/...` 强制守护）。
+3. **提交与 PR 规范**：Commit 标题遵循 Conventional Commits（`feat:` / `fix:` / `refactor:` / `docs:` / `test:` / `chore:`），不写临时施工编号，**严禁添加 `Co-Authored-By` 或任何 AI 署名行**；所有正式 PR 均以正常 Open PR 指向 `dev`（不使用 Draft PR 挂起流程），并在正文如实附上本地静态门禁与 L1/L2/L3 实测输出。
 
 ---
 
-## 三、前端开发质量红线
+## 2. 跨栈代码品质硬红线
 
-涉及 `@ello/app` 或 **桌面端壳（Desktop）** 的新增与改版，统一以 [DESIGN.md](../../DESIGN.md) 为视觉与交互权威，并遵守以下工程红线：
+### 2.1 Go 控制面与独立 CLI（`server/` & `cli/`）
 
-1. **视觉克制与无模板装饰**：
-   - 保持 95% 中性灰阶底色，不使用高饱和紫蓝渐变或彩色左边框卡片，不用 emoji 充当功能图标（统一使用 `lucide-react` 线性图标）；
-   - 不嵌套多层卡片（优先使用留白、`1px` 分割线与表面底色分层），不编造虚构统计数字或占位文案，不在标题上方堆叠无意义装饰徽章。
-2. **完整状态覆盖与表单交互**：
-   - 每个数据或交互视图的 Storybook 必须覆盖 5 类状态：**正常态（Default）、空态（Empty，含说明与主操作）、加载/流式态（Loading / Streaming）、错误态（Error，说明原因与恢复入口且不清空用户输入）、极端数据态（Overflow / Edge，含长中英文词、大量条目与窄视口）**；
-   - 表单校验采用 `onBlur` 触发，用户刚输入首字符时不标红，修正合法后即时消除错误；
-   - 加载反馈按时长分级：`0–300ms` 不闪烁、`300ms–2s` 轻指示、`2–10s` 结构骨架、`15s+` 展示耗时提示与取消/重试入口。
-3. **动效克制与无障碍降级**：
-   - 动效仅用于状态与空间过渡（状态确认 `150ms`、弹层进出 `200–300ms`、悬停 `<= 200ms`），不做装饰性循环闪烁；
-   - 显式声明过渡属性（禁用 `transition-all`），优先使用 `transform` / `opacity`，严格响应 `@media (prefers-reduced-motion: reduce)`。
+1. **高内聚子包组织（无 500 行机械硬限）**：
+   - 仅保留薄入口 `server/cmd/ello-server/main.go` **≤ 120 行**硬上限；其余生产 `.go` 文件**不设 500 行硬限，亦不启用 `funlen` / `gocognit`**，以 **800–1,000 行**作为软性可读性参考。
+   - 按业务子域划分子包（如 `biz/service/session/{journal,scheduler,sse,prompt,visuals}`、`biz/service/harness/{core,native,claude,codex,agy,skills}`），每个子域保持 3–5 个职责自然的文件；**严禁为了行数机械拆出零注释的 `*_helpers.go`、`*_update.go` 碎片文件**。
+2. **强类型边界与合理动态载荷**：
+   - `biz/handler/**` 必须经 `biz/pack.NewStrictBinder()` 绑定到 Proto 生成的 DTO，**Handler 层严禁出现 `map[string]any` 或手写私有请求结构体**；
+   - `biz/service/**` 允许在处理外部动态 JSON 载荷时合法使用 `map[string]any`，但核心领域配置与状态模型必须使用强类型 struct。
+3. **充实注释与成熟开源库优先**：
+   - 每个业务包必须具备清晰的包头注释（主文件顶部或大型多入口包的 `doc.go`），所有导出符号、核心内部函数及并发/安全/协议不变量必须写出准确注释；严禁运行批量删注释脚本；
+   - TOML、Cron、POSIX Shell AST、`.gitignore`、Unified Diff 等通用解析与调度能力一律选用成熟 Go 开源库，跨包共享工具集中在 `server/pkg/`，禁止手写造轮子或跨包复制粘贴；
+   - 严禁留 `TODO`、`FIXME`、`not implemented` 或空 Handler 桩（由 `bash server/script/check_arch.sh` 机械阻断）。
+
+### 2.2 前端与 Electron 桌面端（`client/`）
+
+1. **语义 Token 与克制视觉**：遵循 [`DESIGN.md`](../../DESIGN.md)，严禁在业务 `.tsx` 中硬编码 `#hex` / `rgb()` / `oklch()` / `hsl()`；禁止在高度 `> 20px` 的容器铺设琥珀底色；禁止给具体 Bot 名称强加 `@` 前缀；禁止在控件下方堆砌灰色解释副标题或放置无后端行为的假开关。
+2. **双语完整与五态覆盖**：所有用户可见文案同步维护 `zh-CN` 与 `en` 字典；新增或改版组件补齐五态 Storybook 用例（Default / Empty / Loading / Error / Overflow）。
 
 ---
 
-## 四、五层验证体系与独立审查规程
+## 3. 测试卫生纪律（反膨胀与零抖动）
 
-| 层级 | 执行入口与工具 | 拦截问题类型 | 触发条件 |
+| 维度 | 硬性要求 | 严禁行为 |
+| :--- | :--- | :--- |
+| **测试文件归属** | 按业务领域模块就近放置 `*_test.go` 或 `*.test.ts(x)`；跨域 Go 集成测试统一放 `server/tests/{integration,live}/` | 严禁新建按里程碑或波次命名的杂烩测试文件，禁止重复覆盖已有用例 |
+| **Go 时钟与并发** | 表驱动测试 + `go test -race`；定时器、心跳、租约与超时优先使用 Go 1.25 **`testing/synctest`** 虚拟时钟或确定性同步原语；仅对无法抽象的底层系统缝隙使用 `mockey` | **严禁在单测中写固定 `time.Sleep` 等待异步结果** |
+| **TypeScript 环境分离** | 纯逻辑、状态机、解析器与 Store 测试必须写成 **`.test.ts`**（跑在轻量 Node 环境）；仅真实挂载 React 组件树的测试使用 **`.test.tsx`**（`jsdom`） | 严禁给纯函数套 `.test.tsx` 拖慢套件，严禁编写上千次笛卡尔积循环渲染 |
+| **Storybook 卫生** | 每种业务状态只写一份标准 Story，由 `verify-storybook` 自动在 Light 与 Dark 双主题下渲染并跑 `axe-core`；删除组件时同步删除孤儿 Story | **严禁手工复制 `FooLight` / `FooDark` 重复变体**，严禁把万行级 DOM 压测塞进默认无障碍巡检 |
+| **端口、目录与进程清理** | 测试服务一律绑定动态端口 `127.0.0.1:0`（Playwright 通过 `scripts/free-port.mjs` 取空闲端口）；创建临时目录同时设置 `HOME` 与 `USERPROFILE`；结束后按记录的精确 PID 执行 `kill <pid>` | **严禁绑定固定端口阻塞并行任务，严禁使用 `pkill` / `killall` 误杀同机其他进程** |
+
+---
+
+## 4. 静态门禁与三层真机验证标准（L1 / L2 / L3）
+
+除常规离线静态与单元测试门禁（`make check`、`make storybook-check`、`./scripts/run-smoke.sh`）外，凡触及 HTTP、SSE、WebSocket、Harness、Runtime、CLI 或桌面端联调的改动，**严禁仅凭 Mock 单测放行**，必须按改动影响面执行三层真实进程验证，并在 PR 中贴出真实输出与精确 PID 清场证明：
+
+| 验证层级 | 运行环境与真实组件 | 必跑触发范围 | 标准执行方式与通过判据 |
 | :--- | :--- | :--- | :--- |
-| **L1 静态与契约门禁** | `ruff` / `pyright` / `tsc` / `eslint --max-warnings 0` / OpenAPI 同步校验 | 类型错误、格式违规、硬编码色值、前后端契约脱节 | 每次提交与 CI 必跑 |
-| **L2 单元与桥接测试** | Python `pytest` + 前端 `vitest` + 桌面端壳单测 + `magpie-check` | 核心逻辑、SQLite 迁移、键盘与状态机、宿主桥接边界 | 每次提交与 CI 必跑 |
-| **L3 Storybook 双主题巡检** | `make storybook-check` | 五态覆盖、Light/Dark 渲染报错、`axe-core` 无障碍与对比度违规 | 改动 `client/` 必跑 |
-| **L4 Playwright 端到端** | `./scripts/run-smoke.sh`（离线假后端）+ `./scripts/run-fullstack-smoke.sh`（零模型费用真后端全栈）；改动模型/控制面时加跑 `./scripts/run-live.sh` | 路由跳转、快捷键、前后端真实契约、Global Delta SSE 与单会话流式同步、断线恢复、中英文切换 | 改动 `client/` 或 `api/` 必跑 |
-| **L5 独立只读视觉与桌面实测** | 独立只读前端视觉验收（浏览器实测 + 桌面窗口检查） | 布局错位、留白失衡、英文长词溢出、暗色对比度不足、桌面端壳红绿灯与遮挡问题 | 所有 UI / 桌面端 PR 必过 |
-
-> 前端测试排错、Storybook 巡检与全栈联调的详细操作手册见 [前端测试与调试手册](frontend-testing-and-debugging.md)。
-
-### L5 前端与桌面端独立验收规程
-
-1. **读写分离**：开发完成后必须由独立只读前端视觉验收角色在目标 Worktree 执行验收，不自写自批。
-2. **五项核查维度**：
-   - **需求与交互契合度**：交互路径、快捷键与边缘态是否完整兑现 Issue 规格；
-   - **视觉与 Token 一致性**：Light/Dark 对比度、留白节奏、字阶是否符合 `DESIGN.md`；
-   - **无障碍与键盘导航**：焦点环、Tab/Esc/方向键、ARIA 属性与 `axe-core` 零违规；
-   - **中英双语质量**：无硬编码单语种、英文长词不撑破容器、报错提示清晰可操作；
-   - **界面克制度**：无冗余装饰边框、无大面积橙黄铺底、无空壳按钮。
-3. **浏览器四象限实测**：
-   - 用 `scripts/free-port.py` 分配空闲端口拉起 Storybook / 本地假后端（或临时 `ELLO_HOME` 的 `ello serve`）与前端服务，记录子进程 PID；
-   - 真实点击、输入并采集 **`Dark·中文`、`Dark·English`、`Light·中文`、`Light·English`** 四象限及标准（`1440×900`）/ 紧凑（`1024×720`）视口截图；
-   - 确认控制台零报错、网络请求零异常后，按记录 PID 精准终止临时进程（严禁 `pkill` / `killall`）。
-4. **桌面端壳 macOS 实测**：涉及原生窗口、标题栏红绿灯避让、全局快捷键或内置 `WebContentsView` 浏览器能力时，以隔离 `ELLO_HOME` 启动桌面端壳实测（在 Orca 环境下使用 `orca computer` 后台读取无障碍树与截图核验，通用本地环境直接启动桌面端实测），完成后按 PID 清理。
-
----
-
-## 五、GitHub PR、CI、`dev` 集成与合入 `master`
-
-1. 推送特性分支并通过 `gh pr create --base dev` 创建 PR，正文关联 `Closes #<issue-id>`；涉及 UI 的 PR 附上四象限实测截图与五项核查摘要。
-2. GitHub Actions CI（Python、Client、Storybook、Playwright Smoke 及桌面端壳检查）必须全绿。
-3. **分流合入 `dev`**：
-   - **普通任务 PR（后端、契约、常规前端改动）**：独立审查放行 + CI 全绿后，执行 `squash merge` 合入 `dev`，删除远端特性分支并用 `./scripts/wt.sh clean <branch>` 回收 Worktree；
-   - **核心 UI 或重大新交互 PR**：以 Draft PR 提交，L1–L5 验收与 CI 全绿后暂停合并，由人工体验确认后再合入 `dev`。
-4. **最终合入 `master`**：里程碑在 `dev` 完成全栈联调后，发起 `dev -> master` 总 PR，经人工审阅且 CI 全绿后以 `rebase` 方式合入受 Rulesets 保护的 `master`。
+| **`L1` 无模型编译双二进制回归** | 真实编译的 `ello-server` + `ello` CLI + SQLite WAL + 隔离临时 `ELLO_HOME`（零 Mock、零外部 LLM 费用） | 所有改动 `idl/`、`server/`、`cli/`、HTTP/SSE/WS 路由或跨端契约的 PR（本地与 Linux/Windows 双平台 CI 必跑） | 编译真实二进制，在临时 `--data-dir` 与 `127.0.0.1:0` 下启动 `ello-server serve`，通过真实 HTTP/SSE 请求、`ello` CLI 子命令、`server/tests/live/` 或 `make app-go-e2e` 验证完整状态流转、落盘记录与错误码，退出后核验进程零残留 |
+| **`L2` 按需真模型本地回声实测** | 真实编译的 `ello-server` + 真实大模型 API 或本机 `claude` / `codex app-server` / `agy acp` 子进程 | 所有改动 `server/pkg/agent/`、`biz/service/harness/`、流式解析、Prompt 组装、上下文压缩、时光倒流或权限拦截的 PR | 通过 `ELLO_LIVE_LLM=1`（或 `./scripts/run-live.sh app-live`）在隔离 `ELLO_HOME` 下**只读复用**宿主机凭证（严禁向 `~/.claude`、`~/.codex` 或 `~/.ello` 写入测试数据），跑通真实模型推理、工具调用与审批续跑，记录脱敏响应与子进程 PID 清场结果 |
+| **`L3` 真实桌面端联调与发版多 Bot 终验** | 打包态 / 真实启动路径 Electron 40（`@ello/desktop-electron` + `@ello/app`）+ 编译版 `ello-server` | ① 所有 UI、Electron 主进程、内置浏览器、原生通知、工作台铺场与跨端 PR；<br>② `dev -> master` 发版合入前终验 | ① 日常跨端 PR：运行 `./scripts/run-electron-smoke.sh`、`./scripts/run-fullstack-smoke.sh` 及四象限（`Dark/Light × 中文/English`）真机走查，验证 `~/.ello/run/server.json` 自启连接、`WebContentsView` 遮挡避让与实时 SSE；<br>② 发版前终验：从空白隔离目录冷启动桌面端，亲历多 Bot 创建、提案批准、工作项 `Needs you` 拍板、代码批注、分屏自动铺场、Swarm 派发与飞书/GitHub 联动的开放式全链路探索验收 |

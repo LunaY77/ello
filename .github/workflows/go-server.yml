@@ -1,0 +1,141 @@
+name: Go Server & CLI CI
+
+on:
+  push:
+    branches: [master, dev]
+    paths:
+      - "go.work"
+      - "idl/**"
+      - "docs/openapi.json"
+      - "server/**"
+      - "cli/**"
+      - ".github/workflows/go-server.yml"
+  pull_request:
+    branches: [master, dev]
+    paths:
+      - "go.work"
+      - "idl/**"
+      - "docs/openapi.json"
+      - "server/**"
+      - "cli/**"
+      - ".github/workflows/go-server.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: go-server-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GOTOOLCHAIN: local
+
+jobs:
+  go-verify:
+    name: Go Verify (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+
+    steps:
+      - name: Preserve LF line endings on Windows checkout
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go 1.25.x
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.25.x"
+          cache: true
+          cache-dependency-path: |
+            cli/go.sum
+            server/go.sum
+
+      - name: Build 3 decoupled binaries (CGO_ENABLED=0)
+        shell: bash
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          set -euo pipefail
+          HOST_OS="$(go env GOOS)"
+          HOST_ARCH="$(go env GOARCH)"
+          EXT=""
+          if [[ "${HOST_OS}" == "windows" ]]; then
+            EXT=".exe"
+          fi
+          OUT_ROOT="${RUNNER_TEMP}/ello-bin"
+          bash server/script/build.sh --out-dir "${OUT_ROOT}"
+          BIN_DIR="${OUT_ROOT}/${HOST_OS}-${HOST_ARCH}"
+          "${BIN_DIR}/ello${EXT}" version
+          "${BIN_DIR}/ello-server${EXT}" version
+          "${BIN_DIR}/ello-node${EXT}" version
+
+      - name: Lint cli/ (golangci-lint v2)
+        uses: golangci/golangci-lint-action@v7
+        with:
+          version: v2.16.0
+          working-directory: cli
+          args: ./...
+
+      - name: Lint server/ (golangci-lint v2)
+        uses: golangci/golangci-lint-action@v7
+        with:
+          version: v2.16.0
+          working-directory: server
+          args: --build-tags=live_l1 ./...
+
+      - name: Verify Go formatting across cli/ and server/ (gci + gofumpt)
+        shell: bash
+        run: |
+          set -euo pipefail
+          for mod in cli server; do
+            FMT_DIFF="$(cd "${mod}" && golangci-lint fmt --diff ./...)"
+            if [[ -n "${FMT_DIFF}" ]]; then
+              echo "Unformatted Go files in ${mod}/:"
+              echo "${FMT_DIFF}"
+              exit 1
+            fi
+          done
+
+      - name: Test cli/ with race detector
+        shell: bash
+        env:
+          CGO_ENABLED: "1"
+        run: |
+          set -euo pipefail
+          cd cli
+          go test -race -count=1 ./...
+
+      - name: Test server/ with race detector
+        shell: bash
+        env:
+          CGO_ENABLED: "1"
+        run: |
+          set -euo pipefail
+          cd server
+          if [[ "${RUNNER_OS}" == "Windows" ]]; then
+            go test -race -count=1 -tags mockey_disable_ss -gcflags="all=-N -l" ./...
+          else
+            go test -race -count=1 -gcflags="all=-N -l" ./...
+          fi
+
+      - name: Run L1 live compiled-binary regression suite
+        shell: bash
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          set -euo pipefail
+          HOST_OS="$(go env GOOS)"
+          HOST_ARCH="$(go env GOARCH)"
+          BIN_DIR="${RUNNER_TEMP}/ello-bin/${HOST_OS}-${HOST_ARCH}"
+          cd server
+          ELLO_BIN_DIR="${BIN_DIR}" go test -tags live_l1 -v -count=1 -timeout 180s ./tests/live/...
+
+      - name: Run mechanical architecture and isolation gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash server/script/check_arch.sh

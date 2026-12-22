@@ -33,6 +33,7 @@ import {
   splitMermaidBlocks,
 } from './markdown-preview-helpers';
 
+import { apiHunksToSimpleHunks, PierreDiffViewer } from '@/components/diff';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -45,6 +46,7 @@ import {
   useWorktreeGitDiff,
 } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
+import { describeError } from '@/lib/errors';
 import type { SpaceFileViewMode } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
@@ -459,6 +461,8 @@ export interface MarkdownRichPreviewProps {
   onViewModeChange: (mode: SpaceFileViewMode) => void;
   /** 源码模式插槽（由上层路由传入 `CodeBrowserPanel`，保持单向架构）。 */
   sourceSlot?: ReactNode;
+  /** 可选：缺少工作区绑定时的引导回调。 */
+  onBindWorktree?: () => void;
   /** 测试/Storybook 直接注入 Markdown 内容。 */
   contentOverride?: string;
   /** 测试/Storybook 直接注入 Diff 文本。 */
@@ -479,6 +483,7 @@ export function MarkdownRichPreview({
   viewMode,
   onViewModeChange,
   sourceSlot,
+  onBindWorktree,
   contentOverride,
   diffOverride,
 }: MarkdownRichPreviewProps) {
@@ -536,6 +541,26 @@ export function MarkdownRichPreview({
   );
 
   const markdownContent = contentOverride ?? fileQuery.data?.content ?? '';
+  const isRemotePreview = contentOverride === undefined;
+  const isMissingWorktree =
+    isRemotePreview &&
+    !fileQuery.isReadOnlyLocal &&
+    !fileQuery.resolvedWorktreeId;
+  const isPreviewLoading =
+    isRemotePreview &&
+    !isMissingWorktree &&
+    (fileQuery.isLoading ||
+      (!fileQuery.isError && fileQuery.data === undefined));
+  const isPreviewError =
+    isRemotePreview && !isMissingWorktree && fileQuery.isError;
+  const isDocumentEmpty = isRemotePreview
+    ? fileQuery.data !== undefined && markdownContent === ''
+    : markdownContent === '';
+  const previewErrorMessage = isPreviewError
+    ? fileQuery.error
+      ? describeError(fileQuery.error).text
+      : pick({ zh: '文档加载失败', en: 'Failed to load document' })
+    : '';
   const tocItems = useMemo(
     () => extractMarkdownToc(markdownContent),
     [markdownContent],
@@ -574,24 +599,15 @@ export function MarkdownRichPreview({
     [isNarrow],
   );
 
-  const diffLines = useMemo(() => {
-    if (diffOverride !== undefined) {
-      return diffOverride.split('\n');
-    }
-    const files = diffQuery.data?.files ?? [];
-    const target = files[0];
-    if (!target) return [];
-    const out: string[] = [];
-    for (const hunk of target.hunks ?? []) {
-      if (hunk.header) out.push(hunk.header);
-      for (const line of hunk.lines ?? []) {
-        const prefix =
-          line.kind === 'add' ? '+' : line.kind === 'del' ? '-' : ' ';
-        out.push(`${prefix}${line.text}`);
-      }
-    }
-    return out;
-  }, [diffOverride, diffQuery.data?.files]);
+  const markdownDiffEntry = diffQuery.data?.files[0] ?? null;
+  const markdownDiffHunks = useMemo(
+    () => apiHunksToSimpleHunks(markdownDiffEntry?.hunks),
+    [markdownDiffEntry?.hunks],
+  );
+  const hasMarkdownDiff =
+    (diffOverride !== undefined && diffOverride.trim().length > 0) ||
+    markdownDiffHunks.length > 0 ||
+    Boolean(markdownDiffEntry?.is_binary);
 
   const fileName = filePath.split('/').pop() || filePath;
 
@@ -718,34 +734,29 @@ export function MarkdownRichPreview({
           )}
         </div>
       ) : viewMode === 'diff' ? (
-        <div className="min-h-0 flex-1 overflow-auto p-3 font-mono text-xs">
-          {diffLines.length === 0 ? (
-            <div className="flex h-full items-center justify-center text-muted-foreground">
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden p-3">
+          {!hasMarkdownDiff ? (
+            <div className="flex h-full items-center justify-center font-sans text-xs text-muted-foreground">
               {pick({
                 zh: '当前文件无未提交差异',
                 en: 'No uncommitted diff for this file',
               })}
             </div>
           ) : (
-            <div className="overflow-hidden rounded-md border border-border">
-              {diffLines.map((line, index) => {
-                const isAdd = line.startsWith('+') && !line.startsWith('+++');
-                const isDel = line.startsWith('-') && !line.startsWith('---');
-                return (
-                  <div
-                    key={index}
-                    className={cn(
-                      'px-3 py-0.5 whitespace-pre',
-                      isAdd && 'bg-diff-add-bg text-diff-add-fg',
-                      isDel && 'bg-diff-del-bg text-diff-del-fg',
-                      !isAdd && !isDel && 'text-muted-foreground',
-                    )}
-                  >
-                    {line || ' '}
-                  </div>
-                );
+            <PierreDiffViewer
+              path={resolvedDiffPath}
+              prevPath={markdownDiffEntry?.old_path}
+              hunks={diffOverride === undefined ? markdownDiffHunks : undefined}
+              patch={diffOverride}
+              isBinary={Boolean(markdownDiffEntry?.is_binary)}
+              maxHeightClassName="min-h-0 flex-1"
+              className="h-full"
+              testId="markdown-diff-view"
+              emptyLabel={pick({
+                zh: '当前文件无未提交差异',
+                en: 'No uncommitted diff for this file',
               })}
-            </div>
+            />
           )}
         </div>
       ) : (
@@ -756,12 +767,58 @@ export function MarkdownRichPreview({
               isNarrow ? 'px-3.5 py-4' : 'px-6 py-5',
             )}
           >
-            {fileQuery.isLoading && contentOverride === undefined ? (
-              <div className="text-xs text-muted-foreground">
+            {isPreviewLoading ? (
+              <div
+                data-testid="markdown-preview-loading"
+                className="text-xs text-muted-foreground"
+              >
                 {pick({ zh: '正在加载文档…', en: 'Loading document…' })}
               </div>
-            ) : !markdownContent ? (
-              <div className="text-xs text-muted-foreground">
+            ) : isMissingWorktree ? (
+              <div
+                data-testid="markdown-preview-no-workspace"
+                className="flex flex-col items-start gap-2.5 text-xs text-muted-foreground"
+              >
+                <span>
+                  {pick({
+                    zh: '未绑定工作区，无法解析文档路径',
+                    en: 'No workspace bound; unable to resolve document path',
+                  })}
+                </span>
+                {onBindWorktree && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    onClick={onBindWorktree}
+                  >
+                    {pick({ zh: '绑定工作目录', en: 'Bind workspace' })}
+                  </Button>
+                )}
+              </div>
+            ) : isPreviewError ? (
+              <div
+                role="alert"
+                data-testid="markdown-preview-error"
+                className="flex flex-col items-start gap-2.5 text-xs text-destructive"
+              >
+                <span>{previewErrorMessage}</span>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  onClick={() => {
+                    void fileQuery.refetch();
+                  }}
+                >
+                  {pick({ zh: '重试', en: 'Retry' })}
+                </Button>
+              </div>
+            ) : isDocumentEmpty ? (
+              <div
+                data-testid="markdown-preview-empty"
+                className="text-xs text-muted-foreground"
+              >
                 {pick({ zh: '文档为空', en: 'Document is empty' })}
               </div>
             ) : (

@@ -79,6 +79,7 @@ async function main() {
   delete launchEnv.ELECTRON_RUN_AS_NODE;
   delete launchEnv.ELLO_DESKTOP_APP_URL;
   launchEnv.ELLO_HOME = config.elloHome;
+  launchEnv.ELLO_DATA_DIR = config.elloHome;
   launchEnv.ELLO_DESKTOP_DIST_HTML = distHtmlPath;
   launchEnv.ELLO_DESKTOP_DISABLE_SINGLE_INSTANCE = '1';
   launchEnv.ELLO_DESKTOP_DISABLE_TRAY = '1';
@@ -158,11 +159,17 @@ async function main() {
     await page.waitForLoadState('domcontentloaded');
 
     if (config.autoConnect !== false) {
-      const localConnectButton = page.getByRole('button', {
-        name: /使用这台 Mac 上的 Ello|Use Ello on this Mac/,
-      });
+      const localConnectButton = page
+        .locator('[data-testid="connect-local-btn"]')
+        .or(
+          page.getByRole('button', {
+            name: /本机服务|Local service|使用这台 Mac 上的 Ello|Use Ello on this Mac/i,
+          }),
+        )
+        .first();
       const statusConnection = page.locator('[data-testid="status-connection"]');
       const expectedTargetUrl = `http://127.0.0.1:${config.apiPort}`;
+      const expectedHostPort = `127.0.0.1:${config.apiPort}`;
       const deadline = Date.now() + 30_000;
       let connected = false;
       let lastSeenButtonText = '';
@@ -177,7 +184,7 @@ async function main() {
         if (await localConnectButton.isVisible().catch(() => false)) {
           const btnText = (await localConnectButton.textContent().catch(() => '')) ?? '';
           lastSeenButtonText = btnText;
-          if (btnText.includes(expectedTargetUrl)) {
+          if (btnText.includes(expectedTargetUrl) || btnText.includes(expectedHostPort)) {
             await localConnectButton.click();
             await statusConnection.waitFor({ state: 'visible', timeout: 15_000 });
             connected = true;

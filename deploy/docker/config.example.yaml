@@ -1,0 +1,29 @@
+# Ello 控制面服务端（ello-server）部署配置示例
+# 仅存放非敏感配置；API Token、模型密钥与外部渠道凭据请放在 ello.env 中通过环境变量注入。
+# 字段定义与校验规则见 server/pkg/configs/configs.go。
+
+server:
+  # 容器内监听所有接口；宿主机映射由 compose.yaml 严格限定在 127.0.0.1:18421。
+  # 若用于 Linux 原生 systemd 部署，请改为 "127.0.0.1:18421"。
+  addr: "0.0.0.0:18421"
+  mode: "prod"
+  # 必填 > 0：Global/Session SSE 跨平台心跳间隔（毫秒）
+  sse_heartbeat_interval_ms: 15000
+  read_timeout_ms: 30000
+  # 0 表示不限制长流写出超时
+  write_timeout_ms: 0
+  max_body_bytes: 10485760
+
+database:
+  path: "/data/ello.db"
+  # 强约束：SQLite WAL 写连接池必须严格为 1，读连接池 >= 1
+  writer_max_open_conns: 1
+  reader_max_open_conns: 4
+  busy_timeout_ms: 5000
+  slow_tx_warn_ms: 100
+
+telemetry:
+  service_name: "ello-server"
+  # 留空默认禁用 OTLP 导出（零开销）；接入本地或远端 Langfuse v4 时可在 ello.env 配置
+  # LANGFUSE_BASE_URL / LANGFUSE_PUBLIC_KEY / LANGFUSE_SECRET_KEY，或填写 OTLP/HTTP 端点。
+  otlp_endpoint: ""

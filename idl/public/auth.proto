@@ -1,0 +1,431 @@
+syntax = "proto3";
+
+package ello.public.auth;
+
+import "api/api.proto";
+import "google/api/annotations.proto";
+
+option go_package = "public/auth";
+
+// EmptyResponse represents an empty HTTP 204 No Content response.
+message EmptyResponse {}
+
+// GetHealthRequest queries control-plane health and subsystem status.
+message GetHealthRequest {}
+
+// BootstrapObservabilitySummary carries redacted tracing/Langfuse status.
+message BootstrapObservabilitySummary {
+  bool enabled = 1 [(api.go_tag) = 'json:"enabled"'];
+  string exporter = 2 [(api.go_tag) = 'json:"exporter"'];
+  string content_policy = 3 [(api.go_tag) = 'json:"content_policy"'];
+  bool langfuse_configured = 4 [(api.go_tag) = 'json:"langfuse_configured"'];
+  optional string langfuse_base_url = 5;
+  optional string trace_url_template = 6;
+  int32 exported_spans = 7 [(api.go_tag) = 'json:"exported_spans"'];
+  int32 failed_exports = 8 [(api.go_tag) = 'json:"failed_exports"'];
+}
+
+// HealthResponse is returned by GET /v1/health.
+message HealthResponse {
+  string status = 1 [(api.go_tag) = 'json:"status"'];
+  int32 api_schema_version = 2 [(api.go_tag) = 'json:"api_schema_version"'];
+  string version = 3 [(api.go_tag) = 'json:"version"'];
+  string server_time = 4 [(api.go_tag) = 'json:"server_time"'];
+  bool draining = 5 [(api.go_tag) = 'json:"draining"'];
+  bool db_ok = 6 [(api.go_tag) = 'json:"db_ok"'];
+  int32 active_runs = 7 [(api.go_tag) = 'json:"active_runs"'];
+  int32 connectors_connected = 8 [(api.go_tag) = 'json:"connectors_connected"'];
+  bool desktop_host_online = 9 [(api.go_tag) = 'json:"desktop_host_online"'];
+  BootstrapObservabilitySummary observability = 10 [(api.go_tag) = 'json:"observability"'];
+}
+
+// IssueStreamTicketRequest requests a short-lived one-time SSE/WS ticket.
+message IssueStreamTicketRequest {
+  string channel = 1 [(api.query) = "channel"];
+}
+
+// StreamTicketResponse is returned by POST /v1/auth/stream-ticket.
+message StreamTicketResponse {
+  string ticket = 1 [(api.go_tag) = 'json:"ticket"'];
+  string expires_at = 2 [(api.go_tag) = 'json:"expires_at"'];
+  double ttl_seconds = 3 [(api.go_tag) = 'json:"ttl_seconds"'];
+}
+
+// BootstrapBotSummary is a lightweight Bot summary returned by GET /v1/bootstrap.
+message BootstrapBotSummary {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  string name = 2 [(api.go_tag) = 'json:"name"'];
+  string role = 3 [(api.go_tag) = 'json:"role"'];
+  string icon = 4 [(api.go_tag) = 'json:"icon"'];
+  string color = 5 [(api.go_tag) = 'json:"color"'];
+  bool enabled = 6 [(api.go_tag) = 'json:"enabled"'];
+  bool paused = 7 [(api.go_tag) = 'json:"paused"'];
+  bool muted = 8 [(api.go_tag) = 'json:"muted"'];
+  string default_harness_id = 9 [(api.go_tag) = 'json:"default_harness_id"'];
+  string default_model = 10 [(api.go_tag) = 'json:"default_model"'];
+  int32 active_run_count = 11 [(api.go_tag) = 'json:"active_run_count"'];
+  int32 pending_inbox_count = 12 [(api.go_tag) = 'json:"pending_inbox_count"'];
+  int32 unread_session_count = 13 [(api.go_tag) = 'json:"unread_session_count"'];
+  optional string folder_id = 14;
+  int32 folder_position = 15 [(api.go_tag) = 'json:"folder_position"'];
+  int32 revision = 16 [(api.go_tag) = 'json:"revision"'];
+}
+
+// BotFolderView is a read-only Bot sidebar folder summary.
+message BotFolderView {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  string name = 2 [(api.go_tag) = 'json:"name"'];
+  int32 position = 3 [(api.go_tag) = 'json:"position"'];
+  int32 revision = 4 [(api.go_tag) = 'json:"revision"'];
+  string created_at = 5 [(api.go_tag) = 'json:"created_at"'];
+  string updated_at = 6 [(api.go_tag) = 'json:"updated_at"'];
+}
+
+// BootstrapWorktreeSummary is a lightweight Worktree summary for GET /v1/bootstrap.
+message BootstrapWorktreeSummary {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  string project_id = 2 [(api.go_tag) = 'json:"project_id"'];
+  string name = 3 [(api.go_tag) = 'json:"name"'];
+  optional string display_name = 4;
+  optional string emoji = 5;
+  string branch = 6 [(api.go_tag) = 'json:"branch"'];
+  string path = 7 [(api.go_tag) = 'json:"path"'];
+  bool is_primary = 8 [(api.go_tag) = 'json:"is_primary"'];
+  optional string owner_bot_id = 9;
+  string kanban_status = 10 [(api.go_tag) = 'json:"kanban_status"'];
+  string sleep_state = 11 [(api.go_tag) = 'json:"sleep_state"'];
+  int32 revision = 12 [(api.go_tag) = 'json:"revision"'];
+}
+
+// BootstrapProjectSummary is a lightweight Project summary with its worktrees.
+message BootstrapProjectSummary {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  string name = 2 [(api.go_tag) = 'json:"name"'];
+  string root_path = 3 [(api.go_tag) = 'json:"root_path"'];
+  bool is_git_repo = 4 [(api.go_tag) = 'json:"is_git_repo"'];
+  string default_branch = 5 [(api.go_tag) = 'json:"default_branch"'];
+  optional string default_bot_id = 6;
+  int32 revision = 7 [(api.go_tag) = 'json:"revision"'];
+  repeated BootstrapWorktreeSummary worktrees = 8 [(api.go_tag) = 'json:"worktrees"'];
+}
+
+// BootstrapHarnessSummary reports cached harness availability and model count.
+message BootstrapHarnessSummary {
+  string harness_id = 1 [(api.go_tag) = 'json:"harness_id"'];
+  bool installed = 2 [(api.go_tag) = 'json:"installed"'];
+  bool healthy = 3 [(api.go_tag) = 'json:"healthy"'];
+  optional string cli_version = 4;
+  bool upgrade_available = 5 [(api.go_tag) = 'json:"upgrade_available"'];
+  int32 model_count = 6 [(api.go_tag) = 'json:"model_count"'];
+}
+
+// AppSettingsView represents global control-plane settings and optimistic revision.
+message AppSettingsView {
+  bool continue_threads_after_restart = 1 [(api.go_tag) = 'json:"continue_threads_after_restart"'];
+  bool ghost_suggestions_enabled = 2 [(api.go_tag) = 'json:"ghost_suggestions_enabled"'];
+  bool suppress_notifications_while_focused = 3 [(api.go_tag) = 'json:"suppress_notifications_while_focused"'];
+  string default_delivery_mode = 4 [(api.go_tag) = 'json:"default_delivery_mode"'];
+  string noise_reduction_mode = 5 [(api.go_tag) = 'json:"noise_reduction_mode"'];
+  bool keep_awake = 6 [(api.go_tag) = 'json:"keep_awake"'];
+  bool quit_hold = 7 [(api.go_tag) = 'json:"quit_hold"'];
+  bool strip_agent_coauthors = 8 [(api.go_tag) = 'json:"strip_agent_coauthors"'];
+  optional string fallback_model = 9;
+  string default_permission_mode = 10 [(api.go_tag) = 'json:"default_permission_mode"'];
+  int32 max_global_runs = 11 [(api.go_tag) = 'json:"max_global_runs"'];
+  int32 max_runs_per_bot = 12 [(api.go_tag) = 'json:"max_runs_per_bot"'];
+  int32 max_background_runs = 13 [(api.go_tag) = 'json:"max_background_runs"'];
+  int32 revision = 14 [(api.go_tag) = 'json:"revision"'];
+  optional string updated_at = 15;
+}
+
+// GetSettingsRequest fetches global control-plane preferences.
+message GetSettingsRequest {}
+
+// GetGlobalRulesRequest fetches the host-level $ELLO_HOME/RULES.md document and ETag.
+message GetGlobalRulesRequest {}
+
+// PutGlobalRulesRequest updates $ELLO_HOME/RULES.md under strong ETag optimistic locking.
+message PutGlobalRulesRequest {
+  string content = 1 [(api.body) = "content"];
+  string expected_etag = 2 [(api.body) = "expected_etag"];
+}
+
+// GlobalRulesDocument represents the host-level $ELLO_HOME/RULES.md content and strong ETag.
+message GlobalRulesDocument {
+  string content = 1 [(api.go_tag) = 'json:"content"'];
+  string etag = 2 [(api.go_tag) = 'json:"etag"'];
+  bool exists = 3 [(api.go_tag) = 'json:"exists"'];
+  string updated_at = 4 [(api.go_tag) = 'json:"updated_at"'];
+}
+
+// AppSettingsPatchRequest atomically updates global preferences using expected_revision.
+message AppSettingsPatchRequest {
+  int32 expected_revision = 1 [(api.body) = "expected_revision"];
+  optional bool continue_threads_after_restart = 2 [(api.body) = "continue_threads_after_restart"];
+  optional bool ghost_suggestions_enabled = 3 [(api.body) = "ghost_suggestions_enabled"];
+  optional bool suppress_notifications_while_focused = 4 [(api.body) = "suppress_notifications_while_focused"];
+  optional string default_delivery_mode = 5 [(api.body) = "default_delivery_mode"];
+  optional string noise_reduction_mode = 6 [(api.body) = "noise_reduction_mode"];
+  optional bool keep_awake = 7 [(api.body) = "keep_awake"];
+  optional bool quit_hold = 8 [(api.body) = "quit_hold"];
+  optional bool strip_agent_coauthors = 9 [(api.body) = "strip_agent_coauthors"];
+  optional string fallback_model = 10 [(api.body) = "fallback_model"];
+  optional string default_permission_mode = 11 [(api.body) = "default_permission_mode"];
+  optional int32 max_global_runs = 12 [(api.body) = "max_global_runs"];
+  optional int32 max_runs_per_bot = 13 [(api.body) = "max_runs_per_bot"];
+  optional int32 max_background_runs = 14 [(api.body) = "max_background_runs"];
+}
+
+// GetBootstrapRequest fetches the lightweight first-screen control-plane snapshot.
+message GetBootstrapRequest {}
+
+// BootstrapResponse is returned by GET /v1/bootstrap.
+message BootstrapResponse {
+  int32 api_schema_version = 1 [(api.go_tag) = 'json:"api_schema_version"'];
+  string server_time = 2 [(api.go_tag) = 'json:"server_time"'];
+  int32 latest_change_seq = 3 [(api.go_tag) = 'json:"latest_change_seq"'];
+  repeated BootstrapBotSummary bots = 4 [(api.go_tag) = 'json:"bots"'];
+  repeated BotFolderView bot_folders = 5 [(api.go_tag) = 'json:"bot_folders"'];
+  repeated BootstrapProjectSummary projects = 6 [(api.go_tag) = 'json:"projects"'];
+  int32 inbox_pending_count = 7 [(api.go_tag) = 'json:"inbox_pending_count"'];
+  AppSettingsView settings = 8 [(api.go_tag) = 'json:"settings"'];
+  repeated BootstrapHarnessSummary harnesses = 9 [(api.go_tag) = 'json:"harnesses"'];
+  BootstrapObservabilitySummary observability = 10 [(api.go_tag) = 'json:"observability"'];
+}
+
+// DeviceView exposes paired device metadata without token hashes or secrets.
+message DeviceView {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  string name = 2 [(api.go_tag) = 'json:"name"'];
+  string role = 3 [(api.go_tag) = 'json:"role"'];
+  repeated string scopes = 4 [(api.go_tag) = 'json:"scopes"'];
+  string token_prefix = 5 [(api.go_tag) = 'json:"token_prefix"'];
+  string platform = 6 [(api.go_tag) = 'json:"platform"'];
+  optional string public_key = 7;
+  optional string host_id = 8;
+  bool online = 9 [(api.go_tag) = 'json:"online"'];
+  repeated string capabilities = 10 [(api.go_tag) = 'json:"capabilities"'];
+  string created_at = 11 [(api.go_tag) = 'json:"created_at"'];
+  optional string last_seen_at = 12;
+  optional string revoked_at = 13;
+  optional string last_ip = 14;
+}
+
+// ListDevicesRequest queries paired devices with optional revoked inclusion.
+message ListDevicesRequest {
+  bool include_revoked = 1 [(api.query) = "include_revoked"];
+}
+
+// DeviceListResponse is returned by GET /v1/devices.
+message DeviceListResponse {
+  repeated DeviceView items = 1 [(api.go_tag) = 'json:"items"'];
+}
+
+// RenameDeviceRequest updates a paired device display name via PATCH /v1/devices/:device_id.
+message RenameDeviceRequest {
+  string device_id = 1 [(api.path) = "device_id"];
+  string name = 2 [(api.body) = "name"];
+}
+
+// RevokeDeviceRequest revokes a paired device via DELETE /v1/devices/:device_id.
+message RevokeDeviceRequest {
+  string device_id = 1 [(api.path) = "device_id"];
+}
+
+// CreatePairingCodeRequest creates a one-time pairing session via POST /v1/pairing/codes.
+message CreatePairingCodeRequest {
+  string role = 1 [(api.body) = "role"];
+  optional string label = 2 [(api.body) = "label"];
+  optional int32 ttl_seconds = 3 [(api.body) = "ttl_seconds"];
+  optional string transport_hint = 4 [(api.body) = "transport_hint"];
+}
+
+// PairingCodeResponse is returned by POST /v1/pairing/codes.
+message PairingCodeResponse {
+  string pair_id = 1 [(api.go_tag) = 'json:"pair_id"'];
+  string uri = 2 [(api.go_tag) = 'json:"uri"'];
+  string code_preview = 3 [(api.go_tag) = 'json:"code_preview"'];
+  string role = 4 [(api.go_tag) = 'json:"role"'];
+  optional string label = 5;
+  string transport_hint = 6 [(api.go_tag) = 'json:"transport_hint"'];
+  string expires_at = 7 [(api.go_tag) = 'json:"expires_at"'];
+}
+
+// RevokePairingCodeRequest invalidates an unused pairing code via DELETE /v1/pairing/codes/:pair_id.
+message RevokePairingCodeRequest {
+  string pair_id = 1 [(api.path) = "pair_id"];
+}
+
+// PairingExchangeRequest exchanges a one-time pairing code for a device token and Ed25519 challenge proof.
+message PairingExchangeRequest {
+  string code = 1 [(api.body) = "code"];
+  string challenge = 2 [(api.body) = "challenge"];
+  string device_name = 3 [(api.body) = "device_name"];
+  string platform = 4 [(api.body) = "platform"];
+  optional string host_id = 5 [(api.body) = "host_id"];
+  optional string public_key = 6 [(api.body) = "public_key"];
+}
+
+// PairingExchangeResponse is returned by POST /v1/pairing/exchange.
+message PairingExchangeResponse {
+  string device_id = 1 [(api.go_tag) = 'json:"device_id"'];
+  string device_token = 2 [(api.go_tag) = 'json:"device_token"'];
+  string role = 3 [(api.go_tag) = 'json:"role"'];
+  repeated string scopes = 4 [(api.go_tag) = 'json:"scopes"'];
+  string server_id = 5 [(api.go_tag) = 'json:"server_id"'];
+  string server_name = 6 [(api.go_tag) = 'json:"server_name"'];
+  string server_public_key = 7 [(api.go_tag) = 'json:"server_public_key"'];
+  string server_fingerprint = 8 [(api.go_tag) = 'json:"server_fingerprint"'];
+  string challenge_signature = 9 [(api.go_tag) = 'json:"challenge_signature"'];
+}
+
+// ChangeEventItem represents one incremental control-plane delta record.
+message ChangeEventItem {
+  int32 seq = 1 [(api.go_tag) = 'json:"seq"'];
+  string entity = 2 [(api.go_tag) = 'json:"entity"'];
+  string action = 3 [(api.go_tag) = 'json:"action"'];
+  string entity_id = 4 [(api.go_tag) = 'json:"entity_id"'];
+  map<string, string> scope = 5 [(api.go_tag) = 'json:"scope"'];
+  optional int32 revision = 6;
+  map<string, string> patch = 7 [(api.go_tag) = 'json:"patch"'];
+  string created_at = 8 [(api.go_tag) = 'json:"created_at"'];
+}
+
+// ListChangesRequest polls incremental change events via GET /v1/events/changes.
+message ListChangesRequest {
+  optional int32 after = 1 [(api.query) = "after"];
+  optional int32 limit = 2 [(api.query) = "limit"];
+}
+
+// ChangeEventsResponse is returned by GET /v1/events/changes.
+message ChangeEventsResponse {
+  repeated ChangeEventItem items = 1 [(api.go_tag) = 'json:"items"'];
+  int32 latest_seq = 2 [(api.go_tag) = 'json:"latest_seq"'];
+  bool has_more = 3 [(api.go_tag) = 'json:"has_more"'];
+  bool resync_required = 4 [(api.go_tag) = 'json:"resync_required"'];
+}
+
+// StreamEventsRequest subscribes to the global incremental SSE stream.
+message StreamEventsRequest {
+  int32 after = 1 [(api.query) = "after"];
+  string ticket = 2 [(api.query) = "ticket"];
+  string last_event_id = 3 [(api.header) = "Last-Event-ID"];
+}
+
+// StreamEventsResponse represents the text/event-stream response body of GET /v1/events/stream.
+message StreamEventsResponse {}
+
+// AuthControlPlaneService exposes the public control-plane routes for
+// health, bootstrap, stream tickets, paired devices, Ed25519 pairing, global
+// change events, global settings, and host-level RULES.md.
+service AuthControlPlaneService {
+  rpc GetHealth(GetHealthRequest) returns (HealthResponse) {
+    option (api.get) = "/v1/health";
+    option (google.api.http) = {
+      get: "/v1/health"
+    };
+  }
+
+  rpc GetBootstrap(GetBootstrapRequest) returns (BootstrapResponse) {
+    option (api.get) = "/v1/bootstrap";
+    option (google.api.http) = {
+      get: "/v1/bootstrap"
+    };
+  }
+
+  rpc IssueStreamTicket(IssueStreamTicketRequest) returns (StreamTicketResponse) {
+    option (api.post) = "/v1/auth/stream-ticket";
+    option (google.api.http) = {
+      post: "/v1/auth/stream-ticket"
+    };
+  }
+
+  rpc ListDevices(ListDevicesRequest) returns (DeviceListResponse) {
+    option (api.get) = "/v1/devices";
+    option (google.api.http) = {
+      get: "/v1/devices"
+    };
+  }
+
+  rpc RenameDevice(RenameDeviceRequest) returns (DeviceView) {
+    option (api.patch) = "/v1/devices/:device_id";
+    option (google.api.http) = {
+      patch: "/v1/devices/{device_id}"
+      body: "*"
+    };
+  }
+
+  rpc RevokeDevice(RevokeDeviceRequest) returns (EmptyResponse) {
+    option (api.delete) = "/v1/devices/:device_id";
+    option (google.api.http) = {
+      delete: "/v1/devices/{device_id}"
+    };
+  }
+
+  rpc CreatePairingCode(CreatePairingCodeRequest) returns (PairingCodeResponse) {
+    option (api.post) = "/v1/pairing/codes";
+    option (google.api.http) = {
+      post: "/v1/pairing/codes"
+      body: "*"
+    };
+  }
+
+  rpc RevokePairingCode(RevokePairingCodeRequest) returns (EmptyResponse) {
+    option (api.delete) = "/v1/pairing/codes/:pair_id";
+    option (google.api.http) = {
+      delete: "/v1/pairing/codes/{pair_id}"
+    };
+  }
+
+  rpc ExchangePairingCode(PairingExchangeRequest) returns (PairingExchangeResponse) {
+    option (api.post) = "/v1/pairing/exchange";
+    option (google.api.http) = {
+      post: "/v1/pairing/exchange"
+      body: "*"
+    };
+  }
+
+  rpc ListChanges(ListChangesRequest) returns (ChangeEventsResponse) {
+    option (api.get) = "/v1/events/changes";
+    option (google.api.http) = {
+      get: "/v1/events/changes"
+    };
+  }
+
+  rpc StreamEvents(StreamEventsRequest) returns (StreamEventsResponse) {
+    option (api.get) = "/v1/events/stream";
+    option (google.api.http) = {
+      get: "/v1/events/stream"
+    };
+  }
+
+  rpc GetSettings(GetSettingsRequest) returns (AppSettingsView) {
+    option (api.get) = "/v1/settings";
+    option (google.api.http) = {
+      get: "/v1/settings"
+    };
+  }
+
+  rpc PatchSettings(AppSettingsPatchRequest) returns (AppSettingsView) {
+    option (api.patch) = "/v1/settings";
+    option (google.api.http) = {
+      patch: "/v1/settings"
+      body: "*"
+    };
+  }
+
+  rpc GetGlobalRules(GetGlobalRulesRequest) returns (GlobalRulesDocument) {
+    option (api.get) = "/v1/settings/global-rules";
+    option (google.api.http) = {
+      get: "/v1/settings/global-rules"
+    };
+  }
+
+  rpc PutGlobalRules(PutGlobalRulesRequest) returns (GlobalRulesDocument) {
+    option (api.put) = "/v1/settings/global-rules";
+    option (google.api.http) = {
+      put: "/v1/settings/global-rules"
+      body: "*"
+    };
+  }
+}

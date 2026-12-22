@@ -23,6 +23,11 @@ import {
 import { toast } from 'sonner';
 
 import {
+  deleteBotWithPolicy,
+  markBotUnreadSessionsRead,
+  teardownBotSpaceResources,
+} from '../model/bot-delete';
+import {
   computeBotAttention,
   computeFolderRollup,
   filterSidebarByQuery,
@@ -34,8 +39,13 @@ import {
 } from '../model/sidebar-state';
 import {
   botDisplayName,
+  collectOpenBotSessionIds,
+  collectSecondaryBotSessionIds,
   findProject,
-  getBotConversations,
+  getBotSearchableSessions,
+  getBotSidebarSessions,
+  resolveDelegationSourceBotName,
+  sessionDisplayTitle,
 } from '../model/workbench-sessions';
 import { useWorkbenchWorktreesStore } from '../model/workbench-worktrees';
 
@@ -48,6 +58,7 @@ import {
   type SessionHandoverPayload,
 } from './SessionHandoverDialog';
 import { SessionRow, type SessionRowPatch } from './SessionRow';
+import { SESSIONS_COPY } from './sessions-copy';
 import {
   PauseableUndoToast,
   SidebarDragGhost,
@@ -74,6 +85,8 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import {
+  HostSwitcher,
+  invalidateWorkItemQueries,
   queryKeys,
   useBootstrap,
   useBootstrapWorktrees,
@@ -83,11 +96,9 @@ import {
   useProjects,
   useSessions,
   useShell,
+  useWorkItems,
 } from '@/features/connection';
-import {
-  destroyPtyEntriesByPrefix,
-  usePtyStore,
-} from '@/features/workspace-panel';
+import { resolveDefaultSessionWorkspace } from '@/features/session';
 import { useI18n } from '@/hooks/use-i18n';
 import {
   ApiError,
@@ -99,7 +110,6 @@ import {
   type HomeSessionBusyDetails,
   type Session,
 } from '@/lib/api';
-import { closeDesktopBrowserTab, isElectronDesktop } from '@/lib/desktop';
 import { describeError } from '@/lib/errors';
 import { navigate, navigateBot, useRoute } from '@/lib/navigation';
 import { useDialog, useOverlaysActions } from '@/store/overlays';
@@ -117,6 +127,7 @@ import {
   getWorkbenchActions,
   getWorkbenchState,
   useSidebarFilter,
+  useSpacesByKey,
   useSplitView,
   useWorkbenchActions,
 } from '@/store/workbench';
@@ -163,6 +174,10 @@ const FOLDER_DRAG_THRESHOLD_PX = 6;
 const CLICK_SUPPRESS_MS = 180;
 const PENDING_NEW_BOT_TTL_MS = 5 * 60 * 1000;
 const PENDING_NEW_BOT_CLOSE_GRACE_MS = 2500;
+const NEEDS_YOU_WORK_ITEMS_QUERY = {
+  status: 'needs_you',
+  limit: 200,
+} as const;
 
 export interface SidebarProps {
   /** 可选底部槽（历史兼容保留，状态栏由 AppRail + StatusBar 接管）。 */
@@ -274,9 +289,10 @@ export function Sidebar({
   const shell = useShell();
   const queryClient = useQueryClient();
   const route = useRoute();
-  const { t } = useI18n();
+  const { t, pick } = useI18n();
 
   const split = useSplitView();
+  const spacesByKey = useSpacesByKey();
   const sidebarFilter = useSidebarFilter();
   const toggleUnreadFilter = useWorkbenchActions().toggleUnreadFilter;
   const toggleArchivedFilter = useWorkbenchActions().toggleArchivedFilter;
@@ -310,6 +326,7 @@ export function Sidebar({
     limit: 50,
   });
   const inboxQuery = useInbox({ state: 'pending', limit: 50 });
+  const needsYouWorkItemsQuery = useWorkItems(NEEDS_YOU_WORK_ITEMS_QUERY);
   const worktrees = useBootstrapWorktrees();
 
   const [expandedBots, setExpandedBots] = useState<Record<string, boolean>>({});
@@ -409,6 +426,9 @@ export function Sidebar({
   const projects = projectsQuery.projects;
   const sessions = sessionsQuery.sessions;
   const pendingInbox = inboxQuery.items;
+  const needsYouWorkItems = needsYouWorkItemsQuery.items;
+  const allSessionsLoaded =
+    !sessionsQuery.hasNextPage && !sessionsQuery.isLoading;
 
   const collapsedFolderSet = useMemo(
     () => new Set(collapsedFolderIds),
@@ -503,10 +523,66 @@ export function Sidebar({
     [bots, wtPrefs.hidePausedBots],
   );
 
+  const pendingInboxSessionIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const item of pendingInbox) {
+      if (item.state === 'pending' && item.session_id) {
+        ids.add(item.session_id);
+      }
+    }
+    return ids;
+  }, [pendingInbox]);
+
+  const activeSessionId = route?.kind === 'session' ? route.sessionId : null;
+
+  const sessionsById = useMemo(() => {
+    const map = new Map<string, Session>();
+    for (const s of sessions) {
+      map.set(s.id, s);
+    }
+    return map;
+  }, [sessions]);
+
+  const botsById = useMemo(() => {
+    const map = new Map<string, Bot>();
+    for (const b of bots) {
+      map.set(b.id, b);
+    }
+    return map;
+  }, [bots]);
+
   const sessionsByBot = useMemo(() => {
     const map = new Map<string, Session[]>();
     for (const bot of visibleBots) {
-      map.set(bot.id, getBotConversations(bot.id, sessions, sidebarFilter));
+      map.set(
+        bot.id,
+        getBotSidebarSessions(bot.id, sessions, {
+          filter: sidebarFilter,
+          spaceLayout: spacesByKey[botSpaceKey(bot.id)],
+          activeSessionId,
+          splitSessionId: split?.sessionId ?? null,
+          pendingInboxSessionIds,
+        }),
+      );
+    }
+    return map;
+  }, [
+    activeSessionId,
+    pendingInboxSessionIds,
+    sessions,
+    sidebarFilter,
+    spacesByKey,
+    split?.sessionId,
+    visibleBots,
+  ]);
+
+  const searchableSessionsByBot = useMemo(() => {
+    const map = new Map<string, Session[]>();
+    for (const bot of visibleBots) {
+      map.set(
+        bot.id,
+        getBotSearchableSessions(bot.id, sessions, sidebarFilter),
+      );
     }
     return map;
   }, [sessions, sidebarFilter, visibleBots]);
@@ -517,13 +593,26 @@ export function Sidebar({
       const botAllSessions = sessions.filter((s) => s.bot_id === bot.id);
       map.set(
         bot.id,
-        computeBotAttention(bot, botAllSessions, pendingInbox, dnd),
+        computeBotAttention(
+          bot,
+          botAllSessions,
+          pendingInbox,
+          dnd,
+          needsYouWorkItems,
+          { allSessionsLoaded },
+        ),
       );
     }
     return map;
-  }, [dnd, pendingInbox, sessions, visibleBots]);
+  }, [
+    allSessionsLoaded,
+    dnd,
+    needsYouWorkItems,
+    pendingInbox,
+    sessions,
+    visibleBots,
+  ]);
 
-  const activeSessionId = route?.kind === 'session' ? route.sessionId : null;
   const activeBotId = useMemo(() => {
     if (route?.kind === 'bot') return route.botId;
     if (activeSessionId) {
@@ -548,12 +637,18 @@ export function Sidebar({
     () =>
       filterSidebarByQuery(
         visibleBots,
-        sessionsByBot,
+        searchableSessionsByBot,
         botFolders,
         inlineQuery,
         activeSessionId,
       ),
-    [activeSessionId, botFolders, inlineQuery, sessionsByBot, visibleBots],
+    [
+      activeSessionId,
+      botFolders,
+      inlineQuery,
+      searchableSessionsByBot,
+      visibleBots,
+    ],
   );
 
   const validFolderIds = useMemo(
@@ -608,14 +703,23 @@ export function Sidebar({
   // --- Bot 操作 ---
 
   const handleOpenBotHome = useCallback(
-    (bot: Bot) => {
-      getWorkbenchActions().openHomeTab(bot.id);
+    (bot: Bot, options?: { openNeedsYou?: boolean }) => {
+      const wb = getWorkbenchActions();
+      wb.openHomeTab(bot.id);
       const homeSession = findBotHomeSession(bot, sessions);
       const homeSessionId = homeSession?.id ?? bot.home_session_id ?? null;
       if (homeSessionId) {
         navigate(homeSessionId);
       } else {
         navigateBot(bot.id);
+      }
+      if (options?.openNeedsYou) {
+        // 含待处理项时同步展开右侧栏并切至「主页」Tab，清除旧详情钻取使 Needs you 待办置顶立即可见。
+        wb.selectItem(null);
+        wb.selectInbox(null);
+        wb.setBotDrill(null);
+        wb.setInspectorTab('home');
+        getPrefsActions().setRightPanelOpen(true);
       }
       onNavigate?.();
     },
@@ -625,21 +729,29 @@ export function Sidebar({
   const handleNewBotChat = useCallback(
     async (bot: Bot) => {
       if (!shell) return;
+      const workspace = resolveDefaultSessionWorkspace({ bot, worktrees });
       try {
         const created = await shell.api.createSession({
           bot_id: bot.id,
+          project_id: workspace.projectId,
+          worktree_id: workspace.worktreeId,
           session_kind: 'project',
           title: '',
         });
         await queryClient.invalidateQueries({ queryKey: queryKeys.sessions() });
         setExpandedBots((prev) => ({ ...prev, [bot.id]: true }));
+        getWorkbenchActions().openSessionTab({
+          botId: bot.id,
+          sessionId: created.id,
+          title: created.title || t('nav.newChat'),
+        });
         navigate(created.id);
         onNavigate?.();
       } catch (error: unknown) {
         toast.error(describeError(error).text);
       }
     },
-    [onNavigate, queryClient, shell],
+    [onNavigate, queryClient, shell, t, worktrees],
   );
 
   const handleStartFreshHomeChat = useCallback(
@@ -695,19 +807,20 @@ export function Sidebar({
         createIdempotencyKey(),
       );
       setBusyReset(null);
+      invalidateWorkItemQueries(queryClient);
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: queryKeys.bots() }),
         queryClient.invalidateQueries({ queryKey: queryKeys.sessions() }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.inbox() }),
       ]);
       getWorkbenchActions().openHomeTab(busyReset.bot.id);
       navigate(res.session.id);
       onNavigate?.();
       toast.success(t('bot.freshHomeDone'));
     } catch (error: unknown) {
+      const errorText = describeError(error).text;
       setBusyReset((prev) =>
-        prev
-          ? { ...prev, submitting: false, error: describeError(error).text }
-          : null,
+        prev ? { ...prev, submitting: false, error: errorText } : null,
       );
     }
   }, [busyReset, onNavigate, queryClient, shell, t]);
@@ -721,23 +834,48 @@ export function Sidebar({
   const handleTogglePauseBot = useCallback(
     async (bot: Bot) => {
       if (!shell) return;
+      const isPaused = bot.paused || !bot.enabled;
       try {
-        if (bot.paused) {
+        if (isPaused) {
           await shell.api.resumeBot(bot.id, bot.revision);
         } else {
           await shell.api.pauseBot(bot.id, bot.revision);
         }
         await refreshAfterMutation();
+        const name = botDisplayName(bot);
         toast(
-          t(bot.paused ? 'bot.resumedToast' : 'bot.pausedToast', {
-            id: bot.name,
-          }),
+          pick(
+            isPaused
+              ? SESSIONS_COPY.resumedToast(name)
+              : SESSIONS_COPY.pausedToast(name),
+          ),
         );
       } catch (error: unknown) {
         toast.error(describeError(error).text);
       }
     },
-    [refreshAfterMutation, shell, t],
+    [pick, refreshAfterMutation, shell],
+  );
+
+  const handleMarkBotRead = useCallback(
+    async (bot: Bot) => {
+      if (!shell) return;
+      try {
+        await markBotUnreadSessionsRead(shell.api, bot.id, sessions);
+        patchBotInAllCaches(queryClient, bot.id, (prev) => ({
+          ...prev,
+          runtime_summary: {
+            ...prev.runtime_summary,
+            unread_session_count: 0,
+          },
+        }));
+        await refreshAfterMutation();
+        toast(pick(SESSIONS_COPY.botMarkedReadToast(botDisplayName(bot))));
+      } catch (error: unknown) {
+        toast.error(describeError(error).text);
+      }
+    },
+    [pick, queryClient, refreshAfterMutation, sessions, shell],
   );
 
   const handleToggleMuteBot = useCallback(
@@ -941,15 +1079,39 @@ export function Sidebar({
   const handleMarkFolderRead = useCallback(
     async (folder: BotFolderView) => {
       if (!shell) return;
+      const folderMembers = bots.filter(
+        (b) => !b.archived_at && b.folder_id === folder.id,
+      );
+      const hasPinnedMember = folderMembers.some((b) => pinnedSet.has(b.id));
       try {
-        await shell.api.markBotFolderRead(folder.id);
+        if (hasPinnedMember) {
+          const unpinnedMembers = folderMembers.filter(
+            (b) => !pinnedSet.has(b.id),
+          );
+          await Promise.all(
+            unpinnedMembers.map((member) =>
+              markBotUnreadSessionsRead(shell.api, member.id, sessions),
+            ),
+          );
+          for (const member of unpinnedMembers) {
+            patchBotInAllCaches(queryClient, member.id, (prev) => ({
+              ...prev,
+              runtime_summary: {
+                ...prev.runtime_summary,
+                unread_session_count: 0,
+              },
+            }));
+          }
+        } else {
+          await shell.api.markBotFolderRead(folder.id);
+        }
         await refreshAfterMutation();
         toast(t('folder.markedReadToast', { name: folder.name }));
       } catch (error: unknown) {
         toast.error(describeError(error).text);
       }
     },
-    [refreshAfterMutation, shell, t],
+    [bots, pinnedSet, queryClient, refreshAfterMutation, sessions, shell, t],
   );
 
   const handleUngroupFolder = useCallback(
@@ -1406,7 +1568,19 @@ export function Sidebar({
         ...patch,
         expected_revision: session.revision,
       });
-      await queryClient.invalidateQueries({ queryKey: queryKeys.sessions() });
+      const invalidations: Promise<unknown>[] = [
+        queryClient.invalidateQueries({ queryKey: queryKeys.sessions() }),
+      ];
+      if (
+        patch.mark_read_seq !== undefined ||
+        patch.muted !== undefined ||
+        patch.archived !== undefined
+      ) {
+        invalidations.push(
+          queryClient.invalidateQueries({ queryKey: queryKeys.bots() }),
+        );
+      }
+      await Promise.all(invalidations);
     },
     [queryClient, shell],
   );
@@ -1462,73 +1636,65 @@ export function Sidebar({
     ],
   );
 
-  const teardownBotSpaceResources = useCallback(
-    (botId: string) => {
-      const space = getWorkbenchState().spacesByKey[botSpaceKey(botId)];
-      if (space) {
-        const allTabs = [
-          ...space.primary.tabs,
-          ...(space.secondary?.tabs ?? []),
-        ];
-        for (const tab of allTabs) {
-          if (tab.kind === 'terminal') {
-            const tid = tab.terminalId ?? tab.id;
-            destroyPtyEntriesByPrefix(tid, (backendId) => {
-              if (!shell) return;
-              void shell.api.deleteTerminal(backendId).catch(() => undefined);
-            });
-            usePtyStore.getState().closeSession(tid);
-          } else if (tab.kind === 'browser' && isElectronDesktop()) {
-            const btabId = tab.browserTabId ?? tab.id;
-            void closeDesktopBrowserTab(btabId).catch(() => undefined);
-          }
-        }
-      }
-      getWorkbenchActions().removeBotSpace(botId);
-    },
-    [shell],
-  );
-
-  const handleArchiveBot = useCallback(
-    async (botId: string) => {
-      if (!shell) return;
-      const target = bots.find((b) => b.id === botId);
-      await shell.api.deleteBot(botId, { mode: 'archive' });
-      teardownBotSpaceResources(botId);
-      await refreshAfterMutation();
-      if (target) {
-        toast(t('bot.archivedToast', { id: target.name }));
-      }
-      setDeleteBotTarget(null);
-    },
-    [bots, refreshAfterMutation, shell, t, teardownBotSpaceResources],
-  );
-
   const handleHardDeleteBot = useCallback(
     async (botId: string, reassignToBotId: string) => {
       if (!shell) return;
       const target = bots.find((b) => b.id === botId);
-      await shell.api.deleteBot(botId, {
-        mode: 'hard',
-        reassign_to_bot_id: reassignToBotId,
-      });
-      teardownBotSpaceResources(botId);
+      await deleteBotWithPolicy(shell.api, botId, reassignToBotId);
+      teardownBotSpaceResources(botId, shell.api);
       await refreshAfterMutation();
       if (target) {
-        const reassignTarget = bots.find((b) => b.id === reassignToBotId);
-        toast(
-          t('bot.hardDeletedToast', {
-            id: target.name,
-            target: reassignTarget?.name ?? reassignToBotId,
-          }),
-        );
+        const deletedName = botDisplayName(target);
+        if (reassignToBotId) {
+          const reassignTarget = bots.find((b) => b.id === reassignToBotId);
+          toast(
+            pick(
+              SESSIONS_COPY.deletedReassignToast(
+                deletedName,
+                reassignTarget
+                  ? botDisplayName(reassignTarget)
+                  : reassignToBotId,
+              ),
+            ),
+          );
+        } else {
+          toast(pick(SESSIONS_COPY.deletedOrphanToast(deletedName)));
+        }
       }
       setDeleteBotTarget(null);
     },
-    [bots, refreshAfterMutation, shell, t, teardownBotSpaceResources],
+    [bots, pick, refreshAfterMutation, shell],
   );
 
-  // 渲染单个 Bot 及其显式 Home 首行与紧凑 Side Chat 列表
+  const handleOpenSessionInWorkspace = useCallback(
+    (bot: Bot, targetSession: Session) => {
+      if (targetSession.session_kind === 'home') {
+        getWorkbenchActions().openHomeTab(bot.id);
+        return;
+      }
+      const spaceKey = botSpaceKey(bot.id);
+      const layout = getWorkbenchState().spacesByKey[spaceKey];
+      const existingSecTab = layout?.secondary?.tabs.find(
+        (tab) => tab.kind === 'session' && tab.sessionId === targetSession.id,
+      );
+      if (existingSecTab) {
+        getWorkbenchActions().selectSpaceTab(
+          spaceKey,
+          'secondary',
+          existingSecTab.id,
+        );
+        return;
+      }
+      getWorkbenchActions().openSessionTab({
+        botId: bot.id,
+        sessionId: targetSession.id,
+        title: sessionDisplayTitle(targetSession, t('nav.newChat')),
+      });
+    },
+    [t],
+  );
+
+  // 渲染单个 Bot 及其显式 Home 首行与工作区打开/活跃委派会话列表
   const renderBotBlock = (
     bot: Bot,
     containerKey: string,
@@ -1537,12 +1703,16 @@ export function Sidebar({
   ) => {
     const inFolder = currentFolderId !== null;
     const homeSession = findBotHomeSession(bot, sessions);
+    const spaceLayout = spacesByKey[botSpaceKey(bot.id)];
+    const openTabSessionIds = collectOpenBotSessionIds(spaceLayout);
+    const secondarySessionIds = collectSecondaryBotSessionIds(spaceLayout);
 
     const botSessionsAll = sessionsByBot.get(bot.id) ?? [];
+    const botSearchableAll = searchableSessionsByBot.get(bot.id) ?? [];
     const matchedSessionIds = searchMatch.matchedSessionIdsByBot.get(bot.id);
     const botSessionsFiltered = (
       searchMatch.active && matchedSessionIds && matchedSessionIds.size > 0
-        ? botSessionsAll.filter((s) => matchedSessionIds.has(s.id))
+        ? botSearchableAll.filter((s) => matchedSessionIds.has(s.id))
         : botSessionsAll
     ).filter((s) => s.id !== homeSession?.id);
 
@@ -1566,7 +1736,13 @@ export function Sidebar({
       );
 
     const { visible: visibleSessions, older: olderSessions } =
-      partitionBotSessions(botSessionsFiltered, activeSessionId);
+      partitionBotSessions(
+        botSessionsFiltered,
+        activeSessionId,
+        undefined,
+        pendingInboxSessionIds,
+        openTabSessionIds,
+      );
 
     const childCount = (showHomeRow ? 1 : 0) + botSessionsFiltered.length;
     const isExpanded =
@@ -1634,7 +1810,9 @@ export function Sidebar({
             }));
           }}
           onOpenHome={() => {
-            handleOpenBotHome(bot);
+            handleOpenBotHome(bot, {
+              openNeedsYou: attention.needsYouCount > 0,
+            });
           }}
           onNewChat={() => {
             void handleNewBotChat(bot);
@@ -1655,6 +1833,9 @@ export function Sidebar({
           }}
           onOpenSettings={() => {
             handleOpenBotSettings(bot);
+          }}
+          onMarkAllRead={() => {
+            void handleMarkBotRead(bot);
           }}
           onTogglePause={() => {
             void handleTogglePauseBot(bot);
@@ -1690,6 +1871,9 @@ export function Sidebar({
                   context="bot"
                   inFolder={inFolder}
                   current={homeRowCurrent}
+                  hasPendingInbox={pendingInboxSessionIds.has(
+                    visibleHomeSession.id,
+                  )}
                   onPatchSession={handlePatchSession}
                   onDelete={handleDeleteSession}
                   onStartFreshHomeChat={() => {
@@ -1697,6 +1881,9 @@ export function Sidebar({
                   }}
                   onHandToBot={(targetSession) => {
                     setHandoffTarget(targetSession);
+                  }}
+                  onOpenSession={(targetSession) => {
+                    handleOpenSessionInWorkspace(bot, targetSession);
                   }}
                   onNavigate={onNavigate}
                 />
@@ -1711,10 +1898,20 @@ export function Sidebar({
                   context="bot"
                   inFolder={inFolder}
                   current={isSessionCurrent(session.id)}
+                  hasPendingInbox={pendingInboxSessionIds.has(session.id)}
+                  delegationSourceBotName={resolveDelegationSourceBotName(
+                    session,
+                    sessionsById,
+                    botsById,
+                  )}
+                  inSecondarySplit={secondarySessionIds.has(session.id)}
                   onPatchSession={handlePatchSession}
                   onDelete={handleDeleteSession}
                   onHandToBot={(targetSession) => {
                     setHandoffTarget(targetSession);
+                  }}
+                  onOpenSession={(targetSession) => {
+                    handleOpenSessionInWorkspace(bot, targetSession);
                   }}
                   onNavigate={onNavigate}
                 />
@@ -2231,6 +2428,9 @@ export function Sidebar({
         )}
       </div>
 
+      {/* 左侧栏底部紧凑多主机秒切选择器 */}
+      <HostSwitcher />
+
       {/* 跟手拖拽 Ghost 胶囊 */}
       <SidebarDragGhost data={ghostData} ghostRef={ghostRef} />
 
@@ -2262,13 +2462,12 @@ export function Sidebar({
         onOpenChange={(open) => {
           if (!open) setDeleteBotTarget(null);
         }}
-        onArchive={handleArchiveBot}
         onHardDelete={handleHardDeleteBot}
       />
 
       <ResetHomeChatDialog
         open={busyReset !== null}
-        botHandle={busyReset ? botDisplayName(busyReset.bot) : ''}
+        botName={busyReset ? botDisplayName(busyReset.bot) : ''}
         activeRunCount={busyReset?.activeRunCount ?? 0}
         pendingInboxCount={busyReset?.pendingInboxCount ?? 0}
         submitting={busyReset?.submitting ?? false}

@@ -410,12 +410,6 @@ export function createDefaultBots(stamp: string): Bot[] {
         },
       ],
       soul_revision: 'soul-rev-dev-lead',
-      tools_config: {
-        web: true,
-        browser: true,
-        terminal: true,
-        computer_use: false,
-      },
       patrol_config: { enabled: true, every_sec: 14_400, precheck_cmd: null },
       mem_tidy_config: { enabled: true, cron: '0 3 * * *', stale_days: 30 },
       notify_prefs: { ask: true, done: true, fail: true },
@@ -455,12 +449,6 @@ export function createDefaultBots(stamp: string): Bot[] {
       project_ids: [],
       projects: [],
       soul_revision: 'soul-rev-daily-brief',
-      tools_config: {
-        web: true,
-        browser: false,
-        terminal: false,
-        computer_use: false,
-      },
       patrol_config: { enabled: true, every_sec: 86_400, precheck_cmd: null },
       mem_tidy_config: { enabled: true, cron: '0 3 * * *', stale_days: 30 },
       notify_prefs: { ask: true, done: true, fail: true },
@@ -507,12 +495,6 @@ export function createDefaultBots(stamp: string): Bot[] {
         },
       ],
       soul_revision: 'soul-rev-researcher',
-      tools_config: {
-        web: true,
-        browser: true,
-        terminal: false,
-        computer_use: false,
-      },
       patrol_config: { enabled: false, every_sec: 43_200, precheck_cmd: null },
       mem_tidy_config: { enabled: true, cron: '0 3 * * *', stale_days: 30 },
       notify_prefs: { ask: true, done: true, fail: true },
@@ -565,12 +547,6 @@ export function createDefaultBots(stamp: string): Bot[] {
         },
       ],
       soul_revision: 'soul-rev-qa-watch',
-      tools_config: {
-        web: true,
-        browser: false,
-        terminal: true,
-        computer_use: false,
-      },
       patrol_config: { enabled: true, every_sec: 21_600, precheck_cmd: null },
       mem_tidy_config: { enabled: true, cron: '0 3 * * *', stale_days: 30 },
       notify_prefs: { ask: true, done: true, fail: true },
@@ -595,7 +571,7 @@ export function createDefaultSouls(): Record<string, string> {
 你是这个仓库的开发负责人。
 
 ## 擅长
-- Python 后端与连接器
+- Go 后端与连接器
 - 代码评审：先指出风险，再给修改建议
 
 ## 配合方式
@@ -647,8 +623,8 @@ export function createDefaultMemoryTopics(
         name: 'test-commands',
         uri: 'memory://dev-lead/test-commands',
         type: 'project',
-        description: 'ello 的测试命令是 pytest -q，CI 跑 Python 3.12。',
-        body: '使用 `pytest -q` 运行后端单元测试。',
+        description: 'ello 的后端测试命令是 go test ./...，CI 跑 Go 1.25。',
+        body: '使用 `go test ./...` 运行后端单元测试。',
         maintenance: 'auto',
         revision: 'rev-m2',
         updated_at: stamp,
@@ -707,6 +683,7 @@ export function createDefaultProjects(stamp: string): Project[] {
       git_provider: 'github',
       default_bot_id: SEED_BOT_IDS.devLead,
       default_branch: 'main',
+      nested_repos: [],
       archived_at: null,
       revision: 1,
       created_at: stamp,
@@ -995,6 +972,7 @@ export function buildTreeFromFiles(
       size_bytes: entry.content.length,
       ignored: false,
       has_children: false,
+      children: [],
     });
   }
 
@@ -1043,15 +1021,15 @@ export function createDefaultDiffs(): DiffFileEntry[] {
       status: 'modified',
       is_binary: false,
       truncated: false,
-      added: 6,
+      added: 3,
       deleted: 2,
       hunks: [
         {
-          header: '@@ -42,8 +42,12 @@ class AgentCatalog:',
+          header: '@@ -42,5 +42,6 @@ class AgentCatalog:',
           old_start: 42,
-          old_count: 8,
+          old_count: 5,
           new_start: 42,
-          new_count: 12,
+          new_count: 6,
           lines: [
             {
               kind: 'ctx',
@@ -1111,15 +1089,15 @@ export function createDefaultDiffs(): DiffFileEntry[] {
       status: 'modified',
       is_binary: false,
       truncated: false,
-      added: 4,
+      added: 3,
       deleted: 1,
       hunks: [
         {
-          header: '@@ -15,6 +15,9 @@ class Permission:',
+          header: '@@ -15,3 +15,5 @@ class Permission:',
           old_start: 15,
-          old_count: 6,
+          old_count: 3,
           new_start: 15,
-          new_count: 9,
+          new_count: 5,
           lines: [
             {
               kind: 'ctx',
@@ -1357,6 +1335,7 @@ export function createDefaultConnectors(stamp: string): Connector[] {
         SEED_BOT_IDS.dailyBrief,
         SEED_BOT_IDS.researcher,
       ],
+      config: {},
       whitelist_count: 2,
       last_connected_at: stamp,
       last_error: null,
@@ -1380,6 +1359,7 @@ export function createDefaultConnectors(stamp: string): Connector[] {
       encrypt_key_source: 'none',
       default_bot_id: SEED_BOT_IDS.devLead,
       allowed_bot_ids: [SEED_BOT_IDS.devLead, SEED_BOT_IDS.qaWatch],
+      config: {},
       whitelist_count: 1,
       last_connected_at: stamp,
       last_error: null,
@@ -1491,6 +1471,11 @@ export function createDefaultUsageReport(
         claude: Number((dayCost * 0.65).toFixed(2)),
         agy: Number((dayCost * 0.22).toFixed(2)),
         codex: Number((dayCost * 0.13).toFixed(2)),
+      },
+      tokens_by_harness: {
+        claude: Math.round((inp + out + cr + cw) * 0.65),
+        agy: Math.round((inp + out + cr + cw) * 0.22),
+        codex: Math.round((inp + out + cr + cw) * 0.13),
       },
     };
   });

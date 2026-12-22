@@ -4,6 +4,7 @@ export {
   DEFAULT_TIMEOUT_MS,
   isAllowedBaseUrl,
   isLoopbackUrl,
+  isPrivateOrTailscaleUrl,
   normalizeBaseUrl,
   normalizeRecordsPage,
   type ApiTarget,
@@ -19,6 +20,25 @@ export {
   type SseFrame,
 } from './sse';
 export * from './types';
+export type {
+  ConnectorAuditLogItem,
+  ConnectorAuditLogListResponse,
+  ConnectorAuditLogQuery,
+  ConnectorAuditOutcome,
+  GitHubBotPolicyMode,
+  GitHubConnectorPolicy,
+} from './domains/connectors';
+export type {
+  PromoteQueueItemOptions,
+  PromoteQueueItemResponse,
+  PromoteQueueOutcome,
+} from './domains/sessions';
+export type {
+  BotOfferResolveAction,
+  ResolveBotOfferRequestCompat,
+  ResolveBotOfferResponseCompat,
+} from './domains/session-actions';
+export type { UsageByModelItem, UsageReportWithModels } from './domains/system';
 export * from './work-items';
 export * from './workbench-contract';
 export {

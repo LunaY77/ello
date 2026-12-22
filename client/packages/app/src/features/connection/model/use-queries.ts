@@ -21,12 +21,16 @@ import type {
   CodeCommentListResponse,
   Connector,
   ConnectorListResponse,
+  DesktopHostInfo,
+  DeviceListResponse,
+  DeviceView,
   FileContentResponse,
   GitDiffResult,
   GitStatusResult,
   HarnessId,
   HarnessInfo,
   HarnessListResponse,
+  HostListResponse,
   InboxItem,
   InboxListResponse,
   InboxQuery,
@@ -393,7 +397,10 @@ export function useSessionQueue(sid: string | null) {
 }
 
 /** 统一收件箱（`GET /v1/inbox` 游标分页）。 */
-export function useInbox(query: Omit<InboxQuery, 'cursor'> = {}) {
+export function useInbox(
+  query: Omit<InboxQuery, 'cursor'> = {},
+  enabled = true,
+) {
   const shell = useShell();
   const result = useInfiniteQuery<InboxListResponse>({
     queryKey: queryKeys.inbox(query),
@@ -411,7 +418,7 @@ export function useInbox(query: Omit<InboxQuery, 'cursor'> = {}) {
     },
     getNextPageParam: (lastPage) =>
       lastPage.has_more ? (lastPage.next_cursor ?? undefined) : undefined,
-    enabled: shell !== null,
+    enabled: shell !== null && enabled,
   });
   const items = useMemo(() => flattenPages<InboxItem>(result), [result]);
   return { ...result, items };
@@ -587,6 +594,46 @@ function pickBestSearchMatch(
   return null;
 }
 
+function resolveWorkspaceFileTarget(
+  worktreeId: string | null,
+  normalizedInput: string,
+  bootstrapWorktrees: readonly { id: string; path: string }[],
+): {
+  targetWorktreeId: string | null;
+  targetPath: string;
+  isExternalAbsolute: boolean;
+} {
+  if (!normalizedInput) {
+    return {
+      targetWorktreeId: worktreeId,
+      targetPath: '',
+      isExternalAbsolute: false,
+    };
+  }
+  if (normalizedInput.startsWith('/')) {
+    for (const wt of bootstrapWorktrees) {
+      const wtRoot = wt.path.replaceAll('\\', '/').replace(/\/+$/, '');
+      if (wtRoot && normalizedInput.startsWith(`${wtRoot}/`)) {
+        return {
+          targetWorktreeId: wt.id,
+          targetPath: normalizedInput.slice(wtRoot.length + 1),
+          isExternalAbsolute: false,
+        };
+      }
+    }
+    return {
+      targetWorktreeId: null,
+      targetPath: normalizedInput,
+      isExternalAbsolute: true,
+    };
+  }
+  return {
+    targetWorktreeId: worktreeId,
+    targetPath: normalizedInput.replace(/^\.\//, ''),
+    isExternalAbsolute: false,
+  };
+}
+
 /**
  * 统一的工作区文件读取 Hook（带三层自动兜底）：
  * 1. 若为绝对路径，优先匹配已加载 Worktree 根目录并还原为对应 `worktreeId + relativePath`；
@@ -601,6 +648,8 @@ export function useResolvedWorkspaceFile(
   data: FileContentResponse | undefined;
   isLoading: boolean;
   isError: boolean;
+  /** 统一文件读取错误对象，供预览页展示具体失败原因与重试入口。 */
+  error: unknown;
   resolvedPath: string;
   resolvedWorktreeId: string | null;
   isReadOnlyLocal: boolean;
@@ -610,37 +659,11 @@ export function useResolvedWorkspaceFile(
   const bootstrapWorktrees = useBootstrapWorktrees();
   const normalizedInput = (filePath ?? '').trim().replaceAll('\\', '/');
 
-  const mapped = useMemo(() => {
-    if (!normalizedInput) {
-      return {
-        targetWorktreeId: worktreeId,
-        targetPath: '',
-        isExternalAbsolute: false,
-      };
-    }
-    if (normalizedInput.startsWith('/')) {
-      for (const wt of bootstrapWorktrees) {
-        const wtRoot = wt.path.replaceAll('\\', '/').replace(/\/+$/, '');
-        if (wtRoot && normalizedInput.startsWith(`${wtRoot}/`)) {
-          return {
-            targetWorktreeId: wt.id,
-            targetPath: normalizedInput.slice(wtRoot.length + 1),
-            isExternalAbsolute: false,
-          };
-        }
-      }
-      return {
-        targetWorktreeId: null,
-        targetPath: normalizedInput,
-        isExternalAbsolute: true,
-      };
-    }
-    return {
-      targetWorktreeId: worktreeId,
-      targetPath: normalizedInput.replace(/^\.\//, ''),
-      isExternalAbsolute: false,
-    };
-  }, [bootstrapWorktrees, normalizedInput, worktreeId]);
+  const mapped = resolveWorkspaceFileTarget(
+    worktreeId,
+    normalizedInput,
+    bootstrapWorktrees,
+  );
 
   const primaryQuery = useWorktreeFile(
     mapped.targetWorktreeId,
@@ -729,6 +752,11 @@ export function useResolvedWorkspaceFile(
       data: localTextQuery.data,
       isLoading: localTextQuery.isLoading,
       isError: !isElectronDesktop() || localTextQuery.isError,
+      error:
+        localTextQuery.error ??
+        (!isElectronDesktop()
+          ? new Error('仅桌面端支持读取工作区外本机文件')
+          : null),
       resolvedPath: localTextQuery.data?.path ?? mapped.targetPath,
       resolvedWorktreeId: null,
       isReadOnlyLocal: true,
@@ -741,6 +769,7 @@ export function useResolvedWorkspaceFile(
       data: fallbackFileQuery.data,
       isLoading: fallbackFileQuery.isLoading,
       isError: fallbackFileQuery.isError,
+      error: fallbackFileQuery.error,
       resolvedPath: matchedFallbackPath,
       resolvedWorktreeId: mapped.targetWorktreeId,
       isReadOnlyLocal: false,
@@ -756,6 +785,7 @@ export function useResolvedWorkspaceFile(
     isError:
       primaryQuery.isError &&
       (!shouldSearchFallback || !fallbackSearchQuery.isLoading),
+    error: primaryQuery.error ?? fallbackSearchQuery.error,
     resolvedPath: mapped.targetPath,
     resolvedWorktreeId: mapped.targetWorktreeId,
     isReadOnlyLocal: false,
@@ -847,7 +877,11 @@ export function useWorktreePrs(worktreeId: string | null, enabled = true) {
   });
 }
 
-export function useWorktreePorts(worktreeId: string | null, enabled = true) {
+export function useWorktreePorts(
+  worktreeId: string | null,
+  enabled = true,
+  options?: { refetchInterval?: number | false },
+) {
   const shell = useShell();
   const result = useQuery<ListeningPortListResponse>({
     queryKey: queryKeys.worktreePorts(worktreeId ?? ''),
@@ -856,6 +890,7 @@ export function useWorktreePorts(worktreeId: string | null, enabled = true) {
       return shell.api.listWorktreePorts(worktreeId, false, signal);
     },
     enabled: shell !== null && Boolean(worktreeId) && enabled,
+    refetchInterval: options?.refetchInterval ?? false,
   });
   return { ...result, ports: result.data?.items ?? [] };
 }
@@ -863,6 +898,7 @@ export function useWorktreePorts(worktreeId: string | null, enabled = true) {
 export function useWorktreeTerminals(
   worktreeId: string | null,
   enabled = true,
+  options?: { refetchInterval?: number | false },
 ) {
   const shell = useShell();
   const result = useQuery<TerminalListResponse>({
@@ -872,6 +908,7 @@ export function useWorktreeTerminals(
       return shell.api.listWorktreeTerminals(worktreeId, false, signal);
     },
     enabled: shell !== null && Boolean(worktreeId) && enabled,
+    refetchInterval: options?.refetchInterval ?? false,
   });
   return { ...result, terminals: result.data?.items ?? [] };
 }
@@ -890,6 +927,40 @@ export function useBotFolders() {
   return {
     ...result,
     folders: result.data?.items ?? [],
+  };
+}
+
+/** 已配对设备与执行节点清单（`GET /v1/devices`），配合 Global SSE `device.*` 实时刷新。 */
+export function useDevices(query: { include_revoked?: boolean } = {}) {
+  const shell = useShell();
+  const result = useQuery<DeviceListResponse>({
+    queryKey: queryKeys.devices(),
+    queryFn: ({ signal }) => {
+      if (!shell) throw new Error('未连接');
+      return shell.api.listDevices(query, signal);
+    },
+    enabled: shell !== null,
+  });
+  return {
+    ...result,
+    devices: (result.data?.items ?? []) as readonly DeviceView[],
+  };
+}
+
+/** 在线执行宿主清单（`GET /v1/hosts`），配合 Global SSE `host_bridge.*` 实时刷新。 */
+export function useHosts() {
+  const shell = useShell();
+  const result = useQuery<HostListResponse>({
+    queryKey: queryKeys.hosts(),
+    queryFn: ({ signal }) => {
+      if (!shell) throw new Error('未连接');
+      return shell.api.listHosts(signal);
+    },
+    enabled: shell !== null,
+  });
+  return {
+    ...result,
+    hosts: (result.data?.items ?? []) as readonly DesktopHostInfo[],
   };
 }
 

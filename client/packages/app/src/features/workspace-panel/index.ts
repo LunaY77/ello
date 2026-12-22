@@ -10,6 +10,19 @@ export {
   BotInfoPanel,
   type BotInfoPanelProps,
 } from './components/BotInfoPanel';
+export {
+  BrowserDownloadBanner,
+  BrowserHandoffBanner,
+  type BrowserDownloadBannerProps,
+  type BrowserHandoffBannerProps,
+} from './components/BrowserHandoffBanner';
+export {
+  extractBrowserHandoffAttribution,
+  extractHandoffDomain,
+  formatDownloadBytes,
+  isDownloadHandoffEvent,
+  resolveHandoffReasonLabel,
+} from './components/browser-types';
 export { BrowserTab, type BrowserTabProps } from './components/BrowserTab';
 export {
   ForkThreadTab,
@@ -52,7 +65,10 @@ export {
   NewTabLauncher,
   type NewTabLauncherProps,
 } from './components/NewTabLauncher';
-export { PrTab, type PrTabProps } from './components/PrTab';
+export {
+  PromptContextTab,
+  type PromptContextTabProps,
+} from './components/PromptContextTab';
 export {
   PtyTerminalPane,
   type PtyTerminalPaneProps,
@@ -65,13 +81,18 @@ export {
 } from './components/WorkspacePanel';
 export { usePtyStore } from './model/pty-store';
 export {
+  acquirePtyEntry,
   destroyAllPtyEntries,
   destroyPtyEntriesByPrefix,
   destroyPtyEntry,
+  getPtyBackendTerminalIdByPrefix,
   getPtyRunningProcessLabel,
   getPtyRunningProcessLabelByPrefix,
   hasPtyActiveProcess,
   hasPtyActiveProcessByPrefix,
   hasPtyPoolEntry,
+  listActivePtyPoolEntries,
+  resolveAttachedBackendTerminalId,
   subscribePtyPool,
+  type DestroyPtyOptions,
 } from './model/pty-pool';

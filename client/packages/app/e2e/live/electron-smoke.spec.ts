@@ -68,7 +68,7 @@ function buildElectronLaunchEnv(elloHome: string): Record<string, string> {
   return launchEnv;
 }
 
-test('packaged Electron loads file:// app/dist/index.html, auto-discovers non-8765 port, proxies to real ello serve without CORS or white screen', async () => {
+test('packaged Electron loads file:// app/dist/index.html, auto-discovers non-8765 port, proxies to compiled Go ello-server without CORS or white screen', async () => {
   const elloHome = requiredEnv('ELLO_ELECTRON_SMOKE_HOME');
   const shellPortRaw = requiredEnv('ELLO_ELECTRON_SMOKE_PORT');
   const shellPort = Number(shellPortRaw);
@@ -87,8 +87,10 @@ test('packaged Electron loads file:// app/dist/index.html, auto-discovers non-87
   ].map((match) => match[2]);
   expect(preloadRequires).toEqual(['electron']);
 
+  const directTokenPath = join(elloHome, 'api.token');
+  const runSubdirTokenPath = join(elloHome, 'run', 'api.token');
   const realLocalToken = readFileSync(
-    join(elloHome, 'run', 'api.token'),
+    existsSync(directTokenPath) ? directTokenPath : runSubdirTokenPath,
     'utf8',
   ).trim();
   expect(realLocalToken.length).toBeGreaterThan(0);
@@ -194,13 +196,12 @@ test('packaged Electron loads file:// app/dist/index.html, auto-discovers non-87
 
     // 2. 非白屏且自动发现非 8765 本机端口
     await expect(
-      page.getByRole('heading', { name: '连接 Ello' }),
+      page.getByRole('heading', { name: '添加 Ello 主机' }),
     ).toBeVisible();
-    const localBtn = page.getByRole('button', {
-      name: /使用这台(?: Mac |电脑)上的 Ello/,
-    });
+    const localBtn = page.getByTestId('connect-local-btn');
     await expect(localBtn).toBeVisible();
-    await expect(localBtn).toContainText(`http://127.0.0.1:${shellPort}`);
+    await expect(localBtn).toContainText('本机服务');
+    await expect(localBtn).toContainText(`127.0.0.1:${shellPort}`);
 
     // 3. 验证真实 Electron webFrame 缩放可用且限幅安全
     const zoomApplied = await page.evaluate(() => {
@@ -210,7 +211,7 @@ test('packaged Electron loads file:// app/dist/index.html, auto-discovers non-87
     });
     expect(zoomApplied).toBeCloseTo(16 / 14, 5);
 
-    // 4. 点击「使用这台 Mac 上的 Ello」，经主进程 DesktopApiProxy 绕过 CORS 直连真实 ello serve 并进入主工作台
+    // 4. 点击「本机服务」，经主进程 DesktopApiProxy 绕过 CORS 直连真实 ello serve 并进入主工作台
     await localBtn.click();
     await expect(
       page.getByRole('navigation', { name: '主导航' }),

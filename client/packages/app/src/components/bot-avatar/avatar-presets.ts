@@ -132,6 +132,23 @@ function hashSeedUint32(seed: string): number {
 }
 
 /**
+ * 解析并锁定 Bot 头像值（预设 key 或有效图片 URL）：
+ * 当 `avatar` 为空或不可解析时，按 `seed` 做确定性 32-bit 哈希，返回对应预设主键（`preset:<id>`），
+ * 用于新建/编辑弹窗初始化锁死头像，避免用户在输入框改名时头像随名称哈希突变。
+ */
+export function resolveBotAvatarPresetKeyWithFallback(
+  avatar?: string | null,
+  seed?: string | null,
+): string {
+  const canonical = normalizeBotAvatarPresetKey(avatar);
+  if (canonical) return canonical;
+  if (avatar && resolveBotAvatarSrc(avatar)) return avatar;
+  const normalizedSeed = seed?.trim() || 'ello-bot';
+  const idx = hashSeedUint32(normalizedSeed) % BOT_AVATAR_PRESETS.length;
+  return BOT_AVATAR_PRESETS[idx]?.key ?? 'preset:turtle';
+}
+
+/**
  * 解析 Bot 头像图片地址；当 `avatar` 为空或未命中预设时，按 `seed`（`bot.id || bot.name || 'ello-bot'`）
  * 做无符号 32-bit 确定性哈希，映射到 9 枚 C04 插画之一，杜绝灰底单字母回退。
  */

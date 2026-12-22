@@ -119,6 +119,10 @@ describe('watchChanges', () => {
     const errSpy = vi.spyOn(logger, 'error').mockImplementation(() => {});
     const calls: number[] = [];
     let poll = 0;
+    let resolveDone!: () => void;
+    const done = new Promise<void>((resolve) => {
+      resolveDone = resolve;
+    });
     const watcher = watchChanges({
       client: {
         streamGlobalEvents: () => Promise.reject(new Error('sse unavailable')),
@@ -144,12 +148,15 @@ describe('watchChanges', () => {
                   entity: 'session',
                   entity_id: 's1',
                   action: 'updated',
+                  patch: {},
+                  scope: {},
                   created_at: '2026-12-01T00:00:00Z',
                 },
               ],
             });
           }
           watcher.stop();
+          resolveDone();
           return Promise.resolve({
             latest_seq: 6,
             resync_required: false,
@@ -164,9 +171,13 @@ describe('watchChanges', () => {
       onReset: () => {},
       onState: () => {},
       sleep: () => Promise.resolve(),
+      visibility: {
+        hidden: () => false,
+        subscribe: () => () => {},
+      },
     });
 
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await done;
     expect(calls).toEqual([0, 5, 6]);
     expect(errSpy).toHaveBeenCalled();
     errSpy.mockRestore();

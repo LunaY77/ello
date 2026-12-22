@@ -19,32 +19,15 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-export const Light: Story = {
+export const Default: Story = {
   decorators: [
     (Story) => (
       <SettingsStoryBoundary
         connection={connectionOf({ health: HEALTHY_HEALTH })}
         sendKeyMode="enter"
-        theme="light"
       >
         <Story />
       </SettingsStoryBoundary>
-    ),
-  ],
-};
-
-export const Dark: Story = {
-  decorators: [
-    (Story) => (
-      <div className="dark rounded-xl bg-background p-6 text-foreground">
-        <SettingsStoryBoundary
-          connection={connectionOf({ health: HEALTHY_HEALTH })}
-          sendKeyMode="cmd-enter"
-          theme="dark"
-        >
-          <Story />
-        </SettingsStoryBoundary>
-      </div>
     ),
   ],
 };
@@ -56,7 +39,6 @@ export const WorstCaseNarrow: Story = {
         <SettingsStoryBoundary
           connection={connectionOf({ health: HEALTHY_HEALTH })}
           sendKeyMode="cmd-enter"
-          theme="light"
         >
           <Story />
         </SettingsStoryBoundary>

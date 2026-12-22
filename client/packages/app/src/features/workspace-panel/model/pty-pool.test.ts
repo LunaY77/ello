@@ -1,17 +1,79 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+vi.mock('@xterm/xterm', () => {
+  class MockXTerm {
+    options: Record<string, unknown> = {};
+    rows = 24;
+    cols = 80;
+    opened = false;
+    disposed = false;
+    addons: Array<{ activate: (term: unknown) => void; dispose: () => void }> =
+      [];
+
+    loadAddon = vi.fn(
+      (addon: { activate: (term: unknown) => void; dispose: () => void }) => {
+        this.addons.push(addon);
+        addon.activate(this);
+      },
+    );
+    registerLinkProvider = vi.fn(() => ({ dispose: vi.fn() }));
+    onSelectionChange = vi.fn(() => ({ dispose: vi.fn() }));
+    onData = vi.fn(() => ({ dispose: vi.fn() }));
+    attachCustomKeyEventHandler = vi.fn();
+    open = vi.fn(() => {
+      this.opened = true;
+    });
+    write = vi.fn();
+    clear = vi.fn();
+    refresh = vi.fn();
+    getSelection = vi.fn(() => '');
+    dispose = vi.fn(() => {
+      this.disposed = true;
+    });
+  }
+  return { Terminal: MockXTerm };
+});
+
+vi.mock('@xterm/addon-fit', () => ({
+  FitAddon: class MockFitAddon {
+    activate = vi.fn();
+    dispose = vi.fn();
+    fit = vi.fn();
+  },
+}));
+
+vi.mock('@xterm/addon-search', () => ({
+  SearchAddon: class MockSearchAddon {
+    activate = vi.fn();
+    dispose = vi.fn();
+    onDidChangeResults = vi.fn(() => ({ dispose: vi.fn() }));
+  },
+}));
+
+vi.mock('@xterm/addon-web-links', () => ({
+  WebLinksAddon: class MockWebLinksAddon {
+    activate = vi.fn();
+    dispose = vi.fn();
+  },
+}));
+
 import {
   acquirePtyEntry,
   attachPtyEntry,
   destroyAllPtyEntries,
   destroyPtyEntriesByPrefix,
+  destroyPtyEntry,
   detachPtyEntry,
   hasPtyPoolEntry,
   PTY_RESIZE_THROTTLE_MS,
   resizePtyEntryThrottled,
+  resolveAttachedBackendTerminalId,
   sendPtyPoolInput,
+  syncPtyEntryPrefs,
 } from './pty-pool';
 import { createPtyTransport } from './pty-transport';
+import { attachXtermWebgl, type XtermWebglAddonLike } from './pty-webgl';
+import type { GhosttyWebModuleLike } from './terminal-renderer-adapter';
 
 import { getPrefsState } from '@/store/prefs';
 
@@ -63,6 +125,8 @@ class FakeWebSocket {
 beforeEach(() => {
   destroyAllPtyEntries();
   FakeWebSocket.instances = [];
+  // 统一 stub 全局 WebSocket，避免 Node 24 原生 WebSocket 在纯 node 环境下向 127.0.0.1:8765 发起真实 TCP 连接。
+  vi.stubGlobal('WebSocket', FakeWebSocket);
   vi.useFakeTimers();
 });
 
@@ -135,7 +199,6 @@ describe('pty-pool (Bot Spaces v2 persistent terminal pool)', () => {
 
   it('buffers keystrokes sent before async connectPty resolves and during WebSocket CONNECTING', async () => {
     vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0' });
-    vi.stubGlobal('WebSocket', FakeWebSocket);
 
     let resolveConnect!: (value: { wsUrl: string; terminalId: string }) => void;
     const connectPty = vi.fn(
@@ -180,7 +243,6 @@ describe('pty-pool (Bot Spaces v2 persistent terminal pool)', () => {
 describe('pty-transport connecting queue & fallback', () => {
   it('queues resize and input while WebSocket is CONNECTING and flushes to mock zsh on error', () => {
     vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0' });
-    vi.stubGlobal('WebSocket', FakeWebSocket);
 
     const modes: string[] = [];
     const logs: string[] = [];
@@ -212,5 +274,625 @@ describe('pty-transport connecting queue & fallback', () => {
     expect(modes).toEqual(['connecting', 'mock']);
     expect(logs.join('\n')).toContain('42 passed');
     transport.dispose();
+  });
+});
+
+function createFakeWebglAddon(opts?: { throwOnActivate?: boolean }) {
+  let contextLossListener: (() => void) | null = null;
+  const subDispose = vi.fn<() => void>(() => {
+    contextLossListener = null;
+  });
+  const activate = vi.fn<XtermWebglAddonLike['activate']>(() => {
+    if (opts?.throwOnActivate) {
+      throw new Error('WebGL2 not supported null');
+    }
+  });
+  const dispose = vi.fn<() => void>();
+  const onContextLoss = vi.fn<XtermWebglAddonLike['onContextLoss']>(
+    (listener) => {
+      contextLossListener = listener;
+      return { dispose: subDispose };
+    },
+  );
+  const addon: XtermWebglAddonLike & {
+    activate: typeof activate;
+    dispose: typeof dispose;
+    onContextLoss: typeof onContextLoss;
+    triggerContextLoss: () => void;
+    subDispose: typeof subDispose;
+  } = {
+    activate,
+    dispose,
+    onContextLoss,
+    triggerContextLoss: () => {
+      contextLossListener?.();
+    },
+    subDispose,
+  };
+  return addon;
+}
+
+function createFakeDomNode() {
+  const node: {
+    className: string;
+    innerHTML: string;
+    parentNode: unknown;
+    parentElement: { clientWidth: number; clientHeight: number } | null;
+    clientWidth: number;
+    clientHeight: number;
+    children: unknown[];
+    appendChild: (child: {
+      parentNode: unknown;
+      parentElement: unknown;
+    }) => void;
+    removeChild: (child: {
+      parentNode: unknown;
+      parentElement: unknown;
+    }) => void;
+    remove: () => void;
+  } = {
+    className: '',
+    innerHTML: '',
+    parentNode: null,
+    parentElement: null,
+    clientWidth: 800,
+    clientHeight: 400,
+    children: [],
+    appendChild(child) {
+      child.parentNode = node;
+      child.parentElement = node;
+      node.children.push(child);
+    },
+    removeChild(child) {
+      if (child.parentNode === node) {
+        child.parentNode = null;
+        child.parentElement = null;
+      }
+      node.children = node.children.filter((item) => item !== child);
+    },
+    remove() {
+      node.parentNode = null;
+      node.parentElement = null;
+    },
+  };
+  return node;
+}
+
+describe('attachXtermWebgl & pty-pool WebGL lifecycle', () => {
+  it('loads WebglAddon cleanly and disposes addon + listener idempotently on cleanup', () => {
+    const addon = createFakeWebglAddon();
+    const loadAddon = vi.fn((a: { activate: (t: unknown) => void }) => {
+      a.activate({});
+    });
+    const onFallback = vi.fn();
+
+    const controller = attachXtermWebgl(
+      { loadAddon } as unknown as Parameters<typeof attachXtermWebgl>[0],
+      { createAddon: () => addon, onFallback },
+    );
+
+    expect(loadAddon).toHaveBeenCalledWith(addon);
+    expect(addon.onContextLoss).toHaveBeenCalledTimes(1);
+    expect(controller.active).toBe(true);
+    expect(onFallback).not.toHaveBeenCalled();
+
+    controller.dispose();
+    controller.dispose();
+
+    expect(controller.active).toBe(false);
+    expect(addon.subDispose).toHaveBeenCalledTimes(1);
+    expect(addon.dispose).toHaveBeenCalledTimes(1);
+    expect(onFallback).not.toHaveBeenCalled();
+  });
+
+  it('silently falls back without console.error when WebglAddon construction or loadAddon throws', () => {
+    const consoleErrorSpy = vi
+      .spyOn(console, 'error')
+      .mockImplementation(() => undefined);
+
+    // Case 1: constructor throws
+    const onFallbackCtor = vi.fn();
+    const ctrl1 = attachXtermWebgl(
+      { loadAddon: vi.fn() },
+      {
+        createAddon: () => {
+          throw new Error('WebGL disabled in headless Chromium');
+        },
+        onFallback: onFallbackCtor,
+      },
+    );
+    expect(ctrl1.active).toBe(false);
+    expect(onFallbackCtor).toHaveBeenCalledWith('init-error');
+
+    // Case 2: loadAddon / activate throws (e.g. WebGL2 unavailable)
+    const failingAddon = createFakeWebglAddon({ throwOnActivate: true });
+    const onFallbackLoad = vi.fn();
+    const ctrl2 = attachXtermWebgl(
+      {
+        loadAddon: (a: { activate: (t: unknown) => void }) => {
+          a.activate({});
+        },
+      } as unknown as Parameters<typeof attachXtermWebgl>[0],
+      {
+        createAddon: () => failingAddon,
+        onFallback: onFallbackLoad,
+      },
+    );
+    expect(ctrl2.active).toBe(false);
+    expect(failingAddon.dispose).toHaveBeenCalledTimes(1);
+    expect(onFallbackLoad).toHaveBeenCalledWith('init-error');
+    expect(consoleErrorSpy).not.toHaveBeenCalled();
+
+    consoleErrorSpy.mockRestore();
+  });
+
+  it('auto-disposes and falls back when WebGL fires onContextLoss', () => {
+    const addon = createFakeWebglAddon();
+    const onFallback = vi.fn();
+
+    const controller = attachXtermWebgl(
+      {
+        loadAddon: (a: { activate: (t: unknown) => void }) => {
+          a.activate({});
+        },
+      } as unknown as Parameters<typeof attachXtermWebgl>[0],
+      { createAddon: () => addon, onFallback },
+    );
+
+    expect(controller.active).toBe(true);
+    addon.triggerContextLoss();
+
+    expect(controller.active).toBe(false);
+    expect(addon.subDispose).toHaveBeenCalledTimes(1);
+    expect(addon.dispose).toHaveBeenCalledTimes(1);
+    expect(onFallback).toHaveBeenCalledTimes(1);
+    expect(onFallback).toHaveBeenCalledWith('context-loss');
+
+    // Subsequent unmount cleanup is an idempotent no-op
+    controller.dispose();
+    expect(addon.dispose).toHaveBeenCalledTimes(1);
+  });
+
+  it('releases WebGL context on detach, re-attaches on attach, respects context-loss fallback, and disposes on destroy', () => {
+    const fakeDocument = {
+      documentElement: {},
+      createElement: () => createFakeDomNode(),
+    };
+    class FakeMutationObserver {
+      observe = vi.fn();
+      disconnect = vi.fn();
+    }
+    vi.stubGlobal('document', fakeDocument);
+    vi.stubGlobal('MutationObserver', FakeMutationObserver);
+
+    const createdAddons: ReturnType<typeof createFakeWebglAddon>[] = [];
+    const createWebglAddon = vi.fn(() => {
+      const addon = createFakeWebglAddon();
+      createdAddons.push(addon);
+      return addon;
+    });
+
+    acquirePtyEntry('terminal:webgl:1', {
+      cwd: '~/code/ello',
+      branch: 'dev',
+      terminalPrefs: getPrefsState().terminal,
+      supportsXterm: true,
+      createWebglAddon,
+    });
+
+    const host = createFakeDomNode() as unknown as HTMLElement;
+    const listener = {};
+
+    // First attach mounts xterm and activates WebGL
+    const snap1 = attachPtyEntry('terminal:webgl:1', host, listener);
+    expect(snap1?.xtermMounted).toBe(true);
+    expect(snap1?.webglActive).toBe(true);
+    expect(createWebglAddon).toHaveBeenCalledTimes(1);
+
+    // Detach releases WebGL context slot without destroying PTY entry
+    detachPtyEntry('terminal:webgl:1', host, listener);
+    expect(createdAddons[0]?.dispose).toHaveBeenCalledTimes(1);
+    expect(hasPtyPoolEntry('terminal:webgl:1')).toBe(true);
+
+    // Re-attach allocates a fresh WebGL context for the now-visible terminal
+    const snap2 = attachPtyEntry('terminal:webgl:1', host, listener);
+    expect(snap2?.webglActive).toBe(true);
+    expect(createWebglAddon).toHaveBeenCalledTimes(2);
+
+    // GPU context loss disposes WebGL and permanently falls back to default renderer for this entry
+    createdAddons[1]?.triggerContextLoss();
+    expect(createdAddons[1]?.dispose).toHaveBeenCalledTimes(1);
+
+    detachPtyEntry('terminal:webgl:1', host, listener);
+    const snapAfterLoss = attachPtyEntry('terminal:webgl:1', host, listener);
+    expect(snapAfterLoss?.webglActive).toBe(false);
+    expect(createWebglAddon).toHaveBeenCalledTimes(2);
+
+    // Second terminal verifies destroyPtyEntry disposes active WebGL context
+    const createdDestroyAddons: ReturnType<typeof createFakeWebglAddon>[] = [];
+    acquirePtyEntry('terminal:webgl:2', {
+      cwd: '~/code/ello',
+      branch: 'dev',
+      terminalPrefs: getPrefsState().terminal,
+      supportsXterm: true,
+      createWebglAddon: () => {
+        const addon = createFakeWebglAddon();
+        createdDestroyAddons.push(addon);
+        return addon;
+      },
+    });
+    const host2 = createFakeDomNode() as unknown as HTMLElement;
+    const snapDestroy = attachPtyEntry('terminal:webgl:2', host2, {});
+    expect(snapDestroy?.webglActive).toBe(true);
+
+    destroyPtyEntry('terminal:webgl:2');
+    expect(createdDestroyAddons[0]?.dispose).toHaveBeenCalledTimes(1);
+  });
+
+  it('releases captured WebGL2 canvas slot via WEBGL_lose_context in strict order after sub.dispose() + addon.dispose() and zeroes dimensions idempotently', () => {
+    const callOrder: string[] = [];
+    let lost = false;
+
+    const createFakeCanvas = (opts?: {
+      linkLayer?: boolean;
+      hidden?: boolean;
+      onLoseContext?: () => void;
+    }) => {
+      const loseContext = vi.fn(() => {
+        opts?.onLoseContext?.();
+      });
+      const getExtension = vi.fn((name: string) =>
+        name === 'WEBGL_lose_context' ? { loseContext } : null,
+      );
+      const getContext = vi.fn((type: string) =>
+        type === 'webgl2'
+          ? {
+              isContextLost: () => lost,
+              getExtension,
+            }
+          : null,
+      );
+      return {
+        width: 800,
+        height: 400,
+        classList: {
+          contains: (cls: string) =>
+            Boolean(opts?.linkLayer && cls === 'xterm-link-layer'),
+        },
+        style: {
+          display: opts?.hidden ? 'none' : '',
+        },
+        getContext,
+        loseContext,
+      };
+    };
+
+    const preExistingCanvas = createFakeCanvas();
+    const linkLayerCanvas = createFakeCanvas({ linkLayer: true });
+    const hiddenCanvas = createFakeCanvas({ hidden: true });
+    const canvases: ReturnType<typeof createFakeCanvas>[] = [preExistingCanvas];
+
+    let contextLossListener: (() => void) | null = null;
+    const subDispose = vi.fn(() => {
+      callOrder.push('sub.dispose');
+      contextLossListener = null;
+    });
+    const addonDispose = vi.fn(() => {
+      callOrder.push('addon.dispose');
+    });
+
+    const webglCanvas = createFakeCanvas({
+      onLoseContext: () => {
+        callOrder.push('loseContext');
+        lost = true;
+        // Simulate synchronous webglcontextlost dispatch; sub.dispose() must have already detached it.
+        contextLossListener?.();
+      },
+    });
+
+    const addon: XtermWebglAddonLike = {
+      activate: vi.fn(() => {
+        canvases.push(linkLayerCanvas, hiddenCanvas, webglCanvas);
+      }),
+      dispose: addonDispose,
+      onContextLoss: vi.fn<XtermWebglAddonLike['onContextLoss']>((listener) => {
+        contextLossListener = listener;
+        return { dispose: subDispose };
+      }),
+    };
+
+    const onFallback = vi.fn();
+    const fakeTermElement = {
+      querySelectorAll: (selector: string) =>
+        selector === 'canvas' ? [...canvases] : [],
+    } as unknown as HTMLElement;
+
+    const controller = attachXtermWebgl(
+      {
+        element: fakeTermElement,
+        loadAddon: (a) => {
+          a.activate({} as never);
+        },
+      },
+      { createAddon: () => addon, onFallback },
+    );
+
+    expect(controller.active).toBe(true);
+
+    // First dispose releases in strict order and zeroes canvas dimensions
+    controller.dispose();
+    // Second dispose is an idempotent no-op
+    controller.dispose();
+
+    expect(controller.active).toBe(false);
+    expect(callOrder).toEqual(['sub.dispose', 'addon.dispose', 'loseContext']);
+    expect(webglCanvas.loseContext).toHaveBeenCalledTimes(1);
+    expect(webglCanvas.width).toBe(0);
+    expect(webglCanvas.height).toBe(0);
+    expect(onFallback).not.toHaveBeenCalled();
+
+    // Pre-existing, 2D link-layer, and hidden canvases must remain untouched
+    for (const untouched of [
+      preExistingCanvas,
+      linkLayerCanvas,
+      hiddenCanvas,
+    ]) {
+      expect(untouched.loseContext).not.toHaveBeenCalled();
+      expect(untouched.width).toBe(800);
+      expect(untouched.height).toBe(400);
+    }
+  });
+
+  it('preserves active WebGL renderer when stale hostA calls detachPtyEntry after hostB has taken over', () => {
+    const fakeDocument = {
+      documentElement: {},
+      createElement: () => createFakeDomNode(),
+    };
+    class FakeMutationObserver {
+      observe = vi.fn();
+      disconnect = vi.fn();
+    }
+    vi.stubGlobal('document', fakeDocument);
+    vi.stubGlobal('MutationObserver', FakeMutationObserver);
+
+    const createdAddons: ReturnType<typeof createFakeWebglAddon>[] = [];
+    const createWebglAddon = vi.fn(() => {
+      const addon = createFakeWebglAddon();
+      createdAddons.push(addon);
+      return addon;
+    });
+
+    const poolKey = 'terminal:webgl:ownership';
+    const acquireOpts = {
+      cwd: '~/code/ello',
+      branch: 'dev',
+      terminalPrefs: getPrefsState().terminal,
+      supportsXterm: true,
+      createWebglAddon,
+    };
+
+    acquirePtyEntry(poolKey, acquireOpts);
+
+    const hostA = createFakeDomNode() as unknown as HTMLElement;
+    const hostB = createFakeDomNode() as unknown as HTMLElement;
+    const listenerOld = { onLogsChange: vi.fn() };
+    const listenerNew = { onLogsChange: vi.fn() };
+
+    // 1. hostA mounts and activates WebGL
+    const snapA = attachPtyEntry(poolKey, hostA, listenerOld);
+    expect(snapA?.webglActive).toBe(true);
+    expect(createWebglAddon).toHaveBeenCalledTimes(1);
+
+    // 2. hostB takes over the same poolKey before hostA's effect cleanup runs
+    const snapB = attachPtyEntry(poolKey, hostB, listenerNew);
+    expect(snapB?.webglActive).toBe(true);
+    expect(createWebglAddon).toHaveBeenCalledTimes(1);
+
+    // 3. Stale hostA cleanup detaches -> MUST NOT kill hostB's active WebGL or DOM mount
+    detachPtyEntry(poolKey, hostA, listenerOld);
+    detachPtyEntry(poolKey, null, listenerOld);
+    expect(createdAddons[0]?.dispose).not.toHaveBeenCalled();
+    expect(acquirePtyEntry(poolKey, acquireOpts).webglActive).toBe(true);
+    expect(
+      (hostB as unknown as ReturnType<typeof createFakeDomNode>).children,
+    ).toHaveLength(1);
+
+    // 4. Legitimate hostB detach releases WebGL and removes container cleanly
+    detachPtyEntry(poolKey, hostB, listenerNew);
+    expect(createdAddons[0]?.dispose).toHaveBeenCalledTimes(1);
+    expect(acquirePtyEntry(poolKey, acquireOpts).webglActive).toBe(false);
+    expect(
+      (hostB as unknown as ReturnType<typeof createFakeDomNode>).children,
+    ).toHaveLength(0);
+  });
+
+  it('supports ghostty-web feature flag hot-switching, silent WASM failure fallback, and async unmount WASM disposal', async () => {
+    const fakeDocument = {
+      documentElement: {},
+      createElement: () => createFakeDomNode(),
+    };
+    class FakeMutationObserver {
+      observe = vi.fn();
+      disconnect = vi.fn();
+    }
+    vi.stubGlobal('document', fakeDocument);
+    vi.stubGlobal('MutationObserver', FakeMutationObserver);
+
+    const ghosttyDisposes: ReturnType<typeof vi.fn>[] = [];
+    const createMockGhosttyMod = (
+      shouldFail = false,
+    ): GhosttyWebModuleLike => ({
+      init: vi.fn(async () => {
+        if (shouldFail) throw new Error('WASM blocked by CSP');
+        await Promise.resolve();
+      }),
+      FitAddon: class {
+        activate = vi.fn();
+        fit = vi.fn();
+        dispose = vi.fn();
+      },
+      Terminal: class {
+        cols = 90;
+        rows = 28;
+        options = {};
+        open = vi.fn();
+        write = vi.fn();
+        clear = vi.fn();
+        focus = vi.fn();
+        loadAddon = vi.fn();
+        getSelection = vi.fn(() => '');
+        onData = vi.fn(() => ({ dispose: vi.fn() }));
+        onSelectionChange = vi.fn(() => ({ dispose: vi.fn() }));
+        attachCustomKeyEventHandler = vi.fn();
+        dispose = (() => {
+          const spy = vi.fn();
+          ghosttyDisposes.push(spy);
+          return spy;
+        })();
+      },
+    });
+
+    const onDisconnectPty = vi.fn();
+    const onRendererChange = vi.fn();
+    const basePrefs = getPrefsState().terminal;
+
+    // 1. Default xterm mount -> hot-switch to ghostty without killing backend PTY
+    acquirePtyEntry('terminal:ghostty:switch', {
+      cwd: '~/code/ello',
+      branch: 'dev',
+      onDisconnectPty,
+      terminalPrefs: { ...basePrefs, terminalRenderer: 'xterm' },
+      supportsXterm: true,
+      loadGhosttyModule: () => Promise.resolve(createMockGhosttyMod(false)),
+    });
+    const host = createFakeDomNode() as unknown as HTMLElement;
+    const snapXterm = attachPtyEntry('terminal:ghostty:switch', host, {
+      onRendererChange,
+    });
+    expect(snapXterm?.activeBackend).toBe('xterm');
+
+    syncPtyEntryPrefs(
+      'terminal:ghostty:switch',
+      { ...basePrefs, terminalRenderer: 'ghostty' },
+      false,
+    );
+    for (let i = 0; i < 6; i += 1) {
+      await Promise.resolve();
+    }
+
+    expect(onRendererChange).toHaveBeenLastCalledWith('ghostty', true);
+    expect(onDisconnectPty).not.toHaveBeenCalled();
+
+    // Destroying entry releases ghostty WASM instance
+    destroyPtyEntry('terminal:ghostty:switch');
+    expect(ghosttyDisposes[0]).toHaveBeenCalledTimes(1);
+
+    // 2. WASM init failure silently falls back to xterm with 0 console.error
+    const consoleErrorSpy = vi
+      .spyOn(console, 'error')
+      .mockImplementation(() => undefined);
+    const onFallbackRenderer = vi.fn();
+    acquirePtyEntry('terminal:ghostty:fallback', {
+      cwd: '~/code/ello',
+      branch: 'dev',
+      terminalPrefs: { ...basePrefs, terminalRenderer: 'ghostty' },
+      supportsXterm: true,
+      loadGhosttyModule: () => Promise.resolve(createMockGhosttyMod(true)),
+    });
+    attachPtyEntry(
+      'terminal:ghostty:fallback',
+      createFakeDomNode() as unknown as HTMLElement,
+      {
+        onRendererChange: onFallbackRenderer,
+      },
+    );
+    for (let i = 0; i < 6; i += 1) {
+      await Promise.resolve();
+    }
+
+    expect(onFallbackRenderer).toHaveBeenLastCalledWith('xterm', true);
+    expect(consoleErrorSpy).not.toHaveBeenCalled();
+    consoleErrorSpy.mockRestore();
+  });
+
+  it('resolves attached backend terminal IDs accurately and supports preserveBackend view-only close', async () => {
+    expect(
+      resolveAttachedBackendTerminalId('term_01J9STAGE99', 'bot_dev'),
+    ).toBe('term_01J9STAGE99');
+    expect(
+      resolveAttachedBackendTerminalId('term:term_stage_1', 'bot_dev'),
+    ).toBe('term_stage_1');
+    expect(
+      resolveAttachedBackendTerminalId('term_bot_dev_m9abc12', 'bot_dev'),
+    ).toBeNull();
+    expect(
+      resolveAttachedBackendTerminalId('term_default_m9abc12', 'bot_dev'),
+    ).toBeNull();
+    expect(
+      resolveAttachedBackendTerminalId('term:local_bot_dev_1', 'bot_dev'),
+    ).toBeNull();
+
+    const onDisconnectPty = vi.fn();
+    acquirePtyEntry('terminal:attached:pane-1', {
+      cwd: '~/code/ello',
+      branch: 'dev',
+      connectPty: () =>
+        Promise.resolve({
+          wsUrl: 'ws://127.0.0.1:8765/v1/terminals/term_01J9STAGE99/ws',
+          terminalId: 'term_01J9STAGE99',
+        }),
+      onDisconnectPty,
+      terminalPrefs: getPrefsState().terminal,
+      supportsXterm: false,
+    });
+    await vi.runOnlyPendingTimersAsync();
+
+    // Closing view only preserves the backend Agent PTY process
+    expect(
+      destroyPtyEntriesByPrefix('terminal:attached', undefined, {
+        preserveBackend: true,
+      }),
+    ).toBe(1);
+    expect(hasPtyPoolEntry('terminal:attached:pane-1')).toBe(false);
+    expect(onDisconnectPty).not.toHaveBeenCalled();
+  });
+
+  it('does not kill backend PTY when preserveBackend destroy races with an in-flight connectPty promise', async () => {
+    const onDisconnectPty = vi.fn();
+    const deferred: {
+      resolve?: (value: { wsUrl: string; terminalId: string }) => void;
+    } = {};
+    const pendingConnect = new Promise<{ wsUrl: string; terminalId: string }>(
+      (resolve) => {
+        deferred.resolve = resolve;
+      },
+    );
+
+    acquirePtyEntry('terminal:inflight:pane-1', {
+      cwd: '~/code/ello',
+      branch: 'dev',
+      connectPty: () => pendingConnect,
+      onDisconnectPty,
+      terminalPrefs: getPrefsState().terminal,
+      supportsXterm: false,
+    });
+
+    // User clicks "Close view only" before stream-ticket / connectPty resolves
+    expect(
+      destroyPtyEntry('terminal:inflight:pane-1', onDisconnectPty, {
+        preserveBackend: true,
+      }),
+    ).toBe(true);
+    expect(hasPtyPoolEntry('terminal:inflight:pane-1')).toBe(false);
+
+    // In-flight connect resolves afterwards -> MUST NOT call onDisconnectPty
+    deferred.resolve?.({
+      wsUrl: 'ws://127.0.0.1:8765/v1/terminals/term_01JINFLIGHT/ws',
+      terminalId: 'term_01JINFLIGHT',
+    });
+    for (let i = 0; i < 4; i += 1) {
+      await Promise.resolve();
+    }
+    expect(onDisconnectPty).not.toHaveBeenCalled();
   });
 });

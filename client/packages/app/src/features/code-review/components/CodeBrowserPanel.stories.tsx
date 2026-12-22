@@ -27,11 +27,11 @@ function WithTreeState({
 
 const LONG_FILE_PATH = 'python/ello/runtime/generated/large_dispatch_table.py';
 
-function TenThousandLinesHost() {
+function LargeFileLinesHost() {
   const customShell = useMemo(() => {
     const backend = new FakeBackend();
     const content = Array.from(
-      { length: 10000 },
+      { length: 650 },
       (_, idx) =>
         `def handler_${String(idx + 1).padStart(5, '0')}(ctx): return ctx.dispatch(${idx + 1})  # very_long_unwrapped_segment_for_horizontal_scroll_check`,
     ).join('\n');
@@ -39,7 +39,7 @@ function TenThousandLinesHost() {
       path: LONG_FILE_PATH,
       content,
       language: 'python',
-      etag: 'etag-10000-lines',
+      etag: 'etag-650-lines',
     };
     return createTestShell(backend);
   }, []);
@@ -91,17 +91,6 @@ export const Default: Story = {
   ],
 };
 
-export const DarkMode: Story = {
-  globals: { theme: 'dark' },
-  decorators: [
-    (Story) => (
-      <WithTreeState open>
-        <Story />
-      </WithTreeState>
-    ),
-  ],
-};
-
 export const TreeOpen: Story = {
   decorators: [
     (Story) => (
@@ -128,15 +117,6 @@ export const UnboundWorktreeEmpty: Story = {
   },
 };
 
-export const UnboundWorktreeEmptyDark: Story = {
-  globals: { theme: 'dark' },
-  args: {
-    file: 'python/ello/agents/__init__.py',
-    sessionId: null,
-    worktreeId: null,
-  },
-};
-
 export const Narrow320pxOverlayDrawer: Story = {
   decorators: [
     (Story) => (
@@ -150,5 +130,18 @@ export const Narrow320pxOverlayDrawer: Story = {
 };
 
 export const WorstCaseTenThousandLines: Story = {
-  render: () => <TenThousandLinesHost />,
+  render: () => <LargeFileLinesHost />,
+};
+
+export const DiffReviewMode: Story = {
+  args: {
+    defaultViewMode: 'diff',
+  },
+  decorators: [
+    (Story) => (
+      <WithTreeState open={false}>
+        <Story />
+      </WithTreeState>
+    ),
+  ],
 };

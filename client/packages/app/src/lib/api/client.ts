@@ -30,6 +30,7 @@ import {
   DEFAULT_TIMEOUT_MS,
   isAllowedBaseUrl,
   isLoopbackUrl,
+  isPrivateOrTailscaleUrl,
   normalizeBaseUrl,
   type ApiTarget,
   type Fetch,
@@ -45,6 +46,7 @@ export {
   DEFAULT_TIMEOUT_MS,
   isAllowedBaseUrl,
   isLoopbackUrl,
+  isPrivateOrTailscaleUrl,
   normalizeBaseUrl,
   normalizeRecordsPage,
   type ApiTarget,
@@ -83,6 +85,12 @@ export class ApiClient {
   readonly getObservabilityStatus: SystemApi['getObservabilityStatus'];
   readonly scoreRun: SystemApi['scoreRun'];
   readonly listHosts: SystemApi['listHosts'];
+  readonly listDevices: SystemApi['listDevices'];
+  readonly renameDevice: SystemApi['renameDevice'];
+  readonly revokeDevice: SystemApi['revokeDevice'];
+  readonly createPairingCode: SystemApi['createPairingCode'];
+  readonly revokePairingCode: SystemApi['revokePairingCode'];
+  readonly exchangePairingCode: SystemApi['exchangePairingCode'];
   readonly listChanges: SystemApi['listChanges'];
 
   // ---- B. Bots、人格与记忆 ----
@@ -141,6 +149,9 @@ export class ApiClient {
   readonly stageWorktreeFiles: WorkspaceApi['stageWorktreeFiles'];
   readonly unstageWorktreeFiles: WorkspaceApi['unstageWorktreeFiles'];
   readonly discardWorktreeFiles: WorkspaceApi['discardWorktreeFiles'];
+  readonly stageWorktreeHunk: WorkspaceApi['stageWorktreeHunk'];
+  readonly unstageWorktreeHunk: WorkspaceApi['unstageWorktreeHunk'];
+  readonly discardWorktreeHunk: WorkspaceApi['discardWorktreeHunk'];
   readonly commitWorktree: WorkspaceApi['commitWorktree'];
   readonly mergeWorktree: WorkspaceApi['mergeWorktree'];
   readonly pushWorktree: WorkspaceApi['pushWorktree'];
@@ -208,6 +219,9 @@ export class ApiClient {
   readonly reconnectConnector: ConnectorsApi['reconnectConnector'];
   readonly probeConnector: ConnectorsApi['probeConnector'];
   readonly getGitHubConnectorStatus: ConnectorsApi['getGitHubConnectorStatus'];
+  readonly getGitHubConnectorPolicy: ConnectorsApi['getGitHubConnectorPolicy'];
+  readonly putGitHubConnectorPolicy: ConnectorsApi['putGitHubConnectorPolicy'];
+  readonly listConnectorAuditLogs: ConnectorsApi['listConnectorAuditLogs'];
   readonly listConnectorWhitelist: ConnectorsApi['listConnectorWhitelist'];
   readonly addConnectorWhitelist: ConnectorsApi['addConnectorWhitelist'];
   readonly removeConnectorWhitelist: ConnectorsApi['removeConnectorWhitelist'];
@@ -270,6 +284,12 @@ export class ApiClient {
     this.getObservabilityStatus = system.getObservabilityStatus;
     this.scoreRun = system.scoreRun;
     this.listHosts = system.listHosts;
+    this.listDevices = system.listDevices;
+    this.renameDevice = system.renameDevice;
+    this.revokeDevice = system.revokeDevice;
+    this.createPairingCode = system.createPairingCode;
+    this.revokePairingCode = system.revokePairingCode;
+    this.exchangePairingCode = system.exchangePairingCode;
     this.listChanges = system.listChanges;
 
     this.listBots = bots.listBots;
@@ -325,6 +345,9 @@ export class ApiClient {
     this.stageWorktreeFiles = workspace.stageWorktreeFiles;
     this.unstageWorktreeFiles = workspace.unstageWorktreeFiles;
     this.discardWorktreeFiles = workspace.discardWorktreeFiles;
+    this.stageWorktreeHunk = workspace.stageWorktreeHunk;
+    this.unstageWorktreeHunk = workspace.unstageWorktreeHunk;
+    this.discardWorktreeHunk = workspace.discardWorktreeHunk;
     this.commitWorktree = workspace.commitWorktree;
     this.mergeWorktree = workspace.mergeWorktree;
     this.pushWorktree = workspace.pushWorktree;
@@ -391,6 +414,9 @@ export class ApiClient {
     this.reconnectConnector = connectors.reconnectConnector;
     this.probeConnector = connectors.probeConnector;
     this.getGitHubConnectorStatus = connectors.getGitHubConnectorStatus;
+    this.getGitHubConnectorPolicy = connectors.getGitHubConnectorPolicy;
+    this.putGitHubConnectorPolicy = connectors.putGitHubConnectorPolicy;
+    this.listConnectorAuditLogs = connectors.listConnectorAuditLogs;
     this.listConnectorWhitelist = connectors.listConnectorWhitelist;
     this.addConnectorWhitelist = connectors.addConnectorWhitelist;
     this.removeConnectorWhitelist = connectors.removeConnectorWhitelist;
@@ -471,5 +497,19 @@ export class ApiClient {
       `/v1/sessions/${encodeURIComponent(sessionId)}/visuals/${encodeURIComponent(filename)}`,
       { signal },
     );
+  }
+
+  /** 发起带统一鉴权、超时与错误映射的 JSON 请求（用于并行交付中尚未进入 `schema.d.ts` 的冻结契约接口）。 */
+  requestJson<T>(
+    method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
+    path: string,
+    options?: {
+      body?: unknown;
+      headers?: Record<string, string>;
+      signal?: AbortSignal;
+      notifyUnauthorized?: boolean;
+    },
+  ): Promise<T> {
+    return this.#transport.requestJson<T>(method, path, options);
   }
 }

@@ -5,7 +5,6 @@ import {
   Columns2,
   FileCode2,
   FileDiff,
-  GitPullRequest,
   Globe,
   MessageSquare,
   MessageSquarePlus,
@@ -46,7 +45,6 @@ import {
   useBots,
   useSessions,
   useWorkflows,
-  useWorktreePrs,
   useWorktreeTree,
 } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
@@ -77,7 +75,7 @@ export interface NewTabLauncherProps {
   contextSessionId?: string | null;
   worktreeId?: string | null;
   worktreePath?: string | null;
-  /** Optional legacy callback retained for Storybook compatibility. */
+  /** Optional compatibility callback retained for Storybook fixtures. */
   browserUrl?: string;
   onOpenBrowserUrl?: (url: string) => void;
 }
@@ -102,7 +100,7 @@ function collectFiles(nodes: readonly TreeNode[], max = 40): string[] {
       if (out.length >= max) return;
       if (node.kind === 'file') {
         out.push(node.path);
-      } else if (node.children?.length) {
+      } else if (node.children.length) {
         walk(node.children);
       }
     }
@@ -153,7 +151,7 @@ function LauncherSectionHeader({
 /**
  * Antigravity-style full-page New Tab Launcher (activated by top-bar `+`):
  * - Auto-focused pill Omnibox (`520px` centered column) filtering quick actions, recent chats,
- *   workspace files, PRs, bot resources, and workflows, plus dynamic `Open URL` on URL input;
+ *   workspace files, bot resources, and workflows, plus dynamic `Open URL` on URL input;
  * - Selecting any entry performs in-place promotion (`promoteLauncherTab`), replacing the transient
  *   `launcher` slot without leaving stale blank tabs; `⌘Click` or trailing `Columns2` opens in right split;
  * - Zero color literals, zero `"沙箱预览"`, `0ms` keyboard `↑/↓` selection.
@@ -182,7 +180,6 @@ export function NewTabLauncher({
   );
   const { workflows } = useWorkflows();
   const treeQuery = useWorktreeTree(effectiveWorktreeId);
-  const prsQuery = useWorktreePrs(effectiveWorktreeId);
 
   const launcherQuery = useLauncherQuery();
   const wbActions = useWorkbenchActions();
@@ -461,12 +458,12 @@ export function NewTabLauncher({
         canSplit: true,
         onSelect: (split) => {
           const seq = Date.now().toString(36);
-          const tid = `term_${botId ?? 'default'}_${seq}`;
+          const localId = `local_${botId ?? 'default'}_${seq}`;
           promoteOrOpen(
             {
-              id: `term:${tid}`,
+              id: `term:${localId}`,
               kind: 'terminal',
-              terminalId: tid,
+              terminalId: undefined,
               title: pick({ zh: '终端', en: 'Terminal' }),
               sessionId: contextSessionId ?? undefined,
               worktreeId: effectiveWorktreeId ?? undefined,
@@ -589,31 +586,6 @@ export function NewTabLauncher({
     });
   }, [filePaths, matches, openWorkspaceFile, query]);
 
-  const prRows: LauncherRow[] = useMemo(
-    () =>
-      (prsQuery.data?.items ?? [])
-        .map((pr) => {
-          const label = `#${pr.number} ${pr.title}`;
-          const sub = `${pr.head_branch} → ${pr.base_branch}`;
-          return {
-            id: `pr:${pr.number}`,
-            icon: <GitPullRequest aria-hidden className="size-3.5" />,
-            label,
-            sub,
-            monoLabel: true,
-            onSelect: () => {
-              wbActions.openPanelTab({
-                id: `pr:${pr.number}`,
-                kind: 'pr',
-                pr: String(pr.number),
-              });
-            },
-          } satisfies LauncherRow;
-        })
-        .filter((row) => matches(`${row.label} ${row.sub}`)),
-    [matches, prsQuery.data?.items, wbActions],
-  );
-
   const botMemoryCount = botDetailQuery.data?.memory_stats.topic_count ?? 0;
   const botResourceRows: LauncherRow[] = useMemo(() => {
     if (!bot) return [];
@@ -679,14 +651,12 @@ export function NewTabLauncher({
       ...quickActionRows,
       ...recentChatRows,
       ...fileRows,
-      ...prRows,
       ...botResourceRows,
       ...workflowRows,
     ],
     [
       botResourceRows,
       fileRows,
-      prRows,
       quickActionRows,
       recentChatRows,
       urlRow,
@@ -940,17 +910,6 @@ export function NewTabLauncher({
               count={fileRows.length}
             />
             {fileRows.map((row) => renderRow(row))}
-          </section>
-        ) : null}
-
-        {/* Section C: Pull Requests */}
-        {prRows.length > 0 ? (
-          <section className="flex min-w-0 flex-col gap-0.5">
-            <LauncherSectionHeader
-              title={t('panel.pullRequests')}
-              count={prRows.length}
-            />
-            {prRows.map((row) => renderRow(row))}
           </section>
         ) : null}
 

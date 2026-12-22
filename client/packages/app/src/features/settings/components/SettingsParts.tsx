@@ -178,7 +178,7 @@ export function SettingsRow({
   );
 }
 
-/** 设置里一页的外框：标题、一句说明、内容（供 Batch 10 尚未迁移的分区复用）。 */
+/** 设置里一页的外框：标题、一句说明、内容（供设置分区复用）。 */
 export function Page({
   title,
   intro,
