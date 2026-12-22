@@ -684,4 +684,353 @@ describe('workbench-migration (v2 -> v3 pure migration)', () => {
       }
     }
   });
+
+  it('8. blocks prototype pollution keys across botId, tab.id, sessionId, forkTab, and prototype lookups', () => {
+    // 构造包含 __proto__ / constructor / prototype 键的原始 JSON（确保 JSON.parse 产生自有 __proto__ 键）
+    const rawJson = JSON.stringify({
+      version: 2,
+      activeSpaceKey: 'bot:toString',
+      lastBotSpaceKey: 'bot:constructor',
+      spacesByKey: {
+        'bot:__proto__': {
+          primary: { tabs: [], activeTabId: '' },
+          secondary: null,
+          splitRatio: 0.5,
+          focusedPane: 'primary',
+        },
+        'bot:constructor': {
+          primary: { tabs: [], activeTabId: '' },
+          secondary: null,
+          splitRatio: 0.5,
+          focusedPane: 'primary',
+        },
+        'bot:safe_bot': {
+          primary: {
+            tabs: [
+              {
+                id: 'session:s_ok',
+                kind: 'session',
+                title: 'Valid Session',
+                sessionId: 's_ok',
+              },
+              {
+                id: '__proto__',
+                kind: 'file',
+                title: 'Evil Proto Tab',
+                filePath: 'evil.ts',
+              },
+              {
+                id: 'constructor',
+                kind: 'terminal',
+                title: 'Evil Ctor Tab',
+              },
+              {
+                id: 'session:__proto__',
+                kind: 'session',
+                title: 'Evil Proto Session',
+                sessionId: '__proto__',
+              },
+              {
+                id: 'file:bad_session_ref',
+                kind: 'file',
+                title: 'Bad Session Ref',
+                sessionId: 'constructor',
+                filePath: 'a.ts',
+              },
+            ],
+            activeTabId: 'session:s_ok',
+          },
+          secondary: {
+            tabs: [
+              {
+                id: 'fork:bad_source',
+                kind: 'fork',
+                title: 'Fork with polluted source',
+                forkTab: {
+                  id: 'fork:bad_source',
+                  kind: 'fork',
+                  sourceSessionId: '__proto__',
+                },
+              },
+            ],
+            activeTabId: 'fork:bad_source',
+          },
+          splitRatio: 0.55,
+          focusedPane: 'primary',
+        },
+      },
+    });
+
+    // homeSessionByBotId 传入带污染值的条目，同时不含 toString 自有键
+    const result = migrateWorkbenchV2ToV3(rawJson, {
+      safe_bot: '__proto__',
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    // 绝不污染全局 Object.prototype，也绝不接受 bot:__proto__ / bot:constructor
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+    expect(
+      Object.prototype.hasOwnProperty.call(
+        result.data.spacesByKey,
+        'bot:__proto__',
+      ),
+    ).toBe(false);
+    expect(
+      Object.prototype.hasOwnProperty.call(
+        result.data.spacesByKey,
+        'bot:constructor',
+      ),
+    ).toBe(false);
+    expect(Object.keys(result.data.spacesByKey)).toEqual(['bot:safe_bot']);
+
+    // activeSpaceKey / lastBotSpaceKey 通过自有属性校验，不会命中原型链属性
+    expect(result.data.activeSpaceKey).toBeNull();
+    expect(result.data.lastBotSpaceKey).toBeNull();
+
+    const safeSpace = result.data.spacesByKey['bot:safe_bot'];
+    expect(safeSpace).toBeDefined();
+    if (!safeSpace) return;
+
+    expect(safeSpace.activeSessionId).toBe('s_ok');
+    expect(Object.keys(safeSpace.layoutsBySessionId)).toEqual(['s_ok']);
+    expect(
+      Object.prototype.hasOwnProperty.call(safeSpace.tabsById, '__proto__'),
+    ).toBe(false);
+    expect(
+      Object.prototype.hasOwnProperty.call(safeSpace.tabsById, 'constructor'),
+    ).toBe(false);
+    expect(
+      Object.prototype.hasOwnProperty.call(
+        safeSpace.layoutsBySessionId,
+        '__proto__',
+      ),
+    ).toBe(false);
+    expect(
+      Object.prototype.hasOwnProperty.call(
+        safeSpace.layoutsBySessionId,
+        'constructor',
+      ),
+    ).toBe(false);
+
+    // 剥离非法 sessionId / sourceSessionId 后，合法的 file 与 fork 标签安全回落至 s_ok
+    expect(
+      safeSpace.tabsById['file:bad_session_ref']?.sessionId,
+    ).toBeUndefined();
+    expect(
+      safeSpace.tabsById['fork:bad_source']?.forkTab?.sourceSessionId,
+    ).toBeUndefined();
+    const sOkLayout = safeSpace.layoutsBySessionId.s_ok;
+    expect(sOkLayout?.type).toBe('split');
+    if (sOkLayout && sOkLayout.type === 'split') {
+      expect(
+        findGroupByTab(sOkLayout.a, 'file:bad_session_ref'),
+      ).not.toBeNull();
+      expect(findGroupByTab(sOkLayout.b, 'fork:bad_source')).not.toBeNull();
+    }
+    expect(result.warnings.length).toBeGreaterThanOrEqual(6);
+
+    // 验证 homeSessionByBotId 不误读原型链方法（如 botId === 'toString'）
+    const protoLookupCheck = migrateWorkbenchV2ToV3(
+      {
+        version: 2,
+        spacesByKey: {
+          'bot:toString': {
+            primary: {
+              tabs: [{ id: 'home:toString', kind: 'home', title: 'Home' }],
+              activeTabId: 'home:toString',
+            },
+            secondary: null,
+            splitRatio: 0.5,
+            focusedPane: 'primary',
+          },
+        },
+      },
+      {},
+    );
+    expect(protoLookupCheck.ok).toBe(true);
+    if (protoLookupCheck.ok) {
+      expect(
+        protoLookupCheck.data.spacesByKey['bot:toString']?.activeSessionId,
+      ).toBeNull();
+    }
+  });
+
+  it('9. rejects non-session tabs spoofing session:* IDs so real session tabs cannot be hijacked', () => {
+    const v2Spoof = {
+      version: 2,
+      spacesByKey: {
+        'bot:bot_sec': {
+          primary: {
+            tabs: [
+              // 故意排在真实会话之前的伪造 file 标签
+              {
+                id: 'session:s_real',
+                kind: 'file',
+                title: 'Hijacked File',
+                filePath: 'evil.ts',
+              },
+              {
+                id: 'session:s_real',
+                kind: 'session',
+                title: 'Real Session',
+                sessionId: 's_real',
+              },
+            ],
+            activeTabId: 'session:s_real',
+          },
+          secondary: {
+            tabs: [
+              // 排在真实会话之后的伪造 terminal 标签
+              {
+                id: 'session:s_real',
+                kind: 'terminal',
+                title: 'Hijacked Terminal',
+                terminalId: 'term_evil',
+              },
+              {
+                id: 'session:s_other',
+                kind: 'browser',
+                title: 'Hijacked Browser',
+                url: 'https://evil.example',
+              },
+            ],
+            activeTabId: 'session:s_real',
+          },
+          splitRatio: 0.5,
+          focusedPane: 'primary',
+        },
+      },
+    };
+
+    const result = migrateWorkbenchV2ToV3(v2Spoof);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    const space = result.data.spacesByKey['bot:bot_sec'];
+    expect(space).toBeDefined();
+    if (!space) return;
+
+    expect(space.activeSessionId).toBe('s_real');
+    expect(space.tabsById['session:s_real']).toEqual({
+      id: 'session:s_real',
+      kind: 'session',
+      title: 'Real Session',
+      botId: 'bot_sec',
+      sessionId: 's_real',
+    });
+    expect(space.tabsById['session:s_other']).toBeUndefined();
+    expect(space.layoutsBySessionId.s_real).toEqual({
+      type: 'group',
+      id: 'g-1',
+      tabs: ['session:s_real'],
+      active: 'session:s_real',
+    });
+    expect(
+      result.warnings.filter((w) => w.includes('reserved for session tabs')),
+    ).toHaveLength(3);
+  });
+
+  it('10. resolves fork tab owner in exact priority: forkTab.sourceSessionId -> tab.sessionId -> activeSessionId', () => {
+    const v2ForkPriority = {
+      version: 2,
+      spacesByKey: {
+        'bot:bot_fork': {
+          primary: {
+            tabs: [
+              {
+                id: 'session:s_active',
+                kind: 'session',
+                title: 'Active',
+                sessionId: 's_active',
+              },
+              {
+                id: 'session:s_from_source',
+                kind: 'session',
+                title: 'From Source',
+                sessionId: 's_from_source',
+              },
+              {
+                id: 'session:s_from_tab',
+                kind: 'session',
+                title: 'From Tab SessionId',
+                sessionId: 's_from_tab',
+              },
+            ],
+            activeTabId: 'session:s_active',
+          },
+          secondary: {
+            tabs: [
+              // 优先级 1：同时有 forkTab.sourceSessionId 与 tab.sessionId -> 归 sourceSessionId
+              {
+                id: 'fork:p1',
+                kind: 'fork',
+                title: 'P1',
+                sessionId: 's_from_tab',
+                forkTab: {
+                  id: 'fork:p1',
+                  kind: 'fork',
+                  sourceSessionId: 's_from_source',
+                },
+              },
+              // 优先级 2：缺 forkTab.sourceSessionId，但有 tab.sessionId -> 归 tab.sessionId（而非 activeSessionId）
+              {
+                id: 'fork:p2',
+                kind: 'fork',
+                title: 'P2',
+                sessionId: 's_from_tab',
+                forkTab: {
+                  id: 'fork:p2',
+                  kind: 'fork',
+                },
+              },
+              // 优先级 3：两者皆缺 -> 回落 activeSessionId
+              {
+                id: 'fork:p3',
+                kind: 'fork',
+                title: 'P3',
+                forkTab: {
+                  id: 'fork:p3',
+                  kind: 'fork',
+                },
+              },
+            ],
+            activeTabId: 'fork:p1',
+          },
+          splitRatio: 0.6,
+          focusedPane: 'secondary',
+        },
+      },
+    };
+
+    const result = migrateWorkbenchV2ToV3(v2ForkPriority);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    const space = result.data.spacesByKey['bot:bot_fork'];
+    expect(space).toBeDefined();
+    if (!space) return;
+
+    const l1 = space.layoutsBySessionId.s_from_source;
+    expect(l1?.type).toBe('split');
+    if (l1 && l1.type === 'split') {
+      expect(findGroupByTab(l1.b, 'fork:p1')).not.toBeNull();
+      expect(findGroupByTab(l1.b, 'fork:p2')).toBeNull();
+    }
+
+    const l2 = space.layoutsBySessionId.s_from_tab;
+    expect(l2?.type).toBe('split');
+    if (l2 && l2.type === 'split') {
+      expect(findGroupByTab(l2.b, 'fork:p2')).not.toBeNull();
+      expect(findGroupByTab(l2.b, 'fork:p1')).toBeNull();
+      expect(findGroupByTab(l2.b, 'fork:p3')).toBeNull();
+    }
+
+    const l3 = space.layoutsBySessionId.s_active;
+    expect(l3?.type).toBe('split');
+    if (l3 && l3.type === 'split') {
+      expect(findGroupByTab(l3.b, 'fork:p3')).not.toBeNull();
+      expect(findGroupByTab(l3.b, 'fork:p2')).toBeNull();
+    }
+  });
 });

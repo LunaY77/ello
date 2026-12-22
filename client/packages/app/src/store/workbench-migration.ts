@@ -118,6 +118,35 @@ const VALID_PANEL_TAB_KINDS_LOCAL: ReadonlySet<PanelTabKind> = new Set([
 const MIN_MIGRATED_SPLIT_RATIO = 0.1;
 const MAX_MIGRATED_SPLIT_RATIO = 0.9;
 
+/** 禁止作为动态对象键使用的原型链保留名。 */
+const FORBIDDEN_OBJECT_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+
+function isSafeObjectKey(key: string): boolean {
+  return !FORBIDDEN_OBJECT_KEYS.has(key);
+}
+
+function hasOwnKey(obj: object, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+/** 以自有可枚举数据属性写入普通对象，防止动态键触发原型链 setter。 */
+function setOwnProperty<T>(
+  target: Record<string, T>,
+  key: string,
+  value: T,
+): void {
+  Object.defineProperty(target, key, {
+    value,
+    writable: true,
+    enumerable: true,
+    configurable: true,
+  });
+}
+
 /** 构造默认空 v3 工作台持久化结构。 */
 export function createEmptyPersistedWorkbenchSpacesV3(): PersistedWorkbenchSpacesV3 {
   return {
@@ -139,6 +168,11 @@ function readNonEmptyString(value: unknown): string | undefined {
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
+function readSafeKey(value: unknown): string | undefined {
+  const str = readNonEmptyString(value);
+  return str && isSafeObjectKey(str) ? str : undefined;
+}
+
 function sessionTabIdFor(sessionId: string): string {
   return `session:${sessionId}`;
 }
@@ -153,14 +187,17 @@ function resolveSessionIdFromTab(tab: SpaceTab): string | undefined {
   return undefined;
 }
 
-/** 清洗并保留 `forkTab` 元数据，确保旁问来源会话与定位锚点完整迁移。 */
+/** 清洗并保留 `forkTab` 元数据，确保旁问来源会话与定位锚点完整迁移并过滤原型污染键。 */
 function sanitizeForkTab(
   rawForkTab: unknown,
   fallbackId: string,
   fallbackTitle: string,
+  botId: string,
+  warnings: string[],
 ): PanelTab | undefined {
   if (!isRecord(rawForkTab)) return undefined;
-  const id = readNonEmptyString(rawForkTab.id) ?? fallbackId;
+  const rawForkId = readNonEmptyString(rawForkTab.id);
+  const id = rawForkId && isSafeObjectKey(rawForkId) ? rawForkId : fallbackId;
   const rawKind = rawForkTab.kind;
   const kind: PanelTabKind =
     typeof rawKind === 'string' &&
@@ -170,10 +207,20 @@ function sanitizeForkTab(
 
   const file = readNonEmptyString(rawForkTab.file);
   const pr = readNonEmptyString(rawForkTab.pr);
-  const botId = readNonEmptyString(rawForkTab.botId);
-  const sourceSessionId = readNonEmptyString(rawForkTab.sourceSessionId);
+  const forkBotId = readSafeKey(rawForkTab.botId);
+  const rawSourceSessionId = readNonEmptyString(rawForkTab.sourceSessionId);
+  let sourceSessionId: string | undefined;
+  if (rawSourceSessionId) {
+    if (isSafeObjectKey(rawSourceSessionId)) {
+      sourceSessionId = rawSourceSessionId;
+    } else {
+      warnings.push(
+        `bot:${botId}: ignored unsafe forkTab.sourceSessionId "${rawSourceSessionId}".`,
+      );
+    }
+  }
   const sourceNodeId = readNonEmptyString(rawForkTab.sourceNodeId);
-  const sideSessionId = readNonEmptyString(rawForkTab.sideSessionId);
+  const sideSessionId = readSafeKey(rawForkTab.sideSessionId);
   const title = readNonEmptyString(rawForkTab.title) ?? fallbackTitle;
   const excerpt =
     typeof rawForkTab.excerpt === 'string' && rawForkTab.excerpt.length > 0
@@ -191,7 +238,7 @@ function sanitizeForkTab(
     kind,
     ...(file ? { file } : {}),
     ...(pr ? { pr } : {}),
-    ...(botId ? { botId } : {}),
+    ...(forkBotId ? { botId: forkBotId } : {}),
     ...(sourceSessionId ? { sourceSessionId } : {}),
     ...(sourceSeq !== undefined ? { sourceSeq } : {}),
     ...(sourceNodeId ? { sourceNodeId } : {}),
@@ -236,10 +283,32 @@ function sanitizeV2TabForMigration(
     warnings.push(`bot:${botId}: skipped ${kind} tab with missing id.`);
     return null;
   }
+  if (!isSafeObjectKey(rawId)) {
+    warnings.push(
+      `bot:${botId}: skipped ${kind} tab with unsafe id "${rawId}".`,
+    );
+    return null;
+  }
+  if (kind !== 'session' && rawId.startsWith('session:')) {
+    warnings.push(
+      `bot:${botId}: skipped ${kind} tab "${rawId}" because "session:" prefix is reserved for session tabs.`,
+    );
+    return null;
+  }
 
   const title = readNonEmptyString(raw.title) ?? kind;
-  const tabBotId = readNonEmptyString(raw.botId) ?? botId;
-  const sessionId = readNonEmptyString(raw.sessionId);
+  const tabBotId = readSafeKey(raw.botId) ?? botId;
+  const rawSessionId = readNonEmptyString(raw.sessionId);
+  let sessionId: string | undefined;
+  if (rawSessionId) {
+    if (isSafeObjectKey(rawSessionId)) {
+      sessionId = rawSessionId;
+    } else {
+      warnings.push(
+        `bot:${botId}: ignored unsafe sessionId "${rawSessionId}" on tab "${rawId}".`,
+      );
+    }
+  }
   const terminalId = readNonEmptyString(raw.terminalId);
   const browserTabId = readNonEmptyString(raw.browserTabId);
   const url = readNonEmptyString(raw.url);
@@ -258,7 +327,7 @@ function sanitizeV2TabForMigration(
     raw.revealLine > 0
       ? raw.revealLine
       : undefined;
-  const forkTab = sanitizeForkTab(raw.forkTab, rawId, title);
+  const forkTab = sanitizeForkTab(raw.forkTab, rawId, title, botId, warnings);
 
   const sanitized: SpaceTab = {
     id: rawId,
@@ -280,9 +349,9 @@ function sanitizeV2TabForMigration(
 
   if (kind === 'session') {
     const resolvedSessionId = resolveSessionIdFromTab(sanitized);
-    if (!resolvedSessionId) {
+    if (!resolvedSessionId || !isSafeObjectKey(resolvedSessionId)) {
       warnings.push(
-        `bot:${botId}: skipped session tab "${rawId}" without sessionId.`,
+        `bot:${botId}: skipped session tab "${rawId}" without valid safe sessionId.`,
       );
       return null;
     }
@@ -438,8 +507,21 @@ function migrateSingleBotSpace(
     ? (rawIdToCanonicalId.get(rawSecondaryActiveId) ?? rawSecondaryActiveId)
     : undefined;
 
-  // 规则 1：primary.activeTabId 是会话就作为当前会话，否则回退主对话
-  const homeSessionId = readNonEmptyString(homeSessionByBotId?.[botId]) ?? null;
+  // 规则 1：primary.activeTabId 是会话就作为当前会话，否则回退主对话（自有属性读取并校验安全键）
+  const rawHomeSession =
+    homeSessionByBotId && hasOwnKey(homeSessionByBotId, botId)
+      ? readNonEmptyString(homeSessionByBotId[botId])
+      : undefined;
+  let homeSessionId: string | null = null;
+  if (rawHomeSession) {
+    if (isSafeObjectKey(rawHomeSession)) {
+      homeSessionId = rawHomeSession;
+    } else {
+      warnings.push(
+        `bot:${botId}: ignored unsafe homeSessionByBotId value "${rawHomeSession}".`,
+      );
+    }
+  }
   const activePrimaryTab = canonicalPrimaryActiveId
     ? primaryTabs.find((tab) => tab.id === canonicalPrimaryActiveId)
     : undefined;
@@ -483,18 +565,18 @@ function migrateSingleBotSpace(
     getOrCreateBucket(buckets, sessionId);
     const sidTabId = sessionTabIdFor(sessionId);
     if (explicitTab) {
-      tabsById[sidTabId] = explicitTab;
+      setOwnProperty(tabsById, sidTabId, explicitTab);
       return;
     }
-    if (!tabsById[sidTabId]) {
-      tabsById[sidTabId] = {
+    if (!hasOwnKey(tabsById, sidTabId)) {
+      setOwnProperty(tabsById, sidTabId, {
         id: sidTabId,
         kind: 'session',
         title:
           sessionId === homeSessionId ? (homeTabTitle ?? 'Home') : sessionId,
         botId,
         sessionId,
-      };
+      });
     }
   };
 
@@ -520,11 +602,11 @@ function migrateSingleBotSpace(
     if (tab.kind === 'session') continue;
 
     if (tab.kind === 'fork') {
-      // 旁问优先放回 forkTab.sourceSessionId 旁，缺省时放当前会话旁
+      // 旁问归属优先级：forkTab.sourceSessionId -> tab.sessionId -> activeSessionId
       const forkOwner =
-        readNonEmptyString(tab.forkTab?.sourceSessionId) ??
+        readSafeKey(tab.forkTab?.sourceSessionId) ??
+        readSafeKey(tab.sessionId) ??
         activeSessionId ??
-        readNonEmptyString(tab.sessionId) ??
         null;
       if (!forkOwner) {
         warnings.push(
@@ -533,13 +615,13 @@ function migrateSingleBotSpace(
         continue;
       }
       ensureSessionRegistered(forkOwner);
-      tabsById[tab.id] = tab;
+      setOwnProperty(tabsById, tab.id, tab);
       getOrCreateBucket(buckets, forkOwner).secondaryTabs.push(tab);
       continue;
     }
 
     // 工具标签：带 sessionId 的归对应会话，没有的归当前会话
-    const toolOwner = readNonEmptyString(tab.sessionId) ?? activeSessionId;
+    const toolOwner = readSafeKey(tab.sessionId) ?? activeSessionId;
     if (!toolOwner) {
       warnings.push(
         `bot:${botId}: dropped tool tab "${tab.id}" because no target session could be resolved.`,
@@ -547,7 +629,7 @@ function migrateSingleBotSpace(
       continue;
     }
     ensureSessionRegistered(toolOwner);
-    tabsById[tab.id] = tab;
+    setOwnProperty(tabsById, tab.id, tab);
     const bucket = getOrCreateBucket(buckets, toolOwner);
     if (pane === 'secondary') {
       bucket.secondaryTabs.push(tab);
@@ -589,7 +671,9 @@ function migrateSingleBotSpace(
 
     if (rightTabs.length === 0) {
       const single = createSinglePaneLayout(mainTabId);
-      layoutsBySessionId[sessionId] =
+      setOwnProperty(
+        layoutsBySessionId,
+        sessionId,
         leftTabs.length === 1
           ? single
           : {
@@ -597,8 +681,9 @@ function migrateSingleBotSpace(
               id: 'g-1',
               tabs: leftTabs,
               active: leftActive,
-            };
-      focusedGroupIdBySessionId[sessionId] = 'g-1';
+            },
+      );
+      setOwnProperty(focusedGroupIdBySessionId, sessionId, 'g-1');
       continue;
     }
 
@@ -624,18 +709,21 @@ function migrateSingleBotSpace(
       ? splitRatio
       : DEFAULT_SPLIT_RATIO;
 
-    layoutsBySessionId[sessionId] = {
+    setOwnProperty(layoutsBySessionId, sessionId, {
       type: 'split',
       id: 's-1',
       dir: 'row',
       ratio: effectiveRatio,
       a: leftGroup,
       b: rightGroup,
-    };
-    focusedGroupIdBySessionId[sessionId] =
+    });
+    setOwnProperty(
+      focusedGroupIdBySessionId,
+      sessionId,
       sessionId === activeSessionId && focusedPane === 'secondary'
         ? 'g-2'
-        : 'g-1';
+        : 'g-1',
+    );
   }
 
   return {
@@ -714,13 +802,15 @@ export function migrateWorkbenchV2ToV3(
 
     if (isRecord(parsed.spacesByKey)) {
       for (const [spaceKey, rawLayout] of Object.entries(parsed.spacesByKey)) {
-        if (!spaceKey.startsWith('bot:')) {
+        if (!isSafeObjectKey(spaceKey) || !spaceKey.startsWith('bot:')) {
           warnings.push(`Dropped non-bot space key "${spaceKey}".`);
           continue;
         }
         const botId = spaceKey.slice('bot:'.length).trim();
-        if (!botId) {
-          warnings.push(`Dropped empty bot space key "${spaceKey}".`);
+        if (!botId || !isSafeObjectKey(botId)) {
+          warnings.push(
+            `Dropped invalid or unsafe bot space key "${spaceKey}".`,
+          );
           continue;
         }
         totalBotEntries += 1;
@@ -732,7 +822,7 @@ export function migrateWorkbenchV2ToV3(
         );
         if (migrated) {
           validBotEntries += 1;
-          spacesByKey[`bot:${botId}`] = migrated;
+          setOwnProperty(spacesByKey, `bot:${botId}`, migrated);
         }
       }
     }
@@ -745,7 +835,7 @@ export function migrateWorkbenchV2ToV3(
     const activeSpaceKey: SpaceKey | null =
       rawActiveSpaceKey &&
       rawActiveSpaceKey.startsWith('bot:') &&
-      rawActiveSpaceKey in spacesByKey
+      hasOwnKey(spacesByKey, rawActiveSpaceKey)
         ? (rawActiveSpaceKey as SpaceKey)
         : null;
 
@@ -753,7 +843,7 @@ export function migrateWorkbenchV2ToV3(
     const lastBotSpaceKey: BotSpaceKey | null =
       rawLastBotSpaceKey &&
       rawLastBotSpaceKey.startsWith('bot:') &&
-      rawLastBotSpaceKey in spacesByKey
+      hasOwnKey(spacesByKey, rawLastBotSpaceKey)
         ? (rawLastBotSpaceKey as BotSpaceKey)
         : null;
 

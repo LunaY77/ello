@@ -674,5 +674,184 @@ describe('workbench-layout pure binary split tree engine', () => {
     // 无失效标签时保持原树引用不变
     const allValid = new Set(listGroups(grid).flatMap((g) => g.tabs));
     expect(pruneUnknownTabs(grid, allValid, 'session:main')).toBe(grid);
+
+    // 损坏树缺失 protectedSessionTabId 但仍有其他合法标签时，兜底补回首个叶分组
+    const corruptedMissingProtected: LayoutNode = deepFreeze({
+      type: 'split',
+      id: 's-corrupt',
+      dir: 'row',
+      ratio: 0.5,
+      a: {
+        type: 'group',
+        id: 'g-stale',
+        tabs: ['stale:dead'],
+        active: 'stale:dead',
+      },
+      b: {
+        type: 'group',
+        id: 'g-live',
+        tabs: ['term:1'],
+        active: 'term:1',
+      },
+    });
+    const repaired = pruneUnknownTabs(
+      corruptedMissingProtected,
+      new Set<string>(['term:1']),
+      'session:main',
+    );
+    expect(countPanes(repaired)).toBe(1);
+    expect(repaired).toEqual({
+      type: 'group',
+      id: 'g-live',
+      tabs: ['session:main', 'term:1'],
+      active: 'term:1',
+    });
+  });
+
+  it('guards against __proto__/constructor/prototype keys and handles 4-way same_group, NaN ratio, and fractional viewports', () => {
+    // 1. 原型污染键防线：computePaneRects 安全写入自有属性，不污染原型链
+    const pollutedTree: LayoutNode = deepFreeze({
+      type: 'split',
+      id: 's-1',
+      dir: 'row',
+      ratio: 0.5,
+      a: {
+        type: 'group',
+        id: '__proto__',
+        tabs: ['session:main'],
+        active: 'session:main',
+      },
+      b: {
+        type: 'group',
+        id: 'constructor',
+        tabs: ['term:1'],
+        active: 'term:1',
+      },
+    });
+    const rects = computePaneRects(pollutedTree, { width: 1000, height: 600 });
+    expect(Object.getPrototypeOf(rects)).toBe(Object.prototype);
+    expect(Object.prototype.hasOwnProperty.call(rects, '__proto__')).toBe(true);
+    expect(Object.prototype.hasOwnProperty.call(rects, 'constructor')).toBe(
+      true,
+    );
+    expect(Object.getOwnPropertyDescriptor(rects, '__proto__')?.value).toEqual({
+      x: 0,
+      y: 0,
+      width: 500,
+      height: 600,
+    });
+    expect(
+      Object.getOwnPropertyDescriptor(rects, 'constructor')?.value,
+    ).toEqual({
+      x: 500,
+      y: 0,
+      width: 500,
+      height: 600,
+    });
+    expect(({} as Record<string, unknown>).width).toBeUndefined();
+
+    // 交互操作对原型保留键直接拒绝
+    expect(
+      canDropTab(
+        pollutedTree,
+        'session:main',
+        '__proto__',
+        'right',
+        DESKTOP_VIEWPORT,
+      ),
+    ).toEqual({ allowed: false, reason: 'invalid' });
+    expect(
+      canDropTab(
+        pollutedTree,
+        'constructor',
+        'g-1',
+        'center',
+        DESKTOP_VIEWPORT,
+      ),
+    ).toEqual({ allowed: false, reason: 'invalid' });
+    const clean = deepFreeze(createSinglePaneLayout('session:main'));
+    expect(openToolTab(clean, 'session:main', '__proto__')).toBe(clean);
+    expect(openCompareSession(clean, 'session:main', 'prototype')).toBe(clean);
+    expect(setActiveTabInGroup(clean, 'constructor', 'session:main')).toBe(
+      clean,
+    );
+
+    // 2. 单标签组向自身四个方向及中心拖拽均返回 same_group
+    for (const edge of ['left', 'right', 'top', 'bottom', 'center'] as const) {
+      expect(
+        canDropTab(clean, 'session:main', 'g-1', edge, DESKTOP_VIEWPORT),
+      ).toEqual({ allowed: false, reason: 'same_group' });
+      expect(
+        moveTab(clean, 'session:main', 'g-1', edge, DESKTOP_VIEWPORT),
+      ).toBe(clean);
+    }
+
+    // 3. 分割节点 ratio 为 NaN 时 computePaneRects 与 resizeSplit 安全回退 0.5，零 NaN 输出
+    const nanSplit: LayoutNode = deepFreeze({
+      type: 'split',
+      id: 's-nan',
+      dir: 'row',
+      ratio: Number.NaN,
+      a: {
+        type: 'group',
+        id: 'g-1',
+        tabs: ['session:main'],
+        active: 'session:main',
+      },
+      b: {
+        type: 'group',
+        id: 'g-2',
+        tabs: ['term:1'],
+        active: 'term:1',
+      },
+    });
+    const nanRects = computePaneRects(nanSplit, { width: 1000, height: 500 });
+    expect(nanRects['g-1']).toEqual({ x: 0, y: 0, width: 500, height: 500 });
+    expect(nanRects['g-2']).toEqual({ x: 500, y: 0, width: 500, height: 500 });
+    const resizedFromNan = resizeSplit(nanSplit, 's-nan', 0.4, {
+      width: 1000,
+      height: 500,
+    });
+    expect(resizedFromNan.type === 'split' ? resizedFromNan.ratio : -1).toBe(
+      0.4,
+    );
+
+    // 4. 非整数视口（小数像素）下的尺寸守恒、落点校验与比例钳制
+    const fractionalViewport: ViewportSize = { width: 1279.5, height: 719.75 };
+    const fracRects = computePaneRects(nanSplit, fractionalViewport);
+    expect(
+      (fracRects['g-1']?.width ?? 0) + (fracRects['g-2']?.width ?? 0),
+    ).toBe(1279.5);
+    expect(fracRects['g-1']?.height).toBe(719.75);
+
+    const twoTab: LayoutNode = deepFreeze({
+      type: 'group',
+      id: 'g-1',
+      tabs: ['session:main', 'file:a.ts'],
+      active: 'session:main',
+    });
+    expect(
+      canDropTab(twoTab, 'file:a.ts', 'g-1', 'right', {
+        width: 640.5,
+        height: 400.25,
+      }),
+    ).toEqual({ allowed: true });
+    expect(
+      canDropTab(twoTab, 'file:a.ts', 'g-1', 'right', {
+        width: 639.5,
+        height: 400.25,
+      }),
+    ).toEqual({ allowed: false, reason: 'min_size' });
+    const fracResized = resizeSplit(
+      nanSplit,
+      's-nan',
+      0.05,
+      fractionalViewport,
+    );
+    const fracAfter = computePaneRects(fracResized, fractionalViewport);
+    expect(fracAfter['g-1']?.width).toBeCloseTo(MIN_PANE_WIDTH, 6);
+    expect(
+      (fracAfter['g-1']?.width ?? 0) + (fracAfter['g-2']?.width ?? 0),
+    ).toBeCloseTo(1279.5, 6);
   });
 });

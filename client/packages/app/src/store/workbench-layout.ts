@@ -73,6 +73,31 @@ const VALID_DROP_EDGES: ReadonlySet<DropEdge> = new Set([
   'center',
 ]);
 
+/** 禁止作为动态对象键使用的原型链保留名。 */
+const FORBIDDEN_OBJECT_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+
+function isUnsafeObjectKey(key: string): boolean {
+  return FORBIDDEN_OBJECT_KEYS.has(key);
+}
+
+/** 以自有可枚举数据属性写入普通对象，彻底避免 `__proto__` 等键触发原型链 setter。 */
+function setOwnProperty<T>(
+  target: Record<string, T>,
+  key: string,
+  value: T,
+): void {
+  Object.defineProperty(target, key, {
+    value,
+    writable: true,
+    enumerable: true,
+    configurable: true,
+  });
+}
+
 /** 收集整棵树中已使用的全部节点 ID（同时覆盖 group 与 split）。 */
 function collectNodeIds(node: LayoutNode, out: Set<string>): void {
   out.add(node.id);
@@ -413,7 +438,7 @@ export function computePaneRects(
 
   const visit = (current: LayoutNode, rect: PaneRect): void => {
     if (current.type === 'group') {
-      rects[current.id] = rect;
+      setOwnProperty(rects, current.id, rect);
       return;
     }
     const ratio = sanitizeRatio(current.ratio);
@@ -475,6 +500,8 @@ export function canDropTab(
   if (
     !sourceTabId ||
     !targetGroupId ||
+    isUnsafeObjectKey(sourceTabId) ||
+    isUnsafeObjectKey(targetGroupId) ||
     !VALID_DROP_EDGES.has(edge) ||
     !Number.isFinite(maxPanes) ||
     maxPanes < 1 ||
@@ -536,7 +563,7 @@ export function openToolTab(
   tabId: string,
   viewport?: ViewportSize,
 ): LayoutNode {
-  if (!tabId) return node;
+  if (!tabId || isUnsafeObjectKey(tabId)) return node;
 
   const existing = findGroupByTab(node, tabId);
   if (existing) {
@@ -581,7 +608,7 @@ export function openCompareSession(
   otherSessionTabId: string,
   viewport?: ViewportSize,
 ): LayoutNode {
-  if (!otherSessionTabId) return node;
+  if (!otherSessionTabId || isUnsafeObjectKey(otherSessionTabId)) return node;
 
   if (otherSessionTabId === currentSessionTabId) {
     const currentGroup = findGroupByTab(node, currentSessionTabId);
@@ -754,7 +781,14 @@ export function setActiveTabInGroup(
   groupId: string,
   tabId: string,
 ): LayoutNode {
-  if (!groupId || !tabId) return node;
+  if (
+    !groupId ||
+    !tabId ||
+    isUnsafeObjectKey(groupId) ||
+    isUnsafeObjectKey(tabId)
+  ) {
+    return node;
+  }
   return replaceGroupNode(node, groupId, (group) => {
     if (!group.tabs.includes(tabId) || group.active === tabId) return group;
     return { ...group, active: tabId };
@@ -876,6 +910,19 @@ export function pruneUnknownTabs(
     return protectedSessionTabId
       ? createSinglePaneLayout(protectedSessionTabId)
       : node;
+  }
+  if (
+    protectedSessionTabId &&
+    !isUnsafeObjectKey(protectedSessionTabId) &&
+    !findGroupByTab(pruned, protectedSessionTabId)
+  ) {
+    const firstGroup = listGroups(pruned)[0];
+    if (firstGroup) {
+      return replaceGroupNode(pruned, firstGroup.id, (group) => ({
+        ...group,
+        tabs: [protectedSessionTabId, ...group.tabs],
+      }));
+    }
   }
   return pruned;
 }
