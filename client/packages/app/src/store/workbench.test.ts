@@ -9,6 +9,7 @@ import {
   MAX_SPACE_PANE_TABS,
   rehydrateWorkbenchSpaces,
   resetWorkbenchState,
+  sanitizeWorkbenchSpacesSnapshot,
   SPACES_PERSIST_DEBOUNCE_MS,
   SPLIT_RATIO_DEFAULT,
   SPLIT_RATIO_MAX,
@@ -380,6 +381,271 @@ describe('workbench store (Bot Spaces v2)', () => {
       sideSessionId: 'sess_side_1',
       title: '旁路讨论',
       excerpt: '核心上下文摘录',
+    });
+  });
+
+  it('merges forkTab metadata incrementally across reopen directions without clobbering sideSessionId or polluting non-fork tabs', () => {
+    const actions = getWorkbenchActions();
+    const key = botSpaceKey('bot_fork_merge');
+    actions.openHomeTab('bot_fork_merge');
+
+    // Direction 1: initially opened with full metadata including sideSessionId & excerpt
+    actions.openToolTab(
+      'bot_fork_merge',
+      {
+        kind: 'fork',
+        id: 'fork:btw_merge_1',
+        title: '初始旁路',
+        forkTab: {
+          id: 'fork:btw_merge_1',
+          kind: 'fork',
+          botId: 'bot_fork_merge',
+          sourceSessionId: 'sess_main_1',
+          sourceSeq: 7,
+          sourceNodeId: 'node_7',
+          sideSessionId: 'sess_side_existing',
+          title: '初始旁路',
+          excerpt: '保留的摘录',
+        },
+      },
+      'secondary',
+    );
+
+    // Reopen same fork tab with partial payload lacking sideSessionId & excerpt
+    actions.openToolTab(
+      'bot_fork_merge',
+      {
+        kind: 'fork',
+        id: 'fork:btw_merge_1',
+        title: '更新后标题',
+        forkTab: {
+          id: 'fork:btw_merge_1',
+          kind: 'fork',
+          sourceSessionId: 'sess_main_1',
+          title: '更新后标题',
+        },
+      },
+      'secondary',
+    );
+
+    const afterPartialReopen = getWorkbenchState().spacesByKey[
+      key
+    ]?.secondary?.tabs.find((t) => t.id === 'fork:btw_merge_1');
+    expect(afterPartialReopen?.forkTab).toEqual({
+      id: 'fork:btw_merge_1',
+      kind: 'fork',
+      botId: 'bot_fork_merge',
+      sourceSessionId: 'sess_main_1',
+      sourceSeq: 7,
+      sourceNodeId: 'node_7',
+      sideSessionId: 'sess_side_existing',
+      title: '更新后标题',
+      excerpt: '保留的摘录',
+    });
+
+    // Direction 2: initially opened without sideSessionId, later enriched with sideSessionId
+    actions.openToolTab(
+      'bot_fork_merge',
+      {
+        kind: 'fork',
+        id: 'fork:btw_merge_2',
+        title: '待落盘旁路',
+        forkTab: {
+          id: 'fork:btw_merge_2',
+          kind: 'fork',
+          sourceSessionId: 'sess_main_2',
+          sourceSeq: 12,
+          sourceNodeId: 'node_12',
+          excerpt: '首轮摘录',
+        },
+      },
+      'secondary',
+    );
+    actions.openToolTab(
+      'bot_fork_merge',
+      {
+        kind: 'fork',
+        id: 'fork:btw_merge_2',
+        forkTab: {
+          id: 'fork:btw_merge_2',
+          kind: 'fork',
+          sideSessionId: 'sess_side_created',
+        },
+      },
+      'secondary',
+    );
+
+    const afterEnrich = getWorkbenchState().spacesByKey[
+      key
+    ]?.secondary?.tabs.find((t) => t.id === 'fork:btw_merge_2');
+    expect(afterEnrich?.forkTab).toEqual({
+      id: 'fork:btw_merge_2',
+      kind: 'fork',
+      sourceSessionId: 'sess_main_2',
+      sourceSeq: 12,
+      sourceNodeId: 'node_12',
+      sideSessionId: 'sess_side_created',
+      excerpt: '首轮摘录',
+    });
+
+    // Non-fork tool tabs must never accept or merge forkTab payloads
+    const fileTab = actions.openToolTab(
+      'bot_fork_merge',
+      {
+        kind: 'file',
+        filePath: 'README.md',
+        forkTab: {
+          id: 'fork:stray',
+          kind: 'fork',
+          sideSessionId: 'sess_stray',
+        },
+      },
+      'secondary',
+    );
+    expect(fileTab.forkTab).toBeUndefined();
+    const reopenedFileTab = actions.openToolTab(
+      'bot_fork_merge',
+      {
+        kind: 'file',
+        filePath: 'README.md',
+        forkTab: {
+          id: 'fork:stray',
+          kind: 'fork',
+          sideSessionId: 'sess_stray_2',
+        },
+      },
+      'secondary',
+    );
+    expect(reopenedFileTab.forkTab).toBeUndefined();
+  });
+
+  it('strictly sanitizes corrupted or polluted localStorage forkTab payloads on rehydrate', () => {
+    const key = botSpaceKey('bot_dirty_fork');
+    const snapshot = sanitizeWorkbenchSpacesSnapshot({
+      version: 2,
+      activeSpaceKey: key,
+      lastBotSpaceKey: key,
+      inspectorTab: 'home',
+      spacesByKey: {
+        [key]: {
+          primary: {
+            tabs: [
+              {
+                id: 'home:bot_dirty_fork',
+                kind: 'home',
+                botId: 'bot_dirty_fork',
+                title: 'Home',
+                pinned: true,
+              },
+              {
+                id: 'file:README.md',
+                kind: 'file',
+                filePath: 'README.md',
+                title: 'README.md',
+                forkTab: {
+                  id: 'fork:should_drop_on_file',
+                  kind: 'fork',
+                  sideSessionId: 'sess_bad',
+                },
+              },
+            ],
+            activeTabId: 'home:bot_dirty_fork',
+          },
+          secondary: {
+            tabs: [
+              {
+                id: 'fork:polluted',
+                kind: 'fork',
+                title: '被污染的旁路',
+                forkTab: {
+                  id: '  fork:polluted  ',
+                  kind: 'fork',
+                  botId: 'bot_dirty_fork',
+                  sourceSessionId: 'sess_src',
+                  sourceSeq: Number.POSITIVE_INFINITY,
+                  sourceNodeId: 'node_1',
+                  sideSessionId: 'sess_side',
+                  file: '/etc/passwd',
+                  pr: '999',
+                  unknownKey: 'injected',
+                },
+              },
+              {
+                id: 'fork:blank_id',
+                kind: 'fork',
+                title: '空 ID',
+                forkTab: {
+                  id: '   ',
+                  kind: 'fork',
+                  sideSessionId: 'sess_drop_1',
+                },
+              },
+              {
+                id: 'fork:wrong_kind',
+                kind: 'fork',
+                title: '错误类型',
+                forkTab: {
+                  id: 'code:1',
+                  kind: 'code',
+                  file: 'src/app.ts',
+                },
+              },
+              {
+                id: 'fork:nan_seq',
+                kind: 'fork',
+                title: '非有限序号',
+                forkTab: {
+                  id: 'fork:nan_seq',
+                  kind: 'fork',
+                  sourceSeq: Number.NaN,
+                  sideSessionId: 'sess_nan_ok',
+                },
+              },
+            ],
+            activeTabId: 'fork:polluted',
+          },
+          splitRatio: 0.5,
+          focusedPane: 'secondary',
+        },
+      },
+    });
+
+    const layout = snapshot.spacesByKey[key];
+    // Non-fork tab strips forkTab
+    const fileTab = layout?.primary.tabs.find((t) => t.id === 'file:README.md');
+    expect(fileTab?.forkTab).toBeUndefined();
+
+    // Polluted fork tab retains only whitelisted fork fields, drops file/pr/unknownKey and non-finite sourceSeq
+    const polluted = layout?.secondary?.tabs.find(
+      (t) => t.id === 'fork:polluted',
+    );
+    expect(polluted?.forkTab).toEqual({
+      id: 'fork:polluted',
+      kind: 'fork',
+      botId: 'bot_dirty_fork',
+      sourceSessionId: 'sess_src',
+      sourceNodeId: 'node_1',
+      sideSessionId: 'sess_side',
+    });
+    expect(
+      'file' in (polluted?.forkTab ?? {}) || 'pr' in (polluted?.forkTab ?? {}),
+    ).toBe(false);
+
+    // Blank id and wrong kind drop forkTab completely
+    expect(
+      layout?.secondary?.tabs.find((t) => t.id === 'fork:blank_id')?.forkTab,
+    ).toBeUndefined();
+    expect(
+      layout?.secondary?.tabs.find((t) => t.id === 'fork:wrong_kind')?.forkTab,
+    ).toBeUndefined();
+
+    // NaN sourceSeq is dropped while valid sideSessionId is kept
+    expect(
+      layout?.secondary?.tabs.find((t) => t.id === 'fork:nan_seq')?.forkTab,
+    ).toEqual({
+      id: 'fork:nan_seq',
+      kind: 'fork',
+      sideSessionId: 'sess_nan_ok',
     });
   });
 });

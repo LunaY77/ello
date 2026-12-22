@@ -501,6 +501,81 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+/**
+ * 严格按白名单清洗 `fork` 标签页的旁路对话元数据：
+ * 仅允许 `fork` 专属合法字段，拒绝空白 `id`、非有限 `sourceSeq` 以及 `file` / `pr` 等跨类型污染字段。
+ */
+function sanitizeForkTab(raw: unknown): PanelTab | undefined {
+  if (!isRecord(raw) || raw.kind !== 'fork') return undefined;
+  const id = typeof raw.id === 'string' ? raw.id.trim() : '';
+  if (!id) return undefined;
+  return {
+    id,
+    kind: 'fork',
+    ...(typeof raw.botId === 'string' && raw.botId.trim()
+      ? { botId: raw.botId.trim() }
+      : {}),
+    ...(typeof raw.sourceSessionId === 'string' && raw.sourceSessionId.trim()
+      ? { sourceSessionId: raw.sourceSessionId.trim() }
+      : {}),
+    ...(typeof raw.sourceSeq === 'number' && Number.isFinite(raw.sourceSeq)
+      ? { sourceSeq: raw.sourceSeq }
+      : {}),
+    ...(typeof raw.sourceNodeId === 'string' && raw.sourceNodeId.trim()
+      ? { sourceNodeId: raw.sourceNodeId.trim() }
+      : {}),
+    ...(typeof raw.sideSessionId === 'string' && raw.sideSessionId.trim()
+      ? { sideSessionId: raw.sideSessionId.trim() }
+      : {}),
+    ...(typeof raw.title === 'string' && raw.title.trim()
+      ? { title: raw.title.trim() }
+      : {}),
+    ...(typeof raw.excerpt === 'string' && raw.excerpt.trim()
+      ? { excerpt: raw.excerpt }
+      : {}),
+  };
+}
+
+/**
+ * 按非 `undefined` 的合法 `fork` 字段增量合并 `forkTab` 元数据，
+ * 避免二次打开 `fork` 标签时用缺失 `sideSessionId` / `excerpt` 的入参抹除已有字段。
+ */
+function mergeForkTab(
+  existing: PanelTab | undefined,
+  incoming: PanelTab | undefined,
+): PanelTab | undefined {
+  if (!incoming) return existing;
+  const cleanIncoming = sanitizeForkTab(incoming);
+  if (!cleanIncoming) return existing;
+  if (!existing) return cleanIncoming;
+  return {
+    ...existing,
+    id: cleanIncoming.id,
+    kind: 'fork',
+    ...(cleanIncoming.botId !== undefined
+      ? { botId: cleanIncoming.botId }
+      : {}),
+    ...(cleanIncoming.sourceSessionId !== undefined
+      ? { sourceSessionId: cleanIncoming.sourceSessionId }
+      : {}),
+    ...(cleanIncoming.sourceSeq !== undefined
+      ? { sourceSeq: cleanIncoming.sourceSeq }
+      : {}),
+    ...(cleanIncoming.sourceNodeId !== undefined
+      ? { sourceNodeId: cleanIncoming.sourceNodeId }
+      : {}),
+    ...(cleanIncoming.sideSessionId !== undefined
+      ? { sideSessionId: cleanIncoming.sideSessionId }
+      : {}),
+    ...(cleanIncoming.title !== undefined
+      ? { title: cleanIncoming.title }
+      : {}),
+    ...(cleanIncoming.excerpt !== undefined
+      ? { excerpt: cleanIncoming.excerpt }
+      : {}),
+  };
+}
+
 function sanitizeSpaceTab(raw: unknown): SpaceTab | null {
   if (!isRecord(raw)) return null;
   if (typeof raw.id !== 'string' || !raw.id.trim()) return null;
@@ -513,6 +588,8 @@ function sanitizeSpaceTab(raw: unknown): SpaceTab | null {
   const kind = raw.kind as SpaceTabKind;
   // 持久化快照不恢复瞬态草稿与新标签启动器
   if (kind === 'draft' || kind === 'launcher') return null;
+  const cleanForkTab =
+    kind === 'fork' ? sanitizeForkTab(raw.forkTab) : undefined;
   return {
     id: raw.id,
     kind,
@@ -546,12 +623,7 @@ function sanitizeSpaceTab(raw: unknown): SpaceTab | null {
     ...(typeof raw.leaseId === 'string' && raw.leaseId.trim()
       ? { leaseId: raw.leaseId.trim() }
       : {}),
-    ...(kind === 'fork' && isRecord(raw.forkTab)
-      ? (() => {
-          const [cleanFork] = sanitizePanelTabs([raw.forkTab]);
-          return cleanFork?.kind === 'fork' ? { forkTab: cleanFork } : {};
-        })()
-      : {}),
+    ...(cleanForkTab ? { forkTab: cleanForkTab } : {}),
   };
 }
 
@@ -1521,6 +1593,9 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
                   ? '提示词与上下文'
                   : basenameOfPath(filePath ?? 'Files'));
 
+        const initialForkTab =
+          input.kind === 'fork' ? sanitizeForkTab(input.forkTab) : undefined;
+
         let resolvedTab: SpaceTab = {
           id: computedId,
           kind: input.kind,
@@ -1544,30 +1619,38 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
           ...(input.allowedLocalRoot !== undefined
             ? { allowedLocalRoot: input.allowedLocalRoot }
             : {}),
-          ...(input.forkTab ? { forkTab: input.forkTab } : {}),
+          ...(initialForkTab ? { forkTab: initialForkTab } : {}),
         };
 
-        const mergeExistingTab = (existing: SpaceTab): SpaceTab => ({
-          ...existing,
-          ...(input.title?.trim() ? { title: input.title.trim() } : {}),
-          ...(input.sessionId !== undefined
-            ? { sessionId: input.sessionId }
-            : {}),
-          ...(input.worktreeId !== undefined
-            ? { worktreeId: input.worktreeId }
-            : {}),
-          ...(input.url !== undefined ? { url: input.url } : {}),
-          ...(filePath !== undefined ? { filePath } : {}),
-          ...(input.viewMode !== undefined ? { viewMode: input.viewMode } : {}),
-          ...(input.revealLine !== undefined
-            ? { revealLine: input.revealLine }
-            : {}),
-          ...(input.leaseId !== undefined ? { leaseId: input.leaseId } : {}),
-          ...(input.allowedLocalRoot !== undefined
-            ? { allowedLocalRoot: input.allowedLocalRoot }
-            : {}),
-          ...(input.forkTab ? { forkTab: input.forkTab } : {}),
-        });
+        const mergeExistingTab = (existing: SpaceTab): SpaceTab => {
+          const mergedForkTab =
+            input.kind === 'fork' && existing.kind === 'fork'
+              ? mergeForkTab(existing.forkTab, input.forkTab)
+              : undefined;
+          return {
+            ...existing,
+            ...(input.title?.trim() ? { title: input.title.trim() } : {}),
+            ...(input.sessionId !== undefined
+              ? { sessionId: input.sessionId }
+              : {}),
+            ...(input.worktreeId !== undefined
+              ? { worktreeId: input.worktreeId }
+              : {}),
+            ...(input.url !== undefined ? { url: input.url } : {}),
+            ...(filePath !== undefined ? { filePath } : {}),
+            ...(input.viewMode !== undefined
+              ? { viewMode: input.viewMode }
+              : {}),
+            ...(input.revealLine !== undefined
+              ? { revealLine: input.revealLine }
+              : {}),
+            ...(input.leaseId !== undefined ? { leaseId: input.leaseId } : {}),
+            ...(input.allowedLocalRoot !== undefined
+              ? { allowedLocalRoot: input.allowedLocalRoot }
+              : {}),
+            ...(mergedForkTab ? { forkTab: mergedForkTab } : {}),
+          };
+        };
 
         commitSpaces((state) => {
           const { key, layout } = ensureBotSpace(state.spacesByKey, botId);
@@ -1672,7 +1755,10 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
               : 'primary');
 
           if (targetPane === 'secondary') {
-            // 若原在左栏则顺滑移至右栏
+            // 若原在左栏则增量合并元数据并顺滑移至右栏
+            if (matchPrimary) {
+              resolvedTab = mergeExistingTab(matchPrimary);
+            }
             const filteredPrimary = layout.primary.tabs.filter(
               (tab) => tab.id !== computedId,
             );
