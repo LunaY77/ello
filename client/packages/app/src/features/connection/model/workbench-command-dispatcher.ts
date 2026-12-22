@@ -28,6 +28,7 @@ export interface WorkbenchCommandPayload {
     'open_tab' | 'close_tab' | 'focus_tab' | 'toggle_split' | 'cleanup_lease';
   bot_id?: string;
   bot_name?: string;
+  session_id?: string;
   tab_kind?: 'terminal' | 'browser' | 'file' | 'preview';
   tab_id?: string;
   pane?: SpacePaneKey;
@@ -47,6 +48,7 @@ export interface WorkbenchCommandPayload {
 export interface DispatchWorkbenchCommandContext {
   fallbackBotId?: string | null;
   fallbackBotName?: string | null;
+  fallbackSessionId?: string | null;
   /** 当前路由路径（缺省读取真实 HashRouter 路由 `window.location.hash`）。 */
   currentPathname?: string;
   /** 可选租约标签关闭前资源释放钩子（用于清理保活 PTY 视图与原生浏览器视图，不二次调后端删除）。 */

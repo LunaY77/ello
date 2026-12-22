@@ -371,6 +371,7 @@ function parseSessionActivityVerb(raw: unknown): SessionActivityVerb | null {
   switch (raw) {
     case 'item_updated':
     case 'asked':
+    case 'commented':
     case 'handed':
     case 'spawned':
     case 'watch_armed':

@@ -433,6 +433,15 @@ message InternalWorkItemAskOptionView {
   bool recommended = 4 [(api.go_tag) = 'json:"recommended"'];
 }
 
+// InternalWorkItemSourceView mirrors WorkItemSourceView for internal Agent Bridge responses.
+message InternalWorkItemSourceView {
+  string session_id = 1 [(api.go_tag) = 'json:"session_id"'];
+  string node_id = 2 [(api.go_tag) = 'json:"node_id"'];
+  int64 seq = 3 [(api.go_tag) = 'json:"seq"'];
+  optional string run_id = 4;
+  bool reachable = 5 [(api.go_tag) = 'json:"reachable"'];
+}
+
 // InternalWorkItemAskView mirrors WorkItemAskView for internal Agent Bridge responses.
 message InternalWorkItemAskView {
   string comment_id = 1 [(api.go_tag) = 'json:"comment_id"'];
@@ -442,6 +451,7 @@ message InternalWorkItemAskView {
   optional string recommended = 5;
   string state = 6 [(api.go_tag) = 'json:"state"'];
   bool multi_select = 7 [(api.go_tag) = 'json:"multi_select"'];
+  string created_at = 8 [(api.go_tag) = 'json:"created_at"'];
 }
 
 // InternalWorkItemView mirrors WorkItemView for internal Agent Bridge responses.
@@ -473,6 +483,8 @@ message InternalWorkItemView {
   string updated_at = 25 [(api.go_tag) = 'json:"updated_at"'];
   optional string closed_at = 26;
   optional InternalWorkItemAskView active_ask = 27;
+  optional InternalWorkItemSourceView source = 28;
+  optional string waiting_since = 29;
 }
 
 // InternalWorkItemCommentView mirrors WorkItemCommentView for internal Agent Bridge responses.
@@ -488,6 +500,7 @@ message InternalWorkItemCommentView {
   optional InternalWorkItemAskView ask = 9;
   optional string reply_to_comment_id = 10;
   optional string reply_to_question = 11;
+  optional InternalWorkItemSourceView source = 12;
 }
 
 // InternalWorkItemLinkView mirrors WorkItemLinkView for internal Agent Bridge responses.
@@ -541,6 +554,8 @@ message InternalWorkItemDetailView {
   repeated InternalWorkItemLinkView links = 29 [(api.go_tag) = 'json:"links"'];
   optional InternalWorkItemAskView active_ask = 30;
   repeated InternalWorkItemCommentView comments = 31 [(api.go_tag) = 'json:"comments"'];
+  optional InternalWorkItemSourceView source = 32;
+  optional string waiting_since = 33;
 }
 
 // InternalListWorkItemsRequest lists work items visible inside the caller Run scope.

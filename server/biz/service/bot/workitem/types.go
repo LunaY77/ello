@@ -16,11 +16,32 @@ type CommentWakeRequest struct {
 	TriggerKind string
 }
 
+// CommentWakeResult carries the session timeline node and run identifiers
+// produced when CommentWakePort wakes a Bot session (immediately started or
+// live-steered). Queued wakes leave NodeID nil until RunScheduler persists the
+// turn node and triggers AttachCommentSourceFromWake asynchronously.
+type CommentWakeResult struct {
+	SessionID   string
+	NodeID      *string
+	RunID       *string
+	QueueItemID *string
+}
+
 // CommentWakePort submits a wake-up turn into a Bot's session scheduler when
 // a user comments on a work item. Implementations must never roll back the
 // already-committed comment if scheduling fails.
 type CommentWakePort interface {
-	WakeSession(ctx context.Context, req CommentWakeRequest) error
+	WakeSession(ctx context.Context, req CommentWakeRequest) (CommentWakeResult, error)
+}
+
+// SourceView points a work item or timeline comment back to the originating
+// session timeline node so clients can jump directly to the source conversation.
+type SourceView struct {
+	SessionID string  `json:"session_id"`
+	NodeID    string  `json:"node_id"`
+	Seq       int64   `json:"seq"`
+	RunID     *string `json:"run_id,omitempty"`
+	Reachable bool    `json:"reachable"`
 }
 
 // WorkItem hierarchy, DAG, and pagination safety limits.
@@ -106,6 +127,7 @@ type AskPayload struct {
 	Recommended *string     `json:"recommended,omitempty"`
 	State       AskState    `json:"state"`
 	MultiSelect bool        `json:"multi_select"`
+	CreatedAt   string      `json:"created_at"`
 }
 
 // AttachmentView describes a persisted work item attachment.
@@ -225,6 +247,8 @@ type View struct {
 	UpdatedAt         string          `json:"updated_at"`
 	ClosedAt          *string         `json:"closed_at,omitempty"`
 	ActiveAsk         *AskPayload     `json:"active_ask,omitempty"`
+	Source            *SourceView     `json:"source,omitempty"`
+	WaitingSince      *string         `json:"waiting_since,omitempty"`
 }
 
 // CommentView represents a single work_item_comments entry.
@@ -240,6 +264,7 @@ type CommentView struct {
 	ReplyToCommentID *string           `json:"reply_to_comment_id,omitempty"`
 	ReplyToQuestion  *string           `json:"reply_to_question,omitempty"`
 	CreatedAt        string            `json:"created_at"`
+	Source           *SourceView       `json:"source,omitempty"`
 }
 
 // LinkView represents a single work_item_links entry.

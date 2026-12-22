@@ -32,6 +32,7 @@ func (h *Handler) ListSessions(ctx context.Context, c *app.RequestContext) {
 	}
 	resp, err := h.svc.ListSessions(ctx, sessionsvc.ListRequest{
 		BotID:            req.GetBotId(),
+		OriginBotID:      req.GetOriginBotId(),
 		ProjectID:        req.GetProjectId(),
 		WorktreeID:       req.GetWorktreeId(),
 		SessionKind:      sessionsvc.Kind(strings.TrimSpace(req.GetSessionKind())),
@@ -39,6 +40,7 @@ func (h *Handler) ListSessions(ctx context.Context, c *app.RequestContext) {
 		IncludeArchived:  req.GetIncludeArchived(),
 		IncludeHome:      req.IncludeHome,
 		UnreadOnly:       req.GetUnreadOnly(),
+		Live:             req.Live,
 		Query:            req.GetQ(),
 		Cursor:           req.GetCursor(),
 		Limit:            limit,
@@ -179,6 +181,34 @@ func (h *Handler) ListSessionRecords(ctx context.Context, c *app.RequestContext)
 		pack.Error(c, errno.ValidationError.WithMessage("before_seq must be an integer >= 0."))
 		return
 	}
+	if req.AroundSeq != nil {
+		if *req.AroundSeq < 0 {
+			pack.Error(c, errno.ValidationError.WithMessage("around_seq must be an integer >= 0."))
+			return
+		}
+		if req.AfterSeq != nil || req.BeforeSeq != nil || strings.TrimSpace(req.GetCursor()) != "" {
+			pack.Error(c, errno.ValidationError.WithMessage("around_seq cannot be combined with after_seq, before_seq, or cursor."))
+			return
+		}
+	}
+	var beforeLimitPtr *int
+	if req.BeforeLimit != nil {
+		v := int(*req.BeforeLimit)
+		if v < 0 || v > 200 {
+			pack.Error(c, errno.ValidationError.WithMessage("before_limit must be between 0 and 200."))
+			return
+		}
+		beforeLimitPtr = &v
+	}
+	var afterLimitPtr *int
+	if req.AfterLimit != nil {
+		v := int(*req.AfterLimit)
+		if v < 0 || v > 200 {
+			pack.Error(c, errno.ValidationError.WithMessage("after_limit must be between 0 and 200."))
+			return
+		}
+		afterLimitPtr = &v
+	}
 	limit, err := boundedInt("limit", req.Limit, 50, 1, 200)
 	if err != nil {
 		pack.Error(c, err)
@@ -193,11 +223,14 @@ func (h *Handler) ListSessionRecords(ctx context.Context, c *app.RequestContext)
 		return
 	}
 	resp, err := h.svc.ListRecords(ctx, req.GetSid(), sessionsvc.RecordsRequest{
-		AfterSeq:  req.AfterSeq,
-		BeforeSeq: req.BeforeSeq,
-		Cursor:    req.GetCursor(),
-		Limit:     limit,
-		Branch:    branch,
+		AfterSeq:    req.AfterSeq,
+		BeforeSeq:   req.BeforeSeq,
+		AroundSeq:   req.AroundSeq,
+		BeforeLimit: beforeLimitPtr,
+		AfterLimit:  afterLimitPtr,
+		Cursor:      req.GetCursor(),
+		Limit:       limit,
+		Branch:      branch,
 	})
 	if err != nil {
 		pack.Error(c, err)

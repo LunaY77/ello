@@ -563,7 +563,9 @@ export class FakeBackend {
         id,
         bot_id: botId,
         bot_name: init.bot_name ?? botName,
-        harness_id: init.harness_id ?? bot?.default_harness_id ?? 'claude',
+        harness_id: (init.harness_id ??
+          bot?.default_harness_id ??
+          'claude') as Session['harness_id'],
         effective_config: init.effective_config ?? {
           model: bot?.default_model ?? 'Claude Opus 5.5',
           effort: bot?.default_effort ?? 'medium',
@@ -1796,6 +1798,7 @@ export class FakeBackend {
             active_run_count: 0,
             pending_inbox_count: 0,
             unread_session_count: 0,
+            session_count: 1,
             last_active_at: stamp,
             next_scheduled_at: null,
           },
@@ -3630,6 +3633,8 @@ export class FakeBackend {
           title: forked.title,
           forked_at_node_id: forkNodeId,
           updated_at: forked.updated_at,
+          status: 'active',
+          has_active_run: false,
         });
       }
       return jsonOk(
@@ -3790,7 +3795,7 @@ export class FakeBackend {
           session_kind: 'project',
           bot_id: target.id,
           bot_name: target.name,
-          harness_id: target.default_harness_id,
+          harness_id: target.default_harness_id as Session['harness_id'],
           title: nextTitle,
           forked_from_session_id: session.id,
           forked_at_node_id: this.#records.get(sid)?.at(-1)?.node_id ?? null,
@@ -3866,7 +3871,7 @@ export class FakeBackend {
 
       session.bot_id = target.id;
       session.bot_name = target.name;
-      session.harness_id = target.default_harness_id;
+      session.harness_id = target.default_harness_id as Session['harness_id'];
       session.revision += 1;
       session.updated_at = this.stamp();
       this.#emitChange('session', sid, 'updated', session.revision);

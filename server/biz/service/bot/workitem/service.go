@@ -111,30 +111,60 @@ func (s *Service) emitWorkItemActivity(
 	itemID, title string,
 	status Status,
 	summary string,
-) {
+) *model.SessionNode {
+	return s.emitWorkItemVerbActivity(ctx, sessionID, runID, itemID, title, status, sessjournal.ActivityVerbItemUpdated, summary)
+}
+
+func (s *Service) emitWorkItemCommentActivity(
+	ctx context.Context,
+	sessionID string,
+	runID *string,
+	itemID, title string,
+	status Status,
+	commentBody string,
+) *model.SessionNode {
+	summary := strings.TrimSpace(commentBody)
+	if summary == "" {
+		summary = "Added comment"
+	}
+	return s.emitWorkItemVerbActivity(ctx, sessionID, runID, itemID, title, status, sessjournal.ActivityVerbCommented, summary)
+}
+
+func (s *Service) emitWorkItemVerbActivity(
+	ctx context.Context,
+	sessionID string,
+	runID *string,
+	itemID, title string,
+	status Status,
+	verb sessjournal.ActivityVerb,
+	summary string,
+) *model.SessionNode {
 	pub := s.activityPublisher()
 	cleanSID := strings.TrimSpace(sessionID)
 	cleanItemID := strings.TrimSpace(itemID)
 	if pub == nil || cleanSID == "" || cleanItemID == "" {
-		return
+		return nil
 	}
 	if strings.TrimSpace(summary) == "" {
 		summary = workItemStatusSummary(status, nil)
 	}
-	if _, err := pub.PublishActivity(ctx, cleanSID, sessjournal.SessionActivityEvent{
+	node, err := pub.PublishActivity(ctx, cleanSID, sessjournal.SessionActivityEvent{
 		ActivityID:   "work_item:" + cleanItemID,
 		Domain:       sessjournal.ActivityDomainWorkItem,
-		Verb:         sessjournal.ActivityVerbItemUpdated,
+		Verb:         verb,
 		EntityID:     cleanItemID,
 		State:        string(status),
 		SubjectLabel: title,
 		Summary:      summary,
 		TargetKind:   sessjournal.ActivityTargetWorkItem,
 		TargetID:     cleanItemID,
-	}, runID); err != nil {
+	}, runID)
+	if err != nil {
 		s.logger.WarnContext(ctx, "workitem: failed to publish session.activity notice",
-			"session_id", cleanSID, "item_id", cleanItemID, "state", status, "err", err)
+			"session_id", cleanSID, "item_id", cleanItemID, "verb", verb, "state", status, "err", err)
+		return nil
 	}
+	return node
 }
 
 func resolveActivitySessionID(callerSID string, itemSID *string) string {
@@ -377,15 +407,20 @@ func (s *Service) createItem(ctx context.Context, in CreateInput, callerSessionI
 	}
 	view := &views[0]
 	if targetSID := resolveActivitySessionID(callerSessionID, view.SessionID); targetSID != "" {
-		s.emitWorkItemActivity(
+		runIDPtr := optionalNonEmptyPtr(callerRunID)
+		if node := s.emitWorkItemActivity(
 			ctx,
 			targetSID,
-			optionalNonEmptyPtr(callerRunID),
+			runIDPtr,
 			view.ID,
 			view.Title,
 			view.Status,
 			workItemCreateSummary(view.Status, view.WaitingNote),
-		)
+		); node != nil {
+			if s.backfillWorkItemSource(ctx, view.ID, node.SessionID, node.NodeID) {
+				view.Source = sourceViewFromNode(node, runIDPtr)
+			}
+		}
 	}
 	return view, nil
 }
@@ -449,9 +484,9 @@ func (s *Service) GetItem(ctx context.Context, itemID string) (*DetailView, erro
 	if err != nil {
 		return nil, err
 	}
-	comments := make([]CommentView, len(commentRows))
-	for i, c := range commentRows {
-		comments[i] = rowToCommentView(c)
+	comments, err := s.hydrateCommentViews(ctx, commentRows)
+	if err != nil {
+		return nil, err
 	}
 	return &DetailView{
 		View:         baseViews[0],
@@ -524,21 +559,23 @@ func (s *Service) updateItem(ctx context.Context, itemID string, in UpdateInput,
 		maxAttempts = 5
 	}
 	var (
-		updatedRow   *model.WorkItem
-		prevStatus   Status
-		didChange    bool
-		cancelledIDs []string
-		lastErr      error
+		updatedRow      *model.WorkItem
+		prevStatus      Status
+		statusCommentID string
+		didChange       bool
+		cancelledIDs    []string
+		lastErr         error
 	)
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		now := s.db.NowISO()
 		err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
-			row, oldStatus, extraEvs, dismissedIDs, changed, txErr := s.updateWorkItemInTx(ctx, tx, itemID, in, now)
+			row, oldStatus, stCommentID, extraEvs, dismissedIDs, changed, txErr := s.updateWorkItemInTx(ctx, tx, itemID, in, now)
 			if txErr != nil {
 				return nil, txErr
 			}
 			updatedRow = row
 			prevStatus = oldStatus
+			statusCommentID = stCommentID
 			didChange = changed
 			cancelledIDs = dismissedIDs
 			if !changed {
@@ -577,15 +614,18 @@ func (s *Service) updateItem(ctx context.Context, itemID string, in UpdateInput,
 	view := &views[0]
 	if didChange && view.Status != prevStatus {
 		if targetSID := resolveActivitySessionID(callerSessionID, view.SessionID); targetSID != "" {
-			s.emitWorkItemActivity(
+			runIDPtr := optionalNonEmptyPtr(callerRunID)
+			if node := s.emitWorkItemActivity(
 				ctx,
 				targetSID,
-				optionalNonEmptyPtr(callerRunID),
+				runIDPtr,
 				view.ID,
 				view.Title,
 				view.Status,
 				workItemTransitionSummary(prevStatus, view.Status, view.WaitingNote),
-			)
+			); node != nil && statusCommentID != "" {
+				s.backfillCommentSource(ctx, view.ID, statusCommentID, node.SessionID, node.NodeID, runIDPtr)
+			}
 		}
 	}
 	return view, nil
@@ -597,13 +637,13 @@ func (s *Service) updateWorkItemInTx(
 	itemID string,
 	in UpdateInput,
 	now string,
-) (*model.WorkItem, Status, []dal.OutboxEvent, []string, bool, error) {
+) (*model.WorkItem, Status, string, []dal.OutboxEvent, []string, bool, error) {
 	row, err := loadWorkItemOr404InTx(ctx, tx, itemID)
 	if err != nil {
-		return nil, "", nil, nil, false, err
+		return nil, "", "", nil, nil, false, err
 	}
 	if !in.AutoRevision && row.Revision != in.ExpectedRevision {
-		return nil, "", nil, nil, false, errno.RevisionConflict.WithMessage(
+		return nil, "", "", nil, nil, false, errno.RevisionConflict.WithMessage(
 			fmt.Sprintf("Work item %q revision mismatch: expected %d, current %d.", itemID, in.ExpectedRevision, row.Revision),
 		)
 	}
@@ -613,30 +653,33 @@ func (s *Service) updateWorkItemInTx(
 	// Short-circuit empty updates and idempotent duplicate transitions (such as
 	// setting an already-done item to done) without bumping revision.
 	if !hasEffectiveWorkItemChange(row, in) {
-		return row, prevStatus, nil, nil, false, nil
+		return row, prevStatus, "", nil, nil, false, nil
 	}
 	effectiveTaskID := row.SwarmTaskID
 	if in.SetSwarmTaskID {
 		effectiveTaskID = in.SwarmTaskID
 	}
 	var (
-		extraEvents  []dal.OutboxEvent
-		dismissedIDs []string
+		extraEvents     []dal.OutboxEvent
+		dismissedIDs    []string
+		statusCommentID string
 	)
 	statusChanged := in.Status != nil && string(*in.Status) != row.Status
 	if statusChanged {
 		if err := assertLegalTransition(row, *in.Status, in.Force, in.AllowReopen); err != nil {
-			return nil, "", nil, nil, false, err
+			return nil, "", "", nil, nil, false, err
 		}
 		if *in.Status == StatusNeedsYou {
 			if err := ensurePendingInboxForNeedsYouInTx(ctx, tx, row.ID); err != nil {
-				return nil, "", nil, nil, false, err
+				return nil, "", "", nil, nil, false, err
 			}
 		}
 		if *in.Status == StatusDone {
-			if err := enforceDoneClosingGatesInTx(ctx, tx, s.logger, row, effectiveTaskID, in.Force, in.ForceReason, now); err != nil {
-				return nil, "", nil, nil, false, err
+			forceCmtID, gErr := enforceDoneClosingGatesInTx(ctx, tx, s.logger, row, effectiveTaskID, in.Force, in.ForceReason, now)
+			if gErr != nil {
+				return nil, "", "", nil, nil, false, gErr
 			}
+			statusCommentID = forceCmtID
 		}
 		var voidReason string
 		switch {
@@ -650,7 +693,7 @@ func (s *Service) updateWorkItemInTx(
 		if voidReason != "" {
 			evs, ids, vErr := supersedeOrVoidOpenAsksInTx(ctx, tx, row.ID, AskStateVoided, voidReason, now)
 			if vErr != nil {
-				return nil, "", nil, nil, false, vErr
+				return nil, "", "", nil, nil, false, vErr
 			}
 			extraEvents = append(extraEvents, evs...)
 			dismissedIDs = ids
@@ -664,11 +707,11 @@ func (s *Service) updateWorkItemInTx(
 		optPtr(in.SetSessionID, in.SessionID),
 		optPtr(in.SetSwarmTaskID, in.SwarmTaskID),
 	); err != nil {
-		return nil, "", nil, nil, false, err
+		return nil, "", "", nil, nil, false, err
 	}
 	if in.SetParentItemID && !equalStrPtr(in.ParentItemID, row.ParentItemID) {
 		if err := reparentWorkItemInTx(ctx, tx, row, in.ParentItemID, now); err != nil {
-			return nil, "", nil, nil, false, err
+			return nil, "", "", nil, nil, false, err
 		}
 	}
 	prevRevision := row.Revision
@@ -698,10 +741,10 @@ func (s *Service) updateWorkItemInTx(
 			wi.UpdatedAt.Value(now),
 		)
 	if err != nil {
-		return nil, "", nil, nil, false, err
+		return nil, "", "", nil, nil, false, err
 	}
 	if upd.RowsAffected == 0 {
-		return nil, "", nil, nil, false, errno.RevisionConflict.WithMessage(
+		return nil, "", "", nil, nil, false, errno.RevisionConflict.WithMessage(
 			fmt.Sprintf("Concurrent modification on work item %q.", itemID),
 		)
 	}
@@ -721,14 +764,16 @@ func (s *Service) updateWorkItemInTx(
 			in.ForceReason,
 			in.Force,
 		)
-		if cErr := AppendSystemEventInTx(ctx, tx, row.ID, body, now); cErr != nil {
-			return nil, "", nil, nil, false, cErr
+		cmtID, cErr := appendSystemEventWithIDInTx(ctx, tx, row.ID, body, now)
+		if cErr != nil {
+			return nil, "", "", nil, nil, false, cErr
 		}
+		statusCommentID = cmtID
 	} else if !statusChanged && prevStatus == StatusWaiting && in.SetWaitingNote {
 		newWaitingNote := trimmedOptionalStr(row.WaitingNote)
 		if newWaitingNote != prevWaitingNote && newWaitingNote != "" {
 			if cErr := AppendSystemEventInTx(ctx, tx, row.ID, FormatWaitingNoteUpdatedEvent(newWaitingNote), now); cErr != nil {
-				return nil, "", nil, nil, false, cErr
+				return nil, "", "", nil, nil, false, cErr
 			}
 		}
 	}
@@ -736,10 +781,10 @@ func (s *Service) updateWorkItemInTx(
 		prevOwnerName := LookupPureBotNameInTx(ctx, tx, prevOwnerBotID)
 		newOwnerName := LookupPureBotNameInTx(ctx, tx, row.OwnerBotID)
 		if cErr := AppendSystemEventInTx(ctx, tx, row.ID, FormatOwnerChangedEvent(prevOwnerName, newOwnerName), now); cErr != nil {
-			return nil, "", nil, nil, false, cErr
+			return nil, "", "", nil, nil, false, cErr
 		}
 	}
-	return row, prevStatus, extraEvents, dismissedIDs, true, nil
+	return row, prevStatus, statusCommentID, extraEvents, dismissedIDs, true, nil
 }
 
 func hasEffectiveWorkItemChange(row *model.WorkItem, in UpdateInput) bool {
@@ -956,6 +1001,7 @@ func (s *Service) AskNeedsYou(ctx context.Context, itemID string, in AskNeedsYou
 			Recommended: recPtr,
 			State:       AskStateOpen,
 			MultiSelect: in.MultiSelect,
+			CreatedAt:   now,
 		})
 		if aErr != nil {
 			return nil, aErr
@@ -1025,17 +1071,17 @@ func (s *Service) AskNeedsYou(ctx context.Context, itemID string, in AskNeedsYou
 	if err != nil {
 		return nil, err
 	}
-	if prevStatus != StatusNeedsYou {
-		if targetSID := resolveActivitySessionID("", views[0].SessionID); targetSID != "" {
-			s.emitWorkItemActivity(
-				ctx,
-				targetSID,
-				nil,
-				views[0].ID,
-				views[0].Title,
-				StatusNeedsYou,
-				strings.TrimSpace(in.Question),
-			)
+	if targetSID := resolveActivitySessionID("", views[0].SessionID); targetSID != "" {
+		if node := s.emitWorkItemActivity(
+			ctx,
+			targetSID,
+			nil,
+			views[0].ID,
+			views[0].Title,
+			StatusNeedsYou,
+			strings.TrimSpace(in.Question),
+		); node != nil {
+			s.backfillCommentSource(ctx, views[0].ID, commentID, node.SessionID, node.NodeID, nil)
 		}
 	}
 	return &AskNeedsYouResult{
@@ -1075,9 +1121,9 @@ func (s *Service) ListComments(ctx context.Context, itemID, cursor string, limit
 	if hasMore {
 		rows = rows[:clamped]
 	}
-	items := make([]CommentView, len(rows))
-	for i, c := range rows {
-		items[i] = rowToCommentView(c)
+	items, err := s.hydrateCommentViews(ctx, rows)
+	if err != nil {
+		return nil, err
 	}
 	var nextCursor *string
 	if hasMore && len(rows) > 0 {
@@ -1165,9 +1211,10 @@ func (s *Service) AddComment(ctx context.Context, itemID string, in CreateCommen
 	}
 	// Plain supplementary comments or comments posted while the item is suspended
 	// in needs_you never prematurely wake the Bot; they are delivered together
-	// with the user's formal decision.
+	// with the user's formal decision and intentionally leave source nil.
+	var commentSource *SourceView
 	if authorKind == CommentAuthorUser && !in.Plain && s.commentWake != nil && itemSnapshot != nil && itemSnapshot.Status != string(StatusNeedsYou) {
-		s.wakeSessionForUserComment(ctx, itemSnapshot, cid, in.Body, attachments)
+		commentSource = s.wakeSessionForUserComment(ctx, itemSnapshot, cid, in.Body, attachments)
 	}
 	return &CommentView{
 		ID:          cid,
@@ -1178,6 +1225,7 @@ func (s *Service) AddComment(ctx context.Context, itemID string, in CreateCommen
 		Body:        in.Body,
 		Attachments: attachments,
 		CreatedAt:   now,
+		Source:      commentSource,
 	}, nil
 }
 
@@ -1186,10 +1234,10 @@ func (s *Service) wakeSessionForUserComment(
 	item *model.WorkItem,
 	commentID, body string,
 	attachments []string,
-) {
+) *SourceView {
 	sess, ok := s.resolveCommentWakeSession(ctx, item, commentID)
 	if !ok {
-		return
+		return nil
 	}
 	botRow, err := s.db.ReaderQuery.Bot.WithContext(ctx).
 		Where(s.db.ReaderQuery.Bot.ID.Eq(sess.BotID)).
@@ -1197,13 +1245,13 @@ func (s *Service) wakeSessionForUserComment(
 	if err != nil {
 		s.logger.WarnContext(ctx, "workitem: skipping comment wake because target bot could not be loaded",
 			"item_id", item.ID, "comment_id", commentID, "session_id", sess.ID, "bot_id", sess.BotID, "error", err)
-		return
+		return nil
 	}
 	if botRow.ArchivedAt != nil || botRow.Enabled == 0 || botRow.Paused != 0 {
 		s.logger.WarnContext(ctx, "workitem: skipping comment wake because target bot is paused or inactive",
 			"item_id", item.ID, "comment_id", commentID, "session_id", sess.ID, "bot_id", botRow.ID,
 			"paused", botRow.Paused != 0, "enabled", botRow.Enabled != 0, "archived", botRow.ArchivedAt != nil)
-		return
+		return nil
 	}
 	req := CommentWakeRequest{
 		SessionID:   sess.ID,
@@ -1212,10 +1260,23 @@ func (s *Service) wakeSessionForUserComment(
 		SourceKind:  "work_item_comment",
 		TriggerKind: "user",
 	}
-	if err := s.commentWake.WakeSession(ctx, req); err != nil {
+	wakeRes, err := s.commentWake.WakeSession(ctx, req)
+	if err != nil {
 		s.logger.WarnContext(ctx, "workitem: failed to wake session after user comment",
 			"item_id", item.ID, "comment_id", commentID, "session_id", sess.ID, "bot_id", botRow.ID, "error", err)
+		return nil
 	}
+	if wakeRes.NodeID != nil && strings.TrimSpace(*wakeRes.NodeID) != "" {
+		nid := strings.TrimSpace(*wakeRes.NodeID)
+		sid := sess.ID
+		if strings.TrimSpace(wakeRes.SessionID) != "" {
+			sid = strings.TrimSpace(wakeRes.SessionID)
+		}
+		if s.backfillCommentSource(ctx, item.ID, commentID, sid, nid, wakeRes.RunID) {
+			return s.hydrateSingleSource(ctx, sid, nid, wakeRes.RunID)
+		}
+	}
+	return nil
 }
 
 func (s *Service) resolveCommentWakeSession(ctx context.Context, item *model.WorkItem, commentID string) (*model.Session, bool) {
@@ -1739,7 +1800,22 @@ func (s *Service) hydrateWorkItems(ctx context.Context, rows []*model.WorkItem) 
 		}
 	}
 
-	pendingByItem, blockedByItem, progressByItem, activeAskByItem, err := s.loadItemProjections(ctx, itemIDs)
+	pendingByItem, earliestPendingAt, blockedByItem, progressByItem, activeAskByItem, err := s.loadItemProjections(ctx, itemIDs)
+	if err != nil {
+		return nil, err
+	}
+
+	sourceRefs := make([]sourceRef, 0, len(rows))
+	for _, r := range rows {
+		if r.SourceSessionID != nil && r.SourceNodeID != nil &&
+			strings.TrimSpace(*r.SourceSessionID) != "" && strings.TrimSpace(*r.SourceNodeID) != "" {
+			sourceRefs = append(sourceRefs, sourceRef{
+				sessionID: *r.SourceSessionID,
+				nodeID:    *r.SourceNodeID,
+			})
+		}
+	}
+	srcByKey, err := s.hydrateSources(ctx, sourceRefs)
 	if err != nil {
 		return nil, err
 	}
@@ -1758,6 +1834,12 @@ func (s *Service) hydrateWorkItems(ctx context.Context, rows []*model.WorkItem) 
 		if blkIDs == nil {
 			blkIDs = []string{}
 		}
+		var srcView *SourceView
+		if r.SourceSessionID != nil && r.SourceNodeID != nil {
+			srcView = srcByKey[sourceRefKey(strings.TrimSpace(*r.SourceSessionID), strings.TrimSpace(*r.SourceNodeID))]
+		}
+		activeAsk := activeAskByItem[r.ID]
+		waitingSince := resolveWaitingSince(activeAsk, earliestPendingAt[r.ID])
 		out[i] = View{
 			ID:                r.ID,
 			ParentItemID:      r.ParentItemID,
@@ -1785,31 +1867,55 @@ func (s *Service) hydrateWorkItems(ctx context.Context, rows []*model.WorkItem) 
 			CreatedAt:         r.CreatedAt,
 			UpdatedAt:         r.UpdatedAt,
 			ClosedAt:          r.ClosedAt,
-			ActiveAsk:         activeAskByItem[r.ID],
+			ActiveAsk:         activeAsk,
+			Source:            srcView,
+			WaitingSince:      waitingSince,
 		}
 	}
 	return out, nil
 }
 
+func resolveWaitingSince(activeAsk *AskPayload, earliestPendingInboxAt string) *string {
+	var best string
+	if activeAsk != nil && strings.TrimSpace(activeAsk.CreatedAt) != "" {
+		best = strings.TrimSpace(activeAsk.CreatedAt)
+	}
+	if p := strings.TrimSpace(earliestPendingInboxAt); p != "" && (best == "" || p < best) {
+		best = p
+	}
+	if best == "" {
+		return nil
+	}
+	return &best
+}
+
 func (s *Service) loadItemProjections(
 	ctx context.Context,
 	itemIDs []string,
-) (map[string][]string, map[string][]string, map[string]ProgressSummary, map[string]*AskPayload, error) {
+) (map[string][]string, map[string]string, map[string][]string, map[string]ProgressSummary, map[string]*AskPayload, error) {
 	pendingByItem := make(map[string][]string, len(itemIDs))
+	earliestPendingAt := make(map[string]string, len(itemIDs))
 	var pendPairs []struct {
 		ItemID      string
 		InboxItemID string
+		CreatedAt   string
 	}
 	if err := s.db.ReaderDB.WithContext(ctx).
 		Table("work_item_links AS l").
-		Select("l.item_id, l.inbox_item_id").
+		Select("l.item_id, l.inbox_item_id, i.created_at").
 		Joins("JOIN inbox_items AS i ON i.id = l.inbox_item_id").
 		Where("l.item_id IN ? AND i.state = ?", itemIDs, "pending").
+		Order("i.created_at ASC, i.id ASC").
 		Scan(&pendPairs).Error; err != nil {
-		return nil, nil, nil, nil, err
+		return nil, nil, nil, nil, nil, err
 	}
 	for _, p := range pendPairs {
 		pendingByItem[p.ItemID] = append(pendingByItem[p.ItemID], p.InboxItemID)
+		if p.CreatedAt != "" {
+			if cur, exists := earliestPendingAt[p.ItemID]; !exists || p.CreatedAt < cur {
+				earliestPendingAt[p.ItemID] = p.CreatedAt
+			}
+		}
 	}
 
 	blockedByItem := make(map[string][]string, len(itemIDs))
@@ -1824,7 +1930,7 @@ func (s *Service) loadItemProjections(
 		Where("d.item_id IN ? AND up.status NOT IN ?", itemIDs, []string{"done", "cancelled"}).
 		Order("d.created_at ASC, d.depends_on_item_id ASC").
 		Scan(&depPairs).Error; err != nil {
-		return nil, nil, nil, nil, err
+		return nil, nil, nil, nil, nil, err
 	}
 	for _, dp := range depPairs {
 		blockedByItem[dp.ItemID] = append(blockedByItem[dp.ItemID], dp.DependsOnItemID)
@@ -1836,7 +1942,7 @@ func (s *Service) loadItemProjections(
 		Where(s.db.ReaderQuery.WorkItem.ParentItemID.In(itemIDs...)).
 		Find()
 	if err != nil {
-		return nil, nil, nil, nil, err
+		return nil, nil, nil, nil, nil, err
 	}
 	for _, c := range children {
 		if c.ParentItemID == nil {
@@ -1868,17 +1974,17 @@ func (s *Service) loadItemProjections(
 		Order(s.db.ReaderQuery.WorkItemComment.CreatedAt.Desc(), s.db.ReaderQuery.WorkItemComment.ID.Desc()).
 		Find()
 	if err != nil {
-		return nil, nil, nil, nil, err
+		return nil, nil, nil, nil, nil, err
 	}
 	for _, cmt := range askRows {
 		if _, alreadyFound := activeAskByItem[cmt.ItemID]; alreadyFound {
 			continue
 		}
-		if ask := parseAskJSON(cmt.AskJSON, cmt.ID); ask != nil && ask.State == AskStateOpen {
+		if ask := parseAskJSON(cmt.AskJSON, cmt.ID, cmt.CreatedAt); ask != nil && ask.State == AskStateOpen {
 			activeAskByItem[cmt.ItemID] = ask
 		}
 	}
-	return pendingByItem, blockedByItem, progressByItem, activeAskByItem, nil
+	return pendingByItem, earliestPendingAt, blockedByItem, progressByItem, activeAskByItem, nil
 }
 
 func validateCreateWorkItem(in CreateInput) (string, Status, Priority, error) {

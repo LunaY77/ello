@@ -135,9 +135,9 @@ sequenceDiagram
 | 13 | `queue.updated` | 排队与转向 | `{queue_item_id, status, delivery_mode, position}`，反映 `run_queue_items` 入队、插队转向或取消 |
 | 14 | `browser.agent_cursor` | 受管浏览器 | **强校验必填精确小写 `browser_tab_id`**（严禁废弃别名 `browser_page_id`），携带目标元素/坐标驱动桌面同屏虚拟光标 |
 | 15 | `browser.handoff_required` | 受管浏览器 | **强校验必填精确小写 `browser_tab_id` 与枚举 `reason`**（仅允许 `passkey \| captcha \| login \| payment \| permission \| other`），通知用户人工接管登录/验证码 |
-| 16 | `workbench.command` | 工作台铺场 | 携带 `action`（打开文件/终端/浏览器或 `cleanup_lease` 清场）、`terminal_id`、`url`、`lease` 等指令联动 Bot Space 标签栏 |
+| 16 | `workbench.command` | 工作台铺场 | 携带 `action`（打开文件/终端/浏览器或 `cleanup_lease` 清场）、`bot_id`、可选 `session_id`、`terminal_id`、`url`、`lease` 等指令联动 Bot Space 标签栏 |
 | 17 | `suggestion.generated` | 交互辅助 | 单轮完成后推送的后续快捷追问建议 |
-| 18 | `system.notice` | 系统时间线 | 时间线结构化通知（如 `bot.create_offer`、`bot.create_offer.resolved`、引擎切换、旁路合并） |
+| 18 | `system.notice` | 系统时间线 | 时间线结构化通知（含 `session.activity` 统一活动流动词 `item_updated\|asked\|commented\|handed\|spawned\|watch_armed\|watch_over\|watch_cancelled`、`bot.create_offer`、`bot.create_offer.resolved`、引擎切换、旁路合并）；工作项活动行与唤醒节点落盘后经不递增 `revision` 的小事务回写原话锚点并广播 `work_item` `entity.changed` 增量刷新 |
 | 19 | `error` | 异常上报 | `{"code": "<ERRNO_KEY>", "message": "<脱敏可读错误说明>"}` |
 | 20 | `resync_required` | 断线重同步 | 无 `id:` 行：`{event: "resync_required", session_id, reason: "cursor_evicted\|cursor_ahead\|invalid_cursor", requested_seq, oldest_available_seq, latest_seq, at}` |
 

@@ -294,6 +294,7 @@ func initBotAndSessionAndHarness(
 		Bus:           sessBus,
 		Gate:          scheduler.NewConcurrencyGate(nil, nil),
 		GitCheckpoint: &GitCheckpointAdapter{DB: pair, Workspace: b.workspaceSvc},
+		Redactor:      redactor.Redactor(),
 		ElloHome:      dataDir,
 		AgyQuotaProvider: func() *sessionsvc.QuotaSnapshotForUsage {
 			if b.harnessRegistry == nil {
@@ -324,6 +325,7 @@ func initBotAndSessionAndHarness(
 	})
 	b.slotCoord = newRunSlotCoordinator(pair, sessSvc)
 	b.workItemSvc.SetCommentWakePort(&workItemCommentWakeAdapter{sessions: sessSvc})
+	sessSvc.Scheduler().SetOnWorkItemWakePersisted(b.workItemSvc.AttachCommentSourceFromWake)
 	b.sessionHandler = sessionhandler.NewHandler(sessSvc)
 
 	report, err := sessSvc.Scheduler().RecoverOnStartup(ctx)

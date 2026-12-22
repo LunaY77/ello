@@ -43,6 +43,7 @@ describe('item-detail-helpers (pure domain logic)', () => {
       recommended: 'opt_1',
       state: 'open',
       multi_select: false,
+      created_at: '2026-12-20T00:00:00.000Z',
     };
     const baseComment: WorkItemComment = {
       id: 'wicmt_ask_1',
@@ -108,6 +109,7 @@ describe('item-detail-helpers (pure domain logic)', () => {
       options: [],
       state: 'open',
       multi_select: false,
+      created_at: '2026-12-20T00:00:00.000Z',
     });
     expect(fallbackTarget?.commentId).toBe('wicmt_live_open');
     expect(fallbackTarget?.ask.options).toEqual([]);
@@ -160,6 +162,7 @@ describe('item-detail-helpers (pure domain logic)', () => {
         options: [],
         state,
         multi_select: false,
+        created_at: '2026-12-20T00:00:00.000Z',
       },
       created_at: '2026-12-20T00:00:00.000Z',
     });

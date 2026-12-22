@@ -1100,7 +1100,10 @@ func buildSessionView(sess *model.Session, bRow *model.Bot) SessionView {
 			PermissionMode: permMode,
 			ComputerTarget: bRow.ComputerTarget,
 		},
-		Context:   SessionContextStatsView{Breakdown: map[string]int{}},
-		SideChats: []SideChatSummaryView{},
+		Context:            SessionContextStatsView{Breakdown: map[string]int{}},
+		SideChats:          []SideChatSummaryView{},
+		LastMessagePreview: sess.LastMessagePreview,
+		OriginBotID:        sess.OriginBotID,
+		OriginWorkflowID:   sess.OriginWorkflowID,
 	}
 }

@@ -246,4 +246,24 @@ describe('dispatchWorkbenchCommand (Focus Etiquette & Stage-Setting)', () => {
       ]?.secondary?.tabs.some((t) => t.leaseId === 'lease_mc_1'),
     ).toBe(false);
   });
+
+  it('accepts optional session_id on WorkbenchCommandPayload without breaking dispatch', () => {
+    getWorkbenchActions().activateBotSpace('bot_alpha', 'Home');
+    const res = dispatchWorkbenchCommand(
+      {
+        command_id: 'cmd_sess_scope_1',
+        action: 'open_tab',
+        bot_id: 'bot_alpha',
+        session_id: 'sess_target_1',
+        tab_kind: 'browser',
+        pane: 'secondary',
+        url: 'http://localhost:5173/preview',
+        title: 'Preview',
+        focus: true,
+      },
+      { currentPathname: '/b/bot_alpha' },
+    );
+    expect(res.applied).toBe(true);
+    expect(res.backgroundStaged).toBe(false);
+  });
 });

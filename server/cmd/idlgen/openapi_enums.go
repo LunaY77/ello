@@ -79,6 +79,7 @@ var openAPIEnumDefs = map[string]openAPIEnumDef{
 	"SessionKind":               {Type: "string", Values: []any{"home", "project", "btw", "delegation", "workflow"}},
 	"SessionPermissionMode":     {Type: "string", Values: []any{"ask", "accept_edits", "smart_auto", "full_access"}},
 	"SideChatMergeMode":         {Type: "string", Values: []any{"summary", "verbatim_tail"}},
+	"SideChatStatus":            {Type: "string", Values: []any{"active", "merged", "promoted"}},
 	"SkillSource":               {Type: "string", Values: []any{"project", "personal", "bot", "plugin", "builtin"}},
 	"SkillSourceKind":           {Type: "string", Values: []any{"project", "personal", "bot", "plugin"}},
 	"SleepState":                {Type: "string", Values: []any{"active", "sleeping"}},

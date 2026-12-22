@@ -1,7 +1,9 @@
 package commands
 
 import (
+	"context"
 	"fmt"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -80,8 +82,9 @@ func newWhoAmICmd(rt *cliRuntime) *cobra.Command {
 
 func newSessionCmd(rt *cliRuntime) *cobra.Command {
 	sessCmd := &cobra.Command{
-		Use:   "session",
-		Short: "Inspect the active Ello session summary",
+		Use:     "session",
+		Aliases: []string{"sessions"},
+		Short:   "Inspect the active Ello session or list control-plane sessions",
 	}
 	showCmd := &cobra.Command{
 		Use:   "show",
@@ -134,6 +137,132 @@ func newSessionCmd(rt *cliRuntime) *cobra.Command {
 			return rt.printer().WriteKV(pairs)
 		},
 	}
-	sessCmd.AddCommand(showCmd)
+	sessCmd.AddCommand(showCmd, newSessionListCmd(rt))
 	return sessCmd
+}
+
+func newSessionListCmd(rt *cliRuntime) *cobra.Command {
+	var (
+		botRef          string
+		fromRef         string
+		live            bool
+		q               string
+		includeArchived bool
+		limit           int32
+		cursor          string
+	)
+	cmd := &cobra.Command{
+		Use:   "list",
+		Short: "List sessions from the public control-plane with bot, origin, and live filters",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			const hint = "ello session list [--bot <id|name>] [--from <bot id|name>] [--live|--live=false] [--q <query>] [--include-archived] [--limit 50] [--cursor <cursor>] [--json|--text]"
+			if limit < 1 || limit > 200 {
+				return rt.failValidation("--limit must be between 1 and 200.", hint)
+			}
+			client, err := rt.publicClient(cmd, hint)
+			if err != nil {
+				return err
+			}
+			resolvedBotID, err := resolveSessionFilterBotID(cmd.Context(), client, rt, botRef, "--bot", hint)
+			if err != nil {
+				return err
+			}
+			resolvedOriginBotID, err := resolveSessionFilterBotID(cmd.Context(), client, rt, fromRef, "--from", hint)
+			if err != nil {
+				return err
+			}
+			var livePtr *bool
+			if cmd.Flags().Changed("live") {
+				v := live
+				livePtr = &v
+			}
+			resp, err := client.ListSessions(cmd.Context(), &api.ListSessionsRequest{
+				BotId:           resolvedBotID,
+				OriginBotId:     resolvedOriginBotID,
+				Live:            livePtr,
+				Q:               strings.TrimSpace(q),
+				IncludeArchived: includeArchived,
+				Limit:           limit,
+				Cursor:          strings.TrimSpace(cursor),
+			})
+			if err != nil {
+				return rt.failAPI(err, hint)
+			}
+			if rt.isJSON() {
+				return rt.writeJSONOK(resp)
+			}
+			rows := make([][]string, 0, len(resp.Items))
+			for _, item := range resp.Items {
+				origin := firstNonEmpty(item.OriginBotName, item.OriginBotId, item.OriginWorkflowName, item.OriginWorkflowId)
+				if origin == "" {
+					origin = "-"
+				}
+				preview := item.LastMessagePreview
+				if preview == "" {
+					preview = "-"
+				}
+				rows = append(rows, []string{
+					item.Id,
+					item.SessionKind,
+					firstNonEmpty(item.BotName, item.BotId),
+					origin,
+					fmt.Sprintf("%d", item.UnreadCount),
+					item.Title,
+					preview,
+				})
+			}
+			return rt.printer().WriteTable([]string{"ID", "KIND", "BOT", "ORIGIN", "UNREAD", "TITLE", "PREVIEW"}, rows)
+		},
+	}
+	cmd.Flags().StringVar(&botRef, "bot", "", "Filter by owner Bot ID or name")
+	cmd.Flags().StringVar(&fromRef, "from", "", "Filter by originating Bot ID or name (origin_bot_id)")
+	cmd.Flags().BoolVar(&live, "live", false, "Filter live sessions (--live for true, --live=false for non-live)")
+	cmd.Flags().StringVar(&q, "q", "", "Filter sessions by title substring")
+	cmd.Flags().BoolVar(&includeArchived, "include-archived", false, "Include archived sessions")
+	cmd.Flags().Int32Var(&limit, "limit", 50, "Maximum sessions to return (1-200)")
+	cmd.Flags().StringVar(&cursor, "cursor", "", "Pagination cursor")
+	return cmd
+}
+
+func resolveSessionFilterBotID(
+	ctx context.Context,
+	client *api.Client,
+	rt *cliRuntime,
+	rawRef, flagName, hint string,
+) (string, error) {
+	cleaned := strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(rawRef), "@"))
+	if cleaned == "" {
+		return "", nil
+	}
+	if strings.HasPrefix(cleaned, "bot_") {
+		return cleaned, nil
+	}
+	var cursor string
+	for range 20 {
+		resp, err := client.ListBots(ctx, &api.ListBotsRequest{
+			IncludeArchived: true,
+			Cursor:          cursor,
+			Limit:           200,
+		})
+		if err != nil {
+			return "", rt.failAPI(err, hint)
+		}
+		for _, bot := range resp.Items {
+			if strings.EqualFold(strings.TrimSpace(bot.Name), cleaned) || bot.Id == cleaned {
+				return bot.Id, nil
+			}
+		}
+		if !resp.HasMore || strings.TrimSpace(resp.NextCursor) == "" {
+			break
+		}
+		cursor = resp.NextCursor
+	}
+	return "", rt.fail(
+		"RESOURCE_NOT_FOUND",
+		fmt.Sprintf("Bot %q specified by %s was not found.", rawRef, flagName),
+		hint,
+		1,
+		map[string]any{"flag": flagName, "bot": rawRef},
+	)
 }

@@ -56,18 +56,19 @@ const (
 
 // RunSchedulerOptions configures a RunScheduler instance.
 type RunSchedulerOptions struct {
-	DB                     *dal.DBPair
-	Journal                *sessionjournal.Coordinator
-	Runner                 RunnerPort
-	Bus                    *sse.EventBus
-	Gate                   *ConcurrencyGate
-	GitCheckpoint          GitCheckpointPort
-	PromptAssembler        *sessionprompt.Assembler
-	OnSessionStopped       func(sessionID string)
-	WakeDelayThreshold     time.Duration
-	WakeDelaySweepInterval time.Duration
-	Clock                  func() time.Time
-	Logger                 *slog.Logger
+	DB                      *dal.DBPair
+	Journal                 *sessionjournal.Coordinator
+	Runner                  RunnerPort
+	Bus                     *sse.EventBus
+	Gate                    *ConcurrencyGate
+	GitCheckpoint           GitCheckpointPort
+	PromptAssembler         *sessionprompt.Assembler
+	OnSessionStopped        func(sessionID string)
+	OnWorkItemWakePersisted func(ctx context.Context, commentID, sessionID, nodeID string, runID *string)
+	WakeDelayThreshold      time.Duration
+	WakeDelaySweepInterval  time.Duration
+	Clock                   func() time.Time
+	Logger                  *slog.Logger
 }
 
 type activeRunState struct {
@@ -87,18 +88,19 @@ type activeRunState struct {
 // RunScheduler coordinates single-session serial run execution, multi-axis
 // concurrency quotas, Steer/Queue/Interrupt mid-run delivery, and crash recovery.
 type RunScheduler struct {
-	db                     *dal.DBPair
-	journal                *sessionjournal.Coordinator
-	runner                 RunnerPort
-	bus                    *sse.EventBus
-	gate                   *ConcurrencyGate
-	gitCheckpoint          GitCheckpointPort
-	promptAssembler        *sessionprompt.Assembler
-	onSessionStopped       func(sessionID string)
-	wakeDelayThreshold     time.Duration
-	wakeDelaySweepInterval time.Duration
-	clock                  func() time.Time
-	logger                 *slog.Logger
+	db                      *dal.DBPair
+	journal                 *sessionjournal.Coordinator
+	runner                  RunnerPort
+	bus                     *sse.EventBus
+	gate                    *ConcurrencyGate
+	gitCheckpoint           GitCheckpointPort
+	promptAssembler         *sessionprompt.Assembler
+	onSessionStopped        func(sessionID string)
+	onWorkItemWakePersisted func(ctx context.Context, commentID, sessionID, nodeID string, runID *string)
+	wakeDelayThreshold      time.Duration
+	wakeDelaySweepInterval  time.Duration
+	clock                   func() time.Time
+	logger                  *slog.Logger
 
 	sessionLocks *keylock.Map[string]
 
@@ -146,6 +148,7 @@ func NewRunScheduler(opts RunSchedulerOptions) *RunScheduler {
 		gitCheckpoint:           opts.GitCheckpoint,
 		promptAssembler:         opts.PromptAssembler,
 		onSessionStopped:        opts.OnSessionStopped,
+		onWorkItemWakePersisted: opts.OnWorkItemWakePersisted,
 		wakeDelayThreshold:      wakeThreshold,
 		wakeDelaySweepInterval:  wakeSweep,
 		clock:                   clk,
@@ -168,6 +171,28 @@ func (s *RunScheduler) SetPromptAssembler(a *sessionprompt.Assembler) {
 	s.activeMu.Lock()
 	s.promptAssembler = a
 	s.activeMu.Unlock()
+}
+
+// SetOnWorkItemWakePersisted configures the asynchronous callback invoked after
+// a queued work item wake turn (wiask:* / wicmt:*) is persisted to session_nodes
+// and its managed run is spawned, allowing work_item_comments.source_* backfill.
+func (s *RunScheduler) SetOnWorkItemWakePersisted(fn func(ctx context.Context, commentID, sessionID, nodeID string, runID *string)) {
+	if s == nil {
+		return
+	}
+	s.activeMu.Lock()
+	s.onWorkItemWakePersisted = fn
+	s.activeMu.Unlock()
+}
+
+func (s *RunScheduler) getOnWorkItemWakePersisted() func(ctx context.Context, commentID, sessionID, nodeID string, runID *string) {
+	if s == nil {
+		return nil
+	}
+	s.activeMu.Lock()
+	fn := s.onWorkItemWakePersisted
+	s.activeMu.Unlock()
+	return fn
 }
 
 // PromptAssembler returns the currently configured Bot Host System Prompt
@@ -369,7 +394,7 @@ func (s *RunScheduler) ResumeSession(
 		}
 	}
 
-	runID, inputs, triggerKind, dispatchID, consumedRows, claimedApprovalID, err := s.prepareResumeInputsLocked(ctx, sessRow, pendingItems)
+	runID, inputs, triggerKind, dispatchID, consumedRows, consumedNodes, claimedApprovalID, err := s.prepareResumeInputsLocked(ctx, sessRow, pendingItems)
 	if err != nil {
 		return nil, err
 	}
@@ -383,7 +408,7 @@ func (s *RunScheduler) ResumeSession(
 		return nil, err
 	}
 	if len(consumedRows) > 0 {
-		s.onQueueItemsDispatched(ctx, sessRow, consumedRows, runID)
+		s.onQueueItemsDispatched(ctx, sessRow, consumedRows, runID, consumedNodes)
 	}
 	return s.loadRunByID(ctx, runID)
 }
@@ -432,7 +457,7 @@ func (s *RunScheduler) prepareResumeInputsLocked(
 	ctx context.Context,
 	sessRow *model.Session,
 	pendingItems []*model.RunQueueItem,
-) (runID string, inputs []RunInputItem, triggerKind string, dispatchID *string, consumedRows []*model.RunQueueItem, claimedApprovalID string, err error) {
+) (runID string, inputs []RunInputItem, triggerKind string, dispatchID *string, consumedRows []*model.RunQueueItem, consumedNodes []*model.SessionNode, claimedApprovalID string, err error) {
 	if len(pendingItems) > 0 {
 		now := s.db.NowISO()
 		dueItems := make([]*model.RunQueueItem, 0, len(pendingItems))
@@ -445,9 +470,9 @@ func (s *RunScheduler) prepareResumeInputsLocked(
 		if len(dueItems) > 0 {
 			slices.SortStableFunc(dueItems, compareQueueItems)
 			batchRows, batchInputs := collectLeadingWorkItemWakeBatch(dueItems)
-			consumed, consumedRunID, cErr := s.consumeQueuedBatchLocked(ctx, sessRow, batchRows, batchInputs)
+			consumed, nodes, consumedRunID, cErr := s.consumeQueuedBatchLocked(ctx, sessRow, batchRows, batchInputs)
 			if cErr != nil {
-				return "", nil, "", nil, nil, "", cErr
+				return "", nil, "", nil, nil, nil, "", cErr
 			}
 			lead := consumed[0]
 			trigger := lead.TriggerKind
@@ -457,7 +482,7 @@ func (s *RunScheduler) prepareResumeInputsLocked(
 			if lead.DispatchID != nil && trigger == "user" {
 				trigger = "delegation"
 			}
-			return consumedRunID, batchInputs, trigger, lead.DispatchID, consumed, "", nil
+			return consumedRunID, batchInputs, trigger, lead.DispatchID, consumed, nodes, "", nil
 		}
 	}
 	if approvedItem := s.findRecentlyApprovedOrphanCard(ctx, sessRow.ID); approvedItem != nil {
@@ -467,17 +492,17 @@ func (s *RunScheduler) prepareResumeInputsLocked(
 			contInput := buildApprovalResumeInput(approvedItem)
 			if _, aErr := s.appendUserTurnNode(ctx, sessRow, contInput, &runID); aErr != nil {
 				s.unclaimOrphanApproval(approvedItem.ID)
-				return "", nil, "", nil, nil, "", aErr
+				return "", nil, "", nil, nil, nil, "", aErr
 			}
 			s.signalOrphanWatcher()
-			return runID, []RunInputItem{contInput}, "approval_resume", nil, nil, approvedItem.ID, nil
+			return runID, []RunInputItem{contInput}, "approval_resume", nil, nil, nil, approvedItem.ID, nil
 		}
 	}
 	return constants.MustNewPrefixedID(constants.PrefixRun), []RunInputItem{{
 		InputID:    constants.MustNewPrefixedID("inp_"),
 		Text:       "Continue from the previous interrupted state.",
 		SourceKind: "app",
-	}}, "user", nil, nil, "", nil
+	}}, "user", nil, nil, nil, "", nil
 }
 
 type fallbackEpochNoticeMeta struct {

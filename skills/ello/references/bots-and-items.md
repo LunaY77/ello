@@ -4,9 +4,9 @@ Use this reference for active-run introspection (`whoami`, `session show`), envi
 
 ---
 
-## 1. Agent Introspection (`ello whoami`, `ello session show`)
+## 1. Agent Introspection & Session Listing (`ello whoami`, `ello session show|list`)
 
-Both commands require **Internal Agent Bridge** credentials and are read-only.
+`ello whoami` and `ello session show` require **Internal Agent Bridge** credentials and are read-only. `ello session list` (alias `ello sessions list`) queries the **Public Control-Plane** (`GET /v1/sessions`).
 
 ### `ello whoami`
 
@@ -25,6 +25,25 @@ Inspect a full summary of the current session, including session category (`home
 ```bash
 ello session show [--json|--text]
 ```
+
+### `ello session list` / `ello sessions list` (Public Control-Plane)
+
+List control-plane sessions with owner Bot, originating Bot (`--from`), live activity (`--live` / `--live=false`), title search, archival, and pagination filters. Returns `items` (including `last_message_preview`, `origin_bot_id`/`origin_bot_name`, `origin_workflow_id`/`origin_workflow_name`, and `side_chats` with `status` and `has_active_run`), `total`, `next_cursor`, and `has_more`.
+
+```bash
+ello session list [--bot '<id|name>'] [--from '<bot id|name>'] [--live|--live=false] [--q '<query>'] [--include-archived] [--limit 50] [--cursor '<cursor>'] [--json|--text]
+ello sessions list --live --json
+```
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--bot` | `""` | Filter by owner Bot ID or display name |
+| `--from` | `""` | Filter by originating Bot ID or display name (`origin_bot_id`) |
+| `--live` | unset | Filter by unified live predicate (`--live` for active/pending/unmuted-unread; `--live=false` for the exact complement) |
+| `--q` | `""` | Case-insensitive title substring filter |
+| `--include-archived` | `false` | Include archived sessions |
+| `--limit` | `50` | Maximum sessions to return (`1`–`200`) |
+| `--cursor` | `""` | Keyset pagination cursor |
 
 ---
 
@@ -211,9 +230,9 @@ ello items list [--status planned|in_progress|needs_you|waiting|done|cancelled] 
 
 ### `ello items show <item_id>`
 
-Inspect metadata, revision, owner, `active_ask`, `waiting_note`, children, comments, links, and dependency fields.
+Inspect metadata, revision, owner, `active_ask` (including `created_at`), `waiting_note`, `waiting_since`, `source` (`session_id`, `node_id`, `seq`, `run_id`, `reachable`), children, comments (each carrying optional `source` when anchored to a session timeline node), links, and dependency fields.
 
-**Exact JSON dependency key names**: `ello items show <item_id> --json` returns **`dependencies`** (array of dependency records containing `depends_on_item_id`, **not** `depends_on`) alongside **`blocked_by_item_ids`** (currently open upstream blocker IDs).
+**Exact JSON dependency key names**: `ello items show <item_id> --json` returns **`dependencies`** (array of dependency records containing `depends_on_item_id`, **not** `depends_on`) alongside **`blocked_by_item_ids`** (currently open upstream blocker IDs). In `--text` output, `SOURCE` and `WAITING_SINCE` rows appear whenever present.
 
 ```bash
 ello items show '<item_id>' --json

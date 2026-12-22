@@ -49,6 +49,8 @@ func newWorkItem(db *gorm.DB, opts ...gen.DOOption) workItem {
 	_workItem.ClosedAt = field.NewString(tableName, "closed_at")
 	_workItem.VerificationPolicyJSON = field.NewString(tableName, "verification_policy_json")
 	_workItem.LatestReceiptID = field.NewString(tableName, "latest_receipt_id")
+	_workItem.SourceSessionID = field.NewString(tableName, "source_session_id")
+	_workItem.SourceNodeID = field.NewString(tableName, "source_node_id")
 
 	_workItem.fillFieldMap()
 
@@ -80,6 +82,8 @@ type workItem struct {
 	ClosedAt               field.String
 	VerificationPolicyJSON field.String
 	LatestReceiptID        field.String
+	SourceSessionID        field.String
+	SourceNodeID           field.String
 
 	fieldMap map[string]field.Expr
 }
@@ -117,6 +121,8 @@ func (w *workItem) updateTableName(table string) *workItem {
 	w.ClosedAt = field.NewString(table, "closed_at")
 	w.VerificationPolicyJSON = field.NewString(table, "verification_policy_json")
 	w.LatestReceiptID = field.NewString(table, "latest_receipt_id")
+	w.SourceSessionID = field.NewString(table, "source_session_id")
+	w.SourceNodeID = field.NewString(table, "source_node_id")
 
 	w.fillFieldMap()
 
@@ -141,7 +147,7 @@ func (w *workItem) GetFieldByName(fieldName string) (field.OrderExpr, bool) {
 }
 
 func (w *workItem) fillFieldMap() {
-	w.fieldMap = make(map[string]field.Expr, 21)
+	w.fieldMap = make(map[string]field.Expr, 23)
 	w.fieldMap["id"] = w.ID
 	w.fieldMap["parent_item_id"] = w.ParentItemID
 	w.fieldMap["depth"] = w.Depth
@@ -163,6 +169,8 @@ func (w *workItem) fillFieldMap() {
 	w.fieldMap["closed_at"] = w.ClosedAt
 	w.fieldMap["verification_policy_json"] = w.VerificationPolicyJSON
 	w.fieldMap["latest_receipt_id"] = w.LatestReceiptID
+	w.fieldMap["source_session_id"] = w.SourceSessionID
+	w.fieldMap["source_node_id"] = w.SourceNodeID
 }
 
 func (w workItem) clone(db *gorm.DB) workItem {

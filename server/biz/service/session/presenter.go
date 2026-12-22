@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -18,6 +19,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal"
 	daljournal "github.com/LunaY77/ello/server/biz/dal/journal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
+	"github.com/LunaY77/ello/server/biz/dal/query"
 	sessionjournal "github.com/LunaY77/ello/server/biz/service/session/journal"
 	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
@@ -25,6 +27,11 @@ import (
 	"github.com/LunaY77/ello/server/pkg/netguard"
 	"github.com/LunaY77/ello/server/pkg/safefs"
 )
+
+// promotedFromBtwAnchorJSON is stored in sessions.fork_anchor_json when a btw
+// side-chat is promoted to a standalone project session so parent side_chats
+// hydration distinguishes promoted btw chats from ordinary branch forks.
+const promotedFromBtwAnchorJSON = `{"promoted_from":"btw"}`
 
 // BuildCLIResumeCommand builds a shell-safe read-only CLI resume command for
 // the current host OS when harness_ref is valid, not stale, and cannot trigger
@@ -168,17 +175,31 @@ func DecodeSeqCursor(cursor string) (int64, bool, error) {
 type hydrateContext struct {
 	bots           map[string]*model.Bot
 	worktrees      map[string]*model.Worktree
+	workflows      map[string]string
 	activeRuns     map[string]*model.Run
 	queueCounts    map[string]int64
 	sideChats      map[string][]SideChatSummary
 	globalPermMode string
 }
 
-// HydrateSessions batch-loads bots, worktrees, active runs, queued counts, and
-// btw side-chats with zero N+1 queries.
+// HydrateSessions batch-loads bots, worktrees, workflows, active runs, queued
+// counts, and side-chats with zero N+1 queries.
 func HydrateSessions(ctx context.Context, db *dal.DBPair, rows []*model.Session) ([]Response, error) {
+	return hydrateSessionsWithJournal(ctx, db, nil, nil, rows)
+}
+
+func hydrateSessionsWithJournal(
+	ctx context.Context,
+	db *dal.DBPair,
+	jCoord *sessionjournal.Coordinator,
+	logger *slog.Logger,
+	rows []*model.Session,
+) ([]Response, error) {
 	if len(rows) == 0 {
 		return []Response{}, nil
+	}
+	if jCoord != nil && jCoord.Store() != nil {
+		backfillMissingPreviewsBatch(ctx, db, jCoord, logger, rows)
 	}
 	hctx, err := loadHydrateContext(ctx, db, rows)
 	if err != nil {
@@ -191,28 +212,135 @@ func HydrateSessions(ctx context.Context, db *dal.DBPair, rows []*model.Session)
 	return out, nil
 }
 
+// backfillMissingPreviewsBatch lazily populates sessions.last_message_preview
+// for pre-existing rows where last_message_preview == "" and latest_seq > 0.
+// It runs at most ONE ranked SQL query over session_nodes for the whole page,
+// reads only the candidate dialogue nodes via O(k) ReadAt, and persists all
+// discovered previews in ONE WriteTx without bumping session revision or
+// updated_at so list order and optimistic locks remain untouched.
+func backfillMissingPreviewsBatch(
+	ctx context.Context,
+	db *dal.DBPair,
+	jCoord *sessionjournal.Coordinator,
+	logger *slog.Logger,
+	rows []*model.Session,
+) {
+	needRows := make(map[string]*model.Session)
+	needIDs := make([]string, 0)
+	for _, row := range rows {
+		if row != nil && row.LastMessagePreview == "" && row.LatestSeq > 0 {
+			if _, seen := needRows[row.ID]; !seen {
+				needRows[row.ID] = row
+				needIDs = append(needIDs, row.ID)
+			}
+		}
+	}
+	if len(needIDs) == 0 {
+		return
+	}
+
+	var candidates []*model.SessionNode
+	err := db.ReaderDB.WithContext(ctx).Raw(
+		`WITH ranked AS (
+			SELECT node_id, session_id, parent_node_id, seq, kind, role, byte_offset, byte_length, is_on_active_branch, created_at,
+				ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY seq DESC) AS rn_all,
+				ROW_NUMBER() OVER (PARTITION BY session_id, role ORDER BY seq DESC) AS rn_role
+			FROM session_nodes
+			WHERE session_id IN ? AND is_on_active_branch = 1 AND kind = 'item' AND role IN ('user', 'assistant')
+		)
+		SELECT node_id, session_id, parent_node_id, seq, kind, role, byte_offset, byte_length, is_on_active_branch, created_at
+		FROM ranked
+		WHERE rn_all <= 8 OR (role = 'user' AND rn_role = 1)
+		ORDER BY session_id, seq DESC`,
+		needIDs,
+	).Scan(&candidates).Error
+	if err != nil {
+		if logger != nil {
+			logger.WarnContext(ctx, "session: failed to query candidate nodes for lazy preview backfill", "error", err)
+		}
+		return
+	}
+	if len(candidates) == 0 {
+		return
+	}
+
+	bySession := make(map[string][]*model.SessionNode, len(needIDs))
+	for _, n := range candidates {
+		bySession[n.SessionID] = append(bySession[n.SessionID], n)
+	}
+
+	redactor := jCoord.Redactor()
+	updates := make(map[string]string, len(bySession))
+	for sid, sessNodes := range bySession {
+		recs, rErr := jCoord.Store().ReadNodes(ctx, sid, sessNodes)
+		if rErr != nil {
+			if logger != nil {
+				logger.WarnContext(ctx, "session: failed to read journal nodes for lazy preview backfill", "session_id", sid, "error", rErr)
+			}
+			continue
+		}
+		// sessNodes is already ordered seq DESC; take the first visible user/assistant message.
+		for i, n := range sessNodes {
+			if i >= len(recs) || recs[i] == nil || n.Role == nil {
+				continue
+			}
+			if text, ok := sessionjournal.ExtractVisibleDialogueText(*n.Role, recs[i].Data); ok {
+				if preview := sessionjournal.FormatMessagePreview(text, redactor); preview != "" {
+					updates[sid] = preview
+					needRows[sid].LastMessagePreview = preview
+					break
+				}
+			}
+		}
+	}
+	if len(updates) == 0 {
+		return
+	}
+
+	if wErr := db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		for sid, preview := range updates {
+			if _, uErr := tx.Session.WithContext(ctx).
+				Where(tx.Session.ID.Eq(sid), tx.Session.LastMessagePreview.Eq("")).
+				Update(tx.Session.LastMessagePreview, preview); uErr != nil {
+				return nil, uErr
+			}
+		}
+		return nil, nil
+	}); wErr != nil && logger != nil {
+		logger.WarnContext(ctx, "session: failed to persist lazy last_message_preview backfill", "count", len(updates), "error", wErr)
+	}
+}
+
 func loadHydrateContext(ctx context.Context, db *dal.DBPair, rows []*model.Session) (*hydrateContext, error) {
 	sessionIDs := make([]string, 0, len(rows))
-	botIDSet := make(map[string]struct{}, len(rows))
+	botIDSet := make(map[string]struct{}, len(rows)*2)
 	wtIDSet := make(map[string]struct{}, len(rows))
+	wfIDSet := make(map[string]struct{})
 	for _, r := range rows {
 		sessionIDs = append(sessionIDs, r.ID)
 		botIDSet[r.BotID] = struct{}{}
+		if r.OriginBotID != nil && *r.OriginBotID != "" {
+			botIDSet[*r.OriginBotID] = struct{}{}
+		}
 		if r.WorktreeID != nil && *r.WorktreeID != "" {
 			wtIDSet[*r.WorktreeID] = struct{}{}
+		}
+		if r.OriginWorkflowID != nil && *r.OriginWorkflowID != "" {
+			wfIDSet[*r.OriginWorkflowID] = struct{}{}
 		}
 	}
 
 	hctx := &hydrateContext{
 		bots:           make(map[string]*model.Bot, len(botIDSet)),
 		worktrees:      make(map[string]*model.Worktree, len(wtIDSet)),
+		workflows:      make(map[string]string, len(wfIDSet)),
 		activeRuns:     make(map[string]*model.Run),
 		queueCounts:    make(map[string]int64),
 		sideChats:      make(map[string][]SideChatSummary),
 		globalPermMode: scheduler.ReadGlobalDefaultPermissionMode(ctx, db),
 	}
 
-	if err := loadBotsAndWorktrees(ctx, db, botIDSet, wtIDSet, hctx); err != nil {
+	if err := loadBotsWorktreesAndWorkflows(ctx, db, botIDSet, wtIDSet, wfIDSet, hctx); err != nil {
 		return nil, err
 	}
 	if err := loadRunsQueuesAndSideChats(ctx, db, sessionIDs, hctx); err != nil {
@@ -221,10 +349,10 @@ func loadHydrateContext(ctx context.Context, db *dal.DBPair, rows []*model.Sessi
 	return hctx, nil
 }
 
-func loadBotsAndWorktrees(
+func loadBotsWorktreesAndWorkflows(
 	ctx context.Context,
 	db *dal.DBPair,
-	botIDSet, wtIDSet map[string]struct{},
+	botIDSet, wtIDSet, wfIDSet map[string]struct{},
 	hctx *hydrateContext,
 ) error {
 	botIDs := mapKeys(botIDSet)
@@ -247,6 +375,19 @@ func loadBotsAndWorktrees(
 			hctx.worktrees[w.ID] = w
 		}
 	}
+	wfIDs := mapKeys(wfIDSet)
+	if len(wfIDs) > 0 {
+		wfs, err := db.ReaderQuery.Workflow.WithContext(ctx).
+			Select(db.ReaderQuery.Workflow.ID, db.ReaderQuery.Workflow.Name).
+			Where(db.ReaderQuery.Workflow.ID.In(wfIDs...)).
+			Find()
+		if err != nil {
+			return fmt.Errorf("batch load workflows for sessions: %w", err)
+		}
+		for _, wf := range wfs {
+			hctx.workflows[wf.ID] = wf.Name
+		}
+	}
 	return nil
 }
 
@@ -256,10 +397,30 @@ func loadRunsQueuesAndSideChats(
 	sessionIDs []string,
 	hctx *hydrateContext,
 ) error {
+	s := db.ReaderQuery.Session
+	sideRows, err := s.WithContext(ctx).
+		Where(s.ForkedFromSessionID.In(sessionIDs...)).
+		Where(
+			s.WithContext(ctx).
+				Where(s.SessionKind.Eq(string(KindBtw))).
+				Or(s.ForkAnchorJSON.Eq(promotedFromBtwAnchorJSON)),
+		).
+		Order(s.UpdatedAt.Desc(), s.ID.Desc()).
+		Find()
+	if err != nil {
+		return fmt.Errorf("batch load btw side chats: %w", err)
+	}
+
+	runQueryIDs := make([]string, 0, len(sessionIDs)+len(sideRows))
+	runQueryIDs = append(runQueryIDs, sessionIDs...)
+	for _, side := range sideRows {
+		runQueryIDs = append(runQueryIDs, side.ID)
+	}
+
 	r := db.ReaderQuery.Run
 	runs, err := r.WithContext(ctx).
 		Where(
-			r.SessionID.In(sessionIDs...),
+			r.SessionID.In(runQueryIDs...),
 			r.Status.In(
 				string(scheduler.RunStatusQueued),
 				string(scheduler.RunStatusRunning),
@@ -289,14 +450,6 @@ func loadRunsQueuesAndSideChats(
 		hctx.queueCounts[qi.SessionID]++
 	}
 
-	s := db.ReaderQuery.Session
-	sideRows, err := s.WithContext(ctx).
-		Where(s.ForkedFromSessionID.In(sessionIDs...), s.SessionKind.Eq(string(KindBtw))).
-		Order(s.UpdatedAt.Desc(), s.ID.Desc()).
-		Find()
-	if err != nil {
-		return fmt.Errorf("batch load btw side chats: %w", err)
-	}
 	for _, side := range sideRows {
 		if side.ForkedFromSessionID == nil {
 			continue
@@ -307,9 +460,24 @@ func loadRunsQueuesAndSideChats(
 			Title:          side.Title,
 			ForkedAtNodeID: sse.CloneStringPtr(side.ForkedAtNodeID),
 			UpdatedAt:      side.UpdatedAt,
+			Status:         sideChatStatusForRow(side),
+			HasActiveRun:   hctx.activeRuns[side.ID] != nil,
 		})
 	}
 	return nil
+}
+
+func sideChatStatusForRow(side *model.Session) string {
+	if side == nil {
+		return "active"
+	}
+	if side.SessionKind != string(KindBtw) {
+		return "promoted"
+	}
+	if side.ArchivedAt != nil {
+		return "merged"
+	}
+	return "active"
 }
 
 func assembleSessionResponse(row *model.Session, hctx *hydrateContext) Response {
@@ -343,6 +511,21 @@ func assembleSessionResponse(row *model.Session, hctx *hydrateContext) Response 
 	sides := hctx.sideChats[row.ID]
 	if sides == nil {
 		sides = []SideChatSummary{}
+	}
+
+	var originBotName *string
+	if row.OriginBotID != nil && *row.OriginBotID != "" {
+		if ob := hctx.bots[*row.OriginBotID]; ob != nil && ob.Name != "" {
+			n := ob.Name
+			originBotName = &n
+		}
+	}
+	var originWorkflowName *string
+	if row.OriginWorkflowID != nil && *row.OriginWorkflowID != "" {
+		if wfName, ok := hctx.workflows[*row.OriginWorkflowID]; ok && wfName != "" {
+			n := wfName
+			originWorkflowName = &n
+		}
 	}
 
 	unread := max(int64(0), row.LatestSeq-row.LastReadSeq)
@@ -380,10 +563,15 @@ func assembleSessionResponse(row *model.Session, hctx *hydrateContext) Response 
 			Window:     row.ContextWindow,
 			Breakdown:  parseContextBreakdown(row.ContextBreakdownJSON),
 		},
-		LastSuggestion: sse.CloneStringPtr(row.LastSuggestion),
-		Revision:       row.Revision,
-		CreatedAt:      row.CreatedAt,
-		UpdatedAt:      row.UpdatedAt,
+		LastSuggestion:     sse.CloneStringPtr(row.LastSuggestion),
+		Revision:           row.Revision,
+		CreatedAt:          row.CreatedAt,
+		UpdatedAt:          row.UpdatedAt,
+		LastMessagePreview: row.LastMessagePreview,
+		OriginBotID:        sse.CloneStringPtr(row.OriginBotID),
+		OriginBotName:      originBotName,
+		OriginWorkflowID:   sse.CloneStringPtr(row.OriginWorkflowID),
+		OriginWorkflowName: originWorkflowName,
 	}
 }
 

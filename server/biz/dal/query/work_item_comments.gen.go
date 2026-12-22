@@ -38,6 +38,9 @@ func newWorkItemComment(db *gorm.DB, opts ...gen.DOOption) workItemComment {
 	_workItemComment.AskJSON = field.NewString(tableName, "ask_json")
 	_workItemComment.ReplyToCommentID = field.NewString(tableName, "reply_to_comment_id")
 	_workItemComment.ReplyToQuestion = field.NewString(tableName, "reply_to_question")
+	_workItemComment.SourceSessionID = field.NewString(tableName, "source_session_id")
+	_workItemComment.SourceNodeID = field.NewString(tableName, "source_node_id")
+	_workItemComment.SourceRunID = field.NewString(tableName, "source_run_id")
 	_workItemComment.CreatedAt = field.NewString(tableName, "created_at")
 
 	_workItemComment.fillFieldMap()
@@ -59,6 +62,9 @@ type workItemComment struct {
 	AskJSON          field.String
 	ReplyToCommentID field.String
 	ReplyToQuestion  field.String
+	SourceSessionID  field.String
+	SourceNodeID     field.String
+	SourceRunID      field.String
 	CreatedAt        field.String
 
 	fieldMap map[string]field.Expr
@@ -86,6 +92,9 @@ func (w *workItemComment) updateTableName(table string) *workItemComment {
 	w.AskJSON = field.NewString(table, "ask_json")
 	w.ReplyToCommentID = field.NewString(table, "reply_to_comment_id")
 	w.ReplyToQuestion = field.NewString(table, "reply_to_question")
+	w.SourceSessionID = field.NewString(table, "source_session_id")
+	w.SourceNodeID = field.NewString(table, "source_node_id")
+	w.SourceRunID = field.NewString(table, "source_run_id")
 	w.CreatedAt = field.NewString(table, "created_at")
 
 	w.fillFieldMap()
@@ -115,7 +124,7 @@ func (w *workItemComment) GetFieldByName(fieldName string) (field.OrderExpr, boo
 }
 
 func (w *workItemComment) fillFieldMap() {
-	w.fieldMap = make(map[string]field.Expr, 11)
+	w.fieldMap = make(map[string]field.Expr, 14)
 	w.fieldMap["id"] = w.ID
 	w.fieldMap["item_id"] = w.ItemID
 	w.fieldMap["author_kind"] = w.AuthorKind
@@ -126,6 +135,9 @@ func (w *workItemComment) fillFieldMap() {
 	w.fieldMap["ask_json"] = w.AskJSON
 	w.fieldMap["reply_to_comment_id"] = w.ReplyToCommentID
 	w.fieldMap["reply_to_question"] = w.ReplyToQuestion
+	w.fieldMap["source_session_id"] = w.SourceSessionID
+	w.fieldMap["source_node_id"] = w.SourceNodeID
+	w.fieldMap["source_run_id"] = w.SourceRunID
 	w.fieldMap["created_at"] = w.CreatedAt
 }
 

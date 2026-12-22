@@ -453,3 +453,68 @@ func TestUnreadSessionCountAndFolderMarkReadExcludeMutedSessions(t *testing.T) {
 		t.Fatalf("expected UnreadSessionCount=0 after marking unmuted session read, got %+v err=%v", viewAfter, err)
 	}
 }
+
+func TestBotRuntimeSummarySessionCountAndQueuedRun(t *testing.T) {
+	ctx := context.Background()
+	db := openTestDBPair(t)
+	homeDir := newTempElloHome(t)
+
+	svc, err := NewService(db, homeDir, nil, nil)
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+
+	b, err := svc.Create(ctx, CreateBotInput{Name: "summary-count-bot"})
+	if err != nil {
+		t.Fatalf("Create bot: %v", err)
+	}
+	// Newly created Bot starts with 1 non-archived non-ephemeral session (its home session).
+	if b.RuntimeSummary.SessionCount != 1 {
+		t.Fatalf("expected initial SessionCount=1 (home session), got %d", b.RuntimeSummary.SessionCount)
+	}
+
+	now := db.NowISO()
+	archivedAt := now
+	projSessID := constants.MustNewPrefixedID(constants.PrefixSession)
+	ephemSessID := constants.MustNewPrefixedID(constants.PrefixSession)
+	archSessID := constants.MustNewPrefixedID(constants.PrefixSession)
+	for _, s := range []*model.Session{
+		{
+			ID: projSessID, SessionKind: "project", BotID: b.ID, HarnessID: "native",
+			Title: "Active Project", Ephemeral: 0, Revision: 1, CreatedAt: now, UpdatedAt: now,
+		},
+		{
+			ID: ephemSessID, SessionKind: "btw", BotID: b.ID, HarnessID: "native",
+			Title: "Ephemeral Btw", Ephemeral: 1, Revision: 1, CreatedAt: now, UpdatedAt: now,
+		},
+		{
+			ID: archSessID, SessionKind: "project", BotID: b.ID, HarnessID: "native",
+			Title: "Archived Project", Ephemeral: 0, ArchivedAt: &archivedAt, Revision: 1, CreatedAt: now, UpdatedAt: now,
+		},
+	} {
+		if err := db.WriterQuery.Session.WithContext(ctx).Create(s); err != nil {
+			t.Fatalf("seed session %s: %v", s.ID, err)
+		}
+	}
+
+	// Seed a queued run to confirm active_run_count aligns with live predicate (includes queued).
+	runID := constants.MustNewPrefixedID(constants.PrefixRun)
+	if err := db.WriterQuery.Run.WithContext(ctx).Create(&model.Run{
+		ID: runID, SessionID: projSessID, BotID: b.ID, HarnessID: "native", Status: "queued",
+		TriggerKind: "user", CreatedAt: now,
+	}); err != nil {
+		t.Fatalf("seed queued run: %v", err)
+	}
+
+	view, err := svc.Get(ctx, b.ID)
+	if err != nil {
+		t.Fatalf("Get bot: %v", err)
+	}
+	// home + active project = 2 (excludes ephemeral btw and archived project).
+	if view.RuntimeSummary.SessionCount != 2 {
+		t.Fatalf("expected SessionCount=2, got %d", view.RuntimeSummary.SessionCount)
+	}
+	if view.RuntimeSummary.ActiveRunCount != 1 {
+		t.Fatalf("expected ActiveRunCount=1 (including queued run), got %d", view.RuntimeSummary.ActiveRunCount)
+	}
+}

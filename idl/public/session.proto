@@ -22,12 +22,14 @@ message ActiveRunSummaryView {
   optional string started_at = 3;
 }
 
-// SideChatSummaryView summarizes an ephemeral btw side-chat attached to a session.
+// SideChatSummaryView summarizes an ephemeral or promoted btw side-chat attached to a session.
 message SideChatSummaryView {
   string id = 1 [(api.go_tag) = 'json:"id"'];
   string title = 2 [(api.go_tag) = 'json:"title"'];
   optional string forked_at_node_id = 3;
   string updated_at = 4 [(api.go_tag) = 'json:"updated_at"'];
+  string status = 5 [(api.go_tag) = 'json:"status"'];
+  bool has_active_run = 6 [(api.go_tag) = 'json:"has_active_run"'];
 }
 
 // EffectiveConfigView reports resolved runtime configuration for a session.
@@ -103,6 +105,11 @@ message SessionView {
   int64 revision = 30 [(api.go_tag) = 'json:"revision"'];
   string created_at = 31 [(api.go_tag) = 'json:"created_at"'];
   string updated_at = 32 [(api.go_tag) = 'json:"updated_at"'];
+  string last_message_preview = 33 [(api.go_tag) = 'json:"last_message_preview"'];
+  optional string origin_bot_id = 34;
+  optional string origin_bot_name = 35;
+  optional string origin_workflow_id = 36;
+  optional string origin_workflow_name = 37;
 }
 
 // ListSessionsRequest filters and paginates sessions.
@@ -118,6 +125,8 @@ message ListSessionsRequest {
   string q = 9 [(api.query) = "q"];
   string cursor = 10 [(api.query) = "cursor"];
   optional int32 limit = 11 [(api.query) = "limit"];
+  string origin_bot_id = 12 [(api.query) = "origin_bot_id"];
+  optional bool live = 13 [(api.query) = "live"];
 }
 
 // SessionListResponse returns keyset-paginated sessions.
@@ -125,6 +134,7 @@ message SessionListResponse {
   repeated SessionView items = 1 [(api.go_tag) = 'json:"items"'];
   optional string next_cursor = 2;
   bool has_more = 3 [(api.go_tag) = 'json:"has_more"'];
+  int32 total = 4 [(api.go_tag) = 'json:"total"'];
 }
 
 // CreateSessionRequest creates a new session with optional Idempotency-Key.
@@ -184,6 +194,9 @@ message ListSessionRecordsRequest {
   string cursor = 4 [(api.query) = "cursor"];
   optional int32 limit = 5 [(api.query) = "limit"];
   string branch = 6 [(api.query) = "branch"];
+  optional int64 around_seq = 7 [(api.query) = "around_seq"];
+  optional int32 before_limit = 8 [(api.query) = "before_limit"];
+  optional int32 after_limit = 9 [(api.query) = "after_limit"];
 }
 
 // RecordItemView represents one projected DAG JSONL v4 record.
@@ -214,6 +227,8 @@ message SessionRecordsResponse {
   repeated RecordItemView items = 1 [(api.go_tag) = 'json:"items"'];
   optional string next_cursor = 2;
   bool has_more = 3 [(api.go_tag) = 'json:"has_more"'];
+  bool has_more_before = 4 [(api.go_tag) = 'json:"has_more_before"'];
+  bool has_more_after = 5 [(api.go_tag) = 'json:"has_more_after"'];
 }
 
 // StreamSessionRequest subscribes to the single-session SSE stream.

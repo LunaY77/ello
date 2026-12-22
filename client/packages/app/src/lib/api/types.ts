@@ -475,6 +475,7 @@ export type SessionOverrides = components['schemas']['SessionOverridesView'];
 
 export interface SessionQuery {
   bot_id?: string;
+  origin_bot_id?: string;
   project_id?: string;
   worktree_id?: string;
   session_kind?: SessionKind;
@@ -482,6 +483,7 @@ export interface SessionQuery {
   include_archived?: boolean;
   include_home?: boolean;
   unread_only?: boolean;
+  live?: boolean;
   q?: string;
   cursor?: string | null;
   limit?: number;
@@ -513,6 +515,9 @@ export type SessionRecordsResponse =
 export interface RecordsQuery {
   after_seq?: number;
   before_seq?: number;
+  around_seq?: number;
+  before_limit?: number;
+  after_limit?: number;
   cursor?: string | null;
   limit?: number;
   branch?: 'active' | 'all';
@@ -890,6 +895,7 @@ export interface RecordLineBase<K extends string, D> {
   seq: number;
   node_id?: string;
   parent_node_id?: string | null;
+  run_id?: string | null;
   created_at?: Timestamp;
   has_file_changes?: boolean;
   has_file_changes_after?: boolean;

@@ -226,7 +226,7 @@ func (s *RunScheduler) PromoteQueueItemWithOptions(
 			}, nil
 		}
 		if liveSteer {
-			updated, steerErr := s.tryLiveSteerLocked(ctx, sessRow, active, promoted, inputItem)
+			updated, _, steerErr := s.tryLiveSteerLocked(ctx, sessRow, active, promoted, inputItem)
 			if steerErr != nil {
 				return nil, steerErr
 			}
@@ -254,7 +254,7 @@ func (s *RunScheduler) PromoteQueueItemWithOptions(
 		}, nil
 	}
 
-	consumed, runID, err := s.consumeQueuedItemLocked(ctx, sessRow, promoted)
+	consumed, consumedNode, runID, err := s.consumeQueuedItemLocked(ctx, sessRow, promoted)
 	if err != nil {
 		return nil, err
 	}
@@ -262,7 +262,7 @@ func (s *RunScheduler) PromoteQueueItemWithOptions(
 		s.rollbackConsumedQueueItemLocked(ctx, sessRow, consumed.ID, err)
 		return nil, err
 	}
-	s.onQueueItemsDispatched(ctx, sessRow, []*model.RunQueueItem{consumed}, runID)
+	s.onQueueItemsDispatched(ctx, sessRow, []*model.RunQueueItem{consumed}, runID, []*model.SessionNode{consumedNode})
 	liveSteer := s.runner != nil && s.runner.Capabilities(sse.NormalizeHarnessID(sessRow.HarnessID)).LiveSteer
 	return &PromoteQueueResult{
 		Item:               consumed,
@@ -445,7 +445,7 @@ func (s *RunScheduler) handleSteerSubmissionLocked(
 	if err != nil {
 		return RunSubmissionResult{}, err
 	}
-	updated, err := s.tryLiveSteerLocked(ctx, sessRow, active, queued, item)
+	updated, steeredNode, err := s.tryLiveSteerLocked(ctx, sessRow, active, queued, item)
 	if err != nil {
 		return RunSubmissionResult{}, err
 	}
@@ -462,10 +462,16 @@ func (s *RunScheduler) handleSteerSubmissionLocked(
 		active.mu.Unlock()
 	}
 	runID := active.runID
+	var nodeID *string
+	if steeredNode != nil && steeredNode.NodeID != "" {
+		nid := steeredNode.NodeID
+		nodeID = &nid
+	}
 	return RunSubmissionResult{
 		Disposition:  disp,
 		SessionID:    sessRow.ID,
 		RunID:        &runID,
+		NodeID:       nodeID,
 		QueueItemID:  &updated.ID,
 		DeliveryMode: resMode,
 	}, nil
@@ -477,7 +483,7 @@ func (s *RunScheduler) tryLiveSteerLocked(
 	active *activeRunState,
 	qRow *model.RunQueueItem,
 	item RunInputItem,
-) (*model.RunQueueItem, error) {
+) (*model.RunQueueItem, *model.SessionNode, error) {
 	active.mu.Lock()
 	handle := active.handle
 	cancelled := active.cancelRequested
@@ -506,22 +512,26 @@ func (s *RunScheduler) tryLiveSteerLocked(
 		updatedAt: s.db.NowISO(),
 	}, dal.ChangeActionStateChanged)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	var steeredNode *model.SessionNode
 	if injected {
 		rid := active.runID
-		if _, jErr := s.appendUserTurnNode(ctx, sessRow, item, &rid); jErr != nil {
+		node, jErr := s.appendUserTurnNode(ctx, sessRow, item, &rid)
+		if jErr != nil {
 			s.logger.ErrorContext(ctx, "failed to persist steered user turn node",
 				"run_id", active.runID,
 				"session_id", sessRow.ID,
 				"queue_item_id", qRow.ID,
 				"error", jErr,
 			)
+		} else {
+			steeredNode = node
 		}
-		s.onQueueItemsDispatched(ctx, sessRow, []*model.RunQueueItem{updated}, active.runID)
+		s.onQueueItemsDispatched(ctx, sessRow, []*model.RunQueueItem{updated}, active.runID, []*model.SessionNode{steeredNode})
 	}
 	s.publishQueueUpdated(sessRow, updated)
-	return updated, nil
+	return updated, steeredNode, nil
 }
 
 func (s *RunScheduler) shouldTrySteer(ctx context.Context, harnessID sse.HarnessID, mode DeliveryMode) bool {

@@ -1,4 +1,4 @@
-import { ChevronRight, GitFork, Send } from 'lucide-react';
+import { ChevronRight, GitFork, MessageSquare, Send } from 'lucide-react';
 import { memo, useId, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 
@@ -182,6 +182,17 @@ function formatActivityLatestSummary(
   step: SessionActivityStep,
   pick: (labels: { zh: string; en: string }) => string,
 ): string {
+  if (step.verb === 'commented') {
+    const verbLabel = pick({ zh: '评论了', en: 'Commented on' });
+    const visible = resolveVisibleActivitySummary(
+      step,
+      verbLabel,
+      step.subjectLabel,
+    );
+    return visible
+      ? `${verbLabel} ${step.subjectLabel} · ${visible}`
+      : `${verbLabel} ${step.subjectLabel}`;
+  }
   if (step.verb === 'item_updated' || step.domain === 'work_item') {
     const stateLabel = formatWorkItemStateLabel(step.state, pick);
     return `${step.subjectLabel} · ${stateLabel}`;
@@ -307,8 +318,12 @@ export const SessionActivityStreamRow = memo(function SessionActivityStreamRow({
   const drawerId = useId();
   const { bots } = useBots({ include_paused: true });
 
+  const isWorkItemComment = step.verb === 'commented';
   const isWorkItem =
-    step.verb === 'item_updated' || step.domain === 'work_item';
+    step.verb === 'item_updated' ||
+    isWorkItemComment ||
+    step.domain === 'work_item';
+  const isWorkItemStatus = isWorkItem && !isWorkItemComment;
   const isWatch =
     step.verb === 'watch_armed' ||
     step.verb === 'watch_over' ||
@@ -430,7 +445,13 @@ export const SessionActivityStreamRow = memo(function SessionActivityStreamRow({
   }
 
   let leadingIcon: ReactNode;
-  if (isWorkItem) {
+  if (isWorkItemComment) {
+    leadingIcon = (
+      <span className="relative inline-flex size-[15px] shrink-0 items-center justify-center text-muted-foreground/75">
+        <MessageSquare aria-hidden className="size-[13px]" strokeWidth={1.8} />
+      </span>
+    );
+  } else if (isWorkItemStatus) {
     leadingIcon = (
       <BotItemStatusIcon
         status={mapWorkItemStatusIcon(step.state)}
@@ -471,6 +492,9 @@ export const SessionActivityStreamRow = memo(function SessionActivityStreamRow({
     case 'asked':
       verbPrefix = 'Asked';
       break;
+    case 'commented':
+      verbPrefix = pick({ zh: '评论了', en: 'Commented on' });
+      break;
     case 'handed':
       verbPrefix = 'Handed to';
       break;
@@ -491,10 +515,10 @@ export const SessionActivityStreamRow = memo(function SessionActivityStreamRow({
       break;
   }
 
-  const workItemStateLabel = isWorkItem
+  const workItemStateLabel = isWorkItemStatus
     ? formatWorkItemStateLabel(step.state, pick)
     : null;
-  const visibleSummary = isWorkItem
+  const visibleSummary = isWorkItemStatus
     ? null
     : resolveVisibleActivitySummary(step, verbPrefix, displaySubject);
 

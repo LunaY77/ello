@@ -360,6 +360,45 @@ describe('buildSteps', () => {
       ],
     });
   });
+
+  it('parses session.activity commented work_item record into a SessionActivityStep', () => {
+    const { steps } = buildSteps([
+      {
+        kind: 'system.notice',
+        node_id: 'node_act_cmt',
+        seq: 14,
+        run_id: 'run_9',
+        created_at: '2026-12-22T00:00:00Z',
+        data: {
+          code: 'session.activity',
+          text: 'Added benchmark notes',
+          metadata: {
+            activity_id: 'act_cmt_1',
+            domain: 'work_item',
+            verb: 'commented',
+            entity_id: 'witem_9',
+            state: 'in_progress',
+            subject_label: 'Phase 0-2',
+            summary: 'Added benchmark notes',
+            target_kind: 'work_item',
+            target_id: 'witem_9',
+          },
+        },
+      },
+    ]);
+    expect(steps).toHaveLength(1);
+    expect(steps[0]).toMatchObject({
+      kind: 'session.activity',
+      domain: 'work_item',
+      verb: 'commented',
+      entityId: 'witem_9',
+      state: 'in_progress',
+      subjectLabel: 'Phase 0-2',
+      summary: 'Added benchmark notes',
+      targetKind: 'work_item',
+      targetId: 'witem_9',
+    });
+  });
 });
 
 describe('toolView', () => {

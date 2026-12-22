@@ -825,12 +825,18 @@ func (a *workflowExecutorAdapter) resolveOrCreateExecutionSession(ctx context.Co
 		hid := sse.NormalizeHarnessID(trimmed)
 		harnessPtr = &hid
 	}
+	var originWorkflowID *string
+	if wfID := strings.TrimSpace(req.WorkflowID); wfID != "" {
+		originWorkflowID = &wfID
+	}
 	sessResp, err := a.sessions.CreateSession(ctx, sessionsvc.CreateRequest{
-		BotID:      req.BotID,
-		HarnessID:  harnessPtr,
-		ProjectID:  req.ProjectID,
-		WorktreeID: req.WorktreeID,
-		Title:      title,
+		BotID:            req.BotID,
+		SessionKind:      sessionsvc.KindWorkflow,
+		OriginWorkflowID: originWorkflowID,
+		HarnessID:        harnessPtr,
+		ProjectID:        req.ProjectID,
+		WorktreeID:       req.WorktreeID,
+		Title:            title,
 	}, "")
 	if err != nil {
 		return "", err

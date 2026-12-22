@@ -45,6 +45,7 @@ function recordItemToLine(item: RecordItem): RecordLine {
     seq: item.seq,
     node_id: item.node_id,
     parent_node_id: item.parent_node_id ?? null,
+    run_id: item.run_id ?? null,
     created_at: item.created_at,
     has_file_changes: item.has_file_changes,
     has_file_changes_after: item.has_file_changes_after,
@@ -66,13 +67,30 @@ export function normalizeRecordsPage(
   const last =
     records.length > 0 ? (records[records.length - 1]?.seq ?? null) : null;
   const hasMore = response.has_more;
+  const isAround = query.around_seq !== undefined;
+  const rawBefore: unknown = response.has_more_before;
+  const rawAfter: unknown = response.has_more_after;
+  const explicitBefore = typeof rawBefore === 'boolean' ? rawBefore : undefined;
+  const explicitAfter = typeof rawAfter === 'boolean' ? rawAfter : undefined;
+  const hasMoreBefore = isAround
+    ? (explicitBefore ?? false)
+    : query.before_seq !== undefined && query.after_seq === undefined
+      ? (explicitBefore ?? hasMore)
+      : query.after_seq === undefined
+        ? hasMore
+        : false;
+  const hasMoreAfter = isAround
+    ? (explicitAfter ?? false)
+    : query.after_seq !== undefined
+      ? (explicitAfter ?? hasMore)
+      : false;
   return {
     records,
     items: response.items,
     first_seq: first,
     last_seq: last,
-    has_more_before: query.after_seq === undefined ? hasMore : false,
-    has_more_after: query.after_seq !== undefined ? hasMore : false,
+    has_more_before: hasMoreBefore,
+    has_more_after: hasMoreAfter,
     next_cursor: response.next_cursor ?? null,
   };
 }
@@ -88,6 +106,8 @@ export function createSessionsApi(transport: ApiTransport) {
     ): Promise<SessionListResponse> => {
       const params = new URLSearchParams();
       if (query.bot_id !== undefined) params.set('bot_id', query.bot_id);
+      if (query.origin_bot_id !== undefined)
+        params.set('origin_bot_id', query.origin_bot_id);
       if (query.project_id !== undefined)
         params.set('project_id', query.project_id);
       if (query.worktree_id !== undefined)
@@ -102,6 +122,7 @@ export function createSessionsApi(transport: ApiTransport) {
         params.set('include_home', String(query.include_home));
       if (query.unread_only !== undefined)
         params.set('unread_only', String(query.unread_only));
+      if (query.live !== undefined) params.set('live', String(query.live));
       if (query.q !== undefined) params.set('q', query.q);
       if (query.cursor !== undefined && query.cursor !== null)
         params.set('cursor', query.cursor);

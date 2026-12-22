@@ -171,7 +171,7 @@ func TestWorkItemActivityPublisherEmitsOnCreateAndTransitions(t *testing.T) {
 	}
 }
 
-func TestWorkItemAskNeedsYouDeduplicatesSameStatusActivity(t *testing.T) {
+func TestWorkItemAskNeedsYouEmitsFreshActivityPerAsk(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	db, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
@@ -231,7 +231,7 @@ func TestWorkItemAskNeedsYouDeduplicatesSameStatusActivity(t *testing.T) {
 		t.Fatalf("AskOnWorkItem #1: %v", err)
 	}
 
-	// 2nd and 3rd asks keep status=needs_you (needs_you -> needs_you): must emit ZERO duplicate activities.
+	// 2nd and 3rd asks keep status=needs_you (needs_you -> needs_you): each follow-up ask emits a fresh activity node for source anchoring.
 	for i := 2; i <= 3; i++ {
 		if _, err := svc.AskOnWorkItem(ctx, caller, workitem.AskOnWorkItemInput{
 			ItemID:   &itemID,
@@ -242,7 +242,7 @@ func TestWorkItemAskNeedsYouDeduplicatesSameStatusActivity(t *testing.T) {
 		}
 	}
 
-	// Public AskNeedsYou while still in needs_you must also emit ZERO duplicate activities.
+	// Public AskNeedsYou while still in needs_you also emits a fresh activity node.
 	cur, err := svc.GetItem(ctx, itemID)
 	if err != nil {
 		t.Fatalf("GetItem: %v", err)
@@ -281,16 +281,25 @@ func TestWorkItemAskNeedsYouDeduplicatesSameStatusActivity(t *testing.T) {
 
 	_ = ask1
 	got := pub.snapshot()
-	wantStates := []string{"in_progress", "needs_you", "in_progress", "needs_you", "needs_you"}
+	wantStates := []string{
+		"in_progress",
+		"needs_you",
+		"needs_you",
+		"needs_you",
+		"needs_you",
+		"in_progress",
+		"needs_you",
+		"needs_you",
+	}
 	if len(got) != len(wantStates) {
-		t.Fatalf("published %d work_item activities, want %d (zero same-status duplicates): %+v", len(got), len(wantStates), got)
+		t.Fatalf("published %d work_item activities, want %d (fresh activity per ask): %+v", len(got), len(wantStates), got)
 	}
 	for i, want := range wantStates {
 		if got[i].event.State != want {
 			t.Fatalf("[%d] state = %q, want %q", i, got[i].event.State, want)
 		}
 	}
-	if got[4].event.EntityID != autoAsk.Item.ID {
-		t.Fatalf("last activity entity_id = %q, want auto-created item %q", got[4].event.EntityID, autoAsk.Item.ID)
+	if got[len(got)-1].event.EntityID != autoAsk.Item.ID {
+		t.Fatalf("last activity entity_id = %q, want auto-created item %q", got[len(got)-1].event.EntityID, autoAsk.Item.ID)
 	}
 }

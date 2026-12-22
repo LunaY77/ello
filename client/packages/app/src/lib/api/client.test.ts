@@ -183,3 +183,88 @@ describe('watchChanges', () => {
     errSpy.mockRestore();
   });
 });
+
+describe('Desktop v2 contract query & normalization', () => {
+  it('forwards origin_bot_id/live on listSessions and around_seq/run_id/has_more_before/after on records', async () => {
+    const requestedUrls: string[] = [];
+    const stubFetch: typeof fetch = (input) => {
+      const url =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url;
+      requestedUrls.push(url);
+      if (url.includes('/v1/sessions/sess_1/records')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              items: [
+                {
+                  node_id: 'node_5',
+                  seq: 5,
+                  kind: 'item',
+                  role: 'assistant',
+                  run_id: 'run_42',
+                  created_at: '2026-12-22T00:00:00Z',
+                  data: {
+                    type: 'item',
+                    item: {
+                      type: 'message',
+                      role: 'assistant',
+                      content: [
+                        { type: 'output_text', text: 'Anchored reply' },
+                      ],
+                    },
+                  },
+                },
+              ],
+              has_more: true,
+              has_more_before: true,
+              has_more_after: false,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
+      }
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            items: [],
+            has_more: false,
+            total: 0,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+    };
+
+    const client = new ApiClient(
+      { baseUrl: 'http://127.0.0.1:8765', token: 'tok' },
+      stubFetch,
+    );
+
+    await client.listSessions({
+      bot_id: 'bot_dev',
+      origin_bot_id: 'bot_lead',
+      live: true,
+      include_home: false,
+    });
+    expect(requestedUrls[0]).toContain('bot_id=bot_dev');
+    expect(requestedUrls[0]).toContain('origin_bot_id=bot_lead');
+    expect(requestedUrls[0]).toContain('live=true');
+    expect(requestedUrls[0]).toContain('include_home=false');
+
+    const page = await client.records('sess_1', {
+      around_seq: 5,
+      before_limit: 10,
+      after_limit: 15,
+    });
+    expect(requestedUrls[1]).toContain('around_seq=5');
+    expect(requestedUrls[1]).toContain('before_limit=10');
+    expect(requestedUrls[1]).toContain('after_limit=15');
+    expect(page.has_more_before).toBe(true);
+    expect(page.has_more_after).toBe(false);
+    expect(page.records[0]?.run_id).toBe('run_42');
+  });
+});

@@ -108,6 +108,11 @@ func (s *Service) InternalListItems(ctx context.Context, caller InternalCallerSc
 	if err != nil {
 		return nil, err
 	}
+	viewPtrs := make([]*View, len(views))
+	for i := range views {
+		viewPtrs[i] = &views[i]
+	}
+	s.filterInternalSources(ctx, caller, callerSwarmID, viewPtrs, nil)
 	var nextCursor *string
 	if hasMore && len(rows) > 0 {
 		last := rows[len(rows)-1]
@@ -126,7 +131,21 @@ func (s *Service) InternalGetItem(ctx context.Context, caller InternalCallerScop
 	if err := s.assertInternalScope(ctx, row, caller, true); err != nil {
 		return nil, err
 	}
-	return s.GetItem(ctx, itemID)
+	detail, err := s.GetItem(ctx, itemID)
+	if err != nil {
+		return nil, err
+	}
+	viewPtrs := make([]*View, 0, 1+len(detail.Children))
+	viewPtrs = append(viewPtrs, &detail.View)
+	for i := range detail.Children {
+		viewPtrs = append(viewPtrs, &detail.Children[i])
+	}
+	cmtPtrs := make([]*CommentView, len(detail.Comments))
+	for i := range detail.Comments {
+		cmtPtrs[i] = &detail.Comments[i]
+	}
+	s.filterInternalSources(ctx, caller, "", viewPtrs, cmtPtrs)
+	return detail, nil
 }
 
 // InternalCreateItem validates referenced parent/dependencies/swarm_task scope before creating a work item.
@@ -154,7 +173,12 @@ func (s *Service) InternalCreateItem(ctx context.Context, caller InternalCallerS
 			return nil, err
 		}
 	}
-	return s.createItem(ctx, in, caller.SessionID, caller.RunID)
+	view, err := s.createItem(ctx, in, caller.SessionID, caller.RunID)
+	if err != nil {
+		return nil, err
+	}
+	s.filterInternalSources(ctx, caller, "", []*View{view}, nil)
+	return view, nil
 }
 
 // InternalUpdateItem enforces write scope, forbids unbinding swarm_task_id, and forbids force=true.
@@ -190,10 +214,16 @@ func (s *Service) InternalUpdateItem(ctx context.Context, caller InternalCallerS
 	in.Force = false
 	in.ForceReason = nil
 	in.AllowReopen = false
-	return s.updateItem(ctx, itemID, in, caller.SessionID, caller.RunID)
+	view, err := s.updateItem(ctx, itemID, in, caller.SessionID, caller.RunID)
+	if err != nil {
+		return nil, err
+	}
+	s.filterInternalSources(ctx, caller, "", []*View{view}, nil)
+	return view, nil
 }
 
-// InternalAddComment enforces write scope and binds author_kind="bot" + author_bot_id=caller.BotID.
+// InternalAddComment enforces write scope and binds author_kind="bot" + author_bot_id=caller.BotID,
+// publishing a `commented` session.activity notice and backfilling the comment's source anchor.
 func (s *Service) InternalAddComment(
 	ctx context.Context,
 	caller InternalCallerScope,
@@ -208,12 +238,33 @@ func (s *Service) InternalAddComment(
 		return nil, err
 	}
 	botID := caller.BotID
-	return s.AddComment(ctx, itemID, CreateCommentInput{
+	cmtView, err := s.AddComment(ctx, itemID, CreateCommentInput{
 		AuthorKind:  CommentAuthorBot,
 		AuthorBotID: &botID,
 		Body:        body,
 		Attachments: attachments,
 	})
+	if err != nil {
+		return nil, err
+	}
+	if targetSID := resolveActivitySessionID(caller.SessionID, row.SessionID); targetSID != "" {
+		runIDPtr := optionalNonEmptyPtr(caller.RunID)
+		if node := s.emitWorkItemCommentActivity(
+			ctx,
+			targetSID,
+			runIDPtr,
+			row.ID,
+			row.Title,
+			Status(row.Status),
+			body,
+		); node != nil {
+			if s.backfillCommentSource(ctx, row.ID, cmtView.ID, node.SessionID, node.NodeID, runIDPtr) {
+				cmtView.Source = sourceViewFromNode(node, runIDPtr)
+			}
+		}
+	}
+	s.filterInternalSources(ctx, caller, "", nil, []*CommentView{cmtView})
+	return cmtView, nil
 }
 
 // InternalAddLink enforces write scope before binding a link to itemID.
