@@ -21,6 +21,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -40,9 +41,10 @@ import {
   formatDeckStatusLabel,
   getDeckStackDepth,
   hasUnsavedDeckDraft,
+  isImeComposingEvent,
+  makeDeckDraftKey,
   readDeckDraft,
   stripLeadingAtPrefix,
-  toBotItemIconStatus,
   writeDeckDraft,
   type DeckActivityEntry,
   type DeckAttachment,
@@ -54,6 +56,7 @@ import {
   type DeckSourceAnchor,
   type DeckSwarmLink,
 } from './deck-types';
+import { DeckItemStatusIcon } from './DeckItemStatusIcon';
 import {
   DeckInlineOverflowPanel,
   DeckOverflowMenu,
@@ -63,10 +66,11 @@ import { DeckReadonlyTranscript } from './DeckReadonlyTranscript';
 import './deck.css';
 
 import { BotAvatar, getAvatarHueSync } from '@/components/bot-avatar';
-import { BotItemStatusIcon } from '@/components/status';
 import { useI18n } from '@/hooks/use-i18n';
 import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
 import { cn } from '@/utils/cn';
+
+const STACKED_BREAKPOINT_PX = 959;
 
 const FOCUSABLE_SELECTOR = [
   'a[href]',
@@ -83,18 +87,76 @@ const FOCUSABLE_SELECTOR = [
 const VISIBLE_POPPER_SELECTOR =
   '[data-radix-popper-content-wrapper], [role="menu"][data-state="open"]';
 
-/** 收集容器内当前可见、未被 `inert` / `hidden` 屏蔽的可聚焦元素，用于严格 `Tab` / `Shift+Tab` 焦点陷阱。 */
+const FOREGROUND_MODAL_SELECTOR = '[role="dialog"], [aria-modal="true"]';
+
+/**
+ * 递归检查元素及其全部祖先是否处于 `[inert]` / `[hidden]` / `aria-hidden` / 隐藏样式子树内。
+ * 因为 CSS `display: none` 不会向子节点继承，必须逐层向上检查才能正确过滤保活/折叠子树。
+ */
+function isElementHiddenOrInert(element: HTMLElement): boolean {
+  if (!element.isConnected) return true;
+  if (element.closest('[inert], [hidden], [aria-hidden="true"]') !== null) {
+    return true;
+  }
+
+  let current: HTMLElement | null = element;
+  while (current) {
+    if (current.inert) {
+      return true;
+    }
+    const style = window.getComputedStyle(current);
+    if (
+      style.display === 'none' ||
+      style.visibility === 'hidden' ||
+      style.visibility === 'collapse'
+    ) {
+      return true;
+    }
+    current = current.parentElement;
+  }
+
+  if (
+    typeof element.checkVisibility === 'function' &&
+    !element.checkVisibility({ checkVisibilityCSS: true })
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * 判断当前 `DeckDialog` 是否被其他可见前景模态（如后挂载的确认弹窗或命令面板）遮盖。
+ * 若存在位于本弹窗之后的可见模态，禁止后台 `DeckDialog` 抢先吞掉 `Escape` 或劫持 `Tab` 焦点。
+ */
+function isDialogObscuredByForegroundModal(dialog: HTMLElement): boolean {
+  const dialogs = document.querySelectorAll<HTMLElement>(
+    FOREGROUND_MODAL_SELECTOR,
+  );
+  for (const other of dialogs) {
+    if (other === dialog) continue;
+    if (dialog.contains(other) || other.contains(dialog)) continue;
+    if (other.getAttribute('data-state') === 'closed') continue;
+    if (isElementHiddenOrInert(other)) continue;
+    const isLaterInDom =
+      (dialog.compareDocumentPosition(other) &
+        Node.DOCUMENT_POSITION_FOLLOWING) !==
+      0;
+    if (isLaterInDom) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** 收集容器内当前可见、未被祖先隐藏或 `[inert]` 屏蔽的可聚焦元素，用于严格 `Tab` / `Shift+Tab` 焦点陷阱。 */
 function getFocusableElements(container: HTMLElement): HTMLElement[] {
   const candidates = Array.from(
     container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
   );
   return candidates.filter((el) => {
     if (el.tabIndex < 0) return false;
-    if (el.closest('[inert], [hidden], [aria-hidden="true"]') !== null) {
-      return false;
-    }
-    const style = window.getComputedStyle(el);
-    return style.display !== 'none' && style.visibility !== 'hidden';
+    return !isElementHiddenOrInert(el);
   });
 }
 
@@ -104,17 +166,11 @@ function hasVisibleRadixPopper(): boolean {
   );
   for (const popper of poppers) {
     if (popper.getAttribute('data-state') === 'closed') continue;
-    const style = window.getComputedStyle(popper);
-    if (style.display !== 'none' && style.visibility !== 'hidden') {
+    if (!isElementHiddenOrInert(popper)) {
       return true;
     }
   }
   return false;
-}
-
-function isImeComposingKeyEvent(event: KeyboardEvent): boolean {
-  const legacyKeyCode: unknown = Reflect.get(event, 'keyCode');
-  return event.isComposing || event.key === 'Process' || legacyKeyCode === 229;
 }
 
 function getStatusVisuals(status: DeckItemStatus): {
@@ -185,7 +241,7 @@ function ActivityLeadingGlyph({ entry }: { entry: DeckActivityEntry }) {
     return (
       <span
         aria-hidden
-        className="mt-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded-[4px] border border-border bg-paper-inset text-foreground"
+        className="mt-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded-[4px] border border-[var(--deck-inset-border)] bg-paper-inset text-foreground"
       >
         <User className="size-2.5" strokeWidth={2.2} />
       </span>
@@ -293,11 +349,12 @@ export interface DeckDialogProps {
 
 /**
  * 「一叠（Deck）」全局决策与任务审阅台主容器：
- * - 100% 复用 `DecisionInputBlock` 承接单选 `1–9`、多选、自由输入、附件、只补充、409 与失败重试；
+ * - 100% 复用 `DecisionInputBlock`（按 `item.id:askId` 复合 key 与 decisionId 严格隔离，
+ *   支持单选 `1–9`、多选、自由输入、附件、只补充、409 与失败重试）；
  * - 全程挂载 `useNativeBrowserOcclusion(open)` 避让 Electron 原生 `WebContentsView`；
- * - 内置 `Tab / Shift+Tab` 焦点陷阱、开闭焦点恢复、`item:<id>` 草稿隔离与分级 `Esc` 退让
- *   （IME / repeat / `⋯` 下拉 / 内联面板 / 有草稿输入先失焦保草稿再关）；
- * - 右栏按 `anchored / unanchored / retracted / no_session` 精准展示只读原话或隐藏居中单栏；
+ * - 内置 `Tab / Shift+Tab` 焦点陷阱、`useLayoutEffect` 开闭焦点恢复（兼容自由输入 `autoFocusInput`）、
+ *   `[inert]` / 隐藏保活容器与前景模态守卫、`item:<id>` 草稿与异步续说状态隔离、分级 `Esc` 退让；
+ * - 关闭按钮 `×` 置入对应顶栏 Flex 行（双栏在右栏最右、单栏与窄屏在左栏 `⋯` 右侧），实现全态 0px 垂直居中；
  * - 支持 `720–959px` 窄屏自动上下排布，零横向溢出。
  */
 export function DeckDialog({
@@ -331,14 +388,17 @@ export function DeckDialog({
 }: DeckDialogProps) {
   const { locale, pick } = useI18n();
   const titleId = useId();
+  const stageRef = useRef<HTMLDivElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const wasOpenRef = useRef(false);
   const nextActionButtonRef = useRef<HTMLButtonElement>(null);
-  const resolvedTrackRef = useRef<{ itemId: string | null; resolved: boolean }>(
-    { itemId: null, resolved: false },
-  );
-  const followUpInFlightRef = useRef(false);
+  const resolvedTrackRef = useRef<{
+    itemId: string | null;
+    resolved: boolean;
+  }>({ itemId: null, resolved: false });
+  const isMountedRef = useRef(true);
+  const followUpInFlightIdsRef = useRef<Set<string>>(new Set());
 
   // 强制 Electron 原生 WebContentsView 遮挡协议：open=true 期间 +1，关闭或 unmount 严格归零。
   useNativeBrowserOcclusion(open);
@@ -346,8 +406,12 @@ export function DeckDialog({
   const [internalDrafts, setInternalDrafts] = useState<
     Record<string, DeckDraftRecord>
   >({});
+  const [trackedOpen, setTrackedOpen] = useState(open);
   const [trackedItemId, setTrackedItemId] = useState<string | null>(
     item?.id ?? null,
+  );
+  const [trackedSessionId, setTrackedSessionId] = useState<string | null>(
+    item?.sourceExcerpt?.sessionId ?? null,
   );
   const [overflowMenuOpen, setOverflowMenuOpen] = useState(false);
   const [inlineOverflowMode, setInlineOverflowMode] =
@@ -358,62 +422,142 @@ export function DeckDialog({
   } | null>(null);
   const [escBlurredNotice, setEscBlurredNotice] = useState(false);
   const [followUpWakeBot, setFollowUpWakeBot] = useState(true);
-  const [followUpSubmitting, setFollowUpSubmitting] = useState(false);
-  const [followUpError, setFollowUpError] = useState<string | null>(null);
+  const [followUpSubmittingByItem, setFollowUpSubmittingByItem] = useState<
+    Record<string, boolean>
+  >({});
+  const [followUpErrorByItem, setFollowUpErrorByItem] = useState<
+    Record<string, string | null>
+  >({});
+  const [isStackedLayout, setIsStackedLayout] = useState<boolean>(() =>
+    typeof window !== 'undefined'
+      ? window.innerWidth <= STACKED_BREAKPOINT_PX
+      : false,
+  );
 
-  // 切卡时清理前一张卡的局部瞬态（内联面板、原话闪动请求、Esc 失焦标记、续说报错），草稿则保留在 `item:<id>` 中。
+  // 关闭、清空、切卡或绑定会话变更时同步复位菜单/内联面板/高亮与 Esc 失焦态，杜绝 Radix 卸载不回调导致 Esc/Tab 卡死。
   const currentItemId = item?.id ?? null;
-  if (trackedItemId !== currentItemId) {
+  const currentSessionId = item?.sourceExcerpt?.sessionId ?? null;
+  if (
+    trackedOpen !== open ||
+    trackedItemId !== currentItemId ||
+    trackedSessionId !== currentSessionId
+  ) {
+    setTrackedOpen(open);
     setTrackedItemId(currentItemId);
+    setTrackedSessionId(currentSessionId);
+    setOverflowMenuOpen(false);
     setInlineOverflowMode(null);
     setHighlightState(null);
     setEscBlurredNotice(false);
-    setFollowUpError(null);
-    setFollowUpSubmitting(false);
   }
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  // 监听舞台容器宽度以将单一关闭按钮 `×` 精准排入左/右顶栏 Flex 行，首帧前即完成对齐零跳动。
+  useLayoutEffect(() => {
+    if (!open) return;
+    const stage = stageRef.current;
+    if (!stage) return;
+
+    const updateStackedFromWidth = (width: number) => {
+      if (width > 0) {
+        setIsStackedLayout(width <= STACKED_BREAKPOINT_PX);
+      }
+    };
+
+    updateStackedFromWidth(stage.getBoundingClientRect().width);
+
+    if (typeof ResizeObserver === 'undefined') {
+      return;
+    }
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (entry) {
+        updateStackedFromWidth(entry.contentRect.width);
+      }
+    });
+    observer.observe(stage);
+    return () => {
+      observer.disconnect();
+    };
+  }, [open, currentItemId]);
+
+  const currentItemKey = currentItemId ? makeDeckDraftKey(currentItemId) : null;
+  const currentFollowUpSubmitting = Boolean(
+    currentItemKey &&
+    Object.hasOwn(followUpSubmittingByItem, currentItemKey) &&
+    followUpSubmittingByItem[currentItemKey],
+  );
+  const currentFollowUpError =
+    currentItemKey && Object.hasOwn(followUpErrorByItem, currentItemKey)
+      ? (followUpErrorByItem[currentItemKey] ?? null)
+      : null;
 
   const currentDraft = useMemo(() => {
     if (controlledDraft !== undefined) return controlledDraft;
     return readDeckDraft(internalDrafts, currentItemId);
   }, [controlledDraft, currentItemId, internalDrafts]);
 
-  const updateCurrentDraft = useCallback(
-    (patch: Partial<DeckDraftRecord>) => {
-      if (!currentItemId) return;
-      setEscBlurredNotice(false);
+  const updateDraftForItem = useCallback(
+    (targetItemId: string, patch: Partial<DeckDraftRecord>) => {
+      if (targetItemId === currentItemId) {
+        setEscBlurredNotice(false);
+      }
       if (controlledDraft !== undefined) {
-        onDraftChange?.(currentItemId, { ...controlledDraft, ...patch });
+        if (targetItemId === currentItemId) {
+          onDraftChange?.(targetItemId, { ...controlledDraft, ...patch });
+        }
         return;
       }
       setInternalDrafts((prev) => {
-        const nextMap = writeDeckDraft(prev, currentItemId, patch);
-        const updated = readDeckDraft(nextMap, currentItemId);
-        onDraftChange?.(currentItemId, updated);
+        const nextMap = writeDeckDraft(prev, targetItemId, patch);
+        const updated = readDeckDraft(nextMap, targetItemId);
+        onDraftChange?.(targetItemId, updated);
         return nextMap;
       });
     },
     [controlledDraft, currentItemId, onDraftChange],
   );
 
-  const clearCurrentDraft = useCallback(() => {
-    if (!currentItemId) return;
-    setEscBlurredNotice(false);
-    if (controlledDraft !== undefined) {
-      onDraftChange?.(currentItemId, readDeckDraft({}, null));
-      return;
-    }
-    setInternalDrafts((prev) => {
-      const nextMap = clearDeckDraft(prev, currentItemId);
-      onDraftChange?.(currentItemId, readDeckDraft({}, null));
-      return nextMap;
-    });
-  }, [controlledDraft, currentItemId, onDraftChange]);
+  const clearDraftForItem = useCallback(
+    (targetItemId: string) => {
+      if (targetItemId === currentItemId) {
+        setEscBlurredNotice(false);
+      }
+      if (controlledDraft !== undefined) {
+        if (targetItemId === currentItemId) {
+          onDraftChange?.(targetItemId, readDeckDraft({}, null));
+        }
+        return;
+      }
+      setInternalDrafts((prev) => {
+        const nextMap = clearDeckDraft(prev, targetItemId);
+        onDraftChange?.(targetItemId, readDeckDraft({}, null));
+        return nextMap;
+      });
+    },
+    [controlledDraft, currentItemId, onDraftChange],
+  );
+
+  const updateCurrentDraft = useCallback(
+    (patch: Partial<DeckDraftRecord>) => {
+      if (!currentItemId) return;
+      updateDraftForItem(currentItemId, patch);
+    },
+    [currentItemId, updateDraftForItem],
+  );
 
   const isConflictResolved = item?.question?.submitPhase === 'conflict';
   const isResolved = answered || isConflictResolved;
 
-  // 打开时记录并移交焦点，关闭或卸载时严格归还至原触发元素。
-  useEffect(() => {
+  // 使用 `useLayoutEffect` 早于子组件 `DecisionInputBlock` 的 `useEffect(autoFocusInput)` 捕获原触发焦点，
+  // 确保自由输入态打开后关闭一叠也能准确将焦点归还给原触发按钮而非退回 document.body。
+  useLayoutEffect(() => {
     if (open && !wasOpenRef.current) {
       wasOpenRef.current = true;
       const active = document.activeElement;
@@ -440,7 +584,7 @@ export function DeckDialog({
     }
   }, [autoFocusOnOpen, open]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     return () => {
       if (wasOpenRef.current) {
         wasOpenRef.current = false;
@@ -464,14 +608,24 @@ export function DeckDialog({
     }
   }, [autoFocusOnOpen, isResolved, open, currentItemId]);
 
-  // 严格分级 `Esc` 退让：IME / repeat -> Radix `⋯` 下拉 -> 内联面板 -> 有草稿聚焦输入先失焦保草稿 -> 关闭一叠。
+  // 严格分级 `Esc` 退让与 `Tab` 兜底：
+  // 处于 `[inert]` / 隐藏保活容器或被更高层可见前景模态遮挡时完全放行，不误关、不抢焦。
   useEffect(() => {
     if (!open) return;
     const handleWindowKeyDown = (event: KeyboardEvent) => {
+      const container = dialogRef.current;
+      if (
+        !container ||
+        isElementHiddenOrInert(container) ||
+        isDialogObscuredByForegroundModal(container)
+      ) {
+        return;
+      }
+
       if (event.key === 'Escape') {
         if (
           event.defaultPrevented ||
-          isImeComposingKeyEvent(event) ||
+          isImeComposingEvent(event) ||
           event.repeat
         ) {
           return;
@@ -484,14 +638,13 @@ export function DeckDialog({
         if (inlineOverflowMode !== null) {
           event.preventDefault();
           setInlineOverflowMode(null);
-          dialogRef.current?.focus();
+          container.focus();
           return;
         }
 
         const active = document.activeElement;
         const activeInDialog =
-          active instanceof HTMLElement &&
-          Boolean(dialogRef.current?.contains(active));
+          active instanceof HTMLElement && container.contains(active);
 
         if (activeInDialog && isEditableKeyboardTarget(active)) {
           const liveInputValue =
@@ -502,7 +655,7 @@ export function DeckDialog({
           if (liveInputValue || hasUnsavedDeckDraft(currentDraft)) {
             event.preventDefault();
             active.blur();
-            dialogRef.current?.focus();
+            container.focus();
             setEscBlurredNotice(true);
             return;
           }
@@ -514,8 +667,7 @@ export function DeckDialog({
       }
 
       if (event.key === 'Tab' && presentation === 'modal') {
-        const container = dialogRef.current;
-        if (!container || overflowMenuOpen || hasVisibleRadixPopper()) return;
+        if (overflowMenuOpen || hasVisibleRadixPopper()) return;
         const active = document.activeElement;
         if (active && container.contains(active)) return;
         const focusables = getFocusableElements(container);
@@ -546,7 +698,15 @@ export function DeckDialog({
   const handleDialogKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (event.key !== 'Tab') return;
     const container = dialogRef.current;
-    if (!container || overflowMenuOpen || hasVisibleRadixPopper()) return;
+    if (
+      !container ||
+      overflowMenuOpen ||
+      hasVisibleRadixPopper() ||
+      isElementHiddenOrInert(container) ||
+      isDialogObscuredByForegroundModal(container)
+    ) {
+      return;
+    }
 
     const focusables = getFocusableElements(container);
     if (focusables.length === 0) {
@@ -574,91 +734,114 @@ export function DeckDialog({
 
   const handleDecisionSubmitWrapped = useCallback(
     async (payload: DecisionSubmitPayload) => {
-      if (!currentItemId) return;
-      await onDecisionSubmit?.(currentItemId, payload);
-      if (controlledSubmitPhase !== undefined) return;
+      const submitItemId = currentItemId;
+      const submitControlledPhase = controlledSubmitPhase;
+      if (!submitItemId) return;
+      await onDecisionSubmit?.(submitItemId, payload);
+      if (!isMountedRef.current || submitControlledPhase !== undefined) return;
       if (payload.mode === 'note') {
-        updateCurrentDraft({ text: '', attachments: [] });
+        updateDraftForItem(submitItemId, { text: '', attachments: [] });
       } else {
-        clearCurrentDraft();
+        clearDraftForItem(submitItemId);
       }
     },
     [
-      clearCurrentDraft,
+      clearDraftForItem,
       controlledSubmitPhase,
       currentItemId,
       onDecisionSubmit,
-      updateCurrentDraft,
+      updateDraftForItem,
     ],
   );
 
   const handleDecisionRetryWrapped = useCallback(
     async (payload: DecisionSubmitPayload) => {
-      if (!currentItemId) return;
+      const submitItemId = currentItemId;
+      const submitControlledPhase = controlledSubmitPhase;
+      if (!submitItemId) return;
       const handler = onDecisionRetry ?? onDecisionSubmit;
-      await handler?.(currentItemId, payload);
-      if (controlledSubmitPhase !== undefined) return;
+      await handler?.(submitItemId, payload);
+      if (!isMountedRef.current || submitControlledPhase !== undefined) return;
       if (payload.mode === 'note') {
-        updateCurrentDraft({ text: '', attachments: [] });
+        updateDraftForItem(submitItemId, { text: '', attachments: [] });
       } else {
-        clearCurrentDraft();
+        clearDraftForItem(submitItemId);
       }
     },
     [
-      clearCurrentDraft,
+      clearDraftForItem,
       controlledSubmitPhase,
       currentItemId,
       onDecisionRetry,
       onDecisionSubmit,
-      updateCurrentDraft,
+      updateDraftForItem,
     ],
   );
 
   const handleFollowUpSubmitInternal = useCallback(async () => {
-    if (!currentItemId || followUpInFlightRef.current || followUpSubmitting) {
+    const submitItemId = currentItemId;
+    if (!submitItemId) return;
+    const submitItemKey = makeDeckDraftKey(submitItemId);
+    if (followUpInFlightIdsRef.current.has(submitItemKey)) {
       return;
     }
     const trimmed = currentDraft.followUpText.trim();
-    if (!trimmed && currentDraft.followUpAttachments.length === 0) return;
+    const attachmentsSnapshot = [...currentDraft.followUpAttachments];
+    if (!trimmed && attachmentsSnapshot.length === 0) return;
 
-    followUpInFlightRef.current = true;
-    setFollowUpSubmitting(true);
-    setFollowUpError(null);
+    followUpInFlightIdsRef.current.add(submitItemKey);
+    setFollowUpSubmittingByItem((prev) =>
+      Object.fromEntries([...Object.entries(prev), [submitItemKey, true]]),
+    );
+    setFollowUpErrorByItem((prev) =>
+      Object.fromEntries([...Object.entries(prev), [submitItemKey, null]]),
+    );
+
     try {
-      await onFollowUpSubmit?.(currentItemId, {
+      await onFollowUpSubmit?.(submitItemId, {
         text: trimmed,
-        attachments: [...currentDraft.followUpAttachments],
+        attachments: attachmentsSnapshot,
         wakeBot: followUpWakeBot,
       });
-      updateCurrentDraft({ followUpText: '', followUpAttachments: [] });
+      if (!isMountedRef.current) return;
+      updateDraftForItem(submitItemId, {
+        followUpText: '',
+        followUpAttachments: [],
+      });
     } catch (err) {
-      setFollowUpError(
+      if (!isMountedRef.current) return;
+      const errMsg =
         err instanceof Error && err.message
           ? err.message
           : pick({
               zh: '发送失败，草稿已保留，请重试',
               en: 'Failed to send. Your draft is preserved.',
-            }),
+            });
+      setFollowUpErrorByItem((prev) =>
+        Object.fromEntries([...Object.entries(prev), [submitItemKey, errMsg]]),
       );
     } finally {
-      followUpInFlightRef.current = false;
-      setFollowUpSubmitting(false);
+      followUpInFlightIdsRef.current.delete(submitItemKey);
+      if (isMountedRef.current) {
+        setFollowUpSubmittingByItem((prev) =>
+          Object.fromEntries([...Object.entries(prev), [submitItemKey, false]]),
+        );
+      }
     }
   }, [
     currentDraft.followUpAttachments,
     currentDraft.followUpText,
     currentItemId,
-    followUpSubmitting,
     followUpWakeBot,
     onFollowUpSubmit,
     pick,
-    updateCurrentDraft,
+    updateDraftForItem,
   ]);
 
   const handleFollowUpKeyDown = (
     event: ReactKeyboardEvent<HTMLInputElement>,
   ) => {
-    if (event.nativeEvent.isComposing || event.repeat) return;
+    if (isImeComposingEvent(event.nativeEvent) || event.repeat) return;
     if (event.key !== 'Enter') return;
     event.preventDefault();
     void handleFollowUpSubmitInternal();
@@ -691,6 +874,7 @@ export function DeckDialog({
   const hasRightPane = Boolean(
     item && item.sourceExcerpt && item.sourceExcerpt.state !== 'no_session',
   );
+  const showCloseInLeftHeader = !hasRightPane || isStackedLayout;
 
   // 计算队列剩余件数与纸片叠影层数：>= 2 件呈现 1–2 层克制叠影，仅 1 件零叠层。
   const totalStackRemaining = (() => {
@@ -715,10 +899,23 @@ export function DeckDialog({
 
   const closeLabel = pick({ zh: '关闭一叠', en: 'Close deck' });
 
+  const closeButtonNode = (
+    <button
+      type="button"
+      data-testid="deck-close-btn"
+      aria-label={closeLabel}
+      onClick={onClose}
+      className="ello-press inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[7px] text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+    >
+      <X aria-hidden className="size-4" />
+    </button>
+  );
+
   // 队列清空完成态（item === null）
   if (!item) {
     return (
       <div
+        ref={stageRef}
         data-bot-floor
         data-testid="deck-backdrop"
         style={botFloorStyle}
@@ -743,21 +940,13 @@ export function DeckDialog({
           data-deck-empty="true"
           data-stack-depth="0"
           onKeyDown={handleDialogKeyDown}
-          className="ello-deck-enter relative flex w-full max-w-[440px] flex-col items-center gap-4 overflow-hidden rounded-[var(--radius-deck)] border border-border bg-paper px-7 py-9 text-center shadow-[var(--paper-lift),var(--shadow-lg)] outline-none"
+          className="ello-deck-enter relative flex w-full max-w-[440px] flex-col items-center gap-4 overflow-hidden rounded-[var(--radius-deck)] border border-border bg-paper px-7 pt-4 pb-8 text-center shadow-[var(--paper-lift),var(--shadow-lg)] outline-none"
         >
-          <button
-            type="button"
-            data-testid="deck-close-btn"
-            aria-label={closeLabel}
-            onClick={onClose}
-            className="ello-press absolute top-3.5 right-3.5 inline-flex size-7 cursor-pointer items-center justify-center rounded-[7px] text-muted-foreground transition-colors hover:bg-paper-inset hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-          >
-            <X aria-hidden className="size-4" />
-          </button>
+          <div className="flex w-full justify-end">{closeButtonNode}</div>
 
           <span
             aria-hidden
-            className="inline-flex size-10 items-center justify-center rounded-full border border-border bg-paper-inset text-success"
+            className="inline-flex size-10 items-center justify-center rounded-full border border-[var(--deck-inset-border)] bg-paper-inset text-success"
           >
             <Check className="size-5" strokeWidth={2.4} />
           </span>
@@ -798,10 +987,11 @@ export function DeckDialog({
     item.attachments && item.attachments.length > 0,
   );
   const hasSwarmLinks = Boolean(item.swarmLinks && item.swarmLinks.length > 0);
+  const excerptSessionId = item.sourceExcerpt?.sessionId ?? null;
   const canSendFollowUp =
     (currentDraft.followUpText.trim().length > 0 ||
       currentDraft.followUpAttachments.length > 0) &&
-    !followUpSubmitting;
+    !currentFollowUpSubmitting;
 
   const showQueueCounter =
     queueIndex !== undefined &&
@@ -811,6 +1001,7 @@ export function DeckDialog({
 
   return (
     <div
+      ref={stageRef}
       data-bot-floor
       data-testid="deck-backdrop"
       style={botFloorStyle}
@@ -856,6 +1047,7 @@ export function DeckDialog({
           data-testid="deck-dialog"
           data-item-id={item.id}
           data-has-right-pane={hasRightPane ? 'true' : 'false'}
+          data-stacked={isStackedLayout ? 'true' : 'false'}
           data-stack-depth={String(stackDepth)}
           data-esc-blurred={escBlurredNotice ? 'true' : 'false'}
           onKeyDown={handleDialogKeyDown}
@@ -866,28 +1058,14 @@ export function DeckDialog({
               : 'h-[min(640px,100%)]',
           )}
         >
-          {/* 全局唯一关闭按钮：宽屏落于右栏右上，单栏/窄屏落于左栏右上，绝不重复渲染 DOM。 */}
-          <button
-            type="button"
-            data-testid="deck-close-btn"
-            aria-label={closeLabel}
-            onClick={onClose}
-            className="ello-press absolute top-2.5 right-2.5 z-10 inline-flex size-7 cursor-pointer items-center justify-center rounded-[7px] text-muted-foreground transition-colors hover:bg-paper-inset hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-          >
-            <X aria-hidden className="size-4" />
-          </button>
-
           {/* 左栏：任务概览、子任务依赖、资源芯片、可点击经过、决策/续说与底部队列导航 */}
           <div
             data-testid="deck-left-pane"
             data-single-column={hasRightPane ? 'false' : 'true'}
             className="ello-deck-left-pane flex flex-col overflow-y-auto px-5 pt-4 pb-4"
           >
-            {/* 1. 顶部：Bot 头像 + 纯名 + 状态 + 等待时长 + 队列计数 + `⋯` 菜单 */}
-            <header
-              data-has-right-pane={hasRightPane ? 'true' : 'false'}
-              className="ello-deck-left-header flex min-w-0 items-center gap-2"
-            >
+            {/* 1. 顶部：Bot 头像 + 纯名 + 状态 + 等待时长 + 队列计数 + `⋯` 菜单（单栏/窄屏含 0px 对齐 `×`） */}
+            <header className="flex min-w-0 items-center gap-2">
               <BotAvatar
                 botId={item.bot.id}
                 avatar={item.bot.avatar}
@@ -931,7 +1109,7 @@ export function DeckDialog({
                 </span>
               )}
 
-              <div className="ml-auto flex shrink-0 items-center gap-1.5">
+              <div className="ml-auto flex shrink-0 items-center gap-1">
                 {showQueueCounter && (
                   <span
                     data-testid="deck-queue-counter"
@@ -953,13 +1131,15 @@ export function DeckDialog({
                     setInlineOverflowMode(mode);
                   }}
                 />
+                {showCloseInLeftHeader && closeButtonNode}
               </div>
             </header>
 
-            {/* 内联轻量原因输入 / 删除二次确认条（不叠第二层重弹窗） */}
+            {/* 内联轻量原因输入 / 删除二次确认条（带复合 key 杜绝切模式串草稿） */}
             {inlineOverflowMode && (
               <div className="mt-3">
                 <DeckInlineOverflowPanel
+                  key={`${item.id}:${inlineOverflowMode}`}
                   mode={inlineOverflowMode}
                   itemId={item.id}
                   itemTitle={item.title}
@@ -1020,9 +1200,7 @@ export function DeckDialog({
                             }}
                             className="ello-press-subtle flex min-h-[28px] w-full min-w-0 cursor-pointer items-center gap-2 rounded-[7px] px-2 py-1 text-left text-[12.5px] text-foreground transition-colors hover:bg-paper-inset focus-visible:outline-2 focus-visible:outline-ring"
                           >
-                            <BotItemStatusIcon
-                              status={toBotItemIconStatus(sub.status)}
-                            />
+                            <DeckItemStatusIcon status={sub.status} />
                             <span className="min-w-0 flex-1 [overflow-wrap:anywhere] break-words">
                               {sub.title}
                             </span>
@@ -1064,9 +1242,7 @@ export function DeckDialog({
                             }}
                             className="ello-press-subtle flex min-h-[28px] w-full min-w-0 cursor-pointer items-center gap-2 rounded-[7px] px-2 py-1 text-left text-[12.5px] text-foreground transition-colors hover:bg-paper-inset focus-visible:outline-2 focus-visible:outline-ring"
                           >
-                            <BotItemStatusIcon
-                              status={toBotItemIconStatus(dep.status)}
-                            />
+                            <DeckItemStatusIcon status={dep.status} />
                             <span className="shrink-0 rounded-[4px] bg-paper-inset px-1.5 py-0.5 text-[10.5px] font-medium text-muted-foreground">
                               {relationLabel}
                             </span>
@@ -1101,7 +1277,7 @@ export function DeckDialog({
                     onClick={() => {
                       onOpenAttachment?.(att);
                     }}
-                    className="ello-press-subtle inline-flex h-[24px] max-w-full cursor-pointer items-center gap-1.5 rounded-[6px] border border-border bg-paper-inset px-2 text-[11.5px] text-foreground transition-colors hover:bg-foreground/[0.06] focus-visible:outline-2 focus-visible:outline-ring"
+                    className="ello-press-subtle inline-flex h-[24px] max-w-full cursor-pointer items-center gap-1.5 rounded-[6px] border border-[var(--deck-inset-border)] bg-paper-inset px-2 text-[11.5px] text-foreground transition-colors hover:bg-foreground/[0.06] focus-visible:outline-2 focus-visible:outline-ring"
                   >
                     <DeckAttachmentIcon kind={att.kind} />
                     <span className="min-w-0 truncate">{att.name}</span>
@@ -1137,7 +1313,7 @@ export function DeckDialog({
                           onSelectItem?.(link.targetItemId);
                         }
                       }}
-                      className="ello-press-subtle inline-flex h-[24px] max-w-full cursor-pointer items-center gap-1.5 rounded-[6px] border border-border bg-paper-inset px-2 text-[11.5px] text-foreground transition-colors hover:bg-foreground/[0.06] focus-visible:outline-2 focus-visible:outline-ring"
+                      className="ello-press-subtle inline-flex h-[24px] max-w-full cursor-pointer items-center gap-1.5 rounded-[6px] border border-[var(--deck-inset-border)] bg-paper-inset px-2 text-[11.5px] text-foreground transition-colors hover:bg-foreground/[0.06] focus-visible:outline-2 focus-visible:outline-ring"
                     >
                       <span
                         aria-hidden
@@ -1156,14 +1332,19 @@ export function DeckDialog({
               </div>
             )}
 
-            {/* 5. 可点击「经过（Activity）」时间线：带 source 可点并触发 1.6s 高亮，无 source 静态不可点 */}
+            {/* 5. 可点击「经过（Activity）」时间线：严格校验 reachable 与同会话，杜绝伪可点与跨会话错位高亮 */}
             {item.activities.length > 0 && (
               <div
                 data-testid="deck-activity-list"
                 className="mt-3.5 flex min-w-0 flex-col gap-0.5 border-t border-border-subtle pt-3"
               >
                 {item.activities.map((entry) => {
-                  const clickable = Boolean(entry.source && hasRightPane);
+                  const clickable = Boolean(
+                    hasRightPane &&
+                    entry.source?.reachable &&
+                    excerptSessionId &&
+                    entry.source.sessionId === excerptSessionId,
+                  );
                   const rowContent = (
                     <>
                       <ActivityLeadingGlyph entry={entry} />
@@ -1226,7 +1407,13 @@ export function DeckDialog({
             {showQuestionBlock && item.question ? (
               <div
                 data-testid="deck-decision-zone"
-                className="mt-3 overflow-hidden rounded-[12px] border border-[color-mix(in_srgb,var(--warning-dot)_38%,var(--border))] bg-paper p-3 dark:border-[color-mix(in_srgb,var(--warning-dot)_34%,var(--border))]"
+                data-conflict-resolved={isConflictResolved ? 'true' : 'false'}
+                className={cn(
+                  'mt-3 overflow-hidden rounded-[12px] border bg-paper p-3',
+                  isConflictResolved
+                    ? 'border-border'
+                    : 'border-[color-mix(in_srgb,var(--warning-dot)_38%,var(--border))] dark:border-[color-mix(in_srgb,var(--warning-dot)_34%,var(--border))]',
+                )}
               >
                 <div
                   data-testid="deck-question-prompt"
@@ -1236,7 +1423,8 @@ export function DeckDialog({
                 </div>
 
                 <DecisionInputBlock
-                  decisionId={item.id}
+                  key={`${item.id}:${item.question.askId}`}
+                  decisionId={`${item.id}:${item.question.askId}`}
                   surfaceVariant="deck"
                   options={item.question.options}
                   multiSelect={item.question.multiSelect}
@@ -1292,7 +1480,7 @@ export function DeckDialog({
                 {answered && item.question?.resolvedAnswer && (
                   <div
                     data-testid="deck-answered-receipt"
-                    className="ello-enter-morph flex min-w-0 items-center gap-2 rounded-[9px] border border-border bg-paper-inset px-3 py-2 text-[12.5px] text-muted-foreground"
+                    className="ello-enter-morph flex min-w-0 items-center gap-2 rounded-[9px] border border-[var(--deck-inset-border)] bg-paper-inset px-3 py-2 text-[12.5px] text-muted-foreground"
                   >
                     <Check
                       aria-hidden
@@ -1308,27 +1496,27 @@ export function DeckDialog({
                   </div>
                 )}
 
-                {followUpError && (
+                {currentFollowUpError && (
                   <div
                     role="alert"
                     data-testid="deck-followup-error"
-                    className="flex min-w-0 items-center gap-2 rounded-[8px] border border-border bg-paper-inset px-2.5 py-1.5 text-[12px]"
+                    className="flex min-w-0 items-center gap-2 rounded-[8px] border border-[var(--deck-inset-border)] bg-paper-inset px-2.5 py-1.5 text-[12px]"
                   >
                     <AlertCircle
                       aria-hidden
                       className="size-3.5 shrink-0 text-destructive"
                     />
                     <span className="min-w-0 flex-1 [overflow-wrap:anywhere] break-words text-destructive">
-                      {followUpError}
+                      {currentFollowUpError}
                     </span>
                     <button
                       type="button"
-                      disabled={followUpSubmitting}
+                      disabled={currentFollowUpSubmitting}
                       data-testid="deck-followup-retry-btn"
                       onClick={() => {
                         void handleFollowUpSubmitInternal();
                       }}
-                      className="ello-press inline-flex h-[24px] shrink-0 cursor-pointer items-center gap-1 rounded-[6px] border border-border bg-paper px-2 text-[11.5px] font-medium text-foreground transition-colors hover:bg-foreground/[0.045] focus-visible:outline-2 focus-visible:outline-ring"
+                      className="ello-press inline-flex h-[24px] shrink-0 cursor-pointer items-center gap-1 rounded-[6px] border border-[var(--deck-inset-border)] bg-paper px-2 text-[11.5px] font-medium text-foreground transition-colors hover:bg-foreground/[0.045] focus-visible:outline-2 focus-visible:outline-ring"
                     >
                       <RotateCcw aria-hidden className="size-3 shrink-0" />
                       <span>{pick({ zh: '重试', en: 'Retry' })}</span>
@@ -1336,7 +1524,7 @@ export function DeckDialog({
                   </div>
                 )}
 
-                <div className="flex min-w-0 flex-col gap-1.5 rounded-[10px] border border-border bg-paper-inset px-2.5 py-2">
+                <div className="flex min-w-0 flex-col gap-1.5 rounded-[10px] border border-[var(--deck-inset-border)] bg-paper-inset px-2.5 py-2">
                   {currentDraft.followUpAttachments.length > 0 && (
                     <div
                       data-testid="deck-followup-attachments"
@@ -1345,7 +1533,7 @@ export function DeckDialog({
                       {currentDraft.followUpAttachments.map((att) => (
                         <span
                           key={att.id}
-                          className="ello-enter-chip inline-flex h-[22px] max-w-full items-center gap-1 rounded-[5px] border border-border bg-paper pr-1 pl-1.5 text-[11px] text-foreground"
+                          className="ello-enter-chip inline-flex h-[22px] max-w-full items-center gap-1 rounded-[5px] border border-[var(--deck-inset-border)] bg-paper pr-1 pl-1.5 text-[11px] text-foreground"
                         >
                           <FileText aria-hidden className="size-3 shrink-0" />
                           <span className="max-w-[160px] truncate">
@@ -1378,7 +1566,7 @@ export function DeckDialog({
                     <input
                       type="text"
                       value={currentDraft.followUpText}
-                      disabled={followUpSubmitting}
+                      disabled={currentFollowUpSubmitting}
                       data-testid="deck-followup-input"
                       aria-label={pick({
                         zh: `接着说「${item.title}」`,
@@ -1418,7 +1606,7 @@ export function DeckDialog({
                       className={cn(
                         'ello-press-subtle inline-flex h-[24px] shrink-0 cursor-pointer items-center gap-1 rounded-[5px] border px-1.5 text-[11px] font-medium whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-ring',
                         followUpWakeBot
-                          ? 'border-border bg-paper text-foreground'
+                          ? 'border-[var(--deck-inset-border)] bg-paper text-foreground'
                           : 'border-transparent bg-transparent text-muted-foreground hover:text-foreground',
                       )}
                     >
@@ -1437,7 +1625,7 @@ export function DeckDialog({
                     {onAddFollowUpAttachment && (
                       <button
                         type="button"
-                        disabled={followUpSubmitting}
+                        disabled={currentFollowUpSubmitting}
                         data-testid="deck-followup-add-attachment-btn"
                         aria-label={pick({
                           zh: '添加附件',
@@ -1467,7 +1655,7 @@ export function DeckDialog({
                           : 'bg-paper text-muted-foreground opacity-65',
                       )}
                     >
-                      {followUpSubmitting ? (
+                      {currentFollowUpSubmitting ? (
                         <Loader2
                           aria-hidden
                           className="size-3.5 animate-spin"
@@ -1516,7 +1704,7 @@ export function DeckDialog({
                 ) : (
                   <div
                     data-testid="deck-all-caught-up-bar"
-                    className="ello-enter-morph flex items-center justify-between gap-3 rounded-[10px] border border-border bg-paper-inset px-3.5 py-2"
+                    className="ello-enter-morph flex items-center justify-between gap-3 rounded-[10px] border border-[var(--deck-inset-border)] bg-paper-inset px-3.5 py-2"
                   >
                     <span className="inline-flex items-center gap-1.5 text-[13px] font-medium text-foreground">
                       <Check
@@ -1561,7 +1749,7 @@ export function DeckDialog({
             </footer>
           </div>
 
-          {/* 右栏：原会话只读摘录（`no_session` 时隐藏并将左栏居中） */}
+          {/* 右栏：原会话只读摘录（`no_session` 时隐藏并将左栏居中；桌面双栏承载 0px 居中关闭按钮） */}
           {hasRightPane && item.sourceExcerpt && (
             <DeckReadonlyTranscript
               excerpt={item.sourceExcerpt}
@@ -1569,6 +1757,9 @@ export function DeckDialog({
                 highlightState?.anchor ?? item.sourceExcerpt.anchor ?? null
               }
               highlightNonce={highlightState?.nonce ?? 0}
+              headerCloseSlot={
+                showCloseInLeftHeader ? undefined : closeButtonNode
+              }
               onJumpToSource={onJumpToSource}
               onLoadEarlier={onLoadEarlierTranscript}
               onLoadLater={onLoadLaterTranscript}

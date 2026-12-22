@@ -10,7 +10,14 @@ import {
   Link2,
   Loader2,
 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 
 import type { DecisionAttachment } from '../redesign/decision-types';
 
@@ -33,6 +40,8 @@ export interface DeckReadonlyTranscriptProps {
   activeAnchor?: DeckSourceAnchor | null;
   /** 每次点击左栏「经过」递增的正整数；变化时平滑滚动并重放 1.6s `.ello-source-hit`。 */
   highlightNonce?: number;
+  /** 桌面双栏态下由 `DeckDialog` 注入的顶栏右侧关闭按钮，保证与标题及操作钮 0px 垂直居中对齐。 */
+  headerCloseSlot?: ReactNode;
   /** 点击「回到原话 / 打开会话」的回调（由宿主负责关闭一叠并跳转定位）。 */
   onJumpToSource?: (sessionId: string, anchor: DeckSourceAnchor | null) => void;
   /** 点击顶部「加载更早」的回调。 */
@@ -63,12 +72,14 @@ function TranscriptMessageRow({
   isAnchored,
   isHitActive,
   hitCycle,
+  onNodeRef,
   onOpenAttachment,
 }: {
   message: DeckTranscriptMessage;
   isAnchored: boolean;
   isHitActive: boolean;
   hitCycle: 'odd' | 'even';
+  onNodeRef: (id: string, node: HTMLDivElement | null) => void;
   onOpenAttachment?: (attachment: DecisionAttachment) => void;
 }) {
   const isUser = message.role === 'user';
@@ -76,6 +87,9 @@ function TranscriptMessageRow({
 
   return (
     <div
+      ref={(node) => {
+        onNodeRef(message.id, node);
+      }}
       data-testid={`deck-transcript-msg-${message.id}`}
       data-transcript-node-id={message.nodeId}
       data-transcript-seq={String(message.seq)}
@@ -85,13 +99,13 @@ function TranscriptMessageRow({
       className={cn(
         'min-w-0 transition-colors duration-[140ms]',
         isAnchored &&
-          '-mx-2 rounded-[10px] border border-border bg-paper px-3 py-2.5 shadow-sm',
+          '-mx-2 rounded-[10px] border border-[var(--deck-inset-border)] bg-paper px-3 py-2.5 shadow-sm',
         isHitActive && 'ello-source-hit',
       )}
     >
       {isUser ? (
         <div className="flex flex-col items-end gap-1">
-          <div className="max-w-[88%] rounded-[10px] border border-border bg-paper px-3 py-2 text-[13px] leading-[1.55] [overflow-wrap:anywhere] break-words text-foreground">
+          <div className="max-w-[88%] rounded-[10px] border border-[var(--deck-inset-border)] bg-paper px-3 py-2 text-[13px] leading-[1.55] [overflow-wrap:anywhere] break-words text-foreground">
             {message.content}
           </div>
           {message.timestampLabel && (
@@ -131,7 +145,7 @@ function TranscriptMessageRow({
                     onOpenAttachment?.(att);
                   }}
                   title={att.meta ? `${att.name} · ${att.meta}` : att.name}
-                  className="ello-press-subtle inline-flex h-[24px] max-w-full cursor-pointer items-center gap-1.5 rounded-[6px] border border-border bg-paper px-2 text-[11.5px] text-foreground transition-colors hover:bg-foreground/[0.045] focus-visible:outline-2 focus-visible:outline-ring"
+                  className="ello-press-subtle inline-flex h-[24px] max-w-full cursor-pointer items-center gap-1.5 rounded-[6px] border border-[var(--deck-inset-border)] bg-paper px-2 text-[11.5px] text-foreground transition-colors hover:bg-foreground/[0.045] focus-visible:outline-2 focus-visible:outline-ring"
                 >
                   <TranscriptAttachmentIcon kind={att.kind} />
                   <span className="min-w-0 truncate">{att.name}</span>
@@ -152,15 +166,17 @@ function TranscriptMessageRow({
 
 /**
  * 一叠（Deck）右栏只读原话窗口（纯受控展示，供 Phase 2 接真实 `ReadonlyTranscriptWindow`）：
- * - 使用 `bg-paper-inset` 底板（暗色 `var(--paper)` 纸面内绝不与 `bg-muted` 融边）；
- * - 精确以中性细框标出 `source` 指向记录及同 `run_id` 最近回复，不猜测无关消息归属；
- * - 响应左栏「经过」点击，平滑滚动并重放 Owner 特批 1.6s `.ello-source-hit` 高亮；
+ * - 使用 `bg-paper-inset` 底板与 `--deck-inset-border` 细边（暗/亮色均不融边）；
+ * - 使用 `Map<string, HTMLElement>` ref 映射定位消息，免疫特殊字符 `msg.id` 导致的 `querySelector` 崩溃；
+ * - 严格校验 `anchor.sessionId === excerpt.sessionId`，杜绝跨会话 `seq` 错位高亮或参数错配；
+ * - 响应左栏「经过」点击，平滑滚动（减动效降级为 `auto`）并重放 Owner 特批 1.6s `.ello-source-hit`；
  * - 完整覆盖 `anchored` / `unanchored` / `retracted` 三态（`no_session` 由 `DeckDialog` 隐藏右栏）。
  */
 export function DeckReadonlyTranscript({
   excerpt,
   activeAnchor,
   highlightNonce = 0,
+  headerCloseSlot,
   onJumpToSource,
   onLoadEarlier,
   onLoadLater,
@@ -169,6 +185,7 @@ export function DeckReadonlyTranscript({
 }: DeckReadonlyTranscriptProps) {
   const { pick } = useI18n();
   const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const messageNodesRef = useRef<Map<string, HTMLDivElement>>(new Map());
   const [stackedCollapsed, setStackedCollapsed] = useState(false);
   const [trackedHighlightNonce, setTrackedHighlightNonce] =
     useState(highlightNonce);
@@ -180,8 +197,25 @@ export function DeckReadonlyTranscript({
     }
   }
 
-  const effectiveAnchor =
+  const registerMessageNode = useCallback(
+    (id: string, node: HTMLDivElement | null) => {
+      if (node) {
+        messageNodesRef.current.set(id, node);
+      } else {
+        messageNodesRef.current.delete(id);
+      }
+    },
+    [],
+  );
+
+  // 仅当锚点归属当前会话时生效，杜绝跨会话 seq 碰撞或 onJumpToSource 参数错配。
+  const rawAnchor =
     activeAnchor !== undefined ? activeAnchor : (excerpt.anchor ?? null);
+  const effectiveAnchor = useMemo(() => {
+    if (!rawAnchor || !excerpt.sessionId) return null;
+    if (rawAnchor.sessionId !== excerpt.sessionId) return null;
+    return rawAnchor;
+  }, [excerpt.sessionId, rawAnchor]);
 
   const effectiveState: DeckSourceState = useMemo(() => {
     if (excerpt.state === 'no_session') return 'no_session';
@@ -203,16 +237,19 @@ export function DeckReadonlyTranscript({
   const primaryAnchorId = anchoredIds[0] ?? null;
   const hitCycle: 'odd' | 'even' = highlightNonce % 2 === 1 ? 'odd' : 'even';
 
-  // 点击左栏「经过」或更新锚点时平滑滚动至目标原话。
+  // 点击左栏「经过」或更新锚点时经 ref 映射滚动至目标原话，遵循系统减动效偏好。
   useEffect(() => {
-    if (highlightNonce <= 0 || stackedCollapsed) return;
-    const container = scrollContainerRef.current;
-    if (!container || !primaryAnchorId) return;
-    const target = container.querySelector<HTMLElement>(
-      `[data-testid="deck-transcript-msg-${primaryAnchorId}"]`,
-    );
+    if (highlightNonce <= 0 || stackedCollapsed || !primaryAnchorId) return;
+    const target = messageNodesRef.current.get(primaryAnchorId);
     if (target && typeof target.scrollIntoView === 'function') {
-      target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      const prefersReducedMotion =
+        typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      target.scrollIntoView({
+        behavior: prefersReducedMotion ? 'auto' : 'smooth',
+        block: 'center',
+      });
     }
   }, [highlightNonce, primaryAnchorId, stackedCollapsed]);
 
@@ -226,9 +263,7 @@ export function DeckReadonlyTranscript({
     }
     const lastAnchoredId = anchoredIds.at(-1);
     if (!lastAnchoredId) return;
-    const target = container.querySelector<HTMLElement>(
-      `[data-testid="deck-transcript-msg-${lastAnchoredId}"]`,
-    );
+    const target = messageNodesRef.current.get(lastAnchoredId);
     if (target && container.scrollHeight > container.clientHeight) {
       container.scrollTop = Math.max(
         0,
@@ -272,11 +307,11 @@ export function DeckReadonlyTranscript({
         en: `Original transcript: ${sessionTitle}`,
       })}
       className={cn(
-        'ello-deck-right-pane flex min-h-0 min-w-0 flex-col overflow-hidden rounded-[12px] border border-border-subtle bg-paper-inset',
+        'ello-deck-right-pane flex min-h-0 min-w-0 flex-col overflow-hidden rounded-[12px] border border-[var(--deck-inset-border)] bg-paper-inset',
         className,
       )}
     >
-      <header className="ello-deck-right-header flex h-11 shrink-0 items-center gap-2 border-b border-border-subtle pl-3.5">
+      <header className="flex h-11 shrink-0 items-center gap-2 border-b border-[var(--deck-inset-border)] px-3.5">
         <span
           title={sessionTitle}
           className="min-w-0 flex-1 truncate text-[13px] font-medium text-foreground"
@@ -291,7 +326,7 @@ export function DeckReadonlyTranscript({
           onClick={() => {
             setStackedCollapsed((prev) => !prev);
           }}
-          className="ello-deck-stacked-toggle ello-press-subtle h-[26px] shrink-0 cursor-pointer items-center gap-1 rounded-[6px] border border-border bg-paper px-2 text-[11.5px] font-medium whitespace-nowrap text-muted-foreground transition-colors hover:bg-foreground/[0.045] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+          className="ello-deck-stacked-toggle ello-press-subtle h-[26px] shrink-0 cursor-pointer items-center gap-1 rounded-[6px] border border-[var(--deck-inset-border)] bg-paper px-2 text-[11.5px] font-medium whitespace-nowrap text-muted-foreground transition-colors hover:bg-foreground/[0.045] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
         >
           {stackedCollapsed ? (
             <>
@@ -312,7 +347,7 @@ export function DeckReadonlyTranscript({
             disabled={!canJump}
             data-testid="deck-jump-to-source-btn"
             onClick={handleJump}
-            className="ello-press inline-flex h-[26px] shrink-0 cursor-pointer items-center gap-1.5 rounded-[6px] border border-border bg-paper px-2.5 text-[11.5px] font-medium whitespace-nowrap text-foreground transition-colors hover:bg-foreground/[0.045] focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-50"
+            className="ello-press inline-flex h-[26px] shrink-0 cursor-pointer items-center gap-1.5 rounded-[6px] border border-[var(--deck-inset-border)] bg-paper px-2.5 text-[11.5px] font-medium whitespace-nowrap text-foreground transition-colors hover:bg-foreground/[0.045] focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-50"
           >
             {effectiveState === 'anchored' ? (
               <CornerUpLeft aria-hidden className="size-3 shrink-0" />
@@ -322,6 +357,8 @@ export function DeckReadonlyTranscript({
             <span>{jumpButtonLabel}</span>
           </button>
         )}
+
+        {headerCloseSlot}
       </header>
 
       {!stackedCollapsed && (
@@ -334,7 +371,7 @@ export function DeckReadonlyTranscript({
             en: 'Original session messages',
           })}
           data-testid="deck-transcript-scroll"
-          className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-3.5 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring"
+          className="relative flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-3.5 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring"
         >
           {excerpt.hasEarlier && excerpt.sessionId && (
             <div className="flex justify-center">
@@ -347,7 +384,7 @@ export function DeckReadonlyTranscript({
                     onLoadEarlier?.(excerpt.sessionId);
                   }
                 }}
-                className="ello-press-subtle inline-flex h-[26px] cursor-pointer items-center gap-1.5 rounded-[6px] border border-border bg-paper px-2.5 text-[11.5px] font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-55"
+                className="ello-press-subtle inline-flex h-[26px] cursor-pointer items-center gap-1.5 rounded-[6px] border border-[var(--deck-inset-border)] bg-paper px-2.5 text-[11.5px] font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-55"
               >
                 {excerpt.loadingEarlier ? (
                   <Loader2 aria-hidden className="size-3 animate-spin" />
@@ -362,31 +399,18 @@ export function DeckReadonlyTranscript({
           {effectiveState === 'retracted' && (
             <div
               data-testid="deck-transcript-retracted-banner"
-              className="flex flex-col items-start gap-2.5 rounded-[10px] border border-border bg-paper px-3.5 py-3"
+              className="flex items-center gap-2 rounded-[10px] border border-[var(--deck-inset-border)] bg-paper px-3.5 py-3 text-[13px] font-medium text-foreground"
             >
-              <div className="flex items-center gap-2 text-[13px] font-medium text-foreground">
-                <History
-                  aria-hidden
-                  className="size-4 shrink-0 text-muted-foreground"
-                />
-                <span>
-                  {pick({
-                    zh: '这段对话已撤回',
-                    en: 'This conversation segment was rewound',
-                  })}
-                </span>
-              </div>
-              {canJump && (
-                <button
-                  type="button"
-                  data-testid="deck-retracted-open-session-btn"
-                  onClick={handleJump}
-                  className="ello-press inline-flex h-[26px] cursor-pointer items-center gap-1 rounded-[6px] border border-border bg-paper-inset px-2.5 text-[11.5px] font-medium text-foreground transition-colors hover:bg-foreground/[0.06] focus-visible:outline-2 focus-visible:outline-ring"
-                >
-                  <ArrowUpRight aria-hidden className="size-3 shrink-0" />
-                  <span>{pick({ zh: '打开会话', en: 'Open session' })}</span>
-                </button>
-              )}
+              <History
+                aria-hidden
+                className="size-4 shrink-0 text-muted-foreground"
+              />
+              <span className="min-w-0 flex-1 [overflow-wrap:anywhere] break-words">
+                {pick({
+                  zh: '这段对话已撤回',
+                  en: 'This conversation segment was rewound',
+                })}
+              </span>
             </div>
           )}
 
@@ -402,6 +426,7 @@ export function DeckReadonlyTranscript({
                     isAnchored={isAnchored}
                     isHitActive={isHitActive}
                     hitCycle={hitCycle}
+                    onNodeRef={registerMessageNode}
                     onOpenAttachment={onOpenAttachment}
                   />
                 );
@@ -432,28 +457,15 @@ export function DeckReadonlyTranscript({
           {effectiveState === 'unanchored' && (
             <div
               data-testid="deck-transcript-unanchored-banner"
-              className="mt-1 flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-border bg-paper px-3 py-2 text-[12px] text-muted-foreground"
+              className="mt-1 flex items-center gap-1.5 rounded-[8px] border border-[var(--deck-inset-border)] bg-paper px-3 py-2 text-[12px] text-muted-foreground"
             >
-              <span className="inline-flex min-w-0 items-center gap-1.5">
-                <Compass aria-hidden className="size-3.5 shrink-0" />
-                <span className="[overflow-wrap:anywhere] break-words">
-                  {pick({
-                    zh: '未记录原话位置，已停在会话末尾',
-                    en: 'No source anchor recorded — showing the end of the session',
-                  })}
-                </span>
+              <Compass aria-hidden className="size-3.5 shrink-0" />
+              <span className="min-w-0 flex-1 [overflow-wrap:anywhere] break-words">
+                {pick({
+                  zh: '未记录原话位置，已停在会话末尾',
+                  en: 'No source anchor recorded — showing the end of the session',
+                })}
               </span>
-              {canJump && (
-                <button
-                  type="button"
-                  data-testid="deck-unanchored-open-session-btn"
-                  onClick={handleJump}
-                  className="ello-press inline-flex h-[24px] shrink-0 cursor-pointer items-center gap-1 rounded-[6px] border border-border bg-paper-inset px-2 text-[11.5px] font-medium whitespace-nowrap text-foreground transition-colors hover:bg-foreground/[0.06] focus-visible:outline-2 focus-visible:outline-ring"
-                >
-                  <ArrowUpRight aria-hidden className="size-3 shrink-0" />
-                  <span>{pick({ zh: '打开会话', en: 'Open session' })}</span>
-                </button>
-              )}
             </div>
           )}
 
@@ -468,7 +480,7 @@ export function DeckReadonlyTranscript({
                     onLoadLater?.(excerpt.sessionId);
                   }
                 }}
-                className="ello-press-subtle inline-flex h-[26px] cursor-pointer items-center gap-1.5 rounded-[6px] border border-border bg-paper px-2.5 text-[11.5px] font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-55"
+                className="ello-press-subtle inline-flex h-[26px] cursor-pointer items-center gap-1.5 rounded-[6px] border border-[var(--deck-inset-border)] bg-paper px-2.5 text-[11.5px] font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-55"
               >
                 {excerpt.loadingLater ? (
                   <Loader2 aria-hidden className="size-3 animate-spin" />

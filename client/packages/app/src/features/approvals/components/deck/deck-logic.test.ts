@@ -182,6 +182,29 @@ describe('Redesign/05-Deck pure queue, draft, and anchor logic', () => {
     expect(readDeckDraft(store, 'item-2').followUpText).toBe(
       'Follow up for two',
     );
+
+    // Prototype property names must never leak or pollute Object.prototype
+    const specialIds = ['__proto__', 'toString', 'constructor'];
+    let protoSafeStore: Record<
+      string,
+      ReturnType<typeof createEmptyDeckDraft>
+    > = {};
+    for (const specialId of specialIds) {
+      expect(
+        hasUnsavedDeckDraft(readDeckDraft(protoSafeStore, specialId)),
+      ).toBe(false);
+      protoSafeStore = writeDeckDraft(protoSafeStore, specialId, {
+        text: `draft-${specialId}`,
+      });
+      expect(readDeckDraft(protoSafeStore, specialId).text).toBe(
+        `draft-${specialId}`,
+      );
+      protoSafeStore = clearDeckDraft(protoSafeStore, specialId);
+      expect(
+        hasUnsavedDeckDraft(readDeckDraft(protoSafeStore, specialId)),
+      ).toBe(false);
+    }
+    expect(({} as Record<string, unknown>)['item:__proto__']).toBeUndefined();
   });
 
   it('resolves anchored transcript message IDs including same-run assistant reply and rejects unreachable anchors', () => {

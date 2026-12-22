@@ -299,39 +299,59 @@ export function hasUnsavedDeckDraft(
   );
 }
 
-/** 从按 `item:<id>` 索引的草稿字典中安全读取单任务草稿。 */
+/**
+ * 判断键盘事件是否处于中文/日文等输入法组词态（兼容现代 `isComposing`、`key === 'Process'`
+ * 及 macOS/Safari 传统 `keyCode === 229`），供 `Escape` 与 `Enter` 快捷键统一守卫。
+ */
+export function isImeComposingEvent(
+  event: Pick<KeyboardEvent, 'isComposing' | 'key'>,
+): boolean {
+  const legacyKeyCode: unknown = Reflect.get(event, 'keyCode');
+  return event.isComposing || event.key === 'Process' || legacyKeyCode === 229;
+}
+
+/** 从按 `item:<id>` 索引的草稿字典中安全读取单任务草稿（使用 `Object.hasOwn` 免疫原型链键名）。 */
 export function readDeckDraft(
   drafts: Readonly<Record<string, DeckDraftRecord>>,
   itemId: string | null | undefined,
 ): DeckDraftRecord {
   if (!itemId) return createEmptyDeckDraft();
-  return drafts[makeDeckDraftKey(itemId)] ?? createEmptyDeckDraft();
+  const key = makeDeckDraftKey(itemId);
+  if (!Object.hasOwn(drafts, key)) return createEmptyDeckDraft();
+  return drafts[key] ?? createEmptyDeckDraft();
 }
 
-/** 以不可变方式更新指定 `item:<id>` 的局部草稿字段，绝不污染其他任务草稿。 */
+/** 以不可变方式更新指定 `item:<id>` 的局部草稿字段，绝不污染其他任务草稿或对象原型。 */
 export function writeDeckDraft(
   drafts: Readonly<Record<string, DeckDraftRecord>>,
   itemId: string,
   patch: Partial<DeckDraftRecord>,
 ): Record<string, DeckDraftRecord> {
   const key = makeDeckDraftKey(itemId);
-  const current = drafts[key] ?? createEmptyDeckDraft();
-  return {
-    ...drafts,
-    [key]: {
-      ...current,
-      ...patch,
-    },
-  };
+  const current = Object.hasOwn(drafts, key)
+    ? (drafts[key] ?? createEmptyDeckDraft())
+    : createEmptyDeckDraft();
+  return Object.fromEntries([
+    ...Object.entries(drafts),
+    [
+      key,
+      {
+        ...current,
+        ...patch,
+      },
+    ],
+  ]);
 }
 
-/** 清除指定 `item:<id>` 的已提交草稿。 */
+/** 清除指定 `item:<id>` 的已提交草稿（使用 `Object.hasOwn` 免疫原型链键名）。 */
 export function clearDeckDraft(
   drafts: Readonly<Record<string, DeckDraftRecord>>,
   itemId: string,
 ): Record<string, DeckDraftRecord> {
   const key = makeDeckDraftKey(itemId);
-  if (!(key in drafts)) return { ...drafts };
+  if (!Object.hasOwn(drafts, key)) {
+    return Object.fromEntries(Object.entries(drafts));
+  }
   return Object.fromEntries(
     Object.entries(drafts).filter(([entryKey]) => entryKey !== key),
   );

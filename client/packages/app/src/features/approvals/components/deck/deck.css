@@ -1,8 +1,10 @@
 /*
  * 「一叠（Deck）」全局决策与任务审阅台局部样式：
- * 1. Owner 特批 1.6s `.ello-source-hit` 原话定位瞬时高亮（含减动效静态细框降级）；
- * 2. 克制的发牌入场动效（220ms var(--ease-out)，遵守减动效归零护栏）；
- * 3. 基于 `@container` 与 `@media` 双保险的 720–959px 窄屏上下排布响应式切换。
+ * 1. `--deck-inset-border`：落在 `bg-paper-inset` 表面内的可辨识细边，杜绝暗/亮色融边；
+ * 2. Owner 特批 1.6s `.ello-source-hit` 原话定位瞬时高亮（终帧平滑回落 `var(--paper)` 防闪烁，
+ *    并在 `prefers-reduced-motion: reduce` 下覆盖双选择器特异度降级为静态细框）；
+ * 3. 克制的发牌入场动效（220ms var(--ease-out)，遵守减动效归零护栏）；
+ * 4. 基于 `@container` 与 `@media` 双保险的 720–959px 窄屏上下排布响应式切换。
  *
  * 严格约束：零颜色字面量、零 `transition: all`、零 `ease-in`、零裸 `cubic-bezier()`。
  */
@@ -10,12 +12,12 @@
 @keyframes ello-source-hit-a {
   0%,
   45% {
-    background-color: color-mix(in srgb, var(--warning-dot) 13%, transparent);
+    background-color: color-mix(in srgb, var(--warning-dot) 13%, var(--paper));
     box-shadow: 0 0 0 8px
       color-mix(in srgb, var(--warning-dot) 13%, transparent);
   }
   100% {
-    background-color: transparent;
+    background-color: var(--paper);
     box-shadow: 0 0 0 8px transparent;
   }
 }
@@ -23,12 +25,12 @@
 @keyframes ello-source-hit-b {
   0%,
   45% {
-    background-color: color-mix(in srgb, var(--warning-dot) 13%, transparent);
+    background-color: color-mix(in srgb, var(--warning-dot) 13%, var(--paper));
     box-shadow: 0 0 0 8px
       color-mix(in srgb, var(--warning-dot) 13%, transparent);
   }
   100% {
-    background-color: transparent;
+    background-color: var(--paper);
     box-shadow: 0 0 0 8px transparent;
   }
 }
@@ -57,10 +59,11 @@
   animation: ello-deck-deal 220ms var(--ease-out);
 }
 
-/* 一叠容器查询宿主：同时兼容真实 720–959px 窗口与 Storybook 定宽窄屏预览壳 */
+/* 一叠容器查询宿主与 inset 表面内部细边变量（兼容真实 720–959px 窗口与 Storybook 定宽窄屏壳） */
 .ello-deck-stage {
   container-type: inline-size;
   container-name: ello-deck-stage;
+  --deck-inset-border: color-mix(in srgb, var(--foreground) 12%, transparent);
 }
 
 .ello-deck-card-grid {
@@ -71,7 +74,7 @@
 }
 
 .ello-deck-left-pane {
-  width: 440px;
+  width: 464px;
   flex: none;
   min-width: 0;
   min-height: 0;
@@ -89,21 +92,13 @@
   margin: 10px 10px 10px 0;
 }
 
-.ello-deck-left-header[data-has-right-pane='false'] {
-  padding-right: 40px;
-}
-
-.ello-deck-right-header {
-  padding-right: 44px;
-}
-
 .ello-deck-stacked-toggle {
   display: none;
 }
 
 @container ello-deck-stage (max-width: 1080px) {
   .ello-deck-left-pane:not([data-single-column='true']) {
-    width: 390px;
+    width: 416px;
   }
 }
 
@@ -119,10 +114,6 @@
     overflow-y: visible;
   }
 
-  .ello-deck-left-header[data-has-right-pane='true'] {
-    padding-right: 40px;
-  }
-
   .ello-deck-right-pane {
     flex: 0 0 auto;
     margin: 0 12px 12px;
@@ -131,10 +122,6 @@
 
   .ello-deck-right-pane[data-stacked-collapsed='true'] {
     max-height: none;
-  }
-
-  .ello-deck-right-header {
-    padding-right: 12px;
   }
 
   .ello-deck-stacked-toggle {
@@ -154,10 +141,6 @@
     overflow-y: visible;
   }
 
-  .ello-deck-left-header[data-has-right-pane='true'] {
-    padding-right: 40px;
-  }
-
   .ello-deck-right-pane {
     flex: 0 0 auto;
     margin: 0 12px 12px;
@@ -168,17 +151,14 @@
     max-height: none;
   }
 
-  .ello-deck-right-header {
-    padding-right: 12px;
-  }
-
   .ello-deck-stacked-toggle {
     display: inline-flex;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .ello-source-hit {
+  .ello-source-hit,
+  .ello-source-hit[data-hit-cycle='odd'] {
     animation: none;
     outline: 1.5px solid var(--ring);
     outline-offset: 4px;

@@ -170,8 +170,14 @@ describe('Redesign/05-Deck DeckDialog', () => {
     expect(screen.getByTestId('decision-input-block')).toBeInTheDocument();
     expect(screen.getByTestId('decision-option-kbd-1')).toHaveTextContent('1');
 
-    // Clicking subtask & dependency invokes onSelectItem
-    await user.click(screen.getByTestId('deck-subtask-sub-1'));
+    // Clicking subtask & dependency invokes onSelectItem, and in_progress icon uses blue --running token (B4)
+    const subtaskBtn = screen.getByTestId('deck-subtask-sub-1');
+    const inProgressIcon = subtaskBtn.querySelector(
+      '[data-slot="deck-item-status-icon"][data-status="in_progress"]',
+    );
+    expect(inProgressIcon).not.toBeNull();
+    expect(inProgressIcon?.innerHTML).toContain('var(--running)');
+    await user.click(subtaskBtn);
     expect(onSelectItem).toHaveBeenCalledWith('item-sub-1');
     await user.click(screen.getByTestId('deck-dependency-dep-1'));
     expect(onSelectItem).toHaveBeenCalledWith('item-dep-1');
@@ -361,16 +367,20 @@ describe('Redesign/05-Deck DeckDialog', () => {
     await user.click(inputB);
     await user.type(inputB, '草稿 B');
 
-    // Switch back to Item A: Item A draft is intact and unpolluted by B
+    // Switch back to Item A: Item A draft is intact and unpolluted by B.
+    // Because DecisionInputBlock is keyed by item:askId, remounting Item A leaves input unfocused.
     rerender(<DeckDialog open item={itemA} onClose={onClose} />);
     const restoredInputA = screen.getByTestId('decision-reply-input');
     expect(restoredInputA).toHaveValue('保留的草稿 A');
+    expect(restoredInputA).not.toHaveFocus();
 
-    // Because input stayed focused across rerender and Item A has an unsaved draft,
-    // 1st Esc blurs it while preserving draft; 2nd Esc closes Deck cleanly.
+    // Focus restoredInputA with its preserved draft: 1st Esc blurs keeping draft; 2nd Esc closes Deck.
+    await user.click(restoredInputA);
+    expect(restoredInputA).toHaveFocus();
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(onClose).not.toHaveBeenCalled();
     expect(restoredInputA).not.toHaveFocus();
+    expect(restoredInputA).toHaveValue('保留的草稿 A');
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(onClose).toHaveBeenCalledTimes(1);
 
@@ -737,5 +747,546 @@ describe('Redesign/05-Deck DeckDialog', () => {
     expect(screen.getByTestId('deck-all-caught-up-title')).toHaveTextContent(
       'All caught up',
     );
+  });
+
+  it('isolates DecisionInputBlock by composite item:askId key and isolates in-flight async submissions across card switches (P1-1)', async () => {
+    const user = userEvent.setup();
+
+    let rejectDecisionA: ((err: Error) => void) | null = null;
+    const onDecisionSubmit = vi.fn((itemId: string) => {
+      if (itemId === 'item-a') {
+        return new Promise<void>((_resolve, reject) => {
+          rejectDecisionA = reject;
+        });
+      }
+      return Promise.resolve();
+    });
+
+    const itemA = createSampleItem({
+      id: 'item-a',
+      title: '任务 A',
+      question: {
+        askId: 'ask-a-1',
+        prompt: '问题 A1',
+        options: [{ id: 'a1', label: '选项 A1' }],
+      },
+    });
+    const itemA2 = createSampleItem({
+      id: 'item-a',
+      title: '任务 A',
+      question: {
+        askId: 'ask-a-2',
+        prompt: '问题 A2',
+        options: [{ id: 'a2', label: '选项 A2' }],
+      },
+    });
+    const itemB = createSampleItem({
+      id: 'item-b',
+      title: '任务 B',
+      question: {
+        askId: 'ask-b-1',
+        prompt: '问题 B1',
+        options: [{ id: 'b1', label: '选项 B1' }],
+      },
+    });
+
+    const { rerender } = render(
+      <DeckDialog
+        open
+        item={itemA}
+        onDecisionSubmit={onDecisionSubmit}
+        onClose={vi.fn()}
+      />,
+    );
+
+    // Start async submission on A, then switch to B while A is still in-flight
+    await user.click(screen.getByTestId('decision-option-a1'));
+    rerender(
+      <DeckDialog
+        open
+        item={itemB}
+        onDecisionSubmit={onDecisionSubmit}
+        onClose={vi.fn()}
+      />,
+    );
+
+    // Item B must NOT be blocked by Item A's in-flight promise
+    await user.click(screen.getByTestId('decision-option-b1'));
+    expect(onDecisionSubmit).toHaveBeenCalledWith(
+      'item-b',
+      expect.objectContaining({ selectedOptionIds: ['b1'] }),
+    );
+
+    // Rejecting Item A must NOT render an error banner onto Item B
+    await act(async () => {
+      rejectDecisionA?.(new Error('Item A failed'));
+      await Promise.resolve();
+    });
+    expect(screen.queryByTestId('decision-submit-error')).toBeNull();
+
+    // Same item.id with a new askId remounts fresh DecisionInputBlock without stale state
+    const failingSubmit = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('旧提问失败'));
+    rerender(
+      <DeckDialog
+        open
+        item={itemA}
+        onDecisionSubmit={failingSubmit}
+        onClose={vi.fn()}
+      />,
+    );
+    await user.click(screen.getByTestId('decision-option-a1'));
+    expect(
+      await screen.findByTestId('decision-submit-error'),
+    ).toHaveTextContent('旧提问失败');
+    rerender(
+      <DeckDialog
+        open
+        item={itemA2}
+        onDecisionSubmit={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(screen.queryByTestId('decision-submit-error')).toBeNull();
+
+    // Per-item async follow-up isolation: in-flight A never blocks B and A's error never bleeds onto B
+    let rejectFollowUpA: ((err: Error) => void) | null = null;
+    const onFollowUpSubmit = vi.fn((itemId: string) => {
+      if (itemId === 'run-a') {
+        return new Promise<void>((_resolve, reject) => {
+          rejectFollowUpA = reject;
+        });
+      }
+      return Promise.resolve();
+    });
+
+    const runA = createSampleItem({
+      id: 'run-a',
+      status: 'in_progress',
+      question: null,
+    });
+    const runB = createSampleItem({
+      id: 'run-b',
+      status: 'in_progress',
+      question: null,
+    });
+
+    rerender(
+      <DeckDialog
+        open
+        item={runA}
+        onFollowUpSubmit={onFollowUpSubmit}
+        onClose={vi.fn()}
+      />,
+    );
+    await user.type(screen.getByTestId('deck-followup-input'), '消息 A{Enter}');
+
+    rerender(
+      <DeckDialog
+        open
+        item={runB}
+        onFollowUpSubmit={onFollowUpSubmit}
+        onClose={vi.fn()}
+      />,
+    );
+    await user.type(screen.getByTestId('deck-followup-input'), '消息 B{Enter}');
+    expect(onFollowUpSubmit).toHaveBeenCalledWith(
+      'run-b',
+      expect.objectContaining({ text: '消息 B' }),
+    );
+
+    await act(async () => {
+      rejectFollowUpA?.(new Error('A 发送失败'));
+      await Promise.resolve();
+    });
+    // Item B has zero leaked error
+    expect(screen.queryByTestId('deck-followup-error')).toBeNull();
+
+    // Switching back to Item A shows Item A's isolated error
+    rerender(
+      <DeckDialog
+        open
+        item={runA}
+        onFollowUpSubmit={onFollowUpSubmit}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId('deck-followup-error')).toHaveTextContent(
+      'A 发送失败',
+    );
+  });
+
+  it('guards window Escape/Tab against inert keep-alive containers, foreground modals, and hidden ancestors (P1-2)', async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+
+    const { rerender } = render(
+      <div>
+        <div inert>
+          <DeckDialog
+            open
+            item={createSampleItem({
+              sourceExcerpt: { state: 'no_session', messages: [] },
+            })}
+            onClose={onClose}
+          />
+        </div>
+        <button type="button" data-testid="foreground-btn">
+          Active Foreground
+        </button>
+      </div>,
+    );
+
+    const fgBtn = screen.getByTestId('foreground-btn');
+    act(() => {
+      fgBtn.focus();
+    });
+
+    // Inside inert container: Escape must NOT close Deck and Tab must NOT hijack foreground focus
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.keyDown(window, { key: 'Tab' });
+    expect(fgBtn).toHaveFocus();
+
+    // When obscured by a later visible foreground dialog: Escape must NOT close Deck
+    rerender(
+      <div>
+        <DeckDialog
+          open
+          item={createSampleItem({
+            sourceExcerpt: { state: 'no_session', messages: [] },
+          })}
+          onClose={onClose}
+        />
+        <div role="dialog" aria-modal="true" aria-label="Confirm modal">
+          <button type="button" data-testid="top-modal-btn">
+            Top Modal
+          </button>
+        </div>
+      </div>,
+    );
+
+    const topModalBtn = screen.getByTestId('top-modal-btn');
+    act(() => {
+      topModalBtn.focus();
+    });
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(onClose).not.toHaveBeenCalled();
+    await user.keyboard('{Tab}');
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Hidden ancestor (`display: none`) inside DeckDialog must be skipped by Tab focus trap
+    rerender(
+      <DeckDialog
+        open
+        item={createSampleItem({
+          sourceExcerpt: { state: 'no_session', messages: [] },
+        })}
+        onClose={onClose}
+      />,
+    );
+    const dialog = screen.getByTestId('deck-dialog');
+    const hiddenWrapper = document.createElement('div');
+    hiddenWrapper.style.display = 'none';
+    const hiddenBtn = document.createElement('button');
+    hiddenBtn.textContent = 'Hidden inside display:none';
+    hiddenWrapper.appendChild(hiddenBtn);
+    dialog.appendChild(hiddenWrapper);
+
+    const closeBtn = screen.getByTestId('deck-close-btn');
+    act(() => {
+      closeBtn.focus();
+    });
+    await user.keyboard('{Shift>}{Tab}{/Shift}');
+    expect(hiddenBtn).not.toHaveFocus();
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    hiddenWrapper.remove();
+  });
+
+  it('resets overflowMenuOpen and inlineOverflowMode on close/empty/switch and resets inline reason draft by key (P1-3)', async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    const item = createSampleItem({
+      status: 'in_progress',
+      question: null,
+      sourceExcerpt: { state: 'no_session', messages: [] },
+    });
+
+    const { rerender } = render(
+      <DeckDialog
+        open
+        item={item}
+        availableBots={SAMPLE_BOTS}
+        onClose={onClose}
+      />,
+    );
+
+    // Open overflow menu, then switch directly to empty state (unmounts Radix menu without onOpenChange(false))
+    await user.click(screen.getByTestId('deck-overflow-trigger'));
+    expect(screen.getByTestId('deck-overflow-content')).toBeInTheDocument();
+
+    rerender(
+      <DeckDialog
+        open
+        item={null}
+        availableBots={SAMPLE_BOTS}
+        onClose={onClose}
+      />,
+    );
+    // Esc must still close the empty Deck cleanly (overflowMenuOpen was reset)
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    // Open force_complete, type a reason, then switch directly to force_cancel -> draft must reset via composite key
+    rerender(
+      <DeckDialog
+        open
+        item={item}
+        availableBots={SAMPLE_BOTS}
+        onClose={onClose}
+      />,
+    );
+    await user.click(screen.getByTestId('deck-overflow-trigger'));
+    await user.click(screen.getByTestId('deck-overflow-force-complete'));
+    await user.type(screen.getByTestId('deck-inline-reason-input'), '旧原因');
+    expect(screen.getByTestId('deck-inline-reason-input')).toHaveValue(
+      '旧原因',
+    );
+
+    await user.click(screen.getByTestId('deck-overflow-trigger'));
+    await user.click(screen.getByTestId('deck-overflow-force-cancel'));
+    expect(screen.getByTestId('deck-inline-reason-input')).toHaveValue('');
+
+    // Closing and reopening Deck must clear any previously opened inline overflow panel
+    rerender(
+      <DeckDialog
+        open={false}
+        item={item}
+        availableBots={SAMPLE_BOTS}
+        onClose={onClose}
+      />,
+    );
+    rerender(
+      <DeckDialog
+        open
+        item={item}
+        availableBots={SAMPLE_BOTS}
+        onClose={onClose}
+      />,
+    );
+    expect(screen.queryByTestId('deck-inline-reason-input')).toBeNull();
+  });
+
+  it('restores focus to original trigger button after closing a free-input autoFocus Deck (P1-4)', () => {
+    const freeInputItem = createSampleItem({
+      question: {
+        askId: 'ask-free',
+        prompt: '请直接输入标题',
+        options: [],
+      },
+      sourceExcerpt: { state: 'no_session', messages: [] },
+    });
+
+    function FreeInputHost({ open }: { open: boolean }) {
+      return (
+        <div>
+          <button type="button" data-testid="free-trigger">
+            Open Free Input Deck
+          </button>
+          <DeckDialog open={open} item={freeInputItem} onClose={vi.fn()} />
+        </div>
+      );
+    }
+
+    const { rerender } = render(<FreeInputHost open={false} />);
+    const trigger = screen.getByTestId('free-trigger');
+    act(() => {
+      trigger.focus();
+    });
+    expect(trigger).toHaveFocus();
+
+    // Open: free-input autoFocusInput moves focus to decision-reply-input
+    rerender(<FreeInputHost open />);
+    expect(screen.getByTestId('decision-reply-input')).toHaveFocus();
+
+    // Close: focus MUST return to trigger (not document.body)
+    rerender(<FreeInputHost open={false} />);
+    expect(trigger).toHaveFocus();
+  });
+
+  it('safely handles special-character message IDs and blocks unreachable or cross-session activity anchors (P1-5 & P2-4)', async () => {
+    const user = userEvent.setup();
+    const onJumpToSource = vi.fn();
+    const onFollowUpSubmit = vi.fn();
+    const specialMsgId = 'msg-"quote"\\slash[1]';
+
+    const item = createSampleItem({
+      status: 'in_progress',
+      question: null,
+      activities: [
+        {
+          id: 'act-special',
+          kind: 'comment',
+          authorKind: 'bot',
+          authorBotId: 'bot-lead',
+          authorName: '主控',
+          text: '特殊 ID 原话定位',
+          timestampLabel: '12:00',
+          source: {
+            sessionId: 'sess-current',
+            nodeId: 'n-special',
+            seq: 10,
+            reachable: true,
+          },
+        },
+        {
+          id: 'act-unreachable',
+          kind: 'comment',
+          authorKind: 'bot',
+          authorBotId: 'bot-lead',
+          authorName: '主控',
+          text: '已撤回原话不可点击',
+          timestampLabel: '12:01',
+          source: {
+            sessionId: 'sess-current',
+            nodeId: 'n-gone',
+            seq: 11,
+            reachable: false,
+          },
+        },
+        {
+          id: 'act-cross-session',
+          kind: 'comment',
+          authorKind: 'bot',
+          authorBotId: 'bot-lead',
+          authorName: '主控',
+          text: '跨会话记录不可点击',
+          timestampLabel: '12:02',
+          source: {
+            sessionId: 'sess-other',
+            nodeId: 'n-special',
+            seq: 10,
+            reachable: true,
+          },
+        },
+      ],
+      sourceExcerpt: {
+        sessionId: 'sess-current',
+        sessionTitle: '当前会话',
+        state: 'anchored',
+        anchor: {
+          sessionId: 'sess-current',
+          nodeId: 'n-special',
+          seq: 10,
+          reachable: true,
+        },
+        messages: [
+          {
+            id: specialMsgId,
+            nodeId: 'n-special',
+            seq: 10,
+            role: 'assistant',
+            content: '带特殊 ID 的安全原话',
+          },
+        ],
+      },
+    });
+
+    const { rerender, container } = render(
+      <DeckDialog
+        open
+        item={item}
+        onJumpToSource={onJumpToSource}
+        onFollowUpSubmit={onFollowUpSubmit}
+        onClose={vi.fn()}
+      />,
+    );
+
+    // Same-session reachable activity is clickable and safely highlights special-char message ID without DOMException
+    const specialBtn = screen.getByTestId('deck-activity-act-special');
+    expect(specialBtn.tagName).toBe('BUTTON');
+    await user.click(specialBtn);
+    const specialMsgEl = screen.getByTestId(
+      `deck-transcript-msg-${specialMsgId}`,
+    );
+    expect(specialMsgEl).toHaveAttribute('data-source-hit', 'true');
+
+    // Unreachable and cross-session activities must NOT render as clickable buttons
+    expect(screen.getByTestId('deck-activity-act-unreachable').tagName).toBe(
+      'DIV',
+    );
+    expect(screen.getByTestId('deck-activity-act-cross-session').tagName).toBe(
+      'DIV',
+    );
+
+    // Foreign-session anchor passed directly on excerpt must be ignored (no mis-highlight & null anchor on jump)
+    rerender(
+      <DeckDialog
+        open
+        item={createSampleItem({
+          id: 'item-foreign-anchor',
+          sourceExcerpt: {
+            sessionId: 'sess-current',
+            sessionTitle: '当前会话',
+            state: 'anchored',
+            anchor: {
+              sessionId: 'sess-foreign',
+              nodeId: 'n-special',
+              seq: 10,
+              reachable: true,
+            },
+            messages: [
+              {
+                id: specialMsgId,
+                nodeId: 'n-special',
+                seq: 10,
+                role: 'assistant',
+                content: '不应被跨会话锚点标框',
+              },
+            ],
+          },
+        })}
+        onJumpToSource={onJumpToSource}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(
+      screen.getByTestId(`deck-transcript-msg-${specialMsgId}`),
+    ).toHaveAttribute('data-source-anchored', 'false');
+    await user.click(screen.getByTestId('deck-jump-to-source-btn'));
+    expect(onJumpToSource).toHaveBeenCalledWith('sess-current', null);
+
+    // Restore running item to check IME Enter guard
+    rerender(
+      <DeckDialog
+        open
+        item={item}
+        onJumpToSource={onJumpToSource}
+        onFollowUpSubmit={onFollowUpSubmit}
+        onClose={vi.fn()}
+      />,
+    );
+
+    // IME keyCode 229 / Process on Enter must NOT submit follow-up
+    const followUpInput = screen.getByTestId('deck-followup-input');
+    await user.type(followUpInput, '组词中');
+    fireEvent.keyDown(followUpInput, { key: 'Enter', keyCode: 229 });
+    fireEvent.keyDown(followUpInput, { key: 'Process', keyCode: 229 });
+    expect(onFollowUpSubmit).not.toHaveBeenCalled();
+
+    // 409 conflict border switches to neutral (not amber waiting border)
+    const conflictItem = createSampleItem({
+      question: {
+        askId: 'ask-409',
+        prompt: '409 边框检查',
+        options: [{ id: 'o1', label: 'A' }],
+        submitPhase: 'conflict',
+        conflictResolution: { answer: 'A' },
+      },
+    });
+    rerender(<DeckDialog open item={conflictItem} onClose={vi.fn()} />);
+    const zone = container.querySelector('[data-testid="deck-decision-zone"]');
+    expect(zone).toHaveAttribute('data-conflict-resolved', 'true');
   });
 });

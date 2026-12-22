@@ -12,15 +12,15 @@ import { useState, type KeyboardEvent } from 'react';
 
 import {
   formatDeckStatusLabel,
+  isImeComposingEvent,
   stripLeadingAtPrefix,
-  toBotItemIconStatus,
   type DeckBotRef,
   type DeckItemStatus,
   type DeckOverflowAction,
 } from './deck-types';
+import { DeckItemStatusIcon } from './DeckItemStatusIcon';
 
 import { BotAvatar } from '@/components/bot-avatar';
-import { BotItemStatusIcon } from '@/components/status';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -59,7 +59,7 @@ const DIRECT_STATUS_OPTIONS: readonly (
 
 /**
  * 一叠右上角 `⋯` 任务运维菜单（使用 Radix `DropdownMenu`，层级严格高于 `--z-deck`）：
- * - 改状态（进行中 / 等待中 / 标记完成 / 取消）；
+ * - 改状态（进行中 / 等待中 / 标记完成 / 取消），与顶栏共享统一的蓝色进行中语义；
  * - 填原因强制完成 / 强制取消（触发内联轻量原因输入条，不嵌套重弹窗）；
  * - 转交 `owner_bot_id`（目标 Bot 列表均展示纯名，零 `@`）；
  * - 删除任务（触发显式二次确认防误删）。
@@ -126,9 +126,7 @@ export function DeckOverflowMenu({
                       });
                     }}
                   >
-                    <BotItemStatusIcon
-                      status={toBotItemIconStatus(statusOption)}
-                    />
+                    <DeckItemStatusIcon status={statusOption} />
                     <span className="flex-1 truncate">{label}</span>
                     {isCurrent && (
                       <Check
@@ -258,7 +256,7 @@ export function DeckInlineOverflowPanel({
         role="region"
         aria-label={pick({ zh: '确认删除任务', en: 'Confirm task deletion' })}
         data-testid="deck-inline-delete-confirm"
-        className="ello-enter-morph flex flex-col gap-2 rounded-[10px] border border-destructive/40 bg-paper-inset px-3 py-2.5"
+        className="ello-enter-morph flex flex-col gap-2 rounded-[10px] border border-destructive/45 bg-paper-inset px-3 py-2.5"
       >
         <div className="flex items-start gap-2 text-[12.5px] font-medium text-foreground">
           <ShieldAlert
@@ -277,7 +275,7 @@ export function DeckInlineOverflowPanel({
             type="button"
             data-testid="deck-inline-cancel-btn"
             onClick={onCancel}
-            className="ello-press inline-flex h-[26px] cursor-pointer items-center rounded-[6px] border border-border bg-paper px-2.5 text-[12px] font-medium text-foreground transition-colors hover:bg-foreground/[0.045] focus-visible:outline-2 focus-visible:outline-ring"
+            className="ello-press inline-flex h-[26px] cursor-pointer items-center rounded-[6px] border border-[var(--deck-inset-border)] bg-paper px-2.5 text-[12px] font-medium text-foreground transition-colors hover:bg-foreground/[0.045] focus-visible:outline-2 focus-visible:outline-ring"
           >
             {pick({ zh: '取消', en: 'Cancel' })}
           </button>
@@ -309,11 +307,10 @@ export function DeckInlineOverflowPanel({
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.nativeEvent.isComposing || event.repeat) return;
-    if (event.key === 'Enter') {
-      event.preventDefault();
-      submitReason();
-    }
+    if (isImeComposingEvent(event.nativeEvent) || event.repeat) return;
+    if (event.key !== 'Enter') return;
+    event.preventDefault();
+    submitReason();
   };
 
   const placeholder = isForceComplete
@@ -329,7 +326,7 @@ export function DeckInlineOverflowPanel({
   return (
     <div
       data-testid={`deck-inline-${mode}-panel`}
-      className="ello-enter-morph flex flex-col gap-2 rounded-[10px] border border-border bg-paper-inset px-3 py-2.5"
+      className="ello-enter-morph flex flex-col gap-2 rounded-[10px] border border-[var(--deck-inset-border)] bg-paper-inset px-3 py-2.5"
     >
       <input
         type="text"
@@ -349,7 +346,7 @@ export function DeckInlineOverflowPanel({
           type="button"
           data-testid="deck-inline-cancel-btn"
           onClick={onCancel}
-          className="ello-press inline-flex h-[26px] cursor-pointer items-center rounded-[6px] border border-border bg-paper px-2.5 text-[12px] font-medium text-foreground transition-colors hover:bg-foreground/[0.045] focus-visible:outline-2 focus-visible:outline-ring"
+          className="ello-press inline-flex h-[26px] cursor-pointer items-center rounded-[6px] border border-[var(--deck-inset-border)] bg-paper px-2.5 text-[12px] font-medium text-foreground transition-colors hover:bg-foreground/[0.045] focus-visible:outline-2 focus-visible:outline-ring"
         >
           {pick({ zh: '取消', en: 'Cancel' })}
         </button>

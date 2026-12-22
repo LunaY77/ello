@@ -1,5 +1,9 @@
 export { DeckDialog, type DeckDialogProps } from './DeckDialog';
 export {
+  DeckItemStatusIcon,
+  type DeckItemStatusIconProps,
+} from './DeckItemStatusIcon';
+export {
   DeckInlineOverflowPanel,
   DeckOverflowMenu,
   type DeckInlineOverflowMode,
@@ -21,6 +25,7 @@ export {
   hasUnsavedDeckDraft,
   isDeckOpenable,
   isDeckQueueActionable,
+  isImeComposingEvent,
   makeDeckDraftKey,
   readDeckDraft,
   reconcileDeckQueue,

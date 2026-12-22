@@ -146,7 +146,7 @@ function createCrossBotSampleItems(
           source: {
             sessionId: 'sess-lead-home',
             nodeId: 'n-act-ask',
-            seq: 16,
+            seq: 18,
             runId: 'run-lead-2',
             reachable: true,
           },
@@ -196,7 +196,7 @@ function createCrossBotSampleItems(
         anchor: {
           sessionId: 'sess-lead-home',
           nodeId: 'n-act-ask',
-          seq: 16,
+          seq: 18,
           runId: 'run-lead-2',
           reachable: true,
         },
@@ -233,21 +233,54 @@ function createCrossBotSampleItems(
             ],
           },
           {
+            id: 'm-12b',
+            nodeId: 'n-user-2',
+            seq: 13,
+            role: 'user',
+            content: pick({
+              zh: '顺便把工作树清理规则也确认一下，别误删未提交改动。',
+              en: 'Please also confirm the worktree cleanup rules so uncommitted edits are never deleted.',
+            }),
+            timestampLabel: '11:12',
+          },
+          {
+            id: 'm-13',
+            nodeId: 'n-bot-1b',
+            seq: 14,
+            runId: 'run-lead-1b',
+            role: 'assistant',
+            content: pick({
+              zh: '好，合并后只提示一次并附上占用空间；有未提交改动的工作树永远不提示删除。',
+              en: 'Got it — prompt once after merge with disk usage, and never suggest deleting dirty worktrees.',
+            }),
+          },
+          {
+            id: 'm-13b',
+            nodeId: 'n-user-3',
+            seq: 15,
+            role: 'user',
+            content: pick({
+              zh: '发布说明以后都用中文写，附英文摘要。',
+              en: 'Write future release notes in Chinese with an English summary.',
+            }),
+            timestampLabel: '11:24',
+          },
+          {
             id: 'm-14',
             nodeId: 'n-bot-2',
-            seq: 14,
+            seq: 16,
             runId: 'run-lead-1',
             role: 'assistant',
             content: pick({
-              zh: '后端连接器拆分已经完成，24 项单测通过，只差默认连接方式待确认。',
-              en: 'Backend connector split is done with 24 green tests; only default transport awaits confirmation.',
+              zh: '收到，从 0.9.2 开始照此执行。后端连接器拆分已经完成，24 项单测通过，只差默认连接方式待确认。',
+              en: 'Noted for 0.9.2 onward. Backend connector split is done with 24 green tests; only default transport awaits confirmation.',
             }),
             attachments: [{ id: 'tr-att-2', name: 'onebot.go', kind: 'file' }],
           },
           {
             id: 'm-15',
             nodeId: 'n-bot-3',
-            seq: 15,
+            seq: 17,
             runId: 'run-lead-2',
             role: 'assistant',
             content: pick({
@@ -724,8 +757,12 @@ export const InteractiveCrossBotQueue: Story = {
           onJumpToSource={(sid, anchor) => {
             setEventLog(
               pick({
-                zh: `已关闭一叠并跳转会话 ${sid}${anchor ? ` (seq ${anchor.seq})` : ''}`,
-                en: `Closed Deck and jumped to session ${sid}${anchor ? ` (seq ${anchor.seq})` : ''}`,
+                zh: anchor
+                  ? '已关闭一叠并回到原会话定位那一句'
+                  : `已关闭一叠并打开会话 ${sid}`,
+                en: anchor
+                  ? 'Closed Deck and jumped straight to that message'
+                  : `Closed Deck and opened session ${sid}`,
               }),
             );
           }}
@@ -1253,18 +1290,18 @@ export const SourceDegradedStates: Story = {
     }[] = [
       {
         id: 'unanchored',
-        label: pick({ zh: '1. 无锚点 (unanchored)', en: '1. Unanchored' }),
+        label: pick({ zh: '1. 找不到原话', en: '1. No source link' }),
       },
       {
         id: 'retracted',
         label: pick({
-          zh: '2. 已撤回 (retracted)',
-          en: '2. Rewound / Retracted',
+          zh: '2. 原话已撤回',
+          en: '2. Segment rewound',
         }),
       },
       {
         id: 'no_session',
-        label: pick({ zh: '3. 无绑定会话 (no_session)', en: '3. No session' }),
+        label: pick({ zh: '3. 无关联会话', en: '3. No linked session' }),
       },
     ];
 
@@ -1333,8 +1370,8 @@ export const SourceDegradedStates: Story = {
             en: 'API naming proposal before rewind',
           }),
           doneMeans: pick({
-            zh: '原会话已执行 Rewind，原话锚点 reachable=false',
-            en: 'Original session was rewound so source anchor has reachable=false',
+            zh: '原对话已执行时光倒流，无法再定位当时的原话',
+            en: 'The original conversation was rewound so that segment is no longer reachable',
           }),
           status: 'needs_you',
           waitLabel: pick({ zh: '31 分钟', en: '31m' }),
@@ -1415,8 +1452,8 @@ export const SourceDegradedStates: Story = {
           en: 'Legacy task: verify SQLite WAL checkpoint',
         }),
         doneMeans: pick({
-          zh: '历史任务未记录 source 锚点，右栏停在会话末尾并提示打开会话',
-          en: 'Legacy task has no source anchor; right pane rests at session end with Open session',
+          zh: '早期创建的任务未记录原话位置，右栏停在会话末尾',
+          en: 'Earlier task has no recorded source link; right pane rests at the end of the session',
         }),
         status: 'needs_you',
         waitLabel: pick({ zh: '2 小时', en: '2h' }),
@@ -1607,8 +1644,8 @@ export const Conflict409AndNetworkRetry: Story = {
             authorAvatar: 'preset:lead',
             authorName: pick({ zh: '主控', en: 'Lead' }),
             text: pick({
-              zh: '等待确认灰度窗口（支持 409 冲突收敛与失败草稿保留重试）。',
-              en: 'Awaiting rollout window (demonstrates 409 convergence & retry preserving draft).',
+              zh: '等待确认灰度窗口（支持他端已答同步与失败保留草稿重试）。',
+              en: 'Awaiting rollout window (supports remote answer sync & retry with preserved draft).',
             }),
             timestampLabel: '14:05',
             source: {
@@ -1630,8 +1667,8 @@ export const Conflict409AndNetworkRetry: Story = {
           errorMessage:
             phase === 'error'
               ? pick({
-                  zh: '网络连接中断（HTTP 503），草稿与附件已保留，请重试',
-                  en: 'Network unavailable (HTTP 503). Draft & attachments preserved.',
+                  zh: '暂时无法连接服务，草稿与附件已保留，请重试',
+                  en: 'Connection temporarily unavailable. Draft & attachments preserved.',
                 })
               : null,
           conflictResolution:
@@ -1739,8 +1776,8 @@ export const Conflict409AndNetworkRetry: Story = {
             )}
           >
             {pick({
-              zh: 'HTTP 409 他端已答收敛',
-              en: 'HTTP 409 remote answered',
+              zh: '已在别处答复',
+              en: 'Answered elsewhere',
             })}
           </button>
         </div>
@@ -2032,8 +2069,8 @@ export const DraftPreservingEscAndFocusTrap: Story = {
           )}
           <span>
             {pick({
-              zh: `当前缓存键：item:${activeItem?.id ?? ''}`,
-              en: `Active draft key: item:${activeItem?.id ?? ''}`,
+              zh: '草稿按任务独立保存，切题不串稿',
+              en: 'Drafts are isolated per task across switches',
             })}
           </span>
         </div>
