@@ -59,6 +59,8 @@ import type {
   WorktreeListResponse,
 } from '@/lib/api';
 import { isElectronDesktop, readDesktopLocalTextFile } from '@/lib/desktop';
+import { pickText } from '@/lib/i18n';
+import { getPrefsState } from '@/store/prefs';
 
 function flattenPages<T>(
   query: UseInfiniteQueryResult<{ pages: { items: T[] }[] }>,
@@ -91,7 +93,7 @@ export function useBootstrap() {
   return useQuery<Bootstrap>({
     queryKey: queryKeys.bootstrap(),
     queryFn: ({ signal }) => {
-      if (!shell) throw new Error('未连接');
+      if (!shell) throw new Error('Not connected');
       return shell.api.bootstrap(signal);
     },
     enabled: shell !== null,
@@ -104,7 +106,7 @@ export function useSettings() {
   return useQuery<AppSettings>({
     queryKey: queryKeys.settings(),
     queryFn: ({ signal }) => {
-      if (!shell) throw new Error('未连接');
+      if (!shell) throw new Error('Not connected');
       return shell.api.getSettings(signal);
     },
     enabled: shell !== null,
@@ -117,7 +119,7 @@ export function useHarnesses() {
   const query = useQuery<HarnessListResponse>({
     queryKey: queryKeys.harnesses(),
     queryFn: ({ signal }) => {
-      if (!shell) throw new Error('未连接');
+      if (!shell) throw new Error('Not connected');
       return shell.api.listHarnesses({}, signal);
     },
     enabled: shell !== null,
@@ -146,7 +148,7 @@ export function useAgyAuthStatus(enabled = true) {
   return useQuery<AgyAuthStatusResponse>({
     queryKey: queryKeys.agyAuth(),
     queryFn: ({ signal }) => {
-      if (!shell) throw new Error('未连接');
+      if (!shell) throw new Error('Not connected');
       return shell.api.getAgyAuthStatus(signal);
     },
     enabled: shell !== null && enabled,
@@ -170,7 +172,7 @@ export function useAgyQuota(enabled = true) {
   return useQuery<AgyQuotaSnapshot>({
     queryKey: queryKeys.agyQuota(),
     queryFn: ({ signal }) => {
-      if (!shell) throw new Error('未连接');
+      if (!shell) throw new Error('Not connected');
       return shell.api.getAgyQuota(signal);
     },
     enabled: shell !== null && enabled,
@@ -192,7 +194,7 @@ export function useSkills(
   const result = useQuery<SkillListResponse>({
     queryKey: queryKeys.skills(query),
     queryFn: ({ signal }) => {
-      if (!shell) throw new Error('未连接');
+      if (!shell) throw new Error('Not connected');
       return shell.api.listSkills(query, signal);
     },
     enabled: shell !== null && enabled,
@@ -209,7 +211,7 @@ export function useUsage(query: UsageQuery = {}, enabled = true) {
   return useQuery<UsageReport>({
     queryKey: queryKeys.usage(query),
     queryFn: ({ signal }) => {
-      if (!shell) throw new Error('未连接');
+      if (!shell) throw new Error('Not connected');
       return shell.api.getUsage(query, signal);
     },
     enabled: shell !== null && enabled,
@@ -222,7 +224,7 @@ export function useObservabilityStatus(enabled = true) {
   return useQuery<ObservabilityStatus>({
     queryKey: queryKeys.observabilityStatus(),
     queryFn: ({ signal }) => {
-      if (!shell) throw new Error('未连接');
+      if (!shell) throw new Error('Not connected');
       return shell.api.getObservabilityStatus(signal);
     },
     enabled: shell !== null && enabled,
@@ -238,7 +240,7 @@ export function useBots(
     queryKey: queryKeys.bots(query),
     initialPageParam: null as string | null,
     queryFn: ({ pageParam, signal }) => {
-      if (!shell) throw new Error('未连接');
+      if (!shell) throw new Error('Not connected');
       return shell.api.listBots(
         {
           ...query,
@@ -261,7 +263,7 @@ export function useBotDetail(botId: string | null) {
   return useQuery<BotDetail>({
     queryKey: queryKeys.botDetail(botId ?? ''),
     queryFn: ({ signal }) => {
-      if (!shell || !botId) throw new Error('未连接');
+      if (!shell || !botId) throw new Error('Not connected');
       return shell.api.getBot(botId, signal);
     },
     enabled: shell !== null && Boolean(botId),
@@ -273,7 +275,7 @@ export function useBotSoul(botId: string | null) {
   return useQuery<SoulDocument>({
     queryKey: queryKeys.botSoul(botId ?? ''),
     queryFn: ({ signal }) => {
-      if (!shell || !botId) throw new Error('未连接');
+      if (!shell || !botId) throw new Error('Not connected');
       return shell.api.getBotSoul(botId, signal);
     },
     enabled: shell !== null && Boolean(botId),
@@ -285,7 +287,7 @@ export function useBotMemory(botId: string | null) {
   return useQuery<BotMemoryList>({
     queryKey: queryKeys.botMemory(botId ?? ''),
     queryFn: ({ signal }) => {
-      if (!shell || !botId) throw new Error('未连接');
+      if (!shell || !botId) throw new Error('Not connected');
       return shell.api.listBotMemory(botId, { limit: 100 }, signal);
     },
     enabled: shell !== null && Boolean(botId),
@@ -297,7 +299,7 @@ export function useBotMemoryTidyRuns(botId: string | null) {
   return useQuery<MemoryTidyRunPage>({
     queryKey: queryKeys.botMemoryTidyRuns(botId ?? ''),
     queryFn: ({ signal }) => {
-      if (!shell || !botId) throw new Error('未连接');
+      if (!shell || !botId) throw new Error('Not connected');
       return shell.api.listBotMemoryTidyRuns(botId, { limit: 20 }, signal);
     },
     enabled: shell !== null && Boolean(botId),
@@ -311,7 +313,7 @@ export function useProjects(query: { include_archived?: boolean } = {}) {
     queryKey: queryKeys.projects(query),
     initialPageParam: null as string | null,
     queryFn: ({ pageParam, signal }) => {
-      if (!shell) throw new Error('未连接');
+      if (!shell) throw new Error('Not connected');
       return shell.api.listProjects(
         {
           ...query,
@@ -334,7 +336,7 @@ export function useProjectWorktrees(projectId: string | null) {
   const result = useQuery<WorktreeListResponse>({
     queryKey: queryKeys.worktrees(projectId ?? ''),
     queryFn: ({ signal }) => {
-      if (!shell || !projectId) throw new Error('未连接');
+      if (!shell || !projectId) throw new Error('Not connected');
       return shell.api.listWorktrees(projectId, { limit: 100 }, signal);
     },
     enabled: shell !== null && Boolean(projectId),
@@ -352,7 +354,7 @@ export function useSessions(query: Omit<SessionQuery, 'cursor'> = {}) {
     queryKey: queryKeys.sessions(query),
     initialPageParam: null as string | null,
     queryFn: ({ pageParam, signal }) => {
-      if (!shell) throw new Error('未连接');
+      if (!shell) throw new Error('Not connected');
       return shell.api.listSessions(
         {
           ...query,
@@ -375,7 +377,7 @@ export function useSession(sid: string | null) {
   return useQuery<Session>({
     queryKey: queryKeys.session(sid ?? ''),
     queryFn: ({ signal }) => {
-      if (!shell || !sid) throw new Error('未连接');
+      if (!shell || !sid) throw new Error('Not connected');
       return shell.api.getSession(sid, signal);
     },
     enabled: shell !== null && Boolean(sid),
@@ -387,7 +389,7 @@ export function useSessionQueue(sid: string | null) {
   const result = useQuery<QueueListResponse>({
     queryKey: queryKeys.sessionQueue(sid ?? ''),
     queryFn: ({ signal }) => {
-      if (!shell || !sid) throw new Error('未连接');
+      if (!shell || !sid) throw new Error('Not connected');
       return shell.api.listQueue(sid, signal);
     },
     enabled: shell !== null && Boolean(sid),
@@ -405,7 +407,7 @@ export function useInbox(
     queryKey: queryKeys.inbox(query),
     initialPageParam: null as string | null,
     queryFn: ({ pageParam, signal }) => {
-      if (!shell) throw new Error('未连接');
+      if (!shell) throw new Error('Not connected');
       return shell.api.listInbox(
         {
           ...query,
@@ -432,7 +434,7 @@ export function useWorkflows(
     queryKey: queryKeys.workflows(query),
     initialPageParam: null as string | null,
     queryFn: ({ pageParam, signal }) => {
-      if (!shell) throw new Error('未连接');
+      if (!shell) throw new Error('Not connected');
       return shell.api.listWorkflows(
         {
           ...query,
@@ -455,7 +457,7 @@ export function useWorkflowRuns(wfId: string | null) {
   return useQuery<WorkflowRunPage>({
     queryKey: queryKeys.workflowRuns(wfId ?? ''),
     queryFn: ({ signal }) => {
-      if (!shell || !wfId) throw new Error('未连接');
+      if (!shell || !wfId) throw new Error('Not connected');
       return shell.api.listWorkflowRuns(wfId, { limit: 30 }, signal);
     },
     enabled: shell !== null && Boolean(wfId),
@@ -469,7 +471,7 @@ export function useConnectors(query: { kind?: string } = {}) {
     queryKey: queryKeys.connectors(query),
     initialPageParam: null as string | null,
     queryFn: ({ pageParam, signal }) => {
-      if (!shell) throw new Error('未连接');
+      if (!shell) throw new Error('Not connected');
       return shell.api.listConnectors(
         {
           ...query,
@@ -492,7 +494,7 @@ export function useConnectorWhitelist(cid: string | null, enabled = true) {
   const result = useQuery<WhitelistListResponse>({
     queryKey: queryKeys.connectorWhitelist(cid ?? ''),
     queryFn: ({ signal }) => {
-      if (!shell || !cid) throw new Error('未连接');
+      if (!shell || !cid) throw new Error('Not connected');
       return shell.api.listConnectorWhitelist(cid, signal);
     },
     enabled: shell !== null && Boolean(cid) && enabled,
@@ -513,7 +515,7 @@ export function useCodeComments(
   const result = useQuery<CodeCommentListResponse>({
     queryKey: queryKeys.codeComments(query),
     queryFn: ({ signal }) => {
-      if (!shell) throw new Error('未连接');
+      if (!shell) throw new Error('Not connected');
       return shell.api.listCodeComments({ ...query, limit: 100 }, signal);
     },
     enabled: shell !== null && enabled,
@@ -532,7 +534,7 @@ export function useWorktreeTree(
   return useQuery<TreeResponse>({
     queryKey: queryKeys.worktreeTree(worktreeId ?? '', path),
     queryFn: ({ signal }) => {
-      if (!shell || !worktreeId) throw new Error('未连接');
+      if (!shell || !worktreeId) throw new Error('Not connected');
       return shell.api.getWorktreeTree(worktreeId, { path, depth: 3 }, signal);
     },
     enabled: shell !== null && Boolean(worktreeId) && enabled,
@@ -548,7 +550,7 @@ function useWorktreeFile(
   return useQuery<FileContentResponse>({
     queryKey: queryKeys.worktreeFile(worktreeId ?? '', filePath ?? ''),
     queryFn: ({ signal }) => {
-      if (!shell || !worktreeId || !filePath) throw new Error('未连接');
+      if (!shell || !worktreeId || !filePath) throw new Error('Not connected');
       return shell.api.getWorktreeFile(worktreeId, filePath, signal);
     },
     enabled:
@@ -691,7 +693,7 @@ export function useResolvedWorkspaceFile(
     ],
     queryFn: ({ signal }) => {
       if (!shell || !mapped.targetWorktreeId || !searchBasename) {
-        throw new Error('未连接');
+        throw new Error('Not connected');
       }
       return shell.api.searchWorktree(
         mapped.targetWorktreeId,
@@ -725,7 +727,12 @@ export function useResolvedWorkspaceFile(
     queryFn: async () => {
       const res = await readDesktopLocalTextFile(mapped.targetPath);
       if (!res) {
-        throw new Error('仅桌面端支持读取工作区外本机文件');
+        throw new Error(
+          pickText(getPrefsState().locale, {
+            zh: '仅桌面端支持读取工作区外本机文件',
+            en: 'Reading local files outside the workspace is only supported in the desktop app',
+          }),
+        );
       }
       return {
         path: res.path,
@@ -754,7 +761,12 @@ export function useResolvedWorkspaceFile(
       error:
         localTextQuery.error ??
         (!isElectronDesktop()
-          ? new Error('仅桌面端支持读取工作区外本机文件')
+          ? new Error(
+              pickText(getPrefsState().locale, {
+                zh: '仅桌面端支持读取工作区外本机文件',
+                en: 'Reading local files outside the workspace is only supported in the desktop app',
+              }),
+            )
           : null),
       resolvedPath: localTextQuery.data?.path ?? mapped.targetPath,
       resolvedWorktreeId: null,
@@ -806,7 +818,7 @@ export function useWorktreeSearch(
   return useQuery<SearchResponse>({
     queryKey: queryKeys.worktreeSearch(worktreeId ?? '', query),
     queryFn: ({ signal }) => {
-      if (!shell || !worktreeId) throw new Error('未连接');
+      if (!shell || !worktreeId) throw new Error('Not connected');
       return shell.api.searchWorktree(
         worktreeId,
         { ...query, limit: 100 },
@@ -830,7 +842,7 @@ export function useWorktreeGitStatus(
   return useQuery<GitStatusResult>({
     queryKey: queryKeys.worktreeGitStatus(worktreeId ?? '', repoPath ?? ''),
     queryFn: ({ signal }) => {
-      if (!shell || !worktreeId) throw new Error('未连接');
+      if (!shell || !worktreeId) throw new Error('Not connected');
       return shell.api.getWorktreeGitStatus(worktreeId, repoPath, signal);
     },
     enabled: shell !== null && Boolean(worktreeId) && enabled,
@@ -853,7 +865,7 @@ export function useWorktreeGitDiff(
   return useQuery<GitDiffResult>({
     queryKey: queryKeys.worktreeGitDiff(worktreeId ?? '', query),
     queryFn: ({ signal }) => {
-      if (!shell || !worktreeId) throw new Error('未连接');
+      if (!shell || !worktreeId) throw new Error('Not connected');
       return shell.api.getWorktreeGitDiff(
         worktreeId,
         { include_hunks: true, ...query },
@@ -873,7 +885,7 @@ export function useWorktreePorts(
   const result = useQuery<ListeningPortListResponse>({
     queryKey: queryKeys.worktreePorts(worktreeId ?? ''),
     queryFn: ({ signal }) => {
-      if (!shell || !worktreeId) throw new Error('未连接');
+      if (!shell || !worktreeId) throw new Error('Not connected');
       return shell.api.listWorktreePorts(worktreeId, false, signal);
     },
     enabled: shell !== null && Boolean(worktreeId) && enabled,
@@ -891,7 +903,7 @@ export function useWorktreeTerminals(
   const result = useQuery<TerminalListResponse>({
     queryKey: queryKeys.worktreeTerminals(worktreeId ?? ''),
     queryFn: ({ signal }) => {
-      if (!shell || !worktreeId) throw new Error('未连接');
+      if (!shell || !worktreeId) throw new Error('Not connected');
       return shell.api.listWorktreeTerminals(worktreeId, false, signal);
     },
     enabled: shell !== null && Boolean(worktreeId) && enabled,
@@ -906,7 +918,7 @@ export function useBotFolders() {
   const result = useQuery<BotFolderListResponse>({
     queryKey: queryKeys.botFolders(),
     queryFn: ({ signal }) => {
-      if (!shell) throw new Error('未连接');
+      if (!shell) throw new Error('Not connected');
       return shell.api.listBotFolders(signal);
     },
     enabled: shell !== null,
@@ -923,7 +935,7 @@ export function useDevices(query: { include_revoked?: boolean } = {}) {
   const result = useQuery<DeviceListResponse>({
     queryKey: queryKeys.devices(),
     queryFn: ({ signal }) => {
-      if (!shell) throw new Error('未连接');
+      if (!shell) throw new Error('Not connected');
       return shell.api.listDevices(query, signal);
     },
     enabled: shell !== null,
@@ -940,7 +952,7 @@ export function useHosts() {
   const result = useQuery<HostListResponse>({
     queryKey: queryKeys.hosts(),
     queryFn: ({ signal }) => {
-      if (!shell) throw new Error('未连接');
+      if (!shell) throw new Error('Not connected');
       return shell.api.listHosts(signal);
     },
     enabled: shell !== null,

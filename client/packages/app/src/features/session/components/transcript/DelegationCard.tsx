@@ -12,8 +12,9 @@ import { memo, useId, useState } from 'react';
 import { Link } from 'react-router';
 
 import {
-  DENIED_TEXT,
+  deniedText,
   heldText,
+  localizeDelegationError,
   roundStatus,
   withApprovals,
 } from '../../model/delegation';
@@ -148,12 +149,13 @@ export const DelegationStreamRow = memo(function DelegationStreamRow({
   step: DelegationStep;
   defaultExpanded?: boolean;
 }) {
+  const { locale } = useI18n();
   const waitingIds = recorded.rounds
     .map((r) => (isWaitingApproval(r.approval) ? r.approval?.id : undefined))
     .filter((id): id is string => id !== undefined);
   const approvalById = useApprovalById(waitingIds);
   const step = waitingIds.length
-    ? withApprovals(recorded, approvalById)
+    ? withApprovals(recorded, approvalById, locale)
     : recorded;
   const firstRound = step.rounds[0];
   if (!firstRound) return null;
@@ -247,7 +249,7 @@ const StreamRowInner = memo(function StreamRowInner({
         !normalizedBody.startsWith(normalizedTitle)));
   const clampable = needsClamp(fullBody);
   const isClamped = clampable && !showFullBody;
-  const timeLabel = formatRowTime(step.at);
+  const timeLabel = formatRowTime(step.at, locale);
   const subCount = step.subDelegationCount ?? 0;
 
   const toggleExpanded = () => {
@@ -339,8 +341,14 @@ const StreamRowInner = memo(function StreamRowInner({
           aria-controls={drawerId}
           aria-label={
             isIncoming
-              ? `${expanded ? '收起' : '展开'} ${botName} 的消息`
-              : `${expanded ? '收起' : '展开'} ${verb} ${botName} 的详情`
+              ? pick({
+                  zh: `${expanded ? '收起' : '展开'} ${botName} 的消息`,
+                  en: `${expanded ? 'Collapse' : 'Expand'} message from ${botName}`,
+                })
+              : pick({
+                  zh: `${expanded ? '收起' : '展开'} ${verb} ${botName} 的详情`,
+                  en: `${expanded ? 'Collapse' : 'Expand'} ${verb} ${botName} details`,
+                })
           }
           onClick={toggleExpanded}
           className="absolute inset-0 z-[1] cursor-pointer rounded-[7px] outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -483,7 +491,9 @@ const StreamRowInner = memo(function StreamRowInner({
             )}
 
             {denied && (
-              <p className="text-[12px] text-muted-foreground">{DENIED_TEXT}</p>
+              <p className="text-[12px] text-muted-foreground">
+                {deniedText(locale)}
+              </p>
             )}
 
             {step.error && (
@@ -492,7 +502,13 @@ const StreamRowInner = memo(function StreamRowInner({
                 data-testid="delegation-drawer-error"
                 className="overflow-x-auto rounded-[6px] bg-destructive/[0.06] px-2.5 py-1.5 font-mono text-[11.5px] whitespace-pre text-[var(--destructive)]"
               >
-                {refused ? '批准后服务未执行' : '分派失败'}：{step.error}
+                {refused
+                  ? pick({
+                      zh: '批准后服务未执行：',
+                      en: 'Approved but not executed by server: ',
+                    })
+                  : pick({ zh: '分派失败：', en: 'Delegation failed: ' })}
+                {localizeDelegationError(step.error, locale)}
               </div>
             )}
 
@@ -500,7 +516,8 @@ const StreamRowInner = memo(function StreamRowInner({
               <ol className="flex flex-col gap-1 border-t border-border/70 pt-2 pl-2">
                 {step.rounds.slice(1).map((round) => {
                   const rStatus = roundStatus(round);
-                  const held = heldText(round);
+                  const held = heldText(round, locale);
+                  const deniedLabel = deniedText(locale);
                   return (
                     <li
                       key={round.callId}
@@ -511,15 +528,17 @@ const StreamRowInner = memo(function StreamRowInner({
                           aria-hidden
                           className="size-3 shrink-0"
                         />
-                        <span className="shrink-0">追加指令</span>
+                        <span className="shrink-0 whitespace-nowrap">
+                          {pick({ zh: '追加指令', en: 'Follow-up' })}
+                        </span>
                         <span className="min-w-0 flex-1 truncate text-foreground">
                           {taskSummary(round.task)}
                         </span>
                         {held && (
                           <span
                             className={cn(
-                              'shrink-0',
-                              held !== DENIED_TEXT && 'text-[var(--warning)]',
+                              'shrink-0 whitespace-nowrap',
+                              held !== deniedLabel && 'text-[var(--warning)]',
                             )}
                           >
                             {held}
@@ -528,7 +547,7 @@ const StreamRowInner = memo(function StreamRowInner({
                         {!held && rStatus && (
                           <span
                             className={cn(
-                              'shrink-0',
+                              'shrink-0 whitespace-nowrap',
                               rStatus === 'failed' &&
                                 'text-[var(--destructive)]',
                             )}
@@ -539,8 +558,16 @@ const StreamRowInner = memo(function StreamRowInner({
                       </div>
                       {round.error && (
                         <p className="pl-4.5 break-words text-[var(--destructive)]">
-                          {round.approval ? '批准后服务未执行' : '分派失败'}：
-                          {round.error}
+                          {round.approval
+                            ? pick({
+                                zh: '批准后服务未执行：',
+                                en: 'Approved but not executed by server: ',
+                              })
+                            : pick({
+                                zh: '分派失败：',
+                                en: 'Delegation failed: ',
+                              })}
+                          {localizeDelegationError(round.error, locale)}
                         </p>
                       )}
                     </li>
@@ -554,7 +581,10 @@ const StreamRowInner = memo(function StreamRowInner({
                 data-testid="delegation-sub-count"
                 className="text-[11.5px] text-muted-foreground"
               >
-                · 含 {subCount} 项子执行
+                {pick({
+                  zh: `· 含 ${subCount} 项子执行`,
+                  en: subCount === 1 ? '· 1 subtask' : `· ${subCount} subtasks`,
+                })}
               </span>
             )}
           </div>

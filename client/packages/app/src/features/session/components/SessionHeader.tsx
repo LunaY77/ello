@@ -94,7 +94,7 @@ function resolveCliResumeCommand(session: Session): string | null {
 export function SessionHeader({ session }: { session: Session }) {
   const shell = useShell();
   const queryClient = useQueryClient();
-  const { t, pick } = useI18n();
+  const { locale, t, pick } = useI18n();
   const { bots } = useBots();
   const { projects } = useProjects();
   const { harnesses } = useHarnesses();
@@ -113,7 +113,8 @@ export function SessionHeader({ session }: { session: Session }) {
   const [handingOff, setHandingOff] = useState(false);
   const [handoffError, setHandoffError] = useState<string | null>(null);
 
-  const title = session.title.trim() || '新会话';
+  const title =
+    session.title.trim() || pick({ zh: '新会话', en: 'New conversation' });
   const activeRunStatus = session.active_run?.status ?? null;
   const waitingForUser = activeRunStatus === 'waiting_for_user';
   const running =
@@ -289,7 +290,7 @@ export function SessionHeader({ session }: { session: Session }) {
           : t('handoff.done'),
       );
     } catch (error: unknown) {
-      const msg = describeError(error).text;
+      const msg = describeError(error, locale).text;
       setHandoffError(msg);
       throw new Error(msg, { cause: error });
     } finally {
@@ -343,7 +344,7 @@ export function SessionHeader({ session }: { session: Session }) {
             )}
             {renaming ? (
               <InlineEdit
-                label="会话标题"
+                label={pick({ zh: '会话标题', en: 'Conversation title' })}
                 initial={title}
                 className="h-7 w-72 max-w-full"
                 onDone={(value) => {
@@ -352,7 +353,13 @@ export function SessionHeader({ session }: { session: Session }) {
                   void shell
                     .renameSession(session.id, value)
                     .catch((error: unknown) => {
-                      toast.error(`改名失败：${describeError(error).text}`);
+                      const errText = describeError(error, locale).text;
+                      toast.error(
+                        pick({
+                          zh: `改名失败：${errText}`,
+                          en: `Rename failed: ${errText}`,
+                        }),
+                      );
                     });
                 }}
               />
@@ -360,7 +367,10 @@ export function SessionHeader({ session }: { session: Session }) {
               <h1 className="min-w-0 shrink truncate font-medium" title={title}>
                 <button
                   type="button"
-                  aria-label={`会话标题：${title}，点击改名`}
+                  aria-label={pick({
+                    zh: `会话标题：${title}，点击改名`,
+                    en: `Conversation title: ${title}, click to rename`,
+                  })}
                   onClick={() => {
                     setRenaming(true);
                   }}
@@ -404,13 +414,25 @@ export function SessionHeader({ session }: { session: Session }) {
         )}
 
         {session.session_kind === 'workflow' && (
-          <Tag icon={<BellRing />} title="由工作流触发产生">
-            工作流任务
+          <Tag
+            icon={<BellRing />}
+            title={pick({
+              zh: '由工作流触发产生',
+              en: 'Triggered by workflow',
+            })}
+          >
+            {pick({ zh: '工作流任务', en: 'Workflow' })}
           </Tag>
         )}
         {session.session_kind === 'delegation' && (
-          <Tag icon={<MessageCircle />} title="由父会话分派执行">
-            子分派会话
+          <Tag
+            icon={<MessageCircle />}
+            title={pick({
+              zh: '由父会话分派执行',
+              en: 'Delegated from parent session',
+            })}
+          >
+            {pick({ zh: '子分派会话', en: 'Subtask' })}
           </Tag>
         )}
 

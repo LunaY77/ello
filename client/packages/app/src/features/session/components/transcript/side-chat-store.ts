@@ -150,7 +150,7 @@ export function detectSideChatApprovalCommand(prompt: string): string | null {
     ) ||
     /(运行测试|跑一下测试|执行命令|修改文件|写入文件|删除文件)/.test(prompt)
   ) {
-    if (lower.includes('pytest') || prompt.includes('测试')) {
+    if (/pytest|测试/i.test(prompt)) {
       return 'pytest tests/test_agents.py -q';
     }
     if (lower.includes('git')) {

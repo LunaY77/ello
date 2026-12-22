@@ -84,7 +84,7 @@ export const RunErrorCard = memo(function RunErrorCard({
         </div>
         {at && (
           <span className="shrink-0 pt-0.5 text-2xs text-muted-foreground tabular-nums">
-            {timeOfDay(at)}
+            {timeOfDay(at, locale)}
           </span>
         )}
       </div>

@@ -83,9 +83,12 @@ export const TimelineToolRow = memo(function TimelineToolRow({
   /** 是否显示左侧 Chevron 占位槽。 */
   showChevronSlot?: boolean;
 }) {
+  const { locale } = useI18n();
   const bodyId = useId();
   const persistedCall = tool.persistedCall;
-  const view = persistedCall ? toolView(persistedCall) : null;
+  const view = persistedCall ? toolView(persistedCall, locale) : null;
+  const displayTitle = view?.title ?? tool.title;
+  const displaySummary = view ? view.summary : tool.summary;
   const storeKey = `${sessionId}/tool:${tool.id}`;
   const stored = useExpanded(storeKey);
   const setExpanded = useWorkbenchActions().setExpanded;
@@ -136,7 +139,7 @@ export const TimelineToolRow = memo(function TimelineToolRow({
               : 'text-[var(--tl-decor)]',
         )}
       />
-      <span className="ello-tl-tool-verb">{tool.title}</span>
+      <span className="ello-tl-tool-verb">{displayTitle}</span>
       {tool.subject && (
         <span className="ello-tl-tool-subject">{tool.subject}</span>
       )}
@@ -156,7 +159,7 @@ export const TimelineToolRow = memo(function TimelineToolRow({
             exit {tool.exitCode}
           </span>
         )}
-        <TimelineToolStatusMeta tool={tool} />
+        <TimelineToolStatusMeta tool={tool} summary={displaySummary} />
       </span>
     </>
   );
@@ -202,7 +205,13 @@ export const TimelineToolRow = memo(function TimelineToolRow({
   );
 });
 
-function TimelineToolStatusMeta({ tool }: { tool: TimelineToolEntry }) {
+function TimelineToolStatusMeta({
+  tool,
+  summary,
+}: {
+  tool: TimelineToolEntry;
+  summary?: string | null;
+}) {
   const { t } = useI18n();
   if (tool.status === 'running') {
     return (
@@ -225,7 +234,7 @@ function TimelineToolStatusMeta({ tool }: { tool: TimelineToolEntry }) {
     return (
       <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
         <CircleSlash aria-hidden="true" className="size-3" />
-        <span>{tool.summary || t('timeline.toolCancelled')}</span>
+        <span>{summary || t('timeline.toolCancelled')}</span>
       </span>
     );
   }

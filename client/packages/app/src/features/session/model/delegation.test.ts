@@ -3,8 +3,10 @@ import { describe, expect, it } from 'vitest';
 import {
   cancelOutcome,
   cardStatus,
+  deniedText,
   heldOutcome,
   heldText,
+  localizeDelegationError,
   withApprovals,
 } from './delegation';
 import { buildSteps, type DelegationStep, type Step } from './steps';
@@ -213,5 +215,55 @@ describe('delegation model (InboxItem + Session active_run)', () => {
         was: 'already_ended',
       }),
     ).toEqual({ kind: 'ended' });
+  });
+
+  it('localizes deniedText, heldText, and fallback delegation errors cleanly in en', () => {
+    const cjk = /[\u4e00-\u9fff]/;
+    const baseRound = {
+      callId: 'c-en',
+      task: 'Review diff',
+      args: '{}',
+      error: null,
+      done: null,
+      queuedBehind: null,
+    };
+
+    expect(deniedText('en')).toBe('Not approved; not delegated');
+    expect(
+      heldText(
+        { ...baseRound, approval: { id: 'inb-1', state: 'waiting' } },
+        'en',
+      ),
+    ).toBe('Awaiting approval');
+    expect(
+      heldText(
+        { ...baseRound, approval: { id: 'inb-2', state: 'denied' } },
+        'en',
+      ),
+    ).toBe('Not approved; not delegated');
+    expect(
+      heldText(
+        { ...baseRound, approval: { id: 'inb-3', state: 'uncertain' } },
+        'en',
+      ),
+    ).toBe('Result uncertain');
+    expect(localizeDelegationError('分派失败', 'en')).toBe('Delegation failed');
+    expect(localizeDelegationError('执行失败', 'en')).toBe('Execution failed');
+
+    for (const s of [
+      deniedText('en'),
+      heldText(
+        { ...baseRound, approval: { id: 'inb-1', state: 'waiting' } },
+        'en',
+      ) ?? '',
+      heldText(
+        { ...baseRound, approval: { id: 'inb-3', state: 'uncertain' } },
+        'en',
+      ) ?? '',
+      localizeDelegationError('分派失败', 'en'),
+      localizeDelegationError('执行失败', 'en'),
+    ]) {
+      expect(s).not.toMatch(cjk);
+    }
   });
 });

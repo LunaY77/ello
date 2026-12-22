@@ -94,7 +94,7 @@ export function ComposerFooterBar({
   onSelectFollowUpMode,
   onStop,
 }: ComposerFooterBarProps) {
-  const { t, pick } = useI18n();
+  const { locale, t, pick } = useI18n();
   const shell = useShell();
   const queryClient = useQueryClient();
   const paneActive = usePaneActive();
@@ -246,10 +246,10 @@ export function ComposerFooterBar({
         setCreateWtOpen(false);
         toast.success(t('wt.created', { n: String(input.repos.length) }));
       } catch (error: unknown) {
-        toast.error(describeError(error).text);
+        toast.error(describeError(error, locale).text);
       }
     },
-    [onSelectWorktree, queryClient, shell, t],
+    [locale, onSelectWorktree, queryClient, shell, t],
   );
 
   // 零首帧闪烁守卫：projects 仍在首次加载且无数据时不渲染 0 项目 CTA

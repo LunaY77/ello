@@ -10,8 +10,10 @@ export {
 export { Breathing } from './Breathing';
 export {
   AVATAR_BADGE_TEXT,
+  avatarBadgeText,
   BOT_ITEM_STATUS_TEXT,
   formatUnreadCount,
+  runStatusText,
   STATUS_TEXT,
   type AvatarBadgeStatus,
   type BotItemStatus,

@@ -18,6 +18,7 @@ import {
   useSessions,
   useShell,
 } from '@/features/connection';
+import { useI18n } from '@/hooks/use-i18n';
 import type { Session } from '@/lib/api';
 import { describeError } from '@/lib/errors';
 import { navigate, useRoute } from '@/lib/navigation';
@@ -58,6 +59,7 @@ export function NewSessionView(props: NewSessionViewProps) {
   const shell = useShell();
   const queryClient = useQueryClient();
   const route = useRoute();
+  const { locale, pick } = useI18n();
   const routeBotId =
     lockedBotId ?? (route?.kind === 'bot' ? route.botId : null);
   const wantHomeSession =
@@ -119,7 +121,9 @@ export function NewSessionView(props: NewSessionViewProps) {
   const sending = pending.some((item) => item.status === 'sending');
   const title =
     titleOverride ??
-    (wantHomeSession && routeBotId && targetBot ? targetBot.name : '新会话');
+    (wantHomeSession && routeBotId && targetBot
+      ? targetBot.name
+      : pick({ zh: '新会话', en: 'New conversation' }));
 
   const resolvedKind = sessionKind ?? (wantHomeSession ? 'home' : 'project');
   const defaultWorkspace = useMemo(
@@ -153,9 +157,14 @@ export function NewSessionView(props: NewSessionViewProps) {
         <div className="mx-auto flex h-full max-w-[calc(720rem/14+48rem/14)] flex-col px-6 pt-6 pb-8">
           {pending.length === 0 ? (
             <div className="flex flex-1 flex-col items-center justify-center gap-1 text-center">
-              <p className="text-base">有什么需要帮忙？</p>
+              <p className="text-base">
+                {pick({ zh: '有什么需要帮忙？', en: 'How can I help?' })}
+              </p>
               <p className="text-xs text-muted-foreground">
-                发出第一句就开始一个新会话。它不会改变飞书上的当前会话。
+                {pick({
+                  zh: '发出第一句就开始一个新会话。它不会改变飞书上的当前会话。',
+                  en: 'Send a first message to start a new conversation. This will not change your current Feishu thread.',
+                })}
               </p>
             </div>
           ) : (
@@ -222,7 +231,7 @@ export function NewSessionView(props: NewSessionViewProps) {
               }
               navigate(existingHomeSessionId, true);
             })().catch((err: unknown) => {
-              toast.error(describeError(err).text);
+              toast.error(describeError(err, locale).text);
             });
             return;
           }
@@ -292,7 +301,7 @@ export function NewSessionView(props: NewSessionViewProps) {
                 navigate(createdSession.id, true);
               }
             })().catch((err: unknown) => {
-              toast.error(describeError(err).text);
+              toast.error(describeError(err, locale).text);
             });
             return;
           }

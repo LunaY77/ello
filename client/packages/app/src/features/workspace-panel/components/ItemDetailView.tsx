@@ -2202,8 +2202,14 @@ export function ItemDetailView({
                       void handleCreateSubItem();
                     }
                   }}
-                  placeholder="添加子步骤…"
-                  aria-label="添加子步骤…"
+                  placeholder={pick({
+                    zh: '添加子步骤…',
+                    en: 'Add sub-step…',
+                  })}
+                  aria-label={pick({
+                    zh: '添加子步骤…',
+                    en: 'Add sub-step…',
+                  })}
                   className="h-6 min-w-0 flex-1 border-none bg-transparent text-[11.5px] text-foreground placeholder:text-muted-foreground focus:outline-none"
                 />
               </div>

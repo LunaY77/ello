@@ -28,6 +28,7 @@ import { ToolBody } from './ToolBodies';
 
 import { Breathing } from '@/components/status';
 import { ApprovalCallCard, approvalIdOf } from '@/features/approvals';
+import { useI18n } from '@/hooks/use-i18n';
 import { useExpanded, useWorkbenchActions } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
@@ -110,7 +111,8 @@ function ToolGroup({
   groupKey: string;
   calls: readonly ToolCall[];
 }) {
-  const views = calls.map(toolView);
+  const { locale, pick } = useI18n();
+  const views = calls.map((call) => toolView(call, locale));
   const key = `${sessionId}/${groupKey}`;
   const expanded = useExpanded(key) ?? false;
   const setExpanded = useWorkbenchActions().setExpanded;
@@ -144,24 +146,30 @@ function ToolGroup({
           aria-hidden
           className="size-3.5 shrink-0 text-muted-foreground"
         />
-        <span className="shrink-0 font-medium text-muted-foreground">
-          {views.length} 个工具调用
+        <span className="shrink-0 font-medium whitespace-nowrap text-muted-foreground">
+          {pick({
+            zh: `${views.length} 个工具调用`,
+            en:
+              views.length === 1 ? '1 tool call' : `${views.length} tool calls`,
+          })}
         </span>
         <span className="min-w-0 truncate text-2xs text-muted-foreground">
           {[...counts]
             .map(([name, count]) => (count > 1 ? `${name} ×${count}` : name))
-            .join('、')}
+            .join(locale === 'en' ? ', ' : '、')}
         </span>
         <span className="ml-auto flex shrink-0 items-center gap-1.5 pl-2">
           {failed > 0 && (
-            <span className="text-2xs text-destructive">{failed} 个失败</span>
+            <span className="text-2xs whitespace-nowrap text-destructive">
+              {pick({ zh: `${failed} 个失败`, en: `${failed} failed` })}
+            </span>
           )}
           {running ? (
-            <Breathing label="运行中" />
+            <Breathing label={pick({ zh: '运行中', en: 'Running' })} />
           ) : (
             failed === 0 && (
               <Check
-                aria-label="完成"
+                aria-label={pick({ zh: '完成', en: 'Done' })}
                 className="size-3 text-muted-foreground/65"
               />
             )
@@ -215,7 +223,8 @@ const ToolRow = memo(function ToolRow({
   sessionId: string;
   call: ToolCall;
 }) {
-  const view = toolView(call);
+  const { locale, pick } = useI18n();
+  const view = toolView(call, locale);
   const key = `${sessionId}/tool:${view.id}`;
   const stored = useExpanded(key);
   const setExpanded = useWorkbenchActions().setExpanded;
@@ -229,7 +238,7 @@ const ToolRow = memo(function ToolRow({
   const Icon = ICONS[view.name] ?? Square;
   const pathLike =
     view.name === 'read' || view.name === 'write' || view.name === 'edit';
-  const stats = changeStats(view.builtin);
+  const stats = changeStats(view.builtin, pick);
   const head = (
     <>
       <ChevronRight
@@ -291,7 +300,10 @@ const ToolRow = memo(function ToolRow({
   );
 });
 
-function changeStats(builtin: BuiltinView | null): ReactNode {
+function changeStats(
+  builtin: BuiltinView | null,
+  pick: (value: { zh: string; en: string }) => string,
+): ReactNode {
   if (!builtin?.output) return null;
   if (builtin.name === 'edit') {
     return <DiffStats {...diffStats(builtin.output.patch)} />;
@@ -299,8 +311,14 @@ function changeStats(builtin: BuiltinView | null): ReactNode {
   if (builtin.name === 'write') {
     if (builtin.output.created)
       return (
-        <span className="shrink-0 font-mono text-xs text-diff-add-fg">
-          +{builtin.output.num_lines} 行
+        <span className="shrink-0 font-mono text-xs whitespace-nowrap text-diff-add-fg">
+          {pick({
+            zh: `+${builtin.output.num_lines} 行`,
+            en:
+              builtin.output.num_lines === 1
+                ? '+1 line'
+                : `+${builtin.output.num_lines} lines`,
+          })}
         </span>
       );
     if (builtin.output.patch)
@@ -310,33 +328,45 @@ function changeStats(builtin: BuiltinView | null): ReactNode {
 }
 
 function ToolStatus({ view }: { view: ToolView }) {
+  const { pick } = useI18n();
   switch (view.status) {
     case 'running':
-      return <Breathing label={view.builtin ? '运行中' : '准备中'} />;
+      return (
+        <Breathing
+          label={
+            view.builtin
+              ? pick({ zh: '运行中', en: 'Running' })
+              : pick({ zh: '准备中', en: 'Preparing' })
+          }
+        />
+      );
     case 'ok':
       return (
-        <Check aria-label="完成" className="size-3 text-muted-foreground/65" />
+        <Check
+          aria-label={pick({ zh: '完成', en: 'Done' })}
+          className="size-3 text-muted-foreground/65"
+        />
       );
     case 'cancelled':
       return (
         <CircleSlash
-          aria-label="已取消"
+          aria-label={pick({ zh: '已取消', en: 'Cancelled' })}
           className="size-3.5 text-muted-foreground"
         />
       );
     case 'interrupted':
       return (
-        <span className="flex items-center gap-0.5 text-2xs text-warning">
+        <span className="flex items-center gap-0.5 text-2xs whitespace-nowrap text-warning">
           <CircleAlert aria-hidden className="size-3.5" />
-          被打断
+          {pick({ zh: '被打断', en: 'Interrupted' })}
         </span>
       );
     case 'failed':
     case 'retry':
       return (
-        <span className="flex items-center gap-0.5 text-2xs text-[var(--destructive)]">
+        <span className="flex items-center gap-0.5 text-2xs whitespace-nowrap text-[var(--destructive)]">
           <X aria-hidden className="size-3 text-[var(--destructive)]" />
-          失败
+          {pick({ zh: '失败', en: 'Failed' })}
         </span>
       );
   }

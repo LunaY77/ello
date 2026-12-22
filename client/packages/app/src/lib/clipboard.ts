@@ -1,11 +1,21 @@
 import { toast } from 'sonner';
 
-/** 复制到剪贴板并给出结果提示。 */
-export async function copyText(text: string): Promise<void> {
+import { pickText, type Locale } from './i18n';
+
+/** 复制到剪贴板并给出双语结果提示（不反向依赖 `store/`，由调用方传入 `locale`）。 */
+export async function copyText(
+  text: string,
+  locale: Locale = 'zh-CN',
+): Promise<void> {
   try {
     await navigator.clipboard.writeText(text);
-    toast('已复制');
+    toast(pickText(locale, { zh: '已复制', en: 'Copied' }));
   } catch {
-    toast.error('无法访问剪贴板');
+    toast.error(
+      pickText(locale, {
+        zh: '无法访问剪贴板',
+        en: 'Unable to access clipboard',
+      }),
+    );
   }
 }

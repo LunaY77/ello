@@ -248,7 +248,10 @@ function DiagnosticReasonsSection({
   const { pick } = useI18n();
 
   return (
-    <section aria-label="异常项" className="flex flex-col">
+    <section
+      aria-label={pick({ zh: '异常项', en: 'Issues' })}
+      className="flex flex-col"
+    >
       <SettingsGroup
         title={
           <span className="inline-flex items-center gap-1.5">

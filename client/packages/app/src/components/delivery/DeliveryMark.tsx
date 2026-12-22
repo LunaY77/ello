@@ -7,6 +7,7 @@ import {
   type DeliveryRow,
 } from './delivery-text';
 
+import { useI18n } from '@/hooks/use-i18n';
 import { useNow } from '@/hooks/use-now';
 import { cn } from '@/utils/cn';
 
@@ -22,6 +23,7 @@ export function DeliveryMark({
   showChannel?: boolean;
   className?: string;
 }) {
+  const { locale } = useI18n();
   const liveNow = useNow(
     fixedNow === undefined && row.status === 'pending',
     30_000,
@@ -46,8 +48,8 @@ export function DeliveryMark({
       )}
     >
       <Icon aria-hidden />
-      {showChannel ? `${channelName(row.channel)} · ` : ''}
-      {deliveryLabel(row, now)}
+      {showChannel ? `${channelName(row.channel, locale)} · ` : ''}
+      {deliveryLabel(row, now, locale)}
     </span>
   );
 }

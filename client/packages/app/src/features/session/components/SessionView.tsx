@@ -168,7 +168,7 @@ function SplitPaneHeader({
   sessionId: string;
   onClose: () => void;
 }) {
-  const { t } = useI18n();
+  const { t, pick } = useI18n();
   const { data: session } = useSession(sessionId);
   const { bots } = useBots();
   const { projects } = useProjects();
@@ -184,7 +184,8 @@ function SplitPaneHeader({
       }),
     [session, bots, projects, harnesses, sessionId],
   );
-  const title = session?.title.trim() || '新会话';
+  const title =
+    session?.title.trim() || pick({ zh: '新会话', en: 'New conversation' });
 
   return (
     <div className="flex h-11 shrink-0 items-center gap-2 border-b border-border bg-muted/30 px-3 text-sm">
@@ -245,7 +246,7 @@ function SessionPane({
 }) {
   const shell = useShell();
   const queryClient = useQueryClient();
-  const { locale, t } = useI18n();
+  const { locale, t, pick } = useI18n();
   const { data: session } = useSession(sessionId);
   const { bots } = useBots();
   const { projects } = useProjects();
@@ -623,12 +624,13 @@ function SessionPane({
           }
         });
       } catch (error: unknown) {
-        setRewindError(describeError(error).text);
+        setRewindError(describeError(error, locale).text);
       } finally {
         setRewinding(false);
       }
     },
     [
+      locale,
       ownerTurnIndexByKey,
       queryClient,
       rewindTarget,
@@ -659,12 +661,12 @@ function SessionPane({
         getTranscriptState().setRewindReceipt(sessionId, null);
         toast.success(t('rewind.restored'));
       } catch (error: unknown) {
-        setRestoreError(describeError(error).text);
+        setRestoreError(describeError(error, locale).text);
       } finally {
         setRestoring(false);
       }
     },
-    [queryClient, restoring, sessionId, shell, t],
+    [locale, queryClient, restoring, sessionId, shell, t],
   );
 
   const handleInspectSideChat = useCallback(
@@ -840,13 +842,14 @@ function SessionPane({
         }
         toast.success(t('resume.resumed'));
       } catch (error: unknown) {
-        setResumeError(describeError(error).text);
+        setResumeError(describeError(error, locale).text);
       } finally {
         setResuming(false);
       }
     },
     [
       activeResumeState,
+      locale,
       refreshSession,
       resumeOverride,
       resuming,
@@ -858,9 +861,17 @@ function SessionPane({
 
   if (transcript.status === 'missing') {
     return (
-      <SessionFrame header={isSplitPane ? null : <PlainHeader title="会话" />}>
+      <SessionFrame
+        header={
+          isSplitPane ? null : (
+            <PlainHeader title={pick({ zh: '会话', en: 'Conversation' })} />
+          )
+        }
+      >
         <div className="flex flex-1 flex-col items-center justify-center gap-3 text-sm">
-          <p className="text-muted-foreground">没有这个会话</p>
+          <p className="text-muted-foreground">
+            {pick({ zh: '没有这个会话', en: 'Conversation not found' })}
+          </p>
           <Button
             variant="outline"
             onClick={() => {
@@ -868,7 +879,7 @@ function SessionPane({
             }}
           >
             <Plus />
-            新会话
+            {pick({ zh: '新会话', en: 'New conversation' })}
           </Button>
         </div>
       </SessionFrame>
@@ -885,7 +896,7 @@ function SessionPane({
       <SessionHeader session={session} />
     )
   ) : (
-    <PlainHeader title="会话" />
+    <PlainHeader title={pick({ zh: '会话', en: 'Conversation' })} />
   );
   const banner = isSplitPane ? null : <ConnectionBanner />;
 
@@ -895,7 +906,10 @@ function SessionPane({
         {transcript.status === 'error' && transcript.error ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-3 text-sm">
             <p role="alert" className="text-destructive">
-              读取记录失败：{transcript.error.text}
+              {pick({
+                zh: `读取记录失败：${transcript.error.text}`,
+                en: `Failed to load transcript: ${transcript.error.text}`,
+              })}
               {transcript.error.code && (
                 <span className="ml-2 font-mono text-2xs text-muted-foreground">
                   {transcript.error.code}
@@ -908,7 +922,7 @@ function SessionPane({
                 transcript.reload();
               }}
             >
-              重试
+              {pick({ zh: '重试', en: 'Retry' })}
             </Button>
           </div>
         ) : (
@@ -1150,7 +1164,7 @@ function SessionPane({
                   queryKey: ['session-branches', forked.session.id],
                 });
               } catch (error: unknown) {
-                toast.error(describeError(error).text);
+                toast.error(describeError(error, locale).text);
               }
             })();
             return;
@@ -1202,6 +1216,7 @@ function SessionPane({
 
 /** 运行切入等待确认或结束时给读屏播报一次结果。 */
 function useRunAnnouncements(session: Session | undefined) {
+  const { pick } = useI18n();
   const lastRunId = useRef<string | null>(null);
   const lastStatus = useRef<string | null>(null);
   const runId =
@@ -1221,13 +1236,18 @@ function useRunAnnouncements(session: Session | undefined) {
       status === 'waiting_for_user' &&
       previousStatus !== 'waiting_for_user'
     ) {
-      announce('需要你的确认');
+      announce(pick({ zh: '需要你的确认', en: 'Your confirmation is needed' }));
       return;
     }
     if (previousRunId === null || runId !== null) return;
-    if (status === 'completed') announce('回复已完成');
-    else if (status === 'failed') announce('任务失败');
-    else if (status === 'cancelled') announce('任务已取消');
-    else if (status === 'interrupted') announce('任务被打断');
-  }, [runId, status]);
+    if (status === 'completed') {
+      announce(pick({ zh: '回复已完成', en: 'Response completed' }));
+    } else if (status === 'failed') {
+      announce(pick({ zh: '任务失败', en: 'Task failed' }));
+    } else if (status === 'cancelled') {
+      announce(pick({ zh: '任务已取消', en: 'Task cancelled' }));
+    } else if (status === 'interrupted') {
+      announce(pick({ zh: '任务被打断', en: 'Task interrupted' }));
+    }
+  }, [pick, runId, status]);
 }

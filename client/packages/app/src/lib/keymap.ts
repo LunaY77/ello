@@ -166,6 +166,7 @@ export function buildShortcutGroups(options: {
 
   const cmdEnter = mac ? '⌘↩' : 'Ctrl+↩';
   const altCmdEnter = mac ? '⌥⌘↩' : 'Ctrl+Alt+↩';
+  const cmdEnterLabel = mac ? '⌘Enter' : 'Ctrl+Enter';
 
   const sendRows: ShortcutRowItem[] =
     sendKeyMode === 'enter'
@@ -202,8 +203,8 @@ export function buildShortcutGroups(options: {
             id: 'send',
             title: pick({ zh: '发送消息', en: 'Send message' }),
             description: pick({
-              zh: '当前为 ⌘Enter 发送模式',
-              en: 'Active in ⌘Enter-to-send mode',
+              zh: `当前为 ${cmdEnterLabel} 发送模式`,
+              en: `Active in ${cmdEnterLabel}-to-send mode`,
             }),
             keys: cmdEnter,
           },

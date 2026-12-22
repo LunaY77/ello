@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 
+import { useI18n } from '@/hooks/use-i18n';
 import {
   RIGHT_PANEL_WIDTH,
   SIDEBAR_WIDTH,
@@ -41,6 +42,7 @@ export function ResizeHandle({
   onResetDefault,
   onDraggingChange,
 }: ResizeHandleProps) {
+  const { pick } = useI18n();
   const isRight = side === 'right';
   const sidebarPrefs = useSidebarPrefs();
   const rightPanelPrefs = useRightPanelPrefs();
@@ -91,7 +93,11 @@ export function ResizeHandle({
     <div
       role="separator"
       aria-orientation="vertical"
-      aria-label={isRight ? '调整右侧栏宽度' : '调整侧栏宽度'}
+      aria-label={
+        isRight
+          ? pick({ zh: '调整右侧栏宽度', en: 'Resize side panel' })
+          : pick({ zh: '调整侧栏宽度', en: 'Resize sidebar' })
+      }
       aria-valuemin={min}
       aria-valuemax={max}
       aria-valuenow={Math.round(width)}

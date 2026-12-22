@@ -3,6 +3,7 @@ import { memo, useId } from 'react';
 
 import { receiptText, type EventInput } from '../../model/event-input';
 
+import { useI18n } from '@/hooks/use-i18n';
 import { useWorkbenchActions, useExpanded } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 import { timeOfDay } from '@/utils/format';
@@ -24,6 +25,7 @@ export const ApprovalReceipt = memo(function ApprovalReceipt({
   input: EventInput;
   at: string;
 }) {
+  const { locale, pick } = useI18n();
   const key = `${sessionId}/${stepKey}`;
   const expanded = useExpanded(key) ?? false;
   const setExpanded = useWorkbenchActions().setExpanded;
@@ -40,9 +42,10 @@ export const ApprovalReceipt = memo(function ApprovalReceipt({
       ? `${firstLine.slice(0, PREVIEW_CHARS)}…`
       : firstLine;
   const long = body.length > preview.length;
+  const heading = receiptText(input, locale);
   return (
     <section
-      aria-label={receiptText(input)}
+      aria-label={heading}
       className={cn(
         'max-w-[88%] rounded-lg border border-border bg-card px-3 py-2',
         failed && 'border-destructive/40',
@@ -59,9 +62,11 @@ export const ApprovalReceipt = memo(function ApprovalReceipt({
             failed && 'text-destructive',
           )}
         >
-          {receiptText(input)}
+          {heading}
         </span>
-        <span className="ml-auto shrink-0 tabular-nums">{timeOfDay(at)}</span>
+        <span className="ml-auto shrink-0 tabular-nums">
+          {timeOfDay(at, locale)}
+        </span>
       </div>
       {body && !expanded && (
         <div className="mt-1 text-sm break-words text-muted-foreground">
@@ -86,9 +91,11 @@ export const ApprovalReceipt = memo(function ApprovalReceipt({
           onClick={() => {
             setExpanded(key, !expanded);
           }}
-          className="mt-1 text-2xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
+          className="mt-1 text-2xs whitespace-nowrap text-muted-foreground underline underline-offset-2 hover:text-foreground"
         >
-          {expanded ? '收起' : '展开全文'}
+          {expanded
+            ? pick({ zh: '收起', en: 'Collapse' })
+            : pick({ zh: '展开全文', en: 'Show full text' })}
         </button>
       )}
     </section>

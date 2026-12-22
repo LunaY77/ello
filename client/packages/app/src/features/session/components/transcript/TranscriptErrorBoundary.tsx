@@ -1,6 +1,7 @@
 import { CircleAlert } from 'lucide-react';
 import { Component, type ErrorInfo, type ReactNode } from 'react';
 
+import { useI18n } from '@/hooks/use-i18n';
 import { cn } from '@/utils/cn';
 
 export interface TranscriptErrorBoundaryProps {
@@ -16,6 +17,54 @@ export interface TranscriptErrorBoundaryProps {
 
 interface State {
   hasError: boolean;
+}
+
+function ErrorFallbackRow({
+  label,
+  compact,
+  className,
+  onRetry,
+}: {
+  label?: string;
+  compact: boolean;
+  className?: string;
+  onRetry: () => void;
+}) {
+  const { pick } = useI18n();
+  const resolvedLabel =
+    label ??
+    pick({
+      zh: '该条记录渲染异常，已安全降级',
+      en: 'Failed to render this entry',
+    });
+
+  return (
+    <div
+      role="alert"
+      data-testid="transcript-error-boundary-fallback"
+      className={cn(
+        'flex items-center justify-between gap-2 rounded-md border border-border bg-card text-muted-foreground',
+        compact ? 'px-2.5 py-1.5 text-xs' : 'px-3 py-2 text-[13px]',
+        className,
+      )}
+    >
+      <span className="flex min-w-0 items-center gap-1.5">
+        <CircleAlert
+          aria-hidden="true"
+          className="size-3.5 shrink-0 text-muted-foreground"
+        />
+        <span className="truncate">{resolvedLabel}</span>
+      </span>
+      <button
+        type="button"
+        data-testid="transcript-error-boundary-retry"
+        onClick={onRetry}
+        className="shrink-0 rounded-sm text-xs font-medium whitespace-nowrap text-foreground underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-ring"
+      >
+        {pick({ zh: '重试', en: 'Retry' })}
+      </button>
+    </div>
+  );
 }
 
 /**
@@ -58,38 +107,15 @@ export class TranscriptErrorBoundary extends Component<
       return this.props.children;
     }
 
-    const {
-      label = '该条记录渲染异常，已安全降级',
-      compact = false,
-      className,
-    } = this.props;
+    const { label, compact = false, className } = this.props;
 
     return (
-      <div
-        role="alert"
-        data-testid="transcript-error-boundary-fallback"
-        className={cn(
-          'flex items-center justify-between gap-2 rounded-md border border-border bg-card text-muted-foreground',
-          compact ? 'px-2.5 py-1.5 text-xs' : 'px-3 py-2 text-[13px]',
-          className,
-        )}
-      >
-        <span className="flex min-w-0 items-center gap-1.5">
-          <CircleAlert
-            aria-hidden="true"
-            className="size-3.5 shrink-0 text-muted-foreground"
-          />
-          <span className="truncate">{label}</span>
-        </span>
-        <button
-          type="button"
-          data-testid="transcript-error-boundary-retry"
-          onClick={this.handleRetry}
-          className="shrink-0 rounded-sm text-xs font-medium text-foreground underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-ring"
-        >
-          重试
-        </button>
-      </div>
+      <ErrorFallbackRow
+        label={label}
+        compact={compact}
+        className={className}
+        onRetry={this.handleRetry}
+      />
     );
   }
 }

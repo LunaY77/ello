@@ -9,8 +9,10 @@ import type {
   WorkItemView,
 } from '@/lib/api';
 import { healthReasons } from '@/lib/health';
+import { pickText, type Locale } from '@/lib/i18n';
 import type { NotificationSink } from '@/lib/notify';
 import {
+  getPrefsState,
   isDndActive,
   type NotificationKind,
   type NotificationPrefs,
@@ -81,6 +83,8 @@ export interface NotifierDeps {
   suppressWhenFocused?: () => boolean;
   /** 可选时钟注入（便于单元测试精确验证跨午夜 DND 与 `untilIso` 到期）。 */
   now?: () => Date;
+  /** 可选语言读取注入（默认读取 `getPrefsState().locale`）。 */
+  locale?: () => Locale;
   health: {
     current(): Health | null;
     subscribe(listener: (health: Health | null) => void): () => void;
@@ -116,6 +120,7 @@ function readNonEmptyString(value: unknown): string | null {
 export function extractCompletedRunPreview(
   records: readonly RecordLine[] | undefined,
   deltaPayload: Record<string, unknown>,
+  locale: Locale = 'zh-CN',
 ): string | null {
   const direct =
     readNonEmptyString(deltaPayload.summary) ??
@@ -152,7 +157,12 @@ export function extractCompletedRunPreview(
     const item = rec.data.item;
     if (item.type === 'function_call') {
       const toolName = readNonEmptyString(item.name);
-      if (toolName) return `已执行工具 ${toolName}`;
+      if (toolName) {
+        return pickText(locale, {
+          zh: `已执行工具 ${toolName}`,
+          en: `Ran tool ${toolName}`,
+        });
+      }
     }
   }
   return null;
@@ -163,6 +173,7 @@ export function extractFailedRunPreview(
   records: readonly RecordLine[] | undefined,
   session: Session | null,
   deltaPayload: Record<string, unknown>,
+  locale: Locale = 'zh-CN',
 ): string | null {
   const fromDelta =
     readNonEmptyString(deltaPayload.error_message) ??
@@ -178,7 +189,12 @@ export function extractFailedRunPreview(
         const msg = readNonEmptyString(rec.data.error_message);
         const code = readNonEmptyString(rec.data.error_code);
         if (msg) return msg;
-        if (code) return `错误码 ${code}`;
+        if (code) {
+          return pickText(locale, {
+            zh: `错误码 ${code}`,
+            en: `Error ${code}`,
+          });
+        }
       }
     }
   }
@@ -193,6 +209,7 @@ export function extractFailedRunPreview(
 export function extractInboxPreview(
   item: InboxItem | null,
   deltaPayload: Record<string, unknown>,
+  locale: Locale = 'zh-CN',
 ): { preview: string; workItemId: string | null; isApproval: boolean } {
   const itemPayload = (item?.payload ?? {}) as Record<string, unknown>;
   const workItemId =
@@ -219,10 +236,12 @@ export function extractInboxPreview(
   const summary = readNonEmptyString(item?.summary);
   const title =
     readNonEmptyString(item?.title) ?? readNonEmptyString(deltaPayload.title);
+  const sep = locale === 'en' ? ': ' : '：';
 
   if (question) {
     return {
-      preview: title && title !== question ? `${title}：${question}` : question,
+      preview:
+        title && title !== question ? `${title}${sep}${question}` : question,
       workItemId,
       isApproval,
     };
@@ -230,27 +249,35 @@ export function extractInboxPreview(
   if (command) {
     return {
       preview:
-        title && !command.includes(title) ? `${title}：${command}` : command,
+        title && !command.includes(title)
+          ? `${title}${sep}${command}`
+          : command,
       workItemId,
       isApproval: true,
     };
   }
   if (targetPath) {
     return {
-      preview: title ? `${title}：${targetPath}` : targetPath,
+      preview: title ? `${title}${sep}${targetPath}` : targetPath,
       workItemId,
       isApproval: true,
     };
   }
   if (errorMsg) {
     return {
-      preview: title ? `${title}：${errorMsg}` : errorMsg,
+      preview: title ? `${title}${sep}${errorMsg}` : errorMsg,
       workItemId,
       isApproval,
     };
   }
   return {
-    preview: summary ?? title ?? '请查看并确认当前待处理事项',
+    preview:
+      summary ??
+      title ??
+      pickText(locale, {
+        zh: '请查看并确认当前待处理事项',
+        en: 'Review and confirm the pending item',
+      }),
     workItemId,
     isApproval,
   };
@@ -310,6 +337,10 @@ export class Notifier {
     this.#stopped = true;
     for (const off of this.#offs) off();
     this.#offs = [];
+  }
+
+  #locale(): Locale {
+    return this.#deps.locale ? this.#deps.locale() : getPrefsState().locale;
   }
 
   #isSuppressedByFocus(): boolean {
@@ -401,16 +432,20 @@ export class Notifier {
     if (this.#isInactive()) return;
     if (bot?.muted || session?.muted) return;
 
+    const locale = this.#locale();
     const { preview, workItemId, isApproval } = extractInboxPreview(
       inboxItem,
       delta.payload,
+      locale,
     );
     if (workItemId) {
       this.#remember(`work_item_needs_you:${workItemId}`);
     }
 
     const botName = cleanNotifyBotName(bot?.name ?? session?.bot_name);
-    const suffix = isApproval ? '待审批' : '待你处理';
+    const suffix = isApproval
+      ? pickText(locale, { zh: '待审批', en: 'Approval needed' })
+      : pickText(locale, { zh: '待你处理', en: 'Needs you' });
     const title = botName ? `${botName} · ${suffix}` : 'Ello';
 
     const target: NotifyTarget =
@@ -456,18 +491,31 @@ export class Notifier {
     if (this.#isInactive()) return;
     if (bot?.muted || session?.muted) return;
 
+    const locale = this.#locale();
     const botName = cleanNotifyBotName(
       bot?.name ?? workItem?.owner_bot_name ?? session?.bot_name,
     );
-    const title = botName ? `${botName} · 待你处理` : 'Ello · 待你处理';
+    const needsYouSuffix = pickText(locale, {
+      zh: '待你处理',
+      en: 'Needs you',
+    });
+    const title = botName
+      ? `${botName} · ${needsYouSuffix}`
+      : `Ello · ${needsYouSuffix}`;
     const itemTitle =
       readNonEmptyString(workItem?.title) ??
       readNonEmptyString(delta.payload.title);
     const itemDesc = readNonEmptyString(workItem?.description);
+    const sep = locale === 'en' ? ': ' : '：';
     const preview =
       itemTitle && itemDesc
-        ? `${itemTitle}：${itemDesc}`
-        : (itemTitle ?? itemDesc ?? '工作项等待你的决策');
+        ? `${itemTitle}${sep}${itemDesc}`
+        : (itemTitle ??
+          itemDesc ??
+          pickText(locale, {
+            zh: '工作项等待你的决策',
+            en: 'A work item is waiting for your decision',
+          }));
 
     await this.#show(`work-item-${delta.entity_id}`, title, bodyOf(preview), {
       kind: 'workspace',
@@ -505,14 +553,19 @@ export class Notifier {
         : null);
     if (this.#isInactive()) return;
 
+    const locale = this.#locale();
     const botName = cleanNotifyBotName(bot?.name ?? session?.bot_name);
+    const failedSuffix = pickText(locale, {
+      zh: '运行失败',
+      en: 'Run failed',
+    });
 
     const title = failed
       ? botName
-        ? `${botName} · 运行失败`
+        ? `${botName} · ${failedSuffix}`
         : sessionTitle
-          ? `${sessionTitle} · 运行失败`
-          : 'Ello · 运行失败'
+          ? `${sessionTitle} · ${failedSuffix}`
+          : `Ello · ${failedSuffix}`
       : botName
         ? sessionTitle && sessionTitle !== botName
           ? `${botName} · ${sessionTitle}`
@@ -520,16 +573,33 @@ export class Notifier {
         : (sessionTitle ?? 'Ello');
 
     const extracted = failed
-      ? extractFailedRunPreview(snapshot?.records, session, delta.payload)
-      : extractCompletedRunPreview(snapshot?.records, delta.payload);
+      ? extractFailedRunPreview(
+          snapshot?.records,
+          session,
+          delta.payload,
+          locale,
+        )
+      : extractCompletedRunPreview(snapshot?.records, delta.payload, locale);
 
     const fallbackBody = failed
       ? sessionTitle
-        ? `${sessionTitle} 执行异常中止`
-        : '运行异常中止，请打开会话查看详情'
+        ? pickText(locale, {
+            zh: `${sessionTitle} 执行异常中止`,
+            en: `${sessionTitle} ended unexpectedly`,
+          })
+        : pickText(locale, {
+            zh: '运行异常中止，请打开会话查看详情',
+            en: 'Run ended unexpectedly. Open the conversation for details.',
+          })
       : sessionTitle
-        ? `已完成「${sessionTitle}」`
-        : '本轮回复已完成';
+        ? pickText(locale, {
+            zh: `已完成「${sessionTitle}」`,
+            en: `Completed "${sessionTitle}"`,
+          })
+        : pickText(locale, {
+            zh: '本轮回复已完成',
+            en: 'Reply completed',
+          });
 
     const target: NotifyTarget = sessionId
       ? resolvedBotId
@@ -591,9 +661,18 @@ export class Notifier {
         ? `${senderName} → ${receiverName}`
         : (senderName ?? receiverName ?? 'Ello');
 
+    const locale = this.#locale();
     const preview =
       extractBotMessagePreview(msg, delta.payload) ??
-      (senderName ? `收到来自 ${senderName} 的协作消息` : '收到新的协作消息');
+      (senderName
+        ? pickText(locale, {
+            zh: `收到来自 ${senderName} 的协作消息`,
+            en: `Message received from ${senderName}`,
+          })
+        : pickText(locale, {
+            zh: '收到新的协作消息',
+            en: 'New collaboration message received',
+          }));
 
     await this.#show(`bot-msg-${delta.entity_id}`, title, bodyOf(preview), {
       kind: 'workspace',
@@ -612,13 +691,24 @@ export class Notifier {
       this.#allowed('p0', 'degraded') &&
       !this.#isSuppressedByFocus()
     ) {
-      const reasons = healthReasons(health)
+      const locale = this.#locale();
+      const reasons = healthReasons(health, locale)
         .map((reason) => reason.short)
-        .join('；');
+        .join(locale === 'en' ? '; ' : '；');
       void this.#show(
         `degraded-${Date.now()}`,
         'Ello',
-        bodyOf(reasons ? `服务异常：${reasons}` : '服务异常'),
+        bodyOf(
+          reasons
+            ? pickText(locale, {
+                zh: `服务异常：${reasons}`,
+                en: `Service degraded: ${reasons}`,
+              })
+            : pickText(locale, {
+                zh: '服务异常',
+                en: 'Service degraded',
+              }),
+        ),
         { kind: 'status' },
       );
     }

@@ -544,7 +544,7 @@ export function SessionComposer({
   const key = draftKeyOverride ?? draftKey(sessionId);
   const shell = useShell();
   const queryClient = useQueryClient();
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const route = useRoute();
   const paneActive = usePaneActive();
   const sendKeyMode = useSendKeyMode();
@@ -1099,12 +1099,12 @@ export function SessionComposer({
         }),
       );
     } catch (err: unknown) {
-      toast.error(describeError(err).text);
+      toast.error(describeError(err, locale).text);
     } finally {
       compactingRef.current = false;
       if (mountedRef.current) setCompacting(false);
     }
-  }, [queryClient, running, sessionId, shell, t]);
+  }, [locale, queryClient, running, sessionId, shell, t]);
 
   const runStandaloneWorkbenchCommand = useCallback(
     (command: string): boolean => {
@@ -1339,7 +1339,7 @@ export function SessionComposer({
               ]),
             )
             .catch((err: unknown) => {
-              toast.error(describeError(err).text);
+              toast.error(describeError(err, locale).text);
             });
         } else {
           const queued: QueuedComposerItem = {
@@ -1398,6 +1398,7 @@ export function SessionComposer({
       followUpMode,
       initialQueuedItems,
       key,
+      locale,
       localModelOverride,
       onSubmit,
       queryClient,
@@ -1440,7 +1441,7 @@ export function SessionComposer({
           ]);
         })
         .catch((err: unknown) => {
-          toast.error(describeError(err).text);
+          toast.error(describeError(err, locale).text);
         });
       return;
     }
@@ -1467,6 +1468,7 @@ export function SessionComposer({
   }, [
     activePerm,
     initialQueuedItems,
+    locale,
     onSubmit,
     queryClient,
     releaseQueuedItemAttachments,
@@ -1486,7 +1488,7 @@ export function SessionComposer({
             }),
           )
           .catch((err: unknown) => {
-            toast.error(describeError(err).text);
+            toast.error(describeError(err, locale).text);
           });
         return;
       }
@@ -1497,7 +1499,7 @@ export function SessionComposer({
       queueRef.current = reordered;
       setLocalQueue(reordered);
     },
-    [initialQueuedItems, queryClient, sessionId, shell],
+    [initialQueuedItems, locale, queryClient, sessionId, shell],
   );
 
   const recallQueuedItem = useCallback(
@@ -1519,7 +1521,7 @@ export function SessionComposer({
             }),
           )
           .catch((err: unknown) => {
-            toast.error(describeError(err).text);
+            toast.error(describeError(err, locale).text);
           });
       } else {
         const nextQueue = list.filter((_, idx) => idx !== targetIndex);
@@ -1548,7 +1550,7 @@ export function SessionComposer({
       setHasMissingImageError(false);
       editorRef.current?.focus();
     },
-    [initialQueuedItems, queryClient, sessionId, shell, updateDraft],
+    [initialQueuedItems, locale, queryClient, sessionId, shell, updateDraft],
   );
 
   const removeQueuedItem = useCallback(
@@ -1564,7 +1566,7 @@ export function SessionComposer({
             });
           })
           .catch((err: unknown) => {
-            toast.error(describeError(err).text);
+            toast.error(describeError(err, locale).text);
           });
         return;
       }
@@ -1575,6 +1577,7 @@ export function SessionComposer({
     },
     [
       initialQueuedItems,
+      locale,
       queryClient,
       releaseQueuedItemAttachments,
       sessionId,
@@ -1593,14 +1596,14 @@ export function SessionComposer({
         const file = files[i];
         if (!file || !isMounted()) return;
         const current = getComposerDraftsState().drafts[key] ?? EMPTY_DRAFT;
-        const problem = checkAttachment(file, current.attachments);
+        const problem = checkAttachment(file, current.attachments, locale);
         if (problem) {
           setError(problem);
           setHasMissingImageError(false);
           continue;
         }
         try {
-          const rawAdded = await readAttachment(file);
+          const rawAdded = await readAttachment(file, locale);
           if (!isMounted()) return;
           const isReattach =
             i === 0 && pendingReattachId !== null && rawAdded.kind === 'image';
@@ -1623,7 +1626,7 @@ export function SessionComposer({
         }
       }
     },
-    [key, t, updateDraft],
+    [key, locale, t, updateDraft],
   );
 
   const handleRemoveAttachment = useCallback(
@@ -1689,10 +1692,10 @@ export function SessionComposer({
           void queryClient.invalidateQueries({
             queryKey: queryKeys.session(sessionId),
           });
-          toast.error(describeError(err).text);
+          toast.error(describeError(err, locale).text);
         });
     },
-    [queryClient, sessionId, shell],
+    [locale, queryClient, sessionId, shell],
   );
 
   const handleModelChange = (next: ModelSelection) => {
@@ -1728,7 +1731,7 @@ export function SessionComposer({
         fast_override: next.fast,
       })
       .catch((err: unknown) => {
-        toast.error(describeError(err).text);
+        toast.error(describeError(err, locale).text);
       });
   };
 
@@ -1741,7 +1744,7 @@ export function SessionComposer({
         permission_mode_override: next,
       })
       .catch((err: unknown) => {
-        toast.error(describeError(err).text);
+        toast.error(describeError(err, locale).text);
       });
   };
 
@@ -1793,14 +1796,14 @@ export function SessionComposer({
                   }),
                 )
                 .catch((err: unknown) => {
-                  toast.error(describeError(err).text);
+                  toast.error(describeError(err, locale).text);
                 });
             },
           },
         });
       })
       .catch((err: unknown) => {
-        toast.error(describeError(err).text);
+        toast.error(describeError(err, locale).text);
       });
   };
 
@@ -1921,7 +1924,7 @@ export function SessionComposer({
     }
     if (!shell || !sessionId) return;
     void shell.cancelSession(sessionId).catch((err: unknown) => {
-      toast.error(describeError(err).text);
+      toast.error(describeError(err, locale).text);
     });
   };
 

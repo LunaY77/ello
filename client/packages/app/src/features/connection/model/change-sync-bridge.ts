@@ -27,6 +27,7 @@ import {
   getConnectionState,
   type OfflineReason,
 } from '@/store/connection';
+import { getPrefsState } from '@/store/prefs';
 import {
   extractBotIdFromSpaceKey,
   getWorkbenchActions,
@@ -258,7 +259,7 @@ export class ChangeSyncBridge {
               : 'network';
           connectionActions.markOffline(
             reason,
-            describeError(state.error),
+            describeError(state.error, getPrefsState().locale),
             state.attempt,
             state.delay,
             Date.now() + state.delay,
@@ -883,7 +884,7 @@ export class ChangeSyncBridge {
       try {
         listener(payload);
       } catch (error) {
-        logger.error('ChangeSyncBridge 监听者回调异常', {
+        logger.error('ChangeSyncBridge listener callback failed', {
           error: error instanceof Error ? error.message : String(error),
         });
       }

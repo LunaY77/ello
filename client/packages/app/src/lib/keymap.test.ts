@@ -121,4 +121,53 @@ describe('keymap', () => {
       }
     }
   });
+
+  it('shows Ctrl+Enter instead of ⌘Enter in cmd-enter mode on non-macOS platforms', () => {
+    const winZh = buildShortcutGroups({
+      locale: 'zh-CN',
+      desktop: true,
+      mac: false,
+      sendKeyMode: 'cmd-enter',
+    });
+    const winEn = buildShortcutGroups({
+      locale: 'en',
+      desktop: true,
+      mac: false,
+      sendKeyMode: 'cmd-enter',
+    });
+    const macZh = buildShortcutGroups({
+      locale: 'zh-CN',
+      desktop: true,
+      mac: true,
+      sendKeyMode: 'cmd-enter',
+    });
+    const macEn = buildShortcutGroups({
+      locale: 'en',
+      desktop: true,
+      mac: true,
+      sendKeyMode: 'cmd-enter',
+    });
+
+    const sendRow = (rows: typeof winZh.composerRows) =>
+      rows.find((row) => row.id === 'send');
+
+    expect(sendRow(winZh.composerRows)?.description).toBe(
+      '当前为 Ctrl+Enter 发送模式',
+    );
+    expect(sendRow(winZh.composerRows)?.description).not.toContain('⌘');
+    expect(sendRow(winZh.composerRows)?.keys).toBe('Ctrl+↩');
+
+    expect(sendRow(winEn.composerRows)?.description).toBe(
+      'Active in Ctrl+Enter-to-send mode',
+    );
+    expect(sendRow(winEn.composerRows)?.description).not.toContain('⌘');
+    expect(sendRow(winEn.composerRows)?.keys).toBe('Ctrl+↩');
+
+    expect(sendRow(macZh.composerRows)?.description).toBe(
+      '当前为 ⌘Enter 发送模式',
+    );
+    expect(sendRow(macEn.composerRows)?.description).toBe(
+      'Active in ⌘Enter-to-send mode',
+    );
+  });
 });

@@ -4,8 +4,9 @@ import {
   hasDesktopToken,
   saveRemoteToken,
 } from '@/lib/desktop';
+import { pickText, type Locale } from '@/lib/i18n';
 import { isDesktop } from '@/lib/platform';
-import type { SavedConnection } from '@/store/prefs';
+import { getPrefsState, type SavedConnection } from '@/store/prefs';
 
 /**
  * 凭据从哪来、存在哪。地址存在偏好（localStorage）里，Token 绝不进 localStorage：
@@ -34,8 +35,13 @@ export const SESSION_TOKEN_KEY = 'ello.token';
 
 /** 本机凭据只能用于回环地址：偏好被篡改为“本机 + 远端地址”时立即拒绝。 */
 export class LocalAddressError extends Error {
-  constructor(baseUrl: string) {
-    super(`本机连接的地址必须是 127.0.0.1 或 localhost，不能是 ${baseUrl}`);
+  constructor(baseUrl: string, locale: Locale = getPrefsState().locale) {
+    super(
+      pickText(locale, {
+        zh: `本机连接的地址必须是 127.0.0.1 或 localhost，不能是 ${baseUrl}`,
+        en: `Local connection address must be 127.0.0.1 or localhost, not ${baseUrl}`,
+      }),
+    );
     this.name = 'LocalAddressError';
   }
 }

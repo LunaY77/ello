@@ -43,7 +43,9 @@ export const ConnectionContext = createContext<ConnectionContextValue | null>(
 
 export function useConnection(): ConnectionContextValue {
   const value = useContext(ConnectionContext);
-  if (!value) throw new Error('useConnection 必须在 ConnectionProvider 内使用');
+  if (!value) {
+    throw new Error('useConnection must be used within ConnectionProvider');
+  }
   return value;
 }
 

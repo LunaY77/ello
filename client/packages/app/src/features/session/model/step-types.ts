@@ -8,6 +8,7 @@ import type {
   RunEndStatus,
   Timestamp,
 } from '@/lib/api';
+import { pickText, type Locale, type LocalizedText } from '@/lib/i18n';
 
 /** 助手消息底部自动采集的交付产物胶囊条目（与后端 `RunArtifactCollector` 契约对齐）。 */
 export interface StepDeliverableItem {
@@ -410,8 +411,25 @@ export function parseObject(text: string): Record<string, unknown> | null {
   }
 }
 
+export const EXECUTION_FAILED_FALLBACK: LocalizedText = {
+  zh: '执行失败',
+  en: 'Execution failed',
+};
+
+export const DELEGATION_FAILED_FALLBACK: LocalizedText = {
+  zh: '分派失败',
+  en: 'Delegation failed',
+};
+
 /** 审批允许后执行器的失败（`执行失败（B2101）：<原因>`、`执行失败：<原因>`），去掉前缀。 */
-export function executionFailure(raw: string): string {
+export function executionFailure(
+  raw: string,
+  locale: Locale = 'zh-CN',
+): string {
   const line = raw.trim().split('\n', 1)[0]?.trim() ?? '';
-  return line.replace(/^执行失败(（[^）]*）)?：\s*/, '') || line || '执行失败';
+  return (
+    line.replace(/^执行失败(（[^）]*）)?：\s*/, '') ||
+    line ||
+    pickText(locale, EXECUTION_FAILED_FALLBACK)
+  );
 }

@@ -10,9 +10,10 @@ import { Link } from 'react-router';
 
 import {
   cancelOutcome,
-  DENIED_TEXT,
+  deniedText,
   fromDone,
   heldOutcome,
+  localizeDelegationError,
 } from '../../model/delegation';
 import type { EventInput } from '../../model/event-input';
 import type { HeldApproval, Step } from '../../model/steps';
@@ -26,6 +27,7 @@ import { StatusMark } from './DelegationCard';
 
 import { routeHref } from '@/config/paths';
 import { ApprovalCallCard } from '@/features/approvals';
+import { useI18n } from '@/hooks/use-i18n';
 import { doneText, taskSummary } from '@/lib/delegation';
 import { useWorkbenchActions, useExpanded } from '@/store/workbench';
 import { cn } from '@/utils/cn';
@@ -51,12 +53,13 @@ export const DelegationMore = memo(function DelegationMore({
   approval: recordedApproval,
   args,
 }: MoreProps) {
+  const { locale, pick } = useI18n();
   const waitingIds =
     isWaitingApproval(recordedApproval) && recordedApproval
       ? [recordedApproval.id]
       : [];
   const approvalById = useApprovalById(waitingIds);
-  const outcome = heldOutcome(recordedApproval, approvalById);
+  const outcome = heldOutcome(recordedApproval, approvalById, locale);
   const approval = outcome?.approval ?? recordedApproval;
   const error = outcome ? outcome.error : recordedError;
   const childSessionId = recordedChild ?? outcome?.childSessionId ?? null;
@@ -67,10 +70,16 @@ export const DelegationMore = memo(function DelegationMore({
     return (
       <ApprovalCallCard approvalId={approval.id} tool="delegate" args={args} />
     );
+  const targetAgent = agent || 'Agent';
   const inner = (
     <>
       <CornerDownRight aria-hidden className="size-3.5 shrink-0" />
-      <span className="shrink-0">追加指令给 {agent || 'Agent'}：</span>
+      <span className="shrink-0 whitespace-nowrap">
+        {pick({
+          zh: `追加指令给 ${targetAgent}：`,
+          en: `Follow-up to ${targetAgent}:`,
+        })}
+      </span>
       <span className="min-w-0 truncate text-foreground" title={task}>
         {taskSummary(task)}
       </span>
@@ -83,7 +92,7 @@ export const DelegationMore = memo(function DelegationMore({
       <div>
         <div className={shape}>{inner}</div>
         <p className="mt-0.5 max-w-[88%] pl-5 text-xs text-muted-foreground">
-          {DENIED_TEXT}
+          {deniedText(locale)}
         </p>
       </div>
     );
@@ -92,7 +101,13 @@ export const DelegationMore = memo(function DelegationMore({
       <div>
         <div className={shape}>{inner}</div>
         <p className="mt-0.5 max-w-[88%] pl-5 text-xs break-words text-destructive">
-          {approval ? '批准后服务未执行' : '分派失败'}：{error}
+          {approval
+            ? pick({
+                zh: '批准后服务未执行：',
+                en: 'Approved but not executed by server: ',
+              })
+            : pick({ zh: '分派失败：', en: 'Delegation failed: ' })}
+          {localizeDelegationError(error, locale)}
         </p>
       </div>
     );
@@ -112,13 +127,21 @@ export const DelegationMore = memo(function DelegationMore({
 
 /** Ello 用 `delegate` 停止了一个子会话。 */
 export function DelegationCancel({ step }: { step: CancelStep }) {
+  const { locale, pick } = useI18n();
   const { approval, args } = step;
   const waitingIds =
     isWaitingApproval(approval) && approval ? [approval.id] : [];
   const approvalById = useApprovalById(waitingIds);
-  const outcome = cancelOutcome(step, approvalById);
+  const outcome = cancelOutcome(step, approvalById, locale);
   if (approval?.state === 'denied')
-    return <Pill icon={<CircleSlash />}>你没有批准，Ello 没有停止任务</Pill>;
+    return (
+      <Pill icon={<CircleSlash />}>
+        {pick({
+          zh: '你没有批准，Ello 没有停止任务',
+          en: 'Not approved; Ello did not stop the task',
+        })}
+      </Pill>
+    );
   if (approval && outcome.kind === 'pending')
     return (
       <ApprovalCallCard approvalId={approval.id} tool="delegate" args={args} />
@@ -127,17 +150,29 @@ export function DelegationCancel({ step }: { step: CancelStep }) {
     return (
       <Pill icon={<CircleAlert />}>
         <span className="text-destructive">
-          Ello 停止失败：{outcome.reason}
+          {pick({
+            zh: `Ello 停止失败：${outcome.reason}`,
+            en: `Failed to stop task: ${outcome.reason}`,
+          })}
         </span>
       </Pill>
     );
   return (
     <Pill icon={<CircleSlash />}>
       {outcome.kind === 'withdrawn'
-        ? 'Ello 撤销了还在排队的任务'
+        ? pick({
+            zh: 'Ello 撤销了还在排队的任务',
+            en: 'Ello withdrew the queued task',
+          })
         : outcome.kind === 'ended'
-          ? 'Ello 要停止的任务已经结束了'
-          : 'Ello 停止了分派的任务'}
+          ? pick({
+              zh: 'Ello 要停止的任务已经结束了',
+              en: 'The task to stop has already ended',
+            })
+          : pick({
+              zh: 'Ello 停止了分派的任务',
+              en: 'Ello stopped the delegated task',
+            })}
     </Pill>
   );
 }
@@ -156,6 +191,7 @@ export const DelegationReceipt = memo(function DelegationReceipt({
   input: EventInput;
   at: string;
 }) {
+  const { locale, pick } = useI18n();
   const key = `${sessionId}/${stepKey}`;
   const expanded = useExpanded(key) ?? false;
   const setExpanded = useWorkbenchActions().setExpanded;
@@ -166,7 +202,7 @@ export const DelegationReceipt = memo(function DelegationReceipt({
   const body = input.body;
   const long =
     body.split('\n').length > RECEIPT_PREVIEW_LINES || body.length > 240;
-  const title = doneText(delegation.agent, delegation.status);
+  const title = doneText(delegation.agent, delegation.status, locale);
   return (
     <section
       aria-label={title}
@@ -180,7 +216,9 @@ export const DelegationReceipt = memo(function DelegationReceipt({
         <GitBranch aria-hidden className="size-3.5 shrink-0" />
         <span className="font-medium text-foreground">{title}</span>
         <StatusMark status={status} />
-        <span className="ml-auto shrink-0 tabular-nums">{timeOfDay(at)}</span>
+        <span className="ml-auto shrink-0 tabular-nums">
+          {timeOfDay(at, locale)}
+        </span>
       </div>
       {body && (
         <div
@@ -202,17 +240,19 @@ export const DelegationReceipt = memo(function DelegationReceipt({
             onClick={() => {
               setExpanded(key, !expanded);
             }}
-            className="underline underline-offset-2 hover:text-foreground"
+            className="whitespace-nowrap underline underline-offset-2 hover:text-foreground"
           >
-            {expanded ? '收起' : '展开全文'}
+            {expanded
+              ? pick({ zh: '收起', en: 'Collapse' })
+              : pick({ zh: '展开全文', en: 'Show full text' })}
           </button>
         )}
         {delegation.childSessionId && (
           <Link
             to={routeHref(delegation.childSessionId)}
-            className="flex items-center gap-0.5 underline underline-offset-2 hover:text-foreground"
+            className="flex items-center gap-0.5 whitespace-nowrap underline underline-offset-2 hover:text-foreground"
           >
-            查看过程
+            {pick({ zh: '查看过程', en: 'View session' })}
             <ArrowUpRight aria-hidden className="size-3" />
           </Link>
         )}

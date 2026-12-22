@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
+import { useI18n } from '@/hooks/use-i18n';
 import type { ErrorView } from '@/lib/errors';
 import { cn } from '@/utils/cn';
 
@@ -38,6 +39,7 @@ export function AsyncState({
   className,
   children,
 }: AsyncStateProps) {
+  const { pick } = useI18n();
   if (!hasContent && (status === 'loading' || status === 'idle')) {
     return (
       <div className={cn('flex flex-col gap-3 pt-2', className)} aria-hidden>
@@ -62,7 +64,15 @@ export function AsyncState({
         )}
       >
         <p role="alert" className="text-destructive">
-          读取{what}失败{error ? `：${error.text}` : '。'}
+          {error
+            ? pick({
+                zh: `读取${what}失败：${error.text}`,
+                en: `Failed to load ${what}: ${error.text}`,
+              })
+            : pick({
+                zh: `读取${what}失败。`,
+                en: `Failed to load ${what}.`,
+              })}
           {error?.code && (
             <span className="ml-2 font-mono text-2xs text-muted-foreground">
               {error.code}
@@ -70,7 +80,7 @@ export function AsyncState({
           )}
         </p>
         <Button variant="outline" size="sm" onClick={onRetry}>
-          重试
+          {pick({ zh: '重试', en: 'Retry' })}
         </Button>
       </div>
     );

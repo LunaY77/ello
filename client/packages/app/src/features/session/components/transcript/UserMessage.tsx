@@ -201,7 +201,8 @@ export const UserMessage = memo(function UserMessage({
   );
 
   const long = displayText.split('\n').length > COLLAPSE_LINES;
-  const source = channel && channel !== 'app' ? channelLabel(channel) : null;
+  const source =
+    channel && channel !== 'app' ? channelLabel(channel, locale) : null;
   const showRewindAction = Boolean(onRewind) && nativeRewindSupported;
   const showBranchCapsule = Boolean(
     branchGroup && branchGroup.branches.length > 1,
@@ -295,7 +296,10 @@ export const UserMessage = memo(function UserMessage({
         >
           <Reply aria-hidden className="mt-0.5 size-3 shrink-0" />
           <span className="line-clamp-2">
-            回复 Ello {item.sentAt} 的消息：{item.text}
+            {pick({
+              zh: `回复 Ello ${item.sentAt} 的消息：${item.text}`,
+              en: `Replying to Ello (${item.sentAt}): ${item.text}`,
+            })}
           </span>
         </div>
       ))}
@@ -523,7 +527,9 @@ export const UserMessage = memo(function UserMessage({
       )}
       {(source || footer) && (
         <div className="flex items-center gap-2 text-2xs text-muted-foreground">
-          {source && <span>来自{source}</span>}
+          {source && (
+            <span>{pick({ zh: `来自${source}`, en: `From ${source}` })}</span>
+          )}
           {footer}
         </div>
       )}
@@ -579,11 +585,15 @@ function Thumb({
   index: number;
   onOpen: (url: string) => void;
 }) {
+  const { pick } = useI18n();
   const url = useImageUrl(image);
   return (
     <button
       type="button"
-      aria-label={`查看图片 ${index + 1}`}
+      aria-label={pick({
+        zh: `查看图片 ${index + 1}`,
+        en: `View image ${index + 1}`,
+      })}
       disabled={!url}
       onClick={() => {
         if (url) onOpen(url);

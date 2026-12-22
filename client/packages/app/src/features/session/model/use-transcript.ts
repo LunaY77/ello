@@ -10,6 +10,7 @@ import {
 } from '@/lib/api';
 import { describeError, type ErrorView } from '@/lib/errors';
 import { getConnectionActions } from '@/store/connection';
+import { useLocale } from '@/store/prefs';
 
 export interface TranscriptState {
   status: 'loading' | 'ready' | 'missing' | 'error';
@@ -27,6 +28,7 @@ export interface TranscriptState {
 const MAX_OLDER_PAGES = 50;
 
 export function useTranscript(sessionId: string): TranscriptState {
+  const locale = useLocale();
   const shell = useShell();
   const queryClient = useQueryClient();
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -42,7 +44,7 @@ export function useTranscript(sessionId: string): TranscriptState {
   const query = useQuery({
     queryKey: queryKeys.transcript(sessionId),
     queryFn: async ({ signal }) => {
-      if (!shell) throw new Error('未连接');
+      if (!shell) throw new Error('Not connected');
       const existing = queryClient.getQueryData<RecordsPage>(
         queryKeys.transcript(sessionId),
       );
@@ -140,12 +142,12 @@ export function useTranscript(sessionId: string): TranscriptState {
       );
     } catch (error) {
       if (!isAbort(error)) {
-        setOlderError(describeError(error));
+        setOlderError(describeError(error, locale));
       }
     } finally {
       setLoadingOlder(false);
     }
-  }, [shell, loadingOlder, queryClient, sessionId]);
+  }, [shell, loadingOlder, locale, queryClient, sessionId]);
 
   const missing = query.error instanceof ApiError && query.error.status === 404;
   const status = missing
@@ -164,7 +166,7 @@ export function useTranscript(sessionId: string): TranscriptState {
     hasMoreBefore: query.data?.has_more_before ?? false,
     loadingOlder,
     olderError,
-    error: !missing && query.error ? describeError(query.error) : null,
+    error: !missing && query.error ? describeError(query.error, locale) : null,
     loadOlder,
     reload: () => void query.refetch(),
   };

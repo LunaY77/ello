@@ -123,7 +123,7 @@ function parseFrameJson(frame: SseFrame): unknown {
   try {
     return JSON.parse(frame.data) as unknown;
   } catch (error) {
-    logger.warn('SSE 帧 JSON 解析失败', {
+    logger.warn('Failed to parse SSE frame JSON', {
       event: frame.event,
       error: error instanceof Error ? error.message : String(error),
     });
@@ -144,7 +144,7 @@ export function decodeGlobalEvent(frame: SseFrame): GlobalStreamFrame | null {
   ) {
     const parsed = GlobalResyncSchema.safeParse(data);
     if (!parsed.success) {
-      logger.warn('Global SSE resync_required 帧校验失败', {
+      logger.warn('Global SSE resync_required frame validation failed', {
         issues: parsed.error.issues,
       });
       return null;
@@ -154,7 +154,7 @@ export function decodeGlobalEvent(frame: SseFrame): GlobalStreamFrame | null {
 
   const parsed = GlobalDeltaSchema.safeParse(data);
   if (!parsed.success) {
-    logger.warn('Global SSE 增量帧校验失败', {
+    logger.warn('Global SSE delta frame validation failed', {
       event: frame.event,
       issues: parsed.error.issues,
     });
@@ -175,7 +175,7 @@ export function decodeSessionStreamEvent(
   if (frame.event === 'resync_required') {
     const parsed = SessionResyncSchema.safeParse(data);
     if (!parsed.success) {
-      logger.warn('Session SSE resync_required 帧校验失败', {
+      logger.warn('Session SSE resync_required frame validation failed', {
         issues: parsed.error.issues,
       });
       return null;
@@ -185,7 +185,7 @@ export function decodeSessionStreamEvent(
 
   const parsed = SessionStreamEventSchema.safeParse(data);
   if (!parsed.success) {
-    logger.warn('Session SSE 事件帧校验失败', {
+    logger.warn('Session SSE event frame validation failed', {
       event: frame.event,
       issues: parsed.error.issues,
     });
@@ -218,7 +218,7 @@ async function consumeSse(
     if (response.status === 401) transport.notifyUnauthorized();
     throw await errorFromResponse(response, signal);
   }
-  if (!response.body) throw new NetworkError('流式输出没有响应体');
+  if (!response.body) throw new NetworkError('SSE response has no body');
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   const parser = new SseParser();

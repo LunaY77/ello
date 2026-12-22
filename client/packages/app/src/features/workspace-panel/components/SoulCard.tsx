@@ -55,6 +55,12 @@ const TRANSLATIONS_ZH: Partial<StreamdownTranslations> = {
   copyTable: '复制表格',
 };
 
+const TRANSLATIONS_EN: Partial<StreamdownTranslations> = {
+  copied: 'Copied',
+  copyCode: 'Copy code',
+  copyTable: 'Copy table',
+};
+
 const SAFE_URL_PROTOCOLS = new Set(['http:', 'https:', 'mailto:']);
 
 function sanitizeSoulUrl(url: string): string {
@@ -436,7 +442,9 @@ export function SoulCard({
                   plugins={PLUGINS}
                   shikiTheme={SHIKI_THEMES}
                   controls={CONTROLS}
-                  translations={locale === 'en' ? undefined : TRANSLATIONS_ZH}
+                  translations={
+                    locale === 'en' ? TRANSLATIONS_EN : TRANSLATIONS_ZH
+                  }
                   urlTransform={sanitizeSoulUrl}
                 >
                   {renderedMarkdown}

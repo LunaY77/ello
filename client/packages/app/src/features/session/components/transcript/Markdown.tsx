@@ -44,6 +44,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { queryKeys, useBots } from '@/features/connection';
+import { useI18n } from '@/hooks/use-i18n';
 import type { Session } from '@/lib/api';
 import { openLink } from '@/lib/links';
 import { getWorkbenchActions, getWorkbenchState } from '@/store/workbench';
@@ -143,7 +144,7 @@ const CONTROLS = {
   table: { copy: true, download: false, fullscreen: false },
   mermaid: false,
 };
-const TRANSLATIONS: Partial<StreamdownTranslations> = {
+const TRANSLATIONS_ZH: Partial<StreamdownTranslations> = {
   close: '关闭',
   copied: '已复制',
   copyCode: '复制代码',
@@ -158,8 +159,24 @@ const TRANSLATIONS: Partial<StreamdownTranslations> = {
   openLink: '打开链接',
 };
 
+const TRANSLATIONS_EN: Partial<StreamdownTranslations> = {
+  close: 'Close',
+  copied: 'Copied',
+  copyCode: 'Copy code',
+  copyLink: 'Copy link',
+  copyTable: 'Copy table',
+  copyTableAsCsv: 'Copy as CSV',
+  copyTableAsMarkdown: 'Copy as Markdown',
+  copyTableAsTsv: 'Copy as TSV',
+  externalLinkWarning: 'You are about to leave Ello and open an external link:',
+  imageNotAvailable: 'Image unavailable',
+  openExternalLink: 'Open external link',
+  openLink: 'Open link',
+};
+
 /** 外链确认：显示完整 URL，确认后在系统浏览器（桌面版）或新标签页（Web 版）打开。 */
 function LinkConfirm({ isOpen, onClose, url }: LinkSafetyModalProps) {
+  const { pick } = useI18n();
   return (
     <Dialog
       open={isOpen}
@@ -169,14 +186,16 @@ function LinkConfirm({ isOpen, onClose, url }: LinkSafetyModalProps) {
     >
       <DialogContent className="max-w-md" showCloseButton={false}>
         <DialogHeader>
-          <DialogTitle>打开外部链接</DialogTitle>
+          <DialogTitle>
+            {pick({ zh: '打开外部链接', en: 'Open external link' })}
+          </DialogTitle>
           <DialogDescription className="font-mono text-xs break-all text-foreground">
             {url}
           </DialogDescription>
         </DialogHeader>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>
-            取消
+            {pick({ zh: '取消', en: 'Cancel' })}
           </Button>
           <Button
             onClick={() => {
@@ -184,7 +203,7 @@ function LinkConfirm({ isOpen, onClose, url }: LinkSafetyModalProps) {
               void openLink(url);
             }}
           >
-            打开
+            {pick({ zh: '打开', en: 'Open' })}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -214,6 +233,7 @@ export const Markdown = memo(function Markdown({
   draft = false,
   sessionId,
 }: Props) {
+  const { locale } = useI18n();
   const queryClient = useQueryClient();
   const displayText = useMemo(
     () =>
@@ -345,7 +365,7 @@ export const Markdown = memo(function Markdown({
         shikiTheme={SHIKI_THEMES}
         controls={streaming || draft ? NO_CONTROLS : CONTROLS}
         linkSafety={LINK_SAFETY}
-        translations={TRANSLATIONS}
+        translations={locale === 'en' ? TRANSLATIONS_EN : TRANSLATIONS_ZH}
         codeBlockMaxHeight={400}
         tableMaxHeight={300}
         urlTransform={sanitizeMarkdownUrl}

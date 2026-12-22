@@ -27,6 +27,7 @@ import {
 import { describeError } from '@/lib/errors';
 import type { Attachment } from '@/store/composer-drafts';
 import { getConnectionActions } from '@/store/connection';
+import { getPrefsState } from '@/store/prefs';
 
 export interface ConnectionSessionOptions {
   fetch?: Fetch;
@@ -61,7 +62,10 @@ export class ConnectionSession {
       this.#streams.stop();
       options.onUnauthorized?.();
       getConnectionActions().markUnauthorized(
-        describeError(error ?? new ApiError(401, 'UNAUTHORIZED', '未授权')),
+        describeError(
+          error ?? new ApiError(401, 'UNAUTHORIZED', 'Unauthorized'),
+          getPrefsState().locale,
+        ),
       );
     };
 
@@ -152,7 +156,7 @@ export class ConnectionSession {
     const seq = Number(seqText);
     const index = Number(indexText);
     if (!Number.isInteger(seq) || !Number.isInteger(index)) {
-      return Promise.reject(new Error(`无效的图片引用: ${ref}`));
+      return Promise.reject(new Error(`Invalid image reference: ${ref}`));
     }
     return this.#images.load(sessionId, seq, index);
   }

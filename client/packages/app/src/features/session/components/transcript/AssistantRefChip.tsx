@@ -188,6 +188,7 @@ export const AssistantItemRefChip = memo(function AssistantItemRefChip({
   status,
   onSelect,
 }: AssistantItemRefChipProps) {
+  const { pick } = useI18n();
   return (
     <button
       type="button"
@@ -195,7 +196,10 @@ export const AssistantItemRefChip = memo(function AssistantItemRefChip({
       data-item-id={itemId}
       data-item-status={status}
       title={`#${number} ${title}`}
-      aria-label={`打开工作项 #${number}：${title}`}
+      aria-label={pick({
+        zh: `打开工作项 #${number}：${title}`,
+        en: `Open work item #${number}: ${title}`,
+      })}
       onClick={() => {
         getPrefsActions().setRightPanelOpen(true);
         getWorkbenchActions().setActiveTab('items');

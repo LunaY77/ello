@@ -22,6 +22,7 @@ import {
   getConnectionState,
   type Outgoing,
 } from '@/store/connection';
+import { getPrefsState } from '@/store/prefs';
 
 export interface OutgoingDeliveryOptions {
   api: ApiClient;
@@ -370,7 +371,7 @@ export class OutgoingDeliveryService {
       error instanceof ApiError && REJECTED_STATUSES.has(error.status);
     getConnectionActions().outgoingFailed(
       clientId,
-      describeError(error),
+      describeError(error, getPrefsState().locale),
       rejected,
     );
   }

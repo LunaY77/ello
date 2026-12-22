@@ -36,7 +36,7 @@ import {
   sanitizeDesktopIpcErrorMessage,
 } from '@/lib/desktop';
 import { describeError, type ErrorView } from '@/lib/errors';
-import type { MessageKey } from '@/lib/i18n';
+import { pickText, type Locale, type MessageKey } from '@/lib/i18n';
 import {
   DEFAULT_BASE_URL,
   deriveDefaultHostName,
@@ -86,6 +86,7 @@ function formatHostPort(rawUrl: string): string {
 function formatConnectError(
   reason: unknown,
   t: (key: MessageKey) => string,
+  locale: Locale,
 ): ErrorView {
   if (reason instanceof PairingVerificationError) {
     return {
@@ -97,7 +98,10 @@ function formatConnectError(
   if (reason instanceof ApiError) {
     if (reason.status === 429) {
       return {
-        text: '请求过于频繁，请稍后重试',
+        text: pickText(locale, {
+          zh: '请求过于频繁，请稍后重试',
+          en: 'Too many requests, please try again later',
+        }),
         code: reason.code,
         detail: null,
       };
@@ -108,13 +112,16 @@ function formatConnectError(
       reason.code === 'PAIRING_CODE_INVALID'
     ) {
       return {
-        text: '配对码无效或已失效',
+        text: pickText(locale, {
+          zh: '配对码无效或已失效',
+          en: 'Pairing code is invalid or expired',
+        }),
         code: reason.code,
         detail: null,
       };
     }
   }
-  const view = describeError(reason);
+  const view = describeError(reason, locale);
   const cleaned = sanitizeDesktopIpcErrorMessage(view.text);
   if (KEYCHAIN_ERROR_PATTERN.test(cleaned)) {
     return {
@@ -184,7 +191,7 @@ export function ConnectScreen({
   defaultManualOpen = false,
   pairingFetch,
 }: ConnectScreenProps) {
-  const { t, pick } = useI18n();
+  const { locale, t, pick } = useI18n();
   const { credentials, connect, probe, cancelAddHost } = useConnection();
   const [discoveredLocalUrl, setDiscoveredLocalUrl] = useState<string | null>(
     null,
@@ -243,8 +250,8 @@ export function ConnectScreen({
 
   const parsedPair = useMemo(() => {
     if (!pairUri.trim()) return null;
-    return parsePairingUri(pairUri);
-  }, [pairUri]);
+    return parsePairingUri(pairUri, undefined, locale);
+  }, [locale, pairUri]);
 
   const pairPrecheckError =
     parsedPair && !parsedPair.ok ? parsedPair.message : null;
@@ -275,7 +282,7 @@ export function ConnectScreen({
       );
     } catch (reason) {
       if (!mountedRef.current) return;
-      setError(formatConnectError(reason, t));
+      setError(formatConnectError(reason, t, locale));
       setManualOpen(true);
     } finally {
       if (mountedRef.current) setBusy(null);
@@ -292,11 +299,12 @@ export function ConnectScreen({
     setError(null);
     try {
       const platform = detectClientDevicePlatform();
-      const deviceName = defaultClientDeviceName(platform);
+      const deviceName = defaultClientDeviceName(platform, locale);
       const exchanged = await exchangePairingLink({
         parsed: parsedPair.data,
         platform,
         deviceName,
+        locale,
         signal: controller.signal,
         fetchImpl: pairingFetch,
       });
@@ -306,7 +314,7 @@ export function ConnectScreen({
         id: replaceProfileId ?? generateHostProfileId(),
         name:
           exchanged.server_name.trim() ||
-          deriveDefaultHostName('paired', parsedPair.data.endpoint),
+          deriveDefaultHostName('paired', parsedPair.data.endpoint, locale),
         source: 'paired',
         baseUrl: parsedPair.data.endpoint,
         serverId: exchanged.server_id,
@@ -319,7 +327,7 @@ export function ConnectScreen({
       await connect(hostProfileToConnection(profile), exchanged.device_token);
     } catch (reason) {
       if (!mountedRef.current || isAbort(reason)) return;
-      setError(formatConnectError(reason, t));
+      setError(formatConnectError(reason, t, locale));
     } finally {
       if (mountedRef.current) setBusy(null);
     }
@@ -337,7 +345,7 @@ export function ConnectScreen({
       await probe(address, token.trim(), controller.signal);
     } catch (reason) {
       if (!mountedRef.current || isAbort(reason)) return;
-      setError(formatConnectError(reason, t));
+      setError(formatConnectError(reason, t, locale));
       setBusy(null);
       return;
     }
@@ -352,7 +360,7 @@ export function ConnectScreen({
       );
     } catch (reason) {
       if (!mountedRef.current) return;
-      setError(formatConnectError(reason, t));
+      setError(formatConnectError(reason, t, locale));
     } finally {
       if (mountedRef.current) setBusy(null);
     }

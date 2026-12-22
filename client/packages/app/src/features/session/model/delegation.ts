@@ -1,4 +1,6 @@
 import {
+  DELEGATION_FAILED_FALLBACK,
+  EXECUTION_FAILED_FALLBACK,
   executionFailure,
   parseCancelWas,
   parseObject,
@@ -11,6 +13,7 @@ import {
 
 import type { InboxItem, Session } from '@/lib/api';
 import { childStatus, doneStatus, type ChildStatus } from '@/lib/delegation';
+import { pickText, type Locale } from '@/lib/i18n';
 
 /** 回执的状态 -> 卡片上的状态。 */
 export const fromDone = doneStatus;
@@ -65,15 +68,40 @@ export function roundStatus(round: DelegationRound): ChildStatus | null {
   return round.done ? fromDone(round.done.status) : null;
 }
 
+/** 你拒绝了被拦下的分派。不是失败（双语）。 */
+export function deniedText(locale: Locale = 'zh-CN'): string {
+  return pickText(locale, {
+    zh: '你没有批准，未分派',
+    en: 'Not approved; not delegated',
+  });
+}
+
+/** 兜底分派/执行错误文案按当前语言输出，避免 buildSteps 缓存的默认中文在英文模式渗漏。 */
+export function localizeDelegationError(
+  error: string,
+  locale: Locale = 'zh-CN',
+): string {
+  if (error === DELEGATION_FAILED_FALLBACK.zh) {
+    return pickText(locale, DELEGATION_FAILED_FALLBACK);
+  }
+  if (error === EXECUTION_FAILED_FALLBACK.zh) {
+    return pickText(locale, EXECUTION_FAILED_FALLBACK);
+  }
+  return error;
+}
+
 /** 被拦下、还没分派出去的一轮在卡片上的说法；不是这种情况时为 null。 */
-export function heldText(round: DelegationRound): string | null {
+export function heldText(
+  round: DelegationRound,
+  locale: Locale = 'zh-CN',
+): string | null {
   switch (round.approval?.state) {
     case 'waiting':
-      return '等你批准';
+      return pickText(locale, { zh: '等你批准', en: 'Awaiting approval' });
     case 'denied':
-      return DENIED_TEXT;
+      return deniedText(locale);
     case 'uncertain':
-      return '结果不确定';
+      return pickText(locale, { zh: '结果不确定', en: 'Result uncertain' });
     default:
       return null;
   }
@@ -116,8 +144,14 @@ function resolutionResultString(item: InboxItem): string {
 export function cancelOutcome(
   step: CancelStep,
   find: (id: string) => InboxItem | undefined,
+  locale: Locale = 'zh-CN',
 ): CancelOutcome {
-  if (step.error) return { kind: 'failed', reason: step.error };
+  if (step.error) {
+    return {
+      kind: 'failed',
+      reason: localizeDelegationError(step.error, locale),
+    };
+  }
   let was = step.was;
   let cancelled = step.cancelled;
   let withdrawn = step.withdrawn;
@@ -129,6 +163,7 @@ export function cancelOutcome(
         kind: 'failed',
         reason: executionFailure(
           approval ? resolutionResultString(approval) : '',
+          locale,
         ),
       };
     }
@@ -137,7 +172,7 @@ export function cancelOutcome(
     if (!result) {
       return {
         kind: 'failed',
-        reason: executionFailure(resolutionResultString(approval)),
+        reason: executionFailure(resolutionResultString(approval), locale),
       };
     }
     was = parseCancelWas(result.was);
@@ -150,9 +185,6 @@ export function cancelOutcome(
   if (withdrawn) return { kind: 'withdrawn' };
   return cancelled ? { kind: 'cancelled' } : { kind: 'ended' };
 }
-
-/** 你拒绝了被拦下的分派。不是失败。 */
-export const DENIED_TEXT = '你没有批准，未分派';
 
 /** 被拦下的一次分派按审批请求补上的结果。 */
 export interface HeldOutcome {
@@ -168,6 +200,7 @@ export interface HeldOutcome {
 export function heldOutcome(
   held: HeldApproval | null,
   find: (id: string) => InboxItem | undefined,
+  locale: Locale = 'zh-CN',
 ): HeldOutcome | null {
   if (held?.state !== 'waiting') return null;
   const approval = find(held.id);
@@ -180,13 +213,13 @@ export function heldOutcome(
     error: null,
   };
   if (state === 'failed') {
-    outcome.error = executionFailure(resolutionResultString(approval));
+    outcome.error = executionFailure(resolutionResultString(approval), locale);
     return outcome;
   }
   if (state !== 'executed') return outcome;
   const result = parseObject(resolutionResultString(approval));
   if (!result)
-    outcome.error = executionFailure(resolutionResultString(approval));
+    outcome.error = executionFailure(resolutionResultString(approval), locale);
   if (typeof result?.child_session_id === 'string')
     outcome.childSessionId = result.child_session_id;
   if (typeof result?.queued_behind === 'number')
@@ -198,10 +231,11 @@ export function heldOutcome(
 export function withApprovals(
   step: DelegationStep,
   find: (id: string) => InboxItem | undefined,
+  locale: Locale = 'zh-CN',
 ): DelegationStep {
   let { childSessionId, error } = step;
   const rounds = step.rounds.map((round, index) => {
-    const outcome = heldOutcome(round.approval, find);
+    const outcome = heldOutcome(round.approval, find, locale);
     if (!outcome) return round;
     const next: DelegationRound = {
       ...round,

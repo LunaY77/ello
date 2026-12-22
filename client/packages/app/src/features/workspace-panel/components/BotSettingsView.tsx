@@ -184,7 +184,7 @@ export function BotSettingsView({
   onDeleteMemoryTopic,
   onRequestDelete,
 }: BotSettingsViewProps) {
-  const { t, pick } = useI18n();
+  const { locale, t, pick } = useI18n();
   const rootRef = useRef<HTMLDivElement>(null);
   const displayName = pureBotName(bot.name);
   const isPaused = bot.paused || !bot.enabled;
@@ -493,7 +493,7 @@ export function BotSettingsView({
               size="icon-xs"
               aria-label={pick({ zh: '分享 Bot 配置', en: 'Share bot config' })}
               onClick={() => {
-                void copyText(`${displayName} (${harnessLabel})`);
+                void copyText(`${displayName} (${harnessLabel})`, locale);
                 toast.success(
                   pick({ zh: '已复制 Bot 配置摘要', en: 'Bot summary copied' }),
                 );
