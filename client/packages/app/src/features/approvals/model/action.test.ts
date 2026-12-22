@@ -344,6 +344,49 @@ describe('arguments the renderers do not show are listed, never dropped', () => 
       text: '{invalid',
     });
   });
+
+  it('localizes actionView, headline, and toolLabel in English with zero Chinese characters', () => {
+    const cjk = /[\u4e00-\u9fff]/;
+    const cases: [string, string][] = [
+      ['bash', '{"command":"ls","run_in_background":true}'],
+      ['bash', '{"command":"ls"}'],
+      ['edit', '{"file_path":"/a/b.ts","old_string":"x","new_string":"y"}'],
+      ['edit', '{}'],
+      ['write', '{"file_path":"/a/c.ts","content":"hi"}'],
+      ['write', '{}'],
+      ['send_message', '{"text":"hello"}'],
+      ['delegate', '{"action":"start","agent":"coder","task":"fix"}'],
+      ['delegate', '{"action":"start","task":"fix"}'],
+      ['delegate', '{"action":"cancel","session_id":"s1"}'],
+      ['timer', '{"action":"once","at":"2026-12-01T09:00:00Z"}'],
+      ['timer', '{"action":"recurring","name":"Daily"}'],
+      ['timer', '{"action":"recurring"}'],
+      ['timer', '{"action":"list"}'],
+      ['timer', '{"action":"cancel","timer_id":5}'],
+      ['timer', '{"action":"cancel","timer_id":9007199254740993}'],
+      ['schedule', '{"action":"followup"}'],
+      ['schedule', '{}'],
+      ['custom_tool', '{"n":9007199254740993}'],
+      ['bash', '{bad'],
+    ];
+
+    for (const [tool, raw] of cases) {
+      const view = actionView(tool, raw, 'en');
+      const title = headline(view, 'en');
+      const label = toolLabel(tool, 'en');
+      expect(title).not.toBe('');
+      expect(title).not.toMatch(cjk);
+      expect(label).not.toMatch(cjk);
+      if ('extra' in view) {
+        for (const extra of view.extra) {
+          expect(extra.value).not.toMatch(cjk);
+        }
+      }
+      if (view.kind === 'generic') {
+        expect(view.pretty).not.toMatch(cjk);
+      }
+    }
+  });
 });
 
 describe('exhaustive standard vs non-standard parameter matrix (all tools × variants)', () => {

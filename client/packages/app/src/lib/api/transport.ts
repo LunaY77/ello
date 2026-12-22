@@ -290,7 +290,7 @@ export class ApiTransport {
       });
     } catch (error) {
       if (timeoutState.timedOut) {
-        throw new RequestTimeoutError('请求超时', { cause: error });
+        throw new RequestTimeoutError(undefined, { cause: error });
       }
       if (isCallerAborted() || isAbort(error)) {
         throw abortError(error);

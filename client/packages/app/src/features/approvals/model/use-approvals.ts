@@ -1,4 +1,5 @@
 import { useInbox } from '@/features/connection';
+import { useI18n } from '@/hooks/use-i18n';
 import type { InboxItem } from '@/lib/api';
 import { describeError } from '@/lib/errors';
 import type { PagedList } from '@/lib/query-list';
@@ -22,6 +23,7 @@ export function findApproval(
 
 /** 读取统一收件箱中的审批与决策项（待处理与已处理历史，含 cmd / browser_write / computer_foreground / choice）。 */
 export function useWatchApprovals(): ApprovalLists {
+  const { locale } = useI18n();
   const pendingQuery = useInbox({ state: 'pending', limit: 100 });
   const historyQuery = useInbox({ limit: 100 });
 
@@ -32,7 +34,9 @@ export function useWatchApprovals(): ApprovalLists {
       : pendingQuery.data
         ? 'ready'
         : 'loading',
-    error: pendingQuery.error ? describeError(pendingQuery.error) : null,
+    error: pendingQuery.error
+      ? describeError(pendingQuery.error, locale)
+      : null,
     nextCursor: pendingQuery.data?.pages.at(-1)?.next_cursor ?? null,
     loadingMore: pendingQuery.isFetchingNextPage,
   };
@@ -51,7 +55,9 @@ export function useWatchApprovals(): ApprovalLists {
       : historyQuery.data
         ? 'ready'
         : 'loading',
-    error: historyQuery.error ? describeError(historyQuery.error) : null,
+    error: historyQuery.error
+      ? describeError(historyQuery.error, locale)
+      : null,
     nextCursor: historyQuery.data?.pages.at(-1)?.next_cursor ?? null,
     loadingMore: historyQuery.isFetchingNextPage,
   };

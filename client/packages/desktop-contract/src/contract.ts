@@ -12,6 +12,7 @@ import type {
   BrowserTabBounds,
   BrowserTabSnapshot,
   DesktopBrowserDownloadDecision,
+  DesktopLocale,
   DesktopLogLevel,
   DesktopNotificationClickEvent,
   DesktopQuitHoldPromptEvent,
@@ -230,6 +231,11 @@ export interface DesktopInvokeMap {
     [theme: DesktopThemeSource],
     DesktopThemeState
   >;
+  setLocale: DesktopInvokeRoute<
+    'ello:desktop:set-locale',
+    [locale: DesktopLocale],
+    { locale: DesktopLocale }
+  >;
   setUnreadBadge: DesktopInvokeRoute<
     'ello:desktop:set-unread-badge',
     [request: DesktopUnreadBadgeRequest],
@@ -410,6 +416,7 @@ export interface ElloDesktopBridge {
   windowTitlebarDoubleClick(): Promise<DesktopTitlebarDoubleClickResult>;
   focusWindow?(): Promise<DesktopWindowFocusResult>;
   setThemeSource?(theme: DesktopThemeSource): Promise<DesktopThemeState>;
+  setLocale?(locale: DesktopLocale): Promise<{ locale: DesktopLocale }>;
   setUnreadBadge?(
     request: DesktopUnreadBadgeRequest,
   ): Promise<DesktopUnreadBadgeResult>;

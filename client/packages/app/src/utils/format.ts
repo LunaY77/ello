@@ -67,23 +67,33 @@ export function clock(ms: number): string {
     : `${minutes}:${seconds}`;
 }
 
-/** 一天里的时刻 `HH:MM`，按本机时区。 */
-export function timeOfDay(iso: string): string {
-  const time = Date.parse(iso);
+/** 一天里的时刻：中文 `HH:MM`（24 小时），英文 `h:MM AM/PM`，按本机时区。 */
+export function timeOfDay(
+  iso: string | Date,
+  locale: Locale = 'zh-CN',
+): string {
+  const time = iso instanceof Date ? iso.getTime() : Date.parse(iso);
   if (!Number.isFinite(time)) return '';
-  return new Date(time).toLocaleTimeString('zh-CN', {
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  });
+  const date = new Date(time);
+  const hours = date.getHours();
+  const mm = String(date.getMinutes()).padStart(2, '0');
+  if (locale === 'en') {
+    const suffix = hours >= 12 ? 'PM' : 'AM';
+    const h12 = hours % 12 || 12;
+    return `${h12}:${mm} ${suffix}`;
+  }
+  return `${String(hours).padStart(2, '0')}:${mm}`;
 }
 
-/** 事件行时间标签：合法 ISO 转为 `HH:MM`，非 ISO 字符串原样回退，空值返回 `null`。 */
-export function formatRowTime(at?: string | null): string | null {
+/** 事件行时间标签：合法 ISO 转为当前语言时刻，非 ISO 字符串原样回退，空值返回 `null`。 */
+export function formatRowTime(
+  at?: string | null,
+  locale: Locale = 'zh-CN',
+): string | null {
   if (!at) return null;
   const parsed = Date.parse(at);
   if (Number.isFinite(parsed)) {
-    return timeOfDay(at);
+    return timeOfDay(at, locale);
   }
   return at;
 }
@@ -194,14 +204,16 @@ export function formatResetRelative(
   return remHours > 0 ? `${days}d ${remHours}h` : `${days}d`;
 }
 
-const CHANNELS: Record<string, string> = {
-  app: 'App',
-  feishu: '飞书',
+const CHANNELS: Record<string, { zh: string; en: string }> = {
+  app: { zh: 'App', en: 'App' },
+  feishu: { zh: '飞书', en: 'Feishu' },
 };
 
-/** 渠道名翻成中文；未知的原样返回。 */
-export function channelName(channel: string): string {
-  return CHANNELS[channel] ?? channel;
+/** 渠道名按语言本地化；未知的原样返回。 */
+export function channelName(channel: string, locale: Locale = 'zh-CN'): string {
+  const entry = CHANNELS[channel];
+  if (!entry) return channel;
+  return locale === 'en' ? entry.en : entry.zh;
 }
 
 function clampNonNegInt(value: number | undefined | null): number {

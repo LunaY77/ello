@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import { useAnswer } from '../model/use-answer';
 
 import { Button } from '@/components/ui/button';
+import { useI18n } from '@/hooks/use-i18n';
 import type { InboxKind } from '@/lib/api';
 
 export function AnswerButtons({
@@ -20,6 +21,7 @@ export function AnswerButtons({
   hint?: ReactNode;
   onAlreadyResolved?: () => void;
 }) {
+  const { t, pick } = useI18n();
   const { busy, error, answer } = useAnswer(id, {
     kind,
     expectedRevision,
@@ -41,27 +43,30 @@ export function AnswerButtons({
             variant="outline"
             loading={busy === 'deny'}
             disabled={working}
-            aria-label={`拒绝 #${id}`}
+            aria-label={t('approval.rejectAria', { id })}
             onClick={() => void answer('deny')}
-            className="h-[30px] rounded-[7px] border-[var(--sec-border,var(--border))] bg-transparent px-3 text-[12px] font-medium text-[var(--sec-muted,var(--muted-foreground))] transition-[background-color,color,transform] duration-[120ms] hover:bg-[var(--sec-hover,var(--secondary))] hover:text-[var(--sec-fg,var(--foreground))] active:scale-[0.97]"
+            className="h-[30px] rounded-[7px] border-[var(--sec-border,var(--border))] bg-transparent px-3 text-[12px] font-medium whitespace-nowrap text-[var(--sec-muted,var(--muted-foreground))] transition-[background-color,color,transform] duration-[120ms] hover:bg-[var(--sec-hover,var(--secondary))] hover:text-[var(--sec-fg,var(--foreground))] active:scale-[0.97]"
           >
-            拒绝
+            {t('approval.reject')}
           </Button>
           <Button
             size="sm"
             loading={busy === 'allow'}
             disabled={working}
-            aria-label={`允许 #${id}`}
+            aria-label={t('approval.allowAria', { id })}
             onClick={() => void answer('allow')}
-            className="h-[30px] rounded-[7px] bg-[var(--sec-primary-bg,var(--primary))] px-3 text-[12px] font-medium text-[var(--sec-primary-fg,var(--primary-foreground))] transition-[opacity,transform] duration-[120ms] hover:opacity-90 active:scale-[0.97]"
+            className="h-[30px] rounded-[7px] bg-[var(--sec-primary-bg,var(--primary))] px-3 text-[12px] font-medium whitespace-nowrap text-[var(--sec-primary-fg,var(--primary-foreground))] transition-[opacity,transform] duration-[120ms] hover:opacity-90 active:scale-[0.97]"
           >
-            允许
+            {t('approval.allow')}
           </Button>
         </div>
       </div>
       {error && (
         <p role="alert" className="text-xs text-[var(--sec-danger)]">
-          没有提交成功：{error}。可以再试一次。
+          {pick({
+            zh: `没有提交成功：${error}。可以再试一次。`,
+            en: `Submission failed: ${error}. Please try again.`,
+          })}
         </p>
       )}
     </div>

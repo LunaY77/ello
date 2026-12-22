@@ -12,7 +12,13 @@ export {
   type GlobalStreamHandlers,
   type SessionStreamHandlers,
 } from './client';
-export { ApiError, isAbort, NetworkError, RequestTimeoutError } from './errors';
+export {
+  ApiError,
+  isAbort,
+  NetworkError,
+  RequestTimeoutError,
+  requestTimeoutMessage,
+} from './errors';
 export {
   decodeGlobalEvent,
   decodeSessionStreamEvent,

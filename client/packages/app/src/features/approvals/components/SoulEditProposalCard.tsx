@@ -219,7 +219,7 @@ export function SoulEditProposalCard({
   defaultResolvedExpanded = false,
   initialConflictMessage = null,
 }: SoulEditProposalCardProps) {
-  const { pick } = useI18n();
+  const { locale, pick } = useI18n();
   const shell = useShell();
   const queryClient = useQueryClient();
   const resolvedPanelId = useId();
@@ -362,7 +362,7 @@ export function SoulEditProposalCard({
           }),
         );
       } else {
-        toast.error(describeError(error).text);
+        toast.error(describeError(error, locale).text);
       }
     } finally {
       setSubmitting(null);

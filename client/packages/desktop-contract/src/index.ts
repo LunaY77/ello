@@ -43,6 +43,7 @@ export type {
   BrowserTabSnapshot,
   DesktopBrowserDownloadDecision,
   DesktopIpcRendererLike,
+  DesktopLocale,
   DesktopLogLevel,
   DesktopNotificationClickEvent,
   DesktopQuitHoldPromptEvent,

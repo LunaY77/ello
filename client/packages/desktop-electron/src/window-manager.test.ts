@@ -1254,6 +1254,7 @@ describe('WindowManager', () => {
     expect(payload).toMatchObject({
       browser_tab_id: 'btab_dl_guard',
       category: 'download',
+      reason_label: '触发文件下载',
       trigger_action: 'download',
       initiated_by_bot_id: 'bot_coder',
       initiated_by_bot_name: 'coder',
@@ -1286,7 +1287,8 @@ describe('WindowManager', () => {
       manager.resolveBrowserDownload('btab_dl_guard', firstDownloadId, 'allow'),
     ).toMatchObject({ ok: false, reason: 'not_found' });
 
-    // 2. Second download cancelled explicitly via resolveBrowserDownload('cancel')
+    // 2. Second download in English locale emits localized English reason_label and cancels via resolveBrowserDownload('cancel')
+    manager.setLocale('en');
     let secondCancelled = false;
     mock.triggerWillDownload(
       'persist:ello-profile-default',
@@ -1304,7 +1306,9 @@ describe('WindowManager', () => {
     );
     const secondPayload = mainWc?.sentMessages
       .filter((m) => m.channel === DESKTOP_IPC_CHANNELS.eventHandoffRequired)
-      .at(-1)?.args[0] as { download_id?: string } | undefined;
+      .at(-1)?.args[0] as
+      { download_id?: string; reason_label?: string } | undefined;
+    expect(secondPayload?.reason_label).toBe('File download triggered');
     expect(
       manager.resolveBrowserDownload(
         'btab_dl_guard',

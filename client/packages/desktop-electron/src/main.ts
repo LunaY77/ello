@@ -9,7 +9,7 @@ import {
 import { homedir } from 'node:os';
 import path from 'node:path';
 
-import type { DesktopThemeSource } from '@ello/desktop-contract';
+import type { DesktopLocale, DesktopThemeSource } from '@ello/desktop-contract';
 
 import { DesktopApiProxy } from './api-proxy.js';
 import { CdpWsProxy } from './cdp-proxy.js';
@@ -23,6 +23,7 @@ import {
 } from './desktop-ipc.js';
 import {
   loadElectronRuntime,
+  resolveDesktopLocale,
   resolveStartupBackgroundColor,
   type ElectronBeforeQuitEvent,
   type ElectronRuntime,
@@ -93,6 +94,7 @@ export interface ElloDesktopAppHandle {
 }
 
 const WINDOW_THEME_CACHE_FILENAME = 'window-theme.json';
+const WINDOW_LOCALE_CACHE_FILENAME = 'window-locale.json';
 
 function isLoopbackBridgeHost(hostname: string): boolean {
   const lower = hostname.trim().toLowerCase();
@@ -239,6 +241,52 @@ function persistThemeSource(
   }
 }
 
+function readPersistedLocale(userDataDir: string): DesktopLocale | undefined {
+  const envLocale = process.env.ELLO_DESKTOP_LOCALE?.trim();
+  if (envLocale === 'zh-CN' || envLocale === 'en') {
+    return envLocale;
+  }
+  const filePath = path.join(userDataDir, WINDOW_LOCALE_CACHE_FILENAME);
+  if (!existsSync(filePath)) return undefined;
+  try {
+    const stat = lstatSync(filePath);
+    if (stat.isSymbolicLink() || !stat.isFile() || stat.size > 4096) {
+      return undefined;
+    }
+    const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as {
+      locale?: unknown;
+    };
+    if (parsed.locale === 'zh-CN' || parsed.locale === 'en') {
+      return parsed.locale;
+    }
+  } catch {
+    // ignore corrupted or missing cache
+  }
+  return undefined;
+}
+
+function persistLocale(userDataDir: string, locale: DesktopLocale): void {
+  try {
+    if (existsSync(userDataDir)) {
+      const dirStat = lstatSync(userDataDir);
+      if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return;
+    } else {
+      mkdirSync(userDataDir, { recursive: true, mode: 0o700 });
+    }
+    const targetPath = path.join(userDataDir, WINDOW_LOCALE_CACHE_FILENAME);
+    if (existsSync(targetPath) && lstatSync(targetPath).isSymbolicLink()) {
+      return;
+    }
+    const tmpPath = `${targetPath}.tmp-${String(process.pid)}-${String(Date.now())}`;
+    writeFileSync(tmpPath, `${JSON.stringify({ locale })}\n`, {
+      mode: 0o600,
+    });
+    renameSync(tmpPath, targetPath);
+  } catch {
+    // 语言缓存落盘失败不影响主流程。
+  }
+}
+
 /**
  * 组装并启动 Ello Electron 桌面壳层：托管/发现本机 `ello-server`、主窗口（首帧防白屏）、
  * `WebContentsView` 标签池、256-bit 令牌认证 `CdpWsProxy`、受控 Token/HTTP/SSE 代理、桌面 IPC 与宿主桥接。
@@ -282,6 +330,9 @@ export function createElloDesktopApp(
   });
 
   let startupThemeSource: DesktopThemeSource | undefined;
+  let currentLocale: DesktopLocale = resolveDesktopLocale(
+    runtime.app.getLocale?.(),
+  );
   let hostBridge: HostBridgeClient | null = null;
   let hostBridgeConnectPromise: Promise<void> | null = null;
   const autoConnectLocalBridge =
@@ -425,6 +476,10 @@ export function createElloDesktopApp(
     if (startupThemeSource && runtime.nativeTheme) {
       runtime.nativeTheme.themeSource = startupThemeSource;
     }
+    currentLocale =
+      readPersistedLocale(userDataDir) ??
+      resolveDesktopLocale(runtime.app.getLocale?.());
+    windowManager.setLocale(currentLocale);
 
     if (options.manageLocalServer && !isDisposed()) {
       await managedServer.ensureStarted();
@@ -458,6 +513,11 @@ export function createElloDesktopApp(
         startupThemeSource = nextTheme;
         persistThemeSource(userDataDir, nextTheme);
       },
+      onLocaleChanged: (nextLocale) => {
+        currentLocale = nextLocale;
+        persistLocale(userDataDir, nextLocale);
+        trayHandle?.setLocale?.(nextLocale);
+      },
       onUnreadBadgeChanged: (badge) => {
         trayHandle?.setToolTip?.(badge.windowTitle);
       },
@@ -490,6 +550,7 @@ export function createElloDesktopApp(
 
     if (options.enableTray !== false && runtime.createTray) {
       trayHandle = runtime.createTray({
+        locale: currentLocale,
         onShow: () => {
           if (windowManager.getMainWindow()) {
             windowManager.showAndFocusMainWindow();

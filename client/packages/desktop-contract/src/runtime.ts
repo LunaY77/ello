@@ -90,6 +90,7 @@ export const DESKTOP_INVOKE_ROUTES: Readonly<DesktopInvokeMap> =
     ),
     windowFocus: defineInvokeRoute('ello:desktop:window:focus'),
     setThemeSource: defineInvokeRoute('ello:desktop:set-theme-source'),
+    setLocale: defineInvokeRoute('ello:desktop:set-locale'),
     setUnreadBadge: defineInvokeRoute('ello:desktop:set-unread-badge'),
     setZoomFactor: defineInvokeRoute('ello:desktop:set-zoom-factor'),
   });
@@ -158,6 +159,7 @@ export const DESKTOP_IPC_CHANNELS: DesktopIpcChannels = Object.freeze({
     DESKTOP_INVOKE_ROUTES.windowTitlebarDoubleClick.channel,
   windowFocus: DESKTOP_INVOKE_ROUTES.windowFocus.channel,
   setThemeSource: DESKTOP_INVOKE_ROUTES.setThemeSource.channel,
+  setLocale: DESKTOP_INVOKE_ROUTES.setLocale.channel,
   setUnreadBadge: DESKTOP_INVOKE_ROUTES.setUnreadBadge.channel,
   setZoomFactor: DESKTOP_INVOKE_ROUTES.setZoomFactor.channel,
   eventAgentCursor: DESKTOP_EVENT_ROUTES.eventAgentCursor.channel,
@@ -296,6 +298,7 @@ export function createElloDesktopBridge(
     windowTitlebarDoubleClick: () => invoke('windowTitlebarDoubleClick'),
     focusWindow: () => invoke('windowFocus'),
     setThemeSource: (theme) => invoke('setThemeSource', theme),
+    setLocale: (locale) => invoke('setLocale', locale),
     setUnreadBadge: (request) => invoke('setUnreadBadge', request),
     onAgentCursor: (listener) => subscribe('eventAgentCursor', listener),
     onHandoffRequired: (listener) =>

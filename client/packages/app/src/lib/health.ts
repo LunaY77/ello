@@ -1,3 +1,4 @@
+import type { Locale } from './i18n';
 import { navigate } from './navigation';
 
 import type { Health } from '@/lib/api';
@@ -21,25 +22,37 @@ export interface HealthReason {
 }
 
 /**
- * 服务健康异常原因（基于 `GET /v1/health` 响应）。
+ * 服务健康异常原因（基于 `GET /v1/health` 响应，支持中英双语）。
  */
-export function healthReasons(health: Health): HealthReason[] {
+export function healthReasons(
+  health: Health,
+  locale: Locale = 'zh-CN',
+): HealthReason[] {
+  const isEn = locale === 'en';
   const reasons: HealthReason[] = [];
   if (health.draining || health.status === 'draining') {
     reasons.push({
       id: 'draining',
-      short: '服务正在停止',
-      detail: '控制面正在排水停机，写操作暂时受限。',
-      todo: '等待服务重启完成，或查看「状态」页确认运行情况。',
+      short: isEn ? 'Service is shutting down' : '服务正在停止',
+      detail: isEn
+        ? 'The control plane is draining; write operations are temporarily restricted.'
+        : '控制面正在排水停机，写操作暂时受限。',
+      todo: isEn
+        ? 'Wait for the service restart to finish, or open Status to check its state.'
+        : '等待服务重启完成，或查看「状态」页确认运行情况。',
       target: { kind: 'settings', tab: 'status' },
     });
   }
   if (!health.db_ok) {
     reasons.push({
       id: 'db_error',
-      short: '控制面数据库异常',
-      detail: '控制面 SQLite 数据库健康检查未通过，读写可能失败。',
-      todo: '打开「状态」页检查服务状态，或重启本地 Ello 控制面。',
+      short: isEn ? 'Control-plane database error' : '控制面数据库异常',
+      detail: isEn
+        ? 'The control-plane SQLite database health check failed; reads or writes may fail.'
+        : '控制面 SQLite 数据库健康检查未通过，读写可能失败。',
+      todo: isEn
+        ? 'Open Status to inspect service health, or restart the local Ello control plane.'
+        : '打开「状态」页检查服务状态，或重启本地 Ello 控制面。',
       target: { kind: 'settings', tab: 'status' },
     });
   }
@@ -47,9 +60,15 @@ export function healthReasons(health: Health): HealthReason[] {
   if (health.observability.enabled && failedExports > 0) {
     reasons.push({
       id: 'tracing_failed',
-      short: `${failedExports} 条追踪导出失败`,
-      detail: `可观测性导出器（${health.observability.exporter}）累计有 ${failedExports} 次导出失败。`,
-      todo: '打开「状态」页检查 Langfuse / 追踪配置。',
+      short: isEn
+        ? `${failedExports} trace export ${failedExports === 1 ? 'failure' : 'failures'}`
+        : `${failedExports} 条追踪导出失败`,
+      detail: isEn
+        ? `Observability exporter (${health.observability.exporter}) has accumulated ${failedExports} failed ${failedExports === 1 ? 'export' : 'exports'}.`
+        : `可观测性导出器（${health.observability.exporter}）累计有 ${failedExports} 次导出失败。`,
+      todo: isEn
+        ? 'Open Status to check Langfuse / tracing configuration.'
+        : '打开「状态」页检查 Langfuse / 追踪配置。',
       target: { kind: 'settings', tab: 'status' },
     });
   }

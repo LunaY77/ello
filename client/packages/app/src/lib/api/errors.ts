@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+import type { Locale } from '../i18n';
+
 const ApiErrorBodySchema = z.object({
   error: z.object({
     code: z.string(),
@@ -60,10 +62,20 @@ export class NetworkError extends Error {
   }
 }
 
+/** 默认请求超时文案（支持中英双语）。 */
+export function requestTimeoutMessage(locale: Locale = 'zh-CN'): string {
+  return locale === 'en' ? 'Request timed out' : '请求超时';
+}
+
 /** 请求超过默认超时时间。 */
 export class RequestTimeoutError extends Error {
-  constructor(message = '请求超时', options?: { cause?: unknown }) {
-    super(message, options);
+  readonly code = 'REQUEST_TIMEOUT' as const;
+
+  constructor(
+    message?: string,
+    options?: { cause?: unknown; locale?: Locale },
+  ) {
+    super(message ?? requestTimeoutMessage(options?.locale), options);
     this.name = 'RequestTimeoutError';
   }
 }

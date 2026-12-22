@@ -7,6 +7,7 @@ import { promisify } from 'node:util';
 import {
   DESKTOP_IPC_CHANNELS,
   type DesktopBrowserDownloadDecision,
+  type DesktopLocale,
   type DesktopLogLevel,
   type DesktopReadLocalTextFileRequest,
   type DesktopReadLocalTextFileResult,
@@ -404,6 +405,7 @@ export interface DesktopIpcDependencies {
   systemPreferences?: ElectronSystemPreferences;
   nativeTheme?: ElectronNativeTheme;
   onThemeSourceChanged?: (themeSource: DesktopThemeSource) => void;
+  onLocaleChanged?: (locale: DesktopLocale) => void;
   onUnreadBadgeChanged?: (badge: DesktopUnreadBadgeResult) => void;
   getLocalServerStatus?: () => {
     url: string | null;
@@ -450,6 +452,14 @@ export function validateThemeSource(raw: unknown): DesktopThemeSource {
   throw new Error(`Unsupported desktop themeSource: "${String(raw)}"`);
 }
 
+/** 校验桌面界面语言枚举（`'zh-CN' | 'en'`）。 */
+export function validateDesktopLocale(raw: unknown): DesktopLocale {
+  if (raw === 'zh-CN' || raw === 'en') {
+    return raw;
+  }
+  throw new Error(`Unsupported desktop locale: "${String(raw)}"`);
+}
+
 /** 计算 macOS Dock 角标文本：`>99` 显示 `'99+'`，`count > 0` 显示数字，无未读但有 `Needs you` 显示 `'•'`，否则清空。 */
 export function formatUnreadBadgeText(
   count: number,
@@ -490,6 +500,7 @@ export function registerDesktopIpcHandlers(
     systemPreferences,
     nativeTheme,
     onThemeSourceChanged,
+    onLocaleChanged,
     onUnreadBadgeChanged,
     getLocalServerStatus,
     onLocalServerConnected,
@@ -574,6 +585,7 @@ export function registerDesktopIpcHandlers(
       quitHold: quitHold.isEnabled,
       tabs: windowManager.listTabs(),
       themeSource: nativeTheme?.themeSource ?? currentThemeSource,
+      locale: windowManager.getLocale(),
       unreadCount: currentUnreadCount,
       hasNeedsYou: currentHasNeedsYou,
       zoomFactor: windowManager.resolveRendererZoomFactor(),
@@ -1111,6 +1123,17 @@ export function registerDesktopIpcHandlers(
         shouldUseDarkColors,
         backgroundColor,
       };
+    },
+  );
+
+  // 界面语言同步通道（同步更新主进程下载拦截文案与系统托盘菜单语言）
+  register(
+    DESKTOP_IPC_CHANNELS.setLocale,
+    (_event, rawLocale: unknown): { locale: DesktopLocale } => {
+      const locale = validateDesktopLocale(rawLocale);
+      windowManager.setLocale(locale);
+      onLocaleChanged?.(locale);
+      return { locale };
     },
   );
 

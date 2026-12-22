@@ -12,11 +12,13 @@ import {
   type BrowserTabLoadError,
   type BrowserTabSnapshot,
   type DesktopBrowserDownloadDecision,
+  type DesktopLocale,
   type DesktopResolveBrowserDownloadResult,
 } from '@ello/desktop-contract';
 
 import { ElectronDebuggerLease, type CdpTargetResolver } from './cdp-proxy.js';
 import {
+  resolveDesktopLocale,
   resolveStartupBackgroundColor,
   type ElectronBrowserWindow,
   type ElectronDownloadItem,
@@ -782,6 +784,11 @@ export function generateBrowserTabId(): string {
   return `btab_${randomBytes(8).toString('hex')}`;
 }
 
+/** Agent 触发 `will-download` 拦截确认事件的双语原因标签。 */
+export function downloadHandoffReasonLabel(locale: DesktopLocale): string {
+  return locale === 'en' ? 'File download triggered' : '触发文件下载';
+}
+
 /**
  * 管理 Ello 主 `BrowserWindow` 与基于 Electron 30+ `WebContentsView` 的隔离内嵌浏览器池。
  */
@@ -796,6 +803,7 @@ export class WindowManager implements CdpTargetResolver {
   private inspectScriptModulePromise: Promise<InspectScriptModule> | null =
     null;
   private mainWindow: ElectronBrowserWindow | null = null;
+  private locale: DesktopLocale;
   private rendererZoomFactor = 1;
   private hasExplicitRendererZoom = false;
   private quitting = false;
@@ -831,6 +839,7 @@ export class WindowManager implements CdpTargetResolver {
       platform?: NodeJS.Platform;
       homeDirectory?: string;
       elloHome?: string;
+      locale?: DesktopLocale;
       maxHiddenKeepAliveTabs?: number;
       maxIdlePooledViews?: number;
       webContentsPool?: WebContentsViewPool;
@@ -840,6 +849,8 @@ export class WindowManager implements CdpTargetResolver {
     this.platform = options?.platform ?? process.platform;
     this.homeDirectory = options?.homeDirectory ?? homedir();
     this.elloHome = options?.elloHome?.trim() || undefined;
+    this.locale =
+      options?.locale ?? resolveDesktopLocale(runtime.app.getLocale?.());
     this.maxHiddenKeepAliveTabs = Math.max(
       1,
       Math.floor(options?.maxHiddenKeepAliveTabs ?? MAX_HIDDEN_KEEP_ALIVE_TABS),
@@ -849,6 +860,17 @@ export class WindowManager implements CdpTargetResolver {
       new WebContentsViewPool(runtime, {
         maxIdle: options?.maxIdlePooledViews ?? DEFAULT_MAX_IDLE_VIEWS,
       });
+  }
+
+  /** 读取当前桌面主进程语言。 */
+  getLocale(): DesktopLocale {
+    return this.locale;
+  }
+
+  /** 更新当前桌面主进程语言（供后续下载拦截与原生文案同步输出中英文）。 */
+  setLocale(nextLocale: DesktopLocale): DesktopLocale {
+    this.locale = resolveDesktopLocale(nextLocale);
+    return this.locale;
   }
 
   /** 按需懒加载元素拾取与批注脚本模块（36.8 KB），避免 Electron 主进程冷启动同步解析开销。 */
@@ -1103,7 +1125,7 @@ export class WindowManager implements CdpTargetResolver {
         download_id: downloadId,
         reason: 'permission',
         category: 'download',
-        reason_label: '触发文件下载',
+        reason_label: downloadHandoffReasonLabel(this.locale),
         trigger_action: 'download',
         ...(ownerTab.lastAgentAction.selector
           ? { trigger_selector: ownerTab.lastAgentAction.selector }
