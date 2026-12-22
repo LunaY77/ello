@@ -94,6 +94,7 @@ const DEMO_TABS: Record<string, SplitWorkbenchTab> = {
       en: 'Does reverse mode require opening a port?',
     },
     sessionId: 'sess-backend-onebot',
+    needsAttention: true,
   },
 };
 
@@ -542,7 +543,7 @@ function StoryFrame({
     <div
       data-bot-floor
       style={STORY_FLOOR_STYLE}
-      className="flex h-[760px] w-full flex-col bg-floor text-foreground"
+      className="flex h-screen min-h-0 w-full flex-col overflow-hidden bg-floor text-foreground"
     >
       {toolbar ? (
         <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border/60 bg-background/80 px-4 py-2 text-xs">
@@ -659,6 +660,7 @@ function SingleSessionPaperStory() {
                 title={tab.title}
                 messages={INITIAL_BTW_MESSAGES}
                 status="ready"
+                hideCloseButton
                 onClose={ctx.closeSelf}
               />
             );
@@ -808,6 +810,7 @@ function SessionWithToolsStory() {
                 title={tab.title}
                 messages={INITIAL_BTW_MESSAGES}
                 status="ready"
+                hideCloseButton
                 onClose={ctx.closeSelf}
               />
             );
@@ -905,7 +908,7 @@ function SideQuestionFlowStory() {
               setBlockReason('conflict_409');
             }}
           >
-            {pick({ zh: '409 冲突禁用', en: '409 conflict (disabled)' })}
+            {pick({ zh: '并发冲突禁用', en: 'Busy conflict (disabled)' })}
           </Button>
           <Button
             type="button"
@@ -935,6 +938,7 @@ function SideQuestionFlowStory() {
                 messages={messages}
                 status={status}
                 mergeBlockedReason={blockReason}
+                hideCloseButton
                 onMergeConclusion={() => {
                   setStatus('merged');
                   setBlockReason(null);
@@ -1161,6 +1165,7 @@ function NarrowViewportStory({ initialWidth }: { initialWidth: 960 | 720 }) {
                 title={tab.title}
                 messages={INITIAL_BTW_MESSAGES}
                 status="ready"
+                hideCloseButton
                 onClose={ctx.closeSelf}
               />
             );

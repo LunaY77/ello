@@ -1,12 +1,20 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { useEffect, useState, type ReactElement } from 'react';
+import {
+  StrictMode,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactElement,
+} from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   SideQuestionFoldRow,
   SideQuestionPane,
   SplitWorkbenchCanvas,
+  WORKBENCH_TAB_MIME,
   type SideQuestionFoldRowData,
   type SideQuestionMessage,
   type SplitWorkbenchDropPreview,
@@ -14,12 +22,17 @@ import {
 } from './index';
 
 import { TooltipProvider } from '@/components/ui/tooltip';
+import {
+  getOverlaysActions,
+  getOverlaysState,
+  resetOverlaysState,
+} from '@/store/overlays';
 import { getPrefsActions } from '@/store/prefs';
 import {
+  countPanes,
   createSinglePaneLayout,
   moveTab,
   type LayoutNode,
-  type ViewportSize,
 } from '@/store/workbench-layout';
 
 function renderWithTooltip(ui: ReactElement) {
@@ -55,6 +68,7 @@ const BASE_TABS: Record<string, SplitWorkbenchTab> = {
     id: TERM_ID,
     kind: 'terminal',
     title: 'go test',
+    running: true,
   },
   [WEB_ID]: {
     id: WEB_ID,
@@ -65,6 +79,7 @@ const BASE_TABS: Record<string, SplitWorkbenchTab> = {
     id: BTW_ID,
     kind: 'btw',
     title: { zh: '反向连接要开端口吗？', en: 'Need an open port?' },
+    needsAttention: true,
   },
 };
 
@@ -111,6 +126,22 @@ const FOUR_PANE_LAYOUT: LayoutNode = {
   },
 };
 
+const THREE_PANE_LAYOUT: LayoutNode = {
+  type: 'split',
+  id: 's-1',
+  dir: 'row',
+  ratio: 0.5,
+  a: { type: 'group', id: 'g-1', tabs: [SESSION_ID], active: SESSION_ID },
+  b: {
+    type: 'split',
+    id: 's-2',
+    dir: 'col',
+    ratio: 0.5,
+    a: { type: 'group', id: 'g-2', tabs: [FILE_ID], active: FILE_ID },
+    b: { type: 'group', id: 'g-3', tabs: [TERM_ID], active: TERM_ID },
+  },
+};
+
 const BTW_MESSAGES: SideQuestionMessage[] = [
   {
     id: 'q1',
@@ -149,6 +180,7 @@ function assertNoChineseLeak(root: HTMLElement): void {
 
 afterEach(() => {
   cleanup();
+  resetOverlaysState();
   getPrefsActions().setLocale('zh-CN');
 });
 
@@ -243,18 +275,16 @@ describe('SplitWorkbench redesign components', () => {
 
     renderWithTooltip(<Harness />);
 
-    // 主会话即便同组含多个标签也绝不渲染关闭按钮
     expect(
       screen.queryByTestId(`pane-tab-close-${SESSION_ID}`),
     ).not.toBeInTheDocument();
-    // 工具标签具备关闭按钮且点击可关闭并折叠空组
     expect(screen.getByTestId(`pane-tab-close-${FILE_ID}`)).toBeInTheDocument();
     await user.click(screen.getByTestId(`pane-tab-close-${FILE_ID}`));
     expect(onTabClosed).toHaveBeenCalledWith(FILE_ID);
     expect(screen.queryByTestId(`pane-tab-${FILE_ID}`)).not.toBeInTheDocument();
   });
 
-  it('fires merge/promote/close callbacks in SideQuestionPane and blocks merge on streaming or 409 conflict', async () => {
+  it('fires SideQuestionPane callbacks, uses jargon-free conflict copy, and clears stale conflict on terminal states', async () => {
     const user = userEvent.setup();
     const onMerge = vi.fn();
     const onPromote = vi.fn();
@@ -290,7 +320,7 @@ describe('SplitWorkbench redesign components', () => {
     expect(screen.getByTestId('side-question-merge-btn')).toBeDisabled();
     expect(screen.getByTestId('side-question-streaming-hint')).toBeVisible();
 
-    // 409 冲突：禁用带回结论并展示 409 提示
+    // 冲突阻断：禁用带回结论且文案不外泄 409 / merge 技术术语
     rerender(
       <SideQuestionPane
         messages={BTW_MESSAGES}
@@ -301,10 +331,30 @@ describe('SplitWorkbench redesign components', () => {
       />,
     );
     expect(screen.getByTestId('side-question-merge-btn')).toBeDisabled();
-    expect(screen.getByTestId('side-question-conflict-hint')).toBeVisible();
+    const conflictHint = screen.getByTestId('side-question-conflict-hint');
+    expect(conflictHint).toBeVisible();
+    expect(conflictHint.textContent).not.toMatch(/409|\bmerge\b/i);
+
+    // 进入 merged 终态即使未清 mergeBlockedReason 也展示成功提示并清除冲突警告
+    rerender(
+      <SideQuestionPane
+        messages={BTW_MESSAGES}
+        status="merged"
+        mergeBlockedReason="conflict_409"
+        hideCloseButton
+        onClose={onClose}
+      />,
+    );
+    expect(
+      screen.queryByTestId('side-question-conflict-hint'),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId('side-question-merged-notice')).toBeVisible();
+    expect(
+      screen.queryByTestId('side-question-close-btn'),
+    ).not.toBeInTheDocument();
   });
 
-  it('supports SideQuestionFoldRow single-line reopen and expanded merged conclusion summary', async () => {
+  it('supports SideQuestionFoldRow reopen, merged summary toggle, and omits toggle when summary is empty', async () => {
     const user = userEvent.setup();
     const onOpen = vi.fn();
 
@@ -336,9 +386,26 @@ describe('SplitWorkbench redesign components', () => {
     ).toHaveTextContent('正向连接不用开端口。');
     await user.click(screen.getByTestId('side-question-reopen-sq-merged'));
     expect(onOpen).toHaveBeenLastCalledWith(merged);
+
+    // 已带回但无摘要时，不渲染多余的折叠按钮
+    const mergedEmpty: SideQuestionFoldRowData = {
+      ...unmerged,
+      id: 'sq-empty',
+      status: 'merged',
+      conclusionSummary: '',
+    };
+    rerender(<SideQuestionFoldRow data={mergedEmpty} onOpen={onOpen} />);
+    expect(
+      screen.queryByTestId('side-question-toggle-sq-empty'),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByTestId('side-question-reopen-sq-empty'),
+    ).toBeInTheDocument();
   });
 
-  it('shows blocked feedback for 4-pane cap and 320x200 min-size, and give-way space for valid splits', () => {
+  it('shows blocked feedback for 4-pane cap and 320x200 min-size without locking clicks during previewDrop', async () => {
+    const user = userEvent.setup();
+    const onSelectSpy = vi.fn();
     const previewMaxPanes: SplitWorkbenchDropPreview = {
       tabId: BTW_ID,
       targetGroupId: 'g-4',
@@ -348,7 +415,7 @@ describe('SplitWorkbench redesign components', () => {
     const { rerender } = renderWithTooltip(
       <SplitWorkbenchCanvas
         layout={FOUR_PANE_LAYOUT}
-        onLayoutChange={() => undefined}
+        onLayoutChange={onSelectSpy}
         tabs={BASE_TABS}
         protectedSessionTabId={SESSION_ID}
         viewportOverride={{ width: 1280, height: 720 }}
@@ -362,8 +429,16 @@ describe('SplitWorkbench redesign components', () => {
       'max_panes',
     );
     expect(screen.getByTestId('pane-drop-reject-g-4')).toBeVisible();
+    // previewDrop 静态预演绝不挂载 z-30 遮挡层，标签仍可直接点击切换
+    expect(
+      screen.queryByTestId('pane-drop-target-g-4'),
+    ).not.toBeInTheDocument();
+    await user.click(
+      screen.getByRole('button', { name: '反向连接要开端口吗？' }),
+    );
+    expect(onSelectSpy).toHaveBeenCalled();
 
-    // 1280×360 下再纵向拆格会使叶节点高 180px < 200px，触发 320×200 最小尺寸拒绝
+    // 1280×360 下再纵向拆格触发 320×200 最小尺寸拒绝
     const twoPane: LayoutNode = {
       type: 'split',
       id: 's-1',
@@ -412,15 +487,30 @@ describe('SplitWorkbench redesign components', () => {
     expect(screen.getByTestId('pane-drop-slot-g-2-bottom')).toBeVisible();
   });
 
-  it('supports maximize with Esc restore, split double-click reset to 50/50, and stable tabId mount preservation', async () => {
+  it('supports header blank double-click maximize, exits maximize on cross-pane open, resets split 50/50, and preserves Portal mounts', async () => {
     const user = userEvent.setup();
     const mountCounts: Record<string, number> = {};
 
-    function MountProbe({ id }: { id: string }) {
+    function MountProbe({
+      id,
+      onOpenFile,
+    }: {
+      id: string;
+      onOpenFile?: () => void;
+    }) {
       useEffect(() => {
         mountCounts[id] = (mountCounts[id] ?? 0) + 1;
       }, [id]);
-      return <div data-testid={`probe-${id}`}>{id}</div>;
+      return (
+        <div data-testid={`probe-${id}`}>
+          <span>{id}</span>
+          {onOpenFile ? (
+            <button type="button" onClick={onOpenFile}>
+              open-file-from-session
+            </button>
+          ) : null}
+        </div>
+      );
     }
 
     function Harness() {
@@ -453,7 +543,18 @@ describe('SplitWorkbench redesign components', () => {
             tabs={BASE_TABS}
             protectedSessionTabId={SESSION_ID}
             viewportOverride={{ width: 1280, height: 720 }}
-            renderTabContent={(tab) => <MountProbe id={tab.id} />}
+            renderTabContent={(tab, ctx) => (
+              <MountProbe
+                id={tab.id}
+                onOpenFile={
+                  tab.id === SESSION_ID
+                    ? () => {
+                        ctx.openTool(FILE_ID);
+                      }
+                    : undefined
+                }
+              />
+            )}
           />
         </div>
       );
@@ -461,7 +562,41 @@ describe('SplitWorkbench redesign components', () => {
 
     renderWithTooltip(<Harness />);
 
-    // 放大并按 Esc 还原
+    // 点击 Portal 内部正文立即聚焦所属分屏
+    fireEvent.pointerDown(screen.getByTestId(`probe-${FILE_ID}`));
+    expect(screen.getByTestId('split-pane-g-2')).toHaveAttribute(
+      'data-focused',
+      'true',
+    );
+    expect(screen.getByTestId('pane-border-overlay-g-2')).toBeInTheDocument();
+
+    // 双击页头空白 tablist 区可放大，隐藏态分割线同步 aria-hidden="true"
+    const headerGroup = screen
+      .getByTestId('pane-header-g-1')
+      .querySelector('[data-pane-tablist="true"]');
+    expect(headerGroup).not.toBeNull();
+    if (headerGroup) {
+      fireEvent.doubleClick(headerGroup);
+    }
+    expect(screen.getByTestId('split-pane-g-1')).toHaveAttribute(
+      'data-maximized',
+      'true',
+    );
+    expect(screen.getByTestId('split-resizer-s-1')).toHaveAttribute(
+      'aria-hidden',
+      'true',
+    );
+
+    // 放大 g-1 期间从正文打开落入 g-2 的工具自动退出放大态
+    await user.click(
+      screen.getByRole('button', { name: 'open-file-from-session' }),
+    );
+    expect(screen.getByTestId('split-pane-g-1')).toHaveAttribute(
+      'data-maximized',
+      'false',
+    );
+
+    // 按钮放大后按 Esc 还原
     await user.click(screen.getByTestId('pane-maximize-g-2'));
     expect(screen.getByTestId('split-pane-g-2')).toHaveAttribute(
       'data-maximized',
@@ -487,61 +622,429 @@ describe('SplitWorkbench redesign components', () => {
     expect(mountCounts[FILE_ID]).toBe(1);
   });
 
-  it('compacts 960px to max 2 panes without losing tabs and shows dismissible overlay at 720px', async () => {
+  it('guards global Escape against inert containers, foreground dialogs, editable controls, xterm, modifiers, repeat, and defaultPrevented', async () => {
     const user = userEvent.setup();
-    const threePane: LayoutNode = {
+
+    function Harness() {
+      const [layout, setLayout] = useState<LayoutNode>({
+        type: 'split',
+        id: 's-1',
+        dir: 'row',
+        ratio: 0.5,
+        a: { type: 'group', id: 'g-1', tabs: [SESSION_ID], active: SESSION_ID },
+        b: { type: 'group', id: 'g-2', tabs: [TERM_ID], active: TERM_ID },
+      });
+      const [inertWrapper, setInertWrapper] = useState(false);
+      const [showDialog, setShowDialog] = useState(false);
+
+      return (
+        <div>
+          <button
+            type="button"
+            onClick={() => {
+              setInertWrapper((v) => !v);
+            }}
+          >
+            toggle-inert
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setShowDialog((v) => !v);
+            }}
+          >
+            toggle-dialog
+          </button>
+          {showDialog ? (
+            <div role="dialog" aria-modal="true">
+              modal-layer
+            </div>
+          ) : null}
+          <div inert={inertWrapper || undefined}>
+            <SplitWorkbenchCanvas
+              layout={layout}
+              onLayoutChange={setLayout}
+              tabs={BASE_TABS}
+              protectedSessionTabId={SESSION_ID}
+              viewportOverride={{ width: 1280, height: 720 }}
+              renderTabContent={(tab) =>
+                tab.id === TERM_ID ? (
+                  <div className="xterm">
+                    <textarea aria-label="terminal-input" />
+                  </div>
+                ) : (
+                  <div>{tab.id}</div>
+                )
+              }
+            />
+          </div>
+        </div>
+      );
+    }
+
+    renderWithTooltip(<Harness />);
+
+    await user.click(screen.getByTestId('pane-maximize-g-2'));
+    expect(screen.getByTestId('split-pane-g-2')).toHaveAttribute(
+      'data-maximized',
+      'true',
+    );
+
+    // 1. 修饰键 / repeat / defaultPrevented 均不退出放大
+    fireEvent.keyDown(window, { key: 'Escape', ctrlKey: true });
+    fireEvent.keyDown(window, { key: 'Escape', repeat: true });
+    const prevented = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      cancelable: true,
+    });
+    prevented.preventDefault();
+    window.dispatchEvent(prevented);
+    expect(screen.getByTestId('split-pane-g-2')).toHaveAttribute(
+      'data-maximized',
+      'true',
+    );
+
+    // 2. 焦点位于 .xterm / textarea 内时不劫持 Esc
+    const termInput = screen.getByLabelText('terminal-input');
+    termInput.focus();
+    fireEvent.keyDown(termInput, { key: 'Escape', bubbles: true });
+    expect(screen.getByTestId('split-pane-g-2')).toHaveAttribute(
+      'data-maximized',
+      'true',
+    );
+    termInput.blur();
+
+    // 3. 前景 dialog 存在时不击穿
+    await user.click(screen.getByRole('button', { name: 'toggle-dialog' }));
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.getByTestId('split-pane-g-2')).toHaveAttribute(
+      'data-maximized',
+      'true',
+    );
+    await user.click(screen.getByRole('button', { name: 'toggle-dialog' }));
+
+    // 4. 全局 overlays dialog 打开时不击穿
+    getOverlaysActions().openDialog('palette');
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.getByTestId('split-pane-g-2')).toHaveAttribute(
+      'data-maximized',
+      'true',
+    );
+    getOverlaysActions().closeOverlays();
+
+    // 5. 处于 inert 后台保活容器内时不响应也不调用 preventDefault
+    await user.click(screen.getByRole('button', { name: 'toggle-inert' }));
+    const inertEsc = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      cancelable: true,
+    });
+    window.dispatchEvent(inertEsc);
+    expect(inertEsc.defaultPrevented).toBe(false);
+    expect(screen.getByTestId('split-pane-g-2')).toHaveAttribute(
+      'data-maximized',
+      'true',
+    );
+    await user.click(screen.getByRole('button', { name: 'toggle-inert' }));
+
+    // 6. 所有守卫放行后正常 Esc 还原
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.getByTestId('split-pane-g-2')).toHaveAttribute(
+      'data-maximized',
+      'false',
+    );
+  });
+
+  it('preserves original 3-pane layout when switching tabs at 960px and restores all 3 panes at 1280px', async () => {
+    const user = userEvent.setup();
+
+    function Harness() {
+      const [width, setWidth] = useState(960);
+      const [layout, setLayout] = useState<LayoutNode>(THREE_PANE_LAYOUT);
+      return (
+        <div>
+          <button
+            type="button"
+            onClick={() => {
+              setWidth(1280);
+            }}
+          >
+            widen-1280
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setWidth(720);
+            }}
+          >
+            narrow-720
+          </button>
+          <span data-testid="raw-pane-count">{countPanes(layout)}</span>
+          <SplitWorkbenchCanvas
+            layout={layout}
+            onLayoutChange={setLayout}
+            tabs={BASE_TABS}
+            protectedSessionTabId={SESSION_ID}
+            viewportOverride={{ width, height: 700 }}
+            renderTabContent={(tab) => <div>{tab.id}</div>}
+          />
+        </div>
+      );
+    }
+
+    renderWithTooltip(<Harness />);
+
+    expect(screen.getByTestId('split-workbench-canvas')).toHaveAttribute(
+      'data-pane-count',
+      '2',
+    );
+    expect(screen.getByTestId(`pane-tab-${FILE_ID}`)).toBeInTheDocument();
+    expect(screen.getByTestId(`pane-tab-${TERM_ID}`)).toBeInTheDocument();
+
+    // 在 960px 下点击切换第 2 格内被折入的终端标签，原 3 格树不被压扁覆写
+    await user.click(screen.getByRole('button', { name: 'go test' }));
+    expect(screen.getByTestId('raw-pane-count')).toHaveTextContent('3');
+
+    // 拉宽回 1280px 完整恢复原 3 格布局
+    await user.click(screen.getByRole('button', { name: 'widen-1280' }));
+    expect(screen.getByTestId('split-workbench-canvas')).toHaveAttribute(
+      'data-pane-count',
+      '3',
+    );
+
+    // 720px：旁栏覆盖主会话，可关闭后重开
+    await user.click(screen.getByRole('button', { name: 'narrow-720' }));
+    expect(screen.getByTestId('narrow-side-overlay')).toBeVisible();
+    await user.click(screen.getByTestId('narrow-close-overlay-btn'));
+    expect(screen.queryByTestId('narrow-side-overlay')).not.toBeInTheDocument();
+    await user.click(screen.getByTestId('narrow-reopen-side-btn'));
+    expect(screen.getByTestId('narrow-side-overlay')).toBeVisible();
+  });
+
+  it('guards split resize against right-click, cleans up on blur and unmount, and rejects external text/plain drops', () => {
+    const onLayoutChange = vi.fn();
+    const twoPane: LayoutNode = {
       type: 'split',
       id: 's-1',
       dir: 'row',
       ratio: 0.5,
       a: { type: 'group', id: 'g-1', tabs: [SESSION_ID], active: SESSION_ID },
       b: {
-        type: 'split',
-        id: 's-2',
-        dir: 'col',
-        ratio: 0.5,
-        a: { type: 'group', id: 'g-2', tabs: [FILE_ID], active: FILE_ID },
-        b: { type: 'group', id: 'g-3', tabs: [TERM_ID], active: TERM_ID },
+        type: 'group',
+        id: 'g-2',
+        tabs: [FILE_ID, TERM_ID],
+        active: FILE_ID,
       },
     };
 
-    const viewport960: ViewportSize = { width: 960, height: 700 };
-    const { rerender } = renderWithTooltip(
+    const { unmount } = renderWithTooltip(
       <SplitWorkbenchCanvas
-        layout={threePane}
-        onLayoutChange={() => undefined}
+        layout={twoPane}
+        onLayoutChange={onLayoutChange}
         tabs={BASE_TABS}
         protectedSessionTabId={SESSION_ID}
-        viewportOverride={viewport960}
+        viewportOverride={{ width: 1280, height: 720 }}
         renderTabContent={(tab) => <div>{tab.id}</div>}
       />,
     );
 
+    const resizer = screen.getByTestId('split-resizer-s-1');
+    // 右键点击不启动拖拽也不泄漏遮挡计数
+    fireEvent.pointerDown(resizer, { button: 2, pointerId: 7 });
+    expect(resizer).toHaveAttribute('data-resizing', 'false');
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+
+    // 主键拖拽期间 window blur 自动释放，卸载后 pointermove 不再回调 onLayoutChange
+    fireEvent.pointerDown(resizer, { button: 0, pointerId: 3 });
+    expect(resizer).toHaveAttribute('data-resizing', 'true');
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
+    fireEvent.blur(window);
+    expect(resizer).toHaveAttribute('data-resizing', 'false');
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+
+    fireEvent.pointerDown(resizer, { button: 0, pointerId: 5 });
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
+    unmount();
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+    window.dispatchEvent(
+      new MouseEvent('pointermove', { clientX: 500, bubbles: true }),
+    );
+    expect(onLayoutChange).not.toHaveBeenCalled();
+  });
+
+  it('commits 4-way split via private MIME HTML5 drag, cleans up on blur, and ignores external text/plain drop', () => {
+    function Harness() {
+      const [layout, setLayout] = useState<LayoutNode>({
+        type: 'split',
+        id: 's-1',
+        dir: 'row',
+        ratio: 0.5,
+        a: { type: 'group', id: 'g-1', tabs: [SESSION_ID], active: SESSION_ID },
+        b: {
+          type: 'group',
+          id: 'g-2',
+          tabs: [FILE_ID, TERM_ID],
+          active: FILE_ID,
+        },
+      });
+      return (
+        <SplitWorkbenchCanvas
+          layout={layout}
+          onLayoutChange={setLayout}
+          tabs={BASE_TABS}
+          protectedSessionTabId={SESSION_ID}
+          viewportOverride={{ width: 1280, height: 720 }}
+          renderTabContent={(tab) => <div>{tab.id}</div>}
+        />
+      );
+    }
+
+    renderWithTooltip(<Harness />);
+
+    const store = new Map<string, string>();
+    const dataTransfer = {
+      setData: (type: string, value: string) => {
+        store.set(type, value);
+      },
+      getData: (type: string) => store.get(type) ?? '',
+      effectAllowed: 'move',
+      dropEffect: 'move',
+    };
+
+    fireEvent.dragStart(screen.getByTestId(`pane-tab-${TERM_ID}`), {
+      dataTransfer,
+    });
+    expect(store.get(WORKBENCH_TAB_MIME)).toBe(TERM_ID);
+    expect(store.has('text/plain')).toBe(false);
+
+    // 失焦兜底立即解除拖拽蒙层与遮挡计数
+    fireEvent.blur(window);
+    expect(
+      screen.queryByTestId('pane-drop-target-g-2'),
+    ).not.toBeInTheDocument();
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+
+    // 再次发起真实拖拽并完成底部拆格
+    fireEvent.dragStart(screen.getByTestId(`pane-tab-${TERM_ID}`), {
+      dataTransfer,
+    });
+    const dropTarget = screen.getByTestId('pane-drop-target-g-2');
+    vi.spyOn(dropTarget, 'getBoundingClientRect').mockReturnValue({
+      left: 640,
+      top: 0,
+      right: 1280,
+      bottom: 720,
+      width: 640,
+      height: 720,
+      x: 640,
+      y: 0,
+      toJSON: () => ({}),
+    });
+
+    const dragOverEvent = new MouseEvent('dragover', {
+      bubbles: true,
+      cancelable: true,
+      clientX: 960,
+      clientY: 660,
+    });
+    Object.defineProperty(dragOverEvent, 'dataTransfer', {
+      value: dataTransfer,
+    });
+    fireEvent(dropTarget, dragOverEvent);
+    expect(screen.getByTestId('split-pane-g-2')).toHaveAttribute(
+      'data-give-edge',
+      'bottom',
+    );
+
+    const dropEvent = new MouseEvent('drop', {
+      bubbles: true,
+      cancelable: true,
+      clientX: 960,
+      clientY: 660,
+    });
+    Object.defineProperty(dropEvent, 'dataTransfer', {
+      value: dataTransfer,
+    });
+    fireEvent(dropTarget, dropEvent);
     expect(screen.getByTestId('split-workbench-canvas')).toHaveAttribute(
       'data-pane-count',
-      '2',
+      '3',
     );
-    // 全部 3 个标签仍保留可见（未丢标签）
-    expect(screen.getByTestId(`pane-tab-${SESSION_ID}`)).toBeInTheDocument();
-    expect(screen.getByTestId(`pane-tab-${FILE_ID}`)).toBeInTheDocument();
-    expect(screen.getByTestId(`pane-tab-${TERM_ID}`)).toBeInTheDocument();
+  });
 
-    // 720px：旁栏覆盖主会话，可点击关闭后重开
-    rerender(
-      <SplitWorkbenchCanvas
-        layout={threePane}
-        onLayoutChange={() => undefined}
-        tabs={BASE_TABS}
-        protectedSessionTabId={SESSION_ID}
-        viewportOverride={{ width: 720, height: 640 }}
-        renderTabContent={(tab) => <div>{tab.id}</div>}
-      />,
+  it('handles prototype-key tabId="toString", StrictMode lifecycle, orphan IDs, and first-frame connected visibility', () => {
+    const firstFrameObservations: Array<{
+      connected: boolean;
+      hidden: boolean;
+    }> = [];
+
+    function FirstFrameProbe() {
+      const ref = useRef<HTMLDivElement>(null);
+      useLayoutEffect(() => {
+        const el = ref.current;
+        if (!el) return;
+        firstFrameObservations.push({
+          connected: el.isConnected,
+          hidden: el.parentElement?.parentElement?.className === 'hidden',
+        });
+      }, []);
+      return <div ref={ref}>prototype-safe-content</div>;
+    }
+
+    const toStringTab: SplitWorkbenchTab = {
+      id: 'toString',
+      kind: 'file',
+      title: 'toString.ts',
+    };
+    const protoTabs: Record<string, SplitWorkbenchTab> = {
+      [SESSION_ID]: {
+        id: SESSION_ID,
+        kind: 'session',
+        title: { zh: 'OneBot 连接器拆分', en: 'OneBot Connector Split' },
+      },
+      toString: toStringTab,
+    };
+
+    const protoLayout: LayoutNode = {
+      type: 'split',
+      id: 's-1',
+      dir: 'row',
+      ratio: 0.5,
+      a: { type: 'group', id: 'g-1', tabs: [SESSION_ID], active: SESSION_ID },
+      b: {
+        type: 'group',
+        id: 'g-2',
+        tabs: ['toString', 'valueOf'],
+        active: 'toString',
+      },
+    };
+
+    const { unmount } = renderWithTooltip(
+      <StrictMode>
+        <SplitWorkbenchCanvas
+          layout={protoLayout}
+          onLayoutChange={() => undefined}
+          tabs={protoTabs}
+          protectedSessionTabId={SESSION_ID}
+          viewportOverride={{ width: 1280, height: 720 }}
+          renderTabContent={(tab) =>
+            tab.id === 'toString' ? <FirstFrameProbe /> : <div>{tab.id}</div>
+          }
+        />
+      </StrictMode>,
     );
-    expect(screen.getByTestId('narrow-side-overlay')).toBeVisible();
-    await user.click(screen.getByTestId('narrow-close-overlay-btn'));
-    expect(screen.queryByTestId('narrow-side-overlay')).not.toBeInTheDocument();
-    await user.click(screen.getByTestId('narrow-reopen-side-btn'));
-    expect(screen.getByTestId('narrow-side-overlay')).toBeVisible();
+
+    expect(screen.getByText('prototype-safe-content')).toBeVisible();
+    // 孤立原型键 valueOf 不在 tabs 字典中，不注入空宿主节点
+    expect(document.querySelector('[data-tab-panel-id="valueOf"]')).toBeNull();
+    // 首帧子组件 useLayoutEffect 读到的宿主已在树且可见
+    expect(firstFrameObservations.length).toBeGreaterThan(0);
+    for (const obs of firstFrameObservations) {
+      expect(obs.connected).toBe(true);
+      expect(obs.hidden).toBe(false);
+    }
+
+    unmount();
+    expect(document.querySelector('[data-tab-panel-id="toString"]')).toBeNull();
   });
 
   it('prevents duplicating the same session in side-by-side compare', async () => {
@@ -600,93 +1103,6 @@ describe('SplitWorkbench redesign components', () => {
     );
   });
 
-  it('commits a 4-way split via HTML5 drag-and-drop with live give-way state', () => {
-    function Harness() {
-      const [layout, setLayout] = useState<LayoutNode>({
-        type: 'split',
-        id: 's-1',
-        dir: 'row',
-        ratio: 0.5,
-        a: { type: 'group', id: 'g-1', tabs: [SESSION_ID], active: SESSION_ID },
-        b: {
-          type: 'group',
-          id: 'g-2',
-          tabs: [FILE_ID, TERM_ID],
-          active: FILE_ID,
-        },
-      });
-      return (
-        <SplitWorkbenchCanvas
-          layout={layout}
-          onLayoutChange={setLayout}
-          tabs={BASE_TABS}
-          protectedSessionTabId={SESSION_ID}
-          viewportOverride={{ width: 1280, height: 720 }}
-          renderTabContent={(tab) => <div>{tab.id}</div>}
-        />
-      );
-    }
-
-    renderWithTooltip(<Harness />);
-
-    const store = new Map<string, string>();
-    const dataTransfer = {
-      setData: (type: string, value: string) => {
-        store.set(type, value);
-      },
-      getData: (type: string) => store.get(type) ?? '',
-      effectAllowed: 'move',
-      dropEffect: 'move',
-    };
-
-    fireEvent.dragStart(screen.getByTestId(`pane-tab-${TERM_ID}`), {
-      dataTransfer,
-    });
-
-    const dropTarget = screen.getByTestId('pane-drop-target-g-2');
-    vi.spyOn(dropTarget, 'getBoundingClientRect').mockReturnValue({
-      left: 640,
-      top: 0,
-      right: 1280,
-      bottom: 720,
-      width: 640,
-      height: 720,
-      x: 640,
-      y: 0,
-      toJSON: () => ({}),
-    });
-
-    const dragOverEvent = new MouseEvent('dragover', {
-      bubbles: true,
-      cancelable: true,
-      clientX: 960,
-      clientY: 660,
-    });
-    Object.defineProperty(dragOverEvent, 'dataTransfer', {
-      value: dataTransfer,
-    });
-    fireEvent(dropTarget, dragOverEvent);
-    expect(screen.getByTestId('split-pane-g-2')).toHaveAttribute(
-      'data-give-edge',
-      'bottom',
-    );
-
-    const dropEvent = new MouseEvent('drop', {
-      bubbles: true,
-      cancelable: true,
-      clientX: 960,
-      clientY: 660,
-    });
-    Object.defineProperty(dropEvent, 'dataTransfer', {
-      value: dataTransfer,
-    });
-    fireEvent(dropTarget, dropEvent);
-    expect(screen.getByTestId('split-workbench-canvas')).toHaveAttribute(
-      'data-pane-count',
-      '3',
-    );
-  });
-
   it('renders zero leaked Chinese text or labels when locale is English', () => {
     getPrefsActions().setLocale('en');
 
@@ -717,6 +1133,7 @@ describe('SplitWorkbench redesign components', () => {
                 messages={BTW_MESSAGES}
                 status="ready"
                 mergeBlockedReason="conflict_409"
+                hideCloseButton
                 onClose={ctx.closeSelf}
               />
             ) : (

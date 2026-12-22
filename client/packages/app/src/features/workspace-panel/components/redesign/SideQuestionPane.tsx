@@ -2,10 +2,13 @@
  * `/btw` 旁问面板组件（`SideQuestionPane`）。
  *
  * 视觉与行为规范（对齐设计定稿 §3.4 与 `assets/10-side-question-light.png` / `10-side-question-dark.png`）：
- * 1. 使用 `--paper-inset` 轻底色与主会话 `--paper` 形成克制区分，零硬编码颜色与大面积琥珀铺底；
- * 2. 顶部操作区提供「转成会话」「带回结论」与关闭按钮；当旁问处于回复中（`streaming`）或遇到后端 409 冲突
- *    （`mergeBlockedReason === 'conflict_409'`）时禁用「带回结论」并在同行内联提示原因；
- * 3. 支持就地继续追问（`Enter` 发送、`Shift+Enter` 换行，遵循 IME 组合输入保护）。
+ * 1. 使用 `--paper-inset` 轻底色与主会话 `--paper` 形成克制区分，内部顶栏底线与输入框描边采用 `border-foreground/12`
+ *    确保明暗双主题清晰分隔；
+ * 2. 顶部操作区保持单行紧凑不折行，提供「转成会话」「带回结论」与可选关闭按钮（在分屏标签格承载时通过
+ *    `hideCloseButton` 隐藏内部 `×` 避免双重关闭钮）；
+ * 3. 当旁问处于回复中（`streaming`）或后端返回 409 冲突（`mergeBlockedReason === 'conflict_409'`）时禁用「带回结论」
+ *    并以自然中文/英文同行提示，不向用户暴露 `409` / `merge` 等技术术语；进入 `merged` / `promoted` 终态时自动屏蔽残留冲突提示；
+ * 4. 支持就地继续追问（`Enter` 发送、`Shift+Enter` 换行，遵循 IME 组合输入保护）。
  */
 
 import {
@@ -43,7 +46,7 @@ export interface SideQuestionPaneProps {
   messages: readonly SideQuestionMessage[];
   /** 当前旁问状态。 */
   status: SideQuestionStatus;
-  /** 显式阻断「带回结论」的原因（如后端 `409 Conflict`）；`status === 'streaming'` 时自动阻断。 */
+  /** 显式阻断「带回结论」的原因（如后端 `409 Conflict`）；`status === 'streaming'` 时自动阻断，终态自动忽略。 */
   mergeBlockedReason?: SideQuestionMergeBlockReason | null;
   /** 是否正在执行带回/转会话异步提交。 */
   merging?: boolean;
@@ -58,7 +61,7 @@ export interface SideQuestionPaneProps {
   onClose?: () => void;
   /** 在底部输入框发送追问消息回调。 */
   onSendMessage?: (text: string) => void;
-  /** 隐藏顶部操作区自带关闭钮（例如宿主标签头已提供关闭钮时按需控制）。 */
+  /** 隐藏顶部操作区自带关闭钮（分屏标签格承载时传入，保留标签头单一关闭入口）。 */
   hideCloseButton?: boolean;
   className?: string;
 }
@@ -90,9 +93,13 @@ export function SideQuestionPane({
   const isPromoted = status === 'promoted';
   const hasAssistantAnswer = messages.some((msg) => msg.role === 'assistant');
 
-  const effectiveBlockReason: SideQuestionMergeBlockReason | null = isStreaming
-    ? 'streaming'
-    : mergeBlockedReason;
+  // 已进入终态（merged / promoted）时自动屏蔽上层可能残留的冲突提示。
+  const effectiveBlockReason: SideQuestionMergeBlockReason | null =
+    isMerged || isPromoted
+      ? null
+      : isStreaming
+        ? 'streaming'
+        : mergeBlockedReason;
 
   const mergeDisabled =
     isStreaming ||
@@ -150,8 +157,8 @@ export function SideQuestionPane({
         className,
       )}
     >
-      {/* 顶部操作区：左侧克制状态提示，右侧「转成会话」「带回结论」与关闭 */}
-      <div className="flex flex-wrap items-center justify-end gap-2 border-b border-border/70 px-3.5 py-2">
+      {/* 顶部操作区：单行不折行，左侧克制状态提示，右侧「转成会话」「带回结论」与可选关闭 */}
+      <div className="flex flex-nowrap items-center justify-end gap-2 border-b border-foreground/12 px-3.5 py-2">
         <div
           id={statusId}
           role={effectiveBlockReason === 'conflict_409' ? 'alert' : 'status'}
@@ -274,7 +281,7 @@ export function SideQuestionPane({
                 return (
                   <div
                     key={message.id}
-                    className="ml-auto max-w-[85%] rounded-[14px_14px_4px_14px] border border-border/60 bg-paper px-3.5 py-2 text-sm leading-relaxed text-foreground"
+                    className="ml-auto max-w-[85%] rounded-[14px_14px_4px_14px] border border-foreground/12 bg-paper px-3.5 py-2 text-sm leading-relaxed text-foreground"
                   >
                     {body}
                   </div>
@@ -306,7 +313,7 @@ export function SideQuestionPane({
 
       {/* 底部轻输入条 */}
       <div className="shrink-0 px-4 pb-3.5">
-        <div className="mx-auto flex w-full max-w-[min(64ch,100%)] items-end gap-2 rounded-[var(--radius-paper)] border border-border bg-paper px-3 py-2 shadow-[var(--paper-lift)] focus-within:border-ring">
+        <div className="mx-auto flex w-full max-w-[min(64ch,100%)] items-end gap-2 rounded-[var(--radius-paper)] border border-foreground/12 bg-paper px-3 py-2 shadow-[var(--paper-lift)] focus-within:border-ring">
           <textarea
             rows={1}
             value={draft}

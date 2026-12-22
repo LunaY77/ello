@@ -4,17 +4,20 @@
  * 架构与交互不变量：
  * 1. 布局树写操作 100% 委派给 `@/store/workbench-layout` 纯函数（`openToolTab` / `openCompareSession` /
  *    `closeTab` / `moveTab` / `resizeSplit` / `canDropTab` / `isSingleSessionOnly` / `compactLayoutToMaxPanes`），
- *    不在本组件重复实现任何树算法；
+ *    并在调用 `canDropTab` / `resizeSplit` 时扣除画布 `16px` 外边距与 `8px` 分割线占用；
  * 2. 单会话极简态：当布局仅含 1 格且仅含受保护的主会话标签时，完全不渲染标签头；
  * 3. 主会话保护铁律：受保护主会话标签（`protectedSessionTabId`）在任何分屏形态下永不渲染关闭按钮；
- * 4. 零重建保活渲染：所有标签内容在画布顶层按稳定排序的 `tabId` 映射一次，通过 `createPortal` 投射到当前所属
- *    分屏叶节点的槽位 DOM 中；跨格拖拽换位、四向拆格或响应式收缩均不卸载重挂载标签组件实例；
- * 5. 拖拽真实让位：悬停目标叶节点四边时，若 `canDropTab` 允许，纸面以 `180ms var(--ease-out)` 真正缩让出
- *    落点空间（`give-left / right / top / bottom`）；若命中 `max_panes` 或 `min_size` 则保持纸面原位并清晰提示不可放；
- * 6. 调宽与放大：拖拽分割线期间严格 `0ms` 贴手跟手并按子树最小尺寸钳制，双击分割线复位 `50/50`；双击页头或
- *    点击放大按钮可将单格全屏放大，按 `Esc` 还原；
- * 7. 三档窗口宽度：`>=1280` 最多 4 格；`960–1279` 经 `compactLayoutToMaxPanes(..., 2)` 收缩至最多 2 格不丢标签；
- *    `<960`（如 `720px`）主会话全宽铺满，旁栏以可关闭浮层覆盖其上。
+ * 4. 零重建保活渲染：用 `useRef<Map<string, HTMLDivElement>>` 与 `useLayoutEffect` 管理每个有效 `tabId`
+ *    的恒定 Portal 宿主节点（杜绝 `setState` updater 内 DOM 副作用、杜绝原型键碰撞、首帧直接挂载到目标槽位
+ *    且在组件卸载时彻底清理）；点击格内 Portal 正文同样触发聚焦该格；
+ * 5. 拖拽真实让位与点击隔离：`previewDrop` 仅渲染无拦截视觉让位槽，仅真实拖拽（`dragState !== null`）时挂载
+ *    `z-30` 落点捕获层并配合 `window` 级 `dragend / drop / blur` 与窄屏切换兜底复位；仅读取私有 MIME；
+ * 6. 顶层描边覆盖层：聚焦态、拖入态与拒绝态边框通过 `z-20 pointer-events-none` 覆盖在子层之上，不被不透明背景遮挡；
+ * 7. 调宽、放大与 `Esc` 守卫：拖拽分割线仅响应主键与匹配 `pointerId`，严格 `0ms` 贴手并在卸载/重入/失焦时彻底清理，
+ *    双击复位 `50/50` 采用 `220ms var(--ease-drawer)` 平滑回弹；页头空白区双击或点击按钮放大单格，跨格打开内容自动
+ *    退出放大态；全局 `Esc` 严格守卫前景浮层、`[inert]` 容器、输入/终端焦点、修饰键与 IME；
+ * 8. `960px`（`compact`）模式下切标签与调宽绝不覆写破坏外部 3–4 格原布局树，拉宽回 `1280px` 完整还原；
+ *    `720px`（`narrow`）模式下旁栏以带 `PanelRightClose` 收起钮与状态微点的可关闭浮层覆盖会话。
  */
 
 import {
@@ -27,6 +30,7 @@ import {
   MessageCircleQuestion,
   MessageSquare,
   Minimize2,
+  PanelRightClose,
   PanelRightOpen,
   Terminal as TerminalIcon,
   X,
@@ -50,13 +54,17 @@ import {
   FALLBACK_VIEWPORT,
   SPLIT_WORKBENCH_COPY,
   WORKBENCH_TAB_MIME,
+  applyCompactViewOverrides,
   collectStableLayoutTabIds,
+  computeInnerWorkbenchViewport,
   extractSideTabIds,
   getDropEdgeLabel,
   getDropRejectLabel,
+  getOwnTab,
   resolveActiveSideTabId,
   resolveDropEdge,
   resolveWorkbenchViewportMode,
+  shouldHandleWorkbenchEscape,
   type SplitWorkbenchDropPreview,
   type SplitWorkbenchTab,
   type SplitWorkbenchTabRenderContext,
@@ -113,6 +121,13 @@ interface HoverDropState {
   edge: DropEdge;
 }
 
+interface TabPlacement {
+  slotId: string;
+  groupId: string;
+  isActive: boolean;
+  isOverlay: boolean;
+}
+
 export interface SplitWorkbenchCanvasProps {
   /** 当前会话对应的二叉树分屏布局。 */
   layout: LayoutNode;
@@ -129,7 +144,7 @@ export interface SplitWorkbenchCanvasProps {
   ) => ReactNode;
   /** 可选容器视口覆写（用于 Storybook 响应式帧展示与确定性单测）。 */
   viewportOverride?: ViewportSize;
-  /** 可选受控拖拽预演态（用于 Storybook 与单测确定性检验让位动效或不可放反馈）。 */
+  /** 可选受控拖拽预演态（仅渲染无拦截视觉反馈，绝不锁死点击）。 */
   previewDrop?: SplitWorkbenchDropPreview | null;
   /** 可选关闭标签附加通知（例如同步回收旁问或终端句柄）。 */
   onTabClosed?: (tabId: string) => void;
@@ -187,7 +202,14 @@ function getDropSlotPositionClass(edge: Exclude<DropEdge, 'center'>): string {
   }
 }
 
-/** 稳定挂载叶分屏内容槽 DOM，并同步向画布顶层 Portal 表注册与反注册。 */
+/** 在布局树中查找指定 split 节点当前比例（用于 compact 模式下读取原树或派生树比例）。 */
+function findSplitRatio(node: LayoutNode, splitId: string): number | null {
+  if (node.type === 'group') return null;
+  if (node.id === splitId) return node.ratio;
+  return findSplitRatio(node.a, splitId) ?? findSplitRatio(node.b, splitId);
+}
+
+/** 稳定挂载叶分屏内容槽 DOM，并同步向画布顶层 Map 表注册与反注册。 */
 function PaneContentSlot({
   slotId,
   onRegisterSlot,
@@ -226,7 +248,8 @@ interface LeafPaneProps {
   isFocused: boolean;
   isMaximized: boolean;
   isObscuredByMax: boolean;
-  dragTabId: string | null;
+  isRealDragActive: boolean;
+  visualDragTabId: string | null;
   draggedTabTitle: string;
   activeHoverEdge: DropEdge | null;
   dropAllowed: boolean;
@@ -263,7 +286,8 @@ function LeafPane({
   isFocused,
   isMaximized,
   isObscuredByMax,
-  dragTabId,
+  isRealDragActive,
+  visualDragTabId,
   draggedTabTitle,
   activeHoverEdge,
   dropAllowed,
@@ -282,7 +306,7 @@ function LeafPane({
 }: LeafPaneProps) {
   const { pick } = useI18n();
 
-  const activeTab = tabs[group.active];
+  const activeTab = getOwnTab(tabs, group.active);
   const isSideQuestionActive = activeTab?.kind === 'btw';
 
   const giveEdge: DropEdge | null =
@@ -301,10 +325,14 @@ function LeafPane({
     ? pick(SPLIT_WORKBENCH_COPY.restorePane)
     : pick(SPLIT_WORKBENCH_COPY.maximizePane);
 
+  const showBorderOverlay =
+    isRejected || isCenterAllowed || (isFocused && !hideHeader);
+
   return (
     <section
       data-testid={`split-pane-${group.id}`}
       data-pane-id={group.id}
+      data-focused={isFocused ? 'true' : 'false'}
       data-maximized={isMaximized ? 'true' : 'false'}
       data-give-edge={giveEdge ?? undefined}
       data-drop-rejected={isRejected ? dropRejectReason : undefined}
@@ -325,23 +353,28 @@ function LeafPane({
           'absolute flex flex-col overflow-hidden rounded-[var(--radius-paper)] shadow-[var(--paper-lift)] transition-[inset,box-shadow] duration-[180ms] ease-[var(--ease-out)]',
           isSideQuestionActive ? 'bg-paper-inset' : 'bg-paper',
           getPaperGiveInsetClass(giveEdge),
-          isFocused && !hideHeader && 'ring-1 ring-foreground/20 ring-inset',
-          isCenterAllowed && 'ring-[1.5px] ring-running/65 ring-inset',
-          isRejected && 'ring-[1.5px] ring-destructive/65 ring-inset',
         )}
       >
-        {/* 单会话极简模式隐藏标签头；多格或有工具标签时展示纸面顶栏 */}
+        {/* 单会话极简模式隐藏标签头；多格或有工具标签时展示纸面顶栏（空白处双击可放大/还原） */}
         {!hideHeader ? (
           <header
             data-testid={`pane-header-${group.id}`}
             onDoubleClick={(event) => {
-              if (canMaximize && event.target === event.currentTarget) {
+              if (
+                canMaximize &&
+                !(
+                  event.target instanceof Element &&
+                  event.target.closest('button')
+                )
+              ) {
                 onToggleMaximize(group.id);
               }
             }}
             className={cn(
-              'flex h-10 shrink-0 items-center gap-1 border-b border-border/60 px-1.5',
-              isSideQuestionActive ? 'bg-paper-inset' : 'bg-paper',
+              'flex h-10 shrink-0 items-center gap-1 border-b px-1.5',
+              isSideQuestionActive
+                ? 'border-foreground/12 bg-paper-inset'
+                : 'border-border/60 bg-paper',
             )}
           >
             <div
@@ -351,13 +384,14 @@ function LeafPane({
               className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto"
             >
               {group.tabs.map((tabId) => {
-                const tab = tabs[tabId];
+                const tab = getOwnTab(tabs, tabId);
                 if (!tab) return null;
                 const isSelected = group.active === tabId;
                 const isProtected = tabId === protectedSessionTabId;
                 const titleText = pick(tab.title);
                 const badgeText = tab.badge ? pick(tab.badge) : '';
-                const isBeingDragged = dragTabId === tabId;
+                const isBeingDragged =
+                  isRealDragActive && visualDragTabId === tabId;
 
                 return (
                   <div
@@ -481,7 +515,7 @@ function LeafPane({
             aria-hidden="true"
             className="pointer-events-none absolute inset-1.5 z-20 flex items-center justify-center rounded-[calc(var(--radius-paper)-4px)] bg-[color-mix(in_srgb,var(--running)_8%,transparent)]"
           >
-            <span className="rounded-full border border-border bg-popover px-3 py-1 text-xs font-medium text-foreground shadow-sm">
+            <span className="mx-3 rounded-lg border border-border bg-popover px-3 py-1 text-center text-xs font-medium text-foreground shadow-sm">
               {pick(SPLIT_WORKBENCH_COPY.dropMergeHere)}
             </span>
           </div>
@@ -494,13 +528,29 @@ function LeafPane({
             data-testid={`pane-drop-reject-${group.id}`}
             className="pointer-events-none absolute inset-1.5 z-20 flex items-center justify-center rounded-[calc(var(--radius-paper)-4px)] bg-[color-mix(in_srgb,var(--destructive)_7%,transparent)]"
           >
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-destructive/40 bg-popover px-3 py-1 text-xs font-medium text-destructive shadow-sm">
+            <span className="mx-3 inline-flex max-w-full items-center gap-1.5 rounded-lg border border-destructive/40 bg-popover px-2.5 py-1.5 text-center text-xs font-medium text-destructive shadow-sm">
               <Ban aria-hidden="true" className="size-3.5 shrink-0" />
               <span>
                 {pick(getDropRejectLabel(dropRejectReason, maxPanes))}
               </span>
             </span>
           </div>
+        ) : null}
+
+        {/* 顶层描边覆盖层：位于不透明内容层之上，避免聚焦/拖入/拒绝边框被子背景遮挡 */}
+        {showBorderOverlay ? (
+          <span
+            aria-hidden="true"
+            data-testid={`pane-border-overlay-${group.id}`}
+            className={cn(
+              'pointer-events-none absolute inset-0 z-20 rounded-[var(--radius-paper)] ring-inset',
+              isRejected
+                ? 'ring-[1.5px] ring-destructive/70'
+                : isCenterAllowed
+                  ? 'ring-[1.5px] ring-running/70'
+                  : 'ring-1 ring-foreground/18',
+            )}
+          />
         ) : null}
       </div>
 
@@ -523,8 +573,8 @@ function LeafPane({
         </div>
       ) : null}
 
-      {/* 拖拽期间激活的覆盖接管层，保证四向落点连续不抖动 */}
-      {dragTabId ? (
+      {/* 仅在真实 HTML5 拖拽期间激活覆盖接管层；previewDrop 静态预演绝不拦截画布点击 */}
+      {isRealDragActive ? (
         <div
           data-testid={`pane-drop-target-${group.id}`}
           onDragOver={(event) => {
@@ -558,7 +608,9 @@ interface SplitBranchProps {
   focusedGroupId: string | null;
   maximizedGroupId: string | null;
   resizingSplitId: string | null;
-  dragTabId: string | null;
+  resettingSplitId: string | null;
+  isRealDragActive: boolean;
+  visualDragTabId: string | null;
   draggedTabTitle: string;
   effectiveHover: HoverDropState | null;
   evaluateDrop: (
@@ -591,6 +643,7 @@ interface SplitBranchProps {
     event: ReactPointerEvent<HTMLDivElement>,
   ) => void;
   onResetSplitRatio: (splitId: string) => void;
+  onResetTransitionEnd: (splitId: string) => void;
   onKeyboardResizeSplit: (
     split: LayoutSplitNode,
     event: ReactKeyboardEvent<HTMLDivElement>,
@@ -607,7 +660,9 @@ function SplitBranch({
   focusedGroupId,
   maximizedGroupId,
   resizingSplitId,
-  dragTabId,
+  resettingSplitId,
+  isRealDragActive,
+  visualDragTabId,
   draggedTabTitle,
   effectiveHover,
   evaluateDrop,
@@ -623,6 +678,7 @@ function SplitBranch({
   onDropOnPane,
   onStartSplitResize,
   onResetSplitRatio,
+  onResetTransitionEnd,
   onKeyboardResizeSplit,
   onRegisterSlot,
 }: SplitBranchProps) {
@@ -650,7 +706,8 @@ function SplitBranch({
         isFocused={focusedGroupId === node.id}
         isMaximized={isMaximized}
         isObscuredByMax={isObscuredByMax}
-        dragTabId={dragTabId}
+        isRealDragActive={isRealDragActive}
+        visualDragTabId={visualDragTabId}
         draggedTabTitle={draggedTabTitle}
         activeHoverEdge={hoverEdge}
         dropAllowed={verdict.allowed}
@@ -672,7 +729,13 @@ function SplitBranch({
 
   const isRow = node.dir === 'row';
   const isResizingThis = resizingSplitId === node.id;
+  const isResettingThis = !isResizingThis && resettingSplitId === node.id;
   const percentA = Math.round(node.ratio * 100);
+  const splitMotionClass = isResizingThis
+    ? 'transition-none'
+    : isResettingThis
+      ? 'transition-[flex-grow] duration-[220ms] ease-[var(--ease-drawer)]'
+      : undefined;
 
   return (
     <div
@@ -686,7 +749,12 @@ function SplitBranch({
     >
       <div
         style={{ flex: `${node.ratio} 1 0%` }}
-        className={cn('min-h-0 min-w-0', isResizingThis && 'transition-none')}
+        onTransitionEnd={(event) => {
+          if (isResettingThis && event.propertyName === 'flex-grow') {
+            onResetTransitionEnd(node.id);
+          }
+        }}
+        className={cn('min-h-0 min-w-0', splitMotionClass)}
       >
         <SplitBranch
           node={node.a}
@@ -697,7 +765,9 @@ function SplitBranch({
           focusedGroupId={focusedGroupId}
           maximizedGroupId={maximizedGroupId}
           resizingSplitId={resizingSplitId}
-          dragTabId={dragTabId}
+          resettingSplitId={resettingSplitId}
+          isRealDragActive={isRealDragActive}
+          visualDragTabId={visualDragTabId}
           draggedTabTitle={draggedTabTitle}
           effectiveHover={effectiveHover}
           evaluateDrop={evaluateDrop}
@@ -713,15 +783,17 @@ function SplitBranch({
           onDropOnPane={onDropOnPane}
           onStartSplitResize={onStartSplitResize}
           onResetSplitRatio={onResetSplitRatio}
+          onResetTransitionEnd={onResetTransitionEnd}
           onKeyboardResizeSplit={onKeyboardResizeSplit}
           onRegisterSlot={onRegisterSlot}
         />
       </div>
 
-      {/* 拖拽 0ms 贴手分割线；双击复位 50/50 */}
+      {/* 拖拽 0ms 贴手分割线；双击平滑回弹 50/50（220ms var(--ease-drawer)） */}
       <div
         role="separator"
         tabIndex={maximizedGroupId ? -1 : 0}
+        aria-hidden={Boolean(maximizedGroupId) || undefined}
         aria-orientation={isRow ? 'vertical' : 'horizontal'}
         aria-label={pick(SPLIT_WORKBENCH_COPY.resizeSplit)}
         aria-valuemin={0}
@@ -761,7 +833,7 @@ function SplitBranch({
 
       <div
         style={{ flex: `${1 - node.ratio} 1 0%` }}
-        className={cn('min-h-0 min-w-0', isResizingThis && 'transition-none')}
+        className={cn('min-h-0 min-w-0', splitMotionClass)}
       >
         <SplitBranch
           node={node.b}
@@ -772,7 +844,9 @@ function SplitBranch({
           focusedGroupId={focusedGroupId}
           maximizedGroupId={maximizedGroupId}
           resizingSplitId={resizingSplitId}
-          dragTabId={dragTabId}
+          resettingSplitId={resettingSplitId}
+          isRealDragActive={isRealDragActive}
+          visualDragTabId={visualDragTabId}
           draggedTabTitle={draggedTabTitle}
           effectiveHover={effectiveHover}
           evaluateDrop={evaluateDrop}
@@ -788,6 +862,7 @@ function SplitBranch({
           onDropOnPane={onDropOnPane}
           onStartSplitResize={onStartSplitResize}
           onResetSplitRatio={onResetSplitRatio}
+          onResetTransitionEnd={onResetTransitionEnd}
           onKeyboardResizeSplit={onKeyboardResizeSplit}
           onRegisterSlot={onRegisterSlot}
         />
@@ -813,6 +888,7 @@ export function SplitWorkbenchCanvas({
 }: SplitWorkbenchCanvasProps) {
   const { pick } = useI18n();
   const canvasRef = useRef<HTMLDivElement>(null);
+  const parkingRef = useRef<HTMLDivElement>(null);
 
   const [measuredViewport, setMeasuredViewport] =
     useState<ViewportSize>(FALLBACK_VIEWPORT);
@@ -821,16 +897,74 @@ export function SplitWorkbenchCanvas({
   const [dragState, setDragState] = useState<ActiveDragState | null>(null);
   const [hoverDrop, setHoverDrop] = useState<HoverDropState | null>(null);
   const [resizingSplitId, setResizingSplitId] = useState<string | null>(null);
+  const [resettingSplitId, setResettingSplitId] = useState<string | null>(null);
   const [narrowOverlayDismissed, setNarrowOverlayDismissed] = useState(false);
   const [narrowPreferredTabId, setNarrowPreferredTabId] = useState<
     string | null
   >(null);
-  const [slotNodes, setSlotNodes] = useState<Record<string, HTMLDivElement>>(
-    {},
-  );
-  const [tabHosts, setTabHosts] = useState<Record<string, HTMLDivElement>>({});
-  const parkingRef = useRef<HTMLDivElement>(null);
+
+  // `960px`（compact）模式局部视图覆写，确保切标签与调宽绝不覆写外部 3–4 格原布局树。
+  const [compactActiveByGroup, setCompactActiveByGroup] = useState<
+    ReadonlyMap<string, string>
+  >(() => new Map());
+  const [compactRatioBySplit, setCompactRatioBySplit] = useState<
+    ReadonlyMap<string, number>
+  >(() => new Map());
+
+  // 全部 DOM 槽位与恒定 Portal 宿主节点以 Map + ref 托管，严禁在 setState updater 内做 DOM 增删。
+  const slotNodesRef = useRef<Map<string, HTMLDivElement>>(new Map());
+  const tabHostsRef = useRef<Map<string, HTMLDivElement>>(new Map());
+  const [portalHostSnapshot, setPortalHostSnapshot] = useState<
+    ReadonlyMap<string, HTMLDivElement>
+  >(() => new Map());
+  const [slotSyncTick, setSlotSyncTick] = useState(0);
+
+  const mountedRef = useRef(true);
+  const resizeActiveRef = useRef(false);
+  const dragActiveRef = useRef(false);
   const occlusionHeldRef = useRef(false);
+  const activeSplitResizeCleanupRef = useRef<(() => void) | null>(null);
+
+  const syncNativeOcclusion = useCallback(() => {
+    const shouldHold = resizeActiveRef.current || dragActiveRef.current;
+    if (shouldHold && !occlusionHeldRef.current) {
+      occlusionHeldRef.current = true;
+      getOverlaysActions().pushNativeBrowserOcclusion();
+    } else if (!shouldHold && occlusionHeldRef.current) {
+      occlusionHeldRef.current = false;
+      getOverlaysActions().popNativeBrowserOcclusion();
+    }
+  }, []);
+
+  const clearActiveDrag = useCallback(() => {
+    dragActiveRef.current = false;
+    syncNativeOcclusion();
+    if (mountedRef.current) {
+      setDragState(null);
+      setHoverDrop(null);
+    }
+  }, [syncNativeOcclusion]);
+
+  // 组件挂载/卸载生命周期守卫：兼容 StrictMode 重入，卸载时彻底释放拖拽、监听、遮挡计数与 Portal 宿主节点。
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    const hosts = tabHostsRef.current;
+    return () => {
+      mountedRef.current = false;
+      activeSplitResizeCleanupRef.current?.();
+      activeSplitResizeCleanupRef.current = null;
+      resizeActiveRef.current = false;
+      dragActiveRef.current = false;
+      if (occlusionHeldRef.current) {
+        occlusionHeldRef.current = false;
+        getOverlaysActions().popNativeBrowserOcclusion();
+      }
+      for (const hostElement of hosts.values()) {
+        hostElement.remove();
+      }
+      hosts.clear();
+    };
+  }, []);
 
   // 监测真实容器尺寸（传入 `viewportOverride` 时跳过 ResizeObserver）。
   useLayoutEffect(() => {
@@ -862,35 +996,14 @@ export function SplitWorkbenchCanvas({
     };
   }, [viewportOverride]);
 
-  // 拖拽或分割线拖动期间对称推送原生浏览器视口避让计数，组件卸载时安全回收。
-  const holdOcclusion = useCallback((active: boolean) => {
-    if (active && !occlusionHeldRef.current) {
-      occlusionHeldRef.current = true;
-      getOverlaysActions().pushNativeBrowserOcclusion();
-    } else if (!active && occlusionHeldRef.current) {
-      occlusionHeldRef.current = false;
-      getOverlaysActions().popNativeBrowserOcclusion();
-    }
-  }, []);
-
-  useEffect(
-    () => () => {
-      if (occlusionHeldRef.current) {
-        occlusionHeldRef.current = false;
-        getOverlaysActions().popNativeBrowserOcclusion();
-      }
-    },
-    [],
-  );
-
   const effectiveViewport = viewportOverride ?? measuredViewport;
   const viewportMode: WorkbenchViewportMode = resolveWorkbenchViewportMode(
     effectiveViewport.width,
   );
   const maxPanes = viewportMode === 'compact' ? COMPACT_MAX_PANES : MAX_PANES;
 
-  // `960–1279px` 下经 `compactLayoutToMaxPanes` 收缩到最多 2 格且零标签丢失。
-  const effectiveLayout = useMemo(
+  // `960–1279px` 下经 `compactLayoutToMaxPanes` 派生最多 2 格视图并叠加局部覆写，绝不回写压扁原树。
+  const baseCompactLayout = useMemo(
     () =>
       viewportMode === 'compact'
         ? compactLayoutToMaxPanes(
@@ -900,6 +1013,24 @@ export function SplitWorkbenchCanvas({
           )
         : layout,
     [layout, protectedSessionTabId, viewportMode],
+  );
+
+  const effectiveLayout = useMemo(
+    () =>
+      viewportMode === 'compact'
+        ? applyCompactViewOverrides(
+            baseCompactLayout,
+            compactActiveByGroup,
+            compactRatioBySplit,
+          )
+        : layout,
+    [
+      viewportMode,
+      baseCompactLayout,
+      compactActiveByGroup,
+      compactRatioBySplit,
+      layout,
+    ],
   );
 
   const groups = useMemo(() => listGroups(effectiveLayout), [effectiveLayout]);
@@ -919,10 +1050,10 @@ export function SplitWorkbenchCanvas({
       ? maximizedGroupId
       : null;
 
-  // `<960px` 窄屏覆盖态派生数据。
+  // `<960px` 窄屏覆盖态派生数据（过滤无效孤立标签）。
   const sideTabIds = useMemo(
-    () => extractSideTabIds(layout, protectedSessionTabId),
-    [layout, protectedSessionTabId],
+    () => extractSideTabIds(layout, protectedSessionTabId, tabs),
+    [layout, protectedSessionTabId, tabs],
   );
   const activeNarrowSideTabId = useMemo(
     () =>
@@ -930,19 +1061,53 @@ export function SplitWorkbenchCanvas({
         layout,
         protectedSessionTabId,
         narrowPreferredTabId,
+        tabs,
       ),
-    [layout, protectedSessionTabId, narrowPreferredTabId],
+    [layout, protectedSessionTabId, narrowPreferredTabId, tabs],
   );
   const showNarrowOverlay =
     viewportMode === 'narrow' &&
     activeNarrowSideTabId !== null &&
     !narrowOverlayDismissed;
 
-  // `Esc` 还原放大单格或关闭窄屏旁栏覆盖。
+  // 切入窄屏态时中止任何进行中的分割线拖拽或标签拖拽，防止蒙层或监听泄漏。
+  useEffect(() => {
+    if (viewportMode !== 'narrow') return;
+    activeSplitResizeCleanupRef.current?.();
+    clearActiveDrag();
+  }, [viewportMode, clearActiveDrag]);
+
+  // 真实标签拖拽期间绑定 window 级 dragend / drop / blur 兜底清理；源标签消失时同步中止。
+  useEffect(() => {
+    if (!dragState) return;
+    if (!findGroupByTab(effectiveLayout, dragState.tabId)) {
+      clearActiveDrag();
+      return;
+    }
+    const onGlobalDragEnd = () => {
+      clearActiveDrag();
+    };
+    const onGlobalDrop = () => {
+      clearActiveDrag();
+    };
+    const onGlobalBlur = () => {
+      clearActiveDrag();
+    };
+    window.addEventListener('dragend', onGlobalDragEnd, true);
+    window.addEventListener('drop', onGlobalDrop, false);
+    window.addEventListener('blur', onGlobalBlur, true);
+    return () => {
+      window.removeEventListener('dragend', onGlobalDragEnd, true);
+      window.removeEventListener('drop', onGlobalDrop, false);
+      window.removeEventListener('blur', onGlobalBlur, true);
+    };
+  }, [dragState, effectiveLayout, clearActiveDrag]);
+
+  // 全局 `Esc` 还原放大单格或关闭窄屏旁栏覆盖（完整守卫浮层 / inert / 输入控件 / 终端 / IME / 修饰键）。
   useEffect(() => {
     if (!effectiveMaximizedGroupId && !showNarrowOverlay) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.isComposing) return;
+      if (!shouldHandleWorkbenchEscape(event, canvasRef.current)) return;
       if (effectiveMaximizedGroupId) {
         event.preventDefault();
         setMaximizedGroupId(null);
@@ -959,43 +1124,79 @@ export function SplitWorkbenchCanvas({
 
   const registerSlot = useCallback(
     (slotId: string, element: HTMLDivElement | null) => {
-      setSlotNodes((prev) => {
-        if (element === null) {
-          if (!(slotId in prev)) return prev;
-          return Object.fromEntries(
-            Object.entries(prev).filter(([key]) => key !== slotId),
-          );
-        }
-        if (prev[slotId] === element) return prev;
-        return { ...prev, [slotId]: element };
-      });
+      const map = slotNodesRef.current;
+      if (element === null) {
+        if (!map.has(slotId)) return;
+        map.delete(slotId);
+      } else {
+        if (map.get(slotId) === element) return;
+        map.set(slotId, element);
+      }
+      setSlotSyncTick((tick) => tick + 1);
     },
     [],
   );
 
-  // 布局纯函数写操作封装。
+  // 布局纯函数写操作封装：compact 模式下始终保护外部原 3–4 格布局树不被压扁。
   const handleOpenTool = useCallback(
     (tabId: string) => {
+      const innerViewport = computeInnerWorkbenchViewport(
+        effectiveViewport,
+        layout,
+        'right',
+      );
       const next = openToolTab(
-        effectiveLayout,
+        layout,
         protectedSessionTabId,
         tabId,
-        effectiveViewport,
+        viewportMode === 'wide' ? innerViewport : undefined,
       );
-      if (next !== effectiveLayout) {
+      if (next !== layout) {
         onLayoutChange(next);
+      }
+      if (viewportMode === 'compact') {
+        const compactedNext = compactLayoutToMaxPanes(
+          next,
+          protectedSessionTabId,
+          COMPACT_MAX_PANES,
+        );
+        const targetGroup = findGroupByTab(compactedNext, tabId);
+        if (targetGroup) {
+          setCompactActiveByGroup((prev) => {
+            const copy = new Map(prev);
+            copy.set(targetGroup.id, tabId);
+            return copy;
+          });
+          setFocusedGroupId(targetGroup.id);
+        }
       }
       if (viewportMode === 'narrow') {
         setNarrowPreferredTabId(tabId);
         setNarrowOverlayDismissed(false);
       }
+      // 放大态下若目标落入非当前放大格，立即退出放大态确保新开内容立即可见。
+      if (effectiveMaximizedGroupId) {
+        const nextView =
+          viewportMode === 'compact'
+            ? compactLayoutToMaxPanes(
+                next,
+                protectedSessionTabId,
+                COMPACT_MAX_PANES,
+              )
+            : next;
+        const targetGroup = findGroupByTab(nextView, tabId);
+        if (!targetGroup || targetGroup.id !== effectiveMaximizedGroupId) {
+          setMaximizedGroupId(null);
+        }
+      }
     },
     [
-      effectiveLayout,
-      protectedSessionTabId,
       effectiveViewport,
-      onLayoutChange,
+      layout,
+      protectedSessionTabId,
       viewportMode,
+      onLayoutChange,
+      effectiveMaximizedGroupId,
     ],
   );
 
@@ -1003,18 +1204,42 @@ export function SplitWorkbenchCanvas({
     (otherSessionTabId: string) => {
       if (
         otherSessionTabId === protectedSessionTabId ||
-        findGroupByTab(effectiveLayout, otherSessionTabId) !== null
+        findGroupByTab(layout, otherSessionTabId) !== null
       ) {
         onDuplicateCompareRejected?.(otherSessionTabId);
       }
+      const innerViewport = computeInnerWorkbenchViewport(
+        effectiveViewport,
+        layout,
+        'right',
+      );
       const next = openCompareSession(
-        effectiveLayout,
+        layout,
         protectedSessionTabId,
         otherSessionTabId,
-        effectiveViewport,
+        viewportMode === 'wide' ? innerViewport : undefined,
       );
-      if (next !== effectiveLayout) {
+      if (next !== layout) {
         onLayoutChange(next);
+      }
+      if (
+        viewportMode === 'compact' &&
+        otherSessionTabId !== protectedSessionTabId
+      ) {
+        const compactedNext = compactLayoutToMaxPanes(
+          next,
+          protectedSessionTabId,
+          COMPACT_MAX_PANES,
+        );
+        const targetGroup = findGroupByTab(compactedNext, otherSessionTabId);
+        if (targetGroup) {
+          setCompactActiveByGroup((prev) => {
+            const copy = new Map(prev);
+            copy.set(targetGroup.id, otherSessionTabId);
+            return copy;
+          });
+          setFocusedGroupId(targetGroup.id);
+        }
       }
       if (
         viewportMode === 'narrow' &&
@@ -1023,14 +1248,29 @@ export function SplitWorkbenchCanvas({
         setNarrowPreferredTabId(otherSessionTabId);
         setNarrowOverlayDismissed(false);
       }
+      if (effectiveMaximizedGroupId) {
+        const nextView =
+          viewportMode === 'compact'
+            ? compactLayoutToMaxPanes(
+                next,
+                protectedSessionTabId,
+                COMPACT_MAX_PANES,
+              )
+            : next;
+        const targetGroup = findGroupByTab(nextView, otherSessionTabId);
+        if (!targetGroup || targetGroup.id !== effectiveMaximizedGroupId) {
+          setMaximizedGroupId(null);
+        }
+      }
     },
     [
-      effectiveLayout,
+      layout,
       protectedSessionTabId,
       effectiveViewport,
+      viewportMode,
       onLayoutChange,
       onDuplicateCompareRejected,
-      viewportMode,
+      effectiveMaximizedGroupId,
     ],
   );
 
@@ -1048,21 +1288,44 @@ export function SplitWorkbenchCanvas({
 
   const handleSelectTab = useCallback(
     (groupId: string, tabId: string) => {
-      const next = setActiveTabInGroup(effectiveLayout, groupId, tabId);
-      if (next !== effectiveLayout) {
+      setFocusedGroupId(groupId);
+      if (viewportMode === 'compact') {
+        setCompactActiveByGroup((prev) => {
+          if (prev.get(groupId) === tabId) return prev;
+          const copy = new Map(prev);
+          copy.set(groupId, tabId);
+          return copy;
+        });
+        // 同步更新原布局树对应叶分组的 active，但绝不把压扁的 2 格树写回 onLayoutChange。
+        const originalGroup = findGroupByTab(layout, tabId);
+        if (originalGroup && originalGroup.active !== tabId) {
+          const nextOriginal = setActiveTabInGroup(
+            layout,
+            originalGroup.id,
+            tabId,
+          );
+          if (nextOriginal !== layout) {
+            onLayoutChange(nextOriginal);
+          }
+        }
+        return;
+      }
+
+      const next = setActiveTabInGroup(layout, groupId, tabId);
+      if (next !== layout) {
         onLayoutChange(next);
       }
-      setFocusedGroupId(groupId);
     },
-    [effectiveLayout, onLayoutChange],
+    [viewportMode, layout, onLayoutChange],
   );
 
   const handleToggleMaximize = useCallback((groupId: string) => {
     setMaximizedGroupId((prev) => (prev === groupId ? null : groupId));
   }, []);
 
-  // 合并真实拖拽态与可选 Storybook/测试预演态，共用同一条 `canDropTab` 判定流水线。
-  const effectiveDragTabId = dragState?.tabId ?? previewDrop?.tabId ?? null;
+  // 分离真实拖拽态与受控预演态：视觉让位共用 `canDropTab`，z-30 接管层仅真实拖拽挂载。
+  const isRealDragActive = dragState !== null;
+  const visualDragTabId = dragState?.tabId ?? previewDrop?.tabId ?? null;
   const effectiveHover: HoverDropState | null =
     dragState && hoverDrop
       ? hoverDrop
@@ -1078,37 +1341,40 @@ export function SplitWorkbenchCanvas({
       targetGroupId: string,
       edge: DropEdge,
     ): { allowed: boolean; reason?: DropRejectReason } => {
-      if (!effectiveDragTabId) {
+      if (!visualDragTabId) {
         return { allowed: false, reason: 'invalid' };
       }
+      const innerViewport = computeInnerWorkbenchViewport(
+        effectiveViewport,
+        effectiveLayout,
+        edge,
+      );
       return canDropTab(
         effectiveLayout,
-        effectiveDragTabId,
+        visualDragTabId,
         targetGroupId,
         edge,
-        effectiveViewport,
+        innerViewport,
         maxPanes,
       );
     },
-    [effectiveDragTabId, effectiveLayout, effectiveViewport, maxPanes],
+    [visualDragTabId, effectiveLayout, effectiveViewport, maxPanes],
   );
 
   const handleDragStartTab = useCallback(
     (event: ReactDragEvent<HTMLElement>, groupId: string, tabId: string) => {
       event.dataTransfer.setData(WORKBENCH_TAB_MIME, tabId);
-      event.dataTransfer.setData('text/plain', tabId);
       event.dataTransfer.effectAllowed = 'move';
+      dragActiveRef.current = true;
+      syncNativeOcclusion();
       setDragState({ tabId, sourceGroupId: groupId });
-      holdOcclusion(true);
     },
-    [holdOcclusion],
+    [syncNativeOcclusion],
   );
 
   const handleDragEndTab = useCallback(() => {
-    setDragState(null);
-    setHoverDrop(null);
-    holdOcclusion(false);
-  }, [holdOcclusion]);
+    clearActiveDrag();
+  }, [clearActiveDrag]);
 
   const handleDragOverPane = useCallback(
     (event: ReactDragEvent<HTMLDivElement>, groupId: string) => {
@@ -1119,12 +1385,17 @@ export function SplitWorkbenchCanvas({
         event.clientY,
         event.currentTarget.getBoundingClientRect(),
       );
+      const innerViewport = computeInnerWorkbenchViewport(
+        effectiveViewport,
+        effectiveLayout,
+        edge,
+      );
       const verdict = canDropTab(
         effectiveLayout,
         dragState.tabId,
         groupId,
         edge,
-        effectiveViewport,
+        innerViewport,
         maxPanes,
       );
       event.dataTransfer.dropEffect = verdict.allowed ? 'move' : 'none';
@@ -1145,47 +1416,112 @@ export function SplitWorkbenchCanvas({
     (event: ReactDragEvent<HTMLDivElement>, groupId: string) => {
       event.preventDefault();
       const tabId =
-        dragState?.tabId ||
-        event.dataTransfer.getData(WORKBENCH_TAB_MIME) ||
-        event.dataTransfer.getData('text/plain');
+        dragState?.tabId || event.dataTransfer.getData(WORKBENCH_TAB_MIME);
       const edge = resolveDropEdge(
         event.clientX,
         event.clientY,
         event.currentTarget.getBoundingClientRect(),
       );
-      setDragState(null);
-      setHoverDrop(null);
-      holdOcclusion(false);
+      clearActiveDrag();
       if (!tabId) return;
-      const next = moveTab(
+
+      const innerViewport = computeInnerWorkbenchViewport(
+        effectiveViewport,
+        effectiveLayout,
+        edge,
+      );
+      const verdict = canDropTab(
         effectiveLayout,
         tabId,
         groupId,
         edge,
-        effectiveViewport,
+        innerViewport,
         maxPanes,
       );
-      if (next !== effectiveLayout) {
+      if (!verdict.allowed) return;
+
+      // 在 compact 模式下优先对原布局树搬移（不压扁其余分组）；若目标不存在于原树则不覆写。
+      const next =
+        viewportMode === 'compact'
+          ? moveTab(layout, tabId, groupId, edge, innerViewport, MAX_PANES)
+          : moveTab(
+              effectiveLayout,
+              tabId,
+              groupId,
+              edge,
+              innerViewport,
+              maxPanes,
+            );
+      if (next !== (viewportMode === 'compact' ? layout : effectiveLayout)) {
         onLayoutChange(next);
+        setMaximizedGroupId(null);
       }
     },
     [
       dragState,
-      effectiveLayout,
+      clearActiveDrag,
       effectiveViewport,
+      effectiveLayout,
       maxPanes,
+      viewportMode,
+      layout,
       onLayoutChange,
-      holdOcclusion,
     ],
   );
 
-  // 分割线 0ms 贴手拖拽（通过 latestLayoutRef 保证高频 pointermove 下始终基于最新树计算）。
-  const latestLayoutRef = useRef(effectiveLayout);
+  // 分割线 0ms 贴手拖拽：同步最新树引用，拦截非主键、按 pointerId 过滤、监听 blur/lostpointercapture 且卸载必清。
+  const latestLayoutRef = useRef(layout);
+  const latestEffectiveLayoutRef = useRef(effectiveLayout);
   const latestViewportRef = useRef(effectiveViewport);
+  const latestModeRef = useRef(viewportMode);
   useLayoutEffect(() => {
-    latestLayoutRef.current = effectiveLayout;
+    latestLayoutRef.current = layout;
+    latestEffectiveLayoutRef.current = effectiveLayout;
     latestViewportRef.current = effectiveViewport;
+    latestModeRef.current = viewportMode;
   });
+
+  const applySplitResizeRatio = useCallback(
+    (splitId: string, rawRatio: number) => {
+      const currentEffective = latestEffectiveLayoutRef.current;
+      const innerViewport = computeInnerWorkbenchViewport(
+        latestViewportRef.current,
+        currentEffective,
+      );
+      if (latestModeRef.current === 'compact') {
+        const resizedView = resizeSplit(
+          currentEffective,
+          splitId,
+          rawRatio,
+          innerViewport,
+        );
+        const clampedRatio = findSplitRatio(resizedView, splitId);
+        if (clampedRatio !== null) {
+          setCompactRatioBySplit((prev) => {
+            if (prev.get(splitId) === clampedRatio) return prev;
+            const copy = new Map(prev);
+            copy.set(splitId, clampedRatio);
+            return copy;
+          });
+        }
+        return;
+      }
+
+      const currentOriginal = latestLayoutRef.current;
+      const next = resizeSplit(
+        currentOriginal,
+        splitId,
+        rawRatio,
+        innerViewport,
+      );
+      if (next !== currentOriginal) {
+        latestLayoutRef.current = next;
+        latestEffectiveLayoutRef.current = next;
+        onLayoutChange(next);
+      }
+    },
+    [onLayoutChange],
+  );
 
   const handleStartSplitResize = useCallback(
     (
@@ -1193,7 +1529,13 @@ export function SplitWorkbenchCanvas({
       container: HTMLDivElement,
       event: ReactPointerEvent<HTMLDivElement>,
     ) => {
+      // 仅响应鼠标主按键（拦截右键/中键避免菜单吞掉 pointerup 导致监听与遮挡泄漏）。
+      if (event.button !== 0) return;
       event.preventDefault();
+
+      // 重入前先清理前一次未结束的拖拽句柄。
+      activeSplitResizeCleanupRef.current?.();
+
       const target = event.currentTarget;
       const pointerId = event.pointerId;
       if (typeof target.setPointerCapture === 'function') {
@@ -1203,10 +1545,22 @@ export function SplitWorkbenchCanvas({
           // 合成事件或无真实指针时安全回退到 window 监听。
         }
       }
+
+      resizeActiveRef.current = true;
+      syncNativeOcclusion();
+      setResettingSplitId(null);
       setResizingSplitId(split.id);
-      holdOcclusion(true);
+
+      let finished = false;
 
       const handlePointerMove = (moveEvent: PointerEvent) => {
+        if (
+          pointerId !== 0 &&
+          moveEvent.pointerId !== 0 &&
+          moveEvent.pointerId !== pointerId
+        ) {
+          return;
+        }
         const rect = container.getBoundingClientRect();
         const rawRatio =
           split.dir === 'row'
@@ -1216,47 +1570,82 @@ export function SplitWorkbenchCanvas({
             : rect.height > 0
               ? (moveEvent.clientY - rect.top) / rect.height
               : split.ratio;
-        const next = resizeSplit(
-          latestLayoutRef.current,
-          split.id,
-          rawRatio,
-          latestViewportRef.current,
-        );
-        if (next !== latestLayoutRef.current) {
-          latestLayoutRef.current = next;
-          onLayoutChange(next);
-        }
+        applySplitResizeRatio(split.id, rawRatio);
       };
 
       const finish = () => {
+        if (finished) return;
+        finished = true;
+        if (activeSplitResizeCleanupRef.current === finish) {
+          activeSplitResizeCleanupRef.current = null;
+        }
         window.removeEventListener('pointermove', handlePointerMove);
-        window.removeEventListener('pointerup', finish);
-        window.removeEventListener('pointercancel', finish);
-        setResizingSplitId(null);
-        holdOcclusion(false);
+        window.removeEventListener('pointerup', handlePointerUp);
+        window.removeEventListener('pointercancel', handlePointerCancel);
+        window.removeEventListener('blur', finish);
+        target.removeEventListener('lostpointercapture', finish);
+        if (typeof target.releasePointerCapture === 'function') {
+          try {
+            if (
+              typeof target.hasPointerCapture !== 'function' ||
+              target.hasPointerCapture(pointerId)
+            ) {
+              target.releasePointerCapture(pointerId);
+            }
+          } catch {
+            // 指针已释放时忽略。
+          }
+        }
+        resizeActiveRef.current = false;
+        syncNativeOcclusion();
+        if (mountedRef.current) {
+          setResizingSplitId(null);
+        }
       };
 
+      const handlePointerUp = (upEvent: PointerEvent) => {
+        if (
+          pointerId !== 0 &&
+          upEvent.pointerId !== 0 &&
+          upEvent.pointerId !== pointerId
+        ) {
+          return;
+        }
+        finish();
+      };
+
+      const handlePointerCancel = (cancelEvent: PointerEvent) => {
+        if (
+          pointerId !== 0 &&
+          cancelEvent.pointerId !== 0 &&
+          cancelEvent.pointerId !== pointerId
+        ) {
+          return;
+        }
+        finish();
+      };
+
+      activeSplitResizeCleanupRef.current = finish;
       window.addEventListener('pointermove', handlePointerMove);
-      window.addEventListener('pointerup', finish, { once: true });
-      window.addEventListener('pointercancel', finish, { once: true });
+      window.addEventListener('pointerup', handlePointerUp);
+      window.addEventListener('pointercancel', handlePointerCancel);
+      window.addEventListener('blur', finish);
+      target.addEventListener('lostpointercapture', finish);
     },
-    [onLayoutChange, holdOcclusion],
+    [applySplitResizeRatio, syncNativeOcclusion],
   );
 
   const handleResetSplitRatio = useCallback(
     (splitId: string) => {
-      const next = resizeSplit(
-        effectiveLayout,
-        splitId,
-        DEFAULT_SPLIT_RATIO,
-        effectiveViewport,
-      );
-      if (next !== effectiveLayout) {
-        onLayoutChange(next);
-      }
+      setResettingSplitId(splitId);
+      applySplitResizeRatio(splitId, DEFAULT_SPLIT_RATIO);
     },
-    [effectiveLayout, effectiveViewport, onLayoutChange],
+    [applySplitResizeRatio],
   );
+
+  const handleResetTransitionEnd = useCallback((splitId: string) => {
+    setResettingSplitId((prev) => (prev === splitId ? null : prev));
+  }, []);
 
   const handleKeyboardResizeSplit = useCallback(
     (split: LayoutSplitNode, event: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -1273,76 +1662,37 @@ export function SplitWorkbenchCanvas({
       }
       if (event.key === 'Enter') {
         nextRatio = DEFAULT_SPLIT_RATIO;
+        setResettingSplitId(split.id);
+      } else {
+        setResettingSplitId(null);
       }
       if (nextRatio === null) return;
       event.preventDefault();
-      const next = resizeSplit(
-        effectiveLayout,
-        split.id,
-        nextRatio,
-        effectiveViewport,
-      );
-      if (next !== effectiveLayout) {
-        onLayoutChange(next);
-      }
+      applySplitResizeRatio(split.id, nextRatio);
     },
-    [effectiveLayout, effectiveViewport, onLayoutChange],
+    [applySplitResizeRatio],
   );
 
-  // 顶层按稳定排序 `tabId` 映射全部已挂载标签，为每个标签分配唯一持久 Portal 容器并动态挂入当前槽位。
+  // 顶层按稳定排序 `tabId` 映射全部有效已挂载标签（过滤不在 `tabs` 字典内的孤立 ID）。
   const stableTabIds = useMemo(
-    () => collectStableLayoutTabIds(effectiveLayout),
-    [effectiveLayout],
+    () => collectStableLayoutTabIds(effectiveLayout, tabs),
+    [effectiveLayout, tabs],
   );
-
-  // 维持每个 `tabId` 独占且恒定的宿主 DOM 节点，保证 React `createPortal` 的 `containerInfo` 永不变更。
-  useLayoutEffect(() => {
-    setTabHosts((prev) => {
-      let changed = false;
-      const next: Record<string, HTMLDivElement> = {};
-      const wanted = new Set(stableTabIds);
-      for (const tabId of stableTabIds) {
-        const existing = prev[tabId];
-        if (existing) {
-          next[tabId] = existing;
-        } else {
-          const element = document.createElement('div');
-          element.dataset.tabPanelId = tabId;
-          element.className = 'hidden';
-          next[tabId] = element;
-          changed = true;
-        }
-      }
-      for (const tabId of Object.keys(prev)) {
-        if (!wanted.has(tabId)) {
-          prev[tabId]?.remove();
-          changed = true;
-        }
-      }
-      return changed ? next : prev;
-    });
-  }, [stableTabIds]);
 
   const tabPlacementMap = useMemo(() => {
-    const placements = new Map<
-      string,
-      {
-        slotId: string;
-        groupId: string;
-        isActive: boolean;
-        isOverlay: boolean;
-      }
-    >();
+    const placements = new Map<string, TabPlacement>();
 
     if (viewportMode === 'narrow') {
       const primaryGroup =
         findGroupByTab(layout, protectedSessionTabId) ?? listGroups(layout)[0];
-      placements.set(protectedSessionTabId, {
-        slotId: NARROW_MAIN_SLOT_ID,
-        groupId: primaryGroup?.id ?? 'g-1',
-        isActive: true,
-        isOverlay: false,
-      });
+      if (getOwnTab(tabs, protectedSessionTabId)) {
+        placements.set(protectedSessionTabId, {
+          slotId: NARROW_MAIN_SLOT_ID,
+          groupId: primaryGroup?.id ?? 'g-1',
+          isActive: true,
+          isOverlay: false,
+        });
+      }
       for (const tabId of sideTabIds) {
         const ownerGroup = findGroupByTab(layout, tabId);
         placements.set(tabId, {
@@ -1357,6 +1707,7 @@ export function SplitWorkbenchCanvas({
 
     for (const group of groups) {
       for (const tabId of group.tabs) {
+        if (!getOwnTab(tabs, tabId)) continue;
         placements.set(tabId, {
           slotId: group.id,
           groupId: group.id,
@@ -1369,6 +1720,7 @@ export function SplitWorkbenchCanvas({
   }, [
     viewportMode,
     layout,
+    tabs,
     protectedSessionTabId,
     sideTabIds,
     showNarrowOverlay,
@@ -1376,16 +1728,28 @@ export function SplitWorkbenchCanvas({
     groups,
   ]);
 
-  // 将每个标签的持久宿主节点无缝移入其当前叶分屏槽位（槽位暂未挂载时停靠于隐藏容器），零卸载重挂载。
+  // 在 useLayoutEffect 中同步创建、挂入目标槽位并设置可见性，再发布只读快照：
+  // 1. 严禁在 setState updater 内执行 DOM 副作用；
+  // 2. 新开标签在子组件挂载与首个 useLayoutEffect 前即已挂入在树可见槽位（isConnected === true 且非 hidden）。
   useLayoutEffect(() => {
+    const hosts = tabHostsRef.current;
+    const slots = slotNodesRef.current;
     const parking = parkingRef.current;
-    for (const tabId of stableTabIds) {
-      const hostElement = tabHosts[tabId];
-      const placement = tabPlacementMap.get(tabId);
-      if (!hostElement || !placement) continue;
+    const wanted = new Set(stableTabIds);
+    let membershipChanged = false;
 
-      const slotElement = slotNodes[placement.slotId];
-      if (slotElement) {
+    for (const tabId of stableTabIds) {
+      let hostElement = hosts.get(tabId);
+      if (!hostElement) {
+        hostElement = document.createElement('div');
+        hostElement.dataset.tabPanelId = tabId;
+        hosts.set(tabId, hostElement);
+        membershipChanged = true;
+      }
+
+      const placement = tabPlacementMap.get(tabId);
+      const slotElement = placement ? slots.get(placement.slotId) : undefined;
+      if (slotElement && placement) {
         if (hostElement.parentNode !== slotElement) {
           slotElement.appendChild(hostElement);
         }
@@ -1399,13 +1763,27 @@ export function SplitWorkbenchCanvas({
         hostElement.className = 'hidden';
       }
     }
-  }, [tabHosts, stableTabIds, slotNodes, tabPlacementMap]);
 
-  const draggedTab = effectiveDragTabId ? tabs[effectiveDragTabId] : undefined;
+    for (const [tabId, hostElement] of hosts.entries()) {
+      if (!wanted.has(tabId)) {
+        hostElement.remove();
+        hosts.delete(tabId);
+        membershipChanged = true;
+      }
+    }
+
+    if (membershipChanged || portalHostSnapshot.size !== hosts.size) {
+      setPortalHostSnapshot(new Map(hosts));
+    }
+  }, [stableTabIds, tabPlacementMap, slotSyncTick, portalHostSnapshot.size]);
+
+  const draggedTab = visualDragTabId
+    ? getOwnTab(tabs, visualDragTabId)
+    : undefined;
   const draggedTabTitle = draggedTab ? pick(draggedTab.title) : '';
 
   const activeNarrowSideTab = activeNarrowSideTabId
-    ? tabs[activeNarrowSideTabId]
+    ? getOwnTab(tabs, activeNarrowSideTabId)
     : undefined;
   const isNarrowSideBtw = activeNarrowSideTab?.kind === 'btw';
 
@@ -1455,7 +1833,7 @@ export function SplitWorkbenchCanvas({
             />
           </section>
 
-          {/* 720px 窄屏：旁栏以遮罩 + 浮层覆盖会话，可随时关闭 */}
+          {/* 720px 窄屏：旁栏以遮罩 + 浮层覆盖会话，带独立 PanelRightClose 收起钮与状态微点 */}
           {showNarrowOverlay ? (
             <>
               <div
@@ -1475,7 +1853,14 @@ export function SplitWorkbenchCanvas({
                   isNarrowSideBtw ? 'bg-paper-inset' : 'bg-paper',
                 )}
               >
-                <header className="flex h-10 shrink-0 items-center gap-1 border-b border-border/60 px-1.5">
+                <header
+                  className={cn(
+                    'flex h-10 shrink-0 items-center gap-1 border-b px-1.5',
+                    isNarrowSideBtw
+                      ? 'border-foreground/12'
+                      : 'border-border/60',
+                  )}
+                >
                   <div
                     role="group"
                     data-pane-tablist="true"
@@ -1483,16 +1868,17 @@ export function SplitWorkbenchCanvas({
                     className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto"
                   >
                     {sideTabIds.map((tabId) => {
-                      const tab = tabs[tabId];
+                      const tab = getOwnTab(tabs, tabId);
                       if (!tab) return null;
                       const isSelected = activeNarrowSideTabId === tabId;
                       const titleText = pick(tab.title);
+                      const badgeText = tab.badge ? pick(tab.badge) : '';
                       return (
                         <div
                           key={tabId}
                           data-testid={`narrow-overlay-tab-${tabId}`}
                           className={cn(
-                            'flex h-7 max-w-[180px] shrink-0 items-center rounded-[7px] text-xs transition-colors duration-[150ms] ease-[var(--ease-out)]',
+                            'flex h-7 max-w-[200px] shrink-0 items-center rounded-[7px] text-xs transition-colors duration-[150ms] ease-[var(--ease-out)]',
                             isSelected
                               ? 'bg-accent text-foreground'
                               : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
@@ -1510,6 +1896,18 @@ export function SplitWorkbenchCanvas({
                             <span className="min-w-0 truncate font-medium">
                               {titleText}
                             </span>
+                            {badgeText ? (
+                              <span className="shrink-0 rounded-[4px] bg-secondary px-1 py-px text-2xs text-muted-foreground">
+                                {badgeText}
+                              </span>
+                            ) : null}
+                            {tab.running ? <Breathing /> : null}
+                            {tab.needsAttention ? (
+                              <span
+                                aria-hidden="true"
+                                className="size-1.5 shrink-0 rounded-full bg-warning-dot"
+                              />
+                            ) : null}
                           </button>
                           <button
                             type="button"
@@ -1525,18 +1923,32 @@ export function SplitWorkbenchCanvas({
                       );
                     })}
                   </div>
-                  <Button
-                    type="button"
-                    size="icon-xs"
-                    variant="ghost"
-                    data-testid="narrow-close-overlay-btn"
-                    aria-label={pick(SPLIT_WORKBENCH_COPY.closeSideOverlay)}
-                    onClick={() => {
-                      setNarrowOverlayDismissed(true);
-                    }}
-                  >
-                    <X aria-hidden="true" className="size-3.5" />
-                  </Button>
+                  <span
+                    aria-hidden="true"
+                    className="mx-0.5 h-4 w-px shrink-0 bg-border"
+                  />
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <Button
+                        type="button"
+                        size="icon-xs"
+                        variant="ghost"
+                        data-testid="narrow-close-overlay-btn"
+                        aria-label={pick(SPLIT_WORKBENCH_COPY.closeSideOverlay)}
+                        onClick={() => {
+                          setNarrowOverlayDismissed(true);
+                        }}
+                      >
+                        <PanelRightClose
+                          aria-hidden="true"
+                          className="size-3.5"
+                        />
+                      </Button>
+                    </TooltipTrigger>
+                    <TooltipContent side="bottom">
+                      {pick(SPLIT_WORKBENCH_COPY.closeSideOverlay)}
+                    </TooltipContent>
+                  </Tooltip>
                 </header>
                 <PaneContentSlot
                   slotId={NARROW_OVERLAY_SLOT_ID}
@@ -1557,7 +1969,9 @@ export function SplitWorkbenchCanvas({
             focusedGroupId={focusedGroupId}
             maximizedGroupId={effectiveMaximizedGroupId}
             resizingSplitId={resizingSplitId}
-            dragTabId={effectiveDragTabId}
+            resettingSplitId={resettingSplitId}
+            isRealDragActive={isRealDragActive}
+            visualDragTabId={visualDragTabId}
             draggedTabTitle={draggedTabTitle}
             effectiveHover={effectiveHover}
             evaluateDrop={evaluateDrop}
@@ -1573,18 +1987,19 @@ export function SplitWorkbenchCanvas({
             onDropOnPane={handleDropOnPane}
             onStartSplitResize={handleStartSplitResize}
             onResetSplitRatio={handleResetSplitRatio}
+            onResetTransitionEnd={handleResetTransitionEnd}
             onKeyboardResizeSplit={handleKeyboardResizeSplit}
             onRegisterSlot={registerSlot}
           />
         </div>
       )}
 
-      {/* 按 tabId 稳定映射的保活内容投射层：每个 tabId 绑定唯一恒定 Portal 宿主节点，跨格换位与拆格零卸载重建 */}
+      {/* 按 tabId 稳定映射的保活内容投射层：每个 tabId 绑定恒定 Portal 宿主，点正文同步聚焦该格 */}
       <div ref={parkingRef} className="hidden" aria-hidden="true" />
       {stableTabIds.map((tabId) => {
-        const tab = tabs[tabId];
+        const tab = getOwnTab(tabs, tabId);
         const placement = tabPlacementMap.get(tabId);
-        const hostElement = tabHosts[tabId];
+        const hostElement = portalHostSnapshot.get(tabId);
         if (!tab || !placement || !hostElement) return null;
 
         const ctx: SplitWorkbenchTabRenderContext = {
@@ -1601,7 +2016,20 @@ export function SplitWorkbenchCanvas({
           },
         };
 
-        return createPortal(renderTabContent(tab, ctx), hostElement, tabId);
+        return createPortal(
+          <div
+            className="h-full min-h-0 w-full min-w-0"
+            onPointerDownCapture={() => {
+              if (!placement.isOverlay) {
+                setFocusedGroupId(placement.groupId);
+              }
+            }}
+          >
+            {renderTabContent(tab, ctx)}
+          </div>,
+          hostElement,
+          tabId,
+        );
       })}
     </div>
   );

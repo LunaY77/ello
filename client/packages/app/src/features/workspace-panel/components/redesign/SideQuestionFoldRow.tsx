@@ -3,7 +3,8 @@
  *
  * 交互规范（对齐设计定稿 §3.4 与 `assets/10-side-question-light.png` / `11-tool-light.png`）：
  * 1. 未带回结论时（`streaming / ready / promoted`）：仅渲染轻量单行问题入口，点击立即复开/聚焦旁问面板；
- * 2. 已带回结论时（`merged`）：默认展开带细边框的轻卡片展示结论摘要，同时支持折起/展开摘要与随时再打开旁问；
+ * 2. 已带回结论时（`merged`）：有结论摘要时默认展开带细边框的轻卡片，同时支持折起/展开摘要与随时再打开旁问；
+ *    若结论摘要为空则不渲染冗余空折叠按钮，仅保留标题与「打开旁问」入口；
  * 3. DOM 结构严格避免 `<button>` 嵌套交互元素，确保 Light/Dark 双主题下 `axe-core` 0 违规。
  */
 
@@ -45,10 +46,11 @@ export function SideQuestionFoldRow({
   const [expanded, setExpanded] = useState(defaultExpanded);
 
   const questionText = pick(data.question);
-  const conclusionText = pick(data.conclusionSummary);
+  const conclusionText = pick(data.conclusionSummary).trim();
   const isMerged = data.status === 'merged';
   const isStreaming = data.status === 'streaming';
   const isPromoted = data.status === 'promoted';
+  const hasConclusion = conclusionText.length > 0;
 
   // 未带回结论：单行轻量按钮，点击直接复开旁问面板。
   if (!isMerged) {
@@ -92,12 +94,12 @@ export function SideQuestionFoldRow({
     );
   }
 
-  // 已带回结论：细边框轻卡片，默认展开展示结论摘要，并保持独立折叠钮与再打开钮无嵌套冲突。
+  // 已带回结论：细边框轻卡片；有摘要时提供独立折叠钮与再打开钮，无摘要时不渲染冗余折叠钮。
   return (
     <div
       data-testid={`side-question-fold-row-${data.id}`}
       data-status={data.status}
-      data-expanded={expanded ? 'true' : 'false'}
+      data-expanded={hasConclusion && expanded ? 'true' : 'false'}
       className={cn(
         'max-w-full rounded-[10px] border border-border bg-paper transition-colors duration-[150ms] ease-[var(--ease-out)]',
         active && 'border-ring',
@@ -105,28 +107,39 @@ export function SideQuestionFoldRow({
       )}
     >
       <div className="flex items-start gap-1 px-2.5 py-2">
-        <button
-          type="button"
-          aria-expanded={expanded}
-          aria-label={`${pick(SPLIT_WORKBENCH_COPY.sideQuestionFoldToggle)}: ${questionText}`}
-          onClick={() => {
-            setExpanded((prev) => !prev);
-          }}
-          className="flex min-w-0 flex-1 items-start gap-2 rounded-[6px] text-left text-sm leading-5 text-muted-foreground transition-colors duration-[150ms] ease-[var(--ease-out)] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-        >
-          <MessageCircleQuestion
-            aria-hidden="true"
-            className="mt-0.5 size-3.5 shrink-0 text-muted-foreground"
-          />
-          <span className="min-w-0 flex-1 font-medium">{questionText}</span>
-          <ChevronDown
-            aria-hidden="true"
-            className={cn(
-              'mt-0.5 size-3.5 shrink-0 text-muted-foreground transition-transform duration-[180ms] ease-[var(--ease-out)]',
-              expanded && 'rotate-180',
-            )}
-          />
-        </button>
+        {hasConclusion ? (
+          <button
+            type="button"
+            data-testid={`side-question-toggle-${data.id}`}
+            aria-expanded={expanded}
+            aria-label={`${pick(SPLIT_WORKBENCH_COPY.sideQuestionFoldToggle)}: ${questionText}`}
+            onClick={() => {
+              setExpanded((prev) => !prev);
+            }}
+            className="flex min-w-0 flex-1 items-start gap-2 rounded-[6px] text-left text-sm leading-5 text-muted-foreground transition-colors duration-[150ms] ease-[var(--ease-out)] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+          >
+            <MessageCircleQuestion
+              aria-hidden="true"
+              className="mt-0.5 size-3.5 shrink-0 text-muted-foreground"
+            />
+            <span className="min-w-0 flex-1 font-medium">{questionText}</span>
+            <ChevronDown
+              aria-hidden="true"
+              className={cn(
+                'mt-0.5 size-3.5 shrink-0 text-muted-foreground transition-transform duration-[180ms] ease-[var(--ease-out)]',
+                expanded && 'rotate-180',
+              )}
+            />
+          </button>
+        ) : (
+          <div className="flex min-w-0 flex-1 items-start gap-2 text-left text-sm leading-5 text-muted-foreground">
+            <MessageCircleQuestion
+              aria-hidden="true"
+              className="mt-0.5 size-3.5 shrink-0 text-muted-foreground"
+            />
+            <span className="min-w-0 flex-1 font-medium">{questionText}</span>
+          </div>
+        )}
 
         <button
           type="button"
@@ -142,7 +155,7 @@ export function SideQuestionFoldRow({
         </button>
       </div>
 
-      {expanded && conclusionText ? (
+      {hasConclusion && expanded ? (
         <div
           data-testid={`side-question-conclusion-${data.id}`}
           className="px-8 pb-2.5 text-sm leading-relaxed text-foreground"

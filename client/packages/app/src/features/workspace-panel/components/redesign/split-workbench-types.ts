@@ -3,17 +3,20 @@
  *
  * 架构不变量：
  * 1. 所有布局变更统一复用 `@/store/workbench-layout` 纯函数引擎，本模块仅补充展示元数据、
- *    三档窗口宽度映射（`>=1280` / `960–1279` / `<960`）、拖拽落点命中计算与稳定标签顺序提取。
+ *    三档窗口宽度映射（`>=1280` / `960–1279` / `<960`）、画布有效内容区扣除计算、
+ *    全局 `Esc` 守卫、拖拽落点命中计算与稳定标签顺序提取。
  * 2. 所有用户可见默认文案均以 `LocalizedText`（`{ zh, en }`）表达，由组件经 `useI18n().pick()` 渲染，
- *    严禁在组件内硬编码单语字符串或修改全局 `messages.ts`。
+ *    严禁在组件内硬编码单语字符串、技术状态码或修改全局 `messages.ts`。
  */
 
 import type { LocalizedText } from '@/lib/i18n';
+import { getOverlaysState } from '@/store/overlays';
 import {
   listGroups,
   type DropEdge,
   type DropRejectReason,
   type LayoutNode,
+  type SplitDirection,
   type ViewportSize,
 } from '@/store/workbench-layout';
 
@@ -34,7 +37,7 @@ export interface SplitWorkbenchTab {
   kind: WorkbenchTabKind;
   /** 标签标题；支持纯字符串或双语对象，由 `useI18n().pick()` 消费。 */
   title: string | LocalizedText;
-  /** 可选紧凑附加标识（如域名或状态徽章）。 */
+  /** 可选紧凑附加标识（如域名或 Bot 纯名）。 */
   badge?: string | LocalizedText;
   /** 关联会话 ID（主会话、对照会话或旁问来源会话）。 */
   sessionId?: string;
@@ -84,7 +87,7 @@ export interface SideQuestionFoldRowData {
 /** 对应设计定稿 §6 的三档窗口宽度模式。 */
 export type WorkbenchViewportMode = 'wide' | 'compact' | 'narrow';
 
-/** 拖拽预演目标（同时供真实 HTML5 拖拽与 Storybook/单测确定性展示使用）。 */
+/** 拖拽预演目标（同时供 Storybook 与单测确定性展示使用，绝不拦截画布点击）。 */
 export interface SplitWorkbenchDropPreview {
   tabId: string;
   targetGroupId: string;
@@ -119,6 +122,12 @@ export const COMPACT_BREAKPOINT = 960;
 /** 边缘四向拆格判定阈值（距容器四边 30% 范围内判定为拆格，中心 40% 为并入标签组）。 */
 export const DROP_EDGE_THRESHOLD = 0.3;
 
+/** 画布四周外边距总占用（`p-2` 即左右/上下各 8px，合计 16px）。 */
+export const CANVAS_PADDING_TOTAL = 16;
+
+/** 分屏分割线占用像素宽度（`w-2` / `h-2` = 8px）。 */
+export const SPLIT_GUTTER_SIZE = 8;
+
 /** HTML5 Drag-and-Drop 私有 MIME 类型，避免误接外部文本拖入。 */
 export const WORKBENCH_TAB_MIME = 'application/x-ello-workbench-tab';
 
@@ -128,6 +137,22 @@ export const FALLBACK_VIEWPORT: ViewportSize = {
   height: 760,
 };
 
+const FOREGROUND_OVERLAY_SELECTOR =
+  '[role="dialog"], [role="alertdialog"], [aria-modal="true"], [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper]';
+
+const EDITABLE_OR_TERMINAL_SELECTOR =
+  'input, textarea, select, [contenteditable=""], [contenteditable="true"], [role="textbox"], .xterm';
+
+/** 以 `Object.hasOwn` 安全读取标签元数据，杜绝 `toString`/`__proto__` 等原型链属性命中。 */
+export function getOwnTab(
+  tabs: Readonly<Record<string, SplitWorkbenchTab>>,
+  tabId: string,
+): SplitWorkbenchTab | undefined {
+  return Object.prototype.hasOwnProperty.call(tabs, tabId)
+    ? tabs[tabId]
+    : undefined;
+}
+
 /** 根据当前容器宽度映射三档排版模式。 */
 export function resolveWorkbenchViewportMode(
   width: number,
@@ -135,6 +160,151 @@ export function resolveWorkbenchViewportMode(
   if (width >= WIDE_BREAKPOINT) return 'wide';
   if (width >= COMPACT_BREAKPOINT) return 'compact';
   return 'narrow';
+}
+
+/** 递归统计布局树在指定轴向上的最大分割线数量（用于精确扣除 `8px` 分割线占位）。 */
+function countMaxAxisSplits(node: LayoutNode, axis: SplitDirection): number {
+  if (node.type === 'group') return 0;
+  const aSplits = countMaxAxisSplits(node.a, axis);
+  const bSplits = countMaxAxisSplits(node.b, axis);
+  if (node.dir === axis) {
+    return aSplits + bSplits + 1;
+  }
+  return Math.max(aSplits, bSplits);
+}
+
+/**
+ * 扣除画布外边距（`16px`）与分割线占用（每条 `8px`），得到叶分屏真实可用视口尺寸，
+ * 避免 `canDropTab` / `resizeSplit` 高估可用宽高而放行小于 `320×200` 的实际渲染格。
+ */
+export function computeInnerWorkbenchViewport(
+  viewport: ViewportSize,
+  layout: LayoutNode,
+  pendingSplitEdge?: DropEdge,
+): ViewportSize {
+  const rowSplits =
+    countMaxAxisSplits(layout, 'row') +
+    (pendingSplitEdge === 'left' || pendingSplitEdge === 'right' ? 1 : 0);
+  const colSplits =
+    countMaxAxisSplits(layout, 'col') +
+    (pendingSplitEdge === 'top' || pendingSplitEdge === 'bottom' ? 1 : 0);
+  return {
+    width: Math.max(
+      0,
+      viewport.width - CANVAS_PADDING_TOTAL - rowSplits * SPLIT_GUTTER_SIZE,
+    ),
+    height: Math.max(
+      0,
+      viewport.height - CANVAS_PADDING_TOTAL - colSplits * SPLIT_GUTTER_SIZE,
+    ),
+  };
+}
+
+/**
+ * 在不修改外部 3–4 格原始布局树的前提下，对 `compact` 模式派生的 2 格视图叠加本地活动标签与分割比例覆写。
+ */
+export function applyCompactViewOverrides(
+  node: LayoutNode,
+  activeByGroup: ReadonlyMap<string, string>,
+  ratioBySplit: ReadonlyMap<string, number>,
+): LayoutNode {
+  if (node.type === 'group') {
+    const preferred = activeByGroup.get(node.id);
+    if (
+      preferred &&
+      preferred !== node.active &&
+      node.tabs.includes(preferred)
+    ) {
+      return { ...node, active: preferred };
+    }
+    return node;
+  }
+  const nextA = applyCompactViewOverrides(node.a, activeByGroup, ratioBySplit);
+  const nextB = applyCompactViewOverrides(node.b, activeByGroup, ratioBySplit);
+  const preferredRatio = ratioBySplit.get(node.id);
+  const nextRatio =
+    preferredRatio !== undefined && Number.isFinite(preferredRatio)
+      ? preferredRatio
+      : node.ratio;
+  if (nextA === node.a && nextB === node.b && nextRatio === node.ratio) {
+    return node;
+  }
+  return { ...node, ratio: nextRatio, a: nextA, b: nextB };
+}
+
+/** 判断是否为 IME 组合输入态（同时覆盖标准 `isComposing` 与 WebKit `keyCode === 229`）。 */
+function isImeComposingKeyEvent(event: {
+  isComposing?: boolean;
+  keyCode?: number;
+}): boolean {
+  return event.isComposing === true || event.keyCode === 229;
+}
+
+/**
+ * 判断全局 `Escape` 按键事件是否应由当前分屏工作台消费：
+ * 1. 拦截已消费、长按重复、带修饰键或 IME 组合输入（含 WebKit `keyCode === 229`）；
+ * 2. 拦截画布未挂载、隐藏或处于 `[inert]` 后台保活容器内的情形；
+ * 3. 拦截全局弹窗 Store 或 DOM 前景浮层（dialog/menu/listbox/radix popper）打开的情形；
+ * 4. 拦截焦点或事件源位于输入框、编辑器或 `.xterm` 终端内的情形。
+ */
+export function shouldHandleWorkbenchEscape(
+  event: KeyboardEvent,
+  canvasRoot: HTMLElement | null,
+): boolean {
+  if (event.key !== 'Escape') return false;
+  if (event.defaultPrevented || event.repeat) return false;
+  if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) {
+    return false;
+  }
+  if (isImeComposingKeyEvent(event)) return false;
+
+  if (!canvasRoot || !canvasRoot.isConnected) return false;
+  if (canvasRoot.closest('[inert], [hidden], [aria-hidden="true"]')) {
+    return false;
+  }
+  if (
+    typeof window !== 'undefined' &&
+    typeof window.getComputedStyle === 'function'
+  ) {
+    const style = window.getComputedStyle(canvasRoot);
+    if (style.display === 'none' || style.visibility === 'hidden') {
+      return false;
+    }
+  }
+
+  if (getOverlaysState().dialog !== null) return false;
+
+  if (typeof document !== 'undefined') {
+    const foregroundLayers = document.querySelectorAll(
+      FOREGROUND_OVERLAY_SELECTOR,
+    );
+    for (const layer of foregroundLayers) {
+      if (
+        layer.closest('[hidden], [inert]') ||
+        layer.getAttribute('data-state') === 'closed'
+      ) {
+        continue;
+      }
+      return false;
+    }
+
+    const activeElement = document.activeElement;
+    if (
+      activeElement instanceof Element &&
+      activeElement.closest(EDITABLE_OR_TERMINAL_SELECTOR)
+    ) {
+      return false;
+    }
+  }
+
+  if (
+    event.target instanceof Element &&
+    event.target.closest(EDITABLE_OR_TERMINAL_SELECTOR)
+  ) {
+    return false;
+  }
+
+  return true;
 }
 
 /**
@@ -146,7 +316,14 @@ export function resolveDropEdge(
   clientY: number,
   rect: Pick<DOMRectReadOnly, 'left' | 'top' | 'width' | 'height'>,
 ): DropEdge {
-  if (rect.width <= 0 || rect.height <= 0) return 'center';
+  if (
+    rect.width <= 0 ||
+    rect.height <= 0 ||
+    !Number.isFinite(clientX) ||
+    !Number.isFinite(clientY)
+  ) {
+    return 'center';
+  }
   const rx = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
   const ry = Math.min(1, Math.max(0, (clientY - rect.top) / rect.height));
   const candidates: Array<[Exclude<DropEdge, 'center'>, number]> = [
@@ -162,13 +339,17 @@ export function resolveDropEdge(
 }
 
 /**
- * 提取布局树中全部唯一 `tabId`，并按字母序稳定排列供顶层 Portal 列表挂载。
+ * 提取布局树中全部有效唯一 `tabId`（过滤不在 `tabs` 字典内的孤立 ID），并按字母序稳定排列供顶层 Portal 挂载。
  * 保证无论标签在二叉树内如何换位、拆格或折叠，React 子树 Key 与挂载次序完全不变，零重建。
  */
-export function collectStableLayoutTabIds(layout: LayoutNode): string[] {
+export function collectStableLayoutTabIds(
+  layout: LayoutNode,
+  tabs?: Readonly<Record<string, SplitWorkbenchTab>>,
+): string[] {
   const seen = new Set<string>();
   for (const group of listGroups(layout)) {
     for (const tabId of group.tabs) {
+      if (tabs && !getOwnTab(tabs, tabId)) continue;
       seen.add(tabId);
     }
   }
@@ -176,17 +357,19 @@ export function collectStableLayoutTabIds(layout: LayoutNode): string[] {
 }
 
 /**
- * 按视觉顺序提取除主会话之外的全部旁栏标签 ID（用于 `<960px` 窄屏覆盖层标签切换）。
+ * 按视觉顺序提取除主会话之外的全部有效旁栏标签 ID（用于 `<960px` 窄屏覆盖层标签切换）。
  */
 export function extractSideTabIds(
   layout: LayoutNode,
   protectedSessionTabId: string,
+  tabs?: Readonly<Record<string, SplitWorkbenchTab>>,
 ): string[] {
   const seen = new Set<string>();
   const ordered: string[] = [];
   for (const group of listGroups(layout)) {
     for (const tabId of group.tabs) {
       if (tabId === protectedSessionTabId || seen.has(tabId)) continue;
+      if (tabs && !getOwnTab(tabs, tabId)) continue;
       seen.add(tabId);
       ordered.push(tabId);
     }
@@ -202,8 +385,9 @@ export function resolveActiveSideTabId(
   layout: LayoutNode,
   protectedSessionTabId: string,
   preferredTabId: string | null,
+  tabs?: Readonly<Record<string, SplitWorkbenchTab>>,
 ): string | null {
-  const sideTabIds = extractSideTabIds(layout, protectedSessionTabId);
+  const sideTabIds = extractSideTabIds(layout, protectedSessionTabId, tabs);
   if (sideTabIds.length === 0) return null;
   if (preferredTabId && sideTabIds.includes(preferredTabId)) {
     return preferredTabId;
@@ -219,7 +403,7 @@ export function resolveActiveSideTabId(
   return sideTabIds[0] ?? null;
 }
 
-/** 集中管理重构工作台的双语静态文案（全部经 `useI18n().pick()` 消费）。 */
+/** 集中管理重构工作台的双语静态文案（全部经 `useI18n().pick()` 消费，零技术状态码外泄）。 */
 export const SPLIT_WORKBENCH_COPY = {
   maximizePane: { zh: '放大此格', en: 'Maximize pane' },
   restorePane: { zh: '还原分屏（Esc）', en: 'Restore split (Esc)' },
@@ -232,8 +416,8 @@ export const SPLIT_WORKBENCH_COPY = {
   dropSplitTop: { zh: '放到上方', en: 'Place on top' },
   dropSplitBottom: { zh: '放到下方', en: 'Place on bottom' },
   dropRejectMinSize: {
-    zh: '空间不足：每格不能小于 320×200',
-    en: 'Not enough space: minimum pane size is 320×200',
+    zh: '空间不足：最小 320×200',
+    en: 'Min pane size: 320×200',
   },
   dropRejectInvalid: {
     zh: '当前位置无法放置',
@@ -241,7 +425,7 @@ export const SPLIT_WORKBENCH_COPY = {
   },
   sideOverlayRegion: { zh: '旁边的一栏', en: 'Side pane overlay' },
   paneTablistLabel: { zh: '分屏标签栏', en: 'Pane tabs' },
-  closeSideOverlay: { zh: '关闭旁栏覆盖', en: 'Close side overlay' },
+  closeSideOverlay: { zh: '收起旁栏', en: 'Hide side pane' },
   reopenSideOverlay: { zh: '展开旁栏', en: 'Show side pane' },
   compareBadge: { zh: '对照', en: 'Compare' },
   sideQuestionBadge: { zh: '旁问', en: 'Side question' },
@@ -256,12 +440,12 @@ export const SPLIT_WORKBENCH_COPY = {
   sideQuestionInputLabel: { zh: '旁问输入', en: 'Side question input' },
   sideQuestionSend: { zh: '发送旁问', en: 'Send side question' },
   sideQuestionStreamingHint: {
-    zh: '回复中，完成后可带回结论',
-    en: 'Replying — bring back when finished',
+    zh: '正在回复，完成后可带回',
+    en: 'Replying — bring back once done',
   },
   sideQuestionConflict409Hint: {
-    zh: '旁问仍在运行（409），请稍后再带回结论',
-    en: 'Side question still running (409) — wait to merge',
+    zh: '仍在回复，完成后可带回',
+    en: 'Still replying — bring back once done',
   },
   sideQuestionMergedNotice: {
     zh: '结论已带回原会话',
@@ -297,8 +481,8 @@ export function getDropRejectLabel(
 ): LocalizedText {
   if (reason === 'max_panes') {
     return {
-      zh: `已达上限：最多同时分出 ${maxPanes} 格`,
-      en: `Limit reached: maximum ${maxPanes} panes`,
+      zh: `已达上限：最多 ${maxPanes} 格`,
+      en: `Max ${maxPanes} panes reached`,
     };
   }
   if (reason === 'min_size') {
