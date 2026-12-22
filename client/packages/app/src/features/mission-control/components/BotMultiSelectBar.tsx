@@ -471,6 +471,11 @@ export function BotMultiSelectBar({
                         />
                         <span className="min-w-0 flex-1 truncate">
                           {stat.pureName}
+                          {stat.bot.paused || !stat.bot.enabled ? (
+                            <span className="ml-1 text-[10.5px] text-muted-foreground">
+                              ({pick({ zh: '已暂停', en: 'Paused' })})
+                            </span>
+                          ) : null}
                         </span>
                         {stat.needsYouCount > 0 ? (
                           <span className="shrink-0 text-[11px] font-medium text-warning tabular-nums">
@@ -545,6 +550,11 @@ export function BotMultiSelectBar({
                         />
                         <span className="min-w-0 flex-1 truncate">
                           {stat.pureName}
+                          {stat.bot.paused || !stat.bot.enabled ? (
+                            <span className="ml-1 text-[10.5px] text-muted-foreground">
+                              ({pick({ zh: '已暂停', en: 'Paused' })})
+                            </span>
+                          ) : null}
                         </span>
                         {stat.waitingCount > 0 ? (
                           <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">

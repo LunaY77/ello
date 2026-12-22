@@ -1,7 +1,9 @@
 import {
   AlertCircle,
   ArrowRight,
+  ArrowUpRight,
   Check,
+  Clock,
   History,
   Loader2,
   Pencil,
@@ -10,6 +12,7 @@ import {
   Terminal,
   Trash2,
   Workflow as WorkflowIcon,
+  X,
 } from 'lucide-react';
 import { useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
@@ -37,6 +40,7 @@ import {
 import { useI18n } from '@/hooks/use-i18n';
 import type { Workflow, WorkflowRun } from '@/lib/api';
 import { describeError, isConflict } from '@/lib/errors';
+import { navigate } from '@/lib/navigation';
 import { useOverlaysActions } from '@/store/overlays';
 import { cn } from '@/utils/cn';
 import { formatCompactAge, relativeAgo } from '@/utils/format';
@@ -46,6 +50,16 @@ function formatRunStatus(
   pick: (labels: { zh: string; en: string }) => string,
 ): { label: string; className: string } {
   switch (status) {
+    case 'queued':
+      return {
+        label: pick({ zh: '排队中', en: 'Queued' }),
+        className: 'bg-muted text-muted-foreground',
+      };
+    case 'prechecking':
+      return {
+        label: pick({ zh: '前置检查中', en: 'Checking' }),
+        className: 'bg-muted text-foreground',
+      };
     case 'running':
       return {
         label: pick({ zh: '运行中', en: 'Running' }),
@@ -64,11 +78,6 @@ function formatRunStatus(
     case 'skipped_precheck':
       return {
         label: pick({ zh: '检查未满足已跳过', en: 'Skipped by check' }),
-        className: 'bg-muted text-muted-foreground',
-      };
-    default:
-      return {
-        label: pick({ zh: '空闲', en: 'Idle' }),
         className: 'bg-muted text-muted-foreground',
       };
   }
@@ -152,6 +161,20 @@ function WorkflowRunsDrawer({ wfId }: { wfId: string }) {
               )}
             </div>
             <div className="flex items-center gap-2 font-mono text-muted-foreground tabular-nums">
+              {run.session_id && (
+                <button
+                  type="button"
+                  data-testid={`workflow-run-session-${run.id}`}
+                  onClick={() => {
+                    if (!run.session_id) return;
+                    navigate(run.session_id);
+                  }}
+                  className="inline-flex items-center gap-0.5 font-sans text-2xs font-medium text-foreground underline-offset-2 hover:underline"
+                >
+                  <span>{pick({ zh: '查看会话', en: 'Open session' })}</span>
+                  <ArrowUpRight aria-hidden="true" className="size-3" />
+                </button>
+              )}
               {run.duration_ms !== null && run.duration_ms !== undefined && (
                 <span>{run.duration_ms}ms</span>
               )}
@@ -175,11 +198,27 @@ export function WorkflowsView() {
 
   const [runningIds, setRunningIds] = useState<Set<string>>(() => new Set());
   const [togglingId, setTogglingId] = useState<string | null>(null);
+  const [cancellingWaitIds, setCancellingWaitIds] = useState<Set<string>>(
+    () => new Set(),
+  );
   const [expandedRunsId, setExpandedRunsId] = useState<string | null>(null);
   const [editingWorkflow, setEditingWorkflow] = useState<Workflow | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Workflow | null>(null);
   const [deleting, setDeleting] = useState(false);
   const cancelDeleteRef = useRef<HTMLButtonElement>(null);
+
+  const { recurringWorkflows, onceWaits } = useMemo(() => {
+    const recurring: Workflow[] = [];
+    const waits: Workflow[] = [];
+    for (const wf of workflows) {
+      if (wf.once) {
+        waits.push(wf);
+      } else {
+        recurring.push(wf);
+      }
+    }
+    return { recurringWorkflows: recurring, onceWaits: waits };
+  }, [workflows]);
 
   const botHandleMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -254,6 +293,29 @@ export function WorkflowsView() {
     }
   };
 
+  const handleCancelOnceWait = async (waitWorkflow: Workflow) => {
+    if (!shell || cancellingWaitIds.has(waitWorkflow.id)) return;
+    setCancellingWaitIds((prev) => new Set(prev).add(waitWorkflow.id));
+    try {
+      await shell.api.deleteWorkflow(waitWorkflow.id);
+      await invalidateWorkflows();
+      toast.success(
+        pick({
+          zh: `已取消等待「${waitWorkflow.name}」`,
+          en: `Cancelled wait "${waitWorkflow.name}"`,
+        }),
+      );
+    } catch (error) {
+      toast.error(describeError(error).text);
+    } finally {
+      setCancellingWaitIds((prev) => {
+        const next = new Set(prev);
+        next.delete(waitWorkflow.id);
+        return next;
+      });
+    }
+  };
+
   const handleConfirmDelete = async () => {
     if (!shell || !deleteTarget || deleting) return;
     setDeleting(true);
@@ -303,22 +365,152 @@ export function WorkflowsView() {
           </div>
         )}
 
-        {shell !== null && !isLoading && workflows.length === 0 && (
-          <div className="flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-border bg-card/40 px-6 py-14 text-center">
-            <WorkflowIcon className="size-6 text-muted-foreground/70" />
-            <p className="text-sm font-medium text-muted-foreground">
-              {t('wf.empty')}
-            </p>
-          </div>
+        {shell !== null &&
+          !isLoading &&
+          recurringWorkflows.length === 0 &&
+          onceWaits.length === 0 && (
+            <div className="flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-border bg-card/40 px-6 py-14 text-center">
+              <WorkflowIcon className="size-6 text-muted-foreground/70" />
+              <p className="text-sm font-medium text-muted-foreground">
+                {t('wf.empty')}
+              </p>
+            </div>
+          )}
+
+        {onceWaits.length > 0 && (
+          <section
+            data-testid="workflows-once-waits-section"
+            aria-label={pick({ zh: '等待中（一次）', en: 'Waiting (once)' })}
+            className="flex flex-col gap-2.5"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Clock
+                  aria-hidden="true"
+                  className="size-3.5 text-muted-foreground"
+                />
+                <h2 className="text-xs font-medium text-foreground">
+                  {pick({ zh: '等待中（一次）', en: 'Waiting (once)' })}
+                </h2>
+                <span className="rounded-full bg-muted px-1.5 py-0.5 font-mono text-[10.5px] text-muted-foreground tabular-nums">
+                  {onceWaits.length}
+                </span>
+              </div>
+            </div>
+            <div
+              role="list"
+              aria-label={pick({ zh: '等待中（一次）', en: 'Waiting (once)' })}
+              className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card"
+            >
+              {onceWaits.map((waitWf) => {
+                const botHandle =
+                  botHandleMap.get(waitWf.bot_id) ?? waitWf.bot_id;
+                const conditionSummary = waitWf.schedule_expr
+                  ? `${waitWf.trigger_kind}: ${waitWf.schedule_expr}`
+                  : waitWf.trigger_kind;
+                const cancelling = cancellingWaitIds.has(waitWf.id);
+                const deadlineLabel = waitWf.deadline_at
+                  ? pick({
+                      zh: `截止 ${new Date(waitWf.deadline_at).toLocaleString()}`,
+                      en: `Until ${new Date(waitWf.deadline_at).toLocaleString()}`,
+                    })
+                  : null;
+                return (
+                  <div
+                    key={waitWf.id}
+                    role="listitem"
+                    data-testid={`once-wait-row-${waitWf.id}`}
+                    className="flex flex-wrap items-center gap-3 px-4 py-3 sm:flex-nowrap"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="truncate text-sm font-medium text-foreground">
+                          {waitWf.name}
+                        </span>
+                        <span className="inline-flex items-center gap-1 rounded-[5px] border border-border bg-secondary px-1.5 py-px text-[10.5px] font-medium text-muted-foreground">
+                          <span
+                            aria-hidden="true"
+                            className={cn(
+                              'size-1.5 rounded-full',
+                              waitWf.enabled && waitWf.last_status === 'idle'
+                                ? 'bg-running'
+                                : waitWf.last_status === 'completed'
+                                  ? 'bg-success'
+                                  : waitWf.last_status === 'failed'
+                                    ? 'bg-destructive'
+                                    : 'bg-muted-foreground/60',
+                            )}
+                          />
+                          <span>
+                            {waitWf.enabled && waitWf.last_status === 'idle'
+                              ? pick({ zh: '等待中', en: 'Waiting' })
+                              : waitWf.last_status === 'completed'
+                                ? pick({ zh: '已触发', en: 'Fired' })
+                                : waitWf.last_status === 'failed'
+                                  ? pick({ zh: '失败', en: 'Failed' })
+                                  : pick({ zh: '已结束', en: 'Inactive' })}
+                          </span>
+                        </span>
+                        {waitWf.work_item_id && (
+                          <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10.5px] text-muted-foreground">
+                            {waitWf.work_item_id}
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                        <span className="font-mono tabular-nums">
+                          {conditionSummary}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-sans font-medium text-foreground/85">
+                          {botHandle}
+                        </span>
+                        {deadlineLabel && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-mono text-2xs tabular-nums">
+                              {deadlineLabel}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        data-testid={`cancel-once-wait-${waitWf.id}`}
+                        disabled={cancelling}
+                        onClick={() => {
+                          void handleCancelOnceWait(waitWf);
+                        }}
+                        className="text-muted-foreground hover:text-destructive"
+                      >
+                        {cancelling ? (
+                          <Loader2 className="size-3 animate-spin" />
+                        ) : (
+                          <X className="size-3" />
+                        )}
+                        <span>
+                          {pick({ zh: '取消等待', en: 'Cancel wait' })}
+                        </span>
+                      </Button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
         )}
 
-        {workflows.length > 0 && (
+        {recurringWorkflows.length > 0 && (
           <div
             role="list"
             aria-label={t('nav.workflows')}
             className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card"
           >
-            {workflows.map((workflow) => {
+            {recurringWorkflows.map((workflow) => {
               const botHandle =
                 botHandleMap.get(workflow.bot_id) ?? workflow.bot_id;
               const targetLabel = workflow.target_connector_id
@@ -373,6 +565,12 @@ export function WorkflowsView() {
                           className="size-3 shrink-0 opacity-70"
                         />
                         <span>{targetLabel}</span>
+                        {workflow.target_connector_id &&
+                          workflow.target_peer_id && (
+                            <span className="font-mono text-2xs text-muted-foreground">
+                              ({workflow.target_peer_id})
+                            </span>
+                          )}
                       </div>
                     </div>
 

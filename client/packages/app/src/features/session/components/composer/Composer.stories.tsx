@@ -275,3 +275,33 @@ export const CmdEnterAndPathSilent: Story = {
     },
   ],
 };
+
+/** 诚实排队与打断（supportsLiveSteer=false，如 Antigravity：移除假插队切换，暴露打断并立即发送与置顶优先）。 */
+export const HonestQueueNonLiveSteer: Story = {
+  args: {
+    sessionId: 's-agy-honest-queue',
+    running: true,
+    supportsLiveSteerOverride: false,
+    initialQueuedItems: [
+      {
+        id: 'q-honest-1',
+        segments: [{ type: 'text', text: '补跑全量 Storybook 与无障碍巡检' }],
+        plainText: '补跑全量 Storybook 与无障碍巡检',
+        attachments: [],
+        deliveryMode: 'queue',
+        createdAt: 1,
+      },
+      {
+        id: 'q-honest-2',
+        segments: [{ type: 'text', text: '优先排查 Electron 40 下载拦截归属' }],
+        plainText: '优先排查 Electron 40 下载拦截归属',
+        attachments: [],
+        deliveryMode: 'queue',
+        createdAt: 2,
+      },
+    ],
+  },
+  decorators: [
+    (Story) => <div className="w-[640px] max-w-full pt-12">{Story()}</div>,
+  ],
+};

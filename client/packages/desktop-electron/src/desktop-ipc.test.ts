@@ -18,6 +18,8 @@ import {
   KeepAwakeController,
   QuitHoldGuard,
   executeOpenIn,
+  formatUnreadBadgeText,
+  formatUnreadWindowTitle,
   readSafeLocalTextFile,
   registerDesktopIpcHandlers,
   validateCustomApp,
@@ -25,6 +27,10 @@ import {
   validateOpenInTarget,
 } from './desktop-ipc.js';
 import { createMockElectronRuntime } from './test-helpers.js';
+import {
+  createElloTrayNativeImage,
+  renderElloTrayIconPng,
+} from './tray-icon.js';
 import { WindowManager } from './window-manager.js';
 
 /**
@@ -483,5 +489,234 @@ describe('KeepAwakeController & QuitHoldGuard', () => {
     expect(handler?.({})).toEqual({ action: 'none' });
 
     unregister();
+  });
+
+  it('syncs nativeTheme, anti-flash window backgroundColor, unread Dock/taskbar badges, windowFocus, and non-empty vector tray icon', async () => {
+    const mock = createMockElectronRuntime({ systemDark: false });
+    const windowManager = new WindowManager(mock.runtime, {
+      platform: 'darwin',
+    });
+    await windowManager.createMainWindow({
+      appUrl: 'http://127.0.0.1:4198',
+    });
+    // systemDark=false + initial themeSource='system' -> light #ffffff background
+    expect(mock.mainWindowBackgroundColor).toBe('#ffffff');
+
+    const cdpProxy = new CdpWsProxy(windowManager);
+    const keepAwake = new KeepAwakeController(mock.runtime.powerSaveBlocker);
+    const quitHold = new QuitHoldGuard();
+    const trayTooltips: string[] = [];
+
+    const unregister = registerDesktopIpcHandlers({
+      ipcMain: mock.runtime.ipcMain,
+      app: mock.runtime.app,
+      shell: mock.runtime.shell,
+      nativeTheme: mock.runtime.nativeTheme,
+      windowManager,
+      cdpProxy,
+      keepAwake,
+      quitHold,
+      platform: 'darwin',
+      onUnreadBadgeChanged: (badge) => {
+        trayTooltips.push(badge.windowTitle);
+      },
+    });
+
+    // 1. 切换主题同步 nativeTheme.themeSource 与 BrowserWindow 背景色
+    const setTheme = mock.ipcHandlers.get(DESKTOP_IPC_CHANNELS.setThemeSource);
+    expect(setTheme?.({}, 'dark')).toEqual({
+      themeSource: 'dark',
+      shouldUseDarkColors: true,
+      backgroundColor: '#0a0a0b',
+    });
+    expect(mock.nativeThemeState.themeSource).toBe('dark');
+    expect(mock.mainWindowBackgroundColor).toBe('#0a0a0b');
+
+    expect(setTheme?.({}, 'light')).toEqual({
+      themeSource: 'light',
+      shouldUseDarkColors: false,
+      backgroundColor: '#ffffff',
+    });
+    expect(mock.mainWindowBackgroundColor).toBe('#ffffff');
+    expect(() => setTheme?.({}, 'neon')).toThrow(
+      /Unsupported desktop themeSource/,
+    );
+
+    // 2. 未读角标与 Needs you 提醒同步（Dock badge + setBadgeCount + 窗口标题 + 托盘提示）
+    expect(formatUnreadBadgeText(0, false)).toBe('');
+    expect(formatUnreadBadgeText(0, true)).toBe('•');
+    expect(formatUnreadBadgeText(8, false)).toBe('8');
+    expect(formatUnreadBadgeText(128, true)).toBe('99+');
+    expect(formatUnreadWindowTitle(8, false)).toBe('(8) Ello');
+
+    const setBadge = mock.ipcHandlers.get(DESKTOP_IPC_CHANNELS.setUnreadBadge);
+    expect(setBadge?.({}, { count: 7, hasNeedsYou: false })).toEqual({
+      ok: true,
+      count: 7,
+      hasNeedsYou: false,
+      badgeText: '7',
+      windowTitle: '(7) Ello',
+    });
+    expect(mock.badgeCount).toBe(7);
+    expect(mock.dockBadgeText).toBe('7');
+    expect(mock.mainWindowTitle).toBe('(7) Ello');
+
+    expect(setBadge?.({}, { count: 0, hasNeedsYou: true })).toEqual({
+      ok: true,
+      count: 0,
+      hasNeedsYou: true,
+      badgeText: '•',
+      windowTitle: '(•) Ello',
+    });
+    expect(mock.badgeCount).toBe(0);
+    expect(mock.dockBadgeText).toBe('•');
+    expect(mock.mainWindowTitle).toBe('(•) Ello');
+
+    expect(setBadge?.({}, { count: 0, hasNeedsYou: false })).toEqual({
+      ok: true,
+      count: 0,
+      hasNeedsYou: false,
+      badgeText: '',
+      windowTitle: 'Ello',
+    });
+    expect(mock.dockBadgeText).toBe('');
+    expect(mock.mainWindowTitle).toBe('Ello');
+    expect(trayTooltips).toEqual(['(7) Ello', '(•) Ello', 'Ello']);
+
+    // 3. windowFocus 唤起并聚焦主窗口
+    const focusHandler = mock.ipcHandlers.get(DESKTOP_IPC_CHANNELS.windowFocus);
+    expect(focusHandler?.({})).toEqual({ ok: true, focused: true });
+    expect(mock.appFocusCalls).toBeGreaterThan(0);
+    expect(mock.dockShowCalls).toBeGreaterThan(0);
+    expect(mock.mainWindowFocusCount).toBeGreaterThan(0);
+
+    // 4. 单色矢量模板托盘图标 PNG（1x 18x18 与 2x 36x36）严格非空且符合 PNG IHDR 规范
+    const png1x = renderElloTrayIconPng({ scaleFactor: 1 });
+    const png2x = renderElloTrayIconPng({ scaleFactor: 2 });
+    expect(png1x.buffer.subarray(0, 8)).toEqual(
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    );
+    expect(png1x.buffer.readUInt32BE(16)).toBe(18);
+    expect(png1x.buffer.readUInt32BE(20)).toBe(18);
+    expect(png2x.buffer.readUInt32BE(16)).toBe(36);
+    expect(png2x.buffer.readUInt32BE(20)).toBe(36);
+    expect(png1x.buffer.byteLength).toBeGreaterThan(80);
+    expect(png2x.buffer.byteLength).toBeGreaterThan(png1x.buffer.byteLength);
+
+    let templateMarked = false;
+    const representations: number[] = [];
+    createElloTrayNativeImage(
+      {
+        createEmpty: () => {
+          throw new Error(
+            'Should not call createEmpty when createFromBuffer exists',
+          );
+        },
+        createFromBuffer: () => ({
+          addRepresentation: ({ scaleFactor }) => {
+            representations.push(scaleFactor);
+          },
+          setTemplateImage: (flag) => {
+            templateMarked = flag;
+          },
+        }),
+      },
+      'darwin',
+    );
+    expect(representations).toEqual([2]);
+    expect(templateMarked).toBe(true);
+
+    unregister();
+  });
+
+  it('syncs renderer zoomFactor over IPC, updates getState, and immediately rescales visible WebContentsView DIP bounds', async () => {
+    const mock = createMockElectronRuntime();
+    const windowManager = new WindowManager(mock.runtime, {
+      platform: 'darwin',
+    });
+    await windowManager.createMainWindow({
+      appUrl: 'http://127.0.0.1:4198',
+    });
+
+    const cdpProxy = new CdpWsProxy(windowManager);
+    const keepAwake = new KeepAwakeController(mock.runtime.powerSaveBlocker);
+    const quitHold = new QuitHoldGuard();
+    const unregister = registerDesktopIpcHandlers({
+      ipcMain: mock.runtime.ipcMain,
+      app: mock.runtime.app,
+      shell: mock.runtime.shell,
+      windowManager,
+      cdpProxy,
+      keepAwake,
+      quitHold,
+      platform: 'darwin',
+    });
+
+    const setZoomHandler = mock.ipcHandlers.get(
+      DESKTOP_IPC_CHANNELS.setZoomFactor,
+    );
+    const createTabHandler = mock.ipcHandlers.get(
+      DESKTOP_IPC_CHANNELS.browserCreateTab,
+    );
+    const getStateHandler = mock.ipcHandlers.get(DESKTOP_IPC_CHANNELS.getState);
+    expect(setZoomHandler).toBeDefined();
+    expect(createTabHandler).toBeDefined();
+    expect(getStateHandler).toBeDefined();
+
+    // 先以默认 14px (zoom=1) 打开可见浏览器标签页，采用实测 CSS 坐标 {817, 71, 524, 1073}
+    await createTabHandler?.(
+      {},
+      {
+        browserTabId: 'btab_zoom_ipc',
+        url: 'http://localhost:5173',
+        bounds: { x: 817, y: 71, width: 524, height: 1073, visible: true },
+      },
+    );
+    const view = mock.createdViews[0]?.view;
+    expect(view?.getBounds()).toEqual({
+      x: 817,
+      y: 71,
+      width: 524,
+      height: 1073,
+    });
+
+    // 运行期通过 setZoomFactor IPC 切到 fontSize=15 (15/14)：无需重建标签页即精确换算为 DIP {875, 76, 562, 1150}
+    expect(setZoomHandler?.({}, 15 / 14)).toEqual({ zoomFactor: 15 / 14 });
+    expect(mock.getMainWebContents()?.getZoomFactor?.()).toBeCloseTo(
+      15 / 14,
+      6,
+    );
+    expect(view?.getBounds()).toEqual({
+      x: 875,
+      y: 76,
+      width: 562,
+      height: 1150,
+    });
+
+    const state = getStateHandler?.({}) as {
+      zoomFactor?: number;
+      tabs: {
+        bounds: { x: number; y: number; width: number; height: number };
+      }[];
+    };
+    expect(state.zoomFactor).toBeCloseTo(15 / 14, 6);
+    expect(state.tabs[0]?.bounds).toEqual({
+      x: 875,
+      y: 76,
+      width: 562,
+      height: 1150,
+    });
+
+    // 切到多档字号（12 / 13 / 14 / 18）并校验非数值入参被拒
+    for (const fontSize of [12, 13, 14, 18]) {
+      expect(setZoomHandler?.({}, fontSize / 14)).toEqual({
+        zoomFactor: fontSize / 14,
+      });
+    }
+    expect(() => setZoomHandler?.({}, '1.25')).toThrow(/numeric factor/);
+    expect(setZoomHandler?.({}, Number.NaN)).toEqual({ zoomFactor: 1 });
+
+    unregister();
+    windowManager.disposeAllTabs();
   });
 });

@@ -88,7 +88,7 @@ describe('CommandPaletteDialog (C28 0ms ⌘K)', () => {
       '@dev-lead',
     );
 
-    // BE-Wave 1 full search includes archived Home session for that bot
+    // Full search includes archived Home session for that bot
     await waitFor(() => {
       expect(screen.getByText('旧主会话归档样本')).toBeInTheDocument();
       expect(screen.getByText('已归档')).toBeInTheDocument();
@@ -126,5 +126,83 @@ describe('CommandPaletteDialog (C28 0ms ⌘K)', () => {
       fireEvent.keyDown(dialog, { key: '1', metaKey: true });
     });
     expect(getOverlaysState().dialog).toBeNull();
+  });
+
+  it('routes Mission Control command and session-less Needs you items to /mission-control, and opens exact secondary worktree session', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    // Add a session-less inbox item + a secondary worktree
+    backend.inbox = [
+      {
+        id: 'inb-global-only',
+        bot_id: SEED_BOT_IDS.devLead,
+        session_id: null,
+        run_id: null,
+        kind: 'choice',
+        state: 'pending',
+        title: '无会话全局待拍板事项',
+        summary: '是否开启夜间巡检？',
+        payload: { question: '是否开启夜间巡检？' },
+        revision: 1,
+        created_at: '2026-12-01T00:00:00.000Z',
+      },
+    ];
+    backend.worktrees.push({
+      id: 'wt_secondary_329',
+      project_id: SEED_PROJECT_IDS.ello,
+      repo_rel_path: '',
+      display_name: 'wt-secondary-329',
+      branch: 'fix/329-shell',
+      path: '/tmp/wt-secondary-329',
+      is_primary: false,
+      kanban_status: 'in_progress',
+      sleep_state: 'active',
+      linked_refs: [],
+      notes_md: '',
+      revision: 1,
+      created_at: '2026-12-01T00:00:00.000Z',
+      updated_at: '2026-12-01T00:00:00.000Z',
+    });
+
+    getOverlaysActions().openDialog('palette');
+    renderWithProviders(<CommandPaletteDialog />, {
+      shell: createTestShell(backend),
+    });
+
+    // 1. Clicking session-less inbox item routes to #/mission-control
+    const globalInboxOpt = await screen.findByRole('option', {
+      name: /无会话全局待拍板事项/,
+    });
+    await user.click(globalInboxOpt);
+    expect(window.location.hash).toBe('#/mission-control');
+
+    // 2. Selecting cmd:mission-control routes to #/mission-control
+    window.location.hash = '#/new';
+    act(() => {
+      getOverlaysActions().openDialog('palette');
+    });
+    const input = await screen.findByRole('combobox');
+    await user.type(input, '任务总览');
+    await user.click(await screen.findByRole('option', { name: /任务总览/ }));
+    expect(window.location.hash).toBe('#/mission-control');
+
+    // 3. Selecting secondary worktree creates/opens a session bound to wt_secondary_329
+    act(() => {
+      getOverlaysActions().openDialog('palette');
+    });
+    const input2 = await screen.findByRole('combobox');
+    await user.type(input2, 'wt-secondary-329');
+    await user.click(
+      await screen.findByRole('option', { name: /wt-secondary-329/ }),
+    );
+    await waitFor(() => {
+      const createSessionReq = backend.requests.find(
+        (r) => r.method === 'POST' && r.path === '/v1/sessions',
+      );
+      expect(createSessionReq?.body).toMatchObject({
+        project_id: SEED_PROJECT_IDS.ello,
+        worktree_id: 'wt_secondary_329',
+      });
+    });
   });
 });

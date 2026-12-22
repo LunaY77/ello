@@ -176,7 +176,9 @@ describe('ConnectionSession & ImageCache', () => {
 
       const invalidateSpy = vi.spyOn(session.queryClient, 'invalidateQueries');
       session.start();
-      await new Promise((r) => setTimeout(r, 30));
+      await vi.waitFor(() => {
+        expect(backend.globalSubscribers).toBeGreaterThanOrEqual(1);
+      });
 
       // Trigger POST /v1/bot-folders/{id}/mark-read externally (not via Sidebar UI)
       await session.api.markBotFolderRead(folder.id);
@@ -194,6 +196,68 @@ describe('ConnectionSession & ImageCache', () => {
         refreshed.items.find((b) => b.id === bot.id)?.runtime_summary
           .unread_session_count,
       ).toBe(0);
+    } finally {
+      session.stop();
+    }
+  });
+
+  it('immediately invalidates transcript/session/bots when Session SSE receives bot.create_offer notices', async () => {
+    const backend = new FakeBackend();
+    const s = backend.addSession({ id: 's-offer-sse', title: 'Offer SSE' });
+    const session = new ConnectionSession(
+      { baseUrl: TEST_BASE_URL, token: backend.token },
+      {
+        fetch: backend.fetch,
+        sleep: new ManualSleep().sleep,
+        visibility: new ManualVisibility(),
+        healthInterval: 0,
+      },
+    );
+
+    try {
+      const invalidateSpy = vi.spyOn(session.queryClient, 'invalidateQueries');
+      const closeStream = session.openStream(s.id);
+      await vi.waitFor(() => {
+        expect(backend.streamConnections(s.id)).toBe(1);
+      });
+
+      backend.emitSessionEvent(s.id, 'system.notice', {
+        code: 'bot.create_offer',
+        offer_id: 'offer_live_1',
+        node_id: 'node_1',
+        seq: 1,
+      });
+
+      await vi.waitFor(() => {
+        expect(invalidateSpy).toHaveBeenCalledWith({
+          queryKey: queryKeys.transcript(s.id),
+        });
+        expect(invalidateSpy).toHaveBeenCalledWith({
+          queryKey: queryKeys.session(s.id),
+        });
+      });
+
+      invalidateSpy.mockClear();
+      backend.emitSessionEvent(s.id, 'system.notice', {
+        code: 'bot.create_offer.resolved',
+        offer_id: 'offer_live_1',
+        status: 'created',
+        created_bot_id: 'bot_new_1',
+      });
+
+      await vi.waitFor(() => {
+        expect(invalidateSpy).toHaveBeenCalledWith({
+          queryKey: queryKeys.transcript(s.id),
+        });
+        expect(invalidateSpy).toHaveBeenCalledWith({
+          queryKey: queryKeys.bots(),
+        });
+        expect(invalidateSpy).toHaveBeenCalledWith({
+          queryKey: queryKeys.bootstrap(),
+        });
+      });
+
+      closeStream();
     } finally {
       session.stop();
     }

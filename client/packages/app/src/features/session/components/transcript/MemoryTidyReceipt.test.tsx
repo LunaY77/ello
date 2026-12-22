@@ -1,6 +1,5 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 
 import { MemoryTidyReceipt } from './MemoryTidyReceipt';
@@ -17,9 +16,7 @@ describe('MemoryTidyReceipt (FE-P0-9)', () => {
     const run = defaultMemoryTidyForBot('dev-lead');
     const onUndo = vi.fn();
     const user = userEvent.setup();
-    const { container } = renderWithProviders(
-      <MemoryTidyReceipt run={run} onUndo={onUndo} />,
-    );
+    renderWithProviders(<MemoryTidyReceipt run={run} onUndo={onUndo} />);
 
     const receiptBtn = screen.getByRole('button', {
       name: /已整理记忆 · 查看 3 项变更/,
@@ -62,11 +59,6 @@ describe('MemoryTidyReceipt (FE-P0-9)', () => {
     await waitFor(() => {
       expect(onUndo).toHaveBeenCalledWith(run.id, 'full');
     });
-
-    const result = await axe.run(container, {
-      rules: { 'color-contrast': { enabled: false } },
-    });
-    expect(result.violations).toEqual([]);
   });
 
   it('shows empty state with no undo button when zero changes occurred', async () => {

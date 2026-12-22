@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import { diffStats, hunkLines } from './diff';
+import {
+  diffStats,
+  hunkLines,
+  MAX_WORD_DIFF_LENGTH,
+  parseUnifiedDiffPatch,
+} from './diff';
 import {
   channelLabel,
   eventInput,
@@ -11,7 +16,12 @@ import { ownerHistory } from './history';
 import { checkAttachment, IMAGE_MAX_BYTES, TOTAL_MAX_BYTES } from './images';
 import { buildSteps } from './steps';
 import { thinkingTail } from './thinking';
-import { INTERRUPTED_OUTPUT, toolView, type ToolCall } from './tool-view';
+import {
+  INTERRUPTED_OUTPUT,
+  normalizeToolName,
+  toolView,
+  type ToolCall,
+} from './tool-view';
 
 import { demoRecords, RecordBuilder } from '@/testing/record-builder';
 
@@ -492,5 +502,175 @@ describe('attachments', () => {
         existing(TOTAL_MAX_BYTES - 1),
       ),
     ).toContain('加起来');
+  });
+});
+
+describe('incremental buildSteps & diff / toolView guards', () => {
+  it('preserves object identity of untouched earlier steps when appending records', () => {
+    const base = new RecordBuilder()
+      .runStarted()
+      .owner('第一句', 1)
+      .text('第一段回答')
+      .runEnded()
+      .build();
+    const first = buildSteps(base);
+
+    const extended = [
+      ...base,
+      ...new RecordBuilder()
+        .runStarted()
+        .owner('第二句', 2)
+        .text('第二段回答')
+        .build(),
+    ];
+    const normalized = extended.map((rec, idx) => ({ ...rec, seq: idx + 1 }));
+    const prefixAndNew = [...base, ...normalized.slice(base.length)];
+    const second = buildSteps(prefixAndNew);
+
+    expect(second.steps.length).toBeGreaterThan(first.steps.length);
+    for (let i = 0; i < first.steps.length; i++) {
+      expect(second.steps[i]).toBe(first.steps[i]);
+    }
+  });
+
+  it('clones pending delegation.cancel step when its output arrives incrementally', () => {
+    const builder = new RecordBuilder()
+      .runStarted()
+      .owner('停止排队任务', 1)
+      .call('c1', 'delegate', { action: 'cancel', session_id: 'child-1' });
+    const firstRecords = builder.build();
+    const first = buildSteps(firstRecords);
+
+    builder.result(
+      'c1',
+      JSON.stringify({
+        cancelled: true,
+        was: 'queued',
+        session_id: 'child-1',
+      }),
+    );
+    const secondRecords = builder.build();
+    const combined = [
+      ...firstRecords,
+      ...secondRecords.slice(firstRecords.length),
+    ];
+    const second = buildSteps(combined);
+
+    const firstCancel = first.steps.find((s) => s.kind === 'delegation.cancel');
+    const secondCancel = second.steps.find(
+      (s) => s.kind === 'delegation.cancel',
+    );
+    expect(firstCancel).toBeDefined();
+    expect(secondCancel).toBeDefined();
+    expect(secondCancel).not.toBe(firstCancel);
+    if (secondCancel?.kind === 'delegation.cancel') {
+      expect(secondCancel.was).toBe('queued');
+      expect(secondCancel.withdrawn).toBe(true);
+    }
+  });
+
+  it('skips word-level diff when line length exceeds MAX_WORD_DIFF_LENGTH and computes word diff for normal lines', () => {
+    const longA = 'a'.repeat(MAX_WORD_DIFF_LENGTH + 1);
+    const longB = 'b'.repeat(MAX_WORD_DIFF_LENGTH + 1);
+    const longLines = hunkLines({
+      old_start: 1,
+      old_lines: 1,
+      new_start: 1,
+      new_lines: 1,
+      lines: [`-${longA}`, `+${longB}`],
+    });
+    expect(longLines).toHaveLength(2);
+    expect(longLines[0]?.segments).toEqual([{ text: longA, changed: false }]);
+    expect(longLines[1]?.segments).toEqual([{ text: longB, changed: false }]);
+
+    const normalLines = hunkLines({
+      old_start: 1,
+      old_lines: 1,
+      new_start: 1,
+      new_lines: 1,
+      lines: ['-hello world', '+hello ello'],
+    });
+    expect(normalLines[0]?.segments.some((s) => s.changed)).toBe(true);
+    expect(normalLines[1]?.segments.some((s) => s.changed)).toBe(true);
+  });
+
+  it('parseUnifiedDiffPatch skips subsequent ---/+++ headers while preserving genuine -- code deletions', () => {
+    const concatenatedPatch = [
+      '--- a/src/demo.sql',
+      '+++ b/src/demo.sql',
+      '@@ -1,3 +1,3 @@',
+      ' SELECT 1;',
+      '--- old comment',
+      '+-- new comment',
+      ' SELECT 2;',
+      'diff --git a/src/demo.sql b/src/demo.sql',
+      'index 1111111..2222222 100644',
+      '--- a/src/demo.sql',
+      '+++ b/src/demo.sql',
+      '@@ -10,2 +10,2 @@',
+      '-SELECT 3;',
+      '+SELECT 4;',
+      ' SELECT 5;',
+    ].join('\n');
+
+    const hunks = parseUnifiedDiffPatch(concatenatedPatch);
+    expect(hunks).toHaveLength(2);
+    expect(hunks[0]?.lines).toEqual([
+      ' SELECT 1;',
+      '--- old comment',
+      '+-- new comment',
+      ' SELECT 2;',
+    ]);
+    expect(hunks[1]?.lines).toEqual(['-SELECT 3;', '+SELECT 4;', ' SELECT 5;']);
+    const allLines = hunks.flatMap((h) => h.lines);
+    expect(allLines.some((l) => l.includes('--- a/'))).toBe(false);
+    expect(allLines.some((l) => l.includes('+++ b/'))).toBe(false);
+  });
+
+  it('validates edit patch hunks with Zod and normalizes 4-engine tool names', () => {
+    expect(normalizeToolName('Bash')).toBe('bash');
+    expect(normalizeToolName('run_command')).toBe('bash');
+    expect(normalizeToolName('Read')).toBe('read');
+    expect(normalizeToolName('read_file')).toBe('read');
+    expect(normalizeToolName('Edit')).toBe('edit');
+    expect(normalizeToolName('apply_patch')).toBe('edit');
+    expect(normalizeToolName('Write')).toBe('write');
+    expect(normalizeToolName('create_file')).toBe('write');
+
+    const malformedCall: ToolCall = {
+      callId: 'c1',
+      name: 'edit',
+      arguments: JSON.stringify({ file_path: 'a.ts' }),
+      output: 'ok',
+      outcome: 'success',
+      metadata: {
+        path: 'a.ts',
+        patch: [{ old_start: 1, lines: [123] }],
+      },
+    };
+    const malformedView = toolView(malformedCall);
+    expect(malformedView.builtin).toBeNull();
+    expect(malformedView.status).toBe('ok');
+
+    const validCall: ToolCall = {
+      callId: 'c2',
+      name: 'edit',
+      arguments: JSON.stringify({ file_path: 'a.ts' }),
+      output: 'ok',
+      outcome: 'success',
+      metadata: {
+        path: 'a.ts',
+        patch: [
+          {
+            old_start: 1,
+            old_lines: 1,
+            new_start: 1,
+            new_lines: 1,
+            lines: ['-a', '+b'],
+          },
+        ],
+      },
+    };
+    expect(toolView(validCall).builtin?.name).toBe('edit');
   });
 });

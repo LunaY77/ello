@@ -20,9 +20,9 @@ describe('NewBotDialog v2.1', () => {
     getOverlaysActions().openDialog('new-bot');
   });
 
-  it('defaults blank template tools to web/browser/terminal all enabled and submits them as true', async () => {
+  it('creates a blank bot cleanly without tool toggle controls', async () => {
     const blank = BOT_TEMPLATES.find((tpl) => tpl.key === 'blank');
-    expect(blank?.tools).toEqual({ web: true, browser: true, terminal: true });
+    expect(blank?.engine).toBe('native');
 
     const user = userEvent.setup();
     const backend = new FakeBackend();
@@ -30,23 +30,8 @@ describe('NewBotDialog v2.1', () => {
     renderWithProviders(<NewBotDialog />, { shell: createTestShell(backend) });
 
     const dialog = await screen.findByRole('dialog');
-    // Row 3 tools pill displays 3/3 by default
-    const toolsTrigger = within(dialog).getByTestId('new-bot-tools-trigger');
-    expect(toolsTrigger).toHaveTextContent('3/3');
+    expect(within(dialog).queryByTestId('new-bot-tools-trigger')).toBeNull();
 
-    await user.click(toolsTrigger);
-    const toolsPopover = await screen.findByTestId('new-bot-tools-popover');
-    expect(
-      within(toolsPopover).getByRole('switch', { name: '联网搜索' }),
-    ).toHaveAttribute('aria-checked', 'true');
-    expect(
-      within(toolsPopover).getByRole('switch', { name: '内嵌浏览器' }),
-    ).toHaveAttribute('aria-checked', 'true');
-    expect(
-      within(toolsPopover).getByRole('switch', { name: '终端命令' }),
-    ).toHaveAttribute('aria-checked', 'true');
-
-    await user.click(toolsTrigger);
     await user.type(within(dialog).getByLabelText('名称'), 'blank-default-bot');
     await user.click(within(dialog).getByRole('button', { name: /创建 Bot/ }));
 
@@ -56,53 +41,37 @@ describe('NewBotDialog v2.1', () => {
       );
     });
     const created = backend.bots.find((b) => b.name === 'blank-default-bot');
-    expect(created?.tools_config).toEqual({
-      web: true,
-      browser: true,
-      terminal: true,
-      computer_use: false,
-    });
+    expect(created?.default_harness_id).toBe('native');
+    expect(created?.default_permission_mode).toBe('accept_edits');
   });
 
-  it('locks web search enabled when engine is switched to Antigravity without gray subtext', async () => {
+  it('switches engines and applies the Antigravity research template', async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
 
     renderWithProviders(<NewBotDialog />, { shell: createTestShell(backend) });
 
     const dialog = await screen.findByRole('dialog');
-    // Turn off web search while on default native engine first
-    await user.click(within(dialog).getByTestId('new-bot-tools-trigger'));
-    const toolsPop1 = await screen.findByTestId('new-bot-tools-popover');
-    const webSwitch = within(toolsPop1).getByRole('switch', {
-      name: '联网搜索',
-    });
-    await user.click(webSwitch);
-    expect(webSwitch).toHaveAttribute('aria-checked', 'false');
+    await user.click(within(dialog).getByTestId('new-bot-model-trigger'));
+    const enginePop = await screen.findByTestId('new-bot-engine-popover');
+    await user.click(within(enginePop).getByRole('tab', { name: 'AGY' }));
+    const firstAgyModel = within(enginePop).getAllByRole('option')[0];
+    if (!firstAgyModel) throw new Error('expected at least one AGY model');
+    await user.click(firstAgyModel);
 
-    // Switch engine to Antigravity via header template switcher -> 深度调研
+    // Switch to the AGY template (深度调研)
     await user.click(within(dialog).getByTestId('new-bot-template-trigger'));
     const tplPop = await screen.findByTestId('new-bot-template-popover');
     await user.click(within(tplPop).getByRole('option', { name: '深度调研' }));
 
-    // Re-open tools popover and verify locked AGY row
-    await user.click(within(dialog).getByTestId('new-bot-tools-trigger'));
-    const lockedRow = await screen.findByTestId('new-bot-tool-web-agy-locked');
-    expect(lockedRow).toHaveAttribute('title', 'Antigravity 内置开启');
-    const lockedSwitch = within(lockedRow).getByRole('switch', {
-      name: '联网搜索',
-    });
-    expect(lockedSwitch).toBeDisabled();
-    expect(lockedSwitch).toHaveAttribute('aria-checked', 'true');
-
-    // Submit and verify tools_config.web is forced true
     await user.click(within(dialog).getByRole('button', { name: /创建 Bot/ }));
+
     await waitFor(() => {
       expect(backend.bots.some((b) => b.name === 'deep-dive')).toBe(true);
     });
     const created = backend.bots.find((b) => b.name === 'deep-dive');
     expect(created?.default_harness_id).toBe('agy');
-    expect(created?.tools_config.web).toBe(true);
+    expect(created?.default_permission_mode).toBe('ask');
   });
 
   it('supports 1-click segmented effort control and prefilled offer submission', async () => {
@@ -124,7 +93,6 @@ describe('NewBotDialog v2.1', () => {
         default_harness_id: 'claude',
         default_effort: 'high',
         default_permission_mode: 'accept_edits',
-        tools_config: { web: true, browser: false, terminal: true },
       },
     });
 
@@ -154,5 +122,82 @@ describe('NewBotDialog v2.1', () => {
     expect(created?.default_effort).toBe('max');
     expect(getOverlaysState().dialog).toBeNull();
     expect(getOverlaysState().newBotOfferDraft).toBeNull();
+  });
+
+  it('validates duplicate names against paused bots and avoids duplicate H1 heading in SOUL.md', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+
+    // QA Watch is seeded with paused: true in FakeBackend
+    renderWithProviders(<NewBotDialog />, { shell: createTestShell(backend) });
+
+    const dialog = await screen.findByRole('dialog');
+    const nameInput = within(dialog).getByLabelText('名称');
+    await user.type(nameInput, 'QA Watch');
+    await user.click(within(dialog).getByRole('button', { name: /创建 Bot/ }));
+
+    // Rejected before submission because paused bots are included in name check
+    expect(backend.bots.filter((b) => b.name === 'QA Watch')).toHaveLength(1);
+
+    await user.clear(nameInput);
+    await user.type(nameInput, 'custom-heading-bot');
+    const soulInput = within(dialog).getByLabelText('人设与指令');
+    await user.type(soulInput, '# Custom Heading\n\nFollow strict gates.');
+    await user.click(within(dialog).getByRole('button', { name: /创建 Bot/ }));
+
+    await waitFor(() => {
+      expect(backend.bots.some((b) => b.name === 'custom-heading-bot')).toBe(
+        true,
+      );
+    });
+    const created = backend.bots.find((b) => b.name === 'custom-heading-bot');
+    expect(created).toBeDefined();
+    if (!created) return;
+    expect(backend.souls[created.id]).toBe(
+      '# Custom Heading\n\nFollow strict gates.\n',
+    );
+  });
+
+  it('locks preset avatar when editing an offer name (reviewer -> reviewer123) without mutating avatar_ref', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const session = backend.addSession({
+      id: 'sess-offer-lock',
+      title: 'lead',
+    });
+
+    getOverlaysActions().openNewBotDialogFromOffer({
+      sessionId: session.id,
+      offerId: 'offer_lock_01',
+      proposerBotId: 'bot_lead',
+      proposerBotName: 'lead',
+      proposal: {
+        name: 'reviewer',
+        role: 'PR Reviewer',
+        avatar_ref: null,
+        initial_soul: 'Review carefully.',
+        default_harness_id: 'claude',
+      },
+      focusNameOnConflict: true,
+    });
+
+    renderWithProviders(<NewBotDialog />, { shell: createTestShell(backend) });
+
+    const dialog = await screen.findByRole('dialog');
+    const avatarImg = dialog.querySelector('img');
+    const initialSrc = avatarImg?.getAttribute('src');
+    expect(initialSrc).toBeTruthy();
+
+    const nameInput = within(dialog).getByLabelText('名称');
+    await user.type(nameInput, '123');
+    expect(nameInput).toHaveValue('reviewer123');
+    expect(dialog.querySelector('img')?.getAttribute('src')).toBe(initialSrc);
+
+    await user.click(within(dialog).getByRole('button', { name: /创建 Bot/ }));
+    await waitFor(() => {
+      expect(backend.bots.some((b) => b.name === 'reviewer123')).toBe(true);
+    });
+    const created = backend.bots.find((b) => b.name === 'reviewer123');
+    expect(created?.avatar_ref).toMatch(/^preset:/);
   });
 });

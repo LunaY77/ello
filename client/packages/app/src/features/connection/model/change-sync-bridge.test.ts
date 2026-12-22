@@ -1,0 +1,604 @@
+import { QueryClient } from '@tanstack/react-query';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { ChangeSyncBridge } from './change-sync-bridge';
+import { queryKeys } from './query-keys';
+import { workItemQueryKeys } from './work-item-queries';
+import { resetProcessedWorkbenchCommands } from './workbench-command-dispatcher';
+
+import type {
+  ApiClient,
+  Bootstrap,
+  Bot,
+  Connector,
+  GlobalDeltaEvent,
+  GlobalStreamHandlers,
+  Health,
+  Session,
+  Workflow,
+} from '@/lib/api';
+import {
+  botSpaceKey,
+  getWorkbenchActions,
+  getWorkbenchState,
+  resetWorkbenchState,
+} from '@/store/workbench';
+import { FakeBackend } from '@/testing/fake-backend';
+
+function createStubApi(
+  onStream: (handlers: GlobalStreamHandlers) => void,
+): ApiClient {
+  return {
+    streamGlobalEvents: (
+      _after: number | undefined,
+      handlers: GlobalStreamHandlers,
+      signal: AbortSignal,
+    ) => {
+      handlers.onOpen?.();
+      onStream(handlers);
+      return new Promise<void>((resolve) => {
+        signal.addEventListener(
+          'abort',
+          () => {
+            resolve();
+          },
+          { once: true },
+        );
+      });
+    },
+    listChanges: () =>
+      Promise.resolve({ items: [], latest_seq: 0, resync_required: false }),
+    health: () =>
+      Promise.resolve({
+        status: 'ok',
+      } as unknown as Health),
+  } as unknown as ApiClient;
+}
+
+describe('ChangeSyncBridge state_changed delta handling', () => {
+  beforeEach(() => {
+    resetWorkbenchState();
+    resetProcessedWorkbenchCommands();
+  });
+  it('patches cached records and invalidates affected queries when receiving op: state_changed', () => {
+    const backend = new FakeBackend();
+    const session = backend.addSession({ title: '初始标题' });
+    const bot = backend.bots[0];
+    const workflow = backend.workflows[0];
+    const connector = backend.connectors[0];
+    if (!bot || !workflow || !connector) {
+      throw new Error('expected seed bot, workflow, and connector');
+    }
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    queryClient.setQueryData<Session>(queryKeys.session(session.id), session);
+    queryClient.setQueryData<{ items: Session[] }>(['sessions'], {
+      items: [session],
+    });
+    queryClient.setQueryData<{ items: Bot[] }>(['bots'], { items: [bot] });
+    queryClient.setQueryData<{ items: Workflow[] }>(['workflows'], {
+      items: [workflow],
+    });
+    queryClient.setQueryData<{ items: Connector[] }>(['connectors'], {
+      items: [connector],
+    });
+
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+    let activeHandlers: GlobalStreamHandlers | null = null;
+    const controller = new AbortController();
+    const bridge = new ChangeSyncBridge({
+      api: createStubApi((handlers) => {
+        activeHandlers = handlers;
+      }),
+      queryClient,
+      signal: controller.signal,
+      visibility: {
+        hidden: () => false,
+        subscribe: () => () => undefined,
+      },
+      healthInterval: 0,
+      onUnauthorized: vi.fn(),
+    });
+
+    const received: GlobalDeltaEvent[] = [];
+    bridge.onChanges((deltas) => {
+      if (deltas !== 'reset') received.push(...deltas);
+    });
+
+    bridge.start();
+    const handlers = activeHandlers as GlobalStreamHandlers | null;
+    if (!handlers) throw new Error('expected active stream handlers');
+
+    const emit = (delta: GlobalDeltaEvent) => {
+      handlers.onFrame({ kind: 'delta', data: delta });
+    };
+
+    emit({
+      seq: 1,
+      event: 'entity.changed',
+      entity: 'session',
+      entity_id: session.id,
+      op: 'state_changed',
+      revision: 5,
+      payload: {
+        project_id: 'proj_1',
+        worktree_id: 'wt_1',
+        archived_at: '2026-12-19T00:00:00Z',
+      },
+      scope: { session_id: session.id },
+      at: '2026-12-19T00:00:00Z',
+    });
+
+    emit({
+      seq: 2,
+      event: 'entity.changed',
+      entity: 'bot',
+      entity_id: bot.id,
+      op: 'state_changed',
+      revision: 9,
+      payload: { paused: true },
+      scope: { bot_id: bot.id },
+      at: '2026-12-19T00:00:01Z',
+    });
+
+    emit({
+      seq: 3,
+      event: 'entity.changed',
+      entity: 'workflow',
+      entity_id: workflow.id,
+      op: 'state_changed',
+      revision: 4,
+      payload: { last_status: 'completed' },
+      scope: { workflow_id: workflow.id },
+      at: '2026-12-19T00:00:02Z',
+    });
+
+    emit({
+      seq: 4,
+      event: 'entity.changed',
+      entity: 'connector',
+      entity_id: connector.id,
+      op: 'state_changed',
+      revision: 7,
+      payload: { connection_state: 'connected' },
+      scope: {},
+      at: '2026-12-19T00:00:03Z',
+    });
+
+    emit({
+      seq: 5,
+      event: 'entity.changed',
+      entity: 'inbox',
+      entity_id: 'inb_01',
+      op: 'state_changed',
+      revision: 2,
+      payload: { state: 'resolved' },
+      scope: { bot_id: bot.id, session_id: session.id },
+      at: '2026-12-19T00:00:04Z',
+    });
+
+    emit({
+      seq: 6,
+      event: 'entity.changed',
+      entity: 'work_item',
+      entity_id: 'wi_01',
+      op: 'state_changed',
+      revision: 3,
+      payload: { status: 'in_progress' },
+      scope: { bot_id: bot.id },
+      at: '2026-12-19T00:00:05Z',
+    });
+
+    expect(received).toHaveLength(6);
+
+    const patchedSession = queryClient.getQueryData<Session>(
+      queryKeys.session(session.id),
+    );
+    expect(patchedSession?.project_id).toBe('proj_1');
+    expect(patchedSession?.worktree_id).toBe('wt_1');
+    expect(patchedSession?.archived_at).toBe('2026-12-19T00:00:00Z');
+    expect(patchedSession?.revision).toBe(5);
+
+    const patchedBots = queryClient.getQueryData<{ items: Bot[] }>(['bots']);
+    expect(patchedBots?.items[0]?.paused).toBe(true);
+    expect(patchedBots?.items[0]?.revision).toBe(9);
+
+    const patchedWorkflows = queryClient.getQueryData<{ items: Workflow[] }>([
+      'workflows',
+    ]);
+    expect(patchedWorkflows?.items[0]?.last_status).toBe('completed');
+
+    const patchedConnectors = queryClient.getQueryData<{ items: Connector[] }>([
+      'connectors',
+    ]);
+    expect(patchedConnectors?.items[0]?.connection_state).toBe('connected');
+
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['inbox'] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['bots'] });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: workItemQueryKeys.all(),
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: queryKeys.session(session.id),
+    });
+
+    // 独立验证仅收到 inbox state_changed 时也会失效 ['bots']，确保侧栏 pending_inbox_count 实时清零
+    invalidateSpy.mockClear();
+    emit({
+      seq: 7,
+      event: 'entity.changed',
+      entity: 'inbox',
+      entity_id: 'inb_02',
+      op: 'state_changed',
+      revision: 3,
+      payload: { state: 'resolved' },
+      scope: { bot_id: bot.id, session_id: session.id },
+      at: '2026-12-19T00:00:06Z',
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['inbox'] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['bots'] });
+
+    bridge.stop();
+    controller.abort();
+  });
+
+  it('invalidates bot and session prompt-preview queries on bot, memory, and settings deltas', () => {
+    const backend = new FakeBackend();
+    const bot = backend.bots[0];
+    if (!bot) throw new Error('expected seed bot');
+    const session = backend.addSession({
+      title: '同步预览',
+      bot_id: bot.id,
+    });
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    queryClient.setQueryData(queryKeys.botPromptPreview(bot.id), {
+      total_prompt_tokens: 100,
+    });
+    queryClient.setQueryData(queryKeys.sessionPromptPreview(session.id), {
+      total_prompt_tokens: 100,
+    });
+
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+    let activeHandlers: GlobalStreamHandlers | null = null;
+    const controller = new AbortController();
+    const bridge = new ChangeSyncBridge({
+      api: createStubApi((handlers) => {
+        activeHandlers = handlers;
+      }),
+      queryClient,
+      signal: controller.signal,
+      visibility: {
+        hidden: () => false,
+        subscribe: () => () => undefined,
+      },
+      healthInterval: 0,
+      onUnauthorized: vi.fn(),
+    });
+
+    bridge.start();
+    const handlers = activeHandlers as GlobalStreamHandlers | null;
+    if (!handlers) throw new Error('expected active stream handlers');
+
+    const emit = (delta: GlobalDeltaEvent) => {
+      handlers.onFrame({ kind: 'delta', data: delta });
+    };
+
+    // 1. bot delta invalidates botPromptPreview + session prompt-preview
+    emit({
+      seq: 1,
+      event: 'entity.changed',
+      entity: 'bot',
+      entity_id: bot.id,
+      op: 'updated',
+      revision: 2,
+      payload: {},
+      scope: { bot_id: bot.id },
+      at: '2026-12-19T00:00:00Z',
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: queryKeys.botPromptPreview(bot.id),
+    });
+    expect(
+      queryClient.getQueryState(queryKeys.sessionPromptPreview(session.id))
+        ?.isInvalidated,
+    ).toBe(true);
+
+    // 2. memory delta invalidates botMemoryIndex + botPromptPreview + session prompt-preview
+    invalidateSpy.mockClear();
+    queryClient.setQueryData(queryKeys.sessionPromptPreview(session.id), {
+      total_prompt_tokens: 200,
+    });
+    emit({
+      seq: 2,
+      event: 'entity.changed',
+      entity: 'memory',
+      entity_id: bot.id,
+      op: 'updated',
+      revision: 3,
+      payload: {},
+      scope: { bot_id: bot.id },
+      at: '2026-12-19T00:00:01Z',
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: queryKeys.botMemoryIndex(bot.id),
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: queryKeys.botPromptPreview(bot.id),
+    });
+    expect(
+      queryClient.getQueryState(queryKeys.sessionPromptPreview(session.id))
+        ?.isInvalidated,
+    ).toBe(true);
+
+    // 3. settings delta invalidates globalRules + bot & session prompt-preview
+    invalidateSpy.mockClear();
+    queryClient.setQueryData(queryKeys.botPromptPreview(bot.id), {
+      total_prompt_tokens: 300,
+    });
+    queryClient.setQueryData(queryKeys.sessionPromptPreview(session.id), {
+      total_prompt_tokens: 300,
+    });
+    emit({
+      seq: 3,
+      event: 'entity.changed',
+      entity: 'settings',
+      entity_id: 'app',
+      op: 'updated',
+      revision: 4,
+      payload: {},
+      scope: {},
+      at: '2026-12-19T00:00:02Z',
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: queryKeys.globalRules(),
+    });
+    expect(
+      queryClient.getQueryState(queryKeys.botPromptPreview(bot.id))
+        ?.isInvalidated,
+    ).toBe(true);
+    expect(
+      queryClient.getQueryState(queryKeys.sessionPromptPreview(session.id))
+        ?.isInvalidated,
+    ).toBe(true);
+
+    bridge.stop();
+    controller.abort();
+  });
+
+  it('forwards bootstrap.latest_change_seq to streamGlobalEvents, executes global workbench.command + cleanup_lease, and invalidates bots/bootstrap on run and markRead deltas', async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    queryClient.setQueryData<Partial<Bootstrap>>(queryKeys.bootstrap(), {
+      latest_change_seq: 42,
+    });
+
+    const streamAfterArgs: Array<number | undefined> = [];
+    const ackSpy = vi.fn(() => Promise.resolve());
+    let activeHandlers: GlobalStreamHandlers | null = null;
+    const stubApi = {
+      streamGlobalEvents: (
+        after: number | undefined,
+        handlers: GlobalStreamHandlers,
+        signal: AbortSignal,
+      ) => {
+        streamAfterArgs.push(after);
+        handlers.onOpen?.();
+        activeHandlers = handlers;
+        return new Promise<void>((resolve) => {
+          signal.addEventListener(
+            'abort',
+            () => {
+              resolve();
+            },
+            { once: true },
+          );
+        });
+      },
+      listChanges: () =>
+        Promise.resolve({ items: [], latest_seq: 42, resync_required: false }),
+      ackWorkbenchCommand: ackSpy,
+      health: () => Promise.resolve({ status: 'ok' } as unknown as Health),
+    } as unknown as ApiClient;
+
+    getWorkbenchActions().activateBotSpace('bot_lead', 'Lead');
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+    const controller = new AbortController();
+    const bridge = new ChangeSyncBridge({
+      api: stubApi,
+      queryClient,
+      signal: controller.signal,
+      visibility: {
+        hidden: () => false,
+        subscribe: () => () => undefined,
+      },
+      healthInterval: 0,
+      onUnauthorized: vi.fn(),
+    });
+
+    bridge.start();
+    expect(streamAfterArgs[0]).toBe(42);
+    const handlers = activeHandlers as GlobalStreamHandlers | null;
+    if (!handlers) throw new Error('expected active stream handlers');
+
+    // 1. Global SSE workbench.command stages tab in background & calls ackWorkbenchCommand
+    handlers.onFrame({
+      kind: 'delta',
+      data: {
+        seq: 43,
+        event: 'workbench.command',
+        entity: 'workbench',
+        entity_id: 'wcmd_global_1',
+        op: 'created',
+        revision: 1,
+        payload: {
+          command_id: 'wcmd_global_1',
+          action: 'open_tab',
+          bot_id: 'bot_worker',
+          bot_name: 'worker',
+          session_id: 'sess_worker_1',
+          tab_kind: 'terminal',
+          terminal_id: 'term_01JWORK',
+          lease_id: 'lease_work_1',
+        },
+        scope: { bot_id: 'bot_worker', session_id: 'sess_worker_1' },
+        at: '2026-12-20T00:00:00Z',
+      },
+    });
+
+    expect(
+      getWorkbenchState().spacesByKey[botSpaceKey('bot_worker')]?.secondary
+        ?.tabs[0]?.terminalId,
+    ).toBe('term_01JWORK');
+    expect(getWorkbenchState().stageReadyNotice?.botId).toBe('bot_worker');
+    expect(ackSpy).toHaveBeenCalledWith({
+      command_id: 'wcmd_global_1',
+      status: 'layout_applied',
+    });
+
+    // 2. Run delta invalidates ['bots'] & bootstrap so active_run_count / unread_count refresh
+    invalidateSpy.mockClear();
+    handlers.onFrame({
+      kind: 'delta',
+      data: {
+        seq: 44,
+        event: 'entity.changed',
+        entity: 'run',
+        entity_id: 'run_1',
+        op: 'state_changed',
+        revision: 2,
+        payload: { status: 'completed' },
+        scope: { bot_id: 'bot_worker', session_id: 'sess_worker_1' },
+        at: '2026-12-20T00:00:01Z',
+      },
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['bots'] });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: queryKeys.bootstrap(),
+    });
+
+    // 3. Session mark_read_seq / last_read_seq delta patches unread_count in-place and invalidates ['bots'] & botDetail so unread badge clears
+    invalidateSpy.mockClear();
+    handlers.onFrame({
+      kind: 'delta',
+      data: {
+        seq: 45,
+        event: 'entity.changed',
+        entity: 'session',
+        entity_id: 'sess_worker_1',
+        op: 'updated',
+        revision: 3,
+        payload: { last_read_seq: 10, unread_count: 0 },
+        scope: { bot_id: 'bot_worker', session_id: 'sess_worker_1' },
+        at: '2026-12-20T00:00:02Z',
+      },
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['bots'] });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: queryKeys.botDetail('bot_worker'),
+    });
+
+    // 4. Global lease revoke closes matching lease tabs automatically
+    handlers.onFrame({
+      kind: 'delta',
+      data: {
+        seq: 46,
+        event: 'entity.changed',
+        entity: 'lease',
+        entity_id: 'lease_work_1',
+        op: 'deleted',
+        revision: 1,
+        payload: { lease_id: 'lease_work_1' },
+        scope: { bot_id: 'bot_worker' },
+        at: '2026-12-20T00:00:03Z',
+      },
+    });
+    await Promise.resolve();
+    expect(
+      getWorkbenchState().spacesByKey[botSpaceKey('bot_worker')]?.secondary,
+    ).toBeNull();
+
+    // 5. Global browser entity created/updated/deleted keeps same-screen BrowserTab synced
+    handlers.onFrame({
+      kind: 'delta',
+      data: {
+        seq: 47,
+        event: 'entity.changed',
+        entity: 'browser',
+        entity_id: 'btab_sync_343',
+        op: 'created',
+        revision: 1,
+        payload: {
+          browser_tab_id: 'btab_sync_343',
+          url: 'https://example.com/start',
+          title: 'Start Page',
+        },
+        scope: { bot_id: 'bot_lead' },
+        at: '2026-12-20T00:00:04Z',
+      },
+    });
+    const openedBrowserTab = getWorkbenchState().spacesByKey[
+      botSpaceKey('bot_lead')
+    ]?.secondary?.tabs.find((t) => t.browserTabId === 'btab_sync_343');
+    expect(openedBrowserTab).toMatchObject({
+      kind: 'browser',
+      browserTabId: 'btab_sync_343',
+      url: 'https://example.com/start',
+      title: 'Start Page',
+    });
+
+    handlers.onFrame({
+      kind: 'delta',
+      data: {
+        seq: 48,
+        event: 'entity.changed',
+        entity: 'browser',
+        entity_id: 'btab_sync_343',
+        op: 'updated',
+        revision: 2,
+        payload: {
+          browser_tab_id: 'btab_sync_343',
+          url: 'https://example.com/after',
+          title: 'After Nav',
+        },
+        scope: { bot_id: 'bot_lead' },
+        at: '2026-12-20T00:00:05Z',
+      },
+    });
+    const updatedBrowserTab = getWorkbenchState().spacesByKey[
+      botSpaceKey('bot_lead')
+    ]?.secondary?.tabs.find((t) => t.browserTabId === 'btab_sync_343');
+    expect(updatedBrowserTab).toMatchObject({
+      url: 'https://example.com/after',
+      title: 'After Nav',
+    });
+
+    handlers.onFrame({
+      kind: 'delta',
+      data: {
+        seq: 49,
+        event: 'entity.changed',
+        entity: 'browser',
+        entity_id: 'btab_sync_343',
+        op: 'deleted',
+        revision: 3,
+        payload: {},
+        scope: { bot_id: 'bot_lead' },
+        at: '2026-12-20T00:00:06Z',
+      },
+    });
+    expect(
+      getWorkbenchState().spacesByKey[
+        botSpaceKey('bot_lead')
+      ]?.secondary?.tabs.some((t) => t.browserTabId === 'btab_sync_343'),
+    ).toBeFalsy();
+
+    bridge.stop();
+    controller.abort();
+  });
+});

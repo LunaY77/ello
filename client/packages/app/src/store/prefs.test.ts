@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { PREFS_KEY, sanitizePrefs, WORKBENCH_TABS_STORAGE_KEY } from './prefs';
@@ -251,5 +252,118 @@ describe('notification prefs', () => {
     const { prefs } = await freshStores();
     expect(prefs.getPrefsState().terminal.shellMode).toBe('system');
     expect(prefs.getPrefsState().terminal.customShellPath).toBe('');
+  });
+
+  it('uses default port 18421, computes unified 08:00 tomorrow morning DND ISO, and auto-expires untilIso via fake timers', async () => {
+    vi.useFakeTimers();
+    try {
+      const now = new Date('2026-12-20T22:30:00.000Z');
+      vi.setSystemTime(now);
+      const { prefs } = await freshStores();
+
+      expect(prefs.DEFAULT_BASE_URL).toBe('http://127.0.0.1:18421');
+
+      const tomorrow8 = new Date(prefs.untilTomorrowMorningIso(now));
+      expect(tomorrow8.getHours()).toBe(8);
+      expect(tomorrow8.getMinutes()).toBe(0);
+      expect(tomorrow8.getTime()).toBeGreaterThan(now.getTime());
+
+      // Timed DND for 10 minutes auto-resets enabled=false & untilIso=null upon expiry
+      const untilIso = new Date(now.getTime() + 10 * 60_000).toISOString();
+      prefs.getPrefsActions().setDnd({ enabled: true, untilIso });
+      expect(prefs.isDndActive(prefs.getPrefsState().notifications)).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(10 * 60_000 + 50);
+      expect(prefs.getPrefsState().notifications.dnd.enabled).toBe(false);
+      expect(prefs.getPrefsState().notifications.dnd.untilIso).toBeNull();
+      expect(prefs.isDndActive(prefs.getPrefsState().notifications)).toBe(
+        false,
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('prefs v5 -> v6 multi-host upgrade', () => {
+  it('migrates v5 single manual connection into first SavedHostProfile without losing fields or leaking tokens', async () => {
+    localStorage.setItem(
+      PREFS_KEY,
+      JSON.stringify({
+        version: 5,
+        state: {
+          theme: 'light',
+          connection: {
+            source: 'manual',
+            baseUrl: 'https://home-brain.example:8765/',
+          },
+        },
+      }),
+    );
+    const { prefs } = await freshStores();
+    const state = prefs.getPrefsState();
+    expect(state.theme).toBe('light');
+    expect(state.connection).toEqual({
+      source: 'manual',
+      baseUrl: 'https://home-brain.example:8765',
+    });
+    expect(state.hostProfiles).toHaveLength(1);
+    expect(state.hostProfiles[0]).toMatchObject({
+      id: 'host_legacy_remote',
+      source: 'manual',
+      baseUrl: 'https://home-brain.example:8765',
+      name: 'home-brain.example:8765',
+    });
+    expect(state.activeHostProfileId).toBe('host_legacy_remote');
+    expect(localStorage.getItem(PREFS_KEY) ?? '').not.toMatch(/token/i);
+  });
+
+  it('migrates v5 local connection into host_local profile and supports multi-host CRUD with Tailscale HTTP URLs', async () => {
+    localStorage.setItem(
+      PREFS_KEY,
+      JSON.stringify({
+        version: 5,
+        state: {
+          connection: {
+            source: 'local',
+            baseUrl: 'http://127.0.0.1:8765',
+          },
+        },
+      }),
+    );
+    const first = await freshStores();
+    expect(first.prefs.getPrefsState().hostProfiles).toHaveLength(1);
+    expect(first.prefs.getPrefsState().activeHostProfileId).toBe('host_local');
+
+    first.prefs.getPrefsActions().upsertHostProfile(
+      {
+        id: 'host_win_brain',
+        name: 'Windows 主脑',
+        source: 'paired',
+        baseUrl: 'http://100.64.12.8:8765/',
+        serverId: 'srv_01',
+        serverPublicKey: 'pub_key_b64',
+        serverFingerprint: '8aF9c2E1xYz',
+        deviceId: 'dev_01JW8M',
+        deviceName: 'Mac 桌面端',
+      },
+      { activate: true },
+    );
+
+    const second = await freshStores();
+    const state = second.prefs.getPrefsState();
+    expect(state.hostProfiles).toHaveLength(2);
+    expect(state.activeHostProfileId).toBe('host_win_brain');
+    expect(state.connection).toMatchObject({
+      source: 'paired',
+      baseUrl: 'http://100.64.12.8:8765',
+      profileId: 'host_win_brain',
+      deviceId: 'dev_01JW8M',
+    });
+    expect(localStorage.getItem(PREFS_KEY) ?? '').not.toMatch(/token/i);
+
+    second.prefs.getPrefsActions().removeHostProfile('host_win_brain');
+    expect(second.prefs.getPrefsState().activeHostProfileId).toBe('host_local');
+    expect(second.prefs.getPrefsState().hostProfiles).toHaveLength(1);
   });
 });

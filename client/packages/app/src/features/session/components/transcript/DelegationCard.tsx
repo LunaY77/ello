@@ -25,7 +25,7 @@ import {
 
 import { BotAvatar } from '@/components/bot-avatar';
 import { Breathing, StatusDot } from '@/components/status';
-import { paths, routeHref } from '@/config/paths';
+import { paths } from '@/config/paths';
 import { ApprovalCallCard } from '@/features/approvals';
 import { useBots } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
@@ -214,15 +214,18 @@ const StreamRowInner = memo(function StreamRowInner({
   const botName = (bot?.name || botKey || 'agent').replace(/^@+/, '');
   const resolvedAvatarBotId = bot?.id ?? explicitBotId ?? undefined;
 
-  // 点击路由：Incoming 跳发起方原对话（originSessionId）或源 Bot，Outgoing 跳目标会话或该 Bot Chats/Home
+  // 点击路由：Incoming 优先跳转发起方原会话（paths.session.getHref(originSessionId)），仅缺失时回退 Bot Home；
+  // Outgoing 优先跳转子会话，缺失时回退目标 Bot Home。
+  const originSessionId = step.originSessionId?.trim() || null;
+  const childSessionId = step.childSessionId?.trim() || null;
   const botHref = isIncoming
-    ? step.originSessionId
-      ? routeHref(step.originSessionId)
+    ? originSessionId
+      ? paths.session.getHref(originSessionId)
       : resolvedAvatarBotId
         ? paths.bot.getHref(resolvedAvatarBotId)
         : null
-    : step.childSessionId
-      ? routeHref(step.childSessionId)
+    : childSessionId
+      ? paths.session.getHref(childSessionId)
       : bot
         ? paths.bot.getHref(bot.id)
         : null;
@@ -250,6 +253,51 @@ const StreamRowInner = memo(function StreamRowInner({
   const toggleExpanded = () => {
     setExpanded((prev) => !prev);
   };
+
+  const incomingAvatar = (
+    <span
+      aria-hidden
+      data-testid="delegation-sender-avatar"
+      className="inline-flex size-[18px] shrink-0 items-center justify-center overflow-hidden rounded-full bg-muted text-muted-foreground ring-1 ring-foreground/[0.08] ring-inset dark:ring-foreground/[0.12]"
+    >
+      {bot || resolvedAvatarBotId ? (
+        <BotAvatar
+          botId={resolvedAvatarBotId}
+          icon={bot?.icon}
+          color={bot?.color}
+          avatar={bot?.avatar_ref}
+          name={botName}
+          size="xs"
+          className="rounded-full"
+        />
+      ) : (
+        <Bot className="size-3" />
+      )}
+    </span>
+  );
+
+  const incomingSenderEl = botHref ? (
+    <Link
+      to={botHref}
+      data-testid="delegation-bot-link"
+      className="group/sender pointer-events-auto inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-[3px] focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
+    >
+      {incomingAvatar}
+      <span className="font-medium text-foreground underline-offset-[3px] group-hover/sender:underline">
+        {botName}
+      </span>
+    </Link>
+  ) : (
+    <>
+      {incomingAvatar}
+      <span
+        data-testid="delegation-bot-name"
+        className="shrink-0 font-medium text-foreground"
+      >
+        {botName}
+      </span>
+    </>
+  );
 
   const botNameClass =
     'pointer-events-auto shrink-0 cursor-pointer rounded-[3px] font-medium text-foreground underline-offset-[3px] hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring';
@@ -298,29 +346,11 @@ const StreamRowInner = memo(function StreamRowInner({
           className="absolute inset-0 z-[1] cursor-pointer rounded-[7px] outline-none focus-visible:ring-2 focus-visible:ring-ring"
         />
 
-        {/* 前景内容层（z-[2] pointer-events-none，仅内部 Bot 名链接 pointer-events-auto） */}
+        {/* 前景内容层（z-[2] pointer-events-none，仅内部 Bot 名/头像链接 pointer-events-auto） */}
         <span className="pointer-events-none relative z-[2] flex min-w-0 flex-1 items-center gap-1.5">
           {isIncoming ? (
             <>
-              <span
-                aria-hidden
-                className="inline-flex size-[18px] shrink-0 items-center justify-center overflow-hidden rounded-full bg-muted text-muted-foreground ring-1 ring-foreground/[0.08] ring-inset dark:ring-foreground/[0.12]"
-              >
-                {bot || resolvedAvatarBotId ? (
-                  <BotAvatar
-                    botId={resolvedAvatarBotId}
-                    icon={bot?.icon}
-                    color={bot?.color}
-                    avatar={bot?.avatar_ref}
-                    name={botName}
-                    size="xs"
-                    className="rounded-full"
-                  />
-                ) : (
-                  <Bot className="size-3" />
-                )}
-              </span>
-              {botNameEl}
+              {incomingSenderEl}
               {expanded ? (
                 <ChevronRight
                   aria-hidden

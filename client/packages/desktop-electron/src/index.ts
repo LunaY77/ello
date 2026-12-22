@@ -1,6 +1,7 @@
 export {
   DesktopApiProxy,
   buildProxyHeaders,
+  isPrivateOrTailscaleHostname,
   parseProxyMethod,
   validateProxyTargetUrl,
   type ProxyHttpRequest,
@@ -28,10 +29,13 @@ export {
   KeepAwakeController,
   QuitHoldGuard,
   executeOpenIn,
+  formatUnreadBadgeText,
+  formatUnreadWindowTitle,
   registerDesktopIpcHandlers,
   validateCustomApp,
   validateOpenInPath,
   validateOpenInTarget,
+  validateThemeSource,
   type DesktopIpcDependencies,
   type DesktopLogLevel,
   type ExecFileRunner,
@@ -39,15 +43,21 @@ export {
   type OpenInTarget,
 } from './desktop-ipc.js';
 export {
+  DARK_WINDOW_BACKGROUND_COLOR,
+  LIGHT_WINDOW_BACKGROUND_COLOR,
+  buildElloApplicationMenuTemplate,
   loadElectronRuntime,
+  resolveStartupBackgroundColor,
   type ElectronApp,
   type ElectronBeforeQuitEvent,
   type ElectronBrowserWindow,
   type ElectronContentView,
   type ElectronContextBridge,
   type ElectronDebugger,
+  type ElectronDock,
   type ElectronIpcMain,
   type ElectronIpcRenderer,
+  type ElectronNativeTheme,
   type ElectronPowerSaveBlocker,
   type ElectronProtocol,
   type ElectronRectangle,
@@ -78,10 +88,41 @@ export {
   type WebSocketLike,
 } from './host-bridge-client.js';
 export {
+  buildLocalHostBridgeUrl,
   createElloDesktopApp,
   type ElloDesktopAppHandle,
   type ElloDesktopAppOptions,
 } from './main.js';
+export {
+  ManagedElloServerSupervisor,
+  isManagedServerDisabledByEnv,
+  isRemoteControlPlaneConfigured,
+  probeLocalServerHealth,
+  type ManagedElloServerOptions,
+  type ManagedServerStatus,
+} from './managed-server.js';
+export {
+  buildBundledServerEnv,
+  captureLoginShellEnv,
+  formatBinaryFilename,
+  listRuntimeBinaryCandidates,
+  nodeArchToGoArch,
+  nodePlatformToGoOS,
+  parsePosixLoginShellEnv,
+  resetLoginShellEnvCacheForTests,
+  resolveRuntimeBinary,
+  type BuildBundledServerEnvOptions,
+  type BundledGoBinaryName,
+  type CaptureLoginShellEnvOptions,
+  type ResolveRuntimeBinaryOptions,
+} from './runtime-binaries.js';
+export {
+  createElloTrayNativeImage,
+  encodeRgbaToPng,
+  renderElloTrayIconPng,
+  type MinimalNativeImageFactory,
+  type MinimalNativeImageInstance,
+} from './tray-icon.js';
 export {
   MAX_ZOOM_FACTOR,
   MIN_ZOOM_FACTOR,
@@ -97,16 +138,33 @@ export {
   attachElloVisualFrameGuard,
 } from './visual-frame-guard.js';
 export {
+  BLANK_POOL_URL,
+  DEFAULT_MAX_IDLE_VIEWS,
+  DEFAULT_WARM_PARTITION_KEY,
+  WebContentsViewPool,
+  disposeWebContentsView,
+  type AcquirePooledViewResult,
+  type WebContentsViewPoolOptions,
+  type WebContentsViewPoolStats,
+} from './webcontents-pool.js';
+export {
   DEFAULT_LOCAL_API_PORT,
+  DEFAULT_LOCAL_API_URL,
   DesktopTokenStore,
+  LEGACY_REMOTE_PROFILE_ID,
   MAX_TOKEN_BYTES,
-  parseApiPortFromToml,
+  isProcessAlive,
+  parseServerDiscoveryJson,
   readLocalApiPort,
+  readLocalServerDiscovery,
   readLocalTokenFile,
-  resolveLocalConfigPath,
+  resolveElloHomeDir,
   resolveLocalTokenPath,
+  resolveServerDiscoveryPath,
+  validateProfileId,
   validateToken,
   type DesktopTokenStoreOptions,
+  type LocalServerDiscoveryRecord,
 } from './token-store.js';
 export {
   buildClearPinsScript,
@@ -138,9 +196,11 @@ export {
   normalizeAllowedLocalRoot,
   sanitizeBounds,
   sanitizeBrowserUserAgent,
+  scaleCssBoundsToDip,
   validateBrowserNavigationUrl,
   type BrowserScreenshotResult,
   type BrowserTabBoundsInput,
   type BrowserTabLoadError,
   type BrowserTabSnapshot,
+  type LocalPathGuardOptions,
 } from './window-manager.js';

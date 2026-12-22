@@ -1,0 +1,130 @@
+package native
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/LunaY77/ello/server/biz/dal"
+	"github.com/LunaY77/ello/server/biz/dal/model"
+	"github.com/LunaY77/ello/server/biz/dal/query"
+	"github.com/LunaY77/ello/server/biz/service/bot/memory"
+	"github.com/LunaY77/ello/server/biz/service/harness/core"
+	sessionprompt "github.com/LunaY77/ello/server/biz/service/session/prompt"
+	"github.com/LunaY77/ello/server/biz/service/session/sse"
+	"github.com/LunaY77/ello/server/pkg/eventbus"
+)
+
+func TestNativeBuildSystemMessagesSingleSoulInjectionAndRedaction(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+
+	pair, err := dal.Open(ctx, dal.Options{Path: filepath.Join(tmp, "ello.sqlite")})
+	if err != nil {
+		t.Fatalf("dal.Open: %v", err)
+	}
+	defer func() { _ = pair.Close() }()
+
+	memSvc, err := memory.NewService(pair, tmp, nil)
+	if err != nil {
+		t.Fatalf("memory.NewService: %v", err)
+	}
+
+	botID := "bot_01NATIVE"
+	rawSecret := "sk-proj-native-super-secret-token-987654321"
+	soulMarker := "UNIQUE_SOUL_MISSION_MARKER_285"
+	soulText := "# Native Bot\n\n" + soulMarker + "\nDo not leak: " + rawSecret + "\n"
+
+	now := pair.NowISO()
+	if err := pair.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		return nil, tx.Bot.WithContext(ctx).Create(&model.Bot{
+			ID:        botID,
+			Name:      "Native Bot",
+			NameKey:   "native bot",
+			CreatedAt: now,
+			UpdatedAt: now,
+		})
+	}); err != nil {
+		t.Fatalf("seed bot: %v", err)
+	}
+	if _, err := memSvc.EnsureBotLayout(ctx, botID, soulText); err != nil {
+		t.Fatalf("EnsureBotLayout: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(tmp, "bots", botID, "SOUL.md"), []byte(soulText), 0o600); err != nil {
+		t.Fatalf("write SOUL.md: %v", err)
+	}
+
+	reg := eventbus.NewInMemorySecretRegistry(16, 4, rawSecret)
+	redactor := eventbus.NewSecretRedactor(eventbus.WithRegistry(reg))
+	asm := sessionprompt.NewAssembler(sessionprompt.Options{
+		ElloHome: tmp,
+		Redactor: redactor,
+	})
+	assembled, err := asm.Assemble(ctx, sessionprompt.Input{
+		BotID:       botID,
+		BotName:     "Native Bot",
+		SessionID:   "sess_01NATIVE",
+		SessionKind: "home",
+		HarnessID:   sse.HarnessNative,
+		FirstRun:    true,
+	})
+	if err != nil {
+		t.Fatalf("Assemble: %v", err)
+	}
+
+	adapter := &Adapter{
+		domain: DomainServices{Memory: memSvc},
+	}
+
+	// Case 1: Host prompt already assembled -> SOUL.md MUST appear exactly once, zero raw secret, First Run included on Turn 1.
+	msgs1 := adapter.buildSystemMessages(ctx, core.RunRequest{
+		BotID:          botID,
+		SystemPrompt:   assembled.PersistentText,
+		FirstRunPrompt: assembled.FirstRunText,
+	}, redactor)
+	if len(msgs1) != 1 {
+		t.Fatalf("len(msgs1) = %d, want 1", len(msgs1))
+	}
+	sys1 := msgs1[0].Content
+	if got := strings.Count(sys1, soulMarker); got != 1 {
+		t.Fatalf("SOUL marker occurrences = %d, want 1", got)
+	}
+	if strings.Contains(sys1, rawSecret) {
+		t.Fatalf("raw secret leaked into Native system message!")
+	}
+	if !strings.Contains(sys1, "## First Run") {
+		t.Fatalf("Turn 1 Native system message missing ## First Run")
+	}
+
+	// Case 2: Turn 2 (FirstRunPrompt empty) -> no ## First Run, still exactly 1 SOUL.md.
+	msgs2 := adapter.buildSystemMessages(ctx, core.RunRequest{
+		BotID:        botID,
+		SystemPrompt: assembled.PersistentText,
+	}, redactor)
+	sys2 := msgs2[0].Content
+	if strings.Contains(sys2, "## First Run") {
+		t.Fatalf("Turn 2 Native system message must not include ## First Run")
+	}
+	if got := strings.Count(sys2, soulMarker); got != 1 {
+		t.Fatalf("Turn 2 SOUL marker occurrences = %d, want 1", got)
+	}
+
+	// Case 3: Standalone caller with empty SystemPrompt falls back to redacted SOUL.md (zero raw secret).
+	msgsFallback := adapter.buildSystemMessages(ctx, core.RunRequest{
+		BotID: botID,
+	}, redactor)
+	if len(msgsFallback) != 1 {
+		t.Fatalf("len(msgsFallback) = %d, want 1", len(msgsFallback))
+	}
+	sysFallback := msgsFallback[0].Content
+	if got := strings.Count(sysFallback, soulMarker); got != 1 {
+		t.Fatalf("fallback SOUL marker occurrences = %d, want 1", got)
+	}
+	if strings.Contains(sysFallback, rawSecret) {
+		t.Fatalf("raw secret leaked in fallback SOUL read!")
+	}
+}

@@ -14,8 +14,86 @@ import {
   type SessionStreamEvent,
   type Sleep,
 } from '@/lib/api';
+import type {
+  AttributedBrowserHandoffEvent,
+  BrowserHandoffReason,
+} from '@/lib/desktop';
 import { logger } from '@/lib/logger';
 import { getStreamBufferActions } from '@/store/stream-buffer';
+
+export interface LiveSessionBrowserHandoff extends AttributedBrowserHandoffEvent {
+  inbox_item_id?: string | null;
+  run_id?: string | null;
+  at: string;
+}
+
+function readOptionalAttributionString(
+  payload: Record<string, unknown>,
+  key: string,
+): string | undefined {
+  const value = payload[key];
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function readOptionalAttributionBytes(
+  payload: Record<string, unknown>,
+  key: string,
+): number | undefined {
+  const value = payload[key];
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0
+    ? value
+    : undefined;
+}
+
+const VALID_HANDOFF_REASONS = new Set<BrowserHandoffReason>([
+  'passkey',
+  'captcha',
+  'login',
+  'payment',
+  'permission',
+  'other',
+]);
+
+function parseHandoffReason(raw: unknown): BrowserHandoffReason {
+  if (typeof raw === 'string') {
+    const lower = raw.trim().toLowerCase();
+    if (VALID_HANDOFF_REASONS.has(lower as BrowserHandoffReason)) {
+      return lower as BrowserHandoffReason;
+    }
+    if (lower.includes('captcha') || lower.includes('turnstile')) {
+      return 'captcha';
+    }
+    if (lower.includes('passkey') || lower.includes('webauthn')) {
+      return 'passkey';
+    }
+    if (
+      lower.includes('login') ||
+      lower.includes('auth') ||
+      lower.includes('2fa') ||
+      lower.includes('otp') ||
+      lower.includes('mfa')
+    ) {
+      return 'login';
+    }
+    if (lower.includes('pay') || lower.includes('checkout')) {
+      return 'payment';
+    }
+    if (lower.includes('permission') || lower.includes('consent')) {
+      return 'permission';
+    }
+  }
+  return 'other';
+}
+
+export function sessionBrowserHandoffsQueryKey(sessionId: string) {
+  return ['session', sessionId, 'browser-handoffs'] as const;
+}
+
+export function browserTabHandoffQueryKey(browserTabId: string) {
+  return ['browser-handoff-by-tab', browserTabId] as const;
+}
 
 export interface SessionStreamOptions {
   api: ApiClient;
@@ -182,11 +260,30 @@ export class SessionStreamService {
         }
         break;
       }
-      case 'tool.finished':
-      case 'system.notice': {
+      case 'tool.finished': {
         void qc.invalidateQueries({
           queryKey: queryKeys.transcript(sessionId),
         });
+        break;
+      }
+      case 'system.notice': {
+        const noticeCode =
+          typeof event.payload.code === 'string' ? event.payload.code : '';
+        void qc.invalidateQueries({
+          queryKey: queryKeys.transcript(sessionId),
+        });
+        void qc.invalidateQueries({
+          queryKey: queryKeys.session(sessionId),
+        });
+        if (
+          noticeCode === 'bot.create_offer.resolved' ||
+          noticeCode === 'bot.soul_proposal' ||
+          noticeCode === 'bot.soul_proposal.resolved'
+        ) {
+          void qc.invalidateQueries({ queryKey: ['inbox'] });
+          void qc.invalidateQueries({ queryKey: queryKeys.bots() });
+          void qc.invalidateQueries({ queryKey: queryKeys.bootstrap() });
+        }
         break;
       }
       case 'context.updated': {
@@ -248,18 +345,133 @@ export class SessionStreamService {
         void qc.invalidateQueries({ queryKey: queryKeys.session(sessionId) });
         break;
       }
+      case 'browser.handoff_required': {
+        const browserTabId =
+          typeof event.payload.browser_tab_id === 'string'
+            ? event.payload.browser_tab_id.trim()
+            : '';
+        if (browserTabId) {
+          const reason = parseHandoffReason(
+            event.payload.reason ?? event.payload.category,
+          );
+          const origin =
+            typeof event.payload.origin === 'string'
+              ? event.payload.origin.trim()
+              : '';
+          const message =
+            typeof event.payload.message === 'string'
+              ? event.payload.message.trim()
+              : undefined;
+          const inboxItemId =
+            typeof event.payload.inbox_item_id === 'string' &&
+            event.payload.inbox_item_id.trim()
+              ? event.payload.inbox_item_id.trim()
+              : null;
+          const category = readOptionalAttributionString(
+            event.payload,
+            'category',
+          );
+          const reasonLabel = readOptionalAttributionString(
+            event.payload,
+            'reason_label',
+          );
+          const triggerAction = readOptionalAttributionString(
+            event.payload,
+            'trigger_action',
+          );
+          const triggerSelector = readOptionalAttributionString(
+            event.payload,
+            'trigger_selector',
+          );
+          const initiatedByBotId = readOptionalAttributionString(
+            event.payload,
+            'initiated_by_bot_id',
+          );
+          const rawBotName = readOptionalAttributionString(
+            event.payload,
+            'initiated_by_bot_name',
+          );
+          const initiatedByBotName = rawBotName
+            ? rawBotName.replace(/^@+/, '')
+            : undefined;
+          const domain = readOptionalAttributionString(event.payload, 'domain');
+          const filename = readOptionalAttributionString(
+            event.payload,
+            'filename',
+          );
+          const sizeBytes = readOptionalAttributionBytes(
+            event.payload,
+            'size_bytes',
+          );
+          const attribution = {
+            ...(category ? { category } : {}),
+            ...(reasonLabel ? { reason_label: reasonLabel } : {}),
+            ...(triggerAction ? { trigger_action: triggerAction } : {}),
+            ...(triggerSelector ? { trigger_selector: triggerSelector } : {}),
+            ...(initiatedByBotId
+              ? { initiated_by_bot_id: initiatedByBotId }
+              : {}),
+            ...(initiatedByBotName
+              ? { initiated_by_bot_name: initiatedByBotName }
+              : {}),
+            ...(domain ? { domain } : {}),
+            ...(filename ? { filename } : {}),
+            ...(sizeBytes !== undefined ? { size_bytes: sizeBytes } : {}),
+          };
+          const item: LiveSessionBrowserHandoff = {
+            browser_tab_id: browserTabId,
+            reason,
+            origin,
+            ...(message ? { message } : {}),
+            ...attribution,
+            inbox_item_id: inboxItemId,
+            run_id: event.run_id ?? null,
+            at: event.at,
+          };
+          qc.setQueryData<LiveSessionBrowserHandoff[]>(
+            sessionBrowserHandoffsQueryKey(sessionId),
+            (prev) => {
+              const list = prev ? [...prev] : [];
+              const existingIdx = list.findIndex(
+                (entry) =>
+                  (inboxItemId && entry.inbox_item_id === inboxItemId) ||
+                  entry.browser_tab_id === browserTabId,
+              );
+              if (existingIdx >= 0) {
+                list[existingIdx] = item;
+                return list;
+              }
+              return [...list, item];
+            },
+          );
+          qc.setQueryData<AttributedBrowserHandoffEvent>(
+            browserTabHandoffQueryKey(browserTabId),
+            {
+              browser_tab_id: browserTabId,
+              reason,
+              origin,
+              ...(message ? { message } : {}),
+              ...attribution,
+            },
+          );
+        }
+        void qc.invalidateQueries({ queryKey: ['inbox'] });
+        void qc.invalidateQueries({ queryKey: queryKeys.session(sessionId) });
+        break;
+      }
       case 'workbench.command': {
         const cachedSession = qc.getQueryData<Session>(
           queryKeys.session(sessionId),
         );
         const result = dispatchWorkbenchCommand(event.payload, {
           fallbackBotId: cachedSession?.bot_id ?? null,
+          fallbackBotName: cachedSession?.bot_name ?? null,
         });
         const commandId =
           typeof event.payload.command_id === 'string'
             ? event.payload.command_id.trim()
             : '';
-        if (commandId) {
+        if (commandId && !result.deduped) {
           void this.#opts.api
             .ackWorkbenchCommand({
               command_id: commandId,

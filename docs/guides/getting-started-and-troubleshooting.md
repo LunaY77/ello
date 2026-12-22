@@ -1,208 +1,169 @@
-# 本地快速上手、模型/CLI 接入与常见排障
+# 本地快速上手、服务发现与排障指南
 
-> **Agent 速查卡**
-> - **源码入口**：`python/packages/ello/src/ello/core/settings.py`、`cli/serve.py`、`core/lock.py`、`services/harness/`
-> - **核心职责**：5 分钟本地从零拉起 `ello serve` 与 Web/Electron 客户端；配置 OpenAI/Magpie/外部 CLI Harness；隔离 `ELLO_HOME` 联调；覆盖 Top 10 高频报错排障。
-> - **不可违反的边界**：`config.toml` 全段落启用 `extra="forbid"`，严禁写入已废弃键（`primary_model`、`auxiliary_model`、`[connectors.feishu]` 等）；绝不手动删除 `run/serve.lock`；生产/联调密钥只经环境变量注入，绝不提交进 Git。
-> - **相关文档**：[配置、错误码与可观测性](../operations/config-errors-and-observability.md) · [全栈开发实战](./fullstack-feature-walkthrough.md) · [工程规范](../architecture/engineering.md)
-> - **验证命令**：`cd python && uv run pytest tests/unit/config/ tests/unit/test_lock.py -q`
+本文档说明 Ello 本地开发环境的工具链要求、三二进制（`ello-server`、`ello`、`ello-node`）源码构建、Electron 桌面端自动服务发现与托管启动机制、四引擎接入方式及高频故障排查路径。
+- **源码目录**：`server/cmd/{ello-server,ello-node}/`、`server/biz/app/`、`server/script/`、`cli/cmd/ello/`、`client/packages/desktop-electron/`
+- **关联文档**：[系统总览](../architecture/overview.md) · [Electron 桌面端实现](../frontend/desktop-electron.md) · [配置、错误码与可观测性](../operations/config-errors-and-observability.md) · [启动、连接与多机节点规范](../product/01-startup-connection-and-multihost.md)
 
 ---
 
-## 1. 五分钟从零跑通（最小可运行路径）
+## 1. 环境依赖与三二进制构建
 
-### 第 1 步：安装前后端依赖
+### 1.1 工具链基线
 
-```bash
-# 1) 后端（Python 3.12+ / uv）
-cd python && uv sync
+| 组件 | 版本要求 | 用途说明 |
+| :--- | :--- | :--- |
+| **Go** | `1.25+`（`go.work` 声明 `go 1.25.7`） | 编译 `server/` 与 `cli/` 双模块（全程 `CGO_ENABLED=0`，Windows 禁用 UPX） |
+| **Node.js & pnpm** | `Node.js >= 22.18`（推荐 Node 24 LTS）、`pnpm 10` | 构建 `client/`（`@ello/desktop-contract`、`@ello/desktop-electron`、`@ello/app`） |
+| **代码生成与静态检查** | `golangci-lint v2`、`protoc`、`hz` | Go 双模块静态检查，以及修改 `idl/` 后重新生成路由与 `docs/openapi.json` |
 
-# 2) 前端与 Electron 桌面端（Node 22+ / pnpm）
-cd ../client && pnpm install
-```
-
-### 第 2 步：准备最小合法 `~/.ello/config.toml`
-
-Ello 默认从 `$ELLO_HOME`（缺省 `~/.ello`）读取 `config.toml` 与 `.env`。**所有配置节都开启了 `extra="forbid"`，照抄旧文档里的 `primary_model` 或 `[connectors.feishu]` 会直接启动崩溃**。按你的场景任选下面三种模板之一即可：
-
-#### 场景 A：直连 OpenAI 官方 Responses API
-
-```toml
-# ~/.ello/config.toml
-timezone = "Asia/Shanghai"
-
-[models]
-source = "config"
-
-[models.profiles."gpt-5.4"]
-api_model = "gpt-5.4"
-base_url = "https://api.openai.com/v1"
-api_key_env = "OPENAI_API_KEY"
-context_window = 200000
-max_output_tokens = 16000
-reasoning_effort = "medium"
-image_input = true
-
-[models.roles]
-primary = "gpt-5.4"
-```
-
-在 `~/.ello/.env` 放入密钥并收紧权限：
+### 1.2 从零编译与安装
 
 ```bash
-umask 077
-printf 'OPENAI_API_KEY=sk-proj-你的密钥\n' > ~/.ello/.env
-chmod 600 ~/.ello/config.toml ~/.ello/.env
+# 1. 编译三个独立二进制至 dist/bin/<goos>-<goarch>/{ello-server,ello,ello-node}
+make build
+
+# 2. 将 ello-server 与 ello 暂存进 Electron 打包资源目录（供桌面端直接拉起）
+bash server/script/build.sh --stage-electron
+
+# 3. 安装前端与桌面端依赖
+pnpm --dir client install
 ```
-
-#### 场景 B：接入本地 Magpie 网关（支持 `source = "config"` 或 `source = "file"`）
-
-```toml
-# ~/.ello/config.toml
-timezone = "Asia/Shanghai"
-
-[models]
-source = "config"
-
-[models.profiles.flash]
-api_model = "fastai-deepseek/deepseek-v4.1-flash"
-base_url = "http://127.0.0.1:3425/v1"
-api_key_env = "MAGPIE_KEY"
-
-[models.roles]
-primary = "flash"
-```
-
-若使用 Magpie 自动同步的模型清单（`models.json`），把 `[models]` 改为：
-
-```toml
-[models]
-source = "file"
-file = "~/.ello/models.json"
-```
-
-#### 场景 C：只用外部 CLI Harness（Claude Code / Codex / Agy）
-
-如果不打算走 Native 模型，只需保留最简 `[api]` / `[harness]` 即可（`[models]` 留空不影响外部 CLI Bot 运行）：
-
-```toml
-# ~/.ello/config.toml
-timezone = "Asia/Shanghai"
-
-[harness.claude_code]
-bin = "claude"
-env_pass = ["ANTHROPIC_API_KEY", "HTTPS_PROXY"]
-
-[harness.antigravity]
-bin = "agy"
-mode = "auto"
-dangerously_skip_permissions = true
-```
-
-### 第 3 步：启动服务端并查看 Token
-
-```bash
-cd python
-uv run ello doctor   # 先跑一遍体检，确认配置语法与本机依赖没问题
-uv run ello serve    # 默认监听 127.0.0.1:8765，首次启动自动建库与生成随机 Token
-```
-
-另开一个终端获取 Bearer Token：
-
-```bash
-cd python && uv run ello token
-```
-
-### 第 4 步：启动客户端并发出第一条消息
-
-- **Web 开发版**：`pnpm --dir client --filter @ello/app dev`（默认打开 `http://localhost:5173`）
-- **Electron 桌面开发版**：`pnpm --dir client desktop:dev`
-
-在客户端连接页填入地址 `http://127.0.0.1:8765`（**不要加 `/v1`**）和上一步拿到的 Token，新建 Bot 或进入默认会话发送首条消息即可。
 
 ---
 
-## 2. 接入外部 CLI Harness（Claude Code / Codex / Agy）
+## 2. 统一目录、服务发现与启动方式
 
-| Harness ID | 本地 CLI 命令 | 前置检查命令 | `config.toml` 配置位置 |
+全端（`ello-server`、`ello` CLI、Electron 桌面端）统一默认数据目录为 **`~/.ello`**（可通过 `ELLO_HOME` 或 `--data-dir` 覆盖），统一默认监听地址为 **`http://127.0.0.1:18421`**。
+
+### 2.1 本机服务发现与自动托管流程
+
+为消除手工复制端口与 Token 的摩擦，并防止僵尸文件指向已退出进程，三端围绕 `$ELLO_HOME/run/server.json` 协同发现本机控制面：
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Desktop as "Electron 主进程 / ello CLI"
+    participant Disc as "$ELLO_HOME/run/server.json"
+    participant Token as "$ELLO_HOME/api.token"
+    participant Server as "ello-server serve (:18421)"
+
+    Desktop->>Disc: "读取 { url, pid, started_at }（校验常规文件与 0600 权限）"
+    alt 发现文件存在且 PID 存活、/healthz 响应正常
+        Desktop->>Token: "防符号链接读取本机 api.token"
+        Desktop->>Server: "直接建立受控连接进入工作台"
+    else 未运行或 PID 已失效（仅 Electron 桌面端托管拉起）
+        Desktop->>Server: "继承登录 Shell 环境拉起内置 ello-server serve"
+        Server->>Token: "首次启动执行 goose 迁移并初始化 api.token"
+        Server->>Disc: "监听就绪后原子写入 run/server.json"
+        Desktop->>Server: "读取凭据并静默进入工作台"
+    end
+```
+
+**核心工程不变量**：
+- **生命周期绑定**：`ello-server` 仅在公网/回环端口与 Internal Agent Bridge 双端口均开始接受连接后，才通过原子替换写入 `$ELLO_HOME/run/server.json`；优雅停机时校验记录的 `pid == os.Getpid()` 后再清理该文件，避免误删新实例发布的信息。
+- **桌面端开箱即用**：打包态与开发态 Electron 启动时优先探测 `~/.ello/run/server.json`，未运行则自动拉起内置 `ello-server` 直接进入工作台；桌面窗口退出时优雅断开连接，不强杀正在后台运行长任务的守护进程（首次引导与远端配对交互见 [启动、连接与多机节点规范](../product/01-startup-connection-and-multihost.md)）。
+- **CLI 自动寻址**：`ello` CLI 按 `--base-url` > `ELLO_URL` / `ELLO_BASE_URL` > 存活的 `$ELLO_DATA_DIR/run/server.json` > `http://127.0.0.1:18421` 顺序解析目标地址，本机端点自动读取 `$ELLO_DATA_DIR/api.token`。
+
+### 2.2 常用本地启动模式
+
+```bash
+# 模式 A：一键启动 Electron 40 桌面开发环境（自动构建/定位并拉起 ello-server + Vite）
+pnpm --dir client desktop:dev
+
+# 模式 B：双终端独立启动（适合纯浏览器 Web 调试）
+# 终端 1：启动控制面（默认 --data-dir ~/.ello --addr 127.0.0.1:18421）
+(cd server && go run ./cmd/ello-server serve --config conf/dev.yaml)
+# 终端 2：启动 Web 前端（http://127.0.0.1:5173，连接页填 http://127.0.0.1:18421，末尾不加 /v1）
+pnpm --dir client --filter @ello/app dev
+
+# 使用独立 CLI 自检本机环境与凭据状态
+./dist/bin/<goos>-<goarch>/ello doctor --text
+```
+
+---
+
+## 3. 四引擎与远端执行节点接入
+
+### 3.1 四类执行引擎（Harness）配置对照
+
+| 引擎 ID | 运行形态与本机命令 | 凭据与环境要求 | 关键协议与运行约束 |
 | :--- | :--- | :--- | :--- |
-| `claude` | `claude` | `which claude && claude --version` | `[harness.claude_code]`（`bin`、`env_pass`） |
-| `codex` | `codex` | `which codex && codex --version` | 从 `PATH` 与 `execution.env_allow` 继承环境 |
-| `agy` | `agy` | `which agy && agy --version` | `[harness.antigravity]`（`bin`、`mode`、`dangerously_skip_permissions`、`model`、`effort`、`timeout`、`env_pass`） |
+| `native` | `ello-server` 进程内 `server/pkg/agent/` | `OPENAI_API_KEY`、`ANTHROPIC_API_KEY`、`GEMINI_API_KEY` 或 `$ELLO_HOME/models.json` | 官方一等 Go SDK 直连，支持配合 `integrations/magpie` 本地网关切换模型 |
+| `claude` | 本机 `claude` CLI 子进程 | 本机已完成 `claude` 登录或环境变量注入 | 双向 `stream-json` 管道，支持运行中转向、工具审批回调与线程续接 |
+| `codex` | 本机 `codex app-server` 子进程 | 本机已完成 `codex` 登录或 `OPENAI_API_KEY` | 标准输入输出 JSON-RPC 2.0 长会话协议（无 `codex exec` 降级分支），支持 `thread/rollback` |
+| `agy` | 本机 `agy acp` 子进程 | 设置页 Google OAuth 登录或本机 `agy` 凭据 | ACP JSON-RPC 协议，内置代理环境变量清洗与 `403 TOS_VIOLATION` 计费熔断保护 |
 
-注意事项：
-1. **环境变量白名单隔离**：Ello 启动子进程时默认只透传 `[execution].env_allow` 中的基础变量（`PATH`/`HOME`/`LANG` 等），**不会把你当前终端的所有 API Key 盲目传给外部 CLI**。如果需要透传特定代理或密钥，请显式加入 `[harness.claude_code].env_pass` 或 `[harness.antigravity].env_pass`。
-2. **个人订阅制 CLI 防封号红线**：使用个人订阅登录态的外部 CLI 跑定时工作流时，频率必须 `≥ 15` 分钟且禁止 `parallel` 重叠，否则会被控制面拦截（高频/并发自动化请改用 API Key 模式的 `native` Harness）。
+> 个人订阅制外部 CLI（`claude` / `codex` / `agy`）用于定时工作流时，受合规守卫限制：最小调度间隔须 `>= 15` 分钟且禁止 `parallel` 并发重叠，违规返回 `422 WORKFLOW_CLI_COMPLIANCE_VIOLATION`。四引擎底层握手细节见 [多引擎执行协议](../backend/harness-protocols.md)。
+
+### 3.2 跨主机无状态节点 `ello-node`
+
+```bash
+# 1. 在控制面生成 role=node 的一次性 ello://pair?v=1... 配对链接，在远端机器执行注册
+./ello-node join 'ello://pair?v=1&...' --name 'linux-build-node'
+
+# 2. 启动无状态节点，建立反向 WS /v1/hosts/bridge 长连接
+./ello-node start
+```
 
 ---
 
-## 3. 隔离 `ELLO_HOME` + 动态端口真机联调（复制即用）
+## 4. 隔离数据目录与多实例并行联调
 
-调试新功能或复现问题时，**绝不要污染你自己的 `~/.ello` 生产数据**。直接用临时目录 + 动态端口起一套独立环境：
+在多 Worktree 并行开发或运行破坏性实验时，必须使用独立临时 `ELLO_HOME` 与非默认端口，严禁污染宿主机日常使用的 `~/.ello` 或覆写 `~/.claude`、`~/.codex` 配置：
 
 ```bash
-# 1) 创建隔离的 ELLO_HOME 与最小配置
-export DEV_HOME="$(mktemp -d /tmp/ello-dev.XXXXXX)"
-export ELLO_HOME="$DEV_HOME"
-export ELLO_API_TOKEN="dev-token-$(date +%s)"
-export ELLO_LOG_FORMAT="dev"
-export ELLO_API__PORT="18765"
+DEV_HOME="$(mktemp -d /tmp/ello-dev.XXXXXX)"
 
-cat > "$ELLO_HOME/config.toml" <<'EOF'
-timezone = "Asia/Shanghai"
-[logging]
-level = "DEBUG"
-EOF
+# 终端 1：在隔离目录与独立端口启动 ello-server（自动写入 $DEV_HOME/run/server.json）
+(cd server && go run ./cmd/ello-server serve \
+  --config conf/dev.yaml \
+  --data-dir "$DEV_HOME" \
+  --db "$DEV_HOME/ello.db" \
+  --addr 127.0.0.1:18499)
 
-# 2) 在隔离目录启动真实后端（终端 1）
-(cd python && uv run ello serve)
-
-# 3) 拉起独立 Electron 实例联调（终端 2）
-#    - ELLO_HOME="$DEV_HOME"：指向隔离目录（启动后在连接页填写 http://127.0.0.1:18765）
-#    - ELLO_DESKTOP_DISABLE_SINGLE_INSTANCE=1：允许与正式版 Ello 同时运行
-#    - ELLO_DESKTOP_DISABLE_TRAY=1：不抢占系统托盘图标
-#    - --use-mock-keychain：避免 macOS 开发版反复弹出 Keychain 授权框
+# 终端 2：启动隔离 Electron 实例（跳过单实例锁与系统托盘，Vite 绑定独立端口）
 ELLO_HOME="$DEV_HOME" \
+ELLO_DEV_APP_PORT=5199 \
 ELLO_DESKTOP_DISABLE_SINGLE_INSTANCE=1 \
 ELLO_DESKTOP_DISABLE_TRAY=1 \
-pnpm --dir client desktop:dev -- --use-mock-keychain
+pnpm --dir client desktop:dev
 ```
 
-联调结束后直接 `rm -rf "$DEV_HOME"` 即可彻底清理。
+联调结束后按记录的真实 PID 精确执行 `kill <pid>` 并删除 `$DEV_HOME`，严禁执行 `pkill` 或 `killall`。
 
 ---
 
-## 4. 启动与故障排障决策树
+## 5. 启动与运行排障决策树
 
 ```mermaid
 flowchart TD
-    S["启动 ello serve 或发起请求失败"] --> Q1{"ello serve 进程本身起不来?"}
-    Q1 -- "是" --> C1{"报错含 Extra inputs are not permitted?"}
-    C1 -- "是" --> F1["删掉废弃键 (primary_model / [connectors.feishu])\n改用 [models.profiles.*] + [models.roles]"]
-    C1 -- "否" --> C2{"报错端口占用或已有实例?"}
-    C2 -- "端口 8765 占用" --> F2["lsof -i :8765 查进程，或设 ELLO_API__PORT 换端口"]
-    C2 -- "锁冲突" --> F3["先停掉已运行的 ello serve\n切忌手动 rm run/serve.lock"]
+    S["启动或连接异常"] --> Q1{"ello-server 进程能否启动?"}
+    Q1 -- "启动失败" --> C1{"查看 stderr 首行报错"}
+    C1 -- "address already in use" --> F1["检查 ~/.ello/run/server.json 对应存活实例，或传 --addr 127.0.0.1:0 改用动态端口"]
+    C1 -- "writer_max_open_conns != 1" --> F2["SQLite WAL 强制单写连接，恢复 YAML 中 writer_max_open_conns: 1"]
+    C1 -- "invalid internal bridge address" --> F3["--internal-addr 仅允许本机回环 127.0.0.1:0 或 unix:// 套接字路径"]
 
-    Q1 -- "否 (服务已启动)" --> Q2{"HTTP 返回 4xx / 5xx?"}
-    Q2 -- "401 / CORS" --> F4["核对 uv run ello token 与 [api].cors_origins\n地址末尾不要带 /v1"]
-    Q2 -- "409 冲突" --> F5["按错误码分流: REVISION/ETAG 刷新重试\nRUN_ACTIVE 等运行结束 / STALE_DISPATCH 立即停手"]
-    Q2 -- "422 / 403 合规" --> F6["422 WORKFLOW_CLI_COMPLIANCE_VIOLATION: 改间隔>=15m 或切 native\n403 TOS_VIOLATION: 触发运行时条款熔断，切 API Key 模型"]
-    Q2 -- "B2201 / SSE 异常" --> F7["B2201: 检查外部 CLI 是否在 PATH 且可执行\nSSE resync_required: 查是否长时间断网或积压超限，刷新全量快照"]
+    Q1 -- "已启动" --> Q2{"桌面端 / Web / CLI 请求异常?"}
+    Q2 -- "Electron 报 app is undefined" --> F4["父 Shell 残留 ELECTRON_RUN_AS_NODE=1；执行 unset ELECTRON_RUN_AS_NODE 或走 pnpm desktop:dev"]
+    Q2 -- "401 UNAUTHORIZED" --> F5["确认地址形如 http://127.0.0.1:18421（末尾不带 /v1），运行 ello doctor 核对数据目录与 api.token"]
+    Q2 -- "409 冲突" --> F6["REVISION_CONFLICT / ETAG_CONFLICT / DIFF_STALE 重新拉取最新快照重试；STALE_DISPATCH 旧派发立即退场"]
+    Q2 -- "422 VALIDATION_ERROR" --> F7["StrictBinder 拦截未知 JSON 字段或参数覆盖，对照 docs/openapi.json 修正请求体"]
+    Q2 -- "本地 HTML 预览被拒" --> F8["确认文件位于已授权项目工作区或 ~/.ello/worktrees/ 受管工作树下，且不含敏感凭据文件名"]
 ```
 
 ---
 
-## 5. Top 10 常见报错排障清单
+## 6. 高频错误码与根因速查表
 
-| # | 典型现象 / 错误码 | 真实根因 | 立即修复动作 |
-| :-: | :--- | :--- | :--- |
-| 1 | `Extra inputs are not permitted` 启动崩溃 | `config.toml` 里写了旧版键（`primary_model`、`auxiliary_model`、`channels`、`[connectors.feishu]`）或拼错字段 | 对照 [配置参考](../operations/config-errors-and-observability.md#1-分层配置系统settings--configtoml) 改为 `[models.profiles.*]` + `[models.roles]`；飞书等连接器改为启动后经 `/v1/connectors` 或桌面端添加 |
-| 2 | `run/serve.lock` 提示已有实例运行 | Ello 使用内核 `flock` 持有排他锁；文件存在本身不代表加锁，报错说明真的有另一个进程占着这个 `ELLO_HOME` | **切忌手动 `rm run/serve.lock`**；用 `lsof "$ELLO_HOME/run/serve.lock"` 找到并停止旧进程，或换一个隔离 `ELLO_HOME` |
-| 3 | `Address already in use`（8765 端口占用） | 本机已有另一个 `ello serve` 或其他服务占用 `127.0.0.1:8765` | 用 `lsof -i :8765` 排查，或在联调时设置 `ELLO_API__PORT=18765` |
-| 4 | 任务失败 `B2201`（`TASK_FAILED`）且提示找不到命令 | 选用了 `claude` / `codex` / `agy` Harness，但镜像或当前 `PATH` 中未安装对应 CLI | 运行 `which claude` 等核查；在 `config.toml` 的 `[harness.*].bin` 写绝对路径，或 Docker 场景改用 `native` / 自建带 CLI 的派生镜像 |
-| 5 | `401 UNAUTHORIZED` 或浏览器报 CORS 跨域错误 | Token 不匹配（读错了本地/远端 `ELLO_HOME`）、URL 多写了 `/v1`，或 Web 来源不在 `[api].cors_origins` | 执行 `uv run ello token` 重新复制；确认连接地址为 `http://127.0.0.1:8765`；Web 自定义域名加入 `[api].cors_origins`（不要写 `*`） |
-| 6 | 日志出现 `SlowTransactionError` | SQLite 写事务（`db.uow()`）内意外做了网络请求、文件大 IO 或耗时超过慢事务阈值 | 把外部 IO / LLM 调用移出 `async with db.uow():` 代码块，事务内只做纯 DB 读写与 `uow.track()` |
-| 7 | 各类 `409` 冲突（`REVISION_CONFLICT` / `ETAG_CONFLICT` / `RUN_ACTIVE` / `STALE_DISPATCH`） | 并发写入版本号过期、会话正在跑 Run，或 Swarm Worker 拿了被重派后的旧 `dispatch_id` | `REVISION_CONFLICT` / `ETAG_CONFLICT` / `RUN_ACTIVE` 均可刷新后重试；`STALE_DISPATCH` 不可重试，Worker 必须立即停止该任务 |
-| 8 | `422 WORKFLOW_CLI_COMPLIANCE_VIOLATION` vs `403 TOS_VIOLATION` | 前者在**创建/更新工作流校验阶段**拦截个人订阅制 CLI 的 `< 15m` 高频或 `parallel` 配置；后者在**运行期**触发上游服务条款熔断 | 将高频/并发定时任务切到 API Key 驱动的 `native` Harness，或把周期调至 `≥ 15` 分钟且 `overlap_policy = "skip"` |
-| 9 | 前端反复收到 SSE `resync_required` 并陷入重拉循环 | 客户端断线过久导致 `Last-Event-ID` 落后于服务端 `change_events` 保留窗口，或代理缓存了 SSE 响应 | 反代必须配置 `proxy_buffering off` 与 `proxy_read_timeout >= 120s`；排查客户端是否在 `resync_required` 后正确推进了最新 `cursor` |
-| 10 | 开启了 Langfuse 却在界面看不到 Trace | 未安装 `uv sync --extra tracing`、`LANGFUSE_SECRET_KEY` 未导出，或本地 Langfuse 容器未起导致静默降级 | 调 `curl -H "Authorization: Bearer $(uv run ello token)" http://127.0.0.1:8765/v1/observability/status` 检查 `langfuse_configured` 与 `export_health.last_error` |
+| 现象或错误码 | 触发根因 | 处置步骤 |
+| :--- | :--- | :--- |
+| `database.writer_max_open_conns must be 1` | 配置把 SQLite 写连接池改为了大于 1 | 保持 `writer_max_open_conns: 1`、`reader_max_open_conns: 4` |
+| `invalid internal bridge address` | 将 `--internal-addr` 绑定到了 `0.0.0.0` 等非回环网卡 | Internal Agent Bridge 物理限制仅本机可达，恢复 `127.0.0.1:0` 或本地 `unix://` |
+| `401 UNAUTHORIZED` / 连接页反复吊销 | 连接地址末尾误加 `/v1`，或目标 `ello-server` 使用了另一套 `--data-dir` | 去掉末尾 `/v1`；核对 `ello doctor --json` 中的 `endpoint` 与 `data_dir` |
+| `422 VALIDATION_ERROR` | 请求 JSON 含 Proto 未声明字段、尾随字符，或企图在 Body 中覆写 Path/Query 同名字段 | `pack.NewStrictBinder()` 默认开启 `DisallowUnknownFields`，严格按 `docs/openapi.json` 传参 |
+| 日志出现 `slow write tx (>100ms)` 告警 | 在 `DBPair.WriteTx` 事务闭包内执行了网络请求、文件扫描或子进程调用 | 将外部慢 IO 移出 `WriteTx`，写事务内仅执行纯 SQL 读写与组装 `[]dal.OutboxEvent` |
+| `409 STALE_DISPATCH` | Swarm 任务已被改派新 `dispatch_id`，旧 Worker 仍尝试写回状态 | 围栏令牌已失效，旧 Worker 必须立即终止当前派发，禁止重试 |
+| `Refused to authorize sensitive local directory` | 内置浏览器尝试打开 `~/.ssh`、`~/.aws` 或 `$ELLO_HOME` 根目录下的敏感文件 | 仅允许预览用户授权项目工作区及 `~/.ello/worktrees/<project>/<wt>/` 下的静态 HTML |
+| SSE 频繁收到 `resync_required` | 断流时长超出 `change_events` 保留窗口，或反向代理开启了响应缓冲 | 反向代理配置 `proxy_buffering off`；客户端按协议执行 `/v1/events/changes` 追平或快照重载 |
+| macOS 开发版反复弹系统钥匙串授权框 | 未签名开发态 Electron 调用 `safeStorage` 读写远端主机加密凭据 | 本机连接直接走 `api.token` 免钥匙串；调试远端配对时可给 Electron 传 `--use-mock-keychain` |
+| Langfuse 本地无追踪数据 | 未启动本地容器或未配置 `telemetry.otlp_endpoint` | 运行 `make langfuse-up`，并请求 `GET /v1/observability/status` 检查导出器计数与 `last_error` |

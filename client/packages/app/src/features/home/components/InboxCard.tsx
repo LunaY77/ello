@@ -8,6 +8,11 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { paths } from '@/config/paths';
+import {
+  extractSoulEditProposalFromInbox,
+  isSoulEditInboxItem,
+  SoulEditProposalCard,
+} from '@/features/approvals';
 import { useI18n } from '@/hooks/use-i18n';
 import {
   createIdempotencyKey,
@@ -409,6 +414,16 @@ export function InboxCard({ item, bot, onResolve }: InboxCardProps) {
           </Button>
         </div>
       </article>
+    );
+  }
+
+  // SOUL.md edit proposal card
+  if (isSoulEditInboxItem(item)) {
+    return (
+      <SoulEditProposalCard
+        proposal={extractSoulEditProposalFromInbox(item)}
+        sessionId={item.session_id}
+      />
     );
   }
 

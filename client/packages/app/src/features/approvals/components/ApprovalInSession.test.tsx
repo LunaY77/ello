@@ -1,11 +1,14 @@
-import { screen, waitFor, within } from '@testing-library/react';
+import { useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { NeedsYouInlinePrompt } from './NeedsYouInlinePrompt';
 
 import { SessionView } from '@/features/session';
 import type { InboxItem } from '@/lib/api';
 import { getPrefsState } from '@/store/prefs';
-import { getWorkbenchState } from '@/store/workbench';
+import { getWorkbenchState, resetWorkbenchState } from '@/store/workbench';
 import { FakeBackend } from '@/testing/fake-backend';
 import { SEED_BOT_IDS } from '@/testing/fake-seed';
 import {
@@ -67,6 +70,10 @@ function open(backend: FakeBackend, sessionId: string) {
 }
 
 describe('an asked call in the conversation (inbox cmd approval)', () => {
+  beforeEach(() => {
+    resetWorkbenchState();
+  });
+
   it('renders a pending approval card with Allow / Reject actions', async () => {
     const { backend, session } = setup();
     open(backend, session.id);
@@ -261,18 +268,21 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
 
     const prompt = await screen.findByTestId('needs-you-inline-prompt');
     expect(
-      within(prompt).getByTestId('needs-you-inline-pill'),
+      within(prompt).getByTestId('needs-you-inline-label'),
     ).toHaveTextContent('Needs you');
     expect(within(prompt).getByText('选择发布基线策略？')).toBeInTheDocument();
     expect(screen.queryByTestId('approval-call-card')).toBeNull();
+    expect(screen.queryByTestId('inline-choice-card')).toBeNull();
     expect(screen.queryByTestId('needs-you-decision-card')).toBeNull();
 
-    await user.click(within(prompt).getByTestId('needs-you-inline-open-btn'));
+    // 整行按钮点击即打开右栏并选中关联 WorkItem（清空 selectedInboxId）
+    await user.click(prompt);
     expect(getPrefsState().rightPanel.open).toBe(true);
-    expect(getWorkbenchState().activeTab).toBe('items');
+    expect(getWorkbenchState().activeTab).toBe('info');
     expect(getWorkbenchState().selectedItemId).toBe('item-choice-42');
+    expect(getWorkbenchState().selectedInboxId).toBeNull();
 
-    // Resolved choice converges to permanent single-line record with View button
+    // Resolved choice converges to permanent single-line clickable record
     choiceItem.state = 'resolved';
     choiceItem.resolution = {
       kind: 'choice',
@@ -327,10 +337,12 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
     const user = userEvent.setup();
     open(backend, session.id);
 
-    const liveContainer = await screen.findByTestId(
-      'transcript-live-approvals',
+    const anchoredContainer = await screen.findByTestId(
+      'transcript-anchored-approval',
     );
-    const card = await within(liveContainer).findByTestId('approval-call-card');
+    expect(screen.queryByTestId('transcript-live-approvals')).toBeNull();
+    const card =
+      await within(anchoredContainer).findByTestId('approval-call-card');
     expect(card).toHaveClass('security-surface');
     // 大写 "Bash" 归一为命令视图（而非 raw JSON）
     expect(within(card).getByText('运行一条命令')).toBeInTheDocument();
@@ -362,9 +374,9 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
       expected_args_hash: 'sha256:echo-hi-live',
     });
 
-    // 审批处理完成后，底部实时挂载区自然退场，不留残影
+    // 审批处理完成后，实时挂载条目自然退场，不留残影
     await waitFor(() => {
-      expect(screen.queryByTestId('transcript-live-approvals')).toBeNull();
+      expect(screen.queryByTestId('transcript-anchored-approval')).toBeNull();
     });
   });
 
@@ -374,6 +386,373 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
 
     await screen.findByRole('region', { name: '等你批准 #inb-cmd-1' });
     expect(screen.getAllByTestId('approval-call-card')).toHaveLength(1);
+    expect(screen.queryByTestId('transcript-anchored-approval')).toBeNull();
+  });
+
+  it('renders auto-bound ello ask (kind === choice with work_item_id) as single-line NeedsYouInlinePrompt anchored after its source turn, opens right-sidebar ItemDetailView via selectItem, and converges in place when resolved', async () => {
+    const backend = new FakeBackend();
+    const session = backend.addSession({ title: '独立 ello ask 自动建单演示' });
+    const standaloneChoice: InboxItem = {
+      id: 'inb_01STANDALONE',
+      kind: 'choice',
+      state: 'pending',
+      bot_id: SEED_BOT_IDS.devLead,
+      session_id: session.id,
+      run_id: 'run-ask-1',
+      title: '演示前 3 项已跑通。接下来想体验哪个功能？',
+      summary: '请在右栏直接选择',
+      payload: {
+        work_item_id: 'witem_01AUTO_ASK',
+        question: '演示前 3 项已跑通。接下来想体验哪个功能？',
+        options: [
+          { id: 'terminal', label: '内置终端', recommended: false },
+          { id: 'browser', label: '受管浏览器', recommended: true },
+          { id: 'mail', label: '跨 Bot 邮件协作', recommended: false },
+        ],
+      },
+      resolution: null,
+      created_at: '2026-12-19T08:00:05.000Z',
+      resolved_at: null,
+      expires_at: null,
+      revision: 1,
+    };
+    backend.inbox.unshift(standaloneChoice);
+
+    // 构造两轮对话：决策条归属 run-ask-1（Turn 1），后续还有 Turn 2，验证永久原位锚定在 Turn 1 后而非跳底
+    backend.startRun(session.id, 'run-ask-1');
+    backend.appendOwnerMessage(session.id, '开始演示');
+    backend.appendItem(session.id, {
+      type: 'message',
+      role: 'assistant',
+      content: [{ type: 'output_text', text: '第一轮演示汇报已完成。' }],
+    });
+    backend.endRun(session.id);
+
+    backend.startRun(session.id, 'run-ask-2');
+    backend.appendOwnerMessage(session.id, '顺便再说一句');
+    backend.appendItem(session.id, {
+      type: 'message',
+      role: 'assistant',
+      content: [{ type: 'output_text', text: '第二轮后续回复正文。' }],
+    });
+    backend.endRun(session.id);
+
+    const user = userEvent.setup();
+    const { unmount } = open(backend, session.id);
+
+    // 1. 对话流内绝不出现 InlineChoiceCard 多选表单，统一收口为极简单行 NeedsYouInlinePrompt
+    const promptRow = await screen.findByTestId('needs-you-inline-prompt');
+    expect(screen.queryByTestId('inline-choice-card')).toBeNull();
     expect(screen.queryByTestId('transcript-live-approvals')).toBeNull();
+    expect(
+      within(promptRow).getByTestId('needs-you-inline-label'),
+    ).toHaveTextContent('Needs you');
+    expect(promptRow).toHaveTextContent(
+      '演示前 3 项已跑通。接下来想体验哪个功能？',
+    );
+
+    // 2. 永久原位锚定：位于 Turn 1 之后、Turn 2 之前
+    const turn1Text = await screen.findByText('第一轮演示汇报已完成。');
+    const turn2Text = await screen.findByText('第二轮后续回复正文。');
+    expect(
+      Boolean(
+        turn1Text.compareDocumentPosition(promptRow) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
+    expect(
+      Boolean(
+        promptRow.compareDocumentPosition(turn2Text) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
+
+    // 3. 点击整行打开右栏，切回 Home 并选中绑定的 WorkItem（绝不设置 selectedInboxId）
+    await user.click(promptRow);
+    expect(getPrefsState().rightPanel.open).toBe(true);
+    expect(getWorkbenchState().activeTab).toBe('info');
+    expect(getWorkbenchState().inspectorTab).toBe('home');
+    expect(getWorkbenchState().selectedItemId).toBe('witem_01AUTO_ASK');
+    expect(getWorkbenchState().selectedInboxId).toBeNull();
+    expect(promptRow).toHaveAttribute('data-active', 'true');
+
+    // 4. 在右栏答复后，原位收敛为安静单行 ✓ 已答复 · <标题> → <答案>，且仍锚定在 Turn 1 与 Turn 2 之间
+    standaloneChoice.state = 'resolved';
+    standaloneChoice.resolution = {
+      kind: 'choice',
+      decision: 'selected',
+      selected_option_ids: ['terminal'],
+      note: '先看终端输出',
+    };
+    standaloneChoice.resolved_at = '2026-12-19T08:01:00.000Z';
+    unmount();
+    open(backend, session.id);
+
+    const resolvedRow = await screen.findByTestId('needs-you-inline-resolved');
+    expect(resolvedRow).toHaveTextContent('已答复');
+    expect(resolvedRow).toHaveTextContent('内置终端 · 先看终端输出');
+    const turn1After = await screen.findByText('第一轮演示汇报已完成。');
+    const turn2After = await screen.findByText('第二轮后续回复正文。');
+    expect(
+      Boolean(
+        turn1After.compareDocumentPosition(resolvedRow) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
+    expect(
+      Boolean(
+        resolvedRow.compareDocumentPosition(turn2After) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
+
+    // 点击已答复单行仍可在右栏打开对应 WorkItem 详情回看决策记录
+    resetWorkbenchState();
+    await user.click(resolvedRow);
+    expect(getWorkbenchState().selectedItemId).toBe('witem_01AUTO_ASK');
+    expect(getWorkbenchState().selectedInboxId).toBeNull();
+  });
+
+  it('NeedsYouInlinePrompt always routes to right-panel Home / ItemDetailView and never sets selectedInboxId', async () => {
+    const user = userEvent.setup();
+    const onOpen = vi.fn();
+    const { unmount } = renderWithProviders(
+      <NeedsYouInlinePrompt
+        itemId="item-188"
+        title="是否合入 PR #96 R2 重构？"
+        onOpen={onOpen}
+      />,
+    );
+
+    const prompt = screen.getByTestId('needs-you-inline-prompt');
+    expect(
+      within(prompt).getByTestId('needs-you-inline-label'),
+    ).toHaveTextContent('Needs you');
+    expect(screen.getByText('是否合入 PR #96 R2 重构？')).toBeInTheDocument();
+
+    await user.click(prompt);
+    expect(getPrefsState().rightPanel.open).toBe(true);
+    expect(getWorkbenchState().activeTab).toBe('info');
+    expect(getWorkbenchState().inspectorTab).toBe('home');
+    expect(getWorkbenchState().selectedItemId).toBe('item-188');
+    expect(getWorkbenchState().selectedInboxId).toBeNull();
+    expect(onOpen).toHaveBeenCalledWith('item-188');
+
+    unmount();
+    onOpen.mockClear();
+    renderWithProviders(
+      <NeedsYouInlinePrompt
+        itemId="witem_01SOLO_PROMPT"
+        inboxId="inb_01SOLO_PROMPT"
+        title="是否保留热环境？"
+        resolvedAnswer="确认直接合入"
+        onOpen={onOpen}
+      />,
+    );
+    const resolved = screen.getByTestId('needs-you-inline-resolved');
+    expect(resolved).toHaveTextContent('已答复');
+    expect(resolved).toHaveTextContent('确认直接合入');
+    await user.click(resolved);
+    expect(getWorkbenchState().selectedItemId).toBe('witem_01SOLO_PROMPT');
+    expect(getWorkbenchState().selectedInboxId).toBeNull();
+    expect(onOpen).toHaveBeenCalledWith('witem_01SOLO_PROMPT');
+  });
+
+  it('keeps NeedsYouInlinePrompt mounted without disappearing during the race window where pendingQuery empties before historyQuery refetches', async () => {
+    const backend = new FakeBackend();
+    const session = backend.addSession({ title: '竞态防闪烁回归' });
+    const choiceItem: InboxItem = {
+      id: 'inb_01RACE_GUARD',
+      kind: 'choice',
+      state: 'pending',
+      bot_id: SEED_BOT_IDS.devLead,
+      session_id: session.id,
+      run_id: 'run-race-1',
+      title: '竞态窗口内不能从对话流闪烁消失？',
+      summary: '',
+      payload: {
+        question: '竞态窗口内不能从对话流闪烁消失？',
+        options: [{ id: 'ok', label: '确认保持可见', recommended: true }],
+      },
+      resolution: null,
+      created_at: '2026-12-19T08:30:00.000Z',
+      resolved_at: null,
+      expires_at: null,
+      revision: 1,
+    };
+    backend.inbox.unshift(choiceItem);
+    backend.startRun(session.id, 'run-race-1');
+    backend.appendOwnerMessage(session.id, '发起问询');
+    backend.endRun(session.id);
+
+    const shell = createTestShell(backend);
+    let capturedClient: QueryClient | null = null;
+    function Harness() {
+      capturedClient = useQueryClient();
+      return <SessionView sessionId={session.id} />;
+    }
+    const { container } = renderWithProviders(<Harness />, {
+      route: `/s/${session.id}`,
+      shell,
+    });
+
+    // 1. 初始渲染待决单行
+    expect(
+      await screen.findByTestId('needs-you-inline-prompt'),
+    ).toHaveTextContent('竞态窗口内不能从对话流闪烁消失？');
+
+    // 2. 精确复现竞态窗口：pendingQuery 已先清空返回 []，而 historyQuery 仍暂存旧的 state: 'pending'
+    let disappeared = false;
+    const observer = new MutationObserver(() => {
+      const hasPrompt =
+        container.querySelector('[data-testid="needs-you-inline-prompt"]') !==
+          null ||
+        container.querySelector('[data-testid="needs-you-inline-resolved"]') !==
+          null;
+      if (!hasPrompt) {
+        disappeared = true;
+      }
+    });
+    observer.observe(container, { childList: true, subtree: true });
+
+    try {
+      const qc = capturedClient as QueryClient | null;
+      if (!qc) throw new Error('expected QueryClient');
+      act(() => {
+        qc.setQueryData(['inbox', { state: 'pending', limit: 100 }], {
+          pages: [{ items: [], has_more: false, next_cursor: null }],
+          pageParams: [null],
+        });
+      });
+
+      // 给 React 完整提交窗口：use-approvals.ts 保留 historyQuery 中的 choice 项，对话流绝不消失
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(disappeared).toBe(false);
+      expect(screen.getByTestId('needs-you-inline-prompt')).toBeInTheDocument();
+    } finally {
+      observer.disconnect();
+    }
+  });
+
+  it('omits remember_scope when resolving browser_write and computer_foreground approvals and compacts 30-char ULID badge with full title tooltip', async () => {
+    const backend = new FakeBackend();
+    const session = backend.addSession({ title: '高危浏览器与前台审批回归' });
+    const browserId = 'inb_01MA95K2F7V9W3X8Y4Z6ABCDEF';
+    const computerId = 'inb_01MA95K2F7V9W3X8Y4Z6GHIJKL';
+
+    backend.inbox.unshift(
+      {
+        id: browserId,
+        kind: 'browser_write',
+        state: 'pending',
+        bot_id: SEED_BOT_IDS.devLead,
+        session_id: session.id,
+        run_id: 'run-risk-1',
+        title:
+          '在受管浏览器执行写入点击 https://staging.example.com/checkout/confirm',
+        summary: 'Click #submit',
+        payload: {
+          browser_tab_id: 'btab_risk_1',
+          origin: 'https://staging.example.com',
+          action_summary: 'Click #submit',
+          action_args: { selector: '#submit' },
+        },
+        resolution: null,
+        args_hash: 'e'.repeat(64),
+        created_at: '2026-12-20T08:00:00.000Z',
+        resolved_at: null,
+        expires_at: null,
+        revision: 1,
+      },
+      {
+        id: computerId,
+        kind: 'computer_foreground',
+        state: 'pending',
+        bot_id: SEED_BOT_IDS.devLead,
+        session_id: session.id,
+        run_id: 'run-risk-1',
+        title: '前置切窗执行点击',
+        summary: 'Bring Safari foreground',
+        payload: {
+          app_name: 'Safari',
+          bundle_id: 'com.apple.Safari',
+          action_summary: 'Bring Safari foreground',
+          action_args: {},
+        },
+        resolution: null,
+        args_hash: 'f'.repeat(64),
+        created_at: '2026-12-20T08:00:01.000Z',
+        resolved_at: null,
+        expires_at: null,
+        revision: 2,
+      },
+    );
+
+    backend.startRun(session.id, 'run-risk-1');
+    backend.appendOwnerMessage(session.id, '执行浏览器提交和窗口切换');
+    backend.endRun(session.id);
+
+    const user = userEvent.setup();
+    open(backend, session.id);
+
+    const browserCard = await screen.findByRole('region', {
+      name: `等你批准 #${browserId}`,
+    });
+    // 30 字符 ULID 徽标紧凑展示并在 title/aria-label 保留完整 ID
+    const badge = within(browserCard).getByTestId('approval-id-badge');
+    expect(badge).toHaveTextContent('#inb_…ABCDEF');
+    expect(badge).toHaveAttribute('title', `#${browserId}`);
+    expect(badge).toHaveAttribute('aria-label', `#${browserId}`);
+    expect(badge.className).toContain('max-w-[96px]');
+
+    await user.click(
+      within(browserCard).getByRole('button', { name: `允许 #${browserId}` }),
+    );
+    await waitFor(() => {
+      expect(backend.inbox.find((item) => item.id === browserId)?.state).toBe(
+        'resolved',
+      );
+    });
+    const browserReq = backend.requests.find(
+      (req) =>
+        req.method === 'POST' && req.path === `/v1/inbox/${browserId}/resolve`,
+    );
+    const browserBody = browserReq?.body as Record<string, unknown> | undefined;
+    expect(browserBody).toMatchObject({
+      kind: 'browser_write',
+      decision: 'allow',
+      decided_via: 'app',
+      expected_revision: 1,
+      expected_args_hash: 'e'.repeat(64),
+    });
+    expect(browserBody && 'remember_scope' in browserBody).toBe(false);
+
+    const computerCard = await screen.findByRole('region', {
+      name: `等你批准 #${computerId}`,
+    });
+    await user.click(
+      within(computerCard).getByRole('button', {
+        name: `拒绝 #${computerId}`,
+      }),
+    );
+    await waitFor(() => {
+      expect(backend.inbox.find((item) => item.id === computerId)?.state).toBe(
+        'rejected',
+      );
+    });
+    const computerReq = backend.requests.find(
+      (req) =>
+        req.method === 'POST' && req.path === `/v1/inbox/${computerId}/resolve`,
+    );
+    const computerBody = computerReq?.body as
+      Record<string, unknown> | undefined;
+    expect(computerBody).toMatchObject({
+      kind: 'computer_foreground',
+      decision: 'deny',
+      decided_via: 'app',
+      expected_revision: 2,
+      expected_args_hash: 'f'.repeat(64),
+    });
+    expect(computerBody && 'remember_scope' in computerBody).toBe(false);
   });
 });

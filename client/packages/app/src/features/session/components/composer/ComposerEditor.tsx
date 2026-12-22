@@ -19,6 +19,7 @@ import {
   ComposerImageProvider,
 } from './composer-bots-context';
 import { ComposerTokenView } from './ComposerTokenView';
+import { computeDragScrollDelta } from './drag-scroll';
 import './composer.css';
 
 import type { Bot, HarnessId, SlashCommandSpec } from '@/lib/api';
@@ -392,6 +393,124 @@ export const ComposerEditor = forwardRef<
       editor.view.dom.removeAttribute('aria-disabled');
     }
   }, [editor, disabled]);
+
+  // 左键拖拽选区靠近或越过 `.ello-composer-editor` 滚动容器上下边缘时平滑 RAF 自动滚屏；
+  // 松开左键、失焦或组件卸载时严格移除全部全局监听与 RAF，绝不干扰正常点击与 IME 组字。
+  useEffect(() => {
+    if (editor.isDestroyed) return;
+    const scrollEl = editor.view.dom;
+    let dragging = false;
+    let activePointerId: number | null = null;
+    let startClientY = 0;
+    let lastClientY = 0;
+    let movedBeyondClick = false;
+    let rafId: number | null = null;
+
+    const cancelRaf = () => {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+    };
+
+    const stopDrag = () => {
+      if (!dragging) return;
+      dragging = false;
+      activePointerId = null;
+      movedBeyondClick = false;
+      cancelRaf();
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', handlePointerEnd);
+      window.removeEventListener('pointercancel', handlePointerEnd);
+      window.removeEventListener('blur', stopDrag);
+    };
+
+    const stepAutoScroll = () => {
+      rafId = null;
+      if (!dragging || editor.isDestroyed) {
+        stopDrag();
+        return;
+      }
+      const delta = computeDragScrollDelta({
+        clientY: lastClientY,
+        rect: scrollEl.getBoundingClientRect(),
+        scrollHeight: scrollEl.scrollHeight,
+        clientHeight: scrollEl.clientHeight,
+      });
+      if (delta === 0) return;
+      const maxScrollTop = Math.max(
+        0,
+        scrollEl.scrollHeight - scrollEl.clientHeight,
+      );
+      const nextScrollTop = Math.max(
+        0,
+        Math.min(maxScrollTop, scrollEl.scrollTop + delta),
+      );
+      if (nextScrollTop !== scrollEl.scrollTop) {
+        scrollEl.scrollTop = nextScrollTop;
+      }
+      rafId = window.requestAnimationFrame(stepAutoScroll);
+    };
+
+    const handlePointerMove = (event: PointerEvent) => {
+      if (!dragging) return;
+      if (activePointerId !== null && event.pointerId !== activePointerId) {
+        return;
+      }
+      if ((event.buttons & 1) === 0) {
+        stopDrag();
+        return;
+      }
+      lastClientY = event.clientY;
+      if (!movedBeyondClick && Math.abs(event.clientY - startClientY) > 2) {
+        movedBeyondClick = true;
+      }
+      if (!movedBeyondClick) return;
+      const delta = computeDragScrollDelta({
+        clientY: lastClientY,
+        rect: scrollEl.getBoundingClientRect(),
+        scrollHeight: scrollEl.scrollHeight,
+        clientHeight: scrollEl.clientHeight,
+      });
+      if (delta !== 0) {
+        if (rafId === null) {
+          rafId = window.requestAnimationFrame(stepAutoScroll);
+        }
+      } else {
+        cancelRaf();
+      }
+    };
+
+    const handlePointerEnd = (event: PointerEvent) => {
+      if (activePointerId !== null && event.pointerId !== activePointerId) {
+        return;
+      }
+      stopDrag();
+    };
+
+    const handlePointerDown = (event: PointerEvent) => {
+      if (event.button !== 0 || event.pointerType === 'touch') return;
+      if (composingRef.current || editor.view.composing) return;
+      stopDrag();
+      dragging = true;
+      activePointerId = event.pointerId;
+      startClientY = event.clientY;
+      lastClientY = event.clientY;
+      movedBeyondClick = false;
+      window.addEventListener('pointermove', handlePointerMove, {
+        passive: true,
+      });
+      window.addEventListener('pointerup', handlePointerEnd);
+      window.addEventListener('pointercancel', handlePointerEnd);
+      window.addEventListener('blur', stopDrag);
+    };
+
+    scrollEl.addEventListener('pointerdown', handlePointerDown);
+    return () => {
+      scrollEl.removeEventListener('pointerdown', handlePointerDown);
+      stopDrag();
+    };
+  }, [editor]);
 
   // 语言、占位符文案与无障碍活动项同步。
   useEffect(() => {

@@ -1,140 +1,146 @@
-# 多 Harness 执行协议、防封号护栏与接入指南
+# 多引擎执行协议（Harness）、并发门禁与跨引擎同步
 
-> **Agent 速查卡**
-> - **源码入口**：`python/packages/ello/src/ello/services/harness/`（`base.py`、`protocols.py`、`models.py`、`registry.py`、`security.py`、`subprocess_base.py`、`native.py`、`claude.py`、`codex.py`、`agy.py`、`agy_guard.py`）与 `services/runs/{policy.py,threads.py}`
-> - **关键数据表 / API**：`runs`、`session_harness_threads`；公开探测接口见 `docs/openapi.json`（`/v1/harnesses/*`、`/v1/skills/*`）
-> - **不可违反的边界**：外部 CLI 严禁通过 `-p=`/`--prompt=` 命令行参数传提示词（强制走 `stdin`）；必须经 `CredentialFilter` 清洗环境与独立进程组回收；`AgyHarness` 严格遵守 4 条 NEVER 红线，命中立即 `403 TOS_VIOLATION` 熔断；外部订阅制 CLI 强制启用并发上限与 `300ms` 错峰启动
-> - **核心验证命令**：`cd python && uv run pytest tests/unit/services/harness/ tests/unit/services/runs/test_scheduler_concurrency.py -q`
+本篇阐述 `server/biz/service/harness/{core,native,claude,codex,agy,skills}/` 对四大执行引擎（Native、Claude Code、Codex、Antigravity）的子进程协议适配、并发配额与 `300ms` 启动错峰门禁、三层权限继承及 `full_access` 全放行透传规则，以及 `session_harness_threads` 同会话跨引擎增量同步机制。关联阅读：[Agent 执行循环](../kernel/agent-loop.md) · [本机 Internal Agent Bridge](./internal-agent-bridge.md) · [三层权限体系与内联审批](../product/07-permissions-and-inline-approvals.md) · [四类会话与上下文](../product/05-sessions-composer-and-context.md)。
 
 ---
 
-## 1. 四大引擎能力矩阵与并发配额护栏
+## 1. 四大执行引擎架构矩阵与子包布局
 
-**防什么事故**：个人订阅制外部 CLI（Claude Code / Codex / Antigravity）如果像无状态 API 一样同时拉起十几个子进程，不仅会在同一毫秒并发刷新本机 Keyring/OAuth Token 造成登录态损坏，还会直接触发厂商风控导致封号；同时，后台定时巡检如果不做配额隔离，会把所有并发槽吃光、饿死用户正在聊的前台会话。
+Ello 支持同一工作台内的不同 Bot（乃至同一会话的不同轮次）无缝混用 **1 套进程内自研引擎** 与 **3 套官方外部订阅制 CLI 引擎**。全部适配代码按引擎职责物理拆分为内聚子包：
 
-`HarnessRegistry`（`services/harness/registry.py`）按固定规范顺序注册并探测 4 个执行引擎：**`native`、`claude`、`codex`、`agy`**。
-
-### 四引擎对比
-
-| 引擎 ID | 执行形态 | 通信协议 | 适用场景 | 审批与中断能力 |
+| 引擎 ID | 所在子包路径 | 运行形态与真实启动命令 | 标准通信协议 | 核心优势与原生能力 |
 | :--- | :--- | :--- | :--- | :--- |
-| **`native`** | 进程内直跑 `ello_agent` | 内存协程 + `ToolGate` | 24/7 自动化工作流、高并发 Swarm、官方 API Key 场景 | 进程内 `ApprovalBridge` → `ToolGate` 零延迟挂起；7 行精确 `ContextBreakdown` |
-| **`claude`** | 官方 `claude` 子进程 | `stream-json` 双向 NDJSON 管道 | 复杂代码库重构、深度推理、复用本机 Claude 订阅 | `control_request <-> control_response` 实时审批、`steer()`、`claude --resume` |
-| **`codex`** | 官方 `codex` 子进程 | 主轨 `codex app-server` JSON-RPC 2.0 / 备轨 `codex exec --json -` | 高效代码生成与补丁修复、复用 Codex 订阅 | 主轨双向 JSON-RPC 审批与转向；主轨握手失败自动无缝降级备轨 |
-| **`agy`** | 官方 `agy` 子进程 | 受控 NDJSON 流 + `agy_guard.py` 合规拦截 | 交互式开发、复用 Antigravity 订阅 | 全程受 4 条 NEVER 红线与 ToS 熔断器保护 |
+| **`native`** | `biz/service/harness/native/` | `ello-server` 进程内直接驱动 `server/pkg/agent/loop` | Go 内存强类型通道 + 进程内 `ApprovalHook` | 零子进程冷启动开销、高并发（上限 `8`）、精确 7 项上下文 Token 拆解、直连 OpenAI / Anthropic / Gemini API Key |
+| **`claude`** | `biz/service/harness/claude/` | 官方 `claude -p --input-format stream-json --output-format stream-json ...` | 双向 `stream-json` NDJSON 标准输入输出管道 | 复用本机只读 `~/.claude` 订阅与模型配置、实时 `control_request / control_response` 工具审批、运行期 `stdin` 转向、`--resume` 原生续接 |
+| **`codex`** | `biz/service/harness/codex/` | 官方 **`codex app-server`**（唯一正式通道，无 `codex exec` 降级分支） | 双向 JSON-RPC 2.0 NDJSON 标准输入输出管道 | 复用只读 `~/.codex/config.toml` 与实时 `model/list` 模型发现、双向审批 RPC、运行中 `turn` 转向、`thread/rollback` 任意节点原生回退 |
+| **`agy`** | `biz/service/harness/agy/` | 官方 **`agy acp`** 常驻池化子进程 | Agent Client Protocol (ACP v1) over JSON-RPC 2.0 | 复用 Antigravity 官方 Google OAuth 登录态、`ACPPool` 独立生命周期进程池、零计费 `/usage` 配额轮询与编译期 ToS 合规熔断 |
 
-### `HarnessConcurrencyPolicy` 并发与错峰默认配额（`services/runs/policy.py`）
-
-| 维度 | 配置键 | 默认值 | 防什么事故 |
-| :--- | :--- | :---: | :--- |
-| 全局活跃 Run 上限 | `max_global_runs` | **`6`** | 防止多会话并行把本机 CPU/内存拖垮 |
-| 单 Bot 并发上限 | `max_runs_per_bot` | **`3`** | 防止单个 Bot 独占全部槽位 |
-| 后台任务并发上限 | `max_background_runs` | **`2`** | 防止定时工作流/后台巡检饿死前台交互 |
-| 分引擎并发上限 | `per_harness_limits` | **`agy: 2`、`claude: 2`、`codex: 3`、`native: 8`** | 限制订阅制 CLI 并发数，避免触发厂商风控 |
-| 外部 CLI 启动错峰 | `launch_stagger_ms` | **`300ms`**（作用于 `agy`/`claude`/`codex`） | 串行错开子进程拉起时间，防本机 Keyring/OAuth Token 并发刷新竞态 |
+> 共享子进程与日志基础设施统一位于 `server/biz/service/harness/core/`（管理 `ManagedProcess`、`proc.TreeGuard`、`JSONRPCClient`、最大 `31 MiB` 超长行无截断 NDJSON 读取器、`64 KiB` 非阻塞后台 `stderr` 排空器及 `ProcessJournalRecorder`）。
 
 ---
 
-## 2. 四个引擎的核心实现细节
+## 2. 并发配额门禁、错峰拉起与进程树隔离
 
-### 2.1 `NativeHarness`（`native.py`、`native_context.py`、`native_handle.py`）
+个人订阅制 CLI 若在同一毫秒并发拉起多个实例，极易触发宿主机钥匙串/OAuth Refresh Token 并发覆写损坏或上游速率风控；此外子进程派生的孙进程（如测试服务器、编译器）若仅对父 PID 发信号会大量残留成为孤儿进程。调度器（`server/biz/service/session/scheduler/`）与 `harness/core/` 实施三重运行防线：
 
-直接构建在纯内核 `ello_agent` 之上，不经过子进程开销：
-- **零循环依赖审批桥**：把控制面注入的 `ApprovalBridge` 包装成内核的 `ToolGate`，使 `ello_agent` 无需反向依赖 `PermissionEngine` 或 `InboxService`；
-- **精确 7 行上下文分解（`precision="exact"`）**：实时统计 `system_prompt`、`system_tools`、`skills`、`memory_files`、`messages`、`autocompact_buffer`、`free_space` 供前端上下文进度条精确渲染；
-- **模型故障降级**：当主模型配置失效或返回 `MODEL_UNAVAILABLE` 时，支持按策略切换至 `fallback_model` 并在 Run 结果中记录降级轨迹；
-- **显式状态机**：`pending -> starting -> streaming -> closing`，取消时确保资源安全回收且零死锁。
+### 2.1 四维并发槽位与 `300ms` 启动错峰参数表
 
-### 2.2 `ClaudeHarness`（`claude.py`、`claude_parser.py`、`_claude_models.py`）
+| 限流维度 | 默认阈值 | 调度与排队行为 |
+| :--- | :---: | :--- |
+| **全局活跃 Run 总上限** | **`6`** | 超出时新 Run 进入 `queued` 状态有序排队，绝不丢弃请求 |
+| **单 Bot 并发活跃上限** | **`3`** | 防止单个高负载 Bot 占满全局槽位阻塞其他 Bot 响应 |
+| **后台自动任务并发上限** | **`2`** | 限制定时/事件工作流并发度，始终为人类前台交互预留充足即时槽位 |
+| **分引擎并发上限** | `native: 8` · `codex: 3` · `claude: 2` · `agy: 2` | 保护订阅制外部 CLI 免遭高频并发封禁，同时释放原生 API 并发吞吐 |
+| **外部 CLI 启动最小错峰** | **`300ms`** | 相邻两次外部 CLI 子进程启动强制间隔至少 `300ms`，避开本机认证文件并发读写窗口 |
 
-基于官方 `claude` CLI 的双向 `stream-json` 管道（继承 `SubprocessHarness`）：
-- **实时交互审批握手**：子进程请求执行需审批工具时输出 `control_request` NDJSON 帧，`ClaudeHarness` 解析为统一 `ApprovalRequest` 交给 `_InboxApprovalBridge`，等待用户决议后再往子进程 `stdin` 写回对应的 `control_response` 帧放行或拒绝；
-- **运行中转向与续聊**：支持在运行中通过 `stdin` 注入新指令（`steer()`）；持久化并回传 `cli_resume_command`（`claude --resume <thread_ref>`）方便用户在外部终端无缝接续；
-- **真实模型探测（`_claude_models.py`）**：读取本机 `~/.claude/settings.json` 探测当前真实可用模型与 Effort 列表，并支持按需开启 `--prompt-suggestions`。
+### 2.2 子进程环境隔离、反参数注入与整树回收不变量
 
-### 2.3 `CodexHarness`（`codex.py`、`codex_handle.py`、`codex_protocol.py`、`codex_rpc.py`）
+1. **宿主机只读零污染与环境清洗**：
+   - `FilterSubprocessEnv` 先剥离 `ELLO_API_TOKEN`、其他模型与连接器密钥，仅注入 `MintRunSubprocessEnv` 签发的当前 Run 最小变量集（`ELLO_INTERNAL_URL`、`ELLO_RUN_TOKEN`、`ELLO_URL`、`ELLO_CLI_COMMAND`、前置 `PATH`、`ELLO_RUN_ID`、`ELLO_SESSION_ID`、`ELLO_BOT_ID` 及可选 `ELLO_PROJECT_ID`）；
+   - 对宿主机 `~/.claude` 与 `~/.codex` 配置目录严格只读探测，**零写入、零注入临时 MCP 配置**。
+2. **提示词严禁走 `argv` & 连字符参数防注入**：
+   - 所有用户消息、多模态内容与交接上下文一律通过子进程 `stdin` 协议帧传入，防止提示词出现在操作系统 `ps` 进程参数列表或触发命令行长度溢出；
+   - 所有拼入 `argv` 的动态选项（如 Claude 的 `--model=<val>`、`--resume=<id>`、`--add-dir=<path>`、`--append-system-prompt=<text>`）强制拒绝 `\x00` 字节及以 `-` 开头的值，并使用单 Token `--flag=value` 形式绑定，防止以 `-` 开头的 Markdown 列表被解析成恶意 CLI 标志。
+3. **跨平台 `proc.TreeGuard` 整树终止**：
+   - POSIX 独立进程组（`PGID`）与 Windows Win32 Job Object 双端对齐；取消或超时先关闭 `stdin` 并给予 **`4 秒`**（`DefaultStopGrace`）优雅退出宽限期，超时立即整树强杀，`Wait()` 同步排空 `stderr` 协程后再释放句柄，精确零残留。
 
-采用 **`CodexDualTrackHandle` 双轨容错架构**：
-- **主轨（`codex app-server`）**：优先启动官方 JSON-RPC 2.0 App Server 进程，支持完整的双向工具审批、运行中转向与精细权限映射（`codex_permission_flags()`）；
-- **备轨（`codex exec --json -`）**：当 `prefer_app_server=False` 或主轨在 `handshake_timeout_seconds`（默认 `5.0s`）内握手失败时，自动降级为一次性流式 JSON 模式，确保任务不中断。
+---
 
-### 2.4 `AgyHarness` 与 4 条 NEVER 红线（`agy.py`、`agy_guard.py`）
+## 3. 四大引擎底层通信协议详解
 
-`agy_guard.py` 为 Antigravity CLI 施加硬编码合规护栏，任何一条都不可在运行期绕过：
-1. **NEVER 伪造客户端身份**：客户端名固定为 `AGY_CLIENT_NAME = "ello"`，严格禁止伪装成 `zed`、`jetbrains`、`intellij`、`android-studio`、`xcode`、`vscode`、`cursor` 等 `_FORBIDDEN_SPOOFED_CLIENTS`；
-2. **NEVER 退化为无工具裸模型代理**：严禁传递 `--no-tools`、`--disable-tools`、`--tools=none`、`--tools=`、`--raw-model-proxy` 等 `_FORBIDDEN_TOOLLESS_PROXY_FLAGS`；
-3. **NEVER 窃取或越权读取外部 OAuth/Keyring 凭据**：仅调用官方 `agy` 二进制（最低版本 `MIN_AGY_VERSION = "1.5.5"`），并设置 `AGY_CLI_DISABLE_AUTO_UPDATE` 防止后台静默升级破坏协议；
-4. **NEVER 在触发 ToS 警告后继续重试**：一旦标准输出/错误流命中 `_TOS_PATTERNS`（如 `TOS_VIOLATION`、`service has been disabled in this account`、`antigravity access suspended`），立即跳闸熔断器并抛出 **`403 TOS_VIOLATION`**（附带官方申诉与权限撤销链接），彻底停止后续请求。
+### 3.1 `native`（`server/biz/service/harness/native/`）
+
+- 组装 `loop.Config` 直接在当前 Go 进程内运行 `pkg/agent/loop.Engine`：挂载 17 个 `builtin` 原生工具与宿主内聚控制工具（记忆、工作项、提问），将 `permission.Engine` + `bot/inbox` 注入为 `ApprovalHook`；
+- 唯一支持 `ExactContextBreakdown: true` 的引擎，每轮精确产出 `system_prompt / system_tools / skills / memory_files / messages / autocompact_buffer / free_space` 7 项上下文窗口分布并推送 `context.updated`。
+
+### 3.2 `claude`（`server/biz/service/harness/claude/`）
+
+- **标准启动参数**：`claude -p --verbose --input-format stream-json --output-format stream-json --include-partial-messages --replay-user-messages --forward-subagent-text`（权限档位经 `--permission-mode` 与宿主审批通道统一控制，不再维护按 Bot 的工具开关裁切）；
+- **双向流式协议**：通过 `stdin` 写入 `stream-json` 用户消息帧（及运行期实时 `LiveSteer` 转向帧）；后台解析 `stdout` NDJSON 流中的部分消息增量、工具事件与 `control_request`（严格校验 JSON 对象防 `null` 走私），经权限判定或人类收件箱决议后，向 `stdin` 回写匹配的 `control_response` 帧继续执行。
+
+### 3.3 `codex`（`server/biz/service/harness/codex/`）
+
+- **单一确定性 JSON-RPC 2.0 握手序列**：固定拉起 `codex app-server`，在 `20s` RPC 超时保护下依次执行：
+  1. `initialize`（携带 `clientInfo`）→ 发送 `initialized` 通知；
+  2. 无历史引用时调 `thread/start`（传入 `cwd`、`approvalPolicy`、`sandbox`、`model`、`developerInstructions`），续接已有线程时调 `thread/resume`（传入 `threadId`）；
+  3. 调 `turn/start` 提交本轮输入并流式消费通知事件，运行期支持实时 `Steer` 以及时光倒流原生 `thread/rollback`；
+- **双源模型发现**：结合只读解析 `$CODEX_HOME/config.toml`（`go-toml/v2`）与带 `60s` 内存缓存（`8s` 有界超时）的短生命周期 `codex app-server` `model/list` RPC 动态发现真实可用模型。
+
+### 3.4 `agy`（`server/biz/service/harness/agy/`）与四条编译期合规红线
+
+Antigravity 适配器通过持久化 **`agy acp`** 子进程运行 ACP v1（JSON-RPC 2.0）协议：
 
 ```mermaid
 sequenceDiagram
-    participant Sched as "RunScheduler"
-    participant Harness as "ClaudeHarness / CodexHarness"
-    participant CLI as "外部 CLI 子进程 (独立 PGID)"
-    participant Bridge as "_InboxApprovalBridge"
-    participant Inbox as "InboxService"
+    autonumber
+    participant Sched as Session Scheduler
+    participant Pool as agy.ACPPool
+    participant Proc as agy acp 子进程 (ACP v1)
+    participant Guard as Permission / Inbox & CircuitBreaker
 
-    Sched->>Harness: "start(HarnessRunRequest) [经 300ms 错峰门禁]"
-    Harness->>CLI: "spawn(start_new_session=True) + stdin 写入首轮载荷"
-    CLI-->>Harness: "NDJSON / JSON-RPC: text.delta / tool.started"
-    CLI-->>Harness: "control_request (或 RPC approval 请求)"
-    Harness->>Bridge: "request_approval(ApprovalRequest)"
-    Bridge->>Inbox: "PermissionEngine 判 ASK -> suspend_and_wait (释放并发槽)"
-    Note over Inbox: 用户在 UI 或 IM 点击同意/拒绝
-    Inbox-->>Bridge: "ApprovalDecision(approved=True/False)"
-    Bridge-->>Harness: "返回决议"
-    Harness->>CLI: "stdin 写回 control_response (或 RPC response)"
-    CLI-->>Harness: "继续执行并输出最终结果"
+    Sched->>Pool: 租借或冷启动拉起 agy acp (剥离非官方代理与 BaseURL 变量)
+    Pool->>Proc: initialize (protocolVersion=1, clientInfo.name=ello)
+    Proc-->>Pool: 返回 capabilities (检测原生 systemPrompt 支持)
+    Sched->>Proc: session/new 获取 sessionId, AvailableModels 与 ConfigOptions
+    Sched->>Pool: RegisterSessionRoutes(sessionId) 冲刷最多 256 帧早期缓冲通知
+    Sched->>Proc: session/prompt (携带输入与模型及思考档位配置)
+
+    loop ACP 流式交互
+        Proc-->>Sched: session/update 通知 (正文 / 推理 / 工具状态)
+        opt 子进程发起服务端工具审批 RPC
+            Proc->>Guard: 严格按 sessionId 路由 (无注册处理器直接回 -32602 拒绝)
+            Guard-->>Proc: 返回允许 / 会话级允许 / 拒绝决议
+        end
+    end
+    Proc-->>Sched: session/prompt 终态结果 + ACPUsageData
+    Sched->>Pool: defer 解绑会话路由并归还或回收句柄
 ```
+
+**AGY 不可绕过的四条编译期 ToS 合规护栏**：
+1. **诚实客户端身份**：ACP `initialize` 固定上报真实 Ello 客户端标识（`ClientName = "ello"`），代码级硬拦截冒充 `antigravity`、`antigravity-ide`、`agy`、`google-antigravity`、`cloudcode` 或 `gemini-code-assist`；
+2. **禁止无工具白嫖代理模式**：`AssertNotToollessProxyArgv` 在启动前校验参数，严禁将 `agy acp` 当作剥离工具层的纯文本第三方模型反代网关；
+3. **直连官方端点**：启动前强制剥离所有自定义 API Base URL、非官方反代与 `NODE_TLS_REJECT_UNAUTHORIZED` 证书绕过环境变量；
+4. **命中风控立即熔断（`CircuitBreaker`）**：使用官方 `SignInManager` 完成本机 OAuth 登录并用零计费 `/usage` 轮询配额；一旦响应命中条款违规特征，熔断器立即跳闸返回 **`403 TOS_VIOLATION`**（附官方申诉指引），停止一切自动重试直至人工核查重置。
 
 ---
 
-## 3. 安全隔离与跨引擎无损交接
+## 4. 三层权限继承与 `full_access` 四引擎透传语义
 
-### 3.1 `CredentialFilter` 环境变量清洗（`services/harness/security.py`）
+权限配置按 **`会话覆盖（Session） > Bot 默认（Bot） > 全局默认（Global Settings，兜底 accept_edits）`** 三层继承解析（支持会话随时清除覆盖恢复继承；完整交互与风险分级详见 [三层权限体系与对话流内联审批](../product/07-permissions-and-inline-approvals.md)）。解析出的生效档位在四大引擎上的底层协议映射与沙箱分工如下：
 
-**防什么事故**：如果把控制面进程的全部 `os.environ` 直接透传给外部 CLI 子进程，模型执行一条 `bash` 命令打印环境变量就会把主控 Token、Langfuse 密钥和飞书密钥全部泄露出去。
+| 统一权限档位 | `native` 引擎行为 | `claude` CLI 参数映射 | `codex app-server` 参数映射 | `agy acp` 引擎行为 | 宿主 `AllowedRoots` 与 Shell AST 拦截策略 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **`ask`** | 除纯只读（L0）外全部挂起 `ApprovalHook` | `--permission-mode manual --permission-prompts host --permission-prompt-tool stdio` | `approvalPolicy: "untrusted"`<br>`sandbox: "workspace-write"` | 所有写与命令审批 RPC 挂起收件箱等待拍板 | **生效**：校验工作区根目录边界、软链/Junction 防逃逸与高危命令拦截 |
+| **`accept_edits`**（默认） | 工作区内文件增改（L0/L1）自动放行，Shell 与外部副作用（L2）挂起审批 | `--permission-mode acceptEdits --permission-prompts host --permission-prompt-tool stdio` | `approvalPolicy: "on-request"`<br>`sandbox: "workspace-write"` | 受控工作区内文件编辑放行，命令与越界请求挂起审批 | **生效**：工作区外路径上升审批，敏感凭据文件与破坏性命令强拦 |
+| **`smart_auto`** | 工作区内编辑与 AST 白名单低风险开发命令自动放行，L2 高影响操作挂起审批 | `--permission-mode auto --permission-prompts host --permission-prompt-tool stdio` | `approvalPolicy: "on-failure"`<br>`sandbox: "workspace-write"` | 低风险动作自动批准，高风险动作转人工内联审批卡 | **生效**：依托 Shell AST 词法语法分析放行常规构建测试，拦截外发与破坏动作 |
+| **`full_access`** | **全自动放行**（零审批挂起、零宿主额外工具/路径二次拦截） | **`--permission-mode bypassPermissions`**（不挂 `host` 审批管道，原生全速直跑） | **`approvalPolicy: "never"`**<br>**`sandbox: "danger-full-access"`** | **全自动批准所有工具审批 RPC**（零弹窗、零宿主额外路径二次拦截） | **不叠加宿主二次拦截**：尊重用户显式开启的完全访问授权，四引擎行为 100% 对齐真全放行 |
 
-`SubprocessHarness` 在拉起任何子进程前调用 `CredentialFilter`：
-- 强制剥离 `DEFAULT_DENIED_ENV_NAMES` 与 `_NEVER_OVERRIDE_ENV_NAMES`（如 `ELLO_API_TOKEN`、`ELLO_SECRET_KEY`、`LANGFUSE_PUBLIC_KEY`、`LANGFUSE_SECRET_KEY` 等），以及所有以 `_APP_SECRET`、`_ENCRYPT_KEY`、`_VERIFICATION_TOKEN`、`_TENANT_ACCESS_TOKEN` 结尾或 `ELLO_*_APP_ID` 的键；
-- 仅注入单次 Run 专属的 `RUN_SCOPED_ENV_NAMES`（`ELLO_BRIDGE_URL`、`ELLO_RUN_TOKEN`、`ELLO_SESSION_ID`、`ELLO_BOT_ID`、`ELLO_RUN_ID`、`ELLO_DISPATCH_ID`）与 W3C Trace 透传头（`TRACEPARENT`、`TRACESTATE`）；
-- 所有输出的 `HarnessEvent` 经 `redact_harness_event()` / `redact_tool_output()` 脱敏后再推送给 `RealtimeHubEventSink`。
+---
 
-### 3.2 `session_harness_threads` 跨引擎无损往返同步（`services/runs/threads.py`）
+## 5. `session_harness_threads` 同会话跨引擎增量同步
 
-**防什么事故**：用户先用 `claude` 聊了 20 轮，临时切到 `codex` 改了一个 Bug，又切回 `claude`——如果每次切引擎都从头重传全部历史，Token 会爆炸；如果直接复用旧的 `claude` 线程 ID，它会完全不知道中间 `codex` 改过什么。
-
-`session_harness_threads` 表按 `(session_id, harness_id)` 记录每个引擎的原生线程句柄（`external_thread_id`）以及**该引擎上次看到的最后一条会话节点序号（`last_synced_seq`）**：
-- 同引擎继续聊：直接 `--resume <external_thread_id>`；
-- 切换回之前用过的引擎：从 `SessionJournal` 中只取出 `seq > last_synced_seq` 的增量轮次，打包成 `HandoffPack` 拼到本轮输入前注入，既保留原生线程缓存（高 Prompt Cache 命中率），又不丢失跨引擎期间的任何上下文。
+用户在同一条会话中可以先让 `claude` 设计方案，切到 `codex` 改代码，再切回 `claude` 做复核。由于各外部 CLI 各自维护私有会话存储，而厂商加密推理块（如 Anthropic/OpenAI `encrypted_content`）又不能跨厂商混传，Ello 通过 `sessions` 表当前活跃线程引用（`harness_ref` / `harness_ref_stale`）与 SQLite `session_harness_threads` 表按 `(session_id, harness_id)` 记录的 **`native_ref`** 及 **`synced_up_to_node_id`** 节点锚点协同同步：
 
 ```mermaid
-flowchart LR
-    Native["NativeHarness (ello_agent)"] --> Norm["统一 HarnessEvent 归一化"]
-    Claude["ClaudeHarness (stream-json)"] --> Norm
-    Codex["CodexHarness (app-server / exec)"] --> Norm
-    Agy["AgyHarness (agy + AgyGuard)"] --> Norm
+flowchart TD
+    Start["准备在 Session S 上用目标引擎 H 启动新 Run"] --> SameHarness{"是否连续使用同一引擎 H\n且 harness_ref_stale == 0?"}
 
-    Norm --> Redact["redact_harness_event() 脱敏"]
-    Redact --> Sink["RealtimeHubEventSink -> Session SSE"]
-    Redact --> Journal["SessionJournal (SQLite + JSONL v4)"]
+    SameHarness -- "是 (未发生引擎切换或非原生倒流)" --> DirectResume["直接传 sessions.harness_ref\n零额外提示词开销原生续接 (100% 命中上游缓存)"]
 
-    Journal -->|"按 (session_id, harness_id) 查 last_synced_seq"| Threads["session_harness_threads"]
-    Threads -->|"增量 HandoffPack (seq > last_synced_seq)"| Switch["跨引擎无损切换/往返"]
+    SameHarness -- "否 (执行跨引擎切换 -> 查询 session_harness_threads)" --> Lookup{"是否存在 (S, H) 的有效 native_ref\n且 synced_up_to_node_id 位于当前活跃分支?"}
+
+    Lookup -- "不存在 或 锚点节点不在当前活跃分支\n(首次切入 H / 发生过非原生 Rewind 或 Compact)" --> FullHandoff["CompileHandoffPack 编译当前活跃分支全量交接包\n(剥离其他引擎私有加密推理块)"]
+    FullHandoff --> NewThread["不传旧 native_ref -> H 创建全新原生线程 R_new"]
+
+    Lookup -- "存在且在活跃分支定位到锚点 synced_up_to_node_id" --> DeltaSync["从 JSONL v4 活跃分支切片 synced_up_to_node_id 之后的增量节点\nCompileHandoffPack 组装轻量增量交接前缀 + 本轮新输入"]
+    DeltaSync --> ResumeWithDelta["传 native_ref 续接原外部线程并补齐跨引擎期间的增量上下文"]
+
+    DirectResume --> SaveAnchor["切换或本轮完成后原子更新 (S, H):\nnative_ref 与 synced_up_to_node_id = active_head_node_id"]
+    NewThread --> SaveAnchor
+    ResumeWithDelta --> SaveAnchor
 ```
 
----
-
-## 4. 实战：如何接入一个新的外部 CLI Harness
-
-接入第 5 个外部 CLI 引擎时，**不需要重写子进程生命周期、信号回收或脱敏逻辑**，直接继承 `SubprocessHarness`（`services/harness/subprocess_base.py`）并按 5 步完成：
-
-1. **声明标识与注册**：在 `services/realtime/session_models.py` 的 `HarnessId` 与 `HARNESS_IDS`、以及模块级常量 `ello.services.harness.registry.CANONICAL_HARNESS_ORDER` 中补充新引擎 ID，并在 `HarnessConcurrencyPolicy` 中设定合理的默认并发上限与错峰策略。
-2. **继承 `SubprocessHarness` 实现 4 个协议钩子**：
-   - `build_argv(request: HarnessRunRequest) -> Sequence[str]`：构造不含提示词的参数数组（基类会用 `assert_no_prompt_cli_args()` 强制拦截 `-p=`/`--prompt=` 参数泄漏）；
-   - `format_stdin_message(request: HarnessRunRequest, prompt_text: str) -> str | bytes`：将首轮提示词序列化后通过 `stdin` 管道发送；
-   - `translate_ndjson_event(frame: dict[str, Any], request: HarnessRunRequest, state: SubprocessStreamState) -> Sequence[HarnessEvent]`：将原生输出行归一化为标准 `HarnessEvent`（文本增量、思考、工具起止、用量快照、错误）；
-   - `handle_control_request(frame: dict[str, Any], request: HarnessRunRequest, state: SubprocessStreamState) -> str | bytes | None`：若支持交互审批，调用 `request.approval_bridge.request_approval(...)` 并返回要写回 `stdin` 的响应帧。
-3. **实现健康探测 `probe()`**：复用 `probe_cli_version()` 检查可执行文件是否存在、版本号是否达标、认证模式（`AuthMode`）及可用模型列表。
-4. **复用基类安全设施**：`SubprocessHarness` 已自动为你接好 `start_new_session=True` 独立进程组、`SIGTERM -> SIGKILL` 优雅回收、`4KB` 有界 `stderr` 环形缓冲、`CredentialFilter` 环境清洗与 `SecretRedactor` 输出脱敏。
-5. **在 `AppRuntime` 注册并补齐离线单测**：在 `core/runtime.py` 的 `_build_harness_registry()` 中注册实例，并在 `python/tests/unit/services/harness/` 下用假子进程脚本覆盖事件翻译、审批往返、超时强杀与凭据过滤单测。
+三条同步一致性不变量：
+1. **跨厂商推理块净室隔离**：跨引擎调用 `sessionjournal.CompileHandoffPack` 编译全量或增量交接包时，只提取用户/助手可见文本、结构化代码/图片输入摘要与工具结果结论，自动剥离厂商专有 `encrypted_content` 签名块，杜绝跨模型协议报错。
+2. **时光倒流与压缩自动失效对齐**：当会话发生 `Rewind` 时，支持原生任意节点回滚的引擎（Codex `thread/rollback`）直接同步回退外部线程；不支持任意节点回滚的外部引擎（Claude / AGY）自动置位 `harness_ref_stale = 1`（或切换回该引擎时检测到旧 `synced_up_to_node_id` 已不在当前活跃分支祖先链上），下一轮启动时自动新建外部线程并注入倒流点之前的历史交接包无缝续接，绝不出现“界面已倒流但外部模型仍记得旧对话”或“前文全部失忆”的分裂现象。
+3. **原子节点锚点推进**：切换走原引擎时，在同一 `WriteTx` 内将原引擎的 `(native_ref, synced_up_to_node_id)` 保存进 `session_harness_threads`；目标引擎新轮次成功落盘节点后再推进最新位点，中途启动失败不会污染原有同步锚点。

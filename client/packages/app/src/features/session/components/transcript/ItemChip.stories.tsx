@@ -18,8 +18,6 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-export const Default: Story = {};
-
 const ALL_STATUSES: readonly {
   status: ItemChipStatus;
   num: number;

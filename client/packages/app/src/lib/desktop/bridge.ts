@@ -10,9 +10,15 @@ import type {
   BrowserSyncedCommentPin,
   BrowserTabBounds,
   BrowserTabSnapshot,
+  DesktopBrowserDownloadDecision,
   DesktopLogLevel,
   DesktopReadLocalTextFileResult,
+  DesktopResolveBrowserDownloadResult,
+  DesktopThemeSource,
+  DesktopThemeState,
   DesktopTitlebarDoubleClickResult,
+  DesktopUnreadBadgeRequest,
+  DesktopUnreadBadgeResult,
   ElloDesktopBridge,
   OpenInOutcome,
   OpenInTarget,
@@ -23,11 +29,13 @@ import type {
 export interface ProxyFetchOptions {
   source: ProxyTokenSource;
   baseUrl: string;
+  profileId?: string;
   ephemeralToken?: string;
+  anonymous?: boolean;
   timeoutMs?: number;
 }
 
-const DEFAULT_LOCAL_API_PORT = 8765;
+export const DEFAULT_LOCAL_API_PORT = 18421;
 
 /** 剥离 Electron IPC `Error invoking remote method '...'` 原始前缀，避免向用户暴露内部通道堆栈。 */
 export function sanitizeDesktopIpcErrorMessage(raw: string): string {
@@ -76,7 +84,7 @@ export function isElectronDesktop(): boolean {
   return getElectronDesktopBridge() !== null;
 }
 
-/** 读取本机 `$ELLO_HOME/config.toml` 中 `[api].port`；非桌面环境或读取异常时回退 `8765`。 */
+/** 从本机 `$ELLO_HOME/run/server.json` 探测活跃服务端口；非桌面环境或未发现时回退 `18421`。 */
 export async function getLocalApiPort(): Promise<number> {
   const bridge = getElectronDesktopBridge();
   if (!bridge || typeof bridge.getLocalApiPort !== 'function') {
@@ -102,32 +110,48 @@ export function desktopSetZoomFactor(factor: number): number | null {
   return bridge.setZoomFactor(factor);
 }
 
-/** 将远端 Token 加密保存至桌面安全存储（明文 Token 永不回传渲染进程）。 */
-export async function saveRemoteToken(token: string): Promise<void> {
+/** 将远端/配对主机 Token 加密保存至桌面安全存储（按 `profileId` 隔离，明文永不回传渲染进程）。 */
+export async function saveRemoteToken(
+  token: string,
+  profileId?: string,
+): Promise<void> {
   try {
-    await requireElectronDesktopBridge().saveRemoteToken(token);
+    const bridge = requireElectronDesktopBridge();
+    if (profileId !== undefined) {
+      await bridge.saveRemoteToken(token, profileId);
+    } else {
+      await bridge.saveRemoteToken(token);
+    }
   } catch (error) {
     throw normalizeBridgeError(error);
   }
 }
 
-/** 清除桌面安全存储中的远端 Token。 */
-export async function clearRemoteToken(): Promise<void> {
+/** 清除桌面安全存储中的远端/配对主机 Token（传入 `profileId` 时仅清理目标主机，不影响其他主机）。 */
+export async function clearRemoteToken(profileId?: string): Promise<void> {
   try {
-    await requireElectronDesktopBridge().clearRemoteToken();
+    const bridge = requireElectronDesktopBridge();
+    if (profileId !== undefined) {
+      await bridge.clearRemoteToken(profileId);
+    } else {
+      await bridge.clearRemoteToken();
+    }
   } catch (error) {
     throw normalizeBridgeError(error);
   }
 }
 
-/** 检查桌面主进程是否持有指定来源的主 Token（不向渲染器暴露明文）。 */
+/** 检查桌面主进程是否持有指定来源（及可选 `profileId`）的主 Token（不向渲染器暴露明文）。 */
 export async function hasDesktopToken(
   source: ProxyTokenSource,
+  profileId?: string,
 ): Promise<boolean> {
   const bridge = getElectronDesktopBridge();
   if (!bridge) return false;
   try {
-    return await bridge.proxyHasToken(source);
+    return profileId !== undefined
+      ? await bridge.proxyHasToken(source, profileId)
+      : await bridge.proxyHasToken(source);
   } catch (error) {
     throw normalizeBridgeError(error);
   }
@@ -305,6 +329,9 @@ export function createProxyFetch(options: ProxyFetchOptions): typeof fetch {
           baseUrl: options.baseUrl,
           path: reqPath,
           headers,
+          ...(options.profileId !== undefined
+            ? { profileId: options.profileId }
+            : {}),
           ephemeralToken: options.ephemeralToken,
         })
         .then((res) => {
@@ -410,6 +437,10 @@ export function createProxyFetch(options: ProxyFetchOptions): typeof fetch {
           headers,
           body,
           timeoutMs: options.timeoutMs,
+          ...(options.profileId !== undefined
+            ? { profileId: options.profileId }
+            : {}),
+          ...(options.anonymous ? { anonymous: true } : {}),
           ephemeralToken: options.ephemeralToken,
         })
         .catch((error: unknown) => {
@@ -574,6 +605,103 @@ export async function desktopSetQuitHold(enabled: boolean): Promise<boolean> {
   if (!bridge) return false;
   const res = await bridge.setQuitHold(enabled);
   return res.enabled;
+}
+
+/** 计算未读数字与 P0 `Needs you` 对应的角标文本。 */
+export function formatUnreadBadgeText(
+  count: number,
+  hasNeedsYou = false,
+): string {
+  const safeCount =
+    typeof count === 'number' && Number.isFinite(count)
+      ? Math.max(0, Math.floor(count))
+      : 0;
+  if (safeCount > 99) return '99+';
+  if (safeCount > 0) return String(safeCount);
+  return hasNeedsYou ? '•' : '';
+}
+
+/** 计算带未读数或 P0 `Needs you` 提示的窗口标题文本。 */
+export function formatUnreadWindowTitle(
+  count: number,
+  hasNeedsYou = false,
+  baseTitle = 'Ello',
+): string {
+  const cleanBase = baseTitle.trim() || 'Ello';
+  const safeCount =
+    typeof count === 'number' && Number.isFinite(count)
+      ? Math.max(0, Math.floor(count))
+      : 0;
+  if (safeCount > 99) return `(99+) ${cleanBase}`;
+  if (safeCount > 0) return `(${String(safeCount)}) ${cleanBase}`;
+  if (hasNeedsYou) return `(•) ${cleanBase}`;
+  return cleanBase;
+}
+
+/** 同步桌面端 `nativeTheme.themeSource` 与原生窗口背景色（防白屏闪烁）；纯 Web 环境返回 null。 */
+export async function desktopSetThemeSource(
+  themeSource: DesktopThemeSource,
+): Promise<DesktopThemeState | null> {
+  const bridge = getElectronDesktopBridge();
+  if (!bridge || typeof bridge.setThemeSource !== 'function') {
+    return null;
+  }
+  try {
+    return await bridge.setThemeSource(themeSource);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 同步桌面端未读会话数与 P0 `Needs you` 角标（macOS `app.dock.setBadge`、跨平台 `app.setBadgeCount` 与窗口标题）；
+ * 纯 Web 环境下同步更新 `document.title` 并返回 null。
+ */
+export async function desktopSetUnreadBadge(
+  request: DesktopUnreadBadgeRequest,
+): Promise<DesktopUnreadBadgeResult | null> {
+  const safeCount =
+    typeof request.count === 'number' && Number.isFinite(request.count)
+      ? Math.max(0, Math.floor(request.count))
+      : 0;
+  const safeNeedsYou = Boolean(request.hasNeedsYou);
+  const windowTitle = formatUnreadWindowTitle(
+    safeCount,
+    safeNeedsYou,
+    request.title,
+  );
+  if (typeof document !== 'undefined') {
+    document.title = windowTitle;
+  }
+  const bridge = getElectronDesktopBridge();
+  if (!bridge || typeof bridge.setUnreadBadge !== 'function') {
+    return null;
+  }
+  try {
+    return await bridge.setUnreadBadge({
+      count: safeCount,
+      hasNeedsYou: safeNeedsYou,
+      ...(request.title !== undefined ? { title: request.title } : {}),
+    });
+  } catch {
+    return null;
+  }
+}
+
+export const setUnreadBadge = desktopSetUnreadBadge;
+
+/** 唤起、取消最小化并置顶聚焦桌面主窗口；纯 Web 环境返回 false。 */
+export async function desktopFocusWindow(): Promise<boolean> {
+  const bridge = getElectronDesktopBridge();
+  if (!bridge || typeof bridge.focusWindow !== 'function') {
+    return false;
+  }
+  try {
+    const res = await bridge.focusWindow();
+    return res.focused;
+  } catch {
+    return false;
+  }
 }
 
 /** 创建或同步桌面原生 `WebContentsView` 标签页；纯 Web 环境返回 null。 */
@@ -788,6 +916,30 @@ export async function readDesktopLocalTextFile(
   }
   try {
     return await bridge.readLocalTextFile({ filePath });
+  } catch (error) {
+    throw normalizeBridgeError(error);
+  }
+}
+
+/**
+ * 决策由 Electron `will-download` 挂起的 Agent 触发文件下载（允许续传或取消拦截）；
+ * 纯 Web 环境或旧版桥接不支持时返回 `null`。
+ */
+export async function resolveDesktopBrowserDownload(
+  browserTabId: string,
+  downloadId: string,
+  decision: DesktopBrowserDownloadDecision,
+): Promise<DesktopResolveBrowserDownloadResult | null> {
+  const bridge = getElectronDesktopBridge();
+  if (!bridge || typeof bridge.resolveBrowserDownload !== 'function') {
+    return null;
+  }
+  try {
+    return await bridge.resolveBrowserDownload(
+      browserTabId,
+      downloadId,
+      decision,
+    );
   } catch (error) {
     throw normalizeBridgeError(error);
   }

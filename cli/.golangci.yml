@@ -1,0 +1,69 @@
+version: "2"
+
+run:
+  timeout: 3m
+
+formatters:
+  enable:
+    - gci
+    - gofumpt
+  settings:
+    gci:
+      sections:
+        - standard
+        - default
+        - prefix(github.com/LunaY77/ello)
+      custom-order: true
+  exclusions:
+    generated: lax
+    paths:
+      - internal/api/
+
+linters:
+  default: none
+  enable:
+    - depguard
+    - errcheck
+    - errorlint
+    - contextcheck
+    - govet
+    - ineffassign
+    - revive
+    - staticcheck
+    - unused
+  settings:
+    depguard:
+      rules:
+        cli-isolation:
+          files:
+            - "$all"
+          deny:
+            - pkg: "github.com/LunaY77/ello/server"
+              desc: "cli must have zero dependency on server"
+            - pkg: "github.com/cloudwego/hertz"
+              desc: "cli must use stdlib net/http, never hertz"
+            - pkg: "gorm.io/gorm"
+              desc: "cli must never import gorm"
+            - pkg: "github.com/ncruces/go-sqlite3"
+              desc: "cli must never import SQLite"
+            - pkg: "github.com/openai/openai-go"
+              desc: "cli must never import LLM SDKs"
+            - pkg: "github.com/anthropics/anthropic-sdk-go"
+              desc: "cli must never import LLM SDKs"
+            - pkg: "google.golang.org/genai"
+              desc: "cli must never import LLM SDKs"
+    revive:
+      rules:
+        - name: exported
+          arguments:
+            - "checkPrivateReceivers"
+            - "sayRepetitiveInsteadOfStutters"
+        - name: error-return
+        - name: error-strings
+        - name: context-as-argument
+  exclusions:
+    generated: lax
+    rules:
+      - path: internal/api/.*_gen\.go
+        linters:
+          - revive

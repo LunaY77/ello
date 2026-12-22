@@ -1,11 +1,15 @@
 import { AlertTriangle, Plus, Terminal } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
-import { destroyPtyEntry } from '../model/pty-pool';
+import {
+  destroyPtyEntry,
+  resolveAttachedBackendTerminalId,
+} from '../model/pty-pool';
 import { usePtyStore, type PtyPaneState } from '../model/pty-store';
 import type { PtyExitInfo, PtyLogEntry } from '../model/pty-transport';
 
 import { PtyTerminalPane } from './PtyTerminalPane';
+import { TERMINAL_ATTACH_COPY } from './terminal-attach-copy';
 import { TerminalPortPill, type ActiveLocalPort } from './TerminalPortPill';
 
 import { Button } from '@/components/ui/button';
@@ -30,20 +34,32 @@ import { getWorkbenchActions } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
 interface PendingClosePane {
+  kind: 'pane' | 'attached-tab';
   sessionId: string;
   paneId: string;
   label: string;
+  isAttachedPty: boolean;
 }
 
 export interface TerminalTabProps {
-  /** 外层标签页的终端实例 ID（如 `terminal:1`），每个外层 Tab 独立管理 1–4 分屏窗格。 */
+  /** 外层标签页的终端实例 ID（如 `terminal:1` 或后端已分配 `term_*`），每个外层 Tab 独立管理 1–4 分屏窗格。 */
   tabId?: string;
   tabTitle?: string;
+  /** 当前所在 Bot Space 的 Bot ID（用于排除前端本地占位 ID `term_${botId}_${seq}`）。 */
+  botId?: string | null;
+  /** 显式传入后端已存在的真实 PTY `terminal_id`（如 `ello space terminal run` / `stage` 下发的 `term_*`）。 */
+  backendTerminalId?: string | null;
+  /** 可选关联进程租约 ID（`run` / `session` / `acceptance` / `manual`）。 */
+  leaseId?: string | null;
   sessionId: string | null;
   worktreeId?: string | null;
   /** Bot Spaces v2 常驻保活模式：切标签或切 Space 仅 detach DOM，不杀后端进程。 */
   keepAlive?: boolean;
   onActiveProcessChange?: (active: boolean, processLabel?: string) => void;
+  /** 仅关闭当前终端标签视图、保留后台 PTY 进程继续运行。 */
+  onCloseViewOnly?: () => void;
+  /** 确认终止后台 PTY 进程并关闭终端标签。 */
+  onStopAndClose?: () => void;
   loadingOverride?: boolean;
   errorOverride?: string | null;
   onOpenFile?: (filePath: string, line?: number) => void;
@@ -52,6 +68,8 @@ export interface TerminalTabProps {
   initialSearchQuery?: string;
   exitStateOverride?: PtyExitInfo | null;
   initialLogs?: PtyLogEntry[];
+  /** Storybook / 离线快照模式：跳过真实后端 PTY WebSocket 建连，避免离线预览产生无效 WS 报错。 */
+  offlineMock?: boolean;
   /** 测试 / Storybook 注入活跃端口列表。 */
   activePortsOverride?: readonly ActiveLocalPort[];
 }
@@ -65,10 +83,15 @@ export interface TerminalTabProps {
 export function TerminalTab({
   tabId,
   tabTitle,
+  botId = null,
+  backendTerminalId,
+  leaseId = null,
   sessionId,
   worktreeId: worktreeIdProp,
   keepAlive = false,
   onActiveProcessChange,
+  onCloseViewOnly,
+  onStopAndClose,
   loadingOverride = false,
   errorOverride = null,
   onOpenFile,
@@ -77,9 +100,10 @@ export function TerminalTab({
   initialSearchQuery = '',
   exitStateOverride = null,
   initialLogs,
+  offlineMock = false,
   activePortsOverride,
 }: TerminalTabProps) {
-  const { t } = useI18n();
+  const { t, pick } = useI18n();
   const shell = useShell();
   const { data: session } = useSession(sessionId);
   const bootstrapWorktrees = useBootstrapWorktrees();
@@ -95,6 +119,8 @@ export function TerminalTab({
   const [pendingClose, setPendingClose] = useState<PendingClosePane | null>(
     null,
   );
+  // 若后端附着的 PTY 返回 4404 已结束且用户选择新建工作树终端，则记录已脱离的旧 ID，平滑切换为新建工作树终端。
+  const [detachedTid, setDetachedTid] = useState<string | null>(null);
   const cancelCloseBtnRef = useRef<HTMLButtonElement>(null);
 
   const resolvedTabId = tabId ?? activeSessionId ?? 'terminal:1';
@@ -126,7 +152,26 @@ export function TerminalTab({
   const cwd = effectiveWorktree?.path ?? '~/code/ello';
   const branch = session?.branch ?? effectiveWorktree?.branch ?? 'dev';
 
-  const connectPty = useCallback(async () => {
+  // 若接收到后端已存在的真实 PTY terminal_id（如 Agent stage/run 下发的 term_*），首窗格直接附着该 PTY 并重放缓冲输出
+  const attachedTerminalId = useMemo(
+    () =>
+      backendTerminalId !== undefined
+        ? backendTerminalId
+        : resolveAttachedBackendTerminalId(tabId, botId ?? session?.bot_id),
+    [backendTerminalId, botId, session?.bot_id, tabId],
+  );
+  const activeAttachedTerminalId =
+    attachedTerminalId && detachedTid !== attachedTerminalId
+      ? attachedTerminalId
+      : null;
+
+  const connectAttachedPty = useCallback(async () => {
+    if (!shell || !activeAttachedTerminalId) return null;
+    const wsUrl = await shell.api.buildTerminalWsUrl(activeAttachedTerminalId);
+    return { wsUrl, terminalId: activeAttachedTerminalId };
+  }, [activeAttachedTerminalId, shell]);
+
+  const connectNewPty = useCallback(async () => {
     if (!shell || !effectiveWorktreeId) return null;
     const term = await shell.api.createWorktreeTerminal(effectiveWorktreeId, {
       cols: 80,
@@ -203,34 +248,92 @@ export function TerminalTab({
     onActiveProcessChange?.(aggregatedActive, aggregatedLabel);
   }, [aggregatedActive, aggregatedLabel, onActiveProcessChange]);
 
-  const destroyPaneIfPooled = (targetSessionId: string, paneId: string) => {
+  const destroyPaneIfPooled = (
+    targetSessionId: string,
+    paneId: string,
+    preserveBackend = false,
+  ) => {
     if (keepAlive) {
-      destroyPtyEntry(`${targetSessionId}:${paneId}`, handleDisconnectPty);
+      destroyPtyEntry(
+        `${targetSessionId}:${paneId}`,
+        preserveBackend ? undefined : handleDisconnectPty,
+        { preserveBackend },
+      );
     }
   };
 
   const requestClosePane = (
     targetSessionId: string,
     pane: PtyPaneState,
+    paneIndex: number,
     sessionName: string,
   ) => {
-    if (pane.hasActiveProcess) {
+    const isAttachedPane = paneIndex === 0 && Boolean(activeAttachedTerminalId);
+    if (pane.hasActiveProcess || isAttachedPane) {
       setPendingClose({
+        kind: 'pane',
         sessionId: targetSessionId,
         paneId: pane.id,
         label: pane.processLabel
           ? `${sessionName} (${pane.processLabel})`
           : sessionName,
+        isAttachedPty: isAttachedPane,
       });
       return;
     }
-    destroyPaneIfPooled(targetSessionId, pane.id);
+    destroyPaneIfPooled(targetSessionId, pane.id, false);
     closePane(targetSessionId, pane.id);
+  };
+
+  const requestCloseAttachedTab = (
+    targetSessionId: string,
+    pane: PtyPaneState,
+    sessionName: string,
+  ) => {
+    setPendingClose({
+      kind: 'attached-tab',
+      sessionId: targetSessionId,
+      paneId: pane.id,
+      label: pane.processLabel
+        ? `${sessionName} (${pane.processLabel})`
+        : sessionName,
+      isAttachedPty: true,
+    });
+  };
+
+  const handleCloseViewOnly = () => {
+    if (!pendingClose) return;
+    if (pendingClose.kind === 'attached-tab' && onCloseViewOnly) {
+      setPendingClose(null);
+      onCloseViewOnly();
+      return;
+    }
+    destroyPaneIfPooled(pendingClose.sessionId, pendingClose.paneId, true);
+    closePane(pendingClose.sessionId, pendingClose.paneId);
+    setPendingClose(null);
   };
 
   const confirmPendingClose = () => {
     if (!pendingClose) return;
-    destroyPaneIfPooled(pendingClose.sessionId, pendingClose.paneId);
+    if (pendingClose.kind === 'attached-tab') {
+      if (!keepAlive && activeAttachedTerminalId && shell) {
+        handleDisconnectPty(activeAttachedTerminalId);
+      }
+      if (onStopAndClose) {
+        setPendingClose(null);
+        onStopAndClose();
+        return;
+      }
+    }
+    if (
+      !keepAlive &&
+      pendingClose.isAttachedPty &&
+      activeAttachedTerminalId &&
+      shell
+    ) {
+      handleDisconnectPty(activeAttachedTerminalId);
+    }
+    destroyPaneIfPooled(pendingClose.sessionId, pendingClose.paneId, false);
     closePane(pendingClose.sessionId, pendingClose.paneId);
     setPendingClose(null);
   };
@@ -306,79 +409,123 @@ export function TerminalTab({
             data-pane-count={paneCount}
             className={cn('grid h-full min-h-0', gridClass)}
           >
-            {activeSession.panes.map((pane) => (
-              <div
-                key={pane.id}
-                className="min-h-0 min-w-0 overflow-hidden bg-term-bg"
-              >
-                <PtyTerminalPane
-                  paneId={pane.id}
-                  poolKey={
-                    keepAlive ? `${activeSession.id}:${pane.id}` : undefined
-                  }
-                  cwd={cwd}
-                  branch={branch}
-                  isSplit={isSplit}
-                  active={activeSession.activePaneId === pane.id}
-                  connectPty={
-                    shell && effectiveWorktreeId ? connectPty : undefined
-                  }
-                  onDisconnectPty={handleDisconnectPty}
-                  onOpenFile={handleOpenFile}
-                  onOpenUrl={handleOpenUrl}
-                  onFocus={() => {
-                    setActivePane(activeSession.id, pane.id);
-                  }}
-                  onSplitHorizontal={() => {
-                    splitSession(activeSession.id, 'horizontal');
-                  }}
-                  onSplitVertical={() => {
-                    splitSession(activeSession.id, 'vertical');
-                  }}
-                  onActiveProcessChange={(active, label) => {
-                    setPaneActiveProcess(
-                      activeSession.id,
-                      pane.id,
-                      active,
-                      label,
-                    );
-                  }}
-                  onClosePane={
-                    isSplit
-                      ? () => {
-                          requestClosePane(
-                            activeSession.id,
-                            pane,
-                            activeSession.name,
-                          );
-                        }
-                      : undefined
-                  }
-                  closePaneLabel={`${t('term.closePane')} ${pane.id}`}
-                  errorOverride={errorOverride}
-                  initialSearchOpen={
-                    activeSession.activePaneId === pane.id
-                      ? initialSearchOpen
-                      : false
-                  }
-                  initialSearchQuery={
-                    activeSession.activePaneId === pane.id
-                      ? initialSearchQuery
-                      : ''
-                  }
-                  exitStateOverride={
-                    activeSession.activePaneId === pane.id
-                      ? exitStateOverride
-                      : null
-                  }
-                  initialLogs={
-                    activeSession.activePaneId === pane.id
-                      ? initialLogs
-                      : undefined
-                  }
-                />
-              </div>
-            ))}
+            {activeSession.panes.map((pane, paneIndex) => {
+              const isAttachedPrimaryPane =
+                paneIndex === 0 && Boolean(activeAttachedTerminalId);
+              const paneConnectPty =
+                !shell || offlineMock
+                  ? undefined
+                  : isAttachedPrimaryPane
+                    ? connectAttachedPty
+                    : effectiveWorktreeId
+                      ? connectNewPty
+                      : undefined;
+              // 附着态首窗格绝不在普通组件 unmount 时自动调用 deleteTerminal；仅用户显式点击「停止进程并关闭」时终止后端 PTY。
+              const paneDisconnectPty = isAttachedPrimaryPane
+                ? undefined
+                : handleDisconnectPty;
+              const canCloseAttachedOuterTab =
+                !isSplit &&
+                isAttachedPrimaryPane &&
+                Boolean(onCloseViewOnly || onStopAndClose || leaseId);
+              return (
+                <div
+                  key={pane.id}
+                  className="min-h-0 min-w-0 overflow-hidden bg-term-bg"
+                >
+                  <PtyTerminalPane
+                    paneId={pane.id}
+                    poolKey={
+                      keepAlive ? `${activeSession.id}:${pane.id}` : undefined
+                    }
+                    cwd={cwd}
+                    branch={branch}
+                    isSplit={isSplit}
+                    active={activeSession.activePaneId === pane.id}
+                    connectPty={paneConnectPty}
+                    onDisconnectPty={paneDisconnectPty}
+                    onOpenFile={handleOpenFile}
+                    onOpenUrl={handleOpenUrl}
+                    onFocus={() => {
+                      setActivePane(activeSession.id, pane.id);
+                    }}
+                    onSplitHorizontal={() => {
+                      splitSession(activeSession.id, 'horizontal');
+                    }}
+                    onSplitVertical={() => {
+                      splitSession(activeSession.id, 'vertical');
+                    }}
+                    onActiveProcessChange={(active, label) => {
+                      setPaneActiveProcess(
+                        activeSession.id,
+                        pane.id,
+                        active,
+                        label,
+                      );
+                    }}
+                    onClosePane={
+                      isSplit
+                        ? () => {
+                            requestClosePane(
+                              activeSession.id,
+                              pane,
+                              paneIndex,
+                              activeSession.name,
+                            );
+                          }
+                        : undefined
+                    }
+                    closePaneLabel={`${t('term.closePane')} ${pane.id}`}
+                    onCloseAttachedTab={
+                      canCloseAttachedOuterTab
+                        ? () => {
+                            requestCloseAttachedTab(
+                              activeSession.id,
+                              pane,
+                              activeSession.name,
+                            );
+                          }
+                        : undefined
+                    }
+                    closeAttachedTabLabel={pick(
+                      TERMINAL_ATTACH_COPY.closeAttachedBtn,
+                    )}
+                    onRestartFromNotFound={
+                      isAttachedPrimaryPane
+                        ? () => {
+                            if (activeAttachedTerminalId) {
+                              setDetachedTid(activeAttachedTerminalId);
+                            }
+                          }
+                        : undefined
+                    }
+                    canFallbackToNewTerminal={Boolean(effectiveWorktreeId)}
+                    onCloseMissingTab={onCloseViewOnly}
+                    errorOverride={errorOverride}
+                    initialSearchOpen={
+                      activeSession.activePaneId === pane.id
+                        ? initialSearchOpen
+                        : false
+                    }
+                    initialSearchQuery={
+                      activeSession.activePaneId === pane.id
+                        ? initialSearchQuery
+                        : ''
+                    }
+                    exitStateOverride={
+                      activeSession.activePaneId === pane.id
+                        ? exitStateOverride
+                        : null
+                    }
+                    initialLogs={
+                      activeSession.activePaneId === pane.id
+                        ? initialLogs
+                        : undefined
+                    }
+                  />
+                </div>
+              );
+            })}
           </div>
         )}
       </div>
@@ -401,13 +548,17 @@ export function TerminalTab({
                 className="size-4 shrink-0 text-destructive"
               />
               <span className="min-w-0 flex-1 truncate">
-                {t('term.closeActiveTitle')}
+                {pendingClose?.isAttachedPty
+                  ? pick(TERMINAL_ATTACH_COPY.closeAttachedTitle)
+                  : t('term.closeActiveTitle')}
               </span>
             </DialogTitle>
             <DialogDescription className="min-w-0 break-words">
-              {t('term.closeActiveDesc', {
-                name: pendingClose?.label ?? '',
-              })}
+              {pendingClose?.isAttachedPty
+                ? pick(TERMINAL_ATTACH_COPY.closeAttachedDesc)
+                : t('term.closeActiveDesc', {
+                    name: pendingClose?.label ?? '',
+                  })}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter className="min-w-0">
@@ -421,12 +572,25 @@ export function TerminalTab({
             >
               {t('common.cancel')}
             </Button>
+            {pendingClose?.isAttachedPty ? (
+              <Button
+                type="button"
+                variant="secondary"
+                data-testid="terminal-close-view-only"
+                onClick={handleCloseViewOnly}
+              >
+                {pick(TERMINAL_ATTACH_COPY.closeViewOnly)}
+              </Button>
+            ) : null}
             <Button
               type="button"
               variant="destructive"
+              data-testid="terminal-stop-and-close"
               onClick={confirmPendingClose}
             >
-              {t('term.closeActiveConfirm')}
+              {pendingClose?.isAttachedPty
+                ? pick(TERMINAL_ATTACH_COPY.stopAndClose)
+                : t('term.closeActiveConfirm')}
             </Button>
           </DialogFooter>
         </DialogContent>

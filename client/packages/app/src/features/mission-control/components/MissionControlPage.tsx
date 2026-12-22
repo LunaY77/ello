@@ -81,14 +81,7 @@ export function MissionControlPage({
     invalidateWorkItemQueries(queryClient);
   }, [paneActive, queryClient]);
 
-  const { bots } = useBots({ include_paused: false });
-  const botsById = useMemo(() => {
-    const map = new Map<string, Bot>();
-    for (const bot of bots) {
-      map.set(bot.id, bot);
-    }
-    return map;
-  }, [bots]);
+  const { bots: allBotsWithPaused } = useBots({ include_paused: true });
 
   const splitContainerRef = useRef<HTMLDivElement>(null);
   const [splitWidth, setSplitWidth] = useState(0);
@@ -184,7 +177,17 @@ export function MissionControlPage({
     scope === 'all' && !isSearchMode,
   );
 
-  const allRootItems = rootQuery.items;
+  // 合并首页根列表与全量 needs_you 根项，确保第 2+ 页的根级待拍板项绝不被分页截断漏报
+  const allRootItems = useMemo(() => {
+    if (isSearchMode) return rootQuery.items;
+    const seen = new Set(rootQuery.items.map((it) => it.id));
+    const extraUrgentRoots = needsYouItemsQuery.items.filter(
+      (it) => !it.parent_item_id && !seen.has(it.id),
+    );
+    return extraUrgentRoots.length > 0
+      ? [...extraUrgentRoots, ...rootQuery.items]
+      : rootQuery.items;
+  }, [isSearchMode, needsYouItemsQuery.items, rootQuery.items]);
 
   const doneRootItems = useMemo(() => {
     const merged: WorkItemView[] = [];
@@ -201,7 +204,7 @@ export function MissionControlPage({
   const childrenQueryParentIds = useMemo(() => {
     const ids = new Set<string>();
     for (const item of allRootItems) {
-      if ((item.progress?.total ?? 0) > 0) {
+      if (item.progress.total > 0) {
         ids.add(item.id);
       }
     }
@@ -231,7 +234,7 @@ export function MissionControlPage({
   // Auto-expand parent rows that contain needs_you children
   useEffect(() => {
     const parentsNeedingExpand = allRootItems.filter(
-      (item) => (item.progress?.needs_you ?? 0) > 0,
+      (item) => item.progress.needs_you > 0,
     );
     if (parentsNeedingExpand.length === 0) return;
 
@@ -279,8 +282,8 @@ export function MissionControlPage({
   }, [childrenByParent, doneRootItems, selectedBotSet]);
 
   const filteredNeedsYouChildren = useMemo(() => {
-    const children = needsYouItemsQuery.items.filter(
-      (it) => it.depth === 2 && Boolean(it.parent_item_id),
+    const children = needsYouItemsQuery.items.filter((it) =>
+      Boolean(it.parent_item_id),
     );
     if (selectedBotSet.size === 0) return children;
     return children.filter(
@@ -295,8 +298,13 @@ export function MissionControlPage({
     for (const item of [...allRootItems, ...doneRootItems]) {
       map[item.id] = item.title;
     }
+    for (const list of Object.values(childrenByParent)) {
+      for (const child of list) {
+        map[child.id] = child.title;
+      }
+    }
     return map;
-  }, [allRootItems, doneRootItems]);
+  }, [allRootItems, childrenByParent, doneRootItems]);
 
   const allLoadedItems = useMemo(() => {
     const map = new Map<string, WorkItemView>();
@@ -313,6 +321,32 @@ export function MissionControlPage({
     }
     return Array.from(map.values());
   }, [allRootItems, childrenByParent, doneRootItems, needsYouItemsQuery.items]);
+
+  // 保留全部未暂停常驻 Bot，同时纳入拥有非终态活跃工作项（或当前被选中）的已暂停 Bot，防止其待拍板项无法按 Bot 筛选
+  const bots = useMemo(() => {
+    const botsWithActiveItems = new Set<string>();
+    for (const item of allLoadedItems) {
+      if (item.status !== 'done' && item.status !== 'cancelled') {
+        botsWithActiveItems.add(item.owner_bot_id);
+        if (item.origin_bot_id) {
+          botsWithActiveItems.add(item.origin_bot_id);
+        }
+      }
+    }
+    return allBotsWithPaused.filter((bot) => {
+      const isPaused = bot.paused || !bot.enabled;
+      if (!isPaused) return true;
+      return botsWithActiveItems.has(bot.id) || selectedBotSet.has(bot.id);
+    });
+  }, [allBotsWithPaused, allLoadedItems, selectedBotSet]);
+
+  const botsById = useMemo(() => {
+    const map = new Map<string, Bot>();
+    for (const bot of allBotsWithPaused) {
+      map.set(bot.id, bot);
+    }
+    return map;
+  }, [allBotsWithPaused]);
 
   const itemLookup = useMemo(() => {
     const map = new Map<string, WorkItemView>();
@@ -957,7 +991,7 @@ export function MissionControlPage({
                               )}
                               hasChildren={
                                 entry.variant === 'parent' &&
-                                ((entry.item.progress?.total ?? 0) > 0 ||
+                                (entry.item.progress.total > 0 ||
                                   (childrenByParent[entry.item.id]?.length ??
                                     0) > 0)
                               }

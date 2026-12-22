@@ -5,11 +5,19 @@ export {
   type SessionComposerProps,
 } from './components/composer/Composer';
 export {
+  ContextPopover,
+  type ContextPopoverProps,
+} from './components/composer/ContextPopover';
+export {
   NewSessionView,
   type NewSessionViewProps,
 } from './components/NewSessionView';
 export { SessionHeader } from './components/SessionHeader';
 export { SessionView } from './components/SessionView';
+export {
+  resolveDefaultSessionWorkspace,
+  type DefaultSessionWorkspace,
+} from './model/session-meta';
 export { Markdown } from './components/transcript/Markdown';
 export {
   buildSideChatMergeSummary,

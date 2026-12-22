@@ -102,11 +102,11 @@ function buildSmoothArea(points: readonly Pt[]): string {
 export function UsageTelemetryView({ mode, report }: UsageTelemetryViewProps) {
   const { t, pick } = useI18n();
   const gradPrefix = useId();
-  const [breakdownMode, setBreakdownMode] =
-    useState<UsageBreakdownMode>('model');
+  const [breakdownMode, setBreakdownMode] = useState<UsageBreakdownMode>('bot');
   const [hoveredDayIdx, setHoveredDayIdx] = useState<number | null>(null);
 
   const isCost = mode === 'cost';
+  const isProviderBreakdown = report.breakdownDimension === 'provider';
 
   const sortedProviders = useMemo(
     () =>
@@ -136,6 +136,31 @@ export function UsageTelemetryView({ mode, report }: UsageTelemetryViewProps) {
       }),
     [report.models, isCost],
   );
+
+  const sortedByModel = useMemo(
+    () =>
+      [...(report.byModel ?? [])].sort((a, b) => {
+        if (isCost && b.costUsd !== a.costUsd) {
+          return b.costUsd - a.costUsd;
+        }
+        const tokA =
+          a.inputTokens +
+          a.outputTokens +
+          a.cacheReadTokens +
+          a.cacheWriteTokens;
+        const tokB =
+          b.inputTokens +
+          b.outputTokens +
+          b.cacheReadTokens +
+          b.cacheWriteTokens;
+        return tokB - tokA;
+      }),
+    [report.byModel, isCost],
+  );
+
+  const hasModelBreakdown = sortedByModel.length > 0;
+  const activeBreakdownMode: UsageBreakdownMode =
+    breakdownMode === 'model' && !hasModelBreakdown ? 'bot' : breakdownMode;
 
   // Chart geometry
   const usableW = CHART_W - PAD_LEFT - PAD_RIGHT;
@@ -199,37 +224,25 @@ export function UsageTelemetryView({ mode, report }: UsageTelemetryViewProps) {
   const activeDay =
     hoveredDayIdx !== null ? (report.daily[hoveredDayIdx] ?? null) : null;
 
-  // Segmented bar items
-  const costBarTotal =
-    report.costByType.inputUsd +
-      report.costByType.cacheReadUsd +
-      report.costByType.outputUsd || 1;
+  // Segmented bar items: use real backend provider cost share when netSpendUsd > 0,
+  // or real integer token counts (NEVER client-fabricated per-token-type USD weights).
+  const providerCostTotal =
+    sortedProviders.reduce((sum, prov) => sum + prov.costUsd, 0) || 1;
+  const showProviderCostBar =
+    isCost && sortedProviders.length > 0 && report.netSpendUsd > 0;
   const tokenBarTotal = report.tokens.total || 1;
+  const barSectionTitle = showProviderCostBar
+    ? t('usage.costByProvider')
+    : t('usage.tokensByType');
 
-  const barSegments = isCost
-    ? [
-        {
-          id: 'input',
-          label: t('usage.tokenInput'),
-          valueText: formatUsd(report.costByType.inputUsd),
-          ratio: report.costByType.inputUsd / costBarTotal,
-          fill: 'color-mix(in srgb, var(--foreground) 52%, var(--background))',
-        },
-        {
-          id: 'cacheRead',
-          label: t('usage.tokenCacheRead'),
-          valueText: formatUsd(report.costByType.cacheReadUsd),
-          ratio: report.costByType.cacheReadUsd / costBarTotal,
-          fill: 'color-mix(in srgb, var(--foreground) 32%, var(--background))',
-        },
-        {
-          id: 'output',
-          label: t('usage.tokenOutput'),
-          valueText: formatUsd(report.costByType.outputUsd),
-          ratio: report.costByType.outputUsd / costBarTotal,
-          fill: 'var(--foreground)',
-        },
-      ]
+  const barSegments = showProviderCostBar
+    ? sortedProviders.map((prov) => ({
+        id: prov.harness,
+        label: pick(HARNESS_UI_META[prov.harness].label),
+        valueText: formatUsd(prov.costUsd),
+        ratio: prov.costUsd / providerCostTotal,
+        fill: harnessAccentVar(prov.harness),
+      }))
     : [
         {
           id: 'input',
@@ -558,16 +571,14 @@ export function UsageTelemetryView({ mode, report }: UsageTelemetryViewProps) {
         </div>
       </section>
 
-      {/* 4. Slim Segmented Bar (Cost by type / Tokens by type) */}
-      <section
-        aria-label={isCost ? t('usage.costByType') : t('usage.tokensByType')}
-      >
+      {/* 4. Slim Segmented Bar (Real provider reference cost / Tokens by type) */}
+      <section aria-label={barSectionTitle}>
         <h3 className="mb-2.5 text-xs font-medium text-foreground">
-          {isCost ? t('usage.costByType') : t('usage.tokensByType')}
+          {barSectionTitle}
         </h3>
         <div
           role="img"
-          aria-label={isCost ? t('usage.costByType') : t('usage.tokensByType')}
+          aria-label={barSectionTitle}
           className="flex h-2 w-full gap-px overflow-hidden rounded-full bg-muted"
         >
           {barSegments.map((seg) => (
@@ -599,7 +610,7 @@ export function UsageTelemetryView({ mode, report }: UsageTelemetryViewProps) {
         </div>
       </section>
 
-      {/* 5. Breakdown Ranking Table with Model | Day toggle & inline proportional share bar */}
+      {/* 5. Breakdown Ranking Table with Bot (or Provider) | Day toggle & inline proportional share bar */}
       <section aria-label={t('usage.breakdown')}>
         <div className="mb-3 flex items-center justify-between gap-2">
           <h3 className="text-xs font-medium text-foreground">
@@ -612,28 +623,48 @@ export function UsageTelemetryView({ mode, report }: UsageTelemetryViewProps) {
           >
             <button
               type="button"
-              aria-pressed={breakdownMode === 'model'}
+              aria-pressed={activeBreakdownMode === 'bot'}
               onClick={() => {
-                setBreakdownMode('model');
+                setBreakdownMode('bot');
               }}
               className={cn(
                 'h-6 rounded-sm px-2.5 font-medium transition-colors',
-                breakdownMode === 'model'
+                activeBreakdownMode === 'bot'
                   ? 'bg-background text-foreground shadow-xs'
                   : 'text-muted-foreground hover:text-foreground',
               )}
             >
-              {t('usage.breakdownModel')}
+              {isProviderBreakdown
+                ? t('usage.breakdownProvider')
+                : t('usage.breakdownBot')}
             </button>
+            {hasModelBreakdown ? (
+              <button
+                type="button"
+                data-testid="usage-breakdown-model"
+                aria-pressed={activeBreakdownMode === 'model'}
+                onClick={() => {
+                  setBreakdownMode('model');
+                }}
+                className={cn(
+                  'h-6 rounded-sm px-2.5 font-medium transition-colors',
+                  activeBreakdownMode === 'model'
+                    ? 'bg-background text-foreground shadow-xs'
+                    : 'text-muted-foreground hover:text-foreground',
+                )}
+              >
+                {t('usage.breakdownModel')}
+              </button>
+            ) : null}
             <button
               type="button"
-              aria-pressed={breakdownMode === 'day'}
+              aria-pressed={activeBreakdownMode === 'day'}
               onClick={() => {
                 setBreakdownMode('day');
               }}
               className={cn(
                 'h-6 rounded-sm px-2.5 font-medium transition-colors',
-                breakdownMode === 'day'
+                activeBreakdownMode === 'day'
                   ? 'bg-background text-foreground shadow-xs'
                   : 'text-muted-foreground hover:text-foreground',
               )}
@@ -649,9 +680,13 @@ export function UsageTelemetryView({ mode, report }: UsageTelemetryViewProps) {
               <tr className="border-b border-border/70 text-2xs text-muted-foreground">
                 <th className="w-8 py-2 pr-2 font-normal">#</th>
                 <th className="py-2 pr-3 font-normal">
-                  {breakdownMode === 'model'
+                  {activeBreakdownMode === 'model'
                     ? t('usage.colModel')
-                    : t('usage.colDay')}
+                    : activeBreakdownMode === 'bot'
+                      ? isProviderBreakdown
+                        ? t('usage.colProvider')
+                        : t('usage.colBot')
+                      : t('usage.colDay')}
                 </th>
                 <th className="py-2 pl-3 text-right font-normal">
                   {t('usage.colCost')}
@@ -665,8 +700,11 @@ export function UsageTelemetryView({ mode, report }: UsageTelemetryViewProps) {
               </tr>
             </thead>
             <tbody className="divide-y divide-border/50">
-              {breakdownMode === 'model'
-                ? sortedModels.map((row, idx) => {
+              {activeBreakdownMode !== 'day'
+                ? (activeBreakdownMode === 'model'
+                    ? sortedByModel
+                    : sortedModels
+                  ).map((row, idx) => {
                     const rowTokens =
                       row.inputTokens +
                       row.outputTokens +

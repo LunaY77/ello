@@ -81,26 +81,13 @@ const NOISE_OPTIONS: readonly {
   },
 ];
 
-/** 解析外部 CLI 接力命令（`cli_resume_command` 仅在项目外部 Harness 会话中展示）。 */
-function resolveCliResumeCommand(
-  session: Session,
-  ctx: ReturnType<typeof resolveSessionContext>,
-): string | null {
+/** 解析外部 CLI 接力命令（严格以服务端返回的真实 `cli_resume_command` 为准，绝不拿 Ello 内部 `session.id` 伪造外部命令）。 */
+function resolveCliResumeCommand(session: Session): string | null {
   if (typeof session.cli_resume_command === 'string') {
     const trimmed = session.cli_resume_command.trim();
     return trimmed.length > 0 ? trimmed : null;
   }
-  if (ctx.isHome || !ctx.project) return null;
-  switch (ctx.engine) {
-    case 'claude':
-      return `claude --resume ${session.id}`;
-    case 'codex':
-      return `codex resume ${session.id}`;
-    case 'agy':
-      return `agy --conversation ${session.id}`;
-    default:
-      return null;
-  }
+  return null;
 }
 
 /** 会话顶栏：面包屑、负责 Bot 胶囊、过程降噪三档、旁路索引、Hand off / 终端接力与右侧栏展开入口。 */
@@ -145,17 +132,52 @@ export function SessionHeader({ session }: { session: Session }) {
       }),
     [session, bots, projects, harnesses],
   );
-  const sideChats = useMemo(
-    () =>
-      Object.values(allSideChats)
-        .filter((item) => item.sourceSessionId === session.id)
-        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
-    [allSideChats, session.id],
-  );
+  const sideChats = useMemo(() => {
+    const localThreads = Object.values(allSideChats).filter(
+      (item) => item.sourceSessionId === session.id,
+    );
+    const seenSideIds = new Set<string>();
+    for (const item of localThreads) {
+      seenSideIds.add(item.id);
+      if (item.sideSessionId) {
+        seenSideIds.add(item.sideSessionId);
+      }
+    }
+    const hydratedServerThreads: SideChatThread[] = [];
+    for (const summary of session.side_chats) {
+      const tabId = `fork:${session.id}:${summary.id}`;
+      if (seenSideIds.has(summary.id) || seenSideIds.has(tabId)) {
+        continue;
+      }
+      seenSideIds.add(summary.id);
+      seenSideIds.add(tabId);
+      hydratedServerThreads.push({
+        id: tabId,
+        sourceSessionId: session.id,
+        sourceNodeId: summary.forked_at_node_id ?? undefined,
+        sideSessionId: summary.id,
+        botId: session.bot_id,
+        title: summary.title.trim() || t('panel.tabFork'),
+        status: 'active',
+        turns: [],
+        updatedAt: summary.updated_at,
+      });
+    }
+    return [...localThreads, ...hydratedServerThreads].sort((a, b) =>
+      b.updatedAt.localeCompare(a.updatedAt),
+    );
+  }, [allSideChats, session.bot_id, session.id, session.side_chats, t]);
   const cliResumeCommand = useMemo(
-    () => resolveCliResumeCommand(session, ctx),
-    [session, ctx],
+    () => resolveCliResumeCommand(session),
+    [session],
   );
+  // 项目/Worktree 会话支持在 Bot Space 右分屏直接打开工作树终端；
+  // 仅当服务端明确返回真实 `cli_resume_command` 时才复制外部 CLI 恢复命令，绝不拿 Ello 内部 `session.id` 伪造命令。
+  const canContinueInTerminal =
+    cliResumeCommand !== null ||
+    (!ctx.isHome && Boolean(ctx.project || session.worktree_id));
+  const canHandoff =
+    bots.length > 0 && !(ctx.isHome && session.latest_seq <= 0);
 
   const handleOpenBot = (botId: string) => {
     setActiveTab('info');
@@ -164,31 +186,60 @@ export function SessionHeader({ session }: { session: Session }) {
   };
 
   const handleOpenSideChat = (thread: SideChatThread) => {
-    setRightPanelOpen(true);
-    openPanelTab({
+    const forkTab = {
       id: thread.id,
-      kind: 'fork',
+      kind: 'fork' as const,
       sourceSessionId: thread.sourceSessionId,
       sourceSeq: thread.sourceSeq,
-      botId: thread.botId ?? undefined,
+      sourceNodeId: thread.sourceNodeId,
+      sideSessionId: thread.sideSessionId,
+      botId: thread.botId ?? session.bot_id,
       title: thread.title,
       excerpt: thread.excerpt,
-    });
+    };
+    if (session.bot_id) {
+      getWorkbenchActions().openToolTab(
+        session.bot_id,
+        {
+          kind: 'fork',
+          id: thread.id,
+          title: thread.title || t('panel.tabFork'),
+          forkTab,
+        },
+        'secondary',
+      );
+      return;
+    }
+    openPanelTab(forkTab);
   };
 
   const handleContinueInTerminal = () => {
-    if (!cliResumeCommand) return;
-    setRightPanelOpen(true);
-    openPanelTab({ id: 'terminal', kind: 'terminal' });
-    if (
-      typeof navigator !== 'undefined' &&
-      typeof navigator.clipboard.writeText === 'function'
-    ) {
-      void navigator.clipboard
-        .writeText(cliResumeCommand)
-        .catch(() => undefined);
+    if (!canContinueInTerminal) return;
+    if (session.bot_id) {
+      getWorkbenchActions().openToolTab(
+        session.bot_id,
+        {
+          kind: 'terminal',
+          title: t('panel.tabTerminal'),
+          sessionId: session.id,
+          worktreeId: session.worktree_id ?? undefined,
+        },
+        'secondary',
+      );
+    } else {
+      openPanelTab({ id: 'terminal', kind: 'terminal' });
     }
-    toast.success(t('handoff.terminalReady', { cmd: cliResumeCommand }));
+    if (cliResumeCommand) {
+      if (
+        typeof navigator !== 'undefined' &&
+        typeof navigator.clipboard.writeText === 'function'
+      ) {
+        void navigator.clipboard
+          .writeText(cliResumeCommand)
+          .catch(() => undefined);
+      }
+      toast.success(t('handoff.terminalReady', { cmd: cliResumeCommand }));
+    }
   };
 
   const handleConfirmHandoff = async (payload: SessionHandoverPayload) => {
@@ -486,8 +537,8 @@ export function SessionHeader({ session }: { session: Session }) {
             </PopoverContent>
           </Popover>
 
-          {/* Continue in terminal (only shown when cli_resume_command is present) */}
-          {cliResumeCommand && (
+          {/* Continue in terminal (opens Bot Space secondary terminal; copies external resume command only if server provides cli_resume_command) */}
+          {canContinueInTerminal && (
             <Tooltip>
               <TooltipTrigger asChild>
                 <button
@@ -506,8 +557,8 @@ export function SessionHeader({ session }: { session: Session }) {
             </Tooltip>
           )}
 
-          {/* Hand off to agent (opens linked new session via POST /v1/sessions/{sid}/handover) */}
-          {bots.length > 0 && (
+          {/* Hand off to agent (opens linked new session via POST /v1/sessions/{sid}/handover; hidden for empty Home session) */}
+          {canHandoff && (
             <Tooltip>
               <TooltipTrigger asChild>
                 <button
@@ -552,7 +603,7 @@ export function SessionHeader({ session }: { session: Session }) {
         </div>
       </div>
 
-      {bots.length > 0 && (
+      {canHandoff && (
         <SessionHandoverDialog
           open={handoffOpen}
           onOpenChange={setHandoffOpen}

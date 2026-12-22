@@ -1,7 +1,11 @@
 import { randomBytes } from 'node:crypto';
 
 import type { CdpWsProxy } from './cdp-proxy.js';
-import { DESKTOP_IPC_CHANNELS } from './desktop-ipc.js';
+import { DESKTOP_IPC_CHANNELS, type DesktopLogLevel } from './desktop-ipc.js';
+import {
+  executeHostBridgeBrowserAction,
+  executeHostBridgeBrowserSnapshot,
+} from './host-bridge-browser-exec.js';
 import type { WindowManager } from './window-manager.js';
 
 export const JSONRPC_PARSE_ERROR = -32700;
@@ -10,7 +14,7 @@ export const JSONRPC_METHOD_NOT_FOUND = -32601;
 export const JSONRPC_INVALID_PARAMS = -32602;
 export const JSONRPC_INTERNAL_ERROR = -32603;
 
-/** Host Bridge 支持的能力标识集合（M1 默认通告 `["webview_browser"]`）。 */
+/** Host Bridge 支持的能力标识集合（默认通告 `["webview_browser"]`）。 */
 export type HostCapability =
   'webview_browser' | 'design_mode' | 'macos_computer_use';
 
@@ -34,11 +38,19 @@ export interface WebSocketLike {
 export type WebSocketFactory = (url: string) => WebSocketLike;
 
 export interface HostBridgeClientOptions {
-  /** Python 后端 `WS /v1/hosts/bridge` 完整地址（如 `ws://127.0.0.1:8765/v1/hosts/bridge`）。 */
+  /** Ello 控制面 `WS /v1/hosts/bridge` 完整地址（如 `ws://127.0.0.1:18421/v1/hosts/bridge`）。 */
   bridgeUrl: string;
-  /** 可选鉴权票据（按 `?ticket=` 附加，不写日志）。 */
+  /** 可选静态鉴权票据（按 `?ticket=` 附加，不写日志）。 */
   ticket?: string;
+  /**
+   * 每次建连/重连前按需签发一次性 `host_bridge` 流票据的回调（推荐用于本机/远端自动重连）。
+   * 票据永不写入日志；返回 `null` 或抛错时按退避周期重试。
+   */
+  ticketProvider?: () => Promise<string | null>;
+  /** 当服务端下发 `browser.snapshot` / `browser.action` 的标签尚未在本地物化时，按需回查持久化 URL。 */
+  lookupTabUrl?: (browserTabId: string) => Promise<string | null>;
   hostId?: string;
+  displayName?: string;
   shellVersion?: string;
   capabilities?: readonly HostCapability[];
   heartbeatIntervalMs?: number;
@@ -48,6 +60,11 @@ export interface HostBridgeClientOptions {
   windowManager: WindowManager;
   cdpProxy: CdpWsProxy;
   webSocketFactory?: WebSocketFactory;
+  onLog?: (
+    level: DesktopLogLevel,
+    message: string,
+    context?: Record<string, string>,
+  ) => void;
 }
 
 interface PendingRpc {
@@ -72,6 +89,16 @@ function defaultWebSocketFactory(url: string): WebSocketLike {
     throw new Error('Global WebSocket implementation is unavailable');
   }
   return new GlobalWebSocket(url);
+}
+
+function decodeWsEventText(data: unknown): string {
+  if (typeof data === 'string') return data;
+  if (data instanceof Buffer) return data.toString('utf8');
+  if (data instanceof Uint8Array) return Buffer.from(data).toString('utf8');
+  if (data instanceof ArrayBuffer) {
+    return Buffer.from(new Uint8Array(data)).toString('utf8');
+  }
+  return '';
 }
 
 /** 校验并提取统一的 `browser_tab_id`，严禁接受已废弃的 `browser_page_id`（A2 裁决）。 */
@@ -105,7 +132,7 @@ export class JsonRpcMethodError extends Error {
 }
 
 /**
- * 连接到 Python 后端 `WS /v1/hosts/bridge` 的双向 JSON-RPC 2.0 桌面宿主桥接客户端。
+ * 连接到 Ello 控制面 `WS /v1/hosts/bridge` 的双向 JSON-RPC 2.0 桌面宿主桥接客户端。
  * 上行通告 `capabilities: ["webview_browser"]` 与周期心跳，下行响应 `browser.*` RPC。
  */
 export class HostBridgeClient {
@@ -113,6 +140,11 @@ export class HostBridgeClient {
   readonly capabilities: readonly HostCapability[];
   private readonly bridgeUrl: string;
   private readonly ticket?: string;
+  private readonly ticketProvider?: () => Promise<string | null>;
+  private readonly lookupTabUrl?: (
+    browserTabId: string,
+  ) => Promise<string | null>;
+  private readonly displayName?: string;
   private readonly shellVersion: string;
   private readonly heartbeatIntervalMs: number;
   private readonly reconnectBaseDelayMs: number;
@@ -121,10 +153,17 @@ export class HostBridgeClient {
   private readonly windowManager: WindowManager;
   private readonly cdpProxy: CdpWsProxy;
   private readonly wsFactory: WebSocketFactory;
+  private readonly onLog?: (
+    level: DesktopLogLevel,
+    message: string,
+    context?: Record<string, string>,
+  ) => void;
 
   private ws: WebSocketLike | null = null;
+  private connecting = false;
   private connected = false;
   private disposed = false;
+  private leaseEpoch: number | null = null;
   private rpcSeq = 0;
   private reconnectAttempts = 0;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
@@ -134,8 +173,11 @@ export class HostBridgeClient {
   constructor(options: HostBridgeClientOptions) {
     this.bridgeUrl = options.bridgeUrl;
     this.ticket = options.ticket;
+    this.ticketProvider = options.ticketProvider;
+    this.lookupTabUrl = options.lookupTabUrl;
     this.hostId =
       options.hostId?.trim() || `host_${randomBytes(6).toString('hex')}`;
+    this.displayName = options.displayName?.trim() || undefined;
     this.shellVersion = options.shellVersion ?? '0.1.0';
     this.capabilities = options.capabilities ?? ['webview_browser'];
     this.heartbeatIntervalMs = options.heartbeatIntervalMs ?? 15_000;
@@ -145,23 +187,69 @@ export class HostBridgeClient {
     this.windowManager = options.windowManager;
     this.cdpProxy = options.cdpProxy;
     this.wsFactory = options.webSocketFactory ?? defaultWebSocketFactory;
+    this.onLog = options.onLog;
   }
 
   get isConnected(): boolean {
     return this.connected;
   }
 
-  /** 建立到 Python `WS /v1/hosts/bridge` 的连接并注册能力集。 */
+  get endpointUrl(): string {
+    return this.bridgeUrl;
+  }
+
+  /** 建立到 Ello 控制面 `WS /v1/hosts/bridge` 的连接并注册能力集。 */
   connect(): void {
     if (this.disposed) {
       throw new Error('HostBridgeClient has been disposed');
     }
-    if (this.ws) {
+    if (this.ws || this.connecting) {
       return;
     }
 
-    const endpoint = this.buildConnectUrl();
-    const socket = this.wsFactory(endpoint);
+    if (this.ticketProvider) {
+      this.connecting = true;
+      void this.connectWithTicketProvider();
+      return;
+    }
+
+    this.openSocket(this.ticket);
+  }
+
+  private async connectWithTicketProvider(): Promise<void> {
+    try {
+      const freshTicket = await this.ticketProvider?.();
+      if (this.disposed) return;
+      if (!freshTicket) {
+        this.connecting = false;
+        this.scheduleReconnect();
+        return;
+      }
+      this.connecting = false;
+      this.openSocket(freshTicket);
+    } catch (err) {
+      this.connecting = false;
+      if (this.disposed) return;
+      this.onLog?.('warn', 'Failed to obtain HostBridge stream ticket', {
+        error: err instanceof Error ? err.message : String(err),
+      });
+      this.scheduleReconnect();
+    }
+  }
+
+  private openSocket(resolvedTicket: string | undefined): void {
+    if (this.disposed || this.ws) return;
+    const endpoint = this.buildConnectUrl(resolvedTicket);
+    let socket: WebSocketLike;
+    try {
+      socket = this.wsFactory(endpoint);
+    } catch (err) {
+      this.onLog?.('warn', 'Failed to open HostBridge WebSocket', {
+        error: err instanceof Error ? err.message : String(err),
+      });
+      this.scheduleReconnect();
+      return;
+    }
     this.ws = socket;
 
     socket.addEventListener('open', () => {
@@ -174,12 +262,7 @@ export class HostBridgeClient {
 
     socket.addEventListener('message', (event) => {
       if (this.ws !== socket || this.disposed) return;
-      const text =
-        typeof event.data === 'string'
-          ? event.data
-          : event.data instanceof Buffer
-            ? event.data.toString('utf8')
-            : '';
+      const text = decodeWsEventText(event.data);
       if (text) {
         void this.handleIncomingText(text);
       }
@@ -195,13 +278,23 @@ export class HostBridgeClient {
     });
   }
 
-  /** 主动断开连接并禁止继续重连，清理全部定时器与挂起 RPC。 */
+  /** 主动断开连接并禁止继续重连，先尝试发送 `host.unregister` 让服务端立即回退无头模式。 */
   dispose(): void {
+    if (this.disposed) return;
+    if (this.connected && this.ws) {
+      this.sendNotification('host.unregister', {
+        host_id: this.hostId,
+        ...(this.leaseEpoch !== null ? { lease_epoch: this.leaseEpoch } : {}),
+        reason: 'desktop_shutdown',
+      });
+    }
     this.disposed = true;
+    this.connecting = false;
     this.stopTimers();
     const socket = this.ws;
     this.ws = null;
     this.connected = false;
+    this.leaseEpoch = null;
     this.rejectAllPending(new Error('HostBridgeClient disposed'));
     if (socket) {
       try {
@@ -268,23 +361,43 @@ export class HostBridgeClient {
     }
   }
 
-  private buildConnectUrl(): string {
+  private buildConnectUrl(ticket: string | undefined): string {
     const parsed = new URL(this.bridgeUrl);
-    if (this.ticket) {
-      parsed.searchParams.set('ticket', this.ticket);
+    if (ticket) {
+      parsed.searchParams.set('ticket', ticket);
     }
     return parsed.toString();
   }
 
   private async registerHost(): Promise<void> {
     try {
-      await this.sendRequest('host.register', {
+      const res = await this.sendRequest('host.register', {
         host_id: this.hostId,
         capabilities: [...this.capabilities],
         platform: process.platform,
         shell_version: this.shellVersion,
+        ...(this.displayName ? { display_name: this.displayName } : {}),
+        node_kind: 'desktop',
+        os: process.platform,
+        arch: process.arch,
+        transport: 'direct',
       });
-    } catch {
+      if (
+        res &&
+        typeof res === 'object' &&
+        typeof (res as { lease_epoch?: unknown }).lease_epoch === 'number'
+      ) {
+        this.leaseEpoch = (res as { lease_epoch: number }).lease_epoch;
+      }
+      this.onLog?.('info', 'Registered desktop HostBridge session', {
+        hostId: this.hostId,
+        capabilities: this.capabilities.join(','),
+      });
+    } catch (err) {
+      this.onLog?.('warn', 'HostBridge registration failed', {
+        hostId: this.hostId,
+        error: err instanceof Error ? err.message : String(err),
+      });
       // 注册失败由下一次心跳或重连恢复。
     }
   }
@@ -295,6 +408,7 @@ export class HostBridgeClient {
       if (!this.connected || this.disposed) return;
       this.sendNotification('host.heartbeat', {
         host_id: this.hostId,
+        ...(this.leaseEpoch !== null ? { lease_epoch: this.leaseEpoch } : {}),
         capabilities: [...this.capabilities],
         active_tab_count: this.windowManager.listTabIds().length,
         at: new Date().toISOString(),
@@ -317,24 +431,30 @@ export class HostBridgeClient {
     }
   }
 
+  private scheduleReconnect(): void {
+    if (this.disposed || !this.autoReconnect || this.reconnectTimer !== null) {
+      return;
+    }
+    const delay = Math.min(
+      this.reconnectBaseDelayMs * 2 ** this.reconnectAttempts,
+      this.maxReconnectDelayMs,
+    );
+    this.reconnectAttempts += 1;
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      if (!this.disposed) {
+        this.connect();
+      }
+    }, delay);
+  }
+
   private handleDisconnect(): void {
     this.ws = null;
     this.connected = false;
+    this.leaseEpoch = null;
     this.stopHeartbeat();
     this.rejectAllPending(new Error('HostBridge WebSocket disconnected'));
-    if (!this.disposed && this.autoReconnect) {
-      const delay = Math.min(
-        this.reconnectBaseDelayMs * 2 ** this.reconnectAttempts,
-        this.maxReconnectDelayMs,
-      );
-      this.reconnectAttempts += 1;
-      this.reconnectTimer = setTimeout(() => {
-        this.reconnectTimer = null;
-        if (!this.disposed) {
-          this.connect();
-        }
-      }, delay);
-    }
+    this.scheduleReconnect();
   }
 
   private rejectAllPending(err: Error): void {
@@ -360,6 +480,20 @@ export class HostBridgeClient {
     }
 
     const msg = parsed as Record<string, unknown>;
+    if (msg.type === 'ping') {
+      if (this.ws && this.connected) {
+        try {
+          this.ws.send(JSON.stringify({ type: 'pong' }));
+        } catch {
+          // ignore send errors during disconnect
+        }
+      }
+      return;
+    }
+    if (msg.type === 'pong') {
+      return;
+    }
+
     const hasMethod = typeof msg.method === 'string';
     const hasId = typeof msg.id === 'string' || typeof msg.id === 'number';
 
@@ -439,6 +573,30 @@ export class HostBridgeClient {
     }
 
     switch (method) {
+      case 'browser.snapshot': {
+        const browserTabId = extractRequiredBrowserTabId(params);
+        return await executeHostBridgeBrowserSnapshot(
+          {
+            windowManager: this.windowManager,
+            lookupTabUrl: this.lookupTabUrl,
+          },
+          params,
+          browserTabId,
+        );
+      }
+
+      case 'browser.action': {
+        const browserTabId = extractRequiredBrowserTabId(params);
+        return await executeHostBridgeBrowserAction(
+          {
+            windowManager: this.windowManager,
+            lookupTabUrl: this.lookupTabUrl,
+          },
+          params,
+          browserTabId,
+        );
+      }
+
       case 'browser.tabs.list':
         return { tabs: this.windowManager.listTabs() };
 
@@ -566,6 +724,27 @@ export class HostBridgeClient {
           typeof params.origin === 'string' && params.origin.trim()
             ? params.origin.trim()
             : 'unknown';
+        const readStr = (key: string): string | undefined => {
+          const val = params[key];
+          return typeof val === 'string' && val.trim() ? val.trim() : undefined;
+        };
+        const category = readStr('category');
+        const reasonLabel = readStr('reason_label');
+        const triggerAction = readStr('trigger_action');
+        const triggerSelector = readStr('trigger_selector');
+        const initiatedByBotId = readStr('initiated_by_bot_id');
+        const rawBotName = readStr('initiated_by_bot_name');
+        const initiatedByBotName = rawBotName
+          ? rawBotName.replace(/^@+/, '')
+          : undefined;
+        const domain = readStr('domain');
+        const filename = readStr('filename');
+        const sizeBytes =
+          typeof params.size_bytes === 'number' &&
+          Number.isFinite(params.size_bytes) &&
+          params.size_bytes >= 0
+            ? params.size_bytes
+            : undefined;
         const payload = {
           browser_tab_id: browserTabId,
           reason,
@@ -575,6 +754,19 @@ export class HostBridgeClient {
               ? params.inbox_item_id
               : null,
           message: typeof params.message === 'string' ? params.message : null,
+          ...(category ? { category } : {}),
+          ...(reasonLabel ? { reason_label: reasonLabel } : {}),
+          ...(triggerAction ? { trigger_action: triggerAction } : {}),
+          ...(triggerSelector ? { trigger_selector: triggerSelector } : {}),
+          ...(initiatedByBotId
+            ? { initiated_by_bot_id: initiatedByBotId }
+            : {}),
+          ...(initiatedByBotName
+            ? { initiated_by_bot_name: initiatedByBotName }
+            : {}),
+          ...(domain ? { domain } : {}),
+          ...(filename ? { filename } : {}),
+          ...(sizeBytes !== undefined ? { size_bytes: sizeBytes } : {}),
         };
         this.windowManager.sendToRenderer(
           DESKTOP_IPC_CHANNELS.eventHandoffRequired,
@@ -594,7 +786,11 @@ export class HostBridgeClient {
   private sendSuccessResponse(id: string | number, result: unknown): void {
     const socket = this.ws;
     if (!socket || !this.connected) return;
-    socket.send(JSON.stringify({ jsonrpc: '2.0', id, result }));
+    try {
+      socket.send(JSON.stringify({ jsonrpc: '2.0', id, result }));
+    } catch {
+      // socket may close concurrently while async RPC completes
+    }
   }
 
   private sendErrorResponse(
@@ -604,8 +800,12 @@ export class HostBridgeClient {
   ): void {
     const socket = this.ws;
     if (!socket || !this.connected) return;
-    socket.send(
-      JSON.stringify({ jsonrpc: '2.0', id, error: { code, message } }),
-    );
+    try {
+      socket.send(
+        JSON.stringify({ jsonrpc: '2.0', id, error: { code, message } }),
+      );
+    } catch {
+      // socket may close concurrently while async RPC rejects
+    }
   }
 }

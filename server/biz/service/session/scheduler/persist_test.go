@@ -1,0 +1,461 @@
+package scheduler
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"os"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/LunaY77/ello/server/biz/dal"
+	daljournal "github.com/LunaY77/ello/server/biz/dal/journal"
+	"github.com/LunaY77/ello/server/biz/dal/model"
+	"github.com/LunaY77/ello/server/biz/dal/query"
+	sessionjournal "github.com/LunaY77/ello/server/biz/service/session/journal"
+	"github.com/LunaY77/ello/server/biz/service/session/sse"
+)
+
+// TestRecordRunPIDStopsImmediatelyOnContextCancel verifies that cancelling ctx
+// while waiting between PID persistence retries exits recordRunPID immediately
+// without issuing a second write attempt.
+func TestRecordRunPIDStopsImmediatelyOnContextCancel(t *testing.T) {
+	discardLogger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	t.Run("cancel_during_retry_backoff_skips_second_attempt", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			sched := &RunScheduler{logger: discardLogger}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			var attempts atomic.Int32
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				sched.recordRunPIDWith(ctx, "run_pid_cancel_1", 4242, func(context.Context) error {
+					attempts.Add(1)
+					return errors.New("transient sqlite busy")
+				})
+			}()
+
+			// Wait until attempt 1 has failed and recordRunPIDWith is blocked in the
+			// 10ms retry backoff select.
+			synctest.Wait()
+			if got := attempts.Load(); got != 1 {
+				t.Fatalf("expected 1 attempt before cancel, got %d", got)
+			}
+
+			cancel()
+			synctest.Wait()
+
+			select {
+			case <-done:
+			default:
+				t.Fatal("expected recordRunPIDWith to return immediately after context cancellation")
+			}
+			if got := attempts.Load(); got != 1 {
+				t.Fatalf("expected no retry after context cancellation (1 attempt), got %d", got)
+			}
+		})
+	})
+
+	t.Run("precancelled_context_skips_all_attempts", func(t *testing.T) {
+		sched := &RunScheduler{logger: discardLogger}
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		var attempts atomic.Int32
+		sched.recordRunPIDWith(ctx, "run_pid_precancel", 4242, func(context.Context) error {
+			attempts.Add(1)
+			return nil
+		})
+		if got := attempts.Load(); got != 0 {
+			t.Fatalf("expected 0 attempts for already-cancelled context, got %d", got)
+		}
+	})
+}
+
+type stepRecordingRunner struct {
+	journal          *sessionjournal.Coordinator
+	store            *daljournal.Store
+	sawRunStartedErr error
+}
+
+func (r *stepRecordingRunner) Capabilities(_ sse.HarnessID) RunnerCapabilities {
+	return RunnerCapabilities{}
+}
+
+func (r *stepRecordingRunner) StartRun(ctx context.Context, req RunExecRequest) (RunHandle, error) {
+	// Verify run.started is ALREADY persisted in the JSONL journal before the
+	// runner emits its first reasoning/tool/assistant step.
+	recs, err := readAllJSONLRecords(r.store, req.SessionID)
+	if err != nil {
+		r.sawRunStartedErr = err
+	} else {
+		found := false
+		for _, rec := range recs {
+			if rec.Kind == daljournal.KindRunStarted {
+				found = true
+				break
+			}
+		}
+		if !found {
+			r.sawRunStartedErr = errors.New("run.started was not yet persisted when StartRun began")
+		}
+	}
+	return &stepRecordingHandle{
+		runID:     req.RunID,
+		sessionID: req.SessionID,
+		journal:   r.journal,
+	}, nil
+}
+
+type stepRecordingHandle struct {
+	runID     string
+	sessionID string
+	journal   *sessionjournal.Coordinator
+}
+
+func (h *stepRecordingHandle) RunID() string { return h.runID }
+func (h *stepRecordingHandle) PID() int      { return 0 }
+func (h *stepRecordingHandle) Steer(_ context.Context, _ RunInputItem) (bool, error) {
+	return false, nil
+}
+func (h *stepRecordingHandle) Cancel(_ context.Context) error    { return nil }
+func (h *stepRecordingHandle) ForceKill(_ context.Context) error { return nil }
+
+func (h *stepRecordingHandle) Wait(ctx context.Context) (RunOutcome, error) {
+	rid := h.runID
+	if _, err := h.journal.AppendReasoning(ctx, sessionjournal.AppendReasoningParams{
+		SessionID:   h.sessionID,
+		SummaryText: "thinking step",
+		RunID:       &rid,
+	}); err != nil {
+		return RunOutcome{}, err
+	}
+	if _, err := h.journal.AppendFunctionCall(ctx, sessionjournal.AppendFunctionCallParams{
+		SessionID: h.sessionID,
+		CallID:    "call_1",
+		Name:      "Read",
+		Arguments: `{"path":"README.md"}`,
+		RunID:     &rid,
+	}); err != nil {
+		return RunOutcome{}, err
+	}
+	if _, err := h.journal.AppendFunctionCallOutput(ctx, sessionjournal.AppendFunctionCallOutputParams{
+		SessionID: h.sessionID,
+		CallID:    "call_1",
+		Output:    `{"ok":true}`,
+		Outcome:   "ok",
+		RunID:     &rid,
+	}); err != nil {
+		return RunOutcome{}, err
+	}
+	return RunOutcome{
+		Status:        RunStatusCompleted,
+		AssistantText: "done",
+	}, nil
+}
+
+func readAllJSONLRecords(store *daljournal.Store, sessionID string) ([]daljournal.Record, error) {
+	p, err := store.SessionPath(sessionID)
+	if err != nil {
+		return nil, err
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+
+	var out []daljournal.Record
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 16*1024), 4*1024*1024)
+	for sc.Scan() {
+		line := sc.Bytes()
+		if len(line) == 0 {
+			continue
+		}
+		var rec daljournal.Record
+		if err := json.Unmarshal(line, &rec); err != nil {
+			return nil, err
+		}
+		out = append(out, rec)
+	}
+	return out, sc.Err()
+}
+
+func setupSchedulerTestEnv(
+	t *testing.T,
+	runner RunnerPort,
+	policy *ConcurrencyPolicy,
+) (*dal.DBPair, *daljournal.Store, *sessionjournal.Coordinator, *RunScheduler, string) {
+	t.Helper()
+	ctx := context.Background()
+	db, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
+	if err != nil {
+		t.Fatalf("dal.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	store, err := daljournal.NewStore(daljournal.Options{BaseDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("daljournal.NewStore: %v", err)
+	}
+	jCoord := sessionjournal.NewCoordinator(db, store)
+	if err := db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		now := db.NowISO()
+		if err := tx.Bot.WithContext(ctx).Create(&model.Bot{
+			ID:                    "bot_sched_1",
+			Name:                  "scheduler-test-bot",
+			DefaultHarnessID:      string(sse.HarnessAgy),
+			DefaultEffort:         "medium",
+			DefaultPermissionMode: "accept_edits",
+			ComputerTarget:        "local",
+			CreatedAt:             now,
+			UpdatedAt:             now,
+		}); err != nil {
+			return nil, err
+		}
+		if err := tx.Session.WithContext(ctx).Create(&model.Session{
+			ID:          "sess_sched_1",
+			BotID:       "bot_sched_1",
+			SessionKind: "project",
+			HarnessID:   string(sse.HarnessAgy),
+			Title:       "Scheduler RunStarted Test",
+			CreatedAt:   now,
+			UpdatedAt:   now,
+		}); err != nil {
+			return nil, err
+		}
+		return nil, nil
+	}); err != nil {
+		t.Fatalf("seed bot/session: %v", err)
+	}
+	sched := NewRunScheduler(RunSchedulerOptions{
+		DB:      db,
+		Journal: jCoord,
+		Runner:  runner,
+		Gate:    NewConcurrencyGate(policy, nil),
+		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	return db, store, jCoord, sched, "sess_sched_1"
+}
+
+// TestRunStartedPersistedStrictlyBeforeRunnerStepsAndAlignedWithDB verifies that
+// `run.started` is appended to the session JSONL journal strictly before the
+// runner emits reasoning, tool, or assistant items, carries valid `run_id` and
+// `at` aligned with SQLite `runs.started_at`, and precedes `run.ended`.
+func TestRunStartedPersistedStrictlyBeforeRunnerStepsAndAlignedWithDB(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	runner := &stepRecordingRunner{}
+	db, store, jCoord, sched, sessID := setupSchedulerTestEnv(t, runner, &ConcurrencyPolicy{
+		MaxGlobalRuns:               4,
+		MaxRunsPerBot:               4,
+		MaxBackgroundRuns:           2,
+		DefaultExternalHarnessLimit: 4,
+		LaunchStagger:               time.Nanosecond,
+	})
+	runner.journal = jCoord
+	runner.store = store
+
+	res, err := sched.SubmitMessage(ctx, sessID, RunInputItem{
+		InputID: "inp_1",
+		Text:    "inspect README",
+	}, DeliveryAuto, "user", nil)
+	if err != nil {
+		t.Fatalf("SubmitMessage: %v", err)
+	}
+	if res.RunID == nil || *res.RunID == "" {
+		t.Fatalf("expected non-empty RunID, got %+v", res)
+	}
+	if err := sched.WaitActiveRun(ctx, sessID); err != nil {
+		t.Fatalf("WaitActiveRun: %v", err)
+	}
+	if runner.sawRunStartedErr != nil {
+		t.Fatalf("StartRun precondition failed: %v", runner.sawRunStartedErr)
+	}
+
+	recs, err := readAllJSONLRecords(store, sessID)
+	if err != nil {
+		t.Fatalf("readAllJSONLRecords: %v", err)
+	}
+
+	type stepSig struct {
+		kind     string
+		itemType string
+		role     string
+	}
+	got := make([]stepSig, 0, len(recs))
+	var startedData runStartedRecordData
+	var endedData runEndedRecordData
+	for _, rec := range recs {
+		sig := stepSig{kind: rec.Kind}
+		switch rec.Kind {
+		case daljournal.KindItem:
+			var env struct {
+				Item struct {
+					Type string `json:"type"`
+					Role string `json:"role"`
+				} `json:"item"`
+			}
+			if uErr := json.Unmarshal(rec.Data, &env); uErr != nil {
+				t.Fatalf("unmarshal item record seq=%d: %v", rec.Seq, uErr)
+			}
+			sig.itemType = env.Item.Type
+			sig.role = env.Item.Role
+		case daljournal.KindRunStarted:
+			if uErr := json.Unmarshal(rec.Data, &startedData); uErr != nil {
+				t.Fatalf("unmarshal run.started: %v", uErr)
+			}
+		case daljournal.KindRunEnded:
+			if uErr := json.Unmarshal(rec.Data, &endedData); uErr != nil {
+				t.Fatalf("unmarshal run.ended: %v", uErr)
+			}
+		}
+		got = append(got, sig)
+	}
+
+	want := []stepSig{
+		{kind: daljournal.KindItem, itemType: "message", role: "user"},
+		{kind: daljournal.KindRunStarted},
+		{kind: daljournal.KindItem, itemType: "reasoning"},
+		{kind: daljournal.KindItem, itemType: "function_call"},
+		{kind: daljournal.KindItem, itemType: "function_call_output"},
+		{kind: daljournal.KindItem, itemType: "message", role: "assistant"},
+		{kind: daljournal.KindRunEnded},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("journal record count = %d, want %d; got=%+v", len(got), len(want), got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("journal record[%d] = %+v, want %+v (all=%+v)", i, got[i], want[i], got)
+		}
+	}
+	for i := 1; i < len(recs); i++ {
+		if recs[i].Seq <= recs[i-1].Seq {
+			t.Fatalf("expected strictly increasing seq, got seq[%d]=%d <= seq[%d]=%d", i, recs[i].Seq, i-1, recs[i-1].Seq)
+		}
+	}
+
+	if startedData.RunID != *res.RunID {
+		t.Fatalf("run.started.run_id = %q, want %q", startedData.RunID, *res.RunID)
+	}
+	startedTS, err := time.Parse(time.RFC3339Nano, startedData.At)
+	if err != nil {
+		t.Fatalf("invalid run.started.at %q: %v", startedData.At, err)
+	}
+	endedTS, err := time.Parse(time.RFC3339Nano, endedData.At)
+	if err != nil {
+		t.Fatalf("invalid run.ended.at %q: %v", endedData.At, err)
+	}
+	if endedTS.Before(startedTS) {
+		t.Fatalf("run.ended.at (%s) precedes run.started.at (%s)", endedData.At, startedData.At)
+	}
+
+	runRow, err := db.ReaderQuery.Run.WithContext(ctx).Where(db.ReaderQuery.Run.ID.Eq(*res.RunID)).First()
+	if err != nil {
+		t.Fatalf("load run row: %v", err)
+	}
+	if runRow.StartedAt == nil || *runRow.StartedAt != startedData.At {
+		t.Fatalf("SQLite runs.started_at = %v, want exact match with run.started.at %q", runRow.StartedAt, startedData.At)
+	}
+
+	// Verify run.started and run.ended are threaded onto the active branch DAG
+	// so default branch=active queries return them in chronological order.
+	activeNodes, activeRecs, err := jCoord.ReadActiveRecords(ctx, sessID)
+	if err != nil {
+		t.Fatalf("ReadActiveRecords: %v", err)
+	}
+	if len(activeNodes) != len(want) || len(activeRecs) != len(want) {
+		t.Fatalf("active branch record count = %d/%d, want %d", len(activeNodes), len(activeRecs), len(want))
+	}
+	if activeRecs[1].Kind != daljournal.KindRunStarted || activeRecs[len(activeRecs)-1].Kind != daljournal.KindRunEnded {
+		t.Fatalf("expected run.started at active[1] and run.ended at active[last], got %q and %q",
+			activeRecs[1].Kind, activeRecs[len(activeRecs)-1].Kind)
+	}
+}
+
+// TestQueuedCancelDoesNotPersistRunStarted verifies that cancelling a run while
+// it is blocked waiting for a concurrency permit (queued stage) writes only
+// `run.ended` (cancelled) and NEVER writes an orphan `run.started` record.
+func TestQueuedCancelDoesNotPersistRunStarted(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	db, store, _, sched, sessID := setupSchedulerTestEnv(t, &stepRecordingRunner{}, &ConcurrencyPolicy{
+		MaxGlobalRuns:               1,
+		MaxRunsPerBot:               1,
+		MaxBackgroundRuns:           1,
+		DefaultExternalHarnessLimit: 1,
+		LaunchStagger:               time.Nanosecond,
+	})
+
+	// Hold the sole concurrency permit so the submitted run remains queued.
+	blockerPermit, err := sched.Gate().Acquire(ctx, "run_blocker", "bot_other", sse.HarnessNative, PriorityInteractive, false)
+	if err != nil {
+		t.Fatalf("Acquire blocker permit: %v", err)
+	}
+	defer sched.Gate().Release(blockerPermit)
+
+	res, err := sched.SubmitMessage(ctx, sessID, RunInputItem{
+		InputID: "inp_queued_cancel",
+		Text:    "cancel me while queued",
+	}, DeliveryAuto, "user", nil)
+	if err != nil {
+		t.Fatalf("SubmitMessage: %v", err)
+	}
+	if res.RunID == nil || *res.RunID == "" {
+		t.Fatalf("expected non-empty RunID, got %+v", res)
+	}
+
+	if _, stopped, err := sched.StopSession(ctx, sessID); err != nil || !stopped {
+		t.Fatalf("StopSession while queued: stopped=%v err=%v", stopped, err)
+	}
+	if err := sched.WaitActiveRun(ctx, sessID); err != nil {
+		t.Fatalf("WaitActiveRun after queued cancel: %v", err)
+	}
+
+	recs, err := readAllJSONLRecords(store, sessID)
+	if err != nil {
+		t.Fatalf("readAllJSONLRecords: %v", err)
+	}
+	var sawUser, sawStarted, sawEnded bool
+	var endedStatus string
+	for _, rec := range recs {
+		switch rec.Kind {
+		case daljournal.KindItem:
+			sawUser = true
+		case daljournal.KindRunStarted:
+			sawStarted = true
+		case daljournal.KindRunEnded:
+			sawEnded = true
+			var d runEndedRecordData
+			if err := json.Unmarshal(rec.Data, &d); err == nil {
+				endedStatus = d.Status
+			}
+		}
+	}
+	if !sawUser || !sawEnded || endedStatus != string(RunStatusCancelled) {
+		t.Fatalf("expected user + cancelled run.ended records, got sawUser=%v sawEnded=%v status=%q", sawUser, sawEnded, endedStatus)
+	}
+	if sawStarted {
+		t.Fatalf("queued-cancelled run MUST NOT persist run.started control record")
+	}
+
+	runRow, err := db.ReaderQuery.Run.WithContext(ctx).Where(db.ReaderQuery.Run.ID.Eq(*res.RunID)).First()
+	if err != nil {
+		t.Fatalf("load cancelled run row: %v", err)
+	}
+	if runRow.StartedAt != nil {
+		t.Fatalf("expected nil SQLite runs.started_at for queued-cancelled run, got %q", *runRow.StartedAt)
+	}
+}

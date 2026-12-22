@@ -1,0 +1,492 @@
+syntax = "proto3";
+
+package ello.public.connector;
+
+import "api/api.proto";
+import "google/api/annotations.proto";
+import "google/protobuf/struct.proto";
+
+option go_package = "public/connector";
+
+// ConnectorEmptyResponse represents an empty HTTP 204 No Content response.
+message ConnectorEmptyResponse {}
+
+// ConnectorView is the sanitized control-plane view of an external connector.
+message ConnectorView {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  string kind = 2 [(api.go_tag) = 'json:"kind"'];
+  string name = 3 [(api.go_tag) = 'json:"name"'];
+  string mark = 4 [(api.go_tag) = 'json:"mark"'];
+  bool enabled = 5 [(api.go_tag) = 'json:"enabled"'];
+  optional string transport_mode = 6;
+  optional string endpoint = 7;
+  optional string app_id = 8;
+  bool has_secret = 9 [(api.go_tag) = 'json:"has_secret"'];
+  string secret_source = 10 [(api.go_tag) = 'json:"secret_source"'];
+  bool has_encrypt_key = 11 [(api.go_tag) = 'json:"has_encrypt_key"'];
+  string encrypt_key_source = 12 [(api.go_tag) = 'json:"encrypt_key_source"'];
+  google.protobuf.Struct config = 13 [(api.go_tag) = 'json:"config"'];
+  optional string default_bot_id = 14;
+  string connection_state = 15 [(api.go_tag) = 'json:"connection_state"'];
+  optional string last_error = 16;
+  optional string last_connected_at = 17;
+  int32 whitelist_count = 18 [(api.go_tag) = 'json:"whitelist_count"'];
+  repeated string allowed_bot_ids = 19 [(api.go_tag) = 'json:"allowed_bot_ids"'];
+  int64 revision = 20 [(api.go_tag) = 'json:"revision"'];
+  string created_at = 21 [(api.go_tag) = 'json:"created_at"'];
+  string updated_at = 22 [(api.go_tag) = 'json:"updated_at"'];
+}
+
+// ConnectorListResponse holds a cursor-paginated list of connectors.
+message ConnectorListResponse {
+  repeated ConnectorView items = 1 [(api.go_tag) = 'json:"items"'];
+  optional string next_cursor = 2;
+  bool has_more = 3 [(api.go_tag) = 'json:"has_more"'];
+}
+
+// ListConnectorsRequest lists connectors with optional kind and enabled filters.
+message ListConnectorsRequest {
+  optional string kind = 1 [(api.query) = "kind"];
+  bool enabled_only = 2 [(api.query) = "enabled_only"];
+  string cursor = 3 [(api.query) = "cursor"];
+  optional int32 limit = 4 [(api.query) = "limit"];
+}
+
+// CreateConnectorRequest creates a new external connector.
+message CreateConnectorRequest {
+  string kind = 1 [(api.body) = "kind"];
+  string name = 2 [(api.body) = "name"];
+  string mark = 3 [(api.body) = "mark"];
+  optional bool enabled = 4 [(api.body) = "enabled"];
+  optional string transport_mode = 5 [(api.body) = "transport_mode"];
+  optional string endpoint = 6 [(api.body) = "endpoint"];
+  optional string app_id = 7 [(api.body) = "app_id"];
+  optional string secret_ref = 8 [(api.body) = "secret_ref"];
+  optional string app_secret = 9 [(api.body) = "app_secret"];
+  optional string encrypt_key_ref = 10 [(api.body) = "encrypt_key_ref"];
+  optional string encrypt_key = 11 [(api.body) = "encrypt_key"];
+  google.protobuf.Struct config = 12 [(api.body) = "config"];
+  optional string default_bot_id = 13 [(api.body) = "default_bot_id"];
+  bool auto_start = 14 [(api.body) = "auto_start"];
+}
+
+// GetConnectorRequest fetches a connector by ID.
+message GetConnectorRequest {
+  string cid = 1 [(api.path) = "cid"];
+}
+
+// UpdateConnectorRequest updates a connector under optimistic expected_revision.
+message UpdateConnectorRequest {
+  string cid = 1 [(api.path) = "cid"];
+  int64 expected_revision = 2 [(api.body) = "expected_revision"];
+  optional string name = 3 [(api.body) = "name"];
+  optional string mark = 4 [(api.body) = "mark"];
+  optional bool enabled = 5 [(api.body) = "enabled"];
+  optional string transport_mode = 6 [(api.body) = "transport_mode"];
+  optional string endpoint = 7 [(api.body) = "endpoint"];
+  optional string app_id = 8 [(api.body) = "app_id"];
+  optional string secret_ref = 9 [(api.body) = "secret_ref"];
+  optional string app_secret = 10 [(api.body) = "app_secret"];
+  bool clear_secret = 11 [(api.body) = "clear_secret"];
+  optional string encrypt_key_ref = 12 [(api.body) = "encrypt_key_ref"];
+  optional string encrypt_key = 13 [(api.body) = "encrypt_key"];
+  bool clear_encrypt_key = 14 [(api.body) = "clear_encrypt_key"];
+  google.protobuf.Struct config = 15 [(api.body) = "config"];
+  optional string default_bot_id = 16 [(api.body) = "default_bot_id"];
+}
+
+// DeleteConnectorRequest deletes a connector by ID.
+message DeleteConnectorRequest {
+  string cid = 1 [(api.path) = "cid"];
+}
+
+// StartConnectorRequest starts a connector runtime adapter.
+message StartConnectorRequest {
+  string cid = 1 [(api.path) = "cid"];
+}
+
+// StopConnectorRequest stops a connector runtime adapter.
+message StopConnectorRequest {
+  string cid = 1 [(api.path) = "cid"];
+}
+
+// ReconnectConnectorRequest restarts a connector runtime adapter.
+message ReconnectConnectorRequest {
+  string cid = 1 [(api.path) = "cid"];
+}
+
+// ProbeConnectorRequest performs a non-destructive connectivity probe on a connector.
+message ProbeConnectorRequest {
+  string cid = 1 [(api.path) = "cid"];
+}
+
+// ConnectorProbeResult captures the outcome of a connector probe.
+message ConnectorProbeResult {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  string kind = 2 [(api.go_tag) = 'json:"kind"'];
+  int64 latency_ms = 3 [(api.go_tag) = 'json:"latency_ms"'];
+  optional string detail = 4;
+  optional string error = 5;
+  repeated string capabilities = 6 [(api.go_tag) = 'json:"capabilities"'];
+}
+
+// ConnectorWhitelistMemberView is the public view of a whitelisted external peer.
+message ConnectorWhitelistMemberView {
+  string connector_id = 1 [(api.go_tag) = 'json:"connector_id"'];
+  string peer_id = 2 [(api.go_tag) = 'json:"peer_id"'];
+  string peer_kind = 3 [(api.go_tag) = 'json:"peer_kind"'];
+  string display_name = 4 [(api.go_tag) = 'json:"display_name"'];
+  string note = 5 [(api.go_tag) = 'json:"note"'];
+  string created_at = 6 [(api.go_tag) = 'json:"created_at"'];
+}
+
+// ConnectorWhitelistListResponse wraps whitelisted peer entries for a connector.
+message ConnectorWhitelistListResponse {
+  repeated ConnectorWhitelistMemberView items = 1 [(api.go_tag) = 'json:"items"'];
+}
+
+// ListConnectorWhitelistRequest lists whitelisted peers for a connector.
+message ListConnectorWhitelistRequest {
+  string cid = 1 [(api.path) = "cid"];
+}
+
+// UpsertConnectorWhitelistRequest adds or updates a whitelisted peer entry.
+message UpsertConnectorWhitelistRequest {
+  string cid = 1 [(api.path) = "cid"];
+  string peer_id = 2 [(api.body) = "peer_id"];
+  string peer_kind = 3 [(api.body) = "peer_kind"];
+  string display_name = 4 [(api.body) = "display_name"];
+  string note = 5 [(api.body) = "note"];
+}
+
+// RemoveConnectorWhitelistRequest removes a peer from a connector whitelist.
+message RemoveConnectorWhitelistRequest {
+  string cid = 1 [(api.path) = "cid"];
+  string peer_id = 2 [(api.path) = "peer_id"];
+}
+
+// ConnectorBotACLEntryView represents an authorized (connector_id, bot_id) binding.
+message ConnectorBotACLEntryView {
+  string connector_id = 1 [(api.go_tag) = 'json:"connector_id"'];
+  string bot_id = 2 [(api.go_tag) = 'json:"bot_id"'];
+}
+
+// ConnectorBotACLListResponse wraps Bot ACL entries for a connector.
+message ConnectorBotACLListResponse {
+  repeated ConnectorBotACLEntryView items = 1 [(api.go_tag) = 'json:"items"'];
+}
+
+// ListConnectorBotACLRequest lists Bot ACL grants for a connector.
+message ListConnectorBotACLRequest {
+  string cid = 1 [(api.path) = "cid"];
+}
+
+// GrantConnectorBotACLRequest grants a Bot access to a connector via POST body.
+message GrantConnectorBotACLRequest {
+  string cid = 1 [(api.path) = "cid"];
+  string bot_id = 2 [(api.body) = "bot_id"];
+}
+
+// PutConnectorBotACLRequest idempotently grants a Bot access to a connector.
+message PutConnectorBotACLRequest {
+  string cid = 1 [(api.path) = "cid"];
+  string bot_id = 2 [(api.path) = "bot_id"];
+}
+
+// RevokeConnectorBotACLRequest revokes a Bot's access to a connector.
+message RevokeConnectorBotACLRequest {
+  string cid = 1 [(api.path) = "cid"];
+  string bot_id = 2 [(api.path) = "bot_id"];
+}
+
+// ConnectorGitHubAccountBinding binds a project to a specific GitHub host and account.
+message ConnectorGitHubAccountBinding {
+  string host = 1 [(api.go_tag) = 'json:"host"'];
+  string user = 2 [(api.go_tag) = 'json:"user"'];
+}
+
+// ConnectorGhAccountInfo describes an authenticated account discovered from gh auth status.
+message ConnectorGhAccountInfo {
+  string host = 1 [(api.go_tag) = 'json:"host"'];
+  string user = 2 [(api.go_tag) = 'json:"user"'];
+  bool active = 3 [(api.go_tag) = 'json:"active"'];
+  string source = 4 [(api.go_tag) = 'json:"source"'];
+  repeated string scopes = 5 [(api.go_tag) = 'json:"scopes"'];
+  bool token_valid = 6 [(api.go_tag) = 'json:"token_valid"'];
+  optional string error = 7;
+}
+
+// ConnectorGhScopeCheck reports presence of a GitHub token scope.
+message ConnectorGhScopeCheck {
+  string scope = 1 [(api.go_tag) = 'json:"scope"'];
+  bool required = 2 [(api.go_tag) = 'json:"required"'];
+  bool present = 3 [(api.go_tag) = 'json:"present"'];
+}
+
+// ConnectorRateLimitSnapshot captures GitHub core REST API rate-limit state.
+message ConnectorRateLimitSnapshot {
+  string host = 1 [(api.go_tag) = 'json:"host"'];
+  string account = 2 [(api.go_tag) = 'json:"account"'];
+  int32 limit = 3 [(api.go_tag) = 'json:"limit"'];
+  int32 remaining = 4 [(api.go_tag) = 'json:"remaining"'];
+  int32 used = 5 [(api.go_tag) = 'json:"used"'];
+  optional string reset_at = 6;
+  optional string retry_after_until = 7;
+  bool degraded = 8 [(api.go_tag) = 'json:"degraded"'];
+}
+
+// ConnectorGitHubRepoMappingView maps a managed project remote to a canonical GitHub repo.
+message ConnectorGitHubRepoMappingView {
+  string project_id = 1 [(api.go_tag) = 'json:"project_id"'];
+  string project_name = 2 [(api.go_tag) = 'json:"project_name"'];
+  string raw_host = 3 [(api.go_tag) = 'json:"raw_host"'];
+  string resolved_host = 4 [(api.go_tag) = 'json:"resolved_host"'];
+  string full_name = 5 [(api.go_tag) = 'json:"full_name"'];
+  bool aliased = 6 [(api.go_tag) = 'json:"aliased"'];
+  optional ConnectorGitHubAccountBinding bound_account = 7;
+}
+
+// GitHubConnectorStatusView is the structured diagnostic snapshot for a GitHub connector.
+message GitHubConnectorStatusView {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  string auth_mode = 2 [(api.go_tag) = 'json:"auth_mode"'];
+  string transport_mode = 3 [(api.go_tag) = 'json:"transport_mode"'];
+  string host = 4 [(api.go_tag) = 'json:"host"'];
+  optional string active_user = 5;
+  optional string owner_github_id = 6;
+  repeated ConnectorGhAccountInfo accounts = 7 [(api.go_tag) = 'json:"accounts"'];
+  repeated ConnectorGhScopeCheck scope_checks = 8 [(api.go_tag) = 'json:"scope_checks"'];
+  map<string, string> refresh_commands = 9 [(api.go_tag) = 'json:"refresh_commands"'];
+  optional ConnectorRateLimitSnapshot rate_limit = 10;
+  repeated ConnectorGitHubRepoMappingView repo_mappings = 11 [(api.go_tag) = 'json:"repo_mappings"'];
+  int32 active_watches = 12 [(api.go_tag) = 'json:"active_watches"'];
+  optional string webhook_path = 13;
+  optional string error = 14;
+}
+
+// GetConnectorGitHubStatusRequest queries diagnostics for a GitHub connector.
+message GetConnectorGitHubStatusRequest {
+  string cid = 1 [(api.path) = "cid"];
+}
+
+// ReceiveGitHubWebhookRequest binds the connector ID path parameter for HMAC-verified
+// GitHub webhook delivery (raw body is verified directly without JSON binding).
+message ReceiveGitHubWebhookRequest {
+  string cid = 1 [(api.path) = "cid"];
+}
+
+// GitHubWebhookResponse is returned by POST /v1/connectors/:cid/webhooks/github.
+message GitHubWebhookResponse {
+  bool accepted = 1 [(api.go_tag) = 'json:"accepted"'];
+  bool duplicate = 2 [(api.go_tag) = 'json:"duplicate"'];
+  string delivery_id = 3 [(api.go_tag) = 'json:"delivery_id"'];
+  string github_event = 4 [(api.go_tag) = 'json:"github_event"'];
+  int32 emitted_count = 5 [(api.go_tag) = 'json:"emitted_count"'];
+}
+
+// GitHubAccessPolicyView describes the per-Bot GitHub credential access policy.
+message GitHubAccessPolicyView {
+  string connector_id = 1 [(api.go_tag) = 'json:"connector_id"'];
+  string mode = 2 [(api.go_tag) = 'json:"mode"'];
+  repeated string allowed_bot_ids = 3 [(api.go_tag) = 'json:"allowed_bot_ids"'];
+  int64 revision = 4 [(api.go_tag) = 'json:"revision"'];
+  string updated_at = 5 [(api.go_tag) = 'json:"updated_at"'];
+}
+
+// GetGitHubPolicyRequest fetches the per-Bot GitHub credential access policy.
+message GetGitHubPolicyRequest {}
+
+// UpdateGitHubPolicyRequest updates the per-Bot GitHub credential access policy.
+message UpdateGitHubPolicyRequest {
+  string mode = 1 [(api.body) = "mode"];
+  repeated string allowed_bot_ids = 2 [(api.body) = "allowed_bot_ids"];
+}
+
+// ConnectorAuditLogView represents one persisted connector invocation audit entry.
+message ConnectorAuditLogView {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  optional string connector_id = 2;
+  string connector_kind = 3 [(api.go_tag) = 'json:"connector_kind"'];
+  string bot_id = 4 [(api.go_tag) = 'json:"bot_id"'];
+  string bot_name = 5 [(api.go_tag) = 'json:"bot_name"'];
+  optional string session_id = 6;
+  optional string run_id = 7;
+  string operation = 8 [(api.go_tag) = 'json:"operation"'];
+  optional string target_ref = 9;
+  string outcome = 10 [(api.go_tag) = 'json:"outcome"'];
+  string detail = 11 [(api.go_tag) = 'json:"detail"'];
+  string created_at = 12 [(api.go_tag) = 'json:"created_at"'];
+}
+
+// ListConnectorAuditLogsRequest filters and paginates connector invocation audit logs.
+message ListConnectorAuditLogsRequest {
+  string kind = 1 [(api.query) = "kind"];
+  string cid = 2 [(api.query) = "cid"];
+  string bot_id = 3 [(api.query) = "bot_id"];
+  string outcome = 4 [(api.query) = "outcome"];
+  string cursor = 5 [(api.query) = "cursor"];
+  optional int32 limit = 6 [(api.query) = "limit"];
+}
+
+// ConnectorAuditLogListResponse returns keyset-paginated connector invocation audit entries.
+message ConnectorAuditLogListResponse {
+  repeated ConnectorAuditLogView items = 1 [(api.go_tag) = 'json:"items"'];
+  optional string next_cursor = 2;
+  bool has_more = 3 [(api.go_tag) = 'json:"has_more"'];
+}
+
+// ConnectorService exposes all 21 public external connector management,
+// whitelist, Bot ACL, GitHub diagnostic, policy, audit, and HMAC webhook routes under /v1/connectors.
+service ConnectorService {
+  rpc ListConnectors(ListConnectorsRequest) returns (ConnectorListResponse) {
+    option (api.get) = "/v1/connectors";
+    option (google.api.http) = {
+      get: "/v1/connectors"
+    };
+  }
+
+  rpc CreateConnector(CreateConnectorRequest) returns (ConnectorView) {
+    option (api.post) = "/v1/connectors";
+    option (google.api.http) = {
+      post: "/v1/connectors"
+      body: "*"
+    };
+  }
+
+  rpc GetConnector(GetConnectorRequest) returns (ConnectorView) {
+    option (api.get) = "/v1/connectors/:cid";
+    option (google.api.http) = {
+      get: "/v1/connectors/{cid}"
+    };
+  }
+
+  rpc UpdateConnector(UpdateConnectorRequest) returns (ConnectorView) {
+    option (api.patch) = "/v1/connectors/:cid";
+    option (google.api.http) = {
+      patch: "/v1/connectors/{cid}"
+      body: "*"
+    };
+  }
+
+  rpc DeleteConnector(DeleteConnectorRequest) returns (ConnectorEmptyResponse) {
+    option (api.delete) = "/v1/connectors/:cid";
+    option (google.api.http) = {
+      delete: "/v1/connectors/{cid}"
+    };
+  }
+
+  rpc StartConnector(StartConnectorRequest) returns (ConnectorView) {
+    option (api.post) = "/v1/connectors/:cid/start";
+    option (google.api.http) = {
+      post: "/v1/connectors/{cid}/start"
+    };
+  }
+
+  rpc StopConnector(StopConnectorRequest) returns (ConnectorView) {
+    option (api.post) = "/v1/connectors/:cid/stop";
+    option (google.api.http) = {
+      post: "/v1/connectors/{cid}/stop"
+    };
+  }
+
+  rpc ReconnectConnector(ReconnectConnectorRequest) returns (ConnectorView) {
+    option (api.post) = "/v1/connectors/:cid/reconnect";
+    option (google.api.http) = {
+      post: "/v1/connectors/{cid}/reconnect"
+    };
+  }
+
+  rpc ProbeConnector(ProbeConnectorRequest) returns (ConnectorProbeResult) {
+    option (api.post) = "/v1/connectors/:cid/probe";
+    option (google.api.http) = {
+      post: "/v1/connectors/{cid}/probe"
+    };
+  }
+
+  rpc ListConnectorWhitelist(ListConnectorWhitelistRequest) returns (ConnectorWhitelistListResponse) {
+    option (api.get) = "/v1/connectors/:cid/whitelist";
+    option (google.api.http) = {
+      get: "/v1/connectors/{cid}/whitelist"
+    };
+  }
+
+  rpc UpsertConnectorWhitelistMember(UpsertConnectorWhitelistRequest) returns (ConnectorWhitelistMemberView) {
+    option (api.post) = "/v1/connectors/:cid/whitelist";
+    option (google.api.http) = {
+      post: "/v1/connectors/{cid}/whitelist"
+      body: "*"
+    };
+  }
+
+  rpc RemoveConnectorWhitelistMember(RemoveConnectorWhitelistRequest) returns (ConnectorEmptyResponse) {
+    option (api.delete) = "/v1/connectors/:cid/whitelist/:peer_id";
+    option (google.api.http) = {
+      delete: "/v1/connectors/{cid}/whitelist/{peer_id}"
+    };
+  }
+
+  rpc ListConnectorBotACL(ListConnectorBotACLRequest) returns (ConnectorBotACLListResponse) {
+    option (api.get) = "/v1/connectors/:cid/bot-acl";
+    option (google.api.http) = {
+      get: "/v1/connectors/{cid}/bot-acl"
+    };
+  }
+
+  rpc GrantConnectorBotACLPost(GrantConnectorBotACLRequest) returns (ConnectorBotACLEntryView) {
+    option (api.post) = "/v1/connectors/:cid/bot-acl";
+    option (google.api.http) = {
+      post: "/v1/connectors/{cid}/bot-acl"
+      body: "*"
+    };
+  }
+
+  rpc GrantConnectorBotACLPut(PutConnectorBotACLRequest) returns (ConnectorBotACLEntryView) {
+    option (api.put) = "/v1/connectors/:cid/bot-acl/:bot_id";
+    option (google.api.http) = {
+      put: "/v1/connectors/{cid}/bot-acl/{bot_id}"
+    };
+  }
+
+  rpc RevokeConnectorBotACL(RevokeConnectorBotACLRequest) returns (ConnectorEmptyResponse) {
+    option (api.delete) = "/v1/connectors/:cid/bot-acl/:bot_id";
+    option (google.api.http) = {
+      delete: "/v1/connectors/{cid}/bot-acl/{bot_id}"
+    };
+  }
+
+  rpc GetConnectorGitHubStatus(GetConnectorGitHubStatusRequest) returns (GitHubConnectorStatusView) {
+    option (api.get) = "/v1/connectors/:cid/github/status";
+    option (google.api.http) = {
+      get: "/v1/connectors/{cid}/github/status"
+    };
+  }
+
+  rpc ReceiveGitHubWebhook(ReceiveGitHubWebhookRequest) returns (GitHubWebhookResponse) {
+    option (api.post) = "/v1/connectors/:cid/webhooks/github";
+    option (google.api.http) = {
+      post: "/v1/connectors/{cid}/webhooks/github"
+    };
+  }
+
+  rpc GetGitHubPolicy(GetGitHubPolicyRequest) returns (GitHubAccessPolicyView) {
+    option (api.get) = "/v1/connectors/github/policy";
+    option (google.api.http) = {
+      get: "/v1/connectors/github/policy"
+    };
+  }
+
+  rpc UpdateGitHubPolicy(UpdateGitHubPolicyRequest) returns (GitHubAccessPolicyView) {
+    option (api.put) = "/v1/connectors/github/policy";
+    option (google.api.http) = {
+      put: "/v1/connectors/github/policy"
+      body: "*"
+    };
+  }
+
+  rpc ListConnectorAuditLogs(ListConnectorAuditLogsRequest) returns (ConnectorAuditLogListResponse) {
+    option (api.get) = "/v1/connectors/audit-logs";
+    option (google.api.http) = {
+      get: "/v1/connectors/audit-logs"
+    };
+  }
+}

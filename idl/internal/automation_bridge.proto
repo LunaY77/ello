@@ -1,0 +1,154 @@
+syntax = "proto3";
+
+package ello.internal.automation;
+
+import "api/api.proto";
+import "google/protobuf/struct.proto";
+
+option go_package = "automationbridge";
+
+// InternalBrowserDispatchRequest binds the :action path parameter for
+// POST /internal/v1/browser/:action without consuming the action-specific body.
+message InternalBrowserDispatchRequest {
+  string action = 1 [(api.path) = "action"];
+}
+
+// InternalBrowserDispatchResponse is the canonical response envelope for
+// POST /internal/v1/browser/:action.
+message InternalBrowserDispatchResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  string action = 2 [(api.go_tag) = 'json:"action"'];
+  google.protobuf.Value data = 3 [(api.go_tag) = 'json:"data"'];
+}
+
+// InternalBrowserSecretRef wraps an opaque credential handle for internal fill/type actions.
+message InternalBrowserSecretRef {
+  string secret_ref = 1 [(api.body) = "secret_ref", (api.go_tag) = 'json:"secret_ref"'];
+}
+
+// InternalBrowserCursorPosition carries optional virtual cursor coordinates.
+message InternalBrowserCursorPosition {
+  double x = 1 [(api.body) = "x", (api.go_tag) = 'json:"x"'];
+  double y = 2 [(api.body) = "y", (api.go_tag) = 'json:"y"'];
+  optional string label = 3 [(api.body) = "label"];
+}
+
+// InternalBrowserActionExtraArgs carries typed action-specific extra options.
+message InternalBrowserActionExtraArgs {
+  bool annotate = 1 [(api.body) = "annotate", (api.go_tag) = 'json:"annotate,omitempty"'];
+  string direction = 2 [(api.body) = "direction", (api.go_tag) = 'json:"direction,omitempty"'];
+  int32 amount = 3 [(api.body) = "amount", (api.go_tag) = 'json:"amount,omitempty"'];
+  int32 ms = 4 [(api.body) = "ms", (api.go_tag) = 'json:"ms,omitempty"'];
+}
+
+// InternalBrowserActionStep describes one step inside POST /internal/v1/browser/batch.
+message InternalBrowserActionStep {
+  string action = 1 [(api.body) = "action", (api.go_tag) = 'json:"action"'];
+  optional string url = 2 [(api.body) = "url"];
+  optional string selector = 3 [(api.body) = "selector"];
+  optional string ref = 4 [(api.body) = "ref"];
+  optional string value = 5 [(api.body) = "value"];
+  optional InternalBrowserSecretRef secret_ref = 6 [(api.body) = "secret_ref"];
+  optional string key = 7 [(api.body) = "key"];
+  optional string expect_url = 8 [(api.body) = "expect_url"];
+  optional bool delta = 9 [(api.body) = "delta"];
+  optional bool interactive_only = 10 [(api.body) = "interactive_only"];
+  optional bool compact = 11 [(api.body) = "compact"];
+  int32 timeout_ms = 12 [(api.body) = "timeout_ms", (api.go_tag) = 'json:"timeout_ms,omitempty"'];
+  optional InternalBrowserCursorPosition cursor = 13 [(api.body) = "cursor"];
+  optional InternalBrowserActionExtraArgs extra_args = 14 [(api.body) = "extra_args"];
+}
+
+// InternalBrowserProfilesPayload binds the optional JSON body for
+// POST /internal/v1/browser/profiles.
+message InternalBrowserProfilesPayload {
+  optional string scope_kind = 1 [(api.body) = "scope_kind"];
+}
+
+// InternalBrowserTabsPayload binds the JSON body for POST /internal/v1/browser/tabs.
+message InternalBrowserTabsPayload {
+  optional string session_id = 1 [(api.body) = "session_id"];
+  optional string project_id = 2 [(api.body) = "project_id"];
+}
+
+// InternalBrowserOpenPayload binds the JSON body for POST /internal/v1/browser/open.
+// When profile_id is empty, the server resolves a default managed profile within
+// the authenticated caller scope.
+message InternalBrowserOpenPayload {
+  string profile_id = 1 [(api.body) = "profile_id"];
+  string url = 2 [(api.body) = "url"];
+  string title = 3 [(api.body) = "title"];
+  bool is_pinned = 4 [(api.body) = "is_pinned"];
+  optional string computer_target = 5 [(api.body) = "computer_target"];
+  bool is_background_workflow = 6 [(api.body) = "is_background_workflow"];
+  optional string preferred_host_id = 7 [(api.body) = "preferred_host_id"];
+}
+
+// InternalBrowserSnapshotPayload binds the JSON body for POST /internal/v1/browser/snapshot.
+message InternalBrowserSnapshotPayload {
+  string browser_tab_id = 1 [(api.body) = "browser_tab_id"];
+  optional bool delta = 2 [(api.body) = "delta"];
+  optional bool interactive_only = 3 [(api.body) = "interactive_only"];
+  optional bool compact = 4 [(api.body) = "compact"];
+  optional string selector = 5 [(api.body) = "selector"];
+  optional string computer_target = 6 [(api.body) = "computer_target"];
+  bool is_background_workflow = 7 [(api.body) = "is_background_workflow"];
+  optional string preferred_host_id = 8 [(api.body) = "preferred_host_id"];
+}
+
+// InternalBrowserActionPayload binds the JSON body for POST /internal/v1/browser/action.
+message InternalBrowserActionPayload {
+  string browser_tab_id = 1 [(api.body) = "browser_tab_id"];
+  string action = 2 [(api.body) = "action"];
+  optional string url = 3 [(api.body) = "url"];
+  optional string selector = 4 [(api.body) = "selector"];
+  optional string ref = 5 [(api.body) = "ref"];
+  optional string value = 6 [(api.body) = "value"];
+  optional InternalBrowserSecretRef secret_ref = 7 [(api.body) = "secret_ref"];
+  optional string key = 8 [(api.body) = "key"];
+  optional string expect_url = 9 [(api.body) = "expect_url"];
+  optional bool delta = 10 [(api.body) = "delta"];
+  optional bool interactive_only = 11 [(api.body) = "interactive_only"];
+  optional bool compact = 12 [(api.body) = "compact"];
+  int32 timeout_ms = 13 [(api.body) = "timeout_ms"];
+  optional InternalBrowserCursorPosition cursor = 14 [(api.body) = "cursor"];
+  optional InternalBrowserActionExtraArgs extra_args = 15 [(api.body) = "extra_args"];
+  optional string computer_target = 16 [(api.body) = "computer_target"];
+  bool is_background_workflow = 17 [(api.body) = "is_background_workflow"];
+  optional string preferred_host_id = 18 [(api.body) = "preferred_host_id"];
+}
+
+// InternalBrowserBatchPayload binds the JSON body for POST /internal/v1/browser/batch.
+message InternalBrowserBatchPayload {
+  string browser_tab_id = 1 [(api.body) = "browser_tab_id"];
+  repeated InternalBrowserActionStep steps = 2 [(api.body) = "steps"];
+  optional bool bail = 3 [(api.body) = "bail"];
+  optional string expect_url = 4 [(api.body) = "expect_url"];
+  optional string computer_target = 5 [(api.body) = "computer_target"];
+  bool is_background_workflow = 6 [(api.body) = "is_background_workflow"];
+  optional string preferred_host_id = 7 [(api.body) = "preferred_host_id"];
+}
+
+// InternalBrowserClosePayload binds the JSON body for POST /internal/v1/browser/close.
+message InternalBrowserClosePayload {
+  string browser_tab_id = 1 [(api.body) = "browser_tab_id"];
+  bool force = 2 [(api.body) = "force"];
+}
+
+// InternalBrowserHandoffResumePayload binds the JSON body for POST /internal/v1/browser/handoff_resume.
+message InternalBrowserHandoffResumePayload {
+  string browser_tab_id = 1 [(api.body) = "browser_tab_id"];
+  string action = 2 [(api.body) = "action"];
+  optional string note = 3 [(api.body) = "note"];
+  optional string expected_args_hash = 4 [(api.body) = "expected_args_hash"];
+  string decided_via = 5 [(api.body) = "decided_via"];
+  optional int64 expected_control_epoch = 6 [(api.body) = "expected_control_epoch"];
+}
+
+// InternalAutomationService exposes the local-only Agent Bridge browser
+// automation dispatch route under /internal/v1/browser/:action.
+service InternalAutomationService {
+  rpc HandleInternalBrowser(InternalBrowserDispatchRequest) returns (InternalBrowserDispatchResponse) {
+    option (api.post) = "/internal/v1/browser/:action";
+  }
+}

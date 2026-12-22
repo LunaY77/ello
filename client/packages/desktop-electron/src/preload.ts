@@ -25,7 +25,7 @@ export function createPreloadApi(
   ipcRenderer: ElectronIpcRenderer,
   platform: string = process.platform,
   webFrame?: ElectronWebFrame,
-): ElloDesktopPreloadApi {
+): Required<ElloDesktopPreloadApi> {
   return createElloDesktopBridge({
     ipcRenderer,
     platform,
@@ -39,7 +39,7 @@ export function exposeDesktopBridge(
   ipcRenderer: ElectronIpcRenderer,
   platform: string = process.platform,
   webFrame?: ElectronWebFrame,
-): ElloDesktopPreloadApi {
+): Required<ElloDesktopPreloadApi> {
   const api = createPreloadApi(ipcRenderer, platform, webFrame);
   contextBridge.exposeInMainWorld('elloDesktop', api);
   return api;

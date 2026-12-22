@@ -26,7 +26,6 @@ export interface BotTemplateSpec {
   effort: ReasoningEffort;
   fast: boolean;
   perm: BotPermissionMode;
-  tools: { web: boolean; browser: boolean; terminal: boolean };
 }
 
 export const BOT_ICON_OPTIONS: readonly BotIconName[] = [
@@ -61,7 +60,6 @@ export const BOT_TEMPLATES: readonly BotTemplateSpec[] = [
     effort: 'medium',
     fast: false,
     perm: 'accept_edits',
-    tools: { web: true, browser: true, terminal: true },
   },
   {
     key: 'dev',
@@ -78,7 +76,6 @@ export const BOT_TEMPLATES: readonly BotTemplateSpec[] = [
     effort: 'medium',
     fast: false,
     perm: 'accept_edits',
-    tools: { web: true, browser: true, terminal: true },
   },
   {
     key: 'brief',
@@ -95,7 +92,6 @@ export const BOT_TEMPLATES: readonly BotTemplateSpec[] = [
     effort: 'low',
     fast: true,
     perm: 'smart_auto',
-    tools: { web: true, browser: false, terminal: false },
   },
   {
     key: 'research',
@@ -112,7 +108,6 @@ export const BOT_TEMPLATES: readonly BotTemplateSpec[] = [
     effort: 'high',
     fast: false,
     perm: 'ask',
-    tools: { web: true, browser: true, terminal: false },
   },
   {
     key: 'qa',
@@ -129,7 +124,6 @@ export const BOT_TEMPLATES: readonly BotTemplateSpec[] = [
     effort: 'medium',
     fast: false,
     perm: 'accept_edits',
-    tools: { web: true, browser: false, terminal: true },
   },
 ];
 

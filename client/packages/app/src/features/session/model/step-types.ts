@@ -1,6 +1,7 @@
 import type { EventInput } from './event-input';
 import type { ToolCall } from './tool-view';
 
+import type { SoulEditProposalData } from '@/features/approvals';
 import type {
   BotCreateOfferProposal,
   BotOfferStatus,
@@ -80,7 +81,14 @@ export type Step =
       at: Timestamp;
       text: string;
     }
-  | { kind: 'reasoning'; key: string; turn: false; text: string }
+  | {
+      kind: 'reasoning';
+      key: string;
+      turn: false;
+      text: string;
+      at?: Timestamp;
+      runId?: string;
+    }
   | {
       kind: 'text';
       key: string;
@@ -92,8 +100,16 @@ export type Step =
       refusal: boolean;
       /** 助手本轮自动采集的交付产物列表（来自 `meta.metadata.deliverables`）。 */
       deliverables?: readonly StepDeliverableItem[];
+      runId?: string;
     }
-  | { kind: 'tools'; key: string; turn: false; calls: ToolCall[] }
+  | {
+      kind: 'tools';
+      key: string;
+      turn: false;
+      calls: ToolCall[];
+      at?: Timestamp;
+      runId?: string;
+    }
   | {
       kind: 'run.started';
       key: string;
@@ -126,8 +142,12 @@ export type Step =
   | { kind: 'prune'; key: string; turn: false }
   | { kind: 'title'; key: string; turn: false; title: string }
   | HandoffNoticeStep
+  | SideChatMergedStep
   | BotCreateOfferStep
+  | SoulEditProposalStep
   | CleanupReceiptStep
+  | SessionActivityStep
+  | WorkItemNoticeStep
   | DelegationStep
   | {
       /** 追加指令：同一个子会话再追加一件事。卡片在第一次分派那里，这里只留一行指向它。 */
@@ -186,6 +206,18 @@ export interface HandoffNoticeStep {
   summary: string;
 }
 
+/** 持久化在 `.v4.jsonl` 里的 `btw` 旁路结论回并主会话回执（`system.notice` `code="side_chat.merged"`，刷新不丢失）。 */
+export interface SideChatMergedStep {
+  kind: 'side_chat.merged';
+  key: string;
+  turn: false;
+  sideChatId: string;
+  title: string;
+  mode: 'summary' | 'verbatim_tail';
+  summary: string;
+  turnCount: number;
+}
+
 /** 持久化在 `.v4.jsonl` 中的对话内 Bot 创建提议卡片步骤（聚合同一 `offer_id` 的最新状态）。 */
 export interface BotCreateOfferStep {
   kind: 'bot.create_offer';
@@ -202,6 +234,14 @@ export interface BotCreateOfferStep {
   offeredAt: string;
 }
 
+/** 持久化在 `.v4.jsonl` 中的 `SOUL.md` 人设变更提议 Diff 审批步骤（按 `inboxItemId` 聚合最新态）。 */
+export interface SoulEditProposalStep {
+  kind: 'bot.soul_proposal';
+  key: string;
+  turn: false;
+  proposal: SoulEditProposalData;
+}
+
 /** 持久化在 `.v4.jsonl` 中的工作台 PGID 租约自动清场回执步骤（`workbench.lease_reclaimed`）。 */
 export interface CleanupReceiptStep {
   kind: 'cleanup.receipt';
@@ -210,6 +250,61 @@ export interface CleanupReceiptStep {
   reason: string;
   summary: string;
   processes: CleanupProcessVerdict[];
+}
+
+/** 统一会话结构化活动流的业务域枚举（对接后端 `system.notice` `code="session.activity"`）。 */
+export type SessionActivityDomain =
+  'work_item' | 'mail' | 'swarm' | 'watch' | 'bot_offer' | 'handoff';
+
+/** 统一会话结构化活动流的动词枚举。 */
+export type SessionActivityVerb =
+  | 'item_updated'
+  | 'asked'
+  | 'handed'
+  | 'spawned'
+  | 'watch_armed'
+  | 'watch_over'
+  | 'watch_cancelled';
+
+/** 持久化在 `.v4.jsonl` 中的统一会话活动事件（单条直显无框单行，连续 >= 2 条折叠为 `N updates`）。 */
+export interface SessionActivityStep {
+  kind: 'session.activity';
+  key: string;
+  turn: false;
+  activityId: string;
+  domain: SessionActivityDomain;
+  verb: SessionActivityVerb;
+  entityId: string;
+  state: string | null;
+  subjectLabel: string;
+  summary: string;
+  targetKind: 'work_item' | 'session' | 'url' | null;
+  targetId: string | null;
+  callId: string | null;
+  detailBody: string | null;
+  at: string | null;
+}
+
+/**
+ * 持久化在 `.v4.jsonl` 中的工作项答复 / 工作项留言会话唤醒单行回执
+ *（`source_kind === 'work_item_ask_answered' | 'work_item_comment'` 或匹配历史报文头），
+ * 以无框弱化单行替代裸协议用户气泡。
+ */
+export interface WorkItemNoticeStep {
+  kind: 'work_item.notice';
+  key: string;
+  turn: true;
+  seq: number;
+  at: Timestamp;
+  runId?: string;
+  variant: 'ask_answered' | 'comment';
+  workItemId: string | null;
+  workItemTitle: string | null;
+  commentId: string | null;
+  question: string | null;
+  answerSummary: string | null;
+  commentBody: string | null;
+  attachments: readonly string[];
 }
 
 /** `delegate(action="cancel")` 结果里的 `was` 字段。 */
@@ -248,9 +343,9 @@ export interface DelegationStep {
   detailBody?: string | null;
   /** 展开卡顶部独立短标题（为 null 时省略粗体标题行，避免与下方正文重复）。 */
   drawerTitle?: string | null;
-  /** BE-Wave 1 水合字段：发起派发的 Coordinator handle（如 `lead`）。 */
+  /** 水合字段：发起派发的 Coordinator handle（如 `lead`）。 */
   originBotHandle?: string | null;
-  /** BE-Wave 1 水合字段：承接执行的 Executor handle（如 `backend-dev`）。 */
+  /** 水合字段：承接执行的 Executor handle（如 `backend-dev`）。 */
   assignedBotHandle?: string | null;
   /** 子执行器再派发的子任务数量（扁平二层铁律：仅以纯文本轻示，严禁套娃卡片）。 */
   subDelegationCount?: number;

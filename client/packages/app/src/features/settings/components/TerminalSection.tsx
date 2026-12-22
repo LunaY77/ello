@@ -32,12 +32,10 @@ import {
   type TerminalFontPreset,
   type TerminalMacOptionAsMeta,
   type TerminalPrefs,
+  type TerminalRendererBackend,
   type TerminalRendererMode,
-  type TerminalShellArgsMode,
-  type TerminalShellMode,
   usePrefsActions,
   useTerminalPrefs,
-  validateCustomShellPath,
 } from '@/store/prefs';
 import { cn } from '@/utils/cn';
 
@@ -146,32 +144,18 @@ function TerminalMiniPreview({ prefs }: { prefs: TerminalPrefs }) {
 export interface TerminalSectionProps {
   /** 仅供测试/Storybook 覆盖平台判断以验证 macOS Option 行的条件显示。 */
   isMacOverride?: boolean;
-  /** 仅供测试/Storybook 覆盖 Windows 平台判断以验证默认 Shell 文案与占位符。 */
+  /** 仅供测试/Storybook 兼容保留的平台覆盖属性。 */
   isWindowsOverride?: boolean;
-}
-
-/** 检测当前客户端是否运行在 Windows 平台（收紧匹配，避免命中 macOS `Darwin`）。 */
-function isWindowsPlatform(): boolean {
-  if (typeof navigator === 'undefined') return false;
-  const nav = navigator as Navigator & {
-    userAgentData?: { platform?: string };
-  };
-  const platform = nav.userAgentData?.platform ?? nav.userAgent;
-  return /windows|win32|win64|wow64/i.test(platform);
 }
 
 /**
  * Batch 7A · Settings → Terminal（`/settings/terminal`）：
- * 4 组配置（Shell 与启动 / 字体与光标 / 交互与剪贴板 / 渲染与缓冲），
- * 100% 复用 Batch 9 `SettingsGroup` / `SettingsRow` 原语并毫秒级同步至活跃 xterm 画布。
+ * 3 组真实生效配置（字体与光标 / 交互与剪贴板 / 渲染与缓冲），
+ * 隐藏尚未接入后台的自定义 Shell 路径与启动参数假输入框，所有改动毫秒级同步至活跃终端画布。
  */
-export function TerminalSection({
-  isMacOverride,
-  isWindowsOverride,
-}: TerminalSectionProps = {}) {
+export function TerminalSection({ isMacOverride }: TerminalSectionProps = {}) {
   const { pick } = useI18n();
   const mac = isMacOverride ?? isMac();
-  const win = isWindowsOverride ?? (mac ? false : isWindowsPlatform());
   const prefs = useTerminalPrefs();
   const setTerminalPrefs = usePrefsActions().setTerminalPrefs;
   const { query, sectionMatched } = useSettingsSearch();
@@ -186,11 +170,6 @@ export function TerminalSection({
     String(prefs.scrollback),
   );
 
-  const shellPathError =
-    prefs.shellMode === 'custom'
-      ? validateCustomShellPath(prefs.customShellPath)
-      : null;
-
   const showPreview =
     query.trim().length === 0 ||
     sectionMatched ||
@@ -198,37 +177,6 @@ export function TerminalSection({
       query,
       'preview 预览 font 字体 size 字号 line height 行高 cursor 光标 blink 闪烁',
     );
-
-  const shellModeOptions: readonly {
-    value: TerminalShellMode;
-    label: string;
-  }[] = [
-    {
-      value: 'system',
-      label: pick({ zh: '系统默认', en: 'System default' }),
-    },
-    { value: 'custom', label: pick({ zh: '自定义', en: 'Custom' }) },
-  ];
-
-  const shellArgsOptions: readonly {
-    value: TerminalShellArgsMode;
-    label: string;
-  }[] = [
-    {
-      value: 'login',
-      label: win
-        ? pick({ zh: '默认', en: 'Default' })
-        : pick({ zh: '-l 默认', en: '-l Default' }),
-    },
-    { value: 'custom', label: pick({ zh: '自定义参数', en: 'Custom args' }) },
-  ];
-
-  const customShellPlaceholder = win
-    ? 'pwsh.exe'
-    : mac
-      ? '/opt/homebrew/bin/fish'
-      : '/usr/bin/fish';
-  const customShellArgsPlaceholder = win ? '-NoLogo' : '-l -i';
 
   const fontPresetOptions: readonly {
     value: TerminalFontPreset;
@@ -265,6 +213,14 @@ export function TerminalSection({
     { value: 'dom', label: pick({ zh: '关闭 Off', en: 'Off' }) },
   ];
 
+  const terminalRendererOptions: readonly {
+    value: TerminalRendererBackend;
+    label: string;
+  }[] = [
+    { value: 'xterm', label: 'xterm.js' },
+    { value: 'ghostty', label: 'ghostty-web' },
+  ];
+
   const scrollbackSegmentValue = customScrollbackMode
     ? 'custom'
     : String(prefs.scrollback);
@@ -284,127 +240,12 @@ export function TerminalSection({
       <SettingsSectionHeader
         title={pick({ zh: '终端', en: 'Terminal' })}
         description={pick({
-          zh: '配置内置终端的默认 Shell、等宽字体、光标形态、剪贴板交互与缓冲行为，改动即时同步至所有活跃终端。',
-          en: 'Configure default shell, monospace font, cursor style, clipboard behavior, and scrollback. Changes apply live to active terminals.',
+          zh: '配置内置终端的等宽字体、光标形态、剪贴板交互与缓冲行为，改动即时同步至所有活跃终端。',
+          en: 'Configure monospace font, cursor style, clipboard behavior, and scrollback. Changes apply live to active terminals.',
         })}
       />
 
-      {/* 1. Shell 与启动 */}
-      <SettingsGroup
-        title={pick({ zh: 'Shell 与启动', en: 'Shell & Startup' })}
-      >
-        <SettingsRow
-          title={pick({ zh: '默认 Shell 模式', en: 'Default shell' })}
-          description={pick({
-            zh: '新建终端窗格时启动的交互式 Shell。',
-            en: 'Interactive shell launched for new terminal panes.',
-          })}
-          searchText="shell zsh bash pwsh powershell custom path startup 启动 路径"
-          control={
-            <SegmentedControl
-              ariaLabel={pick({ zh: '默认 Shell 模式', en: 'Default shell' })}
-              value={prefs.shellMode}
-              options={shellModeOptions}
-              testIdPrefix="terminal-shell-mode"
-              onChange={(shellMode) => {
-                setTerminalPrefs({ shellMode });
-              }}
-            />
-          }
-        >
-          {prefs.shellMode === 'custom' && (
-            <div className="mt-2 flex w-full flex-col gap-2.5 border-t border-border/60 pt-2.5">
-              <div className="flex flex-col gap-1">
-                <label
-                  htmlFor="terminal-custom-shell-path"
-                  className="text-[11px] font-medium text-muted-foreground"
-                >
-                  {pick({
-                    zh: 'Shell 可执行路径',
-                    en: 'Shell executable path',
-                  })}
-                </label>
-                <input
-                  id="terminal-custom-shell-path"
-                  data-testid="terminal-custom-shell-input"
-                  type="text"
-                  value={prefs.customShellPath}
-                  aria-invalid={shellPathError !== null}
-                  aria-describedby={
-                    shellPathError ? 'terminal-custom-shell-error' : undefined
-                  }
-                  placeholder={customShellPlaceholder}
-                  autoComplete="off"
-                  spellCheck={false}
-                  onChange={(event) => {
-                    setTerminalPrefs({ customShellPath: event.target.value });
-                  }}
-                  className={cn(
-                    'h-7 w-full rounded-[6px] border bg-background px-2 font-mono text-[12px] text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring',
-                    shellPathError
-                      ? 'border-destructive focus-visible:ring-destructive'
-                      : 'border-border',
-                  )}
-                />
-                {shellPathError && (
-                  <p
-                    id="terminal-custom-shell-error"
-                    role="alert"
-                    data-testid="terminal-custom-shell-error"
-                    className="text-[11px] text-destructive"
-                  >
-                    {shellPathError === 'empty'
-                      ? pick({
-                          zh: '请输入有效的 Shell 路径，不能为空。',
-                          en: 'Please enter a valid shell path.',
-                        })
-                      : pick({
-                          zh: 'Shell 路径不能包含空白字符，请将参数填在下方启动参数中。',
-                          en: 'Shell path cannot contain whitespace; pass arguments below.',
-                        })}
-                  </p>
-                )}
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-[12px] text-muted-foreground">
-                  {pick({ zh: '启动参数', en: 'Launch arguments' })}
-                </span>
-                <SegmentedControl
-                  ariaLabel={pick({ zh: '启动参数', en: 'Launch arguments' })}
-                  value={prefs.shellArgsMode}
-                  options={shellArgsOptions}
-                  testIdPrefix="terminal-shell-args"
-                  onChange={(shellArgsMode) => {
-                    setTerminalPrefs({ shellArgsMode });
-                  }}
-                />
-              </div>
-
-              {prefs.shellArgsMode === 'custom' && (
-                <input
-                  type="text"
-                  data-testid="terminal-custom-shell-args"
-                  aria-label={pick({
-                    zh: '自定义启动参数',
-                    en: 'Custom launch arguments',
-                  })}
-                  value={prefs.customShellArgs}
-                  placeholder={customShellArgsPlaceholder}
-                  autoComplete="off"
-                  spellCheck={false}
-                  onChange={(event) => {
-                    setTerminalPrefs({ customShellArgs: event.target.value });
-                  }}
-                  className="h-7 w-full rounded-[6px] border border-border bg-background px-2 font-mono text-[12px] text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring"
-                />
-              )}
-            </div>
-          )}
-        </SettingsRow>
-      </SettingsGroup>
-
-      {/* 2. 字体与光标 */}
+      {/* 1. 字体与光标 */}
       <SettingsGroup title={pick({ zh: '字体与光标', en: 'Font & Cursor' })}>
         {showPreview && <TerminalMiniPreview prefs={prefs} />}
 
@@ -697,6 +538,29 @@ export function TerminalSection({
       <SettingsGroup
         title={pick({ zh: '渲染与缓冲', en: 'Rendering & Buffer' })}
       >
+        <SettingsRow
+          data-testid="terminal-renderer-engine-row"
+          title={pick({
+            zh: '终端渲染引擎',
+            en: 'Terminal renderer',
+          })}
+          searchText="terminal renderer engine xterm ghostty wasm 终端 渲染 引擎 实验"
+          control={
+            <SegmentedControl
+              ariaLabel={pick({
+                zh: '终端渲染引擎',
+                en: 'Terminal renderer',
+              })}
+              value={prefs.terminalRenderer}
+              options={terminalRendererOptions}
+              testIdPrefix="terminal-renderer-engine"
+              onChange={(terminalRenderer) => {
+                setTerminalPrefs({ terminalRenderer });
+              }}
+            />
+          }
+        />
+
         <SettingsRow
           title={pick({
             zh: 'GPU 加速渲染 (WebGL)',

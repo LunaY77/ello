@@ -1,16 +1,4 @@
-import {
-  Check,
-  ChevronDown,
-  Folder,
-  Globe,
-  Lock,
-  PanelTop,
-  Plug,
-  Search,
-  Shield,
-  Terminal,
-  Wrench,
-} from 'lucide-react';
+import { Check, ChevronDown, Folder, Plug, Search, Shield } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 
 import {
@@ -31,11 +19,6 @@ import {
   PopoverTrigger,
 } from '@/components/ui/popover';
 import { Switch } from '@/components/ui/switch';
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from '@/components/ui/tooltip';
 import { useI18n } from '@/hooks/use-i18n';
 import type {
   BotPermissionMode,
@@ -58,7 +41,6 @@ export interface NewBotPropertyGridProps {
   fast: boolean;
   perm: BotPermissionMode;
   projectIds: readonly string[];
-  tools: { web: boolean; browser: boolean; terminal: boolean };
   connectorIds: readonly string[];
   orderedHarnessIds: readonly HarnessId[];
   harnessCatalog: HarnessCapabilityCatalog;
@@ -71,7 +53,6 @@ export interface NewBotPropertyGridProps {
   onSelectEffort: (effort: SegmentedEffortId) => void;
   onSelectPerm: (perm: BotPermissionMode) => void;
   onToggleProject: (projectId: string) => void;
-  onToggleTool: (tool: 'web' | 'browser' | 'terminal') => void;
   onToggleConnector: (connectorId: string) => void;
 }
 
@@ -82,8 +63,8 @@ const POPOVER_CONTENT_CLASS =
  * `NewBotDialog v2.1` Zone 4 自解释三行无框键值属性表（Property Grid）：
  * - Row 1：`模型`（全宽 `[<HarnessIcon /> 引擎 · 模型 ⌄]`，浮层内 4 引擎分段切换 + 模型列表 + 单行 `快速模式` Switch）
  * - Row 2：`思考强度`（4 档直点分段器 `[ 低 | 中 | 高 | 极高 ]`，零下拉框）+ `执行权限`（纯单行下拉）
- * - Row 3：`能力范围`（`[关联项目]` · `[工具 · N/3]` · `[连接器 · N]`，无连接器时隐藏第三枚）
- * - 全局严格零第二行灰色解释文字；Antigravity 下 `联网搜索` 仅以 `12px` 锁图标 + 置灰开启 Switch + 悬停 Tooltip 表达。
+ * - Row 3：`能力范围`（`[关联项目]` · `[连接器 · N]`，无连接器时隐藏第二枚）
+ * - 全局严格零第二行灰色解释文字。
  */
 export function NewBotPropertyGrid({
   engine,
@@ -92,7 +73,6 @@ export function NewBotPropertyGrid({
   fast,
   perm,
   projectIds,
-  tools,
   connectorIds,
   orderedHarnessIds,
   harnessCatalog,
@@ -105,7 +85,6 @@ export function NewBotPropertyGrid({
   onSelectEffort,
   onSelectPerm,
   onToggleProject,
-  onToggleTool,
   onToggleConnector,
 }: NewBotPropertyGridProps) {
   const { pick } = useI18n();
@@ -117,11 +96,6 @@ export function NewBotPropertyGrid({
     setEngineTab(engine);
   }, [engine]);
 
-  const isAgy = engine === 'agy';
-  const effectiveWeb = isAgy ? true : tools.web;
-  const toolCount = [effectiveWeb, tools.browser, tools.terminal].filter(
-    Boolean,
-  ).length;
   const activeEffort = normalizeSegmentedEffort(effort);
   const activePermOption =
     NEW_BOT_PERM_OPTIONS.find((item) => item.id === perm) ??
@@ -145,10 +119,7 @@ export function NewBotPropertyGrid({
   const enginePopoverOpen = openPopover === 'engine';
   const permPopoverOpen = openPopover === 'perm';
   const projectsPopoverOpen = openPopover === 'projects';
-  const toolsPopoverOpen = openPopover === 'tools';
   const connectorsPopoverOpen = openPopover === 'connectors';
-
-  const agyTip = pick(NEW_BOT_COPY.toolWebAgyTip);
 
   return (
     <div
@@ -453,7 +424,7 @@ export function NewBotPropertyGrid({
         </div>
       </div>
 
-      {/* Row 3: 能力范围（关联项目 / 工具 · N/3 / 连接器 · N） */}
+      {/* Row 3: 能力范围（关联项目 / 连接器 · N） */}
       <div className="flex min-h-[44px] items-center gap-3 pt-1.5">
         <span className="w-[66px] shrink-0 text-xs font-medium whitespace-nowrap text-muted-foreground select-none">
           {pick(NEW_BOT_COPY.keyScope)}
@@ -540,153 +511,6 @@ export function NewBotPropertyGrid({
                     );
                   })
                 )}
-              </div>
-            </PopoverContent>
-          </Popover>
-
-          {/* Tools */}
-          <Popover
-            open={toolsPopoverOpen}
-            onOpenChange={(next) => {
-              onPopoverOpenChange('tools', next);
-            }}
-          >
-            <PopoverTrigger asChild>
-              <button
-                type="button"
-                data-testid="new-bot-tools-trigger"
-                aria-expanded={toolsPopoverOpen}
-                className={cn(
-                  'inline-flex h-[29px] items-center gap-1.5 rounded-[7px] border border-border px-[9px] text-xs font-medium whitespace-nowrap transition-[background-color,border-color,color,transform] duration-[110ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 active:scale-[0.975]',
-                  toolCount > 0 || toolsPopoverOpen
-                    ? 'border-foreground/20 bg-accent/80 text-foreground'
-                    : 'bg-transparent text-muted-foreground pointer-hover:bg-accent/60 pointer-hover:text-foreground',
-                )}
-              >
-                <Wrench aria-hidden="true" className="size-[12.5px] shrink-0" />
-                <span>{pick(NEW_BOT_COPY.tools)}</span>
-                {toolCount > 0 && (
-                  <span className="text-[11px] text-foreground/70 tabular-nums">
-                    · {toolCount}/3
-                  </span>
-                )}
-              </button>
-            </PopoverTrigger>
-            <PopoverContent
-              align="start"
-              sideOffset={6}
-              data-testid="new-bot-tools-popover"
-              className={cn(POPOVER_CONTENT_CLASS, 'w-[222px]')}
-            >
-              <div className="flex flex-col gap-0.5">
-                {isAgy ? (
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <div
-                        data-testid="new-bot-tool-web-agy-locked"
-                        title={agyTip}
-                        className="flex h-[34px] cursor-default items-center justify-between gap-2.5 rounded-[6px] px-2.5"
-                      >
-                        <span className="inline-flex min-w-0 items-center gap-2 text-[12.5px] font-medium text-foreground">
-                          <Globe
-                            aria-hidden="true"
-                            className="size-[13.5px] shrink-0 text-muted-foreground"
-                          />
-                          <span>{pick(NEW_BOT_COPY.toolWeb)}</span>
-                        </span>
-                        <span className="inline-flex shrink-0 items-center gap-1.5">
-                          <Lock
-                            aria-label={agyTip}
-                            className="size-3 text-muted-foreground opacity-80"
-                          />
-                          <Switch
-                            checked={true}
-                            disabled={true}
-                            aria-label={pick(NEW_BOT_COPY.toolWeb)}
-                          />
-                        </span>
-                      </div>
-                    </TooltipTrigger>
-                    <TooltipContent side="right" sideOffset={8}>
-                      {agyTip}
-                    </TooltipContent>
-                  </Tooltip>
-                ) : (
-                  <div
-                    onClick={() => {
-                      onToggleTool('web');
-                    }}
-                    className="flex h-[34px] cursor-pointer items-center justify-between gap-2.5 rounded-[6px] px-2.5 transition-colors duration-[90ms] pointer-hover:bg-accent"
-                  >
-                    <span className="inline-flex min-w-0 items-center gap-2 text-[12.5px] font-medium text-foreground">
-                      <Globe
-                        aria-hidden="true"
-                        className="size-[13.5px] shrink-0 text-muted-foreground"
-                      />
-                      <span>{pick(NEW_BOT_COPY.toolWeb)}</span>
-                    </span>
-                    <Switch
-                      checked={effectiveWeb}
-                      onCheckedChange={() => {
-                        onToggleTool('web');
-                      }}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                      }}
-                      aria-label={pick(NEW_BOT_COPY.toolWeb)}
-                    />
-                  </div>
-                )}
-
-                <div
-                  onClick={() => {
-                    onToggleTool('browser');
-                  }}
-                  className="flex h-[34px] cursor-pointer items-center justify-between gap-2.5 rounded-[6px] px-2.5 transition-colors duration-[90ms] pointer-hover:bg-accent"
-                >
-                  <span className="inline-flex min-w-0 items-center gap-2 text-[12.5px] font-medium text-foreground">
-                    <PanelTop
-                      aria-hidden="true"
-                      className="size-[13.5px] shrink-0 text-muted-foreground"
-                    />
-                    <span>{pick(NEW_BOT_COPY.toolBrowser)}</span>
-                  </span>
-                  <Switch
-                    checked={tools.browser}
-                    onCheckedChange={() => {
-                      onToggleTool('browser');
-                    }}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                    }}
-                    aria-label={pick(NEW_BOT_COPY.toolBrowser)}
-                  />
-                </div>
-
-                <div
-                  onClick={() => {
-                    onToggleTool('terminal');
-                  }}
-                  className="flex h-[34px] cursor-pointer items-center justify-between gap-2.5 rounded-[6px] px-2.5 transition-colors duration-[90ms] pointer-hover:bg-accent"
-                >
-                  <span className="inline-flex min-w-0 items-center gap-2 text-[12.5px] font-medium text-foreground">
-                    <Terminal
-                      aria-hidden="true"
-                      className="size-[13.5px] shrink-0 text-muted-foreground"
-                    />
-                    <span>{pick(NEW_BOT_COPY.toolTerminal)}</span>
-                  </span>
-                  <Switch
-                    checked={tools.terminal}
-                    onCheckedChange={() => {
-                      onToggleTool('terminal');
-                    }}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                    }}
-                    aria-label={pick(NEW_BOT_COPY.toolTerminal)}
-                  />
-                </div>
               </div>
             </PopoverContent>
           </Popover>

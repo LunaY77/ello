@@ -19,14 +19,19 @@ import {
   type Credentials,
 } from '../model/credentials';
 
-import { ApiClient } from '@/lib/api';
+import { ApiClient, normalizeBaseUrl } from '@/lib/api';
 import { createProxyFetch, isElectronDesktop } from '@/lib/desktop';
 import { describeError } from '@/lib/errors';
 import { logger } from '@/lib/logger';
 import {
+  generateHostProfileId,
   getPrefsActions,
   getPrefsState,
+  HOST_PROFILE_ID_LEGACY_REMOTE,
+  HOST_PROFILE_ID_LOCAL,
+  hostProfileToConnection,
   type SavedConnection,
+  type SavedHostProfile,
 } from '@/store/prefs';
 
 interface Props {
@@ -51,8 +56,30 @@ function createConnectionQueryClient(): QueryClient {
   });
 }
 
+function resolveProfileIdForConnection(
+  connection: SavedConnection,
+): string | undefined {
+  if (connection.profileId) return connection.profileId;
+  const state = getPrefsState();
+  const active = state.activeHostProfileId
+    ? state.hostProfiles.find((p) => p.id === state.activeHostProfileId)
+    : undefined;
+  if (
+    active &&
+    active.source === connection.source &&
+    active.baseUrl === connection.baseUrl
+  ) {
+    return active.id;
+  }
+  const matched = state.hostProfiles.find(
+    (p) => p.source === connection.source && p.baseUrl === connection.baseUrl,
+  );
+  return matched?.id;
+}
+
 /**
- * 持有当前连接与每连接独立的 `QueryClient`：连接改变或卸载时销毁旧的 `ConnectionSession` 与缓存。
+ * 持有当前连接与每连接独立的 `QueryClient`：连接改变或切换主机时递增 `epoch`，
+ * 销毁旧 `ConnectionSession`、关闭旧 SSE 与清空缓存，杜绝跨主机缓存串台。
  */
 export function ConnectionProvider({
   children,
@@ -60,6 +87,7 @@ export function ConnectionProvider({
   shellOptions,
 }: Props) {
   const [credentials] = useState(() => injected ?? defaultCredentials());
+  const epochRef = useRef(0);
   const [queryState, setQueryState] = useState(() => ({
     epoch: 0,
     client: createConnectionQueryClient(),
@@ -70,6 +98,7 @@ export function ConnectionProvider({
   const [target, setTarget] = useState<{
     connection: SavedConnection;
     token: string;
+    epoch: number;
   } | null>(null);
   const [setup, setSetup] = useState<Extract<Boot, { kind: 'setup' }> | null>(
     null,
@@ -77,20 +106,32 @@ export function ConnectionProvider({
   const [session, setSession] = useState<ConnectionSession | null>(null);
 
   useEffect(() => {
-    const saved = getPrefsState().connection;
+    const prefs = getPrefsState();
+    const activeProfile = prefs.activeHostProfileId
+      ? prefs.hostProfiles.find((p) => p.id === prefs.activeHostProfileId)
+      : undefined;
+    const saved =
+      prefs.connection ??
+      (activeProfile ? hostProfileToConnection(activeProfile) : null);
     if (!saved) {
       setSetup({ kind: 'setup', error: null, previous: null });
       return;
     }
+    const resolvedProfileId = resolveProfileIdForConnection(saved);
+    const credentialLookup: SavedConnection =
+      resolvedProfileId && !saved.profileId
+        ? { ...saved, profileId: resolvedProfileId }
+        : saved;
+
     let cancelled = false;
-    resolveCredential(credentials, saved).then(
+    resolveCredential(credentials, credentialLookup).then(
       (resolved) => {
         if (cancelled) return;
         if (resolved.kind === 'proxy') {
           // Electron 主进程代理独占凭据：渲染进程内存零明文 Token
-          setTarget({ connection: saved, token: '' });
+          setTarget({ connection: saved, token: '', epoch: 0 });
         } else if (resolved.kind === 'token') {
-          setTarget({ connection: saved, token: resolved.token });
+          setTarget({ connection: saved, token: resolved.token, epoch: 0 });
         } else {
           setSetup({ kind: 'setup', error: null, previous: saved });
         }
@@ -111,20 +152,39 @@ export function ConnectionProvider({
 
   useEffect(() => {
     if (!target) return;
+    const profileId = resolveProfileIdForConnection(target.connection);
     const resolvedFetch =
       shellOptions?.fetch ??
       (isElectronDesktop()
         ? createProxyFetch({
             source: target.connection.source,
             baseUrl: target.connection.baseUrl,
+            profileId:
+              target.connection.source === 'local' ? undefined : profileId,
           })
         : undefined);
+    const credentialTarget: SavedConnection =
+      profileId && !target.connection.profileId
+        ? { ...target.connection, profileId }
+        : target.connection;
+
     const next = new ConnectionSession(
       { baseUrl: target.connection.baseUrl, token: target.token },
       {
         ...shellOptions,
         fetch: resolvedFetch,
         queryClient: queryClientRef.current,
+        onUnauthorized: () => {
+          shellOptions?.onUnauthorized?.();
+          // 收到 401 / WS 4401 立即清除当前失效主机 Token，绝不影响其他已保存主机
+          if (credentialTarget.source !== 'local') {
+            void credentials.clear(credentialTarget).catch((error: unknown) => {
+              logger.warn('清理 401 失效主机凭据失败', {
+                error: error instanceof Error ? error.message : String(error),
+              });
+            });
+          }
+        },
       },
     );
     next.start();
@@ -133,19 +193,57 @@ export function ConnectionProvider({
       next.stop();
       setSession((current) => (current === next ? null : current));
     };
-  }, [target, shellOptions]);
+  }, [target, shellOptions, credentials]);
+
+  const rotateSessionEpoch = useCallback((): {
+    epoch: number;
+    client: QueryClient;
+  } => {
+    queryClientRef.current.clear();
+    const nextClient = createConnectionQueryClient();
+    const nextEpoch = epochRef.current + 1;
+    epochRef.current = nextEpoch;
+    queryClientRef.current = nextClient;
+    setQueryState({ epoch: nextEpoch, client: nextClient });
+    return { epoch: nextEpoch, client: nextClient };
+  }, []);
 
   const connect = useCallback(
     async (connection: SavedConnection, token: string | null) => {
       const given = connection.source === 'local' ? null : token;
       let rendererToken = '';
 
+      // 先纯计算目标书签 ID，待 safeStorage / 凭据校验成功后再落盘 prefs，避免失败时污染偏好状态
+      const normalizedUrl = normalizeBaseUrl(connection.baseUrl);
+      const existingProfiles = getPrefsState().hostProfiles;
+      const matchedProfile =
+        (connection.profileId
+          ? existingProfiles.find((p) => p.id === connection.profileId)
+          : undefined) ??
+        existingProfiles.find(
+          (p) => p.source === connection.source && p.baseUrl === normalizedUrl,
+        );
+      const effectiveProfileId =
+        connection.profileId ??
+        matchedProfile?.id ??
+        (connection.source === 'local'
+          ? HOST_PROFILE_ID_LOCAL
+          : existingProfiles.length === 0 && connection.source === 'manual'
+            ? HOST_PROFILE_ID_LEGACY_REMOTE
+            : generateHostProfileId());
+      const credentialTarget: SavedConnection = !connection.profileId
+        ? { ...connection, profileId: effectiveProfileId }
+        : connection;
+
       if (credentials.managedByHostProxy) {
         if (given !== null) {
-          // 远端 Token 直接落盘到主进程 safeStorage，随后立刻丢弃渲染层明文引用
-          await credentials.save(connection, given);
+          // 远端/配对 Token 直接落盘到主进程 safeStorage，随后立刻丢弃渲染层明文引用
+          await credentials.save(credentialTarget, given);
         } else {
-          const resolved = await resolveCredential(credentials, connection);
+          const resolved = await resolveCredential(
+            credentials,
+            credentialTarget,
+          );
           if (resolved.kind === 'missing') {
             throw new Error(
               '未找到本机服务凭据，请确认 ello serve 已启动或手动填写 Token',
@@ -155,25 +253,96 @@ export function ConnectionProvider({
       } else {
         let value = given;
         if (value === null) {
-          const resolved = await resolveCredential(credentials, connection);
+          const resolved = await resolveCredential(
+            credentials,
+            credentialTarget,
+          );
           value = resolved.kind === 'token' ? resolved.token : null;
         }
         if (!value) throw new Error('没有 token');
-        if (given !== null) await credentials.save(connection, given);
+        if (given !== null) await credentials.save(credentialTarget, given);
         rendererToken = value;
       }
 
-      getPrefsActions().saveConnection(connection);
-      queryClientRef.current.clear();
-      setQueryState((prev) => ({
-        epoch: prev.epoch + 1,
-        client: createConnectionQueryClient(),
-      }));
+      // 若本次新生成了多主机 profileId，同步写入 hostProfiles 确保 token 存储键与书签 ID 严格一致
+      const connectionToPersist: SavedConnection =
+        !connection.profileId &&
+        effectiveProfileId !== HOST_PROFILE_ID_LOCAL &&
+        effectiveProfileId !== HOST_PROFILE_ID_LEGACY_REMOTE
+          ? { ...connection, profileId: effectiveProfileId }
+          : connection;
+      getPrefsActions().saveConnection(connectionToPersist);
+      const { epoch } = rotateSessionEpoch();
       setSetup(null);
-      setTarget({ connection, token: rendererToken });
+      setTarget({
+        connection: connectionToPersist,
+        token: rendererToken,
+        epoch,
+      });
     },
-    [credentials],
+    [credentials, rotateSessionEpoch],
   );
+
+  const switchProfile = useCallback(
+    async (profile: SavedHostProfile) => {
+      const conn = hostProfileToConnection(profile);
+      let resolved;
+      try {
+        resolved = await resolveCredential(credentials, conn);
+      } catch (error) {
+        rotateSessionEpoch();
+        setTarget(null);
+        setSetup({
+          kind: 'setup',
+          error: describeError(error),
+          previous: conn,
+          replaceProfileId: profile.id,
+        });
+        return;
+      }
+
+      if (resolved.kind === 'missing') {
+        rotateSessionEpoch();
+        setTarget(null);
+        setSetup({
+          kind: 'setup',
+          error: null,
+          previous: conn,
+          replaceProfileId: profile.id,
+        });
+        return;
+      }
+
+      getPrefsActions().setActiveHostProfile(profile.id);
+      const rendererToken = resolved.kind === 'token' ? resolved.token : '';
+      const { epoch } = rotateSessionEpoch();
+      setSetup(null);
+      setTarget({ connection: conn, token: rendererToken, epoch });
+    },
+    [credentials, rotateSessionEpoch],
+  );
+
+  const openAddHost = useCallback(
+    (options?: { replaceProfileId?: string }) => {
+      const currentConn = target?.connection ?? getPrefsState().connection;
+      setSetup({
+        kind: 'setup',
+        error: null,
+        previous: currentConn,
+        canGoBack: Boolean(target && !options?.replaceProfileId),
+        ...(options?.replaceProfileId
+          ? { replaceProfileId: options.replaceProfileId }
+          : {}),
+      });
+    },
+    [target],
+  );
+
+  const cancelAddHost = useCallback(() => {
+    if (target) {
+      setSetup(null);
+    }
+  }, [target]);
 
   const probe = useCallback(
     async (baseUrl: string, token: string, signal?: AbortSignal) => {
@@ -214,23 +383,32 @@ export function ConnectionProvider({
   const disconnect = useCallback(
     async (forget = false) => {
       const previous = target?.connection ?? getPrefsState().connection;
+      const profileId = previous
+        ? resolveProfileIdForConnection(previous)
+        : undefined;
+      const credentialTarget: SavedConnection | null =
+        previous && profileId && !previous.profileId
+          ? { ...previous, profileId }
+          : previous;
       try {
-        if (forget && previous) await credentials.clear(previous);
+        if (forget && credentialTarget)
+          await credentials.clear(credentialTarget);
       } catch (error) {
         logger.warn('清理保存的凭据失败，仍切换到未连接状态', {
           error: error instanceof Error ? error.message : String(error),
         });
       } finally {
-        queryClientRef.current.clear();
-        setQueryState((prev) => ({
-          epoch: prev.epoch + 1,
-          client: createConnectionQueryClient(),
-        }));
+        rotateSessionEpoch();
         setTarget(null);
-        setSetup({ kind: 'setup', error: null, previous });
+        setSetup({
+          kind: 'setup',
+          error: null,
+          previous,
+          ...(profileId ? { replaceProfileId: profileId } : {}),
+        });
       }
     },
-    [credentials, target],
+    [credentials, rotateSessionEpoch, target],
   );
 
   const boot: Boot = useMemo(() => {
@@ -241,8 +419,26 @@ export function ConnectionProvider({
   }, [setup, target, session]);
 
   const value = useMemo(
-    () => ({ boot, credentials, connect, probe, disconnect }),
-    [boot, credentials, connect, probe, disconnect],
+    () => ({
+      boot,
+      credentials,
+      connect,
+      switchProfile,
+      openAddHost,
+      cancelAddHost,
+      probe,
+      disconnect,
+    }),
+    [
+      boot,
+      credentials,
+      connect,
+      switchProfile,
+      openAddHost,
+      cancelAddHost,
+      probe,
+      disconnect,
+    ],
   );
 
   return (

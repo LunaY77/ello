@@ -116,24 +116,6 @@ export const TimedOut: Story = {
   },
 };
 
-export const DarkMode: Story = {
-  globals: { theme: 'dark' },
-  args: {
-    browserTabId: 'btab_stage_dark',
-    mode: 'desktop',
-    url: 'http://localhost:4173/preview',
-    loading: false,
-    slowLoading: false,
-    error: {
-      code: 'ERR_CONNECTION_REFUSED',
-      url: 'http://localhost:4173/preview',
-    },
-    devServers: [],
-    agentCursor: null,
-    headlessSnapshot: null,
-  },
-};
-
 export const WorstCase: Story = {
   args: {
     widthClass: 'w-[320px]',

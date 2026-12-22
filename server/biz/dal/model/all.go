@@ -1,0 +1,65 @@
+package model
+
+// AllModels returns zero-value instances for all 44 Ello control-plane GORM
+// entity structs in deterministic domain order. It is consumed by cmd/gen and
+// schema verification tests.
+func AllModels() []any {
+	return []any{
+		// Bot & Bot Folder (4)
+		BotFolder{},
+		Bot{},
+		BotProject{},
+		MemoryTidyRun{},
+		// Workspace (5)
+		Project{},
+		Worktree{},
+		CodeComment{},
+		WorktreeLease{},
+		RetiredWorktreeName{},
+		// Session & Execution (6)
+		Session{},
+		SessionNode{},
+		SessionRewind{},
+		SessionHarnessThread{},
+		Run{},
+		RunQueueItem{},
+		// Inbox (1)
+		InboxItem{},
+		// Work Items (5)
+		WorkItem{},
+		WorkItemComment{},
+		WorkItemLink{},
+		ItemDependency{},
+		WorkItemShare{},
+		// Swarm & Mailbox (6)
+		SwarmTask{},
+		SwarmDispatch{},
+		VerificationReceipt{},
+		SwarmTelemetrySummary{},
+		BotMessage{},
+		MailboxDelivery{},
+		// Connectors & Outbound Outbox (6)
+		Connector{},
+		ConnectorWhitelist{},
+		ConnectorBotACL{},
+		ConnectorRoute{},
+		OutboxItem{},
+		ConnectorAuditLog{},
+		// Workflows & OnceWaits (3)
+		Workflow{},
+		WorkflowRun{},
+		OnceWait{},
+		// Browser (2)
+		BrowserProfile{},
+		BrowserTab{},
+		// GitHub Snapshots (1)
+		GitHubObjectSnapshot{},
+		// Devices & Pairing (2)
+		PairedDevice{},
+		PairingSession{},
+		// System (3)
+		ChangeEvent{},
+		IdempotencyKey{},
+		AppSetting{},
+	}
+}

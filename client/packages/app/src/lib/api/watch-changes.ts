@@ -85,14 +85,14 @@ function changeEventToDelta(item: ChangeEvent): GlobalDeltaEvent {
   const op: GlobalDeltaEvent['op'] =
     item.action === 'created' ||
     item.action === 'updated' ||
-    item.action === 'deleted'
+    item.action === 'deleted' ||
+    item.action === 'revoked' ||
+    item.action === 'state_changed'
       ? item.action
       : 'updated';
   const scope: Record<string, string> = {};
-  if (item.scope) {
-    for (const [k, v] of Object.entries(item.scope)) {
-      if (typeof v === 'string') scope[k] = v;
-    }
+  for (const [k, v] of Object.entries(item.scope)) {
+    if (typeof v === 'string') scope[k] = v;
   }
   return {
     seq: item.seq,
@@ -101,7 +101,7 @@ function changeEventToDelta(item: ChangeEvent): GlobalDeltaEvent {
     entity_id: item.entity_id,
     op,
     revision: item.revision ?? null,
-    payload: item.patch ?? {},
+    payload: item.patch,
     scope,
     at: item.created_at,
   };

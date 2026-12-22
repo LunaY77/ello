@@ -294,3 +294,43 @@ export const SplitTwoPaneActive: Story = {
     },
   },
 };
+
+export const ActiveTerminalClosePopoverAndBgPill: Story = {
+  args: {
+    spaceKind: 'bot',
+    botMeta: SAMPLE_BOT,
+    pendingCloseTerminal: {
+      pane: 'primary',
+      tabId: 'term:t-2',
+      commandLabel: 'node dev-server',
+      pid: 48219,
+      ports: [18765],
+    },
+    onDismissCloseTerminal: () => undefined,
+    onCloseTerminalViewOnly: () => undefined,
+    onTerminateAndCloseTerminal: () => undefined,
+    backgroundProcesses: [
+      {
+        id: 'bg-1',
+        terminalId: 'term_live_1',
+        tabId: 'term:t-2',
+        pane: 'primary',
+        label: 'node dev-server',
+        pid: 48219,
+        ports: [18765],
+        hasOpenTab: true,
+      },
+    ],
+    onFocusBackgroundProcess: () => undefined,
+    onStopBackgroundProcess: () => undefined,
+    layout: {
+      primary: {
+        tabs: buildManyTabs(3),
+        activeTabId: 'term:t-2',
+      },
+      secondary: null,
+      splitRatio: 0.52,
+      focusedPane: 'primary',
+    },
+  },
+};

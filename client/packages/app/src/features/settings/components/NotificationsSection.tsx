@@ -41,6 +41,8 @@ import { isDesktop } from '@/lib/platform';
 import {
   type NotificationPreset,
   type NotificationTiers,
+  untilTomorrowMorningIso,
+  useIsDndActive,
   useNotificationPrefs,
   usePrefsActions,
 } from '@/store/prefs';
@@ -56,13 +58,6 @@ function formatUntilLabel(untilIso: string | null): string | null {
   const hours = String(date.getHours()).padStart(2, '0');
   const minutes = String(date.getMinutes()).padStart(2, '0');
   return `${hours}:${minutes}`;
-}
-
-function nextMorningIso(): string {
-  const target = new Date();
-  target.setDate(target.getDate() + 1);
-  target.setHours(8, 0, 0, 0);
-  return target.toISOString();
 }
 
 function patchBotsMutedByMap(
@@ -87,6 +82,7 @@ export function NotificationsSection() {
   const { pick } = useI18n();
   const shell = useShell();
   const prefs = useNotificationPrefs();
+  const dndActive = useIsDndActive();
   const setNotification = usePrefsActions().setNotification;
   const setDnd = usePrefsActions().setDnd;
   const setNotificationPreset = usePrefsActions().setNotificationPreset;
@@ -198,7 +194,7 @@ export function NotificationsSection() {
       });
       return;
     }
-    setDnd({ enabled: true, untilIso: nextMorningIso() });
+    setDnd({ enabled: true, untilIso: untilTomorrowMorningIso() });
   };
 
   const applyBotsMuteOptimistic = (
@@ -282,10 +278,6 @@ export function NotificationsSection() {
     label: string;
   }[] = [
     { id: 'all', label: pick({ zh: '全部', en: 'All' }) },
-    {
-      id: 'mentions',
-      label: pick({ zh: '提及与待办', en: 'Mentions' }),
-    },
     { id: 'p0-only', label: pick({ zh: '仅紧急', en: 'P0 Only' }) },
     { id: 'custom', label: pick({ zh: '自定义', en: 'Custom' }) },
   ];
@@ -294,9 +286,15 @@ export function NotificationsSection() {
   const scheduleActiveNow =
     prefs.dnd.schedule.enabled &&
     isInDndSchedule(prefs.dnd.schedule.start, prefs.dnd.schedule.end);
-  const untilLabel = formatUntilLabel(prefs.dnd.untilIso);
+  const manualDndActive =
+    prefs.dnd.enabled &&
+    (prefs.dnd.untilIso === null ||
+      Date.parse(prefs.dnd.untilIso) > Date.now());
+  const untilLabel = manualDndActive
+    ? formatUntilLabel(prefs.dnd.untilIso)
+    : null;
 
-  const dndDescription = prefs.dnd.enabled
+  const dndDescription = manualDndActive
     ? untilLabel
       ? pick({
           zh: `免打扰已开启，将在 ${untilLabel} 自动结束`,
@@ -306,7 +304,7 @@ export function NotificationsSection() {
           zh: '免打扰已开启，持续至手动关闭',
           en: 'DND active until turned off manually',
         })
-    : scheduleActiveNow
+    : dndActive && scheduleActiveNow
       ? pick({
           zh: '当前处于定时免打扰时段内',
           en: 'Currently inside scheduled DND window',
@@ -442,8 +440,8 @@ export function NotificationsSection() {
             en: 'P1 · Completions & @mentions',
           })}
           description={pick({
-            zh: '你在对话中发起的任务完成回复以及 @ 提及你的消息',
-            en: 'Completed runs you initiated and messages mentioning you',
+            zh: '你在对话中发起的任务完成回复以及跨 Bot 传递消息',
+            en: 'Completed runs you initiated and cross-bot messages',
           })}
           control={
             <Switch
@@ -453,29 +451,6 @@ export function NotificationsSection() {
               disabled={!prefs.enabled}
               onCheckedChange={(checked) => {
                 handleToggleTier('p1', checked);
-              }}
-            />
-          }
-        />
-
-        <SettingsRow
-          data-testid="notify-tier-p2-row"
-          title={pick({
-            zh: 'P2 · 静默巡检与后台例行',
-            en: 'P2 · Background routines & patrols',
-          })}
-          description={pick({
-            zh: '定时任务主动推送、低优先级巡检与后台例行汇报',
-            en: 'Proactive scheduled messages, routine patrols, and background updates',
-          })}
-          control={
-            <Switch
-              id="notify-tier-p2"
-              aria-label="P2 · 静默巡检与后台例行"
-              checked={prefs.tiers.p2}
-              disabled={!prefs.enabled}
-              onCheckedChange={(checked) => {
-                handleToggleTier('p2', checked);
               }}
             />
           }

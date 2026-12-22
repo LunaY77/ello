@@ -71,7 +71,9 @@ export function TimePickerInput({
   const activeMinuteRef = useRef<HTMLButtonElement>(null);
   const openedByKeyboardRef = useRef(false);
   const onFormatInvalidChangeRef = useRef(onFormatInvalidChange);
-  onFormatInvalidChangeRef.current = onFormatInvalidChange;
+  useEffect(() => {
+    onFormatInvalidChangeRef.current = onFormatInvalidChange;
+  }, [onFormatInvalidChange]);
 
   useEffect(() => {
     setInputText(value);

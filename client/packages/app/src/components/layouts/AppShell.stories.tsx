@@ -4,15 +4,28 @@ import { useEffect, type ReactNode } from 'react';
 import { AppRail } from './AppRail';
 import { AppShell } from './AppShell';
 import { PageHeader } from './PageHeader';
-import { TabBar } from './TabBar';
+import { SpaceTabBar } from './SpaceTabBar';
 
 import { getPrefsActions } from '@/store/prefs';
-import type { MainTab } from '@/store/workbench';
+import type { BotSpaceLayout } from '@/store/workbench';
 
-const DEMO_TABS: MainTab[] = [
-  { id: 'bot:1', kind: 'bot', botId: '1', title: '@dev-lead' },
-  { id: 'session:2', kind: 'session', sessionId: '2', title: 'Batch 2 壳层' },
-];
+const DEMO_SPACE_LAYOUT: BotSpaceLayout = {
+  splitRatio: 0.52,
+  focusedPane: 'primary',
+  primary: {
+    tabs: [
+      { id: 'session:1', kind: 'session', sessionId: '1', title: 'dev-lead' },
+      {
+        id: 'session:2',
+        kind: 'session',
+        sessionId: '2',
+        title: 'Batch 2 壳层',
+      },
+    ],
+    activeTabId: 'session:2',
+  },
+  secondary: null,
+};
 
 function ShellPrefsSeed({
   collapsed = false,
@@ -63,19 +76,23 @@ const baseShell = (width: number, macLights: boolean, isBots = true) => (
         />
       }
       tabBar={
-        <TabBar
-          tabs={DEMO_TABS}
-          activeTabId="session:2"
+        <SpaceTabBar
+          spaceKind="bot"
+          layout={DEMO_SPACE_LAYOUT}
           onSelectTab={() => {}}
           onCloseTab={() => {}}
-          onNewTab={() => {}}
+          onCreateTab={() => {}}
+          onReorderTab={() => {}}
+          onMoveTabAcrossPanes={() => {}}
+          onToggleSplit={() => {}}
+          onFocusPane={() => {}}
         />
       }
       sidebar={() => (
         <div className="flex h-full flex-col gap-2 p-3 text-xs text-muted-foreground">
           <div className="font-medium text-foreground">Bots &amp; Projects</div>
-          <div>@dev-lead</div>
-          <div>@researcher</div>
+          <div>dev-lead</div>
+          <div>researcher</div>
         </div>
       )}
       rightPanel={

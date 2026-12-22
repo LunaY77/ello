@@ -1,0 +1,375 @@
+import { useQueryClient } from '@tanstack/react-query';
+import { screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { useEffect, useState } from 'react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+import type { SoulEditProposalData } from '../model/soul-edit';
+
+import { SoulEditProposalCard } from './SoulEditProposalCard';
+
+import { queryKeys, useInbox } from '@/features/connection';
+import { ApiError, type InboxItem } from '@/lib/api';
+import { getPrefsActions } from '@/store/prefs';
+import { FakeBackend } from '@/testing/fake-backend';
+import {
+  createTestShell,
+  renderWithProviders,
+} from '@/testing/RenderWithProviders';
+
+const SAMPLE_PROPOSAL: SoulEditProposalData = {
+  inboxItemId: 'inb_soul_edit_1',
+  botId: 'bot_coder',
+  botName: '@coder',
+  baseSha256: 'base123',
+  proposedSha256: 'prop456',
+  proposedContent: '# coder\n\nAlways run tests before opening PR.\n',
+  unifiedDiff: [
+    '@@ -1,3 +1,4 @@',
+    ' # coder',
+    '-Skip local lint checks.',
+    '+Always run tests before opening PR.',
+    '+Never add Co-Authored-By trailers.',
+    ' Reply concisely in Chinese.',
+  ].join('\n'),
+  addedLines: 2,
+  removedLines: 1,
+  reason: '固化提 PR 前本地门禁与提交信息纪律',
+  status: 'pending',
+};
+
+describe('SoulEditProposalCard', () => {
+  beforeEach(() => {
+    getPrefsActions().setLocale('zh-CN');
+  });
+
+  it('renders .security-surface neutral card with pure bot name, diff stats, reason, and collapses in-place on approve', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    backend.inbox.push({
+      id: SAMPLE_PROPOSAL.inboxItemId,
+      kind: 'soul_edit' as never,
+      state: 'pending',
+      bot_id: 'bot_coder',
+      session_id: 'ses_1',
+      run_id: 'run_1',
+      title: 'Update SOUL.md',
+      summary: SAMPLE_PROPOSAL.reason ?? '',
+      payload: {
+        bot_id: 'bot_coder',
+        bot_name: 'coder',
+        proposed_content: SAMPLE_PROPOSAL.proposedContent,
+        unified_diff: SAMPLE_PROPOSAL.unifiedDiff,
+      },
+      resolution: null,
+      created_at: backend.stamp(),
+      resolved_at: null,
+      expires_at: null,
+      revision: 1,
+    });
+
+    renderWithProviders(
+      <SoulEditProposalCard proposal={SAMPLE_PROPOSAL} sessionId="ses_1" />,
+      { shell: createTestShell(backend) },
+    );
+
+    const card = screen.getByTestId('soul-edit-proposal-card');
+    expect(card).toHaveClass('security-surface');
+    expect(screen.getByTestId('soul-proposal-warning-dot')).toHaveClass(
+      'bg-warning-dot',
+    );
+    expect(screen.getByTestId('soul-proposal-bot-chip')).toHaveTextContent(
+      /^coder$/,
+    );
+    expect(screen.getByTestId('soul-proposal-diff-stats')).toHaveTextContent(
+      '+2',
+    );
+    expect(screen.getByTestId('soul-proposal-diff-stats')).toHaveTextContent(
+      '-1',
+    );
+    expect(screen.getByTestId('soul-proposal-reason')).toHaveTextContent(
+      '固化提 PR 前本地门禁与提交信息纪律',
+    );
+
+    const approveBtn = screen.getByTestId('soul-proposal-approve-btn');
+    await waitFor(() => {
+      expect(approveBtn).toBeEnabled();
+    });
+    await user.click(approveBtn);
+
+    await waitFor(() => {
+      expect(
+        backend.requests.some((req) => {
+          const body = req.body as { kind?: string; decision?: string } | null;
+          return (
+            req.method === 'POST' &&
+            req.path === '/v1/inbox/inb_soul_edit_1/resolve' &&
+            body?.kind === 'soul_edit' &&
+            body.decision === 'allow'
+          );
+        }),
+      ).toBe(true);
+    });
+
+    const resolved = await screen.findByTestId('soul-edit-proposal-resolved');
+    expect(resolved).toHaveTextContent('已批准更新 coder 的 SOUL.md (+2 -1)');
+
+    // Clicking the 34px collapsed row re-expands read-only historical diff
+    await user.click(screen.getByTestId('soul-edit-resolved-toggle'));
+    expect(screen.getByTestId('soul-diff-viewport')).toHaveTextContent(
+      'Always run tests before opening PR.',
+    );
+  });
+
+  it('surfaces inline 409 conflict notice with refresh action and supports deny flow', async () => {
+    const user = userEvent.setup();
+    const onRefresh = vi.fn();
+    const onDecision = vi
+      .fn<(decision: 'allow' | 'deny') => Promise<void>>()
+      .mockRejectedValueOnce(new ApiError(409, 'CONFLICT', 'sha mismatch'))
+      .mockResolvedValueOnce(undefined);
+
+    renderWithProviders(
+      <SoulEditProposalCard
+        proposal={SAMPLE_PROPOSAL}
+        onDecision={onDecision}
+        onRefresh={onRefresh}
+      />,
+    );
+
+    const approveBtn = screen.getByTestId('soul-proposal-approve-btn');
+    await waitFor(() => {
+      expect(approveBtn).toBeEnabled();
+    });
+    await user.click(approveBtn);
+    expect(
+      await screen.findByTestId('soul-proposal-conflict'),
+    ).toHaveTextContent('SOUL.md 已被其他修改更新');
+
+    await user.click(screen.getByTestId('soul-proposal-refresh-btn'));
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByTestId('soul-proposal-deny-btn'));
+    expect(
+      await screen.findByTestId('soul-edit-proposal-resolved'),
+    ).toHaveTextContent('已拒绝更新 coder 的 SOUL.md');
+  });
+
+  it('hydrates unified_diff from InboxItem when system.notice metadata omits unified_diff (pending & resolved history)', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    backend.inbox.push({
+      id: 'inb_soul_hydrate_1',
+      kind: 'soul_edit' as never,
+      state: 'pending',
+      bot_id: 'bot_coder',
+      session_id: 'ses_1',
+      run_id: 'run_1',
+      title: 'Update SOUL.md',
+      summary: '固化本地门禁纪律',
+      payload: {
+        inbox_item_id: 'inb_soul_hydrate_1',
+        bot_id: 'bot_coder',
+        bot_name: 'coder',
+        base_sha256: 'base_aaa',
+        proposed_sha256: 'prop_bbb',
+        old_content: '# coder\n- Skip local checks.\n',
+        proposed_content: '# coder\n+Always run full checks.\n',
+        unified_diff: [
+          '@@ -1,2 +1,2 @@',
+          ' # coder',
+          '-Skip local checks.',
+          '+Always run full checks.',
+        ].join('\n'),
+        added_lines: 1,
+        removed_lines: 1,
+        reason: '固化本地门禁纪律',
+      },
+      resolution: null,
+      created_at: backend.stamp(),
+      resolved_at: null,
+      expires_at: null,
+      revision: 1,
+    });
+
+    // Real Go backend system.notice(code="bot.soul_proposal") omits unified_diff
+    const noticeOnlyProposal: SoulEditProposalData = {
+      inboxItemId: 'inb_soul_hydrate_1',
+      botId: 'bot_coder',
+      botName: 'coder',
+      baseSha256: 'base_aaa',
+      proposedSha256: 'prop_bbb',
+      unifiedDiff: '',
+      addedLines: 1,
+      removedLines: 1,
+      reason: '固化本地门禁纪律',
+      status: 'pending',
+    };
+
+    renderWithProviders(
+      <SoulEditProposalCard proposal={noticeOnlyProposal} sessionId="ses_1" />,
+      { shell: createTestShell(backend) },
+    );
+
+    // Hydrated from GET /v1/inbox/inb_soul_hydrate_1 instead of rendering "暂无差异内容"
+    const viewport = await screen.findByTestId('soul-diff-viewport');
+    expect(viewport).toHaveTextContent('Always run full checks.');
+    expect(screen.queryByText('暂无差异内容')).not.toBeInTheDocument();
+
+    // Approve -> collapses to 34px row with kind="soul_edit" verified
+    await user.click(screen.getByTestId('soul-proposal-approve-btn'));
+    expect(
+      await screen.findByTestId('soul-edit-proposal-resolved'),
+    ).toHaveTextContent('已批准更新 coder 的 SOUL.md (+1 -1)');
+
+    // Expanding collapsed historical row still displays hydrated diff
+    await user.click(screen.getByTestId('soul-edit-resolved-toggle'));
+    expect(screen.getByTestId('soul-diff-viewport')).toHaveTextContent(
+      'Always run full checks.',
+    );
+
+    // Verify fake-backend strictly rejects soul_edit resolve missing kind with HTTP 422
+    backend.inbox.push({
+      id: 'inb_soul_422_check',
+      kind: 'soul_edit' as never,
+      state: 'pending',
+      bot_id: 'bot_coder',
+      session_id: 'ses_1',
+      run_id: 'run_1',
+      title: 'Update SOUL.md',
+      summary: '',
+      payload: { bot_id: 'bot_coder', unified_diff: '' },
+      resolution: null,
+      created_at: backend.stamp(),
+      resolved_at: null,
+      expires_at: null,
+      revision: 1,
+    });
+    const res422 = await backend.handle({
+      method: 'POST',
+      path: '/v1/inbox/inb_soul_422_check/resolve',
+      query: new URLSearchParams(),
+      body: { decision: 'allow' },
+      authorization: `Bearer ${backend.token}`,
+    });
+    expect(res422.status).toBe(422);
+  });
+
+  it('safely hydrates diff from real useInbox InfiniteData ({ pages }) and direct inboxItem cache without crashing', async () => {
+    const backend = new FakeBackend();
+    const infiniteItem: InboxItem = {
+      id: 'inb_soul_inf_1',
+      kind: 'soul_edit' as never,
+      state: 'pending',
+      bot_id: 'bot_coder',
+      session_id: 'ses_1',
+      run_id: 'run_1',
+      title: 'Update SOUL.md',
+      summary: '来自 InfiniteData 缓存',
+      payload: {
+        inbox_item_id: 'inb_soul_inf_1',
+        bot_id: 'bot_coder',
+        bot_name: 'coder',
+        unified_diff: [
+          '@@ -1,1 +1,2 @@',
+          ' # coder',
+          '+Hydrated from InfiniteData pages cache.',
+        ].join('\n'),
+        added_lines: 1,
+        removed_lines: 0,
+      },
+      resolution: null,
+      created_at: backend.stamp(),
+      resolved_at: null,
+      expires_at: null,
+      revision: 1,
+    };
+    backend.inbox.push(infiniteItem);
+
+    const directItem: InboxItem = {
+      ...infiniteItem,
+      id: 'inb_soul_direct_1',
+      payload: {
+        inbox_item_id: 'inb_soul_direct_1',
+        bot_id: 'bot_coder',
+        bot_name: 'coder',
+        unified_diff: [
+          '@@ -1,1 +1,2 @@',
+          ' # coder',
+          '+Hydrated from direct inboxItem cache.',
+        ].join('\n'),
+        added_lines: 1,
+        removed_lines: 0,
+      },
+    };
+
+    function MixedCacheHarness() {
+      const queryClient = useQueryClient();
+      const inboxQuery = useInbox({ state: 'pending', limit: 100 });
+      const [seeded, setSeeded] = useState(false);
+
+      useEffect(() => {
+        // Seed both a null ['inbox', 'item', ...] entry and a populated single-item cache entry
+        queryClient.setQueryData(queryKeys.inboxItem('inb_other_null'), null);
+        queryClient.setQueryData(
+          queryKeys.inboxItem('inb_soul_direct_1'),
+          directItem,
+        );
+        setSeeded(true);
+      }, [queryClient]);
+
+      if (!seeded || inboxQuery.items.length === 0) return null;
+
+      return (
+        <>
+          <div data-testid="card-from-infinite">
+            <SoulEditProposalCard
+              proposal={{
+                inboxItemId: 'inb_soul_inf_1',
+                botId: 'bot_coder',
+                botName: 'coder',
+                baseSha256: 'b1',
+                proposedSha256: 'p1',
+                unifiedDiff: '',
+                addedLines: 1,
+                removedLines: 0,
+                reason: null,
+                status: 'pending',
+              }}
+            />
+          </div>
+          <div data-testid="card-from-direct">
+            <SoulEditProposalCard
+              proposal={{
+                inboxItemId: 'inb_soul_direct_1',
+                botId: 'bot_coder',
+                botName: 'coder',
+                baseSha256: 'b2',
+                proposedSha256: 'p2',
+                unifiedDiff: '',
+                addedLines: 1,
+                removedLines: 0,
+                reason: null,
+                status: 'pending',
+              }}
+            />
+          </div>
+        </>
+      );
+    }
+
+    renderWithProviders(<MixedCacheHarness />, {
+      shell: createTestShell(backend),
+    });
+
+    const infiniteHost = await screen.findByTestId('card-from-infinite');
+    expect(infiniteHost).toHaveTextContent(
+      'Hydrated from InfiniteData pages cache.',
+    );
+
+    const directHost = screen.getByTestId('card-from-direct');
+    expect(directHost).toHaveTextContent(
+      'Hydrated from direct inboxItem cache.',
+    );
+  });
+});

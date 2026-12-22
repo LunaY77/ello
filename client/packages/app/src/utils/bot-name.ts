@@ -1,7 +1,7 @@
 /**
  * Bot 唯一名称规范化、创建/编辑校验与最长前缀 `@` 提及解析的单一真相源。
  *
- * 与后端 `python/packages/ello/src/ello/services/bots/naming.py` 保持 100% 语义一致：
+ * 与后端 `server/biz/service/bot/` 命名校验逻辑保持 100% 语义一致：
  * - NFC 归一化、剥离首尾水平空白与前导 `@`、折叠连续水平空白为单个空格；
  * - 长度 `1..64` 字符，支持中文与带空格多词名称，禁止 `@ / \ ` [ ] < >` 与控制/换行字符；
  * - 全 Unicode 大小写无关唯一键 `name_key = name.toLowerCase()`；

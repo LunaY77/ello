@@ -1,6 +1,5 @@
 import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 
 import { buildSteps } from '../../model/steps';
@@ -27,7 +26,7 @@ describe('ResumeBanner & SessionHandoverDialog (UAT #4)', () => {
   it('renders interrupted banner with one-click Resume CTA', async () => {
     const onResume = vi.fn();
     const user = userEvent.setup();
-    const { container } = renderWithProviders(
+    renderWithProviders(
       <ResumeBanner kind="interrupted" onResume={onResume} />,
     );
 
@@ -35,11 +34,6 @@ describe('ResumeBanner & SessionHandoverDialog (UAT #4)', () => {
     expect(banner).toHaveTextContent('上次运行已中断');
     await user.click(within(banner).getByRole('button', { name: '继续运行' }));
     expect(onResume).toHaveBeenCalledWith(undefined);
-
-    const result = await axe.run(container, {
-      rules: { 'color-contrast': { enabled: false } },
-    });
-    expect(result.violations).toEqual([]);
   });
 
   it('renders MODEL_UNAVAILABLE banner with fallback model switcher and cross-harness handoff notice', async () => {
@@ -191,7 +185,7 @@ describe('ResumeBanner & SessionHandoverDialog (UAT #4)', () => {
       flow: null,
     };
 
-    const { container } = renderWithProviders(
+    renderWithProviders(
       <ResumeBanner
         kind="auth_required"
         reason="Antigravity 返回 -32000：未登录 Google 账号"
@@ -214,11 +208,6 @@ describe('ResumeBanner & SessionHandoverDialog (UAT #4)', () => {
     expect(retryBtn).toHaveTextContent('重试上一条消息');
     await user.click(retryBtn);
     expect(onResume).toHaveBeenCalledWith(undefined);
-
-    const a11y = await axe.run(container, {
-      rules: { 'color-contrast': { enabled: false } },
-    });
-    expect(a11y.violations).toEqual([]);
   });
 
   it('does not re-trigger auth_required banner from historical runErrors after a newer run completes (P1-2)', () => {

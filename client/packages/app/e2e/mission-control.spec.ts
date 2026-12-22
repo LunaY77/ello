@@ -1,11 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 
-import {
-  SHELL_TOKEN,
-  SHELL_URL,
-  startFakeShell,
-  type FakeShell,
-} from './fake-shell';
+import { connectToShell } from './connect-helper';
+import { startFakeShell, type FakeShell } from './fake-shell';
 
 let shell: FakeShell | null = null;
 
@@ -14,20 +10,15 @@ test.afterEach(async () => {
   shell = null;
 });
 
-async function connect(page: Page) {
-  await page.goto('/');
-  await expect(page.getByRole('heading', { name: '连接 Ello' })).toBeVisible();
-  await page.getByLabel('地址').fill(SHELL_URL);
-  await page.getByLabel('Token').fill(SHELL_TOKEN);
-  await page.getByRole('button', { name: '连接' }).click();
-  await expect(page.getByRole('navigation', { name: 'Bots' })).toBeVisible();
+async function connect(page: Page, url: string) {
+  await connectToShell(page, url);
 }
 
 test('Mission Control (C27 v3 Phase 1): zero-form 9+ bot multi-select, delegation tree with read-only Checklist, morphing approval, and Cmd+Shift+U', async ({
   page,
 }) => {
   shell = await startFakeShell();
-  await connect(page);
+  await connect(page, shell.url);
 
   await page.getByTestId('rail-tasks').click();
 

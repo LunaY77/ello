@@ -1,6 +1,10 @@
 import { SessionComposer, type SessionComposerProps } from './SessionComposer';
 
-export { SessionComposer, type SessionComposerProps } from './SessionComposer';
+export {
+  SessionComposer,
+  type SessionComposerProps,
+  type SessionComposerSubmitMeta,
+} from './SessionComposer';
 
 export type ComposerProps = SessionComposerProps;
 

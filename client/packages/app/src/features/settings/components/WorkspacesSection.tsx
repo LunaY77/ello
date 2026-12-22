@@ -6,7 +6,6 @@ import {
   FolderGit2,
   GitBranch,
   Plus,
-  Star,
   Trash2,
 } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
@@ -47,47 +46,23 @@ import { useI18n } from '@/hooks/use-i18n';
 import type { Project, Worktree } from '@/lib/api';
 import { describeError } from '@/lib/errors';
 import { getOverlaysActions } from '@/store/overlays';
-import { useDefaultWorkspaceId, usePrefsActions } from '@/store/prefs';
 import { cn } from '@/utils/cn';
 
 function ProjectWorktreesPanel({
   project,
-  isDefault,
-  onSetDefault,
   onRequestCreateWorktree,
   onRequestRemoveProject,
+  onRequestDeleteWorktree,
+  deletingWorktreeId,
 }: {
   project: Project;
-  isDefault: boolean;
-  onSetDefault: () => void;
   onRequestCreateWorktree: () => void;
   onRequestRemoveProject: () => void;
+  onRequestDeleteWorktree: (worktree: Worktree) => void;
+  deletingWorktreeId: string | null;
 }) {
   const { pick } = useI18n();
-  const shell = useShell();
   const { worktrees, isLoading } = useProjectWorktrees(project.id);
-  const [deletingId, setDeletingId] = useState<string | null>(null);
-
-  const handleDeleteWorktree = async (wt: Worktree) => {
-    if (!shell || deletingId) return;
-    setDeletingId(wt.id);
-    try {
-      await shell.api.deleteWorktree(wt.id);
-      await shell.queryClient.invalidateQueries({
-        queryKey: queryKeys.worktrees(project.id),
-      });
-      toast.success(
-        pick({
-          zh: `已移除工作树 ${wt.display_name || wt.branch}`,
-          en: `Removed worktree ${wt.display_name || wt.branch}`,
-        }),
-      );
-    } catch (error) {
-      toast.error(describeError(error).text);
-    } finally {
-      setDeletingId(null);
-    }
-  };
 
   return (
     <div className="border-t border-border/60 bg-muted/25 px-4 py-3">
@@ -111,17 +86,6 @@ function ProjectWorktreesPanel({
             <Plus aria-hidden="true" className="size-3" />
             <span>{pick({ zh: '新增 Worktree', en: 'New worktree' })}</span>
           </Button>
-          {!isDefault && (
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              onClick={onSetDefault}
-            >
-              <Star aria-hidden="true" className="size-3" />
-              <span>{pick({ zh: '设为默认', en: 'Set default' })}</span>
-            </Button>
-          )}
           <Button
             type="button"
             variant="ghost"
@@ -176,13 +140,13 @@ function ProjectWorktreesPanel({
                   type="button"
                   variant="ghost"
                   size="icon-xs"
-                  loading={deletingId === wt.id}
+                  loading={deletingWorktreeId === wt.id}
                   aria-label={pick({
                     zh: `移除工作树 ${wt.display_name || wt.branch}`,
                     en: `Remove worktree ${wt.display_name || wt.branch}`,
                   })}
                   onClick={() => {
-                    void handleDeleteWorktree(wt);
+                    onRequestDeleteWorktree(wt);
                   }}
                 >
                   <Trash2
@@ -202,19 +166,19 @@ function ProjectWorktreesPanel({
 function WorkspaceRow({
   project,
   expanded,
-  isDefault,
   onToggleExpand,
-  onSetDefault,
   onRequestCreateWorktree,
   onRequestRemoveProject,
+  onRequestDeleteWorktree,
+  deletingWorktreeId,
 }: {
   project: Project;
   expanded: boolean;
-  isDefault: boolean;
   onToggleExpand: () => void;
-  onSetDefault: () => void;
   onRequestCreateWorktree: () => void;
   onRequestRemoveProject: () => void;
+  onRequestDeleteWorktree: (worktree: Worktree) => void;
+  deletingWorktreeId: string | null;
 }) {
   const { pick } = useI18n();
   const [copied, setCopied] = useState(false);
@@ -274,11 +238,6 @@ function WorkspaceRow({
               <span className="truncate text-[13px] font-medium text-foreground">
                 {project.name}
               </span>
-              {isDefault && (
-                <span className="rounded-[5px] bg-accent px-1.5 py-0.5 text-[10px] font-medium text-foreground">
-                  {pick({ zh: '默认', en: 'Default' })}
-                </span>
-              )}
               {project.default_branch && (
                 <span className="rounded-[5px] border border-border bg-muted/50 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
                   {project.default_branch}
@@ -325,10 +284,10 @@ function WorkspaceRow({
       {expanded && (
         <ProjectWorktreesPanel
           project={project}
-          isDefault={isDefault}
-          onSetDefault={onSetDefault}
           onRequestCreateWorktree={onRequestCreateWorktree}
           onRequestRemoveProject={onRequestRemoveProject}
+          onRequestDeleteWorktree={onRequestDeleteWorktree}
+          deletingWorktreeId={deletingWorktreeId}
         />
       )}
     </div>
@@ -343,10 +302,12 @@ export function WorkspacesSection() {
   const { query, sectionMatched } = useSettingsSearch();
 
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
-  const defaultProjectId = useDefaultWorkspaceId();
-  const setDefaultWorkspaceId = usePrefsActions().setDefaultWorkspaceId;
   const [createTarget, setCreateTarget] = useState<Project | null>(null);
   const [removeTarget, setRemoveTarget] = useState<Project | null>(null);
+  const [removeWorktreeTarget, setRemoveWorktreeTarget] = useState<{
+    project: Project;
+    worktree: Worktree;
+  } | null>(null);
 
   // 新建 Worktree 弹窗表单状态
   const formId = useId();
@@ -356,13 +317,12 @@ export function WorkspacesSection() {
   const [wtError, setWtError] = useState<string | null>(null);
   const [creatingWt, setCreatingWt] = useState(false);
   const [removingProject, setRemovingProject] = useState(false);
+  const [deletingWorktreeId, setDeletingWorktreeId] = useState<string | null>(
+    null,
+  );
 
   const cancelRemoveRef = useRef<HTMLButtonElement>(null);
-
-  const effectiveDefaultId =
-    (defaultProjectId && projects.some((p) => p.id === defaultProjectId)
-      ? defaultProjectId
-      : projects[0]?.id) ?? null;
+  const cancelRemoveWtRef = useRef<HTMLButtonElement>(null);
 
   const filteredProjects =
     query.trim().length > 0 && !sectionMatched
@@ -449,8 +409,34 @@ export function WorkspacesSection() {
     }
   };
 
+  const handleConfirmDeleteWorktree = async () => {
+    if (!removeWorktreeTarget || !shell || deletingWorktreeId) return;
+    const { project, worktree } = removeWorktreeTarget;
+    setDeletingWorktreeId(worktree.id);
+    try {
+      await shell.api.deleteWorktree(worktree.id);
+      await shell.queryClient.invalidateQueries({
+        queryKey: queryKeys.worktrees(project.id),
+      });
+      await shell.queryClient.invalidateQueries({
+        queryKey: queryKeys.bootstrap(),
+      });
+      toast.success(
+        pick({
+          zh: `已移除工作树 ${worktree.display_name || worktree.branch}`,
+          en: `Removed worktree ${worktree.display_name || worktree.branch}`,
+        }),
+      );
+      setRemoveWorktreeTarget(null);
+    } catch (error) {
+      toast.error(describeError(error).text);
+    } finally {
+      setDeletingWorktreeId(null);
+    }
+  };
+
   const nestedRepoChoices = createTarget
-    ? ['.', ...(createTarget.nested_repos ?? [])]
+    ? ['.', ...createTarget.nested_repos]
     : ['.'];
 
   return (
@@ -536,21 +522,11 @@ export function WorkspacesSection() {
               key={project.id}
               project={project}
               expanded={Boolean(expandedIds[project.id])}
-              isDefault={effectiveDefaultId === project.id}
               onToggleExpand={() => {
                 setExpandedIds((prev) => ({
                   ...prev,
                   [project.id]: !prev[project.id],
                 }));
-              }}
-              onSetDefault={() => {
-                setDefaultWorkspaceId(project.id);
-                toast.success(
-                  pick({
-                    zh: `已将 ${project.name} 设为默认工作目录`,
-                    en: `Set ${project.name} as default workspace`,
-                  }),
-                );
               }}
               onRequestCreateWorktree={() => {
                 openCreateWorktree(project);
@@ -558,6 +534,10 @@ export function WorkspacesSection() {
               onRequestRemoveProject={() => {
                 setRemoveTarget(project);
               }}
+              onRequestDeleteWorktree={(worktree) => {
+                setRemoveWorktreeTarget({ project, worktree });
+              }}
+              deletingWorktreeId={deletingWorktreeId}
             />
           ))}
         </SettingsGroup>
@@ -719,6 +699,61 @@ export function WorkspacesSection() {
               }}
             >
               {pick({ zh: '移出列表', en: 'Remove' })}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* 移除 Worktree 二次确认弹窗（默认聚焦取消按钮） */}
+      <Dialog
+        open={removeWorktreeTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setRemoveWorktreeTarget(null);
+        }}
+      >
+        <DialogContent
+          className="max-w-[420px]"
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
+            cancelRemoveWtRef.current?.focus();
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle>
+              {pick({ zh: '移除 Worktree', en: 'Remove worktree' })}
+            </DialogTitle>
+            <DialogDescription className={cn('text-xs')}>
+              {removeWorktreeTarget
+                ? pick({
+                    zh: `确认移除工作树「${removeWorktreeTarget.worktree.display_name || removeWorktreeTarget.worktree.branch}」（${removeWorktreeTarget.worktree.path}）？`,
+                    en: `Remove worktree "${removeWorktreeTarget.worktree.display_name || removeWorktreeTarget.worktree.branch}" (${removeWorktreeTarget.worktree.path})?`,
+                  })
+                : ''}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              ref={cancelRemoveWtRef}
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={deletingWorktreeId !== null}
+              onClick={() => {
+                setRemoveWorktreeTarget(null);
+              }}
+            >
+              {pick({ zh: '取消', en: 'Cancel' })}
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              size="sm"
+              loading={deletingWorktreeId !== null}
+              onClick={() => {
+                void handleConfirmDeleteWorktree();
+              }}
+            >
+              {pick({ zh: '确认移除', en: 'Remove' })}
             </Button>
           </DialogFooter>
         </DialogContent>

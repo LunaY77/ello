@@ -1,11 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 
-import {
-  SHELL_TOKEN,
-  SHELL_URL,
-  startFakeShell,
-  type FakeShell,
-} from './fake-shell';
+import { connectToShell, openBotHistoryChat } from './connect-helper';
+import { startFakeShell, type FakeShell } from './fake-shell';
 
 let shell: FakeShell | null = null;
 
@@ -14,13 +10,8 @@ test.afterEach(async () => {
   shell = null;
 });
 
-async function connect(page: Page) {
-  await page.goto('/');
-  await expect(page.getByRole('heading', { name: '连接 Ello' })).toBeVisible();
-  await page.getByLabel('地址').fill(SHELL_URL);
-  await page.getByLabel('Token').fill(SHELL_TOKEN);
-  await page.getByRole('button', { name: '连接' }).click();
-  await expect(page.getByRole('navigation', { name: 'Bots' })).toBeVisible();
+async function connect(page: Page, url: string) {
+  await connectToShell(page, url);
 }
 
 test('home inbox, @Bot dispatch, and synchronized Bot × Project sidebar', async ({
@@ -28,20 +19,23 @@ test('home inbox, @Bot dispatch, and synchronized Bot × Project sidebar', async
 }) => {
   shell = await startFakeShell();
   await page.setViewportSize({ width: 1440, height: 900 });
-  await connect(page);
+  await connect(page, shell.url);
 
   await expect(page.getByTestId('home-bot-picker')).toBeVisible();
   await expect(page.getByTestId('top-chrome-left')).toContainText('Ello');
   const nav = page.getByRole('navigation', { name: 'Bots' });
   await expect(nav.getByText('Dev Lead').first()).toBeVisible();
-  await expect(nav.getByText('AgentCatalog 权限审查').first()).toBeVisible();
 
-  // Open a project conversation and verify synchronized active state in both trees
-  await nav.getByText('AgentCatalog 权限审查').first().click();
+  // Open historical sessions from right-panel Chats -> they appear in left sidebar as open workspace tabs
+  await openBotHistoryChat(page, 'Dev Lead', 'wt-5-connectors');
+  await openBotHistoryChat(page, 'Dev Lead', 'AgentCatalog 权限审查');
+  await expect(nav.getByText('AgentCatalog 权限审查').first()).toBeVisible();
+  await expect(nav.getByText('wt-5-connectors').first()).toBeVisible();
+
   await expect(page.getByRole('log', { name: '对话' })).toBeVisible();
   await expect(page.getByText(/AgentCatalog\.resolve/).first()).toBeVisible();
 
-  // Right-click conversation row -> verify 9-item menu opens
+  // Right-click open conversation row -> verify context menu opens
   await nav.getByText('wt-5-connectors').first().click({ button: 'right' });
   const menu = page.getByRole('menu');
   await expect(menu.getByRole('menuitem', { name: /重命名/ })).toBeVisible();
@@ -61,10 +55,9 @@ test('conversation actions, Composer model/context popovers, and hybrid right pa
 }) => {
   shell = await startFakeShell();
   await page.setViewportSize({ width: 1440, height: 900 });
-  await connect(page);
+  await connect(page, shell.url);
 
-  const nav = page.getByRole('navigation', { name: 'Bots' });
-  await nav.getByText('AgentCatalog 权限审查').first().click();
+  await openBotHistoryChat(page, 'Dev Lead', 'AgentCatalog 权限审查');
 
   // AI reply bottom actions & Composer pre-seeded comment chip
   await expect(
@@ -130,7 +123,7 @@ test('conversation actions, Composer model/context popovers, and hybrid right pa
       .getByText('每日技术早报', { exact: true }),
   ).toBeVisible();
   await page.getByTestId('rail-connectors').click();
-  await expect(nonBotsMain.getByText(/OneBot v11/)).toBeVisible();
+  await expect(nonBotsMain.getByText(/长连接/)).toBeVisible();
   await page.getByTestId('rail-account').click();
   await page.getByRole('radio', { name: 'EN', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Connectors' })).toBeVisible();
@@ -142,7 +135,7 @@ test('Radix Select and DND TimePickerInput have zero horizontal shift under pref
   shell = await startFakeShell();
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.setViewportSize({ width: 1280, height: 720 });
-  await connect(page);
+  await connect(page, shell.url);
 
   await page.getByTestId('rail-account').click();
   await page.getByRole('button', { name: '设置…' }).click();

@@ -39,15 +39,72 @@ const STRIPPED_HEADERS = new Set([
   'content-length',
 ]);
 
+function parseIpv4Octets(
+  hostname: string,
+): [number, number, number, number] | null {
+  const parts = hostname.split('.');
+  if (parts.length !== 4) return null;
+  const nums: number[] = [];
+  for (const part of parts) {
+    if (!/^(?:0|[1-9]\d{0,2})$/.test(part)) return null;
+    const value = Number(part);
+    if (value < 0 || value > 255) return null;
+    nums.push(value);
+  }
+  const [a, b, c, d] = nums;
+  if (
+    a === undefined ||
+    b === undefined ||
+    c === undefined ||
+    d === undefined
+  ) {
+    return null;
+  }
+  return [a, b, c, d];
+}
+
 function isLoopbackHostname(hostname: string): boolean {
   const lower = hostname.trim().toLowerCase();
-  return (
-    lower === 'localhost' ||
-    lower === '127.0.0.1' ||
-    lower === '::1' ||
-    lower === '[::1]' ||
-    /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(lower)
-  );
+  if (lower === 'localhost' || lower === '::1' || lower === '[::1]') {
+    return true;
+  }
+  const octets = parseIpv4Octets(lower);
+  return octets !== null && octets[0] === 127;
+}
+
+/**
+ * 判断主机名是否属于受信任的私网 / Tailscale 边界：
+ * - 回环：`127.0.0.0/8`、`localhost`、`::1`
+ * - Tailscale：`100.64.0.0/10`、`fd7a:115c:a1e0::/48`、`*.ts.net`
+ * - RFC1918 私网 / 局域网：`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`、`fc00::/7`、`fe80::/10`、`*.local`
+ */
+export function isPrivateOrTailscaleHostname(hostname: string): boolean {
+  const lower = hostname.trim().toLowerCase();
+  if (isLoopbackHostname(lower)) return true;
+  if (lower.endsWith('.ts.net') || lower.endsWith('.local')) {
+    return !lower.startsWith('.') && !lower.includes('..');
+  }
+  const octets = parseIpv4Octets(lower);
+  if (octets) {
+    const [a, b] = octets;
+    if (a === 10) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    return false;
+  }
+  const unbracketed =
+    lower.startsWith('[') && lower.endsWith(']') ? lower.slice(1, -1) : lower;
+  if (unbracketed.includes(':')) {
+    const firstHextet = unbracketed.split(':')[0] ?? '';
+    if (/^[0-9a-f]{1,4}$/.test(firstHextet)) {
+      const value = Number.parseInt(firstHextet, 16);
+      // ULA fc00::/7（含 Tailscale fd7a:115c:a1e0::/48）与链路本地 fe80::/10
+      if ((value & 0xfe00) === 0xfc00) return true;
+      if ((value & 0xffc0) === 0xfe80) return true;
+    }
+  }
+  return false;
 }
 
 function hasControlChar(value: string): boolean {
@@ -60,27 +117,49 @@ function hasControlChar(value: string): boolean {
   return false;
 }
 
+interface ValidatedProxyTarget {
+  url: URL;
+  normalizedBasePath: string;
+}
+
 /**
- * 校验并拼接受控代理目标 URL（完整保留 `proxy.rs` 安全红线）：
- * - `local` 仅允许回环地址；
- * - `manual` 仅允许 `https:` 或回环 `http:`，拒绝内嵌凭据；
- * - 路径强制限定 `/v1` 前缀且禁止 `..`、`.`、反斜杠、`@` 与控制字符。
+ * 内部校验并解析受控代理目标 URL 与规范化反代子路径：
+ * - 严格拒绝 `baseUrl` 中的控制字符、内嵌凭据、查询参数 `?`、片段 `#`、反斜杠、相对路径段与 `/v1/*` 前缀；
+ * - `local` 仅允许回环地址且不允许附加子路径；
+ * - `manual` / `paired` 仅允许 `https:` 或受信任私网/Tailscale/回环 `http:`；
+ * - `reqPath` 严格拒绝控制字符、`#`、反斜杠、`@` 与未规范化前的 `.` / `..` / 编码穿越；
+ * - 构造最终规范化 `URL` 后统一基于 `finalUrl.pathname` 校验 `/v1` 边界。
  */
-export function validateProxyTargetUrl(
+function resolveValidatedProxyTarget(
   source: ProxyTokenSource,
   baseUrl: string,
   reqPath: string,
-): URL {
-  const trimmedBase = baseUrl.trim().replace(/\/+$/, '').replace(/\/v1$/, '');
+): ValidatedProxyTarget {
+  if (hasControlChar(baseUrl)) {
+    throw new Error('服务地址包含非法字符');
+  }
+  const rawBase = baseUrl.trim();
+  if (
+    !rawBase ||
+    rawBase.includes('?') ||
+    rawBase.includes('#') ||
+    rawBase.includes('\\')
+  ) {
+    throw new Error('服务地址不允许包含查询参数、片段标识符或非法字符');
+  }
+
   let parsedBase: URL;
   try {
-    parsedBase = new URL(trimmedBase);
+    parsedBase = new URL(rawBase);
   } catch {
     throw new Error(`无效的服务地址: ${baseUrl}`);
   }
 
   if (parsedBase.username || parsedBase.password) {
     throw new Error('服务地址不允许包含用户名或密码');
+  }
+  if (parsedBase.search !== '' || parsedBase.hash !== '') {
+    throw new Error('服务地址不允许包含查询参数或片段标识符');
   }
 
   if (source === 'local') {
@@ -94,19 +173,57 @@ export function validateProxyTargetUrl(
     if (parsedBase.protocol === 'https:') {
       // ok
     } else if (parsedBase.protocol === 'http:') {
-      if (!isLoopbackHostname(parsedBase.hostname)) {
-        throw new Error('远端连接仅允许 HTTPS 或回环 HTTP 地址');
+      if (!isPrivateOrTailscaleHostname(parsedBase.hostname)) {
+        throw new Error('远端连接仅允许 HTTPS 或私网/Tailscale/回环 HTTP 地址');
       }
     } else {
       throw new Error('不支持的协议，仅允许 http/https');
     }
   }
 
+  // 在 WHATWG URL 折叠 `..`/`.` 之前校验原始 baseUrl 路径，阻断相对段与编码穿越
+  const rawAfterScheme = rawBase.replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//, '');
+  const slashIdx = rawAfterScheme.indexOf('/');
+  const rawBasePath = slashIdx >= 0 ? rawAfterScheme.slice(slashIdx) : '';
+  if (
+    rawBasePath &&
+    (rawBasePath
+      .split('/')
+      .some((segment) => segment === '..' || segment === '.') ||
+      /%2e|%2f|%5c/i.test(rawBasePath))
+  ) {
+    throw new Error('服务地址路径不允许包含相对跳转段');
+  }
+
+  const cleanedBasePath = parsedBase.pathname.replace(/\/+$/, '');
+  const normalizedBasePath =
+    cleanedBasePath === '/v1'
+      ? ''
+      : cleanedBasePath.endsWith('/v1')
+        ? cleanedBasePath.slice(0, -3)
+        : cleanedBasePath;
+
+  if (
+    normalizedBasePath.includes('//') ||
+    normalizedBasePath === '/v1' ||
+    normalizedBasePath.startsWith('/v1/') ||
+    normalizedBasePath.includes('/v1/')
+  ) {
+    throw new Error('服务地址路径前缀不合法');
+  }
+  if (source === 'local' && normalizedBasePath !== '') {
+    throw new Error('本机连接不允许附加子路径');
+  }
+
   if (hasControlChar(reqPath)) {
     throw new Error('请求路径包含非法字符');
   }
   const trimmedPath = reqPath.trim();
-  if (trimmedPath.includes('\\') || trimmedPath.includes('@')) {
+  if (
+    trimmedPath.includes('#') ||
+    trimmedPath.includes('\\') ||
+    trimmedPath.includes('@')
+  ) {
     throw new Error('请求路径包含非法字符');
   }
   if (!(
@@ -129,15 +246,46 @@ export function validateProxyTargetUrl(
 
   let target: URL;
   try {
-    target = new URL(`${trimmedBase}${trimmedPath}`);
+    target = new URL(`${parsedBase.origin}${normalizedBasePath}${trimmedPath}`);
   } catch {
     throw new Error('拼接目标地址失败');
   }
 
-  if (target.host !== parsedBase.host || target.port !== parsedBase.port) {
+  if (
+    target.origin !== parsedBase.origin ||
+    target.host !== parsedBase.host ||
+    target.port !== parsedBase.port
+  ) {
     throw new Error('请求路径试图改变目标主机或端口');
   }
-  return target;
+  if (target.hash !== '') {
+    throw new Error('请求路径包含非法字符');
+  }
+
+  // 统一基于规范化后的 finalUrl.pathname 复核 `/v1` 边界，杜绝拼接绕过
+  const expectedV1Prefix = `${normalizedBasePath}/v1`;
+  if (
+    target.pathname !== expectedV1Prefix &&
+    !target.pathname.startsWith(`${expectedV1Prefix}/`)
+  ) {
+    throw new Error('代理仅允许访问 /v1/* 接口');
+  }
+
+  return { url: target, normalizedBasePath };
+}
+
+/**
+ * 校验并拼接受控代理目标 URL（完整保留 `proxy.rs` 安全红线）：
+ * - `local` 仅允许回环地址且禁止附加子路径；
+ * - `manual` / `paired` 仅允许 `https:` 或私网/Tailscale/回环 `http:`，拒绝内嵌凭据、`?`、`#` 与路径穿越；
+ * - 路径强制限定 `/v1` 前缀且禁止 `#`、`..`、`.`、反斜杠、`@` 与控制字符。
+ */
+export function validateProxyTargetUrl(
+  source: ProxyTokenSource,
+  baseUrl: string,
+  reqPath: string,
+): URL {
+  return resolveValidatedProxyTarget(source, baseUrl, reqPath).url;
 }
 
 /** 校验 HTTP 方法白名单。 */
@@ -149,10 +297,10 @@ export function parseProxyMethod(method: string): string {
   return upper;
 }
 
-/** 剥离 `Authorization`/`Host`/`Cookie`/`Proxy-Authorization` 等敏感头并注入主进程持有的 Bearer Token。 */
+/** 剥离 `Authorization`/`Host`/`Cookie`/`Proxy-Authorization` 等敏感头，并在需要鉴权时注入主进程持有的 Bearer Token。 */
 export function buildProxyHeaders(
   rawHeaders: Record<string, string> | undefined,
-  token: string,
+  token: string | null,
 ): Headers {
   const headers = new Headers();
   if (rawHeaders) {
@@ -167,7 +315,9 @@ export function buildProxyHeaders(
       headers.set(lower, value);
     }
   }
-  headers.set('authorization', `Bearer ${token}`);
+  if (token !== null) {
+    headers.set('authorization', `Bearer ${token}`);
+  }
   return headers;
 }
 
@@ -197,8 +347,8 @@ export class DesktopApiProxy {
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch;
   }
 
-  /** 检查主进程是否持有对应来源的有效 Token（不返回明文）。 */
-  hasToken(source: ProxyTokenSource): boolean {
+  /** 检查主进程是否持有对应来源（及可选多主机 `profileId`）的有效 Token（不返回明文）。 */
+  hasToken(source: ProxyTokenSource, profileId?: string): boolean {
     if (source === 'local') {
       try {
         this.tokenStore.readLocalToken();
@@ -208,21 +358,41 @@ export class DesktopApiProxy {
       }
     }
     try {
-      return this.tokenStore.loadRemoteToken() !== null;
+      return this.tokenStore.loadRemoteToken(profileId) !== null;
     } catch {
       return false;
     }
   }
 
-  /** 受控 HTTP 转发：注入 Bearer Token 并限制最大 32MB 响应体。 */
+  /** 受控 HTTP 转发：注入 Bearer Token（仅 `POST /v1/pairing/exchange` 允许匿名）并限制最大 32MB 响应体。 */
   async proxyHttp(request: ProxyHttpRequest): Promise<ProxyHttpResponse> {
-    const url = validateProxyTargetUrl(
+    const { url, normalizedBasePath } = resolveValidatedProxyTarget(
       request.source,
       request.baseUrl,
       request.path,
     );
     const method = parseProxyMethod(request.method);
-    const token = this.resolveToken(request.source, request.ephemeralToken);
+    let token: string | null;
+    if (request.anonymous) {
+      const expectedAnonymousPath = `${normalizedBasePath}/v1/pairing/exchange`;
+      if (
+        method !== 'POST' ||
+        url.pathname !== expectedAnonymousPath ||
+        url.search !== '' ||
+        url.hash !== '' ||
+        request.path.includes('?') ||
+        request.path.includes('#')
+      ) {
+        throw new Error('匿名代理仅允许用于 POST /v1/pairing/exchange');
+      }
+      token = null;
+    } else {
+      token = this.resolveToken(
+        request.source,
+        request.ephemeralToken,
+        request.profileId,
+      );
+    }
     const headers = buildProxyHeaders(request.headers, token);
     const timeoutMs = Math.min(
       MAX_TIMEOUT_MS,
@@ -274,7 +444,11 @@ export class DesktopApiProxy {
       request.baseUrl,
       request.path,
     );
-    const token = this.resolveToken(request.source, request.ephemeralToken);
+    const token = this.resolveToken(
+      request.source,
+      request.ephemeralToken,
+      request.profileId,
+    );
     const headers = buildProxyHeaders(request.headers, token);
     headers.set('accept', 'text/event-stream');
 
@@ -385,6 +559,7 @@ export class DesktopApiProxy {
   private resolveToken(
     source: ProxyTokenSource,
     ephemeralToken?: string,
+    profileId?: string,
   ): string {
     if (source === 'local') {
       return this.tokenStore.readLocalToken();
@@ -392,7 +567,7 @@ export class DesktopApiProxy {
     if (ephemeralToken !== undefined) {
       return validateToken(ephemeralToken);
     }
-    const loaded = this.tokenStore.loadRemoteToken();
+    const loaded = this.tokenStore.loadRemoteToken(profileId);
     if (!loaded) {
       throw new Error('未找到已保存的远端 token');
     }

@@ -1,0 +1,427 @@
+import { describe, expect, it } from 'vitest';
+
+import type { PromptPreviewResponse } from '../api/prompt-preview-api';
+
+import {
+  computeMonochromeBarSegments,
+  computePromptContextOverview,
+  estimatePromptTokens,
+  formatOverviewPct,
+  formatOverviewTokens,
+  isImeComposingEvent,
+  MONOCHROME_BAR_LOW_USAGE_FLOOR_PCT,
+  parsePromptLines,
+  resolveEffectiveContextWindow,
+  resolveModelContextWindow,
+} from './prompt-context-helpers';
+
+import type { HarnessInfo } from '@/lib/api';
+import { DEFAULT_CONTEXT_MAX_TOKENS } from '@/lib/composer';
+import {
+  botSpaceKey,
+  contextTabId,
+  getWorkbenchActions,
+  getWorkbenchState,
+  resetWorkbenchState,
+} from '@/store/workbench';
+
+const SAMPLE_PREVIEW: PromptPreviewResponse = {
+  bot_id: 'bot_lead',
+  session_id: 'sess_1',
+  harness_id: 'agy',
+  engine_channel: 'agy:first_turn_host_context',
+  channel_label: 'AGY · 首轮附注',
+  total_prompt_tokens: 4_200,
+  layers: [],
+};
+
+describe('prompt-context-helpers', () => {
+  it('formats overview token numbers and percentages cleanly', () => {
+    expect(formatOverviewTokens(0)).toBe('0');
+    expect(formatOverviewTokens(620)).toBe('620');
+    expect(formatOverviewTokens(18_400)).toBe('18.4K');
+    expect(formatOverviewTokens(1_000_000)).toBe('1M');
+    expect(formatOverviewTokens(1_500_000)).toBe('1.5M');
+
+    expect(formatOverviewPct(0)).toBe('0.0%');
+    expect(formatOverviewPct(0.02)).toBe('<0.1%');
+    expect(formatOverviewPct(1.84)).toBe('1.8%');
+    expect(formatOverviewPct(42.5)).toBe('42.5%');
+  });
+
+  it('estimates prompt tokens accurately and preserves baseline when unchanged', () => {
+    expect(estimatePromptTokens('   ')).toBe(0);
+    expect(
+      estimatePromptTokens('# lead\n你好世界', {
+        text: '# lead\n你好世界',
+        tokens: 580,
+      }),
+    ).toBe(580);
+    const grown = estimatePromptTokens(
+      '# lead\n你好世界\n新增一段较长的中文规则说明用于验证增量估算。',
+      { text: '# lead\n你好世界', tokens: 580 },
+    );
+    expect(grown).toBeGreaterThan(580);
+  });
+
+  it('maps low usage (<28%) to 28% visual floor and renders >=28% linearly', () => {
+    const low = computeMonochromeBarSegments({
+      promptTokens: 4_200,
+      toolsTokens: 6_800,
+      messagesTokens: 7_400,
+      totalUsed: 18_400,
+      maxTokens: 1_000_000,
+    });
+    const lowUsedSum = low.promptPct + low.toolsPct + low.messagesPct;
+    expect(lowUsedSum).toBeCloseTo(MONOCHROME_BAR_LOW_USAGE_FLOOR_PCT, 5);
+    expect(low.freePct).toBeCloseTo(72, 5);
+    expect(low.promptPct).toBeCloseTo((4_200 / 18_400) * 28, 4);
+    expect(low.toolsPct).toBeCloseTo((6_800 / 18_400) * 28, 4);
+    expect(low.messagesPct).toBeCloseTo((7_400 / 18_400) * 28, 4);
+
+    const high = computeMonochromeBarSegments({
+      promptTokens: 100_000,
+      toolsTokens: 100_000,
+      messagesTokens: 400_000,
+      totalUsed: 600_000,
+      maxTokens: 1_000_000,
+    });
+    expect(high.promptPct + high.toolsPct + high.messagesPct).toBeCloseTo(
+      60,
+      5,
+    );
+    expect(high.freePct).toBeCloseTo(40, 5);
+
+    const zero = computeMonochromeBarSegments({
+      promptTokens: 0,
+      toolsTokens: null,
+      messagesTokens: 0,
+      totalUsed: 0,
+      maxTokens: 1_000_000,
+    });
+    expect(zero).toEqual({
+      promptPct: 0,
+      toolsPct: 0,
+      messagesPct: 0,
+      freePct: 100,
+    });
+  });
+
+  it('computes honest session breakdown, unsegmented fallback, bot mode, and streaming non-zero snapshot', () => {
+    const withBreakdown = computePromptContextOverview({
+      mode: 'session',
+      sessionContext: {
+        tokens: 18_400,
+        prev_tokens: 16_000,
+        window: 1_000_000,
+        breakdown: {
+          precision: 'exact',
+          system_prompt: 2_560,
+          skills: 680,
+          memory_files: 960,
+          system_tools: 6_800,
+          messages: 7_400,
+          autocompact_buffer: 0,
+          free_space: 981_600,
+        },
+      },
+      promptPreview: SAMPLE_PREVIEW,
+      running: false,
+    });
+    expect(withBreakdown.hasBreakdown).toBe(true);
+    expect(withBreakdown.promptTokens).toBe(4_200);
+    expect(withBreakdown.toolsTokens).toBe(6_800);
+    expect(withBreakdown.messagesTokens).toBe(7_400);
+    expect(withBreakdown.freeTokens).toBe(981_600);
+    expect(withBreakdown.usedPct).toBeCloseTo(1.84, 2);
+
+    // Without breakdown: never fabricates toolsTokens
+    const withoutBreakdown = computePromptContextOverview({
+      mode: 'session',
+      sessionContext: {
+        tokens: 10_200,
+        prev_tokens: 10_200,
+        window: 1_000_000,
+      },
+      promptPreview: SAMPLE_PREVIEW,
+      running: false,
+    });
+    expect(withoutBreakdown.hasBreakdown).toBe(false);
+    expect(withoutBreakdown.toolsTokens).toBeNull();
+    expect(withoutBreakdown.promptTokens).toBe(4_200);
+    expect(withoutBreakdown.messagesTokens).toBe(6_000);
+
+    // Bot preview mode: messages = 0, tools = null
+    const botMode = computePromptContextOverview({
+      mode: 'bot',
+      promptPreview: SAMPLE_PREVIEW,
+      running: false,
+    });
+    expect(botMode.totalUsed).toBe(4_200);
+    expect(botMode.messagesTokens).toBe(0);
+    expect(botMode.toolsTokens).toBeNull();
+    expect(botMode.freeTokens).toBe(995_800);
+
+    // Streaming with transient 0 tokens retains non-zero snapshot
+    const streaming = computePromptContextOverview({
+      mode: 'session',
+      sessionContext: {
+        tokens: 0,
+        prev_tokens: 0,
+        window: 1_000_000,
+      },
+      promptPreview: SAMPLE_PREVIEW,
+      running: true,
+      lastNonZeroSnapshot: withBreakdown,
+    });
+    expect(streaming.totalUsed).toBe(18_400);
+    expect(streaming.toolsTokens).toBe(6_800);
+  });
+
+  it('Issue #295 regression: never clamps pre-Turn-1 window=0 to 1 and falls back to modelContextWindow -> DEFAULT_CONTEXT_MAX_TOKENS', () => {
+    const preTurnPreview: PromptPreviewResponse = {
+      ...SAMPLE_PREVIEW,
+      total_prompt_tokens: 2_100,
+    };
+
+    // Pre-Turn-1 with window === 0 + modelContextWindow: 1_000_000 renders 2.1K / 1M · 0.2%
+    const withModelWindow = computePromptContextOverview({
+      mode: 'session',
+      sessionContext: {
+        tokens: 0,
+        prev_tokens: 0,
+        window: 0,
+      },
+      promptPreview: preTurnPreview,
+      modelContextWindow: 1_000_000,
+      running: false,
+    });
+    expect(withModelWindow.totalUsed).toBe(2_100);
+    expect(withModelWindow.maxTokens).toBe(1_000_000);
+    expect(withModelWindow.freeTokens).toBe(997_900);
+    expect(formatOverviewTokens(withModelWindow.totalUsed)).toBe('2.1K');
+    expect(formatOverviewTokens(withModelWindow.maxTokens)).toBe('1M');
+    expect(formatOverviewPct(withModelWindow.usedPct)).toBe('0.2%');
+
+    // Pre-Turn-1 with window === 0 and 200K model window
+    const with200kModel = computePromptContextOverview({
+      mode: 'session',
+      sessionContext: {
+        tokens: 0,
+        prev_tokens: 0,
+        window: 0,
+      },
+      promptPreview: preTurnPreview,
+      modelContextWindow: 200_000,
+      running: false,
+    });
+    expect(with200kModel.maxTokens).toBe(200_000);
+    expect(formatOverviewTokens(with200kModel.maxTokens)).toBe('200.0K');
+    expect(formatOverviewPct(with200kModel.usedPct)).toBe('1.1%');
+
+    // Pre-Turn-1 with window === 0 and no catalog window falls back to DEFAULT_CONTEXT_MAX_TOKENS (never 1)
+    const fallbackDefault = computePromptContextOverview({
+      mode: 'session',
+      sessionContext: {
+        tokens: 0,
+        prev_tokens: 0,
+        window: 0,
+      },
+      promptPreview: preTurnPreview,
+      running: false,
+    });
+    expect(fallbackDefault.maxTokens).toBe(DEFAULT_CONTEXT_MAX_TOKENS);
+    expect(fallbackDefault.maxTokens).toBeGreaterThan(1);
+    expect(formatOverviewPct(fallbackDefault.usedPct)).toBe('0.2%');
+
+    // Positive session window always wins over modelContextWindow
+    expect(
+      resolveEffectiveContextWindow({
+        sessionWindow: 256_000,
+        modelContextWindow: 1_000_000,
+      }),
+    ).toBe(256_000);
+    // Negative / zero / NaN session window falls back cleanly
+    expect(
+      resolveEffectiveContextWindow({
+        sessionWindow: -10,
+        modelContextWindow: 200_000,
+      }),
+    ).toBe(200_000);
+    expect(
+      resolveEffectiveContextWindow({
+        sessionWindow: Number.NaN,
+        modelContextWindow: 0,
+      }),
+    ).toBe(DEFAULT_CONTEXT_MAX_TOKENS);
+
+    // Harness catalog lookup prioritizes session model -> bot default -> harness first model
+    const fakeHarnesses = [
+      {
+        harness_id: 'claude',
+        models: [
+          { model_id: 'claude-opus', context_window: 200_000 },
+          { model_id: 'claude-1m', context_window: 1_000_000 },
+        ],
+      },
+      {
+        harness_id: 'agy',
+        models: [{ model_id: 'gemini-4', context_window: 1_000_000 }],
+      },
+    ] as unknown as readonly HarnessInfo[];
+
+    expect(
+      resolveModelContextWindow({
+        harnesses: fakeHarnesses,
+        harnessId: 'claude',
+        sessionModel: 'claude-1m',
+        botDefaultModel: 'claude-opus',
+      }),
+    ).toBe(1_000_000);
+    expect(
+      resolveModelContextWindow({
+        harnesses: fakeHarnesses,
+        harnessId: 'claude',
+        sessionModel: null,
+        botDefaultModel: 'claude-opus',
+      }),
+    ).toBe(200_000);
+    expect(
+      resolveModelContextWindow({
+        harnesses: fakeHarnesses,
+        harnessId: 'agy',
+        sessionModel: null,
+        botDefaultModel: null,
+      }),
+    ).toBe(1_000_000);
+    expect(
+      resolveModelContextWindow({
+        harnesses: [],
+        harnessId: 'agy',
+        sessionModel: 'gemini-4',
+      }),
+    ).toBeNull();
+
+    // Cross-harness isolation: explicit harnessId missing from catalog must return null (never cross-scan other harnesses)
+    const partialHarnesses = [
+      {
+        harness_id: 'claude',
+        models: [
+          { model_id: 'Claude Opus 5.5', context_window: 200_000 },
+          { model_id: 'shared-model', context_window: 200_000 },
+        ],
+      },
+      {
+        harness_id: 'native',
+        models: [{ model_id: 'shared-model', context_window: 1_000_000 }],
+      },
+    ] as unknown as readonly HarnessInfo[];
+
+    expect(
+      resolveModelContextWindow({
+        harnesses: partialHarnesses,
+        harnessId: 'agy',
+        sessionModel: null,
+        botDefaultModel: 'Claude Opus 5.5',
+      }),
+    ).toBeNull();
+    expect(
+      resolveModelContextWindow({
+        harnesses: partialHarnesses,
+        harnessId: 'codex',
+        sessionModel: 'shared-model',
+        botDefaultModel: null,
+      }),
+    ).toBeNull();
+    // Same-named model resolves within its own harness without leaking across harnesses
+    expect(
+      resolveModelContextWindow({
+        harnesses: partialHarnesses,
+        harnessId: 'native',
+        sessionModel: 'shared-model',
+      }),
+    ).toBe(1_000_000);
+    // Fallback to DEFAULT_CONTEXT_MAX_TOKENS when explicit harness is absent from catalog
+    const missingHarnessOverview = computePromptContextOverview({
+      mode: 'session',
+      sessionContext: { tokens: 0, prev_tokens: 0, window: 0 },
+      promptPreview: preTurnPreview,
+      modelContextWindow: resolveModelContextWindow({
+        harnesses: partialHarnesses,
+        harnessId: 'agy',
+        sessionModel: null,
+        botDefaultModel: 'Claude Opus 5.5',
+      }),
+      running: false,
+    });
+    expect(missingHarnessOverview.maxTokens).toBe(DEFAULT_CONTEXT_MAX_TOKENS);
+  });
+
+  it('detects Chinese IME composing events and parses prompt lines safely', () => {
+    expect(isImeComposingEvent({ isComposing: true })).toBe(true);
+    expect(isImeComposingEvent({ keyCode: 229 })).toBe(true);
+    expect(isImeComposingEvent({ nativeEvent: { isComposing: true } })).toBe(
+      true,
+    );
+    expect(isImeComposingEvent({ nativeEvent: { keyCode: 229 } })).toBe(true);
+    expect(
+      isImeComposingEvent({
+        isComposing: false,
+        keyCode: 27,
+        nativeEvent: { isComposing: false, keyCode: 27 },
+      }),
+    ).toBe(false);
+
+    const parsed = parsePromptLines(
+      '# Runtime\n- Workspace: /tmp/ello\nPlain line',
+    );
+    expect(parsed).toEqual([
+      { kind: 'heading', text: '# Runtime' },
+      { kind: 'key-value', prefix: '- Workspace:', text: ' /tmp/ello' },
+      { kind: 'plain', text: 'Plain line' },
+    ]);
+  });
+
+  it('opens and upgrades context SpaceTab idempotently with at most one context tab per bot space', () => {
+    resetWorkbenchState();
+    const actions = getWorkbenchActions();
+    actions.activateBotSpace('bot_a', 'Home');
+
+    expect(contextTabId('bot_a', 'sess_42')).toBe('context:session:sess_42');
+    expect(contextTabId('bot_a', null)).toBe('context:bot:bot_a');
+
+    // Start from bot-level preview (e.g. / or /new)
+    const botTab = actions.openContextTab('bot_a', {
+      sessionId: null,
+      title: '提示词与上下文',
+    });
+    expect(botTab.id).toBe('context:bot:bot_a');
+
+    // Opening a session context tab in the same bot space upgrades in-place without leaving an orphan duplicate
+    const tab1 = actions.openContextTab('bot_a', {
+      sessionId: 'sess_42',
+      title: '提示词与上下文',
+    });
+    const tab2 = actions.openContextTab('bot_a', {
+      sessionId: 'sess_42',
+      title: '提示词与上下文',
+    });
+    expect(tab1.id).toBe('context:session:sess_42');
+    expect(tab2.id).toBe(tab1.id);
+
+    const layout = getWorkbenchState().spacesByKey[botSpaceKey('bot_a')];
+    expect(layout?.secondary?.tabs).toHaveLength(1);
+    expect(layout?.secondary?.activeTabId).toBe('context:session:sess_42');
+    expect(layout?.focusedPane).toBe('secondary');
+
+    // Switching back to bot-level or another session still keeps strictly 1 context tab
+    const nextBotTab = actions.openContextTab('bot_a', {
+      sessionId: null,
+      title: '提示词与上下文',
+    });
+    expect(nextBotTab.id).toBe('context:bot:bot_a');
+    const updatedLayout = getWorkbenchState().spacesByKey[botSpaceKey('bot_a')];
+    expect(updatedLayout?.secondary?.tabs).toHaveLength(1);
+    expect(updatedLayout?.secondary?.activeTabId).toBe('context:bot:bot_a');
+  });
+});

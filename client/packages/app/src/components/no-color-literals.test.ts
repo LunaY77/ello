@@ -15,11 +15,35 @@ const sources = import.meta.glob<string>(
   },
 );
 
+const HEX_LITERAL_RE = /#[0-9a-f]{3,8}\b(?![-\w])/i;
+const COLOR_FN_RE = /\b(rgb|rgba|oklch|hsl)\(/;
+
 describe('color literals', () => {
-  it.each(Object.keys(sources))('%s uses tokens only', (path) => {
-    const text = sources[path];
-    if (!text) throw new Error(`missing source for ${path}`);
-    expect(text).not.toMatch(/#[0-9a-f]{3,8}\b(?![-\w])/i);
-    expect(text).not.toMatch(/\b(rgb|rgba|oklch|hsl)\(/);
+  it('uses design tokens only across all non-UI component sources', () => {
+    const entries = Object.entries(sources);
+    expect(entries.length).toBeGreaterThan(0);
+
+    const violations: string[] = [];
+    for (const [path, text] of entries) {
+      if (!text) {
+        violations.push(`${path}: missing source`);
+        continue;
+      }
+      const hexMatch = text.match(HEX_LITERAL_RE);
+      if (hexMatch) {
+        violations.push(`${path}: hex color literal "${hexMatch[0]}"`);
+      }
+      const fnMatch = text.match(COLOR_FN_RE);
+      if (fnMatch) {
+        violations.push(`${path}: color function literal "${fnMatch[0]}"`);
+      }
+    }
+
+    expect(
+      violations,
+      violations.length > 0
+        ? `Color literal violations (${violations.length}):\n${violations.join('\n')}`
+        : undefined,
+    ).toEqual([]);
   });
 });

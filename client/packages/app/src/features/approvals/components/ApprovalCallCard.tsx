@@ -9,10 +9,19 @@ import { Link } from 'react-router';
 
 import { actionView, BASH_DEFAULT_TIMEOUT, headline } from '../model/action';
 import {
+  extractChoiceQuestionTitle,
+  extractLinkedWorkItemId,
+  formatChoiceAnswerLabel,
+  resolveChoiceSemanticState,
+} from '../model/choice';
+import {
+  extractSoulEditProposalFromInbox,
+  isSoulEditInboxItem,
+} from '../model/soul-edit';
+import {
   approvalArgumentsOf,
   approvalStatusOf,
   approvalToolOf,
-  STATUS_TEXT,
 } from '../model/status';
 import { ALREADY_ANSWERED_TEXT } from '../model/use-answer';
 import { findApproval, useWatchApprovals } from '../model/use-approvals';
@@ -21,6 +30,7 @@ import { ActionDetail } from './ActionDetail';
 import { AnswerButtons } from './AnswerButtons';
 import { NeedsYouInlinePrompt } from './NeedsYouInlinePrompt';
 import { ResultBlock } from './ResultBlock';
+import { SoulEditProposalCard } from './SoulEditProposalCard';
 import { StatusBadge } from './StatusBadge';
 
 import { CollapsibleRegion } from '@/components/motion';
@@ -86,36 +96,21 @@ export function ApprovalCallCard({
   return <Card approval={approval} tool={tool} args={args} />;
 }
 
+/**
+ * 窄栏卡片内将超长审批 ID（如 30 字符 ULID `inb_01MA9...`）收拢为前缀 + 末 6 位短码，
+ * 完整 ID 仍通过 `title` 与 `aria-label` 暴露，避免右侧徽标在窄宽下挤压左侧标题逐字竖排。
+ */
+function formatCompactApprovalId(id: string): string {
+  if (id.length <= 14) return `#${id}`;
+  return `#${id.slice(0, 4)}…${id.slice(-6)}`;
+}
+
 function decidedViaLabel(approval: InboxItem): string | null {
   const res = approval.resolution as { decided_via?: unknown } | null;
   if (!res || typeof res.decided_via !== 'string' || !res.decided_via) {
     return null;
   }
   return res.decided_via;
-}
-
-function choiceAnswerLabel(
-  approval: InboxItem,
-  status: ReturnType<typeof approvalStatusOf>,
-): string | null {
-  if (status === 'pending') return null;
-  const res = approval.resolution as Record<string, unknown> | null;
-  if (res) {
-    for (const key of [
-      'selected_label',
-      'option_label',
-      'answer',
-      'note',
-      'selected_option_id',
-      'decision',
-    ]) {
-      const value = res[key];
-      if (typeof value === 'string' && value.trim()) {
-        return value.trim();
-      }
-    }
-  }
-  return STATUS_TEXT[status];
 }
 
 function Card({
@@ -137,26 +132,31 @@ function Card({
   );
   const status = approvalStatusOf(approval);
 
-  // R5.6：决策类（kind === 'choice'）在对话流收口为极简单行 [Needs you] <标题> [Open]，收归右栏 ItemDetail 作答；
-  // 高危执行审批（cmd / browser_write / computer_foreground 等）严格留在下方就地审批。
+  if (isSoulEditInboxItem(approval)) {
+    return (
+      <SoulEditProposalCard
+        proposal={extractSoulEditProposalFromInbox(approval)}
+        sessionId={approval.session_id}
+      />
+    );
+  }
+
+  // 所有决策类（kind === 'choice'，含显式关联与自动建单的工作项）统一收口为极简单行
+  // NeedsYouInlinePrompt，按四态解耦展示，点击 100% 路由至右侧栏 ItemDetailView。
   if (approval.kind === 'choice') {
     const payload = approval.payload as Record<string, unknown>;
-    const choiceTitle =
-      approval.title ||
-      (typeof payload.question === 'string' && payload.question) ||
-      approval.summary ||
-      headline(view);
-    const linkedItemId =
-      (typeof payload.item_id === 'string' && payload.item_id) || approval.id;
-    const resolvedAnswer =
-      choiceAnswerLabel(approval, status) ??
-      (resolvedElsewhere ? ALREADY_ANSWERED_TEXT : null);
+    const choiceTitle = extractChoiceQuestionTitle(approval, headline(view));
+    const linkedItemId = extractLinkedWorkItemId(payload);
+    const semanticState = resolveChoiceSemanticState(approval, status);
+    const resolvedAnswer = formatChoiceAnswerLabel(approval, status);
     return (
       <NeedsYouInlinePrompt
         itemId={linkedItemId}
+        inboxId={approval.id}
         title={choiceTitle}
         resolvedAnswer={resolvedAnswer}
-        active={selectedItemId === linkedItemId}
+        semanticState={semanticState}
+        active={Boolean(linkedItemId && selectedItemId === linkedItemId)}
       />
     );
   }
@@ -173,8 +173,8 @@ function Card({
         data-security-surface="true"
         className="security-surface my-1 flex flex-col gap-3 rounded-[10px] border border-[var(--sec-border)] bg-[var(--sec-surface)] px-4 py-3.5 text-[var(--sec-fg)] shadow-[var(--sec-shadow)]"
       >
-        <div className="flex items-start justify-between gap-2.5">
-          <div className="flex min-w-0 flex-1 items-start gap-2.5">
+        <div className="flex flex-wrap items-start justify-between gap-x-2.5 gap-y-1.5">
+          <div className="flex min-w-[min(100%,148px)] flex-1 items-start gap-2.5">
             <span
               aria-hidden
               title="等待你的确认"
@@ -193,9 +193,16 @@ function Card({
               )}
             </div>
           </div>
-          <div className="flex shrink-0 items-center gap-1.5 pt-0.5 text-[11px] text-[var(--sec-muted)]">
-            <span className="inline-flex h-5 items-center rounded-[5px] border border-[var(--sec-border)] bg-[var(--sec-code-bg)] px-1.5 font-mono text-[11px] font-medium text-[var(--sec-muted)] tabular-nums">
-              #{approval.id}
+          <div className="ml-auto flex shrink-0 items-center gap-1.5 pt-0.5 text-[11px] text-[var(--sec-muted)]">
+            <span
+              data-testid="approval-id-badge"
+              title={`#${approval.id}`}
+              aria-label={`#${approval.id}`}
+              className="inline-flex h-5 max-w-[96px] items-center rounded-[5px] border border-[var(--sec-border)] bg-[var(--sec-code-bg)] px-1.5 font-mono text-[11px] font-medium text-[var(--sec-muted)] tabular-nums"
+            >
+              <span className="truncate">
+                {formatCompactApprovalId(approval.id)}
+              </span>
             </span>
             {bashTimeout !== null && (
               <span className="font-mono tabular-nums">{bashTimeout}s</span>
@@ -283,7 +290,13 @@ function Card({
               {ALREADY_ANSWERED_TEXT}
             </span>
           )}
-          <span className="hidden @[420px]:inline">#{approval.id}</span>
+          <span
+            title={`#${approval.id}`}
+            aria-label={`#${approval.id}`}
+            className="hidden max-w-[96px] truncate @[420px]:inline"
+          >
+            {formatCompactApprovalId(approval.id)}
+          </span>
           {via && <span className="hidden @[420px]:inline">{via}</span>}
           {resolvedTime && <span>{resolvedTime}</span>}
           <span className="font-sans">

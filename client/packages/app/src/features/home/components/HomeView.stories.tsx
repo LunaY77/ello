@@ -101,14 +101,6 @@ export const EnglishLocale: Story = {
   args: { locale: 'en' },
 };
 
-export const CommandPaletteOpen: Story = {
-  args: { dialog: 'palette' },
-};
-
-export const NewBotDialogOpen: Story = {
-  args: { dialog: 'new-bot' },
-};
-
 export const AddProjectDialogOpen: Story = {
   args: { dialog: 'add-project' },
 };

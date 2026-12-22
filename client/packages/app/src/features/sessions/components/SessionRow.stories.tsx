@@ -114,6 +114,38 @@ export const CurrentPinnedUnread: Story = {
   },
 };
 
+export const IncomingDelegation: Story = {
+  args: {
+    delegationSourceBotName: 'lead',
+    session: sessionOf({
+      id: 's-delegation-incoming',
+      title: '复原 Needs you 单行',
+      session_kind: 'delegation',
+      parent_session_id: 's-lead-root',
+      project_id: SEED_PROJECT_IDS.ello,
+      unread_count: 1,
+      active_run: {
+        id: 'd'.repeat(32),
+        status: 'running',
+        started_at: minutesAgo(1),
+      },
+      updated_at: minutesAgo(1),
+    }),
+  },
+};
+
+export const OpenInSecondarySplit: Story = {
+  args: {
+    inSecondarySplit: true,
+    session: sessionOf({
+      id: 's-split-right',
+      title: '五轮快验修复',
+      project_id: SEED_PROJECT_IDS.ello,
+      updated_at: minutesAgo(4),
+    }),
+  },
+};
+
 export const WorstCaseArchivedMutedOverflow: Story = {
   args: {
     session: sessionOf({

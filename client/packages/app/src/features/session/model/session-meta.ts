@@ -9,7 +9,59 @@ import {
   type ReasoningEffort,
   type Session,
   type SessionPermissionMode,
+  type Worktree,
 } from '@/lib/api';
+
+export interface DefaultSessionWorkspace {
+  projectId: string | null;
+  worktreeId: string | null;
+}
+
+/**
+ * 解析新建 `project` 会话的默认工作区绑定（`project_id` + 主 `worktree_id`）：
+ * 1. 若显式传入有效的 `preferredWorktreeId`，直接继承其 `project_id` 与 `worktree_id`；
+ * 2. 若显式传入 `preferredProjectId`，匹配该项目的默认主 worktree（缺省取首个）；
+ * 3. 若 Bot 自身已授权绑定项目（`bot.project_ids[0]`），绑定该项目及其主 worktree；
+ * 4. 其余情况诚实返回 `{ projectId: null, worktreeId: null }`，绝不静默兜底伪造 `projects[0]`。
+ */
+export function resolveDefaultSessionWorkspace(params: {
+  bot?: Pick<Bot, 'project_ids'> | null;
+  worktrees: readonly Pick<Worktree, 'id' | 'project_id' | 'is_primary'>[];
+  preferredProjectId?: string | null;
+  preferredWorktreeId?: string | null;
+}): DefaultSessionWorkspace {
+  const { bot, worktrees, preferredProjectId, preferredWorktreeId } = params;
+
+  const findPrimaryWorktreeId = (projectId: string): string | null => {
+    const projectWts = worktrees.filter((wt) => wt.project_id === projectId);
+    const primary = projectWts.find((wt) => wt.is_primary) ?? projectWts[0];
+    return primary?.id ?? null;
+  };
+
+  if (preferredWorktreeId) {
+    const matched = worktrees.find((wt) => wt.id === preferredWorktreeId);
+    if (matched) {
+      return { projectId: matched.project_id, worktreeId: matched.id };
+    }
+  }
+
+  if (preferredProjectId) {
+    return {
+      projectId: preferredProjectId,
+      worktreeId: findPrimaryWorktreeId(preferredProjectId),
+    };
+  }
+
+  const botProjectId = bot?.project_ids[0] ?? null;
+  if (botProjectId) {
+    return {
+      projectId: botProjectId,
+      worktreeId: findPrimaryWorktreeId(botProjectId),
+    };
+  }
+
+  return { projectId: null, worktreeId: null };
+}
 
 export interface ResolvedSessionContext {
   session: Session | null;

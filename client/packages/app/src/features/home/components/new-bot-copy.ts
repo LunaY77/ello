@@ -5,13 +5,7 @@ import type { LocalizedText } from '@/lib/i18n';
 
 /** `NewBotDialog v2.1` 内部可展开的浮层标识（同一时刻最多展开一个）。 */
 export type NewBotPopoverId =
-  | 'templates'
-  | 'avatar'
-  | 'engine'
-  | 'perm'
-  | 'projects'
-  | 'tools'
-  | 'connectors';
+  'templates' | 'avatar' | 'engine' | 'perm' | 'projects' | 'connectors';
 
 /** 4 档思考强度分段器选项（v2.1 一键直点，零下拉框）。 */
 export type SegmentedEffortId = 'low' | 'medium' | 'high' | 'max';
@@ -128,15 +122,7 @@ export const NEW_BOT_COPY = {
   fastBadge: { zh: '快速', en: 'Fast' },
   projects: { zh: '关联项目', en: 'Projects' },
   noProjects: { zh: '暂无项目', en: 'No projects' },
-  tools: { zh: '工具', en: 'Tools' },
   connectors: { zh: '连接器', en: 'Connectors' },
-  toolWeb: { zh: '联网搜索', en: 'Web search' },
-  toolWebAgyTip: {
-    zh: 'Antigravity 内置开启',
-    en: 'Built-in with Antigravity',
-  },
-  toolBrowser: { zh: '内嵌浏览器', en: 'Browser' },
-  toolTerminal: { zh: '终端命令', en: 'Terminal' },
   cancel: { zh: '取消', en: 'Cancel' },
   create: { zh: '创建 Bot', en: 'Create Bot' },
   creating: { zh: '正在创建…', en: 'Creating…' },

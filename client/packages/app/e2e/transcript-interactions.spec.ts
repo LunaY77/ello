@@ -1,11 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 
-import {
-  SHELL_TOKEN,
-  SHELL_URL,
-  startFakeShell,
-  type FakeShell,
-} from './fake-shell';
+import { connectToShell, openBotHistoryChat } from './connect-helper';
+import { startFakeShell, type FakeShell } from './fake-shell';
 
 let shell: FakeShell | null = null;
 
@@ -14,13 +10,8 @@ test.afterEach(async () => {
   shell = null;
 });
 
-async function connect(page: Page) {
-  await page.goto('/');
-  await expect(page.getByRole('heading', { name: '连接 Ello' })).toBeVisible();
-  await page.getByLabel('地址').fill(SHELL_URL);
-  await page.getByLabel('Token').fill(SHELL_TOKEN);
-  await page.getByRole('button', { name: '连接' }).click();
-  await expect(page.getByRole('navigation', { name: 'Bots' })).toBeVisible();
+async function connect(page: Page, url: string) {
+  await connectToShell(page, url);
 }
 
 test('frameless 3-level trace, 3-tier noise filter, turn rail, Reply quote bar, and safe dual-mode Rewind/Restore', async ({
@@ -28,16 +19,19 @@ test('frameless 3-level trace, 3-tier noise filter, turn rail, Reply quote bar, 
 }) => {
   shell = await startFakeShell();
   await page.setViewportSize({ width: 1440, height: 900 });
-  await connect(page);
+  await connect(page, shell.url);
 
-  const nav = page.getByRole('navigation', { name: 'Bots' });
-  await nav.getByText('AgentCatalog 权限审查').first().click();
+  await openBotHistoryChat(page, 'Dev Lead', 'AgentCatalog 权限审查');
 
   const log = page.getByRole('log', { name: '对话' });
   await expect(log.getByText(/AgentCatalog\.resolve/).first()).toBeVisible();
 
-  // 1. Frameless L1 -> L2 -> L3 progressive disclosure
-  const l1Trigger = log.getByRole('button', { name: /工作了/ }).first();
+  // 1. Frameless ProcessTimeline progressive disclosure (State D lightweight on s-acl)
+  const l1Trigger = log
+    .getByTestId('process-trace')
+    .first()
+    .getByRole('button')
+    .first();
   await expect(l1Trigger).toHaveAttribute('aria-expanded', 'false');
   await l1Trigger.click();
   await expect(l1Trigger).toHaveAttribute('aria-expanded', 'true');
@@ -124,10 +118,9 @@ test('btw side chat streaming, approval, Add to chat merge, lossless Promote, an
 }) => {
   shell = await startFakeShell();
   await page.setViewportSize({ width: 1440, height: 900 });
-  await connect(page);
+  await connect(page, shell.url);
 
-  const nav = page.getByRole('navigation', { name: 'Bots' });
-  await nav.getByText('AgentCatalog 权限审查').first().click();
+  await openBotHistoryChat(page, 'Dev Lead', 'AgentCatalog 权限审查');
 
   // Open btw side chat from assistant message
   await page.getByRole('button', { name: '从此回复分支' }).first().click();
@@ -161,7 +154,7 @@ test('btw side chat streaming, approval, Add to chat merge, lossless Promote, an
     .getByRole('button', { name: '关闭 AgentCatalog 权限审查' })
     .click();
   await page.getByRole('button', { name: '从此回复分支' }).first().click();
-  await nav.getByText('wt-5-connectors').first().click();
+  await openBotHistoryChat(page, 'Dev Lead', 'wt-5-connectors');
   await page.getByRole('button', { name: '从此回复分支' }).first().click();
   const promoteTab = page.getByTestId('fork-thread-tab');
   const promoteInput = promoteTab.getByTestId('composer-editor');
@@ -187,7 +180,7 @@ test('Bot Home Chat Tidied memory audit & Undo, Hand off dialog (3 strategies), 
 }) => {
   shell = await startFakeShell();
   await page.setViewportSize({ width: 1440, height: 900 });
-  await connect(page);
+  await connect(page, shell.url);
 
   const nav = page.getByRole('navigation', { name: 'Bots' });
   await nav
@@ -219,7 +212,7 @@ test('Bot Home Chat Tidied memory audit & Undo, Hand off dialog (3 strategies), 
   await expect(receipt).toContainText('已撤回上次记忆整理');
 
   // Switch to project session: Continue in terminal + Hand off dialog (3 strategies)
-  await nav.getByText('AgentCatalog 权限审查').first().click();
+  await openBotHistoryChat(page, 'Dev Lead', 'AgentCatalog 权限审查');
   const termBtn = page.getByTestId('continue-in-terminal-btn');
   await expect(termBtn).toBeVisible();
   await termBtn.click();
@@ -237,15 +230,14 @@ test('Bot Home Chat Tidied memory audit & Undo, Hand off dialog (3 strategies), 
   await expect(page.getByTestId('handoff-receipt-received')).toBeVisible();
 });
 
-test('narrow 1024x720 3-pane header non-overlap, TurnRail gutter separation, modal overflow guard, and EN locale parity', async ({
+test('narrow 1024x720 3-pane header non-overlap, TurnRail gutter separation, modal overflow guard, and EN locale labels', async ({
   page,
 }) => {
   shell = await startFakeShell();
   await page.setViewportSize({ width: 1024, height: 720 });
-  await connect(page);
+  await connect(page, shell.url);
 
-  const nav = page.getByRole('navigation', { name: 'Bots' });
-  await nav.getByText('AgentCatalog 权限审查').first().click();
+  await openBotHistoryChat(page, 'Dev Lead', 'AgentCatalog 权限审查');
 
   // Send a second turn so TurnRail is active (>= 2 turns) when wide, while hidden below 440px center pane
   const primaryComposer = page
@@ -257,7 +249,8 @@ test('narrow 1024x720 3-pane header non-overlap, TurnRail gutter separation, mod
   await expect(
     page
       .getByRole('log', { name: '对话' })
-      .getByText('补充第 2 轮窄屏布局校验'),
+      .getByTestId('user-message-body')
+      .filter({ hasText: '补充第 2 轮窄屏布局校验' }),
   ).toBeVisible();
 
   // Open btw side chat so all 3 panes + SideChatsPopover are active simultaneously at 1024x720
@@ -319,13 +312,15 @@ test('narrow 1024x720 3-pane header non-overlap, TurnRail gutter separation, mod
     (userMsgBox?.x ?? 0) + (userMsgBox?.width ?? 0) - 1,
   );
 
-  // Switch locale to EN and verify ProcessTrace & MemoryTidy audit modal have zero Chinese leakage and zero horizontal overflow
+  // Switch locale to EN and verify ProcessTimeline & MemoryTidy audit modal have zero Chinese leakage and zero horizontal overflow
   await page.getByTestId('rail-account').click();
   await page.getByRole('radio', { name: 'EN', exact: true }).click();
   await page.keyboard.press('Escape');
   const log = page.getByRole('log', { name: 'Transcript' });
   await log
-    .getByRole('button', { name: /Worked/ })
+    .getByTestId('process-trace')
+    .first()
+    .getByRole('button')
     .first()
     .click();
   await expect(log.getByLabel('Done').first()).toBeVisible();
@@ -359,10 +354,9 @@ test('sent UserMessage renders leading-symbol-free inline atomic chips without f
 }) => {
   shell = await startFakeShell();
   await page.setViewportSize({ width: 1440, height: 900 });
-  await connect(page);
+  await connect(page, shell.url);
 
-  const nav = page.getByRole('navigation', { name: 'Bots' });
-  await nav.getByText('AgentCatalog 权限审查').first().click();
+  await openBotHistoryChat(page, 'Dev Lead', 'AgentCatalog 权限审查');
 
   await page.evaluate(() => {
     const win = window as unknown as { __copiedText?: string };
@@ -412,11 +406,11 @@ test('sent UserMessage renders leading-symbol-free inline atomic chips without f
     { kind: 'chat_mention', text: 'design-review', title: '#design-review' },
   ]);
 
-  await expect(log.getByText(/alice@example\.com/).last()).toBeVisible();
-  await expect(log.getByText(/\$100/).last()).toBeVisible();
-  await expect(log.getByText(/#ffffff/).last()).toBeVisible();
-
   const sentUserMsg = log.getByTestId('user-message').last();
+  await expect(sentUserMsg.getByText(/alice@example\.com/)).toBeVisible();
+  await expect(sentUserMsg.getByText(/\$100/)).toBeVisible();
+  await expect(sentUserMsg.getByText(/#ffffff/)).toBeVisible();
+
   const copyBtn = sentUserMsg.getByRole('button', { name: '复制消息' });
   await expect(copyBtn).toBeVisible();
   await copyBtn.click();
@@ -434,10 +428,9 @@ test('clicking interactive file and Bot chips in Assistant Markdown opens CodeBr
     FAKE_BACKEND_CHAR_MS: '5',
   });
   await page.setViewportSize({ width: 1440, height: 900 });
-  await connect(page);
+  await connect(page, shell.url);
 
-  const nav = page.getByRole('navigation', { name: 'Bots' });
-  await nav.getByText('AgentCatalog 权限审查').first().click();
+  await openBotHistoryChat(page, 'Dev Lead', 'AgentCatalog 权限审查');
 
   // Close right workspace panel first to verify clicking a chip auto-expands it
   await page.getByRole('button', { name: '收起右侧栏' }).click();

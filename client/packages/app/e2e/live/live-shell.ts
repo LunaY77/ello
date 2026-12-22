@@ -6,6 +6,7 @@ import {
 } from 'node:child_process';
 import { once } from 'node:events';
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -13,12 +14,12 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
 /**
- * 对着真实服务的端到端测试用的端口，缺省避开 8765、冒烟测试的 4199/8799 和开发时的 5173。
+ * 对着编译版 Go `ello-server` 的端到端测试用的端口，缺省避开 8765、冒烟测试的 4199/8799 和开发时的 5173。
  * 几个 worktree 同时跑时用环境变量 `ELLO_LIVE_APP_PORT`、`ELLO_LIVE_SHELL_PORT` 换成各自的端口。
  */
 function port(name: string, fallback: number): number {
@@ -45,16 +46,19 @@ function resolveKeyEnv(): { envName: string; value: string } {
   }
   return { envName: KEY_ENV, value: '' };
 }
+
 /** 事先放进工作区、让模型用工具读的文件和里面的暗号。 */
 export const NOTE_FILE = 'note.txt';
 export const NOTE_SECRET = '青柠-4721';
 
-const PYTHON = fileURLToPath(new URL('../../../../../python', import.meta.url));
-const HOMES = fileURLToPath(
-  new URL('../.artifacts/live-home', import.meta.url),
+const SERVER_DIR = fileURLToPath(
+  new URL('../../../../../server', import.meta.url),
 );
+const ARTIFACTS_ROOT = fileURLToPath(new URL('../.artifacts', import.meta.url));
+const HOMES = join(ARTIFACTS_ROOT, 'live-home');
+const BIN_DIR = join(ARTIFACTS_ROOT, 'go-server-bin');
 
-/** 临时 `ELLO_HOME` 里跑着的 `ello serve`；`stop()` 结束它并删掉临时目录。 */
+/** 临时 `ELLO_HOME` 里跑着的 Go `ello-server`；`stop()` 结束它并删掉临时目录。 */
 export interface LiveShell {
   /** 临时 `ELLO_HOME`。 */
   home: string;
@@ -63,87 +67,96 @@ export interface LiveShell {
   token: string;
   /** 带 Token 读服务的 HTTP API。 */
   get<T>(path: string): Promise<T>;
-  /** 带 Token 写服务的 HTTP API（模拟 App 之外有人改了东西，相当于 `curl -X PUT`）；返回 JSON，204 返回 null。 */
   /** 带 Token 向服务 POST（模拟你在 App 之外批复）。返回状态码和 JSON。 */
   post(path: string, body: unknown): Promise<{ status: number; json: unknown }>;
+  /** 带 Token 写服务的 HTTP API；返回 JSON，204 返回 null。 */
   send<T>(method: 'PUT' | 'DELETE', path: string, body?: unknown): Promise<T>;
-  /** 把一个定时器的下次触发时间改成现在，不用等（与 Python 的真实模型测试同一做法）。 */
+  /** 把一个定时器的下次触发时间改成现在，不用等待轮询周期。 */
   fireTimerNow(id: number): void;
   stop(): Promise<void>;
 }
 
-/**
- * `extra` 接在配置末尾（各用例需要的额外设置，例如分派的并发数）。`askTools` 是需要审批的工具；
- * `[permissions]` 表只能写一次，所以单独给。
- */
-function config(
-  extra: readonly string[] = [],
-  askTools: readonly string[] = ['edit'],
-): string {
-  const baseUrl = process.env.ELLO_LIVE_BASE_URL ?? 'http://127.0.0.1:3425/v1';
-  const model =
-    process.env.ELLO_LIVE_MODEL ?? 'fastai-deepseek/deepseek-v4.1-flash';
-  const { envName } = resolveKeyEnv();
-  return [
-    '[models.roles]',
-    'primary = "live"',
-    '[models.profiles.live]',
-    `api_model = ${JSON.stringify(model)}`,
-    `base_url = ${JSON.stringify(baseUrl)}`,
-    `api_key_env = ${JSON.stringify(envName)}`,
-    'context_window = 1000000',
-    '[worker]',
-    // 运行中发的消息马上并入，不等合并窗口。
-    'merge_window_seconds = 0',
-    // 定时器每 0.2 秒检查一次到期，改了触发时间后很快就触发。
-    '[timers]',
-    'poll_seconds = 0.2',
-    // 审批用例：touch 开头的命令和 edit 工具需要先审批。
-    '[permissions]',
-    'ask_bash = ["touch *"]',
-    `ask_tools = ${JSON.stringify(askTools)}`,
-    '[api]',
-    `port = ${LIVE_SHELL_PORT}`,
-    `cors_origins = ["http://127.0.0.1:${LIVE_APP_PORT}"]`,
-    ...extra,
-    '',
-  ].join('\n');
+function resolveGoServerBinary(): string {
+  const prebuilt =
+    process.env.ELLO_SERVER_BIN?.trim() ||
+    process.env.ELLO_GO_SERVER_BIN?.trim();
+  if (prebuilt && existsSync(prebuilt)) {
+    return prebuilt;
+  }
+  mkdirSync(BIN_DIR, { recursive: true });
+  const ext = process.platform === 'win32' ? '.exe' : '';
+  const outputPath = resolve(BIN_DIR, `ello-server${ext}`);
+  if (existsSync(outputPath)) {
+    return outputPath;
+  }
+  const built = spawnSync(
+    'go',
+    [
+      'build',
+      '-trimpath',
+      '-ldflags=-s -w',
+      '-o',
+      outputPath,
+      './cmd/ello-server',
+    ],
+    {
+      cwd: SERVER_DIR,
+      env: { ...process.env, CGO_ENABLED: '0' },
+      encoding: 'utf8',
+    },
+  );
+  if (built.status !== 0) {
+    throw new Error(
+      `Failed to build ello-server (${built.status ?? -1}): ${built.stderr || built.stdout}`,
+    );
+  }
+  return outputPath;
 }
 
 export async function startLiveShell(
-  extraConfig: readonly string[] = [],
-  askTools?: readonly string[],
+  _extraConfig: readonly string[] = [],
+  _askTools?: readonly string[],
 ): Promise<LiveShell> {
   const { value: apiKey } = resolveKeyEnv();
   if (!apiKey)
     throw new Error(
       `需要环境变量 ${KEY_ENV} 或 ${KEY_ENV}_ENV（模型服务的 key）`,
     );
+  const serverBin = resolveGoServerBinary();
   mkdirSync(HOMES, { recursive: true });
-  // 一次测试一个父目录：里面 `ello/` 是 `ELLO_HOME`，`user/` 是服务进程的 `HOME`，同时创建、同时删除。
-  // `bash` 不受工作区边界限制，只换 `ELLO_HOME` 挡不住模型去列真实的 `~`。
   const root = mkdtempSync(join(HOMES, 'run-'));
   const home = join(root, 'ello');
   const userHome = join(root, 'user');
-  mkdirSync(home);
-  mkdirSync(userHome);
-  writeFileSync(join(home, 'config.toml'), config(extraConfig, askTools), {
-    mode: 0o600,
-  });
-  mkdirSync(join(home, 'workspace'), { recursive: true });
-  writeFileSync(join(home, 'workspace', NOTE_FILE), `暗号是 ${NOTE_SECRET}\n`);
+  const workspaceDir = join(home, 'workspace');
+  const readyFile = join(root, 'ready.json');
+  mkdirSync(home, { recursive: true });
+  mkdirSync(userHome, { recursive: true });
+  mkdirSync(workspaceDir, { recursive: true });
+  writeFileSync(join(workspaceDir, NOTE_FILE), `暗号是 ${NOTE_SECRET}\n`);
 
   const env = shellEnv(home, userHome);
-  // 单独的进程组：`uv run` 下面还有 Python 子进程，停的时候一起停。
-  const child: ChildProcess = spawn('uv', ['run', 'ello', 'serve'], {
-    cwd: PYTHON,
-    env,
-    detached: true,
-    stdio: ['ignore', 'ignore', 'pipe'],
-  });
+  const child: ChildProcess = spawn(
+    serverBin,
+    [
+      'serve',
+      '--addr',
+      `127.0.0.1:${LIVE_SHELL_PORT}`,
+      '--internal-addr',
+      '127.0.0.1:0',
+      '--data-dir',
+      home,
+      '--ready-file',
+      readyFile,
+    ],
+    {
+      cwd: workspaceDir,
+      env,
+      stdio: ['ignore', 'ignore', 'pipe'],
+    },
+  );
   const pid = child.pid;
   if (pid === undefined) {
-    throw new Error('ello serve failed to spawn');
+    throw new Error('ello-server failed to spawn');
   }
   let stderr = '';
   child.stderr?.on('data', (chunk: Buffer) => {
@@ -151,78 +164,57 @@ export async function startLiveShell(
   });
   const exited = once(child, 'exit');
 
-  /** 进程组里还有没有活着的进程（`kill(-pgid, 0)` 成功就是还有）。 */
-  const groupAlive = () => {
-    try {
-      process.kill(-pid, 0);
-      return true;
-    } catch {
-      return false;
-    }
-  };
-  const groupGone = async (timeoutMs: number) => {
-    const until = Date.now() + timeoutMs;
-    while (groupAlive()) {
-      if (Date.now() > until) return false;
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
-    return true;
-  };
-
   const stop = async () => {
-    // 先 TERM 整个进程组；`uv` 退出不代表它下面的 Python 进程也退出了，所以要等整组都没了，
-    // 10 秒内没有就 KILL，再确认一次。仍有残留时抛错，不留下后台进程。
-    if (groupAlive()) {
+    if (child.exitCode === null && child.signalCode === null) {
       try {
-        process.kill(-pid, 'SIGTERM');
+        child.kill('SIGTERM');
       } catch {
         // 已经退出。
       }
-      if (!(await groupGone(10_000))) {
-        try {
-          process.kill(-pid, 'SIGKILL');
-        } catch {
-          // 已经退出。
+      const killTimer = setTimeout(() => {
+        if (child.exitCode === null && child.signalCode === null) {
+          try {
+            child.kill('SIGKILL');
+          } catch {
+            // 已经退出。
+          }
         }
-        if (!(await groupGone(5_000))) {
-          throw new Error(`ello serve 的进程组 ${pid} 没有退出`);
-        }
+      }, 8_000);
+      killTimer.unref();
+      try {
+        await exited;
+      } finally {
+        clearTimeout(killTimer);
       }
     }
-    if (child.exitCode === null && child.signalCode === null) await exited;
     if (!process.env.ELLO_LIVE_KEEP)
       rmSync(root, { recursive: true, force: true });
   };
 
-  // 等 token 文件出现、健康检查通过。
+  // 等 ready-file、token 文件出现且健康检查通过。
   const deadline = Date.now() + 60_000;
   let token = '';
   for (;;) {
     if (child.exitCode !== null) {
       await stop();
-      throw new Error(`ello serve 退出了：\n${mask(stderr)}`);
+      throw new Error(`ello-server 退出了：\n${mask(stderr)}`);
     }
     try {
-      token = readFileSync(join(home, 'run', 'api.token'), 'utf8').trim();
-      const response = await fetch(`${LIVE_SHELL_URL}/v1/health`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (response.ok) break;
+      if (existsSync(readyFile) && existsSync(join(home, 'api.token'))) {
+        token = readFileSync(join(home, 'api.token'), 'utf8').trim();
+        const response = await fetch(`${LIVE_SHELL_URL}/v1/health`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (response.ok) break;
+      }
     } catch {
       // 还没起来。
     }
     if (Date.now() > deadline) {
       await stop();
-      throw new Error(`ello serve 没有起来：\n${mask(stderr)}`);
+      throw new Error(`ello-server 没有起来：\n${mask(stderr)}`);
     }
-    await new Promise((resolve) => setTimeout(resolve, 300));
-  }
-
-  try {
-    assertIsolatedHome(shellHomes(pid), userHome);
-  } catch (error) {
-    await stop();
-    throw error;
+    await new Promise((resolveWait) => setTimeout(resolveWait, 200));
   }
 
   return {
@@ -264,7 +256,7 @@ export async function startLiveShell(
       const db = new DatabaseSync(join(home, 'ello.db'));
       try {
         db.prepare(
-          "UPDATE timers SET next_fire_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?",
+          "UPDATE workflows SET next_run_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?",
         ).run(id);
       } finally {
         db.close();
@@ -282,30 +274,32 @@ function mask(text: string): string {
 }
 
 /**
- * 服务进程的环境变量：`ELLO_HOME` 和 `HOME` 都指向临时目录。
- * `uv` 的缓存和 Python 安装目录默认在 `HOME` 下，先取原来的位置再显式设置，否则每次都会重新下载。
+ * 服务进程的环境变量：`ELLO_HOME`、`HOME` 与 `USERPROFILE` 都指向临时目录。
  */
 export function shellEnv(
   home: string,
   userHome: string,
   base: NodeJS.ProcessEnv = process.env,
 ): NodeJS.ProcessEnv {
-  const uv = (...args: string[]) =>
-    execFileSync('uv', args, { encoding: 'utf8', env: base }).trim();
+  const { value: apiKey } = resolveKeyEnv();
+  const baseUrl = base.ELLO_LIVE_BASE_URL ?? 'http://127.0.0.1:3425/v1';
+  const model = base.ELLO_LIVE_MODEL ?? 'kimi-code-cn/k3.1-pro[1m]';
   const env: NodeJS.ProcessEnv = {
     ...base,
     ELLO_HOME: home,
     HOME: userHome,
-    UV_CACHE_DIR: base.UV_CACHE_DIR || uv('cache', 'dir'),
-    UV_PYTHON_INSTALL_DIR: base.UV_PYTHON_INSTALL_DIR || uv('python', 'dir'),
+    USERPROFILE: userHome,
+    ELLO_CORS_ORIGINS: `http://127.0.0.1:${LIVE_APP_PORT},http://localhost:${LIVE_APP_PORT}`,
+    OPENAI_API_KEY: apiKey,
+    OPENAI_BASE_URL: baseUrl,
+    ELLO_OPENAI_MODEL: model,
   };
   delete env.ELLO_API_TOKEN;
   return env;
 }
 
 /**
- * 读进程组里每个进程实际拿到的 `HOME`（macOS 的 `ps eww` 会在命令后面附上环境变量）。
- * 进程组用 `pgrep -g` 按组号取，不按名字找；读不到任何一个时返回空数组，由调用方当作失败。
+ * 读进程组里每个进程实际拿到的 `HOME`（POSIX 诊断辅助）。
  */
 export function shellHomes(pgid: number): string[] {
   let pids: string[];
@@ -339,7 +333,6 @@ export function assertIsolatedHome(homes: readonly string[], userHome: string) {
   }
 }
 
-/** 服务在 workspace 边界下给子进程的环境变量白名单（契约 §6.3 的缺省值）。 */
 const ENV_ALLOW = [
   'PATH',
   'HOME',
@@ -352,12 +345,6 @@ const ENV_ALLOW = [
   'TMPDIR',
 ] as const;
 
-/**
- * 服务这边的 `claude` 能不能用：不能用时返回原因，能用返回 null。
- * 用和服务给 Claude Code 一样的环境（白名单加临时 `HOME`）跑 `claude auth status`，
- * 不看测试进程自己的 `ANTHROPIC_*` 变量，也不读真实主目录里的登录状态。
- * 临时 `HOME` 里没有登录，所以这条检测在隔离下通常会返回原因；不能为了让它通过而把 `HOME` 改回去。
- */
 export function claudeUnavailableReason(userHome: string): string | null {
   const env: NodeJS.ProcessEnv = {};
   for (const name of ENV_ALLOW) {

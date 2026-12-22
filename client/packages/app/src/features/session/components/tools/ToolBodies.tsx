@@ -1,11 +1,13 @@
 import { useState, type ReactNode } from 'react';
 
 import {
+  formatToolArguments,
   outputText,
   type BuiltinView,
   type ToolCall,
   type ToolView,
 } from '../../model/tool-view';
+import { TranscriptErrorBoundary } from '../transcript/TranscriptErrorBoundary';
 
 import { DiffView } from './DiffView';
 
@@ -33,8 +35,26 @@ export function ToolPanel({
   );
 }
 
-/** 展开内容：内置工具按工具名渲染；其余走通用渲染（参数与结果），永不报错。 */
+/** 展开内容：内置工具按工具名渲染；其余走通用渲染（参数与结果），外层由错误边界兜底绝不崩溃。 */
 export function ToolBody({
+  view,
+  call,
+}: {
+  view: ToolView;
+  call: ToolCall;
+}): ReactNode {
+  return (
+    <TranscriptErrorBoundary
+      resetKey={call.callId}
+      compact
+      label="工具详情渲染异常，已安全降级"
+    >
+      <ToolBodyContent view={view} call={call} />
+    </TranscriptErrorBoundary>
+  );
+}
+
+function ToolBodyContent({
   view,
   call,
 }: {
@@ -125,7 +145,9 @@ export function ToolBody({
 }
 
 function NewFile({ content, total }: { content: string; total: number }) {
-  const lines = content.split('\n');
+  const safeContent =
+    typeof content === 'string' ? content : outputText(content);
+  const lines = safeContent.split('\n');
   return (
     <ToolPanel className="whitespace-pre">
       {lines.slice(0, OUTPUT_LINES).join('\n')}
@@ -146,7 +168,8 @@ function Clipped({
   tone?: 'error';
 }) {
   const [all, setAll] = useState(false);
-  const lines = text.replace(/\n$/, '').split('\n');
+  const safeText = typeof text === 'string' ? text : outputText(text);
+  const lines = safeText.replace(/\n$/, '').split('\n');
   const shown = all ? lines : lines.slice(0, OUTPUT_LINES);
   return (
     <div>
@@ -251,15 +274,11 @@ function GrepBody({
 }
 
 function GenericBody({ view, call }: { view: ToolView; call: ToolCall }) {
-  const args = call.arguments;
-  let pretty = args;
-  try {
-    pretty = JSON.stringify(JSON.parse(args || '{}'), null, 2);
-  } catch {
-    // 参数不是合法 JSON（例如模型输出被截断）：原样显示。
-  }
-  const clip = (text: string) =>
-    text.split('\n').slice(0, GENERIC_LINES).join('\n');
+  const pretty = formatToolArguments(call.arguments);
+  const clip = (text: unknown) => {
+    const safe = typeof text === 'string' ? text : outputText(text);
+    return safe.split('\n').slice(0, GENERIC_LINES).join('\n');
+  };
   return (
     <ToolPanel className="flex flex-col gap-2">
       <div>

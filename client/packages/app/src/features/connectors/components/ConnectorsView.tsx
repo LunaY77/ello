@@ -22,16 +22,15 @@ import { useI18n } from '@/hooks/use-i18n';
 import type { Connector, UpdateConnectorInput } from '@/lib/api';
 import { describeError, isConflict } from '@/lib/errors';
 
+const SUPPORTED_CONNECTOR_KINDS = new Set(['github', 'feishu']);
+
 const CONNECTOR_PRESETS: readonly {
-  kind: string;
+  kind: 'github' | 'feishu';
   name: string;
   mark: string;
 }[] = [
   { kind: 'github', name: 'GitHub', mark: 'GH' },
   { kind: 'feishu', name: 'Feishu', mark: 'FS' },
-  { kind: 'qq', name: 'QQ', mark: 'QQ' },
-  { kind: 'slack', name: 'Slack', mark: 'SL' },
-  { kind: 'webhook', name: 'Webhook', mark: 'WH' },
 ];
 
 export interface ConnectorsViewProps {
@@ -46,6 +45,9 @@ export function ConnectorsView({
   const { t, pick } = useI18n();
   const shell = useShell();
   const { connectors, isLoading, refetch } = useConnectors();
+  const visibleConnectors = connectors.filter((item) =>
+    SUPPORTED_CONNECTOR_KINDS.has(item.kind),
+  );
   const { bots } = useBots();
   const [adding, setAdding] = useState(false);
 
@@ -219,13 +221,13 @@ export function ConnectorsView({
         </div>
       </PageHeader>
       <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-6 py-6">
-        {isLoading && connectors.length === 0 && (
+        {isLoading && visibleConnectors.length === 0 && (
           <div className="rounded-xl border border-border bg-card p-8 text-center text-sm text-muted-foreground">
             {pick({ zh: '正在加载连接器…', en: 'Loading connectors…' })}
           </div>
         )}
 
-        {!isLoading && connectors.length === 0 && (
+        {!isLoading && visibleConnectors.length === 0 && (
           <div className="flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-border bg-card/40 px-6 py-14 text-center">
             <Plug className="size-6 text-muted-foreground/70" />
             <p className="text-sm font-medium text-muted-foreground">
@@ -234,9 +236,9 @@ export function ConnectorsView({
           </div>
         )}
 
-        {connectors.length > 0 && (
+        {visibleConnectors.length > 0 && (
           <div className="flex flex-col gap-4">
-            {connectors.map((connector, index) => (
+            {visibleConnectors.map((connector, index) => (
               <ConnectorCard
                 key={connector.id}
                 connector={connector}

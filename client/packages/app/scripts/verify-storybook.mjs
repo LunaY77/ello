@@ -1,7 +1,9 @@
 import { readFile } from 'node:fs/promises';
 import http from 'node:http';
 import { createRequire } from 'node:module';
-import { extname, join, normalize, resolve } from 'node:path';
+import os from 'node:os';
+import { extname, join, normalize, resolve, sep } from 'node:path';
+import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 
 import { chromium } from '@playwright/test';
@@ -23,19 +25,70 @@ const MIME_TYPES = {
   '.woff2': 'font/woff2',
 };
 
+/**
+ * 解析 Storybook 巡检并发度：默认 `Math.min(os.availableParallelism(), 4)`，
+ * 避免在 2-vCPU CI Runner 上启动过多 Chromium 实例互相抢核；支持经环境变量覆盖。
+ */
+function resolveConcurrency(totalStories) {
+  const raw = process.env.VERIFY_STORYBOOK_CONCURRENCY;
+  if (raw !== undefined && raw.trim() !== '') {
+    const parsed = Number.parseInt(raw, 10);
+    if (!Number.isInteger(parsed) || parsed < 1) {
+      throw new Error(
+        `VERIFY_STORYBOOK_CONCURRENCY 必须为正整数，当前为：${raw}`,
+      );
+    }
+    return Math.min(parsed, totalStories);
+  }
+  const available =
+    typeof os.availableParallelism === 'function'
+      ? os.availableParallelism()
+      : os.cpus().length;
+  return Math.min(Math.max(1, available), 4, totalStories);
+}
+
+/**
+ * 启动带内存缓存与强缓存头的本地静态文件服务，消除数百次并发巡检时的重复磁盘读取。
+ */
 function startStaticServer(rootDir) {
+  const rootPrefix = rootDir.endsWith(sep) ? rootDir : `${rootDir}${sep}`;
+  /** @type {Map<string, Promise<{ data: Buffer; mime: string } | null>>} */
+  const cache = new Map();
+
+  function loadAsset(fullPath) {
+    let pending = cache.get(fullPath);
+    if (!pending) {
+      pending = readFile(fullPath)
+        .then((data) => ({
+          data,
+          mime: MIME_TYPES[extname(fullPath)] || 'application/octet-stream',
+        }))
+        .catch(() => null);
+      cache.set(fullPath, pending);
+    }
+    return pending;
+  }
+
   const server = http.createServer(async (req, res) => {
     try {
       const urlPath = (req.url || '/').split('?')[0];
       const rel = urlPath === '/' ? 'index.html' : urlPath.replace(/^\/+/, '');
       const fullPath = resolve(rootDir, normalize(rel));
-      if (!fullPath.startsWith(rootDir)) {
+      if (!fullPath.startsWith(rootPrefix)) {
         res.writeHead(403).end('Forbidden');
         return;
       }
-      const data = await readFile(fullPath);
-      const mime = MIME_TYPES[extname(fullPath)] || 'application/octet-stream';
-      res.writeHead(200, { 'Content-Type': mime }).end(data);
+      const asset = await loadAsset(fullPath);
+      if (!asset) {
+        res.writeHead(404).end('Not found');
+        return;
+      }
+      res
+        .writeHead(200, {
+          'Content-Type': asset.mime,
+          'Cache-Control': 'public, max-age=3600',
+        })
+        .end(asset.data);
     } catch {
       res.writeHead(404).end('Not found');
     }
@@ -57,8 +110,24 @@ function startStaticServer(rootDir) {
   });
 }
 
+function collectAxeViolations(axeResults, errors) {
+  for (const violation of axeResults.violations) {
+    const nodes = violation.nodes
+      .slice(0, 2)
+      .map((n) => n.target.join(' '))
+      .join(', ');
+    errors.push(
+      `a11y[${violation.id}] (${violation.impact}): ${violation.help} [${nodes}]`,
+    );
+  }
+}
+
 async function main() {
-  const indexRaw = await readFile(join(STATIC_DIR, 'index.json'), 'utf8');
+  const startedAt = performance.now();
+  const [indexRaw, axeSource] = await Promise.all([
+    readFile(join(STATIC_DIR, 'index.json'), 'utf8'),
+    readFile(AXE_PATH, 'utf8'),
+  ]);
   const index = JSON.parse(indexRaw);
   const stories = Object.values(index.entries || {}).filter(
     (entry) => entry.type === 'story',
@@ -72,14 +141,7 @@ async function main() {
   const failures = [];
   let checked = 0;
 
-  const tasks = [];
-  for (const story of stories) {
-    for (const theme of ['light', 'dark']) {
-      tasks.push({ id: story.id, theme });
-    }
-  }
-
-  const concurrency = Math.min(6, tasks.length);
+  const concurrency = resolveConcurrency(stories.length);
   let cursor = 0;
 
   async function runWorker() {
@@ -89,51 +151,110 @@ async function main() {
     const page = await context.newPage();
 
     try {
-      while (cursor < tasks.length) {
-        const task = tasks[cursor];
+      while (cursor < stories.length) {
+        const story = stories[cursor];
         cursor += 1;
-        const errors = [];
-        const onPageError = (err) => errors.push(`pageerror: ${err.message}`);
+
+        let activeErrors = [];
+        const onPageError = (err) =>
+          activeErrors.push(`pageerror: ${err.message}`);
         const onConsole = (msg) => {
           if (msg.type() === 'error') {
-            errors.push(`console.error: ${msg.text()}`);
+            activeErrors.push(`console.error: ${msg.text()}`);
           }
         };
         page.on('pageerror', onPageError);
         page.on('console', onConsole);
 
-        const targetUrl = `${server.url}/iframe.html?id=${encodeURIComponent(task.id)}&viewMode=story&globals=theme:${task.theme}`;
+        const lightErrors = [];
+        const darkErrors = [];
+        activeErrors = lightErrors;
+
+        // 通过 `verify=1` 与 `a11y.manual:!true` 关闭 addon-a11y 自动扫描，仅由本脚本独家执行一次确定性 axe.run()。
+        const targetUrl = `${server.url}/iframe.html?id=${encodeURIComponent(story.id)}&viewMode=story&verify=1&globals=theme:light;a11y.manual:!true`;
+        let pageLoaded = false;
+
         try {
           await page.goto(targetUrl, { waitUntil: 'domcontentloaded' });
           await page.waitForSelector('#storybook-root > *', {
             timeout: 10_000,
           });
-          await page.addScriptTag({ path: AXE_PATH });
-          const axeResults = await page.evaluate(async () => {
-            for (let attempt = 0; attempt < 5; attempt += 1) {
-              try {
-                return await window.axe.run('#storybook-root');
-              } catch (err) {
-                const msg = err instanceof Error ? err.message : String(err);
-                if (!msg.includes('Axe is already running') || attempt === 4) {
-                  throw err;
-                }
-                await new Promise((r) => setTimeout(r, 150));
-              }
-            }
-            throw new Error('axe.run retry exhausted');
-          });
-          for (const violation of axeResults.violations) {
-            const nodes = violation.nodes
-              .slice(0, 2)
-              .map((n) => n.target.join(' '))
-              .join(', ');
-            errors.push(
-              `a11y[${violation.id}] (${violation.impact}): ${violation.help} [${nodes}]`,
-            );
-          }
+          await page.addScriptTag({ content: axeSource });
+          pageLoaded = true;
+
+          // 1. Light 主题断言 + axe（注意：部分 story 自身通过 `globals: { theme: 'dark' }` 固定暗色，保留其原始渲染态）
+          const lightResults = await page.evaluate(() =>
+            window.axe.run('#storybook-root'),
+          );
+          collectAxeViolations(lightResults, lightErrors);
         } catch (err) {
-          errors.push(
+          lightErrors.push(
+            `render: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+
+        checked += 1;
+        if (lightErrors.length > 0) {
+          failures.push({ id: story.id, theme: 'light', errors: lightErrors });
+        }
+
+        // 2. 同页切换至 Dark 主题（经 Storybook preview channel 更新 globals，触发 ThemeRoot 同步 html.dark 与 colorScheme）
+        activeErrors = darkErrors;
+        try {
+          if (!pageLoaded) {
+            throw new Error('前置页面加载失败，跳过 dark 主题校验');
+          }
+          await page.evaluate(async () => {
+            // 临时屏蔽 CSS color/background transition，防止同页切主题后在 150ms 过渡中间帧被 axe 误判对比度；
+            // 切换落稳后立即移除该样式表，保证 axe 扫描时的样式与冷启动暗色完全一致。
+            const snapStyle = document.createElement('style');
+            snapStyle.id = '__verify-theme-snap';
+            snapStyle.textContent =
+              '*, *::before, *::after { transition: none !important; }';
+            document.head.appendChild(snapStyle);
+
+            try {
+              const preview = window.__STORYBOOK_PREVIEW__;
+              if (preview && preview.channel) {
+                preview.channel.emit('updateGlobals', {
+                  globals: { theme: 'dark', a11y: { manual: true } },
+                });
+              } else {
+                document.documentElement.classList.add('dark');
+                document.documentElement.style.colorScheme = 'dark';
+              }
+              const deadline = performance.now() + 2_000;
+              while (
+                (!document.documentElement.classList.contains('dark') ||
+                  document.documentElement.style.colorScheme !== 'dark') &&
+                performance.now() < deadline
+              ) {
+                await new Promise((r) => requestAnimationFrame(r));
+              }
+              if (
+                !document.documentElement.classList.contains('dark') ||
+                document.documentElement.style.colorScheme !== 'dark'
+              ) {
+                throw new Error('同页切换 dark 主题未在 documentElement 生效');
+              }
+              // 强制同步样式重算，确保全部暗色 CSS 变量立即落位。
+              void document.documentElement.offsetHeight;
+              await new Promise((r) =>
+                requestAnimationFrame(() => requestAnimationFrame(r)),
+              );
+            } finally {
+              snapStyle.remove();
+            }
+            // 移除临时样式后再等一帧，确保 MutationObserver（如 xterm / visual card）完成同步。
+            await new Promise((r) => requestAnimationFrame(r));
+          });
+
+          const darkResults = await page.evaluate(() =>
+            window.axe.run('#storybook-root'),
+          );
+          collectAxeViolations(darkResults, darkErrors);
+        } catch (err) {
+          darkErrors.push(
             `render: ${err instanceof Error ? err.message : String(err)}`,
           );
         } finally {
@@ -142,8 +263,8 @@ async function main() {
         }
 
         checked += 1;
-        if (errors.length > 0) {
-          failures.push({ id: task.id, theme: task.theme, errors });
+        if (darkErrors.length > 0) {
+          failures.push({ id: story.id, theme: 'dark', errors: darkErrors });
         }
       }
     } finally {
@@ -158,9 +279,10 @@ async function main() {
     await server.close();
   }
 
+  const elapsedSec = ((performance.now() - startedAt) / 1000).toFixed(2);
   if (failures.length > 0) {
     console.error(
-      `Storybook 巡检失败（共检查 ${checked} 个渲染态，${failures.length} 个失败）：`,
+      `Storybook 巡检失败（共检查 ${checked} 个渲染态，${failures.length} 个失败，耗时 ${elapsedSec}s，并发 ${concurrency}）：`,
     );
     for (const item of failures) {
       console.error(`- ${item.id} [${item.theme}]:`);
@@ -172,7 +294,7 @@ async function main() {
   }
 
   console.log(
-    `Storybook 巡检通过：${stories.length} 个 story × light/dark（共 ${checked} 个渲染态），零控制台错误与 a11y 违规。`,
+    `Storybook 巡检通过：${stories.length} 个 story × light/dark（共 ${checked} 个渲染态，耗时 ${elapsedSec}s，并发 ${concurrency}），零控制台错误与 a11y 违规。`,
   );
 }
 

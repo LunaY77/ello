@@ -159,23 +159,25 @@ export const DeliverablePillsBar = memo(function DeliverablePillsBar({
   ]);
 
   const { data: activeSession } = useSession(effectiveSessionId);
+  const activeSessionWorktreeId = activeSession?.worktree_id;
+  const activeSessionProjectId = activeSession?.project_id;
 
   const effectiveWorktreeId = useMemo(() => {
-    if (activeSession?.worktree_id) return activeSession.worktree_id;
+    if (activeSessionWorktreeId) return activeSessionWorktreeId;
     const findPrimaryForProject = (projectId: string | null | undefined) => {
       if (!projectId) return null;
       const list = bootstrapWorktrees.filter((w) => w.project_id === projectId);
       return (list.find((w) => w.is_primary) ?? list[0])?.id ?? null;
     };
-    const fromSessionProject = findPrimaryForProject(activeSession?.project_id);
+    const fromSessionProject = findPrimaryForProject(activeSessionProjectId);
     if (fromSessionProject) return fromSessionProject;
     const bot = effectiveBotId
       ? bots.find((b) => b.id === effectiveBotId)
       : undefined;
     return findPrimaryForProject(bot?.project_ids[0]);
   }, [
-    activeSession?.project_id,
-    activeSession?.worktree_id,
+    activeSessionProjectId,
+    activeSessionWorktreeId,
     bootstrapWorktrees,
     bots,
     effectiveBotId,
@@ -214,6 +216,8 @@ export const DeliverablePillsBar = memo(function DeliverablePillsBar({
       treeStale: isStale,
       projects,
       worktrees: scopedWorktrees,
+      activeWorktreeId: effectiveWorktreeId,
+      activeSessionId: effectiveSessionId,
       activeWorktreePath: effectiveWorktreePath,
       recentTurnTouchedPaths: touched.recentTurnTouchedPaths,
       recentTurnReadPaths: touched.recentTurnReadPaths,

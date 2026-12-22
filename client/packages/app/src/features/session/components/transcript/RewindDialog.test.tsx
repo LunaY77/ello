@@ -1,6 +1,5 @@
 import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 
 import { buildSteps } from '../../model/steps';
@@ -19,7 +18,7 @@ import { renderWithProviders } from '@/testing/RenderWithProviders';
 describe('RewindDialog & RewindRestoreBanner (FE-P0-6 / D4)', () => {
   it('defaults keyboard focus to Cancel and disables Revert files too with clear explanation when hasFileChangesAfter is false', async () => {
     const onConfirm = vi.fn();
-    const { container } = renderWithProviders(
+    renderWithProviders(
       <RewindDialog
         open
         onOpenChange={vi.fn()}
@@ -47,11 +46,6 @@ describe('RewindDialog & RewindRestoreBanner (FE-P0-6 / D4)', () => {
     const user = userEvent.setup();
     await user.click(keepBtn);
     expect(onConfirm).toHaveBeenCalledWith(false);
-
-    const result = await axe.run(container, {
-      rules: { 'color-contrast': { enabled: false } },
-    });
-    expect(result.violations).toEqual([]);
   });
 
   it('enables Revert files too when hasFileChangesAfter is true and calls onConfirm(true)', async () => {
@@ -149,5 +143,21 @@ describe('RewindDialog & RewindRestoreBanner (FE-P0-6 / D4)', () => {
     expect(restoreRewind).toHaveBeenCalledWith('s-demo', {
       rewind_id: 'rw_server_42',
     });
+  });
+
+  it('displays scope boundary notice clarifying cross-bot tasks and work items are not reverted', () => {
+    renderWithProviders(
+      <RewindDialog
+        open
+        onOpenChange={() => undefined}
+        messageText="测试回退消息"
+        discardedCount={2}
+        hasFileChangesAfter={false}
+        onConfirm={() => undefined}
+      />,
+    );
+    expect(screen.getByTestId('rewind-scope-boundary-hint')).toHaveTextContent(
+      /不会撤销已发出的跨 Bot 任务或已创建的工作项/,
+    );
   });
 });

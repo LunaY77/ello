@@ -332,7 +332,7 @@ export function WorkItemRow({
         {blockedPill}
 
         {/* Micro progress ring when parent has delegated children */}
-        {variant === 'parent' && progress.total > 0 && item.progress && (
+        {variant === 'parent' && progress.total > 0 && (
           <ProgressRing progress={item.progress} />
         )}
 

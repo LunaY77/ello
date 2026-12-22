@@ -8,8 +8,11 @@ import {
 import { useI18n } from '@/hooks/use-i18n';
 import type { BrowserElementComment } from '@/store/composer-drafts';
 import { getOverlaysActions } from '@/store/overlays';
-import { getPrefsActions } from '@/store/prefs';
-import { getWorkbenchActions } from '@/store/workbench';
+import {
+  extractBotIdFromSpaceKey,
+  getWorkbenchActions,
+  getWorkbenchState,
+} from '@/store/workbench';
 
 export interface BrowserCommentsBarProps {
   comments: readonly BrowserElementComment[];
@@ -57,13 +60,34 @@ export function BrowserCommentsBar({
       ? t('browser.commentsSingle')
       : t('browser.commentsPlural', { count: comments.length });
 
+  const openBrowserInSpace = (url: string) => {
+    const wbState = getWorkbenchState();
+    const wbActions = getWorkbenchActions();
+    const targetBotId =
+      extractBotIdFromSpaceKey(wbState.activeSpaceKey) ??
+      extractBotIdFromSpaceKey(wbState.lastBotSpaceKey);
+    if (targetBotId) {
+      wbActions.openToolTab(
+        targetBotId,
+        {
+          kind: 'browser',
+          title: url,
+          url,
+          reuseOrigin: true,
+        },
+        'secondary',
+      );
+    } else {
+      wbActions.openPanelTab({ id: 'browser', kind: 'browser' });
+    }
+  };
+
   const handleJumpToSite = (url: string) => {
     if (onJumpToSite) {
       onJumpToSite(url);
       return;
     }
-    getPrefsActions().setRightPanelOpen(true);
-    getWorkbenchActions().openPanelTab({ id: 'browser', kind: 'browser' });
+    openBrowserInSpace(url);
     getOverlaysActions().requestBrowserNavigate(url);
   };
 
@@ -74,8 +98,7 @@ export function BrowserCommentsBar({
       onEditComment(matched);
       return;
     }
-    getPrefsActions().setRightPanelOpen(true);
-    getWorkbenchActions().openPanelTab({ id: 'browser', kind: 'browser' });
+    openBrowserInSpace(matched.url);
     getOverlaysActions().requestBrowserCommentEdit(matched.url, matched.id);
   };
 

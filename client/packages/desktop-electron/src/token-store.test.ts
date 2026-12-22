@@ -1,7 +1,10 @@
 import {
   chmodSync,
+  existsSync,
   mkdtempSync,
   mkdirSync,
+  readFileSync,
+  rmdirSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -15,11 +18,15 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   DEFAULT_LOCAL_API_PORT,
   DesktopTokenStore,
+  LEGACY_REMOTE_PROFILE_ID,
   MAX_TOKEN_BYTES,
-  parseApiPortFromToml,
+  parseServerDiscoveryJson,
   readLocalApiPort,
+  readLocalServerDiscovery,
   readLocalTokenFile,
   resolveLocalTokenPath,
+  resolveServerDiscoveryPath,
+  validateProfileId,
   validateToken,
 } from './token-store.js';
 
@@ -107,6 +114,20 @@ describe('DesktopTokenStore & local token security', () => {
     expect(() => readLocalTokenFile(tokenPath)).toThrow(/不是有效的 token/);
   });
 
+  it('falls back to $ELLO_HOME/api.token when run/api.token is absent', () => {
+    const root = createTempDir('ello-direct-tok-');
+    writeFileSync(
+      path.join(root, 'api.token'),
+      'go-server-token-456\n',
+      'utf8',
+    );
+    const store = new DesktopTokenStore({
+      userDataDir: createTempDir('ello-ud-'),
+      elloHome: root,
+    });
+    expect(store.readLocalToken()).toBe('go-server-token-456');
+  });
+
   it('refuses symlink token file and symlink parent run directory', () => {
     const root = createTempDir('ello-symlink-');
     const realFile = path.join(root, 'real.token');
@@ -133,6 +154,69 @@ describe('DesktopTokenStore & local token security', () => {
     expect(() =>
       readLocalTokenFile(path.join(symlinkRunDir, 'api.token')),
     ).toThrow(/符号链接/);
+  });
+
+  it('does not fall back to $ELLO_HOME/api.token when $ELLO_HOME/run is a symlink', () => {
+    const root = createTempDir('ello-run-symlink-');
+    const externalRun = createTempDir('ello-ext-run-');
+    writeFileSync(
+      path.join(externalRun, 'api.token'),
+      'external-token\n',
+      'utf8',
+    );
+    writeFileSync(
+      path.join(root, 'api.token'),
+      'fallback-direct-token\n',
+      'utf8',
+    );
+    symlinkSync(
+      externalRun,
+      path.join(root, 'run'),
+      process.platform === 'win32' ? 'junction' : undefined,
+    );
+
+    const store = new DesktopTokenStore({
+      userDataDir: createTempDir('ello-ud-'),
+      elloHome: root,
+    });
+    expect(() => store.readLocalToken()).toThrow(/符号链接/);
+  });
+
+  it('refuses symlink $ELLO_HOME/api.token when run/api.token is absent', () => {
+    const root = createTempDir('ello-direct-symlink-');
+    const outsideFile = path.join(
+      createTempDir('ello-ext-file-'),
+      'real.token',
+    );
+    writeFileSync(outsideFile, 'outside-secret-token\n', 'utf8');
+
+    // 文件符号链接场景（无 SeCreateSymbolicLinkPrivilege 的 Windows 跳过文件符号链接断言）
+    if (tryCreateFileSymlink(outsideFile, path.join(root, 'api.token'))) {
+      const store = new DesktopTokenStore({
+        userDataDir: createTempDir('ello-ud-'),
+        elloHome: root,
+      });
+      expect(() => store.readLocalToken()).toThrow(/符号链接/);
+    }
+
+    // 父目录 $ELLO_HOME 为符号链接/junction 场景（Windows 无需管理员权限亦可验证拒绝读取）
+    const realHome = createTempDir('ello-real-home-');
+    writeFileSync(
+      path.join(realHome, 'api.token'),
+      'real-home-token\n',
+      'utf8',
+    );
+    const linkHome = path.join(createTempDir('ello-link-wrap-'), 'home-link');
+    symlinkSync(
+      realHome,
+      linkHome,
+      process.platform === 'win32' ? 'junction' : undefined,
+    );
+    const linkedStore = new DesktopTokenStore({
+      userDataDir: createTempDir('ello-ud-'),
+      elloHome: linkHome,
+    });
+    expect(() => linkedStore.readLocalToken()).toThrow(/符号链接/);
   });
 
   it('encrypts, persists with 0600, loads, and clears remote token via safeStorage', () => {
@@ -199,39 +283,221 @@ describe('DesktopTokenStore & local token security', () => {
     chmodSync(userDataDir, 0o700);
   });
 
-  it('discovers [api].port from $ELLO_HOME/config.toml and falls back to 8765 safely', () => {
+  it('discovers live local server endpoint from $ELLO_HOME/run/server.json and defaults to 18421', () => {
+    expect(DEFAULT_LOCAL_API_PORT).toBe(18421);
+    expect(resolveServerDiscoveryPath('/custom/ello', '/Users/alice')).toBe(
+      path.join('/custom/ello', 'run', 'server.json'),
+    );
+    expect(resolveServerDiscoveryPath('   ', '/Users/alice')).toBe(
+      path.join('/Users/alice', '.ello', 'run', 'server.json'),
+    );
+
     expect(
-      parseApiPortFromToml(
-        '[models]\nport = 1111\n\n[api]\nport = 18765 # dev\n',
+      parseServerDiscoveryJson(
+        JSON.stringify({
+          url: 'http://127.0.0.1:19421',
+          pid: 4242,
+          started_at: '2026-12-20T01:00:00Z',
+        }),
       ),
-    ).toBe(18765);
-    expect(parseApiPortFromToml('api.port = 9123\n')).toBe(9123);
-    expect(parseApiPortFromToml('[api]\nport = 99999\n')).toBeNull();
-    expect(parseApiPortFromToml('[api]\nhost = "127.0.0.1"\n')).toBeNull();
+    ).toEqual({
+      url: 'http://127.0.0.1:19421',
+      port: 19421,
+      pid: 4242,
+      startedAt: '2026-12-20T01:00:00Z',
+    });
 
-    const root = createTempDir('ello-port-');
-    // 缺失 config.toml 时回退 8765
-    expect(readLocalApiPort({ elloHome: root })).toBe(DEFAULT_LOCAL_API_PORT);
+    // 严拒非回环地址、内嵌凭据、查询参数、子路径或非法 PID
+    expect(
+      parseServerDiscoveryJson(
+        JSON.stringify({ url: 'https://evil.example.com:18421', pid: 4242 }),
+      ),
+    ).toBeNull();
+    expect(
+      parseServerDiscoveryJson(
+        JSON.stringify({ url: 'http://user:pw@127.0.0.1:18421', pid: 4242 }),
+      ),
+    ).toBeNull();
+    expect(
+      parseServerDiscoveryJson(
+        JSON.stringify({ url: 'http://127.0.0.1:18421/sub', pid: 4242 }),
+      ),
+    ).toBeNull();
+    expect(
+      parseServerDiscoveryJson(
+        JSON.stringify({ url: 'http://127.0.0.1:18421', pid: 0 }),
+      ),
+    ).toBeNull();
 
-    // 存在有效 [api].port 时返回真实端口
+    const root = createTempDir('ello-disc-');
+    // 缺失 run/server.json 时统一回退 18421（即使残留旧 config.toml 亦彻底忽略）
     writeFileSync(
       path.join(root, 'config.toml'),
-      '[api]\nport = 19234\n',
+      '[api]\nport = 8765\n',
       'utf8',
+    );
+    expect(readLocalServerDiscovery({ elloHome: root })).toBeNull();
+    expect(readLocalApiPort({ elloHome: root })).toBe(18421);
+
+    const runDir = path.join(root, 'run');
+    mkdirSync(runDir, { recursive: true });
+    const discFile = path.join(runDir, 'server.json');
+    writeFileSync(
+      discFile,
+      JSON.stringify({
+        url: 'http://127.0.0.1:19234',
+        pid: process.pid,
+        started_at: '2026-12-20T02:00:00Z',
+      }),
+      'utf8',
+    );
+
+    // PID 存活时返回真实发现地址与端口
+    expect(readLocalServerDiscovery({ elloHome: root })?.url).toBe(
+      'http://127.0.0.1:19234',
     );
     expect(readLocalApiPort({ elloHome: root })).toBe(19234);
 
-    // 符号链接 config.toml 拒绝读取并回退 8765
-    const linkHome = createTempDir('ello-port-link-');
+    // PID 已死亡时忽略陈旧 server.json 并回退 18421
+    expect(
+      readLocalServerDiscovery({ elloHome: root, isPidAlive: () => false }),
+    ).toBeNull();
+    expect(readLocalApiPort({ elloHome: root, isPidAlive: () => false })).toBe(
+      18421,
+    );
+
+    // 符号链接 server.json 或符号链接/junction run 目录一律拒绝并回退 18421
+    const linkHome = createTempDir('ello-disc-link-');
+    mkdirSync(path.join(linkHome, 'run'), { recursive: true });
     if (
-      tryCreateFileSymlink(
-        path.join(root, 'config.toml'),
-        path.join(linkHome, 'config.toml'),
-      )
+      tryCreateFileSymlink(discFile, path.join(linkHome, 'run', 'server.json'))
     ) {
-      expect(readLocalApiPort({ elloHome: linkHome })).toBe(
-        DEFAULT_LOCAL_API_PORT,
-      );
+      expect(readLocalServerDiscovery({ elloHome: linkHome })).toBeNull();
+      expect(readLocalApiPort({ elloHome: linkHome })).toBe(18421);
+    }
+
+    const junctionHome = createTempDir('ello-disc-junc-');
+    symlinkSync(
+      runDir,
+      path.join(junctionHome, 'run'),
+      process.platform === 'win32' ? 'junction' : undefined,
+    );
+    expect(readLocalServerDiscovery({ elloHome: junctionHome })).toBeNull();
+    expect(readLocalApiPort({ elloHome: junctionHome })).toBe(18421);
+  });
+
+  it('isolates per-profile safeStorage tokens, supports legacy migration fallback, and blocks path traversal profileIds', () => {
+    const userDataDir = createTempDir('ello-multi-host-');
+    const store = new DesktopTokenStore({
+      userDataDir,
+      safeStorage: {
+        isEncryptionAvailable: () => true,
+        encryptString: (plain) => Buffer.from(`sealed:${plain}`, 'utf8'),
+        decryptString: (buf) => {
+          const text = buf.toString('utf8');
+          if (!text.startsWith('sealed:')) throw new Error('bad seal');
+          return text.slice('sealed:'.length);
+        },
+      },
+    });
+
+    // 非法 profileId（穿越、反斜杠、Windows ADS、空串）必须严格拒绝
+    for (const badId of [
+      '',
+      '../escape',
+      'a/b',
+      'a\\b',
+      'prof:stream',
+      'prof.enc',
+      'a'.repeat(97),
+    ]) {
+      expect(() => validateProfileId(badId)).toThrow(/profileId/);
+      expect(() => {
+        store.saveRemoteToken('tok', badId);
+      }).toThrow(/profileId/);
+    }
+
+    // 遗留单连接兼容：仅 LEGACY_REMOTE_PROFILE_ID 可回退读取旧 remote-token.enc，其它新主机严禁串用
+    store.saveRemoteToken('legacy-single-token');
+    expect(store.loadRemoteToken(LEGACY_REMOTE_PROFILE_ID)).toBe(
+      'legacy-single-token',
+    );
+    expect(store.loadRemoteToken('host_prof_brand_new')).toBeNull();
+
+    // 多主机独立隔离存储：吊销/清理主机 A 绝不影响主机 B
+    store.saveRemoteToken('token-host-a', 'host_prof_a');
+    store.saveRemoteToken('token-host-b', 'host_prof_b');
+    expect(store.loadRemoteToken('host_prof_a')).toBe('token-host-a');
+    expect(store.loadRemoteToken('host_prof_b')).toBe('token-host-b');
+
+    store.clearRemoteToken('host_prof_a');
+    expect(store.loadRemoteToken('host_prof_a')).toBeNull();
+    expect(store.loadRemoteToken('host_prof_b')).toBe('token-host-b');
+  });
+
+  it('rejects Windows reserved device names and leading/trailing whitespace in profileId, and refuses clearRemoteToken across NTFS Junction/symlink', () => {
+    // 1. 拒绝前导/尾部空白（禁止静默 trim）与末尾点号
+    for (const badWhitespaceOrDot of [
+      'host_a ',
+      ' host_a',
+      ' host_a ',
+      '\thost_a',
+      'host_a\n',
+      'host_a.',
+    ]) {
+      expect(() => validateProfileId(badWhitespaceOrDot)).toThrow(/profileId/);
+    }
+
+    // 2. 拒绝 Windows 保留设备名（大小写不敏感）
+    for (const reserved of [
+      'CON',
+      'con',
+      'PRN',
+      'Aux',
+      'NUL',
+      'nul',
+      'COM1',
+      'com9',
+      'LPT1',
+      'lpt9',
+      'CON.txt',
+    ]) {
+      expect(() => validateProfileId(reserved)).toThrow(/profileId/);
+    }
+
+    // 3. Windows NTFS Directory Junction / POSIX symlink 下 clearRemoteToken 严禁删除外部目录文件
+    const userDataDir = createTempDir('ello-junction-user-');
+    const victimDir = createTempDir('ello-junction-victim-');
+    const victimFile = path.join(victimDir, 'target.enc');
+    writeFileSync(victimFile, 'external-protected-file', 'utf8');
+
+    const store = new DesktopTokenStore({
+      userDataDir,
+      safeStorage: {
+        isEncryptionAvailable: () => true,
+        encryptString: (plain) => Buffer.from(`sealed:${plain}`, 'utf8'),
+        decryptString: (buf) => buf.toString('utf8').slice('sealed:'.length),
+      },
+    });
+
+    symlinkSync(
+      victimDir,
+      store.profileTokensDir,
+      process.platform === 'win32' ? 'junction' : undefined,
+    );
+    try {
+      expect(() => {
+        store.clearRemoteToken('target');
+      }).toThrow(/符号链接|越界/);
+      expect(existsSync(victimFile)).toBe(true);
+      expect(readFileSync(victimFile, 'utf8')).toBe('external-protected-file');
+    } finally {
+      // 仅移除目录连接点本身，绝不递归触碰目标目录
+      if (process.platform === 'win32') {
+        rmdirSync(store.profileTokensDir);
+      } else {
+        rmSync(store.profileTokensDir, { force: true });
+      }
     }
   });
 });

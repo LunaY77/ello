@@ -31,10 +31,19 @@ const withTheme: Decorator = (Story, context) => (
   </ThemeRoot>
 );
 
+/**
+ * 巡检脚本（`scripts/verify-storybook.mjs`）通过 `?verify=1` 加载 iframe。
+ * 在该模式下关闭 `@storybook/addon-a11y` 自动扫描，由巡检脚本独家执行一次确定性
+ * `axe.run('#storybook-root')`，避免双重 axe 碰撞与重试空等。
+ */
+const isVerifyMode =
+  typeof window !== 'undefined' &&
+  new URLSearchParams(window.location.search).get('verify') === '1';
+
 const preview: Preview = {
   parameters: {
     controls: { matchers: { color: /(background|color)$/i, date: /Date$/i } },
-    a11y: { test: 'error' },
+    a11y: { test: isVerifyMode ? 'off' : 'error' },
     layout: 'padded',
   },
   globalTypes: {
@@ -43,7 +52,10 @@ const preview: Preview = {
       toolbar: { icon: 'mirror', items: ['light', 'dark'], dynamicTitle: true },
     },
   },
-  initialGlobals: { theme: 'light' },
+  initialGlobals: {
+    theme: 'light',
+    ...(isVerifyMode ? { a11y: { manual: true } } : {}),
+  },
   decorators: [
     withTheme,
     (Story) => (

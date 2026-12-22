@@ -184,9 +184,6 @@ export const Loading: Story = {
   },
 };
 
-/** 兼容旧 Story 名称 Running。 */
-export const Running: Story = Loading;
-
 /** 异常态：失败运行与 Zen 模式下报错永不隐藏。 */
 export const ErrorState: Story = {
   args: {
@@ -318,5 +315,110 @@ export const OlderError: Story = {
       hasMoreBefore: true,
       olderError: { text: '网络超时', code: 'E_NET', detail: null },
     },
+  },
+};
+
+/** 工作项答复无框单行回执与合并唤醒（隐藏裸 `[work_item_*]` 报文头）。 */
+export const WorkItemAnsweredNotices: Story = {
+  args: {
+    transcript: loaded([
+      {
+        seq: 1,
+        kind: 'item',
+        source_kind: 'work_item_ask_answered',
+        data: {
+          item: {
+            type: 'message',
+            role: 'user',
+            content: [
+              {
+                type: 'input_text',
+                text: '[work_item_ask_answered] item=witem_378_1 (WI-3781) status=in_progress title="平台选择" comment_id=wicmt_1\nQuestion: 请选择本轮需要覆盖的目标发布平台（支持多选）？\nSelected options: macOS Apple Silicon, Linux Headless CI',
+              },
+            ],
+          },
+          meta: {
+            at: '2026-12-21T08:00:00Z',
+            input_id: 'wiask:wicmt_1',
+            run_id: 'run_story_378',
+          },
+        },
+      },
+      {
+        seq: 2,
+        kind: 'item',
+        source_kind: 'work_item_ask_answered',
+        data: {
+          item: {
+            type: 'message',
+            role: 'user',
+            content: [
+              {
+                type: 'input_text',
+                text: '[work_item_ask_answered] item=witem_378_2 (WI-3782) status=in_progress title="超时策略" comment_id=wicmt_2\nQuestion: 等待超时后是否默认保留卡片待答？\nSelected option: 保留待答',
+              },
+            ],
+          },
+          meta: {
+            at: '2026-12-21T08:00:01Z',
+            input_id: 'wiask:wicmt_2',
+            run_id: 'run_story_378',
+          },
+        },
+      },
+      {
+        seq: 3,
+        kind: 'item',
+        source_kind: 'work_item_comment',
+        data: {
+          item: {
+            type: 'message',
+            role: 'user',
+            content: [
+              {
+                type: 'input_text',
+                text: '[work_item_comment] item=witem_378_2 (WI-3782) status=in_progress title="超时策略" comment_id=wicmt_3\nUser comment on work item WI-3782 ("超时策略"):\n顺便验证 Storybook 亮暗模式 WCAG AA 对比度。\nAttachments on work item witem_378_2 (WI-3782):\n- contrast-check.png (uri: /v1/items/witem_378_2/attachments/contrast-check.png)',
+              },
+            ],
+          },
+          meta: {
+            at: '2026-12-21T08:00:02Z',
+            input_id: 'wicmt:wicmt_3',
+            run_id: 'run_story_378',
+          },
+        },
+      },
+      {
+        seq: 4,
+        kind: 'run.started',
+        data: { run_id: 'run_story_378', at: '2026-12-21T08:00:03Z' },
+      },
+      {
+        seq: 5,
+        kind: 'item',
+        data: {
+          item: {
+            type: 'message',
+            role: 'assistant',
+            content: [
+              {
+                type: 'output_text',
+                text: '已收到合并后的两条决策答复与工作项留言，正在按 macOS + Linux 目标并行推进验证。',
+              },
+            ],
+          },
+          meta: { at: '2026-12-21T08:00:06Z', run_id: 'run_story_378' },
+        },
+      },
+      {
+        seq: 6,
+        kind: 'run.ended',
+        data: {
+          run_id: 'run_story_378',
+          status: 'completed',
+          at: '2026-12-21T08:00:07Z',
+        },
+      },
+    ]),
   },
 };

@@ -1,197 +1,134 @@
-# 内核 15 个内置工具参考
+# Agent 17 个原生内置工具、并发屏障与安全沙箱
 
-> **Agent 速查卡**
-> - **源码入口**：`python/packages/ello-agent/src/ello_agent/tools/builtin/__init__.py`（`BUILTIN_TOOLS`）、`tools/base.py`、`tools/registry.py`、`tools/scheduler.py`、`tools/file_state.py`
-> - **核心职责**：定义 `ello-agent` 内核全部 **15 个**真实注册的内置工具（文件读写搜索、Shell 执行、后台任务控制、Topic 记忆管理、Skill 加载与原生联网搜索）的契约、并发调度属性与返回规范。
-> - **不可违反的边界**：工具参数与输出均由 Pydantic 强类型声明；覆盖或编辑已存在文件前必须通过 `FileReadState` 校验（先读后改，防过期覆盖）；写工具与有副作用工具严格串行执行，只读并发安全工具才允许进入 `asyncio.TaskGroup` 并发批次。
-> - **相关文档**：[Agent 执行循环与并发调度](./agent-loop.md) · [会话存储、上下文与记忆](./session-context-and-memory.md) · [执行环境、Skills 与模型重试](./runtime-and-extensions.md)
-> - **验证命令**：`cd python && uv run pytest tests/unit/agent/tools tests/unit/agent/test_tools.py tests/unit/agent/test_tasks.py -q`
+本篇定义领域无关工具包 `server/pkg/agent/builtin/` 全部 17 个原生工具的分类参数契约、`tool.Scheduler` 只读并发与写串行屏障规则、Go 1.25 `os.Root` 跨平台文件沙箱（`server/pkg/safefs/`）与 `tool.FileState` 先读后改不变量，以及有界流式截断与环境清洗机制（`server/pkg/{envguard,netguard,proc}/`）。关联阅读：[Agent 执行循环与模型层](agent-loop.md) · [运行时回调、MCP 与 Skills](runtime-and-extensions.md) · [三层权限体系与内联审批](../product/07-permissions-and-inline-approvals.md)。
 
 ---
 
-## 1. 全部 15 个内置工具总览矩阵
+## 1. 领域无关依赖装配（`builtin.Dependencies` & `RegisterAll`）
 
-以下清单与 `ello_agent.tools.builtin.BUILTIN_TOOLS` 严格 1:1 对应（共 15 个内置工具）：
+`server/pkg/agent/builtin/` 通过 `builtin.RegisterAll(reg, deps)` 一次性将 17 个原生工具注册进 `*tool.Registry`，所有宿主能力均通过无业务耦合的结构体或窄接口传入：
 
-| # | 工具名 | 分组 | `read_only` | `concurrent_safe` | `parallel`（可并发） | 默认 `timeout` | 输出模型 |
-| :-: | :--- | :--- | :-: | :-: | :-: | :--- | :--- |
-| 1 | `read` | 文件读写与搜索 | `True` | `True` | **是** | 无 | `ReadOutput` |
-| 2 | `write` | 文件读写与搜索 | `False` | `False` | 否（串行） | 无 | `WriteOutput` |
-| 3 | `edit` | 文件读写与搜索 | `False` | `False` | 否（串行） | 无 | `EditOutput` |
-| 4 | `glob` | 文件读写与搜索 | `True` | `True` | **是** | 无 | `GlobOutput` |
-| 5 | `grep` | 文件读写与搜索 | `True` | `True` | **是** | 无 | `GrepOutput` |
-| 6 | `bash` | Shell 执行 | `False` | `False` | 否（串行 / 后台） | 参数控制（默认 `120s`） | `BashOutput` |
-| 7 | `bash_output` | Shell 执行 | `False` | `False` | 否（串行） | 参数控制（默认 `0s`） | `ShellOutput` |
-| 8 | `task_status` | 后台任务控制 | `True` | `True` | **是** | 无 | `TaskState` |
-| 9 | `task_wait` | 后台任务控制 | `True` | `True` | **是** | 无 | `TaskWaitOutput` |
-| 10 | `task_cancel` | 后台任务控制 | `False` | `False` | 否（串行） | 无 | `TaskState` |
-| 11 | `memory_read` | 持久化记忆 | `True` | `True` | **是** | 无 | `MemoryReadOutput` |
-| 12 | `memory_write` | 持久化记忆 | `False` | `False` | 否（串行） | 无 | `MemoryWriteOutput` |
-| 13 | `memory_delete` | 持久化记忆 | `False` | `False` | 否（串行） | 无 | `MemoryChange` |
-| 14 | `skill` | 扩展与联网 | `True` | `True` | **是** | 无 | `SkillOutput` |
-| 15 | `web_search` | 扩展与联网 | `True` | `True` | **是** | `25.0s` | `WebSearchResult` |
-
-> **说明**：`parallel` 属性由基类计算：`self.read_only and self.concurrent_safe and self.execution_mode == "blocking"`。15 个内置工具的默认 `execution_mode` 均为 `"blocking"`；`bash` 在传入 `run_in_background=True` 时通过覆写 `start()` 动态转为后台任务。
+- **本地工作区与进程基础依赖**：`WorkDir`（沙箱基准根目录）、`FileState`（跨工具共享的先读后改指纹表，留空自动新建）、`Shells`（后台 Shell 任务管理器）、`Redactor`（输出实时脱敏器）、`ExtraEnv` 与 `ExtraEnvPass`（清洗宿主机敏感变量后显式注入并放行的子进程运行环境，供单 Run 临时凭据安全穿透）。
+- **可选上层回调依赖**：`Memory`（`MemoryStore`）、`Plan`（`PlanStore`，通常直接挂载 `*compaction.WorkingLedger`）、`Skills`（`SkillProvider`）、`SubagentRunner`（配合 `SubagentDepth` 控制嵌套层数）、`Tasks`（`TaskManager`）、`WebSearcher`（配合 `WebSearchPolicy` 出站网络策略）。
+- **空依赖安全降级不变量**：任一可选回调接口为 `nil` 时，工具仍正常注册 Schema；若模型调用了未装配后端依赖的工具，立即返回清晰的 `ErrKindTool` 结构化错误消息，**绝不触发空指针 `panic`**。
 
 ---
 
-## 2. 工具分类、权限拦截与调度流
+## 2. 全部 17 个原生工具分类参数契约真值表
 
-所有工具调用均经过 `ToolScheduler` 的统一管线：参数校验 → `ToolGate` 权限/审批拦截 → 并发或串行分发 → 结果归一化。
+所有工具 Schema 均强制开启 `"additionalProperties": false`；传入未声明字段或类型不符时，调度器直接拦截并返回 `OutcomeRetry` 提示模型修正参数。
+
+### 2.1 文件读写与代码检索组（5 个 · 全部受 `safefs.Open` 沙箱约束）
+
+| # | 工具名 | 并发属性 & 超时 | 必填参数 | 可选参数与取值范围 | 核心执行契约与返回元数据 |
+| :-: | :--- | :--- | :--- | :--- | :--- |
+| 1 | `read` | 只读并发<br>无固定超时 | `file_path` (`string`, 非空) | `offset` (`int >= 1`, 默认 `1`)<br>`limit` (`1..2000`, 默认 `2000`) | 读取文本（`cat -n` 行号格式）或内联图片（魔数嗅探 `PNG / JPEG / GIF / WebP`），并在 `FileState` 登记 `(ModTime, SHA256)` 指纹；拒绝目录与含 NUL 字节的二进制文件 |
+| 2 | `write` | **串行写 + 路径锁**<br>无固定超时 | `file_path` (`string`, 非空)<br>`content` (`string`) | — | 新建文件（在 `os.Root` 内自动递归建 `0755` 父目录）或全量覆写已存在文件；**覆写已有文件前强制通过 `FileState.Check` 校验先读后改**，成功后刷新指纹并返回结构化 `DiffHunk` |
+| 3 | `edit` | **串行写 + 路径锁**<br>无固定超时 | `file_path` (`string`, 非空)<br>`old_string` (`string`, 非空)<br>`new_string` (`string`, 须异于 `old_string`) | `replace_all` (`bool`, 默认 `false`) | 强制 `FileState.Check` 后执行 **4 级确定性匹配替换**（① 精确子串 → ② 行尾空白归一化 → ③ 唯一统一空格缩进偏移自动对齐 → ④ 失败输出最相近 3 段候选代码辅助自纠错），自动兼容 CRLF 并返回 Unified Diff 与前后 4 行带行号片段 |
+| 4 | `glob` | 只读并发<br>**`20s`** | `pattern` (`string`, 非空，基于 `doublestar/v4`) | `path` (`string`, 沙箱内子目录) | 遍历 `os.Root` 文件树，按修改时间**降序**返回最多 `100` 条相对路径；自动跳过 `.git / node_modules / .venv / dist / build / __pycache__` 等 12 类缓存目录，遇软链或 NTFS Junction 立即跳过绝不跨越 |
+| 5 | `grep` | 只读并发<br>**`20s`** | `pattern` (`string`, 正则表达式) | `path` (`string`), `glob` (`string`, 逗号分隔), `output_mode` (`files_with_matches` 默认 \| `content` \| `count`), `-A`/`-B`/`-C` (`int >= 0`), `-i` (`bool`), `multiline` (`bool`), `head_limit` (`1..200`, 默认 `100`), `offset` (`int >= 0`) | 优先在 `proc.TreeGuard` 下运行 `rg --hidden --no-follow --no-require-git -e <pattern> -- <target>`（`--` 阻断连字符参数注入，结果路径逐条经 `sb.Resolve` 二次复核）；无 `rg` 或执行异常时无缝回退纯 Go 沙箱正则引擎 |
+
+### 2.2 Shell 与后台进程组（2 个 · 受 `proc.TreeGuard` 与 `envguard` 保护）
+
+| # | 工具名 | 并发属性 & 超时 | 必填参数 | 可选参数与取值范围 | 核心执行契约与平台护栏 |
+| :-: | :--- | :--- | :--- | :--- | :--- |
+| 6 | `bash` | **串行写**<br>默认 **`120s`**（上限 `600s`） | `command` (`string`, 非空) | `timeout` (`1..600` 秒)<br>`run_in_background` (`bool`, 默认 `false`) | 注入 `PAGER=cat`、`CI=true`、`GIT_TERMINAL_PROMPT=0` 等 10 项非交互默认变量；POSIX 选 `/bin/bash`（回退 `/bin/sh`），Windows 按 `pwsh -> powershell.exe -> cmd.exe` 解析并**严厉封禁 `System32\bash.exe` / `WindowsApps\bash.exe` 等会逃逸 Job Object 的 WSL 桩程序**；`run_in_background=true` 时返回 `task_id` |
+| 7 | `bash_output` | **串行写**<br>按参数等待 | `task_id` (`string`, 非空) | `stdin` (`string`, 写入标准输入)<br>`close_stdin` (`bool`, 发 EOF)<br>`timeout` (`0..600` 秒等待新输出) | 读取后台 Shell 自上次拉取以来的增量输出（经 `SecretRedactor` 实时脱敏），支持先向子进程 `stdin` 投递输入或关闭管道，返回 `[running]` 或 `[exit code: N]` |
+
+### 2.3 记忆、计划与技能回调组（5 个 · 委托宿主窄接口）
+
+| # | 工具名 | 并发属性 | 必填参数 | 可选参数与枚举约束 | 核心执行契约 |
+| :-: | :--- | :--- | :--- | :--- | :--- |
+| 8 | `memory_read` | 只读并发 | — | `name` (`string`；省略时列出全部可见主题摘要与 `revision`，传入时读取完整正文) | 通过注入的 `MemoryStore` 读取持久记忆（业务层两层记忆目录与沙箱规则详见 [两层记忆体系与整理](../product/11-layered-memory-and-tidying.md)） |
+| 9 | `memory_write` | **串行写** | `name`, `description`, `type` (`user \| feedback \| project \| reference`), `body` | `scope` (`global \| project`, 默认 `global`)<br>`expected_revision` (`string`) | 创建或凭乐观锁版本更新记忆条目；内容未变时幂等返回 `unchanged: true` |
+| 10 | `memory_delete` | **串行写** | `name` (`string`), `expected_revision` (`string`) | — | 强制校验 `expected_revision` 匹配后删除过期记忆主题，防并发误删最新修改 |
+| 11 | `plan_update` | **串行写** | `steps` (`array` of `{title, status}`) | `steps[].status` (`pending` 默认 \| `in_progress` \| `done` \| `blocked`) | 原子替换 `WorkingLedger` 中的结构化步骤清单，确保多步计划在上下文摘要压缩后完整保留 |
+| 12 | `skill` | 只读并发 | `skill` (`string`, 技能名) | — | 通过 `SkillProvider` 按覆盖优先级加载目标 `SKILL.md` 正文及所属基准目录绝对路径；名称不存在时列出当前可用技能清单引导自纠错 |
+
+### 2.4 子代理、后台任务与联网搜索组（5 个）
+
+| # | 工具名 | 并发属性 & 超时 | 必填参数 | 可选参数与安全边界 | 核心执行契约 |
+| :-: | :--- | :--- | :--- | :--- | :--- |
+| 13 | `spawn_subagent` | 只读并发（内部 `sem=3` 限流） | `prompt` (`string`, 非空) | `role` (`explore` 默认 \| `verify` \| `review`), `max_turns` (`1..40`, 默认 `15`), `model_tier` (`fast` 默认 \| `same`), `background` (`bool`) | 派生隔离上下文窗口的轻量研究子代理：**硬锁最大嵌套深度 `MaxSubagentDepth = 1`**（子代理内严禁再套娃派生），单父轮最多并发 `3` 个；按角色强制裁剪工具白名单（`explore`/`review` 仅 `read,grep,glob`；`verify` 额外允许 `bash`） |
+| 14 | `task_status` | 只读并发 | `task_id` (`string`, 非空) | — | 非阻塞读取指定后台任务的当前状态与输出摘要 |
+| 15 | `task_wait` | 只读并发 | `task_id` (`string`, 非空) | — | 阻塞等待指定后台任务进入终态并返回完整结果（受 `ctx` 取消控制） |
+| 16 | `task_cancel` | **串行写** | `task_id` (`string`, 非空) | — | 取消指定后台任务并联动终止其关联子进程组 / Job Object |
+| 17 | `web_search` | 只读并发<br>**`25s`** | `query` (`string`, 非空) | `domains` (`string[]`), `recency` (`day \| week \| month \| year`), `max_results` (`1..20`), `endpoint` (`string`) | 对显式 `endpoint` 与全部返回引用 `Sources[].URL` 强制执行 `netguard.ValidatePublicHTTPURL` 公网 IP 校验（拦截回环、RFC1918 私网、云元数据 `169.254.169.254`、CGNAT、ULA 与 DNS Rebinding），仅保留合规公网引用链接 |
+
+---
+
+## 3. 相邻只读并发批次 vs 有副作用串行屏障
+
+当模型在同一轮输出多个 `ToolCall`（例如同时读取 5 个源文件，随后编辑其中 1 个文件再跑 `bash` 测试）时，若全部串行会显著拉长端到端延迟，若无序全并发则会引发读写数据竞争与 `FileState` 乱序失败。`tool.Scheduler` 采用**保序分批屏障算法**：
 
 ```mermaid
-flowchart TD
-    Calls["单轮 assistant 工具调用列表"] --> Batch["ToolScheduler._batches()\n相邻 parallel=True 合批，其余单条串行"]
-    Batch --> Validate{"工具存在且参数\n通过 Pydantic 校验?"}
-    Validate -- "否" --> Retry["返回 outcome='retry' 的 tool 消息\n(连续 >3 次触发 ToolRetryExhaustedError)"]
-    Validate -- "是" --> Gate{"配置了 runtime.tool_gate?"}
-    Gate -- "被拦截 / 拒绝" --> Blocked["直接返回 Gate 生成的 tool 消息"]
-    Gate -- "放行 (None) 或未配置" --> Start{"tool.start() 返回\n后台 TaskExecutor?"}
-    Start -- "是 (如 bash background)" --> Bg["提交 TaskRegistry\n立即返回 TaskAccepted(task_id)\n结束后经 SteerQueue 回调"]
-    Start -- "否 (blocking)" --> Exec["带 tool.timeout 执行 tool.call()"]
-    Exec -- "成功" --> Ok["to_content() 给模型\nmetadata() 落盘供 UI 渲染"]
-    Exec -- "ToolError / 超时" --> Fail["返回 outcome='failed' + 错误码\n交还模型决策"]
+flowchart LR
+    subgraph Turn["模型单轮输出 6 个 ToolCalls"]
+        direction TB
+        C1["1. read(a.go)"]
+        C2["2. read(b.go)"]
+        C3["3. grep(' Foo ')"]
+        C4["4. edit(a.go)"]
+        C5["5. glob('**/*.go')"]
+        C6["6. bash('go test')"]
+    end
+
+    subgraph B1["Batch 1：并发只读批 (gopool.CtxGo · readSem <= 8)"]
+        P1["read(a.go)"]
+        P2["read(b.go)"]
+        P3["grep(' Foo ')"]
+    end
+
+    Barrier1(("wg.Wait()\n全员落定屏障"))
+
+    subgraph B2["Batch 2：串行写屏障 + 路径互斥锁"]
+        S1["ApprovalHook -> lockForPath(a.go) -> FileState.Check -> edit(a.go)"]
+    end
+
+    subgraph B3["Batch 3：单条只读"]
+        P4["glob('**/*.go')"]
+    end
+
+    subgraph B4["Batch 4：串行副作用屏障"]
+        S2["ApprovalHook -> TreeGuard -> bash('go test')"]
+    end
+
+    Turn --> B1 --> Barrier1 --> B2 --> B3 --> B4
 ```
 
-### 2.1 通用契约约定
-
-- **模型视图与 UI 渲染分离**：`Tool.to_content(output)` 返回给模型阅读的文本（或文本+图片块）；`Tool.metadata(output)` 将输出序列化为 JSON 写入 `tool` 消息的 `metadata` 供客户端渲染与回放。大字段（如 `ReadOutput.lines`/`image`、`EditOutput.snippet`、`SkillOutput.body`、`MemoryReadOutput.body`）标记 `exclude=True`，不重复落盘进 `metadata`。
-- **`FileReadState` 防过期覆盖**：同一 Agent 内 `read` / `write` / `edit` 共享 `FileReadState`。覆写或编辑已存在文件前，必须校验该文件已被当前 Agent 读过且磁盘 `modified_time` 未发生变化，否则抛 `ToolError` 要求重读。
-- **后台任务归属隔离**：`task_status`、`task_wait`、`task_cancel` 与 `bash_output` 均先通过 `owned_task(task_id, ctx)` 校验该任务属于当前 `ctx.agent_id`，禁止跨 Agent 访问或取消他人任务。
-
----
-
-## 3. 分组详细参考
-
-### 3.1 文件读写与搜索（5 个）
-
-#### 1. `read`（只读 / 可并发）
-- **职责**：按行读取文本文件（`cat -n` 编号格式），或按魔数识别图片（PNG / JPEG / GIF / WebP）以多模态内容块直接交给模型查看。
-- **参数**：
-  - `file_path: str`（必填）：绝对路径或相对 `cwd` 的路径。
-  - `offset: int = 1`（`≥ 1`）：起始行号（从 1 开始）。
-  - `limit: int = 2000`（`≥ 1`）：最多返回行数。
-- **限制与返回**：文本文件上限 `20 MiB`（前 8 KiB 含 `\0` 判为二进制拒绝），图片上限 `3.75 MiB`（`MAX_IMAGE_BYTES`）；成功读取后登记 `FileReadState`；文件未读完时末尾追加分页提示。
-
-#### 2. `write`（写 / 串行）
-- **职责**：新建文件（自动创建父目录），或整体覆盖一个已读取过的文件。
-- **参数**：
-  - `file_path: str`（必填）：目标路径。
-  - `content: str`（必填）：完整文件内容。
-- **限制与返回**：覆盖已有文件前强制检查 `FileReadState`；成功后更新读取状态。返回 `WriteOutput(path, created, num_lines, patch)`，新建时 `patch=None`，覆盖时携带 `DiffHunk` 列表；模型文本为 `Created/Updated <path> (<N> lines)`。
-
-#### 3. `edit`（写 / 串行）
-- **职责**：在已读取的文件中做精确字符串替换（支持 CRLF 自动匹配）。
-- **参数**：
-  - `file_path: str`（必填）：目标路径。
-  - `old_string: str`（必填，不可为空）：待替换的精确原文（含缩进与空白）。
-  - `new_string: str`（必填，必须与 `old_string` 不同）：替换后的新文本。
-  - `replace_all: bool = False`：是否替换全部命中项；为 `False` 时 `old_string` 必须在文件中恰好出现 1 次。
-- **限制与返回**：执行前强制校验 `FileReadState`；成功后更新状态。返回 `EditOutput(path, replacements, patch)`，模型文本包含替换次数与变更位置前后各 4 行带行号的新代码片段。
-
-#### 4. `glob`（只读 / 可并发）
-- **职责**：基于 `rg --files --hidden --no-require-git --sortr=modified` 按 glob 模式查找文件，遵循 `.gitignore` 且排除 `.git` 等 VCS 目录，按最近修改时间倒序返回。
-- **参数**：
-  - `pattern: str`（必填）：glob 模式（不含 `/` 时匹配任意深度的文件名）。
-  - `path: str | None = None`：搜索根目录，默认 `cwd`。
-- **限制与返回**：最多返回 `GLOB_LIMIT = 100` 条路径；超出时在模型文本末尾追加截断提示；`GlobOutput(paths, total, warning)`。
-
-#### 5. `grep`（只读 / 可并发）
-- **职责**：基于 ripgrep（Rust 正则语法）搜索文件内容，遵循 `.gitignore` 且包含隐藏文件。
-- **参数**：
-  - `pattern: str`（必填）：正则表达式。
-  - `path: str | None = None`：目标文件或目录，默认 `cwd`。
-  - `glob: str | None = None`：逗号分隔的 glob 过滤条件（如 `*.ts,*.tsx`）。
-  - `type: str | None = None`：ripgrep 文件类型（如 `py`、`rust`）。
-  - `output_mode: Literal["files_with_matches", "content", "count"] = "files_with_matches"`：输出模式。
-  - `-A` / `-B` / `-C`（`int | None`，`≥ 0`）：仅 `content` 模式生效的上下文行数。
-  - `-i: bool = False`：忽略大小写；`multiline: bool = False`：允许跨行匹配。
-  - `head_limit: int = 250`（`≥ 0`，`0` 表示不限制）、`offset: int = 0`（`≥ 0`）：分页参数。
-- **限制与返回**：`content` 模式下单行超过 `MAX_MATCH_CHARS = 500` 字符截断；输出为按 `mode` 判别的 `GrepFilesOutput` / `GrepContentOutput` / `GrepCountOutput`。
+调度不变量：
+1. **并发准入双条件**：仅当工具已注册且同时满足 `t.ReadOnly() == true && t.ConcurrentSafe() == true`（共 9 个原生工具：`read`、`glob`、`grep`、`memory_read`、`skill`、`spawn_subagent`、`task_status`、`task_wait`、`web_search`）时，相邻调用才会合并为并发批次，交由 `gopool.CtxGo` 在容量为 `8`（`defaultMaxConcurrentReads`）的信号量下并行执行。
+2. **串行屏障与改参二次校验**：凡遇到 `ReadOnly() == false` 或 `ConcurrentSafe() == false` 的工具（`write`、`edit`、`bash`、`bash_output`、`memory_write`、`memory_delete`、`plan_update`、`task_cancel` 及默认未受信的外部 MCP 工具），必须先等前一批并发读 `wg.Wait()` 全部结束，再独占单条执行；若 `ApprovalHook` 返回 `ApprovalModify` 替换了调用参数，调度器在真正执行前**强制对修改后的 JSON 参数重新跑一遍 Schema 校验**。
+3. **路径级细粒度锁（`PathTargeter`）**：`write` 与 `edit` 实现 `TargetPath(rawArgs)`，调度器按大小写归一化（Windows 不区分大小写）后的规范路径加独立 `*sync.Mutex`，杜绝跨调用同文件并发写入撕裂。
 
 ---
 
-### 3.2 Shell 执行（2 个）
+## 4. `os.Root` 跨平台沙箱与 `FileState` 先读后改机制
 
-#### 6. `bash`（写 / 串行或后台）
-- **职责**：在 `cwd` 下通过 `bash -c` 执行命令（注入 `PAGER=cat`、`GIT_PAGER=cat`）。每次调用都是全新 shell，不保留 `cd`/`export` 状态。
-- **参数**：
-  - `command: str`（必填）：shell 命令（后台模式不要在末尾加 `&`）。
-  - `timeout: int = 120`（`1..600` 秒）：前台超时时间。
-  - `run_in_background: bool = False`：为 `True` 时启动后台进程并登记至 `ctx.shells` 与 `TaskRegistry`，立即返回 `TaskAccepted(task_id)`；进程退出后通过 `SteerQueue` 交付未读输出与退出码。
-- **限制与返回**：前台模式 stdin 为 `/dev/null`，stdout/stderr 各自按 `MAX_OUTPUT_BYTES = 30,000` 字节保留头尾各半；非零退出码不是错误，模型文本含 stdout、`[stderr]` 段与 `[exit code: N]`。
+### 4.1 `server/pkg/safefs/` 防逃逸五道关卡
 
-#### 7. `bash_output`（写 / 串行）
-- **职责**：读取由 `bash(run_in_background=True)` 启动的后台命令自上次读取以来的新增输出，可选先向其 stdin 写入文本或关闭 stdin。
-- **参数**：
-  - `task_id: str`（必填）：后台 bash 任务的 ID。
-  - `stdin: str | None = None`：读取前写入 stdin 的文本（发送整行需自带 `\n`，写入超时固定 `5s`）。
-  - `close_stdin: bool = False`：写完后关闭 stdin 发送 EOF。
-  - `timeout: int = 0`（`0..600` 秒）：暂无新输出时最多等待的秒数。
-- **限制与返回**：仅展示最近 `30,000` 字符的新增输出，末尾附 `[running]` 或 `[exit code: N]`；返回 `ShellOutput(task_id, output, exit_code)`。
+所有文件类工具每次执行均通过 `safefs.Open(rootDir)` 打开 Go 1.25 内核级 `*os.Root` 句柄，并在调用 `OSRoot()` 前经过 `Sandbox.Resolve` 严格校验：
+
+1. **高危路径语法直接拒止（`RejectForbiddenRawSyntax` & `HasUnsafeSegment`）**：剥离并拦截 Windows 扩展设备前缀（`\\?\`、`\\.\`、`\\?\UNC\`）、Windows 驱动器相对路径（`C:foo`）、根相对路径（`\sub`）、NTFS 备用数据流（`file.txt:stream` / `::$DATA`）、段尾点号或空格（`key.pem.`）以及 Windows 保留设备名（`CON`、`PRN`、`AUX`、`NUL`、`COM1–9`、`LPT1–9`）。
+2. **全祖先链 `os.Lstat` + Reparse Point 失败即封闭检查**：从目标路径逐级向上回溯至 `rootReal`，对每一级已存在的目录/文件及悬空路径调用 `safefs.IsSymlinkOrReparsePoint`（覆盖 POSIX 符号链接与 Windows `FILE_ATTRIBUTE_REPARSE_POINT` NTFS Directory Junction），**任一节点命中软链、Junction 或 `EvalSymlinks` 越出根目录即刻返回 `ErrUnsafePath`（映射为 `ErrKindSecurity`）**。
+3. **内核句柄隔离读写**：通过校验后的干净相对路径一律经 `sb.OSRoot().Open / OpenFile / Stat / Mkdir` 操作，由操作系统内核阻断检查与打开之间的 TOCTOU 软链替换竞态。
+
+### 4.2 `tool.FileState` 双重指纹防盲写
+
+为防止模型凭幻觉直接全量覆写未读过的文件，或在用户刚刚用外部编辑器保存修改后用旧快照覆盖代码：
+- 每次成功调用 `read` 时，`FileState.Record(absPath, modTime.UTC(), rawBytes)` 记录该文件的精确修改时间与 `SHA-256` 内容摘要；
+- 对已存在文件执行 `write` 或 `edit` 时，`FileState.Check` 同时核对 **“当前会话已读过该路径 + 磁盘 `ModTime` 未变 + 磁盘内容 `SHA-256` 未变”**；任一条件不满足立即拒绝写入并要求模型重新 `read` 最新内容，写入成功后原地原子更新指纹供后续连续 `edit` 使用。
 
 ---
 
-### 3.3 后台任务控制（3 个）
+## 5. 有界流式输出截断与子进程环境清洗
 
-以下三个工具统一操作 `TaskRegistry` 中属于当前 Agent 的后台任务（包括后台 `bash` 任务或其他注册为后台模式的工具任务），状态机涵盖 `accepted` → `running` → `completed` / `failed` / `cancel_requested` → `cancelled` / `uncertain`。
+为避免单次 `cat` 巨型日志或死循环打印撑爆 Go 进程内存与模型上下文窗口，工具层在**流式采集阶段**（而非读入内存后再切片）实施固定内存上限截断，并保证不在多字节 UTF-8 字符中间劈裂：
 
-#### 8. `task_status`（只读 / 可并发）
-- **职责**：非阻塞查询后台任务当前状态。
-- **参数**：`task_id: str`（必填）。
-- **返回**：`TaskState(task_id, status)`，`result_summary` 为状态枚举值。
-
-#### 9. `task_wait`（只读 / 可并发）
-- **职责**：阻塞等待后台任务进入终态并返回其结果正文。
-- **参数**：`task_id: str`（必填）。
-- **返回**：`TaskWaitOutput(task_id, status, content)`，无正文时 `content` 为 `None`。
-
-#### 10. `task_cancel`（写 / 串行）
-- **职责**：请求取消后台任务；若是后台 shell 任务，取消收口时会由 `ToolScheduler._task_finished` 触发 `process.kill()` 终止整个进程组。已产生的副作用不保证撤销。
-- **参数**：`task_id: str`（必填）。
-- **返回**：`TaskState(task_id, status)`（取消请求后的状态，如 `cancel_requested` 或 `cancelled`）。
-
----
-
-### 3.4 持久化记忆（3 个）
-
-三个记忆工具均直接操作当前会话绑定的 `MemoryStore` 磁盘目录，并按当前项目根自动隔离其他项目的专属记忆。
-
-#### 11. `memory_read`（只读 / 可并发）
-- **职责**：不传 `name` 时列出当前项目可见的全部记忆摘要、类型、`revision` 与更新时间（并提示跳过的无效文件）；传 `name` 时读取单条记忆的完整正文与当前 `revision`。
-- **参数**：`name: str | None = None`。
-- **返回**：`MemoryReadOutput(kind="list"|"topic", topics, problems)`，正文仅输出给模型文本。
-
-#### 12. `memory_write`（写 / 串行）
-- **职责**：创建新记忆（不传 `expected_revision`），或凭 `memory_read` 返回的 `revision` 整体覆盖更新已有记忆；内容逐字节相同时不写盘并标记 `unchanged=True`。
-- **参数**：
-  - `name: TopicName`（必填，小写字母/数字/单连字符，`≤ 64` 字符）。
-  - `description: TopicDescription`（必填，单行 `1..120` 字符）。
-  - `type: MemoryType`（必填，`"user" | "feedback" | "project" | "reference"`）。
-  - `body: TopicBody`（必填，`1..8000` 字符）。
-  - `scope: Literal["global", "project"] = "global"`：限定范围。
-  - `expected_revision: str | None = None`：更新时必填的乐观锁版本号。
-- **返回**：`MemoryWriteOutput(name, operation, revision, unchanged)`；冲突抛 `MemoryConflictError`，超过 `120` 条抛 `MemoryLimitError`。
-
-#### 13. `memory_delete`（写 / 串行）
-- **职责**：凭当前 `expected_revision` 删除一条记忆（支持删除损坏的无效记忆文件）。
-- **参数**：`name: str`（必填）、`expected_revision: str`（必填）。
-- **返回**：`MemoryChange(name, operation="deleted", revision=None)`。
-
----
-
-### 3.5 扩展与联网（2 个）
-
-#### 14. `skill`（只读 / 可并发）
-- **职责**：按名称实时从磁盘加载 `SKILL.md` 正文与所在目录（自动去除模型可能照抄的 `/` 或 `$` 前缀），遵循项目级覆盖用户级及 `ctx.allowed_skills` 白名单。
-- **参数**：`skill: str`（必填，非空）。
-- **返回**：`SkillOutput(level)`；模型文本为 `Base directory for this skill: <dir>\n\n<body>`。未知或被白名单拒绝时抛 `ToolError` 并列出当前可用技能名。
-
-#### 15. `web_search`（只读 / 可并发，`timeout=25.0s`）
-- **职责**：模型无关的原生实时联网搜索，基于可插拔 `SearchProvider` 按 `WebSearchConfig.fallback_order`（默认 `("google", "deepseek")`）自动降级：优先 Gemini Grounding（`GEMINI_API_KEY`），失败或半预算超时时自动切换 DeepSeek 联网搜索（`DEEPSEEK_API_KEY`）。
-- **参数**：
-  - `query: str`（必填，非空白）：检索词或自然语言问题。
-  - `domains: list[str] | None = None`：可选域名白名单。
-  - `recency: Literal["day", "week", "month", "year"] | None = None`：可选时间范围过滤。
-  - `max_sources: int = 8`（`1..15`）：最多返回的引用来源数。
-- **返回**：`WebSearchResult`；模型文本输出精简摘要（上限 `8,000` 字符）、编号来源列表（每条摘要片段上限 `300` 字符）以及实际命中的 `Provider` 与 `Queries`。全部失败或禁用时抛带排障建议的 `ToolError`。
+| 工具 | 内存与输出硬上限常量 | 超限截断与安全策略 |
+| :--- | :--- | :--- |
+| **`read`** | 单文件 `MaxReadBytes = 20 MiB`<br>内联图片 `MaxImageBytes = 3.75 MiB`<br>单次最多 `2000` 行 / `40,000` 字符<br>单行展示上限 `2000` 字符 | 前 `8192` 字节含 `\x00` 直接拒为二进制文件；超出字符预算时按完整行截断并在末尾附 `[Showing lines X-Y of N. Use offset=Y+1 to read more.]` 分页引导 |
+| **`grep`** | 单次返回上限 `head_limit <= 200`（默认 `100`）<br>单匹配行 `500` 字符 / 总输出 `30,000` 字符 | 支持 `offset` 分页跳过前序匹配；`rg` 子进程超时 `20s` 由 `proc.TreeGuard` 整树终止 |
+| **`bash`**（前台） | `stdout` 与 `stderr` 各自独立 `MaxShellOutputBytes = 30,000` 字节（**头 `15,000` + 尾 `15,000` 环形流式缓冲**） | `headTailCapture` 在子进程吐出 GB 级日志时内存占用恒定 `<= 30 KB`；拼接时经 `trimRightIncompleteUTF8` / `trimLeftIncompleteUTF8` 对齐完整 UTF-8 字符边界，中间插入 `[... N bytes omitted ...]`；超时先给 `2s` 宽限期优雅终止进程组 / Windows Job Object 再强杀 |
+| **`bash_output`**（后台） | 未读增量缓冲上限 `maxBackgroundUnreadBytes = 60,000` 字节 | 超出未读上限时保留最新尾部字节并标注 `[... N leading bytes omitted ...]`；所有前台与后台输出在返回前强制经过 `SecretRedactor.RedactText`（含单 Run 显式注入凭据值）脱敏 |
+| **环境清洗** | `envguard.SanitizeEnvWithExtraPass` | 启动任何 Shell 子进程前剥离宿主机 `ELLO_API_TOKEN`、各类 `*_API_KEY / *_SECRET / *_TOKEN / *_PASSWORD` 敏感变量，仅保留显式列入 `ExtraEnvPass` 白名单的单次运行作用域凭据 |

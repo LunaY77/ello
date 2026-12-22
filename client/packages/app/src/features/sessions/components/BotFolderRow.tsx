@@ -232,7 +232,9 @@ export const BotFolderRow = memo(function BotFolderRow({
       const el = inputRef.current;
       if (!el) return;
       el.focus();
-      el.select();
+      if (el.value === folder.name) {
+        el.select();
+      }
     });
     return () => {
       cancelAnimationFrame(frame);

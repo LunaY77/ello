@@ -29,11 +29,16 @@ import { ComposerQuoteChipsBar } from './ComposerQuoteChip';
 import { ComposerCard, ComposerFrame, ComposerToolbar } from './ComposerShell';
 import { ComposerSuggestPopover } from './ComposerSuggestPopover';
 import { ContextPopover } from './ContextPopover';
+import { mergeExternalChipsIntoApiSegments } from './file-quote-segments';
 import { suggestOptionDomId } from './flyout-position';
 import { ModelPickerPopover, type ModelSelection } from './ModelPickerPopover';
 import { isHumanComposerQueueItem } from './queue-filter';
 
 import { usePaneActive } from '@/components/layouts';
+import {
+  NeedsYouComposerDockStrip,
+  type DockedNeedsYouItem,
+} from '@/features/approvals';
 import {
   queryKeys,
   useBootstrapWorktrees,
@@ -88,17 +93,21 @@ import {
 } from '@/lib/composer';
 import { composeSubmissionWithBrowserComments } from '@/lib/desktop';
 import { describeError } from '@/lib/errors';
+import { navigateBot, useRoute } from '@/lib/navigation';
 import {
   type Attachment,
   type ComposerChip,
   type ComposerDraft as Draft,
+  type DraftCodeComment,
   composeTextWithQuotes,
   draftKey,
   EMPTY_COMPOSER_DRAFT as EMPTY_DRAFT,
   getComposerDraftsState,
+  isDraftCodeCommentId,
   useComposerChips,
   useComposerDraft,
   useComposerDraftsActions,
+  useDraftCodeComments,
 } from '@/store/composer-drafts';
 import { getPrefsActions, useSendKeyMode } from '@/store/prefs';
 import { getWorkbenchActions } from '@/store/workbench';
@@ -131,7 +140,7 @@ function flattenTreeFiles(nodes: readonly TreeNode[] | undefined): string[] {
   const walk = (list: readonly TreeNode[]) => {
     for (const node of list) {
       if (node.kind === 'file') out.push(node.path);
-      if (node.children?.length) walk(node.children);
+      if (node.children.length) walk(node.children);
     }
   };
   walk(nodes);
@@ -426,11 +435,21 @@ function mapQueueItemToComposer(
   };
 }
 
+export interface SessionComposerSubmitMeta extends ComposerSubmitMeta {
+  /** 随本条消息原子提交的已落库代码行批注 ID 列表（`code_comment_batch`）。 */
+  codeCommentIds?: string[];
+  /** 未物化草稿态（`sessionId === null`）暂存的本地代码行批注，由上层建会话后先落库再关联发送。 */
+  draftCodeComments?: readonly DraftCodeComment[];
+}
 export interface SessionComposerProps {
   /** 新会话为 null。 */
   sessionId: string | null;
   /** 未物化草稿会话所属 Bot ID（确保非首 Bot 新建子会话时解析正确的引擎与模型列表）。 */
   botId?: string | null;
+  /** 未物化草稿会话的默认绑定项目 ID（仅当 `sessionId === null` 时生效，已落库会话严格以数据库为准）。 */
+  defaultProjectId?: string | null;
+  /** 未物化草稿会话的默认绑定工作树 ID（仅当 `sessionId === null` 时生效，已落库会话严格以数据库为准）。 */
+  defaultWorktreeId?: string | null;
   /** 可选草稿存储键覆盖（例如 `/bots/:botId` 独立草稿键）。 */
   draftKeyOverride?: string;
   /** 可选 `@` 提及候选 Bot 列表覆盖。 */
@@ -458,6 +477,8 @@ export interface SessionComposerProps {
   contextBreakdown?: ContextBreakdown;
   /** 可选默认运行中追问策略（默认 `steer`）。 */
   defaultFollowUpMode?: FollowUpDeliveryMode;
+  /** 仅用于 Storybook/测试覆盖当前引擎的实时热注入能力（缺省取 `harnessCatalog[activeEngine].supportsLiveSteer`）。 */
+  supportsLiveSteerOverride?: boolean;
   /** 仅用于 Storybook/测试预置结构化片段。 */
   initialSegments?: readonly ComposerSegment[];
   /** 仅用于 Storybook/测试预置排队项。 */
@@ -468,6 +489,8 @@ export interface SessionComposerProps {
   emptyProjectsOverride?: boolean;
   /** 停止当前运行的可选回调（缺省调用 `shell.cancelSession(sessionId)`）。 */
   onStop?: () => void;
+  /** 会话运行中（`running === true`）收敛到 Composer 顶部的活跃 `Needs you` 轻提示条。 */
+  dockedNeedsYouItems?: readonly DockedNeedsYouItem[];
   /** Rewind / Edit & Fork 回填编辑态顶部细条（按 Esc 或点击取消恢复原草稿）。 */
   editingBanner?: {
     turnNumber: number;
@@ -476,21 +499,23 @@ export interface SessionComposerProps {
   } | null;
   /** 权限变更回调（返回完整四级权限值）。 */
   onPermissionChange?: (next: ComposerPermissionMode) => void;
-  /** 交出一条消息，附带保序结构化 `segments[]` 与投递策略。 */
+  /** 交出一条消息，附带保序结构化 `segments[]`、投递策略与代码批注 ID。 */
   onSubmit: (
     text: string,
     attachments: readonly Attachment[],
-    meta?: ComposerSubmitMeta,
+    meta?: SessionComposerSubmitMeta,
   ) => void;
 }
 
 /**
- * 单聊专属输入器变体（Wave 3 组合组件）：极简 Tiptap 内核、内联 `@bot` 保序混排、`/` 与 `$` 原子块单键整删、
+ * 单聊专属输入器变体：极简 Tiptap 内核、内联 `@bot` 保序混排、`/` 与 `$` 原子块单键整删、
  * 附件上传、模型选择、四级权限分段条、精确整型 Context 进度环、工作目录切换与运行中 `Stop ↔ Steer/Queue` 平滑变形。
  */
 export function SessionComposer({
   sessionId,
   botId = null,
+  defaultProjectId = null,
+  defaultWorktreeId = null,
   draftKeyOverride,
   mentionBots,
   history = [],
@@ -505,10 +530,12 @@ export function SessionComposer({
   harnessCatalog: harnessCatalogProp,
   contextBreakdown,
   defaultFollowUpMode = 'steer',
+  supportsLiveSteerOverride,
   initialSegments,
   initialQueuedItems,
   initialError = null,
   emptyProjectsOverride = false,
+  dockedNeedsYouItems,
   editingBanner = null,
   onStop,
   onPermissionChange,
@@ -518,6 +545,7 @@ export function SessionComposer({
   const shell = useShell();
   const queryClient = useQueryClient();
   const { t } = useI18n();
+  const route = useRoute();
   const paneActive = usePaneActive();
   const sendKeyMode = useSendKeyMode();
   const suggestOptionPrefix = useId();
@@ -538,10 +566,6 @@ export function SessionComposer({
     include_archived: false,
     limit: 100,
   });
-  const { comments: sessionComments } = useCodeComments(
-    sessionId ? { session_id: sessionId, status: 'open' } : {},
-    Boolean(sessionId),
-  );
   const { items: serverQueueItems } = useSessionQueue(sessionId);
 
   const ctx = useMemo(
@@ -558,9 +582,58 @@ export function SessionComposer({
   );
 
   const bootstrapWorktrees = useBootstrapWorktrees();
-  const primaryWorktreeId = usePrimaryWorktreeId(ctx.project?.id ?? null);
+  const [localWorktreeOverride, setLocalWorktreeOverride] = useState<{
+    projectId: string;
+    worktreeId: string | null;
+  } | null>(null);
+
+  const selectedFooterProjectId =
+    localWorktreeOverride?.projectId ??
+    (sessionId ? (ctx.project?.id ?? null) : defaultProjectId);
+  const primaryWorktreeId = usePrimaryWorktreeId(selectedFooterProjectId);
+  const selectedFooterWorktreeId =
+    localWorktreeOverride !== null
+      ? localWorktreeOverride.worktreeId
+      : sessionId
+        ? (ctx.worktreeId ?? null)
+        : (defaultWorktreeId ?? (defaultProjectId ? primaryWorktreeId : null));
   const effectiveWorktreeId =
-    ctx.worktreeId ?? primaryWorktreeId ?? bootstrapWorktrees[0]?.id ?? null;
+    selectedFooterWorktreeId ??
+    (selectedFooterProjectId
+      ? primaryWorktreeId
+      : !ctx.session
+        ? (bootstrapWorktrees[0]?.id ?? null)
+        : null);
+  const { comments: rawCodeComments } = useCodeComments(
+    sessionId ? { session_id: sessionId, status: 'open' } : {},
+    Boolean(sessionId),
+  );
+  const draftCodeComments = useDraftCodeComments(key);
+  const sessionComments = useMemo<readonly CodeComment[]>(() => {
+    if (sessionId) {
+      return rawCodeComments;
+    }
+    return draftCodeComments.map((item): CodeComment => ({
+      id: item.id,
+      session_id: '',
+      worktree_id: item.worktree_id,
+      project_id: item.project_id ?? '',
+      file_path: item.file_path,
+      side: item.side,
+      start_line: item.start_line,
+      end_line: item.end_line,
+      body: item.body,
+      status: 'open',
+      commit_sha: null,
+      revision: 1,
+      anchor: {
+        kind: 'code_line',
+        uri: `file://${item.file_path}#L${item.start_line}${item.end_line !== item.start_line ? `-L${item.end_line}` : ''}`,
+      },
+      created_at: item.created_at,
+      updated_at: item.created_at,
+    }));
+  }, [draftCodeComments, rawCodeComments, sessionId]);
   const treeQuery = useWorktreeTree(
     effectiveWorktreeId,
     '',
@@ -583,19 +656,35 @@ export function SessionComposer({
   const clearBrowserComments = useComposerDraftsActions().clearBrowserComments;
   const removeQuote = useComposerDraftsActions().removeQuote;
   const popLastQuote = useComposerDraftsActions().popLastQuote;
+  const addDraftCodeComment = useComposerDraftsActions().addDraftCodeComment;
+  const removeDraftCodeComment =
+    useComposerDraftsActions().removeDraftCodeComment;
   const browserComments = draft.browserComments ?? [];
   const quotes = draft.quotes ?? [];
   const rawChips = useComposerChips(key);
   const removeComposerChip = useComposerDraftsActions().removeComposerChip;
   const clearComposerChips = useComposerDraftsActions().clearComposerChips;
 
+  const commentNoteKeys = useMemo(() => {
+    const keys = new Set<string>();
+    for (const comment of sessionComments) {
+      const range =
+        comment.start_line === comment.end_line
+          ? String(comment.start_line)
+          : `${String(comment.start_line)}-${String(comment.end_line)}`;
+      keys.add(`note:${comment.file_path}#L${range}`);
+    }
+    return keys;
+  }, [sessionComments]);
+
   const externalNonBotChips = useMemo(
     () =>
       rawChips.filter(
         (chip): chip is Exclude<ComposerChip, { type: 'bot' }> =>
-          chip.type !== 'bot',
+          chip.type !== 'bot' &&
+          !(chip.type === 'note' && commentNoteKeys.has(chip.id)),
       ),
-    [rawChips],
+    [commentNoteKeys, rawChips],
   );
 
   const composerCardRef = useRef<HTMLDivElement>(null);
@@ -639,10 +728,6 @@ export function SessionComposer({
   const [localQueue, setLocalQueue] = useState<QueuedComposerItem[]>(() =>
     initialQueuedItems ? [...initialQueuedItems] : [],
   );
-  const [localWorktreeOverride, setLocalWorktreeOverride] = useState<{
-    projectId: string;
-    worktreeId: string | null;
-  } | null>(null);
 
   const queue = useMemo<QueuedComposerItem[]>(() => {
     if (shell && sessionId && !initialQueuedItems) {
@@ -676,10 +761,12 @@ export function SessionComposer({
   const [suggestIndex, setSuggestIndex] = useState(0);
 
   const activeEngine = localModelOverride?.engine ?? ctx.engine;
+  const activeHarnessSpec = harnessCatalog[activeEngine];
+  const supportsLiveSteer =
+    supportsLiveSteerOverride ?? activeHarnessSpec.supportsLiveSteer;
   const activeModel = localModelOverride?.model ?? ctx.model;
   const activeEffort = localModelOverride?.effort ?? ctx.effort;
   const activeFast = localModelOverride?.fast ?? ctx.fast;
-  const activeUltracode = localModelOverride?.ultracode ?? false;
   const activePerm: ComposerPermissionMode =
     localPermOverride ?? normalizePermissionMode(ctx.perm);
 
@@ -871,12 +958,16 @@ export function SessionComposer({
     return map;
   }, [allSessions, chatsByBotOverride, sessionId, t]);
 
-  const hasContent =
+  const hasDraftPayload =
     serialized.hasContent ||
     draft.attachments.length > 0 ||
     browserComments.length > 0 ||
-    quotes.length > 0;
-  const canSend = hasContent && !busy;
+    quotes.length > 0 ||
+    externalNonBotChips.length > 0;
+  const hasContent = hasDraftPayload || sessionComments.length > 0;
+  // 运行中空输入须保持 Stop 态，避免服务端既有 open 代码批注劫持停止按钮变形为插队；空闲态允许仅凭批注/选区引用点亮发送。
+  const actionHasContent = running ? hasDraftPayload : hasContent;
+  const canSend = actionHasContent && !busy;
 
   const updateDraft = useCallback(
     (updater: (current: Draft) => Draft) => {
@@ -1022,15 +1113,29 @@ export function SessionComposer({
         return true;
       }
       if (command === '/terminal') {
-        getPrefsActions().setRightPanelOpen(true);
-        getWorkbenchActions().openPanelTab({
-          id: 'terminal',
-          kind: 'terminal',
-        });
+        const targetBotId = ctx.bot?.id ?? botId;
+        if (targetBotId) {
+          getWorkbenchActions().openToolTab(
+            targetBotId,
+            {
+              kind: 'terminal',
+              title: t('panel.tabTerminal'),
+              sessionId: sessionId ?? undefined,
+              worktreeId: effectiveWorktreeId ?? undefined,
+            },
+            'secondary',
+          );
+        } else {
+          getWorkbenchActions().openPanelTab({
+            id: 'terminal',
+            kind: 'terminal',
+          });
+        }
         return true;
       }
       if (command === '/soul') {
         getPrefsActions().setRightPanelOpen(true);
+        getWorkbenchActions().setInspectorTab('memory');
         if (ctx.bot) {
           getWorkbenchActions().openPanelTab({
             id: `soul:${ctx.bot.id}`,
@@ -1041,33 +1146,79 @@ export function SessionComposer({
         return true;
       }
       if (command === '/btw') {
-        getPrefsActions().setRightPanelOpen(true);
         const forkId = `fork:${sessionId ?? 'new'}:${Date.now().toString(36)}`;
-        getWorkbenchActions().openPanelTab({
-          id: forkId,
-          kind: 'fork',
-          sourceSessionId: sessionId ?? undefined,
-          botId: ctx.bot?.id,
-          title: t('panel.tabFork'),
-        });
+        const targetBotId = ctx.bot?.id ?? botId;
+        if (targetBotId) {
+          getWorkbenchActions().openToolTab(
+            targetBotId,
+            {
+              kind: 'fork',
+              id: forkId,
+              title: t('panel.tabFork'),
+              sessionId: sessionId ?? undefined,
+              worktreeId: effectiveWorktreeId ?? undefined,
+              forkTab: {
+                id: forkId,
+                kind: 'fork',
+                sourceSessionId: sessionId ?? undefined,
+                botId: targetBotId,
+                title: t('panel.tabFork'),
+              },
+            },
+            'secondary',
+          );
+        } else {
+          getWorkbenchActions().openPanelTab({
+            id: forkId,
+            kind: 'fork',
+            sourceSessionId: sessionId ?? undefined,
+            botId: ctx.bot?.id,
+            title: t('panel.tabFork'),
+          });
+        }
         return true;
       }
       return false;
     },
-    [ctx.bot, handleCompact, running, sessionId, shell, t],
+    [
+      botId,
+      ctx.bot,
+      effectiveWorktreeId,
+      handleCompact,
+      running,
+      sessionId,
+      shell,
+      t,
+    ],
   );
 
   const submitCurrent = useCallback(
     (invertDelivery = false) => {
       const currentDoc = editorRef.current?.getSerialized() ?? serialized;
-      const latestDraft = getComposerDraftsState().drafts[key] ?? EMPTY_DRAFT;
+      const draftsState = getComposerDraftsState();
+      const latestDraft = draftsState.drafts[key] ?? EMPTY_DRAFT;
       const latestBrowserComments = latestDraft.browserComments ?? [];
       const latestQuotes = latestDraft.quotes ?? [];
-      const contentReady =
+      const latestExternalChips = (draftsState.composerChips[key] ?? []).filter(
+        (chip): chip is Exclude<ComposerChip, { type: 'bot' }> =>
+          chip.type !== 'bot' &&
+          !(chip.type === 'note' && commentNoteKeys.has(chip.id)),
+      );
+      const serverCodeCommentIds = sessionComments
+        .filter((comment) => !isDraftCodeCommentId(comment.id))
+        .map((comment) => comment.id);
+      const pendingDraftCodeComments = !sessionId
+        ? (latestDraft.draftCodeComments ?? [])
+        : [];
+      const hasCodeComments =
+        serverCodeCommentIds.length > 0 || pendingDraftCodeComments.length > 0;
+      const draftReady =
         currentDoc.hasContent ||
         latestDraft.attachments.length > 0 ||
         latestBrowserComments.length > 0 ||
-        latestQuotes.length > 0;
+        latestQuotes.length > 0 ||
+        latestExternalChips.length > 0;
+      const contentReady = running ? draftReady : draftReady || hasCodeComments;
       if (!contentReady || busy) return;
 
       // C14 发送前门禁：若存在未重绑的失效 `image_ref`，阻断发送并聚焦首个失效芯片
@@ -1087,12 +1238,14 @@ export function SessionComposer({
         return;
       }
 
-      // 若整条消息仅包含单个工作台直达指令（无额外文本），直接执行工作台动作。
+      // 若整条消息仅包含单个工作台直达指令（无额外文本或批注引用），直接执行工作台动作。
       if (
         !running &&
         latestDraft.attachments.length === 0 &&
         latestBrowserComments.length === 0 &&
         latestQuotes.length === 0 &&
+        !hasCodeComments &&
+        latestExternalChips.length === 0 &&
         currentDoc.segments.length === 1 &&
         currentDoc.segments[0]?.type === 'slash_command'
       ) {
@@ -1108,9 +1261,29 @@ export function SessionComposer({
         }
       }
 
-      const submissionPlainText = segmentsToPlainText(
+      const basePlainText = segmentsToPlainText(
         currentDoc.segments.filter((seg) => seg.type !== 'image_ref'),
       );
+      const resolvedEditorSegments = resolveImageRefSegments(
+        currentDoc.segments,
+        latestDraft.attachments,
+      );
+      const editorApiSegments = composerSegmentsToApiSegments(
+        resolvedEditorSegments,
+        latestDraft.attachments,
+      );
+      const { chipTextRefs, apiSegments } = mergeExternalChipsIntoApiSegments(
+        latestExternalChips,
+        basePlainText,
+        editorApiSegments,
+      );
+
+      const chipPrefix = chipTextRefs.join(' ');
+      const submissionPlainText = chipPrefix
+        ? basePlainText.trim()
+          ? `${chipPrefix}\n\n${basePlainText}`
+          : chipPrefix
+        : basePlainText;
       const textWithQuotes = composeTextWithQuotes(
         submissionPlainText,
         latestQuotes,
@@ -1126,23 +1299,17 @@ export function SessionComposer({
       );
 
       const effectiveDelivery: FollowUpDeliveryMode | undefined = running
-        ? invertDelivery
-          ? followUpMode === 'steer'
-            ? 'queue'
-            : 'steer'
-          : followUpMode
+        ? !supportsLiveSteer
+          ? 'queue'
+          : invertDelivery
+            ? followUpMode === 'steer'
+              ? 'queue'
+              : 'steer'
+            : followUpMode
         : undefined;
 
-      const apiSegments = composerSegmentsToApiSegments(
-        resolvedSegments,
-        composed.attachments,
-      );
-      const resolvedProjectId =
-        localWorktreeOverride?.projectId ?? ctx.project?.id ?? null;
-      const resolvedWorktreeId =
-        localWorktreeOverride !== null
-          ? localWorktreeOverride.worktreeId
-          : (ctx.worktreeId ?? null);
+      const resolvedProjectId = selectedFooterProjectId;
+      const resolvedWorktreeId = selectedFooterWorktreeId;
 
       if (running && effectiveDelivery === 'queue') {
         for (const att of composed.attachments) {
@@ -1153,11 +1320,23 @@ export function SessionComposer({
             .send(sessionId, composed.text, composed.attachments, {
               deliveryMode: 'queue',
               segments: apiSegments,
+              ...(serverCodeCommentIds.length > 0
+                ? { codeCommentIds: serverCodeCommentIds }
+                : {}),
             })
             .then(() =>
-              queryClient.invalidateQueries({
-                queryKey: queryKeys.sessionQueue(sessionId),
-              }),
+              Promise.all([
+                queryClient.invalidateQueries({
+                  queryKey: queryKeys.sessionQueue(sessionId),
+                }),
+                ...(serverCodeCommentIds.length > 0
+                  ? [
+                      queryClient.invalidateQueries({
+                        queryKey: queryKeys.codeCommentsRoot(),
+                      }),
+                    ]
+                  : []),
+              ]),
             )
             .catch((err: unknown) => {
               toast.error(describeError(err).text);
@@ -1194,6 +1373,12 @@ export function SessionComposer({
         modelOverride: localModelOverride ?? undefined,
         projectId: resolvedProjectId,
         worktreeId: resolvedWorktreeId,
+        ...(serverCodeCommentIds.length > 0
+          ? { codeCommentIds: serverCodeCommentIds }
+          : {}),
+        ...(pendingDraftCodeComments.length > 0
+          ? { draftCodeComments: pendingDraftCodeComments }
+          : {}),
       });
       editorRef.current?.clear();
       clearDraft(key);
@@ -1208,21 +1393,23 @@ export function SessionComposer({
       busy,
       clearComposerChips,
       clearDraft,
-      ctx.project?.id,
-      ctx.worktreeId,
+      commentNoteKeys,
       flushDeletedAttachmentCache,
       followUpMode,
       initialQueuedItems,
       key,
       localModelOverride,
-      localWorktreeOverride,
       onSubmit,
       queryClient,
       runStandaloneWorkbenchCommand,
       running,
+      selectedFooterProjectId,
+      selectedFooterWorktreeId,
       serialized,
+      sessionComments,
       sessionId,
       shell,
+      supportsLiveSteer,
       t,
     ],
   );
@@ -1230,14 +1417,27 @@ export function SessionComposer({
   const promoteQueueHead = useCallback(() => {
     const [head, ...rest] = queueRef.current;
     if (!head) return;
+    const interrupt = !supportsLiveSteer;
     if (shell && sessionId && !initialQueuedItems) {
       void shell.api
-        .promoteQueueItem(sessionId, head.id)
+        .promoteQueueItem(sessionId, head.id, { interrupt })
         .then(() => {
           releaseQueuedItemAttachments(head);
-          return queryClient.invalidateQueries({
-            queryKey: queryKeys.sessionQueue(sessionId),
-          });
+          return Promise.all([
+            queryClient.invalidateQueries({
+              queryKey: queryKeys.sessionQueue(sessionId),
+            }),
+            ...(interrupt
+              ? [
+                  queryClient.invalidateQueries({
+                    queryKey: queryKeys.session(sessionId),
+                  }),
+                  queryClient.invalidateQueries({
+                    queryKey: queryKeys.transcript(sessionId),
+                  }),
+                ]
+              : []),
+          ]);
         })
         .catch((err: unknown) => {
           toast.error(describeError(err).text);
@@ -1258,7 +1458,7 @@ export function SessionComposer({
             seg.type === 'bot_mention',
         )
         .map((seg) => seg.bot_id),
-      deliveryMode: 'steer',
+      deliveryMode: interrupt ? 'queue' : 'steer',
       permissionMode: activePerm,
     });
     for (const att of head.attachments) {
@@ -1272,7 +1472,33 @@ export function SessionComposer({
     releaseQueuedItemAttachments,
     sessionId,
     shell,
+    supportsLiveSteer,
   ]);
+
+  const promoteQueueItemToFront = useCallback(
+    (id: string) => {
+      if (shell && sessionId && !initialQueuedItems) {
+        void shell.api
+          .promoteQueueItem(sessionId, id)
+          .then(() =>
+            queryClient.invalidateQueries({
+              queryKey: queryKeys.sessionQueue(sessionId),
+            }),
+          )
+          .catch((err: unknown) => {
+            toast.error(describeError(err).text);
+          });
+        return;
+      }
+      const list = queueRef.current;
+      const target = list.find((item) => item.id === id);
+      if (!target) return;
+      const reordered = [target, ...list.filter((item) => item.id !== id)];
+      queueRef.current = reordered;
+      setLocalQueue(reordered);
+    },
+    [initialQueuedItems, queryClient, sessionId, shell],
+  );
 
   const recallQueuedItem = useCallback(
     (id?: string) => {
@@ -1455,8 +1681,11 @@ export function SessionComposer({
         })
         .then((updated) => {
           queryClient.setQueryData(queryKeys.session(sessionId), updated);
+          setLocalWorktreeOverride(null);
+          void queryClient.invalidateQueries({ queryKey: ['sessions'] });
         })
         .catch((err: unknown) => {
+          setLocalWorktreeOverride(null);
           void queryClient.invalidateQueries({
             queryKey: queryKeys.session(sessionId),
           });
@@ -1517,6 +1746,28 @@ export function SessionComposer({
   };
 
   const handleDeleteComment = (comment: CodeComment) => {
+    if (isDraftCodeCommentId(comment.id)) {
+      removeDraftCodeComment(key, comment.id);
+      toast.success(t('cmt.remove'), {
+        action: {
+          label: t('common.undo'),
+          onClick: () => {
+            addDraftCodeComment(key, {
+              id: comment.id,
+              worktree_id: comment.worktree_id,
+              project_id: comment.project_id || null,
+              file_path: comment.file_path,
+              side: comment.side,
+              start_line: comment.start_line,
+              end_line: comment.end_line,
+              body: comment.body,
+              created_at: comment.created_at,
+            });
+          },
+        },
+      });
+      return;
+    }
     if (!shell) return;
     void shell.api
       .deleteCodeComment(comment.id)
@@ -1873,13 +2124,6 @@ export function SessionComposer({
 
   const showContextStrip =
     sessionComments.length > 0 || externalNonBotChips.length > 0;
-  const activeHarnessSpec = harnessCatalog[activeEngine];
-  const selectedFooterProjectId =
-    localWorktreeOverride?.projectId ?? ctx.project?.id ?? null;
-  const selectedFooterWorktreeId =
-    localWorktreeOverride !== null
-      ? localWorktreeOverride.worktreeId
-      : (ctx.worktreeId ?? null);
 
   return (
     <ComposerFrame flush={flush} disabled={disabled}>
@@ -1983,20 +2227,26 @@ export function SessionComposer({
           }}
         />
 
+        {dockedNeedsYouItems && dockedNeedsYouItems.length > 0 && (
+          <NeedsYouComposerDockStrip items={dockedNeedsYouItems} />
+        )}
+
         <ComposerQueueBar
           items={queue}
           bots={bots}
+          supportsLiveSteer={supportsLiveSteer}
           onPromoteHead={promoteQueueHead}
+          onPromoteToFront={promoteQueueItemToFront}
           onRecallItem={recallQueuedItem}
           onRemoveItem={removeQueuedItem}
         />
 
         {showContextStrip && (
           <div className="flex flex-wrap items-center gap-1.5 px-3 pt-2.5">
-            {sessionId && sessionComments.length > 0 && (
+            {sessionComments.length > 0 && (
               <CommentChipPopover
                 comments={sessionComments}
-                onDelete={shell ? handleDeleteComment : undefined}
+                onDelete={shell || !sessionId ? handleDeleteComment : undefined}
               />
             )}
             {externalNonBotChips.map((chip) => (
@@ -2092,7 +2342,6 @@ export function SessionComposer({
             model={activeModel}
             effort={activeEffort}
             fast={activeFast}
-            ultracode={activeUltracode}
             catalog={harnessCatalog}
             effortByModel={effortByModel}
             onChange={handleModelChange}
@@ -2106,6 +2355,29 @@ export function SessionComposer({
               running={running}
               breakdown={contextBreakdown ?? ctx.ctxBreakdown}
               compacting={compacting}
+              onOpenInspector={
+                (ctx.bot?.id ?? botId)
+                  ? () => {
+                      const targetBotId = ctx.bot?.id ?? botId;
+                      if (!targetBotId) return;
+                      const resolvedBot =
+                        ctx.bot ?? bots.find((b) => b.id === targetBotId);
+                      const resolvedSessionId =
+                        sessionId ?? resolvedBot?.home_session_id ?? null;
+                      getWorkbenchActions().openContextTab(targetBotId, {
+                        sessionId: resolvedSessionId,
+                        title: t('ctx.tabTitle'),
+                      });
+                      const inTargetBotSpace =
+                        (route?.kind === 'bot' &&
+                          route.botId === targetBotId) ||
+                        route?.kind === 'session';
+                      if (!inTargetBotSpace) {
+                        navigateBot(targetBotId);
+                      }
+                    }
+                  : undefined
+              }
               onCompact={
                 sessionId && shell
                   ? () => {
@@ -2123,9 +2395,10 @@ export function SessionComposer({
 
             <ComposerActionButton
               running={running}
-              hasContent={hasContent}
+              hasContent={actionHasContent}
               canSend={canSend && !disabled}
               followUpMode={followUpMode}
+              supportsLiveSteer={supportsLiveSteer}
               sendKeyMode={sendKeyMode}
               onSend={() => {
                 submitCurrent(false);
@@ -2143,12 +2416,14 @@ export function SessionComposer({
           emptyProjectsOverride || projectsQuery.data !== undefined
         }
         worktrees={bootstrapWorktrees}
+        bots={bots}
         selectedProjectId={selectedFooterProjectId}
         selectedWorktreeId={selectedFooterWorktreeId}
         sendKeyMode={sendKeyMode}
         running={running}
-        hasContent={hasContent}
+        hasContent={actionHasContent}
         followUpMode={followUpMode}
+        supportsLiveSteer={supportsLiveSteer}
         queuedCount={queue.length}
         onSelectWorktree={handleSelectFooterWorktree}
         onToggleFollowUpMode={() => {

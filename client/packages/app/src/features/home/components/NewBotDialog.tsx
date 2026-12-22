@@ -20,6 +20,7 @@ import { NewBotIdentityStage } from './NewBotIdentityStage';
 import { NewBotPropertyGrid } from './NewBotPropertyGrid';
 import { NewBotTemplateMenu } from './NewBotTemplateMenu';
 
+import { resolveBotAvatarPresetKeyWithFallback } from '@/components/bot-avatar';
 import {
   Dialog,
   DialogContent,
@@ -70,8 +71,6 @@ interface DraftBotForm {
   fast: boolean;
   perm: BotPermissionMode;
   projects: string[];
-  tools: { web: boolean; browser: boolean; terminal: boolean };
-  savedWebBeforeAgy: boolean;
   connectorIds: string[];
 }
 
@@ -92,9 +91,6 @@ export interface NewBotDialogProps {
 
 function createBlankForm(defaultModel = ''): DraftBotForm {
   const blank = BOT_TEMPLATES[0];
-  const defaultTools = blank
-    ? { ...blank.tools }
-    : { web: true, browser: true, terminal: true };
   return {
     template: 'blank',
     icon: blank?.icon ?? 'spark',
@@ -109,10 +105,34 @@ function createBlankForm(defaultModel = ''): DraftBotForm {
     fast: false,
     perm: blank?.perm ?? 'accept_edits',
     projects: [],
-    tools: defaultTools,
-    savedWebBeforeAgy: defaultTools.web,
     connectorIds: [],
   };
+}
+
+function stripMatchingLeadingH1(rawSoul: string, botName: string): string {
+  const trimmed = rawSoul.trim();
+  if (!trimmed) return '';
+  const newlineIdx = trimmed.indexOf('\n');
+  const firstLine = (
+    newlineIdx >= 0 ? trimmed.slice(0, newlineIdx) : trimmed
+  ).trim();
+  if (!firstLine.startsWith('# ')) return rawSoul;
+  const headingText = firstLine.slice(2).trim();
+  if (headingText.toLowerCase() !== botName.trim().toLowerCase()) {
+    return rawSoul;
+  }
+  return newlineIdx >= 0 ? trimmed.slice(newlineIdx + 1).trimStart() : '';
+}
+
+function buildInitialSoulDocument(botName: string, rawSoul: string): string {
+  const trimmed = rawSoul.trim();
+  if (!trimmed) {
+    return `# ${botName}\n\n`;
+  }
+  if (/^#\s+\S/.test(trimmed)) {
+    return `${trimmed}\n`;
+  }
+  return `# ${botName}\n\n${trimmed}\n`;
 }
 
 function createFormFromOffer(
@@ -121,31 +141,25 @@ function createFormFromOffer(
 ): DraftBotForm {
   const p = draft.proposal;
   const engine: HarnessId = p.default_harness_id ?? 'native';
-  const rawTools = p.tools_config ?? {
-    web: true,
-    browser: true,
-    terminal: true,
-  };
   return {
     template: 'blank',
     icon: 'spark',
     color: 'indigo',
-    avatar: p.avatar_ref ?? undefined,
+    // 提议缺少显式 avatar_ref 时，按初始提议名一次性计算并锁定预设 key，
+    // 确保后续修改 Bot 名称（如 reviewer -> reviewer123）时头像不随输入哈希突变。
+    avatar: resolveBotAvatarPresetKeyWithFallback(
+      p.avatar_ref,
+      p.name || 'new-bot',
+    ),
     name: p.name,
     role: p.role ?? '',
-    soul: p.initial_soul ?? '',
+    soul: stripMatchingLeadingH1(p.initial_soul ?? '', p.name),
     engine,
     model: p.default_model ?? fallbackModel(engine),
     effort: p.default_effort ?? 'medium',
     fast: p.default_fast ?? false,
     perm: p.default_permission_mode ?? 'accept_edits',
     projects: [...(p.project_ids ?? [])],
-    tools: {
-      web: engine === 'agy' ? true : rawTools.web,
-      browser: rawTools.browser,
-      terminal: rawTools.terminal,
-    },
-    savedWebBeforeAgy: rawTools.web,
     connectorIds: [...(p.connector_ids ?? [])],
   };
 }
@@ -171,7 +185,7 @@ export function NewBotDialog({
 
   const shell = useShell();
   const queryClient = useQueryClient();
-  const { bots } = useBots();
+  const { bots } = useBots({ include_paused: true, include_archived: true });
   const { projects } = useProjects();
   const { connectors } = useConnectors();
   const { harnesses } = useHarnesses();
@@ -227,11 +241,6 @@ export function NewBotDialog({
         fast: tpl.fast,
         perm: tpl.perm,
         projects: [],
-        tools: {
-          ...tpl.tools,
-          web: tpl.engine === 'agy' ? true : tpl.tools.web,
-        },
-        savedWebBeforeAgy: tpl.tools.web,
         connectorIds: [],
       };
     },
@@ -293,23 +302,11 @@ export function NewBotDialog({
 
   const handleSelectEngineModel = useCallback(
     (nextEngine: HarnessId, nextModel: string) => {
-      setForm((prev) => {
-        let nextWeb = prev.tools.web;
-        let nextSavedWeb = prev.savedWebBeforeAgy;
-        if (prev.engine !== 'agy' && nextEngine === 'agy') {
-          nextSavedWeb = prev.tools.web;
-          nextWeb = true;
-        } else if (prev.engine === 'agy' && nextEngine !== 'agy') {
-          nextWeb = prev.savedWebBeforeAgy;
-        }
-        return {
-          ...prev,
-          engine: nextEngine,
-          model: nextModel,
-          tools: { ...prev.tools, web: nextWeb },
-          savedWebBeforeAgy: nextSavedWeb,
-        };
-      });
+      setForm((prev) => ({
+        ...prev,
+        engine: nextEngine,
+        model: nextModel,
+      }));
     },
     [],
   );
@@ -317,22 +314,6 @@ export function NewBotDialog({
   const handlePopoverOpenChange = useCallback(
     (id: NewBotPopoverId, next: boolean) => {
       setOpenPopover((prev) => (next ? id : prev === id ? null : prev));
-    },
-    [],
-  );
-
-  const handleToggleTool = useCallback(
-    (tool: 'web' | 'browser' | 'terminal') => {
-      setForm((prev) => {
-        if (tool === 'web' && prev.engine === 'agy') return prev;
-        const nextValue = !prev.tools[tool];
-        return {
-          ...prev,
-          tools: { ...prev.tools, [tool]: nextValue },
-          savedWebBeforeAgy:
-            tool === 'web' ? nextValue : prev.savedWebBeforeAgy,
-        };
-      });
     },
     [],
   );
@@ -367,15 +348,7 @@ export function NewBotDialog({
         muted: false,
         paused: false,
         project_ids: form.projects,
-        tools_config: {
-          web: form.engine === 'agy' ? true : form.tools.web,
-          browser: form.tools.browser,
-          terminal: form.tools.terminal,
-          computer_use: false,
-        },
-        initial_soul: form.soul.trim()
-          ? `# ${check.name}\n\n${form.soul.trim()}\n`
-          : `# ${check.name}\n\n`,
+        initial_soul: buildInitialSoulDocument(check.name, form.soul),
       });
       if (form.connectorIds.length > 0) {
         await Promise.allSettled(
@@ -551,7 +524,6 @@ export function NewBotDialog({
             fast={form.fast}
             perm={form.perm}
             projectIds={form.projects}
-            tools={form.tools}
             connectorIds={form.connectorIds}
             orderedHarnessIds={orderedHarnessIds}
             harnessCatalog={harnessCatalog}
@@ -577,7 +549,6 @@ export function NewBotDialog({
                   : [...prev.projects, projectId],
               }));
             }}
-            onToggleTool={handleToggleTool}
             onToggleConnector={(connectorId) => {
               setForm((prev) => ({
                 ...prev,

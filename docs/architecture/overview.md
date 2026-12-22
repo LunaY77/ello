@@ -1,254 +1,268 @@
 # 系统总览与宏观架构
 
-> **Agent 速查卡**
-> - **三层形态**：前端控制台（`@ello/app` + 桌面端壳 Desktop）→ Ello 服务端（`ello serve`）→ 纯 Python 内核（`ello-agent`）。
-> - **双存储分工**：控制面 SQLite（`ello.db`，WAL 模式，36 张 ORM 表）存元数据、状态与索引；`DagJsonlSessionStore`（JSONL v4，`$ELLO_HOME/sessions/<session_id>.v4.jsonl`）只追加保存会话正文。
-> - **核心能力**：4 种执行引擎（Native / Claude / Codex / Agy）、15 个内置工具、多 Bot 群聊（`bot_groups`）、工作项（`work_items`）、Swarm 协作与审批收件箱。
-> - **关键约束**：依赖单向、`ello_agent` 绝不导入 `ello`、单进程零外部中间件、崩溃恢复绝不自动重放外部副作用。
-> - **关联文档**：[工程基础](engineering.md)、[控制面架构](../backend/control-plane.md)、[Agent 内核](../kernel/agent-loop.md)、[前端架构](../frontend/client-architecture.md)。
-
-本文描述 Ello 的整体系统架构：三层形态与外围组件、核心领域数据模型、模块职责与依赖边界、组合根与生命周期、双存储事实归属、可靠性与故障恢复，以及关键架构决策。
+本篇定义 Ello 的全系统进程拓扑、服务发现机制、44 表控制库与 JSONL v4 双存储分工、组合根生命周期及跨进程容灾边界。核心源码位于 `server/cmd/{ello-server,ello-node}/`、`server/biz/{app,dal,service}/`、`server/pkg/agent/`、`cli/` 与 `client/packages/{app,desktop-contract,desktop-electron}/`。关联阅读：[工程规范与门禁](engineering.md) · [控制面架构](../backend/control-plane.md) · [Agent 执行循环](../kernel/agent-loop.md) · [启动连接与多机节点](../product/01-startup-connection-and-multihost.md)。
 
 ---
 
-## 1. 设计目标
+## 1. 核心架构原则与进程物理隔离
 
-- **把单会话 Agent 内核和常驻服务端彻底拆开**：`ello_agent` 只管单个 Agent 在单个会话里怎么跑循环、调工具、管上下文，不碰本地目录、配置文件或网络协议，第三方可以把它当纯 Python SDK 直接嵌入；多 Bot 调度、群聊、工作项、多渠道收发、权限审批和工作区管理全部交给 **Ello 服务端（`ello serve`）**。
-- **单进程跑完整套服务，不引入额外中间件**：整个服务端运行在单个 `ello serve` 事件循环里，状态与索引存在本地 SQLite（WAL 模式，36 张表，Alembic 迁移），聊天记录追加写在本地 `.v4.jsonl` 文件里，不需要装 Redis、Kafka 或独立消息队列。
-- **数据库和聊天文件各管各的，不互相抄数据**：`ello.db` 只存 Bot、项目、会话元数据、运行状态、队列和审批记录；聊天正文、工具调用与回退节点只追加写进 `<session_id>.v4.jsonl`。服务重启或崩溃恢复时，以磁盘上已经落盘的记录和数据库事务为准，不凭内存状态瞎猜。
-- **宁可显式报失败，绝不自动重跑有副作用的操作**：崩溃时还没拿到结果的工具调用、中断的审批请求、以及不知道对方收没收到的外部渠道消息，恢复后统一标成失败或 `uncertain` 交给人确认，避免重复发消息、重复改文件或重复扣费。
-- **前端只走标准接口，不直接读本地库和会话文件**：Web 端与 **桌面端壳（Desktop）** 只通过 `/v1/*` HTTP REST、Global Delta SSE（`GET /v1/events/stream` + 兜底 `GET /v1/events/changes`）、单会话 SSE 与终端/浏览器 WebSocket 与服务端通信。
+Ello 采用 **「无头状态内核（`ello-server`） + 零依赖对等命令行（`ello`） + 薄图形客户端投影（Electron / Web / Android）」** 架构，通过进程与模块级物理隔离解决单机多 Agent 并发时的状态竞争、凭据泄漏与崩溃副作用重放问题：
+
+1. **状态内核与领域无关运行时彻底分层**：
+   - `server/pkg/agent/` 仅负责单次 Agent 运行的 ReAct 状态机、官方多模型 SDK 适配（OpenAI / Anthropic / Gemini）、17 个基础工具调度、上下文预算压缩、MCP 客户端与 `SKILL.md` 加载，**零依赖 `server/biz/**`**；
+   - 多 Bot 编排、会话排队、工作项树、三层权限审批、Git Worktree、PTY 终端与外部连接器统一由 `server/biz/` 11 个领域服务管理。
+2. **三二进制职责正交、依赖零耦合**：
+   - `ello-server`（`server/cmd/ello-server/`）：常驻控制面守护进程与离线直连 SQLite 运维工具，默认监听 `127.0.0.1:18421`，统一管理 `~/.ello` 数据目录；
+   - `ello`（`cli/`）：独立 `go.mod` 构建的轻量命令行（18 个顶层命令组、87 条可执行子命令），仅依赖 `cobra` 与标准库 `net/http`，**零 `server/` / SQLite / Hertz 依赖**，同时服务人类终端用户与外部 Agent 子进程；
+   - `ello-node`（`server/cmd/ello-node/`）：无状态跨主机执行节点，零数据库与 Web 框架依赖，通过反向 WebSocket 隧道接入主控端执行远端宿主指令。
+3. **单进程零外部中间件**：控制面在单进程内通过 `ncruces/go-sqlite3/gormlite`（`CGO_ENABLED=0`）显式分离 `WriterDB(1)` 与 `ReaderDB(4)` 驱动 SQLite WAL 控制库，配合追加式 `.v4.jsonl` 存储会话正文，不依赖 Redis、Kafka 或外部数据库。
+4. **崩溃恢复绝不重放外部副作用**：进程异常中断时，未走完的工具调用、挂起的审批单与结果未知的外发消息在重启后统一转入 `interrupted`、`failed` 或 `uncertain`，交由人类或上层显式续跑，杜绝重复改文件、重复发外部消息或重复扣费。
 
 ---
 
-## 2. 系统三层全景与核心领域模型
+## 2. 系统全景拓扑与本机服务发现
 
-### 2.1 Ello 三层系统全景图
+### 2.1 整体进程与通信拓扑
 
 ```mermaid
 flowchart TB
-    subgraph Client["表现层：Web 与桌面端壳（client/）"]
-        App["@ello/app\n(React 19 + Vite 8 + TanStack Query + Zustand)"]
-        Desktop["@ello/desktop-electron\n(桌面端壳 Desktop / WebContentsView / Token 与 CDP 代理)"]
-        Desktop --- App
+    subgraph Client["表现层：桌面端与 Web（client/）"]
+        App["@ello/app\n(React 19 + Compiler 1.0 + TanStack Query 5 + 7 Zustand Stores)"]
+        Contract["@ello/desktop-contract\n(双 Preload 强类型 IPC 契约)"]
+        Desktop["@ello/desktop-electron\n(Electron 40 主进程 / 托管拉起 ello-server / WebContentsView 6-LRU / safeStorage)"]
+        Desktop --- Contract
+        App --- Contract
     end
 
-    subgraph Server["控制面层：Ello 服务端（ello serve · python/packages/ello）"]
-        API["FastAPI + uvicorn\n(/v1/* 134 路径 · Global/Session SSE · 终端/浏览器 WS)"]
-        Bridge["本机 Internal Agent Bridge\n(/internal/v1/* · 默认 127.0.0.1 临时端口 / 可选 UDS · 单 Run 临时凭据)"]
-        Runtime["AppRuntime 组合根 & LifespanCoordinator"]
-        Services["领域服务层\n(bots / bot_groups / sessions / runs / items / inbox / swarm / workflows / connectors / workspace / browser / permissions / memory / realtime / usage)"]
-        Harnesses["4 种执行引擎（Harness）\n(NativeHarness / ClaudeHarness / CodexHarness / AgyHarness)"]
-        DB[("SQLite 控制库 ello.db\n(WAL 模式 · 36 张 ORM 表 · Alembic)")]
-        Obs["Loguru 结构化日志 + 可选 Langfuse v4 OTLP"]
+    subgraph Discovery["本机服务发现（~/.ello/）"]
+        ServerJSON["~/.ello/run/server.json\n({url, pid, started_at} · 0600 原子发布)"]
+        APIToken["~/.ello/api.token\n(本机管理员凭据 · 0600)"]
+    end
 
-        API --> Runtime
-        Bridge --> Runtime
-        Runtime --> Services
+    subgraph CLI["独立命令行：ello（cli/ · 零 server/ 依赖）"]
+        ElloCLI["ello CLI\n(18 命令组 / 87 条可执行子命令 · Loopback HTTP / UDS)"]
+    end
+
+    subgraph Server["控制面守护进程：ello-server（server/）"]
+        PublicHertz["公开控制面 Hertz\n(standard.NewTransporter · 默认 127.0.0.1:18421 · /v1/* 163 路径 / 213 操作 · SSE / WS)"]
+        InternalHertz["本机 Internal Agent Bridge\n(独立 Hertz · 127.0.0.1:0 或 0600 UDS · /internal/v1/* 68 条路由)"]
+        AppRoot["server/biz/app 组合根\n(构造器 DI · DrainState 停机 · RunTokenStore)"]
+        Services["11 个领域服务（server/biz/service/）\n(auth / automation / bot / connector / harness / hostbridge / orchestrate / permission / session / workspace / workspacert)"]
+        Harnesses["4 大执行引擎（biz/service/harness/）\n(native / claude / codex / agy)"]
+        AgentPkg["领域无关 Agent 工具箱（server/pkg/agent/）\n(loop / provider / tool / builtin 17 工具 / compaction / mcp / skill)"]
+        DAL[("SQLite WAL 显式双池（server/biz/dal/）\nWriterDB(1) + ReaderDB(4) · 44 张表 · goose · ChangeEvent Outbox")]
+        JSONL[("会话 DAG 正文（server/biz/dal/journal/）\n~/.ello/sessions/{session_id}.v4.jsonl")]
+        Obs["log/slog + SecretRedactor + OpenTelemetry / Langfuse v4"]
+
+        PublicHertz --> AppRoot
+        InternalHertz --> AppRoot
+        AppRoot --> Services
         Services --> Harnesses
-        Services --> DB
-        Runtime --> Obs
+        Harnesses -->|"窄接口回调注入"| AgentPkg
+        Services --> DAL
+        Services --> JSONL
+        AppRoot --> Obs
     end
 
-    subgraph Kernel["内核层：纯 Python Agent 内核（python/packages/ello-agent）"]
-        Session["Session / SessionDeps"]
-        Loop["ReActLoop / ContextManager / SteerQueue / TaskRegistry"]
-        Models["OpenAI Responses SDK 封装\n(无状态 store=false · 内核统一重试)"]
-        Tools["ToolScheduler / ToolGate\n(15 个内置工具)"]
-        Env["Environment 端口 / LocalEnvironment"]
-        JSONL[("DagJsonlSessionStore\n(JSONL v4 会话正文)")]
-
-        Session --> Loop
-        Loop --> Models
-        Loop --> Tools
-        Tools --> Env
-        Session --> JSONL
+    subgraph Node["无状态远端节点：ello-node（server/cmd/ello-node/）"]
+        NodeAgent["ello-node\n(零 SQLite / 零 Hertz / 零 biz/dal · FS / Proc / PTY)"]
     end
 
-    subgraph External["外围集成与部署"]
-        Magpie["integrations/magpie\n(写入 models.json 切换模型)"]
-        Deploy["deploy/\n(Docker / Langfuse / launchd / systemd)"]
-        Channels["外部渠道\n(飞书长连接等)"]
+    subgraph External["外部渠道与外围组件"]
+        Channels["外部连接器\n(飞书长连接 / GitHub Webhook & ETag 轮询)"]
+        Magpie["integrations/magpie\n(models.json 清单联动)"]
     end
 
-    Client -->|"HTTP / SSE / WS (Bearer Token)"| API
-    Harnesses -->|"Native 端口注入"| Session
-    Harnesses -.->|"外部子进程回连"| Bridge
-    Channels <-->|"ConnectorAdapter / Outbox"| Services
-    Magpie -.->|"models.json"| Runtime
+    Server -->|"监听就绪原子写入"| ServerJSON
+    Server -->|"初始化或读取"| APIToken
+    Desktop -->|"1. 读 server.json 验 PID 探 /healthz\n2. 未运行则自动拉起内置 ello-server"| Server
+    Desktop <-->|"WS /v1/hosts/bridge (本机同屏浏览器联动)"| PublicHertz
+    Client -->|"HTTP / SSE / WS (Bearer 或 30s stream-ticket)"| PublicHertz
+    ElloCLI -->|"读 server.json + api.token"| Discovery
+    ElloCLI -->|"公开管理契约 (/v1/*)"| PublicHertz
+    ElloCLI -.->|"单 Run 临时令牌 (/internal/v1/*)"| InternalHertz
+    Harnesses -.->|"子进程最小环境注入调用"| ElloCLI
+    NodeAgent <-->|"WS /v1/hosts/bridge (JSON-RPC 2.0)"| PublicHertz
+    Channels <-->|"Connector Adapter / Outbox"| Services
+    Magpie -.->|"热更新 models.json"| AppRoot
 ```
 
-### 2.2 核心领域关系图（控制库 36 张表主干）
+### 2.2 统一默认端口、数据目录与桌面自动托管机制
+
+全端（`ello-server`、`ello` CLI、Electron 桌面端）统一遵守同一套本机发现协议（完整交互规范见 [启动托管、连接配对与多机节点](../product/01-startup-connection-and-multihost.md)）：
+
+| 配置项 | 全端统一默认值 | 覆盖优先级 | 工程约束 |
+| :--- | :--- | :--- | :--- |
+| **运行时数据目录** | **`~/.ello`** | `--data-dir` > `ELLO_DATA_DIR` > `ELLO_HOME` > `~/.ello` | 所有密钥文件经 `pkg/safefs` 校验祖先链无软链/NTFS Junction 后以 `0600` 写入 |
+| **公开监听地址** | **`127.0.0.1:18421`** | `--addr` > `ELLO_SERVER_ADDR` > YAML `server.addr` > `127.0.0.1:18421` | 支持 `127.0.0.1:0` 动态端口（多 Worktree 并行测试零冲突） |
+| **服务发现文件** | **`~/.ello/run/server.json`** | 随数据目录自动派生 | 守护进程就绪后由 `safefs.ReplaceFileAtomic` 原子发布 `{"url","pid","started_at"}`，正常停机且 PID 匹配时自动清理 |
+| **内部桥接监听** | **`127.0.0.1:0`**（或 `unix://`） | `--internal-addr` > `ELLO_INTERNAL_ADDR` | 强制 `BindModeLoopback`，配置非回环地址启动直接报错拒绝 |
+
+桌面端启动与 CLI 寻址流程：
+1. **优先发现已有实例**：Electron 主进程与 `ello` CLI 启动时优先读取 `~/.ello/run/server.json`，校验记录的 `pid` 存活并请求 `/healthz`；
+2. **桌面自动托管拉起**：若发现文件不存在、PID 已退出或探活失败，Electron 主进程继承用户登录 Shell 环境，自动拉起随包内置的 `ello-server serve --data-dir ~/.ello`（配合 `--ready-file` 等待监听就绪），直接进入工作台，无需手工双终端启动；
+3. **本机 `HostBridge` 自动建连**：桌面端就绪后自动连接本机 `WS /v1/hosts/bridge`，使 Agent 调用 `ello browser *` 时优先同屏驱动桌面 `WebContentsView`（桌面离线时自动回退服务端无头池）。
+
+---
+
+## 3. 控制库 44 张表全景模型与双存储分工
+
+### 3.1 控制库核心实体关系图（44 张表主干）
 
 ```mermaid
 erDiagram
-    bots ||--o{ bot_projects : "绑定项目"
+    bot_folders ||--o{ bots : "单层分组(SET NULL)"
+    bots ||--o{ bot_projects : "多项目授权"
     projects ||--o{ bot_projects : "关联 Bot"
-    projects ||--o{ worktrees : "包含工作树"
-    bots ||--o{ sessions : "拥有会话"
-    projects ||--o{ sessions : "所属项目"
-    worktrees ||--o{ sessions : "工作目录"
-    sessions ||--o{ runs : "执行轮次"
-    bots ||--o{ runs : "执行主体"
-    sessions ||--o{ inbox_items : "产生待办/审批"
-    runs ||--o{ inbox_items : "触发审批"
-    bots ||--o{ inbox_items : "归属 Bot"
+    projects ||--o{ worktrees : "Git 工作树"
+    worktrees ||--o{ code_comments : "行级代码批注"
 
-    bots ||--o{ bot_groups : "默认回复者"
-    bot_groups ||--o{ bot_group_members : "成员"
-    bots ||--o{ bot_group_members : "加入群聊"
-    bot_groups ||--o{ bot_group_messages : "群消息"
+    bots ||--o{ sessions : "拥有会话(单活 Home)"
+    projects ||--o{ sessions : "关联项目"
+    worktrees ||--o{ sessions : "绑定工作树"
+    sessions ||--o{ session_nodes : "DAG 偏移索引"
+    sessions ||--o{ session_rewinds : "回退审计"
+    sessions ||--o{ session_harness_threads : "跨引擎线程位点"
+    sessions ||--o{ runs : "单活部分唯一索引"
+    sessions ||--o{ run_queue_items : "排队与转向"
+    sessions ||--o{ inbox_items : "内联审批与提问"
 
-    bots ||--o{ work_items : "创建/负责"
-    projects ||--o{ work_items : "归属项目"
-    worktrees ||--o{ work_items : "关联工作树"
-    sessions ||--o{ work_items : "关联会话"
-    work_items ||--o{ work_items : "父子层级"
+    bots ||--o{ work_items : "负责工作项"
+    work_items ||--o{ work_items : "3 层树(RESTRICT)"
+    work_items ||--o{ work_item_comments : "评论与结构化提问"
+    work_items ||--o{ work_item_links : "资源链接"
+    work_items ||--o{ work_item_shares : "跨 Bot 共享协办"
+    work_items ||--o{ item_dependencies : "DAG 前置依赖"
 
-    sessions ||--o{ swarm_tasks : "派发源会话"
-    bots ||--o{ swarm_tasks : "派发/执行"
-    swarm_tasks ||--o{ swarm_dispatches : "派发记录"
-    swarm_tasks ||--o{ work_items : "映射工作项"
+    swarm_tasks ||--o{ swarm_dispatches : "active_dispatch_id Fencing"
+    swarm_tasks ||--o{ worktree_leases : "独占工作树租约"
+    swarm_tasks ||--o{ verification_receipts : "校验回执"
+    bot_messages ||--o{ mailbox_deliveries : "邮箱投递状态"
 
-    bots ||--o{ workflows : "归属自动化"
-    projects ||--o{ workflows : "作用域项目"
-    workflows ||--o{ workflow_runs : "触发历史"
+    bots ||--o{ workflows : "定时与事件工作流"
+    workflows ||--o{ workflow_runs : "真实完赛记录"
+    bots ||--o{ once_waits : "一次性事件等待"
+    connectors ||--o{ connector_whitelist : "入站白名单"
+    connectors ||--o{ connector_bot_acl : "Bot 授权"
+    connectors ||--o{ connector_routes : "会话路由映射"
+    connectors ||--o{ connector_audit_logs : "按 Bot 调用审计日志"
+    connectors ||--o{ outbox_items : "可靠外发重试队列"
+    browser_profiles ||--o{ browser_tabs : "受管浏览器标签"
+    paired_devices ||--o{ pairing_sessions : "Ed25519 配对会话"
 ```
 
-> 控制库全部 36 张表按领域分布在 `python/packages/ello/src/ello/models/` 下的 11 个表定义文件中：`bot.py`（3 表）、`bot_group.py`（3 表）、`browser.py`（3 表）、`connector.py`（5 表）、`inbox.py`（1 表）、`session.py`（6 表）、`swarm.py`（3 表）、`system.py`（3 表）、`work_item.py`（4 表）、`workflow.py`（2 表）、`workspace.py`（3 表）。
+### 3.2 双存储职责边界与不变量
 
----
+| 存储层 | 物理载体与连接模型 | 记录范围 | 核心不变量 |
+| :--- | :--- | :--- | :--- |
+| **控制面数据库** | `~/.ello/ello.db`（`ncruces/go-sqlite3/gormlite` WAL 显式双池：`WriterDB(1)` + `ReaderDB(4)`，共 **44 张表**，`goose` 嵌入式迁移） | Bot 与文件夹、项目/Worktree、会话头指针与 `session_nodes` 偏移索引、单活 Run 与队列、3 层工作项树与 `work_item_shares`、审批与 `SOUL.md` 提案 `inbox_items`、Swarm/邮箱、工作流/`once_waits`、连接器/`connector_audit_logs`/Outbox、浏览器配置档/标签、配对设备、`change_events`、`idempotency_keys`、`app_settings` | 所有写操作必须经不可重入的 `DBPair.WriteTx`（`BEGIN IMMEDIATE`）同事务写入 `change_events`，提交后在 `writePublishMu` 锁内按 `seq` 严格单调有序推送给 `realtime.Hub`（详见 [数据库 Schema 与双池机制](../backend/database-schema-and-migrations.md)） |
+| **会话正文存储** | `~/.ello/sessions/<session_id>.v4.jsonl`（追加式 JSONL v4；外部引擎调试流另存 `.raw.jsonl`） | `session.created`、对话/推理/工具调用 `item`、`run.started` / `run.ended`、`compaction`、`prune`、`session.updated`、`rewind.applied` / `rewind.restored`、`system.notice` | 已落盘字节永不原地改写；通过 `session_nodes.(byte_offset, byte_length)` + `(*os.File).ReadAt` 实现 **O(k)** 免锁随机读取；流式增量走内存 `SSEBus` 不落盘（详见 [JSONL v4 日志与上下文压缩](../kernel/journal-and-compaction.md)） |
 
-## 3. 模块职责与依赖边界
-
-### 3.1 模块职责总表
-
-| 模块 | 所在包 | 核心职责 | 拥有状态 |
-| --- | --- | --- | --- |
-| `main` / `middleware` / `api` | `ello` | FastAPI 应用装配、请求上下文/W3C Trace/请求体限制中间件、`deps.py` 集中依赖注入、`errors.py` 单一异常出口、`/v1/*` 公开路由与 `/internal/v1/*` 本机桥接 | HTTP/SSE/WS 连接与鉴权边界 |
-| `core` / `assembly` | `ello` | `AppRuntime` 组合根、`LifespanCoordinator`、`Settings`、`Database`/`UnitOfWork`、`DomainError`、`InstanceLock` 与进程监管 | 进程级共享资源与只读配置 |
-| `models` / `migrations` / `schemas` | `ello` | 36 张 SQLAlchemy 2.0 ORM 表、Alembic 迁移、独立于 ORM 的强类型 HTTP DTO | 控制库表结构与 OpenAPI 契约 |
-| `services/bots`、`bot_groups`、`memory` | `ello` | Bot 注册表与工作区绑定；多 Bot 群聊（`bot_groups`）成员与路由；分层记忆存储、检索与定期整理 | `bots`、`bot_projects`、`bot_groups` 系列表与记忆文件 |
-| `services/sessions`、`runs`、`items` | `ello` | 会话生命周期、DAG Rewind/Restore、跨 Bot/Harness 交接；`RunScheduler` 并发调度与崩溃恢复；工作项（`work_items`）树与评论/链接/依赖管理 | `sessions` 系列表、`runs`、`run_queue_items`、`work_items` 系列表 |
-| `services/harness`、`permissions` | `ello` | 统一封装 `NativeHarness`、`ClaudeHarness`、`CodexHarness`、`AgyHarness`、`SkillProbeService` 与 `CredentialFilter`；`PermissionEngine` 与 Shell AST 安全放行 | 外部子进程句柄、`.raw.jsonl`、权限规则 |
-| `services/inbox`、`swarm`、`workflows` | `ello` | 统一待办/审批/提问收件箱（`InboxService`）；多 Bot 协作任务图（`SwarmService`）与原子 Fencing、Bot 邮箱；定时与事件工作流引擎 | `inbox_items`、`swarm_tasks`、`swarm_dispatches`、`bot_messages`、`workflows`、`workflow_runs` |
-| `services/connectors`、`workspace`、`browser`、`host_bridge`、`realtime`、`usage` | `ello` | 外部渠道连接器（飞书等）与 Outbox 投递；项目/Worktree/Git/代码评审/PTY 终端；内置浏览器驱动；执行主机桥接；`RealtimeHub` 全局与会话扇出；用量统计 | `connectors` 系列表、`projects`、`worktrees`、`code_comments`、`browser_*`、`change_events` |
-| `observability` / `tracing` | `ello` | Loguru 结构化日志与 `contextvars` 关联、审计日志；OpenTelemetry / Langfuse v4 OTLP 导出管线与 Scores 客户端 | 日志文件、Trace Span 与导出统计 |
-| `Session` / `ReActLoop` / `Models` / `Tools` | `ello_agent` | 单会话创建/恢复/崩溃修补、`create_agent`、ReAct 循环、上下文裁剪/压缩、无状态 Responses SDK 封装与 15 个内置工具 | 会话 JSONL 正文与单次运行上下文 |
-| Web 与桌面端壳 | `client/packages/{app,desktop-electron}` | 多 Bot/群聊工作台、流式对话、任务分诊台（Mission Control）、审批、代码评审、终端/浏览器面板与 Electron 本机代理/Token 托管 | 本地偏好与界面视图状态 |
-
-### 3.2 依赖方向与分层红线
-
-- **跨包单向依赖**：`client/packages/{app,desktop-electron}` →（HTTP/SSE/WS）→ `ello` →（Python 导入与端口注入）→ `ello_agent`。`ello_agent` 绝不导入 `ello`（由 `python/tests/unit/packaging/test_boundaries.py` 强制校验）。
-- **服务端内部分层**：`api/` → `services/<domain>/` → `models/` & `core/`；`schemas/` 仅承载 HTTP DTO；领域服务不反向依赖 `api/` 或 `middleware/`。
-- **静态路由与单一异常出口**：`api/v1/*.py` 仅声明静态 `router = APIRouter(...)`，依赖统一由 `api/deps.py` 注入；领域异常继承 `DomainError` 或 `ElloError`，由 `api/errors.py` 统一转换为安全 HTTP 响应。
-- **严格隔离内核与环境**：`ello_agent` 不读环境变量、`Path.home()` 或全局路径；`ELLO_HOME` 仅在 `ello.assembly.paths.Paths.from_env` 读取一次。
-- **单一模型重试层**：底层 `openai` SDK 内置重试关闭（`max_retries=0`），由内核 `ello_agent.models` 与 `ReActLoop` 统一负责重试与错误分类。
-
----
-
-## 4. 组合根、SDK 嵌入与进程所有权
-
-### 4.1 `AppRuntime` 与有序 `lifespan`
-
-进程级共享资源、注册表与领域服务全部托管在 `ello/core/runtime.py` 的 `AppRuntime` 中：由 `ello/core/settings.py` 与 `ello/assembly/paths.py` 读取 `$ELLO_HOME/config.toml` 初始化配置、日志、bundled `rg` 与 `CredentialFilter`，再由 `ello/main.py` 挂载到 FastAPI 应用：
-
-- 启动时按依赖顺序初始化控制库迁移、实时总线、调度器、连接器、浏览器池、文件监听、执行主机桥接与追踪导出器，并完成崩溃恢复；
-- 停机时通过 `LifespanCoordinator` 按反向顺序优雅排空并关闭全部子系统。
-
-### 4.2 SDK 嵌入与进程锁
-
-- **SDK 嵌入**：调用方可只安装并导入 `ello_agent`，自行组装 `AgentRuntime` 与 `SessionDeps`，不触碰 `ELLO_HOME`。`ello_agent` 与 `ello` 导入时默认执行 `logger.disable(...)`，不向宿主进程输出意外日志。
-- **进程所有权**：同一 `ELLO_HOME` 同时只允许一个 `ello serve` 写入进程，由 `ello.core.lock.InstanceLock` 持有 `$ELLO_HOME/run/serve.lock` 保证；单个会话的 JSONL 写入另由文件 `flock` 保护。
-
----
-
-## 5. 双存储模型与 `$ELLO_HOME` 布局
-
-### 5.1 控制库与会话正文分工
-
-| 存储 | 物理位置与格式 | 保存内容 | 职责定位 |
-| --- | --- | --- | --- |
-| **控制面数据库** | `$ELLO_HOME/ello.db`（异步 SQLAlchemy 2.0 + `sqlite+aiosqlite` WAL，36 张表） | Bot、群聊、项目/Worktree、会话索引、Run 与队列、工作项（`work_items`）、收件箱（`inbox_items`）、Swarm、工作流、连接器与 Outbox、浏览器标签、变更事件（`change_events`）与系统设置 | 多 Bot 调度、路由、排队、审批、协作、工作区索引与增量事件流的事实源 |
-| **会话正文存储** | `$ELLO_HOME/sessions/<session_id>.v4.jsonl`（扁平目录、追加式 JSONL v4）；外部 Harness 另附 `.raw.jsonl` | 全部 10 种记录 `kind`：`session.created`、`item`（Responses 原始 item + 元数据）、`run.started`、`run.ended`、`compaction`、`prune`、`session.updated`、`rewind.applied`、`rewind.restored`、`system.notice` | 对话正文、非破坏性回退历史、工具调用配对与崩溃对账的唯一事实源 |
-
-关键不变量：
-- 会话记录内以单调递增 `seq`（从 0 开始）为主键；写入后 `flush`，工具轮次与运行终态 `fsync`；流式增量仅走内存 `RealtimeHub` 经 SSE 推送，不落盘。
-- 控制面写事务提交时同步落库 `change_events`，由 `RealtimeHub` 经 Global Delta SSE（`GET /v1/events/stream`）及兜底接口（`GET /v1/events/changes`）驱动前端精确刷新缓存。
-- 物理时间统一使用 UTC；会话正文统一按扁平路径 `$ELLO_HOME/sessions/<session_id>.v4.jsonl` 存放，直接按 `session_id` 定位。
-
-### 5.2 `$ELLO_HOME` 目录布局
+### 3.3 `~/.ello`（`$ELLO_HOME`）标准运行时目录树
 
 ```text
-$ELLO_HOME/                                    # 默认 ~/.ello
-├── config.toml                                # 唯一用户配置文件
-├── models.json                                # [models] source = "file" 时的模型清单
-├── ello.db                                    # 控制面 SQLite（WAL 模式，附 -wal/-shm）
-├── AGENTS.md / ELLO.md                        # 用户级补充指令（可选）
-├── skills/                                    # 用户级 Skill 目录
+~/.ello/                                       # 默认运行时根目录（可通过 --data-dir / ELLO_DATA_DIR / ELLO_HOME 覆盖）
+├── ello.db                                    # 控制面 SQLite 主库（WAL 模式，运行期伴生 ello.db-wal / ello.db-shm）
+├── api.token                                  # 本机管理员 Bearer Token（0600 原子写入）
+├── connector.key                              # 连接器凭据本地 AES-256-GCM 主密钥（0600 原子写入）
+├── server_identity.json                       # 控制面实例 Ed25519 密钥对与配对身份（0600）
+├── models.json                                # 动态模型清单（可供 Magpie 插件联动更新）
+├── run/
+│   └── server.json                            # 活跃守护进程发现文件（{url, pid, started_at}，0600）
+├── skills/
+│   ├── ello/                                  # 启动时由 EnsureBundledSkills 幂等释放的内置官方 CLI 技能包
+│   │   ├── SKILL.md
+│   │   └── references/
+│   └── <user-skill>/SKILL.md                  # 用户全局自定义技能
 ├── bots/
 │   └── <bot_id>/
-│       ├── SOUL.md                            # Bot 角色与长期设定
-│       ├── MEMORY.md                          # Bot 长期记忆索引
-│       ├── memory/                            # Bot 记忆主题文件
-│       │   └── inferred/                      # 后台自动抽取的候选记忆
-│       ├── snapshots/                         # 记忆与状态快照
-│       └── workspace/                         # Bot 私有工作区目录
+│       ├── SOUL.md                            # Bot 角色人设与行为准则（强 ETag 乐观锁）
+│       ├── MEMORY.md                          # 系统自动维护的只读记忆索引
+│       ├── memory/                            # Bot 独立主题记忆 (<topic>.md) 与整理快照
+│       ├── skills/                            # Bot 专属技能目录
+│       └── workspace/                         # 未绑定外部仓库时的 Bot 默认私有工作目录
 ├── projects/
 │   └── <project_id>/
-│       └── memory/                            # 项目级持久记忆文件
+│       └── memory/                            # 跨 Bot 共享的项目级主题记忆 (<topic>.md)
+├── worktrees/
+│   └── <project_slug>/<worktree_name>/        # Ello 受管创建的隔离 Git Worktree（支持内置浏览器本地 HTML 安全预览）
 ├── sessions/
-│   ├── <session_id>.v4.jsonl                  # 会话正文（扁平目录，追加式 JSONL v4）
-│   └── <session_id>.raw.jsonl                 # 外部 Harness 原始输出流（按需生成）
-├── browser/
-│   └── ledger.json                            # 受管浏览器标签与状态账本
-├── logs/ello.log                              # 结构化 JSON 日志（10 MB 轮转，保留 5 份 .gz）
-├── traces/                                    # [tracing] exporter = "file" 时的 Span JSONL
-└── run/
-    ├── serve.lock                             # 常驻进程实例锁
-    ├── api.token                              # HTTP/SSE API Bearer Token（0600 原子写入）
-    └── bin/rg                                 # 链接的 bundled ripgrep
+│   ├── <session_id>.v4.jsonl                  # 追加式 DAG 会话正文日志（os.OpenRoot 隔离，0600）
+│   └── <session_id>.raw.jsonl                 # 外部 CLI 引擎原始协议帧审计流（按需生成）
+└── traces/                                    # 本地 JSONL 追踪导出目录（telemetry 设为 file 模式时启用）
 ```
 
-> 本机 Internal Agent Bridge 默认监听 `127.0.0.1` 临时回环端口（`http://127.0.0.1:<port>`）；仅在显式配置 UDS 路径时才会创建权限 `0600` 的 Unix Domain Socket 文件。
+---
+
+## 4. 模块分层与单向依赖边界
+
+| 模块 | 目录级路径 | 职责范围 | 硬性隔离红线 |
+| :--- | :--- | :--- | :--- |
+| **契约定义层** | `idl/{public,internal}/` | 11 份公开 Protobuf 与 4 份内部桥接 Protobuf | 唯一接口契约源；公开 `docs/openapi.json` 严格保持 **0 条 `/internal/` 路径** |
+| **守护进程入口** | `server/cmd/ello-server/` | Cobra 命令行树（`serve` / `db migrate` / `devices` / `telemetry export` / `version`） | `main.go <= 120` 行薄入口；不含业务编排逻辑 |
+| **组合根装配层** | `server/biz/app/` | 构造器 DI 装配、双 Hertz 实例、单 Run 令牌存储、窄接口桥接器与 `DrainState` 停机编排 | 零全局可变 Handler 单例；统一管理资源初始化与逆序释放 |
+| **传输与协议层** | `server/biz/{router,handler,middleware,pack}/` | 11 域生成式 DI 路由、`StrictBinder` 反走私参数绑定、鉴权/网络边界/幂等中间件与 SSE/WS 网关 | `biz/handler/**` 严禁 import `biz/dal/**`，严禁使用裸 `map[string]any` 绕过 Proto DTO |
+| **领域服务层** | `server/biz/service/` | 11 个顶层业务域及内聚子包（如 `bot/{inbox,memory,workitem}`、`harness/{core,native,claude,codex,agy,skills}`、`orchestrate/{swarm,mailbox,workflow}`） | 跨领域调用通过 `ports` 窄接口解耦，禁止环形依赖 |
+| **数据访问层** | `server/biz/dal/` | `DBPair`、`WriteTx` + Outbox、`goose` 迁移、`gorm/gen` 强类型模型与 `journal.Store` | 禁止 `biz/dal/adapters/` 二次包装；所有查询强制 `.WithContext(ctx)` |
+| **Agent 内核层** | `server/pkg/agent/` | `loop`、`provider`、`tool`、`builtin`（17 工具）、`compaction`、`mcp`、`skill` | **严禁 import `server/biz/**`**；禁止引入黑盒 Agent 框架 |
+| **通用基础库** | `server/pkg/{configs,constants,envguard,errno,eventbus,keylock,netguard,pairing,proc,pty,safefs,tracer,watcher}/` | 沙箱文件 `os.Root`、进程树/Job Object 回收、伪终端、防抖文件监听、SSRF 防护、97 项错误码与实时脱敏 | 跨包共享基础设施，零业务域依赖 |
+| **独立 CLI** | `cli/` | `cmd/ello` 与 `internal/{api,commands,output,transport}`（87 条可执行子命令） | `cli/go.mod` 严禁依赖 `server/`、GORM、SQLite、Hertz 或各大 LLM SDK |
+| **无状态节点** | `server/cmd/ello-node/` | `join` / `start` / `status` / `doctor` / `probe` / `version` | 依赖图传递闭包严禁引入 `biz/dal`、`hostbridge/hub`、GORM、SQLite 或 Hertz |
 
 ---
 
-## 6. 可靠性、并发防线与故障恢复
+## 5. 组合根启动、崩溃恢复与优雅停机生命周期
 
-1. **显式事务边界与并发保护**：由各领域 Repository 与 Service 显式控制 SQLite 事务，禁止在打开写事务期间跨非 DB 慢 `await`；写接口结合 `idempotency_keys` 幂等键与记录级 `revision` 乐观锁；`runs` 通过部分唯一索引保证同一会话至多存在一个活跃 Run；按引擎实施并发上限（`agy<=2` / `claude<=2` / `codex<=3` / `native<=8`）。
-2. **启动恢复与残余进程回收**：`AppRuntime.start()` 在对外提供服务前执行 `RunScheduler.recover_on_startup()`：
-   - 对遗留外部 Harness 子进程核验进程组身份与环境变量 `ELLO_RUN_ID=<run_id>`，确认匹配后再终止整个进程组，防止 PID 复用误杀；
-   - 统一纳管崩溃遗留的 `queued`、`running`、`waiting_for_user`、`waiting_for_peer` Run，按已落盘会话记录对账；
-   - 原生会话恢复时为未结束的 `run.started` 追加 `run.ended(status="interrupted")`，为未收到结果的 `function_call` 补齐 `outcome="failed"` 的 `function_call_output`，**绝不自动重放工具**。
-3. **优雅停机**：收到 `SIGTERM` / `SIGINT` 后切换为 `draining`，停止新外部触发，终止外部 Harness 进程组，在 `shutdown_grace_seconds` 内等待活动任务收口，再按 `LifespanCoordinator` 逆序关闭全部子系统。
-4. **外发队列 `uncertain` 保护**：`ConnectorOutbox` 将外发消息落库 `outbox_items` 后逐条投递；结果不明（`unknown`）或跨过幂等去重窗口时转入 `uncertain` 并停止自动重发，交由人工裁定。
+`server/cmd/ello-server/` 解析命令行参数后进入 `server/biz/app/` 组合根，按严格阶段管理进程生命周期（详细控制面机制见 [控制面架构](../backend/control-plane.md)）：
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant CLI as cmd/ello-server
+    participant App as biz/app.New & Serve
+    participant DB as dal.DBPair (SQLite WAL)
+    participant Sched as session/scheduler
+    participant Listeners as Public Hertz & Internal Bridge
+
+    CLI->>App: 加载 YAML + Env + Flags 校验配置
+    App->>App: 初始化 SecretRedactor / gopool PanicHandler / OTel Tracer
+    App->>App: 原子加载或签发 api.token、connector.key、server_identity.json
+    App->>DB: Open WriterDB(1) + ReaderDB(4) -> goose 迁移 -> PRAGMA foreign_key_check
+    App->>App: 构造 11 域 Service/Handler + 注册 SetOnCommittedChange + 释放内置 skills/ello
+    App->>Sched: RecoverOnStartup()：未完结 Run 标 interrupted、恢复可重试 Swarm 派发、排空空闲队列
+    App->>Listeners: 并发启动 18421 公开监听与 127.0.0.1:0 内部桥接监听
+    Listeners-->>App: 双监听 Dial 探活通过
+    App->>App: 原子发布 ~/.ello/run/server.json 与 --ready-file
+    Note over App,Listeners: 正常运行期（接收 HTTP / SSE / WS 与内部 Agent 回呼）
+    CLI->>App: 收到 SIGINT / SIGTERM -> 触发 5s 有界 Shutdown
+    App->>App: 1. 开启 DrainState（新写请求立即返回 503 SERVER_DRAINING）
+    App->>Listeners: 2. CloseAllWS(1001) + 关闭公开/内部 Hertz 与活跃 SSE 流
+    App->>Sched: 3. 停止工作流/连接器/Watcher + 按 PGID / Windows Job Object 回收子进程树
+    App->>DB: 4. 清理自身 run/server.json -> 关闭 ReaderDB/WriterDB -> Flush OTel Spans
+```
 
 ---
 
-## 7. 关键架构决策
+## 6. 核心架构取舍与扩展端口
 
-1. **为什么选 `CLI + Skill` 而不是 MCP 桥接**：如果给每个外部 CLI（Claude / Codex / Agy）临时注入 MCP Server 配置，既容易改乱用户的本地配置文件、在多进程并发时互相污染，也很难按单次 Run 精确吊销权限。因此 Ello 彻底不做 MCP 桥接，而是通过本机 Internal Agent Bridge（`ello/api/internal/`，默认监听 `127.0.0.1` 临时回环端口，也支持显式配置 `0600` UDS）为每次 Run 签发 256-bit 一次性临时凭据 `ELLO_RUN_TOKEN`（Run 结束即失效），只注入 6 项最小环境变量；Agent 通过 `ello memory`、`ello ask`、`ello mail`、`ello swarm`、`ello browser` 命令配合内置 `SKILL.md` 和 `shell_ast.py` 安全放行规则直接调用宿主能力。
-2. **多 Bot 协作防过期回写（原子 Fencing）**：多个 Bot 协作时，旧任务如果卡住后又突然恢复上报，可能会把新派发的结果覆盖掉。控制库通过 `bot_messages`、`swarm_tasks`、`swarm_dispatches` 追踪派发关系，每次回写都在同一数据库事务里校验 `dispatch_id == swarm_tasks.active_dispatch_id`，过期派发直接返回 `409 STALE_DISPATCH`；当 Bot 调用 `ello mail ask --wait` 等待同伴回复时，会先释放模型并发槽，收到回复后再按热路径原地恢复或冷路径自动续跑。
-3. **同一会话切换不同引擎时的增量同步**：`session_harness_threads` 以 `(session_id, harness_id)` 记录每个引擎的原生线程号和已同步节点位点。用户在同一个会话里从 Codex 切到 Claude 再切回 Codex 时，服务端不会把全部历史重新灌一遍，而是复用原引擎线程并只补发新产生的对话节点（自动剥离各家模型私有的加密推理块）；如果目标引擎之前没参与过该会话，则自动退化为结构化交接摘要并创建新线程。
+### 6.1 关键架构取舍
 
----
+1. **采用「独立 `ello` CLI + 本机 Internal Agent Bridge」，而非向外部 CLI 注入临时 MCP 配置**：
+   - 在多会话并发下改写宿主机 `~/.claude` 或 `~/.codex` 的 MCP 配置文件会污染用户自身环境，且无法按单次 Run 粒度吊销权限。
+   - Ello 改为在控制面内开启物理隔离的回环监听器（`/internal/v1/*` 共 68 条路由），每轮 Run 签发一次性 `ELLO_RUN_TOKEN`（绑定不可变 `RunID / SessionID / BotID / ProjectID`，Run 结束即刻作废），配合内置 `$ELLO_HOME/skills/ello/SKILL.md` 让四大引擎零污染调用宿主能力（详见 [本机 Internal Agent Bridge](../backend/internal-agent-bridge.md)）。
+2. **Swarm 派发 `active_dispatch_id` 原子 Fencing**：
+   - 跨 Bot 并行派发遇到超时改派时，迟到的旧 Worker 回写会覆盖新 Worker 成果。控制库在 `WriteTx` 内强制比对 `dispatch_id == swarm_tasks.active_dispatch_id`，过期回写直接拒为 `409 STALE_DISPATCH`（业务状态机见 [跨 Bot 邮箱与 Swarm 编排](../product/10-mailbox-and-swarm-orchestration.md)）。
+3. **同会话跨引擎 `session_harness_threads` 增量交接**：
+   - 按 `(session_id, harness_id)` 记录各外部引擎原生引用 `native_ref` 与已同步节点锚点 `synced_up_to_node_id`。用户在同会话内来回切换引擎时，复用已有外部线程并仅同步 `synced_up_to_node_id` 之后的新增对话节点（自动剥离厂商私有加密推理块），兼顾上游缓存命中率与上下文连续性（详见 [多引擎执行协议](../backend/harness-protocols.md)）。
 
-## 8. 扩展点与默认实现
+### 6.2 核心扩展接口清单
 
-| 端口 | 定义 / 消费位置 | 默认实现 |
-| --- | --- | --- |
-| `SessionStore` / `SessionWriter` | `ello_agent.session` | `DagJsonlSessionStore`（生产）、`MemorySessionStore`（测试/嵌入） |
-| `MessageLog` | `ello_agent.context` / `ReActLoop` | `SessionWriter` |
-| `EnvironmentFactory` / `Environment` | `ello_agent.environment` | `LocalEnvironment`（支持 `roots` 边界与受控 `env`） |
-| `DefinitionCatalog` | `ello_agent.session` | Bot / Agent 定义解析器 |
-| `ModelResolver` / `RunModelResolver` | `ello_agent.models` / `Agent` | `CatalogResolver`、`FileModelResolver`、`StaticResolver` |
-| `MessageSource` | `ello_agent.context.ContextManager` | `SystemPromptSource`、`ProjectInstructionsSource`、`EnvironmentInfoSource`、`SkillCatalogSource`、`MemoryIndexSource` |
-| `ToolGate` | `ello_agent.tools.ToolScheduler` | `ello.services.permissions.PermissionEngine` |
-| `Harness` / `HarnessRun` | `ello.services.harness` / `RunScheduler` | `NativeHarness`、`ClaudeHarness`、`CodexHarness`、`AgyHarness` |
-| `ConnectorAdapter` | `ello.services.connectors` | 飞书连接器适配器（`ello.services.connectors.adapters.feishu`） |
-| `SessionObserver` / `SessionHook` | `ello_agent.session` / `ello.core.hooks` | `Tracing`（OpenTelemetry / Langfuse v4）、`MemoryCoordinator` |
-| `EventSink` | `ello_agent.runtime` / `Agent` | `SessionObserver` 扇出与 `RealtimeHub` |
-| `UserLibrary` | `ello_agent.library` / `AgentRuntime` | `DirectoryLibrary(ELLO_HOME)` |
-
-延伸阅读：[工程基础](engineering.md) · [Agent 循环与模型层](../kernel/agent-loop.md) · [控制面与服务架构](../backend/control-plane.md) · [前端与桌面端架构](../frontend/client-architecture.md) · [DESIGN.md](../../DESIGN.md)。
+| 扩展端口 | 所在包目录 | 内置生产实现 |
+| :--- | :--- | :--- |
+| `agent.Provider` | `server/pkg/agent/provider/` | OpenAI（Chat Completions & Responses）、Anthropic Messages、Google Gemini、离线 `ScriptedProvider` |
+| `tool.Tool` / `agent.ApprovalHook` | `server/pkg/agent/{tool,builtin}/` | 17 个原生工具 + MCP 动态适配工具；控制面注入三层权限与 `Inbox` 审批桥 |
+| `harness.Adapter` | `server/biz/service/harness/{core,native,claude,codex,agy}/` | `native`（进程内）、`claude`（`stream-json`）、`codex`（`codex app-server`）、`agy`（`agy acp`） |
+| `connector.Adapter` | `server/biz/service/connector/{core,feishu,github}/` | 飞书 WebSocket 长连接双向适配器、GitHub（`gh` / Webhook / 按需 ETag 304 轮询）适配器 |
+| `hostbridge` 宿主通道 | `server/biz/service/hostbridge/{hub,protocol,node}/` | Electron 桌面端 `HostBridgeClient`、跨主机无状态节点 `ello-node` |
+| `watcher.Backend` | `server/pkg/watcher/` | macOS 原生后端与跨平台 `fsnotify` 引用计数防抖监听器（含软链/Junction 守卫） |
+| `tracer.Exporter` | `server/pkg/tracer/` | `none`（零开销）、本地 JSONL 文件导出器、OpenTelemetry OTLP（兼容 Langfuse v4） |

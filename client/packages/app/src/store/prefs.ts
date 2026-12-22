@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 
@@ -7,20 +8,109 @@ import { clamp } from '@/utils/clamp';
 
 export const PREFS_KEY = 'ello.prefs';
 /** 改动版本号时同步 `public/theme-boot.js`。 */
-const VERSION = 5;
+const VERSION = 6;
 
 export type Theme = 'system' | 'light' | 'dark';
 export const FONT_SIZE = { min: 12, max: 18, default: 14 } as const;
 export type SendKeyMode = 'enter' | 'cmd-enter';
-export const DEFAULT_BASE_URL = 'http://127.0.0.1:8765';
+export const DEFAULT_BASE_URL = 'http://127.0.0.1:18421';
 export const SIDEBAR_WIDTH = { min: 200, max: 360, default: 252 } as const;
 export const RIGHT_PANEL_WIDTH = { min: 320, max: 760, default: 440 } as const;
 export const MC_DRAWER_WIDTH = { min: 300, max: 680, default: 380 } as const;
 export type SidebarSortMode = 'recent' | 'activity' | 'manual';
 
-export interface SavedConnection {
-  source: 'local' | 'manual';
+export type HostProfileSource = 'local' | 'paired' | 'manual';
+
+/** 本机直连默认书签 ID 与 v5->v6 迁移旧单远端书签 ID（与 Electron `DesktopTokenStore` 对齐）。 */
+export const HOST_PROFILE_ID_LOCAL = 'host_local';
+export const HOST_PROFILE_ID_LEGACY_REMOTE = 'host_legacy_remote';
+
+const SAFE_HOST_PROFILE_ID_RE = /^[A-Za-z0-9_-]{1,96}$/;
+const WINDOWS_RESERVED_DEVICE_NAME_RE =
+  /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?$/i;
+
+/** 与 Electron `validateProfileId` 1:1 对齐：拒绝空白、越界字符及 Windows 保留设备名。 */
+function isSafeHostProfileId(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    SAFE_HOST_PROFILE_ID_RE.test(value) &&
+    !WINDOWS_RESERVED_DEVICE_NAME_RE.test(value)
+  );
+}
+
+/**
+ * 多主机书签结构（`ello.prefs` v6）：
+ * 仅持久化非敏感主机元数据与公钥指纹；任何设备/访问凭据均严禁写入 `localStorage`。
+ */
+export interface SavedHostProfile {
+  id: string;
+  name: string;
+  source: HostProfileSource;
   baseUrl: string;
+  serverId?: string;
+  serverPublicKey?: string;
+  serverFingerprint?: string;
+  deviceId?: string;
+  deviceName?: string;
+  lastConnectedAt?: string;
+}
+
+export interface SavedConnection {
+  source: HostProfileSource;
+  baseUrl: string;
+  profileId?: string;
+  name?: string;
+  serverId?: string;
+  serverPublicKey?: string;
+  serverFingerprint?: string;
+  deviceId?: string;
+  deviceName?: string;
+}
+
+/** 生成符合 Electron `validateProfileId` 安全白名单的新主机书签 ID。 */
+export function generateHostProfileId(): string {
+  if (
+    typeof crypto !== 'undefined' &&
+    typeof crypto.randomUUID === 'function'
+  ) {
+    return `host_prof_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+  }
+  return `host_prof_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+/** 根据连接来源与端点地址推导可读的默认主机展示名。 */
+export function deriveDefaultHostName(
+  source: HostProfileSource,
+  baseUrl: string,
+): string {
+  if (source === 'local') return '本机服务';
+  try {
+    const parsed = new URL(baseUrl);
+    return parsed.host || baseUrl;
+  } catch {
+    return baseUrl;
+  }
+}
+
+/** 将 `SavedHostProfile` 转换为供连接层使用的 `SavedConnection`。 */
+export function hostProfileToConnection(
+  profile: SavedHostProfile,
+): SavedConnection {
+  return {
+    source: profile.source,
+    baseUrl: profile.baseUrl,
+    profileId: profile.id,
+    name: profile.name,
+    ...(profile.serverId ? { serverId: profile.serverId } : {}),
+    ...(profile.serverPublicKey
+      ? { serverPublicKey: profile.serverPublicKey }
+      : {}),
+    ...(profile.serverFingerprint
+      ? { serverFingerprint: profile.serverFingerprint }
+      : {}),
+    ...(profile.deviceId ? { deviceId: profile.deviceId } : {}),
+    ...(profile.deviceName ? { deviceName: profile.deviceName } : {}),
+  };
 }
 
 export const NOTIFICATION_KINDS = [
@@ -63,6 +153,69 @@ export interface NotificationPrefs {
   tiers: NotificationTiers;
 }
 
+/** 将 `HH:MM` 解析为自午夜起的分钟数；非法格式返回 `null`。 */
+export function parseDndTimeToMinutes(hhmm: string): number | null {
+  const match = /^(\d{2}):(\d{2})$/.exec(hhmm.trim());
+  if (!match) return null;
+  const h = Number(match[1]);
+  const m = Number(match[2]);
+  if (h < 0 || h > 23 || m < 0 || m > 59) return null;
+  return h * 60 + m;
+}
+
+/**
+ * 判断给定时间点是否处于定时免打扰窗口内：
+ * - 跨午夜（`start > end`，如 `23:00 – 08:00`）：`now >= start || now < end`
+ * - 同日（`start < end`）：`now >= start && now < end`
+ * - 起止相同或格式非法：始终返回 `false`
+ */
+export function isInDndSchedule(
+  start: string,
+  end: string,
+  now: Date = new Date(),
+): boolean {
+  const s = parseDndTimeToMinutes(start);
+  const e = parseDndTimeToMinutes(end);
+  if (s === null || e === null || s === e) return false;
+  const current = now.getHours() * 60 + now.getMinutes();
+  return s > e ? current >= s || current < e : current >= s && current < e;
+}
+
+/** 统一计算「至明早 08:00」截止时刻的 ISO 字符串（状态栏与通知设置页共用单一时间口径）。 */
+export function untilTomorrowMorningIso(now: Date = new Date()): string {
+  const target = new Date(now.getTime());
+  target.setDate(target.getDate() + 1);
+  target.setHours(8, 0, 0, 0);
+  return target.toISOString();
+}
+
+/**
+ * 统一判定当前是否处于生效的免打扰（DND）状态：
+ * 1. 手动长开（`dnd.enabled && dnd.untilIso === null`）-> 生效；
+ * 2. 倒计时免打扰（`dnd.enabled && dnd.untilIso` 未过期）-> 生效；已过期则自动视为失效；
+ * 3. 定时免打扰（`dnd.schedule.enabled` 且命中当日/跨午夜窗口）-> 生效。
+ */
+export function isDndActive(
+  prefsOrDnd: NotificationPrefs | NotificationDnd,
+  now: Date = new Date(),
+): boolean {
+  const dnd = 'dnd' in prefsOrDnd ? prefsOrDnd.dnd : prefsOrDnd;
+  if (dnd.enabled) {
+    if (dnd.untilIso === null) return true;
+    const untilMs = Date.parse(dnd.untilIso);
+    if (Number.isFinite(untilMs) && now.getTime() < untilMs) {
+      return true;
+    }
+  }
+  if (
+    dnd.schedule.enabled &&
+    isInDndSchedule(dnd.schedule.start, dnd.schedule.end, now)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export type TerminalShellMode = 'system' | 'custom';
 export type TerminalShellArgsMode = 'login' | 'custom';
 export type TerminalFontPreset =
@@ -71,6 +224,7 @@ export type TerminalLineHeight = 1.25 | 1.45 | 1.65;
 export type TerminalCursorStyle = 'bar' | 'block' | 'underline';
 export type TerminalMacOptionAsMeta = 'off' | 'left' | 'both';
 export type TerminalRendererMode = 'auto' | 'webgl' | 'dom';
+export type TerminalRendererBackend = 'xterm' | 'ghostty';
 export type CustomShellPathError = 'empty' | 'whitespace' | null;
 
 export const TERMINAL_FONT_SIZE = { min: 11, max: 18, default: 13 } as const;
@@ -110,6 +264,8 @@ export interface TerminalPrefs {
   rightClickPaste: boolean;
   macOptionAsMeta: TerminalMacOptionAsMeta;
   renderer: TerminalRendererMode;
+  /** 实验性终端渲染引擎灰度开关：默认保守锁定 `'xterm'`，开启 `'ghostty'` 后按需懒加载 `ghostty-web` WASM。 */
+  terminalRenderer: TerminalRendererBackend;
   drawBoldTextInBrightColors: boolean;
   scrollback: number;
 }
@@ -130,6 +286,7 @@ export const DEFAULT_TERMINAL_PREFS: TerminalPrefs = {
   rightClickPaste: false,
   macOptionAsMeta: 'left',
   renderer: 'auto',
+  terminalRenderer: 'xterm',
   drawBoldTextInBrightColors: true,
   scrollback: TERMINAL_SCROLLBACK.default,
 };
@@ -320,6 +477,10 @@ export interface PrefsState {
   /** 右侧工作台持久化标签页（唯一由 `prefs.ts` 落盘，彻底修复刷新丢失）。 */
   workbenchTabs: PanelTab[];
   connection: SavedConnection | null;
+  /** 已保存多主机书签列表（绝不存储明文凭据）。 */
+  hostProfiles: SavedHostProfile[];
+  /** 当前激活主机书签 ID。 */
+  activeHostProfileId: string | null;
   notifications: NotificationPrefs;
   terminal: TerminalPrefs;
 }
@@ -349,6 +510,12 @@ export interface PrefsActions {
   toggleFolderCollapsed: (folderId: string) => void;
   setWorkbenchTabs: (tabs: readonly PanelTab[]) => void;
   saveConnection: (connection: SavedConnection | null) => void;
+  upsertHostProfile: (
+    profile: SavedHostProfile,
+    options?: { activate?: boolean },
+  ) => void;
+  removeHostProfile: (profileId: string) => void;
+  setActiveHostProfile: (profileId: string | null) => void;
   setNotification: (key: NotificationToggleKey, value: boolean) => void;
   setDnd: (patch: Partial<NotificationDnd>) => void;
   setNotificationPreset: (preset: NotificationPreset) => void;
@@ -400,6 +567,8 @@ function createInitialPrefsState(): PrefsState {
     collapsedFolderIds: [],
     workbenchTabs: hydrateWorkbenchTabs(),
     connection: null,
+    hostProfiles: [],
+    activeHostProfileId: null,
     notifications: {
       ...DEFAULT_NOTIFICATIONS,
       dnd: {
@@ -544,6 +713,10 @@ function sanitizeTerminal(saved: Record<string, unknown>): TerminalPrefs {
       saved.renderer === 'dom'
         ? saved.renderer
         : d.renderer,
+    terminalRenderer:
+      saved.terminalRenderer === 'xterm' || saved.terminalRenderer === 'ghostty'
+        ? saved.terminalRenderer
+        : d.terminalRenderer,
     drawBoldTextInBrightColors: pickBool(
       saved.drawBoldTextInBrightColors,
       d.drawBoldTextInBrightColors,
@@ -558,6 +731,141 @@ function sanitizeTerminal(saved: Record<string, unknown>): TerminalPrefs {
             ),
           )
         : d.scrollback,
+  };
+}
+
+function isHostProfileSource(value: unknown): value is HostProfileSource {
+  return value === 'local' || value === 'paired' || value === 'manual';
+}
+
+function optionalNonEmptyString(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function sanitizeSavedConnection(raw: unknown): SavedConnection | null {
+  if (
+    !isRecord(raw) ||
+    !isHostProfileSource(raw.source) ||
+    typeof raw.baseUrl !== 'string' ||
+    !isAllowedBaseUrl(raw.baseUrl)
+  ) {
+    return null;
+  }
+  const baseUrl = normalizeBaseUrl(raw.baseUrl);
+  const profileId = isSafeHostProfileId(raw.profileId)
+    ? raw.profileId
+    : undefined;
+  const name = optionalNonEmptyString(raw.name);
+  const serverId = optionalNonEmptyString(raw.serverId);
+  const serverPublicKey = optionalNonEmptyString(raw.serverPublicKey);
+  const serverFingerprint = optionalNonEmptyString(raw.serverFingerprint);
+  const deviceId = optionalNonEmptyString(raw.deviceId);
+  const deviceName = optionalNonEmptyString(raw.deviceName);
+  return {
+    source: raw.source,
+    baseUrl,
+    ...(profileId ? { profileId } : {}),
+    ...(name ? { name } : {}),
+    ...(serverId ? { serverId } : {}),
+    ...(serverPublicKey ? { serverPublicKey } : {}),
+    ...(serverFingerprint ? { serverFingerprint } : {}),
+    ...(deviceId ? { deviceId } : {}),
+    ...(deviceName ? { deviceName } : {}),
+  };
+}
+
+/** 清洗持久化的多主机书签数组：严格过滤非法 URL/ID、去重并剥离任何非白名单字段。 */
+export function sanitizeHostProfiles(raw: unknown): SavedHostProfile[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: SavedHostProfile[] = [];
+  for (const item of raw) {
+    if (!isRecord(item)) continue;
+    if (!isSafeHostProfileId(item.id) || seen.has(item.id)) continue;
+    const id = item.id;
+    if (!isHostProfileSource(item.source)) continue;
+    if (typeof item.baseUrl !== 'string' || !isAllowedBaseUrl(item.baseUrl)) {
+      continue;
+    }
+    const baseUrl = normalizeBaseUrl(item.baseUrl);
+    const name =
+      optionalNonEmptyString(item.name) ??
+      deriveDefaultHostName(item.source, baseUrl);
+    const serverId = optionalNonEmptyString(item.serverId);
+    const serverPublicKey = optionalNonEmptyString(item.serverPublicKey);
+    const serverFingerprint = optionalNonEmptyString(item.serverFingerprint);
+    const deviceId = optionalNonEmptyString(item.deviceId);
+    const deviceName = optionalNonEmptyString(item.deviceName);
+    const lastConnectedAt = optionalNonEmptyString(item.lastConnectedAt);
+    seen.add(id);
+    out.push({
+      id,
+      name,
+      source: item.source,
+      baseUrl,
+      ...(serverId ? { serverId } : {}),
+      ...(serverPublicKey ? { serverPublicKey } : {}),
+      ...(serverFingerprint ? { serverFingerprint } : {}),
+      ...(deviceId ? { deviceId } : {}),
+      ...(deviceName ? { deviceName } : {}),
+      ...(lastConnectedAt ? { lastConnectedAt } : {}),
+    });
+  }
+  return out;
+}
+
+function buildProfileFromConnection(
+  connection: SavedConnection,
+  existingProfiles: readonly SavedHostProfile[],
+): SavedHostProfile {
+  const normalizedUrl = normalizeBaseUrl(connection.baseUrl);
+  const existing =
+    (connection.profileId
+      ? existingProfiles.find((p) => p.id === connection.profileId)
+      : undefined) ??
+    existingProfiles.find(
+      (p) => p.source === connection.source && p.baseUrl === normalizedUrl,
+    );
+  const id =
+    connection.profileId ??
+    existing?.id ??
+    (connection.source === 'local'
+      ? HOST_PROFILE_ID_LOCAL
+      : existingProfiles.length === 0 && connection.source === 'manual'
+        ? HOST_PROFILE_ID_LEGACY_REMOTE
+        : generateHostProfileId());
+  return {
+    id,
+    name:
+      connection.name ??
+      existing?.name ??
+      deriveDefaultHostName(connection.source, normalizedUrl),
+    source: connection.source,
+    baseUrl: normalizedUrl,
+    ...((connection.serverId ?? existing?.serverId)
+      ? { serverId: connection.serverId ?? existing?.serverId }
+      : {}),
+    ...((connection.serverPublicKey ?? existing?.serverPublicKey)
+      ? {
+          serverPublicKey:
+            connection.serverPublicKey ?? existing?.serverPublicKey,
+        }
+      : {}),
+    ...((connection.serverFingerprint ?? existing?.serverFingerprint)
+      ? {
+          serverFingerprint:
+            connection.serverFingerprint ?? existing?.serverFingerprint,
+        }
+      : {}),
+    ...((connection.deviceId ?? existing?.deviceId)
+      ? { deviceId: connection.deviceId ?? existing?.deviceId }
+      : {}),
+    ...((connection.deviceName ?? existing?.deviceName)
+      ? { deviceName: connection.deviceName ?? existing?.deviceName }
+      : {}),
+    lastConnectedAt: existing?.lastConnectedAt ?? new Date().toISOString(),
   };
 }
 
@@ -643,16 +951,56 @@ export function sanitizePrefs(raw: unknown): Partial<PrefsState> {
   if ('workbenchTabs' in raw && Array.isArray(raw.workbenchTabs)) {
     out.workbenchTabs = sanitizePanelTabs(raw.workbenchTabs);
   }
-  if (
-    isRecord(raw.connection) &&
-    (raw.connection.source === 'local' || raw.connection.source === 'manual') &&
-    typeof raw.connection.baseUrl === 'string' &&
-    isAllowedBaseUrl(raw.connection.baseUrl)
-  ) {
-    out.connection = {
-      source: raw.connection.source,
-      baseUrl: normalizeBaseUrl(raw.connection.baseUrl),
+  const cleanConnection = sanitizeSavedConnection(raw.connection);
+  if (cleanConnection) {
+    out.connection = cleanConnection;
+  }
+  if ('hostProfiles' in raw && Array.isArray(raw.hostProfiles)) {
+    out.hostProfiles = sanitizeHostProfiles(raw.hostProfiles);
+  }
+  if (isSafeHostProfileId(raw.activeHostProfileId)) {
+    out.activeHostProfileId = raw.activeHostProfileId;
+  } else if (raw.activeHostProfileId === null) {
+    out.activeHostProfileId = null;
+  }
+  // v5 -> v6 平滑迁移：当旧版数据存在单连接但尚无 hostProfiles 时自动转为首条 SavedHostProfile
+  if (cleanConnection && (!out.hostProfiles || out.hostProfiles.length === 0)) {
+    const migrated: SavedHostProfile = {
+      id:
+        cleanConnection.profileId ??
+        (cleanConnection.source === 'local'
+          ? HOST_PROFILE_ID_LOCAL
+          : HOST_PROFILE_ID_LEGACY_REMOTE),
+      name:
+        cleanConnection.name ??
+        deriveDefaultHostName(cleanConnection.source, cleanConnection.baseUrl),
+      source: cleanConnection.source,
+      baseUrl: cleanConnection.baseUrl,
+      ...(cleanConnection.serverId
+        ? { serverId: cleanConnection.serverId }
+        : {}),
+      ...(cleanConnection.serverPublicKey
+        ? { serverPublicKey: cleanConnection.serverPublicKey }
+        : {}),
+      ...(cleanConnection.serverFingerprint
+        ? { serverFingerprint: cleanConnection.serverFingerprint }
+        : {}),
+      ...(cleanConnection.deviceId
+        ? { deviceId: cleanConnection.deviceId }
+        : {}),
+      ...(cleanConnection.deviceName
+        ? { deviceName: cleanConnection.deviceName }
+        : {}),
     };
+    out.hostProfiles = [migrated];
+    out.activeHostProfileId = migrated.id;
+  } else if (out.hostProfiles && out.activeHostProfileId) {
+    const exists = out.hostProfiles.some(
+      (p) => p.id === out.activeHostProfileId,
+    );
+    if (!exists) {
+      out.activeHostProfileId = out.hostProfiles[0]?.id ?? null;
+    }
   }
   if (isRecord(raw.notifications))
     out.notifications = sanitizeNotifications(raw.notifications);
@@ -660,7 +1008,7 @@ export function sanitizePrefs(raw: unknown): Partial<PrefsState> {
   return out;
 }
 
-/** 唯一持久化到 `localStorage`（`ello.prefs` v5）的私有 Store，严禁直接裸导出。 */
+/** 唯一持久化到 `localStorage`（`ello.prefs` v6）的私有 Store，严禁直接裸导出。 */
 const usePrefsStore = create<PrefsStore>()(
   persist(
     (set) => ({
@@ -820,7 +1168,100 @@ const usePrefsStore = create<PrefsStore>()(
           set({ workbenchTabs: sanitizePanelTabs(tabs) });
         },
         saveConnection: (connection) => {
-          set({ connection });
+          if (connection === null) {
+            set({ connection: null, activeHostProfileId: null });
+            return;
+          }
+          set((s) => {
+            const profile = buildProfileFromConnection(
+              connection,
+              s.hostProfiles,
+            );
+            const exists = s.hostProfiles.some((p) => p.id === profile.id);
+            const hostProfiles = exists
+              ? s.hostProfiles.map((p) =>
+                  p.id === profile.id
+                    ? {
+                        ...p,
+                        ...profile,
+                        lastConnectedAt: new Date().toISOString(),
+                      }
+                    : p,
+                )
+              : [
+                  ...s.hostProfiles,
+                  { ...profile, lastConnectedAt: new Date().toISOString() },
+                ];
+            return {
+              connection,
+              hostProfiles,
+              activeHostProfileId: profile.id,
+            };
+          });
+        },
+        upsertHostProfile: (profile, options) => {
+          set((s) => {
+            const normalized: SavedHostProfile = {
+              ...profile,
+              baseUrl: normalizeBaseUrl(profile.baseUrl),
+              name:
+                profile.name.trim() ||
+                deriveDefaultHostName(profile.source, profile.baseUrl),
+            };
+            const exists = s.hostProfiles.some((p) => p.id === normalized.id);
+            const hostProfiles = exists
+              ? s.hostProfiles.map((p) =>
+                  p.id === normalized.id ? { ...p, ...normalized } : p,
+                )
+              : [...s.hostProfiles, normalized];
+            const shouldActivate = options?.activate ?? false;
+            return {
+              hostProfiles,
+              ...(shouldActivate
+                ? {
+                    activeHostProfileId: normalized.id,
+                    connection: hostProfileToConnection(normalized),
+                  }
+                : {}),
+            };
+          });
+        },
+        removeHostProfile: (profileId) => {
+          set((s) => {
+            const hostProfiles = s.hostProfiles.filter(
+              (p) => p.id !== profileId,
+            );
+            if (s.activeHostProfileId !== profileId) {
+              return { hostProfiles };
+            }
+            const fallback = hostProfiles[0] ?? null;
+            return {
+              hostProfiles,
+              activeHostProfileId: fallback?.id ?? null,
+              connection: fallback ? hostProfileToConnection(fallback) : null,
+            };
+          });
+        },
+        setActiveHostProfile: (profileId) => {
+          set((s) => {
+            if (profileId === null) {
+              return { activeHostProfileId: null, connection: null };
+            }
+            const target = s.hostProfiles.find((p) => p.id === profileId);
+            if (!target) return s;
+            const nowIso = new Date().toISOString();
+            const updated: SavedHostProfile = {
+              ...target,
+              lastConnectedAt: nowIso,
+            };
+            return {
+              hostProfiles: s.hostProfiles.map((p) =>
+                p.id === profileId ? updated : p,
+              ),
+              activeHostProfileId: profileId,
+              connection: hostProfileToConnection(updated),
+            };
+          });
         },
         setNotification: (key, value) => {
           set((s) => ({
@@ -893,7 +1334,7 @@ const usePrefsStore = create<PrefsStore>()(
       storage: createJSONStorage(() => localStorage),
       migrate: (persisted, version) => {
         const base = createInitialPrefsState();
-        return version === 3 || version === 4
+        return version === 3 || version === 4 || version === 5
           ? { ...base, ...sanitizePrefs(persisted) }
           : base;
       },
@@ -926,6 +1367,8 @@ const usePrefsStore = create<PrefsStore>()(
         collapsedFolderIds,
         workbenchTabs,
         connection,
+        hostProfiles,
+        activeHostProfileId,
         notifications,
         terminal,
       }) => ({
@@ -944,6 +1387,8 @@ const usePrefsStore = create<PrefsStore>()(
         collapsedFolderIds,
         workbenchTabs,
         connection,
+        hostProfiles,
+        activeHostProfileId,
         notifications,
         terminal,
       }),
@@ -973,10 +1418,112 @@ export const useCollapsedFolderIds = () =>
   usePrefsStore((s) => s.collapsedFolderIds);
 export const useWorkbenchTabsPref = () => usePrefsStore((s) => s.workbenchTabs);
 export const useSavedConnection = () => usePrefsStore((s) => s.connection);
+export const useHostProfiles = () => usePrefsStore((s) => s.hostProfiles);
+export const useActiveHostProfileId = () =>
+  usePrefsStore((s) => s.activeHostProfileId);
+export const useActiveHostProfile = () =>
+  usePrefsStore((s) =>
+    s.activeHostProfileId
+      ? (s.hostProfiles.find((p) => p.id === s.activeHostProfileId) ?? null)
+      : null,
+  );
 export const useNotificationPrefs = () => usePrefsStore((s) => s.notifications);
 export const useDndPrefs = () => usePrefsStore((s) => s.notifications.dnd);
 export const useTerminalPrefs = () => usePrefsStore((s) => s.terminal);
 export const usePrefsActions = () => usePrefsStore((s) => s.actions);
+
+const MAX_TIMEOUT_MS = 2_147_483_647;
+let dndExpiryTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearDndExpiryTimer(): void {
+  if (dndExpiryTimer !== null) {
+    clearTimeout(dndExpiryTimer);
+    dndExpiryTimer = null;
+  }
+}
+
+/** 若倒计时免打扰 `untilIso` 已到期则自动复位为关闭，否则挂起精确到期定时器。 */
+export function syncDndExpiryTimer(nowMs: number = Date.now()): void {
+  clearDndExpiryTimer();
+  const dnd = usePrefsStore.getState().notifications.dnd;
+  if (!dnd.enabled || !dnd.untilIso) return;
+  const untilMs = Date.parse(dnd.untilIso);
+  if (!Number.isFinite(untilMs) || untilMs <= nowMs) {
+    usePrefsStore.getState().actions.setDnd({ enabled: false, untilIso: null });
+    return;
+  }
+  const delay = Math.min(untilMs - nowMs, MAX_TIMEOUT_MS);
+  dndExpiryTimer = setTimeout(() => {
+    dndExpiryTimer = null;
+    syncDndExpiryTimer();
+  }, delay);
+}
+
+usePrefsStore.subscribe((state, prevState) => {
+  if (
+    state.notifications.dnd.enabled !== prevState.notifications.dnd.enabled ||
+    state.notifications.dnd.untilIso !== prevState.notifications.dnd.untilIso
+  ) {
+    syncDndExpiryTimer();
+  }
+});
+syncDndExpiryTimer();
+
+/**
+ * 响应式读取统一免打扰生效态：
+ * - 自动响应手动开关、`untilIso` 倒计时到期以及 `schedule` 跨分钟切换。
+ */
+export function useIsDndActive(): boolean {
+  const dnd = useDndPrefs();
+  const [, setTick] = useState(0);
+
+  useEffect(() => {
+    syncDndExpiryTimer();
+    const timers: ReturnType<typeof setTimeout>[] = [];
+    const now = Date.now();
+
+    if (dnd.enabled && dnd.untilIso) {
+      const untilMs = Date.parse(dnd.untilIso);
+      if (Number.isFinite(untilMs) && untilMs > now) {
+        timers.push(
+          setTimeout(
+            () => {
+              syncDndExpiryTimer();
+              setTick((v) => v + 1);
+            },
+            Math.min(untilMs - now + 5, MAX_TIMEOUT_MS),
+          ),
+        );
+      }
+    }
+
+    let scheduleTimer: ReturnType<typeof setTimeout> | null = null;
+    const armNextMinute = () => {
+      const currentMs = Date.now();
+      const msToNextMinute = 60_000 - (currentMs % 60_000) + 10;
+      scheduleTimer = setTimeout(() => {
+        setTick((v) => v + 1);
+        armNextMinute();
+      }, msToNextMinute);
+    };
+    if (dnd.schedule.enabled) {
+      armNextMinute();
+    }
+
+    return () => {
+      for (const timer of timers) clearTimeout(timer);
+      if (scheduleTimer !== null) clearTimeout(scheduleTimer);
+    };
+  }, [
+    dnd.enabled,
+    dnd.schedule.enabled,
+    dnd.schedule.end,
+    dnd.schedule.start,
+    dnd.untilIso,
+  ]);
+
+  return isDndActive(dnd);
+}
 
 /** 非 React 场景读取偏好快照与稳定 actions。 */
 export const getPrefsState = (): PrefsStore => usePrefsStore.getState();

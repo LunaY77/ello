@@ -9,14 +9,20 @@ services:
     restart: unless-stopped
     stop_grace_period: 40s
     ports:
-      - "127.0.0.1:8765:8765"
+      - "127.0.0.1:18421:18421"
     volumes:
       - data:/data
+    environment:
+      - ELLO_CONFIG=/data/config.yaml
     env_file: ./ello.env
     extra_hosts:
       - "host.docker.internal:host-gateway"
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request as u; from pathlib import Path; u.urlopen(u.Request('http://127.0.0.1:8765/v1/health', headers={'Authorization':'Bearer '+Path('/data/run/api.token').read_text().strip()}), timeout=3).close()"]
+      test:
+        [
+          "CMD-SHELL",
+          "tok=$$(cat /data/api.token) && printf 'header = \"Authorization: Bearer %s\"\\n' \"$$tok\" | curl -fsS --max-time 3 -K - http://127.0.0.1:18421/v1/health >/dev/null",
+        ]
       interval: 30s
       timeout: 5s
       start_period: 15s

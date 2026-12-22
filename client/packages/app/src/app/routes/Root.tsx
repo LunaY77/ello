@@ -1,4 +1,4 @@
-import { AlertTriangle } from 'lucide-react';
+import { useQueryClient } from '@tanstack/react-query';
 import {
   useCallback,
   useEffect,
@@ -9,38 +9,42 @@ import {
 } from 'react';
 import { useLocation, useOutlet } from 'react-router';
 
-import { useGlobalShortcuts } from '../use-global-shortcuts';
+import { syncRouteToTab, useGlobalShortcuts } from '../use-global-shortcuts';
 
 import { BotSpaceWorkspace } from './BotSpaceWorkspace';
 import { resolveSessionRouteOwnership } from './space-route-helpers';
+import {
+  buildTerminalRuntimeIndex,
+  reconcileBackgroundProcesses,
+  resolveActiveSpaceWorktreeId,
+  resolveTerminalRuntimeInfo,
+  type ActiveOpenTerminalTabInput,
+} from './terminal-reconciliation';
 
 import {
   AppRail,
   AppShell,
   SpaceTabBar,
+  type BackgroundProcessItem,
   type NewSpaceTabAction,
+  type PendingCloseTerminalTarget,
   type SpaceBotMeta,
   type SpaceTabDragPayload,
 } from '@/components/layouts';
-import { Button } from '@/components/ui/button';
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog';
 import { isBotsWorkspaceRoute, paths } from '@/config/paths';
 import {
+  queryKeys,
   ShellStatus,
   useBootstrap,
+  useBootstrapWorktrees,
   useBotDetail,
   useBots,
   useInbox,
   useSession,
   useSessions,
   useShell,
+  useWorktreePorts,
+  useWorktreeTerminals,
 } from '@/features/connection';
 import {
   AddProjectDialog,
@@ -56,15 +60,24 @@ import { NewWorkflowDialog } from '@/features/workflows';
 import {
   destroyAllPtyEntries,
   destroyPtyEntriesByPrefix,
+  getPtyBackendTerminalIdByPrefix,
   getPtyRunningProcessLabelByPrefix,
   hasPtyActiveProcessByPrefix,
+  resolveAttachedBackendTerminalId,
   StageReadyBanner,
+  subscribePtyPool,
   usePtyStore,
   WorkspacePanel,
 } from '@/features/workspace-panel';
 import { useI18n } from '@/hooks/use-i18n';
-import { closeDesktopBrowserTab, isElectronDesktop } from '@/lib/desktop';
-import { navigate, navigateBot, useRoute } from '@/lib/navigation';
+import {
+  closeDesktopBrowserTab,
+  desktopSetKeepAwake,
+  desktopSetQuitHold,
+  isElectronDesktop,
+} from '@/lib/desktop';
+import { useRoute } from '@/lib/navigation';
+import { getNavHistoryActions } from '@/store/nav-history';
 import { getOverlaysActions } from '@/store/overlays';
 import { getPrefsActions, useRightPanelPrefs } from '@/store/prefs';
 import {
@@ -85,21 +98,37 @@ interface PendingCloseSpaceTerminal {
   spaceKey: SpaceKey;
   pane: SpacePaneKey;
   tab: SpaceTab;
-  label: string;
+  commandLabel: string;
+  backendTerminalId: string | null;
+  pid?: number | null;
+  ports?: readonly number[];
 }
 
 /** 主界面：四象限安静壳层（40px AppRail + 36px Top Chrome + 24px StatusBar）、Bot Spaces v2 多空间分屏、全局快捷键与弹窗。 */
 export default function RootRoute() {
   useGlobalShortcuts();
-  const { t, pick } = useI18n();
+  const { pick } = useI18n();
   const shell = useShell();
+  const queryClient = useQueryClient();
   const location = useLocation();
   const outlet = useOutlet();
   const route = useRoute();
   const isBotsRoute = isBotsWorkspaceRoute(route?.kind);
 
   const { data: bootstrap } = useBootstrap();
+  const bootstrapWorktrees = useBootstrapWorktrees();
   const { bots: allBots } = useBots({ include_paused: true });
+
+  // 桌面端连上控制面后即时将 keep_awake（防休眠）与 quit_hold（长按 ⌘Q 退出）同步至 Electron 主进程
+  useEffect(() => {
+    if (!bootstrap?.settings || !isElectronDesktop()) return;
+    void desktopSetKeepAwake(bootstrap.settings.keep_awake).catch(
+      () => undefined,
+    );
+    void desktopSetQuitHold(bootstrap.settings.quit_hold).catch(
+      () => undefined,
+    );
+  }, [bootstrap?.settings]);
   const { sessions: allSessions, isPending: sessionsPending } = useSessions({
     include_home: true,
     include_archived: true,
@@ -108,12 +137,24 @@ export default function RootRoute() {
   const inboxQuery = useInbox({ state: 'pending', limit: 100 });
   const needsYouItemsQuery = useWorkItems({ status: 'needs_you', limit: 50 });
   const pendingNeedsYouCount = useMemo(() => {
-    const pendingInbox = inboxQuery.items.filter(
+    const pendingInboxItems = inboxQuery.items.filter(
       (item) => item.state === 'pending',
+    );
+    const coveredWorkItemIds = new Set<string>();
+    for (const item of pendingInboxItems) {
+      const payload = item.payload as Record<string, unknown>;
+      const linkedId =
+        typeof payload.item_id === 'string' ? payload.item_id.trim() : '';
+      if (linkedId) coveredWorkItemIds.add(linkedId);
+    }
+    const standaloneNeedsItems = needsYouItemsQuery.items.filter(
+      (wi) =>
+        wi.status === 'needs_you' &&
+        wi.pending_inbox_count === 0 &&
+        !coveredWorkItemIds.has(wi.id),
     ).length;
-    const needsItems = needsYouItemsQuery.items.length;
-    return Math.max(pendingInbox, needsItems);
-  }, [inboxQuery.items, needsYouItemsQuery.items.length]);
+    return pendingInboxItems.length + standaloneNeedsItems;
+  }, [inboxQuery.items, needsYouItemsQuery.items]);
 
   const activeSpaceKey = useActiveSpaceKey();
   const spaces = useSpacesByKey();
@@ -150,15 +191,17 @@ export default function RootRoute() {
   }, [draggingTab]);
   const [pendingCloseTerminal, setPendingCloseTerminal] =
     useState<PendingCloseSpaceTerminal | null>(null);
-  const cancelCloseTermBtnRef = useRef<HTMLButtonElement>(null);
+  const [detachedBgBySpace, setDetachedBgBySpace] = useState<
+    Record<string, BackgroundProcessItem[]>
+  >({});
+  const [ptyPoolVersion, setPtyPoolVersion] = useState(0);
+  const ptyStoreSessions = usePtyStore((state) => state.sessions);
 
   useEffect(() => {
-    if (pendingCloseTerminal) {
-      requestAnimationFrame(() => {
-        cancelCloseTermBtnRef.current?.focus();
-      });
-    }
-  }, [pendingCloseTerminal]);
+    return subscribePtyPool(() => {
+      setPtyPoolVersion((v) => v + 1);
+    });
+  }, []);
 
   // 应用卸载前立刻落盘持久化快照并销毁常驻后端终端，杜绝孤儿 zsh 进程
   useEffect(() => {
@@ -175,13 +218,14 @@ export default function RootRoute() {
     };
   }, [shell]);
 
-  // 冷启动数据就绪后清理已删除 Bot / Session 的持久化脏标签
+  // 冷启动数据就绪后清理已删除 Bot / Session 的持久化脏标签，并实时同步历史导航存活实体目录（自动跳过已删 Bot / 会话）
   const prunedOnceRef = useRef(false);
   useEffect(() => {
-    if (prunedOnceRef.current) return;
     if (!bootstrap || sessionsPending) return;
-    prunedOnceRef.current = true;
-    const validBotIds = new Set(bootstrap.bots.map((b) => b.id));
+    const validBotIds = new Set<string>(bootstrap.bots.map((b) => b.id));
+    for (const bot of allBots) {
+      if (!bot.archived_at) validBotIds.add(bot.id);
+    }
     const validSessionIds = new Set<string>();
     for (const bot of allBots) {
       if (bot.home_session_id) validSessionIds.add(bot.home_session_id);
@@ -189,10 +233,15 @@ export default function RootRoute() {
     for (const s of allSessions) {
       validSessionIds.add(s.id);
     }
-    getWorkbenchActions().pruneDeletedEntities({
-      validBotIds,
-      validSessionIds,
-    });
+    getNavHistoryActions().setLiveCatalog({ validBotIds, validSessionIds });
+
+    if (!prunedOnceRef.current) {
+      prunedOnceRef.current = true;
+      getWorkbenchActions().pruneDeletedEntities({
+        validBotIds,
+        validSessionIds,
+      });
+    }
   }, [allBots, allSessions, bootstrap, sessionsPending]);
 
   const routeKind = route?.kind;
@@ -371,17 +420,82 @@ export default function RootRoute() {
       ? (routeBotDetail?.home_session_id ?? null)
       : (routeSessionId ?? null);
 
-  // 单聊 Bot Space 展示右侧 Inspector
-  const hasRightPanel = parsedSpace !== null;
+  const [lastBotsSpaceKey, setLastBotsSpaceKey] = useState<SpaceKey | null>(
+    resolvedSpaceKey,
+  );
+  const [lastBotsSessionId, setLastBotsSessionId] = useState<string | null>(
+    activeSessionId,
+  );
+  useEffect(() => {
+    if (resolvedSpaceKey) {
+      setLastBotsSpaceKey(resolvedSpaceKey);
+    }
+  }, [resolvedSpaceKey]);
+  useEffect(() => {
+    if (resolvedSpaceKey) {
+      setLastBotsSessionId(activeSessionId);
+    }
+  }, [activeSessionId, resolvedSpaceKey]);
+
+  const keptSpaceKey = resolvedSpaceKey ?? lastBotsSpaceKey;
+  const keptParsedSpace = useMemo(
+    () => (keptSpaceKey ? parseSpaceKey(keptSpaceKey) : null),
+    [keptSpaceKey],
+  );
+
+  // 保活上下文：切往 /mission-control、/workflows、/connectors、/settings 时使用 keptParsedSpace 保持右侧栏常驻不卸载；
+  // 仅在 / 或 /new 等显式无 Bot Space 的前台页面隐藏右侧栏。
+  const hasRightPanel = isBotsRoute
+    ? parsedSpace !== null
+    : keptParsedSpace !== null;
+  const rightPanelBotId = parsedSpace?.id ?? keptParsedSpace?.id ?? activeBotId;
+  const rightPanelSessionId = resolvedSpaceKey
+    ? activeSessionId
+    : lastBotsSessionId;
 
   const destroyTabResources = useCallback(
-    (tab: SpaceTab) => {
+    (
+      tab: SpaceTab,
+      options?: {
+        forceStopBackend?: boolean;
+        preserveBackend?: boolean;
+        spaceBotId?: string | null;
+      },
+    ) => {
       if (tab.kind === 'terminal') {
         const tid = tab.terminalId ?? tab.id;
-        destroyPtyEntriesByPrefix(tid, (backendId) => {
-          if (!shell) return;
-          void shell.api.deleteTerminal(backendId).catch(() => undefined);
-        });
+        const effectiveBotId = tab.botId ?? options?.spaceBotId ?? null;
+        const attachedTid = resolveAttachedBackendTerminalId(
+          tab.terminalId,
+          effectiveBotId,
+        );
+        const shouldPreserveBackend =
+          options?.preserveBackend === true ||
+          (Boolean(attachedTid) && !options?.forceStopBackend);
+
+        if (shouldPreserveBackend) {
+          // 仅关标签或附着态保活语义：释放本地前端视图，保留后台运行中的 PTY 进程
+          destroyPtyEntriesByPrefix(tid, undefined, { preserveBackend: true });
+        } else {
+          const deletedIds = new Set<string>();
+          destroyPtyEntriesByPrefix(
+            tid,
+            (backendId) => {
+              deletedIds.add(backendId);
+              if (!shell) return;
+              void shell.api.deleteTerminal(backendId).catch(() => undefined);
+            },
+            { preserveBackend: false },
+          );
+          if (
+            options?.forceStopBackend &&
+            attachedTid &&
+            !deletedIds.has(attachedTid) &&
+            shell
+          ) {
+            void shell.api.deleteTerminal(attachedTid).catch(() => undefined);
+          }
+        }
         usePtyStore.getState().closeSession(tid);
       } else if (tab.kind === 'browser' && isElectronDesktop()) {
         const btabId = tab.browserTabId ?? tab.id;
@@ -390,15 +504,6 @@ export default function RootRoute() {
     },
     [shell],
   );
-
-  const syncRouteToTab = useCallback((spaceKey: SpaceKey, tab: SpaceTab) => {
-    const parsed = parseSpaceKey(spaceKey);
-    if (tab.kind === 'home') {
-      navigateBot(parsed.id);
-    } else if (tab.kind === 'session' && tab.sessionId) {
-      navigate(tab.sessionId);
-    }
-  }, []);
 
   const handleSelectSpaceTab = useCallback(
     (pane: SpacePaneKey, tabId: string) => {
@@ -412,12 +517,22 @@ export default function RootRoute() {
         syncRouteToTab(resolvedSpaceKey, target);
       }
     },
-    [resolvedSpaceKey, syncRouteToTab],
+    [resolvedSpaceKey],
   );
 
   const finalizeCloseSpaceTab = useCallback(
-    (spaceKey: SpaceKey, pane: SpacePaneKey, tab: SpaceTab) => {
-      destroyTabResources(tab);
+    (
+      spaceKey: SpaceKey,
+      pane: SpacePaneKey,
+      tab: SpaceTab,
+      options?: { forceStopBackend?: boolean; preserveBackend?: boolean },
+    ) => {
+      const spaceBotId = parseSpaceKey(spaceKey).id;
+      destroyTabResources(tab, {
+        forceStopBackend: options?.forceStopBackend,
+        preserveBackend: options?.preserveBackend,
+        spaceBotId,
+      });
       getWorkbenchActions().closeSpaceTab(spaceKey, pane, tab.id);
       if (pane === 'primary') {
         const layout = getWorkbenchState().spacesByKey[spaceKey];
@@ -428,8 +543,106 @@ export default function RootRoute() {
         }
       }
     },
-    [destroyTabResources, syncRouteToTab],
+    [destroyTabResources],
   );
+
+  const activeSpaceBotEntity = useMemo(() => {
+    if (!parsedSpace) return null;
+    return (
+      (routeBotDetail?.id === parsedSpace.id ? routeBotDetail : null) ??
+      allBots.find((b) => b.id === parsedSpace.id) ??
+      null
+    );
+  }, [allBots, parsedSpace, routeBotDetail]);
+
+  const activeSpaceWorktreeId = useMemo(
+    () =>
+      resolveActiveSpaceWorktreeId({
+        layout: activeSpaceLayout,
+        routeSessionWorktreeId: routeSession?.worktree_id ?? null,
+        bot: activeSpaceBotEntity,
+        bootstrapWorktrees,
+      }),
+    [
+      activeSpaceBotEntity,
+      activeSpaceLayout,
+      bootstrapWorktrees,
+      routeSession?.worktree_id,
+    ],
+  );
+
+  const hasTrackedSpaceTerminal = useMemo(() => {
+    if (pendingCloseTerminal) return true;
+    if (
+      resolvedSpaceKey &&
+      (detachedBgBySpace[resolvedSpaceKey]?.length ?? 0) > 0
+    ) {
+      return true;
+    }
+    if (!activeSpaceLayout) return false;
+    const allTabs = [
+      ...activeSpaceLayout.primary.tabs,
+      ...(activeSpaceLayout.secondary?.tabs ?? []),
+    ];
+    return allTabs.some((tab) => tab.kind === 'terminal');
+  }, [
+    activeSpaceLayout,
+    detachedBgBySpace,
+    pendingCloseTerminal,
+    resolvedSpaceKey,
+  ]);
+
+  const worktreeTerminalsQuery = useWorktreeTerminals(
+    activeSpaceWorktreeId,
+    isBotsRoute && Boolean(activeSpaceWorktreeId),
+    { refetchInterval: hasTrackedSpaceTerminal ? 5_000 : false },
+  );
+  const worktreePortsQuery = useWorktreePorts(
+    activeSpaceWorktreeId,
+    isBotsRoute && Boolean(activeSpaceWorktreeId),
+    { refetchInterval: hasTrackedSpaceTerminal ? 5_000 : false },
+  );
+
+  const terminalRuntimeIndex = useMemo(
+    () =>
+      buildTerminalRuntimeIndex(
+        worktreeTerminalsQuery.terminals,
+        worktreePortsQuery.ports,
+      ),
+    [worktreePortsQuery.ports, worktreeTerminalsQuery.terminals],
+  );
+
+  const invalidateActiveWorktreeRuntime = useCallback(() => {
+    if (!activeSpaceWorktreeId) return;
+    void queryClient.invalidateQueries({
+      queryKey: queryKeys.worktreeTerminals(activeSpaceWorktreeId),
+    });
+    void queryClient.invalidateQueries({
+      queryKey: queryKeys.worktreePorts(activeSpaceWorktreeId),
+    });
+  }, [activeSpaceWorktreeId, queryClient]);
+
+  // 当后端终端列表已对账且确认某些「仅关标签」终端自然退出时，同步清理内存态避免过期条目滞留
+  useEffect(() => {
+    if (!resolvedSpaceKey || !worktreeTerminalsQuery.isFetched) return;
+    setDetachedBgBySpace((prev) => {
+      const current = prev[resolvedSpaceKey];
+      if (!current || current.length === 0) return prev;
+      const alive = current.filter((item) => {
+        const meta = resolveTerminalRuntimeInfo(
+          terminalRuntimeIndex,
+          item.terminalId,
+        );
+        return Boolean(meta.snapshot && meta.isRunning !== false);
+      });
+      if (alive.length === current.length) return prev;
+      return { ...prev, [resolvedSpaceKey]: alive };
+    });
+  }, [
+    resolvedSpaceKey,
+    terminalRuntimeIndex,
+    worktreeTerminalsQuery.isFetched,
+  ]);
 
   const handleRequestCloseSpaceTab = useCallback(
     (pane: SpacePaneKey, tabId: string, spaceKeyOverride?: SpaceKey) => {
@@ -443,6 +656,17 @@ export default function RootRoute() {
 
       if (target.kind === 'terminal') {
         const tid = target.terminalId ?? target.id;
+        const spaceBotId = parseSpaceKey(targetSpaceKey).id;
+        const attachedTid = resolveAttachedBackendTerminalId(
+          target.terminalId,
+          target.botId ?? spaceBotId,
+        );
+        const backendTerminalId =
+          attachedTid ?? getPtyBackendTerminalIdByPrefix(tid);
+        const runtimeMeta = resolveTerminalRuntimeInfo(
+          terminalRuntimeIndex,
+          backendTerminalId ?? tid,
+        );
         const ptySession = usePtyStore
           .getState()
           .sessions.find((s) => s.id === tid);
@@ -450,15 +674,41 @@ export default function RootRoute() {
           (p) => p.hasActiveProcess,
         );
         const hasPoolActive = hasPtyActiveProcessByPrefix(tid);
-        if (runningInStore || hasPoolActive || target.hasActiveProcess) {
+        const hasBackendActive = Boolean(
+          runtimeMeta.isRunning &&
+          (runtimeMeta.snapshot?.has_active_foreground_process ||
+            (runtimeMeta.snapshot?.active_process_count ?? 0) > 0 ||
+            runtimeMeta.ports.length > 0),
+        );
+        const hasLiveLease = Boolean(target.leaseId);
+        if (
+          runningInStore ||
+          hasPoolActive ||
+          hasBackendActive ||
+          target.hasActiveProcess ||
+          hasLiveLease
+        ) {
           const procLabel =
             runningInStore?.processLabel ??
-            getPtyRunningProcessLabelByPrefix(tid);
+            getPtyRunningProcessLabelByPrefix(tid) ??
+            runtimeMeta.commandLabel ??
+            target.title;
           setPendingCloseTerminal({
             spaceKey: targetSpaceKey,
             pane,
             tab: target,
-            label: procLabel ? `${target.title} (${procLabel})` : target.title,
+            commandLabel: procLabel,
+            backendTerminalId:
+              backendTerminalId ?? runtimeMeta.snapshot?.id ?? null,
+            pid: runtimeMeta.pid,
+            ports: runtimeMeta.ports,
+          });
+          return;
+        }
+        // 非活跃附着态 Agent PTY：仅关本地视图，不误发 DELETE
+        if (attachedTid) {
+          finalizeCloseSpaceTab(targetSpaceKey, pane, target, {
+            preserveBackend: true,
           });
           return;
         }
@@ -466,8 +716,260 @@ export default function RootRoute() {
 
       finalizeCloseSpaceTab(targetSpaceKey, pane, target);
     },
-    [finalizeCloseSpaceTab, resolvedSpaceKey],
+    [finalizeCloseSpaceTab, resolvedSpaceKey, terminalRuntimeIndex],
   );
+
+  const handleCloseTerminalViewOnly = useCallback(() => {
+    if (!pendingCloseTerminal) return;
+    const { spaceKey, pane, tab, commandLabel, backendTerminalId, pid, ports } =
+      pendingCloseTerminal;
+    const tid = backendTerminalId ?? tab.terminalId ?? tab.id;
+    finalizeCloseSpaceTab(spaceKey, pane, tab, { preserveBackend: true });
+    setDetachedBgBySpace((prev) => {
+      const current = prev[spaceKey] ?? [];
+      if (current.some((item) => item.terminalId === tid)) return prev;
+      const nextItem: BackgroundProcessItem = {
+        id: tid,
+        terminalId: tid,
+        label: commandLabel || tab.title,
+        pid,
+        ports,
+        hasOpenTab: false,
+      };
+      return {
+        ...prev,
+        [spaceKey]: [...current, nextItem],
+      };
+    });
+    setPendingCloseTerminal(null);
+  }, [finalizeCloseSpaceTab, pendingCloseTerminal]);
+
+  const handleTerminateAndCloseTerminal = useCallback(() => {
+    if (!pendingCloseTerminal) return;
+    const { spaceKey, pane, tab, backendTerminalId } = pendingCloseTerminal;
+    const tid = backendTerminalId ?? tab.terminalId ?? tab.id;
+    finalizeCloseSpaceTab(spaceKey, pane, tab, { forceStopBackend: true });
+    if (shell && backendTerminalId) {
+      void shell.api
+        .deleteTerminal(backendTerminalId)
+        .catch(() => undefined)
+        .finally(() => {
+          invalidateActiveWorktreeRuntime();
+        });
+    } else {
+      invalidateActiveWorktreeRuntime();
+    }
+    setDetachedBgBySpace((prev) => {
+      const current = prev[spaceKey];
+      if (!current) return prev;
+      return {
+        ...prev,
+        [spaceKey]: current.filter((item) => item.terminalId !== tid),
+      };
+    });
+    setPendingCloseTerminal(null);
+  }, [
+    finalizeCloseSpaceTab,
+    invalidateActiveWorktreeRuntime,
+    pendingCloseTerminal,
+    shell,
+  ]);
+
+  const activeSpaceBackgroundProcesses = useMemo<
+    BackgroundProcessItem[]
+  >(() => {
+    if (!resolvedSpaceKey || !activeSpaceLayout || ptyPoolVersion < 0) {
+      return [];
+    }
+    const openActiveTabs: ActiveOpenTerminalTabInput[] = [];
+    const openTerminalBackendIds = new Set<string>();
+    const panes: Array<{ pane: SpacePaneKey; tabs: readonly SpaceTab[] }> = [
+      { pane: 'primary', tabs: activeSpaceLayout.primary.tabs },
+      ...(activeSpaceLayout.secondary
+        ? [
+            {
+              pane: 'secondary' as const,
+              tabs: activeSpaceLayout.secondary.tabs,
+            },
+          ]
+        : []),
+    ];
+    for (const { pane, tabs } of panes) {
+      for (const tab of tabs) {
+        if (tab.kind !== 'terminal') continue;
+        const tid = tab.terminalId ?? tab.id;
+        const backendId =
+          resolveAttachedBackendTerminalId(
+            tab.terminalId,
+            tab.botId ?? parsedSpace?.id ?? null,
+          ) ??
+          getPtyBackendTerminalIdByPrefix(tid) ??
+          (terminalRuntimeIndex.byId.has(tid) ? tid : null);
+        if (backendId) {
+          openTerminalBackendIds.add(backendId);
+        }
+        openTerminalBackendIds.add(tid);
+
+        const ptySession = ptyStoreSessions.find((s) => s.id === tid);
+        const runningPane = ptySession?.panes.find((p) => p.hasActiveProcess);
+        const poolActive = hasPtyActiveProcessByPrefix(tid);
+        const runtimeMeta = resolveTerminalRuntimeInfo(
+          terminalRuntimeIndex,
+          backendId ?? tid,
+        );
+        const backendActive = Boolean(
+          runtimeMeta.isRunning &&
+          (runtimeMeta.snapshot?.has_active_foreground_process ||
+            (runtimeMeta.snapshot?.active_process_count ?? 0) > 0 ||
+            runtimeMeta.ports.length > 0),
+        );
+        if (
+          !runningPane &&
+          !poolActive &&
+          !backendActive &&
+          !tab.hasActiveProcess &&
+          !tab.leaseId
+        ) {
+          continue;
+        }
+        openActiveTabs.push({
+          pane,
+          tab,
+          localTid: tid,
+          backendTerminalId: backendId,
+          localLabel:
+            runningPane?.processLabel ??
+            getPtyRunningProcessLabelByPrefix(tid) ??
+            runtimeMeta.commandLabel ??
+            tab.title,
+        });
+      }
+    }
+
+    return reconcileBackgroundProcesses({
+      openActiveTabs,
+      openTerminalBackendIds,
+      detachedItems: detachedBgBySpace[resolvedSpaceKey] ?? [],
+      backendTerminals: worktreeTerminalsQuery.terminals,
+      backendPorts: worktreePortsQuery.ports,
+      backendLoaded:
+        Boolean(activeSpaceWorktreeId) && worktreeTerminalsQuery.isFetched,
+    });
+  }, [
+    activeSpaceLayout,
+    activeSpaceWorktreeId,
+    detachedBgBySpace,
+    parsedSpace?.id,
+    ptyPoolVersion,
+    ptyStoreSessions,
+    resolvedSpaceKey,
+    terminalRuntimeIndex,
+    worktreePortsQuery.ports,
+    worktreeTerminalsQuery.isFetched,
+    worktreeTerminalsQuery.terminals,
+  ]);
+
+  const handleFocusBackgroundProcess = useCallback(
+    (item: BackgroundProcessItem) => {
+      if (!resolvedSpaceKey || !parsedSpace) return;
+      if (item.hasOpenTab && item.tabId && item.pane) {
+        handleSelectSpaceTab(item.pane, item.tabId);
+        return;
+      }
+      const openedTab = getWorkbenchActions().openToolTab(
+        parsedSpace.id,
+        {
+          kind: 'terminal',
+          title: item.label,
+          terminalId: item.terminalId,
+          worktreeId: activeSpaceWorktreeId ?? undefined,
+        },
+        'secondary',
+      );
+      if (openedTab.id) {
+        getWorkbenchActions().updateSpaceTab(resolvedSpaceKey, openedTab.id, {
+          hasActiveProcess: true,
+        });
+      }
+      setDetachedBgBySpace((prev) => {
+        const current = prev[resolvedSpaceKey];
+        if (!current) return prev;
+        return {
+          ...prev,
+          [resolvedSpaceKey]: current.filter(
+            (entry) => entry.terminalId !== item.terminalId,
+          ),
+        };
+      });
+    },
+    [
+      activeSpaceWorktreeId,
+      handleSelectSpaceTab,
+      parsedSpace,
+      resolvedSpaceKey,
+    ],
+  );
+
+  const handleStopBackgroundProcess = useCallback(
+    (item: BackgroundProcessItem) => {
+      if (!resolvedSpaceKey) return;
+      const deletedIds = new Set<string>();
+      if (item.hasOpenTab && item.tabId && item.pane) {
+        const layout = getWorkbenchState().spacesByKey[resolvedSpaceKey];
+        const paneState =
+          item.pane === 'primary' ? layout?.primary : layout?.secondary;
+        const target = paneState?.tabs.find((tab) => tab.id === item.tabId);
+        if (target) {
+          finalizeCloseSpaceTab(resolvedSpaceKey, item.pane, target, {
+            forceStopBackend: true,
+          });
+        }
+      } else {
+        destroyPtyEntriesByPrefix(
+          item.terminalId,
+          (backendId) => {
+            deletedIds.add(backendId);
+            if (!shell) return;
+            void shell.api.deleteTerminal(backendId).catch(() => undefined);
+          },
+          { preserveBackend: false },
+        );
+      }
+      // 对「仅关标签」或刷新恢复的后端终端显式发送 DELETE 并刷新工作树终端/端口缓存
+      if (shell && !deletedIds.has(item.terminalId)) {
+        void shell.api
+          .deleteTerminal(item.terminalId)
+          .catch(() => undefined)
+          .finally(() => {
+            invalidateActiveWorktreeRuntime();
+          });
+      } else {
+        invalidateActiveWorktreeRuntime();
+      }
+      setDetachedBgBySpace((prev) => {
+        const current = prev[resolvedSpaceKey];
+        if (!current) return prev;
+        return {
+          ...prev,
+          [resolvedSpaceKey]: current.filter(
+            (entry) => entry.terminalId !== item.terminalId,
+          ),
+        };
+      });
+    },
+    [
+      finalizeCloseSpaceTab,
+      invalidateActiveWorktreeRuntime,
+      resolvedSpaceKey,
+      shell,
+    ],
+  );
+
+  const handleStopAllBackgroundProcesses = useCallback(() => {
+    for (const proc of activeSpaceBackgroundProcesses) {
+      handleStopBackgroundProcess(proc);
+    }
+  }, [activeSpaceBackgroundProcesses, handleStopBackgroundProcess]);
 
   // 监听全局快捷键 ⌘W 关闭当前焦点分屏的激活非钉死标签
   useEffect(() => {
@@ -600,13 +1102,31 @@ export default function RootRoute() {
     getWorkbenchActions().resetSplitRatio(resolvedSpaceKey);
   }, [resolvedSpaceKey]);
 
-  const activeBotsNode: ReactNode =
-    resolvedSpaceKey && parsedSpace && activeSpaceLayout ? (
+  const keptSpaceLayout = useMemo(() => {
+    if (!keptSpaceKey || !keptParsedSpace) return null;
+    if (keptSpaceKey === resolvedSpaceKey && activeSpaceLayout) {
+      return activeSpaceLayout;
+    }
+    return (
+      spaces[keptSpaceKey] ?? createDefaultBotSpaceLayout(keptParsedSpace.id)
+    );
+  }, [
+    activeSpaceLayout,
+    keptParsedSpace,
+    keptSpaceKey,
+    resolvedSpaceKey,
+    spaces,
+  ]);
+
+  // w-0 inert 保活：离开 Bots 工作区切至全页路由，或按 ⌘N 进入 /new 时，保留已挂载的 Bot Space 子树不销毁
+  const showingForegroundSpace = Boolean(isBotsRoute && resolvedSpaceKey);
+  const keptWorkspaceTree: ReactNode =
+    keptSpaceKey && keptParsedSpace && keptSpaceLayout ? (
       <BotSpaceWorkspace
-        spaceKey={resolvedSpaceKey}
-        spaceKind={parsedSpace.kind}
-        botId={parsedSpace.id}
-        layout={activeSpaceLayout}
+        spaceKey={keptSpaceKey}
+        spaceKind={keptParsedSpace.kind}
+        botId={keptParsedSpace.id}
+        layout={keptSpaceLayout}
         draggingTab={draggingTab}
         onClearDraggingTab={clearDraggingTab}
         onFocusPane={handleFocusPane}
@@ -615,15 +1135,56 @@ export default function RootRoute() {
         onSetSplitRatio={handleSetSplitRatio}
         onResetSplitRatio={handleResetSplitRatio}
       />
-    ) : (
-      outlet
-    );
+    ) : null;
 
-  // w-0 inert 保活：离开 Bots 工作区切至 Mission Control/Automations/Connectors/Settings 时保留全部 Bot Space 子树
-  const lastBotsNodeRef = useRef<ReactNode>(null);
-  if (isBotsRoute) {
-    lastBotsNodeRef.current = activeBotsNode;
-  }
+  const botsWorkspaceNode: ReactNode = showingForegroundSpace ? (
+    keptWorkspaceTree
+  ) : isBotsRoute ? (
+    <div className="relative flex h-full min-h-0 flex-1 flex-col">
+      {keptWorkspaceTree ? (
+        <div
+          aria-hidden="true"
+          inert
+          className="pointer-events-none h-0 w-0 overflow-hidden opacity-0"
+        >
+          {keptWorkspaceTree}
+        </div>
+      ) : null}
+      <div className="flex min-h-0 flex-1 flex-col">{outlet}</div>
+    </div>
+  ) : (
+    keptWorkspaceTree
+  );
+
+  const pendingCloseTerminalProp =
+    useMemo<PendingCloseTerminalTarget | null>(() => {
+      if (
+        !pendingCloseTerminal ||
+        pendingCloseTerminal.spaceKey !== resolvedSpaceKey
+      ) {
+        return null;
+      }
+      const runtimeMeta = resolveTerminalRuntimeInfo(
+        terminalRuntimeIndex,
+        pendingCloseTerminal.backendTerminalId ??
+          pendingCloseTerminal.tab.terminalId ??
+          pendingCloseTerminal.tab.id,
+      );
+      const mergedPorts =
+        runtimeMeta.ports.length > 0
+          ? runtimeMeta.ports
+          : pendingCloseTerminal.ports;
+      return {
+        pane: pendingCloseTerminal.pane,
+        tabId: pendingCloseTerminal.tab.id,
+        commandLabel:
+          pendingCloseTerminal.commandLabel ||
+          runtimeMeta.commandLabel ||
+          pendingCloseTerminal.tab.title,
+        pid: runtimeMeta.pid ?? pendingCloseTerminal.pid,
+        ports: mergedPorts,
+      };
+    }, [pendingCloseTerminal, resolvedSpaceKey, terminalRuntimeIndex]);
 
   const spaceTabBarNode =
     resolvedSpaceKey && parsedSpace && activeSpaceLayout ? (
@@ -635,6 +1196,16 @@ export default function RootRoute() {
         onExpandRightPanel={() => {
           getPrefsActions().setRightPanelOpen(true);
         }}
+        pendingCloseTerminal={pendingCloseTerminalProp}
+        onDismissCloseTerminal={() => {
+          setPendingCloseTerminal(null);
+        }}
+        onCloseTerminalViewOnly={handleCloseTerminalViewOnly}
+        onTerminateAndCloseTerminal={handleTerminateAndCloseTerminal}
+        backgroundProcesses={activeSpaceBackgroundProcesses}
+        onFocusBackgroundProcess={handleFocusBackgroundProcess}
+        onStopBackgroundProcess={handleStopBackgroundProcess}
+        onStopAllBackgroundProcesses={handleStopAllBackgroundProcesses}
         onSelectTab={handleSelectSpaceTab}
         onCloseTab={handleRequestCloseSpaceTab}
         onCreateTab={handleCreateSpaceTab}
@@ -657,7 +1228,10 @@ export default function RootRoute() {
         sidebar={(props) => <Sidebar {...props} />}
         rightPanel={
           hasRightPanel ? (
-            <WorkspacePanel botId={activeBotId} sessionId={activeSessionId} />
+            <WorkspacePanel
+              botId={rightPanelBotId}
+              sessionId={rightPanelSessionId}
+            />
           ) : undefined
         }
         statusBar={<ShellStatus sessionId={activeSessionId} />}
@@ -672,68 +1246,9 @@ export default function RootRoute() {
       >
         <div className="flex h-full min-h-0 flex-col">
           <StageReadyBanner />
-          <div className="min-h-0 flex-1">
-            {isBotsRoute ? activeBotsNode : lastBotsNodeRef.current}
-          </div>
+          <div className="min-h-0 flex-1">{botsWorkspaceNode}</div>
         </div>
       </AppShell>
-
-      {/* 活跃进程终端防误关二次确认弹窗（默认聚焦取消钮） */}
-      <Dialog
-        open={pendingCloseTerminal !== null}
-        onOpenChange={(open) => {
-          if (!open) setPendingCloseTerminal(null);
-        }}
-      >
-        <DialogContent
-          showCloseButton={false}
-          className="grid-cols-[minmax(0,1fr)] overflow-hidden sm:max-w-[420px]"
-        >
-          <DialogHeader className="min-w-0">
-            <DialogTitle className="flex min-w-0 items-center gap-2 text-base">
-              <AlertTriangle
-                aria-hidden
-                className="size-4 shrink-0 text-destructive"
-              />
-              <span className="min-w-0 flex-1 truncate">
-                {t('term.closeActiveTitle')}
-              </span>
-            </DialogTitle>
-            <DialogDescription className="min-w-0 break-words">
-              {t('term.closeActiveDesc', {
-                name: pendingCloseTerminal?.label ?? '',
-              })}
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter className="min-w-0">
-            <Button
-              ref={cancelCloseTermBtnRef}
-              type="button"
-              variant="outline"
-              onClick={() => {
-                setPendingCloseTerminal(null);
-              }}
-            >
-              {t('common.cancel')}
-            </Button>
-            <Button
-              type="button"
-              variant="destructive"
-              onClick={() => {
-                if (!pendingCloseTerminal) return;
-                finalizeCloseSpaceTab(
-                  pendingCloseTerminal.spaceKey,
-                  pendingCloseTerminal.pane,
-                  pendingCloseTerminal.tab,
-                );
-                setPendingCloseTerminal(null);
-              }}
-            >
-              {t('term.closeActiveConfirm')}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
 
       <CommandPaletteDialog />
       <NewBotDialog />

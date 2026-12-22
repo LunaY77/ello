@@ -34,7 +34,6 @@ const SAMPLE_OFFER_DRAFT: NewBotOfferDraft = {
     default_fast: false,
     default_permission_mode: 'accept_edits',
     project_ids: ['proj-ello'],
-    tools_config: { web: true, browser: false, terminal: true },
     connector_ids: [],
   },
 };
@@ -47,14 +46,12 @@ function createDialogShell(): TestShell {
 }
 
 function NewBotDialogStoryHarness({
-  theme = 'dark',
   locale = 'zh-CN',
   initialTemplate,
   initialPopover = null,
   proposal = null,
   initialNameError = null,
 }: {
-  theme?: 'dark' | 'light';
   locale?: 'zh-CN' | 'en';
   initialTemplate?: BotTemplateKey;
   initialPopover?: NewBotPopoverId | null;
@@ -69,8 +66,7 @@ function NewBotDialogStoryHarness({
       baseUrl: TEST_BASE_URL,
     });
     getPrefsActions().setLocale(locale);
-    getPrefsActions().setTheme(theme);
-  }, [locale, theme]);
+  }, [locale]);
 
   return (
     <ConnectionProvider
@@ -101,30 +97,16 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-export const DefaultBlankDark: Story = {
-  args: { theme: 'dark', locale: 'zh-CN' },
-};
-
-export const DefaultBlankLight: Story = {
-  args: { theme: 'light', locale: 'zh-CN' },
+export const DefaultBlank: Story = {
+  args: { locale: 'zh-CN' },
 };
 
 export const TemplatePrefilled: Story = {
-  args: { theme: 'light', locale: 'zh-CN', initialTemplate: 'dev' },
-};
-
-export const ToolsAntigravityLock: Story = {
-  args: {
-    theme: 'dark',
-    locale: 'zh-CN',
-    initialTemplate: 'research',
-    initialPopover: 'tools',
-  },
+  args: { locale: 'zh-CN', initialTemplate: 'dev' },
 };
 
 export const EngineSegmentedPopover: Story = {
   args: {
-    theme: 'dark',
     locale: 'zh-CN',
     initialTemplate: 'dev',
     initialPopover: 'engine',
@@ -133,7 +115,6 @@ export const EngineSegmentedPopover: Story = {
 
 export const PrefilledFromOffer: Story = {
   args: {
-    theme: 'dark',
     locale: 'zh-CN',
     proposal: SAMPLE_OFFER_DRAFT,
   },
@@ -141,15 +122,13 @@ export const PrefilledFromOffer: Story = {
 
 export const NameValidationError: Story = {
   args: {
-    theme: 'dark',
     locale: 'zh-CN',
     initialNameError: '这个名称已被使用',
   },
 };
 
-export const EnglishLocaleParity: Story = {
+export const EnglishLocale: Story = {
   args: {
-    theme: 'light',
     locale: 'en',
     initialTemplate: 'dev',
   },

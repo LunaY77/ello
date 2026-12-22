@@ -174,12 +174,6 @@ describe('FakeBackend OpenAPI contract', () => {
       enabled: true,
       paused: false,
       muted: false,
-      tools_config: {
-        web: true,
-        browser: false,
-        terminal: true,
-        computer_use: false,
-      },
       who_can_ask: 'owner_only',
     });
     expect(created.name).toBe('temp-bot');
@@ -259,9 +253,9 @@ describe('FakeBackend OpenAPI contract', () => {
     const tree = await api.getWorktreeTree(SEED_WORKTREE_IDS.elloMain);
     expect(tree.entries.length).toBeGreaterThan(0);
     const diff = await api.getWorktreeGitDiff(SEED_WORKTREE_IDS.elloMain);
-    expect((diff.files ?? []).length).toBeGreaterThan(0);
+    expect(diff.files.length).toBeGreaterThan(0);
     const prs = await api.listWorktreePrs(SEED_WORKTREE_IDS.elloMain);
-    expect((prs.items ?? []).length).toBeGreaterThan(0);
+    expect(prs.items.length).toBeGreaterThan(0);
 
     const term = await api.createWorktreeTerminal(
       SEED_WORKTREE_IDS.elloMain,
