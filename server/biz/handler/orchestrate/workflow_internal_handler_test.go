@@ -43,11 +43,27 @@ func TestInternalWorkflowRoutesFullLifecycleAndCrossBotForbidden(t *testing.T) {
 		}
 	}
 
+	projAllowed := constants.MustNewPrefixedID(constants.PrefixProject)
 	projDenied := constants.MustNewPrefixedID(constants.PrefixProject)
-	if err := db.WriterQuery.Project.WithContext(ctx).Create(&model.Project{
-		ID: projDenied, Name: "DeniedProj", RootPath: t.TempDir(), IsGitRepo: 1, Revision: 1, CreatedAt: now, UpdatedAt: now,
+	projArchived := constants.MustNewPrefixedID(constants.PrefixProject)
+	archivedAt := now
+	for _, p := range []*model.Project{
+		{ID: projAllowed, Name: "AllowedProj", RootPath: t.TempDir(), IsGitRepo: 1, Revision: 1, CreatedAt: now, UpdatedAt: now},
+		{ID: projDenied, Name: "DeniedProj", RootPath: t.TempDir(), IsGitRepo: 1, Revision: 1, CreatedAt: now, UpdatedAt: now},
+		{ID: projArchived, Name: "ArchivedProj", RootPath: t.TempDir(), IsGitRepo: 1, ArchivedAt: &archivedAt, Revision: 1, CreatedAt: now, UpdatedAt: now},
+	} {
+		if err := db.WriterQuery.Project.WithContext(ctx).Create(p); err != nil {
+			t.Fatalf("seed project %s: %v", p.ID, err)
+		}
+	}
+	// Restrict botA to projAllowed via bot_projects; leave botB unbound (zero bindings).
+	if err := db.WriterQuery.BotProject.WithContext(ctx).Create(&model.BotProject{
+		BotID:      botA,
+		ProjectID:  projAllowed,
+		AccessRole: "member",
+		CreatedAt:  now,
 	}); err != nil {
-		t.Fatalf("seed project: %v", err)
+		t.Fatalf("seed bot_projects: %v", err)
 	}
 
 	wfEngine, err := workflow.NewWorkflowEngine(
@@ -114,6 +130,13 @@ func TestInternalWorkflowRoutesFullLifecycleAndCrossBotForbidden(t *testing.T) {
 	}
 	if badProj := doReq(http.MethodPost, "/internal/v1/workflows", botA, `{"name":"BadProj","project_id":"`+projDenied+`","trigger_kind":"manual","prompt":"hi"}`); badProj.Code != http.StatusForbidden || !strings.Contains(badProj.Body.String(), `"error_code":"FORBIDDEN"`) {
 		t.Fatalf("unauthorized project create = %d %s, want 403 FORBIDDEN", badProj.Code, badProj.Body.String())
+	}
+	// Zero-binding default botB can bind an unarchived project in Home Chat, but archived projects still return 403.
+	if openProj := doReq(http.MethodPost, "/internal/v1/workflows", botB, `{"name":"BotB OpenProj","project_id":"`+projDenied+`","trigger_kind":"manual","prompt":"hi"}`); openProj.Code != http.StatusCreated {
+		t.Fatalf("zero-binding default bot create on unarchived project = %d %s, want 201", openProj.Code, openProj.Body.String())
+	}
+	if archProj := doReq(http.MethodPost, "/internal/v1/workflows", botB, `{"name":"BotB ArchProj","project_id":"`+projArchived+`","trigger_kind":"manual","prompt":"hi"}`); archProj.Code != http.StatusForbidden || !strings.Contains(archProj.Body.String(), `"error_code":"FORBIDDEN"`) {
+		t.Fatalf("zero-binding default bot create on archived project = %d %s, want 403 FORBIDDEN", archProj.Code, archProj.Body.String())
 	}
 
 	createResp := doReq(http.MethodPost, "/internal/v1/workflows", botA, `{"name":"BotA Cron","trigger_kind":"cron","schedule_expr":"*/15 * * * *","prompt":"Check health"}`)

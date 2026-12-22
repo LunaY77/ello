@@ -177,6 +177,18 @@ func (e *Engine) mergeAndValidateWorkflowUpdate(
 	botRow *model.Bot,
 	in UpdateWorkflowInput,
 ) (workflowMergedUpdate, error) {
+	authMode := e.resolveAuthMode(ctx, botRow.DefaultHarnessID)
+	return e.mergeAndValidateWorkflowUpdateOnQuery(ctx, e.db.ReaderQuery, existing, botRow, authMode, in)
+}
+
+func (e *Engine) mergeAndValidateWorkflowUpdateOnQuery(
+	ctx context.Context,
+	q *query.Query,
+	existing *model.Workflow,
+	botRow *model.Bot,
+	authMode ports.AuthMode,
+	in UpdateWorkflowInput,
+) (workflowMergedUpdate, error) {
 	out := workflowMergedUpdate{
 		setProjectID:         in.SetProjectID,
 		projectID:            ports.CleanOptionalText(in.ProjectID),
@@ -227,7 +239,7 @@ func (e *Engine) mergeAndValidateWorkflowUpdate(
 	if out.setTargetConnectorID {
 		effConn = out.targetConnectorID
 	}
-	if err := e.validateWorkflowReferences(ctx, effProj, effWT, effConn); err != nil {
+	if err := e.validateWorkflowReferencesOnQuery(ctx, q, effProj, effWT, effConn); err != nil {
 		return out, err
 	}
 
@@ -279,7 +291,7 @@ func (e *Engine) mergeAndValidateWorkflowUpdate(
 			return out, pErr
 		}
 	}
-	if err := EnforceWorkflowCLICompliance(botRow.DefaultHarnessID, e.resolveAuthMode(ctx, botRow.DefaultHarnessID), effTrigger, effSched, effOverlap); err != nil {
+	if err := EnforceWorkflowCLICompliance(botRow.DefaultHarnessID, authMode, effTrigger, effSched, effOverlap); err != nil {
 		return out, err
 	}
 
@@ -383,8 +395,12 @@ func (e *Engine) getWorkflowRow(ctx context.Context, workflowID string) (*model.
 }
 
 func (e *Engine) validateWorkflowReferences(ctx context.Context, projectID, worktreeID, connectorID *string) error {
+	return e.validateWorkflowReferencesOnQuery(ctx, e.db.ReaderQuery, projectID, worktreeID, connectorID)
+}
+
+func (e *Engine) validateWorkflowReferencesOnQuery(ctx context.Context, q *query.Query, projectID, worktreeID, connectorID *string) error {
 	if projectID != nil {
-		if _, err := e.db.ReaderQuery.Project.WithContext(ctx).Where(e.db.ReaderQuery.Project.ID.Eq(*projectID)).First(); err != nil {
+		if _, err := q.Project.WithContext(ctx).Where(q.Project.ID.Eq(*projectID)).First(); err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return errno.ResourceNotFound.WithMessage(fmt.Sprintf("Project %q was not found.", *projectID))
 			}
@@ -392,7 +408,7 @@ func (e *Engine) validateWorkflowReferences(ctx context.Context, projectID, work
 		}
 	}
 	if worktreeID != nil {
-		wt, err := e.db.ReaderQuery.Worktree.WithContext(ctx).Where(e.db.ReaderQuery.Worktree.ID.Eq(*worktreeID)).First()
+		wt, err := q.Worktree.WithContext(ctx).Where(q.Worktree.ID.Eq(*worktreeID)).First()
 		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return errno.ResourceNotFound.WithMessage(fmt.Sprintf("Worktree %q was not found.", *worktreeID))
@@ -406,7 +422,7 @@ func (e *Engine) validateWorkflowReferences(ctx context.Context, projectID, work
 		}
 	}
 	if connectorID != nil {
-		if _, err := e.db.ReaderQuery.Connector.WithContext(ctx).Where(e.db.ReaderQuery.Connector.ID.Eq(*connectorID)).First(); err != nil {
+		if _, err := q.Connector.WithContext(ctx).Where(q.Connector.ID.Eq(*connectorID)).First(); err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return errno.ResourceNotFound.WithMessage(fmt.Sprintf("Connector %q was not found.", *connectorID))
 			}

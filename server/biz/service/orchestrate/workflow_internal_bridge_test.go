@@ -3,6 +3,7 @@ package orchestrate_test
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 
 	"github.com/LunaY77/ello/server/biz/dal/model"
@@ -385,5 +386,302 @@ func TestInternalWorkflowAssociatedResourceACLEnforcement(t *testing.T) {
 		Prompt:      "Own work item",
 	}); err != nil {
 		t.Fatalf("expected own work_item_id create to succeed, got %v", err)
+	}
+}
+
+func TestInternalWorkflowZeroBindingDefaultBotProjectVisibility(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := openTestDB(t)
+	now := db.NowISO()
+
+	botZero := seedBotAndSession(t, db, "default-open-bot", "native", nil, nil)
+	botRestricted := seedBotAndSession(t, db, "restricted-bot", "native", nil, nil)
+	botDefaultOwner := seedBotAndSession(t, db, "default-owner-bot", "native", nil, nil)
+
+	projA, wtA, _ := seedProjectWorktreeConnector(t, db, t.TempDir())
+	projB, wtB, _ := seedProjectWorktreeConnector(t, db, t.TempDir())
+
+	// Seed an archived project and a project where botDefaultOwner is default_bot_id.
+	projArchived := constants.MustNewPrefixedID(constants.PrefixProject)
+	archivedAt := now
+	if err := db.WriterQuery.Project.WithContext(ctx).Create(&model.Project{
+		ID:         projArchived,
+		Name:       "ArchivedProj",
+		RootPath:   t.TempDir(),
+		IsGitRepo:  1,
+		ArchivedAt: &archivedAt,
+		Revision:   1,
+		CreatedAt:  now,
+		UpdatedAt:  now,
+	}); err != nil {
+		t.Fatalf("seed archived project: %v", err)
+	}
+	if _, err := db.WriterQuery.Project.WithContext(ctx).
+		Where(db.WriterQuery.Project.ID.Eq(projA)).
+		UpdateSimple(db.WriterQuery.Project.DefaultBotID.Value(botDefaultOwner.BotID)); err != nil {
+		t.Fatalf("set default_bot_id on projA: %v", err)
+	}
+	if err := db.WriterQuery.BotProject.WithContext(ctx).Create(&model.BotProject{
+		BotID:      botRestricted.BotID,
+		ProjectID:  projA,
+		AccessRole: "member",
+		CreatedAt:  now,
+	}); err != nil {
+		t.Fatalf("seed bot_projects grant: %v", err)
+	}
+
+	eng, err := workflow.NewWorkflowEngine(db)
+	if err != nil {
+		t.Fatalf("NewWorkflowEngine: %v", err)
+	}
+	defer eng.Close()
+
+	// (a) Zero-binding default Bot in Home Chat (scope.ProjectID == nil) can create
+	// and update workflows bound to any unarchived project or worktree.
+	scopeZeroHome := ports.CallerScope{RunID: "run_zero", SessionID: botZero.SessionID, BotID: botZero.BotID}
+	wfZero, err := eng.InternalCreateWorkflow(ctx, scopeZeroHome, workflow.CreateWorkflowInput{
+		Name:        "Zero Binding Create",
+		ProjectID:   &projA,
+		WorktreeID:  &wtA,
+		TriggerKind: workflow.WorkflowTriggerManual,
+		Prompt:      "Inspect projA",
+	})
+	if err != nil {
+		t.Fatalf("zero-binding default Bot create on unarchived project failed: %v", err)
+	}
+	if _, err := eng.InternalUpdateWorkflow(ctx, scopeZeroHome, wfZero.ID, workflow.UpdateWorkflowInput{
+		ExpectedRevision: wfZero.Revision,
+		SetProjectID:     true,
+		ProjectID:        &projB,
+		SetWorktreeID:    true,
+		WorktreeID:       &wtB,
+	}); err != nil {
+		t.Fatalf("zero-binding default Bot update to unarchived project/worktree failed: %v", err)
+	}
+
+	// (b) Zero-binding default Bot is still rejected (403) on archived projects.
+	if _, err := eng.InternalCreateWorkflow(ctx, scopeZeroHome, workflow.CreateWorkflowInput{
+		Name:        "Zero Binding Archived",
+		ProjectID:   &projArchived,
+		TriggerKind: workflow.WorkflowTriggerManual,
+		Prompt:      "Blocked archived",
+	}); !errors.Is(err, errno.Forbidden) {
+		t.Fatalf("zero-binding default Bot on archived project = %v, want 403 FORBIDDEN", err)
+	}
+
+	// (c) Restricted Bots (either bot_projects grant or default_bot_id on projA)
+	// are strictly denied (403) on projB.
+	scopeRestricted := ports.CallerScope{RunID: "run_res", SessionID: botRestricted.SessionID, BotID: botRestricted.BotID}
+	if _, err := eng.InternalCreateWorkflow(ctx, scopeRestricted, workflow.CreateWorkflowInput{
+		Name:        "Restricted Cross Proj",
+		ProjectID:   &projB,
+		TriggerKind: workflow.WorkflowTriggerManual,
+		Prompt:      "Blocked projB",
+	}); !errors.Is(err, errno.Forbidden) {
+		t.Fatalf("bot_projects-restricted Bot on projB = %v, want 403 FORBIDDEN", err)
+	}
+	scopeDefOwner := ports.CallerScope{RunID: "run_def", SessionID: botDefaultOwner.SessionID, BotID: botDefaultOwner.BotID}
+	if _, err := eng.InternalCreateWorkflow(ctx, scopeDefOwner, workflow.CreateWorkflowInput{
+		Name:        "DefaultOwner Cross Proj",
+		ProjectID:   &projB,
+		TriggerKind: workflow.WorkflowTriggerManual,
+		Prompt:      "Blocked projB",
+	}); !errors.Is(err, errno.Forbidden) {
+		t.Fatalf("default_bot_id-bound Bot on projB = %v, want 403 FORBIDDEN", err)
+	}
+
+	// (d) Run-scoped Bot locked to projA (even with zero bot_projects bindings)
+	// is strictly denied (403) on projB while allowed on projA.
+	scopeLockedA := ports.CallerScope{RunID: "run_lock_a", SessionID: botZero.SessionID, BotID: botZero.BotID, ProjectID: &projA}
+	if _, err := eng.InternalCreateWorkflow(ctx, scopeLockedA, workflow.CreateWorkflowInput{
+		Name:        "Locked Scope ProjA",
+		ProjectID:   &projA,
+		TriggerKind: workflow.WorkflowTriggerManual,
+		Prompt:      "Allowed projA",
+	}); err != nil {
+		t.Fatalf("project-locked run scope on own projA failed: %v", err)
+	}
+	if _, err := eng.InternalCreateWorkflow(ctx, scopeLockedA, workflow.CreateWorkflowInput{
+		Name:        "Locked Scope ProjB",
+		ProjectID:   &projB,
+		TriggerKind: workflow.WorkflowTriggerManual,
+		Prompt:      "Blocked projB",
+	}); !errors.Is(err, errno.Forbidden) {
+		t.Fatalf("project-locked run scope on projB = %v, want 403 FORBIDDEN", err)
+	}
+}
+
+func TestInternalWorkflowUpdateTOCTOUAndMergedFieldACLReverification(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := openTestDB(t)
+	now := db.NowISO()
+
+	botA := seedBotAndSession(t, db, "toctou-bot-a", "native", nil, nil)
+	botB := seedBotAndSession(t, db, "toctou-bot-b", "native", nil, nil)
+	projA, wtA, connAllowed := seedProjectWorktreeConnector(t, db, t.TempDir())
+	projB, _, _ := seedProjectWorktreeConnector(t, db, t.TempDir())
+
+	if err := db.WriterQuery.BotProject.WithContext(ctx).Create(&model.BotProject{
+		BotID:      botA.BotID,
+		ProjectID:  projA,
+		AccessRole: "member",
+		CreatedAt:  now,
+	}); err != nil {
+		t.Fatalf("seed bot_projects projA: %v", err)
+	}
+	if err := db.WriterQuery.ConnectorBotACL.WithContext(ctx).Create(&model.ConnectorBotACL{
+		ConnectorID: connAllowed,
+		BotID:       botA.BotID,
+	}); err != nil {
+		t.Fatalf("seed connector_bot_acl: %v", err)
+	}
+	if err := db.WriterQuery.ConnectorWhitelist.WithContext(ctx).Create(&model.ConnectorWhitelist{
+		ConnectorID: connAllowed,
+		PeerID:      "peer_ok",
+		PeerKind:    "dm",
+		CreatedAt:   now,
+	}); err != nil {
+		t.Fatalf("seed connector_whitelist: %v", err)
+	}
+
+	eng, err := workflow.NewWorkflowEngine(db)
+	if err != nil {
+		t.Fatalf("NewWorkflowEngine: %v", err)
+	}
+	defer eng.Close()
+	scopeA := ports.CallerScope{RunID: "run_toctou_a", SessionID: botA.SessionID, BotID: botA.BotID}
+
+	// 1. Concurrent double-PATCH TOCTOU regression: rev=1 sets target_peer_id="peer_stranger"
+	// while rev=2 concurrently sets target_connector_id=connAllowed. Neither interleaving
+	// may ever persist (connAllowed, peer_stranger).
+	for iter := range 12 {
+		wf, cErr := eng.InternalCreateWorkflow(ctx, scopeA, workflow.CreateWorkflowInput{
+			Name:        "TOCTOU Probe",
+			TriggerKind: workflow.WorkflowTriggerManual,
+			Prompt:      "probe",
+		})
+		if cErr != nil {
+			t.Fatalf("iter %d create: %v", iter, cErr)
+		}
+
+		start := make(chan struct{})
+		var (
+			wg      sync.WaitGroup
+			errPeer error
+			errConn error
+		)
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			_, errPeer = eng.InternalUpdateWorkflow(ctx, scopeA, wf.ID, workflow.UpdateWorkflowInput{
+				ExpectedRevision: 1,
+				SetTargetPeerID:  true,
+				TargetPeerID:     strPtr("peer_stranger"),
+			})
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			_, errConn = eng.InternalUpdateWorkflow(ctx, scopeA, wf.ID, workflow.UpdateWorkflowInput{
+				ExpectedRevision:     2,
+				SetTargetConnectorID: true,
+				TargetConnectorID:    &connAllowed,
+			})
+		}()
+		close(start)
+		wg.Wait()
+
+		if errPeer != nil {
+			t.Fatalf("iter %d rev=1 peer patch unexpectedly failed: %v", iter, errPeer)
+		}
+		if !errors.Is(errConn, errno.RevisionConflict) && !errors.Is(errConn, errno.Forbidden) {
+			t.Fatalf("iter %d rev=2 conn patch = %v, want 409 REVISION_CONFLICT or 403 FORBIDDEN", iter, errConn)
+		}
+
+		// Explicitly retrying rev=2 after rev=1 committed MUST deterministically return 403 FORBIDDEN.
+		if _, rErr := eng.InternalUpdateWorkflow(ctx, scopeA, wf.ID, workflow.UpdateWorkflowInput{
+			ExpectedRevision:     2,
+			SetTargetConnectorID: true,
+			TargetConnectorID:    &connAllowed,
+		}); !errors.Is(rErr, errno.Forbidden) {
+			t.Fatalf("iter %d follow-up rev=2 conn patch = %v, want 403 FORBIDDEN", iter, rErr)
+		}
+
+		loaded, gErr := eng.InternalGetWorkflow(ctx, scopeA, wf.ID)
+		if gErr != nil {
+			t.Fatalf("iter %d get workflow: %v", iter, gErr)
+		}
+		if loaded.TargetConnectorID != nil && loaded.TargetPeerID != nil && *loaded.TargetPeerID == "peer_stranger" {
+			t.Fatalf("iter %d TOCTOU bypass persisted forbidden (connector=%q, peer=%q)", iter, *loaded.TargetConnectorID, *loaded.TargetPeerID)
+		}
+	}
+
+	// 2. Merged-field ACL re-verification when delivery_policy switches from "never"
+	// to "always" after connector ACL is revoked, and when retained worktree_id loses project ACL.
+	wfReverify, err := eng.InternalCreateWorkflow(ctx, scopeA, workflow.CreateWorkflowInput{
+		Name:              "Reverify WF",
+		ProjectID:         &projA,
+		WorktreeID:        &wtA,
+		DeliveryPolicy:    workflow.WorkflowDeliveryNever,
+		TargetConnectorID: &connAllowed,
+		TargetPeerID:      strPtr("peer_ok"),
+		TriggerKind:       workflow.WorkflowTriggerManual,
+		Prompt:            "reverify",
+	})
+	if err != nil {
+		t.Fatalf("create reverify workflow: %v", err)
+	}
+	if _, err := db.WriterQuery.ConnectorBotACL.WithContext(ctx).
+		Where(db.WriterQuery.ConnectorBotACL.ConnectorID.Eq(connAllowed), db.WriterQuery.ConnectorBotACL.BotID.Eq(botA.BotID)).
+		Delete(); err != nil {
+		t.Fatalf("revoke connector_bot_acl: %v", err)
+	}
+	always := workflow.WorkflowDeliveryAlways
+	if _, err := eng.InternalUpdateWorkflow(ctx, scopeA, wfReverify.ID, workflow.UpdateWorkflowInput{
+		ExpectedRevision: wfReverify.Revision,
+		DeliveryPolicy:   &always,
+	}); !errors.Is(err, errno.Forbidden) {
+		t.Fatalf("switching delivery_policy never->always with revoked connector ACL = %v, want 403 FORBIDDEN", err)
+	}
+
+	// Replace botA's project whitelist from projA to projB so retained wtA/projA are no longer authorized.
+	if _, err := db.WriterQuery.BotProject.WithContext(ctx).
+		Where(db.WriterQuery.BotProject.BotID.Eq(botA.BotID), db.WriterQuery.BotProject.ProjectID.Eq(projA)).
+		Delete(); err != nil {
+		t.Fatalf("revoke projA grant: %v", err)
+	}
+	if err := db.WriterQuery.BotProject.WithContext(ctx).Create(&model.BotProject{
+		BotID:      botA.BotID,
+		ProjectID:  projB,
+		AccessRole: "member",
+		CreatedAt:  now,
+	}); err != nil {
+		t.Fatalf("grant projB: %v", err)
+	}
+	if _, err := eng.InternalUpdateWorkflow(ctx, scopeA, wfReverify.ID, workflow.UpdateWorkflowInput{
+		ExpectedRevision: wfReverify.Revision,
+		Name:             strPtr("Retained Revoked Worktree"),
+	}); !errors.Is(err, errno.Forbidden) {
+		t.Fatalf("updating workflow retaining revoked project/worktree = %v, want 403 FORBIDDEN", err)
+	}
+
+	// 3. Ownership transfer guard: after workflows.bot_id transfers to botB,
+	// botA's update and delete both fail with 403 FORBIDDEN.
+	if _, err := db.WriterQuery.Workflow.WithContext(ctx).
+		Where(db.WriterQuery.Workflow.ID.Eq(wfReverify.ID)).
+		UpdateSimple(db.WriterQuery.Workflow.BotID.Value(botB.BotID)); err != nil {
+		t.Fatalf("transfer workflow ownership to botB: %v", err)
+	}
+	if _, err := eng.InternalUpdateWorkflow(ctx, scopeA, wfReverify.ID, workflow.UpdateWorkflowInput{
+		ExpectedRevision: wfReverify.Revision,
+		Name:             strPtr("Post-transfer Update"),
+	}); !errors.Is(err, errno.Forbidden) {
+		t.Fatalf("post-transfer update by former owner = %v, want 403 FORBIDDEN", err)
+	}
+	if err := eng.InternalDeleteWorkflow(ctx, scopeA, wfReverify.ID); !errors.Is(err, errno.Forbidden) {
+		t.Fatalf("post-transfer delete by former owner = %v, want 403 FORBIDDEN", err)
 	}
 }

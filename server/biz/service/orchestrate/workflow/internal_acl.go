@@ -10,6 +10,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/LunaY77/ello/server/biz/dal/model"
+	"github.com/LunaY77/ello/server/biz/dal/query"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/ports"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
@@ -19,43 +20,60 @@ import (
 const maxWorkItemAncestorDepth = 4
 
 // validateInternalResourceACLs enforces Bot-level authorization for every
-// associated resource referenced by an Internal Agent Bridge workflow mutation
-// (project, worktree, work item, and outbound connector/peer) so a Bot cannot
-// escalate past its project whitelist, work-item visibility, or connector ACL.
+// associated resource referenced by an Internal Agent Bridge workflow creation
+// (project, worktree, work item, and outbound connector/peer).
 func (e *Engine) validateInternalResourceACLs(
 	ctx context.Context,
 	scope ports.CallerScope,
 	projectID, worktreeID, workItemID, connectorID, peerID *string,
 ) error {
+	return e.validateInternalResourceACLsOnQuery(ctx, e.db.ReaderQuery, scope, projectID, worktreeID, workItemID, connectorID, peerID)
+}
+
+// validateInternalResourceACLsOnQuery runs all associated resource ACL checks
+// against q (either ReaderQuery for pre-checks or an active WriteTx query to
+// eliminate read/write TOCTOU races).
+func (e *Engine) validateInternalResourceACLsOnQuery(
+	ctx context.Context,
+	q *query.Query,
+	scope ports.CallerScope,
+	projectID, worktreeID, workItemID, connectorID, peerID *string,
+) error {
 	if projectID != nil {
-		if err := e.assertInternalProjectAccess(ctx, scope, *projectID); err != nil {
+		if err := e.assertInternalProjectAccessOnQuery(ctx, q, scope, *projectID); err != nil {
 			return err
 		}
 	}
 	if worktreeID != nil {
-		if err := e.assertInternalWorktreeAccess(ctx, scope, projectID, *worktreeID); err != nil {
+		if err := e.assertInternalWorktreeAccessOnQuery(ctx, q, scope, projectID, *worktreeID); err != nil {
 			return err
 		}
 	}
 	if workItemID != nil {
-		if err := e.assertInternalWorkItemAccess(ctx, scope, *workItemID); err != nil {
+		if err := e.assertInternalWorkItemAccessOnQuery(ctx, q, scope, *workItemID); err != nil {
 			return err
 		}
 	}
 	if connectorID != nil {
-		if err := e.assertInternalConnectorAccess(ctx, scope, *connectorID, peerID); err != nil {
+		if err := e.assertInternalConnectorAccessOnQuery(ctx, q, scope, *connectorID, peerID); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// assertInternalProjectAccess verifies that projectID exists, is unarchived,
-// respects any project-bound run token scope, and is authorized for scope.BotID
-// via either the active run's bound project, projects.default_bot_id, or an
-// explicit bot_projects whitelist grant.
-func (e *Engine) assertInternalProjectAccess(
+// assertInternalProjectAccessOnQuery enforces project visibility aligned with
+// workspacert.InternalWorktreeService.ListVisibleProjects:
+//  1. Missing project -> 404 RESOURCE_NOT_FOUND; archived project -> 403 FORBIDDEN.
+//  2. Project-bound run token scope (scope.ProjectID != "") -> must match exactly.
+//  3. Explicit grant on target project (default_bot_id == callerBotID or a
+//     bot_projects row) -> allow.
+//  4. If the Bot holds any explicit project bindings (any bot_projects row or
+//     default_bot_id on any unarchived project) -> enforce strict whitelist (403).
+//  5. Otherwise (zero explicit bindings, default open Bot) -> allow unarchived.
+func (e *Engine) assertInternalProjectAccessOnQuery(
 	ctx context.Context,
+	q *query.Query,
 	scope ports.CallerScope,
 	projectID string,
 ) error {
@@ -63,9 +81,8 @@ func (e *Engine) assertInternalProjectAccess(
 	if err != nil {
 		return err
 	}
-	proj, err := e.db.ReaderQuery.Project.WithContext(ctx).
-		Where(e.db.ReaderQuery.Project.ID.Eq(projectID)).
-		First()
+	p := q.Project
+	proj, err := p.WithContext(ctx).Where(p.ID.Eq(projectID)).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return errno.ResourceNotFound.WithMessage(fmt.Sprintf("Project %q was not found.", projectID))
@@ -95,14 +112,27 @@ func (e *Engine) assertInternalProjectAccess(
 	if proj.DefaultBotID != nil && strings.TrimSpace(*proj.DefaultBotID) == callerBotID {
 		return nil
 	}
-	bp := e.db.ReaderQuery.BotProject
-	cnt, err := bp.WithContext(ctx).
+	bp := q.BotProject
+	directCnt, err := bp.WithContext(ctx).
 		Where(bp.BotID.Eq(callerBotID), bp.ProjectID.Eq(projectID)).
 		Count()
 	if err != nil {
 		return fmt.Errorf("check bot project authorization: %w", err)
 	}
-	if cnt == 0 {
+	if directCnt > 0 {
+		return nil
+	}
+	totalGrants, err := bp.WithContext(ctx).Where(bp.BotID.Eq(callerBotID)).Count()
+	if err != nil {
+		return fmt.Errorf("count bot project bindings: %w", err)
+	}
+	defaultProjCnt, err := p.WithContext(ctx).
+		Where(p.DefaultBotID.Eq(callerBotID), p.ArchivedAt.IsNull()).
+		Count()
+	if err != nil {
+		return fmt.Errorf("count bot default projects: %w", err)
+	}
+	if totalGrants > 0 || defaultProjCnt > 0 {
 		return errno.Forbidden.WithMessage(
 			fmt.Sprintf("Bot %q is not authorized to bind workflows to project %q.", callerBotID, projectID),
 		).WithDetails(map[string]string{
@@ -113,25 +143,24 @@ func (e *Engine) assertInternalProjectAccess(
 	return nil
 }
 
-// assertInternalWorktreeAccess verifies that worktreeID exists, its owning
-// project passes Bot project ACL checks, and it matches any explicitly supplied
-// projectID.
-func (e *Engine) assertInternalWorktreeAccess(
+// assertInternalWorktreeAccessOnQuery verifies that worktreeID exists, its
+// owning project passes Bot project ACL checks, and it matches any explicitly
+// supplied projectID.
+func (e *Engine) assertInternalWorktreeAccessOnQuery(
 	ctx context.Context,
+	q *query.Query,
 	scope ports.CallerScope,
 	projectID *string,
 	worktreeID string,
 ) error {
-	wt, err := e.db.ReaderQuery.Worktree.WithContext(ctx).
-		Where(e.db.ReaderQuery.Worktree.ID.Eq(worktreeID)).
-		First()
+	wt, err := q.Worktree.WithContext(ctx).Where(q.Worktree.ID.Eq(worktreeID)).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return errno.ResourceNotFound.WithMessage(fmt.Sprintf("Worktree %q was not found.", worktreeID))
 		}
 		return err
 	}
-	if err := e.assertInternalProjectAccess(ctx, scope, wt.ProjectID); err != nil {
+	if err := e.assertInternalProjectAccessOnQuery(ctx, q, scope, wt.ProjectID); err != nil {
 		return err
 	}
 	if projectID != nil && wt.ProjectID != *projectID {
@@ -142,11 +171,12 @@ func (e *Engine) assertInternalWorktreeAccess(
 	return nil
 }
 
-// assertInternalWorkItemAccess verifies that workItemID exists and is visible
-// to scope.BotID (owner/origin, ancestor/descendant ownership, explicit
+// assertInternalWorkItemAccessOnQuery verifies that workItemID exists and is
+// visible to scope.BotID (owner/origin, ancestor/descendant ownership, explicit
 // work_item_shares grant, or same-Swarm task association).
-func (e *Engine) assertInternalWorkItemAccess(
+func (e *Engine) assertInternalWorkItemAccessOnQuery(
 	ctx context.Context,
+	q *query.Query,
 	scope ports.CallerScope,
 	workItemID string,
 ) error {
@@ -154,16 +184,14 @@ func (e *Engine) assertInternalWorkItemAccess(
 	if err != nil {
 		return err
 	}
-	item, err := e.db.ReaderQuery.WorkItem.WithContext(ctx).
-		Where(e.db.ReaderQuery.WorkItem.ID.Eq(workItemID)).
-		First()
+	item, err := q.WorkItem.WithContext(ctx).Where(q.WorkItem.ID.Eq(workItemID)).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return errno.ResourceNotFound.WithMessage(fmt.Sprintf("Work item %q was not found.", workItemID))
 		}
 		return err
 	}
-	visible, err := e.isWorkItemVisibleToCaller(ctx, item, scope, callerBotID)
+	visible, err := e.isWorkItemVisibleToCallerOnQuery(ctx, q, item, scope, callerBotID)
 	if err != nil {
 		return err
 	}
@@ -178,8 +206,9 @@ func (e *Engine) assertInternalWorkItemAccess(
 	return nil
 }
 
-func (e *Engine) isWorkItemVisibleToCaller(
+func (e *Engine) isWorkItemVisibleToCallerOnQuery(
 	ctx context.Context,
+	q *query.Query,
 	item *model.WorkItem,
 	scope ports.CallerScope,
 	callerBotID string,
@@ -187,17 +216,14 @@ func (e *Engine) isWorkItemVisibleToCaller(
 	if isWorkItemBotOwnerOrOrigin(item, callerBotID) {
 		return true, nil
 	}
-	if ok, err := e.hasWorkItemAncestorOwnedByBot(ctx, item, callerBotID); err != nil || ok {
+	if ok, err := e.hasWorkItemAncestorOwnedByBotOnQuery(ctx, q, item, callerBotID); err != nil || ok {
 		return ok, err
 	}
-	if ok, err := e.hasWorkItemDescendantOwnedByBot(ctx, item.ID, callerBotID); err != nil || ok {
+	if ok, err := e.hasWorkItemDescendantOwnedByBotOnQuery(ctx, q, item.ID, callerBotID); err != nil || ok {
 		return ok, err
 	}
-	shareCnt, err := e.db.ReaderQuery.WorkItemShare.WithContext(ctx).
-		Where(
-			e.db.ReaderQuery.WorkItemShare.ItemID.Eq(item.ID),
-			e.db.ReaderQuery.WorkItemShare.BotID.Eq(callerBotID),
-		).
+	shareCnt, err := q.WorkItemShare.WithContext(ctx).
+		Where(q.WorkItemShare.ItemID.Eq(item.ID), q.WorkItemShare.BotID.Eq(callerBotID)).
 		Count()
 	if err != nil {
 		return false, fmt.Errorf("check work item share: %w", err)
@@ -205,14 +231,12 @@ func (e *Engine) isWorkItemVisibleToCaller(
 	if shareCnt > 0 {
 		return true, nil
 	}
-	callerSwarm, err := e.resolveCallerSwarmID(ctx, scope)
+	callerSwarm, err := e.resolveCallerSwarmIDOnQuery(ctx, q, scope)
 	if err != nil {
 		return false, err
 	}
 	if item.SwarmTaskID != nil {
-		task, tErr := e.db.ReaderQuery.SwarmTask.WithContext(ctx).
-			Where(e.db.ReaderQuery.SwarmTask.ID.Eq(*item.SwarmTaskID)).
-			First()
+		task, tErr := q.SwarmTask.WithContext(ctx).Where(q.SwarmTask.ID.Eq(*item.SwarmTaskID)).First()
 		if tErr == nil && task != nil {
 			if (task.AssignedBotID != nil && *task.AssignedBotID == callerBotID) ||
 				(task.OriginBotID != nil && *task.OriginBotID == callerBotID) ||
@@ -224,14 +248,14 @@ func (e *Engine) isWorkItemVisibleToCaller(
 			return false, tErr
 		}
 	}
-	q := e.db.ReaderDB.WithContext(ctx).Model(&model.SwarmTask{}).Where("work_item_id = ?", item.ID)
+	stQuery := q.UnderlyingDB().WithContext(ctx).Model(&model.SwarmTask{}).Where("work_item_id = ?", item.ID)
 	if callerSwarm != "" {
-		q = q.Where("(assigned_bot_id = ? OR origin_bot_id = ? OR swarm_id = ?)", callerBotID, callerBotID, callerSwarm)
+		stQuery = stQuery.Where("(assigned_bot_id = ? OR origin_bot_id = ? OR swarm_id = ?)", callerBotID, callerBotID, callerSwarm)
 	} else {
-		q = q.Where("(assigned_bot_id = ? OR origin_bot_id = ?)", callerBotID, callerBotID)
+		stQuery = stQuery.Where("(assigned_bot_id = ? OR origin_bot_id = ?)", callerBotID, callerBotID)
 	}
 	var reverseCnt int64
-	if err := q.Count(&reverseCnt).Error; err != nil {
+	if err := stQuery.Count(&reverseCnt).Error; err != nil {
 		return false, err
 	}
 	return reverseCnt > 0, nil
@@ -241,7 +265,7 @@ func isWorkItemBotOwnerOrOrigin(item *model.WorkItem, botID string) bool {
 	return item.OwnerBotID == botID || (item.OriginBotID != nil && *item.OriginBotID == botID)
 }
 
-func (e *Engine) hasWorkItemAncestorOwnedByBot(ctx context.Context, item *model.WorkItem, botID string) (bool, error) {
+func (e *Engine) hasWorkItemAncestorOwnedByBotOnQuery(ctx context.Context, q *query.Query, item *model.WorkItem, botID string) (bool, error) {
 	if item == nil || item.ParentItemID == nil {
 		return false, nil
 	}
@@ -259,9 +283,7 @@ func (e *Engine) hasWorkItemAncestorOwnedByBot(ctx context.Context, item *model.
 			break
 		}
 		visited[pid] = struct{}{}
-		parent, err := e.db.ReaderQuery.WorkItem.WithContext(ctx).
-			Where(e.db.ReaderQuery.WorkItem.ID.Eq(pid)).
-			First()
+		parent, err := q.WorkItem.WithContext(ctx).Where(q.WorkItem.ID.Eq(pid)).First()
 		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return false, nil
@@ -276,8 +298,8 @@ func (e *Engine) hasWorkItemAncestorOwnedByBot(ctx context.Context, item *model.
 	return false, nil
 }
 
-func (e *Engine) hasWorkItemDescendantOwnedByBot(ctx context.Context, rootID, botID string) (bool, error) {
-	wi := e.db.ReaderQuery.WorkItem
+func (e *Engine) hasWorkItemDescendantOwnedByBotOnQuery(ctx context.Context, q *query.Query, rootID, botID string) (bool, error) {
+	wi := q.WorkItem
 	children, err := wi.WithContext(ctx).
 		Select(wi.ID, wi.OwnerBotID).
 		Where(wi.ParentItemID.Eq(rootID)).
@@ -301,14 +323,14 @@ func (e *Engine) hasWorkItemDescendantOwnedByBot(ctx context.Context, rootID, bo
 	return grandCnt > 0, nil
 }
 
-func (e *Engine) resolveCallerSwarmID(ctx context.Context, scope ports.CallerScope) (string, error) {
+func (e *Engine) resolveCallerSwarmIDOnQuery(ctx context.Context, q *query.Query, scope ports.CallerScope) (string, error) {
 	if sw := cleanOptionalTrimmed(scope.SwarmID); sw != "" {
 		return sw, nil
 	}
 	if strings.TrimSpace(scope.SessionID) == "" {
 		return "", nil
 	}
-	st := e.db.ReaderQuery.SwarmTask
+	st := q.SwarmTask
 	if task, err := st.WithContext(ctx).Where(st.CoordinatorSessionID.Eq(scope.SessionID)).First(); err == nil && task != nil {
 		return task.SwarmID, nil
 	} else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -322,12 +344,13 @@ func (e *Engine) resolveCallerSwarmID(ctx context.Context, scope ports.CallerSco
 	return "", nil
 }
 
-// assertInternalConnectorAccess enforces that connectorID exists, is enabled,
-// authorizes scope.BotID under its Bot ACL / allowlist policy, and (when a
-// target peer is specified and the connector maintains a peer whitelist) that
-// the target peer is whitelisted.
-func (e *Engine) assertInternalConnectorAccess(
+// assertInternalConnectorAccessOnQuery enforces that connectorID exists, is
+// enabled, authorizes scope.BotID under its Bot ACL / allowlist policy, and
+// (when a target peer is specified and the connector maintains a peer
+// whitelist) that the target peer is whitelisted.
+func (e *Engine) assertInternalConnectorAccessOnQuery(
 	ctx context.Context,
+	q *query.Query,
 	scope ports.CallerScope,
 	connectorID string,
 	peerID *string,
@@ -336,9 +359,7 @@ func (e *Engine) assertInternalConnectorAccess(
 	if err != nil {
 		return err
 	}
-	conn, err := e.db.ReaderQuery.Connector.WithContext(ctx).
-		Where(e.db.ReaderQuery.Connector.ID.Eq(connectorID)).
-		First()
+	conn, err := q.Connector.WithContext(ctx).Where(q.Connector.ID.Eq(connectorID)).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return errno.ResourceNotFound.WithMessage(fmt.Sprintf("Connector %q was not found.", connectorID))
@@ -353,7 +374,7 @@ func (e *Engine) assertInternalConnectorAccess(
 			"connector_id":  connectorID,
 		})
 	}
-	allowed, err := e.isBotAuthorizedOnConnector(ctx, conn, callerBotID)
+	allowed, err := e.isBotAuthorizedOnConnectorOnQuery(ctx, q, conn, callerBotID)
 	if err != nil {
 		return err
 	}
@@ -366,7 +387,7 @@ func (e *Engine) assertInternalConnectorAccess(
 		})
 	}
 	if cleanPeer := cleanOptionalTrimmed(peerID); cleanPeer != "" {
-		wl := e.db.ReaderQuery.ConnectorWhitelist
+		wl := q.ConnectorWhitelist
 		totalWL, wErr := wl.WithContext(ctx).Where(wl.ConnectorID.Eq(connectorID)).Count()
 		if wErr != nil {
 			return fmt.Errorf("check connector whitelist count: %w", wErr)
@@ -392,7 +413,7 @@ func (e *Engine) assertInternalConnectorAccess(
 	return nil
 }
 
-func (e *Engine) isBotAuthorizedOnConnector(ctx context.Context, conn *model.Connector, botID string) (bool, error) {
+func (e *Engine) isBotAuthorizedOnConnectorOnQuery(ctx context.Context, q *query.Query, conn *model.Connector, botID string) (bool, error) {
 	if strings.EqualFold(strings.TrimSpace(conn.Kind), "github") {
 		if parseConnectorPolicyMode(conn.ConfigJSON) != "allowlist" {
 			return true, nil
@@ -401,7 +422,7 @@ func (e *Engine) isBotAuthorizedOnConnector(ctx context.Context, conn *model.Con
 	if conn.DefaultBotID != nil && strings.TrimSpace(*conn.DefaultBotID) == botID {
 		return true, nil
 	}
-	acl := e.db.ReaderQuery.ConnectorBotACL
+	acl := q.ConnectorBotACL
 	cnt, err := acl.WithContext(ctx).
 		Where(acl.ConnectorID.Eq(conn.ID), acl.BotID.Eq(botID)).
 		Count()
