@@ -2,13 +2,18 @@ import { useEffect } from 'react';
 
 import { useResolvedTheme } from './use-resolved-theme';
 
-import { desktopSetLocale, desktopSetZoomFactor } from '@/lib/desktop';
+import {
+  desktopSetLocale,
+  desktopSetThemeSource,
+  desktopSetZoomFactor,
+} from '@/lib/desktop';
 import { isDesktop } from '@/lib/platform';
-import { useFontSize, useLocale } from '@/store/prefs';
+import { useFontSize, useLocale, useTheme } from '@/store/prefs';
 
-/** 把主题、语言与桌面端真实字号缩放同步到 `<html>` / Electron `webFrame`。 */
+/** 把主题、语言与桌面端真实字号缩放同步到 `<html>` / Electron `nativeTheme` / `webFrame`。 */
 export function ThemeEffect() {
   const desktop = isDesktop();
+  const theme = useTheme();
   const resolved = useResolvedTheme();
   const locale = useLocale();
   const fontSize = useFontSize();
@@ -18,6 +23,10 @@ export function ThemeEffect() {
     root.classList.toggle('dark', resolved === 'dark');
     root.style.colorScheme = resolved;
   }, [resolved]);
+
+  useEffect(() => {
+    void desktopSetThemeSource(theme);
+  }, [theme]);
 
   useEffect(() => {
     document.documentElement.lang = locale;

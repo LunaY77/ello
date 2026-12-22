@@ -73,4 +73,32 @@ describe('ThemeEffect', () => {
     expect(document.documentElement.lang).toBe('en');
     expect(setLocale).toHaveBeenLastCalledWith('en');
   });
+
+  it('syncs theme preference (light / dark / system) to Electron nativeTheme via setThemeSource', () => {
+    const setThemeSource = vi.fn((themeSource: 'system' | 'light' | 'dark') =>
+      Promise.resolve({
+        themeSource,
+        shouldUseDarkColors: themeSource === 'dark',
+        backgroundColor: themeSource === 'dark' ? '#0a0a0b' : '#ffffff',
+      }),
+    );
+    window.elloDesktop = {
+      isElectron: true,
+      platform: 'darwin',
+      setThemeSource,
+    } as unknown as ElloDesktopBridge;
+
+    render(<ThemeEffect />);
+    expect(setThemeSource).toHaveBeenLastCalledWith('light');
+
+    act(() => {
+      getPrefsActions().setTheme('dark');
+    });
+    expect(setThemeSource).toHaveBeenLastCalledWith('dark');
+
+    act(() => {
+      getPrefsActions().setTheme('system');
+    });
+    expect(setThemeSource).toHaveBeenLastCalledWith('system');
+  });
 });

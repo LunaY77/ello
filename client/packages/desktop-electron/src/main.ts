@@ -4,6 +4,7 @@ import {
   mkdirSync,
   readFileSync,
   renameSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
@@ -216,10 +217,16 @@ function readPersistedThemeSource(
   return undefined;
 }
 
-function persistThemeSource(
+/**
+ * 原子写入桌面端轻量缓存 JSON 文件：写入同目录临时文件后 `renameSync` 覆盖目标文件；
+ * 任一步骤失败时在 catch 路径尽力清理 `.tmp-*` 残留，防止临时文件堆积。
+ */
+function writeJsonCacheAtomically(
   userDataDir: string,
-  themeSource: DesktopThemeSource,
+  filename: string,
+  payload: unknown,
 ): void {
+  let tmpPath: string | null = null;
   try {
     if (existsSync(userDataDir)) {
       const dirStat = lstatSync(userDataDir);
@@ -227,18 +234,34 @@ function persistThemeSource(
     } else {
       mkdirSync(userDataDir, { recursive: true, mode: 0o700 });
     }
-    const targetPath = path.join(userDataDir, WINDOW_THEME_CACHE_FILENAME);
+    const targetPath = path.join(userDataDir, filename);
     if (existsSync(targetPath) && lstatSync(targetPath).isSymbolicLink()) {
       return;
     }
-    const tmpPath = `${targetPath}.tmp-${String(process.pid)}-${String(Date.now())}`;
-    writeFileSync(tmpPath, `${JSON.stringify({ themeSource })}\n`, {
+    tmpPath = `${targetPath}.tmp-${String(process.pid)}-${String(Date.now())}`;
+    writeFileSync(tmpPath, `${JSON.stringify(payload)}\n`, {
       mode: 0o600,
     });
     renameSync(tmpPath, targetPath);
+    tmpPath = null;
   } catch {
-    // 主题缓存落盘失败不影响主流程。
+    if (tmpPath) {
+      try {
+        unlinkSync(tmpPath);
+      } catch {
+        // 临时文件可能尚未生成或已不存在，忽略清理错误。
+      }
+    }
   }
+}
+
+export function persistThemeSource(
+  userDataDir: string,
+  themeSource: DesktopThemeSource,
+): void {
+  writeJsonCacheAtomically(userDataDir, WINDOW_THEME_CACHE_FILENAME, {
+    themeSource,
+  });
 }
 
 function readPersistedLocale(userDataDir: string): DesktopLocale | undefined {
@@ -265,26 +288,13 @@ function readPersistedLocale(userDataDir: string): DesktopLocale | undefined {
   return undefined;
 }
 
-function persistLocale(userDataDir: string, locale: DesktopLocale): void {
-  try {
-    if (existsSync(userDataDir)) {
-      const dirStat = lstatSync(userDataDir);
-      if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return;
-    } else {
-      mkdirSync(userDataDir, { recursive: true, mode: 0o700 });
-    }
-    const targetPath = path.join(userDataDir, WINDOW_LOCALE_CACHE_FILENAME);
-    if (existsSync(targetPath) && lstatSync(targetPath).isSymbolicLink()) {
-      return;
-    }
-    const tmpPath = `${targetPath}.tmp-${String(process.pid)}-${String(Date.now())}`;
-    writeFileSync(tmpPath, `${JSON.stringify({ locale })}\n`, {
-      mode: 0o600,
-    });
-    renameSync(tmpPath, targetPath);
-  } catch {
-    // 语言缓存落盘失败不影响主流程。
-  }
+export function persistLocale(
+  userDataDir: string,
+  locale: DesktopLocale,
+): void {
+  writeJsonCacheAtomically(userDataDir, WINDOW_LOCALE_CACHE_FILENAME, {
+    locale,
+  });
 }
 
 /**
@@ -520,17 +530,6 @@ export function createElloDesktopApp(
       },
       onUnreadBadgeChanged: (badge) => {
         trayHandle?.setToolTip?.(badge.windowTitle);
-      },
-      getLocalServerStatus: () => {
-        const srv = managedServer.getStatus();
-        if (srv.mode === 'managed') {
-          return { url: srv.url, managedPid: srv.pid };
-        }
-        if (srv.mode === 'external') {
-          return { url: srv.url, managedPid: null };
-        }
-        const discovered = tokenStore.readLocalServerDiscovery();
-        return { url: discovered?.url ?? null, managedPid: null };
       },
       onLocalServerConnected: (baseUrl) => {
         void ensureLocalHostBridgeConnected(baseUrl).catch(() => undefined);

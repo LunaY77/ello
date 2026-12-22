@@ -17,6 +17,7 @@ import {
   getComposerDraftsActions,
   getComposerDraftsState,
 } from '@/store/composer-drafts';
+import { getOverlaysState, resetOverlaysState } from '@/store/overlays';
 import { getPrefsActions } from '@/store/prefs';
 import { getWorkbenchActions, getWorkbenchState } from '@/store/workbench';
 import { FakeBackend } from '@/testing/fake-backend';
@@ -342,16 +343,14 @@ describe('CodeBrowserPanel', () => {
     );
   });
 
-  it('triggers composer-worktree-trigger and dispatches ello:open-worktree-picker when clicking Bind working directory without custom onBindWorktree', async () => {
+  it('triggers composer-worktree-trigger and falls back to overlays.requestOpenWorktreePicker when clicking Bind working directory without custom onBindWorktree', async () => {
     const user = userEvent.setup();
     const fakeTrigger = document.createElement('button');
     fakeTrigger.setAttribute('data-testid', 'composer-worktree-trigger');
     const triggerClickSpy = vi.fn();
     fakeTrigger.addEventListener('click', triggerClickSpy);
     document.body.appendChild(fakeTrigger);
-
-    const eventSpy = vi.fn();
-    window.addEventListener('ello:open-worktree-picker', eventSpy);
+    resetOverlaysState();
 
     try {
       const { unmount } = renderWithProviders(
@@ -364,8 +363,9 @@ describe('CodeBrowserPanel', () => {
 
       await user.click(screen.getByRole('button', { name: '绑定工作目录' }));
       expect(triggerClickSpy).toHaveBeenCalledTimes(1);
+      expect(getOverlaysState().openWorktreePickerRequestSeq).toBe(0);
 
-      // When no trigger DOM node exists, falls back to dispatching ello:open-worktree-picker
+      // When no trigger DOM node exists, falls back to overlays.requestOpenWorktreePicker()
       fakeTrigger.remove();
       unmount();
       renderWithProviders(
@@ -376,9 +376,9 @@ describe('CodeBrowserPanel', () => {
         />,
       );
       await user.click(screen.getByRole('button', { name: '绑定工作目录' }));
-      expect(eventSpy).toHaveBeenCalledTimes(1);
+      expect(getOverlaysState().openWorktreePickerRequestSeq).toBe(1);
     } finally {
-      window.removeEventListener('ello:open-worktree-picker', eventSpy);
+      resetOverlaysState();
       fakeTrigger.remove();
     }
   });

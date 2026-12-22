@@ -5,7 +5,11 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { useGlobalShortcuts } from './use-global-shortcuts';
 
 import { isMac } from '@/lib/platform';
-import { getOverlaysActions } from '@/store/overlays';
+import {
+  getOverlaysActions,
+  getOverlaysState,
+  resetOverlaysState,
+} from '@/store/overlays';
 import { getPrefsActions, getPrefsState } from '@/store/prefs';
 import {
   botSpaceKey,
@@ -16,6 +20,7 @@ import {
 describe('useGlobalShortcuts (Orca alignment, collapsed sidebar inert, and ⌘J returnTabId)', () => {
   beforeEach(() => {
     location.hash = '#/b/bot_alpha';
+    resetOverlaysState();
     getOverlaysActions().openDialog(null);
     getPrefsActions().setSidebarCollapsed(false);
     getPrefsActions().setRightPanelOpen(false);
@@ -189,6 +194,43 @@ describe('useGlobalShortcuts (Orca alignment, collapsed sidebar inert, and ⌘J 
       const afterTabSwitch = getWorkbenchState().spacesByKey[spaceKey];
       expect(afterTabSwitch?.primary.activeTabId).toBe('home:bot_alpha');
       expect(location.hash).toBe('#/b/bot_alpha');
+    } finally {
+      unmount();
+    }
+  });
+
+  it('requests active non-pinned tab close via overlays.requestCloseActiveTab on Cmd/Ctrl+W without dispatching ello:* DOM events', () => {
+    const mac = isMac();
+    const wb = getWorkbenchActions();
+    wb.openHomeTab('bot_alpha');
+    wb.openSessionTab({
+      botId: 'bot_alpha',
+      sessionId: 'sess_closeable',
+      title: 'Closeable tab',
+      isHome: false,
+    });
+    location.hash = '#/s/sess_closeable';
+
+    const { unmount } = renderHook(() => {
+      useGlobalShortcuts();
+    });
+
+    try {
+      expect(getOverlaysState().closeActiveTabRequestSeq).toBe(0);
+      const closeEvent = new KeyboardEvent('keydown', {
+        key: 'w',
+        code: 'KeyW',
+        metaKey: mac,
+        ctrlKey: !mac,
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => {
+        window.dispatchEvent(closeEvent);
+      });
+
+      expect(closeEvent.defaultPrevented).toBe(true);
+      expect(getOverlaysState().closeActiveTabRequestSeq).toBe(1);
     } finally {
       unmount();
     }

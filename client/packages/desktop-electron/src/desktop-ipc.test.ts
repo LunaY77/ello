@@ -232,18 +232,24 @@ describe('KeepAwakeController & QuitHoldGuard', () => {
     const createTab = mock.ipcHandlers.get(
       DESKTOP_IPC_CHANNELS.browserCreateTab,
     );
-    const getCdp = mock.ipcHandlers.get(
-      DESKTOP_IPC_CHANNELS.browserGetCdpEndpoint,
-    );
+    const closeTab = mock.ipcHandlers.get(DESKTOP_IPC_CHANNELS.browserCloseTab);
     const setKeepAwake = mock.ipcHandlers.get(
       DESKTOP_IPC_CHANNELS.setKeepAwake,
     );
     expect(createTab).toBeDefined();
-    expect(getCdp).toBeDefined();
+    expect(closeTab).toBeDefined();
 
-    // 安全红线：明文 Token 读取通道已永久下线，不得注册任何处理器
+    // 安全红线与死 IPC 清理：明文 Token 读取与 4 个零调用死通道均不得注册任何处理器
     expect(mock.ipcHandlers.has('ello:desktop:token:local')).toBe(false);
     expect(mock.ipcHandlers.has('ello:desktop:token:remote-load')).toBe(false);
+    expect(mock.ipcHandlers.has('ello:desktop:confirm-quit')).toBe(false);
+    expect(mock.ipcHandlers.has('ello:desktop:get-state')).toBe(false);
+    expect(mock.ipcHandlers.has('ello:desktop:browser:get-cdp-endpoint')).toBe(
+      false,
+    );
+    expect(mock.ipcHandlers.has('ello:desktop:browser:switch-profile')).toBe(
+      false,
+    );
     expect(mock.ipcHandlers.has(DESKTOP_IPC_CHANNELS.proxyHasToken)).toBe(true);
     expect(mock.ipcHandlers.has(DESKTOP_IPC_CHANNELS.proxyHttp)).toBe(true);
     expect(mock.ipcHandlers.has(DESKTOP_IPC_CHANNELS.proxySseStart)).toBe(true);
@@ -252,14 +258,10 @@ describe('KeepAwakeController & QuitHoldGuard', () => {
       {},
       { browserTabId: 'btab_ipc01', url: 'http://localhost:3000' },
     );
-    const endpoint = (await getCdp?.({}, 'btab_ipc01')) as {
-      browser_tab_id: string;
-      cdp_ws_url: string;
-    };
-    expect(endpoint.browser_tab_id).toBe('btab_ipc01');
-    expect(endpoint.cdp_ws_url).toMatch(
+    expect(cdpProxy.getCdpUrl('btab_ipc01')).toMatch(
       /^ws:\/\/127\.0\.0\.1:\d+\/cdp\/btab_ipc01\?token=[0-9a-f]{64}$/,
     );
+    expect(closeTab?.({}, 'btab_ipc01')).toEqual({ closed: true });
 
     const awakeRes = setKeepAwake?.({}, true);
     expect(awakeRes).toEqual({ enabled: true });
@@ -629,7 +631,7 @@ describe('KeepAwakeController & QuitHoldGuard', () => {
     unregister();
   });
 
-  it('syncs renderer zoomFactor over IPC, updates getState, and immediately rescales visible WebContentsView DIP bounds', async () => {
+  it('syncs renderer zoomFactor over IPC and immediately rescales visible WebContentsView DIP bounds', async () => {
     const mock = createMockElectronRuntime();
     const windowManager = new WindowManager(mock.runtime, {
       platform: 'darwin',
@@ -658,10 +660,8 @@ describe('KeepAwakeController & QuitHoldGuard', () => {
     const createTabHandler = mock.ipcHandlers.get(
       DESKTOP_IPC_CHANNELS.browserCreateTab,
     );
-    const getStateHandler = mock.ipcHandlers.get(DESKTOP_IPC_CHANNELS.getState);
     expect(setZoomHandler).toBeDefined();
     expect(createTabHandler).toBeDefined();
-    expect(getStateHandler).toBeDefined();
 
     // 先以默认 14px (zoom=1) 打开可见浏览器标签页，采用实测 CSS 坐标 {817, 71, 524, 1073}
     await createTabHandler?.(
@@ -692,15 +692,8 @@ describe('KeepAwakeController & QuitHoldGuard', () => {
       width: 562,
       height: 1150,
     });
-
-    const state = getStateHandler?.({}) as {
-      zoomFactor?: number;
-      tabs: {
-        bounds: { x: number; y: number; width: number; height: number };
-      }[];
-    };
-    expect(state.zoomFactor).toBeCloseTo(15 / 14, 6);
-    expect(state.tabs[0]?.bounds).toEqual({
+    expect(windowManager.resolveRendererZoomFactor()).toBeCloseTo(15 / 14, 6);
+    expect(windowManager.listTabs()[0]?.bounds).toEqual({
       x: 875,
       y: 76,
       width: 562,

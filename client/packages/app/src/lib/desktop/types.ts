@@ -35,7 +35,6 @@ export type {
   DesktopReadLocalTextFileResult,
   DesktopRect,
   DesktopResolveBrowserDownloadResult,
-  DesktopShellState,
   DesktopThemeSource,
   DesktopThemeState,
   DesktopTitlebarDoubleClickResult,

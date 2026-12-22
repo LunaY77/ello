@@ -435,4 +435,33 @@ describe('sidebar-state pure model', () => {
       'Approve database migration window',
     );
   });
+
+  it('preserves bot.runtime_summary.pending_inbox_count when attentionLoaded is false (disabled/error) and clears stale fallback once loaded', () => {
+    const bot = makeBot('b1', 'alpha', {
+      runtime_summary: {
+        active_run_count: 0,
+        pending_inbox_count: 2,
+        unread_session_count: 0,
+        session_count: 1,
+        last_active_at: BASE_TIME,
+        next_scheduled_at: null,
+      },
+    });
+
+    // When attention query has not succeeded (disabled or errored -> isLoaded === false), keep runtime_summary fallback
+    const beforeLoaded = computeBotAttention(bot, [], [], DND_OFF, [], {
+      botAttention: null,
+      attentionLoaded: false,
+    });
+    expect(beforeLoaded.needsYouCount).toBe(2);
+    expect(beforeLoaded.avatarStatus).toBe('needs_you');
+
+    // Once both attention queries succeed (isLoaded === true) with 0 items, drop stale summary fallback
+    const afterLoaded = computeBotAttention(bot, [], [], DND_OFF, [], {
+      botAttention: null,
+      attentionLoaded: true,
+    });
+    expect(afterLoaded.needsYouCount).toBe(0);
+    expect(afterLoaded.avatarStatus).toBe('none');
+  });
 });

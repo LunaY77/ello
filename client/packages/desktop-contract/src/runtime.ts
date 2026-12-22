@@ -42,8 +42,6 @@ export const DESKTOP_INVOKE_ROUTES: Readonly<DesktopInvokeMap> =
     openExternalUrl: defineInvokeRoute('ello:desktop:open-external-url'),
     setKeepAwake: defineInvokeRoute('ello:desktop:set-keep-awake'),
     setQuitHold: defineInvokeRoute('ello:desktop:set-quit-hold'),
-    confirmQuit: defineInvokeRoute('ello:desktop:confirm-quit'),
-    getState: defineInvokeRoute('ello:desktop:get-state'),
     localApiPort: defineInvokeRoute('ello:desktop:local-api-port'),
     remoteTokenSave: defineInvokeRoute('ello:desktop:token:remote-save'),
     remoteTokenClear: defineInvokeRoute('ello:desktop:token:remote-clear'),
@@ -62,13 +60,7 @@ export const DESKTOP_INVOKE_ROUTES: Readonly<DesktopInvokeMap> =
     browserToggleDevTools: defineInvokeRoute(
       'ello:desktop:browser:toggle-devtools',
     ),
-    browserSwitchProfile: defineInvokeRoute(
-      'ello:desktop:browser:switch-profile',
-    ),
     browserCloseTab: defineInvokeRoute('ello:desktop:browser:close-tab'),
-    browserGetCdpEndpoint: defineInvokeRoute(
-      'ello:desktop:browser:get-cdp-endpoint',
-    ),
     browserCaptureScreenshot: defineInvokeRoute(
       'ello:desktop:browser:capture-screenshot',
     ),
@@ -127,8 +119,6 @@ export const DESKTOP_IPC_CHANNELS: DesktopIpcChannels = Object.freeze({
   openExternalUrl: DESKTOP_INVOKE_ROUTES.openExternalUrl.channel,
   setKeepAwake: DESKTOP_INVOKE_ROUTES.setKeepAwake.channel,
   setQuitHold: DESKTOP_INVOKE_ROUTES.setQuitHold.channel,
-  confirmQuit: DESKTOP_INVOKE_ROUTES.confirmQuit.channel,
-  getState: DESKTOP_INVOKE_ROUTES.getState.channel,
   localApiPort: DESKTOP_INVOKE_ROUTES.localApiPort.channel,
   remoteTokenSave: DESKTOP_INVOKE_ROUTES.remoteTokenSave.channel,
   remoteTokenClear: DESKTOP_INVOKE_ROUTES.remoteTokenClear.channel,
@@ -145,9 +135,7 @@ export const DESKTOP_IPC_CHANNELS: DesktopIpcChannels = Object.freeze({
   browserReload: DESKTOP_INVOKE_ROUTES.browserReload.channel,
   browserStop: DESKTOP_INVOKE_ROUTES.browserStop.channel,
   browserToggleDevTools: DESKTOP_INVOKE_ROUTES.browserToggleDevTools.channel,
-  browserSwitchProfile: DESKTOP_INVOKE_ROUTES.browserSwitchProfile.channel,
   browserCloseTab: DESKTOP_INVOKE_ROUTES.browserCloseTab.channel,
-  browserGetCdpEndpoint: DESKTOP_INVOKE_ROUTES.browserGetCdpEndpoint.channel,
   browserCaptureScreenshot:
     DESKTOP_INVOKE_ROUTES.browserCaptureScreenshot.channel,
   browserSetInspectMode: DESKTOP_INVOKE_ROUTES.browserSetInspectMode.channel,
@@ -247,8 +235,6 @@ export function createElloDesktopBridge(
     openExternalUrl: (url) => invoke('openExternalUrl', url),
     setKeepAwake: (enabled) => invoke('setKeepAwake', enabled),
     setQuitHold: (enabled) => invoke('setQuitHold', enabled),
-    confirmQuit: () => invoke('confirmQuit'),
-    getDesktopState: () => invoke('getState'),
     saveRemoteToken: (token, profileId) =>
       profileId !== undefined
         ? invoke('remoteTokenSave', token, profileId)
@@ -279,11 +265,7 @@ export function createElloDesktopBridge(
     stopBrowserTab: (browserTabId) => invoke('browserStop', browserTabId),
     openDevTools: (browserTabId, forceOpen) =>
       invoke('browserToggleDevTools', browserTabId, forceOpen),
-    switchProfile: (browserTabId, profileId) =>
-      invoke('browserSwitchProfile', browserTabId, profileId),
     closeBrowserTab: (browserTabId) => invoke('browserCloseTab', browserTabId),
-    getBrowserCdpEndpoint: (browserTabId) =>
-      invoke('browserGetCdpEndpoint', browserTabId),
     captureBrowserScreenshot: (browserTabId, rect) =>
       invoke('browserCaptureScreenshot', browserTabId, rect),
     setBrowserInspectMode: (browserTabId, enabled, labels) =>

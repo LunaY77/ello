@@ -19,7 +19,6 @@ import type {
   DesktopReadLocalTextFileRequest,
   DesktopReadLocalTextFileResult,
   DesktopResolveBrowserDownloadResult,
-  DesktopShellState,
   DesktopThemeSource,
   DesktopThemeState,
   DesktopTitlebarDoubleClickResult,
@@ -81,12 +80,6 @@ export interface DesktopInvokeMap {
     [enabled: boolean],
     { enabled: boolean }
   >;
-  confirmQuit: DesktopInvokeRoute<
-    'ello:desktop:confirm-quit',
-    [],
-    { ok: true }
-  >;
-  getState: DesktopInvokeRoute<'ello:desktop:get-state', [], DesktopShellState>;
   localApiPort: DesktopInvokeRoute<'ello:desktop:local-api-port', [], number>;
   remoteTokenSave: DesktopInvokeRoute<
     'ello:desktop:token:remote-save',
@@ -163,20 +156,10 @@ export interface DesktopInvokeMap {
     [browserTabId: string, forceOpen?: boolean],
     BrowserTabSnapshot
   >;
-  browserSwitchProfile: DesktopInvokeRoute<
-    'ello:desktop:browser:switch-profile',
-    [browserTabId: string, profileId: string],
-    BrowserTabSnapshot
-  >;
   browserCloseTab: DesktopInvokeRoute<
     'ello:desktop:browser:close-tab',
     [browserTabId: string],
     { closed: boolean }
-  >;
-  browserGetCdpEndpoint: DesktopInvokeRoute<
-    'ello:desktop:browser:get-cdp-endpoint',
-    [browserTabId: string],
-    { browser_tab_id: string; cdp_ws_url: string }
   >;
   browserCaptureScreenshot: DesktopInvokeRoute<
     'ello:desktop:browser:capture-screenshot',
@@ -338,8 +321,6 @@ export interface ElloDesktopBridge {
   openExternalUrl(url: string): Promise<{ ok: true }>;
   setKeepAwake(enabled: boolean): Promise<{ enabled: boolean }>;
   setQuitHold(enabled: boolean): Promise<{ enabled: boolean }>;
-  confirmQuit(): Promise<{ ok: true }>;
-  getDesktopState(): Promise<DesktopShellState>;
   saveRemoteToken(token: string, profileId?: string): Promise<{ ok: true }>;
   clearRemoteToken(profileId?: string): Promise<{ ok: true }>;
   proxyHasToken(source: ProxyTokenSource, profileId?: string): Promise<boolean>;
@@ -378,14 +359,7 @@ export interface ElloDesktopBridge {
     browserTabId: string,
     forceOpen?: boolean,
   ): Promise<BrowserTabSnapshot>;
-  switchProfile(
-    browserTabId: string,
-    profileId: string,
-  ): Promise<BrowserTabSnapshot>;
   closeBrowserTab(browserTabId: string): Promise<{ closed: boolean }>;
-  getBrowserCdpEndpoint(
-    browserTabId: string,
-  ): Promise<{ browser_tab_id: string; cdp_ws_url: string }>;
   captureBrowserScreenshot(
     browserTabId: string,
     rect?: BrowserScreenshotRect,

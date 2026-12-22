@@ -60,6 +60,12 @@ export interface OverlaysState {
   nativeBrowserOccludedCount: number;
   /** 待右侧内嵌浏览器消费的站点跳转或批注编辑定位请求。 */
   browserNavRequest: BrowserNavRequest | null;
+  /** 快捷键 `⌘W` 发出的「关闭当前焦点分屏激活非钉死标签」强类型请求序号（替代旧 `ello:space-close-active-tab`）。 */
+  closeActiveTabRequestSeq: number;
+  /** 「跳到输入框」发出的聚焦 Composer 强类型请求序号（替代旧 `ello:focus-composer`）。 */
+  focusComposerRequestSeq: number;
+  /** 代码面板空态「绑定工作目录」发出的打开目录选择器强类型请求序号（替代旧 `ello:open-worktree-picker`）。 */
+  openWorktreePickerRequestSeq: number;
 }
 
 export interface OverlaysActions {
@@ -79,6 +85,12 @@ export interface OverlaysActions {
   requestBrowserNavigate: (url: string) => void;
   requestBrowserCommentEdit: (url: string, commentId: string) => void;
   clearBrowserNavRequest: (nonce: number) => void;
+  /** 请求关闭当前焦点分屏激活的非钉死标签页（供 `RootRoute` 消费）。 */
+  requestCloseActiveTab: () => void;
+  /** 请求聚焦当前 Bots 路由下的主输入框 `#composer`（供 `AppShell` 消费）。 */
+  requestFocusComposer: () => void;
+  /** 请求打开当前工作区的 Worktree 选择器或添加项目弹窗（供 `RootRoute` 消费）。 */
+  requestOpenWorktreePicker: () => void;
 }
 
 type OverlaysStore = OverlaysState & { actions: OverlaysActions };
@@ -100,6 +112,9 @@ const initialOverlaysState: OverlaysState = {
   previousWorkspaceRoute: null,
   nativeBrowserOccludedCount: 0,
   browserNavRequest: null,
+  closeActiveTabRequestSeq: 0,
+  focusComposerRequestSeq: 0,
+  openWorktreePickerRequestSeq: 0,
 };
 
 /** 浮层与原生浏览器避让 Store（私有不裸导出）。 */
@@ -180,6 +195,21 @@ const useOverlaysStore = create<OverlaysStore>()((set, get) => ({
           : state,
       );
     },
+    requestCloseActiveTab: () => {
+      set((state) => ({
+        closeActiveTabRequestSeq: state.closeActiveTabRequestSeq + 1,
+      }));
+    },
+    requestFocusComposer: () => {
+      set((state) => ({
+        focusComposerRequestSeq: state.focusComposerRequestSeq + 1,
+      }));
+    },
+    requestOpenWorktreePicker: () => {
+      set((state) => ({
+        openWorktreePickerRequestSeq: state.openWorktreePickerRequestSeq + 1,
+      }));
+    },
   },
 }));
 
@@ -195,6 +225,12 @@ export const useNativeBrowserOccludedCount = () =>
   useOverlaysStore((s) => s.nativeBrowserOccludedCount);
 export const useBrowserNavRequest = () =>
   useOverlaysStore((s) => s.browserNavRequest);
+export const useCloseActiveTabRequestSeq = () =>
+  useOverlaysStore((s) => s.closeActiveTabRequestSeq);
+export const useFocusComposerRequestSeq = () =>
+  useOverlaysStore((s) => s.focusComposerRequestSeq);
+export const useOpenWorktreePickerRequestSeq = () =>
+  useOverlaysStore((s) => s.openWorktreePickerRequestSeq);
 export const useOverlaysActions = () => useOverlaysStore((s) => s.actions);
 
 export const getOverlaysState = (): OverlaysStore =>
@@ -205,5 +241,6 @@ export const patchOverlaysState = (patch: Partial<OverlaysState>) => {
   useOverlaysStore.setState(patch);
 };
 export const resetOverlaysState = () => {
+  navRequestSeq = 0;
   useOverlaysStore.setState(initialOverlaysState);
 };

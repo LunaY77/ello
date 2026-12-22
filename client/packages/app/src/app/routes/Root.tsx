@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from 'react';
 import { useLocation, useOutlet } from 'react-router';
+import { toast } from 'sonner';
 
 import { syncRouteToTab, useGlobalShortcuts } from '../use-global-shortcuts';
 
@@ -32,6 +33,7 @@ import {
   type SpaceTabDragPayload,
 } from '@/components/layouts';
 import { isBotsWorkspaceRoute, paths } from '@/config/paths';
+import { useAttention } from '@/features/approvals';
 import {
   queryKeys,
   ShellStatus,
@@ -39,7 +41,6 @@ import {
   useBootstrapWorktrees,
   useBotDetail,
   useBots,
-  useInbox,
   useSession,
   useSessions,
   useShell,
@@ -51,7 +52,6 @@ import {
   CommandPaletteDialog,
   NewBotDialog,
 } from '@/features/home';
-import { useWorkItems } from '@/features/mission-control';
 import { NotificationHost } from '@/features/notifications';
 import { Sidebar } from '@/features/sessions';
 import { ShortcutsDialog } from '@/features/settings';
@@ -72,14 +72,26 @@ import {
 import { useI18n } from '@/hooks/use-i18n';
 import {
   closeDesktopBrowserTab,
+  desktopOnQuitHoldPrompt,
   desktopSetKeepAwake,
   desktopSetQuitHold,
+  desktopSetUnreadBadge,
   isElectronDesktop,
 } from '@/lib/desktop';
 import { useRoute } from '@/lib/navigation';
+import { isMac } from '@/lib/platform';
 import { getNavHistoryActions } from '@/store/nav-history';
-import { getOverlaysActions } from '@/store/overlays';
-import { getPrefsActions, useRightPanelPrefs } from '@/store/prefs';
+import {
+  getOverlaysActions,
+  useCloseActiveTabRequestSeq,
+  useOpenWorktreePickerRequestSeq,
+} from '@/store/overlays';
+import {
+  getPrefsActions,
+  useDndPrefs,
+  useIsDndActive,
+  useRightPanelPrefs,
+} from '@/store/prefs';
 import {
   botSpaceKey,
   createDefaultBotSpaceLayout,
@@ -129,32 +141,101 @@ export default function RootRoute() {
       () => undefined,
     );
   }, [bootstrap?.settings]);
+
+  // 订阅 Electron 主进程 Quit: Hold 退出拦截提示，避免静默丢弃主进程事件
+  useEffect(() => {
+    return desktopOnQuitHoldPrompt(({ remainingMs }) => {
+      const shortcut = isMac() ? '⌘Q' : 'Ctrl+Q';
+      const duration = Math.max(
+        1200,
+        Math.min(5000, Math.round(remainingMs) + 400),
+      );
+      toast.info(
+        pick({
+          zh: `再按一次 ${shortcut} 以退出 Ello`,
+          en: `Press ${shortcut} again to quit Ello`,
+        }),
+        {
+          id: 'desktop-quit-hold-prompt',
+          duration,
+        },
+      );
+    });
+  }, [pick]);
+
   const { sessions: allSessions, isPending: sessionsPending } = useSessions({
     include_home: true,
     include_archived: true,
     limit: 200,
   });
-  const inboxQuery = useInbox({ state: 'pending', limit: 100 });
-  const needsYouItemsQuery = useWorkItems({ status: 'needs_you', limit: 50 });
-  const pendingNeedsYouCount = useMemo(() => {
-    const pendingInboxItems = inboxQuery.items.filter(
-      (item) => item.state === 'pending',
-    );
-    const coveredWorkItemIds = new Set<string>();
-    for (const item of pendingInboxItems) {
-      const payload = item.payload as Record<string, unknown>;
-      const linkedId =
-        typeof payload.item_id === 'string' ? payload.item_id.trim() : '';
-      if (linkedId) coveredWorkItemIds.add(linkedId);
+  const dnd = useDndPrefs();
+  const dndActive = useIsDndActive();
+  const attention = useAttention();
+  const pendingNeedsYouCount = attention.count;
+
+  // 汇总全站「未静音的未读会话数」与 P0 Needs you 态，仅在值变化时同步至 Electron Dock/任务栏角标与窗口标题，卸载归零
+  const unmutedUnreadSessionCount = useMemo(() => {
+    const mutedOrArchivedBotIds = new Set<string>();
+    for (const bot of allBots) {
+      if (bot.archived_at || bot.muted) {
+        mutedOrArchivedBotIds.add(bot.id);
+      }
     }
-    const standaloneNeedsItems = needsYouItemsQuery.items.filter(
-      (wi) =>
-        wi.status === 'needs_you' &&
-        wi.pending_inbox_count === 0 &&
-        !coveredWorkItemIds.has(wi.id),
-    ).length;
-    return pendingInboxItems.length + standaloneNeedsItems;
-  }, [inboxQuery.items, needsYouItemsQuery.items]);
+    if (sessionsPending) {
+      let summaryTotal = 0;
+      for (const bot of allBots) {
+        if (!bot.archived_at && !bot.muted) {
+          summaryTotal += Math.max(0, bot.runtime_summary.unread_session_count);
+        }
+      }
+      return summaryTotal;
+    }
+    let count = 0;
+    for (const s of allSessions) {
+      if (s.archived_at || s.ephemeral || s.muted || s.unread_count <= 0) {
+        continue;
+      }
+      if (s.bot_id && mutedOrArchivedBotIds.has(s.bot_id)) continue;
+      count += 1;
+    }
+    return count;
+  }, [allBots, allSessions, sessionsPending]);
+
+  const effectiveHasNeedsYou =
+    pendingNeedsYouCount > 0 && (!dndActive || dnd.allowP0Bypass);
+  const lastSentBadgeRef = useRef<{
+    count: number;
+    hasNeedsYou: boolean;
+  } | null>(null);
+
+  useEffect(() => {
+    const prev = lastSentBadgeRef.current;
+    if (
+      prev &&
+      prev.count === unmutedUnreadSessionCount &&
+      prev.hasNeedsYou === effectiveHasNeedsYou
+    ) {
+      return;
+    }
+    lastSentBadgeRef.current = {
+      count: unmutedUnreadSessionCount,
+      hasNeedsYou: effectiveHasNeedsYou,
+    };
+    void desktopSetUnreadBadge({
+      count: unmutedUnreadSessionCount,
+      hasNeedsYou: effectiveHasNeedsYou,
+    });
+  }, [effectiveHasNeedsYou, unmutedUnreadSessionCount]);
+
+  useEffect(() => {
+    return () => {
+      const prev = lastSentBadgeRef.current;
+      if (prev && (prev.count !== 0 || prev.hasNeedsYou)) {
+        lastSentBadgeRef.current = { count: 0, hasNeedsYou: false };
+        void desktopSetUnreadBadge({ count: 0, hasNeedsYou: false });
+      }
+    };
+  }, []);
 
   const activeSpaceKey = useActiveSpaceKey();
   const spaces = useSpacesByKey();
@@ -971,28 +1052,56 @@ export default function RootRoute() {
     }
   }, [activeSpaceBackgroundProcesses, handleStopBackgroundProcess]);
 
-  // 监听全局快捷键 ⌘W 关闭当前焦点分屏的激活非钉死标签
+  // 消费 store/overlays.ts 的强类型关闭当前焦点分屏激活非钉死标签请求（⌘W）
+  const closeActiveTabRequestSeq = useCloseActiveTabRequestSeq();
+  const lastHandledCloseTabSeqRef = useRef(closeActiveTabRequestSeq);
   useEffect(() => {
-    const onCloseActiveTab = () => {
-      if (!isBotsRoute || !resolvedSpaceKey) return;
-      const layout = getWorkbenchState().spacesByKey[resolvedSpaceKey];
-      if (!layout) return;
-      const pane: SpacePaneKey =
-        layout.focusedPane === 'secondary' && layout.secondary
-          ? 'secondary'
-          : 'primary';
-      const paneState = pane === 'primary' ? layout.primary : layout.secondary;
-      if (!paneState?.activeTabId) return;
-      handleRequestCloseSpaceTab(pane, paneState.activeTabId, resolvedSpaceKey);
-    };
-    window.addEventListener('ello:space-close-active-tab', onCloseActiveTab);
-    return () => {
-      window.removeEventListener(
-        'ello:space-close-active-tab',
-        onCloseActiveTab,
-      );
-    };
-  }, [handleRequestCloseSpaceTab, isBotsRoute, resolvedSpaceKey]);
+    if (closeActiveTabRequestSeq === lastHandledCloseTabSeqRef.current) return;
+    lastHandledCloseTabSeqRef.current = closeActiveTabRequestSeq;
+    if (closeActiveTabRequestSeq <= 0 || !isBotsRoute || !resolvedSpaceKey) {
+      return;
+    }
+    const layout = getWorkbenchState().spacesByKey[resolvedSpaceKey];
+    if (!layout) return;
+    const pane: SpacePaneKey =
+      layout.focusedPane === 'secondary' && layout.secondary
+        ? 'secondary'
+        : 'primary';
+    const paneState = pane === 'primary' ? layout.primary : layout.secondary;
+    if (!paneState?.activeTabId) return;
+    handleRequestCloseSpaceTab(pane, paneState.activeTabId, resolvedSpaceKey);
+  }, [
+    closeActiveTabRequestSeq,
+    handleRequestCloseSpaceTab,
+    isBotsRoute,
+    resolvedSpaceKey,
+  ]);
+
+  // 消费 store/overlays.ts 的打开工作目录选择器请求（空态绑定目录兜底）
+  const openWorktreePickerRequestSeq = useOpenWorktreePickerRequestSeq();
+  const lastHandledWorktreePickerSeqRef = useRef(openWorktreePickerRequestSeq);
+  useEffect(() => {
+    if (
+      openWorktreePickerRequestSeq === lastHandledWorktreePickerSeqRef.current
+    ) {
+      return;
+    }
+    lastHandledWorktreePickerSeqRef.current = openWorktreePickerRequestSeq;
+    if (openWorktreePickerRequestSeq <= 0 || !isBotsRoute) return;
+    const triggers = document.querySelectorAll<HTMLElement>(
+      '[data-testid="composer-worktree-trigger"], [data-testid="composer-add-project"], [data-testid="composer-worktree-picker"], [data-composer-worktree-trigger]',
+    );
+    const activeTrigger = Array.from(triggers).find(
+      (el) => !el.closest('[inert]'),
+    );
+    if (activeTrigger) {
+      activeTrigger.click();
+      return;
+    }
+    if ((bootstrap?.projects.length ?? 0) === 0) {
+      getOverlaysActions().openDialog('add-project');
+    }
+  }, [bootstrap?.projects.length, isBotsRoute, openWorktreePickerRequestSeq]);
 
   const handleCreateSpaceTab = useCallback(
     (action: NewSpaceTabAction, targetPane: SpacePaneKey) => {

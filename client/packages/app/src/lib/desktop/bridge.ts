@@ -15,6 +15,7 @@ import type {
   DesktopBrowserDownloadDecision,
   DesktopLocale,
   DesktopLogLevel,
+  DesktopQuitHoldPromptEvent,
   DesktopReadLocalTextFileResult,
   DesktopResolveBrowserDownloadResult,
   DesktopThemeSource,
@@ -633,6 +634,17 @@ export async function desktopSetQuitHold(enabled: boolean): Promise<boolean> {
   return res.enabled;
 }
 
+/** 订阅桌面端 `Quit: Hold` 退出拦截提示事件；纯 Web 环境返回空清理函数。 */
+export function desktopOnQuitHoldPrompt(
+  callback: (payload: DesktopQuitHoldPromptEvent) => void,
+): () => void {
+  const bridge = getElectronDesktopBridge();
+  if (!bridge || typeof bridge.onQuitHoldPrompt !== 'function') {
+    return () => undefined;
+  }
+  return bridge.onQuitHoldPrompt(callback);
+}
+
 /** 计算未读数字与 P0 `Needs you` 对应的角标文本。 */
 export function formatUnreadBadgeText(
   count: number,
@@ -817,16 +829,6 @@ export async function toggleDesktopBrowserDevTools(
   const bridge = getElectronDesktopBridge();
   if (!bridge) return null;
   return await bridge.openDevTools(browserTabId, forceOpen);
-}
-
-/** 切换原生 `WebContentsView` 隔离 Profile 分区。 */
-export async function switchDesktopBrowserProfile(
-  browserTabId: string,
-  profileId: string,
-): Promise<BrowserTabSnapshot | null> {
-  const bridge = getElectronDesktopBridge();
-  if (!bridge) return null;
-  return await bridge.switchProfile(browserTabId, profileId);
 }
 
 /** 关闭原生 `WebContentsView` 标签页。 */

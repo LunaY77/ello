@@ -25,16 +25,26 @@ describe('@ello/desktop-contract', () => {
       expect(channel.startsWith('ello:desktop:')).toBe(true);
     }
 
-    // 安全红线：明文 Token 读取通道与已下线的 ello-preview:// 沙箱通道均不得重现
+    // 安全红线与死 IPC 清理：明文 Token、已下线 ello-preview:// 及 4 个零调用死 IPC 均不得重现
     const keys = new Set(Object.keys(DESKTOP_IPC_CHANNELS));
     expect(keys.has('localToken')).toBe(false);
     expect(keys.has('remoteTokenLoad')).toBe(false);
     expect(keys.has('previewAuthorizeHtml')).toBe(false);
     expect(keys.has('previewRevoke')).toBe(false);
+    expect(keys.has('confirmQuit')).toBe(false);
+    expect(keys.has('getState')).toBe(false);
+    expect(keys.has('browserGetCdpEndpoint')).toBe(false);
+    expect(keys.has('browserSwitchProfile')).toBe(false);
     expect(uniqueValues.has('ello:desktop:token:local')).toBe(false);
     expect(uniqueValues.has('ello:desktop:token:remote-load')).toBe(false);
     expect(uniqueValues.has('ello:desktop:preview:authorize-html')).toBe(false);
     expect(uniqueValues.has('ello:desktop:preview:revoke')).toBe(false);
+    expect(uniqueValues.has('ello:desktop:confirm-quit')).toBe(false);
+    expect(uniqueValues.has('ello:desktop:get-state')).toBe(false);
+    expect(uniqueValues.has('ello:desktop:browser:get-cdp-endpoint')).toBe(
+      false,
+    );
+    expect(uniqueValues.has('ello:desktop:browser:switch-profile')).toBe(false);
   });
 
   it('clamps zoom factor safely to [0.75, 1.5]', () => {
@@ -84,6 +94,10 @@ describe('@ello/desktop-contract', () => {
     expect('readLocalToken' in bridge).toBe(false);
     expect('loadRemoteToken' in bridge).toBe(false);
     expect('ipcRenderer' in bridge).toBe(false);
+    expect('confirmQuit' in bridge).toBe(false);
+    expect('getDesktopState' in bridge).toBe(false);
+    expect('switchProfile' in bridge).toBe(false);
+    expect('getBrowserCdpEndpoint' in bridge).toBe(false);
 
     expect(bridge.setZoomFactor(16 / 14)).toBeCloseTo(16 / 14, 6);
     expect(zoomHistory).toEqual([16 / 14]);

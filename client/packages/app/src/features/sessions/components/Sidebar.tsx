@@ -84,6 +84,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
+import { collectAttentionSessionIds, useAttention } from '@/features/approvals';
 import {
   HostSwitcher,
   invalidateWorkItemQueries,
@@ -92,11 +93,9 @@ import {
   useBootstrapWorktrees,
   useBotFolders,
   useBots,
-  useInbox,
   useProjects,
   useSessions,
   useShell,
-  useWorkItems,
 } from '@/features/connection';
 import { resolveDefaultSessionWorkspace } from '@/features/session';
 import { useI18n } from '@/hooks/use-i18n';
@@ -174,10 +173,6 @@ const FOLDER_DRAG_THRESHOLD_PX = 6;
 const CLICK_SUPPRESS_MS = 180;
 const PENDING_NEW_BOT_TTL_MS = 5 * 60 * 1000;
 const PENDING_NEW_BOT_CLOSE_GRACE_MS = 2500;
-const NEEDS_YOU_WORK_ITEMS_QUERY = {
-  status: 'needs_you',
-  limit: 200,
-} as const;
 
 export interface SidebarProps {
   /** 可选底部槽（历史兼容保留，状态栏由 AppRail + StatusBar 接管）。 */
@@ -325,8 +320,7 @@ export function Sidebar({
     include_home: true,
     limit: 50,
   });
-  const inboxQuery = useInbox({ state: 'pending', limit: 50 });
-  const needsYouWorkItemsQuery = useWorkItems(NEEDS_YOU_WORK_ITEMS_QUERY);
+  const attention = useAttention();
   const worktrees = useBootstrapWorktrees();
 
   const [expandedBots, setExpandedBots] = useState<Record<string, boolean>>({});
@@ -425,8 +419,6 @@ export function Sidebar({
   );
   const projects = projectsQuery.projects;
   const sessions = sessionsQuery.sessions;
-  const pendingInbox = inboxQuery.items;
-  const needsYouWorkItems = needsYouWorkItemsQuery.items;
   const allSessionsLoaded =
     !sessionsQuery.hasNextPage && !sessionsQuery.isLoading;
 
@@ -523,15 +515,10 @@ export function Sidebar({
     [bots, wtPrefs.hidePausedBots],
   );
 
-  const pendingInboxSessionIds = useMemo(() => {
-    const ids = new Set<string>();
-    for (const item of pendingInbox) {
-      if (item.state === 'pending' && item.session_id) {
-        ids.add(item.session_id);
-      }
-    }
-    return ids;
-  }, [pendingInbox]);
+  const pendingInboxSessionIds = useMemo(
+    () => collectAttentionSessionIds(attention.items),
+    [attention.items],
+  );
 
   const activeSessionId = route?.kind === 'session' ? route.sessionId : null;
 
@@ -593,22 +580,19 @@ export function Sidebar({
       const botAllSessions = sessions.filter((s) => s.bot_id === bot.id);
       map.set(
         bot.id,
-        computeBotAttention(
-          bot,
-          botAllSessions,
-          pendingInbox,
-          dnd,
-          needsYouWorkItems,
-          { allSessionsLoaded },
-        ),
+        computeBotAttention(bot, botAllSessions, [], dnd, [], {
+          allSessionsLoaded,
+          botAttention: attention.byBotId.get(bot.id) ?? null,
+          attentionLoaded: attention.isLoaded,
+        }),
       );
     }
     return map;
   }, [
     allSessionsLoaded,
+    attention.byBotId,
+    attention.isLoaded,
     dnd,
-    needsYouWorkItems,
-    pendingInbox,
     sessions,
     visibleBots,
   ]);

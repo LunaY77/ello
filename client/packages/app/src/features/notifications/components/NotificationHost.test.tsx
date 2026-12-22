@@ -8,6 +8,7 @@ import { NotificationHost } from './NotificationHost';
 
 import { AppShell } from '@/components/layouts';
 import { queryKeys } from '@/features/connection';
+import type { ElloDesktopBridge } from '@/lib/desktop';
 import type {
   NotificationPermission,
   NotificationSink,
@@ -84,19 +85,32 @@ describe('NotificationHost with Global Delta SSE', () => {
     await started(backend);
     getPrefsActions().setRightPanelOpen(false);
     getWorkbenchActions().setPendingItemDetailId(null);
+    const focusWindow = vi.fn(() =>
+      Promise.resolve({ ok: true as const, focused: true }),
+    );
+    window.elloDesktop = {
+      isElectron: true,
+      platform: 'darwin',
+      focusWindow,
+    } as unknown as ElloDesktopBridge;
 
-    act(() => {
-      openNotifyTarget({
-        kind: 'approvals',
-        botId: backend.bots[0]?.id ?? 'bot_1',
-        sessionId: 's-target-work',
-        workItemId: 'wi-529',
+    try {
+      act(() => {
+        openNotifyTarget({
+          kind: 'approvals',
+          botId: backend.bots[0]?.id ?? 'bot_1',
+          sessionId: 's-target-work',
+          workItemId: 'wi-529',
+        });
       });
-    });
 
-    expect(getPrefsState().rightPanel.open).toBe(true);
-    expect(getWorkbenchState().pendingItemDetailId).toBe('wi-529');
-    expect(location.hash).toBe('#/s/s-target-work');
+      expect(focusWindow).toHaveBeenCalledTimes(1);
+      expect(getPrefsState().rightPanel.open).toBe(true);
+      expect(getWorkbenchState().pendingItemDetailId).toBe('wi-529');
+      expect(location.hash).toBe('#/s/s-target-work');
+    } finally {
+      delete window.elloDesktop;
+    }
   });
 
   it('closes an open overlay before jumping, so the session is not covered', async () => {

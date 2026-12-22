@@ -507,9 +507,7 @@ export function useGlobalShortcuts(): void {
               // 对齐 Orca：仅当当前焦点分屏存在可关闭的非钉死标签时才认领并 preventDefault，否则放行系统关窗
               if (activeTab && !activeTab.pinned) {
                 event.preventDefault();
-                window.dispatchEvent(
-                  new CustomEvent('ello:space-close-active-tab'),
-                );
+                getOverlaysActions().requestCloseActiveTab();
                 return;
               }
             }

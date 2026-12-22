@@ -1,4 +1,10 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,7 +22,7 @@ import {
   trayMenuLabels,
   type ElectronIpcRenderer,
 } from './electron-types.js';
-import { createElloDesktopApp } from './main.js';
+import { createElloDesktopApp, persistLocale } from './main.js';
 import { clampZoomFactor, exposeDesktopBridge } from './preload.js';
 import { createMockElectronRuntime } from './test-helpers.js';
 
@@ -66,6 +72,10 @@ describe('preload & main bootstrap', () => {
     expect('ipcRenderer' in api).toBe(false);
     expect('readLocalToken' in api).toBe(false);
     expect('loadRemoteToken' in api).toBe(false);
+    expect('confirmQuit' in api).toBe(false);
+    expect('getDesktopState' in api).toBe(false);
+    expect('switchProfile' in api).toBe(false);
+    expect('getBrowserCdpEndpoint' in api).toBe(false);
 
     // 缩放倍率安全限幅 0.75..1.5，非有限值或非正数回退 1，并同步向主进程发送 setZoomFactor IPC
     expect(clampZoomFactor(Number.NaN)).toBe(1);
@@ -80,7 +90,6 @@ describe('preload & main bootstrap', () => {
     await api.openIn('vscode', '/Users/alice/repo');
     await api.setKeepAwake(true);
     await api.setQuitHold(true);
-    await api.switchProfile('btab_01', 'work');
     await api.openDevTools('btab_01', true);
     await api.stopBrowserTab('btab_01');
     await api.proxyHasToken('local');
@@ -101,7 +110,6 @@ describe('preload & main bootstrap', () => {
       DESKTOP_IPC_CHANNELS.openIn,
       DESKTOP_IPC_CHANNELS.setKeepAwake,
       DESKTOP_IPC_CHANNELS.setQuitHold,
-      DESKTOP_IPC_CHANNELS.browserSwitchProfile,
       DESKTOP_IPC_CHANNELS.browserToggleDevTools,
       DESKTOP_IPC_CHANNELS.browserStop,
       DESKTOP_IPC_CHANNELS.proxyHasToken,
@@ -180,11 +188,15 @@ describe('preload & main bootstrap', () => {
       contractCjs,
     );
 
-    // 校验最终单文件产物除唯一 require("electron") 外没有任何其他 require
+    // 校验最终单文件产物除唯一 require("electron") 外没有任何其他 require，且无已下线死 IPC 残留
     const bundleRequires = [
       ...bundle.matchAll(/\brequire\(\s*(['"])([^'"]+)\1\s*\)/g),
     ].map((match) => match[2]);
     expect(bundleRequires).toEqual(['electron']);
+    expect(bundle).not.toContain('ello:desktop:confirm-quit');
+    expect(bundle).not.toContain('ello:desktop:get-state');
+    expect(bundle).not.toContain('ello:desktop:browser:get-cdp-endpoint');
+    expect(bundle).not.toContain('ello:desktop:browser:switch-profile');
 
     const exposed = new Map<string, Record<string, unknown>>();
     const invoked: { channel: string; args: unknown[] }[] = [];
@@ -302,13 +314,6 @@ describe('preload & main bootstrap', () => {
       expect(setLocaleHandler?.({}, 'en')).toEqual({ locale: 'en' });
       expect(appHandle.windowManager.getLocale()).toBe('en');
       expect(mock.trayLocale).toBe('en');
-      expect(
-        (
-          mock.ipcHandlers.get(DESKTOP_IPC_CHANNELS.getState)?.({}) as {
-            locale?: string;
-          }
-        ).locale,
-      ).toBe('en');
 
       // 触发系统通知及点击事件
       const notifyHandler = mock.ipcHandlers.get(
@@ -394,5 +399,21 @@ describe('preload & main bootstrap', () => {
       undefined,
       'Quit Ello',
     ]);
+  });
+
+  it('cleans up temporary .tmp files if persistLocale fails during atomic rename', () => {
+    const userDataDir = mkdtempSync(
+      path.join(tmpdir(), 'ello-persist-locale-'),
+    );
+    try {
+      // 将目标缓存文件名占为目录，确保 renameSync 必然抛出 EISDIR/EPERM，验证 catch 路径彻底清理 .tmp 残留
+      mkdirSync(path.join(userDataDir, 'window-locale.json'));
+      persistLocale(userDataDir, 'en');
+      const entries = readdirSync(userDataDir);
+      expect(entries.filter((name) => name.includes('.tmp-'))).toEqual([]);
+      expect(entries).toEqual(['window-locale.json']);
+    } finally {
+      rmSync(userDataDir, { recursive: true, force: true });
+    }
   });
 });
