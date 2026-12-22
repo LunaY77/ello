@@ -68,7 +68,7 @@ export interface SessionThumbnailCardProps {
  *
  * 工程不变量：
  * 1. 纯静态轻 DOM 排版，严禁挂载或缩放真实 `Transcript`，严禁发起 `/records` 请求；
- * 2. 使用 `--paper` 纸面、`--paper-inset` 暗色防融边内嵌条、`--paper-lift` 轻投影与 `--radius-paper` 圆角；
+ * 2. 使用 `--paper` 纸面、`--paper-inset` 暗色防融边内嵌条、`--paper-lift` 轻投影与 `--radius-xl` 同心圆角（与整页 `--radius-paper`、一叠 `--radius-deck` 保持递进阶梯）；
  * 3. `asking` 态仅使用 `1.5px` 暖琥珀外描边 + 底部 `20px` 中性内嵌微条与小点，严禁铺设琥珀底色；
  * 4. 所有 Bot 来源名强制剥离前导 `@`，整卡支持 `Enter` / `Space` 键盘打开且无嵌套交互元素。
  */
@@ -128,6 +128,7 @@ export function SessionThumbnailCard({
    * 保证真实键盘、辅助技术与单测 `fireEvent.keyDown` / `userEvent.keyboard` 行为一致。
    */
   const handleKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
+    if (event.repeat) return;
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
       handleOpen();
@@ -158,7 +159,7 @@ export function SessionThumbnailCard({
       <span
         data-slot="session-thumbnail-paper"
         className={cn(
-          'flex w-full flex-col gap-1.5 overflow-hidden rounded-[var(--radius-paper)] bg-paper transition-[transform,box-shadow] duration-[160ms] ease-[var(--ease-out)]',
+          'flex w-full flex-col gap-1.5 overflow-hidden rounded-[var(--radius-xl)] bg-paper transition-[transform,box-shadow] duration-[160ms] ease-[var(--ease-out)]',
           'group-focus-visible:ring-2 group-focus-visible:ring-ring group-focus-visible:ring-offset-2 group-focus-visible:ring-offset-floor',
           'pointer-hover:group-hover:-translate-y-0.5',
           dims.cardHeight,
@@ -192,7 +193,7 @@ export function SessionThumbnailCard({
 
           <span className="min-w-0 flex-1 truncate">{sourceLabel}</span>
 
-          {modelLabel ? (
+          {modelLabel && (size !== 'overview' || session.kind === 'home') ? (
             <span
               className={cn(
                 'ml-auto shrink-0 truncate text-[10.5px] text-muted-foreground',

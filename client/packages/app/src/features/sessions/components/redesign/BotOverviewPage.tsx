@@ -67,15 +67,15 @@ function BotOverviewSkeleton() {
     >
       <div className="flex items-end gap-3.5 overflow-hidden pt-1">
         <div className="flex w-[292px] flex-none flex-col gap-2">
-          <Skeleton className="h-[150px] w-full rounded-[var(--radius-paper)] bg-paper shadow-[var(--paper-lift)]" />
+          <Skeleton className="h-[150px] w-full rounded-[var(--radius-xl)] bg-paper shadow-[var(--paper-lift)]" />
           <Skeleton className="h-4 w-24 rounded-[var(--radius-xs)]" />
         </div>
         <div className="flex w-[220px] flex-none flex-col gap-2">
-          <Skeleton className="h-[136px] w-full rounded-[var(--radius-paper)] bg-paper shadow-[var(--paper-lift)]" />
+          <Skeleton className="h-[136px] w-full rounded-[var(--radius-xl)] bg-paper shadow-[var(--paper-lift)]" />
           <Skeleton className="h-4 w-32 rounded-[var(--radius-xs)]" />
         </div>
         <div className="flex w-[220px] flex-none flex-col gap-2">
-          <Skeleton className="h-[136px] w-full rounded-[var(--radius-paper)] bg-paper shadow-[var(--paper-lift)]" />
+          <Skeleton className="h-[136px] w-full rounded-[var(--radius-xl)] bg-paper shadow-[var(--paper-lift)]" />
           <Skeleton className="h-4 w-28 rounded-[var(--radius-xs)]" />
         </div>
       </div>
@@ -377,6 +377,7 @@ export function BotOverviewPage({
           >
             {activeTab === 'chats' ? (
               <BotOverviewChatsTab
+                key={bot.id}
                 sessions={sessions}
                 totalQuietCount={totalQuietCount}
                 initialQuietCount={initialQuietCount}

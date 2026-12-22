@@ -96,24 +96,28 @@ export function partitionBotSessions(
   quietSessions: SessionThumbnailItem[];
   archivedCount: number;
 } {
-  let homeSession: SessionThumbnailItem | null = null;
   let archivedCount = 0;
-  const activeSessions: SessionThumbnailItem[] = [];
-  const quietSessions: SessionThumbnailItem[] = [];
-
   for (const session of sessions) {
     if (session.archived) {
       archivedCount += 1;
     }
-    if (session.kind === 'home' && !homeSession && !session.archived) {
-      homeSession = session;
+  }
+
+  // 未归档主对话严格优先；仅当不存在未归档主对话且开启「包含已归档」时回退已归档主对话
+  const homeSession =
+    sessions.find((session) => session.kind === 'home' && !session.archived) ??
+    (includeArchived
+      ? (sessions.find((session) => session.kind === 'home') ?? null)
+      : null);
+
+  const activeSessions: SessionThumbnailItem[] = [];
+  const quietSessions: SessionThumbnailItem[] = [];
+
+  for (const session of sessions) {
+    if (session === homeSession) {
       continue;
     }
     if (session.archived && !includeArchived) {
-      continue;
-    }
-    if (session.kind === 'home' && !homeSession) {
-      homeSession = session;
       continue;
     }
     if (isLiveSession(session)) {

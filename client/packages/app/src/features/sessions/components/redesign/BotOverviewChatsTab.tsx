@@ -20,6 +20,7 @@ import { SessionThumbnailCard } from './SessionThumbnailCard';
 import { BotAvatar } from '@/components/bot-avatar';
 import { RelativeTime } from '@/components/time';
 import { useI18n } from '@/hooks/use-i18n';
+import { useNow } from '@/hooks/use-now';
 import { cn } from '@/utils/cn';
 
 /** 默认首屏渲染的安静会话条数（见设计定稿 README §3.2）。 */
@@ -71,6 +72,7 @@ function QuietSessionRow({
         pick({ zh: '暂无消息', en: 'No messages yet' });
 
   const besideLabel = pick({ zh: '放到旁边', en: 'Open beside' });
+  const canOpenBeside = Boolean(onOpenBeside);
 
   return (
     <div
@@ -138,7 +140,13 @@ function QuietSessionRow({
           </span>
         </span>
 
-        <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground tabular-nums group-focus-within/row:opacity-0 pointer-hover:group-hover/row:opacity-0">
+        <span
+          className={cn(
+            'flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground tabular-nums',
+            canOpenBeside &&
+              'group-focus-within/row:opacity-0 pointer-hover:group-hover/row:opacity-0',
+          )}
+        >
           {session.state === 'asking' ? (
             <span
               aria-hidden="true"
@@ -159,24 +167,26 @@ function QuietSessionRow({
         </span>
       </button>
 
-      {/* 右侧悬停 / 键盘聚焦显现「放到旁边」按钮（与行主按钮平级，零按钮嵌套） */}
-      <button
-        type="button"
-        aria-label={pick({
-          zh: `放到旁边：${resolvedTitle}`,
-          en: `Open beside: ${resolvedTitle}`,
-        })}
-        onClick={() => {
-          onOpenBeside?.(session.id);
-        }}
-        className="ello-press absolute right-2 inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[var(--radius-md)] bg-paper px-2.5 text-xs font-medium text-foreground opacity-0 shadow-[var(--paper-lift)] transition-[opacity,background-color] duration-[120ms] ease-[var(--ease-out)] group-focus-within/row:opacity-100 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none pointer-hover:group-hover/row:opacity-100 pointer-hover:hover:bg-accent"
-      >
-        <Columns2
-          aria-hidden="true"
-          className="size-3.5 text-muted-foreground"
-        />
-        <span>{besideLabel}</span>
-      </button>
+      {/* 右侧悬停 / 键盘聚焦显现「放到旁边」按钮（与行主按钮平级，零按钮嵌套；未传回调时不渲染，隐藏态屏蔽指针防触控误触） */}
+      {canOpenBeside ? (
+        <button
+          type="button"
+          aria-label={pick({
+            zh: `放到旁边：${resolvedTitle}`,
+            en: `Open beside: ${resolvedTitle}`,
+          })}
+          onClick={() => {
+            onOpenBeside?.(session.id);
+          }}
+          className="ello-press pointer-events-none absolute right-2 inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[var(--radius-md)] bg-paper px-2.5 text-xs font-medium text-foreground opacity-0 shadow-[var(--paper-lift)] transition-[opacity,background-color] duration-[120ms] ease-[var(--ease-out)] group-focus-within/row:pointer-events-auto group-focus-within/row:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none pointer-hover:group-hover/row:pointer-events-auto pointer-hover:group-hover/row:opacity-100 pointer-hover:hover:bg-accent"
+        >
+          <Columns2
+            aria-hidden="true"
+            className="size-3.5 text-muted-foreground"
+          />
+          <span>{besideLabel}</span>
+        </button>
+      ) : null}
     </div>
   );
 }
@@ -205,7 +215,8 @@ export function BotOverviewChatsTab({
   );
   const [visibleQuietLimit, setVisibleQuietLimit] = useState(initialQuietCount);
 
-  const effectiveNow = now ?? Date.now();
+  const liveNow = useNow(now === undefined, 60_000);
+  const bucketNow = now ?? liveNow;
 
   const { homeSession, activeSessions, quietSessions, archivedCount } = useMemo(
     () => partitionBotSessions(sessions, includeArchived),
@@ -249,21 +260,27 @@ export function BotOverviewChatsTab({
   }, [filteredQuiet, initialQuietCount, visibleQuietLimit]);
 
   const dateBuckets = useMemo(
-    () => groupSessionsByDate(shownQuiet, effectiveNow, locale),
-    [effectiveNow, locale, shownQuiet],
+    () => groupSessionsByDate(shownQuiet, bucketNow, locale),
+    [bucketNow, locale, shownQuiet],
   );
 
-  const totalQuietForCount =
-    !isFiltering && !includeArchived && totalQuietCount !== undefined
-      ? Math.max(totalQuietCount, filteredQuiet.length)
-      : filteredQuiet.length;
+  const unfilteredQuietTotal =
+    !includeArchived && totalQuietCount !== undefined
+      ? Math.max(totalQuietCount, quietSessions.length)
+      : quietSessions.length;
+
+  const totalQuietForCount = isFiltering
+    ? filteredQuiet.length
+    : unfilteredQuietTotal;
   const remainingQuietCount = Math.max(
     0,
     totalQuietForCount - shownQuiet.length,
   );
 
-  const totalVisibleSessionCount =
-    (homeSession ? 1 : 0) + activeSessions.length + totalQuietForCount;
+  const searchPlaceholderCount =
+    activeOriginKey !== null
+      ? filteredActive.length + filteredQuiet.length
+      : (homeSession ? 1 : 0) + activeSessions.length + unfilteredQuietTotal;
 
   const hasAnySessions = sessions.length > 0;
   const botOriginOptions = originOptions.filter((opt) => opt.kind === 'bot');
@@ -308,7 +325,7 @@ export function BotOverviewChatsTab({
             en: 'Home and active sessions',
           })}
           data-testid="bot-overview-active-strip"
-          className="-mx-1 flex items-end gap-3.5 overflow-x-auto px-1 pt-1 pb-1"
+          className="-mx-2 -mb-2 flex items-end gap-3.5 overflow-x-auto px-2 pt-2 pb-3"
         >
           {homeSession ? (
             <SessionThumbnailCard
@@ -343,8 +360,11 @@ export function BotOverviewChatsTab({
             }}
             aria-label={pick({ zh: '搜索会话', en: 'Search sessions' })}
             placeholder={pick({
-              zh: `搜索 ${totalVisibleSessionCount} 个会话`,
-              en: `Search ${totalVisibleSessionCount} chats`,
+              zh: `搜索 ${searchPlaceholderCount} 个会话`,
+              en:
+                searchPlaceholderCount === 1
+                  ? 'Search 1 chat'
+                  : `Search ${searchPlaceholderCount} chats`,
             })}
             className="min-w-[140px] flex-1 bg-transparent text-sm text-foreground placeholder:text-muted-foreground focus:outline-none"
           />
@@ -487,7 +507,7 @@ export function BotOverviewChatsTab({
             <QuietSessionRow
               key={session.id}
               session={session}
-              now={effectiveNow}
+              now={now}
               onOpenSession={onOpenSession}
               onOpenBeside={onOpenBeside}
             />
@@ -510,7 +530,7 @@ export function BotOverviewChatsTab({
                 <QuietSessionRow
                   key={session.id}
                   session={session}
-                  now={effectiveNow}
+                  now={now}
                   onOpenSession={onOpenSession}
                   onOpenBeside={onOpenBeside}
                 />

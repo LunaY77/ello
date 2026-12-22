@@ -19,6 +19,7 @@ import { useId, type ReactNode } from 'react';
 
 import type {
   BotOverviewAboutData,
+  BotOverviewMemoryTopic,
   BotOverviewRuntimeSection,
 } from './bot-overview-types';
 
@@ -128,6 +129,80 @@ function AboutSwitchRow({
   );
 }
 
+/** 单篇记忆条目行：传入回调时可点击钻取，未传回调时降级为非交互只读行。 */
+function AboutMemoryTopicRow({
+  topic,
+  typeLabel,
+  manualLabel,
+  onOpen,
+}: {
+  readonly topic: BotOverviewMemoryTopic;
+  readonly typeLabel: string;
+  readonly manualLabel: string;
+  readonly onOpen?: (topicName: string) => void;
+}) {
+  const interactive = Boolean(onOpen);
+  const content = (
+    <>
+      <FileText
+        aria-hidden="true"
+        className="size-3.5 shrink-0 text-muted-foreground"
+      />
+      <span className="min-w-0 flex-1">
+        <span className="flex items-center gap-1.5">
+          <span className="truncate font-mono text-xs font-medium text-foreground">
+            {topic.name}
+          </span>
+          <span className="shrink-0 rounded-[var(--radius-xs)] bg-foreground/[0.06] px-1.5 text-2xs text-muted-foreground">
+            {typeLabel}
+          </span>
+          {topic.maintenance === 'manual' ? (
+            <span
+              title={manualLabel}
+              className="inline-flex shrink-0 items-center text-muted-foreground"
+            >
+              <Lock aria-hidden="true" className="size-3" />
+            </span>
+          ) : null}
+        </span>
+        <span className="block truncate text-xs text-muted-foreground">
+          {topic.description}
+        </span>
+      </span>
+      {interactive ? (
+        <ChevronRight
+          aria-hidden="true"
+          className="size-3.5 shrink-0 text-muted-foreground"
+        />
+      ) : null}
+    </>
+  );
+
+  if (interactive) {
+    return (
+      <button
+        type="button"
+        data-testid={`bot-overview-memory-topic-${topic.name}`}
+        onClick={() => {
+          onOpen?.(topic.name);
+        }}
+        className="flex w-full cursor-pointer items-center gap-2.5 rounded-[var(--radius-md)] px-2.5 py-1.5 text-left transition-[background-color] duration-[var(--duration-row)] ease-[var(--ease-row)] outline-none hover:bg-foreground/[0.05] focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        {content}
+      </button>
+    );
+  }
+
+  return (
+    <div
+      data-testid={`bot-overview-memory-topic-${topic.name}`}
+      className="flex w-full items-center gap-2.5 rounded-[var(--radius-md)] px-2.5 py-1.5"
+    >
+      {content}
+    </div>
+  );
+}
+
 /**
  * Bot 概览页「资料」切页（双栏展示真实 Ello Bot 属性）：
  * - 左栏：运行配置（模型、思考深度、权限档位、项目目录、运行主机）与连接/技能（严禁废除的「工具 12」行）；
@@ -201,7 +276,7 @@ export function BotOverviewAboutTab({
       {/* 左栏：运行配置 + 连接与技能（零已废除的「工具」行） */}
       <div className="flex flex-col gap-6">
         <section className="flex flex-col gap-1">
-          <h2 className="px-2.5 pb-1 text-xs font-medium text-muted-foreground">
+          <h2 className="flex min-h-6 items-center px-2.5 text-xs font-medium text-muted-foreground">
             {pick({ zh: '运行配置', en: 'Runtime' })}
           </h2>
 
@@ -325,8 +400,8 @@ export function BotOverviewAboutTab({
 
       {/* 右栏：性格与记忆 + 启用/暂停与通知开关（零未实现假开关） */}
       <div className="flex flex-col gap-6">
-        <section className="flex flex-col gap-2">
-          <div className="flex items-center justify-between gap-2 px-2.5">
+        <section className="flex flex-col gap-1">
+          <div className="flex min-h-6 items-center justify-between gap-2 px-2.5">
             <h2 className="text-xs font-medium text-muted-foreground">
               {pick({ zh: '性格与记忆', en: 'Soul & memory' })}
             </h2>
@@ -369,7 +444,7 @@ export function BotOverviewAboutTab({
           />
 
           {/* MEMORY.md 只读索引摘要卡 */}
-          <div className="rounded-[var(--radius-paper)] bg-paper px-3.5 py-3 shadow-[var(--paper-lift)]">
+          <div className="mt-1 rounded-[var(--radius-paper)] bg-paper px-3.5 py-3 shadow-[var(--paper-lift)]">
             <div className="flex items-center gap-2">
               <BookOpen
                 aria-hidden="true"
@@ -428,45 +503,13 @@ export function BotOverviewAboutTab({
               </p>
             ) : (
               personalityAndMemory.memoryTopics.map((topic) => (
-                <button
+                <AboutMemoryTopicRow
                   key={topic.name}
-                  type="button"
-                  data-testid={`bot-overview-memory-topic-${topic.name}`}
-                  onClick={() => {
-                    onOpenMemoryTopic?.(topic.name);
-                  }}
-                  className="flex w-full cursor-pointer items-center gap-2.5 rounded-[var(--radius-md)] px-2.5 py-1.5 text-left transition-[background-color] duration-[var(--duration-row)] ease-[var(--ease-row)] outline-none hover:bg-foreground/[0.05] focus-visible:ring-2 focus-visible:ring-ring"
-                >
-                  <FileText
-                    aria-hidden="true"
-                    className="size-3.5 shrink-0 text-muted-foreground"
-                  />
-                  <span className="min-w-0 flex-1">
-                    <span className="flex items-center gap-1.5">
-                      <span className="truncate font-mono text-xs font-medium text-foreground">
-                        {topic.name}
-                      </span>
-                      <span className="shrink-0 rounded-[var(--radius-xs)] bg-foreground/[0.06] px-1.5 text-2xs text-muted-foreground">
-                        {topicTypeLabel(topic.type)}
-                      </span>
-                      {topic.maintenance === 'manual' ? (
-                        <span
-                          title={pick({ zh: '手动维护', en: 'Manual' })}
-                          className="inline-flex shrink-0 items-center text-muted-foreground"
-                        >
-                          <Lock aria-hidden="true" className="size-3" />
-                        </span>
-                      ) : null}
-                    </span>
-                    <span className="block truncate text-xs text-muted-foreground">
-                      {topic.description}
-                    </span>
-                  </span>
-                  <ChevronRight
-                    aria-hidden="true"
-                    className="size-3.5 shrink-0 text-muted-foreground"
-                  />
-                </button>
+                  topic={topic}
+                  typeLabel={topicTypeLabel(topic.type)}
+                  manualLabel={pick({ zh: '手动维护', en: 'Manual' })}
+                  onOpen={onOpenMemoryTopic}
+                />
               ))
             )}
           </div>

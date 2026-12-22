@@ -177,6 +177,7 @@ describe('SessionThumbnailCard & BotOverviewPage', () => {
           originBotId: 'bot-lead',
           originBotName: '@主控',
           originBotAvatar: 'preset:lead',
+          modelLabel: 'GPT-5.5 Codex',
           lastMessagePreview: '模块和 24 项单测都通过了。',
           state: 'asking',
           pendingQuestionTitle: 'OneBot 默认用哪种连接？',
@@ -190,6 +191,8 @@ describe('SessionThumbnailCard & BotOverviewPage', () => {
     expect(card).toHaveAttribute('data-state', 'asking');
     expect(card.textContent).toContain('主控 交代');
     expect(card.textContent).not.toContain('@主控');
+    // overview 档非 home 会话隐藏 modelLabel，避免顶部元信息行双侧截断
+    expect(card.textContent).not.toContain('GPT-5.5 Codex');
     expect(card.textContent).toContain('OneBot 默认用哪种连接？');
 
     await user.click(card);
@@ -205,6 +208,51 @@ describe('SessionThumbnailCard & BotOverviewPage', () => {
 
     fireEvent.keyDown(card, { key: 'Enter' });
     expect(onOpen).toHaveBeenCalledTimes(4);
+
+    // 长按重复触发 keydown (repeat=true) 时忽略，避免连发多次 onOpen
+    fireEvent.keyDown(card, { key: 'Enter', repeat: true });
+    fireEvent.keyDown(card, { key: ' ', repeat: true });
+    expect(onOpen).toHaveBeenCalledTimes(4);
+  });
+
+  it('shows modelLabel on overview home cards and on active/home sizes', () => {
+    render(
+      <>
+        <SessionThumbnailCard
+          size="overview"
+          session={{
+            id: 's-overview-home',
+            title: '主对话',
+            kind: 'home',
+            modelLabel: 'Sonnet 4.5',
+            lastMessagePreview: '本周计划已对齐。',
+            state: 'quiet',
+            updatedAt: minutesAgo(1),
+          }}
+        />
+        <SessionThumbnailCard
+          size="active"
+          session={{
+            id: 's-active-delegation',
+            title: '授权接口',
+            kind: 'delegation',
+            originBotName: '前端',
+            modelLabel: 'GPT-5.5 Codex',
+            lastMessagePreview: '已完成测试。',
+            state: 'unread',
+            updatedAt: minutesAgo(1),
+          }}
+        />
+      </>,
+    );
+
+    expect(
+      screen.getByTestId('session-thumbnail-card-s-overview-home').textContent,
+    ).toContain('Sonnet 4.5');
+    expect(
+      screen.getByTestId('session-thumbnail-card-s-active-delegation')
+        .textContent,
+    ).toContain('GPT-5.5 Codex');
   });
 
   it('renders empty state cleanly in zh-CN and en', () => {
@@ -294,7 +342,7 @@ describe('SessionThumbnailCard & BotOverviewPage', () => {
     await user.click(screen.getByRole('checkbox', { name: /包含已归档/ }));
     expect(screen.getByText('历史归档会话')).toBeInTheDocument();
 
-    // 按自动化来源芯片「每日巡检」筛选
+    // 按自动化来源芯片「每日巡检」筛选：占位符计数应与命中数（1）一致，不混加未筛选活跃会话数
     await user.click(screen.getByRole('button', { name: '每日巡检' }));
     expect(
       within(screen.getByTestId('bot-overview-quiet-list')).getAllByTestId(
@@ -302,6 +350,10 @@ describe('SessionThumbnailCard & BotOverviewPage', () => {
       ),
     ).toHaveLength(1);
     expect(screen.getByText('安静会话 2')).toBeInTheDocument();
+    expect(screen.getByRole('searchbox', { name: '搜索会话' })).toHaveAttribute(
+      'placeholder',
+      '搜索 1 个会话',
+    );
 
     // 清除筛选后测试搜索与「放到旁边」回调
     await user.click(screen.getByRole('button', { name: '清除筛选' }));
@@ -309,11 +361,67 @@ describe('SessionThumbnailCard & BotOverviewPage', () => {
     await user.type(searchInput, '权限按模式');
     expect(screen.getByText('权限按模式过滤')).toBeInTheDocument();
 
-    await user.click(
-      screen.getByRole('button', { name: '放到旁边：权限按模式过滤' }),
-    );
+    const targetRow = screen.getByTestId('bot-overview-session-row-q-1');
+    const besideBtn = within(targetRow).getByRole('button', {
+      name: '放到旁边：权限按模式过滤',
+    });
+    fireEvent.click(besideBtn);
     expect(onOpenBeside).toHaveBeenCalledTimes(1);
     expect(onOpenBeside).toHaveBeenCalledWith('q-1');
+  });
+
+  it('resets chats tab filter/pagination state on bot switch and omits beside/topic buttons when callbacks are absent', async () => {
+    const user = userEvent.setup();
+    const sessions = buildSampleSessions();
+    const { rerender } = render(
+      <BotOverviewPage
+        bot={SAMPLE_BOT}
+        sessions={sessions}
+        items={SAMPLE_ITEMS}
+        about={SAMPLE_ABOUT}
+        now={FIXED_NOW}
+      />,
+    );
+
+    // 未传 onOpenBeside 时不渲染任何「放到旁边」按钮
+    expect(
+      screen.queryByRole('button', { name: /放到旁边/ }),
+    ).not.toBeInTheDocument();
+
+    await user.click(screen.getByTestId('bot-overview-load-earlier'));
+    await user.click(screen.getByRole('checkbox', { name: /包含已归档/ }));
+    await user.type(
+      screen.getByRole('searchbox', { name: '搜索会话' }),
+      '权限按模式',
+    );
+
+    // 切换不同 bot.id 时局部筛选与分页状态自动重置
+    rerender(
+      <BotOverviewPage
+        bot={{ ...SAMPLE_BOT, id: 'bot-frontend', name: '前端' }}
+        sessions={sessions}
+        items={SAMPLE_ITEMS}
+        about={SAMPLE_ABOUT}
+        now={FIXED_NOW}
+      />,
+    );
+
+    expect(screen.getByRole('searchbox', { name: '搜索会话' })).toHaveValue('');
+    expect(
+      screen.getByRole('checkbox', { name: /包含已归档/ }),
+    ).not.toBeChecked();
+    expect(
+      within(screen.getByTestId('bot-overview-quiet-list')).getAllByTestId(
+        /^bot-overview-session-row-/,
+      ),
+    ).toHaveLength(6);
+
+    // 切到资料页：未传 onOpenMemoryTopic 时单篇记忆行降级为非交互 div
+    await user.click(screen.getByRole('tab', { name: '资料' }));
+    const topicNode = screen.getByTestId(
+      'bot-overview-memory-topic-sqlite-write-discipline',
+    );
+    expect(topicNode.tagName).toBe('DIV');
   });
 
   it('groups items in 4 buckets, invokes onOpenItem without mutating status, and omits abolished fake Tools row in About tab', async () => {
@@ -345,13 +453,17 @@ describe('SessionThumbnailCard & BotOverviewPage', () => {
     expect(itemsList.textContent).toContain('等待中');
     expect(itemsList.textContent).toContain('已完成');
 
-    // 点击任意任务行仅回调 onOpenItem，且状态分组不变
-    await user.click(screen.getByTestId('bot-overview-item-row-item-needs'));
+    // 点击任意任务行仅回调 onOpenItem，且状态分组不变；同名会话不重复拼接主标题
+    const needsRow = screen.getByTestId('bot-overview-item-row-item-needs');
+    expect(needsRow.textContent).toContain('OneBot 默认用哪种连接？');
+    expect(needsRow.textContent).not.toContain('OneBot 连接器拆分 · ');
+    await user.click(needsRow);
     expect(onOpenItem).toHaveBeenCalledTimes(1);
     expect(onOpenItem).toHaveBeenCalledWith('item-needs');
-    expect(
-      screen.getByTestId('bot-overview-item-row-item-needs').closest('section'),
-    ).toHaveAttribute('data-status-group', 'needs_you');
+    expect(needsRow.closest('section')).toHaveAttribute(
+      'data-status-group',
+      'needs_you',
+    );
 
     // 切到「资料」切页
     await user.click(screen.getByRole('tab', { name: '资料' }));
@@ -413,6 +525,7 @@ describe('SessionThumbnailCard & BotOverviewPage', () => {
             title: 'Confirm OneBot transport',
             status: 'needs_you',
             sessionTitle: 'OneBot split',
+            pendingQuestionTitle: 'Forward or reverse WS?',
             updatedAt: minutesAgo(5),
           },
         ]}
@@ -450,6 +563,10 @@ describe('SessionThumbnailCard & BotOverviewPage', () => {
 
     await user.click(screen.getByRole('tab', { name: /Items/ }));
     expect(screen.getByText('Needs you')).toBeInTheDocument();
+    expect(screen.getByText('OneBot split')).not.toHaveClass('text-warning');
+    expect(screen.getByText('Forward or reverse WS?')).toHaveClass(
+      'text-warning',
+    );
     expect(root.textContent).not.toMatch(/[\u4e00-\u9fff]/);
 
     await user.click(screen.getByRole('tab', { name: 'About' }));

@@ -73,6 +73,41 @@ describe('bot-overview-helpers', () => {
     ]);
   });
 
+  it('prefers unarchived home session even when an archived home precedes it', () => {
+    const sessions: SessionThumbnailItem[] = [
+      makeSession({
+        id: 'home-archived',
+        kind: 'home',
+        archived: true,
+        updatedAt: hoursAgo(10),
+      }),
+      makeSession({
+        id: 'home-active',
+        kind: 'home',
+        archived: false,
+        updatedAt: hoursAgo(1),
+      }),
+      makeSession({ id: 'q-1', state: 'quiet', updatedAt: hoursAgo(2) }),
+    ];
+
+    const withArchived = partitionBotSessions(sessions, true);
+    expect(withArchived.homeSession?.id).toBe('home-active');
+    expect(withArchived.quietSessions.map((s) => s.id)).toEqual([
+      'q-1',
+      'home-archived',
+    ]);
+
+    const onlyArchivedHome = [sessions[0], sessions[2]].filter(
+      (item): item is SessionThumbnailItem => Boolean(item),
+    );
+    expect(
+      partitionBotSessions(onlyArchivedHome, false).homeSession,
+    ).toBeNull();
+    expect(partitionBotSessions(onlyArchivedHome, true).homeSession?.id).toBe(
+      'home-archived',
+    );
+  });
+
   it('collects deduplicated bot and workflow origin filter chips and filters accurately', () => {
     const sessions: SessionThumbnailItem[] = [
       makeSession({

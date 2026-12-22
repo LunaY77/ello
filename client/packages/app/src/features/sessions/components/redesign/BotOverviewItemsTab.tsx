@@ -89,17 +89,18 @@ export function BotOverviewItemsTab({
             </h2>
 
             {groupItems.map((item) => {
+              const trimmedTitle = item.title.trim();
               const sessionLabel = item.sessionTitle?.trim() || null;
               const questionLabel =
                 isNeedsYou &&
                 item.pendingQuestionTitle?.trim() &&
-                item.pendingQuestionTitle.trim() !== item.title.trim()
+                item.pendingQuestionTitle.trim() !== trimmedTitle
                   ? item.pendingQuestionTitle.trim()
                   : null;
-              const subtitle =
-                sessionLabel && questionLabel
-                  ? `${sessionLabel} · ${questionLabel}`
-                  : (questionLabel ?? sessionLabel);
+              const showSessionLabel =
+                Boolean(sessionLabel) &&
+                !(questionLabel && sessionLabel === trimmedTitle);
+              const hasSubtitle = showSessionLabel || Boolean(questionLabel);
 
               return (
                 <button
@@ -127,16 +128,15 @@ export function BotOverviewItemsTab({
                     >
                       {item.title}
                     </span>
-                    {subtitle ? (
-                      <span
-                        className={cn(
-                          'block truncate text-xs',
-                          questionLabel
-                            ? 'text-warning'
-                            : 'text-muted-foreground',
-                        )}
-                      >
-                        {subtitle}
+                    {hasSubtitle ? (
+                      <span className="block truncate text-xs text-muted-foreground">
+                        {showSessionLabel ? <span>{sessionLabel}</span> : null}
+                        {showSessionLabel && questionLabel ? (
+                          <span aria-hidden="true"> · </span>
+                        ) : null}
+                        {questionLabel ? (
+                          <span className="text-warning">{questionLabel}</span>
+                        ) : null}
                       </span>
                     ) : null}
                   </span>
