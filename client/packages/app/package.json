@@ -13,12 +13,11 @@
     "e2e": "playwright test",
     "lint": "eslint --cache --cache-location .eslintcache src scripts e2e .storybook --max-warnings 0",
     "lint:fix": "eslint --cache --cache-location .eslintcache src scripts e2e .storybook --fix",
-    "format": "prettier --write \"src/**/*.{ts,tsx,css}\" \"scripts/**/*.ts\" \"e2e/**/*.ts\" \".storybook/**/*.{ts,tsx}\" \"*.{ts,js}\"",
-    "format:check": "prettier --check \"src/**/*.{ts,tsx,css}\" \"scripts/**/*.ts\" \"e2e/**/*.ts\" \".storybook/**/*.{ts,tsx}\" \"*.{ts,js}\"",
+    "format": "prettier --write \"src/**/*.{ts,tsx,css}\" \"e2e/**/*.ts\" \".storybook/**/*.{ts,tsx}\" \"*.{ts,js}\"",
+    "format:check": "prettier --check \"src/**/*.{ts,tsx,css}\" \"e2e/**/*.ts\" \".storybook/**/*.{ts,tsx}\" \"*.{ts,js}\"",
     "storybook": "storybook dev -p 6006",
     "build-storybook": "pnpm --filter @ello/desktop-contract build && storybook build",
     "verify-storybook": "node scripts/verify-storybook.mjs",
-    "fake-backend": "node scripts/fake-backend.ts",
     "gen:api": "openapi-typescript ../../../docs/openapi.json -o src/lib/api/schema.d.ts && prettier --ignore-path=NONE --write src/lib/api/schema.d.ts"
   },
   "dependencies": {

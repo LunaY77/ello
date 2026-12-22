@@ -11,7 +11,7 @@
 ### 1.1 受控资产与本地草稿隔离
 
 - **受 Git 追踪的权威资产**：
-  - 双流水线 `.github/workflows/ci.yml`（按变更路径精准触发 OpenAPI 零漂移校验、`client_app`、`client_desktop`、`magpie`、`storybook`、离线 `e2e` 与编译版 Go `go_e2e`）与 `.github/workflows/go-server.yml`（Linux / Windows 双平台运行 `server/` 与 `cli/` 的 `golangci-lint` v2、`golangci-lint fmt --diff`、`go test -race` 及 `bash server/script/check_arch.sh`）；
+  - 双流水线 `.github/workflows/ci.yml`（按变更路径精准触发 OpenAPI 零漂移校验、`client_app`、`client_desktop`、`magpie`、`storybook` 与统一编译版 Go `go_e2e` Playwright 套件）与 `.github/workflows/go-server.yml`（Linux / Windows 双平台运行 `server/` 与 `cli/` 的 `golangci-lint` v2、`golangci-lint fmt --diff`、`go test -race` 及 `bash server/script/check_arch.sh`）；
   - `go.work`、`idl/`、`server/`、`cli/`、`client/`、`skills/ello/`、`integrations/`、`deploy/`、`scripts/`、`Makefile`、`DESIGN.md`、`*AGENTS.md` 与 `docs/`（33 篇横纵双轨文档 + 自动生成的 `docs/openapi.json`）。
 - **严禁提交的本地工作目录（已列入 `.gitignore`）**：
   - `docs/research/`、`docs/.scratch/`、`docs/implementation/`、`design/mockups/`；仓库不设 `adr/` 目录。任何自动化工具或脚本均不得触碰未入库的本地调研目录。
@@ -30,7 +30,7 @@ flowchart LR
 **关键流程纪律**：
 1. **物理隔离开发**：所有编码严格在基于 `origin/dev` 创建的独立 Git Worktree（如 `./scripts/wt.sh create <type>/<issue-id>-<slug> dev`）中执行，严禁直接向 `dev` 或 `master` 推送，也不用裸 `git stash` 跨任务暂存。
 2. **契约先行与双目录同步**：
-   - 修改 `idl/` 后立即执行 `make openapi`（连跑两次必须零 `git diff`）与 `pnpm --dir client --filter @ello/app gen:api`，并在同一 PR 内同步更新两份 `fake-backend.ts`；
+   - 修改 `idl/` 后立即执行 `make openapi`（连跑两次必须零 `git diff`）与 `pnpm --dir client --filter @ello/app gen:api`；Playwright E2E 统一对接真实编译版 Go `ello-server` + 本地 `MockOpenAIServer`，无需在假后端复刻 Go 业务逻辑（`client/packages/app/src/testing/fake-backend.ts` 仅保留作为静态 Storybook / Vitest 的轻量内存 stub）；
    - 修改 `skills/ello/**` 时必须与 `server/biz/service/session/prompt/bundled/ello/**` 保持字节级一致（由 `go test ./biz/service/session/prompt/...` 强制守护）。
 3. **提交与 PR 规范**：Commit 标题遵循 Conventional Commits（`feat:` / `fix:` / `refactor:` / `docs:` / `test:` / `chore:`），不写临时施工编号，**严禁添加 `Co-Authored-By` 或任何 AI 署名行**；所有正式 PR 均以正常 Open PR 指向 `dev`（不使用 Draft PR 挂起流程），并在正文如实附上本地静态门禁与 L1/L2/L3 实测输出。
 
@@ -72,7 +72,7 @@ flowchart LR
 
 ## 4. 静态门禁与三层真机验证标准（L1 / L2 / L3）
 
-除常规离线静态与单元测试门禁（`make check`、`make storybook-check`、`./scripts/run-smoke.sh`）外，凡触及 HTTP、SSE、WebSocket、Harness、Runtime、CLI 或桌面端联调的改动，**严禁仅凭 Mock 单测放行**，必须按改动影响面执行三层真实进程验证，并在 PR 中贴出真实输出与精确 PID 清场证明：
+除常规离线静态与单元测试门禁（`make check`、`make storybook-check`）外，全量 Playwright E2E（`./scripts/run-smoke.sh` / `make app-go-e2e`）统一在隔离临时 `ELLO_HOME` 下对接真实编译版 Go `ello-server` + 本地 `MockOpenAIServer`。凡触及 HTTP、SSE、WebSocket、Harness、Runtime、CLI 或桌面端联调的改动，**严禁仅凭 Mock 单测放行**，必须按改动影响面执行三层真实进程验证，并在 PR 中贴出真实输出与精确 PID 清场证明：
 
 | 验证层级 | 运行环境与真实组件 | 必跑触发范围 | 标准执行方式与通过判据 |
 | :--- | :--- | :--- | :--- |

@@ -1,4 +1,4 @@
-.PHONY: check go-check client-check storybook-check magpie-check openapi build app-smoke app-go-e2e app-desktop langfuse-up langfuse-down
+.PHONY: check go-check client-check storybook-check magpie-check openapi build app-go-e2e app-desktop langfuse-up langfuse-down
 
 check: go-check client-check magpie-check
 
@@ -34,13 +34,9 @@ storybook-check:
 	pnpm --dir client --filter @ello/app build-storybook
 	pnpm --dir client --filter @ello/app verify-storybook
 
-# Web 版对着 scripts/fake-backend.ts 的冒烟测试（Playwright Chromium）；不调用模型，不纳入 make check
-app-smoke:
-	pnpm --dir client --filter @ello/app e2e
-
-# Web 版对着编译版 Go ello-server 的全栈 Playwright E2E；零外部模型费用，不纳入 make check
+# Web 版对着编译版 Go ello-server + 本地 MockOpenAIServer 的全量 Playwright E2E；零外部模型费用，不纳入 make check
 app-go-e2e:
-	pnpm --dir client --filter @ello/app exec playwright test --config playwright.go-server.config.ts
+	./scripts/run-smoke.sh
 
 # Electron 桌面壳层开发与构建（本地一键启动可运行 pnpm --dir client desktop:dev）；不纳入 make check
 app-desktop:

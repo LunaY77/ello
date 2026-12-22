@@ -1,19 +1,33 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 
-import { SEED_BOT_IDS } from '../src/testing/fake-seed';
-
 import { connectToShell, openBotHistoryChat } from './connect-helper';
-import { startFakeShell, type FakeShell } from './fake-shell';
+import {
+  DEFAULT_WORKSPACE_FILES,
+  seedStandardWorkspace,
+  startGoServer,
+  startMockOpenAIServer,
+  trackBrowserErrors,
+  type GoServerHandle,
+  type MockOpenAIHandle,
+} from './go-server-launcher';
 
-let shell: FakeShell | null = null;
+let server: GoServerHandle | null = null;
+let mockOpenAI: MockOpenAIHandle | null = null;
 
 test.afterEach(async () => {
-  await shell?.stop();
-  shell = null;
+  const activeServer = server;
+  const activeMock = mockOpenAI;
+  server = null;
+  mockOpenAI = null;
+  try {
+    await activeServer?.stop();
+  } finally {
+    await activeMock?.stop();
+  }
 });
 
-async function connectAndOpenSession(page: Page, url: string) {
-  await connectToShell(page, url);
+async function connectAndOpenSession(page: Page, url: string, token: string) {
+  await connectToShell(page, url, token);
   await openBotHistoryChat(page, 'Dev Lead', 'AgentCatalog 权限审查');
   const composer = page.getByRole('textbox', { name: '消息' });
   await expect(composer).toBeVisible();
@@ -31,17 +45,50 @@ async function clearComposer(page: Page, composer: Locator) {
 test('inline @bot, /skill (with conditional description bar), /cmd atomic chips and single-keystroke Backspace delete', async ({
   page,
 }) => {
-  const consoleErrors: string[] = [];
-  page.on('console', (msg) => {
-    if (msg.type() === 'error') consoleErrors.push(msg.text());
+  mockOpenAI = await startMockOpenAIServer(() => ({
+    content: '已审查 `python/ello/agents/__init__.py` 权限白名单实现。',
+    usage: {
+      prompt_tokens: 18_400,
+      completion_tokens: 320,
+      total_tokens: 18_720,
+    },
+  }));
+
+  // Expose two available models (`openai`, `gemini`) and unavailable models (`anthropic`, etc.)
+  // directly from real Go ello-server's DefaultModelCatalog.
+  server = await startGoServer({
+    extraEnv: {
+      OPENAI_API_KEY: 'sk-local-go-e2e-mock',
+      OPENAI_BASE_URL: mockOpenAI.url,
+      ELLO_OPENAI_MODEL: 'gpt-5.2',
+      GEMINI_API_KEY: 'gm-local-go-e2e-mock',
+    },
+    workspaceFiles: DEFAULT_WORKSPACE_FILES,
   });
-  shell = await startFakeShell();
+
+  const seeded = await seedStandardWorkspace(server, {
+    createAclSession: true,
+    createWt5Session: true,
+    devLeadModel: 'openai',
+  });
+  const aclSessionId = seeded.aclSessionId ?? '';
+
+  // Run one real turn so Go ello-server records non-zero context tokens and breakdown.
+  const seedTurn = await server.sendMessage(
+    aclSessionId,
+    'Inspect AgentCatalog permissions',
+  );
+  expect(seedTurn.status).toBe(202);
+  await server.waitForSessionIdle(aclSessionId, { minSeq: 2 });
+
+  const failures = trackBrowserErrors(page, server.url);
   await page.setViewportSize({ width: 1024, height: 720 });
-  const composer = await connectAndOpenSession(page, shell.url);
+  const composer = await connectAndOpenSession(page, server.url, server.token);
 
   // 0. 验证 1024×720 三栏窄视口下工具栏控件零重叠、模型按钮可读、空占位符不裁切
-  const modelBtn = page.getByRole('button', { name: /Claude Opus 5\.5/ });
-  const ctxBtn = page.getByRole('button', { name: /Context / });
+  const modelBtn = page.getByTestId('model-picker-trigger');
+  const ctxBtn = page.getByTestId('context-popover-trigger');
+  await expect(modelBtn).toContainText('openai');
   const modelBox = await modelBtn.boundingBox();
   const ctxBox = await ctxBtn.boundingBox();
   expect(modelBox).not.toBeNull();
@@ -71,32 +118,28 @@ test('inline @bot, /skill (with conditional description bar), /cmd atomic chips 
   // 2. C15: `$` 彻底静默不弹窗；句中 `/` 仅展示 Skills + 底部条件描述条 + 选中为 `skill_ref` 原子块 + 单次 Backspace 整删
   await page.keyboard.type('$100 ');
   await expect(page.getByRole('listbox')).toHaveCount(0);
-  await page.keyboard.type('/');
+  await page.keyboard.type('/pr-sum');
   const descBar = page.getByTestId('suggest-description-bar');
   await expect(descBar).toBeVisible();
-  await page.keyboard.press('ArrowDown');
-  await expect(descBar).toBeVisible();
   await page.keyboard.press('Enter');
-  const skillToken = composer.locator(
-    '[data-token-kind="skill_ref"][data-token-id="skill:pr-sum"]',
-  );
+  const skillToken = composer.locator('[data-token-kind="skill_ref"]').first();
   await expect(skillToken).toBeVisible();
   await expect(skillToken).toHaveText('pr-sum');
   await page.keyboard.press('Backspace');
-  await expect(skillToken).toHaveCount(0);
-  // 清空 `$100 ` 前缀，为后续 @bot 混排断言做准备
-  await page.keyboard.press('Meta+a');
-  await page.keyboard.press('Backspace');
+  await expect(composer.locator('[data-token-kind="skill_ref"]')).toHaveCount(
+    0,
+  );
+  await clearComposer(page, composer);
 
   // 3. 多 @bot + @file 内联保序混排：芯片后自动补单空格（无需手动敲空格），且支持行右侧 `会话 ▸` 渐进钻取
   await page.keyboard.type('Ask @dev');
   await expect(page.getByRole('listbox', { name: '选择 Bot' })).toBeVisible();
   await expect(
-    page.getByTestId(`mention-chats-drill-${SEED_BOT_IDS.devLead}`),
+    page.getByTestId(`mention-chats-drill-${seeded.devLead.id}`),
   ).toBeVisible();
   await page.keyboard.press('Enter');
   const devToken = composer.locator(
-    `[data-token-kind="bot_mention"][data-token-id="${SEED_BOT_IDS.devLead}"]`,
+    `[data-token-kind="bot_mention"][data-token-id="${seeded.devLead.id}"]`,
   );
   await expect(devToken).toBeVisible();
   await expect(devToken).toHaveText('Dev Lead');
@@ -104,6 +147,9 @@ test('inline @bot, /skill (with conditional description bar), /cmd atomic chips 
   // 不手动输入前导空格，验证自动补空格让 `check` 清晰分离
   await page.keyboard.type('check @__init__');
   await expect(page.getByRole('listbox', { name: '选择 Bot' })).toBeVisible();
+  await expect(
+    page.getByRole('option', { name: /__init__\.py/ }).first(),
+  ).toBeVisible();
   await page.keyboard.press('Enter');
   const fileToken = composer.locator('[data-token-kind="file_mention"]');
   await expect(fileToken).toBeVisible();
@@ -112,7 +158,7 @@ test('inline @bot, /skill (with conditional description bar), /cmd atomic chips 
   // 钻取 `会话 ▸` 选择特定会话，生成带克制次级会话标签的精准 bot_mention
   await page.keyboard.type('then @dev');
   await expect(page.getByRole('listbox', { name: '选择 Bot' })).toBeVisible();
-  await page.getByTestId(`mention-chats-drill-${SEED_BOT_IDS.devLead}`).click();
+  await page.getByTestId(`mention-chats-drill-${seeded.devLead.id}`).click();
   await expect(
     page.getByRole('listbox', { name: /Dev Lead 其他对话/ }),
   ).toBeVisible();
@@ -151,23 +197,20 @@ test('inline @bot, /skill (with conditional description bar), /cmd atomic chips 
     (modelBoxAfterPerm?.x ?? 0) + (modelBoxAfterPerm?.width ?? 0),
   ).toBeLessThanOrEqual((ctxBoxAfterPerm?.x ?? 0) + 1);
 
-  // 5. Antigravity 风格极简模型列表（无 Harness 切换、无 Usage/Upgrade/New）+ 右侧悬浮思考强度浮层 + 不可用备选切换
+  // 5. Antigravity 风格极简模型列表（无 Harness 切换）+ 右侧悬浮思考强度浮层 + 独立档位记忆 + 不可用备选切换
   await modelBtn.click();
   const modelMenu = page.getByTestId('model-picker-menu');
   await expect(modelMenu).toBeVisible();
   await expect(modelMenu.getByRole('tablist')).toHaveCount(0);
   await expect(
-    modelMenu.getByRole('menuitemradio', { name: /Claude Sonnet 5\.5/ }),
+    modelMenu.getByRole('menuitemradio', { name: /gemini/ }),
   ).toBeVisible();
 
-  // 悬浮到 Claude Sonnet 5.5：右侧展开思考强度二级浮层，悬停移入点击「高」同时切换模型与思考强度
-  await modelMenu
-    .getByRole('menuitemradio', { name: /Claude Sonnet 5\.5/ })
-    .hover();
+  // 悬浮到 gemini：右侧展开思考强度二级浮层，非当前选中模型自身当前档位（「中」）必须清晰打勾
+  await modelMenu.getByRole('menuitemradio', { name: /gemini/ }).hover();
   const effortFlyout = page.getByTestId('thinking-effort-flyout');
   await expect(effortFlyout).toBeVisible();
   await expect(effortFlyout).toContainText('思考强度');
-  // 问题 2：非当前选中模型（Sonnet）悬浮时，其自身当前档位（「中」）必须清晰打勾
   await expect(
     effortFlyout.getByRole('menuitemradio', { name: '中', exact: true }),
   ).toHaveAttribute('aria-checked', 'true');
@@ -184,47 +227,47 @@ test('inline @bot, /skill (with conditional description bar), /cmd atomic chips 
     .click();
   await expect(modelMenu).toHaveCount(0);
   await expect(page.getByTestId('model-picker-trigger')).toContainText(
-    'Claude Sonnet 5.5',
+    'gemini',
   );
 
-  // 问题 1 + 问题 2：再次打开，验证 Opus 仍保持独立的「中」（不被 Sonnet 的「高」污染），且悬浮非当前 Opus 时「中」打勾；将 Opus 切到「超高」后，Sonnet 仍保持独立的「高」且悬浮时「高」打勾
+  // 再次打开：验证 openai 仍保持独立的「中」，将其切到「低」后，gemini 仍保持独立的「高」
   await page.getByTestId('model-picker-trigger').click();
   const reopenMenu = page.getByTestId('model-picker-menu');
-  const opusOption = reopenMenu.getByRole('menuitemradio', {
-    name: /Claude Opus 5\.5/,
+  const openaiOption = reopenMenu.getByRole('menuitemradio', {
+    name: /openai/,
   });
-  await expect(opusOption).toContainText('中');
-  await opusOption.hover();
-  const opusFlyout = page.getByTestId('thinking-effort-flyout');
+  await expect(openaiOption).toContainText('中');
+  await openaiOption.hover();
+  const openaiFlyout = page.getByTestId('thinking-effort-flyout');
   await expect(
-    opusFlyout.getByRole('menuitemradio', { name: '中', exact: true }),
+    openaiFlyout.getByRole('menuitemradio', { name: '中', exact: true }),
   ).toHaveAttribute('aria-checked', 'true');
-  await opusFlyout
-    .getByRole('menuitemradio', { name: '超高', exact: true })
+  await openaiFlyout
+    .getByRole('menuitemradio', { name: '低', exact: true })
     .click();
 
   await page.getByTestId('model-picker-trigger').click();
   const verifyIndependentMenu = page.getByTestId('model-picker-menu');
-  const sonnetAfterOpus = verifyIndependentMenu.getByRole('menuitemradio', {
-    name: /Claude Sonnet 5\.5/,
+  const geminiAfterOpenAI = verifyIndependentMenu.getByRole('menuitemradio', {
+    name: /gemini/,
   });
-  await expect(sonnetAfterOpus).toContainText('高');
-  await sonnetAfterOpus.hover();
+  await expect(geminiAfterOpenAI).toContainText('高');
+  await geminiAfterOpenAI.hover();
   await expect(
     page
       .getByTestId('thinking-effort-flyout')
       .getByRole('menuitemradio', { name: '高', exact: true }),
   ).toHaveAttribute('aria-checked', 'true');
 
-  // 悬浮不可用模型 Claude Fable 5.1，核验右侧浮层备选切换按钮不溢出
+  // 悬浮不可用模型 anthropic，核验右侧浮层备选切换按钮不溢出
   const unavailableRow = verifyIndependentMenu.getByRole('menuitemradio', {
-    name: /Claude Fable 5\.1.*不可用/,
+    name: /anthropic.*不可用/,
   });
   await expect(unavailableRow).toBeVisible();
   await unavailableRow.hover();
   const fallbackBtn = page
     .getByTestId('thinking-effort-flyout')
-    .getByRole('button', { name: /切换至 Claude Sonnet 5\.5/ });
+    .getByRole('button', { name: /切换至 / });
   await expect(fallbackBtn).toBeVisible();
   const fallbackOverflow = await fallbackBtn.evaluate(
     (el) => el.scrollHeight - el.clientHeight,
@@ -239,7 +282,7 @@ test('inline @bot, /skill (with conditional description bar), /cmd atomic chips 
   await page.keyboard.press('Escape');
   await expect(page.getByRole('button', { name: '压缩历史' })).toHaveCount(0);
 
-  // 6. 问题 4：粘贴含 @bot / @file / /skill: / /cmd 与邮箱/金额/色值反例的纯文本回 Composer，验证自动解析为无符号原子块且可单键整删
+  // 6. 粘贴含 @bot / @file / /skill: / /cmd 与邮箱/金额/色值反例的纯文本回 Composer，验证自动解析为无符号原子块
   await clearComposer(page, composer);
   await composer.evaluate((el) => {
     const dt = new DataTransfer();
@@ -258,7 +301,7 @@ test('inline @bot, /skill (with conditional description bar), /cmd atomic chips 
   await expect(composer.locator('[data-composer-token="true"]')).toHaveCount(4);
   await expect(
     composer.locator(
-      `[data-token-kind="bot_mention"][data-token-id="${SEED_BOT_IDS.devLead}"]`,
+      `[data-token-kind="bot_mention"][data-token-id="${seeded.devLead.id}"]`,
     ),
   ).toHaveText('Dev Lead');
   await expect(
@@ -267,9 +310,7 @@ test('inline @bot, /skill (with conditional description bar), /cmd atomic chips 
     ),
   ).toHaveText('bar.ts');
   await expect(
-    composer.locator(
-      '[data-token-kind="skill_ref"][data-token-id="skill:review"]',
-    ),
+    composer.locator('[data-token-kind="skill_ref"]').first(),
   ).toHaveText('review');
   await expect(
     composer.locator(
@@ -324,18 +365,45 @@ test('inline @bot, /skill (with conditional description bar), /cmd atomic chips 
     (enCtxBox?.x ?? 0) + 1,
   );
 
-  expect(consoleErrors).toEqual([]);
+  expect(failures).toEqual([]);
 });
 
 test('running Stop ↔ Steer morphing and ⌘Enter Queue inversion with single StrictMode promote', async ({
   page,
 }) => {
-  const consoleErrors: string[] = [];
+  let releaseFirstTurn: () => void = () => undefined;
+  const firstTurnGate = new Promise<void>((resolveGate) => {
+    releaseFirstTurn = resolveGate;
+  });
+
+  mockOpenAI = await startMockOpenAIServer((ctx) => {
+    if (ctx.lastUserText.includes('检查权限过滤逻辑')) {
+      return {
+        reasoning: '正在检查权限过滤逻辑并整理报告…',
+        beforeComplete: () => firstTurnGate,
+        content: '权限过滤报告已完成。',
+      };
+    }
+    return {
+      content: `已收到插队补充：${ctx.lastUserText}`,
+    };
+  });
+
+  server = await startGoServer({
+    extraEnv: {
+      OPENAI_API_KEY: 'sk-local-go-e2e-mock',
+      OPENAI_BASE_URL: mockOpenAI.url,
+      ELLO_OPENAI_MODEL: 'gpt-5.2',
+    },
+    workspaceFiles: DEFAULT_WORKSPACE_FILES,
+  });
+  const seeded = await seedStandardWorkspace(server, {
+    createAclSession: true,
+  });
+
+  const failures = trackBrowserErrors(page, server.url);
   let messagePostCount = 0;
   let promotePostCount = 0;
-  page.on('console', (msg) => {
-    if (msg.type() === 'error') consoleErrors.push(msg.text());
-  });
   page.on('request', (req) => {
     if (
       req.method() === 'POST' &&
@@ -350,98 +418,102 @@ test('running Stop ↔ Steer morphing and ⌘Enter Queue inversion with single S
       promotePostCount += 1;
     }
   });
-  shell = await startFakeShell({
-    FAKE_BACKEND_STEP_MS: '8000',
-    FAKE_BACKEND_CHAR_MS: '300',
-  });
-  await page.setViewportSize({ width: 1440, height: 900 });
-  const composer = await connectAndOpenSession(page, shell.url);
 
-  // 发送一条消息触发流式运行
-  await composer.click();
-  await page.keyboard.type('检查权限过滤逻辑并输出报告');
-  await page.keyboard.press('Enter');
-  await expect.poll(() => messagePostCount).toBe(1);
+  try {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const composer = await connectAndOpenSession(
+      page,
+      server.url,
+      server.token,
+    );
 
-  // 运行中空输入：显示停止按钮
-  const stopBtn = page.locator('[data-action-mode="stop"]');
-  await expect(stopBtn).toBeVisible();
+    // 发送一条消息触发真实 Go Native 流式运行（由 firstTurnGate 确定性保持在 running 态）
+    await composer.click();
+    await page.keyboard.type('检查权限过滤逻辑并输出报告');
+    await page.keyboard.press('Enter');
+    await expect.poll(() => messagePostCount).toBe(1);
 
-  // 运行中键入字符：按钮平滑变形为钴蓝 Steer（插队）
-  await composer.click();
-  await page.keyboard.type('顺便补充边界单测');
-  const steerBtn = page.locator('[data-action-mode="steer"]');
-  await expect(steerBtn).toBeVisible();
+    // 运行中空输入：显示停止按钮
+    const stopBtn = page.locator('[data-action-mode="stop"]');
+    await expect(stopBtn).toBeVisible();
 
-  // ⌘Enter / Ctrl+Enter 单次反转入队，弹出内联队列条并回到 Stop 态
-  await page.keyboard.press('ControlOrMeta+Enter');
-  await expect(page.getByTestId('composer-queue-bar')).toContainText(
-    '顺便补充边界单测',
-  );
-  await expect(stopBtn).toBeVisible();
+    // 运行中键入字符：按钮平滑变形为钴蓝 Steer（插队）
+    await composer.click();
+    await page.keyboard.type('顺便补充边界单测');
+    const steerBtn = page.locator('[data-action-mode="steer"]');
+    await expect(steerBtn).toBeVisible();
 
-  // ⌥Up 撤回队尾至输入框编辑
-  await composer.click();
-  await page.keyboard.press('Alt+ArrowUp');
-  await expect(page.getByTestId('composer-queue-bar')).toHaveCount(0);
-  await expect(composer).toContainText('顺便补充边界单测');
-  await expect(steerBtn).toBeVisible();
+    // ⌘Enter / Ctrl+Enter 单次反转入队，弹出内联队列条并回到 Stop 态
+    await page.keyboard.press('ControlOrMeta+Enter');
+    await expect(page.getByTestId('composer-queue-bar')).toContainText(
+      '顺便补充边界单测',
+    );
+    await expect(stopBtn).toBeVisible();
 
-  // 再次入队并使用 ⇧⌘Enter 立即发射队首：StrictMode 下仅触发一次 promote POST 且零 console.error
-  await page.keyboard.press('ControlOrMeta+Enter');
-  await expect(page.getByTestId('composer-queue-bar')).toBeVisible();
-  await page.keyboard.press('ControlOrMeta+Shift+Enter');
-  await expect(page.getByTestId('composer-queue-bar')).toHaveCount(0);
-  await expect.poll(() => promotePostCount).toBe(1);
-  await expect(
-    page
-      .getByRole('log', { name: '对话' })
-      .getByText('顺便补充边界单测', { exact: true }),
-  ).toHaveCount(1);
-  expect(promotePostCount).toBe(1);
-  expect(consoleErrors).toEqual([]);
+    // ⌥Up 撤回队尾至输入框编辑
+    await composer.click();
+    await page.keyboard.press('Alt+ArrowUp');
+    await expect(page.getByTestId('composer-queue-bar')).toHaveCount(0);
+    await expect(composer).toContainText('顺便补充边界单测');
+    await expect(steerBtn).toBeVisible();
+
+    // 再次入队并使用 ⇧⌘Enter 立即发射队首：StrictMode 下仅触发一次 promote POST 且零错误
+    await page.keyboard.press('ControlOrMeta+Enter');
+    await expect(page.getByTestId('composer-queue-bar')).toBeVisible();
+    await page.keyboard.press('ControlOrMeta+Shift+Enter');
+    await expect(page.getByTestId('composer-queue-bar')).toHaveCount(0);
+    await expect.poll(() => promotePostCount).toBe(1);
+
+    // Release gate so promoted mid-run steer message finishes cleanly without hanging teardown
+    releaseFirstTurn();
+    await expect(
+      page
+        .getByRole('log', { name: '对话' })
+        .getByText('已收到插队补充：顺便补充边界单测', { exact: true }),
+    ).toHaveCount(1);
+    await server.waitForSessionIdle(seeded.aclSessionId ?? '');
+    expect(promotePostCount).toBe(1);
+    expect(failures).toEqual([]);
+  } finally {
+    releaseFirstTurn();
+  }
 });
 
 test('32-model ModelPickerPopover scrolls internally and dynamically aligns & clamps thinking-effort flyout across top, middle, and bottom rows', async ({
   page,
 }) => {
-  const consoleErrors: string[] = [];
-  page.on('console', (msg) => {
-    if (msg.type() === 'error') consoleErrors.push(msg.text());
-  });
-  shell = await startFakeShell();
+  mockOpenAI = await startMockOpenAIServer(() => ({ content: 'OK' }));
 
-  // Intercept /v1/harnesses to provide 32 Claude Code models matching real-world long catalog
-  await page.route('**/v1/harnesses*', async (route) => {
-    const response = await route.fetch();
-    const json = (await response.json()) as {
-      items?: Array<{
-        harness_id: string;
-        models: Array<Record<string, unknown>>;
-      }>;
+  // Load 32 models natively via real Go ello-server `$ELLO_HOME/models.json` hot-reload catalog.
+  const models = Array.from({ length: 32 }, (_, idx) => {
+    const label = `native-long-model-${String(idx + 1).padStart(2, '0')} (pool-${idx % 4})`;
+    return {
+      id: label,
+      name: label,
+      context: 1_000_000,
+      output: 16_384,
+      images: true,
+      efforts: ['low', 'medium', 'high'],
     };
-    const claudeHarness = json.items?.find(
-      (item) => item.harness_id === 'claude',
-    );
-    if (claudeHarness) {
-      const generatedModels = Array.from({ length: 32 }, (_, idx) => ({
-        model_id: `claude-long-model-${String(idx + 1).padStart(2, '0')} (pool-${idx % 4})`,
-        display_name: `claude-long-model-${String(idx + 1).padStart(2, '0')} (pool-${idx % 4})`,
-        effort_levels: ['low', 'medium', 'high'],
-        fast: true,
-        ultracode: false,
-        available: true,
-        context_window: 1_000_000,
-        supports_vision: true,
-        provider_commands: [],
-      }));
-      claudeHarness.models = generatedModels;
-    }
-    await route.fulfill({ response, json });
   });
 
+  server = await startGoServer({
+    modelsJson: {
+      default: models[0]?.id,
+      base_url: mockOpenAI.url,
+      api_key: 'sk-local-go-e2e-mock',
+      models,
+    },
+    workspaceFiles: DEFAULT_WORKSPACE_FILES,
+  });
+  await seedStandardWorkspace(server, {
+    createAclSession: true,
+    devLeadModel: models[0]?.id,
+  });
+
+  const failures = trackBrowserErrors(page, server.url);
   await page.setViewportSize({ width: 1280, height: 820 });
-  await connectAndOpenSession(page, shell.url);
+  await connectAndOpenSession(page, server.url, server.token);
 
   await page.getByTestId('model-picker-trigger').click();
   const menu = page.getByTestId('model-picker-menu');
@@ -465,7 +537,7 @@ test('32-model ModelPickerPopover scrolls internally and dynamically aligns & cl
 
   // 2. Hover top row (#2): flyout aligns near top row rather than pinned at menu bottom
   const topRow = menu.getByRole('menuitemradio', {
-    name: /claude-long-model-02/,
+    name: /native-long-model-02/,
   });
   await topRow.hover();
   const flyout = page.getByTestId('thinking-effort-flyout');
@@ -485,7 +557,7 @@ test('32-model ModelPickerPopover scrolls internally and dynamically aligns & cl
 
   // 3. Hover middle visible row (#5): flyout shifts down to follow the row
   const midRow = menu.getByRole('menuitemradio', {
-    name: /claude-long-model-05/,
+    name: /native-long-model-05/,
   });
   await midRow.hover();
   const midRowBox = await midRow.boundingBox();
@@ -499,7 +571,7 @@ test('32-model ModelPickerPopover scrolls internally and dynamically aligns & cl
 
   // 4. Scroll to bottom of list and hover last row (#32): flyout clamps cleanly inside viewport & menu bottom
   const bottomRow = menu.getByRole('menuitemradio', {
-    name: /claude-long-model-32/,
+    name: /native-long-model-32/,
   });
   await bottomRow.scrollIntoViewIfNeeded();
   await bottomRow.hover();
@@ -507,7 +579,6 @@ test('32-model ModelPickerPopover scrolls internally and dynamically aligns & cl
   const bottomFlyoutBox = await flyout.boundingBox();
   expect(bottomRowBox).not.toBeNull();
   expect(bottomFlyoutBox).not.toBeNull();
-  // Bottom row is vertically covered by the clamped flyout (easy horizontal entry)
   expect(bottomFlyoutBox?.y ?? 0).toBeLessThanOrEqual(
     (bottomRowBox?.y ?? 0) + 2,
   );
@@ -530,9 +601,9 @@ test('32-model ModelPickerPopover scrolls internally and dynamically aligns & cl
   await flyout.getByRole('menuitemradio', { name: '高', exact: true }).click();
   await expect(menu).toHaveCount(0);
   await expect(page.getByTestId('model-picker-trigger')).toContainText(
-    'claude-long-model-32',
+    'native-long-model-32',
   );
   await expect(page.getByTestId('model-picker-trigger')).toContainText('高');
 
-  expect(consoleErrors).toEqual([]);
+  expect(failures).toEqual([]);
 });

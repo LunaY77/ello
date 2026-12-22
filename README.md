@@ -65,8 +65,8 @@ pnpm --dir client --filter @ello/app dev
 | `make build` | 执行 `bash server/script/build.sh` 编译 `ello-server`、`ello`、`ello-node` 三二进制 |
 | `make openapi` | 执行 `bash server/script/gen_idl.sh` 生成 Go DI 路由/DTO、`docs/openapi.json` 与 `cli/internal/api` |
 | `make storybook-check` | 构建 Storybook 10 并巡检全部 94 份 Story 在 Light/Dark 双主题下的渲染与 `axe-core` 无障碍合规 |
-| `./scripts/run-smoke.sh` | 动态端口运行对接本地 `fake-backend` 的 Playwright 离线冒烟（9 份套件） |
-| `make app-go-e2e` | 临时 `ELLO_HOME` + 动态端口运行对接编译版 Go `ello-server` 的全栈 Playwright E2E（零模型费用） |
+| `./scripts/run-smoke.sh` | 动态端口 + 临时 `ELLO_HOME` 运行对接编译版 Go `ello-server` + 本地 `MockOpenAIServer` 的全量 Playwright E2E（10 份套件，零模型费用） |
+| `make app-go-e2e` | 等价于 `./scripts/run-smoke.sh`（编译版 Go `ello-server` 全栈 Playwright E2E） |
 
 完整命令清单（含 `bash server/script/check_arch.sh`、`./scripts/run-electron-smoke.sh` 与本地 Langfuse v4）见 [工程基础](docs/architecture/engineering.md) 与 [研发流程与三层验证 SOP](docs/sop/development-and-qa.md)。
 

@@ -6,27 +6,25 @@
 
 ---
 
-## 1. 五种验证与本地联调模式矩阵
+## 1. 四种验证与本地联调模式矩阵
 
-前端仓库同时维护两套职责互补的本地假后端——内存态 `client/packages/app/src/testing/fake-backend.ts`（供 Vitest 毫秒级并发调用）与独立 HTTP 服务态 `client/packages/app/scripts/fake-backend.ts`（默认端口 `8765`，供离线 Storybook / Playwright 冒烟使用）；改动任何公开 API 时必须同步更新这两份实现，并在联调阶段切换到默认监听 **`18421`** 的真实编译版 `ello-server`。
+内存态 `client/packages/app/src/testing/fake-backend.ts` 仅保留作为 Vitest 单测与静态 Storybook 的轻量 stub（不再维护独立 HTTP 假后端服务，也无需复刻 Go 控制面业务逻辑）；所有 Playwright E2E 与桌面联调统一对接默认监听 **`18421`**（或临时动态 `127.0.0.1:0`）的真实编译版 Go `ello-server`。
 
 | 模式 | 执行命令（仓库根目录） | 对接后端与模型 | 端口与状态隔离机制 | 适用场景与验证目标 |
 | :--- | :--- | :--- | :--- | :--- |
-| **1. 静态门禁与 Vitest 单测** | `make client-check` | 内存 `testing/fake-backend.ts`（零网络、零模型） | `.test.ts` 跑 Node 环境，`.test.tsx` 跑 `jsdom` + 虚拟时钟 | 每次提交必跑：全量 TypeScript 类型校验、ESLint（`--max-warnings 0`）、Prettier、对比度与零硬编码色值单测、三包生产构建 |
-| **2. Storybook 10 双主题巡检** | `make storybook-check` | 纯静态组件桩 | 构建 `storybook-static` 后以 6 路并发无头浏览器扫描 | UI 改动必跑：对全仓 94 份 `*.stories.tsx` 自动执行 `light` + `dark` 双主题渲染，强制 `0 pageerror`、`0 console.error`、`0 axe-core` 无障碍违规 |
-| **3. 离线 Playwright 冒烟** | `./scripts/run-smoke.sh`（或 `make app-smoke`） | `scripts/fake-backend.ts`（零模型费用） | `scripts/free-port.mjs` 动态分配 `ELLO_SMOKE_APP_PORT` 与 `ELLO_SMOKE_SHELL_PORT` | 运行 `e2e/*.spec.ts`（9 份离线回归套件），验证四栏响应式布局、键盘快捷键、分屏拖拽、滚轮与双语切换 |
-| **4. Go 控制面全栈 Playwright（L1/L3）** | `make app-go-e2e`（或 `./scripts/run-live.sh go-e2e`） | **真实编译版 `ello-server`**（零模型费用） | `playwright.go-server.config.ts`：临时 `ELLO_HOME` + `127.0.0.1:0` 动态后端端口 | 改动 `idl/`、鉴权、SSE 增量或跨端状态流转必跑：检验真实 Hertz `StrictBinder`、SQLite 双池、全栈工作台与前端强类型客户端咬合 |
-| **5. Electron 40 桌面端联调与冒烟（L3）** | `pnpm --dir client desktop:dev` 或 `./scripts/run-electron-smoke.sh` | 本机 `~/.ello/run/server.json` 发现或托管拉起的 `ello-server`（`:18421`）；`desktop:dev:mock` 对接 `fake-backend` | 支持 `ELLO_HOME`、`ELLO_DEV_APP_PORT`、`ELLO_DESKTOP_DISABLE_SINGLE_INSTANCE=1` 全隔离 | 验证主进程服务自启、双 Preload IPC、`WebContentsView` 6-LRU 视口池、受管工作树 HTML 预览、浮层遮挡避让、Dock 角标与原生通知跳转 |
+| **1. 静态门禁与 Vitest 单测** | `make client-check` | 内存轻量 stub `testing/fake-backend.ts`（零网络、零模型） | `.test.ts` 跑 Node 环境，`.test.tsx` 跑 `jsdom` + 虚拟时钟 | 每次提交必跑：全量 TypeScript 类型校验、ESLint（`--max-warnings 0`）、Prettier、对比度与零硬编码色值单测、三包生产构建 |
+| **2. Storybook 10 双主题巡检** | `make storybook-check` | 纯静态组件桩 | 构建 `storybook-static` 后以 6 路并发无头浏览器扫描 | UI 改动必跑：对全仓 `*.stories.tsx` 自动执行 `light` + `dark` 双主题渲染，强制 `0 pageerror`、`0 console.error`、`0 axe-core` 无障碍违规 |
+| **3. Go 控制面全量 Playwright E2E（L1/L3）** | `./scripts/run-smoke.sh` / `make app-go-e2e`（或 `./scripts/run-live.sh go-e2e`） | **真实编译版 Go `ello-server`** + 本地 `MockOpenAIServer`（零外部模型费用） | `scripts/free-port.mjs` 动态分配 `ELLO_SMOKE_APP_PORT` + 隔离临时 `ELLO_HOME` + `127.0.0.1:0` 动态后端端口 | 运行全量 10 份 `e2e/*.spec.ts`：一次性检验真实 Hertz `StrictBinder`、SQLite 双池、双通道 SSE、PTY 终端与前端响应式布局、分屏拖拽、快捷键与双语切换 |
+| **4. Electron 40 桌面端联调与冒烟（L3）** | `pnpm --dir client desktop:dev` 或 `./scripts/run-electron-smoke.sh` | 本机 `~/.ello/run/server.json` 发现或托管拉起的真实 `ello-server`（`:18421`） | 支持 `ELLO_HOME`、`ELLO_DEV_APP_PORT`、`ELLO_DESKTOP_DISABLE_SINGLE_INSTANCE=1` 全隔离 | 验证主进程服务自启、双 Preload IPC、`WebContentsView` 6-LRU 视口池、受管工作树 HTML 预览、浮层遮挡避让、Dock 角标与原生通知跳转 |
 
 ### 测试与进程隔离拓扑
 
 ```mermaid
 flowchart TD
   Dev["本地开发 / 并行 Worktree / CI"] --> Static["1. make client-check\n(.test.ts Node | .test.tsx jsdom | contrast & color guards)"]
-  Dev --> Story["2. make storybook-check\n(94 *.stories.tsx x Light/Dark + axe-core)"]
-  Dev --> OfflineE2E["3. ./scripts/run-smoke.sh\n(free-port.mjs -> fake-backend + Vite)"]
-  Dev --> GoFullstack["4. make app-go-e2e\n(临时 ELLO_HOME + 编译版 ello-server :0)"]
-  Dev --> ElectronSmoke["5. pnpm desktop:dev / run-electron-smoke.sh\n(Electron 40 主进程 + run/server.json 服务发现/自启)"]
+  Dev --> Story["2. make storybook-check\n(*.stories.tsx x Light/Dark + axe-core)"]
+  Dev --> GoFullstack["3. ./scripts/run-smoke.sh / make app-go-e2e\n(free-port.mjs -> 编译版 ello-server :0 + MockOpenAIServer + Vite)"]
+  Dev --> ElectronSmoke["4. pnpm desktop:dev / run-electron-smoke.sh\n(Electron 40 主进程 + run/server.json 服务发现/自启)"]
 ```
 
 ---
@@ -67,7 +65,7 @@ rm -rf "$WT_HOME"
 | :--- | :--- | :--- |
 | `ELLO_HOME` / `ELLO_DATA_DIR` | `~/.ello` | 重定向控制面 SQLite、`api.token`、`run/server.json` 与受管 `worktrees/` 根目录 |
 | `ELLO_DEV_APP_PORT` | `5173` | 覆盖 Vite 开发服务器端口（`vite.config.ts` 开启 `strictPort: true`，冲突即报错不静默漂移） |
-| `ELLO_DEV_API_PORT` | 优先读 `run/server.json`，回退 `18421`（`--mock` 模式为 `8765`） | 在自定义后端脚本联调时显式指定目标 API 端口 |
+| `ELLO_DEV_API_PORT` | 优先读 `run/server.json`，回退 `18421` | 在自定义后端端口联调时显式指定目标 API 端口 |
 | `ELLO_SERVER_BIN` / `ELLO_CLI_BIN` | 按四级资源目录自动寻址 | 强制指向指定路径下刚编译好的 `ello-server` 或 `ello` 二进制 |
 | `ELLO_DESKTOP_DISABLE_SINGLE_INSTANCE` | 未设置（启用单实例锁） | 设为 `1` 允许与正式安装的桌面版 Ello 同机并开 |
 | `ELLO_DESKTOP_DISABLE_TRAY` | 未设置（启用系统托盘） | 设为 `1` 在自动化冒烟或多开调试时关闭托盘驻留 |
@@ -87,4 +85,4 @@ rm -rf "$WT_HOME"
 | **Agent 执行 `ello browser *` 没有在桌面窗口同屏动作，而是退回后台无头池** | 桌面端未连接同一控制面实例，或 `HostBridgeClient`（`WS /v1/hosts/bridge`）握手凭据失效 | 打开 `Settings -> 服务状态` 核查桌面宿主在线状态，确认桌面端与 Agent 运行在同一 `ello-server`（`:18421`）实例上 |
 | **`make client-check` 挂在 `no-color-literals` 或 `contrast.test.ts`** | 业务 `.tsx` 写了 `#hex`/`rgb()`/`oklch()` 硬编码颜色，或修改 `src/index.css` 后某组亮/暗语义色对比度低于 WCAG AA（文本 `< 4.5:1`、控件描边 `< 3:1`） | 业务组件一律改用 `src/index.css` 语义 Token 与 `color-mix()`；调整色值后单跑 `pnpm --dir client --filter @ello/app test contrast` 校验 88 组对比度矩阵 |
 | **`make storybook-check` 报 `axe-core` 违规或执行超时** | 出现 `<button>` 嵌套 `<button>`（如行容器与行内操作钮嵌套）、图标按钮缺 `aria-label`，或手写了重复 Light/Dark 变体及超大列表循环 | 用兄弟定位布局消除交互元素嵌套（参考 `DelegationCard`），补齐双语无障碍标签，删除手动重复主题变体 Story |
-| **真实后端联调返回 `422 VALIDATION_ERROR` 但离线 `fake-backend` 没报错** | 前端请求体多传了 `idl/public/*.proto` 未声明的字段，被 Go Hertz `pack.NewStrictBinder()`（`DisallowUnknownFields`）拦截 | 以 `idl/public/*.proto` 为准补齐字段并执行 `make openapi && pnpm --dir client --filter @ello/app gen:api`，同时让 `fake-backend` 与真实契约对齐 |
+| **真实后端联调返回 `422 VALIDATION_ERROR` 但 Vitest 单测没报错** | 前端请求体多传了 `idl/public/*.proto` 未声明的字段，被 Go Hertz `pack.NewStrictBinder()`（`DisallowUnknownFields`）拦截 | 以 `idl/public/*.proto` 为准补齐字段并执行 `make openapi && pnpm --dir client --filter @ello/app gen:api`，同时跑通 `make app-go-e2e` 验证真实控制面校验 |

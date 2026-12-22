@@ -480,7 +480,7 @@ describe('runtime-binaries', () => {
         pid: 54321,
         binaryPath: '/bundled/bin/ello-server',
       });
-      const canonicalElloHome = realpathSync(elloHome);
+      const canonicalElloHome = realpathSync.native(elloHome);
       expect(spawnedArgs.slice(0, 7)).toEqual([
         'serve',
         '--addr',

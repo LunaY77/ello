@@ -1,22 +1,25 @@
 import { defineConfig, devices } from '@playwright/test';
 
-import { APP_PORT } from './e2e/fake-shell';
+import { APP_PORT } from './e2e/go-server-launcher';
 
 /**
- * 冒烟测试（`make app-smoke`）：真实浏览器里的 Web 版对着 `scripts/fake-backend.ts`。
- * Vite dev server 由 webServer 启动；模拟服务由每个测试自己启动和停止（要演示断线与恢复）。
- * 不调用模型，不读写 `~/.ello`。`e2e/live/electron-smoke.spec.ts` 是对着打包 Electron 与真实 `ello-server` 的冒烟测试，用 `playwright.electron.config.ts` 单独跑。
+ * 全量 Playwright E2E 配置（`./scripts/run-smoke.sh` / `make app-go-e2e`）：
+ * 真实浏览器 Web 渲染层直连本地编译版 Go `ello-server` + 本地 `MockOpenAIServer`，
+ * 隔离临时 `ELLO_HOME` 与动态 `127.0.0.1:0` 端口，零外部模型费用，不读写宿主机 `~/.ello`。
+ * Electron 40 打包真机冒烟使用 `playwright.electron.config.ts` 单独运行。
  */
 export default defineConfig({
   testDir: './e2e',
+  testMatch: '**/*.spec.ts',
   testIgnore: 'live/**',
+  globalSetup: './e2e/go-server-global-setup.ts',
   outputDir: './e2e/.artifacts/results',
   fullyParallel: true,
   workers: process.env.CI ? 2 : 4,
   forbidOnly: !!process.env.CI,
   retries: 0,
-  timeout: 60_000,
-  expect: { timeout: 10_000 },
+  timeout: 90_000,
+  expect: { timeout: 15_000 },
   reporter: [['list']],
   webServer: {
     command: `pnpm exec vite --port ${APP_PORT} --strictPort`,

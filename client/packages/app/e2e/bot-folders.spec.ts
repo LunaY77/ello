@@ -1,18 +1,29 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 
 import { connectToShell } from './connect-helper';
-import { startFakeShell, type FakeShell } from './fake-shell';
+import {
+  seedStandardWorkspace,
+  startGoServer,
+  startMockOpenAIServer,
+  trackBrowserErrors,
+  type GoServerHandle,
+  type MockOpenAIHandle,
+} from './go-server-launcher';
 
-let shell: FakeShell | null = null;
+let server: GoServerHandle | null = null;
+let mockOpenAI: MockOpenAIHandle | null = null;
 
 test.afterEach(async () => {
-  await shell?.stop();
-  shell = null;
+  const activeServer = server;
+  const activeMock = mockOpenAI;
+  server = null;
+  mockOpenAI = null;
+  try {
+    await activeServer?.stop();
+  } finally {
+    await activeMock?.stop();
+  }
 });
-
-async function connect(page: Page, url: string) {
-  await connectToShell(page, url);
-}
 
 interface RectBox {
   x: number;
@@ -66,12 +77,64 @@ async function pointerDrag(
   await page.mouse.up();
 }
 
-test('Bot folders end-to-end: inline create/rename, Move to folder, Pointer drag + 500ms auto-expand, collapsed rollup, pinned single-copy rules, and safe ungroup with undo', async ({
+test('Bot folders end-to-end: inline create/rename, Move to folder, Pointer drag + 500ms auto-expand, collapsed rollup, pinned single-copy rules, safe ungroup with undo, and SQLite reload persistence', async ({
   page,
 }) => {
-  shell = await startFakeShell();
+  mockOpenAI = await startMockOpenAIServer((ctx) => {
+    if (!ctx.hasToolOutput) {
+      return {
+        reasoning: 'Requesting approval before deployment check',
+        toolCalls: [
+          {
+            id: 'call_folder_rollup_1',
+            name: 'bash',
+            arguments: { command: 'printf "deploy check\\n"' },
+          },
+        ],
+      };
+    }
+    return { content: 'Done.' };
+  });
+  server = await startGoServer({
+    extraEnv: {
+      OPENAI_API_KEY: 'sk-local-go-e2e-mock',
+      OPENAI_BASE_URL: mockOpenAI.url,
+      ELLO_OPENAI_MODEL: 'gpt-5.2',
+    },
+  });
+  const seeded = await seedStandardWorkspace(server, {
+    includeDailyBrief: true,
+    devLeadPermissionMode: 'ask',
+  });
+
+  // Trigger one real pending approval on Dev Lead and link it to a WorkItem so collapsed folder rollup renders.
+  const triggerResp = await server.sendMessage(
+    seeded.devLead.homeSessionId,
+    'Check deployment window',
+  );
+  expect(triggerResp.status).toBe(202);
+  const pendingInbox = await server.waitForPendingInbox(
+    (item) => item.kind === 'cmd' && item.bot_id === seeded.devLead.id,
+  );
+  const itemResp = await server.apiJson('POST', '/v1/items', {
+    title: 'Confirm deployment window',
+    owner_bot_id: seeded.devLead.id,
+    status: 'in_progress',
+    priority: 'p1',
+  });
+  expect(itemResp.status).toBe(201);
+  const itemId = (itemResp.data as { id: string }).id;
+  const linkResp = await server.apiJson('POST', `/v1/items/${itemId}/links`, {
+    link_kind: 'inbox_item',
+    target_ref: pendingInbox.id,
+    inbox_item_id: pendingInbox.id,
+    label: 'Approval',
+  });
+  expect(linkResp.status).toBe(201);
+
+  const failures = trackBrowserErrors(page, server.url);
   await page.setViewportSize({ width: 1440, height: 900 });
-  await connect(page, shell.url);
+  await connectToShell(page, server.url, server.token);
 
   const nav = page.getByRole('navigation', { name: 'Bots' });
   await expect(nav.getByText('Dev Lead').first()).toBeVisible();
@@ -132,7 +195,10 @@ test('Bot folders end-to-end: inline create/rename, Move to folder, Pointer drag
     `[data-slot="bot-folder-block"][data-folder-block-id="${engId}"]`,
   );
   await expect(
-    engBlock.locator('[data-slot="bot-folder-children"]').getByText('Dev Lead'),
+    engBlock
+      .locator('[data-slot="bot-folder-children"] [data-slot="bot-row"]')
+      .getByText('Dev Lead')
+      .first(),
   ).toBeVisible();
 
   // 4. Collapse 工程研发 -> move mouse away to resting state -> verify rollup indicator visible when collapsed, hidden when expanded
@@ -151,8 +217,8 @@ test('Bot folders end-to-end: inline create/rename, Move to folder, Pointer drag
   await expect(engRow.locator('[data-slot="folder-rollup"]')).toHaveCount(0);
   await expect(
     engBlock
-      .locator('[data-slot="bot-folder-children"]')
-      .getByText('Researcher'),
+      .locator('[data-slot="bot-folder-children"] [data-slot="bot-row"]')
+      .getByText('Researcher', { exact: true }),
   ).toBeVisible();
 
   // 6. Owner pinned rules:
@@ -167,37 +233,43 @@ test('Bot folders end-to-end: inline create/rename, Move to folder, Pointer drag
   );
   await expect(
     opsBlock
-      .locator('[data-slot="bot-folder-children"]')
-      .getByText('Daily Brief'),
+      .locator('[data-slot="bot-folder-children"] [data-slot="bot-row"]')
+      .getByText('Daily Brief', { exact: true }),
   ).toBeVisible();
 
   // Pin Daily Brief
   await opsBlock
-    .locator('[data-slot="bot-folder-children"]')
-    .getByText('Daily Brief')
+    .locator('[data-slot="bot-folder-children"] [data-slot="bot-row"]')
+    .getByText('Daily Brief', { exact: true })
     .click({ button: 'right' });
   await page.getByRole('menuitem', { name: '置顶' }).click();
 
   // Daily Brief renders exactly once (in Pinned), and 日常运营 shows subtle "已置顶"
-  await expect(nav.getByText('Daily Brief')).toHaveCount(1);
+  await expect(nav.getByText('Daily Brief', { exact: true })).toHaveCount(1);
   await expect(
     opsBlock.locator('[data-slot="folder-pinned-above-hint"]'),
   ).toHaveText('已置顶');
 
   // Unpin Daily Brief -> automatically restored inside 日常运营
-  await nav.getByText('Daily Brief').first().click({ button: 'right' });
+  await nav
+    .getByText('Daily Brief', { exact: true })
+    .first()
+    .click({ button: 'right' });
   await page.getByRole('menuitem', { name: '取消置顶' }).click();
   await expect(
     opsBlock.locator('[data-slot="folder-pinned-above-hint"]'),
   ).toHaveCount(0);
   await expect(
     opsBlock
-      .locator('[data-slot="bot-folder-children"]')
-      .getByText('Daily Brief'),
+      .locator('[data-slot="bot-folder-children"] [data-slot="bot-row"]')
+      .getByText('Daily Brief', { exact: true }),
   ).toBeVisible();
 
   // Pin Daily Brief again, then drag into 工程研发 -> automatically unpins!
-  await nav.getByText('Daily Brief').first().click({ button: 'right' });
+  await nav
+    .getByText('Daily Brief', { exact: true })
+    .first()
+    .click({ button: 'right' });
   await page.getByRole('menuitem', { name: '置顶' }).click();
   await expect(
     opsBlock.locator('[data-slot="folder-pinned-above-hint"]'),
@@ -209,10 +281,10 @@ test('Bot folders end-to-end: inline create/rename, Move to folder, Pointer drag
   await pointerDrag(page, pinnedDailyBrief, engRow);
   await expect(
     engBlock
-      .locator('[data-slot="bot-folder-children"]')
-      .getByText('Daily Brief'),
+      .locator('[data-slot="bot-folder-children"] [data-slot="bot-row"]')
+      .getByText('Daily Brief', { exact: true }),
   ).toBeVisible();
-  await expect(nav.getByText('Daily Brief')).toHaveCount(1);
+  await expect(nav.getByText('Daily Brief', { exact: true })).toHaveCount(1);
 
   // 7. Pointer drag folder reorder: drag 日常运营 above 工程研发
   await pointerDrag(page, opsRow, engRow, { targetOffsetYRatio: 0.2 });
@@ -254,7 +326,25 @@ test('Bot folders end-to-end: inline create/rename, Move to folder, Pointer drag
   );
   await expect(
     restoredEngBlock
-      .locator('[data-slot="bot-folder-children"]')
-      .getByText('Dev Lead'),
+      .locator('[data-slot="bot-folder-children"] [data-slot="bot-row"]')
+      .getByText('Dev Lead')
+      .first(),
   ).toBeVisible();
+
+  // 9. Verify real Go SQLite persistence across full page reload
+  await page.reload();
+  const reloadedNav = page.getByRole('navigation', { name: 'Bots' });
+  await expect(reloadedNav).toBeVisible();
+  await expect(
+    reloadedNav
+      .locator('[data-slot="bot-folder-row"][data-folder-name="日常运营"]')
+      .first(),
+  ).toBeVisible();
+  await expect(
+    reloadedNav
+      .locator('[data-slot="bot-folder-row"][data-folder-name="工程研发"]')
+      .first(),
+  ).toBeVisible();
+
+  expect(failures).toEqual([]);
 });

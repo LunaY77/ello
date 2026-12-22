@@ -148,8 +148,7 @@ flowchart LR
 | `make client-check` | `pnpm --dir client` 依次跑 `typecheck`、`lint`、`test` 及 `@ello/desktop-electron`、`@ello/app` 生产构建 | 纯前端与桌面壳层质量门禁 |
 | `make storybook-check` | `build-storybook` + `verify-storybook` | 构建 Storybook 10 并自动巡检全部 Story 的亮/暗双主题渲染与 `axe-core` 无障碍规则 |
 | `make magpie-check` | `cd integrations/magpie && node --test` | Magpie 模型清单插件单测 |
-| `./scripts/run-smoke.sh` / `make app-smoke` | 动态端口 + `fake-backend.ts` + Playwright | 多 Worktree 并行安全的纯前端离线冒烟 |
-| `make app-go-e2e` / `./scripts/run-live.sh go-e2e` | 隔离临时 `ELLO_HOME` + 动态端口 + 编译版 `ello-server` + Playwright | **L1/L3 级实测**：零 Mock、零模型费用验证真实 Go 控制面 + HTTP/SSE/WS 全链路 |
+| `./scripts/run-smoke.sh` / `make app-go-e2e` / `./scripts/run-live.sh go-e2e` | 隔离临时 `ELLO_HOME` + 动态端口 + 编译版 `ello-server` + 本地 `MockOpenAIServer` + Playwright | **L1/L3 级实测**：零外部模型费用验证真实 Go 控制面 + HTTP/SSE/WS 全链路（全部 10 份 Playwright 套件） |
 | `./scripts/run-electron-smoke.sh` | 构建桌面壳与渲染层 + 编译版 `ello-server` + Playwright Electron | **L3 级实测**：验证打包态 Electron 40 主进程托管、IPC 桥与实时同步 |
 | `make langfuse-up` / `make langfuse-down` | `docker compose -f deploy/docker/compose.langfuse.yaml up -d / down` | 一键启停本机 `127.0.0.1:3000` Langfuse v4 可观测后台 |
 

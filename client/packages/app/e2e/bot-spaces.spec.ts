@@ -1,25 +1,30 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 
 import { connectToShell, openBotHistoryChat } from './connect-helper';
-import { startFakeShell, type FakeShell } from './fake-shell';
+import {
+  DEFAULT_WORKSPACE_FILES,
+  seedStandardWorkspace,
+  startGoServer,
+  trackBrowserErrors,
+  type GoServerHandle,
+} from './go-server-launcher';
 
-let shell: FakeShell | null = null;
+let server: GoServerHandle | null = null;
 
 test.afterEach(async () => {
-  await shell?.stop();
-  shell = null;
+  await server?.stop();
+  server = null;
 });
-
-async function connect(page: Page, url: string) {
-  await connectToShell(page, url);
-}
 
 test('Bot Spaces v2: Home dedup, cross-Bot Space isolation, 2-Pane Split, N▾ overflow search, and slimmed Orca 3-tab right inspector', async ({
   page,
 }) => {
-  shell = await startFakeShell();
+  server = await startGoServer({ workspaceFiles: DEFAULT_WORKSPACE_FILES });
+  await seedStandardWorkspace(server, { createAclSession: true });
+  const failures = trackBrowserErrors(page, server.url);
+
   await page.setViewportSize({ width: 1440, height: 900 });
-  await connect(page, shell.url);
+  await connectToShell(page, server.url, server.token);
 
   const nav = page.getByRole('navigation', { name: 'Bots' });
 
@@ -28,9 +33,9 @@ test('Bot Spaces v2: Home dedup, cross-Bot Space isolation, 2-Pane Split, N▾ o
   const pinnedHome = page.getByTestId('space-tab-pinned-home');
   await expect(pinnedHome).toBeVisible();
   await expect(pinnedHome).toContainText('Home');
-  await expect(page.getByTestId('space-tab-close-home:dev-lead')).toHaveCount(
-    0,
-  );
+  await expect(
+    pinnedHome.locator('[data-testid^="space-tab-close-"]'),
+  ).toHaveCount(0);
 
   // Clicking Dev Lead again never creates a second Home tab
   await nav.getByText('Dev Lead').first().click();
@@ -117,14 +122,19 @@ test('Bot Spaces v2: Home dedup, cross-Bot Space isolation, 2-Pane Split, N▾ o
 
   await inspectorBar.getByTestId('inspector-tab-settings').click();
   await expect(page.getByTestId('bot-settings-view')).toBeVisible();
+
+  expect(failures).toEqual([]);
 });
 
 test('Bot Spaces v2 regression: switching bots with secondary terminal focused never pollutes Bot A and sidebar sessions always open in primary pane', async ({
   page,
 }) => {
-  shell = await startFakeShell();
+  server = await startGoServer({ workspaceFiles: DEFAULT_WORKSPACE_FILES });
+  await seedStandardWorkspace(server, { createAclSession: true });
+  const failures = trackBrowserErrors(page, server.url);
+
   await page.setViewportSize({ width: 1440, height: 900 });
-  await connect(page, shell.url);
+  await connectToShell(page, server.url, server.token);
 
   const nav = page.getByRole('navigation', { name: 'Bots' });
 
@@ -163,27 +173,36 @@ test('Bot Spaces v2 regression: switching bots with secondary terminal focused n
   ).toBeVisible();
   await expect(secStrip.locator('[data-tab-kind="terminal"]')).toHaveCount(1);
   await expect(secStrip.locator('[data-tab-kind="session"]')).toHaveCount(0);
+
+  expect(failures).toEqual([]);
 });
 
 test('left sidebar rules 1 & 3: opening a historical chat from right Chats adds it to left sidebar, and closing its tab with × removes it from left sidebar while keeping it in right Chats', async ({
   page,
 }) => {
-  shell = await startFakeShell();
+  server = await startGoServer({ workspaceFiles: DEFAULT_WORKSPACE_FILES });
+  await seedStandardWorkspace(server, { createAclSession: true });
+  const failures = trackBrowserErrors(page, server.url);
+
   await page.setViewportSize({ width: 1440, height: 900 });
-  await connect(page, shell.url);
+  await connectToShell(page, server.url, server.token);
 
   const nav = page.getByRole('navigation', { name: 'Bots' });
   const primStrip = page.getByTestId('space-tab-strip-primary');
 
-  // Inactive historical chat stays in right-panel Chats initially (not cluttering left sidebar)
+  // Inactive historical chat stays in right-panel Chats initially (not cluttering left sidebar as an open session link)
   await nav.getByText('Dev Lead', { exact: true }).first().click();
-  await expect(nav.getByText('AgentCatalog 权限审查')).toHaveCount(0);
+  await expect(
+    nav.getByRole('link', { name: 'AgentCatalog 权限审查' }),
+  ).toHaveCount(0);
 
   // Open historical chat from right-panel Chats -> immediately appears in left sidebar and top tab bar
   await openBotHistoryChat(page, 'Dev Lead', 'AgentCatalog 权限审查', {
     returnToHomeTab: false,
   });
-  await expect(nav.getByText('AgentCatalog 权限审查').first()).toBeVisible();
+  await expect(
+    nav.getByRole('link', { name: 'AgentCatalog 权限审查' }),
+  ).toBeVisible();
   const sessionTab = primStrip
     .locator('[data-tab-kind="session"]')
     .filter({ hasText: 'AgentCatalog 权限审查' })
@@ -199,11 +218,15 @@ test('left sidebar rules 1 & 3: opening a historical chat from right Chats adds 
   await page.getByTestId(closeTestId).click();
 
   // Closed inactive session immediately disappears from left sidebar, while remaining accessible in right-panel Chats
-  await expect(nav.getByText('AgentCatalog 权限审查')).toHaveCount(0);
+  await expect(
+    nav.getByRole('link', { name: 'AgentCatalog 权限审查' }),
+  ).toHaveCount(0);
   await expect(
     page
       .getByTestId('bot-chats-panel')
       .getByText('AgentCatalog 权限审查')
       .first(),
   ).toBeVisible();
+
+  expect(failures).toEqual([]);
 });

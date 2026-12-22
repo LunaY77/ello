@@ -9,7 +9,7 @@
 ## 1. 工作流与契约先行纪律
 
 - 开工前先查阅 [全仓文档总导航](docs/README.md) 中对应的 `docs/product/01..13` 纵向业务定稿规范与横向基础设施文档；涉及 `idl/`、`server/`、`cli/` 改动须遵守 [server/AGENTS.md](server/AGENTS.md)，涉及 `client/` 改动须遵守 [client/AGENTS.md](client/AGENTS.md) 与 [DESIGN.md](DESIGN.md)。
-- 发现设计冲突时直接修改源头契约与实现，不在调用方堆叠兼容分支；修改 Protobuf IDL、包结构或 CLI 命令时，必须在同一 PR 内同步更新 `docs/openapi.json`、`client/packages/app/src/lib/api/schema.d.ts`、`cli/internal/api/`、两份 `fake-backend.ts`、双份 `skills/ello`（仓库 `skills/ello/` 与内置 `server/biz/service/session/prompt/bundled/ello/`）及对应 `docs/` 文档。
+- 发现设计冲突时直接修改源头契约与实现，不在调用方堆叠兼容分支；修改 Protobuf IDL、包结构或 CLI 命令时，必须在同一 PR 内同步更新 `docs/openapi.json`、`client/packages/app/src/lib/api/schema.d.ts`、`cli/internal/api/`、双份 `skills/ello`（仓库 `skills/ello/` 与内置 `server/biz/service/session/prompt/bundled/ello/`）及对应 `docs/` 文档（Playwright E2E 统一对接真实编译版 Go `ello-server` + 本地 `MockOpenAIServer`，无需在假后端复刻 Go 业务逻辑；`client/packages/app/src/testing/fake-backend.ts` 仅保留作为静态 Storybook / Vitest 的轻量内存 stub）。
 - 本地草稿目录 `docs/research/`、`docs/.scratch/`、`docs/implementation/` 与 `design/mockups/` 均已列入 `.gitignore`，严禁提交入库，也严禁通过自动化脚本触碰或删除未入库的本地调研文件；仓库不使用 `adr/` 目录。
 
 ---
@@ -52,7 +52,7 @@
 - **三层 Live Test 标准**（所有真实进程测试均在隔离 `ELLO_HOME` 下执行，绝不覆写宿主机 `~/.ello`、`~/.claude`、`~/.codex`，并在 PR 中记录真实输出与精确 PID 清场证明）：
   - **`L1` 无模型双二进制回归**：编译真实 `ello-server` 与 `ello` CLI，运行零 Mock 的真实 HTTP/SSE/CLI 回归（本地与双平台 CI 必跑）。
   - **`L2` 按需真模型本地实测**：通过 `ELLO_LIVE_LLM=1` 只读复用宿主机凭证运行真实模型链路，改动 Harness / Agent / Runtime / Prompt / 权限时必跑。
-  - **`L3` 真实桌面端联调与发版终验**：编译版 `ello-server` 配合 Electron 40 桌面端（`./scripts/run-electron-smoke.sh`、`make app-go-e2e` 及四象限真机走查），改动 UI / 桌面端 / 跨端契约及发版前必跑（同时跑通 `make storybook-check` 与 `./scripts/run-smoke.sh`）。
+  - **`L3` 真实桌面端联调与发版终验**：编译版 `ello-server` 配合 Electron 40 桌面端（`./scripts/run-electron-smoke.sh`、`make app-go-e2e` / `./scripts/run-smoke.sh` 及四象限真机走查），改动 UI / 桌面端 / 跨端契约及发版前必跑（同时跑通 `make storybook-check`）。
 
 ---
 

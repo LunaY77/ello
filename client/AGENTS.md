@@ -72,7 +72,7 @@ app  ──▶  features/* (跨包仅限引用对方 index.ts)  ──▶  compo
 - **文件命名与导入顺序**：纯 TS 模块用 `kebab-case.ts`，React 组件用 `PascalCase.tsx`，目录用 `kebab-case`（`eslint-plugin-check-file` 校验）；跨目录导入走 `@/` 别名，由 Prettier + `prettier-plugin-tailwindcss` 统一格式化。
 - **测试卫生硬规则**：
   - **环境严格分离**：纯逻辑、解析器、同步器与 Store 测试必须写为 **`.test.ts`**（Node 环境，零 DOM 开销）；仅挂载 React 组件的测试写为 **`.test.tsx`**（`jsdom`）；
-  - **零固定 `sleep` 与零重复主题 Story**：异步测试使用虚拟时钟与确定性事件驱动，对接内存 `testing/fake-backend.ts`（不 mock `ApiClient`）；每个组件维护覆盖五态的 `*.stories.tsx`，严禁手工复制 Light/Dark 重复变体（由 `make storybook-check` 自动在双主题下扫描全部 94 份套件并执行 `axe-core` 检查）。
+  - **零固定 `sleep` 与零重复主题 Story**：单测使用虚拟时钟与确定性事件驱动（`src/testing/fake-backend.ts` 仅保留作为 Vitest 与静态 Storybook 的轻量内存 stub，禁止在假后端复刻 Go 业务逻辑）；Playwright E2E 统一对接真实编译版 Go `ello-server` + 本地 `MockOpenAIServer`；每个组件维护覆盖五态的 `*.stories.tsx`，严禁手工复制 Light/Dark 重复变体（由 `make storybook-check` 自动在双主题下扫描全部套件并执行 `axe-core` 检查）。
 
 ---
 
@@ -82,15 +82,14 @@ app  ──▶  features/* (跨包仅限引用对方 index.ts)  ──▶  compo
 # 在仓库根目录执行
 make client-check                              # typecheck + ESLint + Prettier + Vitest + 桌面端与 App 构建
 make storybook-check                           # 构建 Storybook 10 并自动巡检 Light/Dark 双主题与 axe-core
-./scripts/run-smoke.sh                         # 动态空闲端口运行 Playwright 离线冒烟（scripts/fake-backend.ts）
-make app-go-e2e                                # 临时 ELLO_HOME + 编译版 Go ello-server 全栈 Playwright E2E
+./scripts/run-smoke.sh                         # 动态空闲端口 + 临时 ELLO_HOME + 编译版 Go ello-server 全量 Playwright E2E
+make app-go-e2e                                # 同 ./scripts/run-smoke.sh（编译版 Go ello-server + 本地 MockOpenAIServer）
 ./scripts/run-electron-smoke.sh                # Electron 40 桌面端真实窗口冒烟
 
 # 在 client/ 目录下执行日常开发
 pnpm install
 pnpm --filter @ello/app gen:api                # 从 docs/openapi.json 生成 src/lib/api/schema.d.ts
 pnpm desktop:dev                               # 启动 Electron 桌面端（自动探测 ~/.ello/run/server.json 或拉起 :18421）
-pnpm desktop:dev:mock                          # 启动 Electron 桌面端 + 本地假后端（默认 :8765）
 pnpm --filter @ello/app dev                    # 启动纯 Web 开发服务器（http://127.0.0.1:5173）
 pnpm --filter @ello/app storybook              # 启动本地 Storybook（http://127.0.0.1:6006）
 ```

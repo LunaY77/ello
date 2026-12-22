@@ -14,9 +14,7 @@ import type { AddressInfo } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { expect, test, type Page } from '@playwright/test';
-
-import { connectToShell } from './connect-helper';
+import type { Page } from '@playwright/test';
 
 function parsePort(name: string, fallback: number): number {
   const raw = process.env[name];
@@ -31,11 +29,16 @@ function parsePort(name: string, fallback: number): number {
 }
 
 /**
- * Vite dev server port dedicated to Go `ello-server` Playwright Smoke E2E.
- * Defaults to 4196 so it never collides with 4199 (fake-backend), 4198 (live),
- * or 5173 (local dev).
+ * Vite dev server port dedicated to Go `ello-server` Playwright E2E.
+ * Respects `ELLO_SMOKE_APP_PORT` first, then `ELLO_GO_E2E_APP_PORT`, falling
+ * back to 4196 so it never collides with 4198 (electron) or 5173 (local dev).
  */
-export const GO_SERVER_APP_PORT = parsePort('ELLO_GO_E2E_APP_PORT', 4196);
+export const APP_PORT = process.env.ELLO_SMOKE_APP_PORT
+  ? parsePort('ELLO_SMOKE_APP_PORT', 4196)
+  : parsePort('ELLO_GO_E2E_APP_PORT', 4196);
+
+/** Backward-compatible alias for {@link APP_PORT}. */
+export const GO_SERVER_APP_PORT = APP_PORT;
 
 const E2E_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(E2E_DIR, '../../../../');
@@ -47,10 +50,18 @@ const DEFAULT_READY_TIMEOUT_MS = 20_000;
 
 const STRIPPED_ENV_KEYS = new Set<string>([
   'OPENAI_API_KEY',
+  'OPENAI_BASE_URL',
   'ANTHROPIC_API_KEY',
+  'ANTHROPIC_AUTH_TOKEN',
+  'ANTHROPIC_BASE_URL',
+  'ANTHROPIC_MODEL',
+  'CLAUDE_CONFIG_DIR',
+  'CODEX_HOME',
   'GEMINI_API_KEY',
+  'GEMINI_BASE_URL',
   'GOOGLE_API_KEY',
   'KIMI_API_KEY',
+  'KIMI_BASE_URL',
   'MOONSHOT_API_KEY',
   'DEEPSEEK_API_KEY',
   'OPENROUTER_API_KEY',
@@ -65,7 +76,69 @@ const STRIPPED_ENV_KEYS = new Set<string>([
   'ELLO_SERVER_ADDR',
   'ELLO_INTERNAL_ADDR',
   'ELLO_API_TOKEN',
+  'ELLO_BUNDLED_SKILL_PATH',
+  'ELLO_PAIRING_ENDPOINT',
+  'ELLO_OPENAI_MODEL',
+  'ELLO_ANTHROPIC_MODEL',
+  'ELLO_GEMINI_MODEL',
+  'ELLO_KIMI_MODEL',
 ]);
+
+interface TrackedGoServer {
+  pid: number | undefined;
+  child: ChildProcess;
+  rootDir: string;
+}
+
+const activeGoServers = new Set<TrackedGoServer>();
+let exitCleanupRegistered = false;
+
+function registerExitCleanup(): void {
+  if (exitCleanupRegistered) return;
+  exitCleanupRegistered = true;
+  process.once('exit', () => {
+    for (const entry of activeGoServers) {
+      if (
+        entry.pid !== undefined &&
+        entry.child.exitCode === null &&
+        entry.child.signalCode === null
+      ) {
+        try {
+          process.kill(entry.pid, 'SIGKILL');
+        } catch {
+          // Process already exited before worker shutdown hook ran.
+        }
+      }
+      try {
+        rmSync(entry.rootDir, { recursive: true, force: true });
+      } catch {
+        // Ignore best-effort temp directory cleanup errors during exit.
+      }
+    }
+    activeGoServers.clear();
+  });
+}
+
+function runGitOrThrow(
+  cwd: string,
+  args: string[],
+  env: NodeJS.ProcessEnv,
+): void {
+  const res = spawnSync('git', args, {
+    cwd,
+    env,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (res.error) {
+    throw new Error(`git ${args.join(' ')} failed: ${res.error.message}`);
+  }
+  if (res.status !== 0) {
+    throw new Error(
+      `git ${args.join(' ')} exited with code ${res.status ?? -1}: ${res.stderr || res.stdout}`,
+    );
+  }
+}
 
 interface ReadyFilePayload {
   event: string;
@@ -78,9 +151,35 @@ interface ReadyFilePayload {
   version?: string;
 }
 
+/** Seed skill entry written into the isolated temp `$HOME/.ello/skills/<name>/SKILL.md`. */
+export interface SeedSkillSpec {
+  name: string;
+  description: string;
+  body?: string;
+}
+
+/** One entry in `$ELLO_HOME/models.json` for deterministic Native model catalogs. */
+export interface NativeModelsFileEntry {
+  id: string;
+  name: string;
+  context?: number;
+  output?: number;
+  images?: boolean;
+  efforts?: string[];
+}
+
+/** `$ELLO_HOME/models.json` payload understood by Go `ello-server`'s Native harness. */
+export interface NativeModelsFile {
+  default?: string;
+  base_url?: string;
+  api_key?: string;
+  models: NativeModelsFileEntry[];
+}
+
 /** Running isolated Go `ello-server` instance used by Playwright E2E tests. */
 export interface GoServerHandle {
   readonly url: string;
+  readonly internalUrl: string;
   readonly token: string;
   readonly dataDir: string;
   readonly homeDir: string;
@@ -90,8 +189,32 @@ export interface GoServerHandle {
     method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE',
     path: string,
     body?: unknown,
+    extraHeaders?: Record<string, string>,
   ): Promise<{ status: number; data: unknown }>;
+  sendMessage(
+    sessionId: string,
+    text: string,
+    idempotencyKey?: string,
+  ): Promise<{ status: number; data: unknown }>;
+  waitForSessionIdle(
+    sessionId: string,
+    options?: { minSeq?: number; timeoutMs?: number },
+  ): Promise<void>;
+  waitForPendingInbox(
+    predicate?: (item: PendingInboxSummary) => boolean,
+    timeoutMs?: number,
+  ): Promise<PendingInboxSummary>;
   stop(): Promise<void>;
+}
+
+/** Minimal shape of an inbox item returned by `GET /v1/inbox`. */
+export interface PendingInboxSummary {
+  id: string;
+  kind: string;
+  state: string;
+  session_id?: string | null;
+  bot_id?: string | null;
+  title?: string;
 }
 
 /** Optional configuration overrides for {@link startGoServer}. */
@@ -99,7 +222,25 @@ export interface StartGoServerOptions {
   binaryPath?: string;
   readyTimeoutMs?: number;
   extraEnv?: Record<string, string>;
+  skills?: SeedSkillSpec[];
+  modelsJson?: NativeModelsFile;
+  workspaceFiles?: Record<string, string>;
 }
+
+const DEFAULT_E2E_SKILLS: SeedSkillSpec[] = [
+  {
+    name: 'go-e2e-skill',
+    description: 'Deterministic skill seeded for Go ello-server E2E',
+  },
+  {
+    name: 'pr-sum',
+    description: 'Summarize pull request diffs and test evidence',
+  },
+  {
+    name: 'review',
+    description: 'Audit security, concurrency, and contract invariants',
+  },
+];
 
 let cachedBinaryPath: string | null = null;
 
@@ -205,8 +346,8 @@ async function waitForReadyFile(
 
 /**
  * Launches a fresh Go `ello-server` instance bound to dynamic `127.0.0.1:0`
- * inside a dedicated temporary home/data directory with zero host `~/.ello`
- * pollution.
+ * inside a dedicated temporary home/data directory with zero host `~/.ello`,
+ * `~/.claude`, or `~/.codex` pollution.
  */
 export async function startGoServer(
   options: StartGoServerOptions = {},
@@ -218,77 +359,118 @@ export async function startGoServer(
   const rootDir = mkdtempSync(join(TMP_ROOT, 'run-'));
   const homeDir = join(rootDir, 'home');
   const dataDir = join(rootDir, 'data');
-  const workDir = join(rootDir, 'workspace');
+  const workDir = join(homeDir, 'workspace');
   const readyFile = join(rootDir, 'ready.json');
   const token = `go-e2e-${randomBytes(12).toString('hex')}`;
 
-  mkdirSync(homeDir, { recursive: true });
-  mkdirSync(dataDir, { recursive: true });
-  mkdirSync(workDir, { recursive: true });
-
-  // Seed one isolated user skill so GET /v1/skills returns deterministic data.
-  const skillDir = join(homeDir, '.ello', 'skills', 'go-e2e-skill');
-  mkdirSync(skillDir, { recursive: true });
-  writeFileSync(
-    join(skillDir, 'SKILL.md'),
-    [
-      '---',
-      'name: go-e2e-skill',
-      'description: Deterministic skill seeded for Go ello-server E2E',
-      '---',
-      '# Go E2E Skill',
-      '',
-    ].join('\n'),
-    'utf8',
-  );
-
-  const env: NodeJS.ProcessEnv = {};
-  for (const [key, value] of Object.entries(process.env)) {
-    if (!STRIPPED_ENV_KEYS.has(key) && value !== undefined) {
-      env[key] = value;
-    }
-  }
-  env.HOME = homeDir;
-  env.USERPROFILE = homeDir;
-  env.ELLO_HOME = dataDir;
-  env.XDG_CONFIG_HOME = join(homeDir, '.config');
-  env.ELLO_CORS_ORIGINS = `http://127.0.0.1:${GO_SERVER_APP_PORT},http://localhost:${GO_SERVER_APP_PORT}`;
-  if (options.extraEnv) {
-    Object.assign(env, options.extraEnv);
-  }
-
-  const stderrChunks: string[] = [];
-  const child = spawn(
-    binaryPath,
-    [
-      'serve',
-      '--addr',
-      '127.0.0.1:0',
-      '--internal-addr',
-      '127.0.0.1:0',
-      '--data-dir',
-      dataDir,
-      '--ready-file',
-      readyFile,
-      '--token',
-      token,
-      '--sse-heartbeat-ms',
-      '250',
-    ],
-    {
-      cwd: workDir,
-      env,
-      stdio: ['ignore', 'ignore', 'pipe'],
-    },
-  );
-  child.stderr.on('data', (chunk: Buffer) => {
-    if (stderrChunks.length < 32) {
-      stderrChunks.push(chunk.toString('utf8'));
-    }
-  });
-
+  let child: ChildProcess | null = null;
+  let tracked: TrackedGoServer | null = null;
   let ready: ReadyFilePayload;
   try {
+    mkdirSync(homeDir, { recursive: true });
+    mkdirSync(dataDir, { recursive: true });
+    mkdirSync(workDir, { recursive: true });
+
+    const skills = options.skills ?? DEFAULT_E2E_SKILLS;
+    for (const skill of skills) {
+      const skillDir = join(homeDir, '.ello', 'skills', skill.name);
+      mkdirSync(skillDir, { recursive: true });
+      writeFileSync(
+        join(skillDir, 'SKILL.md'),
+        [
+          '---',
+          `name: ${skill.name}`,
+          `description: ${skill.description}`,
+          '---',
+          skill.body ?? `# ${skill.name}`,
+          '',
+        ].join('\n'),
+        'utf8',
+      );
+    }
+
+    if (options.modelsJson) {
+      writeFileSync(
+        join(dataDir, 'models.json'),
+        JSON.stringify(options.modelsJson, null, 2),
+        'utf8',
+      );
+    }
+
+    if (options.workspaceFiles) {
+      for (const [relPath, content] of Object.entries(options.workspaceFiles)) {
+        const fullPath = join(workDir, relPath);
+        mkdirSync(dirname(fullPath), { recursive: true });
+        writeFileSync(fullPath, content, 'utf8');
+      }
+      const gitEnv: NodeJS.ProcessEnv = {
+        ...process.env,
+        HOME: homeDir,
+        USERPROFILE: homeDir,
+        GIT_AUTHOR_NAME: 'Ello E2E',
+        GIT_AUTHOR_EMAIL: 'e2e@ello.local',
+        GIT_COMMITTER_NAME: 'Ello E2E',
+        GIT_COMMITTER_EMAIL: 'e2e@ello.local',
+      };
+      runGitOrThrow(workDir, ['init', '-b', 'main'], gitEnv);
+      runGitOrThrow(workDir, ['add', '-A'], gitEnv);
+      runGitOrThrow(
+        workDir,
+        ['commit', '-m', 'chore: init e2e workspace'],
+        gitEnv,
+      );
+    }
+
+    const env: NodeJS.ProcessEnv = {};
+    for (const [key, value] of Object.entries(process.env)) {
+      if (!STRIPPED_ENV_KEYS.has(key) && value !== undefined) {
+        env[key] = value;
+      }
+    }
+    env.HOME = homeDir;
+    env.USERPROFILE = homeDir;
+    env.ELLO_HOME = dataDir;
+    env.XDG_CONFIG_HOME = join(homeDir, '.config');
+    env.ELLO_CORS_ORIGINS = `http://127.0.0.1:${APP_PORT},http://localhost:${APP_PORT}`;
+    env.ELLO_DISABLE_LIVE_HARNESS_PROBE = '1';
+    if (options.extraEnv) {
+      Object.assign(env, options.extraEnv);
+    }
+
+    const stderrChunks: string[] = [];
+    child = spawn(
+      binaryPath,
+      [
+        'serve',
+        '--addr',
+        '127.0.0.1:0',
+        '--internal-addr',
+        '127.0.0.1:0',
+        '--data-dir',
+        dataDir,
+        '--ready-file',
+        readyFile,
+        '--token',
+        token,
+        '--sse-heartbeat-ms',
+        '250',
+      ],
+      {
+        cwd: workDir,
+        env,
+        stdio: ['ignore', 'ignore', 'pipe'],
+      },
+    );
+    tracked = { pid: child.pid, child, rootDir };
+    activeGoServers.add(tracked);
+    registerExitCleanup();
+
+    child.stderr?.on('data', (chunk: Buffer) => {
+      if (stderrChunks.length < 32) {
+        stderrChunks.push(chunk.toString('utf8'));
+      }
+    });
+
     ready = await waitForReadyFile(
       readyFile,
       child,
@@ -300,19 +482,30 @@ export async function startGoServer(
       throw new Error(`/healthz returned HTTP ${healthResp.status}`);
     }
   } catch (err) {
-    await terminateChild(child);
+    if (child) {
+      await terminateChild(child);
+    }
+    if (tracked) {
+      activeGoServers.delete(tracked);
+    }
     rmSync(rootDir, { recursive: true, force: true });
     throw err;
   }
 
+  const spawnedChild = child;
+  const trackedEntry = tracked;
+
   const baseUrl = ready.url;
+  const internalUrl = ready.internal_url ?? '';
   const apiJson = async (
     method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE',
     path: string,
     body?: unknown,
+    extraHeaders?: Record<string, string>,
   ): Promise<{ status: number; data: unknown }> => {
     const headers: Record<string, string> = {
       Authorization: `Bearer ${token}`,
+      ...extraHeaders,
     };
     let serialized: string | undefined;
     if (body !== undefined) {
@@ -329,251 +522,376 @@ export async function startGoServer(
     return { status: resp.status, data };
   };
 
+  const sendMessage = async (
+    sessionId: string,
+    text: string,
+    idempotencyKey?: string,
+  ): Promise<{ status: number; data: unknown }> => {
+    return apiJson(
+      'POST',
+      `/v1/sessions/${sessionId}/messages`,
+      { parts: [{ type: 'input_text', text }] },
+      {
+        'Idempotency-Key':
+          idempotencyKey ?? `e2e-${randomBytes(8).toString('hex')}`,
+      },
+    );
+  };
+
+  const waitForSessionIdle = async (
+    sessionId: string,
+    waitOpts: { minSeq?: number; timeoutMs?: number } = {},
+  ): Promise<void> => {
+    const deadline = Date.now() + (waitOpts.timeoutMs ?? 20_000);
+    const minSeq = waitOpts.minSeq ?? 0;
+    while (Date.now() < deadline) {
+      const resp = await apiJson('GET', `/v1/sessions/${sessionId}`);
+      const payload = resp.data as {
+        active_run?: { id?: string } | null;
+        latest_seq?: number;
+      };
+      if (
+        resp.status === 200 &&
+        !payload.active_run &&
+        (payload.latest_seq ?? 0) >= minSeq
+      ) {
+        return;
+      }
+      await new Promise<void>((resolveWait) => {
+        setTimeout(resolveWait, 60);
+      });
+    }
+    throw new Error(
+      `Timed out waiting for session ${sessionId} to become idle (minSeq=${minSeq})`,
+    );
+  };
+
+  const waitForPendingInbox = async (
+    predicate?: (item: PendingInboxSummary) => boolean,
+    timeoutMs = 15_000,
+  ): Promise<PendingInboxSummary> => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const resp = await apiJson('GET', '/v1/inbox?state=pending');
+      if (resp.status === 200) {
+        const payload = resp.data as { items?: PendingInboxSummary[] };
+        const match = (payload.items ?? []).find((item) =>
+          predicate ? predicate(item) : true,
+        );
+        if (match) return match;
+      }
+      await new Promise<void>((resolveWait) => {
+        setTimeout(resolveWait, 60);
+      });
+    }
+    throw new Error('Timed out waiting for pending inbox item');
+  };
+
   let stopped = false;
   const stop = async (): Promise<void> => {
     if (stopped) return;
     stopped = true;
-    await terminateChild(child);
-    rmSync(rootDir, { recursive: true, force: true });
+    try {
+      await terminateChild(spawnedChild);
+    } finally {
+      activeGoServers.delete(trackedEntry);
+      rmSync(rootDir, { recursive: true, force: true });
+    }
   };
 
   return {
     url: baseUrl,
+    internalUrl,
     token,
     dataDir,
     homeDir,
     workDir,
-    pid: child.pid,
+    pid: spawnedChild.pid,
     apiJson,
+    sendMessage,
+    waitForSessionIdle,
+    waitForPendingInbox,
     stop,
   };
 }
 
-const UNIMPLEMENTED_STAGE_ROUTE_PREFIXES = [
-  '/v1/connectors',
-  '/v1/workflows',
-] as const;
-
-function isUnimplementedStageRoute(url: string, serverUrl: string): boolean {
-  if (!url.startsWith(serverUrl)) return false;
-  const path = url.slice(serverUrl.length);
-  return UNIMPLEMENTED_STAGE_ROUTE_PREFIXES.some((prefix) =>
-    path.startsWith(prefix),
-  );
-}
-
-function trackBrowserErrors(page: Page, serverUrl: string): string[] {
+/** Collects browser pageerrors, console.error logs, and unexpected 4xx/5xx responses. */
+export function trackBrowserErrors(
+  page: Page,
+  serverUrl: string,
+  options?: { ignoreStatusPaths?: RegExp[] },
+): string[] {
   const failures: string[] = [];
-  let sawKnownPending404 = false;
+  const ignorePatterns = options?.ignoreStatusPaths ?? [];
   page.on('pageerror', (err) => {
     failures.push(`pageerror: ${err.message}`);
   });
   page.on('response', (resp) => {
     if (!resp.url().startsWith(serverUrl) || resp.status() < 400) return;
-    if (
-      resp.status() === 404 &&
-      isUnimplementedStageRoute(resp.url(), serverUrl)
-    ) {
-      sawKnownPending404 = true;
-      return;
-    }
+    const path = resp.url().slice(serverUrl.length);
+    if (ignorePatterns.some((re) => re.test(path))) return;
     failures.push(
       `HTTP ${resp.status()} ${resp.request().method()} ${resp.url()}`,
     );
   });
   page.on('console', (msg) => {
     if (msg.type() !== 'error') return;
-    const text = msg.text();
-    if (
-      sawKnownPending404 &&
-      text.includes(
-        'Failed to load resource: the server responded with a status of 404',
-      )
-    ) {
-      return;
-    }
-    failures.push(`console.error: ${text}`);
+    failures.push(`console.error: ${msg.text()}`);
   });
   return failures;
 }
 
-interface HarnessListPayload {
-  items: {
-    harness_id: string;
-    installed: boolean;
-    healthy: boolean;
-    models: { id: string }[];
-  }[];
+/** Parsed OpenAI Chat Completions request context passed to a mock responder. */
+export interface MockOpenAIRequestContext {
+  readonly requestIndex: number;
+  readonly model: string;
+  readonly messages: { role?: string; content?: unknown }[];
+  readonly lastUserText: string;
+  readonly hasToolOutput: boolean;
+  readonly toolOutputs: string[];
 }
 
-interface SkillListPayload {
-  items: { name: string; slash_command: string; source: string }[];
-  problems: unknown[];
-}
-
-interface ObservabilityStatusPayload {
-  exporter: string;
-  content_policy: string;
-  langfuse_configured: boolean;
-  export_health: {
-    exported_spans: number;
-    failed_exports: number;
-    dropped_spans: number;
-  };
-}
-
-interface RunScorePayload {
-  score_id: string;
-  recorded_locally: boolean;
-}
-
-interface BotCreatePayload {
+/** Tool call emitted by {@link MockOpenAIServer}. */
+export interface MockOpenAIToolCall {
   id: string;
   name: string;
+  arguments: Record<string, unknown>;
 }
 
-interface WorkItemCreatePayload {
-  id: string;
-  title: string;
+/** Deterministic response plan emitted over OpenAI SSE by {@link MockOpenAIServer}. */
+export interface MockOpenAIPlan {
+  reasoning?: string;
+  content?: string;
+  toolCalls?: MockOpenAIToolCall[];
+  usage?: {
+    prompt_tokens: number;
+    completion_tokens: number;
+    total_tokens: number;
+  };
+  /** Optional gate awaited before emitting final content and `[DONE]` (for deterministic streaming holds). */
+  beforeComplete?: () => Promise<void>;
 }
 
-interface SessionCreatePayload {
-  id: string;
-  title: string;
-}
-
-interface MockOpenAIHandle {
+/** Running local OpenAI-compatible SSE mock server bound to `127.0.0.1:0`. */
+export interface MockOpenAIHandle {
   readonly url: string;
+  readonly requestCount: () => number;
   stop(): Promise<void>;
 }
 
-async function startMockOpenAIServer(
-  targetFilePath: string,
+function extractMessageText(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => {
+        if (typeof part === 'string') return part;
+        if (
+          part &&
+          typeof part === 'object' &&
+          'text' in part &&
+          typeof (part as { text?: unknown }).text === 'string'
+        ) {
+          return (part as { text: string }).text;
+        }
+        return '';
+      })
+      .join('\n');
+  }
+  return '';
+}
+
+/**
+ * Starts a local OpenAI-compatible SSE server bound to `127.0.0.1:0` so Go
+ * `ello-server`'s Native harness executes real multi-turn loops, tool calls,
+ * approvals, context tracking, and JSONL v4 persistence with zero external LLM calls.
+ */
+export async function startMockOpenAIServer(
+  responder: (
+    ctx: MockOpenAIRequestContext,
+  ) => MockOpenAIPlan | Promise<MockOpenAIPlan>,
 ): Promise<MockOpenAIHandle> {
+  let reqCount = 0;
   const server: Server = createServer((req, res) => {
+    const reqUrl = req.url ?? '/';
+    if (req.method === 'GET' && reqUrl.includes('/models')) {
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({ error: { message: 'models listing disabled' } }),
+      );
+      return;
+    }
     const chunks: Buffer[] = [];
     req.on('data', (chunk: Buffer) => {
       chunks.push(chunk);
     });
     req.on('end', () => {
-      let hasToolOutput = false;
-      let sawExpectedToken = false;
-      try {
-        const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
-          messages?: { role?: string; content?: unknown }[];
-        };
-        for (const msg of parsed.messages ?? []) {
-          if (msg.role === 'tool') {
-            hasToolOutput = true;
-            if (
-              typeof msg.content === 'string' &&
-              msg.content.includes('ELLO_REPLAY_TOKEN_42')
-            ) {
-              sawExpectedToken = true;
+      void (async () => {
+        try {
+          reqCount += 1;
+          const requestIndex = reqCount;
+          let model = 'gpt-5.2';
+          let messages: { role?: string; content?: unknown }[] = [];
+          try {
+            const parsed = JSON.parse(
+              Buffer.concat(chunks).toString('utf8'),
+            ) as {
+              model?: string;
+              messages?: { role?: string; content?: unknown }[];
+            };
+            if (typeof parsed.model === 'string' && parsed.model.length > 0) {
+              model = parsed.model;
+            }
+            messages = parsed.messages ?? [];
+          } catch {
+            // Malformed payload falls back to empty messages.
+          }
+
+          const toolOutputs: string[] = [];
+          let lastUserText = '';
+          for (const msg of messages) {
+            if (msg.role === 'tool') {
+              toolOutputs.push(extractMessageText(msg.content));
+            } else if (msg.role === 'user') {
+              const text = extractMessageText(msg.content);
+              if (text.trim().length > 0) {
+                lastUserText = text;
+              }
             }
           }
-        }
-      } catch {
-        // Ignore malformed body and fall back to turn 1.
-      }
 
-      res.writeHead(200, {
-        'Content-Type': 'text/event-stream; charset=utf-8',
-        'Cache-Control': 'no-cache',
-        Connection: 'keep-alive',
-      });
+          const isResponseClosed = (): boolean =>
+            res.writableEnded || res.destroyed;
 
-      const writeChunk = (payload: unknown) => {
-        res.write(`data: ${JSON.stringify(payload)}\n\n`);
-      };
+          const plan = await responder({
+            requestIndex,
+            model,
+            messages,
+            lastUserText,
+            hasToolOutput: toolOutputs.length > 0,
+            toolOutputs,
+          });
 
-      if (!hasToolOutput) {
-        writeChunk({
-          id: 'chatcmpl-replay-1',
-          object: 'chat.completion.chunk',
-          created: 1_760_000_001,
-          model: 'gpt-5.2',
-          choices: [
-            {
-              index: 0,
-              delta: {
-                role: 'assistant',
-                reasoning_content:
-                  'Inspecting hello-replay.txt before replying',
-              },
-              finish_reason: null,
-            },
-          ],
-        });
-        writeChunk({
-          id: 'chatcmpl-replay-1',
-          object: 'chat.completion.chunk',
-          created: 1_760_000_001,
-          model: 'gpt-5.2',
-          choices: [
-            {
-              index: 0,
-              delta: {
-                tool_calls: [
-                  {
-                    index: 0,
-                    id: 'call_e2e_read_1',
-                    type: 'function',
-                    function: {
-                      name: 'read',
-                      arguments: JSON.stringify({ file_path: targetFilePath }),
-                    },
+          if (isResponseClosed()) return;
+          res.writeHead(200, {
+            'Content-Type': 'text/event-stream; charset=utf-8',
+            'Cache-Control': 'no-cache',
+            Connection: 'keep-alive',
+          });
+
+          const completionId = `chatcmpl-e2e-${requestIndex}`;
+          const created = 1_760_000_000 + requestIndex;
+          const writeChunk = (payload: unknown) => {
+            if (isResponseClosed()) return;
+            res.write(`data: ${JSON.stringify(payload)}\n\n`);
+          };
+
+          if (plan.reasoning) {
+            writeChunk({
+              id: completionId,
+              object: 'chat.completion.chunk',
+              created,
+              model,
+              choices: [
+                {
+                  index: 0,
+                  delta: {
+                    role: 'assistant',
+                    reasoning_content: plan.reasoning,
                   },
-                ],
+                  finish_reason: null,
+                },
+              ],
+            });
+          }
+
+          if (plan.beforeComplete) {
+            await plan.beforeComplete();
+            if (isResponseClosed()) return;
+          }
+
+          if (plan.toolCalls && plan.toolCalls.length > 0) {
+            writeChunk({
+              id: completionId,
+              object: 'chat.completion.chunk',
+              created,
+              model,
+              choices: [
+                {
+                  index: 0,
+                  delta: {
+                    role: 'assistant',
+                    tool_calls: plan.toolCalls.map((tc, index) => ({
+                      index,
+                      id: tc.id,
+                      type: 'function',
+                      function: {
+                        name: tc.name,
+                        arguments: JSON.stringify(tc.arguments),
+                      },
+                    })),
+                  },
+                  finish_reason: null,
+                },
+              ],
+            });
+            writeChunk({
+              id: completionId,
+              object: 'chat.completion.chunk',
+              created,
+              model,
+              choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
+              usage: plan.usage ?? {
+                prompt_tokens: 1200,
+                completion_tokens: 80,
+                total_tokens: 1280,
               },
-              finish_reason: null,
-            },
-          ],
-        });
-        writeChunk({
-          id: 'chatcmpl-replay-1',
-          object: 'chat.completion.chunk',
-          created: 1_760_000_001,
-          model: 'gpt-5.2',
-          choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
-          usage: {
-            prompt_tokens: 1200,
-            completion_tokens: 80,
-            total_tokens: 1280,
-          },
-        });
-      } else {
-        const replyText = sawExpectedToken
-          ? 'Verified workspace file: ELLO_REPLAY_TOKEN_42'
-          : 'Tool output missing expected token';
-        writeChunk({
-          id: 'chatcmpl-replay-2',
-          object: 'chat.completion.chunk',
-          created: 1_760_000_002,
-          model: 'gpt-5.2',
-          choices: [
-            {
-              index: 0,
-              delta: { role: 'assistant', content: replyText },
-              finish_reason: null,
-            },
-          ],
-        });
-        writeChunk({
-          id: 'chatcmpl-replay-2',
-          object: 'chat.completion.chunk',
-          created: 1_760_000_002,
-          model: 'gpt-5.2',
-          choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
-          usage: {
-            prompt_tokens: 1650,
-            completion_tokens: 45,
-            total_tokens: 1695,
-          },
-        });
-      }
-      res.write('data: [DONE]\n\n');
-      res.end();
+            });
+          } else {
+            writeChunk({
+              id: completionId,
+              object: 'chat.completion.chunk',
+              created,
+              model,
+              choices: [
+                {
+                  index: 0,
+                  delta: {
+                    role: 'assistant',
+                    content: plan.content ?? 'OK',
+                  },
+                  finish_reason: null,
+                },
+              ],
+            });
+            writeChunk({
+              id: completionId,
+              object: 'chat.completion.chunk',
+              created,
+              model,
+              choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+              usage: plan.usage ?? {
+                prompt_tokens: 1500,
+                completion_tokens: 60,
+                total_tokens: 1560,
+              },
+            });
+          }
+
+          if (!isResponseClosed()) {
+            res.write('data: [DONE]\n\n');
+            res.end();
+          }
+        } catch (err) {
+          const message =
+            err instanceof Error ? err.message : 'MockOpenAIServer error';
+          if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+            res.writeHead(500, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: { message } }));
+          } else if (!res.writableEnded && !res.destroyed) {
+            res.end();
+          }
+        }
+      })();
     });
   });
 
@@ -587,7 +905,9 @@ async function startMockOpenAIServer(
   const addr = server.address() as AddressInfo;
   return {
     url: `http://127.0.0.1:${addr.port}/v1`,
+    requestCount: () => reqCount,
     stop: async () => {
+      server.closeAllConnections();
       await new Promise<void>((resolveClose) => {
         server.close(() => {
           resolveClose();
@@ -597,272 +917,191 @@ async function startMockOpenAIServer(
   };
 }
 
-let activeServer: GoServerHandle | null = null;
+/** Default sample files seeded into a workspace directory for code-browser/search E2E tests. */
+export const DEFAULT_WORKSPACE_FILES: Record<string, string> = {
+  'README.md':
+    '# Ello E2E Workspace\n\nDeterministic repository for Playwright E2E.\n',
+  'src/__init__.py':
+    '"""Top-level workspace package for depth-3 tree mention tests."""\n',
+  'python/ello/agents/__init__.py': [
+    '"""Agent catalog & permission filtering."""',
+    'from .permissions import PermissionMode, SAFE_READ_TOOLS',
+    '',
+    'class AgentCatalog:',
+    '    @staticmethod',
+    '    def resolve(mode: PermissionMode):',
+    '        return SAFE_READ_TOOLS if mode == PermissionMode.ASK else []',
+    '',
+  ].join('\n'),
+  'python/ello/agents/permissions.py': [
+    '"""Permission modes and tool allowlists."""',
+    'from enum import Enum',
+    '',
+    'class PermissionMode(str, Enum):',
+    '    ASK = "ask"',
+    '    DEFAULT = "accept_edits"',
+    '    TURBO = "full_access"',
+    '',
+    'SAFE_READ_TOOLS = frozenset({"read", "glob", "grep"})',
+    'WRITE_TOOLS = frozenset({"write", "edit", "bash"})',
+    '',
+    'def requires_approval(tool: str, mode: PermissionMode) -> bool:',
+    '    if mode == PermissionMode.TURBO:',
+    '        return False',
+    '    if mode == PermissionMode.ASK:',
+    '        return tool not in SAFE_READ_TOOLS',
+    '    return tool in WRITE_TOOLS',
+    '',
+  ].join('\n'),
+};
 
-test.beforeAll(() => {
-  buildGoServerBinary();
-});
+/** Seeded IDs returned by {@link seedStandardWorkspace}. */
+export interface SeededWorkspace {
+  projectId: string;
+  worktreeId: string;
+  devLead: { id: string; homeSessionId: string };
+  researcher: { id: string; homeSessionId: string };
+  dailyBrief?: { id: string; homeSessionId: string };
+  qaWatch?: { id: string; homeSessionId: string };
+  aclSessionId?: string;
+  wt5SessionId?: string;
+}
 
-test.afterEach(async () => {
-  await activeServer?.stop();
-  activeServer = null;
-});
-
-test('Go ello-server Smoke E2E: ConnectScreen auth, bootstrap, Global SSE, CORS, native harnesses, skills, and observability', async ({
-  page,
-}) => {
-  activeServer = await startGoServer();
-  const failures = trackBrowserErrors(page, activeServer.url);
-
-  await connectToShell(page, activeServer.url, activeServer.token);
-  await expect(page.getByTestId('top-chrome-left')).toContainText('Ello');
-
-  // Verify browser-origin authenticated CORS calls against Go ello-server.
-  const apiProbe = await page.evaluate(
-    async ({ baseUrl, bearer }) => {
-      const headers = { Authorization: `Bearer ${bearer}` };
-      const [hResp, sResp, oResp, scoreResp] = await Promise.all([
-        fetch(`${baseUrl}/v1/harnesses`, { headers }),
-        fetch(`${baseUrl}/v1/skills`, { headers }),
-        fetch(`${baseUrl}/v1/observability/status`, { headers }),
-        fetch(`${baseUrl}/v1/runs/run_pw_smoke_1/score`, {
-          method: 'POST',
-          headers: { ...headers, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ value: true, comment: 'playwright-go-smoke' }),
-        }),
-      ]);
-      return {
-        harnessesStatus: hResp.status,
-        harnesses: (await hResp.json()) as HarnessListPayload,
-        skillsStatus: sResp.status,
-        skills: (await sResp.json()) as SkillListPayload,
-        obsStatus: oResp.status,
-        obs: (await oResp.json()) as ObservabilityStatusPayload,
-        scoreStatus: scoreResp.status,
-        score: (await scoreResp.json()) as RunScorePayload,
-      };
-    },
-    { baseUrl: activeServer.url, bearer: activeServer.token },
-  );
-
-  expect(apiProbe.harnessesStatus).toBe(200);
-  const nativeHarness = apiProbe.harnesses.items.find(
-    (h) => h.harness_id === 'native',
-  );
-  expect(nativeHarness).toBeDefined();
-  expect(nativeHarness?.installed).toBe(true);
-  expect(nativeHarness?.healthy).toBe(true);
-  expect(nativeHarness?.models.length).toBeGreaterThanOrEqual(4);
-
-  expect(apiProbe.skillsStatus).toBe(200);
-  expect(
-    apiProbe.skills.items.some(
-      (s) => s.slash_command === '/skill:go-e2e-skill',
-    ),
-  ).toBe(true);
-
-  expect(apiProbe.obsStatus).toBe(200);
-  expect(apiProbe.obs.exporter).toBe('none');
-  expect(apiProbe.obs.langfuse_configured).toBe(false);
-  expect(apiProbe.obs.export_health.exported_spans).toBe(0);
-
-  expect(apiProbe.scoreStatus).toBe(200);
-  expect(apiProbe.score.recorded_locally).toBe(true);
-  expect(apiProbe.score.score_id).toMatch(/^score_/);
-
-  expect(failures).toEqual([]);
-});
-
-test('Go ello-server Smoke E2E: Bot Space, Inspector tabs, inline Folder persistence across reload, and Mission Control', async ({
-  page,
-}) => {
-  activeServer = await startGoServer();
-
-  // Seed one Bot (default_harness_id: native) and one WorkItem through real Go HTTP APIs.
-  const botResp = await activeServer.apiJson('POST', '/v1/bots', {
-    name: 'Go Smoke Engineer',
-    role: 'Full-stack E2E verification',
-    default_harness_id: 'native',
+/**
+ * Seeds real projects, worktrees, Bots, and sessions on a live Go `ello-server`
+ * through its public HTTP APIs.
+ */
+export async function seedStandardWorkspace(
+  server: GoServerHandle,
+  options: {
+    includeDailyBrief?: boolean;
+    includeQaWatch?: boolean;
+    createAclSession?: boolean;
+    createWt5Session?: boolean;
+    devLeadPermissionMode?: 'ask' | 'accept_edits' | 'plan' | 'full_access';
+    devLeadModel?: string;
+  } = {},
+): Promise<SeededWorkspace> {
+  const projResp = await server.apiJson('POST', '/v1/projects', {
+    name: 'ello-e2e-workspace',
+    root_path: server.workDir,
   });
-  expect(botResp.status).toBe(201);
-  const createdBot = botResp.data as BotCreatePayload;
-
-  const itemResp = await activeServer.apiJson('POST', '/v1/items', {
-    title: 'Verify Go Backend Smoke Item',
-    owner_bot_id: createdBot.id,
-    status: 'in_progress',
-    priority: 'p1',
-  });
-  expect(itemResp.status).toBe(201);
-  const createdItem = itemResp.data as WorkItemCreatePayload;
-  expect(createdItem.id).not.toBe('');
-
-  const failures = trackBrowserErrors(page, activeServer.url);
-  await connectToShell(page, activeServer.url, activeServer.token);
-
-  // 1. Bot renders in sidebar with zero '@' prefix and opens pinned Home Space + Inspector tabs.
-  const nav = page.getByRole('navigation', { name: 'Bots' });
-  await expect(nav.getByText('Go Smoke Engineer').first()).toBeVisible();
-  await nav.getByText('Go Smoke Engineer').first().click();
-
-  await expect(page.getByTestId('space-tab-pinned-home')).toBeVisible();
-  const inspectorBar = page.getByTestId('inspector-tab-bar');
-  await expect(inspectorBar.getByTestId('inspector-tab-home')).toBeVisible();
-  await expect(inspectorBar.getByTestId('inspector-tab-chats')).toBeVisible();
-  await expect(inspectorBar.getByTestId('inspector-tab-memory')).toBeVisible();
-  await expect(
-    inspectorBar.getByTestId('inspector-tab-settings'),
-  ).toBeVisible();
-
-  // 2. Inline create folder via '+' dropdown -> persists in real Go SQLite across page reload.
-  await page.getByTestId('sidebar-add-menu').click();
-  await page.getByTestId('sidebar-menu-new-folder').click();
-  const folderInput = page.getByTestId('folder-inline-create-input');
-  await expect(folderInput).toBeVisible();
-  await folderInput.fill('核心研发组');
-  await folderInput.press('Enter');
-
-  const folderRow = nav
-    .locator('[data-slot="bot-folder-row"][data-folder-name="核心研发组"]')
-    .first();
-  await expect(folderRow).toBeVisible();
-
-  await page.reload();
-  await expect(page.getByRole('navigation', { name: 'Bots' })).toBeVisible();
-  await expect(
-    page
-      .getByRole('navigation', { name: 'Bots' })
-      .locator('[data-slot="bot-folder-row"][data-folder-name="核心研发组"]')
-      .first(),
-  ).toBeVisible();
-
-  // 3. Mission Control renders the real Go-persisted WorkItem cleanly.
-  await page.getByTestId('rail-tasks').click();
-  await expect(page.getByTestId('mission-control-page')).toBeVisible();
-  await expect(
-    page
-      .locator('[data-slot="mc-row"]')
-      .filter({ hasText: 'Verify Go Backend Smoke Item' }),
-  ).toBeVisible();
-
-  expect(failures).toEqual([]);
-});
-
-test('Go ello-server Reload Replay E2E: Native dialogue + tool call replays after page.reload(), live Context bar updates, and zero pending badge remains', async ({
-  page,
-}) => {
-  const mockOpenAI = await startMockOpenAIServer('hello-replay.txt');
-  try {
-    activeServer = await startGoServer({
-      extraEnv: {
-        OPENAI_API_KEY: 'sk-local-go-e2e-mock',
-        OPENAI_BASE_URL: mockOpenAI.url,
-        ELLO_OPENAI_MODEL: 'gpt-5.2',
-      },
-    });
-    const projectDir = join(activeServer.homeDir, 'replay-workspace');
-    mkdirSync(projectDir, { recursive: true });
-    writeFileSync(
-      join(projectDir, 'hello-replay.txt'),
-      'ELLO_REPLAY_TOKEN_42\n',
-      'utf8',
+  if (projResp.status !== 201) {
+    throw new Error(
+      `POST /v1/projects failed (${projResp.status}): ${JSON.stringify(projResp.data)}`,
     );
-
-    const projResp = await activeServer.apiJson('POST', '/v1/projects', {
-      name: 'go-replay-workspace',
-      root_path: projectDir,
-    });
-    expect(projResp.status).toBe(201);
-    const createdProject = projResp.data as { id: string };
-
-    const wtResp = await activeServer.apiJson(
-      'GET',
-      `/v1/projects/${createdProject.id}/worktrees`,
-    );
-    expect(wtResp.status).toBe(200);
-    const worktrees = (wtResp.data as { items?: Array<{ id: string }> }).items;
-    const primaryWorktreeId = worktrees?.[0]?.id;
-    expect(primaryWorktreeId).toBeTruthy();
-
-    const botResp = await activeServer.apiJson('POST', '/v1/bots', {
-      name: 'Go Replay Bot',
-      role: 'Records v4 replay verification',
-      default_harness_id: 'native',
-      default_model: 'openai',
-      default_permission_mode: 'accept_edits',
-      project_ids: [createdProject.id],
-    });
-    expect(botResp.status).toBe(201);
-    const createdBot = botResp.data as BotCreatePayload;
-
-    const sessResp = await activeServer.apiJson('POST', '/v1/sessions', {
-      bot_id: createdBot.id,
-      session_kind: 'project',
-      project_id: createdProject.id,
-      worktree_id: primaryWorktreeId,
-      harness_id: 'native',
-      title: 'Reload Replay Verification',
-    });
-    expect(sessResp.status).toBe(201);
-    const createdSession = sessResp.data as SessionCreatePayload;
-
-    const failures = trackBrowserErrors(page, activeServer.url);
-    await connectToShell(page, activeServer.url, activeServer.token);
-
-    // Navigate directly to the created session and wait for Composer.
-    const nav = page.getByRole('navigation', { name: 'Bots' });
-    await expect(nav.getByText('Go Replay Bot').first()).toBeVisible();
-    await page.goto(`/#/s/${createdSession.id}`);
-    const composer = page.getByRole('textbox', { name: '消息' });
-    await expect(composer).toBeVisible();
-
-    const userPrompt = 'Check hello-replay.txt and report the token';
-    await composer.click();
-    await page.keyboard.type(userPrompt);
-    await page.keyboard.press('Enter');
-
-    // 1. Live assertions (before reload):
-    // - Assistant reply renders
-    // - User prompt renders with ZERO "已送达，等待处理" pending badge residue
-    // - Composer Context bar updates live to non-zero tokens without reload
-    await expect(
-      page.getByText('Verified workspace file: ELLO_REPLAY_TOKEN_42'),
-    ).toBeVisible({ timeout: 25_000 });
-    await expect(page.getByText(userPrompt)).toBeVisible();
-    await expect(page.getByText('已送达，等待处理')).toHaveCount(0);
-
-    const ctxTrigger = page.getByTestId('context-popover-trigger');
-    await expect(ctxTrigger).toBeVisible();
-    await expect(ctxTrigger).toHaveAttribute(
-      'aria-label',
-      /Context [1-9].*\/200k/,
-      { timeout: 15_000 },
-    );
-
-    // 2. Full page reload -> Records v4 replay must reconstruct user message,
-    // reasoning/tool-call trace, and assistant reply with zero pending badge.
-    await page.reload();
-    await expect(page.getByRole('textbox', { name: '消息' })).toBeVisible({
-      timeout: 20_000,
-    });
-    await expect(page.getByText(userPrompt)).toBeVisible();
-    await expect(
-      page.getByText('Verified workspace file: ELLO_REPLAY_TOKEN_42'),
-    ).toBeVisible();
-    await expect(page.getByText('已送达，等待处理')).toHaveCount(0);
-
-    const processTrace = page.getByTestId('process-trace').first();
-    await expect(processTrace).toBeVisible();
-    await processTrace.locator('button').first().click();
-    await expect(
-      page.getByText('Inspecting hello-replay.txt before replying'),
-    ).toBeVisible();
-    await expect(page.getByText('hello-replay.txt').first()).toBeVisible();
-
-    expect(failures).toEqual([]);
-  } finally {
-    await mockOpenAI.stop();
-    await activeServer?.stop();
-    activeServer = null;
   }
-});
+  const projectId = (projResp.data as { id: string }).id;
+
+  const wtResp = await server.apiJson(
+    'GET',
+    `/v1/projects/${projectId}/worktrees`,
+  );
+  const worktreeId = (wtResp.data as { items?: { id: string }[] }).items?.[0]
+    ?.id;
+  if (wtResp.status !== 200 || !worktreeId) {
+    throw new Error(
+      `GET worktrees failed (${wtResp.status}): ${JSON.stringify(wtResp.data)}`,
+    );
+  }
+
+  const createBot = async (payload: Record<string, unknown>) => {
+    const resp = await server.apiJson('POST', '/v1/bots', payload);
+    if (resp.status !== 201) {
+      throw new Error(
+        `POST /v1/bots failed (${resp.status}): ${JSON.stringify(resp.data)}`,
+      );
+    }
+    const created = resp.data as { id: string; home_session_id?: string };
+    return {
+      id: created.id,
+      homeSessionId: created.home_session_id ?? '',
+    };
+  };
+
+  const devLead = await createBot({
+    name: 'Dev Lead',
+    role: 'Full-stack lead engineer',
+    default_harness_id: 'native',
+    default_model: options.devLeadModel ?? 'openai',
+    default_permission_mode: options.devLeadPermissionMode ?? 'accept_edits',
+    project_ids: [projectId],
+  });
+
+  const researcher = await createBot({
+    name: 'Researcher',
+    role: 'Architecture & codebase researcher',
+    default_harness_id: 'native',
+    default_model: options.devLeadModel ?? 'openai',
+    default_permission_mode: 'accept_edits',
+    project_ids: [projectId],
+  });
+
+  const dailyBrief = options.includeDailyBrief
+    ? await createBot({
+        name: 'Daily Brief',
+        role: 'Daily technical digest',
+        default_harness_id: 'native',
+        default_model: options.devLeadModel ?? 'openai',
+        default_permission_mode: 'accept_edits',
+      })
+    : undefined;
+
+  const qaWatch = options.includeQaWatch
+    ? await createBot({
+        name: 'QA Watch',
+        role: 'Release quality monitor',
+        default_harness_id: 'native',
+        default_model: options.devLeadModel ?? 'openai',
+        default_permission_mode: 'accept_edits',
+        paused: true,
+      })
+    : undefined;
+
+  let aclSessionId: string | undefined;
+  if (options.createAclSession) {
+    const sessResp = await server.apiJson('POST', '/v1/sessions', {
+      bot_id: devLead.id,
+      session_kind: 'project',
+      project_id: projectId,
+      worktree_id: worktreeId,
+      harness_id: 'native',
+      title: 'AgentCatalog 权限审查',
+    });
+    if (sessResp.status !== 201) {
+      throw new Error(
+        `POST /v1/sessions (acl) failed (${sessResp.status}): ${JSON.stringify(sessResp.data)}`,
+      );
+    }
+    aclSessionId = (sessResp.data as { id: string }).id;
+  }
+
+  let wt5SessionId: string | undefined;
+  if (options.createWt5Session) {
+    const sessResp = await server.apiJson('POST', '/v1/sessions', {
+      bot_id: devLead.id,
+      session_kind: 'project',
+      project_id: projectId,
+      worktree_id: worktreeId,
+      harness_id: 'native',
+      title: 'wt-5-connectors',
+    });
+    if (sessResp.status !== 201) {
+      throw new Error(
+        `POST /v1/sessions (wt5) failed (${sessResp.status}): ${JSON.stringify(sessResp.data)}`,
+      );
+    }
+    wt5SessionId = (sessResp.data as { id: string }).id;
+  }
+
+  return {
+    projectId,
+    worktreeId,
+    devLead,
+    researcher,
+    dailyBrief,
+    qaWatch,
+    aclSessionId,
+    wt5SessionId,
+  };
+}

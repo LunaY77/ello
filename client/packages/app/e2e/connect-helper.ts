@@ -1,15 +1,13 @@
 import { expect, type Page } from '@playwright/test';
 
-import { SHELL_TOKEN } from './fake-shell';
-
 /**
- * 通过新版 ConnectScreen 的次级折叠入口（「手动填写地址与 Token」）连接到模拟后端，
+ * 通过新版 ConnectScreen 的次级折叠入口（「手动填写地址与 Token」）连接到真实 Go `ello-server`，
  * 并等待左侧 Bots 导航栏出现。
  */
 export async function connectToShell(
   page: Page,
   url: string,
-  token: string = SHELL_TOKEN,
+  token: string,
 ): Promise<void> {
   await page.goto('/');
   await expect(
