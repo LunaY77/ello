@@ -1,5 +1,3 @@
-import { createMockZshSession, type MockZshSession } from './mock-zsh';
-
 export type PtyConnectionMode = 'connecting' | 'ws' | 'mock' | 'error';
 
 export interface PtyLogEntry {
@@ -11,6 +9,48 @@ export interface PtyLogEntry {
 export interface PtyExitInfo {
   code: number | null;
   reason: 'exit' | 'disconnect' | 'not_found';
+  /** 可选的连接失败或断连错误说明（供断线错误态展示）。 */
+  message?: string;
+}
+
+/**
+ * 仅供 Storybook 与组件单测注入的离线假终端会话选项（与 `@/testing/mock-zsh` 结构兼容）。
+ * 生产代码严禁导入 `src/testing/**`，确保假终端实现绝不进入生产路径。
+ */
+export interface OfflineMockShellOptions {
+  cwd: string;
+  branch: string;
+  onOutput: (chunk: string) => void;
+  onLog?: (entry: { kind: PtyLogEntry['kind']; text: string }) => void;
+  onClear?: () => void;
+  onActiveProcessChange?: (active: boolean, processLabel?: string) => void;
+  onExit?: (code: number) => void;
+}
+
+/** 离线假终端会话契约（仅测试/Storybook 显式注入）。 */
+export interface OfflineMockShellSession {
+  writePrompt: (leadingNewline?: boolean) => void;
+  feed: (data: string) => void;
+  runCommand: (command: string) => void;
+  interrupt: () => void;
+  clear: () => void;
+  dispose: () => void;
+}
+
+export type OfflineMockShellFactory = (
+  options: OfflineMockShellOptions,
+) => OfflineMockShellSession;
+
+let registeredOfflineMockFactory: OfflineMockShellFactory | null = null;
+
+/**
+ * 注册仅供 Storybook 与组件单测使用的离线假终端工厂。
+ * 生产构建永不注册；且仅当调用方同时显式传入 `offlineMock: true` 时才会生效。
+ */
+export function registerOfflineMockShellFactory(
+  factory: OfflineMockShellFactory | null,
+): void {
+  registeredOfflineMockFactory = factory;
 }
 
 export interface PtyTransportOptions {
@@ -18,6 +58,13 @@ export interface PtyTransportOptions {
   branch: string;
   /** 真实 PTY WebSocket 端点（`ws(s)://.../v1/terminals/{tid}/ws?ticket=...`）。 */
   wsUrl?: string | null;
+  /**
+   * 仅当显式传入 `true` 时启用离线假终端（仅供 Storybook 与组件单测）。
+   * 生产路径默认 `false`：缺少 WS 地址、握手失败或断连一律进入 `error` 态，绝不隐式启动假终端。
+   */
+  offlineMock?: boolean;
+  /** 可选直接注入离线假终端工厂（仅供单测使用；未传时读取 `registerOfflineMockShellFactory` 注册项）。 */
+  createOfflineMockSession?: OfflineMockShellFactory;
   onOutput: (chunk: string) => void;
   onLog: (entry: PtyLogEntry) => void;
   onClear: () => void;
@@ -64,66 +111,52 @@ function parseControlFrame(raw: string): PtyControlFrame | null {
 }
 
 /**
- * 创建真实 PTY WebSocket 传输（对齐 `WS /v1/terminals/{tid}/ws`：二进制 UTF-8 输出帧 + JSON 控制帧），
- * 当处于 Storybook / 离线无 WS 地址时安全降级为字符级实时 Mock zsh 状态机。
+ * 创建真实 PTY WebSocket 传输（对齐 `WS /v1/terminals/{tid}/ws`：二进制 UTF-8 输出帧 + JSON 控制帧）。
+ *
+ * 生产模式（`offlineMock !== true`）下绝不隐式回退至 mock zsh：
+ * 缺失 `wsUrl`、WS 握手失败、运行时异常或远端断开均进入 `error` 状态并上报断连事件，由上层展示断线提示与「重新连接」动作。
+ * 仅当调用方显式传入 `offlineMock: true`（Storybook 与组件单测）时，才使用注册/注入的假终端工厂。
  */
 export function createPtyTransport(options: PtyTransportOptions): PtyTransport {
   type PendingTransportOp =
     { kind: 'input'; data: string } | { kind: 'interrupt' } | { kind: 'clear' };
 
+  const offlineMock = options.offlineMock === true;
   const state = { disposed: false };
   const isDisposed = () => state.disposed;
-  let mode: PtyConnectionMode = 'mock';
+  let mode: PtyConnectionMode | null = null;
   let socket: WebSocket | null = null;
-  let mockZsh: MockZshSession | null = null;
-  let exitReported = false;
+  let mockZsh: OfflineMockShellSession | null = null;
+  let exitReasonReported: PtyExitInfo['reason'] | null = null;
   const pendingOps: PendingTransportOp[] = [];
   let pendingResize: { cols: number; rows: number } | null = null;
   const decoder = new TextDecoder('utf-8');
 
   const setMode = (next: PtyConnectionMode) => {
-    if (isDisposed()) return;
+    if (isDisposed() || mode === next) return;
     mode = next;
     options.onModeChange(next);
   };
 
-  const ensureMockZsh = (emitBanner: boolean): MockZshSession => {
-    if (mockZsh) return mockZsh;
-    const session = createMockZshSession({
-      cwd: options.cwd,
-      branch: options.branch,
-      onOutput: (chunk) => {
-        if (!isDisposed()) {
-          options.onOutput(chunk);
-        }
-      },
-      onLog: (entry) => {
-        if (!isDisposed()) {
-          options.onLog({ id: nextLogId(), ...entry });
-        }
-      },
-      onClear: () => {
-        if (!isDisposed()) {
-          options.onClear();
-        }
-      },
-      onActiveProcessChange: (active, label) => {
-        if (!isDisposed()) {
-          options.onActiveProcessChange(active, label);
-        }
-      },
-      onExit: (code) => {
-        if (!isDisposed() && !exitReported) {
-          exitReported = true;
-          options.onExit?.({ code, reason: 'exit' });
-        }
-      },
-    });
-    mockZsh = session;
-    if (emitBanner && !isDisposed()) {
-      session.writePrompt(false);
+  const reportExit = (info: PtyExitInfo) => {
+    if (isDisposed()) return;
+    if (
+      exitReasonReported === null ||
+      (info.reason === 'not_found' && exitReasonReported !== 'not_found')
+    ) {
+      exitReasonReported = info.reason;
+      options.onExit?.(info);
     }
-    return session;
+  };
+
+  const enterErrorState = (info: PtyExitInfo) => {
+    if (isDisposed()) return;
+    socket = null;
+    pendingOps.length = 0;
+    pendingResize = null;
+    options.onActiveProcessChange(false);
+    setMode('error');
+    reportExit(info);
   };
 
   const flushPendingOpsToSocket = (targetSocket: WebSocket) => {
@@ -152,28 +185,47 @@ export function createPtyTransport(options: PtyTransportOptions): PtyTransport {
     }
   };
 
-  const fallbackToMock = () => {
-    socket = null;
-    pendingResize = null;
-    setMode('mock');
-    const session = ensureMockZsh(true);
-    if (pendingOps.length === 0) return;
-    const queued = pendingOps.splice(0, pendingOps.length);
-    for (const op of queued) {
-      if (op.kind === 'input') {
-        session.feed(op.data);
-      } else if (op.kind === 'interrupt') {
-        session.interrupt();
-      } else {
-        session.clear();
-      }
-    }
-  };
-
   const isJsdom =
     typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent);
 
-  if (options.wsUrl && typeof WebSocket !== 'undefined' && !isJsdom) {
+  if (offlineMock) {
+    setMode('mock');
+    const mockFactory =
+      options.createOfflineMockSession ?? registeredOfflineMockFactory;
+    if (mockFactory) {
+      const session = mockFactory({
+        cwd: options.cwd,
+        branch: options.branch,
+        onOutput: (chunk) => {
+          if (!isDisposed()) {
+            options.onOutput(chunk);
+          }
+        },
+        onLog: (entry) => {
+          if (!isDisposed()) {
+            options.onLog({ id: nextLogId(), ...entry });
+          }
+        },
+        onClear: () => {
+          if (!isDisposed()) {
+            options.onClear();
+          }
+        },
+        onActiveProcessChange: (active, label) => {
+          if (!isDisposed()) {
+            options.onActiveProcessChange(active, label);
+          }
+        },
+        onExit: (code) => {
+          reportExit({ code, reason: 'exit' });
+        },
+      });
+      mockZsh = session;
+      if (!isDisposed()) {
+        session.writePrompt(false);
+      }
+    }
+  } else if (options.wsUrl && typeof WebSocket !== 'undefined' && !isJsdom) {
     setMode('connecting');
     try {
       const ws = new WebSocket(options.wsUrl);
@@ -229,8 +281,7 @@ export function createPtyTransport(options: PtyTransportOptions): PtyTransport {
               kind: parsedCode === 0 ? 'ok' : 'err',
               text: `[process exited with code ${String(parsedCode)}]`,
             });
-            exitReported = true;
-            options.onExit?.({ code: parsedCode, reason: 'exit' });
+            reportExit({ code: parsedCode, reason: 'exit' });
             return;
           }
           if (ctrl?.type === 'error') {
@@ -250,37 +301,32 @@ export function createPtyTransport(options: PtyTransportOptions): PtyTransport {
       });
       ws.addEventListener('error', () => {
         if (isDisposed()) return;
-        fallbackToMock();
+        enterErrorState({ code: null, reason: 'disconnect' });
       });
       ws.addEventListener('close', (event) => {
         if (isDisposed()) return;
         // 后端关闭码 4404 表示原附着 PTY 已结束或不存在：绝不回退为假 mock 或静默重连死循环。
         if (event.code === 4404) {
-          socket = null;
-          setMode('error');
-          if (!exitReported) {
-            exitReported = true;
-            options.onExit?.({ code: 4404, reason: 'not_found' });
-          }
+          enterErrorState({ code: 4404, reason: 'not_found' });
           return;
         }
-        if (mode === 'ws') {
-          socket = null;
-          setMode('error');
-          if (!exitReported) {
-            exitReported = true;
-            options.onExit?.({ code: null, reason: 'disconnect' });
-          }
-        } else if (mode === 'connecting') {
-          fallbackToMock();
+        if (mode === 'ws' || mode === 'connecting') {
+          enterErrorState({ code: null, reason: 'disconnect' });
         }
       });
-    } catch {
-      fallbackToMock();
+    } catch (error: unknown) {
+      const message =
+        error instanceof Error && error.message.trim()
+          ? error.message.trim()
+          : undefined;
+      enterErrorState({
+        code: null,
+        reason: 'disconnect',
+        ...(message ? { message } : {}),
+      });
     }
   } else {
-    setMode('mock');
-    ensureMockZsh(true);
+    enterErrorState({ code: null, reason: 'disconnect' });
   }
 
   return {
@@ -295,7 +341,9 @@ export function createPtyTransport(options: PtyTransportOptions): PtyTransport {
         pendingOps.push({ kind: 'input', data });
         return;
       }
-      ensureMockZsh(false).feed(data);
+      if (offlineMock && mockZsh) {
+        mockZsh.feed(data);
+      }
     },
 
     sendCommand: (command) => {
@@ -308,7 +356,9 @@ export function createPtyTransport(options: PtyTransportOptions): PtyTransport {
         pendingOps.push({ kind: 'input', data: `${command}\r` });
         return Promise.resolve();
       }
-      ensureMockZsh(false).runCommand(command);
+      if (offlineMock && mockZsh) {
+        mockZsh.runCommand(command);
+      }
       return Promise.resolve();
     },
 
@@ -333,7 +383,9 @@ export function createPtyTransport(options: PtyTransportOptions): PtyTransport {
         pendingOps.push({ kind: 'interrupt' });
         return;
       }
-      ensureMockZsh(false).interrupt();
+      if (offlineMock && mockZsh) {
+        mockZsh.interrupt();
+      }
     },
 
     clear: () => {
@@ -347,7 +399,9 @@ export function createPtyTransport(options: PtyTransportOptions): PtyTransport {
         pendingOps.push({ kind: 'clear' });
         return;
       }
-      ensureMockZsh(false).clear();
+      if (offlineMock && mockZsh) {
+        mockZsh.clear();
+      }
     },
 
     dispose: () => {

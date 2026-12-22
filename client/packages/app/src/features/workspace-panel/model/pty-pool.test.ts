@@ -71,11 +71,16 @@ import {
   sendPtyPoolInput,
   syncPtyEntryPrefs,
 } from './pty-pool';
-import { createPtyTransport } from './pty-transport';
+import {
+  createPtyTransport,
+  registerOfflineMockShellFactory,
+  type PtyExitInfo,
+} from './pty-transport';
 import { attachXtermWebgl, type XtermWebglAddonLike } from './pty-webgl';
 import type { GhosttyWebModuleLike } from './terminal-renderer-adapter';
 
 import { getPrefsState } from '@/store/prefs';
+import { createMockZshSession } from '@/testing/mock-zsh';
 
 class FakeWebSocket {
   static CONNECTING = 0;
@@ -120,10 +125,18 @@ class FakeWebSocket {
       cb();
     }
   }
+
+  emitClose(code = 1006): void {
+    this.readyState = FakeWebSocket.CLOSED;
+    for (const cb of this.listeners.get('close') ?? []) {
+      cb({ code });
+    }
+  }
 }
 
 beforeEach(() => {
   destroyAllPtyEntries();
+  registerOfflineMockShellFactory(null);
   FakeWebSocket.instances = [];
   // 统一 stub 全局 WebSocket，避免 Node 24 原生 WebSocket 在纯 node 环境下向 127.0.0.1:8765 发起真实 TCP 连接。
   vi.stubGlobal('WebSocket', FakeWebSocket);
@@ -132,6 +145,7 @@ beforeEach(() => {
 
 afterEach(() => {
   destroyAllPtyEntries();
+  registerOfflineMockShellFactory(null);
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
@@ -187,6 +201,7 @@ describe('pty-pool (Bot Spaces v2 persistent terminal pool)', () => {
     acquirePtyEntry('terminal:2:pane-1', {
       cwd: '~/code/ello',
       branch: 'dev',
+      offlineMock: true,
       terminalPrefs: getPrefsState().terminal,
       supportsXterm: false,
     });
@@ -195,6 +210,115 @@ describe('pty-pool (Bot Spaces v2 persistent terminal pool)', () => {
     resizePtyEntryThrottled('terminal:2:pane-1');
     vi.advanceTimersByTime(PTY_RESIZE_THROTTLE_MS);
     expect(hasPtyPoolEntry('terminal:2:pane-1')).toBe(true);
+  });
+
+  it('transitions to error state without mock fallback when connectPty returns null, rejects, or is absent in production mode', async () => {
+    registerOfflineMockShellFactory(createMockZshSession);
+
+    // Case 1: connectPty resolves to null
+    const logsNull: string[] = [];
+    const modesNull: string[] = [];
+    const exitsNull: Array<PtyExitInfo | null> = [];
+    acquirePtyEntry('terminal:err-null:pane-1', {
+      cwd: '~/code/ello',
+      branch: 'dev',
+      connectPty: () => Promise.resolve(null),
+      terminalPrefs: getPrefsState().terminal,
+      supportsXterm: false,
+    });
+    attachPtyEntry('terminal:err-null:pane-1', null, {
+      onLogsChange: (entries) => {
+        logsNull.push(...entries.map((e) => e.text));
+      },
+      onModeChange: (mode) => {
+        modesNull.push(mode);
+      },
+      onExit: (info) => {
+        exitsNull.push(info);
+      },
+    });
+    await vi.runOnlyPendingTimersAsync();
+    expect(modesNull).toEqual(['error']);
+    expect(exitsNull).toEqual([{ code: null, reason: 'disconnect' }]);
+    expect(sendPtyPoolInput('terminal:err-null:pane-1', 'pwd\r')).toBe(false);
+    expect(logsNull).toEqual([]);
+
+    // Case 2: connectPty rejects with non-404 error
+    const modesReject: string[] = [];
+    const exitsReject: Array<PtyExitInfo | null> = [];
+    acquirePtyEntry('terminal:err-reject:pane-1', {
+      cwd: '~/code/ello',
+      branch: 'dev',
+      connectPty: () => Promise.reject(new Error('ECONNREFUSED')),
+      terminalPrefs: getPrefsState().terminal,
+      supportsXterm: false,
+    });
+    attachPtyEntry('terminal:err-reject:pane-1', null, {
+      onModeChange: (mode) => {
+        modesReject.push(mode);
+      },
+      onExit: (info) => {
+        exitsReject.push(info);
+      },
+    });
+    await vi.runOnlyPendingTimersAsync();
+    expect(modesReject).toEqual(['error']);
+    expect(exitsReject).toEqual([
+      { code: null, reason: 'disconnect', message: 'ECONNREFUSED' },
+    ]);
+
+    // Case 3: neither wsUrl nor connectPty and offlineMock omitted (false)
+    const snapNoEndpoint = acquirePtyEntry('terminal:err-empty:pane-1', {
+      cwd: '~/code/ello',
+      branch: 'dev',
+      terminalPrefs: getPrefsState().terminal,
+      supportsXterm: false,
+    });
+    expect(snapNoEndpoint.mode).toBe('error');
+    expect(snapNoEndpoint.exitState).toEqual({
+      code: null,
+      reason: 'disconnect',
+    });
+    expect(snapNoEndpoint.logs).toEqual([]);
+
+    // Case 4: explicit offlineMock: true enables injected mock shell
+    const snapMock = acquirePtyEntry('terminal:explicit-mock:pane-1', {
+      cwd: '~/code/ello',
+      branch: 'dev',
+      offlineMock: true,
+      createOfflineMockSession: createMockZshSession,
+      terminalPrefs: getPrefsState().terminal,
+      supportsXterm: false,
+    });
+    expect(snapMock.mode).toBe('mock');
+    expect(sendPtyPoolInput('terminal:explicit-mock:pane-1', 'pwd\r')).toBe(
+      true,
+    );
+    const snapAfterCmd = attachPtyEntry(
+      'terminal:explicit-mock:pane-1',
+      null,
+      {},
+    );
+    expect(snapAfterCmd?.logs.map((l) => l.text)).toContain('~/code/ello');
+
+    // Case 5: WS error after transport exists MUST make sendPtyPoolInput return false
+    vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0' });
+    acquirePtyEntry('terminal:err-after-ws:pane-1', {
+      cwd: '~/code/ello',
+      branch: 'dev',
+      wsUrl: 'ws://127.0.0.1:8765/v1/terminals/term_err_ws/ws?ticket=ok',
+      terminalPrefs: getPrefsState().terminal,
+      supportsXterm: false,
+    });
+    const ws = FakeWebSocket.instances[FakeWebSocket.instances.length - 1];
+    ws?.emitOpen();
+    expect(sendPtyPoolInput('terminal:err-after-ws:pane-1', 'echo 1\r')).toBe(
+      true,
+    );
+    ws?.emitError();
+    expect(sendPtyPoolInput('terminal:err-after-ws:pane-1', 'echo 2\r')).toBe(
+      false,
+    );
   });
 
   it('buffers keystrokes sent before async connectPty resolves and during WebSocket CONNECTING', async () => {
@@ -240,17 +364,22 @@ describe('pty-pool (Bot Spaces v2 persistent terminal pool)', () => {
   });
 });
 
-describe('pty-transport connecting queue & fallback', () => {
-  it('queues resize and input while WebSocket is CONNECTING and flushes to mock zsh on error', () => {
+describe('pty-transport connecting queue & strict error mode', () => {
+  it('queues resize and input while WebSocket is CONNECTING, enters error state on handshake failure, and never falls back to mock zsh', async () => {
     vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0' });
+    registerOfflineMockShellFactory(createMockZshSession);
 
     const modes: string[] = [];
     const logs: string[] = [];
+    const outputs: string[] = [];
+    const exits: PtyExitInfo[] = [];
     const transport = createPtyTransport({
       cwd: '~/code/ello',
       branch: 'dev',
       wsUrl: 'ws://127.0.0.1:8765/v1/terminals/term_4/ws?ticket=t',
-      onOutput: () => {},
+      onOutput: (chunk) => {
+        outputs.push(chunk);
+      },
       onLog: (entry) => {
         logs.push(entry.text);
       },
@@ -259,6 +388,9 @@ describe('pty-transport connecting queue & fallback', () => {
         modes.push(mode);
       },
       onActiveProcessChange: () => {},
+      onExit: (info) => {
+        exits.push(info);
+      },
     });
 
     transport.resize(120, 36);
@@ -269,10 +401,19 @@ describe('pty-transport connecting queue & fallback', () => {
     expect(ws?.sent).toEqual([]);
     expect(modes).toEqual(['connecting']);
 
-    // Simulate handshake failure -> falls back to mock zsh and replays queued input
+    // Handshake failure -> enters error state and drops queued input without fabricating mock output
     ws?.emitError();
-    expect(modes).toEqual(['connecting', 'mock']);
-    expect(logs.join('\n')).toContain('42 passed');
+    ws?.emitClose(1006);
+    expect(modes).toEqual(['connecting', 'error']);
+    expect(exits).toEqual([{ code: null, reason: 'disconnect' }]);
+
+    // Subsequent calls after error MUST NOT implicitly boot mock zsh
+    transport.sendInput('pwd\r');
+    await transport.sendCommand('pytest');
+    transport.interrupt();
+    transport.clear();
+    expect(logs).toEqual([]);
+    expect(outputs).toEqual([]);
     transport.dispose();
   });
 });
@@ -475,6 +616,7 @@ describe('attachXtermWebgl & pty-pool WebGL lifecycle', () => {
     acquirePtyEntry('terminal:webgl:1', {
       cwd: '~/code/ello',
       branch: 'dev',
+      offlineMock: true,
       terminalPrefs: getPrefsState().terminal,
       supportsXterm: true,
       createWebglAddon,
@@ -513,6 +655,7 @@ describe('attachXtermWebgl & pty-pool WebGL lifecycle', () => {
     acquirePtyEntry('terminal:webgl:2', {
       cwd: '~/code/ello',
       branch: 'dev',
+      offlineMock: true,
       terminalPrefs: getPrefsState().terminal,
       supportsXterm: true,
       createWebglAddon: () => {
@@ -666,6 +809,7 @@ describe('attachXtermWebgl & pty-pool WebGL lifecycle', () => {
     const acquireOpts = {
       cwd: '~/code/ello',
       branch: 'dev',
+      offlineMock: true,
       terminalPrefs: getPrefsState().terminal,
       supportsXterm: true,
       createWebglAddon,
@@ -760,6 +904,7 @@ describe('attachXtermWebgl & pty-pool WebGL lifecycle', () => {
     acquirePtyEntry('terminal:ghostty:switch', {
       cwd: '~/code/ello',
       branch: 'dev',
+      offlineMock: true,
       onDisconnectPty,
       terminalPrefs: { ...basePrefs, terminalRenderer: 'xterm' },
       supportsXterm: true,
@@ -795,6 +940,7 @@ describe('attachXtermWebgl & pty-pool WebGL lifecycle', () => {
     acquirePtyEntry('terminal:ghostty:fallback', {
       cwd: '~/code/ello',
       branch: 'dev',
+      offlineMock: true,
       terminalPrefs: { ...basePrefs, terminalRenderer: 'ghostty' },
       supportsXterm: true,
       loadGhosttyModule: () => Promise.resolve(createMockGhosttyMod(true)),

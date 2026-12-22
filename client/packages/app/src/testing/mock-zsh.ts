@@ -56,7 +56,8 @@ function commonPrefix(items: readonly string[]): string {
 }
 
 /**
- * 字符级实时 zsh 行编辑器状态机（供前端离线 Mock 与 fake-backend WS 共用）：
+ * 字符级实时 zsh 行编辑器状态机（仅供 `src/testing`、Storybook、组件单测与 `scripts/fake-backend.ts` 使用；
+ * 生产代码严禁导入本模块）：
  * - 逐字实时回显、行内插入/删除（Backspace / Delete）
  * - 光标移动（ArrowLeft / ArrowRight / Ctrl+A / Ctrl+E / Home / End）
  * - 历史记录浏览（ArrowUp / ArrowDown）与 Tab 补全

@@ -286,7 +286,16 @@ export interface PtyTerminalPaneProps {
   initialSearchQuery?: string;
   exitStateOverride?: PtyExitInfo | null;
   initialLogs?: PtyLogEntry[];
+  /** 仅供 Storybook / 组件单测显式启用离线假终端，生产默认 `false`。 */
+  offlineMock?: boolean;
 }
+
+type NonPooledWsState =
+  | { status: 'mock'; seq: number }
+  | { status: 'resolving'; seq: number }
+  | { status: 'ready'; wsUrl: string; seq: number }
+  | { status: 'not_found'; seq: number }
+  | { status: 'error'; message?: string; seq: number };
 
 /**
  * 极简实时 @xterm/xterm PTY 窗格（C24 重构终版）：
@@ -322,6 +331,7 @@ export function PtyTerminalPane({
   initialSearchQuery = '',
   exitStateOverride = null,
   initialLogs,
+  offlineMock = false,
 }: PtyTerminalPaneProps) {
   const { t, pick } = useI18n();
   const paneActive = usePaneActive();
@@ -333,12 +343,19 @@ export function PtyTerminalPane({
   useNativeBrowserOcclusion(contextMenuOpen);
 
   const [logs, setLogs] = useState<PtyLogEntry[]>(() => initialLogs ?? []);
-  const [mode, setMode] = useState<PtyConnectionMode>('mock');
+  const [mode, setMode] = useState<PtyConnectionMode>(() =>
+    offlineMock ? 'mock' : 'connecting',
+  );
   const [runningProcess, setRunningProcess] = useState<string | null>(null);
   const [xtermMounted, setXtermMounted] = useState(false);
   const [activeBackend, setActiveBackend] =
     useState<TerminalRendererBackend | null>(null);
-  const [resolvedWsUrl, setResolvedWsUrl] = useState<string | null>(wsUrl);
+  const [wsState, setWsState] = useState<NonPooledWsState>(() => {
+    if (offlineMock) return { status: 'mock', seq: 0 };
+    if (wsUrl) return { status: 'ready', wsUrl, seq: 0 };
+    if (connectPty) return { status: 'resolving', seq: 0 };
+    return { status: 'error', seq: 0 };
+  });
   const [reconnectSeq, setReconnectSeq] = useState(0);
   const [exitState, setExitState] = useState<PtyExitInfo | null>(null);
 
@@ -372,6 +389,12 @@ export function PtyTerminalPane({
   const initialLogsRef = useRef(initialLogs);
   const exitStateRef = useRef<PtyExitInfo | null>(exitState);
   const preserveBackendOnRestartRef = useRef(false);
+  const reconnectSeqRef = useRef(reconnectSeq);
+  const handledPoolRestartSeqRef = useRef(0);
+
+  useEffect(() => {
+    reconnectSeqRef.current = reconnectSeq;
+  }, [reconnectSeq]);
 
   useEffect(() => {
     exitStateRef.current = exitState;
@@ -480,15 +503,28 @@ export function PtyTerminalPane({
   useEffect(() => {
     if (poolKey) return;
     let cancelled = false;
+    if (offlineMock) {
+      setMode('mock');
+      setExitState(null);
+      setWsState({ status: 'mock', seq: reconnectSeq });
+      return;
+    }
     if (wsUrl) {
-      setResolvedWsUrl(wsUrl);
+      setMode('connecting');
+      setExitState(null);
+      setWsState({ status: 'ready', wsUrl, seq: reconnectSeq });
       return;
     }
     const connector = connectPtyRef.current;
     if (!connector) {
-      setResolvedWsUrl(null);
+      setMode('error');
+      setExitState({ code: null, reason: 'disconnect' });
+      setWsState({ status: 'error', seq: reconnectSeq });
       return;
     }
+    setMode('connecting');
+    setExitState(null);
+    setWsState({ status: 'resolving', seq: reconnectSeq });
     void connector()
       .then((res) => {
         if (cancelled) {
@@ -499,9 +535,11 @@ export function PtyTerminalPane({
         }
         if (res) {
           terminalIdRef.current = res.terminalId;
-          setResolvedWsUrl(res.wsUrl);
+          setWsState({ status: 'ready', wsUrl: res.wsUrl, seq: reconnectSeq });
         } else {
-          setResolvedWsUrl(null);
+          setMode('error');
+          setExitState({ code: null, reason: 'disconnect' });
+          setWsState({ status: 'error', seq: reconnectSeq });
         }
       })
       .catch((error: unknown) => {
@@ -513,10 +551,20 @@ export function PtyTerminalPane({
         if (status === 404) {
           setMode('error');
           setExitState({ code: 404, reason: 'not_found' });
-          setResolvedWsUrl(null);
+          setWsState({ status: 'not_found', seq: reconnectSeq });
           return;
         }
-        setResolvedWsUrl(null);
+        const message =
+          error instanceof Error && error.message.trim()
+            ? error.message.trim()
+            : undefined;
+        setMode('error');
+        setExitState({
+          code: null,
+          reason: 'disconnect',
+          ...(message ? { message } : {}),
+        });
+        setWsState({ status: 'error', message, seq: reconnectSeq });
       });
 
     return () => {
@@ -527,7 +575,7 @@ export function PtyTerminalPane({
         disconnectPtyRef.current?.(tid);
       }
     };
-  }, [hasConnectPty, paneId, poolKey, wsUrl, reconnectSeq]);
+  }, [hasConnectPty, offlineMock, paneId, poolKey, wsUrl, reconnectSeq]);
 
   // Bot Spaces v2 常驻连接池模式：仅 attach/detach DOM 与监听，不销毁 xterm 或后端 zsh 进程
   useEffect(() => {
@@ -537,6 +585,7 @@ export function PtyTerminalPane({
       cwd,
       branch,
       wsUrl,
+      offlineMock,
       connectPty: connectPtyRef.current,
       onDisconnectPty: disconnectPtyRef.current,
       terminalPrefs: terminalPrefsRef.current,
@@ -588,7 +637,9 @@ export function PtyTerminalPane({
       getTerminalPrefs: () => terminalPrefsRef.current,
     };
 
-    if (reconnectSeq > 0) {
+    // 仅当 reconnectSeq 实际递增时触发重启，避免 branch/cwd 等依赖更新误重启存活连接。
+    if (reconnectSeq > handledPoolRestartSeqRef.current) {
+      handledPoolRestartSeqRef.current = reconnectSeq;
       const preserveBackend =
         preserveBackendOnRestartRef.current || !disconnectPtyRef.current;
       preserveBackendOnRestartRef.current = false;
@@ -644,7 +695,7 @@ export function PtyTerminalPane({
       adapterRef.current = null;
       transportRef.current = null;
     };
-  }, [branch, cwd, hasConnectPty, poolKey, reconnectSeq, wsUrl]);
+  }, [branch, cwd, hasConnectPty, offlineMock, poolKey, reconnectSeq, wsUrl]);
 
   useEffect(() => {
     const el = logRef.current;
@@ -655,6 +706,17 @@ export function PtyTerminalPane({
 
   useEffect(() => {
     if (poolKey) return;
+    // 严格校验 wsState.seq === reconnectSeq，彻底避免重连同 commit 用陈旧 wsUrl 建僵尸 WebSocket。
+    if (
+      wsState.seq !== reconnectSeq ||
+      wsState.status === 'resolving' ||
+      wsState.status === 'error' ||
+      wsState.status === 'not_found'
+    ) {
+      transportRef.current = null;
+      return;
+    }
+
     let cancelled = false;
     let adapter: TerminalRendererAdapter | null = null;
     let resizeObserver: ResizeObserver | null = null;
@@ -667,7 +729,8 @@ export function PtyTerminalPane({
     const transport = createPtyTransport({
       cwd,
       branch,
-      wsUrl: resolvedWsUrl,
+      wsUrl: wsState.status === 'ready' ? wsState.wsUrl : null,
+      offlineMock: wsState.status === 'mock',
       onOutput: (chunk) => {
         if (adapter) {
           adapter.write(chunk);
@@ -863,7 +926,7 @@ export function PtyTerminalPane({
     poolKey,
     cwd,
     branch,
-    resolvedWsUrl,
+    wsState,
     reconnectSeq,
     syncTerminalSize,
     terminalPrefs.terminalRenderer,
@@ -968,15 +1031,31 @@ export function PtyTerminalPane({
       preserveBackendOnRestartRef.current = true;
       onRestartFromNotFound?.();
     }
+    const nextSeq = reconnectSeqRef.current + 1;
+    reconnectSeqRef.current = nextSeq;
     setExitState(null);
-    setMode('mock');
-    setReconnectSeq((seq) => seq + 1);
+    setMode(offlineMock ? 'mock' : 'connecting');
+    if (!poolKey) {
+      if (offlineMock) {
+        setWsState({ status: 'mock', seq: nextSeq });
+      } else if (wsUrl) {
+        setWsState({ status: 'ready', wsUrl, seq: nextSeq });
+      } else if (connectPtyRef.current) {
+        setWsState({ status: 'resolving', seq: nextSeq });
+      } else {
+        setWsState({ status: 'error', seq: nextSeq });
+      }
+    }
+    setReconnectSeq(nextSeq);
     focusTerminalSurface();
   }, [
     canFallbackToNewTerminal,
     exitStateOverride,
     focusTerminalSurface,
+    offlineMock,
     onRestartFromNotFound,
+    poolKey,
+    wsUrl,
   ]);
 
   const handleCopySelection = useCallback(() => {
@@ -1036,8 +1115,39 @@ export function PtyTerminalPane({
     }
   };
 
+  const effectiveMode: PtyConnectionMode = errorOverride ? 'error' : mode;
+  const effectiveExitState: PtyExitInfo | null = exitStateOverride ?? exitState;
+  const showFullSurfaceError =
+    Boolean(errorOverride) ||
+    (effectiveMode === 'error' &&
+      effectiveExitState?.reason !== 'not_found' &&
+      !exitStateOverride &&
+      logs.length === 0);
+  const fullSurfaceErrorMessage =
+    errorOverride ??
+    effectiveExitState?.message ??
+    t('term.disconnectedBanner');
+
+  // 从错误遮罩恢复展示终端画布后，在下一帧同步 fit 尺寸，避免隐藏期 0x0 容器未刷新。
+  useEffect(() => {
+    if (showFullSurfaceError) return;
+    const rafId = requestAnimationFrame(() => {
+      syncTerminalSize();
+    });
+    return () => {
+      cancelAnimationFrame(rafId);
+    };
+  }, [showFullSurfaceError, syncTerminalSize]);
+
   const handleFallbackKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (xtermMounted || searchOpen || errorOverride) return;
+    if (
+      xtermMounted ||
+      searchOpen ||
+      showFullSurfaceError ||
+      effectiveMode === 'error'
+    ) {
+      return;
+    }
     if (event.metaKey || event.altKey) return;
     if (event.ctrlKey) {
       if (event.key.toLowerCase() === 'c') {
@@ -1061,8 +1171,6 @@ export function PtyTerminalPane({
     }
   };
 
-  const effectiveMode: PtyConnectionMode = errorOverride ? 'error' : mode;
-  const effectiveExitState: PtyExitInfo | null = exitStateOverride ?? exitState;
   const modPrefix = isMac() ? '⌘' : 'Ctrl+';
   const showAbnormalStatus =
     effectiveMode === 'connecting' || effectiveMode === 'error';
@@ -1243,7 +1351,9 @@ export function PtyTerminalPane({
             onClick={(event) => {
               if (
                 event.target instanceof Element &&
-                event.target.closest('[data-testid="terminal-search-bar"]')
+                event.target.closest(
+                  '[data-testid="terminal-search-bar"], [data-testid="terminal-error-state"]',
+                )
               ) {
                 return;
               }
@@ -1253,7 +1363,7 @@ export function PtyTerminalPane({
             onKeyDown={handleFallbackKeyDown}
             className="relative min-h-0 min-w-0 cursor-text overflow-hidden bg-term-bg text-term-fg outline-none"
           >
-            {searchOpen && !errorOverride ? (
+            {searchOpen && !showFullSurfaceError ? (
               <TerminalSearchBar
                 query={searchQuery}
                 caseSensitive={caseSensitive}
@@ -1275,73 +1385,75 @@ export function PtyTerminalPane({
               />
             ) : null}
 
-            {errorOverride ? (
+            {/* 始终保持 xtermHostRef 挂载（仅通过 hidden 隐藏），避免冷启动或重连恢复时 ref 为 null 导致画布空白 */}
+            <div
+              ref={xtermHostRef}
+              aria-label={`${t('term.drawerTitle')} ${paneId}`}
+              className={cn(
+                'h-full w-full px-2.5 py-2',
+                (!xtermMounted || showFullSurfaceError) && 'hidden',
+              )}
+            />
+            <div
+              ref={logRef}
+              role="log"
+              aria-live="polite"
+              style={{
+                fontFamily: resolveTerminalFontFamily(terminalPrefs),
+                fontSize: `${String(terminalPrefs.fontSize)}px`,
+                lineHeight: terminalPrefs.lineHeight,
+              }}
+              className={cn(
+                showFullSurfaceError
+                  ? 'hidden'
+                  : xtermMounted
+                    ? 'sr-only'
+                    : 'grid h-full content-start gap-1.5 overflow-y-auto overscroll-contain px-3.5 py-2.5 text-term-fg',
+              )}
+            >
+              {logs.map((line) => (
+                <div
+                  key={line.id}
+                  className={cn(
+                    'break-words whitespace-pre-wrap',
+                    line.kind === 'cmd' && 'text-foreground',
+                    line.kind === 'ok' && 'text-success',
+                    line.kind === 'err' && 'text-destructive',
+                  )}
+                >
+                  {line.kind === 'cmd' ? (
+                    <span aria-hidden className="mr-1.5 text-link">
+                      %
+                    </span>
+                  ) : null}
+                  {renderLogLineWithLinks(line.text, onOpenFile)}
+                </div>
+              ))}
+            </div>
+            {showFullSurfaceError ? (
               <div
                 role="alert"
-                className="flex h-full flex-col items-center justify-center gap-2 px-4 text-center text-xs"
+                data-testid="terminal-error-state"
+                className="absolute inset-0 z-10 flex h-full flex-col items-center justify-center gap-2 bg-term-bg px-4 text-center text-xs"
               >
                 <p className="font-medium text-destructive">
                   {t('term.wsError')}
                 </p>
                 <p className="max-w-sm text-muted-foreground">
-                  {errorOverride}
+                  {fullSurfaceErrorMessage}
                 </p>
                 <Button
                   type="button"
                   variant="outline"
                   size="xs"
+                  data-testid="terminal-reconnect-btn"
                   onClick={handleRestart}
                 >
                   <RefreshCw aria-hidden className="size-3" />
                   <span>{t('term.reconnect')}</span>
                 </Button>
               </div>
-            ) : (
-              <>
-                <div
-                  ref={xtermHostRef}
-                  aria-label={`${t('term.drawerTitle')} ${paneId}`}
-                  className={cn(
-                    'h-full w-full px-2.5 py-2',
-                    !xtermMounted && 'hidden',
-                  )}
-                />
-                <div
-                  ref={logRef}
-                  role="log"
-                  aria-live="polite"
-                  style={{
-                    fontFamily: resolveTerminalFontFamily(terminalPrefs),
-                    fontSize: `${String(terminalPrefs.fontSize)}px`,
-                    lineHeight: terminalPrefs.lineHeight,
-                  }}
-                  className={cn(
-                    xtermMounted
-                      ? 'sr-only'
-                      : 'grid h-full content-start gap-1.5 overflow-y-auto overscroll-contain px-3.5 py-2.5 text-term-fg',
-                  )}
-                >
-                  {logs.map((line) => (
-                    <div
-                      key={line.id}
-                      className={cn(
-                        'break-words whitespace-pre-wrap',
-                        line.kind === 'cmd' && 'text-foreground',
-                        line.kind === 'ok' && 'text-success',
-                        line.kind === 'err' && 'text-destructive',
-                      )}
-                    >
-                      {line.kind === 'cmd' ? (
-                        <span aria-hidden className="mr-1.5 text-link">
-                          %
-                        </span>
-                      ) : null}
-                      {renderLogLineWithLinks(line.text, onOpenFile)}
-                    </div>
-                  ))}
-                </div>
-              </>
-            )}
+            ) : null}
           </div>
         </ContextMenuTrigger>
         <ContextMenuContent className="w-48">
@@ -1425,7 +1537,7 @@ export function PtyTerminalPane({
             </Button>
           ) : null}
         </div>
-      ) : effectiveExitState ? (
+      ) : effectiveExitState && !showFullSurfaceError ? (
         <TerminalExitBanner
           exitInfo={effectiveExitState}
           onRestart={handleRestart}

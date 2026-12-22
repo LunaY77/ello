@@ -7,17 +7,18 @@ import {
   within,
 } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { type ReactNode } from 'react';
+import { type ReactNode, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { createMockZshSession } from '../model/mock-zsh';
+import { destroyAllPtyEntries } from '../model/pty-pool';
 import { usePtyStore } from '../model/pty-store';
 import {
   resolveXtermSearchDecorations,
   resolveXtermTheme,
 } from '../model/pty-theme';
+import { registerOfflineMockShellFactory } from '../model/pty-transport';
 
-import { PtyTerminalPane } from './PtyTerminalPane';
+import { PtyTerminalPane, type PtyTerminalPaneProps } from './PtyTerminalPane';
 import { findFileLinksInLine } from './terminal-links';
 import { TerminalPortPill } from './TerminalPortPill';
 import { TerminalTab } from './TerminalTab';
@@ -29,6 +30,7 @@ import type { ListeningPortListResponse } from '@/lib/api';
 import { getPrefsActions } from '@/store/prefs';
 import { getWorkbenchActions, getWorkbenchState } from '@/store/workbench';
 import { FakeBackend } from '@/testing/fake-backend';
+import { createMockZshSession } from '@/testing/mock-zsh';
 import {
   createTestShell,
   renderWithProviders,
@@ -129,6 +131,8 @@ describe('Mock zsh character-level state machine', () => {
 
 describe('TerminalTab & C24 minimalist terminal', () => {
   beforeEach(() => {
+    destroyAllPtyEntries();
+    registerOfflineMockShellFactory(createMockZshSession);
     getPrefsActions().setLocale('zh-CN');
     getPrefsActions().resetTerminalPrefs();
     usePtyStore.getState().reset();
@@ -136,6 +140,8 @@ describe('TerminalTab & C24 minimalist terminal', () => {
   });
 
   afterEach(() => {
+    destroyAllPtyEntries();
+    registerOfflineMockShellFactory(null);
     vi.restoreAllMocks();
   });
 
@@ -194,7 +200,7 @@ describe('TerminalTab & C24 minimalist terminal', () => {
 
   it('eliminates all 3 red-box UI elements (no inner tab bar, no header search button, no bottom command input or status pill)', () => {
     const backend = new FakeBackend();
-    renderWithProviders(<TerminalTab sessionId="s-acl" />, {
+    renderWithProviders(<TerminalTab sessionId="s-acl" offlineMock />, {
       shell: createTestShell(backend),
     });
 
@@ -244,7 +250,7 @@ describe('TerminalTab & C24 minimalist terminal', () => {
   it('splits into 2-4 panes with 24px focus headers and guards closing a pane with an active process', async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
-    renderWithProviders(<TerminalTab sessionId="s-acl" />, {
+    renderWithProviders(<TerminalTab sessionId="s-acl" offlineMock />, {
       shell: createTestShell(backend),
     });
 
@@ -326,6 +332,7 @@ describe('TerminalTab & C24 minimalist terminal', () => {
         <button type="button">外部按钮</button>
         <TerminalTab
           sessionId="s-acl"
+          offlineMock
           initialLogs={[
             { id: 'l1', kind: 'out', text: 'FAIL src/foo.ts:12' },
             { id: 'l2', kind: 'out', text: 'fail again in bar.ts' },
@@ -402,6 +409,7 @@ describe('TerminalTab & C24 minimalist terminal', () => {
       <TerminalTab
         sessionId="s-acl"
         worktreeId="wt-1"
+        offlineMock
         initialLogs={[
           {
             id: 'err-1',
@@ -431,7 +439,7 @@ describe('TerminalTab & C24 minimalist terminal', () => {
   it('shows quiet exit recovery banner on PTY exit and restarts session on click', async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
-    renderWithProviders(<TerminalTab sessionId="s-acl" />, {
+    renderWithProviders(<TerminalTab sessionId="s-acl" offlineMock />, {
       shell: createTestShell(backend),
     });
 
@@ -474,7 +482,12 @@ describe('TerminalTab & C24 minimalist terminal', () => {
     const backend = new FakeBackend();
     const { rerender, unmount } = renderWithProviders(
       <PaneActiveContext.Provider value={false}>
-        <PtyTerminalPane paneId="pane-keepalive" cwd="~/ello" branch="main" />
+        <PtyTerminalPane
+          paneId="pane-keepalive"
+          cwd="~/ello"
+          branch="main"
+          offlineMock
+        />
       </PaneActiveContext.Provider>,
       { shell: createTestShell(backend) },
     );
@@ -494,7 +507,12 @@ describe('TerminalTab & C24 minimalist terminal', () => {
 
     rerender(
       <PaneActiveContext.Provider value={true}>
-        <PtyTerminalPane paneId="pane-keepalive" cwd="~/ello" branch="main" />
+        <PtyTerminalPane
+          paneId="pane-keepalive"
+          cwd="~/ello"
+          branch="main"
+          offlineMock
+        />
       </PaneActiveContext.Provider>,
     );
 
@@ -617,6 +635,7 @@ describe('TerminalTab & C24 minimalist terminal', () => {
           paneId="pane-ghostty-fallback"
           cwd="~/code/ello"
           branch="dev"
+          offlineMock
           initialLogs={[{ id: 'l1', kind: 'out', text: 'ghostty fallback ok' }]}
         />,
         { shell: createTestShell(backend) },
@@ -839,5 +858,403 @@ describe('TerminalTab & C24 minimalist terminal', () => {
       expect(createTerminalCalls).toHaveLength(1);
     });
     expect(deleteTerminalCalls).toEqual([]);
+  });
+
+  it('shows disconnected error state with Reconnect action and never fabricates mock shell output in production mode', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const testShell = createTestShell(backend);
+    let createAttempts = 0;
+    const baseFetch = testShell.backend.fetch;
+    testShell.shellOptions = {
+      ...testShell.shellOptions,
+      fetch: async (input, init) => {
+        const url =
+          typeof input === 'string'
+            ? input
+            : input instanceof URL
+              ? input.toString()
+              : input.url;
+        const method = (
+          init?.method ?? (input instanceof Request ? input.method : 'GET')
+        ).toUpperCase();
+        if (
+          method === 'POST' &&
+          url.includes('/v1/worktrees/') &&
+          url.endsWith('/terminals')
+        ) {
+          createAttempts += 1;
+          return new Response(
+            JSON.stringify({
+              error: {
+                code: 'INTERNAL_ERROR',
+                message: 'ello-server PTY daemon unavailable',
+              },
+            }),
+            { status: 500, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return baseFetch(input, init);
+      },
+    };
+
+    renderWithProviders(
+      <TerminalTab sessionId="s-acl" worktreeId="wt-ello-main" />,
+      { shell: testShell },
+    );
+
+    await waitFor(() => {
+      expect(createAttempts).toBe(1);
+    });
+    const errorAlert = await screen.findByTestId('terminal-error-state');
+    expect(errorAlert).toHaveAttribute('role', 'alert');
+    expect(errorAlert).toHaveTextContent('PTY 连接断开');
+
+    // Typing on a disconnected production pane MUST NOT start mock zsh or echo fake shell output
+    const surface = screen.getByTestId('terminal-surface');
+    surface.focus();
+    for (const ch of 'pnpm dev') {
+      fireEvent.keyDown(surface, { key: ch });
+    }
+    fireEvent.keyDown(surface, { key: 'Enter' });
+    expect(screen.queryByText(/Started "pnpm dev"/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/42 passed/)).not.toBeInTheDocument();
+
+    // Clicking Reconnect retries creating the backend PTY
+    await user.click(screen.getByTestId('terminal-reconnect-btn'));
+    await waitFor(() => {
+      expect(createAttempts).toBe(2);
+    });
+  });
+
+  it('shows disconnected error state in keepAlive pooled mode when backend connectPty fails and retries on Reconnect', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const testShell = createTestShell(backend);
+    let createAttempts = 0;
+    const baseFetch = testShell.backend.fetch;
+    testShell.shellOptions = {
+      ...testShell.shellOptions,
+      fetch: async (input, init) => {
+        const url =
+          typeof input === 'string'
+            ? input
+            : input instanceof URL
+              ? input.toString()
+              : input.url;
+        const method = (
+          init?.method ?? (input instanceof Request ? input.method : 'GET')
+        ).toUpperCase();
+        if (
+          method === 'POST' &&
+          url.includes('/v1/worktrees/') &&
+          url.endsWith('/terminals')
+        ) {
+          createAttempts += 1;
+          return new Response(
+            JSON.stringify({
+              error: {
+                code: 'INTERNAL_ERROR',
+                message: 'PTY backend unreachable',
+              },
+            }),
+            { status: 503, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return baseFetch(input, init);
+      },
+    };
+
+    renderWithProviders(
+      <TerminalTab
+        sessionId="s-acl"
+        tabId="terminal:prod-error-pool"
+        worktreeId="wt-ello-main"
+        keepAlive
+      />,
+      { shell: testShell },
+    );
+
+    await waitFor(() => {
+      expect(createAttempts).toBe(1);
+    });
+    const errorAlert = await screen.findByTestId('terminal-error-state');
+    expect(errorAlert).toHaveAttribute('role', 'alert');
+    expect(errorAlert).toHaveTextContent('PTY 连接断开');
+
+    await user.click(screen.getByTestId('terminal-reconnect-btn'));
+    await waitFor(() => {
+      expect(createAttempts).toBe(2);
+    });
+  });
+
+  it('keeps xtermHostRef mounted while showing full-surface error and recovers cleanly when wsUrl transitions from null to ready', async () => {
+    class StubWs {
+      static readonly OPEN = 1;
+      static instances: StubWs[] = [];
+      readyState = 0;
+      binaryType = 'blob';
+      private readonly listeners = new Map<
+        string,
+        Array<(event?: unknown) => void>
+      >();
+
+      constructor(public readonly url: string) {
+        StubWs.instances.push(this);
+      }
+
+      addEventListener(type: string, cb: (event?: unknown) => void): void {
+        const list = this.listeners.get(type) ?? [];
+        list.push(cb);
+        this.listeners.set(type, list);
+      }
+
+      send(): void {
+        // noop
+      }
+
+      close(): void {
+        this.readyState = 3;
+      }
+
+      emit(type: string, event: unknown = {}): void {
+        if (type === 'open') this.readyState = StubWs.OPEN;
+        if (type === 'close') this.readyState = 3;
+        for (const cb of this.listeners.get(type) ?? []) {
+          cb(event);
+        }
+      }
+    }
+
+    vi.stubGlobal('WebSocket', StubWs);
+    vi.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue(
+      'Mozilla/5.0',
+    );
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+    try {
+      let patchProps!: (patch: Partial<PtyTerminalPaneProps>) => void;
+      function Harness(initial: PtyTerminalPaneProps) {
+        const [props, setProps] = useState(initial);
+        patchProps = (patch) => {
+          setProps((prev) => ({ ...prev, ...patch }));
+        };
+        return <PtyTerminalPane {...props} />;
+      }
+
+      const backend = new FakeBackend();
+      renderWithProviders(
+        <Harness
+          paneId="pane-recover"
+          cwd="~/code/ello"
+          branch="dev"
+          wsUrl={null}
+        />,
+        { shell: createTestShell(backend) },
+      );
+
+      // Error overlay is visible, yet xterm host container remains mounted in DOM
+      expect(
+        await screen.findByTestId('terminal-error-state'),
+      ).toBeInTheDocument();
+      const hostNode = screen.getByLabelText('终端 pane-recover');
+      expect(hostNode).toBeInTheDocument();
+
+      // Transition wsUrl from null -> ready: resets mode/exitState and connects cleanly on the same host node
+      act(() => {
+        patchProps({
+          wsUrl: 'ws://127.0.0.1:8765/v1/terminals/term_recover/ws?ticket=ok',
+        });
+      });
+
+      await waitFor(() => {
+        expect(StubWs.instances).toHaveLength(1);
+      });
+      expect(StubWs.instances[0]?.url).toContain('term_recover');
+
+      act(() => {
+        StubWs.instances[0]?.emit('open');
+      });
+
+      await waitFor(() => {
+        expect(
+          screen.queryByTestId('terminal-error-state'),
+        ).not.toBeInTheDocument();
+      });
+      expect(screen.getByLabelText('终端 pane-recover')).toBe(hostNode);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('creates only one fresh WebSocket on non-pooled Reconnect without dialing stale wsUrl, and ignores branch/cwd updates in pooled mode after reconnect', async () => {
+    class StubWs {
+      static readonly OPEN = 1;
+      static instances: StubWs[] = [];
+      readyState = 0;
+      binaryType = 'blob';
+      private readonly listeners = new Map<
+        string,
+        Array<(event?: unknown) => void>
+      >();
+
+      constructor(public readonly url: string) {
+        StubWs.instances.push(this);
+      }
+
+      addEventListener(type: string, cb: (event?: unknown) => void): void {
+        const list = this.listeners.get(type) ?? [];
+        list.push(cb);
+        this.listeners.set(type, list);
+      }
+
+      send(): void {
+        // noop
+      }
+
+      close(): void {
+        this.readyState = 3;
+      }
+
+      emit(type: string, event: unknown = {}): void {
+        if (type === 'open') this.readyState = StubWs.OPEN;
+        if (type === 'close') this.readyState = 3;
+        for (const cb of this.listeners.get(type) ?? []) {
+          cb(event);
+        }
+      }
+    }
+
+    vi.stubGlobal('WebSocket', StubWs);
+    vi.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue(
+      'Mozilla/5.0',
+    );
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+    try {
+      const user = userEvent.setup();
+      const backend = new FakeBackend();
+
+      // Part 1: non-pooled Reconnect must NEVER construct a zombie WebSocket for ticket=old
+      let seq = 0;
+      const connectNonPooled = vi.fn(() => {
+        seq += 1;
+        return Promise.resolve({
+          wsUrl: `ws://127.0.0.1:8765/v1/terminals/term_${String(seq)}/ws?ticket=t${String(seq)}`,
+          terminalId: `term_${String(seq)}`,
+        });
+      });
+
+      const { unmount } = renderWithProviders(
+        <PtyTerminalPane
+          paneId="pane-no-zombie"
+          cwd="~/code/ello"
+          branch="dev"
+          connectPty={connectNonPooled}
+        />,
+        { shell: createTestShell(backend) },
+      );
+
+      await waitFor(() => {
+        expect(StubWs.instances).toHaveLength(1);
+      });
+      expect(StubWs.instances[0]?.url).toContain('ticket=t1');
+
+      act(() => {
+        StubWs.instances[0]?.emit('error');
+      });
+      await screen.findByTestId('terminal-error-state');
+
+      await user.click(screen.getByTestId('terminal-reconnect-btn'));
+      await waitFor(() => {
+        expect(StubWs.instances).toHaveLength(2);
+      });
+      expect(StubWs.instances.map((s) => s.url)).toEqual([
+        'ws://127.0.0.1:8765/v1/terminals/term_1/ws?ticket=t1',
+        'ws://127.0.0.1:8765/v1/terminals/term_2/ws?ticket=t2',
+      ]);
+      unmount();
+
+      // Part 2: pooled cold-start recovery + Reconnect must NOT re-trigger restartPtyEntry when branch/cwd later changes
+      StubWs.instances = [];
+      let poolSeq = 0;
+      const connectPooled = vi.fn(() => {
+        poolSeq += 1;
+        return Promise.resolve({
+          wsUrl: `ws://127.0.0.1:8765/v1/terminals/pool_${String(poolSeq)}/ws?ticket=p${String(poolSeq)}`,
+          terminalId: `pool_${String(poolSeq)}`,
+        });
+      });
+      const onDisconnectPty = vi.fn();
+
+      let patchPoolProps!: (patch: Partial<PtyTerminalPaneProps>) => void;
+      function PoolHarness(initial: PtyTerminalPaneProps) {
+        const [props, setProps] = useState(initial);
+        patchPoolProps = (patch) => {
+          setProps((prev) => ({ ...prev, ...patch }));
+        };
+        return <PtyTerminalPane {...props} />;
+      }
+
+      renderWithProviders(
+        <PoolHarness
+          paneId="pane-pool-stable"
+          poolKey="terminal:pool-stable:pane-1"
+          cwd="~/code/ello"
+          branch="dev"
+          onDisconnectPty={onDisconnectPty}
+        />,
+        { shell: createTestShell(backend) },
+      );
+
+      // Cold start without connectPty shows error overlay while keeping xtermHostRef mounted
+      await screen.findByTestId('terminal-error-state');
+      const poolHostNode = screen.getByLabelText('终端 pane-pool-stable');
+      expect(poolHostNode).toBeInTheDocument();
+
+      // Late connectPty arrival connects cleanly on the exact same DOM host
+      act(() => {
+        patchPoolProps({ connectPty: connectPooled });
+      });
+      await waitFor(() => {
+        expect(StubWs.instances).toHaveLength(1);
+      });
+      act(() => {
+        StubWs.instances[0]?.emit('error');
+      });
+      await screen.findByTestId('terminal-error-state');
+
+      await user.click(screen.getByTestId('terminal-reconnect-btn'));
+      await waitFor(() => {
+        expect(StubWs.instances).toHaveLength(2);
+      });
+      act(() => {
+        StubWs.instances[1]?.emit('open');
+      });
+      await waitFor(() => {
+        expect(
+          screen.queryByTestId('terminal-error-state'),
+        ).not.toBeInTheDocument();
+      });
+      expect(screen.getByLabelText('终端 pane-pool-stable')).toBe(poolHostNode);
+
+      const disconnectsAfterReconnect = onDisconnectPty.mock.calls.length;
+
+      // Updating branch / cwd genuinely re-renders PtyTerminalPane and must NOT falsely restart the live pooled PTY
+      act(() => {
+        patchPoolProps({
+          cwd: '~/code/ello-wt2',
+          branch: 'feat/branch-change',
+        });
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId('terminal-microbar')).toHaveTextContent(
+          '~/code/ello-wt2 (feat/branch-change)',
+        );
+      });
+      expect(connectPooled).toHaveBeenCalledTimes(2);
+      expect(StubWs.instances).toHaveLength(2);
+      expect(onDisconnectPty).toHaveBeenCalledTimes(disconnectsAfterReconnect);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
