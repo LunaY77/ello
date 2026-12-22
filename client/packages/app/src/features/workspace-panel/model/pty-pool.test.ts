@@ -300,6 +300,25 @@ describe('pty-pool (Bot Spaces v2 persistent terminal pool)', () => {
       {},
     );
     expect(snapAfterCmd?.logs.map((l) => l.text)).toContain('~/code/ello');
+
+    // Case 5: WS error after transport exists MUST make sendPtyPoolInput return false
+    vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0' });
+    acquirePtyEntry('terminal:err-after-ws:pane-1', {
+      cwd: '~/code/ello',
+      branch: 'dev',
+      wsUrl: 'ws://127.0.0.1:8765/v1/terminals/term_err_ws/ws?ticket=ok',
+      terminalPrefs: getPrefsState().terminal,
+      supportsXterm: false,
+    });
+    const ws = FakeWebSocket.instances[FakeWebSocket.instances.length - 1];
+    ws?.emitOpen();
+    expect(sendPtyPoolInput('terminal:err-after-ws:pane-1', 'echo 1\r')).toBe(
+      true,
+    );
+    ws?.emitError();
+    expect(sendPtyPoolInput('terminal:err-after-ws:pane-1', 'echo 2\r')).toBe(
+      false,
+    );
   });
 
   it('buffers keystrokes sent before async connectPty resolves and during WebSocket CONNECTING', async () => {

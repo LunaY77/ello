@@ -178,14 +178,15 @@ export default tseslint.config(
     },
   },
   {
-    // 豁免测试、Storybook、src/testing 内部及既有 3 个 Story 辅助文件导入 src/testing/**，
+    // 豁免测试、Storybook、src/testing 内部及既有 3 个具体 Story 辅助文件导入 src/testing/**，
     // 仍严格保留跨 feature / app / 共享层的单向架构边界。
     files: [
       '**/*.test.{ts,tsx}',
       '**/*.stories.{ts,tsx}',
       'src/testing/**',
-      'src/**/*Story*.tsx',
-      'src/**/*-story-*.ts',
+      'src/features/approvals/components/StoryShell.tsx',
+      'src/features/settings/components/SettingsStoryBoundary.tsx',
+      'src/features/settings/components/settings-story-data.ts',
     ],
     rules: {
       'import-x/no-restricted-paths': ['error', { zones: boundaries }],

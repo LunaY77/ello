@@ -991,7 +991,7 @@ export function getPtyRunningProcessLabel(poolKey: string): string | null {
 
 export function sendPtyPoolInput(poolKey: string, data: string): boolean {
   const entry = pool.get(poolKey);
-  if (!entry || entry.destroyed) return false;
+  if (!entry || entry.destroyed || entry.mode === 'error') return false;
   if (entry.transport) {
     entry.transport.sendInput(data);
     return true;
