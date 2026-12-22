@@ -66,7 +66,7 @@ ello/
 
 | 层次 | 技术选型 | 工程用途与约束 |
 | :--- | :--- | :--- |
-| **HTTP / SSE / WS** | CloudWeGo Hertz（强制 `standard.NewTransporter`）、内置 `pkg/protocol/sse`、`adaptor.HertzHandler` + `gorilla/websocket` | 公开 `/v1/*`（163 路径 / 213 操作）、15s `: ping\n\n` 心跳 SSE、3 条双向 WS 与本机 `/internal/v1/*`（59 路由）；全平台禁用 Windows 不兼容的 `netpoll` 与废弃的 `hertz-contrib/websocket` |
+| **HTTP / SSE / WS** | CloudWeGo Hertz（强制 `standard.NewTransporter`）、内置 `pkg/protocol/sse`、`adaptor.HertzHandler` + `gorilla/websocket` | 公开 `/v1/*`（163 路径 / 213 操作）、15s `: ping\n\n` 心跳 SSE、3 条双向 WS 与本机 `/internal/v1/*`（68 路由）；全平台禁用 Windows 不兼容的 `netpoll` 与废弃的 `hertz-contrib/websocket` |
 | **数据库与日志存储** | `gorm.io/gorm` + `gorm.io/gen` + `ncruces/go-sqlite3/gormlite` + `pressly/goose/v3`、JSONL v4 | 零 CGo SQLite WAL 显式 `WriterDB(1)` / `ReaderDB(4)`（严禁 `gorm.io/plugin/dbresolver`）、44 张表、单点 Outbox 与 `os.OpenRoot` 追加式 DAG 会话日志 |
 | **序列化与并发池** | `bytedance/sonic`、`bytedance/gopkg/util/gopool`、`golang.org/x/sync/errgroup` | 高吞吐 JSON 编解码、带全局 Panic 恢复的受管协程池与有界并发编排 |
 | **Agent 内核与扩展** | `openai-go/v3`、`anthropic-sdk-go/v2`、`google.golang.org/genai`、`modelcontextprotocol/go-sdk`、`tiktoken-go` | `server/pkg/agent/` 手写确定性 ReAct 循环、官方 MCP 客户端与离线 Token 估算（严禁黑盒框架 `cloudwego/eino` 或 `cwgo`） |

@@ -24,7 +24,7 @@
   - `cli/`（二进制 `ello`，87 条可执行子命令）独立维护 `cli/go.mod`，严禁依赖 `github.com/LunaY77/ello/server`、Hertz、GORM、SQLite 或任何模型 SDK；
   - `server/cmd/ello-node/`（二进制 `ello-node`）无状态运行，严禁 import `server/biz/dal/**`、GORM、SQLite 或 Hertz；
   - `server/pkg/agent/` 保持领域无关，严禁 import `server/biz/**`。
-- **IDL 驱动零漂移**：顶层 `idl/public/*.proto` 是公开控制面的唯一契约定义，经 `make openapi`（`bash server/script/gen_idl.sh`）统一生成 Go DI 路由与 DTO、`docs/openapi.json`（163 条路径 / 213 个操作 / 0 条 `/internal/` 路径）和 `cli/internal/api/`；`idl/internal/*.proto` 仅生成本机 Internal Agent Bridge（59 条内部路由）与 CLI 内部客户端。
+- **IDL 驱动零漂移**：顶层 `idl/public/*.proto` 是公开控制面的唯一契约定义，经 `make openapi`（`bash server/script/gen_idl.sh`）统一生成 Go DI 路由与 DTO、`docs/openapi.json`（163 条路径 / 213 个操作 / 0 条 `/internal/` 路径）和 `cli/internal/api/`；`idl/internal/*.proto` 仅生成本机 Internal Agent Bridge（68 条内部路由）与 CLI 内部客户端。
 
 ---
 

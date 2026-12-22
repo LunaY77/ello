@@ -11,10 +11,18 @@ import (
 
 // InternalServiceHandler defines the strongly typed Hertz handler contract for InternalOrchestrateService.
 type InternalServiceHandler interface {
+	InternalCreateWorkflow(ctx context.Context, c *app.RequestContext)
+	InternalDeleteWorkflow(ctx context.Context, c *app.RequestContext)
+	InternalGetWorkflow(ctx context.Context, c *app.RequestContext)
+	InternalGetWorkflowConstraints(ctx context.Context, c *app.RequestContext)
+	InternalGetWorkflowRun(ctx context.Context, c *app.RequestContext)
+	InternalListWorkflowRuns(ctx context.Context, c *app.RequestContext)
+	InternalListWorkflows(ctx context.Context, c *app.RequestContext)
 	InternalMailAsk(ctx context.Context, c *app.RequestContext)
 	InternalMailInbox(ctx context.Context, c *app.RequestContext)
 	InternalMailReply(ctx context.Context, c *app.RequestContext)
 	InternalMailSend(ctx context.Context, c *app.RequestContext)
+	InternalRunWorkflow(ctx context.Context, c *app.RequestContext)
 	InternalSwarmCancel(ctx context.Context, c *app.RequestContext)
 	InternalSwarmComplete(ctx context.Context, c *app.RequestContext)
 	InternalSwarmReassign(ctx context.Context, c *app.RequestContext)
@@ -23,6 +31,7 @@ type InternalServiceHandler interface {
 	InternalSwarmStatus(ctx context.Context, c *app.RequestContext)
 	InternalSwarmSubmit(ctx context.Context, c *app.RequestContext)
 	InternalSwarmWait(ctx context.Context, c *app.RequestContext)
+	InternalUpdateWorkflow(ctx context.Context, c *app.RequestContext)
 }
 
 // RegisterInternal mounts all InternalOrchestrateService routes onto r with optional common middleware.
@@ -59,4 +68,13 @@ func RegisterInternalWithMiddleware(
 	mount("POST", "/internal/v1/swarm/status", "InternalSwarmStatus", h.InternalSwarmStatus)
 	mount("POST", "/internal/v1/swarm/submit", "InternalSwarmSubmit", h.InternalSwarmSubmit)
 	mount("POST", "/internal/v1/swarm/wait", "InternalSwarmWait", h.InternalSwarmWait)
+	mount("GET", "/internal/v1/workflows", "InternalListWorkflows", h.InternalListWorkflows)
+	mount("POST", "/internal/v1/workflows", "InternalCreateWorkflow", h.InternalCreateWorkflow)
+	mount("GET", "/internal/v1/workflows/constraints", "InternalGetWorkflowConstraints", h.InternalGetWorkflowConstraints)
+	mount("DELETE", "/internal/v1/workflows/:wf_id", "InternalDeleteWorkflow", h.InternalDeleteWorkflow)
+	mount("GET", "/internal/v1/workflows/:wf_id", "InternalGetWorkflow", h.InternalGetWorkflow)
+	mount("PATCH", "/internal/v1/workflows/:wf_id", "InternalUpdateWorkflow", h.InternalUpdateWorkflow)
+	mount("POST", "/internal/v1/workflows/:wf_id/run", "InternalRunWorkflow", h.InternalRunWorkflow)
+	mount("GET", "/internal/v1/workflows/:wf_id/runs", "InternalListWorkflowRuns", h.InternalListWorkflowRuns)
+	mount("GET", "/internal/v1/workflows/:wf_id/runs/:wfr_id", "InternalGetWorkflowRun", h.InternalGetWorkflowRun)
 }

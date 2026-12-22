@@ -89,8 +89,8 @@ func TestInternalBridgeRunTokenSubprocessEnvAndIsolation(t *testing.T) {
 	for _, r := range rt.InternalHertz.Routes() {
 		intRoutes[r.Method+" "+normalizeHertzRoute(r.Path)] = struct{}{}
 	}
-	if len(intRoutes) != 59 {
-		t.Fatalf("expected 59 internal routes on internal Hertz engine, got %d", len(intRoutes))
+	if len(intRoutes) != 68 {
+		t.Fatalf("expected 68 internal routes on internal Hertz engine, got %d", len(intRoutes))
 	}
 	if _, ok := pubRoutes["GET /v1/terminals/{param}/ws"]; !ok {
 		t.Fatal("missing PTY WS route GET /v1/terminals/:tid/ws on public Hertz engine")
@@ -434,7 +434,7 @@ func installOfflineGHStub(t *testing.T, root string) {
 
 // TestFullRuntimeAssemblyPublicAndInternalRoutes verifies that app.New
 // mounts all 213 public OpenAPI routes + WebSocket gateways (with zero
-// /internal/ leakage) and all 59 internal Agent Bridge routes, enforces static
+// /internal/ leakage) and all 68 internal Agent Bridge routes, enforces static
 // route priority, route-level 50 MiB artifact body limits without relaxing the
 // global limit, webhook HMAC + 1 MiB body limit without Bearer auth, internal
 // run-token scope anti-forgery, and clean zero-leak graceful shutdown.
@@ -481,7 +481,7 @@ func TestFullRuntimeAssembly199PublicAnd36InternalRoutes(t *testing.T) {
 	}
 	defer func() { _ = stopRuntime() }()
 
-	// 1. Verify all 213 public OpenAPI routes and 59 internal routes mounted cleanly.
+	// 1. Verify all 213 public OpenAPI routes and 68 internal routes mounted cleanly.
 	openapiRaw, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "openapi.json"))
 	if err != nil {
 		t.Fatalf("read docs/openapi.json: %v", err)
@@ -527,8 +527,8 @@ func TestFullRuntimeAssembly199PublicAnd36InternalRoutes(t *testing.T) {
 			t.Errorf("missing WebSocket route %s on public Hertz engine", wsRoute)
 		}
 	}
-	if len(intRoutes) != 59 {
-		t.Fatalf("expected 59 internal routes on InternalHertz, got %d", len(intRoutes))
+	if len(intRoutes) != 68 {
+		t.Fatalf("expected 68 internal routes on InternalHertz, got %d", len(intRoutes))
 	}
 
 	runCtx, cancelRun := context.WithCancel(ctx)

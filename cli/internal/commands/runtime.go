@@ -270,7 +270,7 @@ func buildAPIErrorHint(apiErr *transport.APIError, baseHint string, inBridgeRun 
 	}
 	if apiErr.StatusCode == http.StatusUnauthorized {
 		if inBridgeRun {
-			return fmt.Sprintf("Scoped Agent runs do not hold local_admin credentials for public control-plane routes; prefer internal bridge commands (e.g. 'ello whoami', 'ello bot list', 'ello items ...') or check 'ello doctor'. Usage: %s", baseHint)
+			return fmt.Sprintf("Scoped Agent runs do not hold local_admin credentials for public control-plane routes; prefer internal bridge commands (e.g. 'ello whoami', 'ello bot list', 'ello items ...', 'ello workflow ...') or check 'ello doctor'. Usage: %s", baseHint)
 		}
 		return fmt.Sprintf("Authentication failed for %s. Run 'ello doctor' to inspect token status, or pass --token / set ELLO_API_TOKEN. Usage: %s", firstNonEmpty(apiErr.Endpoint, "control plane"), baseHint)
 	}

@@ -297,4 +297,4 @@ ello github policy set --mode all --json
 
 ## 4. Automated Workflows (`ello workflow`)
 
-Use the `ello workflow` command group (`constraints`, `list`, `show`, `create`, `update`, `enable`, `disable`, `run`, `runs`, `run-show`, `delete`) over the public control-plane API (`/v1/workflows`). See [references/workflows.md](workflows.md) for the `trigger_kind` vs `trigger_source` mapping, `delivery_reason` values (including normal `no_target` behavior), and the `900s` workflow safety guardrail.
+Use the `ello workflow` command group (`constraints`, `list`, `show`, `create`, `update`, `enable`, `disable`, `run`, `runs`, `run-show`, `delete`). Inside an active Agent session it routes automatically over the Bot-scoped Internal Agent Bridge (`/internal/v1/workflows`, where `create` omits `--bot-id` and never reads host `api.token`); on standalone host terminals it routes over `/v1/workflows`. See [references/workflows.md](workflows.md) for Bot scope/ACL rules, `trigger_kind` vs `trigger_source` mapping, `delivery_reason` values (including normal `no_target` behavior), and the `900s` workflow safety guardrail.

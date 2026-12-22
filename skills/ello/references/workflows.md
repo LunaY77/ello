@@ -2,7 +2,13 @@
 
 Use this reference to inspect harness cadence constraints, create/update/enable/disable/delete scheduled (`cron`, `interval`), event-driven (`event`), or manual (`manual`) workflows, trigger on-demand test runs, and inspect run history, delivery reasons, and full redacted model output summaries.
 
-All `ello workflow` commands operate on the **Public Control-Plane** (`/v1/workflows*`). When running inside an Agent session, use a host public token if explicitly authorized, or have a host operator run `ello workflow` directly against `ello-server`.
+All 11 `ello workflow` subcommands (`constraints`, `list`, `show`, `create`, `update`, `enable`, `disable`, `run`, `runs`, `run-show`, `delete`) support **dual-channel auto-routing**:
+
+- **Inside an active Agent session** (scoped `ELLO_RUN_TOKEN` / `ELLO_INTERNAL_URL`, `ELLO_RUN_AUTH_FILE`, or AGY `ELLO_ACP_SESSION_ENV_DIR` + `ANTIGRAVITY_CONVERSATION_ID`, without explicit public credentials; or whenever `--internal-url` / `--internal-token` is passed): `ello workflow` automatically calls the **Bot-scoped Internal Agent Bridge** (`/internal/v1/workflows/*`). Bots manage their own workflows directly without needing or reading host `api.token`:
+  - `ello workflow create` **allows omitting `--bot-id`** (the server binds the workflow automatically to the authenticated `scope.BotID`); passing another Bot's ID returns `403 FORBIDDEN`.
+  - `ello workflow list` defaults to the active Bot's own workflows; querying another Bot's workflows or operating (`show`, `update`, `enable`, `disable`, `run`, `runs`, `run-show`, `delete`) on another Bot's `wf_id` returns `403 FORBIDDEN`.
+  - Binding `--project-id`, `--worktree-id`, `--work-item-id`, or `--target-connector-id` (and `--target-peer-id`) enforces strict Bot ACL / project binding / work-item visibility / connector ACL & whitelist checks (`403 FORBIDDEN` when unauthorized), and the `900s` safety guardrail applies identically.
+- **Standalone human host terminals** (or callers passing `--token` / `ELLO_API_TOKEN` without `--internal-*` flags): `ello workflow` routes over the **Public Control-Plane** (`/v1/workflows/*`), where `--bot-id` remains required on `ello workflow create`.
 
 ---
 
@@ -49,9 +55,9 @@ Creating a scheduled workflow with `'*/15 * * * *'` and immediately invoking `el
 
 ```bash
 # 1. Create a 15-minute cron workflow compliant with the 900s safety guardrail
+#    (--bot-id may be omitted inside an Agent session; required on standalone host terminals)
 ello workflow create \
   --name 'Repo health check' \
-  --bot-id '<bot_id>' \
   --trigger-kind cron \
   --schedule-expr '*/15 * * * *' \
   --timezone 'Asia/Shanghai' \
@@ -120,6 +126,18 @@ ello workflow show '<wf_id>' [--json|--text]
 Create a `cron`, `interval`, `event`, or `manual` workflow.
 
 ```bash
+# Inside an Agent session (--bot-id omitted -> binds automatically to current Bot)
+ello workflow create \
+  --name 'Morning digest' \
+  --trigger-kind cron \
+  --schedule-expr '0 9 * * *' \
+  --timezone 'Asia/Shanghai' \
+  --overlap-policy skip \
+  --delivery-policy on_non_empty \
+  --prompt 'Summarize open Work Items and recent failures.' \
+  --json
+
+# On a standalone host terminal (--bot-id required)
 ello workflow create \
   --name 'Morning digest' \
   --bot-id '<bot_id>' \
@@ -135,7 +153,7 @@ ello workflow create \
 | Flag | Default | Description |
 | --- | --- | --- |
 | `--name` | `""` | **Required.** Workflow name (`1`–`120` chars) |
-| `--bot-id` | `""` | **Required.** Owning Bot ID |
+| `--bot-id` | `""` | **Optional in Agent Bridge mode** (auto-bound to current `scope.BotID`); **required** on standalone public control-plane terminals |
 | `--trigger-kind` | `""` | **Required.** `cron`, `interval`, `event`, or `manual` |
 | `--schedule-expr` / `--schedule` | `""` | 5-field cron expression, interval duration (`15m`, `900s`), or event pattern |
 | `--timezone` | `UTC` | IANA timezone name |

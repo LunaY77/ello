@@ -227,6 +227,10 @@ erDiagram
 
 ### 5.1 Internal Agent Bridge（供运行期 Bot 调用）
 
+- **Bot 作用域常驻工作流（9 条路由）**：
+  - `GET /internal/v1/workflows/constraints`：查询当前 Bot 默认引擎与全量引擎实时鉴权模式、`900s` 安全护栏状态与合法枚举（传入其他 Bot 的 `bot_id` 返回 `403 FORBIDDEN`）。
+  - `GET /internal/v1/workflows`、`POST /internal/v1/workflows`：列表默认仅返回当前 `scope.BotID` 的工作流；创建时 `bot_id` 可选并自动绑定当前 `scope.BotID`，严禁跨 Bot 创建，且严格校验 `project_id`、`worktree_id`、`work_item_id` 与 `target_connector_id` 的 Bot 访问授权（无权一律返 `403 FORBIDDEN`），照常执行 `900s` 最小周期与禁 `parallel` 护栏。
+  - `GET /internal/v1/workflows/:wf_id`、`PATCH /internal/v1/workflows/:wf_id`、`DELETE /internal/v1/workflows/:wf_id`、`POST /internal/v1/workflows/:wf_id/run`、`GET /internal/v1/workflows/:wf_id/runs`、`GET /internal/v1/workflows/:wf_id/runs/:wfr_id`：均先校验工作流存在（不存在返 `404 RESOURCE_NOT_FOUND`）且归属当前 `scope.BotID`（跨 Bot 一律返 `403 FORBIDDEN`）。
 - **`GET /internal/v1/github/status`**：检查本机 `gh` 认证账号、Token Scope 与剩余 API 配额（先校验按 Bot 授权策略并记入 `connector_audit_logs`）。
 - **`GET /internal/v1/github/pr`**：按 `ref`（兼容 `owner/repo#number` 简写与完整 PR URL）读取或条件刷新 `github_object_snapshots`（含 `state`、`mergeable`、`ci_status`、`unresolved_threads`、`head_sha`）。
 - **`POST /internal/v1/github/watch-pr`**：挂载一次性 PR 监听（兼容 `owner/repo#number` 简写；`--bot` 同时兼容 Bot 名称与 `bot_id`；同一会话对同一 PR 重复调用时原地更新截止时间与提示词，不产生重复监听行）。
@@ -257,9 +261,9 @@ erDiagram
 ### 5.4 `ello` CLI 契约
 
 ```bash
-# 0. 工作流生命周期、实时护栏探测与运行可观测性（11 条子命令，走公开控制面 /v1/workflows*）
+# 0. 工作流生命周期、实时护栏探测与运行可观测性（11 条子命令，双通道自动路由：Agent 运行期走 Bot 作用域 /internal/v1/workflows 且 create 免 --bot-id，独立宿主机终端走公开 /v1/workflows）
 ello workflow constraints [--harness-id native|claude|codex|agy] [--bot-id <bot_id>] [--json|--text]
-ello workflow create --name 'Repo Check' --bot-id <bot_id> --trigger-kind cron --schedule-expr '*/15 * * * *' --prompt '检查构建与阻塞项' --json
+ello workflow create --name 'Repo Check' [--bot-id <bot_id>] --trigger-kind cron --schedule-expr '*/15 * * * *' --prompt '检查构建与阻塞项' --json
 ello workflow list [--bot-id <bot_id>] [--enabled-only] [--trigger-kind cron|interval|event|manual] [--json|--text]
 ello workflow show <wf_id> [--json|--text]
 ello workflow update <wf_id> [--schedule-expr '*/30 * * * *'] [--delivery-policy always] [--json|--text]

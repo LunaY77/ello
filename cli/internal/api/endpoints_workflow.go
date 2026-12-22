@@ -9,8 +9,14 @@ import (
 	"strings"
 )
 
+const (
+	publicWorkflowsPrefix   = "/v1/workflows"
+	internalWorkflowsPrefix = "/internal/v1/workflows"
+)
+
 // WorkflowExactView preserves explicit boolean and nullable fields from
-// GET/POST/PATCH /v1/workflows without omitempty dropping false values.
+// GET/POST/PATCH /v1/workflows and /internal/v1/workflows without omitempty
+// dropping false values.
 type WorkflowExactView struct {
 	ID                string  `json:"id"`
 	Name              string  `json:"name"`
@@ -40,7 +46,7 @@ type WorkflowExactView struct {
 	WorkItemID        *string `json:"work_item_id,omitempty"`
 }
 
-// WorkflowPageExact is the paginated response returned by GET /v1/workflows.
+// WorkflowPageExact is the paginated response returned by workflow list routes.
 type WorkflowPageExact struct {
 	Items      []WorkflowExactView `json:"items"`
 	NextCursor *string             `json:"next_cursor,omitempty"`
@@ -48,7 +54,7 @@ type WorkflowPageExact struct {
 }
 
 // WorkflowRunExactView represents a single workflow execution record from
-// GET /v1/workflows/:wf_id/runs and GET /v1/workflows/:wf_id/runs/:wfr_id.
+// workflow runs list and run detail routes.
 type WorkflowRunExactView struct {
 	ID             string  `json:"id"`
 	WorkflowID     string  `json:"workflow_id"`
@@ -68,14 +74,14 @@ type WorkflowRunExactView struct {
 	EndedAt        *string `json:"ended_at,omitempty"`
 }
 
-// WorkflowRunPageExact is the paginated response returned by GET /v1/workflows/:wf_id/runs.
+// WorkflowRunPageExact is the paginated response returned by workflow runs routes.
 type WorkflowRunPageExact struct {
 	Items      []WorkflowRunExactView `json:"items"`
 	NextCursor *string                `json:"next_cursor,omitempty"`
 	HasMore    bool                   `json:"has_more"`
 }
 
-// WorkflowTriggerExactResponse is returned by POST /v1/workflows/:wf_id/run.
+// WorkflowTriggerExactResponse is returned by workflow manual run trigger routes.
 type WorkflowTriggerExactResponse struct {
 	WorkflowID          string  `json:"workflow_id"`
 	WorkflowRunID       *string `json:"workflow_run_id,omitempty"`
@@ -87,7 +93,7 @@ type WorkflowTriggerExactResponse struct {
 }
 
 // WorkflowHarnessConstraintExact describes per-harness auth mode and active
-// workflow safety guardrails returned by GET /v1/workflows/constraints.
+// workflow safety guardrails returned by workflow constraints routes.
 type WorkflowHarnessConstraintExact struct {
 	HarnessID                   string   `json:"harness_id"`
 	AuthMode                    string   `json:"auth_mode"`
@@ -97,7 +103,7 @@ type WorkflowHarnessConstraintExact struct {
 	GuardrailNote               *string  `json:"guardrail_note,omitempty"`
 }
 
-// WorkflowConstraintsExactResponse is returned by GET /v1/workflows/constraints.
+// WorkflowConstraintsExactResponse is returned by workflow constraints routes.
 type WorkflowConstraintsExactResponse struct {
 	BotID                   *string                          `json:"bot_id,omitempty"`
 	ResolvedHarnessID       *string                          `json:"resolved_harness_id,omitempty"`
@@ -112,6 +118,25 @@ type WorkflowConstraintsExactResponse struct {
 func (c *Client) ListWorkflowsExact(
 	ctx context.Context,
 	botID, triggerKind, cursor string,
+	enabledOnly bool,
+	limit int32,
+) (*WorkflowPageExact, error) {
+	return c.listWorkflowsExactWithPrefix(ctx, publicWorkflowsPrefix, "ListWorkflows", botID, triggerKind, cursor, enabledOnly, limit)
+}
+
+// InternalListWorkflowsExact calls GET /internal/v1/workflows over the local Agent Bridge.
+func (c *Client) InternalListWorkflowsExact(
+	ctx context.Context,
+	botID, triggerKind, cursor string,
+	enabledOnly bool,
+	limit int32,
+) (*WorkflowPageExact, error) {
+	return c.listWorkflowsExactWithPrefix(ctx, internalWorkflowsPrefix, "InternalListWorkflows", botID, triggerKind, cursor, enabledOnly, limit)
+}
+
+func (c *Client) listWorkflowsExactWithPrefix(
+	ctx context.Context,
+	prefix, opName, botID, triggerKind, cursor string,
 	enabledOnly bool,
 	limit int32,
 ) (*WorkflowPageExact, error) {
@@ -132,8 +157,8 @@ func (c *Client) ListWorkflowsExact(
 		query.Set("limit", strconv.FormatInt(int64(limit), 10))
 	}
 	var resp WorkflowPageExact
-	if err := c.tr.DoJSON(ctx, http.MethodGet, "/v1/workflows", query, nil, &resp); err != nil {
-		return nil, fmt.Errorf("ListWorkflows: %w", err)
+	if err := c.tr.DoJSON(ctx, http.MethodGet, prefix, query, nil, &resp); err != nil {
+		return nil, fmt.Errorf("%s: %w", opName, err)
 	}
 	if resp.Items == nil {
 		resp.Items = []WorkflowExactView{}
@@ -143,22 +168,40 @@ func (c *Client) ListWorkflowsExact(
 
 // GetWorkflowExact calls GET /v1/workflows/:wf_id.
 func (c *Client) GetWorkflowExact(ctx context.Context, wfID string) (*WorkflowExactView, error) {
+	return c.getWorkflowExactWithPrefix(ctx, publicWorkflowsPrefix, "GetWorkflow", wfID)
+}
+
+// InternalGetWorkflowExact calls GET /internal/v1/workflows/:wf_id over the local Agent Bridge.
+func (c *Client) InternalGetWorkflowExact(ctx context.Context, wfID string) (*WorkflowExactView, error) {
+	return c.getWorkflowExactWithPrefix(ctx, internalWorkflowsPrefix, "InternalGetWorkflow", wfID)
+}
+
+func (c *Client) getWorkflowExactWithPrefix(ctx context.Context, prefix, opName, wfID string) (*WorkflowExactView, error) {
 	encodedID, err := encodePathParam("wf_id", strings.TrimSpace(wfID))
 	if err != nil {
-		return nil, fmt.Errorf("GetWorkflow: %w", err)
+		return nil, fmt.Errorf("%s: %w", opName, err)
 	}
 	var resp WorkflowExactView
-	if err := c.tr.DoJSON(ctx, http.MethodGet, "/v1/workflows/"+encodedID, nil, nil, &resp); err != nil {
-		return nil, fmt.Errorf("GetWorkflow: %w", err)
+	if err := c.tr.DoJSON(ctx, http.MethodGet, prefix+"/"+encodedID, nil, nil, &resp); err != nil {
+		return nil, fmt.Errorf("%s: %w", opName, err)
 	}
 	return &resp, nil
 }
 
 // CreateWorkflowExact calls POST /v1/workflows with exact JSON keys.
 func (c *Client) CreateWorkflowExact(ctx context.Context, body map[string]any) (*WorkflowExactView, error) {
+	return c.createWorkflowExactWithPrefix(ctx, publicWorkflowsPrefix, "CreateWorkflow", body)
+}
+
+// InternalCreateWorkflowExact calls POST /internal/v1/workflows over the local Agent Bridge.
+func (c *Client) InternalCreateWorkflowExact(ctx context.Context, body map[string]any) (*WorkflowExactView, error) {
+	return c.createWorkflowExactWithPrefix(ctx, internalWorkflowsPrefix, "InternalCreateWorkflow", body)
+}
+
+func (c *Client) createWorkflowExactWithPrefix(ctx context.Context, prefix, opName string, body map[string]any) (*WorkflowExactView, error) {
 	var resp WorkflowExactView
-	if err := c.tr.DoJSON(ctx, http.MethodPost, "/v1/workflows", nil, body, &resp); err != nil {
-		return nil, fmt.Errorf("CreateWorkflow: %w", err)
+	if err := c.tr.DoJSON(ctx, http.MethodPost, prefix, nil, body, &resp); err != nil {
+		return nil, fmt.Errorf("%s: %w", opName, err)
 	}
 	return &resp, nil
 }
@@ -166,51 +209,87 @@ func (c *Client) CreateWorkflowExact(ctx context.Context, body map[string]any) (
 // UpdateWorkflowExact calls PATCH /v1/workflows/:wf_id with exact JSON keys
 // so explicit false booleans and SQL NULL resets are transmitted verbatim.
 func (c *Client) UpdateWorkflowExact(ctx context.Context, wfID string, body map[string]any) (*WorkflowExactView, error) {
+	return c.updateWorkflowExactWithPrefix(ctx, publicWorkflowsPrefix, "UpdateWorkflow", wfID, body)
+}
+
+// InternalUpdateWorkflowExact calls PATCH /internal/v1/workflows/:wf_id over the local Agent Bridge.
+func (c *Client) InternalUpdateWorkflowExact(ctx context.Context, wfID string, body map[string]any) (*WorkflowExactView, error) {
+	return c.updateWorkflowExactWithPrefix(ctx, internalWorkflowsPrefix, "InternalUpdateWorkflow", wfID, body)
+}
+
+func (c *Client) updateWorkflowExactWithPrefix(ctx context.Context, prefix, opName, wfID string, body map[string]any) (*WorkflowExactView, error) {
 	encodedID, err := encodePathParam("wf_id", strings.TrimSpace(wfID))
 	if err != nil {
-		return nil, fmt.Errorf("UpdateWorkflow: %w", err)
+		return nil, fmt.Errorf("%s: %w", opName, err)
 	}
 	var resp WorkflowExactView
-	if err := c.tr.DoJSON(ctx, http.MethodPatch, "/v1/workflows/"+encodedID, nil, body, &resp); err != nil {
-		return nil, fmt.Errorf("UpdateWorkflow: %w", err)
+	if err := c.tr.DoJSON(ctx, http.MethodPatch, prefix+"/"+encodedID, nil, body, &resp); err != nil {
+		return nil, fmt.Errorf("%s: %w", opName, err)
 	}
 	return &resp, nil
 }
 
 // DeleteWorkflowExact calls DELETE /v1/workflows/:wf_id.
 func (c *Client) DeleteWorkflowExact(ctx context.Context, wfID string) error {
+	return c.deleteWorkflowExactWithPrefix(ctx, publicWorkflowsPrefix, "DeleteWorkflow", wfID)
+}
+
+// InternalDeleteWorkflowExact calls DELETE /internal/v1/workflows/:wf_id over the local Agent Bridge.
+func (c *Client) InternalDeleteWorkflowExact(ctx context.Context, wfID string) error {
+	return c.deleteWorkflowExactWithPrefix(ctx, internalWorkflowsPrefix, "InternalDeleteWorkflow", wfID)
+}
+
+func (c *Client) deleteWorkflowExactWithPrefix(ctx context.Context, prefix, opName, wfID string) error {
 	encodedID, err := encodePathParam("wf_id", strings.TrimSpace(wfID))
 	if err != nil {
-		return fmt.Errorf("DeleteWorkflow: %w", err)
+		return fmt.Errorf("%s: %w", opName, err)
 	}
-	if err := c.tr.DoJSON(ctx, http.MethodDelete, "/v1/workflows/"+encodedID, nil, nil, nil); err != nil {
-		return fmt.Errorf("DeleteWorkflow: %w", err)
+	if err := c.tr.DoJSON(ctx, http.MethodDelete, prefix+"/"+encodedID, nil, nil, nil); err != nil {
+		return fmt.Errorf("%s: %w", opName, err)
 	}
 	return nil
 }
 
 // RunWorkflowExact calls POST /v1/workflows/:wf_id/run.
 func (c *Client) RunWorkflowExact(ctx context.Context, wfID string, body map[string]any) (*WorkflowTriggerExactResponse, error) {
+	return c.runWorkflowExactWithPrefix(ctx, publicWorkflowsPrefix, "RunWorkflow", wfID, body)
+}
+
+// InternalRunWorkflowExact calls POST /internal/v1/workflows/:wf_id/run over the local Agent Bridge.
+func (c *Client) InternalRunWorkflowExact(ctx context.Context, wfID string, body map[string]any) (*WorkflowTriggerExactResponse, error) {
+	return c.runWorkflowExactWithPrefix(ctx, internalWorkflowsPrefix, "InternalRunWorkflow", wfID, body)
+}
+
+func (c *Client) runWorkflowExactWithPrefix(ctx context.Context, prefix, opName, wfID string, body map[string]any) (*WorkflowTriggerExactResponse, error) {
 	encodedID, err := encodePathParam("wf_id", strings.TrimSpace(wfID))
 	if err != nil {
-		return nil, fmt.Errorf("RunWorkflow: %w", err)
+		return nil, fmt.Errorf("%s: %w", opName, err)
 	}
 	var reqBody any
 	if len(body) > 0 {
 		reqBody = body
 	}
 	var resp WorkflowTriggerExactResponse
-	if err := c.tr.DoJSON(ctx, http.MethodPost, "/v1/workflows/"+encodedID+"/run", nil, reqBody, &resp); err != nil {
-		return nil, fmt.Errorf("RunWorkflow: %w", err)
+	if err := c.tr.DoJSON(ctx, http.MethodPost, prefix+"/"+encodedID+"/run", nil, reqBody, &resp); err != nil {
+		return nil, fmt.Errorf("%s: %w", opName, err)
 	}
 	return &resp, nil
 }
 
 // ListWorkflowRunsExact calls GET /v1/workflows/:wf_id/runs.
 func (c *Client) ListWorkflowRunsExact(ctx context.Context, wfID, cursor string, limit int32) (*WorkflowRunPageExact, error) {
+	return c.listWorkflowRunsExactWithPrefix(ctx, publicWorkflowsPrefix, "ListWorkflowRuns", wfID, cursor, limit)
+}
+
+// InternalListWorkflowRunsExact calls GET /internal/v1/workflows/:wf_id/runs over the local Agent Bridge.
+func (c *Client) InternalListWorkflowRunsExact(ctx context.Context, wfID, cursor string, limit int32) (*WorkflowRunPageExact, error) {
+	return c.listWorkflowRunsExactWithPrefix(ctx, internalWorkflowsPrefix, "InternalListWorkflowRuns", wfID, cursor, limit)
+}
+
+func (c *Client) listWorkflowRunsExactWithPrefix(ctx context.Context, prefix, opName, wfID, cursor string, limit int32) (*WorkflowRunPageExact, error) {
 	encodedID, err := encodePathParam("wf_id", strings.TrimSpace(wfID))
 	if err != nil {
-		return nil, fmt.Errorf("ListWorkflowRuns: %w", err)
+		return nil, fmt.Errorf("%s: %w", opName, err)
 	}
 	query := make(url.Values)
 	if v := strings.TrimSpace(cursor); v != "" {
@@ -220,8 +299,8 @@ func (c *Client) ListWorkflowRunsExact(ctx context.Context, wfID, cursor string,
 		query.Set("limit", strconv.FormatInt(int64(limit), 10))
 	}
 	var resp WorkflowRunPageExact
-	if err := c.tr.DoJSON(ctx, http.MethodGet, "/v1/workflows/"+encodedID+"/runs", query, nil, &resp); err != nil {
-		return nil, fmt.Errorf("ListWorkflowRuns: %w", err)
+	if err := c.tr.DoJSON(ctx, http.MethodGet, prefix+"/"+encodedID+"/runs", query, nil, &resp); err != nil {
+		return nil, fmt.Errorf("%s: %w", opName, err)
 	}
 	if resp.Items == nil {
 		resp.Items = []WorkflowRunExactView{}
@@ -231,23 +310,41 @@ func (c *Client) ListWorkflowRunsExact(ctx context.Context, wfID, cursor string,
 
 // GetWorkflowRunExact calls GET /v1/workflows/:wf_id/runs/:wfr_id.
 func (c *Client) GetWorkflowRunExact(ctx context.Context, wfID, wfrID string) (*WorkflowRunExactView, error) {
+	return c.getWorkflowRunExactWithPrefix(ctx, publicWorkflowsPrefix, "GetWorkflowRun", wfID, wfrID)
+}
+
+// InternalGetWorkflowRunExact calls GET /internal/v1/workflows/:wf_id/runs/:wfr_id over the local Agent Bridge.
+func (c *Client) InternalGetWorkflowRunExact(ctx context.Context, wfID, wfrID string) (*WorkflowRunExactView, error) {
+	return c.getWorkflowRunExactWithPrefix(ctx, internalWorkflowsPrefix, "InternalGetWorkflowRun", wfID, wfrID)
+}
+
+func (c *Client) getWorkflowRunExactWithPrefix(ctx context.Context, prefix, opName, wfID, wfrID string) (*WorkflowRunExactView, error) {
 	encodedWF, err := encodePathParam("wf_id", strings.TrimSpace(wfID))
 	if err != nil {
-		return nil, fmt.Errorf("GetWorkflowRun: %w", err)
+		return nil, fmt.Errorf("%s: %w", opName, err)
 	}
 	encodedWFR, err := encodePathParam("wfr_id", strings.TrimSpace(wfrID))
 	if err != nil {
-		return nil, fmt.Errorf("GetWorkflowRun: %w", err)
+		return nil, fmt.Errorf("%s: %w", opName, err)
 	}
 	var resp WorkflowRunExactView
-	if err := c.tr.DoJSON(ctx, http.MethodGet, "/v1/workflows/"+encodedWF+"/runs/"+encodedWFR, nil, nil, &resp); err != nil {
-		return nil, fmt.Errorf("GetWorkflowRun: %w", err)
+	if err := c.tr.DoJSON(ctx, http.MethodGet, prefix+"/"+encodedWF+"/runs/"+encodedWFR, nil, nil, &resp); err != nil {
+		return nil, fmt.Errorf("%s: %w", opName, err)
 	}
 	return &resp, nil
 }
 
 // GetWorkflowConstraintsExact calls GET /v1/workflows/constraints.
 func (c *Client) GetWorkflowConstraintsExact(ctx context.Context, harnessID, botID string) (*WorkflowConstraintsExactResponse, error) {
+	return c.getWorkflowConstraintsExactWithPrefix(ctx, publicWorkflowsPrefix, "GetWorkflowConstraints", harnessID, botID)
+}
+
+// InternalGetWorkflowConstraintsExact calls GET /internal/v1/workflows/constraints over the local Agent Bridge.
+func (c *Client) InternalGetWorkflowConstraintsExact(ctx context.Context, harnessID, botID string) (*WorkflowConstraintsExactResponse, error) {
+	return c.getWorkflowConstraintsExactWithPrefix(ctx, internalWorkflowsPrefix, "InternalGetWorkflowConstraints", harnessID, botID)
+}
+
+func (c *Client) getWorkflowConstraintsExactWithPrefix(ctx context.Context, prefix, opName, harnessID, botID string) (*WorkflowConstraintsExactResponse, error) {
 	query := make(url.Values)
 	if v := strings.TrimSpace(harnessID); v != "" {
 		query.Set("harness_id", v)
@@ -256,8 +353,8 @@ func (c *Client) GetWorkflowConstraintsExact(ctx context.Context, harnessID, bot
 		query.Set("bot_id", v)
 	}
 	var resp WorkflowConstraintsExactResponse
-	if err := c.tr.DoJSON(ctx, http.MethodGet, "/v1/workflows/constraints", query, nil, &resp); err != nil {
-		return nil, fmt.Errorf("GetWorkflowConstraints: %w", err)
+	if err := c.tr.DoJSON(ctx, http.MethodGet, prefix+"/constraints", query, nil, &resp); err != nil {
+		return nil, fmt.Errorf("%s: %w", opName, err)
 	}
 	if resp.Harnesses == nil {
 		resp.Harnesses = []WorkflowHarnessConstraintExact{}

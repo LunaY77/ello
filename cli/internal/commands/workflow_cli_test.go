@@ -240,3 +240,195 @@ func countExecutableLeafCommands(cmd *cobra.Command) int {
 	}
 	return total
 }
+
+func TestWorkflowCLIDualChannelBridgeRoutingAndAGYSessionEnv(t *testing.T) {
+	var (
+		mu          sync.Mutex
+		publicHits  int
+		bridgeCalls []recordedRequest
+	)
+
+	// Public control plane MUST receive zero requests when running inside a scoped Agent session.
+	publicSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		publicHits++
+		mu.Unlock()
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"error":{"code":"UNEXPECTED_PUBLIC_HIT","message":"public route must not be hit in bridge mode"}}`))
+	}))
+	defer publicSrv.Close()
+
+	bridgeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		bridgeCalls = append(bridgeCalls, recordedRequest{
+			Method:  r.Method,
+			Path:    r.URL.Path,
+			Query:   r.URL.RawQuery,
+			Body:    string(raw),
+			Headers: r.Header.Clone(),
+		})
+		mu.Unlock()
+
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		if r.Header.Get("Authorization") != "Bearer ert_agy_scoped_token" {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"ok":false,"error_code":"INVALID_RUN_TOKEN","message":"bad run token"}`))
+			return
+		}
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/internal/v1/workflows/constraints":
+			_, _ = w.Write([]byte(`{"bot_id":"bot_agy","resolved_harness_id":"agy","cli_min_cadence_seconds":900,"allowed_trigger_kinds":["cron","interval","event","manual"],"allowed_delivery_policies":["always","on_non_empty","on_alert","never"],"allowed_overlap_policies":["skip","queue","parallel"],"harnesses":[{"harness_id":"agy","auth_mode":"personal_subscription","subscription_guardrail_active":true,"min_interval_seconds":900,"allowed_overlap_policies":["skip","queue"]}]}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/internal/v1/workflows":
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"id":"wf_int_1","name":"AGY Patrol","bot_id":"bot_agy","trigger_kind":"cron","schedule_expr":"*/15 * * * *","timezone":"UTC","overlap_policy":"skip","precheck_timeout_s":15,"prompt":"check","delivery_policy":"on_non_empty","enabled":true,"last_status":"idle","revision":1,"created_at":"2026-12-22T00:00:00Z","updated_at":"2026-12-22T00:00:00Z"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/internal/v1/workflows":
+			_, _ = w.Write([]byte(`{"items":[{"id":"wf_int_1","name":"AGY Patrol","bot_id":"bot_agy","trigger_kind":"cron","schedule_expr":"*/15 * * * *","timezone":"UTC","overlap_policy":"skip","precheck_timeout_s":15,"prompt":"check","delivery_policy":"on_non_empty","enabled":true,"last_status":"completed","revision":2,"created_at":"2026-12-22T00:00:00Z","updated_at":"2026-12-22T00:00:00Z"}],"has_more":false}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/internal/v1/workflows/wf_int_1":
+			_, _ = w.Write([]byte(`{"id":"wf_int_1","name":"AGY Patrol","bot_id":"bot_agy","trigger_kind":"cron","schedule_expr":"*/15 * * * *","timezone":"UTC","overlap_policy":"skip","precheck_timeout_s":15,"prompt":"check","delivery_policy":"on_non_empty","enabled":true,"last_status":"completed","revision":2,"created_at":"2026-12-22T00:00:00Z","updated_at":"2026-12-22T00:00:00Z"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/internal/v1/workflows/wf_other":
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"ok":false,"error_code":"FORBIDDEN","message":"Bot is not authorized to access workflow wf_other."}`))
+		case r.Method == http.MethodPatch && r.URL.Path == "/internal/v1/workflows/wf_int_1":
+			enStr := "true"
+			if strings.Contains(string(raw), `"enabled":false`) {
+				enStr = "false"
+			}
+			_, _ = w.Write([]byte(`{"id":"wf_int_1","name":"AGY Patrol v2","bot_id":"bot_agy","trigger_kind":"cron","schedule_expr":"*/15 * * * *","timezone":"UTC","overlap_policy":"skip","precheck_timeout_s":15,"prompt":"check","delivery_policy":"on_non_empty","enabled":` + enStr + `,"last_status":"completed","revision":3,"created_at":"2026-12-22T00:00:00Z","updated_at":"2026-12-22T00:01:00Z"}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/internal/v1/workflows/wf_int_1/run":
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write([]byte(`{"workflow_id":"wf_int_1","workflow_run_id":"wfr_int_1","status":"queued","accepted":true,"disposition":"queued"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/internal/v1/workflows/wf_int_1/runs":
+			_, _ = w.Write([]byte(`{"items":[{"id":"wfr_int_1","workflow_id":"wf_int_1","trigger_source":"manual","status":"completed","delivery_status":"skipped","delivery_reason":"no_target","output_preview":"Bridge preview","duration_ms":18,"started_at":"2026-12-22T00:00:00Z","ended_at":"2026-12-22T00:00:01Z"}],"has_more":false}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/internal/v1/workflows/wf_int_1/runs/wfr_int_1":
+			_, _ = w.Write([]byte(`{"id":"wfr_int_1","workflow_id":"wf_int_1","trigger_source":"manual","status":"completed","delivery_status":"skipped","delivery_reason":"no_target","output_preview":"Bridge preview","output_summary":"Bridge summary","duration_ms":18,"started_at":"2026-12-22T00:00:00Z","ended_at":"2026-12-22T00:00:01Z"}`))
+		case r.Method == http.MethodDelete && r.URL.Path == "/internal/v1/workflows/wf_int_1":
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"ok":false,"error_code":"RESOURCE_NOT_FOUND","message":"not found"}`))
+		}
+	}))
+	defer bridgeSrv.Close()
+
+	// Seed an isolated ELLO_HOME containing a real api.token on disk AND an AGY
+	// per-session ACP credentials file, without setting ELLO_API_TOKEN.
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("USERPROFILE", tmpHome)
+	elloHome := filepath.Join(tmpHome, ".ello")
+	acpDir := filepath.Join(elloHome, "run", "acp-sessions")
+	if err := os.MkdirAll(acpDir, 0o700); err != nil {
+		t.Fatalf("mkdir acpDir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(elloHome, "api.token"), []byte("host_admin_secret_must_never_be_read"), 0o600); err != nil {
+		t.Fatalf("write api.token: %v", err)
+	}
+	convID := "conv_agy_388"
+	authPayload := `{"internal_url":"` + bridgeSrv.URL + `","run_token":"ert_agy_scoped_token","run_id":"run_agy_1","session_id":"sess_agy_1","bot_id":"bot_agy"}`
+	if err := os.WriteFile(filepath.Join(acpDir, convID+".json"), []byte(authPayload), 0o600); err != nil {
+		t.Fatalf("write acp auth file: %v", err)
+	}
+
+	t.Setenv("ELLO_HOME", elloHome)
+	t.Setenv("ELLO_DATA_DIR", elloHome)
+	t.Setenv("ELLO_URL", publicSrv.URL)
+	t.Setenv("ELLO_API_TOKEN", "")
+	t.Setenv("ELLO_TOKEN", "")
+	t.Setenv("ELLO_INTERNAL_URL", "")
+	t.Setenv("ELLO_RUN_TOKEN", "")
+	t.Setenv("ELLO_RUN_AUTH_FILE", "")
+	t.Setenv("ELLO_ACP_SESSION_ENV_DIR", acpDir)
+	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", convID)
+
+	// 1. All 11 subcommands route over /internal/v1/workflows* (create omits --bot-id).
+	steps := [][]string{
+		{"workflow", "constraints", "--json"},
+		{"workflow", "create", "--name", "AGY Patrol", "--trigger-kind", "cron", "--schedule-expr", "*/15 * * * *", "--prompt", "check", "--json"},
+		{"workflow", "list", "--json"},
+		{"workflow", "show", "wf_int_1", "--json"},
+		{"workflow", "run", "wf_int_1", "--json"},
+		{"workflow", "runs", "wf_int_1", "--json"},
+		{"workflow", "run-show", "wf_int_1", "wfr_int_1", "--json"},
+		{"workflow", "update", "wf_int_1", "--name", "AGY Patrol v2", "--json"},
+		{"workflow", "disable", "wf_int_1", "--json"},
+		{"workflow", "enable", "wf_int_1", "--json"},
+		{"workflow", "delete", "wf_int_1", "--json"},
+	}
+	for _, args := range steps {
+		out, errOut, err := runCLI(args, nil)
+		if err != nil {
+			t.Fatalf("bridge CLI %v failed: err=%v stderr=%s stdout=%s", args, err, errOut, out)
+		}
+		var parsed map[string]any
+		if uErr := json.Unmarshal([]byte(out), &parsed); uErr != nil || parsed["ok"] != true {
+			t.Fatalf("bridge CLI %v expected ok=true JSON, got err=%v out=%s", args, uErr, out)
+		}
+	}
+
+	// Verify create omitted bot_id in JSON body and update auto-fetched revision via internal GET.
+	mu.Lock()
+	gotPublicHits := publicHits
+	callsCopy := append([]recordedRequest(nil), bridgeCalls...)
+	mu.Unlock()
+	if gotPublicHits != 0 {
+		t.Fatalf("expected 0 hits to public server in bridge mode, got %d", gotPublicHits)
+	}
+	foundCreateWithoutBotID := false
+	foundInternalPatchRev2 := false
+	for _, c := range callsCopy {
+		if !strings.HasPrefix(c.Path, "/internal/v1/workflows") {
+			t.Fatalf("expected /internal/v1/workflows* path, got %s %s", c.Method, c.Path)
+		}
+		if c.Headers.Get("X-Ello-Bot-Id") != "bot_agy" {
+			t.Fatalf("expected X-Ello-Bot-Id=bot_agy header, got %q", c.Headers.Get("X-Ello-Bot-Id"))
+		}
+		if c.Method == http.MethodPost && c.Path == "/internal/v1/workflows" && !strings.Contains(c.Body, `"bot_id"`) {
+			foundCreateWithoutBotID = true
+		}
+		if c.Method == http.MethodPatch && c.Path == "/internal/v1/workflows/wf_int_1" && strings.Contains(c.Body, `"expected_revision":2`) {
+			foundInternalPatchRev2 = true
+		}
+	}
+	if !foundCreateWithoutBotID {
+		t.Fatal("expected bridge create request to omit bot_id when --bot-id flag was not provided")
+	}
+	if !foundInternalPatchRev2 {
+		t.Fatal("expected bridge update/toggle to auto-fetch expected_revision via GET /internal/v1/workflows/:wf_id")
+	}
+
+	// 2. Cross-Bot 403 FORBIDDEN surfaces structured error_code=FORBIDDEN with exit code 1.
+	_, errOut, err := runCLI([]string{"workflow", "show", "wf_other", "--json"}, nil)
+	var exitErr *ExitError
+	var errEnv struct {
+		OK        bool   `json:"ok"`
+		ErrorCode string `json:"error_code"`
+	}
+	if !errors.As(err, &exitErr) || exitErr.Code != 1 || json.Unmarshal([]byte(errOut), &errEnv) != nil || errEnv.OK || errEnv.ErrorCode != "FORBIDDEN" {
+		t.Fatalf("expected FORBIDDEN exit 1 for cross-Bot show, got err=%v stderr=%s", err, errOut)
+	}
+
+	// 3. Explicit --internal-url / --internal-token forces bridge even if ELLO_API_TOKEN is set.
+	t.Setenv("ELLO_API_TOKEN", "explicit_public_tok")
+	t.Setenv("ELLO_ACP_SESSION_ENV_DIR", "")
+	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "")
+	out, errOut, err := runCLI([]string{
+		"--internal-url", bridgeSrv.URL,
+		"--internal-token", "ert_agy_scoped_token",
+		"workflow", "create", "--name", "Forced Bridge", "--trigger-kind", "manual", "--prompt", "hi", "--json",
+	}, nil)
+	if err != nil || !strings.Contains(out, `"id": "wf_int_1"`) {
+		t.Fatalf("explicit --internal-* bridge override failed: err=%v stderr=%s stdout=%s", err, errOut, out)
+	}
+
+	// 4. Standalone public mode (no bridge config) still requires --bot-id locally (exit code 2).
+	_, errOut, err = runCLI([]string{"workflow", "create", "--name", "Missing Bot", "--trigger-kind", "manual", "--prompt", "hi", "--json"}, nil)
+	if !errors.As(err, &exitErr) || exitErr.Code != 2 || !strings.Contains(errOut, "--bot-id") {
+		t.Fatalf("expected local exit 2 validation error for missing --bot-id in public mode, got err=%v stderr=%s", err, errOut)
+	}
+	mu.Lock()
+	if publicHits != 0 {
+		t.Fatalf("expected zero public HTTP calls for missing --bot-id local validation, got %d", publicHits)
+	}
+	mu.Unlock()
+}

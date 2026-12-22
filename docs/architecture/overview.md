@@ -45,7 +45,7 @@ flowchart TB
 
     subgraph Server["控制面守护进程：ello-server（server/）"]
         PublicHertz["公开控制面 Hertz\n(standard.NewTransporter · 默认 127.0.0.1:18421 · /v1/* 163 路径 / 213 操作 · SSE / WS)"]
-        InternalHertz["本机 Internal Agent Bridge\n(独立 Hertz · 127.0.0.1:0 或 0600 UDS · /internal/v1/* 59 条路由)"]
+        InternalHertz["本机 Internal Agent Bridge\n(独立 Hertz · 127.0.0.1:0 或 0600 UDS · /internal/v1/* 68 条路由)"]
         AppRoot["server/biz/app 组合根\n(构造器 DI · DrainState 停机 · RunTokenStore)"]
         Services["11 个领域服务（server/biz/service/）\n(auth / automation / bot / connector / harness / hostbridge / orchestrate / permission / session / workspace / workspacert)"]
         Harnesses["4 大执行引擎（biz/service/harness/）\n(native / claude / codex / agy)"]
@@ -249,7 +249,7 @@ sequenceDiagram
 
 1. **采用「独立 `ello` CLI + 本机 Internal Agent Bridge」，而非向外部 CLI 注入临时 MCP 配置**：
    - 在多会话并发下改写宿主机 `~/.claude` 或 `~/.codex` 的 MCP 配置文件会污染用户自身环境，且无法按单次 Run 粒度吊销权限。
-   - Ello 改为在控制面内开启物理隔离的回环监听器（`/internal/v1/*` 共 59 条路由），每轮 Run 签发一次性 `ELLO_RUN_TOKEN`（绑定不可变 `RunID / SessionID / BotID / ProjectID`，Run 结束即刻作废），配合内置 `$ELLO_HOME/skills/ello/SKILL.md` 让四大引擎零污染调用宿主能力（详见 [本机 Internal Agent Bridge](../backend/internal-agent-bridge.md)）。
+   - Ello 改为在控制面内开启物理隔离的回环监听器（`/internal/v1/*` 共 68 条路由），每轮 Run 签发一次性 `ELLO_RUN_TOKEN`（绑定不可变 `RunID / SessionID / BotID / ProjectID`，Run 结束即刻作废），配合内置 `$ELLO_HOME/skills/ello/SKILL.md` 让四大引擎零污染调用宿主能力（详见 [本机 Internal Agent Bridge](../backend/internal-agent-bridge.md)）。
 2. **Swarm 派发 `active_dispatch_id` 原子 Fencing**：
    - 跨 Bot 并行派发遇到超时改派时，迟到的旧 Worker 回写会覆盖新 Worker 成果。控制库在 `WriteTx` 内强制比对 `dispatch_id == swarm_tasks.active_dispatch_id`，过期回写直接拒为 `409 STALE_DISPATCH`（业务状态机见 [跨 Bot 邮箱与 Swarm 编排](../product/10-mailbox-and-swarm-orchestration.md)）。
 3. **同会话跨引擎 `session_harness_threads` 增量交接**：

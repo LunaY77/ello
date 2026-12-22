@@ -4,13 +4,17 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+
+	"github.com/LunaY77/ello/cli/internal/api"
 )
 
 func newWorkflowCmd(rt *cliRuntime) *cobra.Command {
 	wfCmd := &cobra.Command{
 		Use:   "workflow",
 		Short: "Create, inspect, trigger, and manage automated workflows",
-		Long: "Manage Ello scheduled (cron/interval), event-driven, and manual workflows via /v1/workflows.\n\n" +
+		Long: "Manage Ello scheduled (cron/interval), event-driven, and manual workflows.\n\n" +
+			"Routes automatically over /internal/v1/workflows (Bot-scoped) inside active Agent runs\n" +
+			"and over /v1/workflows on standalone host terminals.\n" +
 			"Inspect per-harness cadence guardrails and legal enums first with 'ello workflow constraints'.",
 	}
 	wfCmd.AddCommand(
@@ -46,11 +50,16 @@ func newWorkflowListCmd(rt *cliRuntime) *cobra.Command {
 			if limit < 1 || limit > 200 {
 				return rt.failValidation("--limit must be between 1 and 200.", hint)
 			}
-			client, err := rt.publicClient(cmd, hint)
+			client, useBridge, err := resolveWorkflowClient(cmd, rt, hint)
 			if err != nil {
 				return err
 			}
-			page, err := client.ListWorkflowsExact(cmd.Context(), botID, triggerKind, cursor, enabledOnly, limit)
+			var page *api.WorkflowPageExact
+			if useBridge {
+				page, err = client.InternalListWorkflowsExact(cmd.Context(), botID, triggerKind, cursor, enabledOnly, limit)
+			} else {
+				page, err = client.ListWorkflowsExact(cmd.Context(), botID, triggerKind, cursor, enabledOnly, limit)
+			}
 			if err != nil {
 				return rt.failAPI(err, hint)
 			}
@@ -79,11 +88,16 @@ func newWorkflowShowCmd(rt *cliRuntime) *cobra.Command {
 			if wfID == "" {
 				return rt.failValidation("wf_id must not be empty.", hint)
 			}
-			client, err := rt.publicClient(cmd, hint)
+			client, useBridge, err := resolveWorkflowClient(cmd, rt, hint)
 			if err != nil {
 				return err
 			}
-			wf, err := client.GetWorkflowExact(cmd.Context(), wfID)
+			var wf *api.WorkflowExactView
+			if useBridge {
+				wf, err = client.InternalGetWorkflowExact(cmd.Context(), wfID)
+			} else {
+				wf, err = client.GetWorkflowExact(cmd.Context(), wfID)
+			}
 			if err != nil {
 				return rt.failAPI(err, hint)
 			}
@@ -129,11 +143,16 @@ func newWorkflowRunCmd(rt *cliRuntime) *cobra.Command {
 				}
 				body["event_payload"] = obj
 			}
-			client, err := rt.publicClient(cmd, hint)
+			client, useBridge, err := resolveWorkflowClient(cmd, rt, hint)
 			if err != nil {
 				return err
 			}
-			resp, err := client.RunWorkflowExact(cmd.Context(), wfID, body)
+			var resp *api.WorkflowTriggerExactResponse
+			if useBridge {
+				resp, err = client.InternalRunWorkflowExact(cmd.Context(), wfID, body)
+			} else {
+				resp, err = client.RunWorkflowExact(cmd.Context(), wfID, body)
+			}
 			if err != nil {
 				return rt.failAPI(err, hint)
 			}
@@ -167,11 +186,16 @@ func newWorkflowRunsCmd(rt *cliRuntime) *cobra.Command {
 			if limit < 1 || limit > 200 {
 				return rt.failValidation("--limit must be between 1 and 200.", hint)
 			}
-			client, err := rt.publicClient(cmd, hint)
+			client, useBridge, err := resolveWorkflowClient(cmd, rt, hint)
 			if err != nil {
 				return err
 			}
-			page, err := client.ListWorkflowRunsExact(cmd.Context(), wfID, cursor, limit)
+			var page *api.WorkflowRunPageExact
+			if useBridge {
+				page, err = client.InternalListWorkflowRunsExact(cmd.Context(), wfID, cursor, limit)
+			} else {
+				page, err = client.ListWorkflowRunsExact(cmd.Context(), wfID, cursor, limit)
+			}
 			if err != nil {
 				return rt.failAPI(err, hint)
 			}
@@ -198,11 +222,16 @@ func newWorkflowRunShowCmd(rt *cliRuntime) *cobra.Command {
 			if wfID == "" || wfrID == "" {
 				return rt.failValidation("Both wf_id and wfr_id must not be empty.", hint)
 			}
-			client, err := rt.publicClient(cmd, hint)
+			client, useBridge, err := resolveWorkflowClient(cmd, rt, hint)
 			if err != nil {
 				return err
 			}
-			run, err := client.GetWorkflowRunExact(cmd.Context(), wfID, wfrID)
+			var run *api.WorkflowRunExactView
+			if useBridge {
+				run, err = client.InternalGetWorkflowRunExact(cmd.Context(), wfID, wfrID)
+			} else {
+				run, err = client.GetWorkflowRunExact(cmd.Context(), wfID, wfrID)
+			}
 			if err != nil {
 				return rt.failAPI(err, hint)
 			}
@@ -225,11 +254,16 @@ func newWorkflowConstraintsCmd(rt *cliRuntime) *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			const hint = "ello workflow constraints [--harness-id native|claude|codex|agy] [--bot-id <bot_id>] [--json|--text]"
-			client, err := rt.publicClient(cmd, hint)
+			client, useBridge, err := resolveWorkflowClient(cmd, rt, hint)
 			if err != nil {
 				return err
 			}
-			resp, err := client.GetWorkflowConstraintsExact(cmd.Context(), harnessID, botID)
+			var resp *api.WorkflowConstraintsExactResponse
+			if useBridge {
+				resp, err = client.InternalGetWorkflowConstraintsExact(cmd.Context(), harnessID, botID)
+			} else {
+				resp, err = client.GetWorkflowConstraintsExact(cmd.Context(), harnessID, botID)
+			}
 			if err != nil {
 				return rt.failAPI(err, hint)
 			}
@@ -255,11 +289,16 @@ func newWorkflowDeleteCmd(rt *cliRuntime) *cobra.Command {
 			if wfID == "" {
 				return rt.failValidation("wf_id must not be empty.", hint)
 			}
-			client, err := rt.publicClient(cmd, hint)
+			client, useBridge, err := resolveWorkflowClient(cmd, rt, hint)
 			if err != nil {
 				return err
 			}
-			if err := client.DeleteWorkflowExact(cmd.Context(), wfID); err != nil {
+			if useBridge {
+				err = client.InternalDeleteWorkflowExact(cmd.Context(), wfID)
+			} else {
+				err = client.DeleteWorkflowExact(cmd.Context(), wfID)
+			}
+			if err != nil {
 				return rt.failAPI(err, hint)
 			}
 			if rt.isJSON() {

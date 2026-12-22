@@ -53,14 +53,55 @@ func parseWorkflowJSONObjectMap(raw, flagName string) (map[string]any, error) {
 	return obj, nil
 }
 
-func resolveWorkflowRevision(cmd *cobra.Command, client *api.Client, wfID string, explicit int64) (int64, error) {
+// shouldUseWorkflowBridge reports whether workflow subcommands should route
+// through the local Internal Agent Bridge (/internal/v1/workflows/*) instead
+// of the public control plane (/v1/workflows/*).
+//
+// Routing precedence:
+//   - Explicit --internal-url or --internal-token flags always force bridge mode.
+//   - Active Agent runs without explicit public credentials
+//     (isScopedAgentRunWithoutPublicToken) route over the bridge so Bots never
+//     touch host local_admin api.token files.
+//   - Standalone host terminals or callers passing --token / ELLO_API_TOKEN
+//     route over the public control plane.
+func shouldUseWorkflowBridge(cmd *cobra.Command, rt *cliRuntime) bool {
+	if cmd != nil && (cmd.Flags().Changed("internal-url") || cmd.Flags().Changed("internal-token")) {
+		return true
+	}
+	return rt.isScopedAgentRunWithoutPublicToken(cmd)
+}
+
+func resolveWorkflowClient(cmd *cobra.Command, rt *cliRuntime, hint string) (*api.Client, bool, error) {
+	if shouldUseWorkflowBridge(cmd, rt) {
+		client, _, err := rt.bridgeClient(cmd, hint)
+		if err != nil {
+			return nil, true, err
+		}
+		return client, true, nil
+	}
+	client, err := rt.publicClient(cmd, hint)
+	if err != nil {
+		return nil, false, err
+	}
+	return client, false, nil
+}
+
+func resolveWorkflowRevision(cmd *cobra.Command, client *api.Client, useBridge bool, wfID string, explicit int64) (int64, error) {
 	if cmd.Flags().Changed("expected-revision") {
 		if explicit < 1 {
 			return 0, fmt.Errorf("--expected-revision must be >= 1")
 		}
 		return explicit, nil
 	}
-	wf, err := client.GetWorkflowExact(cmd.Context(), wfID)
+	var (
+		wf  *api.WorkflowExactView
+		err error
+	)
+	if useBridge {
+		wf, err = client.InternalGetWorkflowExact(cmd.Context(), wfID)
+	} else {
+		wf, err = client.GetWorkflowExact(cmd.Context(), wfID)
+	}
 	if err != nil {
 		return 0, err
 	}

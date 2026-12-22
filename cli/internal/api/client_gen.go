@@ -2511,6 +2511,29 @@ type InternalCreateWorkItemRequest struct {
 	DependsOnItemIds []string `json:"depends_on_item_ids,omitempty"`
 }
 
+// InternalCreateWorkflowRequest is an IDL-generated DTO for the Ello CLI.
+type InternalCreateWorkflowRequest struct {
+	Name              string         `json:"name,omitempty"`
+	BotId             string         `json:"bot_id,omitempty"`
+	ProjectId         string         `json:"project_id,omitempty"`
+	WorktreeId        string         `json:"worktree_id,omitempty"`
+	TriggerKind       string         `json:"trigger_kind,omitempty"`
+	ScheduleExpr      string         `json:"schedule_expr,omitempty"`
+	Timezone          string         `json:"timezone,omitempty"`
+	OverlapPolicy     string         `json:"overlap_policy,omitempty"`
+	PrecheckCmd       string         `json:"precheck_cmd,omitempty"`
+	PrecheckTimeoutS  int64          `json:"precheck_timeout_s,omitempty"`
+	Prompt            string         `json:"prompt,omitempty"`
+	DeliveryPolicy    string         `json:"delivery_policy,omitempty"`
+	TargetConnectorId string         `json:"target_connector_id,omitempty"`
+	TargetPeerId      string         `json:"target_peer_id,omitempty"`
+	Enabled           bool           `json:"enabled,omitempty"`
+	EventFilter       map[string]any `json:"event_filter,omitempty"`
+	Once              bool           `json:"once,omitempty"`
+	DeadlineAt        string         `json:"deadline_at,omitempty"`
+	WorkItemId        string         `json:"work_item_id,omitempty"`
+}
+
 // InternalCreateWorktreeRequest is an IDL-generated DTO for the Ello CLI.
 type InternalCreateWorktreeRequest struct {
 	ProjectId        string   `json:"project_id,omitempty"`
@@ -2537,6 +2560,11 @@ type InternalDeleteWorkItemResponse struct {
 	Deleted bool   `json:"deleted,omitempty"`
 }
 
+// InternalDeleteWorkflowRequest is an IDL-generated DTO for the Ello CLI.
+type InternalDeleteWorkflowRequest struct {
+	WfId string `json:"-"`
+}
+
 // InternalGetBotOfferRequest is an IDL-generated DTO for the Ello CLI.
 type InternalGetBotOfferRequest struct {
 	OfferId string `json:"-"`
@@ -2561,6 +2589,23 @@ type InternalGetWorkItemAttachmentRequest struct {
 // InternalGetWorkItemRequest is an IDL-generated DTO for the Ello CLI.
 type InternalGetWorkItemRequest struct {
 	ItemId string `json:"-"`
+}
+
+// InternalGetWorkflowConstraintsRequest is an IDL-generated DTO for the Ello CLI.
+type InternalGetWorkflowConstraintsRequest struct {
+	HarnessId string `json:"-"`
+	BotId     string `json:"-"`
+}
+
+// InternalGetWorkflowRequest is an IDL-generated DTO for the Ello CLI.
+type InternalGetWorkflowRequest struct {
+	WfId string `json:"-"`
+}
+
+// InternalGetWorkflowRunRequest is an IDL-generated DTO for the Ello CLI.
+type InternalGetWorkflowRunRequest struct {
+	WfId  string `json:"-"`
+	WfrId string `json:"-"`
 }
 
 // InternalGhAccountInfo is an IDL-generated DTO for the Ello CLI.
@@ -2818,6 +2863,22 @@ type InternalListWorkItemsRequest struct {
 	Limit        int32  `json:"-"`
 }
 
+// InternalListWorkflowRunsRequest is an IDL-generated DTO for the Ello CLI.
+type InternalListWorkflowRunsRequest struct {
+	WfId   string `json:"-"`
+	Cursor string `json:"-"`
+	Limit  int32  `json:"-"`
+}
+
+// InternalListWorkflowsRequest is an IDL-generated DTO for the Ello CLI.
+type InternalListWorkflowsRequest struct {
+	BotId       string `json:"-"`
+	EnabledOnly bool   `json:"-"`
+	TriggerKind string `json:"-"`
+	Cursor      string `json:"-"`
+	Limit       int32  `json:"-"`
+}
+
 // InternalListWorktreesRequest is an IDL-generated DTO for the Ello CLI.
 type InternalListWorktreesRequest struct {
 	ProjectId         string `json:"-"`
@@ -3044,6 +3105,13 @@ type InternalResolvedPeerTarget struct {
 	SwarmId         string `json:"swarm_id,omitempty"`
 	CreatedSession  bool   `json:"created_session,omitempty"`
 	ResolutionScope string `json:"resolution_scope,omitempty"`
+}
+
+// InternalRunWorkflowRequest is an IDL-generated DTO for the Ello CLI.
+type InternalRunWorkflowRequest struct {
+	WfId           string         `json:"-"`
+	EventPayload   map[string]any `json:"event_payload,omitempty"`
+	OverridePrompt string         `json:"override_prompt,omitempty"`
 }
 
 // InternalSessionActiveRun is an IDL-generated DTO for the Ello CLI.
@@ -3311,6 +3379,17 @@ type InternalSwarmWaitResponse struct {
 	InlineConsumedMessageId string                 `json:"inline_consumed_message_id,omitempty"`
 }
 
+// InternalTriggerWorkflowResponse is an IDL-generated DTO for the Ello CLI.
+type InternalTriggerWorkflowResponse struct {
+	WorkflowId          string `json:"workflow_id,omitempty"`
+	WorkflowRunId       string `json:"workflow_run_id,omitempty"`
+	SessionId           string `json:"session_id,omitempty"`
+	Status              string `json:"status,omitempty"`
+	Accepted            bool   `json:"accepted,omitempty"`
+	Disposition         string `json:"disposition,omitempty"`
+	ActiveWorkflowRunId string `json:"active_workflow_run_id,omitempty"`
+}
+
 // InternalUnshareWorkItemRequest is an IDL-generated DTO for the Ello CLI.
 type InternalUnshareWorkItemRequest struct {
 	ItemId string `json:"-"`
@@ -3342,6 +3421,26 @@ type InternalUpdateWorkItemRequest struct {
 	WorktreeId       string `json:"worktree_id,omitempty"`
 	SessionId        string `json:"session_id,omitempty"`
 	SwarmTaskId      string `json:"swarm_task_id,omitempty"`
+}
+
+// InternalUpdateWorkflowRequest is an IDL-generated DTO for the Ello CLI.
+type InternalUpdateWorkflowRequest struct {
+	WfId              string `json:"-"`
+	ExpectedRevision  int64  `json:"expected_revision,omitempty"`
+	Name              string `json:"name,omitempty"`
+	ProjectId         string `json:"project_id,omitempty"`
+	WorktreeId        string `json:"worktree_id,omitempty"`
+	TriggerKind       string `json:"trigger_kind,omitempty"`
+	ScheduleExpr      string `json:"schedule_expr,omitempty"`
+	Timezone          string `json:"timezone,omitempty"`
+	OverlapPolicy     string `json:"overlap_policy,omitempty"`
+	PrecheckCmd       string `json:"precheck_cmd,omitempty"`
+	PrecheckTimeoutS  int64  `json:"precheck_timeout_s,omitempty"`
+	Prompt            string `json:"prompt,omitempty"`
+	DeliveryPolicy    string `json:"delivery_policy,omitempty"`
+	TargetConnectorId string `json:"target_connector_id,omitempty"`
+	TargetPeerId      string `json:"target_peer_id,omitempty"`
+	Enabled           bool   `json:"enabled,omitempty"`
 }
 
 // InternalVerificationReceiptView is an IDL-generated DTO for the Ello CLI.
@@ -3835,6 +3934,95 @@ type InternalWorkbenchTerminalWaitResponse struct {
 	Output         string `json:"output,omitempty"`
 	LeaseId        string `json:"lease_id,omitempty"`
 	LeaseReleased  bool   `json:"lease_released,omitempty"`
+}
+
+// InternalWorkflowConstraintsResponse is an IDL-generated DTO for the Ello CLI.
+type InternalWorkflowConstraintsResponse struct {
+	BotId                   string                                  `json:"bot_id,omitempty"`
+	ResolvedHarnessId       string                                  `json:"resolved_harness_id,omitempty"`
+	CliMinCadenceSeconds    int64                                   `json:"cli_min_cadence_seconds,omitempty"`
+	AllowedTriggerKinds     []string                                `json:"allowed_trigger_kinds,omitempty"`
+	AllowedDeliveryPolicies []string                                `json:"allowed_delivery_policies,omitempty"`
+	AllowedOverlapPolicies  []string                                `json:"allowed_overlap_policies,omitempty"`
+	Harnesses               []InternalWorkflowHarnessConstraintView `json:"harnesses,omitempty"`
+}
+
+// InternalWorkflowEmptyResponse is an IDL-generated DTO for the Ello CLI.
+type InternalWorkflowEmptyResponse struct {
+}
+
+// InternalWorkflowHarnessConstraintView is an IDL-generated DTO for the Ello CLI.
+type InternalWorkflowHarnessConstraintView struct {
+	HarnessId                   string   `json:"harness_id,omitempty"`
+	AuthMode                    string   `json:"auth_mode,omitempty"`
+	SubscriptionGuardrailActive bool     `json:"subscription_guardrail_active,omitempty"`
+	MinIntervalSeconds          int64    `json:"min_interval_seconds,omitempty"`
+	AllowedOverlapPolicies      []string `json:"allowed_overlap_policies,omitempty"`
+	GuardrailNote               string   `json:"guardrail_note,omitempty"`
+}
+
+// InternalWorkflowPage is an IDL-generated DTO for the Ello CLI.
+type InternalWorkflowPage struct {
+	Items      []InternalWorkflowView `json:"items,omitempty"`
+	NextCursor string                 `json:"next_cursor,omitempty"`
+	HasMore    bool                   `json:"has_more,omitempty"`
+}
+
+// InternalWorkflowRunPage is an IDL-generated DTO for the Ello CLI.
+type InternalWorkflowRunPage struct {
+	Items      []InternalWorkflowRunView `json:"items,omitempty"`
+	NextCursor string                    `json:"next_cursor,omitempty"`
+	HasMore    bool                      `json:"has_more,omitempty"`
+}
+
+// InternalWorkflowRunView is an IDL-generated DTO for the Ello CLI.
+type InternalWorkflowRunView struct {
+	Id             string `json:"id,omitempty"`
+	WorkflowId     string `json:"workflow_id,omitempty"`
+	SessionId      string `json:"session_id,omitempty"`
+	RunId          string `json:"run_id,omitempty"`
+	TriggerSource  string `json:"trigger_source,omitempty"`
+	Status         string `json:"status,omitempty"`
+	PrecheckExit   int64  `json:"precheck_exit,omitempty"`
+	PrecheckOutput string `json:"precheck_output,omitempty"`
+	DeliveryStatus string `json:"delivery_status,omitempty"`
+	DurationMs     int64  `json:"duration_ms,omitempty"`
+	ErrorMessage   string `json:"error_message,omitempty"`
+	StartedAt      string `json:"started_at,omitempty"`
+	EndedAt        string `json:"ended_at,omitempty"`
+	DeliveryReason string `json:"delivery_reason,omitempty"`
+	OutputPreview  string `json:"output_preview,omitempty"`
+	OutputSummary  string `json:"output_summary,omitempty"`
+}
+
+// InternalWorkflowView is an IDL-generated DTO for the Ello CLI.
+type InternalWorkflowView struct {
+	Id                string `json:"id,omitempty"`
+	Name              string `json:"name,omitempty"`
+	BotId             string `json:"bot_id,omitempty"`
+	ProjectId         string `json:"project_id,omitempty"`
+	WorktreeId        string `json:"worktree_id,omitempty"`
+	TriggerKind       string `json:"trigger_kind,omitempty"`
+	ScheduleExpr      string `json:"schedule_expr,omitempty"`
+	Timezone          string `json:"timezone,omitempty"`
+	OverlapPolicy     string `json:"overlap_policy,omitempty"`
+	PrecheckCmd       string `json:"precheck_cmd,omitempty"`
+	PrecheckTimeoutS  int64  `json:"precheck_timeout_s,omitempty"`
+	Prompt            string `json:"prompt,omitempty"`
+	DeliveryPolicy    string `json:"delivery_policy,omitempty"`
+	TargetConnectorId string `json:"target_connector_id,omitempty"`
+	TargetPeerId      string `json:"target_peer_id,omitempty"`
+	Enabled           bool   `json:"enabled,omitempty"`
+	NextFireAt        string `json:"next_fire_at,omitempty"`
+	LastRunId         string `json:"last_run_id,omitempty"`
+	LastStatus        string `json:"last_status,omitempty"`
+	Revision          int64  `json:"revision,omitempty"`
+	CreatedAt         string `json:"created_at,omitempty"`
+	UpdatedAt         string `json:"updated_at,omitempty"`
+	Once              bool   `json:"once,omitempty"`
+	DeadlineAt        string `json:"deadline_at,omitempty"`
+	WorkItemId        string `json:"work_item_id,omitempty"`
+	LastRunAt         string `json:"last_run_at,omitempty"`
 }
 
 // InternalWorktreeResponse is an IDL-generated DTO for the Ello CLI.
@@ -8558,6 +8746,21 @@ func (c *Client) InternalCreateWorkItem(ctx context.Context, req *InternalCreate
 	return &resp, nil
 }
 
+// InternalCreateWorkflow calls POST /internal/v1/workflows.
+func (c *Client) InternalCreateWorkflow(ctx context.Context, req *InternalCreateWorkflowRequest) (*InternalWorkflowView, error) {
+	routePath := "/internal/v1/workflows"
+	var query url.Values
+	var body any
+	if req != nil {
+		body = req
+	}
+	var resp InternalWorkflowView
+	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("InternalCreateWorkflow: %w", err)
+	}
+	return &resp, nil
+}
+
 // InternalCreateWorktree calls POST /internal/v1/worktree/create.
 func (c *Client) InternalCreateWorktree(ctx context.Context, req *InternalCreateWorktreeRequest) (*InternalWorktreeResponse, error) {
 	routePath := "/internal/v1/worktree/create"
@@ -8590,6 +8793,27 @@ func (c *Client) InternalDeleteWorkItem(ctx context.Context, req *InternalDelete
 	var resp InternalDeleteWorkItemResponse
 	if err := c.tr.DoJSON(ctx, "DELETE", routePath, query, body, &resp); err != nil {
 		return nil, fmt.Errorf("InternalDeleteWorkItem: %w", err)
+	}
+	return &resp, nil
+}
+
+// InternalDeleteWorkflow calls DELETE /internal/v1/workflows/:wf_id.
+func (c *Client) InternalDeleteWorkflow(ctx context.Context, req *InternalDeleteWorkflowRequest) (*InternalWorkflowEmptyResponse, error) {
+	routePath := "/internal/v1/workflows/:wf_id"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("InternalDeleteWorkflow: request with required path parameters is nil")
+	}
+	encodedWfId, err := encodePathParam("wf_id", req.WfId)
+	if err != nil {
+		return nil, fmt.Errorf("InternalDeleteWorkflow: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":wf_id", encodedWfId)
+	routePath = strings.ReplaceAll(routePath, "{wf_id}", encodedWfId)
+	var body any
+	var resp InternalWorkflowEmptyResponse
+	if err := c.tr.DoJSON(ctx, "DELETE", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("InternalDeleteWorkflow: %w", err)
 	}
 	return &resp, nil
 }
@@ -8689,6 +8913,75 @@ func (c *Client) InternalGetWorkItemAttachment(ctx context.Context, req *Interna
 	var resp InternalWorkItemAttachmentResponse
 	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
 		return nil, fmt.Errorf("InternalGetWorkItemAttachment: %w", err)
+	}
+	return &resp, nil
+}
+
+// InternalGetWorkflow calls GET /internal/v1/workflows/:wf_id.
+func (c *Client) InternalGetWorkflow(ctx context.Context, req *InternalGetWorkflowRequest) (*InternalWorkflowView, error) {
+	routePath := "/internal/v1/workflows/:wf_id"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("InternalGetWorkflow: request with required path parameters is nil")
+	}
+	encodedWfId, err := encodePathParam("wf_id", req.WfId)
+	if err != nil {
+		return nil, fmt.Errorf("InternalGetWorkflow: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":wf_id", encodedWfId)
+	routePath = strings.ReplaceAll(routePath, "{wf_id}", encodedWfId)
+	var body any
+	var resp InternalWorkflowView
+	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("InternalGetWorkflow: %w", err)
+	}
+	return &resp, nil
+}
+
+// InternalGetWorkflowConstraints calls GET /internal/v1/workflows/constraints.
+func (c *Client) InternalGetWorkflowConstraints(ctx context.Context, req *InternalGetWorkflowConstraintsRequest) (*InternalWorkflowConstraintsResponse, error) {
+	routePath := "/internal/v1/workflows/constraints"
+	var query url.Values
+	if req != nil {
+		query = make(url.Values)
+		if req.HarnessId != "" {
+			query.Set("harness_id", req.HarnessId)
+		}
+		if req.BotId != "" {
+			query.Set("bot_id", req.BotId)
+		}
+	}
+	var body any
+	var resp InternalWorkflowConstraintsResponse
+	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("InternalGetWorkflowConstraints: %w", err)
+	}
+	return &resp, nil
+}
+
+// InternalGetWorkflowRun calls GET /internal/v1/workflows/:wf_id/runs/:wfr_id.
+func (c *Client) InternalGetWorkflowRun(ctx context.Context, req *InternalGetWorkflowRunRequest) (*InternalWorkflowRunView, error) {
+	routePath := "/internal/v1/workflows/:wf_id/runs/:wfr_id"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("InternalGetWorkflowRun: request with required path parameters is nil")
+	}
+	encodedWfId, err := encodePathParam("wf_id", req.WfId)
+	if err != nil {
+		return nil, fmt.Errorf("InternalGetWorkflowRun: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":wf_id", encodedWfId)
+	routePath = strings.ReplaceAll(routePath, "{wf_id}", encodedWfId)
+	encodedWfrId, err := encodePathParam("wfr_id", req.WfrId)
+	if err != nil {
+		return nil, fmt.Errorf("InternalGetWorkflowRun: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":wfr_id", encodedWfrId)
+	routePath = strings.ReplaceAll(routePath, "{wfr_id}", encodedWfrId)
+	var body any
+	var resp InternalWorkflowRunView
+	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("InternalGetWorkflowRun: %w", err)
 	}
 	return &resp, nil
 }
@@ -8933,6 +9226,66 @@ func (c *Client) InternalListWorkItems(ctx context.Context, req *InternalListWor
 	return &resp, nil
 }
 
+// InternalListWorkflowRuns calls GET /internal/v1/workflows/:wf_id/runs.
+func (c *Client) InternalListWorkflowRuns(ctx context.Context, req *InternalListWorkflowRunsRequest) (*InternalWorkflowRunPage, error) {
+	routePath := "/internal/v1/workflows/:wf_id/runs"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("InternalListWorkflowRuns: request with required path parameters is nil")
+	}
+	encodedWfId, err := encodePathParam("wf_id", req.WfId)
+	if err != nil {
+		return nil, fmt.Errorf("InternalListWorkflowRuns: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":wf_id", encodedWfId)
+	routePath = strings.ReplaceAll(routePath, "{wf_id}", encodedWfId)
+	if req != nil {
+		query = make(url.Values)
+		if req.Cursor != "" {
+			query.Set("cursor", req.Cursor)
+		}
+		if req.Limit != 0 {
+			query.Set("limit", strconv.FormatInt(int64(req.Limit), 10))
+		}
+	}
+	var body any
+	var resp InternalWorkflowRunPage
+	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("InternalListWorkflowRuns: %w", err)
+	}
+	return &resp, nil
+}
+
+// InternalListWorkflows calls GET /internal/v1/workflows.
+func (c *Client) InternalListWorkflows(ctx context.Context, req *InternalListWorkflowsRequest) (*InternalWorkflowPage, error) {
+	routePath := "/internal/v1/workflows"
+	var query url.Values
+	if req != nil {
+		query = make(url.Values)
+		if req.BotId != "" {
+			query.Set("bot_id", req.BotId)
+		}
+		if req.EnabledOnly {
+			query.Set("enabled_only", "true")
+		}
+		if req.TriggerKind != "" {
+			query.Set("trigger_kind", req.TriggerKind)
+		}
+		if req.Cursor != "" {
+			query.Set("cursor", req.Cursor)
+		}
+		if req.Limit != 0 {
+			query.Set("limit", strconv.FormatInt(int64(req.Limit), 10))
+		}
+	}
+	var body any
+	var resp InternalWorkflowPage
+	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("InternalListWorkflows: %w", err)
+	}
+	return &resp, nil
+}
+
 // InternalListWorktrees calls GET /internal/v1/worktree.
 func (c *Client) InternalListWorktrees(ctx context.Context, req *InternalListWorktreesRequest) (*InternalWorktreeResponse, error) {
 	routePath := "/internal/v1/worktree"
@@ -9046,6 +9399,30 @@ func (c *Client) InternalReleaseWorktree(ctx context.Context, req *InternalRelea
 	var resp InternalWorktreeResponse
 	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
 		return nil, fmt.Errorf("InternalReleaseWorktree: %w", err)
+	}
+	return &resp, nil
+}
+
+// InternalRunWorkflow calls POST /internal/v1/workflows/:wf_id/run.
+func (c *Client) InternalRunWorkflow(ctx context.Context, req *InternalRunWorkflowRequest) (*InternalTriggerWorkflowResponse, error) {
+	routePath := "/internal/v1/workflows/:wf_id/run"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("InternalRunWorkflow: request with required path parameters is nil")
+	}
+	encodedWfId, err := encodePathParam("wf_id", req.WfId)
+	if err != nil {
+		return nil, fmt.Errorf("InternalRunWorkflow: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":wf_id", encodedWfId)
+	routePath = strings.ReplaceAll(routePath, "{wf_id}", encodedWfId)
+	var body any
+	if req != nil {
+		body = req
+	}
+	var resp InternalTriggerWorkflowResponse
+	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("InternalRunWorkflow: %w", err)
 	}
 	return &resp, nil
 }
@@ -9241,6 +9618,30 @@ func (c *Client) InternalUpdateWorkItem(ctx context.Context, req *InternalUpdate
 	var resp InternalWorkItemView
 	if err := c.tr.DoJSON(ctx, "PATCH", routePath, query, body, &resp); err != nil {
 		return nil, fmt.Errorf("InternalUpdateWorkItem: %w", err)
+	}
+	return &resp, nil
+}
+
+// InternalUpdateWorkflow calls PATCH /internal/v1/workflows/:wf_id.
+func (c *Client) InternalUpdateWorkflow(ctx context.Context, req *InternalUpdateWorkflowRequest) (*InternalWorkflowView, error) {
+	routePath := "/internal/v1/workflows/:wf_id"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("InternalUpdateWorkflow: request with required path parameters is nil")
+	}
+	encodedWfId, err := encodePathParam("wf_id", req.WfId)
+	if err != nil {
+		return nil, fmt.Errorf("InternalUpdateWorkflow: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":wf_id", encodedWfId)
+	routePath = strings.ReplaceAll(routePath, "{wf_id}", encodedWfId)
+	var body any
+	if req != nil {
+		body = req
+	}
+	var resp InternalWorkflowView
+	if err := c.tr.DoJSON(ctx, "PATCH", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("InternalUpdateWorkflow: %w", err)
 	}
 	return &resp, nil
 }

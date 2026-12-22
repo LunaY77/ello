@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+
+	"github.com/LunaY77/ello/cli/internal/api"
 )
 
 type workflowCreateFlags struct {
@@ -48,7 +50,7 @@ func newWorkflowCreateCmd(rt *cliRuntime) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&f.name, "name", "", "Workflow name (1-120 chars, required)")
-	cmd.Flags().StringVar(&f.botID, "bot-id", "", "Owning Bot ID (required)")
+	cmd.Flags().StringVar(&f.botID, "bot-id", "", "Owning Bot ID (optional in Agent Run bridge mode; required on standalone host terminals)")
 	cmd.Flags().StringVar(&f.projectID, "project-id", "", "Optional Project ID")
 	cmd.Flags().StringVar(&f.worktreeID, "worktree-id", "", "Optional Worktree ID")
 	cmd.Flags().StringVar(&f.triggerKind, "trigger-kind", "", "Trigger kind: cron|interval|event|manual (required)")
@@ -72,11 +74,12 @@ func newWorkflowCreateCmd(rt *cliRuntime) *cobra.Command {
 }
 
 func runWorkflowCreate(cmd *cobra.Command, rt *cliRuntime, f *workflowCreateFlags) error {
-	const hint = "ello workflow create --name '<name>' --bot-id <bot_id> --trigger-kind cron|interval|event|manual [--schedule-expr '<expr>'] --prompt '<text>' [--json|--text]"
+	const hint = "ello workflow create --name '<name>' [--bot-id <bot_id>] --trigger-kind cron|interval|event|manual [--schedule-expr '<expr>'] --prompt '<text>' [--json|--text]"
+	useBridge := shouldUseWorkflowBridge(cmd, rt)
 	if strings.TrimSpace(f.name) == "" {
 		return rt.failValidation("Option '--name' is required and must not be empty.", hint)
 	}
-	if strings.TrimSpace(f.botID) == "" {
+	if !useBridge && strings.TrimSpace(f.botID) == "" {
 		return rt.failValidation("Option '--bot-id' is required and must not be empty.", hint)
 	}
 	if strings.TrimSpace(f.triggerKind) == "" {
@@ -96,13 +99,15 @@ func runWorkflowCreate(cmd *cobra.Command, rt *cliRuntime, f *workflowCreateFlag
 
 	body := map[string]any{
 		"name":            strings.TrimSpace(f.name),
-		"bot_id":          strings.TrimSpace(f.botID),
 		"trigger_kind":    strings.TrimSpace(f.triggerKind),
 		"timezone":        strings.TrimSpace(f.timezone),
 		"overlap_policy":  strings.TrimSpace(f.overlapPolicy),
 		"prompt":          promptText,
 		"delivery_policy": strings.TrimSpace(f.deliveryPolicy),
 		"enabled":         f.enabled,
+	}
+	if cleanBotID := strings.TrimSpace(f.botID); cleanBotID != "" {
+		body["bot_id"] = cleanBotID
 	}
 	if hasSched {
 		body["schedule_expr"] = schedExpr
@@ -142,11 +147,16 @@ func runWorkflowCreate(cmd *cobra.Command, rt *cliRuntime, f *workflowCreateFlag
 		body["event_filter"] = obj
 	}
 
-	client, err := rt.publicClient(cmd, hint)
+	client, bridgeMode, err := resolveWorkflowClient(cmd, rt, hint)
 	if err != nil {
 		return err
 	}
-	wf, err := client.CreateWorkflowExact(cmd.Context(), body)
+	var wf *api.WorkflowExactView
+	if bridgeMode {
+		wf, err = client.InternalCreateWorkflowExact(cmd.Context(), body)
+	} else {
+		wf, err = client.CreateWorkflowExact(cmd.Context(), body)
+	}
 	if err != nil {
 		return rt.failAPI(err, hint)
 	}
@@ -233,16 +243,21 @@ func runWorkflowUpdate(cmd *cobra.Command, rt *cliRuntime, wfID string, f *workf
 	if len(patch) == 0 {
 		return rt.failValidation("Provide at least one workflow field to update.", hint)
 	}
-	client, err := rt.publicClient(cmd, hint)
+	client, useBridge, err := resolveWorkflowClient(cmd, rt, hint)
 	if err != nil {
 		return err
 	}
-	rev, err := resolveWorkflowRevision(cmd, client, wfID, f.expectedRevision)
+	rev, err := resolveWorkflowRevision(cmd, client, useBridge, wfID, f.expectedRevision)
 	if err != nil {
 		return rt.failAPI(err, hint)
 	}
 	patch["expected_revision"] = rev
-	wf, err := client.UpdateWorkflowExact(cmd.Context(), wfID, patch)
+	var wf *api.WorkflowExactView
+	if useBridge {
+		wf, err = client.InternalUpdateWorkflowExact(cmd.Context(), wfID, patch)
+	} else {
+		wf, err = client.UpdateWorkflowExact(cmd.Context(), wfID, patch)
+	}
 	if err != nil {
 		return rt.failAPI(err, hint)
 	}
@@ -281,18 +296,24 @@ func newWorkflowToggleCmd(rt *cliRuntime, enable bool) *cobra.Command {
 			if cmd.Flags().Changed("expected-revision") && expectedRevision < 1 {
 				return rt.failValidation("--expected-revision must be >= 1.", hint)
 			}
-			client, err := rt.publicClient(cmd, hint)
+			client, useBridge, err := resolveWorkflowClient(cmd, rt, hint)
 			if err != nil {
 				return err
 			}
-			rev, err := resolveWorkflowRevision(cmd, client, wfID, expectedRevision)
+			rev, err := resolveWorkflowRevision(cmd, client, useBridge, wfID, expectedRevision)
 			if err != nil {
 				return rt.failAPI(err, hint)
 			}
-			wf, err := client.UpdateWorkflowExact(cmd.Context(), wfID, map[string]any{
+			body := map[string]any{
 				"expected_revision": rev,
 				"enabled":           enable,
-			})
+			}
+			var wf *api.WorkflowExactView
+			if useBridge {
+				wf, err = client.InternalUpdateWorkflowExact(cmd.Context(), wfID, body)
+			} else {
+				wf, err = client.UpdateWorkflowExact(cmd.Context(), wfID, body)
+			}
 			if err != nil {
 				return rt.failAPI(err, hint)
 			}

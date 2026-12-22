@@ -1,6 +1,7 @@
 // Package orchestrate provides thin Hertz HTTP handlers for the 12 public
 // Swarm & Workflow control-plane routes (/v1/swarms/*, /v1/workflows/*) and
-// the 11 internal Agent Bridge routes (/internal/v1/swarm/*, /internal/v1/mail/*).
+// the 21 internal Agent Bridge routes (/internal/v1/swarm/*, /internal/v1/mail/*,
+// /internal/v1/workflows/*).
 package orchestrate
 
 import (
@@ -43,7 +44,7 @@ type Config struct {
 	Redactor     orchports.SecretRedactor
 }
 
-// Handler wires the 12 public control-plane routes and 11 internal Agent Bridge
+// Handler wires the 12 public control-plane routes and 21 internal Agent Bridge
 // routes to biz/service/orchestrate/{swarm,mailbox,workflow}.
 type Handler struct {
 	swarm        *swarm.Service
