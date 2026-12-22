@@ -200,4 +200,58 @@ describe('SessionActivityRow & SessionActivityRunGroup', () => {
       '· All checks passed',
     );
   });
+
+  it('renders commented work_item activity cleanly without mislabeling as In progress and folds into N updates', () => {
+    const commentedStep = makeActivity({
+      key: 'r:20',
+      activityId: 'act_20',
+      domain: 'work_item',
+      verb: 'commented',
+      state: 'in_progress',
+      subjectLabel: '全栈契约升级',
+      summary: '补充了 L1 实测结果',
+      targetKind: 'work_item',
+      targetId: 'wi_20',
+    });
+
+    const zhView = renderWithProviders(
+      <SessionActivityStreamRow step={commentedStep} />,
+    );
+    const zhRow = screen.getByTestId('session-activity-row');
+    expect(zhRow).toHaveTextContent('评论了');
+    expect(zhRow).toHaveTextContent('全栈契约升级');
+    expect(zhRow).toHaveTextContent('补充了 L1 实测结果');
+    expect(zhRow.textContent).not.toContain('进行中');
+    zhView.unmount();
+
+    getPrefsActions().setLocale('en');
+    const enView = renderWithProviders(
+      <SessionActivityStreamRow step={commentedStep} />,
+    );
+    const enRow = screen.getByTestId('session-activity-row');
+    expect(enRow).toHaveTextContent('Commented on');
+    expect(enRow.textContent).not.toContain('In progress');
+    enView.unmount();
+
+    // Folds automatically into "N updates" when adjacent to another activity.
+    getPrefsActions().setLocale('zh-CN');
+    renderWithProviders(
+      <SessionActivityRunGroup
+        steps={[
+          makeActivity({
+            key: 'r:19',
+            activityId: 'act_19',
+            verb: 'item_updated',
+            state: 'in_progress',
+            subjectLabel: '全栈契约升级',
+          }),
+          commentedStep,
+        ]}
+      />,
+    );
+    const toggle = screen.getByTestId('activity-updates-toggle');
+    expect(toggle).toHaveTextContent('2 updates');
+    expect(toggle).toHaveTextContent('评论了 全栈契约升级');
+    expect(toggle.textContent).not.toContain('进行中');
+  });
 });

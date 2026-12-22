@@ -102,6 +102,8 @@ type SideChatSummary struct {
 	Title          string  `json:"title"`
 	ForkedAtNodeID *string `json:"forked_at_node_id"`
 	UpdatedAt      string  `json:"updated_at"`
+	Status         string  `json:"status"`
+	HasActiveRun   bool    `json:"has_active_run"`
 }
 
 // Overrides captures explicit per-session overrides (nil inherits bot default).
@@ -155,11 +157,17 @@ type Response struct {
 	Revision            int64                     `json:"revision"`
 	CreatedAt           string                    `json:"created_at"`
 	UpdatedAt           string                    `json:"updated_at"`
+	LastMessagePreview  string                    `json:"last_message_preview"`
+	OriginBotID         *string                   `json:"origin_bot_id"`
+	OriginBotName       *string                   `json:"origin_bot_name"`
+	OriginWorkflowID    *string                   `json:"origin_workflow_id"`
+	OriginWorkflowName  *string                   `json:"origin_workflow_name"`
 }
 
 // ListRequest defines filter and pagination parameters for GET /v1/sessions.
 type ListRequest struct {
 	BotID            string
+	OriginBotID      string
 	ProjectID        string
 	WorktreeID       string
 	SessionKind      Kind
@@ -167,6 +175,7 @@ type ListRequest struct {
 	IncludeArchived  bool
 	IncludeHome      *bool
 	UnreadOnly       bool
+	Live             *bool
 	Query            string
 	Cursor           string
 	Limit            int
@@ -177,6 +186,7 @@ type ListResponse struct {
 	Items      []Response `json:"items"`
 	NextCursor *string    `json:"next_cursor"`
 	HasMore    bool       `json:"has_more"`
+	Total      int32      `json:"total"`
 }
 
 // CreateRequest defines parameters for POST /v1/sessions.
@@ -185,6 +195,8 @@ type CreateRequest struct {
 	SessionKind            Kind           `json:"session_kind,omitempty"`
 	ProjectID              *string        `json:"project_id,omitempty"`
 	WorktreeID             *string        `json:"worktree_id,omitempty"`
+	OriginBotID            *string        `json:"origin_bot_id,omitempty"`
+	OriginWorkflowID       *string        `json:"origin_workflow_id,omitempty"`
 	HarnessID              *sse.HarnessID `json:"harness_id,omitempty"`
 	Title                  string         `json:"title,omitempty"`
 	Ephemeral              *bool          `json:"ephemeral,omitempty"`
@@ -243,18 +255,23 @@ type RecordItemResponse struct {
 
 // RecordsRequest defines pagination parameters for GET /v1/sessions/{sid}/records.
 type RecordsRequest struct {
-	AfterSeq  *int64
-	BeforeSeq *int64
-	Cursor    string
-	Limit     int
-	Branch    RecordBranchMode
+	AfterSeq    *int64
+	BeforeSeq   *int64
+	AroundSeq   *int64
+	BeforeLimit *int
+	AfterLimit  *int
+	Cursor      string
+	Limit       int
+	Branch      RecordBranchMode
 }
 
 // RecordsResponse is the paginated record list returned by ListRecords.
 type RecordsResponse struct {
-	Items      []RecordItemResponse `json:"items"`
-	NextCursor *string              `json:"next_cursor"`
-	HasMore    bool                 `json:"has_more"`
+	Items         []RecordItemResponse `json:"items"`
+	NextCursor    *string              `json:"next_cursor"`
+	HasMore       bool                 `json:"has_more"`
+	HasMoreBefore bool                 `json:"has_more_before"`
+	HasMoreAfter  bool                 `json:"has_more_after"`
 }
 
 // MessageSegment represents one order-preserving rich Composer segment.

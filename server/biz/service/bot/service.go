@@ -1056,6 +1056,7 @@ type botHydrationMaps struct {
 	activeRuns    map[string]int
 	pendingInbox  map[string]int
 	unreadSess    map[string]int
+	sessionCount  map[string]int
 	lastActiveAt  map[string]string
 	nextScheduled map[string]string
 }
@@ -1074,6 +1075,7 @@ func (s *Service) hydrateBots(ctx context.Context, rows []*model.Bot) ([]View, e
 		activeRuns:    make(map[string]int, len(botIDs)),
 		pendingInbox:  make(map[string]int, len(botIDs)),
 		unreadSess:    make(map[string]int, len(botIDs)),
+		sessionCount:  make(map[string]int, len(botIDs)),
 		lastActiveAt:  make(map[string]string, len(botIDs)),
 		nextScheduled: make(map[string]string, len(botIDs)),
 	}
@@ -1125,7 +1127,7 @@ func (s *Service) loadHydrationData(ctx context.Context, botIDs []string, m *bot
 	var runCounts []countRow
 	if err := s.db.ReaderDB.WithContext(ctx).Model(&model.Run{}).
 		Select("bot_id, COUNT(*) AS cnt").
-		Where("bot_id IN ? AND status IN ?", botIDs, []string{"running", "waiting_for_user", "waiting_for_peer"}).
+		Where("bot_id IN ? AND status IN ?", botIDs, []string{"running", "queued", "waiting_for_user", "waiting_for_peer"}).
 		Group("bot_id").Scan(&runCounts).Error; err != nil {
 		return fmt.Errorf("hydrate active runs: %w", err)
 	}
@@ -1153,6 +1155,17 @@ func (s *Service) loadHydrationData(ctx context.Context, botIDs []string, m *bot
 	}
 	for _, r := range unreadCounts {
 		m.unreadSess[r.BotID] = r.Cnt
+	}
+
+	var sessCounts []countRow
+	if err := s.db.ReaderDB.WithContext(ctx).Model(&model.Session{}).
+		Select("bot_id, COUNT(*) AS cnt").
+		Where("bot_id IN ? AND archived_at IS NULL AND ephemeral = 0", botIDs).
+		Group("bot_id").Scan(&sessCounts).Error; err != nil {
+		return fmt.Errorf("hydrate session counts: %w", err)
+	}
+	for _, r := range sessCounts {
+		m.sessionCount[r.BotID] = r.Cnt
 	}
 
 	type tsRow struct {
@@ -1262,6 +1275,7 @@ func assembleBotView(row *model.Bot, m *botHydrationMaps) View {
 			UnreadSessionCount: m.unreadSess[row.ID],
 			LastActiveAt:       lastActive,
 			NextScheduledAt:    nextSched,
+			SessionCount:       m.sessionCount[row.ID],
 		},
 	}
 }

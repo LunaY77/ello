@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 
@@ -28,8 +29,11 @@ import (
 	"github.com/LunaY77/ello/server/pkg/agent/compaction"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
+	"github.com/LunaY77/ello/server/pkg/eventbus"
 	"github.com/LunaY77/ello/server/pkg/safefs"
 )
+
+const maxEmptyPreviewCacheEntries = 2048
 
 // Coordinator synchronizes append-only JSONL v4 journal files with SQLite
 // session_nodes byte-offset indexes, session head pointers, and optional live
@@ -39,13 +43,88 @@ type Coordinator struct {
 	store    *daljournal.Store
 	appendMu sync.Mutex
 
-	busMu sync.RWMutex
-	bus   *sse.EventBus
+	busMu          sync.RWMutex
+	bus            *sse.EventBus
+	redactorMu     sync.RWMutex
+	redactor       *eventbus.SecretRedactor
+	emptyPreviewMu sync.RWMutex
+	emptyPreview   map[string]int64
 }
 
 // NewCoordinator constructs a Coordinator backed by db and store.
 func NewCoordinator(db *dal.DBPair, store *daljournal.Store) *Coordinator {
-	return &Coordinator{db: db, store: store}
+	return &Coordinator{
+		db:           db,
+		store:        store,
+		emptyPreview: make(map[string]int64),
+	}
+}
+
+// HasNoPreviewAtSeq reports whether sessionID was already scanned at latestSeq
+// and confirmed to have no visible user/assistant dialogue text, allowing
+// backfillMissingPreviewsBatch to short-circuit repeated disk scans.
+func (j *Coordinator) HasNoPreviewAtSeq(sessionID string, latestSeq int64) bool {
+	if j == nil || sessionID == "" || latestSeq <= 0 {
+		return false
+	}
+	j.emptyPreviewMu.RLock()
+	cachedSeq, ok := j.emptyPreview[sessionID]
+	j.emptyPreviewMu.RUnlock()
+	return ok && cachedSeq == latestSeq
+}
+
+// MarkNoPreviewAtSeq caches that sessionID had no visible user/assistant
+// dialogue text at latestSeq. Map growth is strictly bounded to
+// maxEmptyPreviewCacheEntries entries.
+func (j *Coordinator) MarkNoPreviewAtSeq(sessionID string, latestSeq int64) {
+	if j == nil || sessionID == "" || latestSeq <= 0 {
+		return
+	}
+	j.emptyPreviewMu.Lock()
+	if j.emptyPreview == nil {
+		j.emptyPreview = make(map[string]int64)
+	}
+	if _, exists := j.emptyPreview[sessionID]; !exists && len(j.emptyPreview) >= maxEmptyPreviewCacheEntries {
+		clear(j.emptyPreview)
+	}
+	j.emptyPreview[sessionID] = latestSeq
+	j.emptyPreviewMu.Unlock()
+}
+
+// InvalidateNoPreviewCache removes any cached empty-preview marker for
+// sessionID (called after dialogue appends, rewinds, restores, or deletion).
+func (j *Coordinator) InvalidateNoPreviewCache(sessionID string) {
+	if j == nil || sessionID == "" {
+		return
+	}
+	j.emptyPreviewMu.Lock()
+	delete(j.emptyPreview, sessionID)
+	j.emptyPreviewMu.Unlock()
+}
+
+// SetRedactor attaches or replaces the SecretRedactor used when computing
+// persisted last_message_preview snapshots.
+func (j *Coordinator) SetRedactor(r *eventbus.SecretRedactor) {
+	if j == nil {
+		return
+	}
+	j.redactorMu.Lock()
+	j.redactor = r
+	j.redactorMu.Unlock()
+}
+
+// Redactor returns the configured SecretRedactor, falling back to a default
+// SecretRedactor so preview generation always scrubs static secrets.
+func (j *Coordinator) Redactor() *eventbus.SecretRedactor {
+	if j != nil {
+		j.redactorMu.RLock()
+		r := j.redactor
+		j.redactorMu.RUnlock()
+		if r != nil {
+			return r
+		}
+	}
+	return eventbus.NewSecretRedactor()
 }
 
 // SetEventBus attaches or replaces the session SSE EventBus used by
@@ -106,6 +185,7 @@ func (j *Coordinator) DeleteSessionJournal(sessionID string) error {
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("remove session journal %q: %w", path, err)
 	}
+	j.InvalidateNoPreviewCache(sessionID)
 	return nil
 }
 
@@ -272,6 +352,7 @@ type appendRecordParams struct {
 	TokenEstimate     int64
 	OnActiveBranch    bool
 	AdvanceHead       bool
+	MessagePreview    *string
 	CreatedAt         string
 	Data              json.RawMessage
 }
@@ -478,7 +559,13 @@ func (j *Coordinator) AppendItem(ctx context.Context, p AppendItemParams) (*mode
 		return nil, fmt.Errorf("marshal item record data: %w", err)
 	}
 	role := p.Role
-	return j.appendRecord(ctx, appendRecordParams{
+	var previewPtr *string
+	if text, ok := ExtractVisibleDialogueText(role, json.RawMessage(raw)); ok {
+		if preview := FormatMessagePreview(text, j.Redactor()); preview != "" {
+			previewPtr = &preview
+		}
+	}
+	node, err := j.appendRecord(ctx, appendRecordParams{
 		SessionID:         p.SessionID,
 		Kind:              daljournal.KindItem,
 		Role:              &role,
@@ -493,9 +580,14 @@ func (j *Coordinator) AppendItem(ctx context.Context, p AppendItemParams) (*mode
 		TokenEstimate:     EstimateTokenCount(string(raw)),
 		OnActiveBranch:    true,
 		AdvanceHead:       true,
+		MessagePreview:    previewPtr,
 		CreatedAt:         now,
 		Data:              json.RawMessage(raw),
 	})
+	if err == nil && previewPtr != nil {
+		j.InvalidateNoPreviewCache(p.SessionID)
+	}
+	return node, err
 }
 
 // AppendReasoning appends a Records v4 reasoning summary item on the active branch.
@@ -607,6 +699,12 @@ func (j *Coordinator) AppendFunctionCallOutput(ctx context.Context, p AppendFunc
 
 // ReadNodesPage queries paginated session_nodes rows and reads only their exact
 // byte slices via journal.Store.ReadNodes ((*os.File).ReadAt).
+//
+// Pagination ordering invariant: when beforeSeq is provided without afterSeq
+// (backward scroll-up pagination), rows are queried in descending seq order so
+// the page immediately preceding beforeSeq is selected and hasMore accurately
+// indicates whether older records exist, then reversed back to ascending seq
+// order before reading journal bytes.
 func (j *Coordinator) ReadNodesPage(
 	ctx context.Context,
 	sessionID string,
@@ -625,13 +723,23 @@ func (j *Coordinator) ReadNodesPage(
 	if beforeSeq != nil {
 		q = q.Where(sn.Seq.Lt(*beforeSeq))
 	}
-	rows, err := q.Order(sn.Seq.Asc()).Limit(limit + 1).Find()
+
+	backwardOnly := beforeSeq != nil && afterSeq == nil
+	var rows []*model.SessionNode
+	if backwardOnly {
+		rows, err = q.Order(sn.Seq.Desc()).Limit(limit + 1).Find()
+	} else {
+		rows, err = q.Order(sn.Seq.Asc()).Limit(limit + 1).Find()
+	}
 	if err != nil {
 		return nil, nil, nil, false, fmt.Errorf("list session_nodes for %q: %w", sessionID, err)
 	}
 	hasMore = len(rows) > limit
 	if hasMore {
 		rows = rows[:limit]
+	}
+	if backwardOnly && len(rows) > 1 {
+		slices.Reverse(rows)
 	}
 
 	maxSeq, hasChanged, err := j.maxChangedActiveSeq(ctx, sessionID)
@@ -649,6 +757,74 @@ func (j *Coordinator) ReadNodesPage(
 		return nil, nil, nil, false, fmt.Errorf("pread journal records for %q: %w", sessionID, err)
 	}
 	return rows, recs, maxChangedSeq, hasMore, nil
+}
+
+// ReadNodesAroundSeq loads a contiguous ascending slice centered on aroundSeq:
+// up to beforeLimit records strictly before aroundSeq, the aroundSeq record
+// itself (when present in the filtered set), and up to afterLimit records
+// strictly after aroundSeq, along with exact hasMoreBefore / hasMoreAfter flags.
+func (j *Coordinator) ReadNodesAroundSeq(
+	ctx context.Context,
+	sessionID string,
+	activeOnly bool,
+	aroundSeq int64,
+	beforeLimit, afterLimit int,
+) (nodes []*model.SessionNode, records []*daljournal.Record, maxChangedSeq *int64, hasMoreBefore, hasMoreAfter bool, err error) {
+	sn := j.db.ReaderQuery.SessionNode
+	newBase := func() query.ISessionNodeDo {
+		q := sn.WithContext(ctx).Where(sn.SessionID.Eq(sessionID))
+		if activeOnly {
+			q = q.Where(sn.IsOnActiveBranch.Eq(1), sn.Kind.Neq(string(daljournal.KindSessionCreated)))
+		}
+		return q
+	}
+
+	beforeRows, err := newBase().Where(sn.Seq.Lt(aroundSeq)).Order(sn.Seq.Desc()).Limit(beforeLimit + 1).Find()
+	if err != nil {
+		return nil, nil, nil, false, false, fmt.Errorf("list session_nodes before seq %d for %q: %w", aroundSeq, sessionID, err)
+	}
+	hasMoreBefore = len(beforeRows) > beforeLimit
+	if hasMoreBefore {
+		beforeRows = beforeRows[:beforeLimit]
+	}
+	if len(beforeRows) > 1 {
+		slices.Reverse(beforeRows)
+	}
+
+	targetRows, err := newBase().Where(sn.Seq.Eq(aroundSeq)).Limit(1).Find()
+	if err != nil {
+		return nil, nil, nil, false, false, fmt.Errorf("load session_node seq %d for %q: %w", aroundSeq, sessionID, err)
+	}
+
+	afterRows, err := newBase().Where(sn.Seq.Gt(aroundSeq)).Order(sn.Seq.Asc()).Limit(afterLimit + 1).Find()
+	if err != nil {
+		return nil, nil, nil, false, false, fmt.Errorf("list session_nodes after seq %d for %q: %w", aroundSeq, sessionID, err)
+	}
+	hasMoreAfter = len(afterRows) > afterLimit
+	if hasMoreAfter {
+		afterRows = afterRows[:afterLimit]
+	}
+
+	rows := make([]*model.SessionNode, 0, len(beforeRows)+len(targetRows)+len(afterRows))
+	rows = append(rows, beforeRows...)
+	rows = append(rows, targetRows...)
+	rows = append(rows, afterRows...)
+
+	maxSeq, hasChanged, err := j.maxChangedActiveSeq(ctx, sessionID)
+	if err != nil {
+		return nil, nil, nil, false, false, err
+	}
+	if hasChanged {
+		maxChangedSeq = &maxSeq
+	}
+	if len(rows) == 0 {
+		return rows, []*daljournal.Record{}, maxChangedSeq, hasMoreBefore, hasMoreAfter, nil
+	}
+	recs, err := j.store.ReadNodes(ctx, sessionID, rows)
+	if err != nil {
+		return nil, nil, nil, false, false, fmt.Errorf("pread around_seq journal records for %q: %w", sessionID, err)
+	}
+	return rows, recs, maxChangedSeq, hasMoreBefore, hasMoreAfter, nil
 }
 
 // ReadActiveRecords reads all active-branch records for sessionID using indexed
@@ -796,6 +972,11 @@ func (j *Coordinator) ForkJournal(
 	}
 	lastNode := dbNodes[len(dbNodes)-1]
 	head := lastNode.NodeID
+	forkedRecPtrs := make([]*daljournal.Record, len(newRecords))
+	for i := range newRecords {
+		forkedRecPtrs[i] = &newRecords[i]
+	}
+	forkedPreview := ComputeLatestPreview(dbNodes, forkedRecPtrs, j.Redactor())
 	err = j.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
 		if cErr := tx.SessionNode.WithContext(ctx).CreateInBatches(dbNodes, 100); cErr != nil {
 			return nil, fmt.Errorf("bulk insert forked session_nodes: %w", cErr)
@@ -805,6 +986,7 @@ func (j *Coordinator) ForkJournal(
 			UpdateSimple(
 				tx.Session.ActiveHeadNodeID.Value(head),
 				tx.Session.LatestSeq.Value(lastNode.Seq),
+				tx.Session.LastMessagePreview.Value(forkedPreview),
 				tx.Session.UpdatedAt.Value(now),
 			); uErr != nil {
 			return nil, fmt.Errorf("update forked session head: %w", uErr)
@@ -895,6 +1077,9 @@ func (j *Coordinator) appendRecord(ctx context.Context, p appendRecordParams) (*
 		}
 		if p.AdvanceHead {
 			assigns = append(assigns, tx.Session.ActiveHeadNodeID.Value(nodeID))
+		}
+		if p.MessagePreview != nil {
+			assigns = append(assigns, tx.Session.LastMessagePreview.Value(*p.MessagePreview))
 		}
 		if _, uErr := tx.Session.WithContext(ctx).
 			Where(tx.Session.ID.Eq(p.SessionID)).

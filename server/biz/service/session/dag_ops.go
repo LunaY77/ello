@@ -431,6 +431,7 @@ func (s *Service) rewindSessionLocked(ctx context.Context, sessionID string, req
 	remainingUserTurns := countUserTurnNodes(remainingNodes)
 	tokensAfter := estimateActiveBranchContextTokens(remainingNodes)
 	breakdown := buildCompactedContextBreakdown(sessRow, tokensAfter)
+	previewAfter := s.computePreviewFromActiveNodes(ctx, sessionID, remainingNodes)
 
 	newHead := sse.CloneStringPtr(targetNode.ParentNodeID)
 	rewindID := constants.MustNewPrefixedID(constants.PrefixSessionRewind)
@@ -453,7 +454,7 @@ func (s *Service) rewindSessionLocked(ctx context.Context, sessionID string, req
 	}); err != nil {
 		return nil, err
 	}
-	if err := s.commitRewindTx(ctx, sessRow, rewindID, prevHead, newHead, discardedIDs, prefillText, preRewindGitRef, !req.RevertFiles, harnessReset, tokensAfter, breakdown); err != nil {
+	if err := s.commitRewindTx(ctx, sessRow, rewindID, prevHead, newHead, discardedIDs, prefillText, preRewindGitRef, !req.RevertFiles, harnessReset, tokensAfter, breakdown, previewAfter); err != nil {
 		return nil, err
 	}
 
@@ -553,6 +554,43 @@ func (s *Service) listActiveNodesBeforeSeq(ctx context.Context, sessionID string
 		Find()
 }
 
+func (s *Service) computePreviewFromActiveNodes(ctx context.Context, sessionID string, nodes []*model.SessionNode) string {
+	if s.journal == nil || s.journal.Store() == nil || len(nodes) == 0 {
+		return ""
+	}
+	candidates := make([]*model.SessionNode, 0, 8)
+	for i := len(nodes) - 1; i >= 0; i-- {
+		n := nodes[i]
+		if n == nil || n.Kind != daljournal.KindItem || n.Role == nil {
+			continue
+		}
+		if *n.Role != "user" && *n.Role != "assistant" {
+			continue
+		}
+		candidates = append(candidates, n)
+	}
+	if len(candidates) == 0 {
+		return ""
+	}
+	recs, err := s.journal.Store().ReadNodes(ctx, sessionID, candidates)
+	if err != nil {
+		s.logger.WarnContext(ctx, "session: failed to read remaining nodes for rewind preview", "session_id", sessionID, "error", err)
+		return ""
+	}
+	redactor := s.journal.Redactor()
+	for i, n := range candidates {
+		if i >= len(recs) || recs[i] == nil || n.Role == nil {
+			continue
+		}
+		if text, ok := sessionjournal.ExtractVisibleDialogueText(*n.Role, recs[i].Data); ok {
+			if preview := sessionjournal.FormatMessagePreview(text, redactor); preview != "" {
+				return preview
+			}
+		}
+	}
+	return ""
+}
+
 func (s *Service) commitRewindTx(
 	ctx context.Context,
 	sessRow *model.Session,
@@ -564,9 +602,10 @@ func (s *Service) commitRewindTx(
 	diskKept, harnessReset bool,
 	tokensAfter int64,
 	breakdown *sse.ContextBreakdown,
+	previewAfter string,
 ) error {
 	now := s.db.NowISO()
-	return s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+	err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
 		if len(discardedIDs) > 0 {
 			if _, uErr := tx.SessionNode.WithContext(ctx).
 				Where(tx.SessionNode.SessionID.Eq(sessRow.ID), tx.SessionNode.NodeID.In(discardedIDs...)).
@@ -595,6 +634,7 @@ func (s *Service) commitRewindTx(
 		rev := live.Revision + 1
 		assigns := []field.AssignExpr{
 			nullableStringAssign(tx.Session.ActiveHeadNodeID, newHead),
+			tx.Session.LastMessagePreview.Value(previewAfter),
 			tx.Session.ContextPrevTokens.Value(live.ContextTokens),
 			tx.Session.ContextTokens.Value(tokensAfter),
 			tx.Session.Revision.Value(rev),
@@ -624,6 +664,16 @@ func (s *Service) commitRewindTx(
 			},
 		}}, nil
 	})
+	if err == nil {
+		s.invalidatePreviewCache(sessRow.ID)
+	}
+	return err
+}
+
+func (s *Service) invalidatePreviewCache(sessionID string) {
+	if s != nil && s.journal != nil {
+		s.journal.InvalidateNoPreviewCache(sessionID)
+	}
 }
 
 // RestoreSession atomically restores the active DAG head, harness_ref, and
@@ -658,7 +708,7 @@ func (s *Service) restoreSessionLocked(ctx context.Context, sessionID string, re
 		return nil, err
 	}
 	prevHead := rwRow.PrevHeadNodeID
-	chainNodes, _, err := s.journal.ReadChainToNode(ctx, sessionID, &prevHead)
+	chainNodes, chainRecs, err := s.journal.ReadChainToNode(ctx, sessionID, &prevHead)
 	if err != nil {
 		return nil, err
 	}
@@ -668,6 +718,7 @@ func (s *Service) restoreSessionLocked(ctx context.Context, sessionID string, re
 	}
 	restoredTokens := estimateActiveBranchContextTokens(chainNodes)
 	restoredBreakdown := buildCompactedContextBreakdown(sessRow, restoredTokens)
+	restoredPreview := sessionjournal.ComputeLatestPreview(chainNodes, chainRecs, s.journal.Redactor())
 	if _, err := s.journal.AppendControlRecord(ctx, sessionID, daljournal.KindRewindRestored, nil, rewindRestoredRecordData{
 		RewindID:           rwRow.RewindID,
 		RestoredHeadNodeID: prevHead,
@@ -676,7 +727,7 @@ func (s *Service) restoreSessionLocked(ctx context.Context, sessionID string, re
 		return nil, err
 	}
 
-	newRev, harnessRefRestored, err := s.commitRestoreTx(ctx, sessionID, rwRow, prevHead, activeIDs, restoredTokens, restoredBreakdown)
+	newRev, harnessRefRestored, err := s.commitRestoreTx(ctx, sessionID, rwRow, prevHead, activeIDs, restoredTokens, restoredBreakdown, restoredPreview)
 	if err != nil {
 		return nil, err
 	}
@@ -728,6 +779,7 @@ func (s *Service) commitRestoreTx(
 	activeIDs []string,
 	restoredTokens int64,
 	restoredBreakdown *sse.ContextBreakdown,
+	restoredPreview string,
 ) (int64, bool, error) {
 	now := s.db.NowISO()
 	var newRev int64
@@ -755,6 +807,7 @@ func (s *Service) commitRestoreTx(
 		newRev = live.Revision + 1
 		assigns := []field.AssignExpr{
 			tx.Session.ActiveHeadNodeID.Value(prevHead),
+			tx.Session.LastMessagePreview.Value(restoredPreview),
 			tx.Session.ContextPrevTokens.Value(live.ContextTokens),
 			tx.Session.ContextTokens.Value(restoredTokens),
 			tx.Session.Revision.Value(newRev),
@@ -787,6 +840,9 @@ func (s *Service) commitRestoreTx(
 			},
 		}}, nil
 	})
+	if err == nil {
+		s.invalidatePreviewCache(sessionID)
+	}
 	return newRev, harnessRefRestored, err
 }
 
@@ -1114,12 +1170,16 @@ func (s *Service) commitInPlaceHandoverTx(
 			return nil, errno.RevisionConflict.WithMessage(fmt.Sprintf("Session %q revision mismatch.", sessionID))
 		}
 		newRev := live.Revision + 1
-		if _, uErr := tx.Session.WithContext(ctx).Where(tx.Session.ID.Eq(sessionID)).UpdateSimple(
+		assigns := []field.AssignExpr{
 			tx.Session.BotID.Value(targetBotID),
 			nullableStringAssign(tx.Session.PendingHarnessSwitch, pendingSwitch),
 			tx.Session.Revision.Value(newRev),
 			tx.Session.UpdatedAt.Value(now),
-		); uErr != nil {
+		}
+		if live.BotID != targetBotID {
+			assigns = append(assigns, tx.Session.OriginBotID.Value(live.BotID))
+		}
+		if _, uErr := tx.Session.WithContext(ctx).Where(tx.Session.ID.Eq(sessionID)).UpdateSimple(assigns...); uErr != nil {
 			return nil, fmt.Errorf("update session bot ownership: %w", uErr)
 		}
 		events := []dal.OutboxEvent{{
@@ -1396,10 +1456,12 @@ func (s *Service) insertForkedSessionRow(
 		fastOverride = &v
 	}
 	srcID := source.ID
+	originBotID := source.BotID
 	row := &model.Session{
 		ID:                     newID,
 		SessionKind:            string(kind),
 		BotID:                  targetBot.ID,
+		OriginBotID:            &originBotID,
 		ProjectID:              sse.CloneStringPtr(source.ProjectID),
 		WorktreeID:             sse.CloneStringPtr(source.WorktreeID),
 		HarnessID:              string(targetHarness),
@@ -1532,14 +1594,21 @@ type storedHandoffNoticeEnvelope struct {
 }
 
 // PromoteSession losslessly promotes a btw/ephemeral side-chat to a standalone
-// project session.
+// project session while holding the session lock and verifying no active run
+// is in flight (returns 409 RUN_ACTIVE when busy).
 func (s *Service) PromoteSession(ctx context.Context, sessionID string, req PromoteSessionRequest) (*Response, error) {
+	unlock := s.scheduler.LockSession(sessionID)
+	defer unlock()
+
 	existing, err := s.requireSession(ctx, sessionID)
 	if err != nil {
 		return nil, err
 	}
 	if existing.SessionKind != string(KindBtw) && existing.Ephemeral == 0 {
 		return nil, errno.Conflict.WithMessage(fmt.Sprintf("Session %q is already a standalone session.", sessionID))
+	}
+	if err := s.scheduler.AssertNoActiveRun(ctx, sessionID); err != nil {
+		return nil, err
 	}
 	expectedRev := existing.Revision
 	if req.ExpectedRevision != nil {
@@ -1560,6 +1629,9 @@ func (s *Service) PromoteSession(ctx context.Context, sessionID string, req Prom
 			tx.Session.Ephemeral.Value(0),
 			tx.Session.Revision.Value(rev),
 			tx.Session.UpdatedAt.Value(now),
+		}
+		if live.SessionKind == string(KindBtw) {
+			assigns = append(assigns, tx.Session.ForkAnchorJSON.Value(promotedFromBtwAnchorJSON))
 		}
 		if req.Title != nil {
 			assigns = append(assigns, tx.Session.Title.Value(strings.TrimSpace(*req.Title)))

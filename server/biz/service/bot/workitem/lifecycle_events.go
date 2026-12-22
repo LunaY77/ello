@@ -24,14 +24,23 @@ func AppendSystemEventInTx(
 	tx *query.Query,
 	itemID, body, now string,
 ) error {
+	_, err := appendSystemEventWithIDInTx(ctx, tx, itemID, body, now)
+	return err
+}
+
+func appendSystemEventWithIDInTx(
+	ctx context.Context,
+	tx *query.Query,
+	itemID, body, now string,
+) (string, error) {
 	cleanItemID := strings.TrimSpace(itemID)
 	cleanBody := strings.TrimSpace(body)
 	if cleanItemID == "" || cleanBody == "" {
-		return nil
+		return "", nil
 	}
 	cid, err := constants.NewPrefixedID(constants.PrefixWorkItemComment)
 	if err != nil {
-		return err
+		return "", err
 	}
 	row := &model.WorkItemComment{
 		ID:              cid,
@@ -42,7 +51,10 @@ func AppendSystemEventInTx(
 		AttachmentsJSON: "[]",
 		CreatedAt:       now,
 	}
-	return tx.WorkItemComment.WithContext(ctx).Create(row)
+	if err := tx.WorkItemComment.WithContext(ctx).Create(row); err != nil {
+		return "", err
+	}
+	return cid, nil
 }
 
 // RecordSystemEventInTx appends a system status_change comment to itemID inside

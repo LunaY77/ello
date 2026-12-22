@@ -11,6 +11,7 @@ import (
 
 	"github.com/LunaY77/ello/server/biz/service/bot/inbox"
 	"github.com/LunaY77/ello/server/biz/service/bot/memory"
+	"github.com/LunaY77/ello/server/biz/service/session/sse"
 )
 
 // DeleteMode controls whether deleting a Bot performs soft archival or hard deletion.
@@ -51,6 +52,7 @@ type RuntimeSummary struct {
 	UnreadSessionCount int     `json:"unread_session_count"`
 	LastActiveAt       *string `json:"last_active_at,omitempty"`
 	NextScheduledAt    *string `json:"next_scheduled_at,omitempty"`
+	SessionCount       int     `json:"session_count"`
 }
 
 // View is the canonical read-only projection of a Bot entity.
@@ -273,28 +275,30 @@ type SessionEffectiveConfigView struct {
 
 // SessionContextStatsView mirrors SessionContextStats in docs/openapi.json.
 type SessionContextStatsView struct {
-	Tokens     int64          `json:"tokens"`
-	PrevTokens int64          `json:"prev_tokens"`
-	Window     int64          `json:"window"`
-	Breakdown  map[string]int `json:"breakdown"`
+	Tokens     int64                 `json:"tokens"`
+	PrevTokens int64                 `json:"prev_tokens"`
+	Window     int64                 `json:"window"`
+	Breakdown  *sse.ContextBreakdown `json:"breakdown"`
 }
 
-// SideChatSummaryView mirrors SideChatSummary in docs/openapi.json.
+// SideChatSummaryView mirrors SideChatSummaryView in idl/public/session.proto.
 type SideChatSummaryView struct {
 	ID             string  `json:"id"`
 	Title          string  `json:"title"`
 	ForkedAtNodeID *string `json:"forked_at_node_id"`
 	UpdatedAt      string  `json:"updated_at"`
+	Status         string  `json:"status"`
+	HasActiveRun   bool    `json:"has_active_run"`
 }
 
-// ActiveRunSummaryView mirrors ActiveRunSummary in docs/openapi.json.
+// ActiveRunSummaryView mirrors ActiveRunSummaryView in idl/public/session.proto.
 type ActiveRunSummaryView struct {
-	RunID     string  `json:"run_id"`
+	ID        string  `json:"id"`
 	Status    string  `json:"status"`
 	StartedAt *string `json:"started_at"`
 }
 
-// SessionView matches SessionResponse in docs/openapi.json.
+// SessionView matches SessionView in idl/public/session.proto.
 type SessionView struct {
 	ID                  string                     `json:"id"`
 	SessionKind         string                     `json:"session_kind"`
@@ -328,6 +332,11 @@ type SessionView struct {
 	SideChats           []SideChatSummaryView      `json:"side_chats"`
 	LastSuggestion      *string                    `json:"last_suggestion"`
 	CLIResumeCommand    *string                    `json:"cli_resume_command"`
+	LastMessagePreview  string                     `json:"last_message_preview"`
+	OriginBotID         *string                    `json:"origin_bot_id"`
+	OriginBotName       *string                    `json:"origin_bot_name"`
+	OriginWorkflowID    *string                    `json:"origin_workflow_id"`
+	OriginWorkflowName  *string                    `json:"origin_workflow_name"`
 }
 
 // HomeSessionResetResult is returned by Service.ResetHomeSession.

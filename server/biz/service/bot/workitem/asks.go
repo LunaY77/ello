@@ -23,7 +23,7 @@ import (
 
 var errUnlinkedChoiceInbox = errors.New("choice inbox item has no linked work item ask")
 
-func parseAskJSON(raw *string, commentID string) *AskPayload {
+func parseAskJSON(raw *string, commentID, createdAt string) *AskPayload {
 	if raw == nil || strings.TrimSpace(*raw) == "" {
 		return nil
 	}
@@ -41,6 +41,9 @@ func parseAskJSON(raw *string, commentID string) *AskPayload {
 	if payload.State == "" {
 		payload.State = AskStateOpen
 	}
+	if payload.CreatedAt == "" {
+		payload.CreatedAt = createdAt
+	}
 	return &payload
 }
 
@@ -57,7 +60,7 @@ func rowToCommentView(c *model.WorkItemComment) CommentView {
 		Kind:             kind,
 		Body:             c.Body,
 		Attachments:      parseStringSliceJSON(c.AttachmentsJSON, c.ID),
-		Ask:              parseAskJSON(c.AskJSON, c.ID),
+		Ask:              parseAskJSON(c.AskJSON, c.ID, c.CreatedAt),
 		ReplyToCommentID: c.ReplyToCommentID,
 		ReplyToQuestion:  c.ReplyToQuestion,
 		CreatedAt:        c.CreatedAt,
@@ -185,12 +188,11 @@ func (s *Service) AskOnWorkItem(
 	now := s.db.NowISO()
 
 	var (
-		persistedItem      *model.WorkItem
-		persistedComment   *model.WorkItemComment
-		persistedInbox     *model.InboxItem
-		persistedLink      *model.WorkItemLink
-		supersededIDs      []string
-		shouldEmitActivity bool
+		persistedItem    *model.WorkItem
+		persistedComment *model.WorkItemComment
+		persistedInbox   *model.InboxItem
+		persistedLink    *model.WorkItemLink
+		supersededIDs    []string
 	)
 
 	err = s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
@@ -210,10 +212,8 @@ func (s *Service) AskOnWorkItem(
 			if err := assertLegalTransition(loaded, StatusNeedsYou, false, false); err != nil {
 				return nil, err
 			}
-			shouldEmitActivity = Status(loaded.Status) != StatusNeedsYou
 			itemRow = loaded
 		} else {
-			shouldEmitActivity = true
 			newItemID, idErr := constants.NewPrefixedID(constants.PrefixWorkItem)
 			if idErr != nil {
 				return nil, idErr
@@ -288,6 +288,7 @@ func (s *Service) AskOnWorkItem(
 			Recommended: recommended,
 			State:       AskStateOpen,
 			MultiSelect: in.MultiSelect,
+			CreatedAt:   now,
 		}
 		askBytes, err := inbox.EncodeJSONNoEscape(askPayload)
 		if err != nil {
@@ -465,22 +466,34 @@ func (s *Service) AskOnWorkItem(
 	if err != nil {
 		return nil, err
 	}
-	if shouldEmitActivity {
-		if targetSID := resolveActivitySessionID(caller.SessionID, views[0].SessionID); targetSID != "" {
-			s.emitWorkItemActivity(
-				ctx,
-				targetSID,
-				optionalNonEmptyPtr(caller.RunID),
-				views[0].ID,
-				views[0].Title,
-				StatusNeedsYou,
-				strings.TrimSpace(question),
-			)
+	itemView := views[0]
+	cmtView := rowToCommentView(persistedComment)
+	if targetSID := resolveActivitySessionID(caller.SessionID, itemView.SessionID); targetSID != "" {
+		runIDPtr := optionalNonEmptyPtr(caller.RunID)
+		if node := s.emitWorkItemActivity(
+			ctx,
+			targetSID,
+			runIDPtr,
+			itemView.ID,
+			itemView.Title,
+			StatusNeedsYou,
+			strings.TrimSpace(question),
+		); node != nil {
+			if targetID == "" {
+				if s.backfillItemAndCommentSource(ctx, itemView.ID, persistedComment.ID, node.SessionID, node.NodeID, runIDPtr) {
+					src := sourceViewFromNode(node, runIDPtr)
+					itemView.Source = src
+					cmtView.Source = src
+				}
+			} else if s.backfillCommentSource(ctx, itemView.ID, persistedComment.ID, node.SessionID, node.NodeID, runIDPtr) {
+				cmtView.Source = sourceViewFromNode(node, runIDPtr)
+			}
 		}
 	}
+	s.filterInternalSources(ctx, caller, "", []*View{&itemView}, []*CommentView{&cmtView})
 	return &AskOnWorkItemResult{
-		Item:      views[0],
-		Comment:   rowToCommentView(persistedComment),
+		Item:      itemView,
+		Comment:   cmtView,
 		InboxItem: inbox.RowToView(persistedInbox),
 		Link: LinkView{
 			ID:          persistedLink.ID,
@@ -532,6 +545,7 @@ func (s *Service) CancelAsk(
 		movedToInProgress bool
 		resumedItemTitle  string
 		resumedItemSID    *string
+		statusCommentID   string
 	)
 	if err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
 		row, rErr := tx.InboxItem.WithContext(ctx).Where(tx.InboxItem.ID.Eq(cleanID)).First()
@@ -610,7 +624,7 @@ func (s *Service) CancelAsk(
 				Where(tx.WorkItemComment.ItemID.Eq(linkedWI), tx.WorkItemComment.Kind.Eq(string(CommentKindAsk))).
 				Find()
 			for _, cmt := range askCmts {
-				ask := parseAskJSON(cmt.AskJSON, cmt.ID)
+				ask := parseAskJSON(cmt.AskJSON, cmt.ID, cmt.CreatedAt)
 				if ask != nil && ask.InboxItemID == cleanID && ask.State == AskStateOpen {
 					ask.State = AskStateVoided
 					if b, mErr := inbox.EncodeJSONNoEscape(ask); mErr == nil {
@@ -637,7 +651,8 @@ func (s *Service) CancelAsk(
 					}
 				}
 				if !otherPending {
-					_ = AppendSystemEventInTx(ctx, tx, linkedWI, FormatAskCancelledEvent(cleanReason), now)
+					stCmtID, _ := appendSystemEventWithIDInTx(ctx, tx, linkedWI, FormatAskCancelledEvent(cleanReason), now)
+					statusCommentID = stCmtID
 					wiRev := wi.Revision + 1
 					if _, uErr := tx.WorkItem.WithContext(ctx).
 						Where(tx.WorkItem.ID.Eq(linkedWI)).
@@ -677,15 +692,18 @@ func (s *Service) CancelAsk(
 	}
 	if movedToInProgress && workItemID != nil {
 		if targetSID := resolveActivitySessionID(caller.SessionID, resumedItemSID); targetSID != "" {
-			s.emitWorkItemActivity(
+			runIDPtr := optionalNonEmptyPtr(caller.RunID)
+			if node := s.emitWorkItemActivity(
 				ctx,
 				targetSID,
-				optionalNonEmptyPtr(caller.RunID),
+				runIDPtr,
 				*workItemID,
 				resumedItemTitle,
 				StatusInProgress,
 				fmt.Sprintf("Ask cancelled (%s)", cleanReason),
-			)
+			); node != nil && statusCommentID != "" {
+				s.backfillCommentSource(ctx, *workItemID, statusCommentID, node.SessionID, node.NodeID, runIDPtr)
+			}
 		}
 	}
 	return &CancelAskResult{
@@ -712,7 +730,7 @@ func supersedeOrVoidOpenAsksInTx(
 	}
 	inboxIDSet := make(map[string]struct{})
 	for _, cmt := range askRows {
-		ask := parseAskJSON(cmt.AskJSON, cmt.ID)
+		ask := parseAskJSON(cmt.AskJSON, cmt.ID, cmt.CreatedAt)
 		if ask == nil || ask.State != AskStateOpen {
 			continue
 		}
@@ -817,6 +835,9 @@ type askAnswerExecution struct {
 	resolutionRes    *inbox.ResolutionResult
 	inboxID          string
 	itemSnapshot     *model.WorkItem
+	askRowSnapshot   *model.WorkItemComment
+	inbRowSnapshot   *model.InboxItem
+	statusCommentID  string
 	prevStatus       Status
 	question         string
 	multiSelect      bool
@@ -924,13 +945,14 @@ func (s *Service) dispatchAskAnswerWakeup(
 		eff = s.waiters
 	}
 	if execRes.inboxID != "" && eff != nil && eff.Notify(execRes.inboxID, execRes.resolutionRes) {
+		s.backfillInlineAskAnswerSource(ctx, execRes)
 		return "inline"
 	}
 	if !execRes.isDismissed && s.commentWake != nil && execRes.itemSnapshot != nil && execRes.commentView != nil {
 		wakeAttachments := make([]string, 0, len(execRes.attachments)+len(execRes.plainAttachments))
 		wakeAttachments = append(wakeAttachments, execRes.attachments...)
 		wakeAttachments = append(wakeAttachments, execRes.plainAttachments...)
-		s.wakeSessionForAskAnswer(
+		if src := s.wakeSessionForAskAnswer(
 			ctx,
 			execRes.itemSnapshot,
 			execRes.commentView.ID,
@@ -941,7 +963,9 @@ func (s *Service) dispatchAskAnswerWakeup(
 			execRes.replyText,
 			wakeAttachments,
 			execRes.plainNotes,
-		)
+		); src != nil {
+			execRes.commentView.Source = src
+		}
 		return "durable_resume"
 	}
 	return "none"
@@ -1157,17 +1181,30 @@ func (s *Service) executeAskAnswer(
 		}
 
 		prevStatus := Status(itemRow.Status)
-		wiEvents, updatedItem, err := transitionWorkItemAfterAskClosedInTx(ctx, tx, itemRow, resolvedInboxID, isDismissed, now)
+		wiEvents, updatedItem, stCommentID, err := transitionWorkItemAfterAskClosedInTx(ctx, tx, itemRow, resolvedInboxID, isDismissed, now)
 		if err != nil {
 			return nil, err
 		}
 		events = append(events, wiEvents...)
 		cp := *updatedItem
+		var askSnap *model.WorkItemComment
+		if askRow != nil {
+			ac := *askRow
+			askSnap = &ac
+		}
+		var inbSnap *model.InboxItem
+		if inbRow != nil {
+			ic := *inbRow
+			inbSnap = &ic
+		}
 		out = &askAnswerExecution{
 			commentView:      createdAnswerView,
 			resolutionRes:    resResult,
 			inboxID:          resolvedInboxID,
 			itemSnapshot:     &cp,
+			askRowSnapshot:   askSnap,
+			inbRowSnapshot:   inbSnap,
+			statusCommentID:  stCommentID,
 			prevStatus:       prevStatus,
 			question:         askPayload.Question,
 			multiSelect:      askPayload.MultiSelect,
@@ -1185,8 +1222,8 @@ func (s *Service) executeAskAnswer(
 		return nil, err
 	}
 	if out != nil && out.itemSnapshot != nil && Status(out.itemSnapshot.Status) != out.prevStatus {
-		if targetSID := resolveActivitySessionID("", out.itemSnapshot.SessionID); targetSID != "" {
-			s.emitWorkItemActivity(
+		if targetSID := resolveAskAnswerActivitySessionID(out); targetSID != "" {
+			if node := s.emitWorkItemActivity(
 				ctx,
 				targetSID,
 				nil,
@@ -1194,10 +1231,38 @@ func (s *Service) executeAskAnswer(
 				out.itemSnapshot.Title,
 				Status(out.itemSnapshot.Status),
 				workItemTransitionSummary(out.prevStatus, Status(out.itemSnapshot.Status), out.itemSnapshot.WaitingNote),
-			)
+			); node != nil && out.statusCommentID != "" {
+				s.backfillCommentSource(ctx, out.itemSnapshot.ID, out.statusCommentID, node.SessionID, node.NodeID, nil)
+			}
 		}
 	}
 	return out, nil
+}
+
+// resolveAskAnswerActivitySessionID picks the timeline session for the status
+// transition emitted when a user answers an ask: prefer the work item's bound
+// session_id, falling back to the originating ask comment's source_session_id
+// and then the inbox item's session_id for cross-session asks on unbound items.
+func resolveAskAnswerActivitySessionID(out *askAnswerExecution) string {
+	if out == nil {
+		return ""
+	}
+	if out.itemSnapshot != nil {
+		if sid := resolveActivitySessionID("", out.itemSnapshot.SessionID); sid != "" {
+			return sid
+		}
+	}
+	if out.askRowSnapshot != nil && out.askRowSnapshot.SourceSessionID != nil {
+		if sid := strings.TrimSpace(*out.askRowSnapshot.SourceSessionID); sid != "" {
+			return sid
+		}
+	}
+	if out.inbRowSnapshot != nil && out.inbRowSnapshot.SessionID != nil {
+		if sid := strings.TrimSpace(*out.inbRowSnapshot.SessionID); sid != "" {
+			return sid
+		}
+	}
+	return ""
 }
 
 func locateAskAndInboxInTx(
@@ -1221,7 +1286,7 @@ func locateAskAndInboxInTx(
 			}
 			return nil, nil, nil, nil, err
 		}
-		askPayload := parseAskJSON(askRow.AskJSON, askRow.ID)
+		askPayload := parseAskJSON(askRow.AskJSON, askRow.ID, askRow.CreatedAt)
 		if askRow.Kind != string(CommentKindAsk) || askPayload == nil {
 			return nil, nil, nil, nil, errno.ValidationError.WithMessage(
 				fmt.Sprintf("Comment %q is not a structured ask comment.", askCommentID),
@@ -1300,7 +1365,7 @@ func locateAskAndInboxInTx(
 			return nil, nil, nil, nil, cErr
 		}
 		for _, cand := range candidates {
-			if parsed := parseAskJSON(cand.AskJSON, cand.ID); parsed != nil && parsed.InboxItemID == inbRow.ID {
+			if parsed := parseAskJSON(cand.AskJSON, cand.ID, cand.CreatedAt); parsed != nil && parsed.InboxItemID == inbRow.ID {
 				askRow = cand
 				break
 			}
@@ -1309,7 +1374,7 @@ func locateAskAndInboxInTx(
 	if askRow == nil {
 		return nil, nil, nil, nil, errUnlinkedChoiceInbox
 	}
-	askPayload := parseAskJSON(askRow.AskJSON, askRow.ID)
+	askPayload := parseAskJSON(askRow.AskJSON, askRow.ID, askRow.CreatedAt)
 	if askPayload == nil {
 		return nil, nil, nil, nil, errUnlinkedChoiceInbox
 	}
@@ -1506,12 +1571,12 @@ func transitionWorkItemAfterAskClosedInTx(
 	closedInboxID string,
 	isDismissed bool,
 	now string,
-) ([]dal.OutboxEvent, *model.WorkItem, error) {
+) ([]dal.OutboxEvent, *model.WorkItem, string, error) {
 	shouldReturnInProgress := false
 	if item.Status == string(StatusNeedsYou) {
 		hasOtherPending, err := hasOtherPendingAskOrInboxInTx(ctx, tx, item.ID, closedInboxID)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, "", err
 		}
 		shouldReturnInProgress = !hasOtherPending
 	}
@@ -1525,7 +1590,7 @@ func transitionWorkItemAfterAskClosedInTx(
 				tx.WorkItem.Revision.Value(item.Revision),
 				tx.WorkItem.UpdatedAt.Value(now),
 			); err != nil {
-			return nil, nil, err
+			return nil, nil, "", err
 		}
 		rev := item.Revision
 		return []dal.OutboxEvent{{
@@ -1535,7 +1600,7 @@ func transitionWorkItemAfterAskClosedInTx(
 			Scope:    workItemScope(item),
 			Revision: &rev,
 			Patch:    workItemTouchedPatch{UpdatedAt: now},
-		}}, item, nil
+		}}, item, "", nil
 	}
 
 	item.Status = string(StatusInProgress)
@@ -1548,11 +1613,12 @@ func transitionWorkItemAfterAskClosedInTx(
 			tx.WorkItem.Revision.Value(item.Revision),
 			tx.WorkItem.UpdatedAt.Value(now),
 		); err != nil {
-		return nil, nil, err
+		return nil, nil, "", err
 	}
 
-	if err := AppendSystemEventInTx(ctx, tx, item.ID, FormatAskClosedStatusEvent(isDismissed), now); err != nil {
-		return nil, nil, err
+	statusCommentID, err := appendSystemEventWithIDInTx(ctx, tx, item.ID, FormatAskClosedStatusEvent(isDismissed), now)
+	if err != nil {
+		return nil, nil, "", err
 	}
 
 	rev := item.Revision
@@ -1563,7 +1629,7 @@ func transitionWorkItemAfterAskClosedInTx(
 		Scope:    workItemScope(item),
 		Revision: &rev,
 		Patch:    workItemPatch{Status: item.Status, Title: item.Title, OwnerBotID: item.OwnerBotID},
-	}}, item, nil
+	}}, item, statusCommentID, nil
 }
 
 func hasOtherPendingAskOrInboxInTx(
@@ -1578,7 +1644,7 @@ func hasOtherPendingAskOrInboxInTx(
 		return false, err
 	}
 	for _, r := range askRows {
-		if ask := parseAskJSON(r.AskJSON, r.ID); ask != nil && ask.State == AskStateOpen {
+		if ask := parseAskJSON(r.AskJSON, r.ID, r.CreatedAt); ask != nil && ask.State == AskStateOpen {
 			return true, nil
 		}
 	}
@@ -1614,10 +1680,10 @@ func (s *Service) wakeSessionForAskAnswer(
 	selectedCount int,
 	selectedLabel, replyText string,
 	attachments, plainNotes []string,
-) {
+) *SourceView {
 	sess, ok := s.resolveCommentWakeSession(ctx, item, commentID)
 	if !ok {
-		return
+		return nil
 	}
 	botRow, err := s.db.ReaderQuery.Bot.WithContext(ctx).
 		Where(s.db.ReaderQuery.Bot.ID.Eq(sess.BotID)).
@@ -1625,12 +1691,12 @@ func (s *Service) wakeSessionForAskAnswer(
 	if err != nil {
 		s.logger.WarnContext(ctx, "workitem: skipping ask answer wake because target bot could not be loaded",
 			"item_id", item.ID, "comment_id", commentID, "session_id", sess.ID, "bot_id", sess.BotID, "error", err)
-		return
+		return nil
 	}
 	if botRow.ArchivedAt != nil || botRow.Enabled == 0 || botRow.Paused != 0 {
 		s.logger.WarnContext(ctx, "workitem: skipping ask answer wake because target bot is paused or inactive",
 			"item_id", item.ID, "comment_id", commentID, "session_id", sess.ID, "bot_id", botRow.ID)
-		return
+		return nil
 	}
 	req := CommentWakeRequest{
 		SessionID:   sess.ID,
@@ -1639,10 +1705,23 @@ func (s *Service) wakeSessionForAskAnswer(
 		SourceKind:  "work_item_ask_answered",
 		TriggerKind: "user",
 	}
-	if err := s.commentWake.WakeSession(ctx, req); err != nil {
+	wakeRes, err := s.commentWake.WakeSession(ctx, req)
+	if err != nil {
 		s.logger.WarnContext(ctx, "workitem: failed to wake session after ask answer",
 			"item_id", item.ID, "comment_id", commentID, "session_id", sess.ID, "bot_id", botRow.ID, "error", err)
+		return nil
 	}
+	if wakeRes.NodeID != nil && strings.TrimSpace(*wakeRes.NodeID) != "" {
+		nid := strings.TrimSpace(*wakeRes.NodeID)
+		sid := sess.ID
+		if strings.TrimSpace(wakeRes.SessionID) != "" {
+			sid = strings.TrimSpace(wakeRes.SessionID)
+		}
+		if s.backfillCommentSource(ctx, item.ID, commentID, sid, nid, wakeRes.RunID) {
+			return s.hydrateSingleSource(ctx, sid, nid, wakeRes.RunID)
+		}
+	}
+	return nil
 }
 
 func formatAskAnswerWakeText(

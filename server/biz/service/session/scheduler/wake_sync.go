@@ -115,13 +115,16 @@ func (s *RunScheduler) Close() {
 }
 
 // onQueueItemsDispatched synchronizes linked bot_messages / mailbox_deliveries
-// to consumed+delivered once queueRows are genuinely dispatched into runID and
-// emits wake_delivery_delayed if any wake item waited longer than threshold.
+// to consumed+delivered once queueRows are genuinely dispatched into runID,
+// emits wake_delivery_delayed if any wake item waited longer than threshold,
+// and notifies OnWorkItemWakePersisted asynchronously for wiask:/wicmt: wakes
+// so their persisted session_nodes anchor is backfilled onto work_item_comments.
 func (s *RunScheduler) onQueueItemsDispatched(
 	ctx context.Context,
 	sessRow *model.Session,
 	queueRows []*model.RunQueueItem,
 	runID string,
+	nodes []*model.SessionNode,
 ) {
 	if s == nil || s.db == nil || sessRow == nil || len(queueRows) == 0 {
 		return
@@ -142,6 +145,67 @@ func (s *RunScheduler) onQueueItemsDispatched(
 	s.checkDispatchedWakeDelays(ctx, queueRows, runID)
 	s.markLinkedBotMessagesConsumed(ctx, sessRow.ID, qIDs, runID)
 	s.forgetWarnedQueueItems(qIDs)
+	s.dispatchWorkItemWakeBackfill(ctx, sessRow.ID, queueRows, nodes, runID)
+}
+
+func (s *RunScheduler) dispatchWorkItemWakeBackfill(
+	ctx context.Context,
+	sessionID string,
+	queueRows []*model.RunQueueItem,
+	nodes []*model.SessionNode,
+	runID string,
+) {
+	cb := s.getOnWorkItemWakePersisted()
+	if cb == nil || len(nodes) == 0 {
+		return
+	}
+	type wakeAnchor struct {
+		commentID string
+		nodeID    string
+		runID     *string
+	}
+	var anchors []wakeAnchor
+	for i, row := range queueRows {
+		if row == nil || i >= len(nodes) || nodes[i] == nil || strings.TrimSpace(nodes[i].NodeID) == "" {
+			continue
+		}
+		commentID, ok := extractWorkItemCommentIDFromInputID(row.InputID)
+		if !ok {
+			continue
+		}
+		var ridPtr *string
+		if nodes[i].RunID != nil && strings.TrimSpace(*nodes[i].RunID) != "" {
+			r := strings.TrimSpace(*nodes[i].RunID)
+			ridPtr = &r
+		} else if trimmed := strings.TrimSpace(runID); trimmed != "" {
+			r := trimmed
+			ridPtr = &r
+		}
+		anchors = append(anchors, wakeAnchor{
+			commentID: commentID,
+			nodeID:    nodes[i].NodeID,
+			runID:     ridPtr,
+		})
+	}
+	if len(anchors) == 0 {
+		return
+	}
+	cbCtx := context.WithoutCancel(ctx)
+	gopool.CtxGo(cbCtx, func() {
+		for _, a := range anchors {
+			cb(cbCtx, a.commentID, sessionID, a.nodeID, a.runID)
+		}
+	})
+}
+
+func extractWorkItemCommentIDFromInputID(inputID string) (string, bool) {
+	trimmed := strings.TrimSpace(inputID)
+	for _, prefix := range []string{"wiask:", "wicmt:"} {
+		if rest, ok := strings.CutPrefix(trimmed, prefix); ok && strings.TrimSpace(rest) != "" {
+			return strings.TrimSpace(rest), true
+		}
+	}
+	return "", false
 }
 
 func (s *RunScheduler) markLinkedBotMessagesConsumed(

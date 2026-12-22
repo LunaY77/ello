@@ -43,6 +43,7 @@ type ActivityVerb string
 const (
 	ActivityVerbItemUpdated    ActivityVerb = "item_updated"
 	ActivityVerbAsked          ActivityVerb = "asked"
+	ActivityVerbCommented      ActivityVerb = "commented"
 	ActivityVerbHanded         ActivityVerb = "handed"
 	ActivityVerbSpawned        ActivityVerb = "spawned"
 	ActivityVerbWatchArmed     ActivityVerb = "watch_armed"
@@ -265,6 +266,7 @@ func isValidActivityVerb(v ActivityVerb) bool {
 	switch v {
 	case ActivityVerbItemUpdated,
 		ActivityVerbAsked,
+		ActivityVerbCommented,
 		ActivityVerbHanded,
 		ActivityVerbSpawned,
 		ActivityVerbWatchArmed,

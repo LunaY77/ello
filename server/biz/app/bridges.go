@@ -116,10 +116,11 @@ var _ workitem.CommentWakePort = (*workItemCommentWakeAdapter)(nil)
 // WakeSession submits a user-triggered work item comment or ask-answer wake
 // turn into the target session scheduler, preserving req.SourceKind
 // ("work_item_ask_answered" or "work_item_comment") for scheduler live-steer
-// and batch-coalescing policies.
-func (a *workItemCommentWakeAdapter) WakeSession(ctx context.Context, req workitem.CommentWakeRequest) error {
+// and batch-coalescing policies, and returns the persisted node/run metadata
+// when immediately started or live-steered.
+func (a *workItemCommentWakeAdapter) WakeSession(ctx context.Context, req workitem.CommentWakeRequest) (workitem.CommentWakeResult, error) {
 	if a == nil || a.sessions == nil || a.sessions.Scheduler() == nil {
-		return errno.ServiceUnavailable.WithMessage("Session scheduler is not configured.")
+		return workitem.CommentWakeResult{}, errno.ServiceUnavailable.WithMessage("Session scheduler is not configured.")
 	}
 	inputID := strings.TrimSpace(req.InputID)
 	if inputID == "" {
@@ -133,7 +134,7 @@ func (a *workItemCommentWakeAdapter) WakeSession(ctx context.Context, req workit
 	if triggerKind == "" {
 		triggerKind = "user"
 	}
-	_, err := a.sessions.Scheduler().SubmitMessage(
+	sub, err := a.sessions.Scheduler().SubmitMessage(
 		ctx,
 		req.SessionID,
 		scheduler.RunInputItem{
@@ -145,7 +146,15 @@ func (a *workItemCommentWakeAdapter) WakeSession(ctx context.Context, req workit
 		triggerKind,
 		nil,
 	)
-	return err
+	if err != nil {
+		return workitem.CommentWakeResult{}, err
+	}
+	return workitem.CommentWakeResult{
+		SessionID:   sub.SessionID,
+		NodeID:      sub.NodeID,
+		RunID:       sub.RunID,
+		QueueItemID: sub.QueueItemID,
+	}, nil
 }
 
 // workbenchBrowserOpenerAdapter bridges workbench.ManagedBrowserOpener to

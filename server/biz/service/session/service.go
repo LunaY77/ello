@@ -26,14 +26,33 @@ import (
 	"github.com/LunaY77/ello/server/biz/service/session/visuals"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
+	"github.com/LunaY77/ello/server/pkg/eventbus"
 	"github.com/LunaY77/ello/server/pkg/safefs"
 )
 
 const (
 	defaultPageLimit                    = 50
 	maxPageLimit                        = 200
+	defaultAroundSideLimit              = 25
 	defaultCompactionBufferTokens int64 = 20000
 )
+
+// sessionLivePredicateSQL is the canonical SQLite predicate defining a "live"
+// session (live=true) across list filtering and sidebar grouping:
+//   - at least one active run (running, queued, waiting_for_user, waiting_for_peer)
+//   - OR at least one pending inbox item bound to the session
+//   - OR at least one needs_you work item bound to the session
+//   - OR unmuted unread records (muted = 0 AND latest_seq > last_read_seq).
+//
+// Because every term evaluates to non-null 0/1 in SQLite, `live=true` and
+// `live=false` (`NOT (...)`) partition the filtered session set cleanly with
+// zero overlap and zero omission (muted-unread sessions fall into live=false).
+const sessionLivePredicateSQL = "(" +
+	"EXISTS (SELECT 1 FROM runs AS r WHERE r.session_id = sessions.id AND r.status IN ('running','queued','waiting_for_user','waiting_for_peer')) " +
+	"OR EXISTS (SELECT 1 FROM inbox_items AS i WHERE i.session_id = sessions.id AND i.state = 'pending') " +
+	"OR EXISTS (SELECT 1 FROM work_items AS w WHERE w.session_id = sessions.id AND w.status = 'needs_you') " +
+	"OR (sessions.muted = 0 AND sessions.latest_seq > sessions.last_read_seq)" +
+	")"
 
 // Options configures the unified Session control-plane Service.
 type Options struct {
@@ -44,6 +63,7 @@ type Options struct {
 	Bus                            *sse.EventBus
 	Gate                           *scheduler.ConcurrencyGate
 	GitCheckpoint                  scheduler.GitCheckpointPort
+	Redactor                       *eventbus.SecretRedactor
 	ElloHome                       string
 	AgyQuotaProvider               func() *QuotaSnapshotForUsage
 	AGYFallbackHostContextProvider func(ctx context.Context) bool
@@ -103,6 +123,9 @@ func NewService(opts Options) (*Service, error) {
 	jCoord := opts.Journal
 	if jCoord == nil {
 		jCoord = sessionjournal.NewCoordinator(opts.DB, opts.JournalStore)
+	}
+	if opts.Redactor != nil {
+		jCoord.SetRedactor(opts.Redactor)
 	}
 	sched := scheduler.NewRunScheduler(scheduler.RunSchedulerOptions{
 		DB:               opts.DB,
@@ -258,6 +281,8 @@ func (s *Service) createSessionInner(ctx context.Context, req CreateRequest) (*R
 		ProjectID:              projectID,
 		WorktreeID:             wtID,
 		HarnessID:              string(harnessID),
+		OriginBotID:            sse.CloneStringPtr(req.OriginBotID),
+		OriginWorkflowID:       sse.CloneStringPtr(req.OriginWorkflowID),
 		Ephemeral:              boolToInt64(ephemeral),
 		Title:                  strings.TrimSpace(req.Title),
 		ModelOverride:          sse.CloneStringPtr(req.ModelOverride),
@@ -301,7 +326,7 @@ func (s *Service) GetSession(ctx context.Context, sessionID string) (*Response, 
 	if err != nil {
 		return nil, err
 	}
-	hydrated, err := HydrateSessions(ctx, s.db, []*model.Session{row})
+	hydrated, err := hydrateSessionsWithJournal(ctx, s.db, s.journal, s.logger, []*model.Session{row})
 	if err != nil {
 		return nil, err
 	}
@@ -322,6 +347,10 @@ func (s *Service) ListSessions(ctx context.Context, req ListRequest) (*ListRespo
 	if hasCursor {
 		cursorPtr = &decoded
 	}
+	var total int64
+	if err := applySessionListFilters(s.db.ReaderDB.WithContext(ctx).Model(&model.Session{}), req).Count(&total).Error; err != nil {
+		return nil, fmt.Errorf("count sessions: %w", err)
+	}
 	rows, err := s.querySessionsPage(ctx, req, cursorPtr, limit)
 	if err != nil {
 		return nil, err
@@ -336,7 +365,7 @@ func (s *Service) ListSessions(ctx context.Context, req ListRequest) (*ListRespo
 		c := EncodeSessionCursor(last.Pinned, last.UpdatedAt, last.ID)
 		nextCursor = &c
 	}
-	items, err := HydrateSessions(ctx, s.db, rows)
+	items, err := hydrateSessionsWithJournal(ctx, s.db, s.journal, s.logger, rows)
 	if err != nil {
 		return nil, err
 	}
@@ -344,6 +373,7 @@ func (s *Service) ListSessions(ctx context.Context, req ListRequest) (*ListRespo
 		Items:      items,
 		NextCursor: nextCursor,
 		HasMore:    hasMore,
+		Total:      int32(total),
 	}, nil
 }
 
@@ -460,11 +490,49 @@ func (s *Service) DeleteSession(ctx context.Context, sessionID string) error {
 }
 
 // ListRecords returns paginated DAG JSONL v4 records via O(k) ReadAt
-// (GET /v1/sessions/{sid}/records).
+// (GET /v1/sessions/{sid}/records). Supports forward cursor/after_seq paging,
+// backward before_seq paging, and centered around_seq window lookups.
 func (s *Service) ListRecords(ctx context.Context, sessionID string, req RecordsRequest) (*RecordsResponse, error) {
 	if _, err := s.requireSession(ctx, sessionID); err != nil {
 		return nil, err
 	}
+	activeOnly := req.Branch == "" || req.Branch == RecordBranchActive
+	if req.AroundSeq != nil {
+		if *req.AroundSeq < 0 {
+			return nil, errno.ValidationError.WithMessage("around_seq must be an integer >= 0.")
+		}
+		if req.AfterSeq != nil || req.BeforeSeq != nil || strings.TrimSpace(req.Cursor) != "" {
+			return nil, errno.ValidationError.WithMessage("around_seq cannot be combined with after_seq, before_seq, or cursor.")
+		}
+		beforeLim, err := clampAroundSideLimit("before_limit", req.BeforeLimit)
+		if err != nil {
+			return nil, err
+		}
+		afterLim, err := clampAroundSideLimit("after_limit", req.AfterLimit)
+		if err != nil {
+			return nil, err
+		}
+		nodes, recs, maxChanged, hasMoreBefore, hasMoreAfter, err := s.journal.ReadNodesAroundSeq(
+			ctx, sessionID, activeOnly, *req.AroundSeq, beforeLim, afterLim,
+		)
+		if err != nil {
+			return nil, err
+		}
+		items := BuildRecordItems(sessionID, nodes, recs, maxChanged)
+		var nextCursor *string
+		if hasMoreAfter && len(nodes) > 0 {
+			c := EncodeSeqCursor(nodes[len(nodes)-1].Seq)
+			nextCursor = &c
+		}
+		return &RecordsResponse{
+			Items:         items,
+			NextCursor:    nextCursor,
+			HasMore:       hasMoreAfter,
+			HasMoreBefore: hasMoreBefore,
+			HasMoreAfter:  hasMoreAfter,
+		}, nil
+	}
+
 	limit, err := clampPageLimit(req.Limit)
 	if err != nil {
 		return nil, err
@@ -479,22 +547,34 @@ func (s *Service) ListRecords(ctx context.Context, sessionID string, req Records
 			effectiveAfter = &seq
 		}
 	}
-	activeOnly := req.Branch == "" || req.Branch == RecordBranchActive
 	nodes, recs, maxChanged, hasMore, err := s.journal.ReadNodesPage(ctx, sessionID, activeOnly, effectiveAfter, req.BeforeSeq, limit)
 	if err != nil {
 		return nil, err
 	}
 	items := BuildRecordItems(sessionID, nodes, recs, maxChanged)
+	backwardOnly := req.BeforeSeq != nil && effectiveAfter == nil
 	var nextCursor *string
-	if hasMore && len(nodes) > 0 {
+	if hasMore && len(nodes) > 0 && !backwardOnly {
 		c := EncodeSeqCursor(nodes[len(nodes)-1].Seq)
 		nextCursor = &c
 	}
 	return &RecordsResponse{
-		Items:      items,
-		NextCursor: nextCursor,
-		HasMore:    hasMore,
+		Items:         items,
+		NextCursor:    nextCursor,
+		HasMore:       hasMore,
+		HasMoreBefore: backwardOnly && hasMore,
+		HasMoreAfter:  !backwardOnly && hasMore,
 	}, nil
+}
+
+func clampAroundSideLimit(name string, raw *int) (int, error) {
+	if raw == nil {
+		return defaultAroundSideLimit, nil
+	}
+	if *raw < 0 || *raw > maxPageLimit {
+		return 0, errno.ValidationError.WithMessage(fmt.Sprintf("%s must be between 0 and %d.", name, maxPageLimit))
+	}
+	return *raw, nil
 }
 
 // StreamSession verifies session existence and streams SSE frames with 15s
@@ -1059,15 +1139,12 @@ func (s *Service) resolveSessionWorkspaceRoots(ctx context.Context, sessRow *mod
 	return roots
 }
 
-func (s *Service) querySessionsPage(
-	ctx context.Context,
-	req ListRequest,
-	cursor *Cursor,
-	limit int,
-) ([]*model.Session, error) {
-	db := s.db.ReaderDB.WithContext(ctx).Model(&model.Session{})
+func applySessionListFilters(db *gorm.DB, req ListRequest) *gorm.DB {
 	if req.BotID != "" {
 		db = db.Where("bot_id = ?", req.BotID)
+	}
+	if req.OriginBotID != "" {
+		db = db.Where("origin_bot_id = ?", req.OriginBotID)
 	}
 	if req.ProjectID != "" {
 		db = db.Where("project_id = ?", req.ProjectID)
@@ -1089,10 +1166,27 @@ func (s *Service) querySessionsPage(
 	if req.UnreadOnly {
 		db = db.Where("latest_seq > last_read_seq")
 	}
+	if req.Live != nil {
+		if *req.Live {
+			db = db.Where(sessionLivePredicateSQL)
+		} else {
+			db = db.Where("NOT " + sessionLivePredicateSQL)
+		}
+	}
 	if q := strings.TrimSpace(req.Query); q != "" {
 		like := "%" + strings.ToLower(q) + "%"
 		db = db.Where("LOWER(title) LIKE ?", like)
 	}
+	return db
+}
+
+func (s *Service) querySessionsPage(
+	ctx context.Context,
+	req ListRequest,
+	cursor *Cursor,
+	limit int,
+) ([]*model.Session, error) {
+	db := applySessionListFilters(s.db.ReaderDB.WithContext(ctx).Model(&model.Session{}), req)
 	if cursor != nil {
 		db = db.Where(
 			"(pinned < ?) OR (pinned = ? AND updated_at < ?) OR (pinned = ? AND updated_at = ? AND id < ?)",

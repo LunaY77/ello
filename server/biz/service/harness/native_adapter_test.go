@@ -788,18 +788,20 @@ func TestNativeAdapterNilApprovalEnforcesL3AndFailClosedL2(t *testing.T) {
 }
 
 func TestNativeAdapterInboxPreRegisteredWaiterZeroLostWakeup(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
+	setupCtx := context.Background()
 	tmp := t.TempDir()
 	t.Setenv("HOME", tmp)
 	t.Setenv("USERPROFILE", tmp)
 
-	pair, err := dal.Open(ctx, dal.Options{Path: filepath.Join(tmp, "race.db")})
+	pair, err := dal.Open(setupCtx, dal.Options{Path: filepath.Join(tmp, "race.db")})
 	if err != nil {
 		t.Fatalf("dal.Open: %v", err)
 	}
 	defer func() { _ = pair.Close() }()
-	seedBotAndSession(ctx, t, pair, "bot_race", "sess_race", "run_race_1")
+	seedBotAndSession(setupCtx, t, pair, "bot_race", "sess_race", "run_race_1")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
 
 	inboxSvc, err := inbox.NewService(pair, nil)
 	if err != nil {

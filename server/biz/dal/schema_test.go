@@ -324,6 +324,135 @@ func TestMigration00008WorkflowObservabilityRoundTrip(t *testing.T) {
 	}
 }
 
+// TestMigration00009DesktopV2ContractsRoundTripAndBackfill validates migration
+// 00009 Up/Down/Up reversibility, schema/index additions, one-time SQL backfill
+// of sessions.origin_bot_id (from parent_session_id and forked_from_session_id)
+// and sessions.origin_workflow_id (from workflow_runs), and leaving pre-existing
+// work_items source columns NULL.
+func TestMigration00009DesktopV2ContractsRoundTripAndBackfill(t *testing.T) {
+	ctx := context.Background()
+	pair, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
+	if err != nil {
+		t.Fatalf("dal.Open: %v", err)
+	}
+	defer func() { _ = pair.Close() }()
+
+	hasCol := func(table, colName string) bool {
+		for _, col := range listTableColumns(ctx, t, pair.WriterSQL(), table) {
+			if col == colName {
+				return true
+			}
+		}
+		return false
+	}
+	hasIndex := func(indexName string) bool {
+		var name string
+		err := pair.WriterSQL().QueryRowContext(
+			ctx,
+			`SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?`,
+			indexName,
+		).Scan(&name)
+		return err == nil && name == indexName
+	}
+
+	// Verify 00009 columns & indexes exist after initial Up.
+	for _, tc := range [][2]string{
+		{"work_items", "source_session_id"},
+		{"work_items", "source_node_id"},
+		{"work_item_comments", "source_session_id"},
+		{"work_item_comments", "source_node_id"},
+		{"work_item_comments", "source_run_id"},
+		{"sessions", "last_message_preview"},
+		{"sessions", "origin_bot_id"},
+		{"sessions", "origin_workflow_id"},
+	} {
+		if !hasCol(tc[0], tc[1]) {
+			t.Fatalf("expected column %s.%s after initial Up", tc[0], tc[1])
+		}
+	}
+	for _, idx := range []string{"idx_sessions_bot_origin", "idx_workflow_runs_session_id"} {
+		if !hasIndex(idx) {
+			t.Fatalf("expected index %s after initial Up", idx)
+		}
+	}
+
+	// Roll back to version 8, seed pre-00009 rows, then migrate Up to 9 to test
+	// the one-time SQL backfill against real pre-00009 schema rows.
+	provider, err := goose.NewProvider(goose.DialectSQLite3, pair.WriterSQL(), migrations.FS)
+	if err != nil {
+		t.Fatalf("goose.NewProvider: %v", err)
+	}
+	if _, err := provider.DownTo(ctx, 8); err != nil {
+		t.Fatalf("goose DownTo(8): %v", err)
+	}
+	for _, tc := range [][2]string{
+		{"work_items", "source_session_id"},
+		{"work_item_comments", "source_run_id"},
+		{"sessions", "last_message_preview"},
+		{"sessions", "origin_bot_id"},
+		{"sessions", "origin_workflow_id"},
+	} {
+		if hasCol(tc[0], tc[1]) {
+			t.Fatalf("expected column %s.%s dropped after DownTo(8)", tc[0], tc[1])
+		}
+	}
+
+	now := pair.NowISO()
+	botLead := constants.MustNewPrefixedID(constants.PrefixBot)
+	botWorker := constants.MustNewPrefixedID(constants.PrefixBot)
+	sessLead := constants.MustNewPrefixedID(constants.PrefixSession)
+	sessDelegated := constants.MustNewPrefixedID(constants.PrefixSession)
+	sessForked := constants.MustNewPrefixedID(constants.PrefixSession)
+	sessWorkflow := constants.MustNewPrefixedID(constants.PrefixSession)
+	wfID := constants.MustNewPrefixedID(constants.PrefixWorkflow)
+	wfrID := constants.MustNewPrefixedID(constants.PrefixWorkflowRun)
+	wiPre00009 := constants.MustNewPrefixedID(constants.PrefixWorkItem)
+
+	execSQL := func(q string, args ...any) {
+		t.Helper()
+		if _, e := pair.WriterSQL().ExecContext(ctx, q, args...); e != nil {
+			t.Fatalf("exec %q: %v", q, e)
+		}
+	}
+	execSQL(`INSERT INTO bots (id, name, name_key, enabled, revision, created_at, updated_at) VALUES (?, 'Lead', 'lead', 1, 1, ?, ?)`, botLead, now, now)
+	execSQL(`INSERT INTO bots (id, name, name_key, enabled, revision, created_at, updated_at) VALUES (?, 'Worker', 'worker', 1, 1, ?, ?)`, botWorker, now, now)
+	execSQL(`INSERT INTO sessions (id, session_kind, bot_id, harness_id, title, revision, created_at, updated_at) VALUES (?, 'home', ?, 'native', 'Lead Home', 1, ?, ?)`, sessLead, botLead, now, now)
+	execSQL(`INSERT INTO sessions (id, session_kind, bot_id, harness_id, parent_session_id, title, revision, created_at, updated_at) VALUES (?, 'delegation', ?, 'native', ?, 'Delegated Task', 1, ?, ?)`, sessDelegated, botWorker, sessLead, now, now)
+	execSQL(`INSERT INTO sessions (id, session_kind, bot_id, harness_id, forked_from_session_id, title, revision, created_at, updated_at) VALUES (?, 'project', ?, 'native', ?, 'Forked Task', 1, ?, ?)`, sessForked, botWorker, sessLead, now, now)
+	execSQL(`INSERT INTO sessions (id, session_kind, bot_id, harness_id, title, revision, created_at, updated_at) VALUES (?, 'workflow', ?, 'native', 'Workflow Exec', 1, ?, ?)`, sessWorkflow, botWorker, now, now)
+	execSQL(`INSERT INTO workflows (id, name, bot_id, trigger_kind, prompt, enabled, revision, created_at, updated_at) VALUES (?, 'Nightly', ?, 'manual', 'check', 1, 1, ?, ?)`, wfID, botWorker, now, now)
+	execSQL(`INSERT INTO workflow_runs (id, workflow_id, trigger_source, session_id, status, started_at) VALUES (?, ?, 'manual', ?, 'completed', ?)`, wfrID, wfID, sessWorkflow, now)
+	execSQL(`INSERT INTO work_items (id, owner_bot_id, session_id, title, status, priority, revision, created_at, updated_at) VALUES (?, ?, ?, 'Pre-00009 Item', 'in_progress', 'p2', 1, ?, ?)`, wiPre00009, botLead, sessLead, now, now)
+
+	// Re-apply migration 00009 and verify SQL backfill + NULL preservation.
+	if _, err := provider.Up(ctx); err != nil {
+		t.Fatalf("goose Up back to 9: %v", err)
+	}
+	if got := len(listUserTables(ctx, t, pair.WriterSQL())); got != 44 {
+		t.Fatalf("expected 44 tables after Up to 9, got %d", got)
+	}
+
+	sDel, err := pair.ReaderQuery.Session.WithContext(ctx).Where(pair.ReaderQuery.Session.ID.Eq(sessDelegated)).First()
+	if err != nil || sDel.OriginBotID == nil || *sDel.OriginBotID != botLead {
+		t.Fatalf("expected delegated session origin_bot_id=%q, got %+v err=%v", botLead, sDel, err)
+	}
+	sFork, err := pair.ReaderQuery.Session.WithContext(ctx).Where(pair.ReaderQuery.Session.ID.Eq(sessForked)).First()
+	if err != nil || sFork.OriginBotID == nil || *sFork.OriginBotID != botLead {
+		t.Fatalf("expected forked session origin_bot_id=%q, got %+v err=%v", botLead, sFork, err)
+	}
+	sWF, err := pair.ReaderQuery.Session.WithContext(ctx).Where(pair.ReaderQuery.Session.ID.Eq(sessWorkflow)).First()
+	if err != nil || sWF.OriginWorkflowID == nil || *sWF.OriginWorkflowID != wfID {
+		t.Fatalf("expected workflow session origin_workflow_id=%q, got %+v err=%v", wfID, sWF, err)
+	}
+	wiRow, err := pair.ReaderQuery.WorkItem.WithContext(ctx).Where(pair.ReaderQuery.WorkItem.ID.Eq(wiPre00009)).First()
+	if err != nil || wiRow.SourceSessionID != nil || wiRow.SourceNodeID != nil {
+		t.Fatalf("expected pre-00009 work_item source columns to remain nil, got %+v err=%v", wiRow, err)
+	}
+	if err := dal.VerifyForeignKeys(ctx, pair.WriterSQL()); err != nil {
+		t.Fatalf("VerifyForeignKeys after 00009 round-trip: %v", err)
+	}
+}
+
 // TestAll44TablesCRUDAndConstraints inserts valid rows into all 44 tables via
 // generated gorm/gen DAOs, checks PRAGMA foreign_key_check == 0, and verifies
 // critical CHECK, UNIQUE, partial unique index, and FK ON DELETE constraints.

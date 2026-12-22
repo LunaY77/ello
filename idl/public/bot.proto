@@ -6,6 +6,7 @@ import "api/api.proto";
 import "google/api/annotations.proto";
 import "google/protobuf/struct.proto";
 import "public/base.proto";
+import "public/session.proto";
 
 option go_package = "public/bot";
 
@@ -136,6 +137,7 @@ message BotRuntimeSummary {
   int32 unread_session_count = 3 [(api.go_tag) = 'json:"unread_session_count"'];
   optional string last_active_at = 4;
   optional string next_scheduled_at = 5;
+  int32 session_count = 6 [(api.go_tag) = 'json:"session_count"'];
 }
 
 // BotView is the canonical read-only projection of a Bot control-plane resource.
@@ -330,87 +332,9 @@ message HomeSessionResetRequest {
   bool force_stop = 4 [(api.body) = "force_stop"];
 }
 
-// SessionOverrides captures per-session overrides returned inside SessionResponse.
-message SessionOverrides {
-  optional string model = 1;
-  optional string effort = 2;
-  optional bool fast = 3;
-  optional string permission_mode = 4;
-  optional string computer_target = 5;
-}
-
-// SessionEffectiveConfig captures resolved runtime defaults on a session.
-message SessionEffectiveConfig {
-  optional string model = 1;
-  optional string fallback_model = 2;
-  string effort = 3 [(api.go_tag) = 'json:"effort"'];
-  bool fast = 4 [(api.go_tag) = 'json:"fast"'];
-  string permission_mode = 5 [(api.go_tag) = 'json:"permission_mode"'];
-  string computer_target = 6 [(api.go_tag) = 'json:"computer_target"'];
-}
-
-// SessionContextStats reports token window statistics on a session.
-message SessionContextStats {
-  int32 tokens = 1 [(api.go_tag) = 'json:"tokens"'];
-  int32 prev_tokens = 2 [(api.go_tag) = 'json:"prev_tokens"'];
-  int32 window = 3 [(api.go_tag) = 'json:"window"'];
-  map<string, int32> breakdown = 4 [(api.go_tag) = 'json:"breakdown"'];
-}
-
-// SideChatSummary describes a forked side-chat attached to a session.
-message SideChatSummary {
-  string id = 1 [(api.go_tag) = 'json:"id"'];
-  string title = 2 [(api.go_tag) = 'json:"title"'];
-  optional string forked_at_node_id = 3;
-  string updated_at = 4 [(api.go_tag) = 'json:"updated_at"'];
-}
-
-// ActiveRunSummary describes a currently running run on a session.
-message ActiveRunSummary {
-  string run_id = 1 [(api.go_tag) = 'json:"run_id"'];
-  string status = 2 [(api.go_tag) = 'json:"status"'];
-  optional string started_at = 3;
-}
-
-// SessionResponse matches the canonical session view returned by home-session reset.
-message SessionResponse {
-  string id = 1 [(api.go_tag) = 'json:"id"'];
-  string session_kind = 2 [(api.go_tag) = 'json:"session_kind"'];
-  string bot_id = 3 [(api.go_tag) = 'json:"bot_id"'];
-  string bot_name = 4 [(api.go_tag) = 'json:"bot_name"'];
-  optional string project_id = 5;
-  optional string worktree_id = 6;
-  optional string branch = 7;
-  string harness_id = 8 [(api.go_tag) = 'json:"harness_id"'];
-  bool harness_ref_valid = 9 [(api.go_tag) = 'json:"harness_ref_valid"'];
-  string title = 10 [(api.go_tag) = 'json:"title"'];
-  bool pinned = 11 [(api.go_tag) = 'json:"pinned"'];
-  bool muted = 12 [(api.go_tag) = 'json:"muted"'];
-  bool ephemeral = 13 [(api.go_tag) = 'json:"ephemeral"'];
-  optional string archived_at = 14;
-  optional string parent_session_id = 15;
-  optional string parent_call_id = 16;
-  optional string forked_from_session_id = 17;
-  optional string forked_at_node_id = 18;
-  int64 latest_seq = 19 [(api.go_tag) = 'json:"latest_seq"'];
-  int64 last_read_seq = 20 [(api.go_tag) = 'json:"last_read_seq"'];
-  int64 unread_count = 21 [(api.go_tag) = 'json:"unread_count"'];
-  int64 revision = 22 [(api.go_tag) = 'json:"revision"'];
-  string created_at = 23 [(api.go_tag) = 'json:"created_at"'];
-  string updated_at = 24 [(api.go_tag) = 'json:"updated_at"'];
-  SessionOverrides overrides = 25 [(api.go_tag) = 'json:"overrides"'];
-  SessionEffectiveConfig effective_config = 26 [(api.go_tag) = 'json:"effective_config"'];
-  SessionContextStats context = 27 [(api.go_tag) = 'json:"context"'];
-  optional ActiveRunSummary active_run = 28;
-  int32 queued_count = 29 [(api.go_tag) = 'json:"queued_count"'];
-  repeated SideChatSummary side_chats = 30 [(api.go_tag) = 'json:"side_chats"'];
-  optional string last_suggestion = 31;
-  optional string cli_resume_command = 32;
-}
-
 // HomeSessionResetResponse returns the newly rotated Home Chat and archived session ID.
 message HomeSessionResetResponse {
-  SessionResponse session = 1 [(api.go_tag) = 'json:"session"'];
+  ello.public.session.SessionView session = 1 [(api.go_tag) = 'json:"session"'];
   string archived_session_id = 2 [(api.go_tag) = 'json:"archived_session_id"'];
 }
 
@@ -744,6 +668,15 @@ message WorkItemAskOptionView {
   bool recommended = 4 [(api.go_tag) = 'json:"recommended"'];
 }
 
+// WorkItemSourceView anchors a work item or comment to the originating session timeline node.
+message WorkItemSourceView {
+  string session_id = 1 [(api.go_tag) = 'json:"session_id"'];
+  string node_id = 2 [(api.go_tag) = 'json:"node_id"'];
+  int64 seq = 3 [(api.go_tag) = 'json:"seq"'];
+  optional string run_id = 4;
+  bool reachable = 5 [(api.go_tag) = 'json:"reachable"'];
+}
+
 // WorkItemAskView is the structured question payload embedded on kind="ask" comments and projected on WorkItemView.active_ask.
 message WorkItemAskView {
   string comment_id = 1 [(api.go_tag) = 'json:"comment_id"'];
@@ -753,6 +686,7 @@ message WorkItemAskView {
   optional string recommended = 5;
   string state = 6 [(api.go_tag) = 'json:"state"'];
   bool multi_select = 7 [(api.go_tag) = 'json:"multi_select"'];
+  string created_at = 8 [(api.go_tag) = 'json:"created_at"'];
 }
 
 // WorkItemView is the canonical read-only projection of a work_items record.
@@ -785,6 +719,8 @@ message WorkItemView {
   optional string closed_at = 26;
   optional GitHubLinkSnapshotView github_pr_snapshot = 27;
   optional WorkItemAskView active_ask = 28;
+  optional WorkItemSourceView source = 29;
+  optional string waiting_since = 30;
 }
 
 // WorkItemCommentView represents a single work_item_comments entry.
@@ -800,6 +736,7 @@ message WorkItemCommentView {
   optional WorkItemAskView ask = 9;
   optional string reply_to_comment_id = 10;
   optional string reply_to_question = 11;
+  optional WorkItemSourceView source = 12;
 }
 
 // WorkItemLinkView represents a single work_item_links entry.
@@ -855,6 +792,8 @@ message WorkItemDetailView {
   optional GitHubLinkSnapshotView github_pr_snapshot = 30;
   optional WorkItemAskView active_ask = 31;
   repeated WorkItemCommentView comments = 32 [(api.go_tag) = 'json:"comments,omitempty"'];
+  optional WorkItemSourceView source = 33;
+  optional string waiting_since = 34;
 }
 
 // ListWorkItemsRequest filters and paginates cross-Bot work items.

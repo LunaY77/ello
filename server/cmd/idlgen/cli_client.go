@@ -23,13 +23,14 @@ type cliMethod struct {
 }
 
 type cliField struct {
-	GoName    string
-	JSONName  string
-	ParamName string
-	GoType    string
-	IsInt     bool
-	IsBool    bool
-	IsNonBody bool
+	GoName         string
+	JSONName       string
+	ParamName      string
+	GoType         string
+	IsInt          bool
+	IsBool         bool
+	IsOptionalBool bool
+	IsNonBody      bool
 }
 
 type cliMessage struct {
@@ -183,13 +184,18 @@ func buildCLIMessage(m *descriptorpb.DescriptorProto, msgByFullName map[string]*
 func toCLIField(f *descriptorpb.FieldDescriptorProto, msgByFullName map[string]*descriptorpb.DescriptorProto) cliField {
 	goName := camelCase(f.GetName())
 	goType, isInt, isBool := protoToGoType(f, msgByFullName)
+	isOptionalBool := isBool && f.GetProto3Optional() && readStringExt(f.GetOptions(), extFieldQuery) != ""
+	if isOptionalBool {
+		goType = "*bool"
+	}
 	return cliField{
-		GoName:    goName,
-		JSONName:  f.GetName(),
-		GoType:    goType,
-		IsInt:     isInt,
-		IsBool:    isBool,
-		IsNonBody: isNonBodyField(f.GetOptions()),
+		GoName:         goName,
+		JSONName:       f.GetName(),
+		GoType:         goType,
+		IsInt:          isInt,
+		IsBool:         isBool,
+		IsOptionalBool: isOptionalBool,
+		IsNonBody:      isNonBodyField(f.GetOptions()),
 	}
 }
 
@@ -366,6 +372,10 @@ func writeCLIMethodParams(b *strings.Builder, m cliMethod) {
 func writeCLIQueryParam(b *strings.Builder, qf cliField) {
 	if qf.IsInt {
 		fmt.Fprintf(b, "\t\tif req.%s != 0 {\n\t\t\tquery.Set(%q, strconv.FormatInt(int64(req.%s), 10))\n\t\t}\n", qf.GoName, qf.ParamName, qf.GoName)
+		return
+	}
+	if qf.IsOptionalBool {
+		fmt.Fprintf(b, "\t\tif req.%s != nil {\n\t\t\tquery.Set(%q, strconv.FormatBool(*req.%s))\n\t\t}\n", qf.GoName, qf.ParamName, qf.GoName)
 		return
 	}
 	if qf.IsBool {

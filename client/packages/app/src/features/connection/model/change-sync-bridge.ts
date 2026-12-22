@@ -90,7 +90,17 @@ function patchSessionRecord(
   if (typeof patch.worktree_id === 'string' || patch.worktree_id === null) {
     next.worktree_id = patch.worktree_id;
   }
-  if (typeof patch.harness_id === 'string') next.harness_id = patch.harness_id;
+  if (
+    patch.harness_id === 'native' ||
+    patch.harness_id === 'claude' ||
+    patch.harness_id === 'codex' ||
+    patch.harness_id === 'agy'
+  ) {
+    next.harness_id = patch.harness_id;
+  }
+  if (typeof patch.last_message_preview === 'string') {
+    next.last_message_preview = patch.last_message_preview;
+  }
   if (typeof patch.ephemeral === 'boolean') next.ephemeral = patch.ephemeral;
   if (typeof patch.archived_at === 'string' || patch.archived_at === null) {
     next.archived_at = patch.archived_at;
@@ -354,11 +364,17 @@ export class ChangeSyncBridge {
           entity === 'lease' && !payload.action
             ? {
                 ...payload,
+                ...(payload.session_id === undefined && sid
+                  ? { session_id: sid }
+                  : {}),
                 action: 'cleanup_lease',
                 lease_id: payload.lease_id ?? scope.lease_id ?? id,
               }
             : {
                 ...payload,
+                ...(payload.session_id === undefined && sid
+                  ? { session_id: sid }
+                  : {}),
                 ...(payload.command_id === undefined && id.startsWith('cmd_')
                   ? { command_id: id }
                   : {}),
@@ -369,6 +385,7 @@ export class ChangeSyncBridge {
         const result = dispatchWorkbenchCommand(normalizedPayload, {
           fallbackBotId,
           fallbackBotName: matchedBot?.name ?? cachedSession?.bot_name ?? null,
+          fallbackSessionId: sid ?? null,
         });
         const commandId =
           typeof normalizedPayload.command_id === 'string'

@@ -255,9 +255,9 @@ type askTestWakeRecorder struct {
 	ch chan workitem.CommentWakeRequest
 }
 
-func (w *askTestWakeRecorder) WakeSession(_ context.Context, req workitem.CommentWakeRequest) error {
+func (w *askTestWakeRecorder) WakeSession(_ context.Context, req workitem.CommentWakeRequest) (workitem.CommentWakeResult, error) {
 	w.ch <- req
-	return nil
+	return workitem.CommentWakeResult{SessionID: req.SessionID}, nil
 }
 
 func TestInternalAskMultiSelectShortWaitSkipsSlotChurnAndCancelOnTimeout(t *testing.T) {

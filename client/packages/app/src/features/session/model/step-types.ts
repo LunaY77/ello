@@ -260,6 +260,7 @@ export type SessionActivityDomain =
 export type SessionActivityVerb =
   | 'item_updated'
   | 'asked'
+  | 'commented'
   | 'handed'
   | 'spawned'
   | 'watch_armed'

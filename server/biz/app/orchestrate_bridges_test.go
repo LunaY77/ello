@@ -27,6 +27,7 @@ import (
 	hbhub "github.com/LunaY77/ello/server/biz/service/hostbridge/hub"
 	"github.com/LunaY77/ello/server/biz/service/hostbridge/protocol"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/mailbox"
+	"github.com/LunaY77/ello/server/biz/service/orchestrate/ports"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/swarm"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/workflow"
 	sessionsvc "github.com/LunaY77/ello/server/biz/service/session"
@@ -1486,4 +1487,92 @@ func TestRunSlotCoordinatorReacquiresAndRestoresRunningWhenWaitRequestCtxCancell
 	waitCtx, cancelWait := context.WithTimeout(ctx, 5*time.Second)
 	_ = rt.Sessions.Scheduler().WaitActiveRun(waitCtx, sess.ID)
 	cancelWait()
+}
+
+func TestResolveOrCreateExecutionSessionSeparatesWorkflowFromOnceWait(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+
+	cfg, err := LoadEffectiveConfig("", filepath.Join(tmp, "ello.db"), tmp, false)
+	if err != nil {
+		t.Fatalf("LoadEffectiveConfig: %v", err)
+	}
+	rt, err := New(ctx, Options{
+		Config:       cfg,
+		DataDir:      tmp,
+		InternalAddr: "127.0.0.1:0",
+		RefusePublic: true,
+	})
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+	t.Cleanup(func() { _ = rt.Shutdown(context.Background()) })
+
+	now := rt.DB.NowISO()
+	botID := constants.MustNewPrefixedID(constants.PrefixBot)
+	if err := rt.DB.WriterDB.Create(&model.Bot{
+		ID: botID, Name: "WFBridgeBot", NameKey: "wfbridgebot",
+		DefaultHarnessID: "native", WhoCanAsk: "owner_only",
+		Enabled: 1, Revision: 1, CreatedAt: now, UpdatedAt: now,
+	}).Error; err != nil {
+		t.Fatalf("seed bot: %v", err)
+	}
+	wfID := constants.MustNewPrefixedID(constants.PrefixWorkflow)
+	if err := rt.DB.WriterDB.Create(&model.Workflow{
+		ID: wfID, Name: "Daily Audit", BotID: botID, TriggerKind: "manual",
+		Prompt: "audit", Enabled: 1, Revision: 1, CreatedAt: now, UpdatedAt: now,
+	}).Error; err != nil {
+		t.Fatalf("seed workflow: %v", err)
+	}
+
+	adapter := &workflowExecutorAdapter{db: rt.DB, sessions: rt.Sessions}
+
+	// 1. Genuine workflow execution sets session_kind="workflow" and origin_workflow_id=wf_*.
+	wfSessID, err := adapter.resolveOrCreateExecutionSession(ctx, ports.WorkflowExecutionRequest{
+		WorkflowID:   wfID,
+		WorkflowName: "Daily Audit",
+		BotID:        botID,
+		HarnessID:    "native",
+	})
+	if err != nil {
+		t.Fatalf("resolveOrCreateExecutionSession workflow: %v", err)
+	}
+	wfSess, err := rt.Sessions.GetSession(ctx, wfSessID)
+	if err != nil {
+		t.Fatalf("GetSession workflow: %v", err)
+	}
+	if wfSess.SessionKind != sessionsvc.KindWorkflow {
+		t.Fatalf("expected workflow session_kind=%q, got %q", sessionsvc.KindWorkflow, wfSess.SessionKind)
+	}
+	if wfSess.OriginWorkflowID == nil || *wfSess.OriginWorkflowID != wfID {
+		t.Fatalf("expected workflow origin_workflow_id=%q, got %v", wfID, wfSess.OriginWorkflowID)
+	}
+	if wfSess.OriginWorkflowName == nil || *wfSess.OriginWorkflowName != "Daily Audit" {
+		t.Fatalf("expected workflow origin_workflow_name='Daily Audit', got %v", wfSess.OriginWorkflowName)
+	}
+
+	// 2. once_wait fallback execution (WorkflowID="wait_*", WorkflowName="once-wait:*")
+	//    MUST NOT pollute sessions.origin_workflow_id with wait_*.
+	waitID := constants.MustNewPrefixedID(constants.PrefixOnceWait)
+	waitSessID, err := adapter.resolveOrCreateExecutionSession(ctx, ports.WorkflowExecutionRequest{
+		WorkflowID:   waitID,
+		WorkflowName: "once-wait:github.ci_passed",
+		BotID:        botID,
+		HarnessID:    "native",
+	})
+	if err != nil {
+		t.Fatalf("resolveOrCreateExecutionSession once_wait: %v", err)
+	}
+	waitSess, err := rt.Sessions.GetSession(ctx, waitSessID)
+	if err != nil {
+		t.Fatalf("GetSession once_wait: %v", err)
+	}
+	if waitSess.OriginWorkflowID != nil {
+		t.Fatalf("expected once_wait fallback session origin_workflow_id=nil, got %q", *waitSess.OriginWorkflowID)
+	}
+	if waitSess.SessionKind == sessionsvc.KindWorkflow {
+		t.Fatalf("expected once_wait fallback session_kind != workflow, got %q", waitSess.SessionKind)
+	}
 }

@@ -1,7 +1,6 @@
 package main
 
 var openAPIFieldEnumBindings = map[string]string{
-	"ActiveRunSummary.status":                                "RunStatus",
 	"ActiveRunSummaryView.status":                            "RunStatus",
 	"AddWorkItemCommentRequest.author_kind":                  "WorkItemCommentAuthorKind",
 	"AddWorkItemLinkRequest.link_kind":                       "WorkItemLinkKind",
@@ -141,17 +140,11 @@ var openAPIFieldEnumBindings = map[string]string{
 	"SearchResponse.engine":                                  "SearchEngine",
 	"SearchResponse.mode":                                    "SearchMode",
 	"SendSessionMessageRequest.delivery_mode":                "DeliveryMode",
-	"SessionEffectiveConfig.computer_target":                 "ComputerTarget",
-	"SessionEffectiveConfig.effort":                          "ReasoningEffortLevel",
-	"SessionEffectiveConfig.permission_mode":                 "SessionPermissionMode",
-	"SessionOverrides.computer_target":                       "ComputerTarget",
-	"SessionOverrides.effort":                                "ReasoningEffortLevel",
-	"SessionOverrides.permission_mode":                       "SessionPermissionMode",
 	"SessionOverridesView.computer_target":                   "ComputerTarget",
 	"SessionOverridesView.permission_mode":                   "SessionPermissionMode",
-	"SessionResponse.harness_id":                             "HarnessId",
-	"SessionResponse.session_kind":                           "SessionKind",
+	"SessionView.harness_id":                                 "HarnessId",
 	"SessionView.session_kind":                               "SessionKind",
+	"SideChatSummaryView.status":                             "SideChatStatus",
 	"SignalTerminalResponse.signal":                          "TerminalSignalName",
 	"SkillDescriptorView.harness_ids":                        "HarnessId",
 	"SkillDescriptorView.source":                             "SkillSource",

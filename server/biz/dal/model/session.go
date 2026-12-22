@@ -34,6 +34,9 @@ type Session struct {
 	ContextWindow          int64   `gorm:"column:context_window;not null"`
 	ContextBreakdownJSON   *string `gorm:"column:context_breakdown_json"`
 	LastSuggestion         *string `gorm:"column:last_suggestion"`
+	LastMessagePreview     string  `gorm:"column:last_message_preview;not null;default:''"`
+	OriginBotID            *string `gorm:"column:origin_bot_id"`
+	OriginWorkflowID       *string `gorm:"column:origin_workflow_id"`
 	Revision               int64   `gorm:"column:revision;not null;default:1"`
 	CreatedAt              string  `gorm:"column:created_at;not null"`
 	UpdatedAt              string  `gorm:"column:updated_at;not null"`

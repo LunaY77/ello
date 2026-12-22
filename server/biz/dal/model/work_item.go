@@ -23,6 +23,8 @@ type WorkItem struct {
 	ClosedAt               *string `gorm:"column:closed_at"`
 	VerificationPolicyJSON *string `gorm:"column:verification_policy_json"`
 	LatestReceiptID        *string `gorm:"column:latest_receipt_id"`
+	SourceSessionID        *string `gorm:"column:source_session_id"`
+	SourceNodeID           *string `gorm:"column:source_node_id"`
 }
 
 // TableName returns the SQLite table name for WorkItem.
@@ -42,6 +44,9 @@ type WorkItemComment struct {
 	AskJSON          *string `gorm:"column:ask_json"`
 	ReplyToCommentID *string `gorm:"column:reply_to_comment_id"`
 	ReplyToQuestion  *string `gorm:"column:reply_to_question"`
+	SourceSessionID  *string `gorm:"column:source_session_id"`
+	SourceNodeID     *string `gorm:"column:source_node_id"`
+	SourceRunID      *string `gorm:"column:source_run_id"`
 	CreatedAt        string  `gorm:"column:created_at;not null"`
 }
 

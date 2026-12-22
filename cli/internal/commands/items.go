@@ -122,12 +122,32 @@ func renderWorkItemUpdate(
 	return rt.printer().WriteKV(pairs)
 }
 
+type workItemSourceText struct {
+	sessionID string
+	nodeID    string
+	seq       int64
+	runID     string
+	reachable bool
+}
+
+func formatWorkItemSourceText(src *workItemSourceText) string {
+	if src == nil || strings.TrimSpace(src.sessionID) == "" || strings.TrimSpace(src.nodeID) == "" {
+		return ""
+	}
+	base := fmt.Sprintf("%s#%s (seq=%d, reachable=%t", src.sessionID, src.nodeID, src.seq, src.reachable)
+	if strings.TrimSpace(src.runID) != "" {
+		base += ", run=" + strings.TrimSpace(src.runID)
+	}
+	return base + ")"
+}
+
 func renderWorkItemDetailText(
 	rt *cliRuntime,
 	id, title, status, priority, owner string,
 	revision int64,
 	blockedBy []string,
-	waitingNote string,
+	waitingNote, waitingSince string,
+	source *workItemSourceText,
 ) error {
 	pairs := [][2]string{
 		{"ID", id},
@@ -142,6 +162,12 @@ func renderWorkItemDetailText(
 	}
 	if strings.TrimSpace(waitingNote) != "" {
 		pairs = append(pairs, [2]string{"WAITING_NOTE", waitingNote})
+	}
+	if strings.TrimSpace(waitingSince) != "" {
+		pairs = append(pairs, [2]string{"WAITING_SINCE", waitingSince})
+	}
+	if srcText := formatWorkItemSourceText(source); srcText != "" {
+		pairs = append(pairs, [2]string{"SOURCE", srcText})
 	}
 	return rt.printer().WriteKV(pairs)
 }
@@ -250,7 +276,17 @@ func newItemsShowCmd(rt *cliRuntime) *cobra.Command {
 				if rt.isJSON() {
 					return rt.writeJSONOK(resp)
 				}
-				return renderWorkItemDetailText(rt, resp.Id, resp.Title, resp.Status, resp.Priority, resp.OwnerBotName, resp.Revision, resp.BlockedByItemIds, resp.WaitingNote)
+				var src *workItemSourceText
+				if resp.Source != nil {
+					src = &workItemSourceText{
+						sessionID: resp.Source.SessionId,
+						nodeID:    resp.Source.NodeId,
+						seq:       resp.Source.Seq,
+						runID:     resp.Source.RunId,
+						reachable: resp.Source.Reachable,
+					}
+				}
+				return renderWorkItemDetailText(rt, resp.Id, resp.Title, resp.Status, resp.Priority, resp.OwnerBotName, resp.Revision, resp.BlockedByItemIds, resp.WaitingNote, resp.WaitingSince, src)
 			}
 
 			client, err := rt.publicClient(cmd, hint)
@@ -264,7 +300,17 @@ func newItemsShowCmd(rt *cliRuntime) *cobra.Command {
 			if rt.isJSON() {
 				return rt.writeJSONOK(resp)
 			}
-			return renderWorkItemDetailText(rt, resp.Id, resp.Title, resp.Status, resp.Priority, resp.OwnerBotName, resp.Revision, resp.BlockedByItemIds, resp.WaitingNote)
+			var src *workItemSourceText
+			if resp.Source != nil {
+				src = &workItemSourceText{
+					sessionID: resp.Source.SessionId,
+					nodeID:    resp.Source.NodeId,
+					seq:       resp.Source.Seq,
+					runID:     resp.Source.RunId,
+					reachable: resp.Source.Reachable,
+				}
+			}
+			return renderWorkItemDetailText(rt, resp.Id, resp.Title, resp.Status, resp.Priority, resp.OwnerBotName, resp.Revision, resp.BlockedByItemIds, resp.WaitingNote, resp.WaitingSince, src)
 		},
 	}
 }

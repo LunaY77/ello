@@ -52,7 +52,7 @@ func ensurePendingInboxForNeedsYouInTx(ctx context.Context, tx *query.Query, ite
 		return err
 	}
 	for _, cmt := range askRows {
-		if ask := parseAskJSON(cmt.AskJSON, cmt.ID); ask != nil && ask.State == AskStateOpen {
+		if ask := parseAskJSON(cmt.AskJSON, cmt.ID, cmt.CreatedAt); ask != nil && ask.State == AskStateOpen {
 			return nil
 		}
 	}
@@ -108,12 +108,12 @@ func enforceDoneClosingGatesInTx(
 	force bool,
 	forceReason *string,
 	now string,
-) error {
+) (string, error) {
 	if force {
 		if forceReason == nil || strings.TrimSpace(*forceReason) == "" {
-			return errno.WorkItemGateFailed.WithMessage("force=true requires a non-empty force_reason.")
+			return "", errno.WorkItemGateFailed.WithMessage("force=true requires a non-empty force_reason.")
 		}
-		return AppendSystemEventInTx(
+		return appendSystemEventWithIDInTx(
 			ctx,
 			tx,
 			row.ID,
@@ -124,23 +124,23 @@ func enforceDoneClosingGatesInTx(
 
 	var failed []string
 	if err := checkOpenChildrenAndDepsInTx(ctx, tx, row.ID, &failed); err != nil {
-		return err
+		return "", err
 	}
 	if err := checkPendingInboxLinksInTx(ctx, tx, row.ID, &failed); err != nil {
-		return err
+		return "", err
 	}
 	if err := checkLinkedSwarmTasksAndReceiptsInTx(ctx, tx, logger, row, effectiveSwarmTaskID, &failed); err != nil {
-		return err
+		return "", err
 	}
 	if len(failed) > 0 {
-		return errno.WorkItemGateFailed.WithMessage(
+		return "", errno.WorkItemGateFailed.WithMessage(
 			fmt.Sprintf("Work item %q cannot be marked done: %s", row.ID, strings.Join(failed, "; ")),
 		).WithDetails(map[string]string{
 			"item_id":       row.ID,
 			"failed_checks": strings.Join(failed, "; "),
 		})
 	}
-	return nil
+	return "", nil
 }
 
 func checkOpenChildrenAndDepsInTx(ctx context.Context, tx *query.Query, itemID string, failed *[]string) error {
@@ -197,7 +197,7 @@ func checkPendingInboxLinksInTx(ctx context.Context, tx *query.Query, itemID str
 	}
 	var openAskIDs []string
 	for _, cmt := range askRows {
-		if ask := parseAskJSON(cmt.AskJSON, cmt.ID); ask != nil && ask.State == AskStateOpen {
+		if ask := parseAskJSON(cmt.AskJSON, cmt.ID, cmt.CreatedAt); ask != nil && ask.State == AskStateOpen {
 			openAskIDs = append(openAskIDs, cmt.ID)
 		}
 	}

@@ -449,15 +449,23 @@ func (r *ScopedBotRouter) createDelegationSession(
 		return "", err
 	}
 	now := r.db.NowISO()
-	var parentPtr *string
+	var parentPtr, originBotPtr *string
 	if trimmed := strings.TrimSpace(parentSessionID); trimmed != "" {
 		parentPtr = &trimmed
+		if parentRow, pErr := r.db.ReaderQuery.Session.WithContext(ctx).
+			Select(r.db.ReaderQuery.Session.BotID).
+			Where(r.db.ReaderQuery.Session.ID.Eq(trimmed)).
+			First(); pErr == nil && parentRow != nil && parentRow.BotID != "" {
+			ob := parentRow.BotID
+			originBotPtr = &ob
+		}
 	}
 	parentCall := fmt.Sprintf("swarm:%s:%s", swarmID, botRow.ID)
 	row := &model.Session{
 		ID:              sid,
 		SessionKind:     "delegation",
 		BotID:           botRow.ID,
+		OriginBotID:     originBotPtr,
 		ProjectID:       projectID,
 		WorktreeID:      worktreeID,
 		HarnessID:       botRow.DefaultHarnessID,

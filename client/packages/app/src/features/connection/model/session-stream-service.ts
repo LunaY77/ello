@@ -463,9 +463,14 @@ export class SessionStreamService {
         const cachedSession = qc.getQueryData<Session>(
           queryKeys.session(sessionId),
         );
-        const result = dispatchWorkbenchCommand(event.payload, {
+        const normalizedPayload: Record<string, unknown> =
+          event.payload.session_id === undefined
+            ? { ...event.payload, session_id: sessionId }
+            : event.payload;
+        const result = dispatchWorkbenchCommand(normalizedPayload, {
           fallbackBotId: cachedSession?.bot_id ?? null,
           fallbackBotName: cachedSession?.bot_name ?? null,
+          fallbackSessionId: sessionId,
         });
         const commandId =
           typeof event.payload.command_id === 'string'

@@ -330,13 +330,18 @@ func TestWorkItemOrphanNeedsYouGuardAndBlockedByLifecycle(t *testing.T) {
 type recordingWakePort struct {
 	mu       sync.Mutex
 	requests []workitem.CommentWakeRequest
+	nextRes  func(req workitem.CommentWakeRequest) (workitem.CommentWakeResult, error)
 }
 
-func (p *recordingWakePort) WakeSession(_ context.Context, req workitem.CommentWakeRequest) error {
+func (p *recordingWakePort) WakeSession(_ context.Context, req workitem.CommentWakeRequest) (workitem.CommentWakeResult, error) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	p.requests = append(p.requests, req)
-	return nil
+	fn := p.nextRes
+	p.mu.Unlock()
+	if fn != nil {
+		return fn(req)
+	}
+	return workitem.CommentWakeResult{SessionID: req.SessionID}, nil
 }
 
 func (p *recordingWakePort) snapshot() []workitem.CommentWakeRequest {

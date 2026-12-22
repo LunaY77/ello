@@ -12,13 +12,6 @@ import (
 	"github.com/LunaY77/ello/cli/internal/transport"
 )
 
-// ActiveRunSummary is an IDL-generated DTO for the Ello CLI.
-type ActiveRunSummary struct {
-	RunId     string `json:"run_id,omitempty"`
-	Status    string `json:"status,omitempty"`
-	StartedAt string `json:"started_at,omitempty"`
-}
-
 // ActiveRunSummaryView is an IDL-generated DTO for the Ello CLI.
 type ActiveRunSummaryView struct {
 	Id        string `json:"id,omitempty"`
@@ -474,6 +467,7 @@ type BotRuntimeSummary struct {
 	UnreadSessionCount int32  `json:"unread_session_count,omitempty"`
 	LastActiveAt       string `json:"last_active_at,omitempty"`
 	NextScheduledAt    string `json:"next_scheduled_at,omitempty"`
+	SessionCount       int32  `json:"session_count,omitempty"`
 }
 
 // BotSummary is an IDL-generated DTO for the Ello CLI.
@@ -1567,9 +1561,9 @@ type GetBrowserTabRequest struct {
 // GetBrowserTabSnapshotRequest is an IDL-generated DTO for the Ello CLI.
 type GetBrowserTabSnapshotRequest struct {
 	BrowserTabId          string `json:"-"`
-	Delta                 bool   `json:"-"`
-	InteractiveOnly       bool   `json:"-"`
-	Compact               bool   `json:"-"`
+	Delta                 *bool  `json:"-"`
+	InteractiveOnly       *bool  `json:"-"`
+	Compact               *bool  `json:"-"`
 	Selector              string `json:"-"`
 	BotId                 string `json:"-"`
 	SessionId             string `json:"-"`
@@ -2105,8 +2099,8 @@ type HomeSessionResetRequest struct {
 
 // HomeSessionResetResponse is an IDL-generated DTO for the Ello CLI.
 type HomeSessionResetResponse struct {
-	Session           *SessionResponse `json:"session,omitempty"`
-	ArchivedSessionId string           `json:"archived_session_id,omitempty"`
+	Session           *SessionView `json:"session,omitempty"`
+	ArchivedSessionId string       `json:"archived_session_id,omitempty"`
 }
 
 // HostArtifactUploadResponse is an IDL-generated DTO for the Ello CLI.
@@ -3513,6 +3507,7 @@ type InternalWorkItemAskView struct {
 	Recommended string                          `json:"recommended,omitempty"`
 	State       string                          `json:"state,omitempty"`
 	MultiSelect bool                            `json:"multi_select,omitempty"`
+	CreatedAt   string                          `json:"created_at,omitempty"`
 }
 
 // InternalWorkItemAttachmentResponse is an IDL-generated DTO for the Ello CLI.
@@ -3529,17 +3524,18 @@ type InternalWorkItemAttachmentResponse struct {
 
 // InternalWorkItemCommentView is an IDL-generated DTO for the Ello CLI.
 type InternalWorkItemCommentView struct {
-	Id               string                   `json:"id,omitempty"`
-	ItemId           string                   `json:"item_id,omitempty"`
-	AuthorKind       string                   `json:"author_kind,omitempty"`
-	AuthorBotId      string                   `json:"author_bot_id,omitempty"`
-	Body             string                   `json:"body,omitempty"`
-	Attachments      []string                 `json:"attachments,omitempty"`
-	CreatedAt        string                   `json:"created_at,omitempty"`
-	Kind             string                   `json:"kind,omitempty"`
-	Ask              *InternalWorkItemAskView `json:"ask,omitempty"`
-	ReplyToCommentId string                   `json:"reply_to_comment_id,omitempty"`
-	ReplyToQuestion  string                   `json:"reply_to_question,omitempty"`
+	Id               string                      `json:"id,omitempty"`
+	ItemId           string                      `json:"item_id,omitempty"`
+	AuthorKind       string                      `json:"author_kind,omitempty"`
+	AuthorBotId      string                      `json:"author_bot_id,omitempty"`
+	Body             string                      `json:"body,omitempty"`
+	Attachments      []string                    `json:"attachments,omitempty"`
+	CreatedAt        string                      `json:"created_at,omitempty"`
+	Kind             string                      `json:"kind,omitempty"`
+	Ask              *InternalWorkItemAskView    `json:"ask,omitempty"`
+	ReplyToCommentId string                      `json:"reply_to_comment_id,omitempty"`
+	ReplyToQuestion  string                      `json:"reply_to_question,omitempty"`
+	Source           *InternalWorkItemSourceView `json:"source,omitempty"`
 }
 
 // InternalWorkItemDependencyView is an IDL-generated DTO for the Ello CLI.
@@ -3582,6 +3578,8 @@ type InternalWorkItemDetailView struct {
 	Links             []InternalWorkItemLinkView       `json:"links,omitempty"`
 	ActiveAsk         *InternalWorkItemAskView         `json:"active_ask,omitempty"`
 	Comments          []InternalWorkItemCommentView    `json:"comments,omitempty"`
+	Source            *InternalWorkItemSourceView      `json:"source,omitempty"`
+	WaitingSince      string                           `json:"waiting_since,omitempty"`
 }
 
 // InternalWorkItemLinkView is an IDL-generated DTO for the Ello CLI.
@@ -3622,6 +3620,15 @@ type InternalWorkItemShareView struct {
 	CreatedAt      string `json:"created_at,omitempty"`
 }
 
+// InternalWorkItemSourceView is an IDL-generated DTO for the Ello CLI.
+type InternalWorkItemSourceView struct {
+	SessionId string `json:"session_id,omitempty"`
+	NodeId    string `json:"node_id,omitempty"`
+	Seq       int64  `json:"seq,omitempty"`
+	RunId     string `json:"run_id,omitempty"`
+	Reachable bool   `json:"reachable,omitempty"`
+}
+
 // InternalWorkItemView is an IDL-generated DTO for the Ello CLI.
 type InternalWorkItemView struct {
 	Id                string                           `json:"id,omitempty"`
@@ -3651,6 +3658,8 @@ type InternalWorkItemView struct {
 	UpdatedAt         string                           `json:"updated_at,omitempty"`
 	ClosedAt          string                           `json:"closed_at,omitempty"`
 	ActiveAsk         *InternalWorkItemAskView         `json:"active_ask,omitempty"`
+	Source            *InternalWorkItemSourceView      `json:"source,omitempty"`
+	WaitingSince      string                           `json:"waiting_since,omitempty"`
 }
 
 // InternalWorkbenchBrowserOpenRequest is an IDL-generated DTO for the Ello CLI.
@@ -4053,7 +4062,7 @@ type ListBotMemoryRequest struct {
 	BotId         string `json:"-"`
 	Cursor        string `json:"-"`
 	Limit         int32  `json:"-"`
-	IncludeManual bool   `json:"-"`
+	IncludeManual *bool  `json:"-"`
 }
 
 // ListBotProjectsRequest is an IDL-generated DTO for the Ello CLI.
@@ -4071,7 +4080,7 @@ type ListBotTidyRunsRequest struct {
 // ListBotsRequest is an IDL-generated DTO for the Ello CLI.
 type ListBotsRequest struct {
 	IncludeArchived bool   `json:"-"`
-	IncludePaused   bool   `json:"-"`
+	IncludePaused   *bool  `json:"-"`
 	Cursor          string `json:"-"`
 	Limit           int32  `json:"-"`
 	FolderId        string `json:"-"`
@@ -4182,7 +4191,7 @@ type ListProjectMemoryRequest struct {
 	ProjectId     string `json:"-"`
 	Cursor        string `json:"-"`
 	Limit         int32  `json:"-"`
-	IncludeManual bool   `json:"-"`
+	IncludeManual *bool  `json:"-"`
 }
 
 // ListProjectReposRequest is an IDL-generated DTO for the Ello CLI.
@@ -4217,12 +4226,15 @@ type ListSessionQueueRequest struct {
 
 // ListSessionRecordsRequest is an IDL-generated DTO for the Ello CLI.
 type ListSessionRecordsRequest struct {
-	Sid       string `json:"-"`
-	AfterSeq  int64  `json:"-"`
-	BeforeSeq int64  `json:"-"`
-	Cursor    string `json:"-"`
-	Limit     int32  `json:"-"`
-	Branch    string `json:"-"`
+	Sid         string `json:"-"`
+	AfterSeq    int64  `json:"-"`
+	BeforeSeq   int64  `json:"-"`
+	Cursor      string `json:"-"`
+	Limit       int32  `json:"-"`
+	Branch      string `json:"-"`
+	AroundSeq   int64  `json:"-"`
+	BeforeLimit int32  `json:"-"`
+	AfterLimit  int32  `json:"-"`
 }
 
 // ListSessionsRequest is an IDL-generated DTO for the Ello CLI.
@@ -4233,11 +4245,13 @@ type ListSessionsRequest struct {
 	SessionKind      string `json:"-"`
 	IncludeEphemeral bool   `json:"-"`
 	IncludeArchived  bool   `json:"-"`
-	IncludeHome      bool   `json:"-"`
+	IncludeHome      *bool  `json:"-"`
 	UnreadOnly       bool   `json:"-"`
 	Q                string `json:"-"`
 	Cursor           string `json:"-"`
 	Limit            int32  `json:"-"`
+	OriginBotId      string `json:"-"`
+	Live             *bool  `json:"-"`
 }
 
 // ListSkillsRequest is an IDL-generated DTO for the Ello CLI.
@@ -4759,7 +4773,7 @@ type ProjectReposResponse struct {
 type PromoteSessionQueueItemRequest struct {
 	Sid                string `json:"-"`
 	Qid                string `json:"-"`
-	Interrupt          bool   `json:"-"`
+	Interrupt          *bool  `json:"-"`
 	InterruptActiveRun bool   `json:"interrupt_active_run,omitempty"`
 }
 
@@ -5198,24 +5212,6 @@ type SessionBranchesResponse struct {
 	Groups        []BranchGroupView `json:"groups,omitempty"`
 }
 
-// SessionContextStats is an IDL-generated DTO for the Ello CLI.
-type SessionContextStats struct {
-	Tokens     int32            `json:"tokens,omitempty"`
-	PrevTokens int32            `json:"prev_tokens,omitempty"`
-	Window     int32            `json:"window,omitempty"`
-	Breakdown  map[string]int32 `json:"breakdown,omitempty"`
-}
-
-// SessionEffectiveConfig is an IDL-generated DTO for the Ello CLI.
-type SessionEffectiveConfig struct {
-	Model          string `json:"model,omitempty"`
-	FallbackModel  string `json:"fallback_model,omitempty"`
-	Effort         string `json:"effort,omitempty"`
-	Fast           bool   `json:"fast,omitempty"`
-	PermissionMode string `json:"permission_mode,omitempty"`
-	ComputerTarget string `json:"computer_target,omitempty"`
-}
-
 // SessionEmptyResponse is an IDL-generated DTO for the Ello CLI.
 type SessionEmptyResponse struct {
 }
@@ -5225,15 +5221,7 @@ type SessionListResponse struct {
 	Items      []SessionView `json:"items,omitempty"`
 	NextCursor string        `json:"next_cursor,omitempty"`
 	HasMore    bool          `json:"has_more,omitempty"`
-}
-
-// SessionOverrides is an IDL-generated DTO for the Ello CLI.
-type SessionOverrides struct {
-	Model          string `json:"model,omitempty"`
-	Effort         string `json:"effort,omitempty"`
-	Fast           bool   `json:"fast,omitempty"`
-	PermissionMode string `json:"permission_mode,omitempty"`
-	ComputerTarget string `json:"computer_target,omitempty"`
+	Total      int32         `json:"total,omitempty"`
 }
 
 // SessionOverridesView is an IDL-generated DTO for the Ello CLI.
@@ -5252,45 +5240,11 @@ type SessionQueueListResponse struct {
 
 // SessionRecordsResponse is an IDL-generated DTO for the Ello CLI.
 type SessionRecordsResponse struct {
-	Items      []RecordItemView `json:"items,omitempty"`
-	NextCursor string           `json:"next_cursor,omitempty"`
-	HasMore    bool             `json:"has_more,omitempty"`
-}
-
-// SessionResponse is an IDL-generated DTO for the Ello CLI.
-type SessionResponse struct {
-	Id                  string                  `json:"id,omitempty"`
-	SessionKind         string                  `json:"session_kind,omitempty"`
-	BotId               string                  `json:"bot_id,omitempty"`
-	BotName             string                  `json:"bot_name,omitempty"`
-	ProjectId           string                  `json:"project_id,omitempty"`
-	WorktreeId          string                  `json:"worktree_id,omitempty"`
-	Branch              string                  `json:"branch,omitempty"`
-	HarnessId           string                  `json:"harness_id,omitempty"`
-	HarnessRefValid     bool                    `json:"harness_ref_valid,omitempty"`
-	Title               string                  `json:"title,omitempty"`
-	Pinned              bool                    `json:"pinned,omitempty"`
-	Muted               bool                    `json:"muted,omitempty"`
-	Ephemeral           bool                    `json:"ephemeral,omitempty"`
-	ArchivedAt          string                  `json:"archived_at,omitempty"`
-	ParentSessionId     string                  `json:"parent_session_id,omitempty"`
-	ParentCallId        string                  `json:"parent_call_id,omitempty"`
-	ForkedFromSessionId string                  `json:"forked_from_session_id,omitempty"`
-	ForkedAtNodeId      string                  `json:"forked_at_node_id,omitempty"`
-	LatestSeq           int64                   `json:"latest_seq,omitempty"`
-	LastReadSeq         int64                   `json:"last_read_seq,omitempty"`
-	UnreadCount         int64                   `json:"unread_count,omitempty"`
-	Revision            int64                   `json:"revision,omitempty"`
-	CreatedAt           string                  `json:"created_at,omitempty"`
-	UpdatedAt           string                  `json:"updated_at,omitempty"`
-	Overrides           *SessionOverrides       `json:"overrides,omitempty"`
-	EffectiveConfig     *SessionEffectiveConfig `json:"effective_config,omitempty"`
-	Context             *SessionContextStats    `json:"context,omitempty"`
-	ActiveRun           *ActiveRunSummary       `json:"active_run,omitempty"`
-	QueuedCount         int32                   `json:"queued_count,omitempty"`
-	SideChats           []SideChatSummary       `json:"side_chats,omitempty"`
-	LastSuggestion      string                  `json:"last_suggestion,omitempty"`
-	CliResumeCommand    string                  `json:"cli_resume_command,omitempty"`
+	Items         []RecordItemView `json:"items,omitempty"`
+	NextCursor    string           `json:"next_cursor,omitempty"`
+	HasMore       bool             `json:"has_more,omitempty"`
+	HasMoreBefore bool             `json:"has_more_before,omitempty"`
+	HasMoreAfter  bool             `json:"has_more_after,omitempty"`
 }
 
 // SessionView is an IDL-generated DTO for the Ello CLI.
@@ -5327,6 +5281,11 @@ type SessionView struct {
 	Revision            int64                 `json:"revision,omitempty"`
 	CreatedAt           string                `json:"created_at,omitempty"`
 	UpdatedAt           string                `json:"updated_at,omitempty"`
+	LastMessagePreview  string                `json:"last_message_preview,omitempty"`
+	OriginBotId         string                `json:"origin_bot_id,omitempty"`
+	OriginBotName       string                `json:"origin_bot_name,omitempty"`
+	OriginWorkflowId    string                `json:"origin_workflow_id,omitempty"`
+	OriginWorkflowName  string                `json:"origin_workflow_name,omitempty"`
 }
 
 // SessionVisualResponse is an IDL-generated DTO for the Ello CLI.
@@ -5338,20 +5297,14 @@ type SessionVisualResponse struct {
 	LocalImages    map[string]string `json:"local_images,omitempty"`
 }
 
-// SideChatSummary is an IDL-generated DTO for the Ello CLI.
-type SideChatSummary struct {
-	Id             string `json:"id,omitempty"`
-	Title          string `json:"title,omitempty"`
-	ForkedAtNodeId string `json:"forked_at_node_id,omitempty"`
-	UpdatedAt      string `json:"updated_at,omitempty"`
-}
-
 // SideChatSummaryView is an IDL-generated DTO for the Ello CLI.
 type SideChatSummaryView struct {
 	Id             string `json:"id,omitempty"`
 	Title          string `json:"title,omitempty"`
 	ForkedAtNodeId string `json:"forked_at_node_id,omitempty"`
 	UpdatedAt      string `json:"updated_at,omitempty"`
+	Status         string `json:"status,omitempty"`
+	HasActiveRun   bool   `json:"has_active_run,omitempty"`
 }
 
 // SignalTerminalRequest is an IDL-generated DTO for the Ello CLI.
@@ -5904,6 +5857,7 @@ type WorkItemAskView struct {
 	Recommended string                  `json:"recommended,omitempty"`
 	State       string                  `json:"state,omitempty"`
 	MultiSelect bool                    `json:"multi_select,omitempty"`
+	CreatedAt   string                  `json:"created_at,omitempty"`
 }
 
 // WorkItemAttachmentView is an IDL-generated DTO for the Ello CLI.
@@ -5925,17 +5879,18 @@ type WorkItemCommentListResponse struct {
 
 // WorkItemCommentView is an IDL-generated DTO for the Ello CLI.
 type WorkItemCommentView struct {
-	Id               string           `json:"id,omitempty"`
-	ItemId           string           `json:"item_id,omitempty"`
-	AuthorKind       string           `json:"author_kind,omitempty"`
-	AuthorBotId      string           `json:"author_bot_id,omitempty"`
-	Body             string           `json:"body,omitempty"`
-	Attachments      []string         `json:"attachments,omitempty"`
-	CreatedAt        string           `json:"created_at,omitempty"`
-	Kind             string           `json:"kind,omitempty"`
-	Ask              *WorkItemAskView `json:"ask,omitempty"`
-	ReplyToCommentId string           `json:"reply_to_comment_id,omitempty"`
-	ReplyToQuestion  string           `json:"reply_to_question,omitempty"`
+	Id               string              `json:"id,omitempty"`
+	ItemId           string              `json:"item_id,omitempty"`
+	AuthorKind       string              `json:"author_kind,omitempty"`
+	AuthorBotId      string              `json:"author_bot_id,omitempty"`
+	Body             string              `json:"body,omitempty"`
+	Attachments      []string            `json:"attachments,omitempty"`
+	CreatedAt        string              `json:"created_at,omitempty"`
+	Kind             string              `json:"kind,omitempty"`
+	Ask              *WorkItemAskView    `json:"ask,omitempty"`
+	ReplyToCommentId string              `json:"reply_to_comment_id,omitempty"`
+	ReplyToQuestion  string              `json:"reply_to_question,omitempty"`
+	Source           *WorkItemSourceView `json:"source,omitempty"`
 }
 
 // WorkItemDependencyView is an IDL-generated DTO for the Ello CLI.
@@ -5979,6 +5934,8 @@ type WorkItemDetailView struct {
 	GithubPrSnapshot  *GitHubLinkSnapshotView  `json:"github_pr_snapshot,omitempty"`
 	ActiveAsk         *WorkItemAskView         `json:"active_ask,omitempty"`
 	Comments          []WorkItemCommentView    `json:"comments,omitempty"`
+	Source            *WorkItemSourceView      `json:"source,omitempty"`
+	WaitingSince      string                   `json:"waiting_since,omitempty"`
 }
 
 // WorkItemLinkView is an IDL-generated DTO for the Ello CLI.
@@ -6008,6 +5965,15 @@ type WorkItemProgressSummary struct {
 	NeedsYou   int32 `json:"needs_you,omitempty"`
 	Waiting    int32 `json:"waiting,omitempty"`
 	Cancelled  int32 `json:"cancelled,omitempty"`
+}
+
+// WorkItemSourceView is an IDL-generated DTO for the Ello CLI.
+type WorkItemSourceView struct {
+	SessionId string `json:"session_id,omitempty"`
+	NodeId    string `json:"node_id,omitempty"`
+	Seq       int64  `json:"seq,omitempty"`
+	RunId     string `json:"run_id,omitempty"`
+	Reachable bool   `json:"reachable,omitempty"`
 }
 
 // WorkItemView is an IDL-generated DTO for the Ello CLI.
@@ -6040,6 +6006,8 @@ type WorkItemView struct {
 	ClosedAt          string                   `json:"closed_at,omitempty"`
 	GithubPrSnapshot  *GitHubLinkSnapshotView  `json:"github_pr_snapshot,omitempty"`
 	ActiveAsk         *WorkItemAskView         `json:"active_ask,omitempty"`
+	Source            *WorkItemSourceView      `json:"source,omitempty"`
+	WaitingSince      string                   `json:"waiting_since,omitempty"`
 }
 
 // WorkbenchAckRequest is an IDL-generated DTO for the Ello CLI.
@@ -7567,14 +7535,14 @@ func (c *Client) GetBrowserTabSnapshot(ctx context.Context, req *GetBrowserTabSn
 	routePath = strings.ReplaceAll(routePath, "{browser_tab_id}", encodedBrowserTabId)
 	if req != nil {
 		query = make(url.Values)
-		if req.Delta {
-			query.Set("delta", "true")
+		if req.Delta != nil {
+			query.Set("delta", strconv.FormatBool(*req.Delta))
 		}
-		if req.InteractiveOnly {
-			query.Set("interactive_only", "true")
+		if req.InteractiveOnly != nil {
+			query.Set("interactive_only", strconv.FormatBool(*req.InteractiveOnly))
 		}
-		if req.Compact {
-			query.Set("compact", "true")
+		if req.Compact != nil {
+			query.Set("compact", strconv.FormatBool(*req.Compact))
 		}
 		if req.Selector != "" {
 			query.Set("selector", req.Selector)
@@ -9865,8 +9833,8 @@ func (c *Client) ListBotMemory(ctx context.Context, req *ListBotMemoryRequest) (
 		if req.Limit != 0 {
 			query.Set("limit", strconv.FormatInt(int64(req.Limit), 10))
 		}
-		if req.IncludeManual {
-			query.Set("include_manual", "true")
+		if req.IncludeManual != nil {
+			query.Set("include_manual", strconv.FormatBool(*req.IncludeManual))
 		}
 	}
 	var body any
@@ -9937,8 +9905,8 @@ func (c *Client) ListBots(ctx context.Context, req *ListBotsRequest) (*BotPage, 
 		if req.IncludeArchived {
 			query.Set("include_archived", "true")
 		}
-		if req.IncludePaused {
-			query.Set("include_paused", "true")
+		if req.IncludePaused != nil {
+			query.Set("include_paused", strconv.FormatBool(*req.IncludePaused))
 		}
 		if req.Cursor != "" {
 			query.Set("cursor", req.Cursor)
@@ -10336,8 +10304,8 @@ func (c *Client) ListProjectMemory(ctx context.Context, req *ListProjectMemoryRe
 		if req.Limit != 0 {
 			query.Set("limit", strconv.FormatInt(int64(req.Limit), 10))
 		}
-		if req.IncludeManual {
-			query.Set("include_manual", "true")
+		if req.IncludeManual != nil {
+			query.Set("include_manual", strconv.FormatBool(*req.IncludeManual))
 		}
 	}
 	var body any
@@ -10498,6 +10466,15 @@ func (c *Client) ListSessionRecords(ctx context.Context, req *ListSessionRecords
 		if req.Branch != "" {
 			query.Set("branch", req.Branch)
 		}
+		if req.AroundSeq != 0 {
+			query.Set("around_seq", strconv.FormatInt(int64(req.AroundSeq), 10))
+		}
+		if req.BeforeLimit != 0 {
+			query.Set("before_limit", strconv.FormatInt(int64(req.BeforeLimit), 10))
+		}
+		if req.AfterLimit != 0 {
+			query.Set("after_limit", strconv.FormatInt(int64(req.AfterLimit), 10))
+		}
 	}
 	var body any
 	var resp SessionRecordsResponse
@@ -10531,8 +10508,8 @@ func (c *Client) ListSessions(ctx context.Context, req *ListSessionsRequest) (*S
 		if req.IncludeArchived {
 			query.Set("include_archived", "true")
 		}
-		if req.IncludeHome {
-			query.Set("include_home", "true")
+		if req.IncludeHome != nil {
+			query.Set("include_home", strconv.FormatBool(*req.IncludeHome))
 		}
 		if req.UnreadOnly {
 			query.Set("unread_only", "true")
@@ -10545,6 +10522,12 @@ func (c *Client) ListSessions(ctx context.Context, req *ListSessionsRequest) (*S
 		}
 		if req.Limit != 0 {
 			query.Set("limit", strconv.FormatInt(int64(req.Limit), 10))
+		}
+		if req.OriginBotId != "" {
+			query.Set("origin_bot_id", req.OriginBotId)
+		}
+		if req.Live != nil {
+			query.Set("live", strconv.FormatBool(*req.Live))
 		}
 	}
 	var body any
@@ -11194,8 +11177,8 @@ func (c *Client) PromoteSessionQueueItem(ctx context.Context, req *PromoteSessio
 	routePath = strings.ReplaceAll(routePath, "{qid}", encodedQid)
 	if req != nil {
 		query = make(url.Values)
-		if req.Interrupt {
-			query.Set("interrupt", "true")
+		if req.Interrupt != nil {
+			query.Set("interrupt", strconv.FormatBool(*req.Interrupt))
 		}
 	}
 	var body any

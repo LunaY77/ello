@@ -2629,12 +2629,6 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
   schemas: {
-    /** @description ActiveRunSummary describes a currently running run on a session. */
-    ActiveRunSummary: {
-      run_id: string;
-      started_at?: string | null;
-      status: components['schemas']['RunStatus'];
-    };
     /** @description ActiveRunSummaryView summarizes a session's currently active run. */
     ActiveRunSummaryView: {
       id: string;
@@ -3100,6 +3094,8 @@ export interface components {
       next_scheduled_at?: string | null;
       /** Format: int32 */
       pending_inbox_count: number;
+      /** Format: int32 */
+      session_count: number;
       /** Format: int32 */
       unread_session_count: number;
     };
@@ -4496,7 +4492,7 @@ export interface components {
     /** @description HomeSessionResetResponse returns the newly rotated Home Chat and archived session ID. */
     HomeSessionResetResponse: {
       archived_session_id: string;
-      session: components['schemas']['SessionResponse'];
+      session: components['schemas']['SessionView'];
     };
     /** @description HostArtifactUploadResponse is returned with HTTP 201 Created by POST /v1/hosts/:host_id/artifacts. */
     HostArtifactUploadResponse: {
@@ -5393,27 +5389,6 @@ export interface components {
       root_session_id: string;
       session_id: string;
     };
-    /** @description SessionContextStats reports token window statistics on a session. */
-    SessionContextStats: {
-      breakdown: {
-        [key: string]: number;
-      };
-      /** Format: int32 */
-      prev_tokens: number;
-      /** Format: int32 */
-      tokens: number;
-      /** Format: int32 */
-      window: number;
-    };
-    /** @description SessionEffectiveConfig captures resolved runtime defaults on a session. */
-    SessionEffectiveConfig: {
-      computer_target: components['schemas']['ComputerTarget'];
-      effort: components['schemas']['ReasoningEffortLevel'];
-      fallback_model?: string | null;
-      fast: boolean;
-      model?: string | null;
-      permission_mode: components['schemas']['SessionPermissionMode'];
-    };
     /** @description SessionEmptyResponse represents an empty HTTP 204 No Content or binary/SSE response. */
     SessionEmptyResponse: Record<string, never>;
     /** @enum {string} */
@@ -5423,14 +5398,8 @@ export interface components {
       has_more: boolean;
       items: components['schemas']['SessionView'][];
       next_cursor?: string | null;
-    };
-    /** @description SessionOverrides captures per-session overrides returned inside SessionResponse. */
-    SessionOverrides: {
-      computer_target?: components['schemas']['ComputerTarget'] | null;
-      effort?: components['schemas']['ReasoningEffortLevel'] | null;
-      fast?: boolean | null;
-      model?: string | null;
-      permission_mode?: components['schemas']['SessionPermissionMode'] | null;
+      /** Format: int32 */
+      total: number;
     };
     /** @description SessionOverridesView captures explicit per-session overrides. */
     SessionOverridesView: {
@@ -5450,48 +5419,10 @@ export interface components {
     /** @description SessionRecordsResponse returns paginated session records. */
     SessionRecordsResponse: {
       has_more: boolean;
+      has_more_after: boolean;
+      has_more_before: boolean;
       items: components['schemas']['RecordItemView'][];
       next_cursor?: string | null;
-    };
-    /** @description SessionResponse matches the canonical session view returned by home-session reset. */
-    SessionResponse: {
-      active_run?: components['schemas']['ActiveRunSummary'] | null;
-      archived_at?: string | null;
-      bot_id: string;
-      bot_name: string;
-      branch?: string | null;
-      cli_resume_command?: string | null;
-      context: components['schemas']['SessionContextStats'];
-      created_at: string;
-      effective_config: components['schemas']['SessionEffectiveConfig'];
-      ephemeral: boolean;
-      forked_at_node_id?: string | null;
-      forked_from_session_id?: string | null;
-      harness_id: components['schemas']['HarnessId'];
-      harness_ref_valid: boolean;
-      id: string;
-      /** Format: int64 */
-      last_read_seq: number;
-      last_suggestion?: string | null;
-      /** Format: int64 */
-      latest_seq: number;
-      muted: boolean;
-      overrides: components['schemas']['SessionOverrides'];
-      parent_call_id?: string | null;
-      parent_session_id?: string | null;
-      pinned: boolean;
-      project_id?: string | null;
-      /** Format: int32 */
-      queued_count: number;
-      /** Format: int64 */
-      revision: number;
-      session_kind: components['schemas']['SessionKind'];
-      side_chats: components['schemas']['SideChatSummary'][];
-      title: string;
-      /** Format: int64 */
-      unread_count: number;
-      updated_at: string;
-      worktree_id?: string | null;
     };
     /** @description SessionView is the hydrated control-plane view of a session. */
     SessionView: {
@@ -5507,15 +5438,20 @@ export interface components {
       ephemeral: boolean;
       forked_at_node_id?: string | null;
       forked_from_session_id?: string | null;
-      harness_id: string;
+      harness_id: components['schemas']['HarnessId'];
       harness_ref_valid: boolean;
       id: string;
+      last_message_preview: string;
       /** Format: int64 */
       last_read_seq: number;
       last_suggestion?: string | null;
       /** Format: int64 */
       latest_seq: number;
       muted: boolean;
+      origin_bot_id?: string | null;
+      origin_bot_name?: string | null;
+      origin_workflow_id?: string | null;
+      origin_workflow_name?: string | null;
       overrides: components['schemas']['SessionOverridesView'];
       parent_call_id?: string | null;
       parent_session_id?: string | null;
@@ -5545,17 +5481,14 @@ export interface components {
     };
     /** @enum {string} */
     SideChatMergeMode: 'summary' | 'verbatim_tail';
-    /** @description SideChatSummary describes a forked side-chat attached to a session. */
-    SideChatSummary: {
-      forked_at_node_id?: string | null;
-      id: string;
-      title: string;
-      updated_at: string;
-    };
-    /** @description SideChatSummaryView summarizes an ephemeral btw side-chat attached to a session. */
+    /** @enum {string} */
+    SideChatStatus: 'active' | 'merged' | 'promoted';
+    /** @description SideChatSummaryView summarizes an ephemeral or promoted btw side-chat attached to a session. */
     SideChatSummaryView: {
       forked_at_node_id?: string | null;
+      has_active_run: boolean;
       id: string;
+      status: components['schemas']['SideChatStatus'];
       title: string;
       updated_at: string;
     };
@@ -6134,6 +6067,7 @@ export interface components {
     /** @description WorkItemAskView is the structured question payload embedded on kind="ask" comments and projected on WorkItemView.active_ask. */
     WorkItemAskView: {
       comment_id: string;
+      created_at: string;
       inbox_item_id: string;
       multi_select: boolean;
       options: components['schemas']['WorkItemAskOptionView'][];
@@ -6172,6 +6106,7 @@ export interface components {
       kind?: string | null;
       reply_to_comment_id?: string | null;
       reply_to_question?: string | null;
+      source?: components['schemas']['WorkItemSourceView'] | null;
     };
     /** @description WorkItemDependencyView represents a single directed dependency edge. */
     WorkItemDependencyView: {
@@ -6210,11 +6145,13 @@ export interface components {
       /** Format: int64 */
       revision: number;
       session_id?: string | null;
+      source?: components['schemas']['WorkItemSourceView'] | null;
       status: components['schemas']['WorkItemStatus'];
       swarm_task_id?: string | null;
       title: string;
       updated_at: string;
       waiting_note?: string | null;
+      waiting_since?: string | null;
       worktree_branch?: string | null;
       worktree_id?: string | null;
     };
@@ -6262,6 +6199,15 @@ export interface components {
       /** Format: int32 */
       waiting: number;
     };
+    /** @description WorkItemSourceView anchors a work item or comment to the originating session timeline node. */
+    WorkItemSourceView: {
+      node_id: string;
+      reachable: boolean;
+      run_id?: string | null;
+      /** Format: int64 */
+      seq: number;
+      session_id: string;
+    };
     /** @enum {string} */
     WorkItemStatus:
       | 'planned'
@@ -6297,11 +6243,13 @@ export interface components {
       /** Format: int64 */
       revision: number;
       session_id?: string | null;
+      source?: components['schemas']['WorkItemSourceView'] | null;
       status: components['schemas']['WorkItemStatus'];
       swarm_task_id?: string | null;
       title: string;
       updated_at: string;
       waiting_note?: string | null;
+      waiting_since?: string | null;
       worktree_branch?: string | null;
       worktree_id?: string | null;
     };
@@ -9689,6 +9637,8 @@ export interface operations {
         q?: string | null;
         cursor?: string | null;
         limit?: number | null;
+        origin_bot_id?: string | null;
+        live?: boolean | null;
       };
       header?: never;
       path?: never;
@@ -10126,6 +10076,9 @@ export interface operations {
         cursor?: string | null;
         limit?: number | null;
         branch?: string | null;
+        around_seq?: number | null;
+        before_limit?: number | null;
+        after_limit?: number | null;
       };
       header?: never;
       path: {

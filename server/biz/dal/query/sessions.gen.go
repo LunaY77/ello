@@ -60,6 +60,9 @@ func newSession(db *gorm.DB, opts ...gen.DOOption) session {
 	_session.ContextWindow = field.NewInt64(tableName, "context_window")
 	_session.ContextBreakdownJSON = field.NewString(tableName, "context_breakdown_json")
 	_session.LastSuggestion = field.NewString(tableName, "last_suggestion")
+	_session.LastMessagePreview = field.NewString(tableName, "last_message_preview")
+	_session.OriginBotID = field.NewString(tableName, "origin_bot_id")
+	_session.OriginWorkflowID = field.NewString(tableName, "origin_workflow_id")
 	_session.Revision = field.NewInt64(tableName, "revision")
 	_session.CreatedAt = field.NewString(tableName, "created_at")
 	_session.UpdatedAt = field.NewString(tableName, "updated_at")
@@ -105,6 +108,9 @@ type session struct {
 	ContextWindow          field.Int64
 	ContextBreakdownJSON   field.String
 	LastSuggestion         field.String
+	LastMessagePreview     field.String
+	OriginBotID            field.String
+	OriginWorkflowID       field.String
 	Revision               field.Int64
 	CreatedAt              field.String
 	UpdatedAt              field.String
@@ -156,6 +162,9 @@ func (s *session) updateTableName(table string) *session {
 	s.ContextWindow = field.NewInt64(table, "context_window")
 	s.ContextBreakdownJSON = field.NewString(table, "context_breakdown_json")
 	s.LastSuggestion = field.NewString(table, "last_suggestion")
+	s.LastMessagePreview = field.NewString(table, "last_message_preview")
+	s.OriginBotID = field.NewString(table, "origin_bot_id")
+	s.OriginWorkflowID = field.NewString(table, "origin_workflow_id")
 	s.Revision = field.NewInt64(table, "revision")
 	s.CreatedAt = field.NewString(table, "created_at")
 	s.UpdatedAt = field.NewString(table, "updated_at")
@@ -183,7 +192,7 @@ func (s *session) GetFieldByName(fieldName string) (field.OrderExpr, bool) {
 }
 
 func (s *session) fillFieldMap() {
-	s.fieldMap = make(map[string]field.Expr, 35)
+	s.fieldMap = make(map[string]field.Expr, 38)
 	s.fieldMap["id"] = s.ID
 	s.fieldMap["session_kind"] = s.SessionKind
 	s.fieldMap["bot_id"] = s.BotID
@@ -216,6 +225,9 @@ func (s *session) fillFieldMap() {
 	s.fieldMap["context_window"] = s.ContextWindow
 	s.fieldMap["context_breakdown_json"] = s.ContextBreakdownJSON
 	s.fieldMap["last_suggestion"] = s.LastSuggestion
+	s.fieldMap["last_message_preview"] = s.LastMessagePreview
+	s.fieldMap["origin_bot_id"] = s.OriginBotID
+	s.fieldMap["origin_workflow_id"] = s.OriginWorkflowID
 	s.fieldMap["revision"] = s.Revision
 	s.fieldMap["created_at"] = s.CreatedAt
 	s.fieldMap["updated_at"] = s.UpdatedAt

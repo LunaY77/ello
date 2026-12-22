@@ -1,26 +1,6 @@
 {
   "components": {
     "schemas": {
-      "ActiveRunSummary": {
-        "description": "ActiveRunSummary describes a currently running run on a session.",
-        "properties": {
-          "run_id": {
-            "type": "string"
-          },
-          "started_at": {
-            "nullable": true,
-            "type": "string"
-          },
-          "status": {
-            "$ref": "#/components/schemas/RunStatus"
-          }
-        },
-        "required": [
-          "run_id",
-          "status"
-        ],
-        "type": "object"
-      },
       "ActiveRunSummaryView": {
         "description": "ActiveRunSummaryView summarizes a session's currently active run.",
         "properties": {
@@ -1570,6 +1550,10 @@
             "format": "int32",
             "type": "integer"
           },
+          "session_count": {
+            "format": "int32",
+            "type": "integer"
+          },
           "unread_session_count": {
             "format": "int32",
             "type": "integer"
@@ -1578,6 +1562,7 @@
         "required": [
           "active_run_count",
           "pending_inbox_count",
+          "session_count",
           "unread_session_count"
         ],
         "type": "object"
@@ -6243,7 +6228,7 @@
             "type": "string"
           },
           "session": {
-            "$ref": "#/components/schemas/SessionResponse"
+            "$ref": "#/components/schemas/SessionView"
           }
         },
         "required": [
@@ -9218,69 +9203,6 @@
         ],
         "type": "object"
       },
-      "SessionContextStats": {
-        "description": "SessionContextStats reports token window statistics on a session.",
-        "properties": {
-          "breakdown": {
-            "additionalProperties": {
-              "format": "int32",
-              "type": "integer"
-            },
-            "type": "object"
-          },
-          "prev_tokens": {
-            "format": "int32",
-            "type": "integer"
-          },
-          "tokens": {
-            "format": "int32",
-            "type": "integer"
-          },
-          "window": {
-            "format": "int32",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "breakdown",
-          "prev_tokens",
-          "tokens",
-          "window"
-        ],
-        "type": "object"
-      },
-      "SessionEffectiveConfig": {
-        "description": "SessionEffectiveConfig captures resolved runtime defaults on a session.",
-        "properties": {
-          "computer_target": {
-            "$ref": "#/components/schemas/ComputerTarget"
-          },
-          "effort": {
-            "$ref": "#/components/schemas/ReasoningEffortLevel"
-          },
-          "fallback_model": {
-            "nullable": true,
-            "type": "string"
-          },
-          "fast": {
-            "type": "boolean"
-          },
-          "model": {
-            "nullable": true,
-            "type": "string"
-          },
-          "permission_mode": {
-            "$ref": "#/components/schemas/SessionPermissionMode"
-          }
-        },
-        "required": [
-          "computer_target",
-          "effort",
-          "fast",
-          "permission_mode"
-        ],
-        "type": "object"
-      },
       "SessionEmptyResponse": {
         "description": "SessionEmptyResponse represents an empty HTTP 204 No Content or binary/SSE response.",
         "properties": {},
@@ -9311,50 +9233,17 @@
           "next_cursor": {
             "nullable": true,
             "type": "string"
+          },
+          "total": {
+            "format": "int32",
+            "type": "integer"
           }
         },
         "required": [
           "has_more",
-          "items"
+          "items",
+          "total"
         ],
-        "type": "object"
-      },
-      "SessionOverrides": {
-        "description": "SessionOverrides captures per-session overrides returned inside SessionResponse.",
-        "properties": {
-          "computer_target": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/ComputerTarget"
-              }
-            ],
-            "nullable": true
-          },
-          "effort": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/ReasoningEffortLevel"
-              }
-            ],
-            "nullable": true
-          },
-          "fast": {
-            "nullable": true,
-            "type": "boolean"
-          },
-          "model": {
-            "nullable": true,
-            "type": "string"
-          },
-          "permission_mode": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/SessionPermissionMode"
-              }
-            ],
-            "nullable": true
-          }
-        },
         "type": "object"
       },
       "SessionOverridesView": {
@@ -9421,6 +9310,12 @@
           "has_more": {
             "type": "boolean"
           },
+          "has_more_after": {
+            "type": "boolean"
+          },
+          "has_more_before": {
+            "type": "boolean"
+          },
           "items": {
             "items": {
               "$ref": "#/components/schemas/RecordItemView"
@@ -9434,155 +9329,9 @@
         },
         "required": [
           "has_more",
+          "has_more_after",
+          "has_more_before",
           "items"
-        ],
-        "type": "object"
-      },
-      "SessionResponse": {
-        "description": "SessionResponse matches the canonical session view returned by home-session reset.",
-        "properties": {
-          "active_run": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/ActiveRunSummary"
-              }
-            ],
-            "nullable": true
-          },
-          "archived_at": {
-            "nullable": true,
-            "type": "string"
-          },
-          "bot_id": {
-            "type": "string"
-          },
-          "bot_name": {
-            "type": "string"
-          },
-          "branch": {
-            "nullable": true,
-            "type": "string"
-          },
-          "cli_resume_command": {
-            "nullable": true,
-            "type": "string"
-          },
-          "context": {
-            "$ref": "#/components/schemas/SessionContextStats"
-          },
-          "created_at": {
-            "type": "string"
-          },
-          "effective_config": {
-            "$ref": "#/components/schemas/SessionEffectiveConfig"
-          },
-          "ephemeral": {
-            "type": "boolean"
-          },
-          "forked_at_node_id": {
-            "nullable": true,
-            "type": "string"
-          },
-          "forked_from_session_id": {
-            "nullable": true,
-            "type": "string"
-          },
-          "harness_id": {
-            "$ref": "#/components/schemas/HarnessId"
-          },
-          "harness_ref_valid": {
-            "type": "boolean"
-          },
-          "id": {
-            "type": "string"
-          },
-          "last_read_seq": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "last_suggestion": {
-            "nullable": true,
-            "type": "string"
-          },
-          "latest_seq": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "muted": {
-            "type": "boolean"
-          },
-          "overrides": {
-            "$ref": "#/components/schemas/SessionOverrides"
-          },
-          "parent_call_id": {
-            "nullable": true,
-            "type": "string"
-          },
-          "parent_session_id": {
-            "nullable": true,
-            "type": "string"
-          },
-          "pinned": {
-            "type": "boolean"
-          },
-          "project_id": {
-            "nullable": true,
-            "type": "string"
-          },
-          "queued_count": {
-            "format": "int32",
-            "type": "integer"
-          },
-          "revision": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "session_kind": {
-            "$ref": "#/components/schemas/SessionKind"
-          },
-          "side_chats": {
-            "items": {
-              "$ref": "#/components/schemas/SideChatSummary"
-            },
-            "type": "array"
-          },
-          "title": {
-            "type": "string"
-          },
-          "unread_count": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "updated_at": {
-            "type": "string"
-          },
-          "worktree_id": {
-            "nullable": true,
-            "type": "string"
-          }
-        },
-        "required": [
-          "bot_id",
-          "bot_name",
-          "context",
-          "created_at",
-          "effective_config",
-          "ephemeral",
-          "harness_id",
-          "harness_ref_valid",
-          "id",
-          "last_read_seq",
-          "latest_seq",
-          "muted",
-          "overrides",
-          "pinned",
-          "queued_count",
-          "revision",
-          "session_kind",
-          "side_chats",
-          "title",
-          "unread_count",
-          "updated_at"
         ],
         "type": "object"
       },
@@ -9636,12 +9385,15 @@
             "type": "string"
           },
           "harness_id": {
-            "type": "string"
+            "$ref": "#/components/schemas/HarnessId"
           },
           "harness_ref_valid": {
             "type": "boolean"
           },
           "id": {
+            "type": "string"
+          },
+          "last_message_preview": {
             "type": "string"
           },
           "last_read_seq": {
@@ -9658,6 +9410,22 @@
           },
           "muted": {
             "type": "boolean"
+          },
+          "origin_bot_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "origin_bot_name": {
+            "nullable": true,
+            "type": "string"
+          },
+          "origin_workflow_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "origin_workflow_name": {
+            "nullable": true,
+            "type": "string"
           },
           "overrides": {
             "$ref": "#/components/schemas/SessionOverridesView"
@@ -9719,6 +9487,7 @@
           "harness_id",
           "harness_ref_valid",
           "id",
+          "last_message_preview",
           "last_read_seq",
           "latest_seq",
           "muted",
@@ -9772,39 +9541,29 @@
         ],
         "type": "string"
       },
-      "SideChatSummary": {
-        "description": "SideChatSummary describes a forked side-chat attached to a session.",
-        "properties": {
-          "forked_at_node_id": {
-            "nullable": true,
-            "type": "string"
-          },
-          "id": {
-            "type": "string"
-          },
-          "title": {
-            "type": "string"
-          },
-          "updated_at": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "id",
-          "title",
-          "updated_at"
+      "SideChatStatus": {
+        "enum": [
+          "active",
+          "merged",
+          "promoted"
         ],
-        "type": "object"
+        "type": "string"
       },
       "SideChatSummaryView": {
-        "description": "SideChatSummaryView summarizes an ephemeral btw side-chat attached to a session.",
+        "description": "SideChatSummaryView summarizes an ephemeral or promoted btw side-chat attached to a session.",
         "properties": {
           "forked_at_node_id": {
             "nullable": true,
             "type": "string"
           },
+          "has_active_run": {
+            "type": "boolean"
+          },
           "id": {
             "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/SideChatStatus"
           },
           "title": {
             "type": "string"
@@ -9814,7 +9573,9 @@
           }
         },
         "required": [
+          "has_active_run",
           "id",
+          "status",
           "title",
           "updated_at"
         ],
@@ -11748,6 +11509,9 @@
           "comment_id": {
             "type": "string"
           },
+          "created_at": {
+            "type": "string"
+          },
           "inbox_item_id": {
             "type": "string"
           },
@@ -11773,6 +11537,7 @@
         },
         "required": [
           "comment_id",
+          "created_at",
           "inbox_item_id",
           "multi_select",
           "options",
@@ -11892,6 +11657,14 @@
           "reply_to_question": {
             "nullable": true,
             "type": "string"
+          },
+          "source": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/WorkItemSourceView"
+              }
+            ],
+            "nullable": true
           }
         },
         "required": [
@@ -12039,6 +11812,14 @@
             "nullable": true,
             "type": "string"
           },
+          "source": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/WorkItemSourceView"
+              }
+            ],
+            "nullable": true
+          },
           "status": {
             "$ref": "#/components/schemas/WorkItemStatus"
           },
@@ -12053,6 +11834,10 @@
             "type": "string"
           },
           "waiting_note": {
+            "nullable": true,
+            "type": "string"
+          },
+          "waiting_since": {
             "nullable": true,
             "type": "string"
           },
@@ -12215,6 +12000,35 @@
         ],
         "type": "object"
       },
+      "WorkItemSourceView": {
+        "description": "WorkItemSourceView anchors a work item or comment to the originating session timeline node.",
+        "properties": {
+          "node_id": {
+            "type": "string"
+          },
+          "reachable": {
+            "type": "boolean"
+          },
+          "run_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "seq": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "session_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "node_id",
+          "reachable",
+          "seq",
+          "session_id"
+        ],
+        "type": "object"
+      },
       "WorkItemStatus": {
         "enum": [
           "planned",
@@ -12317,6 +12131,14 @@
             "nullable": true,
             "type": "string"
           },
+          "source": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/WorkItemSourceView"
+              }
+            ],
+            "nullable": true
+          },
           "status": {
             "$ref": "#/components/schemas/WorkItemStatus"
           },
@@ -12331,6 +12153,10 @@
             "type": "string"
           },
           "waiting_note": {
+            "nullable": true,
+            "type": "string"
+          },
+          "waiting_since": {
             "nullable": true,
             "type": "string"
           },
@@ -18037,6 +17863,22 @@
               "nullable": true,
               "type": "integer"
             }
+          },
+          {
+            "in": "query",
+            "name": "origin_bot_id",
+            "schema": {
+              "nullable": true,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "live",
+            "schema": {
+              "nullable": true,
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -18725,6 +18567,33 @@
             "schema": {
               "nullable": true,
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "around_seq",
+            "schema": {
+              "format": "int64",
+              "nullable": true,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "before_limit",
+            "schema": {
+              "format": "int32",
+              "nullable": true,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "after_limit",
+            "schema": {
+              "format": "int32",
+              "nullable": true,
+              "type": "integer"
             }
           }
         ],

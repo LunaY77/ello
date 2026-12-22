@@ -183,3 +183,211 @@ describe('watchChanges', () => {
     errSpy.mockRestore();
   });
 });
+
+describe('Desktop v2 contract query & normalization', () => {
+  it('forwards origin_bot_id/live on listSessions and around_seq/run_id/has_more_before/after on records', async () => {
+    const requestedUrls: string[] = [];
+    const stubFetch: typeof fetch = (input) => {
+      const url =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url;
+      requestedUrls.push(url);
+      if (url.includes('/v1/sessions/sess_1/records')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              items: [
+                {
+                  node_id: 'node_5',
+                  seq: 5,
+                  kind: 'item',
+                  role: 'assistant',
+                  run_id: 'run_42',
+                  created_at: '2026-12-22T00:00:00Z',
+                  data: {
+                    type: 'item',
+                    item: {
+                      type: 'message',
+                      role: 'assistant',
+                      content: [
+                        { type: 'output_text', text: 'Anchored reply' },
+                      ],
+                    },
+                  },
+                },
+              ],
+              has_more: true,
+              has_more_before: true,
+              has_more_after: false,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
+      }
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            items: [],
+            has_more: false,
+            total: 0,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+    };
+
+    const client = new ApiClient(
+      { baseUrl: 'http://127.0.0.1:8765', token: 'tok' },
+      stubFetch,
+    );
+
+    await client.listSessions({
+      bot_id: 'bot_dev',
+      origin_bot_id: 'bot_lead',
+      live: true,
+      include_home: false,
+    });
+    expect(requestedUrls[0]).toContain('bot_id=bot_dev');
+    expect(requestedUrls[0]).toContain('origin_bot_id=bot_lead');
+    expect(requestedUrls[0]).toContain('live=true');
+    expect(requestedUrls[0]).toContain('include_home=false');
+
+    const page = await client.records('sess_1', {
+      around_seq: 5,
+      before_limit: 10,
+      after_limit: 15,
+    });
+    expect(requestedUrls[1]).toContain('around_seq=5');
+    expect(requestedUrls[1]).toContain('before_limit=10');
+    expect(requestedUrls[1]).toContain('after_limit=15');
+    expect(page.has_more_before).toBe(true);
+    expect(page.has_more_after).toBe(false);
+    expect(page.records[0]?.run_id).toBe('run_42');
+  });
+
+  it('honors explicit has_more_before/has_more_after across default, before_seq, after_seq, and around_seq modes while preserving fallback when omitted', async () => {
+    const { normalizeRecordsPage } = await import('./domains/sessions');
+    const baseResp = {
+      items: [],
+      has_more: true,
+      next_cursor: null,
+    };
+
+    // 1. Default forward load ({ limit: 200 }) where backend explicitly returns
+    //    has_more_before: false, has_more_after: true MUST NOT invert flags.
+    const defaultExplicit = normalizeRecordsPage(
+      { ...baseResp, has_more_before: false, has_more_after: true },
+      { limit: 200 },
+    );
+    expect(defaultExplicit.has_more_before).toBe(false);
+    expect(defaultExplicit.has_more_after).toBe(true);
+
+    // 2. before_seq explicit flags
+    const beforeExplicit = normalizeRecordsPage(
+      { ...baseResp, has_more_before: true, has_more_after: false },
+      { before_seq: 50, limit: 20 },
+    );
+    expect(beforeExplicit.has_more_before).toBe(true);
+    expect(beforeExplicit.has_more_after).toBe(false);
+
+    // 3. after_seq explicit flags
+    const afterExplicit = normalizeRecordsPage(
+      { ...baseResp, has_more_before: false, has_more_after: true },
+      { after_seq: 50, limit: 20 },
+    );
+    expect(afterExplicit.has_more_before).toBe(false);
+    expect(afterExplicit.has_more_after).toBe(true);
+
+    // 4. around_seq explicit flags
+    const aroundExplicit = normalizeRecordsPage(
+      { ...baseResp, has_more_before: true, has_more_after: true },
+      { around_seq: 50, before_limit: 10, after_limit: 10 },
+    );
+    expect(aroundExplicit.has_more_before).toBe(true);
+    expect(aroundExplicit.has_more_after).toBe(true);
+
+    // 5. Fallback when response omits has_more_before/has_more_after at runtime
+    const omittedResp = baseResp as unknown as Parameters<
+      typeof normalizeRecordsPage
+    >[0];
+    expect(normalizeRecordsPage(omittedResp, { limit: 200 })).toMatchObject({
+      has_more_before: true,
+      has_more_after: false,
+    });
+    expect(normalizeRecordsPage(omittedResp, { after_seq: 10 })).toMatchObject({
+      has_more_before: false,
+      has_more_after: true,
+    });
+    expect(normalizeRecordsPage(omittedResp, { around_seq: 10 })).toMatchObject(
+      {
+        has_more_before: false,
+        has_more_after: false,
+      },
+    );
+  });
+
+  it('supports total, origin_bot_id, live, and around_seq in FakeBackend', async () => {
+    const backend = new FakeBackend();
+    const sLive = backend.addSession({
+      id: 'sess_fake_live',
+      title: 'Live Delegated',
+      origin_bot_id: 'bot_origin_lead',
+      unread_count: 2,
+      muted: false,
+    });
+    backend.addSession({
+      id: 'sess_fake_idle',
+      title: 'Idle Session',
+      unread_count: 0,
+      muted: false,
+    });
+    for (let i = 1; i <= 5; i += 1) {
+      backend.appendItem(
+        sLive.id,
+        i % 2 === 1
+          ? {
+              type: 'message',
+              role: 'user',
+              content: [{ type: 'input_text', text: `turn ${i}` }],
+            }
+          : {
+              type: 'message',
+              role: 'assistant',
+              content: [{ type: 'output_text', text: `turn ${i}` }],
+            },
+      );
+    }
+
+    const client = new ApiClient(
+      { baseUrl: 'http://127.0.0.1:8765', token: backend.token },
+      backend.fetch,
+    );
+    const all = await client.listSessions({});
+    expect(all.total).toBe(2);
+
+    const liveTrue = await client.listSessions({ live: true });
+    const liveFalse = await client.listSessions({ live: false });
+    expect(liveTrue.total).toBe(1);
+    expect(liveTrue.items[0]?.id).toBe('sess_fake_live');
+    expect(liveFalse.total).toBe(1);
+    expect(liveFalse.items[0]?.id).toBe('sess_fake_idle');
+
+    const byOrigin = await client.listSessions({
+      origin_bot_id: 'bot_origin_lead',
+    });
+    expect(byOrigin.total).toBe(1);
+    expect(byOrigin.items[0]?.id).toBe('sess_fake_live');
+
+    const aroundPage = await client.records(sLive.id, {
+      around_seq: 3,
+      before_limit: 1,
+      after_limit: 1,
+    });
+    expect(aroundPage.records.map((r) => r.seq)).toEqual([2, 3, 4]);
+    expect(aroundPage.has_more_before).toBe(true);
+    expect(aroundPage.has_more_after).toBe(true);
+  });
+});

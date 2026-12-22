@@ -961,11 +961,11 @@ type recordingCommentWakePort struct {
 	nextErr error
 }
 
-func (p *recordingCommentWakePort) WakeSession(_ context.Context, req workitem.CommentWakeRequest) error {
+func (p *recordingCommentWakePort) WakeSession(_ context.Context, req workitem.CommentWakeRequest) (workitem.CommentWakeResult, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.calls = append(p.calls, req)
-	return p.nextErr
+	return workitem.CommentWakeResult{SessionID: req.SessionID}, p.nextErr
 }
 
 func (p *recordingCommentWakePort) snapshot() []workitem.CommentWakeRequest {
