@@ -5,6 +5,7 @@ import { usePtyStore } from './pty-store';
 import { resolveXtermTheme } from './pty-theme';
 import {
   createPtyTransport,
+  type OfflineMockShellFactory,
   type PtyConnectionMode,
   type PtyExitInfo,
   type PtyLogEntry,
@@ -58,6 +59,10 @@ export interface PtyPoolAcquireOptions {
   prefersReducedMotion?: boolean;
   supportsXterm?: boolean;
   initialLogs?: PtyLogEntry[];
+  /** 仅当显式传入 `true` 时启用离线假终端（仅供 Storybook 与组件单测，生产默认 `false`）。 */
+  offlineMock?: boolean;
+  /** 可选直接注入离线假终端工厂（仅供单测在 `offlineMock: true` 时使用）。 */
+  createOfflineMockSession?: OfflineMockShellFactory;
   /** 可选 WebGL 插件工厂（仅供单测注入，生产默认走真实 `WebglAddon`）。 */
   createWebglAddon?: () => XtermWebglAddonLike;
   /** 可选 `ghostty-web` 懒加载模块工厂（仅供单测注入，生产走动态 `import('ghostty-web')`）。 */
@@ -97,6 +102,8 @@ interface InternalPtyPoolEntry {
   initialLogsSeeded: boolean;
   pendingInitialLogs: PtyLogEntry[] | undefined;
   pendingOutputs: string[];
+  offlineMock: boolean;
+  createOfflineMockSession?: OfflineMockShellFactory;
   createWebglAddon?: () => XtermWebglAddonLike;
   loadGhosttyModule?: () => Promise<GhosttyWebModuleLike>;
   transport: PtyTransport | null;
@@ -121,10 +128,49 @@ function isHttpNotFoundError(error: unknown): boolean {
   );
 }
 
+function extractErrorMessage(error: unknown): string | undefined {
+  if (error instanceof Error && error.message.trim()) {
+    return error.message.trim();
+  }
+  if (typeof error === 'string' && error.trim()) {
+    return error.trim();
+  }
+  return undefined;
+}
+
 function markEntryNotFound(entry: InternalPtyPoolEntry): void {
+  entry.transport?.dispose();
+  entry.transport = null;
+  entry.pendingInputs = [];
+  entry.pendingResize = null;
   entry.mode = 'error';
   entry.runningProcess = null;
   entry.exitState = { code: 404, reason: 'not_found' };
+  entry.listener?.onModeChange?.('error');
+  entry.listener?.onActiveProcessChange?.(false);
+  entry.listener?.onExit?.(entry.exitState);
+  notifyPoolSubscribers();
+}
+
+/**
+ * 生产建连失败或缺少可用 PTY 端点时显式进入错误态：
+ * 清空未发送缓冲，绝不隐式回退到 mock zsh。
+ */
+function markEntryConnectError(
+  entry: InternalPtyPoolEntry,
+  message?: string,
+): void {
+  entry.transport?.dispose();
+  entry.transport = null;
+  entry.pendingInputs = [];
+  entry.pendingResize = null;
+  entry.mode = 'error';
+  entry.runningProcess = null;
+  entry.exitState = {
+    code: null,
+    reason: 'disconnect',
+    ...(message ? { message } : {}),
+  };
   entry.listener?.onModeChange?.('error');
   entry.listener?.onActiveProcessChange?.(false);
   entry.listener?.onExit?.(entry.exitState);
@@ -397,6 +443,8 @@ function bootTransport(
     cwd: entry.cwd,
     branch: entry.branch,
     wsUrl,
+    offlineMock: entry.offlineMock,
+    createOfflineMockSession: entry.createOfflineMockSession,
     onOutput: (chunk) => {
       if (entry.adapter && entry.xtermMounted) {
         entry.adapter.write(chunk);
@@ -464,10 +512,16 @@ export function acquirePtyEntry(
     if (options.loadGhosttyModule) {
       existing.loadGhosttyModule = options.loadGhosttyModule;
     }
-    if (!existing.connectAttempted && (options.wsUrl || options.connectPty)) {
+    if (
+      !existing.offlineMock &&
+      !existing.connectAttempted &&
+      (options.wsUrl || options.connectPty)
+    ) {
       existing.connectAttempted = true;
       existing.transport?.dispose();
       existing.transport = null;
+      existing.exitState = null;
+      existing.listener?.onExit?.(null);
       if (options.wsUrl) {
         bootTransport(existing, options.wsUrl);
       } else if (options.connectPty) {
@@ -486,7 +540,7 @@ export function acquirePtyEntry(
               existing.backendTerminalId = res.terminalId;
               bootTransport(existing, res.wsUrl);
             } else {
-              bootTransport(existing, null);
+              markEntryConnectError(existing);
             }
           })
           .catch((error: unknown) => {
@@ -494,7 +548,7 @@ export function acquirePtyEntry(
               if (isHttpNotFoundError(error)) {
                 markEntryNotFound(existing);
               } else {
-                bootTransport(existing, null);
+                markEntryConnectError(existing, extractErrorMessage(error));
               }
             }
           });
@@ -504,7 +558,13 @@ export function acquirePtyEntry(
     return toSnapshot(existing);
   }
 
+  const offlineMock = options.offlineMock === true;
   const canMount = options.supportsXterm ?? defaultSupportsXterm();
+  const initialMode: PtyConnectionMode = offlineMock
+    ? 'mock'
+    : options.wsUrl || options.connectPty
+      ? 'connecting'
+      : 'error';
   const entry: InternalPtyPoolEntry = {
     poolKey,
     cwd: options.cwd,
@@ -512,7 +572,7 @@ export function acquirePtyEntry(
     backendTerminalId: null,
     onDisconnectPty: options.onDisconnectPty,
     logs: options.initialLogs ? [...options.initialLogs] : [],
-    mode: options.connectPty && !options.wsUrl ? 'connecting' : 'mock',
+    mode: initialMode,
     runningProcess: null,
     exitState: null,
     xtermMounted: false,
@@ -526,6 +586,8 @@ export function acquirePtyEntry(
     initialLogsSeeded: false,
     pendingInitialLogs: options.initialLogs,
     pendingOutputs: [],
+    offlineMock,
+    createOfflineMockSession: options.createOfflineMockSession,
     createWebglAddon: options.createWebglAddon,
     loadGhosttyModule: options.loadGhosttyModule,
     transport: null,
@@ -542,7 +604,9 @@ export function acquirePtyEntry(
   pool.set(poolKey, entry);
   initRendererForEntry(entry, false);
 
-  if (options.wsUrl) {
+  if (offlineMock) {
+    bootTransport(entry, null);
+  } else if (options.wsUrl) {
     bootTransport(entry, options.wsUrl);
   } else if (options.connectPty) {
     void options
@@ -558,7 +622,7 @@ export function acquirePtyEntry(
           entry.backendTerminalId = res.terminalId;
           bootTransport(entry, res.wsUrl);
         } else {
-          bootTransport(entry, null);
+          markEntryConnectError(entry);
         }
       })
       .catch((error: unknown) => {
@@ -566,12 +630,12 @@ export function acquirePtyEntry(
           if (isHttpNotFoundError(error)) {
             markEntryNotFound(entry);
           } else {
-            bootTransport(entry, null);
+            markEntryConnectError(entry, extractErrorMessage(error));
           }
         }
       });
   } else {
-    bootTransport(entry, null);
+    markEntryConnectError(entry);
   }
 
   notifyPoolSubscribers();
@@ -930,10 +994,13 @@ export function sendPtyPoolInput(poolKey: string, data: string): boolean {
   if (!entry || entry.destroyed) return false;
   if (entry.transport) {
     entry.transport.sendInput(data);
-  } else {
-    entry.pendingInputs.push(data);
+    return true;
   }
-  return true;
+  if (entry.mode === 'connecting') {
+    entry.pendingInputs.push(data);
+    return true;
+  }
+  return false;
 }
 
 export function hasPtyPoolEntry(poolKey: string): boolean {

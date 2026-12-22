@@ -31,6 +31,9 @@ export function TerminalExitBanner({
       ? t('term.disconnectedBanner')
       : t('term.exitedWithCode', { code: String(exitInfo.code) });
 
+  const actionLabel =
+    exitInfo.reason === 'disconnect' ? t('term.reconnect') : t('term.restart');
+
   return (
     <div
       role={isError ? 'alert' : 'status'}
@@ -56,7 +59,7 @@ export function TerminalExitBanner({
         className="shrink-0"
       >
         <RefreshCw aria-hidden className="size-3" />
-        <span>{t('term.restart')}</span>
+        <span>{actionLabel}</span>
       </Button>
     </div>
   );

@@ -2,9 +2,16 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useEffect } from 'react';
 
 import { usePtyStore } from '../model/pty-store';
-import type { PtyLogEntry } from '../model/pty-transport';
+import {
+  registerOfflineMockShellFactory,
+  type PtyLogEntry,
+} from '../model/pty-transport';
 
 import { TerminalTab, type TerminalTabProps } from './TerminalTab';
+
+import { createMockZshSession } from '@/testing/mock-zsh';
+
+registerOfflineMockShellFactory(createMockZshSession);
 
 const SAMPLE_LOGS: PtyLogEntry[] = [
   { id: 'log-1', kind: 'cmd', text: 'pnpm --dir client test' },

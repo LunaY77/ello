@@ -286,7 +286,16 @@ export interface PtyTerminalPaneProps {
   initialSearchQuery?: string;
   exitStateOverride?: PtyExitInfo | null;
   initialLogs?: PtyLogEntry[];
+  /** 仅供 Storybook / 组件单测显式启用离线假终端，生产默认 `false`。 */
+  offlineMock?: boolean;
 }
+
+type NonPooledWsState =
+  | { status: 'mock' }
+  | { status: 'resolving' }
+  | { status: 'ready'; wsUrl: string }
+  | { status: 'not_found' }
+  | { status: 'error'; message?: string };
 
 /**
  * 极简实时 @xterm/xterm PTY 窗格（C24 重构终版）：
@@ -322,6 +331,7 @@ export function PtyTerminalPane({
   initialSearchQuery = '',
   exitStateOverride = null,
   initialLogs,
+  offlineMock = false,
 }: PtyTerminalPaneProps) {
   const { t, pick } = useI18n();
   const paneActive = usePaneActive();
@@ -333,12 +343,19 @@ export function PtyTerminalPane({
   useNativeBrowserOcclusion(contextMenuOpen);
 
   const [logs, setLogs] = useState<PtyLogEntry[]>(() => initialLogs ?? []);
-  const [mode, setMode] = useState<PtyConnectionMode>('mock');
+  const [mode, setMode] = useState<PtyConnectionMode>(() =>
+    offlineMock ? 'mock' : 'connecting',
+  );
   const [runningProcess, setRunningProcess] = useState<string | null>(null);
   const [xtermMounted, setXtermMounted] = useState(false);
   const [activeBackend, setActiveBackend] =
     useState<TerminalRendererBackend | null>(null);
-  const [resolvedWsUrl, setResolvedWsUrl] = useState<string | null>(wsUrl);
+  const [wsState, setWsState] = useState<NonPooledWsState>(() => {
+    if (offlineMock) return { status: 'mock' };
+    if (wsUrl) return { status: 'ready', wsUrl };
+    if (connectPty) return { status: 'resolving' };
+    return { status: 'error' };
+  });
   const [reconnectSeq, setReconnectSeq] = useState(0);
   const [exitState, setExitState] = useState<PtyExitInfo | null>(null);
 
@@ -480,15 +497,24 @@ export function PtyTerminalPane({
   useEffect(() => {
     if (poolKey) return;
     let cancelled = false;
+    if (offlineMock) {
+      setWsState({ status: 'mock' });
+      return;
+    }
     if (wsUrl) {
-      setResolvedWsUrl(wsUrl);
+      setWsState({ status: 'ready', wsUrl });
       return;
     }
     const connector = connectPtyRef.current;
     if (!connector) {
-      setResolvedWsUrl(null);
+      setMode('error');
+      setExitState({ code: null, reason: 'disconnect' });
+      setWsState({ status: 'error' });
       return;
     }
+    setMode('connecting');
+    setExitState(null);
+    setWsState({ status: 'resolving' });
     void connector()
       .then((res) => {
         if (cancelled) {
@@ -499,9 +525,11 @@ export function PtyTerminalPane({
         }
         if (res) {
           terminalIdRef.current = res.terminalId;
-          setResolvedWsUrl(res.wsUrl);
+          setWsState({ status: 'ready', wsUrl: res.wsUrl });
         } else {
-          setResolvedWsUrl(null);
+          setMode('error');
+          setExitState({ code: null, reason: 'disconnect' });
+          setWsState({ status: 'error' });
         }
       })
       .catch((error: unknown) => {
@@ -513,10 +541,20 @@ export function PtyTerminalPane({
         if (status === 404) {
           setMode('error');
           setExitState({ code: 404, reason: 'not_found' });
-          setResolvedWsUrl(null);
+          setWsState({ status: 'not_found' });
           return;
         }
-        setResolvedWsUrl(null);
+        const message =
+          error instanceof Error && error.message.trim()
+            ? error.message.trim()
+            : undefined;
+        setMode('error');
+        setExitState({
+          code: null,
+          reason: 'disconnect',
+          ...(message ? { message } : {}),
+        });
+        setWsState({ status: 'error', message });
       });
 
     return () => {
@@ -527,7 +565,7 @@ export function PtyTerminalPane({
         disconnectPtyRef.current?.(tid);
       }
     };
-  }, [hasConnectPty, paneId, poolKey, wsUrl, reconnectSeq]);
+  }, [hasConnectPty, offlineMock, paneId, poolKey, wsUrl, reconnectSeq]);
 
   // Bot Spaces v2 常驻连接池模式：仅 attach/detach DOM 与监听，不销毁 xterm 或后端 zsh 进程
   useEffect(() => {
@@ -537,6 +575,7 @@ export function PtyTerminalPane({
       cwd,
       branch,
       wsUrl,
+      offlineMock,
       connectPty: connectPtyRef.current,
       onDisconnectPty: disconnectPtyRef.current,
       terminalPrefs: terminalPrefsRef.current,
@@ -644,7 +683,7 @@ export function PtyTerminalPane({
       adapterRef.current = null;
       transportRef.current = null;
     };
-  }, [branch, cwd, hasConnectPty, poolKey, reconnectSeq, wsUrl]);
+  }, [branch, cwd, hasConnectPty, offlineMock, poolKey, reconnectSeq, wsUrl]);
 
   useEffect(() => {
     const el = logRef.current;
@@ -655,6 +694,15 @@ export function PtyTerminalPane({
 
   useEffect(() => {
     if (poolKey) return;
+    if (
+      wsState.status === 'resolving' ||
+      wsState.status === 'error' ||
+      wsState.status === 'not_found'
+    ) {
+      transportRef.current = null;
+      return;
+    }
+
     let cancelled = false;
     let adapter: TerminalRendererAdapter | null = null;
     let resizeObserver: ResizeObserver | null = null;
@@ -667,7 +715,8 @@ export function PtyTerminalPane({
     const transport = createPtyTransport({
       cwd,
       branch,
-      wsUrl: resolvedWsUrl,
+      wsUrl: wsState.status === 'ready' ? wsState.wsUrl : null,
+      offlineMock: wsState.status === 'mock',
       onOutput: (chunk) => {
         if (adapter) {
           adapter.write(chunk);
@@ -863,7 +912,7 @@ export function PtyTerminalPane({
     poolKey,
     cwd,
     branch,
-    resolvedWsUrl,
+    wsState,
     reconnectSeq,
     syncTerminalSize,
     terminalPrefs.terminalRenderer,
@@ -969,13 +1018,14 @@ export function PtyTerminalPane({
       onRestartFromNotFound?.();
     }
     setExitState(null);
-    setMode('mock');
+    setMode(offlineMock ? 'mock' : 'connecting');
     setReconnectSeq((seq) => seq + 1);
     focusTerminalSurface();
   }, [
     canFallbackToNewTerminal,
     exitStateOverride,
     focusTerminalSurface,
+    offlineMock,
     onRestartFromNotFound,
   ]);
 
@@ -1036,8 +1086,28 @@ export function PtyTerminalPane({
     }
   };
 
+  const effectiveMode: PtyConnectionMode = errorOverride ? 'error' : mode;
+  const effectiveExitState: PtyExitInfo | null = exitStateOverride ?? exitState;
+  const showFullSurfaceError =
+    Boolean(errorOverride) ||
+    (effectiveMode === 'error' &&
+      effectiveExitState?.reason !== 'not_found' &&
+      !exitStateOverride &&
+      logs.length === 0);
+  const fullSurfaceErrorMessage =
+    errorOverride ??
+    effectiveExitState?.message ??
+    t('term.disconnectedBanner');
+
   const handleFallbackKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (xtermMounted || searchOpen || errorOverride) return;
+    if (
+      xtermMounted ||
+      searchOpen ||
+      showFullSurfaceError ||
+      effectiveMode === 'error'
+    ) {
+      return;
+    }
     if (event.metaKey || event.altKey) return;
     if (event.ctrlKey) {
       if (event.key.toLowerCase() === 'c') {
@@ -1061,8 +1131,6 @@ export function PtyTerminalPane({
     }
   };
 
-  const effectiveMode: PtyConnectionMode = errorOverride ? 'error' : mode;
-  const effectiveExitState: PtyExitInfo | null = exitStateOverride ?? exitState;
   const modPrefix = isMac() ? '⌘' : 'Ctrl+';
   const showAbnormalStatus =
     effectiveMode === 'connecting' || effectiveMode === 'error';
@@ -1253,7 +1321,7 @@ export function PtyTerminalPane({
             onKeyDown={handleFallbackKeyDown}
             className="relative min-h-0 min-w-0 cursor-text overflow-hidden bg-term-bg text-term-fg outline-none"
           >
-            {searchOpen && !errorOverride ? (
+            {searchOpen && !showFullSurfaceError ? (
               <TerminalSearchBar
                 query={searchQuery}
                 caseSensitive={caseSensitive}
@@ -1275,21 +1343,23 @@ export function PtyTerminalPane({
               />
             ) : null}
 
-            {errorOverride ? (
+            {showFullSurfaceError ? (
               <div
                 role="alert"
+                data-testid="terminal-error-state"
                 className="flex h-full flex-col items-center justify-center gap-2 px-4 text-center text-xs"
               >
                 <p className="font-medium text-destructive">
                   {t('term.wsError')}
                 </p>
                 <p className="max-w-sm text-muted-foreground">
-                  {errorOverride}
+                  {fullSurfaceErrorMessage}
                 </p>
                 <Button
                   type="button"
                   variant="outline"
                   size="xs"
+                  data-testid="terminal-reconnect-btn"
                   onClick={handleRestart}
                 >
                   <RefreshCw aria-hidden className="size-3" />
@@ -1425,7 +1495,7 @@ export function PtyTerminalPane({
             </Button>
           ) : null}
         </div>
-      ) : effectiveExitState ? (
+      ) : effectiveExitState && !showFullSurfaceError ? (
         <TerminalExitBanner
           exitInfo={effectiveExitState}
           onRestart={handleRestart}

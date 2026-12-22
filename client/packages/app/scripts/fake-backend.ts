@@ -15,7 +15,6 @@ import {
 } from 'node:http';
 import type { Duplex } from 'node:stream';
 
-import { createMockZshSession } from '../src/features/workspace-panel/model/mock-zsh.ts';
 import {
   FakeBackend,
   SEED_BOT_IDS,
@@ -23,6 +22,7 @@ import {
   SEED_WORKTREE_IDS,
   type FakeRequest,
 } from '../src/testing/fake-backend.ts';
+import { createMockZshSession } from '../src/testing/mock-zsh.ts';
 
 const rawPort = process.env.FAKE_BACKEND_PORT?.trim();
 const PORT = rawPort ? Number(rawPort) : 8765;

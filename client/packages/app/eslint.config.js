@@ -50,6 +50,20 @@ const boundaries = [
   },
 ];
 
+/**
+ * 生产代码导入围栏：在基础单向依赖边界之上，硬拦截任何生产源码导入 `src/testing/**`。
+ * 仅测试文件、Storybook 文件、`src/testing/**` 及既有 Story 辅助文件经下方 override 豁免。
+ */
+const productionBoundaries = [
+  ...boundaries,
+  {
+    target: './src',
+    from: './src/testing',
+    message:
+      '生产代码禁止导入 src/testing/**（仅测试、Storybook 与 Story 辅助文件可引用）',
+  },
+];
+
 export default tseslint.config(
   {
     ignores: [
@@ -127,7 +141,10 @@ export default tseslint.config(
           alphabetize: { order: 'asc', caseInsensitive: true },
         },
       ],
-      'import-x/no-restricted-paths': ['error', { zones: boundaries }],
+      'import-x/no-restricted-paths': [
+        'error',
+        { zones: productionBoundaries },
+      ],
       // 显式拦截所有 `@/features/<name>/*` 深层路径导入：跨 Feature 必须经顶层 `index.ts`，同 Feature 内用相对路径。
       'no-restricted-imports': [
         'error',
@@ -158,6 +175,20 @@ export default tseslint.config(
     rules: {
       'check-file/filename-naming-convention': 'off',
       'react-refresh/only-export-components': 'off',
+    },
+  },
+  {
+    // 豁免测试、Storybook、src/testing 内部及既有 3 个 Story 辅助文件导入 src/testing/**，
+    // 仍严格保留跨 feature / app / 共享层的单向架构边界。
+    files: [
+      '**/*.test.{ts,tsx}',
+      '**/*.stories.{ts,tsx}',
+      'src/testing/**',
+      'src/**/*Story*.tsx',
+      'src/**/*-story-*.ts',
+    ],
+    rules: {
+      'import-x/no-restricted-paths': ['error', { zones: boundaries }],
     },
   },
   {

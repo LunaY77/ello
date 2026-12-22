@@ -440,6 +440,7 @@ export function TerminalTab({
                     }
                     cwd={cwd}
                     branch={branch}
+                    offlineMock={offlineMock}
                     isSplit={isSplit}
                     active={activeSession.activePaneId === pane.id}
                     connectPty={paneConnectPty}
