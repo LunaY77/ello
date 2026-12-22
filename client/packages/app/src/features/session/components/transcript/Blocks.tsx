@@ -228,7 +228,7 @@ export const RunEnd = memo(function RunEnd({
 }: {
   step: Extract<Step, { kind: 'run.ended' }>;
 }) {
-  const { pick } = useI18n();
+  const { locale, pick } = useI18n();
   if (step.status === 'failed') {
     return (
       <RunErrorCard
@@ -242,8 +242,8 @@ export const RunEnd = memo(function RunEnd({
     return (
       <Pill icon={<CircleSlash />}>
         {pick({
-          zh: `任务已取消 · ${timeOfDay(step.at)}`,
-          en: `Run cancelled · ${timeOfDay(step.at)}`,
+          zh: `任务已取消 · ${timeOfDay(step.at, locale)}`,
+          en: `Run cancelled · ${timeOfDay(step.at, locale)}`,
         })}
       </Pill>
     );
@@ -251,8 +251,8 @@ export const RunEnd = memo(function RunEnd({
     return (
       <Pill icon={<CircleAlert />}>
         {pick({
-          zh: `任务被服务重启打断 · ${timeOfDay(step.at)}`,
-          en: `Run interrupted by restart · ${timeOfDay(step.at)}`,
+          zh: `任务被服务重启打断 · ${timeOfDay(step.at, locale)}`,
+          en: `Run interrupted by restart · ${timeOfDay(step.at, locale)}`,
         })}
       </Pill>
     );

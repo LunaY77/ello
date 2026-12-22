@@ -18,6 +18,7 @@ import { ToolBody } from './tools/ToolBodies';
 import { ToolRound } from './tools/ToolRound';
 import { ApprovalReceipt } from './transcript/ApprovalReceipt';
 import { AssistantItemRefChip } from './transcript/AssistantRefChip';
+import { RunEnd } from './transcript/Blocks';
 import { DelegationStreamRow } from './transcript/DelegationCard';
 import {
   DelegationCancel,
@@ -36,6 +37,7 @@ import {
   createTestShell,
   renderWithProviders,
 } from '@/testing/RenderWithProviders';
+import { timeOfDay } from '@/utils/format';
 
 const CJK_RE = /[\u4e00-\u9fff]/;
 
@@ -411,5 +413,70 @@ describe('features/session English locale regression (zero Chinese residue)', ()
     } finally {
       consoleErrSpy.mockRestore();
     }
+  });
+
+  it('formats RunEnd and RunErrorCard timestamps with the active English locale', () => {
+    const sampleAt = '2026-12-20T14:25:00Z';
+    const expectedTime = timeOfDay(sampleAt, 'en');
+    expect(expectedTime).toMatch(/\b(?:AM|PM)$/);
+
+    const { container } = render(
+      <div>
+        <RunEnd
+          step={{
+            kind: 'run.ended',
+            key: 're-cancel',
+            turn: false,
+            runId: 'run-cancel',
+            startedAt: null,
+            status: 'cancelled',
+            errorCode: null,
+            errorMessage: null,
+            text: '',
+            changedFiles: [],
+            at: sampleAt,
+          }}
+        />
+        <RunEnd
+          step={{
+            kind: 'run.ended',
+            key: 're-interrupt',
+            turn: false,
+            runId: 'run-interrupt',
+            startedAt: null,
+            status: 'interrupted',
+            errorCode: null,
+            errorMessage: null,
+            text: '',
+            changedFiles: [],
+            at: sampleAt,
+          }}
+        />
+        <RunEnd
+          step={{
+            kind: 'run.ended',
+            key: 're-fail',
+            turn: false,
+            runId: 'run-fail',
+            startedAt: null,
+            status: 'failed',
+            errorCode: 'INTERNAL_ERROR',
+            errorMessage: 'Model request failed',
+            text: '',
+            changedFiles: [],
+            at: sampleAt,
+          }}
+        />
+      </div>,
+    );
+
+    expect(
+      screen.getByText(`Run cancelled · ${expectedTime}`),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(`Run interrupted by restart · ${expectedTime}`),
+    ).toBeInTheDocument();
+    expect(screen.getByText(expectedTime)).toBeInTheDocument();
+    assertZeroChineseInTree(container);
   });
 });
