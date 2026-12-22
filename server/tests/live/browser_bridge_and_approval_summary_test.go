@@ -2654,20 +2654,23 @@ ctx.fillRect(40, 40, 240, 120);
 		}
 	}
 
-	// 3. Repeated same-status `ello ask --item <id>` emits only 1 needs_you session.activity record.
+	// 3. Repeated `ello ask --item <id>` emits 3 distinct needs_you session.activity records
+	//    and backfills each ask comment's source anchor onto its matching activity node.
 	recResp, recBody := doJSONRequest(ctx, t, http.MethodGet, srv.BaseURL+"/v1/sessions/"+*createdBot.HomeSessionID+"/records?limit=100", srv.APIToken, nil)
 	if recResp.StatusCode != http.StatusOK {
 		t.Fatalf("GET session records = %d (%s)", recResp.StatusCode, string(recBody))
 	}
 	var recPage struct {
 		Items []struct {
-			Kind string          `json:"kind"`
-			Data json.RawMessage `json:"data"`
+			NodeID string          `json:"node_id"`
+			Kind   string          `json:"kind"`
+			Data   json.RawMessage `json:"data"`
 		} `json:"items"`
 	}
 	if err := json.Unmarshal(recBody, &recPage); err != nil {
 		t.Fatalf("decode records: %v (%s)", err, string(recBody))
 	}
+	needsYouNodeIDs := make(map[string]struct{}, 3)
 	needsYouActivities := 0
 	for _, rec := range recPage.Items {
 		if rec.Kind != "system.notice" {
@@ -2689,13 +2692,56 @@ ctx.fillRect(40, 40, 240, 120);
 			notice.Metadata.EntityID == createdWI.ID &&
 			notice.Metadata.State == "needs_you" {
 			needsYouActivities++
+			if rec.NodeID != "" {
+				needsYouNodeIDs[rec.NodeID] = struct{}{}
+			}
 		}
 	}
-	if needsYouActivities != 1 {
-		t.Fatalf("expected exactly 1 needs_you session.activity for %s after 3 consecutive asks, got %d (records=%s)", createdWI.ID, needsYouActivities, string(recBody))
+	if needsYouActivities != 3 || len(needsYouNodeIDs) != 3 {
+		t.Fatalf("expected 3 distinct needs_you session.activity records for %s after 3 consecutive asks, got count=%d distinct=%d (records=%s)",
+			createdWI.ID, needsYouActivities, len(needsYouNodeIDs), string(recBody))
 	}
 
-	t.Logf("L1 browser open initial nav + host public action/batch + ask activity dedup passed: server_pid=%d has_chrome=%v work_item=%s needs_you_activities=%d", srv.PID, hasChrome, createdWI.ID, needsYouActivities)
+	detailResp, detailBody := doJSONRequest(ctx, t, http.MethodGet, srv.BaseURL+"/v1/items/"+createdWI.ID, srv.APIToken, nil)
+	if detailResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /v1/items/%s = %d (%s)", createdWI.ID, detailResp.StatusCode, string(detailBody))
+	}
+	var itemDetail struct {
+		Comments []struct {
+			ID     string `json:"id"`
+			Kind   string `json:"kind"`
+			Source *struct {
+				SessionID string `json:"session_id"`
+				NodeID    string `json:"node_id"`
+				Seq       int64  `json:"seq"`
+				Reachable bool   `json:"reachable"`
+			} `json:"source"`
+		} `json:"comments"`
+	}
+	if err := json.Unmarshal(detailBody, &itemDetail); err != nil {
+		t.Fatalf("decode work item detail: %v (%s)", err, string(detailBody))
+	}
+	anchoredAskNodes := make(map[string]struct{}, 3)
+	askCount := 0
+	for _, cmt := range itemDetail.Comments {
+		if cmt.Kind != "ask" {
+			continue
+		}
+		askCount++
+		if cmt.Source == nil || cmt.Source.SessionID != *createdBot.HomeSessionID || !cmt.Source.Reachable || cmt.Source.Seq <= 0 {
+			t.Fatalf("ask comment %s missing reachable source anchor: %+v (body=%s)", cmt.ID, cmt.Source, string(detailBody))
+		}
+		if _, ok := needsYouNodeIDs[cmt.Source.NodeID]; !ok {
+			t.Fatalf("ask comment %s source.node_id=%q not in emitted needs_you activity nodes %v", cmt.ID, cmt.Source.NodeID, needsYouNodeIDs)
+		}
+		anchoredAskNodes[cmt.Source.NodeID] = struct{}{}
+	}
+	if askCount != 3 || len(anchoredAskNodes) != 3 {
+		t.Fatalf("expected 3 ask comments anchored to 3 distinct needs_you activity nodes, got askCount=%d distinct=%d (body=%s)",
+			askCount, len(anchoredAskNodes), string(detailBody))
+	}
+
+	t.Logf("L1 browser open initial nav + host public action/batch + consecutive ask source anchors passed: server_pid=%d has_chrome=%v work_item=%s needs_you_activities=%d", srv.PID, hasChrome, createdWI.ID, needsYouActivities)
 }
 
 // buildL1HeadlessBrowserExtraEnv builds the isolated server ExtraEnv shared by
