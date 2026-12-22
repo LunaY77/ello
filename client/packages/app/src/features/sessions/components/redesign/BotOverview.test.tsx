@@ -1,0 +1,461 @@
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+import type {
+  BotOverviewAboutData,
+  BotOverviewProfile,
+  BotOverviewWorkItem,
+  SessionThumbnailItem,
+} from './bot-overview-types';
+import { BotOverviewPage } from './BotOverviewPage';
+import { SessionThumbnailCard } from './SessionThumbnailCard';
+
+import { getPrefsActions } from '@/store/prefs';
+
+const FIXED_NOW = Date.parse('2026-12-22T12:00:00.000Z');
+const minutesAgo = (minutes: number) =>
+  new Date(FIXED_NOW - minutes * 60_000).toISOString();
+const daysAgo = (days: number) =>
+  new Date(FIXED_NOW - days * 86_400_000).toISOString();
+
+const SAMPLE_BOT: BotOverviewProfile = {
+  id: 'bot-backend',
+  name: '@后端',
+  role: 'Go 控制面与存储',
+  avatar: 'preset:backend',
+  paused: false,
+};
+
+function buildSampleSessions(): SessionThumbnailItem[] {
+  const base: SessionThumbnailItem[] = [
+    {
+      id: 's-home',
+      title: '主对话',
+      kind: 'home',
+      lastMessagePreview: '本周优先推进连接器拆分与数据库升级脚本。',
+      modelLabel: 'GPT-5.5 Codex',
+      state: 'quiet',
+      updatedAt: minutesAgo(2),
+    },
+    {
+      id: 's-asking',
+      title: 'OneBot 连接器拆分',
+      kind: 'delegation',
+      originBotId: 'bot-lead',
+      originBotName: '@主控',
+      originBotAvatar: 'preset:lead',
+      lastMessagePreview: '24 项单测通过，差默认连接方式拍板。',
+      state: 'asking',
+      pendingQuestionTitle: 'OneBot 默认用哪种连接？',
+      updatedAt: minutesAgo(4),
+    },
+    {
+      id: 's-running',
+      title: '断线重连压测',
+      kind: 'project',
+      lastMessagePreview: '正在运行竞态回归。',
+      state: 'running',
+      runningActivityLabel: '运行 go test -race',
+      updatedAt: minutesAgo(5),
+    },
+  ];
+
+  for (let i = 1; i <= 9; i += 1) {
+    base.push({
+      id: `q-${i}`,
+      title: i === 1 ? '权限按模式过滤' : `安静会话 ${i}`,
+      kind: i === 2 ? 'workflow' : 'delegation',
+      originBotId: i === 2 ? null : i % 2 === 1 ? 'bot-lead' : 'bot-frontend',
+      originBotName: i === 2 ? null : i % 2 === 1 ? '主控' : '前端',
+      originBotAvatar:
+        i === 2 ? null : i % 2 === 1 ? 'preset:lead' : 'preset:frontend',
+      originWorkflowName: i === 2 ? '每日巡检' : null,
+      lastMessagePreview: `已完成第 ${i} 项改动并合入。`,
+      state: 'quiet',
+      updatedAt: daysAgo(Math.ceil(i / 3)),
+    });
+  }
+
+  base.push({
+    id: 'q-archived',
+    title: '历史归档会话',
+    kind: 'project',
+    lastMessagePreview: '旧版本迁移归档记录。',
+    state: 'quiet',
+    archived: true,
+    updatedAt: daysAgo(15),
+  });
+
+  return base;
+}
+
+const SAMPLE_ITEMS: readonly BotOverviewWorkItem[] = [
+  {
+    id: 'item-needs',
+    title: 'OneBot 连接器拆分',
+    status: 'needs_you',
+    sessionId: 's-asking',
+    sessionTitle: 'OneBot 连接器拆分',
+    pendingQuestionTitle: 'OneBot 默认用哪种连接？',
+    updatedAt: minutesAgo(4),
+  },
+  {
+    id: 'item-progress',
+    title: '断线重连压测',
+    status: 'in_progress',
+    sessionId: 's-running',
+    sessionTitle: '断线重连压测',
+    updatedAt: minutesAgo(12),
+  },
+  {
+    id: 'item-waiting',
+    title: '等待上游契约冻结',
+    status: 'waiting',
+    sessionTitle: '授权接口',
+    updatedAt: minutesAgo(40),
+  },
+  {
+    id: 'item-done',
+    title: '权限按模式过滤',
+    status: 'done',
+    sessionTitle: '权限按模式过滤',
+    updatedAt: daysAgo(1),
+  },
+];
+
+const SAMPLE_ABOUT: BotOverviewAboutData = {
+  runtime: {
+    modelLabel: 'GPT-5.5 Codex',
+    harnessLabel: 'Codex',
+    reasoningEffortLabel: '高',
+    permissionModeLabel: '改文件，命令先问',
+    computerLabel: '本机',
+    projectDirs: [{ id: 'proj-ello', name: 'ello' }],
+    connectors: [{ id: 'conn-gh', name: 'GitHub', connected: true }],
+    skills: [
+      { id: 'sk-go', name: 'ello-go-craft' },
+      { id: 'sk-tdd', name: 'test-driven-development' },
+    ],
+    whoCanAskLabel: '我和其他 Bot',
+  },
+  personalityAndMemory: {
+    soulSummary: 'Go 控制面与存储专家',
+    memoryIndexSummary: '数据库仅允许单写连接，事务内严禁网络请求。',
+    memoryTopics: [
+      {
+        name: 'sqlite-write-discipline',
+        type: 'project',
+        description: 'SQLite 单写连接原则',
+        maintenance: 'manual',
+      },
+    ],
+  },
+  controls: {
+    paused: false,
+    notificationsMuted: false,
+  },
+};
+
+describe('SessionThumbnailCard & BotOverviewPage', () => {
+  beforeEach(() => {
+    getPrefsActions().setLocale('zh-CN');
+  });
+
+  it('opens SessionThumbnailCard via click, Enter, and Space without @ prefixes or Transcript DOM', async () => {
+    const user = userEvent.setup();
+    const onOpen = vi.fn();
+
+    render(
+      <SessionThumbnailCard
+        size="overview"
+        onOpen={onOpen}
+        session={{
+          id: 's-asking',
+          title: 'OneBot 连接器拆分',
+          kind: 'delegation',
+          originBotId: 'bot-lead',
+          originBotName: '@主控',
+          originBotAvatar: 'preset:lead',
+          lastMessagePreview: '模块和 24 项单测都通过了。',
+          state: 'asking',
+          pendingQuestionTitle: 'OneBot 默认用哪种连接？',
+          updatedAt: minutesAgo(4),
+        }}
+      />,
+    );
+
+    const card = screen.getByTestId('session-thumbnail-card-s-asking');
+    expect(card).toHaveAttribute('data-size', 'overview');
+    expect(card).toHaveAttribute('data-state', 'asking');
+    expect(card.textContent).toContain('主控 交代');
+    expect(card.textContent).not.toContain('@主控');
+    expect(card.textContent).toContain('OneBot 默认用哪种连接？');
+
+    await user.click(card);
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    expect(onOpen).toHaveBeenLastCalledWith('s-asking');
+
+    card.focus();
+    await user.keyboard('{Enter}');
+    expect(onOpen).toHaveBeenCalledTimes(2);
+
+    await user.keyboard(' ');
+    expect(onOpen).toHaveBeenCalledTimes(3);
+
+    fireEvent.keyDown(card, { key: 'Enter' });
+    expect(onOpen).toHaveBeenCalledTimes(4);
+  });
+
+  it('renders empty state cleanly in zh-CN and en', () => {
+    const { rerender } = render(
+      <SessionThumbnailCard
+        size="home"
+        session={{
+          id: 's-empty',
+          title: '',
+          kind: 'home',
+          lastMessagePreview: '',
+          state: 'quiet',
+          updatedAt: minutesAgo(1),
+        }}
+      />,
+    );
+
+    expect(screen.getByText('暂无消息')).toBeInTheDocument();
+
+    act(() => {
+      getPrefsActions().setLocale('en');
+    });
+    rerender(
+      <SessionThumbnailCard
+        size="home"
+        session={{
+          id: 's-empty',
+          title: '',
+          kind: 'home',
+          lastMessagePreview: '',
+          state: 'quiet',
+          updatedAt: minutesAgo(1),
+        }}
+      />,
+    );
+
+    expect(screen.getByText('No messages yet')).toBeInTheDocument();
+  });
+
+  it('paginates quiet sessions (initial 6 + exact "更早的 N 个"), filters by search/origin/archived, and triggers onOpenBeside', async () => {
+    const user = userEvent.setup();
+    const onOpenSession = vi.fn();
+    const onOpenBeside = vi.fn();
+    const onLoadMoreQuiet = vi.fn();
+
+    render(
+      <BotOverviewPage
+        bot={SAMPLE_BOT}
+        sessions={buildSampleSessions()}
+        items={SAMPLE_ITEMS}
+        about={SAMPLE_ABOUT}
+        now={FIXED_NOW}
+        onOpenSession={onOpenSession}
+        onOpenBeside={onOpenBeside}
+        onLoadMoreQuiet={onLoadMoreQuiet}
+      />,
+    );
+
+    // Bot 名称严禁带 @ 前缀
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('后端');
+    expect(screen.getByRole('heading', { level: 1 }).textContent).not.toContain(
+      '@',
+    );
+
+    // 初始仅显示 6 条安静会话，按钮精确写「更早的 3 个」（9 - 6 = 3）
+    const quietList = screen.getByTestId('bot-overview-quiet-list');
+    expect(
+      within(quietList).getAllByTestId(/^bot-overview-session-row-/),
+    ).toHaveLength(6);
+    const loadEarlierBtn = screen.getByTestId('bot-overview-load-earlier');
+    expect(loadEarlierBtn).toHaveTextContent('更早的 3 个');
+
+    // 点击展开更早的 3 个
+    await user.click(loadEarlierBtn);
+    expect(onLoadMoreQuiet).toHaveBeenCalledTimes(1);
+    expect(
+      within(screen.getByTestId('bot-overview-quiet-list')).getAllByTestId(
+        /^bot-overview-session-row-/,
+      ),
+    ).toHaveLength(9);
+    expect(
+      screen.queryByTestId('bot-overview-load-earlier'),
+    ).not.toBeInTheDocument();
+
+    // 默认不包含已归档；勾选「包含已归档」后显现
+    expect(screen.queryByText('历史归档会话')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('checkbox', { name: /包含已归档/ }));
+    expect(screen.getByText('历史归档会话')).toBeInTheDocument();
+
+    // 按自动化来源芯片「每日巡检」筛选
+    await user.click(screen.getByRole('button', { name: '每日巡检' }));
+    expect(
+      within(screen.getByTestId('bot-overview-quiet-list')).getAllByTestId(
+        /^bot-overview-session-row-/,
+      ),
+    ).toHaveLength(1);
+    expect(screen.getByText('安静会话 2')).toBeInTheDocument();
+
+    // 清除筛选后测试搜索与「放到旁边」回调
+    await user.click(screen.getByRole('button', { name: '清除筛选' }));
+    const searchInput = screen.getByRole('searchbox', { name: '搜索会话' });
+    await user.type(searchInput, '权限按模式');
+    expect(screen.getByText('权限按模式过滤')).toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole('button', { name: '放到旁边：权限按模式过滤' }),
+    );
+    expect(onOpenBeside).toHaveBeenCalledTimes(1);
+    expect(onOpenBeside).toHaveBeenCalledWith('q-1');
+  });
+
+  it('groups items in 4 buckets, invokes onOpenItem without mutating status, and omits abolished fake Tools row in About tab', async () => {
+    const user = userEvent.setup();
+    const onOpenItem = vi.fn();
+    const onTriggerMemoryTidy = vi.fn();
+    const onTogglePaused = vi.fn();
+    const onToggleNotificationsMuted = vi.fn();
+
+    render(
+      <BotOverviewPage
+        bot={SAMPLE_BOT}
+        sessions={buildSampleSessions()}
+        items={SAMPLE_ITEMS}
+        about={SAMPLE_ABOUT}
+        now={FIXED_NOW}
+        onOpenItem={onOpenItem}
+        onTriggerMemoryTidy={onTriggerMemoryTidy}
+        onTogglePaused={onTogglePaused}
+        onToggleNotificationsMuted={onToggleNotificationsMuted}
+      />,
+    );
+
+    // 切到「任务」切页
+    await user.click(screen.getByRole('tab', { name: /任务/ }));
+    const itemsList = screen.getByTestId('bot-overview-items-list');
+    expect(itemsList.textContent).toContain('等你处理');
+    expect(itemsList.textContent).toContain('进行中');
+    expect(itemsList.textContent).toContain('等待中');
+    expect(itemsList.textContent).toContain('已完成');
+
+    // 点击任意任务行仅回调 onOpenItem，且状态分组不变
+    await user.click(screen.getByTestId('bot-overview-item-row-item-needs'));
+    expect(onOpenItem).toHaveBeenCalledTimes(1);
+    expect(onOpenItem).toHaveBeenCalledWith('item-needs');
+    expect(
+      screen.getByTestId('bot-overview-item-row-item-needs').closest('section'),
+    ).toHaveAttribute('data-status-group', 'needs_you');
+
+    // 切到「资料」切页
+    await user.click(screen.getByRole('tab', { name: '资料' }));
+    const aboutPanel = screen.getByTestId('bot-overview-about');
+
+    // 确认展示真实 Ello Bot 属性：模型、思考深度、权限档位、项目目录、连接器/技能、SOUL.md、MEMORY.md、单篇记忆、手动整理
+    expect(aboutPanel.textContent).toContain('GPT-5.5 Codex · Codex');
+    expect(aboutPanel.textContent).toContain('思考深度');
+    expect(aboutPanel.textContent).toContain('SOUL.md');
+    expect(aboutPanel.textContent).toContain('MEMORY.md');
+    expect(aboutPanel.textContent).toContain('sqlite-write-discipline');
+
+    // 严格校验：绝无旧 Demo 里已废除的「工具 12」与假开关「每天整理记忆」
+    expect(aboutPanel.textContent).not.toContain('工具');
+    expect(aboutPanel.textContent).not.toContain('每天整理记忆');
+    expect(screen.getAllByRole('switch')).toHaveLength(2);
+
+    // 触发手动整理与双真实开关
+    await user.click(screen.getByTestId('bot-overview-tidy-memory'));
+    expect(onTriggerMemoryTidy).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole('switch', { name: '启用 Bot' }));
+    expect(onTogglePaused).toHaveBeenCalledWith(true);
+
+    await user.click(screen.getByRole('switch', { name: '接收通知' }));
+    expect(onToggleNotificationsMuted).toHaveBeenCalledWith(true);
+  });
+
+  it('switches cleanly to English across all three tabs with zero hardcoded Chinese UI strings', async () => {
+    const user = userEvent.setup();
+    act(() => {
+      getPrefsActions().setLocale('en');
+    });
+
+    render(
+      <BotOverviewPage
+        bot={{ ...SAMPLE_BOT, name: 'Backend', role: 'Go control plane' }}
+        sessions={[
+          {
+            id: 'en-home',
+            title: 'Home',
+            kind: 'home',
+            lastMessagePreview: 'Ready for migration checks.',
+            state: 'quiet',
+            updatedAt: minutesAgo(2),
+          },
+          ...Array.from({ length: 7 }, (_, idx) => ({
+            id: `en-q-${idx}`,
+            title: `Quiet session ${idx + 1}`,
+            kind: 'project' as const,
+            lastMessagePreview: 'Merged to dev.',
+            state: 'quiet' as const,
+            updatedAt: daysAgo(idx + 1),
+          })),
+        ]}
+        items={[
+          {
+            id: 'en-item-1',
+            title: 'Confirm OneBot transport',
+            status: 'needs_you',
+            sessionTitle: 'OneBot split',
+            updatedAt: minutesAgo(5),
+          },
+        ]}
+        about={{
+          runtime: {
+            modelLabel: 'GPT-5.5 Codex',
+            reasoningEffortLabel: 'High',
+            permissionModeLabel: 'Ask before commands',
+            projectDirs: [{ id: 'p1', name: 'ello' }],
+            connectors: [{ id: 'c1', name: 'GitHub' }],
+            skills: [{ id: 's1', name: 'ello-go-craft' }],
+          },
+          personalityAndMemory: {
+            soulSummary: 'Go storage specialist',
+            memoryIndexSummary: 'Single SQLite writer connection.',
+            memoryTopics: [],
+          },
+          controls: {
+            paused: false,
+            notificationsMuted: false,
+          },
+        }}
+        now={FIXED_NOW}
+      />,
+    );
+
+    const root = screen.getByTestId('bot-overview-page');
+    expect(screen.getByRole('tab', { name: /Chats/ })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /Items/ })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'About' })).toBeInTheDocument();
+    expect(screen.getByTestId('bot-overview-load-earlier')).toHaveTextContent(
+      '1 earlier',
+    );
+    expect(root.textContent).not.toMatch(/[\u4e00-\u9fff]/);
+
+    await user.click(screen.getByRole('tab', { name: /Items/ }));
+    expect(screen.getByText('Needs you')).toBeInTheDocument();
+    expect(root.textContent).not.toMatch(/[\u4e00-\u9fff]/);
+
+    await user.click(screen.getByRole('tab', { name: 'About' }));
+    expect(screen.getByText('Reasoning effort')).toBeInTheDocument();
+    expect(screen.getByText('Read-only index')).toBeInTheDocument();
+    expect(root.textContent).not.toContain('Tools');
+    expect(root.textContent).not.toMatch(/[\u4e00-\u9fff]/);
+  });
+});
