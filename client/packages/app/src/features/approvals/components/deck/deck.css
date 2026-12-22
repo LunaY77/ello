@@ -1,0 +1,190 @@
+/*
+ * 「一叠（Deck）」全局决策与任务审阅台局部样式：
+ * 1. Owner 特批 1.6s `.ello-source-hit` 原话定位瞬时高亮（含减动效静态细框降级）；
+ * 2. 克制的发牌入场动效（220ms var(--ease-out)，遵守减动效归零护栏）；
+ * 3. 基于 `@container` 与 `@media` 双保险的 720–959px 窄屏上下排布响应式切换。
+ *
+ * 严格约束：零颜色字面量、零 `transition: all`、零 `ease-in`、零裸 `cubic-bezier()`。
+ */
+
+@keyframes ello-source-hit-a {
+  0%,
+  45% {
+    background-color: color-mix(in srgb, var(--warning-dot) 13%, transparent);
+    box-shadow: 0 0 0 8px
+      color-mix(in srgb, var(--warning-dot) 13%, transparent);
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: 0 0 0 8px transparent;
+  }
+}
+
+@keyframes ello-source-hit-b {
+  0%,
+  45% {
+    background-color: color-mix(in srgb, var(--warning-dot) 13%, transparent);
+    box-shadow: 0 0 0 8px
+      color-mix(in srgb, var(--warning-dot) 13%, transparent);
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: 0 0 0 8px transparent;
+  }
+}
+
+.ello-source-hit {
+  border-radius: 10px;
+  animation: ello-source-hit-a 1.6s var(--ease-out);
+}
+
+.ello-source-hit[data-hit-cycle='odd'] {
+  animation-name: ello-source-hit-b;
+}
+
+@keyframes ello-deck-deal {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.ello-deck-enter {
+  animation: ello-deck-deal 220ms var(--ease-out);
+}
+
+/* 一叠容器查询宿主：同时兼容真实 720–959px 窗口与 Storybook 定宽窄屏预览壳 */
+.ello-deck-stage {
+  container-type: inline-size;
+  container-name: ello-deck-stage;
+}
+
+.ello-deck-card-grid {
+  display: flex;
+  flex-direction: row;
+  min-height: 0;
+  min-width: 0;
+}
+
+.ello-deck-left-pane {
+  width: 440px;
+  flex: none;
+  min-width: 0;
+  min-height: 0;
+}
+
+.ello-deck-left-pane[data-single-column='true'] {
+  width: 100%;
+  flex: 1 1 auto;
+}
+
+.ello-deck-right-pane {
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: 0;
+  margin: 10px 10px 10px 0;
+}
+
+.ello-deck-left-header[data-has-right-pane='false'] {
+  padding-right: 40px;
+}
+
+.ello-deck-right-header {
+  padding-right: 44px;
+}
+
+.ello-deck-stacked-toggle {
+  display: none;
+}
+
+@container ello-deck-stage (max-width: 1080px) {
+  .ello-deck-left-pane:not([data-single-column='true']) {
+    width: 390px;
+  }
+}
+
+@container ello-deck-stage (max-width: 959px) {
+  .ello-deck-card-grid {
+    flex-direction: column;
+    overflow-y: auto;
+  }
+
+  .ello-deck-left-pane:not([data-single-column='true']) {
+    width: 100%;
+    flex: 0 0 auto;
+    overflow-y: visible;
+  }
+
+  .ello-deck-left-header[data-has-right-pane='true'] {
+    padding-right: 40px;
+  }
+
+  .ello-deck-right-pane {
+    flex: 0 0 auto;
+    margin: 0 12px 12px;
+    max-height: 320px;
+  }
+
+  .ello-deck-right-pane[data-stacked-collapsed='true'] {
+    max-height: none;
+  }
+
+  .ello-deck-right-header {
+    padding-right: 12px;
+  }
+
+  .ello-deck-stacked-toggle {
+    display: inline-flex;
+  }
+}
+
+@media (max-width: 959px) {
+  .ello-deck-card-grid {
+    flex-direction: column;
+    overflow-y: auto;
+  }
+
+  .ello-deck-left-pane:not([data-single-column='true']) {
+    width: 100%;
+    flex: 0 0 auto;
+    overflow-y: visible;
+  }
+
+  .ello-deck-left-header[data-has-right-pane='true'] {
+    padding-right: 40px;
+  }
+
+  .ello-deck-right-pane {
+    flex: 0 0 auto;
+    margin: 0 12px 12px;
+    max-height: 320px;
+  }
+
+  .ello-deck-right-pane[data-stacked-collapsed='true'] {
+    max-height: none;
+  }
+
+  .ello-deck-right-header {
+    padding-right: 12px;
+  }
+
+  .ello-deck-stacked-toggle {
+    display: inline-flex;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ello-source-hit {
+    animation: none;
+    outline: 1.5px solid var(--ring);
+    outline-offset: 4px;
+  }
+
+  .ello-deck-enter {
+    animation: none;
+  }
+}
