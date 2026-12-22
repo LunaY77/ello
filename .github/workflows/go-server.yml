@@ -116,11 +116,7 @@ jobs:
         run: |
           set -euo pipefail
           cd server
-          if [[ "${RUNNER_OS}" == "Windows" ]]; then
-            go test -race -count=1 -tags mockey_disable_ss -gcflags="all=-N -l" ./...
-          else
-            go test -race -count=1 -gcflags="all=-N -l" ./...
-          fi
+          go test -race -count=1 ./...
 
       - name: Run L1 live compiled-binary regression suite
         shell: bash

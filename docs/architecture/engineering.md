@@ -71,7 +71,7 @@ ello/
 | **序列化与并发池** | `bytedance/sonic`、`bytedance/gopkg/util/gopool`、`golang.org/x/sync/errgroup` | 高吞吐 JSON 编解码、带全局 Panic 恢复的受管协程池与有界并发编排 |
 | **Agent 内核与扩展** | `openai-go/v3`、`anthropic-sdk-go/v2`、`google.golang.org/genai`、`modelcontextprotocol/go-sdk`、`tiktoken-go` | `server/pkg/agent/` 手写确定性 ReAct 循环、官方 MCP 客户端与离线 Token 估算（严禁黑盒框架 `cloudwego/eino` 或 `cwgo`） |
 | **系统安全与终端** | Go 1.25 `os.Root`（`pkg/safefs`）、`aymanbagabas/go-pty`、`fsnotify`、`larksuite/oapi-sdk-go/v3`、`spf13/cobra` | 跨平台目录沙箱与 Reparse Point/Junction 防护、Unix PTY / Windows ConPTY、防抖文件监听、飞书长连接与三二进制 CLI（严禁 UPX 压缩） |
-| **可观测与测试** | `log/slog`、OpenTelemetry + `obs-opentelemetry/tracing`、Go 1.25 `testing/synctest`、`bytedance/mockey` + `goconvey` | 全链路密钥脱敏、Langfuse v4 OTLP 追踪、零 `time.Sleep` 虚拟时钟测试与非抽象系统缝隙打桩 |
+| **可观测与测试** | `log/slog`、OpenTelemetry + `obs-opentelemetry/tracing`、Go 1.25 `testing/synctest` | 全链路密钥脱敏、Langfuse v4 OTLP 追踪、零 `time.Sleep` 虚拟时钟测试与窄接口可控替身 |
 
 ### 2.2 前端与 Electron 桌面端（`client/packages/{app,desktop-contract,desktop-electron}`）
 
@@ -149,16 +149,15 @@ flowchart LR
 | `make storybook-check` | `build-storybook` + `verify-storybook` | 构建 Storybook 10 并自动巡检全部 Story 的亮/暗双主题渲染与 `axe-core` 无障碍规则 |
 | `make magpie-check` | `cd integrations/magpie && node --test` | Magpie 模型清单插件单测 |
 | `./scripts/run-smoke.sh` / `make app-smoke` | 动态端口 + `fake-backend.ts` + Playwright | 多 Worktree 并行安全的纯前端离线冒烟 |
-| `./scripts/run-fullstack-smoke.sh` / `make app-go-e2e` | 隔离临时 `ELLO_HOME` + 动态端口 + 编译版 `ello-server` + Playwright | **L1 级实测**：零 Mock、零模型费用验证真实 Go 控制面 + HTTP/SSE/WS 全链路 |
+| `make app-go-e2e` / `./scripts/run-live.sh go-e2e` | 隔离临时 `ELLO_HOME` + 动态端口 + 编译版 `ello-server` + Playwright | **L1/L3 级实测**：零 Mock、零模型费用验证真实 Go 控制面 + HTTP/SSE/WS 全链路 |
 | `./scripts/run-electron-smoke.sh` | 构建桌面壳与渲染层 + 编译版 `ello-server` + Playwright Electron | **L3 级实测**：验证打包态 Electron 40 主进程托管、IPC 桥与实时同步 |
-| `./scripts/run-live.sh app-live` / `make app-live` | 隔离临时 `ELLO_HOME` + 编译版 `ello-server` + 真实 LLM / 引擎探测 | **L2 级实测**：验证 Harness/Agent/Runtime/Prompt 真实模型回显（只读宿主机配置，精确 PID 清场） |
 | `make langfuse-up` / `make langfuse-down` | `docker compose -f deploy/docker/compose.langfuse.yaml up -d / down` | 一键启停本机 `127.0.0.1:3000` Langfuse v4 可观测后台 |
 
 ### 4.2 单模块高频定向调试命令
 
 ```bash
-# 1. Go 服务端带竞态检测跑定向包（macOS/Linux；Windows 额外加 -tags mockey_disable_ss）
-cd server && CGO_ENABLED=0 go test -race -count=1 -gcflags="all=-N -l" ./biz/service/session/...
+# 1. Go 服务端带竞态检测跑定向包
+cd server && go test -race -count=1 ./biz/service/session/...
 
 # 2. 独立 ello CLI 带竞态检测跑全量测试
 cd cli && CGO_ENABLED=0 go test -race -count=1 ./...
@@ -179,6 +178,6 @@ pnpm --dir client desktop:dev
 
 1. **按领域模块就近放置，严禁里程碑大杂烩测试文件**：Go 单测放在对应子包 `*_test.go`，跨域纯 Go 集成测试放在 `server/tests/integration/`，真机二进制/引擎实测放在 `server/tests/live/`；禁止新建以迭代编号或批次命名的堆砌式测试文件。
 2. **Go 虚拟时钟与动态端口**：凡测试超时、重试退避、SSE 心跳或防抖窗口，统一使用 Go 1.25 `testing/synctest` 虚拟时钟，**零固定 `time.Sleep`**；所有测试 HTTP/WS 监听一律绑定 `127.0.0.1:0`，严禁抢占默认 `18421` 端口干扰并行 Worktree。
-3. **谨慎使用 `mockey`**：优先通过构造器窄接口注入可控替身（如 `provider.ScriptedProvider`）；仅对操作系统底层不可抽象缝隙在非内联编译参数下使用 `bytedance/mockey`。
+3. **窄接口替身优先**：通过构造器窄接口注入可控替身（如 `provider.ScriptedProvider`）隔离外部依赖，保持单测确定、零运行时打桩脆弱性。
 4. **前端 Node 与 jsdom 严格分离**：纯状态机、协议解析与工具函数必须写为 `.test.ts`（运行于极速 Node 环境，零 DOM 开销），仅真实组件交互渲染使用 `.test.tsx`（`jsdom`），禁止笛卡尔积上千次重复渲染循环。
 5. **Storybook 零重复亮暗变体**：`verify-storybook` 会自动在 Light 与 Dark 双主题下挂载每一份 Story 并跑 `axe-core` 检查，禁止手工复制 `*Light` / `*Dark` 重复 Story；删除组件时必须同步清理孤儿 Story。

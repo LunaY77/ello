@@ -83,10 +83,8 @@ app  ──▶  features/* (跨包仅限引用对方 index.ts)  ──▶  compo
 make client-check                              # typecheck + ESLint + Prettier + Vitest + 桌面端与 App 构建
 make storybook-check                           # 构建 Storybook 10 并自动巡检 Light/Dark 双主题与 axe-core
 ./scripts/run-smoke.sh                         # 动态空闲端口运行 Playwright 离线冒烟（scripts/fake-backend.ts）
-make app-go-e2e                                # 临时 ELLO_HOME + 编译版 Go ello-server 契约 Playwright E2E
-./scripts/run-fullstack-smoke.sh               # 临时 ELLO_HOME + 编译版 Go ello-server 全栈工作台 Playwright 冒烟
+make app-go-e2e                                # 临时 ELLO_HOME + 编译版 Go ello-server 全栈 Playwright E2E
 ./scripts/run-electron-smoke.sh                # Electron 40 桌面端真实窗口冒烟
-ELLO_LIVE_LLM=1 ./scripts/run-live.sh app-live # 真模型端到端验收
 
 # 在 client/ 目录下执行日常开发
 pnpm install

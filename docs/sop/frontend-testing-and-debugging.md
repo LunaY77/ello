@@ -6,7 +6,7 @@
 
 ---
 
-## 1. 七种验证与本地联调模式矩阵
+## 1. 五种验证与本地联调模式矩阵
 
 前端仓库同时维护两套职责互补的本地假后端——内存态 `client/packages/app/src/testing/fake-backend.ts`（供 Vitest 毫秒级并发调用）与独立 HTTP 服务态 `client/packages/app/scripts/fake-backend.ts`（默认端口 `8765`，供离线 Storybook / Playwright 冒烟使用）；改动任何公开 API 时必须同步更新这两份实现，并在联调阶段切换到默认监听 **`18421`** 的真实编译版 `ello-server`。
 
@@ -15,10 +15,8 @@
 | **1. 静态门禁与 Vitest 单测** | `make client-check` | 内存 `testing/fake-backend.ts`（零网络、零模型） | `.test.ts` 跑 Node 环境，`.test.tsx` 跑 `jsdom` + 虚拟时钟 | 每次提交必跑：全量 TypeScript 类型校验、ESLint（`--max-warnings 0`）、Prettier、对比度与零硬编码色值单测、三包生产构建 |
 | **2. Storybook 10 双主题巡检** | `make storybook-check` | 纯静态组件桩 | 构建 `storybook-static` 后以 6 路并发无头浏览器扫描 | UI 改动必跑：对全仓 94 份 `*.stories.tsx` 自动执行 `light` + `dark` 双主题渲染，强制 `0 pageerror`、`0 console.error`、`0 axe-core` 无障碍违规 |
 | **3. 离线 Playwright 冒烟** | `./scripts/run-smoke.sh`（或 `make app-smoke`） | `scripts/fake-backend.ts`（零模型费用） | `scripts/free-port.mjs` 动态分配 `ELLO_SMOKE_APP_PORT` 与 `ELLO_SMOKE_SHELL_PORT` | 运行 `e2e/*.spec.ts`（9 份离线回归套件），验证四栏响应式布局、键盘快捷键、分屏拖拽、滚轮与双语切换 |
-| **4. Go 控制面契约 Playwright（L1/L3）** | `make app-go-e2e` | **真实编译版 `ello-server`**（零模型费用） | `playwright.go-server.config.ts`：临时 `ELLO_HOME` + `127.0.0.1:0` 动态后端端口 | 改动 `idl/`、鉴权、SSE 增量或跨端状态流转必跑：检验真实 Hertz `StrictBinder`、SQLite 双池与前端强类型客户端咬合 |
-| **5. 全栈工作台 Playwright 冒烟（L3）** | `./scripts/run-fullstack-smoke.sh` | **真实编译版 `ello-server`**（零模型费用） | 临时 `ELLO_HOME` + `free-port.mjs` 动态分配前后端端口 | 运行 `playwright.fullstack.config.ts`，验证真实 PTY WebSocket、文件树监听、工作项流转与断线重连追平 |
-| **6. Electron 40 桌面端联调与冒烟（L3）** | `pnpm --dir client desktop:dev` 或 `./scripts/run-electron-smoke.sh` | 本机 `~/.ello/run/server.json` 发现或托管拉起的 `ello-server`（`:18421`）；`desktop:dev:mock` 对接 `fake-backend` | 支持 `ELLO_HOME`、`ELLO_DEV_APP_PORT`、`ELLO_DESKTOP_DISABLE_SINGLE_INSTANCE=1` 全隔离 | 验证主进程服务自启、双 Preload IPC、`WebContentsView` 6-LRU 视口池、受管工作树 HTML 预览、浮层遮挡避让、Dock 角标与原生通知跳转 |
-| **7. 真模型全栈 E2E（L2）** | `ELLO_LIVE_LLM=1 ./scripts/run-live.sh app-live` | 真实 `ello-server` + 真实 LLM / 外部 CLI 引擎 | 临时 `ELLO_HOME` + 只读宿主机引擎凭证 + 敏感输出自动脱敏 | 运行 `e2e/live/*.spec.ts`（8 份真机套件），检验真实流式增量落盘对账、多模态输入与工具审批续跑 |
+| **4. Go 控制面全栈 Playwright（L1/L3）** | `make app-go-e2e`（或 `./scripts/run-live.sh go-e2e`） | **真实编译版 `ello-server`**（零模型费用） | `playwright.go-server.config.ts`：临时 `ELLO_HOME` + `127.0.0.1:0` 动态后端端口 | 改动 `idl/`、鉴权、SSE 增量或跨端状态流转必跑：检验真实 Hertz `StrictBinder`、SQLite 双池、全栈工作台与前端强类型客户端咬合 |
+| **5. Electron 40 桌面端联调与冒烟（L3）** | `pnpm --dir client desktop:dev` 或 `./scripts/run-electron-smoke.sh` | 本机 `~/.ello/run/server.json` 发现或托管拉起的 `ello-server`（`:18421`）；`desktop:dev:mock` 对接 `fake-backend` | 支持 `ELLO_HOME`、`ELLO_DEV_APP_PORT`、`ELLO_DESKTOP_DISABLE_SINGLE_INSTANCE=1` 全隔离 | 验证主进程服务自启、双 Preload IPC、`WebContentsView` 6-LRU 视口池、受管工作树 HTML 预览、浮层遮挡避让、Dock 角标与原生通知跳转 |
 
 ### 测试与进程隔离拓扑
 
@@ -27,9 +25,8 @@ flowchart TD
   Dev["本地开发 / 并行 Worktree / CI"] --> Static["1. make client-check\n(.test.ts Node | .test.tsx jsdom | contrast & color guards)"]
   Dev --> Story["2. make storybook-check\n(94 *.stories.tsx x Light/Dark + axe-core)"]
   Dev --> OfflineE2E["3. ./scripts/run-smoke.sh\n(free-port.mjs -> fake-backend + Vite)"]
-  Dev --> GoFullstack["4 & 5. make app-go-e2e / run-fullstack-smoke.sh\n(临时 ELLO_HOME + 编译版 ello-server :0)"]
-  Dev --> ElectronSmoke["6. pnpm desktop:dev / run-electron-smoke.sh\n(Electron 40 主进程 + run/server.json 服务发现/自启)"]
-  Dev --> LiveLLM["7. ELLO_LIVE_LLM=1 ./scripts/run-live.sh app-live\n(真实模型推理 + 只读宿主机凭证)"]
+  Dev --> GoFullstack["4. make app-go-e2e\n(临时 ELLO_HOME + 编译版 ello-server :0)"]
+  Dev --> ElectronSmoke["5. pnpm desktop:dev / run-electron-smoke.sh\n(Electron 40 主进程 + run/server.json 服务发现/自启)"]
 ```
 
 ---
@@ -81,7 +78,7 @@ rm -rf "$WT_HOME"
 
 | 观察到的故障症状 | 一手根因定位 | 精确修复方法 |
 | :--- | :--- | :--- |
-| **Vite 报错 `Port 5173 is already in use` 立即退出** | `vite.config.ts` 强制开启 `strictPort: true`，防止端口静默递增后 Electron 主窗口加载到旧实例 | 跑自动化用 `./scripts/run-smoke.sh` 或 `./scripts/run-fullstack-smoke.sh`（经 `free-port.mjs` 取端口）；手工联调传 `ELLO_DEV_APP_PORT=5199` |
+| **Vite 报错 `Port 5173 is already in use` 立即退出** | `vite.config.ts` 强制开启 `strictPort: true`，防止端口静默递增后 Electron 主窗口加载到旧实例 | 跑自动化用 `./scripts/run-smoke.sh` 或 `./scripts/run-live.sh go-e2e`（经 `free-port.mjs` 取端口）；手工联调传 `ELLO_DEV_APP_PORT=5199` |
 | **在 IDE 内置终端手工跑 `electron` 报 `app is undefined`** | VS Code / Electron 系宿主终端向子进程继承了 `ELECTRON_RUN_AS_NODE=1`，导致 Electron 退化为普通 Node 运行时 | 统一走 `pnpm --dir client desktop:dev`（内置剥离逻辑），或手工执行 `env -u ELECTRON_RUN_AS_NODE ...` |
 | **桌面端冷启动连错旧后端或卡在离线重试** | 目标 `ELLO_HOME` 与正在运行的 `ello-server --data-dir` 不一致，或手动填地址时末尾多加了 `/v1` | 核对 `$ELLO_HOME/run/server.json` 中的 `url` 与 `pid`；手动连接地址格式固定为 `http://127.0.0.1:18421`（不带 `/v1`） |
 | **桌面端提示未找到内置 `ello-server` / `ello` 二进制** | 刚拉取新分支尚未编译 Go 产物或未同步至桌面资源目录 | 在仓库根目录执行 `bash server/script/build.sh --stage-electron`（或 `make build`） |

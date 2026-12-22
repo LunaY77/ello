@@ -133,16 +133,6 @@ export interface PersistedWorkbenchSpaces {
   inspectorTab: InspectorTab;
 }
 
-export type MainTabKind = 'session' | 'bot' | 'new';
-
-export interface MainTab {
-  id: string;
-  kind: MainTabKind;
-  sessionId?: string;
-  botId?: string;
-  title: string;
-}
-
 export type AddProjectMode = 'browse' | 'clone' | 'create';
 
 export type BotDrillSection =
@@ -211,8 +201,6 @@ export interface WorkbenchState {
   inspectorTab: InspectorTab;
 
   // ---- 兼容过渡与界面辅助态 ----
-  mainTabs: MainTab[];
-  activeMainTabId: string | null;
   rpMax: boolean;
   rpTabs: PanelTab[];
   activeTab: string;
@@ -322,21 +310,12 @@ export interface WorkbenchActions {
   setInspectorTab: (tab: InspectorTab) => void;
 
   // ---- 兼容现有调用方的适配操作 ----
-  openMainTab: (tab: MainTab) => void;
-  closeMainTab: (tabId: string) => void;
-  setActiveMainTab: (tabId: string | null) => void;
-  reorderMainTabs: (fromIndex: number, toIndex: number) => void;
-  setRpMax: (maximized: boolean) => void;
   toggleRpMax: () => void;
   setActiveTab: (tabId: string) => void;
   selectItem: (itemId: string | null) => void;
   selectInbox: (inboxId: string | null) => void;
-  setRpTabs: (tabs: PanelTab[]) => void;
   openPanelTab: (tab: PanelTab) => void;
   openNewTerminalTab: () => PanelTab;
-  closePanelTab: (tabId: string, hasPinnedInfo?: boolean) => void;
-  reorderRpTabs: (fromIndex: number, toIndex: number) => void;
-  openLauncher: () => void;
   setLauncherQuery: (query: string) => void;
   setBotDrill: (drill: BotDrillSection) => void;
   setSoulMode: (mode: 'read' | 'edit') => void;
@@ -566,6 +545,12 @@ function sanitizeSpaceTab(raw: unknown): SpaceTab | null {
       : {}),
     ...(typeof raw.leaseId === 'string' && raw.leaseId.trim()
       ? { leaseId: raw.leaseId.trim() }
+      : {}),
+    ...(kind === 'fork' && isRecord(raw.forkTab)
+      ? (() => {
+          const [cleanFork] = sanitizePanelTabs([raw.forkTab]);
+          return cleanFork?.kind === 'fork' ? { forkTab: cleanFork } : {};
+        })()
       : {}),
   };
 }
@@ -797,8 +782,6 @@ function createInitialWorkbenchState(hydrate = true): WorkbenchState {
       };
   return {
     ...hydratedSpaces,
-    mainTabs: [],
-    activeMainTabId: null,
     rpMax: false,
     rpTabs: [...getPrefsState().workbenchTabs],
     activeTab: 'info',
@@ -1583,6 +1566,7 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
           ...(input.allowedLocalRoot !== undefined
             ? { allowedLocalRoot: input.allowedLocalRoot }
             : {}),
+          ...(input.forkTab ? { forkTab: input.forkTab } : {}),
         });
 
         commitSpaces((state) => {
@@ -2572,53 +2556,6 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
       },
 
       // ---- 兼容旧调用方（平滑桥接至 Bot Spaces v2 + 精简右侧栏） ----
-      openMainTab: (tab) => {
-        set((state) => {
-          const existing = state.mainTabs.find((item) => item.id === tab.id);
-          if (existing) {
-            const unchanged =
-              existing.kind === tab.kind &&
-              existing.title === tab.title &&
-              existing.sessionId === tab.sessionId &&
-              existing.botId === tab.botId;
-            if (unchanged && state.activeMainTabId === tab.id) return state;
-            const nextTabs = unchanged
-              ? state.mainTabs
-              : state.mainTabs.map((item) =>
-                  item.id === tab.id ? { ...item, ...tab } : item,
-                );
-            return { mainTabs: nextTabs, activeMainTabId: tab.id };
-          }
-          return {
-            mainTabs: [...state.mainTabs, tab],
-            activeMainTabId: tab.id,
-          };
-        });
-      },
-      closeMainTab: (tabId) => {
-        set((state) => {
-          const idx = state.mainTabs.findIndex((item) => item.id === tabId);
-          if (idx < 0) return state;
-          const nextTabs = state.mainTabs.filter((item) => item.id !== tabId);
-          if (state.activeMainTabId !== tabId) return { mainTabs: nextTabs };
-          const fallback = nextTabs[idx] ?? nextTabs[idx - 1] ?? null;
-          return {
-            mainTabs: nextTabs,
-            activeMainTabId: fallback ? fallback.id : null,
-          };
-        });
-      },
-      setActiveMainTab: (activeMainTabId) => {
-        set({ activeMainTabId });
-      },
-      reorderMainTabs: (fromIndex, toIndex) => {
-        set((state) => ({
-          mainTabs: moveItem(state.mainTabs, fromIndex, toIndex),
-        }));
-      },
-      setRpMax: (rpMax) => {
-        set({ rpMax });
-      },
       toggleRpMax: () => {
         set((state) => ({ rpMax: !state.rpMax }));
       },
@@ -2662,11 +2599,6 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
               }
             : {}),
         }));
-      },
-      setRpTabs: (tabs) => {
-        const sanitized = sanitizePanelTabs(tabs);
-        persistRpTabs(sanitized);
-        set({ rpTabs: sanitized });
       },
       openPanelTab: (tab) => {
         const state = get();
@@ -2807,34 +2739,6 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
         persistRpTabs(nextTabsToPersist);
         return created;
       },
-      closePanelTab: (tabId, hasPinnedInfo = true) => {
-        const state = get();
-        const idx = state.rpTabs.findIndex((item) => item.id === tabId);
-        if (idx < 0) return;
-        const nextTabs = state.rpTabs.filter((item) => item.id !== tabId);
-        if (state.activeTab !== tabId) {
-          set({ rpTabs: nextTabs });
-        } else {
-          const fallback = nextTabs[idx] ?? nextTabs[idx - 1];
-          set({
-            rpTabs: nextTabs,
-            activeTab: fallback
-              ? fallback.id
-              : hasPinnedInfo
-                ? 'info'
-                : 'launcher',
-          });
-        }
-        persistRpTabs(nextTabs);
-      },
-      reorderRpTabs: (fromIndex, toIndex) => {
-        const nextTabs = moveItem(get().rpTabs, fromIndex, toIndex);
-        set({ rpTabs: nextTabs });
-        persistRpTabs(nextTabs);
-      },
-      openLauncher: () => {
-        set({ activeTab: 'launcher', launcherQuery: '', botDrill: null });
-      },
       setLauncherQuery: (launcherQuery) => {
         set({ launcherQuery });
       },
@@ -2939,12 +2843,7 @@ export const useSpaceLayout = (
   );
 export const useInspectorTab = () => useWorkbenchStore((s) => s.inspectorTab);
 
-export const useMainTabs = () => useWorkbenchStore((s) => s.mainTabs);
-export const useActiveMainTabId = () =>
-  useWorkbenchStore((s) => s.activeMainTabId);
 export const useRpMax = () => useWorkbenchStore((s) => s.rpMax);
-export const useRpTabs = () => useWorkbenchStore((s) => s.rpTabs);
-export const useActiveTab = () => useWorkbenchStore((s) => s.activeTab);
 export const useSelectedItemId = () =>
   useWorkbenchStore((s) => s.selectedItemId);
 export const useSelectedInboxId = () =>
@@ -2966,8 +2865,6 @@ export const useStageReadyNotice = () =>
   useWorkbenchStore((s) => s.stageReadyNotice);
 export const useExpanded = (key: string) =>
   useWorkbenchStore((s) => s.expanded[key]);
-export const useScrollPosition = (key: string) =>
-  useWorkbenchStore((s) => s.scroll[key]);
 export const useWorkbenchActions = () => useWorkbenchStore((s) => s.actions);
 
 export const getWorkbenchState = (): WorkbenchStore =>

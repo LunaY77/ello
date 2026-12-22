@@ -37,7 +37,6 @@ import type {
   ListeningPortListResponse,
   MemoryTidyRunPage,
   ObservabilityStatus,
-  PrListResult,
   Project,
   ProjectListResponse,
   QueueListResponse,
@@ -540,7 +539,7 @@ export function useWorktreeTree(
   });
 }
 
-export function useWorktreeFile(
+function useWorktreeFile(
   worktreeId: string | null,
   filePath: string | null,
   enabled = true,
@@ -860,18 +859,6 @@ export function useWorktreeGitDiff(
         { include_hunks: true, ...query },
         signal,
       );
-    },
-    enabled: shell !== null && Boolean(worktreeId) && enabled,
-  });
-}
-
-export function useWorktreePrs(worktreeId: string | null, enabled = true) {
-  const shell = useShell();
-  return useQuery<PrListResult>({
-    queryKey: queryKeys.worktreePrs(worktreeId ?? ''),
-    queryFn: ({ signal }) => {
-      if (!shell || !worktreeId) throw new Error('未连接');
-      return shell.api.listWorktreePrs(worktreeId, false, signal);
     },
     enabled: shell !== null && Boolean(worktreeId) && enabled,
   });

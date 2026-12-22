@@ -337,4 +337,49 @@ describe('workbench store (Bot Spaces v2)', () => {
       afterReuse?.primary.tabs.some((t) => t.id === 'session:sess_in_sec'),
     ).toBe(false);
   });
+
+  it('persists and rehydrates forkTab metadata (sourceSessionId, sideSessionId, sourceNodeId) across reload', () => {
+    const actions = getWorkbenchActions();
+    const key = botSpaceKey('bot_fork');
+    actions.openHomeTab('bot_fork');
+    actions.openToolTab(
+      'bot_fork',
+      {
+        kind: 'fork',
+        id: 'fork:btw_1',
+        title: '旁路讨论',
+        forkTab: {
+          id: 'fork:btw_1',
+          kind: 'fork',
+          botId: 'bot_fork',
+          sourceSessionId: 'sess_main_1',
+          sourceSeq: 42,
+          sourceNodeId: 'node_42',
+          sideSessionId: 'sess_side_1',
+          title: '旁路讨论',
+          excerpt: '核心上下文摘录',
+        },
+      },
+      'secondary',
+    );
+    flushWorkbenchSpacesPersist();
+
+    resetWorkbenchState();
+    rehydrateWorkbenchSpaces();
+
+    const restoredFork =
+      getWorkbenchState().spacesByKey[key]?.secondary?.tabs[0];
+    expect(restoredFork?.kind).toBe('fork');
+    expect(restoredFork?.forkTab).toEqual({
+      id: 'fork:btw_1',
+      kind: 'fork',
+      botId: 'bot_fork',
+      sourceSessionId: 'sess_main_1',
+      sourceSeq: 42,
+      sourceNodeId: 'node_42',
+      sideSessionId: 'sess_side_1',
+      title: '旁路讨论',
+      excerpt: '核心上下文摘录',
+    });
+  });
 });

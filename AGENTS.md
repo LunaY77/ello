@@ -51,8 +51,8 @@
 - **离线静态与单测门禁**：`make check` 全部通过（`go-check` + `client-check` + `magpie-check`），`bash server/script/check_arch.sh` 零违规，且 `make openapi` 与前端 `gen:api` 零未提交差异。
 - **三层 Live Test 标准**（所有真实进程测试均在隔离 `ELLO_HOME` 下执行，绝不覆写宿主机 `~/.ello`、`~/.claude`、`~/.codex`，并在 PR 中记录真实输出与精确 PID 清场证明）：
   - **`L1` 无模型双二进制回归**：编译真实 `ello-server` 与 `ello` CLI，运行零 Mock 的真实 HTTP/SSE/CLI 回归（本地与双平台 CI 必跑）。
-  - **`L2` 按需真模型本地实测**：通过 `ELLO_LIVE_LLM=1`（或 `./scripts/run-live.sh app-live`）只读复用宿主机凭证运行真实模型链路，改动 Harness / Agent / Runtime / Prompt / 权限时必跑。
-  - **`L3` 真实桌面端联调与发版终验**：编译版 `ello-server` 配合 Electron 40 桌面端（`./scripts/run-electron-smoke.sh`、`make app-go-e2e`、`./scripts/run-fullstack-smoke.sh` 及四象限真机走查），改动 UI / 桌面端 / 跨端契约及发版前必跑（同时跑通 `make storybook-check` 与 `./scripts/run-smoke.sh`）。
+  - **`L2` 按需真模型本地实测**：通过 `ELLO_LIVE_LLM=1` 只读复用宿主机凭证运行真实模型链路，改动 Harness / Agent / Runtime / Prompt / 权限时必跑。
+  - **`L3` 真实桌面端联调与发版终验**：编译版 `ello-server` 配合 Electron 40 桌面端（`./scripts/run-electron-smoke.sh`、`make app-go-e2e` 及四象限真机走查），改动 UI / 桌面端 / 跨端契约及发版前必跑（同时跑通 `make storybook-check` 与 `./scripts/run-smoke.sh`）。
 
 ---
 

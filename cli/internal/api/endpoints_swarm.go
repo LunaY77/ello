@@ -5,27 +5,6 @@ import (
 	"encoding/json"
 )
 
-// SwarmSpawnItem describes one task entry in a batch fan-out spawn request.
-type SwarmSpawnItem struct {
-	To         string          `json:"to,omitempty"`
-	Title      string          `json:"title"`
-	Spec       json.RawMessage `json:"spec,omitempty"`
-	WorkItemID string          `json:"work_item_id,omitempty"`
-	WorktreeID string          `json:"worktree_id,omitempty"`
-}
-
-// SwarmSpawnRequest dispatches one or more Swarm tasks via POST /internal/v1/swarm/spawn.
-type SwarmSpawnRequest struct {
-	SwarmID     string           `json:"swarm_id,omitempty"`
-	To          string           `json:"to,omitempty"`
-	Title       string           `json:"title,omitempty"`
-	Spec        json.RawMessage  `json:"spec,omitempty"`
-	WorkItemID  string           `json:"work_item_id,omitempty"`
-	WorktreeID  string           `json:"worktree_id,omitempty"`
-	Items       []SwarmSpawnItem `json:"items,omitempty"`
-	DispatchRun bool             `json:"dispatch_run"`
-}
-
 // SwarmStatusRequest queries Swarm tasks and dispatches via POST /internal/v1/swarm/status.
 type SwarmStatusRequest struct {
 	SwarmID string `json:"swarm_id,omitempty"`
@@ -124,11 +103,6 @@ type MailReplyRequest struct {
 	Body         string          `json:"body"`
 	Payload      json.RawMessage `json:"payload,omitempty"`
 	SwarmID      string          `json:"swarm_id,omitempty"`
-}
-
-// SwarmSpawn calls POST /internal/v1/swarm/spawn.
-func (c *Client) SwarmSpawn(ctx context.Context, req *SwarmSpawnRequest) (map[string]any, error) {
-	return c.postMap(ctx, "SwarmSpawn", "/internal/v1/swarm/spawn", req)
 }
 
 // SwarmStatus calls POST /internal/v1/swarm/status.

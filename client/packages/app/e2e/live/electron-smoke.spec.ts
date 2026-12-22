@@ -68,12 +68,12 @@ function buildElectronLaunchEnv(elloHome: string): Record<string, string> {
   return launchEnv;
 }
 
-test('packaged Electron loads file:// app/dist/index.html, auto-discovers non-8765 port, proxies to compiled Go ello-server without CORS or white screen', async () => {
+test('packaged Electron loads file:// app/dist/index.html, auto-discovers non-18421 port, proxies to compiled Go ello-server without CORS or white screen', async () => {
   const elloHome = requiredEnv('ELLO_ELECTRON_SMOKE_HOME');
   const shellPortRaw = requiredEnv('ELLO_ELECTRON_SMOKE_PORT');
   const shellPort = Number(shellPortRaw);
   expect(Number.isInteger(shellPort)).toBe(true);
-  expect(shellPort).not.toBe(8765);
+  expect(shellPort).not.toBe(18421);
 
   expect(existsSync(DIST_HTML_PATH)).toBe(true);
   expect(existsSync(ELECTRON_ENTRY_PATH)).toBe(true);
@@ -194,7 +194,7 @@ test('packaged Electron loads file:// app/dist/index.html, auto-discovers non-87
     expect(bridgeInfo.hasLoadRemoteToken).toBe(false);
     expect(bridgeInfo.hasLocalToken).toBe(true);
 
-    // 2. 非白屏且自动发现非 8765 本机端口
+    // 2. 非白屏且自动发现非 18421 本机端口
     await expect(
       page.getByRole('heading', { name: '添加 Ello 主机' }),
     ).toBeVisible();
@@ -211,7 +211,7 @@ test('packaged Electron loads file:// app/dist/index.html, auto-discovers non-87
     });
     expect(zoomApplied).toBeCloseTo(16 / 14, 5);
 
-    // 4. 点击「本机服务」，经主进程 DesktopApiProxy 绕过 CORS 直连真实 ello serve 并进入主工作台
+    // 4. 点击「本机服务」，经主进程 DesktopApiProxy 绕过 CORS 直连真实 ello-server 并进入主工作台
     await localBtn.click();
     await expect(
       page.getByRole('navigation', { name: '主导航' }),

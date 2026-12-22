@@ -76,7 +76,7 @@ function makeWorkItem(overrides: Partial<WorkItemView> = {}): WorkItemView {
   };
 }
 
-describe('removed diff tab hydration & Bot Home / Bot Settings / ItemDetail', () => {
+describe('ItemsPanel, Bot Home, Bot Settings & ItemDetail', () => {
   beforeEach(() => {
     HTMLElement.prototype.hasPointerCapture = () => false;
     HTMLElement.prototype.releasePointerCapture = () => undefined;
@@ -154,7 +154,7 @@ describe('removed diff tab hydration & Bot Home / Bot Settings / ItemDetail', ()
     await user.click(await screen.findByText(targetItem.title));
     const detail = await screen.findByTestId('item-detail-view');
 
-    // Worktree pill opens Files (kind: "code"), never "diff"
+    // Worktree pill opens Files (kind: "code")
     const worktreePill = within(detail).queryByRole('button', {
       name: /worktree|feat\//i,
     });

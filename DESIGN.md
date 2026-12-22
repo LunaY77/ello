@@ -201,7 +201,7 @@
 
 ### 6.3 全栈与桌面端真实视口验收（L3）
 
-- **离线与编译版 Go 全栈 Playwright**：通过 `./scripts/run-smoke.sh`、`make app-go-e2e` 与 `./scripts/run-fullstack-smoke.sh` 验证响应式断点、键盘快捷键、分屏拖拽与实时 SSE 同步。
+- **离线与编译版 Go 全栈 Playwright**：通过 `./scripts/run-smoke.sh` 与 `make app-go-e2e` 验证响应式断点、键盘快捷键、分屏拖拽与实时 SSE 同步。
 - **Electron 40 桌面真机走查（`./scripts/run-electron-smoke.sh`）**：在真实桌面窗口覆盖四象限（`Dark/Light × 中文/English`）与窄宽容器（`320px / 360px / 768px / 1024px / 1440px`），逐项核验：
   1. **色温克制**：零 `> 20px` 琥珀铺底（含人工接力横幅）、暗色下卡片与头像边界清晰无融边；
   2. **几何对齐**：全站 `36px` 单层顶栏底线齐平、左栏文件夹与 Bot 引导线 `10.0px` 共轴、窄容器文字无横向溢出；

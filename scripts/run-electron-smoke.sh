@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 真实 Electron 打包产物（file://.../app/dist/index.html）+ 编译版 Go ello-server 一键冒烟门禁：
-# - 零外部 LLM 费用，临时 ELLO_HOME + 临时 user-data-dir + 动态非 8765 端口；
+# - 零外部 LLM 费用，临时 ELLO_HOME + 临时 user-data-dir + 动态非 18421 端口；
 # - 不启动 Vite DevServer，直接验证打包产物零白屏、零 ERR_FILE_NOT_FOUND、零 CORS、零 Keychain 弹窗、主进程代理直连；
 # - 无论成败用 trap 精确按 PID 彻底清理子进程与临时目录，不留孤儿进程。
 set -euo pipefail
@@ -44,21 +44,21 @@ trap cleanup EXIT INT TERM
 
 mkdir -p "$ELLO_HOME_DIR" "$USER_HOME_DIR" "$USER_DATA_DIR"
 
-# 1. 分配动态非 8765 空闲端口，顺带验证 [api].port 自动发现
+# 1. 分配动态非 18421 空闲端口，顺带验证 [api].port 自动发现
 SHELL_PORT=""
 for _ in 1 2 3 4 5; do
   candidate="$(node "$SCRIPT_DIR/free-port.mjs" 1)"
-  if [[ "$candidate" != "8765" ]]; then
+  if [[ "$candidate" != "18421" ]]; then
     SHELL_PORT="$candidate"
     break
   fi
 done
 if [[ -z "$SHELL_PORT" ]]; then
-  echo "错误：无法分配非 8765 空闲端口" >&2
+  echo "错误：无法分配非 18421 空闲端口" >&2
   exit 1
 fi
 
-# 2. 写入临时 config.toml（记录非 8765 端口，刻意不放行 CORS，强制验证主进程 DesktopApiProxy 绕过 CORS）
+# 2. 写入临时 config.toml（记录非 18421 端口，刻意不放行 CORS，强制验证主进程 DesktopApiProxy 绕过 CORS）
 cat > "$ELLO_HOME_DIR/config.toml" <<EOF
 [api]
 port = ${SHELL_PORT}

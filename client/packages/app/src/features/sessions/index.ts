@@ -36,8 +36,6 @@ export {
 } from './components/SessionRow';
 export { Sidebar, type SidebarProps } from './components/Sidebar';
 export {
-  getVisibleWorktreesForBot,
-  getVisibleWorktreesForProject,
   useWorkbenchWorktreesStore,
   type CreateWorktreesInput,
   type SidebarWorktree,

@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
 # 黑盒执行 Ello live 测试：自动跨 worktree/share 寻址 .env.live、分配独立空闲端口、脱敏输出。
 # 用法：
-#   scripts/run-live.sh app-live [playwright 参数...]
 #   scripts/run-live.sh go-e2e [playwright 参数...]
 set -euo pipefail
 
 usage() {
-  echo "用法: scripts/run-live.sh {app-live|go-e2e} [args...]" >&2
+  echo "用法: scripts/run-live.sh go-e2e [args...]" >&2
   exit 2
 }
 
@@ -98,21 +97,6 @@ process.stdin.on("data", (chunk) => {
 cd "$REPO_ROOT"
 
 case "$MODE" in
-  app-live)
-    if [[ -z "${ELLO_LIVE_API_KEY:-}" ]]; then
-      echo "错误：未找到 live test 凭据。请检查 .env.live 或环境变量 ELLO_LIVE_API_KEY / ELLO_LIVE_API_KEY_ENV。" >&2
-      exit 2
-    fi
-    if [[ -z "${ELLO_LIVE_APP_PORT:-}" || -z "${ELLO_LIVE_SHELL_PORT:-}" ]]; then
-      ports=()
-      while IFS= read -r p; do
-        ports+=("$p")
-      done < <(node "$SCRIPT_DIR/free-port.mjs" 2)
-      export ELLO_LIVE_APP_PORT="${ELLO_LIVE_APP_PORT:-${ports[0]}}"
-      export ELLO_LIVE_SHELL_PORT="${ELLO_LIVE_SHELL_PORT:-${ports[1]}}"
-    fi
-    pnpm --dir client --filter @ello/app e2e:live "$@" 2>&1 | redact_stream
-    ;;
   go-e2e)
     if [[ -z "${ELLO_GO_E2E_APP_PORT:-}" ]]; then
       export ELLO_GO_E2E_APP_PORT="$(node "$SCRIPT_DIR/free-port.mjs" 1)"

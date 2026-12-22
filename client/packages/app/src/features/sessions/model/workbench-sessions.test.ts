@@ -3,9 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   collectOpenBotSessionIds,
   collectSecondaryBotSessionIds,
-  getBotConversations,
   getBotSidebarSessions,
-  getProjectConversations,
   isIncomingDelegationSession,
   isSessionArchived,
   isSessionUnread,
@@ -14,11 +12,7 @@ import {
 } from './workbench-sessions';
 
 import { createDefaultBotSpaceLayout } from '@/store/workbench';
-import {
-  createDefaultBots,
-  SEED_BOT_IDS,
-  SEED_PROJECT_IDS,
-} from '@/testing/fake-seed';
+import { createDefaultBots, SEED_BOT_IDS } from '@/testing/fake-seed';
 import { sessionOf } from '@/testing/record-builder';
 
 describe('workbench-sessions', () => {
@@ -43,92 +37,22 @@ describe('workbench-sessions', () => {
     expect(sorted.map((s) => s.id)).toEqual(['s-1', 's-2', 's-3']);
   });
 
-  it('excludes home chats, btw chats, archived sessions, and child sessions in getBotConversations', () => {
-    const sessions = [
-      sessionOf({
-        id: `home-${SEED_BOT_IDS.devLead}`,
-        title: '@dev-lead',
-        bot_id: SEED_BOT_IDS.devLead,
-        session_kind: 'home',
-      }),
-      sessionOf({
-        id: 's-active',
-        title: 'Active',
-        bot_id: SEED_BOT_IDS.devLead,
-        session_kind: 'project',
-      }),
-      sessionOf({
-        id: 's-archived',
-        title: 'Archived',
-        bot_id: SEED_BOT_IDS.devLead,
-        archived_at: '2026-11-23T09:00:00.000Z',
-      }),
-      sessionOf({
-        id: 's-child',
-        parent_session_id: 's-active',
-        bot_id: SEED_BOT_IDS.devLead,
-        title: 'Child',
-      }),
-      sessionOf({
-        id: 's-other',
-        bot_id: SEED_BOT_IDS.researcher,
-        title: 'Other bot',
-      }),
-    ];
+  it('detects unread and archived session flags', () => {
+    const unreadSession = sessionOf({
+      id: 's-unread',
+      title: 'Unread',
+      unread_count: 2,
+    });
+    const archivedSession = sessionOf({
+      id: 's-arch',
+      title: 'Archived',
+      archived_at: '2026-11-23T09:00:00.000Z',
+    });
 
-    const result = getBotConversations(SEED_BOT_IDS.devLead, sessions);
-    expect(result.map((s) => s.id)).toEqual(['s-active']);
-  });
-
-  it('applies unreadOnly and showArchived filters in getProjectConversations', () => {
-    const sessions = [
-      sessionOf({
-        id: 's-read',
-        title: 'Read',
-        project_id: SEED_PROJECT_IDS.ello,
-        unread_count: 0,
-      }),
-      sessionOf({
-        id: 's-unread',
-        title: 'Unread',
-        project_id: SEED_PROJECT_IDS.ello,
-        unread_count: 2,
-      }),
-      sessionOf({
-        id: 's-arch',
-        title: 'Archived',
-        project_id: SEED_PROJECT_IDS.ello,
-        archived_at: '2026-11-23T09:00:00.000Z',
-      }),
-    ];
-
-    const [, unreadSession, archivedSession] = sessions;
-    if (!unreadSession || !archivedSession) {
-      throw new Error('expected 3 seeded sessions');
-    }
     expect(isSessionUnread(unreadSession)).toBe(true);
+    expect(isSessionArchived(unreadSession)).toBe(false);
+    expect(isSessionUnread(archivedSession)).toBe(false);
     expect(isSessionArchived(archivedSession)).toBe(true);
-
-    expect(
-      getProjectConversations(SEED_PROJECT_IDS.ello, sessions, {
-        unreadOnly: false,
-        showArchived: false,
-      }).map((s) => s.id),
-    ).toEqual(['s-read', 's-unread']);
-
-    expect(
-      getProjectConversations(SEED_PROJECT_IDS.ello, sessions, {
-        unreadOnly: true,
-        showArchived: false,
-      }).map((s) => s.id),
-    ).toEqual(['s-unread']);
-
-    expect(
-      getProjectConversations(SEED_PROJECT_IDS.ello, sessions, {
-        unreadOnly: false,
-        showArchived: true,
-      }).map((s) => s.id),
-    ).toEqual(['s-arch', 's-read', 's-unread']);
   });
 
   it('implements left-sidebar rules 1–3: shows open workspace tabs and active incoming delegations, hides closed inactive sessions to right Chats', () => {

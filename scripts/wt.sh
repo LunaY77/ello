@@ -13,8 +13,8 @@ WT_BASE="$(cd "$REPO_ROOT/.." && pwd)/worktrees"
 cmd="${1:-}"
 case "$cmd" in
   create)
-    branch="${2:?请指定分支名，例如 feat/12-qq-connector}"
-    base="${3:-master}"
+    branch="${2:?请指定分支名，例如 feat/123-workspace-polish}"
+    base="${3:-dev}"
     dir_slug="${branch#*/}"
     dir_slug="${dir_slug//\//-}"
     target="$WT_BASE/$dir_slug"

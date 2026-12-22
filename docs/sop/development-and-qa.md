@@ -63,7 +63,7 @@ flowchart LR
 | 维度 | 硬性要求 | 严禁行为 |
 | :--- | :--- | :--- |
 | **测试文件归属** | 按业务领域模块就近放置 `*_test.go` 或 `*.test.ts(x)`；跨域 Go 集成测试统一放 `server/tests/{integration,live}/` | 严禁新建按里程碑或波次命名的杂烩测试文件，禁止重复覆盖已有用例 |
-| **Go 时钟与并发** | 表驱动测试 + `go test -race`；定时器、心跳、租约与超时优先使用 Go 1.25 **`testing/synctest`** 虚拟时钟或确定性同步原语；仅对无法抽象的底层系统缝隙使用 `mockey` | **严禁在单测中写固定 `time.Sleep` 等待异步结果** |
+| **Go 时钟与并发** | 表驱动测试 + `go test -race`；定时器、心跳、租约与超时优先使用 Go 1.25 **`testing/synctest`** 虚拟时钟或确定性同步原语；通过构造器窄接口注入可控替身 | **严禁在单测中写固定 `time.Sleep` 等待异步结果** |
 | **TypeScript 环境分离** | 纯逻辑、状态机、解析器与 Store 测试必须写成 **`.test.ts`**（跑在轻量 Node 环境）；仅真实挂载 React 组件树的测试使用 **`.test.tsx`**（`jsdom`） | 严禁给纯函数套 `.test.tsx` 拖慢套件，严禁编写上千次笛卡尔积循环渲染 |
 | **Storybook 卫生** | 每种业务状态只写一份标准 Story，由 `verify-storybook` 自动在 Light 与 Dark 双主题下渲染并跑 `axe-core`；删除组件时同步删除孤儿 Story | **严禁手工复制 `FooLight` / `FooDark` 重复变体**，严禁把万行级 DOM 压测塞进默认无障碍巡检 |
 | **端口、目录与进程清理** | 测试服务一律绑定动态端口 `127.0.0.1:0`（Playwright 通过 `scripts/free-port.mjs` 取空闲端口）；创建临时目录同时设置 `HOME` 与 `USERPROFILE`；结束后按记录的精确 PID 执行 `kill <pid>` | **严禁绑定固定端口阻塞并行任务，严禁使用 `pkill` / `killall` 误杀同机其他进程** |
@@ -77,5 +77,5 @@ flowchart LR
 | 验证层级 | 运行环境与真实组件 | 必跑触发范围 | 标准执行方式与通过判据 |
 | :--- | :--- | :--- | :--- |
 | **`L1` 无模型编译双二进制回归** | 真实编译的 `ello-server` + `ello` CLI + SQLite WAL + 隔离临时 `ELLO_HOME`（零 Mock、零外部 LLM 费用） | 所有改动 `idl/`、`server/`、`cli/`、HTTP/SSE/WS 路由或跨端契约的 PR（本地与 Linux/Windows 双平台 CI 必跑） | 编译真实二进制，在临时 `--data-dir` 与 `127.0.0.1:0` 下启动 `ello-server serve`，通过真实 HTTP/SSE 请求、`ello` CLI 子命令、`server/tests/live/` 或 `make app-go-e2e` 验证完整状态流转、落盘记录与错误码，退出后核验进程零残留 |
-| **`L2` 按需真模型本地回声实测** | 真实编译的 `ello-server` + 真实大模型 API 或本机 `claude` / `codex app-server` / `agy acp` 子进程 | 所有改动 `server/pkg/agent/`、`biz/service/harness/`、流式解析、Prompt 组装、上下文压缩、时光倒流或权限拦截的 PR | 通过 `ELLO_LIVE_LLM=1`（或 `./scripts/run-live.sh app-live`）在隔离 `ELLO_HOME` 下**只读复用**宿主机凭证（严禁向 `~/.claude`、`~/.codex` 或 `~/.ello` 写入测试数据），跑通真实模型推理、工具调用与审批续跑，记录脱敏响应与子进程 PID 清场结果 |
-| **`L3` 真实桌面端联调与发版多 Bot 终验** | 打包态 / 真实启动路径 Electron 40（`@ello/desktop-electron` + `@ello/app`）+ 编译版 `ello-server` | ① 所有 UI、Electron 主进程、内置浏览器、原生通知、工作台铺场与跨端 PR；<br>② `dev -> master` 发版合入前终验 | ① 日常跨端 PR：运行 `./scripts/run-electron-smoke.sh`、`./scripts/run-fullstack-smoke.sh` 及四象限（`Dark/Light × 中文/English`）真机走查，验证 `~/.ello/run/server.json` 自启连接、`WebContentsView` 遮挡避让与实时 SSE；<br>② 发版前终验：从空白隔离目录冷启动桌面端，亲历多 Bot 创建、提案批准、工作项 `Needs you` 拍板、代码批注、分屏自动铺场、Swarm 派发与飞书/GitHub 联动的开放式全链路探索验收 |
+| **`L2` 按需真模型本地回声实测** | 真实编译的 `ello-server` + 真实大模型 API 或本机 `claude` / `codex app-server` / `agy acp` 子进程 | 所有改动 `server/pkg/agent/`、`biz/service/harness/`、流式解析、Prompt 组装、上下文压缩、时光倒流或权限拦截的 PR | 通过 `ELLO_LIVE_LLM=1` 在隔离 `ELLO_HOME` 下**只读复用**宿主机凭证（严禁向 `~/.claude`、`~/.codex` 或 `~/.ello` 写入测试数据），跑通真实模型推理、工具调用与审批续跑，记录脱敏响应与子进程 PID 清场结果 |
+| **`L3` 真实桌面端联调与发版多 Bot 终验** | 打包态 / 真实启动路径 Electron 40（`@ello/desktop-electron` + `@ello/app`）+ 编译版 `ello-server` | ① 所有 UI、Electron 主进程、内置浏览器、原生通知、工作台铺场与跨端 PR；<br>② `dev -> master` 发版合入前终验 | ① 日常跨端 PR：运行 `./scripts/run-electron-smoke.sh`、`make app-go-e2e` 及四象限（`Dark/Light × 中文/English`）真机走查，验证 `~/.ello/run/server.json` 自启连接、`WebContentsView` 遮挡避让与实时 SSE；<br>② 发版前终验：从空白隔离目录冷启动桌面端，亲历多 Bot 创建、提案批准、工作项 `Needs you` 拍板、代码批注、分屏自动铺场、Swarm 派发与飞书/GitHub 联动的开放式全链路探索验收 |
