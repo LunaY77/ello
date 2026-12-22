@@ -5,6 +5,7 @@ import css from '@/index.css?raw';
 
 const HEX_COLOR_RE = /^#[0-9a-f]{6}$/i;
 const OKLCH_FN_RE = /^oklch\(\s*([^)]+)\s*\)$/i;
+const COLOR_MIX_SRGB_RE = /^color-mix\(\s*in\s+srgb\s*,([\s\S]+)\)$/i;
 
 /** 提取指定选择器顶层块中的全部 CSS 自定义属性（剥离注释并折叠换行空白）。 */
 function rawTokens(selector: string): Record<string, string> {
@@ -159,7 +160,9 @@ function evaluateArithmetic(input: string): number {
       pos += 1;
       return inner;
     }
-    const match = /^\d*\.?\d+/.exec(input.slice(pos));
+    const match = /^(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?/i.exec(
+      input.slice(pos),
+    );
     if (!match) {
       throw new Error(`Unexpected token in calc() at ${pos}: ${input}`);
     }
@@ -240,25 +243,46 @@ function parseOklchHueDeg(raw: string): number {
 
 /**
  * 解析 `oklch(L C H [/ alpha])` 并按 CSS Color 4 管线换算为 linear sRGB：
- * `oklch(L C H)` → OKLab `(L, a, b)` → LMS³ → linear sRGB（钳位到 sRGB 显示色域 `[0, 1]`）。
+ * - 按 CSS Color 4 钳制 `L` 至 `[0, 1]`、`C = Math.max(0, C)`；
+ * - 显式拒绝非 `1` / `100%` 的 `/ alpha` 半透明色，避免未经合成假通过对比度校验；
+ * - `oklch(L C H)` → OKLab `(L, a, b)` → LMS³ → linear sRGB（钳位到 sRGB 显示色域 `[0, 1]`）。
  */
 function oklchToLinearSrgb(color: string): [number, number, number] {
   const match = OKLCH_FN_RE.exec(color.trim());
   if (!match?.[1]) {
     throw new Error(`Invalid oklch() color: ${color}`);
   }
-  const channelPart = match[1].split('/')[0]?.trim() ?? '';
+  const slashSegments = match[1].split('/');
+  if (slashSegments.length > 2) {
+    throw new Error(`Invalid alpha syntax in oklch(): ${color}`);
+  }
+  if (slashSegments.length === 2) {
+    const rawAlpha = slashSegments[1]?.trim() ?? '';
+    const alpha = rawAlpha.endsWith('%')
+      ? Number(rawAlpha.slice(0, -1)) / 100
+      : Number(rawAlpha);
+    if (!rawAlpha || !Number.isFinite(alpha) || alpha !== 1) {
+      throw new Error(
+        `Translucent oklch() color cannot pass contrast check without compositing: ${color}`,
+      );
+    }
+  }
+
+  const channelPart = slashSegments[0]?.trim() ?? '';
   const parts = channelPart.split(/\s+/);
   if (parts.length !== 3) {
     throw new Error(`Expected 3 channels in oklch(): ${color}`);
   }
 
-  const L = parseOklchLightness(parts[0] ?? '');
-  const C = parseOklchChroma(parts[1] ?? '');
+  const rawL = parseOklchLightness(parts[0] ?? '');
+  const rawC = parseOklchChroma(parts[1] ?? '');
   const H = parseOklchHueDeg(parts[2] ?? '');
-  if (!Number.isFinite(L) || !Number.isFinite(C) || !Number.isFinite(H)) {
+  if (!Number.isFinite(rawL) || !Number.isFinite(rawC) || !Number.isFinite(H)) {
     throw new Error(`Non-finite oklch() channel in: ${color}`);
   }
+
+  const L = clamp01(rawL);
+  const C = Math.max(0, rawC);
 
   const hRad = (H * Math.PI) / 180;
   const a = C * Math.cos(hRad);
@@ -281,22 +305,87 @@ function oklchToLinearSrgb(color: string): [number, number, number] {
   return [clamp01(r), clamp01(g), clamp01(bLin)];
 }
 
-/** 计算 `#rrggbb` 或 `oklch(L C H)` 的 WCAG 2.x 相对亮度。 */
+function srgbChannelToLinear(value: number): number {
+  return value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+}
+
+function hexToSrgb(hex: string): [number, number, number] {
+  return [
+    parseInt(hex.slice(1, 3), 16) / 255,
+    parseInt(hex.slice(3, 5), 16) / 255,
+    parseInt(hex.slice(5, 7), 16) / 255,
+  ];
+}
+
+/** 解析 `color-mix(in srgb, #hex p%, #hex)` 为 sRGB 三通道（用于校验 `--paper-inset`）。 */
+function parseColorMixSrgb(color: string): [number, number, number] {
+  const match = COLOR_MIX_SRGB_RE.exec(color.trim());
+  if (!match?.[1]) {
+    throw new Error(`Invalid color-mix(in srgb, ...) expression: ${color}`);
+  }
+  const [firstRaw, secondRaw] = splitVarArgs(match[1]);
+  if (!secondRaw) {
+    throw new Error(`Expected two color stops in color-mix(): ${color}`);
+  }
+  const parseStop = (stop: string): { hex: string; weight?: number } => {
+    const tokensInStop = stop.trim().split(/\s+/);
+    const hex = tokensInStop.find((item) => HEX_COLOR_RE.test(item));
+    const pct = tokensInStop.find((item) => item.endsWith('%'));
+    if (!hex) {
+      throw new Error(`Unsupported color stop in color-mix(): ${stop}`);
+    }
+    return {
+      hex,
+      weight: pct ? Number(pct.slice(0, -1)) / 100 : undefined,
+    };
+  };
+  const s1 = parseStop(firstRaw);
+  const s2 = parseStop(secondRaw);
+  let w1 = s1.weight;
+  let w2 = s2.weight;
+  if (w1 === undefined && w2 === undefined) {
+    w1 = 0.5;
+    w2 = 0.5;
+  } else if (w1 === undefined && w2 !== undefined) {
+    w1 = 1 - w2;
+  } else if (w1 !== undefined && w2 === undefined) {
+    w2 = 1 - w1;
+  }
+  if (w1 === undefined || w2 === undefined || w1 + w2 <= 0) {
+    throw new Error(`Invalid weights in color-mix(): ${color}`);
+  }
+  const total = w1 + w2;
+  const [r1, g1, b1] = hexToSrgb(s1.hex);
+  const [r2, g2, b2] = hexToSrgb(s2.hex);
+  return [
+    clamp01((r1 * w1 + r2 * w2) / total),
+    clamp01((g1 * w1 + g2 * w2) / total),
+    clamp01((b1 * w1 + b2 * w2) / total),
+  ];
+}
+
+/** 计算 `#rrggbb`、`oklch(L C H)` 或 `color-mix(in srgb, ...)` 的 WCAG 2.x 相对亮度。 */
 function luminance(color: string): number {
   const trimmed = color.trim();
   if (HEX_COLOR_RE.test(trimmed)) {
-    const channel = (index: number) => {
-      const value =
-        parseInt(trimmed.slice(1 + index * 2, 3 + index * 2), 16) / 255;
-      return value <= 0.03928
-        ? value / 12.92
-        : ((value + 0.055) / 1.055) ** 2.4;
-    };
-    return 0.2126 * channel(0) + 0.7152 * channel(1) + 0.0722 * channel(2);
+    const [r, g, b] = hexToSrgb(trimmed);
+    return (
+      0.2126 * srgbChannelToLinear(r) +
+      0.7152 * srgbChannelToLinear(g) +
+      0.0722 * srgbChannelToLinear(b)
+    );
   }
   if (OKLCH_FN_RE.test(trimmed)) {
     const [r, g, b] = oklchToLinearSrgb(trimmed);
     return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  }
+  if (COLOR_MIX_SRGB_RE.test(trimmed)) {
+    const [r, g, b] = parseColorMixSrgb(trimmed);
+    return (
+      0.2126 * srgbChannelToLinear(r) +
+      0.7152 * srgbChannelToLinear(g) +
+      0.0722 * srgbChannelToLinear(b)
+    );
   }
   throw new Error(`Unsupported color format: ${color}`);
 }
@@ -411,11 +500,43 @@ describe('token contrast & security-surface palette', () => {
       6,
     );
     expect(ratio('oklch(1 0 0)', 'oklch(0 0 0)')).toBeCloseTo(21, 3);
+
+    // CSS Color 4 边界钳制：L 钳制至 [0, 1]，C 下界钳制为 >= 0
+    expect(luminance('oklch(1.35 0 0)')).toBeCloseTo(1, 5);
+    expect(luminance('oklch(-0.2 0 0)')).toBeCloseTo(0, 5);
+    expect(luminance('oklch(0.6 -0.15 240)')).toBeCloseTo(
+      luminance('oklch(0.6 0 240)'),
+      6,
+    );
+
+    // 显式拒绝半透明 / alpha，仅放行完全不透明（1 / 100%）
+    expect(luminance('oklch(0.935 0 260 / 1)')).toBeCloseTo(
+      luminance('oklch(0.935 0 260)'),
+      6,
+    );
+    expect(luminance('oklch(0.935 0 260 / 100%)')).toBeCloseTo(
+      luminance('oklch(0.935 0 260)'),
+      6,
+    );
+    expect(() => luminance('oklch(0.935 0 260 / 0.5)')).toThrow(/Translucent/);
+    expect(() => luminance('oklch(0.935 0 260 / 50%)')).toThrow(/Translucent/);
+    expect(() => luminance('oklch(0.935 0 260 / 0)')).toThrow(/Translucent/);
+    expect(() => luminance('oklch(0.935 0 260 / none)')).toThrow(/Translucent/);
+
+    // calc() 科学计数法支持（含嵌套表达式产出 e 记法）
+    expect(evaluateArithmetic('1e-7 * 1e7')).toBeCloseTo(1, 6);
+    expect(evaluateArithmetic('1.5e+2 + 5e-1')).toBeCloseTo(150.5, 6);
+    expect(resolveCssCalcs('oklch(0.935 calc(1e-7 * 1e5) 260)')).toBe(
+      'oklch(0.935 0.01 260)',
+    );
   });
 
-  it('defines ascending 4-tier z-index layers and desktop floor/paper tokens in index.css', () => {
+  it('defines ascending 4-tier z-index layers, subtree [data-bot-floor] scope, and desktop floor/paper tokens in index.css', () => {
     const root = rawTokens(':root');
     const dark = rawTokens('.dark');
+    const subtreeLight = rawTokens('[data-bot-floor]');
+    const subtreeDark = rawTokens('.dark[data-bot-floor]');
+    expect(css).toContain('.dark [data-bot-floor]');
 
     const zSidebar = Number(root['z-sidebar']);
     const zDeck = Number(root['z-deck']);
@@ -435,12 +556,20 @@ describe('token contrast & security-surface palette', () => {
     expect(root['bot-chroma']).toBe('0');
     expect(root.paper).toBe('#ffffff');
     expect(dark.paper).toBe('#1a1a1d');
+    expect(root['paper-inset']).toBe('var(--muted)');
+    expect(dark['paper-inset']).toBe(
+      'color-mix(in srgb, var(--foreground) 7.5%, var(--paper))',
+    );
+    expect(css).toContain('--color-paper-inset: var(--paper-inset);');
     expect(root['paper-lift']).toBeTruthy();
     expect(dark['paper-lift']).toBeTruthy();
     expect(root['radius-paper']).toBe('14px');
     expect(root['radius-deck']).toBe('18px');
     expect(resolveThemeToken(':root', 'floor')).toBe('oklch(0.935 0 260)');
     expect(resolveThemeToken('.dark', 'floor')).toBe('oklch(0.155 0 260)');
+    // 子树 [data-bot-floor] 作用域与顶层声明同一套 --floor 公式
+    expect(subtreeLight.floor).toBe(root.floor);
+    expect(subtreeDark.floor).toBe(dark.floor);
   });
 
   it.each([':root', '.dark'] as const)(
@@ -484,23 +613,28 @@ describe('token contrast & security-surface palette', () => {
   );
 
   it.each([':root', '.dark'] as const)(
-    'meets WCAG AA (>= 4.5:1) for --paper against foreground, muted, link, and status text in %s',
+    'meets WCAG AA (>= 4.5:1) for --paper and --paper-inset against foreground, muted, link, and status text in %s',
     (selector) => {
       const palette = tokens(selector);
-      const paper = resolveThemeToken(selector, 'paper');
+      const surfaces = [
+        ['paper', resolveThemeToken(selector, 'paper')],
+        ['paper-inset', resolveThemeToken(selector, 'paper-inset')],
+      ] as const;
       const violations: string[] = [];
 
-      for (const textToken of TEXT) {
-        const fg = palette[textToken];
-        if (!fg) {
-          violations.push(`${selector}: missing text token --${textToken}`);
-          continue;
-        }
-        const actual = ratio(fg, paper);
-        if (actual < 4.5) {
-          violations.push(
-            `${selector}: --${textToken} (${fg}) on --paper (${paper}) ratio ${actual.toFixed(2)} < 4.5`,
-          );
+      for (const [surfaceName, surfaceColor] of surfaces) {
+        for (const textToken of TEXT) {
+          const fg = palette[textToken];
+          if (!fg) {
+            violations.push(`${selector}: missing text token --${textToken}`);
+            continue;
+          }
+          const actual = ratio(fg, surfaceColor);
+          if (actual < 4.5) {
+            violations.push(
+              `${selector}: --${textToken} (${fg}) on --${surfaceName} (${surfaceColor}) ratio ${actual.toFixed(2)} < 4.5`,
+            );
+          }
         }
       }
 

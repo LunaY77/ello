@@ -57,6 +57,8 @@ const OKLCH_CHROMA_SPAN = 0.12;
 /** 按 `avatar_ref` 哈希索引的有界 LRU 缓存与并发去重表（不保留原始 base64 字符串）。 */
 const hueCache = new Map<string, Readonly<AvatarHue>>();
 const inFlightExtractions = new Map<string, Promise<AvatarHue>>();
+/** 缓存代际计数：防止 `clearAvatarHueCache()` 后旧的在途提取回写陈旧值或误删新句柄。 */
+let cacheGeneration = 0;
 
 function cloneHue(value: Readonly<AvatarHue>): AvatarHue {
   return { hue: value.hue, chroma: value.chroma };
@@ -102,8 +104,9 @@ function writeCache(key: string, value: AvatarHue): AvatarHue {
   return cloneHue(frozen);
 }
 
-/** 清空自定义头像主色提取缓存（供单测隔离状态或手动释放使用）。 */
+/** 清空自定义头像主色提取缓存并递增代际计数（供单测隔离状态或手动释放使用）。 */
 export function clearAvatarHueCache(): void {
+  cacheGeneration += 1;
   hueCache.clear();
   inFlightExtractions.clear();
 }
@@ -111,6 +114,11 @@ export function clearAvatarHueCache(): void {
 /** 返回当前缓存条目数（供有界淘汰验证使用）。 */
 export function getAvatarHueCacheSize(): number {
   return hueCache.size;
+}
+
+/** 返回当前在途并发去重表条目数（供单测验证同步/异步异常后零泄漏）。 */
+export function getAvatarHueInFlightSize(): number {
+  return inFlightExtractions.size;
 }
 
 function srgbByteToLinear(byte: number): number {
@@ -303,24 +311,36 @@ async function sampleImagePixelsWithCanvas(
 
   if (typeof OffscreenCanvas !== 'undefined') {
     const canvas = new OffscreenCanvas(sampleSize, sampleSize);
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    if (!ctx) {
-      throw new Error('Failed to acquire OffscreenCanvas 2D context');
+    try {
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      if (!ctx) {
+        throw new Error('Failed to acquire OffscreenCanvas 2D context');
+      }
+      ctx.drawImage(image, 0, 0, sampleSize, sampleSize);
+      return ctx.getImageData(0, 0, sampleSize, sampleSize).data;
+    } finally {
+      // 确定性释放离屏画布底层纹理/像素缓冲（含 getImageData 抛 SecurityError 路径）
+      canvas.width = 0;
+      canvas.height = 0;
     }
-    ctx.drawImage(image, 0, 0, sampleSize, sampleSize);
-    return ctx.getImageData(0, 0, sampleSize, sampleSize).data;
   }
 
   if (typeof document !== 'undefined') {
     const canvas = document.createElement('canvas');
     canvas.width = sampleSize;
     canvas.height = sampleSize;
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    if (!ctx) {
-      throw new Error('Failed to acquire HTMLCanvasElement 2D context');
+    try {
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      if (!ctx) {
+        throw new Error('Failed to acquire HTMLCanvasElement 2D context');
+      }
+      ctx.drawImage(image, 0, 0, sampleSize, sampleSize);
+      return ctx.getImageData(0, 0, sampleSize, sampleSize).data;
+    } finally {
+      // 确定性释放离屏画布底层纹理/像素缓冲
+      canvas.width = 0;
+      canvas.height = 0;
     }
-    ctx.drawImage(image, 0, 0, sampleSize, sampleSize);
-    return ctx.getImageData(0, 0, sampleSize, sampleSize).data;
   }
 
   throw new Error('Canvas API unavailable in current runtime');
@@ -386,19 +406,27 @@ export async function resolveAvatarHue(
     return cloneHue(await existingPromise);
   }
 
+  const generation = cacheGeneration;
   const sampler = options?.sampleImagePixels ?? sampleImagePixelsWithCanvas;
-  const extractionPromise = (async (): Promise<AvatarHue> => {
-    try {
-      const rgba = await sampler(resolvedSrc, SAMPLE_CANVAS_SIZE);
-      const extracted = extractDominantHueFromRgba(rgba);
-      return writeCache(cacheKey, extracted);
-    } catch {
-      // 远端无 CORS 触发 SecurityError 或图片损坏解码失败时静默回退中性底色并缓存，避免重复请求
-      return writeCache(cacheKey, cloneHue(NEUTRAL_AVATAR_HUE));
-    } finally {
-      inFlightExtractions.delete(cacheKey);
-    }
-  })();
+  // 通过微任务启动 sampler，确保 `inFlightExtractions.set(...)` 始终先于同步抛错的 catch/finally 执行，杜绝条目泄漏
+  const extractionPromise: Promise<AvatarHue> = Promise.resolve()
+    .then(() => sampler(resolvedSrc, SAMPLE_CANVAS_SIZE))
+    .then((rgba) => extractDominantHueFromRgba(rgba))
+    .catch(() => cloneHue(NEUTRAL_AVATAR_HUE))
+    .then((result) =>
+      // 若期间触发过 clearAvatarHueCache()，仅返回本次结果而不回写陈旧值污染新缓存
+      generation === cacheGeneration
+        ? writeCache(cacheKey, result)
+        : cloneHue(result),
+    )
+    .finally(() => {
+      if (
+        generation === cacheGeneration &&
+        inFlightExtractions.get(cacheKey) === extractionPromise
+      ) {
+        inFlightExtractions.delete(cacheKey);
+      }
+    });
 
   inFlightExtractions.set(cacheKey, extractionPromise);
   return cloneHue(await extractionPromise);

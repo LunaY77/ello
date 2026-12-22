@@ -146,6 +146,7 @@
   --bot-chroma: 0;
   --floor: oklch(0.935 calc(0.009 * var(--bot-chroma, 0)) var(--bot-hue, 260));
   --paper: #ffffff;
+  --paper-inset: var(--muted);
   --paper-lift: 0 0 0 1px rgb(15 16 18 / 0.06), 0 1px 2px rgb(15 16 18 / 0.05);
   --radius-paper: 14px;
   --radius-deck: 18px;
@@ -251,8 +252,19 @@
   /* 桌面端底板 / 纸面层次 Token（Dark --paper: #1a1a1d 经 Owner 拍板特批） */
   --floor: oklch(0.155 calc(0.012 * var(--bot-chroma, 0)) var(--bot-hue, 260));
   --paper: #1a1a1d;
+  --paper-inset: color-mix(in srgb, var(--foreground) 7.5%, var(--paper));
   --paper-lift: 0 0 0 1px rgb(255 255 255 / 0.07);
   color-scheme: dark;
+}
+
+/* 子树底板重算作用域：CSS 自定义属性在声明元素处求值，在 <html> 或任意子树容器（如 Storybook 多 Bot 预览卡）标记 data-bot-floor 后，覆写 --bot-hue / --bot-chroma 即可按当前明暗主题独立重算 --floor */
+[data-bot-floor] {
+  --floor: oklch(0.935 calc(0.009 * var(--bot-chroma, 0)) var(--bot-hue, 260));
+}
+
+.dark [data-bot-floor],
+.dark[data-bot-floor] {
+  --floor: oklch(0.155 calc(0.012 * var(--bot-chroma, 0)) var(--bot-hue, 260));
 }
 
 /* 宿主隔离安全面（防主题或插件覆盖审批/授权区）；置入 @layer components 并采用 R5.1 精工中性套组 */
@@ -328,6 +340,7 @@
   --color-foreground: var(--foreground);
   --color-floor: var(--floor);
   --color-paper: var(--paper);
+  --color-paper-inset: var(--paper-inset);
   --color-card: var(--card);
   --color-card-foreground: var(--card-foreground);
   --color-popover: var(--popover);

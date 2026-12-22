@@ -4,6 +4,7 @@ import {
   clearAvatarHueCache,
   extractDominantHueFromRgba,
   getAvatarHueCacheSize,
+  getAvatarHueInFlightSize,
   getAvatarHueSync,
   hashAvatarRef,
   MAX_AVATAR_HUE_CACHE_SIZE,
@@ -188,6 +189,89 @@ describe('avatar-hue preset table & offscreen canvas extraction', () => {
         `data:image/png;base64,evict-candidate-${totalInserts - 1}`,
       ),
     ).not.toBeNull();
+
+    // 验证 LRU 访问刷新：填满缓存后触碰最旧项，再插入新项应淘汰次旧项而保留被刷新的项
+    clearAvatarHueCache();
+    for (let i = 0; i < MAX_AVATAR_HUE_CACHE_SIZE; i += 1) {
+      await resolveAvatarHue(`data:image/png;base64,lru-item-${i}`, undefined, {
+        sampleImagePixels: () => Promise.resolve(solidRgba(26, 168, 106)),
+      });
+    }
+    expect(getAvatarHueCacheSize()).toBe(MAX_AVATAR_HUE_CACHE_SIZE);
+    // 访问 lru-item-0 将其刷新为 MRU，此时 lru-item-1 成为最旧条目
+    expect(getAvatarHueSync('data:image/png;base64,lru-item-0')).not.toBeNull();
+    await resolveAvatarHue('data:image/png;base64,lru-item-new', undefined, {
+      sampleImagePixels: () => Promise.resolve(solidRgba(22, 152, 224)),
+    });
+    expect(getAvatarHueCacheSize()).toBe(MAX_AVATAR_HUE_CACHE_SIZE);
+    expect(getAvatarHueSync('data:image/png;base64,lru-item-0')).not.toBeNull();
+    expect(getAvatarHueSync('data:image/png;base64,lru-item-1')).toBeNull();
+    expect(
+      getAvatarHueSync('data:image/png;base64,lru-item-new'),
+    ).not.toBeNull();
+  });
+
+  it('does not leak in-flight entries on synchronous sampler throws or clearAvatarHueCache() races', async () => {
+    const syncThrowUrl = 'data:image/png;base64,sync-throw-avatar';
+    const syncThrowSampler = vi.fn(() => {
+      throw new Error('synchronous boom');
+    });
+
+    const fallback = await resolveAvatarHue(syncThrowUrl, undefined, {
+      sampleImagePixels: syncThrowSampler,
+    });
+    expect(fallback).toEqual(NEUTRAL_AVATAR_HUE);
+    expect(getAvatarHueInFlightSize()).toBe(0);
+
+    // 清空缓存后再次用健康采样器解析同一 URL，验证没有残留死锁句柄
+    clearAvatarHueCache();
+    const healthy = await resolveAvatarHue(syncThrowUrl, undefined, {
+      sampleImagePixels: () => Promise.resolve(solidRgba(22, 152, 224)),
+    });
+    expect(circularDiff(healthy.hue, 238)).toBeLessThan(10);
+    expect(getAvatarHueInFlightSize()).toBe(0);
+
+    // 验证 clearAvatarHueCache() 与在途提取并发：旧提取不得回写陈旧值或误删新提取句柄
+    clearAvatarHueCache();
+    const raceUrl = 'data:image/png;base64,clear-race-avatar';
+    let resolveOld: ((pixels: Uint8ClampedArray) => void) | undefined;
+    let resolveNew: ((pixels: Uint8ClampedArray) => void) | undefined;
+    const oldPromise = resolveAvatarHue(raceUrl, undefined, {
+      sampleImagePixels: () =>
+        new Promise<Uint8ClampedArray>((resolve) => {
+          resolveOld = resolve;
+        }),
+    });
+    expect(getAvatarHueInFlightSize()).toBe(1);
+    await Promise.resolve();
+    expect(resolveOld).toBeTypeOf('function');
+
+    // 清理缓存并立即发起新提取
+    clearAvatarHueCache();
+    expect(getAvatarHueInFlightSize()).toBe(0);
+    const newPromise = resolveAvatarHue(raceUrl, undefined, {
+      sampleImagePixels: () =>
+        new Promise<Uint8ClampedArray>((resolve) => {
+          resolveNew = resolve;
+        }),
+    });
+    expect(getAvatarHueInFlightSize()).toBe(1);
+    await Promise.resolve();
+    expect(resolveNew).toBeTypeOf('function');
+
+    // 先完成旧提取（红色）：不得污染缓存，也不得删除仍在途的新提取句柄
+    resolveOld?.(solidRgba(220, 40, 40));
+    const oldResult = await oldPromise;
+    expect(oldResult.chroma).toBeGreaterThan(0);
+    expect(getAvatarHueSync(raceUrl)).toBeNull();
+    expect(getAvatarHueInFlightSize()).toBe(1);
+
+    // 完成新提取（翠绿）：正常写入缓存并清零在途表
+    resolveNew?.(solidRgba(26, 168, 106));
+    const newResult = await newPromise;
+    expect(circularDiff(newResult.hue, 156)).toBeLessThan(10);
+    expect(getAvatarHueSync(raceUrl)).toEqual(newResult);
+    expect(getAvatarHueInFlightSize()).toBe(0);
   });
 
   it('silently falls back to neutral hue on CORS SecurityError or image decode failure', async () => {
@@ -216,6 +300,7 @@ describe('avatar-hue preset table & offscreen canvas extraction', () => {
 
     // 模拟真实浏览器路径：Image 加载成功并设置 crossOrigin='anonymous'，但 OffscreenCanvas.getImageData 抛 SecurityError
     let observedCrossOrigin: string | null = null;
+    const createdCanvases: { width: number; height: number }[] = [];
     class StubImage {
       crossOrigin: string | null = null;
       onload: (() => void) | null = null;
@@ -228,6 +313,13 @@ describe('avatar-hue preset table & offscreen canvas extraction', () => {
       }
     }
     class TaintedOffscreenCanvas {
+      width: number;
+      height: number;
+      constructor(width: number, height: number) {
+        this.width = width;
+        this.height = height;
+        createdCanvases.push(this);
+      }
       getContext() {
         return {
           drawImage: () => undefined,
@@ -249,6 +341,36 @@ describe('avatar-hue preset table & offscreen canvas extraction', () => {
     );
     expect(observedCrossOrigin).toBe('anonymous');
     expect(browserCorsResult).toEqual(NEUTRAL_AVATAR_HUE);
+    // 验证 SecurityError 异常路径同样确定性释放离屏 Canvas 缓冲
+    expect(createdCanvases).toHaveLength(1);
+    expect(createdCanvases[0]?.width).toBe(0);
+    expect(createdCanvases[0]?.height).toBe(0);
+    expect(getAvatarHueInFlightSize()).toBe(0);
+
+    // 模拟 HTMLCanvasElement 回退路径（无 OffscreenCanvas 时）并验证成功采样后释放画布尺寸
+    const htmlCanvases: { width: number; height: number }[] = [];
+    vi.stubGlobal('OffscreenCanvas', undefined);
+    vi.stubGlobal('document', {
+      createElement: () => {
+        const canvas = {
+          width: 0,
+          height: 0,
+          getContext: () => ({
+            drawImage: () => undefined,
+            getImageData: () => ({ data: solidRgba(26, 168, 106, 255, 64) }),
+          }),
+        };
+        htmlCanvases.push(canvas);
+        return canvas;
+      },
+    });
+    const htmlCanvasResult = await resolveAvatarHue(
+      'data:image/png;base64,html-canvas-fallback',
+    );
+    expect(circularDiff(htmlCanvasResult.hue, 156)).toBeLessThan(10);
+    expect(htmlCanvases).toHaveLength(1);
+    expect(htmlCanvases[0]?.width).toBe(0);
+    expect(htmlCanvases[0]?.height).toBe(0);
 
     // 模拟损坏的 data:image/* 触发 onerror
     class FailingImage {
