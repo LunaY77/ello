@@ -3,6 +3,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   DEFAULT_LOCAL_API_PORT,
+  DESKTOP_NOT_ELECTRON_CODE,
+  DesktopEnvironmentError,
   captureDesktopBrowserScreenshot,
   clearRemoteToken,
   createProxyFetch,
@@ -13,6 +15,7 @@ import {
   desktopOpenExternalUrl,
   desktopOpenIn,
   desktopSetKeepAwake,
+  desktopSetLocale,
   desktopSetQuitHold,
   desktopSetThemeSource,
   desktopSetUnreadBadge,
@@ -108,6 +111,9 @@ function makeMockBridge(): {
           shouldUseDarkColors: themeSource !== 'light',
           backgroundColor: themeSource === 'light' ? '#ffffff' : '#0a0a0b',
         }),
+    ),
+    setLocale: vi.fn<NonNullable<ElloDesktopBridge['setLocale']>>((locale) =>
+      Promise.resolve({ locale }),
     ),
     setUnreadBadge: vi.fn<NonNullable<ElloDesktopBridge['setUnreadBadge']>>(
       ({ count, hasNeedsYou = false, title }) =>
@@ -513,6 +519,21 @@ describe('lib/desktop bridge', () => {
     await expect(getLocalApiPort()).resolves.toBe(18421);
     expect(desktopSetZoomFactor(16 / 14)).toBeNull();
     await expect(desktopSetThemeSource('dark')).resolves.toBeNull();
+    await expect(desktopSetLocale('en')).resolves.toBeNull();
+    const notElectronErr = await saveRemoteToken('secret').catch(
+      (e: unknown) => e,
+    );
+    expect(notElectronErr).toBeInstanceOf(DesktopEnvironmentError);
+    expect(describeError(notElectronErr, 'zh-CN')).toEqual({
+      text: '当前不在 Electron 桌面环境中',
+      code: DESKTOP_NOT_ELECTRON_CODE,
+      detail: null,
+    });
+    expect(describeError(notElectronErr, 'en')).toEqual({
+      text: 'Not running in the Electron desktop app',
+      code: DESKTOP_NOT_ELECTRON_CODE,
+      detail: null,
+    });
     await expect(
       desktopSetUnreadBadge({ count: 4, hasNeedsYou: true }),
     ).resolves.toBeNull();
@@ -532,6 +553,8 @@ describe('lib/desktop bridge', () => {
       backgroundColor: '#ffffff',
     });
     expect(bridge.setThemeSource).toHaveBeenCalledWith('light');
+    await expect(desktopSetLocale('en')).resolves.toEqual({ locale: 'en' });
+    expect(bridge.setLocale).toHaveBeenCalledWith('en');
 
     await expect(
       setUnreadBadge({ count: 120, hasNeedsYou: false }),

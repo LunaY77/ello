@@ -2,7 +2,7 @@ import { useEffect } from 'react';
 
 import { useResolvedTheme } from './use-resolved-theme';
 
-import { desktopSetZoomFactor } from '@/lib/desktop';
+import { desktopSetLocale, desktopSetZoomFactor } from '@/lib/desktop';
 import { isDesktop } from '@/lib/platform';
 import { useFontSize, useLocale } from '@/store/prefs';
 
@@ -21,6 +21,7 @@ export function ThemeEffect() {
 
   useEffect(() => {
     document.documentElement.lang = locale;
+    void desktopSetLocale(locale);
   }, [locale]);
 
   useEffect(() => {

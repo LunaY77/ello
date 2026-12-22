@@ -1,3 +1,4 @@
+import { pickText, type Locale, type LocalizedText } from './i18n';
 import { isMac } from './platform';
 
 /** 主修饰键（macOS ⌘，其他平台 Ctrl）加可选 ⇧ 与一个键。 */
@@ -9,107 +10,124 @@ export interface Chord {
 export interface Shortcut {
   id: string;
   chord: Chord;
-  /** 快捷键对话框中的说明。 */
-  label: string;
+  /** 快捷键对话框与设置页共用的中英双语说明（单一数据源）。 */
+  label: LocalizedText;
   group: 'global' | 'composer';
   /** 浏览器保留该组合时只在桌面版绑定。 */
   desktopOnly?: boolean;
 }
 
-/** 全局快捷键；tooltip、菜单与快捷键对话框只显示这里的文本。 */
+/** 快捷键展示列表行模型（供设置页 `ShortcutsSection` 与 `ShortcutsDialog` 共享）。 */
+export interface ShortcutRowItem {
+  id: string;
+  title: string;
+  description?: string;
+  keys: string;
+}
+
+/** 输入框发送键模式（避免 `lib/` 反向依赖 `store/prefs`）。 */
+export type ShortcutSendKeyMode = 'enter' | 'cmd-enter';
+
+/** 全局快捷键单一双语数据源；tooltip、菜单、设置页与快捷键对话框均由此派生。 */
 export const SHORTCUTS = {
   'app.new-session': {
     id: 'app.new-session',
     chord: { key: 'o', shift: true },
-    label: '新会话',
+    label: { zh: '新会话', en: 'New conversation' },
     group: 'global',
   },
   'app.new-session-desktop': {
     id: 'app.new-session-desktop',
     chord: { key: 'n' },
-    label: '新会话',
+    label: { zh: '新会话', en: 'New conversation' },
     group: 'global',
     desktopOnly: true,
   },
   'app.sidebar': {
     id: 'app.sidebar',
     chord: { key: 'b' },
-    label: '收起或展开侧栏',
+    label: { zh: '收起或展开侧栏', en: 'Toggle sidebar' },
     group: 'global',
   },
   'app.palette': {
     id: 'app.palette',
     chord: { key: 'k' },
-    label: '命令面板与搜索',
+    label: { zh: '命令面板与搜索', en: 'Command palette & search' },
     group: 'global',
   },
   'app.right-panel': {
     id: 'app.right-panel',
     chord: { key: 'l' },
-    label: '展开或收起右侧栏',
+    label: { zh: '展开或收起右侧栏', en: 'Toggle side panel' },
     group: 'global',
   },
   'app.right-panel-max': {
     id: 'app.right-panel-max',
     chord: { key: 'm', shift: true },
-    label: '最大化或还原右侧栏',
+    label: {
+      zh: '最大化或还原右侧栏',
+      en: 'Maximize or restore side panel',
+    },
     group: 'global',
   },
   'app.split-pane': {
     id: 'app.split-pane',
     chord: { key: '\\' },
-    label: '开启或收起双栏分屏',
+    label: { zh: '开启或收起双栏分屏', en: 'Toggle split view' },
     group: 'global',
   },
   'app.terminal': {
     id: 'app.terminal',
     chord: { key: 'j' },
-    label: '打开或收起工作区终端',
+    label: { zh: '打开或收起工作区终端', en: 'Toggle workspace terminal' },
     group: 'global',
   },
   'app.usage': {
     id: 'app.usage',
     chord: { key: 'u' },
-    label: '打开用量与成本分析',
+    label: { zh: '打开用量与成本分析', en: 'Open usage & cost analytics' },
     group: 'global',
   },
   'app.mission-control-urgent': {
     id: 'app.mission-control-urgent',
     chord: { key: 'u', shift: true },
-    label: '急跳 Mission Control 待拍板事项',
+    label: {
+      zh: '急跳 Mission Control 待拍板事项',
+      en: 'Jump to urgent Mission Control item',
+    },
     group: 'global',
   },
   'app.settings': {
     id: 'app.settings',
     chord: { key: ',' },
-    label: '打开设置',
+    label: { zh: '打开设置', en: 'Open settings' },
     group: 'global',
     desktopOnly: true,
   },
   'app.shortcuts': {
     id: 'app.shortcuts',
     chord: { key: '/' },
-    label: '键盘快捷键',
+    label: { zh: '键盘快捷键', en: 'Keyboard shortcuts' },
     group: 'global',
   },
   'app.zoom-in': {
     id: 'app.zoom-in',
     chord: { key: '=' },
-    label: '放大界面',
+    label: { zh: '放大界面', en: 'Zoom in' },
     group: 'global',
     desktopOnly: true,
   },
   'app.zoom-out': {
     id: 'app.zoom-out',
     chord: { key: '-' },
-    label: '缩小界面',
+    label: { zh: '缩小界面', en: 'Zoom out' },
     group: 'global',
     desktopOnly: true,
   },
   'app.zoom-reset': {
     id: 'app.zoom-reset',
     chord: { key: '0' },
-    label: '恢复界面字号',
+    label: { zh: '恢复界面字号', en: 'Reset zoom' },
     group: 'global',
     desktopOnly: true,
   },
@@ -117,20 +135,187 @@ export const SHORTCUTS = {
 
 export type ShortcutId = keyof typeof SHORTCUTS;
 
-/** 不带修饰键的按键说明（快捷键对话框）。 */
-export const PLAIN_KEYS: readonly {
-  keys: string;
-  label: string;
-  group: Shortcut['group'];
-}[] = [
-  {
-    keys: '↩',
-    label: '发送（运行中也可以发，会并入当前运行）',
-    group: 'composer',
-  },
-  { keys: '⇧↩', label: '换行', group: 'composer' },
-  { keys: '↑ / ↓', label: '输入框为空时浏览已发送的消息', group: 'composer' },
-];
+const SHORTCUT_ENTRIES = Object.entries(SHORTCUTS) as [ShortcutId, Shortcut][];
+
+/** 按语言取快捷键的人类可读名称。 */
+export function shortcutLabel(
+  id: ShortcutId,
+  locale: Locale = 'zh-CN',
+): string {
+  return pickText(locale, SHORTCUTS[id].label);
+}
+
+/**
+ * 构造输入框与全局两组双语快捷键列表（单一真相源，供 `ShortcutsSection` 与 `ShortcutsDialog` 共享）：
+ * - 实时跟随 `locale`、`sendKeyMode`、`mac` 与 `desktop`；
+ * - 桌面端自动去重 `app.new-session` 与 `app.new-session-desktop`，杜绝两条重复「新会话」。
+ */
+export function buildShortcutGroups(options: {
+  locale?: Locale;
+  desktop: boolean;
+  mac?: boolean;
+  sendKeyMode: ShortcutSendKeyMode;
+}): {
+  composerRows: ShortcutRowItem[];
+  globalRows: ShortcutRowItem[];
+} {
+  const locale = options.locale ?? 'zh-CN';
+  const mac = options.mac ?? isMac();
+  const { desktop, sendKeyMode } = options;
+  const pick = (value: LocalizedText) => pickText(locale, value);
+
+  const cmdEnter = mac ? '⌘↩' : 'Ctrl+↩';
+  const altCmdEnter = mac ? '⌥⌘↩' : 'Ctrl+Alt+↩';
+
+  const sendRows: ShortcutRowItem[] =
+    sendKeyMode === 'enter'
+      ? [
+          {
+            id: 'send',
+            title: pick({ zh: '发送消息', en: 'Send message' }),
+            description: pick({
+              zh: '当前为 Enter 发送模式',
+              en: 'Active in Enter-to-send mode',
+            }),
+            keys: '↩',
+          },
+          {
+            id: 'newline',
+            title: pick({ zh: '插入换行', en: 'Insert newline' }),
+            keys: '⇧↩',
+          },
+          {
+            id: 'reverse-steer-queue',
+            title: pick({
+              zh: '运行中反转 Steer ↔ Queue',
+              en: 'Reverse Steer ↔ Queue while running',
+            }),
+            description: pick({
+              zh: '运行中按此组合键在立即引导与排队之间切换',
+              en: 'Toggle between steering immediately and queueing while a run is active',
+            }),
+            keys: cmdEnter,
+          },
+        ]
+      : [
+          {
+            id: 'send',
+            title: pick({ zh: '发送消息', en: 'Send message' }),
+            description: pick({
+              zh: '当前为 ⌘Enter 发送模式',
+              en: 'Active in ⌘Enter-to-send mode',
+            }),
+            keys: cmdEnter,
+          },
+          {
+            id: 'newline',
+            title: pick({ zh: '插入换行', en: 'Insert newline' }),
+            keys: '↩',
+          },
+          {
+            id: 'reverse-steer-queue',
+            title: pick({
+              zh: '运行中反转 Steer ↔ Queue',
+              en: 'Reverse Steer ↔ Queue while running',
+            }),
+            description: pick({
+              zh: '运行中按此组合键在立即引导与排队之间切换',
+              en: 'Toggle between steering immediately and queueing while a run is active',
+            }),
+            keys: altCmdEnter,
+          },
+        ];
+
+  const composerRows: ShortcutRowItem[] = [
+    ...sendRows,
+    {
+      id: 'history',
+      title: pick({
+        zh: '浏览已发送消息历史',
+        en: 'Browse sent message history',
+      }),
+      description: pick({
+        zh: '输入框为空时按上下方向键回溯',
+        en: 'Press Up / Down when the composer is empty',
+      }),
+      keys: '↑ / ↓',
+    },
+    {
+      id: 'close-settings',
+      title: pick({
+        zh: '返回应用 / 关闭浮层',
+        en: 'Return to app / close overlay',
+      }),
+      keys: 'Esc',
+    },
+  ];
+
+  const modPrefix = mac ? '⌘' : 'Ctrl+';
+  const extraWorkspaceRows: ShortcutRowItem[] = [
+    {
+      id: 'nav.back',
+      title: pick({ zh: '后退上一视图', en: 'Navigate back' }),
+      keys: mac ? '⌘[' : 'Alt+←',
+    },
+    {
+      id: 'nav.forward',
+      title: pick({ zh: '前进下一视图', en: 'Navigate forward' }),
+      keys: mac ? '⌘]' : 'Alt+→',
+    },
+    {
+      id: 'space.new-tab',
+      title: pick({ zh: '新建子会话标签页', en: 'New sub-session tab' }),
+      keys: `${modPrefix}T`,
+    },
+    {
+      id: 'space.close-tab',
+      title: pick({ zh: '关闭当前标签页', en: 'Close active tab' }),
+      keys: `${modPrefix}W`,
+    },
+    {
+      id: 'workspace.select-by-index',
+      title: pick({
+        zh: '切换侧栏第 1–9 个 Bot 工作区',
+        en: 'Select Bot workspace 1–9',
+      }),
+      keys: `${modPrefix}1–9`,
+    },
+    {
+      id: 'space.switch-tab',
+      title: pick({
+        zh: '切换当前分屏第 1–9 个标签页',
+        en: 'Select tab 1–9 in active pane',
+      }),
+      keys: mac ? '⌃1–9' : 'Alt+1–9',
+    },
+    {
+      id: 'app.focus-cycle',
+      title: pick({
+        zh: '跨区域循环切换焦点',
+        en: 'Cycle focus across landmarks',
+      }),
+      keys: 'F6 / ⇧F6',
+    },
+  ];
+
+  const globalRows: ShortcutRowItem[] = [
+    ...SHORTCUT_ENTRIES.filter(([id, shortcut]) => {
+      if (shortcut.group !== 'global') return false;
+      if (shortcut.desktopOnly && !desktop) return false;
+      // 桌面端仅保留 ⌘N（`app.new-session-desktop`），隐藏浏览器回退键 `app.new-session`，彻底消除重复项
+      if (desktop && id === 'app.new-session') return false;
+      if (!desktop && id === 'app.new-session-desktop') return false;
+      return true;
+    }).map(([id, shortcut]) => ({
+      id,
+      title: pick(shortcut.label),
+      keys: shortcutText(id, mac),
+    })),
+    ...extraWorkspaceRows,
+  ];
+
+  return { composerRows, globalRows };
+}
 
 const KEY_NAMES: Record<string, { mac: string; other: string; aria: string }> =
   {

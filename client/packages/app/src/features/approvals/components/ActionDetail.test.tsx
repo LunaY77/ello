@@ -1,24 +1,28 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { actionView, headline, type ActionView } from '../model/action';
 
 import { ActionDetail } from './ActionDetail';
 
+import type { Locale } from '@/lib/i18n';
+import { getPrefsActions } from '@/store/prefs';
 import { renderWithProviders } from '@/testing/RenderWithProviders';
 
 type Args = Record<string, unknown>;
 
-function renderCard(tool: string, args: Args) {
-  const view = actionView(tool, JSON.stringify(args));
+function renderCard(tool: string, args: Args, locale: Locale = 'zh-CN') {
+  getPrefsActions().setLocale(locale);
+  const view = actionView(tool, JSON.stringify(args), locale);
   const { container, unmount } = renderWithProviders(
     <div>
-      <p>{headline(view)}</p>
+      <p>{headline(view, locale)}</p>
       <ActionDetail view={view} />
     </div>,
   );
   const text = container.textContent;
+  const extrasLabel = locale === 'en' ? 'Other arguments' : '其他参数';
   const extras =
-    container.querySelector('[aria-label="其他参数"]')?.textContent ?? '';
+    container.querySelector(`[aria-label="${extrasLabel}"]`)?.textContent ?? '';
   unmount();
   return { view, text, extras };
 }
@@ -30,6 +34,13 @@ function extraKeys(view: ActionView): string[] {
 }
 
 describe('ActionDetail UI rendering', () => {
+  beforeEach(() => {
+    getPrefsActions().setLocale('zh-CN');
+  });
+
+  afterEach(() => {
+    getPrefsActions().setLocale('zh-CN');
+  });
   it('renders bash, edit, write, and send_message standard cards cleanly', () => {
     const bash = renderCard('bash', {
       command: 'echo hi',
@@ -276,5 +287,64 @@ describe('ActionDetail UI rendering', () => {
     });
     expect(extras).toContain('surprise');
     expect(extras).not.toContain(NOTE);
+  });
+
+  it('renders all tool views, warnings, empty markers, and missing fields in English with zero Chinese residue', () => {
+    const cjk = /[\u4e00-\u9fff]/;
+    const samples: [string, Args][] = [
+      ['bash', { command: 'echo hi', timeout: 77, run_in_background: true }],
+      ['bash', { command: '', timeout: 'bad', run_in_background: false }],
+      ['bash', { timeout: '7' }],
+      [
+        'edit',
+        {
+          file_path: '/p/a.ts',
+          old_string: 'old',
+          new_string: 'new',
+          replace_all: false,
+        },
+      ],
+      ['edit', { file_path: '/p/a.ts', new_string: 'x', replace_all: true }],
+      ['write', { file_path: '/p/out.txt', content: '' }],
+      ['write', {}],
+      ['send_message', {}],
+      [
+        'delegate',
+        {
+          action: 'start',
+          agent: 'coder',
+          task: 'fix bug',
+          cwd: '/w',
+          continue_session: 's1',
+        },
+      ],
+      ['delegate', { action: 'cancel', session_id: 's2' }],
+      [
+        'timer',
+        {
+          action: 'recurring',
+          name: 'Daily',
+          cron: '0 9 * * *',
+          timezone: 'UTC',
+          prompt: 'Report',
+        },
+      ],
+      ['timer', { action: 'cancel', timer_id: 2 ** 53 + 1 }],
+      ['timer', { name: 'missing-action' }],
+      ['memory_write', { a: { n: 2 ** 53 + 1 } }],
+    ];
+
+    for (const [tool, args] of samples) {
+      const { text } = renderCard(tool, args, 'en');
+      expect(text, `${tool} ${JSON.stringify(args)}`).not.toMatch(cjk);
+    }
+
+    getPrefsActions().setLocale('en');
+    const raw = renderWithProviders(
+      <ActionDetail view={actionView('bash', '{"command": ', 'en')} />,
+    );
+    expect(raw.container.textContent).toContain('not valid JSON');
+    expect(raw.container.textContent).not.toMatch(cjk);
+    raw.unmount();
   });
 });

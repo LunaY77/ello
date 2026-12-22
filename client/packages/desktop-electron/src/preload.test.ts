@@ -1,4 +1,5 @@
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
@@ -10,6 +11,9 @@ import { buildSelfContainedPreloadBundle } from '../scripts/finalize-preload.mjs
 import { DESKTOP_IPC_CHANNELS } from './desktop-ipc.js';
 import {
   buildElloApplicationMenuTemplate,
+  buildTrayMenuTemplate,
+  resolveDesktopLocale,
+  trayMenuLabels,
   type ElectronIpcRenderer,
 } from './electron-types.js';
 import { createElloDesktopApp } from './main.js';
@@ -84,6 +88,7 @@ describe('preload & main bootstrap', () => {
     await api.showNotification(1, 'Ello', 'Done');
     await api.desktopLog('info', 'boot');
     await api.setThemeSource('dark');
+    await api.setLocale('en');
     await api.setUnreadBadge({ count: 2, hasNeedsYou: true });
     await api.focusWindow();
     await api.resolveBrowserDownload('btab_01', 'dl_1', 'allow');
@@ -104,6 +109,7 @@ describe('preload & main bootstrap', () => {
       DESKTOP_IPC_CHANNELS.notificationShow,
       DESKTOP_IPC_CHANNELS.desktopLog,
       DESKTOP_IPC_CHANNELS.setThemeSource,
+      DESKTOP_IPC_CHANNELS.setLocale,
       DESKTOP_IPC_CHANNELS.setUnreadBadge,
       DESKTOP_IPC_CHANNELS.windowFocus,
       DESKTOP_IPC_CHANNELS.browserResolveDownload,
@@ -272,49 +278,70 @@ describe('preload & main bootstrap', () => {
   });
 
   it('starts and disposes createElloDesktopApp cleanly with single-instance lock, tray, notification, and Quit: Hold', async () => {
-    const mock = createMockElectronRuntime();
-    const appHandle = createElloDesktopApp({
-      appUrl: 'http://127.0.0.1:4198',
-      runtime: mock.runtime,
-      platform: 'darwin',
-    });
+    const userDataDir = mkdtempSync(path.join(tmpdir(), 'ello-preload-test-'));
+    try {
+      const mock = createMockElectronRuntime({ userDataDir });
+      const appHandle = createElloDesktopApp({
+        appUrl: 'http://127.0.0.1:4198',
+        runtime: mock.runtime,
+        platform: 'darwin',
+      });
 
-    const { cdpPort, acquiredLock } = await appHandle.start();
-    expect(acquiredLock).toBe(true);
-    expect(cdpPort).toBeGreaterThan(0);
-    expect(appHandle.windowManager.getMainWindow()).not.toBeNull();
-    expect(mock.trayCreatedCount).toBe(1);
-    expect(mock.applicationMenuConfiguredCount).toBe(1);
+      const { cdpPort, acquiredLock } = await appHandle.start();
+      expect(acquiredLock).toBe(true);
+      expect(cdpPort).toBeGreaterThan(0);
+      expect(appHandle.windowManager.getMainWindow()).not.toBeNull();
+      expect(mock.trayCreatedCount).toBe(1);
+      expect(mock.trayLocale).toBe('zh-CN');
+      expect(mock.applicationMenuConfiguredCount).toBe(1);
 
-    // 触发系统通知及点击事件
-    const notifyHandler = mock.ipcHandlers.get(
-      DESKTOP_IPC_CHANNELS.notificationShow,
-    );
-    notifyHandler?.({}, 42, '测试通知', '正文');
-    expect(mock.shownNotifications).toHaveLength(1);
-    mock.shownNotifications[0]?.triggerClick();
-    expect(
-      mock
-        .getMainWebContents()
-        ?.sentMessages.some(
-          (m) => m.channel === DESKTOP_IPC_CHANNELS.eventNotificationClick,
-        ),
-    ).toBe(true);
+      // 切换语言 IPC 同步更新 WindowManager 与托盘菜单语言
+      const setLocaleHandler = mock.ipcHandlers.get(
+        DESKTOP_IPC_CHANNELS.setLocale,
+      );
+      expect(setLocaleHandler?.({}, 'en')).toEqual({ locale: 'en' });
+      expect(appHandle.windowManager.getLocale()).toBe('en');
+      expect(mock.trayLocale).toBe('en');
+      expect(
+        (
+          mock.ipcHandlers.get(DESKTOP_IPC_CHANNELS.getState)?.({}) as {
+            locale?: string;
+          }
+        ).locale,
+      ).toBe('en');
 
-    // second-instance / activate 聚焦主窗口
-    const beforeFocus = mock.mainWindowFocusCount;
-    mock.triggerSecondInstance();
-    mock.triggerActivate();
-    expect(mock.mainWindowFocusCount).toBeGreaterThan(beforeFocus);
+      // 触发系统通知及点击事件
+      const notifyHandler = mock.ipcHandlers.get(
+        DESKTOP_IPC_CHANNELS.notificationShow,
+      );
+      notifyHandler?.({}, 42, '测试通知', '正文');
+      expect(mock.shownNotifications).toHaveLength(1);
+      mock.shownNotifications[0]?.triggerClick();
+      expect(
+        mock
+          .getMainWebContents()
+          ?.sentMessages.some(
+            (m) => m.channel === DESKTOP_IPC_CHANNELS.eventNotificationClick,
+          ),
+      ).toBe(true);
 
-    appHandle.quitHold.setEnabled(true);
-    const firstQuit = mock.triggerBeforeQuit();
-    expect(firstQuit.prevented).toBe(true);
+      // second-instance / activate 聚焦主窗口
+      const beforeFocus = mock.mainWindowFocusCount;
+      mock.triggerSecondInstance();
+      mock.triggerActivate();
+      expect(mock.mainWindowFocusCount).toBeGreaterThan(beforeFocus);
 
-    await appHandle.dispose();
-    expect(appHandle.cdpProxy.port).toBeNull();
-    expect(mock.ipcHandlers.size).toBe(0);
-    expect(mock.trayDestroyedCount).toBe(1);
+      appHandle.quitHold.setEnabled(true);
+      const firstQuit = mock.triggerBeforeQuit();
+      expect(firstQuit.prevented).toBe(true);
+
+      await appHandle.dispose();
+      expect(appHandle.cdpProxy.port).toBeNull();
+      expect(mock.ipcHandlers.size).toBe(0);
+      expect(mock.trayDestroyedCount).toBe(1);
+    } finally {
+      rmSync(userDataDir, { recursive: true, force: true });
+    }
   });
 
   it('exits immediately when single-instance lock is already held', async () => {
@@ -329,5 +356,43 @@ describe('preload & main bootstrap', () => {
     expect(res).toEqual({ cdpPort: 0, acquiredLock: false });
     expect(mock.quitCalls).toBe(1);
     expect(appHandle.windowManager.getMainWindow()).toBeNull();
+  });
+
+  it('builds bilingual tray menu templates and normalizes OS locale strings', () => {
+    expect(resolveDesktopLocale('en-US')).toBe('en');
+    expect(resolveDesktopLocale('en')).toBe('en');
+    expect(resolveDesktopLocale('zh-CN')).toBe('zh-CN');
+    expect(resolveDesktopLocale(undefined)).toBe('zh-CN');
+
+    expect(trayMenuLabels('zh-CN')).toEqual({
+      show: '显示 Ello',
+      quit: '退出 Ello',
+    });
+    expect(trayMenuLabels('en')).toEqual({
+      show: 'Show Ello',
+      quit: 'Quit Ello',
+    });
+
+    const zhTemplate = buildTrayMenuTemplate({
+      locale: 'zh-CN',
+      onShow: () => undefined,
+      onQuit: () => undefined,
+    });
+    expect(zhTemplate.map((item) => item.label)).toEqual([
+      '显示 Ello',
+      undefined,
+      '退出 Ello',
+    ]);
+
+    const enTemplate = buildTrayMenuTemplate({
+      locale: 'en',
+      onShow: () => undefined,
+      onQuit: () => undefined,
+    });
+    expect(enTemplate.map((item) => item.label)).toEqual([
+      'Show Ello',
+      undefined,
+      'Quit Ello',
+    ]);
   });
 });

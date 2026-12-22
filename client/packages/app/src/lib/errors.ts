@@ -1,5 +1,15 @@
-import { ApiError, NetworkError } from './api/errors';
-import { sanitizeDesktopIpcErrorMessage } from './desktop/bridge';
+import {
+  ApiError,
+  NetworkError,
+  RequestTimeoutError,
+  requestTimeoutMessage,
+} from './api/errors';
+import {
+  DESKTOP_NOT_ELECTRON_CODE,
+  DesktopEnvironmentError,
+  desktopNotElectronMessage,
+  sanitizeDesktopIpcErrorMessage,
+} from './desktop/bridge';
 import type { Locale } from './i18n';
 
 /** 错误码 -> 中文友好文案；表中没有的错误码显示服务返回的 message。 */
@@ -25,6 +35,8 @@ const MESSAGES: Record<string, string> = {
   HARNESS_PROCESS_ERROR: '本地执行引擎进程异常退出，请重试或检查 CLI 状态',
   HARNESS_FULL_ACCESS_FORBIDDEN: '当前引擎策略禁止完全访问模式（full_access）',
   RUN_TIMEOUT: '本次执行已超时终止',
+  REQUEST_TIMEOUT: '请求超时',
+  [DESKTOP_NOT_ELECTRON_CODE]: desktopNotElectronMessage('zh-CN'),
   SERVICE_UNAVAILABLE: '服务正在停止或暂不可用',
   SERVER_DRAINING: '服务正在停止',
   STALE_DISPATCH: '该任务已被改派或取消',
@@ -58,6 +70,8 @@ const MESSAGES_EN: Record<string, string> = {
   HARNESS_FULL_ACCESS_FORBIDDEN:
     'Full access mode is forbidden by the current engine policy',
   RUN_TIMEOUT: 'The run timed out and was terminated',
+  REQUEST_TIMEOUT: 'Request timed out',
+  [DESKTOP_NOT_ELECTRON_CODE]: desktopNotElectronMessage('en'),
   SERVICE_UNAVAILABLE: 'Service is stopping or temporarily unavailable',
   SERVER_DRAINING: 'Service is shutting down',
   STALE_DISPATCH: 'This task has been reassigned or cancelled',
@@ -79,17 +93,23 @@ export function errorText(
   return (code && table[code]) || fallback;
 }
 
-/** 错误码 -> ErrorView。 */
-export function describeCode(code: string): ErrorView {
+/** 错误码 -> ErrorView（支持双语）。 */
+export function describeCode(
+  code: string,
+  locale: Locale = 'zh-CN',
+): ErrorView {
   return {
-    text: errorText(code, code),
+    text: errorText(code, code, locale),
     code,
     detail: null,
   };
 }
 
-/** 任意错误 -> 文案、错误码与详情。 */
-export function describeError(error: unknown): ErrorView {
+/** 任意错误 -> 文案、错误码与详情（支持双语）。 */
+export function describeError(
+  error: unknown,
+  locale: Locale = 'zh-CN',
+): ErrorView {
   if (error instanceof ApiError) {
     const details =
       error.details === undefined ||
@@ -99,13 +119,40 @@ export function describeError(error: unknown): ErrorView {
         ? ''
         : `\n${JSON.stringify(error.details, null, 2)}`;
     return {
-      text: errorText(error.code, error.message || `HTTP ${error.status}`),
+      text: errorText(
+        error.code,
+        error.message || `HTTP ${error.status}`,
+        locale,
+      ),
       code: error.code,
       detail: error.message ? `${error.message}${details}` : null,
     };
   }
-  if (error instanceof NetworkError)
-    return { text: '无法连接服务', code: null, detail: error.message };
+  if (error instanceof RequestTimeoutError) {
+    const isDefault =
+      !error.message ||
+      error.message === requestTimeoutMessage('zh-CN') ||
+      error.message === requestTimeoutMessage('en');
+    return {
+      text: errorText(error.code, requestTimeoutMessage(locale), locale),
+      code: error.code,
+      detail: isDefault ? null : error.message,
+    };
+  }
+  if (error instanceof DesktopEnvironmentError) {
+    return {
+      text: errorText(error.code, desktopNotElectronMessage(locale), locale),
+      code: error.code,
+      detail: null,
+    };
+  }
+  if (error instanceof NetworkError) {
+    return {
+      text: locale === 'en' ? 'Unable to connect to service' : '无法连接服务',
+      code: null,
+      detail: error.message,
+    };
+  }
   if (
     error &&
     typeof error === 'object' &&
@@ -114,7 +161,7 @@ export function describeError(error: unknown): ErrorView {
   ) {
     const code = String((error as { code: unknown }).code);
     const message = String((error as { message: unknown }).message);
-    return { text: errorText(code, message), code, detail: message };
+    return { text: errorText(code, message, locale), code, detail: message };
   }
   const rawMessage = error instanceof Error ? error.message : String(error);
   return {

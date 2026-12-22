@@ -1,6 +1,11 @@
-import { approvalStatusOf, STATUS_TEXT, type ApprovalStatus } from './status';
+import {
+  approvalStatusOf,
+  approvalStatusText,
+  type ApprovalStatus,
+} from './status';
 
 import type { InboxItem } from '@/lib/api';
+import type { Locale } from '@/lib/i18n';
 
 /**
  * `choice` 决策项的四态互斥语义：
@@ -148,23 +153,25 @@ export function isChoiceNoteAllowed(payload: Record<string, unknown>): boolean {
   return payload.allow_note !== false;
 }
 
-/** 将已选选项 ID 列表与可选备注格式化为用户可读答复摘要。 */
+/** 将已选选项 ID 列表与可选备注格式化为用户可读答复摘要（按语言选择连接分隔符）。 */
 export function formatSelectedChoiceSummary(
   selectedOptionIds: readonly string[],
   options: readonly InlineChoiceOption[],
   note?: string | null,
+  locale: Locale = 'zh-CN',
 ): string | null {
   const labelById = new Map(options.map((opt) => [opt.id, opt.label]));
   const labels = selectedOptionIds
     .map((optId) => optId.trim())
     .filter(Boolean)
     .map((optId) => labelById.get(optId) ?? optId);
+  const sep = locale === 'en' ? ', ' : '、';
   const trimmedNote = typeof note === 'string' ? note.trim() : '';
   if (labels.length > 0 && trimmedNote) {
-    return `${labels.join('、')} · ${trimmedNote}`;
+    return `${labels.join(sep)} · ${trimmedNote}`;
   }
   if (labels.length > 0) {
-    return labels.join('、');
+    return labels.join(sep);
   }
   return trimmedNote || null;
 }
@@ -227,6 +234,7 @@ export function extractChoiceContext(
 export function extractResolvedChoiceDetail(
   approval: InboxItem,
   status: ApprovalStatus,
+  locale: Locale = 'zh-CN',
 ): ResolvedChoiceDetail | null {
   if (resolveChoiceSemanticState(approval, status) !== 'answered') return null;
   const payload = approval.payload as Record<string, unknown>;
@@ -239,7 +247,7 @@ export function extractResolvedChoiceDetail(
       const ids = res.selected_option_ids.filter(
         (v): v is string => typeof v === 'string' && v.trim().length > 0,
       );
-      const labelOnly = formatSelectedChoiceSummary(ids, options, null);
+      const labelOnly = formatSelectedChoiceSummary(ids, options, null, locale);
       if (labelOnly) {
         const dedupedNote =
           rawNote && rawNote.trim() !== labelOnly.trim() ? rawNote : null;
@@ -275,15 +283,16 @@ export function extractResolvedChoiceDetail(
       }
     }
   }
-  return { answer: STATUS_TEXT[status], note: null };
+  return { answer: approvalStatusText(status, locale), note: null };
 }
 
 /** 从已决 `choice` 类型 `InboxItem` 中提取人类可读的答复文案。 */
 export function formatChoiceAnswerLabel(
   approval: InboxItem,
   status: ApprovalStatus,
+  locale: Locale = 'zh-CN',
 ): string | null {
-  const detail = extractResolvedChoiceDetail(approval, status);
+  const detail = extractResolvedChoiceDetail(approval, status, locale);
   if (!detail) return null;
   return detail.note ? `${detail.answer} · ${detail.note}` : detail.answer;
 }

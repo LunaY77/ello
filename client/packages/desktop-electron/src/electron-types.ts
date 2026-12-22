@@ -1,9 +1,13 @@
 import { createRequire } from 'node:module';
 
+import type { DesktopLocale } from '@ello/desktop-contract';
+
 import {
   createElloTrayNativeImage,
   type MinimalNativeImageFactory,
 } from './tray-icon.js';
+
+export type { DesktopLocale };
 
 /** 暗色与亮色主题对应的首帧窗口背景色，消除冷启动与调整窗口尺寸时的白屏闪烁。 */
 export const DARK_WINDOW_BACKGROUND_COLOR = '#0a0a0b';
@@ -262,6 +266,7 @@ export interface ElectronSafeStorage {
 /** Electron 系统托盘最小受控接口。 */
 export interface ElectronTrayHandle {
   setToolTip?(tooltip: string): void;
+  setLocale?(locale: DesktopLocale): void;
   destroy(): void;
 }
 
@@ -287,6 +292,7 @@ export interface ElectronBeforeQuitEvent {
 export interface ElectronApp {
   whenReady(): Promise<void>;
   quit(): void;
+  getLocale?(): string;
   focus?(options?: { steal?: boolean }): void;
   setBadgeCount?(count?: number): boolean;
   dock?: ElectronDock;
@@ -341,6 +347,7 @@ export interface ElectronRuntime {
     session: ElectronSession;
   }): ElectronWebContentsView;
   createTray?(options: {
+    locale?: DesktopLocale;
     onShow: () => void;
     onQuit: () => void;
   }): ElectronTrayHandle | null;
@@ -422,6 +429,46 @@ export function buildElloApplicationMenuTemplate(
     { role: 'windowMenu' },
   );
   return template;
+}
+
+/** 将系统/配置语言标识归一化为受支持的 `DesktopLocale`（`en*` 归为 `'en'`，其余默认 `'zh-CN'`）。 */
+export function resolveDesktopLocale(raw?: string | null): DesktopLocale {
+  if (typeof raw === 'string') {
+    const normalized = raw.trim().toLowerCase();
+    if (
+      normalized === 'en' ||
+      normalized.startsWith('en-') ||
+      normalized.startsWith('en_')
+    ) {
+      return 'en';
+    }
+  }
+  return 'zh-CN';
+}
+
+/** 托盘上下文菜单的双语文案（显示/退出 Ello）。 */
+export function trayMenuLabels(locale: DesktopLocale): {
+  show: string;
+  quit: string;
+} {
+  if (locale === 'en') {
+    return { show: 'Show Ello', quit: 'Quit Ello' };
+  }
+  return { show: '显示 Ello', quit: '退出 Ello' };
+}
+
+/** 构造中英双语托盘上下文菜单模板。 */
+export function buildTrayMenuTemplate(options: {
+  locale?: DesktopLocale;
+  onShow: () => void;
+  onQuit: () => void;
+}): Record<string, unknown>[] {
+  const labels = trayMenuLabels(options.locale ?? 'zh-CN');
+  return [
+    { label: labels.show, click: options.onShow },
+    { type: 'separator' },
+    { label: labels.quit, click: options.onQuit },
+  ];
 }
 
 /** 根据给定主题源与 `nativeTheme` 状态计算匹配的首帧窗口背景色。 */
@@ -513,27 +560,39 @@ export function loadElectronRuntime(): ElectronRuntime {
           sandbox: true,
         },
       }),
-    createTray: ({ onShow, onQuit }) => {
+    createTray: ({ locale, onShow, onQuit }) => {
       if (!mod.Tray || !mod.Menu || !mod.nativeImage) {
         return null;
       }
+      const Menu = mod.Menu;
       try {
         const trayIcon = createElloTrayNativeImage(
           mod.nativeImage,
           process.platform,
         );
         const tray = new mod.Tray(trayIcon);
+        const applyLocaleMenu = (nextLocale: DesktopLocale) => {
+          const menu = Menu.buildFromTemplate(
+            buildTrayMenuTemplate({
+              locale: nextLocale,
+              onShow,
+              onQuit,
+            }),
+          );
+          tray.setContextMenu(menu);
+        };
+        const initialLocale = resolveDesktopLocale(
+          locale ?? mod.app.getLocale?.(),
+        );
         tray.setToolTip('Ello');
-        const menu = mod.Menu.buildFromTemplate([
-          { label: '显示 Ello', click: onShow },
-          { type: 'separator' },
-          { label: '退出 Ello', click: onQuit },
-        ]);
-        tray.setContextMenu(menu);
+        applyLocaleMenu(initialLocale);
         tray.on('click', onShow);
         return {
           setToolTip: (tip: string) => {
             tray.setToolTip(tip);
+          },
+          setLocale: (nextLocale: DesktopLocale) => {
+            applyLocaleMenu(nextLocale);
           },
           destroy: () => {
             tray.destroy();

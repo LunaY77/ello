@@ -1,13 +1,13 @@
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { NeedsYouInlinePrompt } from './NeedsYouInlinePrompt';
 
 import { SessionView } from '@/features/session';
 import type { InboxItem } from '@/lib/api';
-import { getPrefsState } from '@/store/prefs';
+import { getPrefsActions, getPrefsState } from '@/store/prefs';
 import { getWorkbenchState, resetWorkbenchState } from '@/store/workbench';
 import { FakeBackend } from '@/testing/fake-backend';
 import { SEED_BOT_IDS } from '@/testing/fake-seed';
@@ -71,7 +71,12 @@ function open(backend: FakeBackend, sessionId: string) {
 
 describe('an asked call in the conversation (inbox cmd approval)', () => {
   beforeEach(() => {
+    getPrefsActions().setLocale('zh-CN');
     resetWorkbenchState();
+  });
+
+  afterEach(() => {
+    getPrefsActions().setLocale('zh-CN');
   });
 
   it('renders a pending approval card with Allow / Reject actions', async () => {
@@ -754,5 +759,90 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
       expected_args_hash: 'f'.repeat(64),
     });
     expect(computerBody && 'remember_scope' in computerBody).toBe(false);
+  });
+
+  it('renders pending, error, resolved, and fallback ApprovalCallCard states cleanly in English with zero Chinese residue', async () => {
+    const cjk = /[\u4e00-\u9fff]/;
+    getPrefsActions().setLocale('en');
+    const backend = new FakeBackend();
+    const session = backend.addSession({ title: 'Release check' });
+    const approval: InboxItem = {
+      id: 'inb-en-1',
+      kind: 'cmd',
+      state: 'pending',
+      bot_id: SEED_BOT_IDS.devLead,
+      session_id: session.id,
+      run_id: 'run-en-1',
+      title: 'Run touch approved.txt',
+      summary: 'Create approved.txt',
+      payload: {
+        tool: 'bash',
+        command: 'touch approved.txt',
+        arguments: { command: 'touch approved.txt' },
+      },
+      resolution: null,
+      args_hash: 'sha256:en-test',
+      created_at: '2026-12-02T08:00:00.000Z',
+      resolved_at: null,
+      expires_at: null,
+      revision: 1,
+    };
+    backend.inbox.unshift(approval);
+    backend.startRun(session.id, 'run-en-1');
+    backend.appendOwnerMessage(session.id, 'Create approved.txt');
+    backend.appendItem(session.id, {
+      type: 'function_call',
+      call_id: 'call_en_1',
+      name: 'bash',
+      arguments: JSON.stringify({ command: 'touch approved.txt' }),
+    });
+    backend.appendItem(
+      session.id,
+      {
+        type: 'function_call_output',
+        call_id: 'call_en_1',
+        output: 'Waiting',
+      },
+      { outcome: 'success', metadata: { approval_id: approval.id } },
+    );
+    backend.endRun(session.id);
+
+    const user = userEvent.setup();
+    open(backend, session.id);
+
+    const card = await screen.findByRole('region', {
+      name: 'Awaiting approval #inb-en-1',
+    });
+    expect(card.textContent).toContain('Run a command');
+    expect(card.textContent).toContain('Verified with args_hash');
+    expect(card.textContent).not.toMatch(cjk);
+
+    // Failed submission renders localized English error alert via describeError(err, locale)
+    backend.failNext((req) => req.path === '/v1/inbox/inb-en-1/resolve', {
+      status: 403,
+      code: 'PERMISSION_DENIED',
+    });
+    await user.click(
+      within(card).getByRole('button', { name: 'Allow #inb-en-1' }),
+    );
+    const alert = await within(card).findByRole('alert');
+    expect(alert).toHaveTextContent(
+      'Submission failed: Permission denied. Please try again.',
+    );
+    expect(alert.textContent).not.toMatch(cjk);
+
+    // Retrying succeeds and collapses to English resolved inline row with ResultBlock + StatusBadge
+    await user.click(
+      within(card).getByRole('button', { name: 'Allow #inb-en-1' }),
+    );
+    const resolved = await screen.findByRole('region', {
+      name: 'Approval #inb-en-1',
+    });
+    expect(resolved.textContent).toContain('Handled');
+    expect(resolved.textContent).not.toMatch(cjk);
+
+    await user.click(within(resolved).getByRole('button', { expanded: false }));
+    expect(resolved.textContent).toContain('Approved and execution resumed.');
+    expect(resolved.textContent).not.toMatch(cjk);
   });
 });

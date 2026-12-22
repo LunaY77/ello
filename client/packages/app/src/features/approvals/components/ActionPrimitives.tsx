@@ -4,10 +4,13 @@ import { Link } from 'react-router';
 import { type ActionView, type ExtraArg } from '../model/action';
 
 import { paths } from '@/config/paths';
+import { useI18n } from '@/hooks/use-i18n';
+import { translate } from '@/lib/i18n';
 import { cn } from '@/utils/cn';
 
 const FOLD_LINES = 8;
 const FOLD_CHARS = 600;
+const TOO_BIG_ZH = translate('zh-CN', 'approval.tooBigInt');
 
 /** 一段等宽文字：超过 8 行或 600 字时折叠，可以展开看全文；hover 露出右上角轻 Copy 钮。 */
 export function Folded({
@@ -20,6 +23,7 @@ export function Folded({
   /** 折叠按钮的对象，例如“命令”，给读屏用。 */
   label: string;
 }) {
+  const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const id = useId();
@@ -46,16 +50,16 @@ export function Folded({
             className,
           )}
         >
-          {text === '' ? '（空）' : text}
+          {text === '' ? t('approval.emptyValue') : text}
         </pre>
         {text !== '' && (
           <button
             type="button"
             onClick={handleCopy}
-            aria-label={`复制${label}`}
-            className="absolute top-1.5 right-1.5 inline-flex h-[22px] items-center rounded-[5px] border border-[var(--sec-border,var(--border))] bg-[var(--sec-bg,var(--background))] px-1.5 font-sans text-[10.5px] text-[var(--sec-muted,var(--muted-foreground))] opacity-0 transition-opacity duration-[120ms] group-focus-within/code:opacity-100 group-hover/code:opacity-100 hover:text-[var(--sec-fg,var(--foreground))] focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-ring [@media(pointer:coarse)]:opacity-100"
+            aria-label={t('approval.copyLabel', { label })}
+            className="absolute top-1.5 right-1.5 inline-flex h-[22px] items-center rounded-[5px] border border-[var(--sec-border,var(--border))] bg-[var(--sec-bg,var(--background))] px-1.5 font-sans text-[10.5px] whitespace-nowrap text-[var(--sec-muted,var(--muted-foreground))] opacity-0 transition-opacity duration-[120ms] group-focus-within/code:opacity-100 group-hover/code:opacity-100 hover:text-[var(--sec-fg,var(--foreground))] focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-ring [@media(pointer:coarse)]:opacity-100"
           >
-            {copied ? '已复制' : '复制'}
+            {copied ? t('approval.copied') : t('approval.copy')}
           </button>
         )}
       </div>
@@ -64,13 +68,17 @@ export function Folded({
           type="button"
           aria-expanded={open}
           aria-controls={id}
-          aria-label={open ? `收起${label}` : `展开全部${label}`}
+          aria-label={
+            open
+              ? t('approval.collapseLabel', { label })
+              : t('approval.expandLabel', { label })
+          }
           onClick={() => {
             setOpen(!open);
           }}
           className="text-2xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
         >
-          {open ? '收起' : '展开全部'}
+          {open ? t('approval.collapse') : t('approval.expandAll')}
         </button>
       )}
     </div>
@@ -84,9 +92,17 @@ export function Field({
   label: string;
   children: ReactNode;
 }) {
+  const { locale } = useI18n();
   return (
     <div className="flex items-baseline gap-2 text-xs">
-      <dt className="w-12 shrink-0 text-muted-foreground">{label}</dt>
+      <dt
+        className={cn(
+          'shrink-0 text-muted-foreground',
+          locale === 'en' ? 'w-20' : 'w-12',
+        )}
+      >
+        {label}
+      </dt>
       <dd className="min-w-0 flex-1 break-words">{children}</dd>
     </div>
   );
@@ -94,7 +110,12 @@ export function Field({
 
 /** 一个参数的值：空串显示成“（空）”，不让这个字段看起来像没有。 */
 export function Val({ text, mono }: { text: string; mono?: boolean }) {
-  if (text === '') return <span className="italic opacity-80">（空）</span>;
+  const { t } = useI18n();
+  if (text === '') {
+    return (
+      <span className="italic opacity-80">{t('approval.emptyValue')}</span>
+    );
+  }
   return (
     <span
       className={cn('break-words whitespace-pre-wrap', mono && 'font-mono')}
@@ -144,6 +165,7 @@ export function Side({
   text: string;
   sign: '-' | '+';
 }) {
+  const { t } = useI18n();
   const lines = text === '' ? [] : text.split('\n');
   return (
     <div className="flex flex-col gap-1">
@@ -157,7 +179,9 @@ export function Side({
         )}
       >
         {lines.length === 0 ? (
-          <div className="px-2.5 py-1 italic opacity-80">（空）</div>
+          <div className="px-2.5 py-1 italic opacity-80">
+            {t('approval.emptyValue')}
+          </div>
         ) : (
           lines.map((line, index) => (
             <div key={index} className="flex gap-2 px-2.5">
@@ -177,34 +201,45 @@ export function Side({
 
 /** 渲染器没有专门显示的参数：原样列在卡片底部，你批准的就是看到的这些。 */
 export function Extras({ items }: { items: readonly ExtraArg[] }) {
+  const { t } = useI18n();
   if (items.length === 0) return null;
   return (
     <section
-      aria-label="其他参数"
+      aria-label={t('approval.otherArgs')}
       className="flex flex-col gap-1 border-t border-border pt-2"
     >
-      <h4 className="text-2xs text-muted-foreground">其他参数</h4>
+      <h4 className="text-2xs text-muted-foreground">
+        {t('approval.otherArgs')}
+      </h4>
       <dl className="flex flex-col gap-1">
-        {items.map((item) => (
-          <div key={item.key} className="flex items-baseline gap-2 text-xs">
-            <dt className="shrink-0 font-mono text-muted-foreground">
-              {item.key}
-            </dt>
-            <dd className="min-w-0 flex-1 font-mono break-all whitespace-pre-wrap">
-              {item.value === '' ? '（空）' : item.value}
-              {item.inexact && (
-                <span className="mt-0.5 block font-sans text-2xs text-warning">
-                  值里有超出安全整数的数，显示的数字可能不精确
-                </span>
-              )}
-              {item.nonstandard && (
-                <span className="mt-0.5 block font-sans text-2xs text-warning">
-                  这个值的写法不标准，服务可能按自己的规则理解，也可能拒绝
-                </span>
-              )}
-            </dd>
-          </div>
-        ))}
+        {items.map((item) => {
+          const displayValue =
+            item.value === ''
+              ? t('approval.emptyValue')
+              : item.value === TOO_BIG_ZH
+                ? t('approval.tooBigInt')
+                : item.value;
+          return (
+            <div key={item.key} className="flex items-baseline gap-2 text-xs">
+              <dt className="shrink-0 font-mono text-muted-foreground">
+                {item.key}
+              </dt>
+              <dd className="min-w-0 flex-1 font-mono break-all whitespace-pre-wrap">
+                {displayValue}
+                {item.inexact && (
+                  <span className="mt-0.5 block font-sans text-2xs text-warning">
+                    {t('approval.inexactIntWarning')}
+                  </span>
+                )}
+                {item.nonstandard && (
+                  <span className="mt-0.5 block font-sans text-2xs text-warning">
+                    {t('approval.nonstandardArgWarning')}
+                  </span>
+                )}
+              </dd>
+            </div>
+          );
+        })}
       </dl>
     </section>
   );
@@ -220,11 +255,12 @@ export function Missing({
   arg: string;
   what: string;
 }) {
+  const { t } = useI18n();
   const listed = 'extra' in view && view.extra.some((item) => item.key === arg);
   if (listed) return null;
   return (
     <p className="text-xs text-muted-foreground">
-      没有给出{what}（{arg}）
+      {t('approval.missingArg', { what, arg })}
     </p>
   );
 }

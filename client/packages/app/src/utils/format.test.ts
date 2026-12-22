@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  channelName,
   clock,
   formatCompactAge,
   formatCompactTokens,
@@ -37,10 +38,21 @@ describe('format', () => {
     expect(clock(42_000)).toBe('0:42');
     expect(clock(3_725_000)).toBe('1:02:05');
     const sampleIso = new Date(2026, 10, 23, 9, 5).toISOString();
+    const afternoonDate = new Date(2026, 10, 23, 14, 59);
+    const midnightDate = new Date(2026, 10, 23, 0, 5);
     expect(timeOfDay(sampleIso)).toBe('09:05');
+    expect(timeOfDay(sampleIso, 'en')).toBe('9:05 AM');
+    expect(timeOfDay(afternoonDate, 'zh-CN')).toBe('14:59');
+    expect(timeOfDay(afternoonDate, 'en')).toBe('2:59 PM');
+    expect(timeOfDay(midnightDate, 'en')).toBe('12:05 AM');
     expect(formatRowTime(sampleIso)).toBe('09:05');
+    expect(formatRowTime(sampleIso, 'en')).toBe('9:05 AM');
     expect(formatRowTime('10:30')).toBe('10:30');
     expect(formatRowTime(null)).toBeNull();
+    expect(channelName('app', 'zh-CN')).toBe('App');
+    expect(channelName('feishu', 'zh-CN')).toBe('飞书');
+    expect(channelName('feishu', 'en')).toBe('Feishu');
+    expect(channelName('slack', 'en')).toBe('slack');
 
     expect(formatCompactAge(new Date(NOW - 25_000).toISOString(), NOW)).toBe(
       'now',

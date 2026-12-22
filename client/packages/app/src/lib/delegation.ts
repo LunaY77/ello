@@ -14,7 +14,7 @@ export type ChildStatus =
   | 'cancelled'
   | 'interrupted';
 
-export const CHILD_STATUS_TEXT: Record<ChildStatus, string> = {
+const CHILD_STATUS_TEXT: Record<ChildStatus, string> = {
   running: '运行中',
   waiting_for_user: '等待确认',
   queued: '排队中',
@@ -78,13 +78,27 @@ export function childStatus(
   return session.latest_seq > 0 ? 'completed' : 'waiting';
 }
 
-/** 子会话还没有执行记录也还没有活跃运行。 */
-export function neverRan(session: Session): boolean {
-  return !session.active_run && session.latest_seq === 0;
-}
-
-/** 回执里的状态（`delegation.done` 的 `status`）-> 一句人话：“coder 已完成”。 */
-export function doneText(agent: string, status: string): string {
+/** 回执里的状态（`delegation.done` 的 `status`）-> 一句人话（支持中英双语）。 */
+export function doneText(
+  agent: string,
+  status: string,
+  locale: Locale = 'zh-CN',
+): string {
+  if (locale === 'en') {
+    const name = agent || 'Subtask';
+    switch (status) {
+      case 'completed':
+        return `${name} completed`;
+      case 'failed':
+        return `${name} failed`;
+      case 'cancelled':
+        return `${name} stopped`;
+      case 'interrupted':
+        return `${name} was interrupted`;
+      default:
+        return `${name} finished`;
+    }
+  }
   const name = agent || '子任务';
   switch (status) {
     case 'completed':
@@ -112,14 +126,19 @@ export function harnessText(harness: string): string {
   return HARNESS_TEXT[harness] ?? harness;
 }
 
-const BOUNDARY_TEXT: Record<string, string> = {
-  workspace: '只在工作目录内',
-  full: '不限目录',
+const BOUNDARY_TEXT: Record<string, { zh: string; en: string }> = {
+  workspace: { zh: '只在工作目录内', en: 'Workspace only' },
+  full: { zh: '不限目录', en: 'Full access' },
 };
 
-/** 执行边界。 */
-export function boundaryText(boundary: string): string {
-  return BOUNDARY_TEXT[boundary] ?? boundary;
+/** 执行边界（支持中英双语）。 */
+export function boundaryText(
+  boundary: string,
+  locale: Locale = 'zh-CN',
+): string {
+  const entry = BOUNDARY_TEXT[boundary];
+  if (!entry) return boundary;
+  return locale === 'en' ? entry.en : entry.zh;
 }
 
 /** 任务的摘要：第一行，去掉多余空白。 */

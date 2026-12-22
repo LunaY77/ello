@@ -2,11 +2,15 @@ import { describe, expect, it } from 'vitest';
 
 import {
   ariaShortcut,
+  buildShortcutGroups,
   matches,
   SHORTCUTS,
+  shortcutLabel,
   shortcutText,
   type ShortcutId,
 } from './keymap';
+
+const CJK_RE = /[\u4e00-\u9fff]/;
 
 const key = (init: KeyboardEventInit): KeyboardEvent => {
   const evt = {
@@ -85,6 +89,36 @@ describe('keymap', () => {
       const chord: { key: string; shift?: boolean } = shortcut.chord;
       if (!chord.shift) expect(reserved).not.toContain(chord.key);
       expect(chord.key === 'z' && chord.shift).toBe(false);
+    }
+  });
+
+  it('builds single-source bilingual shortcut groups with zero Chinese residue in en', () => {
+    for (const id of Object.keys(SHORTCUTS) as ShortcutId[]) {
+      expect(shortcutLabel(id, 'zh-CN')).not.toBe('');
+      expect(shortcutLabel(id, 'en')).not.toBe('');
+      expect(shortcutLabel(id, 'en')).not.toMatch(CJK_RE);
+    }
+
+    for (const desktop of [true, false]) {
+      for (const mac of [true, false]) {
+        for (const sendKeyMode of ['enter', 'cmd-enter'] as const) {
+          const { composerRows, globalRows } = buildShortcutGroups({
+            locale: 'en',
+            desktop,
+            mac,
+            sendKeyMode,
+          });
+          expect(
+            globalRows.filter((row) => row.title === 'New conversation'),
+          ).toHaveLength(1);
+          for (const row of [...composerRows, ...globalRows]) {
+            expect(row.title).not.toMatch(CJK_RE);
+            if (row.description) {
+              expect(row.description).not.toMatch(CJK_RE);
+            }
+          }
+        }
+      }
     }
   });
 });

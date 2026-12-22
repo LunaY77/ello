@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -639,6 +639,19 @@ describe('SettingsPage (C29 + C30)', () => {
     expect(
       within(dialog).getByText('切换当前分屏第 1–9 个标签页'),
     ).toBeInTheDocument();
+
+    // Switching to English removes all Chinese characters from ShortcutsDialog
+    act(() => {
+      getPrefsActions().setLocale('en');
+    });
+    expect(
+      within(dialog).getByRole('heading', { name: 'Keyboard shortcuts' }),
+    ).toBeInTheDocument();
+    expect(within(dialog).getAllByText('New conversation')).toHaveLength(1);
+    expect(dialog.textContent).not.toMatch(/[\u4e00-\u9fff]/);
+    act(() => {
+      getPrefsActions().setLocale('zh-CN');
+    });
   });
 
   it('wires desktop keep_awake and quit_hold switches without gray subtitles, hides unwired fallback_model, and sends bot_root/project_root to listSkills', async () => {

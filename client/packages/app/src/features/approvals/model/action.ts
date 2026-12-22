@@ -4,6 +4,8 @@ import {
   type ExtraArg,
 } from './action-types';
 
+import { pickText, translate, type Locale, type MessageKey } from '@/lib/i18n';
+
 export { BASH_DEFAULT_TIMEOUT, type ActionView, type ExtraArg };
 
 type Args = Record<string, unknown>;
@@ -60,9 +62,6 @@ const KNOWN_KEYS: Record<string, readonly string[]> = {
   schedule: ['action', 'at', 'cron', 'name', 'timezone', 'prompt', 'timer_id'],
 };
 
-/** 超出安全整数范围的数解析后已经不准确，不显示它。 */
-const TOO_BIG = '（数太大，无法精确显示）';
-
 function unsafeInt(value: unknown): boolean {
   return (
     typeof value === 'number' &&
@@ -84,7 +83,12 @@ function hasUnsafe(value: unknown): boolean {
  * 参数里没有被专门显示的字段：原样列出，不悄悄略去。
  * `used` 只含值是标准写法、已经专门显示了的键；键存在就不会消失。
  */
-function rest(tool: string, args: Args, used: readonly string[]): ExtraArg[] {
+function rest(
+  tool: string,
+  args: Args,
+  used: readonly string[],
+  tooBigText: string,
+): ExtraArg[] {
   const known = KNOWN_KEYS[tool] ?? [];
   return Object.entries(args)
     .filter(([key]) => !used.includes(key))
@@ -94,16 +98,21 @@ function rest(tool: string, args: Args, used: readonly string[]): ExtraArg[] {
         typeof value === 'string'
           ? value
           : unsafeInt(value)
-            ? TOO_BIG
+            ? tooBigText
             : JSON.stringify(value),
       nonstandard: known.includes(key),
       inexact: typeof value === 'object' && hasUnsafe(value),
     }));
 }
 
-export function actionView(tool: string, raw: string): ActionView {
+export function actionView(
+  tool: string,
+  raw: string,
+  locale: Locale = 'zh-CN',
+): ActionView {
   const args = parse(raw);
   if (!args) return { kind: 'raw', tool, text: raw };
+  const tooBigText = translate(locale, 'approval.tooBigInt');
   const normalizedTool = tool.toLowerCase();
   switch (normalizedTool) {
     case 'bash': {
@@ -120,7 +129,7 @@ export function actionView(tool: string, raw: string): ActionView {
         background,
         timeout,
         timeoutListed: 'timeout' in args && timeout === null,
-        extra: rest(normalizedTool, args, used),
+        extra: rest(normalizedTool, args, used, tooBigText),
       };
     }
     case 'edit': {
@@ -139,7 +148,7 @@ export function actionView(tool: string, raw: string): ActionView {
         before,
         after,
         replaceAll,
-        extra: rest(normalizedTool, args, used),
+        extra: rest(normalizedTool, args, used, tooBigText),
       };
     }
     case 'write': {
@@ -152,7 +161,7 @@ export function actionView(tool: string, raw: string): ActionView {
         kind: 'write',
         path,
         content,
-        extra: rest(normalizedTool, args, used),
+        extra: rest(normalizedTool, args, used, tooBigText),
       };
     }
     case 'send_message': {
@@ -160,7 +169,12 @@ export function actionView(tool: string, raw: string): ActionView {
       return {
         kind: 'message',
         text: body,
-        extra: rest(normalizedTool, args, body === null ? [] : ['text']),
+        extra: rest(
+          normalizedTool,
+          args,
+          body === null ? [] : ['text'],
+          tooBigText,
+        ),
       };
     }
     case 'delegate': {
@@ -186,7 +200,7 @@ export function actionView(tool: string, raw: string): ActionView {
         cwd: pick('cwd'),
         continueSession: pick('continue_session'),
         sessionId: pick('session_id'),
-        extra: rest(normalizedTool, args, used),
+        extra: rest(normalizedTool, args, used, tooBigText),
       };
     }
     case 'timer':
@@ -229,7 +243,7 @@ export function actionView(tool: string, raw: string): ActionView {
         timezone,
         prompt,
         timerId,
-        extra: rest(normalizedTool, args, used),
+        extra: rest(normalizedTool, args, used, tooBigText),
       };
     }
   }
@@ -239,7 +253,7 @@ export function actionView(tool: string, raw: string): ActionView {
     pretty: JSON.stringify(
       args,
       function (this: unknown, _key, value: unknown) {
-        return this === args && unsafeInt(value) ? TOO_BIG : value;
+        return this === args && unsafeInt(value) ? tooBigText : value;
       },
       2,
     ),
@@ -249,53 +263,105 @@ export function actionView(tool: string, raw: string): ActionView {
   };
 }
 
-/** 一句话说明这张单要做什么，用在列表标题和对话里的卡片上。 */
-export function headline(view: ActionView): string {
+/** 一句话说明这张单要做什么，用在列表标题和对话里的卡片上（支持中英双语）。 */
+export function headline(view: ActionView, locale: Locale = 'zh-CN'): string {
   switch (view.kind) {
     case 'bash':
       return view.background
-        ? '运行一条命令（批准后会等它跑完）'
-        : '运行一条命令';
+        ? pickText(locale, {
+            zh: '运行一条命令（批准后会等它跑完）',
+            en: 'Run a command (will wait for completion after approval)',
+          })
+        : pickText(locale, {
+            zh: '运行一条命令',
+            en: 'Run a command',
+          });
     case 'edit':
       return view.path === null
-        ? '修改文件'
-        : `修改文件 ${baseName(view.path)}`;
+        ? pickText(locale, { zh: '修改文件', en: 'Edit file' })
+        : pickText(locale, {
+            zh: `修改文件 ${baseName(view.path)}`,
+            en: `Edit ${baseName(view.path)}`,
+          });
     case 'write':
       return view.path === null
-        ? '写入文件'
-        : `写入文件 ${baseName(view.path)}`;
+        ? pickText(locale, { zh: '写入文件', en: 'Write file' })
+        : pickText(locale, {
+            zh: `写入文件 ${baseName(view.path)}`,
+            en: `Write ${baseName(view.path)}`,
+          });
     case 'message':
-      return '给你发一条消息';
+      return pickText(locale, {
+        zh: '给你发一条消息',
+        en: 'Send you a message',
+      });
     case 'delegate':
-      if (view.action === 'cancel') return '取消一个分派的任务';
-      return view.agent ? `分派任务给 ${view.agent}` : '分派一个任务';
+      if (view.action === 'cancel') {
+        return pickText(locale, {
+          zh: '取消一个分派的任务',
+          en: 'Cancel a delegated task',
+        });
+      }
+      return view.agent
+        ? pickText(locale, {
+            zh: `分派任务给 ${view.agent}`,
+            en: `Delegate task to ${view.agent}`,
+          })
+        : pickText(locale, {
+            zh: '分派一个任务',
+            en: 'Delegate a task',
+          });
     case 'timer':
       switch (view.action) {
         case 'once':
-          return '设一个一次性提醒';
+          return pickText(locale, {
+            zh: '设一个一次性提醒',
+            en: 'Set a one-time reminder',
+          });
         case 'recurring':
           return view.name
-            ? `设一个周期日程「${view.name}」`
-            : '设一个周期日程';
+            ? pickText(locale, {
+                zh: `设一个周期日程「${view.name}」`,
+                en: `Set recurring schedule "${view.name}"`,
+              })
+            : pickText(locale, {
+                zh: '设一个周期日程',
+                en: 'Set a recurring schedule',
+              });
         case 'followup':
-          return '设一个单次提醒';
+          return pickText(locale, {
+            zh: '设一个单次提醒',
+            en: 'Set a one-time reminder',
+          });
         case 'schedule':
           return view.name
-            ? `设一个周期日程「${view.name}」`
-            : '设一个周期日程';
+            ? pickText(locale, {
+                zh: `设一个周期日程「${view.name}」`,
+                en: `Set recurring schedule "${view.name}"`,
+              })
+            : pickText(locale, {
+                zh: '设一个周期日程',
+                en: 'Set a recurring schedule',
+              });
         case 'cancel':
           return view.timerId === null
-            ? '取消定时器'
-            : `取消定时器 #${view.timerId}`;
+            ? pickText(locale, { zh: '取消定时器', en: 'Cancel timer' })
+            : pickText(locale, {
+                zh: `取消定时器 #${view.timerId}`,
+                en: `Cancel timer #${view.timerId}`,
+              });
         case 'list':
-          return '列出定时器';
+          return pickText(locale, { zh: '列出定时器', en: 'List timers' });
         case null:
-          return '操作定时器';
+          return pickText(locale, { zh: '操作定时器', en: 'Manage timer' });
       }
       break;
     case 'generic':
     case 'raw':
-      return `调用 ${view.tool}`;
+      return pickText(locale, {
+        zh: `调用 ${view.tool}`,
+        en: `Call ${view.tool}`,
+      });
   }
   return '';
 }
@@ -304,16 +370,18 @@ function baseName(path: string): string {
   return path.split('/').filter(Boolean).pop() ?? path;
 }
 
-/** 工具的中文名，用在列表里的小标签上；未知的原样显示。 */
-export function toolLabel(tool: string): string {
-  const names: Record<string, string> = {
-    bash: '命令',
-    edit: '修改文件',
-    write: '写入文件',
-    send_message: '发消息',
-    delegate: '分派',
-    timer: '定时器',
-    schedule: '定时器',
-  };
-  return names[tool.toLowerCase()] ?? tool;
+const TOOL_LABEL_KEYS: Record<string, MessageKey> = {
+  bash: 'approval.toolBash',
+  edit: 'approval.toolEdit',
+  write: 'approval.toolWrite',
+  send_message: 'approval.toolMessage',
+  delegate: 'approval.toolDelegate',
+  timer: 'approval.toolTimer',
+  schedule: 'approval.toolTimer',
+};
+
+/** 工具的本地化名称，用在列表小标签上；未知的原样显示。 */
+export function toolLabel(tool: string, locale: Locale = 'zh-CN'): string {
+  const key = TOOL_LABEL_KEYS[tool.toLowerCase()];
+  return key ? translate(locale, key) : tool;
 }

@@ -1,18 +1,38 @@
-import type { InboxItem, InboxState } from '@/lib/api';
+import type { InboxItem } from '@/lib/api';
+import { pickText, translate, type Locale, type MessageKey } from '@/lib/i18n';
+import { channelName } from '@/utils/format';
 
 export type ApprovalStatus =
   'pending' | 'resolved' | 'rejected' | 'ignored' | 'expired';
 
-export const STATUS_TEXT: Record<ApprovalStatus, string> = {
-  pending: '待审批',
-  resolved: '已处理',
-  rejected: '已拒绝',
-  ignored: '已忽略',
-  expired: '已过期',
+const STATUS_KEYS: Record<ApprovalStatus, MessageKey> = {
+  pending: 'approval.statusPending',
+  resolved: 'approval.statusResolved',
+  rejected: 'approval.statusRejected',
+  ignored: 'approval.statusIgnored',
+  expired: 'approval.statusExpired',
 };
 
-export const UNCERTAIN_TEXT =
-  '执行到一半时 Ello 重启了，不确定做完没有，请自己检查。';
+/** 审批状态 -> 共用双语词典 key。 */
+export function approvalStatusKey(status: ApprovalStatus): MessageKey {
+  return STATUS_KEYS[status];
+}
+
+/** 审批状态 -> 双语文案。 */
+export function approvalStatusText(
+  status: ApprovalStatus,
+  locale: Locale = 'zh-CN',
+): string {
+  return translate(locale, STATUS_KEYS[status]);
+}
+
+/** 服务在执行中途重启导致结果不确定时的提示文案。 */
+export function uncertainText(locale: Locale = 'zh-CN'): string {
+  return pickText(locale, {
+    zh: '执行到一半时 Ello 重启了，不确定做完没有，请自己检查。',
+    en: 'Ello restarted mid-execution; check whether the action completed.',
+  });
+}
 
 export function approvalStatusOf(
   item: Pick<InboxItem, 'state' | 'outcome'>,
@@ -21,14 +41,18 @@ export function approvalStatusOf(
   return item.state;
 }
 
-export function viaText(item: Pick<InboxItem, 'decided_via'>): string | null {
+export function viaText(
+  item: Pick<InboxItem, 'decided_via'>,
+  locale: Locale = 'zh-CN',
+): string | null {
+  if (!item.decided_via) return null;
+  const channel = channelName(item.decided_via, locale);
+  if (locale === 'en') {
+    return `Decided via ${channel}`;
+  }
   if (item.decided_via === 'app') return '在 App 批复';
   if (item.decided_via === 'feishu') return '在飞书批复';
-  return item.decided_via ? `经 ${item.decided_via} 批复` : null;
-}
-
-export function isSettling(_status: InboxState): boolean {
-  return false;
+  return `经 ${channel} 批复`;
 }
 
 /** 对话里的 `function_call_output` 的 `metadata.approval_id` / `inbox_item_id`；支持 string 或 number。 */

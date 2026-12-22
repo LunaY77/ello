@@ -6,11 +6,14 @@ import {
   extractLinkedWorkItemId,
   extractResolvedChoiceDetail,
   formatChoiceAnswerLabel,
+  formatSelectedChoiceSummary,
   isChoiceMultiSelect,
   isChoiceNoteAllowed,
   parseChoiceOptions,
   resolveChoiceSemanticState,
 } from './choice';
+import { approvalStatusText, uncertainText, viaText } from './status';
+import { alreadyAnsweredText } from './use-answer';
 
 import type { InboxItem } from '@/lib/api';
 
@@ -191,5 +194,42 @@ describe('choice inbox helpers', () => {
     expect(resolveChoiceSemanticState(voided, 'expired')).toBe('voided');
     expect(extractResolvedChoiceDetail(voided, 'expired')).toBeNull();
     expect(formatChoiceAnswerLabel(voided, 'expired')).toBeNull();
+  });
+
+  it('localizes multi-select separators, fallback choice status, and approval status helpers in en', () => {
+    const cjk = /[\u4e00-\u9fff]/;
+    const opts = [
+      { id: 'a', label: 'Option A', recommended: false },
+      { id: 'b', label: 'Option B', recommended: true },
+    ];
+    expect(formatSelectedChoiceSummary(['a', 'b'], opts, 'note', 'zh-CN')).toBe(
+      'Option A、Option B · note',
+    );
+    expect(formatSelectedChoiceSummary(['a', 'b'], opts, 'note', 'en')).toBe(
+      'Option A, Option B · note',
+    );
+
+    const bareResolved = makeChoiceApproval({
+      state: 'resolved',
+      resolution: {},
+    });
+    expect(formatChoiceAnswerLabel(bareResolved, 'resolved', 'en')).toBe(
+      'Handled',
+    );
+
+    for (const status of [
+      'pending',
+      'resolved',
+      'rejected',
+      'ignored',
+      'expired',
+    ] as const) {
+      expect(approvalStatusText(status, 'en')).not.toMatch(cjk);
+    }
+    expect(viaText({ decided_via: 'feishu' }, 'zh-CN')).toBe('在飞书批复');
+    expect(viaText({ decided_via: 'feishu' }, 'en')).toBe('Decided via Feishu');
+    expect(viaText({ decided_via: 'app' }, 'en')).toBe('Decided via App');
+    expect(uncertainText('en')).not.toMatch(cjk);
+    expect(alreadyAnsweredText('en')).toBe('Handled elsewhere');
   });
 });

@@ -1,3 +1,5 @@
+import type { Locale } from '../i18n';
+
 import type {
   BrowserAgentCursorEvent,
   BrowserElementCommentDeletedEvent,
@@ -11,6 +13,7 @@ import type {
   BrowserTabBounds,
   BrowserTabSnapshot,
   DesktopBrowserDownloadDecision,
+  DesktopLocale,
   DesktopLogLevel,
   DesktopReadLocalTextFileResult,
   DesktopResolveBrowserDownloadResult,
@@ -36,6 +39,24 @@ export interface ProxyFetchOptions {
 }
 
 export const DEFAULT_LOCAL_API_PORT = 18421;
+export const DESKTOP_NOT_ELECTRON_CODE = 'DESKTOP_NOT_ELECTRON' as const;
+
+/** 非 Electron 桌面环境的双语错误文案。 */
+export function desktopNotElectronMessage(locale: Locale = 'zh-CN'): string {
+  return locale === 'en'
+    ? 'Not running in the Electron desktop app'
+    : '当前不在 Electron 桌面环境中';
+}
+
+/** 非 Electron 桌面环境调用桌面专属桥接能力时抛出的结构化错误（可经 `describeError(err, locale)` 映射）。 */
+export class DesktopEnvironmentError extends Error {
+  readonly code = DESKTOP_NOT_ELECTRON_CODE;
+
+  constructor(locale: Locale = 'zh-CN') {
+    super(desktopNotElectronMessage(locale));
+    this.name = 'DesktopEnvironmentError';
+  }
+}
 
 /** 剥离 Electron IPC `Error invoking remote method '...'` 原始前缀，避免向用户暴露内部通道堆栈。 */
 export function sanitizeDesktopIpcErrorMessage(raw: string): string {
@@ -50,6 +71,9 @@ export function sanitizeDesktopIpcErrorMessage(raw: string): string {
 
 /** 将 IPC 抛出的异常标准化为 `Error`，确保界面拿到可读失败原因。 */
 function normalizeBridgeError(error: unknown): Error {
+  if (error instanceof DesktopEnvironmentError) {
+    return error;
+  }
   const raw =
     error instanceof Error
       ? error.message
@@ -71,10 +95,12 @@ export function getElectronDesktopBridge(): ElloDesktopBridge | null {
   return candidate as ElloDesktopBridge;
 }
 
-function requireElectronDesktopBridge(): ElloDesktopBridge {
+function requireElectronDesktopBridge(
+  locale: Locale = 'zh-CN',
+): ElloDesktopBridge {
   const bridge = getElectronDesktopBridge();
   if (!bridge) {
-    throw new Error('当前不在 Electron 桌面环境中');
+    throw new DesktopEnvironmentError(locale);
   }
   return bridge;
 }
@@ -648,6 +674,21 @@ export async function desktopSetThemeSource(
   }
   try {
     return await bridge.setThemeSource(themeSource);
+  } catch {
+    return null;
+  }
+}
+
+/** 同步桌面主进程界面语言（驱动托盘菜单与下载拦截文案双语切换）；纯 Web 环境返回 null。 */
+export async function desktopSetLocale(
+  locale: DesktopLocale,
+): Promise<{ locale: DesktopLocale } | null> {
+  const bridge = getElectronDesktopBridge();
+  if (!bridge || typeof bridge.setLocale !== 'function') {
+    return null;
+  }
+  try {
+    return await bridge.setLocale(locale);
   } catch {
     return null;
   }

@@ -1,4 +1,5 @@
 import type {
+  DesktopLocale,
   ElectronApp,
   ElectronBeforeQuitEvent,
   ElectronBeforeRequestDetails,
@@ -436,6 +437,7 @@ export interface MockElectronRuntimeHandle {
   dockBadgeText: string;
   dockShowCalls: number;
   trayTooltip: string;
+  trayLocale: DesktopLocale;
   mainWindowVisible: boolean;
   mainWindowFocusCount: number;
   mainWindowBackgroundColor: string;
@@ -467,6 +469,7 @@ export interface MockElectronRuntimeHandle {
 export function createMockElectronRuntime(options?: {
   userDataDir?: string;
   systemDark?: boolean;
+  appLocale?: string;
 }): MockElectronRuntimeHandle {
   const ipcHandlers = new Map<
     string,
@@ -502,6 +505,7 @@ export function createMockElectronRuntime(options?: {
   let dockBadgeText = '';
   let dockShowCalls = 0;
   let trayTooltip = 'Ello';
+  let trayLocale: DesktopLocale = 'zh-CN';
   let mainWebContents: MockWebContents | null = null;
   let mainWindowVisible = true;
   let mainWindowFocusCount = 0;
@@ -549,6 +553,7 @@ export function createMockElectronRuntime(options?: {
     quit: () => {
       quitCalls += 1;
     },
+    getLocale: () => options?.appLocale ?? 'zh-CN',
     focus: () => {
       appFocusCalls += 1;
     },
@@ -775,11 +780,15 @@ export function createMockElectronRuntime(options?: {
       });
       return view;
     },
-    createTray: () => {
+    createTray: (trayOpts) => {
       trayCreatedCount += 1;
+      trayLocale = trayOpts.locale ?? 'zh-CN';
       return {
         setToolTip: (tip: string) => {
           trayTooltip = tip;
+        },
+        setLocale: (nextLocale: DesktopLocale) => {
+          trayLocale = nextLocale;
         },
         destroy: () => {
           trayDestroyedCount += 1;
@@ -838,6 +847,9 @@ export function createMockElectronRuntime(options?: {
     },
     get trayTooltip() {
       return trayTooltip;
+    },
+    get trayLocale() {
+      return trayLocale;
     },
     get mainWindowVisible() {
       return mainWindowVisible;

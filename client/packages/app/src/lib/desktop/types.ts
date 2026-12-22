@@ -27,6 +27,7 @@ export type {
   DesktopInvokeKey,
   DesktopInvokeMap,
   DesktopIpcChannel,
+  DesktopLocale,
   DesktopLogLevel,
   DesktopNotificationClickEvent,
   DesktopQuitHoldPromptEvent,

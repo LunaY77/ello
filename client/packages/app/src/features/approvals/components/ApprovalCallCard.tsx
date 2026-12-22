@@ -23,7 +23,7 @@ import {
   approvalStatusOf,
   approvalToolOf,
 } from '../model/status';
-import { ALREADY_ANSWERED_TEXT } from '../model/use-answer';
+import { ALREADY_ANSWERED_KEY } from '../model/use-answer';
 import { findApproval, useWatchApprovals } from '../model/use-approvals';
 
 import { ActionDetail } from './ActionDetail';
@@ -35,10 +35,11 @@ import { StatusBadge } from './StatusBadge';
 
 import { CollapsibleRegion } from '@/components/motion';
 import { paths } from '@/config/paths';
+import { useI18n } from '@/hooks/use-i18n';
 import type { InboxItem } from '@/lib/api';
 import { useSelectedItemId } from '@/store/workbench';
 import { cn } from '@/utils/cn';
-import { timeOfDay } from '@/utils/format';
+import { channelName, timeOfDay } from '@/utils/format';
 
 export function ApprovalCallCard({
   approvalId,
@@ -49,6 +50,7 @@ export function ApprovalCallCard({
   tool: string;
   args: string;
 }) {
+  const { t, pick } = useI18n();
   const lists = useWatchApprovals();
   const approval = findApproval(lists, approvalId);
   if (!approval) {
@@ -58,35 +60,43 @@ export function ApprovalCallCard({
       !failed &&
       (lists.pending.status === 'loading' ||
         lists.history.status === 'loading');
+    const itemLabel = t('approval.itemAria', { id: approvalId });
     return (
       <div
         role="group"
-        aria-label={`审批 #${approvalId}`}
+        aria-label={itemLabel}
         className="flex flex-wrap items-center gap-2 py-1 text-xs text-muted-foreground"
       >
         <ShieldQuestion aria-hidden className="size-3.5" />
-        <span>审批 #{approvalId}</span>
-        {loading && <span>正在读取状态…</span>}
+        <span>{itemLabel}</span>
+        {loading && (
+          <span>{pick({ zh: '正在读取状态…', en: 'Loading status…' })}</span>
+        )}
         {failed && (
           <>
-            <span>没读到这条审批的状态</span>
+            <span>
+              {pick({
+                zh: '没读到这条审批的状态',
+                en: 'Could not load approval status',
+              })}
+            </span>
             <button
               type="button"
               onClick={lists.reload}
               className="underline underline-offset-2 hover:text-foreground"
             >
-              重试
+              {t('approval.retry')}
             </button>
           </>
         )}
         {!loading && !failed && (
           <>
-            <span>已经处理过了</span>
+            <span>{pick({ zh: '已经处理过了', en: 'Already handled' })}</span>
             <Link
               to={paths.missionControl.getHref()}
               className="underline underline-offset-2 hover:text-foreground"
             >
-              去待办查看
+              {pick({ zh: '去待办查看', en: 'View in Inbox' })}
             </Link>
           </>
         )}
@@ -122,6 +132,7 @@ function Card({
   tool: string;
   args: string;
 }) {
+  const { locale, t, pick } = useI18n();
   const [open, setOpen] = useState(false);
   const [resolvedElsewhere, setResolvedElsewhere] = useState(false);
   const selectedItemId = useSelectedItemId();
@@ -129,8 +140,10 @@ function Card({
   const view = actionView(
     approvalToolOf(approval) || tool,
     approvalArgumentsOf(approval) || args,
+    locale,
   );
   const status = approvalStatusOf(approval);
+  const titleText = headline(view, locale);
 
   if (isSoulEditInboxItem(approval)) {
     return (
@@ -145,10 +158,10 @@ function Card({
   // NeedsYouInlinePrompt，按四态解耦展示，点击 100% 路由至右侧栏 ItemDetailView。
   if (approval.kind === 'choice') {
     const payload = approval.payload as Record<string, unknown>;
-    const choiceTitle = extractChoiceQuestionTitle(approval, headline(view));
+    const choiceTitle = extractChoiceQuestionTitle(approval, titleText);
     const linkedItemId = extractLinkedWorkItemId(payload);
     const semanticState = resolveChoiceSemanticState(approval, status);
-    const resolvedAnswer = formatChoiceAnswerLabel(approval, status);
+    const resolvedAnswer = formatChoiceAnswerLabel(approval, status, locale);
     return (
       <NeedsYouInlinePrompt
         itemId={linkedItemId}
@@ -164,11 +177,13 @@ function Card({
   if (status === 'pending' && !resolvedElsewhere) {
     const bashTimeout =
       view.kind === 'bash' ? (view.timeout ?? BASH_DEFAULT_TIMEOUT) : null;
-    const footerHint = approval.args_hash ? '携带 args_hash 校验' : undefined;
+    const footerHint = approval.args_hash
+      ? pick({ zh: '携带 args_hash 校验', en: 'Verified with args_hash' })
+      : undefined;
 
     return (
       <section
-        aria-label={`等你批准 #${approval.id}`}
+        aria-label={t('approval.pendingAria', { id: approval.id })}
         data-testid="approval-call-card"
         data-security-surface="true"
         className="security-surface my-1 flex flex-col gap-3 rounded-[10px] border border-[var(--sec-border)] bg-[var(--sec-surface)] px-4 py-3.5 text-[var(--sec-fg)] shadow-[var(--sec-shadow)]"
@@ -177,16 +192,19 @@ function Card({
           <div className="flex min-w-[min(100%,148px)] flex-1 items-start gap-2.5">
             <span
               aria-hidden
-              title="等待你的确认"
+              title={pick({
+                zh: '等待你的确认',
+                en: 'Waiting for your confirmation',
+              })}
               className="inline-flex h-5 w-4 shrink-0 items-center justify-center"
             >
               <span className="size-[7px] rounded-full bg-[var(--sec-dot-amber)]" />
             </span>
             <div className="min-w-0 flex-1">
               <div className="text-[13.5px] leading-[1.4] font-semibold tracking-[-0.01em] [overflow-wrap:anywhere] break-words text-[var(--sec-fg)]">
-                {headline(view)}
+                {titleText}
               </div>
-              {approval.title && approval.title !== headline(view) && (
+              {approval.title && approval.title !== titleText && (
                 <div className="mt-0.5 text-[12px] leading-[1.5] [overflow-wrap:anywhere] break-words text-[var(--sec-muted)]">
                   {approval.title}
                 </div>
@@ -226,9 +244,10 @@ function Card({
     );
   }
 
-  const via = decidedViaLabel(approval);
+  const rawVia = decidedViaLabel(approval);
+  const via = rawVia ? channelName(rawVia, locale) : null;
   const resolvedTime = approval.resolved_at
-    ? timeOfDay(approval.resolved_at)
+    ? timeOfDay(approval.resolved_at, locale)
     : null;
   const resolvedStatus =
     status === 'pending' && resolvedElsewhere ? 'resolved' : status;
@@ -237,7 +256,7 @@ function Card({
 
   return (
     <section
-      aria-label={`审批 #${approval.id}`}
+      aria-label={t('approval.itemAria', { id: approval.id })}
       data-testid="approval-resolved-inline"
       className="ello-enter-morph @container flex flex-col gap-1 py-0.5"
     >
@@ -274,7 +293,7 @@ function Card({
           />
         )}
         <span className="min-w-0 shrink truncate font-medium text-foreground">
-          {headline(view)}
+          {titleText}
         </span>
         {commandChip && (
           <span className="hidden max-w-[200px] truncate rounded-[5px] bg-foreground/[0.04] px-1.5 py-0.5 font-mono text-[11px] text-foreground @[460px]:inline-block">
@@ -285,9 +304,9 @@ function Card({
           {resolvedElsewhere && (
             <span
               data-testid="approval-resolved-elsewhere"
-              className="font-sans text-2xs text-muted-foreground"
+              className="font-sans text-2xs whitespace-nowrap text-muted-foreground"
             >
-              {ALREADY_ANSWERED_TEXT}
+              {t(ALREADY_ANSWERED_KEY)}
             </span>
           )}
           <span
@@ -298,7 +317,9 @@ function Card({
             {formatCompactApprovalId(approval.id)}
           </span>
           {via && <span className="hidden @[420px]:inline">{via}</span>}
-          {resolvedTime && <span>{resolvedTime}</span>}
+          {resolvedTime && (
+            <span className="whitespace-nowrap">{resolvedTime}</span>
+          )}
           <span className="font-sans">
             <StatusBadge status={resolvedStatus} />
           </span>

@@ -42,8 +42,10 @@ export {
 export {
   approvalArgumentsOf,
   approvalIdOf,
+  approvalStatusKey,
   approvalStatusOf,
+  approvalStatusText,
   approvalToolOf,
 } from './model/status';
-export { ALREADY_ANSWERED_TEXT } from './model/use-answer';
+export { ALREADY_ANSWERED_KEY, alreadyAnsweredText } from './model/use-answer';
 export { findApproval, useWatchApprovals } from './model/use-approvals';

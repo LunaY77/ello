@@ -52,4 +52,25 @@ describe('ThemeEffect', () => {
     render(<ThemeEffect />);
     expect(document.documentElement.style.fontSize).toBe('');
   });
+
+  it('syncs locale to documentElement.lang and Electron desktop bridge', () => {
+    const setLocale = vi.fn((locale: 'zh-CN' | 'en') =>
+      Promise.resolve({ locale }),
+    );
+    window.elloDesktop = {
+      isElectron: true,
+      platform: 'darwin',
+      setLocale,
+    } as unknown as ElloDesktopBridge;
+
+    render(<ThemeEffect />);
+    expect(document.documentElement.lang).toBe('zh-CN');
+    expect(setLocale).toHaveBeenLastCalledWith('zh-CN');
+
+    act(() => {
+      getPrefsActions().setLocale('en');
+    });
+    expect(document.documentElement.lang).toBe('en');
+    expect(setLocale).toHaveBeenLastCalledWith('en');
+  });
 });

@@ -199,6 +199,9 @@ export interface BrowserHandoffEvent {
 /** Electron 桌面原生主题来源（对齐 `nativeTheme.themeSource`）。 */
 export type DesktopThemeSource = 'system' | 'light' | 'dark';
 
+/** Electron 桌面界面语言（与渲染层 `Locale` 保持一致）。 */
+export type DesktopLocale = 'zh-CN' | 'en';
+
 /** 桌面主题与首帧背景色同步结果。 */
 export interface DesktopThemeState {
   themeSource: DesktopThemeSource;
@@ -239,6 +242,7 @@ export interface DesktopShellState {
   quitHold: boolean;
   tabs: BrowserTabSnapshot[];
   themeSource?: DesktopThemeSource;
+  locale?: DesktopLocale;
   unreadCount?: number;
   hasNeedsYou?: boolean;
   zoomFactor?: number;
