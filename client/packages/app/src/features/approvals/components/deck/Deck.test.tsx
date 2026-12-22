@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useState } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -1288,5 +1289,213 @@ describe('Redesign/05-Deck DeckDialog', () => {
     rerender(<DeckDialog open item={conflictItem} onClose={vi.fn()} />);
     const zone = container.querySelector('[data-testid="deck-decision-zone"]');
     expect(zone).toHaveAttribute('data-conflict-resolved', 'true');
+  });
+
+  it('auto-focuses the Next button after single-select submission (click and 1-9 shortcut) even with autoFocusOnOpen=false so Enter advances directly, while respecting inert/menu guards', async () => {
+    const user = userEvent.setup();
+
+    function SingleSelectQueueHarness() {
+      const [queue, setQueue] = useState<DeckItem[]>(() => [
+        createSampleItem({
+          id: 'item-q1',
+          title: '第一件：12 月发布范围',
+          question: {
+            askId: 'ask-q1',
+            prompt: '设置页改版放 12 月还是 1 月？',
+            options: [
+              { id: 'opt-jan', label: '挪到 1 月', recommended: true },
+              { id: 'opt-dec', label: '仍放 12 月' },
+            ],
+            shortcutsEnabled: true,
+          },
+        }),
+        createSampleItem({
+          id: 'item-q2',
+          title: '第二件：桌面打包目标',
+          question: {
+            askId: 'ask-q2',
+            prompt: '今晚先打哪个平台？',
+            options: [
+              { id: 'opt-mac', label: 'macOS arm64', recommended: true },
+              { id: 'opt-win', label: 'Windows x64' },
+            ],
+            shortcutsEnabled: true,
+          },
+        }),
+        createSampleItem({
+          id: 'item-q3',
+          title: '第三件：连接器空态主标题',
+          question: {
+            askId: 'ask-q3',
+            prompt: '确认使用默认标题？',
+            options: [{ id: 'opt-confirm', label: '确认' }],
+            shortcutsEnabled: true,
+          },
+        }),
+      ]);
+      const [currentIdx, setCurrentIdx] = useState(0);
+      const [answeredIds, setAnsweredIds] = useState<string[]>([]);
+
+      const currentItem = queue[currentIdx] ?? null;
+      const nextItem = queue[currentIdx + 1] ?? null;
+      const isAnswered = Boolean(
+        currentItem && answeredIds.includes(currentItem.id),
+      );
+
+      return (
+        <DeckDialog
+          open
+          presentation="contained"
+          autoFocusOnOpen={false}
+          item={currentItem}
+          queueIndex={currentIdx + 1}
+          queueTotal={queue.length}
+          remainingNeedsYouCount={Math.max(
+            0,
+            queue.length - answeredIds.length - (isAnswered ? 0 : 1),
+          )}
+          nextItemPreview={
+            nextItem ? { id: nextItem.id, title: nextItem.title } : null
+          }
+          answered={isAnswered}
+          availableBots={SAMPLE_BOTS}
+          onDecisionSubmit={(itemId, payload) => {
+            setQueue((prev) =>
+              prev.map((entry) =>
+                entry.id !== itemId
+                  ? entry
+                  : {
+                      ...entry,
+                      status: 'in_progress',
+                      question: entry.question
+                        ? {
+                            ...entry.question,
+                            resolvedAnswer: payload.selectedOptionIds.join(','),
+                          }
+                        : null,
+                    },
+              ),
+            );
+            setAnsweredIds((prev) => [...prev, itemId]);
+          }}
+          onNextItem={() => {
+            setCurrentIdx((prev) => prev + 1);
+          }}
+          onClose={vi.fn()}
+        />
+      );
+    }
+
+    const { unmount } = render(<SingleSelectQueueHarness />);
+
+    // 1. Click single-select option on item 1 -> option unmounts, Next button receives focus immediately
+    await user.click(screen.getByTestId('decision-option-opt-jan'));
+    expect(screen.getByTestId('deck-answered-receipt')).toBeInTheDocument();
+    const nextButton1 = screen.getByTestId('deck-next-primary-btn');
+    expect(nextButton1).toHaveTextContent('下一件：第二件：桌面打包目标');
+    expect(document.activeElement).toBe(nextButton1);
+
+    // Pressing Enter immediately advances to item 2
+    await user.keyboard('{Enter}');
+    expect(screen.getByTestId('deck-item-title')).toHaveTextContent(
+      '第二件：桌面打包目标',
+    );
+
+    // 2. Press 1 shortcut on item 2 -> Next button receives focus immediately -> Enter advances to item 3
+    await user.keyboard('1');
+    expect(screen.getByTestId('deck-answered-receipt')).toBeInTheDocument();
+    const nextButton2 = screen.getByTestId('deck-next-primary-btn');
+    expect(nextButton2).toHaveTextContent('下一件：第三件：连接器空态主标题');
+    expect(document.activeElement).toBe(nextButton2);
+
+    await user.keyboard('{Enter}');
+    expect(screen.getByTestId('deck-item-title')).toHaveTextContent(
+      '第三件：连接器空态主标题',
+    );
+    unmount();
+
+    // 3. Guard: when overflow menu or inert container is active, 409 convergence must NOT steal focus
+    const pendingItem = createSampleItem({
+      id: 'item-guarded',
+      sourceExcerpt: { state: 'no_session', messages: [] },
+    });
+    const conflictItem = createSampleItem({
+      id: 'item-guarded',
+      sourceExcerpt: { state: 'no_session', messages: [] },
+      question: {
+        askId: 'ask-1',
+        prompt: '设置页改版放 12 月还是 1 月？',
+        options: [{ id: 'opt-jan', label: '挪到 1 月' }],
+        submitPhase: 'conflict',
+        conflictResolution: { answer: '挪到 1 月', decidedBy: '飞书' },
+      },
+    });
+
+    const { rerender } = render(
+      <div>
+        <button type="button" data-testid="outside-focus-btn">
+          Outside
+        </button>
+        <div inert>
+          <DeckDialog
+            open
+            autoFocusOnOpen={false}
+            item={pendingItem}
+            nextItemPreview={{ id: 'item-next', title: '下一项' }}
+            onClose={vi.fn()}
+          />
+        </div>
+      </div>,
+    );
+    const outsideBtn = screen.getByTestId('outside-focus-btn');
+    act(() => {
+      outsideBtn.focus();
+    });
+    rerender(
+      <div>
+        <button type="button" data-testid="outside-focus-btn">
+          Outside
+        </button>
+        <div inert>
+          <DeckDialog
+            open
+            autoFocusOnOpen={false}
+            item={conflictItem}
+            nextItemPreview={{ id: 'item-next', title: '下一项' }}
+            onClose={vi.fn()}
+          />
+        </div>
+      </div>,
+    );
+    expect(document.activeElement).toBe(outsideBtn);
+
+    // Guard when inline overflow panel is open
+    rerender(
+      <DeckDialog
+        open
+        autoFocusOnOpen={false}
+        item={pendingItem}
+        availableBots={SAMPLE_BOTS}
+        nextItemPreview={{ id: 'item-next', title: '下一项' }}
+        onClose={vi.fn()}
+      />,
+    );
+    await user.click(screen.getByTestId('deck-overflow-trigger'));
+    await user.click(screen.getByTestId('deck-overflow-force-complete'));
+    const reasonInput = screen.getByTestId('deck-inline-reason-input');
+    await user.click(reasonInput);
+    expect(document.activeElement).toBe(reasonInput);
+
+    rerender(
+      <DeckDialog
+        open
+        autoFocusOnOpen={false}
+        item={conflictItem}
+        availableBots={SAMPLE_BOTS}
+        nextItemPreview={{ id: 'item-next', title: '下一项' }}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(document.activeElement).toBe(reasonInput);
   });
 });

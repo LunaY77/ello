@@ -340,7 +340,7 @@ function ExpandedScenariosShowcase() {
   return (
     <div className="flex w-fit flex-col gap-3 rounded-[14px] bg-floor p-3.5 shadow-paper-lift">
       <div className="flex flex-col gap-1.5">
-        <div className="flex items-center justify-between text-[11.5px] font-medium text-muted-foreground">
+        <div className="flex items-center justify-between gap-2 text-[11.5px] font-medium text-muted-foreground">
           <span>
             {pick({
               zh: 'A · 正常多供应商态',
@@ -363,7 +363,7 @@ function ExpandedScenariosShowcase() {
       </div>
 
       <div className="flex flex-col gap-1.5">
-        <div className="flex items-center justify-between text-[11.5px] font-medium text-muted-foreground">
+        <div className="flex items-center justify-between gap-2 text-[11.5px] font-medium text-muted-foreground">
           <span>
             {pick({
               zh: 'B · 任一供应商低额度预警',
@@ -391,7 +391,7 @@ function ExpandedScenariosShowcase() {
       </div>
 
       <div className="flex flex-col gap-1.5">
-        <div className="flex items-center justify-between text-[11.5px] font-medium text-muted-foreground">
+        <div className="flex items-center justify-between gap-2 text-[11.5px] font-medium text-muted-foreground">
           <span>
             {pick({
               zh: 'C · 服务降级 + 额度限流',
@@ -554,6 +554,11 @@ function InteractiveDemoShowcase() {
     }, 600);
   };
 
+  const displayModeLabel =
+    displayMode === 'remaining'
+      ? pick({ zh: '剩余', en: 'Remaining' })
+      : pick({ zh: '已用', en: 'Used' });
+
   return (
     <div className="flex min-h-[620px] flex-col justify-end gap-5">
       <div className="flex flex-wrap items-end gap-8">
@@ -672,8 +677,10 @@ function InteractiveDemoShowcase() {
 
       <div className="flex items-center gap-3 text-xs text-muted-foreground">
         <span>
-          {pick({ zh: '当前口径：', en: 'Current mode: ' })}
-          <strong className="font-mono text-foreground">{displayMode}</strong>
+          {pick({ zh: '当前口径：', en: 'Display mode: ' })}
+          <strong className="font-medium text-foreground">
+            {displayModeLabel}
+          </strong>
         </span>
         {lastEvent && (
           <span>
