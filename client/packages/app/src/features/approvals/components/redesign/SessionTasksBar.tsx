@@ -127,6 +127,7 @@ export function SessionTasksBar({
                   key={task.id}
                   type="button"
                   data-testid={`session-task-overflow-item-${task.id}`}
+                  title={task.title}
                   onClick={() => {
                     handleSelect(task);
                   }}
@@ -173,6 +174,7 @@ export function SessionTasksBar({
                   key={task.id}
                   type="button"
                   data-testid={`session-task-completed-item-${task.id}`}
+                  title={task.title}
                   onClick={() => {
                     handleSelect(task);
                   }}

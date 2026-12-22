@@ -313,6 +313,7 @@ export function InSessionDecisionCard({
 
       <DecisionInputBlock
         {...inputProps}
+        decisionId={inputProps.decisionId ?? question}
         submitPhase={submitPhase}
         conflictResolution={conflictResolution}
         surfaceVariant="inline"

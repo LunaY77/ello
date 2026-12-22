@@ -1,4 +1,10 @@
-import { render, screen } from '@testing-library/react';
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -202,6 +208,243 @@ describe('Redesign/03-SessionDecision', () => {
       'data-selected',
       'true',
     );
+
+    // Clicking the pre-selected single-select option again deselects it without submitting
+    await user.click(screen.getByTestId('decision-option-opt-jan'));
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('decision-option-opt-jan')).toHaveAttribute(
+      'data-selected',
+      'false',
+    );
+  });
+
+  it('blocks 1–9 shortcuts for isComposing, event.repeat, rich-text/ARIA targets, inert keep-alive containers, and foreground dialogs', () => {
+    const onSubmit = vi.fn();
+
+    const { rerender } = render(
+      <div>
+        <div contentEditable suppressContentEditableWarning>
+          <span data-testid="rich-child">editor</span>
+        </div>
+        <div role="textbox" tabIndex={0} data-testid="aria-textbox" />
+        <DecisionInputBlock
+          options={SAMPLE_OPTIONS}
+          shortcutsEnabled
+          onSubmit={onSubmit}
+        />
+      </div>,
+    );
+
+    // IME composition & auto-repeat must be ignored
+    fireEvent.keyDown(window, { key: '1', isComposing: true });
+    fireEvent.keyDown(window, { key: '1', repeat: true });
+    // Rich-text child and ARIA textbox must be ignored
+    fireEvent.keyDown(screen.getByTestId('rich-child'), { key: '1' });
+    fireEvent.keyDown(screen.getByTestId('aria-textbox'), { key: '2' });
+    expect(onSubmit).not.toHaveBeenCalled();
+
+    // Keep-alive inert container must block shortcuts
+    rerender(
+      <div inert>
+        <DecisionInputBlock
+          options={SAMPLE_OPTIONS}
+          shortcutsEnabled
+          onSubmit={onSubmit}
+        />
+      </div>,
+    );
+    fireEvent.keyDown(window, { key: '1' });
+    expect(onSubmit).not.toHaveBeenCalled();
+
+    // Foreground modal/dialog blocks underlying session card but allows DecisionInputBlock inside the dialog
+    const underlyingSubmit = vi.fn();
+    const deckSubmit = vi.fn();
+    rerender(
+      <div>
+        <DecisionInputBlock
+          options={SAMPLE_OPTIONS}
+          shortcutsEnabled
+          onSubmit={underlyingSubmit}
+        />
+        <div role="dialog" aria-modal="true" aria-label="Deck">
+          <DecisionInputBlock
+            options={SAMPLE_OPTIONS}
+            shortcutsEnabled
+            onSubmit={deckSubmit}
+          />
+        </div>
+      </div>,
+    );
+    fireEvent.keyDown(window, { key: '1' });
+    expect(underlyingSubmit).not.toHaveBeenCalled();
+    expect(deckSubmit).toHaveBeenCalledTimes(1);
+    expect(deckSubmit).toHaveBeenLastCalledWith({
+      mode: 'decide',
+      selectedOptionIds: ['opt-jan'],
+      text: '',
+      attachments: [],
+    });
+
+    // Open Radix Popover on top blocks shortcuts as well
+    deckSubmit.mockClear();
+    rerender(
+      <div>
+        <DecisionInputBlock
+          options={SAMPLE_OPTIONS}
+          shortcutsEnabled
+          onSubmit={deckSubmit}
+        />
+        <div data-radix-popper-content-wrapper="true">Popover menu</div>
+      </div>,
+    );
+    fireEvent.keyDown(window, { key: '1' });
+    expect(deckSubmit).not.toHaveBeenCalled();
+  });
+
+  it('retries with live edited payload after failure and clears quick-submit fallback across decisionId switches', async () => {
+    const user = userEvent.setup();
+    const failingOnce = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('网络错误'))
+      .mockResolvedValueOnce(undefined);
+
+    const { rerender } = render(
+      <DecisionInputBlock
+        decisionId="dec-1"
+        options={SAMPLE_OPTIONS}
+        multiSelect
+        defaultSelectedOptionIds={['opt-jan']}
+        defaultDraftText="初版说明"
+        onSubmit={failingOnce}
+      />,
+    );
+
+    await user.click(screen.getByTestId('decision-submit-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('decision-submit-error')).toHaveTextContent(
+        '网络错误',
+      );
+    });
+
+    // User edits draft and checks second option before clicking Retry
+    const input = screen.getByTestId('decision-reply-input');
+    await user.clear(input);
+    await user.type(input, '修订后的说明');
+    await user.click(screen.getByTestId('decision-option-opt-dec'));
+    await user.click(screen.getByTestId('decision-retry-btn'));
+
+    await waitFor(() => {
+      expect(failingOnce).toHaveBeenCalledTimes(2);
+    });
+    expect(failingOnce).toHaveBeenLastCalledWith({
+      mode: 'decide',
+      selectedOptionIds: ['opt-jan', 'opt-dec'],
+      text: '修订后的说明',
+      attachments: [],
+    });
+
+    // Quick single-select failure with controlled empty selectedOptionIds:
+    // Retry falls back on same decisionId, but NEVER leaks after switching decisionId in Deck.
+    const onRetry = vi.fn();
+    const quickFail = vi.fn().mockRejectedValue(new Error('503'));
+    rerender(
+      <DecisionInputBlock
+        decisionId="dec-A"
+        options={SAMPLE_OPTIONS}
+        selectedOptionIds={[]}
+        onSubmit={quickFail}
+        onRetry={onRetry}
+      />,
+    );
+
+    await user.click(screen.getByTestId('decision-option-opt-jan'));
+    await waitFor(() => {
+      expect(screen.getByTestId('decision-submit-error')).toBeInTheDocument();
+    });
+
+    // Same decisionId with empty live form falls back to failed quick-select payload
+    await user.click(screen.getByTestId('decision-retry-btn'));
+    expect(onRetry).toHaveBeenLastCalledWith({
+      mode: 'decide',
+      selectedOptionIds: ['opt-jan'],
+      text: '',
+      attachments: [],
+    });
+
+    // Switch Deck to dec-B: Retry must NOT replay dec-A's opt-jan
+    onRetry.mockClear();
+    rerender(
+      <DecisionInputBlock
+        decisionId="dec-B"
+        options={[
+          { id: 'opt-b1', label: '新问题选项 1' },
+          { id: 'opt-b2', label: '新问题选项 2' },
+        ]}
+        selectedOptionIds={[]}
+        submitPhase="error"
+        errorMessage="503"
+        onRetry={onRetry}
+      />,
+    );
+
+    await user.click(screen.getByTestId('decision-retry-btn'));
+    expect(onRetry).toHaveBeenCalledWith({
+      mode: 'decide',
+      selectedOptionIds: [],
+      text: '',
+      attachments: [],
+    });
+  });
+
+  it('allows attachment-only submission and uses free-input placeholder in decide mode without options', async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn();
+    const attachments: DecisionAttachment[] = [
+      {
+        id: 'att-only',
+        name: 'approval-proof.pdf',
+        kind: 'file',
+        removable: true,
+      },
+    ];
+
+    const { rerender } = render(
+      <DecisionInputBlock
+        options={[]}
+        draftAttachments={attachments}
+        onSubmit={onSubmit}
+      />,
+    );
+
+    const input = screen.getByTestId('decision-reply-input');
+    expect(input).toHaveAttribute('placeholder', '输入你的决定…');
+
+    const submitBtn = screen.getByTestId('decision-submit-btn');
+    expect(submitBtn).toBeEnabled();
+    await user.click(submitBtn);
+
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(onSubmit).toHaveBeenCalledWith({
+      mode: 'decide',
+      selectedOptionIds: [],
+      text: '',
+      attachments,
+    });
+
+    act(() => {
+      getPrefsActions().setLocale('en');
+    });
+    rerender(
+      <DecisionInputBlock
+        options={[]}
+        draftAttachments={attachments}
+        onSubmit={onSubmit}
+      />,
+    );
+    expect(screen.getByTestId('decision-reply-input')).toHaveAttribute(
+      'placeholder',
+      'Type your decision…',
+    );
   });
 
   it('supports draft attachments preview and removal', async () => {
@@ -312,7 +555,9 @@ describe('Redesign/03-SessionDecision', () => {
     expect(screen.getByTestId('decision-strip-meta')).toHaveTextContent(
       '2 项 · 40m',
     );
-    await user.click(screen.getByTestId('in-session-decision-strip'));
+    const stripButton = screen.getByTestId('in-session-decision-strip');
+    expect(stripButton.querySelector('div')).toBeNull();
+    await user.click(stripButton);
     expect(onOpenDeck).toHaveBeenCalledTimes(1);
 
     // Superseded fold row never mislabels as Answered
@@ -376,6 +621,7 @@ describe('Redesign/03-SessionDecision', () => {
     expect(overflowTrigger).toHaveTextContent('还有 3 个');
     await user.click(overflowTrigger);
     const overflowItem = screen.getByTestId('session-task-overflow-item-w1');
+    expect(overflowItem).toHaveAttribute('title', '等待任务 1');
     await user.click(overflowItem);
     expect(onSelectTask).toHaveBeenCalledWith(tasks[0]);
 
@@ -385,7 +631,9 @@ describe('Redesign/03-SessionDecision', () => {
     );
     expect(completedTrigger).toHaveTextContent('已完成 2');
     await user.click(completedTrigger);
-    await user.click(screen.getByTestId('session-task-completed-item-d1'));
+    const completedItem = screen.getByTestId('session-task-completed-item-d1');
+    expect(completedItem).toHaveAttribute('title', '已完成任务 1');
+    await user.click(completedItem);
     expect(onSelectTask).toHaveBeenCalledWith(tasks[6]);
   });
 

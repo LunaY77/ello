@@ -21,6 +21,7 @@ import {
 } from 'react';
 
 import {
+  canDecisionRootHandleShortcuts,
   canSubmitDecisionForm,
   isEditableKeyboardTarget,
   type DecisionAttachment,
@@ -36,6 +37,8 @@ import { useI18n } from '@/hooks/use-i18n';
 import { cn } from '@/utils/cn';
 
 export interface DecisionInputBlockProps {
+  /** 可选决策题干唯一标识；在「一叠」切题时用于自动隔离并清空上一题遗留的失败重试兜底载荷。 */
+  decisionId?: string;
   /** 候选项列表；为空时自动进入纯自由输入模式（不渲染空选项区）。 */
   options?: readonly DecisionOption[];
   /** 是否多选模式；多选模式展示 16px 复选框与「确认选择 (N)」主钮，不绑定 1–9 快捷键。 */
@@ -106,6 +109,7 @@ function AttachmentIcon({ kind }: { kind?: DecisionAttachment['kind'] }) {
  * - 完整承接附件预览与移除、提交中防重入、409 他端已答无缝收敛、失败重试不丢草稿。
  */
 export function DecisionInputBlock({
+  decisionId,
   options = [],
   multiSelect = false,
   shortcutsEnabled = true,
@@ -135,8 +139,10 @@ export function DecisionInputBlock({
   className,
 }: DecisionInputBlockProps) {
   const { pick } = useI18n();
+  const rootRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
+  const [trackedDecisionId, setTrackedDecisionId] = useState(decisionId);
   const [uncontrolledMode, setUncontrolledMode] =
     useState<DecisionReplyMode>(defaultMode);
   const [uncontrolledDraft, setUncontrolledDraft] =
@@ -144,13 +150,38 @@ export function DecisionInputBlock({
   const [uncontrolledSelected, setUncontrolledSelected] = useState<string[]>([
     ...defaultSelectedOptionIds,
   ]);
+  const [preselectedSingleId, setPreselectedSingleId] = useState<string | null>(
+    () =>
+      !multiSelect && defaultSelectedOptionIds.length === 1
+        ? (defaultSelectedOptionIds[0] ?? null)
+        : null,
+  );
   const [internalPhase, setInternalPhase] =
     useState<DecisionSubmitPhase>('idle');
   const [internalError, setInternalError] = useState<string | null>(null);
-  const [lastPayload, setLastPayload] = useState<DecisionSubmitPayload | null>(
-    null,
-  );
+  // 仅用于兜底“快捷单选直投失败且用户尚未修改任何表单字段”的场景，绑定完整表单指纹防止切题或编辑后串台。
+  const [lastQuickSubmit, setLastQuickSubmit] = useState<{
+    scopeKey: string;
+    snapshotKey: string;
+    payload: DecisionSubmitPayload;
+  } | null>(null);
   const inFlightRef = useRef(false);
+
+  // 「一叠」切题（`decisionId` 变化）时同步重置非受控草稿、错误与失败兜底，杜绝跨题串台。
+  if (trackedDecisionId !== decisionId) {
+    setTrackedDecisionId(decisionId);
+    setUncontrolledMode(defaultMode);
+    setUncontrolledDraft(defaultDraftText);
+    setUncontrolledSelected([...defaultSelectedOptionIds]);
+    setPreselectedSingleId(
+      !multiSelect && defaultSelectedOptionIds.length === 1
+        ? (defaultSelectedOptionIds[0] ?? null)
+        : null,
+    );
+    setInternalPhase('idle');
+    setInternalError(null);
+    setLastQuickSubmit(null);
+  }
 
   const mode = controlledMode ?? uncontrolledMode;
   const draftText = controlledDraftText ?? uncontrolledDraft;
@@ -163,9 +194,17 @@ export function DecisionInputBlock({
   const hasOptions = options.length > 0;
   const showShortcutKeycaps =
     !multiSelect && hasOptions && shortcutsEnabled && !isConflict;
+  const scopeKey = `${decisionId ?? ''}\u0000${multiSelect ? '1' : '0'}\u0000${options.map((opt) => opt.id).join('\u0000')}`;
+  const snapshotKey = [
+    mode,
+    draftText,
+    selectedIds.join('\u0000'),
+    draftAttachments.map((att) => att.id).join('\u0000'),
+  ].join('\u0001');
 
   const updateMode = useCallback(
     (nextMode: DecisionReplyMode) => {
+      setLastQuickSubmit(null);
       if (controlledMode === undefined) {
         setUncontrolledMode(nextMode);
       }
@@ -176,6 +215,7 @@ export function DecisionInputBlock({
 
   const updateDraft = useCallback(
     (nextText: string) => {
+      setLastQuickSubmit(null);
       if (controlledDraftText === undefined) {
         setUncontrolledDraft(nextText);
       }
@@ -186,6 +226,7 @@ export function DecisionInputBlock({
 
   const updateSelected = useCallback(
     (nextIds: string[]) => {
+      setLastQuickSubmit(null);
       if (controlledSelectedIds === undefined) {
         setUncontrolledSelected(nextIds);
       }
@@ -203,11 +244,23 @@ export function DecisionInputBlock({
   const dispatchSubmit = useCallback(
     async (
       payload: DecisionSubmitPayload,
-      handler?: (p: DecisionSubmitPayload) => void | Promise<void>,
+      options?: {
+        handler?: (p: DecisionSubmitPayload) => void | Promise<void>;
+        isQuickSingleSelect?: boolean;
+      },
     ) => {
       if (inFlightRef.current || isSubmitting || isConflict) return;
-      const targetHandler = handler ?? onSubmit;
-      setLastPayload(payload);
+      const targetHandler = options?.handler ?? onSubmit;
+      setPreselectedSingleId(null);
+      if (options?.isQuickSingleSelect) {
+        setLastQuickSubmit({
+          scopeKey,
+          snapshotKey,
+          payload,
+        });
+      } else {
+        setLastQuickSubmit(null);
+      }
       if (!targetHandler) return;
 
       inFlightRef.current = true;
@@ -240,7 +293,16 @@ export function DecisionInputBlock({
         inFlightRef.current = false;
       }
     },
-    [controlledPhase, isConflict, isSubmitting, onSubmit, pick, updateDraft],
+    [
+      controlledPhase,
+      isConflict,
+      isSubmitting,
+      onSubmit,
+      pick,
+      scopeKey,
+      snapshotKey,
+      updateDraft,
+    ],
   );
 
   const handleOptionClick = useCallback(
@@ -260,16 +322,30 @@ export function DecisionInputBlock({
       if (mode === 'note') {
         updateMode('decide');
         updateSelected([option.id]);
+        setPreselectedSingleId(option.id);
+        return;
+      }
+
+      // 单选预选态再次点击同一选项时取消预选，不静默提交。
+      if (
+        preselectedSingleId === option.id &&
+        selectedIds.includes(option.id)
+      ) {
+        setPreselectedSingleId(null);
+        updateSelected([]);
         return;
       }
 
       updateSelected([option.id]);
-      void dispatchSubmit({
-        mode: 'decide',
-        selectedOptionIds: [option.id],
-        text: draftText.trim(),
-        attachments: [...draftAttachments],
-      });
+      void dispatchSubmit(
+        {
+          mode: 'decide',
+          selectedOptionIds: [option.id],
+          text: draftText.trim(),
+          attachments: [...draftAttachments],
+        },
+        { isQuickSingleSelect: true },
+      );
     },
     [
       dispatchSubmit,
@@ -279,6 +355,7 @@ export function DecisionInputBlock({
       isSubmitting,
       mode,
       multiSelect,
+      preselectedSingleId,
       selectedIds,
       updateMode,
       updateSelected,
@@ -288,6 +365,7 @@ export function DecisionInputBlock({
   const canSubmit = canSubmitDecisionForm({
     mode,
     multiSelect,
+    hasOptions,
     selectedOptionIds: selectedIds,
     draftText,
     draftAttachments,
@@ -314,27 +392,39 @@ export function DecisionInputBlock({
 
   const handleRetryClick = useCallback(() => {
     if (isSubmitting || isConflict) return;
-    const retryPayload: DecisionSubmitPayload = lastPayload ?? {
+    const livePayload: DecisionSubmitPayload = {
       mode,
       selectedOptionIds: mode === 'note' ? [] : [...selectedIds],
       text: draftText.trim(),
       attachments: [...draftAttachments],
     };
-    void dispatchSubmit(retryPayload, onRetry ?? onSubmit);
+    const matchedQuickFallback =
+      lastQuickSubmit &&
+      lastQuickSubmit.scopeKey === scopeKey &&
+      lastQuickSubmit.snapshotKey === snapshotKey
+        ? lastQuickSubmit.payload
+        : null;
+    const retryPayload = matchedQuickFallback ?? livePayload;
+    void dispatchSubmit(retryPayload, {
+      handler: onRetry ?? onSubmit,
+      isQuickSingleSelect: Boolean(matchedQuickFallback),
+    });
   }, [
     dispatchSubmit,
     draftAttachments,
     draftText,
     isConflict,
     isSubmitting,
-    lastPayload,
+    lastQuickSubmit,
     mode,
     onRetry,
     onSubmit,
+    scopeKey,
     selectedIds,
+    snapshotKey,
   ]);
 
-  // 单选 `1–9` 键盘直发：受 `shortcutsEnabled`、输入焦点与「只补充」模式三重保护。
+  // 单选 `1–9` 键盘直发：受 `shortcutsEnabled`、输入焦点、repeat、inert 保活容器与前景浮层五重保护。
   useEffect(() => {
     if (!showShortcutKeycaps || mode !== 'decide' || isSubmitting) {
       return;
@@ -343,6 +433,7 @@ export function DecisionInputBlock({
       if (
         event.defaultPrevented ||
         event.isComposing ||
+        event.repeat ||
         event.metaKey ||
         event.ctrlKey ||
         event.altKey
@@ -350,6 +441,7 @@ export function DecisionInputBlock({
         return;
       }
       if (isEditableKeyboardTarget(event.target)) return;
+      if (!canDecisionRootHandleShortcuts(rootRef.current)) return;
       if (!/^[1-9]$/.test(event.key)) return;
       const optionIndex = Number.parseInt(event.key, 10) - 1;
       const option = options[optionIndex];
@@ -364,16 +456,8 @@ export function DecisionInputBlock({
   }, [handleOptionClick, isSubmitting, mode, options, showShortcutKeycaps]);
 
   const handleInputKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.nativeEvent.isComposing) return;
+    if (event.nativeEvent.isComposing || event.repeat) return;
     if (event.key !== 'Enter') return;
-    // 多选态允许 Cmd/Ctrl+Enter 提交，或单选/自由输入/只补充态直接 Enter 提交
-    if (multiSelect && mode === 'decide') {
-      if (event.metaKey || event.ctrlKey || canSubmit) {
-        event.preventDefault();
-        handleFormSubmit();
-      }
-      return;
-    }
     event.preventDefault();
     handleFormSubmit();
   };
@@ -422,15 +506,20 @@ export function DecisionInputBlock({
           zh: '补充背景信息，暂不决定…',
           en: 'Add a note without deciding…',
         })
-      : multiSelect
+      : !hasOptions
         ? pick({
-            zh: '可选附言…',
-            en: 'Optional note…',
+            zh: '输入你的决定…',
+            en: 'Type your decision…',
           })
-        : pick({
-            zh: '或直接输入你的决定…',
-            en: 'Or type your own answer…',
-          });
+        : multiSelect
+          ? pick({
+              zh: '可选附言…',
+              en: 'Optional note…',
+            })
+          : pick({
+              zh: '或直接输入你的决定…',
+              en: 'Or type your own answer…',
+            });
 
   const bodyPaddingClass = surfaceVariant === 'inline' ? 'px-3.5 pb-2.5' : '';
   const hasBodySection =
@@ -438,6 +527,7 @@ export function DecisionInputBlock({
 
   return (
     <div
+      ref={rootRef}
       data-testid="decision-input-block"
       data-shortcuts-enabled={showShortcutKeycaps ? 'true' : 'false'}
       data-reply-mode={mode}
@@ -529,7 +619,7 @@ export function DecisionInputBlock({
                       <kbd
                         aria-hidden
                         data-testid={`decision-option-kbd-${shortcutNumber}`}
-                        className="inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-[5px] border border-border bg-muted px-1 font-mono text-[11px] leading-none font-medium text-muted-foreground tabular-nums select-none"
+                        className="inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-[5px] border border-border bg-paper-inset px-1 font-mono text-[11px] leading-none font-medium text-muted-foreground tabular-nums select-none"
                       >
                         {shortcutNumber}
                       </kbd>
@@ -638,7 +728,7 @@ export function DecisionInputBlock({
               <span
                 key={att.id}
                 data-testid={`decision-draft-attachment-${att.id}`}
-                className="ello-enter-chip inline-flex h-[22px] max-w-full items-center gap-1 rounded-[5px] border border-border bg-muted/60 pr-1 pl-1.5 text-[11px] text-foreground"
+                className="ello-enter-chip inline-flex h-[22px] max-w-full items-center gap-1 rounded-[5px] border border-border bg-paper-inset/75 pr-1 pl-1.5 text-[11px] text-foreground"
               >
                 <button
                   type="button"
@@ -678,7 +768,7 @@ export function DecisionInputBlock({
             role="radiogroup"
             aria-label={pick({ zh: '回复模式', en: 'Reply mode' })}
             data-testid="decision-mode-switcher"
-            className="inline-flex h-[26px] shrink-0 items-center rounded-[6px] bg-muted p-[2px]"
+            className="inline-flex h-[26px] shrink-0 items-center rounded-[6px] bg-paper-inset p-[2px] dark:bg-surface-expanded dark:ring-1 dark:ring-border dark:ring-inset"
           >
             <button
               type="button"
@@ -692,7 +782,7 @@ export function DecisionInputBlock({
               className={cn(
                 'inline-flex h-[22px] cursor-pointer items-center justify-center rounded-[4px] px-2 text-[11.5px] font-medium whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed',
                 mode === 'decide'
-                  ? 'bg-paper text-foreground shadow-sm dark:bg-accent'
+                  ? 'bg-paper text-foreground shadow-sm dark:bg-paper-inset'
                   : 'text-muted-foreground hover:text-foreground',
               )}
             >
@@ -710,7 +800,7 @@ export function DecisionInputBlock({
               className={cn(
                 'inline-flex h-[22px] cursor-pointer items-center justify-center rounded-[4px] px-2 text-[11.5px] font-medium whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed',
                 mode === 'note'
-                  ? 'bg-paper text-foreground shadow-sm dark:bg-accent'
+                  ? 'bg-paper text-foreground shadow-sm dark:bg-paper-inset'
                   : 'text-muted-foreground hover:text-foreground',
               )}
             >

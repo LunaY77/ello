@@ -126,7 +126,7 @@ export function InSessionDecisionStrip({
         className,
       )}
     >
-      <div className="flex min-w-0 flex-1 items-center gap-2">
+      <span className="flex min-w-0 flex-1 items-center gap-2">
         <span
           aria-hidden
           className="size-[7px] shrink-0 rounded-full bg-warning-dot"
@@ -140,9 +140,9 @@ export function InSessionDecisionStrip({
         >
           {question}
         </span>
-      </div>
+      </span>
 
-      <div className="ml-auto flex shrink-0 items-center gap-2">
+      <span className="ml-auto flex shrink-0 items-center gap-2">
         {metaLabel && (
           <span
             data-testid="decision-strip-meta"
@@ -155,7 +155,7 @@ export function InSessionDecisionStrip({
           <span>{pick({ zh: '去决定', en: 'Decide' })}</span>
           <ArrowUpRight aria-hidden className="size-3 shrink-0" />
         </span>
-      </div>
+      </span>
     </button>
   );
 }

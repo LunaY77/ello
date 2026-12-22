@@ -16,6 +16,7 @@ export {
 } from './ScrolledAwayDecisionPill';
 export { SessionTasksBar, type SessionTasksBarProps } from './SessionTasksBar';
 export {
+  canDecisionRootHandleShortcuts,
   canSubmitDecisionForm,
   formatSelectedOptionLabels,
   isEditableKeyboardTarget,

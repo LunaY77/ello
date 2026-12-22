@@ -370,7 +370,7 @@ export const SchemeComparison: Story = {
                   setSchemeBDeckCount((c) => c + 1);
                 }}
               />
-              <div className="flex items-center gap-3 rounded-[10px] border border-dashed border-border bg-muted/45 px-3.5 py-3 text-[12px] text-muted-foreground">
+              <div className="flex items-center gap-3 rounded-[10px] border border-dashed border-border bg-paper-inset/50 px-3.5 py-3 text-[12px] text-muted-foreground">
                 <div
                   aria-hidden
                   className="grid h-12 w-[78px] shrink-0 grid-cols-2 gap-1 rounded-[7px] border border-border bg-paper p-1 shadow-sm"
@@ -380,7 +380,7 @@ export const SchemeComparison: Story = {
                     <span className="block h-[3px] w-full rounded-full bg-border" />
                     <span className="block h-[3px] w-4/5 rounded-full bg-border" />
                   </div>
-                  <div className="rounded-[4px] bg-muted" />
+                  <div className="rounded-[4px] bg-paper-inset" />
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="font-medium text-foreground">
