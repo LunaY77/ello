@@ -1,0 +1,3 @@
+@import '../../../../client/packages/app/src/index.css';
+/* 头像等组件在应用目录里，让 Tailwind 一并扫描 */
+@source '../../../../client/packages/app/src/components';
