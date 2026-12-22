@@ -114,8 +114,8 @@ jobs:
           const clientE2eChanged = files.some(
             (f) =>
               f.startsWith('client/packages/app/e2e/') ||
-              f === 'client/packages/app/scripts/fake-backend.ts' ||
               f === 'client/packages/app/playwright.config.ts' ||
+              f === 'client/packages/app/playwright.go-server.config.ts' ||
               f === 'client/packages/app/package.json' ||
               f === 'client/packages/app/index.html' ||
               f === 'client/packages/app/vite.config.ts' ||
@@ -134,9 +134,7 @@ jobs:
               f === 'go.work' ||
               f.startsWith('server/') ||
               f.startsWith('idl/') ||
-              f === 'docs/openapi.json' ||
-              f === 'client/packages/app/playwright.go-server.config.ts' ||
-              f === 'client/packages/app/e2e/go-server-launcher.ts',
+              f === 'docs/openapi.json',
           );
 
           const result = {
@@ -184,7 +182,7 @@ jobs:
                       f.slice('client/packages/app/src/'.length).toLowerCase().includes('theme')))) ||
                 clientRootManifests.has(f),
             ),
-            e2e: clientE2eChanged,
+            e2e: clientE2eChanged || goServerChanged,
             go_e2e: clientE2eChanged || goServerChanged,
           };
 
@@ -354,7 +352,6 @@ jobs:
           !(github.event_name == 'push' && github.ref == 'refs/heads/master')
         run: |
           pnpm --dir client --filter @ello/desktop-electron test
-          pnpm --dir client --filter @ello/app exec vitest run src/testing/fake-backend-server.test.ts
 
       - name: Run full client unit tests and app build (master / schedule)
         if: >-
@@ -417,66 +414,6 @@ jobs:
 
       - name: Storybook build and light/dark + axe verification
         run: make storybook-check
-
-  e2e-smoke:
-    name: Playwright Smoke E2E
-    needs: changes
-    if: needs.changes.outputs.ci == 'true' || needs.changes.outputs.e2e == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          package_json_file: client/package.json
-
-      - name: Set up Node.js 24
-        uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-          cache: "pnpm"
-          cache-dependency-path: client/pnpm-lock.yaml
-
-      - name: Install client dependencies
-        run: pnpm --dir client install --frozen-lockfile
-
-      - name: Get Playwright version
-        id: playwright-version
-        run: |
-          PW_VERSION="$(pnpm --dir client --filter @ello/app exec node -p "require('@playwright/test/package.json').version")"
-          echo "version=${PW_VERSION}" >> "$GITHUB_OUTPUT"
-
-      - name: Cache Playwright Chromium headless shell
-        id: playwright-cache
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-shell-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}-e2e
-          restore-keys: |
-            playwright-shell-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}-
-
-      - name: Install Playwright Chromium headless shell (cache miss)
-        if: steps.playwright-cache.outputs.cache-hit != 'true'
-        run: pnpm --dir client --filter @ello/app exec playwright install --only-shell --with-deps chromium
-
-      - name: Install Playwright OS dependencies (cache hit)
-        if: steps.playwright-cache.outputs.cache-hit == 'true'
-        run: pnpm --dir client --filter @ello/app exec playwright install-deps chromium
-
-      - name: Playwright smoke E2E
-        run: ./scripts/run-smoke.sh
-
-      - name: Upload Playwright artifacts on failure
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: playwright-smoke-artifacts
-          path: |
-            client/packages/app/e2e/.artifacts/
-            client/packages/app/playwright-report/
-          include-hidden-files: true
-          retention-days: 7
 
   go-e2e:
     name: Go Server Playwright E2E
@@ -542,8 +479,8 @@ jobs:
           bash server/script/build.sh --out-dir "${OUT_ROOT}"
           echo "ELLO_GO_SERVER_BIN=${OUT_ROOT}/linux-amd64/ello-server" >> "$GITHUB_ENV"
 
-      - name: Run compiled Go ello-server Playwright E2E
-        run: pnpm --dir client --filter @ello/app exec playwright test --config playwright.go-server.config.ts
+      - name: Run unified compiled Go ello-server Playwright E2E
+        run: ./scripts/run-smoke.sh
 
       - name: Upload Playwright artifacts on failure
         if: failure()
@@ -555,3 +492,19 @@ jobs:
             client/packages/app/playwright-report/
           include-hidden-files: true
           retention-days: 7
+
+  # Compatibility check alias for the Protect master Ruleset ("Playwright Smoke E2E").
+  # Mirrors the unified real Go ello-server Playwright E2E job without duplicating browser/Go setup.
+  e2e-smoke:
+    name: Playwright Smoke E2E
+    needs: [changes, go-e2e]
+    if: always() && (needs.changes.outputs.ci == 'true' || needs.changes.outputs.go_e2e == 'true')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify unified Go Server Playwright E2E passed
+        run: |
+          if [ "${{ needs.go-e2e.result }}" != "success" ]; then
+            echo "Go Server Playwright E2E result: ${{ needs.go-e2e.result }}" >&2
+            exit 1
+          fi
+          echo "Unified real Go ello-server Playwright E2E passed."

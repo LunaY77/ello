@@ -1,20 +1,31 @@
 import { expect, test, type Page } from '@playwright/test';
 
 import { connectToShell, openBotHistoryChat } from './connect-helper';
-import { startFakeShell, type FakeShell } from './fake-shell';
+import {
+  DEFAULT_WORKSPACE_FILES,
+  seedStandardWorkspace,
+  startGoServer,
+  startMockOpenAIServer,
+  trackBrowserErrors,
+  type GoServerHandle,
+  type MockOpenAIHandle,
+} from './go-server-launcher';
 
 const SAMPLE_PNG_DATA_URL =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 
-let shell: FakeShell | null = null;
+let server: GoServerHandle | null = null;
+let mockOpenAI: MockOpenAIHandle | null = null;
 
 test.afterEach(async () => {
-  await shell?.stop();
-  shell = null;
+  await server?.stop();
+  server = null;
+  await mockOpenAI?.stop();
+  mockOpenAI = null;
 });
 
-async function connectAndOpenBrowser(page: Page, url: string) {
-  await connectToShell(page, url);
+async function connectAndOpenBrowser(page: Page, url: string, token: string) {
+  await connectToShell(page, url, token);
   await openBotHistoryChat(page, 'Dev Lead', 'AgentCatalog 权限审查');
 
   // Open Browser directly in the right split pane alongside the conversation
@@ -31,16 +42,12 @@ async function connectAndOpenBrowser(page: Page, url: string) {
 test('embedded BrowserTab Web/Headless mode: Antigravity single-row toolbar, navigation, validation, and bilingual labels', async ({
   page,
 }) => {
-  const consoleErrors: string[] = [];
-  const pageErrors: string[] = [];
-  page.on('console', (msg) => {
-    if (msg.type() === 'error') consoleErrors.push(msg.text());
-  });
-  page.on('pageerror', (err) => pageErrors.push(err.message));
+  server = await startGoServer({ workspaceFiles: DEFAULT_WORKSPACE_FILES });
+  await seedStandardWorkspace(server, { createAclSession: true });
+  const failures = trackBrowserErrors(page, server.url);
 
-  shell = await startFakeShell();
   await page.setViewportSize({ width: 1440, height: 900 });
-  await connectAndOpenBrowser(page, shell.url);
+  await connectAndOpenBrowser(page, server.url, server.token);
 
   // Honest Headless fallback mode & Antigravity single-row toolbar (exactly 3 right actions, zero jargon)
   const browserTab = page.getByTestId('browser-tab');
@@ -100,315 +107,363 @@ test('embedded BrowserTab Web/Headless mode: Antigravity single-row toolbar, nav
   ).toBeVisible();
   await page.keyboard.press('Escape');
 
-  expect(consoleErrors).toEqual([]);
-  expect(pageErrors).toEqual([]);
+  expect(failures).toEqual([]);
 });
 
 test('embedded BrowserTab Desktop mode: screenshot to composer, in-page comment bar in composer, overlay hide/restore, cursor and handoff', async ({
   page,
 }) => {
-  const consoleErrors: string[] = [];
-  const pageErrors: string[] = [];
-  page.on('console', (msg) => {
-    if (msg.type() === 'error') consoleErrors.push(msg.text());
+  mockOpenAI = await startMockOpenAIServer(() => ({
+    content: '已收到两条网页批注，正在按对齐与圆角要求优化样式。',
+  }));
+  server = await startGoServer({
+    extraEnv: {
+      OPENAI_API_KEY: 'sk-local-go-e2e-mock',
+      OPENAI_BASE_URL: mockOpenAI.url,
+      ELLO_OPENAI_MODEL: 'gpt-5.2',
+    },
+    workspaceFiles: DEFAULT_WORKSPACE_FILES,
   });
-  page.on('pageerror', (err) => pageErrors.push(err.message));
+  const seeded = await seedStandardWorkspace(server, {
+    createAclSession: true,
+  });
 
-  await page.addInitScript((pngDataUrl: string) => {
-    const cursorListeners: ((payload: unknown) => void)[] = [];
-    const handoffListeners: ((payload: unknown) => void)[] = [];
-    const tabUpdatedListeners: ((payload: unknown) => void)[] = [];
-    const commentListeners: ((payload: unknown) => void)[] = [];
-    const commentUpdatedListeners: ((payload: unknown) => void)[] = [];
-    const commentDeletedListeners: ((payload: unknown) => void)[] = [];
-    const proxySseListeners: ((payload: unknown) => void)[] = [];
-    const proxySseControllers = new Map<string, AbortController>();
-    let sseSeq = 0;
-    const bytesToBase64 = (bytes: Uint8Array) => {
-      let binary = '';
-      for (const byte of bytes) {
-        binary += String.fromCharCode(byte);
-      }
-      return btoa(binary);
-    };
-    const boundsCalls: unknown[] = [];
-    const focusCalls: unknown[] = [];
-    let savedRemoteToken: string | null = null;
-    const snap = (overrides: Record<string, unknown> = {}) => ({
-      browser_tab_id: 'btab_home-dev-lead',
-      profile_id: 'default',
-      partition_key: 'persist:ello-profile-default',
-      url: 'http://localhost:5173',
-      title: 'Local Dev',
-      can_go_back: false,
-      can_go_forward: false,
-      devtools_open: false,
-      inspect_mode: false,
-      visible: true,
-      bounds: { x: 0, y: 0, width: 480, height: 640 },
-      ...overrides,
-    });
+  // Create a real server-backed browser tab so /v1/browser/tabs/:id/handoff/resume succeeds natively.
+  const btabResp = await server.apiJson('POST', '/v1/browser/tabs', {
+    profile_id: 'default',
+    url: 'http://localhost:5173',
+    title: 'Local Dev',
+    session_id: seeded.aclSessionId,
+    project_id: seeded.projectId,
+  });
+  expect(btabResp.status).toBe(201);
+  const btabData = btabResp.data as { id?: string; browser_tab_id?: string };
+  const serverBrowserTabId =
+    btabData.browser_tab_id ?? btabData.id ?? 'btab_e2e_desktop';
 
-    const w = window as unknown as Record<string, unknown>;
-    w.__elloBoundsCalls = boundsCalls;
-    w.__elloFocusCalls = focusCalls;
-    w.__emitCursor = (payload: unknown) => {
-      for (const cb of cursorListeners) cb(payload);
-    };
-    w.__emitHandoff = (payload: unknown) => {
-      for (const cb of handoffListeners) cb(payload);
-    };
-    w.__emitTabUpdated = (payload: unknown) => {
-      for (const cb of tabUpdatedListeners) cb(payload);
-    };
-    w.__emitComment = (payload: unknown) => {
-      for (const cb of commentListeners) cb(payload);
-    };
+  const failures = trackBrowserErrors(page, server.url);
 
-    w.elloDesktop = {
-      isElectron: true,
-      platform: 'darwin',
-      setZoomFactor: (factor: number) =>
-        Math.min(1.5, Math.max(0.75, Number.isFinite(factor) ? factor : 1)),
-      getLocalApiPort: () => Promise.resolve(8765),
-      openIn: (target: string, path: string) =>
-        Promise.resolve({ ok: true, target, path }),
-      openExternalUrl: () => Promise.resolve({ ok: true }),
-      setKeepAwake: (enabled: boolean) => Promise.resolve({ enabled }),
-      setQuitHold: (enabled: boolean) => Promise.resolve({ enabled }),
-      confirmQuit: () => Promise.resolve({ ok: true }),
-      getDesktopState: () =>
-        Promise.resolve({
-          platform: 'darwin',
-          keepAwake: false,
-          quitHold: false,
-          tabs: [],
-        }),
-      saveRemoteToken: (token: string) => {
-        savedRemoteToken = token;
-        return Promise.resolve({ ok: true });
-      },
-      clearRemoteToken: () => {
-        savedRemoteToken = null;
-        return Promise.resolve({ ok: true });
-      },
-      proxyHasToken: () => Promise.resolve(true),
-      proxyHttp: async (req: {
-        source: 'local' | 'manual';
-        baseUrl: string;
-        method: string;
-        path: string;
-        headers?: Record<string, string>;
-        body?: string;
-        ephemeralToken?: string;
-      }) => {
-        const token =
-          req.source === 'local'
-            ? 'dev-token'
-            : (req.ephemeralToken ?? savedRemoteToken ?? 'dev-token');
-        const headers = new Headers(req.headers);
-        headers.set('Authorization', `Bearer ${token}`);
-        const base = req.baseUrl.replace(/\/+$/, '');
-        const res = await fetch(`${base}${req.path}`, {
-          method: req.method,
-          headers,
-          body: req.body,
-        });
-        const buf = new Uint8Array(await res.arrayBuffer());
-        const outHeaders: [string, string][] = [];
-        res.headers.forEach((v, k) => outHeaders.push([k, v]));
-        return {
-          status: res.status,
-          headers: outHeaders,
-          bodyBase64: bytesToBase64(buf),
-        };
-      },
-      proxySseStart: async (req: {
-        source: 'local' | 'manual';
-        baseUrl: string;
-        path: string;
-        headers?: Record<string, string>;
-        ephemeralToken?: string;
-      }) => {
-        const token =
-          req.source === 'local'
-            ? 'dev-token'
-            : (req.ephemeralToken ?? savedRemoteToken ?? 'dev-token');
-        const headers = new Headers(req.headers);
-        headers.set('Authorization', `Bearer ${token}`);
-        headers.set('Accept', 'text/event-stream');
-        const controller = new AbortController();
-        const streamId = `sse-${++sseSeq}`;
-        proxySseControllers.set(streamId, controller);
-        const base = req.baseUrl.replace(/\/+$/, '');
-        const res = await fetch(`${base}${req.path}`, {
-          method: 'GET',
-          headers,
-          signal: controller.signal,
-        });
-        const outHeaders: [string, string][] = [];
-        res.headers.forEach((v, k) => outHeaders.push([k, v]));
-        if (!res.ok || !res.body) {
-          proxySseControllers.delete(streamId);
+  await page.addInitScript(
+    ({
+      pngDataUrl,
+      bearerToken,
+      defaultBrowserTabId,
+    }: {
+      pngDataUrl: string;
+      bearerToken: string;
+      defaultBrowserTabId: string;
+    }) => {
+      const cursorListeners: ((payload: unknown) => void)[] = [];
+      const handoffListeners: ((payload: unknown) => void)[] = [];
+      const tabUpdatedListeners: ((payload: unknown) => void)[] = [];
+      const commentListeners: ((payload: unknown) => void)[] = [];
+      const commentUpdatedListeners: ((payload: unknown) => void)[] = [];
+      const commentDeletedListeners: ((payload: unknown) => void)[] = [];
+      const proxySseListeners: ((payload: unknown) => void)[] = [];
+      const proxySseControllers = new Map<string, AbortController>();
+      let sseSeq = 0;
+      const bytesToBase64 = (bytes: Uint8Array) => {
+        let binary = '';
+        for (const byte of bytes) {
+          binary += String.fromCharCode(byte);
+        }
+        return btoa(binary);
+      };
+      const boundsCalls: unknown[] = [];
+      const focusCalls: unknown[] = [];
+      let savedRemoteToken: string | null = null;
+      let activeLocalTabId: string | null = null;
+      const snap = (overrides: Record<string, unknown> = {}) => ({
+        browser_tab_id: activeLocalTabId ?? defaultBrowserTabId,
+        profile_id: 'default',
+        partition_key: 'persist:ello-profile-default',
+        url: 'http://localhost:5173',
+        title: 'Local Dev',
+        can_go_back: false,
+        can_go_forward: false,
+        devtools_open: false,
+        inspect_mode: false,
+        visible: true,
+        bounds: { x: 0, y: 0, width: 480, height: 640 },
+        ...overrides,
+      });
+
+      const w = window as unknown as Record<string, unknown>;
+      w.__elloBoundsCalls = boundsCalls;
+      w.__elloFocusCalls = focusCalls;
+      w.__emitCursor = (payload: unknown) => {
+        for (const cb of cursorListeners) cb(payload);
+      };
+      w.__emitHandoff = (payload: unknown) => {
+        for (const cb of handoffListeners) cb(payload);
+      };
+      w.__emitTabUpdated = (payload: unknown) => {
+        for (const cb of tabUpdatedListeners) cb(payload);
+      };
+      w.__emitComment = (payload: unknown) => {
+        for (const cb of commentListeners) cb(payload);
+      };
+
+      w.elloDesktop = {
+        isElectron: true,
+        platform: 'darwin',
+        setZoomFactor: (factor: number) =>
+          Math.min(1.5, Math.max(0.75, Number.isFinite(factor) ? factor : 1)),
+        getLocalApiPort: () => Promise.resolve(18421),
+        openIn: (target: string, path: string) =>
+          Promise.resolve({ ok: true, target, path }),
+        openExternalUrl: () => Promise.resolve({ ok: true }),
+        setKeepAwake: (enabled: boolean) => Promise.resolve({ enabled }),
+        setQuitHold: (enabled: boolean) => Promise.resolve({ enabled }),
+        confirmQuit: () => Promise.resolve({ ok: true }),
+        getDesktopState: () =>
+          Promise.resolve({
+            platform: 'darwin',
+            keepAwake: false,
+            quitHold: false,
+            tabs: [],
+          }),
+        saveRemoteToken: (token: string) => {
+          savedRemoteToken = token;
+          return Promise.resolve({ ok: true });
+        },
+        clearRemoteToken: () => {
+          savedRemoteToken = null;
+          return Promise.resolve({ ok: true });
+        },
+        proxyHasToken: () => Promise.resolve(true),
+        proxyHttp: async (req: {
+          source: 'local' | 'manual';
+          baseUrl: string;
+          method: string;
+          path: string;
+          headers?: Record<string, string>;
+          body?: string;
+          ephemeralToken?: string;
+        }) => {
+          const token =
+            req.source === 'local'
+              ? bearerToken
+              : (req.ephemeralToken ?? savedRemoteToken ?? bearerToken);
+          const headers = new Headers(req.headers);
+          headers.set('Authorization', `Bearer ${token}`);
+          const base = req.baseUrl.replace(/\/+$/, '');
+          const routedPath =
+            activeLocalTabId &&
+            req.path.includes(`/v1/browser/tabs/${activeLocalTabId}/`)
+              ? req.path.replace(
+                  `/v1/browser/tabs/${activeLocalTabId}/`,
+                  `/v1/browser/tabs/${defaultBrowserTabId}/`,
+                )
+              : req.path;
+          const res = await fetch(`${base}${routedPath}`, {
+            method: req.method,
+            headers,
+            body: req.body,
+          });
           const buf = new Uint8Array(await res.arrayBuffer());
+          const outHeaders: [string, string][] = [];
+          res.headers.forEach((v, k) => outHeaders.push([k, v]));
           return {
-            streamId,
             status: res.status,
             headers: outHeaders,
             bodyBase64: bytesToBase64(buf),
           };
-        }
-        const reader = res.body.getReader();
-        void (async () => {
-          try {
-            while (!controller.signal.aborted) {
-              const next = await reader.read();
-              if (next.done) {
-                for (const cb of proxySseListeners) {
-                  cb({ streamId, type: 'end' });
-                }
-                break;
-              }
-              if (next.value.byteLength > 0) {
-                const chunkBase64 = bytesToBase64(next.value);
-                for (const cb of proxySseListeners) {
-                  cb({ streamId, type: 'data', chunkBase64 });
-                }
-              }
-            }
-          } catch {
-            // aborted
-          } finally {
+        },
+        proxySseStart: async (req: {
+          source: 'local' | 'manual';
+          baseUrl: string;
+          path: string;
+          headers?: Record<string, string>;
+          ephemeralToken?: string;
+        }) => {
+          const token =
+            req.source === 'local'
+              ? bearerToken
+              : (req.ephemeralToken ?? savedRemoteToken ?? bearerToken);
+          const headers = new Headers(req.headers);
+          headers.set('Authorization', `Bearer ${token}`);
+          headers.set('Accept', 'text/event-stream');
+          const controller = new AbortController();
+          const streamId = `sse-${++sseSeq}`;
+          proxySseControllers.set(streamId, controller);
+          const base = req.baseUrl.replace(/\/+$/, '');
+          const res = await fetch(`${base}${req.path}`, {
+            method: 'GET',
+            headers,
+            signal: controller.signal,
+          });
+          const outHeaders: [string, string][] = [];
+          res.headers.forEach((v, k) => outHeaders.push([k, v]));
+          if (!res.ok || !res.body) {
             proxySseControllers.delete(streamId);
+            const buf = new Uint8Array(await res.arrayBuffer());
+            return {
+              streamId,
+              status: res.status,
+              headers: outHeaders,
+              bodyBase64: bytesToBase64(buf),
+            };
           }
-        })();
-        return {
-          streamId,
-          status: res.status,
-          headers: outHeaders,
-          bodyBase64: null,
-        };
-      },
-      proxySseStop: (streamId: string) => {
-        const c = proxySseControllers.get(streamId);
-        if (c) {
-          proxySseControllers.delete(streamId);
-          c.abort();
-        }
-        return Promise.resolve({ ok: true });
-      },
-      showNotification: () => Promise.resolve({ ok: true }),
-      desktopLog: () => Promise.resolve({ ok: true }),
-      createBrowserTab: (opts?: { browserTabId?: string; url?: string }) =>
-        Promise.resolve(
-          snap({
-            browser_tab_id: opts?.browserTabId ?? 'btab_home-dev-lead',
-            url: opts?.url ?? 'http://localhost:5173',
-          }),
-        ),
-      setBrowserTabBounds: (id: string, bounds: unknown) => {
-        boundsCalls.push({ id, bounds });
-        return Promise.resolve(snap({ browser_tab_id: id }));
-      },
-      navigateBrowserTab: (id: string, url: string) =>
-        Promise.resolve(snap({ browser_tab_id: id, url })),
-      goBrowserHistory: (id: string) =>
-        Promise.resolve(snap({ browser_tab_id: id })),
-      reloadBrowserTab: (id: string) =>
-        Promise.resolve(snap({ browser_tab_id: id })),
-      stopBrowserTab: (id: string) =>
-        Promise.resolve(snap({ browser_tab_id: id, is_loading: false })),
-      openDevTools: (id: string, open?: boolean) =>
-        Promise.resolve(
-          snap({ browser_tab_id: id, devtools_open: Boolean(open) }),
-        ),
-      switchProfile: (id: string, profileId: string) =>
-        Promise.resolve(
-          snap({
+          const reader = res.body.getReader();
+          void (async () => {
+            try {
+              while (!controller.signal.aborted) {
+                const next = await reader.read();
+                if (next.done) {
+                  for (const cb of proxySseListeners) {
+                    cb({ streamId, type: 'end' });
+                  }
+                  break;
+                }
+                if (next.value.byteLength > 0) {
+                  const chunkBase64 = bytesToBase64(next.value);
+                  for (const cb of proxySseListeners) {
+                    cb({ streamId, type: 'data', chunkBase64 });
+                  }
+                }
+              }
+            } catch {
+              // aborted
+            } finally {
+              proxySseControllers.delete(streamId);
+            }
+          })();
+          return {
+            streamId,
+            status: res.status,
+            headers: outHeaders,
+            bodyBase64: null,
+          };
+        },
+        proxySseStop: (streamId: string) => {
+          const c = proxySseControllers.get(streamId);
+          if (c) {
+            proxySseControllers.delete(streamId);
+            c.abort();
+          }
+          return Promise.resolve({ ok: true });
+        },
+        showNotification: () => Promise.resolve({ ok: true }),
+        desktopLog: () => Promise.resolve({ ok: true }),
+        createBrowserTab: (opts?: { browserTabId?: string; url?: string }) => {
+          const resolvedId = opts?.browserTabId ?? defaultBrowserTabId;
+          activeLocalTabId = resolvedId;
+          return Promise.resolve(
+            snap({
+              browser_tab_id: resolvedId,
+              url: opts?.url ?? 'http://localhost:5173',
+            }),
+          );
+        },
+        setBrowserTabBounds: (id: string, bounds: unknown) => {
+          boundsCalls.push({ id, bounds });
+          return Promise.resolve(snap({ browser_tab_id: id }));
+        },
+        navigateBrowserTab: (id: string, url: string) =>
+          Promise.resolve(snap({ browser_tab_id: id, url })),
+        goBrowserHistory: (id: string) =>
+          Promise.resolve(snap({ browser_tab_id: id })),
+        reloadBrowserTab: (id: string) =>
+          Promise.resolve(snap({ browser_tab_id: id })),
+        stopBrowserTab: (id: string) =>
+          Promise.resolve(snap({ browser_tab_id: id, is_loading: false })),
+        openDevTools: (id: string, open?: boolean) =>
+          Promise.resolve(
+            snap({ browser_tab_id: id, devtools_open: Boolean(open) }),
+          ),
+        switchProfile: (id: string, profileId: string) =>
+          Promise.resolve(
+            snap({
+              browser_tab_id: id,
+              profile_id: profileId,
+              partition_key: `persist:ello-profile-${profileId}`,
+            }),
+          ),
+        closeBrowserTab: () => Promise.resolve({ closed: true }),
+        getBrowserCdpEndpoint: (id: string) =>
+          Promise.resolve({
             browser_tab_id: id,
-            profile_id: profileId,
-            partition_key: `persist:ello-profile-${profileId}`,
+            cdp_ws_url: `ws://127.0.0.1:9222/cdp/${id}?token=test`,
           }),
-        ),
-      closeBrowserTab: () => Promise.resolve({ closed: true }),
-      getBrowserCdpEndpoint: (id: string) =>
-        Promise.resolve({
-          browser_tab_id: id,
-          cdp_ws_url: `ws://127.0.0.1:9222/cdp/${id}?token=test`,
-        }),
-      captureBrowserScreenshot: () =>
-        Promise.resolve({
-          dataUrl: pngDataUrl,
-          width: 800,
-          height: 600,
-          url: 'http://localhost:5173',
-          title: 'Local Dev',
-        }),
-      setBrowserInspectMode: (id: string, enabled: boolean) =>
-        Promise.resolve(snap({ browser_tab_id: id, inspect_mode: enabled })),
-      syncBrowserComments: (_id: string, comments: readonly unknown[]) =>
-        Promise.resolve({ syncedCount: comments.length }),
-      focusBrowserComment: (id: string, commentId: string) => {
-        focusCalls.push({ id, commentId });
-        return Promise.resolve({ focused: true });
-      },
-      onAgentCursor: (cb: (payload: unknown) => void) => {
-        cursorListeners.push(cb);
-        return () => {
-          const idx = cursorListeners.indexOf(cb);
-          if (idx >= 0) cursorListeners.splice(idx, 1);
-        };
-      },
-      onHandoffRequired: (cb: (payload: unknown) => void) => {
-        handoffListeners.push(cb);
-        return () => {
-          const idx = handoffListeners.indexOf(cb);
-          if (idx >= 0) handoffListeners.splice(idx, 1);
-        };
-      },
-      onTabUpdated: (cb: (payload: unknown) => void) => {
-        tabUpdatedListeners.push(cb);
-        return () => {
-          const idx = tabUpdatedListeners.indexOf(cb);
-          if (idx >= 0) tabUpdatedListeners.splice(idx, 1);
-        };
-      },
-      onElementCommentAdded: (cb: (payload: unknown) => void) => {
-        commentListeners.push(cb);
-        return () => {
-          const idx = commentListeners.indexOf(cb);
-          if (idx >= 0) commentListeners.splice(idx, 1);
-        };
-      },
-      onElementCommentUpdated: (cb: (payload: unknown) => void) => {
-        commentUpdatedListeners.push(cb);
-        return () => {
-          const idx = commentUpdatedListeners.indexOf(cb);
-          if (idx >= 0) commentUpdatedListeners.splice(idx, 1);
-        };
-      },
-      onElementCommentDeleted: (cb: (payload: unknown) => void) => {
-        commentDeletedListeners.push(cb);
-        return () => {
-          const idx = commentDeletedListeners.indexOf(cb);
-          if (idx >= 0) commentDeletedListeners.splice(idx, 1);
-        };
-      },
-      onQuitHoldPrompt: () => () => undefined,
-      onProxySseEvent: (cb: (payload: unknown) => void) => {
-        proxySseListeners.push(cb);
-        return () => {
-          const idx = proxySseListeners.indexOf(cb);
-          if (idx >= 0) proxySseListeners.splice(idx, 1);
-        };
-      },
-      onNotificationClick: () => () => undefined,
-    };
-  }, SAMPLE_PNG_DATA_URL);
+        captureBrowserScreenshot: () =>
+          Promise.resolve({
+            dataUrl: pngDataUrl,
+            width: 800,
+            height: 600,
+            url: 'http://localhost:5173',
+            title: 'Local Dev',
+          }),
+        setBrowserInspectMode: (id: string, enabled: boolean) =>
+          Promise.resolve(snap({ browser_tab_id: id, inspect_mode: enabled })),
+        syncBrowserComments: (_id: string, comments: readonly unknown[]) =>
+          Promise.resolve({ syncedCount: comments.length }),
+        focusBrowserComment: (id: string, commentId: string) => {
+          focusCalls.push({ id, commentId });
+          return Promise.resolve({ focused: true });
+        },
+        onAgentCursor: (cb: (payload: unknown) => void) => {
+          cursorListeners.push(cb);
+          return () => {
+            const idx = cursorListeners.indexOf(cb);
+            if (idx >= 0) cursorListeners.splice(idx, 1);
+          };
+        },
+        onHandoffRequired: (cb: (payload: unknown) => void) => {
+          handoffListeners.push(cb);
+          return () => {
+            const idx = handoffListeners.indexOf(cb);
+            if (idx >= 0) handoffListeners.splice(idx, 1);
+          };
+        },
+        onTabUpdated: (cb: (payload: unknown) => void) => {
+          tabUpdatedListeners.push(cb);
+          return () => {
+            const idx = tabUpdatedListeners.indexOf(cb);
+            if (idx >= 0) tabUpdatedListeners.splice(idx, 1);
+          };
+        },
+        onElementCommentAdded: (cb: (payload: unknown) => void) => {
+          commentListeners.push(cb);
+          return () => {
+            const idx = commentListeners.indexOf(cb);
+            if (idx >= 0) commentListeners.splice(idx, 1);
+          };
+        },
+        onElementCommentUpdated: (cb: (payload: unknown) => void) => {
+          commentUpdatedListeners.push(cb);
+          return () => {
+            const idx = commentUpdatedListeners.indexOf(cb);
+            if (idx >= 0) commentUpdatedListeners.splice(idx, 1);
+          };
+        },
+        onElementCommentDeleted: (cb: (payload: unknown) => void) => {
+          commentDeletedListeners.push(cb);
+          return () => {
+            const idx = commentDeletedListeners.indexOf(cb);
+            if (idx >= 0) commentDeletedListeners.splice(idx, 1);
+          };
+        },
+        onQuitHoldPrompt: () => () => undefined,
+        onProxySseEvent: (cb: (payload: unknown) => void) => {
+          proxySseListeners.push(cb);
+          return () => {
+            const idx = proxySseListeners.indexOf(cb);
+            if (idx >= 0) proxySseListeners.splice(idx, 1);
+          };
+        },
+        onNotificationClick: () => () => undefined,
+      };
+    },
+    {
+      pngDataUrl: SAMPLE_PNG_DATA_URL,
+      bearerToken: server.token,
+      defaultBrowserTabId: serverBrowserTabId,
+    },
+  );
 
-  shell = await startFakeShell();
   await page.setViewportSize({ width: 1440, height: 900 });
-  await connectAndOpenBrowser(page, shell.url);
+  await connectAndOpenBrowser(page, server.url, server.token);
 
   const browserTab = page.getByTestId('browser-tab');
   await expect(browserTab).toHaveAttribute('data-browser-mode', 'desktop');
@@ -630,7 +685,17 @@ test('embedded BrowserTab Desktop mode: screenshot to composer, in-page comment 
     )
     .toBe(true);
 
-  // 4. Trigger browser.agent_cursor & browser.handoff_required via bridge
+  // 4. Trigger real server handoff takeover + browser.agent_cursor & browser.handoff_required via bridge
+  const takeoverResp = await server.apiJson(
+    'POST',
+    `/v1/browser/tabs/${serverBrowserTabId}/handoff/takeover`,
+    { reason: 'passkey' },
+  );
+  expect(takeoverResp.status).toBe(200);
+
+  const currentTabId = await desktopHost.evaluate((el) =>
+    el.getAttribute('data-browser-tab-id'),
+  );
   await page.evaluate((activeTabId) => {
     const w = window as unknown as {
       __emitCursor: (p: unknown) => void;
@@ -648,7 +713,7 @@ test('embedded BrowserTab Desktop mode: screenshot to composer, in-page comment 
       reason: 'passkey',
       origin: 'https://github.com',
     });
-  }, tabId);
+  }, currentTabId);
 
   await expect(page.getByTestId('browser-agent-cursor')).toContainText(
     'Sign in button',
@@ -662,6 +727,6 @@ test('embedded BrowserTab Desktop mode: screenshot to composer, in-page comment 
   await page.getByRole('button', { name: '继续执行' }).click();
   await expect(banner).toBeHidden();
 
-  expect(consoleErrors).toEqual([]);
-  expect(pageErrors).toEqual([]);
+  await server.waitForSessionIdle(seeded.aclSessionId ?? '');
+  expect(failures).toEqual([]);
 });

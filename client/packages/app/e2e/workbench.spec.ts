@@ -1,25 +1,58 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 
 import { connectToShell, openBotHistoryChat } from './connect-helper';
-import { startFakeShell, type FakeShell } from './fake-shell';
+import {
+  DEFAULT_WORKSPACE_FILES,
+  seedStandardWorkspace,
+  startGoServer,
+  startMockOpenAIServer,
+  trackBrowserErrors,
+  type GoServerHandle,
+  type MockOpenAIHandle,
+} from './go-server-launcher';
 
-let shell: FakeShell | null = null;
+let server: GoServerHandle | null = null;
+let mockOpenAI: MockOpenAIHandle | null = null;
 
 test.afterEach(async () => {
-  await shell?.stop();
-  shell = null;
+  await server?.stop();
+  server = null;
+  await mockOpenAI?.stop();
+  mockOpenAI = null;
 });
-
-async function connect(page: Page, url: string) {
-  await connectToShell(page, url);
-}
 
 test('home inbox, @Bot dispatch, and synchronized Bot × Project sidebar', async ({
   page,
 }) => {
-  shell = await startFakeShell();
+  mockOpenAI = await startMockOpenAIServer(() => ({
+    content:
+      '已审查 `python/ello/agents/__init__.py`：`AgentCatalog.resolve()` 已按 `PermissionMode` 过滤工具列表。',
+  }));
+  server = await startGoServer({
+    extraEnv: {
+      OPENAI_API_KEY: 'sk-local-go-e2e-mock',
+      OPENAI_BASE_URL: mockOpenAI.url,
+      ELLO_OPENAI_MODEL: 'gpt-5.2',
+    },
+    workspaceFiles: DEFAULT_WORKSPACE_FILES,
+  });
+  const seeded = await seedStandardWorkspace(server, {
+    createAclSession: true,
+    createWt5Session: true,
+  });
+
+  // Seed one real turn on AgentCatalog session so transcript renders real assistant content.
+  const aclId = seeded.aclSessionId ?? '';
+  const msgResp = await server.sendMessage(
+    aclId,
+    '审查 AgentCatalog.resolve 权限',
+  );
+  expect(msgResp.status).toBe(202);
+  await server.waitForSessionIdle(aclId, { minSeq: 2 });
+
+  const failures = trackBrowserErrors(page, server.url);
   await page.setViewportSize({ width: 1440, height: 900 });
-  await connect(page, shell.url);
+  await connectToShell(page, server.url, server.token);
 
   await expect(page.getByTestId('home-bot-picker')).toBeVisible();
   await expect(page.getByTestId('top-chrome-left')).toContainText('Ello');
@@ -48,14 +81,75 @@ test('home inbox, @Bot dispatch, and synchronized Bot × Project sidebar', async
   const rightHandle = page.getByRole('separator', { name: '调整右侧栏宽度' });
   await expect(leftHandle).toBeVisible();
   await expect(rightHandle).toBeVisible();
+
+  expect(failures).toEqual([]);
 });
 
 test('conversation actions, Composer model/context popovers, and hybrid right panel', async ({
   page,
 }) => {
-  shell = await startFakeShell();
+  mockOpenAI = await startMockOpenAIServer(() => ({
+    content: '已确认 `AgentCatalog.resolve()` 与权限白名单一致。',
+  }));
+  server = await startGoServer({
+    extraEnv: {
+      OPENAI_API_KEY: 'sk-local-go-e2e-mock',
+      OPENAI_BASE_URL: mockOpenAI.url,
+      ELLO_OPENAI_MODEL: 'gpt-5.2',
+      GEMINI_API_KEY: 'gm-local-go-e2e-mock',
+    },
+    workspaceFiles: DEFAULT_WORKSPACE_FILES,
+  });
+  const seeded = await seedStandardWorkspace(server, {
+    createAclSession: true,
+    includeDailyBrief: true,
+    devLeadModel: 'openai',
+  });
+  const aclId = seeded.aclSessionId ?? '';
+
+  // Seed 1 real turn, 1 real code comment, and 1 real workflow on Go ello-server.
+  const turnResp = await server.sendMessage(aclId, '核查 AgentCatalog 权限');
+  expect(turnResp.status).toBe(202);
+  await server.waitForSessionIdle(aclId, { minSeq: 2 });
+
+  const cmtResp = await server.apiJson('POST', '/v1/code-comments', {
+    project_id: seeded.projectId,
+    worktree_id: seeded.worktreeId,
+    session_id: aclId,
+    file_path: 'python/ello/agents/permissions.py',
+    start_line: 12,
+    end_line: 16,
+    body: '确认 ASK 模式仅放行只读工具',
+  });
+  expect(cmtResp.status).toBe(201);
+
+  const wfResp = await server.apiJson('POST', '/v1/workflows', {
+    name: '每日技术早报',
+    bot_id: seeded.dailyBrief?.id ?? seeded.devLead.id,
+    trigger_kind: 'cron',
+    schedule_expr: '0 9 * * *',
+    timezone: 'Asia/Shanghai',
+    prompt: '汇总昨日研发进展与待处理 PR',
+    delivery_policy: 'on_non_empty',
+    overlap_policy: 'skip',
+    enabled: true,
+  });
+  expect(wfResp.status).toBe(201);
+
+  const connResp = await server.apiJson('POST', '/v1/connectors', {
+    kind: 'feishu',
+    name: '飞书',
+    mark: 'feishu-e2e',
+    transport_mode: 'websocket',
+    default_bot_id: seeded.devLead.id,
+    auto_start: false,
+    enabled: true,
+  });
+  expect(connResp.status).toBe(201);
+
+  const failures = trackBrowserErrors(page, server.url);
   await page.setViewportSize({ width: 1440, height: 900 });
-  await connect(page, shell.url);
+  await connectToShell(page, server.url, server.token);
 
   await openBotHistoryChat(page, 'Dev Lead', 'AgentCatalog 权限审查');
 
@@ -87,21 +181,23 @@ test('conversation actions, Composer model/context popovers, and hybrid right pa
   await composer.press('Escape');
   await composer.fill('');
 
-  // Harness-scoped Model Picker on @dev-lead (Claude Code)
-  await primaryPane.getByRole('button', { name: /Claude Opus 5\.5/ }).click();
-  await expect(page.getByText('Claude Sonnet 5.5')).toBeVisible();
+  // Harness-scoped Model Picker on Dev Lead (Native)
+  await primaryPane.getByTestId('model-picker-trigger').click();
+  await expect(
+    page.getByTestId('model-picker-menu').getByText('gemini'),
+  ).toBeVisible();
   await page.keyboard.press('Escape');
 
-  // Bot Spaces v2 top tab bar '+': open Terminal tab in right split pane via full-page launcher
+  // Bot Spaces v2 top tab bar '+': open real Go PTY Terminal tab in right split pane
   await page.getByTestId('space-tab-add-primary').click();
   await expect(page.getByTestId('new-tab-launcher')).toBeVisible();
   await page.getByTestId('launcher-split-terminal').click();
   const xtermCanvas = page.locator('.xterm').first();
   await expect(xtermCanvas).toBeVisible();
   await xtermCanvas.click();
-  await page.keyboard.type('pytest');
+  await page.keyboard.type('echo "ELLO_PTY_42_PASSED"');
   await page.keyboard.press('Enter');
-  await expect(page.getByText(/42 passed/).last()).toBeVisible();
+  await expect(page.getByText(/ELLO_PTY_42_PASSED/).last()).toBeVisible();
 
   // Slimmed right inspector: Memory tab -> Soul Read/Edit
   await page.getByTestId('inspector-tab-memory').click();
@@ -114,7 +210,6 @@ test('conversation actions, Composer model/context popovers, and hybrid right pa
   await expect(page.getByRole('textbox', { name: 'SOUL.md' })).toBeVisible();
 
   // AppRail pages: Automations & Connectors + Locale switch via account popover
-  // Scope away from the w-0 inert Bots keep-alive pane (contains @daily-brief role & inbox titles)
   await page.getByTestId('rail-automations').click();
   const nonBotsMain = page.getByRole('main');
   await expect(
@@ -127,15 +222,19 @@ test('conversation actions, Composer model/context popovers, and hybrid right pa
   await page.getByTestId('rail-account').click();
   await page.getByRole('radio', { name: 'EN', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Connectors' })).toBeVisible();
+
+  expect(failures).toEqual([]);
 });
 
 test('Radix Select and DND TimePickerInput have zero horizontal shift under prefers-reduced-motion', async ({
   page,
 }) => {
-  shell = await startFakeShell();
+  server = await startGoServer();
+  const failures = trackBrowserErrors(page, server.url);
+
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.setViewportSize({ width: 1280, height: 720 });
-  await connect(page, shell.url);
+  await connectToShell(page, server.url, server.token);
 
   await page.getByTestId('rail-account').click();
   await page.getByRole('button', { name: '设置…' }).click();
@@ -195,4 +294,6 @@ test('Radix Select and DND TimePickerInput have zero horizontal shift under pref
   await page.keyboard.press('Escape');
   await expect(popover).toBeHidden();
   await expect(page.getByTestId('settings-page')).toBeVisible();
+
+  expect(failures).toEqual([]);
 });

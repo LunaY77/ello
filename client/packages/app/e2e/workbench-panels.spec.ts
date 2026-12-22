@@ -1,7 +1,15 @@
 import { expect, test, type Page } from '@playwright/test';
 
 import { connectToShell, openBotHistoryChat } from './connect-helper';
-import { startFakeShell, type FakeShell } from './fake-shell';
+import {
+  DEFAULT_WORKSPACE_FILES,
+  seedStandardWorkspace,
+  startGoServer,
+  startMockOpenAIServer,
+  trackBrowserErrors,
+  type GoServerHandle,
+  type MockOpenAIHandle,
+} from './go-server-launcher';
 
 async function resolvePrimaryShortcut(
   page: Page,
@@ -16,23 +24,28 @@ async function resolvePrimaryShortcut(
   }, key);
 }
 
-let shell: FakeShell | null = null;
+let server: GoServerHandle | null = null;
+let mockOpenAI: MockOpenAIHandle | null = null;
 
 test.afterEach(async () => {
-  await shell?.stop();
-  shell = null;
+  await server?.stop();
+  server = null;
+  await mockOpenAI?.stop();
+  mockOpenAI = null;
 });
-
-async function connect(page: Page, url: string) {
-  await connectToShell(page, url);
-}
 
 test('pure Bot-First sidebar, ⌘K workspace actions, Hand to bot, and D6 delete modal', async ({
   page,
 }) => {
-  shell = await startFakeShell();
+  server = await startGoServer({ workspaceFiles: DEFAULT_WORKSPACE_FILES });
+  await seedStandardWorkspace(server, {
+    includeQaWatch: true,
+    createWt5Session: true,
+  });
+  const failures = trackBrowserErrors(page, server.url);
+
   await page.setViewportSize({ width: 1440, height: 900 });
-  await connect(page, shell.url);
+  await connectToShell(page, server.url, server.token);
 
   const nav = page.getByRole('navigation', { name: 'Bots' });
   const botsSec = nav.getByRole('region', { name: 'Bots' });
@@ -46,9 +59,8 @@ test('pure Bot-First sidebar, ⌘K workspace actions, Hand to bot, and D6 delete
 
   // Open historical side chat via right-panel Chats -> appears under Bot in left sidebar
   await openBotHistoryChat(page, 'Dev Lead', 'wt-5-connectors');
-  await expect(
-    botsSec.getByText('wt-5-connectors', { exact: true }),
-  ).toBeVisible();
+  const wt5Link = botsSec.getByRole('link', { name: 'wt-5-connectors' });
+  await expect(wt5Link).toBeVisible();
 
   // Open 0ms ⌘K from top Search bar and verify Create Worktree… action is reachable
   await nav.getByTestId('sidebar-search-trigger').click();
@@ -59,9 +71,7 @@ test('pure Bot-First sidebar, ⌘K workspace actions, Hand to bot, and D6 delete
   await expect(palette).toBeHidden();
 
   // Unified SessionHandoverDialog from a Bot-owned side chat session
-  await botsSec
-    .getByText('wt-5-connectors', { exact: true })
-    .click({ button: 'right' });
+  await wt5Link.click({ button: 'right' });
   await page.getByRole('menuitem', { name: '移交会话…' }).click();
   const handDialog = page.getByRole('dialog');
   await expect(handDialog.getByText(/原会话记录完整保留/)).toBeVisible();
@@ -89,14 +99,38 @@ test('pure Bot-First sidebar, ⌘K workspace actions, Hand to bot, and D6 delete
   await deleteDialog.getByRole('button', { name: '确认删除并移交' }).click();
   await expect(deleteDialog).toBeHidden();
   await expect(botsSec.getByText('QA Watch')).toBeHidden();
+
+  expect(failures).toEqual([]);
 });
 
 test('Pure Bot Home / Bot Settings, zero Diff tab, rg Contents search, unified right-panel Terminal (⌘J), and T3 Code Usage + heatmap (⌘U)', async ({
   page,
 }) => {
-  shell = await startFakeShell();
+  mockOpenAI = await startMockOpenAIServer(() => ({
+    content: '已统计使用量并确认权限白名单正常。',
+    usage: { prompt_tokens: 4200, completion_tokens: 180, total_tokens: 4380 },
+  }));
+  server = await startGoServer({
+    extraEnv: {
+      OPENAI_API_KEY: 'sk-local-go-e2e-mock',
+      OPENAI_BASE_URL: mockOpenAI.url,
+      ELLO_OPENAI_MODEL: 'gpt-5.2',
+    },
+    workspaceFiles: DEFAULT_WORKSPACE_FILES,
+  });
+  const seeded = await seedStandardWorkspace(server, {
+    createAclSession: true,
+  });
+
+  // Execute one real Native turn so GET /v1/usage aggregates real cost, token, and heatmap rows.
+  const aclId = seeded.aclSessionId ?? '';
+  const turnResp = await server.sendMessage(aclId, '汇总权限模型与测试状态');
+  expect(turnResp.status).toBe(202);
+  await server.waitForSessionIdle(aclId, { minSeq: 2 });
+
+  const failures = trackBrowserErrors(page, server.url);
   await page.setViewportSize({ width: 1440, height: 900 });
-  await connect(page, shell.url);
+  await connectToShell(page, server.url, server.token);
 
   const nav = page.getByRole('navigation', { name: 'Bots' });
   await openBotHistoryChat(page, 'Dev Lead', 'AgentCatalog 权限审查');
@@ -115,7 +149,7 @@ test('Pure Bot Home / Bot Settings, zero Diff tab, rg Contents search, unified r
   await page.keyboard.press('Escape');
   await expect(page.getByTestId('bot-home-header')).toBeVisible();
 
-  // Open a File/Code tab via top SpaceTabBar '+' full-page launcher -> open rg Contents search
+  // Open a File/Code tab via top SpaceTabBar '+' full-page launcher -> open real Go worktree Contents search
   await page.getByTestId('space-tab-add-primary').click();
   await expect(page.getByTestId('new-tab-launcher')).toBeVisible();
   await page.getByTestId('launcher-split-open-file').click();
@@ -139,16 +173,18 @@ test('Pure Bot Home / Bot Settings, zero Diff tab, rg Contents search, unified r
     terminalSection.locator('[data-split-mode="horizontal"]'),
   ).toBeVisible();
 
-  // Verify no bottom command input box exists (Red Box 3 eliminated)
+  // Verify no bottom command input box exists
   await expect(terminalSection.getByPlaceholder(/pytest/)).toHaveCount(0);
 
-  // Type directly into the xterm canvas to start a long-running process
+  // Type a real long-running foreground command into the real Go PTY shell
   const firstPane = terminalSection.locator('[data-pty-pane]').first();
   await expect(firstPane.locator('.xterm')).toBeVisible();
   await firstPane.locator('.xterm').click();
-  await page.keyboard.type('pnpm dev');
+  await page.keyboard.type('sleep 30');
   await page.keyboard.press('Enter');
-  await expect(firstPane.getByText('pnpm dev', { exact: true })).toBeVisible();
+  await expect(firstPane.getByRole('button', { name: 'Ctrl+C' })).toBeVisible({
+    timeout: 15_000,
+  });
 
   // Verify split-pane status bar buttons [Ctrl+C] and [×] do not physically overlap
   const ctrlCBox = await firstPane
@@ -170,10 +206,14 @@ test('Pure Bot Home / Bot Settings, zero Diff tab, rg Contents search, unified r
   await guardDialog.getByRole('button', { name: '取消' }).click();
   await expect(guardDialog).toBeHidden();
 
+  // Interrupt the running sleep process cleanly so shell returns idle before teardown
+  await firstPane.getByRole('button', { name: 'Ctrl+C' }).click();
+
   // Switch back to pinned Home tab cleanly (terminal stays alive in persistent pool)
   await page.getByTestId('space-tab-pinned-home').click();
 
-  // Open Usage FinOps dialog (⌘U equivalent via C07 StatusBar quota chip) -> T3 Code layout + GitHub Activity heatmap + Tokens + Limits
+  // Open Usage FinOps dialog via StatusBar quota chip -> T3 Code layout + real Go UsageReportResponse
+  const todayUtc = new Date().toISOString().slice(0, 10);
   await page.getByTestId('status-quota-chip').click();
   const usageDialog = page.getByRole('dialog');
   await expect(
@@ -184,38 +224,33 @@ test('Pure Bot Home / Bot Settings, zero Diff tab, rg Contents search, unified r
     usageDialog.getByText('缓存节省', { exact: true }),
   ).toBeVisible();
   await usageDialog.getByRole('button', { name: '按日' }).click();
-  await expect(usageDialog.getByText('2026-12-01')).toBeVisible();
+  await expect(usageDialog.getByText(todayUtc)).toBeVisible();
   await usageDialog.getByRole('tab', { name: 'Tokens' }).click();
   await expect(
     usageDialog.getByRole('img', { name: '按类型 Tokens' }),
   ).toBeVisible();
   await usageDialog.getByRole('tab', { name: '限额' }).click();
-  await expect(usageDialog.getByText('订阅配额窗口')).toBeVisible();
-  await expect(usageDialog.getByText('Claude 5h Window')).toBeVisible();
+  await expect(usageDialog.getByText('Global concurrent runs')).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(usageDialog).toBeHidden();
+
+  expect(failures).toEqual([]);
 });
 
 test('ghostty-web terminal renderer activates cleanly via Settings without xterm fallback or console errors', async ({
   page,
 }) => {
-  shell = await startFakeShell();
-  await page.setViewportSize({ width: 1440, height: 900 });
+  server = await startGoServer({ workspaceFiles: DEFAULT_WORKSPACE_FILES });
+  await seedStandardWorkspace(server, { createAclSession: true });
 
-  const consoleErrors: string[] = [];
-  const pageErrors: string[] = [];
+  const failures = trackBrowserErrors(page, server.url);
   const ghosttyRequests: string[] = [];
-  page.on('console', (msg) => {
-    if (msg.type() === 'error') consoleErrors.push(msg.text());
-  });
-  page.on('pageerror', (err) => {
-    pageErrors.push(String(err));
-  });
   page.on('request', (req) => {
     if (/vendor-ghostty/i.test(req.url())) ghosttyRequests.push(req.url());
   });
 
-  await connect(page, shell.url);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await connectToShell(page, server.url, server.token);
   await openBotHistoryChat(page, 'Dev Lead', 'AgentCatalog 权限审查');
 
   // Default backend stays on xterm with zero ghostty chunk download
@@ -242,6 +277,5 @@ test('ghostty-web terminal renderer activates cleanly via Settings without xterm
   await expect(ghosttyPane).toBeVisible({ timeout: 15_000 });
   await expect(ghosttyPane.locator('canvas').first()).toBeVisible();
   await expect(ghosttyPane.locator('.xterm')).toHaveCount(0);
-  expect(consoleErrors).toEqual([]);
-  expect(pageErrors).toEqual([]);
+  expect(failures).toEqual([]);
 });

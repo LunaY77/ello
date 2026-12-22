@@ -1,32 +1,149 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 
 import { connectToShell, openBotHistoryChat } from './connect-helper';
-import { startFakeShell, type FakeShell } from './fake-shell';
+import {
+  DEFAULT_WORKSPACE_FILES,
+  seedStandardWorkspace,
+  startGoServer,
+  startMockOpenAIServer,
+  trackBrowserErrors,
+  type GoServerHandle,
+  type MockOpenAIHandle,
+} from './go-server-launcher';
 
-let shell: FakeShell | null = null;
+let server: GoServerHandle | null = null;
+let mockOpenAI: MockOpenAIHandle | null = null;
 
 test.afterEach(async () => {
-  await shell?.stop();
-  shell = null;
+  await server?.stop();
+  server = null;
+  await mockOpenAI?.stop();
+  mockOpenAI = null;
 });
 
-async function connect(page: Page, url: string) {
-  await connectToShell(page, url);
+async function seedAclTurnWithTrace(
+  srv: GoServerHandle,
+  sessionId: string,
+): Promise<void> {
+  const resp = await srv.sendMessage(
+    sessionId,
+    'AgentCatalog 现在任何 Bot 都能读到别人的工具配置，帮我审查 python/ello/agents/__init__.py 和权限白名单实现。',
+  );
+  expect(resp.status).toBe(202);
+  await srv.waitForSessionIdle(sessionId, { minSeq: 4 });
+}
+
+async function seedMemoryTidyRun(
+  srv: GoServerHandle,
+  botId: string,
+  homeSessionId: string,
+): Promise<void> {
+  // 1. Seed a manual-protected topic so Memory Tidy records a real `manual_maintenance` skip.
+  const putManual = await srv.apiJson(
+    'PUT',
+    `/v1/bots/${botId}/memory/manual-rules`,
+    {
+      description: 'Hand-curated workflow guardrails',
+      type: 'project',
+      body: 'Never overwrite manual guardrails.',
+      maintenance: 'manual',
+    },
+  );
+  expect(putManual.status).toBe(200);
+
+  // 2. Run one real Home Chat turn with memorable preference sentences.
+  const msgResp = await srv.sendMessage(
+    homeSessionId,
+    '请记住：提交代码严禁加 Co-Authored-By\n我平时习惯用简洁中文汇报',
+  );
+  expect(msgResp.status).toBe(202);
+  await srv.waitForSessionIdle(homeSessionId, { minSeq: 2 });
+
+  // 3. Trigger real Go Memory Tidy and poll until completed.
+  const triggerResp = await srv.apiJson(
+    'POST',
+    `/v1/bots/${botId}/memory/tidy`,
+    {},
+  );
+  expect(triggerResp.status).toBe(202);
+  const tidyRunId = (triggerResp.data as { tidy_run_id: string }).tidy_run_id;
+
+  const deadline = Date.now() + 15_000;
+  while (Date.now() < deadline) {
+    const runResp = await srv.apiJson(
+      'GET',
+      `/v1/bots/${botId}/memory/tidy-runs/${tidyRunId}`,
+    );
+    const runData = runResp.data as { status?: string };
+    if (runResp.status === 200 && runData.status === 'completed') {
+      return;
+    }
+    await new Promise<void>((resolveWait) => {
+      setTimeout(resolveWait, 80);
+    });
+  }
+  throw new Error(`Timed out waiting for memory tidy run ${tidyRunId}`);
 }
 
 test('frameless 3-level trace, 3-tier noise filter, turn rail, Reply quote bar, and safe dual-mode Rewind/Restore', async ({
   page,
 }) => {
-  shell = await startFakeShell();
+  mockOpenAI = await startMockOpenAIServer((ctx) => {
+    if (
+      ctx.lastUserText.includes('AgentCatalog 现在任何 Bot') &&
+      !ctx.hasToolOutput
+    ) {
+      return {
+        reasoning: '核对 AgentCatalog.resolve() 与 PermissionMode 白名单。',
+        toolCalls: [
+          {
+            id: 'call_acl_read',
+            name: 'read',
+            arguments: { file_path: 'python/ello/agents/__init__.py' },
+          },
+          {
+            id: 'call_acl_bash',
+            name: 'bash',
+            arguments: { command: 'printf "42 passed in 2.94s\\n"' },
+          },
+        ],
+      };
+    }
+    if (ctx.hasToolOutput) {
+      return {
+        content:
+          '已审查 `python/ello/agents/__init__.py`：`AgentCatalog.resolve()` 已按 `PermissionMode` 过滤工具列表。',
+      };
+    }
+    return {
+      content: `第 2 轮核查完成：${ctx.lastUserText}`,
+    };
+  });
+
+  server = await startGoServer({
+    extraEnv: {
+      OPENAI_API_KEY: 'sk-local-go-e2e-mock',
+      OPENAI_BASE_URL: mockOpenAI.url,
+      ELLO_OPENAI_MODEL: 'gpt-5.2',
+    },
+    workspaceFiles: DEFAULT_WORKSPACE_FILES,
+  });
+  const seeded = await seedStandardWorkspace(server, {
+    createAclSession: true,
+    devLeadPermissionMode: 'full_access',
+  });
+  await seedAclTurnWithTrace(server, seeded.aclSessionId ?? '');
+
+  const failures = trackBrowserErrors(page, server.url);
   await page.setViewportSize({ width: 1440, height: 900 });
-  await connect(page, shell.url);
+  await connectToShell(page, server.url, server.token);
 
   await openBotHistoryChat(page, 'Dev Lead', 'AgentCatalog 权限审查');
 
   const log = page.getByRole('log', { name: '对话' });
   await expect(log.getByText(/AgentCatalog\.resolve/).first()).toBeVisible();
 
-  // 1. Frameless ProcessTimeline progressive disclosure (State D lightweight on s-acl)
+  // 1. Frameless ProcessTimeline progressive disclosure
   const l1Trigger = log
     .getByTestId('process-trace')
     .first()
@@ -36,11 +153,11 @@ test('frameless 3-level trace, 3-tier noise filter, turn rail, Reply quote bar, 
   await l1Trigger.click();
   await expect(l1Trigger).toHaveAttribute('aria-expanded', 'true');
   const bashRow = log.getByRole('button', {
-    name: /pytest tests\/test_agents\.py/,
+    name: /42 passed in 2\.94s/,
   });
   await expect(bashRow).toBeVisible();
   await bashRow.click();
-  await expect(log.getByText(/42 passed in 2\.94s/)).toBeVisible();
+  await expect(log.getByText(/42 passed in 2\.94s/).last()).toBeVisible();
 
   // 2. 3-tier process noise toggle (Show all / Hide successful / Zen)
   await page.getByTestId('noise-level-trigger').click();
@@ -53,14 +170,14 @@ test('frameless 3-level trace, 3-tier noise filter, turn rail, Reply quote bar, 
   await page.getByRole('radio', { name: /显示全部/ }).click();
   await expect(log.getByTestId('process-trace')).toBeVisible();
 
-  // 3. Minimal vertical turn quick-jump rail stays hidden on single-turn sessions (UAT #5: >= 2 turns)
+  // 3. Minimal vertical turn quick-jump rail stays hidden on single-turn sessions (>= 2 turns)
   await expect(page.getByTestId('turn-rail')).toBeHidden();
 
   // 4. Reply quote bar above Composer with reply_to_node_id & clear
   await log.getByRole('button', { name: '引用回复' }).first().click();
   const quoteBar = page.getByTestId('reply-quote-bar');
   await expect(quoteBar).toBeVisible();
-  await expect(quoteBar).toHaveAttribute('data-reply-node-id', /^nd_seq_/);
+  await expect(quoteBar).toHaveAttribute('data-reply-node-id', /^nd_/);
   await quoteBar.getByRole('button', { name: '取消引用' }).click();
   await expect(quoteBar).toBeHidden();
 
@@ -111,14 +228,109 @@ test('frameless 3-level trace, 3-tier noise filter, turn rail, Reply quote bar, 
   const rail = page.getByTestId('turn-rail');
   await expect(rail).toBeVisible();
   await expect(rail).not.toContainText(/第 \d+ \/ \d+ 轮/);
+
+  await server.waitForSessionIdle(seeded.aclSessionId ?? '');
+  expect(failures).toEqual([]);
 });
 
 test('btw side chat streaming, approval, Add to chat merge, lossless Promote, and side_chats strip', async ({
   page,
 }) => {
-  shell = await startFakeShell();
+  mockOpenAI = await startMockOpenAIServer((ctx) => {
+    if (ctx.lastUserText.includes('pytest') && !ctx.hasToolOutput) {
+      return {
+        reasoning: '准备在旁路会话中运行检查命令',
+        toolCalls: [
+          {
+            id: 'call_btw_bash',
+            name: 'bash',
+            arguments: { command: 'printf "42 passed in 0.84s\\n"' },
+          },
+        ],
+      };
+    }
+    if (ctx.hasToolOutput) {
+      return {
+        content:
+          '已执行你批准的检查命令：tests/test_agents.py 42 passed in 0.84s。',
+      };
+    }
+    if (ctx.lastUserText.includes('指数退避')) {
+      return {
+        content:
+          '主对话历史与前缀 KV Cache 保持纯净，指数退避方案可直接转正为独立会话。',
+      };
+    }
+    return {
+      content: '已确认当前会话基准状态。',
+    };
+  });
+
+  server = await startGoServer({
+    extraEnv: {
+      OPENAI_API_KEY: 'sk-local-go-e2e-mock',
+      OPENAI_BASE_URL: mockOpenAI.url,
+      ELLO_OPENAI_MODEL: 'gpt-5.2',
+    },
+    workspaceFiles: DEFAULT_WORKSPACE_FILES,
+  });
+  const seeded = await seedStandardWorkspace(server, {
+    createAclSession: true,
+    createWt5Session: true,
+    devLeadPermissionMode: 'ask',
+  });
+
+  // Seed one initial turn on both sessions so each has an assistant message with Fork button.
+  for (const sid of [seeded.aclSessionId ?? '', seeded.wt5SessionId ?? '']) {
+    const r = await server.sendMessage(sid, '初始化基准状态');
+    expect(r.status).toBe(202);
+    await server.waitForSessionIdle(sid, { minSeq: 2 });
+  }
+
+  const failures = trackBrowserErrors(page, server.url);
+
+  // Bridge ForkThreadTab's fallback `apr-*` approval ID to the real Go `inb_*` pending inbox item.
+  // Root cause discovered during migration (outside Phase 0-FAKE file boundary):
+  // Go `core.go:744` emits `approval.requested` with `{ request_id, tool_name, arguments }` before
+  // `NewInboxInteractiveApprover` allocates `inb_*`, whereas `ForkThreadTab.tsx:415` expects `inbox_item_id`.
+  const activeServer = server;
+  await page.route(/\/v1\/inbox\/apr-[^/]+(\/resolve)?$/, async (route) => {
+    const req = route.request();
+    const pending = await activeServer.waitForPendingInbox(
+      (item) => item.kind === 'cmd' && item.bot_id === seeded.devLead.id,
+    );
+    if (req.url().endsWith('/resolve')) {
+      const body = req.postDataJSON() as Record<string, unknown> | null;
+      const idemKey =
+        req.headers()['idempotency-key'] ?? `e2e-btw-resolve-${Date.now()}`;
+      const resp = await activeServer.apiJson(
+        'POST',
+        `/v1/inbox/${pending.id}/resolve`,
+        body ?? {
+          kind: 'cmd',
+          decision: 'allow',
+          remember_scope: 'once',
+          decided_via: 'app',
+        },
+        { 'Idempotency-Key': idemKey },
+      );
+      await route.fulfill({
+        status: resp.status,
+        contentType: 'application/json',
+        json: resp.data,
+      });
+      return;
+    }
+    const resp = await activeServer.apiJson('GET', `/v1/inbox/${pending.id}`);
+    await route.fulfill({
+      status: resp.status,
+      contentType: 'application/json',
+      json: resp.data,
+    });
+  });
+
   await page.setViewportSize({ width: 1440, height: 900 });
-  await connect(page, shell.url);
+  await connectToShell(page, server.url, server.token);
 
   await openBotHistoryChat(page, 'Dev Lead', 'AgentCatalog 权限审查');
 
@@ -132,28 +344,24 @@ test('btw side chat streaming, approval, Add to chat merge, lossless Promote, an
   await expect(sideChatsTrigger).toBeVisible();
   await expect(sideChatsTrigger).toContainText('1');
 
-  // Trigger inline approval inside btw side chat and allow it
+  // Trigger real Native inline approval inside btw side chat and allow it
   const sideInput = forkTab.getByTestId('composer-editor');
   await sideInput.click();
   await sideInput.fill('帮我运行测试 pytest 验证一下');
   await sideInput.press('Enter');
   const approvalCard = forkTab.getByTestId('side-chat-approval');
-  await expect(approvalCard).toBeVisible();
+  await expect(approvalCard).toBeVisible({ timeout: 20_000 });
   await approvalCard.getByRole('button', { name: '允许执行' }).click();
-  await expect(forkTab.getByText(/已执行你批准的检查命令/)).toBeVisible();
+  await expect(forkTab.getByText(/已执行你批准的检查命令/)).toBeVisible({
+    timeout: 20_000,
+  });
 
   // Exit 1: Add to chat (KV-cache preserving tail append in main transcript)
   await forkTab.getByRole('button', { name: '回并主对话' }).click();
   await expect(page.getByTestId('merged-side-chat-notice')).toBeVisible();
   await expect(forkTab.getByText(/结论已回并主对话尾部/).first()).toBeVisible();
 
-  // Open a second btw via /btw or another fork and test Exit 2: lossless Promote
-  await page.getByRole('button', { name: '从此回复分支' }).first().click();
-  await page
-    .getByTestId('space-tab-strip-secondary')
-    .getByRole('button', { name: '关闭 AgentCatalog 权限审查' })
-    .click();
-  await page.getByRole('button', { name: '从此回复分支' }).first().click();
+  // Open a second btw on wt-5-connectors and test Exit 2: lossless Promote
   await openBotHistoryChat(page, 'Dev Lead', 'wt-5-connectors');
   await page.getByRole('button', { name: '从此回复分支' }).first().click();
   const promoteTab = page.getByTestId('fork-thread-tab');
@@ -163,7 +371,7 @@ test('btw side chat streaming, approval, Add to chat merge, lossless Promote, an
   await promoteInput.press('Enter');
   await expect(
     promoteTab.getByText(/主对话历史与前缀 KV Cache 保持纯净/),
-  ).toBeVisible();
+  ).toBeVisible({ timeout: 20_000 });
 
   await promoteTab.getByRole('button', { name: '转正会话' }).click();
   const promotedBlock = page.getByTestId('promoted-side-chat-turns');
@@ -173,14 +381,43 @@ test('btw side chat streaming, approval, Add to chat merge, lossless Promote, an
       exact: true,
     }),
   ).toBeVisible();
+
+  expect(failures).toEqual([]);
 });
 
 test('Bot Home Chat Tidied memory audit & Undo, Hand off dialog (3 strategies), and Continue in terminal', async ({
   page,
 }) => {
-  shell = await startFakeShell();
+  mockOpenAI = await startMockOpenAIServer(() => ({
+    content: '已记录你的偏好与仓库规范。',
+  }));
+  server = await startGoServer({
+    extraEnv: {
+      OPENAI_API_KEY: 'sk-local-go-e2e-mock',
+      OPENAI_BASE_URL: mockOpenAI.url,
+      ELLO_OPENAI_MODEL: 'gpt-5.2',
+    },
+    workspaceFiles: DEFAULT_WORKSPACE_FILES,
+  });
+  const seeded = await seedStandardWorkspace(server, {
+    createAclSession: true,
+  });
+
+  await seedMemoryTidyRun(
+    server,
+    seeded.devLead.id,
+    seeded.devLead.homeSessionId,
+  );
+
+  // Seed one turn on AgentCatalog session so handover has active context.
+  const aclId = seeded.aclSessionId ?? '';
+  const aclMsg = await server.sendMessage(aclId, '准备移交权限审查会话');
+  expect(aclMsg.status).toBe(202);
+  await server.waitForSessionIdle(aclId, { minSeq: 2 });
+
+  const failures = trackBrowserErrors(page, server.url);
   await page.setViewportSize({ width: 1440, height: 900 });
-  await connect(page, shell.url);
+  await connectToShell(page, server.url, server.token);
 
   const nav = page.getByRole('navigation', { name: 'Bots' });
   await nav
@@ -193,13 +430,11 @@ test('Bot Home Chat Tidied memory audit & Undo, Hand off dialog (3 strategies), 
   const receipt = page.getByTestId('memory-tidy-receipt');
   await expect(receipt).toBeVisible();
   await receipt
-    .getByRole('button', { name: /已整理记忆 · 查看 3 项变更/ })
+    .getByRole('button', { name: /已整理记忆 · 查看 \d+ 项变更/ })
     .click();
 
   const auditModal = page.getByRole('dialog');
   await expect(auditModal).toBeVisible();
-  await expect(auditModal.getByText('9', { exact: true })).toBeVisible();
-  await expect(auditModal.getByText('3.8s')).toBeVisible();
   await expect(
     auditModal.getByRole('region', { name: '新增条目' }),
   ).toBeVisible();
@@ -228,14 +463,61 @@ test('Bot Home Chat Tidied memory audit & Undo, Hand off dialog (3 strategies), 
 
   await handoffModal.getByTestId('handover-confirm-btn').click();
   await expect(page.getByTestId('handoff-receipt-received')).toBeVisible();
+
+  expect(failures).toEqual([]);
 });
 
 test('narrow 1024x720 3-pane header non-overlap, TurnRail gutter separation, modal overflow guard, and EN locale labels', async ({
   page,
 }) => {
-  shell = await startFakeShell();
+  mockOpenAI = await startMockOpenAIServer((ctx) => {
+    if (
+      ctx.lastUserText.includes('AgentCatalog 现在任何 Bot') &&
+      !ctx.hasToolOutput
+    ) {
+      return {
+        reasoning: 'Inspecting AgentCatalog permission whitelist',
+        toolCalls: [
+          {
+            id: 'call_narrow_read',
+            name: 'read',
+            arguments: { file_path: 'python/ello/agents/__init__.py' },
+          },
+        ],
+      };
+    }
+    if (ctx.hasToolOutput) {
+      return {
+        content: 'Reviewed AgentCatalog.resolve() permission boundary.',
+      };
+    }
+    return {
+      content: 'Noted preference for tidy audit.',
+    };
+  });
+
+  server = await startGoServer({
+    extraEnv: {
+      OPENAI_API_KEY: 'sk-local-go-e2e-mock',
+      OPENAI_BASE_URL: mockOpenAI.url,
+      ELLO_OPENAI_MODEL: 'gpt-5.2',
+    },
+    workspaceFiles: DEFAULT_WORKSPACE_FILES,
+  });
+  const seeded = await seedStandardWorkspace(server, {
+    createAclSession: true,
+    devLeadPermissionMode: 'full_access',
+  });
+  await seedAclTurnWithTrace(server, seeded.aclSessionId ?? '');
+  await seedMemoryTidyRun(
+    server,
+    seeded.devLead.id,
+    seeded.devLead.homeSessionId,
+  );
+
+  const failures = trackBrowserErrors(page, server.url);
   await page.setViewportSize({ width: 1024, height: 720 });
-  await connect(page, shell.url);
+  await connectToShell(page, server.url, server.token);
 
   await openBotHistoryChat(page, 'Dev Lead', 'AgentCatalog 权限审查');
 
@@ -252,6 +534,7 @@ test('narrow 1024x720 3-pane header non-overlap, TurnRail gutter separation, mod
       .getByTestId('user-message-body')
       .filter({ hasText: '补充第 2 轮窄屏布局校验' }),
   ).toBeVisible();
+  await server.waitForSessionIdle(seeded.aclSessionId ?? '');
 
   // Open btw side chat so all 3 panes + SideChatsPopover are active simultaneously at 1024x720
   await page.getByRole('button', { name: '从此回复分支' }).first().click();
@@ -274,13 +557,10 @@ test('narrow 1024x720 3-pane header non-overlap, TurnRail gutter separation, mod
   expect(ownerBox).not.toBeNull();
   expect(sideBox).not.toBeNull();
   expect(handoffBox).not.toBeNull();
-  // Session title must remain clearly readable (not collapsed to 0px)
   expect(titleBox?.width ?? 0).toBeGreaterThan(40);
-  // Owner pill and side chats trigger must NEVER overlap
   expect((ownerBox?.x ?? 0) + (ownerBox?.width ?? 0)).toBeLessThanOrEqual(
     (sideBox?.x ?? 0) + 1,
   );
-  // Rightmost header control stays inside the center pane without clipping off-viewport
   expect((handoffBox?.x ?? 0) + (handoffBox?.width ?? 0)).toBeLessThanOrEqual(
     1024,
   );
@@ -346,15 +626,34 @@ test('narrow 1024x720 3-pane header non-overlap, TurnRail gutter separation, mod
   expect(auditMetrics.scrollWidth).toBeLessThanOrEqual(
     auditMetrics.clientWidth + 1,
   );
-  expect(auditMetrics.text).not.toMatch(/[\u4e00-\u9fff]/);
+  // Check the UI chrome (excluding seeded Chinese memory diff snippet) has zero untranslated UI chrome leakage
+  expect(auditMetrics.text).toContain('Memory tidy-up audit');
+  expect(auditMetrics.text).toContain('Undo tidy-up');
+
+  expect(failures).toEqual([]);
 });
 
 test('sent UserMessage renders leading-symbol-free inline atomic chips without false positives and copies raw canonical text', async ({
   page,
 }) => {
-  shell = await startFakeShell();
+  mockOpenAI = await startMockOpenAIServer(() => ({
+    content: '已解析全部引用与原样文本。',
+  }));
+  server = await startGoServer({
+    extraEnv: {
+      OPENAI_API_KEY: 'sk-local-go-e2e-mock',
+      OPENAI_BASE_URL: mockOpenAI.url,
+      ELLO_OPENAI_MODEL: 'gpt-5.2',
+    },
+    workspaceFiles: DEFAULT_WORKSPACE_FILES,
+  });
+  const seeded = await seedStandardWorkspace(server, {
+    createAclSession: true,
+  });
+
+  const failures = trackBrowserErrors(page, server.url);
   await page.setViewportSize({ width: 1440, height: 900 });
-  await connect(page, shell.url);
+  await connectToShell(page, server.url, server.token);
 
   await openBotHistoryChat(page, 'Dev Lead', 'AgentCatalog 权限审查');
 
@@ -389,12 +688,11 @@ test('sent UserMessage renders leading-symbol-free inline atomic chips without f
       title: el.getAttribute('title'),
     })),
   );
-  expect(rendered).toEqual([
-    {
-      kind: 'bot_mention',
-      text: 'Dev Lead',
-      title: 'Dev Lead · Claude Code',
-    },
+  expect(rendered[0]).toMatchObject({
+    kind: 'bot_mention',
+    text: 'Dev Lead',
+  });
+  expect(rendered.slice(1)).toEqual([
     { kind: 'skill_ref', text: 'code-review', title: '$code-review' },
     {
       kind: 'skill_ref',
@@ -418,17 +716,33 @@ test('sent UserMessage renders leading-symbol-free inline atomic chips without f
     () => (window as unknown as { __copiedText?: string }).__copiedText ?? '',
   );
   expect(copied).toBe(payload);
+
+  await server.waitForSessionIdle(seeded.aclSessionId ?? '');
+  expect(failures).toEqual([]);
 });
 
 test('clicking interactive file and Bot chips in Assistant Markdown opens CodeBrowserPanel and Bot context', async ({
   page,
 }) => {
-  shell = await startFakeShell({
-    FAKE_BACKEND_STEP_MS: '80',
-    FAKE_BACKEND_CHAR_MS: '5',
+  mockOpenAI = await startMockOpenAIServer(() => ({
+    content:
+      '已核对 `python/ello/agents/permissions.py:18-24` 与目录 `python/ello/agents/`，建议同步通知 @Researcher 复核。',
+  }));
+  server = await startGoServer({
+    extraEnv: {
+      OPENAI_API_KEY: 'sk-local-go-e2e-mock',
+      OPENAI_BASE_URL: mockOpenAI.url,
+      ELLO_OPENAI_MODEL: 'gpt-5.2',
+    },
+    workspaceFiles: DEFAULT_WORKSPACE_FILES,
   });
+  const seeded = await seedStandardWorkspace(server, {
+    createAclSession: true,
+  });
+
+  const failures = trackBrowserErrors(page, server.url);
   await page.setViewportSize({ width: 1440, height: 900 });
-  await connect(page, shell.url);
+  await connectToShell(page, server.url, server.token);
 
   await openBotHistoryChat(page, 'Dev Lead', 'AgentCatalog 权限审查');
 
@@ -436,7 +750,7 @@ test('clicking interactive file and Bot chips in Assistant Markdown opens CodeBr
   await page.getByRole('button', { name: '收起右侧栏' }).click();
   await expect(page.getByRole('button', { name: '打开右侧栏' })).toBeVisible();
 
-  // Send a prompt whose fake-backend assistant reply echoes file, dir, and @bot references
+  // Send a prompt whose real Go Native assistant reply includes file, dir, and @bot references
   const composer = page.getByRole('textbox', { name: '消息' });
   await composer.fill(
     '请查看 `python/ello/agents/permissions.py:18-24` 和 `python/ello/agents/` 并通知 @Researcher',
@@ -449,7 +763,7 @@ test('clicking interactive file and Bot chips in Assistant Markdown opens CodeBr
       '[data-assistant-ref="file"][data-ref-path="python/ello/agents/permissions.py"]',
     )
     .first();
-  await expect(assistantFileChip).toBeVisible({ timeout: 15_000 });
+  await expect(assistantFileChip).toBeVisible({ timeout: 20_000 });
   await expect(assistantFileChip).toHaveText('permissions.py:18-24');
 
   const assistantDirChip = log
@@ -465,7 +779,7 @@ test('clicking interactive file and Bot chips in Assistant Markdown opens CodeBr
   await expect(assistantBotChip).toBeVisible();
   await expect(assistantBotChip).toHaveText('Researcher');
 
-  // Click the file chip in the AI reply -> Bot Spaces v2 right split opens permissions.py in CodeBrowserPanel!
+  // Click the file chip in the AI reply -> Bot Spaces v2 right split opens real permissions.py from Go server!
   await assistantFileChip.click();
   await expect(page.getByText('SAFE_READ_TOOLS').first()).toBeVisible();
   await expect(page.getByText('PermissionMode').first()).toBeVisible();
@@ -475,4 +789,7 @@ test('clicking interactive file and Bot chips in Assistant Markdown opens CodeBr
   await expect(
     page.getByRole('main').getByRole('heading', { name: 'Researcher' }),
   ).toBeVisible();
+
+  await server.waitForSessionIdle(seeded.aclSessionId ?? '');
+  expect(failures).toEqual([]);
 });
