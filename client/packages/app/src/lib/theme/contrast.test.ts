@@ -1,24 +1,304 @@
 import { describe, expect, it } from 'vitest';
 
+import { BOT_AVATAR_PRESETS } from '@/components/bot-avatar/avatar-presets';
 import css from '@/index.css?raw';
 
-/** `selector { --name: #hex; … }` 中的 hex 颜色 token。 */
-function tokens(selector: string): Record<string, string> {
+const HEX_COLOR_RE = /^#[0-9a-f]{6}$/i;
+const OKLCH_FN_RE = /^oklch\(\s*([^)]+)\s*\)$/i;
+
+/** 提取指定选择器顶层块中的全部 CSS 自定义属性（剥离注释并折叠换行空白）。 */
+function rawTokens(selector: string): Record<string, string> {
   const start = css.indexOf(`${selector} {`);
-  const block = css.slice(start, css.indexOf('}', start));
+  if (start < 0) return {};
+  const end = css.indexOf('}', start);
+  const block = css.slice(start, end).replace(/\/\*[\s\S]*?\*\//g, '');
   return Object.fromEntries(
-    [...block.matchAll(/--([a-z0-9-]+):\s*(#[0-9a-f]{6})\s*;/gi)].flatMap(
-      (match) => (match[1] && match[2] ? [[match[1], match[2]] as const] : []),
+    [...block.matchAll(/--([a-z0-9-]+):\s*([^;]+);/gi)].flatMap((match) =>
+      match[1] && match[2]
+        ? [[match[1], match[2].replace(/\s+/g, ' ').trim()] as const]
+        : [],
     ),
   );
 }
 
-function luminance(hex: string): number {
-  const channel = (index: number) => {
-    const value = parseInt(hex.slice(1 + index * 2, 3 + index * 2), 16) / 255;
-    return value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+/** 保持兼容：提取 `selector { --name: #hex; … }` 中的 6 位 hex 颜色 token。 */
+function tokens(selector: string): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(rawTokens(selector)).filter(([, value]) =>
+      HEX_COLOR_RE.test(value),
+    ),
+  );
+}
+
+/** 查找匹配括号右边界索引，用于无正则嵌套风险地解析 `var(...)` 与 `calc(...)`。 */
+function findMatchingParen(input: string, openIndex: number): number {
+  let depth = 0;
+  for (let i = openIndex; i < input.length; i += 1) {
+    const ch = input[i];
+    if (ch === '(') depth += 1;
+    else if (ch === ')') {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  throw new Error(`Unclosed parenthesis in CSS expression: ${input}`);
+}
+
+/** 按顶层逗号拆分 `var(--name, fallback)` 参数，保留嵌套函数内部逗号。 */
+function splitVarArgs(inner: string): [string, string | undefined] {
+  let depth = 0;
+  for (let i = 0; i < inner.length; i += 1) {
+    const ch = inner[i];
+    if (ch === '(') depth += 1;
+    else if (ch === ')') depth -= 1;
+    else if (ch === ',' && depth === 0) {
+      return [inner.slice(0, i).trim(), inner.slice(i + 1).trim()];
+    }
+  }
+  return [inner.trim(), undefined];
+}
+
+/** 递归展开 CSS `var(--token, fallback)` 引用。 */
+function resolveCssVars(
+  expr: string,
+  lookup: (name: string) => string | undefined,
+  depth = 0,
+): string {
+  if (depth > 16) {
+    throw new Error(`CSS var() resolution depth exceeded: ${expr}`);
+  }
+  let result = '';
+  let cursor = 0;
+  while (cursor < expr.length) {
+    const idx = expr.indexOf('var(', cursor);
+    if (idx < 0) {
+      result += expr.slice(cursor);
+      break;
+    }
+    result += expr.slice(cursor, idx);
+    const closeIdx = findMatchingParen(expr, idx + 3);
+    const [rawName, fallback] = splitVarArgs(expr.slice(idx + 4, closeIdx));
+    const tokenName = rawName.startsWith('--') ? rawName.slice(2) : rawName;
+    const resolved = lookup(tokenName) ?? fallback;
+    if (resolved === undefined) {
+      throw new Error(`Unresolved CSS variable: ${rawName}`);
+    }
+    result += resolveCssVars(resolved, lookup, depth + 1);
+    cursor = closeIdx + 1;
+  }
+  return result;
+}
+
+/** 安全的递归下降四则算术求值器，用于解析 CSS `calc(...)` 数值表达式。 */
+function evaluateArithmetic(input: string): number {
+  let pos = 0;
+  const skipWs = () => {
+    while (pos < input.length && /\s/.test(input[pos] ?? '')) {
+      pos += 1;
+    }
   };
-  return 0.2126 * channel(0) + 0.7152 * channel(1) + 0.0722 * channel(2);
+
+  const parseExpression = (): number => {
+    let value = parseTerm();
+    for (;;) {
+      skipWs();
+      const ch = input[pos];
+      if (ch === '+') {
+        pos += 1;
+        value += parseTerm();
+      } else if (ch === '-') {
+        pos += 1;
+        value -= parseTerm();
+      } else {
+        break;
+      }
+    }
+    return value;
+  };
+
+  const parseTerm = (): number => {
+    let value = parseFactor();
+    for (;;) {
+      skipWs();
+      const ch = input[pos];
+      if (ch === '*') {
+        pos += 1;
+        value *= parseFactor();
+      } else if (ch === '/') {
+        pos += 1;
+        const divisor = parseFactor();
+        if (divisor === 0) {
+          throw new Error(`Division by zero in calc(): ${input}`);
+        }
+        value /= divisor;
+      } else {
+        break;
+      }
+    }
+    return value;
+  };
+
+  const parseFactor = (): number => {
+    skipWs();
+    const ch = input[pos];
+    if (ch === '+') {
+      pos += 1;
+      return parseFactor();
+    }
+    if (ch === '-') {
+      pos += 1;
+      return -parseFactor();
+    }
+    if (ch === '(') {
+      pos += 1;
+      const inner = parseExpression();
+      skipWs();
+      if (input[pos] !== ')') {
+        throw new Error(`Expected ')' in calc(): ${input}`);
+      }
+      pos += 1;
+      return inner;
+    }
+    const match = /^\d*\.?\d+/.exec(input.slice(pos));
+    if (!match) {
+      throw new Error(`Unexpected token in calc() at ${pos}: ${input}`);
+    }
+    pos += match[0].length;
+    return Number(match[0]);
+  };
+
+  const value = parseExpression();
+  skipWs();
+  if (pos !== input.length) {
+    throw new Error(`Trailing characters in calc(): ${input.slice(pos)}`);
+  }
+  return value;
+}
+
+/** 从内到外求值表达式中的所有 `calc(...)` 片段。 */
+function resolveCssCalcs(expr: string): string {
+  let current = expr;
+  for (;;) {
+    const idx = current.lastIndexOf('calc(');
+    if (idx < 0) return current;
+    const closeIdx = findMatchingParen(current, idx + 4);
+    const evaluated = evaluateArithmetic(current.slice(idx + 5, closeIdx));
+    current = `${current.slice(0, idx)}${evaluated}${current.slice(closeIdx + 1)}`;
+  }
+}
+
+/** 解析主题选择器下任意 token（先展开 `var()` 与 `calc()`，支持覆写 `--bot-hue` / `--bot-chroma` 等变量）。 */
+function resolveThemeToken(
+  selector: ':root' | '.dark',
+  name: string,
+  overrides: Record<string, string | number> = {},
+): string {
+  const rootMap = rawTokens(':root');
+  const themeMap = selector === ':root' ? rootMap : rawTokens(selector);
+  const lookup = (tokenName: string): string | undefined => {
+    const override = overrides[tokenName];
+    if (override !== undefined) return String(override);
+    return themeMap[tokenName] ?? rootMap[tokenName];
+  };
+  const raw = lookup(name);
+  if (raw === undefined) {
+    throw new Error(`Missing token --${name} in ${selector}`);
+  }
+  const expanded = resolveCssVars(raw, lookup);
+  return resolveCssCalcs(expanded).replace(/\s+/g, ' ').trim();
+}
+
+function clamp01(value: number): number {
+  return Math.max(0, Math.min(1, value));
+}
+
+function parseOklchLightness(raw: string): number {
+  if (raw === 'none') return 0;
+  if (raw.endsWith('%')) {
+    return Number(raw.slice(0, -1)) / 100;
+  }
+  return Number(raw);
+}
+
+function parseOklchChroma(raw: string): number {
+  if (raw === 'none') return 0;
+  if (raw.endsWith('%')) {
+    // CSS Color 4: oklch chroma 100% = 0.4
+    return (Number(raw.slice(0, -1)) / 100) * 0.4;
+  }
+  return Number(raw);
+}
+
+function parseOklchHueDeg(raw: string): number {
+  if (raw === 'none') return 0;
+  if (raw.endsWith('deg')) return Number(raw.slice(0, -3));
+  if (raw.endsWith('rad')) return (Number(raw.slice(0, -3)) * 180) / Math.PI;
+  if (raw.endsWith('grad')) return Number(raw.slice(0, -4)) * 0.9;
+  if (raw.endsWith('turn')) return Number(raw.slice(0, -4)) * 360;
+  return Number(raw);
+}
+
+/**
+ * 解析 `oklch(L C H [/ alpha])` 并按 CSS Color 4 管线换算为 linear sRGB：
+ * `oklch(L C H)` → OKLab `(L, a, b)` → LMS³ → linear sRGB（钳位到 sRGB 显示色域 `[0, 1]`）。
+ */
+function oklchToLinearSrgb(color: string): [number, number, number] {
+  const match = OKLCH_FN_RE.exec(color.trim());
+  if (!match?.[1]) {
+    throw new Error(`Invalid oklch() color: ${color}`);
+  }
+  const channelPart = match[1].split('/')[0]?.trim() ?? '';
+  const parts = channelPart.split(/\s+/);
+  if (parts.length !== 3) {
+    throw new Error(`Expected 3 channels in oklch(): ${color}`);
+  }
+
+  const L = parseOklchLightness(parts[0] ?? '');
+  const C = parseOklchChroma(parts[1] ?? '');
+  const H = parseOklchHueDeg(parts[2] ?? '');
+  if (!Number.isFinite(L) || !Number.isFinite(C) || !Number.isFinite(H)) {
+    throw new Error(`Non-finite oklch() channel in: ${color}`);
+  }
+
+  const hRad = (H * Math.PI) / 180;
+  const a = C * Math.cos(hRad);
+  const b = C * Math.sin(hRad);
+
+  // OKLab -> cube-root LMS
+  const lCbrt = L + 0.3963377774 * a + 0.2158037573 * b;
+  const mCbrt = L - 0.1055613458 * a - 0.0638541728 * b;
+  const sCbrt = L - 0.0894841775 * a - 1.291485548 * b;
+
+  // LMS -> linear sRGB
+  const l = lCbrt * lCbrt * lCbrt;
+  const m = mCbrt * mCbrt * mCbrt;
+  const s = sCbrt * sCbrt * sCbrt;
+
+  const r = 4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s;
+  const g = -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s;
+  const bLin = -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s;
+
+  return [clamp01(r), clamp01(g), clamp01(bLin)];
+}
+
+/** 计算 `#rrggbb` 或 `oklch(L C H)` 的 WCAG 2.x 相对亮度。 */
+function luminance(color: string): number {
+  const trimmed = color.trim();
+  if (HEX_COLOR_RE.test(trimmed)) {
+    const channel = (index: number) => {
+      const value =
+        parseInt(trimmed.slice(1 + index * 2, 3 + index * 2), 16) / 255;
+      return value <= 0.03928
+        ? value / 12.92
+        : ((value + 0.055) / 1.055) ** 2.4;
+    };
+    return 0.2126 * channel(0) + 0.7152 * channel(1) + 0.0722 * channel(2);
+  }
+  if (OKLCH_FN_RE.test(trimmed)) {
+    const [r, g, b] = oklchToLinearSrgb(trimmed);
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  }
+  throw new Error(`Unsupported color format: ${color}`);
 }
 
 function ratio(a: string, b: string): number {
@@ -56,6 +336,26 @@ const PAIRS: [string, string, number][] = [
   ),
 ];
 
+/**
+ * 12 种代表色相（覆盖 0..360° 全色轮，色度 0.35..1.3）：
+ * - 前 9 项直接来自 9 枚预设 Bot 头像的人工校准色相与色度；
+ * - 补充 3 项（115° 橄榄绿、150° 翡翠绿、335° 莓果洋红）补齐预设间色轮空隙。
+ */
+const REPRESENTATIVE_FLOOR_HUES: readonly {
+  label: string;
+  hue: number;
+  chroma: number;
+}[] = [
+  ...BOT_AVATAR_PRESETS.map((preset) => ({
+    label: `preset:${preset.id}`,
+    hue: preset.hue,
+    chroma: preset.chroma,
+  })),
+  { label: 'extra:chartreuse', hue: 115, chroma: 0.95 },
+  { label: 'extra:emerald', hue: 150, chroma: 1.15 },
+  { label: 'extra:magenta', hue: 335, chroma: 1.25 },
+];
+
 describe('token contrast & security-surface palette', () => {
   it.each([':root', '.dark'])(
     'meets WCAG contrast ratios for all token pairs in %s',
@@ -83,6 +383,131 @@ describe('token contrast & security-surface palette', () => {
         violations,
         violations.length > 0
           ? `Contrast violations in ${selector} (${violations.length}):\n${violations.join('\n')}`
+          : undefined,
+      ).toEqual([]);
+    },
+  );
+
+  it('parses oklch(L C H) into accurate WCAG relative luminance', () => {
+    expect(luminance('oklch(0 0 0)')).toBeCloseTo(0, 5);
+    expect(luminance('oklch(1 0 0)')).toBeCloseTo(1, 5);
+    expect(luminance('oklch(100% 0 260deg)')).toBeCloseTo(1, 5);
+    // sRGB 三原色对应的 OKLCH 标准参考点
+    expect(luminance('oklch(0.627955 0.257683 29.233885)')).toBeCloseTo(
+      0.2126,
+      3,
+    );
+    expect(luminance('oklch(0.86644 0.294827 142.4953)')).toBeCloseTo(
+      0.7152,
+      3,
+    );
+    expect(luminance('oklch(0.452014 0.313214 264.052)')).toBeCloseTo(
+      0.0722,
+      3,
+    );
+    // 支持 turn / rad 角度单位
+    expect(luminance('oklch(0.935 0.01 0.5turn)')).toBeCloseTo(
+      luminance('oklch(0.935 0.01 180deg)'),
+      6,
+    );
+    expect(ratio('oklch(1 0 0)', 'oklch(0 0 0)')).toBeCloseTo(21, 3);
+  });
+
+  it('defines ascending 4-tier z-index layers and desktop floor/paper tokens in index.css', () => {
+    const root = rawTokens(':root');
+    const dark = rawTokens('.dark');
+
+    const zSidebar = Number(root['z-sidebar']);
+    const zDeck = Number(root['z-deck']);
+    const zOverlay = Number(root['z-overlay']);
+    const zToast = Number(root['z-toast']);
+    expect(Number.isInteger(zSidebar)).toBe(true);
+    expect(Number.isInteger(zDeck)).toBe(true);
+    expect(Number.isInteger(zOverlay)).toBe(true);
+    expect(Number.isInteger(zToast)).toBe(true);
+    expect(zSidebar).toBeLessThan(zDeck);
+    expect(zDeck).toBeLessThan(zOverlay);
+    expect(zOverlay).toBeLessThan(zToast);
+    // 与现有 Radix 浮层（z-50）对齐，避免破坏既有弹窗层级
+    expect(zOverlay).toBeGreaterThanOrEqual(50);
+
+    expect(root['bot-hue']).toBe('260');
+    expect(root['bot-chroma']).toBe('0');
+    expect(root.paper).toBe('#ffffff');
+    expect(dark.paper).toBe('#1a1a1d');
+    expect(root['paper-lift']).toBeTruthy();
+    expect(dark['paper-lift']).toBeTruthy();
+    expect(root['radius-paper']).toBe('14px');
+    expect(root['radius-deck']).toBe('18px');
+    expect(resolveThemeToken(':root', 'floor')).toBe('oklch(0.935 0 260)');
+    expect(resolveThemeToken('.dark', 'floor')).toBe('oklch(0.155 0 260)');
+  });
+
+  it.each([':root', '.dark'] as const)(
+    'meets WCAG AA (>= 4.5:1) for --floor across 12 representative hues + neutral default in %s',
+    (selector) => {
+      expect(REPRESENTATIVE_FLOOR_HUES).toHaveLength(12);
+      const samples = [
+        { label: 'neutral:default', hue: 260, chroma: 0 },
+        ...REPRESENTATIVE_FLOOR_HUES,
+      ];
+      const palette = tokens(selector);
+      const violations: string[] = [];
+
+      for (const sample of samples) {
+        const floorColor = resolveThemeToken(selector, 'floor', {
+          'bot-hue': sample.hue,
+          'bot-chroma': sample.chroma,
+        });
+        for (const textToken of TEXT) {
+          const fg = palette[textToken];
+          if (!fg) {
+            violations.push(`${selector}: missing text token --${textToken}`);
+            continue;
+          }
+          const actual = ratio(fg, floorColor);
+          if (actual < 4.5) {
+            violations.push(
+              `${selector} [${sample.label} H=${sample.hue} C=${sample.chroma}]: --${textToken} (${fg}) on --floor (${floorColor}) ratio ${actual.toFixed(2)} < 4.5`,
+            );
+          }
+        }
+      }
+
+      expect(
+        violations,
+        violations.length > 0
+          ? `Floor contrast violations in ${selector} (${violations.length}):\n${violations.join('\n')}`
+          : undefined,
+      ).toEqual([]);
+    },
+  );
+
+  it.each([':root', '.dark'] as const)(
+    'meets WCAG AA (>= 4.5:1) for --paper against foreground, muted, link, and status text in %s',
+    (selector) => {
+      const palette = tokens(selector);
+      const paper = resolveThemeToken(selector, 'paper');
+      const violations: string[] = [];
+
+      for (const textToken of TEXT) {
+        const fg = palette[textToken];
+        if (!fg) {
+          violations.push(`${selector}: missing text token --${textToken}`);
+          continue;
+        }
+        const actual = ratio(fg, paper);
+        if (actual < 4.5) {
+          violations.push(
+            `${selector}: --${textToken} (${fg}) on --paper (${paper}) ratio ${actual.toFixed(2)} < 4.5`,
+          );
+        }
+      }
+
+      expect(
+        violations,
+        violations.length > 0
+          ? `Paper contrast violations in ${selector} (${violations.length}):\n${violations.join('\n')}`
           : undefined,
       ).toEqual([]);
     },

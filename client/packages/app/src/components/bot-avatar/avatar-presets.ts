@@ -14,13 +14,18 @@ export interface BotAvatarPreset {
   alias: string;
   label: { zh: string; en: string };
   src: string;
+  /** 人工校准的 OKLCH 底板色相（0–360°），零运行时解码开销。 */
+  hue: number;
+  /** 人工校准的底板色度系数（乘以 `--floor` 基准色度，范围约 0.35–1.3）。 */
+  chroma: number;
 }
 
 /**
  * 9 枚默认 Bot 头像（复用既有 Orca 团队头像，192×192 PNG 静态打包）：
  * - 100% 兼容旧 8 个 `preset:<id>` 主键；
  * - 新增第 9 枚 `preset:studio`；
- * - 同步支持语义别名（`preset:lead` / `preset:designer` 等）。
+ * - 同步支持语义别名（`preset:lead` / `preset:designer` 等）；
+ * - 每枚头像内置经像素实测与视觉复核的人工校准 OKLCH `hue` / `chroma`，供底板零开销直查。
  */
 export const BOT_AVATAR_PRESETS: readonly BotAvatarPreset[] = [
   {
@@ -29,6 +34,8 @@ export const BOT_AVATAR_PRESETS: readonly BotAvatarPreset[] = [
     alias: 'preset:lead',
     label: { zh: '领航员', en: 'Lead' },
     src: leadAvatar,
+    hue: 268,
+    chroma: 1,
   },
   {
     id: 'owl',
@@ -36,6 +43,8 @@ export const BOT_AVATAR_PRESETS: readonly BotAvatarPreset[] = [
     alias: 'preset:researcher',
     label: { zh: '调研员', en: 'Researcher' },
     src: researcherAvatar,
+    hue: 188,
+    chroma: 1,
   },
   {
     id: 'fox',
@@ -43,6 +52,8 @@ export const BOT_AVATAR_PRESETS: readonly BotAvatarPreset[] = [
     alias: 'preset:designer',
     label: { zh: '设计师', en: 'Designer' },
     src: designerAvatar,
+    hue: 12,
+    chroma: 1.2,
   },
   {
     id: 'shiba',
@@ -50,6 +61,8 @@ export const BOT_AVATAR_PRESETS: readonly BotAvatarPreset[] = [
     alias: 'preset:acceptance',
     label: { zh: '验收官', en: 'Acceptance' },
     src: acceptanceAvatar,
+    hue: 78,
+    chroma: 1.1,
   },
   {
     id: 'cat',
@@ -57,6 +70,8 @@ export const BOT_AVATAR_PRESETS: readonly BotAvatarPreset[] = [
     alias: 'preset:ops',
     label: { zh: '运维官', en: 'Ops' },
     src: opsAvatar,
+    hue: 250,
+    chroma: 0.35,
   },
   {
     id: 'panda',
@@ -64,6 +79,8 @@ export const BOT_AVATAR_PRESETS: readonly BotAvatarPreset[] = [
     alias: 'preset:backend',
     label: { zh: '后端工程', en: 'Backend' },
     src: backendDevAvatar,
+    hue: 295,
+    chroma: 1.2,
   },
   {
     id: 'astronaut',
@@ -71,6 +88,8 @@ export const BOT_AVATAR_PRESETS: readonly BotAvatarPreset[] = [
     alias: 'preset:frontend',
     label: { zh: '前端工程', en: 'Frontend' },
     src: frontendDevAvatar,
+    hue: 232,
+    chroma: 1.2,
   },
   {
     id: 'robot',
@@ -78,6 +97,8 @@ export const BOT_AVATAR_PRESETS: readonly BotAvatarPreset[] = [
     alias: 'preset:backend-reviewer',
     label: { zh: '后端守门', en: 'Backend Reviewer' },
     src: backendReviewerAvatar,
+    hue: 22,
+    chroma: 1.3,
   },
   {
     id: 'studio',
@@ -85,17 +106,30 @@ export const BOT_AVATAR_PRESETS: readonly BotAvatarPreset[] = [
     alias: 'preset:frontend-reviewer',
     label: { zh: '前端守门', en: 'Frontend Reviewer' },
     src: frontendReviewerAvatar,
+    hue: 48,
+    chroma: 1.2,
   },
 ];
 
+const PRESET_MAP = new Map<string, BotAvatarPreset>();
 const PRESET_SRC_MAP = new Map<string, string>();
 const PRESET_CANONICAL_KEY_MAP = new Map<string, string>();
 
 for (const preset of BOT_AVATAR_PRESETS) {
+  PRESET_MAP.set(preset.key, preset);
+  PRESET_MAP.set(preset.alias, preset);
   PRESET_SRC_MAP.set(preset.key, preset.src);
   PRESET_SRC_MAP.set(preset.alias, preset.src);
   PRESET_CANONICAL_KEY_MAP.set(preset.key, preset.key);
   PRESET_CANONICAL_KEY_MAP.set(preset.alias, preset.key);
+}
+
+/** 按主键（`preset:turtle`）或语义别名（`preset:lead`）O(1) 查找预设头像元数据；未命中返回 `null`。 */
+export function getBotAvatarPreset(
+  avatar?: string | null,
+): BotAvatarPreset | null {
+  if (!avatar) return null;
+  return PRESET_MAP.get(avatar) ?? null;
 }
 
 /** 将语义别名或主键统一归一化为标准主键（用于 Picker 选中态对齐）。 */
