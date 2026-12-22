@@ -89,6 +89,7 @@ import {
 import {
   getPrefsActions,
   useDndPrefs,
+  useIsDndActive,
   useRightPanelPrefs,
 } from '@/store/prefs';
 import {
@@ -168,6 +169,7 @@ export default function RootRoute() {
     limit: 200,
   });
   const dnd = useDndPrefs();
+  const dndActive = useIsDndActive();
   const attention = useAttention();
   const pendingNeedsYouCount = attention.count;
 
@@ -200,7 +202,7 @@ export default function RootRoute() {
   }, [allBots, allSessions, sessionsPending]);
 
   const effectiveHasNeedsYou =
-    pendingNeedsYouCount > 0 && (!dnd.enabled || dnd.allowP0Bypass);
+    pendingNeedsYouCount > 0 && (!dndActive || dnd.allowP0Bypass);
   const lastSentBadgeRef = useRef<{
     count: number;
     hasNeedsYou: boolean;

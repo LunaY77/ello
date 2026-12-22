@@ -84,7 +84,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
-import { useAttention } from '@/features/approvals';
+import { collectAttentionSessionIds, useAttention } from '@/features/approvals';
 import {
   HostSwitcher,
   invalidateWorkItemQueries,
@@ -515,15 +515,10 @@ export function Sidebar({
     [bots, wtPrefs.hidePausedBots],
   );
 
-  const pendingInboxSessionIds = useMemo(() => {
-    const ids = new Set<string>();
-    for (const item of attention.items) {
-      if (item.sessionId) {
-        ids.add(item.sessionId);
-      }
-    }
-    return ids;
-  }, [attention.items]);
+  const pendingInboxSessionIds = useMemo(
+    () => collectAttentionSessionIds(attention.items),
+    [attention.items],
+  );
 
   const activeSessionId = route?.kind === 'session' ? route.sessionId : null;
 
@@ -588,7 +583,7 @@ export function Sidebar({
         computeBotAttention(bot, botAllSessions, [], dnd, [], {
           allSessionsLoaded,
           botAttention: attention.byBotId.get(bot.id) ?? null,
-          attentionLoaded: !attention.isLoading,
+          attentionLoaded: attention.isLoaded,
         }),
       );
     }
@@ -596,7 +591,7 @@ export function Sidebar({
   }, [
     allSessionsLoaded,
     attention.byBotId,
-    attention.isLoading,
+    attention.isLoaded,
     dnd,
     sessions,
     visibleBots,

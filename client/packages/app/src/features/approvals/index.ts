@@ -51,6 +51,7 @@ export { ALREADY_ANSWERED_KEY, alreadyAnsweredText } from './model/use-answer';
 export { findApproval, useWatchApprovals } from './model/use-approvals';
 export {
   attentionQueryKeys,
+  collectAttentionSessionIds,
   computeAttention,
   fetchAllAttentionPages,
   resolveAttentionWaitingSince,

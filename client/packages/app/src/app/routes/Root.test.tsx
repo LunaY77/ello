@@ -44,6 +44,11 @@ describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
     localStorage.clear();
     getPrefsActions().setLocale('zh-CN');
     getPrefsActions().setRightPanelOpen(false);
+    getPrefsActions().setDnd({
+      enabled: false,
+      untilIso: null,
+      allowP0Bypass: true,
+    });
     resetOverlaysState();
     resetWorkbenchState();
   });
@@ -335,6 +340,47 @@ describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
       { count: number; hasNeedsYou: boolean } | undefined;
     expect(lastCallBeforeUnmount?.count).toBeGreaterThanOrEqual(1);
     expect(lastCallBeforeUnmount?.hasNeedsYou).toBe(true);
+
+    // 限时免打扰已过期时 useIsDndActive() 为 false，不应误压制 P0 hasNeedsYou；真正生效且禁止穿透时压制为 false
+    act(() => {
+      getPrefsActions().setDnd({
+        enabled: true,
+        untilIso: '2020-01-01T00:00:00.000Z',
+        allowP0Bypass: false,
+      });
+    });
+    expect(
+      (
+        setUnreadBadge.mock.calls.at(-1)?.[0] as
+          { hasNeedsYou: boolean } | undefined
+      )?.hasNeedsYou,
+    ).toBe(true);
+
+    act(() => {
+      getPrefsActions().setDnd({
+        enabled: true,
+        untilIso: null,
+        allowP0Bypass: false,
+      });
+    });
+    await waitFor(() => {
+      expect(setUnreadBadge).toHaveBeenLastCalledWith(
+        expect.objectContaining({ hasNeedsYou: false }),
+      );
+    });
+
+    act(() => {
+      getPrefsActions().setDnd({
+        enabled: false,
+        untilIso: null,
+        allowP0Bypass: true,
+      });
+    });
+    await waitFor(() => {
+      expect(setUnreadBadge).toHaveBeenLastCalledWith(
+        expect.objectContaining({ hasNeedsYou: true }),
+      );
+    });
 
     // 主进程发出 Quit: Hold 拦截提示时弹出双语轻提示
     expect(onQuitHoldPrompt).toHaveBeenCalledTimes(1);

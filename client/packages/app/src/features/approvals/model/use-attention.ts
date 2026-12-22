@@ -74,6 +74,8 @@ export interface UseAttentionResult extends AttentionSummary {
   needsYouWorkItems: readonly WorkItemView[];
   /** 完整拉取的 `state=pending` 原始 Inbox 列表。 */
   pendingInbox: readonly InboxItem[];
+  /** 仅当 `needs_you` 工作项与 `pending` Inbox 两路查询均成功返回后为 `true`（未启用或报错时为 `false`，避免抹掉兜底角标）。 */
+  isLoaded: boolean;
   isLoading: boolean;
   isFetching: boolean;
   error: Error | null;
@@ -127,13 +129,38 @@ function nonEmptyTrimmed(value: string | null | undefined): string | null {
 
 /**
  * 解析单条工作项的权威等待起点：`waiting_since ?? created_at`。
- * 缺失、空串或空白 `waiting_since` 均安全回退 `created_at`；严禁使用 `updated_at`，
- * 防止工作项收到新普通评论后打乱「等最久排最前」的稳定队列顺序。
+ * 缺失、空串、空白或无法被 `Date.parse` 解析的非法 `waiting_since` 均安全回退 `created_at`；
+ * 严禁使用 `updated_at`，防止工作项收到新普通评论后打乱「等最久排最前」的稳定队列顺序。
  */
 export function resolveAttentionWaitingSince(
   item: Pick<WorkItemView, 'waiting_since' | 'created_at'>,
 ): string {
-  return nonEmptyTrimmed(item.waiting_since) ?? item.created_at;
+  const candidate = nonEmptyTrimmed(item.waiting_since);
+  if (candidate && Number.isFinite(Date.parse(candidate))) {
+    return candidate;
+  }
+  return item.created_at;
+}
+
+/**
+ * 收集全部待办项关联的会话 ID（含工作项自身 `sessionId` 以及被合并的跨会话 `linkedInboxItems[].session_id`），
+ * 供侧栏会话列表豁免折叠，避免关联审批落在子会话时被错误折叠隐藏。
+ */
+export function collectAttentionSessionIds(
+  items: readonly AttentionItem[],
+): Set<string> {
+  const ids = new Set<string>();
+  for (const item of items) {
+    if (item.sessionId) {
+      ids.add(item.sessionId);
+    }
+    for (const linked of item.linkedInboxItems) {
+      if (linked.session_id) {
+        ids.add(linked.session_id);
+      }
+    }
+  }
+  return ids;
 }
 
 function parseTimestampMs(iso: string): number {
@@ -339,11 +366,18 @@ export function computeAttention({
   };
 }
 
-/** 共享 TanStack Query Key：沿用 `['work-items', ...]` 与 `['inbox', ...]` 前缀，自动受 Global Delta SSE 精准失效驱动。 */
+/**
+ * 共享 TanStack Query Key：
+ * - `needsYouWorkItems` 挂在 `workItemQueryKeys.all()`（`['work-items']`）之下；
+ * - `pendingInbox` 采用 `['inbox', { scope: 'attention', state: 'pending' }]` 对象二元组，
+ *   确保 `partialMatchKey(pendingInboxKey, queryKeys.inbox())`（`['inbox', {}]`）与 `['inbox']` 均命中失效，
+ *   且缓存值封装为 `{ items }` 与全仓 `getQueriesData({ queryKey: ['inbox'] })` 扫描器保持形态一致。
+ */
 export const attentionQueryKeys = {
   needsYouWorkItems: () =>
     [...workItemQueryKeys.all(), 'attention', 'needs-you'] as const,
-  pendingInbox: () => ['inbox', 'attention', 'pending'] as const,
+  pendingInbox: () =>
+    ['inbox', { scope: 'attention', state: 'pending' }] as const,
 };
 
 /**
@@ -374,12 +408,12 @@ export function useAttention(enabled = true): UseAttentionResult {
     },
   });
 
-  const pendingInboxQuery = useQuery<InboxItem[]>({
+  const pendingInboxQuery = useQuery<{ items: InboxItem[] }>({
     queryKey: attentionQueryKeys.pendingInbox(),
     enabled: active,
-    queryFn: ({ signal }) => {
+    queryFn: async ({ signal }) => {
       if (!shell) throw new Error('Shell not connected');
-      return fetchAllAttentionPages((cursor) =>
+      const items = await fetchAllAttentionPages((cursor) =>
         shell.api.listInbox(
           {
             state: 'pending',
@@ -389,11 +423,12 @@ export function useAttention(enabled = true): UseAttentionResult {
           signal,
         ),
       );
+      return { items };
     },
   });
 
   const needsYouWorkItems = needsYouQuery.data ?? EMPTY_WORK_ITEMS;
-  const pendingInbox = pendingInboxQuery.data ?? EMPTY_INBOX_ITEMS;
+  const pendingInbox = pendingInboxQuery.data?.items ?? EMPTY_INBOX_ITEMS;
 
   const summary = useMemo(
     () => computeAttention({ needsYouWorkItems, pendingInbox }),
@@ -404,6 +439,7 @@ export function useAttention(enabled = true): UseAttentionResult {
     ...summary,
     needsYouWorkItems,
     pendingInbox,
+    isLoaded: needsYouQuery.isSuccess && pendingInboxQuery.isSuccess,
     isLoading: needsYouQuery.isLoading || pendingInboxQuery.isLoading,
     isFetching: needsYouQuery.isFetching || pendingInboxQuery.isFetching,
     error: needsYouQuery.error ?? pendingInboxQuery.error ?? null,

@@ -1,11 +1,15 @@
+import { partialMatchKey } from '@tanstack/react-query';
 import { describe, expect, it } from 'vitest';
 
 import {
+  attentionQueryKeys,
+  collectAttentionSessionIds,
   computeAttention,
   fetchAllAttentionPages,
   resolveAttentionWaitingSince,
 } from './use-attention';
 
+import { queryKeys, workItemQueryKeys } from '@/features/connection';
 import type { InboxItem, WorkItemView } from '@/lib/api';
 
 function makeWorkItem(overrides: Partial<WorkItemView> = {}): WorkItemView {
@@ -255,7 +259,7 @@ describe('use-attention pure model (Node)', () => {
     expect(summary.oldestWaitingAt).toBe('2026-12-20T06:00:00.000Z');
   });
 
-  it('falls back safely to created_at when waiting_since is missing, null, or blank', () => {
+  it('falls back safely to created_at when waiting_since is missing, null, blank, or unparseable', () => {
     const missingWaitingSince = makeWorkItem({
       id: 'wi_missing',
       waiting_since: undefined,
@@ -274,6 +278,12 @@ describe('use-attention pure model (Node)', () => {
       created_at: '2026-12-20T06:00:00.000Z',
       updated_at: '2026-12-22T18:00:00.000Z',
     });
+    const invalidWaitingSince = makeWorkItem({
+      id: 'wi_invalid',
+      waiting_since: 'not-a-valid-iso-timestamp',
+      created_at: '2026-12-20T05:30:00.000Z',
+      updated_at: '2026-12-22T20:00:00.000Z',
+    });
 
     expect(resolveAttentionWaitingSince(missingWaitingSince)).toBe(
       '2026-12-20T05:00:00.000Z',
@@ -284,10 +294,14 @@ describe('use-attention pure model (Node)', () => {
     expect(resolveAttentionWaitingSince(blankWaitingSince)).toBe(
       '2026-12-20T06:00:00.000Z',
     );
+    expect(resolveAttentionWaitingSince(invalidWaitingSince)).toBe(
+      '2026-12-20T05:30:00.000Z',
+    );
 
     const summary = computeAttention({
       needsYouWorkItems: [
         nullWaitingSince,
+        invalidWaitingSince,
         blankWaitingSince,
         missingWaitingSince,
       ],
@@ -296,10 +310,58 @@ describe('use-attention pure model (Node)', () => {
 
     expect(summary.items.map((item) => item.id)).toEqual([
       'work_item:wi_missing',
+      'work_item:wi_invalid',
       'work_item:wi_blank',
       'work_item:wi_null',
     ]);
     expect(summary.oldestWaitingAt).toBe('2026-12-20T05:00:00.000Z');
+  });
+
+  it('matches queryKeys.inbox() / ["inbox"] and workItemQueryKeys.all() under TanStack partialMatchKey', () => {
+    expect(
+      partialMatchKey(attentionQueryKeys.pendingInbox(), queryKeys.inbox()),
+    ).toBe(true);
+    expect(partialMatchKey(attentionQueryKeys.pendingInbox(), ['inbox'])).toBe(
+      true,
+    );
+    expect(
+      partialMatchKey(
+        attentionQueryKeys.needsYouWorkItems(),
+        workItemQueryKeys.all(),
+      ),
+    ).toBe(true);
+  });
+
+  it('collects session IDs from both work items and cross-session linkedInboxItems for sidebar collapse exemption', () => {
+    const workItem = makeWorkItem({
+      id: 'wi_cross_session',
+      session_id: 'sess_home',
+      pending_inbox_ids: ['inb_sub_a', 'inb_sub_b'],
+    });
+    const inboxSubA = makeInbox({
+      id: 'inb_sub_a',
+      kind: 'choice',
+      session_id: 'sess_child_a',
+      payload: { item_id: 'wi_cross_session' },
+      created_at: '2026-12-20T08:01:00.000Z',
+    });
+    const inboxSubB = makeInbox({
+      id: 'inb_sub_b',
+      kind: 'choice',
+      session_id: 'sess_child_b',
+      payload: { item_id: 'wi_cross_session' },
+      created_at: '2026-12-20T08:02:00.000Z',
+    });
+
+    const summary = computeAttention({
+      needsYouWorkItems: [workItem],
+      pendingInbox: [inboxSubA, inboxSubB],
+    });
+    const sessionIds = collectAttentionSessionIds(summary.items);
+
+    expect(sessionIds).toEqual(
+      new Set(['sess_home', 'sess_child_a', 'sess_child_b']),
+    );
   });
 
   it('returns empty summary cleanly when there are no pending items', () => {
