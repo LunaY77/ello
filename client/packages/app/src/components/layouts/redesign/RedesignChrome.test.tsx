@@ -857,22 +857,24 @@ describe('Redesign/01-Chrome', () => {
     expect(bgBtn).toHaveAttribute('aria-label', '3 个后台进程');
     expect(
       screen.getByTestId('redesign-bg-processes-compact').className,
-    ).toContain('@[560px]:hidden');
+    ).toContain('@[740px]:hidden');
     expect(
       screen.getByTestId('redesign-bg-processes-full').className,
-    ).toContain('@[560px]:inline');
+    ).toContain('@[740px]:inline');
 
     const sourceBadge = screen.getByTestId('redesign-zoom-session-source');
     expect(sourceBadge.className).toContain('bg-foreground/[0.06]');
     expect(sourceBadge.className).not.toContain('bg-paper-inset');
-    expect(sourceBadge.className).toContain('@[520px]:inline-flex');
+    expect(sourceBadge.className).not.toContain('shrink-0');
+    expect(sourceBadge.className).toContain('shrink');
+    expect(sourceBadge.className).toContain('@[750px]:inline-flex');
 
     const titleEl = screen.getByTestId('redesign-zoom-session-title');
     expect(titleEl.className).toContain('shrink');
     expect(titleEl.className).toContain('min-w-0');
     expect(titleEl.className).toContain('truncate');
     expect(
-      screen.getByTestId('redesign-session-menu-trigger'),
-    ).toBeInTheDocument();
+      screen.getByTestId('redesign-session-menu-trigger').className,
+    ).toContain('shrink-0');
   });
 });

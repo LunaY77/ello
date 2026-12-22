@@ -217,7 +217,7 @@ export function RedesignTopBar({
             aria-current={zoomLevel === 'bot-sessions' ? 'page' : undefined}
             onClick={onSelectBotSessions}
             className={cn(
-              'ello-press inline-flex h-[28px] max-w-[104px] min-w-[72px] shrink items-center gap-[6px] overflow-hidden rounded-[8px] pr-[10px] pl-[7px] text-[12.5px] font-medium whitespace-nowrap transition-colors duration-[120ms] @[520px]:max-w-[160px] @[640px]:max-w-[220px]',
+              'ello-press inline-flex h-[28px] max-w-[104px] min-w-[72px] shrink items-center gap-[6px] overflow-hidden rounded-[8px] pr-[10px] pl-[7px] text-[12.5px] font-medium whitespace-nowrap transition-colors duration-[120ms] @[520px]:max-w-[140px] @[640px]:max-w-[164px] @[820px]:max-w-[200px] @[940px]:max-w-[220px]',
               zoomLevel === 'bot-sessions'
                 ? 'bg-foreground text-background'
                 : 'bg-paper/70 text-muted-foreground shadow-paper-lift hover:bg-paper hover:text-foreground',
@@ -245,7 +245,7 @@ export function RedesignTopBar({
         ) : null}
 
         {showSessionSegment ? (
-          <div className="flex min-w-0 flex-1 items-center gap-[6px] overflow-hidden pl-[2px]">
+          <div className="flex min-w-[92px] flex-1 items-center gap-[6px] overflow-hidden pl-[2px]">
             <span
               data-testid="redesign-zoom-session-title"
               className="min-w-0 shrink truncate text-[13px] font-semibold text-foreground"
@@ -256,12 +256,14 @@ export function RedesignTopBar({
             {sessionSource ? (
               <span
                 data-testid="redesign-zoom-session-source"
-                className="hidden h-[22px] max-w-[150px] shrink-0 items-center truncate rounded-[6px] bg-foreground/[0.06] px-[8px] text-[11.5px] font-medium text-muted-foreground @[520px]:inline-flex"
+                className="hidden h-[22px] max-w-[124px] min-w-0 shrink items-center overflow-hidden rounded-[6px] bg-foreground/[0.06] px-[8px] text-[11.5px] font-medium text-muted-foreground @[750px]:inline-flex @[900px]:max-w-[150px]"
               >
-                {pick({
-                  zh: `来自 ${sessionSource}`,
-                  en: `from ${sessionSource}`,
-                })}
+                <span className="truncate">
+                  {pick({
+                    zh: `来自 ${sessionSource}`,
+                    en: `from ${sessionSource}`,
+                  })}
+                </span>
               </span>
             ) : null}
 
@@ -290,7 +292,7 @@ export function RedesignTopBar({
         ) : null}
       </nav>
 
-      {/* 右侧：后台进程计数胶囊（窄顶栏 < 560px 自动收敛为呼吸点 + 数字微标，完整文案放入 Tooltip）+ 新建会话「+」 */}
+      {/* 右侧：后台进程计数胶囊（窄中宽顶栏 < 740px 收敛为呼吸点 + 数字微标，完整文案放入 Tooltip）+ 新建会话「+」 */}
       <div className="app-no-drag ml-auto flex shrink-0 items-center gap-[4px]">
         {backgroundProcessCount > 0 ? (
           <Tooltip>
@@ -300,7 +302,7 @@ export function RedesignTopBar({
                 data-testid="redesign-bg-processes"
                 aria-label={bgProcessLabel}
                 onClick={onOpenBackgroundProcesses}
-                className="ello-press inline-flex h-[28px] shrink-0 items-center gap-[6px] rounded-[8px] px-[8px] text-[12px] font-medium whitespace-nowrap text-muted-foreground transition-colors duration-[120ms] hover:bg-foreground/[0.05] hover:text-foreground @[560px]:px-[9px]"
+                className="ello-press inline-flex h-[28px] shrink-0 items-center gap-[6px] rounded-[8px] px-[8px] text-[12px] font-medium whitespace-nowrap text-muted-foreground transition-colors duration-[120ms] hover:bg-foreground/[0.05] hover:text-foreground @[740px]:px-[9px]"
               >
                 <span
                   aria-hidden="true"
@@ -308,13 +310,13 @@ export function RedesignTopBar({
                 />
                 <span
                   data-testid="redesign-bg-processes-compact"
-                  className="tabular-nums @[560px]:hidden"
+                  className="tabular-nums @[740px]:hidden"
                 >
                   {backgroundProcessCount}
                 </span>
                 <span
                   data-testid="redesign-bg-processes-full"
-                  className="hidden tabular-nums @[560px]:inline"
+                  className="hidden tabular-nums @[740px]:inline"
                 >
                   {bgProcessLabel}
                 </span>
