@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
 import {
-  computeVirtualLaneWindow,
   countAttentionItemsByBot,
   deriveBotLaneStatus,
   findDuplicateAttentionItemIds,
@@ -272,37 +271,97 @@ describe('all-bots pure logic (Node)', () => {
     }
   });
 
-  it('slices 20-bot virtualization window deterministically with overscan and eager mount bounds', () => {
-    const initial = computeVirtualLaneWindow(20, 0, 6, 2);
-    expect(initial).toEqual({
-      startIndex: 0,
-      endIndex: 8,
-      renderedCount: 8,
-      hiddenBeforeCount: 0,
-      hiddenAfterCount: 12,
-    });
+  it('enforces needs_you > failed > running > none priority and clamps non-finite/negative attention counts safely', () => {
+    const failedBotWithNoAttention: AllBotsLaneModel = {
+      id: 'bot-failed-clean',
+      name: '后端',
+      status: 'failed',
+      sessions: [makeSession({ id: 's-quiet', state: 'quiet' })],
+    };
 
-    const middle = computeVirtualLaneWindow(20, 8, 6, 2);
-    expect(middle).toEqual({
-      startIndex: 6,
-      endIndex: 16,
-      renderedCount: 10,
-      hiddenBeforeCount: 6,
-      hiddenAfterCount: 4,
-    });
+    // 纯失败态且无待处理时返回 failed
+    expect(deriveBotLaneStatus(failedBotWithNoAttention, 0)).toBe('failed');
 
-    const tail = computeVirtualLaneWindow(20, 17, 6, 2);
-    expect(tail).toEqual({
-      startIndex: 15,
-      endIndex: 20,
-      renderedCount: 5,
-      hiddenBeforeCount: 15,
-      hiddenAfterCount: 0,
-    });
+    // 失败态 Bot 同时存在待处理项（来自快捷区、bot.attentionCount 或 asking 会话）时，严禁遮蔽 P0 needs_you
+    expect(deriveBotLaneStatus(failedBotWithNoAttention, 1)).toBe('needs_you');
+    expect(
+      deriveBotLaneStatus(
+        { ...failedBotWithNoAttention, attentionCount: 2 },
+        0,
+      ),
+    ).toBe('needs_you');
+    expect(
+      deriveBotLaneStatus(
+        {
+          ...failedBotWithNoAttention,
+          sessions: [makeSession({ id: 's-asking', state: 'asking' })],
+        },
+        0,
+      ),
+    ).toBe('needs_you');
 
-    expect(computeVirtualLaneWindow(0, 0, 6, 2).renderedCount).toBe(0);
+    // NaN / Infinity / 负数 attentionCount 严格夹逼归 0，不污染状态推导与折叠态计数
+    const malformedGroup: AllBotsFolderGroup = {
+      id: 'folder-malformed',
+      name: '异常数值防御',
+      bots: [
+        {
+          id: 'bot-nan',
+          name: 'BotNaN',
+          attentionCount: Number.NaN,
+          sessions: [],
+        },
+        {
+          id: 'bot-neg',
+          name: 'BotNeg',
+          attentionCount: -7,
+          sessions: [],
+        },
+        {
+          id: 'bot-inf',
+          name: 'BotInf',
+          attentionCount: Number.POSITIVE_INFINITY,
+          sessions: [makeSession({ id: 's-valid-ask', state: 'asking' })],
+        },
+      ],
+    };
+
+    const [botNan, botNeg, botInf] = malformedGroup.bots;
+    expect(botNan).toBeDefined();
+    expect(botNeg).toBeDefined();
+    expect(botInf).toBeDefined();
+    if (botNan && botNeg && botInf) {
+      expect(deriveBotLaneStatus(botNan, Number.NaN)).toBe('none');
+      expect(deriveBotLaneStatus(botNeg, -3)).toBe('none');
+      expect(deriveBotLaneStatus(botInf, Number.POSITIVE_INFINITY)).toBe(
+        'needs_you',
+      );
+    }
+
+    const summary = summarizeCollapsedFolder(
+      malformedGroup,
+      new Map([
+        ['bot-nan', Number.NaN],
+        ['bot-neg', -4],
+      ]),
+    );
+    expect(summary.attentionCount).toBe(1);
+    expect(Number.isFinite(summary.attentionCount)).toBe(true);
+  });
+
+  it('evaluates eager lane mounting thresholds safely including disabled and non-finite bounds', () => {
+    expect(shouldEagerlyMountLane(0)).toBe(true);
     expect(shouldEagerlyMountLane(5, { initialEagerCount: 6 })).toBe(true);
     expect(shouldEagerlyMountLane(6, { initialEagerCount: 6 })).toBe(false);
     expect(shouldEagerlyMountLane(19, { enabled: false })).toBe(true);
+    // 非法或 <= 0 上限自动回退安全下界
+    expect(shouldEagerlyMountLane(0, { initialEagerCount: 0 })).toBe(true);
+    expect(shouldEagerlyMountLane(1, { initialEagerCount: 0 })).toBe(false);
+    expect(shouldEagerlyMountLane(5, { initialEagerCount: Number.NaN })).toBe(
+      true,
+    );
+    expect(shouldEagerlyMountLane(6, { initialEagerCount: Number.NaN })).toBe(
+      false,
+    );
   });
 });

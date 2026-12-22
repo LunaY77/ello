@@ -4,7 +4,6 @@
  */
 
 export {
-  computeVirtualLaneWindow,
   countAttentionItemsByBot,
   DEFAULT_INITIAL_EAGER_LANES,
   DEFAULT_VIRTUAL_ROOT_MARGIN,
@@ -29,7 +28,6 @@ export {
   type AttentionShortcutSelection,
   type FolderCollapsedSummary,
   type LanePreviewSelection,
-  type VirtualLaneWindow,
 } from './all-bots-types';
 export { AllBotsCanvas } from './AllBotsCanvas';
 export {

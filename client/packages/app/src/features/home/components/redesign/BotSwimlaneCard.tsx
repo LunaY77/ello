@@ -108,7 +108,7 @@ export interface BotSwimlaneCardProps {
  * - 泳道头：`32px` `BotAvatar`（带径向镂空状态角标）+ Bot 纯名（零 `@`）+ 精简暂停/离线徽标 + 可选状态摘要与最近活跃时间；
  * - 泳道主体：直接 100% 复用共享 `SessionThumbnailCard`（`size="overview"`），最多横排 3 张 + 尾部柔和虚线「另外 N 个」卡；
  * - 零会话时渲染安静占位与「开始新对话」动作按钮；暂停态仅柔和降噪头像与标出精简徽标，严禁降低文字对比度；
- * - 横排容器预留 `-mx-2 -mb-2 px-2 pt-2 pb-3` 充裕内距，确保聚焦环与悬停浮起阴影四边圆角完整零裁切。
+ * - 横排容器预留 `-mx-2 -mt-1 -mb-2 px-2 pt-3 pb-3` 充裕内距，确保聚焦环与卡片上浮悬停阴影四边完整零裁切。
  */
 export function BotSwimlaneCard({
   bot,
@@ -254,7 +254,7 @@ export function BotSwimlaneCard({
       ) : (
         <div
           data-slot="bot-swimlane-strip"
-          className="-mx-2 -mb-2 flex items-start gap-2.5 overflow-x-auto px-2 pt-2 pb-3"
+          className="-mx-2 -mt-1 -mb-2 flex items-start gap-2.5 overflow-x-auto px-2 pt-3 pb-3"
         >
           {preview.visibleSessions.map((session) => (
             <SessionThumbnailCard

@@ -28,12 +28,13 @@ import { useI18n } from '@/hooks/use-i18n';
 import { cn } from '@/utils/cn';
 
 /**
- * 视口懒渲染泳道槽位：
+ * 视口懒渲染泳道槽位（基于 `IntersectionObserver` 预热懒挂载）：
  * - 首屏前 `initialEagerCount` 条泳道直接挂载，零首屏闪烁；
- * - 超出首屏的泳道在具备 `IntersectionObserver` 的浏览器环境先渲染等高轻骨架（零缩略图挂载），
+ * - 超出首屏的泳道在具备 `IntersectionObserver` 的浏览器环境先渲染 `min-h-[200px]` 等高轻骨架（零缩略图挂载），
  *   进入 `rootMargin` 预热区后原地挂载真实 `BotSwimlaneCard`；
- * - 配合 `content-visibility: auto` 与 `contain-intrinsic-size`，在 20 Bot / 100+ 会话规模下保持零掉帧，
- *   并在无 `IntersectionObserver`（如默认 jsdom）环境优雅降级为直渲染。
+ * - 一旦某条泳道完成挂载（无论源自首屏 `eager`、上方折叠后前移或视口命中），挂载态永久锁存，
+ *   避免上方折叠分组展开或头部新增 Bot 令 `laneIndex` 后移时闪回骨架、丢失焦点与横向滚动位置；
+ * - 在无 `IntersectionObserver`（如未注入桩的 jsdom）环境自动优雅降级为直渲染。
  */
 function LazySwimlaneSlot({
   bot,
@@ -61,19 +62,22 @@ function LazySwimlaneSlot({
   const shouldDefer = canObserve && !eager;
   const rootMargin = virtualization?.rootMargin ?? DEFAULT_VIRTUAL_ROOT_MARGIN;
 
-  const [hasEnteredViewport, setHasEnteredViewport] = useState(false);
+  const [hasMounted, setHasMounted] = useState<boolean>(() => !shouldDefer);
+  if (!hasMounted && !shouldDefer) {
+    setHasMounted(true);
+  }
   const slotRef = useRef<HTMLDivElement | null>(null);
-  const isMounted = !shouldDefer || hasEnteredViewport;
+  const isMounted = hasMounted || !shouldDefer;
 
   useEffect(() => {
-    if (!shouldDefer || hasEnteredViewport) return;
+    if (isMounted) return;
     const node = slotRef.current;
     if (!node || typeof IntersectionObserver === 'undefined') return;
 
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries.some((entry) => entry.isIntersecting)) {
-          setHasEnteredViewport(true);
+          setHasMounted(true);
           observer.disconnect();
         }
       },
@@ -83,7 +87,7 @@ function LazySwimlaneSlot({
     return () => {
       observer.disconnect();
     };
-  }, [hasEnteredViewport, rootMargin, shouldDefer]);
+  }, [isMounted, rootMargin]);
 
   const pureBotName = formatPureBotName(bot.name, bot.id);
 
@@ -107,7 +111,7 @@ function LazySwimlaneSlot({
         <article
           aria-label={pureBotName}
           data-testid={`bot-swimlane-placeholder-${bot.id}`}
-          className="flex min-h-[192px] min-w-0 flex-col gap-2"
+          className="flex min-h-[200px] min-w-0 flex-col gap-2"
         >
           <div className="flex h-9 items-center gap-2.5">
             <Skeleton className="size-8 shrink-0 rounded-[var(--radius-md)] bg-paper shadow-[var(--paper-lift)]" />
@@ -115,7 +119,10 @@ function LazySwimlaneSlot({
               {pureBotName}
             </span>
           </div>
-          <div aria-hidden="true" className="flex items-start gap-2.5 pt-1">
+          <div
+            aria-hidden="true"
+            className="flex items-start gap-2.5 overflow-hidden pt-2"
+          >
             <Skeleton className="h-[116px] w-[184px] shrink-0 rounded-[var(--radius-xl)] bg-paper shadow-[var(--paper-lift)]" />
             <Skeleton className="h-[116px] w-[184px] shrink-0 rounded-[var(--radius-xl)] bg-paper shadow-[var(--paper-lift)]" />
           </div>
@@ -131,8 +138,8 @@ function LazySwimlaneSlot({
  * - 顶部「等你处理」快捷区（0 条时整块不渲染；最多展示前 6 条 + 「查看全部 N 项 ↗」；严格以 `itemId` 为 key）；
  * - 下方原分组完整保留（`未分组` + 各用户文件夹），绝不因产生 `Needs you` 将 Bot 从原分组抽走；
  * - 支持分组折叠/展开（折叠态保留分组名、Bot 数量、紧凑头像叠层与待处理微标）；
- * - 容器自适应响应式泳道栅格（`>=1280px` 双列 `minmax(560px, 1fr)`，`960px/720px` 平滑退让单列零横向溢出）；
- * - 内置 `IntersectionObserver` + `content-visibility: auto` 视口懒渲染，保障 20 Bot / 100+ 会话零掉帧与 0 真 `Transcript` 挂载。
+ * - 容器自适应响应式泳道栅格（列下限 `672px`，`>=1440px` 双列零裁切，`1280px/960px/720px` 平滑退让单列零横向溢出）；
+ * - 内置 `IntersectionObserver` 预热懒渲染（已挂载态永久锁存），保障 20 Bot / 100+ 会话零掉帧与 0 真 `Transcript` 挂载。
  */
 export function AllBotsCanvas({
   groups,
@@ -423,6 +430,12 @@ export function AllBotsCanvas({
                                     className="size-1.5 shrink-0 rounded-full bg-warning-dot"
                                   />
                                   <span>{summary.attentionCount}</span>
+                                  <span className="sr-only">
+                                    {pick({
+                                      zh: ' 项等你处理',
+                                      en: ' needs you',
+                                    })}
+                                  </span>
                                 </span>
                               ) : null}
                             </span>
@@ -436,7 +449,7 @@ export function AllBotsCanvas({
                         />
                       </div>
 
-                      {/* 展开态泳道响应式栅格：宽屏 >=1280px 自动双列 minmax(560px, 1fr)，中窄屏退让单列；单 Bot 自然全宽不显空荡 */}
+                      {/* 展开态泳道响应式栅格：列下限 672px（3×184 + 3×10 + 88 = 670px），>=1440px 双列零裁切，1280/960/720px 平滑退让单列；单 Bot 自然全宽 */}
                       {!collapsed ? (
                         <div
                           id={panelId}
@@ -445,7 +458,7 @@ export function AllBotsCanvas({
                             'grid min-w-0 gap-x-[26px] gap-y-4',
                             isSingleBotGroup
                               ? 'grid-cols-1'
-                              : 'grid-cols-[repeat(auto-fill,minmax(min(560px,100%),1fr))]',
+                              : 'grid-cols-[repeat(auto-fill,minmax(min(672px,100%),1fr))]',
                           )}
                         >
                           {group.bots.map((bot, idx) => (

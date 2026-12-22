@@ -92,7 +92,7 @@ export interface AllBotsFolderGroup {
 /** 顶部连接状态横幅语义。 */
 export type AllBotsConnectionState = 'connected' | 'reconnecting' | 'offline';
 
-/** 20 Bot / 100+ 会话视口懒渲染与窗口切片参数。 */
+/** 20 Bot / 100+ 会话视口懒渲染配置（基于 `IntersectionObserver` 预热懒挂载）。 */
 export interface AllBotsVirtualizationConfig {
   /** 是否启用视口懒渲染（默认 `true`；在无 `IntersectionObserver` 环境自动优雅降级为直渲染）。 */
   readonly enabled?: boolean;
@@ -100,8 +100,6 @@ export interface AllBotsVirtualizationConfig {
   readonly initialEagerCount?: number;
   /** `IntersectionObserver` 预热缓冲边距（默认 `'320px 0px'`）。 */
   readonly rootMargin?: string;
-  /** 窗口切片计算时的上下预热行/项数（默认 `2`）。 */
-  readonly overscanCount?: number;
 }
 
 /** 「所有 Bot」总览画布主组件 Props。 */
@@ -169,13 +167,11 @@ export interface FolderCollapsedSummary {
   readonly extraBotCount: number;
 }
 
-/** 虚拟化窗口切片区间 `[startIndex, endIndex)`。 */
-export interface VirtualLaneWindow {
-  readonly startIndex: number;
-  readonly endIndex: number;
-  readonly renderedCount: number;
-  readonly hiddenBeforeCount: number;
-  readonly hiddenAfterCount: number;
+function clampNonNegativeInt(value: number | null | undefined): number {
+  if (value === undefined || value === null || !Number.isFinite(value)) {
+    return 0;
+  }
+  return Math.max(0, Math.floor(value));
 }
 
 function parseTimestampMs(iso: string | null | undefined): number {
@@ -247,10 +243,7 @@ export function selectAttentionShortcuts(
   });
 
   const visibleItems = deduped.slice(0, safeLimit);
-  const declaredTotal =
-    totalAttentionCount !== undefined && Number.isFinite(totalAttentionCount)
-      ? Math.max(0, Math.floor(totalAttentionCount))
-      : 0;
+  const declaredTotal = clampNonNegativeInt(totalAttentionCount);
   const totalCount = Math.max(declaredTotal, deduped.length);
   const overflowCount = Math.max(0, totalCount - visibleItems.length);
 
@@ -298,10 +291,7 @@ export function selectLanePreviewSessions(
   });
 
   const visibleSessions = activePool.slice(0, safeLimit);
-  const declaredTotal =
-    totalSessionCount !== undefined && Number.isFinite(totalSessionCount)
-      ? Math.max(0, Math.floor(totalSessionCount))
-      : 0;
+  const declaredTotal = clampNonNegativeInt(totalSessionCount);
   const effectiveTotal = Math.max(declaredTotal, activePool.length);
   const overflowCount = Math.max(0, effectiveTotal - visibleSessions.length);
 
@@ -383,23 +373,24 @@ export function countAttentionItemsByBot(
   return counts;
 }
 
-/** 推导单个 Bot 泳道头头像的状态角标（`needs_you > failed > running > none`）。 */
+/** 推导单个 Bot 泳道头头像的状态角标（严格遵循 `needs_you > failed > running > none`）。 */
 export function deriveBotLaneStatus(
   bot: AllBotsLaneModel,
   attentionCountForBot = 0,
 ): AllBotsBotStatus {
-  if (bot.status === 'failed') return 'failed';
-
   const askingSessionCount = bot.sessions.filter(
     (session) => !session.archived && session.state === 'asking',
   ).length;
   const effectiveAttention = Math.max(
-    attentionCountForBot,
-    bot.attentionCount ?? 0,
+    clampNonNegativeInt(attentionCountForBot),
+    clampNonNegativeInt(bot.attentionCount),
     askingSessionCount,
   );
   if (bot.status === 'needs_you' || effectiveAttention > 0) {
     return 'needs_you';
+  }
+  if (bot.status === 'failed') {
+    return 'failed';
   }
   if (bot.paused) {
     return 'none';
@@ -422,15 +413,12 @@ export function summarizeCollapsedFolder(
 ): FolderCollapsedSummary {
   let attentionCount = 0;
   for (const bot of group.bots) {
-    const fromShortcuts = attentionByBot.get(bot.id) ?? 0;
+    const fromShortcuts = clampNonNegativeInt(attentionByBot.get(bot.id));
+    const fromBot = clampNonNegativeInt(bot.attentionCount);
     const fromAsking = bot.sessions.filter(
       (session) => !session.archived && session.state === 'asking',
     ).length;
-    attentionCount += Math.max(
-      fromShortcuts,
-      bot.attentionCount ?? 0,
-      fromAsking,
-    );
+    attentionCount += Math.max(fromShortcuts, fromBot, fromAsking);
   }
 
   const previewBots = group.bots.slice(0, MAX_COLLAPSED_FOLDER_AVATARS);
@@ -444,58 +432,16 @@ export function summarizeCollapsedFolder(
   };
 }
 
-/**
- * 计算 20 Bot / 100+ 会话的虚拟化渲染窗口切片 `[startIndex, endIndex)`：
- * - 支持任意可视区起点与条数 + `overscanCount` 上下预热；
- * - 保证区间合法且单调夹逼在 `[0, totalLanes]` 内。
- */
-export function computeVirtualLaneWindow(
-  totalLanes: number,
-  viewportStartIndex: number,
-  viewportVisibleCount: number,
-  overscanCount = 2,
-): VirtualLaneWindow {
-  const safeTotal = Math.max(0, Math.floor(totalLanes));
-  if (safeTotal === 0) {
-    return {
-      startIndex: 0,
-      endIndex: 0,
-      renderedCount: 0,
-      hiddenBeforeCount: 0,
-      hiddenAfterCount: 0,
-    };
-  }
-
-  const safeStart = Math.max(
-    0,
-    Math.min(safeTotal, Math.floor(viewportStartIndex)),
-  );
-  const safeVisible = Math.max(1, Math.floor(viewportVisibleCount));
-  const safeOverscan = Math.max(0, Math.floor(overscanCount));
-
-  const startIndex = Math.max(0, safeStart - safeOverscan);
-  const endIndex = Math.min(safeTotal, safeStart + safeVisible + safeOverscan);
-
-  return {
-    startIndex,
-    endIndex,
-    renderedCount: Math.max(0, endIndex - startIndex),
-    hiddenBeforeCount: startIndex,
-    hiddenAfterCount: Math.max(0, safeTotal - endIndex),
-  };
-}
-
 /** 判定某条泳道是否应在首屏立即挂载（不满足时先以等高占位等待 `IntersectionObserver` 触发）。 */
 export function shouldEagerlyMountLane(
   laneIndex: number,
   virtualization?: AllBotsVirtualizationConfig,
 ): boolean {
   if (virtualization?.enabled === false) return true;
-  const eagerLimit = Math.max(
-    1,
-    Math.floor(
-      virtualization?.initialEagerCount ?? DEFAULT_INITIAL_EAGER_LANES,
-    ),
-  );
+  const rawLimit = virtualization?.initialEagerCount;
+  const eagerLimit =
+    rawLimit !== undefined && Number.isFinite(rawLimit)
+      ? Math.max(1, Math.floor(rawLimit))
+      : DEFAULT_INITIAL_EAGER_LANES;
   return laneIndex < eagerLimit;
 }

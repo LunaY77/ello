@@ -327,12 +327,58 @@ describe('AllBotsCanvas', () => {
     ).toBeInTheDocument();
     expect(
       screen.getByTestId('all-bots-folder-attention-badge-folder-rd'),
-    ).toHaveTextContent('1');
+    ).toHaveTextContent('1 项等你处理');
 
     // 再次点击展开
     await user.click(toggleBtn);
     expect(onToggleFolderCollapse).toHaveBeenLastCalledWith('folder-rd', false);
     expect(screen.getByTestId('bot-swimlane-bot-backend')).toBeInTheDocument();
+  });
+
+  it('supports controlled collapsedFolderIds passed as both Set and string[]', async () => {
+    const user = userEvent.setup();
+    const onToggleFolderCollapse = vi.fn();
+
+    const { rerender } = render(
+      <AllBotsCanvas
+        groups={buildBaseGroups()}
+        collapsedFolderIds={new Set(['folder-rd'])}
+        onToggleFolderCollapse={onToggleFolderCollapse}
+        now={FIXED_NOW}
+      />,
+    );
+
+    expect(
+      screen.queryByTestId('bot-swimlane-bot-backend'),
+    ).not.toBeInTheDocument();
+    await user.click(screen.getByTestId('all-bots-folder-toggle-folder-rd'));
+    expect(onToggleFolderCollapse).toHaveBeenCalledWith('folder-rd', false);
+    // 受控模式自身不私改折叠态
+    expect(
+      screen.queryByTestId('bot-swimlane-bot-backend'),
+    ).not.toBeInTheDocument();
+
+    rerender(
+      <AllBotsCanvas
+        groups={buildBaseGroups()}
+        collapsedFolderIds={[]}
+        onToggleFolderCollapse={onToggleFolderCollapse}
+        now={FIXED_NOW}
+      />,
+    );
+    expect(screen.getByTestId('bot-swimlane-bot-backend')).toBeInTheDocument();
+
+    rerender(
+      <AllBotsCanvas
+        groups={buildBaseGroups()}
+        collapsedFolderIds={['folder-rd']}
+        onToggleFolderCollapse={onToggleFolderCollapse}
+        now={FIXED_NOW}
+      />,
+    );
+    expect(
+      screen.queryByTestId('bot-swimlane-bot-backend'),
+    ).not.toBeInTheDocument();
   });
 
   it('renders 0-Bot empty state without empty folder headers, single-bot state, and offline banner keeping lanes readable', async () => {
@@ -454,6 +500,106 @@ describe('AllBotsCanvas', () => {
 
     render(<AllBotsCanvas groups={buildTwentyBotGroups()} now={FIXED_NOW} />);
     expect(screen.getAllByTestId(/^bot-swimlane-bot-/)).toHaveLength(20);
+  });
+
+  it('latches mounted swimlanes so expanding an upper folder never reverts mounted lanes back to skeleton placeholders', async () => {
+    const user = userEvent.setup();
+
+    class PassiveIntersectionObserver implements IntersectionObserver {
+      readonly root = null;
+      readonly rootMargin = '320px 0px';
+      readonly thresholds = [0];
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+      takeRecords(): IntersectionObserverEntry[] {
+        return [];
+      }
+    }
+
+    vi.stubGlobal('IntersectionObserver', PassiveIntersectionObserver);
+
+    const makeBot = (id: string) => ({
+      id,
+      name: id,
+      avatar: 'preset:backend',
+      updatedAt: minutesAgo(2),
+      sessions: [
+        {
+          id: `${id}-home`,
+          title: 'Home',
+          kind: 'home' as const,
+          lastMessagePreview: 'Ready',
+          state: 'quiet' as const,
+          updatedAt: minutesAgo(2),
+        },
+      ],
+    });
+
+    const twoFolderGroups: AllBotsFolderGroup[] = [
+      {
+        id: 'folder-top',
+        name: '上方分组',
+        order: 1,
+        bots: [makeBot('top-1'), makeBot('top-2'), makeBot('top-3')],
+      },
+      {
+        id: 'folder-bottom',
+        name: '下方分组',
+        order: 2,
+        bots: [makeBot('bot-a'), makeBot('bot-b'), makeBot('bot-c')],
+      },
+    ];
+
+    // 场景 A：上方分组初始折叠 -> 下方 3 条泳道处于首屏 laneIndex 0..2 直接挂载；
+    // 展开上方分组后下方泳道 laneIndex 后移至 3..5（越过 initialEagerCount=3），已挂载泳道绝不回退骨架
+    const { unmount } = render(
+      <AllBotsCanvas
+        groups={twoFolderGroups}
+        defaultCollapsedFolderIds={['folder-top']}
+        virtualization={{ enabled: true, initialEagerCount: 3 }}
+        now={FIXED_NOW}
+      />,
+    );
+
+    expect(screen.getByTestId('bot-swimlane-bot-a')).toBeInTheDocument();
+    expect(screen.getByTestId('bot-swimlane-bot-b')).toBeInTheDocument();
+    expect(screen.getByTestId('bot-swimlane-bot-c')).toBeInTheDocument();
+
+    await user.click(screen.getByTestId('all-bots-folder-toggle-folder-top'));
+
+    expect(screen.getByTestId('bot-swimlane-top-1')).toBeInTheDocument();
+    expect(screen.getByTestId('bot-swimlane-bot-a')).toBeInTheDocument();
+    expect(screen.getByTestId('bot-swimlane-bot-b')).toBeInTheDocument();
+    expect(screen.getByTestId('bot-swimlane-bot-c')).toBeInTheDocument();
+    expect(
+      screen.queryByTestId('bot-swimlane-placeholder-bot-a'),
+    ).not.toBeInTheDocument();
+
+    unmount();
+
+    // 场景 B：上方初始展开 -> 下方 3 条初始为占位；折叠上方后下方前移挂载并锁存；再次展开上方后下方仍保持挂载不回退
+    render(
+      <AllBotsCanvas
+        groups={twoFolderGroups}
+        virtualization={{ enabled: true, initialEagerCount: 3 }}
+        now={FIXED_NOW}
+      />,
+    );
+
+    expect(
+      screen.getByTestId('bot-swimlane-placeholder-bot-a'),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByTestId('all-bots-folder-toggle-folder-top'));
+    expect(screen.getByTestId('bot-swimlane-bot-a')).toBeInTheDocument();
+
+    await user.click(screen.getByTestId('all-bots-folder-toggle-folder-top'));
+    expect(screen.getByTestId('bot-swimlane-top-1')).toBeInTheDocument();
+    expect(screen.getByTestId('bot-swimlane-bot-a')).toBeInTheDocument();
+    expect(
+      screen.queryByTestId('bot-swimlane-placeholder-bot-a'),
+    ).not.toBeInTheDocument();
   });
 
   it('switches cleanly to English across attention strip, offline banner, folders, lanes, and empty state with zero Chinese leakage', () => {

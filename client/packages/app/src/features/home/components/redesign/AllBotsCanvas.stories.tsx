@@ -12,6 +12,7 @@ import {
 import { AllBotsCanvas } from './AllBotsCanvas';
 
 import type { SessionThumbnailItem } from '@/features/sessions';
+import { useI18n } from '@/hooks/use-i18n';
 import { cn } from '@/utils/cn';
 
 const FIXED_NOW = Date.parse('2026-12-22T12:00:00.000Z');
@@ -649,105 +650,115 @@ export const ZeroBotsEmptyReady: Story = {
     attentionItems: [],
   },
   render: (args) => (
-    <div className="min-h-[560px]">
-      <AllBotsCanvas {...args} className="min-h-[560px]" />
+    <div className="min-h-screen">
+      <AllBotsCanvas {...args} className="min-h-screen" />
     </div>
   ),
 };
 
+function SingleBotPausedAndOfflineShowcase(args: AllBotsCanvasProps) {
+  const { pick } = useI18n();
+
+  const singleBotGroup: AllBotsFolderGroup[] = [
+    {
+      id: UNGROUPED_FOLDER_ID,
+      name: '',
+      isUngrouped: true,
+      bots: [MULTI_FOLDER_GROUPS[1]?.bots[0]].filter(
+        (bot): bot is AllBotsLaneModel => Boolean(bot),
+      ),
+    },
+  ];
+
+  const pausedAndOfflineGroups: AllBotsFolderGroup[] = [
+    {
+      id: 'folder-paused-offline',
+      name: pick({ zh: '已暂停与待激活', en: 'Paused & standby' }),
+      order: 1,
+      bots: [
+        {
+          id: 'bot-paused-active-history',
+          name: '调研',
+          avatar: 'preset:researcher',
+          summary: '竞品分析已归档，当前暂停接收新委派',
+          updatedAt: hoursAgo(3),
+          paused: true,
+          totalSessionCount: 5,
+          sessions: [
+            {
+              id: 'paused-s-1',
+              title: '主对话',
+              kind: 'home',
+              lastMessagePreview: '已完成 4 款桌面端工作台交互模式拆解报告。',
+              state: 'quiet',
+              updatedAt: hoursAgo(3),
+            },
+            {
+              id: 'paused-s-2',
+              title: '大列表滚动性能评估',
+              kind: 'delegation',
+              originBotId: 'bot-lead',
+              originBotName: '主控',
+              originBotAvatar: 'preset:lead',
+              lastMessagePreview:
+                '建议采用轻量视口按需加载方案，兼顾滚动流畅与低内存占用。',
+              state: 'quiet',
+              updatedAt: hoursAgo(6),
+            },
+          ],
+        },
+        {
+          id: 'bot-offline-zero',
+          name: '新实验节点',
+          avatar: 'preset:ops',
+          summary: '等待远端工作节点上线',
+          paused: true,
+          offline: true,
+          sessions: [],
+          totalSessionCount: 0,
+        },
+      ],
+    },
+  ];
+
+  return (
+    <div className="flex flex-col gap-6 bg-background p-4">
+      <div className="overflow-hidden rounded-[var(--radius-paper)] border border-border">
+        <div className="border-b border-border bg-card px-4 py-2 text-xs font-medium text-muted-foreground">
+          {pick({
+            zh: '单 Bot 态（自然全宽舒展）',
+            en: 'Single bot (full-width layout)',
+          })}
+        </div>
+        <AllBotsCanvas
+          {...args}
+          groups={singleBotGroup}
+          attentionItems={[]}
+          connectionState="connected"
+        />
+      </div>
+
+      <div className="overflow-hidden rounded-[var(--radius-paper)] border border-border">
+        <div className="border-b border-border bg-card px-4 py-2 text-xs font-medium text-muted-foreground">
+          {pick({
+            zh: '已暂停 Bot + 0 会话占位 + 服务断线横幅（缓存可读）',
+            en: 'Paused bot + empty session placeholder + offline banner (cached lanes readable)',
+          })}
+        </div>
+        <AllBotsCanvas
+          {...args}
+          groups={pausedAndOfflineGroups}
+          attentionItems={[]}
+          connectionState="offline"
+        />
+      </div>
+    </div>
+  );
+}
+
 /** 5. 组合态：单 Bot 自然全宽舒展、已暂停 Bot、0 会话 Bot 占位与顶部服务断线横幅。 */
 export const SingleBotPausedAndOffline: Story = {
-  render: (args) => {
-    const singleBotGroup: AllBotsFolderGroup[] = [
-      {
-        id: UNGROUPED_FOLDER_ID,
-        name: '',
-        isUngrouped: true,
-        bots: [MULTI_FOLDER_GROUPS[1]?.bots[0]].filter(
-          (bot): bot is AllBotsLaneModel => Boolean(bot),
-        ),
-      },
-    ];
-
-    const pausedAndOfflineGroups: AllBotsFolderGroup[] = [
-      {
-        id: 'folder-paused-offline',
-        name: '已暂停与待激活',
-        order: 1,
-        bots: [
-          {
-            id: 'bot-paused-active-history',
-            name: '调研',
-            avatar: 'preset:researcher',
-            summary: '竞品分析已归档，当前暂停接收新委派',
-            updatedAt: hoursAgo(3),
-            paused: true,
-            totalSessionCount: 5,
-            sessions: [
-              {
-                id: 'paused-s-1',
-                title: '主对话',
-                kind: 'home',
-                lastMessagePreview: '已完成 4 款桌面端工作台交互模式拆解报告。',
-                state: 'quiet',
-                updatedAt: hoursAgo(3),
-              },
-              {
-                id: 'paused-s-2',
-                title: '虚拟滚动选型评估',
-                kind: 'delegation',
-                originBotId: 'bot-lead',
-                originBotName: '主控',
-                originBotAvatar: 'preset:lead',
-                lastMessagePreview:
-                  '建议采用 IntersectionObserver + content-visibility 轻量方案。',
-                state: 'quiet',
-                updatedAt: hoursAgo(6),
-              },
-            ],
-          },
-          {
-            id: 'bot-offline-zero',
-            name: '新实验节点',
-            avatar: 'preset:ops',
-            summary: '等待远端工作节点上线',
-            paused: true,
-            offline: true,
-            sessions: [],
-            totalSessionCount: 0,
-          },
-        ],
-      },
-    ];
-
-    return (
-      <div className="flex flex-col gap-6 bg-background p-4">
-        <div className="overflow-hidden rounded-[var(--radius-paper)] border border-border">
-          <div className="border-b border-border bg-card px-4 py-2 text-xs font-medium text-muted-foreground">
-            单 Bot 态（自然全宽舒展）
-          </div>
-          <AllBotsCanvas
-            {...args}
-            groups={singleBotGroup}
-            attentionItems={[]}
-            connectionState="connected"
-          />
-        </div>
-
-        <div className="overflow-hidden rounded-[var(--radius-paper)] border border-border">
-          <div className="border-b border-border bg-card px-4 py-2 text-xs font-medium text-muted-foreground">
-            已暂停 Bot + 0 会话占位 + 服务断线横幅（缓存可读）
-          </div>
-          <AllBotsCanvas
-            {...args}
-            groups={pausedAndOfflineGroups}
-            attentionItems={[]}
-            connectionState="offline"
-          />
-        </div>
-      </div>
-    );
-  },
+  render: (args) => <SingleBotPausedAndOfflineShowcase {...args} />,
 };
 
 /** 6. 20 Bot + 100+ 会话虚拟化与折叠性能压测（首屏仅挂载前 6 条，其余按视口懒挂载，零 Transcript）。 */
@@ -769,6 +780,7 @@ type ResponsivePreset = 'all' | 1600 | 1280 | 960 | 720;
 function ResponsiveWidthShowcase(
   props: AllBotsCanvasProps & { readonly initialWidth?: ResponsivePreset },
 ) {
+  const { pick } = useI18n();
   const [selected, setSelected] = useState<ResponsivePreset>(
     props.initialWidth ?? 'all',
   );
@@ -779,7 +791,13 @@ function ResponsiveWidthShowcase(
     readonly value: ResponsivePreset;
     label: string;
   }[] = [
-    { value: 'all', label: '全部四档 (1600/1280/960/720)' },
+    {
+      value: 'all',
+      label: pick({
+        zh: '全部四档 (1600/1280/960/720)',
+        en: 'All 4 widths (1600/1280/960/720)',
+      }),
+    },
     { value: 1600, label: '1600px' },
     { value: 1280, label: '1280px' },
     { value: 960, label: '960px' },
@@ -790,7 +808,10 @@ function ResponsiveWidthShowcase(
     <div className="flex flex-col gap-5 bg-background p-4 text-foreground">
       <div
         role="group"
-        aria-label="响应式宽度档位切换"
+        aria-label={pick({
+          zh: '响应式宽度档位切换',
+          en: 'Responsive width presets',
+        })}
         className="flex flex-wrap items-center gap-1.5"
       >
         {options.map((opt) => (
@@ -817,8 +838,15 @@ function ResponsiveWidthShowcase(
         {widths.map((widthPx) => (
           <section key={widthPx} className="flex flex-col gap-2">
             <h2 className="text-xs font-semibold text-muted-foreground tabular-nums">
-              {widthPx}px 容器宽度 ·{' '}
-              {widthPx >= 1280 ? '双列自适应' : '单列平滑退让（零横向溢出）'}
+              {widthPx >= 1440
+                ? pick({
+                    zh: `${widthPx}px 容器宽度 · 双列自适应（672px 列下限，零裁切）`,
+                    en: `${widthPx}px container · 2-column adaptive (672px min track, zero clipping)`,
+                  })
+                : pick({
+                    zh: `${widthPx}px 容器宽度 · 单列平滑退让（零裁切零横向溢出）`,
+                    en: `${widthPx}px container · Single-column layout (zero clipping & overflow)`,
+                  })}
             </h2>
             <div className="overflow-x-auto pb-1">
               <div
@@ -845,10 +873,16 @@ export const Responsive1600_1280_960_720: Story = {
 };
 
 function InteractiveCanvasHarness(props: AllBotsCanvasProps) {
-  const [lastAction, setLastAction] = useState<string>(
-    '点击任意分组标题、待处理快捷卡、Bot 头、缩略图或「另外 N 个」查看动作回执',
-  );
+  const { pick } = useI18n();
+  const [lastAction, setLastAction] = useState<string | null>(null);
   const [collapsedIds, setCollapsedIds] = useState<string[]>(['folder-qa-ops']);
+
+  const receiptText =
+    lastAction ??
+    pick({
+      zh: '点击任意分组标题、待处理快捷卡、Bot 头、缩略图或「另外 N 个」查看动作回执',
+      en: 'Click any folder header, attention card, bot header, thumbnail, or "N more" to see action receipts',
+    });
 
   return (
     <div className="flex min-h-screen flex-col bg-floor">
@@ -857,9 +891,11 @@ function InteractiveCanvasHarness(props: AllBotsCanvasProps) {
         data-testid="all-bots-interactive-receipt"
         className="flex flex-wrap items-center justify-between gap-2 border-b border-foreground/[0.12] bg-paper px-6 py-2.5 text-xs text-foreground"
       >
-        <span className="font-medium">最近动作回执：</span>
+        <span className="font-medium">
+          {pick({ zh: '最近动作回执：', en: 'Last action:' })}
+        </span>
         <span className="min-w-0 flex-1 truncate font-mono text-muted-foreground">
-          {lastAction}
+          {receiptText}
         </span>
       </div>
 
@@ -878,15 +914,30 @@ function InteractiveCanvasHarness(props: AllBotsCanvasProps) {
           props.onToggleFolderCollapse?.(folderId, collapsed);
         }}
         onOpenItem={(itemId) => {
-          setLastAction(`openItem(${itemId}) -> 打开一叠 Deck`);
+          setLastAction(
+            pick({
+              zh: `openItem(${itemId}) -> 打开一叠 Deck`,
+              en: `openItem(${itemId}) -> open Deck`,
+            }),
+          );
           props.onOpenItem?.(itemId);
         }}
         onOpenAllTasks={() => {
-          setLastAction('openAllTasks() -> 跳转全局任务页');
+          setLastAction(
+            pick({
+              zh: 'openAllTasks() -> 跳转全局任务页',
+              en: 'openAllTasks() -> open all tasks',
+            }),
+          );
           props.onOpenAllTasks?.();
         }}
         onOpenBot={(botId) => {
-          setLastAction(`openBot(${botId}) -> 进入 Bot 概览页`);
+          setLastAction(
+            pick({
+              zh: `openBot(${botId}) -> 进入 Bot 概览页`,
+              en: `openBot(${botId}) -> open bot overview`,
+            }),
+          );
           props.onOpenBot?.(botId);
         }}
         onOpenSession={(sessionId, botId) => {
