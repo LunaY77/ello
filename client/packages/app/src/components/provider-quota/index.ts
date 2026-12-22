@@ -11,6 +11,7 @@ export {
   getProviderSeverity,
   getProviderUsedPercent,
   isProviderRateLimited,
+  resolveMeteredBudgetPercent,
   resolveProviderPoolGroups,
   selectPrimaryQuotaSummary,
   selectTopConstrainedWindows,

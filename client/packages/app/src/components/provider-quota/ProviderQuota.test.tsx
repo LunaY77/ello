@@ -1,4 +1,4 @@
-import { screen, within } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -11,7 +11,6 @@ import { ProviderQuotaTrigger } from './ProviderQuotaTrigger';
 
 import { getOverlaysState, resetOverlaysState } from '@/store/overlays';
 import { getPrefsActions } from '@/store/prefs';
-import { renderWithProviders } from '@/testing/RenderWithProviders';
 
 const NOW_MS = Date.parse('2026-12-23T00:00:00.000Z');
 const minutesLater = (mins: number) =>
@@ -129,6 +128,7 @@ describe('ProviderQuotaTrigger & ProviderQuotaPopoverPanel', () => {
         meteredSummary: {
           todayTokens: 142_000,
           todayCostText: '¥ 3.40',
+          monthlyBudgetUsedPercent: Number.NaN,
         },
       },
       {
@@ -140,7 +140,7 @@ describe('ProviderQuotaTrigger & ProviderQuotaPopoverPanel', () => {
       },
     ];
 
-    renderWithProviders(
+    render(
       <ProviderQuotaPopoverPanel
         providers={providersWithErrorAndMetered}
         activeProviderId="claude"
@@ -165,7 +165,7 @@ describe('ProviderQuotaTrigger & ProviderQuotaPopoverPanel', () => {
       screen.getByTestId('quota-pct-gateway-b-shared-5h'),
     ).toHaveTextContent('16%');
 
-    // 按量计费（无月度预算）严禁画假进度条
+    // 按量计费（非法 NaN 预算或无月度预算）严禁画假进度条
     const kimiSection = screen.getByTestId('provider-section-kimi');
     expect(within(kimiSection).queryByRole('progressbar')).toBeNull();
     expect(kimiSection).toHaveTextContent('今日已用 142k tokens');
@@ -218,7 +218,7 @@ describe('ProviderQuotaTrigger & ProviderQuotaPopoverPanel', () => {
   it('renders bilingual English labels cleanly when locale switches to en', () => {
     getPrefsActions().setLocale('en');
 
-    renderWithProviders(
+    render(
       <ProviderQuotaPopoverPanel
         providers={[
           ...MIXED_PROVIDERS,
@@ -252,9 +252,9 @@ describe('ProviderQuotaTrigger & ProviderQuotaPopoverPanel', () => {
     expect(screen.getByText('Providers')).toBeInTheDocument();
   });
 
-  it('renders collapsed and expanded triggers with auto-escalation and on-demand diagnostic strip', () => {
+  it('renders collapsed and expanded triggers with auto-escalation, rateLimited mode parity, and diagnostic action arrow gating', () => {
     const onDiagAction = vi.fn();
-    const first = renderWithProviders(
+    const { rerender } = render(
       <ProviderQuotaTrigger
         variant="expanded"
         providers={MIXED_PROVIDERS}
@@ -263,6 +263,7 @@ describe('ProviderQuotaTrigger & ProviderQuotaPopoverPanel', () => {
           severity: 'warning',
           label: { zh: '搜索索引降级', en: 'Search index degraded' },
           actionLabel: { zh: '诊断', en: 'Diagnose' },
+          actionKind: 'navigate',
           onAction: onDiagAction,
         }}
         host={{ name: 'macbook-pro', status: 'online' }}
@@ -281,30 +282,100 @@ describe('ProviderQuotaTrigger & ProviderQuotaPopoverPanel', () => {
     expect(
       screen.getByTestId('provider-quota-diagnostic-strip'),
     ).toHaveTextContent('搜索索引降级');
+    expect(
+      screen
+        .getByTestId('provider-quota-diagnostic-action')
+        .querySelector('svg'),
+    ).not.toBeNull();
 
-    first.unmount();
-    renderWithProviders(
+    // inline 重试动作不渲染外跳箭头
+    rerender(
+      <ProviderQuotaTrigger
+        variant="expanded"
+        providers={MIXED_PROVIDERS}
+        activeProviderId="claude"
+        diagnostic={{
+          severity: 'critical',
+          label: { zh: '连接中断', en: 'Connection interrupted' },
+          actionLabel: { zh: '重试', en: 'Retry' },
+          actionKind: 'inline',
+        }}
+        host={{ name: 'macbook-pro', status: 'offline' }}
+        nowMsOverride={NOW_MS}
+      />,
+    );
+    expect(
+      screen
+        .getByTestId('provider-quota-diagnostic-action')
+        .querySelector('svg'),
+    ).toBeNull();
+
+    // 收起态：rateLimited 在 remaining -> 0%，在 used -> 100%
+    const rateLimitedList: ProviderQuotaItem[] = [
+      {
+        providerId: 'codex',
+        displayName: 'Codex',
+        iconKey: 'codex',
+        billingKind: 'windowed',
+        rateLimited: true,
+        windows: [
+          { id: '5h', label: '5h', usedPercent: 100, rateLimited: true },
+        ],
+      },
+    ];
+    rerender(
       <ProviderQuotaTrigger
         variant="collapsed"
-        providers={MIXED_PROVIDERS.slice(0, 1)}
-        activeProviderId="claude"
+        providers={rateLimitedList}
+        displayMode="remaining"
         host={{ name: 'macbook-pro', status: 'online' }}
         nowMsOverride={NOW_MS}
       />,
     );
+    expect(
+      screen.getByTestId('provider-quota-trigger-collapsed'),
+    ).toHaveTextContent('0%');
 
-    const collapsedBtn = screen.getByTestId('provider-quota-trigger-collapsed');
-    expect(collapsedBtn).toHaveAttribute('data-quota-severity', 'healthy');
-    expect(collapsedBtn).toHaveTextContent('64%');
-    expect(screen.queryByTestId('provider-quota-collapsed-dot')).toBeNull();
+    rerender(
+      <ProviderQuotaTrigger
+        variant="collapsed"
+        providers={rateLimitedList}
+        displayMode="used"
+        host={{ name: 'macbook-pro', status: 'online' }}
+        nowMsOverride={NOW_MS}
+      />,
+    );
+    expect(
+      screen.getByTestId('provider-quota-trigger-collapsed'),
+    ).toHaveTextContent('100%');
+
+    // 收起态无窗口（未登录）补齐清晰读屏语义
+    rerender(
+      <ProviderQuotaTrigger
+        variant="collapsed"
+        providers={[
+          {
+            providerId: 'codex',
+            displayName: 'Codex',
+            iconKey: 'codex',
+            billingKind: 'unauthenticated',
+          },
+        ]}
+        host={{ name: 'macbook-pro', status: 'online' }}
+        nowMsOverride={NOW_MS}
+      />,
+    );
+    expect(
+      screen.getByTestId('provider-quota-trigger-collapsed'),
+    ).toHaveAccessibleName(/Codex.*--.*未登录/);
   });
 
-  it('opens Radix Popover from trigger, symmetrically updates native browser occlusion, and notifies onOpenChange', async () => {
+  it('opens accessible Radix Popover dialog, symmetrically updates native browser occlusion, and releases on unmount', async () => {
     const user = userEvent.setup();
     const onOpenChange = vi.fn();
     const onOpenUsage = vi.fn();
 
-    renderWithProviders(
+    const { unmount } = render(
       <ProviderQuotaPopover
         variant="expanded"
         includeFooterChrome
@@ -320,9 +391,8 @@ describe('ProviderQuotaTrigger & ProviderQuotaPopoverPanel', () => {
     expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
     await user.click(screen.getByTestId('provider-quota-trigger-expanded'));
 
-    expect(
-      await screen.findByTestId('provider-quota-popover'),
-    ).toBeInTheDocument();
+    const dialog = await screen.findByRole('dialog', { name: '模型额度' });
+    expect(dialog).toBeInTheDocument();
     expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
     expect(onOpenChange).toHaveBeenCalledWith(true);
 
@@ -330,6 +400,16 @@ describe('ProviderQuotaTrigger & ProviderQuotaPopoverPanel', () => {
     await user.click(screen.getByTestId('provider-quota-open-usage'));
     expect(onOpenUsage).toHaveBeenCalledTimes(1);
     expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+
+    // 再次打开并在打开态直接 unmount，验证 cleanup 自动归零遮罩计数
+    await user.click(screen.getByTestId('provider-quota-trigger-expanded'));
+    expect(
+      await screen.findByRole('dialog', { name: '模型额度' }),
+    ).toBeInTheDocument();
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
+
+    unmount();
     expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
   });
 });

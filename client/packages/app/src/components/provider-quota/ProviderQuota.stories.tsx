@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { fn } from 'storybook/test';
 
 import type {
@@ -304,7 +304,7 @@ function CollapsedHealthStatesShowcase() {
         {cases.map((item) => (
           <div
             key={item.id}
-            className="flex w-[104px] flex-col items-center gap-1.5 rounded-[11px] border border-border bg-paper pt-2.5 pb-1"
+            className="flex w-[120px] flex-col items-center gap-1.5 rounded-[11px] border border-border bg-paper px-2 pt-2.5 pb-1 text-center"
           >
             <span className="text-[11px] font-medium text-muted-foreground">
               {item.caption}
@@ -338,7 +338,7 @@ function ExpandedScenariosShowcase() {
   });
 
   return (
-    <div className="flex w-[320px] flex-col gap-3 rounded-[14px] bg-floor p-3.5 shadow-paper-lift">
+    <div className="flex w-fit flex-col gap-3 rounded-[14px] bg-floor p-3.5 shadow-paper-lift">
       <div className="flex flex-col gap-1.5">
         <div className="flex items-center justify-between text-[11.5px] font-medium text-muted-foreground">
           <span>
@@ -415,6 +415,7 @@ function ExpandedScenariosShowcase() {
               severity: 'warning',
               label: { zh: '搜索索引降级', en: 'Search index degraded' },
               actionLabel: { zh: '诊断', en: 'Diagnose' },
+              actionKind: 'navigate',
             }}
             host={{ name: 'linux-build', status: 'degraded' }}
             nowMsOverride={FIXED_NOW_MS}
@@ -500,6 +501,7 @@ export const LongEnglishOverflow: Story = {
             label:
               'Connection interrupted to regional-inference-gateway-ap-northeast-01',
             actionLabel: 'Retry',
+            actionKind: 'inline',
           }}
           host={{
             name: 'workstation-engineering-macbook-pro-16-m4-max.internal',
@@ -528,19 +530,32 @@ function InteractiveDemoShowcase() {
   const [refreshing, setRefreshing] = useState(false);
   const [dndEnabled, setDndEnabled] = useState(false);
   const [lastEvent, setLastEvent] = useState<string>('');
+  const refreshTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (refreshTimerRef.current !== null) {
+        window.clearTimeout(refreshTimerRef.current);
+      }
+    };
+  }, []);
 
   const handleRefresh = () => {
     setRefreshing(true);
     setLastEvent(
       pick({ zh: '已触发全部供应商刷新', en: 'Triggered refresh all' }),
     );
-    window.setTimeout(() => {
+    if (refreshTimerRef.current !== null) {
+      window.clearTimeout(refreshTimerRef.current);
+    }
+    refreshTimerRef.current = window.setTimeout(() => {
+      refreshTimerRef.current = null;
       setRefreshing(false);
     }, 600);
   };
 
   return (
-    <div className="flex flex-col gap-5 pt-48">
+    <div className="flex min-h-[620px] flex-col justify-end gap-5">
       <div className="flex flex-wrap items-end gap-8">
         <div className="flex flex-col gap-2">
           <span className="text-xs font-medium text-muted-foreground">

@@ -8,6 +8,12 @@ import {
   formatCompactTokens,
   formatDetailedReset,
   formatElapsedAge,
+  getMostConstrainedWindow,
+  getProviderSeverity,
+  getProviderUsedPercent,
+  isProviderRateLimited,
+  resolveMeteredBudgetPercent,
+  resolveProviderPoolGroups,
   selectPrimaryQuotaSummary,
   selectTopConstrainedWindows,
   sortProvidersForPopover,
@@ -347,6 +353,185 @@ describe('sortProvidersForPopover & window helpers', () => {
       2,
     );
     expect(groupedTop2.map((w) => w.id)).toEqual(['b-5h', 'a-pro']);
+
+    // limit <= 0 或非有限数安全返回空数组
+    expect(
+      selectTopConstrainedWindows(
+        {
+          providerId: 'multi-pool-zero',
+          displayName: 'Zero',
+          iconKey: 'custom',
+          billingKind: 'windowed',
+          windows: [{ id: 'w1', label: 'A', usedPercent: 50 }],
+        },
+        0,
+      ),
+    ).toEqual([]);
+    expect(
+      selectTopConstrainedWindows(
+        {
+          providerId: 'multi-pool-neg',
+          displayName: 'Neg',
+          iconKey: 'custom',
+          billingKind: 'windowed',
+          windows: [{ id: 'w1', label: 'A', usedPercent: 50 }],
+        },
+        -3,
+      ),
+    ).toEqual([]);
+    expect(
+      selectTopConstrainedWindows(
+        {
+          providerId: 'multi-pool-nan',
+          displayName: 'NaN',
+          iconKey: 'custom',
+          billingKind: 'windowed',
+          windows: [{ id: 'w1', label: 'A', usedPercent: 50 }],
+        },
+        Number.NaN,
+      ),
+    ).toEqual([]);
+  });
+
+  it('preserves extra flat windows when poolGroups is also provided', () => {
+    const groups = resolveProviderPoolGroups({
+      providerId: 'hybrid-pools',
+      displayName: 'Hybrid',
+      iconKey: 'custom',
+      billingKind: 'windowed',
+      poolGroups: [
+        {
+          id: 'g-1',
+          label: 'Pool A',
+          windows: [{ id: 'w-a1', label: 'A1', usedPercent: 20 }],
+        },
+      ],
+      windows: [
+        { id: 'w-a1', label: 'A1 dup', usedPercent: 20 },
+        { id: 'w-a2', label: 'A2', group: 'Pool A', usedPercent: 45 },
+        { id: 'w-extra', label: 'Standalone', usedPercent: 60 },
+      ],
+    });
+
+    expect(groups).toHaveLength(2);
+    expect(groups[0]?.windows.map((w) => w.id)).toEqual(['w-a1', 'w-a2']);
+    expect(groups[1]?.windows.map((w) => w.id)).toEqual(['w-extra']);
+  });
+});
+
+describe('billingKind gating & metered budget guards', () => {
+  it('validates monthlyBudgetUsedPercent and spentUsd/budgetUsd against NaN, Infinity, and <= 0', () => {
+    expect(resolveMeteredBudgetPercent(undefined)).toBeNull();
+    expect(
+      resolveMeteredBudgetPercent({ monthlyBudgetUsedPercent: Number.NaN }),
+    ).toBeNull();
+    expect(
+      resolveMeteredBudgetPercent({
+        monthlyBudgetUsedPercent: Number.POSITIVE_INFINITY,
+      }),
+    ).toBeNull();
+    expect(
+      resolveMeteredBudgetPercent({ monthlyBudgetUsedPercent: -15 }),
+    ).toBeNull();
+    expect(resolveMeteredBudgetPercent({ monthlyBudgetUsedPercent: 0 })).toBe(
+      0,
+    );
+    expect(
+      resolveMeteredBudgetPercent({ monthlyBudgetUsedPercent: 84.4 }),
+    ).toBe(84);
+
+    expect(
+      resolveMeteredBudgetPercent({ spentUsd: 12, budgetUsd: 0 }),
+    ).toBeNull();
+    expect(
+      resolveMeteredBudgetPercent({ spentUsd: 12, budgetUsd: -50 }),
+    ).toBeNull();
+    expect(
+      resolveMeteredBudgetPercent({ spentUsd: Number.NaN, budgetUsd: 100 }),
+    ).toBeNull();
+    expect(
+      resolveMeteredBudgetPercent({
+        spentUsd: 10,
+        budgetUsd: Number.POSITIVE_INFINITY,
+      }),
+    ).toBeNull();
+    expect(
+      resolveMeteredBudgetPercent({ spentUsd: -5, budgetUsd: 100 }),
+    ).toBeNull();
+    expect(resolveMeteredBudgetPercent({ spentUsd: 42, budgetUsd: 100 })).toBe(
+      42,
+    );
+  });
+
+  it('ignores stale leftover windows on unauthenticated, unlimited_local, and pay_as_you_go providers', () => {
+    const staleWindows = [
+      {
+        id: 'stale-5h',
+        label: '5h',
+        usedPercent: 95,
+        rateLimited: true,
+        resetsAt: minutesLater(30),
+      },
+    ];
+
+    const signedOutDirty: ProviderQuotaItem = {
+      providerId: 'codex-dirty',
+      displayName: 'Codex',
+      iconKey: 'codex',
+      billingKind: 'unauthenticated',
+      rateLimited: true,
+      windows: staleWindows,
+    };
+    expect(isProviderRateLimited(signedOutDirty)).toBe(false);
+    expect(getMostConstrainedWindow(signedOutDirty)).toBeNull();
+    expect(getProviderUsedPercent(signedOutDirty)).toBeNull();
+    expect(getProviderSeverity(signedOutDirty)).toBe('healthy');
+
+    const localDirty: ProviderQuotaItem = {
+      providerId: 'ollama-dirty',
+      displayName: 'Ollama',
+      iconKey: 'ollama',
+      billingKind: 'unlimited_local',
+      rateLimited: true,
+      windows: staleWindows,
+    };
+    expect(isProviderRateLimited(localDirty)).toBe(false);
+    expect(getMostConstrainedWindow(localDirty)).toBeNull();
+    expect(getProviderUsedPercent(localDirty)).toBeNull();
+    expect(getProviderSeverity(localDirty)).toBe('healthy');
+
+    const meteredDirty: ProviderQuotaItem = {
+      providerId: 'kimi-dirty',
+      displayName: 'Kimi',
+      iconKey: 'kimi',
+      billingKind: 'pay_as_you_go',
+      meteredSummary: {
+        todayTokens: 120_000,
+        todayCostText: '¥ 2.10',
+        monthlyBudgetUsedPercent: Number.NaN,
+      },
+      windows: staleWindows,
+    };
+    expect(isProviderRateLimited(meteredDirty)).toBe(false);
+    expect(getMostConstrainedWindow(meteredDirty)).toBeNull();
+    expect(getProviderUsedPercent(meteredDirty)).toBeNull();
+    expect(getProviderSeverity(meteredDirty)).toBe('healthy');
+
+    // 不得因残留窗口抢占健康活跃会话焦点
+    const claudeHealthy: ProviderQuotaItem = {
+      providerId: 'claude',
+      displayName: 'Claude',
+      iconKey: 'claude',
+      billingKind: 'windowed',
+      isActiveInSession: true,
+      windows: [{ id: '5h', label: '5h', usedPercent: 30 }],
+    };
+    const summary = selectPrimaryQuotaSummary(
+      [claudeHealthy, signedOutDirty, localDirty, meteredDirty],
+      'claude',
+    );
+    expect(summary.provider?.providerId).toBe('claude');
+    expect(summary.isEscalated).toBe(false);
   });
 });
 
@@ -377,7 +562,12 @@ describe('duration and token formatting helpers', () => {
     expect(formatElapsedAge(minutesBefore(12), 'en', NOW_MS)).toBe('12m ago');
 
     expect(formatCompactTokens(850)).toBe('850');
+    expect(formatCompactTokens(999)).toBe('999');
+    expect(formatCompactTokens(9_950)).toBe('10k');
     expect(formatCompactTokens(142_000)).toBe('142k');
+    expect(formatCompactTokens(999_499)).toBe('999k');
+    expect(formatCompactTokens(999_500)).toBe('1M');
+    expect(formatCompactTokens(999_999)).toBe('1M');
     expect(formatCompactTokens(1_500_000)).toBe('1.5M');
     expect(formatCompactTokens(-5)).toBe('0');
   });

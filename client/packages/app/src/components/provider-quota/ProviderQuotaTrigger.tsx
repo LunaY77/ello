@@ -106,8 +106,9 @@ export const ProviderQuotaTriggerButton = forwardRef<
     const collapsedValue = resolveCollapsedDisplayValue(
       summary,
       displayPercent,
+      displayMode,
     );
-    // 限流且显示 0% 时以满宽红条保持可见警示，其余情况随显示百分比平滑缩放。
+    // 限流时保持满宽红条作为可见警示，其余情况随显示百分比平滑缩放。
     const barFillPercent = summary.isRateLimited
       ? 100
       : displayPercent !== null
@@ -124,7 +125,7 @@ export const ProviderQuotaTriggerButton = forwardRef<
         data-quota-severity={summary.severity}
         data-quota-provider={summary.provider?.providerId ?? 'none'}
         className={cn(
-          'ello-press-subtle relative mx-auto flex h-9 w-[52px] flex-col items-center justify-center gap-1 rounded-[8px] text-muted-foreground tabular-nums transition-colors hover:bg-accent/70 hover:text-foreground',
+          'ello-press-subtle relative mx-auto flex h-9 w-[52px] flex-col items-center justify-center gap-1 rounded-[8px] text-muted-foreground tabular-nums hover:bg-accent/70 hover:text-foreground',
           active && 'bg-accent text-foreground',
           FOCUS_RING,
           className,
@@ -200,7 +201,7 @@ export const ProviderQuotaTriggerButton = forwardRef<
       data-quota-severity={summary.severity}
       data-quota-provider={provider?.providerId ?? 'none'}
       className={cn(
-        'ello-press-subtle flex h-8 w-full min-w-0 items-center gap-[7px] rounded-[8px] px-2 text-xs text-muted-foreground tabular-nums transition-colors hover:bg-accent/70 hover:text-foreground',
+        'ello-press-subtle flex h-8 w-full min-w-0 items-center gap-[7px] rounded-[8px] px-2 text-xs text-muted-foreground tabular-nums hover:bg-accent/70 hover:text-foreground',
         active && 'bg-accent text-foreground',
         FOCUS_RING,
         className,
@@ -380,8 +381,11 @@ function ExpandedStatusReading({
 function resolveCollapsedDisplayValue(
   summary: PrimaryQuotaSummary,
   displayPercent: number | null,
+  displayMode: QuotaDisplayMode,
 ): string {
-  if (summary.isRateLimited) return '0%';
+  if (summary.isRateLimited) {
+    return displayMode === 'used' ? '100%' : '0%';
+  }
   if (displayPercent !== null) return `${displayPercent}%`;
   if (summary.provider?.billingKind === 'unlimited_local') return '∞';
   return '--';
@@ -396,7 +400,7 @@ function buildTriggerScreenReaderContext(
   if (!summary.provider) {
     return {
       prefix: pick({ zh: '模型额度 ', en: 'Provider quotas ' }),
-      suffix: '',
+      suffix: pick({ zh: ' 未配置供应商', en: ' no providers configured' }),
     };
   }
   const name = summary.provider.displayName;
@@ -436,9 +440,39 @@ function buildTriggerScreenReaderContext(
       }),
     };
   }
+  if (summary.provider.billingKind === 'pay_as_you_go') {
+    const cost = summary.provider.meteredSummary?.todayCostText;
+    return {
+      prefix: `${name} `,
+      suffix: cost
+        ? pick({
+            zh: ` 按量计费 ${cost}${more}`,
+            en: ` pay-as-you-go ${cost}${more}`,
+          })
+        : pick({ zh: ` 按量计费${more}`, en: ` pay-as-you-go${more}` }),
+    };
+  }
+  if (summary.provider.billingKind === 'unauthenticated') {
+    return {
+      prefix: `${name} `,
+      suffix:
+        summary.provider.unauthenticatedReason === 'no_plan'
+          ? pick({ zh: ` 无订阅${more}`, en: ` no plan${more}` })
+          : pick({ zh: ` 未登录${more}`, en: ` signed out${more}` }),
+    };
+  }
+  if (summary.provider.billingKind === 'error') {
+    return {
+      prefix: `${name} `,
+      suffix: pick({ zh: ` 读取失败${more}`, en: ` failed to load${more}` }),
+    };
+  }
   return {
     prefix: `${name} `,
-    suffix: more,
+    suffix: pick({
+      zh: ` 暂无额度数据${more}`,
+      en: ` quota unavailable${more}`,
+    }),
   };
 }
 
@@ -553,7 +587,7 @@ export function ProviderQuotaTrigger({
             title={`${host.name} · ${hostStatusLabel}`}
             onClick={host.onClick}
             className={cn(
-              'ello-press-subtle inline-flex size-8 items-center justify-center rounded-[7px] transition-colors hover:bg-accent/70',
+              'ello-press-subtle inline-flex size-8 items-center justify-center rounded-[7px] hover:bg-accent/70',
               FOCUS_RING,
             )}
           >
@@ -582,7 +616,7 @@ export function ProviderQuotaTrigger({
       {diagnostic && (
         <div
           data-testid="provider-quota-diagnostic-strip"
-          className="flex h-[26px] items-center gap-1.5 rounded-[6px] bg-muted px-2 text-[11.5px]"
+          className="flex h-[26px] items-center gap-1.5 rounded-[6px] bg-paper-inset px-2 text-[11.5px]"
         >
           <span
             aria-hidden="true"
@@ -614,7 +648,9 @@ export function ProviderQuotaTrigger({
               )}
             >
               <span>{pick(diagnostic.actionLabel)}</span>
-              <ArrowUpRight aria-hidden="true" className="size-3" />
+              {diagnostic.actionKind === 'navigate' && (
+                <ArrowUpRight aria-hidden="true" className="size-3" />
+              )}
             </button>
           )}
         </div>
@@ -630,7 +666,7 @@ export function ProviderQuotaTrigger({
             aria-label={`${host.name} · ${hostStatusLabel}`}
             onClick={host.onClick}
             className={cn(
-              'ello-press-subtle flex h-[30px] min-w-0 flex-1 items-center gap-[7px] rounded-[7px] px-2 text-xs font-medium text-foreground transition-colors hover:bg-accent/70',
+              'ello-press-subtle flex h-[30px] min-w-0 flex-1 items-center gap-[7px] rounded-[7px] px-2 text-xs font-medium text-foreground hover:bg-accent/70',
               FOCUS_RING,
             )}
           >
@@ -663,7 +699,7 @@ export function ProviderQuotaTrigger({
               aria-pressed={dndEnabled}
               onClick={onToggleDnd}
               className={cn(
-                'ello-press inline-flex size-[26px] items-center justify-center rounded-[7px] text-muted-foreground transition-colors hover:bg-accent/70 hover:text-foreground',
+                'ello-press inline-flex size-[26px] items-center justify-center rounded-[7px] text-muted-foreground hover:bg-accent/70 hover:text-foreground',
                 dndEnabled && 'bg-accent text-foreground',
                 FOCUS_RING,
               )}
@@ -681,7 +717,7 @@ export function ProviderQuotaTrigger({
               aria-label={pick({ zh: '切换明暗外观', en: 'Toggle theme' })}
               onClick={onToggleTheme}
               className={cn(
-                'ello-press inline-flex size-[26px] items-center justify-center rounded-[7px] text-muted-foreground transition-colors hover:bg-accent/70 hover:text-foreground',
+                'ello-press inline-flex size-[26px] items-center justify-center rounded-[7px] text-muted-foreground hover:bg-accent/70 hover:text-foreground',
                 FOCUS_RING,
               )}
             >
@@ -698,7 +734,7 @@ export function ProviderQuotaTrigger({
               aria-label={pick({ zh: '打开设置', en: 'Open settings' })}
               onClick={onOpenSettings}
               className={cn(
-                'ello-press inline-flex size-[26px] items-center justify-center rounded-[7px] text-muted-foreground transition-colors hover:bg-accent/70 hover:text-foreground',
+                'ello-press inline-flex size-[26px] items-center justify-center rounded-[7px] text-muted-foreground hover:bg-accent/70 hover:text-foreground',
                 FOCUS_RING,
               )}
             >

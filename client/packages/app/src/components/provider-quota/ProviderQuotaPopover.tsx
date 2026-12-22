@@ -13,6 +13,7 @@ import {
   formatCompactTokens,
   formatDetailedReset,
   formatElapsedAge,
+  resolveMeteredBudgetPercent,
   resolveProviderPoolGroups,
   selectTopConstrainedWindows,
   sortProvidersForPopover,
@@ -196,7 +197,7 @@ export function ProviderQuotaPopoverPanel({
             {sortedProviders.length > 1 && (
               <span
                 data-testid="provider-quota-count"
-                className="inline-flex h-[18px] shrink-0 items-center rounded-[5px] bg-muted px-1.5 text-[11px] font-medium text-muted-foreground"
+                className="inline-flex h-[18px] shrink-0 items-center rounded-[5px] bg-paper-inset px-1.5 text-[11px] font-medium text-muted-foreground"
               >
                 {sortedProviders.length}
               </span>
@@ -258,7 +259,7 @@ export function ProviderQuotaPopoverPanel({
               disabled={refreshing}
               onClick={onRefreshAll}
               className={cn(
-                'ello-press inline-flex size-6 items-center justify-center rounded-[6px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-50',
+                'ello-press inline-flex size-6 items-center justify-center rounded-[6px] text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50',
                 FOCUS_RING,
               )}
             >
@@ -271,7 +272,7 @@ export function ProviderQuotaPopoverPanel({
         </div>
       )}
 
-      <div className="max-h-[420px] divide-y divide-border-subtle overflow-y-auto">
+      <div className="max-h-[420px] divide-y divide-border-subtle overflow-y-auto dark:divide-border">
         {sortedProviders.length === 0 ? (
           <div
             data-testid="provider-quota-empty"
@@ -309,7 +310,7 @@ export function ProviderQuotaPopoverPanel({
             data-testid="provider-quota-open-usage"
             onClick={onOpenUsage}
             className={cn(
-              'ello-press-subtle inline-flex h-[26px] items-center gap-1.5 rounded-[5px] px-1.5 text-[11.5px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground',
+              'ello-press-subtle inline-flex h-[26px] items-center gap-1.5 rounded-[5px] px-1.5 text-[11.5px] text-muted-foreground hover:bg-accent hover:text-foreground',
               FOCUS_RING,
             )}
           >
@@ -322,7 +323,7 @@ export function ProviderQuotaPopoverPanel({
             data-testid="provider-quota-manage-providers"
             onClick={onManageProviders}
             className={cn(
-              'ello-press-subtle inline-flex h-[26px] items-center gap-1.5 rounded-[5px] px-1.5 text-[11.5px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground',
+              'ello-press-subtle inline-flex h-[26px] items-center gap-1.5 rounded-[5px] px-1.5 text-[11.5px] text-muted-foreground hover:bg-accent hover:text-foreground',
               FOCUS_RING,
             )}
           >
@@ -373,19 +374,21 @@ function ProviderQuotaSection({
         data-billing-kind="unlimited_local"
         className="flex min-h-[38px] items-center gap-2 px-3.5 py-2.5"
       >
-        <ProviderIcon iconKey={provider.iconKey} size={14} />
-        <span className="min-w-0 truncate text-[13px] font-medium text-foreground">
-          {provider.displayName}
-        </span>
-        {isActive && <ActiveSessionPill />}
-        <span className="ml-auto shrink-0 text-[11.5px] text-muted-foreground">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          <ProviderIcon iconKey={provider.iconKey} size={14} />
+          <span className="min-w-0 truncate text-[13px] font-medium text-foreground">
+            {provider.displayName}
+          </span>
+          {isActive && <ActiveSessionPill />}
+        </div>
+        <span className="shrink-0 text-[11.5px] whitespace-nowrap text-muted-foreground">
           {pick({ zh: '无限额 · 本地运行', en: 'Unlimited · Local' })}
         </span>
       </section>
     );
   }
 
-  // 形态 2：按量计费型（展示今日 token 与费用，无月度预算时严禁画假进度条）
+  // 形态 2：按量计费型（展示今日 token 与费用，无合法月度预算时严禁画假进度条）
   if (provider.billingKind === 'pay_as_you_go') {
     const metered = provider.meteredSummary;
     const planLabel = metered?.planLabel
@@ -400,7 +403,7 @@ function ProviderQuotaSection({
           en: `Used ${formatCompactTokens(metered.todayTokens ?? 0)} tokens today`,
         })
       : pick({ zh: '今日暂无用量', en: 'No usage today' });
-    const budgetPercent = metered?.monthlyBudgetUsedPercent;
+    const budgetPercent = resolveMeteredBudgetPercent(metered);
 
     return (
       <section
@@ -409,13 +412,18 @@ function ProviderQuotaSection({
         data-billing-kind="pay_as_you_go"
         className="flex flex-col gap-2.5 px-3.5 py-3"
       >
-        <div className="flex min-w-0 items-center gap-[7px]">
-          <ProviderIcon iconKey={provider.iconKey} size={14} />
-          <span className="min-w-0 truncate text-[13px] font-semibold text-foreground">
-            {provider.displayName}
-          </span>
-          {isActive && <ActiveSessionPill />}
-          <span className="ml-auto shrink-0 text-[11.5px] text-muted-foreground">
+        <div className="flex min-w-0 items-center gap-2">
+          <div className="flex min-w-0 flex-1 items-center gap-[7px]">
+            <ProviderIcon iconKey={provider.iconKey} size={14} />
+            <span className="min-w-0 truncate text-[13px] font-semibold text-foreground">
+              {provider.displayName}
+            </span>
+            {isActive && <ActiveSessionPill />}
+          </div>
+          <span
+            title={planLabel}
+            className="max-w-[175px] shrink-0 truncate text-[11.5px] text-muted-foreground"
+          >
             {planLabel}
           </span>
         </div>
@@ -431,7 +439,7 @@ function ProviderQuotaSection({
           )}
         </div>
 
-        {budgetPercent !== undefined && budgetPercent !== null && (
+        {budgetPercent !== null && (
           <QuotaWindowMeter
             providerId={provider.providerId}
             window={{
@@ -477,18 +485,20 @@ function ProviderQuotaSection({
         data-billing-kind="unauthenticated"
         className="flex flex-col gap-2.5 px-3.5 py-3"
       >
-        <div className="flex min-w-0 items-center gap-[7px]">
-          <ProviderIcon iconKey={provider.iconKey} size={14} />
-          <span className="min-w-0 truncate text-[13px] font-semibold text-foreground">
-            {provider.displayName}
-          </span>
-          {isActive && <ActiveSessionPill />}
-          <span className="ml-auto shrink-0 text-[11.5px] text-muted-foreground">
+        <div className="flex min-w-0 items-center gap-2">
+          <div className="flex min-w-0 flex-1 items-center gap-[7px]">
+            <ProviderIcon iconKey={provider.iconKey} size={14} />
+            <span className="min-w-0 truncate text-[13px] font-semibold text-foreground">
+              {provider.displayName}
+            </span>
+            {isActive && <ActiveSessionPill />}
+          </div>
+          <span className="shrink-0 text-[11.5px] whitespace-nowrap text-muted-foreground">
             {statusText}
           </span>
         </div>
 
-        <div className="flex items-center justify-between gap-2 rounded-[7px] border border-border-subtle bg-muted px-2.5 py-[7px] text-xs text-muted-foreground dark:bg-secondary">
+        <div className="flex items-center justify-between gap-2 rounded-[7px] border border-border-subtle bg-paper-inset px-2.5 py-[7px] text-xs text-muted-foreground dark:border-border">
           <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
             {hintText}
           </span>
@@ -540,16 +550,18 @@ function ProviderQuotaSection({
       data-billing-kind={provider.billingKind}
       className="flex flex-col gap-2.5 px-3.5 py-3"
     >
-      <div className="flex min-w-0 items-center gap-[7px]">
-        <ProviderIcon iconKey={provider.iconKey} size={14} />
-        <span className="min-w-0 truncate text-[13px] font-semibold text-foreground">
-          {provider.displayName}
-        </span>
-        {isActive && <ActiveSessionPill />}
+      <div className="flex min-w-0 items-center gap-2">
+        <div className="flex min-w-0 flex-1 items-center gap-[7px]">
+          <ProviderIcon iconKey={provider.iconKey} size={14} />
+          <span className="min-w-0 truncate text-[13px] font-semibold text-foreground">
+            {provider.displayName}
+          </span>
+          {isActive && <ActiveSessionPill />}
+        </div>
 
-        <div className="ml-auto flex min-w-0 shrink items-center gap-1.5 text-[11.5px] text-muted-foreground">
+        <div className="flex shrink-0 items-center gap-1.5 text-[11.5px] text-muted-foreground">
           {isError && allWindows.length === 0 ? (
-            <span className="shrink-0 font-medium text-destructive">
+            <span className="shrink-0 font-medium whitespace-nowrap text-destructive">
               {provider.rateLimited
                 ? pick({ zh: '已达上限', en: 'Rate limited' })
                 : pick({ zh: '读取失败', en: 'Failed' })}
@@ -557,14 +569,14 @@ function ProviderQuotaSection({
           ) : (
             <>
               {provider.rateLimited && (
-                <span className="shrink-0 font-medium text-destructive">
+                <span className="shrink-0 font-medium whitespace-nowrap text-destructive">
                   {pick({ zh: '已达上限', en: 'Rate limited' })}
                 </span>
               )}
               {provider.accountLabel && (
                 <span
                   title={provider.accountLabel}
-                  className="max-w-[130px] truncate"
+                  className="max-w-[110px] truncate"
                 >
                   {provider.accountLabel}
                 </span>
@@ -577,7 +589,7 @@ function ProviderQuotaSection({
                     onSwitchAccount?.(provider.providerId);
                   }}
                   className={cn(
-                    'shrink-0 rounded-[5px] px-1.5 py-0.5 text-[11.5px] font-medium text-foreground transition-colors hover:bg-accent',
+                    'shrink-0 rounded-[5px] px-1.5 py-0.5 text-[11.5px] font-medium whitespace-nowrap text-foreground transition-colors hover:bg-accent',
                     FOCUS_RING,
                   )}
                 >
@@ -593,7 +605,7 @@ function ProviderQuotaSection({
       {(isError || provider.stale) && (
         <div
           data-testid={`provider-error-strip-${provider.providerId}`}
-          className="flex items-center justify-between gap-2 rounded-[7px] border border-border-subtle bg-muted px-2.5 py-[7px] text-xs text-muted-foreground dark:bg-secondary"
+          className="flex items-center justify-between gap-2 rounded-[7px] border border-border-subtle bg-paper-inset px-2.5 py-[7px] text-xs text-muted-foreground dark:border-border"
         >
           <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
             {retryNoticeText}
@@ -853,6 +865,7 @@ export function ProviderQuotaPopover({
   onManageProviders,
   className,
 }: ProviderQuotaPopoverProps) {
+  const { pick } = useI18n();
   const [uncontrolledOpen, setUncontrolledOpen] = useState(defaultOpen);
   const open = controlledOpen ?? uncontrolledOpen;
 
@@ -898,6 +911,7 @@ export function ProviderQuotaPopover({
       side={popoverSide}
       align={popoverAlign}
       sideOffset={8}
+      aria-label={pick({ zh: '模型额度', en: 'Provider Quotas' })}
       className={cn(
         'z-[var(--z-overlay)] w-auto rounded-[12px] p-0 shadow-lg',
         className,

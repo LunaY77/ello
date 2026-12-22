@@ -39,6 +39,8 @@ export interface ServiceDiagnosticNotice {
   label: string | LocalizedText;
   /** 右侧操作文案（如「诊断」/「重试」）。 */
   actionLabel?: string | LocalizedText;
+  /** 操作类型：`navigate` 为外跳/诊断（附带 `↗` 箭头），`inline` 为原位重试（不显示外跳箭头，默认 `inline`）。 */
+  actionKind?: 'navigate' | 'inline';
   /** 降级使用 warning，断线使用 critical。 */
   severity: 'warning' | 'critical';
   /** 点击右侧操作回调。 */
@@ -76,8 +78,12 @@ export interface MeteredUsageSummary {
   todayTokens?: number;
   /** 今日费用格式化文案（如 `¥ 3.40` / `$0.48`）。 */
   todayCostText?: string | null;
-  /** 可选月度预算已用率（0..100）；未配置时绝不渲染假进度条。 */
+  /** 可选月度预算已用率（0..100）；非有限数或未配置时绝不渲染假进度条。 */
   monthlyBudgetUsedPercent?: number | null;
+  /** 可选本月已消耗金额（USD）；与 `budgetUsd` 配对且均为有效正数时才推导预算进度条。 */
+  spentUsd?: number | null;
+  /** 可选月度预算上限（USD）；`<= 0` 或非有限数时绝不渲染假进度条。 */
+  budgetUsd?: number | null;
   /** 右上角计费说明覆盖（默认 `API Key · 按量计费` / `API Key · Pay-as-you-go`）。 */
   planLabel?: string | LocalizedText;
 }
@@ -180,6 +186,46 @@ function parseIsoMs(iso: string | null | undefined): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
+function supportsQuotaWindows(kind: ProviderBillingKind): boolean {
+  return kind === 'windowed' || kind === 'error';
+}
+
+/**
+ * 安全解析按量计费的月度预算已用率（0..100）：
+ * - 显式提供 `monthlyBudgetUsedPercent` 时严格校验 `Number.isFinite` 且 `>= 0`；
+ * - 否则仅当 `spentUsd`（有限且 `>= 0`）与 `budgetUsd`（有限且 `> 0`）均有效时换算百分比；
+ * - 任何非法值（`NaN` / `Infinity` / 负数 / 预算上限 `<= 0`）或未配置时一律返回 `null`，绝不画假进度条。
+ */
+export function resolveMeteredBudgetPercent(
+  summary: MeteredUsageSummary | undefined,
+): number | null {
+  if (!summary) return null;
+  const explicit = summary.monthlyBudgetUsedPercent;
+  if (explicit !== undefined && explicit !== null) {
+    if (!Number.isFinite(explicit) || explicit < 0) return null;
+    return clampPercent(explicit);
+  }
+  const spent = summary.spentUsd;
+  const budget = summary.budgetUsd;
+  if (
+    spent !== undefined &&
+    spent !== null &&
+    budget !== undefined &&
+    budget !== null
+  ) {
+    if (
+      !Number.isFinite(spent) ||
+      !Number.isFinite(budget) ||
+      spent < 0 ||
+      budget <= 0
+    ) {
+      return null;
+    }
+    return clampPercent((spent / budget) * 100);
+  }
+  return null;
+}
+
 /**
  * 提取供应商全部配额窗口（统一合并 `poolGroups` 与平铺 `windows`），保留声明顺序。
  */
@@ -187,42 +233,73 @@ export function flattenProviderWindows(
   provider: ProviderQuotaItem,
 ): QuotaWindow[] {
   const result: QuotaWindow[] = [];
+  const seenIds = new Set<string>();
   if (provider.poolGroups) {
     for (const group of provider.poolGroups) {
       for (const win of group.windows) {
+        seenIds.add(win.id);
         result.push(win.group ? win : { ...win, group: group.label });
       }
     }
   }
   if (provider.windows) {
     for (const win of provider.windows) {
-      result.push(win);
+      if (!seenIds.has(win.id)) {
+        seenIds.add(win.id);
+        result.push(win);
+      }
     }
   }
   return result;
 }
 
+function groupLabelKey(label: string | LocalizedText): string {
+  return typeof label === 'string' ? label : `${label.zh}\u0000${label.en}`;
+}
+
 /**
  * 将供应商的配额窗口归并为分组结构（供单供应商完整展开与多供应商「展开全部」视图复用）。
- * 若显式传入 `poolGroups` 直接沿用；若平铺窗口带有 `group` 字段则按首次出现顺序归组；否则返回空数组由调用方直接平铺渲染。
+ * 若显式传入 `poolGroups`，会同时保留并合并未归入分组的 `provider.windows`，确保展开后绝不丢失窗口；
+ * 若仅有平铺窗口且均无 `group` 字段，则返回空数组由调用方直接平铺渲染。
  */
 export function resolveProviderPoolGroups(
   provider: ProviderQuotaItem,
 ): QuotaPoolGroup[] {
-  if (provider.poolGroups && provider.poolGroups.length > 0) {
-    return [...provider.poolGroups];
-  }
+  const hasPoolGroups = Boolean(
+    provider.poolGroups && provider.poolGroups.length > 0,
+  );
   const flat = provider.windows ?? [];
-  const hasExplicitGroup = flat.some((w) => w.group !== undefined);
-  if (!hasExplicitGroup) return [];
+  const hasExplicitFlatGroup = flat.some((w) => w.group !== undefined);
+
+  if (!hasPoolGroups && !hasExplicitFlatGroup) return [];
 
   const groups: QuotaPoolGroup[] = [];
   const indexByKey = new Map<string, number>();
+  const seenWindowIds = new Set<string>();
+
+  if (provider.poolGroups) {
+    for (const group of provider.poolGroups) {
+      const key = groupLabelKey(group.label);
+      indexByKey.set(key, groups.length);
+      for (const win of group.windows) {
+        seenWindowIds.add(win.id);
+      }
+      groups.push({
+        id: group.id,
+        label: group.label,
+        windows: [...group.windows],
+      });
+    }
+  }
+
+  const fallbackLabel: LocalizedText = { zh: '其他窗口', en: 'Other windows' };
 
   for (const win of flat) {
-    const label = win.group ?? provider.displayName;
-    const key =
-      typeof label === 'string' ? label : `${label.zh}\u0000${label.en}`;
+    if (seenWindowIds.has(win.id)) continue;
+    seenWindowIds.add(win.id);
+    const label =
+      win.group ?? (hasPoolGroups ? fallbackLabel : provider.displayName);
+    const key = groupLabelKey(label);
     const existingIdx = indexByKey.get(key);
     if (existingIdx !== undefined) {
       const target = groups[existingIdx];
@@ -264,11 +341,13 @@ function compareWindowUrgency(a: QuotaWindow, b: QuotaWindow): number {
 }
 
 /**
- * 选出供应商最紧约束窗口：限流窗口优先，其次已用率最高，平局取最早重置时间。
+ * 选出供应商最紧约束窗口：按 `billingKind` 门控（仅 `windowed` 与缓存态 `error` 消费窗口），
+ * 限流窗口优先，其次已用率最高，平局取最早重置时间。
  */
 export function getMostConstrainedWindow(
   provider: ProviderQuotaItem,
 ): QuotaWindow | null {
+  if (!supportsQuotaWindows(provider.billingKind)) return null;
   const windows = flattenProviderWindows(provider);
   if (windows.length === 0) return null;
   let best = windows[0];
@@ -284,14 +363,17 @@ export function getMostConstrainedWindow(
 /**
  * 按紧迫度降序返回多供应商预览态最值得关注的前 `limit` 个窗口：
  * 若供应商存在多个模型池分组，优先从每个模型池各取最紧约束的 1 个窗口（避免同一池占满预览槽），
- * 再按全局紧迫度补足剩余名额。
+ * 再按全局紧迫度补足剩余名额。`limit <= 0` 或非有限数直接返回空数组。
  */
 export function selectTopConstrainedWindows(
   provider: ProviderQuotaItem,
   limit = 2,
 ): QuotaWindow[] {
+  if (!Number.isFinite(limit) || limit <= 0) return [];
+  if (!supportsQuotaWindows(provider.billingKind)) return [];
+  const maxItems = Math.floor(limit);
   const windows = flattenProviderWindows(provider);
-  if (windows.length <= limit) return windows;
+  if (windows.length <= maxItems) return windows;
 
   const groups = resolveProviderPoolGroups(provider);
   if (groups.length > 1) {
@@ -316,8 +398,8 @@ export function selectTopConstrainedWindows(
       })
       .map((entry) => entry.win);
 
-    if (perGroupBest.length >= limit) {
-      return perGroupBest.slice(0, limit);
+    if (perGroupBest.length >= maxItems) {
+      return perGroupBest.slice(0, maxItems);
     }
 
     const chosenIds = new Set(perGroupBest.map((w) => w.id));
@@ -330,7 +412,7 @@ export function selectTopConstrainedWindows(
       })
       .map((entry) => entry.win);
 
-    return [...perGroupBest, ...rest].slice(0, limit);
+    return [...perGroupBest, ...rest].slice(0, maxItems);
   }
 
   return windows
@@ -339,30 +421,51 @@ export function selectTopConstrainedWindows(
       const diff = compareWindowUrgency(a.win, b.win);
       return diff !== 0 ? diff : a.index - b.index;
     })
-    .slice(0, limit)
+    .slice(0, maxItems)
     .map((entry) => entry.win);
 }
 
-/** 判定单个供应商是否处于限流态。 */
+/**
+ * 判定单个供应商是否处于限流态（严格按 `billingKind` 门控，与 Popover 渲染口径一致）：
+ * - `unauthenticated` / `unlimited_local` 恒为 `false`（忽略任何残留窗口数据）；
+ * - `pay_as_you_go` 仅响应 `provider.rateLimited === true`；
+ * - `windowed` / `error` 响应供应商级或任一窗口级 `rateLimited === true`。
+ */
 export function isProviderRateLimited(provider: ProviderQuotaItem): boolean {
+  if (
+    provider.billingKind === 'unauthenticated' ||
+    provider.billingKind === 'unlimited_local'
+  ) {
+    return false;
+  }
   if (provider.rateLimited) return true;
+  if (!supportsQuotaWindows(provider.billingKind)) return false;
   return flattenProviderWindows(provider).some((w) => w.rateLimited === true);
 }
 
-/** 获取供应商的代表已用百分比（用于排序与左下角紧凑展示）。 */
+/**
+ * 获取供应商的代表已用百分比（严格按 `billingKind` 门控，防止非窗口形态误读残留 `windows`）：
+ * - `unauthenticated` / `unlimited_local` 恒为 `null`；
+ * - `pay_as_you_go` 仅采用合法月度预算百分比（或显式限流时返回 `100`）；
+ * - `windowed` / `error` 取最紧约束窗口 `usedPercent`（或限流无窗口时返回 `100`）。
+ */
 export function getProviderUsedPercent(
   provider: ProviderQuotaItem,
 ): number | null {
+  if (
+    provider.billingKind === 'unauthenticated' ||
+    provider.billingKind === 'unlimited_local'
+  ) {
+    return null;
+  }
+  if (provider.billingKind === 'pay_as_you_go') {
+    const budgetPercent = resolveMeteredBudgetPercent(provider.meteredSummary);
+    if (budgetPercent !== null) return budgetPercent;
+    return provider.rateLimited ? 100 : null;
+  }
   const topWindow = getMostConstrainedWindow(provider);
   if (topWindow) {
     return clampPercent(topWindow.usedPercent);
-  }
-  if (
-    provider.billingKind === 'pay_as_you_go' &&
-    provider.meteredSummary?.monthlyBudgetUsedPercent !== undefined &&
-    provider.meteredSummary.monthlyBudgetUsedPercent !== null
-  ) {
-    return clampPercent(provider.meteredSummary.monthlyBudgetUsedPercent);
   }
   if (provider.rateLimited) {
     return 100;
@@ -370,10 +473,16 @@ export function getProviderUsedPercent(
   return null;
 }
 
-/** 判定单个供应商的整体健康度档位（始终按已用率与限流态判定）。 */
+/** 判定单个供应商的整体健康度档位（按 `billingKind` 门控，并始终依据已用率与限流态判定）。 */
 export function getProviderSeverity(
   provider: ProviderQuotaItem,
 ): ProviderQuotaSeverity {
+  if (
+    provider.billingKind === 'unauthenticated' ||
+    provider.billingKind === 'unlimited_local'
+  ) {
+    return 'healthy';
+  }
   if (isProviderRateLimited(provider)) return 'critical';
   const used = getProviderUsedPercent(provider);
   if (used !== null) {
@@ -383,6 +492,7 @@ export function getProviderSeverity(
 }
 
 function getEarliestResetIso(provider: ProviderQuotaItem): string | null {
+  if (!supportsQuotaWindows(provider.billingKind)) return null;
   const windows = flattenProviderWindows(provider);
   let bestIso: string | null = null;
   let bestMs = Number.POSITIVE_INFINITY;
@@ -657,16 +767,23 @@ export function formatElapsedAge(
   return isEn ? `${days}d ago` : `${days} 天前`;
 }
 
-/** 格式化按量计费的 token 计数（如 `142k` / `1.2M` / `850`）。 */
+/** 格式化按量计费的 token 计数（如 `142k` / `1.2M` / `850`；`999_500` 正确进位为 `1M` 而非 `1000k`）。 */
 export function formatCompactTokens(tokens: number): string {
   if (!Number.isFinite(tokens) || tokens <= 0) return '0';
-  if (tokens >= 1_000_000) {
-    const millions = tokens / 1_000_000;
-    return `${millions >= 10 ? Math.round(millions) : Number(millions.toFixed(1))}M`;
+  const rounded = Math.round(tokens);
+  if (rounded >= 999_500) {
+    const scaled =
+      rounded >= 10_000_000
+        ? Math.round(rounded / 1_000_000)
+        : Math.round(rounded / 100_000) / 10;
+    return `${scaled}M`;
   }
-  if (tokens >= 1_000) {
-    const thousands = tokens / 1_000;
-    return `${thousands >= 10 ? Math.round(thousands) : Number(thousands.toFixed(1))}k`;
+  if (rounded >= 1_000) {
+    const scaled =
+      rounded >= 10_000
+        ? Math.round(rounded / 1_000)
+        : Math.round(rounded / 100) / 10;
+    return `${scaled}k`;
   }
-  return String(Math.round(tokens));
+  return String(rounded);
 }
