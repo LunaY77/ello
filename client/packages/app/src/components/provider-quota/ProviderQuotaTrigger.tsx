@@ -1,0 +1,712 @@
+import {
+  ArrowUpRight,
+  Bell,
+  BellOff,
+  ChevronsUpDown,
+  Moon,
+  Settings,
+  Sun,
+} from 'lucide-react';
+import {
+  forwardRef,
+  useMemo,
+  type ComponentPropsWithoutRef,
+  type ReactNode,
+} from 'react';
+
+import {
+  computeDisplayPercent,
+  formatCompactReset,
+  selectPrimaryQuotaSummary,
+  type HostConnectionStatus,
+  type PrimaryQuotaSummary,
+  type ProviderQuotaItem,
+  type QuotaDisplayMode,
+  type ServiceDiagnosticNotice,
+} from './provider-quota-types';
+import { ProviderIcon } from './ProviderIcon';
+
+import { useI18n } from '@/hooks/use-i18n';
+import { cn } from '@/utils/cn';
+
+const FOCUS_RING =
+  'focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring';
+
+const HOST_DOT_CLASS: Record<HostConnectionStatus, string> = {
+  online: 'bg-success',
+  degraded: 'bg-warning-dot',
+  probing: 'bg-input',
+  offline: 'bg-destructive',
+};
+
+export interface ProviderQuotaTriggerButtonProps extends Omit<
+  ComponentPropsWithoutRef<'button'>,
+  'children'
+> {
+  /** 侧栏形态：`collapsed`（72px 居中 52×36 微块）或 `expanded`（272px 紧凑摘要行）。 */
+  variant: 'collapsed' | 'expanded';
+  /** 全部已配置供应商额度数据。 */
+  providers: readonly ProviderQuotaItem[];
+  /** 当前活跃会话使用的供应商 ID（健康态默认展示焦点）。 */
+  activeProviderId?: string | null;
+  /** 读数视角，默认 `remaining`（剩余）；健康色档位始终按已用率判定。 */
+  displayMode?: QuotaDisplayMode;
+  /** Popover 展开时高亮触发器，避免视觉割裂。 */
+  active?: boolean;
+  /** 供单测与 Storybook 注入稳定时间戳。 */
+  nowMsOverride?: number;
+}
+
+/**
+ * 左下角多供应商额度可点击触发按钮（可独立作为 Radix `<PopoverTrigger asChild>` 的直接子节点）。
+ *
+ * 视觉克制约束：
+ * - 全部供应商健康时严格采用 `tone="plain"` 中性灰细进度条，零红绿灯噪音；
+ * - 任一供应商低额度预警（80–89%）或限流/紧急（>=90% / 429）时自动上浮焦点并温和着色数字、细条与 6px 圆点，
+ *   严禁对整行铺琥珀底色。
+ */
+export const ProviderQuotaTriggerButton = forwardRef<
+  HTMLButtonElement,
+  ProviderQuotaTriggerButtonProps
+>(function ProviderQuotaTriggerButton(
+  {
+    variant,
+    providers,
+    activeProviderId,
+    displayMode = 'remaining',
+    active = false,
+    nowMsOverride,
+    className,
+    ...buttonProps
+  },
+  ref,
+) {
+  const { pick } = useI18n();
+  const nowMs = nowMsOverride ?? Date.now();
+
+  const summary = useMemo(
+    () => selectPrimaryQuotaSummary(providers, activeProviderId),
+    [providers, activeProviderId],
+  );
+
+  const displayPercent =
+    summary.usedPercent !== null
+      ? computeDisplayPercent(summary.usedPercent, displayMode)
+      : null;
+
+  const compactReset = formatCompactReset(summary.resetsAt, nowMs);
+  const srContext = buildTriggerScreenReaderContext(
+    summary,
+    displayMode,
+    compactReset,
+    pick,
+  );
+
+  if (variant === 'collapsed') {
+    const collapsedValue = resolveCollapsedDisplayValue(
+      summary,
+      displayPercent,
+    );
+    // 限流且显示 0% 时以满宽红条保持可见警示，其余情况随显示百分比平滑缩放。
+    const barFillPercent = summary.isRateLimited
+      ? 100
+      : displayPercent !== null
+        ? displayPercent
+        : summary.provider?.billingKind === 'unlimited_local'
+          ? 100
+          : 0;
+
+    return (
+      <button
+        ref={ref}
+        type="button"
+        data-testid="provider-quota-trigger-collapsed"
+        data-quota-severity={summary.severity}
+        data-quota-provider={summary.provider?.providerId ?? 'none'}
+        className={cn(
+          'ello-press-subtle relative mx-auto flex h-9 w-[52px] flex-col items-center justify-center gap-1 rounded-[8px] text-muted-foreground tabular-nums transition-colors hover:bg-accent/70 hover:text-foreground',
+          active && 'bg-accent text-foreground',
+          FOCUS_RING,
+          className,
+        )}
+        {...buttonProps}
+      >
+        <span className="sr-only">{srContext.prefix}</span>
+        {summary.severity !== 'healthy' && (
+          <span
+            aria-hidden="true"
+            data-testid="provider-quota-collapsed-dot"
+            className={cn(
+              'absolute top-1 right-1.5 size-1.5 rounded-full',
+              summary.severity === 'critical'
+                ? 'bg-destructive'
+                : 'bg-warning-dot',
+            )}
+          />
+        )}
+
+        <span
+          className={cn(
+            'text-[11px] leading-none font-semibold',
+            summary.severity === 'critical'
+              ? 'text-destructive'
+              : summary.severity === 'warning'
+                ? 'text-warning'
+                : 'text-foreground',
+          )}
+        >
+          {collapsedValue}
+        </span>
+
+        {srContext.suffix && (
+          <span className="sr-only">{srContext.suffix}</span>
+        )}
+
+        <span
+          aria-hidden="true"
+          data-testid="provider-quota-collapsed-bar"
+          className="h-[3px] w-[30px] overflow-hidden rounded-full bg-foreground/12"
+        >
+          <span
+            style={{
+              transform: `scaleX(${(barFillPercent / 100).toFixed(4)})`,
+            }}
+            className={cn(
+              'block h-full w-full origin-left rounded-full transition-transform duration-[180ms] ease-[var(--ease-out)] motion-reduce:transition-none',
+              summary.severity === 'critical'
+                ? 'bg-destructive'
+                : summary.severity === 'warning'
+                  ? 'bg-warning-dot'
+                  : 'bg-muted-foreground',
+            )}
+          />
+        </span>
+      </button>
+    );
+  }
+
+  // Expanded (272px sidebar) single compact summary row
+  const provider = summary.provider;
+  const showBar =
+    !summary.isRateLimited &&
+    displayPercent !== null &&
+    provider?.billingKind !== 'unlimited_local';
+
+  return (
+    <button
+      ref={ref}
+      type="button"
+      data-testid="provider-quota-trigger-expanded"
+      data-quota-severity={summary.severity}
+      data-quota-provider={provider?.providerId ?? 'none'}
+      className={cn(
+        'ello-press-subtle flex h-8 w-full min-w-0 items-center gap-[7px] rounded-[8px] px-2 text-xs text-muted-foreground tabular-nums transition-colors hover:bg-accent/70 hover:text-foreground',
+        active && 'bg-accent text-foreground',
+        FOCUS_RING,
+        className,
+      )}
+      {...buttonProps}
+    >
+      {provider ? (
+        <>
+          <ProviderIcon
+            iconKey={provider.iconKey}
+            size={13}
+            monochrome
+            className="text-foreground"
+          />
+          <span className="min-w-0 truncate font-medium text-foreground">
+            {provider.displayName}
+          </span>
+
+          <span className="ml-auto flex shrink-0 items-center gap-1.5">
+            <ExpandedStatusReading
+              summary={summary}
+              displayPercent={displayPercent}
+              displayMode={displayMode}
+              compactReset={compactReset}
+            />
+
+            {showBar && (
+              <span
+                aria-hidden="true"
+                data-testid="provider-quota-expanded-bar"
+                className="h-1 w-7 shrink-0 overflow-hidden rounded-full bg-foreground/12"
+              >
+                <span
+                  style={{
+                    transform: `scaleX(${(displayPercent / 100).toFixed(4)})`,
+                  }}
+                  className={cn(
+                    'block h-full w-full origin-left rounded-full transition-transform duration-[180ms] ease-[var(--ease-out)] motion-reduce:transition-none',
+                    summary.severity === 'critical'
+                      ? 'bg-destructive'
+                      : summary.severity === 'warning'
+                        ? 'bg-warning-dot'
+                        : 'bg-muted-foreground/70',
+                  )}
+                />
+              </span>
+            )}
+
+            {summary.additionalCount > 0 && (
+              <span
+                data-testid="provider-quota-additional-count"
+                className="shrink-0 text-2xs text-muted-foreground"
+              >
+                +{summary.additionalCount}
+              </span>
+            )}
+          </span>
+        </>
+      ) : (
+        <span className="truncate text-muted-foreground">
+          {pick({ zh: '未配置供应商', en: 'No providers' })}
+        </span>
+      )}
+    </button>
+  );
+});
+
+function ExpandedStatusReading({
+  summary,
+  displayPercent,
+  displayMode,
+  compactReset,
+}: {
+  summary: PrimaryQuotaSummary;
+  displayPercent: number | null;
+  displayMode: QuotaDisplayMode;
+  compactReset: string | null;
+}) {
+  const { pick } = useI18n();
+  const provider = summary.provider;
+  if (!provider) return null;
+
+  if (summary.isRateLimited) {
+    return (
+      <span className="inline-flex items-center gap-1 text-[11.5px] font-medium whitespace-nowrap text-destructive">
+        <span
+          aria-hidden="true"
+          className="size-1.5 shrink-0 rounded-full bg-destructive"
+        />
+        <span>
+          {compactReset
+            ? pick({
+                zh: `已达上限 · ${compactReset}`,
+                en: `Rate limited · ${compactReset}`,
+              })
+            : pick({ zh: '已达上限', en: 'Rate limited' })}
+        </span>
+      </span>
+    );
+  }
+
+  if (displayPercent !== null) {
+    if (summary.severity === 'warning' || summary.severity === 'critical') {
+      const dotClass =
+        summary.severity === 'critical' ? 'bg-destructive' : 'bg-warning-dot';
+      const textClass =
+        summary.severity === 'critical' ? 'text-destructive' : 'text-warning';
+      return (
+        <span
+          className={cn(
+            'inline-flex items-center gap-1 text-[11.5px] font-medium whitespace-nowrap',
+            textClass,
+          )}
+        >
+          <span
+            aria-hidden="true"
+            className={cn('size-1.5 shrink-0 rounded-full', dotClass)}
+          />
+          <span>
+            {compactReset
+              ? `${displayPercent}% · ${compactReset}`
+              : `${displayPercent}%`}
+          </span>
+        </span>
+      );
+    }
+
+    return (
+      <span className="text-[11.5px] whitespace-nowrap text-muted-foreground">
+        {displayMode === 'remaining'
+          ? pick({
+              zh: `剩余 ${displayPercent}%`,
+              en: `${displayPercent}% left`,
+            })
+          : pick({
+              zh: `已用 ${displayPercent}%`,
+              en: `${displayPercent}% used`,
+            })}
+      </span>
+    );
+  }
+
+  if (provider.billingKind === 'pay_as_you_go') {
+    return (
+      <span className="text-[11.5px] whitespace-nowrap text-muted-foreground">
+        {provider.meteredSummary?.todayCostText ||
+          pick({ zh: '按量计费', en: 'Pay-as-you-go' })}
+      </span>
+    );
+  }
+
+  if (provider.billingKind === 'unlimited_local') {
+    return (
+      <span className="text-[11.5px] whitespace-nowrap text-muted-foreground">
+        {pick({ zh: '本地无限额', en: 'Unlimited' })}
+      </span>
+    );
+  }
+
+  if (provider.billingKind === 'unauthenticated') {
+    return (
+      <span className="text-[11.5px] whitespace-nowrap text-muted-foreground">
+        {provider.unauthenticatedReason === 'no_plan'
+          ? pick({ zh: '无订阅', en: 'No plan' })
+          : pick({ zh: '未登录', en: 'Signed out' })}
+      </span>
+    );
+  }
+
+  return (
+    <span className="text-[11.5px] whitespace-nowrap text-destructive">
+      {pick({ zh: '读取失败', en: 'Failed' })}
+    </span>
+  );
+}
+
+function resolveCollapsedDisplayValue(
+  summary: PrimaryQuotaSummary,
+  displayPercent: number | null,
+): string {
+  if (summary.isRateLimited) return '0%';
+  if (displayPercent !== null) return `${displayPercent}%`;
+  if (summary.provider?.billingKind === 'unlimited_local') return '∞';
+  return '--';
+}
+
+function buildTriggerScreenReaderContext(
+  summary: PrimaryQuotaSummary,
+  displayMode: QuotaDisplayMode,
+  compactReset: string | null,
+  pick: (value: { zh: string; en: string }) => string,
+): { prefix: string; suffix: string } {
+  if (!summary.provider) {
+    return {
+      prefix: pick({ zh: '模型额度 ', en: 'Provider quotas ' }),
+      suffix: '',
+    };
+  }
+  const name = summary.provider.displayName;
+  const more =
+    summary.additionalCount > 0
+      ? pick({
+          zh: `，另有 ${summary.additionalCount} 家供应商`,
+          en: `, plus ${summary.additionalCount} more providers`,
+        })
+      : '';
+
+  if (summary.isRateLimited) {
+    return {
+      prefix: `${name} `,
+      suffix: pick({
+        zh: ` 已达上限${compactReset ? `，${compactReset}后重置` : ''}${more}`,
+        en: ` rate limited${compactReset ? `, resets in ${compactReset}` : ''}${more}`,
+      }),
+    };
+  }
+  if (summary.usedPercent !== null) {
+    const modeLabel =
+      displayMode === 'remaining'
+        ? pick({ zh: ' 剩余', en: ' remaining' })
+        : pick({ zh: ' 已用', en: ' used' });
+    return {
+      prefix: `${name} `,
+      suffix: `${modeLabel}${more}`,
+    };
+  }
+  if (summary.provider.billingKind === 'unlimited_local') {
+    return {
+      prefix: `${name} `,
+      suffix: pick({
+        zh: ` 本地无限额${more}`,
+        en: ` unlimited local${more}`,
+      }),
+    };
+  }
+  return {
+    prefix: `${name} `,
+    suffix: more,
+  };
+}
+
+export interface ProviderQuotaHostInfo {
+  /** 主机展示名称（如 `本机 · macbook-pro` 或 `linux-build`）。 */
+  name: string;
+  status: HostConnectionStatus;
+  onClick?: () => void;
+}
+
+export interface ProviderQuotaTriggerProps {
+  /** 侧栏展开或收起形态。 */
+  variant: 'collapsed' | 'expanded';
+  /** 全部已配置供应商额度列表。 */
+  providers: readonly ProviderQuotaItem[];
+  /** 当前活跃会话供应商 ID。 */
+  activeProviderId?: string | null;
+  /** 读数视角，默认 `remaining`。 */
+  displayMode?: QuotaDisplayMode;
+  /** 展开态按需出现的服务降级 / 断线诊断行；正常在线时传 `null` 不占位。 */
+  diagnostic?: ServiceDiagnosticNotice | null;
+  /** 主机连接信息（收起态显示居中 7px 圆点，展开态显示左下 HostSwitcher）。 */
+  host?: ProviderQuotaHostInfo;
+  /** 是否开启免打扰（影响展开态底栏铃铛状态）。 */
+  dndEnabled?: boolean;
+  /** 当前是否暗色主题（用于明暗图标提示）。 */
+  isDarkTheme?: boolean;
+  /** Popover 开启时高亮额度触发器。 */
+  quotaActive?: boolean;
+  /** 供单测与 Storybook 注入稳定时间戳。 */
+  nowMsOverride?: number;
+  /** 点击额度触发器回调。 */
+  onQuotaClick?: () => void;
+  /** 点击免打扰切换回调。 */
+  onToggleDnd?: () => void;
+  /** 点击明暗主题切换回调。 */
+  onToggleTheme?: () => void;
+  /** 点击设置图标回调。 */
+  onOpenSettings?: () => void;
+  /** 可选自定义额度触发槽（供 `ProviderQuotaPopover` 将 `<PopoverTrigger asChild>` 精确挂在额度行上）。 */
+  renderQuotaTrigger?: (defaultTrigger: ReactNode) => ReactNode;
+  className?: string;
+}
+
+/**
+ * 侧栏左下角完整底栏容器（收起 `72px` / 展开 `272px`）：
+ * - 收起态：居中 `52×36px` 额度微块 + 下方 `32×32px` 主机状态圆点；
+ * - 展开态：按需顶部 `26px` 降级诊断条（正常态 0px）+ `32px` 通用多供应商额度触发行 + `32px` 主机/免打扰/明暗/设置收口行。
+ */
+export function ProviderQuotaTrigger({
+  variant,
+  providers,
+  activeProviderId,
+  displayMode = 'remaining',
+  diagnostic = null,
+  host,
+  dndEnabled = false,
+  isDarkTheme = false,
+  quotaActive = false,
+  nowMsOverride,
+  onQuotaClick,
+  onToggleDnd,
+  onToggleTheme,
+  onOpenSettings,
+  renderQuotaTrigger,
+  className,
+}: ProviderQuotaTriggerProps) {
+  const { pick } = useI18n();
+
+  const hostStatusLabel = host
+    ? host.status === 'online'
+      ? pick({ zh: '在线', en: 'Online' })
+      : host.status === 'degraded'
+        ? pick({ zh: '降级', en: 'Degraded' })
+        : host.status === 'probing'
+          ? pick({ zh: '探测中', en: 'Probing' })
+          : pick({ zh: '断线', en: 'Offline' })
+    : '';
+
+  const defaultTrigger = (
+    <ProviderQuotaTriggerButton
+      variant={variant}
+      providers={providers}
+      activeProviderId={activeProviderId}
+      displayMode={displayMode}
+      active={quotaActive}
+      nowMsOverride={nowMsOverride}
+      onClick={onQuotaClick}
+    />
+  );
+
+  const renderedTrigger = renderQuotaTrigger
+    ? renderQuotaTrigger(defaultTrigger)
+    : defaultTrigger;
+
+  if (variant === 'collapsed') {
+    return (
+      <div
+        data-testid="provider-quota-footer-collapsed"
+        className={cn(
+          'flex w-full flex-col items-center gap-1 border-t border-border-subtle px-2 py-2',
+          className,
+        )}
+      >
+        {renderedTrigger}
+
+        {host && (
+          <button
+            type="button"
+            data-testid="provider-quota-host-dot-btn"
+            aria-label={`${host.name} · ${hostStatusLabel}`}
+            title={`${host.name} · ${hostStatusLabel}`}
+            onClick={host.onClick}
+            className={cn(
+              'ello-press-subtle inline-flex size-8 items-center justify-center rounded-[7px] transition-colors hover:bg-accent/70',
+              FOCUS_RING,
+            )}
+          >
+            <span
+              aria-hidden="true"
+              data-host-status={host.status}
+              className={cn(
+                'size-[7px] rounded-full',
+                HOST_DOT_CLASS[host.status],
+              )}
+            />
+          </button>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      data-testid="provider-quota-footer-expanded"
+      className={cn(
+        'flex w-full flex-col gap-1 border-t border-border-subtle p-2',
+        className,
+      )}
+    >
+      {diagnostic && (
+        <div
+          data-testid="provider-quota-diagnostic-strip"
+          className="flex h-[26px] items-center gap-1.5 rounded-[6px] bg-muted px-2 text-[11.5px]"
+        >
+          <span
+            aria-hidden="true"
+            className={cn(
+              'size-1.5 shrink-0 rounded-full',
+              diagnostic.severity === 'critical'
+                ? 'bg-destructive'
+                : 'bg-warning-dot',
+            )}
+          />
+          <span
+            className={cn(
+              'min-w-0 flex-1 truncate font-medium',
+              diagnostic.severity === 'critical'
+                ? 'text-destructive'
+                : 'text-warning',
+            )}
+          >
+            {pick(diagnostic.label)}
+          </span>
+          {diagnostic.actionLabel && (
+            <button
+              type="button"
+              data-testid="provider-quota-diagnostic-action"
+              onClick={diagnostic.onAction}
+              className={cn(
+                'inline-flex shrink-0 items-center gap-0.5 rounded-[4px] px-1 text-[11.5px] font-medium text-foreground transition-colors hover:bg-accent',
+                FOCUS_RING,
+              )}
+            >
+              <span>{pick(diagnostic.actionLabel)}</span>
+              <ArrowUpRight aria-hidden="true" className="size-3" />
+            </button>
+          )}
+        </div>
+      )}
+
+      {renderedTrigger}
+
+      {host && (
+        <div className="flex h-8 items-center gap-1">
+          <button
+            type="button"
+            data-testid="provider-quota-host-btn"
+            aria-label={`${host.name} · ${hostStatusLabel}`}
+            onClick={host.onClick}
+            className={cn(
+              'ello-press-subtle flex h-[30px] min-w-0 flex-1 items-center gap-[7px] rounded-[7px] px-2 text-xs font-medium text-foreground transition-colors hover:bg-accent/70',
+              FOCUS_RING,
+            )}
+          >
+            <span
+              aria-hidden="true"
+              data-host-status={host.status}
+              className={cn(
+                'size-[7px] shrink-0 rounded-full',
+                HOST_DOT_CLASS[host.status],
+              )}
+            />
+            <span className="min-w-0 flex-1 truncate text-left">
+              {host.name}
+            </span>
+            <ChevronsUpDown
+              aria-hidden="true"
+              className="size-3 shrink-0 text-muted-foreground"
+            />
+          </button>
+
+          <div className="flex shrink-0 items-center gap-0.5">
+            <button
+              type="button"
+              data-testid="provider-quota-dnd-btn"
+              aria-label={
+                dndEnabled
+                  ? pick({ zh: '关闭免打扰', en: 'Disable do not disturb' })
+                  : pick({ zh: '开启免打扰', en: 'Enable do not disturb' })
+              }
+              aria-pressed={dndEnabled}
+              onClick={onToggleDnd}
+              className={cn(
+                'ello-press inline-flex size-[26px] items-center justify-center rounded-[7px] text-muted-foreground transition-colors hover:bg-accent/70 hover:text-foreground',
+                dndEnabled && 'bg-accent text-foreground',
+                FOCUS_RING,
+              )}
+            >
+              {dndEnabled ? (
+                <BellOff aria-hidden="true" className="size-3.5" />
+              ) : (
+                <Bell aria-hidden="true" className="size-3.5" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              data-testid="provider-quota-theme-btn"
+              aria-label={pick({ zh: '切换明暗外观', en: 'Toggle theme' })}
+              onClick={onToggleTheme}
+              className={cn(
+                'ello-press inline-flex size-[26px] items-center justify-center rounded-[7px] text-muted-foreground transition-colors hover:bg-accent/70 hover:text-foreground',
+                FOCUS_RING,
+              )}
+            >
+              {isDarkTheme ? (
+                <Moon aria-hidden="true" className="size-3.5" />
+              ) : (
+                <Sun aria-hidden="true" className="size-3.5" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              data-testid="provider-quota-settings-btn"
+              aria-label={pick({ zh: '打开设置', en: 'Open settings' })}
+              onClick={onOpenSettings}
+              className={cn(
+                'ello-press inline-flex size-[26px] items-center justify-center rounded-[7px] text-muted-foreground transition-colors hover:bg-accent/70 hover:text-foreground',
+                FOCUS_RING,
+              )}
+            >
+              <Settings aria-hidden="true" className="size-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
