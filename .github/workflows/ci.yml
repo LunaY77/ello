@@ -182,7 +182,7 @@ jobs:
                       f.slice('client/packages/app/src/'.length).toLowerCase().includes('theme')))) ||
                 clientRootManifests.has(f),
             ),
-            e2e: clientE2eChanged || goServerChanged,
+            e2e: clientE2eChanged,
             go_e2e: clientE2eChanged || goServerChanged,
           };
 
@@ -498,7 +498,7 @@ jobs:
   e2e-smoke:
     name: Playwright Smoke E2E
     needs: [changes, go-e2e]
-    if: always() && (needs.changes.outputs.ci == 'true' || needs.changes.outputs.go_e2e == 'true')
+    if: ${{ !cancelled() && (needs.changes.outputs.ci == 'true' || needs.changes.outputs.go_e2e == 'true') }}
     runs-on: ubuntu-latest
     steps:
       - name: Verify unified Go Server Playwright E2E passed

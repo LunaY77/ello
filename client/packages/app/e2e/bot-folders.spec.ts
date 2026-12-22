@@ -14,10 +14,15 @@ let server: GoServerHandle | null = null;
 let mockOpenAI: MockOpenAIHandle | null = null;
 
 test.afterEach(async () => {
-  await server?.stop();
+  const activeServer = server;
+  const activeMock = mockOpenAI;
   server = null;
-  await mockOpenAI?.stop();
   mockOpenAI = null;
+  try {
+    await activeServer?.stop();
+  } finally {
+    await activeMock?.stop();
+  }
 });
 
 interface RectBox {

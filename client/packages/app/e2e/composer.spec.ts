@@ -15,10 +15,15 @@ let server: GoServerHandle | null = null;
 let mockOpenAI: MockOpenAIHandle | null = null;
 
 test.afterEach(async () => {
-  await server?.stop();
+  const activeServer = server;
+  const activeMock = mockOpenAI;
   server = null;
-  await mockOpenAI?.stop();
   mockOpenAI = null;
+  try {
+    await activeServer?.stop();
+  } finally {
+    await activeMock?.stop();
+  }
 });
 
 async function connectAndOpenSession(page: Page, url: string, token: string) {
@@ -271,6 +276,8 @@ test('inline @bot, /skill (with conditional description bar), /cmd atomic chips 
   await page.keyboard.press('Escape');
 
   await ctxBtn.click();
+  await expect(page.getByText('系统提示词')).toBeVisible();
+  await expect(page.getByText('系统工具')).toBeVisible();
   await expect(page.getByRole('button', { name: '压缩历史' })).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(page.getByRole('button', { name: '压缩历史' })).toHaveCount(0);

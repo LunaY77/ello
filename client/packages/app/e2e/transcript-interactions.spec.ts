@@ -15,10 +15,15 @@ let server: GoServerHandle | null = null;
 let mockOpenAI: MockOpenAIHandle | null = null;
 
 test.afterEach(async () => {
-  await server?.stop();
+  const activeServer = server;
+  const activeMock = mockOpenAI;
   server = null;
-  await mockOpenAI?.stop();
   mockOpenAI = null;
+  try {
+    await activeServer?.stop();
+  } finally {
+    await activeMock?.stop();
+  }
 });
 
 async function seedAclTurnWithTrace(
@@ -37,6 +42,7 @@ async function seedMemoryTidyRun(
   srv: GoServerHandle,
   botId: string,
   homeSessionId: string,
+  promptText = '请记住：提交代码严禁加 Co-Authored-By\n我平时习惯用简洁中文汇报',
 ): Promise<void> {
   // 1. Seed a manual-protected topic so Memory Tidy records a real `manual_maintenance` skip.
   const putManual = await srv.apiJson(
@@ -52,10 +58,7 @@ async function seedMemoryTidyRun(
   expect(putManual.status).toBe(200);
 
   // 2. Run one real Home Chat turn with memorable preference sentences.
-  const msgResp = await srv.sendMessage(
-    homeSessionId,
-    '请记住：提交代码严禁加 Co-Authored-By\n我平时习惯用简洁中文汇报',
-  );
+  const msgResp = await srv.sendMessage(homeSessionId, promptText);
   expect(msgResp.status).toBe(202);
   await srv.waitForSessionIdle(homeSessionId, { minSeq: 2 });
 
@@ -290,7 +293,7 @@ test('btw side chat streaming, approval, Add to chat merge, lossless Promote, an
   const failures = trackBrowserErrors(page, server.url);
 
   // Bridge ForkThreadTab's fallback `apr-*` approval ID to the real Go `inb_*` pending inbox item.
-  // Root cause discovered during migration (outside Phase 0-FAKE file boundary):
+  // Temporary E2E shim for a tracked contract mismatch (fixed separately outside E2E-only PR scope):
   // Go `core.go:744` emits `approval.requested` with `{ request_id, tool_name, arguments }` before
   // `NewInboxInteractiveApprover` allocates `inb_*`, whereas `ForkThreadTab.tsx:415` expects `inbox_item_id`.
   const activeServer = server;
@@ -513,6 +516,7 @@ test('narrow 1024x720 3-pane header non-overlap, TurnRail gutter separation, mod
     server,
     seeded.devLead.id,
     seeded.devLead.homeSessionId,
+    'Remember: never add Co-Authored-By trailers to commits\nI prefer concise English status updates',
   );
 
   const failures = trackBrowserErrors(page, server.url);
@@ -626,9 +630,7 @@ test('narrow 1024x720 3-pane header non-overlap, TurnRail gutter separation, mod
   expect(auditMetrics.scrollWidth).toBeLessThanOrEqual(
     auditMetrics.clientWidth + 1,
   );
-  // Check the UI chrome (excluding seeded Chinese memory diff snippet) has zero untranslated UI chrome leakage
-  expect(auditMetrics.text).toContain('Memory tidy-up audit');
-  expect(auditMetrics.text).toContain('Undo tidy-up');
+  expect(auditMetrics.text).not.toMatch(/[\u4e00-\u9fff]/);
 
   expect(failures).toEqual([]);
 });

@@ -257,8 +257,12 @@ test('Go ello-server Reload Replay E2E: Native dialogue + tool call replays afte
 
     expect(failures).toEqual([]);
   } finally {
-    await activeServer?.stop();
+    const srv = activeServer;
     activeServer = null;
-    await mockOpenAI.stop();
+    try {
+      await srv?.stop();
+    } finally {
+      await mockOpenAI.stop();
+    }
   }
 });

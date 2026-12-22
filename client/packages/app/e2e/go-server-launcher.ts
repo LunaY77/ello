@@ -52,7 +52,11 @@ const STRIPPED_ENV_KEYS = new Set<string>([
   'OPENAI_API_KEY',
   'OPENAI_BASE_URL',
   'ANTHROPIC_API_KEY',
+  'ANTHROPIC_AUTH_TOKEN',
   'ANTHROPIC_BASE_URL',
+  'ANTHROPIC_MODEL',
+  'CLAUDE_CONFIG_DIR',
+  'CODEX_HOME',
   'GEMINI_API_KEY',
   'GEMINI_BASE_URL',
   'GOOGLE_API_KEY',
@@ -72,11 +76,69 @@ const STRIPPED_ENV_KEYS = new Set<string>([
   'ELLO_SERVER_ADDR',
   'ELLO_INTERNAL_ADDR',
   'ELLO_API_TOKEN',
+  'ELLO_BUNDLED_SKILL_PATH',
+  'ELLO_PAIRING_ENDPOINT',
   'ELLO_OPENAI_MODEL',
   'ELLO_ANTHROPIC_MODEL',
   'ELLO_GEMINI_MODEL',
   'ELLO_KIMI_MODEL',
 ]);
+
+interface TrackedGoServer {
+  pid: number | undefined;
+  child: ChildProcess;
+  rootDir: string;
+}
+
+const activeGoServers = new Set<TrackedGoServer>();
+let exitCleanupRegistered = false;
+
+function registerExitCleanup(): void {
+  if (exitCleanupRegistered) return;
+  exitCleanupRegistered = true;
+  process.once('exit', () => {
+    for (const entry of activeGoServers) {
+      if (
+        entry.pid !== undefined &&
+        entry.child.exitCode === null &&
+        entry.child.signalCode === null
+      ) {
+        try {
+          process.kill(entry.pid, 'SIGKILL');
+        } catch {
+          // Process already exited before worker shutdown hook ran.
+        }
+      }
+      try {
+        rmSync(entry.rootDir, { recursive: true, force: true });
+      } catch {
+        // Ignore best-effort temp directory cleanup errors during exit.
+      }
+    }
+    activeGoServers.clear();
+  });
+}
+
+function runGitOrThrow(
+  cwd: string,
+  args: string[],
+  env: NodeJS.ProcessEnv,
+): void {
+  const res = spawnSync('git', args, {
+    cwd,
+    env,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (res.error) {
+    throw new Error(`git ${args.join(' ')} failed: ${res.error.message}`);
+  }
+  if (res.status !== 0) {
+    throw new Error(
+      `git ${args.join(' ')} exited with code ${res.status ?? -1}: ${res.stderr || res.stdout}`,
+    );
+  }
+}
 
 interface ReadyFilePayload {
   event: string;
@@ -301,115 +363,114 @@ export async function startGoServer(
   const readyFile = join(rootDir, 'ready.json');
   const token = `go-e2e-${randomBytes(12).toString('hex')}`;
 
-  mkdirSync(homeDir, { recursive: true });
-  mkdirSync(dataDir, { recursive: true });
-  mkdirSync(workDir, { recursive: true });
-
-  const skills = options.skills ?? DEFAULT_E2E_SKILLS;
-  for (const skill of skills) {
-    const skillDir = join(homeDir, '.ello', 'skills', skill.name);
-    mkdirSync(skillDir, { recursive: true });
-    writeFileSync(
-      join(skillDir, 'SKILL.md'),
-      [
-        '---',
-        `name: ${skill.name}`,
-        `description: ${skill.description}`,
-        '---',
-        skill.body ?? `# ${skill.name}`,
-        '',
-      ].join('\n'),
-      'utf8',
-    );
-  }
-
-  if (options.modelsJson) {
-    writeFileSync(
-      join(dataDir, 'models.json'),
-      JSON.stringify(options.modelsJson, null, 2),
-      'utf8',
-    );
-  }
-
-  if (options.workspaceFiles) {
-    for (const [relPath, content] of Object.entries(options.workspaceFiles)) {
-      const fullPath = join(workDir, relPath);
-      mkdirSync(dirname(fullPath), { recursive: true });
-      writeFileSync(fullPath, content, 'utf8');
-    }
-    const gitEnv = {
-      ...process.env,
-      HOME: homeDir,
-      USERPROFILE: homeDir,
-      GIT_AUTHOR_NAME: 'Ello E2E',
-      GIT_AUTHOR_EMAIL: 'e2e@ello.local',
-      GIT_COMMITTER_NAME: 'Ello E2E',
-      GIT_COMMITTER_EMAIL: 'e2e@ello.local',
-    };
-    spawnSync('git', ['init', '-b', 'main'], {
-      cwd: workDir,
-      env: gitEnv,
-      stdio: 'ignore',
-    });
-    spawnSync('git', ['add', '-A'], {
-      cwd: workDir,
-      env: gitEnv,
-      stdio: 'ignore',
-    });
-    spawnSync('git', ['commit', '-m', 'chore: init e2e workspace'], {
-      cwd: workDir,
-      env: gitEnv,
-      stdio: 'ignore',
-    });
-  }
-
-  const env: NodeJS.ProcessEnv = {};
-  for (const [key, value] of Object.entries(process.env)) {
-    if (!STRIPPED_ENV_KEYS.has(key) && value !== undefined) {
-      env[key] = value;
-    }
-  }
-  env.HOME = homeDir;
-  env.USERPROFILE = homeDir;
-  env.ELLO_HOME = dataDir;
-  env.XDG_CONFIG_HOME = join(homeDir, '.config');
-  env.ELLO_CORS_ORIGINS = `http://127.0.0.1:${APP_PORT},http://localhost:${APP_PORT}`;
-  if (options.extraEnv) {
-    Object.assign(env, options.extraEnv);
-  }
-
-  const stderrChunks: string[] = [];
-  const child = spawn(
-    binaryPath,
-    [
-      'serve',
-      '--addr',
-      '127.0.0.1:0',
-      '--internal-addr',
-      '127.0.0.1:0',
-      '--data-dir',
-      dataDir,
-      '--ready-file',
-      readyFile,
-      '--token',
-      token,
-      '--sse-heartbeat-ms',
-      '250',
-    ],
-    {
-      cwd: workDir,
-      env,
-      stdio: ['ignore', 'ignore', 'pipe'],
-    },
-  );
-  child.stderr.on('data', (chunk: Buffer) => {
-    if (stderrChunks.length < 32) {
-      stderrChunks.push(chunk.toString('utf8'));
-    }
-  });
-
+  let child: ChildProcess | null = null;
+  let tracked: TrackedGoServer | null = null;
   let ready: ReadyFilePayload;
   try {
+    mkdirSync(homeDir, { recursive: true });
+    mkdirSync(dataDir, { recursive: true });
+    mkdirSync(workDir, { recursive: true });
+
+    const skills = options.skills ?? DEFAULT_E2E_SKILLS;
+    for (const skill of skills) {
+      const skillDir = join(homeDir, '.ello', 'skills', skill.name);
+      mkdirSync(skillDir, { recursive: true });
+      writeFileSync(
+        join(skillDir, 'SKILL.md'),
+        [
+          '---',
+          `name: ${skill.name}`,
+          `description: ${skill.description}`,
+          '---',
+          skill.body ?? `# ${skill.name}`,
+          '',
+        ].join('\n'),
+        'utf8',
+      );
+    }
+
+    if (options.modelsJson) {
+      writeFileSync(
+        join(dataDir, 'models.json'),
+        JSON.stringify(options.modelsJson, null, 2),
+        'utf8',
+      );
+    }
+
+    if (options.workspaceFiles) {
+      for (const [relPath, content] of Object.entries(options.workspaceFiles)) {
+        const fullPath = join(workDir, relPath);
+        mkdirSync(dirname(fullPath), { recursive: true });
+        writeFileSync(fullPath, content, 'utf8');
+      }
+      const gitEnv: NodeJS.ProcessEnv = {
+        ...process.env,
+        HOME: homeDir,
+        USERPROFILE: homeDir,
+        GIT_AUTHOR_NAME: 'Ello E2E',
+        GIT_AUTHOR_EMAIL: 'e2e@ello.local',
+        GIT_COMMITTER_NAME: 'Ello E2E',
+        GIT_COMMITTER_EMAIL: 'e2e@ello.local',
+      };
+      runGitOrThrow(workDir, ['init', '-b', 'main'], gitEnv);
+      runGitOrThrow(workDir, ['add', '-A'], gitEnv);
+      runGitOrThrow(
+        workDir,
+        ['commit', '-m', 'chore: init e2e workspace'],
+        gitEnv,
+      );
+    }
+
+    const env: NodeJS.ProcessEnv = {};
+    for (const [key, value] of Object.entries(process.env)) {
+      if (!STRIPPED_ENV_KEYS.has(key) && value !== undefined) {
+        env[key] = value;
+      }
+    }
+    env.HOME = homeDir;
+    env.USERPROFILE = homeDir;
+    env.ELLO_HOME = dataDir;
+    env.XDG_CONFIG_HOME = join(homeDir, '.config');
+    env.ELLO_CORS_ORIGINS = `http://127.0.0.1:${APP_PORT},http://localhost:${APP_PORT}`;
+    env.ELLO_DISABLE_LIVE_HARNESS_PROBE = '1';
+    if (options.extraEnv) {
+      Object.assign(env, options.extraEnv);
+    }
+
+    const stderrChunks: string[] = [];
+    child = spawn(
+      binaryPath,
+      [
+        'serve',
+        '--addr',
+        '127.0.0.1:0',
+        '--internal-addr',
+        '127.0.0.1:0',
+        '--data-dir',
+        dataDir,
+        '--ready-file',
+        readyFile,
+        '--token',
+        token,
+        '--sse-heartbeat-ms',
+        '250',
+      ],
+      {
+        cwd: workDir,
+        env,
+        stdio: ['ignore', 'ignore', 'pipe'],
+      },
+    );
+    tracked = { pid: child.pid, child, rootDir };
+    activeGoServers.add(tracked);
+    registerExitCleanup();
+
+    child.stderr?.on('data', (chunk: Buffer) => {
+      if (stderrChunks.length < 32) {
+        stderrChunks.push(chunk.toString('utf8'));
+      }
+    });
+
     ready = await waitForReadyFile(
       readyFile,
       child,
@@ -421,10 +482,18 @@ export async function startGoServer(
       throw new Error(`/healthz returned HTTP ${healthResp.status}`);
     }
   } catch (err) {
-    await terminateChild(child);
+    if (child) {
+      await terminateChild(child);
+    }
+    if (tracked) {
+      activeGoServers.delete(tracked);
+    }
     rmSync(rootDir, { recursive: true, force: true });
     throw err;
   }
+
+  const spawnedChild = child;
+  const trackedEntry = tracked;
 
   const baseUrl = ready.url;
   const internalUrl = ready.internal_url ?? '';
@@ -522,8 +591,12 @@ export async function startGoServer(
   const stop = async (): Promise<void> => {
     if (stopped) return;
     stopped = true;
-    await terminateChild(child);
-    rmSync(rootDir, { recursive: true, force: true });
+    try {
+      await terminateChild(spawnedChild);
+    } finally {
+      activeGoServers.delete(trackedEntry);
+      rmSync(rootDir, { recursive: true, force: true });
+    }
   };
 
   return {
@@ -533,7 +606,7 @@ export async function startGoServer(
     dataDir,
     homeDir,
     workDir,
-    pid: child.pid,
+    pid: spawnedChild.pid,
     apiJson,
     sendMessage,
     waitForSessionIdle,
@@ -653,153 +726,170 @@ export async function startMockOpenAIServer(
     });
     req.on('end', () => {
       void (async () => {
-        reqCount += 1;
-        const requestIndex = reqCount;
-        let model = 'gpt-5.2';
-        let messages: { role?: string; content?: unknown }[] = [];
         try {
-          const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
-            model?: string;
-            messages?: { role?: string; content?: unknown }[];
-          };
-          if (typeof parsed.model === 'string' && parsed.model.length > 0) {
-            model = parsed.model;
+          reqCount += 1;
+          const requestIndex = reqCount;
+          let model = 'gpt-5.2';
+          let messages: { role?: string; content?: unknown }[] = [];
+          try {
+            const parsed = JSON.parse(
+              Buffer.concat(chunks).toString('utf8'),
+            ) as {
+              model?: string;
+              messages?: { role?: string; content?: unknown }[];
+            };
+            if (typeof parsed.model === 'string' && parsed.model.length > 0) {
+              model = parsed.model;
+            }
+            messages = parsed.messages ?? [];
+          } catch {
+            // Malformed payload falls back to empty messages.
           }
-          messages = parsed.messages ?? [];
-        } catch {
-          // Malformed payload falls back to empty messages.
-        }
 
-        const toolOutputs: string[] = [];
-        let lastUserText = '';
-        for (const msg of messages) {
-          if (msg.role === 'tool') {
-            toolOutputs.push(extractMessageText(msg.content));
-          } else if (msg.role === 'user') {
-            const text = extractMessageText(msg.content);
-            if (text.trim().length > 0) {
-              lastUserText = text;
+          const toolOutputs: string[] = [];
+          let lastUserText = '';
+          for (const msg of messages) {
+            if (msg.role === 'tool') {
+              toolOutputs.push(extractMessageText(msg.content));
+            } else if (msg.role === 'user') {
+              const text = extractMessageText(msg.content);
+              if (text.trim().length > 0) {
+                lastUserText = text;
+              }
             }
           }
-        }
 
-        const plan = await responder({
-          requestIndex,
-          model,
-          messages,
-          lastUserText,
-          hasToolOutput: toolOutputs.length > 0,
-          toolOutputs,
-        });
+          const isResponseClosed = (): boolean =>
+            res.writableEnded || res.destroyed;
 
-        res.writeHead(200, {
-          'Content-Type': 'text/event-stream; charset=utf-8',
-          'Cache-Control': 'no-cache',
-          Connection: 'keep-alive',
-        });
-
-        const completionId = `chatcmpl-e2e-${requestIndex}`;
-        const created = 1_760_000_000 + requestIndex;
-        const writeChunk = (payload: unknown) => {
-          if (res.writableEnded || res.destroyed) return;
-          res.write(`data: ${JSON.stringify(payload)}\n\n`);
-        };
-
-        if (plan.reasoning) {
-          writeChunk({
-            id: completionId,
-            object: 'chat.completion.chunk',
-            created,
+          const plan = await responder({
+            requestIndex,
             model,
-            choices: [
-              {
-                index: 0,
-                delta: {
-                  role: 'assistant',
-                  reasoning_content: plan.reasoning,
+            messages,
+            lastUserText,
+            hasToolOutput: toolOutputs.length > 0,
+            toolOutputs,
+          });
+
+          if (isResponseClosed()) return;
+          res.writeHead(200, {
+            'Content-Type': 'text/event-stream; charset=utf-8',
+            'Cache-Control': 'no-cache',
+            Connection: 'keep-alive',
+          });
+
+          const completionId = `chatcmpl-e2e-${requestIndex}`;
+          const created = 1_760_000_000 + requestIndex;
+          const writeChunk = (payload: unknown) => {
+            if (isResponseClosed()) return;
+            res.write(`data: ${JSON.stringify(payload)}\n\n`);
+          };
+
+          if (plan.reasoning) {
+            writeChunk({
+              id: completionId,
+              object: 'chat.completion.chunk',
+              created,
+              model,
+              choices: [
+                {
+                  index: 0,
+                  delta: {
+                    role: 'assistant',
+                    reasoning_content: plan.reasoning,
+                  },
+                  finish_reason: null,
                 },
-                finish_reason: null,
-              },
-            ],
-          });
-        }
+              ],
+            });
+          }
 
-        if (plan.beforeComplete) {
-          await plan.beforeComplete();
-          if (res.writableEnded || res.destroyed) return;
-        }
+          if (plan.beforeComplete) {
+            await plan.beforeComplete();
+            if (isResponseClosed()) return;
+          }
 
-        if (plan.toolCalls && plan.toolCalls.length > 0) {
-          writeChunk({
-            id: completionId,
-            object: 'chat.completion.chunk',
-            created,
-            model,
-            choices: [
-              {
-                index: 0,
-                delta: {
-                  role: 'assistant',
-                  tool_calls: plan.toolCalls.map((tc, index) => ({
-                    index,
-                    id: tc.id,
-                    type: 'function',
-                    function: {
-                      name: tc.name,
-                      arguments: JSON.stringify(tc.arguments),
-                    },
-                  })),
+          if (plan.toolCalls && plan.toolCalls.length > 0) {
+            writeChunk({
+              id: completionId,
+              object: 'chat.completion.chunk',
+              created,
+              model,
+              choices: [
+                {
+                  index: 0,
+                  delta: {
+                    role: 'assistant',
+                    tool_calls: plan.toolCalls.map((tc, index) => ({
+                      index,
+                      id: tc.id,
+                      type: 'function',
+                      function: {
+                        name: tc.name,
+                        arguments: JSON.stringify(tc.arguments),
+                      },
+                    })),
+                  },
+                  finish_reason: null,
                 },
-                finish_reason: null,
+              ],
+            });
+            writeChunk({
+              id: completionId,
+              object: 'chat.completion.chunk',
+              created,
+              model,
+              choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
+              usage: plan.usage ?? {
+                prompt_tokens: 1200,
+                completion_tokens: 80,
+                total_tokens: 1280,
               },
-            ],
-          });
-          writeChunk({
-            id: completionId,
-            object: 'chat.completion.chunk',
-            created,
-            model,
-            choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
-            usage: plan.usage ?? {
-              prompt_tokens: 1200,
-              completion_tokens: 80,
-              total_tokens: 1280,
-            },
-          });
-        } else {
-          writeChunk({
-            id: completionId,
-            object: 'chat.completion.chunk',
-            created,
-            model,
-            choices: [
-              {
-                index: 0,
-                delta: {
-                  role: 'assistant',
-                  content: plan.content ?? 'OK',
+            });
+          } else {
+            writeChunk({
+              id: completionId,
+              object: 'chat.completion.chunk',
+              created,
+              model,
+              choices: [
+                {
+                  index: 0,
+                  delta: {
+                    role: 'assistant',
+                    content: plan.content ?? 'OK',
+                  },
+                  finish_reason: null,
                 },
-                finish_reason: null,
+              ],
+            });
+            writeChunk({
+              id: completionId,
+              object: 'chat.completion.chunk',
+              created,
+              model,
+              choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+              usage: plan.usage ?? {
+                prompt_tokens: 1500,
+                completion_tokens: 60,
+                total_tokens: 1560,
               },
-            ],
-          });
-          writeChunk({
-            id: completionId,
-            object: 'chat.completion.chunk',
-            created,
-            model,
-            choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
-            usage: plan.usage ?? {
-              prompt_tokens: 1500,
-              completion_tokens: 60,
-              total_tokens: 1560,
-            },
-          });
-        }
+            });
+          }
 
-        if (!res.writableEnded && !res.destroyed) {
-          res.write('data: [DONE]\n\n');
-          res.end();
+          if (!isResponseClosed()) {
+            res.write('data: [DONE]\n\n');
+            res.end();
+          }
+        } catch (err) {
+          const message =
+            err instanceof Error ? err.message : 'MockOpenAIServer error';
+          if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+            res.writeHead(500, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: { message } }));
+          } else if (!res.writableEnded && !res.destroyed) {
+            res.end();
+          }
         }
       })();
     });

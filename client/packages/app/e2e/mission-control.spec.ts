@@ -15,10 +15,15 @@ let server: GoServerHandle | null = null;
 let mockOpenAI: MockOpenAIHandle | null = null;
 
 test.afterEach(async () => {
-  await server?.stop();
+  const activeServer = server;
+  const activeMock = mockOpenAI;
   server = null;
-  await mockOpenAI?.stop();
   mockOpenAI = null;
+  try {
+    await activeServer?.stop();
+  } finally {
+    await activeMock?.stop();
+  }
 });
 
 test('Mission Control (C27 v3 Phase 1): zero-form 9+ bot multi-select, delegation tree with read-only Checklist, morphing approval, and Cmd+Shift+U', async ({
