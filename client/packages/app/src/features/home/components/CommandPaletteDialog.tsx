@@ -41,17 +41,16 @@ import { useResolvedTheme } from '@/components/theme';
 import { RelativeTime } from '@/components/time';
 import { Kbd } from '@/components/ui/kbd';
 import { paths } from '@/config/paths';
+import { useAttention } from '@/features/approvals';
 import {
   queryKeys,
   useBootstrap,
   useBootstrapWorktrees,
   useBots,
-  useInbox,
   useProjects,
   useSessions,
   useShell,
 } from '@/features/connection';
-import { useWorkItems } from '@/features/mission-control';
 import { resolveDefaultSessionWorkspace } from '@/features/session';
 import {
   CreateWorktreeDialog,
@@ -127,11 +126,7 @@ export function CommandPaletteDialog({
   const { projects } = useProjects();
   const { data: bootstrap } = useBootstrap();
   const worktrees = useBootstrapWorktrees();
-  const { items: pendingInbox } = useInbox({ state: 'pending', limit: 30 });
-  const { items: needsYouWorkItems } = useWorkItems({
-    status: 'needs_you',
-    limit: 30,
-  });
+  const attention = useAttention();
   const { sessions: cachedSessions } = useSessions({
     include_archived: true,
     include_home: true,
@@ -472,72 +467,36 @@ export function CommandPaletteDialog({
       return result;
     }
 
-    // 1. Needs you（仅存在待处理项时置顶，合并 Inbox、独立 Needs you 工作项与等待用户输入会话）
+    // 1. Needs you（由统一 useAttention() 去重并按 waiting_since ?? created_at 升序提供，外加等待用户输入会话兜底）
     const seenNeedsYou = new Set<string>();
-    const coveredWorkItemIds = new Set<string>();
-    for (const item of pendingInbox) {
-      const payload = item.payload as Record<string, unknown>;
-      const linkedWorkItemId =
-        typeof payload.item_id === 'string' && payload.item_id.trim()
-          ? payload.item_id.trim()
-          : null;
-      if (linkedWorkItemId) coveredWorkItemIds.add(linkedWorkItemId);
-      if (chip?.kind === 'bot' && item.bot_id !== chip.bot.id) continue;
-      const botLabel = botLabelById.get(item.bot_id) ?? '';
+    for (const entry of attention.items) {
+      if (chip?.kind === 'bot' && entry.botId !== chip.bot.id) continue;
+      const botLabel = botLabelById.get(entry.botId) ?? entry.botName ?? '';
       const label =
-        item.title.trim() || item.summary.trim() || t('palette.needsYou');
-      const hay = `${label} ${item.summary} ${botLabel}`.toLowerCase();
+        entry.title.trim() || entry.summary.trim() || t('palette.needsYou');
+      const hay =
+        `${label} ${entry.summary} ${entry.workItem?.description ?? ''} ${botLabel}`.toLowerCase();
       if (q && !hay.includes(q)) continue;
-      if (item.session_id) seenNeedsYou.add(item.session_id);
+      if (entry.sessionId) seenNeedsYou.add(entry.sessionId);
       result.push({
-        id: `inbox:${item.id}`,
+        id: entry.id,
         group: 'needs_you',
         label,
-        subtitle: item.summary || botLabel || undefined,
-        timestamp: item.created_at,
+        subtitle: entry.summary || botLabel || undefined,
+        timestamp: entry.waitingSince,
         icon: <StatusDot status="needs_you" />,
         onSelect: () => {
           close();
-          if (item.session_id) {
+          if (entry.sessionId) {
             const wbActions = getWorkbenchActions();
             getPrefsActions().setRightPanelOpen(true);
             wbActions.setInspectorTab('home');
-            if (linkedWorkItemId) {
-              wbActions.setPendingItemDetailId(linkedWorkItemId);
-            } else {
-              wbActions.selectInbox(item.id);
+            if (entry.workItemId) {
+              wbActions.setPendingItemDetailId(entry.workItemId);
+            } else if (entry.inboxId) {
+              wbActions.selectInbox(entry.inboxId);
             }
-            navigate(item.session_id);
-          } else {
-            navigateTo(paths.missionControl.getHref());
-          }
-        },
-      });
-    }
-    for (const wi of needsYouWorkItems) {
-      if (wi.status !== 'needs_you') continue;
-      if (wi.pending_inbox_count > 0 || coveredWorkItemIds.has(wi.id)) continue;
-      if (chip?.kind === 'bot' && wi.owner_bot_id !== chip.bot.id) continue;
-      const botLabel = botLabelById.get(wi.owner_bot_id) ?? wi.owner_bot_name;
-      const label = wi.title.trim() || t('palette.needsYou');
-      const hay = `${label} ${wi.description} ${botLabel}`.toLowerCase();
-      if (q && !hay.includes(q)) continue;
-      if (wi.session_id) seenNeedsYou.add(wi.session_id);
-      result.push({
-        id: `workitem:${wi.id}`,
-        group: 'needs_you',
-        label,
-        subtitle: botLabel || undefined,
-        timestamp: wi.updated_at,
-        icon: <StatusDot status="needs_you" />,
-        onSelect: () => {
-          close();
-          if (wi.session_id) {
-            const wbActions = getWorkbenchActions();
-            getPrefsActions().setRightPanelOpen(true);
-            wbActions.setInspectorTab('home');
-            wbActions.setPendingItemDetailId(wi.id);
-            navigate(wi.session_id);
+            navigate(entry.sessionId);
           } else {
             navigateTo(paths.missionControl.getHref());
           }
@@ -898,6 +857,7 @@ export function CommandPaletteDialog({
 
     return result;
   }, [
+    attention.items,
     bots,
     cachedSessions,
     chip,
@@ -908,10 +868,8 @@ export function CommandPaletteDialog({
     handleQuickNewChat,
     handleTriggerCreateWorktree,
     locale,
-    needsYouWorkItems,
     openDialog,
     openSettings,
-    pendingInbox,
     pick,
     projects,
     query,

@@ -1,6 +1,13 @@
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { toast } from 'sonner';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { BotSpaceWorkspace } from './BotSpaceWorkspace';
 import RootRoute from './Root';
@@ -11,7 +18,12 @@ import {
   hasPtyPoolEntry,
   usePtyStore,
 } from '@/features/workspace-panel';
+import type {
+  DesktopQuitHoldPromptEvent,
+  ElloDesktopBridge,
+} from '@/lib/desktop';
 import { getComposerDraftsActions } from '@/store/composer-drafts';
+import { getOverlaysActions, resetOverlaysState } from '@/store/overlays';
 import { getPrefsActions, getPrefsState } from '@/store/prefs';
 import {
   botSpaceKey,
@@ -32,7 +44,13 @@ describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
     localStorage.clear();
     getPrefsActions().setLocale('zh-CN');
     getPrefsActions().setRightPanelOpen(false);
+    resetOverlaysState();
     resetWorkbenchState();
+  });
+
+  afterEach(() => {
+    delete window.elloDesktop;
+    vi.restoreAllMocks();
   });
 
   it('preserves backend Agent PTY (never calls DELETE /v1/terminals/:id) when closing attached terminal tab via outer SpaceTabBar ×', async () => {
@@ -228,6 +246,136 @@ describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
     expect(sendMsgBody?.parts).toContainEqual({
       type: 'code_comment_batch',
       comment_ids: [createdComment?.id],
+    });
+  });
+
+  it('syncs Electron unread badge on change and resets to zero on unmount, handles onQuitHoldPrompt toast, and closes active tab via overlays store', async () => {
+    const backend = new FakeBackend();
+    const botId = SEED_BOT_IDS.devLead;
+    backend.addSession({
+      id: 'sess-unread-badge',
+      bot_id: botId,
+      title: 'Unread badge session',
+      unread_count: 3,
+      muted: false,
+    });
+    backend.inbox = [
+      {
+        id: 'inb_badge_needs_you',
+        bot_id: botId,
+        session_id: 'sess-unread-badge',
+        run_id: null,
+        kind: 'cmd',
+        state: 'pending',
+        title: 'Approve command',
+        summary: 'ls -la',
+        payload: { command: 'ls -la' },
+        revision: 1,
+        created_at: '2026-12-20T08:00:00.000Z',
+      },
+    ];
+
+    let quitHoldCb: ((payload: DesktopQuitHoldPromptEvent) => void) | null =
+      null;
+    const quitHoldUnsub = vi.fn(() => {
+      quitHoldCb = null;
+    });
+    const setUnreadBadge = vi.fn<
+      NonNullable<ElloDesktopBridge['setUnreadBadge']>
+    >((req) =>
+      Promise.resolve({
+        ok: true as const,
+        count: req.count,
+        hasNeedsYou: Boolean(req.hasNeedsYou),
+        badgeText:
+          req.count > 0 ? String(req.count) : req.hasNeedsYou ? '•' : '',
+        windowTitle: 'Ello',
+      }),
+    );
+    const setKeepAwake = vi.fn((enabled: boolean) =>
+      Promise.resolve({ enabled }),
+    );
+    const setQuitHold = vi.fn((enabled: boolean) =>
+      Promise.resolve({ enabled }),
+    );
+    const onQuitHoldPrompt = vi.fn(
+      (cb: (payload: DesktopQuitHoldPromptEvent) => void) => {
+        quitHoldCb = cb;
+        return quitHoldUnsub;
+      },
+    );
+
+    window.elloDesktop = {
+      isElectron: true,
+      platform: 'darwin',
+      setUnreadBadge,
+      setKeepAwake,
+      setQuitHold,
+      onQuitHoldPrompt,
+    } as unknown as ElloDesktopBridge;
+
+    const toastInfoSpy = vi.spyOn(toast, 'info');
+
+    const wb = getWorkbenchActions();
+    wb.openHomeTab(botId);
+
+    const { unmount } = renderWithProviders(<RootRoute />, {
+      route: `/b/${botId}`,
+      shell: createTestShell(backend),
+    });
+
+    await waitFor(() => {
+      expect(setUnreadBadge).toHaveBeenCalledWith(
+        expect.objectContaining({
+          hasNeedsYou: true,
+        }),
+      );
+    });
+    const lastCallBeforeUnmount = setUnreadBadge.mock.calls.at(-1)?.[0] as
+      { count: number; hasNeedsYou: boolean } | undefined;
+    expect(lastCallBeforeUnmount?.count).toBeGreaterThanOrEqual(1);
+    expect(lastCallBeforeUnmount?.hasNeedsYou).toBe(true);
+
+    // 主进程发出 Quit: Hold 拦截提示时弹出双语轻提示
+    expect(onQuitHoldPrompt).toHaveBeenCalledTimes(1);
+    act(() => {
+      quitHoldCb?.({ remainingMs: 1200 });
+    });
+    expect(toastInfoSpy).toHaveBeenCalledWith(
+      expect.stringContaining('退出 Ello'),
+      expect.objectContaining({ id: 'desktop-quit-hold-prompt' }),
+    );
+
+    // 在路由同步激活 Home 标签之后再打开可关闭草稿标签，使该标签成为当前焦点激活标签
+    let closeableId = '';
+    act(() => {
+      const closeable = getWorkbenchActions().openDraftTab(
+        botId,
+        '待关闭草稿',
+        'primary',
+      );
+      closeableId = closeable.id;
+    });
+    expect(
+      getWorkbenchState().spacesByKey[botSpaceKey(botId)]?.primary.activeTabId,
+    ).toBe(closeableId);
+
+    // 通过 store/overlays.ts 强类型动作关闭当前激活的非钉死标签（取代旧 ello:space-close-active-tab）
+    act(() => {
+      getOverlaysActions().requestCloseActiveTab();
+    });
+    await waitFor(() => {
+      const tabs =
+        getWorkbenchState().spacesByKey[botSpaceKey(botId)]?.primary.tabs ?? [];
+      expect(tabs.some((t) => t.id === closeableId)).toBe(false);
+    });
+
+    // 卸载桌面壳时清理监听并将 Dock 角标归零
+    unmount();
+    expect(quitHoldUnsub).toHaveBeenCalledTimes(1);
+    expect(setUnreadBadge).toHaveBeenLastCalledWith({
+      count: 0,
+      hasNeedsYou: false,
     });
   });
 });

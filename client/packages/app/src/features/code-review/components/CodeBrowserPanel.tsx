@@ -73,6 +73,7 @@ import {
   useDraftCodeComments,
   type DraftCodeComment,
 } from '@/store/composer-drafts';
+import { getOverlaysActions } from '@/store/overlays';
 import {
   useCodeFlash,
   useCodeTreeOpen,
@@ -547,14 +548,15 @@ export function CodeBrowserPanel({
       onBindWorktree();
       return;
     }
-    const trigger = document.querySelector<HTMLElement>(
+    const triggers = document.querySelectorAll<HTMLElement>(
       '[data-testid="composer-worktree-trigger"], [data-testid="composer-add-project"], [data-testid="composer-worktree-picker"], [data-composer-worktree-trigger]',
     );
+    const trigger = Array.from(triggers).find((el) => !el.closest('[inert]'));
     if (trigger) {
       trigger.click();
       return;
     }
-    window.dispatchEvent(new CustomEvent('ello:open-worktree-picker'));
+    getOverlaysActions().requestOpenWorktreePicker();
   }, [onBindWorktree]);
 
   const handleQuoteSelection = useCallback(() => {

@@ -1,6 +1,7 @@
 import type { NotifyTarget } from './notifier';
 
 import { paths } from '@/config/paths';
+import { desktopFocusWindow } from '@/lib/desktop';
 import { navigateTo } from '@/lib/navigation';
 import { getOverlaysActions } from '@/store/overlays';
 import { getPrefsActions, getPrefsState } from '@/store/prefs';
@@ -19,6 +20,7 @@ export function openNotifyTarget(
   if (typeof window !== 'undefined' && typeof window.focus === 'function') {
     window.focus();
   }
+  void desktopFocusWindow();
   getOverlaysActions().closeOverlays();
 
   const jump = (href: string) => {

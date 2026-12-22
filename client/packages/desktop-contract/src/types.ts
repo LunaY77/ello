@@ -236,20 +236,6 @@ export interface DesktopWindowFocusResult {
   focused: boolean;
 }
 
-export interface DesktopShellState {
-  platform: string;
-  keepAwake: boolean;
-  quitHold: boolean;
-  tabs: BrowserTabSnapshot[];
-  themeSource?: DesktopThemeSource;
-  locale?: DesktopLocale;
-  unreadCount?: number;
-  hasNeedsYou?: boolean;
-  zoomFactor?: number;
-  localServerUrl?: string | null;
-  managedServerPid?: number | null;
-}
-
 export interface DesktopQuitHoldPromptEvent {
   remainingMs: number;
 }

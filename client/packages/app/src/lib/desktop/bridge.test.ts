@@ -12,6 +12,7 @@ import {
   desktopLog,
   desktopNotify,
   desktopOnNotificationClick,
+  desktopOnQuitHoldPrompt,
   desktopOpenExternalUrl,
   desktopOpenIn,
   desktopSetKeepAwake,
@@ -48,12 +49,15 @@ function makeMockBridge(): {
   emitCursor: (payload: BrowserAgentCursorEvent) => void;
   emitHandoff: (payload: BrowserHandoffEvent) => void;
   emitComment: (payload: BrowserElementCommentEvent) => void;
+  emitQuitHoldPrompt: (remainingMs: number) => void;
   emitProxySse: (payload: ProxySseEventPayload) => void;
   emitNotificationClick: (id: number) => void;
 } {
   let cursorCb: ((payload: BrowserAgentCursorEvent) => void) | null = null;
   let handoffCb: ((payload: BrowserHandoffEvent) => void) | null = null;
   let commentCb: ((payload: BrowserElementCommentEvent) => void) | null = null;
+  let quitHoldPromptCb: ((payload: { remainingMs: number }) => void) | null =
+    null;
   let proxySseCb: ((payload: ProxySseEventPayload) => void) | null = null;
   let notificationClickCb: ((payload: { id: number }) => void) | null = null;
 
@@ -131,17 +135,6 @@ function makeMockBridge(): {
     setQuitHold: vi.fn<ElloDesktopBridge['setQuitHold']>((enabled) =>
       Promise.resolve({ enabled }),
     ),
-    confirmQuit: vi.fn<ElloDesktopBridge['confirmQuit']>(() =>
-      Promise.resolve({ ok: true as const }),
-    ),
-    getDesktopState: vi.fn<ElloDesktopBridge['getDesktopState']>(() =>
-      Promise.resolve({
-        platform: 'darwin',
-        keepAwake: false,
-        quitHold: false,
-        tabs: [],
-      }),
-    ),
     saveRemoteToken: vi.fn<ElloDesktopBridge['saveRemoteToken']>(() =>
       Promise.resolve({ ok: true as const }),
     ),
@@ -196,22 +189,8 @@ function makeMockBridge(): {
     openDevTools: vi.fn<ElloDesktopBridge['openDevTools']>(() =>
       Promise.resolve({ ...sampleSnapshot, devtools_open: true }),
     ),
-    switchProfile: vi.fn<ElloDesktopBridge['switchProfile']>((_id, profileId) =>
-      Promise.resolve({
-        ...sampleSnapshot,
-        profile_id: profileId,
-        partition_key: `persist:ello-profile-${profileId}`,
-      }),
-    ),
     closeBrowserTab: vi.fn<ElloDesktopBridge['closeBrowserTab']>(() =>
       Promise.resolve({ closed: true }),
-    ),
-    getBrowserCdpEndpoint: vi.fn<ElloDesktopBridge['getBrowserCdpEndpoint']>(
-      () =>
-        Promise.resolve({
-          browser_tab_id: 'btab_01',
-          cdp_ws_url: 'ws://127.0.0.1:9222/cdp/btab_01?token=abc',
-        }),
     ),
     captureBrowserScreenshot: vi.fn<
       ElloDesktopBridge['captureBrowserScreenshot']
@@ -263,9 +242,12 @@ function makeMockBridge(): {
     onElementCommentDeleted: vi.fn<
       ElloDesktopBridge['onElementCommentDeleted']
     >(() => () => undefined),
-    onQuitHoldPrompt: vi.fn<ElloDesktopBridge['onQuitHoldPrompt']>(
-      () => () => undefined,
-    ),
+    onQuitHoldPrompt: vi.fn<ElloDesktopBridge['onQuitHoldPrompt']>((cb) => {
+      quitHoldPromptCb = cb;
+      return () => {
+        quitHoldPromptCb = null;
+      };
+    }),
     onProxySseEvent: vi.fn<ElloDesktopBridge['onProxySseEvent']>((cb) => {
       proxySseCb = cb;
       return () => {
@@ -287,6 +269,7 @@ function makeMockBridge(): {
     emitCursor: (payload) => cursorCb?.(payload),
     emitHandoff: (payload) => handoffCb?.(payload),
     emitComment: (payload) => commentCb?.(payload),
+    emitQuitHoldPrompt: (remainingMs) => quitHoldPromptCb?.({ remainingMs }),
     emitProxySse: (payload) => proxySseCb?.(payload),
     emitNotificationClick: (id) => notificationClickCb?.({ id }),
   };
@@ -541,7 +524,7 @@ describe('lib/desktop bridge', () => {
     await expect(desktopFocusWindow()).resolves.toBe(false);
 
     // Electron bridge path
-    const { bridge } = makeMockBridge();
+    const { bridge, emitQuitHoldPrompt } = makeMockBridge();
     window.elloDesktop = bridge;
     await expect(getLocalApiPort()).resolves.toBe(18765);
     expect(desktopSetZoomFactor(16 / 14)).toBeCloseTo(16 / 14, 6);
@@ -578,5 +561,15 @@ describe('lib/desktop bridge', () => {
     });
     await expect(desktopFocusWindow()).resolves.toBe(true);
     expect(bridge.focusWindow).toHaveBeenCalledTimes(1);
+
+    const quitHoldPayloads: number[] = [];
+    const unsubQuitHold = desktopOnQuitHoldPrompt((payload) => {
+      quitHoldPayloads.push(payload.remainingMs);
+    });
+    emitQuitHoldPrompt(1200);
+    expect(quitHoldPayloads).toEqual([1200]);
+    unsubQuitHold();
+    emitQuitHoldPrompt(900);
+    expect(quitHoldPayloads).toEqual([1200]);
   });
 });

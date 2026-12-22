@@ -65,6 +65,7 @@ import {
 import {
   getOverlaysState,
   useDrawerOpen,
+  useFocusComposerRequestSeq,
   useOverlaysActions,
 } from '@/store/overlays';
 import {
@@ -289,7 +290,9 @@ export function AppShell({
   const { t, pick } = useI18n();
   const rpMax = useRpMax();
   const drawer = useDrawerOpen();
+  const focusComposerRequestSeq = useFocusComposerRequestSeq();
   const setDrawer = useOverlaysActions().setDrawer;
+  const requestFocusComposer = useOverlaysActions().requestFocusComposer;
   const inRouter = useInRouterContext();
   const navCanGoBack = useNavCanGoBack();
   const navCanGoForward = useNavCanGoForward();
@@ -334,16 +337,15 @@ export function AppShell({
     el.inert = !isBotsRoute;
   }, [isBotsRoute]);
 
+  const lastHandledFocusComposerSeqRef = useRef(focusComposerRequestSeq);
   useEffect(() => {
-    const onFocusComposer = () => {
-      if (!isBotsRoute) return;
-      document.getElementById('composer')?.focus();
-    };
-    window.addEventListener('ello:focus-composer', onFocusComposer);
-    return () => {
-      window.removeEventListener('ello:focus-composer', onFocusComposer);
-    };
-  }, [isBotsRoute]);
+    if (focusComposerRequestSeq === lastHandledFocusComposerSeqRef.current) {
+      return;
+    }
+    lastHandledFocusComposerSeqRef.current = focusComposerRequestSeq;
+    if (focusComposerRequestSeq <= 0 || !isBotsRoute) return;
+    document.getElementById('composer')?.focus();
+  }, [focusComposerRequestSeq, isBotsRoute]);
 
   // 768-1023px 互斥追踪：记录用户最近主动展开的一侧
   const prevSidebarCollapsedRef = useRef(prefSidebarCollapsed);
@@ -566,7 +568,7 @@ export function AppShell({
           href="#composer"
           onClick={(event) => {
             event.preventDefault();
-            window.dispatchEvent(new CustomEvent('ello:focus-composer'));
+            requestFocusComposer();
           }}
           className="sr-only z-50 rounded-md bg-primary px-3 py-2 text-primary-foreground focus:not-sr-only focus:fixed focus:top-2 focus:left-2"
         >

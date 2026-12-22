@@ -52,6 +52,7 @@ import {
 import { navigate } from '@/lib/navigation';
 import { useRunEndedTreeInvalidation } from '@/lib/workbench/run-ended-tree-sync';
 import { useActiveTabDrag } from '@/lib/workbench/tab-drag-sensor';
+import { getOverlaysActions } from '@/store/overlays';
 import {
   getWorkbenchActions,
   SPLIT_RATIO_MAX,
@@ -767,14 +768,15 @@ export function BotSpaceWorkspace({
   useRunEndedTreeInvalidation(contextSessionId, codeWorktreeId);
 
   const handleBindWorktree = useCallback(() => {
-    const trigger = document.querySelector<HTMLElement>(
+    const triggers = document.querySelectorAll<HTMLElement>(
       '[data-testid="composer-worktree-trigger"], [data-testid="composer-add-project"], [data-testid="composer-worktree-picker"], [data-composer-worktree-trigger]',
     );
+    const trigger = Array.from(triggers).find((el) => !el.closest('[inert]'));
     if (trigger) {
       trigger.click();
       return;
     }
-    window.dispatchEvent(new CustomEvent('ello:open-worktree-picker'));
+    getOverlaysActions().requestOpenWorktreePicker();
   }, []);
 
   const handleDividerPointerDown = (

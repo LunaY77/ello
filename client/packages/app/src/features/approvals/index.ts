@@ -49,3 +49,17 @@ export {
 } from './model/status';
 export { ALREADY_ANSWERED_KEY, alreadyAnsweredText } from './model/use-answer';
 export { findApproval, useWatchApprovals } from './model/use-approvals';
+export {
+  attentionQueryKeys,
+  computeAttention,
+  fetchAllAttentionPages,
+  resolveAttentionWaitingSince,
+  useAttention,
+  type AttentionItem,
+  type AttentionItemKind,
+  type AttentionSummary,
+  type BotAttentionBucket,
+  type ComputeAttentionInput,
+  type PaginatedAttentionPage,
+  type UseAttentionResult,
+} from './model/use-attention';

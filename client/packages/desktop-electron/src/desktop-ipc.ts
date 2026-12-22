@@ -332,7 +332,7 @@ export class KeepAwakeController {
 
 /**
  * `before-quit` 长按/二次确认退出守卫（决策 A9 `Quit: Hold`）。
- * 开启后首次触发退出将阻断并通知渲染器展示提示，须在窗口期内二次确认或显式 `confirmQuit()` 才放行。
+ * 开启后首次触发退出将阻断并通知渲染器展示提示，须在窗口期内二次触发退出或经托盘显式 `confirmQuit()` 才放行。
  */
 export class QuitHoldGuard {
   private enabled = false;
@@ -407,10 +407,6 @@ export interface DesktopIpcDependencies {
   onThemeSourceChanged?: (themeSource: DesktopThemeSource) => void;
   onLocaleChanged?: (locale: DesktopLocale) => void;
   onUnreadBadgeChanged?: (badge: DesktopUnreadBadgeResult) => void;
-  getLocalServerStatus?: () => {
-    url: string | null;
-    managedPid: number | null;
-  };
   /** 渲染进程经主进程代理成功访问本机 `ello-server` 时触发，供主进程按需拉起本机 `HostBridgeClient`。 */
   onLocalServerConnected?: (baseUrl: string) => void;
   showNotification?: (options: {
@@ -502,7 +498,6 @@ export function registerDesktopIpcHandlers(
     onThemeSourceChanged,
     onLocaleChanged,
     onUnreadBadgeChanged,
-    getLocalServerStatus,
     onLocalServerConnected,
     showNotification,
     onLog,
@@ -510,11 +505,6 @@ export function registerDesktopIpcHandlers(
     platform,
     homeDirectory,
   } = deps;
-
-  let currentThemeSource: DesktopThemeSource =
-    nativeTheme?.themeSource ?? 'dark';
-  let currentUnreadCount = 0;
-  let currentHasNeedsYou = false;
 
   const registeredChannels: string[] = [];
   const register = (
@@ -569,29 +559,6 @@ export function registerDesktopIpcHandlers(
 
   register(DESKTOP_IPC_CHANNELS.setQuitHold, (_event, enabled: unknown) => {
     return { enabled: quitHold.setEnabled(Boolean(enabled)) };
-  });
-
-  register(DESKTOP_IPC_CHANNELS.confirmQuit, () => {
-    quitHold.confirmQuit();
-    app.quit();
-    return { ok: true };
-  });
-
-  register(DESKTOP_IPC_CHANNELS.getState, () => {
-    const srv = getLocalServerStatus?.();
-    return {
-      platform: platform ?? process.platform,
-      keepAwake: keepAwake.enabled,
-      quitHold: quitHold.isEnabled,
-      tabs: windowManager.listTabs(),
-      themeSource: nativeTheme?.themeSource ?? currentThemeSource,
-      locale: windowManager.getLocale(),
-      unreadCount: currentUnreadCount,
-      hasNeedsYou: currentHasNeedsYou,
-      zoomFactor: windowManager.resolveRendererZoomFactor(),
-      localServerUrl: srv?.url ?? null,
-      managedServerPid: srv?.managedPid ?? null,
-    };
   });
 
   register(DESKTOP_IPC_CHANNELS.localApiPort, () => {
@@ -861,22 +828,6 @@ export function registerDesktopIpcHandlers(
   );
 
   register(
-    DESKTOP_IPC_CHANNELS.browserSwitchProfile,
-    async (
-      _event,
-      browserTabId: unknown,
-      profileId: unknown,
-    ): Promise<BrowserTabSnapshot> => {
-      if (typeof browserTabId !== 'string' || typeof profileId !== 'string') {
-        throw new Error(
-          'browserSwitchProfile requires browserTabId and profileId',
-        );
-      }
-      return await windowManager.switchProfile(browserTabId, profileId);
-    },
-  );
-
-  register(
     DESKTOP_IPC_CHANNELS.browserCloseTab,
     (_event, browserTabId: unknown): { closed: boolean } => {
       if (typeof browserTabId !== 'string') {
@@ -884,25 +835,6 @@ export function registerDesktopIpcHandlers(
       }
       cdpProxy.disconnectTab(browserTabId);
       return { closed: windowManager.destroyTab(browserTabId) };
-    },
-  );
-
-  register(
-    DESKTOP_IPC_CHANNELS.browserGetCdpEndpoint,
-    (
-      _event,
-      browserTabId: unknown,
-    ): { browser_tab_id: string; cdp_ws_url: string } => {
-      if (typeof browserTabId !== 'string') {
-        throw new Error('browserGetCdpEndpoint requires browserTabId');
-      }
-      if (!windowManager.getLease(browserTabId)) {
-        throw new Error(`Unknown browser_tab_id: "${browserTabId}"`);
-      }
-      return {
-        browser_tab_id: browserTabId,
-        cdp_ws_url: cdpProxy.getCdpUrl(browserTabId),
-      };
     },
   );
 
@@ -1106,7 +1038,6 @@ export function registerDesktopIpcHandlers(
     DESKTOP_IPC_CHANNELS.setThemeSource,
     (_event, rawTheme: unknown): DesktopThemeState => {
       const themeSource = validateThemeSource(rawTheme);
-      currentThemeSource = themeSource;
       if (nativeTheme) {
         nativeTheme.themeSource = themeSource;
       }
@@ -1160,9 +1091,6 @@ export function registerDesktopIpcHandlers(
         safeNeedsYou,
         baseTitle,
       );
-
-      currentUnreadCount = safeCount;
-      currentHasNeedsYou = safeNeedsYou;
 
       // 先调用跨平台 setBadgeCount，再在支持 app.dock 的 macOS 上覆盖写入精确文本（如 '99+' 或 '•'）
       app.setBadgeCount?.(safeCount);

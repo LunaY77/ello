@@ -1,6 +1,10 @@
 import type { SidebarWorktree } from './workbench-worktrees';
 
 import type { AvatarBadgeStatus } from '@/components/status';
+import {
+  computeAttention,
+  type BotAttentionBucket,
+} from '@/features/approvals';
 import type {
   Bot,
   BotFolderView,
@@ -24,6 +28,10 @@ export interface BotAttentionSummary {
 export interface ComputeBotAttentionOptions {
   /** 当前端会话列表已全量加载（无下一页分页）时，直接以实时会话列表为准计算未静音未读会话数。 */
   allSessionsLoaded?: boolean;
+  /** 来自统一 `useAttention()` 的单 Bot 聚合桶；提供时复用其权威去重结果，避免重复计算。 */
+  botAttention?: BotAttentionBucket | null;
+  /** 统一待办数据源已完成首屏拉取时不再使用可能陈旧的 `bot.runtime_summary.pending_inbox_count` 覆写计数。 */
+  attentionLoaded?: boolean;
 }
 
 /** 文件夹折叠态聚合指标（仅统计组内当前未置顶 Bot，确保收起态与展开态 100% 一致）。 */
@@ -62,57 +70,27 @@ export function computeBotAttention(
   needsYouWorkItems: readonly WorkItemView[] = [],
   options?: ComputeBotAttentionOptions,
 ): BotAttentionSummary {
-  const botPendingInbox = pendingInbox.filter(
-    (item) => item.state === 'pending' && item.bot_id === bot.id,
-  );
-  const inboxForBot = botPendingInbox.length;
-  const pendingInboxIdSet = new Set(botPendingInbox.map((item) => item.id));
-  const inboxLinkedWorkItemIds = new Set<string>();
-  for (const inboxItem of botPendingInbox) {
-    const rawItemId =
-      inboxItem.payload.item_id ?? inboxItem.payload.work_item_id;
-    if (typeof rawItemId === 'string' && rawItemId) {
-      inboxLinkedWorkItemIds.add(rawItemId);
-    }
-  }
+  const bucket =
+    options && 'botAttention' in options
+      ? (options.botAttention ?? null)
+      : (computeAttention({ needsYouWorkItems, pendingInbox }).byBotId.get(
+          bot.id,
+        ) ?? null);
 
-  const botNeedsYouItems = needsYouWorkItems.filter(
-    (item) => item.status === 'needs_you' && item.owner_bot_id === bot.id,
-  );
-  const standaloneWorkItemCount = botNeedsYouItems.filter((item) => {
-    if (inboxLinkedWorkItemIds.has(item.id)) return false;
-    const itemInboxIds = item.pending_inbox_ids;
-    if (itemInboxIds.some((id) => pendingInboxIdSet.has(id))) return false;
-    if (
-      botPendingInbox.length === 0 &&
-      bot.runtime_summary.pending_inbox_count > 0 &&
-      (item.pending_inbox_count > 0 || itemInboxIds.length > 0)
-    ) {
-      return false;
-    }
-    return true;
-  }).length;
-
-  const baseInboxCount = Math.max(
-    bot.runtime_summary.pending_inbox_count,
-    inboxForBot,
-  );
+  const attentionCount = bucket?.count ?? 0;
+  const fallbackSummaryCount = options?.attentionLoaded
+    ? 0
+    : bot.runtime_summary.pending_inbox_count;
   const waitingSessions = botSessions.filter(isSessionNeedsYou);
   const rawNeedsYou = Math.max(
-    baseInboxCount + standaloneWorkItemCount,
+    attentionCount,
+    fallbackSummaryCount,
     waitingSessions.length,
-    botNeedsYouItems.length,
   );
   const p0Suppressed = dnd.enabled && !dnd.allowP0Bypass;
   const needsYouCount = p0Suppressed ? 0 : rawNeedsYou;
-  const primaryPendingInbox = botPendingInbox[0] ?? null;
-  const primaryNeedsYouItem = botNeedsYouItems[0] ?? null;
   const pendingTitle =
-    needsYouCount > 0
-      ? primaryPendingInbox?.title.trim() ||
-        primaryNeedsYouItem?.title.trim() ||
-        null
-      : null;
+    needsYouCount > 0 ? bucket?.items[0]?.title.trim() || null : null;
 
   const isRunning =
     bot.runtime_summary.active_run_count > 0 ||

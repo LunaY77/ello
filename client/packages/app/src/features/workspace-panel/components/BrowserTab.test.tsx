@@ -101,17 +101,6 @@ function installMockElectronBridge() {
     setQuitHold: vi.fn<ElloDesktopBridge['setQuitHold']>((enabled) =>
       Promise.resolve({ enabled }),
     ),
-    confirmQuit: vi.fn<ElloDesktopBridge['confirmQuit']>(() =>
-      Promise.resolve({ ok: true as const }),
-    ),
-    getDesktopState: vi.fn<ElloDesktopBridge['getDesktopState']>(() =>
-      Promise.resolve({
-        platform: 'darwin',
-        keepAwake: false,
-        quitHold: false,
-        tabs: [],
-      }),
-    ),
     saveRemoteToken: vi.fn<ElloDesktopBridge['saveRemoteToken']>(() =>
       Promise.resolve({ ok: true as const }),
     ),
@@ -169,23 +158,8 @@ function installMockElectronBridge() {
     openDevTools: vi.fn<ElloDesktopBridge['openDevTools']>((_id, forceOpen) =>
       Promise.resolve(makeSnap({ devtools_open: Boolean(forceOpen) })),
     ),
-    switchProfile: vi.fn<ElloDesktopBridge['switchProfile']>((_id, profileId) =>
-      Promise.resolve(
-        makeSnap({
-          profile_id: profileId,
-          partition_key: `persist:ello-profile-${profileId}`,
-        }),
-      ),
-    ),
     closeBrowserTab: vi.fn<ElloDesktopBridge['closeBrowserTab']>(() =>
       Promise.resolve({ closed: true }),
-    ),
-    getBrowserCdpEndpoint: vi.fn<ElloDesktopBridge['getBrowserCdpEndpoint']>(
-      () =>
-        Promise.resolve({
-          browser_tab_id: 'btab_test01',
-          cdp_ws_url: 'ws://127.0.0.1:9222/cdp/btab_test01?token=abc',
-        }),
     ),
     captureBrowserScreenshot: vi.fn<
       ElloDesktopBridge['captureBrowserScreenshot']
