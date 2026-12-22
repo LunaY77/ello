@@ -32,7 +32,7 @@ export function EmptySessionOwnerPicker({
   onUpdated,
 }: Props) {
   const shell = useShell();
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const [updating, setUpdating] = useState(false);
 
   const enabledBots = bots.filter((item) => item.enabled && !item.archived_at);
@@ -52,7 +52,7 @@ export function EmptySessionOwnerPicker({
       await onUpdated();
       toast.success(`${t('session.ownerSet')} ${nextBot.name}`);
     } catch (error: unknown) {
-      toast.error(describeError(error).text);
+      toast.error(describeError(error, locale).text);
     } finally {
       setUpdating(false);
     }

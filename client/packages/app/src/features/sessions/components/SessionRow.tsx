@@ -177,7 +177,7 @@ export const SessionRow = memo(function SessionRow({
   onOpenSession,
   onNavigate,
 }: SessionRowProps) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const [renaming, setRenaming] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const linkRef = useRef<HTMLAnchorElement>(null);
@@ -359,7 +359,7 @@ export const SessionRow = memo(function SessionRow({
           <SubContent className="w-36">
             <Item
               onSelect={() => {
-                void copyText(branch);
+                void copyText(branch, locale);
                 toast(t('msg.copied'));
               }}
             >
@@ -367,7 +367,7 @@ export const SessionRow = memo(function SessionRow({
             </Item>
             <Item
               onSelect={() => {
-                void copyText(projectPath);
+                void copyText(projectPath, locale);
                 toast(t('bot.pathCopied'));
               }}
             >

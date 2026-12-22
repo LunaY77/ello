@@ -11,6 +11,7 @@ import {
   eventInput,
   eventLabel,
   parseEventInput,
+  receiptText,
 } from './event-input';
 import { ownerHistory } from './history';
 import { checkAttachment, IMAGE_MAX_BYTES, TOTAL_MAX_BYTES } from './images';
@@ -18,6 +19,7 @@ import { buildSteps } from './steps';
 import {
   INTERRUPTED_OUTPUT,
   normalizeToolName,
+  outputText,
   toolView,
   type ToolCall,
 } from './tool-view';
@@ -700,5 +702,135 @@ describe('incremental buildSteps & diff / toolView guards', () => {
       },
     };
     expect(toolView(validCall).builtin?.name).toBe('edit');
+  });
+
+  it('localizes eventLabel, receiptText, channelLabel, toolView, outputText, and checkAttachment in en with zero Chinese residue', () => {
+    const cjk = /[\u4e00-\u9fff]/;
+
+    const timer = parseEventInput(
+      '<event kind="timer.due" channel="system">\nCheck status\n[schedule] Daily brief\n</event>',
+    );
+    const reminder = parseEventInput(
+      '<event kind="timer.due">\nPing\n</event>',
+    );
+    const done = parseEventInput(
+      '<event kind="delegation.done">\n[delegation call_1 worker failed]\nerr\n</event>',
+    );
+    const approval = eventInput('Execution failed: timeout', {
+      id: 'ev-7',
+      external_id: '',
+      kind: 'approval.answered',
+      source: 'app',
+      payload: {
+        call_id: 'call_2',
+        status: 'failed',
+        approval_id: 7,
+        decision: 'allowed',
+      },
+    });
+
+    expect(eventLabel(timer, 'en')).toBe('Scheduled: "Daily brief"');
+    expect(eventLabel(reminder, 'en')).toBe('Reminder due');
+    expect(eventLabel(done, 'en')).toBe('Delegation failed · worker');
+    expect(eventLabel(approval, 'en')).toBe('Approval execution failed');
+    expect(receiptText(approval, 'en')).toBe(
+      'You approved #7, but execution failed',
+    );
+    expect(channelLabel('feishu', 'en')).toBe('Feishu');
+    expect(channelLabel('app', 'en')).toBe('App');
+
+    const imgOut = outputText([{ type: 'input_image', url: 'x' }], 'en');
+    expect(imgOut).toBe('[Image]');
+
+    const unnamed = toolView(
+      {
+        callId: 'en-1',
+        name: '',
+        arguments: '{}',
+        output: 'ok',
+        outcome: 'success',
+        metadata: null,
+      },
+      'en',
+    );
+    expect(unnamed.title).toBe('Tool result');
+
+    const interrupted = toolView(
+      {
+        callId: 'en-2',
+        name: 'bash',
+        arguments: '{"command":"ls"}',
+        output: INTERRUPTED_OUTPUT,
+        outcome: 'failed',
+        metadata: null,
+      },
+      'en',
+    );
+    expect(interrupted.summary).toBe(
+      'Session interrupted; this call may or may not have run',
+    );
+
+    const cancelled = toolView(
+      {
+        callId: 'en-3',
+        name: 'bash',
+        arguments: '{"command":"ls"}',
+        output: 'cancelled',
+        outcome: 'failed',
+        metadata: { code: 'B2003', message: 'cancelled' },
+      },
+      'en',
+    );
+    expect(cancelled.summary).toBe('Stopped');
+
+    const readOk = toolView(
+      {
+        callId: 'en-4',
+        name: 'read',
+        arguments: '{"file_path":"a.ts"}',
+        output: 'ok',
+        outcome: 'success',
+        metadata: {
+          path: 'a.ts',
+          start_line: 1,
+          num_lines: 12,
+          total_lines: 50,
+        },
+      },
+      'en',
+    );
+    expect(readOk.summary).toBe('12 lines');
+
+    const imgErr = checkAttachment(
+      { type: 'image/png', size: IMAGE_MAX_BYTES + 1, name: 'big.png' },
+      [],
+      'en',
+    );
+    expect(imgErr).toMatch(/Image exceeds .*big\.png/);
+
+    const totalErr = checkAttachment(
+      { type: 'text/plain', size: TOTAL_MAX_BYTES + 1, name: 'huge.txt' },
+      [],
+      'en',
+    );
+    expect(totalErr).toMatch(/Total attachments exceed .*huge\.txt/);
+
+    for (const s of [
+      eventLabel(timer, 'en'),
+      eventLabel(reminder, 'en'),
+      eventLabel(done, 'en'),
+      eventLabel(approval, 'en'),
+      receiptText(approval, 'en'),
+      channelLabel('feishu', 'en') ?? '',
+      imgOut,
+      unnamed.title,
+      interrupted.summary ?? '',
+      cancelled.summary ?? '',
+      readOk.summary ?? '',
+      imgErr ?? '',
+      totalErr ?? '',
+    ]) {
+      expect(s).not.toMatch(cjk);
+    }
   });
 });

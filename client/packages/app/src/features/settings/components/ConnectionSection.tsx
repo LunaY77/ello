@@ -88,7 +88,7 @@ export function ConnectionSection({
   initialCodeOverride,
   remainingSecondsOverride,
 }: ConnectionSectionProps) {
-  const { pick } = useI18n();
+  const { locale, pick } = useI18n();
   const { boot, switchProfile, openAddHost, disconnect } = useConnection();
   const health = useHealth();
   const phase = useConnectionPhase();
@@ -109,7 +109,9 @@ export function ConnectionSection({
           id:
             conn.profileId ??
             (conn.source === 'local' ? HOST_PROFILE_ID_LOCAL : 'host_active'),
-          name: conn.name ?? deriveDefaultHostName(conn.source, conn.baseUrl),
+          name:
+            conn.name ??
+            deriveDefaultHostName(conn.source, conn.baseUrl, locale),
           source: conn.source,
           baseUrl: conn.baseUrl,
           ...(conn.deviceId ? { deviceId: conn.deviceId } : {}),
@@ -117,7 +119,7 @@ export function ConnectionSection({
       ];
     }
     return [];
-  }, [boot, profilesOverride, storedProfiles]);
+  }, [boot, locale, profilesOverride, storedProfiles]);
 
   const resolvedActiveHostId =
     boot.kind === 'ready'
@@ -220,7 +222,7 @@ export function ConnectionSection({
   const activeHostName =
     activeProfile?.name ??
     connection.name ??
-    deriveDefaultHostName(connection.source, connection.baseUrl);
+    deriveDefaultHostName(connection.source, connection.baseUrl, locale);
   const currentDeviceId =
     currentDeviceIdOverride !== undefined
       ? currentDeviceIdOverride

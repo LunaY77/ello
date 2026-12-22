@@ -1,3 +1,4 @@
+import { pickText, type Locale } from '@/lib/i18n';
 import type { Attachment } from '@/store/composer-drafts';
 
 export const IMAGE_TYPES = [
@@ -20,12 +21,21 @@ const MB = (bytes: number) => `${(bytes / 1024 / 1024).toFixed(2)} MB`;
 export function checkAttachment(
   file: { type: string; size: number; name: string },
   existing: readonly Attachment[],
+  locale: Locale = 'zh-CN',
 ): string | null {
-  if (isImage(file.type) && file.size > IMAGE_MAX_BYTES)
-    return `图片超过 ${MB(IMAGE_MAX_BYTES)}：${file.name}`;
+  if (isImage(file.type) && file.size > IMAGE_MAX_BYTES) {
+    return pickText(locale, {
+      zh: `图片超过 ${MB(IMAGE_MAX_BYTES)}：${file.name}`,
+      en: `Image exceeds ${MB(IMAGE_MAX_BYTES)}: ${file.name}`,
+    });
+  }
   const total = existing.reduce((sum, item) => sum + item.bytes, 0) + file.size;
-  if (total > TOTAL_MAX_BYTES)
-    return `附件加起来超过 ${MB(TOTAL_MAX_BYTES)}：${file.name}`;
+  if (total > TOTAL_MAX_BYTES) {
+    return pickText(locale, {
+      zh: `附件加起来超过 ${MB(TOTAL_MAX_BYTES)}：${file.name}`,
+      en: `Total attachments exceed ${MB(TOTAL_MAX_BYTES)}: ${file.name}`,
+    });
+  }
   return null;
 }
 
@@ -34,25 +44,36 @@ export function isImage(type: string): boolean {
 }
 
 /** 读成 data URL，发送时再取出 base64。 */
-export function readAttachment(file: File): Promise<Attachment> {
+export function readAttachment(
+  file: File,
+  locale: Locale = 'zh-CN',
+): Promise<Attachment> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
+    const readFailed = pickText(locale, {
+      zh: '读取文件失败',
+      en: 'Failed to read file',
+    });
     reader.onload = () => {
       if (typeof reader.result !== 'string') {
-        reject(new Error('读取文件失败'));
+        reject(new Error(readFailed));
         return;
       }
       resolve({
         id: crypto.randomUUID(),
         kind: isImage(file.type) ? 'image' : 'file',
-        name: file.name || (isImage(file.type) ? '图片' : '文件'),
+        name:
+          file.name ||
+          (isImage(file.type)
+            ? pickText(locale, { zh: '图片', en: 'Image' })
+            : pickText(locale, { zh: '文件', en: 'File' })),
         mediaType: file.type || 'application/octet-stream',
         url: reader.result,
         bytes: file.size,
       });
     };
     reader.onerror = () => {
-      reject(reader.error ?? new Error('读取文件失败'));
+      reject(reader.error ?? new Error(readFailed));
     };
     reader.readAsDataURL(file);
   });

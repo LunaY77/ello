@@ -5,6 +5,7 @@ import type { OutboxRow } from '../../model/outbox-placement';
 import { Markdown } from './Markdown';
 
 import { DeliveryMark, ResolveActions } from '@/components/delivery';
+import { useI18n } from '@/hooks/use-i18n';
 import { cn } from '@/utils/cn';
 
 /**
@@ -25,6 +26,7 @@ export const OutboxItem = memo(function OutboxItem({
     action: 'mark_sent' | 'resend',
   ) => Promise<void>;
 }) {
+  const { pick } = useI18n();
   const proactive = row.kind === 'proactive';
   if (!proactive && row.status === 'sent') return null;
   const resolve =
@@ -43,9 +45,13 @@ export const OutboxItem = memo(function OutboxItem({
         {resolve}
       </div>
     );
+  const proactiveHeading = pick({
+    zh: 'Ello 主动发给你',
+    en: 'Message from Ello',
+  });
   return (
     <section
-      aria-label="Ello 主动发给你"
+      aria-label={proactiveHeading}
       className={cn(
         'flex flex-col gap-2 rounded-xl border border-border bg-card px-4 py-3',
         row.status === 'uncertain' && 'border-warning/50',
@@ -53,7 +59,7 @@ export const OutboxItem = memo(function OutboxItem({
       )}
     >
       <div className="flex items-center gap-2 text-2xs text-muted-foreground">
-        <span className="font-medium">Ello 主动发给你</span>
+        <span className="font-medium">{proactiveHeading}</span>
         <span aria-hidden>·</span>
         <DeliveryMark row={row} now={now} />
       </div>

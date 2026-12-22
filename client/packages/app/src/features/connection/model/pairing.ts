@@ -9,7 +9,37 @@ import {
   type PairingTransportHint,
 } from '@/lib/api';
 import { createProxyFetch, isElectronDesktop } from '@/lib/desktop';
+import { pickText, type Locale, type LocalizedText } from '@/lib/i18n';
 import { isMac } from '@/lib/platform';
+
+const PAIRING_VERIFY_FAILED: LocalizedText = {
+  zh: '主脑身份校验未通过',
+  en: 'Server identity verification failed',
+};
+const PAIRING_INVALID_FORMAT: LocalizedText = {
+  zh: '链接格式无效',
+  en: 'Invalid pairing link format',
+};
+const PAIRING_UNSUPPORTED_VERSION: LocalizedText = {
+  zh: '不支持的配对链接版本',
+  en: 'Unsupported pairing link version',
+};
+const PAIRING_INVALID_ENDPOINT: LocalizedText = {
+  zh: '配对链接中的服务地址不受支持',
+  en: 'Unsupported server address in pairing link',
+};
+const PAIRING_EXPIRED: LocalizedText = {
+  zh: '配对码已过期',
+  en: 'Pairing code has expired',
+};
+const PAIRING_ROLE_MISMATCH: LocalizedText = {
+  zh: '主脑返回的设备角色与配对链接不一致',
+  en: 'Device role returned by server does not match the pairing link',
+};
+const PAIRING_NODE_LINK_ONLY: LocalizedText = {
+  zh: '此配对链接仅用于执行节点，请生成客户端配对链接',
+  en: 'This pairing link is for execution nodes only; generate a client pairing link instead',
+};
 
 const PAIRING_EXCHANGE_SIGN_PREFIX = 'pairing_exchange_v1';
 const URLSAFE_B64_NOPAD_RE = /^[A-Za-z0-9_-]+$/;
@@ -51,9 +81,10 @@ export class PairingVerificationError extends Error {
       | 'malformed_response'
       | 'role_mismatch'
       | 'expired',
-    message = '主脑身份校验未通过',
+    message?: string,
+    locale: Locale = 'zh-CN',
   ) {
-    super(message);
+    super(message ?? pickText(locale, PAIRING_VERIFY_FAILED));
     this.name = 'PairingVerificationError';
     this.reason = reason;
   }
@@ -153,16 +184,22 @@ export function buildPairingExchangeMessage(params: {
 export function parsePairingUri(
   rawUri: string,
   nowUnixSec: number = Math.floor(Date.now() / 1000),
+  locale: Locale = 'zh-CN',
 ): PairingParseResult {
+  const invalidFormat = (): PairingParseResult => ({
+    ok: false,
+    code: 'invalid_format',
+    message: pickText(locale, PAIRING_INVALID_FORMAT),
+  });
   const trimmed = rawUri.trim();
   if (!trimmed) {
-    return { ok: false, code: 'invalid_format', message: '链接格式无效' };
+    return invalidFormat();
   }
 
   // 解析 `ello://pair?...`（不依赖 WHATWG URL 对自定义 scheme host 差异行为）
   const match = /^ello:\/\/pair\/?\?(.+)$/i.exec(trimmed);
   if (!match?.[1]) {
-    return { ok: false, code: 'invalid_format', message: '链接格式无效' };
+    return invalidFormat();
   }
 
   const params = new URLSearchParams(match[1]);
@@ -171,14 +208,14 @@ export function parsePairingUri(
     return {
       ok: false,
       code: 'unsupported_version',
-      message: '不支持的配对链接版本',
+      message: pickText(locale, PAIRING_UNSUPPORTED_VERSION),
     };
   }
 
   const rawEndpointB64 = params.get('e') ?? '';
   const endpointBytes = b64urlDecodeNoPad(rawEndpointB64);
   if (!endpointBytes) {
-    return { ok: false, code: 'invalid_format', message: '链接格式无效' };
+    return invalidFormat();
   }
   let endpoint: string;
   try {
@@ -186,41 +223,41 @@ export function parsePairingUri(
       .decode(endpointBytes)
       .trim();
   } catch {
-    return { ok: false, code: 'invalid_format', message: '链接格式无效' };
+    return invalidFormat();
   }
   if (!endpoint || !isAllowedBaseUrl(endpoint)) {
     return {
       ok: false,
       code: 'invalid_endpoint',
-      message: '配对链接中的服务地址不受支持',
+      message: pickText(locale, PAIRING_INVALID_ENDPOINT),
     };
   }
 
   const code = params.get('c') ?? '';
   const codeBytes = PAIRING_CODE_RE.test(code) ? b64urlDecodeNoPad(code) : null;
   if (!codeBytes || codeBytes.byteLength !== 16) {
-    return { ok: false, code: 'invalid_format', message: '链接格式无效' };
+    return invalidFormat();
   }
 
   const fingerprint = params.get('fp') ?? '';
   if (!FINGERPRINT_RE.test(fingerprint) || !b64urlDecodeNoPad(fingerprint)) {
-    return { ok: false, code: 'invalid_format', message: '链接格式无效' };
+    return invalidFormat();
   }
 
   const roleCode = params.get('r') ?? '';
   const role: DeviceRole | null =
     roleCode === 'u' ? 'ui_client' : roleCode === 'n' ? 'execution_node' : null;
   if (!role) {
-    return { ok: false, code: 'invalid_format', message: '链接格式无效' };
+    return invalidFormat();
   }
 
   const rawExp = params.get('x') ?? '';
   if (!/^\d+$/.test(rawExp)) {
-    return { ok: false, code: 'invalid_format', message: '链接格式无效' };
+    return invalidFormat();
   }
   const expiresUnix = Number.parseInt(rawExp, 10);
   if (!Number.isSafeInteger(expiresUnix) || expiresUnix <= 0) {
-    return { ok: false, code: 'invalid_format', message: '链接格式无效' };
+    return invalidFormat();
   }
 
   const mode = params.get('m');
@@ -230,12 +267,16 @@ export function parsePairingUri(
   } else if (mode === 'r') {
     transportHint = 'relay';
   } else {
-    return { ok: false, code: 'invalid_format', message: '链接格式无效' };
+    return invalidFormat();
   }
 
   const expired = expiresUnix <= nowUnixSec;
   if (expired) {
-    return { ok: false, code: 'expired', message: '配对码已过期' };
+    return {
+      ok: false,
+      code: 'expired',
+      message: pickText(locale, PAIRING_EXPIRED),
+    };
   }
 
   return {
@@ -265,13 +306,21 @@ export async function verifyPairingExchangeResponse(params: {
   challenge: string;
   code: string;
   expectedRole?: DeviceRole;
+  locale?: Locale;
 }): Promise<void> {
-  const { response, expectedFingerprint, challenge, code, expectedRole } =
-    params;
+  const {
+    response,
+    expectedFingerprint,
+    challenge,
+    code,
+    expectedRole,
+    locale = 'zh-CN',
+  } = params;
   if (expectedRole && response.role !== expectedRole) {
     throw new PairingVerificationError(
       'role_mismatch',
-      '主脑返回的设备角色与配对链接不一致',
+      pickText(locale, PAIRING_ROLE_MISMATCH),
+      locale,
     );
   }
 
@@ -286,10 +335,7 @@ export async function verifyPairingExchangeResponse(params: {
     !response.device_id ||
     !response.device_token
   ) {
-    throw new PairingVerificationError(
-      'malformed_response',
-      '主脑身份校验未通过',
-    );
+    throw new PairingVerificationError('malformed_response', undefined, locale);
   }
 
   const computedFp = await computePublicKeyFingerprint(rawPub);
@@ -299,7 +345,8 @@ export async function verifyPairingExchangeResponse(params: {
   ) {
     throw new PairingVerificationError(
       'fingerprint_mismatch',
-      '主脑身份校验未通过',
+      undefined,
+      locale,
     );
   }
 
@@ -326,10 +373,7 @@ export async function verifyPairingExchangeResponse(params: {
   }
 
   if (!valid) {
-    throw new PairingVerificationError(
-      'signature_invalid',
-      '主脑身份校验未通过',
-    );
+    throw new PairingVerificationError('signature_invalid', undefined, locale);
   }
 }
 
@@ -346,18 +390,21 @@ export function detectClientDevicePlatform(): DevicePlatform {
 }
 
 /** 为当前桌面/Web 客户端生成清晰默认设备展示名。 */
-export function defaultClientDeviceName(platform: DevicePlatform): string {
+export function defaultClientDeviceName(
+  platform: DevicePlatform,
+  locale: Locale = 'zh-CN',
+): string {
   switch (platform) {
     case 'macos':
-      return 'Mac 桌面端';
+      return pickText(locale, { zh: 'Mac 桌面端', en: 'Mac Desktop' });
     case 'windows':
-      return 'Windows 桌面端';
+      return pickText(locale, { zh: 'Windows 桌面端', en: 'Windows Desktop' });
     case 'linux':
-      return 'Linux 桌面端';
+      return pickText(locale, { zh: 'Linux 桌面端', en: 'Linux Desktop' });
     case 'android':
-      return 'Android 客户端';
+      return pickText(locale, { zh: 'Android 客户端', en: 'Android Client' });
     default:
-      return 'Web 客户端';
+      return pickText(locale, { zh: 'Web 客户端', en: 'Web Client' });
   }
 }
 
@@ -365,6 +412,7 @@ export interface ExchangePairingLinkOptions {
   parsed: ParsedPairingUri;
   deviceName?: string;
   platform?: DevicePlatform;
+  locale?: Locale;
   signal?: AbortSignal;
   fetchImpl?: Fetch;
   timeoutMs?: number;
@@ -378,20 +426,31 @@ export interface ExchangePairingLinkOptions {
 export async function exchangePairingLink(
   options: ExchangePairingLinkOptions,
 ): Promise<PairingExchangeResponse> {
-  const { parsed, signal, fetchImpl, timeoutMs = 10_000 } = options;
+  const {
+    parsed,
+    signal,
+    fetchImpl,
+    timeoutMs = 10_000,
+    locale = 'zh-CN',
+  } = options;
   if (parsed.role !== 'ui_client') {
     throw new PairingVerificationError(
       'role_mismatch',
-      '此配对链接仅用于执行节点，请生成客户端配对链接',
+      pickText(locale, PAIRING_NODE_LINK_ONLY),
+      locale,
     );
   }
   if (parsed.expiresUnix <= Math.floor(Date.now() / 1000)) {
-    throw new PairingVerificationError('expired', '配对码已过期');
+    throw new PairingVerificationError(
+      'expired',
+      pickText(locale, PAIRING_EXPIRED),
+      locale,
+    );
   }
 
   const platform = options.platform ?? detectClientDevicePlatform();
   const deviceName =
-    options.deviceName?.trim() || defaultClientDeviceName(platform);
+    options.deviceName?.trim() || defaultClientDeviceName(platform, locale);
   const challenge = generatePairingChallenge();
 
   const resolvedFetch: Fetch | undefined =
@@ -430,6 +489,7 @@ export async function exchangePairingLink(
     challenge,
     code: parsed.code,
     expectedRole: 'ui_client',
+    locale,
   });
 
   return response;

@@ -11,6 +11,7 @@ import {
 import { AsyncState } from '@/components/async-state';
 import { CollapsibleRegion } from '@/components/motion';
 import { Button } from '@/components/ui/button';
+import { useI18n } from '@/hooks/use-i18n';
 import { cn } from '@/utils/cn';
 
 export function SettingsSearchProvider({
@@ -346,7 +347,7 @@ export function CollapsibleSettingsList<T>({
   renderItem,
   ariaLabel,
   expandLabel,
-  collapseLabel = '收起',
+  collapseLabel,
   testIdPrefix,
 }: {
   items: readonly T[];
@@ -359,6 +360,7 @@ export function CollapsibleSettingsList<T>({
   collapseLabel?: string;
   testIdPrefix?: string;
 }) {
+  const { pick } = useI18n();
   const [expanded, setExpanded] = useState(false);
   const [measuredHeight, setMeasuredHeight] = useState<number | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
@@ -447,7 +449,9 @@ export function CollapsibleSettingsList<T>({
             {expanded ? (
               <>
                 <ChevronUp aria-hidden="true" className="size-3.5" />
-                <span>{collapseLabel}</span>
+                <span>
+                  {collapseLabel ?? pick({ zh: '收起', en: 'Collapse' })}
+                </span>
               </>
             ) : (
               <>
@@ -455,7 +459,13 @@ export function CollapsibleSettingsList<T>({
                 <span>
                   {expandLabel
                     ? expandLabel(remaining)
-                    : `展开其余 ${remaining} 项`}
+                    : pick({
+                        zh: `展开其余 ${remaining} 项`,
+                        en:
+                          remaining === 1
+                            ? 'Show 1 more'
+                            : `Show ${remaining} more`,
+                      })}
                 </span>
               </>
             )}
@@ -471,7 +481,7 @@ export function SettingsInlineError({
   message,
   detail,
   retrying = false,
-  retryLabel = '重试',
+  retryLabel,
   onRetry,
   className,
 }: {
@@ -482,6 +492,8 @@ export function SettingsInlineError({
   onRetry?: () => void;
   className?: string;
 }) {
+  const { pick } = useI18n();
+  const resolvedRetryLabel = retryLabel ?? pick({ zh: '重试', en: 'Retry' });
   return (
     <div
       role="alert"
@@ -507,7 +519,7 @@ export function SettingsInlineError({
           loading={retrying}
           onClick={onRetry}
         >
-          {retryLabel}
+          {resolvedRetryLabel}
         </Button>
       )}
     </div>

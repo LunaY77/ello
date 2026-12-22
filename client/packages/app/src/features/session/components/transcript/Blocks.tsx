@@ -134,7 +134,7 @@ export const EventCard = memo(function EventCard({
   input: EventInput;
   at: string;
 }) {
-  const { pick } = useI18n();
+  const { locale, pick } = useI18n();
   const key = `${sessionId}/${stepKey}`;
   const stored = useExpanded(key);
   const setExpanded = useWorkbenchActions().setExpanded;
@@ -144,17 +144,20 @@ export const EventCard = memo(function EventCard({
   const long =
     body.split('\n').length > EVENT_PREVIEW_LINES || body.length > 240;
   const expanded = stored ?? false;
-  const channel = channelLabel(input.attrs.channel);
+  const channel = channelLabel(input.attrs.channel, locale);
+  const label = eventLabel(input, locale);
   return (
     <section
-      aria-label={eventLabel(input)}
+      aria-label={label}
       className="max-w-[88%] rounded-lg border border-border bg-card px-3 py-2"
     >
       <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
         <Icon aria-hidden className="size-3.5 shrink-0" />
-        <span className="font-medium text-foreground">{eventLabel(input)}</span>
+        <span className="font-medium text-foreground">{label}</span>
         {channel && <span>· {channel}</span>}
-        <span className="ml-auto shrink-0 tabular-nums">{timeOfDay(at)}</span>
+        <span className="ml-auto shrink-0 tabular-nums">
+          {timeOfDay(at, locale)}
+        </span>
       </div>
       {body && (
         <div

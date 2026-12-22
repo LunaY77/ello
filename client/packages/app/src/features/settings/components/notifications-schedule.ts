@@ -1,3 +1,4 @@
+import { pickText, type Locale } from '@/lib/i18n';
 import {
   isInDndSchedule,
   parseDndTimeToMinutes,
@@ -31,11 +32,25 @@ export function normalizeTimeInput(raw: string): string | null {
 }
 
 /** 校验定时免打扰起止时间：`start === end` 视为无效并阻止保存。 */
-export function validateDndSchedule(start: string, end: string): string | null {
+export function validateDndSchedule(
+  start: string,
+  end: string,
+  locale: Locale = 'zh-CN',
+): string | null {
   const s = parseDndTimeToMinutes(start);
   const e = parseDndTimeToMinutes(end);
-  if (s === null || e === null) return '请选择有效的起止时间';
-  if (s === e) return '起止时间不能相同';
+  if (s === null || e === null) {
+    return pickText(locale, {
+      zh: '请选择有效的起止时间',
+      en: 'Choose valid start and end times',
+    });
+  }
+  if (s === e) {
+    return pickText(locale, {
+      zh: '起止时间不能相同',
+      en: 'Start and end times cannot be the same',
+    });
+  }
   return null;
 }
 

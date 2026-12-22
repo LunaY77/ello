@@ -19,6 +19,7 @@ import {
 } from '@/components/ui/tooltip';
 import { ApiClient } from '@/lib/api';
 import { SHORTCUTS, shortcutText } from '@/lib/keymap';
+import { isMac } from '@/lib/platform';
 import { getOverlaysActions, getOverlaysState } from '@/store/overlays';
 import { getPrefsActions, getPrefsState } from '@/store/prefs';
 import { FakeBackend } from '@/testing/fake-backend';
@@ -531,7 +532,9 @@ describe('SettingsPage (C29 + C30)', () => {
 
     await user.click(screen.getByRole('tab', { name: '快捷键' }));
     expect(
-      await screen.findByText(/当前为 ⌘Enter 发送模式/),
+      await screen.findByText(
+        isMac() ? '当前为 ⌘Enter 发送模式' : '当前为 Ctrl+Enter 发送模式',
+      ),
     ).toBeInTheDocument();
     expect(screen.getAllByText('新会话')).toHaveLength(1);
 

@@ -1,13 +1,9 @@
-import { STATUS_TEXT, type RunStatus } from './status-text';
+import { runStatusText, type RunStatus } from './status-text';
 
+import { useI18n } from '@/hooks/use-i18n';
 import { cn } from '@/utils/cn';
 
 export type StatusDotValue = RunStatus | 'needs_you';
-
-const STATUS_DOT_LABEL: Record<StatusDotValue, string> = {
-  ...STATUS_TEXT,
-  needs_you: '待处理',
-};
 
 /** 极克制 6px 状态点：运行中为静蓝呼吸点，Needs you 为暖琥珀点，空闲不显示。读屏读出等价文字。 */
 export function StatusDot({
@@ -17,8 +13,9 @@ export function StatusDot({
   status: StatusDotValue;
   className?: string;
 }) {
+  const { locale } = useI18n();
   if (status === 'idle') return null;
-  const label = STATUS_DOT_LABEL[status];
+  const label = runStatusText(status, locale);
   return (
     <span
       data-slot="status-dot"

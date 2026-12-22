@@ -56,7 +56,7 @@ export function AddDeviceModal({
   initialCodeOverride,
   remainingSecondsOverride,
 }: AddDeviceModalProps) {
-  const { pick } = useI18n();
+  const { locale, pick } = useI18n();
   const shell = useShell();
   const queryClient = useQueryClient();
 
@@ -273,7 +273,7 @@ export function AddDeviceModal({
   const handleCopy = async () => {
     if (!code?.uri) return;
     try {
-      await copyText(code.uri);
+      await copyText(code.uri, locale);
       setCopied(true);
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);

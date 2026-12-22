@@ -4,6 +4,8 @@ import { UserMessage, type BubbleImage } from './UserMessage';
 
 import { Breathing } from '@/components/status';
 import { useShell } from '@/features/connection';
+import { useI18n } from '@/hooks/use-i18n';
+import type { LocalizedText } from '@/lib/i18n';
 import { navigate } from '@/lib/navigation';
 import { getConnectionActions, type Outgoing } from '@/store/connection';
 
@@ -59,11 +61,11 @@ export const PendingMessage = memo(function PendingMessage({
   );
 });
 
-const STATUS_TEXT = {
-  failed: '发送失败',
-  rejected: '发送被拒绝',
-  dropped: '未处理',
-} as const;
+const STATUS_TEXT: Record<'failed' | 'rejected' | 'dropped', LocalizedText> = {
+  failed: { zh: '发送失败', en: 'Failed to send' },
+  rejected: { zh: '发送被拒绝', en: 'Message rejected' },
+  dropped: { zh: '未处理', en: 'Not processed' },
+};
 
 function Status({
   item,
@@ -74,6 +76,7 @@ function Status({
   onRetry: () => void;
   onResend: () => void;
 }) {
+  const { pick } = useI18n();
   const discard = () => {
     getConnectionActions().discardOutgoing(item.clientId);
   };
@@ -82,46 +85,59 @@ function Status({
       return (
         <span className="flex items-center gap-1.5">
           <Breathing />
-          发送中
+          {pick({ zh: '发送中', en: 'Sending' })}
         </span>
       );
     case 'queued':
-      return <span>已送达，等待处理</span>;
+      return (
+        <span>
+          {pick({
+            zh: '已送达，等待处理',
+            en: 'Delivered, awaiting processing',
+          })}
+        </span>
+      );
     case 'failed':
     case 'rejected':
-    case 'dropped':
+    case 'dropped': {
+      const statusLabel = pick(STATUS_TEXT[item.status]);
       return (
         <span role="alert" className="flex items-center gap-2 text-destructive">
           <span>
-            {STATUS_TEXT[item.status]}
-            {item.error ? `：${item.error.text}` : ''}
+            {item.error
+              ? pick({
+                  zh: `${statusLabel}：${item.error.text}`,
+                  en: `${statusLabel}: ${item.error.text}`,
+                })
+              : statusLabel}
           </span>
           {item.status === 'failed' && (
             <button
               type="button"
               onClick={onRetry}
-              className="text-foreground underline underline-offset-2"
+              className="whitespace-nowrap text-foreground underline underline-offset-2"
             >
-              重发
+              {pick({ zh: '重发', en: 'Retry' })}
             </button>
           )}
           {item.status === 'dropped' && (
             <button
               type="button"
               onClick={onResend}
-              className="text-foreground underline underline-offset-2"
+              className="whitespace-nowrap text-foreground underline underline-offset-2"
             >
-              重新发送
+              {pick({ zh: '重新发送', en: 'Resend' })}
             </button>
           )}
           <button
             type="button"
             onClick={discard}
-            className="text-muted-foreground underline underline-offset-2 hover:text-foreground"
+            className="whitespace-nowrap text-muted-foreground underline underline-offset-2 hover:text-foreground"
           >
-            放弃
+            {pick({ zh: '放弃', en: 'Discard' })}
           </button>
         </span>
       );
+    }
   }
 }

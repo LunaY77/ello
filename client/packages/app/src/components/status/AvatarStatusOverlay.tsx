@@ -1,7 +1,8 @@
 import type { ReactNode } from 'react';
 
-import { AVATAR_BADGE_TEXT, type AvatarBadgeStatus } from './status-text';
+import { avatarBadgeText, type AvatarBadgeStatus } from './status-text';
 
+import { useI18n } from '@/hooks/use-i18n';
 import { cn } from '@/utils/cn';
 
 export type AvatarStatusSize = 'xs' | 'sm' | 'md' | 'lg';
@@ -44,6 +45,7 @@ export function AvatarStatusOverlay({
   className,
   children,
 }: AvatarStatusOverlayProps) {
+  const { locale } = useI18n();
   if (status === 'none') {
     return (
       <span
@@ -57,7 +59,7 @@ export function AvatarStatusOverlay({
     );
   }
 
-  const label = AVATAR_BADGE_TEXT[status];
+  const label = avatarBadgeText(status, locale);
 
   if (size === 'xs' || size === 'sm') {
     return (

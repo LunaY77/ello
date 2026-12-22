@@ -1,3 +1,4 @@
+import { pickText, type Locale } from '@/lib/i18n';
 import { channelName, timeOfDay } from '@/utils/format';
 
 export { channelName };
@@ -18,20 +19,30 @@ export function isDeferred(row: DeliveryRow, now: number): boolean {
 }
 
 /** 状态的一句话：已发出、顺延到几点、失败、不确定。 */
-export function deliveryLabel(row: DeliveryRow, now: number): string {
+export function deliveryLabel(
+  row: DeliveryRow,
+  now: number,
+  locale: Locale = 'zh-CN',
+): string {
   switch (row.status) {
     case 'sent':
-      return '已发出';
+      return pickText(locale, { zh: '已发出', en: 'Sent' });
     case 'pending':
       return isDeferred(row, now)
-        ? `顺延到 ${timeOfDay(row.not_before)} 发出`
-        : '等待发出';
+        ? pickText(locale, {
+            zh: `顺延到 ${timeOfDay(row.not_before, locale)} 发出`,
+            en: `Deferred until ${timeOfDay(row.not_before, locale)}`,
+          })
+        : pickText(locale, { zh: '等待发出', en: 'Pending' });
     case 'uncertain':
-      return '不确定是否送达';
+      return pickText(locale, {
+        zh: '不确定是否送达',
+        en: 'Delivery uncertain',
+      });
     case 'dead':
-      return '发送失败';
+      return pickText(locale, { zh: '发送失败', en: 'Failed to send' });
     case 'cancelled':
-      return '已取消';
+      return pickText(locale, { zh: '已取消', en: 'Cancelled' });
   }
 }
 
@@ -44,11 +55,24 @@ export function deliveryTone(row: DeliveryRow): DeliveryTone {
 }
 
 /** 不确定的是哪一段：只有一段时是“这条消息”，多段时列出第几段。 */
-export function uncertainWhich(row: DeliveryRow): string {
-  if (row.parts.length <= 1) return '这条消息';
+export function uncertainWhich(
+  row: DeliveryRow,
+  locale: Locale = 'zh-CN',
+): string {
+  if (row.parts.length <= 1) {
+    return pickText(locale, { zh: '这条消息', en: 'This message' });
+  }
   const parts = row.parts.flatMap((part, index) =>
     part.status === 'uncertain' ? [index + 1] : [],
   );
-  if (!parts.length) return `这条消息（共 ${row.parts.length} 段）`;
-  return `第 ${parts.join('、')} 段（共 ${row.parts.length} 段）`;
+  if (!parts.length) {
+    return pickText(locale, {
+      zh: `这条消息（共 ${row.parts.length} 段）`,
+      en: `This message (${row.parts.length} parts)`,
+    });
+  }
+  return pickText(locale, {
+    zh: `第 ${parts.join('、')} 段（共 ${row.parts.length} 段）`,
+    en: `Part ${parts.join(', ')} of ${row.parts.length}`,
+  });
 }

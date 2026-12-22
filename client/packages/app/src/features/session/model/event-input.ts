@@ -1,5 +1,6 @@
 import type { EventOrigin } from '@/lib/api';
-import { localDateTime } from '@/utils/format';
+import { pickText, type Locale } from '@/lib/i18n';
+import { channelName, localDateTime } from '@/utils/format';
 
 export interface IncomingMailBatchItem {
   eventType: string;
@@ -928,61 +929,116 @@ function sent(value: unknown): { sentAt: string; text: string }[] {
   }));
 }
 
-/** 事件种类的中文名；未知的种类原样显示。 */
-export function eventLabel(input: EventInput): string {
+/** 事件种类的双语名称；未知的种类原样显示。 */
+export function eventLabel(
+  input: EventInput,
+  locale: Locale = 'zh-CN',
+): string {
   switch (input.kind) {
     case 'owner.message':
-      return '你的消息';
+      return pickText(locale, { zh: '你的消息', en: 'Your message' });
     case 'timer.due':
-      return input.schedule ? `周期日程「${input.schedule}」` : '单次提醒到期';
+      return input.schedule
+        ? pickText(locale, {
+            zh: `周期日程「${input.schedule}」`,
+            en: `Scheduled: "${input.schedule}"`,
+          })
+        : pickText(locale, { zh: '单次提醒到期', en: 'Reminder due' });
     case 'delegation.task':
-      return input.continuation ? 'Ello 追加指令的任务' : 'Ello 分派的任务';
+      return input.continuation
+        ? pickText(locale, {
+            zh: 'Ello 追加指令的任务',
+            en: 'Follow-up task from Ello',
+          })
+        : pickText(locale, {
+            zh: 'Ello 分派的任务',
+            en: 'Task delegated by Ello',
+          });
     case 'delegation.done': {
       const status = input.delegation?.status;
       const agent = input.delegation?.agent;
       const verb =
         status === 'completed'
-          ? '完成'
+          ? pickText(locale, { zh: '完成', en: 'completed' })
           : status === 'failed'
-            ? '失败'
+            ? pickText(locale, { zh: '失败', en: 'failed' })
             : status === 'cancelled'
-              ? '已取消'
-              : '结束';
-      return `分派${verb}${agent ? ` · ${agent}` : ''}`;
+              ? pickText(locale, { zh: '已取消', en: 'cancelled' })
+              : pickText(locale, { zh: '结束', en: 'finished' });
+      const head = pickText(locale, {
+        zh: `分派${verb}`,
+        en: `Delegation ${verb}`,
+      });
+      return `${head}${agent ? ` · ${agent}` : ''}`;
     }
-    case 'approval.answered':
-      return `审批${approvalText(input.approval?.status)}`;
+    case 'approval.answered': {
+      const detail = approvalText(input.approval?.status, locale);
+      return pickText(locale, {
+        zh: `审批${detail}`,
+        en: detail ? `Approval ${detail}` : 'Approval',
+      });
+    }
     default:
-      return input.kind ?? '输入';
+      return input.kind ?? pickText(locale, { zh: '输入', en: 'Input' });
   }
 }
 
-function approvalText(status: string | undefined): string {
-  if (status === 'allowed' || status === 'approved' || status === 'executed')
-    return '已批准';
-  if (status === 'denied' || status === 'rejected') return '已拒绝';
-  if (status === 'failed') return '执行失败';
-  if (status === 'uncertain') return '结果未知';
+function approvalText(status: string | undefined, locale: Locale): string {
+  if (status === 'allowed' || status === 'approved' || status === 'executed') {
+    return pickText(locale, { zh: '已批准', en: 'approved' });
+  }
+  if (status === 'denied' || status === 'rejected') {
+    return pickText(locale, { zh: '已拒绝', en: 'rejected' });
+  }
+  if (status === 'failed') {
+    return pickText(locale, { zh: '执行失败', en: 'execution failed' });
+  }
+  if (status === 'uncertain') {
+    return pickText(locale, { zh: '结果未知', en: 'outcome uncertain' });
+  }
   return status ? ` · ${status}` : '';
 }
 
 /** 回执的一句话：你同意了或拒绝了哪一张，终态是“执行失败”或“不确定”时一并说明。 */
-export function receiptText(input: EventInput): string {
+export function receiptText(
+  input: EventInput,
+  locale: Locale = 'zh-CN',
+): string {
   const approval = input.approval;
   const number = approval?.id !== null && approval ? `#${approval.id}` : '';
   const denied =
     approval?.status === 'denied' || approval?.decision === 'denied';
-  if (denied) return `你拒绝了 ${number}`.trim();
-  const base = `你同意了 ${number}`.trim();
-  if (approval?.status === 'failed') return `${base}，但执行失败`;
+  if (denied) {
+    return pickText(locale, {
+      zh: `你拒绝了 ${number}`,
+      en: `You rejected ${number}`,
+    }).trim();
+  }
+  const base = pickText(locale, {
+    zh: `你同意了 ${number}`,
+    en: `You approved ${number}`,
+  }).trim();
+  if (approval?.status === 'failed') {
+    return pickText(locale, {
+      zh: `${base}，但执行失败`,
+      en: `${base}, but execution failed`,
+    });
+  }
   return approval?.status === 'uncertain'
-    ? `${base}，但执行时服务重启，结果不确定`
+    ? pickText(locale, {
+        zh: `${base}，但执行时服务重启，结果不确定`,
+        en: `${base}, but the service restarted mid-execution`,
+      })
     : base;
 }
 
-/** 渠道的中文名。 */
-export function channelLabel(channel: string | undefined): string | null {
-  if (channel === 'feishu') return '飞书';
-  if (channel === 'app') return 'App';
+/** 渠道的双语名称。 */
+export function channelLabel(
+  channel: string | undefined,
+  locale: Locale = 'zh-CN',
+): string | null {
+  if (channel === 'feishu' || channel === 'app') {
+    return channelName(channel, locale);
+  }
   return null;
 }

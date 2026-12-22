@@ -22,6 +22,7 @@ import {
 import { ApiClient, normalizeBaseUrl } from '@/lib/api';
 import { createProxyFetch, isElectronDesktop } from '@/lib/desktop';
 import { describeError } from '@/lib/errors';
+import { pickText } from '@/lib/i18n';
 import { logger } from '@/lib/logger';
 import {
   generateHostProfileId,
@@ -140,7 +141,7 @@ export function ConnectionProvider({
         if (cancelled) return;
         setSetup({
           kind: 'setup',
-          error: describeError(error),
+          error: describeError(error, getPrefsState().locale),
           previous: saved,
         });
       },
@@ -179,7 +180,7 @@ export function ConnectionProvider({
           // 收到 401 / WS 4401 立即清除当前失效主机 Token，绝不影响其他已保存主机
           if (credentialTarget.source !== 'local') {
             void credentials.clear(credentialTarget).catch((error: unknown) => {
-              logger.warn('清理 401 失效主机凭据失败', {
+              logger.warn('Failed to clear expired 401 host credentials', {
                 error: error instanceof Error ? error.message : String(error),
               });
             });
@@ -246,7 +247,10 @@ export function ConnectionProvider({
           );
           if (resolved.kind === 'missing') {
             throw new Error(
-              '未找到本机服务凭据，请确认 ello serve 已启动或手动填写 Token',
+              pickText(getPrefsState().locale, {
+                zh: '未找到本机服务凭据，请确认 ello serve 已启动或手动填写 Token',
+                en: 'Local service credentials not found. Make sure ello-server is running or enter a token manually.',
+              }),
             );
           }
         }
@@ -259,7 +263,14 @@ export function ConnectionProvider({
           );
           value = resolved.kind === 'token' ? resolved.token : null;
         }
-        if (!value) throw new Error('没有 token');
+        if (!value) {
+          throw new Error(
+            pickText(getPrefsState().locale, {
+              zh: '没有 token',
+              en: 'Missing authentication token',
+            }),
+          );
+        }
         if (given !== null) await credentials.save(credentialTarget, given);
         rendererToken = value;
       }
@@ -294,7 +305,7 @@ export function ConnectionProvider({
         setTarget(null);
         setSetup({
           kind: 'setup',
-          error: describeError(error),
+          error: describeError(error, getPrefsState().locale),
           previous: conn,
           replaceProfileId: profile.id,
         });
@@ -394,9 +405,12 @@ export function ConnectionProvider({
         if (forget && credentialTarget)
           await credentials.clear(credentialTarget);
       } catch (error) {
-        logger.warn('清理保存的凭据失败，仍切换到未连接状态', {
-          error: error instanceof Error ? error.message : String(error),
-        });
+        logger.warn(
+          'Failed to clear saved credentials; switching to disconnected state anyway',
+          {
+            error: error instanceof Error ? error.message : String(error),
+          },
+        );
       } finally {
         rotateSessionEpoch();
         setTarget(null);

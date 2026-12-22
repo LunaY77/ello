@@ -79,7 +79,7 @@ function patchBotsMutedByMap(
 
 /** C32 · Q8 分级通知与免打扰矩阵：Radix Switch + 4 档预设联动 + 跨午夜 DND + Bot 真实服务端静音。 */
 export function NotificationsSection() {
-  const { pick } = useI18n();
+  const { locale, pick } = useI18n();
   const shell = useShell();
   const prefs = useNotificationPrefs();
   const dndActive = useIsDndActive();
@@ -139,18 +139,9 @@ export function NotificationsSection() {
 
   const hasScheduleFormatError =
     scheduleFormatInvalid.start || scheduleFormatInvalid.end;
-  const localizedScheduleError =
-    scheduleError === '起止时间不能相同'
-      ? pick({
-          zh: '起止时间不能相同',
-          en: 'Start and end times cannot be the same',
-        })
-      : scheduleError === '请选择有效的起止时间'
-        ? pick({
-            zh: '请选择有效的起止时间',
-            en: 'Choose valid start and end times',
-          })
-        : scheduleError;
+  const localizedScheduleError = scheduleError
+    ? validateDndSchedule(scheduleDraft.start, scheduleDraft.end, locale)
+    : null;
 
   const displayedScheduleError = hasScheduleFormatError
     ? pick({
@@ -162,7 +153,7 @@ export function NotificationsSection() {
   const handleScheduleTimeChange = (field: 'start' | 'end', value: string) => {
     const next = { ...scheduleDraft, [field]: value };
     setScheduleDraft(next);
-    const error = validateDndSchedule(next.start, next.end);
+    const error = validateDndSchedule(next.start, next.end, locale);
     setScheduleError(error);
     if (!error) {
       setDnd({
@@ -423,7 +414,10 @@ export function NotificationsSection() {
           control={
             <Switch
               id="notify-tier-p0"
-              aria-label="P0 · Needs you / 审批与报错"
+              aria-label={pick({
+                zh: 'P0 · Needs you / 审批与报错',
+                en: 'P0 · Needs you / Approvals & errors',
+              })}
               checked={prefs.tiers.p0}
               disabled={!prefs.enabled}
               onCheckedChange={(checked) => {
@@ -446,7 +440,10 @@ export function NotificationsSection() {
           control={
             <Switch
               id="notify-tier-p1"
-              aria-label="P1 · 常规完成与 @ 提及"
+              aria-label={pick({
+                zh: 'P1 · 常规完成与 @ 提及',
+                en: 'P1 · Completions & @mentions',
+              })}
               checked={prefs.tiers.p1}
               disabled={!prefs.enabled}
               onCheckedChange={(checked) => {
@@ -810,8 +807,8 @@ function PermissionRow({
         description={
           <span role="status">
             {pick({
-              zh: `无法确认系统是否允许通知，请到系统设置里查看。${NOT_READABLE}`,
-              en: 'Unable to verify system notification permission; check System Settings.',
+              zh: `无法确认系统是否允许通知，请到系统设置里查看。${NOT_READABLE.zh}`,
+              en: `Unable to verify system notification permission. ${NOT_READABLE.en}`,
             })}
           </span>
         }
@@ -885,15 +882,7 @@ function PermissionRow({
           })}
         </p>
         <p className="mt-0.5 text-[12px] text-muted-foreground">
-          {isDesktop()
-            ? pick({
-                zh: DENIED_HOW.desktop,
-                en: 'Enable notifications for Ello in System Settings → Notifications.',
-              })
-            : pick({
-                zh: DENIED_HOW.browser,
-                en: 'Allow notifications for this site in your browser settings.',
-              })}
+          {isDesktop() ? pick(DENIED_HOW.desktop) : pick(DENIED_HOW.browser)}
         </p>
       </div>
       <SettingsStatusBadge tone={tone}>

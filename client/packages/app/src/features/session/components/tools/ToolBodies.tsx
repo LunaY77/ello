@@ -11,6 +11,7 @@ import { TranscriptErrorBoundary } from '../transcript/TranscriptErrorBoundary';
 
 import { DiffView } from './DiffView';
 
+import { useI18n } from '@/hooks/use-i18n';
 import { cn } from '@/utils/cn';
 
 const OUTPUT_LINES = 20;
@@ -43,11 +44,15 @@ export function ToolBody({
   view: ToolView;
   call: ToolCall;
 }): ReactNode {
+  const { pick } = useI18n();
   return (
     <TranscriptErrorBoundary
       resetKey={call.callId}
       compact
-      label="工具详情渲染异常，已安全降级"
+      label={pick({
+        zh: '工具详情渲染异常，已安全降级',
+        en: 'Tool details failed to render',
+      })}
     >
       <ToolBodyContent view={view} call={call} />
     </TranscriptErrorBoundary>
@@ -61,6 +66,7 @@ function ToolBodyContent({
   view: ToolView;
   call: ToolCall;
 }): ReactNode {
+  const { pick } = useI18n();
   const builtin = view.builtin;
   if (builtin?.output) {
     switch (builtin.name) {
@@ -80,17 +86,26 @@ function ToolBodyContent({
             total={builtin.output.num_lines}
           />
         );
-      case 'read':
+      case 'read': {
+        const endLine =
+          builtin.output.start_line + Math.max(0, builtin.output.num_lines - 1);
         return (
           <ToolPanel>
             <div>{builtin.output.path}</div>
             <div className="text-muted-foreground">
               {builtin.output.media_type
-                ? `图片 · ${builtin.output.media_type}`
-                : `第 ${builtin.output.start_line}–${builtin.output.start_line + Math.max(0, builtin.output.num_lines - 1)} 行，共 ${builtin.output.total_lines} 行`}
+                ? pick({
+                    zh: `图片 · ${builtin.output.media_type}`,
+                    en: `Image · ${builtin.output.media_type}`,
+                  })
+                : pick({
+                    zh: `第 ${builtin.output.start_line}–${endLine} 行，共 ${builtin.output.total_lines} 行`,
+                    en: `Lines ${builtin.output.start_line}–${endLine} of ${builtin.output.total_lines}`,
+                  })}
             </div>
           </ToolPanel>
         );
+      }
       case 'bash':
         return (
           <BashBody
@@ -103,7 +118,8 @@ function ToolBodyContent({
       case 'bash_output':
         return (
           <ToolPanel className="whitespace-pre">
-            {builtin.output.output || '（没有新输出）'}
+            {builtin.output.output ||
+              pick({ zh: '（没有新输出）', en: '(No new output)' })}
           </ToolPanel>
         );
       case 'glob':
@@ -114,17 +130,25 @@ function ToolBodyContent({
             ))}
             {builtin.output.total > OUTPUT_LINES && (
               <div className="text-muted-foreground">
-                共 {builtin.output.total} 个
+                {pick({
+                  zh: `共 ${builtin.output.total} 个`,
+                  en: `${builtin.output.total} items total`,
+                })}
               </div>
             )}
           </ToolPanel>
         );
       case 'grep':
         return <GrepBody output={builtin.output} />;
-      case 'skill':
+      case 'skill': {
+        const levelLabel =
+          builtin.output.level === 'project'
+            ? pick({ zh: '项目级', en: 'Project' })
+            : pick({ zh: '用户级', en: 'User' });
         return (
-          <ToolPanel>{`${builtin.input.skill} · ${builtin.output.level === 'project' ? '项目级' : '用户级'}`}</ToolPanel>
+          <ToolPanel>{`${builtin.input.skill} · ${levelLabel}`}</ToolPanel>
         );
+      }
       case 'task_status':
       case 'task_cancel':
         return (
@@ -145,14 +169,20 @@ function ToolBodyContent({
 }
 
 function NewFile({ content, total }: { content: string; total: number }) {
+  const { locale, pick } = useI18n();
   const safeContent =
-    typeof content === 'string' ? content : outputText(content);
+    typeof content === 'string' ? content : outputText(content, locale);
   const lines = safeContent.split('\n');
   return (
     <ToolPanel className="whitespace-pre">
       {lines.slice(0, OUTPUT_LINES).join('\n')}
       {total > OUTPUT_LINES && (
-        <div className="mt-1 text-muted-foreground">共 {total} 行</div>
+        <div className="mt-1 text-muted-foreground">
+          {pick({
+            zh: `共 ${total} 行`,
+            en: `${total} lines total`,
+          })}
+        </div>
       )}
     </ToolPanel>
   );
@@ -167,8 +197,9 @@ function Clipped({
   label?: string;
   tone?: 'error';
 }) {
+  const { locale, pick } = useI18n();
   const [all, setAll] = useState(false);
-  const safeText = typeof text === 'string' ? text : outputText(text);
+  const safeText = typeof text === 'string' ? text : outputText(text, locale);
   const lines = safeText.replace(/\n$/, '').split('\n');
   const shown = all ? lines : lines.slice(0, OUTPUT_LINES);
   return (
@@ -190,9 +221,14 @@ function Clipped({
           onClick={() => {
             setAll(!all);
           }}
-          className="mt-1 font-sans text-2xs text-link underline underline-offset-2"
+          className="mt-1 font-sans text-2xs whitespace-nowrap text-link underline underline-offset-2"
         >
-          {all ? '收起' : `显示全部（${lines.length} 行）`}
+          {all
+            ? pick({ zh: '收起', en: 'Collapse' })
+            : pick({
+                zh: `显示全部（${lines.length} 行）`,
+                en: `Show all (${lines.length} lines)`,
+              })}
         </button>
       )}
     </div>
@@ -210,6 +246,7 @@ function BashBody({
   stderr: string;
   exitCode: number;
 }) {
+  const { pick } = useI18n();
   return (
     <ToolPanel className="flex flex-col gap-2">
       <div className="overflow-x-auto whitespace-pre">
@@ -220,7 +257,10 @@ function BashBody({
       {stderr && <Clipped text={stderr} label="stderr" tone="error" />}
       {exitCode !== 0 && (
         <div className="font-sans text-2xs text-destructive">
-          退出码 {exitCode}
+          {pick({
+            zh: `退出码 ${exitCode}`,
+            en: `Exit code ${exitCode}`,
+          })}
         </div>
       )}
     </ToolPanel>
@@ -232,6 +272,7 @@ function GrepBody({
 }: {
   output: NonNullable<Extract<BuiltinView, { name: 'grep' }>['output']>;
 }) {
+  const { pick } = useI18n();
   if ('lines' in output) {
     return (
       <ToolPanel>
@@ -267,23 +308,29 @@ function GrepBody({
         <div key={path}>{path}</div>
       ))}
       {output.total > OUTPUT_LINES && (
-        <div className="text-muted-foreground">共 {output.total} 个文件</div>
+        <div className="text-muted-foreground">
+          {pick({
+            zh: `共 ${output.total} 个文件`,
+            en: `${output.total} files total`,
+          })}
+        </div>
       )}
     </ToolPanel>
   );
 }
 
 function GenericBody({ view, call }: { view: ToolView; call: ToolCall }) {
+  const { locale, pick } = useI18n();
   const pretty = formatToolArguments(call.arguments);
   const clip = (text: unknown) => {
-    const safe = typeof text === 'string' ? text : outputText(text);
+    const safe = typeof text === 'string' ? text : outputText(text, locale);
     return safe.split('\n').slice(0, GENERIC_LINES).join('\n');
   };
   return (
     <ToolPanel className="flex flex-col gap-2">
       <div>
         <div className="mb-0.5 font-sans text-2xs font-medium text-muted-foreground">
-          参数
+          {pick({ zh: '参数', en: 'Arguments' })}
         </div>
         <div className="overflow-x-auto whitespace-pre">{clip(pretty)}</div>
       </div>
@@ -294,12 +341,19 @@ function GenericBody({ view, call }: { view: ToolView; call: ToolCall }) {
             view.error ? 'text-destructive' : 'text-muted-foreground',
           )}
         >
-          结果
+          {pick({ zh: '结果', en: 'Result' })}
         </div>
         <div className="overflow-x-auto whitespace-pre">
           {view.error
-            ? `${view.error.message}${view.error.code ? `（${view.error.code}）` : ''}`
-            : clip(outputText(call.output))}
+            ? `${view.error.message}${
+                view.error.code
+                  ? pick({
+                      zh: `（${view.error.code}）`,
+                      en: ` (${view.error.code})`,
+                    })
+                  : ''
+              }`
+            : clip(outputText(call.output, locale))}
         </div>
       </div>
     </ToolPanel>

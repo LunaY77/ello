@@ -202,7 +202,7 @@ export class SessionStreamService {
             return;
           }
           failures += 1;
-          logger.warn('Session SSE 异常断开', {
+          logger.warn('Session SSE disconnected unexpectedly', {
             sessionId,
             attempt: failures,
             error: error instanceof Error ? error.message : String(error),

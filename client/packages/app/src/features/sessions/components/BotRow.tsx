@@ -128,7 +128,7 @@ export const BotRow = memo(function BotRow({
   onToggleMute,
   onDeleteBot,
 }: BotRowProps) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const [menuOpen, setMenuOpen] = useState(false);
 
   const hasChildren = childCount > 0;
@@ -285,7 +285,7 @@ export const BotRow = memo(function BotRow({
         </Item>
         <Item
           onSelect={() => {
-            void copyText(botPath);
+            void copyText(botPath, locale);
             toast(t('bot.pathCopied'));
           }}
         >

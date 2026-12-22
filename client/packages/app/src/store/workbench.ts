@@ -16,6 +16,7 @@ import {
   type PanelTabKind,
 } from './prefs';
 
+import { pickText } from '@/lib/i18n';
 import { setLruRecord } from '@/utils/lru';
 
 export {
@@ -1590,7 +1591,10 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
               : input.kind === 'fork'
                 ? 'btw'
                 : input.kind === 'context'
-                  ? '提示词与上下文'
+                  ? pickText(getPrefsState().locale, {
+                      zh: '提示词与上下文',
+                      en: 'Prompt & Context',
+                    })
                   : basenameOfPath(filePath ?? 'Files'));
 
         const initialForkTab =
@@ -1824,7 +1828,12 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
       openContextTab: (botId, options) => {
         const cleanSessionId = options?.sessionId?.trim() || undefined;
         const targetId = contextTabId(botId, cleanSessionId);
-        const title = options?.title?.trim() || '提示词与上下文';
+        const title =
+          options?.title?.trim() ||
+          pickText(getPrefsState().locale, {
+            zh: '提示词与上下文',
+            en: 'Prompt & Context',
+          });
         const targetPane: SpacePaneKey = options?.pane ?? 'secondary';
         let resolvedTab: SpaceTab = {
           id: targetId,

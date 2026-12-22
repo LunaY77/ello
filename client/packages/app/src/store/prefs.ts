@@ -3,7 +3,7 @@ import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 
 import { isAllowedBaseUrl, normalizeBaseUrl } from '@/lib/api';
-import type { Locale } from '@/lib/i18n';
+import { pickText, type Locale } from '@/lib/i18n';
 import { clamp } from '@/utils/clamp';
 
 export const PREFS_KEY = 'ello.prefs';
@@ -82,8 +82,11 @@ export function generateHostProfileId(): string {
 export function deriveDefaultHostName(
   source: HostProfileSource,
   baseUrl: string,
+  locale: Locale = 'zh-CN',
 ): string {
-  if (source === 'local') return '本机服务';
+  if (source === 'local') {
+    return pickText(locale, { zh: '本机服务', en: 'Local service' });
+  }
   try {
     const parsed = new URL(baseUrl);
     return parsed.host || baseUrl;
@@ -805,6 +808,7 @@ function sanitizeHostProfiles(raw: unknown): SavedHostProfile[] {
 function buildProfileFromConnection(
   connection: SavedConnection,
   existingProfiles: readonly SavedHostProfile[],
+  locale: Locale = 'zh-CN',
 ): SavedHostProfile {
   const normalizedUrl = normalizeBaseUrl(connection.baseUrl);
   const existing =
@@ -827,7 +831,7 @@ function buildProfileFromConnection(
     name:
       connection.name ??
       existing?.name ??
-      deriveDefaultHostName(connection.source, normalizedUrl),
+      deriveDefaultHostName(connection.source, normalizedUrl, locale),
     source: connection.source,
     baseUrl: normalizedUrl,
     ...((connection.serverId ?? existing?.serverId)
@@ -1162,6 +1166,7 @@ const usePrefsStore = create<PrefsStore>()(
             const profile = buildProfileFromConnection(
               connection,
               s.hostProfiles,
+              s.locale,
             );
             const exists = s.hostProfiles.some((p) => p.id === profile.id);
             const hostProfiles = exists
@@ -1192,7 +1197,11 @@ const usePrefsStore = create<PrefsStore>()(
               baseUrl: normalizeBaseUrl(profile.baseUrl),
               name:
                 profile.name.trim() ||
-                deriveDefaultHostName(profile.source, profile.baseUrl),
+                deriveDefaultHostName(
+                  profile.source,
+                  profile.baseUrl,
+                  s.locale,
+                ),
             };
             const exists = s.hostProfiles.some((p) => p.id === normalized.id);
             const hostProfiles = exists

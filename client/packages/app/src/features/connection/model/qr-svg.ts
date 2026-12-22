@@ -643,7 +643,7 @@ export function encodeQrMatrix(text: string): QrMatrix {
   const spec = VERSION_SPECS_M.find((s) => bytes.length <= s.maxBytes);
   if (!spec) {
     throw new Error(
-      `QR 载荷超出支持上限（${bytes.length} bytes > ${VERSION_SPECS_M.at(-1)?.maxBytes ?? 412} bytes）`,
+      `QR payload exceeds supported limit (${bytes.length} bytes > ${VERSION_SPECS_M.at(-1)?.maxBytes ?? 412} bytes)`,
     );
   }
 

@@ -59,7 +59,7 @@ export function BotCreateOfferCard({
   defaultSoulOpen = false,
   botDeletedOverride,
 }: BotCreateOfferCardProps) {
-  const { pick } = useI18n();
+  const { locale, pick } = useI18n();
   const shell = useShell();
   const queryClient = useQueryClient();
   const { bots, isLoading: botsLoading, isFetching: botsFetching } = useBots();
@@ -235,7 +235,7 @@ export function BotCreateOfferCard({
       toast(`${pick(BOT_OFFER_COPY.createdToastPrefix)} ${resolvedName}`);
     } catch (error: unknown) {
       setOptimistic(null);
-      toast.error(describeError(error).text);
+      toast.error(describeError(error, locale).text);
     } finally {
       setBusy(false);
     }
@@ -259,7 +259,7 @@ export function BotCreateOfferCard({
       });
     } catch (error: unknown) {
       setOptimistic(null);
-      toast.error(describeError(error).text);
+      toast.error(describeError(error, locale).text);
     } finally {
       setBusy(false);
     }

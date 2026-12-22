@@ -98,7 +98,7 @@ export function BotInfoPanel({
   initialSettingsOpen = false,
   onNeedsCountChange,
 }: BotInfoPanelProps) {
-  const { pick } = useI18n();
+  const { locale, pick } = useI18n();
   const shell = useShell();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -746,7 +746,7 @@ export function BotInfoPanel({
             </DropdownMenuItem>
             <DropdownMenuItem
               onClick={() => {
-                void copyText(workspacePath);
+                void copyText(workspacePath, locale);
                 toast.success(
                   pick({
                     zh: '已复制工作目录路径',

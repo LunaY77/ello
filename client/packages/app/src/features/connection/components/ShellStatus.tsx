@@ -79,7 +79,7 @@ export function ShellStatus({
   runningCountOverride,
   degradedReasonOverride,
 }: ShellStatusProps) {
-  const { pick } = useI18n();
+  const { locale, pick } = useI18n();
   const connection = useConnectionView();
   const shell = useShell();
   const usageQuery = useUsage();
@@ -235,11 +235,14 @@ export function ShellStatus({
           }
         })
         .catch((error: unknown) => {
-          const msg = describeError(error).text;
-          logger.warn('从底部额度浮层启动 Antigravity Google 登录失败', {
-            intent,
-            error: msg,
-          });
+          const msg = describeError(error, locale).text;
+          logger.warn(
+            'Failed to start Antigravity Google login from status bar quota popover',
+            {
+              intent,
+              error: msg,
+            },
+          );
           toast.error(msg);
         });
     }

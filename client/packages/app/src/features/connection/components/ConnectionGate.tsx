@@ -37,12 +37,14 @@ function formatHostPort(rawUrl: string): string {
  * 连通过一次之后再断线，只在主界面显示横幅（`ConnectionBanner`），不换掉已有内容。
  */
 export function ConnectionGate({ children }: { children: ReactNode }) {
+  const { pick } = useI18n();
   const { boot } = useConnection();
   const connection = useConnectionView();
   const slow = useDelayed(
     boot.kind === 'loading' ||
       (boot.kind === 'ready' && connection.phase === 'connecting'),
   );
+  const connectingLabel = pick({ zh: '正在连接…', en: 'Connecting…' });
   if (boot.kind === 'setup')
     return (
       <ConnectScreen
@@ -53,7 +55,7 @@ export function ConnectionGate({ children }: { children: ReactNode }) {
       />
     );
   if (boot.kind === 'loading')
-    return <StateScreen busy={slow} title={slow ? '正在连接…' : ''} />;
+    return <StateScreen busy={slow} title={slow ? connectingLabel : ''} />;
   if (connection.phase === 'unauthorized')
     return (
       <RevokedUnauthorizedCard
@@ -69,7 +71,7 @@ export function ConnectionGate({ children }: { children: ReactNode }) {
   return (
     <StateScreen
       busy={slow}
-      title={slow ? '正在连接…' : ''}
+      title={slow ? connectingLabel : ''}
       detail={slow ? boot.connection.baseUrl : undefined}
     />
   );
@@ -129,6 +131,7 @@ function Offline({
   connection: ConnectionView;
   address: string;
 }) {
+  const { pick } = useI18n();
   const { boot, disconnect } = useConnection();
   const [busy, setBusy] = useState(false);
   const seconds = useRetryCountdown(connection.nextRetryAt, connection.retryIn);
@@ -147,28 +150,44 @@ function Offline({
   return (
     <StateScreen
       icon={unavailable ? <ServerCrash /> : <PlugZap />}
-      title={unavailable ? '服务暂时不可用' : '无法连接服务'}
+      title={
+        unavailable
+          ? pick({
+              zh: '服务暂时不可用',
+              en: 'Service temporarily unavailable',
+            })
+          : pick({ zh: '无法连接服务', en: 'Unable to connect' })
+      }
       detail={
         <>
           {unavailable
-            ? '服务正在停止或重启。'
-            : `${address} 没有响应：服务可能未运行，或者地址不对。`}
+            ? pick({
+                zh: '服务正在停止或重启。',
+                en: 'The service is stopping or restarting.',
+              })
+            : pick({
+                zh: `${address} 没有响应：服务可能未运行，或者地址不对。`,
+                en: `${address} did not respond. The service may not be running, or the address may be incorrect.`,
+              })}
           {seconds > 0 &&
-            ` 第 ${connection.attempt} 次重试，${seconds} 秒后再试。`}
+            pick({
+              zh: ` 第 ${connection.attempt} 次重试，${seconds} 秒后再试。`,
+              en: ` Attempt ${connection.attempt}, retrying in ${seconds}s.`,
+            })}
         </>
       }
       error={connection.error}
       actions={
         <>
           <Button onClick={retry} disabled={busy}>
-            立即重试
+            {pick({ zh: '立即重试', en: 'Retry now' })}
           </Button>
           <Button
             variant="outline"
             disabled={busy}
             onClick={() => void changeConnection()}
           >
-            更改连接
+            {pick({ zh: '更改连接', en: 'Change connection' })}
           </Button>
         </>
       }
@@ -190,7 +209,7 @@ export function RevokedUnauthorizedCard({
   connection,
   otherProfilesOverride,
 }: RevokedUnauthorizedCardProps) {
-  const { pick } = useI18n();
+  const { locale, pick } = useI18n();
   const { switchProfile, openAddHost, disconnect } = useConnection();
   const activeProfile = useActiveHostProfile();
   const allProfiles = useHostProfiles();
@@ -206,7 +225,7 @@ export function RevokedUnauthorizedCard({
   const hostName =
     connection.name ??
     activeProfile?.name ??
-    deriveDefaultHostName(connection.source, connection.baseUrl);
+    deriveDefaultHostName(connection.source, connection.baseUrl, locale);
   const hostAddr = formatHostPort(connection.baseUrl);
   const deviceName =
     connection.deviceName ??
@@ -228,7 +247,7 @@ export function RevokedUnauthorizedCard({
         await disconnect(true);
       }
     } catch (reason) {
-      setActionError(describeError(reason));
+      setActionError(describeError(reason, locale));
     } finally {
       setBusy(false);
     }
@@ -241,7 +260,7 @@ export function RevokedUnauthorizedCard({
       try {
         await disconnect(true);
       } catch (reason) {
-        setActionError(describeError(reason));
+        setActionError(describeError(reason, locale));
       } finally {
         setBusy(false);
       }
@@ -254,7 +273,7 @@ export function RevokedUnauthorizedCard({
       try {
         await switchProfile(nextHost);
       } catch (reason) {
-        setActionError(describeError(reason));
+        setActionError(describeError(reason, locale));
       } finally {
         setBusy(false);
       }
@@ -270,7 +289,7 @@ export function RevokedUnauthorizedCard({
     try {
       await switchProfile(profile);
     } catch (reason) {
-      setActionError(describeError(reason));
+      setActionError(describeError(reason, locale));
     } finally {
       setBusy(false);
     }

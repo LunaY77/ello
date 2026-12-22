@@ -313,7 +313,7 @@ export const SessionActivityStreamRow = memo(function SessionActivityStreamRow({
   nestedInRail?: boolean;
   defaultExpanded?: boolean;
 }) {
-  const { pick } = useI18n();
+  const { locale, pick } = useI18n();
   const [expanded, setExpanded] = useState(defaultExpanded);
   const drawerId = useId();
   const { bots } = useBots({ include_paused: true });
@@ -369,7 +369,7 @@ export const SessionActivityStreamRow = memo(function SessionActivityStreamRow({
       ? step.detailBody.trim()
       : null;
   const canExpandDrawer = Boolean(detailText) && !isWorkItem;
-  const timeLabel = formatRowTime(step.at);
+  const timeLabel = formatRowTime(step.at, locale);
   const isSwarmRunning =
     step.verb === 'spawned' &&
     (step.state === 'running' || step.state === 'in_progress');
@@ -653,7 +653,7 @@ export const SessionActivityRunGroup = memo(function SessionActivityRunGroup({
   steps: readonly SessionActivityStep[];
   defaultExpanded?: boolean;
 }) {
-  const { pick } = useI18n();
+  const { locale, pick } = useI18n();
   const [expanded, setExpanded] = useState(defaultExpanded);
   const regionId = useId();
 
@@ -665,7 +665,7 @@ export const SessionActivityRunGroup = memo(function SessionActivityRunGroup({
   const latest = steps[steps.length - 1];
   if (!latest) return null;
   const latestSummary = formatActivityLatestSummary(latest, pick);
-  const latestTime = formatRowTime(latest.at);
+  const latestTime = formatRowTime(latest.at, locale);
 
   return (
     <div

@@ -75,7 +75,7 @@ function safeDispatch(label: string, fn: () => void): void {
   try {
     fn();
   } catch (error) {
-    logger.error(`watchChanges ${label} 回调异常`, {
+    logger.error(`watchChanges ${label} callback failed`, {
       error: error instanceof Error ? error.message : String(error),
     });
   }

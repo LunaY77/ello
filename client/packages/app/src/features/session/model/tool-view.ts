@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import type { ToolOutcome } from '@/lib/api';
+import { pickText, type Locale } from '@/lib/i18n';
 
 /**
  * 一次工具调用：`function_call` 与它的 `function_call_output` 合在一起；结果还没写入时 output 为 null。
@@ -136,14 +137,18 @@ const RUN_CANCELLED = 'B2003';
 export const INTERRUPTED_OUTPUT =
   'Session interrupted; the tool call may or may not have run.';
 
-const cache = new WeakMap<ToolCall, ToolView>();
+const cacheByLocale: Record<Locale, WeakMap<ToolCall, ToolView>> = {
+  'zh-CN': new WeakMap<ToolCall, ToolView>(),
+  en: new WeakMap<ToolCall, ToolView>(),
+};
 
-/** 一次调用的显示数据；按 ToolCall 引用缓存。 */
-export function toolView(call: ToolCall): ToolView {
-  const cached = cache.get(call);
+/** 一次调用的显示数据；按 ToolCall 引用与语言缓存。 */
+export function toolView(call: ToolCall, locale: Locale = 'zh-CN'): ToolView {
+  const bucket = cacheByLocale[locale];
+  const cached = bucket.get(call);
   if (cached) return cached;
-  const view = build(call);
-  cache.set(call, view);
+  const view = build(call, locale);
+  bucket.set(call, view);
   return view;
 }
 
@@ -185,14 +190,14 @@ export function normalizeToolName(rawName: string): string {
   }
 }
 
-function build(call: ToolCall): ToolView {
+function build(call: ToolCall, locale: Locale): ToolView {
   const input = parseArgs(call.arguments);
   const safeName = typeof call.name === 'string' ? call.name : '';
   const normalizedName = normalizeToolName(safeName);
   const base = {
     id: call.callId,
     name: safeName,
-    title: safeName || '工具结果',
+    title: safeName || pickText(locale, { zh: '工具结果', en: 'Tool result' }),
     subject: subjectOf(normalizedName, input),
     input,
   };
@@ -202,13 +207,13 @@ function build(call: ToolCall): ToolView {
       status: 'running',
       summary: null,
       error: null,
-      builtin: builtinView(normalizedName, input, undefined, null),
+      builtin: builtinView(normalizedName, input, undefined, null, locale),
     };
   if (call.outcome === 'retry')
     return {
       ...base,
       status: 'retry',
-      summary: firstLine(outputText(call.output)),
+      summary: firstLine(outputText(call.output, locale)),
       error: null,
       builtin: null,
     };
@@ -218,31 +223,37 @@ function build(call: ToolCall): ToolView {
       input,
       call.metadata,
       call.output,
+      locale,
     );
     return {
       ...base,
       status: 'ok',
-      summary: summaryOf(builtin),
+      summary: summaryOf(builtin, locale),
       error: null,
       builtin,
     };
   }
-  const text = outputText(call.output);
+  const text = outputText(call.output, locale);
   if (text === INTERRUPTED_OUTPUT)
     return {
       ...base,
       status: 'interrupted',
-      summary: '会话被打断，这次调用可能执行了也可能没有',
+      summary: pickText(locale, {
+        zh: '会话被打断，这次调用可能执行了也可能没有',
+        en: 'Session interrupted; this call may or may not have run',
+      }),
       error: null,
       builtin: null,
     };
-  const error = failure(call.metadata, text);
+  const error = failure(call.metadata, text, locale);
   const cancelled = error.code === RUN_CANCELLED;
   return {
     ...base,
     status: cancelled ? 'cancelled' : 'failed',
     // 被停止的调用不显示服务给的英文原文，原文在展开的详情里。
-    summary: cancelled ? '已停止' : error.message,
+    summary: cancelled
+      ? pickText(locale, { zh: '已停止', en: 'Stopped' })
+      : error.message,
     error,
     builtin: null,
   };
@@ -301,7 +312,11 @@ export function formatToolArguments(args: unknown): string {
   return safeStringify(args, 2);
 }
 
-function formatOutputValue(value: unknown, seen: WeakSet<object>): string {
+function formatOutputValue(
+  value: unknown,
+  seen: WeakSet<object>,
+  locale: Locale,
+): string {
   if (value === null || value === undefined) return '';
   if (typeof value === 'string') return value;
   if (
@@ -324,10 +339,10 @@ function formatOutputValue(value: unknown, seen: WeakSet<object>): string {
             return item.text;
           }
           if (item.type === 'input_image' || item.type === 'image') {
-            return '[图片]';
+            return pickText(locale, { zh: '[图片]', en: '[Image]' });
           }
         }
-        return formatOutputValue(part, seen);
+        return formatOutputValue(part, seen, locale);
       })
       .join('\n');
   }
@@ -341,11 +356,11 @@ function formatOutputValue(value: unknown, seen: WeakSet<object>): string {
     if ('stdout' in record || 'stderr' in record) {
       const stdoutText =
         record.stdout !== undefined && record.stdout !== null
-          ? formatOutputValue(record.stdout, seen)
+          ? formatOutputValue(record.stdout, seen, locale)
           : '';
       const stderrText =
         record.stderr !== undefined && record.stderr !== null
-          ? formatOutputValue(record.stderr, seen)
+          ? formatOutputValue(record.stderr, seen, locale)
           : '';
       const combined =
         stdoutText && stderrText
@@ -363,7 +378,7 @@ function formatOutputValue(value: unknown, seen: WeakSet<object>): string {
     for (const key of OUTPUT_TEXT_KEYS) {
       const candidate = record[key];
       if (candidate === undefined || candidate === null) continue;
-      const extracted = formatOutputValue(candidate, seen);
+      const extracted = formatOutputValue(candidate, seen, locale);
       if (extracted) {
         return exitCode !== null && exitCode !== 0
           ? `${extracted}\n(exit_code: ${exitCode})`
@@ -385,8 +400,8 @@ function formatOutputValue(value: unknown, seen: WeakSet<object>): string {
  * 工具结果的文字归一化：安全处理 string、内容块数组、结构化对象（含 `{ exit_code, output }`）、
  * 原始值、null/undefined 及循环引用，任何输入绝不抛异常。
  */
-export function outputText(output: unknown): string {
-  return formatOutputValue(output, new WeakSet<object>());
+export function outputText(output: unknown, locale: Locale = 'zh-CN'): string {
+  return formatOutputValue(output, new WeakSet<object>(), locale);
 }
 
 function parseArgs(args: unknown): unknown {
@@ -562,6 +577,7 @@ function builtinView(
   input: unknown,
   metadata: unknown,
   rawOutput: ToolCall['output'],
+  locale: Locale,
 ): BuiltinView | null {
   switch (name) {
     case 'bash': {
@@ -591,7 +607,7 @@ function builtinView(
           name,
           input: normalizedInput,
           output: {
-            stdout: rawStdout ?? outputText(rawOutput),
+            stdout: rawStdout ?? outputText(rawOutput, locale),
             stderr: rawStderr,
             exit_code:
               extractNumericExitCode(metadata) ??
@@ -726,21 +742,42 @@ function builtinView(
   }
 }
 
-function summaryOf(builtin: BuiltinView | null): string | null {
+function summaryOf(builtin: BuiltinView | null, locale: Locale): string | null {
   if (!builtin?.output) return null;
   switch (builtin.name) {
     case 'bash':
       return builtin.output.exit_code === 0
         ? null
-        : `退出码 ${builtin.output.exit_code}`;
+        : pickText(locale, {
+            zh: `退出码 ${builtin.output.exit_code}`,
+            en: `Exit code ${builtin.output.exit_code}`,
+          });
     case 'glob':
-      return `${builtin.output.total} 个文件`;
+      return pickText(locale, {
+        zh: `${builtin.output.total} 个文件`,
+        en:
+          builtin.output.total === 1
+            ? '1 file'
+            : `${builtin.output.total} files`,
+      });
     case 'grep':
-      return `${builtin.output.total} 处`;
+      return pickText(locale, {
+        zh: `${builtin.output.total} 处`,
+        en:
+          builtin.output.total === 1
+            ? '1 match'
+            : `${builtin.output.total} matches`,
+      });
     case 'read':
       return builtin.output.media_type
-        ? '图片'
-        : `${builtin.output.num_lines} 行`;
+        ? pickText(locale, { zh: '图片', en: 'Image' })
+        : pickText(locale, {
+            zh: `${builtin.output.num_lines} 行`,
+            en:
+              builtin.output.num_lines === 1
+                ? '1 line'
+                : `${builtin.output.num_lines} lines`,
+          });
     default:
       return null;
   }
@@ -755,8 +792,14 @@ const FailureSchema = z.object({
 function failure(
   metadata: unknown,
   text: string,
+  locale: Locale,
 ): { code: string | null; message: string } {
   const parsed = FailureSchema.safeParse(metadata);
   if (parsed.success) return parsed.data;
-  return { code: null, message: firstLine(text) ?? '工具失败' };
+  return {
+    code: null,
+    message:
+      firstLine(text) ??
+      pickText(locale, { zh: '工具失败', en: 'Tool failed' }),
+  };
 }

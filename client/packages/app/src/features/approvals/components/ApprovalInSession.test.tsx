@@ -1,5 +1,5 @@
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
-import { act, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -76,6 +76,7 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
   });
 
   afterEach(() => {
+    cleanup();
     getPrefsActions().setLocale('zh-CN');
   });
 
@@ -512,7 +513,9 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
     ).toBe(true);
 
     // 点击已答复单行仍可在右栏打开对应 WorkItem 详情回看决策记录
-    resetWorkbenchState();
+    act(() => {
+      resetWorkbenchState();
+    });
     await user.click(resolvedRow);
     expect(getWorkbenchState().selectedItemId).toBe('witem_01AUTO_ASK');
     expect(getWorkbenchState().selectedInboxId).toBeNull();
@@ -631,7 +634,9 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
       });
 
       // 给 React 完整提交窗口：use-approvals.ts 保留 historyQuery 中的 choice 项，对话流绝不消失
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 30));
+      });
       expect(disappeared).toBe(false);
       expect(screen.getByTestId('needs-you-inline-prompt')).toBeInTheDocument();
     } finally {

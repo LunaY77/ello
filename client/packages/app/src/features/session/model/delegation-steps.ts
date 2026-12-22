@@ -1,5 +1,6 @@
 import type { EventInput } from './event-input';
 import {
+  DELEGATION_FAILED_FALLBACK,
   executionFailure,
   parseCancelWas,
   parseObject,
@@ -10,6 +11,7 @@ import {
 } from './step-types';
 
 import type { InputContent } from '@/lib/api';
+import { pickText, type Locale } from '@/lib/i18n';
 
 export type DelegationLike = Extract<
   Step,
@@ -350,9 +352,12 @@ export function heldAnswered(
 }
 
 /** 服务拒绝时工具结果的第一行，去掉错误码前缀（`Error (B2101): `）。 */
-function rejection(raw: string): string {
+function rejection(raw: string, locale: Locale = 'zh-CN'): string {
   const line = raw.split('\n', 1)[0]?.trim() ?? '';
-  return line.replace(/^Error \([A-Z]\d+\):\s*/, '') || '分派失败';
+  return (
+    line.replace(/^Error \([A-Z]\d+\):\s*/, '') ||
+    pickText(locale, DELEGATION_FAILED_FALLBACK)
+  );
 }
 
 /** 回执：对上那一轮，补上只有文字时缺的子会话 ID。 */

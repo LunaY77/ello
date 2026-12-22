@@ -106,7 +106,7 @@ export function PromptContextTab({
   initialExpandedIds,
   initialEditingId = null,
 }: PromptContextTabProps) {
-  const { t, pick } = useI18n();
+  const { locale, t, pick } = useI18n();
   const shell = useShell();
   const queryClient = useQueryClient();
 
@@ -506,19 +506,22 @@ export function PromptContextTab({
     getWorkbenchActions().setInspectorTab('memory');
   }, []);
 
-  const handleCopyLayer = useCallback((layer: PromptPreviewLayer) => {
-    void copyText(layer.content);
-    setCopiedId(layer.id);
-    if (copyTimerRef.current !== null) {
-      window.clearTimeout(copyTimerRef.current);
-    }
-    copyTimerRef.current = window.setTimeout(() => {
-      copyTimerRef.current = null;
-      if (mountedRef.current) {
-        setCopiedId((cur) => (cur === layer.id ? null : cur));
+  const handleCopyLayer = useCallback(
+    (layer: PromptPreviewLayer) => {
+      void copyText(layer.content, locale);
+      setCopiedId(layer.id);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
       }
-    }, COPIED_RESET_MS);
-  }, []);
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        if (mountedRef.current) {
+          setCopiedId((cur) => (cur === layer.id ? null : cur));
+        }
+      }, COPIED_RESET_MS);
+    },
+    [locale],
+  );
 
   const handleEditorKeyDown = useCallback(
     (event: KeyboardEvent<HTMLTextAreaElement>) => {

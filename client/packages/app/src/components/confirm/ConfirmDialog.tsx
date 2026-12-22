@@ -9,6 +9,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+import { useI18n } from '@/hooks/use-i18n';
 import { describeError } from '@/lib/errors';
 
 interface Props {
@@ -34,6 +35,7 @@ export function ConfirmDialog({
   destructive = false,
   onConfirm,
 }: Props) {
+  const { locale, pick } = useI18n();
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
@@ -51,7 +53,7 @@ export function ConfirmDialog({
       await onConfirm();
       onOpenChange(false);
     } catch (reason) {
-      setError(describeError(reason).text);
+      setError(describeError(reason, locale).text);
     } finally {
       busyRef.current = false;
       setBusy(false);
@@ -80,7 +82,7 @@ export function ConfirmDialog({
               change(false);
             }}
           >
-            取消
+            {pick({ zh: '取消', en: 'Cancel' })}
           </Button>
           <Button
             variant={destructive ? 'destructive' : 'default'}

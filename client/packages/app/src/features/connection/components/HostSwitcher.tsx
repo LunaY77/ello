@@ -62,7 +62,7 @@ export function HostSwitcher({
   probeFetchOverride,
   className,
 }: HostSwitcherProps) {
-  const { pick } = useI18n();
+  const { locale, pick } = useI18n();
   const { boot, switchProfile, openAddHost, disconnect } = useConnection();
   const phase = useConnectionPhase();
   const storedProfiles = useHostProfiles();
@@ -84,7 +84,9 @@ export function HostSwitcher({
           id:
             conn.profileId ??
             (conn.source === 'local' ? HOST_PROFILE_ID_LOCAL : 'host_active'),
-          name: conn.name ?? deriveDefaultHostName(conn.source, conn.baseUrl),
+          name:
+            conn.name ??
+            deriveDefaultHostName(conn.source, conn.baseUrl, locale),
           source: conn.source,
           baseUrl: conn.baseUrl,
           ...(conn.serverId ? { serverId: conn.serverId } : {}),
@@ -93,7 +95,7 @@ export function HostSwitcher({
       ];
     }
     return [];
-  }, [boot, profilesOverride, storedProfiles]);
+  }, [boot, locale, profilesOverride, storedProfiles]);
 
   const activeId =
     activeProfileIdOverride !== undefined
