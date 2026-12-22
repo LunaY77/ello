@@ -33,6 +33,8 @@ import (
 	"github.com/LunaY77/ello/server/pkg/safefs"
 )
 
+const maxEmptyPreviewCacheEntries = 2048
+
 // Coordinator synchronizes append-only JSONL v4 journal files with SQLite
 // session_nodes byte-offset indexes, session head pointers, and optional live
 // session.activity SSE broadcasts.
@@ -41,15 +43,63 @@ type Coordinator struct {
 	store    *daljournal.Store
 	appendMu sync.Mutex
 
-	busMu      sync.RWMutex
-	bus        *sse.EventBus
-	redactorMu sync.RWMutex
-	redactor   *eventbus.SecretRedactor
+	busMu          sync.RWMutex
+	bus            *sse.EventBus
+	redactorMu     sync.RWMutex
+	redactor       *eventbus.SecretRedactor
+	emptyPreviewMu sync.RWMutex
+	emptyPreview   map[string]int64
 }
 
 // NewCoordinator constructs a Coordinator backed by db and store.
 func NewCoordinator(db *dal.DBPair, store *daljournal.Store) *Coordinator {
-	return &Coordinator{db: db, store: store}
+	return &Coordinator{
+		db:           db,
+		store:        store,
+		emptyPreview: make(map[string]int64),
+	}
+}
+
+// HasNoPreviewAtSeq reports whether sessionID was already scanned at latestSeq
+// and confirmed to have no visible user/assistant dialogue text, allowing
+// backfillMissingPreviewsBatch to short-circuit repeated disk scans.
+func (j *Coordinator) HasNoPreviewAtSeq(sessionID string, latestSeq int64) bool {
+	if j == nil || sessionID == "" || latestSeq <= 0 {
+		return false
+	}
+	j.emptyPreviewMu.RLock()
+	cachedSeq, ok := j.emptyPreview[sessionID]
+	j.emptyPreviewMu.RUnlock()
+	return ok && cachedSeq == latestSeq
+}
+
+// MarkNoPreviewAtSeq caches that sessionID had no visible user/assistant
+// dialogue text at latestSeq. Map growth is strictly bounded to
+// maxEmptyPreviewCacheEntries entries.
+func (j *Coordinator) MarkNoPreviewAtSeq(sessionID string, latestSeq int64) {
+	if j == nil || sessionID == "" || latestSeq <= 0 {
+		return
+	}
+	j.emptyPreviewMu.Lock()
+	if j.emptyPreview == nil {
+		j.emptyPreview = make(map[string]int64)
+	}
+	if _, exists := j.emptyPreview[sessionID]; !exists && len(j.emptyPreview) >= maxEmptyPreviewCacheEntries {
+		clear(j.emptyPreview)
+	}
+	j.emptyPreview[sessionID] = latestSeq
+	j.emptyPreviewMu.Unlock()
+}
+
+// InvalidateNoPreviewCache removes any cached empty-preview marker for
+// sessionID (called after dialogue appends, rewinds, restores, or deletion).
+func (j *Coordinator) InvalidateNoPreviewCache(sessionID string) {
+	if j == nil || sessionID == "" {
+		return
+	}
+	j.emptyPreviewMu.Lock()
+	delete(j.emptyPreview, sessionID)
+	j.emptyPreviewMu.Unlock()
 }
 
 // SetRedactor attaches or replaces the SecretRedactor used when computing
@@ -135,6 +185,7 @@ func (j *Coordinator) DeleteSessionJournal(sessionID string) error {
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("remove session journal %q: %w", path, err)
 	}
+	j.InvalidateNoPreviewCache(sessionID)
 	return nil
 }
 
@@ -514,7 +565,7 @@ func (j *Coordinator) AppendItem(ctx context.Context, p AppendItemParams) (*mode
 			previewPtr = &preview
 		}
 	}
-	return j.appendRecord(ctx, appendRecordParams{
+	node, err := j.appendRecord(ctx, appendRecordParams{
 		SessionID:         p.SessionID,
 		Kind:              daljournal.KindItem,
 		Role:              &role,
@@ -533,6 +584,10 @@ func (j *Coordinator) AppendItem(ctx context.Context, p AppendItemParams) (*mode
 		CreatedAt:         now,
 		Data:              json.RawMessage(raw),
 	})
+	if err == nil && previewPtr != nil {
+		j.InvalidateNoPreviewCache(p.SessionID)
+	}
+	return node, err
 }
 
 // AppendReasoning appends a Records v4 reasoning summary item on the active branch.

@@ -605,7 +605,7 @@ func (s *Service) commitRewindTx(
 	previewAfter string,
 ) error {
 	now := s.db.NowISO()
-	return s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+	err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
 		if len(discardedIDs) > 0 {
 			if _, uErr := tx.SessionNode.WithContext(ctx).
 				Where(tx.SessionNode.SessionID.Eq(sessRow.ID), tx.SessionNode.NodeID.In(discardedIDs...)).
@@ -664,6 +664,16 @@ func (s *Service) commitRewindTx(
 			},
 		}}, nil
 	})
+	if err == nil {
+		s.invalidatePreviewCache(sessRow.ID)
+	}
+	return err
+}
+
+func (s *Service) invalidatePreviewCache(sessionID string) {
+	if s != nil && s.journal != nil {
+		s.journal.InvalidateNoPreviewCache(sessionID)
+	}
 }
 
 // RestoreSession atomically restores the active DAG head, harness_ref, and
@@ -830,6 +840,9 @@ func (s *Service) commitRestoreTx(
 			},
 		}}, nil
 	})
+	if err == nil {
+		s.invalidatePreviewCache(sessionID)
+	}
 	return newRev, harnessRefRestored, err
 }
 

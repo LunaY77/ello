@@ -518,3 +518,42 @@ func TestBotRuntimeSummarySessionCountAndQueuedRun(t *testing.T) {
 		t.Fatalf("expected ActiveRunCount=1 (including queued run), got %d", view.RuntimeSummary.ActiveRunCount)
 	}
 }
+
+func TestResetHomeSessionContextBreakdownSerializesNull(t *testing.T) {
+	ctx := context.Background()
+	db := openTestDBPair(t)
+	homeDir := newTempElloHome(t)
+
+	svc, err := NewService(db, homeDir, nil, nil)
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	b, err := svc.Create(ctx, CreateBotInput{Name: "reset-breakdown-bot"})
+	if err != nil {
+		t.Fatalf("Create bot: %v", err)
+	}
+
+	resetRes, err := svc.ResetHomeSession(ctx, b.ID, HomeSessionResetInput{})
+	if err != nil {
+		t.Fatalf("ResetHomeSession: %v", err)
+	}
+	if resetRes.Session.Context.Breakdown != nil {
+		t.Fatalf("expected Session.Context.Breakdown=nil, got %+v", resetRes.Session.Context.Breakdown)
+	}
+
+	raw, err := json.Marshal(resetRes)
+	if err != nil {
+		t.Fatalf("json.Marshal resetRes: %v", err)
+	}
+	var decoded struct {
+		Session struct {
+			Context map[string]json.RawMessage `json:"context"`
+		} `json:"session"`
+	}
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("json.Unmarshal resetRes: %v", err)
+	}
+	if got := string(decoded.Session.Context["breakdown"]); got != "null" {
+		t.Fatalf("expected session.context.breakdown JSON to be null, got %s", got)
+	}
+}

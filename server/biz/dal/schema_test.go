@@ -377,7 +377,7 @@ func TestMigration00009DesktopV2ContractsRoundTripAndBackfill(t *testing.T) {
 	}
 
 	// Roll back to version 8, seed pre-00009 rows, then migrate Up to 9 to test
-	// the one-time SQL backfill against real legacy schema rows.
+	// the one-time SQL backfill against real pre-00009 schema rows.
 	provider, err := goose.NewProvider(goose.DialectSQLite3, pair.WriterSQL(), migrations.FS)
 	if err != nil {
 		t.Fatalf("goose.NewProvider: %v", err)
@@ -406,7 +406,7 @@ func TestMigration00009DesktopV2ContractsRoundTripAndBackfill(t *testing.T) {
 	sessWorkflow := constants.MustNewPrefixedID(constants.PrefixSession)
 	wfID := constants.MustNewPrefixedID(constants.PrefixWorkflow)
 	wfrID := constants.MustNewPrefixedID(constants.PrefixWorkflowRun)
-	wiLegacy := constants.MustNewPrefixedID(constants.PrefixWorkItem)
+	wiPre00009 := constants.MustNewPrefixedID(constants.PrefixWorkItem)
 
 	execSQL := func(q string, args ...any) {
 		t.Helper()
@@ -422,7 +422,7 @@ func TestMigration00009DesktopV2ContractsRoundTripAndBackfill(t *testing.T) {
 	execSQL(`INSERT INTO sessions (id, session_kind, bot_id, harness_id, title, revision, created_at, updated_at) VALUES (?, 'workflow', ?, 'native', 'Workflow Exec', 1, ?, ?)`, sessWorkflow, botWorker, now, now)
 	execSQL(`INSERT INTO workflows (id, name, bot_id, trigger_kind, prompt, enabled, revision, created_at, updated_at) VALUES (?, 'Nightly', ?, 'manual', 'check', 1, 1, ?, ?)`, wfID, botWorker, now, now)
 	execSQL(`INSERT INTO workflow_runs (id, workflow_id, trigger_source, session_id, status, started_at) VALUES (?, ?, 'manual', ?, 'completed', ?)`, wfrID, wfID, sessWorkflow, now)
-	execSQL(`INSERT INTO work_items (id, owner_bot_id, session_id, title, status, priority, revision, created_at, updated_at) VALUES (?, ?, ?, 'Legacy Item', 'in_progress', 'p2', 1, ?, ?)`, wiLegacy, botLead, sessLead, now, now)
+	execSQL(`INSERT INTO work_items (id, owner_bot_id, session_id, title, status, priority, revision, created_at, updated_at) VALUES (?, ?, ?, 'Pre-00009 Item', 'in_progress', 'p2', 1, ?, ?)`, wiPre00009, botLead, sessLead, now, now)
 
 	// Re-apply migration 00009 and verify SQL backfill + NULL preservation.
 	if _, err := provider.Up(ctx); err != nil {
@@ -444,9 +444,9 @@ func TestMigration00009DesktopV2ContractsRoundTripAndBackfill(t *testing.T) {
 	if err != nil || sWF.OriginWorkflowID == nil || *sWF.OriginWorkflowID != wfID {
 		t.Fatalf("expected workflow session origin_workflow_id=%q, got %+v err=%v", wfID, sWF, err)
 	}
-	wiRow, err := pair.ReaderQuery.WorkItem.WithContext(ctx).Where(pair.ReaderQuery.WorkItem.ID.Eq(wiLegacy)).First()
+	wiRow, err := pair.ReaderQuery.WorkItem.WithContext(ctx).Where(pair.ReaderQuery.WorkItem.ID.Eq(wiPre00009)).First()
 	if err != nil || wiRow.SourceSessionID != nil || wiRow.SourceNodeID != nil {
-		t.Fatalf("expected legacy work_item source columns to remain nil, got %+v err=%v", wiRow, err)
+		t.Fatalf("expected pre-00009 work_item source columns to remain nil, got %+v err=%v", wiRow, err)
 	}
 	if err := dal.VerifyForeignKeys(ctx, pair.WriterSQL()); err != nil {
 		t.Fatalf("VerifyForeignKeys after 00009 round-trip: %v", err)

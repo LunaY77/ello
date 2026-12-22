@@ -267,4 +267,127 @@ describe('Desktop v2 contract query & normalization', () => {
     expect(page.has_more_after).toBe(false);
     expect(page.records[0]?.run_id).toBe('run_42');
   });
+
+  it('honors explicit has_more_before/has_more_after across default, before_seq, after_seq, and around_seq modes while preserving fallback when omitted', async () => {
+    const { normalizeRecordsPage } = await import('./domains/sessions');
+    const baseResp = {
+      items: [],
+      has_more: true,
+      next_cursor: null,
+    };
+
+    // 1. Default forward load ({ limit: 200 }) where backend explicitly returns
+    //    has_more_before: false, has_more_after: true MUST NOT invert flags.
+    const defaultExplicit = normalizeRecordsPage(
+      { ...baseResp, has_more_before: false, has_more_after: true },
+      { limit: 200 },
+    );
+    expect(defaultExplicit.has_more_before).toBe(false);
+    expect(defaultExplicit.has_more_after).toBe(true);
+
+    // 2. before_seq explicit flags
+    const beforeExplicit = normalizeRecordsPage(
+      { ...baseResp, has_more_before: true, has_more_after: false },
+      { before_seq: 50, limit: 20 },
+    );
+    expect(beforeExplicit.has_more_before).toBe(true);
+    expect(beforeExplicit.has_more_after).toBe(false);
+
+    // 3. after_seq explicit flags
+    const afterExplicit = normalizeRecordsPage(
+      { ...baseResp, has_more_before: false, has_more_after: true },
+      { after_seq: 50, limit: 20 },
+    );
+    expect(afterExplicit.has_more_before).toBe(false);
+    expect(afterExplicit.has_more_after).toBe(true);
+
+    // 4. around_seq explicit flags
+    const aroundExplicit = normalizeRecordsPage(
+      { ...baseResp, has_more_before: true, has_more_after: true },
+      { around_seq: 50, before_limit: 10, after_limit: 10 },
+    );
+    expect(aroundExplicit.has_more_before).toBe(true);
+    expect(aroundExplicit.has_more_after).toBe(true);
+
+    // 5. Fallback when response omits has_more_before/has_more_after at runtime
+    const omittedResp = baseResp as unknown as Parameters<
+      typeof normalizeRecordsPage
+    >[0];
+    expect(normalizeRecordsPage(omittedResp, { limit: 200 })).toMatchObject({
+      has_more_before: true,
+      has_more_after: false,
+    });
+    expect(normalizeRecordsPage(omittedResp, { after_seq: 10 })).toMatchObject({
+      has_more_before: false,
+      has_more_after: true,
+    });
+    expect(normalizeRecordsPage(omittedResp, { around_seq: 10 })).toMatchObject(
+      {
+        has_more_before: false,
+        has_more_after: false,
+      },
+    );
+  });
+
+  it('supports total, origin_bot_id, live, and around_seq in FakeBackend', async () => {
+    const backend = new FakeBackend();
+    const sLive = backend.addSession({
+      id: 'sess_fake_live',
+      title: 'Live Delegated',
+      origin_bot_id: 'bot_origin_lead',
+      unread_count: 2,
+      muted: false,
+    });
+    backend.addSession({
+      id: 'sess_fake_idle',
+      title: 'Idle Session',
+      unread_count: 0,
+      muted: false,
+    });
+    for (let i = 1; i <= 5; i += 1) {
+      backend.appendItem(
+        sLive.id,
+        i % 2 === 1
+          ? {
+              type: 'message',
+              role: 'user',
+              content: [{ type: 'input_text', text: `turn ${i}` }],
+            }
+          : {
+              type: 'message',
+              role: 'assistant',
+              content: [{ type: 'output_text', text: `turn ${i}` }],
+            },
+      );
+    }
+
+    const client = new ApiClient(
+      { baseUrl: 'http://127.0.0.1:8765', token: backend.token },
+      backend.fetch,
+    );
+    const all = await client.listSessions({});
+    expect(all.total).toBe(2);
+
+    const liveTrue = await client.listSessions({ live: true });
+    const liveFalse = await client.listSessions({ live: false });
+    expect(liveTrue.total).toBe(1);
+    expect(liveTrue.items[0]?.id).toBe('sess_fake_live');
+    expect(liveFalse.total).toBe(1);
+    expect(liveFalse.items[0]?.id).toBe('sess_fake_idle');
+
+    const byOrigin = await client.listSessions({
+      origin_bot_id: 'bot_origin_lead',
+    });
+    expect(byOrigin.total).toBe(1);
+    expect(byOrigin.items[0]?.id).toBe('sess_fake_live');
+
+    const aroundPage = await client.records(sLive.id, {
+      around_seq: 3,
+      before_limit: 1,
+      after_limit: 1,
+    });
+    expect(aroundPage.records.map((r) => r.seq)).toEqual([2, 3, 4]);
+    expect(aroundPage.has_more_before).toBe(true);
+    expect(aroundPage.has_more_after).toBe(true);
+  });
 });

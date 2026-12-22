@@ -229,6 +229,9 @@ func backfillMissingPreviewsBatch(
 	needIDs := make([]string, 0)
 	for _, row := range rows {
 		if row != nil && row.LastMessagePreview == "" && row.LatestSeq > 0 {
+			if jCoord.HasNoPreviewAtSeq(row.ID, row.LatestSeq) {
+				continue
+			}
 			if _, seen := needRows[row.ID]; !seen {
 				needRows[row.ID] = row
 				needIDs = append(needIDs, row.ID)
@@ -250,7 +253,7 @@ func backfillMissingPreviewsBatch(
 		)
 		SELECT node_id, session_id, parent_node_id, seq, kind, role, byte_offset, byte_length, is_on_active_branch, created_at
 		FROM ranked
-		WHERE rn_all <= 8 OR (role = 'user' AND rn_role = 1)
+		WHERE rn_all <= 32 OR (role = 'user' AND rn_role = 1)
 		ORDER BY session_id, seq DESC`,
 		needIDs,
 	).Scan(&candidates).Error
@@ -258,9 +261,6 @@ func backfillMissingPreviewsBatch(
 		if logger != nil {
 			logger.WarnContext(ctx, "session: failed to query candidate nodes for lazy preview backfill", "error", err)
 		}
-		return
-	}
-	if len(candidates) == 0 {
 		return
 	}
 
@@ -271,9 +271,11 @@ func backfillMissingPreviewsBatch(
 
 	redactor := jCoord.Redactor()
 	updates := make(map[string]string, len(bySession))
+	readFailed := make(map[string]bool)
 	for sid, sessNodes := range bySession {
 		recs, rErr := jCoord.Store().ReadNodes(ctx, sid, sessNodes)
 		if rErr != nil {
+			readFailed[sid] = true
 			if logger != nil {
 				logger.WarnContext(ctx, "session: failed to read journal nodes for lazy preview backfill", "session_id", sid, "error", rErr)
 			}
@@ -291,6 +293,14 @@ func backfillMissingPreviewsBatch(
 					break
 				}
 			}
+		}
+	}
+	for _, sid := range needIDs {
+		if _, found := updates[sid]; found || readFailed[sid] {
+			continue
+		}
+		if row := needRows[sid]; row != nil {
+			jCoord.MarkNoPreviewAtSeq(sid, row.LatestSeq)
 		}
 	}
 	if len(updates) == 0 {

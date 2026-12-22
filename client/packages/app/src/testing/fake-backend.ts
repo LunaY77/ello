@@ -2968,8 +2968,10 @@ export class FakeBackend {
     if (!sid) {
       if (req.method === 'GET') {
         const botId = req.query.get('bot_id');
+        const originBotId = req.query.get('origin_bot_id');
         const projectId = req.query.get('project_id');
         const kind = req.query.get('session_kind');
+        const liveParam = req.query.get('live');
         const includeArchived = req.query.get('include_archived') === 'true';
         const includeHome = req.query.get('include_home') !== 'false';
         const q = req.query.get('q')?.trim().toLowerCase();
@@ -2978,8 +2980,33 @@ export class FakeBackend {
         if (!includeHome)
           items = items.filter((s) => s.session_kind !== 'home');
         if (botId) items = items.filter((s) => s.bot_id === botId);
+        if (originBotId)
+          items = items.filter((s) => s.origin_bot_id === originBotId);
         if (projectId) items = items.filter((s) => s.project_id === projectId);
         if (kind) items = items.filter((s) => s.session_kind === kind);
+        if (liveParam === 'true' || liveParam === 'false') {
+          const wantLive = liveParam === 'true';
+          const isSessionLive = (s: Session): boolean => {
+            if (s.active_run !== null) return true;
+            if (!s.muted && s.unread_count > 0) return true;
+            if (
+              this.inbox.some(
+                (inb) => inb.state === 'pending' && inb.session_id === s.id,
+              )
+            ) {
+              return true;
+            }
+            if (
+              this.workItems.some(
+                (wi) => wi.status === 'needs_you' && wi.session_id === s.id,
+              )
+            ) {
+              return true;
+            }
+            return false;
+          };
+          items = items.filter((s) => isSessionLive(s) === wantLive);
+        }
         if (q) {
           items = items.filter(
             (s) =>
@@ -2989,7 +3016,8 @@ export class FakeBackend {
           );
         }
         items.sort((a, b) => b.updated_at.localeCompare(a.updated_at));
-        return jsonOk({ items, has_more: false, next_cursor: null });
+        const total = items.length;
+        return jsonOk({ items, has_more: false, next_cursor: null, total });
       }
       if (req.method === 'POST') {
         const body = (req.body ?? {}) as Partial<SessionCreateRequest>;
@@ -3104,7 +3132,41 @@ export class FakeBackend {
       const limit = Number.parseInt(req.query.get('limit') ?? '200', 10) || 200;
       const beforeRaw = req.query.get('before_seq');
       const afterRaw = req.query.get('after_seq');
+      const aroundRaw = req.query.get('around_seq');
       const headSeq = records.at(-1)?.seq ?? 0;
+      if (aroundRaw !== null) {
+        const around = Number.parseInt(aroundRaw, 10);
+        const beforeLimRaw = req.query.get('before_limit');
+        const afterLimRaw = req.query.get('after_limit');
+        const beforeLim =
+          beforeLimRaw !== null
+            ? Math.max(0, Number.parseInt(beforeLimRaw, 10) || 0)
+            : 25;
+        const afterLim =
+          afterLimRaw !== null
+            ? Math.max(0, Number.parseInt(afterLimRaw, 10) || 0)
+            : 25;
+        const beforeAll = records.filter((r) => r.seq < around);
+        const exact = records.filter((r) => r.seq === around);
+        const afterAll = records.filter((r) => r.seq > around);
+        const beforeSlice =
+          beforeLim > 0
+            ? beforeAll.slice(Math.max(0, beforeAll.length - beforeLim))
+            : [];
+        const afterSlice = afterLim > 0 ? afterAll.slice(0, afterLim) : [];
+        const page = [...beforeSlice, ...exact, ...afterSlice];
+        const hasMoreBefore = beforeAll.length > beforeSlice.length;
+        const hasMoreAfter = afterAll.length > afterSlice.length;
+        return jsonOk({
+          session_id: sid,
+          items: page,
+          has_more: hasMoreBefore || hasMoreAfter,
+          has_more_before: hasMoreBefore,
+          has_more_after: hasMoreAfter,
+          next_cursor: null,
+          head_seq: headSeq,
+        });
+      }
       if (beforeRaw !== null) {
         const before = Number.parseInt(beforeRaw, 10);
         const beforeSlice = records.filter((r) => r.seq < before);
@@ -3114,6 +3176,8 @@ export class FakeBackend {
           session_id: sid,
           items: page,
           has_more: start > 0,
+          has_more_before: start > 0,
+          has_more_after: false,
           next_cursor: start > 0 ? String(page[0]?.seq ?? 0) : null,
           head_seq: headSeq,
         });
@@ -3128,6 +3192,8 @@ export class FakeBackend {
           session_id: sid,
           items: afterSlice,
           has_more: hasMore,
+          has_more_before: false,
+          has_more_after: hasMore,
           next_cursor:
             hasMore && lastSeq !== undefined ? String(lastSeq) : null,
           head_seq: headSeq,
@@ -3139,6 +3205,8 @@ export class FakeBackend {
         session_id: sid,
         items: page,
         has_more: start > 0,
+        has_more_before: start > 0,
+        has_more_after: false,
         next_cursor: start > 0 ? String(page[0]?.seq ?? 0) : null,
         head_seq: headSeq,
       });

@@ -11,6 +11,7 @@ import (
 
 	"github.com/LunaY77/ello/server/biz/service/bot/inbox"
 	"github.com/LunaY77/ello/server/biz/service/bot/memory"
+	"github.com/LunaY77/ello/server/biz/service/session/sse"
 )
 
 // DeleteMode controls whether deleting a Bot performs soft archival or hard deletion.
@@ -274,10 +275,10 @@ type SessionEffectiveConfigView struct {
 
 // SessionContextStatsView mirrors SessionContextStats in docs/openapi.json.
 type SessionContextStatsView struct {
-	Tokens     int64          `json:"tokens"`
-	PrevTokens int64          `json:"prev_tokens"`
-	Window     int64          `json:"window"`
-	Breakdown  map[string]int `json:"breakdown"`
+	Tokens     int64                 `json:"tokens"`
+	PrevTokens int64                 `json:"prev_tokens"`
+	Window     int64                 `json:"window"`
+	Breakdown  *sse.ContextBreakdown `json:"breakdown"`
 }
 
 // SideChatSummaryView mirrors SideChatSummaryView in idl/public/session.proto.

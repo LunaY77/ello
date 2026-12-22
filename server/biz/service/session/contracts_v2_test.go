@@ -411,14 +411,14 @@ func TestLastMessagePreviewRedactionMarkdownRewindRestoreAndLazyBackfill(t *test
 		t.Fatalf("expected preview restored to assistant text, got %q err=%v", sRestored.LastMessagePreview, err)
 	}
 
-	// 5. Legacy empty-preview row with latest_seq > 0 is lazily backfilled on ListSessions
+	// 5. Pre-existing empty-preview row with latest_seq > 0 is lazily backfilled on ListSessions
 	//    WITHOUT bumping sessions.revision or updated_at.
 	revBefore := sRestored.Revision
 	updBefore := sRestored.UpdatedAt
 	if _, err := fx.db.WriterQuery.Session.WithContext(ctx).
 		Where(fx.db.WriterQuery.Session.ID.Eq(sess.ID)).
 		Update(fx.db.WriterQuery.Session.LastMessagePreview, ""); err != nil {
-		t.Fatalf("clear legacy preview: %v", err)
+		t.Fatalf("clear existing preview: %v", err)
 	}
 	listRes, err := fx.svc.ListSessions(ctx, session.ListRequest{BotID: fx.botA, Limit: 20})
 	if err != nil {
@@ -678,6 +678,81 @@ func TestSchedulerSteerNodeIDAndQueuedWorkItemWakeCallback(t *testing.T) {
 	h2.releaseCh <- scheduler.RunOutcome{Status: scheduler.RunStatusCompleted, AssistantText: "done 2"}
 	if err := fx.svc.Scheduler().WaitActiveRun(ctx, sess.ID); err != nil {
 		t.Fatalf("WaitActiveRun sess: %v", err)
+	}
+}
+
+func TestLazyPreviewWindow32AndEmptyPreviewNegativeCache(t *testing.T) {
+	ctx := context.Background()
+	fx := newTestFixture(t, nil, nil)
+
+	// 1. Tool-heavy session: visible assistant message followed by 15 reasoning/function_call items
+	//    exceeds the old rn_all <= 8 window and MUST still be recovered by rn_all <= 32.
+	toolHeavy, err := fx.svc.CreateSession(ctx, session.CreateRequest{
+		BotID: fx.botA,
+		Title: "Tool Heavy Session",
+	}, "")
+	if err != nil {
+		t.Fatalf("CreateSession toolHeavy: %v", err)
+	}
+	appendTurn(t, fx, toolHeavy.ID, "user", "Run deep scan", false)
+	appendTurn(t, fx, toolHeavy.ID, "assistant", "Visible assistant summary before tools.", false)
+	for i := range 15 {
+		if _, err := fx.svc.Journal().AppendReasoning(ctx, sessjournal.AppendReasoningParams{
+			SessionID:   toolHeavy.ID,
+			SummaryText: "step reasoning",
+		}); err != nil {
+			t.Fatalf("AppendReasoning #%d: %v", i, err)
+		}
+	}
+	if _, err := fx.db.WriterQuery.Session.WithContext(ctx).
+		Where(fx.db.WriterQuery.Session.ID.Eq(toolHeavy.ID)).
+		Update(fx.db.WriterQuery.Session.LastMessagePreview, ""); err != nil {
+		t.Fatalf("clear toolHeavy preview: %v", err)
+	}
+
+	gotHeavy, err := fx.svc.GetSession(ctx, toolHeavy.ID)
+	if err != nil {
+		t.Fatalf("GetSession toolHeavy: %v", err)
+	}
+	if gotHeavy.LastMessagePreview != "Visible assistant summary before tools." {
+		t.Fatalf("expected rn_all <= 32 lazy backfill to recover assistant preview, got %q", gotHeavy.LastMessagePreview)
+	}
+
+	// 2. Non-text-only session (latest_seq > 0 with only reasoning items):
+	//    first GetSession scans and marks the negative cache at latest_seq;
+	//    once a visible dialogue message advances latest_seq, cache is invalidated and preview populates.
+	noText, err := fx.svc.CreateSession(ctx, session.CreateRequest{
+		BotID: fx.botA,
+		Title: "Non-Text Only Session",
+	}, "")
+	if err != nil {
+		t.Fatalf("CreateSession noText: %v", err)
+	}
+	if _, err := fx.svc.Journal().AppendReasoning(ctx, sessjournal.AppendReasoningParams{
+		SessionID:   noText.ID,
+		SummaryText: "silent thinking",
+	}); err != nil {
+		t.Fatalf("AppendReasoning noText: %v", err)
+	}
+	gotEmpty, err := fx.svc.GetSession(ctx, noText.ID)
+	if err != nil {
+		t.Fatalf("GetSession noText: %v", err)
+	}
+	if gotEmpty.LastMessagePreview != "" {
+		t.Fatalf("expected empty preview for non-text session, got %q", gotEmpty.LastMessagePreview)
+	}
+	if !fx.svc.Journal().HasNoPreviewAtSeq(noText.ID, gotEmpty.LatestSeq) {
+		t.Fatalf("expected negative cache marked for (%s, seq=%d)", noText.ID, gotEmpty.LatestSeq)
+	}
+
+	// Appending visible dialogue invalidates negative cache and updates preview cleanly.
+	appendTurn(t, fx, noText.ID, "assistant", "Now visible.", false)
+	if fx.svc.Journal().HasNoPreviewAtSeq(noText.ID, gotEmpty.LatestSeq) {
+		t.Fatalf("expected negative cache invalidated after visible dialogue append")
+	}
+	gotVisible, err := fx.svc.GetSession(ctx, noText.ID)
+	if err != nil || gotVisible.LastMessagePreview != "Now visible." {
+		t.Fatalf("expected preview='Now visible.', got %+v err=%v", gotVisible, err)
 	}
 }
 

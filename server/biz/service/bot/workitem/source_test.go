@@ -300,18 +300,18 @@ func TestWorkItemSourceAnchorsSixActivityPathsAndRevisionSafety(t *testing.T) {
 	}
 	adapter.setFail(false)
 
-	// Legacy item without source columns stays source=nil, and deleted session degrades source to nil.
-	legacyID := constants.MustNewPrefixedID(constants.PrefixWorkItem)
+	// Existing item without source columns stays source=nil, and deleted session degrades source to nil.
+	existingID := constants.MustNewPrefixedID(constants.PrefixWorkItem)
 	now := fx.db.NowISO()
 	if err := fx.db.WriterQuery.WorkItem.WithContext(ctx).Create(&model.WorkItem{
-		ID: legacyID, OwnerBotID: fx.botA, SessionID: &fx.sessA, Title: "Legacy no-source",
+		ID: existingID, OwnerBotID: fx.botA, SessionID: &fx.sessA, Title: "Existing no-source",
 		Status: string(workitem.StatusPlanned), Priority: "p2", Revision: 1, CreatedAt: now, UpdatedAt: now,
 	}); err != nil {
-		t.Fatalf("seed legacy item: %v", err)
+		t.Fatalf("seed existing item: %v", err)
 	}
-	legacyDetail, err := fx.svc.GetItem(ctx, legacyID)
-	if err != nil || legacyDetail.Source != nil {
-		t.Fatalf("expected legacy item source=nil, got %+v err=%v", legacyDetail, err)
+	existingDetail, err := fx.svc.GetItem(ctx, existingID)
+	if err != nil || existingDetail.Source != nil {
+		t.Fatalf("expected existing item source=nil, got %+v err=%v", existingDetail, err)
 	}
 
 	// Deleting session removes its session_nodes via FK CASCADE -> hydrated source becomes nil cleanly.
@@ -677,5 +677,65 @@ func TestWorkItemWaitingSincePriority(t *testing.T) {
 	if detailAfterEarlier.WaitingSince == nil || detailAfterEarlier.ActiveAsk == nil ||
 		*detailAfterEarlier.WaitingSince != detailAfterEarlier.ActiveAsk.CreatedAt {
 		t.Fatalf("expected waiting_since=%q (open ask created_at), got %v", detailAfterEarlier.ActiveAsk.CreatedAt, detailAfterEarlier.WaitingSince)
+	}
+}
+
+func TestWorkItemCrossSessionUnboundAskAnswerEmitsStatusActivityAndSource(t *testing.T) {
+	ctx := context.Background()
+	fx, _, _ := newRealJournalFixture(t)
+	scopeA := workitem.InternalCallerScope{RunID: "run_unbound_ask", SessionID: fx.sessA, BotID: fx.botA}
+
+	// Create an unbound work item (SessionID == nil).
+	item, err := fx.svc.InternalCreateItem(ctx, scopeA, workitem.CreateInput{
+		OwnerBotID: fx.botA,
+		Title:      "Unbound cross-session item",
+		Status:     workitem.StatusInProgress,
+	})
+	if err != nil {
+		t.Fatalf("InternalCreateItem unbound: %v", err)
+	}
+	if item.SessionID != nil {
+		t.Fatalf("expected item.SessionID=nil, got %q", *item.SessionID)
+	}
+
+	// Bot asks from sessA on the unbound item -> transitions to needs_you and records ask source in sessA.
+	itemID := item.ID
+	askRes, err := fx.svc.AskOnWorkItem(ctx, scopeA, workitem.AskOnWorkItemInput{
+		ItemID:   &itemID,
+		Question: "Proceed with unbound item?",
+		Options:  []workitem.AskOption{{ID: "yes", Label: "Yes"}},
+	}, nil)
+	if err != nil {
+		t.Fatalf("AskOnWorkItem unbound: %v", err)
+	}
+	if askRes.Comment.Source == nil || askRes.Comment.Source.SessionID != fx.sessA {
+		t.Fatalf("expected ask source in sessA, got %+v", askRes.Comment.Source)
+	}
+
+	// User answers the ask -> item transitions needs_you -> in_progress.
+	// Even though item.SessionID is nil, executeAskAnswer must fall back to ask.source_session_id (sessA)
+	// and backfill the generated status_change comment's source anchor.
+	if _, err := fx.svc.ResolveChoiceInbox(ctx, fx.inbSvc, askRes.InboxItem.ID, inbox.ResolveInput{
+		Decision: inbox.ChoiceResolutionDecision{
+			Kind:              string(inbox.KindChoice),
+			SelectedOptionIDs: []string{"yes"},
+		},
+		DecidedVia: "app",
+	}, nil); err != nil {
+		t.Fatalf("ResolveChoiceInbox unbound: %v", err)
+	}
+
+	detail, err := fx.svc.GetItem(ctx, item.ID)
+	if err != nil {
+		t.Fatalf("GetItem after unbound answer: %v", err)
+	}
+	var statusCmt *workitem.CommentView
+	for i := range detail.Comments {
+		if detail.Comments[i].Kind == workitem.CommentKindStatusChange {
+			statusCmt = &detail.Comments[i]
+		}
+	}
+	if statusCmt == nil || statusCmt.Source == nil || statusCmt.Source.SessionID != fx.sessA || !statusCmt.Source.Reachable {
+		t.Fatalf("expected status_change comment to fall back to sessA with reachable source, got %+v", statusCmt)
 	}
 }

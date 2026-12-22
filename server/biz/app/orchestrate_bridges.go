@@ -811,6 +811,14 @@ func (a *workflowExecutorAdapter) Execute(ctx context.Context, req ports.Workflo
 	}, nil
 }
 
+func isRealWorkflowExecution(req ports.WorkflowExecutionRequest) bool {
+	wfID := strings.TrimSpace(req.WorkflowID)
+	if wfID == "" || !strings.HasPrefix(wfID, constants.PrefixWorkflow) {
+		return false
+	}
+	return !strings.HasPrefix(strings.TrimSpace(req.WorkflowName), "once-wait:")
+}
+
 func (a *workflowExecutorAdapter) resolveOrCreateExecutionSession(ctx context.Context, req ports.WorkflowExecutionRequest) (string, error) {
 	if req.SessionID != nil && strings.TrimSpace(*req.SessionID) != "" && a.db != nil {
 		candID := strings.TrimSpace(*req.SessionID)
@@ -819,19 +827,25 @@ func (a *workflowExecutorAdapter) resolveOrCreateExecutionSession(ctx context.Co
 			return row.ID, nil
 		}
 	}
-	title := fmt.Sprintf("Workflow: %s", strings.TrimSpace(req.WorkflowName))
 	var harnessPtr *sse.HarnessID
 	if trimmed := strings.TrimSpace(req.HarnessID); trimmed != "" {
 		hid := sse.NormalizeHarnessID(trimmed)
 		harnessPtr = &hid
 	}
 	var originWorkflowID *string
-	if wfID := strings.TrimSpace(req.WorkflowID); wfID != "" {
+	sessionKind := sessionsvc.KindProject
+	title := strings.TrimSpace(req.WorkflowName)
+	if isRealWorkflowExecution(req) {
+		wfID := strings.TrimSpace(req.WorkflowID)
 		originWorkflowID = &wfID
+		sessionKind = sessionsvc.KindWorkflow
+		title = fmt.Sprintf("Workflow: %s", title)
+	} else if title == "" {
+		title = "Once-wait"
 	}
 	sessResp, err := a.sessions.CreateSession(ctx, sessionsvc.CreateRequest{
 		BotID:            req.BotID,
-		SessionKind:      sessionsvc.KindWorkflow,
+		SessionKind:      sessionKind,
 		OriginWorkflowID: originWorkflowID,
 		HarnessID:        harnessPtr,
 		ProjectID:        req.ProjectID,

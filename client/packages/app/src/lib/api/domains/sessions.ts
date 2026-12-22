@@ -72,18 +72,12 @@ export function normalizeRecordsPage(
   const rawAfter: unknown = response.has_more_after;
   const explicitBefore = typeof rawBefore === 'boolean' ? rawBefore : undefined;
   const explicitAfter = typeof rawAfter === 'boolean' ? rawAfter : undefined;
-  const hasMoreBefore = isAround
-    ? (explicitBefore ?? false)
-    : query.before_seq !== undefined && query.after_seq === undefined
-      ? (explicitBefore ?? hasMore)
-      : query.after_seq === undefined
-        ? hasMore
-        : false;
-  const hasMoreAfter = isAround
-    ? (explicitAfter ?? false)
-    : query.after_seq !== undefined
-      ? (explicitAfter ?? hasMore)
-      : false;
+  const hasMoreBefore =
+    explicitBefore ??
+    (isAround ? false : query.after_seq === undefined ? hasMore : false);
+  const hasMoreAfter =
+    explicitAfter ??
+    (isAround ? false : query.after_seq !== undefined ? hasMore : false);
   return {
     records,
     items: response.items,

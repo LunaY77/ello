@@ -1222,7 +1222,7 @@ func (s *Service) executeAskAnswer(
 		return nil, err
 	}
 	if out != nil && out.itemSnapshot != nil && Status(out.itemSnapshot.Status) != out.prevStatus {
-		if targetSID := resolveActivitySessionID("", out.itemSnapshot.SessionID); targetSID != "" {
+		if targetSID := resolveAskAnswerActivitySessionID(out); targetSID != "" {
 			if node := s.emitWorkItemActivity(
 				ctx,
 				targetSID,
@@ -1237,6 +1237,32 @@ func (s *Service) executeAskAnswer(
 		}
 	}
 	return out, nil
+}
+
+// resolveAskAnswerActivitySessionID picks the timeline session for the status
+// transition emitted when a user answers an ask: prefer the work item's bound
+// session_id, falling back to the originating ask comment's source_session_id
+// and then the inbox item's session_id for cross-session asks on unbound items.
+func resolveAskAnswerActivitySessionID(out *askAnswerExecution) string {
+	if out == nil {
+		return ""
+	}
+	if out.itemSnapshot != nil {
+		if sid := resolveActivitySessionID("", out.itemSnapshot.SessionID); sid != "" {
+			return sid
+		}
+	}
+	if out.askRowSnapshot != nil && out.askRowSnapshot.SourceSessionID != nil {
+		if sid := strings.TrimSpace(*out.askRowSnapshot.SourceSessionID); sid != "" {
+			return sid
+		}
+	}
+	if out.inbRowSnapshot != nil && out.inbRowSnapshot.SessionID != nil {
+		if sid := strings.TrimSpace(*out.inbRowSnapshot.SessionID); sid != "" {
+			return sid
+		}
+	}
+	return ""
 }
 
 func locateAskAndInboxInTx(
