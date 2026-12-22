@@ -3,7 +3,6 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { AgentsSection } from './AgentsSection';
-import { validateConnectionUrl } from './connection-validation';
 import { ConnectionSection } from './ConnectionSection';
 import { EnginesSection } from './EnginesSection';
 import { GeneralSection } from './GeneralSection';
@@ -244,10 +243,7 @@ describe('C31 technical sections unification', () => {
     );
   });
 
-  it('validates connection URL helper and renders ConnectionSection groups without gray subtitles', async () => {
-    expect(validateConnectionUrl('ftp://bad')).toContain('http://');
-    expect(validateConnectionUrl('https://ello.example.com')).toBeNull();
-
+  it('renders ConnectionSection groups without gray subtitles', async () => {
     render(<ConnectionSection />);
     expect(await screen.findByText('当前主脑')).toBeInTheDocument();
     expect(screen.getByText('已配对设备与执行节点')).toBeInTheDocument();

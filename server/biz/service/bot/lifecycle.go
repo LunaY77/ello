@@ -141,7 +141,6 @@ func (s *Service) hardDeleteBot(ctx context.Context, botID string, opts DeleteBo
 			s.logger.WarnContext(ctx, "bot: failed to remove bot sandbox directory after hard delete",
 				"bot_id", botID, "error", rmErr)
 		}
-		s.memory.ForgetBot(botID)
 	}
 	return res, nil
 }

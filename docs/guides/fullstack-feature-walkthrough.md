@@ -83,10 +83,7 @@ make storybook-check
 
 # 5. L1/L3 真实编译版 ello-server + Playwright 全栈联调回归（隔离 ELLO_HOME、零模型费用）
 make app-go-e2e
-./scripts/run-fullstack-smoke.sh
-
-# 6. L2 真模型端到端实测（涉及 Harness / Agent Loop / Prompt / 流式解析时按需执行）
-ELLO_LIVE_LLM=1 ./scripts/run-live.sh app-live
+./scripts/run-electron-smoke.sh
 ```
 
 ---

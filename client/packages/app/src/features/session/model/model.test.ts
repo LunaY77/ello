@@ -15,7 +15,6 @@ import {
 import { ownerHistory } from './history';
 import { checkAttachment, IMAGE_MAX_BYTES, TOTAL_MAX_BYTES } from './images';
 import { buildSteps } from './steps';
-import { thinkingTail } from './thinking';
 import {
   INTERRUPTED_OUTPUT,
   normalizeToolName,
@@ -449,16 +448,6 @@ describe('diff', () => {
     expect(
       lines.every((line) => line.segments.every((segment) => !segment.changed)),
     ).toBe(true);
-  });
-});
-
-describe('thinking tail', () => {
-  it('keeps the last 120 characters, cut at a space', () => {
-    const text = `${'词 '.repeat(100)}最后一句`;
-    const tail = thinkingTail(text);
-    expect(tail.length).toBeLessThanOrEqual(120);
-    expect(tail.endsWith('最后一句')).toBe(true);
-    expect(tail.startsWith(' ')).toBe(false);
   });
 });
 

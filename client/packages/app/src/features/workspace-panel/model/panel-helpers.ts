@@ -1,27 +1,6 @@
-import type {
-  BotColorToken,
-  BotIconName,
-  BotPermissionMode,
-  SessionPermissionMode,
-} from '@/lib/api';
+import type { BotPermissionMode, SessionPermissionMode } from '@/lib/api';
 import type { MessageKey } from '@/lib/i18n';
 import { validateBotNameInput } from '@/utils/bot-name';
-
-export const BOT_ICONS: readonly BotIconName[] = [
-  'code',
-  'news',
-  'telescope',
-  'shield',
-  'spark',
-  'cube',
-];
-
-export const BOT_COLORS: readonly BotColorToken[] = [
-  'indigo',
-  'cerulean',
-  'jade',
-  'iris',
-];
 
 export const SESSION_PERMS: readonly {
   id: SessionPermissionMode;
@@ -101,8 +80,4 @@ export function validateBotName(
     return { errorKey: result.errorKey };
   }
   return { name: result.name };
-}
-
-export function tabDomId(tabId: string): string {
-  return `ws-tab-${tabId.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
 }

@@ -15,7 +15,7 @@ import {
 } from '@/store/nav-history';
 import { getOverlaysActions, getOverlaysState } from '@/store/overlays';
 import { getPrefsActions, getPrefsState } from '@/store/prefs';
-import { getWorkbenchActions } from '@/store/workbench';
+import { resetWorkbenchState } from '@/store/workbench';
 import { renderWithProviders } from '@/testing/RenderWithProviders';
 
 describe('layout-math (4-tier responsive breakpoints & lossless clamping)', () => {
@@ -206,7 +206,7 @@ describe('AppShell (C05–C06 geometry invariants)', () => {
     getPrefsActions().setSidebarCollapsed(false);
     getPrefsActions().setSidebarWidth(252);
     getPrefsActions().setRightPanelOpen(false);
-    getWorkbenchActions().setRpMax(false);
+    resetWorkbenchState();
   });
 
   it('gates macOS traffic light pl-[76px] strictly and switches collapsed left zone to bg-background without border-r', () => {

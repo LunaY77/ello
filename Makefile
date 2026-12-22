@@ -1,4 +1,4 @@
-.PHONY: check go-check client-check storybook-check magpie-check openapi build app-smoke app-go-e2e app-live app-desktop langfuse-up langfuse-down
+.PHONY: check go-check client-check storybook-check magpie-check openapi build app-smoke app-go-e2e app-desktop langfuse-up langfuse-down
 
 check: go-check client-check magpie-check
 
@@ -41,12 +41,6 @@ app-smoke:
 # Web 版对着编译版 Go ello-server 的全栈 Playwright E2E；零外部模型费用，不纳入 make check
 app-go-e2e:
 	pnpm --dir client --filter @ello/app exec playwright test --config playwright.go-server.config.ts
-
-# Web 版对着编译版 Go ello-server 的真模型端到端测试：临时 ELLO_HOME、不读写 ~/.ello，不纳入 make check。
-# 端口缺省 4198 和 18798，同时跑几份时用 ELLO_LIVE_APP_PORT、ELLO_LIVE_SHELL_PORT 换掉。
-# 需要 ELLO_LIVE_API_KEY；模型服务可用 ELLO_LIVE_BASE_URL、ELLO_LIVE_MODEL 改
-app-live:
-	pnpm --dir client --filter @ello/app e2e:live
 
 # Electron 桌面壳层开发与构建（本地一键启动可运行 pnpm --dir client desktop:dev）；不纳入 make check
 app-desktop:

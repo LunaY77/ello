@@ -494,28 +494,6 @@ type SpaceTerminalRunPayload struct {
 	Cwd            string   `json:"cwd,omitempty"`
 }
 
-// SpaceTerminalRunResult preserves exact JSON fields (including exit_code: 0
-// and boolean states) returned by POST /internal/v1/workbench/terminal/run.
-type SpaceTerminalRunResult struct {
-	OK             bool    `json:"ok"`
-	TerminalID     string  `json:"terminal_id"`
-	PGID           int32   `json:"pgid"`
-	Name           string  `json:"name"`
-	Reused         bool    `json:"reused"`
-	LeaseID        string  `json:"lease_id"`
-	LeaseLevel     string  `json:"lease_level"`
-	ReadyMS        int64   `json:"ready_ms"`
-	Port           *int32  `json:"port,omitempty"`
-	HTTPStatus     *int32  `json:"http_status,omitempty"`
-	MatchedPattern *string `json:"matched_pattern,omitempty"`
-	Exited         bool    `json:"exited,omitempty"`
-	ExitCode       *int32  `json:"exit_code,omitempty"`
-	TailOutput     string  `json:"tail_output,omitempty"`
-	LeaseReleased  bool    `json:"lease_released,omitempty"`
-	CommandID      *string `json:"command_id,omitempty"`
-	AckStatus      string  `json:"ack_status"`
-}
-
 // SpaceTerminalReadPayload encodes query options for GET /internal/v1/workbench/terminal/read.
 type SpaceTerminalReadPayload struct {
 	TerminalID string
@@ -548,25 +526,6 @@ type SpaceTerminalWaitPayload struct {
 	WaitExit    *bool    `json:"wait_exit,omitempty"`
 	TimeoutSec  *float64 `json:"timeout_sec,omitempty"`
 	TailLines   *int32   `json:"tail_lines,omitempty"`
-}
-
-// SpaceTerminalWaitResult preserves exact JSON fields returned by POST /internal/v1/workbench/terminal/wait.
-type SpaceTerminalWaitResult struct {
-	OK             bool    `json:"ok"`
-	TerminalID     string  `json:"terminal_id"`
-	Name           string  `json:"name"`
-	Matched        bool    `json:"matched"`
-	Alive          bool    `json:"alive"`
-	Exited         bool    `json:"exited"`
-	ExitCode       *int32  `json:"exit_code"`
-	ReadyMS        int64   `json:"ready_ms"`
-	Port           *int32  `json:"port,omitempty"`
-	HTTPStatus     *int32  `json:"http_status,omitempty"`
-	MatchedPattern *string `json:"matched_pattern,omitempty"`
-	TailOutput     string  `json:"tail_output"`
-	Output         string  `json:"output"`
-	LeaseID        string  `json:"lease_id,omitempty"`
-	LeaseReleased  bool    `json:"lease_released"`
 }
 
 // SpaceTerminalKillPayload encodes explicit options for POST /internal/v1/workbench/terminal/kill.
@@ -693,17 +652,6 @@ type SpaceLeaseView struct {
 	Released    bool                `json:"released"`
 }
 
-// SpaceListResult preserves exact JSON fields (including empty leases/terminals
-// slices) returned by GET /internal/v1/workbench/list.
-type SpaceListResult struct {
-	OK         bool                `json:"ok"`
-	BotID      string              `json:"bot_id"`
-	SessionID  string              `json:"session_id"`
-	WorktreeID *string             `json:"worktree_id,omitempty"`
-	Leases     []SpaceLeaseView    `json:"leases"`
-	Terminals  []SpaceTerminalView `json:"terminals"`
-}
-
 // WorktreeCreatePayload encodes explicit options for POST /internal/v1/worktree/create.
 type WorktreeCreatePayload struct {
 	ProjectID        string `json:"project_id,omitempty"`
@@ -713,15 +661,6 @@ type WorktreeCreatePayload struct {
 	ParentWorktreeID string `json:"parent_worktree_id,omitempty"`
 	AcquireLease     *bool  `json:"acquire_lease,omitempty"`
 	LeaseMode        string `json:"lease_mode,omitempty"`
-}
-
-// SpaceTerminalRun calls POST /internal/v1/workbench/terminal/run.
-func (c *Client) SpaceTerminalRun(ctx context.Context, req *SpaceTerminalRunPayload) (*SpaceTerminalRunResult, error) {
-	var resp SpaceTerminalRunResult
-	if err := c.tr.DoJSON(ctx, http.MethodPost, "/internal/v1/workbench/terminal/run", nil, req, &resp); err != nil {
-		return nil, fmt.Errorf("SpaceTerminalRun: %w", err)
-	}
-	return &resp, nil
 }
 
 // SpaceTerminalRead calls GET /internal/v1/workbench/terminal/read.
@@ -741,15 +680,6 @@ func (c *Client) SpaceTerminalRead(ctx context.Context, req *SpaceTerminalReadPa
 	}
 	if resp.Ports == nil {
 		resp.Ports = []int32{}
-	}
-	return &resp, nil
-}
-
-// SpaceTerminalWait calls POST /internal/v1/workbench/terminal/wait.
-func (c *Client) SpaceTerminalWait(ctx context.Context, req *SpaceTerminalWaitPayload) (*SpaceTerminalWaitResult, error) {
-	var resp SpaceTerminalWaitResult
-	if err := c.tr.DoJSON(ctx, http.MethodPost, "/internal/v1/workbench/terminal/wait", nil, req, &resp); err != nil {
-		return nil, fmt.Errorf("SpaceTerminalWait: %w", err)
 	}
 	return &resp, nil
 }
@@ -792,21 +722,6 @@ func (c *Client) SpaceStage(ctx context.Context, req *SpaceStagePayload) (*Space
 	var resp SpaceStageResult
 	if err := c.tr.DoJSON(ctx, http.MethodPost, "/internal/v1/workbench/stage", nil, req, &resp); err != nil {
 		return nil, fmt.Errorf("SpaceStage: %w", err)
-	}
-	return &resp, nil
-}
-
-// SpaceList calls GET /internal/v1/workbench/list.
-func (c *Client) SpaceList(ctx context.Context) (*SpaceListResult, error) {
-	var resp SpaceListResult
-	if err := c.tr.DoJSON(ctx, http.MethodGet, "/internal/v1/workbench/list", nil, nil, &resp); err != nil {
-		return nil, fmt.Errorf("SpaceList: %w", err)
-	}
-	if resp.Leases == nil {
-		resp.Leases = []SpaceLeaseView{}
-	}
-	if resp.Terminals == nil {
-		resp.Terminals = []SpaceTerminalView{}
 	}
 	return &resp, nil
 }

@@ -104,35 +104,3 @@ export const useWorkbenchWorktreesStore = create<WorkbenchWorktreesStore>(
     },
   }),
 );
-
-/** 返回某个 Bot 归属的可见工作树列表（响应隐藏休眠工作树开关）。 */
-export function getVisibleWorktreesForBot<T extends SidebarWorktree>(
-  botId: string,
-  worktrees: readonly T[],
-  prefs: WorkbenchSidebarPrefs,
-): T[] {
-  return worktrees.filter((wt) => {
-    if (wt.owner_bot_id !== botId) return false;
-    if (prefs.hideSleepingWorktrees && wt.sleep_state === 'sleeping') {
-      return false;
-    }
-    return true;
-  });
-}
-
-/** 返回某个项目下的可见工作树列表（当 `hideBotWorkspaces` 开启时去重归属 Bot 的工作树）。 */
-export function getVisibleWorktreesForProject<T extends SidebarWorktree>(
-  projectId: string,
-  worktrees: readonly T[],
-  prefs: WorkbenchSidebarPrefs,
-): T[] {
-  return worktrees.filter((wt) => {
-    if (wt.project_id !== projectId) return false;
-    if (wt.is_primary) return false;
-    if (prefs.hideBotWorkspaces && wt.owner_bot_id) return false;
-    if (prefs.hideSleepingWorktrees && wt.sleep_state === 'sleeping') {
-      return false;
-    }
-    return true;
-  });
-}

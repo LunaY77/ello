@@ -113,13 +113,7 @@ export function hostProfileToConnection(
   };
 }
 
-export const NOTIFICATION_KINDS = [
-  'proactive',
-  'answer',
-  'degraded',
-  'approval',
-] as const;
-export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
+export type NotificationKind = 'proactive' | 'answer' | 'degraded' | 'approval';
 export type NotificationToggleKey = 'enabled' | NotificationKind;
 export type NotificationPreset = 'all' | 'mentions' | 'p0-only' | 'custom';
 
@@ -225,7 +219,6 @@ export type TerminalCursorStyle = 'bar' | 'block' | 'underline';
 export type TerminalMacOptionAsMeta = 'off' | 'left' | 'both';
 export type TerminalRendererMode = 'auto' | 'webgl' | 'dom';
 export type TerminalRendererBackend = 'xterm' | 'ghostty';
-export type CustomShellPathError = 'empty' | 'whitespace' | null;
 
 export const TERMINAL_FONT_SIZE = { min: 11, max: 18, default: 13 } as const;
 export const TERMINAL_LINE_HEIGHTS: readonly TerminalLineHeight[] = [
@@ -237,7 +230,7 @@ export const TERMINAL_SCROLLBACK = {
   default: 5000,
   presets: [1000, 5000, 10_000] as const,
 } as const;
-export const TERMINAL_FONT_STACKS: Record<
+const TERMINAL_FONT_STACKS: Record<
   Exclude<TerminalFontPreset, 'custom'>,
   string
 > = {
@@ -300,13 +293,6 @@ export function resolveTerminalFontFamily(prefs: TerminalPrefs): string {
       : TERMINAL_FONT_STACKS['sf-mono'];
   }
   return TERMINAL_FONT_STACKS[prefs.fontFamily];
-}
-
-/** 校验自定义 Shell 路径：非空且不包含非法空白字符。 */
-export function validateCustomShellPath(path: string): CustomShellPathError {
-  if (path.trim().length === 0) return 'empty';
-  if (/\s/.test(path)) return 'whitespace';
-  return null;
 }
 
 export type PanelTabKind =
@@ -404,13 +390,13 @@ export function hydrateWorkbenchTabs(
 }
 
 /** 历史 `ello.defaultWorkspaceId` 键名（供平滑迁入 `prefs.ts` 统一持久化）。 */
-export const DEFAULT_WORKSPACE_STORAGE_KEY = 'ello.defaultWorkspaceId';
+const DEFAULT_WORKSPACE_STORAGE_KEY = 'ello.defaultWorkspaceId';
 
 /** Bot Spaces v2 独立持久化键名（200ms 防抖写入，仅通过 `prefs.ts` 访问 `localStorage`）。 */
 export const WORKBENCH_SPACES_STORAGE_KEY = 'ello.workbench.spaces.v2';
 
 /** 从 `localStorage` 读取历史 `ello.defaultWorkspaceId`（无损迁移）。 */
-export function hydrateLegacyDefaultWorkspaceId(
+function hydrateLegacyDefaultWorkspaceId(
   storage: Pick<Storage, 'getItem'> | null = typeof window !== 'undefined'
     ? window.localStorage
     : null,
@@ -777,7 +763,7 @@ function sanitizeSavedConnection(raw: unknown): SavedConnection | null {
 }
 
 /** 清洗持久化的多主机书签数组：严格过滤非法 URL/ID、去重并剥离任何非白名单字段。 */
-export function sanitizeHostProfiles(raw: unknown): SavedHostProfile[] {
+function sanitizeHostProfiles(raw: unknown): SavedHostProfile[] {
   if (!Array.isArray(raw)) return [];
   const seen = new Set<string>();
   const out: SavedHostProfile[] = [];
@@ -1400,7 +1386,6 @@ const usePrefsStore = create<PrefsStore>()(
 export const useTheme = () => usePrefsStore((s) => s.theme);
 export const useLocale = () => usePrefsStore((s) => s.locale);
 export const useFontSize = () => usePrefsStore((s) => s.fontSize);
-export const useComposerPrefs = () => usePrefsStore((s) => s.composer);
 export const useSendKeyMode = () =>
   usePrefsStore((s) => s.composer.sendKeyMode);
 export const useSidebarPrefs = () => usePrefsStore((s) => s.sidebar);
@@ -1408,16 +1393,11 @@ export const useRightPanelPrefs = () => usePrefsStore((s) => s.rightPanel);
 export const useRightPanelInstant = () =>
   usePrefsStore((s) => s.rightPanelInstant);
 export const useMcDrawerWidth = () => usePrefsStore((s) => s.mcDrawerWidth);
-export const useLastActiveRoute = () => usePrefsStore((s) => s.lastActiveRoute);
-export const useDefaultWorkspaceId = () =>
-  usePrefsStore((s) => s.defaultWorkspaceId);
 export const useSidebarSort = () => usePrefsStore((s) => s.sidebarSort);
 export const usePinnedBotIds = () => usePrefsStore((s) => s.pinnedBotIds);
 export const useManualBotOrder = () => usePrefsStore((s) => s.manualBotOrder);
 export const useCollapsedFolderIds = () =>
   usePrefsStore((s) => s.collapsedFolderIds);
-export const useWorkbenchTabsPref = () => usePrefsStore((s) => s.workbenchTabs);
-export const useSavedConnection = () => usePrefsStore((s) => s.connection);
 export const useHostProfiles = () => usePrefsStore((s) => s.hostProfiles);
 export const useActiveHostProfileId = () =>
   usePrefsStore((s) => s.activeHostProfileId);
@@ -1443,7 +1423,7 @@ function clearDndExpiryTimer(): void {
 }
 
 /** 若倒计时免打扰 `untilIso` 已到期则自动复位为关闭，否则挂起精确到期定时器。 */
-export function syncDndExpiryTimer(nowMs: number = Date.now()): void {
+function syncDndExpiryTimer(nowMs: number = Date.now()): void {
   clearDndExpiryTimer();
   const dnd = usePrefsStore.getState().notifications.dnd;
   if (!dnd.enabled || !dnd.untilIso) return;

@@ -96,10 +96,6 @@ func (s *Service) SetCandidatePublisher(p CandidatePublisher) {
 	s.candidatePublisher = p
 }
 
-// ForgetBot is retained for caller compatibility; reference-counted keylock.Map
-// entries are automatically reclaimed whenever no goroutine holds the lock.
-func (s *Service) ForgetBot(_ string) {}
-
 // EnsureBotLayout creates $ELLO_HOME/bots/<bot_id>/{memory,memory/inferred,snapshots,workspace}
 // and initializes missing SOUL.md / MEMORY.md strictly inside os.OpenRoot, returning the SOUL ETag.
 func (s *Service) EnsureBotLayout(ctx context.Context, botID, initialSoul string) (string, error) {

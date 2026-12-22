@@ -133,16 +133,6 @@ export interface PersistedWorkbenchSpaces {
   inspectorTab: InspectorTab;
 }
 
-export type MainTabKind = 'session' | 'bot' | 'new';
-
-export interface MainTab {
-  id: string;
-  kind: MainTabKind;
-  sessionId?: string;
-  botId?: string;
-  title: string;
-}
-
 export type AddProjectMode = 'browse' | 'clone' | 'create';
 
 export type BotDrillSection =
@@ -211,8 +201,6 @@ export interface WorkbenchState {
   inspectorTab: InspectorTab;
 
   // ---- 兼容过渡与界面辅助态 ----
-  mainTabs: MainTab[];
-  activeMainTabId: string | null;
   rpMax: boolean;
   rpTabs: PanelTab[];
   activeTab: string;
@@ -322,21 +310,12 @@ export interface WorkbenchActions {
   setInspectorTab: (tab: InspectorTab) => void;
 
   // ---- 兼容现有调用方的适配操作 ----
-  openMainTab: (tab: MainTab) => void;
-  closeMainTab: (tabId: string) => void;
-  setActiveMainTab: (tabId: string | null) => void;
-  reorderMainTabs: (fromIndex: number, toIndex: number) => void;
-  setRpMax: (maximized: boolean) => void;
   toggleRpMax: () => void;
   setActiveTab: (tabId: string) => void;
   selectItem: (itemId: string | null) => void;
   selectInbox: (inboxId: string | null) => void;
-  setRpTabs: (tabs: PanelTab[]) => void;
   openPanelTab: (tab: PanelTab) => void;
   openNewTerminalTab: () => PanelTab;
-  closePanelTab: (tabId: string, hasPinnedInfo?: boolean) => void;
-  reorderRpTabs: (fromIndex: number, toIndex: number) => void;
-  openLauncher: () => void;
   setLauncherQuery: (query: string) => void;
   setBotDrill: (drill: BotDrillSection) => void;
   setSoulMode: (mode: 'read' | 'edit') => void;
@@ -522,6 +501,81 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+/**
+ * 严格按白名单清洗 `fork` 标签页的旁路对话元数据：
+ * 仅允许 `fork` 专属合法字段，拒绝空白 `id`、非有限 `sourceSeq` 以及 `file` / `pr` 等跨类型污染字段。
+ */
+function sanitizeForkTab(raw: unknown): PanelTab | undefined {
+  if (!isRecord(raw) || raw.kind !== 'fork') return undefined;
+  const id = typeof raw.id === 'string' ? raw.id.trim() : '';
+  if (!id) return undefined;
+  return {
+    id,
+    kind: 'fork',
+    ...(typeof raw.botId === 'string' && raw.botId.trim()
+      ? { botId: raw.botId.trim() }
+      : {}),
+    ...(typeof raw.sourceSessionId === 'string' && raw.sourceSessionId.trim()
+      ? { sourceSessionId: raw.sourceSessionId.trim() }
+      : {}),
+    ...(typeof raw.sourceSeq === 'number' && Number.isFinite(raw.sourceSeq)
+      ? { sourceSeq: raw.sourceSeq }
+      : {}),
+    ...(typeof raw.sourceNodeId === 'string' && raw.sourceNodeId.trim()
+      ? { sourceNodeId: raw.sourceNodeId.trim() }
+      : {}),
+    ...(typeof raw.sideSessionId === 'string' && raw.sideSessionId.trim()
+      ? { sideSessionId: raw.sideSessionId.trim() }
+      : {}),
+    ...(typeof raw.title === 'string' && raw.title.trim()
+      ? { title: raw.title.trim() }
+      : {}),
+    ...(typeof raw.excerpt === 'string' && raw.excerpt.trim()
+      ? { excerpt: raw.excerpt }
+      : {}),
+  };
+}
+
+/**
+ * 按非 `undefined` 的合法 `fork` 字段增量合并 `forkTab` 元数据，
+ * 避免二次打开 `fork` 标签时用缺失 `sideSessionId` / `excerpt` 的入参抹除已有字段。
+ */
+function mergeForkTab(
+  existing: PanelTab | undefined,
+  incoming: PanelTab | undefined,
+): PanelTab | undefined {
+  if (!incoming) return existing;
+  const cleanIncoming = sanitizeForkTab(incoming);
+  if (!cleanIncoming) return existing;
+  if (!existing) return cleanIncoming;
+  return {
+    ...existing,
+    id: cleanIncoming.id,
+    kind: 'fork',
+    ...(cleanIncoming.botId !== undefined
+      ? { botId: cleanIncoming.botId }
+      : {}),
+    ...(cleanIncoming.sourceSessionId !== undefined
+      ? { sourceSessionId: cleanIncoming.sourceSessionId }
+      : {}),
+    ...(cleanIncoming.sourceSeq !== undefined
+      ? { sourceSeq: cleanIncoming.sourceSeq }
+      : {}),
+    ...(cleanIncoming.sourceNodeId !== undefined
+      ? { sourceNodeId: cleanIncoming.sourceNodeId }
+      : {}),
+    ...(cleanIncoming.sideSessionId !== undefined
+      ? { sideSessionId: cleanIncoming.sideSessionId }
+      : {}),
+    ...(cleanIncoming.title !== undefined
+      ? { title: cleanIncoming.title }
+      : {}),
+    ...(cleanIncoming.excerpt !== undefined
+      ? { excerpt: cleanIncoming.excerpt }
+      : {}),
+  };
+}
+
 function sanitizeSpaceTab(raw: unknown): SpaceTab | null {
   if (!isRecord(raw)) return null;
   if (typeof raw.id !== 'string' || !raw.id.trim()) return null;
@@ -534,6 +588,8 @@ function sanitizeSpaceTab(raw: unknown): SpaceTab | null {
   const kind = raw.kind as SpaceTabKind;
   // 持久化快照不恢复瞬态草稿与新标签启动器
   if (kind === 'draft' || kind === 'launcher') return null;
+  const cleanForkTab =
+    kind === 'fork' ? sanitizeForkTab(raw.forkTab) : undefined;
   return {
     id: raw.id,
     kind,
@@ -567,6 +623,7 @@ function sanitizeSpaceTab(raw: unknown): SpaceTab | null {
     ...(typeof raw.leaseId === 'string' && raw.leaseId.trim()
       ? { leaseId: raw.leaseId.trim() }
       : {}),
+    ...(cleanForkTab ? { forkTab: cleanForkTab } : {}),
   };
 }
 
@@ -797,8 +854,6 @@ function createInitialWorkbenchState(hydrate = true): WorkbenchState {
       };
   return {
     ...hydratedSpaces,
-    mainTabs: [],
-    activeMainTabId: null,
     rpMax: false,
     rpTabs: [...getPrefsState().workbenchTabs],
     activeTab: 'info',
@@ -1538,6 +1593,9 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
                   ? '提示词与上下文'
                   : basenameOfPath(filePath ?? 'Files'));
 
+        const initialForkTab =
+          input.kind === 'fork' ? sanitizeForkTab(input.forkTab) : undefined;
+
         let resolvedTab: SpaceTab = {
           id: computedId,
           kind: input.kind,
@@ -1561,29 +1619,38 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
           ...(input.allowedLocalRoot !== undefined
             ? { allowedLocalRoot: input.allowedLocalRoot }
             : {}),
-          ...(input.forkTab ? { forkTab: input.forkTab } : {}),
+          ...(initialForkTab ? { forkTab: initialForkTab } : {}),
         };
 
-        const mergeExistingTab = (existing: SpaceTab): SpaceTab => ({
-          ...existing,
-          ...(input.title?.trim() ? { title: input.title.trim() } : {}),
-          ...(input.sessionId !== undefined
-            ? { sessionId: input.sessionId }
-            : {}),
-          ...(input.worktreeId !== undefined
-            ? { worktreeId: input.worktreeId }
-            : {}),
-          ...(input.url !== undefined ? { url: input.url } : {}),
-          ...(filePath !== undefined ? { filePath } : {}),
-          ...(input.viewMode !== undefined ? { viewMode: input.viewMode } : {}),
-          ...(input.revealLine !== undefined
-            ? { revealLine: input.revealLine }
-            : {}),
-          ...(input.leaseId !== undefined ? { leaseId: input.leaseId } : {}),
-          ...(input.allowedLocalRoot !== undefined
-            ? { allowedLocalRoot: input.allowedLocalRoot }
-            : {}),
-        });
+        const mergeExistingTab = (existing: SpaceTab): SpaceTab => {
+          const mergedForkTab =
+            input.kind === 'fork' && existing.kind === 'fork'
+              ? mergeForkTab(existing.forkTab, input.forkTab)
+              : undefined;
+          return {
+            ...existing,
+            ...(input.title?.trim() ? { title: input.title.trim() } : {}),
+            ...(input.sessionId !== undefined
+              ? { sessionId: input.sessionId }
+              : {}),
+            ...(input.worktreeId !== undefined
+              ? { worktreeId: input.worktreeId }
+              : {}),
+            ...(input.url !== undefined ? { url: input.url } : {}),
+            ...(filePath !== undefined ? { filePath } : {}),
+            ...(input.viewMode !== undefined
+              ? { viewMode: input.viewMode }
+              : {}),
+            ...(input.revealLine !== undefined
+              ? { revealLine: input.revealLine }
+              : {}),
+            ...(input.leaseId !== undefined ? { leaseId: input.leaseId } : {}),
+            ...(input.allowedLocalRoot !== undefined
+              ? { allowedLocalRoot: input.allowedLocalRoot }
+              : {}),
+            ...(mergedForkTab ? { forkTab: mergedForkTab } : {}),
+          };
+        };
 
         commitSpaces((state) => {
           const { key, layout } = ensureBotSpace(state.spacesByKey, botId);
@@ -1688,7 +1755,10 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
               : 'primary');
 
           if (targetPane === 'secondary') {
-            // 若原在左栏则顺滑移至右栏
+            // 若原在左栏则增量合并元数据并顺滑移至右栏
+            if (matchPrimary) {
+              resolvedTab = mergeExistingTab(matchPrimary);
+            }
             const filteredPrimary = layout.primary.tabs.filter(
               (tab) => tab.id !== computedId,
             );
@@ -2572,53 +2642,6 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
       },
 
       // ---- 兼容旧调用方（平滑桥接至 Bot Spaces v2 + 精简右侧栏） ----
-      openMainTab: (tab) => {
-        set((state) => {
-          const existing = state.mainTabs.find((item) => item.id === tab.id);
-          if (existing) {
-            const unchanged =
-              existing.kind === tab.kind &&
-              existing.title === tab.title &&
-              existing.sessionId === tab.sessionId &&
-              existing.botId === tab.botId;
-            if (unchanged && state.activeMainTabId === tab.id) return state;
-            const nextTabs = unchanged
-              ? state.mainTabs
-              : state.mainTabs.map((item) =>
-                  item.id === tab.id ? { ...item, ...tab } : item,
-                );
-            return { mainTabs: nextTabs, activeMainTabId: tab.id };
-          }
-          return {
-            mainTabs: [...state.mainTabs, tab],
-            activeMainTabId: tab.id,
-          };
-        });
-      },
-      closeMainTab: (tabId) => {
-        set((state) => {
-          const idx = state.mainTabs.findIndex((item) => item.id === tabId);
-          if (idx < 0) return state;
-          const nextTabs = state.mainTabs.filter((item) => item.id !== tabId);
-          if (state.activeMainTabId !== tabId) return { mainTabs: nextTabs };
-          const fallback = nextTabs[idx] ?? nextTabs[idx - 1] ?? null;
-          return {
-            mainTabs: nextTabs,
-            activeMainTabId: fallback ? fallback.id : null,
-          };
-        });
-      },
-      setActiveMainTab: (activeMainTabId) => {
-        set({ activeMainTabId });
-      },
-      reorderMainTabs: (fromIndex, toIndex) => {
-        set((state) => ({
-          mainTabs: moveItem(state.mainTabs, fromIndex, toIndex),
-        }));
-      },
-      setRpMax: (rpMax) => {
-        set({ rpMax });
-      },
       toggleRpMax: () => {
         set((state) => ({ rpMax: !state.rpMax }));
       },
@@ -2662,11 +2685,6 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
               }
             : {}),
         }));
-      },
-      setRpTabs: (tabs) => {
-        const sanitized = sanitizePanelTabs(tabs);
-        persistRpTabs(sanitized);
-        set({ rpTabs: sanitized });
       },
       openPanelTab: (tab) => {
         const state = get();
@@ -2807,34 +2825,6 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
         persistRpTabs(nextTabsToPersist);
         return created;
       },
-      closePanelTab: (tabId, hasPinnedInfo = true) => {
-        const state = get();
-        const idx = state.rpTabs.findIndex((item) => item.id === tabId);
-        if (idx < 0) return;
-        const nextTabs = state.rpTabs.filter((item) => item.id !== tabId);
-        if (state.activeTab !== tabId) {
-          set({ rpTabs: nextTabs });
-        } else {
-          const fallback = nextTabs[idx] ?? nextTabs[idx - 1];
-          set({
-            rpTabs: nextTabs,
-            activeTab: fallback
-              ? fallback.id
-              : hasPinnedInfo
-                ? 'info'
-                : 'launcher',
-          });
-        }
-        persistRpTabs(nextTabs);
-      },
-      reorderRpTabs: (fromIndex, toIndex) => {
-        const nextTabs = moveItem(get().rpTabs, fromIndex, toIndex);
-        set({ rpTabs: nextTabs });
-        persistRpTabs(nextTabs);
-      },
-      openLauncher: () => {
-        set({ activeTab: 'launcher', launcherQuery: '', botDrill: null });
-      },
       setLauncherQuery: (launcherQuery) => {
         set({ launcherQuery });
       },
@@ -2939,12 +2929,7 @@ export const useSpaceLayout = (
   );
 export const useInspectorTab = () => useWorkbenchStore((s) => s.inspectorTab);
 
-export const useMainTabs = () => useWorkbenchStore((s) => s.mainTabs);
-export const useActiveMainTabId = () =>
-  useWorkbenchStore((s) => s.activeMainTabId);
 export const useRpMax = () => useWorkbenchStore((s) => s.rpMax);
-export const useRpTabs = () => useWorkbenchStore((s) => s.rpTabs);
-export const useActiveTab = () => useWorkbenchStore((s) => s.activeTab);
 export const useSelectedItemId = () =>
   useWorkbenchStore((s) => s.selectedItemId);
 export const useSelectedInboxId = () =>
@@ -2966,8 +2951,6 @@ export const useStageReadyNotice = () =>
   useWorkbenchStore((s) => s.stageReadyNotice);
 export const useExpanded = (key: string) =>
   useWorkbenchStore((s) => s.expanded[key]);
-export const useScrollPosition = (key: string) =>
-  useWorkbenchStore((s) => s.scroll[key]);
 export const useWorkbenchActions = () => useWorkbenchStore((s) => s.actions);
 
 export const getWorkbenchState = (): WorkbenchStore =>

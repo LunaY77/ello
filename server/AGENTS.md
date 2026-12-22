@@ -100,5 +100,5 @@
 
 - **按领域模块组织测试**：单元测试紧邻对应包（`*_test.go`），跨模块端到端集成与真实进程测试放在 `server/tests/{integration,live}/`。
 - **零固定 `time.Sleep`**：超时、心跳、租约与重试优先使用 Go 1.25 `testing/synctest`（虚拟时钟）或 channel / 条件同步。
-- **动态端口与无污染**：测试服务器一律绑定 `127.0.0.1:0`，创建临时主目录时同时设置 `HOME` 与 `USERPROFILE`，运行结束后彻底清理临时目录并按记录的 PID 精确终止子进程；仅在无法抽象的系统调用或包级缝隙使用 `bytedance/mockey` + `goconvey`（执行 `mockey` 用例时传 `-gcflags="all=-N -l"`，Windows Go 1.25 另加 `-tags mockey_disable_ss`）。
+- **动态端口与无污染**：测试服务器一律绑定 `127.0.0.1:0`，创建临时主目录时同时设置 `HOME` 与 `USERPROFILE`，运行结束后彻底清理临时目录并按记录的 PID 精确终止子进程；优先通过构造器窄接口注入可控替身隔离外部依赖。
 - **提交前必过清单**：`bash server/script/gen_idl.sh` 二次幂等、`bash server/script/check_arch.sh`、`cd server && golangci-lint run ./...`、`cd cli && golangci-lint run ./...`、`go test -race -count=1 ./...`（双模块，含 `server/biz/service/session/prompt/...` 内置 `bundled/ello` 同步校验）与 `bash server/script/build.sh`。

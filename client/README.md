@@ -27,9 +27,8 @@ pnpm --filter @ello/app gen:api          # 从 ../docs/openapi.json 重新生成
 - `make client-check`：三包 TypeScript 类型检查 + ESLint（`--max-warnings 0`）+ Prettier + Vitest 单测（含 88 组对比度与零硬编码颜色扫描）+ 生产构建。
 - `make storybook-check`：构建 Storybook 10 并自动巡检全仓 94 份 Story 在 Light/Dark 双主题下的渲染与 `axe-core` 无障碍合规。
 - `./scripts/run-smoke.sh`：动态分配空闲端口运行对接 `fake-backend` 的 Playwright 离线冒烟。
-- `make app-go-e2e` / `./scripts/run-fullstack-smoke.sh`：在隔离临时 `ELLO_HOME` 与动态端口下运行对接真实编译版 Go `ello-server` 的全栈 Playwright 回归（零外部模型费用）。
+- `make app-go-e2e`：在隔离临时 `ELLO_HOME` 与动态端口下运行对接真实编译版 Go `ello-server` 的全栈 Playwright 回归（零外部模型费用）。
 - `./scripts/run-electron-smoke.sh`：验证 Electron 40 桌面端真实启动链路与主进程桥接。
-- `ELLO_LIVE_LLM=1 ./scripts/run-live.sh app-live`：真实大模型端到端验收。
 
 ---
 

@@ -2,7 +2,7 @@ import { defineConfig } from '@playwright/test';
 
 /**
  * 真实 Electron 打包产物（`file://.../app/dist/index.html`）+ 编译版 Go `ello-server` 冒烟配置。
- * 绝不启动 Vite DevServer，验证零白屏、零 ERR_FILE_NOT_FOUND、零 CORS、非 8765 端口自动发现与主工作台渲染。
+ * 绝不启动 Vite DevServer，验证零白屏、零 ERR_FILE_NOT_FOUND、零 CORS、非 18421 端口自动发现与主工作台渲染。
  */
 export default defineConfig({
   testDir: './e2e/live',
