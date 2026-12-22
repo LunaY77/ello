@@ -394,9 +394,10 @@ export function DeckDialog({
   const wasOpenRef = useRef(false);
   const nextActionButtonRef = useRef<HTMLButtonElement>(null);
   const resolvedTrackRef = useRef<{
+    open: boolean;
     itemId: string | null;
     resolved: boolean;
-  }>({ itemId: null, resolved: false });
+  }>({ open: false, itemId: null, resolved: false });
   const isMountedRef = useRef(true);
   const followUpInFlightIdsRef = useRef<Set<string>>(new Set());
 
@@ -597,16 +598,61 @@ export function DeckDialog({
     };
   }, []);
 
-  // 回答完成后自动聚焦底部主按钮（「下一件：<标题>」或「关闭」），按回车即可连续推进。
+  // 回答完成或 409 收敛后自动聚焦底部主按钮（「下一件：<标题>」或「关闭」），按回车即可连续推进：
+  // - 当前已打开的同一卡片从待决转为已答复（含点击提交、`1–9` 快捷提交、多选/自由输入或 409 收敛）时，
+  //   即使 `autoFocusOnOpen={false}`（如嵌入式或 Storybook 预览）也承接因选项按钮卸载丢失的焦点；
+  // - 首次打开或直接切到已答复卡片时仍遵循 `autoFocusOnOpen`，防止静态预览初始挂载抢焦；
+  // - 全程守卫弹窗与目标按钮未隐藏/`inert`、未被前景模态遮挡，且未打开 `⋯` 菜单或内联面板。
   useEffect(() => {
     const prev = resolvedTrackRef.current;
-    const justResolved =
-      isResolved && (prev.itemId !== currentItemId || !prev.resolved);
-    resolvedTrackRef.current = { itemId: currentItemId, resolved: isResolved };
-    if (open && autoFocusOnOpen && justResolved) {
-      nextActionButtonRef.current?.focus();
+    const sameItemJustResolved =
+      open &&
+      currentItemId !== null &&
+      isResolved &&
+      prev.open &&
+      prev.itemId === currentItemId &&
+      !prev.resolved;
+    const newlyShownResolved =
+      open &&
+      currentItemId !== null &&
+      isResolved &&
+      (!prev.open || prev.itemId !== currentItemId);
+
+    resolvedTrackRef.current = {
+      open,
+      itemId: currentItemId,
+      resolved: isResolved,
+    };
+
+    if (!(sameItemJustResolved || (autoFocusOnOpen && newlyShownResolved))) {
+      return;
     }
-  }, [autoFocusOnOpen, isResolved, open, currentItemId]);
+
+    const container = dialogRef.current;
+    const nextButton = nextActionButtonRef.current;
+    if (!container || !nextButton) {
+      return;
+    }
+    if (
+      overflowMenuOpen ||
+      inlineOverflowMode !== null ||
+      hasVisibleRadixPopper() ||
+      isElementHiddenOrInert(container) ||
+      isElementHiddenOrInert(nextButton) ||
+      isDialogObscuredByForegroundModal(container)
+    ) {
+      return;
+    }
+
+    nextButton.focus();
+  }, [
+    autoFocusOnOpen,
+    currentItemId,
+    inlineOverflowMode,
+    isResolved,
+    open,
+    overflowMenuOpen,
+  ]);
 
   // 严格分级 `Esc` 退让与 `Tab` 兜底：
   // 处于 `[inert]` / 隐藏保活容器或被更高层可见前景模态遮挡时完全放行，不误关、不抢焦。

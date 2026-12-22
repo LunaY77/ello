@@ -886,7 +886,7 @@ function SideQuestionFlowStory() {
               setBlockReason(null);
             }}
           >
-            {pick({ zh: '就绪可带回', en: 'Ready to merge' })}
+            {pick({ zh: '就绪可带回', en: 'Ready to bring back' })}
           </Button>
           <Button
             type="button"
@@ -919,7 +919,7 @@ function SideQuestionFlowStory() {
               setBlockReason(null);
             }}
           >
-            {pick({ zh: '已带回折叠行', en: 'Merged fold row' })}
+            {pick({ zh: '已带回折叠行', en: 'Conclusion brought back' })}
           </Button>
         </>
       }
