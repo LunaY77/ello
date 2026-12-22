@@ -136,6 +136,20 @@
   --scale-popover-from: 0.96;
   --scale-dialog-from: 0.97;
   --blur-morph: 2px;
+  /* 桌面端 4 级语义层级（清晰递增且对齐现有 Radix z-50 浮层体系） */
+  --z-sidebar: 20;
+  --z-deck: 30;
+  --z-overlay: 50;
+  --z-toast: 70;
+  /* 桌面端底板 / 纸面层次 Token（默认 --bot-chroma: 0 中性，零改变现网页面样式） */
+  --bot-hue: 260;
+  --bot-chroma: 0;
+  --floor: oklch(0.935 calc(0.009 * var(--bot-chroma, 0)) var(--bot-hue, 260));
+  --paper: #ffffff;
+  --paper-inset: var(--muted);
+  --paper-lift: 0 0 0 1px rgb(15 16 18 / 0.06), 0 1px 2px rgb(15 16 18 / 0.05);
+  --radius-paper: 14px;
+  --radius-deck: 18px;
   color-scheme: light;
 }
 
@@ -235,7 +249,22 @@
   --shadow-lg:
     0 16px 40px -12px rgb(0 0 0 / 0.62), 0 2px 6px rgb(0 0 0 / 0.35),
     inset 0 1px 0 color-mix(in srgb, var(--foreground) 6%, transparent);
+  /* 桌面端底板 / 纸面层次 Token（Dark --paper: #1a1a1d 经 Owner 拍板特批） */
+  --floor: oklch(0.155 calc(0.012 * var(--bot-chroma, 0)) var(--bot-hue, 260));
+  --paper: #1a1a1d;
+  --paper-inset: color-mix(in srgb, var(--foreground) 7.5%, var(--paper));
+  --paper-lift: 0 0 0 1px rgb(255 255 255 / 0.07);
   color-scheme: dark;
+}
+
+/* 子树底板重算作用域：CSS 自定义属性在声明元素处求值，在 <html> 或任意子树容器（如 Storybook 多 Bot 预览卡）标记 data-bot-floor 后，覆写 --bot-hue / --bot-chroma 即可按当前明暗主题独立重算 --floor */
+[data-bot-floor] {
+  --floor: oklch(0.935 calc(0.009 * var(--bot-chroma, 0)) var(--bot-hue, 260));
+}
+
+.dark [data-bot-floor],
+.dark[data-bot-floor] {
+  --floor: oklch(0.155 calc(0.012 * var(--bot-chroma, 0)) var(--bot-hue, 260));
 }
 
 /* 宿主隔离安全面（防主题或插件覆盖审批/授权区）；置入 @layer components 并采用 R5.1 精工中性套组 */
@@ -309,6 +338,9 @@
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
+  --color-floor: var(--floor);
+  --color-paper: var(--paper);
+  --color-paper-inset: var(--paper-inset);
   --color-card: var(--card);
   --color-card-foreground: var(--card-foreground);
   --color-popover: var(--popover);
@@ -371,11 +403,14 @@
   --shadow-sm: var(--shadow-sm);
   --shadow-md: var(--shadow-md);
   --shadow-lg: var(--shadow-lg);
+  --shadow-paper-lift: var(--paper-lift);
   --radius-xs: 5px;
   --radius-sm: 6px;
   --radius-md: 8px;
   --radius-lg: 10px;
   --radius-xl: 12px;
+  --radius-paper: var(--radius-paper);
+  --radius-deck: var(--radius-deck);
   --font-sans:
     -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC',
     'Hiragino Sans GB', 'Inter', system-ui, sans-serif;
