@@ -1,0 +1,258 @@
+import {
+  Activity,
+  ArrowLeft,
+  BarChart3,
+  Bell,
+  Bot,
+  Cpu,
+  Folder,
+  Globe,
+  Keyboard,
+  Layers,
+  Plug,
+  Search,
+  SlidersHorizontal,
+  Sun,
+  Terminal,
+  X,
+} from 'lucide-react';
+import {
+  useCallback,
+  useMemo,
+  useState,
+  type ComponentType,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from 'react';
+
+import {
+  filterSettingsGroups,
+  REDESIGN_SETTINGS_GROUPS,
+  type RedesignSettingsNavProps,
+  type RedesignSettingsTabId,
+} from './redesign-chrome-types';
+import { useRedesignI18n } from './redesign-i18n';
+
+import { useMacTrafficLightInset } from '@/components/layouts/use-mac-traffic-lights';
+import { cn } from '@/utils/cn';
+
+const SETTINGS_TAB_ICONS: Record<
+  RedesignSettingsTabId,
+  ComponentType<{ className?: string }>
+> = {
+  general: SlidersHorizontal,
+  appearance: Sun,
+  terminal: Terminal,
+  workspaces: Folder,
+  shortcuts: Keyboard,
+  search: Globe,
+  engines: Cpu,
+  usage: BarChart3,
+  models: Layers,
+  agents: Bot,
+  notifications: Bell,
+  connections: Plug,
+  status: Activity,
+};
+
+/**
+ * 单条 `272px` 设置目录侧栏（切入同一左侧栏轨道，隐藏 `Toggle Sidebar`）：
+ * - macOS 窗口态（`hasMacTrafficLights === true`）：顶部保留 `44px` 红绿灯拖拽安全带，`← 设置` 固定从 `y = 44px` 起排，彻底杜绝撞穿红绿灯；
+ * - macOS 全屏 / Win / Linux（`hasMacTrafficLights === false`）：顶部拖拽带自动收缩为 `12px` 紧凑上边距；
+ * - 内置跨 Tab 搜索框与真实 `12+1`（含「用量」）分组分区目录。
+ */
+export function RedesignSettingsNav({
+  activeTab,
+  onSelectTab,
+  onBack,
+  searchQuery: controlledQuery,
+  defaultSearchQuery = '',
+  onSearchQueryChange,
+  simulateMacTrafficLights,
+  ariaLabel,
+  className,
+}: RedesignSettingsNavProps) {
+  const { pick } = useRedesignI18n();
+  const hasMacTrafficLights = useMacTrafficLightInset(simulateMacTrafficLights);
+
+  const [uncontrolledQuery, setUncontrolledQuery] =
+    useState(defaultSearchQuery);
+  const query = controlledQuery ?? uncontrolledQuery;
+
+  const updateQuery = useCallback(
+    (next: string) => {
+      if (controlledQuery === undefined) {
+        setUncontrolledQuery(next);
+      }
+      onSearchQueryChange?.(next);
+    },
+    [controlledQuery, onSearchQueryChange],
+  );
+
+  const filteredGroups = useMemo(
+    () => filterSettingsGroups(REDESIGN_SETTINGS_GROUPS, query),
+    [query],
+  );
+
+  const handleSearchKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLInputElement>) => {
+      if (event.key === 'Escape') {
+        if (query.trim().length > 0) {
+          event.stopPropagation();
+          updateQuery('');
+        } else {
+          onBack();
+        }
+      }
+    },
+    [onBack, query, updateQuery],
+  );
+
+  const settingsTitle = pick({ zh: '设置', en: 'Settings' });
+  const backSrPrefix = pick({ zh: '返回，退出', en: 'Back from ' });
+  const searchPlaceholder = pick({
+    zh: '搜索设置…',
+    en: 'Search settings…',
+  });
+  const clearSearchLabel = pick({ zh: '清空搜索', en: 'Clear search' });
+  const emptySearchLabel = pick({
+    zh: '未找到匹配的设置项',
+    en: 'No matching settings',
+  });
+  const navAriaLabel =
+    ariaLabel ?? pick({ zh: '设置目录', en: 'Settings directory' });
+
+  return (
+    <aside
+      data-testid="redesign-settings-nav"
+      data-mac-traffic-lights={hasMacTrafficLights ? 'true' : 'false'}
+      aria-label={navAriaLabel}
+      className={cn(
+        'relative z-[var(--z-sidebar)] flex h-full w-[272px] shrink-0 flex-col overflow-hidden bg-transparent select-none',
+        className,
+      )}
+    >
+      {/* 顶部安全带：macOS 窗口态严格保留 44px 避让红绿灯；全屏/非 macOS 收缩为 12px */}
+      <div
+        data-testid="redesign-settings-top-band"
+        className={cn(
+          'app-drag-region shrink-0',
+          hasMacTrafficLights ? 'h-[44px]' : 'h-[12px]',
+        )}
+      />
+
+      <div className="flex min-h-0 flex-1 flex-col gap-[2px] overflow-x-hidden overflow-y-auto px-[8px] pb-[10px]">
+        {/* 返回行：← 设置（固定从 y = 44px 起排） */}
+        <button
+          type="button"
+          data-testid="redesign-settings-back"
+          onClick={onBack}
+          className="ello-press-subtle flex h-[34px] w-full shrink-0 items-center gap-[8px] rounded-[8px] px-[10px] text-left text-[13.5px] font-semibold text-foreground transition-colors duration-[120ms] hover:bg-foreground/[0.05]"
+        >
+          <ArrowLeft
+            aria-hidden="true"
+            className="size-[15px] shrink-0 stroke-[1.9]"
+          />
+          <span className="sr-only">{backSrPrefix}</span>
+          <span className="truncate">{settingsTitle}</span>
+        </button>
+
+        {/* 跨 Tab 搜索框 */}
+        <div className="mx-[2px] mt-[4px] mb-[8px] flex h-[30px] shrink-0 items-center gap-[7px] rounded-[7px] border border-border-subtle bg-foreground/[0.05] px-[9px] transition-colors focus-within:border-ring">
+          <Search
+            aria-hidden="true"
+            className="size-[13px] shrink-0 text-muted-foreground"
+          />
+          <input
+            type="text"
+            data-testid="redesign-settings-search"
+            value={query}
+            onChange={(event) => {
+              updateQuery(event.target.value);
+            }}
+            onKeyDown={handleSearchKeyDown}
+            placeholder={searchPlaceholder}
+            aria-label={searchPlaceholder}
+            className="min-w-0 flex-1 bg-transparent text-[12px] text-foreground placeholder:text-muted-foreground focus:outline-none"
+          />
+          {query.length > 0 ? (
+            <button
+              type="button"
+              data-testid="redesign-settings-search-clear"
+              aria-label={clearSearchLabel}
+              onClick={() => {
+                updateQuery('');
+              }}
+              className="inline-flex size-[18px] shrink-0 items-center justify-center rounded-[4px] text-muted-foreground transition-colors hover:bg-foreground/[0.08] hover:text-foreground"
+            >
+              <X aria-hidden="true" className="size-[12px]" />
+            </button>
+          ) : null}
+        </div>
+
+        {/* 真实 12+1 分组目录 */}
+        <nav
+          aria-label={pick({ zh: '设置分区', en: 'Settings sections' })}
+          className="flex flex-col gap-[2px]"
+        >
+          {filteredGroups.length === 0 ? (
+            <div
+              data-testid="redesign-settings-empty"
+              className="flex flex-col items-center gap-2 rounded-[8px] px-3 py-6 text-center text-[12px] text-muted-foreground"
+            >
+              <span>{emptySearchLabel}</span>
+              <button
+                type="button"
+                onClick={() => {
+                  updateQuery('');
+                }}
+                className="ello-press rounded-[6px] border border-border bg-paper px-2.5 py-1 text-[11.5px] font-medium text-foreground hover:bg-foreground/[0.05]"
+              >
+                {clearSearchLabel}
+              </button>
+            </div>
+          ) : (
+            filteredGroups.map((group) => (
+              <div
+                key={group.id}
+                data-testid={`redesign-settings-group-${group.id}`}
+                className="flex flex-col gap-[1px]"
+              >
+                <div className="px-[10px] pt-[8px] pb-[3px] text-[11px] font-medium text-muted-foreground">
+                  {pick(group.label)}
+                </div>
+                {group.items.map((item) => {
+                  const Icon = SETTINGS_TAB_ICONS[item.id];
+                  const isActive = activeTab === item.id;
+                  const label = pick(item.label);
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      data-testid={`redesign-settings-item-${item.id}`}
+                      aria-current={isActive ? 'page' : undefined}
+                      onClick={() => {
+                        onSelectTab(item.id);
+                      }}
+                      className={cn(
+                        'ello-press-subtle flex h-[30px] w-full items-center gap-[9px] rounded-[7px] px-[10px] text-left text-[12.5px] transition-colors duration-[120ms]',
+                        isActive
+                          ? 'bg-foreground/[0.085] font-medium text-foreground'
+                          : 'text-muted-foreground hover:bg-foreground/[0.05] hover:text-foreground',
+                      )}
+                    >
+                      <Icon
+                        aria-hidden="true"
+                        className="size-[14px] shrink-0 stroke-[1.8]"
+                      />
+                      <span className="truncate">{label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            ))
+          )}
+        </nav>
+      </div>
+    </aside>
+  );
+}
