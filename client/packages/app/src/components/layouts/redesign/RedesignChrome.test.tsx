@@ -10,12 +10,13 @@ import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  deriveSidebarVisualState,
+  filterSettingsGroups,
   REDESIGN_SETTINGS_GROUPS,
   type RedesignBotGroup,
   type RedesignNeedsYouItem,
   type RedesignSettingsTabId,
   type RedesignSidebarBot,
-  type RedesignSidebarVisualState,
 } from './redesign-chrome-types';
 import { RedesignSettingsNav } from './RedesignSettingsNav';
 import { RedesignSidebar } from './RedesignSidebar';
@@ -95,16 +96,20 @@ function HarnessShell({
   withSearchInputInQuotaSlot?: boolean;
 }) {
   const [pinned, setPinned] = useState(initialPinned);
-  const [visualState, setVisualState] = useState<RedesignSidebarVisualState>(
-    initialPinned ? 'pinned' : 'collapsed',
-  );
+  const [hoverPeek, setHoverPeek] = useState(false);
+  const visualState = deriveSidebarVisualState(pinned, hoverPeek);
+  const handlePinnedChange = (next: boolean) => {
+    setPinned(next);
+    setHoverPeek(false);
+  };
   return (
     <TooltipProvider>
       <div className="flex">
         <RedesignSidebar
           pinned={pinned}
-          onPinnedChange={setPinned}
-          onVisualStateChange={setVisualState}
+          onPinnedChange={handlePinnedChange}
+          hoverPeek={hoverPeek}
+          onHoverPeekChange={setHoverPeek}
           lockExpanded={lockExpanded}
           needsYouItems={needsYouItems}
           ungroupedBots={BASE_BOTS}
@@ -127,7 +132,7 @@ function HarnessShell({
         <RedesignTopBar
           sidebarVisualState={visualState}
           onToggleSidebar={() => {
-            setPinned((prev) => !prev);
+            handlePinnedChange(!pinned);
           }}
           canGoBack
           canGoForward={false}
@@ -210,8 +215,15 @@ describe('Redesign/01-Chrome', () => {
     ).toHaveAttribute('aria-pressed', 'true');
 
     // 4. Click toggle again -> collapses immediately & suppresses immediate hover re-open until pointer leaves
+    fireEvent.pointerDown(
+      within(sidebar).getByTestId('redesign-toggle-sidebar'),
+      {
+        pointerType: 'mouse',
+      },
+    );
     fireEvent.click(within(sidebar).getByTestId('redesign-toggle-sidebar'));
     expect(sidebar).toHaveAttribute('data-visual-state', 'collapsed');
+    expect(screen.getAllByTestId('redesign-toggle-sidebar')).toHaveLength(1);
     fireEvent.pointerEnter(sidebar, { pointerType: 'mouse' });
     act(() => {
       vi.advanceTimersByTime(300);
@@ -576,5 +588,291 @@ describe('Redesign/01-Chrome', () => {
       screen.getByTestId('redesign-settings-item-usage'),
     ).toHaveTextContent('Usage');
     expect(document.body.textContent).not.toMatch(/[\u4e00-\u9fff]/);
+  });
+
+  it('does not lock hover-peek open after mouse clicking a bot button, locks only for keyboard focus, cleans up uncontrolled hoverPeek on external pinned change, and skips suppress when keyboard-unpinning outside', () => {
+    vi.useFakeTimers();
+    const { rerender } = render(
+      <TooltipProvider>
+        <RedesignSidebar
+          pinned={false}
+          ungroupedBots={BASE_BOTS}
+          groups={BASE_GROUPS}
+          activeBotId="bot-lead"
+        />
+      </TooltipProvider>,
+    );
+
+    const sidebar = screen.getByTestId('redesign-sidebar');
+
+    // 1. Mouse hover -> click a bot row -> move mouse out: MUST collapse after 220ms (not stuck open)
+    fireEvent.pointerEnter(sidebar, { pointerType: 'mouse' });
+    act(() => {
+      vi.advanceTimersByTime(110);
+    });
+    expect(sidebar).toHaveAttribute('data-visual-state', 'hover-peek');
+
+    const botBtn = screen.getByTestId('redesign-bot-row-bot-docs');
+    fireEvent.pointerDown(botBtn, { pointerType: 'mouse' });
+    fireEvent.focus(botBtn);
+    fireEvent.pointerUp(botBtn, { pointerType: 'mouse' });
+    fireEvent.click(botBtn);
+    fireEvent.pointerLeave(sidebar, { pointerType: 'mouse' });
+    act(() => {
+      vi.advanceTimersByTime(220);
+    });
+    expect(sidebar).toHaveAttribute('data-visual-state', 'collapsed');
+
+    // 2. Keyboard Tab focus DOES lock hover-peek open until blur leaves sidebar
+    fireEvent.pointerEnter(sidebar, { pointerType: 'mouse' });
+    act(() => {
+      vi.advanceTimersByTime(110);
+    });
+    fireEvent.keyDown(document, { key: 'Tab' });
+    fireEvent.focus(botBtn);
+    fireEvent.pointerLeave(sidebar, { pointerType: 'mouse' });
+    act(() => {
+      vi.advanceTimersByTime(500);
+    });
+    expect(sidebar).toHaveAttribute('data-visual-state', 'hover-peek');
+
+    fireEvent.blur(botBtn, { relatedTarget: document.body });
+    act(() => {
+      vi.advanceTimersByTime(220);
+    });
+    expect(sidebar).toHaveAttribute('data-visual-state', 'collapsed');
+
+    // 3. External pinned toggle clears uncontrolledHoverPeek and pending open timer
+    fireEvent.pointerEnter(sidebar, { pointerType: 'mouse' });
+    act(() => {
+      vi.advanceTimersByTime(110);
+    });
+    expect(sidebar).toHaveAttribute('data-visual-state', 'hover-peek');
+    fireEvent.pointerLeave(sidebar, { pointerType: 'mouse' });
+
+    rerender(
+      <TooltipProvider>
+        <RedesignSidebar
+          pinned
+          ungroupedBots={BASE_BOTS}
+          groups={BASE_GROUPS}
+          activeBotId="bot-lead"
+        />
+      </TooltipProvider>,
+    );
+    expect(sidebar).toHaveAttribute('data-visual-state', 'pinned');
+
+    rerender(
+      <TooltipProvider>
+        <RedesignSidebar
+          pinned={false}
+          ungroupedBots={BASE_BOTS}
+          groups={BASE_GROUPS}
+          activeBotId="bot-lead"
+        />
+      </TooltipProvider>,
+    );
+    expect(sidebar).toHaveAttribute('data-visual-state', 'collapsed');
+
+    // 4. Keyboard unpin while pointer is OUTSIDE sidebar does NOT suppress next hover
+    cleanup();
+    const onPinnedChange = vi.fn();
+    render(
+      <TooltipProvider>
+        <RedesignSidebar
+          defaultPinned
+          onPinnedChange={onPinnedChange}
+          ungroupedBots={BASE_BOTS}
+          groups={BASE_GROUPS}
+        />
+      </TooltipProvider>,
+    );
+    const sidebar2 = screen.getByTestId('redesign-sidebar');
+    const toggleBtn = within(sidebar2).getByTestId('redesign-toggle-sidebar');
+    fireEvent.keyDown(document, { key: 'Enter' });
+    fireEvent.click(toggleBtn);
+    expect(sidebar2).toHaveAttribute('data-visual-state', 'collapsed');
+
+    fireEvent.pointerEnter(sidebar2, { pointerType: 'mouse' });
+    act(() => {
+      vi.advanceTimersByTime(110);
+    });
+    expect(sidebar2).toHaveAttribute('data-visual-state', 'hover-peek');
+  });
+
+  it('pairs onAnimationTransition start and end under reduced-motion, transitioncancel, and unmount', () => {
+    vi.useFakeTimers();
+    const phases: Array<'start' | 'end'> = [];
+
+    // Reduced motion releases synchronously
+    const origMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query === '(prefers-reduced-motion: reduce)',
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
+
+    try {
+      const { rerender, unmount } = render(
+        <TooltipProvider>
+          <RedesignSidebar
+            pinned={false}
+            onAnimationTransition={(phase) => {
+              phases.push(phase);
+            }}
+          />
+        </TooltipProvider>,
+      );
+
+      rerender(
+        <TooltipProvider>
+          <RedesignSidebar
+            pinned
+            onAnimationTransition={(phase) => {
+              phases.push(phase);
+            }}
+          />
+        </TooltipProvider>,
+      );
+      expect(phases).toEqual(['start', 'end']);
+      unmount();
+    } finally {
+      window.matchMedia = origMatchMedia;
+    }
+
+    // Normal motion: unmount mid-transition strictly emits matching 'end'
+    const phases2: Array<'start' | 'end'> = [];
+    const { rerender: rerender2, unmount: unmount2 } = render(
+      <TooltipProvider>
+        <RedesignSidebar
+          pinned={false}
+          onAnimationTransition={(phase) => {
+            phases2.push(phase);
+          }}
+        />
+      </TooltipProvider>,
+    );
+    rerender2(
+      <TooltipProvider>
+        <RedesignSidebar
+          pinned
+          onAnimationTransition={(phase) => {
+            phases2.push(phase);
+          }}
+        />
+      </TooltipProvider>,
+    );
+    expect(phases2).toEqual(['start']);
+    unmount2();
+    expect(phases2).toEqual(['start', 'end']);
+  });
+
+  it('guards Settings Escape against IME composing and key repeat, clears whitespace-only input before exiting, and prioritizes direct item matches in filterSettingsGroups', () => {
+    // Item-first priority: searching "用量" matches ONLY `usage` rather than expanding all 6 Service & Usage items
+    const usageHits = filterSettingsGroups(REDESIGN_SETTINGS_GROUPS, '用量');
+    expect(usageHits).toHaveLength(1);
+    expect(usageHits[0]?.items.map((item) => item.id)).toEqual(['usage']);
+
+    // Group-title fallback: searching "工作台" has no direct item match, so expands all 7 Workspace items
+    const workspaceHits = filterSettingsGroups(
+      REDESIGN_SETTINGS_GROUPS,
+      '工作台',
+    );
+    expect(workspaceHits).toHaveLength(1);
+    expect(workspaceHits[0]?.items).toHaveLength(7);
+
+    // Escape IME composing / repeat / whitespace-only query handling
+    const onBack = vi.fn();
+    render(
+      <RedesignSettingsNav
+        activeTab="general"
+        onSelectTab={() => {}}
+        onBack={onBack}
+      />,
+    );
+
+    const searchInput = screen.getByTestId('redesign-settings-search');
+    fireEvent.change(searchInput, { target: { value: '   ' } });
+
+    // IME composing (isComposing or keyCode 229) must NOT clear or exit
+    fireEvent.keyDown(searchInput, { key: 'Escape', keyCode: 229 });
+    expect(searchInput).toHaveValue('   ');
+    expect(onBack).not.toHaveBeenCalled();
+
+    // Repeat Escape must NOT clear or exit
+    fireEvent.keyDown(searchInput, { key: 'Escape', repeat: true });
+    expect(searchInput).toHaveValue('   ');
+    expect(onBack).not.toHaveBeenCalled();
+
+    // Normal Escape clears whitespace-only query without calling onBack
+    fireEvent.keyDown(searchInput, { key: 'Escape' });
+    expect(searchInput).toHaveValue('');
+    expect(onBack).not.toHaveBeenCalled();
+
+    // Escape on empty query calls onBack and prevents default
+    const cancelableEvent = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    const dispatched = searchInput.dispatchEvent(cancelableEvent);
+    expect(dispatched).toBe(false);
+    expect(onBack).toHaveBeenCalledTimes(1);
+  });
+
+  it('configures TopBar @container responsive narrow rules, neutral floor source tint, and high-contrast tooltip kbd', () => {
+    render(
+      <TooltipProvider>
+        <RedesignTopBar
+          sidebarVisualState="pinned"
+          canGoBack
+          canGoForward
+          zoomLevel="session"
+          activeBot={{
+            id: 'bot-1',
+            name: 'Principal Architecture Coordinator',
+            avatar: 'preset:lead',
+            sessionCount: 42,
+          }}
+          activeSession={{
+            id: 'sess-1',
+            title: 'Cross-Region Database Failover Checklist',
+            source: 'GitHub Actions',
+          }}
+          backgroundProcessCount={3}
+          isMac
+        />
+      </TooltipProvider>,
+    );
+
+    const topbar = screen.getByTestId('redesign-topbar');
+    expect(topbar.className).toContain('@container');
+
+    const bgBtn = screen.getByTestId('redesign-bg-processes');
+    expect(bgBtn).toHaveAttribute('aria-label', '3 个后台进程');
+    expect(
+      screen.getByTestId('redesign-bg-processes-compact').className,
+    ).toContain('@[560px]:hidden');
+    expect(
+      screen.getByTestId('redesign-bg-processes-full').className,
+    ).toContain('@[560px]:inline');
+
+    const sourceBadge = screen.getByTestId('redesign-zoom-session-source');
+    expect(sourceBadge.className).toContain('bg-foreground/[0.06]');
+    expect(sourceBadge.className).not.toContain('bg-paper-inset');
+    expect(sourceBadge.className).toContain('@[520px]:inline-flex');
+
+    const titleEl = screen.getByTestId('redesign-zoom-session-title');
+    expect(titleEl.className).toContain('shrink');
+    expect(titleEl.className).toContain('min-w-0');
+    expect(titleEl.className).toContain('truncate');
+    expect(
+      screen.getByTestId('redesign-session-menu-trigger'),
+    ).toBeInTheDocument();
   });
 });

@@ -26,6 +26,7 @@ import {
 
 import {
   filterSettingsGroups,
+  isImeComposingEvent,
   REDESIGN_SETTINGS_GROUPS,
   type RedesignSettingsNavProps,
   type RedesignSettingsTabId,
@@ -95,13 +96,16 @@ export function RedesignSettingsNav({
 
   const handleSearchKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLInputElement>) => {
-      if (event.key === 'Escape') {
-        if (query.trim().length > 0) {
-          event.stopPropagation();
-          updateQuery('');
-        } else {
-          onBack();
-        }
+      if (event.key !== 'Escape') return;
+      if (isImeComposingEvent(event) || event.repeat) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      if (query.length > 0) {
+        updateQuery('');
+      } else {
+        onBack();
       }
     },
     [onBack, query, updateQuery],
@@ -157,7 +161,7 @@ export function RedesignSettingsNav({
         </button>
 
         {/* 跨 Tab 搜索框 */}
-        <div className="mx-[2px] mt-[4px] mb-[8px] flex h-[30px] shrink-0 items-center gap-[7px] rounded-[7px] border border-border-subtle bg-foreground/[0.05] px-[9px] transition-colors focus-within:border-ring">
+        <div className="mx-[2px] mt-[4px] mb-[8px] flex h-[30px] shrink-0 items-center gap-[7px] rounded-[7px] border border-foreground/[0.08] bg-foreground/[0.05] px-[9px] transition-colors focus-within:border-ring">
           <Search
             aria-hidden="true"
             className="size-[13px] shrink-0 text-muted-foreground"

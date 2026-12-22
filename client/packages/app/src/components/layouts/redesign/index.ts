@@ -1,5 +1,6 @@
 export {
   countGroupPending,
+  deriveSidebarVisualState,
   filterSettingsGroups,
   formatBotDisplayName,
   REDESIGN_CHROME_TOP_HEIGHT,

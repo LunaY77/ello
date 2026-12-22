@@ -415,10 +415,38 @@ export function countGroupPending(group: RedesignBotGroup): number {
 }
 
 /**
+ * 跨浏览器判定键盘事件是否处于中文/日文 IME 组字态（含 Safari/WebKit `keyCode === 229` 兜底）。
+ */
+export function isImeComposingEvent(event: {
+  isComposing?: boolean;
+  keyCode?: number;
+  nativeEvent?: { isComposing?: boolean; keyCode?: number };
+}): boolean {
+  return (
+    event.nativeEvent?.isComposing === true ||
+    event.isComposing === true ||
+    event.nativeEvent?.keyCode === 229 ||
+    event.keyCode === 229
+  );
+}
+
+/**
+ * 根据 `pinned` 与 `hoverPeek` 同步派生侧栏唯一视觉三态：
+ * 供父壳层在同一渲染帧同步驱动 `RedesignSidebar` 与 `RedesignTopBar`，杜绝 `useEffect` 延迟导致的单帧双 Toggle 按钮闪烁。
+ */
+export function deriveSidebarVisualState(
+  pinned: boolean,
+  hoverPeek: boolean,
+): RedesignSidebarVisualState {
+  if (pinned) return 'pinned';
+  return hoverPeek ? 'hover-peek' : 'collapsed';
+}
+
+/**
  * 跨 Tab 多词分词过滤设置分组：
- * - 命中分组标题时保留该分组全部分区；
- * - 否则保留名称或关键词命中全部搜索词的分区；
- * - 过滤后为空的分组自动隐藏。
+ * 1. 优先返回命中具体分区名称/关键词的结果（避免搜「用量」误展开整个「服务与用量」分组）；
+ * 2. 仅无具体分区命中时，才按分组标题展开整组；
+ * 3. 支持「分组名 + 分区关键词」跨词组合过滤，空分组自动隐藏。
  */
 export function filterSettingsGroups(
   groups: readonly RedesignSettingsGroup[],
@@ -436,20 +464,33 @@ export function filterSettingsGroups(
   const matchedGroups: RedesignSettingsGroup[] = [];
   for (const group of groups) {
     const groupHaystack = `${group.label.zh} ${group.label.en}`.toLowerCase();
-    const groupMatched = tokens.every((token) => groupHaystack.includes(token));
-    if (groupMatched) {
+    const directItemMatches = group.items.filter((item) => {
+      const itemHaystack =
+        `${item.label.zh} ${item.label.en} ${item.keywords}`.toLowerCase();
+      return tokens.every((token) => itemHaystack.includes(token));
+    });
+    if (directItemMatches.length > 0) {
+      matchedGroups.push({
+        ...group,
+        items: directItemMatches,
+      });
+      continue;
+    }
+
+    if (tokens.every((token) => groupHaystack.includes(token))) {
       matchedGroups.push(group);
       continue;
     }
-    const matchedItems = group.items.filter((item) => {
-      const haystack =
+
+    const combinedMatches = group.items.filter((item) => {
+      const combinedHaystack =
         `${groupHaystack} ${item.label.zh} ${item.label.en} ${item.keywords}`.toLowerCase();
-      return tokens.every((token) => haystack.includes(token));
+      return tokens.every((token) => combinedHaystack.includes(token));
     });
-    if (matchedItems.length > 0) {
+    if (combinedMatches.length > 0) {
       matchedGroups.push({
         ...group,
-        items: matchedItems,
+        items: combinedMatches,
       });
     }
   }

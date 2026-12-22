@@ -8,7 +8,6 @@ import { useRedesignI18n } from './redesign-i18n';
 import { ToggleSidebarButton } from './ToggleSidebarButton';
 
 import { BotAvatar } from '@/components/bot-avatar';
-import { Kbd } from '@/components/ui/kbd';
 import {
   Tooltip,
   TooltipContent,
@@ -91,7 +90,7 @@ export function RedesignTopBar({
     <header
       data-testid="redesign-topbar"
       className={cn(
-        'app-drag-region flex h-[44px] w-full shrink-0 items-center gap-[4px] px-[4px] select-none',
+        'app-drag-region @container flex h-[44px] w-full shrink-0 items-center gap-[4px] px-[4px] select-none',
         className,
       )}
     >
@@ -105,7 +104,7 @@ export function RedesignTopBar({
           />
           <span
             aria-hidden="true"
-            className="mx-[4px] h-[14px] w-px shrink-0 bg-border"
+            className="mx-[4px] h-[14px] w-px shrink-0 bg-foreground/[0.12]"
           />
         </>
       ) : null}
@@ -141,7 +140,12 @@ export function RedesignTopBar({
           </TooltipTrigger>
           <TooltipContent side="bottom">
             <span>{backLabel}</span>
-            <Kbd>{backShortcut}</Kbd>
+            <kbd
+              data-slot="redesign-tooltip-kbd"
+              className="pointer-events-none inline-flex h-[18px] w-fit min-w-[18px] items-center justify-center rounded-[4px] border border-border bg-paper-inset px-1 font-mono text-[10px] font-medium text-muted-foreground tabular-nums select-none"
+            >
+              {backShortcut}
+            </kbd>
           </TooltipContent>
         </Tooltip>
 
@@ -170,14 +174,19 @@ export function RedesignTopBar({
           </TooltipTrigger>
           <TooltipContent side="bottom">
             <span>{forwardLabel}</span>
-            <Kbd>{forwardShortcut}</Kbd>
+            <kbd
+              data-slot="redesign-tooltip-kbd"
+              className="pointer-events-none inline-flex h-[18px] w-fit min-w-[18px] items-center justify-center rounded-[4px] border border-border bg-paper-inset px-1 font-mono text-[10px] font-medium text-muted-foreground tabular-nums select-none"
+            >
+              {forwardShortcut}
+            </kbd>
           </TooltipContent>
         </Tooltip>
       </div>
 
       <span
         aria-hidden="true"
-        className="mx-[4px] h-[14px] w-px shrink-0 bg-border"
+        className="mx-[4px] h-[14px] w-px shrink-0 bg-foreground/[0.12]"
       />
 
       {/* 三级变焦地名按钮 + 会话标题与来源 + 会话菜单 */}
@@ -208,7 +217,7 @@ export function RedesignTopBar({
             aria-current={zoomLevel === 'bot-sessions' ? 'page' : undefined}
             onClick={onSelectBotSessions}
             className={cn(
-              'ello-press inline-flex h-[28px] max-w-[220px] min-w-[72px] shrink items-center gap-[6px] overflow-hidden rounded-[8px] pr-[10px] pl-[7px] text-[12.5px] font-medium whitespace-nowrap transition-colors duration-[120ms]',
+              'ello-press inline-flex h-[28px] max-w-[104px] min-w-[72px] shrink items-center gap-[6px] overflow-hidden rounded-[8px] pr-[10px] pl-[7px] text-[12.5px] font-medium whitespace-nowrap transition-colors duration-[120ms] @[520px]:max-w-[160px] @[640px]:max-w-[220px]',
               zoomLevel === 'bot-sessions'
                 ? 'bg-foreground text-background'
                 : 'bg-paper/70 text-muted-foreground shadow-paper-lift hover:bg-paper hover:text-foreground',
@@ -239,7 +248,7 @@ export function RedesignTopBar({
           <div className="flex min-w-0 flex-1 items-center gap-[6px] overflow-hidden pl-[2px]">
             <span
               data-testid="redesign-zoom-session-title"
-              className="min-w-0 truncate text-[13px] font-semibold text-foreground"
+              className="min-w-0 shrink truncate text-[13px] font-semibold text-foreground"
             >
               {sessionTitle}
             </span>
@@ -247,7 +256,7 @@ export function RedesignTopBar({
             {sessionSource ? (
               <span
                 data-testid="redesign-zoom-session-source"
-                className="inline-flex h-[22px] max-w-[150px] shrink-0 items-center truncate rounded-[6px] bg-paper-inset px-[8px] text-[11.5px] font-medium text-muted-foreground"
+                className="hidden h-[22px] max-w-[150px] shrink-0 items-center truncate rounded-[6px] bg-foreground/[0.06] px-[8px] text-[11.5px] font-medium text-muted-foreground @[520px]:inline-flex"
               >
                 {pick({
                   zh: `来自 ${sessionSource}`,
@@ -281,21 +290,38 @@ export function RedesignTopBar({
         ) : null}
       </nav>
 
-      {/* 右侧：后台进程计数胶囊 + 新建会话「+」 */}
+      {/* 右侧：后台进程计数胶囊（窄顶栏 < 560px 自动收敛为呼吸点 + 数字微标，完整文案放入 Tooltip）+ 新建会话「+」 */}
       <div className="app-no-drag ml-auto flex shrink-0 items-center gap-[4px]">
         {backgroundProcessCount > 0 ? (
-          <button
-            type="button"
-            data-testid="redesign-bg-processes"
-            onClick={onOpenBackgroundProcesses}
-            className="ello-press inline-flex h-[28px] shrink-0 items-center gap-[6px] rounded-[8px] px-[9px] text-[12px] font-medium whitespace-nowrap text-muted-foreground transition-colors duration-[120ms] hover:bg-foreground/[0.05] hover:text-foreground"
-          >
-            <span
-              aria-hidden="true"
-              className="size-[6px] shrink-0 animate-breathe rounded-full bg-running"
-            />
-            <span className="tabular-nums">{bgProcessLabel}</span>
-          </button>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                data-testid="redesign-bg-processes"
+                aria-label={bgProcessLabel}
+                onClick={onOpenBackgroundProcesses}
+                className="ello-press inline-flex h-[28px] shrink-0 items-center gap-[6px] rounded-[8px] px-[8px] text-[12px] font-medium whitespace-nowrap text-muted-foreground transition-colors duration-[120ms] hover:bg-foreground/[0.05] hover:text-foreground @[560px]:px-[9px]"
+              >
+                <span
+                  aria-hidden="true"
+                  className="size-[6px] shrink-0 animate-breathe rounded-full bg-running"
+                />
+                <span
+                  data-testid="redesign-bg-processes-compact"
+                  className="tabular-nums @[560px]:hidden"
+                >
+                  {backgroundProcessCount}
+                </span>
+                <span
+                  data-testid="redesign-bg-processes-full"
+                  className="hidden tabular-nums @[560px]:inline"
+                >
+                  {bgProcessLabel}
+                </span>
+              </button>
+            </TooltipTrigger>
+            <TooltipContent side="bottom">{bgProcessLabel}</TooltipContent>
+          </Tooltip>
         ) : null}
 
         <Tooltip>

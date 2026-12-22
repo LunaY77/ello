@@ -1,7 +1,6 @@
 import type { RedesignSidebarVisualState } from './redesign-chrome-types';
 import { useRedesignI18n } from './redesign-i18n';
 
-import { Kbd } from '@/components/ui/kbd';
 import {
   Tooltip,
   TooltipContent,
@@ -111,7 +110,12 @@ export function ToggleSidebarButton({
       </TooltipTrigger>
       <TooltipContent side="bottom">
         <span>{label}</span>
-        <Kbd>{shortcut}</Kbd>
+        <kbd
+          data-slot="redesign-tooltip-kbd"
+          className="pointer-events-none inline-flex h-[18px] w-fit min-w-[18px] items-center justify-center rounded-[4px] border border-border bg-paper-inset px-1 font-mono text-[10px] font-medium text-muted-foreground tabular-nums select-none"
+        >
+          {shortcut}
+        </kbd>
       </TooltipContent>
     </Tooltip>
   );

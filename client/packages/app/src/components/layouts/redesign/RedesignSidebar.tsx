@@ -27,10 +27,12 @@ import {
 
 import {
   countGroupPending,
+  deriveSidebarVisualState,
   formatBotDisplayName,
   REDESIGN_NEEDS_YOU_MAX_VISIBLE,
   REDESIGN_SIDEBAR_HOVER_CLOSE_DELAY_MS,
   REDESIGN_SIDEBAR_HOVER_OPEN_DELAY_MS,
+  REDESIGN_SIDEBAR_TRANSITION_MS,
   sortNeedsYouItems,
   type RedesignBotStatus,
   type RedesignSidebarBot,
@@ -74,6 +76,15 @@ function hostDotClass(status: 'online' | 'reconnecting' | 'offline'): string {
     case 'offline':
       return 'bg-destructive';
   }
+}
+
+function isEditableControl(target: HTMLElement): boolean {
+  return (
+    target instanceof HTMLInputElement ||
+    target instanceof HTMLTextAreaElement ||
+    target instanceof HTMLSelectElement ||
+    target.isContentEditable
+  );
 }
 
 /**
@@ -131,23 +142,55 @@ export function RedesignSidebar({
   const [uncontrolledHoverPeek, setUncontrolledHoverPeek] = useState(false);
 
   const pinned = controlledPinned ?? uncontrolledPinned;
+  // 外部切换 `pinned` 时在同一次渲染内清除非受控 `hoverPeek`，防止切回非固定态时残留一帧悬停展开。
+  const [prevPinnedState, setPrevPinnedState] = useState(pinned);
+  if (prevPinnedState !== pinned) {
+    setPrevPinnedState(pinned);
+    if (uncontrolledHoverPeek) {
+      setUncontrolledHoverPeek(false);
+    }
+  }
+
   const hoverPeek = controlledHoverPeek ?? uncontrolledHoverPeek;
 
-  const visualState: RedesignSidebarVisualState = pinned
-    ? 'pinned'
-    : hoverPeek
-      ? 'hover-peek'
-      : 'collapsed';
+  const visualState: RedesignSidebarVisualState = deriveSidebarVisualState(
+    pinned,
+    hoverPeek,
+  );
   const isExpanded = visualState !== 'collapsed';
 
   const sidebarRef = useRef<HTMLElement | null>(null);
   const openTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const animationFallbackTimerRef = useRef<ReturnType<
+    typeof setTimeout
+  > | null>(null);
   const pointerInsideRef = useRef(false);
+  const pointerInitiatedFocusRef = useRef(false);
+  const keyboardModalityRef = useRef(false);
   const suppressHoverUntilLeaveRef = useRef(false);
   const focusWithinRef = useRef(false);
   const draggingRef = useRef(false);
+  const prevPinnedEffectRef = useRef(pinned);
   const prevExpandedRef = useRef(isExpanded);
+  const animationActiveRef = useRef(false);
+  const lastReportedVisualStateRef =
+    useRef<RedesignSidebarVisualState>(visualState);
+  const onAnimationTransitionRef = useRef(onAnimationTransition);
+
+  useEffect(() => {
+    onAnimationTransitionRef.current = onAnimationTransition;
+  }, [onAnimationTransition]);
+
+  const notifyVisualState = useCallback(
+    (next: RedesignSidebarVisualState) => {
+      if (lastReportedVisualStateRef.current !== next) {
+        lastReportedVisualStateRef.current = next;
+        onVisualStateChange?.(next);
+      }
+    },
+    [onVisualStateChange],
+  );
 
   const setPinned = useCallback(
     (next: boolean) => {
@@ -155,8 +198,9 @@ export function RedesignSidebar({
         setUncontrolledPinned(next);
       }
       onPinnedChange?.(next);
+      notifyVisualState(deriveSidebarVisualState(next, false));
     },
-    [controlledPinned, onPinnedChange],
+    [controlledPinned, notifyVisualState, onPinnedChange],
   );
 
   const setHoverPeek = useCallback(
@@ -165,8 +209,9 @@ export function RedesignSidebar({
         setUncontrolledHoverPeek(next);
       }
       onHoverPeekChange?.(next);
+      notifyVisualState(deriveSidebarVisualState(pinned, next));
     },
-    [controlledHoverPeek, onHoverPeekChange],
+    [controlledHoverPeek, notifyVisualState, onHoverPeekChange, pinned],
   );
 
   const clearTimers = useCallback(() => {
@@ -180,7 +225,18 @@ export function RedesignSidebar({
     }
   }, []);
 
-  /** 判断当前是否存在任何锁展守卫（外部锁定、主机菜单打开、焦点在侧栏内、输入框聚焦、子菜单展开或正在拖拽）。 */
+  const releaseAnimation = useCallback(() => {
+    if (animationFallbackTimerRef.current !== null) {
+      clearTimeout(animationFallbackTimerRef.current);
+      animationFallbackTimerRef.current = null;
+    }
+    if (animationActiveRef.current) {
+      animationActiveRef.current = false;
+      onAnimationTransitionRef.current?.('end');
+    }
+  }, []);
+
+  /** 判断当前是否存在任何锁展守卫（外部锁定、主机菜单打开、键盘焦点/输入控件聚焦、子菜单展开或正在拖拽）。 */
   const hasActiveCollapseGuard = useCallback((): boolean => {
     if (lockExpanded || hostMenuOpen || draggingRef.current) {
       return true;
@@ -192,12 +248,8 @@ export function RedesignSidebar({
     if (!root) return false;
     const activeEl =
       typeof document !== 'undefined' ? document.activeElement : null;
-    if (activeEl && root.contains(activeEl)) {
-      if (
-        activeEl instanceof HTMLInputElement ||
-        activeEl instanceof HTMLTextAreaElement ||
-        activeEl instanceof HTMLSelectElement
-      ) {
+    if (activeEl instanceof HTMLElement && root.contains(activeEl)) {
+      if (isEditableControl(activeEl)) {
         return true;
       }
     }
@@ -225,18 +277,81 @@ export function RedesignSidebar({
     }, hoverCloseDelayMs);
   }, [hasActiveCollapseGuard, hoverCloseDelayMs, pinned, setHoverPeek]);
 
-  // 视觉三态变化时同步通知外部（如主顶栏隐藏/展示 Toggle Sidebar）。
+  // 追踪全局输入模态（键盘 vs 指针），区分键盘 Tab 聚焦与普通鼠标点击按钮。
   useEffect(() => {
-    onVisualStateChange?.(visualState);
-  }, [onVisualStateChange, visualState]);
+    const handleGlobalKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.key === 'Shift' ||
+        event.key === 'Control' ||
+        event.key === 'Alt' ||
+        event.key === 'Meta'
+      ) {
+        return;
+      }
+      keyboardModalityRef.current = true;
+      pointerInitiatedFocusRef.current = false;
+    };
+    const handleGlobalPointerDown = () => {
+      keyboardModalityRef.current = false;
+    };
+    document.addEventListener('keydown', handleGlobalKeyDown, true);
+    document.addEventListener('pointerdown', handleGlobalPointerDown, true);
+    return () => {
+      document.removeEventListener('keydown', handleGlobalKeyDown, true);
+      document.removeEventListener(
+        'pointerdown',
+        handleGlobalPointerDown,
+        true,
+      );
+    };
+  }, []);
 
-  // 宽变化触发原生网页冻结帧钩子（Phase 4A 预留）。
+  // 外部修改 `pinned` 时立即清理悬停定时器与残留受控 hoverPeek，并按当前指针位置更新重弹抑制。
   useEffect(() => {
-    if (prevExpandedRef.current !== isExpanded) {
-      prevExpandedRef.current = isExpanded;
-      onAnimationTransition?.('start');
+    if (prevPinnedEffectRef.current === pinned) return;
+    prevPinnedEffectRef.current = pinned;
+    clearTimers();
+    if (controlledHoverPeek) {
+      onHoverPeekChange?.(false);
     }
-  }, [isExpanded, onAnimationTransition]);
+    if (!pinned) {
+      suppressHoverUntilLeaveRef.current = pointerInsideRef.current;
+      focusWithinRef.current = false;
+    } else {
+      suppressHoverUntilLeaveRef.current = false;
+    }
+    notifyVisualState(deriveSidebarVisualState(pinned, false));
+  }, [
+    clearTimers,
+    controlledHoverPeek,
+    notifyVisualState,
+    onHoverPeekChange,
+    pinned,
+  ]);
+
+  // 宽变化触发原生网页冻结帧钩子（Phase 4A 预留），确保 start/end 在减动效、cancel 与卸载下严格成对释放。
+  useEffect(() => {
+    if (prevExpandedRef.current === isExpanded) return;
+    prevExpandedRef.current = isExpanded;
+    if (!animationActiveRef.current) {
+      animationActiveRef.current = true;
+      onAnimationTransitionRef.current?.('start');
+    }
+    const reducedMotion =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (reducedMotion) {
+      releaseAnimation();
+      return;
+    }
+    if (animationFallbackTimerRef.current !== null) {
+      clearTimeout(animationFallbackTimerRef.current);
+    }
+    animationFallbackTimerRef.current = setTimeout(() => {
+      releaseAnimation();
+    }, REDESIGN_SIDEBAR_TRANSITION_MS + 80);
+  }, [isExpanded, releaseAnimation]);
 
   // 外部守卫（lockExpanded / hostMenuOpen）释放时，若指针已离开且未固定则延时收回。
   useEffect(() => {
@@ -277,8 +392,14 @@ export function RedesignSidebar({
     };
   }, [clearTimers, hasActiveCollapseGuard, hoverPeek, pinned, setHoverPeek]);
 
-  // 组件卸载时彻底清理所有定时器，杜绝泄漏。
-  useEffect(() => clearTimers, [clearTimers]);
+  // 组件卸载时彻底清理所有定时器并成对释放进行中的冻结帧，杜绝泄漏。
+  useEffect(
+    () => () => {
+      clearTimers();
+      releaseAnimation();
+    },
+    [clearTimers, releaseAnimation],
+  );
 
   const handlePointerEnter = useCallback(
     (event: ReactPointerEvent<HTMLElement>) => {
@@ -318,24 +439,54 @@ export function RedesignSidebar({
     [hoverPeek, pinned, scheduleClose],
   );
 
-  const handlePointerDown = useCallback(
+  const handlePointerDownCapture = useCallback(
     (event: ReactPointerEvent<HTMLElement>) => {
-      if (event.pointerType !== 'touch') return;
-      if (!pinned && !hoverPeek) {
-        clearTimers();
-        setHoverPeek(true);
+      keyboardModalityRef.current = false;
+      pointerInitiatedFocusRef.current = true;
+      if (event.pointerType === 'touch') {
+        if (!pinned && !hoverPeek) {
+          clearTimers();
+          setHoverPeek(true);
+        }
+        return;
       }
+      pointerInsideRef.current = true;
     },
     [clearTimers, hoverPeek, pinned, setHoverPeek],
   );
 
-  const handleFocusCapture = useCallback(() => {
-    focusWithinRef.current = true;
-    if (closeTimerRef.current !== null) {
-      clearTimeout(closeTimerRef.current);
-      closeTimerRef.current = null;
-    }
+  const handlePointerUpCapture = useCallback(() => {
+    queueMicrotask(() => {
+      pointerInitiatedFocusRef.current = false;
+    });
   }, []);
+
+  const handleFocusCapture = useCallback(
+    (event: ReactFocusEvent<HTMLElement>) => {
+      const target = event.target;
+      if (!(target instanceof HTMLElement)) return;
+      const editable = isEditableControl(target);
+      let keyboardVisible = false;
+      if (!editable && !pointerInitiatedFocusRef.current) {
+        try {
+          keyboardVisible =
+            target.matches(':focus-visible') || keyboardModalityRef.current;
+        } catch {
+          keyboardVisible = keyboardModalityRef.current;
+        }
+      }
+      if (editable || keyboardVisible) {
+        focusWithinRef.current = true;
+        if (closeTimerRef.current !== null) {
+          clearTimeout(closeTimerRef.current);
+          closeTimerRef.current = null;
+        }
+      } else {
+        focusWithinRef.current = false;
+      }
+    },
+    [],
+  );
 
   const handleBlurCapture = useCallback(
     (event: ReactFocusEvent<HTMLElement>) => {
@@ -372,8 +523,8 @@ export function RedesignSidebar({
   const handleTogglePin = useCallback(() => {
     clearTimers();
     if (pinned) {
-      // 从固定态切收起时：立即收起并抑制即刻重弹，直到指针移出侧栏再进入。
-      suppressHoverUntilLeaveRef.current = true;
+      // 仅当指针当前位于侧栏内时抑制即刻重弹；键盘触发且指针在侧栏外时不误锁下次悬停。
+      suppressHoverUntilLeaveRef.current = pointerInsideRef.current;
       focusWithinRef.current = false;
       setHoverPeek(false);
       setPinned(false);
@@ -574,7 +725,8 @@ export function RedesignSidebar({
       aria-label={sidebarAriaLabel}
       onPointerEnter={handlePointerEnter}
       onPointerLeave={handlePointerLeave}
-      onPointerDown={handlePointerDown}
+      onPointerDownCapture={handlePointerDownCapture}
+      onPointerUpCapture={handlePointerUpCapture}
       onFocusCapture={handleFocusCapture}
       onBlurCapture={handleBlurCapture}
       onDragStartCapture={handleDragStartCapture}
@@ -584,16 +736,23 @@ export function RedesignSidebar({
           event.target === sidebarRef.current &&
           event.propertyName === 'width'
         ) {
-          onAnimationTransition?.('end');
+          releaseAnimation();
+        }
+      }}
+      onTransitionCancel={(event) => {
+        if (
+          event.target === sidebarRef.current &&
+          event.propertyName === 'width'
+        ) {
+          releaseAnimation();
         }
       }}
       className={cn(
         'relative z-[var(--z-sidebar)] flex h-full shrink-0 flex-col overflow-hidden bg-transparent select-none',
         'transition-[width] duration-[240ms] ease-[var(--ease-drawer)] motion-reduce:transition-none',
         isExpanded ? 'w-[272px]' : 'w-[72px]',
-        visualState === 'hover-peek'
-          ? 'border-r border-border'
-          : 'border-r border-transparent',
+        visualState === 'hover-peek' &&
+          'shadow-[inset_-1px_0_0_color-mix(in_srgb,var(--foreground)_10%,transparent)]',
         className,
       )}
     >
@@ -848,7 +1007,7 @@ export function RedesignSidebar({
             ) : (
               <span
                 aria-hidden="true"
-                className="h-px w-[20px] rounded-full bg-border"
+                className="h-px w-[20px] rounded-full bg-foreground/[0.12]"
               />
             )}
           </div>
@@ -856,14 +1015,16 @@ export function RedesignSidebar({
           {!hasAnyBots && isExpanded ? (
             <div
               data-testid="redesign-bots-empty"
-              className="flex items-center justify-between rounded-[8px] px-[13px] py-[10px] text-[12px] text-muted-foreground"
+              className="flex items-center justify-between gap-2 overflow-hidden rounded-[8px] px-[13px] py-[10px] text-[12px] whitespace-nowrap text-muted-foreground"
             >
-              <span>{pick({ zh: '还没有 Bot', en: 'No bots yet' })}</span>
+              <span className="truncate whitespace-nowrap">
+                {pick({ zh: '还没有 Bot', en: 'No bots yet' })}
+              </span>
               {onCreateBot ? (
                 <button
                   type="button"
                   onClick={onCreateBot}
-                  className="ello-press rounded-[6px] px-2 py-0.5 text-[11.5px] font-medium text-foreground hover:bg-foreground/[0.05]"
+                  className="ello-press shrink-0 rounded-[6px] px-2 py-0.5 text-[11.5px] font-medium whitespace-nowrap text-foreground hover:bg-foreground/[0.05]"
                 >
                   {createBotLabel}
                 </button>

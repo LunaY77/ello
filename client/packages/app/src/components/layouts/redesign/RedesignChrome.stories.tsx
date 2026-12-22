@@ -1,6 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import {
   useCallback,
+  useEffect,
   useMemo,
   useState,
   type CSSProperties,
@@ -8,6 +9,7 @@ import {
 } from 'react';
 
 import {
+  deriveSidebarVisualState,
   REDESIGN_SETTINGS_GROUPS,
   type RedesignBotGroup,
   type RedesignNeedsYouItem,
@@ -16,7 +18,7 @@ import {
   type RedesignSidebarBot,
   type RedesignSidebarMode,
   type RedesignSidebarNavItemId,
-  type RedesignSidebarVisualState,
+  type RedesignThemeMode,
   type RedesignZoomLevel,
 } from './redesign-chrome-types';
 import { RedesignLocaleContext, useRedesignI18n } from './redesign-i18n';
@@ -419,8 +421,9 @@ function InteractiveChromeShowcaseInner({
 }) {
   const { pick } = useRedesignI18n();
   const [pinned, setPinned] = useState(true);
-  const [visualState, setVisualState] =
-    useState<RedesignSidebarVisualState>('pinned');
+  const [hoverPeek, setHoverPeek] = useState(false);
+  // 与侧栏同步派生视觉三态，杜绝经由 useEffect 回传造成的单帧双 Toggle 按钮闪烁。
+  const visualState = deriveSidebarVisualState(pinned, hoverPeek);
   const [mode, setMode] = useState<RedesignSidebarMode>('workspace');
   const [activeNavId, setActiveNavId] =
     useState<RedesignSidebarNavItemId | null>(null);
@@ -431,6 +434,31 @@ function InteractiveChromeShowcaseInner({
   const [hasMacLights, setHasMacLights] = useState(true);
   const [dndEnabled, setDndEnabled] = useState(false);
   const [sessionMenuOpen, setSessionMenuOpen] = useState(false);
+  const [themeMode, setThemeMode] = useState<RedesignThemeMode>(() =>
+    typeof document !== 'undefined' &&
+    document.documentElement.classList.contains('dark')
+      ? 'dark'
+      : 'light',
+  );
+
+  // 同步 Storybook 顶栏主题工具切换，确保底栏太阳/月亮图标与实时主题一致。
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const root = document.documentElement;
+    const sync = () => {
+      setThemeMode(root.classList.contains('dark') ? 'dark' : 'light');
+    };
+    const observer = new MutationObserver(sync);
+    observer.observe(root, { attributes: true, attributeFilter: ['class'] });
+    return () => {
+      observer.disconnect();
+    };
+  }, []);
+
+  const handlePinnedChange = useCallback((next: boolean) => {
+    setPinned(next);
+    setHoverPeek(false);
+  }, []);
 
   const allBots = useMemo(
     () => [...SAMPLE_UNGROUPED_BOTS, ...groups.flatMap((group) => group.bots)],
@@ -503,8 +531,9 @@ function InteractiveChromeShowcaseInner({
       ) : (
         <RedesignSidebar
           pinned={pinned}
-          onPinnedChange={setPinned}
-          onVisualStateChange={setVisualState}
+          onPinnedChange={handlePinnedChange}
+          hoverPeek={hoverPeek}
+          onHoverPeekChange={setHoverPeek}
           activeNavId={activeNavId}
           onSelectNav={(id) => {
             setActiveNavId(id);
@@ -546,11 +575,13 @@ function InteractiveChromeShowcaseInner({
           onToggleDnd={() => {
             setDndEnabled((prev) => !prev);
           }}
+          themeMode={themeMode}
           onToggleTheme={() => {
             const root = document.documentElement;
             const nextDark = !root.classList.contains('dark');
             root.classList.toggle('dark', nextDark);
             root.style.colorScheme = nextDark ? 'dark' : 'light';
+            setThemeMode(nextDark ? 'dark' : 'light');
           }}
           onOpenSettings={() => {
             setMode('settings');
@@ -571,7 +602,7 @@ function InteractiveChromeShowcaseInner({
             sidebarVisualState={visualState}
             sidebarMode={mode}
             onToggleSidebar={() => {
-              setPinned((prev) => !prev);
+              handlePinnedChange(!pinned);
             }}
             canGoBack={historyIndex > 0}
             canGoForward={historyIndex < history.length - 1}
@@ -936,57 +967,68 @@ export const HoverPeek272: Story = {
 };
 
 export const PinnedExpanded272: Story = {
-  render: () => (
-    <WindowFrame
-      botAvatar="preset:lead"
-      showTrafficLights
-      width={1040}
-      height={680}
-    >
-      <RedesignSidebar
-        pinned
-        activeNavId={null}
-        needsYouItems={SAMPLE_NEEDS_YOU}
-        ungroupedBots={SAMPLE_UNGROUPED_BOTS}
-        groups={SAMPLE_GROUPS}
-        activeBotId="bot-lead"
-        quotaSlot={(ctx) => <QuotaSlotStub {...ctx} />}
-        host={{
-          id: 'local',
-          label: { zh: '本机', en: 'This Mac' },
-          status: 'online',
-        }}
-        simulateMacTrafficLights
-        isMac
-      />
-      <div className="flex min-w-0 flex-1 flex-col pr-[10px] pb-[10px]">
-        <RedesignTopBar
-          sidebarVisualState="pinned"
-          canGoBack
-          canGoForward
-          zoomLevel="session"
-          activeBot={{
-            id: 'bot-lead',
-            name: '主控',
-            avatar: 'preset:lead',
-            sessionCount: 10,
+  render: () => {
+    // 折叠态「质量与运维」排在「产品研发」之前，确保 740px 画布首屏直接呈现折叠分组头像栈与待处理数。
+    const pinnedGroups: readonly RedesignBotGroup[] = [
+      ...SAMPLE_GROUPS.filter((group) => group.id === 'grp-ops'),
+      ...SAMPLE_GROUPS.filter((group) => group.id !== 'grp-ops').map((group) =>
+        group.id === 'grp-product'
+          ? { ...group, bots: group.bots.slice(0, 2) }
+          : group,
+      ),
+    ];
+    return (
+      <WindowFrame
+        botAvatar="preset:lead"
+        showTrafficLights
+        width={1040}
+        height={740}
+      >
+        <RedesignSidebar
+          pinned
+          activeNavId={null}
+          needsYouItems={SAMPLE_NEEDS_YOU}
+          ungroupedBots={SAMPLE_UNGROUPED_BOTS}
+          groups={pinnedGroups}
+          activeBotId="bot-lead"
+          quotaSlot={(ctx) => <QuotaSlotStub {...ctx} />}
+          host={{
+            id: 'local',
+            label: { zh: '本机', en: 'This Mac' },
+            status: 'online',
           }}
-          activeSession={{
-            id: 'sess-main',
-            title: { zh: '主对话', en: 'Home Chat' },
-            source: { zh: '定时任务', en: 'Schedule' },
-          }}
-          backgroundProcessCount={2}
+          simulateMacTrafficLights
           isMac
         />
-        <main className="flex flex-1 flex-col rounded-paper bg-paper p-5 text-[13px] text-muted-foreground shadow-paper-lift">
-          Pinned 272px: filled left-pane icon at sidebar top-right, max 4 Needs
-          You rows + overflow trigger, collapsed QA group preserves avatar stack
-          &amp; pending count.
-        </main>
-      </div>
-    </WindowFrame>
-  ),
+        <div className="flex min-w-0 flex-1 flex-col pr-[10px] pb-[10px]">
+          <RedesignTopBar
+            sidebarVisualState="pinned"
+            canGoBack
+            canGoForward
+            zoomLevel="session"
+            activeBot={{
+              id: 'bot-lead',
+              name: '主控',
+              avatar: 'preset:lead',
+              sessionCount: 10,
+            }}
+            activeSession={{
+              id: 'sess-main',
+              title: { zh: '主对话', en: 'Home Chat' },
+              source: { zh: '定时任务', en: 'Schedule' },
+            }}
+            backgroundProcessCount={2}
+            isMac
+          />
+          <main className="flex flex-1 flex-col rounded-paper bg-paper p-5 text-[13px] text-muted-foreground shadow-paper-lift">
+            Pinned 272px: filled left-pane icon at sidebar top-right, max 4
+            Needs You rows + overflow trigger, collapsed QA group preserves
+            avatar stack &amp; pending count.
+          </main>
+        </div>
+      </WindowFrame>
+    );
+  },
 };
 
 export const SettingsDirectory12Plus1: Story = {
