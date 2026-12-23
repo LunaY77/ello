@@ -1,6 +1,6 @@
 import type { LocalizedText } from '@/lib/i18n';
 
-/** 配置页左侧子导航 6 大分区标识（与 v2.1 方案 A 对齐，预留纵向无限扩展能力）。 */
+/** 配置页左侧子导航 6 大分区标识（预留纵向扩展能力）。 */
 export type BotConfigSectionId =
   'general' | 'engine' | 'permissions' | 'connectors' | 'soul' | 'memory';
 
@@ -19,8 +19,8 @@ export type BotConfigConnectionState =
 
 /**
  * 权限模式（对齐 OpenAPI `BotPermissionMode`）：
- * UI 仅展示 3 档结构化单选块（`ask` / `accept_edits` / `full_access`），
- * 对历史落库的 `inherit` / `smart_auto` 做无损只读兼容展示。
+ * UI 展示 3 档结构化单选块（`ask` / `accept_edits` / `full_access`），
+ * 对扩展枚举值 `inherit` / `smart_auto` 做无损只读展示。
  */
 export type BotConfigPermissionMode =
   'ask' | 'accept_edits' | 'full_access' | 'inherit' | 'smart_auto';
@@ -242,35 +242,46 @@ export interface BotConfigViewProps {
   readonly initialSoulMode?: BotConfigDocMode;
   readonly initialMemoryTab?: BotConfigMemoryTab;
 
-  /** 业务写入与交互回调。 */
-  readonly onUpdateProfile?: (patch: BotConfigProfilePatch) => void;
+  /** 业务写入与交互回调（支持同步控制态与异步 Promise 回执，异步失败时不误闪已保存）。 */
+  readonly onUpdateProfile?: (
+    patch: BotConfigProfilePatch,
+  ) => void | Promise<void>;
   readonly onUploadAvatar?: (file?: File) => void;
-  readonly onDeleteBot?: (transferTargetId: string) => void;
-  readonly onToggleProjectGrant?: (projectId: string, linked: boolean) => void;
+  readonly onDeleteBot?: (transferTargetId: string) => void | Promise<void>;
+  readonly onToggleProjectGrant?: (
+    projectId: string,
+    linked: boolean,
+  ) => void | Promise<void>;
   readonly onChangeProjectAccessRole?: (
     projectId: string,
     role: BotConfigProjectAccessRole,
-  ) => void;
+  ) => void | Promise<void>;
   readonly onToggleConnectorAcl?: (
     connectorId: string,
     allowed: boolean,
-  ) => void;
+  ) => void | Promise<void>;
   readonly onOpenGlobalConnectors?: () => void;
-  readonly onToggleSkill?: (skillId: string, enabled: boolean) => void;
+  readonly onToggleSkill?: (
+    skillId: string,
+    enabled: boolean,
+  ) => void | Promise<void>;
   readonly onSaveSoul?: (nextContent: string) => void | Promise<void>;
-  readonly onForgetMemoryFact?: (factId: string) => void;
+  readonly onForgetMemoryFact?: (factId: string) => void | Promise<void>;
   readonly onRestoreMemoryFact?: (
     fact: BotConfigMemoryFact,
     index: number,
-  ) => void;
-  readonly onTidyMemory?: () => void;
+  ) => void | Promise<void>;
+  readonly onTidyMemory?: () => void | Promise<void>;
   readonly onCreateTopicNote?: () => void;
   readonly onSaveTopicNote?: (
     slug: string,
     nextContent: string,
   ) => void | Promise<void>;
   readonly onDeleteTopicNote?: (slug: string) => void | Promise<void>;
-  readonly onToggleTopicLock?: (slug: string, locked: boolean) => void;
+  readonly onToggleTopicLock?: (
+    slug: string,
+    locked: boolean,
+  ) => void | Promise<void>;
 
   readonly className?: string;
 }

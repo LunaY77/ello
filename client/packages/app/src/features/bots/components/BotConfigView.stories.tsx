@@ -306,8 +306,8 @@ function BotConfigStoryInner({
           {
             id: 'ny-1',
             title: {
-              zh: '确认 09-BotConfig v2.1 连接器范围',
-              en: 'Confirm 09-BotConfig v2.1 connector scope',
+              zh: '确认 Bot 配置连接器范围',
+              en: 'Confirm Bot config connector scope',
             },
             botId: 'bot-developer',
             botName: 'developer',

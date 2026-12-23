@@ -45,16 +45,22 @@ export interface BotConfigMemorySectionProps {
   readonly topicNotes: readonly BotConfigTopicNote[];
   readonly projectMemories: readonly BotConfigProjectMemory[];
   readonly initialTab?: BotConfigMemoryTab;
-  readonly onForgetFact?: (factId: string) => void;
-  readonly onRestoreFact?: (fact: BotConfigMemoryFact, index: number) => void;
-  readonly onTidyMemory?: () => void;
+  readonly onForgetFact?: (factId: string) => void | Promise<void>;
+  readonly onRestoreFact?: (
+    fact: BotConfigMemoryFact,
+    index: number,
+  ) => void | Promise<void>;
+  readonly onTidyMemory?: () => void | Promise<void>;
   readonly onCreateTopicNote?: () => void;
   readonly onSaveTopicNote?: (
     slug: string,
     nextContent: string,
   ) => void | Promise<void>;
   readonly onDeleteTopicNote?: (slug: string) => void | Promise<void>;
-  readonly onToggleTopicLock?: (slug: string, locked: boolean) => void;
+  readonly onToggleTopicLock?: (
+    slug: string,
+    locked: boolean,
+  ) => void | Promise<void>;
 }
 
 /**
@@ -92,6 +98,9 @@ export function BotConfigMemorySection({
   const [topicMode, setTopicMode] = useState<BotConfigTopicMode>('preview');
   const [topicDraft, setTopicDraft] = useState('');
   const [topicBaseline, setTopicBaseline] = useState('');
+  const [isSavingTopic, setIsSavingTopic] = useState(false);
+  const [inFlightTopicKey, setInFlightTopicKey] = useState<string | null>(null);
+  const [isTogglingLock, setIsTogglingLock] = useState(false);
 
   const [activeProjKey, setActiveProjKey] = useState(
     projectMemories[0]
@@ -99,27 +108,52 @@ export function BotConfigMemorySection({
       : '',
   );
 
+  const mountedRef = useRef(true);
   const topicGutterRef = useRef<HTMLDivElement>(null);
+  const latestFactsPropRef = useRef(facts);
   const prevFactsSignatureRef = useRef(serializeFactIds(facts));
-  const pendingLocalFactSignatureRef = useRef<string | null>(null);
+  const pendingFactSignaturesRef = useRef<string[]>([]);
+  const inFlightFactOpsRef = useRef(0);
   const prevTopicSlugRef = useRef<string | null>(null);
   const prevTopicContentRef = useRef<string>('');
+  const topicSavingRef = useRef(false);
+  const inFlightTopicKeyRef = useRef<string | null>(null);
+  const topicSaveSeqRef = useRef(0);
+  const lockTogglingRef = useRef(false);
 
-  // 外部 facts 变更时同步并清理遗忘撤销条；由本组件 forget/undo 触发的受控回流则保留撤销条
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  // 外部 facts 变更时同步并清理遗忘撤销条；由本组件连删/撤销触发的受控有序回流不打断后续乐观态与撤销条
+  useEffect(() => {
+    latestFactsPropRef.current = facts;
     const nextSignature = serializeFactIds(facts);
     if (nextSignature === prevFactsSignatureRef.current) {
-      setLocalFacts(facts);
+      if (inFlightFactOpsRef.current === 0) {
+        setLocalFacts(facts);
+      }
       return;
     }
     prevFactsSignatureRef.current = nextSignature;
-    setLocalFacts(facts);
-    if (pendingLocalFactSignatureRef.current === nextSignature) {
-      pendingLocalFactSignatureRef.current = null;
+
+    const matchIdx = pendingFactSignaturesRef.current.indexOf(nextSignature);
+    if (matchIdx >= 0) {
+      pendingFactSignaturesRef.current.splice(0, matchIdx + 1);
+      if (pendingFactSignaturesRef.current.length === 0) {
+        setLocalFacts(facts);
+      }
       return;
     }
-    pendingLocalFactSignatureRef.current = null;
-    setUndoSnapshot(null);
+
+    if (inFlightFactOpsRef.current === 0) {
+      pendingFactSignaturesRef.current = [];
+      setLocalFacts(facts);
+      setUndoSnapshot(null);
+    }
   }, [facts]);
 
   // 遗忘撤销条 6s 自动定时消失，卸载或重置时清理定时器
@@ -193,41 +227,159 @@ export function BotConfigMemorySection({
   const handleForget = (factId: string) => {
     const { nextFacts, snapshot } = forgetMemoryFactById(localFacts, factId);
     if (!snapshot) return;
-    pendingLocalFactSignatureRef.current = serializeFactIds(nextFacts);
+    const expectedSig = serializeFactIds(nextFacts);
     setLocalFacts(nextFacts);
     setUndoSnapshot(snapshot);
-    onForgetFact?.(factId);
+
+    if (!onForgetFact) return;
+    pendingFactSignaturesRef.current.push(expectedSig);
+    const pending = onForgetFact(factId);
+    if (pending && typeof pending.then === 'function') {
+      inFlightFactOpsRef.current += 1;
+      void pending.then(
+        () => {
+          inFlightFactOpsRef.current = Math.max(
+            0,
+            inFlightFactOpsRef.current - 1,
+          );
+        },
+        () => {
+          inFlightFactOpsRef.current = Math.max(
+            0,
+            inFlightFactOpsRef.current - 1,
+          );
+          const idx = pendingFactSignaturesRef.current.indexOf(expectedSig);
+          if (idx >= 0) {
+            pendingFactSignaturesRef.current.splice(idx, 1);
+          }
+          if (!mountedRef.current) return;
+          // 无论后续 refetch 是否成功或签名是否变化，PUT 失败都立即回滚本地列表并清理无效撤销条
+          if (inFlightFactOpsRef.current === 0) {
+            pendingFactSignaturesRef.current = [];
+            setLocalFacts(latestFactsPropRef.current);
+          } else {
+            setLocalFacts((prev) => restoreForgottenMemoryFact(prev, snapshot));
+          }
+          setUndoSnapshot((prev) =>
+            prev?.fact.id === snapshot.fact.id ? null : prev,
+          );
+        },
+      );
+    }
   };
 
   const handleUndoForget = () => {
     if (!undoSnapshot) return;
-    const restored = restoreForgottenMemoryFact(localFacts, undoSnapshot);
-    pendingLocalFactSignatureRef.current = serializeFactIds(restored);
+    const snapshotToRestore = undoSnapshot;
+    const restored = restoreForgottenMemoryFact(localFacts, snapshotToRestore);
+    const expectedSig = serializeFactIds(restored);
     setLocalFacts(restored);
-    onRestoreFact?.(undoSnapshot.fact, undoSnapshot.index);
     setUndoSnapshot(null);
+
+    if (!onRestoreFact) return;
+    pendingFactSignaturesRef.current.push(expectedSig);
+    const pending = onRestoreFact(
+      snapshotToRestore.fact,
+      snapshotToRestore.index,
+    );
+    if (pending && typeof pending.then === 'function') {
+      inFlightFactOpsRef.current += 1;
+      void pending.then(
+        () => {
+          inFlightFactOpsRef.current = Math.max(
+            0,
+            inFlightFactOpsRef.current - 1,
+          );
+        },
+        () => {
+          inFlightFactOpsRef.current = Math.max(
+            0,
+            inFlightFactOpsRef.current - 1,
+          );
+          const idx = pendingFactSignaturesRef.current.indexOf(expectedSig);
+          if (idx >= 0) {
+            pendingFactSignaturesRef.current.splice(idx, 1);
+          }
+          if (!mountedRef.current) return;
+          if (inFlightFactOpsRef.current === 0) {
+            pendingFactSignaturesRef.current = [];
+            setLocalFacts(latestFactsPropRef.current);
+          } else {
+            setLocalFacts(
+              (prev) =>
+                forgetMemoryFactById(prev, snapshotToRestore.fact.id).nextFacts,
+            );
+          }
+        },
+      );
+    }
   };
+
+  const currentTopicSaveKey = activeTopic
+    ? `${activeTopic.slug}\0${topicDraft}`
+    : null;
 
   const commitTopicSave = () => {
     if (!activeTopic) return;
     const draftToSave = topicDraft;
+    const saveKey = `${activeTopic.slug}\0${draftToSave}`;
+    // 防止连按 ⌘S 或连击保存按钮对同一份主题草稿重入触发自撞 409
+    if (topicSavingRef.current && inFlightTopicKeyRef.current === saveKey) {
+      return;
+    }
     if (!onSaveTopicNote) {
       setTopicBaseline(draftToSave);
       return;
     }
     const pending = onSaveTopicNote(activeTopic.slug, draftToSave);
     if (pending && typeof pending.then === 'function') {
+      const seq = topicSaveSeqRef.current + 1;
+      topicSaveSeqRef.current = seq;
+      topicSavingRef.current = true;
+      inFlightTopicKeyRef.current = saveKey;
+      setIsSavingTopic(true);
+      setInFlightTopicKey(saveKey);
       void pending.then(
         () => {
+          if (!mountedRef.current) return;
           setTopicBaseline(draftToSave);
+          if (topicSaveSeqRef.current === seq) {
+            topicSavingRef.current = false;
+            inFlightTopicKeyRef.current = null;
+            setIsSavingTopic(false);
+            setInFlightTopicKey(null);
+          }
         },
         () => {
-          // Keep dirty state on failed async save so user can retry.
+          if (!mountedRef.current) return;
+          if (topicSaveSeqRef.current === seq) {
+            topicSavingRef.current = false;
+            inFlightTopicKeyRef.current = null;
+            setIsSavingTopic(false);
+            setInFlightTopicKey(null);
+          }
         },
       );
       return;
     }
     setTopicBaseline(draftToSave);
+  };
+
+  const handleToggleLock = () => {
+    if (!activeTopic || !onToggleTopicLock || lockTogglingRef.current) return;
+    const pending = onToggleTopicLock(activeTopic.slug, !activeTopic.locked);
+    if (pending && typeof pending.then === 'function') {
+      lockTogglingRef.current = true;
+      setIsTogglingLock(true);
+      void pending
+        .catch(() => undefined)
+        .finally(() => {
+          lockTogglingRef.current = false;
+          if (mountedRef.current) {
+            setIsTogglingLock(false);
+          }
+        });
+    }
   };
 
   const handleTopicEditorKeyDown = (
@@ -353,7 +505,9 @@ export function BotConfigMemorySection({
             <button
               type="button"
               data-testid="memory-tidy-btn"
-              onClick={onTidyMemory}
+              onClick={() => {
+                void Promise.resolve(onTidyMemory?.()).catch(() => undefined);
+              }}
               className="ello-press inline-flex h-7 cursor-pointer items-center rounded-[var(--radius-sm)] border border-border bg-paper px-2.5 text-xs font-medium whitespace-nowrap text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-hover:hover:bg-foreground/[0.05]"
             >
               {pick({ zh: '整理索引', en: 'Tidy index' })}
@@ -519,13 +673,15 @@ export function BotConfigMemorySection({
                     <button
                       type="button"
                       data-testid="topic-lock-toggle-btn"
-                      onClick={() => {
-                        onToggleTopicLock?.(
-                          activeTopic.slug,
-                          !activeTopic.locked,
-                        );
-                      }}
-                      className="ello-press inline-flex h-5 cursor-pointer items-center gap-1 rounded-[var(--radius-xs)] border border-foreground/[0.07] bg-paper-inset px-[7px] text-2xs font-medium text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-hover:hover:text-foreground"
+                      disabled={isTogglingLock}
+                      aria-busy={isTogglingLock || undefined}
+                      onClick={handleToggleLock}
+                      className={cn(
+                        'ello-press inline-flex h-5 items-center gap-1 rounded-[var(--radius-xs)] border border-foreground/[0.07] bg-paper-inset px-[7px] text-2xs font-medium text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-hover:hover:text-foreground',
+                        isTogglingLock
+                          ? 'cursor-not-allowed opacity-60'
+                          : 'cursor-pointer',
+                      )}
                     >
                       {activeTopic.locked ? (
                         <Lock aria-hidden="true" className="size-[11px]" />
@@ -547,7 +703,9 @@ export function BotConfigMemorySection({
                           en: `Delete topic note ${activeTopic.slug}`,
                         })}
                         onClick={() => {
-                          void onDeleteTopicNote(activeTopic.slug);
+                          void Promise.resolve(
+                            onDeleteTopicNote(activeTopic.slug),
+                          ).catch(() => undefined);
                         }}
                         className="ello-press inline-grid size-5 cursor-pointer place-items-center rounded-[var(--radius-xs)] text-muted-foreground transition-[background-color,color] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-hover:hover:bg-destructive/10 pointer-hover:hover:text-destructive"
                       >
@@ -602,9 +760,18 @@ export function BotConfigMemorySection({
                       <button
                         type="button"
                         data-testid="topic-save-btn"
+                        disabled={
+                          isSavingTopic &&
+                          inFlightTopicKey === currentTopicSaveKey
+                        }
+                        aria-busy={isSavingTopic || undefined}
                         onClick={commitTopicSave}
                         className={cn(
-                          'ello-press inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[var(--radius-sm)] px-[11px] text-xs font-medium whitespace-nowrap transition-[background-color,color,border-color] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                          'ello-press inline-flex h-7 items-center gap-1.5 rounded-[var(--radius-sm)] px-[11px] text-xs font-medium whitespace-nowrap transition-[background-color,color,border-color,opacity] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                          isSavingTopic &&
+                            inFlightTopicKey === currentTopicSaveKey
+                            ? 'cursor-not-allowed opacity-60'
+                            : 'cursor-pointer',
                           topicDirty
                             ? 'bg-primary text-primary-foreground'
                             : 'border border-foreground/[0.07] bg-paper-inset text-muted-foreground pointer-hover:hover:text-foreground',

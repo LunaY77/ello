@@ -126,7 +126,7 @@ describe('bot-config-helpers (Node pure logic)', () => {
     ).toBe(true);
   });
 
-  it('resolves effort stops cleanly and handles extended/legacy permission values', () => {
+  it('resolves effort stops cleanly and handles extended permission values', () => {
     expect(normalizeEffortToStop('minimal')).toBe('low');
     expect(normalizeEffortToStop('ultra')).toBe('xhigh');
     expect(resolveEffectiveEffortStop('xhigh', ['none', 'low', 'medium'])).toBe(
@@ -147,7 +147,7 @@ describe('bot-config-helpers (Node pure logic)', () => {
     const mixed = [
       ...STORY_CONNECTORS,
       {
-        id: 'conn-legacy-slack',
+        id: 'conn-unsupported-slack',
         kind: 'slack' as unknown as BotConfigConnectorItem['kind'],
         name: 'Slack',
         connectionState: 'connected' as const,
@@ -155,7 +155,7 @@ describe('bot-config-helpers (Node pure logic)', () => {
         allowed: false,
       },
       {
-        id: 'conn-legacy-tg',
+        id: 'conn-unsupported-tg',
         kind: 'telegram' as unknown as BotConfigConnectorItem['kind'],
         name: 'Telegram',
         connectionState: 'disconnected' as const,
@@ -198,7 +198,7 @@ describe('bot-config-helpers (Node pure logic)', () => {
     expect(enLines).toBeGreaterThanOrEqual(140);
     expect(countDocumentLines('')).toBe(0);
 
-    // 校验团队角色名已 100% 切换为当前角色，不含已停用的 backend-dev / frontend-dev
+    // 校验团队角色名严格对齐标准 7 角色集合
     expect(STORY_SOUL_DOCUMENT.zh).not.toContain('backend-dev');
     expect(STORY_SOUL_DOCUMENT.zh).not.toContain('frontend-dev');
     expect(STORY_SOUL_DOCUMENT.en).not.toContain('backend-dev');
@@ -220,10 +220,12 @@ describe('bot-config-helpers (Node pure logic)', () => {
       ),
     ).toBe(true);
 
-    const inline = parseMarkdownInline('Use **Plan A** with `ello-server` now');
+    const inline = parseMarkdownInline(
+      'Use **CLI-Parity** with `ello-server` now',
+    );
     expect(inline).toEqual([
       { kind: 'text', text: 'Use ' },
-      { kind: 'strong', text: 'Plan A' },
+      { kind: 'strong', text: 'CLI-Parity' },
       { kind: 'text', text: ' with ' },
       { kind: 'code', text: 'ello-server' },
       { kind: 'text', text: ' now' },

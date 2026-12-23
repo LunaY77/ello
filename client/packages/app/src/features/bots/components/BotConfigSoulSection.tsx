@@ -45,9 +45,22 @@ export function BotConfigSoulSection({
   const [draft, setDraft] = useState(content);
   const [savedBaseline, setSavedBaseline] = useState(content);
   const [activeTocId, setActiveTocId] = useState<string | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
+  const [inFlightDraft, setInFlightDraft] = useState<string | null>(null);
 
   const gutterRef = useRef<HTMLDivElement>(null);
   const prevContentPropRef = useRef(content);
+  const mountedRef = useRef(true);
+  const savingRef = useRef(false);
+  const inFlightDraftRef = useRef<string | null>(null);
+  const saveSeqRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   // 从草稿与基线精确派生脏标记：改回与基线一致自动归零，异步保存或未传 onSave 时不回卷草稿
   const dirty = draft !== savedBaseline;
@@ -76,18 +89,41 @@ export function BotConfigSoulSection({
 
   const commitSave = () => {
     const draftToSave = draft;
+    // 防连按 ⌘S / 双击保存按钮对同一份草稿并发重入自撞 409
+    if (savingRef.current && inFlightDraftRef.current === draftToSave) {
+      return;
+    }
     if (!onSave) {
       setSavedBaseline(draftToSave);
       return;
     }
     const pending = onSave(draftToSave);
     if (pending && typeof pending.then === 'function') {
+      const seq = saveSeqRef.current + 1;
+      saveSeqRef.current = seq;
+      savingRef.current = true;
+      inFlightDraftRef.current = draftToSave;
+      setIsSaving(true);
+      setInFlightDraft(draftToSave);
       void pending.then(
         () => {
+          if (!mountedRef.current) return;
           setSavedBaseline(draftToSave);
+          if (saveSeqRef.current === seq) {
+            savingRef.current = false;
+            inFlightDraftRef.current = null;
+            setIsSaving(false);
+            setInFlightDraft(null);
+          }
         },
         () => {
-          // Keep dirty state on failed async save so user can retry or resolve conflict.
+          if (!mountedRef.current) return;
+          if (saveSeqRef.current === seq) {
+            savingRef.current = false;
+            inFlightDraftRef.current = null;
+            setIsSaving(false);
+            setInFlightDraft(null);
+          }
         },
       );
       return;
@@ -194,9 +230,14 @@ export function BotConfigSoulSection({
           <button
             type="button"
             data-testid="soul-save-btn"
+            disabled={isSaving && inFlightDraft === draft}
+            aria-busy={isSaving || undefined}
             onClick={commitSave}
             className={cn(
-              'ello-press inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[var(--radius-sm)] px-[11px] text-xs font-medium whitespace-nowrap transition-[background-color,color,border-color] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
+              'ello-press inline-flex h-7 items-center gap-1.5 rounded-[var(--radius-sm)] px-[11px] text-xs font-medium whitespace-nowrap transition-[background-color,color,border-color,opacity] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
+              isSaving && inFlightDraft === draft
+                ? 'cursor-not-allowed opacity-60'
+                : 'cursor-pointer',
               dirty
                 ? 'bg-primary text-primary-foreground'
                 : 'border border-foreground/[0.07] bg-paper-inset text-muted-foreground pointer-hover:hover:text-foreground',

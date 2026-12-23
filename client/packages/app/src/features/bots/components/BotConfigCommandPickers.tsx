@@ -560,7 +560,7 @@ export function ModelCommandPicker({
     [models, selectedModelId],
   );
 
-  // 每次打开基于重置后的空 query 重新计算高亮索引，避免读取上次旧 query 的陈旧位置
+  // 每次打开基于重置后的空 query 重新计算高亮索引，确保聚焦在当前选中模型位置
   useEffect(() => {
     if (open && !prevOpenRef.current) {
       setQuery('');

@@ -104,6 +104,8 @@ export {
   type LiveBotConfigViewProps,
 } from './components/LiveBotConfigView';
 export {
+  ALLOWED_AVATAR_MIME_TYPES,
+  AVATAR_ACCEPT_ATTR,
   buildBotConfigConnectors,
   buildTransferTargetOptions,
   computeNextAllowedSkills,
@@ -112,6 +114,8 @@ export {
   formatContextWindowLabel,
   GITHUB_POLICY_VIRTUAL_CONNECTOR_ID,
   inferModelProviderMeta,
+  isAllowedAvatarMime,
+  isRetryableBotRevisionConflict,
   KEEP_READONLY_TRANSFER_ID,
   mapBotFoldersToOptions,
   mapBotToConfigProfile,
@@ -127,10 +131,14 @@ export {
   normalizeSkillName,
   parseMemoryIndexFacts,
   removeMemoryFactLine,
+  RESERVED_TOPIC_NAMES,
   restoreMemoryFactLine,
+  sanitizeBotAvatarRef,
   stripMdSuffix,
   TOPIC_SLUG_RE,
+  validateMemoryTopicSlug,
   type ParsedMemoryFactEntry,
+  type TopicSlugValidationResult,
 } from './model/bot-config-mappers';
 export {
   useLiveBotConfig,

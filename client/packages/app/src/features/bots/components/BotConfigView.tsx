@@ -8,6 +8,8 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
+import { sanitizeBotAvatarRef } from '../model/bot-config-mappers';
+
 import { countDocumentLines, formatPureBotName } from './bot-config-helpers';
 import type {
   BotConfigHeaderTabId,
@@ -27,7 +29,7 @@ import { useRedesignI18n } from '@/components/layouts/redesign';
 import { cn } from '@/utils/cn';
 
 /**
- * Ello 桌面端「Bot 完整配置与人设/记忆工作区」（`Bots/BotConfig`，方案 A）：
+ * Ello 桌面端「Bot 完整配置与人设/记忆工作区」（`Bots/BotConfig`）：
  * - 顶栏极简 3 Tab（`会话 | 任务 | 配置`）+ 单头像纯名无 `@` 页头；
  * - 统一圆角 `--paper` 大画布内嵌 `192px` 无框分组子导航（`配置` 4 项 + 分隔线 + `人设与记忆` 2 项）；
  * - 响应式 `@container` 退让：`< 840px`（含 `720px`）左侧子导航自动变为顶部紧凑横向分区条，全页 `0px` 横向溢出。
@@ -85,13 +87,27 @@ export function BotConfigView({
     countDocumentLines(soulContent),
   );
   const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
+  const activeBotIdRef = useRef(profile.id);
+  activeBotIdRef.current = profile.id;
 
   useEffect(() => {
     setLiveSoulLines(countDocumentLines(soulContent));
   }, [soulContent]);
 
+  // 切换 Bot 时清理上一个 Bot 的「已保存」提示与定时器，杜绝跨 Bot 残影
   useEffect(() => {
+    setSavedSection(null);
+    if (savedTimerRef.current !== null) {
+      clearTimeout(savedTimerRef.current);
+      savedTimerRef.current = null;
+    }
+  }, [profile.id]);
+
+  useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       if (savedTimerRef.current !== null) {
         clearTimeout(savedTimerRef.current);
       }
@@ -100,6 +116,7 @@ export function BotConfigView({
 
   const activeSection = controlledSection ?? uncontrolledSection;
   const pureName = formatPureBotName(profile.name, profile.id);
+  const safeAvatarRef = sanitizeBotAvatarRef(profile.avatarRef);
 
   const selectSection = (next: BotConfigSectionId) => {
     if (controlledSection === undefined) {
@@ -119,12 +136,34 @@ export function BotConfigView({
     }, 1800);
   }, []);
 
-  const handleUpdateProfileWithFeedback = useCallback(
-    (sec: BotConfigSectionId, patch: BotConfigProfilePatch) => {
-      onUpdateProfile?.(patch);
+  // 异步写操作仅在 Promise 成功落盘且仍处于同一 Bot 时展示「已保存」，失败时绝不误闪
+  const runWithSavedFeedback = useCallback(
+    (sec: BotConfigSectionId, result: void | Promise<void>) => {
+      const targetBotId = profile.id;
+      if (result && typeof result.then === 'function') {
+        void result.then(
+          () => {
+            if (mountedRef.current && activeBotIdRef.current === targetBotId) {
+              flashSaved(sec);
+            }
+          },
+          () => {
+            // 写操作失败时由调用方展示错误提示，此处抑制「已保存」徽标
+          },
+        );
+        return;
+      }
       flashSaved(sec);
     },
-    [onUpdateProfile, flashSaved],
+    [flashSaved, profile.id],
+  );
+
+  const handleUpdateProfileWithFeedback = useCallback(
+    (sec: BotConfigSectionId, patch: BotConfigProfilePatch) => {
+      if (!onUpdateProfile) return;
+      runWithSavedFeedback(sec, onUpdateProfile(patch));
+    },
+    [onUpdateProfile, runWithSavedFeedback],
   );
 
   const headerTabs: readonly {
@@ -218,7 +257,7 @@ export function BotConfigView({
           <div className="flex min-w-0 items-center gap-[11px]">
             <BotAvatar
               botId={profile.id}
-              avatar={profile.avatarRef}
+              avatar={safeAvatarRef}
               name={pureName}
               size="md"
               className="size-9 rounded-[var(--radius-lg)]"
@@ -287,7 +326,7 @@ export function BotConfigView({
         </div>
       ) : null}
 
-      {/* 一体化圆角 --paper 大画布（方案 A：192px 左子导航 + 右侧独占画布） */}
+      {/* 一体化圆角 --paper 大画布（192px 左子导航 + 右侧独占画布） */}
       <main className="relative mx-2.5 mb-2.5 ml-1 flex min-h-0 flex-1 flex-col overflow-hidden rounded-[var(--radius-paper)] bg-paper shadow-[var(--paper-lift)] @[840px]:flex-row">
         {/* 左侧无框分组子导航（宽屏 192px 纵排；<840px 自动退让为顶部紧凑分区条） */}
         <nav
@@ -395,6 +434,7 @@ export function BotConfigView({
         >
           {activeSection === 'general' ? (
             <BotConfigGeneralSection
+              key={profile.id}
               profile={profile}
               folders={folders}
               transferTargets={transferTargets}
@@ -410,6 +450,7 @@ export function BotConfigView({
 
           {activeSection === 'engine' ? (
             <BotConfigEngineSection
+              key={profile.id}
               profile={profile}
               harnesses={harnesses}
               models={models}
@@ -424,6 +465,7 @@ export function BotConfigView({
 
           {activeSection === 'permissions' ? (
             <BotConfigPermissionsSection
+              key={profile.id}
               profile={profile}
               projects={projects}
               savedVisible={savedSection === 'permissions'}
@@ -431,35 +473,49 @@ export function BotConfigView({
                 handleUpdateProfileWithFeedback('permissions', patch);
               }}
               onToggleProjectGrant={(projectId, linked) => {
-                onToggleProjectGrant?.(projectId, linked);
-                flashSaved('permissions');
+                if (!onToggleProjectGrant) return;
+                runWithSavedFeedback(
+                  'permissions',
+                  onToggleProjectGrant(projectId, linked),
+                );
               }}
               onChangeProjectAccessRole={(projectId, role) => {
-                onChangeProjectAccessRole?.(projectId, role);
-                flashSaved('permissions');
+                if (!onChangeProjectAccessRole) return;
+                runWithSavedFeedback(
+                  'permissions',
+                  onChangeProjectAccessRole(projectId, role),
+                );
               }}
             />
           ) : null}
 
           {activeSection === 'connectors' ? (
             <BotConfigConnectorsSection
+              key={profile.id}
               connectors={connectors}
               skills={skills}
               savedVisible={savedSection === 'connectors'}
               onToggleConnectorAcl={(connectorId, allowed) => {
-                onToggleConnectorAcl?.(connectorId, allowed);
-                flashSaved('connectors');
+                if (!onToggleConnectorAcl) return;
+                runWithSavedFeedback(
+                  'connectors',
+                  onToggleConnectorAcl(connectorId, allowed),
+                );
               }}
               onOpenGlobalConnectors={onOpenGlobalConnectors}
               onToggleSkill={(skillId, enabled) => {
-                onToggleSkill?.(skillId, enabled);
-                flashSaved('connectors');
+                if (!onToggleSkill) return;
+                runWithSavedFeedback(
+                  'connectors',
+                  onToggleSkill(skillId, enabled),
+                );
               }}
             />
           ) : null}
 
           {activeSection === 'soul' ? (
             <BotConfigSoulSection
+              key={profile.id}
               content={soulContent}
               initialMode={initialSoulMode}
               onSave={onSaveSoul}
@@ -469,6 +525,7 @@ export function BotConfigView({
 
           {activeSection === 'memory' ? (
             <BotConfigMemorySection
+              key={profile.id}
               facts={memoryFacts}
               lastTidiedLabel={memoryLastTidiedLabel}
               topicNotes={topicNotes}

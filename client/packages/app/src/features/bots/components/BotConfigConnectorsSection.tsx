@@ -58,6 +58,13 @@ export function BotConfigConnectorsSection({
     () => filterSupportedConnectors(connectors),
     [connectors],
   );
+  const connectorCountByKind = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const conn of supportedConnectors) {
+      counts.set(conn.kind, (counts.get(conn.kind) ?? 0) + 1);
+    }
+    return counts;
+  }, [supportedConnectors]);
   const allowedConnectorsCount = supportedConnectors.filter(
     (c) => c.allowed && c.connectionState === 'connected',
   ).length;
@@ -141,11 +148,21 @@ export function BotConfigConnectorsSection({
               const connName = pick(conn.name);
               const transport = pick(conn.transportSummary);
               const isChecked = isConnected && conn.allowed;
+              // 多飞书实例时在 data-testid 上携带连接器 ID 唯一化，单实例保持简洁稳定键
+              const hasMultipleOfKind =
+                (connectorCountByKind.get(conn.kind) ?? 0) > 1;
+              const rowTestId = hasMultipleOfKind
+                ? `connector-row-${conn.kind}-${conn.id}`
+                : `connector-row-${conn.kind}`;
+              const switchTestId = hasMultipleOfKind
+                ? `connector-switch-${conn.kind}-${conn.id}`
+                : `connector-switch-${conn.kind}`;
 
               return (
                 <div
                   key={conn.id}
-                  data-testid={`connector-row-${conn.kind}`}
+                  data-testid={rowTestId}
+                  data-connector-id={conn.id}
                   className="flex min-h-[52px] flex-wrap items-center justify-between gap-3 border-b border-border-subtle py-2"
                 >
                   <div className="flex min-w-0 flex-1 items-center gap-2.5">
@@ -185,7 +202,7 @@ export function BotConfigConnectorsSection({
                     <button
                       type="button"
                       role="switch"
-                      data-testid={`connector-switch-${conn.kind}`}
+                      data-testid={switchTestId}
                       aria-checked={isChecked}
                       aria-label={connName}
                       disabled={!isConnected}

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  AVATAR_ACCEPT_ATTR,
   buildBotConfigConnectors,
   buildTransferTargetOptions,
   computeNextAllowedSkills,
@@ -8,8 +9,11 @@ import {
   formatContextWindowLabel,
   GITHUB_POLICY_VIRTUAL_CONNECTOR_ID,
   inferModelProviderMeta,
+  isAllowedAvatarMime,
+  isRetryableBotRevisionConflict,
   KEEP_READONLY_TRANSFER_ID,
   mapBotFoldersToOptions,
+  mapBotToConfigProfile,
   mapHarnessesToConfigOptions,
   mapHarnessesToModelOptions,
   mapProfilePatchToUpdateBotInput,
@@ -19,15 +23,18 @@ import {
   parseMemoryIndexFacts,
   removeMemoryFactLine,
   restoreMemoryFactLine,
+  sanitizeBotAvatarRef,
+  validateMemoryTopicSlug,
 } from './bot-config-mappers';
 
-import type {
-  Bot,
-  Connector,
-  GitHubConnectorStatusView,
-  HarnessInfo,
-  Project,
-  SkillDescriptor,
+import {
+  ApiError,
+  type Bot,
+  type Connector,
+  type GitHubConnectorStatusView,
+  type HarnessInfo,
+  type Project,
+  type SkillDescriptor,
 } from '@/lib/api';
 
 function makeBot(overrides: Partial<Bot> & { id: string; name: string }): Bot {
@@ -105,7 +112,7 @@ describe('bot-config-mappers (Node pure logic)', () => {
       makeBot({ id: 'bot_c', name: 'reviewer' }),
       makeBot({
         id: 'bot_archived',
-        name: 'legacy',
+        name: 'archived-bot',
         archived_at: '2026-12-10T00:00:00Z',
       }),
     ];
@@ -156,7 +163,7 @@ describe('bot-config-mappers (Node pure logic)', () => {
     });
   });
 
-  it('builds strictly GitHub + Feishu connectors even when DB has no kind="github" row and strips legacy kinds', () => {
+  it('builds strictly GitHub + Feishu connectors even when DB has no kind="github" row and strips unsupported kinds', () => {
     const feishu = makeConnector({
       id: 'conn_feishu_1',
       kind: 'feishu',
@@ -164,13 +171,13 @@ describe('bot-config-mappers (Node pure logic)', () => {
       app_id: 'cli_abc123',
       allowed_bot_ids: ['bot_a'],
     });
-    const legacySlack = makeConnector({
+    const unsupportedSlack = makeConnector({
       id: 'conn_slack_1',
       kind: 'slack',
       name: 'Slack',
       allowed_bot_ids: ['bot_a'],
     });
-    const legacyQq = makeConnector({
+    const unsupportedQq = makeConnector({
       id: 'conn_qq_1',
       kind: 'qq',
       name: 'QQ',
@@ -180,7 +187,7 @@ describe('bot-config-mappers (Node pure logic)', () => {
     // Case 1: No GitHub row in DB, policy defaults to mode="all"
     const withoutGhRow = buildBotConfigConnectors({
       botId: 'bot_a',
-      connectors: [feishu, legacySlack, legacyQq],
+      connectors: [feishu, unsupportedSlack, unsupportedQq],
       githubPolicy: { mode: 'all', allowed_bot_ids: [] },
       githubStatus: null,
     });
@@ -495,5 +502,172 @@ describe('bot-config-mappers (Node pure logic)', () => {
 
     const targets = buildTransferTargetOptions([bot], bot.id);
     expect(targets.map((t) => t.id)).toEqual([KEEP_READONLY_TRANSFER_ID]);
+  });
+
+  it('P1-1: enforces strict raster avatar MIME whitelist and sanitizes malicious avatar_ref payloads', () => {
+    expect(AVATAR_ACCEPT_ATTR).toBe(
+      'image/png,image/jpeg,image/webp,image/gif',
+    );
+    expect(isAllowedAvatarMime('image/png')).toBe(true);
+    expect(isAllowedAvatarMime('IMAGE/JPEG')).toBe(true);
+    expect(isAllowedAvatarMime('image/webp')).toBe(true);
+    expect(isAllowedAvatarMime('image/gif')).toBe(true);
+    expect(isAllowedAvatarMime('image/svg+xml')).toBe(false);
+    expect(isAllowedAvatarMime('')).toBe(false);
+    expect(isAllowedAvatarMime(null)).toBe(false);
+    expect(isAllowedAvatarMime('text/html')).toBe(false);
+
+    // Safe avatar references
+    expect(sanitizeBotAvatarRef('preset:turtle')).toBe('preset:turtle');
+    expect(sanitizeBotAvatarRef('preset:backend-reviewer')).toBe(
+      'preset:backend-reviewer',
+    );
+    expect(sanitizeBotAvatarRef('data:image/png;base64,iVBORw0KGgo=')).toBe(
+      'data:image/png;base64,iVBORw0KGgo=',
+    );
+    expect(
+      sanitizeBotAvatarRef('https://avatars.githubusercontent.com/u/1'),
+    ).toBe('https://avatars.githubusercontent.com/u/1');
+    expect(sanitizeBotAvatarRef('http://127.0.0.1:8080/avatar.png')).toBe(
+      'http://127.0.0.1:8080/avatar.png',
+    );
+    expect(sanitizeBotAvatarRef('/assets/bot-lead.png')).toBe(
+      '/assets/bot-lead.png',
+    );
+
+    // Malicious / disallowed payloads must be scrubbed to null
+    expect(
+      sanitizeBotAvatarRef('data:image/svg+xml;base64,PHN2Zz48L3N2Zz4='),
+    ).toBeNull();
+    expect(
+      sanitizeBotAvatarRef('data:image/svg+xml,<svg onload=alert(1)>'),
+    ).toBeNull();
+    expect(sanitizeBotAvatarRef('data:image/png;base64,')).toBeNull();
+    expect(sanitizeBotAvatarRef('javascript:alert(1)')).toBeNull();
+    expect(sanitizeBotAvatarRef('blob:https://example.com/123')).toBeNull();
+    expect(sanitizeBotAvatarRef('file:///etc/passwd')).toBeNull();
+    expect(sanitizeBotAvatarRef('http://evil.example/avatar.png')).toBeNull();
+    expect(
+      sanitizeBotAvatarRef('https://user:pass@evil.example/avatar.png'),
+    ).toBeNull();
+    expect(sanitizeBotAvatarRef('/assets/../secret.png')).toBeNull();
+    expect(sanitizeBotAvatarRef('/assets/xss.svg')).toBeNull();
+
+    // Render & PATCH mappers scrub untrusted avatar_ref
+    const maliciousBot = makeBot({
+      id: 'bot_xss',
+      name: 'xss',
+      avatar_ref: 'data:image/svg+xml;base64,PHN2Zz4=',
+    });
+    expect(mapBotToConfigProfile(maliciousBot).avatarRef).toBeNull();
+    expect(
+      mapProfilePatchToUpdateBotInput({ avatarRef: 'javascript:alert(1)' })
+        .avatar_ref,
+    ).toBeNull();
+  });
+
+  it('P1-4: retries ONLY revision 409 conflicts and excludes BOT_NAME_CONFLICT / non-version 409s', () => {
+    expect(
+      isRetryableBotRevisionConflict(
+        new ApiError(
+          409,
+          'REVISION_CONFLICT',
+          'Revision mismatch',
+          undefined,
+          true,
+        ),
+      ),
+    ).toBe(true);
+    expect(
+      isRetryableBotRevisionConflict(
+        new ApiError(409, 'B2013', 'Bot revision conflict', undefined, true),
+      ),
+    ).toBe(true);
+    expect(
+      isRetryableBotRevisionConflict(
+        new ApiError(
+          409,
+          'BOT_NAME_CONFLICT',
+          'Bot name already exists',
+          undefined,
+          false,
+        ),
+      ),
+    ).toBe(false);
+    // Even if a proxy omitted retryable (defaulting to true for 409), BOT_NAME_CONFLICT is never retried
+    expect(
+      isRetryableBotRevisionConflict(
+        new ApiError(
+          409,
+          'BOT_NAME_CONFLICT',
+          'Bot name already exists',
+          undefined,
+          true,
+        ),
+      ),
+    ).toBe(false);
+    expect(
+      isRetryableBotRevisionConflict(
+        new ApiError(409, 'B2009', 'Bot name already exists', undefined, false),
+      ),
+    ).toBe(false);
+    expect(
+      isRetryableBotRevisionConflict(
+        new ApiError(409, 'BOT_ARCHIVED', 'Bot archived', undefined, false),
+      ),
+    ).toBe(false);
+    expect(
+      isRetryableBotRevisionConflict(
+        new ApiError(500, 'INTERNAL', 'Internal error', undefined, true),
+      ),
+    ).toBe(false);
+  });
+
+  it('P2-1: aligns topic slug validation 1:1 with Go ValidateTopicName (64-char max + reserved names)', () => {
+    expect(validateMemoryTopicSlug('a')).toEqual({ ok: true, slug: 'a' });
+    expect(validateMemoryTopicSlug(`${'a'.repeat(64)}.md`)).toEqual({
+      ok: true,
+      slug: 'a'.repeat(64),
+    });
+    expect(validateMemoryTopicSlug('Release_Notes-2026.md')).toEqual({
+      ok: true,
+      slug: 'release_notes-2026',
+    });
+
+    // > 64 chars or invalid pattern
+    expect(validateMemoryTopicSlug('a'.repeat(65))).toEqual({
+      ok: false,
+      reason: 'pattern',
+    });
+    expect(validateMemoryTopicSlug('-leading-dash')).toEqual({
+      ok: false,
+      reason: 'pattern',
+    });
+    expect(validateMemoryTopicSlug('中文主题')).toEqual({
+      ok: false,
+      reason: 'pattern',
+    });
+
+    // Go reserved topic names & Windows reserved device names
+    for (const reserved of [
+      'memory',
+      'SOUL.md',
+      'index',
+      'inferred',
+      'snapshots',
+      'con',
+      'prn',
+      'aux',
+      'nul',
+      'com1',
+      'com9',
+      'lpt1',
+      'lpt9',
+    ]) {
+      expect(validateMemoryTopicSlug(reserved), reserved).toEqual({
+        ok: false,
+        reason: 'reserved',
+      });
+    }
   });
 });

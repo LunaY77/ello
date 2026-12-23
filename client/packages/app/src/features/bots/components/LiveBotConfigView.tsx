@@ -1,8 +1,8 @@
 import { Loader2, Lock, RefreshCw, WifiOff } from 'lucide-react';
-import { useId, useState, type SyntheticEvent } from 'react';
+import { useEffect, useId, useState, type SyntheticEvent } from 'react';
 import { useNavigate } from 'react-router';
 
-import { TOPIC_SLUG_RE, stripMdSuffix } from '../model/bot-config-mappers';
+import { validateMemoryTopicSlug } from '../model/bot-config-mappers';
 import {
   useLiveBotConfig,
   type CreateTopicNoteInput,
@@ -133,13 +133,18 @@ function NewTopicNoteDialog({
   const handleFormSubmit = (event: SyntheticEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (submitting) return;
-    const cleanSlug = stripMdSuffix(slug).toLowerCase();
-    if (!TOPIC_SLUG_RE.test(cleanSlug)) {
+    const slugCheck = validateMemoryTopicSlug(slug);
+    if (!slugCheck.ok) {
       setErrorText(
-        pick({
-          zh: '文件名仅允许小写字母、数字、连字符和下划线',
-          en: 'Slug must use lowercase letters, digits, hyphens, or underscores',
-        }),
+        slugCheck.reason === 'reserved'
+          ? pick({
+              zh: '该主题名称为系统保留字，请更换其他文件名',
+              en: 'This topic name is reserved; please choose another slug',
+            })
+          : pick({
+              zh: '文件名需为 1–64 位小写字母、数字、连字符或下划线，且以字母或数字开头',
+              en: 'Slug must be 1–64 lowercase ASCII characters ([a-z0-9_-]) starting with a letter or digit',
+            }),
       );
       return;
     }
@@ -153,7 +158,7 @@ function NewTopicNoteDialog({
     setSubmitting(true);
     setErrorText(null);
     void onSubmit({
-      slug: cleanSlug,
+      slug: slugCheck.slug,
       type,
       description,
       body,
@@ -344,7 +349,7 @@ function NewTopicNoteDialog({
 
 /**
  * 生产级 Bot 配置工作区容器：100% 对接真实 Go 控制面 API，零假数据、零占位。
- * 供 Phase 3A `/b/:botId?tab=about` 与独立路由直接嵌入复用。
+ * 供 `/b/:botId?tab=about` 与独立路由直接嵌入复用。
  */
 export function LiveBotConfigView({
   botId,
@@ -363,6 +368,11 @@ export function LiveBotConfigView({
   const { pick } = useRedesignI18n();
   const navigate = useNavigate();
   const [newTopicOpen, setNewTopicOpen] = useState(false);
+
+  // 切换 botId 时立即关闭并复位「新建主题笔记」弹窗，防止跨 Bot 误提交草稿
+  useEffect(() => {
+    setNewTopicOpen(false);
+  }, [botId]);
 
   const live = useLiveBotConfig(botId, { onDeleted });
 
@@ -438,38 +448,27 @@ export function LiveBotConfigView({
         initialMemoryTab={initialMemoryTab}
         onUpdateProfile={live.updateProfile}
         onUploadAvatar={live.uploadAvatar}
-        onDeleteBot={(targetId) => {
-          void live.deleteBot(targetId);
-        }}
-        onToggleProjectGrant={(projectId, linked) => {
-          void live.toggleProjectGrant(projectId, linked);
-        }}
-        onChangeProjectAccessRole={(projectId, role) => {
-          void live.changeProjectAccessRole(projectId, role);
-        }}
-        onToggleConnectorAcl={(connectorId, allowed) => {
-          void live.toggleConnectorAcl(connectorId, allowed);
-        }}
+        onDeleteBot={live.deleteBot}
+        onToggleProjectGrant={live.toggleProjectGrant}
+        onChangeProjectAccessRole={live.changeProjectAccessRole}
+        onToggleConnectorAcl={live.toggleConnectorAcl}
         onOpenGlobalConnectors={handleOpenGlobalConnectors}
         onToggleSkill={live.toggleSkill}
         onSaveSoul={live.saveSoul}
         onForgetMemoryFact={live.forgetMemoryFact}
         onRestoreMemoryFact={live.restoreMemoryFact}
-        onTidyMemory={() => {
-          void live.tidyMemory();
-        }}
+        onTidyMemory={live.tidyMemory}
         onCreateTopicNote={() => {
           setNewTopicOpen(true);
         }}
         onSaveTopicNote={live.saveTopicNote}
         onDeleteTopicNote={live.deleteTopicNote}
-        onToggleTopicLock={(slug, locked) => {
-          void live.toggleTopicLock(slug, locked);
-        }}
+        onToggleTopicLock={live.toggleTopicLock}
         className={className}
       />
 
       <NewTopicNoteDialog
+        key={botId}
         open={newTopicOpen}
         onOpenChange={setNewTopicOpen}
         onSubmit={live.createTopicNote}

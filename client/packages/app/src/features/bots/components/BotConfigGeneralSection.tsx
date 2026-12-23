@@ -2,6 +2,11 @@ import { BellOff, Check, ChevronsUpDown, Folder, Trash2 } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 
 import {
+  AVATAR_ACCEPT_ATTR,
+  sanitizeBotAvatarRef,
+} from '../model/bot-config-mappers';
+
+import {
   formatPureBotName,
   isImeComposingKeyEvent,
 } from './bot-config-helpers';
@@ -35,7 +40,7 @@ export interface BotConfigGeneralSectionProps {
   readonly savedVisible?: boolean;
   readonly onUpdateProfile: (patch: BotConfigProfilePatch) => void;
   readonly onUploadAvatar?: (file?: File) => void;
-  readonly onDeleteBot?: (transferTargetId: string) => void;
+  readonly onDeleteBot?: (transferTargetId: string) => void | Promise<void>;
 }
 
 /**
@@ -77,20 +82,23 @@ export function BotConfigGeneralSection({
   const lastCommittedNameRef = useRef(formatPureBotName(profile.name, ''));
   const prevBotIdRef = useRef(profile.id);
 
-  // 仅当切换 Bot 或外部 profile.name 非本地编辑更新（如切换语言）时同步名称输入框草稿
+  // 仅当切换 Bot 或外部 profile.name 非本地编辑更新（如切换语言）时同步名称输入框草稿并重置弹层/删除确认态
   useEffect(() => {
     const incomingPure = formatPureBotName(profile.name, '');
     if (profile.id !== prevBotIdRef.current) {
       prevBotIdRef.current = profile.id;
       lastCommittedNameRef.current = incomingPure;
       setNameDraft(profile.name.replace(/^@+/, ''));
+      setAvatarPopOpen(false);
+      setFolderPopOpen(false);
+      setDeleteConfirmOpen(initialDeleteConfirmOpen);
       return;
     }
     if (incomingPure !== lastCommittedNameRef.current) {
       lastCommittedNameRef.current = incomingPure;
       setNameDraft(profile.name.replace(/^@+/, ''));
     }
-  }, [profile.id, profile.name]);
+  }, [initialDeleteConfirmOpen, profile.id, profile.name]);
 
   useNativeBrowserOcclusion(avatarPopOpen || folderPopOpen);
 
@@ -136,7 +144,8 @@ export function BotConfigGeneralSection({
   const normalizedDraftName = formatPureBotName(nameDraft, '');
   const isNameEmpty = normalizedDraftName.length === 0;
   const pureName = formatPureBotName(profile.name, profile.id);
-  const normalizedAvatarKey = normalizeBotAvatarPresetKey(profile.avatarRef);
+  const safeAvatarRef = sanitizeBotAvatarRef(profile.avatarRef);
+  const normalizedAvatarKey = normalizeBotAvatarPresetKey(safeAvatarRef);
   const currentFolder =
     folders.find((f) => f.id === (profile.folderId ?? '')) ??
     folders[folders.length - 1];
@@ -238,7 +247,7 @@ export function BotConfigGeneralSection({
               <div className="flex items-center gap-3.5">
                 <BotAvatar
                   botId={profile.id}
-                  avatar={profile.avatarRef}
+                  avatar={safeAvatarRef}
                   name={pureName}
                   size="lg"
                   className="size-[52px] rounded-[var(--radius-xl)]"
@@ -310,7 +319,7 @@ export function BotConfigGeneralSection({
                   ref={fileInputRef}
                   data-testid="avatar-file-input"
                   type="file"
-                  accept="image/*"
+                  accept={AVATAR_ACCEPT_ATTR}
                   aria-hidden="true"
                   tabIndex={-1}
                   className="hidden"
@@ -737,7 +746,9 @@ export function BotConfigGeneralSection({
                       type="button"
                       data-testid="confirm-delete-bot-btn"
                       onClick={() => {
-                        onDeleteBot?.(effectiveTransferTargetId);
+                        void Promise.resolve(
+                          onDeleteBot?.(effectiveTransferTargetId),
+                        ).catch(() => undefined);
                         setDeleteConfirmOpen(false);
                       }}
                       className="ello-press inline-flex h-7 cursor-pointer items-center rounded-[var(--radius-sm)] bg-destructive px-3 text-xs font-semibold text-destructive-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"

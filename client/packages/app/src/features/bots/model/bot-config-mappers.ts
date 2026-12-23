@@ -25,6 +25,7 @@ import type {
 } from '../components/bot-config-types';
 
 import {
+  ApiError,
   isReasoningEffort,
   type Bot,
   type BotDetail,
@@ -51,11 +52,174 @@ export const GITHUB_POLICY_VIRTUAL_CONNECTOR_ID = '__github_policy__';
 /** 删除 Bot 时「不移交未完成任务、保留历史会话只读（`allow_orphan_archive=true`）」选项值。 */
 export const KEEP_READONLY_TRANSFER_ID = '__orphan__';
 
-/** 主题笔记合法 slug 校验正则（与后端 `ValidateTopicName` 保持 1:1 一致）。 */
-export const TOPIC_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,62}$/;
+/** 主题笔记合法 slug 校验正则（1–64 位，与后端 Go `ValidateTopicName` 保持 1:1 一致）。 */
+export const TOPIC_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+
+/** 后端 Go `ValidateTopicName` 与 Windows 设备名禁止的主题保留字集合（全小写匹配）。 */
+export const RESERVED_TOPIC_NAMES: ReadonlySet<string> = new Set([
+  'memory',
+  'soul',
+  'index',
+  'inferred',
+  'snapshots',
+  'con',
+  'prn',
+  'aux',
+  'nul',
+  'com1',
+  'com2',
+  'com3',
+  'com4',
+  'com5',
+  'com6',
+  'com7',
+  'com8',
+  'com9',
+  'lpt1',
+  'lpt2',
+  'lpt3',
+  'lpt4',
+  'lpt5',
+  'lpt6',
+  'lpt7',
+  'lpt8',
+  'lpt9',
+]);
+
+/** 主题文件名校验结果。 */
+export type TopicSlugValidationResult =
+  | { readonly ok: true; readonly slug: string }
+  | { readonly ok: false; readonly reason: 'pattern' | 'reserved' };
+
+/**
+ * 校验并规范化主题笔记 slug（1:1 对齐后端 Go `ValidateTopicName`）：
+ * 剥离可选 `.md` 后缀并转小写，校验 1–64 位 `[a-z0-9][a-z0-9_-]{0,63}` 且排除保留字及 Windows 设备名。
+ */
+export function validateMemoryTopicSlug(
+  rawSlug: string,
+): TopicSlugValidationResult {
+  const slug = stripMdSuffix(rawSlug).toLowerCase();
+  if (!TOPIC_SLUG_RE.test(slug)) {
+    return { ok: false, reason: 'pattern' };
+  }
+  if (RESERVED_TOPIC_NAMES.has(slug)) {
+    return { ok: false, reason: 'reserved' };
+  }
+  return { ok: true, slug };
+}
 
 /** 本地头像上传最大字节数（2 MiB）。 */
 export const MAX_AVATAR_BYTES = 2 * 1024 * 1024;
+
+/** 头像上传允许的安全位图 MIME 白名单（显式拒绝 `image/svg+xml` 与空 MIME）。 */
+export const ALLOWED_AVATAR_MIME_TYPES: ReadonlySet<string> = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+]);
+
+/** `<input type="file" accept=...>` 严格收窄的安全位图白名单属性。 */
+export const AVATAR_ACCEPT_ATTR = 'image/png,image/jpeg,image/webp,image/gif';
+
+const MAX_AVATAR_DATA_URL_CHARS = Math.ceil((MAX_AVATAR_BYTES * 4) / 3) + 64;
+const PRESET_AVATAR_RE = /^preset:[a-z0-9][a-z0-9_-]{0,63}$/i;
+const SAFE_RASTER_DATA_URL_RE =
+  /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/i;
+const SAFE_RELATIVE_RASTER_PATH_RE =
+  /^\/(?!\/)[A-Za-z0-9._/-]+\.(?:png|jpe?g|webp|gif)$/i;
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** 判断上传文件 MIME 类型是否属于安全位图白名单（显式拒绝空类型与 SVG）。 */
+export function isAllowedAvatarMime(mime: string | null | undefined): boolean {
+  if (!mime) return false;
+  return ALLOWED_AVATAR_MIME_TYPES.has(mime.trim().toLowerCase());
+}
+
+/**
+ * 清洗并验证 Bot `avatar_ref` 载荷，防御 SVG XSS / `javascript:` / 公网明文 HTTP 注入：
+ * 仅放行受控预设键（`preset:*`）、安全位图 Base64 DataURL（png/jpeg/webp/gif）、
+ * 无凭据的 `https://` 或本机回环 `http://` URL、以及安全站内位图相对路径。
+ */
+export function sanitizeBotAvatarRef(
+  avatarRef: string | null | undefined,
+): string | null {
+  if (!avatarRef) return null;
+  const trimmed = avatarRef.trim();
+  if (!trimmed || hasControlChar(trimmed)) return null;
+
+  if (PRESET_AVATAR_RE.test(trimmed)) {
+    return trimmed;
+  }
+
+  if (
+    trimmed.length <= MAX_AVATAR_DATA_URL_CHARS &&
+    SAFE_RASTER_DATA_URL_RE.test(trimmed)
+  ) {
+    return trimmed;
+  }
+
+  if (
+    SAFE_RELATIVE_RASTER_PATH_RE.test(trimmed) &&
+    !trimmed.includes('..') &&
+    !trimmed.includes('\\') &&
+    !trimmed.includes(':')
+  ) {
+    return trimmed;
+  }
+
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.username || parsed.password) return null;
+    if (parsed.protocol === 'https:') {
+      return trimmed;
+    }
+    if (
+      parsed.protocol === 'http:' &&
+      LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())
+    ) {
+      return trimmed;
+    }
+  } catch {
+    // 非法 URL 统一降级为 null，由渲染层回退至确定性内置预设头像
+  }
+
+  return null;
+}
+
+const RETRYABLE_BOT_REVISION_CONFLICT_CODES = new Set([
+  'REVISION_CONFLICT',
+  'CONFLICT_REVISION',
+  'B2013',
+]);
+
+/**
+ * 精准判断 `PATCH /v1/bots/{id}` 返回的 409 是否属于可单次自愈重试的乐观锁版本冲突：
+ * - 放行 `REVISION_CONFLICT` / `CONFLICT_REVISION` / `B2013` 或无细分码的可重试 409；
+ * - 严格排除 `BOT_NAME_CONFLICT` / `B2009` / `BOT_ARCHIVED` 等非版本业务冲突 409，杜绝盲目重放。
+ */
+export function isRetryableBotRevisionConflict(err: unknown): boolean {
+  if (!(err instanceof ApiError) || err.status !== 409) {
+    return false;
+  }
+  if (RETRYABLE_BOT_REVISION_CONFLICT_CODES.has(err.code)) {
+    return true;
+  }
+  if (err.code && err.code !== 'HTTP_409') {
+    return false;
+  }
+  return err.retryable;
+}
 
 const KNOWN_SKILL_PREFIXES = new Set([
   'builtin',
@@ -118,7 +282,7 @@ export function mapBotToConfigProfile(
     id: bot.id,
     name: formatPureBotName(bot.name, bot.id),
     role: bot.role,
-    avatarRef: bot.avatar_ref ?? null,
+    avatarRef: sanitizeBotAvatarRef(bot.avatar_ref),
     folderId: bot.folder_id ?? null,
     paused: bot.paused || !bot.enabled,
     muted: bot.muted,
@@ -173,7 +337,7 @@ export function mapProfilePatchToUpdateBotInput(
     out.role = patch.role;
   }
   if ('avatarRef' in patch) {
-    out.avatar_ref = patch.avatarRef ?? null;
+    out.avatar_ref = sanitizeBotAvatarRef(patch.avatarRef);
   }
   if ('folderId' in patch) {
     out.folder_id = patch.folderId ?? null;

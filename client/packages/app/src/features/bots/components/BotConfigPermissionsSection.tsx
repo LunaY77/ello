@@ -47,7 +47,7 @@ export interface BotConfigPermissionsSectionProps {
 /**
  * 3. `权限与工作区`（Permissions & Workspace）单栏表单（`max-w-[680px]`）：
  * - 3 档精致结构化权限单选卡（`每次询问 / ask`、`自动编辑 / accept_edits`、`完全放行 / full_access`），
- *   零灰色解释小字、零 `> 20px` 琥珀色大块铺底、零废弃布尔工具开关（`web`/`browser`/`terminal`/`tools_config`）；
+ *   零灰色解释小字、零 `> 20px` 琥珀色大块铺底、不暴露布尔工具开关；
  * - 真实 `computer_target`、`who_can_ask` 与 `projects: BotProjectGrant[]`（`读写 | 只读` + 添加/移除目录）。
  */
 export function BotConfigPermissionsSection({

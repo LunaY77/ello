@@ -291,7 +291,7 @@ describe('BotConfigView (jsdom component tests)', () => {
     ).not.toBeInTheDocument();
   });
 
-  it('enforces 3-tier permission modes with zero deprecated boolean tool switches and toggles workspace grants', () => {
+  it('enforces 3-tier permission modes with zero boolean tool switches and toggles workspace grants', () => {
     render(<ControlledBotConfigHarness defaultSection="permissions" />);
 
     const section = screen.getByTestId('bot-config-section-permissions');
@@ -308,7 +308,7 @@ describe('BotConfigView (jsdom component tests)', () => {
       'false',
     );
 
-    // 零废弃旧版布尔工具开关
+    // 不渲染布尔工具开关
     expect(section.textContent).not.toMatch(/tools_config/i);
     expect(within(section).queryAllByRole('switch')).toHaveLength(0);
 
@@ -723,5 +723,219 @@ describe('BotConfigView (jsdom component tests)', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('P1-2 / P2-2 / P2-3: isolates drafts across botId switches, disambiguates multi-Feishu testids, and suppresses Saved badge on failed async writes', async () => {
+    const botA: BotConfigProfile = {
+      ...createStoryDefaultProfile('zh-CN'),
+      id: 'bot_alpha',
+      name: 'Alpha',
+    };
+    const botB: BotConfigProfile = {
+      ...createStoryDefaultProfile('zh-CN'),
+      id: 'bot_beta',
+      name: 'Beta',
+    };
+    const multiConnectors: readonly BotConfigConnectorItem[] = [
+      STORY_CONNECTORS[0] ?? {
+        id: 'conn-gh',
+        kind: 'github',
+        name: 'GitHub',
+        connectionState: 'connected',
+        transportSummary: 'gh CLI',
+        allowed: true,
+      },
+      {
+        id: 'conn_feishu_cn',
+        kind: 'feishu',
+        name: '飞书国内',
+        connectionState: 'connected',
+        transportSummary: '长连接 · cli_cn',
+        allowed: true,
+      },
+      {
+        id: 'conn_feishu_intl',
+        kind: 'feishu',
+        name: 'Lark Global',
+        connectionState: 'connected',
+        transportSummary: '长连接 · cli_intl',
+        allowed: false,
+      },
+    ];
+
+    let resolveWrite: (() => void) | null = null;
+    let rejectWrite: ((err: Error) => void) | null = null;
+    const onUpdateProfile = vi.fn(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          resolveWrite = resolve;
+          rejectWrite = reject;
+        }),
+    );
+
+    const { rerender } = render(
+      <RedesignLocaleContext.Provider value="zh-CN">
+        <BotConfigView
+          profile={botA}
+          folders={STORY_FOLDERS}
+          harnesses={STORY_HARNESSES}
+          models={STORY_MODELS}
+          projects={STORY_PROJECTS}
+          connectors={multiConnectors}
+          skills={STORY_SKILLS}
+          soulContent="# Alpha Soul"
+          memoryFacts={STORY_MEMORY_FACTS}
+          topicNotes={[
+            {
+              slug: 'shared-slug.md',
+              category: '项目',
+              updatedAt: '2026-12-20',
+              locked: true,
+              content: '# Alpha Topic Content',
+            },
+          ]}
+          projectMemories={STORY_PROJECT_MEMORIES}
+          defaultSection="general"
+          onUpdateProfile={onUpdateProfile}
+        />
+      </RedesignLocaleContext.Provider>,
+    );
+
+    // P2-3: 异步写操作未完成前和失败时绝不同步误闪「已保存」
+    fireEvent.click(screen.getByTestId('general-paused-switch'));
+    const savedBadge = screen.getByText('已保存').parentElement;
+    expect(savedBadge?.className).toContain('opacity-0');
+    await act(async () => {
+      rejectWrite?.(new Error('500 failed'));
+      await Promise.resolve();
+    });
+    expect(savedBadge?.className).toContain('opacity-0');
+
+    // 写操作成功 resolve 后才展示「已保存」
+    fireEvent.click(screen.getByTestId('general-paused-switch'));
+    expect(savedBadge?.className).toContain('opacity-0');
+    await act(async () => {
+      resolveWrite?.();
+      await Promise.resolve();
+    });
+    expect(savedBadge?.className).toContain('opacity-100');
+
+    // 展开删除确认框，切换 botId 后必须自动复位关闭
+    fireEvent.click(screen.getByTestId('open-delete-bot-btn'));
+    expect(screen.getByTestId('delete-bot-confirm-box')).toBeInTheDocument();
+
+    // P2-2: 多飞书实例 data-testid 必须携带 connector ID 唯一化
+    fireEvent.click(screen.getByTestId('subnav-item-connectors'));
+    const connectorsList = screen.getByTestId('connectors-list');
+    expect(
+      within(connectorsList).getByTestId('connector-row-github'),
+    ).toBeInTheDocument();
+    expect(
+      within(connectorsList).getByTestId('connector-row-feishu-conn_feishu_cn'),
+    ).toBeInTheDocument();
+    expect(
+      within(connectorsList).getByTestId(
+        'connector-row-feishu-conn_feishu_intl',
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(connectorsList).getByTestId(
+        'connector-switch-feishu-conn_feishu_cn',
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(connectorsList).getByTestId(
+        'connector-switch-feishu-conn_feishu_intl',
+      ),
+    ).toBeInTheDocument();
+    const rowTestIds = Array.from(
+      connectorsList.querySelectorAll('[data-testid^="connector-row-"]'),
+    ).map((el) => el.getAttribute('data-testid'));
+    expect(new Set(rowTestIds).size).toBe(rowTestIds.length);
+
+    // P1-2: SOUL.md 与同名主题笔记草稿在切换 botId 时彻底隔离
+    fireEvent.click(screen.getByTestId('subnav-item-soul'));
+    fireEvent.click(screen.getByTestId('soul-mode-source'));
+    fireEvent.change(screen.getByTestId('soul-source-textarea'), {
+      target: { value: '# Alpha Unsaved Draft' },
+    });
+    expect(screen.getByTestId('soul-dirty-dot')).toBeInTheDocument();
+
+    rerender(
+      <RedesignLocaleContext.Provider value="zh-CN">
+        <BotConfigView
+          profile={botB}
+          folders={STORY_FOLDERS}
+          harnesses={STORY_HARNESSES}
+          models={STORY_MODELS}
+          projects={STORY_PROJECTS}
+          connectors={multiConnectors}
+          skills={STORY_SKILLS}
+          soulContent="# Beta Soul"
+          memoryFacts={STORY_MEMORY_FACTS}
+          topicNotes={[
+            {
+              slug: 'shared-slug.md',
+              category: '项目',
+              updatedAt: '2026-12-21',
+              locked: false,
+              content: '# Beta Topic Content',
+            },
+          ]}
+          projectMemories={STORY_PROJECT_MEMORIES}
+          defaultSection="general"
+          initialSoulMode="source"
+          onUpdateProfile={onUpdateProfile}
+        />
+      </RedesignLocaleContext.Provider>,
+    );
+
+    expect(
+      screen.getByTestId<HTMLTextAreaElement>('soul-source-textarea').value,
+    ).toBe('# Beta Soul');
+    expect(screen.queryByTestId('soul-dirty-dot')).not.toBeInTheDocument();
+
+    // 同名主题笔记草稿跨 Bot 切换同样隔离
+    fireEvent.click(screen.getByTestId('subnav-item-memory'));
+    fireEvent.click(screen.getByTestId('topic-mode-edit'));
+    fireEvent.change(screen.getByTestId('topic-editor-textarea'), {
+      target: { value: '# Beta Unsaved Topic Draft' },
+    });
+    expect(screen.getByTestId('topic-dirty-dot')).toBeInTheDocument();
+
+    rerender(
+      <RedesignLocaleContext.Provider value="zh-CN">
+        <BotConfigView
+          profile={botA}
+          folders={STORY_FOLDERS}
+          harnesses={STORY_HARNESSES}
+          models={STORY_MODELS}
+          projects={STORY_PROJECTS}
+          connectors={multiConnectors}
+          skills={STORY_SKILLS}
+          soulContent="# Alpha Soul"
+          memoryFacts={STORY_MEMORY_FACTS}
+          topicNotes={[
+            {
+              slug: 'shared-slug.md',
+              category: '项目',
+              updatedAt: '2026-12-20',
+              locked: true,
+              content: '# Alpha Topic Content',
+            },
+          ]}
+          projectMemories={STORY_PROJECT_MEMORIES}
+          defaultSection="general"
+          onUpdateProfile={onUpdateProfile}
+        />
+      </RedesignLocaleContext.Provider>,
+    );
+
+    expect(screen.getByTestId('memory-topics-panel')).toHaveTextContent(
+      'Alpha Topic Content',
+    );
+    expect(screen.getByTestId('memory-topics-panel').textContent).not.toContain(
+      'Beta Unsaved Topic Draft',
+    );
   });
 });
