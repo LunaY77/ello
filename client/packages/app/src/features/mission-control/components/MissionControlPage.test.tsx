@@ -89,7 +89,7 @@ function buildFixture(lang: 'zh' | 'en' = 'zh') {
     },
     {
       id: 'bot-paused',
-      name: isEn ? 'Legacy' : '旧迁移',
+      name: isEn ? 'Archive Ops' : '归档运维',
       avatar_ref: 'preset:ops',
       enabled: true,
       paused: true,
@@ -136,7 +136,7 @@ function buildFixture(lang: 'zh' | 'en' = 'zh') {
     title: isEn ? 'Paused bot pending task' : '已暂停 Bot 待确认事项',
     status: 'needs_you',
     owner_bot_id: 'bot-paused',
-    owner_bot_name: isEn ? 'Legacy' : '旧迁移',
+    owner_bot_name: isEn ? 'Archive Ops' : '归档运维',
     waiting_since: '2026-12-23T09:15:00.000Z',
   });
 
@@ -279,13 +279,13 @@ function buildFixture(lang: 'zh' | 'en' = 'zh') {
       waitLabel: isEn ? '5m' : '5 分钟',
       bot: {
         id: 'bot-paused',
-        name: isEn ? 'Legacy' : '旧迁移',
+        name: isEn ? 'Archive Ops' : '归档运维',
         avatar: 'preset:ops',
       },
       activities: [],
       question: {
         askId: 'ask-109',
-        prompt: isEn ? 'Archive legacy pipeline?' : '是否归档旧流水线？',
+        prompt: isEn ? 'Archive standby pipeline?' : '是否归档备用流水线？',
         options: [{ id: 'opt-yes', label: isEn ? 'Archive' : '归档' }],
         shortcutsEnabled: true,
       },
@@ -320,7 +320,7 @@ describe('MissionControlPage', () => {
     vi.restoreAllMocks();
   });
 
-  it('removes legacy right drawer, enforces owner-only avatars, zero @ prefix, and 2-level tree stems', async () => {
+  it('renders without right drawer, enforces owner-only avatars, zero @ prefix, and 2-level tree stems', async () => {
     const user = userEvent.setup();
     const fixture = buildFixture('zh');
 
@@ -335,7 +335,7 @@ describe('MissionControlPage', () => {
       />,
     );
 
-    // 1. Legacy drawer & "+ New Item" completely absent
+    // 1. Right drawer & "+ New Item" completely absent
     expect(screen.queryByTestId('mc-drawer-shell')).toBeNull();
     expect(screen.queryByText(/\+\s*New Item/i)).toBeNull();
     expect(screen.queryByTestId('deck-dialog')).toBeNull();
@@ -550,7 +550,7 @@ describe('MissionControlPage', () => {
     // B opens searchable multi-select Bot Popover with paused active Bot preserved
     await user.keyboard('b');
     const popover = screen.getByTestId('mc-bot-popover');
-    expect(within(popover).getByText(/旧迁移/)).toBeInTheDocument();
+    expect(within(popover).getByText(/归档运维/)).toBeInTheDocument();
     expect(within(popover).getByText(/已暂停/)).toBeInTheDocument();
 
     // Clicking option keeps Popover open for multi-select

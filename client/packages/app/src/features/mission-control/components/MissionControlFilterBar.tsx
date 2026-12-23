@@ -143,7 +143,7 @@ export interface MissionControlFilterBarProps {
 }
 
 /**
- * 改版全局任务页顶部单层筛选栏 + 按需出现的活态 Bot 快捷信号条（零 `+ New Item`）：
+ * 全局任务页顶部单层筛选栏 + 按需出现的活态 Bot 快捷信号条（零 `+ New Item`）：
  * - 第 1 行：左侧标题 + 实时活跃根项计数；右侧多选 Bot 触发器（`B` 键纵向可搜索 Popover，零横滑）+ 搜索框（`/` 聚焦）+ `活跃 / 全部` 分段切换；
  * - 第 2 行：仅当存在 `needs_you` 或 `in_progress` 的 Bot 时渲染活态快捷条，通过 `ResizeObserver` 动态裁宽并收拢溢出为 `+{K} 活跃`（绝不渲染 idle Bot）。
  */

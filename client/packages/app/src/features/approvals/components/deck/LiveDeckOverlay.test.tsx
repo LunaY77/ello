@@ -938,4 +938,122 @@ describe('LiveDeckOverlay', () => {
     });
     expect(dialog.textContent).not.toMatch(cjk);
   });
+
+  it('R2-1: isolates earlier and later transcript pagination abort controllers when triggered concurrently', async () => {
+    const backend = new FakeBackend();
+    backend.workItems = [];
+    backend.inbox = [];
+    const session = backend.addSession({ title: '双向并发翻页测试' });
+    backend.startRun(session.id, 'run_bi_page');
+    for (let i = 1; i <= 40; i += 1) {
+      if (i % 2 === 1) {
+        backend.appendOwnerMessage(session.id, `并发分页消息 #${i}`);
+      } else {
+        backend.appendItem(session.id, {
+          type: 'message',
+          role: 'assistant',
+          content: [{ type: 'output_text', text: `并发分页消息 #${i}` }],
+        });
+      }
+    }
+    backend.endRun(session.id);
+
+    const anchorRec = backend.recordsOf(session.id).find((r) => r.seq === 20);
+    if (!anchorRec) throw new Error('missing seq 20');
+    backend.workItems.push(
+      makeWorkItem({
+        id: 'wi_bi_page',
+        status: 'in_progress',
+        pending_inbox_count: 0,
+        pending_inbox_ids: [],
+        session_id: session.id,
+        source: {
+          session_id: session.id,
+          node_id: anchorRec.node_id ?? 'seq-20',
+          seq: anchorRec.seq,
+          reachable: true,
+        },
+      }),
+    );
+
+    const shell = createTestShell(backend);
+    const baseFetch = shell.shellOptions.fetch;
+    if (!baseFetch) throw new Error('missing fetch');
+
+    let releaseEarlier!: () => void;
+    let releaseLater!: () => void;
+    const earlierGate = new Promise<void>((resolve) => {
+      releaseEarlier = resolve;
+    });
+    const laterGate = new Promise<void>((resolve) => {
+      releaseLater = resolve;
+    });
+    let earlierSignal: AbortSignal | null | undefined;
+    let laterSignal: AbortSignal | null | undefined;
+
+    shell.shellOptions.fetch = async (input, init) => {
+      const url = new URL(
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url,
+      );
+      if (url.pathname === `/v1/sessions/${session.id}/records`) {
+        if (url.searchParams.has('before_seq')) {
+          earlierSignal = init?.signal;
+          await earlierGate;
+        } else if (url.searchParams.has('after_seq')) {
+          laterSignal = init?.signal;
+          await laterGate;
+        }
+      }
+      return baseFetch(input, init);
+    };
+
+    const user = userEvent.setup();
+    renderWithProviders(
+      <>
+        <LocationProbe />
+        <LiveDeckOverlay />
+      </>,
+      { route: '/mission-control', shell },
+    );
+
+    act(() => {
+      getOverlaysActions().openDeckItem('wi_bi_page');
+    });
+
+    const dialog = await screen.findByTestId('deck-dialog');
+    const transcript = await within(dialog).findByTestId(
+      'deck-readonly-transcript',
+    );
+    const loadEarlierBtn = await within(transcript).findByTestId(
+      'deck-transcript-load-earlier',
+    );
+    const loadLaterBtn = await within(transcript).findByTestId(
+      'deck-transcript-load-later',
+    );
+
+    // 并发点击「加载更早」与「加载后续」：两条请求互不中止
+    await user.click(loadEarlierBtn);
+    await user.click(loadLaterBtn);
+
+    expect(earlierSignal?.aborted).toBe(false);
+    expect(laterSignal?.aborted).toBe(false);
+
+    releaseEarlier();
+    releaseLater();
+
+    await waitFor(() => {
+      expect(transcript).toHaveTextContent('并发分页消息 #1');
+      expect(transcript).toHaveTextContent('并发分页消息 #40');
+    });
+    expect(
+      within(transcript).queryByTestId('deck-transcript-load-earlier'),
+    ).toBeNull();
+    expect(
+      within(transcript).queryByTestId('deck-transcript-load-later'),
+    ).toBeNull();
+  });
 });

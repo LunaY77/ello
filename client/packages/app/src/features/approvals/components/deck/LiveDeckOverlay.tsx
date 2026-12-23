@@ -317,7 +317,8 @@ function LiveDeckOverlaySession({
     Map<string, { fingerprint: string; key: string }>
   >(new Map());
   const transcriptReqSeqRef = useRef(0);
-  const paginationAbortRef = useRef<AbortController | null>(null);
+  const earlierPaginationAbortRef = useRef<AbortController | null>(null);
+  const laterPaginationAbortRef = useRef<AbortController | null>(null);
   const inFlightDecisionItemsRef = useRef<Set<string>>(new Set());
   const inFlightOverflowItemsRef = useRef<Set<string>>(new Set());
 
@@ -327,8 +328,10 @@ function LiveDeckOverlaySession({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      paginationAbortRef.current?.abort();
-      paginationAbortRef.current = null;
+      earlierPaginationAbortRef.current?.abort();
+      earlierPaginationAbortRef.current = null;
+      laterPaginationAbortRef.current?.abort();
+      laterPaginationAbortRef.current = null;
     };
   }, []);
 
@@ -569,11 +572,13 @@ function LiveDeckOverlaySession({
     : 'none';
 
   useEffect(() => {
-    // 无论是否切入无会话卡，始终递增请求序号并中止旧分页请求，杜绝旧卡滞后回包串台
+    // 无论是否切入无会话卡，始终递增请求序号并中止上下双向旧分页请求，杜绝旧卡滞后回包串台
     const reqSeq = transcriptReqSeqRef.current + 1;
     transcriptReqSeqRef.current = reqSeq;
-    paginationAbortRef.current?.abort();
-    paginationAbortRef.current = null;
+    earlierPaginationAbortRef.current?.abort();
+    earlierPaginationAbortRef.current = null;
+    laterPaginationAbortRef.current?.abort();
+    laterPaginationAbortRef.current = null;
 
     if (!shell || !targetSessionId) {
       setTranscriptSlice(EMPTY_SLICE);
@@ -645,9 +650,9 @@ function LiveDeckOverlaySession({
       if (firstSeq === undefined) return;
 
       const reqSeq = transcriptReqSeqRef.current;
-      paginationAbortRef.current?.abort();
+      earlierPaginationAbortRef.current?.abort();
       const controller = new AbortController();
-      paginationAbortRef.current = controller;
+      earlierPaginationAbortRef.current = controller;
       setTranscriptSlice((prev) => ({ ...prev, loadingEarlier: true }));
       try {
         const page = await shell.api.records(
@@ -672,15 +677,22 @@ function LiveDeckOverlaySession({
           loadingEarlier: false,
         }));
       } catch (err) {
-        if (
-          !mountedRef.current ||
-          transcriptReqSeqRef.current !== reqSeq ||
-          controller.signal.aborted
-        ) {
+        if (!mountedRef.current || transcriptReqSeqRef.current !== reqSeq) {
+          return;
+        }
+        if (controller.signal.aborted) {
+          // 若同向请求被外部中止且无更新的同向请求接管，确保复原 loadingEarlier 避免按钮永久转圈
+          if (earlierPaginationAbortRef.current === controller) {
+            setTranscriptSlice((prev) => ({ ...prev, loadingEarlier: false }));
+          }
           return;
         }
         setTranscriptSlice((prev) => ({ ...prev, loadingEarlier: false }));
         toast.error(describeError(err, locale).text);
+      } finally {
+        if (earlierPaginationAbortRef.current === controller) {
+          earlierPaginationAbortRef.current = null;
+        }
       }
     },
     [locale, shell, transcriptSlice],
@@ -694,9 +706,9 @@ function LiveDeckOverlaySession({
       if (lastSeq === undefined) return;
 
       const reqSeq = transcriptReqSeqRef.current;
-      paginationAbortRef.current?.abort();
+      laterPaginationAbortRef.current?.abort();
       const controller = new AbortController();
-      paginationAbortRef.current = controller;
+      laterPaginationAbortRef.current = controller;
       setTranscriptSlice((prev) => ({ ...prev, loadingLater: true }));
       try {
         const page = await shell.api.records(
@@ -721,15 +733,21 @@ function LiveDeckOverlaySession({
           loadingLater: false,
         }));
       } catch (err) {
-        if (
-          !mountedRef.current ||
-          transcriptReqSeqRef.current !== reqSeq ||
-          controller.signal.aborted
-        ) {
+        if (!mountedRef.current || transcriptReqSeqRef.current !== reqSeq) {
+          return;
+        }
+        if (controller.signal.aborted) {
+          if (laterPaginationAbortRef.current === controller) {
+            setTranscriptSlice((prev) => ({ ...prev, loadingLater: false }));
+          }
           return;
         }
         setTranscriptSlice((prev) => ({ ...prev, loadingLater: false }));
         toast.error(describeError(err, locale).text);
+      } finally {
+        if (laterPaginationAbortRef.current === controller) {
+          laterPaginationAbortRef.current = null;
+        }
       }
     },
     [locale, shell, transcriptSlice],

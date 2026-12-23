@@ -429,12 +429,12 @@ describe('deck-live-helpers', () => {
       'INBOX_ALREADY_RESOLVED',
       'Already resolved',
     );
-    const legacyConflict = new ApiError(409, 'B2013', 'Conflict');
+    const conflictCodeError = new ApiError(409, 'B2013', 'Conflict');
 
     expect(isIdempotencyConflictError(idemConflict)).toBe(true);
     expect(isDeckConflictError(idemConflict)).toBe(false);
     expect(isDeckConflictError(alreadyResolved)).toBe(true);
-    expect(isDeckConflictError(legacyConflict)).toBe(true);
+    expect(isDeckConflictError(conflictCodeError)).toBe(true);
 
     const fpRev1 = buildDecisionIdempotencyFingerprint([
       'decide',

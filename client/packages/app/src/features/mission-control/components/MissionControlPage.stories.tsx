@@ -426,7 +426,7 @@ function createRichDataset(pick: (v: { zh: string; en: string }) => string): {
       id: 'wi-096',
       title: pick({
         zh: '清理独立 HTTP fake-backend 进程脚本',
-        en: 'Retire legacy standalone HTTP fake-backend script',
+        en: 'Clean up standalone HTTP fake-backend script',
       }),
       status: 'cancelled',
       owner_bot_id: 'bot-ops',
@@ -657,8 +657,8 @@ function createRichDataset(pick: (v: { zh: string; en: string }) => string): {
           {
             id: 'opt-http',
             label: pick({
-              zh: '正向 HTTP（仅兼容旧脚本）',
-              en: 'Forward HTTP (legacy script compatibility)',
+              zh: '正向 HTTP（兼容外部脚本）',
+              en: 'Forward HTTP (external script compatibility)',
             }),
           },
         ],
@@ -1450,7 +1450,7 @@ function ManyBotsOverflowStory() {
       // 已暂停但名下仍有活跃待处理项的 Bot（必须保留并标注 (已暂停)）
       {
         id: 'b-12',
-        name: pick({ zh: '旧迁移', en: 'Legacy' }),
+        name: pick({ zh: '归档运维', en: 'Archive Ops' }),
         avatar_ref: 'preset:backend',
         enabled: true,
         paused: true,

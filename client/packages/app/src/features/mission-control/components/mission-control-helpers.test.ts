@@ -91,7 +91,7 @@ const BOTS: readonly MissionControlBot[] = [
     enabled: true,
     paused: false,
   },
-  { id: 'bot-paused-active', name: '旧迁移', enabled: true, paused: true },
+  { id: 'bot-paused-active', name: '归档运维', enabled: true, paused: true },
   { id: 'bot-paused-idle', name: '已停用', enabled: false, paused: true },
 ];
 
@@ -230,7 +230,7 @@ describe('mission-control-helpers (pure Node)', () => {
         title: 'Task A',
         status: 'needs_you',
         owner_bot_id: 'bot-paused-active',
-        owner_bot_name: '旧迁移',
+        owner_bot_name: '归档运维',
       }),
       makeItem({
         id: 'wi-2',

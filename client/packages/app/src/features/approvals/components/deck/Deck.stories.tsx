@@ -985,7 +985,7 @@ export const SubtasksDependenciesAndSwarm: Story = {
             name: pick({ zh: '主控', en: 'Lead' }),
             avatar: 'preset:lead',
           },
-          sessionId: 'sess-wave-orchestration',
+          sessionId: 'sess-release-orchestration',
           sessionTitle: pick({
             zh: '桌面端交付总控',
             en: 'Desktop delivery orchestration',
@@ -1082,7 +1082,7 @@ export const SubtasksDependenciesAndSwarm: Story = {
               }),
               timestampLabel: '10:15',
               source: {
-                sessionId: 'sess-wave-orchestration',
+                sessionId: 'sess-release-orchestration',
                 nodeId: 'ns-1',
                 seq: 3,
                 runId: 'run-sw-1',
@@ -1128,14 +1128,14 @@ export const SubtasksDependenciesAndSwarm: Story = {
             ],
           },
           sourceExcerpt: {
-            sessionId: 'sess-wave-orchestration',
+            sessionId: 'sess-release-orchestration',
             sessionTitle: pick({
               zh: '桌面端交付总控',
               en: 'Desktop delivery orchestration',
             }),
             state: 'anchored',
             anchor: {
-              sessionId: 'sess-wave-orchestration',
+              sessionId: 'sess-release-orchestration',
               nodeId: 'ns-1',
               seq: 3,
               runId: 'run-sw-1',
@@ -1449,7 +1449,7 @@ export const SourceDegradedStates: Story = {
         id: 'item-unanchored',
         title: pick({
           zh: '数据迁移任务：验证 SQLite WAL 检查点',
-          en: 'Legacy task: verify SQLite WAL checkpoint',
+          en: 'Unanchored task: verify SQLite WAL checkpoint',
         }),
         doneMeans: pick({
           zh: '早期创建的任务未记录原话位置，右栏停在会话末尾',
@@ -1462,7 +1462,7 @@ export const SourceDegradedStates: Story = {
           name: pick({ zh: '主控', en: 'Lead' }),
           avatar: 'preset:lead',
         },
-        sessionId: 'sess-legacy',
+        sessionId: 'sess-unanchored',
         sessionTitle: pick({
           zh: '存储引擎升级',
           en: 'Storage engine upgrade',
@@ -1477,7 +1477,7 @@ export const SourceDegradedStates: Story = {
             authorName: pick({ zh: '主控', en: 'Lead' }),
             text: pick({
               zh: '历史记录未保存精确原话锚点。',
-              en: 'Legacy entry was created before source anchor recording.',
+              en: 'This task was created without a source anchor link.',
             }),
             timestampLabel: '09:10',
           },
@@ -1507,7 +1507,7 @@ export const SourceDegradedStates: Story = {
           ],
         },
         sourceExcerpt: {
-          sessionId: 'sess-legacy',
+          sessionId: 'sess-unanchored',
           sessionTitle: pick({
             zh: '存储引擎升级',
             en: 'Storage engine upgrade',

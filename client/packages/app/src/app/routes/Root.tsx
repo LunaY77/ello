@@ -1054,17 +1054,17 @@ export default function RootRoute() {
     }
   }, [activeSpaceBackgroundProcesses, handleStopBackgroundProcess]);
 
-  // 桥接历史会话流遗留的 selectedItemId / pendingItemDetailId 写入，统一归口至全局唯一 LiveDeckOverlay
-  const legacySelectedItemId = useSelectedItemId();
-  const legacyPendingItemId = usePendingItemDetailId();
+  // 同步工作台选中工作项（selectedItemId / pendingItemDetailId）至全局唯一 LiveDeckOverlay
+  const workbenchSelectedItemId = useSelectedItemId();
+  const pendingItemDetailId = usePendingItemDetailId();
   useEffect(() => {
-    const targetId = legacyPendingItemId || legacySelectedItemId;
+    const targetId = pendingItemDetailId || workbenchSelectedItemId;
     if (!targetId) return;
     getOverlaysActions().openDeckItem(targetId);
     const wbActions = getWorkbenchActions();
-    if (legacySelectedItemId) wbActions.selectItem(null);
-    if (legacyPendingItemId) wbActions.setPendingItemDetailId(null);
-  }, [legacyPendingItemId, legacySelectedItemId]);
+    if (workbenchSelectedItemId) wbActions.selectItem(null);
+    if (pendingItemDetailId) wbActions.setPendingItemDetailId(null);
+  }, [pendingItemDetailId, workbenchSelectedItemId]);
 
   // 消费 store/overlays.ts 的强类型关闭当前焦点分屏激活非钉死标签请求（⌘W）
   const closeActiveTabRequestSeq = useCloseActiveTabRequestSeq();
