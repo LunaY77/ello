@@ -15,7 +15,10 @@ import RootRoute from './Root';
 import {
   acquirePtyEntry,
   destroyAllPtyEntries,
+  getBrowserSessionSnapshot,
   hasPtyPoolEntry,
+  resetBrowserSessionSnapshots,
+  setBrowserSessionSnapshot,
   usePtyStore,
 } from '@/features/workspace-panel';
 import type {
@@ -41,6 +44,7 @@ import {
 describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
   beforeEach(() => {
     destroyAllPtyEntries();
+    resetBrowserSessionSnapshots();
     localStorage.clear();
     getPrefsActions().setLocale('zh-CN');
     getPrefsActions().setRightPanelOpen(false);
@@ -58,7 +62,7 @@ describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
     vi.restoreAllMocks();
   });
 
-  it('preserves backend Agent PTY (never calls DELETE /v1/terminals/:id) when closing attached terminal tab via outer SpaceTabBar ×', async () => {
+  it('preserves backend Agent PTY (never calls DELETE /v1/terminals/:id) when closing attached terminal tab via split pane ×', async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
     const botId = SEED_BOT_IDS.devLead;
@@ -103,7 +107,7 @@ describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
       shell: createTestShell(backend),
     });
 
-    const closeBtn = await screen.findByTestId(`space-tab-close-${opened.id}`);
+    const closeBtn = await screen.findByTestId(`pane-tab-close-${opened.id}`);
     await user.click(closeBtn);
 
     await waitFor(() => {
@@ -139,19 +143,21 @@ describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
     wb.openHomeTab(botId);
     const draftTab = wb.openDraftTab(botId, '新子会话', 'primary');
     getComposerDraftsActions().clearDraft(`draft:${draftTab.id}`);
-    wb.openToolTab(
+    const openedFile = wb.openToolTab(
       botId,
       {
         kind: 'file',
         title: '__init__.py',
         filePath: sampleFile,
         worktreeId: SEED_WORKTREE_IDS.elloMain,
-        // 模拟极端情况：即使代码标签此前残留了 Home 的 sessionId，与草稿子会话配对时也绝不能错绑进 Home
-        sessionId: homeSessionId,
       },
       'secondary',
     );
     const spaceKey = botSpaceKey(botId);
+    // 模拟极端情况：即使代码标签此前残留了 Home 的 sessionId，与草稿子会话配对时也绝不能错绑进 Home
+    wb.updateSpaceTab(spaceKey, openedFile.id, {
+      sessionId: homeSessionId,
+    });
     const layout = getWorkbenchState().spacesByKey[spaceKey];
     if (!layout) throw new Error('expected space layout');
 
@@ -173,7 +179,7 @@ describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
       },
     );
 
-    const secondaryPane = screen.getByTestId('space-pane-secondary');
+    const secondaryPane = screen.getByTestId('split-pane-g-2');
     const line14 = await waitFor(() => {
       const el = secondaryPane.querySelector<HTMLElement>(
         '.code-line[data-line="14"]',
@@ -211,7 +217,7 @@ describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
     ).toBe(false);
 
     // 2. 在左分屏新建子会话草稿发送首条消息：必须建新 project 会话并把批注落盘关联到新子会话
-    const primaryPane = screen.getByTestId('space-pane-primary');
+    const primaryPane = screen.getByTestId('split-pane-g-1');
     const sendBtn = await waitFor(() => {
       const btn = within(primaryPane).getByRole('button', { name: '发送' });
       expect(btn).toBeEnabled();
@@ -422,6 +428,94 @@ describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
     expect(setUnreadBadge).toHaveBeenLastCalledWith({
       count: 0,
       hasNeedsYou: false,
+    });
+  });
+
+  it('opens running-terminal confirmation dialog on split pane × click and recycles browser keep-alive snapshot on close', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const botId = SEED_BOT_IDS.devLead;
+    const spaceKey = botSpaceKey(botId);
+
+    const wb = getWorkbenchActions();
+    wb.openHomeTab(botId);
+    const terminalTab = wb.openToolTab(
+      botId,
+      {
+        kind: 'terminal',
+        title: 'dev server',
+        terminalId: 'term_active_split_1',
+        leaseId: 'lease_active_dev_server',
+      },
+      'secondary',
+    );
+    const browserTab = wb.openToolTab(
+      botId,
+      {
+        kind: 'browser',
+        title: 'Docs',
+        browserTabId: 'btab_recycle_1',
+        url: 'https://example.com/docs',
+      },
+      'secondary',
+    );
+    setBrowserSessionSnapshot('btab_recycle_1', {
+      subTabs: [
+        {
+          browser_tab_id: 'btab_recycle_1',
+          url: 'https://example.com/docs',
+          title: 'Docs',
+        },
+      ],
+      activeSubTabId: 'btab_recycle_1',
+      history: ['https://example.com/docs'],
+      historyIndex: 0,
+      controlOwner: 'human',
+      controlEpoch: 1,
+    });
+
+    const shell = createTestShell(backend);
+    renderWithProviders(<RootRoute />, {
+      route: `/b/${botId}`,
+      shell,
+    });
+
+    // Clicking × on an active terminal split tab MUST prompt confirmation instead of silently closing
+    const closeTermBtn = await screen.findByTestId(
+      `pane-tab-close-${terminalTab.id}`,
+    );
+    await user.click(closeTermBtn);
+
+    const dialog = await screen.findByRole('dialog');
+    expect(
+      within(dialog).getByText('关闭正在运行的终端？'),
+    ).toBeInTheDocument();
+    // Terminal tab stays open until user confirms
+    expect(
+      getWorkbenchState().spacesByKey[spaceKey]?.secondary?.tabs.some(
+        (t) => t.id === terminalTab.id,
+      ),
+    ).toBe(true);
+
+    // Dismissing dialog keeps terminal tab alive
+    await user.click(within(dialog).getByRole('button', { name: '取消' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+    expect(
+      getWorkbenchState().spacesByKey[spaceKey]?.secondary?.tabs.some(
+        (t) => t.id === terminalTab.id,
+      ),
+    ).toBe(true);
+
+    // Closing browser tab via split × recycles its browser-session-store snapshot
+    expect(getBrowserSessionSnapshot('btab_recycle_1')).toBeDefined();
+    const closeBrowserBtn = screen.getByTestId(
+      `pane-tab-close-${browserTab.id}`,
+    );
+    await user.click(closeBrowserBtn);
+    await waitFor(() => {
+      expect(getBrowserSessionSnapshot('btab_recycle_1')).toBeUndefined();
     });
   });
 });

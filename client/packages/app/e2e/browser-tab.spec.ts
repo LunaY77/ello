@@ -34,9 +34,7 @@ async function connectAndOpenBrowser(page: Page, url: string, token: string) {
   await openBotHistoryChat(page, 'Dev Lead', 'AgentCatalog 权限审查');
 
   // Open Browser directly in the right split pane alongside the conversation
-  await page.getByTestId('space-tab-add-primary').click();
-  await expect(page.getByTestId('new-tab-launcher')).toBeVisible();
-  await page.getByTestId('launcher-split-browser').click();
+  await page.getByTestId('workbench-open-browser').click();
   await expect(page.getByTestId('browser-tab')).toBeVisible();
   const addressInput = page.getByLabel('页面地址');
   await addressInput.fill('localhost:5173');
@@ -473,7 +471,7 @@ test('embedded BrowserTab Desktop mode: screenshot to composer, in-page comment 
   const browserTab = page.getByTestId('browser-tab');
   await expect(browserTab).toHaveAttribute('data-browser-mode', 'desktop');
 
-  const desktopHost = page.locator('[data-browser-host="desktop"]');
+  const desktopHost = page.locator('[data-browser-host="desktop"]:visible');
   await expect(desktopHost).toHaveAttribute('data-browser-tab-id', /^btab_/);
   const tabId = await desktopHost.evaluate((el) =>
     el.getAttribute('data-browser-tab-id'),

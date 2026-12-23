@@ -14,6 +14,12 @@ import {
   type SpacePaneKey,
   type SpaceTab,
 } from '@/store/workbench';
+import {
+  findGroupByTab,
+  listGroups,
+  setActiveTabInGroup,
+} from '@/store/workbench-layout';
+import { protectedMainTabIdForSessionKey } from '@/store/workbench-space-sync';
 
 const LANDMARK_ORDER = [
   'app-rail',
@@ -244,7 +250,82 @@ export function useGlobalShortcuts(): void {
           if (!activeKey) return false;
           const parsed = parseSpaceKey(activeKey);
           const layout = wb.spacesByKey[activeKey];
+          const spaceV3 = wb.spacesV3ByKey[activeKey];
           const actions = getWorkbenchActions();
+
+          // 每会话二叉树分屏布局优先：聚焦或切回当前会话自己的终端分屏
+          const activeSessionKey = spaceV3?.activeSessionId ?? null;
+          const v3Layout = activeSessionKey
+            ? spaceV3?.layoutsBySessionId[activeSessionKey]
+            : undefined;
+          if (spaceV3 && activeSessionKey && v3Layout) {
+            const focusedGroupId =
+              spaceV3.focusedGroupIdBySessionId[activeSessionKey] ?? 'g-1';
+            const groups = listGroups(v3Layout);
+            const focusedGroup =
+              groups.find((g) => g.id === focusedGroupId) ?? groups[0];
+            const focusedTab = focusedGroup
+              ? spaceV3.tabsById[focusedGroup.active]
+              : undefined;
+            const mainTabId = protectedMainTabIdForSessionKey(activeSessionKey);
+            if (focusedTab?.kind === 'terminal') {
+              const mainGroup = findGroupByTab(v3Layout, mainTabId);
+              if (mainGroup) {
+                const next = setActiveTabInGroup(
+                  v3Layout,
+                  mainGroup.id,
+                  mainTabId,
+                );
+                if (next !== v3Layout) {
+                  actions.setSessionLayout(activeKey, activeSessionKey, next);
+                }
+                actions.setSessionFocusedGroup(
+                  activeKey,
+                  activeSessionKey,
+                  mainGroup.id,
+                );
+              }
+              return true;
+            }
+            const existingTermTab = groups
+              .flatMap((g) => g.tabs)
+              .map((tid) => spaceV3.tabsById[tid])
+              .find((tab) => tab?.kind === 'terminal');
+            if (existingTermTab) {
+              const termGroup = findGroupByTab(v3Layout, existingTermTab.id);
+              if (termGroup) {
+                const next = setActiveTabInGroup(
+                  v3Layout,
+                  termGroup.id,
+                  existingTermTab.id,
+                );
+                if (next !== v3Layout) {
+                  actions.setSessionLayout(activeKey, activeSessionKey, next);
+                }
+                actions.setSessionFocusedGroup(
+                  activeKey,
+                  activeSessionKey,
+                  termGroup.id,
+                );
+                return true;
+              }
+            }
+            actions.openToolTab(
+              parsed.id,
+              {
+                kind: 'terminal',
+                title: 'Terminal',
+                sessionId:
+                  !activeSessionKey.startsWith('home:') &&
+                  !activeSessionKey.startsWith('draft:')
+                    ? activeSessionKey
+                    : undefined,
+              },
+              'secondary',
+            );
+            return true;
+          }
+
           const focusedPane: SpacePaneKey =
             layout?.focusedPane === 'secondary' && layout.secondary
               ? 'secondary'
@@ -486,7 +567,7 @@ export function useGlobalShortcuts(): void {
           }
         }
 
-        // 3. ⌘T / ⌘W 标签新建与关闭（严格仅在前台可见 Bot Space 生效）
+        // 3. ⌘T 直接新建并进入会话；⌘W 关闭当前聚焦分屏的非主会话标签（严格仅在前台可见 Bot Space 生效）
         if (mod && !event.altKey && isBotSpaceViewActive()) {
           const wb = getWorkbenchState();
           const activeKey = wb.activeSpaceKey;
@@ -495,10 +576,35 @@ export function useGlobalShortcuts(): void {
             const lower = event.key.toLowerCase();
             if (lower === 't') {
               event.preventDefault();
-              getWorkbenchActions().openDraftTab(parsed.id);
+              navigateTo(paths.newChat.getHref(), false, { explicitNew: true });
               return;
             }
             if (lower === 'w') {
+              const spaceV3 = wb.spacesV3ByKey[activeKey];
+              const activeSessionKey = spaceV3?.activeSessionId ?? null;
+              const v3Layout = activeSessionKey
+                ? spaceV3?.layoutsBySessionId[activeSessionKey]
+                : undefined;
+              if (spaceV3 && activeSessionKey && v3Layout) {
+                const mainTabId =
+                  protectedMainTabIdForSessionKey(activeSessionKey);
+                const focusedGroupId =
+                  spaceV3.focusedGroupIdBySessionId[activeSessionKey] ?? 'g-1';
+                const groups = listGroups(v3Layout);
+                const focusedGroup =
+                  groups.find((g) => g.id === focusedGroupId) ?? groups[0];
+                const activeTabId = focusedGroup?.active;
+                if (activeTabId && activeTabId !== mainTabId) {
+                  event.preventDefault();
+                  getWorkbenchActions().requestCloseSplitTab(
+                    activeKey,
+                    activeSessionKey,
+                    activeTabId,
+                  );
+                }
+                // 聚焦主会话受保护叶节点时不回退到兼容分支，确保 ⌘W 绝不误关主会话跳回 Home
+                return;
+              }
               const layout = wb.spacesByKey[activeKey];
               const pane: SpacePaneKey =
                 layout?.focusedPane === 'secondary' && layout.secondary
@@ -509,7 +615,7 @@ export function useGlobalShortcuts(): void {
               const activeTab = paneState?.tabs.find(
                 (item) => item.id === paneState.activeTabId,
               );
-              // 对齐 Orca：仅当当前焦点分屏存在可关闭的非钉死标签时才认领并 preventDefault，否则放行系统关窗
+              // 仅当当前焦点分屏存在可关闭的非钉死标签时才认领并 preventDefault，否则放行系统关窗
               if (activeTab && !activeTab.pinned) {
                 event.preventDefault();
                 getOverlaysActions().requestCloseActiveTab();

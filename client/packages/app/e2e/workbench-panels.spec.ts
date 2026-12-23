@@ -154,10 +154,8 @@ test('Pure Bot Home / Bot Settings, zero Diff tab, rg Contents search, unified r
   await page.keyboard.press('Escape');
   await expect(page.getByTestId('bot-home-header')).toBeVisible();
 
-  // Open a File/Code tab via top SpaceTabBar '+' full-page launcher -> open real Go worktree Contents search
-  await page.getByTestId('space-tab-add-primary').click();
-  await expect(page.getByTestId('new-tab-launcher')).toBeVisible();
-  await page.getByTestId('launcher-split-open-file').click();
+  // Open a File/Code tab via top workbench bar -> open real Go worktree Contents search
+  await page.getByTestId('workbench-open-file').click();
   await page.getByRole('button', { name: '全文搜索' }).click();
   const searchInput = page.getByPlaceholder(/rg 全文检索/);
   await searchInput.fill('PermissionMode');
@@ -214,8 +212,8 @@ test('Pure Bot Home / Bot Settings, zero Diff tab, rg Contents search, unified r
   // Interrupt the running sleep process cleanly so shell returns idle before teardown
   await firstPane.getByRole('button', { name: 'Ctrl+C' }).click();
 
-  // Switch back to pinned Home tab cleanly (terminal stays alive in persistent pool)
-  await page.getByTestId('space-tab-pinned-home').click();
+  // Switch back to Bot Home cleanly (terminal stays alive in persistent pool)
+  await page.getByTestId('workbench-bot-home-btn').click();
 
   // Open Usage FinOps dialog via StatusBar quota chip -> T3 Code layout + real Go UsageReportResponse
   const todayUtc = new Date().toISOString().slice(0, 10);

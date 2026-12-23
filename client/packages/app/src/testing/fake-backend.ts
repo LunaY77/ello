@@ -61,6 +61,7 @@ import type {
   ReorderBotFoldersInput,
   Session,
   SessionCreateRequest,
+  SessionDelegationView,
   SessionEventType,
   SessionPatchRequest,
   SessionStreamEvent,
@@ -305,6 +306,7 @@ export class FakeBackend {
   workItemLinks: Record<string, WorkItemLinkView[]> = {};
   workItemDependencies: Record<string, WorkItemDependencyView[]> = {};
   botFolders: BotFolderView[] = [];
+  delegationsBySession: Record<string, SessionDelegationView[]> = {};
   devices: DeviceView[] = [];
   hosts: DesktopHostInfo[] = [];
   pairingCodes = new Map<string, PairingCodeResponse>();
@@ -3575,6 +3577,78 @@ export class FakeBackend {
         harness_ref_restored: true,
         revision: session.revision,
       });
+    }
+
+    if (sub === 'delegations' && req.method === 'GET') {
+      const explicit = this.delegationsBySession[sid] ?? [];
+      const seenSessionIds = new Set(explicit.map((item) => item.session_id));
+      const derived: SessionDelegationView[] = [];
+      for (const candidate of this.#sessions.values()) {
+        if (
+          candidate.parent_session_id !== sid ||
+          candidate.session_kind === 'btw' ||
+          seenSessionIds.has(candidate.id)
+        ) {
+          continue;
+        }
+        seenSessionIds.add(candidate.id);
+        const bot = this.bots.find((b) => b.id === candidate.bot_id);
+        const runStatus = candidate.active_run?.status;
+        const status: SessionDelegationView['status'] =
+          runStatus === 'waiting_for_user'
+            ? 'needs_you'
+            : runStatus === 'running' ||
+                runStatus === 'queued' ||
+                runStatus === 'waiting_for_peer'
+              ? 'running'
+              : runStatus === 'failed'
+                ? 'failed'
+                : 'completed';
+        const pendingChoice = this.inbox.find(
+          (inb) =>
+            inb.session_id === candidate.id &&
+            inb.state === 'pending' &&
+            (inb.kind === 'choice' || inb.kind === 'cmd'),
+        );
+        derived.push({
+          id: `dlg_${candidate.id}`,
+          session_id: candidate.id,
+          task_id: null,
+          bot_id: candidate.bot_id,
+          bot_name: bot?.name ?? candidate.bot_name,
+          bot_avatar_ref: bot?.avatar_ref ?? null,
+          origin_bot_name: session.bot_name || null,
+          title: candidate.title,
+          status: pendingChoice ? 'needs_you' : status,
+          current_activity: candidate.active_run?.current_activity ?? null,
+          started_at: candidate.created_at,
+          elapsed_seconds: 12,
+          branch: null,
+          sub_worker_count: 0,
+          brief: null,
+          pending_decision: pendingChoice
+            ? {
+                inbox_item_id: pendingChoice.id,
+                ask_id:
+                  typeof pendingChoice.payload.ask_id === 'string'
+                    ? pendingChoice.payload.ask_id
+                    : pendingChoice.id,
+                question:
+                  typeof pendingChoice.payload.question === 'string'
+                    ? pendingChoice.payload.question
+                    : pendingChoice.title,
+                options: Array.isArray(pendingChoice.payload.options)
+                  ? pendingChoice.payload.options.filter(
+                      (v): v is string => typeof v === 'string',
+                    )
+                  : [],
+                args_hash: pendingChoice.args_hash ?? null,
+                revision: pendingChoice.revision,
+              }
+            : null,
+        });
+      }
+      return jsonOk({ items: [...explicit, ...derived] });
     }
 
     if (sub === 'branches' && req.method === 'GET') {

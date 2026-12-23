@@ -36,7 +36,6 @@ import { DelegationStreamGroup, SessionActivityRunGroup } from './Delegation';
 import { extractDeliverables } from './deliverables';
 import { DraftView } from './DraftView';
 import { Markdown } from './Markdown';
-import { MergedSideChatNotice } from './MergedSideChatNotice';
 import { OutboxItem } from './OutboxItem';
 import { PendingMessage } from './PendingMessage';
 import { ProcessTimeline } from './ProcessTimeline';
@@ -74,6 +73,8 @@ import {
   formatDownloadBytes,
   isDownloadHandoffEvent,
   resolveHandoffReasonLabel,
+  SideQuestionFoldRow,
+  type SideQuestionFoldRowData,
 } from '@/features/workspace-panel';
 import { useI18n } from '@/hooks/use-i18n';
 import { useNow } from '@/hooks/use-now';
@@ -103,6 +104,7 @@ const NO_DRAFTS: readonly Draft[] = [];
 const NO_RUN_ERRORS: readonly StreamRunError[] = EMPTY_STREAM_RUN_ERRORS;
 const NO_OUTBOX: readonly OutboxRow[] = [];
 const NO_MERGED: readonly MergedSideChatReceipt[] = [];
+const NO_SIDE_QUESTIONS: readonly SideQuestionFoldRowData[] = [];
 const NO_PROMOTED: readonly SideChatTurn[] = [];
 const INITIAL_RECT = { width: 800, height: 600 };
 
@@ -139,6 +141,8 @@ interface Props {
   topNotice?: ReactNode;
   /** 回并至主线程尾部的 `btw` 旁路结论回执（保护前缀 KV Cache）。 */
   mergedSideChats?: readonly MergedSideChatReceipt[];
+  /** 当前会话尚未以持久化合并记录展示的 `/btw` 旁问折叠行（进行中/就绪/已带回结论/已转会话）。 */
+  sideQuestions?: readonly SideQuestionFoldRowData[];
   /** 点击已回并旁路回执里的“查看旁路记录”回调。 */
   onInspectSideChat?: (sideChatId: string) => void;
   /** 由 `btw` 无损转正带入的旁路轮次。 */
@@ -208,6 +212,7 @@ type VirtualEntry =
     }
   | { kind: 'tail-outbox'; key: string; row: OutboxRow }
   | { kind: 'merged-side-chat'; key: string; receipt: MergedSideChatReceipt }
+  | { kind: 'side-question-fold'; key: string; row: SideQuestionFoldRowData }
   | { kind: 'promoted-turns'; key: string; turns: readonly SideChatTurn[] }
   | { kind: 'draft'; key: string; draft: Draft }
   | { kind: 'live-approval'; key: string; approval: InboxItem }
@@ -346,6 +351,7 @@ export function Transcript({
   noiseLevel = 'show_all',
   topNotice,
   mergedSideChats = NO_MERGED,
+  sideQuestions = NO_SIDE_QUESTIONS,
   onInspectSideChat,
   promotedTurns = NO_PROMOTED,
   sentReplies,
@@ -573,6 +579,16 @@ export function Transcript({
       ),
     [mergedSideChats, persistedMergedSideChatIds],
   );
+  const visibleSideQuestionRows = useMemo(() => {
+    if (sideQuestions.length === 0) return NO_SIDE_QUESTIONS;
+    const mergedIds = new Set<string>(persistedMergedSideChatIds);
+    for (const receipt of unpersistedMergedSideChats) {
+      mergedIds.add(receipt.sideChatId);
+    }
+    return sideQuestions.filter(
+      (row) => !mergedIds.has(row.id) && !mergedIds.has(row.tabId),
+    );
+  }, [persistedMergedSideChatIds, sideQuestions, unpersistedMergedSideChats]);
   const shownDrafts = useMemo(
     () => visibleDrafts(drafts, transcript.records),
     [drafts, transcript.records],
@@ -756,6 +772,13 @@ export function Transcript({
         receipt,
       });
     }
+    for (const row of visibleSideQuestionRows) {
+      list.push({
+        kind: 'side-question-fold',
+        key: `side-question:${row.id}`,
+        row,
+      });
+    }
     for (const draft of draftPlacement.tail) {
       if (mergedLiveDraft && draft.id === mergedLiveDraft.id) continue;
       list.push({ kind: 'draft', key: `draft:${draft.id}`, draft });
@@ -793,6 +816,7 @@ export function Transcript({
     promotedTurns,
     sessionId,
     unpersistedMergedSideChats,
+    visibleSideQuestionRows,
     unpersistedRunErrors,
     liveBrowserHandoffs,
     outgoing,
@@ -1429,6 +1453,7 @@ export function Transcript({
             kind: 'fork',
             id: forkTabId,
             title: resolvedTitle,
+            sessionId,
             forkTab,
           },
           'secondary',
@@ -1756,9 +1781,28 @@ export function Transcript({
                       )}
                       {entry.kind === 'merged-side-chat' && (
                         <div className="mt-4">
-                          <MergedSideChatNotice
-                            receipt={entry.receipt}
-                            onInspectSideChat={onInspectSideChat}
+                          <SideQuestionFoldRow
+                            data={{
+                              id: entry.receipt.sideChatId,
+                              tabId: entry.receipt.sideChatId,
+                              question: entry.receipt.title,
+                              status: 'merged',
+                              conclusionSummary: entry.receipt.summary,
+                              turnCount: entry.receipt.turnCount,
+                            }}
+                            onOpen={(row) => {
+                              onInspectSideChat?.(row.id);
+                            }}
+                          />
+                        </div>
+                      )}
+                      {entry.kind === 'side-question-fold' && (
+                        <div className="mt-3">
+                          <SideQuestionFoldRow
+                            data={entry.row}
+                            onOpen={(row) => {
+                              onInspectSideChat?.(row.id);
+                            }}
                           />
                         </div>
                       )}

@@ -154,6 +154,7 @@ export function collectObservedLayoutElements(hostEl: Element): Element[] {
     '[data-landmark="main"]',
     '[data-testid="bots-workspace-pane"]',
     '[data-testid="bot-space-workspace"]',
+    '[data-testid="split-workbench-canvas"]',
     '[data-testid="space-pane-primary"]',
     '[data-testid="space-pane-secondary"]',
   ];

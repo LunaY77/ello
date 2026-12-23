@@ -43,6 +43,7 @@ import type {
   SearchMode,
   SearchResponse,
   Session,
+  SessionDelegationsResponse,
   SessionListResponse,
   SessionQuery,
   SkillListResponse,
@@ -393,6 +394,22 @@ export function useSessionQueue(sid: string | null) {
       return shell.api.listQueue(sid, signal);
     },
     enabled: shell !== null && Boolean(sid),
+  });
+  return { ...result, items: result.data?.items ?? [] };
+}
+
+/** 查询会话当前委派及 Swarm 队友实时摘要（`GET /v1/sessions/{sid}/delegations`）。 */
+export function useSessionDelegations(sid: string | null, enabled = true) {
+  const shell = useShell();
+  const result = useQuery<SessionDelegationsResponse>({
+    queryKey: queryKeys.sessionDelegations(sid ?? ''),
+    queryFn: ({ signal }) => {
+      if (!shell || !sid) throw new Error('Not connected');
+      return shell.api.listSessionDelegations(sid, signal);
+    },
+    enabled: shell !== null && Boolean(sid) && enabled,
+    staleTime: 15_000,
+    retry: false,
   });
   return { ...result, items: result.data?.items ?? [] };
 }

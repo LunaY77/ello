@@ -266,6 +266,10 @@ export function dispatchWorkbenchCommand(
   }
 
   const botId = explicitBotId;
+  const resolvedSessionId =
+    (typeof payload.session_id === 'string' && payload.session_id.trim()) ||
+    context.fallbackSessionId ||
+    null;
   const targetSpaceKey = botSpaceKey(botId);
   const routePath = resolveCurrentWorkbenchRoutePath(context.currentPathname);
   const userInTargetSpace = isViewingTargetBotSpace(
@@ -368,6 +372,7 @@ export function dispatchWorkbenchCommand(
       kind: tabKind,
       id: typeof payload.tab_id === 'string' ? payload.tab_id : undefined,
       title: typeof payload.title === 'string' ? payload.title : undefined,
+      sessionId: resolvedSessionId ?? undefined,
       url: typeof payload.url === 'string' ? payload.url : undefined,
       filePath,
       viewMode,

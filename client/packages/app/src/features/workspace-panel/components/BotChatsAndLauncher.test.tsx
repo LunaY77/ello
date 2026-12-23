@@ -8,7 +8,6 @@ import {
   parseBrowserAddress,
 } from './browser-types';
 import { BrowserTab } from './BrowserTab';
-import { NewTabLauncher } from './NewTabLauncher';
 
 import type { ElloDesktopBridge } from '@/lib/desktop';
 import {
@@ -24,7 +23,7 @@ import {
   renderWithProviders,
 } from '@/testing/RenderWithProviders';
 
-describe('BrowserTab external URL sync, file:// address parsing, NewTabLauncher & Workbench persistence', () => {
+describe('BrowserTab external URL sync, file:// address parsing & Workbench persistence', () => {
   beforeEach(() => {
     resetWorkbenchState();
   });
@@ -202,43 +201,7 @@ describe('BrowserTab external URL sync, file:// address parsing, NewTabLauncher 
     ).toBe(false);
   });
 
-  it('NewTabLauncher shows Open URL row on URL input and promotes launcher to BrowserTab on Enter', () => {
-    const actions = getWorkbenchActions();
-    actions.activateBotSpace('bot_launch', 'Home');
-    const launcher = actions.openLauncherTab(
-      'bot_launch',
-      'primary',
-      '新标签页',
-    );
-
-    const shell = createTestShell();
-    renderWithProviders(
-      <NewTabLauncher
-        botId="bot_launch"
-        launcherTabId={launcher.id}
-        targetPane="primary"
-        worktreeId={null}
-      />,
-      { shell },
-    );
-
-    const input = screen.getByTestId('new-tab-launcher-input');
-    fireEvent.change(input, { target: { value: 'localhost:5173' } });
-    expect(screen.getByTestId('launcher-row-open-url')).toBeInTheDocument();
-
-    fireEvent.keyDown(input, { key: 'Enter' });
-    const tabs =
-      getWorkbenchState().spacesByKey[botSpaceKey('bot_launch')]?.primary
-        .tabs ?? [];
-    expect(tabs.some((t) => t.kind === 'launcher')).toBe(false);
-    expect(
-      tabs.some(
-        (t) => t.kind === 'browser' && t.url === 'http://localhost:5173',
-      ),
-    ).toBe(true);
-  });
-
-  it('NewTabLauncher forwards contextSessionId and worktreeId to promoted File/Terminal tabs and preserves them across persistence', () => {
+  it('forwards contextSessionId and worktreeId on File/Terminal tool tabs and preserves them across persistence', () => {
     const actions = getWorkbenchActions();
     actions.activateBotSpace('bot_wt', 'Home');
     actions.openSessionTab({
@@ -247,27 +210,18 @@ describe('BrowserTab external URL sync, file:// address parsing, NewTabLauncher 
       title: 'Bound Child Session',
       pane: 'primary',
     });
-    const launcher = actions.openLauncherTab('bot_wt', 'primary', '新标签页');
-    expect(launcher.returnTabId).toBe('session:sess_child_wt');
 
-    const shell = createTestShell();
-    renderWithProviders(
-      <NewTabLauncher
-        botId="bot_wt"
-        launcherTabId={launcher.id}
-        targetPane="primary"
-        contextSessionId="sess_child_wt"
-        worktreeId="wt_demo_1"
-        worktreePath="/tmp/demo-repo"
-      />,
-      { shell },
+    const openedFile = actions.openToolTab(
+      'bot_wt',
+      {
+        kind: 'file',
+        title: '代码',
+        sessionId: 'sess_child_wt',
+        worktreeId: 'wt_demo_1',
+      },
+      'secondary',
     );
-
-    fireEvent.click(screen.getByTestId('launcher-row-open-file'));
-    const promotedFile = getWorkbenchState().spacesByKey[
-      botSpaceKey('bot_wt')
-    ]?.primary.tabs.find((t) => t.kind === 'file');
-    expect(promotedFile).toMatchObject({
+    expect(openedFile).toMatchObject({
       kind: 'file',
       sessionId: 'sess_child_wt',
       worktreeId: 'wt_demo_1',
@@ -278,15 +232,14 @@ describe('BrowserTab external URL sync, file:// address parsing, NewTabLauncher 
     const rehydrated = sanitizeWorkbenchSpacesSnapshot(persisted);
     const hydratedFile = rehydrated.spacesByKey[
       botSpaceKey('bot_wt')
-    ]?.primary.tabs.find((t) => t.kind === 'file');
+    ]?.secondary?.tabs.find((t) => t.kind === 'file');
     expect(hydratedFile).toMatchObject({
       kind: 'file',
       sessionId: 'sess_child_wt',
       worktreeId: 'wt_demo_1',
     });
 
-    // Even when a caller promotes launcher -> terminal without explicit sessionId,
-    // promoteLauncherTab inherits sessionId from launcher.returnTabId automatically
+    // Promoting a transient launcher tab inherits sessionId from launcher.returnTabId automatically
     actions.openSessionTab({
       botId: 'bot_wt',
       sessionId: 'sess_child_wt',

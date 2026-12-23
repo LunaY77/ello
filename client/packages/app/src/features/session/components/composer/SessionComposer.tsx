@@ -1,4 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query';
+import { MessageCircleQuestion } from 'lucide-react';
 import {
   useCallback,
   useEffect,
@@ -11,6 +12,7 @@ import { toast } from 'sonner';
 
 import { checkAttachment, readAttachment } from '../../model/images';
 import { resolveSessionContext } from '../../model/session-meta';
+import { getSideChatState } from '../transcript/side-chat-store';
 
 import { Attachments } from './Attachments';
 import { BrowserCommentsBar } from './BrowserCommentsBar';
@@ -35,6 +37,11 @@ import { ModelPickerPopover, type ModelSelection } from './ModelPickerPopover';
 import { isHumanComposerQueueItem } from './queue-filter';
 
 import { usePaneActive } from '@/components/layouts';
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/ui/tooltip';
 import {
   queryKeys,
   useBootstrapWorktrees,
@@ -537,7 +544,7 @@ export function SessionComposer({
   const key = draftKeyOverride ?? draftKey(sessionId);
   const shell = useShell();
   const queryClient = useQueryClient();
-  const { locale, t } = useI18n();
+  const { locale, t, pick } = useI18n();
   const route = useRoute();
   const paneActive = usePaneActive();
   const sendKeyMode = useSendKeyMode();
@@ -1099,6 +1106,55 @@ export function SessionComposer({
     }
   }, [locale, queryClient, running, sessionId, shell, t]);
 
+  const openBtwSideQuestion = useCallback(
+    (initialQuestion?: string) => {
+      const cleanQuestion = initialQuestion?.trim() ?? '';
+      const forkId = `fork:${sessionId ?? 'new'}:${Date.now().toString(36)}`;
+      const targetBotId = ctx.bot?.id ?? botId;
+      const resolvedTitle = cleanQuestion
+        ? cleanQuestion.slice(0, 60)
+        : t('panel.tabFork');
+
+      getSideChatState().ensureThread({
+        id: forkId,
+        sourceSessionId: sessionId ?? 's-local',
+        botId: targetBotId ?? null,
+        title: resolvedTitle,
+        ...(cleanQuestion ? { pendingPrompt: cleanQuestion } : {}),
+      });
+
+      if (targetBotId) {
+        getWorkbenchActions().openToolTab(
+          targetBotId,
+          {
+            kind: 'fork',
+            id: forkId,
+            title: resolvedTitle,
+            sessionId: sessionId ?? undefined,
+            worktreeId: effectiveWorktreeId ?? undefined,
+            forkTab: {
+              id: forkId,
+              kind: 'fork',
+              sourceSessionId: sessionId ?? undefined,
+              botId: targetBotId,
+              title: resolvedTitle,
+            },
+          },
+          'secondary',
+        );
+      } else {
+        getWorkbenchActions().openPanelTab({
+          id: forkId,
+          kind: 'fork',
+          sourceSessionId: sessionId ?? undefined,
+          botId: ctx.bot?.id,
+          title: resolvedTitle,
+        });
+      }
+    },
+    [botId, ctx.bot?.id, effectiveWorktreeId, sessionId, t],
+  );
+
   const runStandaloneWorkbenchCommand = useCallback(
     (command: string): boolean => {
       if (command === '/compact' && sessionId && shell && !running) {
@@ -1139,36 +1195,7 @@ export function SessionComposer({
         return true;
       }
       if (command === '/btw') {
-        const forkId = `fork:${sessionId ?? 'new'}:${Date.now().toString(36)}`;
-        const targetBotId = ctx.bot?.id ?? botId;
-        if (targetBotId) {
-          getWorkbenchActions().openToolTab(
-            targetBotId,
-            {
-              kind: 'fork',
-              id: forkId,
-              title: t('panel.tabFork'),
-              sessionId: sessionId ?? undefined,
-              worktreeId: effectiveWorktreeId ?? undefined,
-              forkTab: {
-                id: forkId,
-                kind: 'fork',
-                sourceSessionId: sessionId ?? undefined,
-                botId: targetBotId,
-                title: t('panel.tabFork'),
-              },
-            },
-            'secondary',
-          );
-        } else {
-          getWorkbenchActions().openPanelTab({
-            id: forkId,
-            kind: 'fork',
-            sourceSessionId: sessionId ?? undefined,
-            botId: ctx.bot?.id,
-            title: t('panel.tabFork'),
-          });
-        }
+        openBtwSideQuestion();
         return true;
       }
       return false;
@@ -1178,6 +1205,7 @@ export function SessionComposer({
       ctx.bot,
       effectiveWorktreeId,
       handleCompact,
+      openBtwSideQuestion,
       running,
       sessionId,
       shell,
@@ -1229,6 +1257,42 @@ export function SessionComposer({
         setError(t('composer.missingImageBlockError'));
         setHasMissingImageError(true);
         return;
+      }
+
+      // 旁问 `/btw` 与 `/btw <问题>`：不受主会话 `running` 状态与单段限制，运行中随时可开旁问不打断主会话
+      if (
+        latestDraft.attachments.length === 0 &&
+        latestBrowserComments.length === 0 &&
+        latestQuotes.length === 0 &&
+        latestExternalChips.length === 0
+      ) {
+        const firstSeg = currentDoc.segments[0];
+        let matchedBtw = false;
+        let btwQuestion = '';
+        if (firstSeg?.type === 'slash_command' && firstSeg.command === '/btw') {
+          matchedBtw = true;
+          btwQuestion = segmentsToPlainText(
+            currentDoc.segments.slice(1),
+          ).trim();
+        } else {
+          const trimmedPlain = currentDoc.plainText.trim();
+          const btwMatch = /^\/btw(?:\s+([\s\S]*))?$/i.exec(trimmedPlain);
+          if (btwMatch) {
+            matchedBtw = true;
+            btwQuestion = (btwMatch[1] ?? '').trim();
+          }
+        }
+        if (matchedBtw) {
+          openBtwSideQuestion(btwQuestion || undefined);
+          editorRef.current?.clear();
+          clearDraft(key);
+          clearComposerChips(key, true);
+          flushDeletedAttachmentCache();
+          setError(null);
+          setHasMissingImageError(false);
+          browsing.current = null;
+          return;
+        }
       }
 
       // 若整条消息仅包含单个工作台直达指令（无额外文本或批注引用），直接执行工作台动作。
@@ -1394,6 +1458,7 @@ export function SessionComposer({
       locale,
       localModelOverride,
       onSubmit,
+      openBtwSideQuestion,
       queryClient,
       runStandaloneWorkbenchCommand,
       running,
@@ -2340,6 +2405,34 @@ export function SessionComposer({
           />
 
           <div className="ello-composer-toolbar-right ml-auto flex shrink-0 items-center gap-1">
+            {sessionId ? (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    disabled={disabled}
+                    data-testid="composer-btw-btn"
+                    aria-label={pick({
+                      zh: '旁问一句 (/btw)',
+                      en: 'Ask a side question (/btw)',
+                    })}
+                    onClick={() => {
+                      openBtwSideQuestion();
+                    }}
+                    className="ello-press inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-45"
+                  >
+                    <MessageCircleQuestion
+                      aria-hidden="true"
+                      className="size-3.5"
+                    />
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent side="top">
+                  {pick({ zh: '旁问一句 (/btw)', en: 'Side question (/btw)' })}
+                </TooltipContent>
+              </Tooltip>
+            ) : null}
+
             <ContextPopover
               ctxTokens={ctx.ctxTokens}
               ctxPrevTokens={ctx.ctxPrevTokens}

@@ -16,6 +16,7 @@ import type {
   RecordsQuery,
   Session,
   SessionCreateRequest,
+  SessionDelegationsResponse,
   SessionListResponse,
   SessionPatchRequest,
   SessionQuery,
@@ -212,6 +213,18 @@ export function createSessionsApi(transport: ApiTransport) {
     ): Promise<QueueListResponse> => {
       return transport.unwrap(
         transport.client.GET('/v1/sessions/{sid}/queue', {
+          params: { path: { sid } },
+          signal,
+        }),
+      );
+    },
+
+    listSessionDelegations: (
+      sid: string,
+      signal?: AbortSignal,
+    ): Promise<SessionDelegationsResponse> => {
+      return transport.unwrap(
+        transport.client.GET('/v1/sessions/{sid}/delegations', {
           params: { path: { sid } },
           signal,
         }),

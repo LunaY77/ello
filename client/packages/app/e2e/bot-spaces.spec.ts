@@ -16,7 +16,7 @@ test.afterEach(async () => {
   server = null;
 });
 
-test('Bot Spaces v2: Home dedup, cross-Bot Space isolation, 2-Pane Split, N▾ overflow search, and slimmed Orca 3-tab right inspector', async ({
+test('Per-session Split Workbench: protected Home session, cross-Bot isolation, per-session split isolation, and right inspector 4 tabs', async ({
   page,
 }) => {
   server = await startGoServer({ workspaceFiles: DEFAULT_WORKSPACE_FILES });
@@ -28,78 +28,67 @@ test('Bot Spaces v2: Home dedup, cross-Bot Space isolation, 2-Pane Split, N▾ o
 
   const nav = page.getByRole('navigation', { name: 'Bots' });
 
-  // 1. Open Dev Lead -> pinned Home tab exists without close button, deduped on repeated clicks
+  // 1. Open Dev Lead -> minimal single-pane workbench with Bot Home identity button and protected session leaf
   await nav.getByText('Dev Lead').first().click();
-  const pinnedHome = page.getByTestId('space-tab-pinned-home');
-  await expect(pinnedHome).toBeVisible();
-  await expect(pinnedHome).toContainText('Home');
+  const botHomeBtn = page.getByTestId('workbench-bot-home-btn');
+  await expect(botHomeBtn).toBeVisible();
+  await expect(botHomeBtn).toContainText('Dev Lead');
+  await expect(page.getByTestId('split-workbench-canvas')).toBeVisible();
   await expect(
-    pinnedHome.locator('[data-testid^="space-tab-close-"]'),
+    page
+      .getByTestId('split-pane-g-1')
+      .locator('[data-testid^="pane-tab-close-"]'),
   ).toHaveCount(0);
 
-  // Clicking Dev Lead again never creates a second Home tab
-  await nav.getByText('Dev Lead').first().click();
-  await expect(page.getByTestId('space-tab-pinned-home')).toHaveCount(1);
-
-  // 2. Open Terminal & Browser via '+' full-page NewTabLauncher, then verify cross-Bot Space isolation
-  await page.getByTestId('space-tab-add-primary').click();
-  await expect(page.getByTestId('new-tab-launcher')).toBeVisible();
-  await page.getByTestId('launcher-row-terminal').click();
+  // 2. Open Terminal & Browser via top workbench bar, then verify cross-Bot Space isolation
+  await page.getByTestId('workbench-open-terminal').click();
   await expect(page.locator('[data-tab-kind="terminal"]')).toHaveCount(1);
+  await expect(page.getByTestId('split-pane-g-2')).toBeVisible();
 
-  await page.getByTestId('space-tab-add-primary').click();
-  await expect(page.getByTestId('new-tab-launcher')).toBeVisible();
-  await page.getByTestId('launcher-row-browser').click();
+  await page.getByTestId('workbench-open-browser').click();
   await expect(page.locator('[data-tab-kind="browser"]')).toHaveCount(1);
 
   // Switch to another Bot (Researcher) -> isolated space has 0 terminal/browser tabs from Dev Lead
   await nav.getByText('Researcher').first().click();
-  await expect(page.getByTestId('space-tab-pinned-home')).toBeVisible();
+  await expect(page.getByTestId('workbench-bot-home-btn')).toContainText(
+    'Researcher',
+  );
   await expect(page.locator('[data-tab-kind="terminal"]')).toHaveCount(0);
   await expect(page.locator('[data-tab-kind="browser"]')).toHaveCount(0);
 
-  // Switch back to Dev Lead -> its Terminal & Browser tabs are preserved!
+  // Switch back to Dev Lead -> its Terminal & Browser split tabs are preserved!
   await nav.getByText('Dev Lead').first().click();
   await expect(page.locator('[data-tab-kind="terminal"]')).toHaveCount(1);
   await expect(page.locator('[data-tab-kind="browser"]')).toHaveCount(1);
 
-  // 3. 2-Pane Split: open a File tab directly into secondary pane via launcher trailing split button, verify left code tree, divider double-click reset and auto-collapse
-  await page.getByTestId('space-tab-add-primary').click();
-  await expect(page.getByTestId('new-tab-launcher')).toBeVisible();
-  await page.getByTestId('launcher-split-open-file').click();
-  await expect(page.getByTestId('space-pane-secondary')).toBeVisible();
-  await expect(page.getByTestId('space-split-divider')).toBeVisible();
+  // 3. Per-session isolation: open historical chat -> starts with its own clean single-pane layout,
+  //    open a File tab in right split, verify left code tree, then close File tab -> auto-collapses back to single pane
+  await openBotHistoryChat(page, 'Dev Lead', 'AgentCatalog 权限审查');
+  await expect(page.getByTestId('split-pane-g-2')).toHaveCount(0);
+
+  await page.getByTestId('workbench-open-file').click();
+  await expect(page.getByTestId('split-pane-g-2')).toBeVisible();
   await expect(page.getByTestId('code-tree-drawer')).toHaveAttribute(
     'data-drawer-side',
     'left',
   );
 
-  await page.getByTestId('space-split-divider').dblclick();
-  const secTab = page
-    .getByTestId('space-tab-strip-secondary')
+  const fileTab = page
+    .getByTestId('split-pane-g-2')
     .locator('[data-tab-kind="file"]')
     .first();
-  await expect(secTab).toBeVisible();
-  const secTabId = await secTab.getAttribute('data-testid');
-  const closeId = secTabId?.replace('space-tab-', 'space-tab-close-') ?? '';
-  await page.getByTestId(closeId).click();
-  // Closing last secondary tab auto-collapses secondary pane
-  await expect(page.getByTestId('space-pane-secondary')).toHaveCount(0);
+  await expect(fileTab).toBeVisible();
+  const fileTabId = await fileTab.getAttribute('data-tab-id');
+  await page.getByTestId(`pane-tab-close-${fileTabId ?? ''}`).click();
+  // Closing last side tab auto-collapses split back to single pane
+  await expect(page.getByTestId('split-pane-g-2')).toHaveCount(0);
 
-  // 4. Open >5 tabs to trigger N▾ searchable all-tabs popover & close a tab from popover
-  for (let i = 0; i < 4; i += 1) {
-    await page.getByTestId('space-tab-add-primary').click();
-    await page.getByTestId('launcher-row-new-chat').click();
-  }
-  const overflowBtn = page.getByTestId('space-tabs-overflow-primary');
-  await expect(overflowBtn).toBeVisible();
-  await overflowBtn.click();
-  const searchInput = page.getByPlaceholder('搜索当前分屏标签…');
-  await expect(searchInput).toBeVisible();
-  await searchInput.fill('新子会话');
-  await page.keyboard.press('Escape');
+  // Returning to Dev Lead Home preserves Home's own Terminal & Browser split
+  await page.getByTestId('workbench-bot-home-btn').click();
+  await expect(page.locator('[data-tab-kind="terminal"]')).toHaveCount(1);
+  await expect(page.locator('[data-tab-kind="browser"]')).toHaveCount(1);
 
-  // 5. Right inspector fixed 4 tabs (Home / Chats / Memory / Settings)
+  // 4. Right inspector fixed 4 tabs (Home / Chats / Memory / Settings)
   const inspectorBar = page.getByTestId('inspector-tab-bar');
   await expect(inspectorBar.getByTestId('inspector-tab-home')).toBeVisible();
   await expect(inspectorBar.getByTestId('inspector-tab-chats')).toBeVisible();
@@ -126,7 +115,7 @@ test('Bot Spaces v2: Home dedup, cross-Bot Space isolation, 2-Pane Split, N▾ o
   expect(failures).toEqual([]);
 });
 
-test('Bot Spaces v2 regression: switching bots with secondary terminal focused never pollutes Bot A and sidebar sessions always open in primary pane', async ({
+test('Per-session split regression: switching bots and sessions never leaks tool panes or foreign session tabs', async ({
   page,
 }) => {
   server = await startGoServer({ workspaceFiles: DEFAULT_WORKSPACE_FILES });
@@ -138,46 +127,54 @@ test('Bot Spaces v2 regression: switching bots with secondary terminal focused n
 
   const nav = page.getByRole('navigation', { name: 'Bots' });
 
-  // 1. Open Bot A (Dev Lead) and open Terminal directly in right split pane (secondary focused)
+  // 1. Open Bot A (Dev Lead) and open Terminal in right split pane
   await nav.getByText('Dev Lead').first().click();
-  await expect(page.getByTestId('space-tab-pinned-home')).toBeVisible();
-  await page.getByTestId('space-tab-add-primary').click();
-  await page.getByTestId('launcher-split-terminal').click();
+  await expect(page.getByTestId('workbench-bot-home-btn')).toBeVisible();
+  await page.getByTestId('workbench-open-terminal').click();
 
-  const secStrip = page.getByTestId('space-tab-strip-secondary');
-  await expect(secStrip).toHaveAttribute('data-pane-focused', 'true');
-  await expect(secStrip.locator('[data-tab-kind="terminal"]')).toHaveCount(1);
+  const secPane = page.getByTestId('split-pane-g-2');
+  await expect(secPane).toBeVisible();
+  await expect(secPane.locator('[data-tab-kind="terminal"]')).toHaveCount(1);
 
   // 2. Switch to Bot B (Researcher) Home session -> then switch back to Bot A
   await nav.getByText('Researcher').first().click();
-  await expect(page.getByTestId('space-tab-pinned-home')).toBeVisible();
-  await expect(page.getByTestId('space-pane-secondary')).toHaveCount(0);
+  await expect(page.getByTestId('workbench-bot-home-btn')).toContainText(
+    'Researcher',
+  );
+  await expect(page.getByTestId('split-pane-g-2')).toHaveCount(0);
 
   await nav.getByText('Dev Lead').first().click();
-  // Bot A's secondary pane must contain ONLY its Terminal (zero foreign session tabs from Bot B!)
-  await expect(secStrip.locator('[data-tab-kind="terminal"]')).toHaveCount(1);
-  await expect(secStrip.locator('[data-tab-kind="session"]')).toHaveCount(0);
-
-  // 3. Open historical chat into primary pane, switch back to Home, re-focus secondary terminal pane,
-  //    then click that open side session in Sidebar -> lands in primary pane, secondary terminal untouched
-  await openBotHistoryChat(page, 'Dev Lead', 'AgentCatalog 权限审查');
-  await page.getByTestId('space-tab-pinned-home').click();
-  await secStrip.locator('[data-tab-kind="terminal"]').first().click();
-  await expect(secStrip).toHaveAttribute('data-pane-focused', 'true');
-  await nav.getByText('AgentCatalog 权限审查').first().click();
-
-  const primStrip = page.getByTestId('space-tab-strip-primary');
-  await expect(primStrip).toHaveAttribute('data-pane-focused', 'true');
+  // Bot A's right split still holds ONLY its Terminal (zero foreign tabs from Bot B!)
   await expect(
-    primStrip.getByText('AgentCatalog 权限审查', { exact: true }),
-  ).toBeVisible();
-  await expect(secStrip.locator('[data-tab-kind="terminal"]')).toHaveCount(1);
-  await expect(secStrip.locator('[data-tab-kind="session"]')).toHaveCount(0);
+    page.getByTestId('split-pane-g-2').locator('[data-tab-kind="terminal"]'),
+  ).toHaveCount(1);
+  await expect(
+    page.getByTestId('split-pane-g-2').locator('[data-tab-kind="session"]'),
+  ).toHaveCount(0);
+
+  // 3. Open historical chat from right Chats -> starts clean in its own 1-pane layout,
+  //    switching back to Home restores Home's terminal, and clicking the sidebar session restores the historical chat cleanly
+  await openBotHistoryChat(page, 'Dev Lead', 'AgentCatalog 权限审查');
+  await expect(page.getByTestId('split-pane-g-2')).toHaveCount(0);
+  await expect(
+    page.getByTestId('workbench-active-session-title'),
+  ).toContainText('AgentCatalog 权限审查');
+
+  await page.getByTestId('workbench-bot-home-btn').click();
+  await expect(
+    page.getByTestId('split-pane-g-2').locator('[data-tab-kind="terminal"]'),
+  ).toHaveCount(1);
+
+  await nav.getByRole('link', { name: 'AgentCatalog 权限审查' }).click();
+  await expect(page.getByTestId('split-pane-g-2')).toHaveCount(0);
+  await expect(
+    page.getByTestId('workbench-active-session-title'),
+  ).toContainText('AgentCatalog 权限审查');
 
   expect(failures).toEqual([]);
 });
 
-test('left sidebar rules 1 & 3: opening a historical chat from right Chats adds it to left sidebar, and closing its tab with × removes it from left sidebar while keeping it in right Chats', async ({
+test('left sidebar rules: opening a historical chat from right Chats surfaces it in left sidebar while keeping it accessible in right Chats', async ({
   page,
 }) => {
   server = await startGoServer({ workspaceFiles: DEFAULT_WORKSPACE_FILES });
@@ -188,7 +185,6 @@ test('left sidebar rules 1 & 3: opening a historical chat from right Chats adds 
   await connectToShell(page, server.url, server.token);
 
   const nav = page.getByRole('navigation', { name: 'Bots' });
-  const primStrip = page.getByTestId('space-tab-strip-primary');
 
   // Inactive historical chat stays in right-panel Chats initially (not cluttering left sidebar as an open session link)
   await nav.getByText('Dev Lead', { exact: true }).first().click();
@@ -196,31 +192,16 @@ test('left sidebar rules 1 & 3: opening a historical chat from right Chats adds 
     nav.getByRole('link', { name: 'AgentCatalog 权限审查' }),
   ).toHaveCount(0);
 
-  // Open historical chat from right-panel Chats -> immediately appears in left sidebar and top tab bar
+  // Open historical chat from right-panel Chats -> immediately appears in left sidebar and active workbench header
   await openBotHistoryChat(page, 'Dev Lead', 'AgentCatalog 权限审查', {
     returnToHomeTab: false,
   });
   await expect(
     nav.getByRole('link', { name: 'AgentCatalog 权限审查' }),
   ).toBeVisible();
-  const sessionTab = primStrip
-    .locator('[data-tab-kind="session"]')
-    .filter({ hasText: 'AgentCatalog 权限审查' })
-    .first();
-  await expect(sessionTab).toBeVisible();
-
-  // Open a non-session tab (Draft) so the URL remains on `/#/s/<sid>`, then close the inactive session tab via ×
-  await page.getByTestId('space-tab-add-primary').click();
-  await page.getByTestId('launcher-row-new-chat').click();
-  const tabTestId = await sessionTab.getAttribute('data-testid');
-  const closeTestId =
-    tabTestId?.replace('space-tab-', 'space-tab-close-') ?? '';
-  await page.getByTestId(closeTestId).click();
-
-  // Closed inactive session immediately disappears from left sidebar, while remaining accessible in right-panel Chats
   await expect(
-    nav.getByRole('link', { name: 'AgentCatalog 权限审查' }),
-  ).toHaveCount(0);
+    page.getByTestId('workbench-active-session-title'),
+  ).toContainText('AgentCatalog 权限审查');
   await expect(
     page
       .getByTestId('bot-chats-panel')

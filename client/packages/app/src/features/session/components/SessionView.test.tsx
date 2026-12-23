@@ -564,7 +564,6 @@ describe('Session Workbench (Actions, Header, Split View, Owner Switcher)', () =
 
     await user.click(forkBtn);
     await waitFor(() => {
-      expect(getPrefsState().rightPanel.open).toBe(true);
       const forkTab = getWorkbenchState().rpTabs.find(
         (tab) => tab.kind === 'fork',
       );
@@ -572,9 +571,15 @@ describe('Session Workbench (Actions, Header, Split View, Owner Switcher)', () =
       expect(forkTab?.sourceSessionId).toBe(session.id);
       expect(getWorkbenchState().activeTab).toBe(forkTab?.id);
     });
-    expect(await screen.findByTestId('side-chats-trigger')).toHaveTextContent(
-      '1',
-    );
+    expect(
+      await waitFor(() => {
+        const foldRow = document.querySelector(
+          '[data-testid^="side-question-fold-row-"]',
+        );
+        expect(foldRow).not.toBeNull();
+        return foldRow;
+      }),
+    ).not.toBeNull();
     expect(within(log).getByText('方案 A 更稳妥。')).toBeInTheDocument();
   });
 
@@ -812,5 +817,83 @@ describe('Session Workbench (Actions, Header, Split View, Owner Switcher)', () =
         }),
       ]),
     );
+  });
+
+  it('wires LiveDelegationPill to GET /v1/sessions/:sid/delegations, opens delegation_peek split on click, and allows /btw while session is running', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const parentSession = backend.addSession({
+      id: 'sess_live_del_parent',
+      title: 'Coordinator Run',
+      bot_id: SEED_BOT_IDS.devLead,
+      active_run: {
+        id: 'run_parent_live',
+        status: 'running',
+        started_at: '2026-12-23T08:00:00Z',
+        current_activity: 'Coordinating workers',
+      },
+    });
+    backend.delegationsBySession[parentSession.id] = [
+      {
+        id: 'del_live_1',
+        session_id: 'sess_live_del_child_1',
+        bot_id: SEED_BOT_IDS.researcher,
+        bot_name: 'Researcher',
+        title: 'Audit auth module',
+        status: 'running',
+        current_activity: 'Scanning handler.go',
+        elapsed_seconds: 12,
+        started_at: '2026-12-23T08:00:00Z',
+        branch: 'feat/auth-audit',
+        sub_worker_count: 0,
+        pending_decision: null,
+      },
+    ];
+
+    const wb = getWorkbenchActions();
+    wb.openSessionTab({
+      botId: SEED_BOT_IDS.devLead,
+      sessionId: parentSession.id,
+      title: parentSession.title,
+    });
+
+    const shell = createTestShell(backend);
+    renderWithProviders(<SessionView sessionId={parentSession.id} />, {
+      shell,
+    });
+
+    // 1. LiveDelegationPill renders from GET /v1/sessions/:sid/delegations above Composer
+    const pillTrigger = await screen.findByTestId('live-delegation-pill');
+    expect(pillTrigger).toBeVisible();
+    await user.click(pillTrigger);
+
+    const rowBtn = await screen.findByTestId(
+      'live-delegation-row-trigger-del_live_1',
+    );
+    await user.click(rowBtn);
+
+    // Clicking teammate opens delegation_peek split in the current session's layout
+    await waitFor(() => {
+      const spaceV3 =
+        getWorkbenchState().spacesV3ByKey[botSpaceKey(SEED_BOT_IDS.devLead)];
+      const peekTab = spaceV3?.tabsById[`delegation:${parentSession.id}`];
+      expect(peekTab?.kind).toBe('delegation_peek');
+      expect(peekTab?.delegationSessionId).toBe('sess_live_del_child_1');
+      expect(spaceV3?.layoutsBySessionId[parentSession.id]?.type).toBe('split');
+    });
+
+    // 2. While session is actively running, clicking Composer '?' button opens /btw fork tab cleanly
+    const btwBtn = screen.getByTestId('composer-btw-btn');
+    expect(btwBtn).toBeEnabled();
+    await user.click(btwBtn);
+
+    await waitFor(() => {
+      const spaceV3 =
+        getWorkbenchState().spacesV3ByKey[botSpaceKey(SEED_BOT_IDS.devLead)];
+      const hasForkTab = Object.values(spaceV3?.tabsById ?? {}).some(
+        (tab) => tab.kind === 'fork',
+      );
+      expect(hasForkTab).toBe(true);
+    });
   });
 });

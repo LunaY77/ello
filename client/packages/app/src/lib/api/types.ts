@@ -608,6 +608,13 @@ export interface SessionBranchesResponse {
   root_session_id: string;
   groups: SessionBranchGroup[];
 }
+export type DelegationStatusApi = components['schemas']['DelegationStatus'];
+export type DelegationPendingDecisionView =
+  components['schemas']['DelegationPendingDecisionView'];
+export type SessionDelegationView =
+  components['schemas']['SessionDelegationView'];
+export type SessionDelegationsResponse =
+  components['schemas']['SessionDelegationsResponse'];
 export type PromoteSessionRequest =
   components['schemas']['PromoteSessionRequest'];
 export type MergeSideChatRequest =
@@ -719,7 +726,7 @@ export type ChangeEventsResponse =
   components['schemas']['ChangeEventsResponse'];
 
 export type DeltaOp =
-  'created' | 'updated' | 'deleted' | 'revoked' | 'state_changed';
+  'created' | 'updated' | 'deleted' | 'revoked' | 'state_changed' | 'activity';
 
 export interface GlobalDeltaEvent {
   seq: number;
