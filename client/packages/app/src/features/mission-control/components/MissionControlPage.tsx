@@ -1,247 +1,186 @@
-import { useQueryClient } from '@tanstack/react-query';
 import {
+  AlertCircle,
   ArrowUpRight,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   Inbox,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate } from 'react-router';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from 'react';
 
 import {
   buildMissionControlSections,
-  evaluateKeyboardGuard,
   filterWorkItemTreeByBots,
+  isTerminalWorkItemStatus,
   type MissionControlBucket,
   type MissionControlRowEntry,
   type MissionControlScope,
 } from '../model/work-item-helpers';
+
 import {
-  invalidateWorkItemQueries,
-  useExpandedChildrenQueries,
-  useWorkItemInfiniteList,
-  useWorkItems,
-  useWorkItemSseSync,
-} from '../model/work-item-queries';
+  buildMissionControlDeckQueue,
+  collectScopedDeckItems,
+  collectSearchMatchedItems,
+  evaluateMissionControlKeyboardGuard,
+  filterBotsForMissionControl,
+  findMostUrgentNeedsYouTarget,
+  getMissionControlDeckDisplayProgress,
+  getOwnChildren,
+  hasVisibleForegroundOverlay,
+  isInteractiveControlTarget,
+  resolveDeckItemForWorkItem,
+  resolveRestoreRowKey,
+} from './mission-control-helpers';
+import type {
+  MissionControlBot,
+  MissionControlItem,
+  MissionControlPageProps,
+} from './mission-control-types';
+import { MissionControlFilterBar } from './MissionControlFilterBar';
+import { MissionControlRow } from './MissionControlRow';
 
-import { BotMultiSelectBar } from './BotMultiSelectBar';
-import { MissionControlDetailPanel } from './MissionControlDetailPanel';
-import { MissionControlHeader } from './MissionControlHeader';
-import { MissionControlResizeHandle } from './MissionControlResizeHandle';
-import { WorkItemRow } from './WorkItemRow';
-
-import { usePaneActive } from '@/components/layouts';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
-import { paths } from '@/config/paths';
-import { useBots } from '@/features/connection';
+import {
+  DeckDialog,
+  formatSelectedOptionLabels,
+  getNextDeckItemId,
+  isDeckOpenable,
+  stripLeadingAtPrefix,
+  type DeckBotRef,
+  type DeckItem,
+  type DeckQueueState,
+  type DeckSourceAnchor,
+  type DecisionSubmitPayload,
+} from '@/features/approvals';
 import { pureBotName } from '@/features/workspace-panel';
 import { useI18n } from '@/hooks/use-i18n';
-import type { Bot, WorkItemView } from '@/lib/api';
-import { MC_DRAWER_WIDTH, useDndPrefs, useMcDrawerWidth } from '@/store/prefs';
-import { useMcUrgentJumpSeq } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
-const PAGE_SIZE = 50;
 const SEARCH_DEBOUNCE_MS = 150;
+const EMPTY_CHILDREN: Readonly<Record<string, readonly MissionControlItem[]>> =
+  {};
+const EMPTY_ITEMS: readonly MissionControlItem[] = [];
 
-export interface MissionControlPageProps {
-  /** 仅用于测试/Storybook 初始展开指定详情抽屉（传 `null` 显式关闭首屏自动聚焦）。 */
-  initialOpenDetailItemId?: string | null;
-  /** 仅用于测试/Storybook 初始多选 Bot IDs。 */
-  initialSelectedBotIds?: readonly string[];
-}
+const NEUTRAL_FLOOR_STYLE: CSSProperties = {
+  '--bot-chroma': '0',
+} as CSSProperties;
 
 /**
- * C27 · 全局 Mission Control（v3 Phase 1 · ATC 分诊台）：
- * - 单层极简顶栏（零 `+ New Item`）+ 9–15+ 常驻 Bot 零横滑多选筛选条（`B` 键唤起）；
- * - 真实父子 Work Item 协作链 2 层树 + Spotlight 轻降噪聚焦（点击父/子行永远只开 `ItemDetail`，严禁改状态）；
- * - 右侧 `w-[356px]` 同层推挤共享抽屉（100% 复用 Batch 7B 方案 A+ `ItemDetailView` + 只读 Checklist）；
- * - 清空 `Needs you` 呈现安静绿勾 `All clear` 条；空闲 Bot 0 结果提供 `[查看全部 Bots]` + `[去和 {bot} 对话 ↗]`；
- * - 跨界面联动：响应全局 `⌘⇧U` 急跳最紧急待拍板项。
+ * 全局任务页 `MissionControlPage`（居中宽列表 + 全局唯一「一叠 Deck」联动）：
+ * - 中性 `--floor`（`--bot-chroma: 0`）+ 居中 `max-w-[1000px]` 分组 `--paper` 卡片列表，彻底无右侧推挤抽屉与拖拽把手；
+ * - 单层主筛选栏（零 `+ New Item`）+ 按需活态 Bot 快捷信号条（零 idle、零横滑）；
+ * - 完整保留 `等你处理 -> 进行中 -> 等待中 -> 已规划 -> 折叠已完成` 分组顺序、depth 2/3 `needs_you` 跨层置顶投影、
+ *   1px L 形树状导轨（0px 共轴、末子项无悬尾）及「头像只表归属」铁律；
+ * - 生产路由通过 `onOpenDeckItem` 统一路由至 `Root.tsx` 全局唯一 `LiveDeckOverlay`，
+ *   独立预览/测试省略 `onOpenDeckItem` 时原地挂载 `DeckDialog`；开启期间后台列表置 `inert` 防穿透，
+ *   关闭后精准将 `selectedRowKey` 与键盘焦点恢复到一叠最后停留的工作项对应行。
  */
 export function MissionControlPage({
-  initialOpenDetailItemId,
+  items,
+  childrenByParent = EMPTY_CHILDREN,
+  needsYouChildren = EMPTY_ITEMS,
+  doneRootItems = EMPTY_ITEMS,
+  bots: allBots,
+  deckItemsById,
+  onOpenDeckItem,
+  externalDeckOpen,
+  externalDeckCloseSeq = 0,
+  externalLastClosedDeckItemId = null,
+  onScopeChange: onScopeChangeProp,
+  onDebouncedQueryChange,
+  onExpandedParentIdsChange,
+  loading = false,
+  error = null,
+  onRetry,
+  hasMore = false,
+  loadingMore = false,
+  onLoadMore,
+  paneActive = true,
+  dndSuppressed = false,
   initialSelectedBotIds,
-}: MissionControlPageProps = {}) {
-  const { t, pick } = useI18n();
-  const queryClient = useQueryClient();
-  const navigate = useNavigate();
-  const paneActive = usePaneActive();
-  const dnd = useDndPrefs();
-  const mcDrawerWidth = useMcDrawerWidth();
-  const mcUrgentJumpSeq = useMcUrgentJumpSeq();
+  initialSearchText = '',
+  initialScope = 'active',
+  initialExpandedParentIds,
+  initialDoneExpanded = false,
+  initialBotPickerOpen = false,
+  initialOpenDeckItemId = null,
+  urgentJumpSeq = 0,
+  consumedUrgentJumpSeq,
+  onConsumeUrgentJump,
+  urgentJumpLoading = false,
+  deckPresentation = 'modal',
+  deckAutoFocusOnOpen = true,
+  headingLevel = 'h1',
+  ariaLabel,
+  onChatWithBot,
+  onDecisionSubmit,
+  onFollowUpSubmit,
+  onOverflowAction,
+  onJumpToSource,
+  className,
+}: MissionControlPageProps) {
+  const { locale, pick } = useI18n();
 
-  useWorkItemSseSync();
-
-  // 进入或切回 Mission Control 时主动失效共享缓存，防止 staleTime: Infinity 下遗留外部变更前的旧态
-  useEffect(() => {
-    if (!paneActive) return;
-    invalidateWorkItemQueries(queryClient);
-  }, [paneActive, queryClient]);
-
-  const { bots: allBotsWithPaused } = useBots({ include_paused: true });
-
-  const splitContainerRef = useRef<HTMLDivElement>(null);
-  const [splitWidth, setSplitWidth] = useState(0);
-  const [drawerResizing, setDrawerResizing] = useState(false);
-
-  useEffect(() => {
-    const el = splitContainerRef.current;
-    if (!el || typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver((entries) => {
-      const rect = entries[0]?.contentRect;
-      if (!rect || rect.width === 0 || rect.height === 0) return;
-      setSplitWidth(Math.floor(rect.width));
-    });
-    ro.observe(el);
-    return () => {
-      ro.disconnect();
-    };
-  }, []);
-
-  // Filter & scope state
-  const [searchText, setSearchText] = useState('');
-  const [debouncedQuery, setDebouncedQuery] = useState('');
+  // ---- 筛选与展开状态 ----
+  const [searchText, setSearchText] = useState(initialSearchText);
+  const [debouncedQuery, setDebouncedQuery] = useState(
+    initialSearchText.trim(),
+  );
   const [selectedBotIds, setSelectedBotIds] = useState<string[]>(() =>
     initialSelectedBotIds ? [...initialSelectedBotIds] : [],
   );
-  const [scope, setScope] = useState<MissionControlScope>('active');
-  const [botPickerOpen, setBotPickerOpen] = useState(false);
+  const [scope, setScope] = useState<MissionControlScope>(initialScope);
+  const [botPickerOpen, setBotPickerOpen] = useState(initialBotPickerOpen);
+  const [doneExpanded, setDoneExpanded] = useState(initialDoneExpanded);
 
-  // Tree expansion state
   const [expandedParentIds, setExpandedParentIds] = useState<Set<string>>(
-    () => new Set(),
+    () => {
+      const set = new Set(initialExpandedParentIds ?? []);
+      for (const item of items) {
+        if (item.progress.needs_you > 0) {
+          set.add(item.id);
+        }
+      }
+      return set;
+    },
   );
-  const [doneExpanded, setDoneExpanded] = useState(false);
 
-  // Focus & drawer state
-  const [selectedRowKey, setSelectedRowKey] = useState<string | null>(
-    initialOpenDetailItemId ? `item:${initialOpenDetailItemId}` : null,
-  );
-  const [openDetailItemId, setOpenDetailItemId] = useState<string | null>(
-    initialOpenDetailItemId ?? null,
-  );
-  const autoOpenedInitialRef = useRef(initialOpenDetailItemId !== undefined);
-  const lastHandledUrgentSeqRef = useRef(mcUrgentJumpSeq);
-
-  const searchInputRef = useRef<HTMLInputElement>(null);
-  const botPickerSearchRef = useRef<HTMLInputElement>(null);
-  const detailContainerRef = useRef<HTMLElement | null>(null);
-  const rowElementsRef = useRef<Map<string, HTMLElement>>(new Map());
-
-  // 150ms debounced search
+  // 150ms 防抖搜索（初始一致时不启动定时器，杜绝测试异步副作用）
   useEffect(() => {
+    const trimmed = searchText.trim();
+    if (trimmed === debouncedQuery) return;
     const timer = window.setTimeout(() => {
-      setDebouncedQuery(searchText.trim());
+      setDebouncedQuery(trimmed);
     }, SEARCH_DEBOUNCE_MS);
     return () => {
       window.clearTimeout(timer);
     };
-  }, [searchText]);
+  }, [debouncedQuery, searchText]);
 
-  const isSearchMode = debouncedQuery.length > 0;
-
-  // Root list query (keyset cursor pagination, limit 50, 100% TanStack Query)
-  const rootQuery = useWorkItemInfiniteList({
-    root_only: isSearchMode ? undefined : true,
-    q: debouncedQuery || undefined,
-    limit: PAGE_SIZE,
-  });
-
-  // Depth-2 needs_you children query so unexpanded parents never hide urgent children
-  const needsYouItemsQuery = useWorkItems(
-    {
-      status: 'needs_you',
-      limit: 100,
-    },
-    !isSearchMode,
-  );
-
-  // Done / Cancelled lazy root items when scope === 'all'
-  const doneQuery = useWorkItems(
-    {
-      status: 'done',
-      root_only: true,
-      limit: PAGE_SIZE,
-    },
-    scope === 'all' && !isSearchMode,
-  );
-  const cancelledQuery = useWorkItems(
-    {
-      status: 'cancelled',
-      root_only: true,
-      limit: PAGE_SIZE,
-    },
-    scope === 'all' && !isSearchMode,
-  );
-
-  // 合并首页根列表与全量 needs_you 根项，确保第 2+ 页的根级待拍板项绝不被分页截断漏报
-  const allRootItems = useMemo(() => {
-    if (isSearchMode) return rootQuery.items;
-    const seen = new Set(rootQuery.items.map((it) => it.id));
-    const extraUrgentRoots = needsYouItemsQuery.items.filter(
-      (it) => !it.parent_item_id && !seen.has(it.id),
-    );
-    return extraUrgentRoots.length > 0
-      ? [...extraUrgentRoots, ...rootQuery.items]
-      : rootQuery.items;
-  }, [isSearchMode, needsYouItemsQuery.items, rootQuery.items]);
-
-  const doneRootItems = useMemo(() => {
-    const merged: WorkItemView[] = [];
-    const seen = new Set<string>();
-    for (const item of [...doneQuery.items, ...cancelledQuery.items]) {
-      if (seen.has(item.id)) continue;
-      seen.add(item.id);
-      merged.push(item);
-    }
-    return merged;
-  }, [doneQuery.items, cancelledQuery.items]);
-
-  // 合并需要加载直接子项的父节点（含带子项的根项与用户主动展开的父项），全部交由 TanStack Query 管理与同步刷新
-  const childrenQueryParentIds = useMemo(() => {
-    const ids = new Set<string>();
-    for (const item of allRootItems) {
-      if (item.progress.total > 0) {
-        ids.add(item.id);
-      }
-    }
-    for (const id of expandedParentIds) {
-      ids.add(id);
-    }
-    return Array.from(ids).sort();
-  }, [allRootItems, expandedParentIds]);
-
-  const childrenQueries = useExpandedChildrenQueries(childrenQueryParentIds);
-  const childrenCacheKey = childrenQueries
-    .map((q) => String(q.dataUpdatedAt))
-    .join('|');
-
-  const childrenByParent = useMemo<Record<string, WorkItemView[]>>(() => {
-    const map: Record<string, WorkItemView[]> = {};
-    childrenQueryParentIds.forEach((parentId, idx) => {
-      const items = childrenQueries[idx]?.data?.items;
-      if (items) {
-        map[parentId] = items;
-      }
-    });
-    return map;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [childrenCacheKey, childrenQueryParentIds]);
-
-  // Auto-expand parent rows that contain needs_you children
   useEffect(() => {
-    const parentsNeedingExpand = allRootItems.filter(
-      (item) => item.progress.needs_you > 0,
-    );
-    if (parentsNeedingExpand.length === 0) return;
+    onDebouncedQueryChange?.(debouncedQuery);
+  }, [debouncedQuery, onDebouncedQueryChange]);
 
+  useEffect(() => {
+    onScopeChangeProp?.(scope);
+  }, [onScopeChangeProp, scope]);
+
+  // 服务端后续加载出含 needs_you 子项的父节点时自动展开
+  useEffect(() => {
+    const needing = items.filter((item) => item.progress.needs_you > 0);
+    if (needing.length === 0) return;
     setExpandedParentIds((prev) => {
       let changed = false;
       const next = new Set(prev);
-      for (const item of parentsNeedingExpand) {
+      for (const item of needing) {
         if (!next.has(item.id)) {
           next.add(item.id);
           changed = true;
@@ -249,18 +188,91 @@ export function MissionControlPage({
       }
       return changed ? next : prev;
     });
-  }, [allRootItems]);
+  }, [items]);
 
+  const isSearchMode = debouncedQuery.length > 0;
   const selectedBotSet = useMemo(
     () => new Set(selectedBotIds),
     [selectedBotIds],
   );
 
-  // Union match roots + delegated children for multi-select Bot filter
+  const botsById = useMemo(() => {
+    const map = new Map<string, MissionControlBot>();
+    for (const bot of allBots) {
+      map.set(bot.id, bot);
+    }
+    return map;
+  }, [allBots]);
+
+  // 汇总全部已加载工作项（用于活态统计、Bot 可见性与全局急跳）
+  const allLoadedItems = useMemo(() => {
+    const map = new Map<string, MissionControlItem>();
+    for (const item of items) map.set(item.id, item);
+    for (const item of doneRootItems) {
+      if (!map.has(item.id)) map.set(item.id, item);
+    }
+    for (const list of Object.values(childrenByParent)) {
+      for (const child of list) {
+        if (!map.has(child.id)) map.set(child.id, child);
+      }
+    }
+    for (const child of needsYouChildren) {
+      if (!map.has(child.id)) map.set(child.id, child);
+    }
+    return Array.from(map.values());
+  }, [childrenByParent, doneRootItems, items, needsYouChildren]);
+
+  const visibleBots = useMemo(
+    () => filterBotsForMissionControl(allBots, allLoadedItems, selectedBotSet),
+    [allBots, allLoadedItems, selectedBotSet],
+  );
+
+  // 使用无原型对象存储动态 ID 索引，避免传入 `constructor` / `hasOwnProperty` / `__proto__` 触发原型链碰撞
+  const mutableChildrenByParent = useMemo(() => {
+    const record = Object.create(null) as Record<string, MissionControlItem[]>;
+    for (const [parentId, list] of Object.entries(childrenByParent)) {
+      record[parentId] = [...list];
+    }
+    return record;
+  }, [childrenByParent]);
+
+  const parentTitleById = useMemo(() => {
+    const map = Object.create(null) as Record<string, string>;
+    for (const item of allLoadedItems) {
+      map[item.id] = item.title;
+    }
+    return map;
+  }, [allLoadedItems]);
+
+  // 关键词搜索与多选 Bot 联合过滤
+  const baseRootItems = useMemo(() => {
+    if (!isSearchMode) {
+      return [...items];
+    }
+    return collectSearchMatchedItems(
+      items,
+      childrenByParent,
+      doneRootItems,
+      needsYouChildren,
+      debouncedQuery,
+    );
+  }, [
+    childrenByParent,
+    debouncedQuery,
+    doneRootItems,
+    isSearchMode,
+    items,
+    needsYouChildren,
+  ]);
+
   const { matchedRoots, autoExpandParentIds } = useMemo(
     () =>
-      filterWorkItemTreeByBots(allRootItems, childrenByParent, selectedBotSet),
-    [allRootItems, childrenByParent, selectedBotSet],
+      filterWorkItemTreeByBots(
+        baseRootItems,
+        mutableChildrenByParent,
+        selectedBotSet,
+      ),
+    [baseRootItems, mutableChildrenByParent, selectedBotSet],
   );
 
   const effectiveExpandedParentIds = useMemo(() => {
@@ -272,97 +284,44 @@ export function MissionControlPage({
     return merged;
   }, [autoExpandParentIds, expandedParentIds]);
 
+  const expandedParentIdsKey = useMemo(
+    () => Array.from(effectiveExpandedParentIds).sort().join(','),
+    [effectiveExpandedParentIds],
+  );
+  useEffect(() => {
+    onExpandedParentIdsChange?.(
+      expandedParentIdsKey ? expandedParentIdsKey.split(',') : [],
+    );
+  }, [expandedParentIdsKey, onExpandedParentIdsChange]);
+
   const filteredDoneRoots = useMemo(() => {
-    if (selectedBotSet.size === 0) return doneRootItems;
+    if (selectedBotSet.size === 0) return [...doneRootItems];
     return filterWorkItemTreeByBots(
       doneRootItems,
-      childrenByParent,
+      mutableChildrenByParent,
       selectedBotSet,
     ).matchedRoots;
-  }, [childrenByParent, doneRootItems, selectedBotSet]);
+  }, [doneRootItems, mutableChildrenByParent, selectedBotSet]);
 
   const filteredNeedsYouChildren = useMemo(() => {
-    const children = needsYouItemsQuery.items.filter((it) =>
-      Boolean(it.parent_item_id),
-    );
-    if (selectedBotSet.size === 0) return children;
-    return children.filter(
+    if (isSearchMode) return [];
+    if (selectedBotSet.size === 0) return [...needsYouChildren];
+    return needsYouChildren.filter(
       (child) =>
         selectedBotSet.has(child.owner_bot_id) ||
         Boolean(child.origin_bot_id && selectedBotSet.has(child.origin_bot_id)),
     );
-  }, [needsYouItemsQuery.items, selectedBotSet]);
+  }, [isSearchMode, needsYouChildren, selectedBotSet]);
 
-  const parentTitleById = useMemo(() => {
-    const map: Record<string, string> = {};
-    for (const item of [...allRootItems, ...doneRootItems]) {
-      map[item.id] = item.title;
-    }
-    for (const list of Object.values(childrenByParent)) {
-      for (const child of list) {
-        map[child.id] = child.title;
-      }
-    }
-    return map;
-  }, [allRootItems, childrenByParent, doneRootItems]);
-
-  const allLoadedItems = useMemo(() => {
-    const map = new Map<string, WorkItemView>();
-    for (const item of [...allRootItems, ...doneRootItems]) {
-      map.set(item.id, item);
-    }
-    for (const list of Object.values(childrenByParent)) {
-      for (const child of list) {
-        map.set(child.id, child);
-      }
-    }
-    for (const item of needsYouItemsQuery.items) {
-      map.set(item.id, item);
-    }
-    return Array.from(map.values());
-  }, [allRootItems, childrenByParent, doneRootItems, needsYouItemsQuery.items]);
-
-  // 保留全部未暂停常驻 Bot，同时纳入拥有非终态活跃工作项（或当前被选中）的已暂停 Bot，防止其待拍板项无法按 Bot 筛选
-  const bots = useMemo(() => {
-    const botsWithActiveItems = new Set<string>();
-    for (const item of allLoadedItems) {
-      if (item.status !== 'done' && item.status !== 'cancelled') {
-        botsWithActiveItems.add(item.owner_bot_id);
-        if (item.origin_bot_id) {
-          botsWithActiveItems.add(item.origin_bot_id);
-        }
-      }
-    }
-    return allBotsWithPaused.filter((bot) => {
-      const isPaused = bot.paused || !bot.enabled;
-      if (!isPaused) return true;
-      return botsWithActiveItems.has(bot.id) || selectedBotSet.has(bot.id);
-    });
-  }, [allBotsWithPaused, allLoadedItems, selectedBotSet]);
-
-  const botsById = useMemo(() => {
-    const map = new Map<string, Bot>();
-    for (const bot of allBotsWithPaused) {
-      map.set(bot.id, bot);
-    }
-    return map;
-  }, [allBotsWithPaused]);
-
-  const itemLookup = useMemo(() => {
-    const map = new Map<string, WorkItemView>();
-    for (const item of allLoadedItems) {
-      map.set(item.id, item);
-    }
-    return map;
-  }, [allLoadedItems]);
+  const effectiveDoneExpanded = doneExpanded || isSearchMode;
 
   const { sections, visibleRows, activeRootCount } = useMemo(
     () =>
       buildMissionControlSections({
         rootItems: matchedRoots,
         expandedParentIds: effectiveExpandedParentIds,
-        childrenByParent,
-        doneExpanded: scope === 'all' ? true : doneExpanded,
+        childrenByParent: mutableChildrenByParent,
+        doneExpanded: effectiveDoneExpanded,
         doneRootItems: filteredDoneRoots,
         scope,
         isSearchMode,
@@ -370,79 +329,414 @@ export function MissionControlPage({
         parentTitleById,
       }),
     [
-      matchedRoots,
+      effectiveDoneExpanded,
       effectiveExpandedParentIds,
-      childrenByParent,
-      scope,
-      doneExpanded,
       filteredDoneRoots,
-      isSearchMode,
       filteredNeedsYouChildren,
+      isSearchMode,
+      matchedRoots,
+      mutableChildrenByParent,
       parentTitleById,
+      scope,
     ],
   );
 
-  // First-enter auto-focus: if Needs you exists, focus the first actionable Needs you item & open drawer
-  useEffect(() => {
-    if (autoOpenedInitialRef.current) return;
-    if (rootQuery.isLoading) return;
-    const needsYouSection = sections.find((s) => s.bucket === 'needs_you');
-    const firstNeedsYou = needsYouSection?.rows[0];
-    if (firstNeedsYou) {
-      autoOpenedInitialRef.current = true;
-      setSelectedRowKey(firstNeedsYou.rowKey);
-      setOpenDetailItemId(firstNeedsYou.item.id);
-    } else if (visibleRows.length > 0) {
-      autoOpenedInitialRef.current = true;
+  // ---- 一叠（DeckDialog）数据映射与本地作答回执合并（Map 免疫原型链键名碰撞） ----
+  const [localResolvedAnswers, setLocalResolvedAnswers] = useState<
+    ReadonlyMap<string, string>
+  >(() => new Map());
+
+  const deckItemsMap = useMemo(() => {
+    const map = new Map<string, DeckItem>();
+    for (const item of allLoadedItems) {
+      const resolved = resolveDeckItemForWorkItem(item, {
+        deckItemsById,
+        botsById,
+        childrenByParent,
+        locale,
+      });
+      const localAnswer = localResolvedAnswers.get(item.id);
+      if (
+        localAnswer &&
+        resolved.question &&
+        !resolved.question.resolvedAnswer
+      ) {
+        map.set(item.id, {
+          ...resolved,
+          question: {
+            ...resolved.question,
+            resolvedAnswer: localAnswer,
+          },
+        });
+      } else {
+        map.set(item.id, resolved);
+      }
     }
-  }, [rootQuery.isLoading, sections, visibleRows.length]);
+    if (deckItemsById) {
+      for (const [id, provided] of Object.entries(deckItemsById)) {
+        if (!map.has(id)) {
+          map.set(id, provided);
+        }
+      }
+    }
+    return map;
+  }, [
+    allLoadedItems,
+    botsById,
+    childrenByParent,
+    deckItemsById,
+    localResolvedAnswers,
+    locale,
+  ]);
 
-  // Global ⌘⇧U urgent jump handler
+  const deckAvailableBots = useMemo<DeckBotRef[]>(
+    () =>
+      allBots.map((bot) => ({
+        id: bot.id,
+        name: stripLeadingAtPrefix(bot.name || bot.id),
+        avatar: bot.avatar_ref ?? null,
+      })),
+    [allBots],
+  );
+
+  // ---- 焦点行与一叠队列状态 ----
+  // 首屏绝不自动弹窗遮挡列表：若有 needs_you，仅将 selectedRowKey 柔和落在首条待处理行上
+  const [selectedRowKey, setSelectedRowKey] = useState<string | null>(() => {
+    if (initialOpenDeckItemId) {
+      const matched = visibleRows.find(
+        (row) => row.item.id === initialOpenDeckItemId,
+      );
+      if (matched) return matched.rowKey;
+    }
+    const firstNeedsYou = sections.find((s) => s.bucket === 'needs_you')
+      ?.rows[0];
+    return firstNeedsYou?.rowKey ?? visibleRows[0]?.rowKey ?? null;
+  });
+
+  const [deckOpen, setDeckOpen] = useState<boolean>(() =>
+    Boolean(initialOpenDeckItemId),
+  );
+  const effectiveDeckOpen =
+    onOpenDeckItem !== undefined ? Boolean(externalDeckOpen) : deckOpen;
+  const [deckQueue, setDeckQueue] = useState<DeckQueueState>(() => {
+    if (initialOpenDeckItemId) {
+      return buildMissionControlDeckQueue(
+        visibleRows,
+        deckItemsMap,
+        initialOpenDeckItemId,
+      );
+    }
+    return {
+      lockedOrder: [],
+      currentItemId: null,
+      answeredIds: [],
+      skippedIds: [],
+    };
+  });
+
+  const listSurfaceRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const rowElementsRef = useRef<Map<string, HTMLElement>>(new Map());
+  const lastNonNullDeckItemIdRef = useRef<string | null>(initialOpenDeckItemId);
+  const previousSelectedIndexRef = useRef<number>(0);
+  const pendingFocusRestoreRef = useRef<string | null>(null);
+  const lastUrgentJumpSeqRef = useRef<number>(consumedUrgentJumpSeq ?? 0);
+  const lastExternalDeckCloseSeqRef = useRef<number>(externalDeckCloseSeq);
+
+  const effectiveSelectedRowKey = useMemo(() => {
+    if (
+      selectedRowKey &&
+      visibleRows.some((row) => row.rowKey === selectedRowKey)
+    ) {
+      return selectedRowKey;
+    }
+    return visibleRows[0]?.rowKey ?? null;
+  }, [selectedRowKey, visibleRows]);
+
+  const selectedIndex = useMemo(() => {
+    if (!effectiveSelectedRowKey) return -1;
+    return visibleRows.findIndex(
+      (row) => row.rowKey === effectiveSelectedRowKey,
+    );
+  }, [effectiveSelectedRowKey, visibleRows]);
+
+  // 仅向一叠暴露当前筛选可见范围及队列已锁定工作项，严禁把被筛掉的其他 Bot 待处理项补回队尾
+  const scopedDeckItems = useMemo(
+    () => collectScopedDeckItems(visibleRows, deckItemsMap, deckQueue),
+    [deckItemsMap, deckQueue, visibleRows],
+  );
+
+  const deckDisplay = useMemo(
+    () => getMissionControlDeckDisplayProgress(deckQueue, scopedDeckItems),
+    [deckQueue, scopedDeckItems],
+  );
+
+  // 同步记录一叠内最后停留的非空工作项 ID，确保即使推进到完成态关闭也能回落原行
   useEffect(() => {
-    if (mcUrgentJumpSeq === lastHandledUrgentSeqRef.current) return;
-    if (rootQuery.isLoading) return;
-    lastHandledUrgentSeqRef.current = mcUrgentJumpSeq;
+    if (deckOpen && deckDisplay.currentItem) {
+      lastNonNullDeckItemIdRef.current = deckDisplay.currentItem.id;
+    }
+  }, [deckDisplay.currentItem, deckOpen]);
 
+  const openDeckForRow = useCallback(
+    (entry: MissionControlRowEntry) => {
+      const nextQueue = buildMissionControlDeckQueue(
+        visibleRows,
+        deckItemsMap,
+        entry.item.id,
+      );
+      setSelectedRowKey(entry.rowKey);
+      const rowIdx = visibleRows.findIndex((r) => r.rowKey === entry.rowKey);
+      previousSelectedIndexRef.current = rowIdx >= 0 ? rowIdx : 0;
+      if (!nextQueue.currentItemId) return;
+      // 开叠前主动关闭已展开的 Bot Popover，杜绝 DeckDialog 内 hasVisibleRadixPopper 拦截 Esc/Tab
+      setBotPickerOpen(false);
+      lastNonNullDeckItemIdRef.current = nextQueue.currentItemId;
+      if (onOpenDeckItem) {
+        onOpenDeckItem(nextQueue.currentItemId, [...nextQueue.lockedOrder], {
+          scopedQueue: selectedBotIds.length > 0 || isSearchMode,
+        });
+        return;
+      }
+      setDeckQueue(nextQueue);
+      setDeckOpen(true);
+    },
+    [
+      deckItemsMap,
+      isSearchMode,
+      onOpenDeckItem,
+      selectedBotIds.length,
+      visibleRows,
+    ],
+  );
+
+  const handleTriggerUrgentJump = useCallback(() => {
+    const target = findMostUrgentNeedsYouTarget(allLoadedItems, deckItemsMap);
     setSelectedBotIds([]);
     setSearchText('');
     setDebouncedQuery('');
     setScope('active');
     setBotPickerOpen(false);
+    if (!target) return;
 
-    // Find most urgent actionable Needs you item across all loaded items
-    const urgent = allLoadedItems.find(
-      (it) =>
-        it.status !== 'done' &&
-        it.status !== 'cancelled' &&
-        (it.status === 'needs_you' || it.pending_inbox_count > 0),
+    setSelectedRowKey(target.rowKey);
+    previousSelectedIndexRef.current = 0;
+    lastNonNullDeckItemIdRef.current = target.urgentItem.id;
+    if (onOpenDeckItem) {
+      onOpenDeckItem(target.urgentItem.id, [...target.orderedActionableIds], {
+        scopedQueue: false,
+      });
+      return;
+    }
+    setDeckQueue({
+      lockedOrder: target.orderedActionableIds,
+      currentItemId: target.urgentItem.id,
+      answeredIds: [],
+      skippedIds: [],
+    });
+    setDeckOpen(true);
+  }, [allLoadedItems, deckItemsMap, onOpenDeckItem]);
+
+  // 响应外部传入的 urgentJumpSeq 递增信号（跨路由首次挂载时不吞号，等待列表与待处理数据就绪后再自动打开最紧急一叠）
+  useEffect(() => {
+    const effectiveConsumed =
+      consumedUrgentJumpSeq !== undefined
+        ? Math.max(consumedUrgentJumpSeq, lastUrgentJumpSeqRef.current)
+        : lastUrgentJumpSeqRef.current;
+    if (urgentJumpSeq <= effectiveConsumed) return;
+    if (loading || urgentJumpLoading) return;
+    lastUrgentJumpSeqRef.current = urgentJumpSeq;
+    onConsumeUrgentJump?.(urgentJumpSeq);
+    handleTriggerUrgentJump();
+  }, [
+    consumedUrgentJumpSeq,
+    handleTriggerUrgentJump,
+    loading,
+    onConsumeUrgentJump,
+    urgentJumpLoading,
+    urgentJumpSeq,
+  ]);
+
+  const handleCloseDeck = useCallback(() => {
+    const lastViewedId =
+      deckDisplay.reconciled.currentItemId ?? lastNonNullDeckItemIdRef.current;
+    const restoredKey = resolveRestoreRowKey(
+      visibleRows,
+      lastViewedId,
+      effectiveSelectedRowKey,
+      previousSelectedIndexRef.current,
     );
-    if (urgent) {
-      setOpenDetailItemId(urgent.id);
-      setSelectedRowKey(
-        urgent.parent_item_id ? `projected:${urgent.id}` : `item:${urgent.id}`,
-      );
+    if (restoredKey) {
+      setSelectedRowKey(restoredKey);
     }
-  }, [allLoadedItems, mcUrgentJumpSeq, rootQuery.isLoading]);
+    pendingFocusRestoreRef.current = restoredKey;
+    setDeckOpen(false);
+  }, [
+    deckDisplay.reconciled.currentItemId,
+    effectiveSelectedRowKey,
+    visibleRows,
+  ]);
 
-  const effectiveSelectedRowKey = useMemo(() => {
-    if (
-      selectedRowKey &&
-      visibleRows.some((r) => r.rowKey === selectedRowKey)
-    ) {
-      return selectedRowKey;
+  // 生产模式：响应全局唯一 LiveDeckOverlay 关闭事件，精准恢复 selectedRowKey 与键盘焦点
+  useEffect(() => {
+    if (!onOpenDeckItem) return;
+    if (externalDeckCloseSeq === lastExternalDeckCloseSeqRef.current) return;
+    lastExternalDeckCloseSeqRef.current = externalDeckCloseSeq;
+    if (externalDeckOpen) return;
+
+    const lastViewedId =
+      externalLastClosedDeckItemId ?? lastNonNullDeckItemIdRef.current;
+    const restoredKey = resolveRestoreRowKey(
+      visibleRows,
+      lastViewedId,
+      effectiveSelectedRowKey,
+      previousSelectedIndexRef.current,
+    );
+    if (restoredKey) {
+      setSelectedRowKey(restoredKey);
+      pendingFocusRestoreRef.current = restoredKey;
     }
-    if (openDetailItemId) {
-      const matched = visibleRows.find((r) => r.item.id === openDetailItemId);
-      if (matched) return matched.rowKey;
+  }, [
+    effectiveSelectedRowKey,
+    externalDeckCloseSeq,
+    externalDeckOpen,
+    externalLastClosedDeckItemId,
+    onOpenDeckItem,
+    visibleRows,
+  ]);
+
+  // 一叠关闭后在 inert 解除并晚于 DeckDialog 的 useLayoutEffect 时精确还原行焦点与滚动位置
+  useEffect(() => {
+    if (effectiveDeckOpen) return;
+    const targetKey = pendingFocusRestoreRef.current;
+    if (!targetKey) return;
+    pendingFocusRestoreRef.current = null;
+
+    const resolvedKey = visibleRows.some((row) => row.rowKey === targetKey)
+      ? targetKey
+      : resolveRestoreRowKey(
+          visibleRows,
+          externalLastClosedDeckItemId ?? lastNonNullDeckItemIdRef.current,
+          targetKey,
+          previousSelectedIndexRef.current,
+        );
+
+    if (!resolvedKey) return;
+    if (resolvedKey !== selectedRowKey) {
+      setSelectedRowKey(resolvedKey);
     }
-    return selectedRowKey;
-  }, [openDetailItemId, selectedRowKey, visibleRows]);
 
-  const selectedIndex = useMemo(() => {
-    if (!effectiveSelectedRowKey) return -1;
-    return visibleRows.findIndex((r) => r.rowKey === effectiveSelectedRowKey);
-  }, [effectiveSelectedRowKey, visibleRows]);
+    const focusTargetRow = (isFollowUpFrame: boolean) => {
+      const el = rowElementsRef.current.get(resolvedKey);
+      if (!el || !el.isConnected) return;
+      if (isFollowUpFrame) {
+        // 若用户在首帧内已打开新浮层（如按 B 唤起 Bot 筛选）或主动转移焦点，绝不抢回焦点导致误关浮层
+        if (hasVisibleForegroundOverlay()) return;
+        const active = document.activeElement;
+        if (active !== null && active !== document.body && active !== el) {
+          return;
+        }
+      }
+      if (typeof el.scrollIntoView === 'function') {
+        el.scrollIntoView({ block: 'nearest' });
+      }
+      el.focus();
+    };
 
+    focusTargetRow(false);
+    const raf = window.requestAnimationFrame(() => {
+      focusTargetRow(true);
+    });
+    return () => {
+      window.cancelAnimationFrame(raf);
+    };
+  }, [
+    botPickerOpen,
+    effectiveDeckOpen,
+    externalDeckCloseSeq,
+    externalLastClosedDeckItemId,
+    selectedRowKey,
+    visibleRows,
+  ]);
+
+  const handleSelectItemInDeck = useCallback(
+    (targetItemId: string) => {
+      const target = deckItemsMap.get(targetItemId);
+      if (!target || !isDeckOpenable(target)) return;
+      lastNonNullDeckItemIdRef.current = target.id;
+      setDeckQueue((prev) => ({
+        ...prev,
+        lockedOrder: prev.lockedOrder.includes(target.id)
+          ? prev.lockedOrder
+          : [...prev.lockedOrder, target.id],
+        currentItemId: target.id,
+      }));
+    },
+    [deckItemsMap],
+  );
+
+  const handleNextDeckItem = useCallback(() => {
+    setDeckQueue((prev) => {
+      const nextId = getNextDeckItemId(prev, scopedDeckItems);
+      if (nextId) {
+        lastNonNullDeckItemIdRef.current = nextId;
+      }
+      const nextSkipped =
+        prev.currentItemId && !prev.answeredIds.includes(prev.currentItemId)
+          ? [...new Set([...prev.skippedIds, prev.currentItemId])]
+          : prev.skippedIds;
+      return {
+        ...prev,
+        currentItemId: nextId,
+        skippedIds: nextSkipped,
+      };
+    });
+  }, [scopedDeckItems]);
+
+  const handleDeckDecisionSubmit = useCallback(
+    async (itemId: string, payload: DecisionSubmitPayload) => {
+      await onDecisionSubmit?.(itemId, payload);
+      if (payload.mode === 'decide') {
+        const deckItem = deckItemsMap.get(itemId);
+        const options = deckItem?.question?.options ?? [];
+        const optionSummary = formatSelectedOptionLabels(
+          payload.selectedOptionIds,
+          options,
+          locale,
+        );
+        const answerSummary =
+          [optionSummary, payload.text.trim()].filter(Boolean).join(' · ') ||
+          pick({ zh: '已提交决定', en: 'Decision submitted' });
+
+        setLocalResolvedAnswers((prev) => {
+          const next = new Map(prev);
+          next.set(itemId, answerSummary);
+          return next;
+        });
+        setDeckQueue((prev) => ({
+          ...prev,
+          answeredIds: prev.answeredIds.includes(itemId)
+            ? prev.answeredIds
+            : [...prev.answeredIds, itemId],
+        }));
+      }
+    },
+    [deckItemsMap, locale, onDecisionSubmit, pick],
+  );
+
+  const handleDeckJumpToSource = useCallback(
+    (sessionId: string, anchor: DeckSourceAnchor | null) => {
+      const itemId =
+        deckDisplay.reconciled.currentItemId ??
+        lastNonNullDeckItemIdRef.current ??
+        '';
+      handleCloseDeck();
+      onJumpToSource?.(sessionId, anchor, itemId);
+    },
+    [deckDisplay.reconciled.currentItemId, handleCloseDeck, onJumpToSource],
+  );
+
+  // ---- 列表筛选与树展开回调 ----
   const handleToggleBot = useCallback((botId: string) => {
     setSelectedBotIds((prev) =>
       prev.includes(botId)
@@ -453,6 +747,12 @@ export function MissionControlPage({
 
   const handleClearBots = useCallback(() => {
     setSelectedBotIds([]);
+  }, []);
+
+  const handleResetFilters = useCallback(() => {
+    setSelectedBotIds([]);
+    setSearchText('');
+    setDebouncedQuery('');
   }, []);
 
   const handleToggleExpand = useCallback((parentId: string) => {
@@ -467,89 +767,20 @@ export function MissionControlPage({
     });
   }, []);
 
-  // Clicking ANY parent or delegated child row ONLY Spotlight-focuses & opens its ItemDetail (NEVER mutates status!)
-  const handleSelectRow = useCallback((entry: MissionControlRowEntry) => {
-    setSelectedRowKey(entry.rowKey);
-    setOpenDetailItemId(entry.item.id);
-  }, []);
-
-  const handleCloseDetail = useCallback(() => {
-    const keyToRestore = effectiveSelectedRowKey;
-    setOpenDetailItemId(null);
-    window.requestAnimationFrame(() => {
-      if (keyToRestore) {
-        rowElementsRef.current.get(keyToRestore)?.focus();
-      }
-    });
-  }, [effectiveSelectedRowKey]);
-
-  const handleSelectItemFromDetail = useCallback(
-    (id: string) => {
-      setOpenDetailItemId(id);
-      const matched = visibleRows.find((r) => r.item.id === id);
-      setSelectedRowKey(matched ? matched.rowKey : `item:${id}`);
-    },
-    [visibleRows],
-  );
-
-  const handleStepRow = useCallback(
-    (delta: -1 | 1) => {
-      if (visibleRows.length === 0) return;
-      const baseIdx = selectedIndex < 0 ? 0 : selectedIndex;
-      const nextIdx = Math.max(
-        0,
-        Math.min(visibleRows.length - 1, baseIdx + delta),
-      );
-      const target = visibleRows[nextIdx];
-      if (!target) return;
-      setSelectedRowKey(target.rowKey);
-      if (openDetailItemId !== null) {
-        setOpenDetailItemId(target.item.id);
-      }
-      const el = rowElementsRef.current.get(target.rowKey);
-      el?.scrollIntoView({ block: 'nearest' });
-    },
-    [openDetailItemId, selectedIndex, visibleRows],
-  );
-
-  const loadingMoreRoots = rootQuery.isFetchingNextPage;
-
-  const handleLoadMoreRoots = useCallback(async () => {
-    if (!rootQuery.hasMore || rootQuery.isFetchingNextPage) return;
-    await rootQuery.fetchNextPage();
-  }, [rootQuery]);
-
-  // 5-Layer Guarded Keyboard Triage (`B`, `j`/`k`/`ArrowDown`/`ArrowUp`, `Enter`, `/`, `Esc` — strictly NO `C` or `e`!)
+  // ---- 严格守卫的全局键盘 Triage（j/k/Enter/B///⌘⇧U，严禁 C/e） ----
   useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      const guard = evaluateKeyboardGuard(event, {
+    const handleWindowKeyDown = (event: KeyboardEvent) => {
+      const guard = evaluateMissionControlKeyboardGuard(event, {
         paneActive,
-        detailContainer: detailContainerRef.current,
-        detailOpen: openDetailItemId !== null,
+        deckOpen: effectiveDeckOpen,
+        listContainer: listSurfaceRef.current,
       });
 
       if (!guard.allowed) return;
 
-      if (guard.scope === 'detail_escape') {
+      if (guard.action === 'urgent_jump') {
         event.preventDefault();
-        if (guard.blurTarget) {
-          guard.blurTarget.blur();
-        } else {
-          handleCloseDetail();
-        }
-        return;
-      }
-
-      if (event.key === 'Escape') {
-        if (botPickerOpen) {
-          event.preventDefault();
-          setBotPickerOpen(false);
-          return;
-        }
-        if (openDetailItemId !== null) {
-          event.preventDefault();
-          handleCloseDetail();
-        }
+        handleTriggerUrgentJump();
         return;
       }
 
@@ -575,11 +806,10 @@ export function MissionControlPage({
         const target = visibleRows[nextIdx];
         if (!target) return;
         setSelectedRowKey(target.rowKey);
-        if (openDetailItemId !== null) {
-          setOpenDetailItemId(target.item.id);
-        }
         const el = rowElementsRef.current.get(target.rowKey);
-        el?.scrollIntoView({ block: 'nearest' });
+        if (el && typeof el.scrollIntoView === 'function') {
+          el.scrollIntoView({ block: 'nearest' });
+        }
         el?.focus();
         return;
       }
@@ -591,192 +821,136 @@ export function MissionControlPage({
         const target = visibleRows[nextIdx];
         if (!target) return;
         setSelectedRowKey(target.rowKey);
-        if (openDetailItemId !== null) {
-          setOpenDetailItemId(target.item.id);
-        }
         const el = rowElementsRef.current.get(target.rowKey);
-        el?.scrollIntoView({ block: 'nearest' });
+        if (el && typeof el.scrollIntoView === 'function') {
+          el.scrollIntoView({ block: 'nearest' });
+        }
         el?.focus();
         return;
       }
 
       if (event.key === 'Enter') {
+        // 严禁劫持聚焦在原生/ARIA 按钮、链接、展开箭头、活态 Bot 胶囊等控件上的回车
+        if (
+          isInteractiveControlTarget(event.target) ||
+          isInteractiveControlTarget(document.activeElement)
+        ) {
+          return;
+        }
         const target =
           selectedIndex >= 0 ? visibleRows[selectedIndex] : visibleRows[0];
         if (!target) return;
         event.preventDefault();
-        setSelectedRowKey(target.rowKey);
-        setOpenDetailItemId(target.item.id);
+        openDeckForRow(target);
       }
     };
 
-    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', handleWindowKeyDown);
     return () => {
-      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keydown', handleWindowKeyDown);
     };
   }, [
-    botPickerOpen,
-    handleCloseDetail,
-    openDetailItemId,
+    effectiveDeckOpen,
+    handleTriggerUrgentJump,
+    openDeckForRow,
     paneActive,
     selectedIndex,
     visibleRows,
   ]);
 
-  const dndSuppressed = dnd.enabled && !dnd.allowP0Bypass;
-  const hasMoreRoots = rootQuery.hasMore;
-  const isInitialLoading =
-    rootQuery.isLoading &&
-    allRootItems.length === 0 &&
-    !rootQuery.isPlaceholderData;
-
-  const totalVisibleItems = sections.reduce((acc, s) => acc + s.rows.length, 0);
+  // ---- 视图状态派生 ----
+  const hasError = Boolean(error);
+  const errorDetail = typeof error === 'string' ? error : null;
+  const totalSectionRows = sections.reduce((sum, s) => sum + s.rows.length, 0);
   const needsYouCount =
     sections.find((s) => s.bucket === 'needs_you')?.rows.length ?? 0;
 
   const activeRunningBotCount = useMemo(() => {
-    const activeBotIds = new Set<string>();
+    const activeIds = new Set<string>();
     for (const item of allLoadedItems) {
-      if (item.status === 'in_progress' || item.status === 'waiting') {
-        activeBotIds.add(item.owner_bot_id);
+      if (
+        !isTerminalWorkItemStatus(item.status) &&
+        (item.status === 'in_progress' || item.status === 'waiting')
+      ) {
+        activeIds.add(item.owner_bot_id);
       }
     }
-    return activeBotIds.size;
+    return activeIds.size;
   }, [allLoadedItems]);
-
-  const showInboxZeroStrip =
-    !isInitialLoading &&
-    needsYouCount === 0 &&
-    totalVisibleItems > 0 &&
-    !isSearchMode;
 
   const singleSelectedBot = useMemo(() => {
     if (selectedBotIds.length !== 1) return null;
-    const id = selectedBotIds[0];
-    return bots.find((b) => b.id === id) ?? null;
-  }, [bots, selectedBotIds]);
+    const targetId = selectedBotIds[0];
+    return targetId ? (botsById.get(targetId) ?? null) : null;
+  }, [botsById, selectedBotIds]);
+
+  const showAllClearStrip =
+    !loading &&
+    !hasError &&
+    !isSearchMode &&
+    needsYouCount === 0 &&
+    totalSectionRows > 0;
 
   const bucketLabel = (bucket: MissionControlBucket): string => {
     switch (bucket) {
       case 'needs_you':
-        return t('mc.groupNeedsYou');
+        return pick({ zh: '等你处理', en: 'Needs you' });
       case 'in_progress':
-        return t('mc.groupInProgress');
+        return pick({ zh: '进行中', en: 'In progress' });
       case 'waiting':
-        return t('mc.groupWaiting');
+        return pick({ zh: '等待中', en: 'Waiting' });
       case 'planned':
-        return t('mc.groupPlanned');
+        return pick({ zh: '已规划', en: 'Planned' });
       case 'done':
-        return t('mc.groupDone');
+        return pick({ zh: '已完成', en: 'Done' });
     }
   };
 
-  // Owner 覆盖裁决 ①：关闭抽屉期间保留最后渲染的详情内容直到 500ms 宽滑结束（或 prefers-reduced-motion 下即时卸载），避免空盒白屏滑出
-  const [renderedDetailItemId, setRenderedDetailItemId] = useState<
-    string | null
-  >(openDetailItemId);
-
-  useEffect(() => {
-    if (openDetailItemId !== null) {
-      setRenderedDetailItemId(openDetailItemId);
-      return;
-    }
-    if (renderedDetailItemId === null) return;
-    const reduced =
-      typeof window !== 'undefined' &&
-      typeof window.matchMedia === 'function' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    if (reduced) {
-      setRenderedDetailItemId(null);
-      return;
-    }
-    const timer = window.setTimeout(() => {
-      setRenderedDetailItemId(null);
-    }, 520);
-    return () => {
-      window.clearTimeout(timer);
-    };
-  }, [openDetailItemId, renderedDetailItemId]);
-
-  const effectiveRenderedDetailItemId =
-    openDetailItemId ?? renderedDetailItemId;
-
-  const openDetailCachedItem = effectiveRenderedDetailItemId
-    ? (itemLookup.get(effectiveRenderedDetailItemId) ?? null)
-    : null;
-
-  const openDetailParentItem = useMemo(() => {
-    if (!openDetailCachedItem?.parent_item_id) return null;
-    const pId = openDetailCachedItem.parent_item_id;
-    const parentObj = itemLookup.get(pId);
-    const title =
-      parentObj?.title ??
-      openDetailCachedItem.parent_title ??
-      parentTitleById[pId] ??
-      pId;
-    return {
-      id: pId,
-      title,
-      status: parentObj?.status,
-    };
-  }, [itemLookup, openDetailCachedItem, parentTitleById]);
-
-  const drawerOpen = openDetailItemId !== null;
-  const hasSpotlightFocus = drawerOpen && effectiveSelectedRowKey !== null;
-  const maxDrawerWidth =
-    splitWidth > 0
-      ? Math.max(
-          MC_DRAWER_WIDTH.min,
-          Math.min(MC_DRAWER_WIDTH.max, splitWidth - 280),
-        )
-      : MC_DRAWER_WIDTH.max;
-  const effectiveDrawerWidth = Math.min(
-    maxDrawerWidth,
-    Math.max(MC_DRAWER_WIDTH.min, mcDrawerWidth),
-  );
+  const regionAriaLabel =
+    ariaLabel ?? pick({ zh: '全局任务列表', en: 'Mission Control list' });
 
   return (
     <div
+      data-bot-floor=""
       data-testid="mission-control-page"
-      className="flex h-full min-h-0 flex-1 flex-col bg-background"
+      style={NEUTRAL_FLOOR_STYLE}
+      className={cn(
+        '@container/mc-stage relative flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden bg-floor text-foreground',
+        className,
+      )}
     >
-      {/* Single-layer top chrome via Batch 2 PageHeader slot */}
-      <MissionControlHeader
-        activeCount={activeRootCount}
-        searchText={searchText}
-        onSearchChange={setSearchText}
-        scope={scope}
-        onScopeChange={setScope}
-        searchInputRef={searchInputRef}
-      />
-
-      {/* Main split: Left ATC triage list + Same-layer resizable push drawer */}
+      {/* 后台主内容区：一叠打开期间施加 inert 与 aria-hidden 彻底隔离按键与焦点穿透 */}
       <div
-        ref={splitContainerRef}
-        className="flex min-h-0 min-w-0 flex-1 overflow-hidden"
+        ref={listSurfaceRef}
+        inert={effectiveDeckOpen}
+        aria-hidden={effectiveDeckOpen ? 'true' : undefined}
+        data-testid="mc-list-surface"
+        className="flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto overscroll-contain px-[14px] pt-2 pb-6 @[780px]/mc-stage:px-6"
       >
-        {/* Left main column */}
-        <div
-          data-slot="mc-list-column"
-          className="@container/mc-list flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
-        >
-          {/* 9+ Bot Multi-Select Zero-H-Scroll Bar */}
-          <BotMultiSelectBar
-            bots={bots}
+        <div className="@container/mc-list mx-auto flex w-full max-w-[1000px] flex-1 flex-col gap-3">
+          {/* 单层主筛选栏 + 按需活态 Bot 信号条 */}
+          <MissionControlFilterBar
+            activeRootCount={activeRootCount}
+            bots={visibleBots}
             allItems={allLoadedItems}
             selectedBotIds={selectedBotIds}
             onToggleBot={handleToggleBot}
             onClearBots={handleClearBots}
             pickerOpen={botPickerOpen}
             onPickerOpenChange={setBotPickerOpen}
-            pickerSearchInputRef={botPickerSearchRef}
+            searchText={searchText}
+            onSearchChange={setSearchText}
+            scope={scope}
+            onScopeChange={setScope}
+            searchInputRef={searchInputRef}
+            headingLevel={headingLevel}
           />
 
-          {/* Inbox Zero Quiet Completion Strip */}
-          {showInboxZeroStrip && (
+          {/* All clear 安静绿勾条（仅当 0 待处理且存在进行中/等待中/已规划工作项时渲染，避免与全局 0 任务空态重复） */}
+          {showAllClearStrip ? (
             <div
-              data-testid="mc-inbox-zero-strip"
-              className="mx-3 mt-2.5 flex items-center gap-2 rounded-[9px] border border-border bg-card px-3 py-2 text-[12.5px] text-foreground"
+              data-testid="mc-all-clear"
+              className="flex min-h-[38px] items-center gap-2 rounded-[var(--radius-lg)] bg-paper px-3.5 py-2 text-xs text-foreground shadow-[var(--paper-lift)]"
             >
               <CheckCircle2
                 aria-hidden="true"
@@ -785,218 +959,266 @@ export function MissionControlPage({
               <span className="min-w-0 flex-1 truncate">
                 <strong className="font-semibold">All clear</strong>
                 {' · '}
-                {pick({
-                  zh: `待拍板事项已清空，${String(activeRunningBotCount)} 个 Bot 正在后台稳态推进`,
-                  en: `Inbox cleared · ${String(activeRunningBotCount)} bots running steadily in background`,
-                })}
+                {activeRunningBotCount > 0
+                  ? pick({
+                      zh: `待拍板事项已清空，${activeRunningBotCount} 个 Bot 正在后台稳态推进`,
+                      en:
+                        activeRunningBotCount === 1
+                          ? '1 bot running steadily in background'
+                          : `${activeRunningBotCount} bots running steadily in background`,
+                    })
+                  : pick({
+                      zh: '暂无待拍板事项',
+                      en: 'Nothing waiting on you',
+                    })}
               </span>
             </div>
-          )}
+          ) : null}
 
-          {/* Main scrollable list */}
-          <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain py-2">
-            {isInitialLoading ? (
-              <div className="flex flex-col gap-2 px-4 py-3">
-                <Skeleton className="h-9 w-full rounded-[8px]" />
-                <Skeleton className="h-9 w-full rounded-[8px]" />
-                <Skeleton className="h-9 w-4/5 rounded-[8px]" />
-              </div>
-            ) : rootQuery.isError ? (
-              <div className="flex h-full flex-col items-center justify-center gap-3 px-6 py-12 text-center">
-                <p className="text-[13px] text-muted-foreground">
+          {/* 主体状态矩阵：加载骨架 / 失败重试 / 空态 / 分组 --paper 卡片列表 */}
+          {loading ? (
+            <div
+              data-testid="mc-loading"
+              aria-busy="true"
+              className="flex flex-col gap-4 pt-1"
+            >
+              {[0, 1].map((groupIdx) => (
+                <div key={groupIdx} className="flex flex-col gap-1.5">
+                  <Skeleton className="ml-1 h-3.5 w-20 rounded" />
+                  <div className="flex flex-col gap-1.5 rounded-[var(--radius-paper)] bg-paper p-2 shadow-[var(--paper-lift)]">
+                    <Skeleton className="h-[38px] w-full rounded-[var(--radius-md)]" />
+                    <Skeleton className="h-[38px] w-full rounded-[var(--radius-md)]" />
+                    <Skeleton className="h-[38px] w-5/6 rounded-[var(--radius-md)]" />
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : hasError ? (
+            <div
+              role="alert"
+              data-testid="mc-error"
+              className="my-4 flex flex-col items-center justify-center gap-3 rounded-[var(--radius-paper)] bg-paper px-6 py-12 text-center shadow-[var(--paper-lift)]"
+            >
+              <AlertCircle
+                aria-hidden="true"
+                className="size-7 text-destructive"
+                strokeWidth={1.75}
+              />
+              <div className="flex flex-col gap-1">
+                <p className="text-sm font-medium text-foreground">
                   {pick({
-                    zh: '加载工作项失败，请重试',
+                    zh: '加载任务列表失败',
                     en: 'Failed to load work items',
                   })}
                 </p>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => {
-                    invalidateWorkItemQueries(queryClient);
-                  }}
-                >
-                  {pick({ zh: '重试', en: 'Retry' })}
-                </Button>
+                {errorDetail ? (
+                  <p className="max-w-[420px] text-xs text-muted-foreground">
+                    {errorDetail}
+                  </p>
+                ) : null}
               </div>
-            ) : totalVisibleItems === 0 ? (
-              <div
-                data-testid="mc-empty-state"
-                className="flex h-full flex-col items-center justify-center gap-3 px-6 py-16 text-center"
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                data-testid="mc-retry-btn"
+                onClick={onRetry}
               >
-                <Inbox
-                  aria-hidden="true"
-                  className="size-8 text-muted-foreground/60"
-                  strokeWidth={1.5}
-                />
-                {singleSelectedBot ? (
-                  <>
-                    <p className="text-[13px] text-muted-foreground">
-                      {pick({
-                        zh: `${pureBotName(singleSelectedBot.name)} 当前无活跃工作项`,
-                        en: `${pureBotName(singleSelectedBot.name)} has no active work items`,
-                      })}
-                    </p>
-                    <div className="flex items-center gap-2">
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        onClick={handleClearBots}
-                      >
-                        {pick({ zh: '查看全部 Bots', en: 'View all bots' })}
-                      </Button>
-                      <Button
-                        type="button"
-                        size="sm"
-                        data-testid="mc-empty-chat-bot-btn"
-                        onClick={() => {
-                          void navigate(
-                            paths.bot.getHref(singleSelectedBot.id),
-                          );
-                        }}
-                      >
-                        <span>
-                          {pick({
-                            zh: `去和 ${pureBotName(singleSelectedBot.name)} 对话`,
-                            en: `Chat with ${pureBotName(singleSelectedBot.name)}`,
-                          })}
-                        </span>
-                        <ArrowUpRight aria-hidden="true" className="size-3.5" />
-                      </Button>
-                    </div>
-                  </>
-                ) : selectedBotIds.length > 0 || isSearchMode ? (
-                  <>
-                    <p className="text-[13px] text-muted-foreground">
-                      {t('mc.emptyFilteredTitle')}
-                    </p>
+                {pick({ zh: '重试', en: 'Retry' })}
+              </Button>
+            </div>
+          ) : totalSectionRows === 0 ? (
+            <div
+              data-testid="mc-empty"
+              className="my-4 flex flex-col items-center justify-center gap-3 rounded-[var(--radius-paper)] bg-paper px-6 py-14 text-center shadow-[var(--paper-lift)]"
+            >
+              <Inbox
+                aria-hidden="true"
+                className="size-8 text-muted-foreground/70"
+                strokeWidth={1.5}
+              />
+              {singleSelectedBot && !isSearchMode ? (
+                <>
+                  <p className="text-sm text-muted-foreground">
+                    {pick({
+                      zh: `${pureBotName(singleSelectedBot.name)} 当前无活跃工作项`,
+                      en: `${pureBotName(singleSelectedBot.name)} has no active work items`,
+                    })}
+                  </p>
+                  <div className="flex flex-wrap items-center justify-center gap-2">
                     <Button
                       type="button"
                       variant="outline"
                       size="sm"
+                      data-testid="mc-view-all-bots-btn"
+                      onClick={handleClearBots}
+                    >
+                      {pick({ zh: '查看全部 Bots', en: 'View all bots' })}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      data-testid="mc-chat-bot-btn"
                       onClick={() => {
-                        setSearchText('');
-                        setDebouncedQuery('');
-                        setSelectedBotIds([]);
+                        onChatWithBot?.(singleSelectedBot.id);
                       }}
                     >
-                      {pick({ zh: '查看全部 Bots', en: 'Reset filters' })}
+                      <span>
+                        {pick({
+                          zh: `去和 ${pureBotName(singleSelectedBot.name)} 对话`,
+                          en: `Chat with ${pureBotName(singleSelectedBot.name)}`,
+                        })}
+                      </span>
+                      <ArrowUpRight aria-hidden="true" className="size-3.5" />
                     </Button>
-                  </>
-                ) : (
-                  <p className="text-[13px] text-muted-foreground">
-                    {t('mc.emptyTitle')}
+                  </div>
+                </>
+              ) : selectedBotIds.length > 0 || isSearchMode ? (
+                <>
+                  <p className="text-sm text-muted-foreground">
+                    {pick({
+                      zh: '未找到匹配的工作项',
+                      en: 'No matching work items',
+                    })}
                   </p>
-                )}
-              </div>
-            ) : (
-              <div
-                data-mc-list="true"
-                aria-label={t('mc.title')}
-                className="flex flex-col pb-6"
-              >
-                {sections.map((section) => {
-                  const isDoneBucket = section.bucket === 'done';
-                  if (section.rows.length === 0) {
-                    return null;
-                  }
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    data-testid="mc-reset-filters-btn"
+                    onClick={handleResetFilters}
+                  >
+                    {pick({ zh: '重置筛选', en: 'Reset filters' })}
+                  </Button>
+                </>
+              ) : (
+                <p className="text-sm text-muted-foreground">
+                  {pick({
+                    zh: '当前无进行中的全局工作项',
+                    en: 'No active global work items',
+                  })}
+                </p>
+              )}
+            </div>
+          ) : (
+            <div
+              data-mc-list="true"
+              role="region"
+              aria-label={regionAriaLabel}
+              className="flex flex-col gap-3 pb-4"
+            >
+              {sections.map((section) => {
+                if (section.rows.length === 0) return null;
+                const isNeedsYou = section.bucket === 'needs_you';
+                const isInProgress = section.bucket === 'in_progress';
+                const isDone = section.bucket === 'done';
+                const showCardRows = !isDone || effectiveDoneExpanded;
 
-                  const isNeedsYou = section.bucket === 'needs_you';
-                  const showSectionRows =
-                    !isDoneBucket || scope === 'all' || doneExpanded;
-
-                  return (
-                    <div
-                      key={section.bucket}
-                      role="presentation"
-                      data-slot="mc-group"
-                      data-bucket={section.bucket}
-                      className="flex flex-col"
-                    >
-                      <div className="flex items-center justify-between px-4 pt-3 pb-1.5">
-                        {isDoneBucket ? (
-                          <button
-                            type="button"
-                            data-testid="mc-done-group-toggle"
-                            aria-expanded={showSectionRows}
-                            onClick={() => {
-                              setDoneExpanded((prev) => !prev);
-                            }}
-                            className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-muted-foreground transition-colors hover:text-foreground"
-                          >
-                            {showSectionRows ? (
-                              <ChevronDown
-                                aria-hidden="true"
-                                className="size-3.5"
-                              />
-                            ) : (
-                              <ChevronRight
-                                aria-hidden="true"
-                                className="size-3.5"
-                              />
-                            )}
-                            <span>{bucketLabel(section.bucket)}</span>
-                            <span className="font-mono text-[11px] tabular-nums">
-                              {section.count}
-                            </span>
-                          </button>
-                        ) : (
-                          <div className="flex items-center gap-2 text-[11.5px] font-medium text-muted-foreground">
-                            {isNeedsYou && (
-                              <span
-                                aria-hidden="true"
-                                data-slot="mc-needs-you-dot"
-                                className={cn(
-                                  'size-1.5 rounded-full',
-                                  dndSuppressed
-                                    ? 'bg-muted-foreground/50'
-                                    : 'bg-warning-dot',
-                                )}
-                              />
-                            )}
-                            <span
-                              className={cn(
-                                isNeedsYou && !dndSuppressed
-                                  ? 'text-foreground'
-                                  : 'text-muted-foreground',
-                              )}
-                            >
-                              {bucketLabel(section.bucket)}
-                            </span>
-                            <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
-                              {section.count}
-                            </span>
-                          </div>
-                        )}
-                      </div>
-
-                      {showSectionRows && (
-                        <div
-                          role="presentation"
-                          className="flex flex-col gap-0.5"
+                return (
+                  <div
+                    key={section.bucket}
+                    data-slot="mc-group"
+                    data-bucket={section.bucket}
+                    className="flex flex-col gap-1.5"
+                  >
+                    {/* 外置分组头（落在 --floor 上） */}
+                    <div className="flex items-center px-1 pt-1">
+                      {isDone ? (
+                        <button
+                          type="button"
+                          data-testid="mc-done-toggle"
+                          aria-expanded={showCardRows}
+                          onClick={() => {
+                            setDoneExpanded((prev) => !prev);
+                          }}
+                          className="ello-press-subtle inline-flex items-center gap-1.5 rounded-[var(--radius-sm)] px-1 py-0.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
                         >
-                          {section.rows.map((entry) => (
-                            <WorkItemRow
+                          {showCardRows ? (
+                            <ChevronDown
+                              aria-hidden="true"
+                              className="size-3.5"
+                            />
+                          ) : (
+                            <ChevronRight
+                              aria-hidden="true"
+                              className="size-3.5"
+                            />
+                          )}
+                          <span>{bucketLabel(section.bucket)}</span>
+                          <span className="font-mono text-2xs tabular-nums">
+                            {section.count}
+                          </span>
+                        </button>
+                      ) : (
+                        <div className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
+                          {isNeedsYou ? (
+                            <span
+                              aria-hidden="true"
+                              data-slot="mc-needs-you-dot"
+                              className={cn(
+                                'size-1.5 shrink-0 rounded-full',
+                                dndSuppressed
+                                  ? 'bg-muted-foreground/50'
+                                  : 'bg-warning-dot',
+                              )}
+                            />
+                          ) : null}
+                          {isInProgress ? (
+                            <span
+                              aria-hidden="true"
+                              data-slot="mc-running-dot"
+                              className="size-1.5 shrink-0 rounded-full bg-running"
+                            />
+                          ) : null}
+                          <span
+                            className={cn(
+                              isNeedsYou && !dndSuppressed
+                                ? 'text-foreground'
+                                : 'text-muted-foreground',
+                            )}
+                          >
+                            {bucketLabel(section.bucket)}
+                          </span>
+                          <span className="font-mono text-2xs text-muted-foreground tabular-nums">
+                            {section.count}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* 独立圆角 --paper 卡片（严禁琥珀铺底） */}
+                    {showCardRows ? (
+                      <div
+                        data-slot="mc-group-card"
+                        className="flex flex-col overflow-hidden rounded-[var(--radius-paper)] bg-paper py-1 shadow-[var(--paper-lift)]"
+                      >
+                        {section.rows.map((entry, idx) => {
+                          const nextEntry = section.rows[idx + 1];
+                          const showBottomDivider =
+                            nextEntry !== undefined &&
+                            nextEntry.variant !== 'child';
+                          const hasChildren =
+                            entry.variant === 'parent' &&
+                            (entry.item.progress.total > 0 ||
+                              getOwnChildren(childrenByParent, entry.item.id)
+                                .length > 0);
+
+                          return (
+                            <MissionControlRow
                               key={entry.rowKey}
                               entry={entry}
                               ownerBot={botsById.get(entry.item.owner_bot_id)}
                               isSelected={
                                 effectiveSelectedRowKey === entry.rowKey
                               }
-                              hasSpotlightFocus={hasSpotlightFocus}
                               isExpanded={effectiveExpandedParentIds.has(
                                 entry.item.id,
                               )}
-                              hasChildren={
-                                entry.variant === 'parent' &&
-                                (entry.item.progress.total > 0 ||
-                                  (childrenByParent[entry.item.id]?.length ??
-                                    0) > 0)
-                              }
+                              hasChildren={hasChildren}
+                              showBottomDivider={showBottomDivider}
+                              mutedAttention={dndSuppressed}
                               onToggleExpand={handleToggleExpand}
-                              onSelect={handleSelectRow}
+                              onSelect={openDeckForRow}
                               rowRef={(el) => {
                                 if (el) {
                                   rowElementsRef.current.set(entry.rowKey, el);
@@ -1005,103 +1227,62 @@ export function MissionControlPage({
                                 }
                               }}
                             />
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-
-                {/* Keyset pagination load-more trigger */}
-                {hasMoreRoots && (
-                  <div className="flex justify-center pt-3">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      data-testid="mc-load-more-btn"
-                      loading={loadingMoreRoots}
-                      onClick={() => {
-                        void handleLoadMoreRoots();
-                      }}
-                    >
-                      {t('mc.loadMore')}
-                    </Button>
+                          );
+                        })}
+                      </div>
+                    ) : null}
                   </div>
-                )}
-              </div>
-            )}
-          </div>
-        </div>
+                );
+              })}
 
-        {/* Resizable split handle + same-layer push right drawer (300px–680px, default 380px) */}
-        {drawerOpen ? (
-          <MissionControlResizeHandle
-            effectiveWidth={effectiveDrawerWidth}
-            minWidth={MC_DRAWER_WIDTH.min}
-            maxWidth={maxDrawerWidth}
-            onDraggingChange={setDrawerResizing}
-          />
-        ) : null}
-        {/* Owner 覆盖裁决 ①：推挤抽屉展开/收起保留 500ms ease-in-out 从容过渡 + 内部定宽防文字重排壳；拖拽调宽严格 0ms */}
-        <aside
-          aria-label={t('mc.detailTitle')}
-          aria-hidden={!drawerOpen}
-          inert={!drawerOpen}
-          data-testid="mc-drawer-shell"
-          data-open={drawerOpen ? 'true' : 'false'}
-          onTransitionEnd={(event) => {
-            if (
-              !drawerOpen &&
-              event.target === event.currentTarget &&
-              event.propertyName === 'width'
-            ) {
-              setRenderedDetailItemId(null);
-            }
-          }}
-          style={{
-            width: drawerOpen ? `${String(effectiveDrawerWidth)}px` : '0px',
-          }}
-          className={cn(
-            'shrink-0 overflow-hidden bg-card',
-            drawerResizing
-              ? 'transition-none'
-              : 'transition-[width] duration-500 ease-[var(--ease-drawer-smooth)]',
-            !drawerOpen && 'pointer-events-none',
+              {/* 分页加载更多 */}
+              {hasMore ? (
+                <div className="flex justify-center pt-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    data-testid="mc-load-more"
+                    loading={loadingMore}
+                    onClick={onLoadMore}
+                    className="bg-paper shadow-[var(--paper-lift)]"
+                  >
+                    {pick({ zh: '加载更多', en: 'Load more' })}
+                  </Button>
+                </div>
+              ) : null}
+            </div>
           )}
-        >
-          <div
-            data-slot="mc-drawer-fixed-inner"
-            className="h-full shrink-0"
-            style={{ width: `${String(effectiveDrawerWidth)}px` }}
-          >
-            {effectiveRenderedDetailItemId ? (
-              <MissionControlDetailPanel
-                itemId={effectiveRenderedDetailItemId}
-                cachedItem={openDetailCachedItem}
-                parentItem={openDetailParentItem}
-                canStepPrev={selectedIndex > 0}
-                canStepNext={
-                  selectedIndex >= 0 && selectedIndex < visibleRows.length - 1
-                }
-                stepIndex={selectedIndex >= 0 ? selectedIndex + 1 : 1}
-                stepTotal={Math.max(1, visibleRows.length)}
-                onStepPrev={() => {
-                  handleStepRow(-1);
-                }}
-                onStepNext={() => {
-                  handleStepRow(1);
-                }}
-                onClose={handleCloseDetail}
-                onSelectItem={handleSelectItemFromDetail}
-                containerRef={(el) => {
-                  detailContainerRef.current = el;
-                }}
-              />
-            ) : null}
-          </div>
-        </aside>
+        </div>
       </div>
+
+      {/* 未注入全局 onOpenDeckItem（Storybook / 独立单测）时原地复用真实 DeckDialog */}
+      {!onOpenDeckItem ? (
+        <DeckDialog
+          open={deckOpen}
+          item={deckDisplay.currentItem}
+          queueIndex={deckDisplay.queueIndex}
+          queueTotal={deckDisplay.queueTotal}
+          remainingNeedsYouCount={deckDisplay.remainingNeedsYouCount}
+          nextItemPreview={deckDisplay.nextItemPreview}
+          answered={deckDisplay.answered}
+          availableBots={deckAvailableBots}
+          onClose={handleCloseDeck}
+          onSelectItem={handleSelectItemInDeck}
+          onNextItem={handleNextDeckItem}
+          onDecisionSubmit={handleDeckDecisionSubmit}
+          onFollowUpSubmit={onFollowUpSubmit}
+          onOverflowAction={onOverflowAction}
+          onJumpToSource={handleDeckJumpToSource}
+          presentation={deckPresentation}
+          autoFocusOnOpen={deckAutoFocusOnOpen}
+          className={cn(
+            'backdrop-blur-[2px]',
+            deckPresentation === 'contained' &&
+              'absolute inset-0 h-full min-h-0 items-start overflow-y-auto overscroll-contain p-3 pb-6 sm:p-4 sm:pb-7 [&>div]:my-auto',
+          )}
+        />
+      ) : null}
     </div>
   );
 }

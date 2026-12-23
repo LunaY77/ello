@@ -4,10 +4,10 @@ import { useCallback, useMemo, useState, type ReactNode } from 'react';
 import { fn } from 'storybook/test';
 
 import type {
-  MissionControlRedesignBot,
-  MissionControlRedesignItem,
-} from './mission-control-redesign-types';
-import { MissionControlRedesign } from './MissionControlRedesign';
+  MissionControlBot,
+  MissionControlItem,
+} from './mission-control-types';
+import { MissionControlPage } from './MissionControlPage';
 
 import {
   deriveSidebarVisualState,
@@ -41,14 +41,14 @@ const EMPTY_PROGRESS: WorkItemProgressSummary = {
 };
 
 function makeWorkItem(
-  overrides: Partial<MissionControlRedesignItem> & {
+  overrides: Partial<MissionControlItem> & {
     id: string;
     title: string;
     status: WorkItemStatus;
     owner_bot_id: string;
     owner_bot_name: string;
   },
-): MissionControlRedesignItem {
+): MissionControlItem {
   return {
     blocked_by_item_ids: [],
     created_at: hoursAgo(6),
@@ -68,7 +68,7 @@ function makeWorkItem(
 
 function createBaseBots(
   pick: (v: { zh: string; en: string }) => string,
-): MissionControlRedesignBot[] {
+): MissionControlBot[] {
   return [
     {
       id: 'bot-lead',
@@ -137,11 +137,11 @@ function createBaseBots(
 }
 
 function createRichDataset(pick: (v: { zh: string; en: string }) => string): {
-  bots: MissionControlRedesignBot[];
-  items: MissionControlRedesignItem[];
-  childrenByParent: Record<string, MissionControlRedesignItem[]>;
-  needsYouChildren: MissionControlRedesignItem[];
-  doneRootItems: MissionControlRedesignItem[];
+  bots: MissionControlBot[];
+  items: MissionControlItem[];
+  childrenByParent: Record<string, MissionControlItem[]>;
+  needsYouChildren: MissionControlItem[];
+  doneRootItems: MissionControlItem[];
   deckItemsById: Record<string, DeckItem>;
 } {
   const bots = createBaseBots(pick);
@@ -160,8 +160,8 @@ function createRichDataset(pick: (v: { zh: string; en: string }) => string): {
     status: 'needs_you',
     parent_item_id: 'wi-101',
     parent_title: pick({
-      zh: '连接器 v2 重构与窄屏适配',
-      en: 'Connector v2 refactor & narrow layout',
+      zh: '连接器适配器拆分与窄屏适配',
+      en: 'Connector split & narrow layout',
     }),
     owner_bot_id: 'bot-backend',
     owner_bot_name: nameOf('bot-backend'),
@@ -190,7 +190,7 @@ function createRichDataset(pick: (v: { zh: string; en: string }) => string): {
   const child113 = makeWorkItem({
     id: 'wi-113',
     title: pick({
-      zh: '重构 layout-math.ts 720px 窄屏断点',
+      zh: '调整 layout-math.ts 720px 窄屏断点',
       en: 'Refactor layout-math.ts 720px breakpoint',
     }),
     done_means: pick({
@@ -200,8 +200,8 @@ function createRichDataset(pick: (v: { zh: string; en: string }) => string): {
     status: 'in_progress',
     parent_item_id: 'wi-101',
     parent_title: pick({
-      zh: '连接器 v2 重构与窄屏适配',
-      en: 'Connector v2 refactor & narrow layout',
+      zh: '连接器适配器拆分与窄屏适配',
+      en: 'Connector split & narrow layout',
     }),
     owner_bot_id: 'bot-frontend',
     owner_bot_name: nameOf('bot-frontend'),
@@ -224,8 +224,8 @@ function createRichDataset(pick: (v: { zh: string; en: string }) => string): {
     status: 'done',
     parent_item_id: 'wi-101',
     parent_title: pick({
-      zh: '连接器 v2 重构与窄屏适配',
-      en: 'Connector v2 refactor & narrow layout',
+      zh: '连接器适配器拆分与窄屏适配',
+      en: 'Connector split & narrow layout',
     }),
     owner_bot_id: 'bot-backend',
     owner_bot_name: nameOf('bot-backend'),
@@ -289,7 +289,7 @@ function createRichDataset(pick: (v: { zh: string; en: string }) => string): {
       repo: 'ello',
       state: 'open',
       synced_at: minutesAgo(5),
-      title: 'feat(connectors): split connector runtime v2',
+      title: 'feat(connectors): split connector runtime',
       unresolved_threads: 0,
       url: 'https://github.com/LunaY77/ello/pull/396',
     },
@@ -316,11 +316,11 @@ function createRichDataset(pick: (v: { zh: string; en: string }) => string): {
   const item101 = makeWorkItem({
     id: 'wi-101',
     title: pick({
-      zh: '连接器 v2 重构与窄屏适配',
-      en: 'Connector v2 refactor & narrow layout',
+      zh: '连接器适配器拆分与窄屏适配',
+      en: 'Connector split & narrow layout',
     }),
     done_means: pick({
-      zh: '完成 OneBot 适配器拆分、720px 断点重构与 scoped token 回归',
+      zh: '完成 OneBot 适配器拆分、720px 断点适配与 scoped token 回归',
       en: 'Finish OneBot split, 720px layout pass, and scoped token tests',
     }),
     status: 'in_progress',
@@ -345,7 +345,7 @@ function createRichDataset(pick: (v: { zh: string; en: string }) => string): {
       en: 'Storybook dual-theme & axe-core full gate',
     }),
     done_means: pick({
-      zh: '全部 Redesign 套件在 Light/Dark 下零控制台错误与零 axe 违规',
+      zh: '全部组件套件在 Light/Dark 下零控制台错误与零 axe 违规',
       en: 'Zero console errors and zero axe-core violations across themes',
     }),
     status: 'in_progress',
@@ -399,7 +399,7 @@ function createRichDataset(pick: (v: { zh: string; en: string }) => string): {
     updated_at: hoursAgo(3),
   });
 
-  const doneRootItems: MissionControlRedesignItem[] = [
+  const doneRootItems: MissionControlItem[] = [
     makeWorkItem({
       id: 'wi-098',
       title: pick({
@@ -425,8 +425,8 @@ function createRichDataset(pick: (v: { zh: string; en: string }) => string): {
     makeWorkItem({
       id: 'wi-096',
       title: pick({
-        zh: '废弃旧版 HTTP fake-backend 独立进程脚本',
-        en: 'Retire legacy standalone HTTP fake-backend script',
+        zh: '清理独立 HTTP fake-backend 进程脚本',
+        en: 'Clean up standalone HTTP fake-backend script',
       }),
       status: 'cancelled',
       owner_bot_id: 'bot-ops',
@@ -522,15 +522,15 @@ function createRichDataset(pick: (v: { zh: string; en: string }) => string): {
       question: {
         askId: 'ask-104',
         prompt: pick({
-          zh: '设置页改版 12 月一起发，还是拆到 1 月？',
-          en: 'Ship settings redesign in December or defer to January?',
+          zh: '设置页方案 12 月一起发，还是拆到 1 月？',
+          en: 'Ship settings update in December or defer to January?',
         }),
         options: [
           {
             id: 'opt-jan',
             label: pick({
-              zh: '12 月只发连接器拆分，设置页改版放 1 月',
-              en: 'Ship connector split in Dec; move settings redesign to Jan',
+              zh: '12 月只发连接器拆分，设置页方案放 1 月',
+              en: 'Ship connector split in Dec; move settings update to Jan',
             }),
             recommended: true,
           },
@@ -564,8 +564,8 @@ function createRichDataset(pick: (v: { zh: string; en: string }) => string): {
             seq: 16,
             role: 'user',
             content: pick({
-              zh: '帮我核一下 0.9.2 的改动范围，看看设置页改版和连接器拆分有没有文件冲突。',
-              en: 'Check 0.9.2 scope and see whether settings redesign overlaps with the connector split.',
+              zh: '帮我核一下 0.9.2 的改动范围，看看设置页方案和连接器拆分有没有文件冲突。',
+              en: 'Check 0.9.2 scope and see whether settings update overlaps with the connector split.',
             }),
             timestampLabel: '10:08',
           },
@@ -576,8 +576,8 @@ function createRichDataset(pick: (v: { zh: string; en: string }) => string): {
             runId: 'run-104',
             role: 'assistant',
             content: pick({
-              zh: '我对比了两条分支的改动清单：后端连接器拆分已经跑通全部单测并合入 PR #396；设置页改版触及顶栏与导航壳层。如果 12 月只先发连接器拆分，今晚就能切候选分支。',
-              en: 'Backend connector split already passed tests and merged in PR #396; settings redesign touches topbar chrome. Shipping connector split alone lets us cut a release candidate tonight.',
+              zh: '我对比了两条分支的改动清单：后端连接器拆分已经跑通全部单测并合入 PR #396；设置页方案触及顶栏与导航壳层。如果 12 月只先发连接器拆分，今晚就能切候选分支。',
+              en: 'Backend connector split already passed tests and merged in PR #396; settings update touches topbar chrome. Shipping connector split alone lets us cut a release candidate tonight.',
             }),
             timestampLabel: '10:14',
             attachments: [
@@ -657,8 +657,8 @@ function createRichDataset(pick: (v: { zh: string; en: string }) => string): {
           {
             id: 'opt-http',
             label: pick({
-              zh: '正向 HTTP（仅兼容旧脚本）',
-              en: 'Forward HTTP (legacy script compatibility)',
+              zh: '正向 HTTP（兼容外部脚本）',
+              en: 'Forward HTTP (external script compatibility)',
             }),
           },
         ],
@@ -996,7 +996,7 @@ function InteractiveMissionControlStory({
         ),
       );
       setChildrenByParent((prev) => {
-        const next: Record<string, MissionControlRedesignItem[]> = {};
+        const next: Record<string, MissionControlItem[]> = {};
         for (const [parentId, children] of Object.entries(prev)) {
           next[parentId] = children.map((child) =>
             child.id === itemId
@@ -1049,7 +1049,7 @@ function InteractiveMissionControlStory({
 
   return (
     <DesktopChromeFrame needsYouItems={sidebarNeedsYou}>
-      <MissionControlRedesign
+      <MissionControlPage
         items={items}
         childrenByParent={childrenByParent}
         needsYouChildren={needsYouChildren}
@@ -1133,7 +1133,7 @@ function AllClearQuietStory() {
         </button>
       </div>
       <DesktopChromeFrame height={560}>
-        <MissionControlRedesign
+        <MissionControlPage
           items={globalEmpty ? [] : quietItems}
           childrenByParent={globalEmpty ? {} : quietChildren}
           doneRootItems={globalEmpty ? [] : data.doneRootItems}
@@ -1154,7 +1154,7 @@ function IdleAndFilteredEmptyStory() {
   return (
     <div className="flex flex-col gap-5">
       <div className="h-[340px] w-[960px] max-w-full overflow-hidden rounded-[14px] border border-border shadow-md">
-        <MissionControlRedesign
+        <MissionControlPage
           items={data.items}
           childrenByParent={data.childrenByParent}
           needsYouChildren={data.needsYouChildren}
@@ -1171,7 +1171,7 @@ function IdleAndFilteredEmptyStory() {
       </div>
 
       <div className="h-[340px] w-[960px] max-w-full overflow-hidden rounded-[14px] border border-border shadow-md">
-        <MissionControlRedesign
+        <MissionControlPage
           items={data.items}
           childrenByParent={data.childrenByParent}
           needsYouChildren={data.needsYouChildren}
@@ -1199,7 +1199,7 @@ function LoadingAndErrorStory() {
   return (
     <div className="flex flex-col gap-5">
       <div className="h-[380px] w-[960px] max-w-full overflow-hidden rounded-[14px] border border-border shadow-md">
-        <MissionControlRedesign
+        <MissionControlPage
           items={[]}
           bots={data.bots}
           loading
@@ -1213,7 +1213,7 @@ function LoadingAndErrorStory() {
       </div>
 
       <div className="h-[340px] w-[960px] max-w-full overflow-hidden rounded-[14px] border border-border shadow-md">
-        <MissionControlRedesign
+        <MissionControlPage
           items={recovered ? data.items : []}
           childrenByParent={recovered ? data.childrenByParent : {}}
           needsYouChildren={recovered ? data.needsYouChildren : []}
@@ -1240,7 +1240,7 @@ function LoadingAndErrorStory() {
 
 /** 720px 窄屏 + 英文长不可断标题/Bot 名零溢出压力验证（点行触发 Deck <= 959px 上下排布）。 */
 function Narrow720pxStory() {
-  const longBots: MissionControlRedesignBot[] = [
+  const longBots: MissionControlBot[] = [
     {
       id: 'bot-arch',
       name: 'PrincipalArchitectureCoordinatorWithoutSpaces',
@@ -1298,7 +1298,7 @@ function Narrow720pxStory() {
     },
   });
 
-  const longItems: MissionControlRedesignItem[] = [
+  const longItems: MissionControlItem[] = [
     makeWorkItem({
       id: 'wi-901',
       title:
@@ -1334,7 +1334,7 @@ function Narrow720pxStory() {
     }),
   ];
 
-  const longChildren: Record<string, MissionControlRedesignItem[]> = {
+  const longChildren: Record<string, MissionControlItem[]> = {
     'wi-901': [
       longChild,
       makeWorkItem({
@@ -1354,7 +1354,7 @@ function Narrow720pxStory() {
 
   return (
     <DesktopChromeFrame width={720} height={680}>
-      <MissionControlRedesign
+      <MissionControlPage
         items={longItems}
         childrenByParent={longChildren}
         needsYouChildren={[longChild]}
@@ -1368,7 +1368,7 @@ function Narrow720pxStory() {
 /** 12+ 常驻 Bot 多选 Popover 搜索与活态条 +{K} 活跃动态折叠态。 */
 function ManyBotsOverflowStory() {
   const { pick } = useI18n();
-  const manyBots: MissionControlRedesignBot[] = useMemo(
+  const manyBots: MissionControlBot[] = useMemo(
     () => [
       {
         id: 'b-1',
@@ -1450,7 +1450,7 @@ function ManyBotsOverflowStory() {
       // 已暂停但名下仍有活跃待处理项的 Bot（必须保留并标注 (已暂停)）
       {
         id: 'b-12',
-        name: pick({ zh: '旧迁移', en: 'Legacy' }),
+        name: pick({ zh: '归档运维', en: 'Archive Ops' }),
         avatar_ref: 'preset:backend',
         enabled: true,
         paused: true,
@@ -1474,7 +1474,7 @@ function ManyBotsOverflowStory() {
     [pick],
   );
 
-  const manyItems: MissionControlRedesignItem[] = useMemo(
+  const manyItems: MissionControlItem[] = useMemo(
     () =>
       manyBots.slice(0, 12).map((bot, idx) =>
         makeWorkItem({
@@ -1501,7 +1501,7 @@ function ManyBotsOverflowStory() {
 
   return (
     <DesktopChromeFrame width={960} height={640}>
-      <MissionControlRedesign
+      <MissionControlPage
         items={manyItems}
         bots={manyBots}
         deckPresentation="contained"
@@ -1511,8 +1511,8 @@ function ManyBotsOverflowStory() {
 }
 
 const meta = {
-  title: 'Redesign/08-MissionControl',
-  component: MissionControlRedesign,
+  title: 'MissionControl/MissionControlPage',
+  component: MissionControlPage,
   parameters: {
     layout: 'padded',
   },
@@ -1520,7 +1520,7 @@ const meta = {
     items: [],
     bots: [],
   },
-} satisfies Meta<typeof MissionControlRedesign>;
+} satisfies Meta<typeof MissionControlPage>;
 
 export default meta;
 type Story = StoryObj<typeof meta>;

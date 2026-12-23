@@ -10,10 +10,10 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type {
-  MissionControlRedesignBot,
-  MissionControlRedesignItem,
-} from './mission-control-redesign-types';
-import { MissionControlRedesign } from './MissionControlRedesign';
+  MissionControlBot,
+  MissionControlItem,
+} from './mission-control-types';
+import { MissionControlPage } from './MissionControlPage';
 
 import { TooltipProvider } from '@/components/ui/tooltip';
 import type { DeckItem } from '@/features/approvals';
@@ -31,14 +31,14 @@ const EMPTY_PROGRESS: WorkItemProgressSummary = {
 };
 
 function makeItem(
-  overrides: Partial<MissionControlRedesignItem> & {
+  overrides: Partial<MissionControlItem> & {
     id: string;
     title: string;
     status: WorkItemStatus;
     owner_bot_id: string;
     owner_bot_name: string;
   },
-): MissionControlRedesignItem {
+): MissionControlItem {
   return {
     blocked_by_item_ids: [],
     created_at: '2026-12-23T08:00:00.000Z',
@@ -58,7 +58,7 @@ function makeItem(
 
 function buildFixture(lang: 'zh' | 'en' = 'zh') {
   const isEn = lang === 'en';
-  const bots: MissionControlRedesignBot[] = [
+  const bots: MissionControlBot[] = [
     {
       id: 'bot-lead',
       name: isEn ? '@Lead' : '@主控',
@@ -89,7 +89,7 @@ function buildFixture(lang: 'zh' | 'en' = 'zh') {
     },
     {
       id: 'bot-paused',
-      name: isEn ? 'Legacy' : '旧迁移',
+      name: isEn ? 'Archive Ops' : '归档运维',
       avatar_ref: 'preset:ops',
       enabled: true,
       paused: true,
@@ -102,7 +102,7 @@ function buildFixture(lang: 'zh' | 'en' = 'zh') {
     done_means: isEn ? 'Pick default transport' : '确定默认连接协议',
     status: 'needs_you',
     parent_item_id: 'wi-101',
-    parent_title: isEn ? 'Connector v2 refactor' : '连接器 v2 重构',
+    parent_title: isEn ? 'Connector runtime split' : '连接器适配器拆分',
     owner_bot_id: 'bot-backend',
     owner_bot_name: isEn ? 'Backend' : '后端',
     origin_bot_id: 'bot-lead',
@@ -112,7 +112,7 @@ function buildFixture(lang: 'zh' | 'en' = 'zh') {
 
   const child113 = makeItem({
     id: 'wi-113',
-    title: isEn ? '720px narrow breakpoint' : '720px 窄屏断点重构',
+    title: isEn ? '720px narrow breakpoint layout' : '720px 窄屏断点适配',
     status: 'done',
     parent_item_id: 'wi-101',
     owner_bot_id: 'bot-frontend',
@@ -136,13 +136,13 @@ function buildFixture(lang: 'zh' | 'en' = 'zh') {
     title: isEn ? 'Paused bot pending task' : '已暂停 Bot 待确认事项',
     status: 'needs_you',
     owner_bot_id: 'bot-paused',
-    owner_bot_name: isEn ? 'Legacy' : '旧迁移',
+    owner_bot_name: isEn ? 'Archive Ops' : '归档运维',
     waiting_since: '2026-12-23T09:15:00.000Z',
   });
 
   const item101 = makeItem({
     id: 'wi-101',
-    title: isEn ? 'Connector v2 refactor' : '连接器 v2 重构',
+    title: isEn ? 'Connector runtime split' : '连接器适配器拆分',
     status: 'in_progress',
     owner_bot_id: 'bot-lead',
     owner_bot_name: isEn ? 'Lead' : '主控',
@@ -201,8 +201,8 @@ function buildFixture(lang: 'zh' | 'en' = 'zh') {
       question: {
         askId: 'ask-104',
         prompt: isEn
-          ? 'Ship settings redesign in Dec or Jan?'
-          : '设置页改版放 12 月还是 1 月？',
+          ? 'Ship settings update in Dec or Jan?'
+          : '设置页方案放 12 月还是 1 月？',
         options: [
           {
             id: 'opt-jan',
@@ -279,13 +279,13 @@ function buildFixture(lang: 'zh' | 'en' = 'zh') {
       waitLabel: isEn ? '5m' : '5 分钟',
       bot: {
         id: 'bot-paused',
-        name: isEn ? 'Legacy' : '旧迁移',
+        name: isEn ? 'Archive Ops' : '归档运维',
         avatar: 'preset:ops',
       },
       activities: [],
       question: {
         askId: 'ask-109',
-        prompt: isEn ? 'Archive legacy pipeline?' : '是否归档旧流水线？',
+        prompt: isEn ? 'Archive standby pipeline?' : '是否归档备用流水线？',
         options: [{ id: 'opt-yes', label: isEn ? 'Archive' : '归档' }],
         shortcutsEnabled: true,
       },
@@ -307,7 +307,7 @@ function renderWithTooltip(ui: React.ReactElement) {
   return render(<TooltipProvider>{ui}</TooltipProvider>);
 }
 
-describe('MissionControlRedesign', () => {
+describe('MissionControlPage', () => {
   beforeEach(() => {
     getPrefsActions().setLocale('zh-CN');
     resetOverlaysState();
@@ -320,12 +320,12 @@ describe('MissionControlRedesign', () => {
     vi.restoreAllMocks();
   });
 
-  it('removes legacy right drawer, enforces owner-only avatars, zero @ prefix, and 2-level tree stems', async () => {
+  it('renders without right drawer, enforces owner-only avatars, zero @ prefix, and 2-level tree stems', async () => {
     const user = userEvent.setup();
     const fixture = buildFixture('zh');
 
     renderWithTooltip(
-      <MissionControlRedesign
+      <MissionControlPage
         items={fixture.items}
         childrenByParent={fixture.childrenByParent}
         needsYouChildren={fixture.needsYouChildren}
@@ -335,18 +335,18 @@ describe('MissionControlRedesign', () => {
       />,
     );
 
-    // 1. Legacy drawer & "+ New Item" completely absent
+    // 1. Right drawer & "+ New Item" completely absent
     expect(screen.queryByTestId('mc-drawer-shell')).toBeNull();
     expect(screen.queryByText(/\+\s*New Item/i)).toBeNull();
     expect(screen.queryByTestId('deck-dialog')).toBeNull();
 
     // 2. Neutral --floor (--bot-chroma: 0)
-    const root = screen.getByTestId('mission-control-redesign');
+    const root = screen.getByTestId('mission-control-page');
     expect(root.style.getPropertyValue('--bot-chroma')).toBe('0');
 
     // 3. Bucket order: needs_you -> in_progress -> waiting -> planned
     const groups = Array.from(
-      root.querySelectorAll<HTMLElement>('[data-slot="mc-redesign-group"]'),
+      root.querySelectorAll<HTMLElement>('[data-slot="mc-group"]'),
     ).map((el) => el.dataset.bucket);
     expect(groups).toEqual(['needs_you', 'in_progress', 'waiting', 'planned']);
 
@@ -360,9 +360,9 @@ describe('MissionControlRedesign', () => {
     );
     expect(projectedRow).not.toBeNull();
     expect(
-      projectedRow?.querySelector('[data-slot="mc-redesign-parent-breadcrumb"]')
+      projectedRow?.querySelector('[data-slot="mc-parent-breadcrumb"]')
         ?.textContent,
-    ).toContain('连接器 v2 重构');
+    ).toContain('连接器适配器拆分');
 
     const childRows = Array.from(
       root.querySelectorAll<HTMLElement>('[data-row-variant="child"]'),
@@ -370,18 +370,18 @@ describe('MissionControlRedesign', () => {
     expect(childRows).toHaveLength(2);
     expect(
       childRows[0]
-        ?.querySelector('[data-slot="mc-redesign-tree-stem"]')
+        ?.querySelector('[data-slot="mc-tree-stem"]')
         ?.getAttribute('data-last'),
     ).toBe('false');
     expect(
       childRows[1]
-        ?.querySelector('[data-slot="mc-redesign-tree-stem"]')
+        ?.querySelector('[data-slot="mc-tree-stem"]')
         ?.getAttribute('data-last'),
     ).toBe('true');
 
     // Avatar only means owner: cross-Bot relay shows plain origin text + 1 avatar for owner
     const relayCell = childRows[0]?.querySelector(
-      '[data-slot="mc-redesign-child-relay"]',
+      '[data-slot="mc-child-relay"]',
     );
     expect(relayCell?.textContent).toContain('主控');
     expect(relayCell?.textContent).toContain('后端');
@@ -391,7 +391,7 @@ describe('MissionControlRedesign', () => {
 
     // 6. Clicking expand chevron collapses children without opening DeckDialog
     const expandBtn = root.querySelector<HTMLButtonElement>(
-      '[data-slot="mc-redesign-expand-btn"]',
+      '[data-slot="mc-expand-btn"]',
     );
     expect(expandBtn).not.toBeNull();
     if (expandBtn) {
@@ -401,8 +401,8 @@ describe('MissionControlRedesign', () => {
     expect(root.querySelectorAll('[data-row-variant="child"]')).toHaveLength(0);
 
     // 7. Switching to All keeps Done collapsed by default, clicking expands it
-    await user.click(screen.getByTestId('mc-redesign-scope-all'));
-    const doneToggle = screen.getByTestId('mc-redesign-done-toggle');
+    await user.click(screen.getByTestId('mc-scope-all'));
+    const doneToggle = screen.getByTestId('mc-done-toggle');
     expect(doneToggle).toHaveAttribute('aria-expanded', 'false');
     expect(screen.queryByText('已完成冒烟迁移')).toBeNull();
 
@@ -417,7 +417,7 @@ describe('MissionControlRedesign', () => {
     const onDecisionSubmit = vi.fn();
 
     renderWithTooltip(
-      <MissionControlRedesign
+      <MissionControlPage
         items={fixture.items}
         childrenByParent={fixture.childrenByParent}
         needsYouChildren={fixture.needsYouChildren}
@@ -427,7 +427,7 @@ describe('MissionControlRedesign', () => {
       />,
     );
 
-    const listSurface = screen.getByTestId('mc-redesign-list-surface');
+    const listSurface = screen.getByTestId('mc-list-surface');
     expect(listSurface).not.toHaveAttribute('inert');
 
     // Click #104 row to open real DeckDialog
@@ -449,7 +449,7 @@ describe('MissionControlRedesign', () => {
     // Background j/k/B must be ignored while Deck is open
     await user.keyboard('j');
     await user.keyboard('b');
-    expect(screen.queryByTestId('mc-redesign-bot-popover')).toBeNull();
+    expect(screen.queryByTestId('mc-bot-popover')).toBeNull();
     expect(screen.getByTestId('deck-dialog')).toHaveAttribute(
       'data-item-id',
       'wi-104',
@@ -493,7 +493,7 @@ describe('MissionControlRedesign', () => {
     const fixture = buildFixture('zh');
 
     renderWithTooltip(
-      <MissionControlRedesign
+      <MissionControlPage
         items={fixture.items}
         childrenByParent={fixture.childrenByParent}
         needsYouChildren={fixture.needsYouChildren}
@@ -549,17 +549,17 @@ describe('MissionControlRedesign', () => {
 
     // B opens searchable multi-select Bot Popover with paused active Bot preserved
     await user.keyboard('b');
-    const popover = screen.getByTestId('mc-redesign-bot-popover');
-    expect(within(popover).getByText(/旧迁移/)).toBeInTheDocument();
+    const popover = screen.getByTestId('mc-bot-popover');
+    expect(within(popover).getByText(/归档运维/)).toBeInTheDocument();
     expect(within(popover).getByText(/已暂停/)).toBeInTheDocument();
 
     // Clicking option keeps Popover open for multi-select
-    await user.click(screen.getByTestId('mc-redesign-bot-option-bot-docs'));
-    expect(screen.getByTestId('mc-redesign-bot-popover')).toBeInTheDocument();
+    await user.click(screen.getByTestId('mc-bot-option-bot-docs'));
+    expect(screen.getByTestId('mc-bot-popover')).toBeInTheDocument();
 
     // Close popover via Escape, then verify single idle bot empty state -> Cmd+Shift+U urgent jump clears filter & opens Deck on oldest needs_you (wi-104)
     await user.keyboard('{Escape}');
-    expect(screen.getByTestId('mc-redesign-empty')).toBeInTheDocument();
+    expect(screen.getByTestId('mc-empty')).toBeInTheDocument();
 
     fireEvent.keyDown(window, { key: 'u', metaKey: true, shiftKey: true });
     expect(screen.getByTestId('deck-dialog')).toHaveAttribute(
@@ -570,10 +570,10 @@ describe('MissionControlRedesign', () => {
 
     // '/' focuses search input; typing inside editable input does not trigger j/k/B/Enter
     await user.keyboard('/');
-    const searchInput = screen.getByTestId('mc-redesign-search-input');
+    const searchInput = screen.getByTestId('mc-search-input');
     expect(searchInput).toHaveFocus();
     await user.keyboard('b');
-    expect(screen.queryByTestId('mc-redesign-bot-popover')).toBeNull();
+    expect(screen.queryByTestId('mc-bot-popover')).toBeNull();
     expect(searchInput).toHaveValue('b');
   });
 
@@ -585,15 +585,13 @@ describe('MissionControlRedesign', () => {
 
     // 1. All clear quiet strip (0 needs_you + running item)
     const { rerender } = renderWithTooltip(
-      <MissionControlRedesign
+      <MissionControlPage
         items={fixture.items.filter((i) => i.status !== 'needs_you')}
         bots={fixture.bots}
         onChatWithBot={onChatWithBot}
       />,
     );
-    expect(screen.getByTestId('mc-redesign-all-clear')).toHaveTextContent(
-      'All clear',
-    );
+    expect(screen.getByTestId('mc-all-clear')).toHaveTextContent('All clear');
 
     // Clicking non-needs_you row when 0 needs_you exist opens DeckDialog with no queue counter & stack depth 0
     const row101 = document.querySelector<HTMLElement>(
@@ -612,7 +610,7 @@ describe('MissionControlRedesign', () => {
     // 2. Single idle bot dual-button empty state
     rerender(
       <TooltipProvider>
-        <MissionControlRedesign
+        <MissionControlPage
           key="idle-bot"
           items={fixture.items}
           bots={fixture.bots}
@@ -621,18 +619,18 @@ describe('MissionControlRedesign', () => {
         />
       </TooltipProvider>,
     );
-    expect(screen.getByTestId('mc-redesign-empty')).toHaveTextContent(
+    expect(screen.getByTestId('mc-empty')).toHaveTextContent(
       '文档 当前无活跃工作项',
     );
-    await user.click(screen.getByTestId('mc-redesign-chat-bot-btn'));
+    await user.click(screen.getByTestId('mc-chat-bot-btn'));
     expect(onChatWithBot).toHaveBeenCalledWith('bot-docs');
-    await user.click(screen.getByTestId('mc-redesign-view-all-bots-btn'));
-    expect(screen.queryByTestId('mc-redesign-empty')).toBeNull();
+    await user.click(screen.getByTestId('mc-view-all-bots-btn'));
+    expect(screen.queryByTestId('mc-empty')).toBeNull();
 
     // 3. Loading skeleton state
     rerender(
       <TooltipProvider>
-        <MissionControlRedesign
+        <MissionControlPage
           key="loading"
           items={[]}
           bots={fixture.bots}
@@ -640,12 +638,12 @@ describe('MissionControlRedesign', () => {
         />
       </TooltipProvider>,
     );
-    expect(screen.getByTestId('mc-redesign-loading')).toBeInTheDocument();
+    expect(screen.getByTestId('mc-loading')).toBeInTheDocument();
 
     // 4. Error retry state
     rerender(
       <TooltipProvider>
-        <MissionControlRedesign
+        <MissionControlPage
           key="error"
           items={[]}
           bots={fixture.bots}
@@ -655,7 +653,7 @@ describe('MissionControlRedesign', () => {
       </TooltipProvider>,
     );
     expect(screen.getByRole('alert')).toHaveTextContent('HTTP 503');
-    await user.click(screen.getByTestId('mc-redesign-retry-btn'));
+    await user.click(screen.getByTestId('mc-retry-btn'));
     expect(onRetry).toHaveBeenCalledTimes(1);
 
     // 5. Search 150ms debounce to filtered empty & reset
@@ -663,24 +661,24 @@ describe('MissionControlRedesign', () => {
     try {
       rerender(
         <TooltipProvider>
-          <MissionControlRedesign
+          <MissionControlPage
             key="search"
             items={fixture.items}
             bots={fixture.bots}
           />
         </TooltipProvider>,
       );
-      fireEvent.change(screen.getByTestId('mc-redesign-search-input'), {
+      fireEvent.change(screen.getByTestId('mc-search-input'), {
         target: { value: 'no-match-xyz' },
       });
       act(() => {
         vi.advanceTimersByTime(160);
       });
-      expect(screen.getByTestId('mc-redesign-empty')).toHaveTextContent(
+      expect(screen.getByTestId('mc-empty')).toHaveTextContent(
         '未找到匹配的工作项',
       );
-      fireEvent.click(screen.getByTestId('mc-redesign-reset-filters-btn'));
-      expect(screen.queryByTestId('mc-redesign-empty')).toBeNull();
+      fireEvent.click(screen.getByTestId('mc-reset-filters-btn'));
+      expect(screen.queryByTestId('mc-empty')).toBeNull();
     } finally {
       vi.useRealTimers();
     }
@@ -692,7 +690,7 @@ describe('MissionControlRedesign', () => {
     const fixture = buildFixture('en');
 
     renderWithTooltip(
-      <MissionControlRedesign
+      <MissionControlPage
         items={fixture.items}
         childrenByParent={fixture.childrenByParent}
         needsYouChildren={fixture.needsYouChildren}
@@ -706,8 +704,8 @@ describe('MissionControlRedesign', () => {
     expect(document.body.textContent).not.toMatch(cjkRe);
 
     // Open Bot Popover in en locale
-    await user.click(screen.getByTestId('mc-redesign-bot-trigger'));
-    expect(screen.getByTestId('mc-redesign-bot-popover')).toBeInTheDocument();
+    await user.click(screen.getByTestId('mc-bot-trigger'));
+    expect(screen.getByTestId('mc-bot-popover')).toBeInTheDocument();
     expect(document.body.textContent).not.toMatch(cjkRe);
     await user.keyboard('{Escape}');
 
@@ -727,7 +725,7 @@ describe('MissionControlRedesign', () => {
     const fixture = buildFixture('zh');
 
     renderWithTooltip(
-      <MissionControlRedesign
+      <MissionControlPage
         items={fixture.items}
         childrenByParent={fixture.childrenByParent}
         needsYouChildren={fixture.needsYouChildren}
@@ -762,7 +760,7 @@ describe('MissionControlRedesign', () => {
     const fixture = buildFixture('zh');
 
     const { unmount } = renderWithTooltip(
-      <MissionControlRedesign
+      <MissionControlPage
         items={fixture.items}
         childrenByParent={fixture.childrenByParent}
         needsYouChildren={fixture.needsYouChildren}
@@ -776,21 +774,21 @@ describe('MissionControlRedesign', () => {
     expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
 
     // 1. Search clear returns focus to search input (never document.body)
-    await user.click(screen.getByTestId('mc-redesign-search-clear'));
-    expect(screen.getByTestId('mc-redesign-search-input')).toHaveFocus();
+    await user.click(screen.getByTestId('mc-search-clear'));
+    expect(screen.getByTestId('mc-search-input')).toHaveFocus();
 
     // 2. Inline Bot clear returns focus to Bot trigger (never document.body)
-    await user.click(screen.getByTestId('mc-redesign-bot-clear'));
-    expect(screen.getByTestId('mc-redesign-bot-trigger')).toHaveFocus();
+    await user.click(screen.getByTestId('mc-bot-clear'));
+    expect(screen.getByTestId('mc-bot-trigger')).toHaveFocus();
 
     // 3. Opening Bot Popover increments occlusion count; Popover clear restores focus to popover search
-    await user.click(screen.getByTestId('mc-redesign-bot-trigger'));
-    expect(screen.getByTestId('mc-redesign-bot-popover')).toBeInTheDocument();
+    await user.click(screen.getByTestId('mc-bot-trigger'));
+    expect(screen.getByTestId('mc-bot-popover')).toBeInTheDocument();
     expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
 
-    await user.click(screen.getByTestId('mc-redesign-bot-option-bot-lead'));
-    await user.click(screen.getByTestId('mc-redesign-bot-popover-clear'));
-    expect(screen.getByTestId('mc-redesign-bot-popover-search')).toHaveFocus();
+    await user.click(screen.getByTestId('mc-bot-option-bot-lead'));
+    await user.click(screen.getByTestId('mc-bot-popover-clear'));
+    expect(screen.getByTestId('mc-bot-popover-search')).toHaveFocus();
 
     // 4. Clicking a row while Bot Popover is open closes Popover and cleanly opens Deck (Esc works without deadlock)
     const row104 = document.querySelector<HTMLElement>(
@@ -800,7 +798,7 @@ describe('MissionControlRedesign', () => {
     if (row104) {
       fireEvent.click(row104);
     }
-    expect(screen.queryByTestId('mc-redesign-bot-popover')).toBeNull();
+    expect(screen.queryByTestId('mc-bot-popover')).toBeNull();
     expect(screen.getByTestId('deck-dialog')).toHaveAttribute(
       'data-item-id',
       'wi-104',
@@ -812,7 +810,7 @@ describe('MissionControlRedesign', () => {
     expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
 
     // 5. Unmounting while Bot Popover is open symmetrically resets occlusion count to 0
-    await user.click(screen.getByTestId('mc-redesign-bot-trigger'));
+    await user.click(screen.getByTestId('mc-bot-trigger'));
     expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
     unmount();
     expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
@@ -823,7 +821,7 @@ describe('MissionControlRedesign', () => {
     const fixture = buildFixture('zh');
 
     renderWithTooltip(
-      <MissionControlRedesign
+      <MissionControlPage
         items={fixture.items}
         childrenByParent={fixture.childrenByParent}
         needsYouChildren={fixture.needsYouChildren}
@@ -834,7 +832,7 @@ describe('MissionControlRedesign', () => {
     );
 
     // 1. Pressing Enter on focused scope button toggles All without opening DeckDialog
-    const scopeAllBtn = screen.getByTestId('mc-redesign-scope-all');
+    const scopeAllBtn = screen.getByTestId('mc-scope-all');
     scopeAllBtn.focus();
     await user.keyboard('{Enter}');
     expect(scopeAllBtn).toHaveAttribute('aria-pressed', 'true');
@@ -842,7 +840,7 @@ describe('MissionControlRedesign', () => {
 
     // 2. Pressing Enter on focused expand chevron collapses subtree without opening DeckDialog
     const expandBtn = document.querySelector<HTMLButtonElement>(
-      '[data-slot="mc-redesign-expand-btn"]',
+      '[data-slot="mc-expand-btn"]',
     );
     expect(expandBtn).not.toBeNull();
     if (expandBtn) {
@@ -853,7 +851,7 @@ describe('MissionControlRedesign', () => {
     expect(screen.queryByTestId('deck-dialog')).toBeNull();
 
     // 3. Pressing Enter on focused live Bot chip toggles filter without opening DeckDialog
-    const liveChip = screen.getByTestId('mc-redesign-live-chip-bot-lead');
+    const liveChip = screen.getByTestId('mc-live-chip-bot-lead');
     liveChip.focus();
     await user.keyboard('{Enter}');
     expect(liveChip).toHaveAttribute('aria-pressed', 'true');
@@ -861,7 +859,7 @@ describe('MissionControlRedesign', () => {
     await user.keyboard('{Enter}');
 
     // 4. Search input Escape respects IME composing & repeat, plain Escape blurs cleanly
-    const searchInput = screen.getByTestId('mc-redesign-search-input');
+    const searchInput = screen.getByTestId('mc-search-input');
     searchInput.focus();
     fireEvent.keyDown(searchInput, { key: 'Escape', isComposing: true });
     expect(searchInput).toHaveFocus();
@@ -873,11 +871,11 @@ describe('MissionControlRedesign', () => {
     expect(searchInput).not.toHaveFocus();
 
     // 5. Bot Popover Escape respects IME composing & repeat
-    await user.click(screen.getByTestId('mc-redesign-bot-trigger'));
-    const popoverSearch = screen.getByTestId('mc-redesign-bot-popover-search');
+    await user.click(screen.getByTestId('mc-bot-trigger'));
+    const popoverSearch = screen.getByTestId('mc-bot-popover-search');
     fireEvent.keyDown(popoverSearch, { key: 'Escape', isComposing: true });
     fireEvent.keyDown(popoverSearch, { key: 'Escape', repeat: true });
-    expect(screen.getByTestId('mc-redesign-bot-popover')).toBeInTheDocument();
+    expect(screen.getByTestId('mc-bot-popover')).toBeInTheDocument();
   });
 
   it('handles prototype-chain item IDs, omits duplicate All clear strip on global empty, and renders cool-blue arc for in_progress', async () => {
@@ -886,10 +884,10 @@ describe('MissionControlRedesign', () => {
 
     // 1. Global 0-task empty state does NOT duplicate All clear strip
     const { rerender } = renderWithTooltip(
-      <MissionControlRedesign items={[]} bots={fixture.bots} />,
+      <MissionControlPage items={[]} bots={fixture.bots} />,
     );
-    expect(screen.getByTestId('mc-redesign-empty')).toBeInTheDocument();
-    expect(screen.queryByTestId('mc-redesign-all-clear')).toBeNull();
+    expect(screen.getByTestId('mc-empty')).toBeInTheDocument();
+    expect(screen.queryByTestId('mc-all-clear')).toBeNull();
 
     // 2. Prototype-chain IDs ("constructor", "hasOwnProperty") and cool-blue in_progress glyph
     const protoItem = makeItem({
@@ -909,7 +907,7 @@ describe('MissionControlRedesign', () => {
 
     rerender(
       <TooltipProvider>
-        <MissionControlRedesign
+        <MissionControlPage
           key="proto"
           items={[protoItem, runningItem]}
           bots={fixture.bots}
@@ -921,7 +919,7 @@ describe('MissionControlRedesign', () => {
       '[data-row-key="item:hasOwnProperty"]',
     );
     expect(
-      runningRow?.querySelector('[data-slot="mc-redesign-status-running"]'),
+      runningRow?.querySelector('[data-slot="mc-status-running"]'),
     ).not.toBeNull();
 
     const protoRow = document.querySelector<HTMLElement>(
@@ -935,5 +933,70 @@ describe('MissionControlRedesign', () => {
       'data-item-id',
       'constructor',
     );
+  });
+
+  it('P1-5: consumes cross-route urgentJumpSeq once data finishes loading without swallowing initial mount or re-triggering after consumed', () => {
+    const fixture = buildFixture();
+    const onOpenDeckItem = vi.fn();
+    const onConsumeUrgentJump = vi.fn();
+
+    // 1. 首次跨路由挂载：urgentJumpSeq=1 但列表仍在 loading，暂缓消费不吞号
+    const { rerender, unmount } = render(
+      <TooltipProvider>
+        <MissionControlPage
+          items={[]}
+          bots={fixture.bots}
+          loading
+          urgentJumpSeq={1}
+          consumedUrgentJumpSeq={0}
+          onConsumeUrgentJump={onConsumeUrgentJump}
+          onOpenDeckItem={onOpenDeckItem}
+        />
+      </TooltipProvider>,
+    );
+    expect(onOpenDeckItem).not.toHaveBeenCalled();
+    expect(onConsumeUrgentJump).not.toHaveBeenCalled();
+
+    // 2. 数据加载完成后自动打开最紧急待处理项并标记已消费序号 1
+    rerender(
+      <TooltipProvider>
+        <MissionControlPage
+          items={fixture.items}
+          childrenByParent={fixture.childrenByParent}
+          bots={fixture.bots}
+          loading={false}
+          urgentJumpSeq={1}
+          consumedUrgentJumpSeq={0}
+          onConsumeUrgentJump={onConsumeUrgentJump}
+          onOpenDeckItem={onOpenDeckItem}
+        />
+      </TooltipProvider>,
+    );
+    expect(onConsumeUrgentJump).toHaveBeenCalledWith(1);
+    expect(onOpenDeckItem).toHaveBeenCalledTimes(1);
+    expect(onOpenDeckItem).toHaveBeenCalledWith('wi-104', expect.any(Array), {
+      scopedQueue: false,
+    });
+
+    // 3. 普通重访页面（已消费序号 === urgentJumpSeq === 1）不会重复弹窗
+    unmount();
+    onOpenDeckItem.mockClear();
+    onConsumeUrgentJump.mockClear();
+    render(
+      <TooltipProvider>
+        <MissionControlPage
+          items={fixture.items}
+          childrenByParent={fixture.childrenByParent}
+          bots={fixture.bots}
+          loading={false}
+          urgentJumpSeq={1}
+          consumedUrgentJumpSeq={1}
+          onConsumeUrgentJump={onConsumeUrgentJump}
+          onOpenDeckItem={onOpenDeckItem}
+        />
+      </TooltipProvider>,
+    );
+    expect(onOpenDeckItem).not.toHaveBeenCalled();
+    expect(onConsumeUrgentJump).not.toHaveBeenCalled();
   });
 });

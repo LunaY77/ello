@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildMissionControlSections,
   filterWorkItemTreeByBots,
-} from '../../model/work-item-helpers';
+} from '../model/work-item-helpers';
 
 import {
   buildMissionControlDeckQueue,
@@ -18,11 +18,11 @@ import {
   resolveDeckItemForWorkItem,
   resolveRestoreRowKey,
   toDeckItemStatus,
-} from './mission-control-redesign-helpers';
+} from './mission-control-helpers';
 import type {
-  MissionControlRedesignBot,
-  MissionControlRedesignItem,
-} from './mission-control-redesign-types';
+  MissionControlBot,
+  MissionControlItem,
+} from './mission-control-types';
 
 import type { DeckItem } from '@/features/approvals';
 import type { WorkItemProgressSummary, WorkItemStatus } from '@/lib/api';
@@ -37,14 +37,14 @@ const EMPTY_PROGRESS: WorkItemProgressSummary = {
 };
 
 function makeItem(
-  overrides: Partial<MissionControlRedesignItem> & {
+  overrides: Partial<MissionControlItem> & {
     id: string;
     title: string;
     status: WorkItemStatus;
     owner_bot_id: string;
     owner_bot_name: string;
   },
-): MissionControlRedesignItem {
+): MissionControlItem {
   return {
     blocked_by_item_ids: [],
     created_at: '2026-12-23T08:00:00.000Z',
@@ -62,7 +62,7 @@ function makeItem(
   };
 }
 
-const BOTS: readonly MissionControlRedesignBot[] = [
+const BOTS: readonly MissionControlBot[] = [
   {
     id: 'bot-lead',
     name: '@主控',
@@ -91,11 +91,11 @@ const BOTS: readonly MissionControlRedesignBot[] = [
     enabled: true,
     paused: false,
   },
-  { id: 'bot-paused-active', name: '旧迁移', enabled: true, paused: true },
+  { id: 'bot-paused-active', name: '归档运维', enabled: true, paused: true },
   { id: 'bot-paused-idle', name: '已停用', enabled: false, paused: true },
 ];
 
-describe('mission-control-redesign-helpers (pure Node)', () => {
+describe('mission-control-helpers (pure Node)', () => {
   it('locks Deck queue in visible order, deduplicates projected + child rows, and excludes command_approval', () => {
     const item104 = makeItem({
       id: 'wi-104',
@@ -107,7 +107,7 @@ describe('mission-control-redesign-helpers (pure Node)', () => {
     });
     const item101 = makeItem({
       id: 'wi-101',
-      title: '连接器 v2 重构',
+      title: '连接器适配器拆分',
       status: 'in_progress',
       owner_bot_id: 'bot-lead',
       owner_bot_name: '主控',
@@ -118,7 +118,7 @@ describe('mission-control-redesign-helpers (pure Node)', () => {
       title: 'OneBot 默认用哪种连接？',
       status: 'needs_you',
       parent_item_id: 'wi-101',
-      parent_title: '连接器 v2 重构',
+      parent_title: '连接器适配器拆分',
       owner_bot_id: 'bot-be',
       owner_bot_name: '后端',
       origin_bot_id: 'bot-lead',
@@ -164,7 +164,7 @@ describe('mission-control-redesign-helpers (pure Node)', () => {
     expect(visibleRows.filter((r) => r.item.id === 'wi-112')).toHaveLength(2);
     expect(
       visibleRows.find((r) => r.rowKey === 'projected:wi-112')?.parentTitle,
-    ).toBe('连接器 v2 重构');
+    ).toBe('连接器适配器拆分');
 
     const botsById = new Map(BOTS.map((b) => [b.id, b]));
     const deckMap = new Map<string, DeckItem>();
@@ -224,13 +224,13 @@ describe('mission-control-redesign-helpers (pure Node)', () => {
   });
 
   it('filters bots preserving paused bots with active items or selection and excludes idle bots from active strip', () => {
-    const items: MissionControlRedesignItem[] = [
+    const items: MissionControlItem[] = [
       makeItem({
         id: 'wi-1',
         title: 'Task A',
         status: 'needs_you',
         owner_bot_id: 'bot-paused-active',
-        owner_bot_name: '旧迁移',
+        owner_bot_name: '归档运维',
       }),
       makeItem({
         id: 'wi-2',
@@ -283,7 +283,7 @@ describe('mission-control-redesign-helpers (pure Node)', () => {
   it('supports multi-token search across title, #id, pure bot name, and PR number with dedup', () => {
     const root = makeItem({
       id: 'wi-101',
-      title: '连接器 v2 重构',
+      title: '连接器适配器拆分',
       status: 'in_progress',
       owner_bot_id: 'bot-lead',
       owner_bot_name: '@主控',

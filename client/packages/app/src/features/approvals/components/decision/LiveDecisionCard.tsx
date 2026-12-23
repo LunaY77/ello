@@ -29,7 +29,7 @@ import {
   type DecisionSubmitPhase,
 } from './decision-types';
 import { InSessionDecisionCard } from './InSessionDecisionCard';
-import { openWorkItemDetailInSidebar } from './work-item-open';
+import { openWorkItemInDeck } from './work-item-open';
 
 import {
   invalidateWorkItemQueries,
@@ -163,7 +163,12 @@ function extractConflictDetails(
   };
 }
 
+function isIdempotencyConflictError(reason: unknown): boolean {
+  return reason instanceof ApiError && reason.code === 'IDEMPOTENCY_CONFLICT';
+}
+
 function isChoiceConflictError(reason: unknown): boolean {
+  if (isIdempotencyConflictError(reason)) return false;
   if (isConflict(reason)) return true;
   if (reason instanceof ApiError) {
     return (
@@ -178,11 +183,11 @@ function isChoiceConflictError(reason: unknown): boolean {
 
 /**
  * 真实 API 接线的会话内方案 A 决策卡（供 `ApprovalCallCard` 渲染 `kind === 'choice'`）：
- * - 单选 / 多选 / 自由文本经 `shell.resolveInboxItem` 提交并复用同载荷 `Idempotency-Key`；
+ * - 单选 / 多选 / 自由文本经 `shell.resolveInboxItem` 原子提交（直接携带 `attachments[]` 一次落盘，不再拆双请求），并复用同载荷 `Idempotency-Key`；
  * - 「只补充」模式调用 `createWorkItemComment(..., { plain: true })`，保持 `needs_you` 不唤醒 Bot；
- * - 携带工作项附件时先经 `/v1/items/{id}/attachments` 上传并以 `plain: true` 评论持久化，杜绝 400；
+ * - 附件上传失败写入独立 `uploadError` 通道，绝不污染 `submitPhase: 'error'`；
  * - HTTP 409 他端已答自动无缝收敛为安静回执，零红错告警；
- * - 右上角「打开详情 ↗」与已答复回执点击均路由至右侧栏工作项详情（绝不误设 `selectedInboxId`）。
+ * - 右上角「展开一叠」与已答复回执点击统一路由至全局唯一 `LiveDeckOverlay`（绝不把 `inb_*` 误作工作项 ID）。
  */
 export function LiveDecisionCard({
   approval,
@@ -200,11 +205,6 @@ export function LiveDecisionCard({
   const idempotencyRef = useRef<{ fingerprint: string; key: string } | null>(
     null,
   );
-  const attachmentCommentBatchRef = useRef<{
-    batchKey: string;
-    key: string;
-  } | null>(null);
-  const persistedAttachmentUrisRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     mountedRef.current = true;
@@ -216,8 +216,6 @@ export function LiveDecisionCard({
   useEffect(() => {
     activeApprovalIdRef.current = approval.id;
     idempotencyRef.current = null;
-    attachmentCommentBatchRef.current = null;
-    persistedAttachmentUrisRef.current.clear();
   }, [approval.id]);
 
   const payload = approval.payload;
@@ -348,8 +346,8 @@ export function LiveDecisionCard({
     [shell],
   );
 
-  const handleOpenDetail = useCallback(() => {
-    openWorkItemDetailInSidebar(linkedItemId, approval.id);
+  const handleOpenDeck = useCallback(() => {
+    openWorkItemInDeck(linkedItemId, { inboxId: approval.id });
   }, [approval.id, linkedItemId]);
 
   const handleRemoveDraftAttachment = useCallback((attachmentId: string) => {
@@ -455,7 +453,13 @@ export function LiveDecisionCard({
           );
           return;
         }
-        const fingerprint = `note:${targetApprovalId}:${linkedItemId}:${trimmedText}:${attachmentUris.join(',')}`;
+        const fingerprint = JSON.stringify([
+          'note',
+          targetApprovalId,
+          linkedItemId,
+          trimmedText,
+          attachmentUris,
+        ]);
         if (
           !idempotencyRef.current ||
           idempotencyRef.current.fingerprint !== fingerprint
@@ -507,14 +511,24 @@ export function LiveDecisionCard({
           ) {
             return;
           }
+          if (isIdempotencyConflictError(err)) {
+            idempotencyRef.current = null;
+          }
           setSubmitPhase('error');
           setErrorMessage(describeError(err, locale).text);
         }
         return;
       }
 
-      // 2. 「决定」模式：经真实 resolveInboxItem 提交单选 / 多选 / 自由文本（附件先持久化 plain 评论）
-      const fingerprint = `decide:${targetApprovalId}:${submitPayload.selectedOptionIds.join(',')}:${trimmedText}:${attachmentUris.join(',')}`;
+      // 2. 「决定」模式：经真实 resolveInboxItem 原子提交单选 / 多选 / 自由文本 / attachments[]
+      const fingerprint = JSON.stringify([
+        'decide',
+        targetApprovalId,
+        approval.revision,
+        submitPayload.selectedOptionIds,
+        trimmedText,
+        attachmentUris,
+      ]);
       if (
         !idempotencyRef.current ||
         idempotencyRef.current.fingerprint !== fingerprint
@@ -530,42 +544,6 @@ export function LiveDecisionCard({
       setErrorMessage(null);
 
       try {
-        // 在 PR 1-BE 将 `attachments` 纳入 `ResolveInboxItemRequest` 前，
-        // 先经工作项 `plain: true` 评论落地尚未落盘的附件，并绑定稳定批次幂等键与已落盘记录，
-        // 确保 `resolveInboxItem` 失败重试时绝不重复创建多条附件评论。
-        if (linkedItemId) {
-          const unpersisted = uploadedAttachments.filter(
-            (att) => !persistedAttachmentUrisRef.current.has(att.uri),
-          );
-          if (unpersisted.length > 0) {
-            const unpersistedUris = unpersisted.map((att) => att.uri);
-            const unpersistedNames = unpersisted
-              .map((att) => att.name)
-              .join(', ');
-            const batchKey = `${targetApprovalId}:${linkedItemId}:${unpersistedUris.join(',')}`;
-            if (
-              !attachmentCommentBatchRef.current ||
-              attachmentCommentBatchRef.current.batchKey !== batchKey
-            ) {
-              attachmentCommentBatchRef.current = {
-                batchKey,
-                key: createIdempotencyKey(),
-              };
-            }
-            await persistPlainComment({
-              itemId: linkedItemId,
-              body: '',
-              attachmentUris: unpersistedUris,
-              fallbackAttachmentNames: unpersistedNames,
-              idempotencyKey: attachmentCommentBatchRef.current.key,
-            });
-            for (const uri of unpersistedUris) {
-              persistedAttachmentUrisRef.current.add(uri);
-            }
-            attachmentCommentBatchRef.current = null;
-          }
-        }
-
         const effectiveNote =
           trimmedText ||
           (submitPayload.selectedOptionIds.length === 0 && attachmentNames
@@ -581,6 +559,7 @@ export function LiveDecisionCard({
             ? { selected_option_ids: submitPayload.selectedOptionIds }
             : {}),
           ...(effectiveNote ? { note: effectiveNote } : {}),
+          ...(attachmentUris.length > 0 ? { attachments: attachmentUris } : {}),
         };
 
         const result = await shell.resolveInboxItem(
@@ -625,7 +604,6 @@ export function LiveDecisionCard({
 
         setOptimisticAnswer(resolvedFromResult ?? fallbackSummary);
         setUploadedAttachments([]);
-        persistedAttachmentUrisRef.current.clear();
         setSubmitPhase('idle');
         if (linkedItemId) {
           invalidateWorkItemQueries(queryClient, linkedItemId);
@@ -635,6 +613,13 @@ export function LiveDecisionCard({
           !mountedRef.current ||
           activeApprovalIdRef.current !== targetApprovalId
         ) {
+          return;
+        }
+        if (isIdempotencyConflictError(err)) {
+          // 幂等键冲突保留用户草稿并清掉旧键，点击重试自动签发新键
+          idempotencyRef.current = null;
+          setSubmitPhase('error');
+          setErrorMessage(describeError(err, locale).text);
           return;
         }
         if (isChoiceConflictError(err)) {
@@ -724,10 +709,10 @@ export function LiveDecisionCard({
         submitPhase={submitPhase}
         errorMessage={errorMessage}
         conflictResolution={conflictResolution}
-        openDeckVariant="detail"
+        openDeckVariant="deck"
         highlighted={highlighted}
-        onOpenDeck={linkedItemId || approval.id ? handleOpenDetail : undefined}
-        onOpenTask={linkedItemId ? handleOpenDetail : undefined}
+        onOpenDeck={linkedItemId ? handleOpenDeck : undefined}
+        onOpenTask={linkedItemId ? handleOpenDeck : undefined}
         onSubmit={handleSubmit}
         onRetry={handleSubmit}
       />

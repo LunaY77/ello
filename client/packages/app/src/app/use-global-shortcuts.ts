@@ -194,7 +194,8 @@ export function useGlobalShortcuts(): void {
         (event) => {
           // 非 macOS 终端内保留 Ctrl+L 清屏；非 Bot Space 页面不暗改隐藏右侧栏
           if (!isMac() && isTerminalTarget(event.target)) return false;
-          if (!isBotSpaceViewActive() || getOverlaysState().dialog) {
+          const overlays = getOverlaysState();
+          if (!isBotSpaceViewActive() || overlays.dialog || overlays.deck) {
             return false;
           }
           getPrefsActions().toggleRightPanel();
@@ -204,7 +205,8 @@ export function useGlobalShortcuts(): void {
       [
         'app.right-panel-max',
         () => {
-          if (!isBotSpaceViewActive() || getOverlaysState().dialog) {
+          const overlays = getOverlaysState();
+          if (!isBotSpaceViewActive() || overlays.dialog || overlays.deck) {
             return false;
           }
           const prefs = getPrefsState();
@@ -219,7 +221,8 @@ export function useGlobalShortcuts(): void {
       [
         'app.split-pane',
         () => {
-          if (!isBotSpaceViewActive() || getOverlaysState().dialog) {
+          const overlays = getOverlaysState();
+          if (!isBotSpaceViewActive() || overlays.dialog || overlays.deck) {
             return false;
           }
           const wb = getWorkbenchState();
@@ -232,7 +235,8 @@ export function useGlobalShortcuts(): void {
       [
         'app.terminal',
         () => {
-          if (!isBotSpaceViewActive() || getOverlaysState().dialog) {
+          const overlays = getOverlaysState();
+          if (!isBotSpaceViewActive() || overlays.dialog || overlays.deck) {
             return false;
           }
           const wb = getWorkbenchState();
@@ -435,7 +439,8 @@ export function useGlobalShortcuts(): void {
         !event.isComposing &&
         !event.repeat &&
         !event.defaultPrevented &&
-        !overlays.dialog
+        !overlays.dialog &&
+        !overlays.deck
       ) {
         const digitIndex = parseDigitShortcutIndex(event);
 

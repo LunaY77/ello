@@ -33,7 +33,7 @@ import {
   type SpaceTabDragPayload,
 } from '@/components/layouts';
 import { isBotsWorkspaceRoute, paths } from '@/config/paths';
-import { useAttention } from '@/features/approvals';
+import { LiveDeckOverlay, useAttention } from '@/features/approvals';
 import {
   queryKeys,
   ShellStatus,
@@ -100,6 +100,8 @@ import {
   getWorkbenchState,
   parseSpaceKey,
   useActiveSpaceKey,
+  usePendingItemDetailId,
+  useSelectedItemId,
   useSpacesByKey,
   type SpaceKey,
   type SpacePaneKey,
@@ -116,7 +118,7 @@ interface PendingCloseSpaceTerminal {
   ports?: readonly number[];
 }
 
-/** 主界面：四象限安静壳层（40px AppRail + 36px Top Chrome + 24px StatusBar）、Bot Spaces v2 多空间分屏、全局快捷键与弹窗。 */
+/** 主界面：四象限安静壳层（40px AppRail + 36px Top Chrome + 24px StatusBar）、Bot Spaces 多空间分屏、全局快捷键与弹窗。 */
 export default function RootRoute() {
   useGlobalShortcuts();
   const { pick } = useI18n();
@@ -346,7 +348,7 @@ export default function RootRoute() {
   const isRouteSessionHome = sessionOwnership.isHome;
   const routeSessionTitle = sessionOwnership.title;
 
-  // 路由 -> Bot Spaces v2 同步（严格仅在路由或目标会话归属就绪时触发；绝不在首帧未解析归属时误回退 bots[0] 污染其他 Bot Space）
+  // 路由 -> Bot Spaces 同步（严格仅在路由或目标会话归属就绪时触发；绝不在首帧未解析归属时误回退 bots[0] 污染其他 Bot Space）
   const lastSyncedNavSigRef = useRef<string | null>(null);
   useEffect(() => {
     if (!routeKind) return;
@@ -1052,6 +1054,18 @@ export default function RootRoute() {
     }
   }, [activeSpaceBackgroundProcesses, handleStopBackgroundProcess]);
 
+  // 同步工作台选中工作项（selectedItemId / pendingItemDetailId）至全局唯一 LiveDeckOverlay
+  const workbenchSelectedItemId = useSelectedItemId();
+  const pendingItemDetailId = usePendingItemDetailId();
+  useEffect(() => {
+    const targetId = pendingItemDetailId || workbenchSelectedItemId;
+    if (!targetId) return;
+    getOverlaysActions().openDeckItem(targetId);
+    const wbActions = getWorkbenchActions();
+    if (workbenchSelectedItemId) wbActions.selectItem(null);
+    if (pendingItemDetailId) wbActions.setPendingItemDetailId(null);
+  }, [pendingItemDetailId, workbenchSelectedItemId]);
+
   // 消费 store/overlays.ts 的强类型关闭当前焦点分屏激活非钉死标签请求（⌘W）
   const closeActiveTabRequestSeq = useCloseActiveTabRequestSeq();
   const lastHandledCloseTabSeqRef = useRef(closeActiveTabRequestSeq);
@@ -1365,6 +1379,7 @@ export default function RootRoute() {
       <NewWorkflowDialog />
       <ShortcutsDialog />
       <UsageDialog />
+      <LiveDeckOverlay />
       <NotificationHost />
     </>
   );

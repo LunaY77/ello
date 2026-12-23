@@ -5,12 +5,12 @@ import {
   computeProgressMetrics,
   isTerminalWorkItemStatus,
   type MissionControlRowEntry,
-} from '../../model/work-item-helpers';
-import { ProgressRing } from '../ProgressRing';
-import { WorkItemPrBadge } from '../WorkItemPrBadge';
-import { WorkItemStatusGlyph } from '../WorkItemStatusGlyph';
+} from '../model/work-item-helpers';
 
-import type { MissionControlRedesignBot } from './mission-control-redesign-types';
+import type { MissionControlBot } from './mission-control-types';
+import { ProgressRing } from './ProgressRing';
+import { WorkItemPrBadge } from './WorkItemPrBadge';
+import { WorkItemStatusGlyph } from './WorkItemStatusGlyph';
 
 import { BotAvatar } from '@/components/bot-avatar';
 import {
@@ -28,11 +28,11 @@ import type { WorkItemStatus } from '@/lib/api';
 import { cn } from '@/utils/cn';
 
 /**
- * 改版任务行 10×10px 状态图标（不修改共享旧组件 `WorkItemStatusGlyph`）：
+ * 任务行 10×10px 状态图标：
  * - `in_progress`（且无待拍板冒泡）：渲染静冷蓝弧（`var(--running)`），与上方蓝色分组点一致并与暖琥珀 `needs_you` 清晰区分；
- * - 其余状态直接复用既有 `WorkItemStatusGlyph`。
+ * - 其余状态直接复用共享 `WorkItemStatusGlyph`。
  */
-function RedesignStatusGlyph({
+function MissionControlStatusGlyph({
   status,
   pendingInboxCount = 0,
   mutedAttention = false,
@@ -44,7 +44,7 @@ function RedesignStatusGlyph({
   if (status === 'in_progress' && pendingInboxCount <= 0) {
     return (
       <svg
-        data-slot="mc-redesign-status-running"
+        data-slot="mc-status-running"
         data-status="in_progress"
         viewBox="0 0 10 10"
         width={10}
@@ -81,7 +81,7 @@ function RedesignStatusGlyph({
 
 export interface MissionControlRowProps {
   entry: MissionControlRowEntry;
-  ownerBot?: MissionControlRedesignBot;
+  ownerBot?: MissionControlBot;
   isSelected: boolean;
   isExpanded: boolean;
   hasChildren: boolean;
@@ -95,7 +95,7 @@ export interface MissionControlRowProps {
 }
 
 /**
- * 改版全局任务页 2 层父子协作树行（落于 `--paper` 分组卡内）：
+ * 全局任务页 2 层父子协作树行（落于 `--paper` 分组卡内）：
  * - 几何铁律：父行展开箭头槽中心锁定在距卡片左内缘精确 19px（外层 px-1.5 + 内层 px-1.5 + w-[14px]/2 = 19px），
  *   与子行 1px L 形树干 `left-[19px]` 0.00px 共轴；末子项 `h-[20px]` 截断无悬尾；子行高亮盒缩进 `ml-[34px]` 永不裁切树干；
  * - 头像只表归属铁律：跨 Bot 委派子项右侧仅展示 `origin -> [16px 归属头像] owner`（纯名零 `@`、零来源头像）；
@@ -136,8 +136,8 @@ export function MissionControlRow({
       <Tooltip>
         <TooltipTrigger asChild>
           <span
-            data-slot="mc-redesign-blocked-pill"
-            className="inline-flex h-[18px] shrink-0 items-center gap-1 rounded-[4px] border border-foreground/12 bg-paper-inset px-1.5 font-mono text-[10.5px] text-muted-foreground tabular-nums"
+            data-slot="mc-blocked-pill"
+            className="inline-flex h-[18px] shrink-0 items-center gap-1 rounded-[var(--radius-xs)] border border-foreground/12 bg-paper-inset px-1.5 font-mono text-2xs text-muted-foreground tabular-nums"
           >
             <Lock aria-hidden="true" className="size-2.5 shrink-0" />
             <span className="hidden @[680px]/mc-list:inline">
@@ -172,7 +172,7 @@ export function MissionControlRow({
           ref={rowRef}
           tabIndex={isSelected ? 0 : -1}
           aria-current={isSelected ? 'true' : undefined}
-          data-slot="mc-redesign-row"
+          data-slot="mc-row"
           data-row-key={entry.rowKey}
           data-item-id={item.id}
           data-row-variant="child"
@@ -185,7 +185,7 @@ export function MissionControlRow({
           {/* 1px 竖干：非末项贯通到底，末项 20px 截断无悬尾 */}
           <span
             aria-hidden="true"
-            data-slot="mc-redesign-tree-stem"
+            data-slot="mc-tree-stem"
             data-last={isLastChild ? 'true' : 'false'}
             className={cn(
               'pointer-events-none absolute -top-[2px] left-[19px] w-px bg-border',
@@ -195,24 +195,24 @@ export function MissionControlRow({
           {/* 14px 横臂衔接缩进内容盒 */}
           <span
             aria-hidden="true"
-            data-slot="mc-redesign-tree-arm"
+            data-slot="mc-tree-arm"
             className="pointer-events-none absolute top-[18px] left-[19px] h-px w-[14px] bg-border"
           />
 
           {/* 缩进内容盒 ml-[34px]：选中底色绝不裁切左侧树干 */}
           <div
-            data-slot="mc-redesign-child-content"
+            data-slot="mc-child-content"
             className={cn(
-              'group my-0.5 mr-1.5 ml-[34px] flex min-h-[32px] min-w-0 flex-1 items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-[12.5px] transition-[background-color,box-shadow,color] duration-[180ms] ease-[var(--ease-row)]',
+              'group my-0.5 mr-1.5 ml-[34px] flex min-h-[32px] min-w-0 flex-1 items-center gap-2 rounded-[var(--radius-md)] px-2.5 py-1.5 text-xs transition-[background-color,box-shadow,color] duration-[180ms] ease-[var(--ease-row)]',
               selectedSurfaceClass,
             )}
           >
-            <RedesignStatusGlyph
+            <MissionControlStatusGlyph
               status={item.status}
               pendingInboxCount={item.pending_inbox_count}
               mutedAttention={mutedAttention}
             />
-            <span className="shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums">
+            <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
               {itemNum}
             </span>
             <span
@@ -234,8 +234,8 @@ export function MissionControlRow({
 
             {progress.total > 0 ? (
               <span
-                data-slot="mc-redesign-grandchild-fraction"
-                className="shrink-0 font-mono text-[10.5px] text-muted-foreground tabular-nums"
+                data-slot="mc-grandchild-fraction"
+                className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums"
               >
                 {progress.done}/{progress.denom}
               </span>
@@ -243,13 +243,13 @@ export function MissionControlRow({
 
             {/* 头像只表归属：来源仅纯名文本，严禁给来源画头像或加 @ 前缀 */}
             <span
-              data-slot="mc-redesign-child-relay"
-              className="inline-flex shrink-0 items-center gap-1 text-[11.5px] whitespace-nowrap text-muted-foreground"
+              data-slot="mc-child-relay"
+              className="inline-flex shrink-0 items-center gap-1 text-2xs whitespace-nowrap text-muted-foreground"
             >
               {showRelay ? (
                 <>
                   <span
-                    data-slot="mc-redesign-relay-origin"
+                    data-slot="mc-relay-origin"
                     className="hidden max-w-[92px] truncate @[640px]/mc-list:inline"
                   >
                     {originName}
@@ -275,7 +275,7 @@ export function MissionControlRow({
               </span>
             </span>
 
-            <span className="min-w-[30px] shrink-0 text-right text-[11px] text-muted-foreground tabular-nums">
+            <span className="min-w-[30px] shrink-0 text-right text-2xs text-muted-foreground tabular-nums">
               {compactAge}
             </span>
           </div>
@@ -302,7 +302,7 @@ export function MissionControlRow({
           ref={rowRef}
           tabIndex={isSelected ? 0 : -1}
           aria-current={isSelected ? 'true' : undefined}
-          data-slot="mc-redesign-row"
+          data-slot="mc-row"
           data-row-key={entry.rowKey}
           data-item-id={item.id}
           data-row-variant={variant}
@@ -311,7 +311,7 @@ export function MissionControlRow({
             onSelect(entry);
           }}
           className={cn(
-            'group flex min-h-[40px] cursor-pointer items-center gap-2 rounded-[9px] px-1.5 py-1.5 text-[13px] transition-[background-color,box-shadow,color] duration-[180ms] ease-[var(--ease-row)] outline-none focus-visible:ring-1 focus-visible:ring-ring',
+            'group flex min-h-[40px] cursor-pointer items-center gap-2 rounded-[var(--radius-md)] px-1.5 py-1.5 text-sm transition-[background-color,box-shadow,color] duration-[180ms] ease-[var(--ease-row)] outline-none focus-visible:ring-1 focus-visible:ring-ring',
             selectedSurfaceClass,
           )}
         >
@@ -326,7 +326,7 @@ export function MissionControlRow({
                     : pick({ zh: '展开委派子项', en: 'Expand subtasks' })
                 }
                 aria-expanded={isExpanded}
-                data-slot="mc-redesign-expand-btn"
+                data-slot="mc-expand-btn"
                 onClick={handleToggle}
                 className="ello-press inline-flex size-5 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
               >
@@ -339,20 +339,20 @@ export function MissionControlRow({
             ) : null}
           </div>
 
-          <RedesignStatusGlyph
+          <MissionControlStatusGlyph
             status={item.status}
             pendingInboxCount={item.pending_inbox_count}
             mutedAttention={mutedAttention}
           />
 
-          <span className="shrink-0 font-mono text-[11.5px] text-muted-foreground tabular-nums">
+          <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
             {itemNum}
           </span>
 
           {/* 标题 + 可选跨层父项面包屑（保证 720px 窄屏主标题 >= 120px，面包屑自动收缩退让且零横向溢出） */}
           <div className="flex min-w-[120px] flex-1 items-center gap-1.5 overflow-hidden">
             <span
-              data-slot="mc-redesign-row-title"
+              data-slot="mc-row-title"
               className={cn(
                 'min-w-[120px] shrink truncate font-[480] transition-colors',
                 !showBreadcrumb && 'flex-1',
@@ -366,9 +366,9 @@ export function MissionControlRow({
 
             {showBreadcrumb ? (
               <span
-                data-slot="mc-redesign-parent-breadcrumb"
+                data-slot="mc-parent-breadcrumb"
                 title={parentTitle}
-                className="inline-flex max-w-[104px] min-w-0 shrink items-center gap-1 truncate text-[11px] text-muted-foreground @[760px]/mc-list:max-w-[180px]"
+                className="inline-flex max-w-[104px] min-w-0 shrink items-center gap-1 truncate text-2xs text-muted-foreground @[760px]/mc-list:max-w-[180px]"
               >
                 <CornerDownRight
                   aria-hidden="true"
@@ -380,12 +380,12 @@ export function MissionControlRow({
           </div>
 
           {/* 右侧元数据组（响应式自动退让） */}
-          <div className="flex shrink-0 items-center gap-2 text-[11.5px] text-muted-foreground">
+          <div className="flex shrink-0 items-center gap-2 text-2xs text-muted-foreground">
             {item.status === 'waiting' && item.waiting_note ? (
               <span
-                data-slot="mc-redesign-waiting-note"
+                data-slot="mc-waiting-note"
                 title={item.waiting_note}
-                className="hidden max-w-[160px] truncate text-[11px] text-muted-foreground @[760px]/mc-list:inline"
+                className="hidden max-w-[160px] truncate text-2xs text-muted-foreground @[760px]/mc-list:inline"
               >
                 {item.waiting_note}
               </span>
@@ -406,8 +406,8 @@ export function MissionControlRow({
 
             {/* 归属 Bot 头像 + 纯名（零 @ 前缀） */}
             <span
-              data-slot="mc-redesign-owner"
-              className="inline-flex max-w-[126px] shrink-0 items-center gap-1.5 text-[11.5px] text-muted-foreground"
+              data-slot="mc-owner"
+              className="inline-flex max-w-[126px] shrink-0 items-center gap-1.5 text-2xs text-muted-foreground"
             >
               <BotAvatar
                 botId={ownerBot?.id ?? item.owner_bot_id}
@@ -422,7 +422,7 @@ export function MissionControlRow({
               </span>
             </span>
 
-            <span className="min-w-[30px] shrink-0 text-right text-[11px] text-muted-foreground tabular-nums">
+            <span className="min-w-[30px] shrink-0 text-right text-2xs text-muted-foreground tabular-nums">
               {compactAge}
             </span>
           </div>

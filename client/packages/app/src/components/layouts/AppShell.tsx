@@ -63,6 +63,7 @@ import {
   type NavTraversalPlan,
 } from '@/store/nav-history';
 import {
+  getOverlaysActions,
   getOverlaysState,
   useDrawerOpen,
   useFocusComposerRequestSeq,
@@ -192,9 +193,17 @@ function AppShellNavHistoryBridge({
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (getOverlaysState().dialog !== null) return;
+      const overlays = getOverlaysState();
+      if (overlays.dialog !== null) return;
       const direction = matchNavHistoryShortcut(event, { mac: isMac() });
       if (!direction) return;
+      if (overlays.deck !== null) {
+        if (direction === 'back') {
+          event.preventDefault();
+          getOverlaysActions().closeDeck();
+        }
+        return;
+      }
       event.preventDefault();
       const plan =
         direction === 'back'
@@ -204,9 +213,17 @@ function AppShellNavHistoryBridge({
     };
 
     const onMouseSideButton = (event: MouseEvent) => {
-      if (getOverlaysState().dialog !== null) return;
+      const overlays = getOverlaysState();
+      if (overlays.dialog !== null) return;
       const direction = matchNavMouseButton(event);
       if (!direction) return;
+      if (overlays.deck !== null) {
+        if (direction === 'back') {
+          event.preventDefault();
+          getOverlaysActions().closeDeck();
+        }
+        return;
+      }
       event.preventDefault();
       const plan =
         direction === 'back'
@@ -302,6 +319,10 @@ export function AppShell({
   const mac = isMac();
 
   const handleNavBack = useCallback(() => {
+    if (getOverlaysState().deck !== null) {
+      getOverlaysActions().closeDeck();
+      return;
+    }
     const plan = getNavHistoryActions().stepBackPlan();
     if (plan.target) {
       routerTraverseRef.current?.(plan);

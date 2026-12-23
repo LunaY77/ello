@@ -1,4 +1,4 @@
-import type { MissionControlScope } from '../../model/work-item-helpers';
+import type { MissionControlScope } from '../model/work-item-helpers';
 
 import type {
   DeckItem,
@@ -10,10 +10,10 @@ import type {
 import type { WorkItemView } from '@/lib/api';
 
 /**
- * 全局任务页改版（`08-MissionControl`）中引用的 Bot 最小结构。
+ * 全局任务页（Mission Control）中引用的 Bot 最小结构。
  * 与控制面 `Bot` (`BotView`) 100% 结构兼容，同时允许测试与 Storybook 传入轻量夹具。
  */
-export interface MissionControlRedesignBot {
+export interface MissionControlBot {
   id: string;
   name: string;
   avatar_ref?: string | null;
@@ -27,7 +27,7 @@ export interface MissionControlRedesignBot {
  * 单个 Bot 在当前任务页中的活态计数汇总（用于顶部多选 Popover 与活态信号条）。
  */
 export interface MissionControlBotLiveStat {
-  bot: MissionControlRedesignBot;
+  bot: MissionControlBot;
   /** 清洗掉前导 `@` 的纯名称（全站铁律：零 `@` 前缀）。 */
   pureName: string;
   needsYouCount: number;
@@ -40,34 +40,49 @@ export interface MissionControlBotLiveStat {
 /**
  * 扩展工作项视图：允许携带 `kind` 以明确标识并隔离严禁进入一叠的 `command_approval`。
  */
-export type MissionControlRedesignItem = WorkItemView & {
+export type MissionControlItem = WorkItemView & {
   kind?: 'work_item' | 'command_approval';
 };
 
 /**
- * `MissionControlRedesign`（组件组 8）主组件属性。
+ * `MissionControlPage` 主组件属性。
  * 设计为薄受控/半受控投影：
- * - 生产接入时由外层路由传入 TanStack Query 数据与真实变更回调；
- * - Storybook 与单测可直接注入静态/本地交互数据并驱动真实 `DeckDialog` 完成完整闭环。
+ * - 生产路由传入 TanStack Query 数据与全局 `onOpenDeckItem`（统一归口至 `Root.tsx` 全局唯一 `LiveDeckOverlay`）；
+ * - Storybook 与单测省略 `onOpenDeckItem` 时内置驱动真实 `DeckDialog` 完成完整闭环。
  */
-export interface MissionControlRedesignProps {
+export interface MissionControlPageProps {
   /** 主列表根项（以及搜索态可能命中的子项）。 */
-  items: readonly MissionControlRedesignItem[];
+  items: readonly MissionControlItem[];
   /** 父项 ID -> 直接委派子项列表（2 层父子协作树数据源）。 */
-  childrenByParent?: Readonly<
-    Record<string, readonly MissionControlRedesignItem[]>
-  >;
+  childrenByParent?: Readonly<Record<string, readonly MissionControlItem[]>>;
   /** 额外全深度（depth 2/3）待拍板子项，确保父项未展开或跨页时零漏报置顶投影。 */
-  needsYouChildren?: readonly MissionControlRedesignItem[];
+  needsYouChildren?: readonly MissionControlItem[];
   /** 终态根项（`done` / `cancelled`），用于 `全部` 视图下底部默认折叠的「已完成」区。 */
-  doneRootItems?: readonly MissionControlRedesignItem[];
+  doneRootItems?: readonly MissionControlItem[];
   /** 全部常驻 Bot（可包含已暂停 Bot，组件会自动保留名下仍有活跃任务或已选中的已暂停 Bot）。 */
-  bots: readonly MissionControlRedesignBot[];
+  bots: readonly MissionControlBot[];
   /**
-   * 按工作项 ID 索引的完整 `DeckItem` 详情字典。
-   * 若某条工作项未提供预构建 `DeckItem`，组件会自动从 `WorkItemView` 推导合法的 `DeckItem` 供真实 `DeckDialog` 审阅。
+   * 按工作项 ID 索引的完整 `DeckItem` 详情字典（供无外部 `LiveDeckOverlay` 的独立单测/Storybook 使用）。
    */
   deckItemsById?: Readonly<Record<string, DeckItem>>;
+  /** 生产接入：将打开一叠的请求交给全局唯一 `LiveDeckOverlay`（传值时不再挂载本地 `DeckDialog`）。 */
+  onOpenDeckItem?: (
+    itemId: string,
+    queueOrder: string[],
+    options?: { scopedQueue?: boolean },
+  ) => void;
+  /** 生产接入：全局一叠当前是否开启（用于后台列表施加 `inert` 与拦截列表快捷键）。 */
+  externalDeckOpen?: boolean;
+  /** 生产接入：全局一叠关闭递增序号（用于关闭后精准还原选中行与键盘焦点）。 */
+  externalDeckCloseSeq?: number;
+  /** 生产接入：全局一叠最后停留的工作项 ID。 */
+  externalLastClosedDeckItemId?: string | null;
+  /** 范围切换同步回调（供生产路由在切至 `all` 时懒加载终态工作项）。 */
+  onScopeChange?: (scope: MissionControlScope) => void;
+  /** 防抖搜索词变化回调（供生产路由透传服务端 `q` 检索）。 */
+  onDebouncedQueryChange?: (query: string) => void;
+  /** 展开父节点集合变化回调（供生产路由按需懒拉委派子项）。 */
+  onExpandedParentIdsChange?: (parentIds: readonly string[]) => void;
   /** 是否处于首屏加载骨架态。 */
   loading?: boolean;
   /** 失败态错误信息（非空或 `error === true` 时展示中性错误重试卡）。 */
@@ -100,6 +115,12 @@ export interface MissionControlRedesignProps {
   initialOpenDeckItemId?: string | null;
   /** 外部递增序号触发全局 `⌘⇧U` 急跳最紧急待处理项并原地打开一叠。 */
   urgentJumpSeq?: number;
+  /** 外部持久化的已消费急跳序号（防跨路由首帧吞号或普通重访重复弹出）。 */
+  consumedUrgentJumpSeq?: number;
+  /** 消费完 `urgentJumpSeq` 后的持久化回调。 */
+  onConsumeUrgentJump?: (seq: number) => void;
+  /** 待处理紧急列表仍在加载时暂缓消费 `urgentJumpSeq`，待数据就绪再自动打开一叠。 */
+  urgentJumpLoading?: boolean;
   /**
    * 一叠展示模式：
    * - `'modal'`（默认）：全视口 `fixed inset-0` 浮层；

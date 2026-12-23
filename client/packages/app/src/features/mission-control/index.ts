@@ -1,19 +1,38 @@
 export {
-  BotMultiSelectBar,
-  type BotMultiSelectBarProps,
-} from './components/BotMultiSelectBar';
+  MissionControlFilterBar,
+  type MissionControlFilterBarProps,
+} from './components/MissionControlFilterBar';
+export { MissionControlPage } from './components/MissionControlPage';
 export {
-  MissionControlDetailPanel,
-  type MissionControlDetailPanelProps,
-} from './components/MissionControlDetailPanel';
+  MissionControlRow,
+  type MissionControlRowProps,
+} from './components/MissionControlRow';
 export {
-  MissionControlHeader,
-  type MissionControlHeaderProps,
-} from './components/MissionControlHeader';
-export {
-  MissionControlPage,
-  type MissionControlPageProps,
-} from './components/MissionControlPage';
+  buildMissionControlDeckQueue,
+  collectScopedDeckItems,
+  collectSearchMatchedItems,
+  computeBotLiveStats,
+  evaluateMissionControlKeyboardGuard,
+  filterBotsForMissionControl,
+  findMostUrgentNeedsYouTarget,
+  getMissionControlDeckDisplayProgress,
+  getOwnChildren,
+  hasVisibleForegroundOverlay,
+  isElementInertOrHidden,
+  isInteractiveControlTarget,
+  matchesWorkItemSearchQuery,
+  resolveDeckItemForWorkItem,
+  resolveRestoreRowKey,
+  toDeckItemStatus,
+  type MissionControlKeyboardGuardContext,
+  type MissionControlKeyboardGuardResult,
+} from './components/mission-control-helpers';
+export type {
+  MissionControlBot,
+  MissionControlBotLiveStat,
+  MissionControlItem,
+  MissionControlPageProps,
+} from './components/mission-control-types';
 export {
   ProgressRing,
   type ProgressRingProps,
@@ -22,7 +41,6 @@ export {
   WorkItemPrBadge,
   type WorkItemPrBadgeProps,
 } from './components/WorkItemPrBadge';
-export { WorkItemRow, type WorkItemRowProps } from './components/WorkItemRow';
 export {
   WorkItemStatusGlyph,
   type WorkItemStatusGlyphProps,

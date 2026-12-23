@@ -15,7 +15,7 @@ import type {
   SystemNotification,
 } from '@/lib/notify';
 import { getOverlaysActions, getOverlaysState } from '@/store/overlays';
-import { getPrefsActions, getPrefsState } from '@/store/prefs';
+import { getPrefsActions } from '@/store/prefs';
 import { getWorkbenchActions, getWorkbenchState } from '@/store/workbench';
 import { FakeBackend } from '@/testing/fake-backend';
 import {
@@ -80,10 +80,10 @@ describe('NotificationHost with Global Delta SSE', () => {
     expect(location.hash).toBe(`#/s/${session.id}`);
   });
 
-  it('opens right panel work item detail and jumps directly to session when clicking a work-item notification', async () => {
+  it('opens global Deck for work item and jumps directly to session when clicking a work-item notification', async () => {
     const { backend } = setup();
     await started(backend);
-    getPrefsActions().setRightPanelOpen(false);
+    getOverlaysActions().closeDeck();
     getWorkbenchActions().setPendingItemDetailId(null);
     const focusWindow = vi.fn(() =>
       Promise.resolve({ ok: true as const, focused: true }),
@@ -105,10 +105,11 @@ describe('NotificationHost with Global Delta SSE', () => {
       });
 
       expect(focusWindow).toHaveBeenCalledTimes(1);
-      expect(getPrefsState().rightPanel.open).toBe(true);
-      expect(getWorkbenchState().pendingItemDetailId).toBe('wi-529');
+      expect(getOverlaysState().deck?.itemId).toBe('wi-529');
+      expect(getWorkbenchState().pendingItemDetailId).toBeNull();
       expect(location.hash).toBe('#/s/s-target-work');
     } finally {
+      getOverlaysActions().closeDeck();
       delete window.elloDesktop;
     }
   });

@@ -2,13 +2,13 @@ import {
   formatShortItemId,
   isTerminalWorkItemStatus,
   type MissionControlRowEntry,
-} from '../../model/work-item-helpers';
+} from '../model/work-item-helpers';
 
 import type {
+  MissionControlBot,
   MissionControlBotLiveStat,
-  MissionControlRedesignBot,
-  MissionControlRedesignItem,
-} from './mission-control-redesign-types';
+  MissionControlItem,
+} from './mission-control-types';
 
 import {
   getDeckQueueProgress,
@@ -35,11 +35,9 @@ const INTERACTIVE_CONTROL_SELECTOR =
 
 /** 安全读取以 ID 为键的普通对象属性（免疫 `constructor` / `hasOwnProperty` / `__proto__` 原型链键碰撞）。 */
 export function getOwnChildren(
-  childrenByParent: Readonly<
-    Record<string, readonly MissionControlRedesignItem[]>
-  >,
+  childrenByParent: Readonly<Record<string, readonly MissionControlItem[]>>,
   parentId: string,
-): readonly MissionControlRedesignItem[] {
+): readonly MissionControlItem[] {
   if (!Object.hasOwn(childrenByParent, parentId)) {
     return [];
   }
@@ -70,10 +68,10 @@ export function isInteractiveControlTarget(
  *   避免已暂停 Bot 名下的待拍板项无法按 Bot 筛选。
  */
 export function filterBotsForMissionControl(
-  allBots: readonly MissionControlRedesignBot[],
-  allItems: readonly MissionControlRedesignItem[],
+  allBots: readonly MissionControlBot[],
+  allItems: readonly MissionControlItem[],
   selectedBotIds: ReadonlySet<string>,
-): MissionControlRedesignBot[] {
+): MissionControlBot[] {
   const botsWithActiveItems = new Set<string>();
   for (const item of allItems) {
     if (isTerminalWorkItemStatus(item.status)) continue;
@@ -96,8 +94,8 @@ export function filterBotsForMissionControl(
  * - `otherBots`：其余常驻 Bot（用于 Popover 第二分节，按 `waitingCount` 降序再按纯名排序）。
  */
 export function computeBotLiveStats(
-  bots: readonly MissionControlRedesignBot[],
-  allItems: readonly MissionControlRedesignItem[],
+  bots: readonly MissionControlBot[],
+  allItems: readonly MissionControlItem[],
 ): {
   allStats: MissionControlBotLiveStat[];
   activeBots: MissionControlBotLiveStat[];
@@ -165,7 +163,7 @@ export function computeBotLiveStats(
  * 判断单条工作项是否命中关键词搜索（支持标题、短编号、归属/来源 Bot 纯名、等待备注、PR 编号与完成标准）。
  */
 export function matchesWorkItemSearchQuery(
-  item: MissionControlRedesignItem,
+  item: MissionControlItem,
   rawQuery: string,
 ): boolean {
   const normalized = rawQuery.trim().toLowerCase();
@@ -203,18 +201,16 @@ export function matchesWorkItemSearchQuery(
  * - 按 `item.id` 去重，确保同一子项不因既在 `childrenByParent` 又在 `needsYouChildren` 中而重复渲染。
  */
 export function collectSearchMatchedItems(
-  rootItems: readonly MissionControlRedesignItem[],
-  childrenByParent: Readonly<
-    Record<string, readonly MissionControlRedesignItem[]>
-  >,
-  doneRootItems: readonly MissionControlRedesignItem[],
-  needsYouChildren: readonly MissionControlRedesignItem[],
+  rootItems: readonly MissionControlItem[],
+  childrenByParent: Readonly<Record<string, readonly MissionControlItem[]>>,
+  doneRootItems: readonly MissionControlItem[],
+  needsYouChildren: readonly MissionControlItem[],
   query: string,
-): MissionControlRedesignItem[] {
+): MissionControlItem[] {
   const seen = new Set<string>();
-  const matched: MissionControlRedesignItem[] = [];
+  const matched: MissionControlItem[] = [];
 
-  const visit = (item: MissionControlRedesignItem) => {
+  const visit = (item: MissionControlItem) => {
     if (seen.has(item.id)) return;
     if (!matchesWorkItemSearchQuery(item, query)) return;
     seen.add(item.id);
@@ -237,7 +233,7 @@ export function collectSearchMatchedItems(
  * - `planned` 在一叠审阅视图中归为非阻塞等待态 `'waiting'`。
  */
 export function toDeckItemStatus(
-  item: Pick<MissionControlRedesignItem, 'status' | 'pending_inbox_count'>,
+  item: Pick<MissionControlItem, 'status' | 'pending_inbox_count'>,
 ): DeckItemStatus {
   if (item.status === 'done') return 'done';
   if (item.status === 'cancelled') return 'cancelled';
@@ -249,17 +245,15 @@ export function toDeckItemStatus(
 }
 
 /**
- * 将 `MissionControlRedesignItem` 无损转换为真实 `DeckDialog` 所需的 `DeckItem`：
+ * 将 `MissionControlItem` 无损转换为真实 `DeckDialog` 所需的 `DeckItem`：
  * 若外部已提供富 `DeckItem`（含完整只读原话、时间线、提问选项等），优先合并实时状态/标题，否则生成完备默认卡。
  */
 export function resolveDeckItemForWorkItem(
-  item: MissionControlRedesignItem,
+  item: MissionControlItem,
   options: {
     deckItemsById?: Readonly<Record<string, DeckItem>>;
-    botsById: ReadonlyMap<string, MissionControlRedesignBot>;
-    childrenByParent: Readonly<
-      Record<string, readonly MissionControlRedesignItem[]>
-    >;
+    botsById: ReadonlyMap<string, MissionControlBot>;
+    childrenByParent: Readonly<Record<string, readonly MissionControlItem[]>>;
     locale: Locale;
   },
 ): DeckItem {
@@ -542,16 +536,16 @@ export function getMissionControlDeckDisplayProgress(
  * 并同时返回它在未筛选活跃列表中的规范 `rowKey` 与全量可入队待拍板项 ID 列表。
  */
 export function findMostUrgentNeedsYouTarget(
-  allItems: readonly MissionControlRedesignItem[],
+  allItems: readonly MissionControlItem[],
   deckItemsById: ReadonlyMap<string, DeckItem>,
 ): {
-  urgentItem: MissionControlRedesignItem;
+  urgentItem: MissionControlItem;
   rowKey: string;
   orderedActionableIds: string[];
 } | null {
   const seen = new Set<string>();
   const candidates: Array<{
-    item: MissionControlRedesignItem;
+    item: MissionControlItem;
     waitMs: number;
     index: number;
   }> = [];
@@ -689,29 +683,29 @@ export function hasVisibleForegroundOverlay(): boolean {
   return false;
 }
 
-export interface RedesignKeyboardGuardContext {
+export interface MissionControlKeyboardGuardContext {
   paneActive: boolean;
   deckOpen: boolean;
   listContainer: HTMLElement | null;
 }
 
-export type RedesignKeyboardGuardResult =
+export type MissionControlKeyboardGuardResult =
   | { allowed: false }
   | { allowed: true; action: 'urgent_jump' }
   | { allowed: true; action: 'list' };
 
 /**
- * 改版全局任务页键盘守卫：
+ * 全局任务页键盘守卫：
  * 1. `paneActive === true` 且未 `defaultPrevented`；
  * 2. 跳过 IME 组词（`isComposing` / `key === 'Process'` / `keyCode === 229`）与 `event.repeat`；
  * 3. 当 `deckOpen === true`、列表容器处于 `[inert]` / 隐藏态、或存在其他前景模态/浮层时一律拦截；
  * 4. 放行 `⌘⇧U` / `Ctrl+Shift+U` 全局急跳最紧急待处理项；
  * 5. 常规列表快捷键（`j`/`k`/`ArrowDown`/`ArrowUp`/`Enter`/`B`/`/`/`Escape`）在可编辑控件内一律拦截。
  */
-export function evaluateRedesignKeyboardGuard(
+export function evaluateMissionControlKeyboardGuard(
   event: KeyboardEvent,
-  ctx: RedesignKeyboardGuardContext,
-): RedesignKeyboardGuardResult {
+  ctx: MissionControlKeyboardGuardContext,
+): MissionControlKeyboardGuardResult {
   if (!ctx.paneActive || event.defaultPrevented) {
     return { allowed: false };
   }

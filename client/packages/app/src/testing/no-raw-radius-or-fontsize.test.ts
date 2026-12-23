@@ -10,8 +10,7 @@ import { describe, expect, it } from 'vitest';
  * `text-2xs/xs/sm/base` 完全放行）。
  *
  * 存量文件以当前 `origin/dev` 基线建立精确文件级 ratchet 上限（只允许减少，严禁新增或涨数）；
- * 仍在并行合入中的 `**\/redesign/**` 与 `features/approvals/components/deck/**` 暂行排除，
- * 待全部 Storybook 重构组件合入 `dev` 后统一 0 违例收口。
+ * 仍在并行集成中的独立目录暂行排除，全部收口合入 `dev` 后统一 0 违例收敛。
  */
 
 const SRC_ROOT = resolve(__dirname, '..');
@@ -56,12 +55,8 @@ const RAW_PIXEL_RATCHET_MAX: Readonly<Record<string, number>> = {
   'features/home/components/NewBotIdentityStage.tsx': 12,
   'features/home/components/NewBotPropertyGrid.tsx': 30,
   'features/home/components/NewBotTemplateMenu.tsx': 7,
-  'features/mission-control/components/BotMultiSelectBar.tsx': 36,
-  'features/mission-control/components/MissionControlHeader.tsx': 8,
-  'features/mission-control/components/MissionControlPage.tsx': 13,
   'features/mission-control/components/ProgressRing.tsx': 1,
   'features/mission-control/components/WorkItemPrBadge.tsx': 2,
-  'features/mission-control/components/WorkItemRow.tsx': 16,
   'features/session/components/composer/Attachments.tsx': 5,
   'features/session/components/composer/BrowserCommentsBar.tsx': 1,
   'features/session/components/composer/ComposerFooterBar.tsx': 16,
@@ -131,10 +126,6 @@ const RAW_PIXEL_RATCHET_MAX: Readonly<Record<string, number>> = {
   'features/workspace-panel/components/BrowserHandoffBanner.tsx': 5,
   'features/workspace-panel/components/BrowserTab.tsx': 2,
   'features/workspace-panel/components/BrowserToolbar.tsx': 2,
-  'features/workspace-panel/components/ItemDetailView.tsx': 92,
-  'features/workspace-panel/components/ItemDetailViewAskCard.tsx': 36,
-  'features/workspace-panel/components/ItemDetailViewAttachments.tsx': 11,
-  'features/workspace-panel/components/ItemsPanel.tsx': 16,
   'features/workspace-panel/components/MarkdownRichPreview.tsx': 3,
   'features/workspace-panel/components/NewTabLauncher.tsx': 3,
   'features/workspace-panel/components/PromptContextTab.tsx': 31,
@@ -164,11 +155,8 @@ function isExcludedPath(relPath: string): boolean {
   if (relPath.startsWith('testing/') || relPath.startsWith('components/ui/')) {
     return true;
   }
-  // 暂排除仍在并行合入中的 Storybook redesign 与审批 deck 目录
+  // 暂排除仍在并行集成中的独立实验目录
   if (relPath.includes('/redesign/') || relPath.startsWith('redesign/')) {
-    return true;
-  }
-  if (relPath.startsWith('features/approvals/components/deck/')) {
     return true;
   }
   return false;

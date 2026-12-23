@@ -26,24 +26,39 @@ test.afterEach(async () => {
   }
 });
 
-test('Mission Control (C27 v3 Phase 1): zero-form 9+ bot multi-select, delegation tree with read-only Checklist, morphing approval, and Cmd+Shift+U', async ({
+test('Mission Control + Global LiveDeckOverlay: centered list, multi-select Bot filter, 2-level delegation tree, real choice resolution, and Cmd+Shift+U', async ({
   page,
 }) => {
   mockOpenAI = await startMockOpenAIServer((ctx) => {
     if (!ctx.hasToolOutput) {
       return {
-        reasoning: 'Preparing to run git push check for PR #95',
+        reasoning: 'Asking owner to confirm rollout strategy before cutover',
         toolCalls: [
           {
-            id: 'call_mc_pr95',
-            name: 'bash',
-            arguments: { command: 'printf "PR #95 pushed\\n"' },
+            id: 'call_mc_deck_choice',
+            name: 'ask_user',
+            arguments: {
+              question: '确认发布基线切流策略？',
+              options: [
+                {
+                  id: 'direct_cutover',
+                  label: '立即全量切流',
+                  recommended: true,
+                },
+                {
+                  id: 'canary_10',
+                  label: '先灰度 10%',
+                  recommended: false,
+                },
+              ],
+              allow_note: true,
+            },
           },
         ],
       };
     }
     return {
-      content: 'PR #95 push verification completed.',
+      content: '已按你的决定执行全量切流验证并完成收尾。',
     };
   });
 
@@ -58,44 +73,24 @@ test('Mission Control (C27 v3 Phase 1): zero-form 9+ bot multi-select, delegatio
 
   const seeded = await seedStandardWorkspace(server, {
     createAclSession: true,
-    devLeadPermissionMode: 'ask',
+    devLeadPermissionMode: 'accept_edits',
   });
   const aclSessionId = seeded.aclSessionId;
   expect(aclSessionId).toBeTruthy();
 
-  // Trigger a real Native tool approval in `ask` mode so Go ello-server persists a real pending cmd inbox item.
+  // Trigger a real Native `ask_user` tool call so Go ello-server auto-creates a real `needs_you` WorkItem + pending `choice` inbox item + session transcript.
   const msgResp = await server.sendMessage(
     aclSessionId ?? '',
-    'Push branch and create PR #95',
+    '请先向我确认发布切流策略',
   );
   expect(msgResp.status).toBe(202);
-  const pendingInbox = await server.waitForPendingInbox(
-    (item) => item.kind === 'cmd' && item.session_id === aclSessionId,
+  await server.waitForPendingInbox(
+    (item) => item.kind === 'choice' && item.session_id === aclSessionId,
   );
 
-  // Create in_progress WorkItem and link the real pending cmd inbox approval (auto-bubbles to Needs you).
-  const prItemResp = await server.apiJson('POST', '/v1/items', {
-    title: '推送分支并创建 PR #95',
-    owner_bot_id: seeded.devLead.id,
-    project_id: seeded.projectId,
-    worktree_id: seeded.worktreeId,
-    session_id: aclSessionId,
-    status: 'in_progress',
-    priority: 'p0',
-  });
-  expect(prItemResp.status).toBe(201);
-  const prItemId = (prItemResp.data as { id: string }).id;
-  const linkResp = await server.apiJson('POST', `/v1/items/${prItemId}/links`, {
-    link_kind: 'inbox_item',
-    target_ref: pendingInbox.id,
-    inbox_item_id: pendingInbox.id,
-    label: 'PR #95 approval',
-  });
-  expect(linkResp.status).toBe(201);
-
-  // Create delegated parent-child WorkItems with a 3-step read-only Markdown checklist on the child.
+  // Create delegated 2-level parent-child WorkItems to verify tree expansion & Deck inspection without status mutation.
   const parentResp = await server.apiJson('POST', '/v1/items', {
-    title: '交付 C27 全局 Mission Control MVP',
+    title: '交付全局一叠与任务控制面',
     owner_bot_id: seeded.devLead.id,
     project_id: seeded.projectId,
     status: 'in_progress',
@@ -105,7 +100,8 @@ test('Mission Control (C27 v3 Phase 1): zero-form 9+ bot multi-select, delegatio
   const parentId = (parentResp.data as { id: string }).id;
 
   const childResp = await server.apiJson('POST', '/v1/items', {
-    title: '封装游标分页 API 与控制面路由',
+    title: '核对多选 Bot 筛选与协作树',
+    done_means: '双端视觉与键盘流全绿',
     parent_item_id: parentId,
     owner_bot_id: seeded.researcher.id,
     origin_bot_id: seeded.devLead.id,
@@ -113,72 +109,38 @@ test('Mission Control (C27 v3 Phase 1): zero-form 9+ bot multi-select, delegatio
     session_id: aclSessionId,
     status: 'in_progress',
     priority: 'p1',
-    description: [
-      '完成游标分页接口与工作项列表投影。',
-      '',
-      '- [x] 定义游标分页查询参数与索引',
-      '- [x] 打通真实 Go 控制面路由与测试',
-      '- [ ] 校验前端抽屉无状态变更约束',
-    ].join('\n'),
   });
   expect(childResp.status).toBe(201);
 
   const failures = trackBrowserErrors(page, server.url);
+  await page.setViewportSize({ width: 1440, height: 900 });
   await connectToShell(page, server.url, server.token);
 
   await page.getByTestId('rail-tasks').click();
 
-  // 1. Page loads with single-layer header, ZERO + New Item button, and ZERO @ bot prefix
+  // 1. Centered wide MissionControlPage renders with zero drawer and zero + New Item button
   await expect(page.getByTestId('mission-control-page')).toBeVisible();
+  await expect(page.getByTestId('mc-list-surface')).toBeVisible();
   await expect(page.getByTestId('mc-new-item-btn')).toHaveCount(0);
-  await expect(
-    page
-      .locator('[data-slot="mc-row"]')
-      .filter({ hasText: '推送分支并创建 PR #95' }),
-  ).toBeVisible();
+  await expect(page.getByTestId('item-detail-view')).toHaveCount(0);
 
-  // 2. First Needs you item auto-focuses and opens same-layer shared Scheme A+ drawer
-  const detailView = page.getByTestId('item-detail-view');
-  await expect(detailView).toBeVisible();
-
-  // 3. Morphing dual-capsule approval: [允许执行] -> [仅此次] -> real POST /v1/inbox/{id}/resolve
-  await detailView.getByRole('button', { name: '允许执行' }).click();
-  await expect(
-    detailView.getByRole('button', { name: '本会话允许' }),
-  ).toBeVisible();
-  await detailView.getByRole('button', { name: '仅此次' }).click();
-
-  // 4. Close drawer with Escape, open Bot multi-select via B key
-  await page.keyboard.press('Escape');
-  await page.keyboard.press('b');
-  await expect(page.getByTestId('mc-bot-picker-popover')).toBeVisible();
-  await page.keyboard.press('Escape');
-
-  // 5. Expand parent-child tree & click delegated child row -> NEVER mutates status, shows parent breadcrumb & read-only Checklist
-  const parentRow = page
+  const choiceRow = page
     .locator('[data-slot="mc-row"]')
-    .filter({ hasText: '交付 C27 全局 Mission Control MVP' });
-  await parentRow.locator('[data-slot="mc-expand-btn"]').click();
+    .filter({ hasText: '确认发布基线切流策略？' });
+  await expect(choiceRow).toBeVisible();
 
-  const childRow = page
-    .locator('[data-row-variant="child"]')
-    .filter({ hasText: '封装游标分页 API 与控制面路由' });
-  await expect(childRow).toBeVisible();
-  await childRow.click();
+  // 2. Multi-select Bot filter via B keyboard shortcut
+  await page.keyboard.press('b');
+  const botPopover = page.getByTestId('mc-bot-popover');
+  await expect(botPopover).toBeVisible();
+  await botPopover.getByTestId(`mc-bot-option-${seeded.researcher.id}`).click();
+  await page.keyboard.press('Escape');
+  await expect(botPopover).toBeHidden();
+  await expect(page.getByTestId('mc-bot-clear')).toBeVisible();
+  await page.getByTestId('mc-bot-clear').click();
+  await expect(choiceRow).toBeVisible();
 
-  // Scheme B: Parent & Chat live in metadata table (zero top-right "打开会话" button, zero top-left pill)
-  await expect(detailView.getByTestId('item-open-session-btn')).toHaveCount(0);
-  await expect(detailView.getByTestId('item-parent-row')).toBeVisible();
-  await expect(detailView.getByTestId('item-chat-row')).toBeVisible();
-  await expect(detailView.getByTestId('readonly-checklist-card')).toBeVisible();
-  await expect(detailView.getByTestId('readonly-checklist-row')).toHaveCount(3);
-
-  // Navigate back to parent via Scheme B Parent row -> shows 委派子项 & hides Parent row on root
-  await detailView.getByTestId('item-parent-row').click();
-  await expect(detailView.getByText('委派子项')).toBeVisible();
-  await expect(detailView.getByTestId('item-parent-row')).toHaveCount(0);
-
-  // 6. Navigate away and test global Cmd+Shift+U jump back to Mission Control
+  // 3. Cross-route Cmd+Shift+U from Bots route jumps to Mission Control and auto-opens the most urgent Deck
   await page.getByTestId('rail-bots').click();
   await expect(page.getByTestId('mission-control-page')).toHaveCount(0);
   const urgentShortcut = await page.evaluate(() => {
@@ -190,6 +152,57 @@ test('Mission Control (C27 v3 Phase 1): zero-form 9+ bot multi-select, delegatio
   });
   await page.keyboard.press(urgentShortcut);
   await expect(page.getByTestId('mission-control-page')).toBeVisible();
+
+  const deckDialog = page.getByTestId('deck-dialog');
+  await expect(deckDialog).toBeVisible();
+  await expect(deckDialog.getByTestId('deck-item-title')).toHaveText(
+    '确认发布基线切流策略？',
+  );
+  const hashDuringDeck = await page.evaluate(() => location.hash);
+  expect(hashDuringDeck).toContain('/mission-control');
+
+  // Right-pane readonly transcript loads real session context from Go ello-server
+  const transcript = deckDialog.getByTestId('deck-readonly-transcript');
+  await expect(transcript).toBeVisible();
+  await expect(transcript).toContainText('请先向我确认发布切流策略');
+
+  // 4. Resolve choice decision directly inside global Deck -> real POST /v1/inbox/{id}/resolve wakes Native run
+  await expect(
+    deckDialog.getByTestId('decision-option-direct_cutover'),
+  ).toBeVisible();
+  await deckDialog.getByTestId('decision-option-direct_cutover').click();
+  await expect(deckDialog.getByTestId('deck-answered-receipt')).toContainText(
+    '立即全量切流',
+  );
+
+  // Close Deck with Escape (URL remains on /mission-control)
+  await page.keyboard.press('Escape');
+  await expect(deckDialog).toBeHidden();
+  expect(await page.evaluate(() => location.hash)).toBe(hashDuringDeck);
+
+  // 5. Expand 2-level delegation tree & inspect child in global Deck without mutating status
+  const parentRow = page
+    .locator('[data-slot="mc-row"]')
+    .filter({ hasText: '交付全局一叠与任务控制面' });
+  await expect(parentRow).toBeVisible();
+  await parentRow.locator('[data-slot="mc-expand-btn"]').click();
+
+  const childRow = page
+    .locator('[data-row-variant="child"]')
+    .filter({ hasText: '核对多选 Bot 筛选与协作树' });
+  await expect(childRow).toBeVisible();
+  await childRow.click();
+
+  await expect(deckDialog).toBeVisible();
+  await expect(deckDialog.getByTestId('deck-item-title')).toHaveText(
+    '核对多选 Bot 筛选与协作树',
+  );
+  await expect(deckDialog.getByTestId('deck-done-means')).toHaveText(
+    '双端视觉与键盘流全绿',
+  );
+  await expect(deckDialog.getByTestId('deck-followup-input')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(deckDialog).toBeHidden();
 
   await server.waitForSessionIdle(aclSessionId ?? '');
   expect(failures).toEqual([]);

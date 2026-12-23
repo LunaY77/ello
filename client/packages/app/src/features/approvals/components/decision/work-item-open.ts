@@ -1,5 +1,4 @@
-import { getPrefsActions } from '@/store/prefs';
-import { getWorkbenchActions } from '@/store/workbench';
+import { getOverlaysActions } from '@/store/overlays';
 
 const INBOX_ID_PREFIX_RE = /^inb[_-]/i;
 
@@ -32,26 +31,44 @@ export function resolveWorkItemTarget(
 }
 
 /**
- * 在右侧工作区面板中打开对应 `WorkItem` 详情视图（Phase 2 将无缝切换至 `DeckDialog`）：
- * - 强制展开右侧栏、切回 `info -> home`、清空 `botDrill` 与 `selectedInboxId`；
- * - 仅在存在合法 `WorkItem` ID 时选中 `selectedItemId`，绝不误设 `selectedInboxId`。
+ * 统一打开全局唯一「一叠（Deck）」浮层审阅指定 `WorkItem`：
+ * - 严格过滤 `inb_*` 非工作项 ID，仅对真实 `WorkItem` ID 唤起全局 `LiveDeckOverlay`；
+ * - 可传入 `queueOrder`（如 Mission Control 当前筛选可见队列顺序），缺省由 `LiveDeckOverlay` 自动衔接跨 Bot 待处理队列；
+ * - 保持当前 URL 与右侧栏折叠态不变。
+ */
+export function openWorkItemInDeck(
+  itemId: string | null | undefined,
+  options?: {
+    inboxId?: string | null;
+    queueOrder?: readonly string[];
+    onOpen?: (targetId: string) => void;
+  },
+): boolean {
+  const { normalizedItemId, hasValidWorkItemId } = resolveWorkItemTarget(
+    itemId,
+    options?.inboxId,
+  );
+  if (!hasValidWorkItemId) return false;
+  getOverlaysActions().openDeckItem(normalizedItemId, options?.queueOrder);
+  options?.onOpen?.(normalizedItemId);
+  return true;
+}
+
+/**
+ * 工作项打开入口别名（供会话与消息流组件统一归口至全局唯一一叠）：
+ * 所有工作项点击均直接唤起全局 `LiveDeckOverlay`。
  */
 export function openWorkItemDetailInSidebar(
   itemId: string | null | undefined,
   inboxId: string | null | undefined,
-  options?: { onOpen?: (targetId: string) => void },
+  options?: {
+    queueOrder?: readonly string[];
+    onOpen?: (targetId: string) => void;
+  },
 ): void {
-  const { normalizedItemId, hasValidWorkItemId, targetId } =
-    resolveWorkItemTarget(itemId, inboxId);
-  if (!targetId) return;
-  getPrefsActions().setRightPanelOpen(true);
-  const workbench = getWorkbenchActions();
-  workbench.setActiveTab('info');
-  workbench.setInspectorTab('home');
-  workbench.setBotDrill(null);
-  workbench.selectInbox(null);
-  if (hasValidWorkItemId) {
-    workbench.selectItem(normalizedItemId);
-  }
-  options?.onOpen?.(targetId);
+  openWorkItemInDeck(itemId, {
+    inboxId,
+    queueOrder: options?.queueOrder,
+    onOpen: options?.onOpen,
+  });
 }
