@@ -311,7 +311,7 @@ function DemoSessionView({
                   onClick={() => {
                     ctx.openTool(DIFF_TAB_ID);
                   }}
-                  className="inline-flex h-6 items-center gap-1.5 rounded-[7px] border border-border bg-paper px-2 text-xs text-foreground hover:bg-accent"
+                  className="inline-flex h-6 items-center gap-1.5 rounded-md border border-border bg-paper px-2 text-xs text-foreground hover:bg-accent"
                 >
                   <FileDiff aria-hidden="true" className="size-3.5" />
                   <span>onebot.go</span>
@@ -333,7 +333,7 @@ function DemoSessionView({
                   onClick={() => {
                     ctx.openTool(TERMINAL_TAB_ID);
                   }}
-                  className="inline-flex h-6 items-center gap-1.5 rounded-[7px] border border-border bg-paper px-2 text-xs text-foreground hover:bg-accent"
+                  className="inline-flex h-6 items-center gap-1.5 rounded-md border border-border bg-paper px-2 text-xs text-foreground hover:bg-accent"
                 >
                   <TerminalIcon aria-hidden="true" className="size-3.5" />
                   <span>go test</span>
@@ -347,7 +347,7 @@ function DemoSessionView({
               key={msg.id}
               className={cn(
                 msg.role === 'user'
-                  ? 'ml-auto max-w-[85%] rounded-[14px_14px_4px_14px] bg-muted px-3.5 py-2 text-sm leading-relaxed text-foreground'
+                  ? 'ml-auto max-w-[85%] rounded-xl rounded-br-xs bg-muted px-3.5 py-2 text-sm leading-relaxed text-foreground'
                   : 'text-sm leading-relaxed text-foreground',
               )}
             >
@@ -493,7 +493,7 @@ function DemoBrowserView() {
           aria-hidden="true"
           className="size-3.5 text-muted-foreground"
         />
-        <div className="flex-1 truncate rounded-[7px] bg-muted px-2.5 py-1 text-xs text-muted-foreground">
+        <div className="flex-1 truncate rounded-md bg-muted px-2.5 py-1 text-xs text-muted-foreground">
           http://127.0.0.1:5173/connectors/onebot
         </div>
       </div>

@@ -726,6 +726,76 @@ describe('ChangeSyncBridge state_changed delta handling', () => {
       queryKey: queryKeys.sessionDelegations(parentSession.id),
     });
 
+    // 3. New run_2 MUST replace stale active_run.id='run_1' so run_2 terminal clears active_run cleanly
+    queryClient.setQueryData(queryKeys.session(childSession.id), {
+      ...childSession,
+      active_run: {
+        id: 'run_child_1',
+        status: 'running',
+        started_at: '2026-12-23T07:59:00Z',
+        current_activity: 'Stale run 1',
+      },
+    });
+    handlers.onFrame({
+      kind: 'delta',
+      data: {
+        seq: 92,
+        event: 'run.activity',
+        entity: 'run',
+        entity_id: 'run_child_2',
+        op: 'activity',
+        revision: 0,
+        payload: {
+          run_id: 'run_child_2',
+          session_id: childSession.id,
+          status: 'running',
+          current_activity: 'Second run in progress',
+        },
+        scope: { bot_id: bot.id, session_id: childSession.id },
+        at: '2026-12-23T08:01:00Z',
+      },
+    });
+
+    const afterRun2Start = queryClient.getQueryData<{
+      active_run?: { id: string; current_activity?: string } | null;
+    }>(queryKeys.session(childSession.id));
+    expect(afterRun2Start?.active_run?.id).toBe('run_child_2');
+    expect(afterRun2Start?.active_run?.current_activity).toBe(
+      'Second run in progress',
+    );
+
+    // 4. Missing parent_session_id on terminal/needs_you still invalidates active session delegations & clears active_run
+    invalidateSpy.mockClear();
+    handlers.onFrame({
+      kind: 'delta',
+      data: {
+        seq: 93,
+        event: 'run.activity',
+        entity: 'run',
+        entity_id: 'run_child_2',
+        op: 'activity',
+        revision: 0,
+        payload: {
+          run_id: 'run_child_2',
+          session_id: childSession.id,
+          status: 'completed',
+        },
+        scope: { bot_id: bot.id, session_id: childSession.id },
+        at: '2026-12-23T08:01:10Z',
+      },
+    });
+
+    const afterRun2Done = queryClient.getQueryData<{
+      active_run?: unknown;
+    }>(queryKeys.session(childSession.id));
+    expect(afterRun2Done?.active_run).toBeNull();
+    expect(invalidateSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        refetchType: 'active',
+        predicate: expect.any(Function) as unknown,
+      }),
+    );
+
     bridge.stop();
     controller.abort();
   });

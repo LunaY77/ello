@@ -12,6 +12,15 @@ import type {
   NewSpaceTabAction,
   SpaceTabDragPayload,
 } from '@/components/layouts';
+import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { CodeBrowserPanel } from '@/features/code-review';
 import {
   queryKeys,
@@ -32,6 +41,9 @@ import {
   BrowserTab,
   deleteBrowserSessionSnapshot,
   destroyPtyEntriesByPrefix,
+  getPtyBackendTerminalIdByPrefix,
+  getPtyRunningProcessLabelByPrefix,
+  hasPtyActiveProcessByPrefix,
   LiveSideQuestionPane,
   MarkdownRichPreview,
   PromptContextTab,
@@ -56,7 +68,11 @@ import { useRunEndedTreeInvalidation } from '@/lib/workbench/run-ended-tree-sync
 import { getOverlaysActions } from '@/store/overlays';
 import {
   getWorkbenchActions,
+  getWorkbenchState,
   homeTabId,
+  invokeSpaceTabCloseBridge,
+  registerWorkbenchTabDisposer,
+  useCloseSplitTabRequest,
   useSpaceV3,
   type BotSpaceLayout,
   type SpaceKey,
@@ -64,6 +80,7 @@ import {
   type SpaceTab,
 } from '@/store/workbench';
 import {
+  closeTab,
   countPanes,
   createSinglePaneLayout,
   listGroups,
@@ -73,6 +90,23 @@ import { protectedMainTabIdForSessionKey } from '@/store/workbench-space-sync';
 
 const HTML_EXT_RE = /\.(html|htm)$/i;
 const MARKDOWN_EXT_RE = /\.(md|mdx)$/i;
+
+// 模块级注册工作台标签资源回收器：确保关闭浏览器或裁剪已删会话/Bot 时同步释放保活态与 PTY 池
+registerWorkbenchTabDisposer((tabs, reason) => {
+  for (const tab of tabs) {
+    if (tab.kind === 'browser') {
+      const btabId = tab.browserTabId ?? tab.id;
+      deleteBrowserSessionSnapshot(btabId);
+      if (reason !== 'close' && isElectronDesktop()) {
+        void closeDesktopBrowserTab(btabId).catch(() => undefined);
+      }
+    } else if (tab.kind === 'terminal' && reason !== 'close') {
+      const tid = tab.terminalId ?? tab.id;
+      destroyPtyEntriesByPrefix(tid, undefined, { preserveBackend: true });
+      usePtyStore.getState().closeSession(tid);
+    }
+  }
+});
 
 export interface BotSpaceWorkspaceProps {
   spaceKey: SpaceKey;
@@ -97,6 +131,7 @@ interface PaneContentProps {
   spaceKey: SpaceKey;
   sessionKey: string;
   tab: SpaceTab;
+  isActive: boolean;
   isMainSession: boolean;
   botId: string | null;
   homeSessionId: string | null;
@@ -152,6 +187,7 @@ function WorkbenchPaneContent({
   spaceKey,
   sessionKey,
   tab,
+  isActive,
   isMainSession,
   botId,
   homeSessionId,
@@ -525,9 +561,10 @@ function WorkbenchPaneContent({
       if (!childSid) return null;
       return (
         <LiveDelegationPeekPane
-          key={childSid}
+          key={tab.id}
           parentSessionId={parentSid}
           childSessionId={childSid}
+          isActive={isActive}
           fallbackMeta={{
             delegationId: tab.delegationId,
             botId: tab.botId ?? botId ?? undefined,
@@ -578,12 +615,20 @@ export function BotSpaceWorkspace({
   onCreateTab,
 }: BotSpaceWorkspaceProps) {
   const { pick } = useI18n();
+  const shell = useShell();
   const queryClient = useQueryClient();
   const spaceV3 = useSpaceV3(spaceKey);
+  const closeSplitTabRequest = useCloseSplitTabRequest();
   const sideChatThreads = useSideChatStore((state) => state.threads);
   const [lastActiveSessionBySpace, setLastActiveSessionBySpace] = useState<
     Record<string, string>
   >({});
+  const [fallbackPendingCloseTerminal, setFallbackPendingCloseTerminal] =
+    useState<{
+      tab: SpaceTab;
+      commandLabel: string;
+      backendTerminalId: string | null;
+    } | null>(null);
 
   const { bots } = useBots({ include_paused: true });
   const { data: botDetail } = useBotDetail(botId);
@@ -945,7 +990,10 @@ export function BotSpaceWorkspace({
   );
 
   const handleTabClosed = useCallback(
-    (closedTabId: string) => {
+    (
+      closedTabId: string,
+      options?: { preserveBackend?: boolean; forceStopBackend?: boolean },
+    ) => {
       const closedTab = resolvedSpaceTabsById[closedTabId];
       if (closedTab) {
         if (closedTab.kind === 'terminal') {
@@ -954,10 +1002,33 @@ export function BotSpaceWorkspace({
             closedTab.terminalId,
             closedTab.botId ?? botId,
           );
-          // 附着态 Agent PTY 仅关本地视图，严禁误发 DELETE 终止后端 Agent 进程
-          destroyPtyEntriesByPrefix(tid, undefined, {
-            preserveBackend: Boolean(attachedTid),
-          });
+          const shouldPreserveBackend =
+            options?.preserveBackend === true ||
+            (Boolean(attachedTid) && !options?.forceStopBackend);
+          if (shouldPreserveBackend) {
+            destroyPtyEntriesByPrefix(tid, undefined, {
+              preserveBackend: true,
+            });
+          } else {
+            const deletedIds = new Set<string>();
+            destroyPtyEntriesByPrefix(
+              tid,
+              (backendId) => {
+                deletedIds.add(backendId);
+                if (!shell) return;
+                void shell.api.deleteTerminal(backendId).catch(() => undefined);
+              },
+              { preserveBackend: false },
+            );
+            if (
+              options?.forceStopBackend &&
+              attachedTid &&
+              !deletedIds.has(attachedTid) &&
+              shell
+            ) {
+              void shell.api.deleteTerminal(attachedTid).catch(() => undefined);
+            }
+          }
           usePtyStore.getState().closeSession(tid);
         } else if (closedTab.kind === 'browser') {
           const btabId = closedTab.browserTabId ?? closedTab.id;
@@ -972,8 +1043,122 @@ export function BotSpaceWorkspace({
       wbActions.closeSpaceTab(spaceKey, 'secondary', closedTabId);
       wbActions.closeSpaceTab(spaceKey, 'primary', closedTabId);
     },
-    [botId, resolvedSpaceTabsById, spaceKey],
+    [botId, resolvedSpaceTabsById, shell, spaceKey],
   );
+
+  // 分屏标签关闭前置守卫：活跃终端优先交由宿主顶栏统一确认链（含后端进程/端口/后台胶囊），
+  // 独立渲染无顶栏时走本地确认弹窗，杜绝点击 × 直接静默杀 PTY。
+  const handleBeforeCloseTab = useCallback(
+    (tabId: string): boolean => {
+      if (tabId === protectedSessionTabId) return false;
+      const target = resolvedSpaceTabsById[tabId];
+      if (!target || target.kind !== 'terminal') {
+        return true;
+      }
+
+      const compatLayout = getWorkbenchState().spacesByKey[spaceKey];
+      const compatPane: SpacePaneKey | null =
+        compatLayout?.secondary?.tabs.some((item) => item.id === tabId)
+          ? 'secondary'
+          : compatLayout?.primary.tabs.some((item) => item.id === tabId)
+            ? 'primary'
+            : null;
+
+      if (
+        compatPane &&
+        invokeSpaceTabCloseBridge(spaceKey, compatPane, tabId)
+      ) {
+        return false;
+      }
+
+      const tid = target.terminalId ?? target.id;
+      const attachedTid = resolveAttachedBackendTerminalId(
+        target.terminalId,
+        target.botId ?? botId,
+      );
+      const ptySession = usePtyStore
+        .getState()
+        .sessions.find((s) => s.id === tid);
+      const runningInStore = ptySession?.panes.find((p) => p.hasActiveProcess);
+      const hasPoolActive = hasPtyActiveProcessByPrefix(tid);
+      if (
+        runningInStore ||
+        hasPoolActive ||
+        target.hasActiveProcess ||
+        Boolean(target.leaseId)
+      ) {
+        const procLabel =
+          runningInStore?.processLabel ??
+          getPtyRunningProcessLabelByPrefix(tid) ??
+          target.title;
+        setFallbackPendingCloseTerminal({
+          tab: target,
+          commandLabel: procLabel,
+          backendTerminalId:
+            attachedTid ?? getPtyBackendTerminalIdByPrefix(tid) ?? null,
+        });
+        return false;
+      }
+      return true;
+    },
+    [botId, protectedSessionTabId, resolvedSpaceTabsById, spaceKey],
+  );
+
+  const finalizeFallbackPendingTerminal = useCallback(
+    (mode: 'view-only' | 'terminate') => {
+      if (!fallbackPendingCloseTerminal) return;
+      const { tab, backendTerminalId } = fallbackPendingCloseTerminal;
+      setFallbackPendingCloseTerminal(null);
+      const next = closeTab(activeV3Layout, tab.id, protectedSessionTabId);
+      if (next !== activeV3Layout) {
+        handleLayoutChange(next);
+      }
+      handleTabClosed(tab.id, {
+        preserveBackend: mode === 'view-only',
+        forceStopBackend: mode === 'terminate',
+      });
+      if (mode === 'terminate' && shell && backendTerminalId) {
+        void shell.api.deleteTerminal(backendTerminalId).catch(() => undefined);
+      }
+    },
+    [
+      activeV3Layout,
+      fallbackPendingCloseTerminal,
+      handleLayoutChange,
+      handleTabClosed,
+      protectedSessionTabId,
+      shell,
+    ],
+  );
+
+  // 消费 ⌘W 发出的当前会话副分屏标签关闭指令，与点击 × 共用同一确认与回收链
+  useEffect(() => {
+    if (
+      !closeSplitTabRequest ||
+      closeSplitTabRequest.spaceKey !== spaceKey ||
+      closeSplitTabRequest.sessionKey !== activeSessionKey
+    ) {
+      return;
+    }
+    const { seq, tabId } = closeSplitTabRequest;
+    getWorkbenchActions().clearCloseSplitTabRequest(seq);
+    if (tabId === protectedSessionTabId) return;
+    if (!handleBeforeCloseTab(tabId)) return;
+    const next = closeTab(activeV3Layout, tabId, protectedSessionTabId);
+    if (next !== activeV3Layout) {
+      handleLayoutChange(next);
+      handleTabClosed(tabId);
+    }
+  }, [
+    activeSessionKey,
+    activeV3Layout,
+    closeSplitTabRequest,
+    handleBeforeCloseTab,
+    handleLayoutChange,
+    handleTabClosed,
+    protectedSessionTabId,
+    spaceKey,
+  ]);
 
   const handleFocusedGroupChange = useCallback(
     (groupId: string) => {
@@ -996,6 +1181,7 @@ export function BotSpaceWorkspace({
           spaceKey={spaceKey}
           sessionKey={activeSessionKey}
           tab={spaceTab}
+          isActive={ctx.isActive}
           isMainSession={tab.id === protectedSessionTabId}
           botId={botId}
           homeSessionId={homeSessionId}
@@ -1052,10 +1238,69 @@ export function BotSpaceWorkspace({
         tabs={splitTabs}
         protectedSessionTabId={protectedSessionTabId}
         renderTabContent={renderTabContent}
+        onBeforeCloseTab={handleBeforeCloseTab}
         onTabClosed={handleTabClosed}
         initialFocusedGroupId={initialFocusedGroupId}
         onFocusedGroupChange={handleFocusedGroupChange}
       />
+
+      <Dialog
+        open={fallbackPendingCloseTerminal !== null}
+        onOpenChange={(open) => {
+          if (!open) setFallbackPendingCloseTerminal(null);
+        }}
+      >
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>
+              {pick({
+                zh: '关闭正在运行的终端？',
+                en: 'Close running terminal?',
+              })}
+            </DialogTitle>
+            <DialogDescription>
+              {fallbackPendingCloseTerminal
+                ? pick({
+                    zh: `当前仍在运行 ${fallbackPendingCloseTerminal.commandLabel}。你可以仅关闭视图保留后台进程，或直接终止该进程。`,
+                    en: `${fallbackPendingCloseTerminal.commandLabel} is still running. Keep it running in the background or terminate it now.`,
+                  })
+                : ''}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="gap-2">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                setFallbackPendingCloseTerminal(null);
+              }}
+            >
+              {pick({ zh: '取消', en: 'Cancel' })}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                finalizeFallbackPendingTerminal('view-only');
+              }}
+            >
+              {pick({ zh: '后台运行', en: 'Keep running' })}
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              size="sm"
+              onClick={() => {
+                finalizeFallbackPendingTerminal('terminate');
+              }}
+            >
+              {pick({ zh: '终止并关闭', en: 'Terminate' })}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

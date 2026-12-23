@@ -876,9 +876,9 @@ describe('Session Workbench (Actions, Header, Split View, Owner Switcher)', () =
     await waitFor(() => {
       const spaceV3 =
         getWorkbenchState().spacesV3ByKey[botSpaceKey(SEED_BOT_IDS.devLead)];
-      expect(spaceV3?.tabsById['delegation:sess_live_del_child_1']?.kind).toBe(
-        'delegation_peek',
-      );
+      const peekTab = spaceV3?.tabsById[`delegation:${parentSession.id}`];
+      expect(peekTab?.kind).toBe('delegation_peek');
+      expect(peekTab?.delegationSessionId).toBe('sess_live_del_child_1');
       expect(spaceV3?.layoutsBySessionId[parentSession.id]?.type).toBe('split');
     });
 

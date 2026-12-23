@@ -881,6 +881,32 @@ function SplitBranch({
   );
 }
 
+interface SessionCanvasUiState {
+  focusedGroupId: string | null;
+  maximizedGroupId: string | null;
+  compactActiveByGroup: ReadonlyMap<string, string>;
+  compactRatioBySplit: ReadonlyMap<string, number>;
+  narrowOverlayDismissed: boolean;
+  narrowPreferredTabId: string | null;
+}
+
+const MAX_RETAINED_SESSION_UI_STATES = 32;
+const EMPTY_STRING_MAP: ReadonlyMap<string, string> = new Map();
+const EMPTY_NUMBER_MAP: ReadonlyMap<string, number> = new Map();
+
+function createDefaultSessionCanvasUiState(
+  initialFocusedGroupId: string | null,
+): SessionCanvasUiState {
+  return {
+    focusedGroupId: initialFocusedGroupId,
+    maximizedGroupId: null,
+    compactActiveByGroup: EMPTY_STRING_MAP,
+    compactRatioBySplit: EMPTY_NUMBER_MAP,
+    narrowOverlayDismissed: false,
+    narrowPreferredTabId: null,
+  };
+}
+
 /**
  * 每会话 1–4 格二叉树分屏工作台画布组件。
  */
@@ -905,33 +931,164 @@ export function SplitWorkbenchCanvas({
 
   const [measuredViewport, setMeasuredViewport] =
     useState<ViewportSize>(FALLBACK_VIEWPORT);
-  const [focusedGroupId, setFocusedGroupIdState] = useState<string | null>(
-    initialFocusedGroupId,
+
+  // 所有与单会话绑定的局部 UI 态按 `protectedSessionTabId` 隔离存储，
+  // 确保同 Bot Space 内切换会话首帧即读取干净状态、绝不串台，且不重建外层保活宿主。
+  const [sessionUiByTab, setSessionUiByTab] = useState<
+    ReadonlyMap<string, SessionCanvasUiState>
+  >(() => new Map());
+
+  const currentSessionUi = sessionUiByTab.get(protectedSessionTabId);
+  const focusedGroupId = currentSessionUi
+    ? currentSessionUi.focusedGroupId
+    : initialFocusedGroupId;
+  const maximizedGroupId = currentSessionUi?.maximizedGroupId ?? null;
+  const narrowOverlayDismissed =
+    currentSessionUi?.narrowOverlayDismissed ?? false;
+  const narrowPreferredTabId = currentSessionUi?.narrowPreferredTabId ?? null;
+  const compactActiveByGroup =
+    currentSessionUi?.compactActiveByGroup ?? EMPTY_STRING_MAP;
+  const compactRatioBySplit =
+    currentSessionUi?.compactRatioBySplit ?? EMPTY_NUMBER_MAP;
+
+  const updateCurrentSessionUi = useCallback(
+    (updater: (prev: SessionCanvasUiState) => SessionCanvasUiState) => {
+      setSessionUiByTab((prevMap) => {
+        const base =
+          prevMap.get(protectedSessionTabId) ??
+          createDefaultSessionCanvasUiState(initialFocusedGroupId);
+        const nextEntry = updater(base);
+        if (nextEntry === base) return prevMap;
+        const copy = new Map(prevMap);
+        copy.delete(protectedSessionTabId);
+        copy.set(protectedSessionTabId, nextEntry);
+        while (copy.size > MAX_RETAINED_SESSION_UI_STATES) {
+          const oldestKey = copy.keys().next().value;
+          if (oldestKey === undefined) break;
+          copy.delete(oldestKey);
+        }
+        return copy;
+      });
+    },
+    [initialFocusedGroupId, protectedSessionTabId],
   );
+
+  // 当外部 Store 主动更新当前会话聚焦分组（如 ⌘J 切换）时同步到当前会话局部态
+  const lastSyncedInitialFocusRef = useRef<{
+    sessionTabId: string;
+    groupId: string | null;
+  }>({ sessionTabId: protectedSessionTabId, groupId: initialFocusedGroupId });
+  useEffect(() => {
+    const prev = lastSyncedInitialFocusRef.current;
+    lastSyncedInitialFocusRef.current = {
+      sessionTabId: protectedSessionTabId,
+      groupId: initialFocusedGroupId,
+    };
+    if (
+      prev.sessionTabId === protectedSessionTabId &&
+      prev.groupId === initialFocusedGroupId
+    ) {
+      return;
+    }
+    if (initialFocusedGroupId === null) return;
+    updateCurrentSessionUi((entry) =>
+      entry.focusedGroupId === initialFocusedGroupId
+        ? entry
+        : { ...entry, focusedGroupId: initialFocusedGroupId },
+    );
+  }, [initialFocusedGroupId, protectedSessionTabId, updateCurrentSessionUi]);
+
   const setFocusedGroupId = useCallback(
     (groupId: string) => {
-      setFocusedGroupIdState(groupId);
+      updateCurrentSessionUi((entry) =>
+        entry.focusedGroupId === groupId
+          ? entry
+          : { ...entry, focusedGroupId: groupId },
+      );
       onFocusedGroupChange?.(groupId);
     },
-    [onFocusedGroupChange],
+    [onFocusedGroupChange, updateCurrentSessionUi],
   );
-  const [maximizedGroupId, setMaximizedGroupId] = useState<string | null>(null);
+
+  const setMaximizedGroupId = useCallback(
+    (next: string | null | ((prev: string | null) => string | null)) => {
+      updateCurrentSessionUi((entry) => {
+        const resolved =
+          typeof next === 'function' ? next(entry.maximizedGroupId) : next;
+        return entry.maximizedGroupId === resolved
+          ? entry
+          : { ...entry, maximizedGroupId: resolved };
+      });
+    },
+    [updateCurrentSessionUi],
+  );
+
+  const setNarrowOverlayDismissed = useCallback(
+    (next: boolean | ((prev: boolean) => boolean)) => {
+      updateCurrentSessionUi((entry) => {
+        const resolved =
+          typeof next === 'function'
+            ? next(entry.narrowOverlayDismissed)
+            : next;
+        return entry.narrowOverlayDismissed === resolved
+          ? entry
+          : { ...entry, narrowOverlayDismissed: resolved };
+      });
+    },
+    [updateCurrentSessionUi],
+  );
+
+  const setNarrowPreferredTabId = useCallback(
+    (next: string | null | ((prev: string | null) => string | null)) => {
+      updateCurrentSessionUi((entry) => {
+        const resolved =
+          typeof next === 'function' ? next(entry.narrowPreferredTabId) : next;
+        return entry.narrowPreferredTabId === resolved
+          ? entry
+          : { ...entry, narrowPreferredTabId: resolved };
+      });
+    },
+    [updateCurrentSessionUi],
+  );
+
+  const setCompactActiveByGroup = useCallback(
+    (
+      next:
+        | ReadonlyMap<string, string>
+        | ((prev: ReadonlyMap<string, string>) => ReadonlyMap<string, string>),
+    ) => {
+      updateCurrentSessionUi((entry) => {
+        const resolved =
+          typeof next === 'function' ? next(entry.compactActiveByGroup) : next;
+        return entry.compactActiveByGroup === resolved
+          ? entry
+          : { ...entry, compactActiveByGroup: resolved };
+      });
+    },
+    [updateCurrentSessionUi],
+  );
+
+  const setCompactRatioBySplit = useCallback(
+    (
+      next:
+        | ReadonlyMap<string, number>
+        | ((prev: ReadonlyMap<string, number>) => ReadonlyMap<string, number>),
+    ) => {
+      updateCurrentSessionUi((entry) => {
+        const resolved =
+          typeof next === 'function' ? next(entry.compactRatioBySplit) : next;
+        return entry.compactRatioBySplit === resolved
+          ? entry
+          : { ...entry, compactRatioBySplit: resolved };
+      });
+    },
+    [updateCurrentSessionUi],
+  );
+
   const [dragState, setDragState] = useState<ActiveDragState | null>(null);
   const [hoverDrop, setHoverDrop] = useState<HoverDropState | null>(null);
   const [resizingSplitId, setResizingSplitId] = useState<string | null>(null);
   const [resettingSplitId, setResettingSplitId] = useState<string | null>(null);
-  const [narrowOverlayDismissed, setNarrowOverlayDismissed] = useState(false);
-  const [narrowPreferredTabId, setNarrowPreferredTabId] = useState<
-    string | null
-  >(null);
-
-  // `960px`（compact）模式局部视图覆写，确保切标签与调宽绝不覆写外部 3–4 格原布局树。
-  const [compactActiveByGroup, setCompactActiveByGroup] = useState<
-    ReadonlyMap<string, string>
-  >(() => new Map());
-  const [compactRatioBySplit, setCompactRatioBySplit] = useState<
-    ReadonlyMap<string, number>
-  >(() => new Map());
 
   // 全部 DOM 槽位与恒定 Portal 宿主节点以 Map + ref 托管，严禁在 setState updater 内做 DOM 增删。
   const slotNodesRef = useRef<Map<string, HTMLDivElement>>(new Map());
@@ -1092,12 +1249,18 @@ export function SplitWorkbenchCanvas({
     activeNarrowSideTabId !== null &&
     !narrowOverlayDismissed;
 
-  // 切入窄屏态时中止任何进行中的分割线拖拽或标签拖拽，防止蒙层或监听泄漏。
+  // 切入窄屏态或切换当前主会话时中止任何进行中的分割线拖拽或标签拖拽，防止蒙层或监听泄漏。
   useEffect(() => {
     if (viewportMode !== 'narrow') return;
     activeSplitResizeCleanupRef.current?.();
     clearActiveDrag();
   }, [viewportMode, clearActiveDrag]);
+
+  useEffect(() => {
+    activeSplitResizeCleanupRef.current?.();
+    clearActiveDrag();
+    setResettingSplitId(null);
+  }, [protectedSessionTabId, clearActiveDrag]);
 
   // 真实标签拖拽期间绑定 window 级 dragend / drop / blur 兜底清理；源标签消失时同步中止。
   useEffect(() => {
@@ -1142,7 +1305,12 @@ export function SplitWorkbenchCanvas({
     return () => {
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [effectiveMaximizedGroupId, showNarrowOverlay]);
+  }, [
+    effectiveMaximizedGroupId,
+    setMaximizedGroupId,
+    setNarrowOverlayDismissed,
+    showNarrowOverlay,
+  ]);
 
   const registerSlot = useCallback(
     (slotId: string, element: HTMLDivElement | null) => {
@@ -1219,7 +1387,11 @@ export function SplitWorkbenchCanvas({
       viewportMode,
       onLayoutChange,
       effectiveMaximizedGroupId,
+      setCompactActiveByGroup,
       setFocusedGroupId,
+      setMaximizedGroupId,
+      setNarrowOverlayDismissed,
+      setNarrowPreferredTabId,
     ],
   );
 
@@ -1294,7 +1466,11 @@ export function SplitWorkbenchCanvas({
       onLayoutChange,
       onDuplicateCompareRejected,
       effectiveMaximizedGroupId,
+      setCompactActiveByGroup,
       setFocusedGroupId,
+      setMaximizedGroupId,
+      setNarrowOverlayDismissed,
+      setNarrowPreferredTabId,
     ],
   );
 
@@ -1349,12 +1525,21 @@ export function SplitWorkbenchCanvas({
         onLayoutChange(next);
       }
     },
-    [viewportMode, layout, onLayoutChange, setFocusedGroupId],
+    [
+      viewportMode,
+      layout,
+      onLayoutChange,
+      setCompactActiveByGroup,
+      setFocusedGroupId,
+    ],
   );
 
-  const handleToggleMaximize = useCallback((groupId: string) => {
-    setMaximizedGroupId((prev) => (prev === groupId ? null : groupId));
-  }, []);
+  const handleToggleMaximize = useCallback(
+    (groupId: string) => {
+      setMaximizedGroupId((prev) => (prev === groupId ? null : groupId));
+    },
+    [setMaximizedGroupId],
+  );
 
   // 分离真实拖拽态与受控预演态：视觉让位共用 `canDropTab`，z-30 接管层仅真实拖拽挂载。
   const isRealDragActive = dragState !== null;
@@ -1499,6 +1684,7 @@ export function SplitWorkbenchCanvas({
       viewportMode,
       layout,
       onLayoutChange,
+      setMaximizedGroupId,
     ],
   );
 
@@ -1553,7 +1739,7 @@ export function SplitWorkbenchCanvas({
         onLayoutChange(next);
       }
     },
-    [onLayoutChange],
+    [onLayoutChange, setCompactRatioBySplit],
   );
 
   const handleStartSplitResize = useCallback(

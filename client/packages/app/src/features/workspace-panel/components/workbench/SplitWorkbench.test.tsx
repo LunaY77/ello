@@ -1153,4 +1153,107 @@ describe('SplitWorkbench components', () => {
 
     assertNoChineseLeak(container);
   });
+
+  it('isolates maximizedGroupId, narrowOverlayDismissed, and focusedGroupId per protectedSessionTabId when switching sessions inside one Bot Space', async () => {
+    const user = userEvent.setup();
+    const SESSION_A = 'session:sess-a';
+    const SESSION_B = 'session:sess-b';
+    const FILE_A = 'file:a.ts';
+    const FILE_B = 'file:b.ts';
+
+    const layoutA: LayoutNode = {
+      type: 'split',
+      id: 's-1',
+      dir: 'row',
+      ratio: 0.5,
+      a: { type: 'group', id: 'g-1', tabs: [SESSION_A], active: SESSION_A },
+      b: { type: 'group', id: 'g-2', tabs: [FILE_A], active: FILE_A },
+    };
+    const layoutB: LayoutNode = {
+      type: 'split',
+      id: 's-1',
+      dir: 'row',
+      ratio: 0.5,
+      a: { type: 'group', id: 'g-1', tabs: [SESSION_B], active: SESSION_B },
+      b: { type: 'group', id: 'g-2', tabs: [FILE_B], active: FILE_B },
+    };
+    const tabsBySession: Record<string, Record<string, SplitWorkbenchTab>> = {
+      [SESSION_A]: {
+        [SESSION_A]: { id: SESSION_A, kind: 'session', title: 'Session A' },
+        [FILE_A]: { id: FILE_A, kind: 'file', title: 'a.ts' },
+      },
+      [SESSION_B]: {
+        [SESSION_B]: { id: SESSION_B, kind: 'session', title: 'Session B' },
+        [FILE_B]: { id: FILE_B, kind: 'file', title: 'b.ts' },
+      },
+    };
+
+    function SessionSwitchHarness() {
+      const [activeSession, setActiveSession] = useState(SESSION_A);
+      const [viewport, setViewport] = useState({ width: 1280, height: 720 });
+      return (
+        <div>
+          <button
+            type="button"
+            onClick={() => {
+              setActiveSession(SESSION_A);
+            }}
+          >
+            switch-a
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setActiveSession(SESSION_B);
+            }}
+          >
+            switch-b
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setViewport({ width: 720, height: 720 });
+            }}
+          >
+            set-narrow
+          </button>
+          <SplitWorkbenchCanvas
+            layout={activeSession === SESSION_A ? layoutA : layoutB}
+            onLayoutChange={() => undefined}
+            tabs={tabsBySession[activeSession] ?? {}}
+            protectedSessionTabId={activeSession}
+            viewportOverride={viewport}
+            renderTabContent={(tab) => <div>{tab.id}</div>}
+          />
+        </div>
+      );
+    }
+
+    renderWithTooltip(<SessionSwitchHarness />);
+
+    // Maximize g-2 in Session A
+    await user.click(screen.getByTestId('pane-maximize-g-2'));
+    expect(screen.getByTestId('split-pane-g-2')).toHaveAttribute(
+      'data-maximized',
+      'true',
+    );
+
+    // Switch to Session B: must NOT inherit Session A's maximized state
+    await user.click(screen.getByRole('button', { name: 'switch-b' }));
+    expect(screen.getByTestId('split-pane-g-2')).toHaveAttribute(
+      'data-maximized',
+      'false',
+    );
+    expect(screen.getByTestId('split-pane-g-1')).toBeVisible();
+
+    // Switch to narrow viewport and dismiss overlay in Session B
+    await user.click(screen.getByRole('button', { name: 'set-narrow' }));
+    expect(screen.getByTestId('narrow-side-overlay')).toBeVisible();
+    await user.click(screen.getByTestId('narrow-close-overlay-btn'));
+    expect(screen.queryByTestId('narrow-side-overlay')).not.toBeInTheDocument();
+
+    // Switch back to Session A: narrow overlay stays open (not polluted by Session B dismissal)
+    await user.click(screen.getByRole('button', { name: 'switch-a' }));
+    expect(screen.getByTestId('narrow-side-overlay')).toBeVisible();
+  });
 });

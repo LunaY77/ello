@@ -8,6 +8,7 @@ import {
   getWorkbenchState,
   MAX_SPACE_PANE_TABS,
   rehydrateWorkbenchSpaces,
+  registerWorkbenchTabDisposer,
   resetWorkbenchState,
   sanitizeWorkbenchSpacesSnapshot,
   SPACES_PERSIST_DEBOUNCE_MS,
@@ -372,9 +373,26 @@ describe('workbench store (Bot Spaces & per-session split)', () => {
       afterPeek?.layoutsBySessionId.s_b &&
         countPanes(afterPeek.layoutsBySessionId.s_b),
     ).toBe(2);
-    expect(afterPeek?.tabsById['delegation:s_child_1']?.kind).toBe(
-      'delegation_peek',
+    expect(afterPeek?.tabsById['delegation:s_b']?.kind).toBe('delegation_peek');
+    expect(afterPeek?.tabsById['delegation:s_b']?.delegationSessionId).toBe(
+      's_child_1',
     );
+
+    // Switching to another teammate replaces the single delegation slot in-place (no tab accumulation)
+    actions.openSessionDelegationPeekTab('bot_mig', 's_b', {
+      delegationId: 'del_2',
+      childSessionId: 's_child_2',
+      title: 'Verify tests',
+      botName: 'Reviewer',
+    });
+    const afterPeerSwitch = getWorkbenchState().spacesV3ByKey[botKey];
+    const peekTabs = Object.values(afterPeerSwitch?.tabsById ?? {}).filter(
+      (tab) => tab.kind === 'delegation_peek',
+    );
+    expect(peekTabs).toHaveLength(1);
+    expect(peekTabs[0]?.id).toBe('delegation:s_b');
+    expect(peekTabs[0]?.delegationSessionId).toBe('s_child_2');
+    expect(peekTabs[0]?.delegationId).toBe('del_2');
   });
 
   it('caps persisted tabs per pane at 25 and prunes deleted bots and sessions on cold start', () => {
@@ -765,5 +783,78 @@ describe('workbench store (Bot Spaces & per-session split)', () => {
       kind: 'fork',
       sideSessionId: 'sess_nan_ok',
     });
+  });
+
+  it('recycles terminal and browser keep-alive resources via disposer when pruning deleted sessions or bots, and guards blank filePath IDs', () => {
+    const actions = getWorkbenchActions();
+    const disposedCalls: Array<{
+      reason: string;
+      ids: string[];
+    }> = [];
+    const unsubscribe = registerWorkbenchTabDisposer((tabs, reason) => {
+      disposedCalls.push({
+        reason,
+        ids: tabs.map((t) => t.id),
+      });
+    });
+
+    try {
+      actions.openSessionTab({
+        botId: 'bot_keep',
+        sessionId: 'sess_keep',
+        title: 'Keep',
+      });
+      actions.openSessionTab({
+        botId: 'bot_keep',
+        sessionId: 'sess_gone',
+        title: 'Gone',
+      });
+      const goneTerm = actions.openToolTab(
+        'bot_keep',
+        {
+          kind: 'terminal',
+          title: 'Gone term',
+          terminalId: 'term_gone_1',
+          sessionId: 'sess_gone',
+        },
+        'secondary',
+      );
+      const goneBrowser = actions.openToolTab(
+        'bot_keep',
+        {
+          kind: 'browser',
+          title: 'Gone browser',
+          browserTabId: 'btab_gone_1',
+          sessionId: 'sess_gone',
+        },
+        'secondary',
+      );
+      const blankFileTab = actions.openToolTab(
+        'bot_keep',
+        {
+          kind: 'file',
+          title: 'Code',
+          filePath: '',
+          sessionId: 'sess_keep',
+        },
+        'secondary',
+      );
+      // Empty filePath MUST never produce an invalid `file:` ID
+      expect(blankFileTab.id).not.toBe('file:');
+      expect(blankFileTab.id.startsWith('file:explorer:')).toBe(true);
+
+      actions.pruneDeletedEntities({
+        validBotIds: new Set(['bot_keep']),
+        validSessionIds: new Set(['sess_keep']),
+      });
+
+      const pruneEvent = disposedCalls.find((c) => c.reason === 'prune');
+      expect(pruneEvent).toBeDefined();
+      expect(pruneEvent?.ids).toContain(goneTerm.id);
+      expect(pruneEvent?.ids).toContain(goneBrowser.id);
+      expect(pruneEvent?.ids).not.toContain(blankFileTab.id);
+    } finally {
+      unsubscribe();
+    }
   });
 });

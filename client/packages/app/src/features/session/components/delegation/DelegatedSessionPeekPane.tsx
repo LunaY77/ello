@@ -124,6 +124,9 @@ export function DelegatedSessionPeekPane({
   onStopDelegation,
   onResolveDecision,
   onReviewDecision,
+  resolvingDecision = false,
+  sendingSteer = false,
+  stopping = false,
   className,
 }: DelegatedSessionPeekPaneProps) {
   const { pick } = useRedesignI18n();
@@ -208,7 +211,7 @@ export function DelegatedSessionPeekPane({
   });
 
   const handleSubmitSteer = () => {
-    if (!trimmedDraft) return;
+    if (!trimmedDraft || sendingSteer) return;
     onSendSteer?.(delegation, trimmedDraft);
     setDraftByDelegationId((prev) => {
       const next = new Map(prev);
@@ -536,11 +539,12 @@ export function DelegatedSessionPeekPane({
                   <button
                     key={option.id}
                     type="button"
+                    disabled={resolvingDecision}
                     data-testid={`peek-pane-decision-option-${option.id}`}
                     onClick={() => {
                       onResolveDecision?.(delegation, option);
                     }}
-                    className="ello-press flex min-h-8 w-full cursor-pointer items-center gap-2 rounded-md border border-border bg-paper px-2.5 py-1.5 text-left text-xs text-foreground transition-colors hover:border-[color-mix(in_srgb,var(--foreground)_32%,var(--border))] focus-visible:outline-2 focus-visible:outline-ring"
+                    className="ello-press flex min-h-8 w-full cursor-pointer items-center gap-2 rounded-md border border-border bg-paper px-2.5 py-1.5 text-left text-xs text-foreground transition-colors hover:border-[color-mix(in_srgb,var(--foreground)_32%,var(--border))] focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <span className="inline-grid size-4.5 shrink-0 place-items-center rounded-xs border border-border bg-paper-inset font-mono text-2xs text-muted-foreground">
                       {option.shortcutKey ?? String(idx + 1)}
@@ -725,7 +729,7 @@ export function DelegatedSessionPeekPane({
               <button
                 type="button"
                 data-testid="peek-pane-steer-btn"
-                disabled={!trimmedDraft}
+                disabled={!trimmedDraft || sendingSteer}
                 onClick={handleSubmitSteer}
                 className="ello-press inline-flex h-6.5 shrink-0 cursor-pointer items-center gap-1 rounded-sm bg-[color-mix(in_srgb,var(--running)_84%,var(--foreground))] px-2 text-2xs font-medium whitespace-nowrap text-primary-foreground transition-colors hover:bg-running focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-45 dark:bg-running dark:text-background"
               >
@@ -735,12 +739,13 @@ export function DelegatedSessionPeekPane({
               <button
                 type="button"
                 data-testid="peek-pane-stop-btn"
+                disabled={stopping}
                 aria-label={stopLabel}
                 title={stopLabel}
                 onClick={() => {
                   onStopDelegation?.(delegation);
                 }}
-                className="ello-press inline-grid size-6.5 shrink-0 cursor-pointer place-items-center rounded-sm bg-[color-mix(in_srgb,var(--destructive)_12%,transparent)] text-destructive transition-colors hover:bg-[color-mix(in_srgb,var(--destructive)_20%,transparent)] focus-visible:outline-2 focus-visible:outline-ring"
+                className="ello-press inline-grid size-6.5 shrink-0 cursor-pointer place-items-center rounded-sm bg-[color-mix(in_srgb,var(--destructive)_12%,transparent)] text-destructive transition-colors hover:bg-[color-mix(in_srgb,var(--destructive)_20%,transparent)] focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-45"
               >
                 <Square aria-hidden="true" className="size-2.5 fill-current" />
               </button>
@@ -749,7 +754,7 @@ export function DelegatedSessionPeekPane({
             <button
               type="button"
               data-testid="peek-pane-send-btn"
-              disabled={!trimmedDraft}
+              disabled={!trimmedDraft || sendingSteer}
               aria-label={pick({ zh: '发送消息', en: 'Send message' })}
               onClick={handleSubmitSteer}
               className="ello-press inline-grid size-6.5 shrink-0 cursor-pointer place-items-center rounded-sm bg-primary text-primary-foreground transition-colors focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-45"

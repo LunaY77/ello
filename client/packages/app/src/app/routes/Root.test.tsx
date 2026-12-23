@@ -15,7 +15,10 @@ import RootRoute from './Root';
 import {
   acquirePtyEntry,
   destroyAllPtyEntries,
+  getBrowserSessionSnapshot,
   hasPtyPoolEntry,
+  resetBrowserSessionSnapshots,
+  setBrowserSessionSnapshot,
   usePtyStore,
 } from '@/features/workspace-panel';
 import type {
@@ -41,6 +44,7 @@ import {
 describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
   beforeEach(() => {
     destroyAllPtyEntries();
+    resetBrowserSessionSnapshots();
     localStorage.clear();
     getPrefsActions().setLocale('zh-CN');
     getPrefsActions().setRightPanelOpen(false);
@@ -424,6 +428,94 @@ describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
     expect(setUnreadBadge).toHaveBeenLastCalledWith({
       count: 0,
       hasNeedsYou: false,
+    });
+  });
+
+  it('opens running-terminal confirmation dialog on split pane × click and recycles browser keep-alive snapshot on close', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const botId = SEED_BOT_IDS.devLead;
+    const spaceKey = botSpaceKey(botId);
+
+    const wb = getWorkbenchActions();
+    wb.openHomeTab(botId);
+    const terminalTab = wb.openToolTab(
+      botId,
+      {
+        kind: 'terminal',
+        title: 'dev server',
+        terminalId: 'term_active_split_1',
+        leaseId: 'lease_active_dev_server',
+      },
+      'secondary',
+    );
+    const browserTab = wb.openToolTab(
+      botId,
+      {
+        kind: 'browser',
+        title: 'Docs',
+        browserTabId: 'btab_recycle_1',
+        url: 'https://example.com/docs',
+      },
+      'secondary',
+    );
+    setBrowserSessionSnapshot('btab_recycle_1', {
+      subTabs: [
+        {
+          browser_tab_id: 'btab_recycle_1',
+          url: 'https://example.com/docs',
+          title: 'Docs',
+        },
+      ],
+      activeSubTabId: 'btab_recycle_1',
+      history: ['https://example.com/docs'],
+      historyIndex: 0,
+      controlOwner: 'human',
+      controlEpoch: 1,
+    });
+
+    const shell = createTestShell(backend);
+    renderWithProviders(<RootRoute />, {
+      route: `/b/${botId}`,
+      shell,
+    });
+
+    // Clicking × on an active terminal split tab MUST prompt confirmation instead of silently closing
+    const closeTermBtn = await screen.findByTestId(
+      `pane-tab-close-${terminalTab.id}`,
+    );
+    await user.click(closeTermBtn);
+
+    const dialog = await screen.findByRole('dialog');
+    expect(
+      within(dialog).getByText('关闭正在运行的终端？'),
+    ).toBeInTheDocument();
+    // Terminal tab stays open until user confirms
+    expect(
+      getWorkbenchState().spacesByKey[spaceKey]?.secondary?.tabs.some(
+        (t) => t.id === terminalTab.id,
+      ),
+    ).toBe(true);
+
+    // Dismissing dialog keeps terminal tab alive
+    await user.click(within(dialog).getByRole('button', { name: '取消' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+    expect(
+      getWorkbenchState().spacesByKey[spaceKey]?.secondary?.tabs.some(
+        (t) => t.id === terminalTab.id,
+      ),
+    ).toBe(true);
+
+    // Closing browser tab via split × recycles its browser-session-store snapshot
+    expect(getBrowserSessionSnapshot('btab_recycle_1')).toBeDefined();
+    const closeBrowserBtn = screen.getByTestId(
+      `pane-tab-close-${browserTab.id}`,
+    );
+    await user.click(closeBrowserBtn);
+    await waitFor(() => {
+      expect(getBrowserSessionSnapshot('btab_recycle_1')).toBeUndefined();
     });
   });
 });

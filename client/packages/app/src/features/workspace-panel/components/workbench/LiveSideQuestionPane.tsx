@@ -154,14 +154,34 @@ export function LiveSideQuestionPane({
   const sideSessionIdRef = useRef<string | null>(
     tab.sideSessionId ?? storeThread?.sideSessionId ?? null,
   );
+  const sourceSessionRef = useRef(sourceSession);
+  sourceSessionRef.current = sourceSession;
   const hydratedSideIdRef = useRef<string | null>(null);
+  const attachedRunSideIdRef = useRef<string | null>(null);
+  const completedLocallySideIdRef = useRef<string | null>(null);
   const autoSentPromptRef = useRef<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const mountedRef = useRef(true);
+  const exitActionLockRef = useRef<'merge' | 'promote' | null>(null);
   const approvalIdempotencyKeysRef = useRef<Map<string, string>>(new Map());
+  const [recordsHydrated, setRecordsHydrated] = useState(
+    !(tab.sideSessionId ?? storeThread?.sideSessionId),
+  );
+  const isMounted = useCallback(() => mountedRef.current, []);
 
+  // 独立空依赖挂载/卸载守卫：仅组件真实卸载时中止活跃 SSE，严禁因切换语言或更新标题误杀流
   useEffect(() => {
     mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      abortRef.current?.abort();
+      abortRef.current = null;
+      attachedRunSideIdRef.current = null;
+    };
+  }, []);
+
+  // 仅同步旁问线程元数据与后端会话 ID，不触发任何流中止
+  useEffect(() => {
     if (tab.sideSessionId) {
       sideSessionIdRef.current = tab.sideSessionId;
       setLiveSideSessionId(tab.sideSessionId);
@@ -176,11 +196,6 @@ export function LiveSideQuestionPane({
       title: tab.title || t('panel.tabFork'),
       excerpt: tab.excerpt,
     });
-    return () => {
-      mountedRef.current = false;
-      abortRef.current?.abort();
-      abortRef.current = null;
-    };
   }, [
     botId,
     sourceSessionId,
@@ -194,17 +209,22 @@ export function LiveSideQuestionPane({
   ]);
 
   // 复开已有旁问会话时，从后端拉取真实记录水合历史轮次，并按 SideChatSummaryView.status 对齐终态
+  // 严禁把易变的 `storeThread` 或 `sourceSession?.side_chats` 放入依赖数组，避免首帧水合请求被 cleanup 误中止。
   useEffect(() => {
+    if (!isLiveBackend || !shell || !liveSideSessionId) {
+      setRecordsHydrated(true);
+      return;
+    }
+    const existingThread = getSideChatState().threads[tab.id];
     if (
-      !isLiveBackend ||
-      !shell ||
-      !liveSideSessionId ||
       hydratedSideIdRef.current === liveSideSessionId ||
-      (storeThread && storeThread.turns.length > 0)
+      (existingThread && existingThread.turns.length > 0)
     ) {
+      setRecordsHydrated(true);
       return;
     }
     hydratedSideIdRef.current = liveSideSessionId;
+    setRecordsHydrated(false);
     const controller = new AbortController();
     void shell.api
       .records(liveSideSessionId, { limit: 200 }, controller.signal)
@@ -213,7 +233,7 @@ export function LiveSideQuestionPane({
         const current = getSideChatState().threads[tab.id];
         if (!current || current.turns.length > 0) return;
         const hydrated = extractTurnsFromRecords(res.records);
-        const serverSummary = sourceSession?.side_chats.find(
+        const serverSummary = sourceSessionRef.current?.side_chats.find(
           (item) => item.id === liveSideSessionId,
         );
         const nextStatus =
@@ -231,18 +251,16 @@ export function LiveSideQuestionPane({
           ...(hydrated.length > 0 ? { turns: hydrated } : {}),
         });
       })
-      .catch(() => undefined);
+      .catch(() => undefined)
+      .finally(() => {
+        if (mountedRef.current && !controller.signal.aborted) {
+          setRecordsHydrated(true);
+        }
+      });
     return () => {
       controller.abort();
     };
-  }, [
-    isLiveBackend,
-    liveSideSessionId,
-    shell,
-    sourceSession?.side_chats,
-    storeThread,
-    tab.id,
-  ]);
+  }, [isLiveBackend, liveSideSessionId, shell, tab.id]);
 
   const thread: SideChatThread = useMemo(
     () =>
@@ -292,7 +310,9 @@ export function LiveSideQuestionPane({
       const sideId = forked.session.id;
       hydratedSideIdRef.current = sideId;
       sideSessionIdRef.current = sideId;
-      setLiveSideSessionId(sideId);
+      if (mountedRef.current) {
+        setLiveSideSessionId(sideId);
+      }
       const currentStatus =
         getSideChatState().threads[tab.id]?.status ?? 'active';
       getSideChatState().setStatus(tab.id, currentStatus, {
@@ -351,9 +371,400 @@ export function LiveSideQuestionPane({
     [locale, t, tab.id, thread.title],
   );
 
+  const attachLiveSideStream = useCallback(
+    async (
+      sideId: string,
+      turnId: string,
+      promptHint: string,
+      controller: AbortController,
+      initialText = '',
+    ): Promise<{ receivedDelta: boolean }> => {
+      if (!shell) return { receivedDelta: false };
+      let accumulated = initialText;
+      let receivedDelta = false;
+      await shell.api
+        .streamSession(
+          sideId,
+          {
+            onFrame: (frame) => {
+              if (
+                !mountedRef.current ||
+                controller.signal.aborted ||
+                frame.kind !== 'event'
+              ) {
+                return;
+              }
+              const evt = frame.data;
+              const data = evt.payload;
+              if (evt.event === 'text.delta') {
+                const chunk =
+                  typeof data.delta === 'string'
+                    ? data.delta
+                    : typeof data.text === 'string'
+                      ? data.text
+                      : '';
+                if (chunk) {
+                  receivedDelta = true;
+                  accumulated += chunk;
+                  getSideChatState().updateTurn(tab.id, turnId, (turn) => ({
+                    ...turn,
+                    text: accumulated,
+                    streaming: true,
+                  }));
+                }
+              } else if (evt.event === 'approval.requested') {
+                // 与主会话一致：收到审批事件立即 invalidate ['inbox']，严格消费真实 inb_* ID
+                void queryClient.invalidateQueries({ queryKey: ['inbox'] });
+                const realInboxId =
+                  typeof data.inbox_item_id === 'string' &&
+                  data.inbox_item_id.trim().length > 0
+                    ? data.inbox_item_id.trim()
+                    : '';
+                const toolName =
+                  typeof data.tool_name === 'string' && data.tool_name.trim()
+                    ? data.tool_name.trim()
+                    : typeof data.tool === 'string' && data.tool.trim()
+                      ? data.tool.trim()
+                      : 'bash';
+                const commandText =
+                  typeof data.command === 'string' && data.command.trim()
+                    ? data.command.trim()
+                    : typeof data.summary === 'string' && data.summary.trim()
+                      ? data.summary.trim()
+                      : toolName;
+                const summaryText =
+                  typeof data.summary === 'string' && data.summary.trim()
+                    ? data.summary.trim()
+                    : promptHint;
+                const argsHash =
+                  typeof data.args_hash === 'string' ? data.args_hash : null;
+                const revision =
+                  typeof data.revision === 'number' ? data.revision : undefined;
+
+                const applyApproval = (
+                  resolvedId: string,
+                  meta?: {
+                    argsHash?: string | null;
+                    revision?: number;
+                    summary?: string;
+                  },
+                ) => {
+                  if (
+                    !mountedRef.current ||
+                    controller.signal.aborted ||
+                    !resolvedId
+                  ) {
+                    return;
+                  }
+                  getSideChatState().updateTurn(tab.id, turnId, (turn) => ({
+                    ...turn,
+                    streaming: false,
+                    approval: {
+                      id: resolvedId,
+                      tool: toolName,
+                      command: commandText,
+                      summary: meta?.summary ?? summaryText,
+                      status: 'pending',
+                      argsHash: meta?.argsHash ?? argsHash,
+                      revision: meta?.revision ?? revision,
+                    },
+                  }));
+                  getSideChatState().setStatus(tab.id, 'awaiting_approval');
+                };
+
+                if (realInboxId) {
+                  applyApproval(realInboxId);
+                } else {
+                  void shell.api
+                    .listInbox(
+                      {
+                        state: 'pending',
+                        session_id: sideId,
+                        limit: 10,
+                      },
+                      controller.signal,
+                    )
+                    .then((res) => {
+                      if (!mountedRef.current || controller.signal.aborted) {
+                        return;
+                      }
+                      const pending = res.items.find(
+                        (item) =>
+                          item.kind === 'cmd' && item.state === 'pending',
+                      );
+                      if (pending) {
+                        applyApproval(pending.id, {
+                          argsHash: pending.args_hash ?? null,
+                          revision: pending.revision,
+                          summary: pending.summary || summaryText,
+                        });
+                      }
+                    })
+                    .catch(() => undefined);
+                }
+              } else if (evt.event === 'approval.resolved') {
+                void queryClient.invalidateQueries({ queryKey: ['inbox'] });
+                const approved = data.approved === true;
+                getSideChatState().updateTurn(tab.id, turnId, (turn) => ({
+                  ...turn,
+                  streaming: true,
+                  approval: turn.approval
+                    ? {
+                        ...turn.approval,
+                        status: approved ? 'allowed' : 'denied',
+                      }
+                    : undefined,
+                }));
+                getSideChatState().setStatus(tab.id, 'streaming');
+              } else if (
+                evt.event === 'run.state' &&
+                (data.status === 'completed' || data.status === 'cancelled')
+              ) {
+                completedLocallySideIdRef.current = sideId;
+                getSideChatState().updateTurn(tab.id, turnId, (turn) => ({
+                  ...turn,
+                  text:
+                    accumulated ||
+                    (typeof data.text === 'string' ? data.text : turn.text),
+                  streaming: false,
+                }));
+                getSideChatState().setStatus(tab.id, 'active');
+                setMergeBlockedReason(null);
+                if (tab.sourceSessionId) {
+                  void queryClient.invalidateQueries({
+                    queryKey: queryKeys.session(tab.sourceSessionId),
+                  });
+                }
+                controller.abort();
+              } else if (
+                evt.event === 'error' ||
+                (evt.event === 'run.state' && data.status === 'failed')
+              ) {
+                completedLocallySideIdRef.current = sideId;
+                const msg =
+                  typeof data.error === 'string'
+                    ? data.error
+                    : typeof data.message === 'string'
+                      ? data.message
+                      : pick({
+                          zh: '旁问执行失败',
+                          en: 'Side question failed',
+                        });
+                getSideChatState().updateTurn(tab.id, turnId, (turn) => ({
+                  ...turn,
+                  streaming: false,
+                }));
+                getSideChatState().setStatus(tab.id, 'error', {
+                  errorMessage: msg,
+                });
+                controller.abort();
+              }
+            },
+          },
+          controller.signal,
+        )
+        .catch(() => {
+          // Aborted on completion or stop
+        });
+      return { receivedDelta };
+    },
+    [pick, queryClient, shell, tab.id, tab.sourceSessionId],
+  );
+
+  // 复开运行中旁问（`has_active_run === true`）时主动附着实时 SSE 并检查待审批指令，消除永久卡死在「回复中」
+  useEffect(() => {
+    if (!isLiveBackend || !shell || !liveSideSessionId || !recordsHydrated) {
+      return;
+    }
+    const serverSummary = sourceSession?.side_chats.find(
+      (item) => item.id === liveSideSessionId,
+    );
+    if (!serverSummary) return;
+
+    if (
+      serverSummary.status === 'merged' ||
+      serverSummary.status === 'promoted'
+    ) {
+      const current = getSideChatState().threads[tab.id];
+      if (current && current.status !== serverSummary.status) {
+        getSideChatState().setStatus(tab.id, serverSummary.status);
+      }
+      return;
+    }
+
+    if (!serverSummary.has_active_run) {
+      if (completedLocallySideIdRef.current === liveSideSessionId) {
+        completedLocallySideIdRef.current = null;
+      }
+      const current = getSideChatState().threads[tab.id];
+      if (
+        abortRef.current === null &&
+        current &&
+        current.status === 'streaming'
+      ) {
+        const syncController = new AbortController();
+        void shell.api
+          .records(liveSideSessionId, { limit: 200 }, syncController.signal)
+          .then((res) => {
+            if (!mountedRef.current || syncController.signal.aborted) return;
+            const hydrated = extractTurnsFromRecords(res.records);
+            const latest = getSideChatState().threads[tab.id];
+            if (!latest) return;
+            getSideChatState().upsertThread({
+              ...latest,
+              sideSessionId: liveSideSessionId,
+              status: 'active',
+              ...(hydrated.length > 0 ? { turns: hydrated } : {}),
+            });
+          })
+          .catch(() => {
+            if (!mountedRef.current) return;
+            getSideChatState().setStatus(tab.id, 'active');
+          });
+        return () => {
+          syncController.abort();
+        };
+      }
+      return;
+    }
+
+    if (
+      abortRef.current !== null ||
+      attachedRunSideIdRef.current === liveSideSessionId ||
+      completedLocallySideIdRef.current === liveSideSessionId
+    ) {
+      return;
+    }
+
+    attachedRunSideIdRef.current = liveSideSessionId;
+    const current = getSideChatState().threads[tab.id];
+    const lastTurn = current?.turns[current.turns.length - 1];
+    const promptHint =
+      [...(current?.turns ?? [])].reverse().find((turn) => turn.role === 'user')
+        ?.text ??
+      tab.title ??
+      '';
+    let targetTurnId: string;
+    let initialText = '';
+    if (lastTurn && lastTurn.role === 'assistant' && lastTurn.streaming) {
+      targetTurnId = lastTurn.id;
+      initialText = lastTurn.text;
+    } else {
+      targetTurnId = `a-attach-${Date.now().toString(36)}`;
+      getSideChatState().appendTurn(tab.id, {
+        id: targetTurnId,
+        role: 'assistant',
+        text: '',
+        createdAt: new Date().toISOString(),
+        streaming: true,
+      });
+    }
+
+    const controller = new AbortController();
+    abortRef.current = controller;
+    getSideChatState().setStatus(tab.id, 'streaming', {
+      sideSessionId: liveSideSessionId,
+      errorMessage: undefined,
+    });
+
+    // 复开时同步探测是否已处于待审批阻塞态
+    void shell.api
+      .listInbox(
+        { state: 'pending', session_id: liveSideSessionId, limit: 10 },
+        controller.signal,
+      )
+      .then((res) => {
+        if (!mountedRef.current || controller.signal.aborted) return;
+        const pending = res.items.find(
+          (item) => item.kind === 'cmd' && item.state === 'pending',
+        );
+        if (!pending) return;
+        getSideChatState().updateTurn(tab.id, targetTurnId, (turn) => ({
+          ...turn,
+          streaming: false,
+          approval: {
+            id: pending.id,
+            tool: 'bash',
+            command: pending.summary || 'bash',
+            summary: pending.summary || promptHint,
+            status: 'pending',
+            argsHash: pending.args_hash ?? null,
+            revision: pending.revision,
+          },
+        }));
+        getSideChatState().setStatus(tab.id, 'awaiting_approval');
+      })
+      .catch(() => undefined);
+
+    void attachLiveSideStream(
+      liveSideSessionId,
+      targetTurnId,
+      promptHint,
+      controller,
+      initialText,
+    )
+      .then(async ({ receivedDelta }) => {
+        if (!isMounted()) return;
+        getSideChatState().updateTurn(tab.id, targetTurnId, (turn) => ({
+          ...turn,
+          streaming: false,
+        }));
+        if (!receivedDelta && !controller.signal.aborted) {
+          try {
+            const res = await shell.api.records(liveSideSessionId, {
+              limit: 200,
+            });
+            if (!isMounted()) return;
+            const hydrated = extractTurnsFromRecords(res.records);
+            const latest = getSideChatState().threads[tab.id];
+            if (latest && hydrated.length > 0) {
+              getSideChatState().upsertThread({
+                ...latest,
+                sideSessionId: liveSideSessionId,
+                status:
+                  latest.status === 'streaming' ? 'active' : latest.status,
+                turns: hydrated,
+              });
+            }
+          } catch {
+            // 忽略补拉失败，走正常终态收敛
+          }
+        }
+        if (getSideChatState().threads[tab.id]?.status === 'streaming') {
+          getSideChatState().setStatus(tab.id, 'active');
+        }
+        if (tab.sourceSessionId) {
+          void queryClient.invalidateQueries({
+            queryKey: queryKeys.session(tab.sourceSessionId),
+          });
+        }
+      })
+      .finally(() => {
+        if (abortRef.current === controller) {
+          abortRef.current = null;
+        }
+        if (attachedRunSideIdRef.current === liveSideSessionId) {
+          attachedRunSideIdRef.current = null;
+        }
+      });
+  }, [
+    attachLiveSideStream,
+    isLiveBackend,
+    isMounted,
+    liveSideSessionId,
+    queryClient,
+    recordsHydrated,
+    shell,
+    sourceSession?.side_chats,
+    tab.id,
+    tab.sourceSessionId,
+    tab.title,
+  ]);
+
   const streamLiveReply = useCallback(
     async (prompt: string, turnId: string) => {
       if (!shell) return;
+      completedLocallySideIdRef.current = null;
       abortRef.current?.abort();
       const controller = new AbortController();
       abortRef.current = controller;
@@ -364,174 +775,15 @@ export function LiveSideQuestionPane({
 
       try {
         const sideId = await ensureLiveSideSession(prompt);
+        if (controller.signal.aborted || !isMounted()) return;
         if (!sideId) throw new Error('Side chat session could not be created');
 
-        let accumulated = '';
-        const streamPromise = shell.api
-          .streamSession(
-            sideId,
-            {
-              onFrame: (frame) => {
-                if (!mountedRef.current || frame.kind !== 'event') return;
-                const evt = frame.data;
-                const data = evt.payload;
-                if (evt.event === 'text.delta') {
-                  const chunk =
-                    typeof data.delta === 'string'
-                      ? data.delta
-                      : typeof data.text === 'string'
-                        ? data.text
-                        : '';
-                  if (chunk) {
-                    accumulated += chunk;
-                    getSideChatState().updateTurn(tab.id, turnId, (turn) => ({
-                      ...turn,
-                      text: accumulated,
-                      streaming: true,
-                    }));
-                  }
-                } else if (evt.event === 'approval.requested') {
-                  // 与主会话一致：收到审批事件立即 invalidate ['inbox']，严格消费真实 inb_* ID
-                  void queryClient.invalidateQueries({ queryKey: ['inbox'] });
-                  const realInboxId =
-                    typeof data.inbox_item_id === 'string' &&
-                    data.inbox_item_id.trim().length > 0
-                      ? data.inbox_item_id.trim()
-                      : '';
-                  const toolName =
-                    typeof data.tool_name === 'string' && data.tool_name.trim()
-                      ? data.tool_name.trim()
-                      : typeof data.tool === 'string' && data.tool.trim()
-                        ? data.tool.trim()
-                        : 'bash';
-                  const commandText =
-                    typeof data.command === 'string' && data.command.trim()
-                      ? data.command.trim()
-                      : typeof data.summary === 'string' && data.summary.trim()
-                        ? data.summary.trim()
-                        : toolName;
-                  const summaryText =
-                    typeof data.summary === 'string' && data.summary.trim()
-                      ? data.summary.trim()
-                      : prompt;
-                  const argsHash =
-                    typeof data.args_hash === 'string' ? data.args_hash : null;
-                  const revision =
-                    typeof data.revision === 'number'
-                      ? data.revision
-                      : undefined;
-
-                  const applyApproval = (
-                    resolvedId: string,
-                    meta?: {
-                      argsHash?: string | null;
-                      revision?: number;
-                      summary?: string;
-                    },
-                  ) => {
-                    if (!mountedRef.current || !resolvedId) return;
-                    getSideChatState().updateTurn(tab.id, turnId, (turn) => ({
-                      ...turn,
-                      streaming: false,
-                      approval: {
-                        id: resolvedId,
-                        tool: toolName,
-                        command: commandText,
-                        summary: meta?.summary ?? summaryText,
-                        status: 'pending',
-                        argsHash: meta?.argsHash ?? argsHash,
-                        revision: meta?.revision ?? revision,
-                      },
-                    }));
-                    getSideChatState().setStatus(tab.id, 'awaiting_approval');
-                  };
-
-                  if (realInboxId) {
-                    applyApproval(realInboxId);
-                  } else {
-                    void shell.api
-                      .listInbox({
-                        state: 'pending',
-                        session_id: sideId,
-                        limit: 10,
-                      })
-                      .then((res) => {
-                        const pending = res.items.find(
-                          (item) =>
-                            item.kind === 'cmd' && item.state === 'pending',
-                        );
-                        if (pending) {
-                          applyApproval(pending.id, {
-                            argsHash: pending.args_hash ?? null,
-                            revision: pending.revision,
-                            summary: pending.summary || summaryText,
-                          });
-                        }
-                      })
-                      .catch(() => undefined);
-                  }
-                } else if (evt.event === 'approval.resolved') {
-                  void queryClient.invalidateQueries({ queryKey: ['inbox'] });
-                  const approved = data.approved === true;
-                  getSideChatState().updateTurn(tab.id, turnId, (turn) => ({
-                    ...turn,
-                    streaming: true,
-                    approval: turn.approval
-                      ? {
-                          ...turn.approval,
-                          status: approved ? 'allowed' : 'denied',
-                        }
-                      : undefined,
-                  }));
-                  getSideChatState().setStatus(tab.id, 'streaming');
-                } else if (
-                  evt.event === 'run.state' &&
-                  (data.status === 'completed' || data.status === 'cancelled')
-                ) {
-                  getSideChatState().updateTurn(tab.id, turnId, (turn) => ({
-                    ...turn,
-                    text:
-                      accumulated ||
-                      (typeof data.text === 'string' ? data.text : turn.text),
-                    streaming: false,
-                  }));
-                  getSideChatState().setStatus(tab.id, 'active');
-                  setMergeBlockedReason(null);
-                  if (tab.sourceSessionId) {
-                    void queryClient.invalidateQueries({
-                      queryKey: queryKeys.session(tab.sourceSessionId),
-                    });
-                  }
-                  controller.abort();
-                } else if (
-                  evt.event === 'error' ||
-                  (evt.event === 'run.state' && data.status === 'failed')
-                ) {
-                  const msg =
-                    typeof data.error === 'string'
-                      ? data.error
-                      : typeof data.message === 'string'
-                        ? data.message
-                        : pick({
-                            zh: '旁问执行失败',
-                            en: 'Side question failed',
-                          });
-                  getSideChatState().updateTurn(tab.id, turnId, (turn) => ({
-                    ...turn,
-                    streaming: false,
-                  }));
-                  getSideChatState().setStatus(tab.id, 'error', {
-                    errorMessage: msg,
-                  });
-                  controller.abort();
-                }
-              },
-            },
-            controller.signal,
-          )
-          .catch(() => {
-            // Aborted on completion or stop
-          });
+        const streamPromise = attachLiveSideStream(
+          sideId,
+          turnId,
+          prompt,
+          controller,
+        );
 
         await shell.api.sendMessage(sideId, {
           segments: [{ type: 'text', text: prompt }],
@@ -539,7 +791,7 @@ export function LiveSideQuestionPane({
         });
 
         await streamPromise;
-        if (!mountedRef.current) return;
+        if (!isMounted()) return;
         getSideChatState().updateTurn(tab.id, turnId, (turn) => ({
           ...turn,
           streaming: false,
@@ -553,8 +805,13 @@ export function LiveSideQuestionPane({
           });
         }
       } catch (err) {
+        // 先记录中止标志并立刻中止后台挂起的 SSE，防止 sendMessage 报错时旁问流永久泄漏
+        const wasAborted = controller.signal.aborted;
+        if (!wasAborted) {
+          controller.abort();
+        }
         if (!mountedRef.current) return;
-        if (controller.signal.aborted) {
+        if (wasAborted) {
           getSideChatState().updateTurn(tab.id, turnId, (turn) => ({
             ...turn,
             streaming: false,
@@ -577,9 +834,10 @@ export function LiveSideQuestionPane({
       }
     },
     [
+      attachLiveSideStream,
       ensureLiveSideSession,
+      isMounted,
       locale,
-      pick,
       queryClient,
       shell,
       t,
@@ -811,14 +1069,17 @@ export function LiveSideQuestionPane({
 
   const handleMergeConclusion = useCallback(async () => {
     if (
+      exitActionLockRef.current !== null ||
       isStreaming ||
       isAwaitingApproval ||
       isMerged ||
       isPromoted ||
-      merging
+      merging ||
+      promoting
     ) {
       return;
     }
+    exitActionLockRef.current = 'merge';
     setMerging(true);
     setMergeBlockedReason(null);
     try {
@@ -853,6 +1114,7 @@ export function LiveSideQuestionPane({
         toast.error(describeError(err, locale).text);
       }
     } finally {
+      exitActionLockRef.current = null;
       if (mountedRef.current) setMerging(false);
     }
   }, [
@@ -863,6 +1125,7 @@ export function LiveSideQuestionPane({
     isStreaming,
     locale,
     merging,
+    promoting,
     queryClient,
     shell,
     t,
@@ -871,11 +1134,20 @@ export function LiveSideQuestionPane({
   ]);
 
   const handlePromote = useCallback(async () => {
-    if (isStreaming || isAwaitingApproval || promoting) return;
+    if (
+      exitActionLockRef.current !== null ||
+      isStreaming ||
+      isAwaitingApproval ||
+      merging ||
+      promoting
+    ) {
+      return;
+    }
     if (thread.promotedSessionId) {
       navigate(thread.promotedSessionId);
       return;
     }
+    exitActionLockRef.current = 'promote';
     setPromoting(true);
     setMergeBlockedReason(null);
     try {
@@ -916,6 +1188,7 @@ export function LiveSideQuestionPane({
         toast.error(describeError(err, locale).text);
       }
     } finally {
+      exitActionLockRef.current = null;
       if (mountedRef.current) setPromoting(false);
     }
   }, [
@@ -923,6 +1196,7 @@ export function LiveSideQuestionPane({
     isLiveBackend,
     isStreaming,
     locale,
+    merging,
     promoting,
     queryClient,
     shell,

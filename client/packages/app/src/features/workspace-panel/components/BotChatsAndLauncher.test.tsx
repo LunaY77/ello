@@ -239,7 +239,7 @@ describe('BrowserTab external URL sync, file:// address parsing & Workbench pers
       worktreeId: 'wt_demo_1',
     });
 
-    // Promoting a legacy launcher slot inherits sessionId from launcher.returnTabId automatically
+    // Promoting a transient launcher tab inherits sessionId from launcher.returnTabId automatically
     actions.openSessionTab({
       botId: 'bot_wt',
       sessionId: 'sess_child_wt',

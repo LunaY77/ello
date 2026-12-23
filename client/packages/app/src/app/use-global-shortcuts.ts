@@ -591,9 +591,14 @@ export function useGlobalShortcuts(): void {
                 const activeTabId = focusedGroup?.active;
                 if (activeTabId && activeTabId !== mainTabId) {
                   event.preventDefault();
-                  getOverlaysActions().requestCloseActiveTab();
-                  return;
+                  getWorkbenchActions().requestCloseSplitTab(
+                    activeKey,
+                    activeSessionKey,
+                    activeTabId,
+                  );
                 }
+                // 聚焦主会话受保护叶节点时不回退到兼容分支，确保 ⌘W 绝不误关主会话跳回 Home
+                return;
               }
               const layout = wb.spacesByKey[activeKey];
               const pane: SpacePaneKey =

@@ -466,7 +466,7 @@ function buildLongEnglishDelegations(): LiveDelegationItem[] {
         },
       ],
       narration:
-        'The throttled aggregator and CLI JSON parity command passed all race detector checks. Confirm the global SSE default before regenerating docs/openapi.json.',
+        'The throttled aggregator and CLI JSON command passed all race detector checks. Confirm the global SSE default before regenerating docs/openapi.json.',
       pendingDecision: {
         askId: 'ask-en-sse',
         question:

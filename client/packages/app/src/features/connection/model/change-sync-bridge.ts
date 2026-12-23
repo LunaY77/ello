@@ -415,14 +415,20 @@ export class ChangeSyncBridge {
               rawStatus === 'interrupted'
                 ? rawStatus
                 : (prev.active_run?.status ?? 'running');
+            const isNewRun = Boolean(runId && prev.active_run?.id !== runId);
             return {
               ...prev,
               active_run: {
-                id: prev.active_run?.id ?? runId,
+                id: runId || prev.active_run?.id || '',
                 status: nextStatus,
-                started_at: prev.active_run?.started_at ?? delta.at,
+                started_at: isNewRun
+                  ? delta.at
+                  : (prev.active_run?.started_at ?? delta.at),
                 current_activity:
-                  currentActivity || prev.active_run?.current_activity || null,
+                  currentActivity ||
+                  (isNewRun
+                    ? null
+                    : (prev.active_run?.current_activity ?? null)),
               },
             };
           });
@@ -492,6 +498,14 @@ export class ChangeSyncBridge {
               },
               patchDelegationList,
             );
+            if (nextDelegationStatus === 'needs_you' || isTerminal) {
+              void qc.invalidateQueries({
+                predicate: (q) =>
+                  q.queryKey[0] === 'session' &&
+                  q.queryKey[2] === 'delegations',
+                refetchType: 'active',
+              });
+            }
           }
         }
         continue;

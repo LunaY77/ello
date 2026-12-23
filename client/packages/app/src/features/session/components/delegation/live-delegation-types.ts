@@ -206,6 +206,12 @@ export interface DelegatedSessionPeekPaneProps {
   ) => void;
   /** 当 `needs_you` 委派未附带内联选项时，点击跳转处理决策。 */
   onReviewDecision?: (item: LiveDelegationItem) => void;
+  /** 内联决策正在提交中（禁用选项按钮防连击）。 */
+  resolvingDecision?: boolean;
+  /** 插队/补充消息正在发送中（禁用发送按钮防连击）。 */
+  sendingSteer?: boolean;
+  /** 停止请求正在提交中（禁用停止按钮防连击）。 */
+  stopping?: boolean;
   /** 可选附加样式类。 */
   className?: string;
 }

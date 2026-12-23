@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it } from 'vitest';
 
@@ -216,5 +216,295 @@ describe('LiveSideQuestionPane', () => {
     expect(conflictHint).toBeInTheDocument();
     expect(conflictHint.textContent).not.toContain('409');
     expect(conflictHint.textContent).not.toContain('SESSION_BUSY');
+  });
+
+  it('keeps active SSE alive across locale changes and immediately aborts side SSE when sendMessage fails', async () => {
+    const backend = new FakeBackend();
+    const sourceSession = backend.addSession({
+      id: 'sess_main_stream_guards',
+      bot_id: SEED_BOT_IDS.devLead,
+      title: 'Stream guard task',
+    });
+
+    const streamSignals: AbortSignal[] = [];
+    let releaseSendError: (() => void) | null = null;
+    const baseFetch = backend.fetch;
+    const shell = createTestShell(backend);
+    shell.shellOptions.fetch = async (input, init) => {
+      const url = new URL(
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url,
+      );
+      const method = (init?.method ?? 'GET').toUpperCase();
+
+      if (
+        method === 'GET' &&
+        /^\/v1\/sessions\/([^/]+)\/stream$/.test(url.pathname) &&
+        !url.pathname.includes(sourceSession.id)
+      ) {
+        if (init?.signal) streamSignals.push(init.signal);
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            init?.signal?.addEventListener(
+              'abort',
+              () => {
+                try {
+                  controller.close();
+                } catch {
+                  // already closed
+                }
+              },
+              { once: true },
+            );
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+        });
+      }
+
+      if (
+        method === 'POST' &&
+        /^\/v1\/sessions\/([^/]+)\/messages$/.test(url.pathname) &&
+        !url.pathname.includes(sourceSession.id)
+      ) {
+        await new Promise<void>((resolve) => {
+          releaseSendError = resolve;
+        });
+        return new Response(
+          JSON.stringify({
+            error: { code: 'INTERNAL', message: 'Send failed' },
+          }),
+          { status: 500, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+
+      return baseFetch(input, init);
+    };
+
+    const tabId = 'fork:sess_main_stream_guards:1';
+    getSideChatState().ensureThread({
+      id: tabId,
+      sourceSessionId: sourceSession.id,
+      botId: SEED_BOT_IDS.devLead,
+      title: 'Stream guard task',
+      pendingPrompt: '检查流生命周期',
+    });
+
+    renderWithProviders(
+      <LiveSideQuestionPane
+        tab={{
+          id: tabId,
+          kind: 'fork',
+          sourceSessionId: sourceSession.id,
+          botId: SEED_BOT_IDS.devLead,
+          title: 'Stream guard task',
+        }}
+        fallbackBotId={SEED_BOT_IDS.devLead}
+      />,
+      { shell },
+    );
+
+    await waitFor(() => {
+      expect(streamSignals).toHaveLength(1);
+    });
+
+    // Switching locale must NOT abort the active side SSE
+    act(() => {
+      getPrefsActions().setLocale('en');
+    });
+    expect(streamSignals[0]?.aborted).toBe(false);
+
+    // When sendMessage rejects, the opened SSE controller MUST abort immediately (zero leak)
+    act(() => {
+      releaseSendError?.();
+    });
+    await waitFor(() => {
+      expect(streamSignals[0]?.aborted).toBe(true);
+    });
+    await waitFor(() => {
+      expect(getSideChatState().threads[tabId]?.status).toBe('error');
+    });
+  });
+
+  it('attaches live SSE when reopening a running side chat and guards concurrent merge/promote clicks', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const runningSideId = 'sess_side_running_1';
+    const sourceSession = backend.addSession({
+      id: 'sess_main_reopen',
+      bot_id: SEED_BOT_IDS.devLead,
+      title: 'Reopen parent',
+      side_chats: [
+        {
+          id: runningSideId,
+          title: 'Running side question',
+          status: 'active',
+          has_active_run: true,
+          updated_at: '2026-12-23T08:00:01Z',
+        },
+      ],
+    });
+
+    const encoder = new TextEncoder();
+    const formatFrame = (
+      seq: number,
+      event: string,
+      payload: Record<string, unknown>,
+    ): Uint8Array =>
+      encoder.encode(
+        `id: ${String(seq)}\nevent: ${event}\ndata: ${JSON.stringify({
+          seq,
+          event,
+          session_id: runningSideId,
+          run_id: 'run_reopen_1',
+          harness: 'native',
+          at: '2026-12-23T08:00:02Z',
+          payload,
+        })}\n\n`,
+      );
+
+    let reattachedStreamOpens = 0;
+    let mergeRequests = 0;
+    let promoteRequests = 0;
+    let releaseMerge: (() => void) | null = null;
+    const baseFetch = backend.fetch;
+    const shell = createTestShell(backend);
+    shell.shellOptions.fetch = async (input, init) => {
+      const url = new URL(
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url,
+      );
+      const method = (init?.method ?? 'GET').toUpperCase();
+
+      if (
+        method === 'GET' &&
+        url.pathname === `/v1/sessions/${runningSideId}/records`
+      ) {
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                seq: 1,
+                kind: 'item',
+                data: {
+                  item: {
+                    type: 'message',
+                    role: 'user',
+                    content: [{ type: 'input_text', text: '正在运行的旁问' }],
+                  },
+                  meta: { at: '2026-12-23T08:00:00Z' },
+                },
+              },
+            ],
+            has_more: false,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+
+      if (
+        method === 'GET' &&
+        url.pathname === `/v1/sessions/${runningSideId}/stream`
+      ) {
+        reattachedStreamOpens += 1;
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(
+              formatFrame(2, 'text.delta', { delta: '已自动附着并完成回复。' }),
+            );
+            controller.enqueue(
+              formatFrame(3, 'run.state', { status: 'completed' }),
+            );
+            controller.close();
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+        });
+      }
+
+      if (
+        method === 'POST' &&
+        url.pathname ===
+          `/v1/sessions/${sourceSession.id}/side-chats/${runningSideId}/merge`
+      ) {
+        mergeRequests += 1;
+        await new Promise<void>((resolve) => {
+          releaseMerge = resolve;
+        });
+        return new Response(JSON.stringify({ merged: true }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+
+      if (
+        method === 'POST' &&
+        url.pathname === `/v1/sessions/${runningSideId}/promote`
+      ) {
+        promoteRequests += 1;
+        return new Response(JSON.stringify({ id: 'sess_promoted_bad' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+
+      return baseFetch(input, init);
+    };
+
+    const tabId = `fork:${runningSideId}`;
+    renderWithProviders(
+      <LiveSideQuestionPane
+        tab={{
+          id: tabId,
+          kind: 'fork',
+          sourceSessionId: sourceSession.id,
+          sideSessionId: runningSideId,
+          botId: SEED_BOT_IDS.devLead,
+          title: 'Running side question',
+        }}
+        fallbackBotId={SEED_BOT_IDS.devLead}
+      />,
+      { shell },
+    );
+
+    // Reopening a has_active_run side chat attaches live SSE, receives text, and settles to active (merge enabled)
+    await waitFor(() => {
+      expect(reattachedStreamOpens).toBe(1);
+    });
+    expect(
+      await screen.findByText('已自动附着并完成回复。'),
+    ).toBeInTheDocument();
+
+    const mergeBtn = screen.getByTestId('side-question-merge-btn');
+    const promoteBtn = screen.getByTestId('side-question-promote-btn');
+    await waitFor(() => {
+      expect(mergeBtn).toBeEnabled();
+      expect(promoteBtn).toBeEnabled();
+    });
+
+    // Synchronous mutex prevents concurrent merge + promote double-dispatch
+    await user.click(mergeBtn);
+    fireEvent.click(promoteBtn);
+    expect(mergeRequests).toBe(1);
+    expect(promoteRequests).toBe(0);
+    expect(promoteBtn).toBeDisabled();
+
+    act(() => {
+      releaseMerge?.();
+    });
+    await waitFor(() => {
+      expect(getSideChatState().threads[tabId]?.status).toBe('merged');
+    });
+    expect(promoteRequests).toBe(0);
   });
 });

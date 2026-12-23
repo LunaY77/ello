@@ -4,6 +4,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
 } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
@@ -11,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { DelegatedSessionPeekPane } from './DelegatedSessionPeekPane';
 import type { LiveDelegationItem } from './live-delegation-types';
+import { LiveDelegationPeekPane } from './LiveDelegationPeekPane';
 import { LiveDelegationPill } from './LiveDelegationPill';
 
 import {
@@ -19,6 +21,12 @@ import {
   resetOverlaysState,
 } from '@/store/overlays';
 import { getPrefsActions } from '@/store/prefs';
+import { FakeBackend } from '@/testing/fake-backend';
+import { SEED_BOT_IDS } from '@/testing/fake-seed';
+import {
+  createTestShell,
+  renderWithProviders,
+} from '@/testing/RenderWithProviders';
 
 const CJK_RE = /[\u4e00-\u9fff]/;
 
@@ -882,5 +890,449 @@ describe('LiveDelegation components (jsdom)', () => {
       'aria-expanded',
       'false',
     );
+  });
+
+  it('opens child SSE only when LiveDelegationPeekPane is active and closes previous peer SSE on switch or deactivation', async () => {
+    const backend = new FakeBackend();
+    const parentSession = backend.addSession({
+      id: 'sess_peek_parent',
+      bot_id: SEED_BOT_IDS.devLead,
+      title: 'Lead coordinator',
+    });
+    const peerA = backend.addSession({
+      id: 'sess_peek_peer_a',
+      bot_id: SEED_BOT_IDS.devLead,
+      title: 'Peer A',
+    });
+    const peerB = backend.addSession({
+      id: 'sess_peek_peer_b',
+      bot_id: SEED_BOT_IDS.devLead,
+      title: 'Peer B',
+    });
+
+    const activeStreams = new Set<string>();
+    const openedOrder: string[] = [];
+    const baseFetch = backend.fetch;
+    const shell = createTestShell(backend);
+    shell.shellOptions.fetch = async (input, init) => {
+      const url = new URL(
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url,
+      );
+      const method = (init?.method ?? 'GET').toUpperCase();
+      const streamMatch = /^\/v1\/sessions\/([^/]+)\/stream$/.exec(
+        url.pathname,
+      );
+      if (method === 'GET' && streamMatch?.[1]) {
+        const sid = streamMatch[1];
+        openedOrder.push(sid);
+        activeStreams.add(sid);
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            init?.signal?.addEventListener(
+              'abort',
+              () => {
+                activeStreams.delete(sid);
+                try {
+                  controller.close();
+                } catch {
+                  // already closed
+                }
+              },
+              { once: true },
+            );
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+        });
+      }
+      return baseFetch(input, init);
+    };
+
+    function PeekActivationHarness() {
+      const [isActive, setIsActive] = useState(false);
+      const [childSid, setChildSid] = useState(peerA.id);
+      return (
+        <div>
+          <button
+            type="button"
+            onClick={() => {
+              setIsActive(true);
+            }}
+          >
+            activate
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setIsActive(false);
+            }}
+          >
+            deactivate
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setChildSid(peerB.id);
+            }}
+          >
+            switch-peer-b
+          </button>
+          <LiveDelegationPeekPane
+            parentSessionId={parentSession.id}
+            childSessionId={childSid}
+            isActive={isActive}
+          />
+        </div>
+      );
+    }
+
+    const user = userEvent.setup();
+    const { unmount } = renderWithProviders(<PeekActivationHarness />, {
+      shell,
+    });
+
+    // Wait for ConnectionProvider to establish shell; inactive keep-alive tab must NOT open child SSE
+    await waitFor(() => {
+      expect(screen.getByTestId('delegated-session-peek-pane')).toBeVisible();
+    });
+    expect(activeStreams.size).toBe(0);
+    expect(openedOrder).toEqual([]);
+
+    // Activating opens exactly Peer A
+    await user.click(screen.getByRole('button', { name: 'activate' }));
+    await waitFor(() => {
+      expect([...activeStreams]).toEqual([peerA.id]);
+    });
+
+    // Switching peer immediately closes Peer A and opens only Peer B
+    await user.click(screen.getByRole('button', { name: 'switch-peer-b' }));
+    await waitFor(() => {
+      expect([...activeStreams]).toEqual([peerB.id]);
+    });
+
+    // Deactivating tab releases Peer B stream immediately
+    await user.click(screen.getByRole('button', { name: 'deactivate' }));
+    await waitFor(() => {
+      expect(activeStreams.size).toBe(0);
+    });
+    unmount();
+  });
+
+  it('matches server InboxItem.kind on inline decision (cmd, browser_handoff, missing-hash fallback), guards double-click, and reuses Idempotency-Key on retry', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const parentSession = backend.addSession({
+      id: 'sess_peek_dec_parent',
+      bot_id: SEED_BOT_IDS.devLead,
+      title: 'Coordinator',
+    });
+    const childCmd = backend.addSession({
+      id: 'sess_peek_dec_cmd',
+      bot_id: SEED_BOT_IDS.devLead,
+      title: 'Cmd worker',
+    });
+    const childHandoff = backend.addSession({
+      id: 'sess_peek_dec_handoff',
+      bot_id: SEED_BOT_IDS.devLead,
+      title: 'Browser worker',
+    });
+    const childNoHash = backend.addSession({
+      id: 'sess_peek_dec_nohash',
+      bot_id: SEED_BOT_IDS.devLead,
+      title: 'High-risk worker',
+    });
+
+    backend.delegationsBySession[parentSession.id] = [
+      {
+        id: 'del_cmd',
+        session_id: childCmd.id,
+        bot_id: SEED_BOT_IDS.devLead,
+        bot_name: 'Runner',
+        title: 'Run tests',
+        status: 'needs_you',
+        current_activity: 'Needs command approval',
+        elapsed_seconds: 12,
+        started_at: '2026-12-23T08:00:00Z',
+        sub_worker_count: 0,
+        pending_decision: {
+          ask_id: 'ask_cmd_1',
+          inbox_item_id: 'inb_cmd_1',
+          question: 'Allow `go test ./...`?',
+          options: ['Allow', 'Deny'],
+          args_hash: 'hash_cmd_1',
+          revision: 3,
+        },
+      },
+      {
+        id: 'del_handoff',
+        session_id: childHandoff.id,
+        bot_id: SEED_BOT_IDS.devLead,
+        bot_name: 'Browser',
+        title: 'Complete sign-in',
+        status: 'needs_you',
+        current_activity: 'Needs browser handoff',
+        elapsed_seconds: 18,
+        started_at: '2026-12-23T08:00:00Z',
+        sub_worker_count: 0,
+        pending_decision: {
+          ask_id: 'ask_handoff_1',
+          inbox_item_id: 'inb_handoff_1',
+          question: 'Finished signing in?',
+          options: ['Completed', 'Cancel'],
+          revision: 2,
+        },
+      },
+      {
+        id: 'del_nohash',
+        session_id: childNoHash.id,
+        bot_id: SEED_BOT_IDS.devLead,
+        bot_name: 'Writer',
+        title: 'Click submit',
+        status: 'needs_you',
+        current_activity: 'Needs browser write',
+        elapsed_seconds: 9,
+        started_at: '2026-12-23T08:00:00Z',
+        sub_worker_count: 0,
+        pending_decision: {
+          ask_id: 'ask_nohash_1',
+          inbox_item_id: 'inb_nohash_1',
+          question: 'Allow write?',
+          options: ['Allow', 'Deny'],
+          revision: 1,
+        },
+      },
+    ];
+
+    const inboxById: Record<string, Record<string, unknown>> = {
+      inb_cmd_1: {
+        id: 'inb_cmd_1',
+        bot_id: SEED_BOT_IDS.devLead,
+        session_id: childCmd.id,
+        run_id: 'run_cmd_1',
+        kind: 'cmd',
+        state: 'pending',
+        title: 'Run command',
+        summary: 'go test ./...',
+        payload: {},
+        args_hash: 'hash_cmd_1',
+        revision: 3,
+        created_at: '2026-12-23T08:00:00Z',
+      },
+      inb_handoff_1: {
+        id: 'inb_handoff_1',
+        bot_id: SEED_BOT_IDS.devLead,
+        session_id: childHandoff.id,
+        run_id: 'run_handoff_1',
+        kind: 'browser_handoff',
+        state: 'pending',
+        title: 'Browser handoff',
+        summary: 'Sign in required',
+        payload: {},
+        revision: 2,
+        created_at: '2026-12-23T08:00:00Z',
+      },
+      inb_nohash_1: {
+        id: 'inb_nohash_1',
+        bot_id: SEED_BOT_IDS.devLead,
+        session_id: childNoHash.id,
+        run_id: 'run_nohash_1',
+        kind: 'browser_write',
+        state: 'pending',
+        title: 'Browser write',
+        summary: 'Submit form',
+        payload: {},
+        revision: 1,
+        created_at: '2026-12-23T08:00:00Z',
+      },
+    };
+
+    const resolveCalls: Array<{
+      path: string;
+      idempotencyKey: string | null;
+      body: Record<string, unknown>;
+    }> = [];
+    let failFirstCmdResolve = true;
+    let releaseDeferredCmd: (() => void) | null = null;
+
+    const baseFetch = backend.fetch;
+    const shell = createTestShell(backend);
+    shell.shellOptions.fetch = async (input, init) => {
+      const url = new URL(
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url,
+      );
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (
+        method === 'GET' &&
+        /^\/v1\/sessions\/([^/]+)\/stream$/.test(url.pathname)
+      ) {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            init?.signal?.addEventListener(
+              'abort',
+              () => {
+                try {
+                  controller.close();
+                } catch {
+                  // already closed
+                }
+              },
+              { once: true },
+            );
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+        });
+      }
+      const getMatch = /^\/v1\/inbox\/([^/]+)$/.exec(url.pathname);
+      if (method === 'GET' && getMatch?.[1] && inboxById[getMatch[1]]) {
+        return new Response(JSON.stringify(inboxById[getMatch[1]]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      const resolveMatch = /^\/v1\/inbox\/([^/]+)\/resolve$/.exec(url.pathname);
+      if (method === 'POST' && resolveMatch?.[1]) {
+        const headers = new Headers(init?.headers);
+        const body = JSON.parse(
+          typeof init?.body === 'string' ? init.body : '{}',
+        ) as Record<string, unknown>;
+        resolveCalls.push({
+          path: url.pathname,
+          idempotencyKey: headers.get('Idempotency-Key'),
+          body,
+        });
+        if (resolveMatch[1] === 'inb_cmd_1' && failFirstCmdResolve) {
+          failFirstCmdResolve = false;
+          await new Promise<void>((resolve) => {
+            releaseDeferredCmd = resolve;
+          });
+          return new Response(
+            JSON.stringify({
+              error: { code: 'TEMPORARY', message: 'Transient error' },
+            }),
+            { status: 500, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            ...(inboxById[resolveMatch[1]] ?? {}),
+            state: 'resolved',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return baseFetch(input, init);
+    };
+
+    function DecisionPeerHarness() {
+      const [childSid, setChildSid] = useState(childCmd.id);
+      return (
+        <div>
+          <button
+            type="button"
+            onClick={() => {
+              setChildSid(childHandoff.id);
+            }}
+          >
+            peer-handoff
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setChildSid(childNoHash.id);
+            }}
+          >
+            peer-nohash
+          </button>
+          <LiveDelegationPeekPane
+            parentSessionId={parentSession.id}
+            childSessionId={childSid}
+            isActive
+          />
+        </div>
+      );
+    }
+
+    renderWithProviders(<DecisionPeerHarness />, { shell });
+
+    const allowBtn = await screen.findByTestId(
+      'peek-pane-decision-option-inb_cmd_1:0',
+    );
+    // Double click while first request is in-flight: second click is blocked by mutex + disabled state
+    await user.click(allowBtn);
+    await waitFor(() => {
+      expect(resolveCalls).toHaveLength(1);
+      expect(allowBtn).toBeDisabled();
+    });
+    fireEvent.click(allowBtn);
+    expect(resolveCalls).toHaveLength(1);
+    expect(resolveCalls[0]?.body).toEqual({
+      kind: 'cmd',
+      decision: 'allow',
+      remember_scope: 'once',
+      decided_via: 'app',
+      expected_revision: 3,
+      expected_args_hash: 'hash_cmd_1',
+    });
+
+    // Release first transient failure and retry: MUST reuse identical Idempotency-Key
+    act(() => {
+      releaseDeferredCmd?.();
+    });
+    await waitFor(() => {
+      expect(allowBtn).toBeEnabled();
+    });
+    await user.click(allowBtn);
+    await waitFor(() => {
+      expect(resolveCalls).toHaveLength(2);
+    });
+    expect(resolveCalls[0]?.idempotencyKey).toBeTruthy();
+    expect(resolveCalls[1]?.idempotencyKey).toBe(
+      resolveCalls[0]?.idempotencyKey,
+    );
+
+    // Switch to browser_handoff peer: sends { kind: 'browser_handoff', action: 'completed' } without decision
+    await user.click(screen.getByRole('button', { name: 'peer-handoff' }));
+    const completeBtn = await screen.findByTestId(
+      'peek-pane-decision-option-inb_handoff_1:0',
+    );
+    await waitFor(() => {
+      expect(screen.getByText('Finished signing in?')).toBeInTheDocument();
+    });
+    await user.click(completeBtn);
+    await waitFor(() => {
+      expect(resolveCalls).toHaveLength(3);
+    });
+    expect(resolveCalls[2]?.body).toEqual({
+      kind: 'browser_handoff',
+      action: 'completed',
+      decided_via: 'app',
+      expected_revision: 2,
+    });
+    expect('decision' in (resolveCalls[2]?.body ?? {})).toBe(false);
+
+    // Switch to high-risk browser_write lacking args_hash: navigates instead of submitting invalid 400
+    location.hash = '#/s/sess_peek_dec_parent';
+    await user.click(screen.getByRole('button', { name: 'peer-nohash' }));
+    const noHashBtn = await screen.findByTestId(
+      'peek-pane-decision-option-inb_nohash_1:0',
+    );
+    await user.click(noHashBtn);
+    await waitFor(() => {
+      expect(location.hash).toBe(`#/s/${childNoHash.id}`);
+    });
+    expect(resolveCalls).toHaveLength(3);
   });
 });

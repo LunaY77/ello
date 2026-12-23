@@ -45,6 +45,7 @@ import { isMac } from '@/lib/platform';
 import {
   botSpaceKey,
   getWorkbenchActions,
+  registerSpaceTabCloseBridge,
   useSpaceV3,
   type BotSpaceLayout,
   type SpacePaneKey,
@@ -164,13 +165,21 @@ export function WorkbenchTopBar({
   onStopBackgroundProcess,
   onStopAllBackgroundProcesses,
   onSelectTab,
+  onCloseTab,
   onCreateTab,
   onToggleSplit,
 }: SpaceTabBarProps) {
   const { pick } = useI18n();
   const [bgProcessesOpen, setBgProcessesOpen] = useState(false);
 
-  const spaceV3 = useSpaceV3(botMeta ? botSpaceKey(botMeta.id) : null);
+  const spaceKey = botMeta ? botSpaceKey(botMeta.id) : null;
+  const spaceV3 = useSpaceV3(spaceKey);
+
+  // 将宿主传入的统一标签关闭确认链注册至当前空间桥接表，供分屏 × 与 ⌘W 复用
+  useEffect(() => {
+    if (!spaceKey) return;
+    return registerSpaceTabCloseBridge(spaceKey, onCloseTab);
+  }, [onCloseTab, spaceKey]);
 
   useEffect(() => {
     if (backgroundProcesses.length === 0 && bgProcessesOpen) {
@@ -410,6 +419,7 @@ export function WorkbenchTopBar({
                   wbActions.openToolTab(
                     botMeta.id,
                     {
+                      id: `file:explorer:${botMeta.id}:${activeSessionId ?? 'home'}`,
                       kind: 'file',
                       title: pick({ zh: '代码', en: 'Code' }),
                       filePath: '',

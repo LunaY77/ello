@@ -196,7 +196,7 @@ describe('useGlobalShortcuts (Orca alignment, collapsed sidebar inert, and ⌘J 
       expect(afterTabSwitch?.primary.activeTabId).toBe('home:bot_alpha');
       expect(location.hash).toBe('#/b/bot_alpha');
 
-      // 4. ⌘T navigates directly to /new without creating a legacy SpaceTabBar draft tab
+      // 4. ⌘T navigates directly to /new without opening a draft tab
       act(() => {
         window.dispatchEvent(
           new KeyboardEvent('keydown', {
@@ -215,14 +215,15 @@ describe('useGlobalShortcuts (Orca alignment, collapsed sidebar inert, and ⌘J 
     }
   });
 
-  it('requests active non-pinned tab close via overlays.requestCloseActiveTab on Cmd/Ctrl+W without dispatching ello:* DOM events', () => {
+  it('protects the focused main session on Cmd/Ctrl+W and closes only the focused side split tab', () => {
     const mac = isMac();
     const wb = getWorkbenchActions();
+    const spaceKey = botSpaceKey('bot_alpha');
     wb.openHomeTab('bot_alpha');
     wb.openSessionTab({
       botId: 'bot_alpha',
       sessionId: 'sess_closeable',
-      title: 'Closeable tab',
+      title: 'Main session',
       isHome: false,
     });
     location.hash = '#/s/sess_closeable';
@@ -232,8 +233,10 @@ describe('useGlobalShortcuts (Orca alignment, collapsed sidebar inert, and ⌘J 
     });
 
     try {
+      // 1. Focused on the protected main session: Cmd/Ctrl+W must NOT close main session or call requestCloseActiveTab
       expect(getOverlaysState().closeActiveTabRequestSeq).toBe(0);
-      const closeEvent = new KeyboardEvent('keydown', {
+      expect(getWorkbenchState().closeSplitTabRequest).toBeNull();
+      const closeMainEvent = new KeyboardEvent('keydown', {
         key: 'w',
         code: 'KeyW',
         metaKey: mac,
@@ -242,11 +245,44 @@ describe('useGlobalShortcuts (Orca alignment, collapsed sidebar inert, and ⌘J 
         cancelable: true,
       });
       act(() => {
-        window.dispatchEvent(closeEvent);
+        window.dispatchEvent(closeMainEvent);
       });
 
-      expect(closeEvent.defaultPrevented).toBe(true);
-      expect(getOverlaysState().closeActiveTabRequestSeq).toBe(1);
+      expect(closeMainEvent.defaultPrevented).toBe(false);
+      expect(getOverlaysState().closeActiveTabRequestSeq).toBe(0);
+      expect(getWorkbenchState().closeSplitTabRequest).toBeNull();
+
+      // 2. Open a side delegation peek split (focuses g-2): Cmd/Ctrl+W closes only that side split tab
+      const peekTab = wb.openSessionDelegationPeekTab(
+        'bot_alpha',
+        'sess_closeable',
+        {
+          delegationId: 'del_1',
+          childSessionId: 'sess_child_1',
+          title: 'Inspect API',
+          botName: 'Worker',
+        },
+      );
+
+      const closeSideEvent = new KeyboardEvent('keydown', {
+        key: 'w',
+        code: 'KeyW',
+        metaKey: mac,
+        ctrlKey: !mac,
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => {
+        window.dispatchEvent(closeSideEvent);
+      });
+
+      expect(closeSideEvent.defaultPrevented).toBe(true);
+      expect(getOverlaysState().closeActiveTabRequestSeq).toBe(0);
+      expect(getWorkbenchState().closeSplitTabRequest).toMatchObject({
+        spaceKey,
+        sessionKey: 'sess_closeable',
+        tabId: peekTab.id,
+      });
     } finally {
       unmount();
     }

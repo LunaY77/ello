@@ -119,11 +119,12 @@ export function SideQuestionPane({
     isMerged ||
     isPromoted ||
     merging ||
+    promoting ||
     effectiveBlockReason !== null ||
     !hasAssistantAnswer;
 
   const promoteDisabled =
-    isStreaming || isPromoted || promoting || messages.length === 0;
+    isStreaming || isPromoted || promoting || merging || messages.length === 0;
 
   const mergeDisabledReasonText =
     effectiveBlockReason === 'conflict_409'
