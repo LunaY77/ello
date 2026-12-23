@@ -1,4 +1,4 @@
-import { screen } from '@testing-library/react';
+import { act, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it } from 'vitest';
 
@@ -49,7 +49,9 @@ describe('SessionActivityRow & SessionActivityRunGroup', () => {
       targetKind: 'session',
       targetId: 'ses_rev_1',
     });
-    renderWithProviders(<SessionActivityRunGroup steps={[single]} />);
+    renderWithProviders(<SessionActivityRunGroup steps={[single]} />, {
+      connection: null,
+    });
 
     expect(screen.queryByTestId('session-activity-updates-group')).toBeNull();
     const row = screen.getByTestId('session-activity-row');
@@ -96,11 +98,13 @@ describe('SessionActivityRow & SessionActivityRunGroup', () => {
       }),
     ];
 
-    renderWithProviders(<SessionActivityRunGroup steps={steps} />);
+    renderWithProviders(<SessionActivityRunGroup steps={steps} />, {
+      connection: null,
+    });
 
     const toggle = screen.getByTestId('activity-updates-toggle');
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
-    expect(toggle).toHaveTextContent('3 updates');
+    expect(toggle).toHaveTextContent('3 条进展');
     expect(toggle).toHaveTextContent('MacBook Pro 真机实证 · 等待中');
 
     await user.click(toggle);
@@ -112,6 +116,14 @@ describe('SessionActivityRow & SessionActivityRunGroup', () => {
     expect(list).toHaveTextContent('backend-dev');
     expect(list).toHaveTextContent('Watching');
     expect(list).toHaveTextContent('LunaY77/ello#357');
+
+    // 切换英文 locale 时应展示 "3 updates"
+    act(() => {
+      getPrefsActions().setLocale('en');
+    });
+    expect(screen.getByTestId('activity-updates-toggle')).toHaveTextContent(
+      '3 updates',
+    );
   });
 
   it('renders work_item status variants cleanly', () => {
@@ -119,6 +131,7 @@ describe('SessionActivityRow & SessionActivityRunGroup', () => {
       <SessionActivityStreamRow
         step={makeActivity({ state: 'planned', subjectLabel: '下周排期任务' })}
       />,
+      { connection: null },
     );
     expect(screen.getByTestId('session-activity-row')).toHaveTextContent(
       /下周排期任务.*已规划/,
@@ -138,6 +151,7 @@ describe('SessionActivityRow & SessionActivityRunGroup', () => {
           targetId: 'https://github.com/LunaY77/ello/pull/241',
         })}
       />,
+      { connection: null },
     );
     const row = screen.getByTestId('session-activity-row');
     expect(row).toHaveTextContent('Watching ·');
@@ -158,6 +172,7 @@ describe('SessionActivityRow & SessionActivityRunGroup', () => {
           targetId: 'https://github.com/LunaY77/ello/pull/241',
         })}
       />,
+      { connection: null },
     );
     expect(screen.queryByTestId('activity-summary')).toBeNull();
     view2.unmount();
@@ -175,6 +190,7 @@ describe('SessionActivityRow & SessionActivityRunGroup', () => {
           targetId: 'https://github.com/LunaY77/ello/pull/241',
         })}
       />,
+      { connection: null },
     );
     expect(screen.getByTestId('session-activity-row')).toHaveTextContent(
       /Cancelled ·.*PR LunaY77\/ello#241/,
@@ -195,6 +211,7 @@ describe('SessionActivityRow & SessionActivityRunGroup', () => {
           targetId: 'https://github.com/LunaY77/ello/pull/241',
         })}
       />,
+      { connection: null },
     );
     expect(screen.getByTestId('activity-summary')).toHaveTextContent(
       '· All checks passed',
@@ -216,6 +233,7 @@ describe('SessionActivityRow & SessionActivityRunGroup', () => {
 
     const zhView = renderWithProviders(
       <SessionActivityStreamRow step={commentedStep} />,
+      { connection: null },
     );
     const zhRow = screen.getByTestId('session-activity-row');
     expect(zhRow).toHaveTextContent('评论了');
@@ -227,6 +245,7 @@ describe('SessionActivityRow & SessionActivityRunGroup', () => {
     getPrefsActions().setLocale('en');
     const enView = renderWithProviders(
       <SessionActivityStreamRow step={commentedStep} />,
+      { connection: null },
     );
     const enRow = screen.getByTestId('session-activity-row');
     expect(enRow).toHaveTextContent('Commented on');
@@ -248,9 +267,10 @@ describe('SessionActivityRow & SessionActivityRunGroup', () => {
           commentedStep,
         ]}
       />,
+      { connection: null },
     );
     const toggle = screen.getByTestId('activity-updates-toggle');
-    expect(toggle).toHaveTextContent('2 updates');
+    expect(toggle).toHaveTextContent('2 条进展');
     expect(toggle).toHaveTextContent('评论了 全栈契约升级');
     expect(toggle.textContent).not.toContain('进行中');
   });

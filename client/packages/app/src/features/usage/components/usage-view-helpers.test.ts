@@ -8,6 +8,7 @@ import {
   classifyHeatmapLevel,
   computeBarWidthPercent,
   computeCacheHitRate,
+  computeNiceTrendAxisMax,
   computeSafeShare,
   computeTokenMixSegments,
   computeTrendHitZones,
@@ -68,8 +69,161 @@ describe('usage-view-helpers (pure Node logic)', () => {
     expect(formatShare(1.8)).toBe('100.0%');
     expect(formatTrendAxisTick(0, 'cost')).toBe('0');
     expect(formatTrendAxisTick(12.4, 'cost')).toBe('$12');
+    expect(formatTrendAxisTick(12.4, 'cost', Number.POSITIVE_INFINITY)).toBe(
+      '$12',
+    );
+    expect(formatTrendAxisTick(12.4, 'cost', Number.NaN)).toBe('$12');
+    expect(formatTrendAxisTick(12.4, 'cost', -5)).toBe('$12');
     expect(formatTrendAxisTick(2.45, 'cost')).toBe('$2.5');
+    expect(formatTrendAxisTick(0.12, 'cost', 0.12)).toBe('$0.12');
+    expect(formatTrendAxisTick(0.08, 'cost', 0.12)).toBe('$0.08');
+    expect(formatTrendAxisTick(0.04, 'cost', 0.12)).toBe('$0.04');
+    expect(formatTrendAxisTick(0.004, 'cost', 0.006)).toBe('$0.004');
     expect(formatTrendAxisTick(120_000, 'tokens')).toBe('120.0K');
+  });
+
+  it('produces strictly monotonic, equally spaced, non-duplicate Y-axis ticks across sub-millicent to large costs and tiny tokens', () => {
+    const parseUsdTick = (label: string): number =>
+      label === '0' ? 0 : Number(label.replace(/^\$/, ''));
+
+    // Full log sweep (10^-6 to 10^6) plus critical boundary values
+    const costPeaks = [
+      0, 0.00001, 0.00005, 0.0001, 0.0002, 0.0005, 0.001, 0.003, 0.004, 0.006,
+      0.009, 0.021, 0.03, 0.04, 0.05, 0.06, 0.12, 0.7, 0.9, 2.5, 8, 12.4, 88,
+    ];
+    for (let exp = -6; exp <= 6; exp += 0.1) {
+      costPeaks.push(10 ** exp);
+    }
+
+    for (const peak of costPeaks) {
+      const geo = buildTrendChartGeometry(
+        [
+          {
+            date: '2026-12-23',
+            label: 'DEC 23',
+            sessions: 1,
+            runs: 1,
+            costUsd: peak,
+            cacheSavingsUsd: 0,
+            tokens: 1000,
+            costByHarness: { claude: peak },
+            tokensByHarness: { claude: 1000 },
+          },
+        ],
+        [
+          {
+            harness: 'claude',
+            sessions: 1,
+            runs: 1,
+            costUsd: peak,
+            costShare: 1,
+            tokens: 1000,
+            tokenShare: 1,
+          },
+        ],
+        'cost',
+      );
+      const labels = geo.yTicks.map((t) =>
+        formatTrendAxisTick(t.value, 'cost', geo.maxVal),
+      );
+      expect(labels).toHaveLength(4);
+      expect(new Set(labels).size).toBe(4);
+      expect(labels[3]).toBe('0');
+      expect(geo.maxVal).toBeGreaterThanOrEqual(peak);
+
+      // Verify displayed numbers are strictly decreasing, never fake "$0.0000", and equally spaced
+      const parsed = labels.map(parseUsdTick);
+      const [t0 = 0, t1 = 0, t2 = 0, t3 = 0] = parsed;
+      expect(t0).toBeGreaterThan(t1);
+      expect(t1).toBeGreaterThan(t2);
+      expect(t2).toBeGreaterThan(t3);
+      expect(t3).toBe(0);
+      expect(t0 - t1).toBeCloseTo(t2 - t3, 10);
+      expect(t1 - t2).toBeCloseTo(t2 - t3, 10);
+      expect(t0).toBeGreaterThanOrEqual(peak - 1e-12);
+    }
+
+    // Explicit exact tick assertions for sub-millicent, cent-tier, and QA $0.12 cases
+    const tickLabelsForPeak = (peak: number) => {
+      const maxVal = computeNiceTrendAxisMax(peak, 'cost');
+      return [1, 2 / 3, 1 / 3, 0].map((f) =>
+        formatTrendAxisTick(maxVal * f, 'cost', maxVal),
+      );
+    };
+    expect(tickLabelsForPeak(0.00001)).toEqual([
+      '$0.0003',
+      '$0.0002',
+      '$0.0001',
+      '0',
+    ]);
+    expect(tickLabelsForPeak(0.0001)).toEqual([
+      '$0.0003',
+      '$0.0002',
+      '$0.0001',
+      '0',
+    ]);
+    expect(tickLabelsForPeak(0.0002)).toEqual([
+      '$0.0003',
+      '$0.0002',
+      '$0.0001',
+      '0',
+    ]);
+    expect(tickLabelsForPeak(0.004)).toEqual([
+      '$0.006',
+      '$0.004',
+      '$0.002',
+      '0',
+    ]);
+    expect(tickLabelsForPeak(0.03)).toEqual(['$0.06', '$0.04', '$0.02', '0']);
+    expect(tickLabelsForPeak(0.04)).toEqual(['$0.06', '$0.04', '$0.02', '0']);
+    expect(tickLabelsForPeak(0.06)).toEqual(['$0.09', '$0.06', '$0.03', '0']);
+    expect(computeNiceTrendAxisMax(0.12, 'cost')).toBe(0.15);
+    expect(tickLabelsForPeak(0.12)).toEqual(['$0.15', '$0.10', '$0.05', '0']);
+
+    // Extreme finite / non-finite guardrails never return NaN or Infinity
+    expect(Number.isFinite(computeNiceTrendAxisMax(1e308, 'cost'))).toBe(true);
+    expect(
+      Number.isFinite(computeNiceTrendAxisMax(Number.MAX_VALUE, 'cost')),
+    ).toBe(true);
+    expect(computeNiceTrendAxisMax(Number.NaN, 'cost')).toBe(1.2);
+    expect(computeNiceTrendAxisMax(-5, 'cost')).toBe(1.2);
+    expect(computeNiceTrendAxisMax(Number.POSITIVE_INFINITY, 'cost')).toBe(1.2);
+
+    // Tiny token peaks (0, 1, 2, 15, 200_000) also produce 4 strictly distinct labels
+    for (const tokenPeak of [0, 1, 2, 15, 200_000]) {
+      const geo = buildTrendChartGeometry(
+        [
+          {
+            date: '2026-12-23',
+            label: 'DEC 23',
+            sessions: 1,
+            runs: 1,
+            costUsd: 0.01,
+            cacheSavingsUsd: 0,
+            tokens: tokenPeak,
+            costByHarness: { claude: 0.01 },
+            tokensByHarness: { claude: tokenPeak },
+          },
+        ],
+        [
+          {
+            harness: 'claude',
+            sessions: 1,
+            runs: 1,
+            costUsd: 0.01,
+            costShare: 1,
+            tokens: tokenPeak,
+            tokenShare: 1,
+          },
+        ],
+        'tokens',
+      );
+      const labels = geo.yTicks.map((t) =>
+        formatTrendAxisTick(t.value, 'tokens', geo.maxVal),
+      );
+      expect(new Set(labels).size).toBe(4);
+      expect(labels[3]).toBe('0');
+    }
   });
 
   it('computes cache hit rate safely: returns — for 0 denominator, omits .0 on integers, preserves 1 decimal otherwise', () => {

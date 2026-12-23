@@ -167,26 +167,27 @@ async function main() {
           }),
         )
         .first();
-      const statusConnection = page.locator('[data-testid="status-connection"]');
+      const shellReady = page
+        .locator(
+          '[data-testid="chrome-toggle-sidebar"], [data-testid="desktop-shell"]',
+        )
+        .first();
       const expectedTargetUrl = `http://127.0.0.1:${config.apiPort}`;
       const expectedHostPort = `127.0.0.1:${config.apiPort}`;
       const deadline = Date.now() + 30_000;
       let connected = false;
       let lastSeenButtonText = '';
       while (Date.now() < deadline) {
-        if (await statusConnection.isVisible().catch(() => false)) {
-          const statusText = (await statusConnection.textContent().catch(() => '')) ?? '';
-          if (/在线|Online|运行中|running/i.test(statusText)) {
-            connected = true;
-            break;
-          }
+        if (await shellReady.isVisible().catch(() => false)) {
+          connected = true;
+          break;
         }
         if (await localConnectButton.isVisible().catch(() => false)) {
           const btnText = (await localConnectButton.textContent().catch(() => '')) ?? '';
           lastSeenButtonText = btnText;
           if (btnText.includes(expectedTargetUrl) || btnText.includes(expectedHostPort)) {
             await localConnectButton.click();
-            await statusConnection.waitFor({ state: 'visible', timeout: 15_000 });
+            await shellReady.waitFor({ state: 'visible', timeout: 15_000 });
             connected = true;
             break;
           }
@@ -199,7 +200,9 @@ async function main() {
         );
       }
       await page
-        .locator('[data-testid="home-canvas"], [data-testid="bot-space-workspace"]')
+        .locator(
+          '[data-testid="all-bots-canvas"], [data-testid="session-workbench"], [data-testid="bot-overview-page"], [data-testid="mission-control-page"]',
+        )
         .first()
         .waitFor({ state: 'visible', timeout: 15_000 });
     }

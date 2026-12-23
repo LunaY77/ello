@@ -339,7 +339,7 @@ export function AllBotsCanvas({
       data-testid="all-bots-canvas"
       data-connection-state={connectionState}
       className={cn(
-        'flex min-h-full w-full min-w-0 flex-col bg-floor px-6 pt-4 pb-10 text-foreground',
+        '@container/all-bots flex min-h-full w-full min-w-0 flex-col bg-floor px-6 pt-4 pb-10 text-foreground',
         className,
       )}
     >

@@ -54,17 +54,40 @@ describe('format', () => {
     expect(channelName('feishu', 'en')).toBe('Feishu');
     expect(channelName('slack', 'en')).toBe('slack');
 
-    expect(formatCompactAge(new Date(NOW - 25_000).toISOString(), NOW)).toBe(
-      'now',
-    );
+    // 中文模式紧凑相对时间：刚刚 / N 分钟前 / N 小时前 / N 天前
     expect(
-      formatCompactAge(new Date(NOW - 18 * 60_000).toISOString(), NOW),
+      formatCompactAge(new Date(NOW - 25_000).toISOString(), NOW, 'zh-CN'),
+    ).toBe('刚刚');
+    expect(
+      formatCompactAge(new Date(NOW - 18 * 60_000).toISOString(), NOW, 'zh-CN'),
+    ).toBe('18 分钟前');
+    expect(
+      formatCompactAge(
+        new Date(NOW - 3 * 3_600_000).toISOString(),
+        NOW,
+        'zh-CN',
+      ),
+    ).toBe('3 小时前');
+    expect(
+      formatCompactAge(
+        new Date(NOW - 2 * 86_400_000).toISOString(),
+        NOW,
+        'zh-CN',
+      ),
+    ).toBe('2 天前');
+
+    // 英文模式紧凑相对时间：now / Nm / Nh / Nd
+    expect(
+      formatCompactAge(new Date(NOW - 25_000).toISOString(), NOW, 'en'),
+    ).toBe('now');
+    expect(
+      formatCompactAge(new Date(NOW - 18 * 60_000).toISOString(), NOW, 'en'),
     ).toBe('18m');
     expect(
-      formatCompactAge(new Date(NOW - 3 * 3_600_000).toISOString(), NOW),
+      formatCompactAge(new Date(NOW - 3 * 3_600_000).toISOString(), NOW, 'en'),
     ).toBe('3h');
     expect(
-      formatCompactAge(new Date(NOW - 2 * 86_400_000).toISOString(), NOW),
+      formatCompactAge(new Date(NOW - 2 * 86_400_000).toISOString(), NOW, 'en'),
     ).toBe('2d');
 
     expect(formatResetRelative(null, NOW)).toBe('—');

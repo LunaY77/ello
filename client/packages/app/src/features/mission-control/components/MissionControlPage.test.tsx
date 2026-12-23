@@ -583,15 +583,40 @@ describe('MissionControlPage', () => {
     const onChatWithBot = vi.fn();
     const onRetry = vi.fn();
 
-    // 1. All clear quiet strip (0 needs_you + running item)
+    // 1. All clear quiet strip (0 needs_you + running item) — bilingual zh/en + localized row age
+    const recentIso = new Date(Date.now() - 2 * 60_000).toISOString();
+    const nonNeedsYouItems = fixture.items
+      .filter((i) => i.status !== 'needs_you')
+      .map((i, idx) => (idx === 0 ? { ...i, updated_at: recentIso } : i));
     const { rerender } = renderWithTooltip(
       <MissionControlPage
-        items={fixture.items.filter((i) => i.status !== 'needs_you')}
+        items={nonNeedsYouItems}
         bots={fixture.bots}
         onChatWithBot={onChatWithBot}
       />,
     );
+    expect(screen.getByTestId('mc-all-clear')).toHaveTextContent('全部就绪');
+    expect(screen.getByTestId('mc-all-clear').textContent).not.toContain(
+      'All clear',
+    );
+    const zhAgeEl = document.querySelector<HTMLElement>(
+      '[data-row-key="item:wi-101"] [data-slot="mc-row-age"]',
+    );
+    expect(zhAgeEl?.textContent).toBe('2 分钟前');
+
+    // Switch to English locale and confirm All clear + compact English age
+    act(() => {
+      getPrefsActions().setLocale('en');
+    });
     expect(screen.getByTestId('mc-all-clear')).toHaveTextContent('All clear');
+    expect(
+      document.querySelector<HTMLElement>(
+        '[data-row-key="item:wi-101"] [data-slot="mc-row-age"]',
+      )?.textContent,
+    ).toBe('2m');
+    act(() => {
+      getPrefsActions().setLocale('zh-CN');
+    });
 
     // Clicking non-needs_you row when 0 needs_you exist opens DeckDialog with no queue counter & stack depth 0
     const row101 = document.querySelector<HTMLElement>(

@@ -127,8 +127,8 @@ function WorkflowRunsDrawer({ wfId }: { wfId: string }) {
         const sourceLabel = formatTriggerSource(run.trigger_source, pick);
         const startedText =
           locale === 'en'
-            ? formatCompactAge(run.started_at)
-            : relativeAgo(run.started_at);
+            ? formatCompactAge(run.started_at, undefined, 'en')
+            : relativeAgo(run.started_at, undefined, locale);
         return (
           <div
             key={run.id}

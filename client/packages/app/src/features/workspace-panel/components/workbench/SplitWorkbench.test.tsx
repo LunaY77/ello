@@ -401,6 +401,36 @@ describe('SplitWorkbench components', () => {
     expect(
       screen.getByTestId('side-question-reopen-sq-empty'),
     ).toBeInTheDocument();
+
+    // 带回 Markdown 结论安全渲染：解析标题/列表/行内代码，给超长 ello:// URI 加 break-all 防溢出，且严禁执行 raw HTML
+    const longUri =
+      'ello://sessions/ses_01M9G5J4X8Q2K7R3W9N1P4G5JA#node_01M9G5J4X8Q2K7R3W9N1P4G5JB';
+    const mergedMarkdown: SideQuestionFoldRowData = {
+      ...unmerged,
+      id: 'sq-md',
+      status: 'merged',
+      conclusionSummary: [
+        `## Side Chat Conclusion (\`${longUri}\`)`,
+        '- Question: Does forward mode need an open port?',
+        '- Conclusion: **No open port** required; ignore <img src=x onerror=alert(1)>.',
+      ].join('\n'),
+    };
+    rerender(<SideQuestionFoldRow data={mergedMarkdown} onOpen={onOpen} />);
+    const conclusionEl = screen.getByTestId('side-question-conclusion-sq-md');
+    expect(conclusionEl.querySelector('[data-md-heading="2"]')).not.toBeNull();
+    expect(conclusionEl.textContent).not.toContain('## ');
+    expect(conclusionEl.textContent).not.toContain('`ello://');
+    const codeEl = conclusionEl.querySelector('code');
+    expect(codeEl).not.toBeNull();
+    expect(codeEl?.textContent).toBe(longUri);
+    expect(codeEl?.className).toContain('break-all');
+    expect(codeEl?.className).toContain('[overflow-wrap:anywhere]');
+    expect(conclusionEl.querySelectorAll('ul > li')).toHaveLength(2);
+    expect(conclusionEl.querySelector('strong')?.textContent).toBe(
+      'No open port',
+    );
+    expect(conclusionEl.querySelector('img')).toBeNull();
+    expect(conclusionEl.textContent).toContain('<img src=x onerror=alert(1)>');
   });
 
   it('shows blocked feedback for 4-pane cap and 320x200 min-size without locking clicks during previewDrop', async () => {

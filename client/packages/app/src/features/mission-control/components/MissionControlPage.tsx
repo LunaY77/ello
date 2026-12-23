@@ -957,7 +957,9 @@ export function MissionControlPage({
                 className="size-4 shrink-0 text-success"
               />
               <span className="min-w-0 flex-1 truncate">
-                <strong className="font-semibold">All clear</strong>
+                <strong className="font-semibold">
+                  {pick({ zh: '全部就绪', en: 'All clear' })}
+                </strong>
                 {' · '}
                 {activeRunningBotCount > 0
                   ? pick({

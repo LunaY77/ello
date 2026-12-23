@@ -172,18 +172,23 @@ export function elapsed(
   return hours % 24 ? `${days} 天 ${hours % 24} 小时` : `${days} 天`;
 }
 
-/** 极短相对时间（如 `now` / `2m` / `18m` / `1h` / `2d`），用于 30px 紧凑行。 */
-export function formatCompactAge(iso: string, now = Date.now()): string {
+/** 紧凑相对时间（英文 `now` / `2m` / `1h` / `2d`，中文 `刚刚` / `2 分钟前` / `1 小时前` / `2 天前`）。 */
+export function formatCompactAge(
+  iso: string,
+  now = Date.now(),
+  locale: Locale = 'zh-CN',
+): string {
   const ts = Date.parse(iso);
   if (!Number.isFinite(ts)) return '';
   const diffSec = Math.max(0, Math.floor((now - ts) / 1000));
-  if (diffSec < 60) return 'now';
+  const isEn = locale === 'en';
+  if (diffSec < 60) return isEn ? 'now' : '刚刚';
   const mins = Math.floor(diffSec / 60);
-  if (mins < 60) return `${String(mins)}m`;
+  if (mins < 60) return isEn ? `${String(mins)}m` : `${String(mins)} 分钟前`;
   const hours = Math.floor(mins / 60);
-  if (hours < 24) return `${String(hours)}h`;
+  if (hours < 24) return isEn ? `${String(hours)}h` : `${String(hours)} 小时前`;
   const days = Math.floor(hours / 24);
-  return `${String(days)}d`;
+  return isEn ? `${String(days)}d` : `${String(days)} 天前`;
 }
 
 /** 面向未来重置时刻的紧凑倒计时（如 `—` / `now` / `45m` / `2h 15m` / `1d 3h`）。 */

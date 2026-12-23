@@ -498,9 +498,11 @@ function SessionPane({
         ageLabel:
           formatCompactAge(
             item.waiting_since ?? (item.updated_at || item.created_at),
+            undefined,
+            locale,
           ) || undefined,
       })),
-    [sessionWorkItems],
+    [locale, sessionWorkItems],
   );
 
   const pendingChoiceApprovalIdByTaskId = useMemo(() => {

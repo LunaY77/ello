@@ -537,7 +537,7 @@ export function mapCommentsToDeckActivities(
 
     const tsLabel =
       timeOfDay(comment.created_at, locale) ||
-      formatCompactAge(comment.created_at);
+      formatCompactAge(comment.created_at, undefined, locale);
 
     out.push({
       id: comment.id,
@@ -579,7 +579,7 @@ export function extractDecisionNotesFromComments(
       text,
       timestampLabel:
         timeOfDay(comment.created_at, locale) ||
-        formatCompactAge(comment.created_at),
+        formatCompactAge(comment.created_at, undefined, locale),
     });
   }
   return out;
@@ -752,6 +752,7 @@ export function mapRecordLinesToDeckMessages(
 export function mapAttentionItemToDeckSummary(
   entry: AttentionItem,
   botsById: ReadonlyMap<string, Bot>,
+  locale: Locale = 'zh-CN',
 ): DeckItem | null {
   if (entry.kind !== 'work_item' || !entry.workItem) return null;
   const wi = entry.workItem;
@@ -770,7 +771,7 @@ export function mapAttentionItemToDeckSummary(
     doneMeans: wi.done_means || null,
     status: mapWorkItemStatusToDeck(wi.status, wi.pending_inbox_count),
     waitStartedAt: Number.isFinite(waitMs) ? waitMs : null,
-    waitLabel: formatCompactAge(entry.waitingSince),
+    waitLabel: formatCompactAge(entry.waitingSince, undefined, locale),
     bot: {
       id: bot?.id ?? wi.owner_bot_id,
       name: stripLeadingAtPrefix(
@@ -842,8 +843,8 @@ export function buildLiveDeckItem({
   const waitLabel =
     status === 'needs_you' && waitAnchorIso
       ? elapsed(waitAnchorIso, clockNow, locale) ||
-        formatCompactAge(waitAnchorIso)
-      : formatCompactAge(item.updated_at);
+        formatCompactAge(waitAnchorIso, clockNow, locale)
+      : formatCompactAge(item.updated_at, clockNow, locale);
 
   const subtasks: DeckSubtask[] | undefined =
     isDetailView(item) && item.children.length > 0

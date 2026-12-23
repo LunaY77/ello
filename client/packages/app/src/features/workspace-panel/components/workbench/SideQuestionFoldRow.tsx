@@ -17,6 +17,7 @@ import {
 } from './split-workbench-types';
 
 import { Breathing } from '@/components/status';
+import { DeckMarkdown } from '@/features/approvals';
 import { useI18n } from '@/hooks/use-i18n';
 import { cn } from '@/utils/cn';
 
@@ -101,7 +102,7 @@ export function SideQuestionFoldRow({
       data-status={data.status}
       data-expanded={hasConclusion && expanded ? 'true' : 'false'}
       className={cn(
-        'max-w-full rounded-lg border border-border bg-paper transition-colors duration-[150ms] ease-[var(--ease-out)]',
+        'max-w-full min-w-0 overflow-hidden rounded-lg border border-border bg-paper transition-colors duration-[150ms] ease-[var(--ease-out)]',
         active && 'border-ring',
         className,
       )}
@@ -158,9 +159,9 @@ export function SideQuestionFoldRow({
       {hasConclusion && expanded ? (
         <div
           data-testid={`side-question-conclusion-${data.id}`}
-          className="px-8 pb-2.5 text-sm leading-relaxed text-foreground"
+          className="max-w-full min-w-0 border-t border-border/60 px-3.5 pt-2.5 pb-3 text-sm leading-relaxed [overflow-wrap:anywhere] text-foreground sm:px-8"
         >
-          {conclusionText}
+          <DeckMarkdown content={conclusionText} surface="paper" />
         </div>
       ) : null}
     </div>

@@ -679,7 +679,10 @@ export const SessionActivityRunGroup = memo(function SessionActivityRunGroup({
       >
         <UpdatesStackIcon />
         <span className="shrink-0 font-[550] text-foreground tabular-nums">
-          {steps.length} updates
+          {pick({
+            zh: `${steps.length} 条进展`,
+            en: `${steps.length} updates`,
+          })}
         </span>
         <span
           data-testid="activity-updates-latest-summary"
