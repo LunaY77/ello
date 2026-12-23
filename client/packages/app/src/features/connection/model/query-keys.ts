@@ -93,6 +93,7 @@ export const queryKeys = {
     ['session', sid, 'prompt-preview'] as const,
   transcript: (sid: string) => ['transcript', sid] as const,
   sessionQueue: (sid: string) => ['session', sid, 'queue'] as const,
+  sessionDelegations: (sid: string) => ['session', sid, 'delegations'] as const,
 
   // Code Comments
   codeCommentsRoot: () => ['code-comments'] as const,

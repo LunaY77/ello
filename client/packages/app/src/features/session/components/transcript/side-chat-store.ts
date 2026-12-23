@@ -48,6 +48,8 @@ export interface SideChatThread {
   mergeMode?: SideChatMergeMode;
   promotedSessionId?: string;
   errorMessage?: string;
+  /** 仅内存中暂存的初始旁问问题（由主会话 `/btw <问题>` 传入，面板挂载消费后即清空）。 */
+  pendingPrompt?: string;
 }
 
 export interface MergedSideChatReceipt {
@@ -71,6 +73,7 @@ export interface EnsureSideChatInput {
   botId: string | null;
   title: string;
   excerpt?: string;
+  pendingPrompt?: string;
 }
 
 interface SideChatStoreState {
@@ -104,6 +107,7 @@ interface SideChatStoreState {
     mode?: SideChatMergeMode,
   ) => MergedSideChatReceipt | null;
   markPromoted: (sideChatId: string, promotedSessionId: string) => void;
+  consumePendingPrompt: (sideChatId: string) => string | null;
   removeThread: (sideChatId: string) => void;
   reset: () => void;
 }
@@ -209,6 +213,7 @@ export const useSideChatStore = create<SideChatStoreState>((set, get) => ({
       botId: input.botId,
       title: input.title,
       excerpt: input.excerpt,
+      ...(input.pendingPrompt ? { pendingPrompt: input.pendingPrompt } : {}),
       status: 'active',
       turns: [],
       updatedAt: new Date().toISOString(),
@@ -339,6 +344,24 @@ export const useSideChatStore = create<SideChatStoreState>((set, get) => ({
         [promotedSessionId]: preserved,
       },
     }));
+  },
+
+  consumePendingPrompt: (sideChatId) => {
+    const current = get().threads[sideChatId];
+    const prompt = current?.pendingPrompt?.trim() || null;
+    if (!current || !prompt) return null;
+    set((state) => {
+      const target = state.threads[sideChatId];
+      if (!target) return state;
+      const { pendingPrompt: _consumed, ...rest } = target;
+      return {
+        threads: {
+          ...state.threads,
+          [sideChatId]: rest,
+        },
+      };
+    });
+    return prompt;
   },
 
   removeThread: (sideChatId) => {

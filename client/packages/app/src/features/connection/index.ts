@@ -81,6 +81,7 @@ export {
   useProjectWorktrees,
   useResolvedWorkspaceFile,
   useSession,
+  useSessionDelegations,
   useSessionQueue,
   useSessions,
   useSettings,

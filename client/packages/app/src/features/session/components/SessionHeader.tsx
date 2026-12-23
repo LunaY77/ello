@@ -14,12 +14,6 @@ import { toast } from 'sonner';
 import { resolveSessionContext } from '../model/session-meta';
 
 import {
-  getSideChatState,
-  useSideChatStore,
-  type SideChatThread,
-} from './transcript/side-chat-store';
-import { SideChatsPopover } from './transcript/SideChatsPopover';
-import {
   getTranscriptState,
   useTranscriptStore,
   type ProcessNoiseLevel,
@@ -105,7 +99,6 @@ export function SessionHeader({ session }: { session: Session }) {
 
   const noiseLevel = useTranscriptStore((state) => state.noiseLevel);
   const setNoiseLevel = useTranscriptStore((state) => state.setNoiseLevel);
-  const allSideChats = useSideChatStore((state) => state.threads);
 
   const [renaming, setRenaming] = useState(false);
   const [noiseOpen, setNoiseOpen] = useState(false);
@@ -133,41 +126,6 @@ export function SessionHeader({ session }: { session: Session }) {
       }),
     [session, bots, projects, harnesses],
   );
-  const sideChats = useMemo(() => {
-    const localThreads = Object.values(allSideChats).filter(
-      (item) => item.sourceSessionId === session.id,
-    );
-    const seenSideIds = new Set<string>();
-    for (const item of localThreads) {
-      seenSideIds.add(item.id);
-      if (item.sideSessionId) {
-        seenSideIds.add(item.sideSessionId);
-      }
-    }
-    const hydratedServerThreads: SideChatThread[] = [];
-    for (const summary of session.side_chats) {
-      const tabId = `fork:${session.id}:${summary.id}`;
-      if (seenSideIds.has(summary.id) || seenSideIds.has(tabId)) {
-        continue;
-      }
-      seenSideIds.add(summary.id);
-      seenSideIds.add(tabId);
-      hydratedServerThreads.push({
-        id: tabId,
-        sourceSessionId: session.id,
-        sourceNodeId: summary.forked_at_node_id ?? undefined,
-        sideSessionId: summary.id,
-        botId: session.bot_id,
-        title: summary.title.trim() || t('panel.tabFork'),
-        status: 'active',
-        turns: [],
-        updatedAt: summary.updated_at,
-      });
-    }
-    return [...localThreads, ...hydratedServerThreads].sort((a, b) =>
-      b.updatedAt.localeCompare(a.updatedAt),
-    );
-  }, [allSideChats, session.bot_id, session.id, session.side_chats, t]);
   const cliResumeCommand = useMemo(
     () => resolveCliResumeCommand(session),
     [session],
@@ -184,34 +142,6 @@ export function SessionHeader({ session }: { session: Session }) {
     setActiveTab('info');
     setRightPanelOpen(true);
     navigateBot(botId);
-  };
-
-  const handleOpenSideChat = (thread: SideChatThread) => {
-    const forkTab = {
-      id: thread.id,
-      kind: 'fork' as const,
-      sourceSessionId: thread.sourceSessionId,
-      sourceSeq: thread.sourceSeq,
-      sourceNodeId: thread.sourceNodeId,
-      sideSessionId: thread.sideSessionId,
-      botId: thread.botId ?? session.bot_id,
-      title: thread.title,
-      excerpt: thread.excerpt,
-    };
-    if (session.bot_id) {
-      getWorkbenchActions().openToolTab(
-        session.bot_id,
-        {
-          kind: 'fork',
-          id: thread.id,
-          title: thread.title || t('panel.tabFork'),
-          forkTab,
-        },
-        'secondary',
-      );
-      return;
-    }
-    openPanelTab(forkTab);
   };
 
   const handleContinueInTerminal = () => {
@@ -473,18 +403,6 @@ export function SessionHeader({ session }: { session: Session }) {
               )}
             </span>
           )}
-
-          {/* Side chats index strip in session details */}
-          <SideChatsPopover
-            sideChats={sideChats}
-            onOpenSideChat={handleOpenSideChat}
-            onOpenPromoted={(sid) => {
-              navigate(sid);
-            }}
-            onDeleteSideChat={(sideChatId) => {
-              getSideChatState().removeThread(sideChatId);
-            }}
-          />
 
           {/* 3-tier process noise toggle */}
           <Popover open={noiseOpen} onOpenChange={setNoiseOpen}>

@@ -26,7 +26,6 @@ import {
 } from './Delegation';
 import { DeliverablePillsBar } from './DeliverablePillsBar';
 import { Markdown } from './Markdown';
-import { MergedSideChatNotice } from './MergedSideChatNotice';
 import { TimelineThoughtRow } from './ProcessTimelineThought';
 import type { ProcessNoiseLevel, ReplyQuote } from './transcript-state';
 import { UserMessage } from './UserMessage';
@@ -34,6 +33,7 @@ import { WorkItemAnswerNoticeRow } from './WorkItemAnswerNoticeRow';
 
 import { Breathing } from '@/components/status';
 import { SoulEditProposalCard } from '@/features/approvals';
+import { SideQuestionFoldRow } from '@/features/workspace-panel';
 import { useI18n } from '@/hooks/use-i18n';
 import { useNow } from '@/hooks/use-now';
 import type { SessionBranchGroup } from '@/lib/api';
@@ -303,19 +303,18 @@ export const StepView = memo(function StepView({
       return <HandoffReceiptCard step={step} />;
     case 'side_chat.merged':
       return (
-        <MergedSideChatNotice
-          receipt={{
-            id: step.key,
-            sideChatId: step.sideChatId,
-            sourceSessionId: sessionId,
-            title: step.title,
-            mode: step.mode,
-            summary: step.summary,
+        <SideQuestionFoldRow
+          data={{
+            id: step.sideChatId,
+            tabId: `fork:${sessionId}:${step.sideChatId}`,
+            question: step.title,
+            status: 'merged',
+            conclusionSummary: step.summary,
             turnCount: step.turnCount,
-            mergedAt: '',
-            kvCachePreserved: true,
           }}
-          onInspectSideChat={onInspectSideChat}
+          onOpen={(row) => {
+            onInspectSideChat?.(row.id);
+          }}
         />
       );
     case 'bot.create_offer':

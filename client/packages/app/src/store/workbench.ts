@@ -11,10 +11,36 @@ import {
   VALID_PANEL_TAB_KINDS,
   WORKBENCH_SPACES_STORAGE_KEY,
   WORKBENCH_TABS_STORAGE_KEY,
-  writeWorkbenchSpacesRaw,
   type PanelTab,
   type PanelTabKind,
 } from './prefs';
+import {
+  compactLayoutToMaxPanes,
+  countPanes,
+  createSinglePaneLayout,
+  findGroupByTab,
+  listGroups,
+  openCompareSession as openCompareSessionInLayout,
+  setActiveTabInGroup,
+  type LayoutNode,
+} from './workbench-layout';
+import {
+  WORKBENCH_V3_STORAGE_KEY,
+  type BotSpaceV3,
+  type PersistedWorkbenchSpacesV3,
+} from './workbench-migration';
+import {
+  buildPersistedWorkbenchSpacesV3,
+  collectTabIdsInLayout,
+  createEmptyBotSpaceV3,
+  hydrateWorkbenchSpacesWithV3Fallback,
+  protectedMainTabIdForSessionKey,
+  pruneUnreferencedSpaceV3Tabs,
+  removeTabFromSpaceV3,
+  renameTabIdInLayout,
+  upsertToolTabInSpaceV3,
+  writeWorkbenchSpacesV3Raw,
+} from './workbench-space-sync';
 
 import { pickText } from '@/lib/i18n';
 import { setLruRecord } from '@/utils/lru';
@@ -26,14 +52,17 @@ export {
   VALID_PANEL_TAB_KINDS,
   WORKBENCH_SPACES_STORAGE_KEY,
   WORKBENCH_TABS_STORAGE_KEY,
+  WORKBENCH_V3_STORAGE_KEY,
+  type BotSpaceV3,
   type PanelTab,
   type PanelTabKind,
+  type PersistedWorkbenchSpacesV3,
 };
 
 export const MAX_EXPANDED = 500;
 export const MAX_SCROLL = 200;
 
-/** Bot Spaces v2 常量：单分屏持久化上限、分屏比例范围与默认比例、防抖延迟。 */
+/** Bot Spaces 常量：单分屏持久化上限、分屏比例范围与默认比例、防抖延迟。 */
 export const MAX_SPACE_PANE_TABS = 25;
 export const SPLIT_RATIO_MIN = 0.3;
 export const SPLIT_RATIO_MAX = 0.7;
@@ -53,6 +82,7 @@ export type SpaceTabKind =
   | 'browser'
   | 'file'
   | 'fork'
+  | 'delegation_peek'
   | 'context';
 
 export type SpaceFileViewMode = 'preview' | 'source' | 'diff';
@@ -106,6 +136,14 @@ export interface SpaceTab {
   hasUnread?: boolean;
   /** 旁路 `btw` 分支对话元数据（由 Fork 入口打开于右侧分屏）。 */
   forkTab?: PanelTab;
+  /** 实时委派分屏围观关联的委派 ID。 */
+  delegationId?: string;
+  /** 实时委派分屏围观关联的子会话 ID。 */
+  delegationSessionId?: string;
+  /** 关联队友纯名称（零 `@` 前缀）。 */
+  botName?: string;
+  /** 关联队友头像引用。 */
+  botAvatar?: string | null;
   /** 瞬态 `launcher` 标签关闭或向对侧分屏提升时，恢复打开启动器前所在标签 ID（绝不持久化）。 */
   returnTabId?: string;
 }
@@ -194,14 +232,18 @@ export interface OpenToolTabInput {
 }
 
 export interface WorkbenchState {
-  // ---- Bot Spaces v2 一等状态 ----
+  // ---- Bot Spaces 一等状态（含每会话二叉树分屏布局与兼容投影） ----
   activeSpaceKey: SpaceKey | null;
   lastBotSpaceKey: BotSpaceKey | null;
   spacesByKey: Record<SpaceKey, BotSpaceLayout>;
+  /** 每会话独立 1–4 格二叉树分屏布局状态。 */
+  spacesV3ByKey: Record<SpaceKey, BotSpaceV3>;
+  /** 内存级 Bot 主会话 ID 绑定表（用于把 `home:<botId>` 占位布局无损升格至真实 `home_session_id`）。 */
+  homeSessionIdByBotId: Record<string, string>;
   /** 右侧四切页（`Home` / `Chats` / `Memory` / `Settings`）。 */
   inspectorTab: InspectorTab;
 
-  // ---- 兼容过渡与界面辅助态 ----
+  // ---- 兼容与界面辅助态 ----
   rpMax: boolean;
   rpTabs: PanelTab[];
   activeTab: string;
@@ -228,8 +270,40 @@ export interface WorkbenchState {
   scroll: Record<string, number>;
 }
 
+export interface OpenDelegationPeekTabInput {
+  delegationId: string;
+  childSessionId: string;
+  title: string;
+  botName: string;
+  botAvatar?: string | null;
+}
+
 export interface WorkbenchActions {
-  // ---- Bot Spaces v2 核心操作 ----
+  // ---- 每会话二叉树分屏布局操作 ----
+  bindBotHomeSession: (botId: string, homeSessionId: string) => void;
+  setSessionLayout: (
+    spaceKey: SpaceKey,
+    sessionKey: string,
+    nextLayout: LayoutNode,
+  ) => void;
+  setSessionFocusedGroup: (
+    spaceKey: SpaceKey,
+    sessionKey: string,
+    groupId: string,
+  ) => void;
+  openSessionCompareTab: (
+    botId: string,
+    currentSessionKey: string,
+    otherSessionId: string,
+    otherTitle: string,
+  ) => void;
+  openSessionDelegationPeekTab: (
+    botId: string,
+    parentSessionId: string,
+    input: OpenDelegationPeekTabInput,
+  ) => SpaceTab;
+
+  // ---- Bot Spaces 核心操作 ----
   activateBotSpace: (botId: string, homeTitle?: string) => BotSpaceLayout;
   openHomeTab: (botId: string, homeTitle?: string) => SpaceTab;
   openSessionTab: (input: OpenSessionTabInput) => SpaceTab;
@@ -344,6 +418,7 @@ const VALID_SPACE_TAB_KINDS = new Set<SpaceTabKind>([
   'browser',
   'file',
   'fork',
+  'delegation_peek',
   'context',
 ]);
 
@@ -648,7 +723,7 @@ function sanitizeSecondaryPane(raw: unknown): SpacePaneState | null {
   return { tabs: capped, activeTabId };
 }
 
-/** 从 `ello.workbench.spaces.v2` 清洗恢复 Bot Spaces v2 快照，任何损坏输入安全回退空初始态。 */
+/** 清洗恢复 Bot Spaces 快照，任何损坏输入安全回退空初始态。 */
 export function sanitizeWorkbenchSpacesSnapshot(
   raw: unknown,
 ): Pick<
@@ -817,25 +892,51 @@ function schedulePersistWorkbenchSpaces(state: WorkbenchState): void {
   if (persistSpacesTimer !== null) {
     clearTimeout(persistSpacesTimer);
   }
-  const snapshot = buildPersistedWorkbenchSpaces(state);
+  const snapshotV3 = buildPersistedWorkbenchSpacesV3({
+    activeSpaceKey: state.activeSpaceKey,
+    lastBotSpaceKey: state.lastBotSpaceKey,
+    spacesV3ByKey: state.spacesV3ByKey,
+    inspectorTab: state.inspectorTab,
+  });
   persistSpacesTimer = setTimeout(() => {
     persistSpacesTimer = null;
-    writeWorkbenchSpacesRaw(snapshot);
+    writeWorkbenchSpacesV3Raw(snapshotV3);
   }, SPACES_PERSIST_DEBOUNCE_MS);
 }
 
-/** 立即将待落盘的 Bot Spaces v2 状态写入 `ello.workbench.spaces.v2`（供测试与 `beforeunload` 使用）。 */
+/** 立即将待落盘的工作台状态写入本地持久化存储（保留兼容存储键）。 */
 export function flushWorkbenchSpacesPersist(): void {
   if (persistSpacesTimer !== null) {
     clearTimeout(persistSpacesTimer);
     persistSpacesTimer = null;
   }
   const state = useWorkbenchStore.getState();
-  writeWorkbenchSpacesRaw(buildPersistedWorkbenchSpaces(state));
+  writeWorkbenchSpacesV3Raw(
+    buildPersistedWorkbenchSpacesV3({
+      activeSpaceKey: state.activeSpaceKey,
+      lastBotSpaceKey: state.lastBotSpaceKey,
+      spacesV3ByKey: state.spacesV3ByKey,
+      inspectorTab: state.inspectorTab,
+    }),
+  );
 }
 
 function persistRpTabs(tabs: PanelTab[]): void {
   getPrefsActions().setWorkbenchTabs(tabs);
+}
+
+function omitRecordKey<T>(
+  record: Record<string, T>,
+  keyToRemove: string,
+): Record<string, T> {
+  if (!(keyToRemove in record)) return record;
+  const out: Record<string, T> = {};
+  for (const [key, value] of Object.entries(record)) {
+    if (key !== keyToRemove) {
+      out[key] = value;
+    }
+  }
+  return out;
 }
 
 function basenameOfPath(filePath: string): string {
@@ -846,15 +947,23 @@ function basenameOfPath(filePath: string): string {
 
 function createInitialWorkbenchState(hydrate = true): WorkbenchState {
   const hydratedSpaces = hydrate
-    ? sanitizeWorkbenchSpacesSnapshot(readWorkbenchSpacesRaw())
+    ? hydrateWorkbenchSpacesWithV3Fallback({
+        readV2Raw: readWorkbenchSpacesRaw,
+        sanitizeTab: sanitizeSpaceTab,
+        sanitizeV2: sanitizeWorkbenchSpacesSnapshot,
+        createHomeTabFn: createHomeTab,
+        defaultRatio: SPLIT_RATIO_DEFAULT,
+      })
     : {
         activeSpaceKey: null,
         lastBotSpaceKey: null,
         spacesByKey: {} as Record<SpaceKey, BotSpaceLayout>,
+        spacesV3ByKey: {} as Record<SpaceKey, BotSpaceV3>,
         inspectorTab: 'home' as InspectorTab,
       };
   return {
     ...hydratedSpaces,
+    homeSessionIdByBotId: {},
     rpMax: false,
     rpTabs: [...getPrefsState().workbenchTabs],
     activeTab: 'info',
@@ -877,7 +986,7 @@ function createInitialWorkbenchState(hydrate = true): WorkbenchState {
 }
 
 /**
- * 工作台扁平多 Space + Split 状态 Store（Bot Spaces v2）。
+ * 工作台多 Bot Space + 每会话二叉树分屏状态 Store。
  * 私有不裸导出；通过原子 Selector Hooks 与稳定 `useWorkbenchActions()` 暴露。
  */
 const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
@@ -915,9 +1024,411 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
     return { key, layout: createBotSpaceLayout(botId, homeTitle ?? 'Home') };
   };
 
+  const ensureBotSpaceV3 = (
+    spacesV3ByKey: Record<SpaceKey, BotSpaceV3>,
+    key: SpaceKey,
+  ): BotSpaceV3 => spacesV3ByKey[key] ?? createEmptyBotSpaceV3();
+
+  const resolveActiveSessionKeyForSpace = (
+    state: WorkbenchState,
+    botId: string,
+    layout: BotSpaceLayout,
+    spaceV3: BotSpaceV3,
+    explicitSessionId?: string | null,
+  ): { sessionKey: string; mainTab: SpaceTab } => {
+    const cleanExplicit = explicitSessionId?.trim();
+    if (cleanExplicit) {
+      const mainTabId = protectedMainTabIdForSessionKey(cleanExplicit);
+      const existing = spaceV3.tabsById[mainTabId];
+      return {
+        sessionKey: cleanExplicit,
+        mainTab: existing ?? {
+          id: mainTabId,
+          kind: 'session',
+          title: cleanExplicit,
+          botId,
+          sessionId: cleanExplicit,
+        },
+      };
+    }
+
+    const activePrimary =
+      layout.primary.tabs.find((t) => t.id === layout.primary.activeTabId) ??
+      layout.primary.tabs[0];
+    if (activePrimary?.kind === 'draft') {
+      return { sessionKey: activePrimary.id, mainTab: activePrimary };
+    }
+    if (activePrimary?.kind === 'session' && activePrimary.sessionId) {
+      return { sessionKey: activePrimary.sessionId, mainTab: activePrimary };
+    }
+    if (spaceV3.activeSessionId) {
+      const mainTabId = protectedMainTabIdForSessionKey(
+        spaceV3.activeSessionId,
+      );
+      const existing = spaceV3.tabsById[mainTabId];
+      return {
+        sessionKey: spaceV3.activeSessionId,
+        mainTab: existing ?? {
+          id: mainTabId,
+          kind: spaceV3.activeSessionId.startsWith('home:')
+            ? 'home'
+            : spaceV3.activeSessionId.startsWith('draft:')
+              ? 'draft'
+              : 'session',
+          title: 'Home',
+          botId,
+          ...(spaceV3.activeSessionId.startsWith('home:') ||
+          spaceV3.activeSessionId.startsWith('draft:')
+            ? {}
+            : { sessionId: spaceV3.activeSessionId }),
+        },
+      };
+    }
+
+    const boundHome = state.homeSessionIdByBotId[botId];
+    if (boundHome) {
+      const mainTabId = `session:${boundHome}`;
+      return {
+        sessionKey: boundHome,
+        mainTab: spaceV3.tabsById[mainTabId] ?? {
+          id: mainTabId,
+          kind: 'session',
+          title: 'Home',
+          botId,
+          sessionId: boundHome,
+        },
+      };
+    }
+
+    const fallbackHome = activePrimary ?? createHomeTab(botId, 'Home');
+    return { sessionKey: fallbackHome.id, mainTab: fallbackHome };
+  };
+
   return {
     ...createInitialWorkbenchState(true),
     actions: {
+      bindBotHomeSession: (botId, homeSessionId) => {
+        const cleanHome = homeSessionId.trim();
+        if (!botId || !cleanHome) return;
+        const key = botSpaceKey(botId);
+        const placeholderKey = homeTabId(botId);
+        const canonicalTabId = `session:${cleanHome}`;
+        commitSpaces((state) => {
+          const prevBound = state.homeSessionIdByBotId[botId];
+          const prevSpace = state.spacesV3ByKey[key];
+          const placeholderLayout =
+            prevSpace?.layoutsBySessionId[placeholderKey];
+          if (
+            prevBound === cleanHome &&
+            !placeholderLayout &&
+            prevSpace?.activeSessionId !== placeholderKey
+          ) {
+            return null;
+          }
+
+          const nextHomeMap = {
+            ...state.homeSessionIdByBotId,
+            [botId]: cleanHome,
+          };
+          if (!prevSpace) {
+            return { homeSessionIdByBotId: nextHomeMap };
+          }
+
+          let nextLayouts = { ...prevSpace.layoutsBySessionId };
+          let nextFocused = { ...prevSpace.focusedGroupIdBySessionId };
+          let nextTabs = { ...prevSpace.tabsById };
+
+          if (placeholderLayout) {
+            const promotedLayout = renameTabIdInLayout(
+              placeholderLayout,
+              placeholderKey,
+              canonicalTabId,
+            );
+            nextLayouts = omitRecordKey(nextLayouts, placeholderKey);
+            const existingCanonical = nextLayouts[cleanHome];
+            // 仅当尚无已持久化的真实 homeSession 布局，或占位布局包含用户已打开的侧栏工具时升格覆盖
+            if (!existingCanonical || countPanes(promotedLayout) > 1) {
+              nextLayouts[cleanHome] = promotedLayout;
+            }
+            if (nextFocused[placeholderKey]) {
+              nextFocused[cleanHome] = nextFocused[placeholderKey];
+              nextFocused = omitRecordKey(nextFocused, placeholderKey);
+            }
+          }
+          if (nextTabs[placeholderKey]) {
+            if (!nextTabs[canonicalTabId]) {
+              nextTabs[canonicalTabId] = {
+                ...nextTabs[placeholderKey],
+                id: canonicalTabId,
+                kind: 'session',
+                sessionId: cleanHome,
+                pinned: undefined,
+              };
+            }
+            nextTabs = omitRecordKey(nextTabs, placeholderKey);
+          } else if (!nextTabs[canonicalTabId] && nextLayouts[cleanHome]) {
+            nextTabs[canonicalTabId] = {
+              id: canonicalTabId,
+              kind: 'session',
+              title: 'Home',
+              botId,
+              sessionId: cleanHome,
+            };
+          }
+
+          const nextActiveSessionId =
+            prevSpace.activeSessionId === placeholderKey ||
+            prevSpace.activeSessionId === null
+              ? cleanHome
+              : prevSpace.activeSessionId;
+
+          const nextSpaceV3 = pruneUnreferencedSpaceV3Tabs({
+            activeSessionId: nextActiveSessionId,
+            layoutsBySessionId: nextLayouts,
+            tabsById: nextTabs,
+            focusedGroupIdBySessionId: nextFocused,
+          });
+          return {
+            homeSessionIdByBotId: nextHomeMap,
+            spacesV3ByKey: {
+              ...state.spacesV3ByKey,
+              [key]: nextSpaceV3,
+            },
+          };
+        });
+      },
+
+      setSessionLayout: (spaceKey, sessionKey, nextLayout) => {
+        commitSpaces((state) => {
+          const prevSpace = ensureBotSpaceV3(state.spacesV3ByKey, spaceKey);
+          const prevLayout = prevSpace.layoutsBySessionId[sessionKey];
+          if (prevLayout === nextLayout) return null;
+
+          const groups = listGroups(nextLayout);
+          const prevFocused = prevSpace.focusedGroupIdBySessionId[sessionKey];
+          const nextFocusedGroupId =
+            prevFocused && groups.some((g) => g.id === prevFocused)
+              ? prevFocused
+              : (groups[0]?.id ?? 'g-1');
+
+          const nextSpaceV3 = pruneUnreferencedSpaceV3Tabs({
+            ...prevSpace,
+            layoutsBySessionId: {
+              ...prevSpace.layoutsBySessionId,
+              [sessionKey]: nextLayout,
+            },
+            focusedGroupIdBySessionId: {
+              ...prevSpace.focusedGroupIdBySessionId,
+              [sessionKey]: nextFocusedGroupId,
+            },
+          });
+
+          // 同步把已从所有会话布局树中彻底移除的工具标签从兼容 `spacesByKey` 摘除
+          const compat = state.spacesByKey[spaceKey];
+          let nextSpacesByKey = state.spacesByKey;
+          if (compat && prevLayout) {
+            const prevIds = collectTabIdsInLayout(prevLayout);
+            const nextIds = collectTabIdsInLayout(nextLayout);
+            const removedToolIds = new Set<string>();
+            for (const id of prevIds) {
+              if (!nextIds.has(id) && !(id in nextSpaceV3.tabsById)) {
+                removedToolIds.add(id);
+              }
+            }
+            const nextRatio =
+              nextLayout.type === 'split' && nextLayout.dir === 'row'
+                ? clampSplitRatio(nextLayout.ratio)
+                : compat.splitRatio;
+            if (removedToolIds.size > 0 || nextRatio !== compat.splitRatio) {
+              const nextPrimaryTabs = compat.primary.tabs.filter(
+                (t) =>
+                  t.pinned || t.kind === 'home' || !removedToolIds.has(t.id),
+              );
+              const nextSecondaryTabs = compat.secondary
+                ? compat.secondary.tabs.filter((t) => !removedToolIds.has(t.id))
+                : null;
+              const nextSecondary: SpacePaneState | null =
+                nextSecondaryTabs && nextSecondaryTabs.length > 0
+                  ? {
+                      tabs: nextSecondaryTabs,
+                      activeTabId: nextSecondaryTabs.some(
+                        (t) => t.id === compat.secondary?.activeTabId,
+                      )
+                        ? (compat.secondary?.activeTabId ??
+                          nextSecondaryTabs[0]?.id ??
+                          '')
+                        : (nextSecondaryTabs[0]?.id ?? ''),
+                    }
+                  : null;
+              nextSpacesByKey = {
+                ...state.spacesByKey,
+                [spaceKey]: {
+                  ...compat,
+                  splitRatio: nextRatio,
+                  primary: {
+                    tabs: nextPrimaryTabs,
+                    activeTabId: nextPrimaryTabs.some(
+                      (t) => t.id === compat.primary.activeTabId,
+                    )
+                      ? compat.primary.activeTabId
+                      : (nextPrimaryTabs[0]?.id ?? compat.primary.activeTabId),
+                  },
+                  secondary: nextSecondary,
+                  focusedPane: nextSecondary ? compat.focusedPane : 'primary',
+                },
+              };
+            }
+          }
+
+          return {
+            spacesByKey: nextSpacesByKey,
+            spacesV3ByKey: {
+              ...state.spacesV3ByKey,
+              [spaceKey]: nextSpaceV3,
+            },
+          };
+        });
+      },
+
+      setSessionFocusedGroup: (spaceKey, sessionKey, groupId) => {
+        commitSpaces((state) => {
+          const prevSpace = ensureBotSpaceV3(state.spacesV3ByKey, spaceKey);
+          if (prevSpace.focusedGroupIdBySessionId[sessionKey] === groupId) {
+            return null;
+          }
+          const sessionLayout = prevSpace.layoutsBySessionId[sessionKey];
+          const mainTabId = protectedMainTabIdForSessionKey(sessionKey);
+          const targetGroup = sessionLayout
+            ? listGroups(sessionLayout).find((g) => g.id === groupId)
+            : undefined;
+          const nextFocusedPane: SpacePaneKey =
+            targetGroup && !targetGroup.tabs.includes(mainTabId)
+              ? 'secondary'
+              : 'primary';
+          const compat = state.spacesByKey[spaceKey];
+          const nextSpacesByKey =
+            compat &&
+            compat.focusedPane !== nextFocusedPane &&
+            (nextFocusedPane === 'primary' || compat.secondary !== null)
+              ? {
+                  ...state.spacesByKey,
+                  [spaceKey]: {
+                    ...compat,
+                    focusedPane: nextFocusedPane,
+                  },
+                }
+              : state.spacesByKey;
+          return {
+            spacesByKey: nextSpacesByKey,
+            spacesV3ByKey: {
+              ...state.spacesV3ByKey,
+              [spaceKey]: {
+                ...prevSpace,
+                focusedGroupIdBySessionId: {
+                  ...prevSpace.focusedGroupIdBySessionId,
+                  [sessionKey]: groupId,
+                },
+              },
+            },
+          };
+        });
+      },
+
+      openSessionCompareTab: (
+        botId,
+        currentSessionKey,
+        otherSessionId,
+        otherTitle,
+      ) => {
+        const cleanOther = otherSessionId.trim();
+        if (!botId || !currentSessionKey || !cleanOther) return;
+        const key = botSpaceKey(botId);
+        const currentMainId =
+          protectedMainTabIdForSessionKey(currentSessionKey);
+        const otherTabId = `session:${cleanOther}`;
+        commitSpaces((state) => {
+          const prevSpace = ensureBotSpaceV3(state.spacesV3ByKey, key);
+          const baseLayout =
+            prevSpace.layoutsBySessionId[currentSessionKey] ??
+            createSinglePaneLayout(currentMainId);
+          const nextLayout = openCompareSessionInLayout(
+            baseLayout,
+            currentMainId,
+            otherTabId,
+          );
+          if (nextLayout === baseLayout && prevSpace.tabsById[otherTabId]) {
+            return null;
+          }
+          const nextTabs: Record<string, SpaceTab> = {
+            ...prevSpace.tabsById,
+            [otherTabId]: prevSpace.tabsById[otherTabId] ?? {
+              id: otherTabId,
+              kind: 'session',
+              title: otherTitle.trim() || cleanOther,
+              botId,
+              sessionId: cleanOther,
+            },
+          };
+          const focusedGroup =
+            findGroupByTab(nextLayout, otherTabId)?.id ??
+            prevSpace.focusedGroupIdBySessionId[currentSessionKey] ??
+            'g-1';
+          return {
+            spacesV3ByKey: {
+              ...state.spacesV3ByKey,
+              [key]: {
+                ...prevSpace,
+                layoutsBySessionId: {
+                  ...prevSpace.layoutsBySessionId,
+                  [currentSessionKey]: nextLayout,
+                },
+                tabsById: nextTabs,
+                focusedGroupIdBySessionId: {
+                  ...prevSpace.focusedGroupIdBySessionId,
+                  [currentSessionKey]: focusedGroup,
+                },
+              },
+            },
+          };
+        });
+      },
+
+      openSessionDelegationPeekTab: (botId, parentSessionId, input) => {
+        const key = botSpaceKey(botId);
+        const tabId = `delegation:${input.childSessionId}`;
+        const peekTab: SpaceTab = {
+          id: tabId,
+          kind: 'delegation_peek',
+          title: input.title.trim() || input.botName,
+          botId,
+          sessionId: parentSessionId,
+          delegationId: input.delegationId,
+          delegationSessionId: input.childSessionId,
+          botName: input.botName,
+          botAvatar: input.botAvatar ?? null,
+        };
+        commitSpaces((state) => {
+          const prevSpace = ensureBotSpaceV3(state.spacesV3ByKey, key);
+          const nextSpace = upsertToolTabInSpaceV3(
+            prevSpace,
+            parentSessionId,
+            peekTab,
+          );
+          return {
+            activeSpaceKey: key,
+            lastBotSpaceKey: key,
+            spacesV3ByKey: {
+              ...state.spacesV3ByKey,
+              [key]: {
+                ...nextSpace,
+                activeSessionId: parentSessionId,
+              },
+            },
+          };
+        });
+        return peekTab;
+      },
+
       activateBotSpace: (botId, homeTitle) => {
         let resolved = createBotSpaceLayout(botId, homeTitle ?? 'Home');
         commitSpaces((state) => {
@@ -951,8 +1462,15 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
             botId,
             homeTitle,
           );
+          const prevSpaceV3 = ensureBotSpaceV3(state.spacesV3ByKey, key);
           const targetId = homeTabId(botId);
+          const boundHomeSession = state.homeSessionIdByBotId[botId];
+          const v3SessionKey = boundHomeSession ?? targetId;
+          const v3MainTabId = protectedMainTabIdForSessionKey(v3SessionKey);
           const firstTab = layout.primary.tabs[0];
+          const v3AlreadyAligned =
+            prevSpaceV3.activeSessionId === v3SessionKey &&
+            Boolean(prevSpaceV3.layoutsBySessionId[v3SessionKey]);
           const alreadyActive =
             state.activeSpaceKey === key &&
             state.lastBotSpaceKey === key &&
@@ -960,7 +1478,8 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
             layout.primary.activeTabId === targetId &&
             layout.focusedPane === 'primary' &&
             firstTab?.id === targetId &&
-            firstTab.pinned === true;
+            firstTab.pinned === true &&
+            v3AlreadyAligned;
           if (alreadyActive) {
             homeTab = firstTab;
             return null;
@@ -975,10 +1494,36 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
             primary: normalizedPrimary,
             focusedPane: 'primary',
           };
+          const nextV3Layout =
+            prevSpaceV3.layoutsBySessionId[v3SessionKey] ??
+            createSinglePaneLayout(v3MainTabId);
+          const nextSpaceV3: BotSpaceV3 = {
+            ...prevSpaceV3,
+            activeSessionId: v3SessionKey,
+            layoutsBySessionId: {
+              ...prevSpaceV3.layoutsBySessionId,
+              [v3SessionKey]: nextV3Layout,
+            },
+            tabsById: {
+              ...prevSpaceV3.tabsById,
+              [v3MainTabId]: prevSpaceV3.tabsById[v3MainTabId] ?? {
+                ...homeTab,
+                id: v3MainTabId,
+                kind: boundHomeSession ? 'session' : 'home',
+                ...(boundHomeSession ? { sessionId: boundHomeSession } : {}),
+              },
+            },
+            focusedGroupIdBySessionId: {
+              ...prevSpaceV3.focusedGroupIdBySessionId,
+              [v3SessionKey]:
+                prevSpaceV3.focusedGroupIdBySessionId[v3SessionKey] ?? 'g-1',
+            },
+          };
           return {
             activeSpaceKey: key,
             lastBotSpaceKey: key,
             spacesByKey: { ...state.spacesByKey, [key]: nextLayout },
+            spacesV3ByKey: { ...state.spacesV3ByKey, [key]: nextSpaceV3 },
           };
         });
         return homeTab;
@@ -998,6 +1543,31 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
         };
         commitSpaces((state) => {
           const { key, layout } = ensureBotSpace(state.spacesByKey, botId);
+          const prevSpaceV3 = ensureBotSpaceV3(state.spacesV3ByKey, key);
+          const nextV3Layout =
+            prevSpaceV3.layoutsBySessionId[sessionId] ??
+            createSinglePaneLayout(targetId);
+          const nextSpaceV3: BotSpaceV3 = {
+            ...prevSpaceV3,
+            activeSessionId: sessionId,
+            layoutsBySessionId: {
+              ...prevSpaceV3.layoutsBySessionId,
+              [sessionId]: nextV3Layout,
+            },
+            tabsById: {
+              ...prevSpaceV3.tabsById,
+              [targetId]: resultTab,
+            },
+            focusedGroupIdBySessionId: {
+              ...prevSpaceV3.focusedGroupIdBySessionId,
+              [sessionId]:
+                prevSpaceV3.focusedGroupIdBySessionId[sessionId] ?? 'g-1',
+            },
+          };
+          const v3AlreadyAligned =
+            prevSpaceV3.activeSessionId === sessionId &&
+            Boolean(prevSpaceV3.layoutsBySessionId[sessionId]) &&
+            prevSpaceV3.tabsById[targetId]?.title === title;
 
           // 1. 已在主分屏打开：原地复用并更新标题，绝不重复
           const inPrimary = layout.primary.tabs.find(
@@ -1012,7 +1582,8 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
               layout.focusedPane === 'primary' &&
               inPrimary.title === title &&
               inPrimary.botId === botId &&
-              inPrimary.sessionId === sessionId;
+              inPrimary.sessionId === sessionId &&
+              v3AlreadyAligned;
             if (alreadyActive) {
               resultTab = inPrimary;
               return null;
@@ -1036,6 +1607,13 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
                   focusedPane: 'primary',
                 },
               },
+              spacesV3ByKey: {
+                ...state.spacesV3ByKey,
+                [key]: {
+                  ...nextSpaceV3,
+                  tabsById: { ...nextSpaceV3.tabsById, [targetId]: updated },
+                },
+              },
             };
           }
 
@@ -1052,7 +1630,8 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
               layout.focusedPane === 'secondary' &&
               inSecondary.title === title &&
               inSecondary.botId === botId &&
-              inSecondary.sessionId === sessionId;
+              inSecondary.sessionId === sessionId &&
+              v3AlreadyAligned;
             if (alreadyActive) {
               resultTab = inSecondary;
               return null;
@@ -1081,6 +1660,13 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
                   focusedPane: 'secondary',
                 },
               },
+              spacesV3ByKey: {
+                ...state.spacesV3ByKey,
+                [key]: {
+                  ...nextSpaceV3,
+                  tabsById: { ...nextSpaceV3.tabsById, [targetId]: updated },
+                },
+              },
             };
           }
 
@@ -1103,6 +1689,10 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
                   focusedPane: 'secondary',
                 },
               },
+              spacesV3ByKey: {
+                ...state.spacesV3ByKey,
+                [key]: nextSpaceV3,
+              },
             };
           }
 
@@ -1121,6 +1711,10 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
                 focusedPane: 'primary',
               },
             },
+            spacesV3ByKey: {
+              ...state.spacesV3ByKey,
+              [key]: nextSpaceV3,
+            },
           };
         });
         return resultTab;
@@ -1136,6 +1730,23 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
         };
         commitSpaces((state) => {
           const { key, layout } = ensureBotSpace(state.spacesByKey, botId);
+          const prevSpaceV3 = ensureBotSpaceV3(state.spacesV3ByKey, key);
+          const nextSpaceV3: BotSpaceV3 = {
+            ...prevSpaceV3,
+            activeSessionId: draftTab.id,
+            layoutsBySessionId: {
+              ...prevSpaceV3.layoutsBySessionId,
+              [draftTab.id]: createSinglePaneLayout(draftTab.id),
+            },
+            tabsById: {
+              ...prevSpaceV3.tabsById,
+              [draftTab.id]: draftTab,
+            },
+            focusedGroupIdBySessionId: {
+              ...prevSpaceV3.focusedGroupIdBySessionId,
+              [draftTab.id]: 'g-1',
+            },
+          };
           const targetPane: SpacePaneKey =
             pane ??
             (layout.secondary && layout.focusedPane === 'secondary'
@@ -1158,6 +1769,10 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
                   focusedPane: 'secondary',
                 },
               },
+              spacesV3ByKey: {
+                ...state.spacesV3ByKey,
+                [key]: nextSpaceV3,
+              },
             };
           }
           const nextPrimary = normalizeBotPrimaryPane(botId, {
@@ -1174,6 +1789,10 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
                 primary: nextPrimary,
                 focusedPane: 'primary',
               },
+            },
+            spacesV3ByKey: {
+              ...state.spacesV3ByKey,
+              [key]: nextSpaceV3,
             },
           };
         });
@@ -1495,6 +2114,40 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
             sessionId: session.sessionId,
           };
 
+          const promoteInV3 = (prevSpace: BotSpaceV3): BotSpaceV3 => {
+            let nextLayouts = { ...prevSpace.layoutsBySessionId };
+            let nextFocused = { ...prevSpace.focusedGroupIdBySessionId };
+            let nextTabs = { ...prevSpace.tabsById, [nextTab.id]: nextTab };
+            const draftLayout = nextLayouts[draftTabId];
+            if (draftLayout) {
+              nextLayouts[session.sessionId] = renameTabIdInLayout(
+                draftLayout,
+                draftTabId,
+                nextTab.id,
+              );
+              nextLayouts = omitRecordKey(nextLayouts, draftTabId);
+              if (nextFocused[draftTabId]) {
+                nextFocused[session.sessionId] = nextFocused[draftTabId];
+                nextFocused = omitRecordKey(nextFocused, draftTabId);
+              }
+            } else if (!nextLayouts[session.sessionId]) {
+              nextLayouts[session.sessionId] = createSinglePaneLayout(
+                nextTab.id,
+              );
+              nextFocused[session.sessionId] = 'g-1';
+            }
+            nextTabs = omitRecordKey(nextTabs, draftTabId);
+            return pruneUnreferencedSpaceV3Tabs({
+              activeSessionId:
+                prevSpace.activeSessionId === draftTabId
+                  ? session.sessionId
+                  : prevSpace.activeSessionId,
+              layoutsBySessionId: nextLayouts,
+              tabsById: nextTabs,
+              focusedGroupIdBySessionId: nextFocused,
+            });
+          };
+
           const primaryIdx = layout.primary.tabs.findIndex(
             (tab) => tab.id === draftTabId,
           );
@@ -1514,6 +2167,10 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
               spacesByKey: {
                 ...state.spacesByKey,
                 [key]: { ...layout, primary: nextPrimary },
+              },
+              spacesV3ByKey: {
+                ...state.spacesV3ByKey,
+                [key]: promoteInV3(ensureBotSpaceV3(state.spacesV3ByKey, key)),
               },
             };
           }
@@ -1540,6 +2197,12 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
                           : layout.secondary.activeTabId,
                     },
                   },
+                },
+                spacesV3ByKey: {
+                  ...state.spacesV3ByKey,
+                  [key]: promoteInV3(
+                    ensureBotSpaceV3(state.spacesV3ByKey, key),
+                  ),
                 },
               };
             }
@@ -1658,6 +2321,30 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
 
         commitSpaces((state) => {
           const { key, layout } = ensureBotSpace(state.spacesByKey, botId);
+          const prevSpaceV3 = ensureBotSpaceV3(state.spacesV3ByKey, key);
+          const { sessionKey: targetSessionKey, mainTab } =
+            resolveActiveSessionKeyForSpace(
+              state,
+              botId,
+              layout,
+              prevSpaceV3,
+              input.sessionId ?? input.forkTab?.sourceSessionId ?? null,
+            );
+          const withV3 = (
+            patch: Partial<WorkbenchState>,
+            tabForV3: SpaceTab,
+          ): Partial<WorkbenchState> => ({
+            ...patch,
+            spacesV3ByKey: {
+              ...state.spacesV3ByKey,
+              [key]: upsertToolTabInSpaceV3(
+                prevSpaceV3,
+                targetSessionKey,
+                tabForV3,
+                mainTab,
+              ),
+            },
+          });
           const nextActiveSpaceKey = preserveSpace ? state.activeSpaceKey : key;
           const nextLastBotSpaceKey = preserveSpace
             ? state.lastBotSpaceKey
@@ -1676,27 +2363,32 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
             );
             if (existingSecondaryOrigin && layout.secondary) {
               resolvedTab = mergeExistingTab(existingSecondaryOrigin);
-              return {
-                activeSpaceKey: nextActiveSpaceKey,
-                lastBotSpaceKey: nextLastBotSpaceKey,
-                spacesByKey: {
-                  ...state.spacesByKey,
-                  [key]: {
-                    ...layout,
-                    secondary: {
-                      tabs: layout.secondary.tabs.map((tab) =>
-                        tab.id === existingSecondaryOrigin.id
-                          ? resolvedTab
-                          : tab,
-                      ),
-                      activeTabId: shouldFocus
-                        ? resolvedTab.id
-                        : layout.secondary.activeTabId,
+              return withV3(
+                {
+                  activeSpaceKey: nextActiveSpaceKey,
+                  lastBotSpaceKey: nextLastBotSpaceKey,
+                  spacesByKey: {
+                    ...state.spacesByKey,
+                    [key]: {
+                      ...layout,
+                      secondary: {
+                        tabs: layout.secondary.tabs.map((tab) =>
+                          tab.id === existingSecondaryOrigin.id
+                            ? resolvedTab
+                            : tab,
+                        ),
+                        activeTabId: shouldFocus
+                          ? resolvedTab.id
+                          : layout.secondary.activeTabId,
+                      },
+                      focusedPane: shouldFocus
+                        ? 'secondary'
+                        : layout.focusedPane,
                     },
-                    focusedPane: shouldFocus ? 'secondary' : layout.focusedPane,
                   },
                 },
-              };
+                resolvedTab,
+              );
             }
           }
 
@@ -1706,50 +2398,56 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
           );
           if (matchPrimary && pane !== 'secondary') {
             resolvedTab = mergeExistingTab(matchPrimary);
-            return {
-              activeSpaceKey: nextActiveSpaceKey,
-              lastBotSpaceKey: nextLastBotSpaceKey,
-              spacesByKey: {
-                ...state.spacesByKey,
-                [key]: {
-                  ...layout,
-                  primary: {
-                    tabs: layout.primary.tabs.map((tab) =>
-                      tab.id === computedId ? resolvedTab : tab,
-                    ),
-                    activeTabId: shouldFocus
-                      ? computedId
-                      : layout.primary.activeTabId,
+            return withV3(
+              {
+                activeSpaceKey: nextActiveSpaceKey,
+                lastBotSpaceKey: nextLastBotSpaceKey,
+                spacesByKey: {
+                  ...state.spacesByKey,
+                  [key]: {
+                    ...layout,
+                    primary: {
+                      tabs: layout.primary.tabs.map((tab) =>
+                        tab.id === computedId ? resolvedTab : tab,
+                      ),
+                      activeTabId: shouldFocus
+                        ? computedId
+                        : layout.primary.activeTabId,
+                    },
+                    focusedPane: shouldFocus ? 'primary' : layout.focusedPane,
                   },
-                  focusedPane: shouldFocus ? 'primary' : layout.focusedPane,
                 },
               },
-            };
+              resolvedTab,
+            );
           }
           const matchSecondary = layout.secondary?.tabs.find(
             (tab) => tab.id === computedId,
           );
           if (matchSecondary && layout.secondary && pane !== 'primary') {
             resolvedTab = mergeExistingTab(matchSecondary);
-            return {
-              activeSpaceKey: nextActiveSpaceKey,
-              lastBotSpaceKey: nextLastBotSpaceKey,
-              spacesByKey: {
-                ...state.spacesByKey,
-                [key]: {
-                  ...layout,
-                  secondary: {
-                    tabs: layout.secondary.tabs.map((tab) =>
-                      tab.id === computedId ? resolvedTab : tab,
-                    ),
-                    activeTabId: shouldFocus
-                      ? computedId
-                      : layout.secondary.activeTabId,
+            return withV3(
+              {
+                activeSpaceKey: nextActiveSpaceKey,
+                lastBotSpaceKey: nextLastBotSpaceKey,
+                spacesByKey: {
+                  ...state.spacesByKey,
+                  [key]: {
+                    ...layout,
+                    secondary: {
+                      tabs: layout.secondary.tabs.map((tab) =>
+                        tab.id === computedId ? resolvedTab : tab,
+                      ),
+                      activeTabId: shouldFocus
+                        ? computedId
+                        : layout.secondary.activeTabId,
+                    },
+                    focusedPane: shouldFocus ? 'secondary' : layout.focusedPane,
                   },
-                  focusedPane: shouldFocus ? 'secondary' : layout.focusedPane,
                 },
               },
-            };
+              resolvedTab,
+            );
           }
 
           const targetPane: SpacePaneKey =
@@ -1784,22 +2482,25 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
               [...prevSecTabs, resolvedTab],
               nextSecActiveId,
             );
-            return {
-              activeSpaceKey: nextActiveSpaceKey,
-              lastBotSpaceKey: nextLastBotSpaceKey,
-              spacesByKey: {
-                ...state.spacesByKey,
-                [key]: {
-                  ...layout,
-                  primary: nextPrimary,
-                  secondary: {
-                    tabs: nextSecTabs,
-                    activeTabId: nextSecActiveId,
+            return withV3(
+              {
+                activeSpaceKey: nextActiveSpaceKey,
+                lastBotSpaceKey: nextLastBotSpaceKey,
+                spacesByKey: {
+                  ...state.spacesByKey,
+                  [key]: {
+                    ...layout,
+                    primary: nextPrimary,
+                    secondary: {
+                      tabs: nextSecTabs,
+                      activeTabId: nextSecActiveId,
+                    },
+                    focusedPane: shouldFocus ? 'secondary' : layout.focusedPane,
                   },
-                  focusedPane: shouldFocus ? 'secondary' : layout.focusedPane,
                 },
               },
-            };
+              resolvedTab,
+            );
           }
 
           const nextPrimaryActiveId = shouldFocus
@@ -1809,18 +2510,21 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
             tabs: [...layout.primary.tabs, resolvedTab],
             activeTabId: nextPrimaryActiveId,
           });
-          return {
-            activeSpaceKey: nextActiveSpaceKey,
-            lastBotSpaceKey: nextLastBotSpaceKey,
-            spacesByKey: {
-              ...state.spacesByKey,
-              [key]: {
-                ...layout,
-                primary: nextPrimary,
-                focusedPane: shouldFocus ? 'primary' : layout.focusedPane,
+          return withV3(
+            {
+              activeSpaceKey: nextActiveSpaceKey,
+              lastBotSpaceKey: nextLastBotSpaceKey,
+              spacesByKey: {
+                ...state.spacesByKey,
+                [key]: {
+                  ...layout,
+                  primary: nextPrimary,
+                  focusedPane: shouldFocus ? 'primary' : layout.focusedPane,
+                },
               },
             },
-          };
+            resolvedTab,
+          );
         });
         return resolvedTab;
       },
@@ -1874,6 +2578,31 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
             };
           }
 
+          const prevSpaceV3 = ensureBotSpaceV3(state.spacesV3ByKey, key);
+          const { sessionKey: ctxSessionKey, mainTab } =
+            resolveActiveSessionKeyForSpace(
+              state,
+              botId,
+              layout,
+              prevSpaceV3,
+              cleanSessionId ?? null,
+            );
+          let cleanedSpaceV3 = prevSpaceV3;
+          for (const existingTab of Object.values(prevSpaceV3.tabsById)) {
+            if (existingTab.kind === 'context' && existingTab.id !== targetId) {
+              cleanedSpaceV3 = removeTabFromSpaceV3(
+                cleanedSpaceV3,
+                existingTab.id,
+              );
+            }
+          }
+          const nextSpaceV3 = upsertToolTabInSpaceV3(
+            cleanedSpaceV3,
+            ctxSessionKey,
+            resolvedTab,
+            mainTab,
+          );
+
           if (targetPane === 'secondary') {
             const nextPrimary = normalizeBotPrimaryPane(botId, {
               tabs: filteredPrimary,
@@ -1915,6 +2644,10 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
                   focusedPane: 'secondary',
                 },
               },
+              spacesV3ByKey: {
+                ...state.spacesV3ByKey,
+                [key]: nextSpaceV3,
+              },
             };
           }
 
@@ -1948,6 +2681,10 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
                 focusedPane: 'primary',
               },
             },
+            spacesV3ByKey: {
+              ...state.spacesV3ByKey,
+              [key]: nextSpaceV3,
+            },
           };
         });
         return resolvedTab;
@@ -1957,6 +2694,80 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
         commitSpaces((state) => {
           const layout = state.spacesByKey[spaceKey];
           if (!layout) return null;
+          const prevSpaceV3 = state.spacesV3ByKey[spaceKey];
+          const buildV3SelectPatch = (): Partial<WorkbenchState> => {
+            if (!prevSpaceV3) return {};
+            const targetTab =
+              layout.primary.tabs.find((t) => t.id === tabId) ??
+              layout.secondary?.tabs.find((t) => t.id === tabId);
+            if (targetTab?.kind === 'home' && isBotSpaceKey(spaceKey)) {
+              const botId = spaceKey.slice(4);
+              const nextActive =
+                state.homeSessionIdByBotId[botId] ?? homeTabId(botId);
+              return {
+                spacesV3ByKey: {
+                  ...state.spacesV3ByKey,
+                  [spaceKey]: { ...prevSpaceV3, activeSessionId: nextActive },
+                },
+              };
+            }
+            if (targetTab?.kind === 'session' && targetTab.sessionId) {
+              return {
+                spacesV3ByKey: {
+                  ...state.spacesV3ByKey,
+                  [spaceKey]: {
+                    ...prevSpaceV3,
+                    activeSessionId: targetTab.sessionId,
+                  },
+                },
+              };
+            }
+            if (targetTab?.kind === 'draft') {
+              return {
+                spacesV3ByKey: {
+                  ...state.spacesV3ByKey,
+                  [spaceKey]: {
+                    ...prevSpaceV3,
+                    activeSessionId: targetTab.id,
+                  },
+                },
+              };
+            }
+            const nextLayouts = { ...prevSpaceV3.layoutsBySessionId };
+            const nextFocused = { ...prevSpaceV3.focusedGroupIdBySessionId };
+            let nextActiveSession = prevSpaceV3.activeSessionId;
+            let mutated = false;
+            for (const [sidKey, node] of Object.entries(nextLayouts)) {
+              const group = findGroupByTab(node, tabId);
+              if (!group) continue;
+              const updated = setActiveTabInGroup(node, group.id, tabId);
+              if (updated !== node) {
+                nextLayouts[sidKey] = updated;
+                mutated = true;
+              }
+              if (nextFocused[sidKey] !== group.id) {
+                nextFocused[sidKey] = group.id;
+                mutated = true;
+              }
+              if (!nextActiveSession) {
+                nextActiveSession = sidKey;
+                mutated = true;
+              }
+            }
+            if (!mutated) return {};
+            return {
+              spacesV3ByKey: {
+                ...state.spacesV3ByKey,
+                [spaceKey]: {
+                  ...prevSpaceV3,
+                  activeSessionId: nextActiveSession,
+                  layoutsBySessionId: nextLayouts,
+                  focusedGroupIdBySessionId: nextFocused,
+                },
+              },
+            };
+          };
+
           if (pane === 'secondary') {
             if (!layout.secondary) return null;
             if (!layout.secondary.tabs.some((tab) => tab.id === tabId)) {
@@ -1970,6 +2781,7 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
               return null;
             }
             return {
+              ...buildV3SelectPatch(),
               activeSpaceKey: spaceKey,
               ...(isBotSpaceKey(spaceKey) ? { lastBotSpaceKey: spaceKey } : {}),
               spacesByKey: {
@@ -1993,6 +2805,7 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
             return null;
           }
           return {
+            ...buildV3SelectPatch(),
             activeSpaceKey: spaceKey,
             ...(isBotSpaceKey(spaceKey) ? { lastBotSpaceKey: spaceKey } : {}),
             spacesByKey: {
@@ -2026,14 +2839,37 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
         let closedTab: SpaceTab | null = null;
         commitSpaces((state) => {
           const layout = state.spacesByKey[spaceKey];
-          if (!layout) return null;
+          const prevSpaceV3 = state.spacesV3ByKey[spaceKey];
+          const nextSpaceV3 = prevSpaceV3
+            ? removeTabFromSpaceV3(prevSpaceV3, tabId)
+            : undefined;
+          const v3Patch =
+            nextSpaceV3 && nextSpaceV3 !== prevSpaceV3
+              ? {
+                  spacesV3ByKey: {
+                    ...state.spacesV3ByKey,
+                    [spaceKey]: nextSpaceV3,
+                  },
+                }
+              : {};
+          if (!layout) {
+            return nextSpaceV3 && nextSpaceV3 !== prevSpaceV3 ? v3Patch : null;
+          }
 
           if (pane === 'secondary') {
-            if (!layout.secondary) return null;
+            if (!layout.secondary) {
+              return nextSpaceV3 && nextSpaceV3 !== prevSpaceV3
+                ? v3Patch
+                : null;
+            }
             const idx = layout.secondary.tabs.findIndex(
               (tab) => tab.id === tabId,
             );
-            if (idx < 0) return null;
+            if (idx < 0) {
+              return nextSpaceV3 && nextSpaceV3 !== prevSpaceV3
+                ? v3Patch
+                : null;
+            }
             const target = layout.secondary.tabs[idx];
             if (!target || target.pinned) return null;
             closedTab = target;
@@ -2043,6 +2879,7 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
             // 关闭右栏最后 1 个标签：自动收起恢复全宽单栏
             if (nextTabs.length === 0) {
               return {
+                ...v3Patch,
                 spacesByKey: {
                   ...state.spacesByKey,
                   [spaceKey]: {
@@ -2065,6 +2902,7 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
                   '')
                 : layout.secondary.activeTabId;
             return {
+              ...v3Patch,
               spacesByKey: {
                 ...state.spacesByKey,
                 [spaceKey]: {
@@ -2076,7 +2914,9 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
           }
 
           const idx = layout.primary.tabs.findIndex((tab) => tab.id === tabId);
-          if (idx < 0) return null;
+          if (idx < 0) {
+            return nextSpaceV3 && nextSpaceV3 !== prevSpaceV3 ? v3Patch : null;
+          }
           const target = layout.primary.tabs[idx];
           // 铁律：固定 Home 标签不可关闭
           if (!target || target.pinned || target.kind === 'home') {
@@ -2098,6 +2938,7 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
                 '')
               : layout.primary.activeTabId;
           return {
+            ...v3Patch,
             spacesByKey: {
               ...state.spacesByKey,
               [spaceKey]: {
@@ -2116,7 +2957,30 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
         let closedCount = 0;
         commitSpaces((state) => {
           const layout = state.spacesByKey[spaceKey];
-          if (!layout) return null;
+          const prevSpaceV3 = state.spacesV3ByKey[spaceKey];
+          let nextSpaceV3 = prevSpaceV3;
+          let closedInV3 = 0;
+          if (prevSpaceV3) {
+            let updatedV3 = prevSpaceV3;
+            for (const tab of Object.values(prevSpaceV3.tabsById)) {
+              if (!tab.pinned && tab.leaseId === targetLease) {
+                updatedV3 = removeTabFromSpaceV3(updatedV3, tab.id);
+                closedInV3 += 1;
+              }
+            }
+            nextSpaceV3 = updatedV3;
+          }
+          if (!layout) {
+            closedCount = closedInV3;
+            return closedInV3 > 0 && nextSpaceV3
+              ? {
+                  spacesV3ByKey: {
+                    ...state.spacesV3ByKey,
+                    [spaceKey]: nextSpaceV3,
+                  },
+                }
+              : null;
+          }
           const nextPrimaryTabs = layout.primary.tabs.filter((tab) => {
             if (!tab.pinned && tab.leaseId === targetLease) {
               closedCount += 1;
@@ -2133,7 +2997,8 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
                 return true;
               })
             : null;
-          if (closedCount === 0) return null;
+          if (closedCount === 0 && closedInV3 === 0) return null;
+          closedCount = Math.max(closedCount, closedInV3);
 
           const nextPrimaryActive = nextPrimaryTabs.some(
             (t) => t.id === layout.primary.activeTabId,
@@ -2167,6 +3032,14 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
                 focusedPane: nextSecondary ? layout.focusedPane : 'primary',
               },
             },
+            ...(nextSpaceV3 && nextSpaceV3 !== prevSpaceV3
+              ? {
+                  spacesV3ByKey: {
+                    ...state.spacesV3ByKey,
+                    [spaceKey]: nextSpaceV3,
+                  },
+                }
+              : {}),
           };
         });
         return closedCount;
@@ -2390,21 +3263,52 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
         commitSpaces((state) => {
           const layout = state.spacesByKey[spaceKey];
           if (!layout) return null;
+          const prevSpaceV3 = ensureBotSpaceV3(state.spacesV3ByKey, spaceKey);
+          const { sessionKey, mainTab } = resolveActiveSessionKeyForSpace(
+            state,
+            botId,
+            layout,
+            prevSpaceV3,
+          );
+          const mainTabId = protectedMainTabIdForSessionKey(sessionKey);
+          const currentV3Layout =
+            prevSpaceV3.layoutsBySessionId[sessionKey] ??
+            createSinglePaneLayout(mainTabId);
 
-          // 已分屏 -> 收起：将右栏标签无损并回左栏末尾
-          if (layout.secondary) {
+          // 已分屏 -> 收起：折叠回单格（无损保留所有已开工具标签在主格内，不杀死 PTY）
+          if (layout.secondary || countPanes(currentV3Layout) > 1) {
             const seen = new Set(layout.primary.tabs.map((tab) => tab.id));
-            const merged = [
-              ...layout.primary.tabs,
-              ...layout.secondary.tabs.filter((tab) => !seen.has(tab.id)),
-            ];
+            const merged = layout.secondary
+              ? [
+                  ...layout.primary.tabs,
+                  ...layout.secondary.tabs.filter((tab) => !seen.has(tab.id)),
+                ]
+              : layout.primary.tabs;
             const activeTabId =
-              layout.focusedPane === 'secondary'
+              layout.secondary && layout.focusedPane === 'secondary'
                 ? layout.secondary.activeTabId
                 : layout.primary.activeTabId;
             const nextPrimary = normalizeBotPrimaryPane(botId, {
               tabs: merged,
               activeTabId,
+            });
+            const collapsedLayout = compactLayoutToMaxPanes(
+              currentV3Layout,
+              mainTabId,
+              1,
+            );
+            const collapsedGroupId =
+              listGroups(collapsedLayout)[0]?.id ?? 'g-1';
+            const collapsedV3: BotSpaceV3 = pruneUnreferencedSpaceV3Tabs({
+              ...prevSpaceV3,
+              layoutsBySessionId: {
+                ...prevSpaceV3.layoutsBySessionId,
+                [sessionKey]: collapsedLayout,
+              },
+              focusedGroupIdBySessionId: {
+                ...prevSpaceV3.focusedGroupIdBySessionId,
+                [sessionKey]: collapsedGroupId,
+              },
             });
             return {
               spacesByKey: {
@@ -2416,18 +3320,24 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
                   focusedPane: 'primary',
                 },
               },
+              spacesV3ByKey: {
+                ...state.spacesV3ByKey,
+                [spaceKey]: collapsedV3,
+              },
             };
           }
 
-          // 单栏 -> 分屏：优先把当前激活的非 Home 标签（或最后一个非 Home 标签）挪入右栏，否则新建快捷终端
+          // 单栏 -> 分屏：优先把当前激活的非 Home 标签挪入右栏，否则新建快捷终端
           const primaryTabs = layout.primary.tabs;
           const activeTab = primaryTabs.find(
             (tab) => tab.id === layout.primary.activeTabId,
           );
           const candidate =
-            activeTab && !activeTab.pinned
+            activeTab && !activeTab.pinned && activeTab.id !== mainTabId
               ? activeTab
-              : [...primaryTabs].reverse().find((tab) => !tab.pinned);
+              : [...primaryTabs]
+                  .reverse()
+                  .find((tab) => !tab.pinned && tab.id !== mainTabId);
 
           if (candidate) {
             const idx = primaryTabs.findIndex((tab) => tab.id === candidate.id);
@@ -2456,6 +3366,15 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
                   focusedPane: 'secondary',
                 },
               },
+              spacesV3ByKey: {
+                ...state.spacesV3ByKey,
+                [spaceKey]: upsertToolTabInSpaceV3(
+                  prevSpaceV3,
+                  sessionKey,
+                  candidate,
+                  mainTab,
+                ),
+              },
             };
           }
 
@@ -2478,6 +3397,15 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
                 },
                 focusedPane: 'secondary',
               },
+            },
+            spacesV3ByKey: {
+              ...state.spacesV3ByKey,
+              [spaceKey]: upsertToolTabInSpaceV3(
+                prevSpaceV3,
+                sessionKey,
+                quickTerminal,
+                mainTab,
+              ),
             },
           };
         });
@@ -2505,33 +3433,62 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
       updateSpaceTab: (spaceKey, tabId, patch) => {
         commitSpaces((state) => {
           const layout = state.spacesByKey[spaceKey];
-          if (!layout) return null;
+          const prevSpaceV3 = state.spacesV3ByKey[spaceKey];
+          const existingV3Tab = prevSpaceV3?.tabsById[tabId];
           const existing =
-            layout.primary.tabs.find((tab) => tab.id === tabId) ??
-            layout.secondary?.tabs.find((tab) => tab.id === tabId);
-          if (!existing) return null;
+            layout?.primary.tabs.find((tab) => tab.id === tabId) ??
+            layout?.secondary?.tabs.find((tab) => tab.id === tabId);
+          if (!existing && !existingV3Tab) return null;
           const patchRecord = patch as Record<string, unknown>;
-          const existingRecord = existing as unknown as Record<string, unknown>;
-          const changed = Object.keys(patchRecord).some(
-            (k) => existingRecord[k] !== patchRecord[k],
-          );
-          if (!changed) return null;
-          const apply = (tabs: SpaceTab[]): SpaceTab[] =>
-            tabs.map((tab) => (tab.id === tabId ? { ...tab, ...patch } : tab));
-          const nextPrimaryTabs = apply(layout.primary.tabs);
-          const nextSecondary = layout.secondary
-            ? { ...layout.secondary, tabs: apply(layout.secondary.tabs) }
-            : null;
-          return {
-            spacesByKey: {
+          const compatChanged = existing
+            ? Object.keys(patchRecord).some(
+                (k) =>
+                  (existing as unknown as Record<string, unknown>)[k] !==
+                  patchRecord[k],
+              )
+            : false;
+          const v3Changed = existingV3Tab
+            ? Object.keys(patchRecord).some(
+                (k) =>
+                  (existingV3Tab as unknown as Record<string, unknown>)[k] !==
+                  patchRecord[k],
+              )
+            : false;
+          if (!compatChanged && !v3Changed) return null;
+
+          const out: Partial<WorkbenchState> = {};
+          if (layout && compatChanged) {
+            const apply = (tabs: SpaceTab[]): SpaceTab[] =>
+              tabs.map((tab) =>
+                tab.id === tabId ? { ...tab, ...patch } : tab,
+              );
+            out.spacesByKey = {
               ...state.spacesByKey,
               [spaceKey]: {
                 ...layout,
-                primary: { ...layout.primary, tabs: nextPrimaryTabs },
-                secondary: nextSecondary,
+                primary: {
+                  ...layout.primary,
+                  tabs: apply(layout.primary.tabs),
+                },
+                secondary: layout.secondary
+                  ? { ...layout.secondary, tabs: apply(layout.secondary.tabs) }
+                  : null,
               },
-            },
-          };
+            };
+          }
+          if (prevSpaceV3 && existingV3Tab && v3Changed) {
+            out.spacesV3ByKey = {
+              ...state.spacesV3ByKey,
+              [spaceKey]: {
+                ...prevSpaceV3,
+                tabsById: {
+                  ...prevSpaceV3.tabsById,
+                  [tabId]: { ...existingV3Tab, ...patch },
+                },
+              },
+            };
+          }
+          return out;
         });
       },
 
@@ -2600,7 +3557,57 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
             }
           }
 
-          if (!mutated) return null;
+          const nextSpacesV3: Record<SpaceKey, BotSpaceV3> = {};
+          let v3Mutated = false;
+          for (const [k, spaceV3] of Object.entries(state.spacesV3ByKey)) {
+            const sk = k as SpaceKey;
+            if (!isBotSpaceKey(sk) || !validBotIds.has(sk.slice(4))) {
+              v3Mutated = true;
+              continue;
+            }
+            if (!validSessionIds) {
+              nextSpacesV3[sk] = spaceV3;
+              continue;
+            }
+            let spaceChanged = false;
+            const nextLayouts: Record<string, LayoutNode> = {};
+            const nextFocused: Record<string, string> = {};
+            for (const [sessionKey, node] of Object.entries(
+              spaceV3.layoutsBySessionId,
+            )) {
+              const isTransient =
+                sessionKey.startsWith('home:') ||
+                sessionKey.startsWith('draft:');
+              if (!isTransient && !validSessionIds.has(sessionKey)) {
+                spaceChanged = true;
+                continue;
+              }
+              nextLayouts[sessionKey] = node;
+              if (spaceV3.focusedGroupIdBySessionId[sessionKey]) {
+                nextFocused[sessionKey] =
+                  spaceV3.focusedGroupIdBySessionId[sessionKey];
+              }
+            }
+            if (spaceChanged) {
+              v3Mutated = true;
+              nextSpacesV3[sk] = pruneUnreferencedSpaceV3Tabs({
+                ...spaceV3,
+                activeSessionId:
+                  spaceV3.activeSessionId &&
+                  !spaceV3.activeSessionId.startsWith('home:') &&
+                  !spaceV3.activeSessionId.startsWith('draft:') &&
+                  !validSessionIds.has(spaceV3.activeSessionId)
+                    ? null
+                    : spaceV3.activeSessionId,
+                layoutsBySessionId: nextLayouts,
+                focusedGroupIdBySessionId: nextFocused,
+              });
+            } else {
+              nextSpacesV3[sk] = spaceV3;
+            }
+          }
+
+          if (!mutated && !v3Mutated) return null;
           const nextActive =
             state.activeSpaceKey && state.activeSpaceKey in nextSpaces
               ? state.activeSpaceKey
@@ -2613,6 +3620,7 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
             activeSpaceKey: nextActive,
             lastBotSpaceKey: nextLastBot,
             spacesByKey: nextSpaces,
+            spacesV3ByKey: nextSpacesV3,
           };
         });
       },
@@ -2622,15 +3630,30 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
         let removedTabs: SpaceTab[] = [];
         commitSpaces((state) => {
           const layout = state.spacesByKey[key];
-          if (!layout) return null;
-          removedTabs = [
-            ...layout.primary.tabs,
-            ...(layout.secondary?.tabs ?? []),
-          ];
+          const spaceV3 = state.spacesV3ByKey[key];
+          if (!layout && !spaceV3) return null;
+          const seenIds = new Set<string>();
+          removedTabs = [];
+          for (const tab of [
+            ...(layout?.primary.tabs ?? []),
+            ...(layout?.secondary?.tabs ?? []),
+            ...Object.values(spaceV3?.tabsById ?? {}),
+          ]) {
+            if (!seenIds.has(tab.id)) {
+              seenIds.add(tab.id);
+              removedTabs.push(tab);
+            }
+          }
           const nextSpaces: Record<SpaceKey, BotSpaceLayout> = {};
           for (const [k, v] of Object.entries(state.spacesByKey)) {
             if (k !== key) {
               nextSpaces[k as SpaceKey] = v;
+            }
+          }
+          const nextSpacesV3: Record<SpaceKey, BotSpaceV3> = {};
+          for (const [k, v] of Object.entries(state.spacesV3ByKey)) {
+            if (k !== key) {
+              nextSpacesV3[k as SpaceKey] = v;
             }
           }
           return {
@@ -2639,6 +3662,7 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
             lastBotSpaceKey:
               state.lastBotSpaceKey === key ? null : state.lastBotSpaceKey,
             spacesByKey: nextSpaces,
+            spacesV3ByKey: nextSpacesV3,
           };
         });
         return removedTabs;
@@ -2650,7 +3674,7 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
         );
       },
 
-      // ---- 兼容旧调用方（平滑桥接至 Bot Spaces v2 + 精简右侧栏） ----
+      // ---- 兼容接口（平滑桥接至 Bot Spaces 与右侧检查器） ----
       toggleRpMax: () => {
         set((state) => ({ rpMax: !state.rpMax }));
       },
@@ -2697,7 +3721,7 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
       },
       openPanelTab: (tab) => {
         const state = get();
-        // Bot Spaces v2：工具类面板调用自动路由到当前激活 Bot Space 主工作区一等标签页
+        // 工具类面板调用自动路由到当前激活 Bot Space 主工作区一等标签页
         const activeBotId = extractBotIdFromSpaceKey(
           state.activeSpaceKey ?? state.lastBotSpaceKey,
         );
@@ -2930,6 +3954,11 @@ export const useActiveSpaceKey = () =>
 export const useLastBotSpaceKey = () =>
   useWorkbenchStore((s) => s.lastBotSpaceKey);
 export const useSpacesByKey = () => useWorkbenchStore((s) => s.spacesByKey);
+export const useSpacesV3ByKey = () => useWorkbenchStore((s) => s.spacesV3ByKey);
+export const useSpaceV3 = (spaceKey: SpaceKey | null): BotSpaceV3 | null =>
+  useWorkbenchStore((s) =>
+    spaceKey ? (s.spacesV3ByKey[spaceKey] ?? null) : null,
+  );
 export const useSpaceLayout = (
   spaceKey: SpaceKey | null,
 ): BotSpaceLayout | null =>
@@ -2970,7 +3999,13 @@ export const patchWorkbenchState = (patch: Partial<WorkbenchState>) => {
   useWorkbenchStore.setState(patch);
 };
 export const rehydrateWorkbenchSpaces = () => {
-  const hydrated = sanitizeWorkbenchSpacesSnapshot(readWorkbenchSpacesRaw());
+  const hydrated = hydrateWorkbenchSpacesWithV3Fallback({
+    readV2Raw: readWorkbenchSpacesRaw,
+    sanitizeTab: sanitizeSpaceTab,
+    sanitizeV2: sanitizeWorkbenchSpacesSnapshot,
+    createHomeTabFn: createHomeTab,
+    defaultRatio: SPLIT_RATIO_DEFAULT,
+  });
   useWorkbenchStore.setState(hydrated);
 };
 export const resetWorkbenchState = () => {

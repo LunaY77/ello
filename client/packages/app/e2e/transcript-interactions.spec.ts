@@ -218,7 +218,7 @@ test('frameless 3-level trace, 3-tier noise filter, turn rail, Reply quote bar, 
 
   // 6. Adding a second turn reveals TurnRail with 2 ticks and no vertical "第 X / Y 轮" counter
   const mainComposer = page
-    .getByTestId('space-pane-primary')
+    .getByTestId('split-pane-g-1')
     .getByRole('textbox', { name: '消息' });
   await mainComposer.click();
   await mainComposer.fill('继续核查第 2 轮权限边界');
@@ -236,7 +236,7 @@ test('frameless 3-level trace, 3-tier noise filter, turn rail, Reply quote bar, 
   expect(failures).toEqual([]);
 });
 
-test('btw side chat streaming, approval, Add to chat merge, lossless Promote, and side_chats strip', async ({
+test('btw side chat streaming, real inb_* approval, Add to chat merge, lossless Promote, and SideQuestionFoldRow', async ({
   page,
 }) => {
   mockOpenAI = await startMockOpenAIServer((ctx) => {
@@ -292,91 +292,56 @@ test('btw side chat streaming, approval, Add to chat merge, lossless Promote, an
 
   const failures = trackBrowserErrors(page, server.url);
 
-  // Bridge ForkThreadTab's fallback `apr-*` approval ID to the real Go `inb_*` pending inbox item.
-  // Temporary E2E shim for a tracked contract mismatch (fixed separately outside E2E-only PR scope):
-  // Go `core.go:744` emits `approval.requested` with `{ request_id, tool_name, arguments }` before
-  // `NewInboxInteractiveApprover` allocates `inb_*`, whereas `ForkThreadTab.tsx:415` expects `inbox_item_id`.
-  const activeServer = server;
-  await page.route(/\/v1\/inbox\/apr-[^/]+(\/resolve)?$/, async (route) => {
-    const req = route.request();
-    const pending = await activeServer.waitForPendingInbox(
-      (item) => item.kind === 'cmd' && item.bot_id === seeded.devLead.id,
-    );
-    if (req.url().endsWith('/resolve')) {
-      const body = req.postDataJSON() as Record<string, unknown> | null;
-      const idemKey =
-        req.headers()['idempotency-key'] ?? `e2e-btw-resolve-${Date.now()}`;
-      const resp = await activeServer.apiJson(
-        'POST',
-        `/v1/inbox/${pending.id}/resolve`,
-        body ?? {
-          kind: 'cmd',
-          decision: 'allow',
-          remember_scope: 'once',
-          decided_via: 'app',
-        },
-        { 'Idempotency-Key': idemKey },
-      );
-      await route.fulfill({
-        status: resp.status,
-        contentType: 'application/json',
-        json: resp.data,
-      });
-      return;
-    }
-    const resp = await activeServer.apiJson('GET', `/v1/inbox/${pending.id}`);
-    await route.fulfill({
-      status: resp.status,
-      contentType: 'application/json',
-      json: resp.data,
-    });
-  });
-
   await page.setViewportSize({ width: 1440, height: 900 });
   await connectToShell(page, server.url, server.token);
 
   await openBotHistoryChat(page, 'Dev Lead', 'AgentCatalog 权限审查');
 
-  // Open btw side chat from assistant message
+  // Open btw side chat from assistant message -> SideQuestionPane opens in right split pane
   await page.getByRole('button', { name: '从此回复分支' }).first().click();
-  const forkTab = page.getByTestId('fork-thread-tab');
-  await expect(forkTab).toBeVisible();
+  const sidePane = page.getByTestId('side-question-pane');
+  await expect(sidePane).toBeVisible();
 
-  // Session header side_chats strip reflects the active side chat
-  const sideChatsTrigger = page.getByTestId('side-chats-trigger');
-  await expect(sideChatsTrigger).toBeVisible();
-  await expect(sideChatsTrigger).toContainText('1');
+  // Main transcript renders a reopenable SideQuestionFoldRow
+  await expect(
+    page.locator('[data-testid^="side-question-fold-row-"]').first(),
+  ).toBeVisible();
 
-  // Trigger real Native inline approval inside btw side chat and allow it
-  const sideInput = forkTab.getByTestId('composer-editor');
+  // Trigger real Native inline approval inside btw side chat (real inb_* ID, zero apr-* shim) and allow it
+  const sideInput = sidePane.getByTestId('side-question-input');
   await sideInput.click();
   await sideInput.fill('帮我运行测试 pytest 验证一下');
   await sideInput.press('Enter');
-  const approvalCard = forkTab.getByTestId('side-chat-approval');
+  const approvalCard = sidePane.getByTestId('side-chat-approval');
   await expect(approvalCard).toBeVisible({ timeout: 20_000 });
+  await expect(approvalCard).toHaveAttribute('data-approval-id', /^inb_/);
   await approvalCard.getByRole('button', { name: '允许执行' }).click();
-  await expect(forkTab.getByText(/已执行你批准的检查命令/)).toBeVisible({
+  await expect(sidePane.getByText(/已执行你批准的检查命令/)).toBeVisible({
     timeout: 20_000,
   });
 
-  // Exit 1: Add to chat (KV-cache preserving tail append in main transcript)
-  await forkTab.getByRole('button', { name: '回并主对话' }).click();
-  await expect(page.getByTestId('merged-side-chat-notice')).toBeVisible();
-  await expect(forkTab.getByText(/结论已回并主对话尾部/).first()).toBeVisible();
+  // Exit 1: 带回结论 (KV-cache preserving tail append in main transcript via SideQuestionFoldRow)
+  await sidePane.getByTestId('side-question-merge-btn').click();
+  await expect(
+    sidePane.getByTestId('side-question-merged-notice'),
+  ).toBeVisible();
+  await expect(
+    page.locator('[data-testid^="side-question-conclusion-"]').first(),
+  ).toBeVisible();
 
-  // Open a second btw on wt-5-connectors and test Exit 2: lossless Promote
+  // Open a second btw on wt-5-connectors and test Exit 2: lossless 转成会话
   await openBotHistoryChat(page, 'Dev Lead', 'wt-5-connectors');
   await page.getByRole('button', { name: '从此回复分支' }).first().click();
-  const promoteTab = page.getByTestId('fork-thread-tab');
-  const promoteInput = promoteTab.getByTestId('composer-editor');
+  const promotePane = page.getByTestId('side-question-pane');
+  const promoteInput = promotePane.getByTestId('side-question-input');
   await promoteInput.click();
   await promoteInput.fill('将连接器重连退避改为指数退避是否更稳妥？');
   await promoteInput.press('Enter');
   await expect(
-    promoteTab.getByText(/主对话历史与前缀 KV Cache 保持纯净/),
+    promotePane.getByText(/主对话历史与前缀 KV Cache 保持纯净/),
   ).toBeVisible({ timeout: 20_000 });
 
-  await promoteTab.getByRole('button', { name: '转正会话' }).click();
+  await promotePane.getByTestId('side-question-promote-btn').click();
   const promotedBlock = page.getByTestId('promoted-side-chat-turns');
   await expect(promotedBlock).toBeVisible();
   await expect(
@@ -527,8 +492,9 @@ test('narrow 1024x720 3-pane header non-overlap, TurnRail gutter separation, mod
 
   // Send a second turn so TurnRail is active (>= 2 turns) when wide, while hidden below 440px center pane
   const primaryComposer = page
-    .getByTestId('space-pane-primary')
-    .getByRole('textbox', { name: '消息' });
+    .getByRole('main')
+    .getByRole('textbox', { name: '消息' })
+    .first();
   await primaryComposer.click();
   await primaryComposer.fill('补充第 2 轮窄屏布局校验');
   await primaryComposer.press('Enter');
@@ -540,34 +506,35 @@ test('narrow 1024x720 3-pane header non-overlap, TurnRail gutter separation, mod
   ).toBeVisible();
   await server.waitForSessionIdle(seeded.aclSessionId ?? '');
 
-  // Open btw side chat so all 3 panes + SideChatsPopover are active simultaneously at 1024x720
-  await page.getByRole('button', { name: '从此回复分支' }).first().click();
-  await expect(page.getByTestId('fork-thread-tab')).toBeVisible();
-
+  // Verify 1024x720 3-pane header non-overlap before opening narrow side-question overlay
   const header = page.getByRole('main').locator('header').first();
   const titleHeading = header.getByRole('heading', { level: 1 });
   const ownerPill = header.getByTestId('session-owner-pill');
-  const sideChatsTrigger = header.getByTestId('side-chats-trigger');
+  const noiseTrigger = header.getByTestId('noise-level-trigger');
   const handoffTrigger = header.getByTestId('handoff-trigger');
 
-  const [titleBox, ownerBox, sideBox, handoffBox] = await Promise.all([
+  const [titleBox, ownerBox, noiseBox, handoffBox] = await Promise.all([
     titleHeading.boundingBox(),
     ownerPill.boundingBox(),
-    sideChatsTrigger.boundingBox(),
+    noiseTrigger.boundingBox(),
     handoffTrigger.boundingBox(),
   ]);
 
   expect(titleBox).not.toBeNull();
   expect(ownerBox).not.toBeNull();
-  expect(sideBox).not.toBeNull();
+  expect(noiseBox).not.toBeNull();
   expect(handoffBox).not.toBeNull();
   expect(titleBox?.width ?? 0).toBeGreaterThan(40);
   expect((ownerBox?.x ?? 0) + (ownerBox?.width ?? 0)).toBeLessThanOrEqual(
-    (sideBox?.x ?? 0) + 1,
+    (noiseBox?.x ?? 0) + 1,
   );
   expect((handoffBox?.x ?? 0) + (handoffBox?.width ?? 0)).toBeLessThanOrEqual(
     1024,
   );
+
+  // Open btw side question at 1024x720 -> SideQuestionPane renders cleanly without clipping
+  await page.getByRole('button', { name: '从此回复分支' }).first().click();
+  await expect(page.getByTestId('side-question-pane')).toBeVisible();
 
   // TurnRail hides cleanly below 440px center pane width (zero overlap at 1024x720 3-pane)
   await expect(page.getByTestId('turn-rail')).toBeHidden();
@@ -781,7 +748,7 @@ test('clicking interactive file and Bot chips in Assistant Markdown opens CodeBr
   await expect(assistantBotChip).toBeVisible();
   await expect(assistantBotChip).toHaveText('Researcher');
 
-  // Click the file chip in the AI reply -> Bot Spaces v2 right split opens real permissions.py from Go server!
+  // Click the file chip in the AI reply -> right split opens real permissions.py from Go server!
   await assistantFileChip.click();
   await expect(page.getByText('SAFE_READ_TOOLS').first()).toBeVisible();
   await expect(page.getByText('PermissionMode').first()).toBeVisible();

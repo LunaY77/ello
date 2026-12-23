@@ -19,12 +19,13 @@ export {
   type TopChromeSlots,
 } from './shell-context';
 export {
-  SpaceTabBar,
+  WorkbenchTopBar,
+  WorkbenchTopBar as SpaceTabBar,
   type BackgroundProcessItem,
   type NewSpaceTabAction,
   type PendingCloseTerminalTarget,
   type SpaceBotMeta,
   type SpaceTabBarProps,
   type SpaceTabDragPayload,
-} from './SpaceTabBar';
+} from './WorkbenchTopBar';
 export { useMacTrafficLightInset } from './use-mac-traffic-lights';

@@ -4,7 +4,7 @@ import { useEffect, type ReactNode } from 'react';
 import { AppRail } from './AppRail';
 import { AppShell } from './AppShell';
 import { PageHeader } from './PageHeader';
-import { SpaceTabBar } from './SpaceTabBar';
+import { WorkbenchTopBar as SpaceTabBar } from './WorkbenchTopBar';
 
 import { getPrefsActions } from '@/store/prefs';
 import type { BotSpaceLayout } from '@/store/workbench';

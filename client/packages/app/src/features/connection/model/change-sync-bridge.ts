@@ -12,8 +12,10 @@ import {
   type Bootstrap,
   type Bot,
   type Connector,
+  type DelegationStatusApi,
   type GlobalDeltaEvent,
   type Session,
+  type SessionDelegationsResponse,
   type Sleep,
   type Visibility,
   type Watcher,
@@ -52,6 +54,35 @@ export interface ChangeSyncOptions {
 }
 
 const DEFAULT_HEALTH_INTERVAL = 15_000;
+
+const TERMINAL_RUN_ACTIVITY_STATES = new Set([
+  'completed',
+  'failed',
+  'cancelled',
+  'interrupted',
+]);
+
+function mapRunActivityStatusToDelegationStatus(
+  rawStatus: string,
+): DelegationStatusApi | null {
+  switch (rawStatus) {
+    case 'running':
+    case 'queued':
+    case 'waiting_for_peer':
+      return 'running';
+    case 'waiting_for_user':
+    case 'needs_you':
+      return 'needs_you';
+    case 'failed':
+      return 'failed';
+    case 'completed':
+    case 'cancelled':
+    case 'interrupted':
+      return 'completed';
+    default:
+      return null;
+  }
+}
 
 function patchSessionRecord(
   session: Session,
@@ -343,6 +374,130 @@ export class ChangeSyncBridge {
       const isUpdateOp = op === 'updated' || op === 'state_changed';
 
       if (
+        delta.event === 'run.activity' ||
+        (entity === 'run' && op === 'activity')
+      ) {
+        const sid =
+          (typeof payload.session_id === 'string' &&
+            payload.session_id.trim()) ||
+          scope.session_id ||
+          '';
+        const parentSid =
+          (typeof payload.parent_session_id === 'string' &&
+            payload.parent_session_id.trim()) ||
+          scope.parent_session_id ||
+          '';
+        const runId =
+          (typeof payload.run_id === 'string' && payload.run_id.trim()) ||
+          scope.run_id ||
+          id;
+        const rawStatus =
+          typeof payload.status === 'string' ? payload.status.trim() : '';
+        const currentActivity =
+          typeof payload.current_activity === 'string'
+            ? payload.current_activity
+            : '';
+        const isTerminal = TERMINAL_RUN_ACTIVITY_STATES.has(rawStatus);
+
+        if (sid) {
+          qc.setQueryData<Session>(queryKeys.session(sid), (prev) => {
+            if (!prev) return prev;
+            if (isTerminal) {
+              if (!prev.active_run) return prev;
+              if (runId && prev.active_run.id !== runId) return prev;
+              return { ...prev, active_run: null };
+            }
+            const nextStatus =
+              rawStatus === 'running' ||
+              rawStatus === 'queued' ||
+              rawStatus === 'waiting_for_user' ||
+              rawStatus === 'waiting_for_peer' ||
+              rawStatus === 'interrupted'
+                ? rawStatus
+                : (prev.active_run?.status ?? 'running');
+            return {
+              ...prev,
+              active_run: {
+                id: prev.active_run?.id ?? runId,
+                status: nextStatus,
+                started_at: prev.active_run?.started_at ?? delta.at,
+                current_activity:
+                  currentActivity || prev.active_run?.current_activity || null,
+              },
+            };
+          });
+
+          const nextDelegationStatus =
+            mapRunActivityStatusToDelegationStatus(rawStatus);
+          const patchDelegationList = (
+            prev: SessionDelegationsResponse | undefined,
+          ): SessionDelegationsResponse | undefined => {
+            if (!prev?.items.length) return prev;
+            let changed = false;
+            const nextItems: SessionDelegationsResponse['items'] = [];
+            for (const item of prev.items) {
+              if (item.session_id !== sid) {
+                nextItems.push(item);
+                continue;
+              }
+              const resolvedStatus = nextDelegationStatus ?? item.status;
+              const resolvedActivity = currentActivity || item.current_activity;
+              if (
+                item.status === resolvedStatus &&
+                item.current_activity === resolvedActivity
+              ) {
+                nextItems.push(item);
+                continue;
+              }
+              changed = true;
+              nextItems.push({
+                ...item,
+                status: resolvedStatus,
+                current_activity: resolvedActivity,
+                ...(resolvedStatus !== 'needs_you'
+                  ? { pending_decision: null }
+                  : {}),
+              });
+            }
+            return changed ? { ...prev, items: nextItems } : prev;
+          };
+
+          if (parentSid) {
+            const existingParentList =
+              qc.getQueryData<SessionDelegationsResponse>(
+                queryKeys.sessionDelegations(parentSid),
+              );
+            const hasEntry = existingParentList?.items.some(
+              (item) => item.session_id === sid,
+            );
+            qc.setQueryData<SessionDelegationsResponse>(
+              queryKeys.sessionDelegations(parentSid),
+              patchDelegationList,
+            );
+            if (
+              !hasEntry ||
+              nextDelegationStatus === 'needs_you' ||
+              isTerminal
+            ) {
+              void qc.invalidateQueries({
+                queryKey: queryKeys.sessionDelegations(parentSid),
+              });
+            }
+          } else {
+            qc.setQueriesData<SessionDelegationsResponse>(
+              {
+                predicate: (q) =>
+                  q.queryKey[0] === 'session' &&
+                  q.queryKey[2] === 'delegations',
+              },
+              patchDelegationList,
+            );
+          }
+        }
+        continue;
+      }
+
+      if (
         delta.event === 'workbench.command' ||
         entity === 'workbench' ||
         entity === 'workbench_command' ||
@@ -475,6 +630,14 @@ export class ChangeSyncBridge {
           if (sid) {
             void qc.invalidateQueries({ queryKey: queryKeys.session(sid) });
             void qc.invalidateQueries({ queryKey: queryKeys.transcript(sid) });
+            void qc.invalidateQueries({
+              queryKey: queryKeys.sessionDelegations(sid),
+            });
+          }
+          if (scope.parent_session_id) {
+            void qc.invalidateQueries({
+              queryKey: queryKeys.sessionDelegations(scope.parent_session_id),
+            });
           }
           if (scope.bot_id) {
             void qc.invalidateQueries({
@@ -546,6 +709,10 @@ export class ChangeSyncBridge {
           needsBots = true;
           void qc.invalidateQueries({ queryKey: ['inbox'] });
           void qc.invalidateQueries({ queryKey: workItemQueryKeys.all() });
+          void qc.invalidateQueries({
+            predicate: (q) =>
+              q.queryKey[0] === 'session' && q.queryKey[2] === 'delegations',
+          });
           break;
         }
         case 'work_item': {
@@ -674,6 +841,10 @@ export class ChangeSyncBridge {
               queryKey: queryKeys.swarmMessages(swarmId),
             });
           }
+          void qc.invalidateQueries({
+            predicate: (q) =>
+              q.queryKey[0] === 'session' && q.queryKey[2] === 'delegations',
+          });
           break;
         }
         case 'device': {
@@ -781,6 +952,7 @@ export class ChangeSyncBridge {
                 {
                   action: 'open_tab',
                   bot_id: fallbackBotId,
+                  ...(sid ? { session_id: sid } : {}),
                   tab_kind: 'browser',
                   browser_tab_id: browserTabId,
                   ...(effectiveUrl ? { url: effectiveUrl } : {}),
@@ -792,6 +964,7 @@ export class ChangeSyncBridge {
                   fallbackBotId,
                   fallbackBotName:
                     matchedBot?.name ?? cachedSession?.bot_name ?? null,
+                  fallbackSessionId: sid ?? null,
                 },
               );
             }

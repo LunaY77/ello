@@ -17,6 +17,8 @@ import {
   SPLIT_RATIO_RESET,
   WORKBENCH_SPACES_STORAGE_KEY,
 } from './workbench';
+import { countPanes } from './workbench-layout';
+import { WORKBENCH_V3_STORAGE_KEY } from './workbench-migration';
 
 beforeEach(() => {
   localStorage.clear();
@@ -28,7 +30,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe('workbench store (Bot Spaces v2)', () => {
+describe('workbench store (Bot Spaces & per-session split)', () => {
   it('enforces Home dedup, pinned immutability, and non-crossable reorder', () => {
     const actions = getWorkbenchActions();
     const key = botSpaceKey('bot_alpha');
@@ -172,10 +174,10 @@ describe('workbench store (Bot Spaces v2)', () => {
       draft2.id,
     ]);
 
-    // Debounced persist fires after 200ms and strips unsent draft2
-    expect(localStorage.getItem(WORKBENCH_SPACES_STORAGE_KEY)).toBeNull();
+    // Debounced persist fires after 200ms into workbench storage and strips unsent draft2
+    expect(localStorage.getItem(WORKBENCH_V3_STORAGE_KEY)).toBeNull();
     vi.advanceTimersByTime(SPACES_PERSIST_DEBOUNCE_MS);
-    const raw = localStorage.getItem(WORKBENCH_SPACES_STORAGE_KEY);
+    const raw = localStorage.getItem(WORKBENCH_V3_STORAGE_KEY);
     expect(raw).not.toBeNull();
 
     resetWorkbenchState();
@@ -188,26 +190,47 @@ describe('workbench store (Bot Spaces v2)', () => {
     ]);
   });
 
-  it('handles 2-pane split toggle, cross-pane drag, ratio clamping/reset, and auto-collapse', () => {
+  it('handles split toggle, cross-pane move, ratio clamping/reset, and auto-collapse', () => {
     const actions = getWorkbenchActions();
     const key = botSpaceKey('bot_split');
     actions.openHomeTab('bot_split');
-    const termTab = actions.openToolTab('bot_split', {
-      kind: 'terminal',
-      title: 'Term 1',
-    });
-    const fileTab = actions.openToolTab('bot_split', {
-      kind: 'file',
-      filePath: 'src/app.ts',
-      title: 'app.ts',
-    });
+    const termTab = actions.openToolTab(
+      'bot_split',
+      {
+        kind: 'terminal',
+        title: 'Term 1',
+      },
+      'secondary',
+    );
+    const fileTab = actions.openToolTab(
+      'bot_split',
+      {
+        kind: 'file',
+        filePath: 'src/app.ts',
+        title: 'app.ts',
+      },
+      'secondary',
+    );
 
-    // Toggle split opens secondary pane at default ratio 0.52 with active non-pinned tab
-    actions.toggleSplit(key);
     let layout = getWorkbenchState().spacesByKey[key];
     expect(layout?.secondary).not.toBeNull();
-    expect(layout?.secondary?.tabs[0]?.id).toBe(fileTab.id);
+    expect(layout?.secondary?.tabs.some((t) => t.id === fileTab.id)).toBe(true);
     expect(layout?.splitRatio).toBe(SPLIT_RATIO_DEFAULT);
+
+    // Toggle split collapses 2-pane back into 1 pane while preserving all open tool tabs
+    actions.toggleSplit(key);
+    expect(getWorkbenchState().spacesByKey[key]?.secondary).toBeNull();
+    const collapsedV3 =
+      getWorkbenchState().spacesV3ByKey[key]?.layoutsBySessionId[
+        'home:bot_split'
+      ];
+    expect(collapsedV3 && countPanes(collapsedV3)).toBe(1);
+
+    // Toggle split again re-opens secondary pane with active non-pinned tab
+    actions.toggleSplit(key);
+    layout = getWorkbenchState().spacesByKey[key];
+    expect(layout?.secondary).not.toBeNull();
+    expect(layout?.secondary?.tabs[0]?.id).toBe(fileTab.id);
 
     // Clamp splitRatio to [0.3, 0.7] and reset to 0.5
     actions.setSplitRatio(key, 0.1);
@@ -247,7 +270,7 @@ describe('workbench store (Bot Spaces v2)', () => {
     expect(getWorkbenchState().spacesByKey[key]?.secondary).toBeNull();
     expect(getWorkbenchState().spacesByKey[key]?.focusedPane).toBe('primary');
 
-    // Dragging a non-pinned primary tab into secondary when single-pane auto-opens split
+    // Moving a non-pinned primary tab into secondary when single-pane auto-opens split
     const docTab = actions.openToolTab('bot_split', {
       kind: 'file',
       filePath: 'README.md',
@@ -256,6 +279,101 @@ describe('workbench store (Bot Spaces v2)', () => {
     actions.moveTabAcrossPanes(key, 'primary', docTab.id, 'secondary');
     expect(getWorkbenchState().spacesByKey[key]?.secondary?.tabs[0]?.id).toBe(
       docTab.id,
+    );
+  });
+
+  it('hydrates compatible storage snapshot cleanly while retaining fallback key and isolates per-session layouts', () => {
+    const botKey = botSpaceKey('bot_mig');
+    const v2Raw = JSON.stringify({
+      version: 2,
+      activeSpaceKey: botKey,
+      lastBotSpaceKey: botKey,
+      inspectorTab: 'memory',
+      spacesByKey: {
+        [botKey]: {
+          primary: {
+            tabs: [
+              {
+                id: 'home:bot_mig',
+                kind: 'home',
+                botId: 'bot_mig',
+                title: 'Home',
+                pinned: true,
+              },
+              {
+                id: 'session:s_a',
+                kind: 'session',
+                botId: 'bot_mig',
+                sessionId: 's_a',
+                title: 'Session A',
+              },
+            ],
+            activeTabId: 'session:s_a',
+          },
+          secondary: {
+            tabs: [
+              {
+                id: 'file:README.md',
+                kind: 'file',
+                filePath: 'README.md',
+                title: 'README.md',
+                sessionId: 's_a',
+              },
+            ],
+            activeTabId: 'file:README.md',
+          },
+          splitRatio: 0.55,
+          focusedPane: 'primary',
+        },
+      },
+    });
+    localStorage.setItem(WORKBENCH_SPACES_STORAGE_KEY, v2Raw);
+
+    resetWorkbenchState();
+    rehydrateWorkbenchSpaces();
+
+    // Fallback storage key MUST remain intact while current storage key is written
+    expect(localStorage.getItem(WORKBENCH_SPACES_STORAGE_KEY)).toBe(v2Raw);
+    expect(localStorage.getItem(WORKBENCH_V3_STORAGE_KEY)).not.toBeNull();
+    const spaceV3 = getWorkbenchState().spacesV3ByKey[botKey];
+    expect(spaceV3?.activeSessionId).toBe('s_a');
+    expect(
+      spaceV3?.layoutsBySessionId.s_a &&
+        countPanes(spaceV3.layoutsBySessionId.s_a),
+    ).toBe(2);
+
+    // Opening a second session s_b starts with its own clean 1-pane layout without inheriting s_a's file tab
+    const actions = getWorkbenchActions();
+    actions.openSessionTab({
+      botId: 'bot_mig',
+      sessionId: 's_b',
+      title: 'Session B',
+    });
+    const afterB = getWorkbenchState().spacesV3ByKey[botKey];
+    expect(afterB?.activeSessionId).toBe('s_b');
+    expect(
+      afterB?.layoutsBySessionId.s_b &&
+        countPanes(afterB.layoutsBySessionId.s_b),
+    ).toBe(1);
+    expect(
+      afterB?.layoutsBySessionId.s_a &&
+        countPanes(afterB.layoutsBySessionId.s_a),
+    ).toBe(2);
+
+    // Opening a delegation_peek tab attaches cleanly to s_b without affecting s_a
+    actions.openSessionDelegationPeekTab('bot_mig', 's_b', {
+      delegationId: 'del_1',
+      childSessionId: 's_child_1',
+      title: 'Inspect auth',
+      botName: 'Researcher',
+    });
+    const afterPeek = getWorkbenchState().spacesV3ByKey[botKey];
+    expect(
+      afterPeek?.layoutsBySessionId.s_b &&
+        countPanes(afterPeek.layoutsBySessionId.s_b),
+    ).toBe(2);
+    expect(afterPeek?.tabsById['delegation:s_child_1']?.kind).toBe(
+      'delegation_peek',
     );
   });
 

@@ -9,6 +9,17 @@ export {
   type ContextPopoverProps,
 } from './components/composer/ContextPopover';
 export {
+  DelegatedSessionPeekPane,
+  LiveDelegationPeekPane,
+  LiveDelegationPill,
+  LiveDelegationPopover,
+  mapApiDelegationToLiveItem,
+  type DelegatedSessionPeekPaneProps,
+  type LiveDelegationItem,
+  type LiveDelegationPeekPaneProps,
+  type LiveDelegationPillProps,
+} from './components/delegation';
+export {
   NewSessionView,
   type NewSessionViewProps,
 } from './components/NewSessionView';

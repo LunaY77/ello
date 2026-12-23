@@ -4,6 +4,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
 import {
+  getBrowserSessionSnapshot,
+  setBrowserSessionSnapshot,
+} from '../model/browser-session-store';
+
+import {
   HIDDEN_BROWSER_BOUNDS,
   collectObservedLayoutElements,
   computeNormalizedBounds,
@@ -88,6 +93,7 @@ import {
   useActiveSpaceKey,
   useRpMax,
   useSpaceLayout,
+  useSpaceV3,
 } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
@@ -233,6 +239,14 @@ export function BrowserTab({
   const defaultBrowserTabId =
     browserTabIdProp ?? (sessionId ? `btab_${sessionId}` : 'btab_default');
 
+  const restoredSnapshot = useMemo(
+    () =>
+      initialTabs && initialTabs.length > 0
+        ? undefined
+        : getBrowserSessionSnapshot(defaultBrowserTabId),
+    [defaultBrowserTabId, initialTabs],
+  );
+
   const [subTabs, setSubTabs] = useState<InternalSubTab[]>(() => {
     if (initialTabs && initialTabs.length > 0) {
       return initialTabs.map((item) => ({
@@ -241,11 +255,18 @@ export function BrowserTab({
         title: item.title ?? '',
       }));
     }
+    if (restoredSnapshot && restoredSnapshot.subTabs.length > 0) {
+      return restoredSnapshot.subTabs;
+    }
     return [{ browser_tab_id: defaultBrowserTabId, url, title: '' }];
   });
-  const [activeSubTabId, setActiveSubTabId] = useState<string>(
-    () => initialTabs?.[0]?.browser_tab_id ?? defaultBrowserTabId,
-  );
+  const [activeSubTabId, setActiveSubTabId] = useState<string>(() => {
+    if (initialTabs?.[0]?.browser_tab_id) return initialTabs[0].browser_tab_id;
+    if (restoredSnapshot?.activeSubTabId) {
+      return restoredSnapshot.activeSubTabId;
+    }
+    return defaultBrowserTabId;
+  });
 
   const activeSubTab =
     subTabs.find((tab) => tab.browser_tab_id === activeSubTabId) ?? subTabs[0];
@@ -257,12 +278,21 @@ export function BrowserTab({
 
   const [urlInput, setUrlInput] = useState(effectiveUrl);
   const [urlError, setUrlError] = useState<string | null>(null);
-  const [history, setHistory] = useState<string[]>(() =>
-    effectiveUrl.trim() ? [effectiveUrl] : [],
-  );
-  const [historyIndex, setHistoryIndex] = useState(() =>
-    effectiveUrl.trim() ? 0 : -1,
-  );
+  const [history, setHistory] = useState<string[]>(() => {
+    if (restoredSnapshot && restoredSnapshot.history.length > 0) {
+      return restoredSnapshot.history;
+    }
+    return effectiveUrl.trim() ? [effectiveUrl] : [];
+  });
+  const [historyIndex, setHistoryIndex] = useState(() => {
+    if (restoredSnapshot && restoredSnapshot.history.length > 0) {
+      return Math.min(
+        restoredSnapshot.historyIndex,
+        restoredSnapshot.history.length - 1,
+      );
+    }
+    return effectiveUrl.trim() ? 0 : -1;
+  });
   const [desktopCanGoBack, setDesktopCanGoBack] = useState(false);
   const [desktopCanGoForward, setDesktopCanGoForward] = useState(false);
   const [loading, setLoading] = useState(initialLoading);
@@ -274,9 +304,13 @@ export function BrowserTab({
   const [devtoolsOpen, setDevtoolsOpen] = useState(initialDevToolsOpen);
   const [capturingScreenshot, setCapturingScreenshot] = useState(false);
   const [controlOwner, setControlOwner] = useState<BrowserControlOwner>(
-    handoffProp ? 'human' : initialControlOwner,
+    handoffProp
+      ? 'human'
+      : (restoredSnapshot?.controlOwner ?? initialControlOwner),
   );
-  const [controlEpoch, setControlEpoch] = useState<number>(initialControlEpoch);
+  const [controlEpoch, setControlEpoch] = useState<number>(
+    restoredSnapshot?.controlEpoch ?? initialControlEpoch,
+  );
   const [liveHandoff, setLiveHandoff] =
     useState<AttributedBrowserHandoffEvent | null>(handoffProp);
   const [handoffBusy, setHandoffBusy] = useState(false);
@@ -319,10 +353,35 @@ export function BrowserTab({
   const rpMax = useRpMax();
   const activeSpaceKey = useActiveSpaceKey();
   const activeSpaceLayout = useSpaceLayout(activeSpaceKey);
+  const activeSpaceV3 = useSpaceV3(activeSpaceKey);
   const activeSplitRatio = activeSpaceLayout?.splitRatio ?? null;
   const activeHasSecondary = Boolean(activeSpaceLayout?.secondary);
   const activePrimaryTabId = activeSpaceLayout?.primary.activeTabId ?? '';
   const activeSecondaryTabId = activeSpaceLayout?.secondary?.activeTabId ?? '';
+  const activeV3SessionLayout = activeSpaceV3?.activeSessionId
+    ? activeSpaceV3.layoutsBySessionId[activeSpaceV3.activeSessionId]
+    : null;
+
+  useEffect(() => {
+    if (initialTabs && initialTabs.length > 0) return;
+    setBrowserSessionSnapshot(defaultBrowserTabId, {
+      subTabs,
+      activeSubTabId,
+      history,
+      historyIndex,
+      controlOwner,
+      controlEpoch,
+    });
+  }, [
+    activeSubTabId,
+    controlEpoch,
+    controlOwner,
+    defaultBrowserTabId,
+    history,
+    historyIndex,
+    initialTabs,
+    subTabs,
+  ]);
 
   const inspectLabels = useMemo<BrowserInspectLabels>(
     () => ({
@@ -782,6 +841,7 @@ export function BrowserTab({
     activeHasSecondary,
     activePrimaryTabId,
     activeSecondaryTabId,
+    activeV3SessionLayout,
     subTabs.length,
     showControlBanner,
   ]);

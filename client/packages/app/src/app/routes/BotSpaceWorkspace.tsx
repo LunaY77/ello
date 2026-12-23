@@ -1,13 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Columns2 } from 'lucide-react';
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type PointerEvent as ReactPointerEvent,
-} from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import {
   resolveCodeWorktreeId,
@@ -30,41 +22,55 @@ import {
   useSessions,
   useShell,
 } from '@/features/connection';
-import { NewSessionView, SessionView } from '@/features/session';
+import {
+  LiveDelegationPeekPane,
+  NewSessionView,
+  SessionView,
+  useSideChatStore,
+} from '@/features/session';
 import {
   BrowserTab,
+  deleteBrowserSessionSnapshot,
   destroyPtyEntriesByPrefix,
-  ForkThreadTab,
+  LiveSideQuestionPane,
   MarkdownRichPreview,
-  NewTabLauncher,
   PromptContextTab,
   resolveAttachedBackendTerminalId,
+  SplitWorkbenchCanvas,
   TerminalTab,
   usePtyStore,
+  type SplitWorkbenchTab,
+  type SplitWorkbenchTabRenderContext,
+  type WorkbenchTabKind,
 } from '@/features/workspace-panel';
 import { useI18n } from '@/hooks/use-i18n';
-import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
 import type { Bot, Session, Worktree } from '@/lib/api';
 import {
   buildLocalFileUrl,
+  closeDesktopBrowserTab,
+  isElectronDesktop,
   type AttributedBrowserHandoffEvent,
 } from '@/lib/desktop';
 import { navigate } from '@/lib/navigation';
 import { useRunEndedTreeInvalidation } from '@/lib/workbench/run-ended-tree-sync';
-import { useActiveTabDrag } from '@/lib/workbench/tab-drag-sensor';
 import { getOverlaysActions } from '@/store/overlays';
 import {
   getWorkbenchActions,
-  SPLIT_RATIO_MAX,
-  SPLIT_RATIO_MIN,
+  homeTabId,
+  useSpaceV3,
   type BotSpaceLayout,
   type SpaceKey,
   type SpacePaneKey,
   type SpaceTab,
 } from '@/store/workbench';
-import { cn } from '@/utils/cn';
+import {
+  countPanes,
+  createSinglePaneLayout,
+  listGroups,
+  type LayoutNode,
+} from '@/store/workbench-layout';
+import { protectedMainTabIdForSessionKey } from '@/store/workbench-space-sync';
 
-const MIN_SPLIT_PANE_PX = 300;
 const HTML_EXT_RE = /\.(html|htm)$/i;
 const MARKDOWN_EXT_RE = /\.(md|mdx)$/i;
 
@@ -73,7 +79,7 @@ export interface BotSpaceWorkspaceProps {
   spaceKind: 'bot';
   botId: string | null;
   layout: BotSpaceLayout;
-  /** Retained for backward compatibility with Root.tsx; pointer drag uses `tab-drag-sensor`. */
+  /** 保留兼容签名；分屏拖拽由 `SplitWorkbenchCanvas` 内部统一接管。 */
   draggingTab?: SpaceTabDragPayload | null;
   onClearDraggingTab?: () => void;
   onFocusPane: (pane: SpacePaneKey) => void;
@@ -87,15 +93,15 @@ export interface BotSpaceWorkspaceProps {
   onResetSplitRatio: () => void;
 }
 
-interface SpacePaneContentProps {
+interface PaneContentProps {
   spaceKey: SpaceKey;
-  pane: SpacePaneKey;
-  tab: SpaceTab | null;
+  sessionKey: string;
+  tab: SpaceTab;
+  isMainSession: boolean;
   botId: string | null;
   homeSessionId: string | null;
   contextSessionId: string | null;
-  /** 分屏配对聊天标签对应的 Composer 草稿键（支持 `draft:${tab.id}`，防止浏览器批注泄漏到 Home）。 */
-  browserDraftKey: string;
+  companionDraftKey: string;
   codeWorktreeId: string | null;
   codeWorktreePath: string | null;
   terminalWorktreeId: string | null;
@@ -107,6 +113,7 @@ interface SpacePaneContentProps {
   >[];
   onBindWorktree: () => void;
   onCreateTab: (action: NewSpaceTabAction, targetPane: SpacePaneKey) => void;
+  onCloseTab: () => void;
 }
 
 function baseNameOfPath(filePath: string): string {
@@ -114,14 +121,42 @@ function baseNameOfPath(filePath: string): string {
   return parts.at(-1) ?? filePath;
 }
 
-function SpacePaneContent({
+function toWorkbenchTabKind(
+  tab: SpaceTab,
+  isProtectedMain: boolean,
+): WorkbenchTabKind {
+  switch (tab.kind) {
+    case 'home':
+    case 'draft':
+      return 'session';
+    case 'session':
+      return isProtectedMain ? 'session' : 'compare_session';
+    case 'browser':
+      return 'browser';
+    case 'terminal':
+      return 'terminal';
+    case 'file':
+      return 'file';
+    case 'fork':
+      return 'btw';
+    case 'delegation_peek':
+      return 'delegation_peek';
+    case 'context':
+      return 'context';
+    default:
+      return 'session';
+  }
+}
+
+function WorkbenchPaneContent({
   spaceKey,
-  pane,
+  sessionKey,
   tab,
+  isMainSession,
   botId,
   homeSessionId,
   contextSessionId,
-  browserDraftKey,
+  companionDraftKey,
   codeWorktreeId,
   codeWorktreePath,
   terminalWorktreeId,
@@ -130,12 +165,12 @@ function SpacePaneContent({
   bootstrapWorktrees,
   onBindWorktree,
   onCreateTab,
-}: SpacePaneContentProps) {
-  const { pick } = useI18n();
+  onCloseTab,
+}: PaneContentProps) {
   const shell = useShell();
   const wbActions = getWorkbenchActions();
   const btabQueryId =
-    tab?.kind === 'browser' ? (tab.browserTabId ?? tab.id) : '';
+    tab.kind === 'browser' ? (tab.browserTabId ?? tab.id) : '';
   const { data: liveBrowserHandoff } =
     useQuery<AttributedBrowserHandoffEvent | null>({
       queryKey: ['browser-handoff-by-tab', btabQueryId],
@@ -144,16 +179,6 @@ function SpacePaneContent({
       initialData: null,
     });
 
-  if (!tab) {
-    return (
-      <div className="flex h-full items-center justify-center p-6 text-xs text-muted-foreground">
-        {pick({ zh: '请选择或新建标签页', en: 'Select or open a tab' })}
-      </div>
-    );
-  }
-
-  // 工具标签携带的显式 worktreeId（经有效工作树列表校验）优先于共享回退值，防止跨标签切换或关闭源子会话后丢失目录上下文；
-  // 若标签未携带 worktreeId（例如历史持久化标签或旧入口打开的 file 标签），先按 tab.sessionId 反查其绑定工作区，再兜底当前工作区 codeWorktreeId。
   const tabWorktreeValid =
     Boolean(tab.worktreeId) &&
     (bootstrapWorktrees.length === 0 ||
@@ -181,7 +206,7 @@ function SpacePaneContent({
   const tabContextSessionId = resolveTabContextSessionId({
     tab,
     contextSessionId,
-    companionDraftKey: browserDraftKey,
+    companionDraftKey,
   });
 
   switch (tab.kind) {
@@ -228,23 +253,10 @@ function SpacePaneContent({
                 title: session.title.trim() || tab.title,
               });
             }
-            if (pane === 'primary') {
+            if (isMainSession) {
               navigate(session.id, true);
             }
           }}
-        />
-      );
-    }
-    case 'launcher': {
-      return (
-        <NewTabLauncher
-          key={tab.id}
-          botId={tab.botId ?? botId}
-          launcherTabId={tab.id}
-          targetPane={pane}
-          contextSessionId={contextSessionId}
-          worktreeId={codeWorktreeId}
-          worktreePath={codeWorktreePath}
         />
       );
     }
@@ -271,7 +283,7 @@ function SpacePaneContent({
               preserveBackend: true,
             });
             usePtyStore.getState().closeSession(tid);
-            wbActions.closeSpaceTab(spaceKey, pane, tab.id);
+            onCloseTab();
           }}
           onStopAndClose={() => {
             const deletedIds = new Set<string>();
@@ -288,7 +300,7 @@ function SpacePaneContent({
               void shell.api.deleteTerminal(attachedTid).catch(() => undefined);
             }
             usePtyStore.getState().closeSession(tid);
-            wbActions.closeSpaceTab(spaceKey, pane, tab.id);
+            onCloseTab();
           }}
           onActiveProcessChange={(active) => {
             wbActions.updateSpaceTab(spaceKey, tab.id, {
@@ -345,7 +357,7 @@ function SpacePaneContent({
                     : 'source',
                 revealLine: hasLine ? line : undefined,
               },
-              pane,
+              'secondary',
             );
             if (hasLine) {
               wbActions.setCodeFlash({
@@ -371,7 +383,7 @@ function SpacePaneContent({
           key={btabId}
           browserTabId={btabId}
           sessionId={tabContextSessionId}
-          draftKeyOverride={browserDraftKey}
+          draftKeyOverride={companionDraftKey}
           url={effectiveUrl}
           allowedLocalRoot={effectiveRoot}
           handoff={liveBrowserHandoff ?? null}
@@ -385,7 +397,7 @@ function SpacePaneContent({
             }
           }}
           onOpenTerminal={() => {
-            onCreateTab('terminal', pane);
+            onCreateTab('terminal', 'secondary');
           }}
         />
       );
@@ -410,7 +422,7 @@ function SpacePaneContent({
               worktreeId: tabCodeWorktreeId ?? undefined,
               allowedLocalRoot: tabCodeWorktreePath ?? undefined,
             },
-            pane,
+            'secondary',
           );
           return;
         }
@@ -430,10 +442,9 @@ function SpacePaneContent({
                   : 'source',
               revealLine: opts.line,
             },
-            pane,
+            'secondary',
           );
         } else {
-          // 默认原地更新当前代码 SpaceTab，保持标签栏干净不堆叠
           wbActions.updateSpaceTab(spaceKey, tab.id, {
             filePath: nextPath,
             title: baseNameOfPath(nextPath),
@@ -459,7 +470,7 @@ function SpacePaneContent({
           key={tab.id}
           file={filePath}
           sessionId={tabContextSessionId}
-          draftKeyOverride={browserDraftKey}
+          draftKeyOverride={companionDraftKey}
           worktreeId={tabCodeWorktreeId}
           defaultViewMode={tab.viewMode === 'diff' ? 'diff' : 'code'}
           onBindWorktree={onBindWorktree}
@@ -494,10 +505,48 @@ function SpacePaneContent({
       const forkMeta = tab.forkTab ?? {
         id: tab.id,
         kind: 'fork' as const,
+        sourceSessionId: tab.sessionId ?? tabContextSessionId ?? undefined,
+        botId: tab.botId ?? botId ?? undefined,
         title: tab.title,
       };
       return (
-        <ForkThreadTab key={tab.id} tab={forkMeta} fallbackBotId={botId} />
+        <LiveSideQuestionPane
+          key={tab.id}
+          tab={forkMeta}
+          fallbackBotId={botId}
+          hideCloseButton
+          onClose={onCloseTab}
+        />
+      );
+    }
+    case 'delegation_peek': {
+      const childSid = tab.delegationSessionId ?? '';
+      const parentSid = tab.sessionId ?? tabContextSessionId ?? sessionKey;
+      if (!childSid) return null;
+      return (
+        <LiveDelegationPeekPane
+          key={childSid}
+          parentSessionId={parentSid}
+          childSessionId={childSid}
+          fallbackMeta={{
+            delegationId: tab.delegationId,
+            botId: tab.botId ?? botId ?? undefined,
+            botName: tab.botName,
+            botAvatar: tab.botAvatar,
+            title: tab.title,
+          }}
+          onSelectPeer={(peer) => {
+            if (!botId) return;
+            wbActions.openSessionDelegationPeekTab(botId, parentSid, {
+              delegationId: peer.id,
+              childSessionId: peer.sessionId,
+              title: peer.title,
+              botName: peer.botName,
+              botAvatar: peer.botAvatar,
+            });
+          }}
+          onClose={onCloseTab}
+        />
       );
     }
     case 'context': {
@@ -505,18 +554,20 @@ function SpacePaneContent({
         <PromptContextTab
           key={tab.id}
           botId={tab.botId ?? botId}
-          sessionId={tab.sessionId ?? null}
+          sessionId={tab.sessionId ?? tabContextSessionId ?? null}
         />
       );
     }
+    default:
+      return null;
   }
 }
 
 /**
- * Bot Spaces v2 主工作区容器（1–2 Pane Split）：
- * - 左栏主分屏 + 可选右栏副分屏，中间 1px 分隔线附带 `setPointerCapture` 直写 DOM `flexBasis`（0ms 零延迟、松手一次性写 Store）；
- * - 拖拽标签或分隔条期间全局隐藏 Electron 原生 `WebContentsView` 并用 `data-[pane-dragging=true]:[&_iframe]:pointer-events-none` 屏蔽 iframe 事件；
- * - 单栏拖至右侧 35% 开启右分屏，双栏支持跨栏内容区互拖，均以中性半透明落点热区呈现。
+ * 每会话 1–4 格二叉树分屏工作台主容器：
+ * - 以 `SplitWorkbenchCanvas` 承载当前活跃会话的独立二叉树分屏布局；
+ * - 所有已开工具标签按恒定 `tabId` 经顶层 Portal 保活挂载，拖拽换位与切分屏零重建；
+ * - 主会话叶节点永不可关闭；关闭终端标签时严格遵循附着态 Agent PTY 保护语义，关闭浏览器时清理保活态。
  */
 export function BotSpaceWorkspace({
   spaceKey,
@@ -525,47 +576,14 @@ export function BotSpaceWorkspace({
   layout,
   onFocusPane,
   onCreateTab,
-  onSetSplitRatio,
-  onResetSplitRatio,
 }: BotSpaceWorkspaceProps) {
   const { pick } = useI18n();
   const queryClient = useQueryClient();
-  const containerRef = useRef<HTMLDivElement>(null);
-  const primaryPaneRef = useRef<HTMLDivElement>(null);
-  const secondaryPaneRef = useRef<HTMLDivElement>(null);
-  const [draggingDivider, setDraggingDivider] = useState(false);
-  const [resettingSplit, setResettingSplit] = useState(false);
-  const resetTimerRef = useRef<number | null>(null);
+  const spaceV3 = useSpaceV3(spaceKey);
+  const sideChatThreads = useSideChatStore((state) => state.threads);
   const [lastActiveSessionBySpace, setLastActiveSessionBySpace] = useState<
     Record<string, string>
   >({});
-
-  useEffect(() => {
-    return () => {
-      if (resetTimerRef.current !== null) {
-        window.clearTimeout(resetTimerRef.current);
-      }
-    };
-  }, []);
-
-  /** 双击分隔条复位 50/50 触发 220ms --ease-drawer 平滑过渡，结束后立即卸除过渡类以保 0ms 拖拽与原生视图贴合。 */
-  const handleDoubleClickResetSplit = useCallback(() => {
-    if (resetTimerRef.current !== null) {
-      window.clearTimeout(resetTimerRef.current);
-    }
-    setResettingSplit(true);
-    onResetSplitRatio();
-    resetTimerRef.current = window.setTimeout(() => {
-      setResettingSplit(false);
-      resetTimerRef.current = null;
-    }, 240);
-  }, [onResetSplitRatio]);
-
-  const activeTabDrag = useActiveTabDrag();
-  const isAnyPaneDragging = draggingDivider || activeTabDrag !== null;
-
-  // 拖拽标签或中间分隔条期间隐藏 Electron 原生 WebContentsView，避免原生视图吞掉指针事件
-  useNativeBrowserOcclusion(isAnyPaneDragging);
 
   const { bots } = useBots({ include_paused: true });
   const { data: botDetail } = useBotDetail(botId);
@@ -590,6 +608,12 @@ export function BotSpaceWorkspace({
     return matched?.id ?? null;
   }, [botDetail?.home_session_id, botId, bots, homeSessionsQuery.sessions]);
 
+  // 当 Bot 主会话 ID 就绪时，将占位 `home:<botId>` 布局无损升格至真实 `home_session_id`
+  useEffect(() => {
+    if (!botId || !homeSessionId) return;
+    getWorkbenchActions().bindBotHomeSession(botId, homeSessionId);
+  }, [botId, homeSessionId]);
+
   const primaryActiveTab =
     layout.primary.tabs.find((t) => t.id === layout.primary.activeTabId) ??
     layout.primary.tabs[0] ??
@@ -602,13 +626,28 @@ export function BotSpaceWorkspace({
       null)
     : null;
 
+  const activeSessionKey = useMemo(() => {
+    if (primaryActiveTab?.kind === 'draft') {
+      return primaryActiveTab.id;
+    }
+    if (primaryActiveTab?.kind === 'session' && primaryActiveTab.sessionId) {
+      return primaryActiveTab.sessionId;
+    }
+    if (homeSessionId) return homeSessionId;
+    if (botId) return homeTabId(botId);
+    return spaceV3?.activeSessionId ?? 'home:default';
+  }, [botId, homeSessionId, primaryActiveTab, spaceV3?.activeSessionId]);
+
+  const protectedSessionTabId = useMemo(
+    () => protectedMainTabIdForSessionKey(activeSessionKey),
+    [activeSessionKey],
+  );
+
   const activeFocusedSessionId =
-    layout.focusedPane === 'secondary' && secondaryActiveTab
-      ? secondaryActiveTab.kind === 'session'
-        ? (secondaryActiveTab.sessionId ?? null)
-        : null
-      : primaryActiveTab?.kind === 'session'
-        ? (primaryActiveTab.sessionId ?? null)
+    primaryActiveTab?.kind === 'session'
+      ? (primaryActiveTab.sessionId ?? null)
+      : primaryActiveTab?.kind === 'home'
+        ? homeSessionId
         : null;
 
   useEffect(() => {
@@ -631,7 +670,6 @@ export function BotSpaceWorkspace({
     for (const s of botSessionsQuery.sessions) {
       byId.set(s.id, s);
     }
-    // 合并单个 session 查询缓存（覆盖列表旧快照，确保刚刚在 Composer 绑定 Worktree 的子会话立即可见）
     const candidateIds = new Set<string>();
     if (homeSessionId) candidateIds.add(homeSessionId);
     for (const tab of layout.primary.tabs) {
@@ -682,27 +720,7 @@ export function BotSpaceWorkspace({
     [layout.primary.tabs, layout.secondary?.tabs],
   );
 
-  const primaryBrowserDraftKey = useMemo(
-    () =>
-      resolveCompanionChatDraftKey({
-        pane: 'primary',
-        primaryActiveTab,
-        secondaryActiveTab,
-        allTabs: allSpaceTabs,
-        botId,
-        homeSessionId,
-        contextSessionId,
-      }),
-    [
-      allSpaceTabs,
-      botId,
-      contextSessionId,
-      homeSessionId,
-      primaryActiveTab,
-      secondaryActiveTab,
-    ],
-  );
-  const secondaryBrowserDraftKey = useMemo(
+  const companionDraftKey = useMemo(
     () =>
       resolveCompanionChatDraftKey({
         pane: 'secondary',
@@ -764,7 +782,6 @@ export function BotSpaceWorkspace({
   const terminalWorktreeId =
     codeWorktreeId ?? bootstrapWorktrees[0]?.id ?? null;
 
-  // 监听当前会话 run.ended 自动刷新绑定 Worktree 的目录树缓存（修复 UAT #5 陈旧树劫持）
   useRunEndedTreeInvalidation(contextSessionId, codeWorktreeId);
 
   const handleBindWorktree = useCallback(() => {
@@ -779,144 +796,211 @@ export function BotSpaceWorkspace({
     getOverlaysActions().requestOpenWorktreePicker();
   }, []);
 
-  const handleDividerPointerDown = (
-    event: ReactPointerEvent<HTMLDivElement>,
-  ) => {
-    if (event.button !== 0) return;
-    event.preventDefault();
-    const container = containerRef.current;
-    if (!container) return;
+  // 读取当前活跃会话的二叉树分屏布局；兼容测试直接注入 layout.secondary 的场景
+  const activeV3Layout = useMemo<LayoutNode>(() => {
+    const stored = spaceV3?.layoutsBySessionId[activeSessionKey];
+    if (stored) return stored;
+    if (layout.secondary && layout.secondary.tabs.length > 0) {
+      const secTabs = layout.secondary.tabs.map((t) => t.id);
+      return {
+        type: 'split',
+        id: 's-1',
+        dir: 'row',
+        ratio: layout.splitRatio,
+        a: createSinglePaneLayout(protectedSessionTabId),
+        b: {
+          type: 'group',
+          id: 'g-2',
+          tabs: secTabs,
+          active: layout.secondary.activeTabId || (secTabs[0] ?? ''),
+        },
+      };
+    }
+    return createSinglePaneLayout(protectedSessionTabId);
+  }, [
+    activeSessionKey,
+    layout.secondary,
+    layout.splitRatio,
+    protectedSessionTabId,
+    spaceV3?.layoutsBySessionId,
+  ]);
 
-    const handleEl = event.currentTarget;
-    const pointerId = event.pointerId;
-    if (typeof handleEl.setPointerCapture === 'function') {
-      try {
-        handleEl.setPointerCapture(pointerId);
-      } catch {
-        // Ignore capture errors in synthetic test environments
+  // 合并每会话 tabsById 与 compat layout 中的标签元数据，保证任何布局节点都能解析出完整 SpaceTab
+  const resolvedSpaceTabsById = useMemo(() => {
+    const map: Record<string, SpaceTab> = {};
+    for (const tab of allSpaceTabs) {
+      map[tab.id] = tab;
+    }
+    if (spaceV3) {
+      for (const [id, tab] of Object.entries(spaceV3.tabsById)) {
+        map[id] = tab;
       }
     }
-
-    if (resetTimerRef.current !== null) {
-      window.clearTimeout(resetTimerRef.current);
-      resetTimerRef.current = null;
+    // 确保当前主会话受保护叶节点始终存在元数据条目
+    if (!map[protectedSessionTabId]) {
+      if (primaryActiveTab?.kind === 'draft') {
+        map[protectedSessionTabId] = primaryActiveTab;
+      } else if (
+        primaryActiveTab?.kind === 'session' &&
+        primaryActiveTab.sessionId
+      ) {
+        map[protectedSessionTabId] = primaryActiveTab;
+      } else if (homeSessionId) {
+        map[protectedSessionTabId] = {
+          id: protectedSessionTabId,
+          kind: 'session',
+          title:
+            botDetail?.name.trim().replace(/^@+/, '') ||
+            pick({ zh: '主对话', en: 'Home' }),
+          botId: botId ?? undefined,
+          sessionId: homeSessionId,
+        };
+      } else {
+        map[protectedSessionTabId] = {
+          id: protectedSessionTabId,
+          kind: 'home',
+          pinned: true,
+          title:
+            botDetail?.name.trim().replace(/^@+/, '') ||
+            pick({ zh: '主对话', en: 'Home' }),
+          botId: botId ?? undefined,
+        };
+      }
     }
-    setResettingSplit(false);
-    setDraggingDivider(true);
-    let latestRatio = layout.splitRatio;
-    const primaryStripEl = document.querySelector<HTMLElement>(
-      '[data-testid="space-tab-strip-primary"]',
-    );
+    return map;
+  }, [
+    allSpaceTabs,
+    botDetail?.name,
+    botId,
+    homeSessionId,
+    pick,
+    primaryActiveTab,
+    protectedSessionTabId,
+    spaceV3,
+  ]);
 
-    const applyDirectFlexBasis = (ratio: number) => {
-      const pct = `${String(ratio * 100)}%`;
-      const restPct = `${String((1 - ratio) * 100)}%`;
-      if (primaryPaneRef.current) {
-        primaryPaneRef.current.style.flexBasis = pct;
+  const splitTabs = useMemo(() => {
+    const result: Record<string, SplitWorkbenchTab> = {};
+    for (const group of listGroups(activeV3Layout)) {
+      for (const tabId of group.tabs) {
+        const spaceTab = resolvedSpaceTabsById[tabId];
+        if (!spaceTab) continue;
+        const isMain = tabId === protectedSessionTabId;
+        const kind = toWorkbenchTabKind(spaceTab, isMain);
+        const sideThread =
+          spaceTab.kind === 'fork' ? sideChatThreads[spaceTab.id] : undefined;
+        result[tabId] = {
+          id: tabId,
+          kind,
+          title:
+            spaceTab.title.trim() ||
+            (kind === 'btw'
+              ? pick({ zh: '旁问', en: 'Side question' })
+              : kind === 'terminal'
+                ? pick({ zh: '终端', en: 'Terminal' })
+                : kind === 'browser'
+                  ? pick({ zh: '浏览器', en: 'Browser' })
+                  : pick({ zh: '会话', en: 'Conversation' })),
+          ...(kind === 'compare_session'
+            ? { badge: { zh: '对照', en: 'Compare' } }
+            : kind === 'btw'
+              ? { badge: { zh: '旁问', en: 'Side question' } }
+              : kind === 'delegation_peek' && spaceTab.botName
+                ? { badge: spaceTab.botName.replace(/^@+/, '') }
+                : {}),
+          sessionId: spaceTab.sessionId,
+          botName: spaceTab.botName,
+          botAvatar: spaceTab.botAvatar,
+          running:
+            spaceTab.kind === 'terminal'
+              ? Boolean(spaceTab.hasActiveProcess)
+              : spaceTab.kind === 'fork'
+                ? sideThread?.status === 'streaming'
+                : false,
+          needsAttention:
+            spaceTab.kind === 'fork'
+              ? sideThread?.status === 'awaiting_approval'
+              : false,
+        };
       }
-      if (secondaryPaneRef.current) {
-        secondaryPaneRef.current.style.flexBasis = restPct;
-      }
-      if (primaryStripEl) {
-        primaryStripEl.style.width = pct;
-      }
-    };
+    }
+    return result;
+  }, [
+    activeV3Layout,
+    pick,
+    protectedSessionTabId,
+    resolvedSpaceTabsById,
+    sideChatThreads,
+  ]);
 
-    const onMove = (moveEvent: PointerEvent) => {
-      if (moveEvent.pointerId !== pointerId) return;
-      const rect = container.getBoundingClientRect();
-      if (rect.width <= 0) return;
-      const minRatio = Math.max(
-        SPLIT_RATIO_MIN,
-        Math.min(0.45, MIN_SPLIT_PANE_PX / rect.width),
+  const handleLayoutChange = useCallback(
+    (nextLayout: LayoutNode) => {
+      getWorkbenchActions().setSessionLayout(
+        spaceKey,
+        activeSessionKey,
+        nextLayout,
       );
-      const maxRatio = Math.min(
-        SPLIT_RATIO_MAX,
-        Math.max(0.55, 1 - MIN_SPLIT_PANE_PX / rect.width),
-      );
-      const raw = (moveEvent.clientX - rect.left) / rect.width;
-      const clamped = Math.max(minRatio, Math.min(maxRatio, raw));
-      latestRatio = clamped;
-      applyDirectFlexBasis(clamped);
-    };
+    },
+    [activeSessionKey, spaceKey],
+  );
 
-    const onEnd = (endEvent: PointerEvent) => {
-      if (endEvent.pointerId !== pointerId) return;
-      if (typeof handleEl.releasePointerCapture === 'function') {
-        try {
-          handleEl.releasePointerCapture(pointerId);
-        } catch {
-          // Ignore if already released
-        }
-      }
-      setDraggingDivider(false);
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onEnd);
-      window.removeEventListener('pointercancel', onEnd);
-      onSetSplitRatio(latestRatio);
-    };
-
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onEnd);
-    window.addEventListener('pointercancel', onEnd);
-  };
-
-  const isSplit = layout.secondary !== null;
-  const showSinglePaneSplitRightZone =
-    !isSplit && activeTabDrag !== null && activeTabDrag.fromPane === 'primary';
-  const splitRightActive = activeTabDrag?.dropTarget?.kind === 'split-right';
-  const crossPaneBodyTarget =
-    isSplit && activeTabDrag?.dropTarget?.kind === 'pane-body'
-      ? activeTabDrag.dropTarget.pane
-      : null;
-
-  return (
-    <div
-      ref={containerRef}
-      data-testid="bot-space-workspace"
-      data-space-key={spaceKey}
-      data-split={isSplit ? 'true' : 'false'}
-      data-pane-dragging={isAnyPaneDragging ? 'true' : 'false'}
-      className={cn(
-        'relative flex h-full min-h-0 min-w-0 flex-1 overflow-hidden bg-background',
-        'data-[pane-dragging=true]:[&_iframe]:pointer-events-none',
-        draggingDivider && 'cursor-col-resize select-none',
-      )}
-    >
-      {/* 主分屏（Primary Pane） */}
-      <div
-        ref={primaryPaneRef}
-        data-testid="space-pane-primary"
-        data-pane-focused={
-          !isSplit || layout.focusedPane === 'primary' ? 'true' : 'false'
-        }
-        style={
-          isSplit
-            ? { flexBasis: `${String(layout.splitRatio * 100)}%` }
-            : undefined
-        }
-        onMouseDown={() => {
-          if (isSplit && layout.focusedPane !== 'primary') {
-            onFocusPane('primary');
+  const handleTabClosed = useCallback(
+    (closedTabId: string) => {
+      const closedTab = resolvedSpaceTabsById[closedTabId];
+      if (closedTab) {
+        if (closedTab.kind === 'terminal') {
+          const tid = closedTab.terminalId ?? closedTab.id;
+          const attachedTid = resolveAttachedBackendTerminalId(
+            closedTab.terminalId,
+            closedTab.botId ?? botId,
+          );
+          // 附着态 Agent PTY 仅关本地视图，严禁误发 DELETE 终止后端 Agent 进程
+          destroyPtyEntriesByPrefix(tid, undefined, {
+            preserveBackend: Boolean(attachedTid),
+          });
+          usePtyStore.getState().closeSession(tid);
+        } else if (closedTab.kind === 'browser') {
+          const btabId = closedTab.browserTabId ?? closedTab.id;
+          deleteBrowserSessionSnapshot(btabId);
+          if (isElectronDesktop()) {
+            void closeDesktopBrowserTab(btabId).catch(() => undefined);
           }
-        }}
-        className={cn(
-          'relative isolate z-0 flex h-full min-h-0 min-w-0 flex-col overflow-hidden',
-          /* Owner 覆盖裁决 ①：Split 拖拽严格 0ms (transition-none)，仅双击复位 50/50 期间开启平滑过渡 */
-          resettingSplit && !draggingDivider
-            ? 'transition-[flex-basis] duration-[220ms] ease-[var(--ease-drawer)] motion-reduce:transition-none'
-            : 'transition-none',
-          isSplit ? 'shrink-0 grow-0' : 'flex-1',
-        )}
-      >
-        <SpacePaneContent
+        }
+      }
+      // 同步清理 compat layout 中的对应条目
+      const wbActions = getWorkbenchActions();
+      wbActions.closeSpaceTab(spaceKey, 'secondary', closedTabId);
+      wbActions.closeSpaceTab(spaceKey, 'primary', closedTabId);
+    },
+    [botId, resolvedSpaceTabsById, spaceKey],
+  );
+
+  const handleFocusedGroupChange = useCallback(
+    (groupId: string) => {
+      getWorkbenchActions().setSessionFocusedGroup(
+        spaceKey,
+        activeSessionKey,
+        groupId,
+      );
+      onFocusPane(groupId === 'g-1' ? 'primary' : 'secondary');
+    },
+    [activeSessionKey, onFocusPane, spaceKey],
+  );
+
+  const renderTabContent = useCallback(
+    (tab: SplitWorkbenchTab, ctx: SplitWorkbenchTabRenderContext) => {
+      const spaceTab = resolvedSpaceTabsById[tab.id];
+      if (!spaceTab) return null;
+      return (
+        <WorkbenchPaneContent
           spaceKey={spaceKey}
-          pane="primary"
-          tab={primaryActiveTab}
+          sessionKey={activeSessionKey}
+          tab={spaceTab}
+          isMainSession={tab.id === protectedSessionTabId}
           botId={botId}
           homeSessionId={homeSessionId}
           contextSessionId={contextSessionId}
-          browserDraftKey={primaryBrowserDraftKey}
+          companionDraftKey={companionDraftKey}
           codeWorktreeId={codeWorktreeId}
           codeWorktreePath={codeWorktreePath}
           terminalWorktreeId={terminalWorktreeId}
@@ -925,123 +1009,53 @@ export function BotSpaceWorkspace({
           bootstrapWorktrees={bootstrapWorktrees}
           onBindWorktree={handleBindWorktree}
           onCreateTab={onCreateTab}
+          onCloseTab={ctx.closeSelf}
         />
+      );
+    },
+    [
+      activeSessionKey,
+      bootstrapWorktrees,
+      botId,
+      botsForWorktreeFallback,
+      cachedSessions,
+      codeWorktreeId,
+      codeWorktreePath,
+      companionDraftKey,
+      contextSessionId,
+      handleBindWorktree,
+      homeSessionId,
+      onCreateTab,
+      protectedSessionTabId,
+      resolvedSpaceTabsById,
+      spaceKey,
+      terminalWorktreeId,
+    ],
+  );
 
-        {crossPaneBodyTarget === 'primary' ? (
-          <div
-            data-testid="space-pane-dropzone-primary"
-            className="pointer-events-none absolute inset-2 z-40 flex items-center justify-center rounded-[10px] border border-ring/45 bg-accent/45 backdrop-blur-[2px]"
-          >
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-popover/95 px-3 py-1.5 text-xs font-medium text-foreground shadow-sm">
-              <Columns2
-                aria-hidden
-                className="size-3.5 text-muted-foreground"
-              />
-              <span>{pick({ zh: '移至左分屏', en: 'Move to left pane' })}</span>
-            </span>
-          </div>
-        ) : null}
-      </div>
+  const isSplit = countPanes(activeV3Layout) > 1;
+  const initialFocusedGroupId =
+    spaceV3?.focusedGroupIdBySessionId[activeSessionKey] ?? null;
 
-      {/* 1px 分隔线 + 左右各 6px 隐形热区，双击恢复 50%/50% */}
-      {isSplit ? (
-        <div
-          role="separator"
-          aria-orientation="vertical"
-          aria-label={pick({ zh: '调整分屏宽度', en: 'Resize split panes' })}
-          data-testid="space-split-divider"
-          onPointerDown={handleDividerPointerDown}
-          onDoubleClick={handleDoubleClickResetSplit}
-          className="group relative z-30 w-px shrink-0 cursor-col-resize bg-border"
-        >
-          <div
-            aria-hidden
-            className={cn(
-              'absolute inset-y-0 -right-1.5 -left-1.5 transition-colors',
-              draggingDivider ? 'bg-ring/25' : 'group-hover:bg-foreground/10',
-            )}
-          />
-        </div>
-      ) : null}
-
-      {/* 副分屏（Secondary Pane） */}
-      {isSplit ? (
-        <div
-          ref={secondaryPaneRef}
-          data-testid="space-pane-secondary"
-          data-pane-focused={
-            layout.focusedPane === 'secondary' ? 'true' : 'false'
-          }
-          style={{ flexBasis: `${String((1 - layout.splitRatio) * 100)}%` }}
-          onMouseDown={() => {
-            if (layout.focusedPane !== 'secondary') {
-              onFocusPane('secondary');
-            }
-          }}
-          className={cn(
-            'relative isolate z-0 flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden',
-            resettingSplit && !draggingDivider
-              ? 'transition-[flex-basis] duration-[220ms] ease-[var(--ease-drawer)] motion-reduce:transition-none'
-              : 'transition-none',
-          )}
-        >
-          <SpacePaneContent
-            spaceKey={spaceKey}
-            pane="secondary"
-            tab={secondaryActiveTab}
-            botId={botId}
-            homeSessionId={homeSessionId}
-            contextSessionId={contextSessionId}
-            browserDraftKey={secondaryBrowserDraftKey}
-            codeWorktreeId={codeWorktreeId}
-            codeWorktreePath={codeWorktreePath}
-            terminalWorktreeId={terminalWorktreeId}
-            cachedSessions={cachedSessions}
-            botsForWorktreeFallback={botsForWorktreeFallback}
-            bootstrapWorktrees={bootstrapWorktrees}
-            onBindWorktree={handleBindWorktree}
-            onCreateTab={onCreateTab}
-          />
-
-          {crossPaneBodyTarget === 'secondary' ? (
-            <div
-              data-testid="space-pane-dropzone-secondary"
-              className="pointer-events-none absolute inset-2 z-40 flex items-center justify-center rounded-[10px] border border-ring/45 bg-accent/45 backdrop-blur-[2px]"
-            >
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-popover/95 px-3 py-1.5 text-xs font-medium text-foreground shadow-sm">
-                <Columns2
-                  aria-hidden
-                  className="size-3.5 text-muted-foreground"
-                />
-                <span>
-                  {pick({ zh: '移至右分屏', en: 'Move to right pane' })}
-                </span>
-              </span>
-            </div>
-          ) : null}
-        </div>
-      ) : null}
-
-      {/* 单栏模式拖拽右缘 35% 半透明中性落点热区 */}
-      {showSinglePaneSplitRightZone ? (
-        <div
-          data-testid="space-right-split-dropzone"
-          data-drop-active={splitRightActive ? 'true' : 'false'}
-          className={cn(
-            'pointer-events-none absolute inset-y-2 right-2 z-40 flex w-[calc(48%-8px)] items-center justify-center rounded-[10px] border backdrop-blur-[2px] transition-opacity duration-[120ms]',
-            splitRightActive
-              ? 'border-ring/45 bg-accent/45 opacity-100'
-              : 'border-border/60 bg-accent/20 opacity-60',
-          )}
-        >
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-popover/95 px-3 py-1.5 text-xs font-medium text-foreground shadow-sm">
-            <Columns2 aria-hidden className="size-3.5 text-muted-foreground" />
-            <span>
-              {pick({ zh: '松手开启右分屏', en: 'Drop to split right' })}
-            </span>
-          </span>
-        </div>
-      ) : null}
+  return (
+    <div
+      data-testid="bot-space-workspace"
+      data-space-key={spaceKey}
+      data-session-key={activeSessionKey}
+      data-split={isSplit ? 'true' : 'false'}
+      className="relative flex h-full min-h-0 min-w-0 flex-1 overflow-hidden bg-floor"
+    >
+      <SplitWorkbenchCanvas
+        key={spaceKey}
+        layout={activeV3Layout}
+        onLayoutChange={handleLayoutChange}
+        tabs={splitTabs}
+        protectedSessionTabId={protectedSessionTabId}
+        renderTabContent={renderTabContent}
+        onTabClosed={handleTabClosed}
+        initialFocusedGroupId={initialFocusedGroupId}
+        onFocusedGroupChange={handleFocusedGroupChange}
+      />
     </div>
   );
 }

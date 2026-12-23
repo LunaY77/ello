@@ -11,6 +11,11 @@ import { useTranscript } from '../model/use-transcript';
 
 import { ChildHeader } from './ChildHeader';
 import { Composer } from './composer/Composer';
+import {
+  LiveDelegationPill,
+  mapApiDelegationToLiveItem,
+  type LiveDelegationItem,
+} from './delegation';
 import { EmptySessionOwnerPicker } from './EmptySessionOwnerPicker';
 import { SessionFrame, TranscriptSkeleton } from './SessionFrame';
 import { PlainHeader, SessionHeader } from './SessionHeader';
@@ -72,10 +77,12 @@ import {
   usePrimaryWorktreeId,
   useProjects,
   useSession,
+  useSessionDelegations,
   useShell,
   useWorkItemRealtimeSync,
   useWorkItems,
 } from '@/features/connection';
+import type { SideQuestionFoldRowData } from '@/features/workspace-panel';
 import { useDelayed } from '@/hooks/use-delayed';
 import { useI18n } from '@/hooks/use-i18n';
 import type {
@@ -97,10 +104,14 @@ import {
 import { useOutgoingMap } from '@/store/connection';
 import { useStreamBuffers, useStreamRunErrors } from '@/store/stream-buffer';
 import {
+  botSpaceKey,
   getWorkbenchActions,
+  getWorkbenchState,
+  useSpaceV3,
   useSplitView,
   useWorkbenchActions,
 } from '@/store/workbench';
+import { listGroups } from '@/store/workbench-layout';
 import { cn } from '@/utils/cn';
 import { formatCompactAge } from '@/utils/format';
 
@@ -367,6 +378,173 @@ function SessionPane({
   );
   const promotedTurns = useSideChatStore(
     (state) => state.promotedTurnsBySession[sessionId] ?? NO_PROMOTED,
+  );
+  const sideChatThreads = useSideChatStore((state) => state.threads);
+
+  const delegationsQuery = useSessionDelegations(
+    sessionId,
+    transcript.status === 'ready',
+  );
+  const liveDelegations = useMemo<LiveDelegationItem[]>(
+    () => (delegationsQuery.data?.items ?? []).map(mapApiDelegationToLiveItem),
+    [delegationsQuery.data?.items],
+  );
+  const spaceV3 = useSpaceV3(ctx.bot ? botSpaceKey(ctx.bot.id) : null);
+  const activePeekDelegationId = useMemo(() => {
+    if (!spaceV3) return null;
+    const sessionLayout = spaceV3.layoutsBySessionId[sessionId];
+    if (!sessionLayout) return null;
+    for (const group of listGroups(sessionLayout)) {
+      const activeTab = spaceV3.tabsById[group.active];
+      if (activeTab?.kind === 'delegation_peek') {
+        if (activeTab.delegationId) return activeTab.delegationId;
+        const matched = liveDelegations.find(
+          (item) => item.sessionId === activeTab.delegationSessionId,
+        );
+        if (matched) return matched.id;
+      }
+    }
+    return null;
+  }, [liveDelegations, sessionId, spaceV3]);
+
+  const sideQuestionRows = useMemo<SideQuestionFoldRowData[]>(() => {
+    const rows: SideQuestionFoldRowData[] = [];
+    const seenIds = new Set<string>();
+    const localThreadsForSession = Object.values(sideChatThreads).filter(
+      (item) => item.sourceSessionId === sessionId,
+    );
+    const mergedBySideId = new Map(
+      mergedSideChats.map((receipt) => [receipt.sideChatId, receipt]),
+    );
+
+    const resolveLocalStatus = (
+      status: (typeof localThreadsForSession)[number]['status'],
+    ): SideQuestionFoldRowData['status'] => {
+      if (status === 'streaming' || status === 'awaiting_approval') {
+        return 'streaming';
+      }
+      if (status === 'merged') return 'merged';
+      if (status === 'promoted') return 'promoted';
+      return 'ready';
+    };
+
+    for (const summary of session?.side_chats ?? []) {
+      const local = localThreadsForSession.find(
+        (item) => item.sideSessionId === summary.id || item.id === summary.id,
+      );
+      const receipt =
+        mergedBySideId.get(summary.id) ??
+        (local ? mergedBySideId.get(local.id) : undefined);
+      const firstUserTurn = local?.turns.find((turn) => turn.role === 'user');
+      const question =
+        firstUserTurn?.text.trim() ||
+        summary.title.trim() ||
+        local?.title.trim() ||
+        t('panel.tabFork');
+
+      let status: SideQuestionFoldRowData['status'];
+      if (summary.status === 'promoted' || local?.status === 'promoted') {
+        status = 'promoted';
+      } else if (summary.status === 'merged' || local?.status === 'merged') {
+        status = 'merged';
+      } else if (
+        summary.has_active_run ||
+        local?.status === 'streaming' ||
+        local?.status === 'awaiting_approval'
+      ) {
+        status = 'streaming';
+      } else {
+        status = 'ready';
+      }
+
+      const tabId = local?.id ?? `fork:${sessionId}:${summary.id}`;
+      seenIds.add(summary.id);
+      seenIds.add(tabId);
+      rows.push({
+        id: summary.id,
+        tabId,
+        question,
+        status,
+        conclusionSummary: receipt?.summary,
+        promotedSessionId:
+          local?.promotedSessionId ??
+          (status === 'promoted' ? summary.id : undefined),
+        turnCount:
+          receipt?.turnCount ??
+          (local && local.turns.length > 0 ? local.turns.length : undefined),
+      });
+    }
+
+    for (const thread of localThreadsForSession) {
+      if (
+        seenIds.has(thread.id) ||
+        (thread.sideSessionId && seenIds.has(thread.sideSessionId))
+      ) {
+        continue;
+      }
+      const firstUserTurn = thread.turns.find((turn) => turn.role === 'user');
+      const question =
+        firstUserTurn?.text.trim() ||
+        thread.pendingPrompt?.trim() ||
+        thread.title.trim() ||
+        t('panel.tabFork');
+      const receipt =
+        mergedBySideId.get(thread.id) ??
+        (thread.sideSessionId
+          ? mergedBySideId.get(thread.sideSessionId)
+          : undefined);
+      const id = thread.sideSessionId ?? thread.id;
+      seenIds.add(thread.id);
+      seenIds.add(id);
+      rows.push({
+        id,
+        tabId: thread.id,
+        question,
+        status: resolveLocalStatus(thread.status),
+        conclusionSummary: receipt?.summary,
+        promotedSessionId: thread.promotedSessionId,
+        turnCount:
+          receipt?.turnCount ??
+          (thread.turns.length > 0 ? thread.turns.length : undefined),
+      });
+    }
+
+    return rows;
+  }, [mergedSideChats, session?.side_chats, sessionId, sideChatThreads, t]);
+
+  const handlePeekDelegation = useCallback(
+    (item: LiveDelegationItem) => {
+      const wb = getWorkbenchState();
+      const activeSpace = wb.activeSpaceKey ?? wb.lastBotSpaceKey;
+      const fallbackBotId =
+        activeSpace && activeSpace.startsWith('bot:')
+          ? activeSpace.slice(4)
+          : null;
+      const targetBotId = ctx.bot?.id ?? session?.bot_id ?? fallbackBotId;
+      if (!targetBotId) {
+        navigate(item.sessionId);
+        return;
+      }
+      getWorkbenchActions().openSessionDelegationPeekTab(
+        targetBotId,
+        sessionId,
+        {
+          delegationId: item.id,
+          childSessionId: item.sessionId,
+          title: item.title || item.botName,
+          botName: item.botName,
+          botAvatar: item.botAvatar,
+        },
+      );
+    },
+    [ctx.bot?.id, session?.bot_id, sessionId],
+  );
+
+  const handleOpenFullDelegationSession = useCallback(
+    (item: LiveDelegationItem) => {
+      navigate(item.sessionId);
+    },
+    [],
   );
 
   const jumpHandleRef = useRef<TranscriptJumpHandle | null>(null);
@@ -780,6 +958,18 @@ function SessionPane({
       const sideSummary = session?.side_chats.find(
         (item) => item.id === sideChatId,
       );
+      if (thread?.status === 'promoted') {
+        const promotedId =
+          thread.promotedSessionId ?? thread.sideSessionId ?? sideChatId;
+        if (promotedId) {
+          navigate(promotedId);
+          return;
+        }
+      }
+      if (sideSummary?.status === 'promoted') {
+        navigate(sideSummary.id);
+        return;
+      }
       const resolvedBotId = thread?.botId ?? session?.bot_id ?? null;
       const tabId = thread?.id ?? `fork:${sessionId}:${sideChatId}`;
       const resolvedSideSessionId =
@@ -807,6 +997,7 @@ function SessionPane({
             kind: 'fork',
             id: tabId,
             title: resolvedTitle,
+            sessionId,
             forkTab,
           },
           'secondary',
@@ -1172,6 +1363,7 @@ function SessionPane({
         noiseLevel={noiseLevel}
         topNotice={topNotice}
         mergedSideChats={mergedSideChats}
+        sideQuestions={sideQuestionRows}
         onInspectSideChat={handleInspectSideChat}
         promotedTurns={promotedTurns}
         sentReplies={sentReplies}
@@ -1222,7 +1414,42 @@ function SessionPane({
         />
       )}
 
-      {activePendingDecisionVisibility.scrolledAway &&
+      {liveDelegations.length > 0 ? (
+        <div
+          data-testid="session-live-delegation-pill-slot"
+          className="mx-auto flex w-full max-w-[calc(720rem/14+72rem/14)] shrink-0 justify-center px-9 pb-2 @max-[440px]:px-3 @max-[401px]:px-2"
+        >
+          <LiveDelegationPill
+            delegations={liveDelegations}
+            activePeekId={activePeekDelegationId}
+            onPeekDelegation={handlePeekDelegation}
+            onReviewDecision={handlePeekDelegation}
+            onOpenFullSession={handleOpenFullDelegationSession}
+            leadingSlot={
+              activePendingDecisionVisibility.scrolledAway &&
+              activePendingDecisionVisibility.pendingCount > 0 ? (
+                <div
+                  data-testid="session-scrolled-away-pill-slot"
+                  className="contents"
+                >
+                  <ScrolledAwayDecisionPill
+                    count={activePendingDecisionVisibility.pendingCount}
+                    visible
+                    onJump={() => {
+                      if (activePendingDecisionVisibility.latestApprovalId) {
+                        jumpHandleRef.current?.jumpToApproval(
+                          activePendingDecisionVisibility.latestApprovalId,
+                        );
+                      }
+                    }}
+                  />
+                </div>
+              ) : undefined
+            }
+          />
+        </div>
+      ) : (
+        activePendingDecisionVisibility.scrolledAway &&
         activePendingDecisionVisibility.pendingCount > 0 && (
           <div
             data-testid="session-scrolled-away-pill-slot"
@@ -1240,7 +1467,8 @@ function SessionPane({
               }}
             />
           </div>
-        )}
+        )
+      )}
 
       <Composer
         sessionId={sessionId}

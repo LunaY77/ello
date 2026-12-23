@@ -190,6 +190,7 @@ export class ApiClient {
   readonly restoreRewind: SessionActionsApi['restoreRewind'];
   readonly forkSession: SessionActionsApi['forkSession'];
   readonly listSessionBranches: SessionActionsApi['listSessionBranches'];
+  readonly listSessionDelegations: SessionsApi['listSessionDelegations'];
   readonly promoteSession: SessionActionsApi['promoteSession'];
   readonly mergeSideChat: SessionActionsApi['mergeSideChat'];
   readonly handoverSession: SessionActionsApi['handoverSession'];
@@ -385,6 +386,7 @@ export class ApiClient {
     this.restoreRewind = sessionActions.restoreRewind;
     this.forkSession = sessionActions.forkSession;
     this.listSessionBranches = sessionActions.listSessionBranches;
+    this.listSessionDelegations = sessions.listSessionDelegations;
     this.promoteSession = sessionActions.promoteSession;
     this.mergeSideChat = sessionActions.mergeSideChat;
     this.handoverSession = sessionActions.handoverSession;

@@ -1,8 +1,10 @@
 export {
+  LiveSideQuestionPane,
   SPLIT_WORKBENCH_COPY,
   SideQuestionFoldRow,
   SideQuestionPane,
   SplitWorkbenchCanvas,
+  type LiveSideQuestionPaneProps,
   type SideQuestionFoldRowData,
   type SideQuestionFoldRowProps,
   type SideQuestionMergeBlockReason,
@@ -15,7 +17,7 @@ export {
   type SplitWorkbenchTabRenderContext,
   type WorkbenchTabKind,
   type WorkbenchViewportMode,
-} from './components/redesign';
+} from './components/workbench';
 export {
   BotAgentPicker,
   type BotAgentPickerProps,
@@ -42,10 +44,6 @@ export {
   resolveHandoffReasonLabel,
 } from './components/browser-types';
 export { BrowserTab, type BrowserTabProps } from './components/BrowserTab';
-export {
-  ForkThreadTab,
-  type ForkThreadTabProps,
-} from './components/ForkThreadTab';
 export {
   extractMarkdownToc,
   splitMermaidBlocks,
@@ -80,10 +78,6 @@ export {
   toBotItemStatusIcon,
 } from './components/items-helpers';
 export {
-  NewTabLauncher,
-  type NewTabLauncherProps,
-} from './components/NewTabLauncher';
-export {
   PromptContextTab,
   type PromptContextTabProps,
 } from './components/PromptContextTab';
@@ -97,6 +91,14 @@ export {
   WorkspacePanel,
   type WorkspacePanelProps,
 } from './components/WorkspacePanel';
+export {
+  deleteBrowserSessionSnapshot,
+  getBrowserSessionSnapshot,
+  resetBrowserSessionSnapshots,
+  setBrowserSessionSnapshot,
+  type BrowserSessionSnapshot,
+  type PersistedBrowserSubTab,
+} from './model/browser-session-store';
 export { usePtyStore } from './model/pty-store';
 export {
   acquirePtyEntry,

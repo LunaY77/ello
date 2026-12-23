@@ -173,12 +173,12 @@ test('conversation actions, Composer model/context popovers, and hybrid right pa
   await reopenBtn.click();
   await expect(page.getByTestId('inspector-collapse-button')).toBeVisible();
 
-  // Click Fork -> opens btw side thread tab in right split pane (without leaving main chat)
+  // Click Fork -> opens btw side question pane in right split pane (without leaving main chat)
   await forkBtn.click();
-  await expect(page.getByText('btw', { exact: true }).first()).toBeVisible();
+  await expect(page.getByTestId('side-question-pane')).toBeVisible();
 
   // Typing '/' in session Composer opens slash command menu
-  const primaryPane = page.getByTestId('space-pane-primary');
+  const primaryPane = page.getByTestId('split-pane-g-1');
   const composer = primaryPane.getByRole('textbox', { name: '消息' });
   await composer.fill('/');
   await expect(page.getByRole('listbox', { name: '指令' })).toBeVisible();
@@ -193,10 +193,8 @@ test('conversation actions, Composer model/context popovers, and hybrid right pa
   ).toBeVisible();
   await page.keyboard.press('Escape');
 
-  // Bot Spaces v2 top tab bar '+': open real Go PTY Terminal tab in right split pane
-  await page.getByTestId('space-tab-add-primary').click();
-  await expect(page.getByTestId('new-tab-launcher')).toBeVisible();
-  await page.getByTestId('launcher-split-terminal').click();
+  // Open real Go PTY Terminal tab in right split pane via top workbench bar
+  await page.getByTestId('workbench-open-terminal').click();
   const xtermCanvas = page.locator('.xterm').first();
   await expect(xtermCanvas).toBeVisible();
   await xtermCanvas.click();

@@ -247,8 +247,14 @@ describe('dispatchWorkbenchCommand (Focus Etiquette & Stage-Setting)', () => {
     ).toBe(false);
   });
 
-  it('accepts optional session_id on WorkbenchCommandPayload without breaking dispatch', () => {
-    getWorkbenchActions().activateBotSpace('bot_alpha', 'Home');
+  it('routes WorkbenchCommandPayload with session_id into that exact session split layout without polluting other sessions', () => {
+    const actions = getWorkbenchActions();
+    actions.activateBotSpace('bot_alpha', 'Home');
+    actions.openSessionTab({
+      botId: 'bot_alpha',
+      sessionId: 'sess_other_2',
+      title: 'Other Session',
+    });
     const res = dispatchWorkbenchCommand(
       {
         command_id: 'cmd_sess_scope_1',
@@ -265,5 +271,9 @@ describe('dispatchWorkbenchCommand (Focus Etiquette & Stage-Setting)', () => {
     );
     expect(res.applied).toBe(true);
     expect(res.backgroundStaged).toBe(false);
+
+    const spaceV3 = getWorkbenchState().spacesV3ByKey[botSpaceKey('bot_alpha')];
+    expect(spaceV3?.layoutsBySessionId.sess_target_1?.type).toBe('split');
+    expect(spaceV3?.layoutsBySessionId.sess_other_2?.type).toBe('group');
   });
 });

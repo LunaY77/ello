@@ -601,4 +601,132 @@ describe('ChangeSyncBridge state_changed delta handling', () => {
     bridge.stop();
     controller.abort();
   });
+
+  it('applies run.activity Global SSE deltas in-place to sessionDelegations and session active_run without opening extra streams', () => {
+    const backend = new FakeBackend();
+    const bot = backend.bots[0];
+    if (!bot) throw new Error('expected seed bot');
+    const parentSession = backend.addSession({
+      id: 'sess_parent_act',
+      title: 'Parent',
+      bot_id: bot.id,
+    });
+    const childSession = backend.addSession({
+      id: 'sess_child_act',
+      title: 'Child worker',
+      bot_id: bot.id,
+      parent_session_id: parentSession.id,
+    });
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    queryClient.setQueryData(queryKeys.session(childSession.id), childSession);
+    queryClient.setQueryData(queryKeys.sessionDelegations(parentSession.id), {
+      items: [
+        {
+          id: 'del_1',
+          session_id: childSession.id,
+          bot_id: bot.id,
+          bot_name: bot.name,
+          title: 'Child worker',
+          status: 'running',
+          current_activity: 'Reading config',
+          elapsed_seconds: 3,
+          sub_worker_count: 0,
+          pending_decision: null,
+        },
+      ],
+    });
+
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+    let activeHandlers: GlobalStreamHandlers | null = null;
+    const controller = new AbortController();
+    const bridge = new ChangeSyncBridge({
+      api: createStubApi((handlers) => {
+        activeHandlers = handlers;
+      }),
+      queryClient,
+      signal: controller.signal,
+      visibility: {
+        hidden: () => false,
+        subscribe: () => () => undefined,
+      },
+      healthInterval: 0,
+      onUnauthorized: vi.fn(),
+    });
+
+    bridge.start();
+    const handlers = activeHandlers as GlobalStreamHandlers | null;
+    if (!handlers) throw new Error('expected active stream handlers');
+
+    // 1. Live activity update patches delegation row in-place with zero unnecessary refetch
+    handlers.onFrame({
+      kind: 'delta',
+      data: {
+        seq: 90,
+        event: 'run.activity',
+        entity: 'run',
+        entity_id: 'run_child_1',
+        op: 'activity',
+        revision: 0,
+        payload: {
+          run_id: 'run_child_1',
+          session_id: childSession.id,
+          parent_session_id: parentSession.id,
+          status: 'running',
+          current_activity: 'Running go test ./...',
+        },
+        scope: { bot_id: bot.id, session_id: childSession.id },
+        at: '2026-12-23T08:00:00Z',
+      },
+    });
+
+    const updatedDelegations = queryClient.getQueryData<{
+      items: Array<{
+        session_id: string;
+        status: string;
+        current_activity?: string;
+      }>;
+    }>(queryKeys.sessionDelegations(parentSession.id));
+    expect(updatedDelegations?.items[0]).toMatchObject({
+      session_id: childSession.id,
+      status: 'running',
+      current_activity: 'Running go test ./...',
+    });
+
+    // 2. Waiting-for-user status switches delegation to needs_you and triggers delegation refetch for pending_decision details
+    invalidateSpy.mockClear();
+    handlers.onFrame({
+      kind: 'delta',
+      data: {
+        seq: 91,
+        event: 'run.activity',
+        entity: 'run',
+        entity_id: 'run_child_1',
+        op: 'activity',
+        revision: 0,
+        payload: {
+          run_id: 'run_child_1',
+          session_id: childSession.id,
+          parent_session_id: parentSession.id,
+          status: 'waiting_for_user',
+          current_activity: 'Awaiting decision',
+        },
+        scope: { bot_id: bot.id, session_id: childSession.id },
+        at: '2026-12-23T08:00:05Z',
+      },
+    });
+
+    const needsYouDelegations = queryClient.getQueryData<{
+      items: Array<{ session_id: string; status: string }>;
+    }>(queryKeys.sessionDelegations(parentSession.id));
+    expect(needsYouDelegations?.items[0]?.status).toBe('needs_you');
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: queryKeys.sessionDelegations(parentSession.id),
+    });
+
+    bridge.stop();
+    controller.abort();
+  });
 });

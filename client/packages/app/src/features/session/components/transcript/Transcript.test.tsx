@@ -26,7 +26,6 @@ import { AssistantItemRefChip } from './AssistantRefChip';
 import { RunStart } from './Blocks';
 import { ChangedFilesCard } from './ChangedFilesCard';
 import { DraftView } from './DraftView';
-import { MergedSideChatNotice } from './MergedSideChatNotice';
 import { ProcessTimeline } from './ProcessTimeline';
 import { ReplyQuoteBar } from './ReplyQuoteBar';
 import { RunErrorCard } from './RunErrorCard';
@@ -36,6 +35,7 @@ import { TurnRail } from './TurnRail';
 
 import { HarnessIcon } from '@/components/bot-avatar';
 import { useShell } from '@/features/connection';
+import { SideQuestionFoldRow } from '@/features/workspace-panel';
 import type { RecordLine } from '@/lib/api';
 import { childStatusText, type ChildStatus } from '@/lib/delegation';
 import { composeSubmissionWithBrowserComments } from '@/lib/desktop';
@@ -404,7 +404,7 @@ describe('Transcript', () => {
     expect(onClear).toHaveBeenCalledTimes(1);
   });
 
-  it('localizes ProcessTrace tool status labels in English and renders MergedSideChatNotice markdown cleanly', async () => {
+  it('localizes ProcessTrace tool status labels in English and renders SideQuestionFoldRow conclusion cleanly', async () => {
     getPrefsActions().setLocale('en');
     try {
       const user = userEvent.setup();
@@ -426,26 +426,24 @@ describe('Transcript', () => {
       expect(screen.queryByLabelText('完成')).toBeNull();
 
       renderWithProviders(
-        <MergedSideChatNotice
-          receipt={{
-            id: 'merge-en-1',
-            sideChatId: 'fork-1',
-            sourceSessionId: 's-en-trace',
-            title: 'ACL Check',
-            mode: 'summary',
-            summary:
-              '> Verify ACL isolation\n\n- Exit code: `0`\n- **Safe to merge** without mutating prefix.',
+        <SideQuestionFoldRow
+          data={{
+            id: 'fork-1',
+            tabId: 'fork-1',
+            question: 'ACL Check',
+            status: 'merged',
+            conclusionSummary: 'Safe to merge without mutating prefix.',
             turnCount: 1,
-            mergedAt: '2026-12-01T09:00:00.000Z',
-            kvCachePreserved: true,
           }}
+          onOpen={vi.fn()}
         />,
       );
 
-      const notice = screen.getByTestId('merged-side-chat-notice');
-      expect(notice).toHaveTextContent('Safe to merge');
-      expect(notice.textContent).not.toContain('**');
-      expect(notice.textContent).not.toContain('`0`');
+      const notice = screen.getByTestId('side-question-fold-row-fork-1');
+      expect(notice).toHaveTextContent('ACL Check');
+      expect(notice).toHaveTextContent(
+        'Safe to merge without mutating prefix.',
+      );
     } finally {
       getPrefsActions().setLocale('zh-CN');
     }

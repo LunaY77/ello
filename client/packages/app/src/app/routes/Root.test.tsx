@@ -58,7 +58,7 @@ describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
     vi.restoreAllMocks();
   });
 
-  it('preserves backend Agent PTY (never calls DELETE /v1/terminals/:id) when closing attached terminal tab via outer SpaceTabBar ×', async () => {
+  it('preserves backend Agent PTY (never calls DELETE /v1/terminals/:id) when closing attached terminal tab via split pane ×', async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
     const botId = SEED_BOT_IDS.devLead;
@@ -103,7 +103,7 @@ describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
       shell: createTestShell(backend),
     });
 
-    const closeBtn = await screen.findByTestId(`space-tab-close-${opened.id}`);
+    const closeBtn = await screen.findByTestId(`pane-tab-close-${opened.id}`);
     await user.click(closeBtn);
 
     await waitFor(() => {
@@ -139,19 +139,21 @@ describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
     wb.openHomeTab(botId);
     const draftTab = wb.openDraftTab(botId, '新子会话', 'primary');
     getComposerDraftsActions().clearDraft(`draft:${draftTab.id}`);
-    wb.openToolTab(
+    const openedFile = wb.openToolTab(
       botId,
       {
         kind: 'file',
         title: '__init__.py',
         filePath: sampleFile,
         worktreeId: SEED_WORKTREE_IDS.elloMain,
-        // 模拟极端情况：即使代码标签此前残留了 Home 的 sessionId，与草稿子会话配对时也绝不能错绑进 Home
-        sessionId: homeSessionId,
       },
       'secondary',
     );
     const spaceKey = botSpaceKey(botId);
+    // 模拟极端情况：即使代码标签此前残留了 Home 的 sessionId，与草稿子会话配对时也绝不能错绑进 Home
+    wb.updateSpaceTab(spaceKey, openedFile.id, {
+      sessionId: homeSessionId,
+    });
     const layout = getWorkbenchState().spacesByKey[spaceKey];
     if (!layout) throw new Error('expected space layout');
 
@@ -173,7 +175,7 @@ describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
       },
     );
 
-    const secondaryPane = screen.getByTestId('space-pane-secondary');
+    const secondaryPane = screen.getByTestId('split-pane-g-2');
     const line14 = await waitFor(() => {
       const el = secondaryPane.querySelector<HTMLElement>(
         '.code-line[data-line="14"]',
@@ -211,7 +213,7 @@ describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
     ).toBe(false);
 
     // 2. 在左分屏新建子会话草稿发送首条消息：必须建新 project 会话并把批注落盘关联到新子会话
-    const primaryPane = screen.getByTestId('space-pane-primary');
+    const primaryPane = screen.getByTestId('split-pane-g-1');
     const sendBtn = await waitFor(() => {
       const btn = within(primaryPane).getByRole('button', { name: '发送' });
       expect(btn).toBeEnabled();
