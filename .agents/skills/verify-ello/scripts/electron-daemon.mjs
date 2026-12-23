@@ -201,7 +201,7 @@ async function main() {
       }
       await page
         .locator(
-          '[data-testid="all-bots-canvas"], [data-testid="bot-space-workspace"], [data-testid="mission-control-page"]',
+          '[data-testid="all-bots-canvas"], [data-testid="session-workbench"], [data-testid="bot-overview-page"], [data-testid="mission-control-page"]',
         )
         .first()
         .waitFor({ state: 'visible', timeout: 15_000 });

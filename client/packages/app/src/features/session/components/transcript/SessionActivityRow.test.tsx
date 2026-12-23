@@ -49,7 +49,9 @@ describe('SessionActivityRow & SessionActivityRunGroup', () => {
       targetKind: 'session',
       targetId: 'ses_rev_1',
     });
-    renderWithProviders(<SessionActivityRunGroup steps={[single]} />);
+    renderWithProviders(<SessionActivityRunGroup steps={[single]} />, {
+      connection: null,
+    });
 
     expect(screen.queryByTestId('session-activity-updates-group')).toBeNull();
     const row = screen.getByTestId('session-activity-row');
@@ -96,7 +98,9 @@ describe('SessionActivityRow & SessionActivityRunGroup', () => {
       }),
     ];
 
-    renderWithProviders(<SessionActivityRunGroup steps={steps} />);
+    renderWithProviders(<SessionActivityRunGroup steps={steps} />, {
+      connection: null,
+    });
 
     const toggle = screen.getByTestId('activity-updates-toggle');
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
@@ -127,6 +131,7 @@ describe('SessionActivityRow & SessionActivityRunGroup', () => {
       <SessionActivityStreamRow
         step={makeActivity({ state: 'planned', subjectLabel: '下周排期任务' })}
       />,
+      { connection: null },
     );
     expect(screen.getByTestId('session-activity-row')).toHaveTextContent(
       /下周排期任务.*已规划/,
@@ -146,6 +151,7 @@ describe('SessionActivityRow & SessionActivityRunGroup', () => {
           targetId: 'https://github.com/LunaY77/ello/pull/241',
         })}
       />,
+      { connection: null },
     );
     const row = screen.getByTestId('session-activity-row');
     expect(row).toHaveTextContent('Watching ·');
@@ -166,6 +172,7 @@ describe('SessionActivityRow & SessionActivityRunGroup', () => {
           targetId: 'https://github.com/LunaY77/ello/pull/241',
         })}
       />,
+      { connection: null },
     );
     expect(screen.queryByTestId('activity-summary')).toBeNull();
     view2.unmount();
@@ -183,6 +190,7 @@ describe('SessionActivityRow & SessionActivityRunGroup', () => {
           targetId: 'https://github.com/LunaY77/ello/pull/241',
         })}
       />,
+      { connection: null },
     );
     expect(screen.getByTestId('session-activity-row')).toHaveTextContent(
       /Cancelled ·.*PR LunaY77\/ello#241/,
@@ -203,6 +211,7 @@ describe('SessionActivityRow & SessionActivityRunGroup', () => {
           targetId: 'https://github.com/LunaY77/ello/pull/241',
         })}
       />,
+      { connection: null },
     );
     expect(screen.getByTestId('activity-summary')).toHaveTextContent(
       '· All checks passed',
@@ -224,6 +233,7 @@ describe('SessionActivityRow & SessionActivityRunGroup', () => {
 
     const zhView = renderWithProviders(
       <SessionActivityStreamRow step={commentedStep} />,
+      { connection: null },
     );
     const zhRow = screen.getByTestId('session-activity-row');
     expect(zhRow).toHaveTextContent('评论了');
@@ -235,6 +245,7 @@ describe('SessionActivityRow & SessionActivityRunGroup', () => {
     getPrefsActions().setLocale('en');
     const enView = renderWithProviders(
       <SessionActivityStreamRow step={commentedStep} />,
+      { connection: null },
     );
     const enRow = screen.getByTestId('session-activity-row');
     expect(enRow).toHaveTextContent('Commented on');
@@ -256,6 +267,7 @@ describe('SessionActivityRow & SessionActivityRunGroup', () => {
           commentedStep,
         ]}
       />,
+      { connection: null },
     );
     const toggle = screen.getByTestId('activity-updates-toggle');
     expect(toggle).toHaveTextContent('2 条进展');

@@ -658,7 +658,7 @@ export function LiveAllBotsCanvas({
         </div>
 
         {/* 右侧：新建文件夹 + 新建 Bot */}
-        <div className="flex shrink-0 flex-wrap items-center gap-2">
+        <div className="flex max-w-full shrink-0 flex-wrap items-center gap-2">
           <button
             type="button"
             data-testid="live-all-bots-new-folder-btn"

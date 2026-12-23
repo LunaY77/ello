@@ -641,12 +641,16 @@ export function computeTrendHitZones(
   return zones;
 }
 
-const NICE_STEP_MULTIPLIERS = [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10] as const;
+const NICE_STEP_MULTIPLIERS = [1, 2, 3, 4, 5, 6, 8, 10] as const;
+
+/** 金额 Y 轴的最小步长下界（与 `formatTrendAxisTick` 最高 4 位小数精度严格对齐）。 */
+const MIN_COST_AXIS_STEP = 0.0001;
 
 /**
- * 为 3 等分（4 条刻度）Y 轴选择严格单调、零重复刻度标签的整洁上限（`maxVal = 3 * step`）：
- * - `cost` 指标在任意微小正值（如 `$0.12`、`$0.004`）下也能落到整洁步长（如 `$0.05` → `$0.15/$0.10/$0.05/0`）；
- * - `tokens` 指标强制整数步长 `step >= 1`，杜绝 `0/1/2` 等微小总量在取整后产生重复刻度。
+ * 为 3 等分（4 条刻度）Y 轴选择严格单调、相邻等距且零重复刻度标签的整洁上限（`maxVal = 3 * step`）：
+ * - 仅采用整数倍率 `[1, 2, 3, 4, 5, 6, 8, 10]`，避免 `1.5`/`2.5` 半步长在分档舍入时产生不等距刻度；
+ * - `cost` 指标钳制 `step >= 0.0001`（匹配 4 位小数精度上限），`tokens` 指标强制整数步长 `step >= 1`；
+ * - 对极大有限值施加溢出防护，防止乘数放大为 `Infinity`。
  */
 export function computeNiceTrendAxisMax(
   rawMax: number,
@@ -657,7 +661,11 @@ export function computeNiceTrendAxisMax(
     return metric === 'cost' ? 1.2 : 3;
   }
 
-  const targetStep = (safeRaw * 1.12) / 3;
+  const targetStep = (safeRaw / 3) * 1.12;
+  if (!Number.isFinite(targetStep) || targetStep <= 0) {
+    return safeRaw;
+  }
+
   const exponent = Math.floor(Math.log10(targetStep));
   const magnitude = 10 ** exponent;
 
@@ -670,11 +678,18 @@ export function computeNiceTrendAxisMax(
     }
   }
 
-  if (metric === 'tokens') {
+  if (metric === 'cost') {
+    chosenStep = Math.max(MIN_COST_AXIS_STEP, chosenStep);
+  } else {
     chosenStep = Math.max(1, Math.ceil(chosenStep));
   }
 
-  return Number((chosenStep * 3).toPrecision(12));
+  const scaledMax = chosenStep * 3;
+  if (!Number.isFinite(scaledMax)) {
+    return safeRaw;
+  }
+
+  return Number(scaledMax.toPrecision(12));
 }
 
 /** 计算每日趋势 SVG 折线/面积图的全部坐标与刻度几何数据（纯计算，零 NaN/Infinity）。 */
@@ -848,10 +863,8 @@ export function formatTrendAxisTick(
   const safe = sanitizeNonNegativeNumber(value);
   if (safe <= 0) return '0';
   if (metric === 'cost') {
-    const scale =
-      maxValue !== undefined && maxValue > 0
-        ? sanitizeNonNegativeNumber(maxValue)
-        : safe;
+    const sanitizedMax = sanitizeNonNegativeNumber(maxValue);
+    const scale = sanitizedMax > 0 ? sanitizedMax : safe;
     if (scale >= 10) return `$${safe.toFixed(0)}`;
     if (scale >= 1) return `$${safe.toFixed(1)}`;
     if (scale >= 0.03) return `$${safe.toFixed(2)}`;
