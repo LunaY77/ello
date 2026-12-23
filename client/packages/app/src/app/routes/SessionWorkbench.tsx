@@ -8,10 +8,7 @@ import {
   resolveWorkspaceContextSessionId,
 } from './space-route-helpers';
 
-import type {
-  NewSpaceTabAction,
-  SpaceTabDragPayload,
-} from '@/components/layouts';
+import type { NewSpaceTabAction } from '@/components/layouts';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -91,7 +88,7 @@ import { protectedMainTabIdForSessionKey } from '@/store/workbench-space-sync';
 const HTML_EXT_RE = /\.(html|htm)$/i;
 const MARKDOWN_EXT_RE = /\.(md|mdx)$/i;
 
-// 模块级注册工作台标签资源回收器：确保关闭浏览器或裁剪已删会话/Bot 时同步释放保活态与 PTY 池
+// 模块级注册工作台标签资源回收器：关闭浏览器或裁剪已删会话/Bot 时同步释放保活态与 PTY 池
 registerWorkbenchTabDisposer((tabs, reason) => {
   for (const tab of tabs) {
     if (tab.kind === 'browser') {
@@ -108,23 +105,13 @@ registerWorkbenchTabDisposer((tabs, reason) => {
   }
 });
 
-export interface BotSpaceWorkspaceProps {
+export interface SessionWorkbenchProps {
   spaceKey: SpaceKey;
-  spaceKind: 'bot';
   botId: string | null;
+  sessionId?: string | null;
   layout: BotSpaceLayout;
-  /** 保留兼容签名；分屏拖拽由 `SplitWorkbenchCanvas` 内部统一接管。 */
-  draggingTab?: SpaceTabDragPayload | null;
-  onClearDraggingTab?: () => void;
   onFocusPane: (pane: SpacePaneKey) => void;
-  onMoveTabAcrossPanes: (
-    fromPane: SpacePaneKey,
-    tabId: string,
-    toPane: SpacePaneKey,
-  ) => void;
   onCreateTab: (action: NewSpaceTabAction, targetPane: SpacePaneKey) => void;
-  onSetSplitRatio: (ratio: number) => void;
-  onResetSplitRatio: () => void;
 }
 
 interface PaneContentProps {
@@ -183,7 +170,7 @@ function toWorkbenchTabKind(
   }
 }
 
-function WorkbenchPaneContent({
+function SessionWorkbenchPaneContent({
   spaceKey,
   sessionKey,
   tab,
@@ -601,19 +588,20 @@ function WorkbenchPaneContent({
 }
 
 /**
- * 每会话 1–4 格二叉树分屏工作台主容器：
- * - 以 `SplitWorkbenchCanvas` 承载当前活跃会话的独立二叉树分屏布局；
- * - 所有已开工具标签按恒定 `tabId` 经顶层 Portal 保活挂载，拖拽换位与切分屏零重建；
- * - 主会话叶节点永不可关闭；关闭终端标签时严格遵循附着态 Agent PTY 保护语义，关闭浏览器时清理保活态。
+ * 单会话工作台主容器（`/s/:sessionId`）：
+ * - 以 `SplitWorkbenchCanvas` 承载当前会话的独立 1–4 格二叉树分屏布局；
+ * - 集成主对话（含方案 A 决策卡）、`/btw` 旁问、委派观测、代码阅读、Markdown 预览、真 PTY 终端与内置浏览器；
+ * - 所有工具标签按恒定 `tabId` 经顶层 Portal 保活挂载，拖拽换位与切分屏零重建；
+ * - 受保护主会话叶节点永不可关闭；关闭终端时严格遵循附着态 Agent PTY 保护语义，关闭浏览器时清理保活态。
  */
-export function BotSpaceWorkspace({
+export function SessionWorkbench({
   spaceKey,
-  spaceKind: _spaceKind,
   botId,
+  sessionId: explicitSessionId,
   layout,
   onFocusPane,
   onCreateTab,
-}: BotSpaceWorkspaceProps) {
+}: SessionWorkbenchProps) {
   const { pick } = useI18n();
   const shell = useShell();
   const queryClient = useQueryClient();
@@ -653,7 +641,6 @@ export function BotSpaceWorkspace({
     return matched?.id ?? null;
   }, [botDetail?.home_session_id, botId, bots, homeSessionsQuery.sessions]);
 
-  // 当 Bot 主会话 ID 就绪时，将占位 `home:<botId>` 布局无损升格至真实 `home_session_id`
   useEffect(() => {
     if (!botId || !homeSessionId) return;
     getWorkbenchActions().bindBotHomeSession(botId, homeSessionId);
@@ -675,13 +662,22 @@ export function BotSpaceWorkspace({
     if (primaryActiveTab?.kind === 'draft') {
       return primaryActiveTab.id;
     }
+    if (explicitSessionId) {
+      return explicitSessionId;
+    }
     if (primaryActiveTab?.kind === 'session' && primaryActiveTab.sessionId) {
       return primaryActiveTab.sessionId;
     }
     if (homeSessionId) return homeSessionId;
     if (botId) return homeTabId(botId);
     return spaceV3?.activeSessionId ?? 'home:default';
-  }, [botId, homeSessionId, primaryActiveTab, spaceV3?.activeSessionId]);
+  }, [
+    botId,
+    explicitSessionId,
+    homeSessionId,
+    primaryActiveTab,
+    spaceV3?.activeSessionId,
+  ]);
 
   const protectedSessionTabId = useMemo(
     () => protectedMainTabIdForSessionKey(activeSessionKey),
@@ -689,11 +685,12 @@ export function BotSpaceWorkspace({
   );
 
   const activeFocusedSessionId =
-    primaryActiveTab?.kind === 'session'
+    explicitSessionId ??
+    (primaryActiveTab?.kind === 'session'
       ? (primaryActiveTab.sessionId ?? null)
       : primaryActiveTab?.kind === 'home'
         ? homeSessionId
-        : null;
+        : null);
 
   useEffect(() => {
     if (!activeFocusedSessionId) return;
@@ -716,6 +713,7 @@ export function BotSpaceWorkspace({
       byId.set(s.id, s);
     }
     const candidateIds = new Set<string>();
+    if (explicitSessionId) candidateIds.add(explicitSessionId);
     if (homeSessionId) candidateIds.add(homeSessionId);
     for (const tab of layout.primary.tabs) {
       if (tab.sessionId) candidateIds.add(tab.sessionId);
@@ -732,6 +730,7 @@ export function BotSpaceWorkspace({
     return [...byId.values()];
   }, [
     botSessionsQuery.sessions,
+    explicitSessionId,
     homeSessionId,
     homeSessionsQuery.sessions,
     layout.primary.tabs,
@@ -841,8 +840,7 @@ export function BotSpaceWorkspace({
     getOverlaysActions().requestOpenWorktreePicker();
   }, []);
 
-  // 读取当前活跃会话的二叉树分屏布局；兼容测试直接注入 layout.secondary 的场景
-  const activeV3Layout = useMemo<LayoutNode>(() => {
+  const activeSessionLayout = useMemo<LayoutNode>(() => {
     const stored = spaceV3?.layoutsBySessionId[activeSessionKey];
     if (stored) return stored;
     if (layout.secondary && layout.secondary.tabs.length > 0) {
@@ -870,7 +868,6 @@ export function BotSpaceWorkspace({
     spaceV3?.layoutsBySessionId,
   ]);
 
-  // 合并每会话 tabsById 与 compat layout 中的标签元数据，保证任何布局节点都能解析出完整 SpaceTab
   const resolvedSpaceTabsById = useMemo(() => {
     const map: Record<string, SpaceTab> = {};
     for (const tab of allSpaceTabs) {
@@ -881,10 +878,22 @@ export function BotSpaceWorkspace({
         map[id] = tab;
       }
     }
-    // 确保当前主会话受保护叶节点始终存在元数据条目
     if (!map[protectedSessionTabId]) {
       if (primaryActiveTab?.kind === 'draft') {
         map[protectedSessionTabId] = primaryActiveTab;
+      } else if (explicitSessionId) {
+        map[protectedSessionTabId] = {
+          id: protectedSessionTabId,
+          kind: 'session',
+          title:
+            (primaryActiveTab?.sessionId === explicitSessionId
+              ? primaryActiveTab.title
+              : '') ||
+            botDetail?.name.trim().replace(/^@+/, '') ||
+            pick({ zh: '会话', en: 'Conversation' }),
+          botId: botId ?? undefined,
+          sessionId: explicitSessionId,
+        };
       } else if (
         primaryActiveTab?.kind === 'session' &&
         primaryActiveTab.sessionId
@@ -917,6 +926,7 @@ export function BotSpaceWorkspace({
     allSpaceTabs,
     botDetail?.name,
     botId,
+    explicitSessionId,
     homeSessionId,
     pick,
     primaryActiveTab,
@@ -926,7 +936,7 @@ export function BotSpaceWorkspace({
 
   const splitTabs = useMemo(() => {
     const result: Record<string, SplitWorkbenchTab> = {};
-    for (const group of listGroups(activeV3Layout)) {
+    for (const group of listGroups(activeSessionLayout)) {
       for (const tabId of group.tabs) {
         const spaceTab = resolvedSpaceTabsById[tabId];
         if (!spaceTab) continue;
@@ -971,7 +981,7 @@ export function BotSpaceWorkspace({
     }
     return result;
   }, [
-    activeV3Layout,
+    activeSessionLayout,
     pick,
     protectedSessionTabId,
     resolvedSpaceTabsById,
@@ -1038,7 +1048,6 @@ export function BotSpaceWorkspace({
           }
         }
       }
-      // 同步清理 compat layout 中的对应条目
       const wbActions = getWorkbenchActions();
       wbActions.closeSpaceTab(spaceKey, 'secondary', closedTabId);
       wbActions.closeSpaceTab(spaceKey, 'primary', closedTabId);
@@ -1046,8 +1055,6 @@ export function BotSpaceWorkspace({
     [botId, resolvedSpaceTabsById, shell, spaceKey],
   );
 
-  // 分屏标签关闭前置守卫：活跃终端优先交由宿主顶栏统一确认链（含后端进程/端口/后台胶囊），
-  // 独立渲染无顶栏时走本地确认弹窗，杜绝点击 × 直接静默杀 PTY。
   const handleBeforeCloseTab = useCallback(
     (tabId: string): boolean => {
       if (tabId === protectedSessionTabId) return false;
@@ -1109,8 +1116,8 @@ export function BotSpaceWorkspace({
       if (!fallbackPendingCloseTerminal) return;
       const { tab, backendTerminalId } = fallbackPendingCloseTerminal;
       setFallbackPendingCloseTerminal(null);
-      const next = closeTab(activeV3Layout, tab.id, protectedSessionTabId);
-      if (next !== activeV3Layout) {
+      const next = closeTab(activeSessionLayout, tab.id, protectedSessionTabId);
+      if (next !== activeSessionLayout) {
         handleLayoutChange(next);
       }
       handleTabClosed(tab.id, {
@@ -1122,7 +1129,7 @@ export function BotSpaceWorkspace({
       }
     },
     [
-      activeV3Layout,
+      activeSessionLayout,
       fallbackPendingCloseTerminal,
       handleLayoutChange,
       handleTabClosed,
@@ -1131,7 +1138,6 @@ export function BotSpaceWorkspace({
     ],
   );
 
-  // 消费 ⌘W 发出的当前会话副分屏标签关闭指令，与点击 × 共用同一确认与回收链
   useEffect(() => {
     if (
       !closeSplitTabRequest ||
@@ -1144,14 +1150,14 @@ export function BotSpaceWorkspace({
     getWorkbenchActions().clearCloseSplitTabRequest(seq);
     if (tabId === protectedSessionTabId) return;
     if (!handleBeforeCloseTab(tabId)) return;
-    const next = closeTab(activeV3Layout, tabId, protectedSessionTabId);
-    if (next !== activeV3Layout) {
+    const next = closeTab(activeSessionLayout, tabId, protectedSessionTabId);
+    if (next !== activeSessionLayout) {
       handleLayoutChange(next);
       handleTabClosed(tabId);
     }
   }, [
     activeSessionKey,
-    activeV3Layout,
+    activeSessionLayout,
     closeSplitTabRequest,
     handleBeforeCloseTab,
     handleLayoutChange,
@@ -1177,7 +1183,7 @@ export function BotSpaceWorkspace({
       const spaceTab = resolvedSpaceTabsById[tab.id];
       if (!spaceTab) return null;
       return (
-        <WorkbenchPaneContent
+        <SessionWorkbenchPaneContent
           spaceKey={spaceKey}
           sessionKey={activeSessionKey}
           tab={spaceTab}
@@ -1219,21 +1225,21 @@ export function BotSpaceWorkspace({
     ],
   );
 
-  const isSplit = countPanes(activeV3Layout) > 1;
+  const isSplit = countPanes(activeSessionLayout) > 1;
   const initialFocusedGroupId =
     spaceV3?.focusedGroupIdBySessionId[activeSessionKey] ?? null;
 
   return (
     <div
-      data-testid="bot-space-workspace"
+      data-testid="session-workbench"
       data-space-key={spaceKey}
       data-session-key={activeSessionKey}
       data-split={isSplit ? 'true' : 'false'}
       className="relative flex h-full min-h-0 min-w-0 flex-1 overflow-hidden bg-floor"
     >
       <SplitWorkbenchCanvas
-        key={spaceKey}
-        layout={activeV3Layout}
+        key={`${spaceKey}:${activeSessionKey}`}
+        layout={activeSessionLayout}
         onLayoutChange={handleLayoutChange}
         tabs={splitTabs}
         protectedSessionTabId={protectedSessionTabId}

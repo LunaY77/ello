@@ -7,7 +7,9 @@ import { useWorkbenchWorktreesStore } from '../model/workbench-worktrees';
 import { BotRow, type BotRowProps } from './BotRow';
 import { Sidebar } from './Sidebar';
 
+import { paths } from '@/config/paths';
 import type { Bot } from '@/lib/api';
+import { registerNavigator } from '@/lib/navigation';
 import { getOverlaysActions, getOverlaysState } from '@/store/overlays';
 import { getPrefsActions, getPrefsState } from '@/store/prefs';
 import {
@@ -76,7 +78,6 @@ describe('Sidebar (C09-C12 pure Bot-First)', () => {
     prefs.setCollapsedFolderIds([]);
     getOverlaysActions().openDialog(null);
     const wb = getWorkbenchActions();
-    wb.setSplit(null);
     if (getWorkbenchState().sidebarFilter.unreadOnly) wb.toggleUnreadFilter();
     if (getWorkbenchState().sidebarFilter.showArchived)
       wb.toggleArchivedFilter();
@@ -1046,10 +1047,9 @@ describe('Sidebar workbench: BotFolder 4-item menu, inline rename, Move to folde
     });
   });
 
-  it('opens right panel to Home tab (clearing stale item drill) when clicking a BotRow with Needs you pending items and never nests buttons', async () => {
+  it('navigates to /b/:botId?tab=items when clicking a BotRow Needs you badge and /b/:botId when clicking a Bot row without nesting buttons', async () => {
     const user = userEvent.setup();
     const backend = seedBackend();
-    // Ensure Dev Lead has a pending Needs you item while Daily Brief has 0
     backend.inbox = [
       {
         id: 'inb_needs_you_sidebar',
@@ -1075,45 +1075,51 @@ describe('Sidebar workbench: BotFolder 4-item menu, inline rename, Move to folde
       };
     }
 
-    // Start with right panel collapsed and pointing at settings + stale selected item
-    getPrefsActions().setRightPanelOpen(false);
+    const navSpy = vi.fn();
+    const unregister = registerNavigator(navSpy);
     const wb = getWorkbenchActions();
     wb.selectItem('witem_stale_99');
-    wb.setInspectorTab('settings');
 
-    renderWithProviders(<Sidebar />, {
-      shell: createTestShell(backend),
-    });
+    try {
+      renderWithProviders(<Sidebar />, {
+        shell: createTestShell(backend),
+      });
 
-    const devLeadRow = await waitFor(() => {
-      const el = document.querySelector<HTMLElement>(
-        `[data-bot-id="${SEED_BOT_IDS.devLead}"]`,
+      const devLeadRow = await waitFor(() => {
+        const el = document.querySelector<HTMLElement>(
+          `[data-bot-id="${SEED_BOT_IDS.devLead}"]`,
+        );
+        if (!el) throw new Error('devLead row not found');
+        return el;
+      });
+      // Strictly forbid nested <button> inside <button>
+      expect(devLeadRow.querySelector('button button')).toBeNull();
+
+      const needsPrompt = within(devLeadRow).getByTestId('bot-row-needs-you');
+      expect(needsPrompt).toHaveTextContent('待处理');
+      await user.click(needsPrompt);
+
+      expect(getWorkbenchState().selectedItemId).toBeNull();
+      expect(navSpy).toHaveBeenLastCalledWith(
+        paths.bot.getHref(SEED_BOT_IDS.devLead, 'items'),
+        { replace: false, state: undefined },
       );
-      if (!el) throw new Error('devLead row not found');
-      return el;
-    });
-    // Strictly forbid nested <button> inside <button>
-    expect(devLeadRow.querySelector('button button')).toBeNull();
 
-    const needsPrompt = within(devLeadRow).getByTestId('bot-row-needs-you');
-    expect(needsPrompt).toHaveTextContent('待处理');
-    await user.click(needsPrompt);
-
-    expect(getPrefsState().rightPanel.open).toBe(true);
-    expect(getWorkbenchState().inspectorTab).toBe('home');
-    expect(getWorkbenchState().selectedItemId).toBeNull();
-    expect(getWorkbenchState().selectedInboxId).toBeNull();
-
-    // Clicking a Bot without Needs you keeps right panel collapsed
-    getPrefsActions().setRightPanelOpen(false);
-    wb.setInspectorTab('memory');
-    const dailyBriefRow = document.querySelector<HTMLElement>(
-      `[data-bot-id="${SEED_BOT_IDS.dailyBrief}"]`,
-    );
-    if (!dailyBriefRow) throw new Error('dailyBrief row not found');
-    expect(within(dailyBriefRow).queryByTestId('bot-row-needs-you')).toBeNull();
-    await user.click(within(dailyBriefRow).getByText('Daily Brief'));
-    expect(getPrefsState().rightPanel.open).toBe(false);
-    expect(getWorkbenchState().inspectorTab).toBe('memory');
+      // Clicking a Bot without Needs you navigates to /b/:botId
+      const dailyBriefRow = document.querySelector<HTMLElement>(
+        `[data-bot-id="${SEED_BOT_IDS.dailyBrief}"]`,
+      );
+      if (!dailyBriefRow) throw new Error('dailyBrief row not found');
+      expect(
+        within(dailyBriefRow).queryByTestId('bot-row-needs-you'),
+      ).toBeNull();
+      await user.click(within(dailyBriefRow).getByText('Daily Brief'));
+      expect(navSpy).toHaveBeenLastCalledWith(
+        paths.bot.getHref(SEED_BOT_IDS.dailyBrief),
+        { replace: false, state: undefined },
+      );
+    } finally {
+      unregister();
+    }
   });
 });

@@ -40,7 +40,8 @@ import type { RecordLine } from '@/lib/api';
 import { childStatusText, type ChildStatus } from '@/lib/delegation';
 import { composeSubmissionWithBrowserComments } from '@/lib/desktop';
 import { getConnectionActions, type Outgoing } from '@/store/connection';
-import { getPrefsActions, getPrefsState } from '@/store/prefs';
+import { getOverlaysState, resetOverlaysState } from '@/store/overlays';
+import { getPrefsActions } from '@/store/prefs';
 import type {
   StreamBuffer,
   StreamRunError,
@@ -914,6 +915,7 @@ describe('Transcript', () => {
     expect(screen.getAllByText('10241')).toHaveLength(2);
     first.unmount();
 
+    resetOverlaysState();
     const onSelect = vi.fn();
     renderWithProviders(
       <AssistantItemRefChip
@@ -930,8 +932,7 @@ describe('Transcript', () => {
     });
     expect(chip).toHaveTextContent('#46');
     await user.click(chip);
-    expect(getPrefsState().rightPanel.open).toBe(true);
-    expect(getWorkbenchState().activeTab).toBe('items');
+    expect(getOverlaysState().deck?.itemId).toBe('item-46');
     expect(onSelect).toHaveBeenCalledWith('item-46');
   });
 
@@ -1942,8 +1943,9 @@ describe('Transcript', () => {
       'title',
       '首批发布目标平台？ → macOS, Linux',
     );
+    resetOverlaysState();
     await user.click(askBtn);
-    expect(getWorkbenchState().selectedItemId).toBe('witem_378_a');
+    expect(getOverlaysState().deck?.itemId).toBe('witem_378_a');
 
     // Work item comment notice renders clean comment body + attachment count and jumps on click.
     const commentNotice = screen.getByTestId('work-item-comment-notice');
@@ -1951,7 +1953,7 @@ describe('Transcript', () => {
     expect(commentNotice).toHaveTextContent('请同步核对暗色模式下的文字对比度');
     expect(commentNotice).toHaveTextContent('dark.png');
     await user.click(within(commentNotice).getByRole('button'));
-    expect(getWorkbenchState().selectedItemId).toBe('witem_378_b');
+    expect(getOverlaysState().deck?.itemId).toBe('witem_378_b');
 
     // Coalesced notices and the following run.started share ONE single Turn container.
     const turnNodes = document.querySelectorAll('[data-turn-key]');

@@ -10,7 +10,7 @@ import { SessionView } from '@/features/session';
 import type { InboxItem, WorkItemView } from '@/lib/api';
 import { getOverlaysState, resetOverlaysState } from '@/store/overlays';
 import { getPrefsActions } from '@/store/prefs';
-import { getWorkbenchState, resetWorkbenchState } from '@/store/workbench';
+import { resetWorkbenchState } from '@/store/workbench';
 import { FakeBackend } from '@/testing/fake-backend';
 import { SEED_BOT_IDS } from '@/testing/fake-seed';
 import {
@@ -284,10 +284,9 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
     expect(screen.queryByTestId('needs-you-inline-prompt')).toBeNull();
     expect(screen.queryByTestId('needs-you-composer-dock-strip')).toBeNull();
 
-    // 右上角「在一叠中打开 ↗」点击即唤起全局唯一一叠并定位关联 WorkItem（清空 selectedInboxId）
+    // 右上角「在一叠中打开 ↗」点击即唤起全局唯一一叠并定位关联 WorkItem
     await user.click(within(card).getByTestId('decision-card-open-deck'));
     expect(getOverlaysState().deck?.itemId).toBe('item-choice-42');
-    expect(getWorkbenchState().selectedInboxId).toBeNull();
 
     // Resolved choice converges to permanent single-line clickable record
     choiceItem.state = 'resolved';
@@ -478,12 +477,11 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
       ),
     ).toBe(true);
 
-    // 3. 点击右上角「在一叠中打开 ↗」唤起全局唯一一叠并定位绑定的 WorkItem（绝不设置 selectedInboxId）
+    // 3. 点击右上角「在一叠中打开 ↗」唤起全局唯一一叠并定位绑定的 WorkItem
     await user.click(
       within(decisionCard).getByTestId('decision-card-open-deck'),
     );
     expect(getOverlaysState().deck?.itemId).toBe('witem_01AUTO_ASK');
-    expect(getWorkbenchState().selectedInboxId).toBeNull();
 
     // 4. 在对话流内直接点选推荐选项，走真实 resolveInboxItem 提交并原位收敛为安静单行回执
     await user.click(
@@ -535,7 +533,6 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
     });
     await user.click(resolvedRow);
     expect(getOverlaysState().deck?.itemId).toBe('witem_01AUTO_ASK');
-    expect(getWorkbenchState().selectedInboxId).toBeNull();
   });
 
   it('supports multi-select submission, note-only plain: true comment without resolving, 409 conflict morph, and disables 1–9 shortcuts when .security-surface cmd approval coexists', async () => {
@@ -904,7 +901,6 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
         within(tasksBar).getByTestId('session-task-pill-witem_bar_in_progress'),
       );
       expect(getOverlaysState().deck?.itemId).toBe('witem_bar_in_progress');
-      expect(getWorkbenchState().selectedInboxId).toBeNull();
 
       // 初始不显示滚离胶囊；当 IntersectionObserver 报告滚出视口时浮现于 Composer 上方，点击跳回高亮
       expect(screen.queryByTestId('scrolled-away-decision-pill')).toBeNull();
@@ -994,7 +990,6 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
     await user.click(toggle);
     await user.click(await screen.findByText('旧提问 1'));
     expect(getOverlaysState().deck?.itemId).toBe('witem_sup_1');
-    expect(getWorkbenchState().selectedInboxId).toBeNull();
   });
 
   it('keeps InSessionDecisionCard mounted without disappearing during the race window where pendingQuery empties before historyQuery refetches', async () => {

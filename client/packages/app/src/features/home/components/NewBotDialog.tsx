@@ -54,8 +54,6 @@ import {
   useOverlaysActions,
   type NewBotOfferDraft,
 } from '@/store/overlays';
-import { getPrefsActions } from '@/store/prefs';
-import { getWorkbenchActions } from '@/store/workbench';
 
 interface DraftBotForm {
   template: BotTemplateKey;
@@ -383,8 +381,6 @@ export function NewBotDialog({
       const cameFromOffer = Boolean(activeOffer);
       close();
       if (!cameFromOffer) {
-        getPrefsActions().setRightPanelOpen(true);
-        getWorkbenchActions().setActiveTab('info');
         navigateBot(created.id);
       }
       toast(`${pick(NEW_BOT_COPY.createdPrefix)} ${created.name}`);

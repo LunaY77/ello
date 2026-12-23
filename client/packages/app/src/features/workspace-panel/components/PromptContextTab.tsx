@@ -52,8 +52,7 @@ import { ApiError, isAbort } from '@/lib/api';
 import { copyText } from '@/lib/clipboard';
 import { formatCompactTokens } from '@/lib/composer';
 import { describeError } from '@/lib/errors';
-import { getPrefsActions } from '@/store/prefs';
-import { getWorkbenchActions } from '@/store/workbench';
+import { navigateBot } from '@/lib/navigation';
 import { cn } from '@/utils/cn';
 
 const COPIED_RESET_MS = 1_200;
@@ -502,9 +501,9 @@ export function PromptContextTab({
   );
 
   const handleOpenMemoryTab = useCallback(() => {
-    getPrefsActions().setRightPanelOpen(true);
-    getWorkbenchActions().setInspectorTab('memory');
-  }, []);
+    if (!resolvedBotId) return;
+    navigateBot(resolvedBotId, { tab: 'about', viewTransition: true });
+  }, [resolvedBotId]);
 
   const handleCopyLayer = useCallback(
     (layer: PromptPreviewLayer) => {

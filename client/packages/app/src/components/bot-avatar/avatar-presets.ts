@@ -140,19 +140,101 @@ export function normalizeBotAvatarPresetKey(
   return PRESET_CANONICAL_KEY_MAP.get(avatar) ?? null;
 }
 
-/** 将 `preset:<id>`、语义别名或上传的 data/http/blob URL 解析为可渲染的图片地址；未知 key 返回 `null`。 */
-export function resolveBotAvatarSrc(avatar?: string | null): string | null {
-  if (!avatar) return null;
-  const preset = PRESET_SRC_MAP.get(avatar);
-  if (preset) return preset;
-  if (
-    avatar.startsWith('data:image/') ||
-    avatar.startsWith('http://') ||
-    avatar.startsWith('https://') ||
-    avatar.startsWith('blob:')
-  ) {
-    return avatar;
+const MAX_AVATAR_BYTES = 2 * 1024 * 1024;
+const MAX_AVATAR_DATA_URL_CHARS = Math.ceil((MAX_AVATAR_BYTES * 4) / 3) + 64;
+const SAFE_RASTER_DATA_URL_RE =
+  /^data:image\/(?:png|jpeg|webp|gif);base64,([A-Za-z0-9+/]+={0,2})$/i;
+const SAFE_RELATIVE_RASTER_PATH_RE =
+  /^(?:\/(?!\/)|\.\/)[A-Za-z0-9._/-]+\.(?:png|jpe?g|webp|gif)$/i;
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
+
+function hasAsciiControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      return true;
+    }
   }
+  return false;
+}
+
+function hasAuthorityUserinfo(urlString: string): boolean {
+  const schemeIdx = urlString.indexOf('://');
+  if (schemeIdx < 0) return false;
+  const afterScheme = urlString.slice(schemeIdx + 3);
+  const authorityEnd = afterScheme.search(/[/?#]/);
+  const authority =
+    authorityEnd < 0 ? afterScheme : afterScheme.slice(0, authorityEnd);
+  return authority.includes('@');
+}
+
+function isWithinMaxBase64Bytes(base64Payload: string): boolean {
+  if (base64Payload.length === 0) return false;
+  const padding = base64Payload.endsWith('==')
+    ? 2
+    : base64Payload.endsWith('=')
+      ? 1
+      : 0;
+  const decodedBytes = Math.floor((base64Payload.length * 3) / 4) - padding;
+  return decodedBytes > 0 && decodedBytes <= MAX_AVATAR_BYTES;
+}
+
+/**
+ * 将 `preset:<id>`、语义别名或受控自定义头像地址解析为安全可渲染的图片地址；
+ * 严格白名单放行：
+ * 1. 内置 `preset:*` 主键与语义别名；
+ * 2. 2 MiB 内的 `png` / `jpeg` / `webp` / `gif` Base64 DataURL；
+ * 3. 无凭据的 `https://` 或本机回环 `http://`（`localhost` / `127.0.0.1` / `[::1]`）；
+ * 4. 无 `..`、无反斜杠、无控制字符的安全站内位图相对路径（`/` 或 `./` 开头）。
+ *
+ * 彻底拦截 `data:image/svg+xml`、`javascript:`、`blob:`、`file:`、公网明文 `http://`、
+ * 含凭据 URL、协议相对路径 `//` 与路径穿越，不合法载荷统一返回 `null`。
+ */
+export function resolveBotAvatarSrc(avatar?: string | null): string | null {
+  if (!avatar || hasAsciiControlChar(avatar)) return null;
+  const trimmed = avatar.trim();
+  if (!trimmed) return null;
+
+  const preset = PRESET_SRC_MAP.get(trimmed);
+  if (preset) return preset;
+
+  if (trimmed.length <= MAX_AVATAR_DATA_URL_CHARS) {
+    const dataMatch = SAFE_RASTER_DATA_URL_RE.exec(trimmed);
+    if (dataMatch?.[1] && isWithinMaxBase64Bytes(dataMatch[1])) {
+      return trimmed;
+    }
+  }
+
+  if (
+    SAFE_RELATIVE_RASTER_PATH_RE.test(trimmed) &&
+    !trimmed.includes('..') &&
+    !/%2e/i.test(trimmed) &&
+    !trimmed.includes('\\') &&
+    !trimmed.includes(':')
+  ) {
+    return trimmed;
+  }
+
+  if (hasAuthorityUserinfo(trimmed)) {
+    return null;
+  }
+
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.username || parsed.password) return null;
+    if (parsed.protocol === 'https:') {
+      return trimmed;
+    }
+    if (
+      parsed.protocol === 'http:' &&
+      LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())
+    ) {
+      return trimmed;
+    }
+  } catch {
+    return null;
+  }
+
   return null;
 }
 
@@ -176,7 +258,8 @@ export function resolveBotAvatarPresetKeyWithFallback(
 ): string {
   const canonical = normalizeBotAvatarPresetKey(avatar);
   if (canonical) return canonical;
-  if (avatar && resolveBotAvatarSrc(avatar)) return avatar;
+  const resolved = resolveBotAvatarSrc(avatar);
+  if (resolved) return resolved;
   const normalizedSeed = seed?.trim() || 'ello-bot';
   const idx = hashSeedUint32(normalizedSeed) % BOT_AVATAR_PRESETS.length;
   return BOT_AVATAR_PRESETS[idx]?.key ?? 'preset:turtle';

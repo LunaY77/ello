@@ -4,7 +4,6 @@ import {
   BellRing,
   Check,
   MessageCircle,
-  PanelRight,
   SlidersHorizontal,
   Terminal,
 } from 'lucide-react';
@@ -47,9 +46,7 @@ import { useI18n } from '@/hooks/use-i18n';
 import type { Session } from '@/lib/api';
 import { harnessText } from '@/lib/delegation';
 import { describeError } from '@/lib/errors';
-import { ariaShortcut, shortcutText } from '@/lib/keymap';
 import { navigate, navigateBot } from '@/lib/navigation';
-import { usePrefsActions, useRightPanelPrefs } from '@/store/prefs';
 import { getWorkbenchActions, useWorkbenchActions } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
@@ -92,9 +89,6 @@ export function SessionHeader({ session }: { session: Session }) {
   const { bots } = useBots();
   const { projects } = useProjects();
   const { harnesses } = useHarnesses();
-  const rightPanelOpen = useRightPanelPrefs().open;
-  const setRightPanelOpen = usePrefsActions().setRightPanelOpen;
-  const setActiveTab = useWorkbenchActions().setActiveTab;
   const openPanelTab = useWorkbenchActions().openPanelTab;
 
   const noiseLevel = useTranscriptStore((state) => state.noiseLevel);
@@ -139,9 +133,7 @@ export function SessionHeader({ session }: { session: Session }) {
     bots.length > 0 && !(ctx.isHome && session.latest_seq <= 0);
 
   const handleOpenBot = (botId: string) => {
-    setActiveTab('info');
-    setRightPanelOpen(true);
-    navigateBot(botId);
+    navigateBot(botId, { viewTransition: true });
   };
 
   const handleContinueInTerminal = () => {
@@ -519,27 +511,6 @@ export function SessionHeader({ session }: { session: Session }) {
               </TooltipContent>
             </Tooltip>
           )}
-
-          {!rightPanelOpen && (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <button
-                  type="button"
-                  aria-label={t('panel.open')}
-                  aria-keyshortcuts={ariaShortcut('app.right-panel')}
-                  onClick={() => {
-                    setRightPanelOpen(true);
-                  }}
-                  className="relative z-10 flex size-7 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors duration-[150ms] hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-                >
-                  <PanelRight aria-hidden className="size-4" />
-                </button>
-              </TooltipTrigger>
-              <TooltipContent side="bottom" align="end">
-                {t('panel.open')} {shortcutText('app.right-panel')}
-              </TooltipContent>
-            </Tooltip>
-          )}
         </div>
       </div>
 
@@ -580,37 +551,11 @@ function Tag({
   );
 }
 
-/** 新会话与加载中的 header：标题 + 右侧栏收起时的展开入口。 */
+/** 新会话与加载中的 header。 */
 export function PlainHeader({ title }: { title: string }) {
-  const { t } = useI18n();
-  const rightPanelOpen = useRightPanelPrefs().open;
-  const setRightPanelOpen = usePrefsActions().setRightPanelOpen;
-
   return (
     <header className="flex h-8 shrink-0 items-center gap-2 border-b border-border/60 bg-background px-3 text-xs">
       <h1 className="font-medium">{title}</h1>
-      {!rightPanelOpen && (
-        <div className="ml-auto flex shrink-0 items-center">
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <button
-                type="button"
-                aria-label={t('panel.open')}
-                aria-keyshortcuts={ariaShortcut('app.right-panel')}
-                onClick={() => {
-                  setRightPanelOpen(true);
-                }}
-                className="relative z-10 flex size-7 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors duration-[150ms] hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-              >
-                <PanelRight aria-hidden className="size-4" />
-              </button>
-            </TooltipTrigger>
-            <TooltipContent side="bottom" align="end">
-              {t('panel.open')} {shortcutText('app.right-panel')}
-            </TooltipContent>
-          </Tooltip>
-        </div>
-      )}
     </header>
   );
 }

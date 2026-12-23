@@ -106,4 +106,92 @@ describe('C04 bot avatar system', () => {
     await user.click(screen.getByRole('button', { name: '恢复默认' }));
     expect(onChange).toHaveBeenCalledWith({ avatar: '' });
   });
+
+  it('enforces strict resolveBotAvatarSrc whitelist and blocks SVG XSS, javascript:, public HTTP, credentials, traversal, and oversized data URLs', () => {
+    // 放行安全输入：预设键、2 MiB 内位图 DataURL、无凭据 https://、回环 http:// 与安全相对路径
+    expect(resolveBotAvatarSrc('data:image/png;base64,iVBORw0KGgo=')).toBe(
+      'data:image/png;base64,iVBORw0KGgo=',
+    );
+    expect(resolveBotAvatarSrc('data:image/jpeg;base64,/9j/4AAQSkZJRg==')).toBe(
+      'data:image/jpeg;base64,/9j/4AAQSkZJRg==',
+    );
+    expect(resolveBotAvatarSrc('data:image/webp;base64,UklGRh4AAABXRUJQ')).toBe(
+      'data:image/webp;base64,UklGRh4AAABXRUJQ',
+    );
+    expect(
+      resolveBotAvatarSrc(
+        'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAE=',
+      ),
+    ).toBe('data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAE=');
+    expect(
+      resolveBotAvatarSrc('https://cdn.example.com/avatars/lead.png'),
+    ).toBe('https://cdn.example.com/avatars/lead.png');
+    expect(resolveBotAvatarSrc('http://127.0.0.1:18421/avatars/lead.png')).toBe(
+      'http://127.0.0.1:18421/avatars/lead.png',
+    );
+    expect(resolveBotAvatarSrc('http://localhost:3000/bot.webp')).toBe(
+      'http://localhost:3000/bot.webp',
+    );
+    expect(resolveBotAvatarSrc('http://[::1]:18421/bot.gif')).toBe(
+      'http://[::1]:18421/bot.gif',
+    );
+    expect(resolveBotAvatarSrc('/assets/custom-bot.png')).toBe(
+      '/assets/custom-bot.png',
+    );
+    expect(resolveBotAvatarSrc('./assets/custom-bot.jpg')).toBe(
+      './assets/custom-bot.jpg',
+    );
+
+    // 拦截恶意/高风险载荷
+    const blocked: readonly string[] = [
+      'data:image/svg+xml;base64,PHN2ZyBvbmxvYWQ9YWxlcnQoMSkvPg==',
+      'data:image/svg+xml,<svg onload=alert(1)/>',
+      'data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==',
+      'data:image/png;base64,',
+      `data:image/png;base64,${'A'.repeat(2_800_000)}`,
+      'javascript:alert(1)',
+      'JAVASCRIPT:alert(1)',
+      'vbscript:msgbox(1)',
+      'blob:https://example.com/1234',
+      'file:///etc/passwd',
+      'http://evil.example.com/avatar.png',
+      'http://127.0.0.1.evil.com/avatar.png',
+      'http://localhost.evil.com/avatar.png',
+      'https://user:pass@cdn.example.com/avatar.png',
+      'https://user@cdn.example.com/avatar.png',
+      'https://@cdn.example.com/avatar.png',
+      'http://user:pass@127.0.0.1:18421/avatar.png',
+      '//evil.example.com/avatar.png',
+      '/assets/../secret.png',
+      './../secret.png',
+      '/assets/%2e%2e/secret.png',
+      '/assets/xss.svg',
+      'preset:lead\n',
+      'https://cdn.example.com/a.png\r\nX-Inject: 1',
+      'https://cdn.example.com/a\x00.png',
+    ];
+    for (const bad of blocked) {
+      expect(
+        resolveBotAvatarSrc(bad),
+        `expected blocked: ${bad.slice(0, 60)}`,
+      ).toBeNull();
+    }
+
+    // 渲染层传入非法头像时自动回退到确定性内置头像，绝不把恶意 URL 写入 <img src>
+    const { container } = render(
+      <BotAvatar
+        botId="bot-safe-fallback"
+        avatar="data:image/svg+xml;base64,PHN2Zy8+"
+        name="Safe Bot"
+        size="md"
+      />,
+    );
+    const renderedSrc = container
+      .querySelector('[data-slot="bot-avatar"] img')
+      ?.getAttribute('src');
+    expect(renderedSrc).toBe(
+      resolveBotAvatarWithFallback(null, 'bot-safe-fallback'),
+    );
+    expect(renderedSrc).not.toContain('svg+xml');
+  });
 });

@@ -1,6 +1,6 @@
 import { matchRoutes, useLocation, type RouteObject } from 'react-router';
 
-import { paths, routeHref, type Route } from '@/config/paths';
+import { paths, routeHref, type BotRouteTab, type Route } from '@/config/paths';
 
 type Navigate = (
   to: string,
@@ -17,19 +17,72 @@ export function registerNavigator(navigate: Navigate): () => void {
   };
 }
 
+/** 判断用户是否启用系统减动效偏好。 */
+export function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  );
+}
+
+/**
+ * 渐进增强 `document.startViewTransition`：
+ * 仅在浏览器支持且未开启 `prefers-reduced-motion: reduce` 时启用过渡，否则直接同步执行更新。
+ */
+export function runWithViewTransition(update: () => void): void {
+  if (
+    typeof document === 'undefined' ||
+    prefersReducedMotion() ||
+    typeof document.startViewTransition !== 'function'
+  ) {
+    update();
+    return;
+  }
+  try {
+    document.startViewTransition(() => {
+      update();
+    });
+  } catch {
+    update();
+  }
+}
+
 /** hash 路由下的当前 path（不含 `#`）。 */
 function currentPath(): string {
   return location.hash.replace(/^#/, '') || '/';
 }
 
 /** 跳转到指定 href。 */
-export function navigateTo(to: string, replace = false, state?: unknown): void {
+export function navigateTo(
+  to: string,
+  replace = false,
+  state?: unknown,
+  options?: { viewTransition?: boolean },
+): void {
   if (currentPath() === to && state === undefined) return;
-  if (navigator) navigator(to, { replace, state });
-  else location.hash = to;
+  const perform = () => {
+    if (navigator) navigator(to, { replace, state });
+    else location.hash = to;
+  };
+  if (options?.viewTransition) {
+    runWithViewTransition(perform);
+    return;
+  }
+  perform();
 }
 
-/** 打开一个会话；sessionId 为 null 时打开显式新建画布或首页。 */
+/** 带渐进式 View Transition 的导航封装（供三层变焦切换与删除后返回复用）。 */
+export function navigateWithViewTransition(
+  to: string,
+  options?: { replace?: boolean; state?: unknown },
+): void {
+  navigateTo(to, options?.replace ?? false, options?.state, {
+    viewTransition: true,
+  });
+}
+
+/** 打开一个会话；sessionId 为 null 时打开首页所有 Bot 画布。 */
 export function navigate(
   sessionId: string | null = null,
   replace = false,
@@ -37,9 +90,23 @@ export function navigate(
   navigateTo(routeHref(sessionId), replace);
 }
 
-/** 打开一个 Bot 主聊页。 */
-export function navigateBot(botId: string, replace = false): void {
-  navigateTo(paths.bot.getHref(botId), replace);
+/** 打开一个 Bot 概览页（支持可选 `?tab=chats|items|about` 与 View Transition）。 */
+export function navigateBot(
+  botId: string,
+  replaceOrOptions?:
+    | boolean
+    | { replace?: boolean; tab?: BotRouteTab; viewTransition?: boolean },
+): void {
+  if (typeof replaceOrOptions === 'boolean') {
+    navigateTo(paths.bot.getHref(botId), replaceOrOptions);
+    return;
+  }
+  navigateTo(
+    paths.bot.getHref(botId, replaceOrOptions?.tab),
+    replaceOrOptions?.replace ?? false,
+    undefined,
+    { viewTransition: replaceOrOptions?.viewTransition },
+  );
 }
 
 const ROUTE_TABLE: RouteObject[] = [

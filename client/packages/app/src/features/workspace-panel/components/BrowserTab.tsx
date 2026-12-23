@@ -91,7 +91,6 @@ import {
 import {
   getWorkbenchActions,
   useActiveSpaceKey,
-  useRpMax,
   useSpaceLayout,
   useSpaceV3,
 } from '@/store/workbench';
@@ -346,11 +345,10 @@ export function BrowserTab({
   const sessionComments =
     sessionDraft.browserComments ?? EMPTY_BROWSER_COMMENTS;
 
-  // 订阅影响浏览器绝对坐标的布局状态（侧栏折叠/宽度、右栏开关/宽度、字号缩放、分屏比例与激活标签）
+  // 订阅影响浏览器绝对坐标的布局状态（侧栏折叠/宽度、字号缩放、分屏比例与激活标签）
   const sidebarPrefs = useSidebarPrefs();
   const rightPanelPrefs = useRightPanelPrefs();
   const fontSize = useFontSize();
-  const rpMax = useRpMax();
   const activeSpaceKey = useActiveSpaceKey();
   const activeSpaceLayout = useSpaceLayout(activeSpaceKey);
   const activeSpaceV3 = useSpaceV3(activeSpaceKey);
@@ -835,7 +833,6 @@ export function BrowserTab({
     sidebarPrefs.width,
     rightPanelPrefs.open,
     rightPanelPrefs.width,
-    rpMax,
     activeSpaceKey,
     activeSplitRatio,
     activeHasSecondary,

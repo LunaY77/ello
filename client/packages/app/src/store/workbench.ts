@@ -2,12 +2,10 @@ import { create } from 'zustand';
 
 import {
   DEFAULT_RP_TABS,
-  getPrefsActions,
   getPrefsState,
   hydrateWorkbenchTabs,
   readWorkbenchSpacesRaw,
   sanitizePanelTabs,
-  subscribePrefs,
   VALID_PANEL_TAB_KINDS,
   WORKBENCH_SPACES_STORAGE_KEY,
   WORKBENCH_TABS_STORAGE_KEY,
@@ -174,23 +172,6 @@ export interface PersistedWorkbenchSpaces {
 
 export type AddProjectMode = 'browse' | 'clone' | 'create';
 
-export type BotDrillSection =
-  | 'agent'
-  | 'perm'
-  | 'computer'
-  | 'connectors'
-  | 'projects'
-  | 'who_can_ask'
-  | 'skills'
-  | 'soul'
-  | 'memory'
-  | null;
-
-export interface SplitViewState {
-  sessionId: string;
-  direction: 'right' | 'down';
-}
-
 export interface CodeFlashRange {
   file: string;
   start: number;
@@ -316,27 +297,16 @@ export interface WorkbenchState {
   spacesV3ByKey: Record<SpaceKey, BotSpaceV3>;
   /** 内存级 Bot 主会话 ID 绑定表（用于把 `home:<botId>` 占位布局无损升格至真实 `home_session_id`）。 */
   homeSessionIdByBotId: Record<string, string>;
-  /** 右侧四切页（`Home` / `Chats` / `Memory` / `Settings`）。 */
-  inspectorTab: InspectorTab;
 
-  // ---- 兼容与界面辅助态 ----
-  rpMax: boolean;
-  rpTabs: PanelTab[];
-  activeTab: string;
+  // ---- 界面辅助态 ----
   selectedItemId: string | null;
-  /** 右栏当前聚焦的独立收件箱决策项 ID（`inb_...`），与 `selectedItemId` 互斥。 */
-  selectedInboxId: string | null;
-  botDrill: BotDrillSection;
-  soulMode: 'read' | 'edit';
-  launcherQuery: string;
   codeTreeOpen: boolean;
   codeFlash: CodeFlashRange | null;
-  split: SplitViewState | null;
   sidebarFilter: { unreadOnly: boolean; showArchived: boolean };
   addProjectMode: AddProjectMode;
   /** ⌘⇧U 全局急跳 Mission Control 待拍板事项序列号。 */
   mcUrgentJumpSeq: number;
-  /** 从 Mission Control 跳转单会话时，待右栏自动定位打开的 WorkItem ID。 */
+  /** 从 Mission Control 跳转单会话时，待全局一叠自动定位打开的 WorkItem ID。 */
   pendingItemDetailId: string | null;
   /** 跨 Space 后台铺场完成顶部非打断轻提示条（焦点礼仪）。 */
   stageReadyNotice: StageReadyNotice | null;
@@ -466,22 +436,13 @@ export interface WorkbenchActions {
     validSessionIds?: ReadonlySet<string>;
   }) => void;
   removeBotSpace: (botId: string) => SpaceTab[];
-  setInspectorTab: (tab: InspectorTab) => void;
 
-  // ---- 兼容现有调用方的适配操作 ----
-  toggleRpMax: () => void;
-  setActiveTab: (tabId: string) => void;
+  // ---- 工作台辅助操作 ----
   selectItem: (itemId: string | null) => void;
-  selectInbox: (inboxId: string | null) => void;
   openPanelTab: (tab: PanelTab) => void;
-  openNewTerminalTab: () => PanelTab;
-  setLauncherQuery: (query: string) => void;
-  setBotDrill: (drill: BotDrillSection) => void;
-  setSoulMode: (mode: 'read' | 'edit') => void;
   setCodeTreeOpen: (open: boolean) => void;
   toggleCodeTree: () => void;
   setCodeFlash: (flash: CodeFlashRange | null) => void;
-  setSplit: (split: SplitViewState | null) => void;
   toggleUnreadFilter: () => void;
   toggleArchivedFilter: () => void;
   setAddProjectMode: (mode: AddProjectMode) => void;
@@ -808,12 +769,12 @@ function sanitizeSecondaryPane(raw: unknown): SpacePaneState | null {
 }
 
 /** 清洗恢复 Bot Spaces 快照，任何损坏输入安全回退空初始态。 */
-export function sanitizeWorkbenchSpacesSnapshot(
-  raw: unknown,
-): Pick<
-  WorkbenchState,
-  'activeSpaceKey' | 'lastBotSpaceKey' | 'spacesByKey' | 'inspectorTab'
-> {
+export function sanitizeWorkbenchSpacesSnapshot(raw: unknown): {
+  activeSpaceKey: SpaceKey | null;
+  lastBotSpaceKey: BotSpaceKey | null;
+  spacesByKey: Record<SpaceKey, BotSpaceLayout>;
+  inspectorTab: InspectorTab;
+} {
   const empty = {
     activeSpaceKey: null as SpaceKey | null,
     lastBotSpaceKey: null as BotSpaceKey | null,
@@ -914,7 +875,7 @@ export function sanitizeWorkbenchSpacesSnapshot(
 export function buildPersistedWorkbenchSpaces(
   state: Pick<
     WorkbenchState,
-    'activeSpaceKey' | 'lastBotSpaceKey' | 'spacesByKey' | 'inspectorTab'
+    'activeSpaceKey' | 'lastBotSpaceKey' | 'spacesByKey'
   >,
 ): PersistedWorkbenchSpaces {
   const cleanSpaces: Record<SpaceKey, BotSpaceLayout> = {};
@@ -966,7 +927,7 @@ export function buildPersistedWorkbenchSpaces(
     activeSpaceKey: state.activeSpaceKey,
     lastBotSpaceKey: state.lastBotSpaceKey,
     spacesByKey: cleanSpaces,
-    inspectorTab: state.inspectorTab,
+    inspectorTab: 'home',
   };
 }
 
@@ -980,7 +941,7 @@ function schedulePersistWorkbenchSpaces(state: WorkbenchState): void {
     activeSpaceKey: state.activeSpaceKey,
     lastBotSpaceKey: state.lastBotSpaceKey,
     spacesV3ByKey: state.spacesV3ByKey,
-    inspectorTab: state.inspectorTab,
+    inspectorTab: 'home',
   });
   persistSpacesTimer = setTimeout(() => {
     persistSpacesTimer = null;
@@ -988,7 +949,7 @@ function schedulePersistWorkbenchSpaces(state: WorkbenchState): void {
   }, SPACES_PERSIST_DEBOUNCE_MS);
 }
 
-/** 立即将待落盘的工作台状态写入本地持久化存储（保留兼容存储键）。 */
+/** 立即将待落盘的工作台状态写入本地持久化存储。 */
 export function flushWorkbenchSpacesPersist(): void {
   if (persistSpacesTimer !== null) {
     clearTimeout(persistSpacesTimer);
@@ -1000,13 +961,9 @@ export function flushWorkbenchSpacesPersist(): void {
       activeSpaceKey: state.activeSpaceKey,
       lastBotSpaceKey: state.lastBotSpaceKey,
       spacesV3ByKey: state.spacesV3ByKey,
-      inspectorTab: state.inspectorTab,
+      inspectorTab: 'home',
     }),
   );
-}
-
-function persistRpTabs(tabs: PanelTab[]): void {
-  getPrefsActions().setWorkbenchTabs(tabs);
 }
 
 function omitRecordKey<T>(
@@ -1046,19 +1003,14 @@ function createInitialWorkbenchState(hydrate = true): WorkbenchState {
         inspectorTab: 'home' as InspectorTab,
       };
   return {
-    ...hydratedSpaces,
+    activeSpaceKey: hydratedSpaces.activeSpaceKey,
+    lastBotSpaceKey: hydratedSpaces.lastBotSpaceKey,
+    spacesByKey: hydratedSpaces.spacesByKey,
+    spacesV3ByKey: hydratedSpaces.spacesV3ByKey,
     homeSessionIdByBotId: {},
-    rpMax: false,
-    rpTabs: [...getPrefsState().workbenchTabs],
-    activeTab: 'info',
     selectedItemId: null,
-    selectedInboxId: null,
-    botDrill: null,
-    soulMode: 'read',
-    launcherQuery: '',
     codeTreeOpen: false,
     codeFlash: null,
-    split: null,
     sidebarFilter: { unreadOnly: false, showArchived: false },
     addProjectMode: 'browse',
     mcUrgentJumpSeq: 0,
@@ -2027,7 +1979,6 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
             },
           };
         });
-        set({ launcherQuery: '' });
         return resolvedTab;
       },
 
@@ -2235,7 +2186,6 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
             },
           };
         });
-        set({ launcherQuery: '' });
         return promoted;
       },
 
@@ -3900,217 +3850,83 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
         return removedTabs;
       },
 
-      setInspectorTab: (inspectorTab) => {
-        commitSpaces((state) =>
-          state.inspectorTab === inspectorTab ? null : { inspectorTab },
-        );
-      },
-
-      // ---- 兼容接口（平滑桥接至 Bot Spaces 与右侧检查器） ----
-      toggleRpMax: () => {
-        set((state) => ({ rpMax: !state.rpMax }));
-      },
-      setActiveTab: (tabId) => {
-        const nextInspector: InspectorTab | null =
-          tabId === 'info' || tabId === 'items'
-            ? 'home'
-            : tabId === 'memory' || tabId === 'soul'
-              ? 'memory'
-              : tabId === 'settings'
-                ? 'settings'
-                : null;
-        set((state) => ({
-          activeTab: tabId,
-          botDrill: null,
-          ...(nextInspector ? { inspectorTab: nextInspector } : {}),
-          ...(nextInspector && state.inspectorTab !== nextInspector ? {} : {}),
-        }));
-      },
       selectItem: (selectedItemId) => {
-        set(() => ({
-          selectedItemId,
-          ...(selectedItemId
-            ? {
-                selectedInboxId: null,
-                inspectorTab: 'home' as const,
-                botDrill: null,
-              }
-            : {}),
-        }));
-      },
-      selectInbox: (selectedInboxId) => {
-        set(() => ({
-          selectedInboxId,
-          ...(selectedInboxId
-            ? {
-                selectedItemId: null,
-                pendingItemDetailId: null,
-                inspectorTab: 'home' as const,
-                botDrill: null,
-              }
-            : {}),
-        }));
+        set({ selectedItemId });
       },
       openPanelTab: (tab) => {
         const state = get();
-        // 工具类面板调用自动路由到当前激活 Bot Space 主工作区一等标签页
+        // 将工具面板请求路由到当前活跃或最近 Bot 工作台的副分屏
         const activeBotId = extractBotIdFromSpaceKey(
           state.activeSpaceKey ?? state.lastBotSpaceKey,
         );
-        if (activeBotId) {
-          const layout = state.spacesByKey[botSpaceKey(activeBotId)];
-          // 从对话内点击文件引用 / Continue in terminal / Fork / 浏览器批注跳转时，在右侧分屏并排打开，不挤走正在阅读的对话
-          const targetPane: SpacePaneKey = 'secondary';
-          if (
-            tab.kind !== 'soul' &&
-            !layout?.secondary &&
-            typeof window !== 'undefined' &&
-            window.innerWidth > 0 &&
-            window.innerWidth < 1200
-          ) {
-            getPrefsActions().setRightPanelOpen(false, { instant: true });
-          }
-          if (tab.kind === 'code') {
-            const targetFile = tab.file ?? 'README.md';
-            if (/\.(html|htm)$/i.test(targetFile)) {
-              state.actions.openToolTab(
-                activeBotId,
-                {
-                  kind: 'browser',
-                  filePath: targetFile,
-                  title: tab.title ?? basenameOfPath(targetFile),
-                },
-                targetPane,
-              );
-            } else {
-              state.actions.openToolTab(
-                activeBotId,
-                {
-                  kind: 'file',
-                  filePath: targetFile,
-                  title: tab.title ?? basenameOfPath(targetFile),
-                },
-                targetPane,
-              );
-            }
-          } else if (tab.kind === 'browser') {
-            const existingBrowser = [
-              ...(layout?.primary.tabs ?? []),
-              ...(layout?.secondary?.tabs ?? []),
-            ].find((item) => item.kind === 'browser');
+        if (!activeBotId) return;
+        const layout = state.spacesByKey[botSpaceKey(activeBotId)];
+        const targetPane: SpacePaneKey = 'secondary';
+        if (tab.kind === 'code') {
+          const targetFile = tab.file ?? 'README.md';
+          if (/\.(html|htm)$/i.test(targetFile)) {
             state.actions.openToolTab(
               activeBotId,
               {
                 kind: 'browser',
-                id: existingBrowser?.id,
-                browserTabId: existingBrowser?.browserTabId,
-                title: existingBrowser?.title ?? tab.title ?? 'Browser',
+                filePath: targetFile,
+                title: tab.title ?? basenameOfPath(targetFile),
               },
               targetPane,
             );
-          } else if (tab.kind === 'terminal') {
-            const existingTerm = [
-              ...(layout?.primary.tabs ?? []),
-              ...(layout?.secondary?.tabs ?? []),
-            ].find((item) => item.kind === 'terminal');
+          } else {
             state.actions.openToolTab(
               activeBotId,
               {
-                kind: 'terminal',
-                id: existingTerm?.id,
-                terminalId: existingTerm?.terminalId,
-                title: existingTerm?.title ?? tab.title ?? 'Terminal',
+                kind: 'file',
+                filePath: targetFile,
+                title: tab.title ?? basenameOfPath(targetFile),
               },
               targetPane,
             );
-          } else if (tab.kind === 'fork') {
-            state.actions.openToolTab(
-              activeBotId,
-              {
-                kind: 'fork',
-                id: tab.id,
-                title: tab.title ?? 'btw',
-                forkTab: tab,
-              },
-              'secondary',
-            );
-          } else if (tab.kind === 'soul') {
-            state.actions.setInspectorTab('memory');
           }
-        }
-
-        const prevTabs = get().rpTabs;
-        const exists = prevTabs.some((item) => item.id === tab.id);
-        const nextTabs = exists ? prevTabs : [...prevTabs, tab];
-        set({ rpTabs: nextTabs, activeTab: tab.id, botDrill: null });
-        if (!exists) persistRpTabs(nextTabs);
-      },
-      openNewTerminalTab: () => {
-        const stateBefore = get();
-        const activeBotId = extractBotIdFromSpaceKey(
-          stateBefore.activeSpaceKey ?? stateBefore.lastBotSpaceKey,
-        );
-        if (activeBotId) {
-          const layout = stateBefore.spacesByKey[botSpaceKey(activeBotId)];
-          stateBefore.actions.openToolTab(
+        } else if (tab.kind === 'browser') {
+          const existingBrowser = [
+            ...(layout?.primary.tabs ?? []),
+            ...(layout?.secondary?.tabs ?? []),
+          ].find((item) => item.kind === 'browser');
+          state.actions.openToolTab(
             activeBotId,
-            { kind: 'terminal' },
-            layout?.secondary ? 'secondary' : undefined,
+            {
+              kind: 'browser',
+              id: existingBrowser?.id,
+              browserTabId: existingBrowser?.browserTabId,
+              title: existingBrowser?.title ?? tab.title ?? 'Browser',
+            },
+            targetPane,
+          );
+        } else if (tab.kind === 'terminal') {
+          const existingTerm = [
+            ...(layout?.primary.tabs ?? []),
+            ...(layout?.secondary?.tabs ?? []),
+          ].find((item) => item.kind === 'terminal');
+          state.actions.openToolTab(
+            activeBotId,
+            {
+              kind: 'terminal',
+              id: existingTerm?.id,
+              terminalId: existingTerm?.terminalId,
+              title: existingTerm?.title ?? tab.title ?? 'Terminal',
+            },
+            targetPane,
+          );
+        } else if (tab.kind === 'fork') {
+          state.actions.openToolTab(
+            activeBotId,
+            {
+              kind: 'fork',
+              id: tab.id,
+              title: tab.title ?? 'btw',
+              forkTab: tab,
+            },
+            'secondary',
           );
         }
-
-        let created: PanelTab = {
-          id: 'terminal:1',
-          kind: 'terminal',
-          title: 'Terminal 1',
-        };
-        let nextTabsToPersist: PanelTab[] = [];
-        set((state) => {
-          let maxSeq = 0;
-          for (const tab of state.rpTabs) {
-            if (tab.kind !== 'terminal') continue;
-            const match = /^terminal:(\d+)$/.exec(tab.id);
-            maxSeq = match?.[1]
-              ? Math.max(maxSeq, Number.parseInt(match[1], 10))
-              : Math.max(maxSeq, 1);
-          }
-          const nextSeq = maxSeq + 1;
-          created = {
-            id: `terminal:${String(nextSeq)}`,
-            kind: 'terminal',
-            title: `Terminal ${String(nextSeq)}`,
-          };
-          nextTabsToPersist = [...state.rpTabs, created];
-          return {
-            rpTabs: nextTabsToPersist,
-            activeTab: created.id,
-            botDrill: null,
-          };
-        });
-        persistRpTabs(nextTabsToPersist);
-        return created;
-      },
-      setLauncherQuery: (launcherQuery) => {
-        set({ launcherQuery });
-      },
-      setBotDrill: (botDrill) => {
-        set((state) => {
-          if (state.botDrill === botDrill) return state;
-          const nextInspector: InspectorTab | undefined =
-            botDrill === 'soul' || botDrill === 'memory'
-              ? 'memory'
-              : botDrill !== null
-                ? 'settings'
-                : undefined;
-          return {
-            botDrill,
-            ...(nextInspector ? { inspectorTab: nextInspector } : {}),
-            soulMode: botDrill === 'soul' ? 'read' : state.soulMode,
-          };
-        });
-      },
-      setSoulMode: (soulMode) => {
-        set({ soulMode });
       },
       setCodeTreeOpen: (codeTreeOpen) => {
         set({ codeTreeOpen });
@@ -4120,9 +3936,6 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
       },
       setCodeFlash: (codeFlash) => {
         set({ codeFlash });
-      },
-      setSplit: (split) => {
-        set({ split });
       },
       toggleUnreadFilter: () => {
         set((state) => ({
@@ -4147,10 +3960,7 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
         set((state) => ({ mcUrgentJumpSeq: state.mcUrgentJumpSeq + 1 }));
       },
       setPendingItemDetailId: (pendingItemDetailId) => {
-        set(() => ({
-          pendingItemDetailId,
-          ...(pendingItemDetailId ? { selectedInboxId: null } : {}),
-        }));
+        set({ pendingItemDetailId });
       },
       setExpanded: (key, value) => {
         set((state) => ({
@@ -4164,13 +3974,6 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
       },
     },
   };
-});
-
-// 当 `prefs` 从 localStorage 完成 rehydrate 或外部更新时，保持 `workbench.rpTabs` 自动对齐。
-subscribePrefs((state, prevState) => {
-  if (state.workbenchTabs !== prevState.workbenchTabs) {
-    useWorkbenchStore.setState({ rpTabs: [...state.workbenchTabs] });
-  }
 });
 
 // ---- 原子 Selector Hooks（TkDodo 范式） ----
@@ -4197,19 +4000,11 @@ export const useSpaceLayout = (
   useWorkbenchStore((s) =>
     spaceKey ? (s.spacesByKey[spaceKey] ?? null) : null,
   );
-export const useInspectorTab = () => useWorkbenchStore((s) => s.inspectorTab);
 
-export const useRpMax = () => useWorkbenchStore((s) => s.rpMax);
 export const useSelectedItemId = () =>
   useWorkbenchStore((s) => s.selectedItemId);
-export const useSelectedInboxId = () =>
-  useWorkbenchStore((s) => s.selectedInboxId);
-export const useBotDrill = () => useWorkbenchStore((s) => s.botDrill);
-export const useSoulMode = () => useWorkbenchStore((s) => s.soulMode);
-export const useLauncherQuery = () => useWorkbenchStore((s) => s.launcherQuery);
 export const useCodeTreeOpen = () => useWorkbenchStore((s) => s.codeTreeOpen);
 export const useCodeFlash = () => useWorkbenchStore((s) => s.codeFlash);
-export const useSplitView = () => useWorkbenchStore((s) => s.split);
 export const useSidebarFilter = () => useWorkbenchStore((s) => s.sidebarFilter);
 export const useAddProjectMode = () =>
   useWorkbenchStore((s) => s.addProjectMode);
@@ -4240,7 +4035,12 @@ export const rehydrateWorkbenchSpaces = () => {
     createHomeTabFn: createHomeTab,
     defaultRatio: SPLIT_RATIO_DEFAULT,
   });
-  useWorkbenchStore.setState(hydrated);
+  useWorkbenchStore.setState({
+    activeSpaceKey: hydrated.activeSpaceKey,
+    lastBotSpaceKey: hydrated.lastBotSpaceKey,
+    spacesByKey: hydrated.spacesByKey,
+    spacesV3ByKey: hydrated.spacesV3ByKey,
+  });
 };
 export const resetWorkbenchState = () => {
   if (persistSpacesTimer !== null) {

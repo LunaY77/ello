@@ -19,18 +19,6 @@ export {
   type WorkbenchViewportMode,
 } from './components/workbench';
 export {
-  BotAgentPicker,
-  type BotAgentPickerProps,
-} from './components/BotAgentPicker';
-export {
-  BotChatsPanel,
-  type BotChatsPanelProps,
-} from './components/BotChatsPanel';
-export {
-  BotInfoPanel,
-  type BotInfoPanelProps,
-} from './components/BotInfoPanel';
-export {
   BrowserDownloadBanner,
   BrowserHandoffBanner,
   type BrowserDownloadBannerProps,
@@ -76,12 +64,7 @@ export {
   PtyTerminalPane,
   type PtyTerminalPaneProps,
 } from './components/PtyTerminalPane';
-export { SoulCard, type SoulCardProps } from './components/SoulCard';
 export { TerminalTab, type TerminalTabProps } from './components/TerminalTab';
-export {
-  WorkspacePanel,
-  type WorkspacePanelProps,
-} from './components/WorkspacePanel';
 export {
   deleteBrowserSessionSnapshot,
   getBrowserSessionSnapshot,

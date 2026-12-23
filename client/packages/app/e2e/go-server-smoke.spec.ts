@@ -63,6 +63,7 @@ test('Go ello-server Smoke E2E: ConnectScreen auth, bootstrap, Global SSE, CORS,
 
   await connectToShell(page, activeServer.url, activeServer.token);
   await expect(page.getByTestId('top-chrome-left')).toContainText('Ello');
+  await expect(page.getByTestId('all-bots-canvas')).toBeVisible();
 
   // Verify browser-origin authenticated CORS calls against Go ello-server.
   const apiProbe = await page.evaluate(
@@ -204,10 +205,13 @@ test('Go ello-server Reload Replay E2E: Native dialogue + tool call replays afte
 
     const failures = trackBrowserErrors(page, activeServer.url);
     await connectToShell(page, activeServer.url, activeServer.token);
+    await expect(page.getByTestId('all-bots-canvas')).toBeVisible();
 
-    // Navigate directly to the created session and wait for Composer.
+    // Verify Bot overview route (/b/:botId) then navigate directly to the created session.
     const nav = page.getByRole('navigation', { name: 'Bots' });
     await expect(nav.getByText('Go Replay Bot').first()).toBeVisible();
+    await nav.getByText('Go Replay Bot').first().click();
+    await expect(page.getByTestId('bot-overview-page')).toBeVisible();
     await page.goto(`/#/s/${createdSession.id}`);
     const composer = page.getByRole('textbox', { name: '消息' });
     await expect(composer).toBeVisible();

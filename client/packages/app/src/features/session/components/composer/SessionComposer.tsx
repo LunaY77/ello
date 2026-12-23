@@ -112,7 +112,7 @@ import {
   useComposerDraftsActions,
   useDraftCodeComments,
 } from '@/store/composer-drafts';
-import { getPrefsActions, useSendKeyMode } from '@/store/prefs';
+import { useSendKeyMode } from '@/store/prefs';
 import { getWorkbenchActions } from '@/store/workbench';
 
 const DELETED_ATTACHMENT_CACHE_MAX = 30;
@@ -463,7 +463,7 @@ export interface SessionComposerProps {
   running?: boolean;
   /** 禁用整个输入框与提交（例如 0 Bot 冷启动态）。 */
   disabled?: boolean;
-  /** 紧凑容器模式：去掉外层 horizontal padding，由调用方容器控制（如 HomeView px-5）。 */
+  /** 紧凑容器模式：去掉外层 horizontal padding，由调用方容器控制。 */
   flush?: boolean;
   placeholder?: string;
   /** 上一条还没有结果、这时不能再发（新会话的第一句）：发送按钮不可用，输入框照常可用。 */
@@ -1183,14 +1183,9 @@ export function SessionComposer({
         return true;
       }
       if (command === '/soul') {
-        getPrefsActions().setRightPanelOpen(true);
-        getWorkbenchActions().setInspectorTab('memory');
-        if (ctx.bot) {
-          getWorkbenchActions().openPanelTab({
-            id: `soul:${ctx.bot.id}`,
-            kind: 'soul',
-            botId: ctx.bot.id,
-          });
+        const targetBotId = ctx.bot?.id ?? botId;
+        if (targetBotId) {
+          navigateBot(targetBotId, { tab: 'about', viewTransition: true });
         }
         return true;
       }

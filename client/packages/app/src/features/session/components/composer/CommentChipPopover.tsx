@@ -16,7 +16,6 @@ import {
 import { useI18n } from '@/hooks/use-i18n';
 import type { CodeComment } from '@/lib/api';
 import { formatCommentCount } from '@/lib/i18n';
-import { getPrefsActions } from '@/store/prefs';
 import {
   extractBotIdFromSpaceKey,
   getWorkbenchState,
@@ -96,7 +95,6 @@ export function CommentChipPopover({
       );
       return;
     }
-    getPrefsActions().setRightPanelOpen(true);
     openPanelTab({
       id: `file:${comment.file_path}`,
       kind: 'code',

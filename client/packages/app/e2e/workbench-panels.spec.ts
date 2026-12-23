@@ -108,7 +108,7 @@ test('pure Bot-First sidebar, ⌘K workspace actions, Hand to bot, and D6 delete
   expect(failures).toEqual([]);
 });
 
-test('Pure Bot Home / Bot Settings, zero Diff tab, rg Contents search, unified right-panel Terminal (⌘J), and T3 Code Usage + heatmap (⌘U)', async ({
+test('Bot overview config, rg Contents search, split Terminal (⌘J), and Usage FinOps + heatmap (⌘U)', async ({
   page,
 }) => {
   mockOpenAI = await startMockOpenAIServer(() => ({
@@ -140,19 +140,11 @@ test('Pure Bot Home / Bot Settings, zero Diff tab, rg Contents search, unified r
   const nav = page.getByRole('navigation', { name: 'Bots' });
   await openBotHistoryChat(page, 'Dev Lead', 'AgentCatalog 权限审查');
 
-  // Verify removed Diff tab ("变更") does not appear and pure Bot Home renders
+  // Verify right inspector and standalone Diff tab do not appear
   await expect(
     page.getByRole('button', { name: '变更', exact: true }),
   ).toHaveCount(0);
-  await expect(page.getByTestId('bot-home-header')).toBeVisible();
-
-  // Drill into Bot Settings via ⚙️ and return via Escape
-  await page.getByRole('button', { name: 'Bot Settings' }).click();
-  const settingsView = page.getByTestId('bot-settings-view');
-  await expect(settingsView).toBeVisible();
-  await settingsView.focus();
-  await page.keyboard.press('Escape');
-  await expect(page.getByTestId('bot-home-header')).toBeVisible();
+  await expect(page.getByTestId('inspector-tab-bar')).toHaveCount(0);
 
   // Open a File/Code tab via top workbench bar -> open real Go worktree Contents search
   await page.getByTestId('workbench-open-file').click();
@@ -161,13 +153,13 @@ test('Pure Bot Home / Bot Settings, zero Diff tab, rg Contents search, unified r
   await searchInput.fill('PermissionMode');
   await expect(page.getByText(/处匹配/)).toBeVisible();
 
-  // Verify sidebar bottom dock does not render a Terminal button; open Bot Space Terminal tab via ⌘J / Ctrl+J
+  // Verify sidebar bottom dock does not render a Terminal button; open split Terminal tab via ⌘J / Ctrl+J
   await expect(
     nav.getByRole('button', { name: '终端', exact: true }),
   ).toHaveCount(0);
   const terminalShortcut = await resolvePrimaryShortcut(page, 'j');
   await page.keyboard.press(terminalShortcut);
-  const workspace = page.getByTestId('bot-space-workspace');
+  const workspace = page.getByTestId('session-workbench');
   const terminalSection = workspace.getByRole('region', { name: '终端' });
   await expect(terminalSection).toBeVisible();
 
@@ -212,8 +204,11 @@ test('Pure Bot Home / Bot Settings, zero Diff tab, rg Contents search, unified r
   // Interrupt the running sleep process cleanly so shell returns idle before teardown
   await firstPane.getByRole('button', { name: 'Ctrl+C' }).click();
 
-  // Switch back to Bot Home cleanly (terminal stays alive in persistent pool)
+  // Zoom up to Bot overview and verify embedded Bot Config view
   await page.getByTestId('workbench-bot-home-btn').click();
+  await expect(page.getByTestId('bot-overview-page')).toBeVisible();
+  await page.getByTestId('bot-overview-tab-about').click();
+  await expect(page.getByTestId('bot-config-view')).toBeVisible();
 
   // Open Usage FinOps dialog via StatusBar quota chip -> T3 Code layout + real Go UsageReportResponse
   const todayUtc = new Date().toISOString().slice(0, 10);

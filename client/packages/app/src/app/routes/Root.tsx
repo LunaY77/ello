@@ -12,7 +12,7 @@ import { toast } from 'sonner';
 
 import { syncRouteToTab, useGlobalShortcuts } from '../use-global-shortcuts';
 
-import { BotSpaceWorkspace } from './BotSpaceWorkspace';
+import { SessionWorkbench } from './SessionWorkbench';
 import { resolveSessionRouteOwnership } from './space-route-helpers';
 import {
   buildTerminalRuntimeIndex,
@@ -25,12 +25,11 @@ import {
 import {
   AppRail,
   AppShell,
-  SpaceTabBar,
+  WorkbenchTopBar,
   type BackgroundProcessItem,
   type NewSpaceTabAction,
   type PendingCloseTerminalTarget,
   type SpaceBotMeta,
-  type SpaceTabDragPayload,
 } from '@/components/layouts';
 import { isBotsWorkspaceRoute, paths } from '@/config/paths';
 import { LiveDeckOverlay, useAttention } from '@/features/approvals';
@@ -67,7 +66,6 @@ import {
   StageReadyBanner,
   subscribePtyPool,
   usePtyStore,
-  WorkspacePanel,
 } from '@/features/workspace-panel';
 import { useI18n } from '@/hooks/use-i18n';
 import {
@@ -86,12 +84,7 @@ import {
   useCloseActiveTabRequestSeq,
   useOpenWorktreePickerRequestSeq,
 } from '@/store/overlays';
-import {
-  getPrefsActions,
-  useDndPrefs,
-  useIsDndActive,
-  useRightPanelPrefs,
-} from '@/store/prefs';
+import { getPrefsActions, useDndPrefs, useIsDndActive } from '@/store/prefs';
 import {
   botSpaceKey,
   createDefaultBotSpaceLayout,
@@ -99,7 +92,6 @@ import {
   getWorkbenchActions,
   getWorkbenchState,
   parseSpaceKey,
-  useActiveSpaceKey,
   usePendingItemDetailId,
   useSelectedItemId,
   useSpacesByKey,
@@ -118,7 +110,12 @@ interface PendingCloseSpaceTerminal {
   ports?: readonly number[];
 }
 
-/** 主界面：四象限安静壳层（40px AppRail + 36px Top Chrome + 24px StatusBar）、Bot Spaces 多空间分屏、全局快捷键与弹窗。 */
+/**
+ * 主界面壳层：
+ * - 统一承载三层变焦路由：`/`（所有 Bot 画布）↔ `/b/:botId`（单 Bot 三页签概览）↔ `/s/:sessionId`（单会话二叉树分屏工作台）；
+ * - 切往全局页（`/mission-control`、`/workflows`、`/connectors`、`/settings`）时对活跃会话工作台保持 `w-0 inert` 零销毁保活；
+ * - 挂接全局唯一 `LiveDeckOverlay`、全局变焦快捷键、命令面板、系统托盘/未读角标与后台终端回收。
+ */
 export default function RootRoute() {
   useGlobalShortcuts();
   const { pick } = useI18n();
@@ -133,7 +130,6 @@ export default function RootRoute() {
   const bootstrapWorktrees = useBootstrapWorktrees();
   const { bots: allBots } = useBots({ include_paused: true });
 
-  // 桌面端连上控制面后即时将 keep_awake（防休眠）与 quit_hold（长按 ⌘Q 退出）同步至 Electron 主进程
   useEffect(() => {
     if (!bootstrap?.settings || !isElectronDesktop()) return;
     void desktopSetKeepAwake(bootstrap.settings.keep_awake).catch(
@@ -144,7 +140,6 @@ export default function RootRoute() {
     );
   }, [bootstrap?.settings]);
 
-  // 订阅 Electron 主进程 Quit: Hold 退出拦截提示，避免静默丢弃主进程事件
   useEffect(() => {
     return desktopOnQuitHoldPrompt(({ remainingMs }) => {
       const shortcut = isMac() ? '⌘Q' : 'Ctrl+Q';
@@ -175,7 +170,6 @@ export default function RootRoute() {
   const attention = useAttention();
   const pendingNeedsYouCount = attention.count;
 
-  // 汇总全站「未静音的未读会话数」与 P0 Needs you 态，仅在值变化时同步至 Electron Dock/任务栏角标与窗口标题，卸载归零
   const unmutedUnreadSessionCount = useMemo(() => {
     const mutedOrArchivedBotIds = new Set<string>();
     for (const bot of allBots) {
@@ -239,39 +233,8 @@ export default function RootRoute() {
     };
   }, []);
 
-  const activeSpaceKey = useActiveSpaceKey();
   const spaces = useSpacesByKey();
-  const rightPanelOpen = useRightPanelPrefs().open;
 
-  const [draggingTab, setDraggingTab] = useState<SpaceTabDragPayload | null>(
-    null,
-  );
-  const clearDraggingTab = useCallback(() => {
-    setDraggingTab(null);
-  }, []);
-
-  // 跨分屏拖拽时源标签可能在 onDrop 期间被卸载导致 onDragEnd 不触发，挂载 window 级兜底清理避免残影
-  useEffect(() => {
-    if (!draggingTab) return;
-    const handleClear = () => {
-      setDraggingTab(null);
-    };
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setDraggingTab(null);
-      }
-    };
-    window.addEventListener('dragend', handleClear, true);
-    window.addEventListener('drop', handleClear, true);
-    window.addEventListener('blur', handleClear);
-    window.addEventListener('keydown', handleKeyDown);
-    return () => {
-      window.removeEventListener('dragend', handleClear, true);
-      window.removeEventListener('drop', handleClear, true);
-      window.removeEventListener('blur', handleClear);
-      window.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [draggingTab]);
   const [pendingCloseTerminal, setPendingCloseTerminal] =
     useState<PendingCloseSpaceTerminal | null>(null);
   const [detachedBgBySpace, setDetachedBgBySpace] = useState<
@@ -286,7 +249,6 @@ export default function RootRoute() {
     });
   }, []);
 
-  // 应用卸载前立刻落盘持久化快照并销毁常驻后端终端，杜绝孤儿 zsh 进程
   useEffect(() => {
     const onBeforeUnload = () => {
       flushWorkbenchSpacesPersist();
@@ -301,7 +263,6 @@ export default function RootRoute() {
     };
   }, [shell]);
 
-  // 冷启动数据就绪后清理已删除 Bot / Session 的持久化脏标签，并实时同步历史导航存活实体目录（自动跳过已删 Bot / 会话）
   const prunedOnceRef = useRef(false);
   useEffect(() => {
     if (!bootstrap || sessionsPending) return;
@@ -348,23 +309,31 @@ export default function RootRoute() {
   const isRouteSessionHome = sessionOwnership.isHome;
   const routeSessionTitle = sessionOwnership.title;
 
-  // 路由 -> Bot Spaces 同步（严格仅在路由或目标会话归属就绪时触发；绝不在首帧未解析归属时误回退 bots[0] 污染其他 Bot Space）
+  // 同步当前路由上下文至工作台状态（支持三层变焦快捷键精确解析当前 Bot 与会话）
   const lastSyncedNavSigRef = useRef<string | null>(null);
   useEffect(() => {
     if (!routeKind) return;
     const wbActions = getWorkbenchActions();
 
     if (routeKind !== 'settings') {
-      getOverlaysActions().setPreviousWorkspaceRoute(location.pathname);
+      getOverlaysActions().setPreviousWorkspaceRoute(
+        `${location.pathname}${location.search}`,
+      );
     }
 
     if (routeKind === 'bot' && routeBotId) {
       const sig = `bot:${routeBotId}`;
       if (lastSyncedNavSigRef.current !== sig) {
         lastSyncedNavSigRef.current = sig;
-        wbActions.setBotDrill(null);
-        wbActions.openHomeTab(routeBotId);
+        wbActions.activateBotSpace(routeBotId);
         getPrefsActions().setLastActiveRoute(paths.bot.getHref(routeBotId));
+      }
+      const homeSid =
+        routeBotDetail?.home_session_id ??
+        allBots.find((b) => b.id === routeBotId)?.home_session_id ??
+        null;
+      if (homeSid) {
+        wbActions.bindBotHomeSession(routeBotId, homeSid);
       }
     } else if (routeKind === 'session' && routeSessionId) {
       if (resolvedRouteSessionBotId) {
@@ -373,7 +342,12 @@ export default function RootRoute() {
         const navKey = `session:${routeSessionId}:${resolvedRouteSessionBotId}:${String(isRouteSessionHome)}`;
         if (lastSyncedNavSigRef.current !== navKey) {
           lastSyncedNavSigRef.current = navKey;
-          wbActions.setBotDrill(null);
+          if (isRouteSessionHome) {
+            wbActions.bindBotHomeSession(
+              resolvedRouteSessionBotId,
+              routeSessionId,
+            );
+          }
           wbActions.openSessionTab({
             botId: resolvedRouteSessionBotId,
             sessionId: routeSessionId,
@@ -381,7 +355,6 @@ export default function RootRoute() {
             isHome: isRouteSessionHome,
           });
         } else if (!isRouteSessionHome && routeSessionTitle) {
-          // 仅静默刷新标题，绝不抢回已切至 Terminal / Browser / Draft 的焦点
           wbActions.updateSpaceTab(
             botSpaceKey(resolvedRouteSessionBotId),
             `session:${routeSessionId}`,
@@ -395,31 +368,27 @@ export default function RootRoute() {
     } else {
       lastSyncedNavSigRef.current = `${routeKind}:${location.pathname}`;
     }
-    // 仅 Bots 工作区路由（/b/*、/s/*）允许写入 lastActiveRoute，严禁将 /connectors、/workflows、/settings/* 写入导致切回 Bots 死锁
   }, [
+    allBots,
     isRouteSessionHome,
     location.pathname,
+    location.search,
     pick,
     resolvedRouteSessionBotId,
+    routeBotDetail?.home_session_id,
     routeBotId,
     routeKind,
     routeSessionId,
     routeSessionTitle,
   ]);
 
-  // 解析当前应展示的 Space（/b/*、/s/* 渲染 BotSpaceWorkspace；/new 保留 HomeView / NewSessionView）
+  // 仅 `/s/:sessionId` 挂载会话分屏工作台与顶部会话工具条；`/` 与 `/b/:botId` 交由 Outlet 渲染全览画布与 Bot 概览页
   const resolvedSpaceKey = useMemo<SpaceKey | null>(() => {
-    if (routeKind === 'bot' && routeBotId) {
-      return botSpaceKey(routeBotId);
-    }
-    if (routeKind === 'session') {
-      if (resolvedRouteSessionBotId) {
-        return botSpaceKey(resolvedRouteSessionBotId);
-      }
-      return activeSpaceKey;
+    if (routeKind === 'session' && resolvedRouteSessionBotId) {
+      return botSpaceKey(resolvedRouteSessionBotId);
     }
     return null;
-  }, [activeSpaceKey, resolvedRouteSessionBotId, routeBotId, routeKind]);
+  }, [resolvedRouteSessionBotId, routeKind]);
 
   const parsedSpace = useMemo(
     () => (resolvedSpaceKey ? parseSpaceKey(resolvedSpaceKey) : null),
@@ -436,7 +405,6 @@ export default function RootRoute() {
       resolvedRouteSessionBotId === parsedSpace.id &&
       !isRouteSessionHome
     ) {
-      // 首次直达 /s/:sessionId 且归属已明确匹配时直接以目标会话为激活标签，避免先闪挂 Home 会话 1 帧白开 SSE
       const targetTab: SpaceTab = {
         id: `session:${routeSessionId}`,
         kind: 'session',
@@ -465,13 +433,6 @@ export default function RootRoute() {
     spaces,
   ]);
 
-  const activeBotId =
-    parsedSpace?.id ??
-    routeBotId ??
-    routeSession?.bot_id ??
-    bootstrap?.bots[0]?.id ??
-    null;
-
   const activeBotMeta = useMemo<SpaceBotMeta | null>(() => {
     if (!parsedSpace) return null;
     const matched =
@@ -498,43 +459,21 @@ export default function RootRoute() {
     };
   }, [allBots, bootstrap?.bots, parsedSpace, routeBotDetail]);
 
-  const activeSessionId =
-    routeKind === 'bot'
-      ? (routeBotDetail?.home_session_id ?? null)
-      : (routeSessionId ?? null);
+  const activeSessionId = routeKind === 'session' ? routeSessionId : null;
 
-  const [lastBotsSpaceKey, setLastBotsSpaceKey] = useState<SpaceKey | null>(
-    resolvedSpaceKey,
-  );
-  const [lastBotsSessionId, setLastBotsSessionId] = useState<string | null>(
-    activeSessionId,
-  );
+  const [keptSessionContext, setKeptSessionContext] = useState<{
+    spaceKey: SpaceKey;
+    sessionId: string;
+  } | null>(null);
+
   useEffect(() => {
-    if (resolvedSpaceKey) {
-      setLastBotsSpaceKey(resolvedSpaceKey);
+    if (routeKind === 'session' && resolvedSpaceKey && routeSessionId) {
+      setKeptSessionContext({
+        spaceKey: resolvedSpaceKey,
+        sessionId: routeSessionId,
+      });
     }
-  }, [resolvedSpaceKey]);
-  useEffect(() => {
-    if (resolvedSpaceKey) {
-      setLastBotsSessionId(activeSessionId);
-    }
-  }, [activeSessionId, resolvedSpaceKey]);
-
-  const keptSpaceKey = resolvedSpaceKey ?? lastBotsSpaceKey;
-  const keptParsedSpace = useMemo(
-    () => (keptSpaceKey ? parseSpaceKey(keptSpaceKey) : null),
-    [keptSpaceKey],
-  );
-
-  // 保活上下文：切往 /mission-control、/workflows、/connectors、/settings 时使用 keptParsedSpace 保持右侧栏常驻不卸载；
-  // 仅在 / 或 /new 等显式无 Bot Space 的前台页面隐藏右侧栏。
-  const hasRightPanel = isBotsRoute
-    ? parsedSpace !== null
-    : keptParsedSpace !== null;
-  const rightPanelBotId = parsedSpace?.id ?? keptParsedSpace?.id ?? activeBotId;
-  const rightPanelSessionId = resolvedSpaceKey
-    ? activeSessionId
-    : lastBotsSessionId;
+  }, [resolvedSpaceKey, routeKind, routeSessionId]);
 
   const destroyTabResources = useCallback(
     (
@@ -557,7 +496,6 @@ export default function RootRoute() {
           (Boolean(attachedTid) && !options?.forceStopBackend);
 
         if (shouldPreserveBackend) {
-          // 仅关标签或附着态保活语义：释放本地前端视图，保留后台运行中的 PTY 进程
           destroyPtyEntriesByPrefix(tid, undefined, { preserveBackend: true });
         } else {
           const deletedIds = new Set<string>();
@@ -705,7 +643,6 @@ export default function RootRoute() {
     });
   }, [activeSpaceWorktreeId, queryClient]);
 
-  // 当后端终端列表已对账且确认某些「仅关标签」终端自然退出时，同步清理内存态避免过期条目滞留
   useEffect(() => {
     if (!resolvedSpaceKey || !worktreeTerminalsQuery.isFetched) return;
     setDetachedBgBySpace((prev) => {
@@ -788,7 +725,6 @@ export default function RootRoute() {
           });
           return;
         }
-        // 非活跃附着态 Agent PTY：仅关本地视图，不误发 DELETE
         if (attachedTid) {
           finalizeCloseSpaceTab(targetSpaceKey, pane, target, {
             preserveBackend: true,
@@ -1018,7 +954,6 @@ export default function RootRoute() {
           { preserveBackend: false },
         );
       }
-      // 对「仅关标签」或刷新恢复的后端终端显式发送 DELETE 并刷新工作树终端/端口缓存
       if (shell && !deletedIds.has(item.terminalId)) {
         void shell.api
           .deleteTerminal(item.terminalId)
@@ -1066,7 +1001,6 @@ export default function RootRoute() {
     if (pendingItemDetailId) wbActions.setPendingItemDetailId(null);
   }, [pendingItemDetailId, workbenchSelectedItemId]);
 
-  // 消费 store/overlays.ts 的强类型关闭当前焦点分屏激活非钉死标签请求（⌘W）
   const closeActiveTabRequestSeq = useCloseActiveTabRequestSeq();
   const lastHandledCloseTabSeqRef = useRef(closeActiveTabRequestSeq);
   useEffect(() => {
@@ -1091,7 +1025,6 @@ export default function RootRoute() {
     resolvedSpaceKey,
   ]);
 
-  // 消费 store/overlays.ts 的打开工作目录选择器请求（空态绑定目录兜底）
   const openWorktreePickerRequestSeq = useOpenWorktreePickerRequestSeq();
   const lastHandledWorktreePickerSeqRef = useRef(openWorktreePickerRequestSeq);
   useEffect(() => {
@@ -1167,7 +1100,6 @@ export default function RootRoute() {
 
   const handleReorderSpaceTab = useCallback(
     (pane: SpacePaneKey, fromIndex: number, toIndex: number) => {
-      setDraggingTab(null);
       if (!resolvedSpaceKey) return;
       getWorkbenchActions().reorderSpaceTab(
         resolvedSpaceKey,
@@ -1186,7 +1118,6 @@ export default function RootRoute() {
       toPane: SpacePaneKey,
       toIndex?: number,
     ) => {
-      setDraggingTab(null);
       if (!resolvedSpaceKey) return;
       getWorkbenchActions().moveTabAcrossPanes(
         resolvedSpaceKey,
@@ -1212,19 +1143,20 @@ export default function RootRoute() {
     [resolvedSpaceKey],
   );
 
-  const handleSetSplitRatio = useCallback(
-    (ratio: number) => {
-      if (!resolvedSpaceKey) return;
-      getWorkbenchActions().setSplitRatio(resolvedSpaceKey, ratio);
-    },
-    [resolvedSpaceKey],
+  const showingForegroundSession = Boolean(
+    routeKind === 'session' && resolvedSpaceKey && routeSessionId,
   );
 
-  const handleResetSplitRatio = useCallback(() => {
-    if (!resolvedSpaceKey) return;
-    getWorkbenchActions().resetSplitRatio(resolvedSpaceKey);
-  }, [resolvedSpaceKey]);
-
+  const keptSpaceKey = showingForegroundSession
+    ? resolvedSpaceKey
+    : (keptSessionContext?.spaceKey ?? null);
+  const keptSessionId = showingForegroundSession
+    ? routeSessionId
+    : (keptSessionContext?.sessionId ?? null);
+  const keptParsedSpace = useMemo(
+    () => (keptSpaceKey ? parseSpaceKey(keptSpaceKey) : null),
+    [keptSpaceKey],
+  );
   const keptSpaceLayout = useMemo(() => {
     if (!keptSpaceKey || !keptParsedSpace) return null;
     if (keptSpaceKey === resolvedSpaceKey && activeSpaceLayout) {
@@ -1241,43 +1173,23 @@ export default function RootRoute() {
     spaces,
   ]);
 
-  // w-0 inert 保活：离开 Bots 工作区切至全页路由，或按 ⌘N 进入 /new 时，保留已挂载的 Bot Space 子树不销毁
-  const showingForegroundSpace = Boolean(isBotsRoute && resolvedSpaceKey);
-  const keptWorkspaceTree: ReactNode =
-    keptSpaceKey && keptParsedSpace && keptSpaceLayout ? (
-      <BotSpaceWorkspace
+  const sessionWorkbenchNode: ReactNode =
+    keptSpaceKey && keptParsedSpace && keptSpaceLayout && keptSessionId ? (
+      <SessionWorkbench
         spaceKey={keptSpaceKey}
-        spaceKind={keptParsedSpace.kind}
         botId={keptParsedSpace.id}
+        sessionId={keptSessionId}
         layout={keptSpaceLayout}
-        draggingTab={draggingTab}
-        onClearDraggingTab={clearDraggingTab}
         onFocusPane={handleFocusPane}
-        onMoveTabAcrossPanes={handleMoveTabAcrossPanes}
         onCreateTab={handleCreateSpaceTab}
-        onSetSplitRatio={handleSetSplitRatio}
-        onResetSplitRatio={handleResetSplitRatio}
       />
     ) : null;
 
-  const botsWorkspaceNode: ReactNode = showingForegroundSpace ? (
-    keptWorkspaceTree
-  ) : isBotsRoute ? (
-    <div className="relative flex h-full min-h-0 flex-1 flex-col">
-      {keptWorkspaceTree ? (
-        <div
-          aria-hidden="true"
-          inert
-          className="pointer-events-none h-0 w-0 overflow-hidden opacity-0"
-        >
-          {keptWorkspaceTree}
-        </div>
-      ) : null}
-      <div className="flex min-h-0 flex-1 flex-col">{outlet}</div>
-    </div>
-  ) : (
-    keptWorkspaceTree
-  );
+  const botsWorkspaceNode: ReactNode = showingForegroundSession
+    ? sessionWorkbenchNode
+    : isBotsRoute
+      ? outlet
+      : sessionWorkbenchNode;
 
   const pendingCloseTerminalProp =
     useMemo<PendingCloseTerminalTarget | null>(() => {
@@ -1310,15 +1222,11 @@ export default function RootRoute() {
     }, [pendingCloseTerminal, resolvedSpaceKey, terminalRuntimeIndex]);
 
   const spaceTabBarNode =
-    resolvedSpaceKey && parsedSpace && activeSpaceLayout ? (
-      <SpaceTabBar
+    showingForegroundSession && parsedSpace && activeSpaceLayout ? (
+      <WorkbenchTopBar
         spaceKind={parsedSpace.kind}
         layout={activeSpaceLayout}
         botMeta={activeBotMeta}
-        showExpandRightPanel={hasRightPanel && !rightPanelOpen}
-        onExpandRightPanel={() => {
-          getPrefsActions().setRightPanelOpen(true);
-        }}
         pendingCloseTerminal={pendingCloseTerminalProp}
         onDismissCloseTerminal={() => {
           setPendingCloseTerminal(null);
@@ -1336,7 +1244,6 @@ export default function RootRoute() {
         onMoveTabAcrossPanes={handleMoveTabAcrossPanes}
         onToggleSplit={handleToggleSplit}
         onFocusPane={handleFocusPane}
-        onTabDragStateChange={setDraggingTab}
       />
     ) : undefined;
 
@@ -1349,14 +1256,6 @@ export default function RootRoute() {
         }
         tabBar={spaceTabBarNode}
         sidebar={(props) => <Sidebar {...props} />}
-        rightPanel={
-          hasRightPanel ? (
-            <WorkspacePanel
-              botId={rightPanelBotId}
-              sessionId={rightPanelSessionId}
-            />
-          ) : undefined
-        }
         statusBar={<ShellStatus sessionId={activeSessionId} />}
         nonBotsContent={
           isBotsRoute ? null : (

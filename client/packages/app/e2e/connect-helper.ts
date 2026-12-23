@@ -1,8 +1,8 @@
 import { expect, type Page } from '@playwright/test';
 
 /**
- * 通过新版 ConnectScreen 的次级折叠入口（「手动填写地址与 Token」）连接到真实 Go `ello-server`，
- * 并等待左侧 Bots 导航栏出现。
+ * 通过 ConnectScreen 的次级折叠入口（「手动填写地址与 Token」）连接到真实 Go `ello-server`，
+ * 并等待左侧 Bots 导航栏与首页全览画布出现。
  */
 export async function connectToShell(
   page: Page,
@@ -26,44 +26,60 @@ export async function connectToShell(
 }
 
 /**
- * 适配左栏新规则：经由左侧 Bot 入口进入工作区，再通过右侧栏 `Chats` 面板打开历史会话标签，
- * 并默认将右侧栏切回 `Home` 页签（若此前右侧栏处于折叠态则自动展开并按需复位）。
+ * 点击左侧栏 Bot 入口进入单 Bot 概览页（`/b/:botId`）。
+ */
+export async function openBotOverview(
+  page: Page,
+  botName: string,
+): Promise<void> {
+  const nav = page.getByRole('navigation', { name: 'Bots' });
+  await nav.getByText(botName, { exact: true }).first().click();
+  await expect(page.getByTestId('bot-overview-page')).toBeVisible();
+}
+
+/**
+ * 经由单 Bot 概览页（`/b/:botId`）进入该 Bot 的主对话工作台（`/s/:homeSessionId`）。
+ */
+export async function openBotHomeSession(
+  page: Page,
+  botName: string,
+): Promise<void> {
+  await openBotOverview(page, botName);
+  const overview = page.getByTestId('bot-overview-page');
+  const chatsTab = overview.getByTestId('bot-overview-tab-chats');
+  if ((await chatsTab.getAttribute('aria-selected')) !== 'true') {
+    await chatsTab.click();
+  }
+  const homeCard = overview
+    .locator('[data-slot="session-thumbnail-card"][data-size="home"]')
+    .first();
+  await expect(homeCard).toBeVisible();
+  await homeCard.click();
+  await expect(page.getByTestId('session-workbench')).toBeVisible();
+}
+
+/**
+ * 经由单 Bot 概览页（`/b/:botId`）的会话页签打开指定标题的历史会话（`/s/:sessionId`）。
  */
 export async function openBotHistoryChat(
   page: Page,
   botName: string,
   sessionTitle: string,
-  options: { returnToHomeTab?: boolean } = {},
 ): Promise<void> {
-  const { returnToHomeTab = true } = options;
-  const nav = page.getByRole('navigation', { name: 'Bots' });
-  await nav.getByText(botName, { exact: true }).first().click();
-
-  const chatsTab = page.getByTestId('inspector-tab-chats');
-  let expandedTemporarily = false;
-  if (!(await chatsTab.isVisible())) {
-    const expandBtn = page.getByTestId('space-expand-right-panel');
-    await expect(expandBtn).toBeVisible();
-    await expandBtn.click();
-    expandedTemporarily = true;
+  await openBotOverview(page, botName);
+  const overview = page.getByTestId('bot-overview-page');
+  const chatsTab = overview.getByTestId('bot-overview-tab-chats');
+  if ((await chatsTab.getAttribute('aria-selected')) !== 'true') {
+    await chatsTab.click();
   }
 
-  await expect(chatsTab).toBeVisible();
-  await chatsTab.click();
-  const chatsPanel = page.getByTestId('bot-chats-panel');
-  await expect(chatsPanel).toBeVisible();
-
-  const chatBtn = chatsPanel
-    .locator('[data-testid^="bot-chat-open-"]')
+  const targetSession = overview
+    .locator(
+      '[data-testid^="session-thumbnail-card-"], [data-testid^="bot-overview-session-row-"]',
+    )
     .filter({ hasText: sessionTitle })
     .first();
-  await expect(chatBtn).toBeVisible();
-  await chatBtn.click();
-
-  if (returnToHomeTab) {
-    await page.getByTestId('inspector-tab-home').click();
-  }
-  if (expandedTemporarily) {
-    await page.getByTestId('inspector-collapse-button').click();
-  }
+  await expect(targetSession).toBeVisible();
+  await targetSession.click();
+  await expect(page.getByTestId('session-workbench')).toBeVisible();
 }

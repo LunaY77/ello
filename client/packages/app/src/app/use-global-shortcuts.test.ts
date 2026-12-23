@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { act, renderHook } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { useGlobalShortcuts } from './use-global-shortcuts';
 
+import { registerNavigator } from '@/lib/navigation';
 import { isMac } from '@/lib/platform';
 import {
   getOverlaysActions,
@@ -15,12 +16,14 @@ import {
   botSpaceKey,
   getWorkbenchActions,
   getWorkbenchState,
+  resetWorkbenchState,
 } from '@/store/workbench';
 
 describe('useGlobalShortcuts (Orca alignment, collapsed sidebar inert, and ⌘J returnTabId)', () => {
   beforeEach(() => {
     location.hash = '#/b/bot_alpha';
     resetOverlaysState();
+    resetWorkbenchState();
     getOverlaysActions().openDialog(null);
     getPrefsActions().setSidebarCollapsed(false);
     getPrefsActions().setRightPanelOpen(false);
@@ -30,6 +33,7 @@ describe('useGlobalShortcuts (Orca alignment, collapsed sidebar inert, and ⌘J 
   afterEach(() => {
     document.body.innerHTML = '';
     location.hash = '';
+    vi.restoreAllMocks();
   });
 
   it('switches Bot workspace on Cmd/Ctrl+1-9 even when sidebar itself is collapsed with inert, and auto-expands sidebar', () => {
@@ -284,6 +288,219 @@ describe('useGlobalShortcuts (Orca alignment, collapsed sidebar inert, and ⌘J 
         tabId: peekTab.id,
       });
     } finally {
+      unmount();
+    }
+  });
+
+  it('zooms across /s/:sessionId <-> /b/:botId <-> / on Cmd/Alt+ArrowUp/ArrowDown and respects input, overlay, IME, and repeat guards', () => {
+    const mac = isMac();
+    const wb = getWorkbenchActions();
+    wb.bindBotHomeSession('bot_alpha', 'sess_home_alpha');
+    wb.openSessionTab({
+      botId: 'bot_alpha',
+      sessionId: 'sess_active_1',
+      title: 'Feature work',
+      isHome: false,
+    });
+
+    const navCalls: string[] = [];
+    const unregister = registerNavigator((to) => {
+      navCalls.push(to);
+      location.hash = `#${to}`;
+    });
+
+    const dispatchZoom = (
+      key: 'ArrowUp' | 'ArrowDown',
+      extra: Partial<KeyboardEventInit> = {},
+      target: EventTarget = window,
+    ) => {
+      const ev = new KeyboardEvent('keydown', {
+        key,
+        code: key,
+        metaKey: mac,
+        altKey: !mac,
+        bubbles: true,
+        cancelable: true,
+        ...extra,
+      });
+      act(() => {
+        target.dispatchEvent(ev);
+      });
+      return ev;
+    };
+
+    const { unmount } = renderHook(() => {
+      useGlobalShortcuts();
+    });
+
+    try {
+      // 1. /s/sess_active_1 -> Cmd/Alt+ArrowUp -> /b/bot_alpha
+      location.hash = '#/s/sess_active_1';
+      const up1 = dispatchZoom('ArrowUp');
+      expect(up1.defaultPrevented).toBe(true);
+      expect(navCalls.at(-1)).toBe('/b/bot_alpha');
+
+      // 2. /b/bot_alpha -> Cmd/Alt+ArrowUp -> /
+      const up2 = dispatchZoom('ArrowUp');
+      expect(up2.defaultPrevented).toBe(true);
+      expect(navCalls.at(-1)).toBe('/');
+
+      // 3. / -> Cmd/Alt+ArrowDown -> /b/bot_alpha -> /s/sess_active_1
+      const down1 = dispatchZoom('ArrowDown');
+      expect(down1.defaultPrevented).toBe(true);
+      expect(navCalls.at(-1)).toBe('/b/bot_alpha');
+
+      const down2 = dispatchZoom('ArrowDown');
+      expect(down2.defaultPrevented).toBe(true);
+      expect(navCalls.at(-1)).toBe('/s/sess_active_1');
+
+      // 4. Guards: repeat, IME composing, editable input, terminal .xterm, open deck, open DOM menu/dialog
+      const prevLen = navCalls.length;
+      expect(dispatchZoom('ArrowUp', { repeat: true }).defaultPrevented).toBe(
+        false,
+      );
+      expect(
+        dispatchZoom('ArrowUp', { isComposing: true }).defaultPrevented,
+      ).toBe(false);
+
+      const input = document.createElement('input');
+      document.body.appendChild(input);
+      input.focus();
+      expect(dispatchZoom('ArrowUp', {}, input).defaultPrevented).toBe(false);
+      input.blur();
+      input.remove();
+
+      const xterm = document.createElement('div');
+      xterm.className = 'xterm';
+      const xtermInner = document.createElement('textarea');
+      xtermInner.className = 'xterm-helper-textarea';
+      xterm.appendChild(xtermInner);
+      document.body.appendChild(xterm);
+      xtermInner.focus();
+      expect(dispatchZoom('ArrowUp', {}, xtermInner).defaultPrevented).toBe(
+        false,
+      );
+      xterm.remove();
+
+      const menu = document.createElement('div');
+      menu.setAttribute('role', 'menu');
+      document.body.appendChild(menu);
+      expect(dispatchZoom('ArrowUp').defaultPrevented).toBe(false);
+      menu.remove();
+
+      act(() => {
+        getOverlaysActions().openDeckItem('item_blocking_zoom');
+      });
+      expect(dispatchZoom('ArrowUp').defaultPrevented).toBe(false);
+      act(() => {
+        getOverlaysActions().closeDeck();
+      });
+
+      expect(navCalls).toHaveLength(prevLen);
+    } finally {
+      unregister();
+      unmount();
+    }
+  });
+
+  it('supports global Cmd/Ctrl+Shift+H (/) and Cmd/Ctrl+Shift+L (/b/:botId) even from inputs and uses progressive startViewTransition', () => {
+    const mac = isMac();
+    const wb = getWorkbenchActions();
+    wb.openSessionTab({
+      botId: 'bot_alpha',
+      sessionId: 'sess_zoom_direct',
+      title: 'Direct jump',
+      isHome: false,
+    });
+    location.hash = '#/s/sess_zoom_direct';
+
+    const navCalls: string[] = [];
+    const unregister = registerNavigator((to) => {
+      navCalls.push(to);
+      location.hash = `#${to}`;
+    });
+
+    const startViewTransitionSpy = vi.fn((cb: () => void): ViewTransition => {
+      cb();
+      return {
+        finished: Promise.resolve(),
+        ready: Promise.resolve(),
+        updateCallbackDone: Promise.resolve(),
+        skipTransition: vi.fn(),
+        types: new Set<string>(),
+      };
+    });
+    const docWithVt = document as Document & {
+      startViewTransition?: (cb: () => void) => ViewTransition;
+    };
+    const origVt = docWithVt.startViewTransition;
+    docWithVt.startViewTransition = startViewTransitionSpy;
+
+    const origMatchMedia = window.matchMedia;
+    let reducedMotion = false;
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches:
+        query === '(prefers-reduced-motion: reduce)' ? reducedMotion : false,
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(() => false),
+    }));
+
+    const input = document.createElement('input');
+    document.body.appendChild(input);
+    input.focus();
+
+    const { unmount } = renderHook(() => {
+      useGlobalShortcuts();
+    });
+
+    try {
+      // Open deck should close cleanly when jumping with Cmd/Ctrl+Shift+L
+      act(() => {
+        getOverlaysActions().openDeckItem('item_1');
+      });
+
+      const toBotEv = new KeyboardEvent('keydown', {
+        key: 'L',
+        code: 'KeyL',
+        metaKey: mac,
+        ctrlKey: !mac,
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => {
+        input.dispatchEvent(toBotEv);
+      });
+      expect(toBotEv.defaultPrevented).toBe(true);
+      expect(navCalls.at(-1)).toBe('/b/bot_alpha');
+      expect(getOverlaysState().deck).toBeNull();
+      expect(startViewTransitionSpy).toHaveBeenCalledTimes(1);
+
+      // Under prefers-reduced-motion: reduce, startViewTransition is skipped while navigation still succeeds
+      reducedMotion = true;
+      const toAllBotsEv = new KeyboardEvent('keydown', {
+        key: 'H',
+        code: 'KeyH',
+        metaKey: mac,
+        ctrlKey: !mac,
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => {
+        input.dispatchEvent(toAllBotsEv);
+      });
+      expect(toAllBotsEv.defaultPrevented).toBe(true);
+      expect(navCalls.at(-1)).toBe('/');
+      expect(startViewTransitionSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      docWithVt.startViewTransition = origVt;
+      window.matchMedia = origMatchMedia;
+      input.remove();
+      unregister();
       unmount();
     }
   });

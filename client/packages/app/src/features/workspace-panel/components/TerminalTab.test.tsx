@@ -28,8 +28,14 @@ import { ConnectionProvider } from '@/features/connection';
 import cssRaw from '@/index.css?raw';
 import type { ListeningPortListResponse } from '@/lib/api';
 import { getPrefsActions } from '@/store/prefs';
-import { getWorkbenchActions, getWorkbenchState } from '@/store/workbench';
+import {
+  botSpaceKey,
+  getWorkbenchActions,
+  getWorkbenchState,
+  resetWorkbenchState,
+} from '@/store/workbench';
 import { FakeBackend } from '@/testing/fake-backend';
+import { SEED_BOT_IDS } from '@/testing/fake-seed';
 import { createMockZshSession } from '@/testing/mock-zsh';
 import {
   createTestShell,
@@ -237,14 +243,23 @@ describe('TerminalTab & C24 minimalist terminal', () => {
     ).toBeInTheDocument();
   });
 
-  it('creates independent outer terminal tabs via openNewTerminalTab (Terminal 1, Terminal 2)', () => {
+  it('creates independent outer terminal tabs via openToolTab', () => {
+    resetWorkbenchState();
     const wb = getWorkbenchActions();
-    const t1 = wb.openNewTerminalTab();
-    const t2 = wb.openNewTerminalTab();
+    const t1 = wb.openToolTab(
+      SEED_BOT_IDS.devLead,
+      { kind: 'terminal', title: 'Terminal 1' },
+      'secondary',
+    );
+    const t2 = wb.openToolTab(
+      SEED_BOT_IDS.devLead,
+      { kind: 'terminal', title: 'Terminal 2' },
+      'secondary',
+    );
     expect(t1.kind).toBe('terminal');
-    expect(t1.title).toMatch(/^Terminal \d+$/);
+    expect(t1.title).toBe('Terminal 1');
     expect(t2.id).not.toBe(t1.id);
-    expect(t2.title).not.toBe(t1.title);
+    expect(t2.title).toBe('Terminal 2');
   });
 
   it('splits into 2-4 panes with 24px focus headers and guards closing a pane with an active process', async () => {
@@ -402,9 +417,11 @@ describe('TerminalTab & C24 minimalist terminal', () => {
     expect(surface).toHaveFocus();
   });
 
-  it('opens C22 code tab and sets codeFlash when clicking a file path link in terminal output', async () => {
+  it('opens code tab and sets codeFlash when clicking a file path link in terminal output', async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
+    resetWorkbenchState();
+    getWorkbenchActions().activateBotSpace(SEED_BOT_IDS.devLead);
     renderWithProviders(
       <TerminalTab
         sessionId="s-acl"
@@ -426,9 +443,10 @@ describe('TerminalTab & C24 minimalist terminal', () => {
     });
     await user.click(linkBtn);
 
-    expect(getWorkbenchState().activeTab).toBe(
-      'file:src/features/demo/App.tsx',
-    );
+    expect(
+      getWorkbenchState().spacesByKey[botSpaceKey(SEED_BOT_IDS.devLead)]
+        ?.secondary?.activeTabId,
+    ).toBe('file:src/features/demo/App.tsx');
     expect(getWorkbenchState().codeFlash).toEqual({
       file: 'src/features/demo/App.tsx',
       start: 42,

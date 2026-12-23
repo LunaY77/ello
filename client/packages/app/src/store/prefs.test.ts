@@ -1,15 +1,19 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { PREFS_KEY, sanitizePrefs, WORKBENCH_TABS_STORAGE_KEY } from './prefs';
+import {
+  hydrateWorkbenchTabs,
+  PREFS_KEY,
+  sanitizePrefs,
+  WORKBENCH_TABS_STORAGE_KEY,
+} from './prefs';
 
 /** 每个用例重新加载模块，模拟 App 重启后从 localStorage 恢复。 */
 async function freshStores() {
   vi.resetModules();
   const prefs = await import('./prefs');
-  const workbench = await import('./workbench');
   await prefs.rehydratePrefs();
-  return { prefs, workbench };
+  return { prefs };
 }
 
 beforeEach(() => {
@@ -17,18 +21,13 @@ beforeEach(() => {
 });
 
 describe('prefs store', () => {
-  it('persists theme, locale, panel widths, and workbench tabs across restarts (E3 fix)', async () => {
+  it('persists theme, locale, and panel widths across restarts', async () => {
     const first = await freshStores();
     first.prefs.getPrefsActions().setTheme('light');
     first.prefs.getPrefsActions().setLocale('en');
     first.prefs.getPrefsActions().setSidebarWidth(320);
     first.prefs.getPrefsActions().setRightPanelWidth(520);
     first.prefs.getPrefsActions().setMcDrawerWidth(460);
-    // 模拟右侧工作台新增标签页、打开终端并重排，验证刷新重启后不丢失
-    first.workbench
-      .getWorkbenchActions()
-      .openPanelTab({ id: 'code:README', kind: 'code', file: 'README.md' });
-    first.workbench.getWorkbenchActions().openNewTerminalTab();
 
     const second = await freshStores();
     expect(second.prefs.getPrefsState().theme).toBe('light');
@@ -36,25 +35,19 @@ describe('prefs store', () => {
     expect(second.prefs.getPrefsState().sidebar.width).toBe(320);
     expect(second.prefs.getPrefsState().rightPanel.width).toBe(520);
     expect(second.prefs.getPrefsState().mcDrawerWidth).toBe(460);
-    expect(
-      second.workbench.getWorkbenchState().rpTabs.map((t) => t.id),
-    ).toEqual(['browser', 'code:README', 'terminal:1']);
   });
 
-  it('migrates legacy ello.workbench.tabs on cold boot while filtering removed tab kinds', async () => {
+  it('sanitizes persisted ello.workbench.tabs by filtering unsupported tab kinds', () => {
     localStorage.setItem(
       WORKBENCH_TABS_STORAGE_KEY,
-      JSON.stringify({
-        rpTabs: [
-          { id: 'diff', kind: 'diff' },
-          { id: 'items', kind: 'items' },
-          { id: 'browser', kind: 'browser' },
-          { id: 'terminal:1', kind: 'terminal', title: 'Terminal 1' },
-        ],
-      }),
+      JSON.stringify([
+        { id: 'diff', kind: 'diff' },
+        { id: 'items', kind: 'items' },
+        { id: 'browser', kind: 'browser' },
+        { id: 'terminal:1', kind: 'terminal', title: 'Terminal 1' },
+      ]),
     );
-    const { workbench } = await freshStores();
-    expect(workbench.getWorkbenchState().rpTabs.map((t) => t.kind)).toEqual([
+    expect(hydrateWorkbenchTabs().map((t) => t.kind)).toEqual([
       'browser',
       'terminal',
     ]);

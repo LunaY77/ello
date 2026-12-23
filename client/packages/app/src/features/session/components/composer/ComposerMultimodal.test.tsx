@@ -24,8 +24,13 @@ import {
   getComposerDraftsState,
 } from '@/store/composer-drafts';
 import { getOverlaysActions, getOverlaysState } from '@/store/overlays';
-import { getPrefsActions, getPrefsState } from '@/store/prefs';
-import { getWorkbenchState } from '@/store/workbench';
+import { getPrefsActions } from '@/store/prefs';
+import {
+  botSpaceKey,
+  getWorkbenchActions,
+  getWorkbenchState,
+  resetWorkbenchState,
+} from '@/store/workbench';
 import { FakeBackend } from '@/testing/fake-backend';
 import {
   SEED_BOT_IDS,
@@ -824,7 +829,8 @@ describe('Composer Multimodal, Queue, Quotes, BrowserComments & Workbench flows'
     });
     const shell = createTestShell(backend);
     const user = userEvent.setup();
-    getPrefsActions().setRightPanelOpen(false);
+    resetWorkbenchState();
+    getWorkbenchActions().activateBotSpace(SEED_BOT_IDS.devLead);
 
     renderWithProviders(
       <Composer sessionId={session.id} onSubmit={vi.fn()} />,
@@ -844,10 +850,10 @@ describe('Composer Multimodal, Queue, Quotes, BrowserComments & Workbench flows'
       start: 44,
       end: 48,
     });
-    expect(getWorkbenchState().activeTab).toBe(
-      'file:python/ello/agents/__init__.py',
-    );
-    expect(getPrefsState().rightPanel.open).toBe(true);
+    expect(
+      getWorkbenchState().spacesByKey[botSpaceKey(SEED_BOT_IDS.devLead)]
+        ?.secondary?.activeTabId,
+    ).toBe('file:python/ello/agents/__init__.py');
 
     await user.click(screen.getByRole('button', { name: '1 条批注' }));
     await user.click(screen.getByRole('button', { name: '移除批注' }));

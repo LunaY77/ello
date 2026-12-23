@@ -10,9 +10,16 @@ import {
 } from './assistant-refs';
 import { Markdown, MarkdownBoundary } from './Markdown';
 
-import { getPrefsActions, getPrefsState } from '@/store/prefs';
-import { getWorkbenchActions, getWorkbenchState } from '@/store/workbench';
+import { paths } from '@/config/paths';
+import { registerNavigator } from '@/lib/navigation';
+import {
+  botSpaceKey,
+  getWorkbenchActions,
+  getWorkbenchState,
+  resetWorkbenchState,
+} from '@/store/workbench';
 import { FakeBackend } from '@/testing/fake-backend';
+import { SEED_BOT_IDS } from '@/testing/fake-seed';
 import {
   createTestShell,
   renderWithProviders,
@@ -133,141 +140,149 @@ describe('assistant-refs parsers', () => {
 
 describe('Markdown interactive file, directory, and Bot reference chips', () => {
   beforeEach(() => {
-    getPrefsActions().setRightPanelOpen(false);
-    getWorkbenchActions().setActiveTab('info');
+    resetWorkbenchState();
+    getWorkbenchActions().activateBotSpace(SEED_BOT_IDS.devLead);
     getWorkbenchActions().setCodeTreeOpen(false);
     getWorkbenchActions().setCodeFlash(null);
   });
 
-  it('renders clickable file/dir/link/Bot chips, opens right panel CodeBrowser with line flash, and protects counterexamples', async () => {
+  it('renders clickable file/dir/link/Bot chips, opens split CodeBrowser with line flash, navigates on Bot chip, and protects counterexamples', async () => {
     const backend = new FakeBackend();
     const shell = createTestShell(backend);
     const user = userEvent.setup();
+    const navSpy = vi.fn();
+    const unregister = registerNavigator(navSpy);
 
-    const md = [
-      '基于 `Makefile`、`python/ello/agents/permissions.py:18-24`、`python/ello/agents/` 与 [App.tsx](src/App.tsx#L10-L20) 以及 [permissions.py](file:///Users/dev/ello/python/ello/agents/permissions.py#L22) 和 @src/styles/tokens.css 的排查结果，请 @researcher 与 @coder 复核。',
-      '',
-      '常用命令 `make check`、`uv run pytest`、`--json`、`project.name`、`>=3.12`、`foo/bar` 不应被误判；邮箱 alice@example.com、链接 https://example.com/a/b、装饰器 @dataclass / @override 与金额 $100 均保留原文。',
-      '',
-      '```python',
-      '@dataclass',
-      '# src/app.tsx Makefile @dev-lead',
-      'def check(): pass',
-      '```',
-    ].join('\n');
+    try {
+      const md = [
+        '基于 `Makefile`、`python/ello/agents/permissions.py:18-24`、`python/ello/agents/` 与 [App.tsx](src/App.tsx#L10-L20) 以及 [permissions.py](file:///Users/dev/ello/python/ello/agents/permissions.py#L22) 和 @src/styles/tokens.css 的排查结果，请 @researcher 与 @coder 复核。',
+        '',
+        '常用命令 `make check`、`uv run pytest`、`--json`、`project.name`、`>=3.12`、`foo/bar` 不应被误判；邮箱 alice@example.com、链接 https://example.com/a/b、装饰器 @dataclass / @override 与金额 $100 均保留原文。',
+        '',
+        '```python',
+        '@dataclass',
+        '# src/app.tsx Makefile @dev-lead',
+        'def check(): pass',
+        '```',
+      ].join('\n');
 
-    const { container } = renderWithProviders(
-      <Markdown text={md} streaming={false} />,
-      { shell },
-    );
-
-    // Wait for workbench query to resolve so file/bot resolution works against fake-workbench
-    const fileButtons = container.querySelectorAll<HTMLButtonElement>(
-      '[data-assistant-ref="file"]',
-    );
-    expect(fileButtons).toHaveLength(6);
-
-    const fileSummary = Array.from(fileButtons).map((btn) => ({
-      path: btn.dataset.refPath,
-      isDir: btn.dataset.refDir,
-      lines: btn.dataset.refLines,
-      text: btn.textContent,
-    }));
-    expect(fileSummary).toEqual([
-      {
-        path: 'Makefile',
-        isDir: 'false',
-        lines: undefined,
-        text: 'Makefile',
-      },
-      {
-        path: 'python/ello/agents/permissions.py',
-        isDir: 'false',
-        lines: '18-24',
-        text: 'permissions.py:18-24',
-      },
-      {
-        path: 'python/ello/agents',
-        isDir: 'true',
-        lines: undefined,
-        text: 'agents',
-      },
-      {
-        path: 'src/App.tsx',
-        isDir: 'false',
-        lines: '10-20',
-        text: 'App.tsx:10-20',
-      },
-      {
-        path: '/Users/dev/ello/python/ello/agents/permissions.py',
-        isDir: 'false',
-        lines: '22',
-        text: 'permissions.py:22',
-      },
-      {
-        path: 'src/styles/tokens.css',
-        isDir: 'false',
-        lines: undefined,
-        text: 'tokens.css',
-      },
-    ]);
-
-    const botButtons = container.querySelectorAll<HTMLButtonElement>(
-      '[data-assistant-ref="bot"]',
-    );
-    expect(botButtons).toHaveLength(2);
-    await waitFor(() => {
-      expect(Array.from(botButtons).map((b) => b.textContent)).toEqual([
-        'Researcher',
-        'coder',
-      ]);
-    });
-
-    // Fenced code block and counterexamples MUST NOT become chips
-    const pre = container.querySelector('pre');
-    expect(pre).not.toBeNull();
-    expect(pre?.querySelectorAll('[data-assistant-ref]')).toHaveLength(0);
-    expect(container).toHaveTextContent('make check');
-    expect(container).toHaveTextContent('uv run pytest');
-    expect(container).toHaveTextContent('project.name');
-    expect(container).toHaveTextContent('>=3.12');
-    expect(container).toHaveTextContent('alice@example.com');
-    expect(container).toHaveTextContent('@dataclass');
-    expect(container).toHaveTextContent('@override');
-    expect(container).toHaveTextContent('$100');
-
-    // Click permissions.py:18-24 -> expands right panel, opens code tab, flashes lines 18-24
-    const permBtn = fileButtons[1];
-    if (!permBtn) throw new Error('expected permissions.py chip');
-    await user.click(permBtn);
-    await waitFor(() => {
-      expect(getPrefsState().rightPanel.open).toBe(true);
-      expect(getWorkbenchState().activeTab).toBe(
-        'file:python/ello/agents/permissions.py',
+      const { container } = renderWithProviders(
+        <Markdown text={md} streaming={false} />,
+        { shell },
       );
-      expect(getWorkbenchState().codeFlash).toEqual({
-        file: 'python/ello/agents/permissions.py',
-        start: 18,
-        end: 24,
+
+      // Wait for workbench query to resolve so file/bot resolution works against fake-workbench
+      const fileButtons = container.querySelectorAll<HTMLButtonElement>(
+        '[data-assistant-ref="file"]',
+      );
+      expect(fileButtons).toHaveLength(6);
+
+      const fileSummary = Array.from(fileButtons).map((btn) => ({
+        path: btn.dataset.refPath,
+        isDir: btn.dataset.refDir,
+        lines: btn.dataset.refLines,
+        text: btn.textContent,
+      }));
+      expect(fileSummary).toEqual([
+        {
+          path: 'Makefile',
+          isDir: 'false',
+          lines: undefined,
+          text: 'Makefile',
+        },
+        {
+          path: 'python/ello/agents/permissions.py',
+          isDir: 'false',
+          lines: '18-24',
+          text: 'permissions.py:18-24',
+        },
+        {
+          path: 'python/ello/agents',
+          isDir: 'true',
+          lines: undefined,
+          text: 'agents',
+        },
+        {
+          path: 'src/App.tsx',
+          isDir: 'false',
+          lines: '10-20',
+          text: 'App.tsx:10-20',
+        },
+        {
+          path: '/Users/dev/ello/python/ello/agents/permissions.py',
+          isDir: 'false',
+          lines: '22',
+          text: 'permissions.py:22',
+        },
+        {
+          path: 'src/styles/tokens.css',
+          isDir: 'false',
+          lines: undefined,
+          text: 'tokens.css',
+        },
+      ]);
+
+      const botButtons = container.querySelectorAll<HTMLButtonElement>(
+        '[data-assistant-ref="bot"]',
+      );
+      expect(botButtons).toHaveLength(2);
+      await waitFor(() => {
+        expect(Array.from(botButtons).map((b) => b.textContent)).toEqual([
+          'Researcher',
+          'coder',
+        ]);
       });
-    });
 
-    // Click directory chip -> opens file tree in CodeBrowserPanel
-    const dirBtn = fileButtons[2];
-    if (!dirBtn) throw new Error('expected directory chip');
-    await user.click(dirBtn);
-    await waitFor(() => {
-      expect(getWorkbenchState().codeTreeOpen).toBe(true);
-    });
+      // Fenced code block and counterexamples MUST NOT become chips
+      const pre = container.querySelector('pre');
+      expect(pre).not.toBeNull();
+      expect(pre?.querySelectorAll('[data-assistant-ref]')).toHaveLength(0);
+      expect(container).toHaveTextContent('make check');
+      expect(container).toHaveTextContent('uv run pytest');
+      expect(container).toHaveTextContent('project.name');
+      expect(container).toHaveTextContent('>=3.12');
+      expect(container).toHaveTextContent('alice@example.com');
+      expect(container).toHaveTextContent('@dataclass');
+      expect(container).toHaveTextContent('@override');
+      expect(container).toHaveTextContent('$100');
 
-    // Click known @dev-lead bot chip -> switches right panel to Bot info tab
-    const devLeadBtn = botButtons[0];
-    if (!devLeadBtn) throw new Error('expected dev-lead bot chip');
-    await user.click(devLeadBtn);
-    await waitFor(() => {
-      expect(getPrefsState().rightPanel.open).toBe(true);
-      expect(getWorkbenchState().activeTab).toBe('info');
-    });
+      // Click permissions.py:18-24 -> opens code tab in split pane, flashes lines 18-24
+      const permBtn = fileButtons[1];
+      if (!permBtn) throw new Error('expected permissions.py chip');
+      await user.click(permBtn);
+      await waitFor(() => {
+        expect(
+          getWorkbenchState().spacesByKey[botSpaceKey(SEED_BOT_IDS.devLead)]
+            ?.secondary?.activeTabId,
+        ).toBe('file:python/ello/agents/permissions.py');
+        expect(getWorkbenchState().codeFlash).toEqual({
+          file: 'python/ello/agents/permissions.py',
+          start: 18,
+          end: 24,
+        });
+      });
+
+      // Click directory chip -> opens file tree in CodeBrowserPanel
+      const dirBtn = fileButtons[2];
+      if (!dirBtn) throw new Error('expected directory chip');
+      await user.click(dirBtn);
+      await waitFor(() => {
+        expect(getWorkbenchState().codeTreeOpen).toBe(true);
+      });
+
+      // Click known @researcher bot chip -> navigates to /b/researcher
+      const researcherBtn = botButtons[0];
+      if (!researcherBtn) throw new Error('expected researcher bot chip');
+      await user.click(researcherBtn);
+      await waitFor(() => {
+        expect(navSpy).toHaveBeenCalledWith(
+          paths.bot.getHref(SEED_BOT_IDS.researcher),
+          { replace: false, state: undefined },
+        );
+      });
+    } finally {
+      unregister();
+    }
   });
 
   it('stays stable during streaming mode without losing chips', async () => {

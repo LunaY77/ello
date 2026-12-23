@@ -23,14 +23,12 @@ const RAW_FONT_OR_RADIUS_RE =
 
 /** 当前 `origin/dev` 存量裸像素字号/圆角精确上限清单（只减不增）。 */
 const RAW_PIXEL_RATCHET_MAX: Readonly<Record<string, number>> = {
-  'app/routes/BotSpaceWorkspace.tsx': 3,
   'components/bot-avatar/BotAvatar.tsx': 8,
   'components/bot-avatar/BotAvatarPicker.tsx': 2,
   'components/diff/PierreDiffViewer.tsx': 5,
   'components/layouts/AppRail.tsx': 11,
   'components/layouts/AppShell.tsx': 6,
   'components/layouts/PageHeader.tsx': 2,
-  'components/layouts/SpaceTabBar.tsx': 27,
   'components/provider-quota/ProviderQuotaPopover.tsx': 34,
   'components/provider-quota/ProviderQuotaTrigger.tsx': 19,
   'components/status/UnreadIndicator.tsx': 3,
@@ -50,7 +48,6 @@ const RAW_PIXEL_RATCHET_MAX: Readonly<Record<string, number>> = {
   'features/connectors/components/ConnectorsView.tsx': 1,
   'features/connectors/components/GitHubConnectorPanel.tsx': 24,
   'features/home/components/CommandPaletteDialog.tsx': 12,
-  'features/home/components/HomeView.tsx': 14,
   'features/home/components/NewBotDialog.tsx': 12,
   'features/home/components/NewBotIdentityStage.tsx': 12,
   'features/home/components/NewBotPropertyGrid.tsx': 30,
@@ -117,22 +114,13 @@ const RAW_PIXEL_RATCHET_MAX: Readonly<Record<string, number>> = {
   'features/usage/components/UsageActivityHeatmap.tsx': 2,
   'features/usage/components/UsageTelemetryView.tsx': 2,
   'features/workflows/components/WorkflowsView.tsx': 6,
-  'features/workspace-panel/components/BotAgentPicker.tsx': 1,
-  'features/workspace-panel/components/BotChatsPanel.tsx': 13,
-  'features/workspace-panel/components/BotInfoDrills.tsx': 1,
-  'features/workspace-panel/components/BotInfoDrillsMemory.tsx': 3,
-  'features/workspace-panel/components/BotInfoPanel.tsx': 8,
-  'features/workspace-panel/components/BotSettingsView.tsx': 11,
   'features/workspace-panel/components/BrowserHandoffBanner.tsx': 5,
   'features/workspace-panel/components/BrowserTab.tsx': 2,
   'features/workspace-panel/components/BrowserToolbar.tsx': 2,
   'features/workspace-panel/components/MarkdownRichPreview.tsx': 3,
-  'features/workspace-panel/components/NewTabLauncher.tsx': 3,
   'features/workspace-panel/components/PromptContextTab.tsx': 31,
   'features/workspace-panel/components/PtyTerminalPane.tsx': 1,
-  'features/workspace-panel/components/SoulCard.tsx': 5,
   'features/workspace-panel/components/TerminalSearchBar.tsx': 1,
-  'features/workspace-panel/components/WorkspacePanel.tsx': 2,
 };
 
 function collectSourceFiles(dir: string, out: string[] = []): string[] {

@@ -55,19 +55,16 @@ export const SHORTCUTS = {
     label: { zh: '命令面板与搜索', en: 'Command palette & search' },
     group: 'global',
   },
-  'app.right-panel': {
-    id: 'app.right-panel',
-    chord: { key: 'l' },
-    label: { zh: '展开或收起右侧栏', en: 'Toggle side panel' },
+  'app.zoom-all-bots': {
+    id: 'app.zoom-all-bots',
+    chord: { key: 'h', shift: true },
+    label: { zh: '前往所有 Bot 画布', en: 'Go to All Bots canvas' },
     group: 'global',
   },
-  'app.right-panel-max': {
-    id: 'app.right-panel-max',
-    chord: { key: 'm', shift: true },
-    label: {
-      zh: '最大化或还原右侧栏',
-      en: 'Maximize or restore side panel',
-    },
+  'app.zoom-bot-overview': {
+    id: 'app.zoom-bot-overview',
+    chord: { key: 'l', shift: true },
+    label: { zh: '前往当前 Bot 概览', en: 'Go to current Bot overview' },
     group: 'global',
   },
   'app.split-pane': {
@@ -253,6 +250,22 @@ export function buildShortcutGroups(options: {
 
   const modPrefix = mac ? '⌘' : 'Ctrl+';
   const extraWorkspaceRows: ShortcutRowItem[] = [
+    {
+      id: 'zoom.out',
+      title: pick({
+        zh: '向上变焦（会话 → Bot → 所有 Bot）',
+        en: 'Zoom out (Session → Bot → All Bots)',
+      }),
+      keys: mac ? '⌘↑' : 'Alt+↑',
+    },
+    {
+      id: 'zoom.in',
+      title: pick({
+        zh: '向下变焦（所有 Bot → Bot → 会话）',
+        en: 'Zoom in (All Bots → Bot → Session)',
+      }),
+      keys: mac ? '⌘↓' : 'Alt+↓',
+    },
     {
       id: 'nav.back',
       title: pick({ zh: '后退上一视图', en: 'Navigate back' }),

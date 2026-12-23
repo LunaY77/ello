@@ -84,6 +84,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
+import { paths } from '@/config/paths';
 import { collectAttentionSessionIds, useAttention } from '@/features/approvals';
 import {
   HostSwitcher,
@@ -110,10 +111,14 @@ import {
   type Session,
 } from '@/lib/api';
 import { describeError } from '@/lib/errors';
-import { navigate, navigateBot, useRoute } from '@/lib/navigation';
+import {
+  navigate,
+  navigateBot,
+  navigateWithViewTransition,
+  useRoute,
+} from '@/lib/navigation';
 import { useDialog, useOverlaysActions } from '@/store/overlays';
 import {
-  getPrefsActions,
   useCollapsedFolderIds,
   useDndPrefs,
   useManualBotOrder,
@@ -127,7 +132,6 @@ import {
   getWorkbenchState,
   useSidebarFilter,
   useSpacesByKey,
-  useSplitView,
   useWorkbenchActions,
 } from '@/store/workbench';
 import { cn } from '@/utils/cn';
@@ -286,7 +290,6 @@ export function Sidebar({
   const route = useRoute();
   const { t, pick } = useI18n();
 
-  const split = useSplitView();
   const spacesByKey = useSpacesByKey();
   const sidebarFilter = useSidebarFilter();
   const toggleUnreadFilter = useWorkbenchActions().toggleUnreadFilter;
@@ -547,7 +550,7 @@ export function Sidebar({
           filter: sidebarFilter,
           spaceLayout: spacesByKey[botSpaceKey(bot.id)],
           activeSessionId,
-          splitSessionId: split?.sessionId ?? null,
+          splitSessionId: null,
           pendingInboxSessionIds,
         }),
       );
@@ -559,7 +562,6 @@ export function Sidebar({
     sessions,
     sidebarFilter,
     spacesByKey,
-    split?.sessionId,
     visibleBots,
   ]);
 
@@ -611,10 +613,8 @@ export function Sidebar({
   }, [activeSessionId, route, sessions, visibleBots]);
 
   const isSessionCurrent = useCallback(
-    (sid: string) =>
-      (route?.kind === 'session' && route.sessionId === sid) ||
-      split?.sessionId === sid,
-    [route, split?.sessionId],
+    (sid: string) => route?.kind === 'session' && route.sessionId === sid,
+    [route],
   );
 
   const searchMatch = useMemo(
@@ -688,26 +688,14 @@ export function Sidebar({
 
   const handleOpenBotHome = useCallback(
     (bot: Bot, options?: { openNeedsYou?: boolean }) => {
-      const wb = getWorkbenchActions();
-      wb.openHomeTab(bot.id);
-      const homeSession = findBotHomeSession(bot, sessions);
-      const homeSessionId = homeSession?.id ?? bot.home_session_id ?? null;
-      if (homeSessionId) {
-        navigate(homeSessionId);
-      } else {
-        navigateBot(bot.id);
-      }
-      if (options?.openNeedsYou) {
-        // 含待处理项时同步展开右侧栏并切至「主页」Tab，清除旧详情钻取使 Needs you 待办置顶立即可见。
-        wb.selectItem(null);
-        wb.selectInbox(null);
-        wb.setBotDrill(null);
-        wb.setInspectorTab('home');
-        getPrefsActions().setRightPanelOpen(true);
-      }
+      getWorkbenchActions().selectItem(null);
+      navigateBot(bot.id, {
+        tab: options?.openNeedsYou ? 'items' : 'chats',
+        viewTransition: true,
+      });
       onNavigate?.();
     },
-    [onNavigate, sessions],
+    [onNavigate],
   );
 
   const handleNewBotChat = useCallback(
@@ -810,9 +798,7 @@ export function Sidebar({
   }, [busyReset, onNavigate, queryClient, shell, t]);
 
   const handleOpenBotSettings = useCallback((bot: Bot) => {
-    navigateBot(bot.id);
-    getWorkbenchActions().setInspectorTab('settings');
-    getPrefsActions().setRightPanelOpen(true);
+    navigateBot(bot.id, { tab: 'about', viewTransition: true });
   }, []);
 
   const handleTogglePauseBot = useCallback(
@@ -1624,9 +1610,20 @@ export function Sidebar({
     async (botId: string, reassignToBotId: string) => {
       if (!shell) return;
       const target = bots.find((b) => b.id === botId);
+      const viewingDeletedBot =
+        (route?.kind === 'bot' && route.botId === botId) ||
+        (route?.kind === 'session' &&
+          route.sessionId !== null &&
+          (target?.home_session_id === route.sessionId ||
+            sessions.some(
+              (s) => s.id === route.sessionId && s.bot_id === botId,
+            )));
       await deleteBotWithPolicy(shell.api, botId, reassignToBotId);
       teardownBotSpaceResources(botId, shell.api);
       await refreshAfterMutation();
+      if (viewingDeletedBot) {
+        navigateWithViewTransition(paths.root.getHref(), { replace: true });
+      }
       if (target) {
         const deletedName = botDisplayName(target);
         if (reassignToBotId) {
@@ -1647,7 +1644,7 @@ export function Sidebar({
       }
       setDeleteBotTarget(null);
     },
-    [bots, pick, refreshAfterMutation, shell],
+    [bots, pick, refreshAfterMutation, route, sessions, shell],
   );
 
   const handleOpenSessionInWorkspace = useCallback(

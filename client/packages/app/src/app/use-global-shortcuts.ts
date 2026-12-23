@@ -2,11 +2,17 @@ import { useEffect } from 'react';
 
 import { isBotsWorkspaceRoute, paths, type RouteKind } from '@/config/paths';
 import { matches, type ShortcutId } from '@/lib/keymap';
-import { navigate, navigateBot, navigateTo } from '@/lib/navigation';
+import {
+  navigate,
+  navigateBot,
+  navigateTo,
+  navigateWithViewTransition,
+} from '@/lib/navigation';
 import { isDesktop, isMac } from '@/lib/platform';
 import { getOverlaysActions, getOverlaysState } from '@/store/overlays';
 import { FONT_SIZE, getPrefsActions, getPrefsState } from '@/store/prefs';
 import {
+  botSpaceKey,
   getWorkbenchActions,
   getWorkbenchState,
   parseSpaceKey,
@@ -21,13 +27,10 @@ import {
 } from '@/store/workbench-layout';
 import { protectedMainTabIdForSessionKey } from '@/store/workbench-space-sync';
 
-const LANDMARK_ORDER = [
-  'app-rail',
-  'sidebar',
-  'main',
-  'right-panel',
-  'status-bar',
-] as const;
+const LANDMARK_ORDER = ['app-rail', 'sidebar', 'main', 'status-bar'] as const;
+
+const OPEN_OVERLAY_DOM_SELECTOR =
+  '[role="dialog"]:not([data-state="closed"]), [role="alertdialog"]:not([data-state="closed"]), [role="menu"]:not([data-state="closed"]), [role="listbox"]:not([data-state="closed"]), [aria-modal="true"]:not([data-state="closed"])';
 
 function focusFirstInLandmark(el: HTMLElement): boolean {
   const focusable = el.querySelector<HTMLElement>(
@@ -78,6 +81,14 @@ function readCurrentAppPath(): string {
   return window.location.pathname || '/';
 }
 
+function safeDecodeSegment(segment: string): string {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+}
+
 /** 解析当前 URL 所属的一级路由种类，用于严格隔离后台保活（w-0 inert）工作区与前台全页视图。 */
 export function resolveActiveShortcutRouteKind(
   rawPath = readCurrentAppPath(),
@@ -96,29 +107,101 @@ export function resolveActiveShortcutRouteKind(
   return 'home';
 }
 
-function isBotSpaceViewActive(rawPath = readCurrentAppPath()): boolean {
+function parseRouteEntityIds(rawPath = readCurrentAppPath()): {
+  kind: RouteKind;
+  botId: string | null;
+  sessionId: string | null;
+} {
+  const pathname = (rawPath.split(/[?#]/)[0] || '/').replace(/\/+$/, '') || '/';
+  const kind = resolveActiveShortcutRouteKind(pathname);
+  if (kind === 'bot') {
+    const seg = pathname.slice('/b/'.length).split('/')[0] ?? '';
+    return {
+      kind,
+      botId: seg ? safeDecodeSegment(seg) : null,
+      sessionId: null,
+    };
+  }
+  if (kind === 'session') {
+    const seg = pathname.slice('/s/'.length).split('/')[0] ?? '';
+    return {
+      kind,
+      botId: null,
+      sessionId: seg ? safeDecodeSegment(seg) : null,
+    };
+  }
+  return { kind, botId: null, sessionId: null };
+}
+
+function isSessionViewActive(rawPath = readCurrentAppPath()): boolean {
+  return resolveActiveShortcutRouteKind(rawPath) === 'session';
+}
+
+function isBotOrSessionRouteActive(rawPath = readCurrentAppPath()): boolean {
   const kind = resolveActiveShortcutRouteKind(rawPath);
   return kind === 'bot' || kind === 'session';
 }
 
-function isTerminalTarget(target: EventTarget | null): boolean {
-  if (!target || typeof target !== 'object') return false;
-  const el = target as {
-    classList?: { contains?: (cls: string) => boolean };
-    closest?: (sel: string) => unknown;
-  };
-  if (el.classList?.contains?.('xterm-helper-textarea')) return true;
-  if (typeof el.closest === 'function' && el.closest('.xterm')) return true;
+function isImeComposingKey(event: KeyboardEvent): boolean {
+  return event.isComposing || event.key === 'Process';
+}
+
+function isEditableOrTerminalElement(el: HTMLElement | null): boolean {
+  if (!el) return false;
+  if (
+    el.tagName === 'INPUT' ||
+    el.tagName === 'TEXTAREA' ||
+    el.tagName === 'SELECT'
+  ) {
+    return true;
+  }
+  if (
+    el.isContentEditable ||
+    el.closest(
+      '[contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"]',
+    )
+  ) {
+    return true;
+  }
+  const role = el.getAttribute('role');
+  if (role === 'textbox' || role === 'combobox' || role === 'searchbox') {
+    return true;
+  }
+  if (el.closest('[role="textbox"], [role="combobox"], [role="searchbox"]')) {
+    return true;
+  }
+  if (el.classList.contains('xterm-helper-textarea') || el.closest('.xterm')) {
+    return true;
+  }
   return false;
 }
 
+function isEditableOrTerminalTarget(target: EventTarget | null): boolean {
+  if (target instanceof HTMLElement && isEditableOrTerminalElement(target)) {
+    return true;
+  }
+  if (
+    typeof document !== 'undefined' &&
+    document.activeElement instanceof HTMLElement &&
+    isEditableOrTerminalElement(document.activeElement)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function hasOpenDomOverlay(): boolean {
+  if (typeof document === 'undefined') return false;
+  return Boolean(document.querySelector(OPEN_OVERLAY_DOM_SELECTOR));
+}
+
 /**
- * 将主分屏标签切换同步至当前路由 URL（供点击标签、`⌃1–9` / `Alt+1–9` 切标签与 `⌘J` 终端对称开关共用）。
+ * 将主分屏标签切换同步至当前路由 URL（供点击顶栏 Bot 身份按钮、`⌃1–9` / `Alt+1–9` 切标签共用）。
  */
 export function syncRouteToTab(spaceKey: SpaceKey, tab: SpaceTab): void {
   const parsed = parseSpaceKey(spaceKey);
   if (tab.kind === 'home') {
-    navigateBot(parsed.id);
+    navigateBot(parsed.id, { viewTransition: true });
   } else if (tab.kind === 'session' && tab.sessionId) {
     navigate(tab.sessionId);
   }
@@ -160,10 +243,187 @@ function getVisibleSidebarBotIds(): string[] {
   return ids;
 }
 
+function getCanvasBotIds(): {
+  focusedBotId: string | null;
+  firstVisibleBotId: string | null;
+} {
+  if (typeof document === 'undefined') {
+    return { focusedBotId: null, firstVisibleBotId: null };
+  }
+  const focusedEl = document.querySelector<HTMLElement>(
+    '[data-testid^="bot-swimlane-"][data-focused="true"][data-bot-id]',
+  );
+  const focusedBotId = focusedEl?.getAttribute('data-bot-id')?.trim() || null;
+
+  const firstLane = document.querySelector<HTMLElement>(
+    '[data-testid^="bot-swimlane-"][data-bot-id]',
+  );
+  const firstVisibleBotId =
+    firstLane?.getAttribute('data-bot-id')?.trim() || null;
+  return { focusedBotId, firstVisibleBotId };
+}
+
+function getFirstOverviewSessionIdFromDom(): string | null {
+  if (typeof document === 'undefined') return null;
+  const overview = document.querySelector<HTMLElement>(
+    '[data-testid="bot-overview-page"]',
+  );
+  if (!overview || overview.closest('[inert]')) return null;
+
+  const firstCard = overview.querySelector<HTMLElement>(
+    '[data-testid^="session-thumbnail-card-"]',
+  );
+  if (firstCard) {
+    const sid = firstCard
+      .getAttribute('data-testid')
+      ?.replace(/^session-thumbnail-card-/, '')
+      .trim();
+    if (sid) return sid;
+  }
+
+  const firstRow = overview.querySelector<HTMLElement>(
+    '[data-testid^="bot-overview-session-row-"]',
+  );
+  if (firstRow) {
+    const sid = firstRow
+      .getAttribute('data-testid')
+      ?.replace(/^bot-overview-session-row-/, '')
+      .trim();
+    if (sid) return sid;
+  }
+  return null;
+}
+
+function resolveOwnerBotIdForSession(sessionId: string): string | null {
+  const wb = getWorkbenchState();
+  for (const [key, space] of Object.entries(wb.spacesV3ByKey)) {
+    if (
+      space.activeSessionId === sessionId ||
+      Object.hasOwn(space.layoutsBySessionId, sessionId)
+    ) {
+      return parseSpaceKey(key as SpaceKey).id;
+    }
+  }
+  for (const [key, layout] of Object.entries(wb.spacesByKey)) {
+    const allTabs = [...layout.primary.tabs, ...(layout.secondary?.tabs ?? [])];
+    if (allTabs.some((tab) => tab.sessionId === sessionId)) {
+      return parseSpaceKey(key as SpaceKey).id;
+    }
+  }
+  for (const [botId, homeSid] of Object.entries(wb.homeSessionIdByBotId)) {
+    if (homeSid === sessionId) return botId;
+  }
+  const fallbackSpaceKey = wb.activeSpaceKey ?? wb.lastBotSpaceKey;
+  return fallbackSpaceKey ? parseSpaceKey(fallbackSpaceKey).id : null;
+}
+
+/** 解析当前上下文归属 Bot ID（供全局 `⌘⇧L` 与三层变焦复用）。 */
+export function resolveCurrentContextBotId(
+  rawPath = readCurrentAppPath(),
+): string | null {
+  const parsed = parseRouteEntityIds(rawPath);
+  if (parsed.kind === 'bot' && parsed.botId) {
+    return parsed.botId;
+  }
+  if (parsed.kind === 'session' && parsed.sessionId) {
+    const owner = resolveOwnerBotIdForSession(parsed.sessionId);
+    if (owner) return owner;
+  }
+  const wb = getWorkbenchState();
+  const activeOrLast = wb.activeSpaceKey ?? wb.lastBotSpaceKey;
+  if (activeOrLast) {
+    return parseSpaceKey(activeOrLast).id;
+  }
+  const { focusedBotId, firstVisibleBotId } = getCanvasBotIds();
+  if (focusedBotId) return focusedBotId;
+  if (firstVisibleBotId) return firstVisibleBotId;
+  return getVisibleSidebarBotIds()[0] ?? null;
+}
+
+/** 计算三层向上变焦（`⌘↑` / `Alt+↑`）目标 href：`/s/:sessionId` → `/b/:botId` → `/`。 */
+export function resolveZoomOutHref(
+  rawPath = readCurrentAppPath(),
+): string | null {
+  const parsed = parseRouteEntityIds(rawPath);
+  if (parsed.kind === 'session' && parsed.sessionId) {
+    const botId = resolveOwnerBotIdForSession(parsed.sessionId);
+    return botId ? paths.bot.getHref(botId) : paths.root.getHref();
+  }
+  if (parsed.kind === 'bot' && parsed.botId) {
+    return paths.root.getHref();
+  }
+  return null;
+}
+
+function isMaterializedSessionId(
+  candidate: string | null | undefined,
+): candidate is string {
+  return Boolean(
+    candidate &&
+    !candidate.startsWith('home:') &&
+    !candidate.startsWith('draft:'),
+  );
+}
+
+/** 计算三层向下变焦（`⌘↓` / `Alt+↓`）目标 href：`/` → `/b/:botId` → `/s/:sessionId`。 */
+export function resolveZoomInHref(
+  rawPath = readCurrentAppPath(),
+): string | null {
+  const parsed = parseRouteEntityIds(rawPath);
+  const wb = getWorkbenchState();
+
+  if (parsed.kind === 'home') {
+    const { focusedBotId, firstVisibleBotId } = getCanvasBotIds();
+    const activeOrLastKey = wb.activeSpaceKey ?? wb.lastBotSpaceKey;
+    const storedBotId = activeOrLastKey
+      ? parseSpaceKey(activeOrLastKey).id
+      : null;
+    const targetBotId =
+      focusedBotId ??
+      storedBotId ??
+      firstVisibleBotId ??
+      getVisibleSidebarBotIds()[0] ??
+      null;
+    return targetBotId ? paths.bot.getHref(targetBotId) : null;
+  }
+
+  if (parsed.kind === 'bot' && parsed.botId) {
+    const spaceKey = botSpaceKey(parsed.botId);
+    const spaceV3 = wb.spacesV3ByKey[spaceKey];
+    if (isMaterializedSessionId(spaceV3?.activeSessionId)) {
+      return paths.session.getHref(spaceV3.activeSessionId);
+    }
+    const layout = wb.spacesByKey[spaceKey];
+    const activePrimary = layout?.primary.tabs.find(
+      (t) => t.id === layout.primary.activeTabId,
+    );
+    if (
+      activePrimary?.kind === 'session' &&
+      isMaterializedSessionId(activePrimary.sessionId)
+    ) {
+      return paths.session.getHref(activePrimary.sessionId);
+    }
+    const homeSid = wb.homeSessionIdByBotId[parsed.botId];
+    if (isMaterializedSessionId(homeSid)) {
+      return paths.session.getHref(homeSid);
+    }
+    const firstDomSessionId = getFirstOverviewSessionIdFromDom();
+    if (firstDomSessionId) {
+      return paths.session.getHref(firstDomSessionId);
+    }
+  }
+
+  return null;
+}
+
 /**
- * 全局快捷键（对齐 Orca `app-commands` 注册表与 `workspace-shortcut-ipc-bridge` 作用域隔离）：
+ * 全局快捷键：
  * - 每个命令处理器返回 `boolean`（是否认领该按键），仅在认领时调用 `preventDefault()`；
- * - 严格按前台可见路由隔离工作区标签/分屏/右侧栏命令，绝不在 `/mission-control`、`/workflows`、`/connectors`、`/settings` 暗改隐藏的 `w-0 inert` 工作区或误吞 `⌘W`。
+ * - 浏览态 `⌘↑` / `⌘↓`（Win/Linux 为 `Alt+↑` / `Alt+↓`）在 `/s/:sessionId` ↔ `/b/:botId` ↔ `/` 三层之间逐级上下变焦，
+ *   严格守卫输入焦点、打开中的弹窗/菜单/一叠、IME 合成与 `repeat`；
+ * - 全局始终可用的 `⌘⇧L`（Win/Linux `Ctrl+Shift+L`）直达当前 Bot 的 `/b/:botId`，
+ *   `⌘⇧H`（Win/Linux `Ctrl+Shift+H`）直达 `/` 所有 Bot 画布，均通过渐进式 `document.startViewTransition` 切换；
+ * - 严格按前台可见路由隔离工作台分屏/终端命令，绝不在非会话页暗改隐藏工作区或误吞 `⌘W`。
  */
 export function useGlobalShortcuts(): void {
   useEffect(() => {
@@ -196,31 +456,28 @@ export function useGlobalShortcuts(): void {
         },
       ],
       [
-        'app.right-panel',
-        (event) => {
-          // 非 macOS 终端内保留 Ctrl+L 清屏；非 Bot Space 页面不暗改隐藏右侧栏
-          if (!isMac() && isTerminalTarget(event.target)) return false;
+        'app.zoom-all-bots',
+        () => {
           const overlays = getOverlaysState();
-          if (!isBotSpaceViewActive() || overlays.dialog || overlays.deck) {
-            return false;
+          if (overlays.dialog !== null) return false;
+          if (overlays.deck !== null) {
+            getOverlaysActions().closeDeck();
           }
-          getPrefsActions().toggleRightPanel();
+          navigateWithViewTransition(paths.root.getHref());
           return true;
         },
       ],
       [
-        'app.right-panel-max',
+        'app.zoom-bot-overview',
         () => {
           const overlays = getOverlaysState();
-          if (!isBotSpaceViewActive() || overlays.dialog || overlays.deck) {
-            return false;
+          if (overlays.dialog !== null) return false;
+          const targetBotId = resolveCurrentContextBotId();
+          if (!targetBotId) return false;
+          if (overlays.deck !== null) {
+            getOverlaysActions().closeDeck();
           }
-          const prefs = getPrefsState();
-          const wb = getWorkbenchState();
-          if (!wb.rpMax && !prefs.rightPanel.open) {
-            getPrefsActions().setRightPanelOpen(true);
-          }
-          getWorkbenchActions().toggleRpMax();
+          navigateBot(targetBotId, { viewTransition: true });
           return true;
         },
       ],
@@ -228,7 +485,7 @@ export function useGlobalShortcuts(): void {
         'app.split-pane',
         () => {
           const overlays = getOverlaysState();
-          if (!isBotSpaceViewActive() || overlays.dialog || overlays.deck) {
+          if (!isSessionViewActive() || overlays.dialog || overlays.deck) {
             return false;
           }
           const wb = getWorkbenchState();
@@ -242,7 +499,7 @@ export function useGlobalShortcuts(): void {
         'app.terminal',
         () => {
           const overlays = getOverlaysState();
-          if (!isBotSpaceViewActive() || overlays.dialog || overlays.deck) {
+          if (!isSessionViewActive() || overlays.dialog || overlays.deck) {
             return false;
           }
           const wb = getWorkbenchState();
@@ -336,7 +593,6 @@ export function useGlobalShortcuts(): void {
             (t) => t.id === focusedState.activeTabId,
           );
 
-          // 对称开关：当前焦点标签已是终端时，优先回到 returnTabId 原标签，否则切回同分屏（或主分屏）的非终端会话标签并同步 URL
           if (focusedActiveTab?.kind === 'terminal' && layout) {
             const explicitReturn = focusedActiveTab.returnTabId
               ? focusedState?.tabs.find(
@@ -502,9 +758,6 @@ export function useGlobalShortcuts(): void {
         return;
       }
 
-      // 对齐 Orca 数字与工作区快捷键分工（definitions-core-1/2）：
-      // - ⌘1–9 (macOS) / Ctrl+1–9 (Win/Linux) -> workspace.selectByIndex（切换侧栏第 1–9 个可见 Bot 工作区）
-      // - ⌃1–9 (macOS) / Alt+1–9 (Win/Linux) -> tab.selectByIndex（切换当前分屏第 1–9 个标签页，并同步 URL）
       const mac = isMac();
       const mod = mac
         ? event.metaKey && !event.ctrlKey
@@ -512,12 +765,38 @@ export function useGlobalShortcuts(): void {
       const tabDigitMod = mac
         ? event.ctrlKey && !event.metaKey && !event.altKey
         : event.altKey && !event.ctrlKey && !event.metaKey;
+      const zoomMod = mac
+        ? event.metaKey && !event.ctrlKey && !event.altKey
+        : event.altKey && !event.ctrlKey && !event.metaKey;
       const overlays = getOverlaysState();
       const routeKind = resolveActiveShortcutRouteKind();
 
+      // 浏览态三层变焦快捷键：⌘↑ / ⌘↓（Win/Linux 为 Alt+↑ / Alt+↓）
+      if (
+        zoomMod &&
+        !event.shiftKey &&
+        (event.key === 'ArrowUp' || event.key === 'ArrowDown') &&
+        !event.repeat &&
+        !isImeComposingKey(event) &&
+        !event.defaultPrevented &&
+        overlays.dialog === null &&
+        overlays.deck === null &&
+        overlays.nativeBrowserOccludedCount === 0 &&
+        !hasOpenDomOverlay() &&
+        !isEditableOrTerminalTarget(event.target)
+      ) {
+        const targetHref =
+          event.key === 'ArrowUp' ? resolveZoomOutHref() : resolveZoomInHref();
+        if (targetHref) {
+          event.preventDefault();
+          navigateWithViewTransition(targetHref);
+          return;
+        }
+      }
+
       if (
         !event.shiftKey &&
-        !event.isComposing &&
+        !isImeComposingKey(event) &&
         !event.repeat &&
         !event.defaultPrevented &&
         !overlays.dialog &&
@@ -525,7 +804,7 @@ export function useGlobalShortcuts(): void {
       ) {
         const digitIndex = parseDigitShortcutIndex(event);
 
-        // 1. workspace.selectByIndex: ⌘1–9 / Ctrl+1–9 切换左侧栏第 1–9 个可见 Bot Space
+        // 1. workspace.selectByIndex: ⌘1–9 / Ctrl+1–9 切换左侧栏第 1–9 个可见 Bot 概览
         if (
           digitIndex !== null &&
           mod &&
@@ -538,13 +817,13 @@ export function useGlobalShortcuts(): void {
             if (getPrefsState().sidebar.collapsed) {
               getPrefsActions().setSidebarCollapsed(false);
             }
-            navigateBot(targetBotId);
+            navigateBot(targetBotId, { viewTransition: true });
             return;
           }
         }
 
         // 2. tab.selectByIndex: ⌃1–9 (macOS) / Alt+1–9 (Win/Linux) 切换当前分屏第 1–9 个标签页并同步 URL
-        if (digitIndex !== null && tabDigitMod && isBotSpaceViewActive()) {
+        if (digitIndex !== null && tabDigitMod && isSessionViewActive()) {
           const wb = getWorkbenchState();
           const activeKey = wb.activeSpaceKey;
           const layout = activeKey ? wb.spacesByKey[activeKey] : undefined;
@@ -567,8 +846,8 @@ export function useGlobalShortcuts(): void {
           }
         }
 
-        // 3. ⌘T 直接新建并进入会话；⌘W 关闭当前聚焦分屏的非主会话标签（严格仅在前台可见 Bot Space 生效）
-        if (mod && !event.altKey && isBotSpaceViewActive()) {
+        // 3. ⌘T 直接新建并进入会话；⌘W 关闭当前会话聚焦分屏的非主会话标签
+        if (mod && !event.altKey && isBotOrSessionRouteActive()) {
           const wb = getWorkbenchState();
           const activeKey = wb.activeSpaceKey;
           const parsed = activeKey ? parseSpaceKey(activeKey) : null;
@@ -579,7 +858,7 @@ export function useGlobalShortcuts(): void {
               navigateTo(paths.newChat.getHref(), false, { explicitNew: true });
               return;
             }
-            if (lower === 'w') {
+            if (lower === 'w' && isSessionViewActive()) {
               const spaceV3 = wb.spacesV3ByKey[activeKey];
               const activeSessionKey = spaceV3?.activeSessionId ?? null;
               const v3Layout = activeSessionKey
@@ -602,7 +881,7 @@ export function useGlobalShortcuts(): void {
                     activeTabId,
                   );
                 }
-                // 聚焦主会话受保护叶节点时不回退到兼容分支，确保 ⌘W 绝不误关主会话跳回 Home
+                // 聚焦主会话受保护叶节点时不回退，确保 ⌘W 绝不误关主会话
                 return;
               }
               const layout = wb.spacesByKey[activeKey];
@@ -615,7 +894,6 @@ export function useGlobalShortcuts(): void {
               const activeTab = paneState?.tabs.find(
                 (item) => item.id === paneState.activeTabId,
               );
-              // 仅当当前焦点分屏存在可关闭的非钉死标签时才认领并 preventDefault，否则放行系统关窗
               if (activeTab && !activeTab.pinned) {
                 event.preventDefault();
                 getOverlaysActions().requestCloseActiveTab();

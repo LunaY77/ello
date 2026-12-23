@@ -17,8 +17,7 @@ import { BotItemStatusIcon, type BotItemStatus } from '@/components/status';
 import { useBots } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
 import { harnessText } from '@/lib/delegation';
-import { getPrefsActions } from '@/store/prefs';
-import { getWorkbenchActions } from '@/store/workbench';
+import { getOverlaysActions } from '@/store/overlays';
 
 export interface AssistantFileRefChipProps {
   path: string;
@@ -177,9 +176,9 @@ export interface AssistantItemRefChipProps {
 }
 
 /**
- * C20 内联 `ItemChip`（挂载于 Markdown & 对话流）：
- * - 紧凑单色微件（`h-[20px] max-w-[240px]`），左侧复用 Batch 1 `BotItemStatusIcon`（10×10px）实时映射五态 + `#N` + `truncate` 标题；
- * - 点击联动右侧工作台：`setRightPanelOpen(true)` + `openPanelTab({ id: 'items', kind: 'items' })` + `setActiveTab('items')` + 选中该 `itemId`。
+ * 内联 `ItemChip`（挂载于 Markdown & 对话流）：
+ * - 紧凑单色微件（`h-[20px] max-w-[240px]`），左侧复用 `BotItemStatusIcon`（10×10px）实时映射五态 + `#N` + `truncate` 标题；
+ * - 点击统一拉起全局唯一一叠（`openDeckItem`）。
  */
 export const AssistantItemRefChip = memo(function AssistantItemRefChip({
   itemId,
@@ -201,9 +200,7 @@ export const AssistantItemRefChip = memo(function AssistantItemRefChip({
         en: `Open work item #${number}: ${title}`,
       })}
       onClick={() => {
-        getPrefsActions().setRightPanelOpen(true);
-        getWorkbenchActions().setActiveTab('items');
-        getWorkbenchActions().selectItem(itemId);
+        getOverlaysActions().openDeckItem(itemId);
         onSelect?.(itemId);
       }}
       className="ello-enter-chip ello-press-subtle mx-0.5 inline-flex h-[20px] max-w-[240px] cursor-pointer items-center gap-1.5 rounded-[5px] border border-border bg-secondary/70 px-1.5 align-baseline text-[11px] font-medium text-foreground hover:bg-accent focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"

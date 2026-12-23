@@ -298,7 +298,7 @@ export function AntigravityBrandIcon({
 }
 
 /**
- * 统一 Harness 图标分发入口（供 EnginesSection、AgentsSection、BotAgentPicker、NewBotDialog、SessionHandoverDialog 复用）。
+ * 统一 Harness 图标分发入口（供 EnginesSection、AgentsSection、BotConfigView、NewBotDialog、SessionHandoverDialog 复用）。
  */
 export function HarnessIcon({
   engine,

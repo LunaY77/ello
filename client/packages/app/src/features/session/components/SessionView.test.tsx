@@ -1,4 +1,4 @@
-import { act, screen, waitFor, within } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useEffect } from 'react';
 import { Route, Routes, useNavigate, useParams } from 'react-router';
@@ -564,12 +564,17 @@ describe('Session Workbench (Actions, Header, Split View, Owner Switcher)', () =
 
     await user.click(forkBtn);
     await waitFor(() => {
-      const forkTab = getWorkbenchState().rpTabs.find(
-        (tab) => tab.kind === 'fork',
-      );
+      const spaceKey = botSpaceKey(session.bot_id);
+      const secondaryTabs =
+        getWorkbenchState().spacesByKey[spaceKey]?.secondary?.tabs ?? [];
+      const forkTab = secondaryTabs.find((tab) => tab.kind === 'fork');
       expect(forkTab).toBeDefined();
-      expect(forkTab?.sourceSessionId).toBe(session.id);
-      expect(getWorkbenchState().activeTab).toBe(forkTab?.id);
+      expect(forkTab?.forkTab?.sourceSessionId ?? forkTab?.sessionId).toBe(
+        session.id,
+      );
+      expect(
+        getWorkbenchState().spacesByKey[spaceKey]?.secondary?.activeTabId,
+      ).toBe(forkTab?.id);
     });
     expect(
       await waitFor(() => {
@@ -583,7 +588,7 @@ describe('Session Workbench (Actions, Header, Split View, Owner Switcher)', () =
     expect(within(log).getByText('方案 A 更稳妥。')).toBeInTheDocument();
   });
 
-  it('shows right panel toggle ONLY when right panel is closed and renders project breadcrumb + Bot pill', async () => {
+  it('renders project breadcrumb and Bot owner pill in SessionHeader without right panel toggle', async () => {
     const backend = new FakeBackend();
     const session = backend.addSession({
       title: 'ACL 收紧',
@@ -591,9 +596,7 @@ describe('Session Workbench (Actions, Header, Split View, Owner Switcher)', () =
       project_id: SEED_PROJECT_IDS.ello,
       context: { tokens: 52_800, prev_tokens: 47_500, window: 1_000_000 },
     });
-    getPrefsActions().setRightPanelOpen(true);
 
-    const user = userEvent.setup();
     renderWithProviders(<WorkbenchRoutedApp />, {
       route: `/s/${session.id}`,
       shell: createTestShell(backend),
@@ -613,54 +616,6 @@ describe('Session Workbench (Actions, Header, Split View, Owner Switcher)', () =
     expect(
       within(header).queryByRole('button', { name: '打开右侧栏' }),
     ).toBeNull();
-
-    act(() => {
-      getPrefsActions().setRightPanelOpen(false);
-    });
-    const openBtn = await within(header).findByRole('button', {
-      name: '打开右侧栏',
-    });
-    await user.click(openBtn);
-    expect(getPrefsState().rightPanel.open).toBe(true);
-    await waitFor(() => {
-      expect(
-        within(header).queryByRole('button', { name: '打开右侧栏' }),
-      ).toBeNull();
-    });
-  });
-
-  it('renders split view with secondary header and closes split on X click', async () => {
-    const backend = new FakeBackend();
-    const s1 = backend.addSession({
-      title: '左侧主会话',
-      bot_id: SEED_BOT_IDS.devLead,
-      project_id: SEED_PROJECT_IDS.ello,
-      context: { tokens: 50_000, prev_tokens: 48_000, window: 1_000_000 },
-    });
-    const s2 = backend.addSession({
-      title: '右侧对照会话',
-      bot_id: SEED_BOT_IDS.qaWatch,
-      project_id: SEED_PROJECT_IDS.ello,
-      context: { tokens: 60_000, prev_tokens: 55_000, window: 1_000_000 },
-    });
-    getWorkbenchActions().setSplit({ sessionId: s2.id, direction: 'right' });
-
-    const user = userEvent.setup();
-    renderWithProviders(<WorkbenchRoutedApp />, {
-      route: `/s/${s1.id}`,
-      shell: createTestShell(backend),
-    });
-
-    const splitContainer = await screen.findByTestId('split-view');
-    expect(splitContainer).toHaveClass('flex-row');
-    expect(await screen.findByText('右侧对照会话')).toBeInTheDocument();
-    expect(screen.getAllByText('QA Watch').length).toBeGreaterThan(0);
-    expect(document.querySelectorAll('#composer')).toHaveLength(1);
-
-    await user.click(screen.getByRole('button', { name: '关闭拆分' }));
-    await waitFor(() => {
-      expect(screen.queryByTestId('split-view')).toBeNull();
-    });
   });
 
   it('shows responsible Bot switcher on empty project session and updates session meta', async () => {
