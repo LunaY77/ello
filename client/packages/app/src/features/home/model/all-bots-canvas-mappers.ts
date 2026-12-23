@@ -21,6 +21,7 @@ import {
 } from '../components/all-bots-types';
 
 import type { AttentionItem } from '@/features/approvals';
+import { sanitizeBotAvatarRef } from '@/features/bots';
 import {
   formatPureBotName,
   type SessionThumbnailItem,
@@ -213,7 +214,7 @@ export function mapAttentionToShortcuts(input: {
       title,
       botId: entry.botId,
       botName: formatPureBotName(bot?.name ?? entry.botName, entry.botId),
-      botAvatar: bot?.avatar_ref ?? null,
+      botAvatar: sanitizeBotAvatarRef(bot?.avatar_ref),
       sessionId: entry.sessionId,
       sessionTitle,
       waitingSince: entry.waitingSince,
@@ -427,7 +428,7 @@ export function buildAllBotsFolderGroups(input: {
     const lane: AllBotsLaneModel = {
       id: bot.id,
       name: formatPureBotName(bot.name, bot.id),
-      avatar: bot.avatar_ref ?? null,
+      avatar: sanitizeBotAvatarRef(bot.avatar_ref),
       folderId: resolvedFolderId,
       summary,
       updatedAt,

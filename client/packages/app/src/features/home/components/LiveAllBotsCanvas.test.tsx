@@ -6,6 +6,7 @@ import {
   within,
 } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { toast } from 'sonner';
 import {
   afterEach,
   beforeEach,
@@ -19,11 +20,17 @@ import {
 import { UNGROUPED_FOLDER_ID } from './all-bots-types';
 import { LiveAllBotsCanvas } from './LiveAllBotsCanvas';
 
+import { useConnection } from '@/features/connection';
 import type { WorkItemView } from '@/lib/api';
 import { registerNavigator } from '@/lib/navigation';
 import { isMac } from '@/lib/platform';
 import { getOverlaysState, resetOverlaysState } from '@/store/overlays';
-import { getPrefsActions, getPrefsState, resetPrefsState } from '@/store/prefs';
+import {
+  getPrefsActions,
+  getPrefsState,
+  resetPrefsState,
+  type SavedHostProfile,
+} from '@/store/prefs';
 import { FakeBackend, SEED_BOT_IDS } from '@/testing/fake-backend';
 import {
   createTestShell,
@@ -257,8 +264,8 @@ describe('LiveAllBotsCanvas', () => {
         `/s/${encodeURIComponent(expectedSessionId)}`,
       );
 
-      // ⌘↓（非 macOS 为 Ctrl↓）聚焦首个可见 Bot，Enter 进入对应 Bot 页
-      const modInit = isMac() ? { metaKey: true } : { ctrlKey: true };
+      // ⌘↓（非 macOS 为 Alt+↓）聚焦首个可见 Bot，Enter 进入对应 Bot 页
+      const modInit = isMac() ? { metaKey: true } : { altKey: true };
       await act(async () => {
         fireEvent.keyDown(window, { key: 'ArrowDown', ...modInit });
         await Promise.resolve();
@@ -512,5 +519,469 @@ describe('LiveAllBotsCanvas', () => {
     const zeroState = await screen.findByTestId('all-bots-zero-state');
     expect(zeroState.textContent).toContain('No bots yet');
     expect(zeroState.textContent).not.toMatch(CJK_RE);
+  });
+
+  it('uses Cmd+Arrow on macOS and Alt+Arrow on non-macOS (never Ctrl+Arrow), and guards editable targets, menus, alertdialogs, repeat, and IME keyCode 229', async () => {
+    const user = userEvent.setup();
+    const uaSpy = vi.spyOn(navigator, 'userAgent', 'get');
+    const setDesktopPlatform = (platform: 'darwin' | 'win32') => {
+      uaSpy.mockReturnValue(
+        platform === 'darwin'
+          ? 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)'
+          : 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+      );
+    };
+
+    // 1. 非 macOS（win32）：显示 Alt+↑/Alt+↓；Ctrl+↓ 不触发，Alt+↓ 触发，repeat/IME/输入框/菜单/alertdialog 均拦截
+    setDesktopPlatform('win32');
+    const winBackend = createConfiguredBackend();
+    const onOpenBot = vi.fn();
+    const { unmount } = renderWithProviders(
+      <div>
+        <LiveAllBotsCanvas onOpenBot={onOpenBot} />
+        <textarea data-testid="external-textarea" />
+        <div data-testid="external-xterm" className="xterm" tabIndex={0} />
+      </div>,
+      { shell: createTestShell(winBackend) },
+    );
+
+    await screen.findByTestId('all-bots-folder-bfld_eng');
+    const hint = screen.getByTestId('live-all-bots-focus-hint');
+    expect(hint.textContent).toContain('Alt+↑');
+    expect(hint.textContent).toContain('Alt+↓');
+    expect(hint.textContent).not.toContain('Ctrl');
+
+    // Ctrl+↓ 在非 macOS 严禁抢占触发
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'ArrowDown', ctrlKey: true });
+      await Promise.resolve();
+    });
+    expect(
+      screen.queryByTestId('live-all-bots-enter-focused-btn'),
+    ).not.toBeInTheDocument();
+
+    // repeat: true 与 IME（isComposing / keyCode: 229）均被拦截
+    await act(async () => {
+      fireEvent.keyDown(window, {
+        key: 'ArrowDown',
+        altKey: true,
+        repeat: true,
+      });
+      fireEvent.keyDown(window, {
+        key: 'ArrowDown',
+        altKey: true,
+        isComposing: true,
+      });
+      fireEvent.keyDown(window, {
+        key: 'ArrowDown',
+        altKey: true,
+        keyCode: 229,
+      });
+      await Promise.resolve();
+    });
+    expect(
+      screen.queryByTestId('live-all-bots-enter-focused-btn'),
+    ).not.toBeInTheDocument();
+
+    // 在搜索输入框、textarea 与 .xterm 终端内按下 Alt+↓ 均不被劫持
+    const searchInput = screen.getByTestId('live-all-bots-search');
+    searchInput.focus();
+    await act(async () => {
+      fireEvent.keyDown(searchInput, { key: 'ArrowDown', altKey: true });
+      await Promise.resolve();
+    });
+    expect(
+      screen.queryByTestId('live-all-bots-enter-focused-btn'),
+    ).not.toBeInTheDocument();
+
+    const textarea = screen.getByTestId('external-textarea');
+    textarea.focus();
+    await act(async () => {
+      fireEvent.keyDown(textarea, { key: 'ArrowDown', altKey: true });
+      await Promise.resolve();
+    });
+    expect(
+      screen.queryByTestId('live-all-bots-enter-focused-btn'),
+    ).not.toBeInTheDocument();
+
+    const xtermEl = screen.getByTestId('external-xterm');
+    xtermEl.focus();
+    await act(async () => {
+      fireEvent.keyDown(xtermEl, { key: 'ArrowDown', altKey: true });
+      await Promise.resolve();
+    });
+    expect(
+      screen.queryByTestId('live-all-bots-enter-focused-btn'),
+    ).not.toBeInTheDocument();
+
+    // 打开下拉菜单（[role="menu"] + nativeBrowserOccludedCount > 0）时拦截 Alt+↓
+    xtermEl.blur();
+    await user.click(screen.getByTestId('all-bots-folder-menu-bfld_eng'));
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'ArrowDown', altKey: true });
+      await Promise.resolve();
+    });
+    expect(
+      screen.queryByTestId('live-all-bots-enter-focused-btn'),
+    ).not.toBeInTheDocument();
+    await user.keyboard('{Escape}');
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+
+    // 外部 [role="alertdialog"] 打开时拦截 Alt+↓
+    const alertDialog = document.createElement('div');
+    alertDialog.setAttribute('role', 'alertdialog');
+    document.body.appendChild(alertDialog);
+    try {
+      await act(async () => {
+        fireEvent.keyDown(window, { key: 'ArrowDown', altKey: true });
+        await Promise.resolve();
+      });
+      expect(
+        screen.queryByTestId('live-all-bots-enter-focused-btn'),
+      ).not.toBeInTheDocument();
+    } finally {
+      alertDialog.remove();
+    }
+
+    // 正常画布态按下 Alt+↓ 聚焦 Bot，Enter 进入对应 Bot
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'ArrowDown', altKey: true });
+      await Promise.resolve();
+    });
+    expect(
+      screen.getByTestId('live-all-bots-enter-focused-btn'),
+    ).toBeInTheDocument();
+
+    // 带 repeat: true 的 Enter 不触发重复导航，正常 Enter 仅触发 1 次
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'Enter', repeat: true });
+      await Promise.resolve();
+    });
+    expect(onOpenBot).not.toHaveBeenCalled();
+
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'Enter' });
+      await Promise.resolve();
+    });
+    expect(onOpenBot).toHaveBeenCalledTimes(1);
+
+    unmount();
+
+    // 2. macOS（darwin）：显示 ⌘↑ / ⌘↓；Alt+↓ 不触发，⌘↓ 触发
+    setDesktopPlatform('darwin');
+    const macBackend = createConfiguredBackend();
+    renderWithProviders(<LiveAllBotsCanvas />, {
+      shell: createTestShell(macBackend),
+    });
+
+    await screen.findByTestId('all-bots-folder-bfld_eng');
+    const macHint = screen.getByTestId('live-all-bots-focus-hint');
+    expect(macHint.textContent).toContain('⌘↑');
+    expect(macHint.textContent).toContain('⌘↓');
+
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'ArrowDown', altKey: true });
+      await Promise.resolve();
+    });
+    expect(
+      screen.queryByTestId('live-all-bots-enter-focused-btn'),
+    ).not.toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'ArrowDown', metaKey: true });
+      await Promise.resolve();
+    });
+    expect(
+      screen.getByTestId('live-all-bots-enter-focused-btn'),
+    ).toBeInTheDocument();
+  });
+
+  it('prevents double submission via synchronous ref locks and rolls back folder, member bots, and collapsed state on deleteFolder / moveBotToFolder failure', async () => {
+    const user = userEvent.setup();
+    const backend = createConfiguredBackend();
+    const shell = createTestShell(backend);
+    const baseFetch = shell.shellOptions.fetch;
+
+    let releaseCreateFolder: (() => void) | null = null;
+    let createFolderRequests = 0;
+    let failDeleteAndRefetch = false;
+    let failMoveBot = false;
+
+    shell.shellOptions.fetch = async (input, init) => {
+      const rawUrl =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url;
+      const url = new URL(rawUrl);
+      const method = (init?.method ?? 'GET').toUpperCase();
+
+      if (method === 'POST' && url.pathname === '/v1/bot-folders') {
+        createFolderRequests += 1;
+        await new Promise<void>((resolve) => {
+          releaseCreateFolder = resolve;
+        });
+      }
+
+      if (
+        failDeleteAndRefetch &&
+        ((method === 'DELETE' && url.pathname === '/v1/bot-folders/bfld_eng') ||
+          (method === 'GET' &&
+            (url.pathname === '/v1/bot-folders' ||
+              url.pathname === '/v1/bots')))
+      ) {
+        return new Response(
+          JSON.stringify({
+            error: { code: 'INTERNAL_ERROR', message: 'Offline write failure' },
+          }),
+          { status: 500, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+
+      if (
+        failMoveBot &&
+        method === 'PATCH' &&
+        url.pathname === `/v1/bots/${SEED_BOT_IDS.researcher}`
+      ) {
+        return new Response(
+          JSON.stringify({
+            error: { code: 'CONFLICT', message: 'Revision conflict' },
+          }),
+          { status: 409, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+
+      return (baseFetch ?? fetch)(input, init);
+    };
+
+    renderWithProviders(<LiveAllBotsCanvas />, { shell });
+    await screen.findByTestId('all-bots-folder-bfld_eng');
+
+    // 1. FolderNameDialog 同帧双提交仅发 1 次 POST /v1/bot-folders
+    await user.click(screen.getByTestId('live-all-bots-new-folder-btn'));
+    const createDialog = screen.getByTestId(
+      'live-all-bots-create-folder-dialog',
+    );
+    const form = createDialog.querySelector('form');
+    expect(form).not.toBeNull();
+    await user.type(
+      within(createDialog).getByTestId('live-all-bots-folder-name-input'),
+      'Locked Folder',
+    );
+
+    act(() => {
+      if (form) {
+        fireEvent.submit(form);
+        fireEvent.submit(form);
+      }
+    });
+    await waitFor(() => {
+      expect(createFolderRequests).toBe(1);
+    });
+    expect(createFolderRequests).toBe(1);
+
+    await act(async () => {
+      releaseCreateFolder?.();
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(backend.botFolders.some((f) => f.name === 'Locked Folder')).toBe(
+        true,
+      );
+    });
+    expect(createFolderRequests).toBe(1);
+
+    // 2. 折叠 bfld_eng 后解散失败（且后续重拉也失败）：文件夹、全部成员 Bot 的 folder_id 及原折叠态 100% 同步回滚
+    await user.click(screen.getByTestId('all-bots-folder-toggle-bfld_eng'));
+    expect(getPrefsState().collapsedFolderIds).toContain('bfld_eng');
+
+    failDeleteAndRefetch = true;
+    await user.click(screen.getByTestId('all-bots-folder-menu-bfld_eng'));
+    await user.click(screen.getByTestId('all-bots-folder-delete-bfld_eng'));
+
+    await waitFor(() => {
+      const restoredFolder = screen.getByTestId('all-bots-folder-bfld_eng');
+      expect(restoredFolder).toHaveAttribute('data-collapsed', 'true');
+    });
+    expect(getPrefsState().collapsedFolderIds).toContain('bfld_eng');
+
+    // 展开确认成员 Bot 均已同步恢复归属 bfld_eng，未滞留未分组
+    failDeleteAndRefetch = false;
+    await user.click(screen.getByTestId('all-bots-folder-toggle-bfld_eng'));
+    const engFolder = screen.getByTestId('all-bots-folder-bfld_eng');
+    expect(
+      within(engFolder).getByTestId(`bot-swimlane-${SEED_BOT_IDS.devLead}`),
+    ).toBeInTheDocument();
+    expect(
+      within(engFolder).getByTestId(`bot-swimlane-${SEED_BOT_IDS.qaWatch}`),
+    ).toBeInTheDocument();
+
+    // 3. 折叠目标文件夹后移动 Bot 失败：Bot 归回未分组且目标文件夹还原折叠态
+    await user.click(screen.getByTestId('all-bots-folder-toggle-bfld_eng'));
+    expect(getPrefsState().collapsedFolderIds).toContain('bfld_eng');
+
+    failMoveBot = true;
+    await user.click(
+      screen.getByTestId(`bot-swimlane-folder-menu-${SEED_BOT_IDS.researcher}`),
+    );
+    await user.click(
+      screen.getByTestId(
+        `bot-swimlane-move-${SEED_BOT_IDS.researcher}-to-bfld_eng`,
+      ),
+    );
+
+    await waitFor(() => {
+      expect(getPrefsState().collapsedFolderIds).toContain('bfld_eng');
+    });
+    const ungroupedFolder = screen.getByTestId(
+      `all-bots-folder-${UNGROUPED_FOLDER_ID}`,
+    );
+    expect(
+      within(ungroupedFolder).getByTestId(
+        `bot-swimlane-${SEED_BOT_IDS.researcher}`,
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it('resets search, focus, dialogs, and in-flight locks on cross-host switch and suppresses stale host settlements from mutating prefs or toasts', async () => {
+    const user = userEvent.setup();
+    const toastErrorSpy = vi.spyOn(toast, 'error').mockImplementation(() => '');
+
+    const hostABackend = createConfiguredBackend();
+    const hostBBackend = new FakeBackend();
+    hostBBackend.inbox = [];
+    hostBBackend.setWorkItems([]);
+    hostBBackend.bots = hostBBackend.bots.slice(0, 1).map((bot) => ({
+      ...bot,
+      id: 'bot_host_b_only',
+      name: 'HostB-Bot',
+      folder_id: null,
+    }));
+
+    const hostBUrl = 'http://127.0.0.1:8766';
+    const hostBProfile: SavedHostProfile = {
+      id: 'host_prof_b',
+      name: 'Remote Host B',
+      source: 'manual',
+      baseUrl: hostBUrl,
+    };
+
+    let releaseHostACreate: (() => void) | null = null;
+    const shell = createTestShell(hostABackend);
+    shell.credentials.tokens.set(hostBUrl, hostBBackend.token);
+
+    shell.shellOptions.fetch = async (input, init) => {
+      const rawUrl =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url;
+      const url = new URL(rawUrl);
+      const method = (init?.method ?? 'GET').toUpperCase();
+
+      if (url.origin === hostBUrl) {
+        return hostBBackend.fetch(input, init);
+      }
+
+      if (method === 'POST' && url.pathname === '/v1/bot-folders') {
+        await new Promise<void>((resolve) => {
+          releaseHostACreate = resolve;
+        });
+        return new Response(
+          JSON.stringify({
+            id: 'bfld_stale_host_a',
+            name: 'Stale Host A Folder',
+            position: 9,
+            revision: 1,
+            created_at: '2026-12-23T10:00:00.000Z',
+            updated_at: '2026-12-23T10:00:00.000Z',
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+
+      return hostABackend.fetch(input, init);
+    };
+
+    let triggerSwitchHost: (() => Promise<void>) | null = null;
+
+    function HostSwitchHarness() {
+      const { switchProfile } = useConnection();
+      triggerSwitchHost = async () => {
+        await switchProfile?.(hostBProfile);
+      };
+      return <LiveAllBotsCanvas />;
+    }
+
+    renderWithProviders(<HostSwitchHarness />, { shell });
+    await screen.findByTestId('all-bots-folder-bfld_eng');
+
+    // 在 Host A 上填写搜索词、聚焦 Bot、打开新建文件夹弹窗并挂起在途 POST
+    await user.type(screen.getByTestId('live-all-bots-search'), 'dev');
+    const modInit = isMac() ? { metaKey: true } : { altKey: true };
+    (document.activeElement as HTMLElement | null)?.blur();
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'ArrowDown', ...modInit });
+      await Promise.resolve();
+    });
+    expect(
+      screen.getByTestId('live-all-bots-enter-focused-btn'),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByTestId('live-all-bots-new-folder-btn'));
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
+    await user.type(
+      screen.getByTestId('live-all-bots-folder-name-input'),
+      'Stale Host A Folder',
+    );
+    await user.click(screen.getByTestId('live-all-bots-folder-name-submit'));
+    await waitFor(() => {
+      expect(releaseHostACreate).not.toBeNull();
+    });
+
+    // 切换至 Host B：旧弹窗立即关闭、遮罩归零、搜索词与焦点清空、加载 Host B 数据
+    await act(async () => {
+      await triggerSwitchHost?.();
+    });
+
+    await screen.findByTestId('bot-swimlane-bot_host_b_only');
+    expect(
+      screen.queryByTestId('live-all-bots-create-folder-dialog'),
+    ).not.toBeInTheDocument();
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+    expect(screen.getByTestId('live-all-bots-search')).toHaveValue('');
+    expect(
+      screen.queryByTestId('live-all-bots-enter-focused-btn'),
+    ).not.toBeInTheDocument();
+
+    // 释放旧主机晚到回包：不得污染 Host B 文件夹列表、全局 prefs 或弹错主机 Toast
+    const prefsBefore = [...getPrefsState().collapsedFolderIds];
+    toastErrorSpy.mockClear();
+    await act(async () => {
+      releaseHostACreate?.();
+      await Promise.resolve();
+    });
+
+    expect(
+      screen.queryByTestId('all-bots-folder-bfld_stale_host_a'),
+    ).not.toBeInTheDocument();
+    expect(getPrefsState().collapsedFolderIds).toEqual(prefsBefore);
+    expect(toastErrorSpy).not.toHaveBeenCalled();
+
+    // 验证新主机写锁已复位：切到 Host B 后可以正常新建文件夹
+    await user.click(screen.getByTestId('live-all-bots-new-folder-btn'));
+    await user.type(
+      screen.getByTestId('live-all-bots-folder-name-input'),
+      'Host B Folder',
+    );
+    await user.click(screen.getByTestId('live-all-bots-folder-name-submit'));
+    await waitFor(() => {
+      expect(
+        hostBBackend.botFolders.some((f) => f.name === 'Host B Folder'),
+      ).toBe(true);
+    });
   });
 });

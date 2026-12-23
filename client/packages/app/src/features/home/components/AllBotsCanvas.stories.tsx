@@ -160,7 +160,6 @@ const MULTI_FOLDER_GROUPS: readonly AllBotsFolderGroup[] = [
             kind: 'delegation',
             originBotId: 'bot-lead',
             originBotName: '主控',
-            originBotAvatar: 'preset:lead',
             lastMessagePreview:
               '迁移指南已完成初稿，覆盖 00009 数据库升级与工作区布局同步注意事项。',
             state: 'unread',
@@ -198,7 +197,6 @@ const MULTI_FOLDER_GROUPS: readonly AllBotsFolderGroup[] = [
             kind: 'delegation',
             originBotId: 'bot-lead',
             originBotName: '主控',
-            originBotAvatar: 'preset:lead',
             lastMessagePreview:
               '模块和 24 项单测都通过了，差一个默认连接方式等你拍板。',
             state: 'asking',
@@ -211,7 +209,6 @@ const MULTI_FOLDER_GROUPS: readonly AllBotsFolderGroup[] = [
             kind: 'delegation',
             originBotId: 'bot-frontend',
             originBotName: '前端',
-            originBotAvatar: 'preset:frontend',
             lastMessagePreview:
               '已补齐 scoped token 按 Bot 过滤，授权接口回归测试全部通过。',
             state: 'unread',
@@ -242,7 +239,6 @@ const MULTI_FOLDER_GROUPS: readonly AllBotsFolderGroup[] = [
             kind: 'delegation',
             originBotId: 'bot-designer',
             originBotName: '设计',
-            originBotAvatar: 'preset:designer',
             lastMessagePreview:
               '正在按 720 / 960 / 1440 三档断点优化 layout-math.ts 并补齐 Storybook。',
             state: 'running',
@@ -291,7 +287,6 @@ const MULTI_FOLDER_GROUPS: readonly AllBotsFolderGroup[] = [
             kind: 'delegation',
             originBotId: 'bot-lead',
             originBotName: '主控',
-            originBotAvatar: 'preset:lead',
             lastMessagePreview: '全部品牌图标已统一至 16px 像素网格。',
             state: 'quiet',
             updatedAt: hoursAgo(4),
@@ -327,7 +322,6 @@ const MULTI_FOLDER_GROUPS: readonly AllBotsFolderGroup[] = [
             kind: 'delegation',
             originBotId: 'bot-lead',
             originBotName: '主控',
-            originBotAvatar: 'preset:lead',
             lastMessagePreview: '窗口最小尺寸 720×480 与双主题首帧无闪白通过。',
             state: 'quiet',
             updatedAt: hoursAgo(3),
@@ -433,7 +427,6 @@ function buildScale20BotsData(): {
           kind: isFirst ? 'home' : s % 3 === 0 ? 'workflow' : 'delegation',
           originBotId: isFirst || s % 3 === 0 ? null : 'bot-lead',
           originBotName: isFirst || s % 3 === 0 ? null : '主控',
-          originBotAvatar: isFirst || s % 3 === 0 ? null : 'preset:lead',
           originWorkflowName: s % 3 === 0 ? '定时巡检' : null,
           modelLabel: isFirst ? 'GPT-5.5 Codex' : null,
           lastMessagePreview: isAsking
@@ -518,7 +511,6 @@ const LONG_UNBREAKABLE_GROUPS: readonly AllBotsFolderGroup[] = [
             kind: 'delegation',
             originBotId: 'bot-long-reviewer',
             originBotName: 'autonomous-security-and-accessibility-gatekeeper',
-            originBotAvatar: 'preset:backend-reviewer',
             lastMessagePreview:
               'VerifiedZeroHorizontalOverflowAcross1440_960_720BreakpointsWithUnbreakableIdentifiersAndContinuousStrings.',
             state: 'asking',
@@ -699,7 +691,6 @@ function SingleBotPausedAndOfflineShowcase(args: AllBotsCanvasProps) {
               kind: 'delegation',
               originBotId: 'bot-lead',
               originBotName: '主控',
-              originBotAvatar: 'preset:lead',
               lastMessagePreview:
                 '建议采用轻量视口按需加载方案，兼顾滚动流畅与低内存占用。',
               state: 'quiet',

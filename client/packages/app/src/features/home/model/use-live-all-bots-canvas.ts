@@ -1,5 +1,5 @@
 import { useQueryClient, type InfiniteData } from '@tanstack/react-query';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
 import type {
@@ -31,6 +31,7 @@ import {
   useSessions,
   useShell,
   useWorkItemRealtimeSync,
+  type ConnectionSession,
 } from '@/features/connection';
 import { formatPureBotName } from '@/features/sessions';
 import { useI18n } from '@/hooks/use-i18n';
@@ -44,7 +45,11 @@ import { describeError } from '@/lib/errors';
 import { navigate, navigateBot, navigateTo } from '@/lib/navigation';
 import { useConnectionView } from '@/store/connection';
 import { useOverlaysActions } from '@/store/overlays';
-import { useCollapsedFolderIds, usePrefsActions } from '@/store/prefs';
+import {
+  getPrefsState,
+  useCollapsedFolderIds,
+  usePrefsActions,
+} from '@/store/prefs';
 
 /** `useLiveAllBotsCanvas` 可选回调与受控覆写项。 */
 export interface UseLiveAllBotsCanvasOptions {
@@ -171,7 +176,8 @@ function patchBotInAllCaches(
  * - 统一接入 `useBots({ include_paused: true })`、`useBotFolders()`、`GET /v1/sessions`（含主对话）、
  *   `useAttention()`（完整拉取 `GET /v1/items?status=needs_you` 与 `GET /v1/inbox?state=pending`）与实时 SSE 同步；
  * - 顶部「等你处理」点击直调全局 `openDeckItem(itemId, deckQueueOrder)` 携带完整待决队列；
- * - 完整承接文件夹新建 / 重命名 / 解散、Bot 分组归类、折叠状态持久化、搜索过滤与 `⌘↑` / `⌘↓` 焦点漫游。
+ * - 完整承接文件夹新建 / 重命名 / 解散、Bot 分组归类、折叠状态持久化、搜索过滤与键盘焦点漫游；
+ * - 所有写操作均带同步 `useRef` 互斥锁、完整失败回滚与跨主机 `shellRef` / `signal.aborted` 门控。
  */
 export function useLiveAllBotsCanvas(
   options: UseLiveAllBotsCanvasOptions = {},
@@ -205,8 +211,78 @@ export function useLiveAllBotsCanvas(
   });
   const attention = useAttention();
 
+  const [trackedShell, setTrackedShell] = useState<ConnectionSession | null>(
+    shell,
+  );
   const [searchQuery, setSearchQuery] = useState('');
   const [focusedBotId, setFocusedBotId] = useState<string | null>(null);
+
+  // 跨主机切换时同步复位搜索词与焦点 Bot，避免残留旧主机筛选条件与焦点
+  if (shell !== trackedShell) {
+    setTrackedShell(shell);
+    if (searchQuery !== '') setSearchQuery('');
+    if (focusedBotId !== null) setFocusedBotId(null);
+  }
+
+  // 跟踪最新有效 shell 与 4 项写操作同步互斥锁，跨主机切换时立即清空在途锁
+  const shellRef = useRef<ConnectionSession | null>(shell);
+  const creatingFolderRef = useRef(false);
+  const folderMutationIdsRef = useRef<Set<string>>(new Set());
+  const movingBotIdsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    const prevShell = shellRef.current;
+    shellRef.current = shell;
+    creatingFolderRef.current = false;
+    folderMutationIdsRef.current.clear();
+    movingBotIdsRef.current.clear();
+    if (prevShell !== null && shell !== null && prevShell !== shell) {
+      const targetRoots = new Set([
+        'bots',
+        'bot-folders',
+        'sessions',
+        'work-items',
+        'inbox',
+      ]);
+      void queryClient
+        .cancelQueries({
+          predicate: (query) =>
+            typeof query.queryKey[0] === 'string' &&
+            targetRoots.has(query.queryKey[0]),
+        })
+        .then(() => {
+          if (shellRef.current !== shell || shell.signal.aborted) return;
+          void queryClient.invalidateQueries({
+            queryKey: queryKeys.botsRoot(),
+          });
+          void queryClient.invalidateQueries({
+            queryKey: queryKeys.botFolders(),
+          });
+          void queryClient.invalidateQueries({
+            queryKey: queryKeys.sessionsRoot(),
+          });
+          void queryClient.invalidateQueries({ queryKey: ['inbox'] });
+          invalidateWorkItemQueries(queryClient);
+        });
+    }
+  }, [queryClient, shell]);
+
+  useEffect(() => {
+    const folderMutations = folderMutationIdsRef.current;
+    const movingBots = movingBotIdsRef.current;
+    return () => {
+      shellRef.current = null;
+      creatingFolderRef.current = false;
+      folderMutations.clear();
+      movingBots.clear();
+    };
+  }, []);
+
+  const isShellActive = useCallback(
+    (activeShell: ConnectionSession): boolean =>
+      shellRef.current === activeShell && !activeShell.signal.aborted,
+    [],
+  );
 
   const bots = botsQuery.bots;
   const folders = botFoldersQuery.folders;
@@ -432,7 +508,10 @@ export function useLiveAllBotsCanvas(
 
   const createFolder = useCallback(
     async (rawName: string): Promise<BotFolderView | null> => {
-      if (!shell) return null;
+      const activeShell = shellRef.current;
+      if (!activeShell || activeShell.signal.aborted) return null;
+      if (creatingFolderRef.current) return null;
+
       const checked = validateBotFolderName(rawName);
       if (!checked.ok) {
         const msg =
@@ -448,23 +527,39 @@ export function useLiveAllBotsCanvas(
         throw new Error(msg);
       }
 
-      const created = await shell.api.createBotFolder({
-        name: checked.name,
-        position: folders.length,
-        bot_ids: [],
-      });
-      upsertFolderInCache(queryClient, created);
-      setFolderCollapsed(created.id, false);
-      void queryClient.invalidateQueries({ queryKey: queryKeys.botFolders() });
-      toast(
-        pick({
-          zh: `已新建文件夹「${created.name}」`,
-          en: `Created folder "${created.name}"`,
-        }),
-      );
-      return created;
+      creatingFolderRef.current = true;
+      try {
+        const created = await activeShell.api.createBotFolder(
+          {
+            name: checked.name,
+            position: folders.length,
+            bot_ids: [],
+          },
+          activeShell.signal,
+        );
+        if (!isShellActive(activeShell)) return null;
+        upsertFolderInCache(queryClient, created);
+        setFolderCollapsed(created.id, false);
+        void queryClient.invalidateQueries({
+          queryKey: queryKeys.botFolders(),
+        });
+        toast(
+          pick({
+            zh: `已新建文件夹「${created.name}」`,
+            en: `Created folder "${created.name}"`,
+          }),
+        );
+        return created;
+      } catch (err: unknown) {
+        if (!isShellActive(activeShell)) return null;
+        throw err;
+      } finally {
+        if (shellRef.current === activeShell) {
+          creatingFolderRef.current = false;
+        }
+      }
     },
-    [folders.length, pick, queryClient, setFolderCollapsed, shell],
+    [folders.length, isShellActive, pick, queryClient, setFolderCollapsed],
   );
 
   const renameFolder = useCallback(
@@ -472,7 +567,10 @@ export function useLiveAllBotsCanvas(
       folderId: string,
       rawName: string,
     ): Promise<BotFolderView | null> => {
-      if (!shell) return null;
+      const activeShell = shellRef.current;
+      if (!activeShell || activeShell.signal.aborted) return null;
+      if (folderMutationIdsRef.current.has(folderId)) return null;
+
       const target = folders.find((entry) => entry.id === folderId);
       if (!target) return null;
 
@@ -494,15 +592,21 @@ export function useLiveAllBotsCanvas(
         return target;
       }
 
+      folderMutationIdsRef.current.add(folderId);
       const prevCache = upsertFolderInCache(queryClient, {
         ...target,
         name: checked.name,
       });
       try {
-        const updated = await shell.api.updateBotFolder(target.id, {
-          name: checked.name,
-          expected_revision: target.revision,
-        });
+        const updated = await activeShell.api.updateBotFolder(
+          target.id,
+          {
+            name: checked.name,
+            expected_revision: target.revision,
+          },
+          activeShell.signal,
+        );
+        if (!isShellActive(activeShell)) return null;
         upsertFolderInCache(queryClient, updated);
         void queryClient.invalidateQueries({
           queryKey: queryKeys.botFolders(),
@@ -515,6 +619,7 @@ export function useLiveAllBotsCanvas(
         );
         return updated;
       } catch (err: unknown) {
+        if (!isShellActive(activeShell)) return null;
         if (prevCache) {
           queryClient.setQueryData(queryKeys.botFolders(), prevCache);
         } else {
@@ -523,24 +628,38 @@ export function useLiveAllBotsCanvas(
           });
         }
         throw err;
+      } finally {
+        if (shellRef.current === activeShell) {
+          folderMutationIdsRef.current.delete(folderId);
+        }
       }
     },
-    [folders, pick, queryClient, shell],
+    [folders, isShellActive, pick, queryClient],
   );
 
   const deleteFolder = useCallback(
     async (folderId: string): Promise<void> => {
-      if (!shell) return;
+      const activeShell = shellRef.current;
+      if (!activeShell || activeShell.signal.aborted) return;
+      if (folderMutationIdsRef.current.has(folderId)) return;
+
       const target = folders.find((entry) => entry.id === folderId);
       if (!target) return;
 
-      const memberBots = bots.filter(
-        (bot) => !bot.archived_at && bot.folder_id === folderId,
-      );
+      const memberSnapshots = bots
+        .filter((bot) => !bot.archived_at && bot.folder_id === folderId)
+        .map((bot) => ({
+          id: bot.id,
+          folder_id: bot.folder_id ?? null,
+          folder_position: bot.folder_position,
+        }));
       const prevFoldersCache = queryClient.getQueryData<BotFolderListResponse>(
         queryKeys.botFolders(),
       );
+      const wasCollapsed =
+        getPrefsState().collapsedFolderIds.includes(folderId);
 
+      folderMutationIdsRef.current.add(folderId);
       queryClient.setQueryData<BotFolderListResponse>(
         queryKeys.botFolders(),
         (cur) =>
@@ -548,7 +667,7 @@ export function useLiveAllBotsCanvas(
             ? { items: cur.items.filter((entry) => entry.id !== folderId) }
             : cur,
       );
-      for (const member of memberBots) {
+      for (const member of memberSnapshots) {
         patchBotInAllCaches(queryClient, member.id, (prev) => ({
           ...prev,
           folder_id: null,
@@ -558,7 +677,8 @@ export function useLiveAllBotsCanvas(
       setFolderCollapsed(folderId, false);
 
       try {
-        await shell.api.deleteBotFolder(folderId);
+        await activeShell.api.deleteBotFolder(folderId, activeShell.signal);
+        if (!isShellActive(activeShell)) return;
         void Promise.all([
           queryClient.invalidateQueries({ queryKey: queryKeys.botFolders() }),
           queryClient.invalidateQueries({ queryKey: queryKeys.botsRoot() }),
@@ -571,22 +691,48 @@ export function useLiveAllBotsCanvas(
           }),
         );
       } catch (err: unknown) {
+        if (!isShellActive(activeShell)) return;
         if (prevFoldersCache) {
           queryClient.setQueryData(queryKeys.botFolders(), prevFoldersCache);
+        }
+        for (const member of memberSnapshots) {
+          patchBotInAllCaches(queryClient, member.id, (prev) => ({
+            ...prev,
+            folder_id: member.folder_id,
+            folder_position: member.folder_position,
+          }));
+        }
+        if (wasCollapsed) {
+          setFolderCollapsed(folderId, true);
         }
         void Promise.all([
           queryClient.invalidateQueries({ queryKey: queryKeys.botFolders() }),
           queryClient.invalidateQueries({ queryKey: queryKeys.botsRoot() }),
         ]);
         toast.error(describeError(err, locale).text);
+      } finally {
+        if (shellRef.current === activeShell) {
+          folderMutationIdsRef.current.delete(folderId);
+        }
       }
     },
-    [bots, folders, locale, pick, queryClient, setFolderCollapsed, shell],
+    [
+      bots,
+      folders,
+      isShellActive,
+      locale,
+      pick,
+      queryClient,
+      setFolderCollapsed,
+    ],
   );
 
   const moveBotToFolder = useCallback(
     async (botId: string, targetFolderId: string | null): Promise<void> => {
-      if (!shell) return;
+      const activeShell = shellRef.current;
+      if (!activeShell || activeShell.signal.aborted) return;
+      if (movingBotIdsRef.current.has(botId)) return;
+
       const bot = botsById.get(botId);
       if (!bot) return;
 
@@ -599,7 +745,11 @@ export function useLiveAllBotsCanvas(
             (entry) => !entry.archived_at && entry.folder_id === targetFolderId,
           ).length
         : 0;
+      const wasTargetCollapsed =
+        targetFolderId !== null &&
+        getPrefsState().collapsedFolderIds.includes(targetFolderId);
 
+      movingBotIdsRef.current.add(botId);
       patchBotInAllCaches(queryClient, bot.id, (prev) => ({
         ...prev,
         folder_id: targetFolderId,
@@ -610,11 +760,16 @@ export function useLiveAllBotsCanvas(
       }
 
       try {
-        const updated = await shell.api.updateBot(bot.id, {
-          expected_revision: bot.revision,
-          folder_id: targetFolderId,
-          folder_position: nextPosition,
-        });
+        const updated = await activeShell.api.updateBot(
+          bot.id,
+          {
+            expected_revision: bot.revision,
+            folder_id: targetFolderId,
+            folder_position: nextPosition,
+          },
+          activeShell.signal,
+        );
+        if (!isShellActive(activeShell)) return;
         patchBotInAllCaches(queryClient, bot.id, () => updated);
         void queryClient.invalidateQueries({ queryKey: queryKeys.bootstrap() });
         const pureBotName = formatPureBotName(bot.name, bot.id);
@@ -639,24 +794,32 @@ export function useLiveAllBotsCanvas(
           );
         }
       } catch (err: unknown) {
+        if (!isShellActive(activeShell)) return;
         patchBotInAllCaches(queryClient, bot.id, (prev) => ({
           ...prev,
           folder_id: currentFolderId,
           folder_position: prevFolderPosition,
         }));
+        if (targetFolderId && wasTargetCollapsed) {
+          setFolderCollapsed(targetFolderId, true);
+        }
         void queryClient.invalidateQueries({ queryKey: queryKeys.botsRoot() });
         toast.error(describeError(err, locale).text);
+      } finally {
+        if (shellRef.current === activeShell) {
+          movingBotIdsRef.current.delete(botId);
+        }
       }
     },
     [
       bots,
       botsById,
       folders,
+      isShellActive,
       locale,
       pick,
       queryClient,
       setFolderCollapsed,
-      shell,
     ],
   );
 

@@ -676,4 +676,240 @@ describe('all-bots-canvas-mappers (Node)', () => {
     expect(stepFocusedBotId(visibleIds, 'bot-lead', 'prev')).toBe('bot-ops');
     expect(stepFocusedBotId([], 'bot-lead', 'next')).toBeNull();
   });
+
+  it('sanitizes bot avatar_ref across both mapAttentionToShortcuts and buildAllBotsFolderGroups against SVG XSS, javascript:, blob:, cleartext HTTP, credentials, and >2MiB payloads', () => {
+    const oversizedBase64 = `data:image/png;base64,${'A'.repeat(2_900_000)}`;
+    const safeCases: readonly { readonly id: string; readonly ref: string }[] =
+      [
+        { id: 'safe-preset', ref: 'preset:lead' },
+        { id: 'safe-png', ref: 'data:image/png;base64,iVBORw0KGgo=' },
+        { id: 'safe-jpeg', ref: 'data:image/jpeg;base64,/9j/4AAQ=' },
+        { id: 'safe-webp', ref: 'data:image/webp;base64,UklGRh4A' },
+        { id: 'safe-gif', ref: 'data:image/gif;base64,R0lGODlh' },
+        { id: 'safe-https', ref: 'https://avatars.example.com/bot.png' },
+        { id: 'safe-loopback', ref: 'http://127.0.0.1:18421/avatar.png' },
+        { id: 'safe-localhost', ref: 'http://localhost:8080/avatar.webp' },
+        { id: 'safe-relative', ref: '/assets/bots/lead.png' },
+      ];
+    const blockedCases: readonly {
+      readonly id: string;
+      readonly ref: string;
+    }[] = [
+      { id: 'bad-svg-b64', ref: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=' },
+      { id: 'bad-svg-raw', ref: 'data:image/svg+xml,<svg onload=alert(1)>' },
+      { id: 'bad-js', ref: 'javascript:alert(1)' },
+      { id: 'bad-blob', ref: 'blob:https://example.com/1234' },
+      { id: 'bad-file', ref: 'file:///etc/passwd' },
+      { id: 'bad-http', ref: 'http://evil.example/avatar.png' },
+      { id: 'bad-creds', ref: 'https://user:pass@evil.example/avatar.png' },
+      { id: 'bad-traversal', ref: '/assets/../secret.png' },
+      { id: 'bad-rel-svg', ref: '/assets/xss.svg' },
+      { id: 'bad-oversized', ref: oversizedBase64 },
+    ];
+
+    const bots: Bot[] = [
+      ...safeCases.map((entry) =>
+        makeBot({ id: entry.id, name: entry.id, avatar_ref: entry.ref }),
+      ),
+      ...blockedCases.map((entry) =>
+        makeBot({ id: entry.id, name: entry.id, avatar_ref: entry.ref }),
+      ),
+    ];
+    const botsById = new Map(bots.map((bot) => [bot.id, bot]));
+    const attentionItems: AttentionItem[] = bots.map((bot, idx) => ({
+      id: `work_item:wi-${bot.id}`,
+      kind: 'work_item',
+      botId: bot.id,
+      botName: bot.name,
+      sessionId: null,
+      workItemId: `wi-${bot.id}`,
+      inboxId: null,
+      title: `Question ${idx}`,
+      summary: '',
+      waitingSince: minutesAgo(60 - idx),
+      workItem: makeWorkItem({ id: `wi-${bot.id}`, owner_bot_id: bot.id }),
+      inboxItem: null,
+      linkedInboxItems: [],
+    }));
+
+    const built = buildAllBotsFolderGroups({
+      bots,
+      folders: [],
+      sessions: [],
+      attentionItems,
+      attentionLoaded: true,
+    });
+    const laneById = new Map(
+      built.groups.flatMap((g) => g.bots).map((lane) => [lane.id, lane]),
+    );
+
+    const mappedAttention = mapAttentionToShortcuts({
+      attentionItems,
+      botsById,
+      sessionsById: new Map(),
+      homeSessionLabel: 'Home',
+    });
+    const shortcutByBotId = new Map(
+      mappedAttention.shortcuts.map((item) => [item.botId, item]),
+    );
+
+    for (const entry of safeCases) {
+      expect(laneById.get(entry.id)?.avatar).toBe(entry.ref);
+      expect(shortcutByBotId.get(entry.id)?.botAvatar).toBe(entry.ref);
+    }
+    for (const entry of blockedCases) {
+      expect(laneById.get(entry.id)?.avatar).toBeNull();
+      expect(shortcutByBotId.get(entry.id)?.botAvatar).toBeNull();
+    }
+  });
+
+  it('stays prototype-safe when bot, folder, session, or work item IDs use __proto__, constructor, or toString', () => {
+    const folders: BotFolderView[] = [
+      makeFolder({ id: '__proto__', name: 'Proto Folder', position: 0 }),
+      makeFolder({ id: 'constructor', name: 'Ctor Folder', position: 1 }),
+      makeFolder({ id: 'toString', name: 'ToString Folder', position: 2 }),
+    ];
+    const bots: Bot[] = [
+      makeBot({
+        id: '__proto__',
+        name: 'Proto Bot',
+        folder_id: '__proto__',
+        avatar_ref: 'preset:lead',
+      }),
+      makeBot({
+        id: 'constructor',
+        name: 'Ctor Bot',
+        folder_id: 'constructor',
+      }),
+      makeBot({
+        id: 'toString',
+        name: 'ToString Bot',
+        folder_id: 'toString',
+      }),
+    ];
+    const sessions: Session[] = [
+      makeSession({
+        id: '__proto__',
+        bot_id: '__proto__',
+        title: 'Proto Session',
+      }),
+      makeSession({
+        id: 'constructor',
+        bot_id: 'constructor',
+        title: 'Ctor Session',
+      }),
+      makeSession({
+        id: 'toString',
+        bot_id: 'toString',
+        title: 'ToString Session',
+      }),
+    ];
+    const attentionItems: AttentionItem[] = [
+      {
+        id: 'work_item:__proto__',
+        kind: 'work_item',
+        botId: '__proto__',
+        botName: 'Proto Bot',
+        sessionId: '__proto__',
+        workItemId: '__proto__',
+        inboxId: null,
+        title: 'Proto decision',
+        summary: '',
+        waitingSince: minutesAgo(30),
+        workItem: makeWorkItem({
+          id: '__proto__',
+          owner_bot_id: '__proto__',
+          session_id: '__proto__',
+          title: 'Proto decision',
+        }),
+        inboxItem: null,
+        linkedInboxItems: [],
+      },
+      {
+        id: 'work_item:constructor',
+        kind: 'work_item',
+        botId: 'constructor',
+        botName: 'Ctor Bot',
+        sessionId: 'constructor',
+        workItemId: 'constructor',
+        inboxId: null,
+        title: 'Ctor decision',
+        summary: '',
+        waitingSince: minutesAgo(20),
+        workItem: makeWorkItem({
+          id: 'constructor',
+          owner_bot_id: 'constructor',
+          session_id: 'constructor',
+          title: 'Ctor decision',
+        }),
+        inboxItem: null,
+        linkedInboxItems: [],
+      },
+      {
+        id: 'work_item:toString',
+        kind: 'work_item',
+        botId: 'toString',
+        botName: 'ToString Bot',
+        sessionId: 'toString',
+        workItemId: 'toString',
+        inboxId: null,
+        title: 'ToString decision',
+        summary: '',
+        waitingSince: minutesAgo(10),
+        workItem: makeWorkItem({
+          id: 'toString',
+          owner_bot_id: 'toString',
+          session_id: 'toString',
+          title: 'ToString decision',
+        }),
+        inboxItem: null,
+        linkedInboxItems: [],
+      },
+    ];
+
+    const built = buildAllBotsFolderGroups({
+      bots,
+      folders,
+      sessions,
+      attentionItems,
+      attentionLoaded: true,
+    });
+    expect(built.totalBotCount).toBe(3);
+    expect(built.groups.map((g) => g.id)).toEqual([
+      '__proto__',
+      'constructor',
+      'toString',
+    ]);
+    expect(built.groups[0]?.bots[0]?.sessions[0]?.state).toBe('asking');
+    expect(built.groups[1]?.bots[0]?.sessions[0]?.state).toBe('asking');
+    expect(built.groups[2]?.bots[0]?.sessions[0]?.state).toBe('asking');
+
+    const mapped = mapAttentionToShortcuts({
+      attentionItems,
+      botsById: new Map(bots.map((b) => [b.id, b])),
+      sessionsById: new Map(sessions.map((s) => [s.id, s])),
+      homeSessionLabel: 'Home',
+    });
+    expect(mapped.deckQueueOrder).toEqual([
+      '__proto__',
+      'constructor',
+      'toString',
+    ]);
+
+    const filtered = filterAllBotsCanvasData({
+      groups: built.groups,
+      attentionItems: mapped.shortcuts,
+      query: 'toString',
+    });
+    expect(filtered.matchedBotCount).toBe(1);
+    expect(filtered.groups[0]?.id).toBe('toString');
+
+    const visibleIds = collectVisibleOrderedBotIds(
+      built.groups,
+      new Set(['constructor']),
+    );
+    expect(visibleIds).toEqual(['__proto__', 'toString']);
+    expect(stepFocusedBotId(visibleIds, '__proto__', 'next')).toBe('toString');
+    expect(Object.prototype).not.toHaveProperty('polluted');
+  });
 });

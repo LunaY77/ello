@@ -73,7 +73,6 @@ function buildBaseGroups(): AllBotsFolderGroup[] {
               kind: 'delegation',
               originBotId: 'bot-lead',
               originBotName: '@主控',
-              originBotAvatar: 'preset:lead',
               lastMessagePreview: '24 项单测通过。',
               state: 'asking',
               pendingQuestionTitle: 'OneBot 默认用哪种连接？',

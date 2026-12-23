@@ -12,6 +12,7 @@ import {
   useEffect,
   useId,
   useMemo,
+  useRef,
   useState,
   type SyntheticEvent,
 } from 'react';
@@ -37,11 +38,17 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Skeleton } from '@/components/ui/skeleton';
+import { isImeComposingKeyEvent } from '@/features/bots';
+import { useShell, type ConnectionSession } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
 import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
 import { describeError } from '@/lib/errors';
 import { isMac } from '@/lib/platform';
-import { useDeckOverlay, useDialog } from '@/store/overlays';
+import {
+  useDeckOverlay,
+  useDialog,
+  useNativeBrowserOccludedCount,
+} from '@/store/overlays';
 import { cn } from '@/utils/cn';
 
 /** `LiveAllBotsCanvas` 容器 Props。 */
@@ -102,6 +109,7 @@ interface FolderNameDialogProps {
   readonly open: boolean;
   readonly mode: 'create' | 'rename';
   readonly initialName: string;
+  readonly activeShell: ConnectionSession | null;
   readonly onOpenChange: (open: boolean) => void;
   readonly onSubmit: (name: string) => Promise<void>;
 }
@@ -109,12 +117,13 @@ interface FolderNameDialogProps {
 /**
  * 新建 / 重命名文件夹受控弹窗：
  * - 对称接入 `useNativeBrowserOcclusion(open)` 避让 Electron 原生浏览器视图；
- * - 支持 `1..64` 字符校验、提交态防连点与中/英双语错误提示。
+ * - 使用同步 `submittingRef` 互斥锁防止同帧连击，并在切换 `activeShell` 或卸载时自动失效旧回包。
  */
 function FolderNameDialog({
   open,
   mode,
   initialName,
+  activeShell,
   onOpenChange,
   onSubmit,
 }: FolderNameDialogProps) {
@@ -122,9 +131,22 @@ function FolderNameDialog({
   const uid = useId();
   const [prevOpen, setPrevOpen] = useState(open);
   const [prevInitialName, setPrevInitialName] = useState(initialName);
+  const [prevShell, setPrevShell] = useState<ConnectionSession | null>(
+    activeShell,
+  );
   const [draft, setDraft] = useState(initialName);
   const [submitting, setSubmitting] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
+
+  const submittingRef = useRef(false);
+  const shellRef = useRef<ConnectionSession | null>(activeShell);
+  const mountedRef = useRef(true);
+
+  if (activeShell !== prevShell) {
+    setPrevShell(activeShell);
+    setSubmitting(false);
+    setErrorText(null);
+  }
 
   if (open !== prevOpen || (open && initialName !== prevInitialName)) {
     setPrevOpen(open);
@@ -135,10 +157,23 @@ function FolderNameDialog({
     }
   }
 
+  useEffect(() => {
+    shellRef.current = activeShell;
+    submittingRef.current = false;
+  }, [activeShell]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      submittingRef.current = false;
+    };
+  }, []);
+
   useNativeBrowserOcclusion(open);
 
   const handleOpenChange = (nextOpen: boolean) => {
-    if (submitting) return;
+    if (submittingRef.current || submitting) return;
     if (!nextOpen) {
       setErrorText(null);
     }
@@ -147,7 +182,10 @@ function FolderNameDialog({
 
   const handleFormSubmit = (event: SyntheticEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (submitting) return;
+    if (submittingRef.current || submitting) return;
+    const submitShell = shellRef.current;
+    if (!submitShell || submitShell.signal.aborted) return;
+
     const checked = validateBotFolderName(draft);
     if (!checked.ok) {
       setErrorText(
@@ -164,17 +202,37 @@ function FolderNameDialog({
       return;
     }
 
+    submittingRef.current = true;
     setSubmitting(true);
     setErrorText(null);
     void onSubmit(checked.name)
       .then(() => {
+        if (
+          !mountedRef.current ||
+          shellRef.current !== submitShell ||
+          submitShell.signal.aborted
+        ) {
+          return;
+        }
         onOpenChange(false);
       })
       .catch((err: unknown) => {
+        if (
+          !mountedRef.current ||
+          shellRef.current !== submitShell ||
+          submitShell.signal.aborted
+        ) {
+          return;
+        }
         setErrorText(describeError(err, locale).text);
       })
       .finally(() => {
-        setSubmitting(false);
+        if (shellRef.current === submitShell) {
+          submittingRef.current = false;
+          if (mountedRef.current) {
+            setSubmitting(false);
+          }
+        }
       });
   };
 
@@ -269,23 +327,66 @@ function FolderNameDialog({
   );
 }
 
-function isInteractiveNonSearchTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  if (target.dataset.testid === 'live-all-bots-search') return false;
-  if (target.isContentEditable) return true;
-  const tag = target.tagName;
+const OPEN_OVERLAY_DOM_SELECTOR =
+  '[role="dialog"]:not([data-state="closed"]), [role="alertdialog"]:not([data-state="closed"]), [role="menu"]:not([data-state="closed"]), [aria-modal="true"]:not([data-state="closed"])';
+
+function hasOpenDomOverlay(): boolean {
+  if (typeof document === 'undefined') return false;
+  return Boolean(document.querySelector(OPEN_OVERLAY_DOM_SELECTOR));
+}
+
+function isEditableOrTerminalElement(el: HTMLElement | null): boolean {
+  if (!el) return false;
   if (
-    tag === 'BUTTON' ||
-    tag === 'A' ||
-    tag === 'TEXTAREA' ||
-    tag === 'SELECT' ||
-    tag === 'INPUT'
+    el.tagName === 'INPUT' ||
+    el.tagName === 'TEXTAREA' ||
+    el.tagName === 'SELECT'
   ) {
+    return true;
+  }
+  if (
+    el.isContentEditable ||
+    el.closest(
+      '[contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"]',
+    )
+  ) {
+    return true;
+  }
+  if (el.classList.contains('xterm-helper-textarea') || el.closest('.xterm')) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * 判断按键事件是否命中可编辑输入框、富文本编辑区或终端（同时检查 `event.target` 与 `document.activeElement`）。
+ */
+function isEditableOrTerminalTarget(target: EventTarget | null): boolean {
+  if (target instanceof HTMLElement && isEditableOrTerminalElement(target)) {
+    return true;
+  }
+  if (
+    typeof document !== 'undefined' &&
+    document.activeElement instanceof HTMLElement &&
+    isEditableOrTerminalElement(document.activeElement)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * 判断 `Enter` 按键目标是否属于交互控件或弹层（避免劫持按钮、链接、菜单项、对话框或输入框自身回车语义）。
+ */
+function isInteractiveOrEditableTarget(target: EventTarget | null): boolean {
+  if (isEditableOrTerminalTarget(target)) return true;
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.tagName === 'BUTTON' || target.tagName === 'A') {
     return true;
   }
   return Boolean(
     target.closest(
-      'button, a[href], [role="menuitem"], [role="option"], [role="dialog"]',
+      'button, a[href], [role="menuitem"], [role="option"], [role="menu"], [role="dialog"], [role="alertdialog"], [aria-modal="true"]',
     ),
   );
 }
@@ -294,8 +395,8 @@ function isInteractiveNonSearchTarget(target: EventTarget | null): boolean {
  * 「所有 Bot」画布真实后端容器（`LiveAllBotsCanvas`）：
  * - 完整接线 `useBots()`、`useBotFolders()`、`GET /v1/sessions`、`useAttention()`（`GET /v1/items` + `GET /v1/inbox`）与全局 `openDeckItem`；
  * - 完整覆盖加载骨架态、0-Bot 首次引导空态、搜索零命中态、错误重试态、断线缓存可读横幅与中/英双语；
- * - 内置搜索过滤、`⌘↑` / `⌘↓`（非 macOS `Ctrl↑` / `Ctrl↓`）焦点 Bot 漫游与 `Enter` 直达提示、
- *   文件夹新建 / 重命名 / 解散与 Bot 分组归类，所有弹层均受控接入 `useNativeBrowserOcclusion`。
+ * - 内置搜索过滤、`⌘↑` / `⌘↓`（非 macOS `Alt+↑` / `Alt+↓`）焦点 Bot 漫游与 `Enter` 直达提示、
+ *   文件夹新建 / 重命名 / 解散与 Bot 分组归类，所有弹层均受控接入 `useNativeBrowserOcclusion` 并在跨主机切换时自动复位。
  */
 export function LiveAllBotsCanvas({
   now,
@@ -304,12 +405,24 @@ export function LiveAllBotsCanvas({
   ...hookOptions
 }: LiveAllBotsCanvasProps = {}) {
   const { pick } = useI18n();
+  const shell = useShell();
   const activeDialog = useDialog();
   const activeDeck = useDeckOverlay();
+  const nativeBrowserOccludedCount = useNativeBrowserOccludedCount();
   const live = useLiveAllBotsCanvas(hookOptions);
 
+  const [trackedShell, setTrackedShell] = useState<ConnectionSession | null>(
+    shell,
+  );
   const [createFolderOpen, setCreateFolderOpen] = useState(false);
   const [renamingFolderId, setRenamingFolderId] = useState<string | null>(null);
+
+  // 跨主机切换时立即关闭本页残留弹窗并释放对应原生浏览器遮罩计数
+  if (shell !== trackedShell) {
+    setTrackedShell(shell);
+    if (createFolderOpen) setCreateFolderOpen(false);
+    if (renamingFolderId !== null) setRenamingFolderId(null);
+  }
 
   const renamingFolder = useMemo(
     () =>
@@ -319,11 +432,12 @@ export function LiveAllBotsCanvas({
     [live.folders, renamingFolderId],
   );
 
-  const hasOpenModal =
+  const hasOpenOverlayState =
     createFolderOpen ||
     renamingFolder !== null ||
     activeDialog !== null ||
-    activeDeck !== null;
+    activeDeck !== null ||
+    nativeBrowserOccludedCount > 0;
 
   const {
     status: liveStatus,
@@ -335,25 +449,37 @@ export function LiveAllBotsCanvas({
     setFocusedBotId,
   } = live;
 
-  // ⌘↑ / ⌘↓（非 macOS 为 Ctrl↑ / Ctrl↓）键盘漫游焦点 Bot；Enter 进入当前焦点 Bot；Esc 清除焦点
+  // ⌘↑ / ⌘↓（非 macOS 为 Alt+↑ / Alt+↓）键盘漫游焦点 Bot；Enter 进入当前焦点 Bot；Esc 清除焦点
   useEffect(() => {
     if (liveStatus !== 'ready' || liveTotalBotCount === 0) return;
 
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.isComposing || event.defaultPrevented || hasOpenModal) return;
+      if (
+        event.repeat ||
+        isImeComposingKeyEvent(event) ||
+        event.defaultPrevented ||
+        hasOpenOverlayState ||
+        hasOpenDomOverlay()
+      ) {
+        return;
+      }
 
       const mac = isMac();
       const modPressed = mac
-        ? event.metaKey && !event.ctrlKey
-        : event.ctrlKey && !event.metaKey;
+        ? event.metaKey && !event.ctrlKey && !event.altKey
+        : event.altKey && !event.ctrlKey && !event.metaKey;
 
       if (
         modPressed &&
-        !event.altKey &&
         !event.shiftKey &&
         (event.key === 'ArrowDown' || event.key === 'ArrowUp')
       ) {
-        if (visibleOrderedBotIds.length === 0) return;
+        if (
+          isEditableOrTerminalTarget(event.target) ||
+          visibleOrderedBotIds.length === 0
+        ) {
+          return;
+        }
         event.preventDefault();
         stepFocus(event.key === 'ArrowDown' ? 'next' : 'prev');
         return;
@@ -366,7 +492,7 @@ export function LiveAllBotsCanvas({
         !event.altKey &&
         !event.shiftKey &&
         focusedBotId &&
-        !isInteractiveNonSearchTarget(event.target)
+        !isInteractiveOrEditableTarget(event.target)
       ) {
         event.preventDefault();
         openFocusedBot();
@@ -390,7 +516,7 @@ export function LiveAllBotsCanvas({
     };
   }, [
     focusedBotId,
-    hasOpenModal,
+    hasOpenOverlayState,
     liveStatus,
     liveTotalBotCount,
     openFocusedBot,
@@ -442,7 +568,8 @@ export function LiveAllBotsCanvas({
   }
 
   const macPlatform = isMac();
-  const modKeyLabel = macPlatform ? '⌘' : 'Ctrl';
+  const focusUpHint = macPlatform ? '⌘↑' : 'Alt+↑';
+  const focusDownHint = macPlatform ? '⌘↓' : 'Alt+↓';
 
   const topBar =
     live.totalBotCount > 0 ? (
@@ -490,16 +617,16 @@ export function LiveAllBotsCanvas({
             ) : null}
           </div>
 
-          {/* ⌘↑ / ⌘↓ 进入焦点 Bot 快捷提示 */}
+          {/* ⌘↑ / ⌘↓（非 macOS 为 Alt+↑ / Alt+↓）进入焦点 Bot 快捷提示 */}
           <div
             data-testid="live-all-bots-focus-hint"
             className="hidden items-center gap-1.5 text-xs text-muted-foreground sm:flex"
           >
             <kbd className="inline-flex h-5 items-center rounded-[var(--radius-xs)] bg-paper px-1.5 font-mono text-2xs text-foreground shadow-[var(--paper-lift)]">
-              {`${modKeyLabel}↑`}
+              {focusUpHint}
             </kbd>
             <kbd className="inline-flex h-5 items-center rounded-[var(--radius-xs)] bg-paper px-1.5 font-mono text-2xs text-foreground shadow-[var(--paper-lift)]">
-              {`${modKeyLabel}↓`}
+              {focusDownHint}
             </kbd>
             {live.focusedBotId && live.focusedBotName ? (
               <button
@@ -639,6 +766,7 @@ export function LiveAllBotsCanvas({
         open={createFolderOpen}
         mode="create"
         initialName=""
+        activeShell={shell}
         onOpenChange={setCreateFolderOpen}
         onSubmit={async (name) => {
           await live.createFolder(name);
@@ -650,6 +778,7 @@ export function LiveAllBotsCanvas({
         open={renamingFolder !== null}
         mode="rename"
         initialName={renamingFolder?.name ?? ''}
+        activeShell={shell}
         onOpenChange={(nextOpen) => {
           if (!nextOpen) {
             setRenamingFolderId(null);
