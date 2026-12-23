@@ -517,12 +517,16 @@ function InteractiveChromeShowcaseInner({
     const isEditableTarget = (target: EventTarget | null): boolean => {
       if (!(target instanceof HTMLElement)) return false;
       const tag = target.tagName;
-      return (
+      if (
         tag === 'INPUT' ||
         tag === 'TEXTAREA' ||
         tag === 'SELECT' ||
         target.isContentEditable
-      );
+      ) {
+        return true;
+      }
+      const role = target.getAttribute('role');
+      return role === 'textbox' || role === 'combobox' || role === 'searchbox';
     };
 
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -544,22 +548,34 @@ function InteractiveChromeShowcaseInner({
 
       if (isEditableTarget(event.target)) return;
 
-      if (!event.shiftKey && event.key === 'ArrowUp') {
-        event.preventDefault();
+      if (
+        !event.shiftKey &&
+        event.key === 'ArrowUp' &&
+        mode === 'workspace' &&
+        !sessionMenuOpen
+      ) {
         const zoom = currentEntry?.zoomLevel ?? 'session';
         if (zoom === 'session') {
+          event.preventDefault();
           navigateZoom('bot-sessions');
         } else if (zoom === 'bot-sessions') {
+          event.preventDefault();
           navigateZoom('all-bots');
         }
         return;
       }
-      if (!event.shiftKey && event.key === 'ArrowDown') {
-        event.preventDefault();
+      if (
+        !event.shiftKey &&
+        event.key === 'ArrowDown' &&
+        mode === 'workspace' &&
+        !sessionMenuOpen
+      ) {
         const zoom = currentEntry?.zoomLevel ?? 'session';
         if (zoom === 'all-bots') {
+          event.preventDefault();
           navigateZoom('bot-sessions');
         } else if (zoom === 'bot-sessions') {
+          event.preventDefault();
           navigateZoom('session');
         }
         return;
@@ -596,6 +612,7 @@ function InteractiveChromeShowcaseInner({
     mode,
     navigateZoom,
     pinned,
+    sessionMenuOpen,
   ]);
 
   const handleToggleGroup = useCallback((groupId: string) => {

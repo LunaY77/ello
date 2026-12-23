@@ -855,7 +855,7 @@ describe('Redesign/01-Chrome', () => {
     const topbar = screen.getByTestId('redesign-topbar');
     expect(topbar.className).toContain('@container');
 
-    // 1. all-bots 层级：当前页无胶囊底、加粗，0 个 › 分隔符
+    // 1. all-bots 层级：当前页无胶囊底、加粗，0 个 › 分隔符，且静态当前页不弹跳转快捷键 Tooltip
     const allBotsBtn = screen.getByTestId('redesign-zoom-all-bots');
     expect(allBotsBtn).toHaveAttribute('aria-current', 'page');
     expect(allBotsBtn).toHaveAttribute('aria-keyshortcuts', 'Meta+Shift+H');
@@ -867,8 +867,11 @@ describe('Redesign/01-Chrome', () => {
     expect(
       topbar.querySelectorAll('[data-slot="redesign-breadcrumb-sep"]'),
     ).toHaveLength(0);
+    await user.hover(allBotsBtn);
+    expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+    await user.unhover(allBotsBtn);
 
-    // 2. bot-sessions 层级：所有 Bot 退为柔和祖先可点态，1 个 › 分隔符，Bot 会话为当前加粗页
+    // 2. bot-sessions 层级：所有 Bot 退为柔和祖先可点态（悬停弹 ⌘⇧H），1 个 › 分隔符，Bot 会话为静态当前页（不弹 Tooltip）
     rerender(
       <TooltipProvider delayDuration={0}>
         <RedesignTopBar
@@ -912,6 +915,15 @@ describe('Redesign/01-Chrome', () => {
     expect(botSessionsCurrent.className).toContain('text-foreground');
     expect(botSessionsCurrent.className).not.toContain('bg-foreground');
     expect(botSessionsCurrent.className).not.toContain('bg-paper/70');
+    await user.hover(botSessionsCurrent);
+    expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+    await user.unhover(botSessionsCurrent);
+
+    await user.hover(screen.getByTestId('redesign-zoom-all-bots'));
+    expect(
+      await screen.findByRole('tooltip', { name: /所有 Bot.*⌘⇧H/ }),
+    ).toBeInTheDocument();
+    await user.unhover(screen.getByTestId('redesign-zoom-all-bots'));
 
     // 3. session 层级：2 个 › 分隔符，双祖先节点悬停 Tooltip 标注 ⌘⇧H 与 ⌘⇧L
     rerender(
@@ -952,9 +964,11 @@ describe('Redesign/01-Chrome', () => {
     expect(
       await screen.findByRole('tooltip', { name: /所有 Bot.*⌘⇧H/ }),
     ).toBeInTheDocument();
-    expect(
-      document.querySelector('[data-slot="redesign-tooltip-kbd"]'),
-    ).toHaveTextContent('⌘⇧H');
+    const tooltipKbd = document.querySelector(
+      '[data-slot="redesign-tooltip-kbd"]',
+    );
+    expect(tooltipKbd).toHaveTextContent('⌘⇧H');
+    expect(tooltipKbd?.className).toContain('border-foreground/[0.12]');
 
     await user.unhover(screen.getByTestId('redesign-zoom-all-bots'));
     await user.hover(botSessionsAncestor);

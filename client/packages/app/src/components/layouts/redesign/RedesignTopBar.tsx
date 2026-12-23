@@ -29,7 +29,7 @@ function TooltipShortcutKbd({ shortcut }: { shortcut: string }) {
   return (
     <kbd
       data-slot="redesign-tooltip-kbd"
-      className="pointer-events-none inline-flex h-[18px] w-fit min-w-[18px] items-center justify-center rounded-[4px] border border-border bg-paper-inset px-1 font-mono text-[10px] font-medium text-muted-foreground tabular-nums select-none"
+      className="pointer-events-none inline-flex h-[18px] w-fit min-w-[18px] items-center justify-center rounded-[4px] border border-foreground/[0.12] bg-paper-inset px-1 font-mono text-[10px] font-medium text-muted-foreground tabular-nums select-none"
     >
       {shortcut}
     </kbd>
@@ -116,6 +116,52 @@ export function RedesignTopBar({
     activeBot !== null &&
     (zoomLevel === 'bot-sessions' || zoomLevel === 'session');
   const showSessionSegment = activeSession !== null && zoomLevel === 'session';
+
+  const allBotsButton = (
+    <button
+      type="button"
+      data-testid="redesign-zoom-all-bots"
+      aria-current={isAllBotsCurrent ? 'page' : undefined}
+      aria-keyshortcuts={allBotsAriaShortcut}
+      onClick={onSelectAllBots}
+      className={cn(
+        'inline-flex h-7 shrink-0 items-center rounded-[6px] whitespace-nowrap transition-colors duration-[120ms] focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+        isAllBotsCurrent
+          ? 'cursor-default px-2 text-[13px] font-semibold text-foreground'
+          : 'ello-press cursor-pointer px-1.5 text-[12.5px] font-medium text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground @[640px]:px-2',
+      )}
+    >
+      <span>{allBotsLabel}</span>
+    </button>
+  );
+
+  const botSessionsButton = activeBot ? (
+    <button
+      type="button"
+      data-testid="redesign-zoom-bot-sessions"
+      aria-current={isBotSessionsCurrent ? 'page' : undefined}
+      aria-keyshortcuts={botSessionsAriaShortcut}
+      onClick={onSelectBotSessions}
+      className={cn(
+        'inline-flex h-7 shrink items-center overflow-hidden rounded-[6px] whitespace-nowrap transition-colors duration-[120ms] focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+        isBotSessionsCurrent
+          ? 'max-w-full min-w-0 cursor-default gap-[6px] px-2 text-[13px] font-semibold text-foreground'
+          : 'ello-press max-w-[96px] min-w-[68px] cursor-pointer gap-[5px] px-1.5 text-[12.5px] font-medium text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground @[520px]:max-w-[132px] @[640px]:max-w-[152px] @[640px]:gap-[6px] @[640px]:px-2 @[820px]:max-w-[196px] @[940px]:max-w-[224px]',
+      )}
+    >
+      <BotAvatar
+        botId={activeBot.id}
+        avatar={activeBot.avatar}
+        name={cleanBotName}
+        size="xs"
+        className="size-[18px] rounded-[5px]"
+      />
+      <span className="truncate">{botSessionsLabel}</span>
+      <span className="shrink-0 text-[11px] font-normal text-muted-foreground tabular-nums">
+        {activeBot.sessionCount}
+      </span>
+    </button>
+  ) : null;
 
   return (
     <header
@@ -210,75 +256,41 @@ export function RedesignTopBar({
         className="mx-[4px] h-[14px] w-px shrink-0 bg-foreground/[0.12]"
       />
 
-      {/* 无框轻盈 `>` 路径面包屑 + 极轻次级来源文字 + 会话菜单 */}
+      {/* 无框轻盈 `>` 路径面包屑 + 极轻次级来源文字 + 会话菜单（仅祖先可跳转节点悬停弹快捷键 Tooltip） */}
       <nav
         aria-label={navAriaLabel}
         className="app-no-drag flex min-w-0 flex-1 items-center gap-[2px] overflow-hidden"
       >
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <button
-              type="button"
-              data-testid="redesign-zoom-all-bots"
-              aria-current={isAllBotsCurrent ? 'page' : undefined}
-              aria-keyshortcuts={allBotsAriaShortcut}
-              onClick={onSelectAllBots}
-              className={cn(
-                'inline-flex h-7 shrink-0 items-center rounded-[6px] whitespace-nowrap transition-colors duration-[120ms] focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
-                isAllBotsCurrent
-                  ? 'cursor-default px-2 text-[13px] font-semibold text-foreground'
-                  : 'ello-press cursor-pointer px-1.5 text-[12.5px] font-medium text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground @[640px]:px-2',
-              )}
-            >
+        {isAllBotsCurrent ? (
+          allBotsButton
+        ) : (
+          <Tooltip>
+            <TooltipTrigger asChild>{allBotsButton}</TooltipTrigger>
+            <TooltipContent side="bottom">
               <span>{allBotsLabel}</span>
-            </button>
-          </TooltipTrigger>
-          <TooltipContent side="bottom">
-            <span>{allBotsLabel}</span>
-            <TooltipShortcutKbd shortcut={allBotsShortcut} />
-          </TooltipContent>
-        </Tooltip>
+              <TooltipShortcutKbd shortcut={allBotsShortcut} />
+            </TooltipContent>
+          </Tooltip>
+        )}
 
-        {showBotSessionsSegment ? (
+        {showBotSessionsSegment && botSessionsButton ? (
           <>
             <ChevronRight
               aria-hidden="true"
               data-slot="redesign-breadcrumb-sep"
               className="size-3.5 shrink-0 text-muted-foreground/45"
             />
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <button
-                  type="button"
-                  data-testid="redesign-zoom-bot-sessions"
-                  aria-current={isBotSessionsCurrent ? 'page' : undefined}
-                  aria-keyshortcuts={botSessionsAriaShortcut}
-                  onClick={onSelectBotSessions}
-                  className={cn(
-                    'inline-flex h-7 shrink items-center overflow-hidden rounded-[6px] whitespace-nowrap transition-colors duration-[120ms] focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
-                    isBotSessionsCurrent
-                      ? 'max-w-full min-w-0 cursor-default gap-[6px] px-2 text-[13px] font-semibold text-foreground'
-                      : 'ello-press max-w-[96px] min-w-[68px] cursor-pointer gap-[5px] px-1.5 text-[12.5px] font-medium text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground @[520px]:max-w-[132px] @[640px]:max-w-[152px] @[640px]:gap-[6px] @[640px]:px-2 @[820px]:max-w-[196px] @[940px]:max-w-[224px]',
-                  )}
-                >
-                  <BotAvatar
-                    botId={activeBot.id}
-                    avatar={activeBot.avatar}
-                    name={cleanBotName}
-                    size="xs"
-                    className="size-[18px] rounded-[5px]"
-                  />
-                  <span className="truncate">{botSessionsLabel}</span>
-                  <span className="shrink-0 text-[11px] font-normal text-muted-foreground tabular-nums">
-                    {activeBot.sessionCount}
-                  </span>
-                </button>
-              </TooltipTrigger>
-              <TooltipContent side="bottom">
-                <span>{botSessionsLabel}</span>
-                <TooltipShortcutKbd shortcut={botSessionsShortcut} />
-              </TooltipContent>
-            </Tooltip>
+            {isBotSessionsCurrent ? (
+              botSessionsButton
+            ) : (
+              <Tooltip>
+                <TooltipTrigger asChild>{botSessionsButton}</TooltipTrigger>
+                <TooltipContent side="bottom">
+                  <span>{botSessionsLabel}</span>
+                  <TooltipShortcutKbd shortcut={botSessionsShortcut} />
+                </TooltipContent>
+              </Tooltip>
+            )}
           </>
         ) : null}
 

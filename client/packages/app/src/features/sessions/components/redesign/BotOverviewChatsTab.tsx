@@ -1,6 +1,5 @@
 import {
   CalendarClock,
-  Check,
   ChevronDown,
   Columns2,
   CornerDownRight,
@@ -9,7 +8,7 @@ import {
   Search,
   X,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 
 import {
   collectOriginFilterOptions,
@@ -25,12 +24,14 @@ import { RelativeTime } from '@/components/time';
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuItem,
   DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { useI18n } from '@/hooks/use-i18n';
+import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
 import { useNow } from '@/hooks/use-now';
 import { cn } from '@/utils/cn';
 
@@ -38,6 +39,8 @@ import { cn } from '@/utils/cn';
 const DEFAULT_INITIAL_QUIET_COUNT = 6;
 /** 每次点击「更早的 N 个」增量展开条数，避免 100+ 会话一次性灌入 DOM。 */
 const DEFAULT_QUIET_PAGE_SIZE = 20;
+/** 来源下拉单选组中代表「全部来源」的哨兵值。 */
+const ALL_ORIGINS_RADIO_VALUE = '__all__';
 
 export interface BotOverviewChatsTabProps {
   readonly sessions: readonly SessionThumbnailItem[];
@@ -227,7 +230,10 @@ export function BotOverviewChatsTab({
   const [selectedOriginKey, setSelectedOriginKey] = useState<string | null>(
     null,
   );
+  const [originMenuOpen, setOriginMenuOpen] = useState(false);
   const [visibleQuietLimit, setVisibleQuietLimit] = useState(initialQuietCount);
+  const originTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const closeOriginMenuByPointerRef = useRef(false);
 
   const liveNow = useNow(now === undefined, 60_000);
   const bucketNow = now ?? liveNow;
@@ -241,6 +247,13 @@ export function BotOverviewChatsTab({
     () => collectOriginFilterOptions(sessions, includeArchived),
     [sessions, includeArchived],
   );
+
+  // 选项归零卸载下拉菜单时同步收敛受控开关态，防止后续选项重新出现时意外自动弹出，并确保原生浏览器遮挡计数归零。
+  if (originMenuOpen && originOptions.length === 0) {
+    setOriginMenuOpen(false);
+  }
+  const effectiveOriginMenuOpen = originMenuOpen && originOptions.length > 0;
+  useNativeBrowserOcclusion(effectiveOriginMenuOpen);
 
   /** 当取消勾选归档导致当前选中的来源项消失时自动清空来源过滤。 */
   const activeOriginOption = useMemo(
@@ -314,6 +327,12 @@ export function BotOverviewChatsTab({
   const handleClearFilters = () => {
     setQuery('');
     setSelectedOriginKey(null);
+  };
+
+  /** 清除按钮卸载前将焦点安全归还给来源筛选触发器，避免焦点跌回 document.body。 */
+  const handleClearOrigin = () => {
+    setSelectedOriginKey(null);
+    originTriggerRef.current?.focus();
   };
 
   if (!hasAnySessions) {
@@ -411,15 +430,25 @@ export function BotOverviewChatsTab({
                 activeOriginOption
                   ? 'bg-foreground/[0.09] text-foreground ring-1 ring-foreground/20 dark:bg-foreground/[0.13] dark:ring-foreground/25'
                   : 'bg-paper text-muted-foreground shadow-[var(--paper-lift)]',
+                'has-[:focus-visible]:ring-1 has-[:focus-visible]:ring-ring',
               )}
             >
-              <DropdownMenu>
+              <DropdownMenu
+                open={effectiveOriginMenuOpen}
+                onOpenChange={(nextOpen) => {
+                  if (nextOpen) {
+                    closeOriginMenuByPointerRef.current = false;
+                  }
+                  setOriginMenuOpen(nextOpen);
+                }}
+              >
                 <DropdownMenuTrigger asChild>
                   <button
+                    ref={originTriggerRef}
                     type="button"
                     data-testid="bot-overview-origin-filter"
                     className={cn(
-                      'ello-press inline-flex h-full cursor-pointer items-center gap-1.5 px-3 text-xs font-medium transition-colors duration-[120ms] outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset',
+                      'ello-press inline-flex h-full cursor-pointer items-center gap-1.5 px-3 text-xs font-medium transition-colors duration-[120ms] outline-none focus-visible:bg-foreground/[0.06]',
                       activeOriginOption
                         ? 'rounded-l-[var(--radius-xl)] pr-2.5 text-foreground hover:bg-foreground/[0.05]'
                         : 'rounded-[var(--radius-xl)] text-muted-foreground hover:text-foreground',
@@ -456,41 +485,55 @@ export function BotOverviewChatsTab({
                   </button>
                 </DropdownMenuTrigger>
 
-                <DropdownMenuContent align="end" className="w-[220px]">
-                  <DropdownMenuItem
-                    data-testid="bot-overview-origin-option-all"
-                    onSelect={() => {
-                      setSelectedOriginKey(null);
+                <DropdownMenuContent
+                  align="end"
+                  className="w-[220px]"
+                  onPointerDownOutside={() => {
+                    closeOriginMenuByPointerRef.current = true;
+                  }}
+                  onCloseAutoFocus={(event) => {
+                    if (closeOriginMenuByPointerRef.current) {
+                      closeOriginMenuByPointerRef.current = false;
+                      event.preventDefault();
+                    }
+                  }}
+                >
+                  <DropdownMenuRadioGroup
+                    value={activeOriginKey ?? ALL_ORIGINS_RADIO_VALUE}
+                    onValueChange={(nextValue) => {
+                      setSelectedOriginKey(
+                        nextValue === ALL_ORIGINS_RADIO_VALUE
+                          ? null
+                          : nextValue,
+                      );
                     }}
-                    className="flex cursor-pointer items-center gap-2 text-xs"
                   >
-                    <span className="min-w-0 flex-1 truncate">
-                      {pick({ zh: '全部来源', en: 'All origins' })}
-                    </span>
-                    {activeOriginKey === null ? (
-                      <Check
-                        aria-hidden="true"
-                        className="size-3.5 shrink-0 text-foreground"
-                      />
-                    ) : null}
-                  </DropdownMenuItem>
+                    <DropdownMenuRadioItem
+                      value={ALL_ORIGINS_RADIO_VALUE}
+                      data-testid="bot-overview-origin-option-all"
+                      onPointerDown={() => {
+                        closeOriginMenuByPointerRef.current = true;
+                      }}
+                      className="flex cursor-pointer items-center gap-2 text-xs"
+                    >
+                      <span className="min-w-0 flex-1 truncate">
+                        {pick({ zh: '全部来源', en: 'All origins' })}
+                      </span>
+                    </DropdownMenuRadioItem>
 
-                  {botOriginOptions.length > 0 ? (
-                    <>
-                      <DropdownMenuSeparator />
-                      <DropdownMenuLabel className="px-2 py-1 text-2xs font-medium text-muted-foreground">
-                        {pick({ zh: '委派来源', en: 'Delegated from' })}
-                      </DropdownMenuLabel>
-                      {botOriginOptions.map((option) => {
-                        const selected = activeOriginKey === option.key;
-                        return (
-                          <DropdownMenuItem
+                    {botOriginOptions.length > 0 ? (
+                      <>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuLabel className="px-2 py-1 text-2xs font-medium text-muted-foreground">
+                          {pick({ zh: '委派来源', en: 'Delegated from' })}
+                        </DropdownMenuLabel>
+                        {botOriginOptions.map((option) => (
+                          <DropdownMenuRadioItem
                             key={option.key}
+                            value={option.key}
                             data-testid={`bot-overview-origin-option-${option.key}`}
-                            onSelect={() => {
-                              setSelectedOriginKey(
-                                selected ? null : option.key,
-                              );
+                            onPointerDown={() => {
+                              closeOriginMenuByPointerRef.current = true;
                             }}
                             className="flex cursor-pointer items-center gap-2 text-xs"
                           >
@@ -504,34 +547,24 @@ export function BotOverviewChatsTab({
                             <span className="shrink-0 text-2xs text-muted-foreground tabular-nums">
                               {option.count}
                             </span>
-                            {selected ? (
-                              <Check
-                                aria-hidden="true"
-                                className="size-3.5 shrink-0 text-foreground"
-                              />
-                            ) : null}
-                          </DropdownMenuItem>
-                        );
-                      })}
-                    </>
-                  ) : null}
+                          </DropdownMenuRadioItem>
+                        ))}
+                      </>
+                    ) : null}
 
-                  {workflowOriginOptions.length > 0 ? (
-                    <>
-                      <DropdownMenuSeparator />
-                      <DropdownMenuLabel className="px-2 py-1 text-2xs font-medium text-muted-foreground">
-                        {pick({ zh: '自动化', en: 'Automations' })}
-                      </DropdownMenuLabel>
-                      {workflowOriginOptions.map((option) => {
-                        const selected = activeOriginKey === option.key;
-                        return (
-                          <DropdownMenuItem
+                    {workflowOriginOptions.length > 0 ? (
+                      <>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuLabel className="px-2 py-1 text-2xs font-medium text-muted-foreground">
+                          {pick({ zh: '自动化', en: 'Automations' })}
+                        </DropdownMenuLabel>
+                        {workflowOriginOptions.map((option) => (
+                          <DropdownMenuRadioItem
                             key={option.key}
+                            value={option.key}
                             data-testid={`bot-overview-origin-option-${option.key}`}
-                            onSelect={() => {
-                              setSelectedOriginKey(
-                                selected ? null : option.key,
-                              );
+                            onPointerDown={() => {
+                              closeOriginMenuByPointerRef.current = true;
                             }}
                             className="flex cursor-pointer items-center gap-2 text-xs"
                           >
@@ -545,17 +578,11 @@ export function BotOverviewChatsTab({
                             <span className="shrink-0 text-2xs text-muted-foreground tabular-nums">
                               {option.count}
                             </span>
-                            {selected ? (
-                              <Check
-                                aria-hidden="true"
-                                className="size-3.5 shrink-0 text-foreground"
-                              />
-                            ) : null}
-                          </DropdownMenuItem>
-                        );
-                      })}
-                    </>
-                  ) : null}
+                          </DropdownMenuRadioItem>
+                        ))}
+                      </>
+                    ) : null}
+                  </DropdownMenuRadioGroup>
                 </DropdownMenuContent>
               </DropdownMenu>
 
@@ -572,10 +599,8 @@ export function BotOverviewChatsTab({
                       zh: '清除来源筛选',
                       en: 'Clear origin filter',
                     })}
-                    onClick={() => {
-                      setSelectedOriginKey(null);
-                    }}
-                    className="inline-flex h-full shrink-0 cursor-pointer items-center justify-center rounded-r-[var(--radius-xl)] px-2.5 text-muted-foreground transition-[background-color,color] duration-[120ms] ease-[var(--ease-out)] outline-none hover:bg-foreground/[0.08] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                    onClick={handleClearOrigin}
+                    className="inline-flex h-full shrink-0 cursor-pointer items-center justify-center rounded-r-[var(--radius-xl)] px-2.5 text-muted-foreground transition-[background-color,color] duration-[120ms] ease-[var(--ease-out)] outline-none hover:bg-foreground/[0.08] hover:text-foreground focus-visible:bg-foreground/[0.06]"
                   >
                     <X aria-hidden="true" className="size-3.5" />
                   </button>

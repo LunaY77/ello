@@ -150,7 +150,7 @@ export function SessionThumbnailCard({
       onClick={handleOpen}
       onKeyDown={handleKeyDown}
       className={cn(
-        'group flex flex-none cursor-pointer flex-col text-left outline-none focus-visible:outline-none',
+        'group relative flex flex-none cursor-pointer flex-col text-left outline-none focus-visible:outline-none',
         dims.rootWidth,
         className,
       )}
@@ -261,11 +261,11 @@ export function SessionThumbnailCard({
         ) : null}
       </span>
 
-      {/* 下半部分：卡片外底栏（纯净截断标题 + 7px 状态微点，零重复来源头像） */}
+      {/* 下半部分：卡片外底栏（纯净截断标题 + 7px 状态微点，零重复来源头像；relative 约束 sr-only 包含块防横向滚动溢出） */}
       <span
         data-slot="session-thumbnail-footer"
         className={cn(
-          'flex w-full items-center gap-1.5 px-0.5',
+          'relative flex w-full items-center gap-1.5 px-0.5',
           dims.footerHeight,
           dims.footerText,
         )}
