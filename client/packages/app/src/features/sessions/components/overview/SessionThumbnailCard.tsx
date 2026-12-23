@@ -10,7 +10,7 @@ import type {
 import { useI18n } from '@/hooks/use-i18n';
 import { cn } from '@/utils/cn';
 
-/** 三档缩略图几何尺寸表（与设计规格 04-all-bots-and-static-thumbnails 1:1 对齐）。 */
+/** 三档缩略图几何尺寸表（与 Bot 概览及总览画布规范对齐）。 */
 const SIZE_CONFIG: Record<
   SessionThumbnailSize,
   {
@@ -21,6 +21,7 @@ const SIZE_CONFIG: Record<
     footerText: string;
     previewLinesDefault: string;
     previewLinesWithStrip: string;
+    stripPosition: string;
   }
 > = {
   overview: {
@@ -31,24 +32,27 @@ const SIZE_CONFIG: Record<
     footerText: 'text-xs',
     previewLinesDefault: 'line-clamp-3',
     previewLinesWithStrip: 'line-clamp-2',
+    stripPosition: 'inset-x-[11px] bottom-[37px]',
   },
   active: {
     rootWidth: 'w-[220px]',
     cardHeight: 'h-[136px]',
     cardPadding: 'px-3 pt-2.5 pb-2.5',
     footerHeight: 'h-[30px]',
-    footerText: 'text-[12.5px]',
+    footerText: 'text-xs',
     previewLinesDefault: 'line-clamp-4',
     previewLinesWithStrip: 'line-clamp-3',
+    stripPosition: 'inset-x-3 bottom-10',
   },
   home: {
     rootWidth: 'w-[292px]',
     cardHeight: 'h-[150px]',
     cardPadding: 'px-3.5 pt-3 pb-2.5',
     footerHeight: 'h-[30px]',
-    footerText: 'text-[12.5px]',
+    footerText: 'text-xs',
     previewLinesDefault: 'line-clamp-4',
     previewLinesWithStrip: 'line-clamp-3',
+    stripPosition: 'inset-x-3.5 bottom-10',
   },
 };
 
@@ -59,11 +63,15 @@ export interface SessionThumbnailCardProps {
   readonly size: SessionThumbnailSize;
   /** 点击或键盘 `Enter` / `Space` 打开会话回调。 */
   readonly onOpen?: (sessionId: string) => void;
+  /** 可选：点击会话卡片上的待处理任务条时，直接打开全局一叠（Deck）对应工作项。 */
+  readonly onOpenItem?: (itemId: string) => void;
   readonly className?: string;
 }
 
+export type SessionThumbnailProps = SessionThumbnailCardProps;
+
 /**
- * 静态会话缩略图卡（`Redesign/06-SessionThumbnails`，同时供 `06-BotOverview` 与后续 `07-AllBotsCanvas` 复用）。
+ * 静态会话缩略图卡（`Sessions/SessionThumbnails`，供 `BotOverviewPage` 与所有 Bot 画布复用）。
  *
  * 工程不变量：
  * 1. 纯静态轻 DOM 排版，严禁挂载或缩放真实 `Transcript`，严禁发起 `/records` 请求；
@@ -76,6 +84,7 @@ export function SessionThumbnailCard({
   session,
   size,
   onOpen,
+  onOpenItem,
   className,
 }: SessionThumbnailCardProps) {
   const { pick } = useI18n();
@@ -92,6 +101,10 @@ export function SessionThumbnailCard({
   const isRunning = session.state === 'running';
   const isUnread = session.state === 'unread';
   const hasBottomStrip = isAsking || isRunning;
+
+  const pendingWorkItemId = session.pendingWorkItemId?.trim() || null;
+  const hasInteractiveTaskStrip =
+    isAsking && Boolean(pendingWorkItemId) && Boolean(onOpenItem);
 
   const resolvedTitle =
     session.title.trim() ||
@@ -119,6 +132,10 @@ export function SessionThumbnailCard({
         ? pick({ zh: '未读', en: 'Unread' })
         : null;
 
+  const askingStripLabel =
+    session.pendingQuestionTitle?.trim() ||
+    pick({ zh: '等你处理', en: 'Needs your decision' });
+
   const handleOpen = () => {
     onOpen?.(session.id);
   };
@@ -140,7 +157,7 @@ export function SessionThumbnailCard({
       ? dims.previewLinesWithStrip
       : dims.previewLinesDefault;
 
-  return (
+  const cardButton = (
     <button
       type="button"
       data-slot="session-thumbnail-card"
@@ -151,8 +168,8 @@ export function SessionThumbnailCard({
       onKeyDown={handleKeyDown}
       className={cn(
         'group relative flex flex-none cursor-pointer flex-col text-left outline-none focus-visible:outline-none',
-        dims.rootWidth,
-        className,
+        hasInteractiveTaskStrip ? 'w-full' : dims.rootWidth,
+        !hasInteractiveTaskStrip && className,
       )}
     >
       {/* 上半部分：静态纸面卡片（零真实 Transcript，零大面积琥珀铺底） */}
@@ -169,8 +186,8 @@ export function SessionThumbnailCard({
             : 'shadow-[var(--paper-lift)] pointer-hover:group-hover:shadow-[0_0_0_1px_var(--ring),var(--shadow-md)]',
         )}
       >
-        {/* 1. 顶部微来源行（彻底去来源 Bot 彩色头像：委派用单色 CornerDownRight，自动化用 CalendarClock，普通用 MessageSquare） */}
-        <span className="flex h-4 shrink-0 items-center gap-1.5 text-[10.5px] leading-4 text-muted-foreground">
+        {/* 1. 顶部微来源行（头像只代表归属：委派用单色 CornerDownRight，自动化用 CalendarClock，普通用 MessageSquare） */}
+        <span className="flex h-4 shrink-0 items-center gap-1.5 text-2xs leading-4 text-muted-foreground">
           {session.kind !== 'home' && cleanOriginBotName ? (
             <CornerDownRight
               aria-hidden="true"
@@ -193,7 +210,7 @@ export function SessionThumbnailCard({
           {modelLabel && (size !== 'overview' || session.kind === 'home') ? (
             <span
               className={cn(
-                'ml-auto shrink-0 truncate text-[10.5px] text-muted-foreground',
+                'ml-auto shrink-0 truncate text-2xs text-muted-foreground',
                 size === 'home' ? 'max-w-[48%]' : 'max-w-[42%]',
               )}
             >
@@ -205,20 +222,20 @@ export function SessionThumbnailCard({
         {/* 2. 中部静态正文预览 / 空会话态 */}
         <span className="flex min-h-0 flex-1 flex-col gap-1 overflow-hidden">
           {isEmptySession ? (
-            <span className="flex flex-1 items-center justify-center text-[11.5px] text-muted-foreground">
+            <span className="flex flex-1 items-center justify-center text-2xs text-muted-foreground">
               {pick({ zh: '暂无消息', en: 'No messages yet' })}
             </span>
           ) : (
             <>
               {userPromptPreview ? (
-                <span className="ml-auto max-w-[86%] shrink-0 truncate rounded-[var(--radius-sm)] bg-paper-inset px-2 py-0.5 text-[10.5px] leading-[1.35] text-muted-foreground">
+                <span className="ml-auto max-w-[86%] shrink-0 truncate rounded-[var(--radius-sm)] bg-paper-inset px-2 py-0.5 text-2xs leading-[1.35] text-muted-foreground">
                   {userPromptPreview}
                 </span>
               ) : null}
               {previewText ? (
                 <span
                   className={cn(
-                    'text-[11.5px] leading-[1.48] break-words text-foreground/85',
+                    'text-2xs leading-[1.48] break-words text-foreground/85',
                     previewClampClass,
                   )}
                 >
@@ -231,23 +248,26 @@ export function SessionThumbnailCard({
 
         {/* 3. 底部微状态条（高度严格 20px；asking 仅用中性 --paper-inset 底与 6px 暖琥珀微点） */}
         {isAsking ? (
-          <span
-            data-slot="session-thumbnail-status-strip"
-            className="flex h-5 shrink-0 items-center gap-1.5 rounded-[var(--radius-xs)] bg-paper-inset px-1.5 text-[10.5px] font-medium text-foreground"
-          >
+          hasInteractiveTaskStrip ? (
+            <span aria-hidden="true" className="h-5 shrink-0" />
+          ) : (
             <span
-              aria-hidden="true"
-              className="size-1.5 shrink-0 rounded-full bg-warning-dot"
-            />
-            <span className="min-w-0 flex-1 truncate">
-              {session.pendingQuestionTitle?.trim() ||
-                pick({ zh: '等你处理', en: 'Needs your decision' })}
+              data-slot="session-thumbnail-status-strip"
+              className="flex h-5 shrink-0 items-center gap-1.5 rounded-[var(--radius-xs)] bg-paper-inset px-1.5 text-2xs font-medium text-foreground"
+            >
+              <span
+                aria-hidden="true"
+                className="size-1.5 shrink-0 rounded-full bg-warning-dot"
+              />
+              <span className="min-w-0 flex-1 truncate">
+                {askingStripLabel}
+              </span>
             </span>
-          </span>
+          )
         ) : isRunning ? (
           <span
             data-slot="session-thumbnail-status-strip"
-            className="flex h-5 shrink-0 items-center gap-1.5 text-[10.5px] text-muted-foreground"
+            className="flex h-5 shrink-0 items-center gap-1.5 text-2xs text-muted-foreground"
           >
             <span
               aria-hidden="true"
@@ -296,4 +316,45 @@ export function SessionThumbnailCard({
       </span>
     </button>
   );
+
+  if (!hasInteractiveTaskStrip || !pendingWorkItemId) {
+    return cardButton;
+  }
+
+  return (
+    <div
+      className={cn(
+        'group/thumb relative flex flex-none flex-col',
+        dims.rootWidth,
+        className,
+      )}
+    >
+      {cardButton}
+      <button
+        type="button"
+        data-slot="session-thumbnail-status-strip"
+        data-testid={`session-thumbnail-open-item-${session.id}`}
+        aria-label={pick({
+          zh: `打开待处理任务：${askingStripLabel}`,
+          en: `Open pending item: ${askingStripLabel}`,
+        })}
+        onClick={() => {
+          onOpenItem?.(pendingWorkItemId);
+        }}
+        className={cn(
+          'ello-press absolute z-10 flex h-5 cursor-pointer items-center gap-1.5 rounded-[var(--radius-xs)] bg-paper-inset px-1.5 text-left text-2xs font-medium text-foreground transition-[transform,background-color] duration-[160ms] ease-[var(--ease-out)] outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring pointer-hover:group-hover/thumb:-translate-y-0.5',
+          dims.stripPosition,
+        )}
+      >
+        <span
+          aria-hidden="true"
+          className="size-1.5 shrink-0 rounded-full bg-warning-dot"
+        />
+        <span className="min-w-0 flex-1 truncate">{askingStripLabel}</span>
+      </button>
+    </div>
+  );
 }
+
+/** `SessionThumbnailCard` 规范别名。 */
+export const SessionThumbnail = SessionThumbnailCard;

@@ -1,12 +1,12 @@
 /**
- * Redesign 组件组 4A（`Redesign/06-BotOverview`）强类型 ViewModel 契约。
+ * Bot 概览页与静态会话缩略图强类型 ViewModel 契约。
  *
  * 设计约束：
  * - 静态会话缩略图仅消费服务端 `SessionView` 列表字段（`id`、`title`、`kind`、
  *   `lastMessagePreview`、`originBot*`、`originWorkflowName`、`modelLabel`、状态与时间），
  *   严禁在卡片内挂载真实 `Transcript` 或为缩略图额外发起 `/records` 请求；
  * - Bot 资料切页只表达 Ello 真实具备的运行配置、记忆体系与启停/通知开关，
- *   严禁引入已废除的假「工具」行或未接通后端的假开关。
+ *   严禁引入虚拟「工具」行或未接通后端的假开关。
  */
 
 /** 会话在静态缩略图与列表中的四态语义（排序优先级：`asking > unread > running > quiet`）。 */
@@ -42,6 +42,8 @@ export interface SessionThumbnailItem {
   readonly modelLabel?: string | null;
   readonly state: SessionThumbnailState;
   readonly pendingQuestionTitle?: string | null;
+  /** 可选关联的待处理工作项 ID，用于在会话卡片上直接拉起全局一叠（Deck）。 */
+  readonly pendingWorkItemId?: string | null;
   readonly runningActivityLabel?: string | null;
   readonly updatedAt: string;
   readonly archived?: boolean;
@@ -51,6 +53,9 @@ export interface SessionThumbnailItem {
 export type BotOverviewTaskStatus =
   'needs_you' | 'in_progress' | 'waiting' | 'done';
 
+/** Bot 页「任务」切页的状态筛选选项。 */
+export type BotOverviewItemStatusFilter = 'all' | BotOverviewTaskStatus;
+
 /** Bot 页「任务」切页的轻量任务行 ViewModel（点击仅回调 `onOpenItem`，绝不直接改状态）。 */
 export interface BotOverviewWorkItem {
   readonly id: string;
@@ -59,6 +64,10 @@ export interface BotOverviewWorkItem {
   readonly sessionId?: string | null;
   readonly sessionTitle?: string | null;
   readonly pendingQuestionTitle?: string | null;
+  /** 权威等待起点（`waiting_since ?? created_at`），用于一叠队列等最久排最前锁序。 */
+  readonly waitingSince?: string | null;
+  readonly ownerBotId?: string | null;
+  readonly originBotId?: string | null;
   readonly updatedAt: string;
 }
 
@@ -144,7 +153,7 @@ export interface BotOverviewProfile {
   readonly paused?: boolean;
 }
 
-/** Bot 页三切页标识。 */
+/** Bot 页三切页标识（对应 `/b/:botId?tab=chats|items|about`）。 */
 export type BotOverviewTab = 'chats' | 'items' | 'about';
 
 /** Bot 页页面加载状态。 */

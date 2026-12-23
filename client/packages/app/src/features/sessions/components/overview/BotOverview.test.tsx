@@ -49,6 +49,7 @@ function buildSampleSessions(): SessionThumbnailItem[] {
       lastMessagePreview: '24 项单测通过，差默认连接方式拍板。',
       state: 'asking',
       pendingQuestionTitle: 'OneBot 默认用哪种连接？',
+      pendingWorkItemId: 'item-needs',
       updatedAt: minutesAgo(4),
     },
     {
@@ -82,7 +83,7 @@ function buildSampleSessions(): SessionThumbnailItem[] {
     id: 'q-archived',
     title: '历史归档会话',
     kind: 'project',
-    lastMessagePreview: '旧版本迁移归档记录。',
+    lastMessagePreview: '历史迁移归档记录。',
     state: 'quiet',
     archived: true,
     updatedAt: daysAgo(15),
@@ -221,6 +222,39 @@ describe('SessionThumbnailCard & BotOverviewPage', () => {
     fireEvent.keyDown(card, { key: 'Enter', repeat: true });
     fireEvent.keyDown(card, { key: ' ', repeat: true });
     expect(onOpen).toHaveBeenCalledTimes(4);
+  });
+
+  it('invokes sibling onOpenItem when clicking pending task strip on SessionThumbnailCard without opening session', async () => {
+    const user = userEvent.setup();
+    const onOpen = vi.fn();
+    const onOpenItem = vi.fn();
+
+    render(
+      <SessionThumbnailCard
+        size="active"
+        onOpen={onOpen}
+        onOpenItem={onOpenItem}
+        session={{
+          id: 's-asking',
+          title: 'OneBot 连接器拆分',
+          kind: 'delegation',
+          originBotId: 'bot-lead',
+          originBotName: '主控',
+          lastMessagePreview: '等待连接方式拍板。',
+          state: 'asking',
+          pendingQuestionTitle: 'OneBot 默认用哪种连接？',
+          pendingWorkItemId: 'item-needs',
+          updatedAt: minutesAgo(4),
+        }}
+      />,
+    );
+
+    const taskBtn = screen.getByTestId('session-thumbnail-open-item-s-asking');
+    expect(taskBtn.closest('button')).toBe(taskBtn);
+    await user.click(taskBtn);
+    expect(onOpenItem).toHaveBeenCalledTimes(1);
+    expect(onOpenItem).toHaveBeenCalledWith('item-needs');
+    expect(onOpen).not.toHaveBeenCalled();
   });
 
   it('shows modelLabel on overview home cards and on active/home sizes', () => {
@@ -576,7 +610,7 @@ describe('SessionThumbnailCard & BotOverviewPage', () => {
     expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
   });
 
-  it('groups items in 4 buckets, invokes onOpenItem without mutating status, and omits abolished fake Tools row in About tab', async () => {
+  it('groups items in 4 buckets, invokes onOpenItem without mutating status, and omits virtual Tools row in About tab', async () => {
     const user = userEvent.setup();
     const onOpenItem = vi.fn();
     const onTriggerMemoryTidy = vi.fn();
@@ -628,7 +662,7 @@ describe('SessionThumbnailCard & BotOverviewPage', () => {
     expect(aboutPanel.textContent).toContain('MEMORY.md');
     expect(aboutPanel.textContent).toContain('sqlite-write-discipline');
 
-    // 严格校验：绝无旧 Demo 里已废除的「工具 12」与假开关「每天整理记忆」
+    // 严格校验：绝无虚拟「工具」行与未接线开关「每天整理记忆」
     expect(aboutPanel.textContent).not.toContain('工具');
     expect(aboutPanel.textContent).not.toContain('每天整理记忆');
     expect(screen.getAllByRole('switch')).toHaveLength(2);

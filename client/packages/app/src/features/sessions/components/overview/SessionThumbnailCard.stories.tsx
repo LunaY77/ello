@@ -92,7 +92,7 @@ const SIZES: readonly {
 ];
 
 const meta = {
-  title: 'Redesign/06-SessionThumbnails',
+  title: 'Sessions/SessionThumbnails',
   component: SessionThumbnailCard,
   args: {
     session: SAMPLE_SESSIONS.asking,
@@ -172,7 +172,7 @@ export const HomeVariantWithUserPrompt: Story = {
         '会带上。每个迁移脚本都会配一份可重复执行的回滚验证，发布前在双端都跑一遍。',
       modelLabel: 'GPT-5.5 Codex',
       state: 'asking',
-      pendingQuestionTitle: '设置页改版放 12 月还是 1 月？',
+      pendingQuestionTitle: '设置页发布放 12 月还是 1 月？',
       updatedAt: NOW_ISO,
     },
   },
@@ -188,7 +188,7 @@ export const LongTextOverflowBilingual: Story = {
         session={{
           id: 'overflow-zh-overview',
           title:
-            '超长中文会话标题：重构多连接器抽象层并补齐跨平台断线重连并发竞态回归测试矩阵',
+            '超长中文会话标题：拆分多连接器抽象层并补齐跨平台断线重连并发竞态回归测试矩阵',
           kind: 'delegation',
           originBotId: 'bot-long-zh',
           originBotName: '@架构统筹与跨端质量治理主控机器人一号',

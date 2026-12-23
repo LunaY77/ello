@@ -3,8 +3,8 @@
  *
  * 职责：
  * - 统一剥离 Bot 名称前导 `@`（遵守全站单名制硬红线）；
- * - 按设计定稿优先级排序活跃会话（`asking > unread > running > quiet`）；
- * - 从会话列表中提取「谁交代的」头像与自动化来源芯片；
+ * - 按状态优先级排序活跃会话（`asking > unread > running > quiet`）；
+ * - 从会话列表中提取「谁交代的」来源与自动化来源筛选选项；
  * - 将安静会话按本地日历日期桶（今天 / 昨天 / N 天前 / 月日）确定性分组，支持固定 `now` 快照。
  */
 
@@ -141,7 +141,7 @@ export function partitionBotSessions(
 }
 
 /**
- * 收集当前 Bot 会话中出现的「谁交代的」来源 Bot 头像芯片与自动化来源芯片。
+ * 收集当前 Bot 会话中出现的「谁交代的」来源 Bot 选项与自动化来源选项。
  * Bot 来源排在前面，自动化来源排在后面，各自按出现频次降序、名称升序稳定排列。
  */
 export function collectOriginFilterOptions(
@@ -212,7 +212,7 @@ export function getSessionOriginFilterKey(
   return null;
 }
 
-/** 判断会话是否命中关键词与来源芯片筛选条件（大小写不敏感）。 */
+/** 判断会话是否命中关键词与来源筛选条件（大小写不敏感）。 */
 export function matchesSessionFilter(
   session: SessionThumbnailItem,
   query: string,

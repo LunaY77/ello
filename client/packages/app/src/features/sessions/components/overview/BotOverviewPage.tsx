@@ -1,9 +1,16 @@
 import { PauseCircle, RefreshCw, WifiOff } from 'lucide-react';
-import { useId, useRef, useState, type KeyboardEvent } from 'react';
+import {
+  useId,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from 'react';
 
 import { formatPureBotName } from './bot-overview-helpers';
 import type {
   BotOverviewAboutData,
+  BotOverviewItemStatusFilter,
   BotOverviewLoadState,
   BotOverviewProfile,
   BotOverviewRuntimeSection,
@@ -17,7 +24,7 @@ import { BotOverviewItemsTab } from './BotOverviewItemsTab';
 
 import { BotAvatar } from '@/components/bot-avatar';
 import { Skeleton } from '@/components/ui/skeleton';
-import { useI18n } from '@/hooks/use-i18n';
+import { useI18n, type LocalizedText } from '@/hooks/use-i18n';
 import { cn } from '@/utils/cn';
 
 const TAB_ORDER: readonly BotOverviewTab[] = ['chats', 'items', 'about'];
@@ -26,11 +33,22 @@ export interface BotOverviewPageProps {
   readonly bot: BotOverviewProfile;
   readonly sessions: readonly SessionThumbnailItem[];
   readonly items: readonly BotOverviewWorkItem[];
-  readonly about: BotOverviewAboutData;
+  /** 静态资料切页数据；当传入 `renderAboutTab` 时可省略。 */
+  readonly about?: BotOverviewAboutData;
   /** 可选受控切页（未传时内部维护状态，默认 `'chats'`）。 */
   readonly tab?: BotOverviewTab;
   readonly defaultTab?: BotOverviewTab;
   readonly onTabChange?: (tab: BotOverviewTab) => void;
+  /** 第三页签文案覆盖（默认 `{ zh: '资料', en: 'About' }`；实时容器页传入 `{ zh: '配置', en: 'Config' }`）。 */
+  readonly aboutTabLabel?: LocalizedText;
+  /** 可选自定义第三页签内容渲染器（用于直接嵌入 `LiveBotConfigView`）。 */
+  readonly renderAboutTab?: () => ReactNode;
+  /** 是否在「任务」切页展示状态筛选条。 */
+  readonly showItemsStatusFilter?: boolean;
+  readonly itemsStatusFilter?: BotOverviewItemStatusFilter;
+  readonly onItemsStatusFilterChange?: (
+    next: BotOverviewItemStatusFilter,
+  ) => void;
   /** 可选服务端返回的非归档会话总数（用于 100+ 分页场景头部计数精确展示）。 */
   readonly totalSessionCount?: number;
   /** 可选服务端返回的安静会话总数（用于精确展示「更早的 N 个」）。 */
@@ -46,6 +64,18 @@ export interface BotOverviewPageProps {
   readonly onOpenSession?: (sessionId: string) => void;
   readonly onOpenBeside?: (sessionId: string) => void;
   readonly onLoadMoreQuiet?: () => void;
+  readonly onCreateSession?: () => void;
+  readonly isCreatingSession?: boolean;
+  readonly onRenameSession?: (
+    sessionId: string,
+    nextTitle: string,
+  ) => Promise<void> | void;
+  readonly onArchiveSession?: (
+    sessionId: string,
+    archived: boolean,
+  ) => Promise<void> | void;
+  readonly onDeleteSession?: (sessionId: string) => Promise<void> | void;
+  readonly pendingSessionIds?: ReadonlySet<string>;
   readonly onOpenItem?: (itemId: string) => void;
   readonly onOpenRuntimeSection?: (section: BotOverviewRuntimeSection) => void;
   readonly onOpenSoul?: () => void;
@@ -56,6 +86,8 @@ export interface BotOverviewPageProps {
   readonly onToggleNotificationsMuted?: (nextMuted: boolean) => void;
   readonly className?: string;
 }
+
+export type BotOverviewProps = BotOverviewPageProps;
 
 /** 加载骨架态：还原头部 + 1 张主对话卡 + 2 张活跃卡 + 检索框 + 安静会话列表几何占位。 */
 function BotOverviewSkeleton() {
@@ -100,8 +132,8 @@ function BotOverviewSkeleton() {
 }
 
 /**
- * 桌面改版「一个 Bot」概览页（`Redesign/06-BotOverview`）：
- * - 头部：60px 大号 `BotAvatar` + 纯 Bot 名称（自动剥离 `@`）+ 角色描述 + `会话 N` / `任务 N` / `资料` 三切页；
+ * 「一个 Bot」概览页（`Sessions/BotOverview`）：
+ * - 头部：60px 大号 `BotAvatar` + 纯 Bot 名称（自动剥离 `@`）+ 角色描述 + `会话 N` / `任务 N` / `资料（或配置）` 三切页；
  * - 承接外层 `[data-bot-floor]` 的 `--floor` 柔和底色，内部纸面卡片采用 `--paper` 与 `--paper-lift`；
  * - 支持受控/非受控切页、键盘方向键切页、加载骨架态、断线恢复态与暂停 Bot 态。
  */
@@ -113,6 +145,11 @@ export function BotOverviewPage({
   tab: controlledTab,
   defaultTab = 'chats',
   onTabChange,
+  aboutTabLabel,
+  renderAboutTab,
+  showItemsStatusFilter = false,
+  itemsStatusFilter,
+  onItemsStatusFilterChange,
   totalSessionCount,
   totalQuietCount,
   initialQuietCount,
@@ -124,6 +161,12 @@ export function BotOverviewPage({
   onOpenSession,
   onOpenBeside,
   onLoadMoreQuiet,
+  onCreateSession,
+  isCreatingSession,
+  onRenameSession,
+  onArchiveSession,
+  onDeleteSession,
+  pendingSessionIds,
   onOpenItem,
   onOpenRuntimeSection,
   onOpenSoul,
@@ -144,7 +187,8 @@ export function BotOverviewPage({
 
   const activeTab = controlledTab ?? uncontrolledTab;
   const displayName = formatPureBotName(bot.name, bot.id);
-  const isPaused = bot.paused ?? about.controls.paused;
+  const isPaused = bot.paused ?? about?.controls.paused ?? false;
+  const isCustomAboutPanel = activeTab === 'about' && Boolean(renderAboutTab);
 
   const nonArchivedSessionCount = sessions.filter((s) => !s.archived).length;
   const chatsCount =
@@ -200,7 +244,7 @@ export function BotOverviewPage({
     },
     {
       id: 'about',
-      label: pick({ zh: '资料', en: 'About' }),
+      label: pick(aboutTabLabel ?? { zh: '资料', en: 'About' }),
     },
   ];
 
@@ -209,11 +253,17 @@ export function BotOverviewPage({
       data-slot="bot-overview-page"
       data-testid="bot-overview-page"
       className={cn(
-        'min-h-full w-full bg-floor px-6 pt-5 pb-12 text-foreground sm:px-8',
+        'flex min-h-full w-full flex-col bg-floor px-6 pt-5 pb-12 text-foreground sm:px-8',
+        isCustomAboutPanel && 'pb-5',
         className,
       )}
     >
-      <div className="mx-auto flex w-full max-w-[1000px] flex-col gap-5">
+      <div
+        className={cn(
+          'mx-auto flex w-full max-w-[1000px] flex-1 flex-col gap-5',
+          isCustomAboutPanel && 'max-w-[1160px]',
+        )}
+      >
         {/* 头部：60px 大号头像 + 纯 Bot 名称（零 @）+ 角色描述 + 三切页 */}
         <header className="flex flex-wrap items-center gap-4">
           <div className="flex min-w-0 flex-1 items-center gap-4">
@@ -230,7 +280,7 @@ export function BotOverviewPage({
 
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2">
-                <h1 className="truncate text-[24px] leading-[1.25] font-bold tracking-[-0.02em] text-foreground">
+                <h1 className="truncate text-2xl leading-[1.25] font-bold tracking-[-0.02em] text-foreground">
                   {displayName}
                 </h1>
                 {isPaused ? (
@@ -264,6 +314,7 @@ export function BotOverviewPage({
                     tabButtonRefs.current[item.id] = node;
                   }}
                   id={`${tabIdPrefix}-tab-${item.id}`}
+                  data-testid={`bot-overview-tab-${item.id}`}
                   type="button"
                   role="tab"
                   aria-selected={selected}
@@ -374,6 +425,7 @@ export function BotOverviewPage({
             id={`${tabIdPrefix}-panel-${activeTab}`}
             role="tabpanel"
             aria-labelledby={`${tabIdPrefix}-tab-${activeTab}`}
+            className={cn(isCustomAboutPanel && 'flex min-h-0 flex-1 flex-col')}
           >
             {activeTab === 'chats' ? (
               <BotOverviewChatsTab
@@ -385,15 +437,28 @@ export function BotOverviewPage({
                 now={now}
                 onOpenSession={onOpenSession}
                 onOpenBeside={onOpenBeside}
+                onOpenItem={onOpenItem}
                 onLoadMoreQuiet={onLoadMoreQuiet}
+                onCreateSession={onCreateSession}
+                isCreatingSession={isCreatingSession}
+                onRenameSession={onRenameSession}
+                onArchiveSession={onArchiveSession}
+                onDeleteSession={onDeleteSession}
+                pendingSessionIds={pendingSessionIds}
               />
             ) : activeTab === 'items' ? (
               <BotOverviewItemsTab
+                key={bot.id}
                 items={items}
                 now={now}
+                showStatusFilter={showItemsStatusFilter}
+                statusFilter={itemsStatusFilter}
+                onStatusFilterChange={onItemsStatusFilterChange}
                 onOpenItem={onOpenItem}
               />
-            ) : (
+            ) : renderAboutTab ? (
+              renderAboutTab()
+            ) : about ? (
               <BotOverviewAboutTab
                 about={about}
                 now={now}
@@ -405,10 +470,13 @@ export function BotOverviewPage({
                 onTogglePaused={onTogglePaused}
                 onToggleNotificationsMuted={onToggleNotificationsMuted}
               />
-            )}
+            ) : null}
           </div>
         )}
       </div>
     </div>
   );
 }
+
+/** `BotOverviewPage` 规范别名。 */
+export const BotOverview = BotOverviewPage;

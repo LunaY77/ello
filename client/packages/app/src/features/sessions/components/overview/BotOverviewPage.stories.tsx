@@ -172,12 +172,12 @@ const QUIET_SESSIONS: readonly SessionThumbnailItem[] = [
   },
   {
     id: 'q-arch-1',
-    title: '旧版 Python 迁移清理',
+    title: '历史连接器清理归档',
     kind: 'delegation',
     originBotId: 'bot-ops',
     originBotName: '运维',
     originBotAvatar: 'preset:ops',
-    lastMessagePreview: '已归档历史迁移核对记录，不再保留旧路径兼容层。',
+    lastMessagePreview: '已归档历史连接器核对记录，配置目录已收口。',
     state: 'quiet',
     archived: true,
     updatedAt: daysAgo(9, 2),
@@ -334,12 +334,13 @@ const SAMPLE_ABOUT: BotOverviewAboutData = {
 };
 
 function InteractiveBotOverview(props: BotOverviewPageProps) {
+  const baseAbout = props.about ?? SAMPLE_ABOUT;
   const [paused, setPaused] = useState(
-    props.bot.paused ?? props.about.controls.paused,
+    props.bot.paused ?? baseAbout.controls.paused,
   );
-  const [muted, setMuted] = useState(props.about.controls.notificationsMuted);
+  const [muted, setMuted] = useState(baseAbout.controls.notificationsMuted);
   const [tidying, setTidying] = useState(
-    Boolean(props.about.personalityAndMemory.tidyingMemory),
+    Boolean(baseAbout.personalityAndMemory.tidyingMemory),
   );
 
   return (
@@ -347,9 +348,9 @@ function InteractiveBotOverview(props: BotOverviewPageProps) {
       {...props}
       bot={{ ...props.bot, paused }}
       about={{
-        ...props.about,
+        ...baseAbout,
         personalityAndMemory: {
-          ...props.about.personalityAndMemory,
+          ...baseAbout.personalityAndMemory,
           tidyingMemory: tidying,
         },
         controls: {
@@ -374,7 +375,7 @@ function InteractiveBotOverview(props: BotOverviewPageProps) {
 }
 
 const meta = {
-  title: 'Redesign/06-BotOverview',
+  title: 'Sessions/BotOverview',
   component: BotOverviewPage,
   args: {
     bot: BACKEND_BOT,
