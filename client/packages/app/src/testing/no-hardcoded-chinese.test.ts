@@ -23,6 +23,13 @@ const SRC_ROOT = resolve(__dirname, '..');
 const CJK_RE = /[\u4e00-\u9fff]/;
 const NATIVE_LANG_SELF_NAME_RE = /^(?:中文|简体中文)$/;
 
+/**
+ * 全仓 TypeScript AST 扫描与探针超时（ms）：
+ * 随着组件数量增长，并行 Vitest 负载下在 2-vCPU Ubuntu CI Runner 上全仓解析可能逼近默认的 5000ms，
+ * 显式放宽至 30s 以避免 CI 资源抖动导致误报超时。
+ */
+const AST_SCAN_TIMEOUT_MS = 30_000;
+
 /** 已完成双语化且永久零容忍裸写中文的目录前缀（绝不允许进入下方 ratchet 白名单）。 */
 const ZERO_TOLERANCE_PREFIXES = [
   'features/approvals/',
@@ -464,8 +471,10 @@ describe('i18n guard: no hardcoded Chinese in production sources', () => {
     expect(forbidden).toEqual([]);
   });
 
-  it('catches bare Chinese literals while allowing bilingual patterns and comments', () => {
-    const sample = `
+  it(
+    'catches bare Chinese literals while allowing bilingual patterns and comments',
+    () => {
+      const sample = `
       // 中文注释允许保留
       /* 块级中文注释允许保留 */
       const ok1 = pick({ zh: '提交', en: 'Submit' });
@@ -484,23 +493,27 @@ describe('i18n guard: no hardcoded Chinese in production sources', () => {
       const bad1 = '未国际化的提示';
       const bad2 = <button aria-label="关闭窗口">确定</button>;
     `;
-    const hits = scanHardcodedChinese('sample.tsx', sample);
-    expect(hits.map((h) => h.text)).toEqual([
-      '未国际化的提示',
-      '关闭窗口',
-      '确定',
-    ]);
-  });
+      const hits = scanHardcodedChinese('sample.tsx', sample);
+      expect(hits.map((h) => h.text)).toEqual([
+        '未国际化的提示',
+        '关闭窗口',
+        '确定',
+      ]);
+    },
+    AST_SCAN_TIMEOUT_MS,
+  );
 
-  it('blocks adversarial bypass probes (2-tuples, compound conditions, inverted polarity, ungated *_ZH)', () => {
-    // 1. 普通二元数组不得被误认为双语二元组
-    const tupleProbe = `const nav = [['设置', '/settings'], ['帮助', '/help']];`;
-    expect(
-      scanHardcodedChinese('tuple-probe.ts', tupleProbe).map((h) => h.text),
-    ).toEqual(['设置', '帮助']);
+  it(
+    'blocks adversarial bypass probes (2-tuples, compound conditions, inverted polarity, ungated *_ZH)',
+    () => {
+      // 1. 普通二元数组不得被误认为双语二元组
+      const tupleProbe = `const nav = [['设置', '/settings'], ['帮助', '/help']];`;
+      expect(
+        scanHardcodedChinese('tuple-probe.ts', tupleProbe).map((h) => h.text),
+      ).toEqual(['设置', '帮助']);
 
-    // 2. 复合条件早退、反向极性早退、if(en) 分支写中文、三元 en 分支写中文均须拦截
-    const branchProbe = `
+      // 2. 复合条件早退、反向极性早退、if(en) 分支写中文、三元 en 分支写中文均须拦截
+      const branchProbe = `
       function compoundGuard(locale: string, ok: boolean) {
         if (locale === 'en' && ok) return 'ok';
         return '裸中文兜底';
@@ -526,20 +539,20 @@ describe('i18n guard: no hardcoded Chinese in production sources', () => {
       const wrongZhTernary = locale === 'zh-CN' ? '中文' : '英文三元漏翻';
       const compoundTernary = locale === 'en' && ok ? 'ok' : '复合三元裸中文';
     `;
-    expect(
-      scanHardcodedChinese('branch-probe.ts', branchProbe).map((h) => h.text),
-    ).toEqual([
-      '裸中文兜底',
-      '忘了翻译',
-      '英文分支写错中文',
-      '英文分支漏翻',
-      '英文分支忘了翻',
-      '英文三元漏翻',
-      '复合三元裸中文',
-    ]);
+      expect(
+        scanHardcodedChinese('branch-probe.ts', branchProbe).map((h) => h.text),
+      ).toEqual([
+        '裸中文兜底',
+        '忘了翻译',
+        '英文分支写错中文',
+        '英文分支漏翻',
+        '英文分支忘了翻',
+        '英文三元漏翻',
+        '复合三元裸中文',
+      ]);
 
-    // 3. 文件别处有 locale === 'en' 不得放行无关的 *_ZH 常量、极性反接或门控外裸用的 *_ZH
-    const dictProbe = `
+      // 3. 文件别处有 locale === 'en' 不得放行无关的 *_ZH 常量、极性反接或门控外裸用的 *_ZH
+      const dictProbe = `
       const unrelated = locale === 'en' ? 'OK' : '好';
       const ORPHAN_ZH = { title: '无配对裸中文' };
       const UNGATED_ZH = { title: '有配对但未门控' };
@@ -553,48 +566,54 @@ describe('i18n guard: no hardcoded Chinese in production sources', () => {
       export const gated = locale === 'en' ? LEAKED_EN : LEAKED_ZH;
       export const leaked2 = LEAKED_ZH.title;
     `;
-    expect(
-      scanHardcodedChinese('dict-probe.ts', dictProbe).map((h) => h.text),
-    ).toEqual([
-      '无配对裸中文',
-      '有配对但未门控',
-      '极性反接的字典',
-      '门控外再次裸用',
-    ]);
-  });
+      expect(
+        scanHardcodedChinese('dict-probe.ts', dictProbe).map((h) => h.text),
+      ).toEqual([
+        '无配对裸中文',
+        '有配对但未门控',
+        '极性反接的字典',
+        '门控外再次裸用',
+      ]);
+    },
+    AST_SCAN_TIMEOUT_MS,
+  );
 
-  it('enforces zero new hardcoded Chinese across all production TS/TSX files', () => {
-    const files = collectSourceFiles(SRC_ROOT)
-      .map((fullPath) => ({
-        fullPath,
-        relPath: relative(SRC_ROOT, fullPath).replace(/\\/g, '/'),
-      }))
-      .filter(({ relPath }) => !isExcludedPath(relPath))
-      .sort((a, b) => a.relPath.localeCompare(b.relPath));
+  it(
+    'enforces zero new hardcoded Chinese across all production TS/TSX files',
+    () => {
+      const files = collectSourceFiles(SRC_ROOT)
+        .map((fullPath) => ({
+          fullPath,
+          relPath: relative(SRC_ROOT, fullPath).replace(/\\/g, '/'),
+        }))
+        .filter(({ relPath }) => !isExcludedPath(relPath))
+        .sort((a, b) => a.relPath.localeCompare(b.relPath));
 
-    expect(files.length).toBeGreaterThan(0);
+      expect(files.length).toBeGreaterThan(0);
 
-    const failures: string[] = [];
-    for (const { fullPath, relPath } of files) {
-      const sourceText = readFileSync(fullPath, 'utf8');
-      const hits = scanHardcodedChinese(relPath, sourceText);
-      const maxAllowed = LEGACY_CHINESE_RATCHET[relPath] ?? 0;
-      if (hits.length > maxAllowed) {
-        const preview = hits
-          .slice(0, 5)
-          .map((h) => `    L${h.line} [${h.kind}]: ${JSON.stringify(h.text)}`)
-          .join('\n');
-        failures.push(
-          `${relPath}: found ${hits.length} hardcoded Chinese literal(s), max allowed ${maxAllowed}\n${preview}`,
-        );
+      const failures: string[] = [];
+      for (const { fullPath, relPath } of files) {
+        const sourceText = readFileSync(fullPath, 'utf8');
+        const hits = scanHardcodedChinese(relPath, sourceText);
+        const maxAllowed = LEGACY_CHINESE_RATCHET[relPath] ?? 0;
+        if (hits.length > maxAllowed) {
+          const preview = hits
+            .slice(0, 5)
+            .map((h) => `    L${h.line} [${h.kind}]: ${JSON.stringify(h.text)}`)
+            .join('\n');
+          failures.push(
+            `${relPath}: found ${hits.length} hardcoded Chinese literal(s), max allowed ${maxAllowed}\n${preview}`,
+          );
+        }
       }
-    }
 
-    expect(
-      failures,
-      failures.length > 0
-        ? `Hardcoded Chinese violations (${failures.length} files):\n${failures.join('\n')}`
-        : undefined,
-    ).toEqual([]);
-  });
+      expect(
+        failures,
+        failures.length > 0
+          ? `Hardcoded Chinese violations (${failures.length} files):\n${failures.join('\n')}`
+          : undefined,
+      ).toEqual([]);
+    },
+    AST_SCAN_TIMEOUT_MS,
+  );
 });
