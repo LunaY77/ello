@@ -410,9 +410,10 @@ describe('LiveProviderQuota', () => {
     await screen.findByRole('dialog', { name: '模型额度' });
     expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
 
-    // 默认「完整用量」打开全局 usage 弹窗并对称释放遮罩
+    // 默认「完整用量」导航至真实路径 /settings/usage 并对称释放遮罩
     await user.click(screen.getByTestId('provider-quota-open-usage'));
-    expect(getOverlaysState().dialog).toBe('usage');
+    expect(getOverlaysState().settingsTab).toBe('usage');
+    expect(window.location.hash).toBe('#/settings/usage');
     expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
 
     // 再次打开后点「管理供应商」默认切到真实路径 /settings/engines

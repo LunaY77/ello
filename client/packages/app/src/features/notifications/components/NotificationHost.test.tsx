@@ -6,7 +6,6 @@ import { openNotifyTarget } from '../model/open-target';
 
 import { NotificationHost } from './NotificationHost';
 
-import { AppShell } from '@/components/layouts';
 import { queryKeys } from '@/features/connection';
 import type { ElloDesktopBridge } from '@/lib/desktop';
 import type {
@@ -129,36 +128,14 @@ describe('NotificationHost with Global Delta SSE', () => {
     expect(location.hash).toBe(`#/s/${session.id}`);
   });
 
-  describe('on a narrow screen with the session drawer open', () => {
-    function narrow() {
-      vi.stubGlobal('matchMedia', (query: string) => ({
-        matches: true,
-        media: query,
-        addEventListener: () => {},
-        removeEventListener: () => {},
-      }));
-      const backend = new FakeBackend();
-      const session = backend.addSession({ title: '整理发票' });
-      const sink = new FakeSink();
-      renderWithProviders(
-        <NotificationSinkContext.Provider value={sink}>
-          <AppShell sidebar={() => <p>侧栏内容</p>}>
-            <NotificationHost isForeground={() => false} />
-            <p>ready</p>
-          </AppShell>
-        </NotificationSinkContext.Provider>,
-        { shell: createTestShell(backend) },
-      );
-      return { backend, session, sink };
-    }
-
+  describe('with the overlay drawer open', () => {
     it('a run completion notification closes the drawer and stops on the session', async () => {
-      const { backend, session, sink } = narrow();
+      const { backend, session, sink } = setup();
       await started(backend);
       act(() => {
         getOverlaysActions().setDrawer(true);
       });
-      expect(await screen.findByText('侧栏内容')).toBeInTheDocument();
+      expect(getOverlaysState().drawer).toBe(true);
       backend.startRun(session.id, 'run-drawer-1');
       backend.endRun(session.id, 'completed');
       await waitFor(() => {
@@ -166,9 +143,6 @@ describe('NotificationHost with Global Delta SSE', () => {
       });
       act(() => {
         sink.clicks[0]?.();
-      });
-      await waitFor(() => {
-        expect(screen.queryByText('侧栏内容')).toBeNull();
       });
       expect(getOverlaysState().drawer).toBe(false);
       expect(location.hash).toBe(`#/s/${session.id}`);
@@ -181,17 +155,14 @@ describe('NotificationHost with Global Delta SSE', () => {
       'a %j notification closes the drawer and jumps to mission-control instead of blank root',
       async (target, hash) => {
         getPrefsActions().setLastActiveRoute(null);
-        const { backend } = narrow();
+        const { backend } = setup();
         await started(backend);
         act(() => {
           getOverlaysActions().setDrawer(true);
         });
-        expect(await screen.findByText('侧栏内容')).toBeInTheDocument();
+        expect(getOverlaysState().drawer).toBe(true);
         act(() => {
           openNotifyTarget(target);
-        });
-        await waitFor(() => {
-          expect(screen.queryByText('侧栏内容')).toBeNull();
         });
         expect(getOverlaysState().drawer).toBe(false);
         expect(location.hash).toBe(hash);

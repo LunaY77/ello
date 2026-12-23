@@ -11,7 +11,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { LiveBotConfigView } from './LiveBotConfigView';
 
-import { RedesignLocaleContext } from '@/components/layouts/redesign';
+import { ChromeLocaleContext } from '@/components/layouts/chrome';
 import { getPrefsActions } from '@/store/prefs';
 import { FakeBackend, SEED_BOT_IDS } from '@/testing/fake-backend';
 import {
@@ -665,12 +665,12 @@ describe('LiveBotConfigView (real Go API contract wiring)', () => {
 
     const { shell } = createInstrumentedShell(backend);
     const { container } = renderWithProviders(
-      <RedesignLocaleContext.Provider value="en">
+      <ChromeLocaleContext.Provider value="en">
         <LiveBotConfigView
           botId={SEED_BOT_IDS.devLead}
           defaultSection="general"
         />
-      </RedesignLocaleContext.Provider>,
+      </ChromeLocaleContext.Provider>,
       { shell },
     );
 
@@ -1419,5 +1419,47 @@ describe('LiveBotConfigView (real Go API contract wiring)', () => {
       expect(soulPutCount).toBe(1);
       expect(soulPut409Count).toBe(0);
     });
+  });
+
+  it('skips onDeleted navigation callback if LiveBotConfigView unmounts while DELETE /v1/bots/:id is still in flight', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const deleteGate = createDeferred();
+    const onDeleted = vi.fn();
+
+    const { shell } = createInstrumentedShell(backend, {}, (req, next) => {
+      if (
+        req.method === 'DELETE' &&
+        req.url.pathname.startsWith(`/v1/bots/${SEED_BOT_IDS.devLead}`)
+      ) {
+        return deleteGate.promise.then(() => next());
+      }
+      return null;
+    });
+
+    const view = renderWithProviders(
+      <LiveBotConfigView
+        botId={SEED_BOT_IDS.devLead}
+        defaultSection="general"
+        onDeleted={onDeleted}
+      />,
+      { shell },
+    );
+
+    await user.click(await screen.findByTestId('open-delete-bot-btn'));
+    await user.click(screen.getByTestId('confirm-delete-bot-btn'));
+
+    // 用户在删除请求完成前已切换离开配置页（组件卸载）
+    view.unmount();
+
+    await act(async () => {
+      deleteGate.resolve();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(onDeleted).not.toHaveBeenCalled();
   });
 });

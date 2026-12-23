@@ -25,7 +25,7 @@ import { BotConfigPermissionsSection } from './BotConfigPermissionsSection';
 import { BotConfigSoulSection } from './BotConfigSoulSection';
 
 import { BotAvatar } from '@/components/bot-avatar';
-import { useRedesignI18n } from '@/components/layouts/redesign';
+import { useChromeI18n } from '@/components/layouts/chrome';
 import { cn } from '@/utils/cn';
 
 /**
@@ -77,7 +77,7 @@ export function BotConfigView({
   onToggleTopicLock,
   className,
 }: BotConfigViewProps) {
-  const { pick } = useRedesignI18n();
+  const { pick } = useChromeI18n();
   const [uncontrolledSection, setUncontrolledSection] =
     useState<BotConfigSectionId>(defaultSection);
   const [savedSection, setSavedSection] = useState<BotConfigSectionId | null>(

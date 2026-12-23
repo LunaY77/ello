@@ -73,7 +73,7 @@ export interface LiveProviderQuotaProps {
   onToggleDnd?: () => void;
   onToggleTheme?: () => void;
   onOpenSettings?: () => void;
-  /** 点击底栏「完整用量」回调（缺省打开全局用量弹窗 `usage`，外层可按需注入自定义路由）。 */
+  /** 点击底栏「完整用量」回调（缺省导航至 `/settings/usage`）。 */
   onOpenSettingsUsage?: () => void;
   /** 点击底栏「管理供应商」或登录/切号兜底设置跳转回调（缺省导航至 `/settings/engines`）。 */
   onOpenProviderSettings?: (providerId?: string) => void;
@@ -141,7 +141,7 @@ export function LiveProviderQuota({
       onOpenSettingsUsage();
       return;
     }
-    getOverlaysActions().openDialog('usage');
+    getOverlaysActions().openSettings('usage');
   }, [onOpenSettingsUsage]);
 
   const handleOpenProviderSettings = useCallback(

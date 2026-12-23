@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react';
+import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useEffect } from 'react';
 import { Route, Routes, useNavigate, useParams } from 'react-router';
@@ -129,36 +129,17 @@ describe('delegation UI', () => {
     expect(within(row).getByText(/分派失败：没有这个 Agent/)).toBeVisible();
   });
 
-  it('renders child session breadcrumb, full interactive composer, and supports cancel confirmation', async () => {
+  it('renders child delegation session with full interactive composer and no locking banner', async () => {
     const backend = new FakeBackend();
     const { child } = delegated(backend);
-    const user = userEvent.setup();
     open(backend, child);
-    const crumbs = await screen.findByRole('navigation', { name: '位置' });
-    expect(
-      await within(crumbs).findByRole('link', { name: '整理 PDF' }),
-    ).toBeInTheDocument();
-    expect(
-      await screen.findByRole('textbox', { name: '消息' }),
-    ).toBeInTheDocument();
+    const box = await screen.findByRole('textbox', { name: '消息' });
+    expect(box).toBeEnabled();
     expect(
       screen.queryByText(
         '这是分派出去的子任务会话，要调整请返回父会话继续对话。',
       ),
     ).toBeNull();
-
-    await user.click(await screen.findByRole('button', { name: /^停止：/ }));
-    const dialog = screen.getByRole('dialog');
-    await user.click(within(dialog).getByRole('button', { name: '停止' }));
-    await waitFor(() => {
-      expect(screen.queryByRole('dialog')).toBeNull();
-    });
-    expect(
-      backend.requests.some(
-        (req) =>
-          req.method === 'POST' && req.path === `/v1/sessions/${child}/stop`,
-      ),
-    ).toBe(true);
   });
 
   it('maps outgoing question purpose to Asked with timestamp and incoming delegation.task event to Incoming DelegationStreamRow', async () => {

@@ -25,7 +25,7 @@ import type {
   BotConfigWhoCanAsk,
 } from './bot-config-types';
 
-import { useRedesignI18n } from '@/components/layouts/redesign';
+import { useChromeI18n } from '@/components/layouts/chrome';
 import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
 import { cn } from '@/utils/cn';
 
@@ -58,7 +58,7 @@ export function BotConfigPermissionsSection({
   onToggleProjectGrant,
   onChangeProjectAccessRole,
 }: BotConfigPermissionsSectionProps) {
-  const { pick } = useRedesignI18n();
+  const { pick } = useChromeI18n();
   const [wsPopOpen, setWsPopOpen] = useState(false);
   const wsAnchorRef = useRef<HTMLDivElement>(null);
   const wsTriggerRef = useRef<HTMLButtonElement>(null);

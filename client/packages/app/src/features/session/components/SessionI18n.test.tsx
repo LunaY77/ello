@@ -12,7 +12,6 @@ import {
 } from '../model/tool-view';
 
 import { NewSessionView } from './NewSessionView';
-import { SessionHeader } from './SessionHeader';
 import { SessionView } from './SessionView';
 import { ToolBody } from './tools/ToolBodies';
 import { ToolRound } from './tools/ToolRound';
@@ -69,10 +68,8 @@ describe('features/session English locale regression (zero Chinese residue)', ()
     getPrefsActions().setLocale('zh-CN');
   });
 
-  it('renders NewSessionView and SessionHeader cleanly in English', async () => {
+  it('renders NewSessionView cleanly in English', async () => {
     const backend = new FakeBackend();
-    const session = backend.addSession({ title: '' });
-    session.session_kind = 'workflow';
     const shell = createTestShell(backend);
 
     const view1 = renderWithProviders(<NewSessionView />, { shell });
@@ -82,16 +79,6 @@ describe('features/session English locale regression (zero Chinese residue)', ()
     });
     assertZeroChineseInTree(view1.container);
     view1.unmount();
-
-    const view2 = renderWithProviders(<SessionHeader session={session} />, {
-      shell,
-    });
-    expect(await screen.findByText('Workflow')).toBeInTheDocument();
-    expect(screen.getByText('New conversation')).toBeInTheDocument();
-    await act(async () => {
-      await Promise.resolve();
-    });
-    assertZeroChineseInTree(view2.container);
   });
 
   it('renders SessionView missing and error states cleanly in English', async () => {

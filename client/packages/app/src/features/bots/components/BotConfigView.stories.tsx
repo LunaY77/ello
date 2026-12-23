@@ -33,13 +33,13 @@ import { BotConfigView } from './BotConfigView';
 
 import { getAvatarHueSync } from '@/components/bot-avatar';
 import {
-  RedesignLocaleContext,
-  RedesignSidebar,
-  RedesignTopBar,
-  useRedesignI18n,
-  type RedesignSidebarBot,
-  type RedesignSidebarVisualState,
-} from '@/components/layouts/redesign';
+  ChromeLocaleContext,
+  AppSidebar,
+  TopBar,
+  useChromeI18n,
+  type SidebarBot,
+  type SidebarVisualState,
+} from '@/components/layouts/chrome';
 import type { Locale } from '@/lib/i18n';
 
 function botFloorStyle(avatar?: string | null): CSSProperties {
@@ -50,7 +50,7 @@ function botFloorStyle(avatar?: string | null): CSSProperties {
   } as CSSProperties;
 }
 
-const SHELL_BOTS: readonly RedesignSidebarBot[] = [
+const SHELL_BOTS: readonly SidebarBot[] = [
   {
     id: 'bot-lead',
     name: '主控',
@@ -115,10 +115,10 @@ function BotConfigStoryInner({
   onOpenGlobalConnectors,
   onSaveSoul,
 }: Omit<BotConfigStoryHarnessProps, 'localeOverride'>) {
-  const { locale, pick } = useRedesignI18n();
+  const { locale, pick } = useChromeI18n();
 
   const [sidebarVisualState, setSidebarVisualState] =
-    useState<RedesignSidebarVisualState>('collapsed');
+    useState<SidebarVisualState>('collapsed');
   const [sidebarPinned, setSidebarPinned] = useState(false);
 
   const [profile, setProfile] = useState<BotConfigProfile>(() =>
@@ -296,7 +296,7 @@ function BotConfigStoryInner({
       }}
       className="mx-auto flex h-[820px] max-w-full overflow-hidden bg-floor"
     >
-      <RedesignSidebar
+      <AppSidebar
         pinned={sidebarPinned}
         onPinnedChange={setSidebarPinned}
         onVisualStateChange={setSidebarVisualState}
@@ -322,7 +322,7 @@ function BotConfigStoryInner({
       />
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-floor">
-        <RedesignTopBar
+        <TopBar
           sidebarVisualState={sidebarVisualState}
           onToggleSidebar={() => {
             setSidebarPinned((prev) => !prev);
@@ -352,9 +352,9 @@ function BotConfigStoryHarness({
 }: BotConfigStoryHarnessProps) {
   if (localeOverride) {
     return (
-      <RedesignLocaleContext.Provider value={localeOverride}>
+      <ChromeLocaleContext.Provider value={localeOverride}>
         <BotConfigStoryInner {...props} />
-      </RedesignLocaleContext.Provider>
+      </ChromeLocaleContext.Provider>
     );
   }
   return <BotConfigStoryInner {...props} />;

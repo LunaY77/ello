@@ -4,7 +4,6 @@ import { toast } from 'sonner';
 
 import { ConnectorCard } from './ConnectorCard';
 
-import { PageHeader } from '@/components/layouts';
 import { Button } from '@/components/ui/button';
 import {
   DropdownMenu,
@@ -186,9 +185,9 @@ export function ConnectorsView({
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-1 flex-col overflow-y-auto bg-background">
-      <PageHeader>
-        <h1 className="text-[13px] font-medium text-foreground">
+    <div className="flex h-full min-h-0 flex-1 flex-col overflow-y-auto bg-paper">
+      <header className="flex shrink-0 items-center justify-between gap-3 border-b border-border px-6 py-3">
+        <h1 className="text-sm font-semibold text-foreground">
           {t('nav.connectors')}
         </h1>
         <div className="ml-auto flex shrink-0 items-center">
@@ -219,7 +218,7 @@ export function ConnectorsView({
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
-      </PageHeader>
+      </header>
       <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-6 py-6">
         {isLoading && visibleConnectors.length === 0 && (
           <div className="rounded-xl border border-border bg-card p-8 text-center text-sm text-muted-foreground">

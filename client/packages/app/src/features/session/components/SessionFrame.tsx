@@ -2,19 +2,19 @@ import type { ReactNode } from 'react';
 
 import { Skeleton } from '@/components/ui/skeleton';
 
-/** 主区的纵向结构：header、横幅、内容。 */
+/** 主区的纵向结构：可选页头、连接横幅、对话内容。 */
 export function SessionFrame({
   header,
   banner,
   children,
 }: {
-  header: ReactNode;
+  header?: ReactNode;
   banner?: ReactNode;
   children: ReactNode;
 }) {
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
-      {header}
+      {header ?? null}
       {banner}
       {children}
     </div>

@@ -5,6 +5,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type ReactNode,
 } from 'react';
 import { useLocation, useOutlet } from 'react-router';
@@ -12,6 +13,15 @@ import { toast } from 'sonner';
 
 import { syncRouteToTab, useGlobalShortcuts } from '../use-global-shortcuts';
 
+import {
+  PendingCloseTerminalDialog,
+  SessionActionDialogs,
+  SessionTopBarActions,
+  SessionTopBarMenuItems,
+  type BackgroundProcessItem,
+  type NewSpaceTabAction,
+  type PendingCloseTerminalTarget,
+} from './SessionTopBarActions';
 import { SessionWorkbench } from './SessionWorkbench';
 import { resolveSessionRouteOwnership } from './space-route-helpers';
 import {
@@ -23,23 +33,29 @@ import {
 } from './terminal-reconciliation';
 
 import {
-  AppRail,
-  AppShell,
-  WorkbenchTopBar,
-  type BackgroundProcessItem,
-  type NewSpaceTabAction,
-  type PendingCloseTerminalTarget,
-  type SpaceBotMeta,
-} from '@/components/layouts';
+  getAvatarHueSync,
+  NEUTRAL_AVATAR_HUE,
+  resolveAvatarHue,
+} from '@/components/bot-avatar';
+import { PaneActiveContext } from '@/components/layouts';
+import {
+  ChromeLiveApiContext,
+  LiveAppSidebar,
+  LiveTopBar,
+} from '@/components/layouts/chrome';
+import {
+  LiveProviderQuota,
+  ProviderQuotaApiProvider,
+} from '@/components/provider-quota';
 import { isBotsWorkspaceRoute, paths } from '@/config/paths';
 import { LiveDeckOverlay, useAttention } from '@/features/approvals';
 import {
   queryKeys,
-  ShellStatus,
   useBootstrap,
   useBootstrapWorktrees,
   useBotDetail,
   useBots,
+  useConnection,
   useSession,
   useSessions,
   useShell,
@@ -52,9 +68,7 @@ import {
   NewBotDialog,
 } from '@/features/home';
 import { NotificationHost } from '@/features/notifications';
-import { Sidebar } from '@/features/sessions';
 import { ShortcutsDialog } from '@/features/settings';
-import { UsageDialog } from '@/features/usage';
 import { NewWorkflowDialog } from '@/features/workflows';
 import {
   destroyAllPtyEntries,
@@ -68,6 +82,7 @@ import {
   usePtyStore,
 } from '@/features/workspace-panel';
 import { useI18n } from '@/hooks/use-i18n';
+import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
 import {
   closeDesktopBrowserTab,
   desktopOnQuitHoldPrompt,
@@ -78,13 +93,18 @@ import {
 } from '@/lib/desktop';
 import { useRoute } from '@/lib/navigation';
 import { isMac } from '@/lib/platform';
-import { getNavHistoryActions } from '@/store/nav-history';
 import {
   getOverlaysActions,
   useCloseActiveTabRequestSeq,
+  useFocusComposerRequestSeq,
   useOpenWorktreePickerRequestSeq,
 } from '@/store/overlays';
-import { getPrefsActions, useDndPrefs, useIsDndActive } from '@/store/prefs';
+import {
+  getPrefsActions,
+  useBotFloorPrefs,
+  useDndPrefs,
+  useIsDndActive,
+} from '@/store/prefs';
 import {
   botSpaceKey,
   createDefaultBotSpaceLayout,
@@ -92,6 +112,7 @@ import {
   getWorkbenchActions,
   getWorkbenchState,
   parseSpaceKey,
+  registerSpaceTabCloseBridge,
   usePendingItemDetailId,
   useSelectedItemId,
   useSpacesByKey,
@@ -99,6 +120,7 @@ import {
   type SpacePaneKey,
   type SpaceTab,
 } from '@/store/workbench';
+import { cn } from '@/utils/cn';
 
 interface PendingCloseSpaceTerminal {
   spaceKey: SpaceKey;
@@ -111,20 +133,24 @@ interface PendingCloseSpaceTerminal {
 }
 
 /**
- * 主界面壳层：
+ * 桌面主界面壳层：
+ * - 以 `--floor` 底板（支持 `[data-bot-floor]` Bot 环境底色微光）承载推开式 `LiveAppSidebar`、`LiveTopBar`、
+ *   左下角 `LiveProviderQuota` 与圆角 `--paper` 主纸面；
  * - 统一承载三层变焦路由：`/`（所有 Bot 画布）↔ `/b/:botId`（单 Bot 三页签概览）↔ `/s/:sessionId`（单会话二叉树分屏工作台）；
- * - 切往全局页（`/mission-control`、`/workflows`、`/connectors`、`/settings`）时对活跃会话工作台保持 `w-0 inert` 零销毁保活；
- * - 挂接全局唯一 `LiveDeckOverlay`、全局变焦快捷键、命令面板、系统托盘/未读角标与后台终端回收。
+ * - 切往全局页（`/mission-control`、`/workflows`、`/connectors`、`/settings`）时对活跃会话工作台保持恒定树位置 `w-0 h-0 inert` 零销毁保活；
+ * - 挂接全局唯一 `LiveDeckOverlay`、全局快捷键、命令面板、侧栏动效冻结帧避让、系统托盘未读角标与后台终端回收。
  */
 export default function RootRoute() {
   useGlobalShortcuts();
   const { pick } = useI18n();
+  const { switchProfile, openAddHost } = useConnection();
   const shell = useShell();
   const queryClient = useQueryClient();
   const location = useLocation();
   const outlet = useOutlet();
   const route = useRoute();
   const isBotsRoute = isBotsWorkspaceRoute(route?.kind);
+  const isSettingsRoute = route?.kind === 'settings';
 
   const { data: bootstrap } = useBootstrap();
   const bootstrapWorktrees = useBootstrapWorktrees();
@@ -169,8 +195,25 @@ export default function RootRoute() {
   });
   const dnd = useDndPrefs();
   const dndActive = useIsDndActive();
+  const botFloorPrefs = useBotFloorPrefs();
   const attention = useAttention();
   const pendingNeedsYouCount = attention.count;
+
+  const [quotaPopoverOpen, setQuotaPopoverOpen] = useState(false);
+  const [sidebarAnimating, setSidebarAnimating] = useState(false);
+  const [renameSessionOpen, setRenameSessionOpen] = useState(false);
+  const [handoverSessionOpen, setHandoverSessionOpen] = useState(false);
+  const [stopChildSessionOpen, setStopChildSessionOpen] = useState(false);
+
+  // 侧栏推开动画期间对称避让原生浏览器视口，驱动 BrowserTab 捕获静态冻结帧防闪烁穿模
+  useNativeBrowserOcclusion(sidebarAnimating);
+
+  useEffect(() => {
+    if (isSettingsRoute) {
+      setSidebarAnimating(false);
+      setQuotaPopoverOpen(false);
+    }
+  }, [isSettingsRoute]);
 
   const unmutedUnreadSessionCount = useMemo(() => {
     const mutedOrArchivedBotIds = new Set<string>();
@@ -279,7 +322,6 @@ export default function RootRoute() {
     for (const s of allSessions) {
       validSessionIds.add(s.id);
     }
-    getNavHistoryActions().setLiveCatalog({ validBotIds, validSessionIds });
 
     if (!prunedOnceRef.current) {
       prunedOnceRef.current = true;
@@ -294,8 +336,10 @@ export default function RootRoute() {
   const routeBotId = route?.kind === 'bot' ? route.botId : null;
   const routeSessionId = route?.sessionId ?? null;
 
-  const { data: routeBotDetail } = useBotDetail(routeBotId);
-  const { data: routeSession } = useSession(routeSessionId);
+  const { data: routeBotDetail, isPending: routeBotDetailPending } =
+    useBotDetail(routeBotId);
+  const { data: routeSession, isPending: routeSessionPending } =
+    useSession(routeSessionId);
 
   const sessionOwnership = useMemo(
     () =>
@@ -310,6 +354,84 @@ export default function RootRoute() {
   const resolvedRouteSessionBotId = sessionOwnership.botId;
   const isRouteSessionHome = sessionOwnership.isHome;
   const routeSessionTitle = sessionOwnership.title;
+
+  // 解析当前处于单 Bot 上下文时的活跃 Bot，用于驱动 [data-bot-floor] 环境底色微光与持久化首帧恢复
+  const activeFloorBot = useMemo(() => {
+    if (routeKind === 'bot' && routeBotId) {
+      return (
+        (routeBotDetail?.id === routeBotId ? routeBotDetail : null) ??
+        allBots.find((b) => b.id === routeBotId) ??
+        null
+      );
+    }
+    if (routeKind === 'session' && resolvedRouteSessionBotId) {
+      return allBots.find((b) => b.id === resolvedRouteSessionBotId) ?? null;
+    }
+    return null;
+  }, [
+    allBots,
+    resolvedRouteSessionBotId,
+    routeBotDetail,
+    routeBotId,
+    routeKind,
+  ]);
+
+  // 冷启动直达 `/b/:botId` 或 `/s/:sessionId` 时，在关联查询尚处 pending 期间保留 `theme-boot.js`
+  // 首帧恢复的持久化底色微光，避免首帧闪回中性灰并覆写 localStorage。
+  const isFloorBotResolving =
+    !routeKind ||
+    (routeKind === 'bot' &&
+      Boolean(routeBotId) &&
+      (shell === null || botsPending || routeBotDetailPending)) ||
+    (routeKind === 'session' &&
+      Boolean(routeSessionId) &&
+      (shell === null ||
+        botsPending ||
+        sessionsPending ||
+        routeSessionPending));
+
+  useEffect(() => {
+    if (!activeFloorBot) {
+      if (isFloorBotResolving) {
+        return;
+      }
+      getPrefsActions().setBotFloorHue(
+        NEUTRAL_AVATAR_HUE.hue,
+        NEUTRAL_AVATAR_HUE.chroma,
+      );
+      return;
+    }
+    const syncHue = getAvatarHueSync(
+      activeFloorBot.avatar_ref,
+      activeFloorBot.id,
+    );
+    if (syncHue) {
+      getPrefsActions().setBotFloorHue(syncHue.hue, syncHue.chroma);
+      return;
+    }
+    let cancelled = false;
+    void resolveAvatarHue(activeFloorBot.avatar_ref, activeFloorBot.id).then(
+      (nextHue) => {
+        if (!cancelled) {
+          getPrefsActions().setBotFloorHue(nextHue.hue, nextHue.chroma);
+        }
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [activeFloorBot, isFloorBotResolving]);
+
+  const floorStyle = useMemo<CSSProperties>(
+    () =>
+      ({
+        '--bot-hue': String(botFloorPrefs.hue),
+        '--bot-chroma': String(
+          botFloorPrefs.enabled ? botFloorPrefs.chroma : 0,
+        ),
+      }) as CSSProperties,
+    [botFloorPrefs.chroma, botFloorPrefs.enabled, botFloorPrefs.hue],
+  );
 
   // 同步当前路由上下文至工作台状态（支持三层变焦快捷键精确解析当前 Bot 与会话）
   const lastSyncedNavSigRef = useRef<string | null>(null);
@@ -435,34 +557,6 @@ export default function RootRoute() {
     spaces,
   ]);
 
-  const activeBotMeta = useMemo<SpaceBotMeta | null>(() => {
-    if (!parsedSpace) return null;
-    const matched =
-      (routeBotDetail?.id === parsedSpace.id ? routeBotDetail : null) ??
-      allBots.find((b) => b.id === parsedSpace.id) ??
-      null;
-    const fallbackSummary = bootstrap?.bots.find(
-      (b) => b.id === parsedSpace.id,
-    );
-    if (!matched) {
-      return {
-        id: parsedSpace.id,
-        name: fallbackSummary?.name || parsedSpace.id,
-        icon: fallbackSummary?.icon,
-        color: fallbackSummary?.color,
-      };
-    }
-    return {
-      id: matched.id,
-      name: matched.name,
-      icon: matched.icon,
-      color: matched.color,
-      avatarRef: matched.avatar_ref,
-    };
-  }, [allBots, bootstrap?.bots, parsedSpace, routeBotDetail]);
-
-  const activeSessionId = routeKind === 'session' ? routeSessionId : null;
-
   const [keptSessionContext, setKeptSessionContext] = useState<{
     spaceKey: SpaceKey;
     sessionId: string;
@@ -480,6 +574,20 @@ export default function RootRoute() {
   const showingForegroundSession = Boolean(
     routeKind === 'session' && resolvedSpaceKey && routeSessionId,
   );
+
+  const resolvedForegroundSession = useMemo(() => {
+    if (!showingForegroundSession || !routeSessionId) return null;
+    return (
+      routeSession ?? allSessions.find((s) => s.id === routeSessionId) ?? null
+    );
+  }, [allSessions, routeSession, routeSessionId, showingForegroundSession]);
+
+  // 切换会话路由时重置会话操作弹窗，防止跨会话误操作
+  useEffect(() => {
+    setRenameSessionOpen(false);
+    setHandoverSessionOpen(false);
+    setStopChildSessionOpen(false);
+  }, [routeSessionId]);
 
   // 删除 Bot、清空空间或删除当前保活会话时，同步清空 keptSessionContext，防止切往全局页时在 w-0 inert 内复活已删工作台
   useEffect(() => {
@@ -509,6 +617,24 @@ export default function RootRoute() {
     showingForegroundSession,
     spaces,
   ]);
+
+  const keptSessionHostRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = keptSessionHostRef.current;
+    if (!el) return;
+    el.inert = !showingForegroundSession;
+  }, [showingForegroundSession]);
+
+  const focusComposerRequestSeq = useFocusComposerRequestSeq();
+  const lastHandledFocusComposerSeqRef = useRef(focusComposerRequestSeq);
+  useEffect(() => {
+    if (focusComposerRequestSeq === lastHandledFocusComposerSeqRef.current) {
+      return;
+    }
+    lastHandledFocusComposerSeqRef.current = focusComposerRequestSeq;
+    if (focusComposerRequestSeq <= 0 || !showingForegroundSession) return;
+    document.getElementById('composer')?.focus();
+  }, [focusComposerRequestSeq, showingForegroundSession]);
 
   const destroyTabResources = useCallback(
     (
@@ -772,6 +898,15 @@ export default function RootRoute() {
     },
     [finalizeCloseSpaceTab, resolvedSpaceKey, terminalRuntimeIndex],
   );
+
+  // 将统一终端关闭确认链注册至当前空间桥接表，供分屏 × 与 ⌘W 复用
+  useEffect(() => {
+    if (!resolvedSpaceKey) return;
+    return registerSpaceTabCloseBridge(
+      resolvedSpaceKey,
+      handleRequestCloseSpaceTab,
+    );
+  }, [handleRequestCloseSpaceTab, resolvedSpaceKey]);
 
   const handleCloseTerminalViewOnly = useCallback(() => {
     if (!pendingCloseTerminal) return;
@@ -1133,38 +1268,6 @@ export default function RootRoute() {
     [parsedSpace, pick, resolvedSpaceKey],
   );
 
-  const handleReorderSpaceTab = useCallback(
-    (pane: SpacePaneKey, fromIndex: number, toIndex: number) => {
-      if (!resolvedSpaceKey) return;
-      getWorkbenchActions().reorderSpaceTab(
-        resolvedSpaceKey,
-        pane,
-        fromIndex,
-        toIndex,
-      );
-    },
-    [resolvedSpaceKey],
-  );
-
-  const handleMoveTabAcrossPanes = useCallback(
-    (
-      fromPane: SpacePaneKey,
-      tabId: string,
-      toPane: SpacePaneKey,
-      toIndex?: number,
-    ) => {
-      if (!resolvedSpaceKey) return;
-      getWorkbenchActions().moveTabAcrossPanes(
-        resolvedSpaceKey,
-        fromPane,
-        tabId,
-        toPane,
-        toIndex,
-      );
-    },
-    [resolvedSpaceKey],
-  );
-
   const handleToggleSplit = useCallback(() => {
     if (!resolvedSpaceKey) return;
     getWorkbenchActions().toggleSplit(resolvedSpaceKey);
@@ -1220,12 +1323,6 @@ export default function RootRoute() {
       />
     ) : null;
 
-  const botsWorkspaceNode: ReactNode = showingForegroundSession
-    ? sessionWorkbenchNode
-    : isBotsRoute
-      ? outlet
-      : sessionWorkbenchNode;
-
   const pendingCloseTerminalProp =
     useMemo<PendingCloseTerminalTarget | null>(() => {
       if (
@@ -1256,65 +1353,178 @@ export default function RootRoute() {
       };
     }, [pendingCloseTerminal, resolvedSpaceKey, terminalRuntimeIndex]);
 
-  const spaceTabBarNode =
+  const activeProviderId =
+    resolvedForegroundSession?.harness_id ??
+    activeFloorBot?.default_harness_id ??
+    null;
+
+  const topBarActionsSlot =
     showingForegroundSession && parsedSpace && activeSpaceLayout ? (
-      <WorkbenchTopBar
-        spaceKind={parsedSpace.kind}
+      <SessionTopBarActions
+        botId={parsedSpace.id}
         layout={activeSpaceLayout}
-        botMeta={activeBotMeta}
-        pendingCloseTerminal={pendingCloseTerminalProp}
-        onDismissCloseTerminal={() => {
-          setPendingCloseTerminal(null);
-        }}
-        onCloseTerminalViewOnly={handleCloseTerminalViewOnly}
-        onTerminateAndCloseTerminal={handleTerminateAndCloseTerminal}
         backgroundProcesses={activeSpaceBackgroundProcesses}
         onFocusBackgroundProcess={handleFocusBackgroundProcess}
         onStopBackgroundProcess={handleStopBackgroundProcess}
         onStopAllBackgroundProcesses={handleStopAllBackgroundProcesses}
-        onSelectTab={handleSelectSpaceTab}
-        onCloseTab={handleRequestCloseSpaceTab}
         onCreateTab={handleCreateSpaceTab}
-        onReorderTab={handleReorderSpaceTab}
-        onMoveTabAcrossPanes={handleMoveTabAcrossPanes}
         onToggleSplit={handleToggleSplit}
-        onFocusPane={handleFocusPane}
       />
     ) : undefined;
 
-  return (
-    <>
-      <AppShell
-        isBotsRoute={isBotsRoute}
-        appRail={
-          <AppRail route={route} pendingNeedsYouCount={pendingNeedsYouCount} />
-        }
-        tabBar={spaceTabBarNode}
-        sidebar={(props) => <Sidebar {...props} />}
-        statusBar={<ShellStatus sessionId={activeSessionId} />}
-        nonBotsContent={
-          isBotsRoute ? null : (
-            <div className="flex h-full min-h-0 flex-col">
-              <StageReadyBanner />
-              <div className="min-h-0 flex-1">{outlet}</div>
-            </div>
-          )
-        }
-      >
-        <div className="flex h-full min-h-0 flex-col">
-          <StageReadyBanner />
-          <div className="min-h-0 flex-1">{botsWorkspaceNode}</div>
-        </div>
-      </AppShell>
+  const topBarSessionMenuItems =
+    showingForegroundSession && resolvedForegroundSession
+      ? ({ close }: { close: () => void }) => (
+          <SessionTopBarMenuItems
+            session={resolvedForegroundSession}
+            onCloseMenu={close}
+            onOpenRename={() => {
+              setRenameSessionOpen(true);
+            }}
+            onOpenHandover={() => {
+              setHandoverSessionOpen(true);
+            }}
+            onRequestStopChild={() => {
+              setStopChildSessionOpen(true);
+            }}
+          />
+        )
+      : undefined;
 
-      <CommandPaletteDialog />
-      <NewBotDialog />
-      <AddProjectDialog />
-      <NewWorkflowDialog />
-      <ShortcutsDialog />
-      <UsageDialog />
-      <LiveDeckOverlay />
-      <NotificationHost />
-    </>
+  return (
+    <ChromeLiveApiContext.Provider value={shell?.api ?? null}>
+      <ProviderQuotaApiProvider api={shell?.api ?? null}>
+        <a
+          href="#composer"
+          onClick={(event) => {
+            event.preventDefault();
+            getOverlaysActions().requestFocusComposer();
+          }}
+          className="sr-only z-50 rounded-md bg-primary px-3 py-2 text-primary-foreground focus:not-sr-only focus:fixed focus:top-2 focus:left-2"
+        >
+          {pick({ zh: '跳到输入框', en: 'Skip to composer' })}
+        </a>
+
+        <div
+          data-testid="desktop-shell"
+          data-bot-floor=""
+          style={floorStyle}
+          className="flex h-full min-h-0 w-full overflow-hidden bg-floor text-foreground transition-colors duration-[220ms] motion-reduce:transition-none"
+        >
+          {!isSettingsRoute ? (
+            <LiveAppSidebar
+              bots={allBots}
+              sessions={allSessions}
+              allSessionsLoaded={!sessionsPending}
+              lockExpanded={quotaPopoverOpen}
+              onAnimationTransition={(phase) => {
+                setSidebarAnimating(phase === 'start');
+              }}
+              onSwitchHostProfile={switchProfile}
+              onAddHost={
+                openAddHost
+                  ? () => {
+                      openAddHost();
+                    }
+                  : undefined
+              }
+              quotaSlot={({ collapsed }) => (
+                <LiveProviderQuota
+                  collapsed={collapsed}
+                  activeProviderId={activeProviderId}
+                  onOpenChange={setQuotaPopoverOpen}
+                  onOpenSettingsUsage={() => {
+                    getOverlaysActions().openSettings('usage');
+                  }}
+                  onOpenProviderSettings={() => {
+                    getOverlaysActions().openSettings('engines');
+                  }}
+                />
+              )}
+            />
+          ) : null}
+
+          <div
+            className={cn(
+              'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden',
+              !isSettingsRoute && 'pr-[10px] pb-[10px]',
+            )}
+          >
+            {!isSettingsRoute ? (
+              <LiveTopBar
+                hasLeadingSidebar
+                bots={allBots}
+                allBotsLoaded={!botsPending}
+                sessions={allSessions}
+                allSessionsLoaded={!sessionsPending}
+                routeSession={resolvedForegroundSession}
+                routeBot={routeBotDetail ?? null}
+                actionsSlot={topBarActionsSlot}
+                sessionMenuItems={topBarSessionMenuItems}
+              />
+            ) : null}
+
+            <main
+              data-landmark="main"
+              className={cn(
+                'relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden',
+                !isSettingsRoute &&
+                  'rounded-[var(--radius-paper)] bg-paper shadow-[var(--paper-lift)]',
+              )}
+            >
+              {!isSettingsRoute ? <StageReadyBanner /> : null}
+
+              {/* 会话分屏工作台恒定树位置保活：离开 /s/:sessionId（含进入 /settings）时置 w-0 h-0 inert 零销毁 */}
+              <div
+                ref={keptSessionHostRef}
+                data-testid="bots-workspace-pane"
+                aria-hidden={!showingForegroundSession || undefined}
+                className={
+                  showingForegroundSession
+                    ? 'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden'
+                    : 'pointer-events-none h-0 w-0 overflow-hidden'
+                }
+              >
+                <PaneActiveContext.Provider value={showingForegroundSession}>
+                  {sessionWorkbenchNode}
+                </PaneActiveContext.Provider>
+              </div>
+
+              {!showingForegroundSession ? (
+                <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+                  {outlet}
+                </div>
+              ) : null}
+            </main>
+          </div>
+        </div>
+
+        <SessionActionDialogs
+          session={resolvedForegroundSession}
+          renameOpen={renameSessionOpen}
+          onRenameOpenChange={setRenameSessionOpen}
+          handoverOpen={handoverSessionOpen}
+          onHandoverOpenChange={setHandoverSessionOpen}
+          stopChildOpen={stopChildSessionOpen}
+          onStopChildOpenChange={setStopChildSessionOpen}
+        />
+        <PendingCloseTerminalDialog
+          pendingCloseTerminal={pendingCloseTerminalProp}
+          onDismiss={() => {
+            setPendingCloseTerminal(null);
+          }}
+          onCloseViewOnly={handleCloseTerminalViewOnly}
+          onTerminateAndClose={handleTerminateAndCloseTerminal}
+        />
+
+        <CommandPaletteDialog />
+        <NewBotDialog />
+        <AddProjectDialog />
+        <NewWorkflowDialog />
+        <ShortcutsDialog />
+        <LiveDeckOverlay />
+        <NotificationHost />
+      </ProviderQuotaApiProvider>
+    </ChromeLiveApiContext.Provider>
   );
 }

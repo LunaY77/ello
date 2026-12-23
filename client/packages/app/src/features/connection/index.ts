@@ -1,14 +1,3 @@
-export {
-  AgyQuotaChip,
-  type AgyQuotaChipProps,
-} from './components/AgyQuotaChip';
-export {
-  AgyQuotaPopover,
-  AgyQuotaPopoverPanel,
-  type AgyQuotaPopoverPanelProps,
-  type AgyQuotaPopoverProps,
-  type QuotaDisplayMode,
-} from './components/AgyQuotaPopover';
 export { ConnectionBanner } from './components/ConnectionBanner';
 export {
   ConnectionGate,
@@ -21,7 +10,6 @@ export {
   type HostSwitcherProps,
   type HostVisualStatus,
 } from './components/HostSwitcher';
-export { ShellStatus } from './components/ShellStatus';
 export {
   ChangeSyncBridge,
   type ChangeListener,

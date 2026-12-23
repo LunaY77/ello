@@ -79,7 +79,7 @@ function BrowserCommentsBarHost({
 }
 
 const meta: Meta<typeof BrowserCommentsBarHost> = {
-  title: 'Features/Session/BrowserCommentsBar',
+  title: 'Session/BrowserCommentsBar',
   component: BrowserCommentsBarHost,
   parameters: { layout: 'centered' },
 };

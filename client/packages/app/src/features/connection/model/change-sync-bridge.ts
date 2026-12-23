@@ -669,6 +669,18 @@ export class ChangeSyncBridge {
         }
         case 'bot': {
           needsBootstrap = true;
+          if (op === 'deleted') {
+            void qc.cancelQueries({ queryKey: queryKeys.botDetail(id) });
+            qc.removeQueries({
+              queryKey: queryKeys.botDetail(id),
+              type: 'inactive',
+            });
+            this.#filterPagedLists(['bots'], (b) => b.id !== id);
+            void qc.invalidateQueries({ queryKey: ['bots'] });
+            void qc.invalidateQueries({ queryKey: queryKeys.botFolders() });
+            void qc.invalidateQueries({ queryKey: ['sessions'] });
+            break;
+          }
           if (isUpdateOp && Object.keys(payload).length > 0) {
             this.#patchPagedLists<Bot>(['bots'], (b) =>
               b.id === id ? patchBotRecord(b, payload, revision) : b,

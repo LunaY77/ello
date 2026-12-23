@@ -45,13 +45,6 @@ export {
   type SessionThumbnailState,
 } from './components/overview';
 export {
-  BotFolderRow,
-  InlineFolderCreateRow,
-  type BotFolderRowProps,
-  type InlineFolderCreateRowProps,
-} from './components/BotFolderRow';
-export { BotRow, type BotRowProps } from './components/BotRow';
-export {
   CreateWorktreeDialog,
   type CreateWorktreeDialogProps,
 } from './components/CreateWorktreeDialog';
@@ -94,12 +87,6 @@ export {
   ResetHomeChatDialog,
   type ResetHomeChatDialogProps,
 } from './components/ResetHomeChatDialog';
-export {
-  SessionRow,
-  type SessionRowPatch,
-  type SessionRowProps,
-} from './components/SessionRow';
-export { Sidebar, type SidebarProps } from './components/Sidebar';
 export {
   useWorkbenchWorktreesStore,
   type CreateWorktreesInput,

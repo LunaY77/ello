@@ -16,7 +16,7 @@ import type {
 } from './bot-config-types';
 import { BotConfigView } from './BotConfigView';
 
-import { useRedesignI18n } from '@/components/layouts/redesign';
+import { useChromeI18n } from '@/components/layouts/chrome';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -103,7 +103,7 @@ function NewTopicNoteDialog({
   onOpenChange,
   onSubmit,
 }: NewTopicNoteDialogProps) {
-  const { pick } = useRedesignI18n();
+  const { pick } = useChromeI18n();
   const uid = useId();
   const [slug, setSlug] = useState('');
   const [type, setType] = useState<MemoryType>('project');
@@ -365,7 +365,7 @@ export function LiveBotConfigView({
   onOpenGlobalConnectors,
   className,
 }: LiveBotConfigViewProps) {
-  const { pick } = useRedesignI18n();
+  const { pick } = useChromeI18n();
   const navigate = useNavigate();
   const [newTopicOpen, setNewTopicOpen] = useState(false);
 

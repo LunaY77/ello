@@ -71,7 +71,7 @@ function formatSkillSource(
  * Bots 与技能概览：
  * - 统一侧栏与页头命名（Bots 与技能 / Bots & Skills）；
  * - 支持 Bots 列表（可点击直达 Bot 主聊页，隐藏不可变 ID、原始枚举与 `@` 前缀）与真实 `GET /v1/skills` 技能目录切换；
- * - AppRail `More → Skills` 携带 `?view=skills` 时直接落在 Skills 视图。
+ * - 携带 `?view=skills` 查询参数时直接落在 Skills 视图。
  */
 export function AgentsSection() {
   const { pick } = useI18n();

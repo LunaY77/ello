@@ -45,6 +45,7 @@ import { Button } from '@/components/ui/button';
 import { useConnection } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
 import {
+  captureBrowserFreezeFrame,
   captureDesktopBrowserScreenshot,
   closeDesktopBrowserTab,
   createDesktopBrowserTab,
@@ -318,6 +319,9 @@ export function BrowserTab({
   );
   const [overlayOpen, setOverlayOpen] = useState(false);
   const [tabReadySeq, setTabReadySeq] = useState(0);
+  const [freezeFrameDataUrl, setFreezeFrameDataUrl] = useState<string | null>(
+    null,
+  );
 
   const effectiveHandoffApi = useMemo<BrowserHandoffApi | null>(() => {
     if (handoffApiProp) return handoffApiProp;
@@ -539,10 +543,42 @@ export function BrowserTab({
 
   const recreatingRef = useRef(false);
   const boundsSchedulerRef = useRef<BrowserBoundsSyncScheduler | null>(null);
+  const freezeSeqRef = useRef(0);
+  const freezeCaptureInFlightRef = useRef(false);
+  const freezeFrameDataUrlRef = useRef<string | null>(null);
+  const wasNativeViewVisibleRef = useRef(false);
+  const freezeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const freezeRafRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    freezeFrameDataUrlRef.current = freezeFrameDataUrl;
+  }, [freezeFrameDataUrl]);
+
+  const clearFreezeTimers = useCallback(() => {
+    if (freezeTimerRef.current !== null) {
+      clearTimeout(freezeTimerRef.current);
+      freezeTimerRef.current = null;
+    }
+    if (freezeRafRef.current !== null) {
+      if (typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(freezeRafRef.current);
+      } else {
+        clearTimeout(
+          freezeRafRef.current as unknown as ReturnType<typeof setTimeout>,
+        );
+      }
+      freezeRafRef.current = null;
+    }
+  }, []);
 
   const dispatchBoundsToDesktop = useCallback(
     (nextBounds: BrowserBoundsTuple) => {
       if (!isElectronDesktop() || !tabCreatedRef.current) return;
+      if (freezeCaptureInFlightRef.current && !nextBounds.visible) {
+        // 本次隐藏被在途冻结捕获拦截未真正下发，清空调度器去重缓存防止后续 hideNow 被吞掉
+        boundsSchedulerRef.current?.resetLastSent();
+        return;
+      }
       void syncBrowserTabBounds(browserTabId, nextBounds).catch(
         (err: unknown) => {
           // 若后台隐藏保活池（6-LRU）回收了该视图，再次可见时按保留 URL 自动重建
@@ -647,7 +683,7 @@ export function BrowserTab({
             entry.target === currentHost &&
             (entry.contentRect.width <= 0 || entry.contentRect.height <= 0)
           ) {
-            scheduler.hideNow();
+            scheduler.hideNow({ force: true });
             return;
           }
         }
@@ -777,17 +813,130 @@ export function BrowserTab({
     mode,
   ]);
 
-  // 当浮层状态、空状态、错误态或路由激活态（usePaneActive）切换时，实时同步原生视图可见性与最新坐标
+  // 切换子标签或退出桌面模式时清空旧冻结帧与在途捕获序号，杜绝跨页残影
+  useEffect(() => {
+    freezeSeqRef.current += 1;
+    freezeCaptureInFlightRef.current = false;
+    freezeFrameDataUrlRef.current = null;
+    wasNativeViewVisibleRef.current = false;
+    clearFreezeTimers();
+    setFreezeFrameDataUrl(null);
+    return () => {
+      freezeSeqRef.current += 1;
+      freezeCaptureInFlightRef.current = false;
+      freezeFrameDataUrlRef.current = null;
+      clearFreezeTimers();
+    };
+  }, [browserTabId, clearFreezeTimers, mode]);
+
+  // 当浮层状态、空状态、错误态或路由激活态（usePaneActive）切换时，
+  // 若原生视图因侧栏 hover-peek、全局一叠、弹窗或菜单被临时遮挡，先经 Electron 40 冻结帧 IPC
+  // 捕获当前画面铺在宿主槽内再隐藏原生 WebContentsView，彻底杜绝穿模与黑屏闪烁。
   useEffect(() => {
     if (mode !== 'desktop') return;
     const scheduler = boundsSchedulerRef.current;
     if (!scheduler) return;
-    if (!nativeViewVisible) {
-      scheduler.hideNow();
+
+    if (nativeViewVisible) {
+      wasNativeViewVisibleRef.current = true;
+      freezeSeqRef.current += 1;
+      freezeCaptureInFlightRef.current = false;
+      freezeFrameDataUrlRef.current = null;
+      clearFreezeTimers();
+      scheduler.scheduleSettle({ minFrames: 4, stableFrames: 4 });
+      setFreezeFrameDataUrl(null);
       return;
     }
-    scheduler.scheduleSettle({ minFrames: 4, stableFrames: 4 });
-  }, [mode, nativeViewVisible]);
+
+    const occludedWhileStageShown =
+      paneActive &&
+      Boolean(effectiveUrl.trim()) &&
+      !loadError &&
+      (overlayOpen || nativeBrowserOccludedCount > 0);
+
+    // 同一轮遮挡期间若 overlayOpen 与 nativeBrowserOccludedCount 相继变更（如弹窗/命令面板挂载），
+    // 正在进行或已落帧的冻结捕获必须保持完整，绝不因二次副作用误取消或清空冻结帧。
+    if (
+      occludedWhileStageShown &&
+      (freezeCaptureInFlightRef.current ||
+        freezeFrameDataUrlRef.current !== null)
+    ) {
+      return;
+    }
+
+    const shouldCaptureFreeze =
+      wasNativeViewVisibleRef.current &&
+      occludedWhileStageShown &&
+      isElectronDesktop() &&
+      tabCreatedRef.current &&
+      typeof window.elloDesktop?.captureBrowserFreezeFrame === 'function';
+
+    wasNativeViewVisibleRef.current = false;
+    freezeSeqRef.current += 1;
+    const captureSeq = freezeSeqRef.current;
+    clearFreezeTimers();
+
+    if (!shouldCaptureFreeze) {
+      freezeCaptureInFlightRef.current = false;
+      if (!occludedWhileStageShown) {
+        freezeFrameDataUrlRef.current = null;
+        setFreezeFrameDataUrl(null);
+      }
+      scheduler.hideNow({ force: true });
+      return;
+    }
+
+    freezeCaptureInFlightRef.current = true;
+    const finalizeHide = () => {
+      if (
+        !mountedRef.current ||
+        freezeSeqRef.current !== captureSeq ||
+        nativeViewVisibleRef.current
+      ) {
+        return;
+      }
+      freezeCaptureInFlightRef.current = false;
+      clearFreezeTimers();
+      boundsSchedulerRef.current?.hideNow({ force: true });
+    };
+
+    // 渲染侧兜底超时（与主进程 250ms 冻结帧预算对齐），防止异常通道悬挂或 rAF 暂停导致原生视图未隐藏
+    freezeTimerRef.current = setTimeout(finalizeHide, 280);
+
+    void captureBrowserFreezeFrame(browserTabId).then((frame) => {
+      if (
+        !mountedRef.current ||
+        freezeSeqRef.current !== captureSeq ||
+        nativeViewVisibleRef.current
+      ) {
+        return;
+      }
+      if (frame?.dataUrl) {
+        freezeFrameDataUrlRef.current = frame.dataUrl;
+        setFreezeFrameDataUrl(frame.dataUrl);
+        if (typeof requestAnimationFrame === 'function') {
+          freezeRafRef.current = requestAnimationFrame(() => {
+            freezeRafRef.current = null;
+            finalizeHide();
+          });
+        } else {
+          finalizeHide();
+        }
+        return;
+      }
+      finalizeHide();
+    });
+  }, [
+    browserTabId,
+    clearFreezeTimers,
+    effectiveUrl,
+    loadError,
+    mode,
+    nativeBrowserOccludedCount,
+    nativeViewVisible,
+    overlayOpen,
+    paneActive,
+  ]);
 
   // 原生视图建页/重建就绪后强制刷新一次最新坐标，消除建页异步窗口期内发生的布局偏移
   useEffect(() => {
@@ -1733,6 +1882,7 @@ export function BrowserTab({
           devServers={devServers}
           agentCursor={liveCursor}
           headlessSnapshot={headlessSnapshot}
+          freezeFrameDataUrl={freezeFrameDataUrl}
           onJumpToUrl={(targetUrl) => {
             startNavigation(targetUrl, { pushHistory: true });
           }}

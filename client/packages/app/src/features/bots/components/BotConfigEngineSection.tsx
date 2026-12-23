@@ -17,7 +17,7 @@ import {
   ModelCommandPicker,
 } from './BotConfigCommandPickers';
 
-import { useRedesignI18n } from '@/components/layouts/redesign';
+import { useChromeI18n } from '@/components/layouts/chrome';
 import { cn } from '@/utils/cn';
 
 const DEFAULT_SUPPORTED_EFFORTS: readonly BotConfigEffortStop[] = [
@@ -64,7 +64,7 @@ export function BotConfigEngineSection({
   savedVisible = false,
   onUpdateProfile,
 }: BotConfigEngineSectionProps) {
-  const { pick } = useRedesignI18n();
+  const { pick } = useChromeI18n();
 
   const [harnessOpen, setHarnessOpen] = useState(initialHarnessPickerOpen);
   const [modelOpen, setModelOpen] = useState(

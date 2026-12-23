@@ -11,10 +11,9 @@ export type Dialog =
   | 'new-bot'
   | 'add-project'
   | 'new-workflow'
-  | 'usage'
   | null;
 
-/** 全页设置的分区标识。 */
+/** 全页设置的分区标识（工作台 7 项 + 服务与用量 6 项）。 */
 export const SETTINGS_TABS = [
   'general',
   'appearance',
@@ -23,6 +22,7 @@ export const SETTINGS_TABS = [
   'shortcuts',
   'search',
   'engines',
+  'usage',
   'models',
   'agents',
   'notifications',
@@ -119,7 +119,7 @@ export interface OverlaysActions {
   clearBrowserNavRequest: (nonce: number) => void;
   /** 请求关闭当前焦点分屏激活的非钉死标签页（供 `RootRoute` 消费）。 */
   requestCloseActiveTab: () => void;
-  /** 请求聚焦当前 Bots 路由下的主输入框 `#composer`（供 `AppShell` 消费）。 */
+  /** 请求聚焦当前 Bots 路由下的主输入框 `#composer`（供 `RootRoute` 消费）。 */
   requestFocusComposer: () => void;
   /** 请求打开当前工作区的 Worktree 选择器或添加项目弹窗（供 `RootRoute` 消费）。 */
   requestOpenWorktreePicker: () => void;

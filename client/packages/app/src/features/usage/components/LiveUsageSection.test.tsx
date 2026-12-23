@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { LiveUsageSection } from './LiveUsageSection';
 
-import { RedesignLocaleContext } from '@/components/layouts/redesign';
+import { ChromeLocaleContext } from '@/components/layouts/chrome';
 import type { UsageReportWithModels, UsageWindow } from '@/lib/api';
 import { getOverlaysState, resetOverlaysState } from '@/store/overlays';
 import { getPrefsActions } from '@/store/prefs';
@@ -575,9 +575,9 @@ describe('LiveUsageSection (live GET /v1/usage wiring tests)', () => {
     });
 
     const rendered = renderWithProviders(
-      <RedesignLocaleContext.Provider value="en">
+      <ChromeLocaleContext.Provider value="en">
         <LiveUsageSection />
-      </RedesignLocaleContext.Provider>,
+      </ChromeLocaleContext.Provider>,
       { shell },
     );
 

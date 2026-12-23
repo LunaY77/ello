@@ -15,7 +15,7 @@ import {
   usageHarnessColor,
 } from './usage-view-helpers';
 
-import { useRedesignI18n } from '@/components/layouts/redesign';
+import { useChromeI18n } from '@/components/layouts/chrome';
 import { HARNESS_UI_META } from '@/lib/composer';
 import { cn } from '@/utils/cn';
 
@@ -39,7 +39,7 @@ export function UsageTrendCard({
   metric,
   onMetricChange,
 }: UsageTrendCardProps) {
-  const { locale, t, pick } = useRedesignI18n();
+  const { locale, t, pick } = useChromeI18n();
   const rawId = useId();
   const gradPrefix = rawId.replace(/[^a-zA-Z0-9_-]/g, '');
   const [hoveredDayIdx, setHoveredDayIdx] = useState<number | null>(null);

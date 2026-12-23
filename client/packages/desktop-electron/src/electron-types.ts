@@ -13,10 +13,10 @@ export type { DesktopLocale };
 export const DARK_WINDOW_BACKGROUND_COLOR = '#0a0a0b';
 export const LIGHT_WINDOW_BACKGROUND_COLOR = '#ffffff';
 
-/** `RedesignTopBar` 与 `RedesignSidebar` 顶部拖拽安全带高度（px）。 */
+/** `TopBar` 与 `AppSidebar` 顶部拖拽安全带高度（px）。 */
 export const MAC_TOPBAR_HEIGHT_PX = 44;
 
-/** 收起态左侧栏宽度（px），右侧紧接 `RedesignTopBar` 内 `x = 76px` 起的 `ToggleSidebarButton`。 */
+/** 收起态左侧栏宽度（px），右侧紧接 `TopBar` 内 `x = 76px` 起的 `ToggleSidebarButton`。 */
 export const MAC_COLLAPSED_SIDEBAR_WIDTH_PX = 72;
 
 /**

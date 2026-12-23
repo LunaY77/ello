@@ -7,6 +7,7 @@ import {
   within,
 } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useState } from 'react';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { toast } from 'sonner';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -15,7 +16,12 @@ import BotRoute from './Bot';
 import IndexRoute from './Index';
 import RootRoute from './Root';
 import SessionRoute from './Session';
+import {
+  SessionActionDialogs,
+  SessionTopBarMenuItems,
+} from './SessionTopBarActions';
 import { SessionWorkbench } from './SessionWorkbench';
+import SettingsRoute from './Settings';
 
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { paths } from '@/config/paths';
@@ -36,7 +42,11 @@ import type {
 import { registerNavigator } from '@/lib/navigation';
 import { isMac } from '@/lib/platform';
 import { getComposerDraftsActions } from '@/store/composer-drafts';
-import { getOverlaysActions, resetOverlaysState } from '@/store/overlays';
+import {
+  getOverlaysActions,
+  getOverlaysState,
+  resetOverlaysState,
+} from '@/store/overlays';
 import { getPrefsActions, getPrefsState } from '@/store/prefs';
 import {
   botSpaceKey,
@@ -783,5 +793,398 @@ describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
       unregister();
       window.location.hash = '';
     }
+  });
+
+  it('wires LiveAppSidebar + LiveTopBar + LiveProviderQuota, syncs [data-bot-floor], and routes to embedded /settings/usage', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const shell = createTestShell(backend);
+    getPrefsActions().saveConnection({
+      source: 'local',
+      baseUrl: TEST_BASE_URL,
+    });
+    getPrefsActions().setBotFloorEnabled(true);
+
+    const devLeadId = SEED_BOT_IDS.devLead;
+    const homeSessionId = backend.bots.find(
+      (b) => b.id === devLeadId,
+    )?.home_session_id;
+    if (!homeSessionId) throw new Error('expected devLead home_session_id');
+
+    const router = createMemoryRouter(
+      [
+        {
+          path: paths.root.path,
+          element: (
+            <TooltipProvider>
+              <ConnectionProvider
+                credentials={shell.credentials}
+                shellOptions={shell.shellOptions}
+              >
+                <RootRoute />
+              </ConnectionProvider>
+            </TooltipProvider>
+          ),
+          children: [
+            { index: true, element: <IndexRoute /> },
+            { path: paths.bot.path, element: <BotRoute /> },
+            { path: paths.session.path, element: <SessionRoute /> },
+            { path: paths.settings.path, element: <SettingsRoute /> },
+          ],
+        },
+      ],
+      { initialEntries: ['/'] },
+    );
+
+    const unregister = registerNavigator(
+      (to, options) => void router.navigate(to, options),
+    );
+
+    try {
+      const view = render(<RouterProvider router={router} />);
+
+      // Main shell mounts LiveAppSidebar + LiveTopBar + LiveProviderQuota
+      expect(await screen.findByTestId('chrome-sidebar')).toBeInTheDocument();
+      expect(screen.getByTestId('chrome-topbar')).toBeInTheDocument();
+      expect(
+        await screen.findByTestId('provider-quota-trigger-expanded'),
+      ).toBeInTheDocument();
+
+      // Floor tint activates when entering a Bot workspace (/b/:botId or /s/:sessionId)
+      const floorRoot =
+        view.container.querySelector<HTMLElement>('[data-bot-floor]');
+      expect(floorRoot).not.toBeNull();
+      expect(floorRoot?.style.getPropertyValue('--bot-chroma')).toBe('0');
+
+      await act(async () => {
+        await router.navigate(`/s/${homeSessionId}`);
+      });
+      await waitFor(() => {
+        expect(
+          Number(floorRoot?.style.getPropertyValue('--bot-chroma') || '0'),
+        ).toBeGreaterThan(0);
+      });
+      expect(screen.getByTestId('workbench-open-file')).toBeInTheDocument();
+      expect(screen.getByTestId('workbench-open-terminal')).toBeInTheDocument();
+      expect(screen.getByTestId('workbench-open-browser')).toBeInTheDocument();
+      expect(screen.getByTestId('space-split-toggle')).toBeInTheDocument();
+
+      // Disabling Bot floor tint zeroes --bot-chroma immediately
+      act(() => {
+        getPrefsActions().setBotFloorEnabled(false);
+      });
+      await waitFor(() => {
+        expect(floorRoot?.style.getPropertyValue('--bot-chroma')).toBe('0');
+      });
+      act(() => {
+        getPrefsActions().setBotFloorEnabled(true);
+      });
+
+      // Opening provider quota popover -> "View details" navigates directly to /settings/usage
+      await user.click(screen.getByTestId('provider-quota-trigger-expanded'));
+      const openUsageBtn = await screen.findByTestId(
+        'provider-quota-open-usage',
+      );
+      await user.click(openUsageBtn);
+
+      await waitFor(() => {
+        expect(router.state.location.pathname).toBe('/settings/usage');
+      });
+      expect(await screen.findByTestId('usage-section')).toBeInTheDocument();
+    } finally {
+      unregister();
+    }
+  });
+
+  it('SessionTopBarMenuItems hides handoff on empty Home session and opens secondary terminal without fabricating CLI resume commands', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const shell = createTestShell(backend);
+
+    const emptyHome = backend.addSession({
+      id: 'sess-menu-empty-home',
+      title: 'Home',
+      session_kind: 'home',
+      latest_seq: 0,
+    });
+    const { unmount: unmountEmptyHome } = renderWithProviders(
+      <div role="menu">
+        <SessionTopBarMenuItems
+          session={emptyHome}
+          onCloseMenu={vi.fn()}
+          onOpenRename={vi.fn()}
+          onOpenHandover={vi.fn()}
+          onRequestStopChild={vi.fn()}
+        />
+      </div>,
+      { shell },
+    );
+    expect(screen.queryByTestId('handoff-trigger')).toBeNull();
+    unmountEmptyHome();
+
+    const cliSession = backend.addSession({
+      id: 'sess-menu-cli-resume',
+      title: 'CLI 接力',
+      cli_resume_command: 'claude --resume ext_conv_99',
+    });
+    const { unmount: unmountCli } = renderWithProviders(
+      <div role="menu">
+        <SessionTopBarMenuItems
+          session={cliSession}
+          onCloseMenu={vi.fn()}
+          onOpenRename={vi.fn()}
+          onOpenHandover={vi.fn()}
+          onRequestStopChild={vi.fn()}
+        />
+      </div>,
+      { shell },
+    );
+    await user.click(screen.getByTestId('continue-in-terminal-btn'));
+    expect(getPrefsState().rightPanel.open).toBe(false);
+    expect(
+      getWorkbenchState().spacesByKey[botSpaceKey(cliSession.bot_id)]?.secondary
+        ?.tabs[0]?.kind,
+    ).toBe('terminal');
+    unmountCli();
+
+    const clipboardSpy = vi
+      .spyOn(navigator.clipboard, 'writeText')
+      .mockResolvedValue(undefined);
+    const noCliResumeSession = backend.addSession({
+      id: 'sess-menu-no-cli-cmd',
+      title: '无外部 CLI 命令的项目会话',
+      worktree_id: 'wt-ello-main',
+      cli_resume_command: null,
+    });
+    renderWithProviders(
+      <div role="menu">
+        <SessionTopBarMenuItems
+          session={noCliResumeSession}
+          onCloseMenu={vi.fn()}
+          onOpenRename={vi.fn()}
+          onOpenHandover={vi.fn()}
+          onRequestStopChild={vi.fn()}
+        />
+      </div>,
+      { shell },
+    );
+    await user.click(screen.getByTestId('continue-in-terminal-btn'));
+    expect(clipboardSpy).not.toHaveBeenCalled();
+    expect(getPrefsState().rightPanel.open).toBe(false);
+    clipboardSpy.mockRestore();
+  });
+
+  it('SessionTopBarMenuItems + SessionActionDialogs support child delegation parent jump and stop confirmation', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const shell = createTestShell(backend);
+    const parent = backend.addSession({
+      id: 'sess-parent-stop',
+      title: '整理 PDF',
+    });
+    const childSeed = backend.addSession({
+      id: 'sess-child-stop',
+      title: '子任务',
+      parent_session_id: parent.id,
+      session_kind: 'delegation',
+    });
+    backend.startRun(childSeed.id, 'run-child-stop');
+    const child = backend.session(childSeed.id);
+    if (!child) throw new Error('expected running child session');
+
+    const onRequestStopChild = vi.fn();
+    const { unmount } = renderWithProviders(
+      <div role="menu">
+        <SessionTopBarMenuItems
+          session={child}
+          onCloseMenu={vi.fn()}
+          onOpenRename={vi.fn()}
+          onOpenHandover={vi.fn()}
+          onRequestStopChild={onRequestStopChild}
+        />
+      </div>,
+      { shell },
+    );
+
+    expect(
+      await screen.findByTestId('session-menu-parent'),
+    ).toBeInTheDocument();
+    await user.click(screen.getByTestId('session-menu-stop-child'));
+    expect(onRequestStopChild).toHaveBeenCalledTimes(1);
+    unmount();
+
+    const onStopChildOpenChange = vi.fn();
+    renderWithProviders(
+      <SessionActionDialogs
+        session={child}
+        renameOpen={false}
+        onRenameOpenChange={vi.fn()}
+        handoverOpen={false}
+        onHandoverOpenChange={vi.fn()}
+        stopChildOpen
+        onStopChildOpenChange={onStopChildOpenChange}
+      />,
+      { shell },
+    );
+
+    const dialog = await screen.findByRole('dialog');
+    await user.click(within(dialog).getByRole('button', { name: '停止' }));
+    await waitFor(() => {
+      expect(
+        backend.requests.some(
+          (req) =>
+            req.method === 'POST' &&
+            req.path === `/v1/sessions/${child.id}/stop`,
+        ),
+      ).toBe(true);
+    });
+  });
+
+  it('preserves persisted botFloor tint without flashing to neutral during cold-boot query hydration on /b/:botId', async () => {
+    const backend = new FakeBackend();
+    const shell = createTestShell(backend);
+    const origFetch = shell.shellOptions.fetch;
+    if (!origFetch) throw new Error('expected shell fetch');
+
+    let releaseBotQueries!: () => void;
+    const botQueriesGate = new Promise<void>((resolve) => {
+      releaseBotQueries = resolve;
+    });
+
+    shell.shellOptions.fetch = async (input, init) => {
+      const url = new URL(
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url,
+      );
+      if (url.pathname.startsWith('/v1/bots')) {
+        await botQueriesGate;
+      }
+      return origFetch(input, init);
+    };
+
+    getPrefsActions().saveConnection({
+      source: 'local',
+      baseUrl: TEST_BASE_URL,
+    });
+    getPrefsActions().setBotFloorEnabled(true);
+    getPrefsActions().setBotFloorHue(192, 0.9);
+
+    const botId = SEED_BOT_IDS.devLead;
+    const router = createMemoryRouter(
+      [
+        {
+          path: paths.root.path,
+          element: (
+            <TooltipProvider>
+              <ConnectionProvider
+                credentials={shell.credentials}
+                shellOptions={shell.shellOptions}
+              >
+                <RootRoute />
+              </ConnectionProvider>
+            </TooltipProvider>
+          ),
+          children: [
+            { index: true, element: <IndexRoute /> },
+            { path: paths.bot.path, element: <BotRoute /> },
+          ],
+        },
+      ],
+      { initialEntries: [`/b/${botId}`] },
+    );
+
+    const unregister = registerNavigator(
+      (to, options) => void router.navigate(to, options),
+    );
+
+    try {
+      const view = render(<RouterProvider router={router} />);
+      const floorRoot =
+        view.container.querySelector<HTMLElement>('[data-bot-floor]');
+      expect(floorRoot).not.toBeNull();
+
+      // 冷启动查询尚在 pending 期间：必须保持 theme-boot.js 恢复的色相与色度，绝不归零并覆写偏好
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(getPrefsState().botFloor).toEqual({
+        enabled: true,
+        hue: 192,
+        chroma: 0.9,
+      });
+      expect(floorRoot?.style.getPropertyValue('--bot-hue')).toBe('192');
+      expect(floorRoot?.style.getPropertyValue('--bot-chroma')).toBe('0.9');
+
+      // 放行查询：解析出真实 Bot 后平滑收敛至目标 Bot 色相，且离开 Bot 路由回 / 后归零
+      releaseBotQueries();
+      expect(
+        await screen.findByTestId('bot-overview-page'),
+      ).toBeInTheDocument();
+      await waitFor(() => {
+        expect(
+          Number(floorRoot?.style.getPropertyValue('--bot-chroma') || '0'),
+        ).toBeGreaterThan(0);
+      });
+
+      await act(async () => {
+        await router.navigate('/');
+      });
+      await waitFor(() => {
+        expect(floorRoot?.style.getPropertyValue('--bot-chroma')).toBe('0');
+      });
+    } finally {
+      releaseBotQueries();
+      unregister();
+    }
+  });
+
+  it('SessionActionDialogs releases nativeBrowserOccludedCount and resets open flags when session becomes null', async () => {
+    const backend = new FakeBackend();
+    const shell = createTestShell(backend);
+    const initialSession = backend.addSession({
+      id: 'sess-occlusion-reset',
+      title: '遮罩对称测试',
+    });
+
+    const onRenameOpenChange = vi.fn();
+    const onHandoverOpenChange = vi.fn();
+    const onStopChildOpenChange = vi.fn();
+    let clearSession!: () => void;
+
+    function DialogHarness() {
+      const [activeSession, setActiveSession] = useState<
+        typeof initialSession | null
+      >(initialSession);
+      clearSession = () => {
+        setActiveSession(null);
+      };
+      return (
+        <SessionActionDialogs
+          session={activeSession}
+          renameOpen
+          onRenameOpenChange={onRenameOpenChange}
+          handoverOpen={false}
+          onHandoverOpenChange={onHandoverOpenChange}
+          stopChildOpen={false}
+          onStopChildOpenChange={onStopChildOpenChange}
+        />
+      );
+    }
+
+    renderWithProviders(<DialogHarness />, { shell });
+
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
+
+    act(() => {
+      clearSession();
+    });
+
+    await waitFor(() => {
+      expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+      expect(onRenameOpenChange).toHaveBeenCalledWith(false);
+    });
   });
 });

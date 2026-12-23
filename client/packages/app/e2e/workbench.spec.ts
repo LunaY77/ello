@@ -1,6 +1,10 @@
 import { expect, test } from '@playwright/test';
 
-import { connectToShell, openBotHistoryChat } from './connect-helper';
+import {
+  connectToShell,
+  openBotHistoryChat,
+  switchLocaleViaSettings,
+} from './connect-helper';
 import {
   DEFAULT_WORKSPACE_FILES,
   seedStandardWorkspace,
@@ -60,30 +64,42 @@ test('home inbox, @Bot dispatch, and synchronized Bot × Project sidebar', async
   await connectToShell(page, server.url, server.token);
 
   await expect(page.getByTestId('all-bots-canvas')).toBeVisible();
-  await expect(page.getByTestId('top-chrome-left')).toContainText('Ello');
-  const nav = page.getByRole('navigation', { name: 'Bots' });
-  await expect(nav.getByText('Dev Lead').first()).toBeVisible();
+  await expect(page.getByTestId('chrome-sidebar')).toBeVisible();
+  await expect(page.getByTestId('chrome-topbar')).toBeVisible();
+  const botsSection = page.getByTestId('chrome-bots-section');
+  await expect(botsSection.getByText('Dev Lead').first()).toBeVisible();
 
-  // Open historical sessions from Bot overview -> they appear in left sidebar as open workspace sessions
+  // Open historical sessions from Bot overview -> they appear in left sidebar as active Bot sessions
   await openBotHistoryChat(page, 'Dev Lead', 'wt-5-connectors');
   await openBotHistoryChat(page, 'Dev Lead', 'AgentCatalog 权限审查');
-  await expect(nav.getByText('AgentCatalog 权限审查').first()).toBeVisible();
-  await expect(nav.getByText('wt-5-connectors').first()).toBeVisible();
+  await expect(
+    botsSection
+      .locator('[data-testid^="chrome-bot-session-"]')
+      .filter({ hasText: 'AgentCatalog 权限审查' })
+      .first(),
+  ).toBeVisible();
+  await expect(
+    botsSection
+      .locator('[data-testid^="chrome-bot-session-"]')
+      .filter({ hasText: 'wt-5-connectors' })
+      .first(),
+  ).toBeVisible();
 
   await expect(page.getByRole('log', { name: '对话' })).toBeVisible();
   await expect(page.getByText(/AgentCatalog\.resolve/).first()).toBeVisible();
 
-  // Right-click open conversation row -> verify context menu opens
-  await nav.getByText('wt-5-connectors').first().click({ button: 'right' });
-  const menu = page.getByRole('menu');
-  await expect(menu.getByRole('menuitem', { name: /重命名/ })).toBeVisible();
-  await expect(menu.getByRole('menuitem', { name: /置顶/ })).toBeVisible();
-  await expect(menu.getByRole('menuitem', { name: /删除/ })).toBeVisible();
+  // Open TopBar session menu -> verify rename, handoff, and process noise items exist
+  await page.getByTestId('chrome-session-menu-trigger').click();
+  const menuPopover = page.getByTestId('chrome-session-menu-popover');
+  await expect(menuPopover).toBeVisible();
+  await expect(menuPopover.getByTestId('session-menu-rename')).toBeVisible();
+  await expect(menuPopover.getByTestId('handoff-trigger')).toBeVisible();
+  await expect(
+    menuPopover.getByTestId('noise-level-option-show_all'),
+  ).toBeVisible();
   await page.keyboard.press('Escape');
 
-  // Verify left resize handle exists and right inspector handle is absent
-  const leftHandle = page.getByRole('separator', { name: '调整侧栏宽度' });
-  await expect(leftHandle).toBeVisible();
+  // Verify fixed push sidebar has no drag resize separator for removed right inspector
   await expect(
     page.getByRole('separator', { name: '调整右侧栏宽度' }),
   ).toHaveCount(0);
@@ -201,7 +217,7 @@ test('conversation actions, Composer model/context popovers, split terminal, and
   await expect(page.getByText(/ELLO_PTY_42_PASSED/).last()).toBeVisible();
 
   // Zoom up to Bot overview -> Config tab -> SOUL.md preview & source editor
-  await page.getByTestId('workbench-bot-home-btn').click();
+  await page.getByTestId('chrome-zoom-bot-sessions').click();
   await expect(page.getByTestId('bot-overview-page')).toBeVisible();
   await page.getByTestId('bot-overview-tab-about').click();
   await expect(page.getByTestId('bot-config-view')).toBeVisible();
@@ -209,18 +225,17 @@ test('conversation actions, Composer model/context popovers, split terminal, and
   await page.getByTestId('soul-mode-source').click();
   await expect(page.getByTestId('soul-source-textarea')).toBeVisible();
 
-  // AppRail pages: Automations & Connectors + Locale switch via account popover
-  await page.getByTestId('rail-automations').click();
+  // Sidebar navigation: Automations & Connectors + Locale switch via Settings -> Appearance
+  await page.getByTestId('chrome-nav-automations').click();
   const nonBotsMain = page.getByRole('main');
   await expect(
     nonBotsMain
       .getByRole('list', { name: '工作流' })
       .getByText('每日技术早报', { exact: true }),
   ).toBeVisible();
-  await page.getByTestId('rail-connectors').click();
+  await page.getByTestId('chrome-nav-connectors').click();
   await expect(nonBotsMain.getByText(/长连接/)).toBeVisible();
-  await page.getByTestId('rail-account').click();
-  await page.getByRole('radio', { name: 'EN', exact: true }).click();
+  await switchLocaleViaSettings(page, 'en');
   await expect(page.getByRole('heading', { name: 'Connectors' })).toBeVisible();
 
   expect(failures).toEqual([]);
@@ -236,8 +251,7 @@ test('Radix Select and DND TimePickerInput have zero horizontal shift under pref
   await page.setViewportSize({ width: 1280, height: 720 });
   await connectToShell(page, server.url, server.token);
 
-  await page.getByTestId('rail-account').click();
-  await page.getByRole('button', { name: '设置…' }).click();
+  await page.getByTestId('chrome-open-settings').click();
   await expect(page.getByTestId('settings-page')).toBeVisible();
 
   // Verify reduced-motion does not attach a non-zero transition to body
@@ -265,7 +279,7 @@ test('Radix Select and DND TimePickerInput have zero horizontal shift under pref
   expect((selectAfterBox?.x ?? 0) - (selectBeforeBox?.x ?? 0)).toBe(0);
 
   // 2) Verify Notifications scheduled DND compact dual-column TimePickerInput
-  await page.getByTestId('settings-nav-notifications').click();
+  await page.getByTestId('chrome-settings-item-notifications').click();
   const scheduleToggle = page.locator('#dnd-schedule-enabled');
   await scheduleToggle.click();
 
@@ -295,5 +309,97 @@ test('Radix Select and DND TimePickerInput have zero horizontal shift under pref
   await expect(popover).toBeHidden();
   await expect(page.getByTestId('settings-page')).toBeVisible();
 
+  expect(failures).toEqual([]);
+});
+
+test('Four viewport widths (720 / 960 / 1280 / 1600px): push sidebar, TopBar breadcrumbs, and embedded Settings usage render with zero overflow or clipping', async ({
+  page,
+}) => {
+  server = await startGoServer({ workspaceFiles: DEFAULT_WORKSPACE_FILES });
+  await seedStandardWorkspace(server, { createAclSession: true });
+  const failures = trackBrowserErrors(page, server.url);
+
+  await page.setViewportSize({ width: 1280, height: 820 });
+  await connectToShell(page, server.url, server.token);
+  await openBotHistoryChat(page, 'Dev Lead', 'AgentCatalog 权限审查');
+
+  const widths = [720, 960, 1280, 1600] as const;
+
+  // 1. Session workbench + push sidebar + TopBar breadcrumbs across all 4 viewport widths
+  for (const width of widths) {
+    await page.setViewportSize({ width, height: 820 });
+    const sidebar = page.getByTestId('chrome-sidebar');
+    const topbar = page.getByTestId('chrome-topbar');
+    await expect(sidebar).toBeVisible();
+    await expect(topbar).toBeVisible();
+    await expect(page.getByTestId('chrome-zoom-bot-sessions')).toBeVisible();
+    await expect(page.getByTestId('chrome-zoom-session-title')).toBeVisible();
+
+    const metrics = await page.evaluate(() => {
+      const doc = document.documentElement;
+      const bar = document.querySelector<HTMLElement>(
+        '[data-testid="chrome-topbar"]',
+      );
+      const barRect = bar?.getBoundingClientRect();
+      return {
+        docOverflow: doc.scrollWidth - doc.clientWidth,
+        barOverflow: bar ? bar.scrollWidth - bar.clientWidth : 0,
+        barRight: barRect ? barRect.right : 0,
+        innerWidth: window.innerWidth,
+      };
+    });
+    expect(metrics.docOverflow).toBeLessThanOrEqual(1);
+    expect(metrics.barOverflow).toBeLessThanOrEqual(1);
+    expect(metrics.barRight).toBeLessThanOrEqual(metrics.innerWidth + 1);
+  }
+
+  // Toggle sidebar collapse <-> pin push transition cleanly at 1280px
+  await page.setViewportSize({ width: 1280, height: 820 });
+  await page.getByTestId('chrome-toggle-sidebar').first().click();
+  await expect(page.getByTestId('chrome-sidebar')).toHaveAttribute(
+    'data-visual-state',
+    'collapsed',
+  );
+  await page.getByTestId('chrome-toggle-sidebar').first().click();
+  await expect(page.getByTestId('chrome-sidebar')).toHaveAttribute(
+    'data-visual-state',
+    'pinned',
+  );
+
+  // 2. Embedded Settings (/settings/usage) across all 4 viewport widths
+  await page.getByTestId('chrome-open-settings').click();
+  await expect(page.getByTestId('settings-page')).toBeVisible();
+  await page.getByTestId('chrome-settings-item-usage').click();
+  await expect(page.getByTestId('usage-section')).toBeVisible();
+
+  const settingsViewportCases = [
+    { width: 720, expectedNavCount: 0 },
+    { width: 960, expectedNavCount: 1 },
+    { width: 1280, expectedNavCount: 1 },
+    { width: 1600, expectedNavCount: 1 },
+  ] as const;
+
+  for (const { width, expectedNavCount } of settingsViewportCases) {
+    await page.setViewportSize({ width, height: 820 });
+    await expect(page.getByTestId('chrome-settings-nav')).toHaveCount(
+      expectedNavCount,
+    );
+    await expect(page.getByTestId('usage-section')).toBeVisible();
+    const metrics = await page.evaluate(() => {
+      const doc = document.documentElement;
+      const pageEl = document.querySelector<HTMLElement>(
+        '[data-testid="settings-page"]',
+      );
+      return {
+        docOverflow: doc.scrollWidth - doc.clientWidth,
+        pageOverflow: pageEl ? pageEl.scrollWidth - pageEl.clientWidth : 0,
+      };
+    });
+    expect(metrics.docOverflow).toBeLessThanOrEqual(1);
+    expect(metrics.pageOverflow).toBeLessThanOrEqual(1);
+  }
+
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('settings-page')).toBeHidden();
   expect(failures).toEqual([]);
 });

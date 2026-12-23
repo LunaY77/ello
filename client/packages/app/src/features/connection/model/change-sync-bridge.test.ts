@@ -799,4 +799,126 @@ describe('ChangeSyncBridge state_changed delta handling', () => {
     bridge.stop();
     controller.abort();
   });
+
+  it('handles bot.deleted delta without triggering active per-bot 404 refetches while filtering paged lists and refreshing global queries', () => {
+    const backend = new FakeBackend();
+    const targetBot = backend.bots[0];
+    const survivorBot = backend.bots[1];
+    if (!targetBot || !survivorBot) {
+      throw new Error('expected at least 2 seeded bots');
+    }
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    // Seed global list and per-bot queries (active botDetail observer + inactive sub-queries)
+    queryClient.setQueryData(queryKeys.bots({ include_paused: true }), {
+      items: [targetBot, survivorBot],
+      has_more: false,
+      next_cursor: null,
+    });
+    queryClient.setQueryData(queryKeys.botDetail(targetBot.id), targetBot);
+    queryClient.setQueryData(queryKeys.botSoul(targetBot.id), {
+      content: '# Soul',
+      etag: 'etag-1',
+    });
+    queryClient.setQueryData(queryKeys.botMemoryIndex(targetBot.id), {
+      content: '# Memory',
+      etag: 'etag-2',
+    });
+
+    // Simulate an active observer on botDetail during the short window before route unmount
+    const activeBotDetailFetch = vi.fn(() => Promise.resolve(targetBot));
+    const unsubscribeObserver = queryClient
+      .getQueryCache()
+      .subscribe(() => undefined);
+    const activeQuery = queryClient.getQueryCache().build(queryClient, {
+      queryKey: queryKeys.botDetail(targetBot.id),
+      queryFn: activeBotDetailFetch,
+    });
+    const fakeObserver = {
+      onQueryUpdate: () => undefined,
+      options: { enabled: true },
+    } as never;
+    activeQuery.addObserver(fakeObserver);
+
+    const cancelSpy = vi.spyOn(queryClient, 'cancelQueries');
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+    let activeHandlers: GlobalStreamHandlers | null = null;
+    const controller = new AbortController();
+    const bridge = new ChangeSyncBridge({
+      api: createStubApi((handlers) => {
+        activeHandlers = handlers;
+      }),
+      queryClient,
+      signal: controller.signal,
+      visibility: {
+        hidden: () => false,
+        subscribe: () => () => undefined,
+      },
+      healthInterval: 0,
+      onUnauthorized: vi.fn(),
+    });
+    bridge.start();
+    const handlers = activeHandlers as GlobalStreamHandlers | null;
+    if (!handlers) throw new Error('expected global stream handlers');
+
+    handlers.onFrame({
+      kind: 'delta',
+      data: {
+        seq: 101,
+        event: 'entity.changed',
+        entity: 'bot',
+        entity_id: targetBot.id,
+        op: 'deleted',
+        revision: 2,
+        payload: {},
+        scope: { bot_id: targetBot.id },
+        at: '2026-12-23T10:00:00Z',
+      },
+    });
+
+    // 1. Per-bot queries are cancelled and NEVER invalidated (zero active 404 refetches)
+    expect(cancelSpy).toHaveBeenCalledWith({
+      queryKey: queryKeys.botDetail(targetBot.id),
+    });
+    expect(activeBotDetailFetch).not.toHaveBeenCalled();
+    const invalidatedPrefixes = invalidateSpy.mock.calls.map(
+      (call) => call[0]?.queryKey,
+    );
+    expect(invalidatedPrefixes).not.toContainEqual(
+      queryKeys.botDetail(targetBot.id),
+    );
+    expect(invalidatedPrefixes).not.toContainEqual(
+      queryKeys.botSoul(targetBot.id),
+    );
+    expect(invalidatedPrefixes).not.toContainEqual(
+      queryKeys.botMemoryIndex(targetBot.id),
+    );
+    expect(invalidatedPrefixes).not.toContainEqual(
+      queryKeys.botPromptPreview(targetBot.id),
+    );
+
+    // 2. Inactive per-bot sub-queries are removed while global lists drop the deleted bot & refresh
+    expect(
+      queryClient.getQueryData(queryKeys.botSoul(targetBot.id)),
+    ).toBeUndefined();
+    expect(
+      queryClient.getQueryData(queryKeys.botMemoryIndex(targetBot.id)),
+    ).toBeUndefined();
+    const filteredList = queryClient.getQueryData<{ items: { id: string }[] }>(
+      queryKeys.bots({ include_paused: true }),
+    );
+    expect(filteredList?.items.map((b) => b.id)).toEqual([survivorBot.id]);
+    expect(invalidatedPrefixes).toContainEqual(['bots']);
+    expect(invalidatedPrefixes).toContainEqual(queryKeys.botFolders());
+    expect(invalidatedPrefixes).toContainEqual(['sessions']);
+    expect(invalidatedPrefixes).toContainEqual(queryKeys.bootstrap());
+
+    activeQuery.removeObserver(fakeObserver);
+    unsubscribeObserver();
+    bridge.stop();
+    controller.abort();
+  });
 });

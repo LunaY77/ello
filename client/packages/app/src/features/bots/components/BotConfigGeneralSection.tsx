@@ -23,7 +23,7 @@ import {
   BotAvatar,
   normalizeBotAvatarPresetKey,
 } from '@/components/bot-avatar';
-import { useRedesignI18n } from '@/components/layouts/redesign';
+import { useChromeI18n } from '@/components/layouts/chrome';
 import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
 import { cn } from '@/utils/cn';
 
@@ -58,7 +58,7 @@ export function BotConfigGeneralSection({
   onUploadAvatar,
   onDeleteBot,
 }: BotConfigGeneralSectionProps) {
-  const { pick } = useRedesignI18n();
+  const { pick } = useChromeI18n();
   const uid = useId();
 
   const [avatarPopOpen, setAvatarPopOpen] = useState(false);

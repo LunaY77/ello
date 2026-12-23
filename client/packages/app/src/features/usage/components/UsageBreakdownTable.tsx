@@ -21,7 +21,7 @@ import {
 } from './usage-view-helpers';
 
 import { BotAvatar } from '@/components/bot-avatar';
-import { useRedesignI18n } from '@/components/layouts/redesign';
+import { useChromeI18n } from '@/components/layouts/chrome';
 import { cn } from '@/utils/cn';
 
 export interface UsageBreakdownTableProps {
@@ -51,7 +51,7 @@ export function UsageBreakdownTable({
   breakdownTab,
   onBreakdownTabChange,
 }: UsageBreakdownTableProps) {
-  const { locale, t, pick } = useRedesignI18n();
+  const { locale, t, pick } = useChromeI18n();
   const isCost = metric === 'cost';
 
   const sortedModels = useMemo(

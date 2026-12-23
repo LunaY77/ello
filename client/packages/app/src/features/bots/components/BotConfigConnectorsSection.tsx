@@ -10,7 +10,7 @@ import type {
 } from './bot-config-types';
 import { BotConfigBrandIcon } from './BotConfigBrandIcons';
 
-import { useRedesignI18n } from '@/components/layouts/redesign';
+import { useChromeI18n } from '@/components/layouts/chrome';
 import { cn } from '@/utils/cn';
 
 const SKILL_SOURCE_FILTERS: readonly {
@@ -48,7 +48,7 @@ export function BotConfigConnectorsSection({
   onOpenGlobalConnectors,
   onToggleSkill,
 }: BotConfigConnectorsSectionProps) {
-  const { pick } = useRedesignI18n();
+  const { pick } = useChromeI18n();
   const [sourceFilter, setSourceFilter] =
     useState<BotConfigSkillSourceFilter>('all');
   const [skillQuery, setSkillQuery] = useState('');

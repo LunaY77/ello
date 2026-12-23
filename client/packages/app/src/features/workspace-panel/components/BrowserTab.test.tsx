@@ -1734,4 +1734,297 @@ describe('BrowserTab', () => {
       screen.queryByTestId('browser-freeze-frame'),
     ).not.toBeInTheDocument();
   });
+
+  it('captures Electron freeze frame before hiding WebContentsView on occlusion and cancels stale captures on restore', async () => {
+    const { bridge } = installMockElectronBridge();
+    let resolveCapture:
+      | ((
+          value: { dataUrl: string; width: number; height: number } | null,
+        ) => void)
+      | null = null;
+    const captureBrowserFreezeFrame = vi.fn<
+      NonNullable<ElloDesktopBridge['captureBrowserFreezeFrame']>
+    >(
+      () =>
+        new Promise((resolve) => {
+          resolveCapture = resolve;
+        }),
+    );
+    bridge.captureBrowserFreezeFrame = captureBrowserFreezeFrame;
+
+    renderWithProviders(
+      <ControlledBrowserTab
+        sessionId="s1"
+        browserTabId="btab_freeze_live"
+        initialUrl="http://localhost:5173"
+      />,
+    );
+
+    await waitFor(() => {
+      expect(bridge.createBrowserTab).toHaveBeenCalledTimes(1);
+    });
+    await waitFor(() => {
+      expect(bridge.setBrowserTabBounds).toHaveBeenLastCalledWith(
+        'btab_freeze_live',
+        expect.objectContaining({ visible: true }),
+      );
+    });
+
+    // 1. 遮挡开始（如侧栏 hover-peek / 全局一叠 / 弹窗）：先触发冻结帧 IPC，在截图完成前保持原生视图未被提前隐藏
+    act(() => {
+      getOverlaysActions().pushNativeBrowserOcclusion();
+    });
+    await waitFor(() => {
+      expect(captureBrowserFreezeFrame).toHaveBeenCalledWith(
+        'btab_freeze_live',
+      );
+    });
+    expect(bridge.setBrowserTabBounds).toHaveBeenLastCalledWith(
+      'btab_freeze_live',
+      expect.objectContaining({ visible: true }),
+    );
+
+    // 2. 冻结帧返回：渲染静态冻结帧图并随后隐藏原生 WebContentsView
+    act(() => {
+      resolveCapture?.({
+        dataUrl: SAMPLE_PNG_DATA_URL,
+        width: 520,
+        height: 640,
+      });
+    });
+    expect(await screen.findByTestId('browser-freeze-frame')).toHaveAttribute(
+      'src',
+      SAMPLE_PNG_DATA_URL,
+    );
+    await waitFor(() => {
+      expect(bridge.setBrowserTabBounds).toHaveBeenLastCalledWith(
+        'btab_freeze_live',
+        expect.objectContaining({ visible: false }),
+      );
+    });
+
+    // 3. 解除遮挡：同步恢复原生 WebContentsView 并移除静态冻结帧
+    act(() => {
+      getOverlaysActions().popNativeBrowserOcclusion();
+    });
+    await waitFor(() => {
+      expect(bridge.setBrowserTabBounds).toHaveBeenLastCalledWith(
+        'btab_freeze_live',
+        expect.objectContaining({ visible: true }),
+      );
+    });
+    expect(screen.queryByTestId('browser-freeze-frame')).toBeNull();
+
+    // 4. 在途捕获未返回前就解除遮挡：迟到的捕获结果必须被忽略，绝不把已恢复的原生视图误隐藏
+    resolveCapture = null;
+    act(() => {
+      getOverlaysActions().pushNativeBrowserOcclusion();
+    });
+    await waitFor(() => {
+      expect(captureBrowserFreezeFrame).toHaveBeenCalledTimes(2);
+    });
+    act(() => {
+      getOverlaysActions().popNativeBrowserOcclusion();
+    });
+    act(() => {
+      resolveCapture?.({
+        dataUrl: SAMPLE_PNG_DATA_URL,
+        width: 520,
+        height: 640,
+      });
+    });
+    await waitFor(() => {
+      expect(bridge.setBrowserTabBounds).toHaveBeenLastCalledWith(
+        'btab_freeze_live',
+        expect.objectContaining({ visible: true }),
+      );
+    });
+    expect(screen.queryByTestId('browser-freeze-frame')).toBeNull();
+  });
+
+  it('force-hides WebContentsView when tab deactivates during an in-flight freeze capture even after a dropped layout hide', async () => {
+    const user = userEvent.setup();
+    const { bridge, setHostRect } = installMockElectronBridge();
+    let observedCallback: ResizeObserverCallback | null = null;
+    class MockResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        observedCallback = cb;
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    vi.stubGlobal('ResizeObserver', MockResizeObserver);
+
+    let resolveCapture:
+      | ((
+          value: { dataUrl: string; width: number; height: number } | null,
+        ) => void)
+      | null = null;
+    bridge.captureBrowserFreezeFrame = vi.fn<
+      NonNullable<ElloDesktopBridge['captureBrowserFreezeFrame']>
+    >(
+      () =>
+        new Promise((resolve) => {
+          resolveCapture = resolve;
+        }),
+    );
+
+    function Harness() {
+      const [active, setActive] = useState(true);
+      return (
+        <>
+          <button
+            type="button"
+            data-testid="deactivate-pane-btn"
+            onClick={() => {
+              setActive(false);
+            }}
+          >
+            deactivate
+          </button>
+          <PaneActiveContext.Provider value={active}>
+            <ControlledBrowserTab
+              sessionId="s1"
+              browserTabId="btab_freeze_switch"
+              initialUrl="http://localhost:5173"
+            />
+          </PaneActiveContext.Provider>
+        </>
+      );
+    }
+
+    try {
+      renderWithProviders(<Harness />);
+
+      await waitFor(() => {
+        expect(bridge.createBrowserTab).toHaveBeenCalledTimes(1);
+        expect(bridge.setBrowserTabBounds).toHaveBeenCalledTimes(2);
+        expect(bridge.setBrowserTabBounds).toHaveBeenLastCalledWith(
+          'btab_freeze_switch',
+          expect.objectContaining({ visible: true }),
+        );
+      });
+
+      // 1. 遮挡触发在途冻结捕获
+      act(() => {
+        getOverlaysActions().pushNativeBrowserOcclusion();
+      });
+      await waitFor(() => {
+        expect(bridge.captureBrowserFreezeFrame).toHaveBeenCalledTimes(1);
+      });
+
+      // 2. 捕获尚未返回时 ResizeObserver 报零尺寸触发中间隐藏（被在途保护拦截，但不能污染去重缓存）
+      const hostEl = document.querySelector('[data-browser-host]');
+      setHostRect({ left: 320, top: 84, width: 0, height: 600 });
+      act(() => {
+        const entry = {
+          target: hostEl,
+          contentRect: { width: 0, height: 600 },
+        } as unknown as ResizeObserverEntry;
+        observedCallback?.([entry], {} as ResizeObserver);
+      });
+
+      // 3. 在途期间直接切页（paneActive=false）：必须强制下发 visible: false，绝不被去重吞掉
+      await user.click(screen.getByTestId('deactivate-pane-btn'));
+      await waitFor(() => {
+        expect(bridge.setBrowserTabBounds).toHaveBeenLastCalledWith(
+          'btab_freeze_switch',
+          { x: 0, y: 0, width: 0, height: 0, visible: false },
+        );
+      });
+
+      // 4. 迟到的捕获返回也不得再污染状态
+      act(() => {
+        resolveCapture?.({
+          dataUrl: SAMPLE_PNG_DATA_URL,
+          width: 520,
+          height: 640,
+        });
+      });
+      expect(screen.queryByTestId('browser-freeze-frame')).toBeNull();
+    } finally {
+      while (getOverlaysState().nativeBrowserOccludedCount > 0) {
+        getOverlaysActions().popNativeBrowserOcclusion();
+      }
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('falls back to the 280ms timeout to hide WebContentsView when requestAnimationFrame is paused after freeze capture resolves', async () => {
+    const { bridge } = installMockElectronBridge();
+    let resolveCapture:
+      | ((
+          value: { dataUrl: string; width: number; height: number } | null,
+        ) => void)
+      | null = null;
+    bridge.captureBrowserFreezeFrame = vi.fn<
+      NonNullable<ElloDesktopBridge['captureBrowserFreezeFrame']>
+    >(
+      () =>
+        new Promise((resolve) => {
+          resolveCapture = resolve;
+        }),
+    );
+
+    renderWithProviders(
+      <ControlledBrowserTab
+        sessionId="s1"
+        browserTabId="btab_freeze_raf_paused"
+        initialUrl="http://localhost:5173"
+      />,
+    );
+
+    await waitFor(() => {
+      expect(bridge.createBrowserTab).toHaveBeenCalledTimes(1);
+      expect(bridge.setBrowserTabBounds).toHaveBeenCalledTimes(2);
+      expect(bridge.setBrowserTabBounds).toHaveBeenLastCalledWith(
+        'btab_freeze_raf_paused',
+        expect.objectContaining({ visible: true }),
+      );
+    });
+
+    const origRaf = globalThis.requestAnimationFrame;
+    const origCancelRaf = globalThis.cancelAnimationFrame;
+    // 模拟窗口休眠/后台标签下 rAF 暂停（只返回句柄永不回调）
+    vi.stubGlobal('requestAnimationFrame', () => 9999);
+    vi.stubGlobal('cancelAnimationFrame', () => undefined);
+    vi.useFakeTimers();
+
+    try {
+      act(() => {
+        getOverlaysActions().pushNativeBrowserOcclusion();
+      });
+      expect(bridge.captureBrowserFreezeFrame).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        resolveCapture?.({
+          dataUrl: SAMPLE_PNG_DATA_URL,
+          width: 520,
+          height: 640,
+        });
+        await Promise.resolve();
+      });
+      expect(screen.getByTestId('browser-freeze-frame')).toHaveAttribute(
+        'src',
+        SAMPLE_PNG_DATA_URL,
+      );
+
+      // 推进 280ms 兜底定时器：即使 rAF 未执行，原生视口仍必须按时隐藏
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(290);
+      });
+      expect(bridge.setBrowserTabBounds).toHaveBeenLastCalledWith(
+        'btab_freeze_raf_paused',
+        { x: 0, y: 0, width: 0, height: 0, visible: false },
+      );
+    } finally {
+      vi.useRealTimers();
+      vi.stubGlobal('requestAnimationFrame', origRaf);
+      vi.stubGlobal('cancelAnimationFrame', origCancelRaf);
+      while (getOverlaysState().nativeBrowserOccludedCount > 0) {
+        getOverlaysActions().popNativeBrowserOcclusion();
+      }
+    }
+  });
 });

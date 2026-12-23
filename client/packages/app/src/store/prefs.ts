@@ -12,6 +12,31 @@ const VERSION = 6;
 
 export type Theme = 'system' | 'light' | 'dark';
 export const FONT_SIZE = { min: 12, max: 18, default: 14 } as const;
+export const BOT_FLOOR_CHROMA_MAX = 1.3;
+
+/** Bot 环境底色微光偏好（持久化最近一次安全 OKLCH 色相与色度，供首帧 `theme-boot.js` 无闪烁恢复）。 */
+export interface BotFloorPrefs {
+  enabled: boolean;
+  hue: number;
+  chroma: number;
+}
+
+export const DEFAULT_BOT_FLOOR_PREFS: Readonly<BotFloorPrefs> = Object.freeze({
+  enabled: true,
+  hue: 260,
+  chroma: 0,
+});
+
+function normalizeBotFloorHue(rawHue: number): number {
+  if (!Number.isFinite(rawHue)) return DEFAULT_BOT_FLOOR_PREFS.hue;
+  return ((Math.round(rawHue) % 360) + 360) % 360;
+}
+
+function normalizeBotFloorChroma(rawChroma: number): number {
+  if (!Number.isFinite(rawChroma)) return 0;
+  const bounded = Math.min(BOT_FLOOR_CHROMA_MAX, Math.max(0, rawChroma));
+  return Math.round(bounded * 100) / 100;
+}
 export type SendKeyMode = 'enter' | 'cmd-enter';
 export const DEFAULT_BASE_URL = 'http://127.0.0.1:18421';
 export const SIDEBAR_WIDTH = { min: 200, max: 360, default: 252 } as const;
@@ -453,6 +478,7 @@ export interface PrefsState {
   theme: Theme;
   locale: Locale;
   fontSize: number;
+  botFloor: BotFloorPrefs;
   composer: { sendKeyMode: SendKeyMode };
   sidebar: { collapsed: boolean; width: number };
   rightPanel: { open: boolean; maximized: boolean; width: number };
@@ -478,6 +504,8 @@ export interface PrefsActions {
   setTheme: (theme: Theme) => void;
   setLocale: (locale: Locale) => void;
   setFontSize: (size: number) => void;
+  setBotFloorEnabled: (enabled: boolean) => void;
+  setBotFloorHue: (hue: number, chroma: number) => void;
   setSendKeyMode: (mode: SendKeyMode) => void;
   setSidebarWidth: (width: number) => void;
   setSidebarCollapsed: (collapsed: boolean) => void;
@@ -540,6 +568,7 @@ function createInitialPrefsState(): PrefsState {
     theme: 'dark',
     locale: 'zh-CN',
     fontSize: FONT_SIZE.default,
+    botFloor: { ...DEFAULT_BOT_FLOOR_PREFS },
     composer: { sendKeyMode: 'enter' },
     sidebar: { collapsed: false, width: SIDEBAR_WIDTH.default },
     rightPanel: {
@@ -868,6 +897,19 @@ export function sanitizePrefs(raw: unknown): Partial<PrefsState> {
   if (raw.locale === 'zh-CN' || raw.locale === 'en') out.locale = raw.locale;
   if (typeof raw.fontSize === 'number' && Number.isFinite(raw.fontSize))
     out.fontSize = clamp(raw.fontSize, FONT_SIZE.min, FONT_SIZE.max);
+  if (isRecord(raw.botFloor)) {
+    out.botFloor = {
+      enabled: pickBool(raw.botFloor.enabled, DEFAULT_BOT_FLOOR_PREFS.enabled),
+      hue:
+        typeof raw.botFloor.hue === 'number'
+          ? normalizeBotFloorHue(raw.botFloor.hue)
+          : DEFAULT_BOT_FLOOR_PREFS.hue,
+      chroma:
+        typeof raw.botFloor.chroma === 'number'
+          ? normalizeBotFloorChroma(raw.botFloor.chroma)
+          : DEFAULT_BOT_FLOOR_PREFS.chroma,
+    };
+  }
 
   if (
     isRecord(raw.composer) &&
@@ -1013,6 +1055,28 @@ const usePrefsStore = create<PrefsStore>()(
         },
         setFontSize: (size) => {
           set({ fontSize: clamp(size, FONT_SIZE.min, FONT_SIZE.max) });
+        },
+        setBotFloorEnabled: (enabled) => {
+          set((s) =>
+            s.botFloor.enabled === enabled
+              ? s
+              : { botFloor: { ...s.botFloor, enabled } },
+          );
+        },
+        setBotFloorHue: (hue, chroma) => {
+          const nextHue = normalizeBotFloorHue(hue);
+          const nextChroma = normalizeBotFloorChroma(chroma);
+          set((s) =>
+            s.botFloor.hue === nextHue && s.botFloor.chroma === nextChroma
+              ? s
+              : {
+                  botFloor: {
+                    ...s.botFloor,
+                    hue: nextHue,
+                    chroma: nextChroma,
+                  },
+                },
+          );
         },
         setSendKeyMode: (sendKeyMode) => {
           set((s) => ({ composer: { ...s.composer, sendKeyMode } }));
@@ -1350,6 +1414,7 @@ const usePrefsStore = create<PrefsStore>()(
         theme,
         locale,
         fontSize,
+        botFloor,
         composer,
         sidebar,
         rightPanel,
@@ -1370,6 +1435,7 @@ const usePrefsStore = create<PrefsStore>()(
         theme,
         locale,
         fontSize,
+        botFloor,
         composer,
         sidebar,
         rightPanel,
@@ -1395,6 +1461,7 @@ const usePrefsStore = create<PrefsStore>()(
 export const useTheme = () => usePrefsStore((s) => s.theme);
 export const useLocale = () => usePrefsStore((s) => s.locale);
 export const useFontSize = () => usePrefsStore((s) => s.fontSize);
+export const useBotFloorPrefs = () => usePrefsStore((s) => s.botFloor);
 export const useSendKeyMode = () =>
   usePrefsStore((s) => s.composer.sendKeyMode);
 export const useSidebarPrefs = () => usePrefsStore((s) => s.sidebar);

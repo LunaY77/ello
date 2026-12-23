@@ -5,7 +5,6 @@ import { Route, Routes, useNavigate, useParams } from 'react-router';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { NewSessionView } from './NewSessionView';
-import { SessionHeader } from './SessionHeader';
 import { SessionView } from './SessionView';
 import { getSideChatState } from './transcript/side-chat-store';
 import { getTranscriptState } from './transcript/transcript-state';
@@ -18,12 +17,11 @@ import {
   getComposerDraftsActions,
   getComposerDraftsState,
 } from '@/store/composer-drafts';
-import { getPrefsActions, getPrefsState } from '@/store/prefs';
+import { getPrefsActions } from '@/store/prefs';
 import {
   botSpaceKey,
   getWorkbenchActions,
   getWorkbenchState,
-  resetWorkbenchState,
 } from '@/store/workbench';
 import { FakeBackend, type FakeRequest } from '@/testing/fake-backend';
 import { SEED_BOT_IDS, SEED_PROJECT_IDS } from '@/testing/fake-seed';
@@ -588,36 +586,6 @@ describe('Session Workbench (Actions, Header, Split View, Owner Switcher)', () =
     expect(within(log).getByText('方案 A 更稳妥。')).toBeInTheDocument();
   });
 
-  it('renders project breadcrumb and Bot owner pill in SessionHeader without right panel toggle', async () => {
-    const backend = new FakeBackend();
-    const session = backend.addSession({
-      title: 'ACL 收紧',
-      bot_id: SEED_BOT_IDS.devLead,
-      project_id: SEED_PROJECT_IDS.ello,
-      context: { tokens: 52_800, prev_tokens: 47_500, window: 1_000_000 },
-    });
-
-    renderWithProviders(<WorkbenchRoutedApp />, {
-      route: `/s/${session.id}`,
-      shell: createTestShell(backend),
-    });
-
-    await waitFor(() => {
-      expect(
-        within(screen.getByRole('banner')).getByText('ello'),
-      ).toBeInTheDocument();
-    });
-    const header = screen.getByRole('banner');
-    expect(
-      within(header).getByRole('button', {
-        name: '负责 Bot Dev Lead',
-      }),
-    ).toBeInTheDocument();
-    expect(
-      within(header).queryByRole('button', { name: '打开右侧栏' }),
-    ).toBeNull();
-  });
-
   it('shows responsible Bot switcher on empty project session and updates session meta', async () => {
     const backend = new FakeBackend();
     const session = backend.addSession({
@@ -644,61 +612,6 @@ describe('Session Workbench (Actions, Header, Split View, Owner Switcher)', () =
       const updated = backend.session(session.id);
       expect(updated?.bot_id).toBe(SEED_BOT_IDS.qaWatch);
     });
-  });
-
-  it('hides handoff trigger on empty Home session and opens secondary terminal without opening right inspector or fabricating CLI resume commands', async () => {
-    resetWorkbenchState();
-    getPrefsActions().setRightPanelOpen(false);
-    const user = userEvent.setup();
-    const backend = new FakeBackend();
-    const shell = createTestShell(backend);
-
-    const emptyHome = backend.addSession({
-      id: 'sess-empty-home',
-      title: 'Home',
-      session_kind: 'home',
-      latest_seq: 0,
-    });
-    const { unmount: unmountEmptyHome } = renderWithProviders(
-      <SessionHeader session={emptyHome} />,
-      { shell },
-    );
-    expect(screen.queryByTestId('handoff-trigger')).toBeNull();
-    unmountEmptyHome();
-
-    const cliSession = backend.addSession({
-      id: 'sess-cli-resume',
-      title: 'CLI 接力',
-      cli_resume_command: 'claude --resume ext_conv_99',
-    });
-    const { unmount: unmountCli } = renderWithProviders(
-      <SessionHeader session={cliSession} />,
-      { shell },
-    );
-    await user.click(screen.getByTestId('continue-in-terminal-btn'));
-    expect(getPrefsState().rightPanel.open).toBe(false);
-    expect(
-      getWorkbenchState().spacesByKey[botSpaceKey(cliSession.bot_id)]?.secondary
-        ?.tabs[0]?.kind,
-    ).toBe('terminal');
-    unmountCli();
-
-    const clipboardSpy = vi
-      .spyOn(navigator.clipboard, 'writeText')
-      .mockResolvedValue(undefined);
-    const noCliResumeSession = backend.addSession({
-      id: 'sess-no-cli-cmd',
-      title: '无外部 CLI 命令的项目会话',
-      worktree_id: 'wt-ello-main',
-      cli_resume_command: null,
-    });
-    renderWithProviders(<SessionHeader session={noCliResumeSession} />, {
-      shell,
-    });
-    await user.click(screen.getByTestId('continue-in-terminal-btn'));
-    expect(clipboardSpy).not.toHaveBeenCalled();
-    expect(getPrefsState().rightPanel.open).toBe(false);
-    clipboardSpy.mockRestore();
   });
 
   it('materializes new session before persisting staged draft code comments and sends linked code_comment_batch', async () => {

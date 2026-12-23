@@ -359,4 +359,39 @@ describe('prefs v5 -> v6 multi-host upgrade', () => {
     expect(second.prefs.getPrefsState().activeHostProfileId).toBe('host_local');
     expect(second.prefs.getPrefsState().hostProfiles).toHaveLength(1);
   });
+
+  it('persists and clamps botFloor tint preference across restarts', async () => {
+    const first = await freshStores();
+    expect(first.prefs.getPrefsState().botFloor).toEqual({
+      enabled: true,
+      hue: 260,
+      chroma: 0,
+    });
+
+    first.prefs.getPrefsActions().setBotFloorHue(405.4, 2.5);
+    expect(first.prefs.getPrefsState().botFloor).toEqual({
+      enabled: true,
+      hue: 45,
+      chroma: 1.3,
+    });
+
+    first.prefs.getPrefsActions().setBotFloorEnabled(false);
+
+    const second = await freshStores();
+    expect(second.prefs.getPrefsState().botFloor).toEqual({
+      enabled: false,
+      hue: 45,
+      chroma: 1.3,
+    });
+
+    expect(
+      sanitizePrefs({
+        botFloor: { enabled: true, hue: -30, chroma: -1 },
+      }).botFloor,
+    ).toEqual({
+      enabled: true,
+      hue: 330,
+      chroma: 0,
+    });
+  });
 });

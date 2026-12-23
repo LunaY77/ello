@@ -29,7 +29,7 @@ import type {
 import { LiveDelegationPopover } from './LiveDelegationPopover';
 
 import { BotAvatar } from '@/components/bot-avatar';
-import { useRedesignI18n } from '@/components/layouts/redesign';
+import { useChromeI18n } from '@/components/layouts/chrome';
 import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
 import { getOverlaysState } from '@/store/overlays';
 import { cn } from '@/utils/cn';
@@ -63,7 +63,7 @@ export function LiveDelegationPill({
   onReviewDecision,
   className,
 }: LiveDelegationPillProps) {
-  const { pick } = useRedesignI18n();
+  const { pick } = useChromeI18n();
   const popoverId = useId();
   const popoverHostRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);

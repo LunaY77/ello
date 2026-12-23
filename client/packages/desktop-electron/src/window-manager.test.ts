@@ -1777,7 +1777,7 @@ describe('WindowManager', () => {
     });
   });
 
-  it('calibrates macOS trafficLightPosition to vertically center in the 44px RedesignTopBar without colliding with the 72px collapsed sidebar', () => {
+  it('calibrates macOS trafficLightPosition to vertically center in the 44px TopBar without colliding with the 72px collapsed sidebar', () => {
     const darwinOpts = buildMainBrowserWindowOptions({
       width: 1200,
       height: 800,

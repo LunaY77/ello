@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { relative, resolve } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
@@ -9,8 +9,7 @@ import { describe, expect, it } from 'vitest';
  * （含方向圆角 `rounded-t-[Npx]` 等；合法语义变量如 `rounded-[var(--radius-md)]` 与标准字号类
  * `text-2xs/xs/sm/base` 完全放行）。
  *
- * 存量文件以当前 `origin/dev` 基线建立精确文件级 ratchet 上限（只允许减少，严禁新增或涨数）；
- * 仍在并行集成中的独立目录暂行排除，全部收口合入 `dev` 后统一 0 违例收敛。
+ * 全仓生产目录无目录级豁免；存量文件以精确文件级 ratchet 上限管理（只减不增，已清零或删除的文件必须从清单移除）。
  */
 
 const SRC_ROOT = resolve(__dirname, '..');
@@ -21,16 +20,11 @@ const FULL_SCAN_TIMEOUT_MS = 30_000;
 const RAW_FONT_OR_RADIUS_RE =
   /\b(?:text|rounded(?:-[trblse]{1,2})?)-\[\d+(?:\.\d+)?px\]/g;
 
-/** 当前 `origin/dev` 存量裸像素字号/圆角精确上限清单（只减不增）。 */
+/** 全仓存量裸像素字号/圆角精确上限清单（只减不增，零目录豁免）。 */
 const RAW_PIXEL_RATCHET_MAX: Readonly<Record<string, number>> = {
   'components/bot-avatar/BotAvatar.tsx': 8,
   'components/bot-avatar/BotAvatarPicker.tsx': 2,
   'components/diff/PierreDiffViewer.tsx': 5,
-  'components/layouts/AppRail.tsx': 11,
-  'components/layouts/AppShell.tsx': 6,
-  'components/layouts/PageHeader.tsx': 2,
-  'components/provider-quota/ProviderQuotaPopover.tsx': 34,
-  'components/provider-quota/ProviderQuotaTrigger.tsx': 19,
   'components/status/UnreadIndicator.tsx': 3,
   'features/approvals/components/ActionPrimitives.tsx': 4,
   'features/approvals/components/AnswerButtons.tsx': 5,
@@ -38,14 +32,10 @@ const RAW_PIXEL_RATCHET_MAX: Readonly<Record<string, number>> = {
   'features/approvals/components/SoulEditProposalCard.tsx': 15,
   'features/code-review/components/CodeBrowserPanel.tsx': 3,
   'features/code-review/components/CodeTreeDrawer.tsx': 13,
-  'features/connection/components/AgyQuotaChip.tsx': 2,
-  'features/connection/components/AgyQuotaPopover.tsx': 22,
   'features/connection/components/ConnectScreen.tsx': 29,
   'features/connection/components/ConnectionGate.tsx': 17,
   'features/connection/components/HostSwitcher.tsx': 8,
-  'features/connection/components/ShellStatus.tsx': 9,
   'features/connectors/components/ConnectorCard.tsx': 1,
-  'features/connectors/components/ConnectorsView.tsx': 1,
   'features/connectors/components/GitHubConnectorPanel.tsx': 24,
   'features/home/components/CommandPaletteDialog.tsx': 12,
   'features/home/components/NewBotDialog.tsx': 12,
@@ -86,13 +76,8 @@ const RAW_PIXEL_RATCHET_MAX: Readonly<Record<string, number>> = {
   'features/session/components/transcript/UserMessageMarkdown.tsx': 3,
   'features/session/components/transcript/UserMessageTokenChip.tsx': 1,
   'features/session/components/transcript/WorkItemAnswerNoticeRow.tsx': 4,
-  'features/sessions/components/BotFolderRow.tsx': 20,
-  'features/sessions/components/BotRow.tsx': 13,
   'features/sessions/components/CreateWorktreeDialog.tsx': 1,
   'features/sessions/components/SessionHandoverDialog.tsx': 9,
-  'features/sessions/components/SessionRow.tsx': 10,
-  'features/sessions/components/Sidebar.tsx': 16,
-  'features/sessions/components/SidebarFolderOverlays.tsx': 7,
   'features/settings/components/AddDeviceModal.tsx': 27,
   'features/settings/components/AgentsSection.tsx': 17,
   'features/settings/components/AgySignInCard.tsx': 16,
@@ -104,16 +89,13 @@ const RAW_PIXEL_RATCHET_MAX: Readonly<Record<string, number>> = {
   'features/settings/components/ModelsSection.tsx': 9,
   'features/settings/components/NotificationsSection.tsx': 19,
   'features/settings/components/SearchSection.tsx': 5,
-  'features/settings/components/SettingsPage.tsx': 9,
   'features/settings/components/SettingsParts.tsx': 12,
   'features/settings/components/ShortcutsDialog.tsx': 1,
   'features/settings/components/StatusSection.tsx': 10,
   'features/settings/components/TerminalSection.tsx': 11,
   'features/settings/components/TimePickerInput.tsx': 12,
   'features/settings/components/WorkspacesSection.tsx': 20,
-  'features/usage/components/UsageActivityHeatmap.tsx': 2,
-  'features/usage/components/UsageTelemetryView.tsx': 2,
-  'features/workflows/components/WorkflowsView.tsx': 6,
+  'features/workflows/components/WorkflowsView.tsx': 5,
   'features/workspace-panel/components/BrowserHandoffBanner.tsx': 5,
   'features/workspace-panel/components/BrowserTab.tsx': 2,
   'features/workspace-panel/components/BrowserToolbar.tsx': 2,
@@ -141,10 +123,6 @@ function collectSourceFiles(dir: string, out: string[] = []): string[] {
 function isExcludedPath(relPath: string): boolean {
   if (/\.(?:test|stories)\.(?:ts|tsx)$/.test(relPath)) return true;
   if (relPath.startsWith('testing/') || relPath.startsWith('components/ui/')) {
-    return true;
-  }
-  // 暂排除仍在并行集成中的独立实验目录
-  if (relPath.includes('/redesign/') || relPath.startsWith('redesign/')) {
     return true;
   }
   return false;
@@ -201,6 +179,16 @@ describe('design token guard: no new raw text-[Npx] or rounded-[Npx]', () => {
           );
         }
       }
+
+      const staleKeys = Object.keys(RAW_PIXEL_RATCHET_MAX).filter(
+        (relPath) => !existsSync(resolve(SRC_ROOT, relPath)),
+      );
+      expect(
+        staleKeys,
+        staleKeys.length > 0
+          ? `Stale RAW_PIXEL_RATCHET_MAX entries (file deleted):\n${staleKeys.join('\n')}`
+          : undefined,
+      ).toEqual([]);
 
       expect(
         violations,

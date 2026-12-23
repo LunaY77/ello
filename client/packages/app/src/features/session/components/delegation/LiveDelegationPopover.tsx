@@ -23,7 +23,7 @@ import type {
 } from './live-delegation-types';
 
 import { BotAvatar } from '@/components/bot-avatar';
-import { useRedesignI18n } from '@/components/layouts/redesign';
+import { useChromeI18n } from '@/components/layouts/chrome';
 import { cn } from '@/utils/cn';
 
 function RowStatusIndicator({ status }: { status: DelegationStatus }) {
@@ -101,7 +101,7 @@ export function LiveDelegationPopover({
   onReviewDecision,
   className,
 }: LiveDelegationPopoverProps) {
-  const { pick } = useRedesignI18n();
+  const { pick } = useChromeI18n();
   const rowRefs = useRef<Map<number, HTMLLIElement>>(new Map());
   const lastScrolledSeqRef = useRef(0);
 

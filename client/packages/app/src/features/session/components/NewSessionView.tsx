@@ -6,7 +6,6 @@ import { resolveDefaultSessionWorkspace } from '../model/session-meta';
 
 import { Composer } from './composer/Composer';
 import { SessionFrame } from './SessionFrame';
-import { PlainHeader } from './SessionHeader';
 import { PendingMessage } from './transcript/PendingMessage';
 
 import {
@@ -53,7 +52,6 @@ export function NewSessionView(props: NewSessionViewProps) {
     defaultProjectId = null,
     defaultWorktreeId = null,
     draftKeyOverride,
-    titleOverride,
     onSessionCreated,
   } = props;
   const shell = useShell();
@@ -119,12 +117,6 @@ export function NewSessionView(props: NewSessionViewProps) {
     [outgoingMap],
   );
   const sending = pending.some((item) => item.status === 'sending');
-  const title =
-    titleOverride ??
-    (wantHomeSession && routeBotId && targetBot
-      ? targetBot.name
-      : pick({ zh: '新会话', en: 'New conversation' }));
-
   const resolvedKind = sessionKind ?? (wantHomeSession ? 'home' : 'project');
   const defaultWorkspace = useMemo(
     () =>
@@ -149,10 +141,7 @@ export function NewSessionView(props: NewSessionViewProps) {
     draftKeyOverride ?? (routeBotId ? `new:bot:${routeBotId}` : undefined);
 
   return (
-    <SessionFrame
-      header={<PlainHeader title={title} />}
-      banner={<ConnectionBanner />}
-    >
+    <SessionFrame banner={<ConnectionBanner />}>
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto flex h-full max-w-[calc(720rem/14+48rem/14)] flex-col px-6 pt-6 pb-8">
           {pending.length === 0 ? (

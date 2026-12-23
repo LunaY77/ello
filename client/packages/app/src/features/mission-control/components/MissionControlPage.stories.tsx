@@ -11,12 +11,12 @@ import { MissionControlPage } from './MissionControlPage';
 
 import {
   deriveSidebarVisualState,
-  RedesignSidebar,
+  AppSidebar,
   ToggleSidebarButton,
-  type RedesignBotGroup,
-  type RedesignNeedsYouItem,
-  type RedesignSidebarBot,
-} from '@/components/layouts/redesign';
+  type BotGroup,
+  type NeedsYouItem,
+  type SidebarBot,
+} from '@/components/layouts/chrome';
 import {
   formatSelectedOptionLabels,
   type DeckItem,
@@ -797,7 +797,7 @@ function DesktopChromeFrame({
 }: {
   width?: number;
   height?: number;
-  needsYouItems?: readonly RedesignNeedsYouItem[];
+  needsYouItems?: readonly NeedsYouItem[];
   children: ReactNode;
 }) {
   const { pick } = useI18n();
@@ -805,7 +805,7 @@ function DesktopChromeFrame({
   const [hoverPeek, setHoverPeek] = useState(false);
   const visualState = deriveSidebarVisualState(pinned, hoverPeek);
 
-  const ungroupedBots: readonly RedesignSidebarBot[] = useMemo(
+  const ungroupedBots: readonly SidebarBot[] = useMemo(
     () => [
       {
         id: 'bot-lead',
@@ -825,7 +825,7 @@ function DesktopChromeFrame({
     [needsYouItems, pick],
   );
 
-  const groups: readonly RedesignBotGroup[] = useMemo(
+  const groups: readonly BotGroup[] = useMemo(
     () => [
       {
         id: 'grp-eng',
@@ -880,7 +880,7 @@ function DesktopChromeFrame({
         <span className="size-[12px] rounded-full bg-success ring-1 ring-foreground/15 ring-inset" />
       </div>
 
-      <RedesignSidebar
+      <AppSidebar
         pinned={pinned}
         onPinnedChange={(next) => {
           setPinned(next);
@@ -1030,7 +1030,7 @@ function InteractiveMissionControlStory({
     [deckItemsById, locale, pick],
   );
 
-  const sidebarNeedsYou = useMemo<RedesignNeedsYouItem[]>(() => {
+  const sidebarNeedsYou = useMemo<NeedsYouItem[]>(() => {
     const allNeeds = [
       ...items.filter((i) => i.status === 'needs_you'),
       ...needsYouChildren.filter((c) => c.status === 'needs_you'),

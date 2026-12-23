@@ -3,7 +3,7 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { AsyncState } from './AsyncState';
 
 const meta: Meta<typeof AsyncState> = {
-  title: 'Components/AsyncState',
+  title: 'Shared/AsyncState',
   component: AsyncState,
   args: {
     what: '运行记录',

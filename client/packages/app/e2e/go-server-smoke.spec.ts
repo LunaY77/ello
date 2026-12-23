@@ -62,7 +62,8 @@ test('Go ello-server Smoke E2E: ConnectScreen auth, bootstrap, Global SSE, CORS,
   const failures = trackBrowserErrors(page, activeServer.url);
 
   await connectToShell(page, activeServer.url, activeServer.token);
-  await expect(page.getByTestId('top-chrome-left')).toContainText('Ello');
+  await expect(page.getByTestId('chrome-sidebar')).toBeVisible();
+  await expect(page.getByTestId('chrome-topbar')).toBeVisible();
   await expect(page.getByTestId('all-bots-canvas')).toBeVisible();
 
   // Verify browser-origin authenticated CORS calls against Go ello-server.
@@ -208,9 +209,9 @@ test('Go ello-server Reload Replay E2E: Native dialogue + tool call replays afte
     await expect(page.getByTestId('all-bots-canvas')).toBeVisible();
 
     // Verify Bot overview route (/b/:botId) then navigate directly to the created session.
-    const nav = page.getByRole('navigation', { name: 'Bots' });
-    await expect(nav.getByText('Go Replay Bot').first()).toBeVisible();
-    await nav.getByText('Go Replay Bot').first().click();
+    const botsSection = page.getByTestId('chrome-bots-section');
+    await expect(botsSection.getByText('Go Replay Bot').first()).toBeVisible();
+    await botsSection.getByText('Go Replay Bot').first().click();
     await expect(page.getByTestId('bot-overview-page')).toBeVisible();
     await page.goto(`/#/s/${createdSession.id}`);
     const composer = page.getByRole('textbox', { name: '消息' });
@@ -225,10 +226,11 @@ test('Go ello-server Reload Replay E2E: Native dialogue + tool call replays afte
     // - Assistant reply renders
     // - User prompt renders with ZERO "已送达，等待处理" pending badge residue
     // - Composer Context bar updates live to non-zero tokens without reload
+    const log = page.getByRole('log', { name: '对话' });
     await expect(
-      page.getByText('Verified workspace file: ELLO_REPLAY_TOKEN_42'),
+      log.getByText('Verified workspace file: ELLO_REPLAY_TOKEN_42'),
     ).toBeVisible({ timeout: 25_000 });
-    await expect(page.getByText(userPrompt)).toBeVisible();
+    await expect(log.getByText(userPrompt)).toBeVisible();
     await expect(page.getByText('已送达，等待处理')).toHaveCount(0);
 
     const ctxTrigger = page.getByTestId('context-popover-trigger');
@@ -245,9 +247,10 @@ test('Go ello-server Reload Replay E2E: Native dialogue + tool call replays afte
     await expect(page.getByRole('textbox', { name: '消息' })).toBeVisible({
       timeout: 20_000,
     });
-    await expect(page.getByText(userPrompt)).toBeVisible();
+    const reloadedLog = page.getByRole('log', { name: '对话' });
+    await expect(reloadedLog.getByText(userPrompt)).toBeVisible();
     await expect(
-      page.getByText('Verified workspace file: ELLO_REPLAY_TOKEN_42'),
+      reloadedLog.getByText('Verified workspace file: ELLO_REPLAY_TOKEN_42'),
     ).toBeVisible();
     await expect(page.getByText('已送达，等待处理')).toHaveCount(0);
 

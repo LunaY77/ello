@@ -36,9 +36,9 @@ import { LiveDelegationPill } from './LiveDelegationPill';
 
 import { BotAvatar } from '@/components/bot-avatar';
 import {
-  RedesignLocaleContext,
-  useRedesignI18n,
-} from '@/components/layouts/redesign';
+  ChromeLocaleContext,
+  useChromeI18n,
+} from '@/components/layouts/chrome';
 import { cn } from '@/utils/cn';
 
 const BOT_FLOOR_STYLE = {
@@ -565,7 +565,7 @@ function StoryScrolledAwayPill({
   count?: number;
   onJump: () => void;
 }) {
-  const { pick } = useRedesignI18n();
+  const { pick } = useChromeI18n();
   if (count <= 0) return null;
 
   const shortPrefix =
@@ -602,7 +602,7 @@ function StoryScrolledAwayPill({
 
 /** 100% 纯净未侵入的主会话底部 Composer 外壳（用于真实还原胶囊与输入框的 `8px` 锚定间距）。 */
 function StoryPureComposer() {
-  const { pick } = useRedesignI18n();
+  const { pick } = useChromeI18n();
   return (
     <div className="mx-auto w-full max-w-[680px]">
       <div
@@ -680,7 +680,7 @@ function LiveDelegationWorkbenchHarness({
   viewportHeight = 760,
   narrowStackMode = false,
 }: LiveDelegationWorkbenchHarnessProps) {
-  const { pick } = useRedesignI18n();
+  const { pick } = useChromeI18n();
   const [delegations, setDelegations] = useState<LiveDelegationItem[]>(() => [
     ...initialDelegations,
   ]);
@@ -1095,7 +1095,7 @@ function LiveDelegationWorkbenchHarness({
 }
 
 const meta = {
-  title: 'Sessions/LiveDelegation',
+  title: 'Session/LiveDelegation',
   component: LiveDelegationPill,
   parameters: {
     layout: 'padded',
@@ -1115,7 +1115,7 @@ type Story = StoryObj<typeof meta>;
 export const InteractiveDefaultCollapsed: Story = {
   render: () => {
     function Inner() {
-      const { pick } = useRedesignI18n();
+      const { pick } = useChromeI18n();
       const items = useMemo(() => buildFourMixedDelegations(pick), [pick]);
       return (
         <LiveDelegationWorkbenchHarness
@@ -1133,7 +1133,7 @@ export const InteractiveDefaultCollapsed: Story = {
 export const ExpandedPopoverOverview: Story = {
   render: () => {
     function Inner() {
-      const { pick } = useRedesignI18n();
+      const { pick } = useChromeI18n();
       const items = useMemo(() => buildFourMixedDelegations(pick), [pick]);
       return (
         <LiveDelegationWorkbenchHarness
@@ -1152,7 +1152,7 @@ export const ExpandedPopoverOverview: Story = {
 export const SplitPaneLivePeek: Story = {
   render: () => {
     function Inner() {
-      const { pick } = useRedesignI18n();
+      const { pick } = useChromeI18n();
       const items = useMemo(() => buildFourMixedDelegations(pick), [pick]);
       return (
         <LiveDelegationWorkbenchHarness
@@ -1171,7 +1171,7 @@ export const SplitPaneLivePeek: Story = {
 export const ManyDelegationsScrollable: Story = {
   render: () => {
     function Inner() {
-      const { pick } = useRedesignI18n();
+      const { pick } = useChromeI18n();
       const items = useMemo(() => buildEightDelegations(pick), [pick]);
       return (
         <LiveDelegationWorkbenchHarness
@@ -1190,7 +1190,7 @@ export const ManyDelegationsScrollable: Story = {
 export const AllCompletedQuietPill: Story = {
   render: () => {
     function Inner() {
-      const { pick } = useRedesignI18n();
+      const { pick } = useChromeI18n();
       const completedItems = useMemo<LiveDelegationItem[]>(
         () => [
           {
@@ -1281,7 +1281,7 @@ export const Narrow720pxEnglishOverflow: Story = {
   render: () => {
     const items = buildLongEnglishDelegations();
     return (
-      <RedesignLocaleContext.Provider value="en">
+      <ChromeLocaleContext.Provider value="en">
         <LiveDelegationWorkbenchHarness
           initialDelegations={items}
           defaultPopoverOpen
@@ -1290,7 +1290,7 @@ export const Narrow720pxEnglishOverflow: Story = {
           viewportWidth={720}
           viewportHeight={760}
         />
-      </RedesignLocaleContext.Provider>
+      </ChromeLocaleContext.Provider>
     );
   },
 };

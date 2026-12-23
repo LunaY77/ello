@@ -629,4 +629,36 @@ describe('useGlobalShortcuts (Orca alignment, collapsed sidebar inert, and ⌘J 
       unmount();
     }
   });
+
+  it('navigates directly to /settings/usage on Cmd/Ctrl+U without opening a modal dialog', () => {
+    const mac = isMac();
+    const navCalls: string[] = [];
+    const unregister = registerNavigator((to) => {
+      navCalls.push(to);
+    });
+    const { unmount } = renderHook(() => {
+      useGlobalShortcuts();
+    });
+
+    try {
+      const ev = new KeyboardEvent('keydown', {
+        key: 'u',
+        code: 'KeyU',
+        metaKey: mac,
+        ctrlKey: !mac,
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => {
+        window.dispatchEvent(ev);
+      });
+      expect(ev.defaultPrevented).toBe(true);
+      expect(getOverlaysState().dialog).toBeNull();
+      expect(getOverlaysState().settingsTab).toBe('usage');
+      expect(navCalls.at(-1)).toBe('/settings/usage');
+    } finally {
+      unregister();
+      unmount();
+    }
+  });
 });

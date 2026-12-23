@@ -19,6 +19,7 @@ const meta = {
   args: {
     activeTab: 'general',
     viewportWidthOverride: 1280,
+    simulateMacTrafficLights: true,
   },
 } satisfies Meta<typeof SettingsPage>;
 
@@ -28,8 +29,9 @@ type Story = StoryObj<typeof meta>;
 function wrapFrame(width: number) {
   return (Story: () => React.JSX.Element) => (
     <div
+      data-bot-floor=""
       style={{ width: `${width}px`, height: '720px' }}
-      className="overflow-hidden border border-border bg-background text-foreground"
+      className="overflow-hidden border border-border bg-floor text-foreground"
     >
       <SettingsStoryBoundary
         connection={connectionOf({ health: HEALTHY_HEALTH })}
@@ -46,6 +48,11 @@ function wrapFrame(width: number) {
 
 export const Desktop1280: Story = {
   args: { activeTab: 'general', viewportWidthOverride: 1280 },
+  decorators: [wrapFrame(1280)],
+};
+
+export const UsageEmbedded1280: Story = {
+  args: { activeTab: 'usage', viewportWidthOverride: 1280 },
   decorators: [wrapFrame(1280)],
 };
 
@@ -82,8 +89,9 @@ export const WorstCaseWorkspaces20Plus: Story = {
   decorators: [
     (Story) => (
       <div
+        data-bot-floor=""
         style={{ width: '1280px', height: '720px' }}
-        className="overflow-hidden border border-border bg-background text-foreground"
+        className="overflow-hidden border border-border bg-floor text-foreground"
       >
         <SettingsStoryBoundary
           connection={connectionOf({ health: HEALTHY_HEALTH })}

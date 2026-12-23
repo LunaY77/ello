@@ -1,6 +1,10 @@
 import { expect, test, type Page } from '@playwright/test';
 
-import { connectToShell, openBotHistoryChat } from './connect-helper';
+import {
+  connectToShell,
+  openBotHistoryChat,
+  switchLocaleViaSettings,
+} from './connect-helper';
 import {
   DEFAULT_WORKSPACE_FILES,
   seedStandardWorkspace,
@@ -69,9 +73,9 @@ test('embedded BrowserTab Web/Headless mode: Antigravity single-row toolbar, nav
   await expect(urlInput).toHaveValue('https://example.com/guide');
   await expect(page.getByLabel('HTTPS 安全连接')).toBeVisible();
 
-  await page.getByRole('button', { name: '后退' }).click();
+  await browserTab.getByRole('button', { name: '后退' }).click();
   await expect(urlInput).toHaveValue('http://localhost:5173');
-  await page.getByRole('button', { name: '前进' }).click();
+  await browserTab.getByRole('button', { name: '前进' }).click();
   await expect(urlInput).toHaveValue('https://example.com/guide');
 
   // Form 3-state validation onBlur
@@ -89,9 +93,7 @@ test('embedded BrowserTab Web/Headless mode: Antigravity single-row toolbar, nav
   expect(hasOverflow).toBe(false);
 
   // Switch to English and verify full bilingual labels
-  await page.getByTestId('rail-account').click();
-  await page.getByRole('radio', { name: 'EN', exact: true }).click();
-  await page.keyboard.press('Escape');
+  await switchLocaleViaSettings(page, 'en');
   await expect(page.getByLabel('Page URL')).toBeVisible();
   await expect(
     page.getByRole('button', { name: 'Inspect element to comment' }),
@@ -174,6 +176,7 @@ test('embedded BrowserTab Desktop mode: screenshot to composer, in-page comment 
       };
       const boundsCalls: unknown[] = [];
       const focusCalls: unknown[] = [];
+      const freezeFrameCalls: string[] = [];
       let savedRemoteToken: string | null = null;
       let activeLocalTabId: string | null = null;
       const snap = (overrides: Record<string, unknown> = {}) => ({
@@ -194,6 +197,7 @@ test('embedded BrowserTab Desktop mode: screenshot to composer, in-page comment 
       const w = window as unknown as Record<string, unknown>;
       w.__elloBoundsCalls = boundsCalls;
       w.__elloFocusCalls = focusCalls;
+      w.__elloFreezeFrameCalls = freezeFrameCalls;
       w.__emitCursor = (payload: unknown) => {
         for (const cb of cursorListeners) cb(payload);
       };
@@ -397,6 +401,14 @@ test('embedded BrowserTab Desktop mode: screenshot to composer, in-page comment 
             url: 'http://localhost:5173',
             title: 'Local Dev',
           }),
+        captureBrowserFreezeFrame: (id: string) => {
+          freezeFrameCalls.push(id);
+          return Promise.resolve({
+            dataUrl: pngDataUrl,
+            width: 800,
+            height: 600,
+          });
+        },
         setBrowserInspectMode: (id: string, enabled: boolean) =>
           Promise.resolve(snap({ browser_tab_id: id, inspect_mode: enabled })),
         syncBrowserComments: (_id: string, comments: readonly unknown[]) =>
@@ -633,22 +645,36 @@ test('embedded BrowserTab Desktop mode: screenshot to composer, in-page comment 
   );
   await page.keyboard.press('Escape');
 
-  // 3a. Opening a modal dialog (Shortcuts) hides WebContentsView via DOM overlay observer, closing restores visible: true
-  await page.getByTestId('rail-account').click();
-  await page.getByRole('button', { name: /^快捷键/ }).click();
-  await expect(page.getByRole('dialog')).toBeVisible();
+  // 3a. Opening a modal dialog (Command Palette -> Shortcuts) captures freeze frame & hides WebContentsView; closing clears freeze frame & restores visible: true
+  await page.getByTestId('chrome-nav-search').click();
+  const paletteDialog = page.getByRole('dialog', { name: '命令面板' });
+  await expect(paletteDialog).toBeVisible();
+  await expect(page.getByTestId('browser-freeze-frame')).toBeVisible();
   await expect
     .poll(async () =>
       page.evaluate(() => {
         const w = window as unknown as {
+          __elloFreezeFrameCalls?: string[];
           __elloBoundsCalls?: { bounds: { visible: boolean } }[];
         };
-        return w.__elloBoundsCalls?.at(-1)?.bounds.visible;
+        return {
+          freezeCount: w.__elloFreezeFrameCalls?.length ?? 0,
+          visible: w.__elloBoundsCalls?.at(-1)?.bounds.visible,
+        };
       }),
     )
-    .toBe(false);
+    .toMatchObject({ visible: false });
+  expect(
+    await page.evaluate(
+      () =>
+        (window as unknown as { __elloFreezeFrameCalls?: string[] })
+          .__elloFreezeFrameCalls?.length ?? 0,
+    ),
+  ).toBeGreaterThan(0);
+
   await page.keyboard.press('Escape');
-  await expect(page.getByRole('dialog')).toBeHidden();
+  await expect(paletteDialog).toBeHidden();
+  await expect(page.getByTestId('browser-freeze-frame')).toHaveCount(0);
   await expect
     .poll(async () =>
       page.evaluate(() => {
@@ -661,8 +687,7 @@ test('embedded BrowserTab Desktop mode: screenshot to composer, in-page comment 
     .toBe(true);
 
   // 3b. Opening full-page Settings hides WebContentsView (visible: false), pressing Esc returns to session and restores visible: true
-  await page.getByTestId('rail-account').click();
-  await page.getByRole('button', { name: /^设置…/ }).click();
+  await page.getByTestId('chrome-open-settings').click();
   await expect(page.getByTestId('settings-page')).toBeVisible();
   await expect
     .poll(async () =>

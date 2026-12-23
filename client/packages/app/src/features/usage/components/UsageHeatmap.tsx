@@ -10,7 +10,7 @@ import {
   sanitizeNonNegativeInt,
 } from './usage-view-helpers';
 
-import { useRedesignI18n } from '@/components/layouts/redesign';
+import { useChromeI18n } from '@/components/layouts/chrome';
 import { cn } from '@/utils/cn';
 
 export interface UsageHeatmapProps {
@@ -92,7 +92,7 @@ function heatmapCellStyle(level: UsageHeatmapCell['level']): {
  * - 支持悬停与键盘聚焦逐日读取精确日期、会话数、Token 与估算费用。
  */
 export function UsageHeatmap({ calendar }: UsageHeatmapProps) {
-  const { locale, t, pick } = useRedesignI18n();
+  const { locale, t, pick } = useChromeI18n();
   const [hoveredCell, setHoveredCell] = useState<UsageHeatmapCell | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
 
