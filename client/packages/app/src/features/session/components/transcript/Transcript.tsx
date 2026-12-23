@@ -112,6 +112,7 @@ export interface TranscriptJumpHandle {
 }
 
 export interface PendingDecisionVisibility {
+  sessionId: string;
   pendingCount: number;
   scrolledAway: boolean;
   latestApprovalId: string | null;
@@ -879,6 +880,28 @@ export function Transcript({
   const [highlightedApprovalId, setHighlightedApprovalId] = useState<
     string | null
   >(null);
+  const [activeShortcutApprovalId, setActiveShortcutApprovalId] = useState<
+    string | null
+  >(null);
+
+  const hasSecuritySurfaceInSession = useMemo(() => {
+    if (approvals.pending.status !== 'ready') return true;
+    if (liveBrowserHandoffs.length > 0) return true;
+    return approvals.pending.items.some(
+      (item) =>
+        item.state === 'pending' &&
+        item.session_id === sessionId &&
+        (item.kind === 'cmd' ||
+          item.kind === 'browser_write' ||
+          item.kind === 'computer_foreground' ||
+          item.kind === 'browser_handoff'),
+    );
+  }, [
+    approvals.pending.items,
+    approvals.pending.status,
+    liveBrowserHandoffs.length,
+    sessionId,
+  ]);
 
   useEffect(() => {
     return () => {
@@ -1074,20 +1097,30 @@ export function Transcript({
   }, [jumpHandleRef, jumpToApproval, jumpToStep]);
 
   const virtualItems = virtualizer.getVirtualItems();
-  const virtualRangeKey = virtualItems.map((item) => item.index).join(',');
-  const pendingDecisionKey = pendingDecisionOrder.join(',');
+  // 必须组合 `sessionId` 与稳定 `item.key`（严禁用 `item.index`），
+  // 防止顶部前插历史消息或切换会话后索引未变导致 `mountedAnchors` 闭包陈旧。
+  const virtualRangeKey = `${sessionId}\u0000${virtualItems.map((item) => String(item.key)).join('\u0001')}`;
+  const pendingDecisionKey = `${sessionId}\u0000${pendingDecisionOrder.join('\u0001')}`;
   const pendingDecisionOrderRef = useRef(pendingDecisionOrder);
   pendingDecisionOrderRef.current = pendingDecisionOrder;
 
-  // 通过 IntersectionObserver + 虚拟列表卸载兜底，实时监听待决 InSessionDecisionCard 是否滚出视口
-  // 仅依赖稳定字符串键 `pendingDecisionKey` / `virtualRangeKey`，避免宿主重渲染时误重建 Observer 导致状态回弹
+  // 通过 IntersectionObserver + 虚拟列表卸载兜底，实时监听待决 InSessionDecisionCard 视口状态：
+  // 1. 上报带 `sessionId` 的滚离状态（消除父子 Effect 竞态）；
+  // 2. 裁决当前会话唯一持有 `1–9` 快捷键的最新可视待决决策卡（防止 overscan 屏外旧卡抢答）。
   useEffect(() => {
-    if (!onPendingDecisionVisibilityChange) return;
+    if (
+      lastDecisionVisibilityRef.current &&
+      lastDecisionVisibilityRef.current.sessionId !== sessionId
+    ) {
+      lastDecisionVisibilityRef.current = null;
+    }
 
     const emitIfChanged = (next: PendingDecisionVisibility) => {
+      if (!onPendingDecisionVisibilityChange) return;
       const prev = lastDecisionVisibilityRef.current;
       if (
         prev &&
+        prev.sessionId === next.sessionId &&
         prev.pendingCount === next.pendingCount &&
         prev.scrolledAway === next.scrolledAway &&
         prev.latestApprovalId === next.latestApprovalId
@@ -1104,7 +1137,9 @@ export function Transcript({
       pendingCount > 0 ? (currentOrder[pendingCount - 1] ?? null) : null;
 
     if (pendingCount === 0) {
+      setActiveShortcutApprovalId(null);
       emitIfChanged({
+        sessionId,
         pendingCount: 0,
         scrolledAway: false,
         latestApprovalId: null,
@@ -1114,7 +1149,9 @@ export function Transcript({
 
     const scroller = scrollerRef.current;
     if (!scroller) {
+      setActiveShortcutApprovalId(latestApprovalId);
       emitIfChanged({
+        sessionId,
         pendingCount,
         scrolledAway: false,
         latestApprovalId,
@@ -1132,24 +1169,43 @@ export function Transcript({
 
     const intersectionByNode = new Map<Element, boolean>();
 
+    const pickLatestFromIds = (
+      visibleIds: ReadonlySet<string>,
+    ): string | null => {
+      for (let i = currentOrder.length - 1; i >= 0; i -= 1) {
+        const id = currentOrder[i];
+        if (id && visibleIds.has(id)) return id;
+      }
+      return null;
+    };
+
     const evaluate = () => {
       const viewportRect = scroller.getBoundingClientRect();
       const hasRealLayout = viewportRect.height > 0;
 
       if (mountedAnchors.length > 0 && intersectionByNode.size > 0) {
-        const anyIntersecting = mountedAnchors.some(
-          (node) => intersectionByNode.get(node) === true,
-        );
+        const visibleIds = new Set<string>();
+        for (const node of mountedAnchors) {
+          if (intersectionByNode.get(node) === true) {
+            const id = node.getAttribute('data-decision-anchor-id');
+            if (id) visibleIds.add(id);
+          }
+        }
+        const activeVisibleId = pickLatestFromIds(visibleIds);
+        setActiveShortcutApprovalId(activeVisibleId);
         emitIfChanged({
+          sessionId,
           pendingCount,
-          scrolledAway: !anyIntersecting,
+          scrolledAway: activeVisibleId === null,
           latestApprovalId,
         });
         return;
       }
 
       if (!hasRealLayout) {
+        setActiveShortcutApprovalId(latestApprovalId);
         emitIfChanged({
+          sessionId,
           pendingCount,
           scrolledAway: false,
           latestApprovalId,
@@ -1158,7 +1214,9 @@ export function Transcript({
       }
 
       if (mountedAnchors.length === 0) {
+        setActiveShortcutApprovalId(null);
         emitIfChanged({
+          sessionId,
           pendingCount,
           scrolledAway: true,
           latestApprovalId,
@@ -1166,17 +1224,24 @@ export function Transcript({
         return;
       }
 
-      const anyGeometricallyVisible = mountedAnchors.some((node) => {
+      const visibleIds = new Set<string>();
+      for (const node of mountedAnchors) {
         const rect = node.getBoundingClientRect();
-        return (
+        if (
           rect.height > 0 &&
           rect.top < viewportRect.bottom - 12 &&
           rect.bottom > viewportRect.top + 12
-        );
-      });
+        ) {
+          const id = node.getAttribute('data-decision-anchor-id');
+          if (id) visibleIds.add(id);
+        }
+      }
+      const activeVisibleId = pickLatestFromIds(visibleIds);
+      setActiveShortcutApprovalId(activeVisibleId);
       emitIfChanged({
+        sessionId,
         pendingCount,
-        scrolledAway: !anyGeometricallyVisible,
+        scrolledAway: activeVisibleId === null,
         latestApprovalId,
       });
     };
@@ -1216,7 +1281,12 @@ export function Transcript({
       resizeObserver?.disconnect();
       scroller.removeEventListener('scroll', evaluate);
     };
-  }, [onPendingDecisionVisibilityChange, pendingDecisionKey, virtualRangeKey]);
+  }, [
+    onPendingDecisionVisibilityChange,
+    pendingDecisionKey,
+    sessionId,
+    virtualRangeKey,
+  ]);
 
   /**
    * 计算当前视口激活的 TurnRail 刻度索引：
@@ -1601,6 +1671,11 @@ export function Transcript({
                           pendingChoiceApprovalIds={pendingChoiceApprovalIds}
                           workItemTitleByApprovalId={workItemTitleByApprovalId}
                           highlightedApprovalId={highlightedApprovalId}
+                          activeShortcutApprovalId={
+                            hasSecuritySurfaceInSession
+                              ? null
+                              : activeShortcutApprovalId
+                          }
                           highlightedStepKey={highlightedStepKey}
                           placementAfter={placement.after}
                           clockNow={clockNow}
@@ -1719,6 +1794,10 @@ export function Transcript({
                             }
                             highlighted={
                               highlightedApprovalId === entry.approval.id
+                            }
+                            shortcutsAllowed={
+                              !hasSecuritySurfaceInSession &&
+                              activeShortcutApprovalId === entry.approval.id
                             }
                           />
                         </div>
@@ -1975,6 +2054,7 @@ function TurnView({
   pendingChoiceApprovalIds,
   workItemTitleByApprovalId,
   highlightedApprovalId,
+  activeShortcutApprovalId,
   highlightedStepKey,
   placementAfter,
   clockNow,
@@ -2007,6 +2087,7 @@ function TurnView({
   pendingChoiceApprovalIds: ReadonlySet<string>;
   workItemTitleByApprovalId: ReadonlyMap<string, string>;
   highlightedApprovalId: string | null;
+  activeShortcutApprovalId: string | null;
   highlightedStepKey: string | null;
   placementAfter: Map<string, OutboxRow[]>;
   clockNow: number;
@@ -2162,6 +2243,7 @@ function TurnView({
             args={segment.call.arguments}
             workItemTitle={workItemTitleByApprovalId.get(approvalId) ?? null}
             highlighted={highlightedApprovalId === approvalId}
+            shortcutsAllowed={activeShortcutApprovalId === approvalId}
           />
           {outboxRows.map((row) => (
             <div key={`outbox:${row.id}`} className="mt-3">

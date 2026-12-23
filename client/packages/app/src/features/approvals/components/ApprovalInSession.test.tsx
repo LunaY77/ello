@@ -1,7 +1,10 @@
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { act, cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+
+import { ApprovalCallCard } from './ApprovalCallCard';
 
 import { SessionView } from '@/features/session';
 import type { InboxItem, WorkItemView } from '@/lib/api';
@@ -1285,5 +1288,690 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
     await user.click(within(resolved).getByRole('button', { expanded: false }));
     expect(resolved.textContent).toContain('Approved and execution resumed.');
     expect(resolved.textContent).not.toMatch(cjk);
+  });
+
+  it('P1-1: preserves ScrolledAwayDecisionPill across cached session switches and refreshes observers after prepending older history', async () => {
+    const OriginalIO = globalThis.IntersectionObserver;
+
+    class ScopedMockIO implements IntersectionObserver {
+      readonly root: Element | Document | null = null;
+      readonly rootMargin = '0px';
+      readonly thresholds: readonly number[] = [0, 0.15];
+      readonly #cb: IntersectionObserverCallback;
+      readonly targets = new Set<Element>();
+      disconnected = false;
+
+      constructor(cb: IntersectionObserverCallback) {
+        this.#cb = cb;
+      }
+
+      observe(target: Element) {
+        this.targets.add(target);
+      }
+      unobserve(target: Element) {
+        this.targets.delete(target);
+      }
+      disconnect() {
+        this.disconnected = true;
+        this.targets.clear();
+      }
+      takeRecords(): IntersectionObserverEntry[] {
+        return [];
+      }
+      trigger(isIntersecting: boolean) {
+        if (this.disconnected) return;
+        const entries: IntersectionObserverEntry[] = Array.from(
+          this.targets,
+        ).map((target) => ({
+          target,
+          isIntersecting,
+          intersectionRatio: isIntersecting ? 1 : 0,
+          boundingClientRect: target.getBoundingClientRect(),
+          intersectionRect: target.getBoundingClientRect(),
+          rootBounds: null,
+          time: Date.now(),
+        }));
+        this.#cb(entries, this);
+      }
+    }
+
+    const instances: ScopedMockIO[] = [];
+    globalThis.IntersectionObserver = class extends ScopedMockIO {
+      constructor(cb: IntersectionObserverCallback) {
+        super(cb);
+        instances.push(this);
+      }
+    };
+
+    try {
+      const backend = new FakeBackend();
+      const sessionA = backend.addSession({ title: '会话 A（待决决策）' });
+      const sessionB = backend.addSession({ title: '会话 B（无待决）' });
+
+      backend.inbox.unshift({
+        id: 'inb_switch_a',
+        kind: 'choice',
+        state: 'pending',
+        bot_id: SEED_BOT_IDS.devLead,
+        session_id: sessionA.id,
+        run_id: 'run-a-1',
+        title: '会话 A 的待决问题',
+        summary: '',
+        payload: {
+          question: '会话 A 的待决问题',
+          options: [{ id: 'opt1', label: '确认 A', recommended: true }],
+        },
+        resolution: null,
+        created_at: '2026-12-22T08:00:00.000Z',
+        resolved_at: null,
+        expires_at: null,
+        revision: 1,
+      });
+      backend.startRun(sessionA.id, 'run-a-1');
+      backend.appendOwnerMessage(sessionA.id, '会话 A 第一轮');
+      backend.endRun(sessionA.id);
+
+      backend.startRun(sessionB.id, 'run-b-1');
+      backend.appendOwnerMessage(sessionB.id, '会话 B 普通消息');
+      backend.endRun(sessionB.id);
+
+      const shell = createTestShell(backend);
+      let capturedQc: QueryClient | null = null;
+      let setActiveSid!: (nextSid: string) => void;
+      function SwitchableView() {
+        capturedQc = useQueryClient();
+        const [sid, setSid] = useState(sessionA.id);
+        setActiveSid = setSid;
+        return <SessionView sessionId={sid} />;
+      }
+
+      renderWithProviders(<SwitchableView />, {
+        route: `/s/${sessionA.id}`,
+        shell,
+      });
+
+      await screen.findByTestId('in-session-decision-card');
+      const activeIO = () =>
+        instances.find((inst) => !inst.disconnected && inst.targets.size > 0);
+      await waitFor(() => {
+        expect(activeIO()).toBeDefined();
+      });
+
+      // 1. Session A 滚离 -> 胶囊出现
+      act(() => {
+        activeIO()?.trigger(false);
+      });
+      expect(
+        await screen.findByTestId('scrolled-away-decision-pill'),
+      ).toHaveTextContent('1 条待你决定 · 跳回提问');
+
+      // 2. 切往 Session B（同一 SessionView 实例直接换 sessionId，不换 key）-> 胶囊立即隐藏
+      act(() => {
+        setActiveSid(sessionB.id);
+      });
+      await screen.findByText('会话 B 普通消息');
+      expect(screen.queryByTestId('scrolled-away-decision-pill')).toBeNull();
+
+      // 3. 切回已缓存的 Session A -> 父组件不再用 useEffect 覆写清空，滚离胶囊正常重现
+      act(() => {
+        setActiveSid(sessionA.id);
+      });
+      await screen.findByTestId('in-session-decision-card');
+      await waitFor(() => {
+        expect(activeIO()).toBeDefined();
+      });
+      act(() => {
+        activeIO()?.trigger(false);
+      });
+      expect(
+        await screen.findByTestId('scrolled-away-decision-pill'),
+      ).toHaveTextContent('1 条待你决定 · 跳回提问');
+
+      // 4. 在顶部前插更早的历史记录（item.key 变化、索引位移）-> virtualRangeKey 刷新重建 Observer，不再持有陈旧锚点
+      const ioCountBeforePrepend = instances.length;
+      const qc = capturedQc as QueryClient | null;
+      if (!qc) throw new Error('expected QueryClient');
+      const existingRecords = backend.recordsOf(sessionA.id);
+      const prependedRecord = {
+        seq: 0,
+        kind: 'item' as const,
+        data: {
+          item: {
+            type: 'message',
+            role: 'assistant',
+            content: [{ type: 'output_text', text: '更早的历史前插记录' }],
+          },
+          meta: { at: '2026-12-22T07:59:00.000Z' },
+        },
+      };
+      act(() => {
+        qc.setQueryData(['transcript', sessionA.id], {
+          records: [prependedRecord, ...existingRecords],
+          has_more_before: false,
+          first_seq: 0,
+          last_seq: existingRecords.at(-1)?.seq ?? 1,
+        });
+      });
+      await screen.findByText('更早的历史前插记录');
+      await waitFor(() => {
+        expect(instances.length).toBeGreaterThan(ioCountBeforePrepend);
+      });
+      act(() => {
+        activeIO()?.trigger(true);
+      });
+      await waitFor(() => {
+        expect(screen.queryByTestId('scrolled-away-decision-pill')).toBeNull();
+      });
+    } finally {
+      globalThis.IntersectionObserver = OriginalIO;
+    }
+  });
+
+  it('P1-2: decouples upload failure from form submit retry and never writes duplicate attachment comments when retrying resolveInboxItem', async () => {
+    const backend = new FakeBackend();
+    const session = backend.addSession({ title: '附件上传隔离与幂等重试' });
+    const workItemId = 'witem_att_retry_1';
+    backend.workItems.unshift({
+      id: workItemId,
+      owner_bot_id: SEED_BOT_IDS.devLead,
+      owner_bot_name: 'Dev Lead',
+      parent_item_id: null,
+      depth: 0,
+      title: '附件决策任务',
+      description: '',
+      done_means: '',
+      status: 'needs_you',
+      priority: 'p1',
+      project_id: null,
+      worktree_id: null,
+      session_id: session.id,
+      swarm_task_id: null,
+      pending_inbox_count: 1,
+      pending_inbox_ids: ['inb_att_retry_1'],
+      blocked_by_item_ids: [],
+      progress: {
+        total: 0,
+        done: 0,
+        cancelled: 0,
+        in_progress: 0,
+        needs_you: 0,
+        waiting: 0,
+      },
+      revision: 1,
+      created_at: '2026-12-22T09:00:00.000Z',
+      updated_at: '2026-12-22T09:00:00.000Z',
+    });
+    backend.inbox.unshift({
+      id: 'inb_att_retry_1',
+      kind: 'choice',
+      state: 'pending',
+      bot_id: SEED_BOT_IDS.devLead,
+      session_id: session.id,
+      run_id: 'run-att-1',
+      title: '请附截图确认是否放行？',
+      summary: '',
+      payload: {
+        work_item_id: workItemId,
+        question: '请附截图确认是否放行？',
+        options: [{ id: 'ship', label: '确认放行', recommended: true }],
+      },
+      resolution: null,
+      created_at: '2026-12-22T09:00:01.000Z',
+      resolved_at: null,
+      expires_at: null,
+      revision: 1,
+    });
+    backend.startRun(session.id, 'run-att-1');
+    backend.appendOwnerMessage(session.id, '准备上传截图');
+    backend.endRun(session.id);
+
+    const user = userEvent.setup();
+    open(backend, session.id);
+
+    const card = await screen.findByTestId('in-session-decision-card');
+    const fileInput = screen.getByTestId<HTMLInputElement>(
+      'decision-attachment-file-input',
+    );
+
+    // 1. 附件上传失败：仅展示独立上传错误，绝不展示表单重试按钮，点击重新选择不触发 resolveInboxItem
+    backend.failNext(
+      (req) =>
+        req.method === 'POST' &&
+        req.path === `/v1/items/${workItemId}/attachments`,
+      { status: 500, code: 'A0001' },
+    );
+    const badFile = new File(['broken'], 'broken.png', { type: 'image/png' });
+    await user.upload(fileInput, badFile);
+
+    expect(
+      await within(card).findByTestId('decision-attachment-error'),
+    ).toBeInTheDocument();
+    expect(within(card).queryByTestId('decision-retry-btn')).toBeNull();
+    await user.click(within(card).getByTestId('decision-attachment-retry-btn'));
+    expect(
+      backend.requests.some(
+        (req) => req.path === '/v1/inbox/inb_att_retry_1/resolve',
+      ),
+    ).toBe(false);
+
+    // 2. 再次上传成功自动清除上传错误
+    const goodFile = new File(['ok-proof'], 'proof.png', { type: 'image/png' });
+    await user.upload(fileInput, goodFile);
+    await waitFor(() => {
+      expect(
+        within(card).queryByTestId('decision-attachment-error'),
+      ).toBeNull();
+      expect(
+        within(card).getByTestId('decision-draft-attachments'),
+      ).toHaveTextContent('proof.png');
+    });
+
+    // 3. 附件评论首次落盘遇 500 失败 -> 点重试复用同一批次 Idempotency-Key；
+    //    随后评论落盘成功但 resolveInboxItem 失败 -> 再点重试跳过已落盘附件，绝不重复写第二条附件评论
+    backend.failNext(
+      (req) =>
+        req.method === 'POST' &&
+        req.path === `/v1/items/${workItemId}/comments`,
+      { status: 500, code: 'A0001' },
+    );
+    await user.click(within(card).getByTestId('decision-option-ship'));
+    await waitFor(() => {
+      expect(
+        within(card).getByTestId('decision-submit-error'),
+      ).toBeInTheDocument();
+    });
+    const failedCommentReq = backend.requests.find(
+      (req) =>
+        req.method === 'POST' &&
+        req.path === `/v1/items/${workItemId}/comments`,
+    );
+    const firstBatchIdemKey =
+      failedCommentReq?.headers?.['idempotency-key'] ??
+      failedCommentReq?.headers?.['Idempotency-Key'];
+    expect(firstBatchIdemKey).toBeTruthy();
+
+    backend.failNext(
+      (req) =>
+        req.method === 'POST' &&
+        req.path === '/v1/inbox/inb_att_retry_1/resolve',
+      { status: 500, code: 'A0001' },
+    );
+    await user.click(within(card).getByTestId('decision-retry-btn'));
+    await waitFor(() => {
+      expect(
+        backend.requests.some(
+          (req) =>
+            req.method === 'POST' &&
+            req.path === '/v1/inbox/inb_att_retry_1/resolve',
+        ),
+      ).toBe(true);
+      expect(
+        within(card).getByTestId('decision-submit-error'),
+      ).toBeInTheDocument();
+    });
+
+    const commentPostsBeforeResolveRetry = backend.requests.filter(
+      (req) =>
+        req.method === 'POST' &&
+        req.path === `/v1/items/${workItemId}/comments`,
+    );
+    // 重试失败的评论写入时严格复用同一 Idempotency-Key
+    expect(
+      commentPostsBeforeResolveRetry[1]?.headers?.['idempotency-key'] ??
+        commentPostsBeforeResolveRetry[1]?.headers?.['Idempotency-Key'],
+    ).toBe(firstBatchIdemKey);
+    // 工作项中仅实际写入 1 条附件评论
+    expect(backend.workItemComments[workItemId]).toHaveLength(1);
+
+    await user.click(within(card).getByTestId('decision-retry-btn'));
+    await waitFor(() => {
+      expect(
+        backend.inbox.find((item) => item.id === 'inb_att_retry_1')?.state,
+      ).toBe('resolved');
+    });
+
+    const commentPostsAfterRetry = backend.requests.filter(
+      (req) =>
+        req.method === 'POST' &&
+        req.path === `/v1/items/${workItemId}/comments`,
+    );
+    // resolveInboxItem 重试阶段 0 次重复写评论，工作项评论总数保持 1 条
+    expect(commentPostsAfterRetry).toHaveLength(
+      commentPostsBeforeResolveRetry.length,
+    );
+    expect(backend.workItemComments[workItemId]).toHaveLength(1);
+  });
+
+  it('P1-3: clears failed single-select option before free-text submission and isolates LiveDecisionCard state across approval.id changes', async () => {
+    const backend = new FakeBackend();
+    const session = backend.addSession({
+      title: '单选失败退回自由文本与跨卡隔离',
+    });
+    backend.inbox.unshift(
+      {
+        id: 'inb_iso_1',
+        kind: 'choice',
+        state: 'pending',
+        bot_id: SEED_BOT_IDS.devLead,
+        session_id: session.id,
+        run_id: 'run-iso-1',
+        title: '第一题：是否立即切换？',
+        summary: '',
+        payload: {
+          question: '第一题：是否立即切换？',
+          options: [
+            { id: 'opt_a', label: '立即切换', recommended: true },
+            { id: 'opt_b', label: '延后切换', recommended: false },
+          ],
+        },
+        resolution: null,
+        created_at: '2026-12-22T10:00:00.000Z',
+        resolved_at: null,
+        expires_at: null,
+        revision: 1,
+      },
+      {
+        id: 'inb_iso_2',
+        kind: 'choice',
+        state: 'pending',
+        bot_id: SEED_BOT_IDS.devLead,
+        session_id: session.id,
+        run_id: 'run-iso-2',
+        title: '第二题：确认回滚窗口？',
+        summary: '',
+        payload: {
+          question: '第二题：确认回滚窗口？',
+          options: [{ id: 'opt_c', label: '保留 24h', recommended: true }],
+        },
+        resolution: null,
+        created_at: '2026-12-22T10:01:00.000Z',
+        resolved_at: null,
+        expires_at: null,
+        revision: 1,
+      },
+    );
+
+    const user = userEvent.setup();
+    const shell = createTestShell(backend);
+    let setActiveApprovalId!: (nextId: string) => void;
+    function SwitchableApprovalCard() {
+      const [approvalId, setApprovalId] = useState('inb_iso_1');
+      setActiveApprovalId = setApprovalId;
+      return (
+        <ApprovalCallCard approvalId={approvalId} tool="ask_user" args="{}" />
+      );
+    }
+    renderWithProviders(<SwitchableApprovalCard />, { shell });
+
+    const card1 = await screen.findByTestId('in-session-decision-card');
+    // 1. 单选点击 opt_a 触发 500 失败
+    backend.failNext(
+      (req) =>
+        req.method === 'POST' && req.path === '/v1/inbox/inb_iso_1/resolve',
+      { status: 500, code: 'A0001' },
+    );
+    await user.click(within(card1).getByTestId('decision-option-opt_a'));
+    await waitFor(() => {
+      expect(
+        within(card1).getByTestId('decision-submit-error'),
+      ).toBeInTheDocument();
+    });
+
+    // 2. 切换 approvalId 至 inb_iso_2 -> 内部错误态与草稿彻底隔离，不串台
+    await user.type(
+      within(card1).getByTestId('decision-reply-input'),
+      '第一题草稿',
+    );
+    act(() => {
+      setActiveApprovalId('inb_iso_2');
+    });
+    const card2 = await screen.findByTestId('in-session-decision-card');
+    expect(card2).toHaveTextContent('第二题：确认回滚窗口？');
+    expect(within(card2).queryByTestId('decision-submit-error')).toBeNull();
+    expect(within(card2).getByTestId('decision-reply-input')).toHaveValue('');
+
+    // 3. 切回 inb_iso_1，复现单选失败后改输自由文本按 Enter 提交 -> 绝不夹带失败的 opt_a
+    act(() => {
+      setActiveApprovalId('inb_iso_1');
+    });
+    const card1Again = await screen.findByTestId('in-session-decision-card');
+    backend.failNext(
+      (req) =>
+        req.method === 'POST' && req.path === '/v1/inbox/inb_iso_1/resolve',
+      { status: 500, code: 'A0001' },
+    );
+    await user.click(within(card1Again).getByTestId('decision-option-opt_a'));
+    await waitFor(() => {
+      expect(
+        within(card1Again).getByTestId('decision-submit-error'),
+      ).toBeInTheDocument();
+    });
+
+    await user.type(
+      within(card1Again).getByTestId('decision-reply-input'),
+      '改为自定义方案 C{Enter}',
+    );
+    await waitFor(() => {
+      expect(backend.inbox.find((item) => item.id === 'inb_iso_1')?.state).toBe(
+        'resolved',
+      );
+    });
+
+    const resolveReqs = backend.requests.filter(
+      (req) =>
+        req.method === 'POST' && req.path === '/v1/inbox/inb_iso_1/resolve',
+    );
+    const lastBody = resolveReqs.at(-1)?.body as Record<string, unknown>;
+    expect(lastBody).toMatchObject({
+      kind: 'choice',
+      decision: 'selected',
+      note: '改为自定义方案 C',
+    });
+    expect('selected_option_ids' in lastBody).toBe(false);
+  });
+
+  it('P1-4: enforces fail-closed pending query, browser_handoff keycap suppression, and exclusive 1–9 shortcut ownership across multiple pending choice cards', async () => {
+    const user = userEvent.setup();
+
+    // 1. Fail-Closed：pending 列表失败未就绪、仅 history 返回 choice 时，禁止显示 1–9 键帽并禁键
+    const backendFailClosed = new FakeBackend();
+    const sFail = backendFailClosed.addSession({ title: 'Fail-Closed 回归' });
+    backendFailClosed.inbox.unshift({
+      id: 'inb_fail_closed',
+      kind: 'choice',
+      state: 'pending',
+      bot_id: SEED_BOT_IDS.devLead,
+      session_id: sFail.id,
+      run_id: 'run-fc-1',
+      title: 'pending 未知时严禁抢跑快捷键？',
+      summary: '',
+      payload: {
+        question: 'pending 未知时严禁抢跑快捷键？',
+        options: [{ id: 'go', label: '继续', recommended: true }],
+      },
+      resolution: null,
+      created_at: '2026-12-22T11:00:00.000Z',
+      resolved_at: null,
+      expires_at: null,
+      revision: 1,
+    });
+    // React Query 在新 observer（如子卡片 ApprovalCallCard）挂载时会自动重拉 error 态查询，
+    // 连续注入失败确保 pending 查询全程保持 error（status !== 'ready'）。
+    for (let i = 0; i < 4; i += 1) {
+      backendFailClosed.failNext(
+        (req) =>
+          req.path === '/v1/inbox' && req.query.get('state') === 'pending',
+        { status: 500, code: 'A0001' },
+      );
+    }
+    backendFailClosed.startRun(sFail.id, 'run-fc-1');
+    backendFailClosed.appendOwnerMessage(sFail.id, '测试 fail-closed');
+    backendFailClosed.endRun(sFail.id);
+
+    const { unmount: unmountFailClosed } = open(backendFailClosed, sFail.id);
+    const fcCard = await screen.findByTestId('in-session-decision-card');
+    expect(within(fcCard).queryByTestId('decision-option-kbd-1')).toBeNull();
+    act(() => {
+      if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
+    });
+    await user.keyboard('1');
+    expect(
+      backendFailClosed.requests.some(
+        (req) => req.path === '/v1/inbox/inb_fail_closed/resolve',
+      ),
+    ).toBe(false);
+    unmountFailClosed();
+
+    // 2. browser_handoff 共存：同会话存在浏览器接管（.security-surface）时隐藏 1–9 键帽并禁键
+    const backendHandoff = new FakeBackend();
+    const sHandoff = backendHandoff.addSession({
+      title: 'Browser Handoff 互斥',
+    });
+    backendHandoff.inbox.unshift(
+      {
+        id: 'inb_bh_choice',
+        kind: 'choice',
+        state: 'pending',
+        bot_id: SEED_BOT_IDS.devLead,
+        session_id: sHandoff.id,
+        run_id: 'run-bh-1',
+        title: '接管期间不可触发 1–9？',
+        summary: '',
+        payload: {
+          question: '接管期间不可触发 1–9？',
+          options: [{ id: 'ok', label: '确认', recommended: true }],
+        },
+        resolution: null,
+        created_at: '2026-12-22T11:10:00.000Z',
+        resolved_at: null,
+        expires_at: null,
+        revision: 1,
+      },
+      {
+        id: 'inb_bh_handoff',
+        kind: 'browser_handoff',
+        state: 'pending',
+        bot_id: SEED_BOT_IDS.devLead,
+        session_id: sHandoff.id,
+        run_id: 'run-bh-1',
+        title: '请完成登录验证',
+        summary: 'Login required',
+        payload: {
+          browser_tab_id: 'btab_1',
+          reason: 'login',
+          origin: 'https://accounts.example.com',
+        },
+        resolution: null,
+        created_at: '2026-12-22T11:10:01.000Z',
+        resolved_at: null,
+        expires_at: null,
+        revision: 1,
+      },
+    );
+    backendHandoff.startRun(sHandoff.id, 'run-bh-1');
+    backendHandoff.appendOwnerMessage(sHandoff.id, '测试浏览器接管互斥');
+    backendHandoff.endRun(sHandoff.id);
+
+    const { unmount: unmountHandoff } = open(backendHandoff, sHandoff.id);
+    const bhCard = await screen.findByTestId('in-session-decision-card');
+    await screen.findByTestId('transcript-browser-handoff-row');
+    expect(within(bhCard).queryByTestId('decision-option-kbd-1')).toBeNull();
+    act(() => {
+      if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
+    });
+    await user.keyboard('1');
+    expect(
+      backendHandoff.requests.some(
+        (req) => req.path === '/v1/inbox/inb_bh_choice/resolve',
+      ),
+    ).toBe(false);
+    unmountHandoff();
+
+    // 3. 多张待决 choice 卡：仅最新可视待决卡持有 1–9 键帽并响应按键，绝不让旧卡抢答
+    const backendMulti = new FakeBackend();
+    const sMulti = backendMulti.addSession({ title: '多决策卡防旧卡抢答' });
+    backendMulti.inbox.unshift(
+      {
+        id: 'inb_multi_new',
+        kind: 'choice',
+        state: 'pending',
+        bot_id: SEED_BOT_IDS.devLead,
+        session_id: sMulti.id,
+        run_id: 'run-mc-2',
+        title: '最新待决卡 B',
+        summary: '',
+        payload: {
+          question: '最新待决卡 B',
+          options: [{ id: 'b1', label: '最新选项 B1', recommended: true }],
+        },
+        resolution: null,
+        created_at: '2026-12-22T11:20:05.000Z',
+        resolved_at: null,
+        expires_at: null,
+        revision: 1,
+      },
+      {
+        id: 'inb_multi_old',
+        kind: 'choice',
+        state: 'pending',
+        bot_id: SEED_BOT_IDS.devLead,
+        session_id: sMulti.id,
+        run_id: 'run-mc-1',
+        title: '较早待决卡 A',
+        summary: '',
+        payload: {
+          question: '较早待决卡 A',
+          options: [{ id: 'a1', label: '较早选项 A1', recommended: true }],
+        },
+        resolution: null,
+        created_at: '2026-12-22T11:20:00.000Z',
+        resolved_at: null,
+        expires_at: null,
+        revision: 1,
+      },
+    );
+    backendMulti.startRun(sMulti.id, 'run-mc-1');
+    backendMulti.appendOwnerMessage(sMulti.id, '第一轮提问');
+    backendMulti.endRun(sMulti.id);
+    backendMulti.startRun(sMulti.id, 'run-mc-2');
+    backendMulti.appendOwnerMessage(sMulti.id, '第二轮提问');
+    backendMulti.endRun(sMulti.id);
+
+    open(backendMulti, sMulti.id);
+    const cards = await screen.findAllByTestId('in-session-decision-card');
+    expect(cards).toHaveLength(2);
+    const oldCard = cards.find(
+      (el) => el.getAttribute('data-inbox-id') === 'inb_multi_old',
+    );
+    const newCard = cards.find(
+      (el) => el.getAttribute('data-inbox-id') === 'inb_multi_new',
+    );
+    if (!oldCard || !newCard) throw new Error('expected both choice cards');
+
+    // 旧卡不显示 1–9 键帽，仅最新卡显示
+    expect(within(oldCard).queryByTestId('decision-option-kbd-1')).toBeNull();
+    expect(
+      within(newCard).getByTestId('decision-option-kbd-1'),
+    ).toHaveTextContent('1');
+
+    // 移出 SessionComposer 自动焦点后按数字键 1：仅提交最新卡 B，绝不让先挂载的旧卡 A 抢答
+    act(() => {
+      if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
+    });
+    await user.keyboard('1');
+    await waitFor(() => {
+      expect(
+        backendMulti.inbox.find((item) => item.id === 'inb_multi_new')?.state,
+      ).toBe('resolved');
+    });
+    expect(
+      backendMulti.inbox.find((item) => item.id === 'inb_multi_old')?.state,
+    ).toBe('pending');
   });
 });

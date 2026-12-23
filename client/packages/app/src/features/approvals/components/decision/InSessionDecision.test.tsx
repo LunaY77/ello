@@ -730,4 +730,90 @@ describe('Approvals/InSessionDecision', () => {
       '1 waiting · Jump to question',
     );
   });
+
+  it('does not smuggle a previously failed single-select option when the user switches to free-text submission', async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('503'))
+      .mockResolvedValueOnce(undefined);
+
+    render(
+      <DecisionInputBlock
+        decisionId="dec-single-sticky"
+        options={SAMPLE_OPTIONS}
+        onSubmit={onSubmit}
+      />,
+    );
+
+    // 1. Quick single-select fails -> Retry would replay opt-jan, option shows temporary active highlight
+    await user.click(screen.getByTestId('decision-option-opt-jan'));
+    await waitFor(() => {
+      expect(screen.getByTestId('decision-submit-error')).toBeInTheDocument();
+    });
+    expect(screen.getByTestId('decision-option-opt-jan')).toHaveAttribute(
+      'data-selected',
+      'true',
+    );
+
+    // 2. User changes mind, types free-text decision, and hits Enter -> MUST NOT carry opt-jan
+    const input = screen.getByTestId('decision-reply-input');
+    await user.type(input, '直接改用自定义方案 C{Enter}');
+
+    await waitFor(() => {
+      expect(onSubmit).toHaveBeenCalledTimes(2);
+    });
+    expect(onSubmit).toHaveBeenLastCalledWith({
+      mode: 'decide',
+      selectedOptionIds: [],
+      text: '直接改用自定义方案 C',
+      attachments: [],
+    });
+  });
+
+  it('keeps attachment upload error isolated from form submit retry and arbitrates 1–9 shortcuts to the latest mounted card', async () => {
+    const user = userEvent.setup();
+    const onSubmitOld = vi.fn();
+    const onSubmitNew = vi.fn();
+    const onAddAttachment = vi.fn();
+
+    render(
+      <div>
+        <DecisionInputBlock
+          decisionId="dec-older"
+          options={SAMPLE_OPTIONS}
+          shortcutsEnabled
+          attachmentError="附件上传失败（500）"
+          onAddDraftAttachment={onAddAttachment}
+          onSubmit={onSubmitOld}
+        />
+        <DecisionInputBlock
+          decisionId="dec-newer"
+          options={SAMPLE_OPTIONS}
+          shortcutsEnabled
+          onSubmit={onSubmitNew}
+        />
+      </div>,
+    );
+
+    // Upload error renders dedicated banner without form retry button
+    expect(screen.getByTestId('decision-attachment-error')).toHaveTextContent(
+      '附件上传失败（500）',
+    );
+    expect(screen.queryByTestId('decision-retry-btn')).toBeNull();
+    await user.click(screen.getByTestId('decision-attachment-retry-btn'));
+    expect(onAddAttachment).toHaveBeenCalledTimes(1);
+    expect(onSubmitOld).not.toHaveBeenCalled();
+
+    // Pressing "1" routes ONLY to the latest card, never the older mounted card
+    await user.keyboard('1');
+    expect(onSubmitOld).not.toHaveBeenCalled();
+    expect(onSubmitNew).toHaveBeenCalledTimes(1);
+    expect(onSubmitNew).toHaveBeenLastCalledWith({
+      mode: 'decide',
+      selectedOptionIds: ['opt-jan'],
+      text: '',
+      attachments: [],
+    });
+  });
 });

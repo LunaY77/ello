@@ -116,6 +116,59 @@ const FOREGROUND_OVERLAY_SELECTOR =
 const SECURITY_SURFACE_SELECTOR =
   '.security-surface, [data-security-surface="true"]';
 
+const DECISION_SHORTCUT_ROOT_SELECTOR =
+  '[data-testid="decision-input-block"][data-shortcuts-enabled="true"]';
+
+/**
+ * 真实排版引擎激活时，检测元素是否被最近的纵向滚动容器（如 `Transcript` 虚拟列表 `overscan` 预挂载区）裁剪到视口之外。
+ * 在 jsdom（`documentElement` 宽度为 0）中自动跳过，避免误杀无布局单测。
+ */
+function isClippedOutsideScrollContainer(element: HTMLElement): boolean {
+  const hasRealLayout =
+    document.documentElement.getBoundingClientRect().width > 0;
+  if (!hasRealLayout) return false;
+
+  const rect = element.getBoundingClientRect();
+  if (rect.width === 0 || rect.height === 0) return true;
+
+  let ancestor = element.parentElement;
+  while (ancestor && ancestor !== document.body) {
+    const style = window.getComputedStyle(ancestor);
+    const overflowY = style.overflowY;
+    if (
+      overflowY === 'auto' ||
+      overflowY === 'scroll' ||
+      overflowY === 'hidden' ||
+      overflowY === 'clip'
+    ) {
+      const containerRect = ancestor.getBoundingClientRect();
+      if (
+        containerRect.height > 0 &&
+        (rect.bottom <= containerRect.top + 8 ||
+          rect.top >= containerRect.bottom - 8)
+      ) {
+        return true;
+      }
+    }
+    ancestor = ancestor.parentElement;
+  }
+  return false;
+}
+
+/** 找出当前生效的前景模态/浮层（若存在）；存在时仅允许该浮层内部的决策卡响应 `1–9`。 */
+function findActiveForegroundOverlay(): HTMLElement | null {
+  const overlays = document.querySelectorAll<HTMLElement>(
+    FOREGROUND_OVERLAY_SELECTOR,
+  );
+  let active: HTMLElement | null = null;
+  for (const overlay of overlays) {
+    if (overlay.getAttribute('data-state') === 'closed') continue;
+    if (isElementHiddenOrInert(overlay)) continue;
+    active = overlay;
+  }
+  return active;
+}
+
 /**
  * 判断键盘事件目标是否处于可输入控件或富文本子节点中。
  * 用于保护 `1–9` 单选快捷键，避免用户在输入框、富文本或 ARIA 输入控件中打字时误触发选项提交。
@@ -153,9 +206,20 @@ function isElementHiddenOrInert(element: HTMLElement): boolean {
     if (
       style.display === 'none' ||
       style.visibility === 'hidden' ||
-      style.visibility === 'collapse' ||
-      style.width === '0px' ||
-      style.height === '0px'
+      style.visibility === 'collapse'
+    ) {
+      return true;
+    }
+    // 零尺寸保活隐藏容器仅在对应轴裁剪（overflow: hidden / clip）时才会隐藏子树；
+    // 不能误伤 `overflow: visible` 的虚拟列表相对定位容器（如 `@tanstack/react-virtual` 初始 `height: 0px` 壳）。
+    const clipsAll = style.overflow === 'hidden' || style.overflow === 'clip';
+    const clipsX =
+      clipsAll || style.overflowX === 'hidden' || style.overflowX === 'clip';
+    const clipsY =
+      clipsAll || style.overflowY === 'hidden' || style.overflowY === 'clip';
+    if (
+      (style.width === '0px' && clipsX) ||
+      (style.height === '0px' && clipsY)
     ) {
       return true;
     }
@@ -184,15 +248,20 @@ function isElementHiddenOrInert(element: HTMLElement): boolean {
 
 /**
  * 判断当前 `DecisionInputBlock` 根容器是否允许响应全局 `1–9` 快捷键：
- * 1. 自身不得处于 `inert` / 隐藏 / 零尺寸保活子树内；
- * 2. 若页面存在任一打开的前景模态或浮层（`dialog` / `aria-modal` / Radix Popover）且自身不在该浮层内部，
+ * 1. 自身不得处于 `inert` / 隐藏 / 零尺寸保活子树内，且在真实排版中未被滚动容器裁剪到视口外；
+ * 2. 若页面存在任一可见的高危授权面（`.security-surface`，含命令授权与 `browser_handoff`），严格禁用 `1–9`；
+ * 3. 若页面存在打开的前景模态或浮层（`dialog` / `aria-modal` / Radix Popover）且自身不在该浮层内部，
  *    禁止底层会话卡抢先触发 `1–9` 提交；
- * 3. 安全互斥兜底：若页面存在任一可见的高危命令授权面（`.security-surface`），严格禁用 `1–9` 数字快捷键。
+ * 4. 同作用域内同时挂载多张启用 `1–9` 的可见决策卡时，仅允许最后（最新）一张卡响应，防止先挂载的旧卡抢答。
  */
 export function canDecisionRootHandleShortcuts(
   root: HTMLElement | null,
 ): boolean {
-  if (!root || isElementHiddenOrInert(root)) {
+  if (
+    !root ||
+    isElementHiddenOrInert(root) ||
+    isClippedOutsideScrollContainer(root)
+  ) {
     return false;
   }
 
@@ -205,15 +274,24 @@ export function canDecisionRootHandleShortcuts(
     }
   }
 
-  const overlays = document.querySelectorAll<HTMLElement>(
-    FOREGROUND_OVERLAY_SELECTOR,
+  const activeOverlay = findActiveForegroundOverlay();
+  if (activeOverlay && !activeOverlay.contains(root)) {
+    return false;
+  }
+
+  const scopeRoot: ParentNode = activeOverlay ?? document;
+  const candidates = scopeRoot.querySelectorAll<HTMLElement>(
+    DECISION_SHORTCUT_ROOT_SELECTOR,
   );
-  for (const overlay of overlays) {
-    if (overlay.getAttribute('data-state') === 'closed') continue;
-    if (isElementHiddenOrInert(overlay)) continue;
-    if (!overlay.contains(root)) {
-      return false;
-    }
+  let latestEligible: HTMLElement | null = null;
+  for (const candidate of candidates) {
+    if (isElementHiddenOrInert(candidate)) continue;
+    if (isClippedOutsideScrollContainer(candidate)) continue;
+    latestEligible = candidate;
+  }
+
+  if (latestEligible !== null && latestEligible !== root) {
+    return false;
   }
 
   return true;

@@ -195,10 +195,16 @@ export function LiveDecisionCard({
   const queryClient = useQueryClient();
   const { locale, pick } = useI18n();
   const mountedRef = useRef(true);
+  const activeApprovalIdRef = useRef(approval.id);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const idempotencyRef = useRef<{ fingerprint: string; key: string } | null>(
     null,
   );
+  const attachmentCommentBatchRef = useRef<{
+    batchKey: string;
+    key: string;
+  } | null>(null);
+  const persistedAttachmentUrisRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     mountedRef.current = true;
@@ -206,6 +212,13 @@ export function LiveDecisionCard({
       mountedRef.current = false;
     };
   }, []);
+
+  useEffect(() => {
+    activeApprovalIdRef.current = approval.id;
+    idempotencyRef.current = null;
+    attachmentCommentBatchRef.current = null;
+    persistedAttachmentUrisRef.current.clear();
+  }, [approval.id]);
 
   const payload = approval.payload;
   const status = approvalStatusOf(approval);
@@ -240,8 +253,10 @@ export function LiveDecisionCard({
     null;
   const effectiveTaskTitle = workItemTitle?.trim() || payloadWorkItemTitle;
 
+  const [trackedApprovalId, setTrackedApprovalId] = useState(approval.id);
   const [submitPhase, setSubmitPhase] = useState<DecisionSubmitPhase>('idle');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
   const [conflictResolution, setConflictResolution] =
     useState<DecisionConflictResolution | null>(null);
   const [optimisticAnswer, setOptimisticAnswer] = useState<string | null>(null);
@@ -252,6 +267,21 @@ export function LiveDecisionCard({
     UploadedDecisionAttachment[]
   >([]);
   const [uploadingAttachments, setUploadingAttachments] = useState(false);
+
+  // 兜底隔离：即便宿主未传 `key={approval.id}` 直接复用实例，切换 `approval.id` 时同步清空所有本地态
+  if (trackedApprovalId !== approval.id) {
+    setTrackedApprovalId(approval.id);
+    setSubmitPhase('idle');
+    setErrorMessage(null);
+    setUploadError(null);
+    setConflictResolution(null);
+    setOptimisticAnswer(null);
+    setLocalNotes([]);
+    setDraftText('');
+    setSelectedOptionIds([]);
+    setUploadedAttachments([]);
+    setUploadingAttachments(false);
+  }
 
   const isEffectivelyPending =
     semanticState === 'pending' &&
@@ -308,7 +338,7 @@ export function LiveDecisionCard({
               attachments: [...params.attachmentUris],
               plain: true,
             },
-            { idempotencyKey: createIdempotencyKey() },
+            { idempotencyKey: `${params.idempotencyKey}-nonempty` },
           );
         } else {
           throw firstErr;
@@ -334,8 +364,9 @@ export function LiveDecisionCard({
       event.target.value = '';
       if (files.length === 0 || !shell || !linkedItemId) return;
 
+      const targetApprovalId = approval.id;
       setUploadingAttachments(true);
-      setErrorMessage(null);
+      setUploadError(null);
       try {
         const added: UploadedDecisionAttachment[] = [];
         for (const file of files) {
@@ -363,25 +394,40 @@ export function LiveDecisionCard({
             removable: true,
           });
         }
-        if (mountedRef.current && added.length > 0) {
+        if (
+          mountedRef.current &&
+          activeApprovalIdRef.current === targetApprovalId &&
+          added.length > 0
+        ) {
           setUploadedAttachments((prev) => [...prev, ...added]);
         }
       } catch (err) {
-        if (mountedRef.current) {
-          setSubmitPhase('error');
-          setErrorMessage(describeError(err, locale).text);
+        // 附件上传失败仅写入独立 uploadError，绝不复用 submitPhase: 'error' 导致点表单「重试」误提交决策
+        if (
+          mountedRef.current &&
+          activeApprovalIdRef.current === targetApprovalId
+        ) {
+          setUploadError(describeError(err, locale).text);
         }
       } finally {
-        if (mountedRef.current) {
+        if (
+          mountedRef.current &&
+          activeApprovalIdRef.current === targetApprovalId
+        ) {
           setUploadingAttachments(false);
         }
       }
     },
-    [linkedItemId, locale, shell],
+    [approval.id, linkedItemId, locale, shell],
   );
 
   const handleTriggerAddAttachment = useCallback(() => {
+    setUploadError(null);
     fileInputRef.current?.click();
+  }, []);
+
+  const handleDismissUploadError = useCallback(() => {
+    setUploadError(null);
   }, []);
 
   const handleSubmit = useCallback(
@@ -390,6 +436,7 @@ export function LiveDecisionCard({
         return;
       }
 
+      const targetApprovalId = approval.id;
       const trimmedText = submitPayload.text.trim();
       const attachmentUris = uploadedAttachments.map((att) => att.uri);
       const attachmentNames = uploadedAttachments
@@ -408,7 +455,7 @@ export function LiveDecisionCard({
           );
           return;
         }
-        const fingerprint = `note:${linkedItemId}:${trimmedText}:${attachmentUris.join(',')}`;
+        const fingerprint = `note:${targetApprovalId}:${linkedItemId}:${trimmedText}:${attachmentUris.join(',')}`;
         if (
           !idempotencyRef.current ||
           idempotencyRef.current.fingerprint !== fingerprint
@@ -428,8 +475,13 @@ export function LiveDecisionCard({
             fallbackAttachmentNames: attachmentNames,
             idempotencyKey: idempotencyRef.current.key,
           });
+          if (
+            !mountedRef.current ||
+            activeApprovalIdRef.current !== targetApprovalId
+          ) {
+            return;
+          }
           idempotencyRef.current = null;
-          if (!mountedRef.current) return;
           setLocalNotes((prev) => [
             ...prev,
             {
@@ -449,7 +501,12 @@ export function LiveDecisionCard({
             queryKey: workItemQueryKeys.detail(linkedItemId),
           });
         } catch (err) {
-          if (!mountedRef.current) return;
+          if (
+            !mountedRef.current ||
+            activeApprovalIdRef.current !== targetApprovalId
+          ) {
+            return;
+          }
           setSubmitPhase('error');
           setErrorMessage(describeError(err, locale).text);
         }
@@ -457,7 +514,7 @@ export function LiveDecisionCard({
       }
 
       // 2. 「决定」模式：经真实 resolveInboxItem 提交单选 / 多选 / 自由文本（附件先持久化 plain 评论）
-      const fingerprint = `decide:${approval.id}:${submitPayload.selectedOptionIds.join(',')}:${trimmedText}:${attachmentUris.join(',')}`;
+      const fingerprint = `decide:${targetApprovalId}:${submitPayload.selectedOptionIds.join(',')}:${trimmedText}:${attachmentUris.join(',')}`;
       if (
         !idempotencyRef.current ||
         idempotencyRef.current.fingerprint !== fingerprint
@@ -474,15 +531,39 @@ export function LiveDecisionCard({
 
       try {
         // 在 PR 1-BE 将 `attachments` 纳入 `ResolveInboxItemRequest` 前，
-        // 先经工作项 `plain: true` 评论落地附件（后端自动合入唤醒报文），避免 400 错误。
-        if (attachmentUris.length > 0 && linkedItemId) {
-          await persistPlainComment({
-            itemId: linkedItemId,
-            body: '',
-            attachmentUris,
-            fallbackAttachmentNames: attachmentNames,
-            idempotencyKey: createIdempotencyKey(),
-          });
+        // 先经工作项 `plain: true` 评论落地尚未落盘的附件，并绑定稳定批次幂等键与已落盘记录，
+        // 确保 `resolveInboxItem` 失败重试时绝不重复创建多条附件评论。
+        if (linkedItemId) {
+          const unpersisted = uploadedAttachments.filter(
+            (att) => !persistedAttachmentUrisRef.current.has(att.uri),
+          );
+          if (unpersisted.length > 0) {
+            const unpersistedUris = unpersisted.map((att) => att.uri);
+            const unpersistedNames = unpersisted
+              .map((att) => att.name)
+              .join(', ');
+            const batchKey = `${targetApprovalId}:${linkedItemId}:${unpersistedUris.join(',')}`;
+            if (
+              !attachmentCommentBatchRef.current ||
+              attachmentCommentBatchRef.current.batchKey !== batchKey
+            ) {
+              attachmentCommentBatchRef.current = {
+                batchKey,
+                key: createIdempotencyKey(),
+              };
+            }
+            await persistPlainComment({
+              itemId: linkedItemId,
+              body: '',
+              attachmentUris: unpersistedUris,
+              fallbackAttachmentNames: unpersistedNames,
+              idempotencyKey: attachmentCommentBatchRef.current.key,
+            });
+            for (const uri of unpersistedUris) {
+              persistedAttachmentUrisRef.current.add(uri);
+            }
+            attachmentCommentBatchRef.current = null;
+          }
         }
 
         const effectiveNote =
@@ -503,12 +584,17 @@ export function LiveDecisionCard({
         };
 
         const result = await shell.resolveInboxItem(
-          approval.id,
+          targetApprovalId,
           resolveBody,
           idempotencyKey,
         );
+        if (
+          !mountedRef.current ||
+          activeApprovalIdRef.current !== targetApprovalId
+        ) {
+          return;
+        }
         idempotencyRef.current = null;
-        if (!mountedRef.current) return;
 
         if (
           'already_resolved' in result &&
@@ -539,12 +625,18 @@ export function LiveDecisionCard({
 
         setOptimisticAnswer(resolvedFromResult ?? fallbackSummary);
         setUploadedAttachments([]);
+        persistedAttachmentUrisRef.current.clear();
         setSubmitPhase('idle');
         if (linkedItemId) {
           invalidateWorkItemQueries(queryClient, linkedItemId);
         }
       } catch (err) {
-        if (!mountedRef.current) return;
+        if (
+          !mountedRef.current ||
+          activeApprovalIdRef.current !== targetApprovalId
+        ) {
+          return;
+        }
         if (isChoiceConflictError(err)) {
           idempotencyRef.current = null;
           setSubmitPhase('conflict');
@@ -554,9 +646,14 @@ export function LiveDecisionCard({
             invalidateWorkItemQueries(queryClient, linkedItemId);
           }
           void shell.api
-            .getInboxItem(approval.id)
+            .getInboxItem(targetApprovalId)
             .then((latest) => {
-              if (!mountedRef.current) return;
+              if (
+                !mountedRef.current ||
+                activeApprovalIdRef.current !== targetApprovalId
+              ) {
+                return;
+              }
               setConflictResolution(extractConflictDetails(latest, locale));
             })
             .catch(() => undefined);
@@ -620,8 +717,11 @@ export function LiveDecisionCard({
         onAddDraftAttachment={
           linkedItemId && shell ? handleTriggerAddAttachment : undefined
         }
+        attachmentsUploading={uploadingAttachments}
+        attachmentError={uploadError}
+        onDismissAttachmentError={handleDismissUploadError}
         notes={localNotes}
-        submitPhase={uploadingAttachments ? 'submitting' : submitPhase}
+        submitPhase={submitPhase}
         errorMessage={errorMessage}
         conflictResolution={conflictResolution}
         openDeckVariant="detail"

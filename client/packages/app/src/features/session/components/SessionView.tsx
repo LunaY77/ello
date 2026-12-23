@@ -109,6 +109,7 @@ const NO_PROMOTED = [] as const;
 const NO_OUTBOX = [] as const;
 
 const EMPTY_PENDING_DECISION_VISIBILITY: PendingDecisionVisibility = {
+  sessionId: '',
   pendingCount: 0,
   scrolledAway: false,
   latestApprovalId: null,
@@ -466,9 +467,11 @@ function SessionPane({
   const [pendingDecisionVisibility, setPendingDecisionVisibility] =
     useState<PendingDecisionVisibility>(EMPTY_PENDING_DECISION_VISIBILITY);
 
-  useEffect(() => {
-    setPendingDecisionVisibility(EMPTY_PENDING_DECISION_VISIBILITY);
-  }, [sessionId]);
+  // 渲染期按 `sessionId` 同步派生，彻底消除切回已缓存会话时父 `useEffect` 覆写子 `Transcript` 上报的竞态
+  const activePendingDecisionVisibility =
+    pendingDecisionVisibility.sessionId === sessionId
+      ? pendingDecisionVisibility
+      : EMPTY_PENDING_DECISION_VISIBILITY;
 
   const handleSelectSessionTask = useCallback(
     (task: SessionTaskEntry) => {
@@ -1219,19 +1222,19 @@ function SessionPane({
         />
       )}
 
-      {pendingDecisionVisibility.scrolledAway &&
-        pendingDecisionVisibility.pendingCount > 0 && (
+      {activePendingDecisionVisibility.scrolledAway &&
+        activePendingDecisionVisibility.pendingCount > 0 && (
           <div
             data-testid="session-scrolled-away-pill-slot"
             className="mx-auto flex w-full max-w-[calc(720rem/14+72rem/14)] shrink-0 justify-center px-9 pb-2 @max-[440px]:px-3 @max-[401px]:px-2"
           >
             <ScrolledAwayDecisionPill
-              count={pendingDecisionVisibility.pendingCount}
+              count={activePendingDecisionVisibility.pendingCount}
               visible
               onJump={() => {
-                if (pendingDecisionVisibility.latestApprovalId) {
+                if (activePendingDecisionVisibility.latestApprovalId) {
                   jumpHandleRef.current?.jumpToApproval(
-                    pendingDecisionVisibility.latestApprovalId,
+                    activePendingDecisionVisibility.latestApprovalId,
                   );
                 }
               }}
