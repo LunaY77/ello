@@ -2,27 +2,27 @@
 
 ## 1. 业务背景与概念边界
 
-前端联调、交互原型验收与受保护网页操作如果频繁在外部浏览器与工作台之间来回切换，既丢失会话上下文，又无法让运行中的 Bot 与人类共享同一页面状态。Ello 在 `Bot Space` 内直接集成基于 Electron 原生 `WebContentsView` 的受管内置浏览器（`BrowserTab`）：既支持预览本地服务与受管工作树 `.html` 原型、圈选页面元素带局部截图发给 Bot 修改，也支持 Agent 通过 `ello browser *` 经本机 `HostBridge` 与人类同屏查看和操控网页，并在遇到登录、Passkey、双因素认证或验证码时将控制权平滑移交人类完成接力（`Handoff`）。
+前端联调、交互原型验收与受保护网页操作如果频繁在外部浏览器与工作台之间来回切换，既丢失会话上下文，又无法让运行中的 Bot 与人类共享同一页面状态。Ello 在单会话分屏工作台（`SplitWorkbenchCanvas`）内直接集成基于 Electron 原生 `WebContentsView` 的受管内置浏览器（`BrowserTab`）：既支持预览本地服务与受管工作树 `.html` 原型、圈选页面元素带局部截图发给 Bot 修改，也支持 Agent 通过 `ello browser *` 经本机 `HostBridge` 与人类同屏查看和操控网页，并在遇到登录、Passkey、双因素认证或验证码时将控制权平滑移交人类完成接力（`Handoff`）。
 
 在架构职责上，内置浏览器的两条入口共享同一套底层视图池与 Profile 分区：
 - **工作台预览与圈选批注（`BrowserTab` / `ello space browser open`）**：聚焦页面浏览、受管工作树本地 HTML 渲染与元素级截图批注，批注采用前端内存草稿加裁剪图随消息直发多模态模型。
 - **Agent 语义自动化与人工接力（`ello browser *`）**：桌面端在线时优先通过本机 `HostBridge` 驱动用户眼前的 `WebContentsView`（增量语义快照 `@e1`/`@e2` + 实时动作光标），桌面端离线时自动回退至服务端无头浏览器池（`HeadlessBrowserPool`）。
 
 **功能范围**：
-- **本次覆盖**：Electron `WebContentsView` 视口同步、浮层遮挡自动避让与 `6-LRU` 隐藏标签回收池、受管 `~/.ello/worktrees/` 本地 `.html` 安全预览、元素圈选裁剪图批注（删除无路由的 `page_annotations` 死表）、服务端启动自动初始化 `default` Profile、本机 `HostBridge` 桌面优先同屏操控与无头 CDP 自动回退、浏览器人工接管归属展示与 Agent 触发本地文件下载放行确认条（`BrowserDownloadBanner`）、消除 `screenshot` base64 误触 Handoff 误报、`ello browser action --action screenshot --out <file>` 安全落盘与 `--action dialog` 原生弹窗处理、以及带 `expected_control_epoch` 乐观锁的人工接力恢复唤醒。
-- **明确不做**：任何自动破解或绕过 CAPTCHA / 2FA / 反爬门禁的行为、已废弃的 `ello-preview://` 独立沙箱预览协议、以及系统级外部桌面窗口 GUI 操控（`automation/computer` 暂不开放外部入口，留待后续迭代）。
+- **当前覆盖**：Electron `WebContentsView` 视口几何同步、侧栏动画与浮层遮挡自动避让（含 `captureBrowserFreezeFrame` 静态冻结帧防闪烁穿模）与 `6-LRU` 隐藏标签回收池、受管 `~/.ello/worktrees/` 本地 `.html` 安全预览、元素圈选裁剪图批注随消息直发、服务端启动自动初始化 `default` Profile、本机 `HostBridge` 桌面优先同屏操控与无头 CDP 自动回退、浏览器人工接管归属展示与 Agent 触发本地文件下载放行确认条（`BrowserDownloadBanner`）、`ello browser action --action screenshot --out <file>` 安全落盘与 `--action dialog` 原生弹窗处理、以及带 `expected_control_epoch` 乐观锁的人工接力恢复唤醒。
+- **明确边界**：严禁任何自动破解或绕过 CAPTCHA / 2FA / 反爬门禁的行为；不开放系统级外部桌面窗口 GUI 操控接口。
 
 ---
 
 ## 2. 界面布局与交互主链路
 
-### 2.1 同屏预览、视口遮挡避让与元素圈选截图批注
+### 2.1 同屏预览、视口冻结帧避让与元素圈选截图批注
 
-![Bot Space 右分屏内置浏览器预览与左栏按站点分组的网页元素批注浮层](./assets/p09-builtin-browser-inspect-comments.png)
+![单会话分屏内置浏览器预览与左栏按站点分组的网页元素批注浮层](./assets/p09-builtin-browser-inspect-comments.png)
 
 1. **极简工具栏与视口几何同步（`BrowserTab`）**：
-   - 顶栏采用单行布局：左侧为后退、前进、刷新/停止，中间为带协议安全锁标识与失焦校验的地址栏（输入 `localhost:5173` 自动补全 `http://`，公网域名默认补全 `https://`），右侧固定 3 个高频动作：`元素批注拾取（Inspect）`、`截取当前视口入输入框` 与 `更多菜单`（外部浏览器打开、独立打开 DevTools）。
-   - 视口区域由 `ResizeObserver` 将 CSS 像素矩形实时同步至 Electron 主进程 `WebContentsView`；当检测到顶层弹窗、下拉菜单、命令面板、图片全屏灯箱、分屏拖拽态或切换至全页路由（设置/工作流/连接器）时，自动将原生视图置为 `visible: false` 防止遮挡浮层，关闭浮层后立即恢复（左侧展开 `BrowserCommentsPopover` 批注详情浮层时豁免隐藏，便于边看批注边核对右侧页面）。
+   - 从会话顶栏 `SessionTopBarActions` 或 `ello space browser open` 打开内置浏览器标签页。顶栏采用单行布局：左侧为后退、前进、刷新/停止，中间为带协议安全锁标识与失焦校验的地址栏（输入 `localhost:5173` 自动补全 `http://`，公网域名默认补全 `https://`），右侧固定 3 个高频动作：`元素批注拾取（Inspect）`、`截取当前视口入输入框` 与 `更多菜单`（外部浏览器打开、独立打开 DevTools）。
+   - **视口跟随与冻结帧无闪烁避让**：视口区域由 `ResizeObserver` 联合布局过渡事件将 CSS 像素矩形按帧同步至 Electron 主进程 `WebContentsView`。当左侧栏执行 `240ms` 推开/收起动画，或检测到顶层弹窗、下拉菜单、命令面板、全局一叠（`LiveDeckOverlay`）、图片全屏灯箱、分屏拖拽态及切往全页路由（总控台/工作流/连接器/设置）时，先调用 `captureBrowserFreezeFrame` 抓取静态画面贴在占位层，再将原生视图置为 `visible: false`，杜绝原生窗口穿透浮层或动画过程白闪，避让结束立即无缝恢复（展开左侧 `BrowserCommentsPopover` 批注详情浮层时豁免隐藏，便于边看批注边核对右侧页面）。
    - **受管工作树本地 HTML 预览**：直接点击工作树中的 `.html`/`.htm` 文件或调用 `ello space browser open` 时，主进程与服务端 `AllowedFileRoots` 统一放行已绑定项目根目录及 `~/.ello/worktrees/<project>/<wt>/` 受管工作树下的本地文件预览。
 2. **元素圈选拾取与随消息多模态直发**：
    - 点击工具栏拾取按钮进入 `inspect_mode`：鼠标悬停网页元素时高亮边框与标签选择器，点击目标元素弹出轻量批注框；提交评语后，主进程先撤除高亮框再按元素包围盒截取高清局部图，在页面右侧边缘挂上蓝色定位图钉，并将草稿写入配对会话的前端内存状态。
@@ -36,7 +36,7 @@
 1. **同屏动作光标（`BrowserAgentCursor`）**：
    - Electron 桌面端启动时默认建立与本机 `ello-server` 的 `HostBridge` 连接。当 Agent 执行 `ello browser action` 或 `batch` 操作该桌面标签时，服务端经会话实时流推送 `browser.agent_cursor`（目标坐标、动作类型与目标元素摘要），视口上方同步渲染轻量化动作光标标签，让用户直观掌握 Agent 正在点击或填写的位置。
 2. **人工接力归属明确展示与文件下载放行拦截（`BrowserHandoffBanner` & `BrowserDownloadBanner`）**：
-   - 当 Agent 操作命中登录页、Passkey 生物认证、短信/TOTP 双因素验证、CAPTCHA 挑战或支付确认等 18 类需人工介入边界时（已彻底消除 `screenshot` 返回 base64 数据误触 Handoff 的误报），服务端立即暂停自动化步骤，将该标签的 `control_owner` 原子切换为 `human` 并递增 `control_epoch`，并在事件载荷中记录归属字段（`initiated_by_bot_id`、`initiated_by_bot_name`、`trigger_action`、`category`、`reason_label`、`domain`）。
+   - 当 Agent 操作命中登录页、Passkey 生物认证、短信/TOTP 双因素验证、CAPTCHA 挑战或支付确认等 18 类需人工介入边界时（仅基于真实页面 DOM/URL 判定，不会由截图 base64 误触发），服务端立即暂停自动化步骤，将该标签的 `control_owner` 原子切换为 `human` 并递增 `control_epoch`，并在事件载荷中记录归属字段（`initiated_by_bot_id`、`initiated_by_bot_name`、`trigger_action`、`category`、`reason_label`、`domain`）。
    - **三态清晰提示条（严禁大面积琥珀铺底）**：
      - **Agent 正在操控态**（`control_owner === 'agent'` 且活跃）：渲染紧凑状态条与「接管控制」按钮，人类可随时原子抢占控制权；
      - **本地文件下载确认态**（`BrowserDownloadBanner`，`category === 'download'`）：当 Agent 操控页面触发文件下载时默认拦截挂起，横幅采用 `.security-surface` 中性底 + `7px` 暖琥珀圆点，明确展示触发 Bot 纯名（零 `@` 前缀）、动作 `download`、目标文件名与文件体积，提供一键 **「拦截」** 或 **「允许下载」**（放行后由 Electron 主进程受控完成下载落盘）；
@@ -55,7 +55,7 @@
 stateDiagram-v2
     state "桌面视口 6-LRU 生命周期" as ViewportSM {
         [*] --> visible_active: 打开或切换到前台 BrowserTab
-        visible_active --> hidden_warm: 切去其他标签 / 弹出遮挡浮层 (保留后台实例 <= 6 个)
+        visible_active --> hidden_warm: 切去其他标签 / 侧栏动画或遮挡浮层 (冻结帧覆盖, 后台保留 <= 6 个)
         hidden_warm --> visible_active: 切回标签 / 关闭浮层 (0ms 恢复原页面状态)
         hidden_warm --> evicted_cold: 隐藏标签超出 6 个触发 LRU 淘汰 (回收视图归还预热池)
         evicted_cold --> visible_active: 用户再次点开该标签 (按持久化 URL 重新挂载)
@@ -147,13 +147,13 @@ erDiagram
     }
 ```
 
-> **存储形态与模型清理说明**：`browser_profiles` 与 `browser_tabs` 为 SQLite 表；`PageLedgerEntry` 为服务端本地持久化 JSON 文件记录（启动调用 `ledger.Load()` 恢复标签 `opened_by` 归属、`handoff_active` 与 `control_epoch` 状态，而 `reason` 与 `origin` 仅作为实时 `browser.handoff_required` SSE 事件载荷字段下发）。原 `00001_init.sql` 中零 HTTP 路由的 `page_annotations` 表废弃下线，网页元素批注统一采用前端会话级内存草稿（`BrowserElementComment`）加局部裁剪图随消息直发。
+> **存储形态说明**：`browser_profiles` 与 `browser_tabs` 为 SQLite 表；`PageLedgerEntry` 为服务端本地持久化 JSON 文件记录（启动调用 `ledger.Load()` 恢复标签 `opened_by` 归属、`handoff_active` 与 `control_epoch` 状态，而 `reason` 与 `origin` 仅作为实时 `browser.handoff_required` SSE 事件载荷字段下发）。网页元素批注统一采用前端会话级内存草稿（`BrowserElementComment`）加局部裁剪图随消息直发，不额外落库持久化草稿表。
 
 ### 4.2 关键字段与动作枚举
 
 | 字段 / 参数 | 合法取值 | 约束与行为语义 |
 | :--- | :--- | :--- |
-| `browser_tab_id` | `btab_<id>` | 全链路唯一标签主键；请求体或查询参数出现旧字段 `browser_page_id` 时由路由中间件直接拒绝返回 `422` |
+| `browser_tab_id` | `btab_<id>` | 全链路唯一标签主键；请求体或查询参数仅接受 `browser_tab_id`，非法别名由路由中间件直接拒绝返回 `422` |
 | `partition_key` | `persist:ello-profile-<id>` | Electron `session.fromPartition` 与服务端 `browser_profiles` 严格使用同一命名格式；默认初始化 `persist:ello-profile-default` |
 | `action` | `goto`, `click`, `fill`, `type`, `select`, `press`, `scroll`, `hover`, `wait`, `upload`, `dialog`, `eval`, `read`, `screenshot`, `snapshot` | 单步或批量（`batch`）支持的全量浏览器动作；`fill`/`type` 支持 `--secret-ref` 仅在最终执行进程经 `stdin` 注入凭据；`screenshot` 支持 `--out <file>` 原子写入 `0600` PNG；`dialog` 处理原生 `alert`/`confirm`/`prompt`；任何动作或步骤失败均返回非 0 退出码与顶层 `ok: false` |
 | `expected_control_epoch` | `int64 >= 1` | `takeover` 与 `resume` 接口显式声明的乐观锁版本号；与服务端当前 `control_epoch` 不一致时返回 `409 CONFLICT` |
@@ -175,7 +175,7 @@ erDiagram
   - 未显式传 `profile_id` 时，服务端按 `Bot 专属 Profile -> Project Profile -> 全局 default Profile` 优先级自动解析，开箱即用。
   - 桌面 `HostBridge` 在线时优先路由至桌面 `WebContentsView`（`host_kind="desktop"`），离线时自动落入无头池（`host_kind="headless"`）。
 - **`POST /internal/v1/workbench/browser/open`**：
-  - 在目标 Bot Space 右分屏（或当前分屏）打开预览 URL 或工作树本地 `.html`，支持 `reuse_origin` 同源标签复用与 `lease_id` 绑定。
+  - 在目标会话分屏打开预览 URL 或工作树本地 `.html`，支持 `reuse_origin` 同源标签复用与 `lease_id` 绑定。
 
 ### 5.2 Public Control Plane & HostBridge（供桌面端 / Web UI 调用）
 
@@ -230,5 +230,5 @@ ello browser close --tab-id btab_01JFD... [--force] --json
 ## 6. 关键设计取舍
 
 1. **桌面 `HostBridge` 优先同屏联动、离线才退回无头池**：如果 `ello browser *` 始终在看不见的后台无头浏览器里跑，遇到登录或二次验证时人类根本无法插手。默认打通本机桌面 `WebContentsView` 同屏操控，使“平时看 Agent 自动点、遇认证墙人类原地接手点两下再交回去”真正跑通，无头池仅作为纯服务端无桌面环境下的兜底。
-2. **网页元素批注采用“前端内存草稿 + 裁剪图随消息直发”，删除 `page_annotations` 死表**：UI 视觉走查是典型的高频即圈即发动作，把元素裁剪截图和 CSS 选择器直接随当轮用户消息送入多模态上下文，既省去了前后端维护一套草稿 CRUD 同步表的复杂度，又能让全部四套引擎立即看懂局部截图与目标节点。
+2. **网页元素批注采用前端内存草稿加局部裁剪图直发**：UI 视觉走查是典型的高频即圈即发动作，把元素裁剪截图和 CSS 选择器直接随当轮用户消息送入多模态上下文，既省去了前后端维护草稿 CRUD 同步表的复杂度，又能让全部四套引擎立即看懂局部截图与目标节点。
 3. **增量语义树快照（`@e1` + `--delta`）优先于连续全屏截图驱动**：全屏图片多轮往返既慢又消耗大量视觉 Token；默认用紧凑无障碍语义树及其 Unified Diff 驱动常规点击与填表，仅在视觉样式核验或人类圈选批注时按需传递截图。
