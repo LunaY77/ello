@@ -47,7 +47,7 @@ export interface BotConfigPermissionsSectionProps {
 /**
  * 3. `权限与工作区`（Permissions & Workspace）单栏表单（`max-w-[680px]`）：
  * - 3 档精致结构化权限单选卡（`每次询问 / ask`、`自动编辑 / accept_edits`、`完全放行 / full_access`），
- *   零灰色解释小字、零 `> 20px` 琥珀色大块铺底、零废弃布尔工具开关（`web`/`browser`/`terminal`/`tools_config`）；
+ *   零灰色解释小字、零 `> 20px` 琥珀色大块铺底、不暴露布尔工具开关；
  * - 真实 `computer_target`、`who_can_ask` 与 `projects: BotProjectGrant[]`（`读写 | 只读` + 添加/移除目录）。
  */
 export function BotConfigPermissionsSection({
@@ -147,13 +147,13 @@ export function BotConfigPermissionsSection({
     >
       <div className="mx-auto w-full max-w-[680px]">
         <div className="flex items-center justify-between gap-3 border-b border-border-subtle pb-[18px]">
-          <h1 className="text-[17px] font-semibold tracking-[-0.02em] text-foreground">
+          <h1 className="text-lg font-semibold tracking-[-0.02em] text-foreground">
             {pick({ zh: '权限与工作区', en: 'Permissions & Workspace' })}
           </h1>
           <span
             aria-live="polite"
             className={cn(
-              'inline-flex items-center gap-1.5 text-[11.5px] font-medium text-success transition-[opacity] duration-[160ms] ease-[var(--ease-out)]',
+              'inline-flex items-center gap-1.5 text-2xs font-medium text-success transition-[opacity] duration-[160ms] ease-[var(--ease-out)]',
               savedVisible ? 'opacity-100' : 'opacity-0',
             )}
           >
@@ -165,11 +165,11 @@ export function BotConfigPermissionsSection({
         {/* 权限模式 3 档单选块（零灰色解释小字、零 >20px 琥珀铺底） */}
         <div className="flex flex-col gap-2.5 border-b border-border-subtle py-4 @[840px]:flex-row @[840px]:items-start @[840px]:justify-between @[840px]:gap-6 @[840px]:py-5">
           <div className="flex items-center gap-2 @[840px]:w-[156px] @[840px]:flex-none @[840px]:pt-2">
-            <span className="text-[13px] font-medium whitespace-nowrap text-foreground">
+            <span className="text-sm font-medium whitespace-nowrap text-foreground">
               {pick({ zh: '权限模式', en: 'Permission Mode' })}
             </span>
             {primaryPerm === null ? (
-              <span className="rounded-[4px] bg-paper-inset px-1.5 py-px font-mono text-[10.5px] text-muted-foreground">
+              <span className="rounded-[var(--radius-xs)] bg-paper-inset px-1.5 py-px font-mono text-2xs text-muted-foreground">
                 {profile.defaultPermissionMode}
               </span>
             ) : null}
@@ -195,7 +195,7 @@ export function BotConfigPermissionsSection({
                       onUpdateProfile({ defaultPermissionMode: tile.id });
                     }}
                     className={cn(
-                      'ello-press-subtle flex cursor-pointer flex-col gap-2.5 rounded-[10px] border px-3 pt-3 pb-[11px] text-left transition-[border-color,background-color,box-shadow] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                      'ello-press-subtle flex cursor-pointer flex-col gap-2.5 rounded-[var(--radius-lg)] border px-3 pt-3 pb-[11px] text-left transition-[border-color,background-color,box-shadow] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
                       neutralSelected &&
                         'border-foreground bg-paper-inset shadow-[var(--shadow-sm)]',
                       // 高权限选中严格禁止 >20px 琥珀底色铺底：保持中性 bg-paper，仅用细暖边 + 7px 圆点 + <=18px 轻签
@@ -250,7 +250,7 @@ export function BotConfigPermissionsSection({
                     <div className="flex items-center justify-between gap-1.5">
                       <span
                         className={cn(
-                          'text-[13px] font-semibold whitespace-nowrap',
+                          'text-sm font-semibold whitespace-nowrap',
                           warnSelected ? 'text-warning' : 'text-foreground',
                         )}
                       >
@@ -258,7 +258,7 @@ export function BotConfigPermissionsSection({
                       </span>
                       <span
                         className={cn(
-                          'inline-flex h-[18px] items-center rounded-[4px] px-[5px] text-[10.5px] font-medium whitespace-nowrap',
+                          'inline-flex h-[18px] items-center rounded-[var(--radius-xs)] px-[5px] text-2xs font-medium whitespace-nowrap',
                           warnSelected
                             ? 'bg-warning-surface text-warning'
                             : neutralSelected
@@ -278,14 +278,14 @@ export function BotConfigPermissionsSection({
 
         {/* 运行主机 */}
         <div className="flex flex-col gap-2.5 border-b border-border-subtle py-4 @[840px]:flex-row @[840px]:items-center @[840px]:justify-between @[840px]:gap-6 @[840px]:py-5">
-          <span className="text-[13px] font-medium whitespace-nowrap text-foreground @[840px]:w-[156px] @[840px]:flex-none">
+          <span className="text-sm font-medium whitespace-nowrap text-foreground @[840px]:w-[156px] @[840px]:flex-none">
             {pick({ zh: '运行主机', en: 'Runtime Host' })}
           </span>
           <div className="flex min-w-0 flex-1 items-center @[840px]:justify-end">
             <div
               role="radiogroup"
               aria-label={pick({ zh: '运行主机', en: 'Runtime Host' })}
-              className="inline-flex items-center gap-0.5 rounded-[9px] border border-foreground/[0.07] bg-paper-inset p-[3px]"
+              className="inline-flex items-center gap-0.5 rounded-[var(--radius-md)] border border-foreground/[0.07] bg-paper-inset p-[3px]"
             >
               {hostOptions.map((opt) => {
                 const selected = profile.computerTarget === opt.id;
@@ -300,7 +300,7 @@ export function BotConfigPermissionsSection({
                       onUpdateProfile({ computerTarget: opt.id });
                     }}
                     className={cn(
-                      'ello-press inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[6.5px] px-[11px] text-[12.5px] whitespace-nowrap transition-[background-color,color,box-shadow] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                      'ello-press inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[var(--radius-sm)] px-[11px] text-xs whitespace-nowrap transition-[background-color,color,box-shadow] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
                       selected
                         ? 'bg-paper font-semibold text-foreground shadow-[var(--shadow-sm)]'
                         : 'font-medium text-muted-foreground pointer-hover:hover:text-foreground',
@@ -321,14 +321,14 @@ export function BotConfigPermissionsSection({
 
         {/* 谁能调用 */}
         <div className="flex flex-col gap-2.5 border-b border-border-subtle py-4 @[840px]:flex-row @[840px]:items-center @[840px]:justify-between @[840px]:gap-6 @[840px]:py-5">
-          <span className="text-[13px] font-medium whitespace-nowrap text-foreground @[840px]:w-[156px] @[840px]:flex-none">
+          <span className="text-sm font-medium whitespace-nowrap text-foreground @[840px]:w-[156px] @[840px]:flex-none">
             {pick({ zh: '谁能调用', en: 'Who Can Ask' })}
           </span>
           <div className="flex min-w-0 flex-1 items-center @[840px]:justify-end">
             <div
               role="radiogroup"
               aria-label={pick({ zh: '谁能调用', en: 'Who Can Ask' })}
-              className="inline-flex max-w-full flex-wrap items-center gap-0.5 rounded-[9px] border border-foreground/[0.07] bg-paper-inset p-[3px]"
+              className="inline-flex max-w-full flex-wrap items-center gap-0.5 rounded-[var(--radius-md)] border border-foreground/[0.07] bg-paper-inset p-[3px]"
             >
               {whoOptions.map((opt) => {
                 const selected = profile.whoCanAsk === opt.id;
@@ -343,7 +343,7 @@ export function BotConfigPermissionsSection({
                       onUpdateProfile({ whoCanAsk: opt.id });
                     }}
                     className={cn(
-                      'ello-press inline-flex h-7 cursor-pointer items-center justify-center rounded-[6.5px] px-[11px] text-[12.5px] whitespace-nowrap transition-[background-color,color,box-shadow] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                      'ello-press inline-flex h-7 cursor-pointer items-center justify-center rounded-[var(--radius-sm)] px-[11px] text-xs whitespace-nowrap transition-[background-color,color,box-shadow] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
                       selected
                         ? 'bg-paper font-semibold text-foreground shadow-[var(--shadow-sm)]'
                         : 'font-medium text-muted-foreground pointer-hover:hover:text-foreground',
@@ -359,11 +359,11 @@ export function BotConfigPermissionsSection({
 
         {/* 工作目录（BotProjectGrant[]） */}
         <div className="flex items-center justify-between gap-3 border-b border-border-subtle pt-7 pb-2.5">
-          <div className="inline-flex items-center gap-2 text-[13px] font-semibold text-foreground">
+          <div className="inline-flex items-center gap-2 text-sm font-semibold text-foreground">
             <span>{pick({ zh: '工作目录', en: 'Workspaces' })}</span>
             <span
               data-testid="bound-workspaces-count"
-              className="font-mono text-[11px] font-medium text-muted-foreground"
+              className="font-mono text-2xs font-medium text-muted-foreground"
             >
               {boundProjects.length}
             </span>
@@ -377,7 +377,7 @@ export function BotConfigPermissionsSection({
               onClick={() => {
                 setWsPopOpen((prev) => !prev);
               }}
-              className="ello-press inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[7px] border border-border bg-paper px-2.5 text-[12px] font-medium whitespace-nowrap text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-hover:hover:bg-foreground/[0.05]"
+              className="ello-press inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[var(--radius-sm)] border border-border bg-paper px-2.5 text-xs font-medium whitespace-nowrap text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-hover:hover:bg-foreground/[0.05]"
             >
               <Plus aria-hidden="true" className="size-3" />
               <span>{pick({ zh: '添加目录', en: 'Add directory' })}</span>
@@ -393,7 +393,7 @@ export function BotConfigPermissionsSection({
                 data-testid="workspace-grants-popover"
                 data-placement="bottom"
                 className={cn(
-                  'ello-enter-popover absolute top-[calc(100%+6px)] right-0 z-50 flex w-[280px] max-w-[calc(100vw-40px)] flex-col gap-0.5 rounded-[10px] p-1.5',
+                  'ello-enter-popover absolute top-[calc(100%+6px)] right-0 z-50 flex w-[280px] max-w-[calc(100vw-40px)] flex-col gap-0.5 rounded-[var(--radius-lg)] p-1.5',
                   POPOVER_SURFACE_CLASS,
                 )}
               >
@@ -406,7 +406,7 @@ export function BotConfigPermissionsSection({
                     onClick={() => {
                       onToggleProjectGrant?.(proj.id, !proj.linked);
                     }}
-                    className="flex h-[34px] w-full cursor-pointer items-center justify-between gap-2 rounded-[7px] px-2 text-left font-mono text-[12px] text-foreground transition-[background-color] duration-[120ms] ease-[var(--ease-hover)] outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-hover:hover:bg-foreground/[0.05]"
+                    className="flex h-[34px] w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--radius-sm)] px-2 text-left font-mono text-xs text-foreground transition-[background-color] duration-[120ms] ease-[var(--ease-hover)] outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-hover:hover:bg-foreground/[0.05]"
                   >
                     <span className="flex min-w-0 items-center gap-2">
                       <Folder
@@ -430,7 +430,7 @@ export function BotConfigPermissionsSection({
 
         <div data-testid="bound-workspaces-list">
           {boundProjects.length === 0 ? (
-            <div className="py-6 text-center text-[12.5px] text-muted-foreground">
+            <div className="py-6 text-center text-xs text-muted-foreground">
               {pick({
                 zh: '尚未绑定工作目录',
                 en: 'No bound workspaces yet',
@@ -444,16 +444,16 @@ export function BotConfigPermissionsSection({
                 className="flex flex-wrap items-center justify-between gap-3 border-b border-border-subtle py-3"
               >
                 <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                  <span className="inline-grid size-7 shrink-0 place-items-center rounded-[7.5px] border border-foreground/[0.07] bg-paper-inset text-foreground">
+                  <span className="inline-grid size-7 shrink-0 place-items-center rounded-[var(--radius-md)] border border-foreground/[0.07] bg-paper-inset text-foreground">
                     <Folder aria-hidden="true" className="size-3.5" />
                   </span>
                   <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
-                    <span className="font-mono text-[13px] font-semibold whitespace-nowrap text-foreground">
+                    <span className="font-mono text-sm font-semibold whitespace-nowrap text-foreground">
                       {proj.name}
                     </span>
                     <span
                       title={proj.rootPath}
-                      className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-muted-foreground"
+                      className="min-w-0 flex-1 truncate font-mono text-2xs text-muted-foreground"
                     >
                       {proj.rootPath}
                     </span>
@@ -464,7 +464,7 @@ export function BotConfigPermissionsSection({
                   <div
                     role="radiogroup"
                     aria-label={`${proj.name} ${pick({ zh: '访问权限', en: 'access role' })}`}
-                    className="inline-flex items-center gap-0.5 rounded-[7px] border border-foreground/[0.07] bg-paper-inset p-[2px]"
+                    className="inline-flex items-center gap-0.5 rounded-[var(--radius-sm)] border border-foreground/[0.07] bg-paper-inset p-[2px]"
                   >
                     <button
                       type="button"
@@ -475,7 +475,7 @@ export function BotConfigPermissionsSection({
                         onChangeProjectAccessRole?.(proj.id, 'member');
                       }}
                       className={cn(
-                        'ello-press inline-flex h-[22px] cursor-pointer items-center rounded-[5.5px] px-2 text-[11.5px] whitespace-nowrap transition-[background-color,color,box-shadow] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                        'ello-press inline-flex h-[22px] cursor-pointer items-center rounded-[var(--radius-xs)] px-2 text-2xs whitespace-nowrap transition-[background-color,color,box-shadow] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
                         proj.accessRole === 'member'
                           ? 'bg-paper font-semibold text-foreground shadow-[var(--shadow-sm)]'
                           : 'font-medium text-muted-foreground pointer-hover:hover:text-foreground',
@@ -492,7 +492,7 @@ export function BotConfigPermissionsSection({
                         onChangeProjectAccessRole?.(proj.id, 'readonly');
                       }}
                       className={cn(
-                        'ello-press inline-flex h-[22px] cursor-pointer items-center rounded-[5.5px] px-2 text-[11.5px] whitespace-nowrap transition-[background-color,color,box-shadow] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                        'ello-press inline-flex h-[22px] cursor-pointer items-center rounded-[var(--radius-xs)] px-2 text-2xs whitespace-nowrap transition-[background-color,color,box-shadow] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
                         proj.accessRole === 'readonly'
                           ? 'bg-paper font-semibold text-foreground shadow-[var(--shadow-sm)]'
                           : 'font-medium text-muted-foreground pointer-hover:hover:text-foreground',
@@ -511,7 +511,7 @@ export function BotConfigPermissionsSection({
                     onClick={() => {
                       onToggleProjectGrant?.(proj.id, false);
                     }}
-                    className="ello-press inline-grid size-6 cursor-pointer place-items-center rounded-[6px] text-muted-foreground transition-[background-color,color] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-hover:hover:bg-foreground/[0.05] pointer-hover:hover:text-destructive"
+                    className="ello-press inline-grid size-6 cursor-pointer place-items-center rounded-[var(--radius-sm)] text-muted-foreground transition-[background-color,color] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-hover:hover:bg-foreground/[0.05] pointer-hover:hover:text-destructive"
                   >
                     <X aria-hidden="true" className="size-3.5" />
                   </button>

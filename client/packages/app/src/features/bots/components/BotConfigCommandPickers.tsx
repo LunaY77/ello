@@ -223,23 +223,23 @@ export function HarnessCommandPicker({
           onOpenChange(!open);
         }}
         className={cn(
-          'ello-press-subtle flex h-[44px] w-full cursor-pointer items-center gap-2.5 rounded-[10px] border bg-paper pr-3 pl-[9px] text-left transition-[border-color,background-color,box-shadow] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
+          'ello-press-subtle flex h-[44px] w-full cursor-pointer items-center gap-2.5 rounded-[var(--radius-lg)] border bg-paper pr-3 pl-[9px] text-left transition-[border-color,background-color,box-shadow] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
           open
             ? 'border-ring shadow-[0_0_0_2px_color-mix(in_srgb,var(--ring)_14%,transparent)]'
             : 'border-border pointer-hover:hover:border-input pointer-hover:hover:bg-[color-mix(in_srgb,var(--foreground)_1.5%,var(--paper))]',
         )}
       >
-        <span className="inline-grid size-[26px] shrink-0 place-items-center rounded-[7px] border border-foreground/[0.07] bg-paper-inset text-foreground">
+        <span className="inline-grid size-[26px] shrink-0 place-items-center rounded-[var(--radius-sm)] border border-foreground/[0.07] bg-paper-inset text-foreground">
           <BotConfigBrandIcon
             kind={selectedHarness?.iconKind ?? selectedHarness?.id ?? 'native'}
             size={15}
           />
         </span>
-        <span className="min-w-0 flex-1 truncate text-[13.5px] font-semibold tracking-[-0.01em] text-foreground">
+        <span className="min-w-0 flex-1 truncate text-sm font-semibold tracking-[-0.01em] text-foreground">
           {selectedHarness?.name ?? selectedHarnessId}
         </span>
         {selectedHarness ? (
-          <span className="inline-flex shrink-0 items-center gap-1.5 font-mono text-[11px] font-medium whitespace-nowrap text-muted-foreground">
+          <span className="inline-flex shrink-0 items-center gap-1.5 font-mono text-2xs font-medium whitespace-nowrap text-muted-foreground">
             <span
               aria-hidden="true"
               className={cn(
@@ -268,7 +268,7 @@ export function HarnessCommandPicker({
           data-testid="harness-picker-popover"
           data-placement="bottom"
           className={cn(
-            'ello-enter-popover absolute top-[calc(100%+6px)] right-0 z-50 flex max-h-[432px] w-full max-w-[460px] flex-col overflow-hidden rounded-[12px]',
+            'ello-enter-popover absolute top-[calc(100%+6px)] right-0 z-50 flex max-h-[432px] w-full max-w-[460px] flex-col overflow-hidden rounded-[var(--radius-xl)]',
             POPOVER_SURFACE_CLASS,
           )}
         >
@@ -298,9 +298,9 @@ export function HarnessCommandPicker({
               aria-activedescendant={activeOptionId}
               autoComplete="off"
               spellCheck={false}
-              className="min-w-0 flex-1 border-0 bg-transparent text-[12.5px] text-foreground outline-none placeholder:text-muted-foreground"
+              className="min-w-0 flex-1 border-0 bg-transparent text-xs text-foreground outline-none placeholder:text-muted-foreground"
             />
-            <span className="shrink-0 rounded-[4px] bg-paper-inset px-1.5 py-px font-mono text-[10.5px] text-muted-foreground">
+            <span className="shrink-0 rounded-[var(--radius-xs)] bg-paper-inset px-1.5 py-px font-mono text-2xs text-muted-foreground">
               {grouped.flat.length}
             </span>
           </div>
@@ -316,7 +316,7 @@ export function HarnessCommandPicker({
               className="max-h-[356px] min-h-0 flex-1 overflow-y-auto px-1.5 pt-1.5 pb-4"
             >
               {grouped.flat.length === 0 ? (
-                <div className="px-4 py-8 text-center text-[12.5px] text-muted-foreground">
+                <div className="px-4 py-8 text-center text-xs text-muted-foreground">
                   {pick({
                     zh: '未找到匹配的执行引擎',
                     en: 'No matching execution engine',
@@ -329,12 +329,12 @@ export function HarnessCommandPicker({
                       <div
                         id={installedHeadingId}
                         role="presentation"
-                        className="flex items-center justify-between px-2 pt-0.5 pb-1 text-[11px] font-medium text-muted-foreground select-none"
+                        className="flex items-center justify-between px-2 pt-0.5 pb-1 text-2xs font-medium text-muted-foreground select-none"
                       >
                         <span>
                           {pick({ zh: '已安装就绪', en: 'Installed & ready' })}
                         </span>
-                        <span className="font-mono text-[10.5px]">
+                        <span className="font-mono text-2xs">
                           {grouped.installed.length}
                         </span>
                       </div>
@@ -356,11 +356,11 @@ export function HarnessCommandPicker({
                               handleSelectOption(h);
                             }}
                             className={cn(
-                              'flex h-[38px] w-full cursor-pointer items-center gap-2.5 rounded-[8px] px-2 text-left transition-[background-color] duration-[90ms] ease-[var(--ease-hover)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                              'flex h-[38px] w-full cursor-pointer items-center gap-2.5 rounded-[var(--radius-md)] px-2 text-left transition-[background-color] duration-[90ms] ease-[var(--ease-hover)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
                               isHighlighted && POPOVER_HIGHLIGHT_ROW_CLASS,
                             )}
                           >
-                            <span className="inline-grid size-6 shrink-0 place-items-center rounded-[6.5px] border border-foreground/[0.07] bg-paper-inset text-foreground">
+                            <span className="inline-grid size-6 shrink-0 place-items-center rounded-[var(--radius-sm)] border border-foreground/[0.07] bg-paper-inset text-foreground">
                               <BotConfigBrandIcon
                                 kind={h.iconKind ?? h.id}
                                 size={14}
@@ -368,13 +368,13 @@ export function HarnessCommandPicker({
                             </span>
                             <span
                               className={cn(
-                                'min-w-0 flex-1 truncate text-[13px] text-foreground',
+                                'min-w-0 flex-1 truncate text-sm text-foreground',
                                 isSelected ? 'font-semibold' : 'font-medium',
                               )}
                             >
                               {h.name}
                             </span>
-                            <span className="inline-flex shrink-0 items-center gap-1.5 font-mono text-[11px] text-muted-foreground">
+                            <span className="inline-flex shrink-0 items-center gap-1.5 font-mono text-2xs text-muted-foreground">
                               <span
                                 aria-hidden="true"
                                 className="size-1.5 shrink-0 rounded-full bg-success"
@@ -400,7 +400,7 @@ export function HarnessCommandPicker({
                       <div
                         id={availableHeadingId}
                         role="presentation"
-                        className="flex items-center justify-between px-2 pt-2.5 pb-1 text-[11px] font-medium text-muted-foreground select-none"
+                        className="flex items-center justify-between px-2 pt-2.5 pb-1 text-2xs font-medium text-muted-foreground select-none"
                       >
                         <span>
                           {pick({
@@ -408,7 +408,7 @@ export function HarnessCommandPicker({
                             en: 'Other available engines',
                           })}
                         </span>
-                        <span className="font-mono text-[10.5px]">
+                        <span className="font-mono text-2xs">
                           {grouped.available.length}
                         </span>
                       </div>
@@ -429,20 +429,20 @@ export function HarnessCommandPicker({
                               setHighlightedIndex(flatIdx);
                             }}
                             className={cn(
-                              'flex h-[38px] w-full cursor-not-allowed items-center gap-2.5 rounded-[8px] px-2 text-left transition-[background-color] duration-[90ms] ease-[var(--ease-hover)] outline-none',
+                              'flex h-[38px] w-full cursor-not-allowed items-center gap-2.5 rounded-[var(--radius-md)] px-2 text-left transition-[background-color] duration-[90ms] ease-[var(--ease-hover)] outline-none',
                               isHighlighted && POPOVER_HIGHLIGHT_ROW_CLASS,
                             )}
                           >
-                            <span className="inline-grid size-6 shrink-0 place-items-center rounded-[6.5px] border border-foreground/[0.07] bg-paper-inset text-muted-foreground opacity-65">
+                            <span className="inline-grid size-6 shrink-0 place-items-center rounded-[var(--radius-sm)] border border-foreground/[0.07] bg-paper-inset text-muted-foreground opacity-65">
                               <BotConfigBrandIcon
                                 kind={h.iconKind ?? h.id}
                                 size={14}
                               />
                             </span>
-                            <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-muted-foreground">
+                            <span className="min-w-0 flex-1 truncate text-sm font-medium text-muted-foreground">
                               {h.name}
                             </span>
-                            <span className="inline-flex shrink-0 items-center gap-1.5 font-mono text-[11px] text-muted-foreground">
+                            <span className="inline-flex shrink-0 items-center gap-1.5 font-mono text-2xs text-muted-foreground">
                               <span
                                 aria-hidden="true"
                                 className="size-1.5 shrink-0 rounded-full border border-muted-foreground bg-transparent"
@@ -467,7 +467,7 @@ export function HarnessCommandPicker({
             />
           </div>
 
-          <div className="flex h-8 flex-none items-center justify-between border-t border-border-subtle bg-[color-mix(in_srgb,var(--foreground)_2%,var(--popover))] px-3 text-[11px] text-muted-foreground">
+          <div className="flex h-8 flex-none items-center justify-between border-t border-border-subtle bg-[color-mix(in_srgb,var(--foreground)_2%,var(--popover))] px-3 text-2xs text-muted-foreground">
             <span>
               {pick({
                 zh: `${grouped.readyCount} 个已就绪 · 共 ${grouped.totalCount} 个引擎`,
@@ -476,22 +476,22 @@ export function HarnessCommandPicker({
             </span>
             <div className="hidden items-center gap-2.5 sm:flex">
               <span className="inline-flex items-center gap-1">
-                <kbd className="inline-flex h-4 min-w-[17px] items-center justify-center rounded-[4px] border border-foreground/[0.07] bg-paper-inset px-1 font-mono text-[10px] text-muted-foreground">
+                <kbd className="inline-flex h-4 min-w-[17px] items-center justify-center rounded-[var(--radius-xs)] border border-foreground/[0.07] bg-paper-inset px-1 font-mono text-2xs text-muted-foreground">
                   ↑
                 </kbd>
-                <kbd className="inline-flex h-4 min-w-[17px] items-center justify-center rounded-[4px] border border-foreground/[0.07] bg-paper-inset px-1 font-mono text-[10px] text-muted-foreground">
+                <kbd className="inline-flex h-4 min-w-[17px] items-center justify-center rounded-[var(--radius-xs)] border border-foreground/[0.07] bg-paper-inset px-1 font-mono text-2xs text-muted-foreground">
                   ↓
                 </kbd>
                 <span>{pick({ zh: '导航', en: 'Navigate' })}</span>
               </span>
               <span className="inline-flex items-center gap-1">
-                <kbd className="inline-flex h-4 min-w-[17px] items-center justify-center rounded-[4px] border border-foreground/[0.07] bg-paper-inset px-1 font-mono text-[10px] text-muted-foreground">
+                <kbd className="inline-flex h-4 min-w-[17px] items-center justify-center rounded-[var(--radius-xs)] border border-foreground/[0.07] bg-paper-inset px-1 font-mono text-2xs text-muted-foreground">
                   ↵
                 </kbd>
                 <span>{pick({ zh: '选择', en: 'Select' })}</span>
               </span>
               <span className="inline-flex items-center gap-1">
-                <kbd className="inline-flex h-4 min-w-[17px] items-center justify-center rounded-[4px] border border-foreground/[0.07] bg-paper-inset px-1 font-mono text-[10px] text-muted-foreground">
+                <kbd className="inline-flex h-4 min-w-[17px] items-center justify-center rounded-[var(--radius-xs)] border border-foreground/[0.07] bg-paper-inset px-1 font-mono text-2xs text-muted-foreground">
                   Esc
                 </kbd>
                 <span>{pick({ zh: '关闭', en: 'Close' })}</span>
@@ -560,7 +560,7 @@ export function ModelCommandPicker({
     [models, selectedModelId],
   );
 
-  // 每次打开基于重置后的空 query 重新计算高亮索引，避免读取上次旧 query 的陈旧位置
+  // 每次打开基于重置后的空 query 重新计算高亮索引，确保聚焦在当前选中模型位置
   useEffect(() => {
     if (open && !prevOpenRef.current) {
       setQuery('');
@@ -687,7 +687,7 @@ export function ModelCommandPicker({
             onOpenChange(!open);
           }}
           className={cn(
-            'ello-press-subtle flex h-9 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-[9px] border bg-paper pr-[11px] pl-[9px] text-left transition-[border-color,background-color,box-shadow] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
+            'ello-press-subtle flex h-9 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-[var(--radius-md)] border bg-paper pr-[11px] pl-[9px] text-left transition-[border-color,background-color,box-shadow] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
             open
               ? 'border-ring shadow-[0_0_0_2px_color-mix(in_srgb,var(--ring)_14%,transparent)]'
               : 'border-border pointer-hover:hover:border-input pointer-hover:hover:bg-[color-mix(in_srgb,var(--foreground)_1.5%,var(--paper))]',
@@ -695,18 +695,18 @@ export function ModelCommandPicker({
         >
           {selectedModel ? (
             <>
-              <span className="inline-grid size-5 shrink-0 place-items-center rounded-[5.5px] border border-foreground/[0.07] bg-paper-inset text-foreground">
+              <span className="inline-grid size-5 shrink-0 place-items-center rounded-[var(--radius-xs)] border border-foreground/[0.07] bg-paper-inset text-foreground">
                 <BotConfigBrandIcon kind={selectedModel.iconKind} size={13} />
               </span>
-              <span className="min-w-0 flex-1 truncate font-mono text-[12.5px] font-medium text-foreground">
+              <span className="min-w-0 flex-1 truncate font-mono text-xs font-medium text-foreground">
                 {selectedModel.id}
               </span>
-              <span className="shrink-0 rounded-[5px] bg-paper-inset px-1.5 py-px font-mono text-[10.5px] font-medium text-muted-foreground">
+              <span className="shrink-0 rounded-[var(--radius-xs)] bg-paper-inset px-1.5 py-px font-mono text-2xs font-medium text-muted-foreground">
                 {selectedModel.contextWindowLabel}
               </span>
             </>
           ) : (
-            <span className="min-w-0 flex-1 truncate text-[12.5px] text-muted-foreground">
+            <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
               {emptyTriggerLabel ??
                 pick({ zh: '未设置（留空）', en: 'None (optional)' })}
             </span>
@@ -730,7 +730,7 @@ export function ModelCommandPicker({
               onOpenChange(false);
               triggerRef.current?.focus();
             }}
-            className="ello-press inline-grid size-9 shrink-0 cursor-pointer place-items-center rounded-[9px] border border-border bg-paper text-muted-foreground transition-[background-color,color,border-color] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-hover:hover:border-input pointer-hover:hover:bg-foreground/[0.05] pointer-hover:hover:text-foreground"
+            className="ello-press inline-grid size-9 shrink-0 cursor-pointer place-items-center rounded-[var(--radius-md)] border border-border bg-paper text-muted-foreground transition-[background-color,color,border-color] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-hover:hover:border-input pointer-hover:hover:bg-foreground/[0.05] pointer-hover:hover:text-foreground"
           >
             <X className="size-3.5" />
           </button>
@@ -744,7 +744,7 @@ export function ModelCommandPicker({
           data-testid={`${testIdPrefix}-popover`}
           data-placement="bottom"
           className={cn(
-            'ello-enter-popover absolute top-[calc(100%+6px)] right-0 z-50 flex max-h-[432px] w-full max-w-[460px] flex-col overflow-hidden rounded-[12px]',
+            'ello-enter-popover absolute top-[calc(100%+6px)] right-0 z-50 flex max-h-[432px] w-full max-w-[460px] flex-col overflow-hidden rounded-[var(--radius-xl)]',
             POPOVER_SURFACE_CLASS,
           )}
         >
@@ -771,9 +771,9 @@ export function ModelCommandPicker({
               aria-activedescendant={activeOptionId}
               autoComplete="off"
               spellCheck={false}
-              className="min-w-0 flex-1 border-0 bg-transparent text-[12.5px] text-foreground outline-none placeholder:text-muted-foreground"
+              className="min-w-0 flex-1 border-0 bg-transparent text-xs text-foreground outline-none placeholder:text-muted-foreground"
             />
-            <span className="shrink-0 rounded-[4px] bg-paper-inset px-1.5 py-px font-mono text-[10.5px] text-muted-foreground">
+            <span className="shrink-0 rounded-[var(--radius-xs)] bg-paper-inset px-1.5 py-px font-mono text-2xs text-muted-foreground">
               {grouped.totalMatches}
             </span>
           </div>
@@ -786,7 +786,7 @@ export function ModelCommandPicker({
               className="max-h-[356px] min-h-0 flex-1 overflow-y-auto px-1.5 pt-1.5 pb-4"
             >
               {grouped.sections.length === 0 ? (
-                <div className="px-4 py-8 text-center text-[12.5px] text-muted-foreground">
+                <div className="px-4 py-8 text-center text-xs text-muted-foreground">
                   {pick({ zh: '未找到匹配的模型', en: 'No matching models' })}
                 </div>
               ) : (
@@ -807,12 +807,12 @@ export function ModelCommandPicker({
                         id={groupHeadingId}
                         role="presentation"
                         className={cn(
-                          'flex items-center justify-between px-2 pb-1 text-[11px] font-medium text-muted-foreground select-none',
+                          'flex items-center justify-between px-2 pb-1 text-2xs font-medium text-muted-foreground select-none',
                           sIdx === 0 ? 'pt-0.5' : 'pt-2',
                         )}
                       >
                         <span>{headingLabel}</span>
-                        <span className="font-mono text-[10.5px]">
+                        <span className="font-mono text-2xs">
                           {section.items.length}
                         </span>
                       </div>
@@ -838,25 +838,25 @@ export function ModelCommandPicker({
                               handleSelectOption(model.id);
                             }}
                             className={cn(
-                              'flex h-[31px] w-full cursor-pointer items-center gap-2 rounded-[7px] px-2 text-left transition-[background-color] duration-[90ms] ease-[var(--ease-hover)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                              'flex h-[31px] w-full cursor-pointer items-center gap-2 rounded-[var(--radius-sm)] px-2 text-left transition-[background-color] duration-[90ms] ease-[var(--ease-hover)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
                               isHighlighted && POPOVER_HIGHLIGHT_ROW_CLASS,
                             )}
                           >
                             <span
                               title={model.id}
                               className={cn(
-                                'min-w-0 flex-1 truncate font-mono text-[12px] text-foreground',
+                                'min-w-0 flex-1 truncate font-mono text-xs text-foreground',
                                 isSelected ? 'font-semibold' : 'font-normal',
                               )}
                             >
                               {model.id}
                             </span>
                             {section.showProviderShort ? (
-                              <span className="shrink-0 text-[11px] text-muted-foreground">
+                              <span className="shrink-0 text-2xs text-muted-foreground">
                                 {model.providerShort}
                               </span>
                             ) : null}
-                            <span className="w-[40px] shrink-0 text-right font-mono text-[11px] text-muted-foreground">
+                            <span className="w-[40px] shrink-0 text-right font-mono text-2xs text-muted-foreground">
                               {model.contextWindowLabel}
                             </span>
                             <span
@@ -881,7 +881,7 @@ export function ModelCommandPicker({
             />
           </div>
 
-          <div className="flex h-8 flex-none items-center justify-between border-t border-border-subtle bg-[color-mix(in_srgb,var(--foreground)_2%,var(--popover))] px-3 text-[11px] text-muted-foreground">
+          <div className="flex h-8 flex-none items-center justify-between border-t border-border-subtle bg-[color-mix(in_srgb,var(--foreground)_2%,var(--popover))] px-3 text-2xs text-muted-foreground">
             <span>
               {pick({
                 zh: `${models.length} 个模型 · ${grouped.providerCount} 个供应商`,
@@ -895,28 +895,28 @@ export function ModelCommandPicker({
                   onClick={() => {
                     handleSelectOption(null);
                   }}
-                  className="cursor-pointer rounded-[4px] px-1.5 py-0.5 text-[11px] font-medium text-foreground pointer-hover:hover:bg-foreground/[0.06]"
+                  className="cursor-pointer rounded-[var(--radius-xs)] px-1.5 py-0.5 text-2xs font-medium text-foreground pointer-hover:hover:bg-foreground/[0.06]"
                 >
                   {pick({ zh: '留空', en: 'Clear' })}
                 </button>
               ) : null}
               <span className="inline-flex items-center gap-1">
-                <kbd className="inline-flex h-4 min-w-[17px] items-center justify-center rounded-[4px] border border-foreground/[0.07] bg-paper-inset px-1 font-mono text-[10px] text-muted-foreground">
+                <kbd className="inline-flex h-4 min-w-[17px] items-center justify-center rounded-[var(--radius-xs)] border border-foreground/[0.07] bg-paper-inset px-1 font-mono text-2xs text-muted-foreground">
                   ↑
                 </kbd>
-                <kbd className="inline-flex h-4 min-w-[17px] items-center justify-center rounded-[4px] border border-foreground/[0.07] bg-paper-inset px-1 font-mono text-[10px] text-muted-foreground">
+                <kbd className="inline-flex h-4 min-w-[17px] items-center justify-center rounded-[var(--radius-xs)] border border-foreground/[0.07] bg-paper-inset px-1 font-mono text-2xs text-muted-foreground">
                   ↓
                 </kbd>
                 <span>{pick({ zh: '导航', en: 'Navigate' })}</span>
               </span>
               <span className="inline-flex items-center gap-1">
-                <kbd className="inline-flex h-4 min-w-[17px] items-center justify-center rounded-[4px] border border-foreground/[0.07] bg-paper-inset px-1 font-mono text-[10px] text-muted-foreground">
+                <kbd className="inline-flex h-4 min-w-[17px] items-center justify-center rounded-[var(--radius-xs)] border border-foreground/[0.07] bg-paper-inset px-1 font-mono text-2xs text-muted-foreground">
                   ↵
                 </kbd>
                 <span>{pick({ zh: '选择', en: 'Select' })}</span>
               </span>
               <span className="inline-flex items-center gap-1">
-                <kbd className="inline-flex h-4 min-w-[17px] items-center justify-center rounded-[4px] border border-foreground/[0.07] bg-paper-inset px-1 font-mono text-[10px] text-muted-foreground">
+                <kbd className="inline-flex h-4 min-w-[17px] items-center justify-center rounded-[var(--radius-xs)] border border-foreground/[0.07] bg-paper-inset px-1 font-mono text-2xs text-muted-foreground">
                   Esc
                 </kbd>
                 <span>{pick({ zh: '关闭', en: 'Close' })}</span>

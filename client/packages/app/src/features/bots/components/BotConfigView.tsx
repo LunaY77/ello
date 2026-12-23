@@ -8,12 +8,14 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
+import { sanitizeBotAvatarRef } from '../model/bot-config-mappers';
+
 import { countDocumentLines, formatPureBotName } from './bot-config-helpers';
 import type {
   BotConfigHeaderTabId,
   BotConfigProfilePatch,
-  BotConfigRedesignProps,
   BotConfigSectionId,
+  BotConfigViewProps,
 } from './bot-config-types';
 import { BotConfigConnectorsSection } from './BotConfigConnectorsSection';
 import { BotConfigEngineSection } from './BotConfigEngineSection';
@@ -27,12 +29,12 @@ import { useRedesignI18n } from '@/components/layouts/redesign';
 import { cn } from '@/utils/cn';
 
 /**
- * Ello 桌面端改版「Bot 完整配置与人设/记忆工作区 v2.1」（`Redesign/09-BotConfig`，方案 A）：
+ * Ello 桌面端「Bot 完整配置与人设/记忆工作区」（`Bots/BotConfig`）：
  * - 顶栏极简 3 Tab（`会话 | 任务 | 配置`）+ 单头像纯名无 `@` 页头；
  * - 统一圆角 `--paper` 大画布内嵌 `192px` 无框分组子导航（`配置` 4 项 + 分隔线 + `人设与记忆` 2 项）；
  * - 响应式 `@container` 退让：`< 840px`（含 `720px`）左侧子导航自动变为顶部紧凑横向分区条，全页 `0px` 横向溢出。
  */
-export function BotConfigRedesign({
+export function BotConfigView({
   profile,
   folders,
   harnesses,
@@ -71,9 +73,10 @@ export function BotConfigRedesign({
   onTidyMemory,
   onCreateTopicNote,
   onSaveTopicNote,
+  onDeleteTopicNote,
   onToggleTopicLock,
   className,
-}: BotConfigRedesignProps) {
+}: BotConfigViewProps) {
   const { pick } = useRedesignI18n();
   const [uncontrolledSection, setUncontrolledSection] =
     useState<BotConfigSectionId>(defaultSection);
@@ -84,13 +87,27 @@ export function BotConfigRedesign({
     countDocumentLines(soulContent),
   );
   const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
+  const activeBotIdRef = useRef(profile.id);
+  activeBotIdRef.current = profile.id;
 
   useEffect(() => {
     setLiveSoulLines(countDocumentLines(soulContent));
   }, [soulContent]);
 
+  // 切换 Bot 时清理上一个 Bot 的「已保存」提示与定时器，杜绝跨 Bot 残影
   useEffect(() => {
+    setSavedSection(null);
+    if (savedTimerRef.current !== null) {
+      clearTimeout(savedTimerRef.current);
+      savedTimerRef.current = null;
+    }
+  }, [profile.id]);
+
+  useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       if (savedTimerRef.current !== null) {
         clearTimeout(savedTimerRef.current);
       }
@@ -99,6 +116,7 @@ export function BotConfigRedesign({
 
   const activeSection = controlledSection ?? uncontrolledSection;
   const pureName = formatPureBotName(profile.name, profile.id);
+  const safeAvatarRef = sanitizeBotAvatarRef(profile.avatarRef);
 
   const selectSection = (next: BotConfigSectionId) => {
     if (controlledSection === undefined) {
@@ -118,12 +136,34 @@ export function BotConfigRedesign({
     }, 1800);
   }, []);
 
-  const handleUpdateProfileWithFeedback = useCallback(
-    (sec: BotConfigSectionId, patch: BotConfigProfilePatch) => {
-      onUpdateProfile?.(patch);
+  // 异步写操作仅在 Promise 成功落盘且仍处于同一 Bot 时展示「已保存」，失败时绝不误闪
+  const runWithSavedFeedback = useCallback(
+    (sec: BotConfigSectionId, result: void | Promise<void>) => {
+      const targetBotId = profile.id;
+      if (result && typeof result.then === 'function') {
+        void result.then(
+          () => {
+            if (mountedRef.current && activeBotIdRef.current === targetBotId) {
+              flashSaved(sec);
+            }
+          },
+          () => {
+            // 写操作失败时由调用方展示错误提示，此处抑制「已保存」徽标
+          },
+        );
+        return;
+      }
       flashSaved(sec);
     },
-    [onUpdateProfile, flashSaved],
+    [flashSaved, profile.id],
+  );
+
+  const handleUpdateProfileWithFeedback = useCallback(
+    (sec: BotConfigSectionId, patch: BotConfigProfilePatch) => {
+      if (!onUpdateProfile) return;
+      runWithSavedFeedback(sec, onUpdateProfile(patch));
+    },
+    [onUpdateProfile, runWithSavedFeedback],
   );
 
   const headerTabs: readonly {
@@ -201,8 +241,8 @@ export function BotConfigRedesign({
 
   return (
     <div
-      data-slot="bot-config-redesign"
-      data-testid="bot-config-redesign"
+      data-slot="bot-config-view"
+      data-testid="bot-config-view"
       className={cn(
         '@container flex h-full min-h-0 w-full flex-col overflow-hidden bg-floor text-foreground',
         className,
@@ -217,21 +257,21 @@ export function BotConfigRedesign({
           <div className="flex min-w-0 items-center gap-[11px]">
             <BotAvatar
               botId={profile.id}
-              avatar={profile.avatarRef}
+              avatar={safeAvatarRef}
               name={pureName}
               size="md"
-              className="size-9 rounded-[10px]"
+              className="size-9 rounded-[var(--radius-lg)]"
             />
             <div className="flex min-w-0 items-center gap-2">
               <span
                 data-testid="bot-config-header-name"
-                className="truncate text-[16.5px] font-semibold tracking-[-0.02em] text-foreground"
+                className="truncate text-lg font-semibold tracking-[-0.02em] text-foreground"
               >
                 {pureName}
               </span>
               <span
                 data-testid="bot-config-header-status"
-                className="inline-flex h-[22px] shrink-0 items-center gap-1.5 rounded-full bg-foreground/[0.05] px-2 text-[11.5px] font-medium whitespace-nowrap text-muted-foreground"
+                className="inline-flex h-[22px] shrink-0 items-center gap-1.5 rounded-full bg-foreground/[0.05] px-2 text-2xs font-medium whitespace-nowrap text-muted-foreground"
               >
                 <span
                   aria-hidden="true"
@@ -252,7 +292,7 @@ export function BotConfigRedesign({
           <div
             role="tablist"
             aria-label={pick({ zh: 'Bot 分区', en: 'Bot sections' })}
-            className="inline-flex shrink-0 items-center gap-0.5 rounded-[9px] bg-foreground/[0.055] p-[3px]"
+            className="inline-flex shrink-0 items-center gap-0.5 rounded-[var(--radius-md)] bg-foreground/[0.055] p-[3px]"
           >
             {headerTabs.map((tab) => {
               const selected = activeHeaderTab === tab.id;
@@ -267,7 +307,7 @@ export function BotConfigRedesign({
                     onHeaderTabChange?.(tab.id);
                   }}
                   className={cn(
-                    'ello-press inline-flex h-[26px] cursor-pointer items-center gap-1.5 rounded-[7px] px-[11px] text-[12.5px] whitespace-nowrap transition-[background-color,color,box-shadow] duration-[var(--duration-tab)] ease-[var(--ease-tab)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                    'ello-press inline-flex h-[26px] cursor-pointer items-center gap-1.5 rounded-[var(--radius-sm)] px-[11px] text-xs whitespace-nowrap transition-[background-color,color,box-shadow] duration-[var(--duration-tab)] ease-[var(--ease-tab)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
                     selected
                       ? 'bg-paper font-semibold text-foreground shadow-[var(--paper-lift)]'
                       : 'font-medium text-muted-foreground pointer-hover:hover:text-foreground',
@@ -275,7 +315,7 @@ export function BotConfigRedesign({
                 >
                   <span>{pick(tab.label)}</span>
                   {tab.count !== undefined ? (
-                    <span className="font-mono text-[11px] font-medium text-muted-foreground">
+                    <span className="font-mono text-2xs font-medium text-muted-foreground">
                       {tab.count}
                     </span>
                   ) : null}
@@ -286,7 +326,7 @@ export function BotConfigRedesign({
         </div>
       ) : null}
 
-      {/* 一体化圆角 --paper 大画布（方案 A：192px 左子导航 + 右侧独占画布） */}
+      {/* 一体化圆角 --paper 大画布（192px 左子导航 + 右侧独占画布） */}
       <main className="relative mx-2.5 mb-2.5 ml-1 flex min-h-0 flex-1 flex-col overflow-hidden rounded-[var(--radius-paper)] bg-paper shadow-[var(--paper-lift)] @[840px]:flex-row">
         {/* 左侧无框分组子导航（宽屏 192px 纵排；<840px 自动退让为顶部紧凑分区条） */}
         <nav
@@ -297,7 +337,7 @@ export function BotConfigRedesign({
           data-testid="bot-config-subnav"
           className="flex flex-none flex-row items-center gap-1.5 overflow-x-auto border-b border-border-subtle bg-[color-mix(in_srgb,var(--floor)_42%,var(--paper))] px-3 py-2 select-none @[840px]:h-full @[840px]:w-[192px] @[840px]:flex-col @[840px]:items-stretch @[840px]:gap-0 @[840px]:overflow-x-visible @[840px]:overflow-y-auto @[840px]:border-r @[840px]:border-b-0 @[840px]:px-2.5 @[840px]:py-4"
         >
-          <div className="hidden px-[9px] pt-0.5 pb-1.5 text-[11px] font-medium text-muted-foreground @[840px]:block">
+          <div className="hidden px-[9px] pt-0.5 pb-1.5 text-2xs font-medium text-muted-foreground @[840px]:block">
             {pick({ zh: '配置', en: 'Settings' })}
           </div>
           <div className="flex flex-row gap-1 @[840px]:flex-col @[840px]:gap-0.5">
@@ -314,7 +354,7 @@ export function BotConfigRedesign({
                     selectSection(item.id);
                   }}
                   className={cn(
-                    'ello-press flex h-7 w-auto shrink-0 cursor-pointer items-center gap-2 rounded-[7px] px-[9px] text-left text-[12.5px] whitespace-nowrap transition-[background-color,color] duration-[120ms] ease-[var(--ease-hover)] outline-none focus-visible:ring-2 focus-visible:ring-ring @[840px]:h-[31px] @[840px]:w-full',
+                    'ello-press flex h-7 w-auto shrink-0 cursor-pointer items-center gap-2 rounded-[var(--radius-sm)] px-[9px] text-left text-xs whitespace-nowrap transition-[background-color,color] duration-[120ms] ease-[var(--ease-hover)] outline-none focus-visible:ring-2 focus-visible:ring-ring @[840px]:h-[31px] @[840px]:w-full',
                     selected
                       ? 'bg-paper-inset font-semibold text-foreground'
                       : 'font-medium text-muted-foreground pointer-hover:hover:bg-foreground/[0.045] pointer-hover:hover:text-foreground',
@@ -340,7 +380,7 @@ export function BotConfigRedesign({
             className="mx-1 h-4 w-px shrink-0 bg-border-subtle @[840px]:mx-2 @[840px]:my-3 @[840px]:h-px @[840px]:w-auto"
           />
 
-          <div className="hidden px-[9px] pt-0.5 pb-1.5 text-[11px] font-medium text-muted-foreground @[840px]:block">
+          <div className="hidden px-[9px] pt-0.5 pb-1.5 text-2xs font-medium text-muted-foreground @[840px]:block">
             {pick({ zh: '人设与记忆', en: 'Identity & Memory' })}
           </div>
           <div className="flex flex-row gap-1 @[840px]:flex-col @[840px]:gap-0.5">
@@ -357,7 +397,7 @@ export function BotConfigRedesign({
                     selectSection(item.id);
                   }}
                   className={cn(
-                    'ello-press flex h-7 w-auto shrink-0 cursor-pointer items-center gap-2 rounded-[7px] px-[9px] text-left text-[12.5px] whitespace-nowrap transition-[background-color,color] duration-[120ms] ease-[var(--ease-hover)] outline-none focus-visible:ring-2 focus-visible:ring-ring @[840px]:h-[31px] @[840px]:w-full',
+                    'ello-press flex h-7 w-auto shrink-0 cursor-pointer items-center gap-2 rounded-[var(--radius-sm)] px-[9px] text-left text-xs whitespace-nowrap transition-[background-color,color] duration-[120ms] ease-[var(--ease-hover)] outline-none focus-visible:ring-2 focus-visible:ring-ring @[840px]:h-[31px] @[840px]:w-full',
                     selected
                       ? 'bg-paper-inset font-semibold text-foreground'
                       : 'font-medium text-muted-foreground pointer-hover:hover:bg-foreground/[0.045] pointer-hover:hover:text-foreground',
@@ -373,12 +413,12 @@ export function BotConfigRedesign({
                   <span
                     className={cn(
                       'min-w-0 truncate @[840px]:flex-1',
-                      item.mono && 'font-mono text-[12px]',
+                      item.mono && 'font-mono text-xs',
                     )}
                   >
                     {item.label}
                   </span>
-                  <span className="hidden shrink-0 font-mono text-[10px] font-medium tracking-[-0.02em] text-muted-foreground @[840px]:inline">
+                  <span className="hidden shrink-0 font-mono text-2xs font-medium tracking-[-0.02em] text-muted-foreground @[840px]:inline">
                     {item.meta}
                   </span>
                 </button>
@@ -394,6 +434,7 @@ export function BotConfigRedesign({
         >
           {activeSection === 'general' ? (
             <BotConfigGeneralSection
+              key={profile.id}
               profile={profile}
               folders={folders}
               transferTargets={transferTargets}
@@ -409,6 +450,7 @@ export function BotConfigRedesign({
 
           {activeSection === 'engine' ? (
             <BotConfigEngineSection
+              key={profile.id}
               profile={profile}
               harnesses={harnesses}
               models={models}
@@ -423,6 +465,7 @@ export function BotConfigRedesign({
 
           {activeSection === 'permissions' ? (
             <BotConfigPermissionsSection
+              key={profile.id}
               profile={profile}
               projects={projects}
               savedVisible={savedSection === 'permissions'}
@@ -430,35 +473,49 @@ export function BotConfigRedesign({
                 handleUpdateProfileWithFeedback('permissions', patch);
               }}
               onToggleProjectGrant={(projectId, linked) => {
-                onToggleProjectGrant?.(projectId, linked);
-                flashSaved('permissions');
+                if (!onToggleProjectGrant) return;
+                runWithSavedFeedback(
+                  'permissions',
+                  onToggleProjectGrant(projectId, linked),
+                );
               }}
               onChangeProjectAccessRole={(projectId, role) => {
-                onChangeProjectAccessRole?.(projectId, role);
-                flashSaved('permissions');
+                if (!onChangeProjectAccessRole) return;
+                runWithSavedFeedback(
+                  'permissions',
+                  onChangeProjectAccessRole(projectId, role),
+                );
               }}
             />
           ) : null}
 
           {activeSection === 'connectors' ? (
             <BotConfigConnectorsSection
+              key={profile.id}
               connectors={connectors}
               skills={skills}
               savedVisible={savedSection === 'connectors'}
               onToggleConnectorAcl={(connectorId, allowed) => {
-                onToggleConnectorAcl?.(connectorId, allowed);
-                flashSaved('connectors');
+                if (!onToggleConnectorAcl) return;
+                runWithSavedFeedback(
+                  'connectors',
+                  onToggleConnectorAcl(connectorId, allowed),
+                );
               }}
               onOpenGlobalConnectors={onOpenGlobalConnectors}
               onToggleSkill={(skillId, enabled) => {
-                onToggleSkill?.(skillId, enabled);
-                flashSaved('connectors');
+                if (!onToggleSkill) return;
+                runWithSavedFeedback(
+                  'connectors',
+                  onToggleSkill(skillId, enabled),
+                );
               }}
             />
           ) : null}
 
           {activeSection === 'soul' ? (
             <BotConfigSoulSection
+              key={profile.id}
               content={soulContent}
               initialMode={initialSoulMode}
               onSave={onSaveSoul}
@@ -468,6 +525,7 @@ export function BotConfigRedesign({
 
           {activeSection === 'memory' ? (
             <BotConfigMemorySection
+              key={profile.id}
               facts={memoryFacts}
               lastTidiedLabel={memoryLastTidiedLabel}
               topicNotes={topicNotes}
@@ -478,6 +536,7 @@ export function BotConfigRedesign({
               onTidyMemory={onTidyMemory}
               onCreateTopicNote={onCreateTopicNote}
               onSaveTopicNote={onSaveTopicNote}
+              onDeleteTopicNote={onDeleteTopicNote}
               onToggleTopicLock={onToggleTopicLock}
             />
           ) : null}

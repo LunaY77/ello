@@ -26,7 +26,7 @@ export {
   type MarkdownInlineToken,
   type MarkdownTocItem,
   type ParsedMarkdownDocument,
-} from './bot-config-helpers';
+} from './components/bot-config-helpers';
 export type {
   BotConfigBrandIconKind,
   BotConfigComputerTarget,
@@ -50,7 +50,6 @@ export type {
   BotConfigProjectAccessRole,
   BotConfigProjectItem,
   BotConfigProjectMemory,
-  BotConfigRedesignProps,
   BotConfigSectionId,
   BotConfigSkillItem,
   BotConfigSkillSource,
@@ -58,44 +57,92 @@ export type {
   BotConfigTopicMode,
   BotConfigTopicNote,
   BotConfigTransferOption,
+  BotConfigViewProps,
   BotConfigWhoCanAsk,
-} from './bot-config-types';
+} from './components/bot-config-types';
 export {
   BotConfigBrandIcon,
   type BotConfigBrandIconProps,
-} from './BotConfigBrandIcons';
+} from './components/BotConfigBrandIcons';
 export {
   HarnessCommandPicker,
   ModelCommandPicker,
   type HarnessCommandPickerProps,
   type ModelCommandPickerProps,
-} from './BotConfigCommandPickers';
+} from './components/BotConfigCommandPickers';
 export {
   BotConfigConnectorsSection,
   type BotConfigConnectorsSectionProps,
-} from './BotConfigConnectorsSection';
+} from './components/BotConfigConnectorsSection';
 export {
   BotConfigEngineSection,
   type BotConfigEngineSectionProps,
-} from './BotConfigEngineSection';
+} from './components/BotConfigEngineSection';
 export {
   BotConfigGeneralSection,
   type BotConfigGeneralSectionProps,
-} from './BotConfigGeneralSection';
+} from './components/BotConfigGeneralSection';
 export {
   BotConfigMarkdownView,
   type BotConfigMarkdownViewProps,
-} from './BotConfigMarkdownView';
+} from './components/BotConfigMarkdownView';
 export {
   BotConfigMemorySection,
   type BotConfigMemorySectionProps,
-} from './BotConfigMemorySection';
+} from './components/BotConfigMemorySection';
 export {
   BotConfigPermissionsSection,
   type BotConfigPermissionsSectionProps,
-} from './BotConfigPermissionsSection';
-export { BotConfigRedesign } from './BotConfigRedesign';
+} from './components/BotConfigPermissionsSection';
 export {
   BotConfigSoulSection,
   type BotConfigSoulSectionProps,
-} from './BotConfigSoulSection';
+} from './components/BotConfigSoulSection';
+export { BotConfigView } from './components/BotConfigView';
+export {
+  LiveBotConfigView,
+  type LiveBotConfigViewProps,
+} from './components/LiveBotConfigView';
+export {
+  ALLOWED_AVATAR_MIME_TYPES,
+  AVATAR_ACCEPT_ATTR,
+  buildBotConfigConnectors,
+  buildTransferTargetOptions,
+  computeNextAllowedSkills,
+  computeNextGitHubPolicy,
+  deriveTopicDescription,
+  formatContextWindowLabel,
+  GITHUB_POLICY_VIRTUAL_CONNECTOR_ID,
+  inferModelProviderMeta,
+  isAllowedAvatarMime,
+  isRetryableBotRevisionConflict,
+  KEEP_READONLY_TRANSFER_ID,
+  mapBotFoldersToOptions,
+  mapBotToConfigProfile,
+  mapHarnessesToConfigOptions,
+  mapHarnessesToModelOptions,
+  mapProfilePatchToUpdateBotInput,
+  mapProjectMemoryToConfigItems,
+  mapProjectsToConfigItems,
+  mapSkillsToConfigItems,
+  mapTopicNotesToConfigItems,
+  MAX_AVATAR_BYTES,
+  mergeProfilePatch,
+  normalizeSkillName,
+  parseMemoryIndexFacts,
+  removeMemoryFactLine,
+  RESERVED_TOPIC_NAMES,
+  restoreMemoryFactLine,
+  sanitizeBotAvatarRef,
+  stripMdSuffix,
+  TOPIC_SLUG_RE,
+  validateMemoryTopicSlug,
+  type ParsedMemoryFactEntry,
+  type TopicSlugValidationResult,
+} from './model/bot-config-mappers';
+export {
+  useLiveBotConfig,
+  type CreateTopicNoteInput,
+  type LiveBotConfigState,
+  type LiveBotMemoryIndexDocument,
+} from './model/use-live-bot-config';

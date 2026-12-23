@@ -331,7 +331,7 @@ export function resolveEffectiveEffortStop(
   return supported[supported.length - 1] ?? 'medium';
 }
 
-/** 将权限模式归一化为 3 档单选块状态（对历史 `inherit` / `smart_auto` 返回 `null` 以便无损兼容提示）。 */
+/** 将权限模式归一化为 3 档单选块状态（对扩展枚举 `inherit` / `smart_auto` 返回 `null` 以便无损展示）。 */
 export function getPrimaryPermissionSelection(
   mode: BotConfigPermissionMode,
 ): BotConfigPrimaryPermissionMode | null {
@@ -343,7 +343,7 @@ export function getPrimaryPermissionSelection(
 
 /**
  * 严格过滤受支持的连接器列表（Owner 硬约束：仅保留 `github` 与 `feishu`），
- * 杜绝 Slack / Telegram / QQ / Webhook 等未支持或废弃项进入视图。
+ * 仅保留 `GitHub` 与 `飞书 (Feishu)` 两类受支持连接器。
  */
 export function filterSupportedConnectors(
   connectors: readonly BotConfigConnectorItem[],
