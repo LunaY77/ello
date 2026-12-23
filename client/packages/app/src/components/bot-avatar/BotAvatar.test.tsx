@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   BOT_AVATAR_PRESETS,
+  getBotAvatarPreset,
   normalizeBotAvatarPresetKey,
   resolveBotAvatarSrc,
   resolveBotAvatarWithFallback,
@@ -145,6 +146,9 @@ describe('C04 bot avatar system', () => {
     // 拦截恶意/高风险载荷
     const blocked: readonly string[] = [
       'data:image/svg+xml;base64,PHN2ZyBvbmxvYWQ9YWxlcnQoMSkvPg==',
+      'DATA:IMAGE/SVG+XML;BASE64,PHN2ZyBvbmxvYWQ9YWxlcnQoMSkvPg==',
+      '  data:image/svg+xml,<svg onload=alert(1)/>  ',
+      'data:image/svg+xml ;base64,PHN2Zy8+',
       'data:image/svg+xml,<svg onload=alert(1)/>',
       'data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==',
       'data:image/png;base64,',
@@ -160,6 +164,15 @@ describe('C04 bot avatar system', () => {
       'https://user:pass@cdn.example.com/avatar.png',
       'https://user@cdn.example.com/avatar.png',
       'https://@cdn.example.com/avatar.png',
+      'https:\\@cdn.example.com/a.png',
+      'https:\\\\@cdn.example.com/a.png',
+      'https:/@cdn.example.com/a.png',
+      'https:@cdn.example.com/a.png',
+      'https:\\\\:@cdn.example.com/a.png',
+      'https:cdn.example.com/a.png',
+      'https://cdn.example.com\\@evil.com/a.png',
+      'http:/@127.0.0.1:18421/avatar.png',
+      'http:\\\\127.0.0.1:18421/avatar.png',
       'http://user:pass@127.0.0.1:18421/avatar.png',
       '//evil.example.com/avatar.png',
       '/assets/../secret.png',
@@ -175,6 +188,24 @@ describe('C04 bot avatar system', () => {
         resolveBotAvatarSrc(bad),
         `expected blocked: ${bad.slice(0, 60)}`,
       ).toBeNull();
+    }
+
+    // 非字符串运行时异常载荷必须安全返回 null，绝不抛 TypeError
+    const nonStrings: readonly unknown[] = [
+      123,
+      0,
+      true,
+      false,
+      {},
+      [],
+      ['https://cdn.example.com/a.png'],
+      Symbol('avatar'),
+    ];
+    for (const raw of nonStrings) {
+      expect(() => resolveBotAvatarSrc(raw as string)).not.toThrow();
+      expect(resolveBotAvatarSrc(raw as string)).toBeNull();
+      expect(getBotAvatarPreset(raw as string)).toBeNull();
+      expect(normalizeBotAvatarPresetKey(raw as string)).toBeNull();
     }
 
     // 渲染层传入非法头像时自动回退到确定性内置头像，绝不把恶意 URL 写入 <img src>

@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { useGlobalShortcuts } from './use-global-shortcuts';
 
-import { registerNavigator } from '@/lib/navigation';
+import { registerNavigator, runWithViewTransition } from '@/lib/navigation';
 import { isMac } from '@/lib/platform';
 import {
   getOverlaysActions,
@@ -397,9 +397,134 @@ describe('useGlobalShortcuts (Orca alignment, collapsed sidebar inert, and ⌘J 
       });
 
       expect(navCalls).toHaveLength(prevLen);
+
+      // 5. IME keyCode === 229 blocks both zoom arrows and global Cmd/Ctrl+Shift+H/L
+      const imeArrowEv = dispatchZoom('ArrowUp', { keyCode: 229 });
+      expect(imeArrowEv.defaultPrevented).toBe(false);
+      const imeGlobalEv = new KeyboardEvent('keydown', {
+        key: 'H',
+        code: 'KeyH',
+        metaKey: mac,
+        ctrlKey: !mac,
+        shiftKey: true,
+        keyCode: 229,
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => {
+        window.dispatchEvent(imeGlobalEv);
+      });
+      expect(imeGlobalEv.defaultPrevented).toBe(false);
+      expect(navCalls).toHaveLength(prevLen);
+
+      // 6. Top-level boundary: at /, Cmd/Alt+ArrowUp consumes event without navigating
+      location.hash = '#/';
+      const topBoundaryEv = dispatchZoom('ArrowUp');
+      expect(topBoundaryEv.defaultPrevented).toBe(true);
+      expect(navCalls).toHaveLength(prevLen);
     } finally {
       unregister();
       unmount();
+    }
+  });
+
+  it('gracefully no-ops Cmd/Ctrl+Shift+L when no active, cached, canvas, or sidebar Bot exists', () => {
+    const mac = isMac();
+    location.hash = '#/';
+    const navCalls: string[] = [];
+    const unregister = registerNavigator((to) => {
+      navCalls.push(to);
+    });
+    const { unmount } = renderHook(() => {
+      useGlobalShortcuts();
+    });
+
+    try {
+      const ev = new KeyboardEvent('keydown', {
+        key: 'L',
+        code: 'KeyL',
+        metaKey: mac,
+        ctrlKey: !mac,
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => {
+        window.dispatchEvent(ev);
+      });
+      expect(ev.defaultPrevented).toBe(false);
+      expect(navCalls).toEqual([]);
+    } finally {
+      unregister();
+      unmount();
+    }
+  });
+
+  it('swallows ViewTransition ready/finished/updateCallbackDone rejections without unhandledrejection and never double-invokes update on synchronous throw', async () => {
+    const rejections: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      rejections.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+
+    const docWithVt = document as Document & {
+      startViewTransition?: (cb: () => void) => ViewTransition;
+    };
+    const origVt = docWithVt.startViewTransition;
+    const origMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(() => false),
+    }));
+
+    try {
+      // 1. All 3 transition Promises reject with AbortError (e.g., rapid consecutive zooms) -> zero unhandledRejection
+      const updateOk = vi.fn();
+      docWithVt.startViewTransition = vi.fn(
+        (cb: () => void): ViewTransition => {
+          cb();
+          return {
+            ready: Promise.reject(new DOMException('Aborted', 'AbortError')),
+            finished: Promise.reject(new DOMException('Aborted', 'AbortError')),
+            updateCallbackDone: Promise.reject(
+              new DOMException('Aborted', 'AbortError'),
+            ),
+            skipTransition: vi.fn(),
+            types: new Set<string>(),
+          };
+        },
+      );
+      runWithViewTransition(updateOk);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(updateOk).toHaveBeenCalledTimes(1);
+      expect(rejections).toEqual([]);
+
+      // 2. Synchronous throw AFTER update() already executed -> must NOT invoke update() a second time
+      const updateAfterThrow = vi.fn();
+      docWithVt.startViewTransition = vi.fn(
+        (cb: () => void): ViewTransition => {
+          cb();
+          throw new Error('post-callback transition error');
+        },
+      );
+      runWithViewTransition(updateAfterThrow);
+      expect(updateAfterThrow).toHaveBeenCalledTimes(1);
+
+      // 3. Synchronous throw BEFORE update() executes -> safely falls back and executes update() once
+      const updateBeforeThrow = vi.fn();
+      docWithVt.startViewTransition = vi.fn((): ViewTransition => {
+        throw new Error('pre-callback transition error');
+      });
+      runWithViewTransition(updateBeforeThrow);
+      expect(updateBeforeThrow).toHaveBeenCalledTimes(1);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+      docWithVt.startViewTransition = origVt;
+      window.matchMedia = origMatchMedia;
     }
   });
 

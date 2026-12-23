@@ -128,7 +128,9 @@ export default function RootRoute() {
 
   const { data: bootstrap } = useBootstrap();
   const bootstrapWorktrees = useBootstrapWorktrees();
-  const { bots: allBots } = useBots({ include_paused: true });
+  const { bots: allBots, isPending: botsPending } = useBots({
+    include_paused: true,
+  });
 
   useEffect(() => {
     if (!bootstrap?.settings || !isElectronDesktop()) return;
@@ -474,6 +476,39 @@ export default function RootRoute() {
       });
     }
   }, [resolvedSpaceKey, routeKind, routeSessionId]);
+
+  const showingForegroundSession = Boolean(
+    routeKind === 'session' && resolvedSpaceKey && routeSessionId,
+  );
+
+  // 删除 Bot、清空空间或删除当前保活会话时，同步清空 keptSessionContext，防止切往全局页时在 w-0 inert 内复活已删工作台
+  useEffect(() => {
+    if (!keptSessionContext) return;
+    const keptBotId = parseSpaceKey(keptSessionContext.spaceKey).id;
+    const botDeleted =
+      !botsPending &&
+      !allBots.some((bot) => bot.id === keptBotId && !bot.archived_at);
+    const spaceRemoved =
+      !showingForegroundSession &&
+      !Object.hasOwn(spaces, keptSessionContext.spaceKey);
+    const sessionDeleted =
+      !sessionsPending &&
+      !allSessions.some((s) => s.id === keptSessionContext.sessionId) &&
+      !allBots.some(
+        (bot) => bot.home_session_id === keptSessionContext.sessionId,
+      );
+    if (botDeleted || spaceRemoved || sessionDeleted) {
+      setKeptSessionContext(null);
+    }
+  }, [
+    allBots,
+    allSessions,
+    botsPending,
+    keptSessionContext,
+    sessionsPending,
+    showingForegroundSession,
+    spaces,
+  ]);
 
   const destroyTabResources = useCallback(
     (
@@ -1143,10 +1178,6 @@ export default function RootRoute() {
     [resolvedSpaceKey],
   );
 
-  const showingForegroundSession = Boolean(
-    routeKind === 'session' && resolvedSpaceKey && routeSessionId,
-  );
-
   const keptSpaceKey = showingForegroundSession
     ? resolvedSpaceKey
     : (keptSessionContext?.spaceKey ?? null);
@@ -1159,17 +1190,21 @@ export default function RootRoute() {
   );
   const keptSpaceLayout = useMemo(() => {
     if (!keptSpaceKey || !keptParsedSpace) return null;
-    if (keptSpaceKey === resolvedSpaceKey && activeSpaceLayout) {
-      return activeSpaceLayout;
+    if (showingForegroundSession) {
+      if (keptSpaceKey === resolvedSpaceKey && activeSpaceLayout) {
+        return activeSpaceLayout;
+      }
+      return (
+        spaces[keptSpaceKey] ?? createDefaultBotSpaceLayout(keptParsedSpace.id)
+      );
     }
-    return (
-      spaces[keptSpaceKey] ?? createDefaultBotSpaceLayout(keptParsedSpace.id)
-    );
+    return spaces[keptSpaceKey] ?? null;
   }, [
     activeSpaceLayout,
     keptParsedSpace,
     keptSpaceKey,
     resolvedSpaceKey,
+    showingForegroundSession,
     spaces,
   ]);
 

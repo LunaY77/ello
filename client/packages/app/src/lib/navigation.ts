@@ -29,6 +29,8 @@ export function prefersReducedMotion(): boolean {
 /**
  * 渐进增强 `document.startViewTransition`：
  * 仅在浏览器支持且未开启 `prefers-reduced-motion: reduce` 时启用过渡，否则直接同步执行更新。
+ * 对返回对象的 `ready` / `finished` / `updateCallbackDone` 三路 Promise 统一静默吸收中止拒绝（如快速连续变焦触发 `AbortError`），
+ * 并以 `updated` 守卫防止 `startViewTransition` 同步抛错时重复执行 `update()`。
  */
 export function runWithViewTransition(update: () => void): void {
   if (
@@ -39,12 +41,21 @@ export function runWithViewTransition(update: () => void): void {
     update();
     return;
   }
-  try {
-    document.startViewTransition(() => {
-      update();
-    });
-  } catch {
+  let updated = false;
+  const runOnce = () => {
+    if (updated) return;
+    updated = true;
     update();
+  };
+  try {
+    const transition = document.startViewTransition(() => {
+      runOnce();
+    }) as Partial<ViewTransition> | undefined;
+    void transition?.ready?.catch(() => undefined);
+    void transition?.finished?.catch(() => undefined);
+    void transition?.updateCallbackDone?.catch(() => undefined);
+  } catch {
+    runOnce();
   }
 }
 

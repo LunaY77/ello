@@ -164,7 +164,7 @@ function mapServerTidyRun(run: MemoryTidyRun): TranscriptMemoryTidyRun {
   };
 }
 
-/** 单会话视图：header、连接横幅、对话时间线、方案 A 决策卡与输入器。 */
+/** 单会话视图：header、连接横幅、对话时间线、会话内决策卡与输入器。 */
 export function SessionView({ sessionId }: { sessionId: string }) {
   return <SessionPane sessionId={sessionId} />;
 }

@@ -34,6 +34,7 @@ import type {
   ElloDesktopBridge,
 } from '@/lib/desktop';
 import { registerNavigator } from '@/lib/navigation';
+import { isMac } from '@/lib/platform';
 import { getComposerDraftsActions } from '@/store/composer-drafts';
 import { getOverlaysActions, resetOverlaysState } from '@/store/overlays';
 import { getPrefsActions, getPrefsState } from '@/store/prefs';
@@ -573,6 +574,10 @@ describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
             { index: true, element: <IndexRoute /> },
             { path: paths.bot.path, element: <BotRoute /> },
             { path: paths.session.path, element: <SessionRoute /> },
+            {
+              path: paths.missionControl.path,
+              element: <div data-testid="mock-mission-control">MC</div>,
+            },
           ],
         },
       ],
@@ -619,8 +624,164 @@ describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
         expect(router.state.location.pathname).toBe('/');
       });
       expect(await screen.findByTestId('all-bots-canvas')).toBeInTheDocument();
+
+      // Navigating to /mission-control after deleting the Bot must NOT resurrect its deleted SessionWorkbench inside w-0 inert
+      await act(async () => {
+        await router.navigate(paths.missionControl.getHref());
+      });
+      expect(
+        await screen.findByTestId('mock-mission-control'),
+      ).toBeInTheDocument();
+      expect(screen.queryByTestId('session-workbench')).toBeNull();
     } finally {
       unregister();
+    }
+  });
+
+  it('coordinates RootRoute global zoom (Cmd/Alt+Arrows) with LiveAllBotsCanvas unmodified Arrow/j/k focus roaming on / without key conflicts', async () => {
+    const backend = new FakeBackend();
+    const shell = createTestShell(backend);
+    getPrefsActions().saveConnection({
+      source: 'local',
+      baseUrl: TEST_BASE_URL,
+    });
+
+    const router = createMemoryRouter(
+      [
+        {
+          path: paths.root.path,
+          element: (
+            <TooltipProvider>
+              <ConnectionProvider
+                credentials={shell.credentials}
+                shellOptions={shell.shellOptions}
+              >
+                <RootRoute />
+              </ConnectionProvider>
+            </TooltipProvider>
+          ),
+          children: [
+            { index: true, element: <IndexRoute /> },
+            { path: paths.bot.path, element: <BotRoute /> },
+            { path: paths.session.path, element: <SessionRoute /> },
+          ],
+        },
+      ],
+      { initialEntries: ['/'] },
+    );
+
+    const syncLocationHash = (path: string) => {
+      window.location.hash = `#${path}`;
+    };
+    syncLocationHash('/');
+    const unregister = registerNavigator((to, options) => {
+      syncLocationHash(to);
+      void router.navigate(to, options);
+    });
+    const unsubRouter = router.subscribe((state) => {
+      syncLocationHash(`${state.location.pathname}${state.location.search}`);
+    });
+
+    const zoomModInit = isMac() ? { metaKey: true } : { altKey: true };
+
+    try {
+      render(<RouterProvider router={router} />);
+
+      await screen.findByTestId('all-bots-canvas');
+      const hint = await screen.findByTestId('live-all-bots-focus-hint');
+      expect(hint.textContent).toContain('↑');
+      expect(hint.textContent).toContain('↓');
+      expect(hint.textContent).not.toContain('⌘');
+      expect(hint.textContent).not.toContain('Alt');
+
+      // 1. At top-level /, Cmd/Alt+ArrowUp stays on / and does NOT penetrate into LiveAllBotsCanvas focus roaming
+      await act(async () => {
+        fireEvent.keyDown(window, { key: 'ArrowUp', ...zoomModInit });
+        await Promise.resolve();
+      });
+      expect(router.state.location.pathname).toBe('/');
+      expect(
+        screen.queryByTestId('live-all-bots-enter-focused-btn'),
+      ).not.toBeInTheDocument();
+
+      // 2. Unmodified ArrowDown & j step focus across swimlanes without navigating away from /
+      await act(async () => {
+        fireEvent.keyDown(window, { key: 'ArrowDown' });
+        await Promise.resolve();
+      });
+      const firstFocusedId = screen
+        .getAllByTestId(/^bot-swimlane-/)
+        .find((el) => el.getAttribute('data-focused') === 'true')
+        ?.getAttribute('data-bot-id');
+      expect(firstFocusedId).toBeTruthy();
+      expect(router.state.location.pathname).toBe('/');
+
+      await act(async () => {
+        fireEvent.keyDown(window, { key: 'j' });
+        await Promise.resolve();
+      });
+      const secondFocusedId = screen
+        .getAllByTestId(/^bot-swimlane-/)
+        .find((el) => el.getAttribute('data-focused') === 'true')
+        ?.getAttribute('data-bot-id');
+      expect(secondFocusedId).toBeTruthy();
+      expect(secondFocusedId).not.toBe(firstFocusedId);
+      expect(router.state.location.pathname).toBe('/');
+
+      // 3. Cmd/Alt+ArrowDown zooms directly from / into the currently focused Bot's /b/:botId
+      await act(async () => {
+        fireEvent.keyDown(window, { key: 'ArrowDown', ...zoomModInit });
+        await Promise.resolve();
+      });
+      await waitFor(() => {
+        expect(router.state.location.pathname).toBe(`/b/${secondFocusedId}`);
+      });
+      expect(
+        await screen.findByTestId('bot-overview-page'),
+      ).toBeInTheDocument();
+
+      // 4. Cmd/Alt+ArrowDown again zooms into that Bot's session (/s/:sessionId)
+      const secondBotHomeSid = backend.bots.find(
+        (b) => b.id === secondFocusedId,
+      )?.home_session_id;
+      expect(secondBotHomeSid).toBeTruthy();
+      await waitFor(() => {
+        expect(
+          getWorkbenchState().homeSessionIdByBotId[secondFocusedId ?? ''],
+        ).toBe(secondBotHomeSid);
+      });
+      await act(async () => {
+        fireEvent.keyDown(window, { key: 'ArrowDown', ...zoomModInit });
+        await Promise.resolve();
+      });
+      await waitFor(() => {
+        expect(router.state.location.pathname).toBe(`/s/${secondBotHomeSid}`);
+      });
+      expect(
+        await screen.findByTestId('session-workbench'),
+      ).toBeInTheDocument();
+
+      // 5. Cmd/Alt+ArrowUp zooms step-by-step back: /s/:sessionId -> /b/:botId -> /
+      await act(async () => {
+        fireEvent.keyDown(window, { key: 'ArrowUp', ...zoomModInit });
+        await Promise.resolve();
+      });
+      await waitFor(() => {
+        expect(router.state.location.pathname).toBe(`/b/${secondFocusedId}`);
+      });
+
+      await act(async () => {
+        fireEvent.keyDown(window, { key: 'ArrowUp', ...zoomModInit });
+        await Promise.resolve();
+      });
+      await waitFor(() => {
+        expect(router.state.location.pathname).toBe('/');
+      });
+      expect(await screen.findByTestId('all-bots-canvas')).toBeInTheDocument();
+    } finally {
+      unsubRouter();
+      unregister();
+      window.location.hash = '';
     }
   });
 });

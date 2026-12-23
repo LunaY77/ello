@@ -372,6 +372,28 @@ export function primaryModifier(
     : event.ctrlKey && !event.metaKey;
 }
 
+/**
+ * 守卫中文/日文/韩文输入法组合态按键事件（统一覆盖 `isComposing`、`key === 'Process'` 与 `keyCode === 229`），
+ * 防止候选词回车、方向键或 Esc 误触发快捷键、弹层选择与提交。
+ */
+export function isImeComposingKeyEvent(event: {
+  readonly isComposing?: boolean;
+  readonly key?: string;
+  readonly keyCode?: number;
+  readonly nativeEvent?: {
+    readonly isComposing?: boolean;
+    readonly key?: string;
+    readonly keyCode?: number;
+  };
+}): boolean {
+  if (event.isComposing || event.nativeEvent?.isComposing) return true;
+  if (event.key === 'Process' || event.nativeEvent?.key === 'Process') {
+    return true;
+  }
+  if (event.nativeEvent?.keyCode === 229 || event.keyCode === 229) return true;
+  return false;
+}
+
 /** 事件是否是该快捷键；忽略组字、长按重复与已处理的事件。 */
 export function matches(
   event: KeyboardEvent,
@@ -380,7 +402,9 @@ export function matches(
 ): boolean {
   const shortcut: Shortcut = SHORTCUTS[id];
   if (shortcut.desktopOnly && !options.desktop) return false;
-  if (event.isComposing || event.repeat || event.defaultPrevented) return false;
+  if (isImeComposingKeyEvent(event) || event.repeat || event.defaultPrevented) {
+    return false;
+  }
   if (!primaryModifier(event, options.mac)) return false;
   if (Boolean(shortcut.chord.shift) !== event.shiftKey) return false;
   const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;

@@ -38,12 +38,11 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Skeleton } from '@/components/ui/skeleton';
-import { isImeComposingKeyEvent } from '@/features/bots';
 import { useShell, type ConnectionSession } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
 import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
 import { describeError } from '@/lib/errors';
-import { isMac } from '@/lib/platform';
+import { isImeComposingKeyEvent } from '@/lib/keymap';
 import {
   useDeckOverlay,
   useDialog,
@@ -352,6 +351,13 @@ function isEditableOrTerminalElement(el: HTMLElement | null): boolean {
   ) {
     return true;
   }
+  const role = el.getAttribute('role');
+  if (role === 'textbox' || role === 'combobox' || role === 'searchbox') {
+    return true;
+  }
+  if (el.closest('[role="textbox"], [role="combobox"], [role="searchbox"]')) {
+    return true;
+  }
   if (el.classList.contains('xterm-helper-textarea') || el.closest('.xterm')) {
     return true;
   }
@@ -395,7 +401,7 @@ function isInteractiveOrEditableTarget(target: EventTarget | null): boolean {
  * 「所有 Bot」画布真实后端容器（`LiveAllBotsCanvas`）：
  * - 完整接线 `useBots()`、`useBotFolders()`、`GET /v1/sessions`、`useAttention()`（`GET /v1/items` + `GET /v1/inbox`）与全局 `openDeckItem`；
  * - 完整覆盖加载骨架态、0-Bot 首次引导空态、搜索零命中态、错误重试态、断线缓存可读横幅与中/英双语；
- * - 内置搜索过滤、`⌘↑` / `⌘↓`（非 macOS `Alt+↑` / `Alt+↓`）焦点 Bot 漫游与 `Enter` 直达提示、
+ * - 内置搜索过滤、浏览态 `↑` / `↓`（及 `j` / `k`）焦点 Bot 漫游与 `Enter` 直达提示（全局变焦 `⌘↑`/`⌘↓` 归属顶层快捷键）、
  *   文件夹新建 / 重命名 / 解散与 Bot 分组归类，所有弹层均受控接入 `useNativeBrowserOcclusion` 并在跨主机切换时自动复位。
  */
 export function LiveAllBotsCanvas({
@@ -449,7 +455,7 @@ export function LiveAllBotsCanvas({
     setFocusedBotId,
   } = live;
 
-  // ⌘↑ / ⌘↓（非 macOS 为 Alt+↑ / Alt+↓）键盘漫游焦点 Bot；Enter 进入当前焦点 Bot；Esc 清除焦点
+  // 浏览态无修饰键 ↑ / ↓（及 j / k）漫游焦点 Bot；Enter 进入当前焦点 Bot；Esc 清除焦点（⌘↑/⌘↓ 归属全局三层变焦）
   useEffect(() => {
     if (liveStatus !== 'ready' || liveTotalBotCount === 0) return;
 
@@ -464,15 +470,15 @@ export function LiveAllBotsCanvas({
         return;
       }
 
-      const mac = isMac();
-      const modPressed = mac
-        ? event.metaKey && !event.ctrlKey && !event.altKey
-        : event.altKey && !event.ctrlKey && !event.metaKey;
+      const noModifier =
+        !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey;
 
       if (
-        modPressed &&
-        !event.shiftKey &&
-        (event.key === 'ArrowDown' || event.key === 'ArrowUp')
+        noModifier &&
+        (event.key === 'ArrowDown' ||
+          event.key === 'ArrowUp' ||
+          event.key === 'j' ||
+          event.key === 'k')
       ) {
         if (
           isEditableOrTerminalTarget(event.target) ||
@@ -481,16 +487,15 @@ export function LiveAllBotsCanvas({
           return;
         }
         event.preventDefault();
-        stepFocus(event.key === 'ArrowDown' ? 'next' : 'prev');
+        stepFocus(
+          event.key === 'ArrowDown' || event.key === 'j' ? 'next' : 'prev',
+        );
         return;
       }
 
       if (
+        noModifier &&
         event.key === 'Enter' &&
-        !event.metaKey &&
-        !event.ctrlKey &&
-        !event.altKey &&
-        !event.shiftKey &&
         focusedBotId &&
         !isInteractiveOrEditableTarget(event.target)
       ) {
@@ -567,10 +572,6 @@ export function LiveAllBotsCanvas({
     );
   }
 
-  const macPlatform = isMac();
-  const focusUpHint = macPlatform ? '⌘↑' : 'Alt+↑';
-  const focusDownHint = macPlatform ? '⌘↓' : 'Alt+↓';
-
   const topBar =
     live.totalBotCount > 0 ? (
       <div
@@ -617,16 +618,16 @@ export function LiveAllBotsCanvas({
             ) : null}
           </div>
 
-          {/* ⌘↑ / ⌘↓（非 macOS 为 Alt+↑ / Alt+↓）进入焦点 Bot 快捷提示 */}
+          {/* ↑ / ↓（及 J / K）切换焦点 Bot，Enter 进入当前焦点 Bot */}
           <div
             data-testid="live-all-bots-focus-hint"
             className="hidden items-center gap-1.5 text-xs text-muted-foreground sm:flex"
           >
             <kbd className="inline-flex h-5 items-center rounded-[var(--radius-xs)] bg-paper px-1.5 font-mono text-2xs text-foreground shadow-[var(--paper-lift)]">
-              {focusUpHint}
+              ↑
             </kbd>
             <kbd className="inline-flex h-5 items-center rounded-[var(--radius-xs)] bg-paper px-1.5 font-mono text-2xs text-foreground shadow-[var(--paper-lift)]">
-              {focusDownHint}
+              ↓
             </kbd>
             {live.focusedBotId && live.focusedBotName ? (
               <button

@@ -590,7 +590,7 @@ function SessionWorkbenchPaneContent({
 /**
  * 单会话工作台主容器（`/s/:sessionId`）：
  * - 以 `SplitWorkbenchCanvas` 承载当前会话的独立 1–4 格二叉树分屏布局；
- * - 集成主对话（含方案 A 决策卡）、`/btw` 旁问、委派观测、代码阅读、Markdown 预览、真 PTY 终端与内置浏览器；
+ * - 集成主对话（含会话内决策卡）、`/btw` 旁问、委派观测、代码阅读、Markdown 预览、真 PTY 终端与内置浏览器；
  * - 所有工具标签按恒定 `tabId` 经顶层 Portal 保活挂载，拖拽换位与切分屏零重建；
  * - 受保护主会话叶节点永不可关闭；关闭终端时严格遵循附着态 Agent PTY 保护语义，关闭浏览器时清理保活态。
  */

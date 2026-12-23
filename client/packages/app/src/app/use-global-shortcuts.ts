@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 
 import { isBotsWorkspaceRoute, paths, type RouteKind } from '@/config/paths';
-import { matches, type ShortcutId } from '@/lib/keymap';
+import { isImeComposingKeyEvent, matches, type ShortcutId } from '@/lib/keymap';
 import {
   navigate,
   navigateBot,
@@ -140,10 +140,6 @@ function isSessionViewActive(rawPath = readCurrentAppPath()): boolean {
 function isBotOrSessionRouteActive(rawPath = readCurrentAppPath()): boolean {
   const kind = resolveActiveShortcutRouteKind(rawPath);
   return kind === 'bot' || kind === 'session';
-}
-
-function isImeComposingKey(event: KeyboardEvent): boolean {
-  return event.isComposing || event.key === 'Process';
 }
 
 function isEditableOrTerminalElement(el: HTMLElement | null): boolean {
@@ -777,7 +773,7 @@ export function useGlobalShortcuts(): void {
         !event.shiftKey &&
         (event.key === 'ArrowUp' || event.key === 'ArrowDown') &&
         !event.repeat &&
-        !isImeComposingKey(event) &&
+        !isImeComposingKeyEvent(event) &&
         !event.defaultPrevented &&
         overlays.dialog === null &&
         overlays.deck === null &&
@@ -792,11 +788,19 @@ export function useGlobalShortcuts(): void {
           navigateWithViewTransition(targetHref);
           return;
         }
+        // 已处变焦边界（顶层 `/` 按向上变焦，或底层 `/s/:sid` 按向下变焦）时显式消费，避免穿透误触发页面内监听
+        if (
+          (event.key === 'ArrowUp' && routeKind === 'home') ||
+          (event.key === 'ArrowDown' && routeKind === 'session')
+        ) {
+          event.preventDefault();
+          return;
+        }
       }
 
       if (
         !event.shiftKey &&
-        !isImeComposingKey(event) &&
+        !isImeComposingKeyEvent(event) &&
         !event.repeat &&
         !event.defaultPrevented &&
         !overlays.dialog &&

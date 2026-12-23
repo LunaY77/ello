@@ -128,7 +128,7 @@ for (const preset of BOT_AVATAR_PRESETS) {
 export function getBotAvatarPreset(
   avatar?: string | null,
 ): BotAvatarPreset | null {
-  if (!avatar) return null;
+  if (typeof avatar !== 'string' || !avatar) return null;
   return PRESET_MAP.get(avatar) ?? null;
 }
 
@@ -136,7 +136,7 @@ export function getBotAvatarPreset(
 export function normalizeBotAvatarPresetKey(
   avatar?: string | null,
 ): string | null {
-  if (!avatar) return null;
+  if (typeof avatar !== 'string' || !avatar) return null;
   return PRESET_CANONICAL_KEY_MAP.get(avatar) ?? null;
 }
 
@@ -162,7 +162,7 @@ function hasAuthorityUserinfo(urlString: string): boolean {
   const schemeIdx = urlString.indexOf('://');
   if (schemeIdx < 0) return false;
   const afterScheme = urlString.slice(schemeIdx + 3);
-  const authorityEnd = afterScheme.search(/[/?#]/);
+  const authorityEnd = afterScheme.search(/[/?#\\]/);
   const authority =
     authorityEnd < 0 ? afterScheme : afterScheme.slice(0, authorityEnd);
   return authority.includes('@');
@@ -191,7 +191,9 @@ function isWithinMaxBase64Bytes(base64Payload: string): boolean {
  * 含凭据 URL、协议相对路径 `//` 与路径穿越，不合法载荷统一返回 `null`。
  */
 export function resolveBotAvatarSrc(avatar?: string | null): string | null {
-  if (!avatar || hasAsciiControlChar(avatar)) return null;
+  if (typeof avatar !== 'string' || !avatar || hasAsciiControlChar(avatar)) {
+    return null;
+  }
   const trimmed = avatar.trim();
   if (!trimmed) return null;
 
@@ -213,6 +215,11 @@ export function resolveBotAvatarSrc(avatar?: string | null): string | null {
     !trimmed.includes(':')
   ) {
     return trimmed;
+  }
+
+  // 网络地址强制校验严格 `http(s)://` 前缀并拒绝反斜杠，封堵 `https:/@host` / `https:\@host` / `https:host` 绕过
+  if (!/^https?:\/\//i.test(trimmed) || trimmed.includes('\\')) {
+    return null;
   }
 
   if (hasAuthorityUserinfo(trimmed)) {
