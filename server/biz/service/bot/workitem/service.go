@@ -425,7 +425,8 @@ func (s *Service) createItem(ctx context.Context, in CreateInput, callerSessionI
 	return view, nil
 }
 
-// GetItem fetches a work item with hydrated children, dependencies, and links.
+// GetItem fetches a work item with hydrated children, dependencies, reverse
+// dependents, links, comments, and resolved Swarm ID.
 func (s *Service) GetItem(ctx context.Context, itemID string) (*DetailView, error) {
 	row, err := s.loadReadRow(ctx, itemID)
 	if err != nil {
@@ -453,9 +454,16 @@ func (s *Service) GetItem(ctx context.Context, itemID string) (*DetailView, erro
 	if err != nil {
 		return nil, err
 	}
-	deps := make([]DependencyView, len(depRows))
-	for i, d := range depRows {
-		deps[i] = DependencyView{ItemID: d.ItemID, DependsOnItemID: d.DependsOnItemID, CreatedAt: d.CreatedAt}
+	dependentRows, err := s.db.ReaderQuery.ItemDependency.WithContext(ctx).
+		Where(s.db.ReaderQuery.ItemDependency.DependsOnItemID.Eq(itemID)).
+		Order(s.db.ReaderQuery.ItemDependency.CreatedAt.Asc(), s.db.ReaderQuery.ItemDependency.ItemID.Asc()).
+		Find()
+	if err != nil {
+		return nil, err
+	}
+	deps, dependents, err := s.hydrateDependencyViews(ctx, depRows, dependentRows)
+	if err != nil {
+		return nil, err
 	}
 	linkRows, err := s.db.ReaderQuery.WorkItemLink.WithContext(ctx).
 		Where(s.db.ReaderQuery.WorkItemLink.ItemID.Eq(itemID)).
@@ -476,6 +484,14 @@ func (s *Service) GetItem(ctx context.Context, itemID string) (*DetailView, erro
 			CreatedAt:   l.CreatedAt,
 		}
 	}
+	swarmIDVal, err := s.resolveWorkItemSwarmID(ctx, row, linkRows)
+	if err != nil {
+		return nil, err
+	}
+	var swarmID *string
+	if swarmIDVal != "" {
+		swarmID = &swarmIDVal
+	}
 	commentRows, err := s.db.ReaderQuery.WorkItemComment.WithContext(ctx).
 		Where(s.db.ReaderQuery.WorkItemComment.ItemID.Eq(itemID)).
 		Order(s.db.ReaderQuery.WorkItemComment.CreatedAt.Asc(), s.db.ReaderQuery.WorkItemComment.ID.Asc()).
@@ -492,9 +508,185 @@ func (s *Service) GetItem(ctx context.Context, itemID string) (*DetailView, erro
 		View:         baseViews[0],
 		Children:     childViews,
 		Dependencies: deps,
+		Dependents:   dependents,
 		Links:        links,
 		Comments:     comments,
+		SwarmID:      swarmID,
 	}, nil
+}
+
+// hydrateDependencyViews batch-loads peer work item titles and statuses for
+// both upstream dependencies (peer = depends_on_item_id) and downstream
+// dependents (peer = item_id) in a single SQLite query.
+func (s *Service) hydrateDependencyViews(
+	ctx context.Context,
+	depRows, dependentRows []*model.ItemDependency,
+) ([]DependencyView, []DependencyView, error) {
+	peerIDs := make(map[string]struct{}, len(depRows)+len(dependentRows))
+	for _, d := range depRows {
+		peerIDs[d.DependsOnItemID] = struct{}{}
+	}
+	for _, d := range dependentRows {
+		peerIDs[d.ItemID] = struct{}{}
+	}
+	type peerMeta struct {
+		title  string
+		status Status
+	}
+	peers := make(map[string]peerMeta, len(peerIDs))
+	if len(peerIDs) > 0 {
+		wi := s.db.ReaderQuery.WorkItem
+		rows, err := wi.WithContext(ctx).
+			Select(wi.ID, wi.Title, wi.Status).
+			Where(wi.ID.In(mapKeys(peerIDs)...)).
+			Find()
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, r := range rows {
+			peers[r.ID] = peerMeta{title: r.Title, status: Status(r.Status)}
+		}
+	}
+	deps := make([]DependencyView, len(depRows))
+	for i, d := range depRows {
+		dv := DependencyView{ItemID: d.ItemID, DependsOnItemID: d.DependsOnItemID, CreatedAt: d.CreatedAt}
+		if p, ok := peers[d.DependsOnItemID]; ok {
+			t := p.title
+			st := p.status
+			dv.Title = &t
+			dv.Status = &st
+		}
+		deps[i] = dv
+	}
+	dependents := make([]DependencyView, len(dependentRows))
+	for i, d := range dependentRows {
+		dv := DependencyView{ItemID: d.ItemID, DependsOnItemID: d.DependsOnItemID, CreatedAt: d.CreatedAt}
+		if p, ok := peers[d.ItemID]; ok {
+			t := p.title
+			st := p.status
+			dv.Title = &t
+			dv.Status = &st
+		}
+		dependents[i] = dv
+	}
+	return deps, dependents, nil
+}
+
+// resolveWorkItemSwarmID deterministically extracts the authoritative swarm_id
+// for a work item from its bound swarm_task_id, reverse swarm_tasks.work_item_id,
+// swarm_task/swarm_dispatch work_item_links, or worker assigned_session_id so
+// clients never guess swarm_id with regex heuristics.
+func (s *Service) resolveWorkItemSwarmID(
+	ctx context.Context,
+	row *model.WorkItem,
+	links []*model.WorkItemLink,
+) (string, error) {
+	if row == nil {
+		return "", nil
+	}
+	st := s.db.ReaderQuery.SwarmTask
+	if row.SwarmTaskID != nil && strings.TrimSpace(*row.SwarmTaskID) != "" {
+		task, err := st.WithContext(ctx).
+			Select(st.SwarmID).
+			Where(st.ID.Eq(strings.TrimSpace(*row.SwarmTaskID))).
+			First()
+		if err == nil && task != nil && strings.TrimSpace(task.SwarmID) != "" {
+			return strings.TrimSpace(task.SwarmID), nil
+		}
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return "", err
+		}
+	}
+	if task, err := st.WithContext(ctx).
+		Select(st.SwarmID).
+		Where(st.WorkItemID.Eq(row.ID)).
+		Order(st.UpdatedAt.Desc(), st.ID.Desc()).
+		First(); err == nil && task != nil && strings.TrimSpace(task.SwarmID) != "" {
+		return strings.TrimSpace(task.SwarmID), nil
+	} else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", err
+	}
+
+	var (
+		linkedTaskIDs     []string
+		linkedDispatchIDs []string
+		directSwarmIDs    []string
+	)
+	for _, l := range links {
+		ref := strings.TrimSpace(l.TargetRef)
+		if ref == "" {
+			continue
+		}
+		switch LinkKind(l.LinkKind) {
+		case LinkKindSwarmTask:
+			if strings.HasPrefix(ref, constants.PrefixSwarm) {
+				directSwarmIDs = append(directSwarmIDs, ref)
+			} else {
+				linkedTaskIDs = append(linkedTaskIDs, ref)
+			}
+		case LinkKindSwarmDispatch:
+			linkedDispatchIDs = append(linkedDispatchIDs, ref)
+		}
+	}
+	if len(linkedTaskIDs) > 0 {
+		task, err := st.WithContext(ctx).
+			Select(st.SwarmID).
+			Where(st.ID.In(linkedTaskIDs...)).
+			Order(st.UpdatedAt.Desc(), st.ID.Desc()).
+			First()
+		if err == nil && task != nil && strings.TrimSpace(task.SwarmID) != "" {
+			return strings.TrimSpace(task.SwarmID), nil
+		}
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return "", err
+		}
+	}
+	if len(linkedDispatchIDs) > 0 {
+		var found struct {
+			SwarmID string
+		}
+		err := s.db.ReaderDB.WithContext(ctx).
+			Table("swarm_dispatches AS d").
+			Select("t.swarm_id").
+			Joins("JOIN swarm_tasks AS t ON t.id = d.task_id").
+			Where("d.id IN ?", linkedDispatchIDs).
+			Order("d.started_at DESC, d.id DESC").
+			Limit(1).
+			Take(&found).Error
+		if err == nil && strings.TrimSpace(found.SwarmID) != "" {
+			return strings.TrimSpace(found.SwarmID), nil
+		}
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return "", err
+		}
+	}
+	if len(directSwarmIDs) > 0 {
+		task, err := st.WithContext(ctx).
+			Select(st.SwarmID).
+			Where(st.SwarmID.In(directSwarmIDs...)).
+			Order(st.UpdatedAt.Desc(), st.ID.Desc()).
+			First()
+		if err == nil && task != nil && strings.TrimSpace(task.SwarmID) != "" {
+			return strings.TrimSpace(task.SwarmID), nil
+		}
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return "", err
+		}
+	}
+	if row.SessionID != nil && strings.TrimSpace(*row.SessionID) != "" {
+		task, err := st.WithContext(ctx).
+			Select(st.SwarmID).
+			Where(st.AssignedSessionID.Eq(strings.TrimSpace(*row.SessionID))).
+			Order(st.UpdatedAt.Desc(), st.ID.Desc()).
+			First()
+		if err == nil && task != nil && strings.TrimSpace(task.SwarmID) != "" {
+			return strings.TrimSpace(task.SwarmID), nil
+		}
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return "", err
+		}
+	}
+	return "", nil
 }
 
 // ListItems returns filtered, keyset-paginated work items ordered by (updated_at DESC, id DESC).
@@ -1725,11 +1917,21 @@ func (s *Service) AddDependency(ctx context.Context, itemID, dependsOnID string)
 	}); err != nil {
 		return nil, err
 	}
-	return &DependencyView{
+	dv := &DependencyView{
 		ItemID:          edge.ItemID,
 		DependsOnItemID: edge.DependsOnItemID,
 		CreatedAt:       edge.CreatedAt,
-	}, nil
+	}
+	if up, uErr := s.db.ReaderQuery.WorkItem.WithContext(ctx).
+		Select(s.db.ReaderQuery.WorkItem.Title, s.db.ReaderQuery.WorkItem.Status).
+		Where(s.db.ReaderQuery.WorkItem.ID.Eq(edge.DependsOnItemID)).
+		First(); uErr == nil && up != nil {
+		t := up.Title
+		st := Status(up.Status)
+		dv.Title = &t
+		dv.Status = &st
+	}
+	return dv, nil
 }
 
 // RemoveDependency removes a directed dependency edge from itemID.
@@ -2105,6 +2307,11 @@ func applyListFilters(db *gorm.DB, opts ListOptions, curUpdated, curID string, h
 		db = db.Where("parent_item_id = ?", *opts.ParentItemID)
 	} else if opts.RootOnly {
 		db = db.Where("parent_item_id IS NULL")
+	}
+	if opts.SessionID != nil {
+		if sid := strings.TrimSpace(*opts.SessionID); sid != "" {
+			db = db.Where("(session_id = ? OR source_session_id = ?)", sid, sid)
+		}
 	}
 	if q := strings.TrimSpace(opts.Query); q != "" {
 		needle := "%" + strings.ToLower(q) + "%"

@@ -42,6 +42,7 @@ func (h *Handler) ListWorkItems(ctx context.Context, c *app.RequestContext) {
 		OriginBotID:  nonEmptyPtr(req.GetOriginBotId()),
 		ProjectID:    nonEmptyPtr(req.GetProjectId()),
 		ParentItemID: nonEmptyPtr(req.GetParentItemId()),
+		SessionID:    nonEmptyPtr(req.GetSessionId()),
 		RootOnly:     req.GetRootOnly(),
 		Query:        req.GetQ(),
 		Cursor:       req.GetCursor(),

@@ -456,32 +456,50 @@ func TestNativeAdapterL3CaseShadowingBlockedAndInboxHITLApproval(t *testing.T) {
 		t.Fatalf("Start error = %v", err)
 	}
 
-	// Wait until approval.requested fires for the write tool, then approve the pending Inbox card.
+	// Wait until approval.requested fires for the write tool; it MUST carry full
+	// inbox metadata and fire strictly AFTER the inbox_items row is committed.
+	var approvalPayload struct {
+		RequestID   string          `json:"request_id"`
+		InboxItemID string          `json:"inbox_item_id"`
+		ToolName    string          `json:"tool_name"`
+		Arguments   json.RawMessage `json:"arguments"`
+		Summary     string          `json:"summary"`
+		ArgsHash    string          `json:"args_hash"`
+		Revision    int64           `json:"revision"`
+		RiskLevel   string          `json:"risk_level"`
+	}
 	var sawApprovalReq bool
 	for !sawApprovalReq {
 		select {
 		case ev := <-sink.notifyCh:
 			if ev.EventType == sse.EventApprovalRequested {
 				sawApprovalReq = true
+				rawPayload, _ := json.Marshal(ev.Payload)
+				if uErr := json.Unmarshal(rawPayload, &approvalPayload); uErr != nil {
+					t.Fatalf("decode approval.requested payload: %v (%s)", uErr, string(rawPayload))
+				}
 			}
 		case <-ctx.Done():
 			t.Fatalf("timed out waiting for approval.requested")
 		}
 	}
-
-	// Poll pending inbox items via event-driven check once approval.requested was emitted.
-	pendingState := inbox.StatePending
-	var pendingItem *inbox.ItemView
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		page, lErr := inboxSvc.ListItems(ctx, inbox.ListOptions{State: &pendingState})
-		if lErr == nil && len(page.Items) > 0 {
-			pendingItem = &page.Items[0]
-			break
-		}
+	if !strings.HasPrefix(approvalPayload.InboxItemID, "inb_") ||
+		approvalPayload.RequestID == "" ||
+		approvalPayload.ToolName == "" ||
+		approvalPayload.Summary == "" ||
+		approvalPayload.ArgsHash == "" ||
+		approvalPayload.Revision != 1 ||
+		approvalPayload.RiskLevel != "L2" {
+		t.Fatalf("incomplete approval.requested payload: %+v", approvalPayload)
 	}
-	if pendingItem == nil {
-		t.Fatal("expected pending Inbox cmd item created for ModeAsk write tool")
+
+	// Zero-poll check: inbox_items row MUST already exist when approval.requested arrives.
+	pendingItem, err := inboxSvc.GetItem(ctx, approvalPayload.InboxItemID)
+	if err != nil || pendingItem == nil {
+		t.Fatalf("expected inbox_item %q to exist immediately upon approval.requested, err=%v", approvalPayload.InboxItemID, err)
+	}
+	if pendingItem.ArgsHash == nil || *pendingItem.ArgsHash != approvalPayload.ArgsHash || pendingItem.Revision != approvalPayload.Revision {
+		t.Fatalf("approval.requested hash/revision mismatch with persisted inbox item: sse=%+v db=%+v", approvalPayload, pendingItem)
 	}
 	if strings.Contains(string(pendingItem.Payload), "rm -rf") {
 		t.Fatalf("L3 bash command must be hard-blocked before creating Inbox item, got %s", string(pendingItem.Payload))
@@ -489,7 +507,8 @@ func TestNativeAdapterL3CaseShadowingBlockedAndInboxHITLApproval(t *testing.T) {
 
 	res, err := inboxSvc.Resolve(ctx, pendingItem.ID, inbox.ResolveInput{
 		Decision:         "allow",
-		ExpectedArgsHash: pendingItem.ArgsHash,
+		ExpectedArgsHash: &approvalPayload.ArgsHash,
+		ExpectedRevision: &approvalPayload.Revision,
 	})
 	if err != nil {
 		t.Fatalf("Inbox Resolve error = %v", err)

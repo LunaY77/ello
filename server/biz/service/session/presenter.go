@@ -173,19 +173,21 @@ func DecodeSeqCursor(cursor string) (int64, bool, error) {
 // --- Batch session hydration (zero N+1) ---
 
 type hydrateContext struct {
-	bots           map[string]*model.Bot
-	worktrees      map[string]*model.Worktree
-	workflows      map[string]string
-	activeRuns     map[string]*model.Run
-	queueCounts    map[string]int64
-	sideChats      map[string][]SideChatSummary
-	globalPermMode string
+	bots            map[string]*model.Bot
+	worktrees       map[string]*model.Worktree
+	workflows       map[string]string
+	activeRuns      map[string]*model.Run
+	queueCounts     map[string]int64
+	sideChats       map[string][]SideChatSummary
+	globalPermMode  string
+	activityForRun  func(runID string) *string
+	activityForSess func(sessionID string) *string
 }
 
 // HydrateSessions batch-loads bots, worktrees, workflows, active runs, queued
 // counts, and side-chats with zero N+1 queries.
 func HydrateSessions(ctx context.Context, db *dal.DBPair, rows []*model.Session) ([]Response, error) {
-	return hydrateSessionsWithJournal(ctx, db, nil, nil, rows)
+	return hydrateSessionsWithJournal(ctx, db, nil, nil, nil, nil, rows)
 }
 
 func hydrateSessionsWithJournal(
@@ -193,6 +195,8 @@ func hydrateSessionsWithJournal(
 	db *dal.DBPair,
 	jCoord *sessionjournal.Coordinator,
 	logger *slog.Logger,
+	activityForRun func(runID string) *string,
+	activityForSess func(sessionID string) *string,
 	rows []*model.Session,
 ) ([]Response, error) {
 	if len(rows) == 0 {
@@ -205,6 +209,8 @@ func hydrateSessionsWithJournal(
 	if err != nil {
 		return nil, err
 	}
+	hctx.activityForRun = activityForRun
+	hctx.activityForSess = activityForSess
 	out := make([]Response, 0, len(rows))
 	for _, row := range rows {
 		out = append(out, assembleSessionResponse(row, hctx))
@@ -512,10 +518,18 @@ func assembleSessionResponse(row *model.Session, hctx *hydrateContext) Response 
 
 	var activeSummary *ActiveRunSummary
 	if activeRun := hctx.activeRuns[row.ID]; activeRun != nil {
+		var curAct *string
+		if hctx.activityForRun != nil {
+			curAct = hctx.activityForRun(activeRun.ID)
+		}
+		if curAct == nil && hctx.activityForSess != nil {
+			curAct = hctx.activityForSess(row.ID)
+		}
 		activeSummary = &ActiveRunSummary{
-			ID:        activeRun.ID,
-			Status:    scheduler.RunStatus(activeRun.Status),
-			StartedAt: sse.CloneStringPtr(activeRun.StartedAt),
+			ID:              activeRun.ID,
+			Status:          scheduler.RunStatus(activeRun.Status),
+			StartedAt:       sse.CloneStringPtr(activeRun.StartedAt),
+			CurrentActivity: curAct,
 		}
 	}
 	sides := hctx.sideChats[row.ID]

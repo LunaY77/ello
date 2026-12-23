@@ -51,6 +51,7 @@ func (h *Handler) InternalListWorkItems(ctx context.Context, c *app.RequestConte
 	resp, err := h.items.InternalListItems(ctx, *scope, workitem.ListOptions{
 		Status:       statusPtr,
 		ParentItemID: nonEmptyPtr(req.GetParentItemId()),
+		SessionID:    nonEmptyPtr(req.GetSessionId()),
 		RootOnly:     req.GetRootOnly(),
 		Query:        req.GetQ(),
 		Cursor:       req.GetCursor(),

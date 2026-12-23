@@ -213,7 +213,7 @@ func TestWorkflowCLIAllElevenSubcommands(t *testing.T) {
 		t.Fatalf("expected zero HTTP requests for invalid --expected-revision, got %d extra requests", reqCountAfterInvalid-reqCountBeforeInvalid)
 	}
 
-	// Verify JSON validity of a sample output and exact CLI command counts (18 groups / 88 leaf commands).
+	// Verify JSON validity of a sample output and exact CLI command counts (18 groups / 89 leaf commands).
 	var parsed map[string]any
 	if err := json.Unmarshal([]byte(out), &parsed); err != nil || parsed["ok"] != true {
 		t.Fatalf("expected valid JSON with ok=true, got err=%v out=%s", err, out)
@@ -222,8 +222,8 @@ func TestWorkflowCLIAllElevenSubcommands(t *testing.T) {
 	root := NewRootCmd(io.Discard, io.Discard)
 	topGroups := len(root.Commands())
 	leafCount := countExecutableLeafCommands(root)
-	if topGroups != 18 || leafCount != 88 {
-		t.Fatalf("expected 18 top-level command groups and 88 executable leaf subcommands, got groups=%d leaves=%d", topGroups, leafCount)
+	if topGroups != 18 || leafCount != 89 {
+		t.Fatalf("expected 18 top-level command groups and 89 executable leaf subcommands, got groups=%d leaves=%d", topGroups, leafCount)
 	}
 }
 

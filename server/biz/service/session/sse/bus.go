@@ -22,6 +22,7 @@ type BusOptions struct {
 	HeartbeatInterval time.Duration
 	Redactor          *eventbus.SecretRedactor
 	Clock             func() time.Time
+	OnPublish         func(StreamEvent)
 }
 
 // EventBus implements per-session multiplexed SSE with a bounded 512-frame
@@ -29,8 +30,8 @@ type BusOptions struct {
 // keep-alive heartbeats.
 //
 // Concurrency invariant: EventBus.mu is ALWAYS released before invoking
-// Subscription.markClosed on evicted or closed subscribers so Subscription.Close
-// can safely call back into removeSubscriber without ever forming a lock cycle.
+// Subscription.markClosed on evicted or closed subscribers and before invoking
+// the optional OnPublish observer callback so callbacks never form a lock cycle.
 type EventBus struct {
 	mu                sync.Mutex
 	maxReplay         int
@@ -39,6 +40,9 @@ type EventBus struct {
 	heartbeatInterval time.Duration
 	redactor          *eventbus.SecretRedactor
 	clock             func() time.Time
+
+	onPublishMu sync.RWMutex
+	onPublish   func(StreamEvent)
 
 	nextSubID uint64
 	channels  map[string]*sessionChannel
@@ -71,10 +75,32 @@ func NewEventBus(opts BusOptions) *EventBus {
 		heartbeatInterval: opts.HeartbeatInterval,
 		redactor:          opts.Redactor,
 		clock:             opts.Clock,
+		onPublish:         opts.OnPublish,
 		channels:          make(map[string]*sessionChannel),
 		lru:               list.New(),
 		done:              make(chan struct{}),
 	}
+}
+
+// SetOnPublish attaches or replaces an optional observer invoked strictly after
+// EventBus.mu is released for each published StreamEvent.
+func (b *EventBus) SetOnPublish(fn func(StreamEvent)) {
+	if b == nil {
+		return
+	}
+	b.onPublishMu.Lock()
+	b.onPublish = fn
+	b.onPublishMu.Unlock()
+}
+
+func (b *EventBus) getOnPublish() func(StreamEvent) {
+	if b == nil {
+		return nil
+	}
+	b.onPublishMu.RLock()
+	fn := b.onPublish
+	b.onPublishMu.RUnlock()
+	return fn
 }
 
 // Done returns a lifecycle channel closed when EventBus.Close is invoked.
@@ -166,6 +192,9 @@ func (b *EventBus) Publish(
 
 	for _, sub := range evicted {
 		sub.markClosed("slow_consumer", true)
+	}
+	if fn := b.getOnPublish(); fn != nil {
+		fn(probe)
 	}
 	return probe, nil
 }

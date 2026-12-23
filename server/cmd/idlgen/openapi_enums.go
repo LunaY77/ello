@@ -31,6 +31,7 @@ var openAPIEnumDefs = map[string]openAPIEnumDef{
 	"ConnectorTransportMode":    {Type: "string", Values: []any{"forward", "reverse", "websocket", "polling"}},
 	"ContentPolicy":             {Type: "string", Values: []any{"metadata", "full"}},
 	"DefaultDeliveryMode":       {Type: "string", Values: []any{"steer", "queue"}},
+	"DelegationStatus":          {Type: "string", Values: []any{"needs_you", "running", "failed", "completed"}},
 	"DeliveryMode":              {Type: "string", Values: []any{"auto", "steer", "queue", "interrupt"}},
 	"DevicePlatform":            {Type: "string", Values: []any{"macos", "windows", "linux", "android", "web"}},
 	"DeviceRole":                {Type: "string", Values: []any{"ui_client", "execution_node"}},

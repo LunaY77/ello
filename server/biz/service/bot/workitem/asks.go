@@ -1012,7 +1012,7 @@ func (s *Service) executeAskAnswer(
 		}
 
 		resolvedDec, selectedOptIDs, selectedLabel, customNote, atts, isDismissed, vErr := normalizeAskAnswerDecision(
-			askPayload, inbRow, in, explicitAttachments,
+			itemRow.ID, askPayload, inbRow, in, explicitAttachments,
 		)
 		if vErr != nil {
 			return nil, vErr
@@ -1382,6 +1382,7 @@ func locateAskAndInboxInTx(
 }
 
 func normalizeAskAnswerDecision(
+	itemID string,
 	askPayload *AskPayload,
 	_ *model.InboxItem,
 	in inbox.ResolveInput,
@@ -1434,6 +1435,14 @@ func normalizeAskAnswerDecision(
 				}
 			}
 		}
+	}
+
+	if len(attachments) > 0 {
+		validatedAtts, aErr := inbox.ValidateAttachmentRefs(attachments, itemID)
+		if aErr != nil {
+			return inbox.ChoiceResolutionDecision{}, nil, "", "", nil, false, aErr
+		}
+		attachments = validatedAtts
 	}
 
 	if rawDecStr == "dismiss" || rawDecStr == "dismissed" {

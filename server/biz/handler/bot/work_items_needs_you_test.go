@@ -309,3 +309,286 @@ func TestPublicWorkItemNeedsYouCommentsAttachmentsAndReopen(t *testing.T) {
 		t.Fatalf("expected HTTP PATCH force-done to immediately wake blocked ask waiter")
 	}
 }
+
+func TestResolveInboxChoiceAttachmentsSessionFilterAndDetailGraph(t *testing.T) {
+	ctx := context.Background()
+	env := startBotTestServer(t)
+	defer env.cleanup()
+
+	botA, err := env.bundle.Bots.Create(ctx, botsvc.CreateBotInput{
+		Name: "contract_alpha",
+		Role: "Alpha Engineer",
+	})
+	if err != nil {
+		t.Fatalf("Create botA: %v", err)
+	}
+	sessA := *botA.HomeSessionID
+	sessB := "sess_other_items_filter"
+	if err := env.bundle.DB().WriterDB.WithContext(ctx).Exec(
+		`INSERT INTO sessions (id, session_kind, bot_id, harness_id, title, revision, created_at, updated_at)
+		 VALUES (?, 'project', ?, 'native', 'Other Session', 1, '2026-12-23T00:00:00Z', '2026-12-23T00:00:00Z')`,
+		sessB, botA.ID,
+	).Error; err != nil {
+		t.Fatalf("insert sessB: %v", err)
+	}
+
+	// Create upstream, middle, downstream, and source-session-only work items.
+	createItem := func(title string, sessionID *string) string {
+		t.Helper()
+		payload := map[string]any{
+			"owner_bot_id": botA.ID,
+			"title":        title,
+			"status":       "in_progress",
+		}
+		if sessionID != nil {
+			payload["session_id"] = *sessionID
+		}
+		resp, body := doReq(t, http.MethodPost, env.baseURL+"/v1/items", env.token, nil, payload)
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("POST /v1/items (%s) = %d (%s)", title, resp.StatusCode, string(body))
+		}
+		var out struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal(body, &out); err != nil || out.ID == "" {
+			t.Fatalf("decode created item: %v (%s)", err, string(body))
+		}
+		return out.ID
+	}
+
+	upstreamID := createItem("Upstream prerequisite", &sessA)
+	middleID := createItem("Middle target task", &sessA)
+	downstreamID := createItem("Downstream blocked task", &sessB)
+	sourceOnlyID := createItem("Originating source session task", nil)
+
+	// Bind source_session_id = sessA on sourceOnlyID without setting session_id.
+	if err := env.bundle.DB().WriterDB.WithContext(ctx).Exec(
+		`UPDATE work_items SET source_session_id = ? WHERE id = ?`,
+		sessA, sourceOnlyID,
+	).Error; err != nil {
+		t.Fatalf("set source_session_id: %v", err)
+	}
+
+	// Wire dependencies: middle depends on upstream; downstream depends on middle.
+	depResp, depBody := doReq(t, http.MethodPost, env.baseURL+"/v1/items/"+middleID+"/dependencies", env.token, nil, map[string]any{
+		"depends_on_item_id": upstreamID,
+	})
+	if depResp.StatusCode != http.StatusCreated {
+		t.Fatalf("add dep middle->upstream = %d (%s)", depResp.StatusCode, string(depBody))
+	}
+	var depCreated struct {
+		DependsOnItemID string  `json:"depends_on_item_id"`
+		Title           *string `json:"title"`
+		Status          *string `json:"status"`
+	}
+	if err := json.Unmarshal(depBody, &depCreated); err != nil || depCreated.Title == nil || *depCreated.Title != "Upstream prerequisite" || depCreated.Status == nil || *depCreated.Status != "in_progress" {
+		t.Fatalf("expected dependency create response to include upstream title/status, got %+v (%s)", depCreated, string(depBody))
+	}
+	dep2Resp, dep2Body := doReq(t, http.MethodPost, env.baseURL+"/v1/items/"+downstreamID+"/dependencies", env.token, nil, map[string]any{
+		"depends_on_item_id": middleID,
+	})
+	if dep2Resp.StatusCode != http.StatusCreated {
+		t.Fatalf("add dep downstream->middle = %d (%s)", dep2Resp.StatusCode, string(dep2Body))
+	}
+
+	// Link a Swarm task to middleID via swarm_tasks.work_item_id so detail resolves swarm_id.
+	const wantSwarmID = "swarm_detail_graph_1"
+	const swarmTaskID = "stask_detail_graph_1"
+	if err := env.bundle.DB().WriterDB.WithContext(ctx).Exec(
+		`INSERT INTO swarm_tasks (id, swarm_id, coordinator_session_id, title, spec_json, status, assigned_bot_id, work_item_id, revision, created_at, updated_at)
+		 VALUES (?, ?, ?, 'Swarm Task for Middle', '{}', 'running', ?, ?, 1, '2026-12-23T00:00:00Z', '2026-12-23T00:01:00Z')`,
+		swarmTaskID, wantSwarmID, sessA, botA.ID, middleID,
+	).Error; err != nil {
+		t.Fatalf("insert swarm_task: %v", err)
+	}
+
+	// Req 6: Verify GET /v1/items/:id returns dependencies with title/status, reverse dependents, and swarm_id.
+	detResp, detBody := doReq(t, http.MethodGet, env.baseURL+"/v1/items/"+middleID, env.token, nil, nil)
+	if detResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /v1/items/%s = %d (%s)", middleID, detResp.StatusCode, string(detBody))
+	}
+	var detail struct {
+		SwarmID      *string `json:"swarm_id"`
+		Dependencies []struct {
+			ItemID          string  `json:"item_id"`
+			DependsOnItemID string  `json:"depends_on_item_id"`
+			Title           *string `json:"title"`
+			Status          *string `json:"status"`
+		} `json:"dependencies"`
+		Dependents []struct {
+			ItemID          string  `json:"item_id"`
+			DependsOnItemID string  `json:"depends_on_item_id"`
+			Title           *string `json:"title"`
+			Status          *string `json:"status"`
+		} `json:"dependents"`
+	}
+	if err := json.Unmarshal(detBody, &detail); err != nil {
+		t.Fatalf("decode detail: %v (%s)", err, string(detBody))
+	}
+	if detail.SwarmID == nil || *detail.SwarmID != wantSwarmID {
+		t.Fatalf("detail.swarm_id = %v, want %q", detail.SwarmID, wantSwarmID)
+	}
+	if len(detail.Dependencies) != 1 || detail.Dependencies[0].DependsOnItemID != upstreamID ||
+		detail.Dependencies[0].Title == nil || *detail.Dependencies[0].Title != "Upstream prerequisite" ||
+		detail.Dependencies[0].Status == nil || *detail.Dependencies[0].Status != "in_progress" {
+		t.Fatalf("unexpected dependencies: %+v", detail.Dependencies)
+	}
+	if len(detail.Dependents) != 1 || detail.Dependents[0].ItemID != downstreamID ||
+		detail.Dependents[0].DependsOnItemID != middleID ||
+		detail.Dependents[0].Title == nil || *detail.Dependents[0].Title != "Downstream blocked task" ||
+		detail.Dependents[0].Status == nil || *detail.Dependents[0].Status != "in_progress" {
+		t.Fatalf("unexpected dependents: %+v", detail.Dependents)
+	}
+
+	// Req 2: Verify GET /v1/items?session_id=<sessA>&limit=2 paginates across both session_id and source_session_id.
+	seen := make(map[string]bool)
+	cursor := ""
+	for pageNum := range 5 {
+		url := env.baseURL + "/v1/items?session_id=" + sessA + "&limit=2"
+		if cursor != "" {
+			url += "&cursor=" + cursor
+		}
+		lResp, lBody := doReq(t, http.MethodGet, url, env.token, nil, nil)
+		if lResp.StatusCode != http.StatusOK {
+			t.Fatalf("GET /v1/items?session_id (page %d) = %d (%s)", pageNum, lResp.StatusCode, string(lBody))
+		}
+		var page struct {
+			Items []struct {
+				ID string `json:"id"`
+			} `json:"items"`
+			NextCursor *string `json:"next_cursor"`
+			HasMore    bool    `json:"has_more"`
+		}
+		if err := json.Unmarshal(lBody, &page); err != nil {
+			t.Fatalf("decode items page: %v", err)
+		}
+		for _, it := range page.Items {
+			if seen[it.ID] {
+				t.Fatalf("duplicate item %q across paginated session_id query", it.ID)
+			}
+			seen[it.ID] = true
+		}
+		if !page.HasMore || page.NextCursor == nil || *page.NextCursor == "" {
+			break
+		}
+		cursor = *page.NextCursor
+	}
+	for _, wantID := range []string{upstreamID, middleID, sourceOnlyID} {
+		if !seen[wantID] {
+			t.Fatalf("session_id filter missed item %q; got %v", wantID, seen)
+		}
+	}
+	if seen[downstreamID] {
+		t.Fatalf("session_id filter leaked unrelated session item %q", downstreamID)
+	}
+
+	// Req 1: Upload real attachment, ask a multi-select question, reject bad attachments, then resolve atomically.
+	pngBytes := []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x01, 0x02}
+	upResp, upBody := doReq(t, http.MethodPost, env.baseURL+"/v1/items/"+middleID+"/attachments", env.token, nil, map[string]any{
+		"filename":     "decision-proof.png",
+		"content_type": "image/png",
+		"data_base64":  base64.StdEncoding.EncodeToString(pngBytes),
+	})
+	if upResp.StatusCode != http.StatusOK {
+		t.Fatalf("upload attachment = %d (%s)", upResp.StatusCode, string(upBody))
+	}
+	var uploaded struct {
+		URI string `json:"uri"`
+	}
+	if err := json.Unmarshal(upBody, &uploaded); err != nil || uploaded.URI == "" {
+		t.Fatalf("decode uploaded attachment: %v (%s)", err, string(upBody))
+	}
+
+	askRes, err := env.bundle.Items.AskOnWorkItem(ctx, workitem.InternalCallerScope{
+		BotID:     botA.ID,
+		SessionID: sessA,
+		RunID:     "run_multi_att_1",
+	}, workitem.AskOnWorkItemInput{
+		ItemID:      &middleID,
+		Question:    "Select target platforms?",
+		MultiSelect: true,
+		Options: []workitem.AskOption{
+			{ID: "opt_mac", Label: "macOS", Recommended: true},
+			{ID: "opt_win", Label: "Windows"},
+			{ID: "opt_lin", Label: "Linux"},
+		},
+	}, env.bundle.Waiters)
+	if err != nil {
+		t.Fatalf("AskOnWorkItem multi-select: %v", err)
+	}
+
+	badAttachments := []struct {
+		name string
+		body map[string]any
+	}{
+		{"empty_entry", map[string]any{"kind": "choice", "selected_option_ids": []string{"opt_mac"}, "attachments": []string{""}}},
+		{"traversal", map[string]any{"kind": "choice", "selected_option_ids": []string{"opt_mac"}, "attachments": []string{"../secret.png"}}},
+		{"cross_item_uri", map[string]any{"kind": "choice", "selected_option_ids": []string{"opt_mac"}, "attachments": []string{"/v1/items/" + upstreamID + "/attachments/a.png"}}},
+		{"windows_reserved", map[string]any{"kind": "choice", "selected_option_ids": []string{"opt_mac"}, "attachments": []string{"CON.png"}}},
+		{"trailing_dot", map[string]any{"kind": "choice", "selected_option_ids": []string{"opt_mac"}, "attachments": []string{"proof.png."}}},
+		{"ntfs_ads", map[string]any{"kind": "choice", "selected_option_ids": []string{"opt_mac"}, "attachments": []string{"proof.png::$DATA"}}},
+		{"query_smuggling", map[string]any{"kind": "choice", "selected_option_ids": []string{"opt_mac"}, "attachments": []string{uploaded.URI + "?x=1"}}},
+		{"null_attachments", map[string]any{"kind": "choice", "selected_option_ids": []string{"opt_mac"}, "attachments": nil}},
+	}
+	for _, tc := range badAttachments {
+		t.Run("reject_"+tc.name, func(t *testing.T) {
+			r, b := doReq(t, http.MethodPost, env.baseURL+"/v1/inbox/"+askRes.InboxItem.ID+"/resolve", env.token, nil, tc.body)
+			if r.StatusCode != http.StatusUnprocessableEntity {
+				t.Fatalf("case %s: status = %d, want 422 (%s)", tc.name, r.StatusCode, string(b))
+			}
+		})
+	}
+
+	resolveResp, resolveBody := doReq(t, http.MethodPost, env.baseURL+"/v1/inbox/"+askRes.InboxItem.ID+"/resolve", env.token, nil, map[string]any{
+		"kind":                "choice",
+		"selected_option_ids": []string{"opt_mac", "opt_win"},
+		"note":                "Ship desktop targets with attached spec",
+		"attachments":         []string{uploaded.URI},
+	})
+	if resolveResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /v1/inbox/:id/resolve with attachments = %d (%s)", resolveResp.StatusCode, string(resolveBody))
+	}
+	var resolved struct {
+		Outcome    string `json:"outcome"`
+		Resolution struct {
+			SelectedOptionIDs []string `json:"selected_option_ids"`
+			Attachments       []string `json:"attachments"`
+		} `json:"resolution"`
+	}
+	if err := json.Unmarshal(resolveBody, &resolved); err != nil {
+		t.Fatalf("decode resolve response: %v (%s)", err, string(resolveBody))
+	}
+	if resolved.Outcome != "selected" || len(resolved.Resolution.SelectedOptionIDs) != 2 ||
+		len(resolved.Resolution.Attachments) != 1 || resolved.Resolution.Attachments[0] != uploaded.URI {
+		t.Fatalf("unexpected resolve response: %+v (%s)", resolved, string(resolveBody))
+	}
+
+	// Verify the answer comment on the work item echoes the attachment.
+	afterResp, afterBody := doReq(t, http.MethodGet, env.baseURL+"/v1/items/"+middleID, env.token, nil, nil)
+	if afterResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /v1/items/%s after resolve = %d", middleID, afterResp.StatusCode)
+	}
+	var afterItem struct {
+		Status   string `json:"status"`
+		Comments []struct {
+			Kind        string   `json:"kind"`
+			Attachments []string `json:"attachments"`
+		} `json:"comments"`
+	}
+	if err := json.Unmarshal(afterBody, &afterItem); err != nil {
+		t.Fatalf("decode afterItem: %v", err)
+	}
+	if afterItem.Status != "in_progress" {
+		t.Fatalf("expected status=in_progress after resolve, got %s", afterItem.Status)
+	}
+	foundAnswerAttachment := false
+	for _, c := range afterItem.Comments {
+		if c.Kind == "answer" && len(c.Attachments) == 1 && c.Attachments[0] == uploaded.URI {
+			foundAnswerAttachment = true
+			break
+		}
+	}
+	if !foundAnswerAttachment {
+		t.Fatalf("expected answer comment to echo attachment %q, got comments=%+v", uploaded.URI, afterItem.Comments)
+	}
+}

@@ -159,7 +159,9 @@ type ExecutionBoundary struct {
 // external harness subprocess or the in-process native runtime. Arguments
 // carries the strongly-typed permission ToolInput (rejecting JSON null
 // smuggling on command/path checks), while RawArguments preserves the
-// normalized JSON object payload for protocol echo.
+// normalized JSON object payload for protocol echo. OnRequested, when set, is
+// invoked by the interactive approver strictly after a pending inbox_items row
+// has been committed to SQLite.
 type ApprovalRequest struct {
 	RequestID       string
 	RunID           string
@@ -173,6 +175,7 @@ type ApprovalRequest struct {
 	CWD             string
 	Roots           []string
 	AllowFullAccess bool
+	OnRequested     func(ApprovalRequestedEventPayload)
 }
 
 // ApprovalDecision is the verdict returned to an external harness tool prompt.
@@ -674,18 +677,25 @@ type ToolFinishedEventPayload struct {
 	Output  json.RawMessage `json:"output"`
 }
 
-// ApprovalRequestedEventPayload reports a pending interactive tool approval.
+// ApprovalRequestedEventPayload reports a pending interactive tool approval
+// emitted strictly after its backing inbox_items row has been persisted.
 type ApprovalRequestedEventPayload struct {
-	RequestID string          `json:"request_id"`
-	ToolName  string          `json:"tool_name"`
-	Arguments json.RawMessage `json:"arguments"`
+	RequestID   string          `json:"request_id"`
+	InboxItemID string          `json:"inbox_item_id,omitempty"`
+	ToolName    string          `json:"tool_name"`
+	Arguments   json.RawMessage `json:"arguments"`
+	Summary     string          `json:"summary,omitempty"`
+	ArgsHash    string          `json:"args_hash,omitempty"`
+	Revision    int64           `json:"revision,omitempty"`
+	RiskLevel   string          `json:"risk_level,omitempty"`
 }
 
-// ApprovalResolvedEventPayload reports the verdict of a tool approval prompt.
+// ApprovalResolvedEventPayload reports the verdict of an interactive tool approval prompt.
 type ApprovalResolvedEventPayload struct {
-	RequestID string `json:"request_id"`
-	Approved  bool   `json:"approved"`
-	Reason    string `json:"reason"`
+	RequestID   string `json:"request_id"`
+	InboxItemID string `json:"inbox_item_id,omitempty"`
+	Approved    bool   `json:"approved"`
+	Reason      string `json:"reason"`
 }
 
 // ContextBreakdownPayload breaks down estimated or exact context consumption.
@@ -726,9 +736,12 @@ func EmitEvent(req RunRequest, evType sse.EventType, payload any) {
 	req.EventSink.Emit(req.SessionID, evType, req.HarnessID, &rid, payload)
 }
 
-// DecideApprovalWithEvents emits EventApprovalRequested, evaluates req.Approval
-// fail-closed (surfacing redacted Decide errors instead of masking them as a
-// missing bridge), emits EventApprovalResolved, and returns the verdict.
+// DecideApprovalWithEvents evaluates req.Approval fail-closed (surfacing
+// redacted Decide errors instead of masking them as a missing bridge) and emits
+// EventApprovalRequested strictly via ApprovalRequest.OnRequested after the
+// backing inbox_items row is persisted. Auto-allowed, pre-approved, and
+// policy-blocked tools emit zero approval SSE noise; EventApprovalResolved is
+// emitted only when an interactive approval request was actually raised.
 func DecideApprovalWithEvents(
 	ctx context.Context,
 	req RunRequest,
@@ -741,11 +754,32 @@ func DecideApprovalWithEvents(
 ) ApprovalDecision {
 	r := DefaultRedactor(redactor)
 	normArgs := NormalizeJSONObjectRaw(rawArguments)
-	EmitEvent(req, sse.EventApprovalRequested, ApprovalRequestedEventPayload{
-		RequestID: requestID,
-		ToolName:  toolName,
-		Arguments: NormalizeJSONObjectRaw(RedactRawJSON(r, normArgs)),
-	})
+
+	var (
+		stateMu          sync.Mutex
+		requestedEmitted bool
+		inboxItemID      string
+	)
+	onRequested := func(payload ApprovalRequestedEventPayload) {
+		stateMu.Lock()
+		requestedEmitted = true
+		if trimmedID := strings.TrimSpace(payload.InboxItemID); trimmedID != "" {
+			inboxItemID = trimmedID
+		}
+		stateMu.Unlock()
+
+		payload.RequestID = FirstNonEmpty(payload.RequestID, requestID)
+		payload.ToolName = FirstNonEmpty(payload.ToolName, toolName)
+		args := payload.Arguments
+		if len(args) == 0 {
+			args = normArgs
+		}
+		payload.Arguments = NormalizeJSONObjectRaw(RedactRawJSON(r, NormalizeJSONObjectRaw(args)))
+		if payload.Summary != "" {
+			payload.Summary = r.RedactText(payload.Summary)
+		}
+		EmitEvent(req, sse.EventApprovalRequested, payload)
+	}
 
 	var decision ApprovalDecision
 	if req.Approval == nil {
@@ -764,6 +798,7 @@ func DecideApprovalWithEvents(
 			CWD:             req.Boundary.CWD,
 			Roots:           slices.Clone(req.Boundary.Roots),
 			AllowFullAccess: req.Boundary.AllowFullAccess,
+			OnRequested:     onRequested,
 		})
 		if err != nil {
 			reason := strings.TrimSpace(r.RedactText(err.Error()))
@@ -779,11 +814,18 @@ func DecideApprovalWithEvents(
 		}
 	}
 
-	EmitEvent(req, sse.EventApprovalResolved, ApprovalResolvedEventPayload{
-		RequestID: requestID,
-		Approved:  decision.Approved,
-		Reason:    decision.Reason,
-	})
+	stateMu.Lock()
+	shouldEmitResolved := requestedEmitted
+	resolvedInboxID := inboxItemID
+	stateMu.Unlock()
+	if shouldEmitResolved {
+		EmitEvent(req, sse.EventApprovalResolved, ApprovalResolvedEventPayload{
+			RequestID:   requestID,
+			InboxItemID: resolvedInboxID,
+			Approved:    decision.Approved,
+			Reason:      decision.Reason,
+		})
+	}
 	return decision
 }
 

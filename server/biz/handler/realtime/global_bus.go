@@ -10,9 +10,29 @@ import (
 )
 
 const (
-	defaultMaxReplay           = 1024
-	defaultSubscriberQueueSize = 256
+	defaultMaxReplay              = 1024
+	defaultSubscriberQueueSize    = 256
+	defaultRunActivityMinInterval = 1500 * time.Millisecond
+	maxTrackedRunActivityStates   = 4096
 )
+
+// RunActivityPayload is the throttled, secret-redacted Global SSE payload
+// emitted for event="run.activity" purely in memory without writing to
+// SQLite change_events.
+type RunActivityPayload struct {
+	BotID           string  `json:"bot_id"`
+	SessionID       string  `json:"session_id"`
+	ParentSessionID *string `json:"parent_session_id"`
+	RunID           string  `json:"run_id"`
+	Status          string  `json:"status"`
+	CurrentActivity string  `json:"current_activity"`
+}
+
+type runActivityThrottleState struct {
+	lastSentAt time.Time
+	status     string
+	activity   string
+}
 
 // GlobalDeltaEvent represents a monotonic control-plane delta emitted on
 // GET /v1/events/stream (e.g. entity="device"|"host_bridge"|"settings").
@@ -112,11 +132,13 @@ type GlobalEventBus struct {
 	nowFunc   func() time.Time
 	subIDSeq  atomic.Uint64
 
-	mu          sync.Mutex
-	latestSeq   int64
-	ring        []GlobalDeltaEvent
-	subscribers map[string]*GlobalSubscription
-	closed      bool
+	mu                     sync.Mutex
+	latestSeq              int64
+	ring                   []GlobalDeltaEvent
+	subscribers            map[string]*GlobalSubscription
+	runActivityMinInterval time.Duration
+	runActivityState       map[string]runActivityThrottleState
+	closed                 bool
 }
 
 // NewGlobalEventBus creates a GlobalEventBus with safe defaults.
@@ -131,11 +153,124 @@ func NewGlobalEventBus(maxReplay, queueSize int, nowFunc func() time.Time) *Glob
 		nowFunc = func() time.Time { return time.Now().UTC() }
 	}
 	return &GlobalEventBus{
-		maxReplay:   maxReplay,
-		queueSize:   queueSize,
-		nowFunc:     nowFunc,
-		ring:        make([]GlobalDeltaEvent, 0, min(maxReplay, 64)),
-		subscribers: make(map[string]*GlobalSubscription),
+		maxReplay:              maxReplay,
+		queueSize:              queueSize,
+		nowFunc:                nowFunc,
+		ring:                   make([]GlobalDeltaEvent, 0, min(maxReplay, 64)),
+		subscribers:            make(map[string]*GlobalSubscription),
+		runActivityMinInterval: defaultRunActivityMinInterval,
+		runActivityState:       make(map[string]runActivityThrottleState),
+	}
+}
+
+// SetRunActivityMinInterval overrides the minimum per-run throttle interval for
+// non-terminal, same-status run.activity events. Non-positive values restore
+// the default 1.5s interval.
+func (b *GlobalEventBus) SetRunActivityMinInterval(d time.Duration) {
+	if b == nil {
+		return
+	}
+	if d <= 0 {
+		d = defaultRunActivityMinInterval
+	}
+	b.mu.Lock()
+	b.runActivityMinInterval = d
+	b.mu.Unlock()
+}
+
+// PublishRunActivity emits a pure-memory, per-run throttled "run.activity"
+// Global SSE event without writing to SQLite change_events. Status transitions
+// and terminal statuses ("completed", "failed", "cancelled", "interrupted")
+// bypass throttling immediately, and terminal statuses evict the run's throttle
+// entry to guarantee bounded memory.
+func (b *GlobalEventBus) PublishRunActivity(payload RunActivityPayload) (GlobalDeltaEvent, bool) {
+	if b == nil {
+		return GlobalDeltaEvent{}, false
+	}
+	runID := strings.TrimSpace(payload.RunID)
+	sessionID := strings.TrimSpace(payload.SessionID)
+	if runID == "" || sessionID == "" {
+		return GlobalDeltaEvent{}, false
+	}
+	payload.RunID = runID
+	payload.SessionID = sessionID
+	isTerminal := isTerminalRunActivityStatus(payload.Status)
+
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return GlobalDeltaEvent{}, false
+	}
+	now := b.nowFunc().UTC()
+	prev, exists := b.runActivityState[runID]
+	statusChanged := !exists || prev.status != payload.Status
+	if !isTerminal && !statusChanged {
+		if prev.activity == payload.CurrentActivity || now.Sub(prev.lastSentAt) < b.runActivityMinInterval {
+			b.mu.Unlock()
+			return GlobalDeltaEvent{}, false
+		}
+	}
+	if isTerminal {
+		delete(b.runActivityState, runID)
+	} else {
+		if !exists && len(b.runActivityState) >= maxTrackedRunActivityStates {
+			b.evictOldestRunActivityLocked()
+		}
+		b.runActivityState[runID] = runActivityThrottleState{
+			lastSentAt: now,
+			status:     payload.Status,
+			activity:   payload.CurrentActivity,
+		}
+	}
+	b.mu.Unlock()
+
+	scope := map[string]string{
+		"bot_id":     payload.BotID,
+		"session_id": payload.SessionID,
+		"run_id":     payload.RunID,
+	}
+	if payload.ParentSessionID != nil && strings.TrimSpace(*payload.ParentSessionID) != "" {
+		scope["parent_session_id"] = strings.TrimSpace(*payload.ParentSessionID)
+	}
+	ev := b.PublishNamed("run.activity", "run", payload.RunID, "activity", nil, payload, scope, 0)
+	if ev.Seq == 0 {
+		return GlobalDeltaEvent{}, false
+	}
+	return ev, true
+}
+
+// ClearRunActivity removes any cached per-run throttle state for runID.
+func (b *GlobalEventBus) ClearRunActivity(runID string) {
+	if b == nil || strings.TrimSpace(runID) == "" {
+		return
+	}
+	b.mu.Lock()
+	delete(b.runActivityState, strings.TrimSpace(runID))
+	b.mu.Unlock()
+}
+
+func (b *GlobalEventBus) evictOldestRunActivityLocked() {
+	var oldestKey string
+	var oldestTime time.Time
+	first := true
+	for k, v := range b.runActivityState {
+		if first || v.lastSentAt.Before(oldestTime) {
+			oldestKey = k
+			oldestTime = v.lastSentAt
+			first = false
+		}
+	}
+	if oldestKey != "" {
+		delete(b.runActivityState, oldestKey)
+	}
+}
+
+func isTerminalRunActivityStatus(status string) bool {
+	switch strings.TrimSpace(status) {
+	case "completed", "failed", "cancelled", "interrupted":
+		return true
+	default:
+		return false
 	}
 }
 

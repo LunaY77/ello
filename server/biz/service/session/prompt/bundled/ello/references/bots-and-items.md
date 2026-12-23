@@ -4,9 +4,9 @@ Use this reference for active-run introspection (`whoami`, `session show`), envi
 
 ---
 
-## 1. Agent Introspection & Session Listing (`ello whoami`, `ello session show|list`)
+## 1. Agent Introspection, Session Listing & Live Delegations (`ello whoami`, `ello session show|list|delegations`)
 
-`ello whoami` and `ello session show` require **Internal Agent Bridge** credentials and are read-only. `ello session list` (alias `ello sessions list`) queries the **Public Control-Plane** (`GET /v1/sessions`).
+`ello whoami` and `ello session show` require **Internal Agent Bridge** credentials and are read-only. `ello session list` (alias `ello sessions list`) and `ello session delegations` query the **Public Control-Plane** (`GET /v1/sessions`, `GET /v1/sessions/{sid}/delegations`).
 
 ### `ello whoami`
 
@@ -28,10 +28,10 @@ ello session show [--json|--text]
 
 ### `ello session list` / `ello sessions list` (Public Control-Plane)
 
-List control-plane sessions with owner Bot, originating Bot (`--from`), live activity (`--live` / `--live=false`), title search, archival, and pagination filters. Returns `items` (including `last_message_preview`, `origin_bot_id`/`origin_bot_name`, `origin_workflow_id`/`origin_workflow_name`, and `side_chats` with `status` and `has_active_run`), `total`, `next_cursor`, and `has_more`.
+List control-plane sessions with owner Bot, originating Bot (`--from`), parent session (`--parent-session`), originating workflow (`--workflow`), live activity (`--live` / `--live=false`), title search, archival, and pagination filters. Returns `items` (including `active_run.current_activity`, `last_message_preview`, `origin_bot_id`/`origin_bot_name`, `origin_workflow_id`/`origin_workflow_name`, and `side_chats` with `status` and `has_active_run`), `total`, `next_cursor`, and `has_more`.
 
 ```bash
-ello session list [--bot '<id|name>'] [--from '<bot id|name>'] [--live|--live=false] [--q '<query>'] [--include-archived] [--limit 50] [--cursor '<cursor>'] [--json|--text]
+ello session list [--bot '<id|name>'] [--from '<bot id|name>'] [--parent-session '<sid>'] [--workflow '<wf_id>'] [--live|--live=false] [--q '<query>'] [--include-archived] [--limit 50] [--cursor '<cursor>'] [--json|--text]
 ello sessions list --live --json
 ```
 
@@ -39,11 +39,25 @@ ello sessions list --live --json
 | --- | --- | --- |
 | `--bot` | `""` | Filter by owner Bot ID or display name |
 | `--from` | `""` | Filter by originating Bot ID or display name (`origin_bot_id`) |
+| `--parent-session` | `""` | Filter by parent session ID (`parent_session_id`) |
+| `--workflow` | `""` | Filter by originating workflow ID (`origin_workflow_id`) |
 | `--live` | unset | Filter by unified live predicate (`--live` for active/pending/unmuted-unread; `--live=false` for the exact complement) |
 | `--q` | `""` | Case-insensitive title substring filter |
 | `--include-archived` | `false` | Include archived sessions |
 | `--limit` | `50` | Maximum sessions to return (`1`–`200`) |
 | `--cursor` | `""` | Keyset pagination cursor |
+
+### `ello session delegations [session_id]` (Public Control-Plane)
+
+Aggregate all live and recent child delegation sessions (`sessions.parent_session_id = sid`) and Swarm tasks (`swarm_tasks.coordinator_session_id = sid`) spawned from `session_id`, deduplicated by worker `session_id`. When `<session_id>` is omitted inside an active Run, `ello` automatically uses `ELLO_SESSION_ID` (or the active run auth file's `session_id`).
+
+```bash
+ello session delegations '<session_id>' [--json|--text]
+# Inside an active run (defaults to ELLO_SESSION_ID):
+ello session delegations --json
+```
+
+Each item in `items` returns `id`, `session_id`, `task_id`, `bot_id`, `bot_name`, `bot_avatar_ref`, `origin_bot_name`, `title`, `status` (`needs_you` | `running` | `failed` | `completed`), `current_activity` (secret-redacted in-memory live phrase), `started_at`, `elapsed_seconds`, `branch`, `sub_worker_count` (recursive active sub-delegation count), `brief`, and `pending_decision` (`inbox_item_id`, `ask_id`, `question`, `options`, `args_hash`, `revision`).
 
 ---
 
@@ -216,13 +230,14 @@ ello bot delete '<id_or_name>' --yes [--mode archive|hard] [--reassign-to '<targ
 ### `ello items list`
 
 ```bash
-ello items list [--status planned|in_progress|needs_you|waiting|done|cancelled] [--parent '<item_id>'] [--root-only] [--q '<keyword>'] [--cursor '<cursor>'] [--limit 50] --json
+ello items list [--status planned|in_progress|needs_you|waiting|done|cancelled] [--parent '<item_id>'] [--session '<sid>'] [--root-only] [--q '<keyword>'] [--cursor '<cursor>'] [--limit 50] --json
 ```
 
 | Flag | Default | Description |
 | --- | --- | --- |
 | `--status` | `""` | Filter by status (`planned\|in_progress\|needs_you\|waiting\|done\|cancelled`) |
 | `--parent` | `""` | Filter by parent Work Item ID |
+| `--session` | `""` | Filter by bound or originating session ID (`session_id` or `source_session_id`) |
 | `--root-only` | `false` | Return only top-level Work Items |
 | `--q` | `""` | Keyword search query |
 | `--cursor` | `""` | Pagination cursor |
@@ -230,9 +245,9 @@ ello items list [--status planned|in_progress|needs_you|waiting|done|cancelled] 
 
 ### `ello items show <item_id>`
 
-Inspect metadata, revision, owner, `active_ask` (including `created_at`), `waiting_note`, `waiting_since`, `source` (`session_id`, `node_id`, `seq`, `run_id`, `reachable`), children, comments (each carrying optional `source` when anchored to a session timeline node), links, and dependency fields.
+Inspect metadata, revision, owner, `active_ask` (including `created_at`), `waiting_note`, `waiting_since`, `source` (`session_id`, `node_id`, `seq`, `run_id`, `reachable`), `swarm_id` (resolved from linked Swarm tasks/dispatches), children, comments (each carrying optional `source` when anchored to a session timeline node), links, and dependency fields.
 
-**Exact JSON dependency key names**: `ello items show <item_id> --json` returns **`dependencies`** (array of dependency records containing `depends_on_item_id`, **not** `depends_on`) alongside **`blocked_by_item_ids`** (currently open upstream blocker IDs). In `--text` output, `SOURCE` and `WAITING_SINCE` rows appear whenever present.
+**Exact JSON dependency key names**: `ello items show <item_id> --json` returns **`dependencies`** (upstream prerequisite records containing `depends_on_item_id`, `title`, and `status`, **not** `depends_on`), **`dependents`** (reverse downstream items blocked by this item, each with `item_id`, `title`, and `status`), and **`blocked_by_item_ids`** (currently open upstream blocker IDs). In `--text` output, `BLOCKS`, `SWARM_ID`, `SOURCE`, and `WAITING_SINCE` rows appear whenever present.
 
 ```bash
 ello items show '<item_id>' --json

@@ -519,6 +519,8 @@ message InternalWorkItemDependencyView {
   string item_id = 1 [(api.go_tag) = 'json:"item_id"'];
   string depends_on_item_id = 2 [(api.go_tag) = 'json:"depends_on_item_id"'];
   string created_at = 3 [(api.go_tag) = 'json:"created_at"'];
+  optional string title = 4;
+  optional string status = 5;
 }
 
 // InternalWorkItemDetailView extends InternalWorkItemView with children, dependencies, and links.
@@ -556,6 +558,8 @@ message InternalWorkItemDetailView {
   repeated InternalWorkItemCommentView comments = 31 [(api.go_tag) = 'json:"comments"'];
   optional InternalWorkItemSourceView source = 32;
   optional string waiting_since = 33;
+  repeated InternalWorkItemDependencyView dependents = 34 [(api.go_tag) = 'json:"dependents"'];
+  optional string swarm_id = 35;
 }
 
 // InternalListWorkItemsRequest lists work items visible inside the caller Run scope.
@@ -566,6 +570,7 @@ message InternalListWorkItemsRequest {
   string q = 4 [(api.query) = "q"];
   string cursor = 5 [(api.query) = "cursor"];
   optional int32 limit = 6 [(api.query) = "limit"];
+  optional string session_id = 7 [(api.query) = "session_id"];
 }
 
 // InternalWorkItemListResponse returns keyset-paginated scoped work items.
