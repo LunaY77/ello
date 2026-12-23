@@ -96,7 +96,7 @@ function AboutKeyValueRow({
   );
 }
 
-/** 布尔开关行（严格遵守 DESIGN.md：标签自解释，零灰色解释副标题）。 */
+/** 布尔开关行（标签自解释，零灰色解释副标题）。 */
 function AboutSwitchRow({
   id,
   label,
@@ -205,8 +205,8 @@ function AboutMemoryTopicRow({
 
 /**
  * Bot 概览页「资料」切页（双栏展示真实 Ello Bot 属性）：
- * - 左栏：运行配置（模型、思考深度、权限档位、项目目录、运行主机）与连接/技能（严禁废除的「工具 12」行）；
- * - 右栏：性格与记忆（`SOUL.md` 入口、`MEMORY.md` 只读索引摘要、单篇记忆列表、手动整理入口）与真实启停/通知开关。
+ * - 左栏：运行配置（模型、思考深度、权限档位、项目目录、运行主机）与连接/技能；
+ * - 右栏：性格与记忆（`SOUL.md` 入口、`MEMORY.md` 只读索引摘要、单篇记忆列表、手动整理入口）与启停/通知开关。
  */
 export function BotOverviewAboutTab({
   about,
@@ -273,7 +273,7 @@ export function BotOverviewAboutTab({
       data-testid="bot-overview-about"
       className="grid grid-cols-1 gap-x-12 gap-y-6 md:grid-cols-2"
     >
-      {/* 左栏：运行配置 + 连接与技能（零已废除的「工具」行） */}
+      {/* 左栏：运行配置 + 连接与技能 */}
       <div className="flex flex-col gap-6">
         <section className="flex flex-col gap-1">
           <h2 className="flex min-h-6 items-center px-2.5 text-xs font-medium text-muted-foreground">
@@ -398,7 +398,7 @@ export function BotOverviewAboutTab({
         </section>
       </div>
 
-      {/* 右栏：性格与记忆 + 启用/暂停与通知开关（零未实现假开关） */}
+      {/* 右栏：性格与记忆 + 启用/暂停与通知开关 */}
       <div className="flex flex-col gap-6">
         <section className="flex flex-col gap-1">
           <div className="flex min-h-6 items-center justify-between gap-2 px-2.5">

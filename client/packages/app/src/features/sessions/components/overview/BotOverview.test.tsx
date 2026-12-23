@@ -49,6 +49,7 @@ function buildSampleSessions(): SessionThumbnailItem[] {
       lastMessagePreview: '24 项单测通过，差默认连接方式拍板。',
       state: 'asking',
       pendingQuestionTitle: 'OneBot 默认用哪种连接？',
+      pendingWorkItemId: 'item-needs',
       updatedAt: minutesAgo(4),
     },
     {
@@ -82,7 +83,7 @@ function buildSampleSessions(): SessionThumbnailItem[] {
     id: 'q-archived',
     title: '历史归档会话',
     kind: 'project',
-    lastMessagePreview: '旧版本迁移归档记录。',
+    lastMessagePreview: '历史迁移归档记录。',
     state: 'quiet',
     archived: true,
     updatedAt: daysAgo(15),
@@ -221,6 +222,39 @@ describe('SessionThumbnailCard & BotOverviewPage', () => {
     fireEvent.keyDown(card, { key: 'Enter', repeat: true });
     fireEvent.keyDown(card, { key: ' ', repeat: true });
     expect(onOpen).toHaveBeenCalledTimes(4);
+  });
+
+  it('invokes sibling onOpenItem when clicking pending task strip on SessionThumbnailCard without opening session', async () => {
+    const user = userEvent.setup();
+    const onOpen = vi.fn();
+    const onOpenItem = vi.fn();
+
+    render(
+      <SessionThumbnailCard
+        size="active"
+        onOpen={onOpen}
+        onOpenItem={onOpenItem}
+        session={{
+          id: 's-asking',
+          title: 'OneBot 连接器拆分',
+          kind: 'delegation',
+          originBotId: 'bot-lead',
+          originBotName: '主控',
+          lastMessagePreview: '等待连接方式拍板。',
+          state: 'asking',
+          pendingQuestionTitle: 'OneBot 默认用哪种连接？',
+          pendingWorkItemId: 'item-needs',
+          updatedAt: minutesAgo(4),
+        }}
+      />,
+    );
+
+    const taskBtn = screen.getByTestId('session-thumbnail-open-item-s-asking');
+    expect(taskBtn.closest('button')).toBe(taskBtn);
+    await user.click(taskBtn);
+    expect(onOpenItem).toHaveBeenCalledTimes(1);
+    expect(onOpenItem).toHaveBeenCalledWith('item-needs');
+    expect(onOpen).not.toHaveBeenCalled();
   });
 
   it('shows modelLabel on overview home cards and on active/home sizes', () => {
@@ -576,7 +610,7 @@ describe('SessionThumbnailCard & BotOverviewPage', () => {
     expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
   });
 
-  it('groups items in 4 buckets, invokes onOpenItem without mutating status, and omits abolished fake Tools row in About tab', async () => {
+  it('groups items in 4 buckets, invokes onOpenItem without mutating status, and omits virtual Tools row in About tab', async () => {
     const user = userEvent.setup();
     const onOpenItem = vi.fn();
     const onTriggerMemoryTidy = vi.fn();
@@ -628,7 +662,7 @@ describe('SessionThumbnailCard & BotOverviewPage', () => {
     expect(aboutPanel.textContent).toContain('MEMORY.md');
     expect(aboutPanel.textContent).toContain('sqlite-write-discipline');
 
-    // 严格校验：绝无旧 Demo 里已废除的「工具 12」与假开关「每天整理记忆」
+    // 严格校验：绝无虚拟「工具」行与未接线开关「每天整理记忆」
     expect(aboutPanel.textContent).not.toContain('工具');
     expect(aboutPanel.textContent).not.toContain('每天整理记忆');
     expect(screen.getAllByRole('switch')).toHaveLength(2);
@@ -736,5 +770,239 @@ describe('SessionThumbnailCard & BotOverviewPage', () => {
     expect(screen.getByText('Read-only index')).toBeInTheDocument();
     expect(root.textContent).not.toContain('Tools');
     expect(root.textContent).not.toMatch(/[\u4e00-\u9fff]/);
+  });
+
+  it('isolates active-strip card menu from filtered-row menu without duplicate testids or overlapping popups', async () => {
+    const user = userEvent.setup();
+    const onRenameSession = vi.fn();
+    const onArchiveSession = vi.fn();
+
+    render(
+      <BotOverviewPage
+        bot={SAMPLE_BOT}
+        sessions={buildSampleSessions()}
+        items={SAMPLE_ITEMS}
+        about={SAMPLE_ABOUT}
+        now={FIXED_NOW}
+        onRenameSession={onRenameSession}
+        onArchiveSession={onArchiveSession}
+      />,
+    );
+
+    // 触发搜索筛选，使活跃会话 s-asking 同时出现在顶部活跃条与下方筛选列表
+    await user.type(
+      screen.getByRole('searchbox', { name: '搜索会话' }),
+      'OneBot',
+    );
+
+    // 顶部卡片菜单与列表行菜单拥有独立 data-testid，零重复
+    const cardMenus = screen.getAllByTestId(
+      'bot-overview-card-session-menu-s-asking',
+    );
+    const rowMenus = screen.getAllByTestId(
+      'bot-overview-session-menu-s-asking',
+    );
+    expect(cardMenus).toHaveLength(1);
+    expect(rowMenus).toHaveLength(1);
+    const cardMenu = cardMenus[0];
+    const rowMenu = rowMenus[0];
+    if (!cardMenu || !rowMenu) {
+      throw new Error('Expected card and row menu triggers');
+    }
+
+    // 打开顶部卡片菜单：DOM 中只弹出 1 个 dropdown-menu-content，绝不双弹窗重叠
+    await user.click(cardMenu);
+    expect(
+      document.querySelectorAll('[data-slot="dropdown-menu-content"]'),
+    ).toHaveLength(1);
+    expect(
+      screen.getByTestId('bot-overview-card-session-rename-s-asking'),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByTestId('bot-overview-session-rename-s-asking'),
+    ).not.toBeInTheDocument();
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
+
+    await user.keyboard('{Escape}');
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+
+    // 打开筛选行菜单：同样只弹出 1 个 dropdown-menu-content
+    await user.click(rowMenu);
+    expect(
+      document.querySelectorAll('[data-slot="dropdown-menu-content"]'),
+    ).toHaveLength(1);
+    expect(
+      screen.getByTestId('bot-overview-session-rename-s-asking'),
+    ).toBeInTheDocument();
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
+
+    await user.keyboard('{Escape}');
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+  });
+
+  it('resets native browser occlusion count to 0 when menu target hides/archives/slides out or rename target empties', async () => {
+    const user = userEvent.setup();
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+
+    const initialSessions = buildSampleSessions();
+    const onRenameSession = vi.fn();
+    const onArchiveSession = vi.fn();
+
+    const { rerender } = render(
+      <BotOverviewPage
+        bot={SAMPLE_BOT}
+        sessions={initialSessions}
+        items={SAMPLE_ITEMS}
+        about={SAMPLE_ABOUT}
+        now={FIXED_NOW}
+        onRenameSession={onRenameSession}
+        onArchiveSession={onArchiveSession}
+      />,
+    );
+
+    // 1. 打开 q-1 的操作菜单，然后远端将其标记为 archived（仍在 sessions 数组中但已从列表卸载）
+    await user.click(screen.getByTestId('bot-overview-session-menu-q-1'));
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
+
+    const archivedQ1Sessions = initialSessions.map((s) =>
+      s.id === 'q-1' ? { ...s, archived: true } : s,
+    );
+    rerender(
+      <BotOverviewPage
+        bot={SAMPLE_BOT}
+        sessions={archivedQ1Sessions}
+        items={SAMPLE_ITEMS}
+        about={SAMPLE_ABOUT}
+        now={FIXED_NOW}
+        onRenameSession={onRenameSession}
+        onArchiveSession={onArchiveSession}
+      />,
+    );
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+
+    // 2. 打开 q-6（第 6 条）的操作菜单，然后有更新的静默会话把 q-6 挤出前 6 条 shownQuiet
+    await user.click(screen.getByTestId('bot-overview-session-menu-q-6'));
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
+
+    const pushedOutSessions: SessionThumbnailItem[] = [
+      ...initialSessions,
+      {
+        id: 'q-newer-push',
+        title: '更新的静默会话',
+        kind: 'project',
+        lastMessagePreview: '刚完成。',
+        state: 'quiet',
+        updatedAt: minutesAgo(1),
+      },
+    ];
+    rerender(
+      <BotOverviewPage
+        bot={SAMPLE_BOT}
+        sessions={pushedOutSessions}
+        items={SAMPLE_ITEMS}
+        about={SAMPLE_ABOUT}
+        now={FIXED_NOW}
+        onRenameSession={onRenameSession}
+        onArchiveSession={onArchiveSession}
+      />,
+    );
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+
+    // 3. 打开最后一条会话的重命名弹窗，随后该会话在远端被删空（进入空态），遮挡计数必须归零
+    const singleSession: SessionThumbnailItem[] = [
+      {
+        id: 's-last',
+        title: '最后一条会话',
+        kind: 'project',
+        lastMessagePreview: '即将清空。',
+        state: 'quiet',
+        updatedAt: minutesAgo(1),
+      },
+    ];
+    rerender(
+      <BotOverviewPage
+        bot={SAMPLE_BOT}
+        sessions={singleSession}
+        items={SAMPLE_ITEMS}
+        about={SAMPLE_ABOUT}
+        now={FIXED_NOW}
+        onRenameSession={onRenameSession}
+      />,
+    );
+    await user.click(screen.getByTestId('bot-overview-session-menu-s-last'));
+    await user.click(screen.getByTestId('bot-overview-session-rename-s-last'));
+    expect(
+      screen.getByTestId('bot-overview-rename-dialog'),
+    ).toBeInTheDocument();
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
+
+    rerender(
+      <BotOverviewPage
+        bot={SAMPLE_BOT}
+        sessions={[]}
+        items={SAMPLE_ITEMS}
+        about={SAMPLE_ABOUT}
+        now={FIXED_NOW}
+        onRenameSession={onRenameSession}
+      />,
+    );
+    expect(screen.getByTestId('bot-overview-chats-empty')).toBeInTheDocument();
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+  });
+
+  it('guards RenameSessionDialog internally against rapid double submit even without pendingSessionIds', async () => {
+    const user = userEvent.setup();
+    let resolveRename!: () => void;
+    const onRenameSession = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveRename = resolve;
+        }),
+    );
+
+    render(
+      <BotOverviewPage
+        bot={SAMPLE_BOT}
+        sessions={[
+          {
+            id: 's-rename-lock',
+            title: '原名称',
+            kind: 'project',
+            lastMessagePreview: '测试重命名防连击。',
+            state: 'quiet',
+            updatedAt: minutesAgo(1),
+          },
+        ]}
+        items={[]}
+        about={SAMPLE_ABOUT}
+        now={FIXED_NOW}
+        onRenameSession={onRenameSession}
+      />,
+    );
+
+    await user.click(
+      screen.getByTestId('bot-overview-session-menu-s-rename-lock'),
+    );
+    await user.click(
+      screen.getByTestId('bot-overview-session-rename-s-rename-lock'),
+    );
+
+    const input = screen.getByTestId('bot-overview-rename-input');
+    await user.clear(input);
+    await user.type(input, '防连击新名称');
+
+    const submitBtn = screen.getByTestId('bot-overview-rename-submit');
+    await user.click(submitBtn);
+    await user.click(submitBtn);
+    expect(onRenameSession).toHaveBeenCalledTimes(1);
+    expect(submitBtn).toBeDisabled();
+
+    await act(async () => {
+      resolveRename();
+      await Promise.resolve();
+    });
+    expect(
+      screen.queryByTestId('bot-overview-rename-dialog'),
+    ).not.toBeInTheDocument();
   });
 });

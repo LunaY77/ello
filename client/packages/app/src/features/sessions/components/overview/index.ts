@@ -1,6 +1,6 @@
 /**
- * Redesign 组件组 4A（`Redesign/06-BotOverview` & `Redesign/06-SessionThumbnails`）统一出口。
- * `SessionThumbnailCard` 为核心共享静态缩略图组件，供 `BotOverviewPage` 与后续 `AllBotsCanvas` 直接复用。
+ * Bot 概览页（`Sessions/BotOverview`）与静态会话缩略图（`Sessions/SessionThumbnails`）统一出口。
+ * `SessionThumbnailCard` / `SessionThumbnail` 为核心共享静态缩略图组件，供 `BotOverviewPage` 与所有 Bot 画布复用。
  */
 
 export {
@@ -19,6 +19,7 @@ export {
 export type {
   BotOverviewAboutData,
   BotOverviewConnectorRef,
+  BotOverviewItemStatusFilter,
   BotOverviewLoadState,
   BotOverviewMemoryTopic,
   BotOverviewProfile,
@@ -46,8 +47,19 @@ export {
   BotOverviewItemsTab,
   type BotOverviewItemsTabProps,
 } from './BotOverviewItemsTab';
-export { BotOverviewPage, type BotOverviewPageProps } from './BotOverviewPage';
 export {
+  BotOverview,
+  BotOverviewPage,
+  type BotOverviewPageProps,
+  type BotOverviewProps,
+} from './BotOverviewPage';
+export {
+  LiveBotOverviewPage,
+  type LiveBotOverviewPageProps,
+} from './LiveBotOverviewPage';
+export {
+  SessionThumbnail,
   SessionThumbnailCard,
   type SessionThumbnailCardProps,
+  type SessionThumbnailProps,
 } from './SessionThumbnailCard';
