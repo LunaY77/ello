@@ -9,18 +9,19 @@ const pkgDir = fileURLToPath(new URL('..', import.meta.url));
 const clientDir = resolve(pkgDir, '..', '..');
 const repoRoot = resolve(clientDir, '..');
 const serverDir = resolve(repoRoot, 'server');
-const appDir = resolve(clientDir, 'packages', 'app');
 
 const args = new Set(process.argv.slice(2));
-const useMock = args.has('--mock');
+if (args.has('--mock')) {
+  console.error(
+    '[ello-desktop] --mock has been removed. Run "pnpm --dir client desktop:dev" to launch the compiled Go ello-server, or pass "--no-backend" to connect to an already-running server.',
+  );
+  process.exit(1);
+}
 const noBackend = args.has('--no-backend');
 
 const appPort = Number(process.env.ELLO_DEV_APP_PORT ?? 5173);
 const appUrl = `http://127.0.0.1:${appPort}`;
-const backendPort = Number(
-  process.env.ELLO_DEV_API_PORT ?? process.env.FAKE_BACKEND_PORT ?? 18421,
-);
-const backendToken = process.env.FAKE_BACKEND_TOKEN ?? 'dev-token';
+const backendPort = Number(process.env.ELLO_DEV_API_PORT ?? 18421);
 const backendUrl = `http://127.0.0.1:${backendPort}`;
 
 /** 精确记录所有子进程，退出时按 PID 逐一终止，绝不使用 pkill/killall。 */
@@ -171,34 +172,8 @@ async function main() {
 
   const elloHome = process.env.ELLO_HOME?.trim() || join(homedir(), '.ello');
 
-  // 2. 启动后端：--mock 模式使用 fake-backend，默认直接拉起编译版 Go ello-server
-  if (useMock) {
-    console.log(
-      `[ello-desktop] starting fake-backend on ${backendUrl} (token: ${backendToken})`,
-    );
-    const fakeBackend = trackChild(
-      spawn(process.execPath, [resolve(appDir, 'scripts', 'fake-backend.ts')], {
-        cwd: appDir,
-        env: {
-          ...process.env,
-          FAKE_BACKEND_PORT: String(backendPort),
-          FAKE_BACKEND_TOKEN: backendToken,
-          FAKE_BACKEND_CORS_ORIGINS: appUrl,
-        },
-        stdio: 'inherit',
-      }),
-    );
-    fakeBackend.once('exit', (code) => {
-      if (!shuttingDown) {
-        console.error(`[ello-desktop] fake-backend exited early (${code})`);
-        cleanupChildren();
-        process.exit(code ?? 1);
-      }
-    });
-    await waitForHttp(`${backendUrl}/v1/health`, {
-      headers: { Authorization: `Bearer ${backendToken}` },
-    });
-  } else if (!noBackend) {
+  // 2. 启动后端：默认直接拉起编译版 Go ello-server（传入 --no-backend 时跳过）
+  if (!noBackend) {
     const runtimeBinaries = await loadRuntimeBinaries();
     const serverBin = await resolveOrBuildGoServerBinary(runtimeBinaries);
     tempReadyDir = join(tmpdir(), `ello-desktop-dev-${process.pid}`);
@@ -286,7 +261,7 @@ async function main() {
   const electronEnv = { ...process.env };
   delete electronEnv.ELECTRON_RUN_AS_NODE;
   electronEnv.ELLO_DESKTOP_APP_URL = appUrl;
-  if (useMock || noBackend) {
+  if (noBackend) {
     electronEnv.ELLO_DESKTOP_DISABLE_MANAGED_SERVER = '1';
   } else {
     electronEnv.ELLO_HOME = elloHome;

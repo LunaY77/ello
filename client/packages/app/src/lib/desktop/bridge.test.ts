@@ -5,6 +5,7 @@ import {
   DEFAULT_LOCAL_API_PORT,
   DESKTOP_NOT_ELECTRON_CODE,
   DesktopEnvironmentError,
+  captureBrowserFreezeFrame,
   captureDesktopBrowserScreenshot,
   clearRemoteToken,
   createProxyFetch,
@@ -203,6 +204,15 @@ function makeMockBridge(): {
         title: 'App',
       }),
     ),
+    captureBrowserFreezeFrame: vi.fn<
+      NonNullable<ElloDesktopBridge['captureBrowserFreezeFrame']>
+    >(() =>
+      Promise.resolve({
+        dataUrl: 'data:image/jpeg;base64,/9j/4AAQSkZJRg==',
+        width: 800,
+        height: 600,
+      }),
+    ),
     setBrowserInspectMode: vi.fn<ElloDesktopBridge['setBrowserInspectMode']>(
       (_id, enabled) =>
         Promise.resolve({ ...sampleSnapshot, inspect_mode: enabled }),
@@ -311,6 +321,7 @@ describe('lib/desktop bridge', () => {
         visible: true,
       }),
     ).toBeNull();
+    expect(await captureBrowserFreezeFrame('btab_01')).toBeNull();
   });
 
   it('routes openIn, keepAwake, quitHold, tokens, notifications, logs, and browser events through Electron preload bridge', async () => {
@@ -387,6 +398,29 @@ describe('lib/desktop bridge', () => {
 
     const shot = await captureDesktopBrowserScreenshot('btab_01');
     expect(shot?.dataUrl).toMatch(/^data:image\/png;base64,/);
+
+    const freezeFrame = await captureBrowserFreezeFrame('btab_01');
+    expect(freezeFrame).toEqual({
+      dataUrl: 'data:image/jpeg;base64,/9j/4AAQSkZJRg==',
+      width: 800,
+      height: 600,
+    });
+    expect(bridge.captureBrowserFreezeFrame).toHaveBeenCalledWith('btab_01');
+
+    // 空 tabId 不触发 IPC，异常与非法数据 URL 均安全降级返回 null
+    expect(await captureBrowserFreezeFrame('   ')).toBeNull();
+    const freezeFn = bridge.captureBrowserFreezeFrame;
+    expect(freezeFn).toBeDefined();
+    if (freezeFn) {
+      vi.mocked(freezeFn).mockResolvedValueOnce({
+        dataUrl: 'javascript:alert(1)',
+        width: 800,
+        height: 600,
+      });
+      expect(await captureBrowserFreezeFrame('btab_01')).toBeNull();
+      vi.mocked(freezeFn).mockRejectedValueOnce(new Error('ipc crashed'));
+      expect(await captureBrowserFreezeFrame('btab_01')).toBeNull();
+    }
     const inspectSnap = await setDesktopBrowserInspectMode('btab_01', true, {
       placeholder: 'Leave a comment',
     });

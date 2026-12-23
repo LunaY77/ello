@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import {
   DESKTOP_IPC_CHANNELS,
   clampZoomFactor,
+  type BrowserCaptureFreezeFrameResult,
   type BrowserScreenshotResult,
   type BrowserTabBounds,
   type BrowserTabLoadError,
@@ -71,8 +72,15 @@ const DEFAULT_PROFILE_ID = 'default';
 /** 跨多 Bot Space 后台隐藏保活的原生 `WebContentsView` 最大数量（超出按 LRU 回收）。 */
 export const MAX_HIDDEN_KEEP_ALIVE_TABS = 6;
 
-/** `captureTabScreenshotResult` 返回的截图载荷。 */
+/** 过渡动画冻结帧单次 `capturePage()` 兜底超时上限（ms），兼顾 Retina 5K 首帧采集与侧栏动画流畅度。 */
+export const DEFAULT_FREEZE_FRAME_CAPTURE_TIMEOUT_MS = 250;
+
+/** 过渡动画冻结帧 JPEG 压缩质量（0–100，在 Retina 视口下兼顾编码延迟与画面清晰度）。 */
+export const FREEZE_FRAME_JPEG_QUALITY = 85;
+
+/** `captureTabScreenshotResult` 与 `captureTabFreezeFrame` 返回的截图载荷。 */
 export type {
+  BrowserCaptureFreezeFrameResult,
   BrowserScreenshotResult,
   BrowserTabLoadError,
   BrowserTabSnapshot,
@@ -2284,6 +2292,136 @@ export class WindowManager implements CdpTargetResolver {
       url: normalizeTabUrl(wc?.getURL()) || normalizeTabUrl(tab.lastUrl),
       title: wc?.getTitle() ?? '',
     };
+  }
+
+  /**
+   * 轻量瞬时捕获指定标签页当前已合成帧作为静态冻结帧（供侧栏推开等过渡动画期间覆盖 `<img>` 槽并临时隐藏原生视图）：
+   * - 严禁等待 `did-finish-load`、`did-stop-loading`、双 `rAF` 或触发 CDP 兜底；
+   * - 附加短超时兜底（默认 200ms）与 `isDestroyed` / 标签关闭守卫；
+   * - 任何缺失、已销毁、空帧、超时或异常情况均安全降级返回 `null`，绝不抛错打断过渡动画。
+   */
+  async captureTabFreezeFrame(
+    browserTabId: string,
+    options?: { timeoutMs?: number },
+  ): Promise<BrowserCaptureFreezeFrameResult | null> {
+    if (typeof browserTabId !== 'string') {
+      return null;
+    }
+    const cleanTabId = browserTabId.trim();
+    if (!cleanTabId) {
+      return null;
+    }
+    const tab = this.tabs.get(cleanTabId);
+    if (!tab) {
+      return null;
+    }
+    const wc = getWebContentsSafe(tab.view);
+    if (
+      !wc ||
+      isWebContentsDestroyed(wc) ||
+      wc.isCrashed?.() ||
+      typeof wc.capturePage !== 'function'
+    ) {
+      return null;
+    }
+
+    const rawTimeout = options?.timeoutMs;
+    const timeoutMs =
+      typeof rawTimeout === 'number' &&
+      Number.isFinite(rawTimeout) &&
+      rawTimeout > 0
+        ? Math.floor(rawTimeout)
+        : DEFAULT_FREEZE_FRAME_CAPTURE_TIMEOUT_MS;
+
+    try {
+      const image = await new Promise<Awaited<
+        ReturnType<NonNullable<ElectronWebContents['capturePage']>>
+      > | null>((resolve) => {
+        let settled = false;
+        let timer: ReturnType<typeof setTimeout> | null = null;
+
+        const finish = (
+          value: Awaited<
+            ReturnType<NonNullable<ElectronWebContents['capturePage']>>
+          > | null,
+        ) => {
+          if (settled) return;
+          settled = true;
+          if (timer !== null) {
+            clearTimeout(timer);
+            timer = null;
+          }
+          tab.pendingWaitCleanups.delete(cancel);
+          resolve(value);
+        };
+
+        const cancel = () => {
+          finish(null);
+        };
+
+        tab.pendingWaitCleanups.add(cancel);
+        timer = setTimeout(cancel, timeoutMs);
+
+        try {
+          void Promise.resolve(wc.capturePage?.()).then(
+            (captured) => {
+              finish(captured ?? null);
+            },
+            () => {
+              finish(null);
+            },
+          );
+        } catch {
+          finish(null);
+        }
+      });
+
+      if (
+        !image ||
+        this.tabs.get(cleanTabId) !== tab ||
+        isWebContentsDestroyed(wc) ||
+        image.isEmpty?.()
+      ) {
+        return null;
+      }
+
+      const size = image.getSize?.();
+      if (size !== undefined && (size.width <= 0 || size.height <= 0)) {
+        return null;
+      }
+
+      let dataUrl: string | null = null;
+      let parsedDims: { width: number; height: number } | null = null;
+      if (typeof image.toJPEG === 'function') {
+        const jpeg = image.toJPEG(FREEZE_FRAME_JPEG_QUALITY);
+        if (jpeg.length > 0) {
+          dataUrl = `data:image/jpeg;base64,${jpeg.toString('base64')}`;
+        }
+      }
+      if (!dataUrl) {
+        const png = image.toPNG();
+        if (png.length === 0) {
+          return null;
+        }
+        parsedDims = parsePngDimensions(png);
+        dataUrl = `data:image/png;base64,${png.toString('base64')}`;
+      }
+
+      const width = size?.width ?? parsedDims?.width ?? tab.bounds.width;
+      const height = size?.height ?? parsedDims?.height ?? tab.bounds.height;
+      if (
+        !Number.isFinite(width) ||
+        !Number.isFinite(height) ||
+        width <= 0 ||
+        height <= 0
+      ) {
+        return null;
+      }
+
+      return { dataUrl, width, height };
+    } catch {
+      return null;
+    }
   }
 
   /**

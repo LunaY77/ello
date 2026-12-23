@@ -11,6 +11,7 @@ export {
 } from './browser-comments';
 export {
   buildLocalFileUrl,
+  captureBrowserFreezeFrame,
   captureDesktopBrowserScreenshot,
   clearRemoteToken,
   closeDesktopBrowserTab,
@@ -63,6 +64,7 @@ export {
 export type {
   AttributedBrowserHandoffEvent,
   BrowserAgentCursorEvent,
+  BrowserCaptureFreezeFrameResult,
   BrowserDevServer,
   BrowserElementCommentDeletedEvent,
   BrowserElementCommentEvent,

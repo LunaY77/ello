@@ -46,7 +46,13 @@ export {
 export {
   DARK_WINDOW_BACKGROUND_COLOR,
   LIGHT_WINDOW_BACKGROUND_COLOR,
+  MAC_COLLAPSED_SIDEBAR_WIDTH_PX,
+  MAC_TOPBAR_HEIGHT_PX,
+  MAC_TRAFFIC_LIGHT_BUTTON_FRAME_HEIGHT_PX,
+  MAC_TRAFFIC_LIGHT_CLUSTER_WIDTH_PX,
+  MAC_TRAFFIC_LIGHT_POSITION,
   buildElloApplicationMenuTemplate,
+  buildMainBrowserWindowOptions,
   buildTrayMenuTemplate,
   loadElectronRuntime,
   resolveDesktopLocale,
@@ -190,6 +196,8 @@ export {
   type ParsedPinConsoleMessage,
 } from './inspect-script.js';
 export {
+  DEFAULT_FREEZE_FRAME_CAPTURE_TIMEOUT_MS,
+  FREEZE_FRAME_JPEG_QUALITY,
   MAX_HIDDEN_KEEP_ALIVE_TABS,
   WindowManager,
   buildProfilePartitionKey,
@@ -204,6 +212,7 @@ export {
   sanitizeBrowserUserAgent,
   scaleCssBoundsToDip,
   validateBrowserNavigationUrl,
+  type BrowserCaptureFreezeFrameResult,
   type BrowserScreenshotResult,
   type BrowserTabBoundsInput,
   type BrowserTabLoadError,

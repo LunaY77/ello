@@ -2,6 +2,7 @@ import type { Locale } from '../i18n';
 
 import type {
   BrowserAgentCursorEvent,
+  BrowserCaptureFreezeFrameResult,
   BrowserElementCommentDeletedEvent,
   BrowserElementCommentEvent,
   BrowserElementCommentUpdatedEvent,
@@ -849,6 +850,40 @@ export async function captureDesktopBrowserScreenshot(
   const bridge = getElectronDesktopBridge();
   if (!bridge) return null;
   return await bridge.captureBrowserScreenshot(browserTabId, rect);
+}
+
+/**
+ * 轻量瞬时捕获原生 `WebContentsView` 当前已合成帧作为静态冻结帧（零 load-wait，用于侧栏推开动画期间遮蔽原生视图）；
+ * 纯 Web 模式、旧版 Preload、缺失 tabId 或主进程异常/超时时安全降级返回 `null`。
+ */
+export async function captureBrowserFreezeFrame(
+  browserTabId: string,
+): Promise<BrowserCaptureFreezeFrameResult | null> {
+  const cleanTabId = browserTabId.trim();
+  if (!cleanTabId) return null;
+  const bridge = getElectronDesktopBridge();
+  if (!bridge || typeof bridge.captureBrowserFreezeFrame !== 'function') {
+    return null;
+  }
+  try {
+    const result = await bridge.captureBrowserFreezeFrame(cleanTabId);
+    if (
+      !result ||
+      typeof result.dataUrl !== 'string' ||
+      !/^data:image\//i.test(result.dataUrl) ||
+      typeof result.width !== 'number' ||
+      !Number.isFinite(result.width) ||
+      result.width <= 0 ||
+      typeof result.height !== 'number' ||
+      !Number.isFinite(result.height) ||
+      result.height <= 0
+    ) {
+      return null;
+    }
+    return result;
+  } catch {
+    return null;
+  }
 }
 
 /** 开关原生 `WebContentsView` 的网页元素拾取模式（Closed Shadow DOM 隔离注入与原地批注浮窗）。 */

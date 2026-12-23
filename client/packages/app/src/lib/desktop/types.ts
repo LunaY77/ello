@@ -6,6 +6,7 @@ import type {
 
 export type {
   BrowserAgentCursorEvent,
+  BrowserCaptureFreezeFrameResult,
   BrowserCreateTabOptions,
   BrowserElementCommentDeletedEvent,
   BrowserElementCommentEvent,

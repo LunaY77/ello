@@ -712,4 +712,76 @@ describe('KeepAwakeController & QuitHoldGuard', () => {
     unregister();
     windowManager.disposeAllTabs();
   });
+
+  it('handles browserCaptureFreezeFrame IPC for live, missing, destroyed, and failing tabs without throwing', async () => {
+    const mock = createMockElectronRuntime();
+    const windowManager = new WindowManager(mock.runtime, {
+      platform: 'darwin',
+    });
+    await windowManager.createMainWindow({
+      appUrl: 'http://127.0.0.1:4198',
+    });
+
+    const cdpProxy = new CdpWsProxy(windowManager);
+    const keepAwake = new KeepAwakeController(mock.runtime.powerSaveBlocker);
+    const quitHold = new QuitHoldGuard();
+    const unregister = registerDesktopIpcHandlers({
+      ipcMain: mock.runtime.ipcMain,
+      app: mock.runtime.app,
+      shell: mock.runtime.shell,
+      windowManager,
+      cdpProxy,
+      keepAwake,
+      quitHold,
+      platform: 'darwin',
+    });
+
+    const captureFreeze = mock.ipcHandlers.get(
+      DESKTOP_IPC_CHANNELS.browserCaptureFreezeFrame,
+    );
+    const createTab = mock.ipcHandlers.get(
+      DESKTOP_IPC_CHANNELS.browserCreateTab,
+    );
+    expect(captureFreeze).toBeDefined();
+
+    // 1. 非法/缺失/未知 tabId 均安全降级返回 null
+    await expect(captureFreeze?.({}, undefined)).resolves.toBeNull();
+    await expect(captureFreeze?.({}, '')).resolves.toBeNull();
+    await expect(captureFreeze?.({}, 'btab_unknown')).resolves.toBeNull();
+
+    // 2. 正常存活标签返回 dataUrl 与尺寸
+    await createTab?.(
+      {},
+      {
+        browserTabId: 'btab_freeze_ipc',
+        url: 'http://localhost:5173',
+        bounds: { x: 200, y: 60, width: 640, height: 480, visible: true },
+      },
+    );
+    const okFrame = (await captureFreeze?.({}, 'btab_freeze_ipc')) as {
+      dataUrl: string;
+      width: number;
+      height: number;
+    } | null;
+    expect(okFrame).not.toBeNull();
+    expect(okFrame?.dataUrl).toMatch(/^data:image\/(png|jpeg);base64,/);
+    expect(okFrame?.width).toBe(640);
+    expect(okFrame?.height).toBe(480);
+
+    // 3. capturePage 异常降级返回 null
+    const tabWc = mock.createdViews[0]?.webContents;
+    if (tabWc) {
+      tabWc.capturePage = () => {
+        throw new Error('capture failed synchronously');
+      };
+    }
+    await expect(captureFreeze?.({}, 'btab_freeze_ipc')).resolves.toBeNull();
+
+    // 4. WebContents 已销毁安全返回 null
+    tabWc?.destroy?.();
+    await expect(captureFreeze?.({}, 'btab_freeze_ipc')).resolves.toBeNull();
+
+    unregister();
+    windowManager.disposeAllTabs();
+  });
 });
