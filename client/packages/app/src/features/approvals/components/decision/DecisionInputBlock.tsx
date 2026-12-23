@@ -69,6 +69,12 @@ export interface DecisionInputBlockProps {
   onRemoveDraftAttachment?: (attachmentId: string) => void;
   /** 可选追加附件触发器；提供时在回复区渲染轻量回形针按钮。 */
   onAddDraftAttachment?: () => void;
+  /** 附件正在上传中（独立于 `submitPhase`，仅禁用重复上传与提交按钮）。 */
+  attachmentsUploading?: boolean;
+  /** 独立的附件上传错误提示（严禁复用 `submitPhase: 'error'`，避免点表单重试误提交无附件答案）。 */
+  attachmentError?: string | null;
+  /** 关闭附件上传错误提示回调。 */
+  onDismissAttachmentError?: () => void;
   /** 已在「只补充」模式下追加的安静评论行（保持问题打开、不唤醒 Bot）。 */
   notes?: readonly DecisionNoteEntry[];
   /** 外部受控提交阶段；省略时由组件在异步 `onSubmit` 期间自动托管。 */
@@ -88,6 +94,20 @@ export interface DecisionInputBlockProps {
   /** 复用宿主形态：`inline`（对话流卡片内，默认）或 `deck`（一叠左栏）。 */
   surfaceVariant?: 'inline' | 'deck';
   className?: string;
+}
+
+function buildDecisionSnapshotKey(
+  mode: DecisionReplyMode,
+  draftText: string,
+  selectedOptionIds: readonly string[],
+  draftAttachments: readonly DecisionAttachment[],
+): string {
+  return [
+    mode,
+    draftText,
+    selectedOptionIds.join('\u0000'),
+    draftAttachments.map((att) => att.id).join('\u0000'),
+  ].join('\u0001');
 }
 
 function AttachmentIcon({ kind }: { kind?: DecisionAttachment['kind'] }) {
@@ -127,6 +147,9 @@ export function DecisionInputBlock({
   onOpenAttachment,
   onRemoveDraftAttachment,
   onAddDraftAttachment,
+  attachmentsUploading = false,
+  attachmentError = null,
+  onDismissAttachmentError,
   notes = [],
   submitPhase: controlledPhase,
   errorMessage: controlledErrorMessage = null,
@@ -190,17 +213,26 @@ export function DecisionInputBlock({
   const errorText = controlledErrorMessage ?? internalError;
 
   const isSubmitting = phase === 'submitting';
+  const isBusy = isSubmitting || attachmentsUploading;
   const isConflict = phase === 'conflict';
   const hasOptions = options.length > 0;
   const showShortcutKeycaps =
     !multiSelect && hasOptions && shortcutsEnabled && !isConflict;
   const scopeKey = `${decisionId ?? ''}\u0000${multiSelect ? '1' : '0'}\u0000${options.map((opt) => opt.id).join('\u0000')}`;
-  const snapshotKey = [
+  const snapshotKey = buildDecisionSnapshotKey(
     mode,
     draftText,
-    selectedIds.join('\u0000'),
-    draftAttachments.map((att) => att.id).join('\u0000'),
-  ].join('\u0001');
+    selectedIds,
+    draftAttachments,
+  );
+  const activeQuickSingleOptionId =
+    !multiSelect &&
+    (phase === 'submitting' || phase === 'error') &&
+    lastQuickSubmit &&
+    lastQuickSubmit.scopeKey === scopeKey &&
+    lastQuickSubmit.snapshotKey === snapshotKey
+      ? (lastQuickSubmit.payload.selectedOptionIds[0] ?? null)
+      : null;
 
   const updateMode = useCallback(
     (nextMode: DecisionReplyMode) => {
@@ -247,15 +279,16 @@ export function DecisionInputBlock({
       options?: {
         handler?: (p: DecisionSubmitPayload) => void | Promise<void>;
         isQuickSingleSelect?: boolean;
+        quickSnapshotKey?: string;
       },
     ) => {
-      if (inFlightRef.current || isSubmitting || isConflict) return;
+      if (inFlightRef.current || isBusy || isConflict) return;
       const targetHandler = options?.handler ?? onSubmit;
       setPreselectedSingleId(null);
       if (options?.isQuickSingleSelect) {
         setLastQuickSubmit({
           scopeKey,
-          snapshotKey,
+          snapshotKey: options.quickSnapshotKey ?? snapshotKey,
           payload,
         });
       } else {
@@ -295,8 +328,8 @@ export function DecisionInputBlock({
     },
     [
       controlledPhase,
+      isBusy,
       isConflict,
-      isSubmitting,
       onSubmit,
       pick,
       scopeKey,
@@ -307,7 +340,7 @@ export function DecisionInputBlock({
 
   const handleOptionClick = useCallback(
     (option: DecisionOption) => {
-      if (option.disabled || isSubmitting || isConflict) return;
+      if (option.disabled || isBusy || isConflict) return;
 
       if (multiSelect) {
         const exists = selectedIds.includes(option.id);
@@ -336,7 +369,17 @@ export function DecisionInputBlock({
         return;
       }
 
-      updateSelected([option.id]);
+      // 单选直投不把选项永久粘滞在 `selectedOptionIds` 中：若请求失败，重试走 `lastQuickSubmit`，
+      // 而用户改写自由文本后按 Enter / 点发送绝不会静默夹带上次失败的旧选项。
+      if (selectedIds.length > 0) {
+        updateSelected([]);
+      }
+      const quickSnapshotKey = buildDecisionSnapshotKey(
+        mode,
+        draftText,
+        [],
+        draftAttachments,
+      );
       void dispatchSubmit(
         {
           mode: 'decide',
@@ -344,15 +387,15 @@ export function DecisionInputBlock({
           text: draftText.trim(),
           attachments: [...draftAttachments],
         },
-        { isQuickSingleSelect: true },
+        { isQuickSingleSelect: true, quickSnapshotKey },
       );
     },
     [
       dispatchSubmit,
       draftAttachments,
       draftText,
+      isBusy,
       isConflict,
-      isSubmitting,
       mode,
       multiSelect,
       preselectedSingleId,
@@ -372,7 +415,7 @@ export function DecisionInputBlock({
   });
 
   const handleFormSubmit = useCallback(() => {
-    if (!canSubmit || isSubmitting || isConflict) return;
+    if (!canSubmit || isBusy || isConflict) return;
     void dispatchSubmit({
       mode,
       selectedOptionIds: mode === 'note' ? [] : [...selectedIds],
@@ -384,14 +427,14 @@ export function DecisionInputBlock({
     dispatchSubmit,
     draftAttachments,
     draftText,
+    isBusy,
     isConflict,
-    isSubmitting,
     mode,
     selectedIds,
   ]);
 
   const handleRetryClick = useCallback(() => {
-    if (isSubmitting || isConflict) return;
+    if (isBusy || isConflict) return;
     const livePayload: DecisionSubmitPayload = {
       mode,
       selectedOptionIds: mode === 'note' ? [] : [...selectedIds],
@@ -408,13 +451,14 @@ export function DecisionInputBlock({
     void dispatchSubmit(retryPayload, {
       handler: onRetry ?? onSubmit,
       isQuickSingleSelect: Boolean(matchedQuickFallback),
+      quickSnapshotKey: snapshotKey,
     });
   }, [
     dispatchSubmit,
     draftAttachments,
     draftText,
+    isBusy,
     isConflict,
-    isSubmitting,
     lastQuickSubmit,
     mode,
     onRetry,
@@ -424,9 +468,9 @@ export function DecisionInputBlock({
     snapshotKey,
   ]);
 
-  // 单选 `1–9` 键盘直发：受 `shortcutsEnabled`、输入焦点、repeat、inert 保活容器与前景浮层五重保护。
+  // 单选 `1–9` 键盘直发：受 `shortcutsEnabled`、输入焦点、repeat、inert 保活容器、前景浮层、视口裁剪、`.security-surface` 与多卡仲裁保护。
   useEffect(() => {
-    if (!showShortcutKeycaps || mode !== 'decide' || isSubmitting) {
+    if (!showShortcutKeycaps || mode !== 'decide' || isBusy) {
       return;
     }
     const handleKeyDown = (event: globalThis.KeyboardEvent) => {
@@ -453,7 +497,7 @@ export function DecisionInputBlock({
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [handleOptionClick, isSubmitting, mode, options, showShortcutKeycaps]);
+  }, [handleOptionClick, isBusy, mode, options, showShortcutKeycaps]);
 
   const handleInputKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.nativeEvent.isComposing || event.repeat) return;
@@ -471,7 +515,7 @@ export function DecisionInputBlock({
       <div
         data-testid="decision-input-conflict"
         className={cn(
-          'ello-enter-morph flex flex-wrap items-center gap-2 text-[12.5px] text-muted-foreground',
+          'ello-enter-morph flex flex-wrap items-center gap-2 text-xs text-muted-foreground',
           surfaceVariant === 'inline' ? 'px-3.5 pb-3' : 'py-2',
           className,
         )}
@@ -492,7 +536,7 @@ export function DecisionInputBlock({
           </strong>
         </span>
         {conflictResolution?.decidedAtLabel && (
-          <span className="shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums">
+          <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
             {conflictResolution.decidedAtLabel}
           </span>
         )}
@@ -548,7 +592,7 @@ export function DecisionInputBlock({
                     onOpenAttachment?.(att);
                   }}
                   title={att.meta ? `${att.name} · ${att.meta}` : att.name}
-                  className="ello-press-subtle inline-flex h-[22px] max-w-full cursor-pointer items-center gap-1.5 rounded-[5px] border border-border bg-paper px-2 text-[11px] text-foreground transition-colors hover:bg-foreground/[0.045] focus-visible:outline-2 focus-visible:outline-ring"
+                  className="ello-press-subtle inline-flex h-[22px] max-w-full cursor-pointer items-center gap-1.5 rounded-[var(--radius-xs)] border border-border bg-paper px-2 text-2xs text-foreground transition-colors hover:bg-foreground/[0.045] focus-visible:outline-2 focus-visible:outline-ring"
                 >
                   <AttachmentIcon kind={att.kind} />
                   <span className="min-w-0 truncate">{att.name}</span>
@@ -574,8 +618,10 @@ export function DecisionInputBlock({
               className="flex min-w-0 flex-col gap-[5px]"
             >
               {options.map((option, index) => {
-                const isSelected = selectedIds.includes(option.id);
-                const isDisabled = Boolean(option.disabled) || isSubmitting;
+                const isSelected =
+                  selectedIds.includes(option.id) ||
+                  activeQuickSingleOptionId === option.id;
+                const isDisabled = Boolean(option.disabled) || isBusy;
                 const shortcutNumber = index < 9 ? String(index + 1) : null;
 
                 return (
@@ -591,7 +637,7 @@ export function DecisionInputBlock({
                       handleOptionClick(option);
                     }}
                     className={cn(
-                      'ello-press-subtle flex w-full min-w-0 cursor-pointer items-center gap-2.5 rounded-[8px] border text-left text-[13px] text-foreground transition-[background-color,border-color] duration-[120ms] focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-55',
+                      'ello-press-subtle flex w-full min-w-0 cursor-pointer items-center gap-2.5 rounded-[var(--radius-md)] border text-left text-sm text-foreground transition-[background-color,border-color] duration-[120ms] focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-55',
                       compactOptions
                         ? 'min-h-[32px] px-2.5 py-1'
                         : 'min-h-[36px] px-2.5 py-1.5',
@@ -605,7 +651,7 @@ export function DecisionInputBlock({
                         aria-hidden
                         data-testid={`decision-option-checkbox-${option.id}`}
                         className={cn(
-                          'inline-flex size-4 shrink-0 items-center justify-center rounded-[4px] border-[1.5px] transition-colors',
+                          'inline-flex size-4 shrink-0 items-center justify-center rounded-[var(--radius-xs)] border-[1.5px] transition-colors',
                           isSelected
                             ? 'border-primary bg-primary text-primary-foreground'
                             : 'border-input bg-paper',
@@ -619,7 +665,7 @@ export function DecisionInputBlock({
                       <kbd
                         aria-hidden
                         data-testid={`decision-option-kbd-${shortcutNumber}`}
-                        className="inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-[5px] border border-border bg-paper-inset px-1 font-mono text-[11px] leading-none font-medium text-muted-foreground tabular-nums select-none"
+                        className="inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-[var(--radius-xs)] border border-border bg-paper-inset px-1 font-mono text-2xs leading-none font-medium text-muted-foreground tabular-nums select-none"
                       >
                         {shortcutNumber}
                       </kbd>
@@ -632,7 +678,7 @@ export function DecisionInputBlock({
                     {option.recommended && (
                       <span
                         data-testid={`decision-option-recommended-${option.id}`}
-                        className="inline-flex shrink-0 items-center gap-0.5 text-[11.5px] font-medium whitespace-nowrap text-link"
+                        className="inline-flex shrink-0 items-center gap-0.5 text-2xs font-medium whitespace-nowrap text-link"
                       >
                         <Star
                           aria-hidden
@@ -656,7 +702,7 @@ export function DecisionInputBlock({
               {notes.map((entry) => (
                 <div
                   key={entry.id}
-                  className="flex min-w-0 items-start gap-1.5 text-[12px] text-muted-foreground"
+                  className="flex min-w-0 items-start gap-1.5 text-xs text-muted-foreground"
                 >
                   <MessageSquareText
                     aria-hidden
@@ -671,7 +717,7 @@ export function DecisionInputBlock({
                     {entry.text}
                   </span>
                   {entry.timestampLabel && (
-                    <span className="shrink-0 font-mono text-[11px] tabular-nums">
+                    <span className="shrink-0 font-mono text-2xs tabular-nums">
                       {entry.timestampLabel}
                     </span>
                   )}
@@ -687,7 +733,7 @@ export function DecisionInputBlock({
           role="alert"
           data-testid="decision-submit-error"
           className={cn(
-            'flex min-w-0 items-center gap-2 border-t border-border-subtle bg-paper py-1.5 text-[12px] dark:bg-[color-mix(in_srgb,var(--background)_12%,var(--paper))]',
+            'flex min-w-0 items-center gap-2 border-t border-border-subtle bg-paper py-1.5 text-xs dark:bg-[color-mix(in_srgb,var(--background)_12%,var(--paper))]',
             surfaceVariant === 'inline' ? 'px-3' : 'px-0',
           )}
         >
@@ -700,14 +746,56 @@ export function DecisionInputBlock({
           </span>
           <button
             type="button"
-            disabled={isSubmitting}
+            disabled={isBusy}
             data-testid="decision-retry-btn"
             onClick={handleRetryClick}
-            className="ello-press inline-flex h-[24px] shrink-0 cursor-pointer items-center gap-1 rounded-[6px] border border-border bg-paper px-2 text-[11.5px] font-medium whitespace-nowrap text-foreground transition-colors hover:bg-foreground/[0.045] focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
+            className="ello-press inline-flex h-[24px] shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-sm)] border border-border bg-paper px-2 text-2xs font-medium whitespace-nowrap text-foreground transition-colors hover:bg-foreground/[0.045] focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
           >
             <RotateCcw aria-hidden className="size-3 shrink-0" />
             <span>{pick({ zh: '重试', en: 'Retry' })}</span>
           </button>
+        </div>
+      )}
+
+      {attachmentError && (
+        <div
+          role="alert"
+          data-testid="decision-attachment-error"
+          className={cn(
+            'flex min-w-0 items-center gap-2 border-t border-border-subtle bg-paper py-1.5 text-xs dark:bg-[color-mix(in_srgb,var(--background)_12%,var(--paper))]',
+            surfaceVariant === 'inline' ? 'px-3' : 'px-0',
+          )}
+        >
+          <AlertCircle
+            aria-hidden
+            className="size-3.5 shrink-0 text-destructive"
+          />
+          <span className="min-w-0 flex-1 [overflow-wrap:anywhere] break-words text-destructive">
+            {attachmentError}
+          </span>
+          {onAddDraftAttachment && (
+            <button
+              type="button"
+              disabled={isBusy}
+              data-testid="decision-attachment-retry-btn"
+              onClick={onAddDraftAttachment}
+              className="ello-press inline-flex h-[24px] shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-sm)] border border-border bg-paper px-2 text-2xs font-medium whitespace-nowrap text-foreground transition-colors hover:bg-foreground/[0.045] focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
+            >
+              <Paperclip aria-hidden className="size-3 shrink-0" />
+              <span>{pick({ zh: '重新选择', en: 'Choose again' })}</span>
+            </button>
+          )}
+          {onDismissAttachmentError && (
+            <button
+              type="button"
+              data-testid="decision-attachment-error-dismiss"
+              aria-label={pick({ zh: '关闭提示', en: 'Dismiss' })}
+              onClick={onDismissAttachmentError}
+              className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-xs)] text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+            >
+              <X aria-hidden className="size-3" />
+            </button>
+          )}
         </div>
       )}
 
@@ -716,7 +804,7 @@ export function DecisionInputBlock({
           'flex min-w-0 flex-col gap-1.5 border-t border-border-subtle bg-paper dark:bg-[color-mix(in_srgb,var(--background)_12%,var(--paper))]',
           surfaceVariant === 'inline'
             ? 'px-2.5 py-2'
-            : 'mt-2 rounded-[10px] border border-border px-2.5 py-2',
+            : 'mt-2 rounded-[var(--radius-lg)] border border-border px-2.5 py-2',
         )}
       >
         {draftAttachments.length > 0 && (
@@ -728,7 +816,7 @@ export function DecisionInputBlock({
               <span
                 key={att.id}
                 data-testid={`decision-draft-attachment-${att.id}`}
-                className="ello-enter-chip inline-flex h-[22px] max-w-full items-center gap-1 rounded-[5px] border border-border bg-paper-inset/75 pr-1 pl-1.5 text-[11px] text-foreground"
+                className="ello-enter-chip inline-flex h-[22px] max-w-full items-center gap-1 rounded-[var(--radius-xs)] border border-border bg-paper-inset/75 pr-1 pl-1.5 text-2xs text-foreground"
               >
                 <button
                   type="button"
@@ -753,7 +841,7 @@ export function DecisionInputBlock({
                     onClick={() => {
                       onRemoveDraftAttachment(att.id);
                     }}
-                    className="inline-flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-[3px] text-muted-foreground hover:bg-foreground/[0.08] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-45"
+                    className="inline-flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-xs)] text-muted-foreground hover:bg-foreground/[0.08] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-45"
                   >
                     <X aria-hidden className="size-2.5" />
                   </button>
@@ -768,7 +856,7 @@ export function DecisionInputBlock({
             role="radiogroup"
             aria-label={pick({ zh: '回复模式', en: 'Reply mode' })}
             data-testid="decision-mode-switcher"
-            className="inline-flex h-[26px] shrink-0 items-center rounded-[6px] bg-paper-inset p-[2px] dark:bg-surface-expanded dark:ring-1 dark:ring-border dark:ring-inset"
+            className="inline-flex h-[26px] shrink-0 items-center rounded-[var(--radius-sm)] bg-paper-inset p-[2px] dark:bg-surface-expanded dark:ring-1 dark:ring-border dark:ring-inset"
           >
             <button
               type="button"
@@ -780,7 +868,7 @@ export function DecisionInputBlock({
                 updateMode('decide');
               }}
               className={cn(
-                'inline-flex h-[22px] cursor-pointer items-center justify-center rounded-[4px] px-2 text-[11.5px] font-medium whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed',
+                'inline-flex h-[22px] cursor-pointer items-center justify-center rounded-[var(--radius-xs)] px-2 text-2xs font-medium whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed',
                 mode === 'decide'
                   ? 'bg-paper text-foreground shadow-sm dark:bg-paper-inset'
                   : 'text-muted-foreground hover:text-foreground',
@@ -798,7 +886,7 @@ export function DecisionInputBlock({
                 updateMode('note');
               }}
               className={cn(
-                'inline-flex h-[22px] cursor-pointer items-center justify-center rounded-[4px] px-2 text-[11.5px] font-medium whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed',
+                'inline-flex h-[22px] cursor-pointer items-center justify-center rounded-[var(--radius-xs)] px-2 text-2xs font-medium whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed',
                 mode === 'note'
                   ? 'bg-paper text-foreground shadow-sm dark:bg-paper-inset'
                   : 'text-muted-foreground hover:text-foreground',
@@ -820,30 +908,34 @@ export function DecisionInputBlock({
               updateDraft(event.target.value);
             }}
             onKeyDown={handleInputKeyDown}
-            className="min-w-[100px] flex-1 bg-transparent text-[12.5px] text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-0 disabled:opacity-60"
+            className="min-w-[100px] flex-1 bg-transparent text-xs text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-0 disabled:opacity-60"
           />
 
           <div className="ml-auto flex shrink-0 items-center gap-1.5">
             {onAddDraftAttachment && (
               <button
                 type="button"
-                disabled={isSubmitting}
+                disabled={isBusy}
                 data-testid="decision-add-attachment-btn"
                 aria-label={pick({ zh: '添加附件', en: 'Add attachment' })}
                 onClick={onAddDraftAttachment}
-                className="ello-press inline-flex size-[26px] shrink-0 cursor-pointer items-center justify-center rounded-[6px] text-muted-foreground transition-colors hover:bg-foreground/[0.05] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-45"
+                className="ello-press inline-flex size-[26px] shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-sm)] text-muted-foreground transition-colors hover:bg-foreground/[0.05] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-45"
               >
-                <Paperclip aria-hidden className="size-3.5" />
+                {attachmentsUploading ? (
+                  <Loader2 aria-hidden className="size-3.5 animate-spin" />
+                ) : (
+                  <Paperclip aria-hidden className="size-3.5" />
+                )}
               </button>
             )}
 
             {mode === 'note' ? (
               <button
                 type="button"
-                disabled={!canSubmit || isSubmitting}
+                disabled={!canSubmit || isBusy}
                 data-testid="decision-submit-btn"
                 onClick={handleFormSubmit}
-                className="ello-press inline-flex h-[26px] shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-[6px] border border-border bg-paper px-2.5 text-[12px] font-medium whitespace-nowrap text-foreground transition-colors hover:bg-foreground/[0.045] focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-45"
+                className="ello-press inline-flex h-[26px] shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-[var(--radius-sm)] border border-border bg-paper px-2.5 text-xs font-medium whitespace-nowrap text-foreground transition-colors hover:bg-foreground/[0.045] focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-45"
               >
                 {isSubmitting && (
                   <Loader2
@@ -856,10 +948,10 @@ export function DecisionInputBlock({
             ) : multiSelect ? (
               <button
                 type="button"
-                disabled={!canSubmit || isSubmitting}
+                disabled={!canSubmit || isBusy}
                 data-testid="decision-submit-btn"
                 onClick={handleFormSubmit}
-                className="ello-press inline-flex h-[26px] shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-[6px] bg-primary px-2.5 text-[12px] font-medium whitespace-nowrap text-primary-foreground transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-45"
+                className="ello-press inline-flex h-[26px] shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-[var(--radius-sm)] bg-primary px-2.5 text-xs font-medium whitespace-nowrap text-primary-foreground transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-45"
               >
                 {isSubmitting && (
                   <Loader2
@@ -882,13 +974,13 @@ export function DecisionInputBlock({
             ) : (
               <button
                 type="button"
-                disabled={!canSubmit || isSubmitting}
+                disabled={!canSubmit || isBusy}
                 data-testid="decision-submit-btn"
                 aria-label={pick({ zh: '提交决定', en: 'Submit decision' })}
                 onClick={handleFormSubmit}
                 className={cn(
-                  'ello-press inline-flex size-[26px] shrink-0 cursor-pointer items-center justify-center rounded-[6px] transition-colors focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed',
-                  canSubmit && !isSubmitting
+                  'ello-press inline-flex size-[26px] shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-sm)] transition-colors focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed',
+                  canSubmit && !isBusy
                     ? 'bg-primary text-primary-foreground hover:opacity-90'
                     : 'bg-secondary text-muted-foreground opacity-70',
                 )}

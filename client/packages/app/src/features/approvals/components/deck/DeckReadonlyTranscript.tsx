@@ -19,7 +19,7 @@ import {
   type ReactNode,
 } from 'react';
 
-import type { DecisionAttachment } from '../redesign/decision-types';
+import type { DecisionAttachment } from '../decision/decision-types';
 
 import {
   resolveAnchoredTranscriptMessageIds,

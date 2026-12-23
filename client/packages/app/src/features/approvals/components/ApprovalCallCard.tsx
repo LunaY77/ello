@@ -9,12 +9,6 @@ import { Link } from 'react-router';
 
 import { actionView, BASH_DEFAULT_TIMEOUT, headline } from '../model/action';
 import {
-  extractChoiceQuestionTitle,
-  extractLinkedWorkItemId,
-  formatChoiceAnswerLabel,
-  resolveChoiceSemanticState,
-} from '../model/choice';
-import {
   extractSoulEditProposalFromInbox,
   isSoulEditInboxItem,
 } from '../model/soul-edit';
@@ -28,7 +22,7 @@ import { findApproval, useWatchApprovals } from '../model/use-approvals';
 
 import { ActionDetail } from './ActionDetail';
 import { AnswerButtons } from './AnswerButtons';
-import { NeedsYouInlinePrompt } from './NeedsYouInlinePrompt';
+import { LiveDecisionCard } from './decision';
 import { ResultBlock } from './ResultBlock';
 import { SoulEditProposalCard } from './SoulEditProposalCard';
 import { StatusBadge } from './StatusBadge';
@@ -37,7 +31,6 @@ import { CollapsibleRegion } from '@/components/motion';
 import { paths } from '@/config/paths';
 import { useI18n } from '@/hooks/use-i18n';
 import type { InboxItem } from '@/lib/api';
-import { useSelectedItemId } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 import { channelName, timeOfDay } from '@/utils/format';
 
@@ -45,10 +38,20 @@ export function ApprovalCallCard({
   approvalId,
   tool,
   args,
+  workItemTitle,
+  highlighted = false,
+  shortcutsAllowed,
 }: {
   approvalId: string;
   tool: string;
   args: string;
+  workItemTitle?: string | null;
+  highlighted?: boolean;
+  /**
+   * 由外层 `Transcript` 传入的单卡快捷键归属权（确保同会话多张待决决策卡仅最新可视卡持有 `1–9`）；
+   * 独立渲染省略时按 `lists.pending` 状态 Fail-Closed + 同会话最新待决项自仲裁。
+   */
+  shortcutsAllowed?: boolean;
 }) {
   const { t, pick } = useI18n();
   const lists = useWatchApprovals();
@@ -103,7 +106,58 @@ export function ApprovalCallCard({
       </div>
     );
   }
-  return <Card approval={approval} tool={tool} args={args} />;
+  // 安全互斥 Fail-Closed：待处理审批列表未就绪前默认禁用 `1–9`，
+  // 同会话存在任一高危授权或浏览器人工接管（.security-surface）时同步隐藏键帽并禁键。
+  const pendingListReady = lists.pending.status === 'ready';
+  const hasPendingSecuritySurfaceInSession = lists.pending.items.some(
+    (item) =>
+      item.state === 'pending' &&
+      item.session_id === approval.session_id &&
+      (item.kind === 'cmd' ||
+        item.kind === 'browser_write' ||
+        item.kind === 'computer_foreground' ||
+        item.kind === 'browser_handoff'),
+  );
+  // 独立渲染（未由 Transcript 显式裁决归属）时，仅允许同会话最新一条 pending choice 持有 1–9 键帽
+  let standaloneLatestChoiceAllowed = true;
+  if (
+    shortcutsAllowed === undefined &&
+    pendingListReady &&
+    approval.kind === 'choice' &&
+    approval.state === 'pending'
+  ) {
+    const sameSessionChoices = lists.pending.items.filter(
+      (item) =>
+        item.state === 'pending' &&
+        item.kind === 'choice' &&
+        item.session_id === approval.session_id,
+    );
+    if (sameSessionChoices.length > 1) {
+      const latestChoice = sameSessionChoices.reduce((latest, cur) => {
+        const latestMs = Date.parse(latest.created_at);
+        const curMs = Date.parse(cur.created_at);
+        if (Number.isFinite(curMs) && Number.isFinite(latestMs)) {
+          return curMs >= latestMs ? cur : latest;
+        }
+        return cur;
+      });
+      standaloneLatestChoiceAllowed = latestChoice.id === approval.id;
+    }
+  }
+  const shortcutsEnabled =
+    pendingListReady &&
+    !hasPendingSecuritySurfaceInSession &&
+    (shortcutsAllowed ?? standaloneLatestChoiceAllowed);
+  return (
+    <Card
+      approval={approval}
+      tool={tool}
+      args={args}
+      shortcutsEnabled={shortcutsEnabled}
+      workItemTitle={workItemTitle}
+      highlighted={highlighted}
+    />
+  );
 }
 
 /**
@@ -127,15 +181,20 @@ function Card({
   approval,
   tool,
   args,
+  shortcutsEnabled,
+  workItemTitle,
+  highlighted,
 }: {
   approval: InboxItem;
   tool: string;
   args: string;
+  shortcutsEnabled: boolean;
+  workItemTitle?: string | null;
+  highlighted: boolean;
 }) {
   const { locale, t, pick } = useI18n();
   const [open, setOpen] = useState(false);
   const [resolvedElsewhere, setResolvedElsewhere] = useState(false);
-  const selectedItemId = useSelectedItemId();
   const id = useId();
   const view = actionView(
     approvalToolOf(approval) || tool,
@@ -154,22 +213,17 @@ function Card({
     );
   }
 
-  // 所有决策类（kind === 'choice'，含显式关联与自动建单的工作项）统一收口为极简单行
-  // NeedsYouInlinePrompt，按四态解耦展示，点击 100% 路由至右侧栏 ItemDetailView。
+  // 所有决策类（kind === 'choice'，含显式关联与自动建单的工作项）统一渲染方案 A 原位决策卡；
+  // 显式绑定 `key={approval.id}` 彻底隔离跨决策项的草稿、错误态与幂等键。
   if (approval.kind === 'choice') {
-    const payload = approval.payload as Record<string, unknown>;
-    const choiceTitle = extractChoiceQuestionTitle(approval, titleText);
-    const linkedItemId = extractLinkedWorkItemId(payload);
-    const semanticState = resolveChoiceSemanticState(approval, status);
-    const resolvedAnswer = formatChoiceAnswerLabel(approval, status, locale);
     return (
-      <NeedsYouInlinePrompt
-        itemId={linkedItemId}
-        inboxId={approval.id}
-        title={choiceTitle}
-        resolvedAnswer={resolvedAnswer}
-        semanticState={semanticState}
-        active={Boolean(linkedItemId && selectedItemId === linkedItemId)}
+      <LiveDecisionCard
+        key={approval.id}
+        approval={approval}
+        fallbackTitle={titleText}
+        shortcutsEnabled={shortcutsEnabled}
+        workItemTitle={workItemTitle}
+        highlighted={highlighted}
       />
     );
   }

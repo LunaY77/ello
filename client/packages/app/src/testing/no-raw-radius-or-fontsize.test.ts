@@ -38,7 +38,6 @@ const RAW_PIXEL_RATCHET_MAX: Readonly<Record<string, number>> = {
   'features/approvals/components/ActionPrimitives.tsx': 4,
   'features/approvals/components/AnswerButtons.tsx': 5,
   'features/approvals/components/ApprovalCallCard.tsx': 11,
-  'features/approvals/components/NeedsYouInlinePrompt.tsx': 15,
   'features/approvals/components/SoulEditProposalCard.tsx': 15,
   'features/code-review/components/CodeBrowserPanel.tsx': 3,
   'features/code-review/components/CodeTreeDrawer.tsx': 13,

@@ -11,7 +11,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DecisionInputBlock,
   InSessionDecisionCard,
-  InSessionDecisionStrip,
   ScrolledAwayDecisionPill,
   SessionTasksBar,
   type DecisionAttachment,
@@ -33,7 +32,7 @@ const SAMPLE_OPTIONS: readonly DecisionOption[] = [
   },
 ];
 
-describe('Redesign/03-SessionDecision', () => {
+describe('Approvals/InSessionDecision', () => {
   beforeEach(() => {
     getPrefsActions().setLocale('zh-CN');
   });
@@ -93,11 +92,11 @@ describe('Redesign/03-SessionDecision', () => {
     });
   });
 
-  it('hides 1–9 keycaps and disables numeric shortcuts when pending command approval disables shortcuts', async () => {
+  it('hides 1–9 keycaps and disables numeric shortcuts when pending command approval disables shortcuts or .security-surface is visible', async () => {
     const user = userEvent.setup();
     const onSubmit = vi.fn();
 
-    render(
+    const { rerender } = render(
       <InSessionDecisionCard
         question="发布后是否同步向团队飞书群发更新公告？"
         options={SAMPLE_OPTIONS}
@@ -122,6 +121,24 @@ describe('Redesign/03-SessionDecision', () => {
       text: '',
       attachments: [],
     });
+
+    // Defense-in-depth: even if shortcutsEnabled is true, visible .security-surface blocks 1–9 keyboard shortcuts
+    onSubmit.mockClear();
+    rerender(
+      <div>
+        <section className="security-surface" data-security-surface="true">
+          Command approval
+        </section>
+        <InSessionDecisionCard
+          question="发布后是否同步向团队飞书群发更新公告？"
+          options={SAMPLE_OPTIONS}
+          shortcutsEnabled
+          onSubmit={onSubmit}
+        />
+      </div>,
+    );
+    await user.keyboard('1');
+    expect(onSubmit).not.toHaveBeenCalled();
   });
 
   it('supports multi-select checkboxes, confirm button count, and optional note without numeric keycaps', async () => {
@@ -527,45 +544,63 @@ describe('Redesign/03-SessionDecision', () => {
     expect(receipt).toHaveTextContent('挪到 1 月');
   });
 
-  it('renders Scheme B strip, converged states, and scrolled-away jump pill cleanly', async () => {
+  it('renders converged states (superseded/voided/mixed), detail button variant, and scrolled-away jump pill cleanly', async () => {
     const user = userEvent.setup();
     const onOpenDeck = vi.fn();
+    const onOpenSuperseded = vi.fn();
     const onJump = vi.fn();
 
     render(
       <div>
-        <InSessionDecisionStrip
-          question="设置页改版放 12 月还是 1 月？"
-          optionCount={2}
-          waitLabel="40m"
+        <InSessionDecisionCard
+          question="是否合入本次方案 A 决策卡？"
+          options={SAMPLE_OPTIONS}
+          openDeckVariant="detail"
           onOpenDeck={onOpenDeck}
         />
         <InSessionDecisionCard
           question="已取代问题"
           state="superseded"
           supersededItems={[
-            { id: 's1', question: '旧提问 A', state: 'superseded' },
+            {
+              id: 's1',
+              question: '旧提问 A',
+              state: 'superseded',
+              workItemId: 'wi_1',
+            },
+            {
+              id: 's2',
+              question: '已作废旧提问 B',
+              state: 'voided',
+              workItemId: 'wi_1',
+            },
           ]}
+          onOpenSupersededItem={onOpenSuperseded}
         />
         <InSessionDecisionCard question="作废提问" state="voided" />
         <ScrolledAwayDecisionPill count={2} onJump={onJump} />
       </div>,
     );
 
-    expect(screen.getByTestId('decision-strip-meta')).toHaveTextContent(
-      '2 项 · 40m',
-    );
-    const stripButton = screen.getByTestId('in-session-decision-strip');
-    expect(stripButton.querySelector('div')).toBeNull();
-    await user.click(stripButton);
+    const openDetailBtn = screen.getByTestId('decision-card-open-deck');
+    expect(openDetailBtn).toHaveTextContent('打开详情');
+    await user.click(openDetailBtn);
     expect(onOpenDeck).toHaveBeenCalledTimes(1);
 
-    // Superseded fold row never mislabels as Answered
+    // Mixed superseded + voided fold row never mislabels as Answered
     const supersededToggle = screen.getByTestId(
       'in-session-decision-superseded-toggle',
     );
-    expect(supersededToggle).toHaveTextContent('1 条旧提问已被取代');
+    expect(supersededToggle).toHaveTextContent('2 条旧提问已取代或作废');
     expect(supersededToggle).not.toHaveTextContent('已答复');
+    await user.click(supersededToggle);
+    await user.click(screen.getByText('旧提问 A'));
+    expect(onOpenSuperseded).toHaveBeenCalledWith({
+      id: 's1',
+      question: '旧提问 A',
+      state: 'superseded',
+      workItemId: 'wi_1',
+    });
 
     expect(screen.getByTestId('in-session-decision-voided')).toHaveTextContent(
       '已作废 · 作废提问',
@@ -663,12 +698,6 @@ describe('Redesign/03-SessionDecision', () => {
           defaultSelectedOptionIds={['a', 'b']}
           onOpenDeck={vi.fn()}
         />
-        <InSessionDecisionStrip
-          question="Ship settings overhaul in Dec or Jan?"
-          optionCount={2}
-          waitLabel="40m"
-          onOpenDeck={vi.fn()}
-        />
         <ScrolledAwayDecisionPill count={1} onJump={vi.fn()} />
       </div>,
     );
@@ -697,11 +726,94 @@ describe('Redesign/03-SessionDecision', () => {
     expect(screen.getByTestId('decision-submit-btn')).toHaveTextContent(
       'Confirm (2)',
     );
-    expect(screen.getByTestId('in-session-decision-strip')).toHaveTextContent(
-      'Decide',
-    );
     expect(screen.getByTestId('scrolled-away-decision-pill')).toHaveTextContent(
       '1 waiting · Jump to question',
     );
+  });
+
+  it('does not smuggle a previously failed single-select option when the user switches to free-text submission', async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('503'))
+      .mockResolvedValueOnce(undefined);
+
+    render(
+      <DecisionInputBlock
+        decisionId="dec-single-sticky"
+        options={SAMPLE_OPTIONS}
+        onSubmit={onSubmit}
+      />,
+    );
+
+    // 1. Quick single-select fails -> Retry would replay opt-jan, option shows temporary active highlight
+    await user.click(screen.getByTestId('decision-option-opt-jan'));
+    await waitFor(() => {
+      expect(screen.getByTestId('decision-submit-error')).toBeInTheDocument();
+    });
+    expect(screen.getByTestId('decision-option-opt-jan')).toHaveAttribute(
+      'data-selected',
+      'true',
+    );
+
+    // 2. User changes mind, types free-text decision, and hits Enter -> MUST NOT carry opt-jan
+    const input = screen.getByTestId('decision-reply-input');
+    await user.type(input, '直接改用自定义方案 C{Enter}');
+
+    await waitFor(() => {
+      expect(onSubmit).toHaveBeenCalledTimes(2);
+    });
+    expect(onSubmit).toHaveBeenLastCalledWith({
+      mode: 'decide',
+      selectedOptionIds: [],
+      text: '直接改用自定义方案 C',
+      attachments: [],
+    });
+  });
+
+  it('keeps attachment upload error isolated from form submit retry and arbitrates 1–9 shortcuts to the latest mounted card', async () => {
+    const user = userEvent.setup();
+    const onSubmitOld = vi.fn();
+    const onSubmitNew = vi.fn();
+    const onAddAttachment = vi.fn();
+
+    render(
+      <div>
+        <DecisionInputBlock
+          decisionId="dec-older"
+          options={SAMPLE_OPTIONS}
+          shortcutsEnabled
+          attachmentError="附件上传失败（500）"
+          onAddDraftAttachment={onAddAttachment}
+          onSubmit={onSubmitOld}
+        />
+        <DecisionInputBlock
+          decisionId="dec-newer"
+          options={SAMPLE_OPTIONS}
+          shortcutsEnabled
+          onSubmit={onSubmitNew}
+        />
+      </div>,
+    );
+
+    // Upload error renders dedicated banner without form retry button
+    expect(screen.getByTestId('decision-attachment-error')).toHaveTextContent(
+      '附件上传失败（500）',
+    );
+    expect(screen.queryByTestId('decision-retry-btn')).toBeNull();
+    await user.click(screen.getByTestId('decision-attachment-retry-btn'));
+    expect(onAddAttachment).toHaveBeenCalledTimes(1);
+    expect(onSubmitOld).not.toHaveBeenCalled();
+
+    // Pressing "1" routes ONLY to the latest card, never the older mounted card
+    await user.keyboard('1');
+    expect(onSubmitOld).not.toHaveBeenCalled();
+    expect(onSubmitNew).toHaveBeenCalledTimes(1);
+    expect(onSubmitNew).toHaveBeenLastCalledWith({
+      mode: 'decide',
+      selectedOptionIds: ['opt-jan'],
+      text: '',
+      attachments: [],
+    });
   });
 });

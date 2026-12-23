@@ -72,7 +72,6 @@ export interface ComposerFooterBarProps {
  * C13 底部可交互工作目录/分支条（统一收口 C08 冷启动条）：
  * - 零首帧闪烁守卫（`projectsPending && !hasProjectsData` 不渲染 0 项目 CTA）；
  * - `projects.length === 0` 时独立可用（即使上方 Composer 因 0 Bot 被禁用），且运行中仍保留 Steer/Queue 切换入口；
- * - 响应 `ello:open-worktree-picker` 事件（供 CodeBrowserPanel 空态「绑定工作目录」按钮直达）；
  * - `projects.length > 0` 时左侧 `260px` Popover 切换 Project + Worktree，`320px` 窄屏自动隐藏项目名与空闲提示不挤爆。
  */
 export function ComposerFooterBar({
@@ -122,21 +121,6 @@ export function ComposerFooterBar({
       setOpen(false);
     }
   }, [paneActive]);
-
-  useEffect(() => {
-    const handleOpenPicker = () => {
-      if (!paneActive) return;
-      if (projects.length === 0) {
-        getOverlaysActions().openDialog('add-project');
-        return;
-      }
-      setOpen(true);
-    };
-    window.addEventListener('ello:open-worktree-picker', handleOpenPicker);
-    return () => {
-      window.removeEventListener('ello:open-worktree-picker', handleOpenPicker);
-    };
-  }, [paneActive, projects.length]);
 
   const handleStopClick = (event: MouseEvent<HTMLButtonElement>) => {
     if (event.detail > 1) return;

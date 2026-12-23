@@ -1,15 +1,5 @@
 export { ApprovalCallCard } from './components/ApprovalCallCard';
 export {
-  NeedsYouComposerDockStrip,
-  NeedsYouInlinePrompt,
-  SupersededChoicesFoldRow,
-  type DockedNeedsYouItem,
-  type NeedsYouComposerDockStripProps,
-  type NeedsYouInlinePromptProps,
-  type SupersededChoiceEntry,
-  type SupersededChoicesFoldRowProps,
-} from './components/NeedsYouInlinePrompt';
-export {
   SoulEditProposalCard,
   type SoulEditProposalCardProps,
 } from './components/SoulEditProposalCard';
@@ -97,14 +87,16 @@ export {
 export {
   DecisionInputBlock,
   InSessionDecisionCard,
-  InSessionDecisionStrip,
+  LiveDecisionCard,
   ScrolledAwayDecisionPill,
   SessionTasksBar,
   canDecisionRootHandleShortcuts,
   canSubmitDecisionForm,
   formatSelectedOptionLabels,
   isEditableKeyboardTarget,
+  openWorkItemDetailInSidebar,
   partitionSessionTasks,
+  resolveWorkItemTarget,
   type DecisionAttachment,
   type DecisionConflictResolution,
   type DecisionInputBlockProps,
@@ -116,9 +108,9 @@ export {
   type DecisionSubmitPhase,
   type DecisionSupersededItem,
   type InSessionDecisionCardProps,
-  type InSessionDecisionStripProps,
+  type LiveDecisionCardProps,
   type ScrolledAwayDecisionPillProps,
   type SessionTaskEntry,
   type SessionTasksBarProps,
   type SessionTaskStatus,
-} from './components/redesign';
+} from './components/decision';
