@@ -3,6 +3,7 @@ export {
   type LiveUsageSectionProps,
 } from './components/LiveUsageSection';
 export type {
+  UsageBotAvatarLookup,
   UsageBotItem,
   UsageBotOption,
   UsageBreakdownTab,
@@ -49,6 +50,7 @@ export {
   sanitizeFiniteNumber,
   sanitizeNonNegativeInt,
   sanitizeNonNegativeNumber,
+  sanitizeUsageAvatarRef,
   sanitizeUsd,
   USAGE_SECTION_WINDOWS,
   usageBotRankFill,
@@ -86,6 +88,7 @@ export {
   filterUsageSectionReport,
   hasActiveUsageSectionFilters,
   isUsageSectionReportEmpty,
+  lookupBotAvatar,
   mergeUsageBotOptions,
   normalizeUsageWindow,
   resolveBotFilterOptions,

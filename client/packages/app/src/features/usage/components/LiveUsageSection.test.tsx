@@ -1,4 +1,10 @@
-import { cleanup, screen, waitFor, within } from '@testing-library/react';
+import {
+  cleanup,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -645,5 +651,200 @@ describe('LiveUsageSection (live GET /v1/usage wiring tests)', () => {
       );
     });
     expect(callCount).toBe(2);
+  });
+
+  it('disables refresh during initial loading and guards rapid double-clicks without aborting in-flight refresh', async () => {
+    const backend = new FakeBackend();
+    const initialDeferred = createDeferred<Response>();
+    const refreshDeferred = createDeferred<Response>();
+    let usageCalls = 0;
+    let refreshAborted = false;
+
+    const { shell } = createInstrumentedShell(
+      backend,
+      ({ method, url, signal }) => {
+        if (method !== 'GET' || url.pathname !== '/v1/usage') return null;
+        usageCalls += 1;
+        if (usageCalls === 1) {
+          return initialDeferred.promise;
+        }
+        if (usageCalls === 2) {
+          signal?.addEventListener(
+            'abort',
+            () => {
+              refreshAborted = true;
+            },
+            { once: true },
+          );
+          return refreshDeferred.promise;
+        }
+        return Promise.resolve(
+          jsonResponse(
+            makeLivePayload({
+              window: '30d',
+              cost_usd_est: 33.33,
+              total_tokens: 3_330_000,
+            }),
+          ),
+        );
+      },
+    );
+
+    renderWithProviders(<LiveUsageSection />, { shell });
+
+    // 首次加载骨架期间刷新按钮必须禁用
+    await waitFor(() => {
+      expect(screen.getByTestId('usage-section-loading')).toBeInTheDocument();
+    });
+    const refreshBtn = screen.getByTestId('usage-section-refresh');
+    expect(refreshBtn).toBeDisabled();
+    expect(refreshBtn).toHaveAttribute('aria-busy', 'true');
+    fireEvent.click(refreshBtn);
+    expect(usageCalls).toBe(1);
+
+    // 首次加载完成
+    initialDeferred.resolve(
+      jsonResponse(
+        makeLivePayload({
+          window: '30d',
+          cost_usd_est: 10.0,
+          total_tokens: 1_000_000,
+        }),
+      ),
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('usage-section-kpi-cost')).toHaveTextContent(
+        '$10.00',
+      );
+    });
+    expect(refreshBtn).not.toBeDisabled();
+
+    // 同 tick 连续触发两次点击（在 React 重渲染 disabled 前）：只允许派发 1 次刷新且不得中止在途请求
+    fireEvent.click(refreshBtn);
+    fireEvent.click(refreshBtn);
+    expect(usageCalls).toBe(2);
+    expect(refreshAborted).toBe(false);
+
+    refreshDeferred.resolve(
+      jsonResponse(
+        makeLivePayload({
+          window: '30d',
+          cost_usd_est: 20.0,
+          total_tokens: 2_000_000,
+        }),
+      ),
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('usage-section-kpi-cost')).toHaveTextContent(
+        '$20.00',
+      );
+    });
+    expect(refreshAborted).toBe(false);
+
+    // 刷新完成后允许再次手动刷新
+    await waitFor(() => {
+      expect(refreshBtn).not.toBeDisabled();
+    });
+    fireEvent.click(refreshBtn);
+    await waitFor(() => {
+      expect(screen.getByTestId('usage-section-kpi-cost')).toHaveTextContent(
+        '$33.33',
+      );
+    });
+    expect(usageCalls).toBe(3);
+  });
+
+  it('handles prototype-chain bot_id safely and strips malicious SVG/javascript avatar_ref in rendered DOM', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const svgPayload =
+      'data:image/svg+xml;base64,PHN2ZyBvbmxvYWQ9YWxlcnQoMSk+PC9zdmc+';
+
+    if (backend.bots[0]) {
+      backend.bots[0].id = 'toString';
+      backend.bots[0].name = 'ProtoSafeBot';
+      backend.bots[0].avatar_ref = svgPayload;
+    }
+    if (backend.bots[1]) {
+      backend.bots[1].id = 'constructor';
+      backend.bots[1].name = 'JsAvatarBot';
+      backend.bots[1].avatar_ref = 'javascript:alert(1)';
+    }
+
+    const { shell } = createInstrumentedShell(backend, ({ method, url }) => {
+      if (method !== 'GET' || url.pathname !== '/v1/usage') return null;
+      return Promise.resolve(
+        jsonResponse(
+          makeLivePayload({
+            window: '30d',
+            by_bot: [
+              {
+                bot_id: 'toString',
+                bot_name: '@ProtoSafeBot',
+                session_count: 3,
+                run_count: 9,
+                input_tokens: 100_000,
+                output_tokens: 50_000,
+                cache_read_tokens: 150_000,
+                cache_write_tokens: 20_000,
+                total_tokens: 320_000,
+                cost_usd_est: 2.5,
+                cache_savings_usd_est: 0.5,
+              },
+              {
+                bot_id: 'constructor',
+                bot_name: 'JsAvatarBot',
+                session_count: 2,
+                run_count: 6,
+                input_tokens: 80_000,
+                output_tokens: 40_000,
+                cache_read_tokens: 100_000,
+                cache_write_tokens: 10_000,
+                total_tokens: 230_000,
+                cost_usd_est: 1.5,
+                cache_savings_usd_est: 0.3,
+              },
+              {
+                bot_id: '__proto__',
+                bot_name: 'ProtoKeyBot',
+                session_count: 1,
+                run_count: 3,
+                input_tokens: 50_000,
+                output_tokens: 20_000,
+                cache_read_tokens: 30_000,
+                cache_write_tokens: 5_000,
+                total_tokens: 105_000,
+                cost_usd_est: 0.8,
+                cache_savings_usd_est: 0.1,
+              },
+            ],
+          }),
+        ),
+      );
+    });
+
+    const { container } = renderWithProviders(<LiveUsageSection />, { shell });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('usage-bot-row-toString')).toBeInTheDocument();
+    });
+    expect(screen.getByTestId('usage-bot-row-constructor')).toBeInTheDocument();
+    expect(screen.getByTestId('usage-bot-row-__proto__')).toBeInTheDocument();
+
+    // 打开 Bot 下拉菜单，确认卡片与浮层 DOM 均绝无 SVG DataURL 或 javascript: 图片载荷
+    await user.click(screen.getByTestId('usage-section-bot-filter'));
+    expect(
+      await screen.findByRole('menuitem', { name: 'ProtoSafeBot' }),
+    ).toBeInTheDocument();
+
+    const imgs = [
+      ...container.querySelectorAll('img'),
+      ...document.body.querySelectorAll('img'),
+    ];
+    for (const img of imgs) {
+      const src = img.getAttribute('src') ?? '';
+      expect(src).not.toMatch(/^data:image\/svg\+xml/i);
+      expect(src).not.toMatch(/^javascript:/i);
+    }
   });
 });

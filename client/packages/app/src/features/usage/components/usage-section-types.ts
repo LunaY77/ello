@@ -199,6 +199,11 @@ export interface UsageChartGeometry {
   readonly xTickIndices: readonly number[];
 }
 
+/** Bot 头像查找表：支持原型安全的 `ReadonlyMap` 与普通只读记录对象。 */
+export type UsageBotAvatarLookup =
+  | ReadonlyMap<string, string | null | undefined>
+  | Readonly<Record<string, string | null | undefined>>;
+
 /** `UsageSection` 主面板 Props。 */
 export interface UsageSectionProps {
   /** 已适配的用量报告视图模型（与 `apiReport` 二选一；同时传入时优先消费 `report`）。 */
@@ -206,7 +211,7 @@ export interface UsageSectionProps {
   /** 原始后端 `GET /v1/usage` 响应载荷（自动经 `adaptUsageApiReport` 无损转换）。 */
   readonly apiReport?: UsageReportWithModels | null;
   /** 可选 Bot 头像映射表（用于为原始 `apiReport.by_bot` 补全头像）。 */
-  readonly botAvatars?: Readonly<Record<string, string | null | undefined>>;
+  readonly botAvatars?: UsageBotAvatarLookup;
   /** 下拉筛选中的可选 Bot 列表（省略时自动从 `report.byBot` 推导）。 */
   readonly bots?: readonly UsageBotOption[];
   /** 受控时间窗口（默认 `'30d'`）。 */

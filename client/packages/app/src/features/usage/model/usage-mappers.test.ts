@@ -8,9 +8,11 @@ import {
   filterUsageSectionReport,
   hasActiveUsageSectionFilters,
   isUsageSectionReportEmpty,
+  lookupBotAvatar,
   mergeUsageBotOptions,
   normalizeUsageWindow,
   resolveBotFilterOptions,
+  sanitizeUsageAvatarRef,
 } from './usage-mappers';
 
 import type { UsageReportWithModels } from '@/lib/api';
@@ -233,10 +235,10 @@ describe('usage-mappers (pure Node logic)', () => {
       { id: 'bot-2', avatar_ref: null },
       { id: '   ', avatar_ref: 'preset:ignored' },
     ]);
-    expect(avatarMap).toEqual({
-      'bot-1': 'preset:lead',
-      'bot-2': null,
-    });
+    expect(avatarMap).toBeInstanceOf(Map);
+    expect(avatarMap.get('bot-1')).toBe('preset:lead');
+    expect(avatarMap.get('bot-2')).toBeNull();
+    expect(avatarMap.size).toBe(2);
 
     const merged = mergeUsageBotOptions(
       [
@@ -412,5 +414,144 @@ describe('usage-mappers (pure Node logic)', () => {
     expect(isUsageSectionReportEmpty(createEmptyUsageSectionReport())).toBe(
       true,
     );
+  });
+
+  it('guards prototype-chain keys (__proto__/toString/constructor) and trims bot_id consistently', () => {
+    const avatarMap = buildBotAvatarMap([
+      { id: '__proto__', avatar_ref: 'preset:lead' },
+      { id: '  bot-trim  ', avatar_ref: 'preset:fox' },
+      { id: 'toString', avatar_ref: 'preset:owl' },
+    ]);
+
+    expect(avatarMap.get('__proto__')).toBe('preset:lead');
+    expect(avatarMap.get('bot-trim')).toBe('preset:fox');
+    expect(avatarMap.get('toString')).toBe('preset:owl');
+
+    // 普通空对象查找原型链属性必须安全返回 null，绝不泄露 Object.prototype 方法
+    const plainAvatars: Record<string, string> = {
+      'bot-trim': 'preset:fox',
+    };
+    expect(lookupBotAvatar(plainAvatars, 'toString')).toBeNull();
+    expect(lookupBotAvatar(plainAvatars, 'constructor')).toBeNull();
+    expect(lookupBotAvatar(plainAvatars, 'valueOf')).toBeNull();
+    expect(lookupBotAvatar(plainAvatars, '__proto__')).toBeNull();
+    expect(lookupBotAvatar(plainAvatars, '  bot-trim  ')).toBe('preset:fox');
+
+    const payload: UsageReportWithModels = {
+      ...buildApiPayload(),
+      by_bot: [
+        {
+          bot_id: 'toString',
+          bot_name: 'ToStringBot',
+          session_count: 1,
+          run_count: 2,
+          input_tokens: 100,
+          output_tokens: 50,
+          cache_read_tokens: 0,
+          cache_write_tokens: 0,
+          total_tokens: 150,
+          cost_usd_est: 0.1,
+          cache_savings_usd_est: 0,
+        },
+        {
+          bot_id: 'constructor',
+          bot_name: 'ConstructorBot',
+          session_count: 1,
+          run_count: 2,
+          input_tokens: 100,
+          output_tokens: 50,
+          cache_read_tokens: 0,
+          cache_write_tokens: 0,
+          total_tokens: 150,
+          cost_usd_est: 0.1,
+          cache_savings_usd_est: 0,
+        },
+        {
+          bot_id: '  bot-trim  ',
+          bot_name: 'TrimmedBot',
+          session_count: 1,
+          run_count: 2,
+          input_tokens: 100,
+          output_tokens: 50,
+          cache_read_tokens: 0,
+          cache_write_tokens: 0,
+          total_tokens: 150,
+          cost_usd_est: 0.1,
+          cache_savings_usd_est: 0,
+        },
+      ],
+    };
+
+    const adaptedFromPlain = adaptUsageApiReport(payload, {
+      botAvatars: plainAvatars,
+    });
+    expect(adaptedFromPlain.byBot[0]?.avatar).toBeNull();
+    expect(adaptedFromPlain.byBot[1]?.avatar).toBeNull();
+    expect(adaptedFromPlain.byBot[2]?.botId).toBe('bot-trim');
+    expect(adaptedFromPlain.byBot[2]?.avatar).toBe('preset:fox');
+
+    const adaptedFromMap = adaptUsageApiReport(payload, {
+      botAvatars: avatarMap,
+    });
+    expect(adaptedFromMap.byBot[0]?.avatar).toBe('preset:owl');
+    expect(adaptedFromMap.byBot[1]?.avatar).toBeNull();
+    expect(adaptedFromMap.byBot[2]?.avatar).toBe('preset:fox');
+  });
+
+  it('sanitizes avatar_ref across all mappers and blocks SVG DataURL, javascript:, public HTTP, userinfo, and control chars', () => {
+    const svgPayload =
+      'data:image/svg+xml;base64,PHN2ZyBvbmxvYWQ9YWxlcnQoMSk+PC9zdmc+';
+    expect(sanitizeUsageAvatarRef(svgPayload)).toBeNull();
+    expect(sanitizeUsageAvatarRef('javascript:alert(1)')).toBeNull();
+    expect(sanitizeUsageAvatarRef('http://evil.example.com/a.png')).toBeNull();
+    expect(
+      sanitizeUsageAvatarRef('https://user:pass@cdn.example.com/a.png'),
+    ).toBeNull();
+    expect(sanitizeUsageAvatarRef('/../secret/avatar.png')).toBeNull();
+    expect(sanitizeUsageAvatarRef('preset:lead\n')).toBeNull();
+    expect(
+      sanitizeUsageAvatarRef('https://cdn.example.com/a\r\nb.png'),
+    ).toBeNull();
+    expect(sanitizeUsageAvatarRef(12345)).toBeNull();
+
+    // 放行受控预设、安全位图 DataURL、HTTPS、回环 HTTP 与安全站内相对位图路径
+    expect(sanitizeUsageAvatarRef('preset:lead')).toBe('preset:lead');
+    expect(sanitizeUsageAvatarRef('data:image/png;base64,iVBORw0KGgo=')).toBe(
+      'data:image/png;base64,iVBORw0KGgo=',
+    );
+    expect(sanitizeUsageAvatarRef('https://cdn.example.com/bot.webp')).toBe(
+      'https://cdn.example.com/bot.webp',
+    );
+    expect(sanitizeUsageAvatarRef('http://127.0.0.1:8765/bot.png')).toBe(
+      'http://127.0.0.1:8765/bot.png',
+    );
+    expect(sanitizeUsageAvatarRef('/assets/avatar.png')).toBe(
+      '/assets/avatar.png',
+    );
+
+    const safeMap = buildBotAvatarMap([
+      { id: 'bot-svg', avatar_ref: svgPayload },
+      { id: 'bot-js', avatar_ref: 'javascript:alert(1)' },
+      { id: 'bot-ok', avatar_ref: 'preset:fox' },
+    ]);
+    expect(safeMap.get('bot-svg')).toBeNull();
+    expect(safeMap.get('bot-js')).toBeNull();
+    expect(safeMap.get('bot-ok')).toBe('preset:fox');
+
+    const merged = mergeUsageBotOptions(
+      [{ id: 'bot-svg', name: 'SvgBot', avatar_ref: svgPayload }],
+      [],
+      [{ id: 'bot-js', name: 'JsBot', avatar: 'javascript:alert(1)' }],
+    );
+    expect(merged).toEqual([
+      { id: 'bot-svg', name: 'SvgBot', avatar: null },
+      { id: 'bot-js', name: 'JsBot', avatar: null },
+    ]);
+
+    const resolved = resolveBotFilterOptions(
+      [{ id: 'bot-svg', name: 'SvgBot', avatar: svgPayload }],
+      [],
+    );
+    expect(resolved[0]?.avatar).toBeNull();
   });
 });

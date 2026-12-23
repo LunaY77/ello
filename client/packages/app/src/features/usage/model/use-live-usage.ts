@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type {
   UsageBotOption,
@@ -109,14 +109,36 @@ export function useLiveUsage(
     session,
     items: [],
   });
+  const refreshInFlightRef = useRef(false);
+  const refreshEpochRef = useRef(0);
+  const prevReadySessionRef = useRef<ConnectionSession | null>(session);
+
+  // 切换到另一台有效主机连接时，复位前主机选中的 botFilter，避免首帧带着前主机 bot_id 落入空态
+  useEffect(() => {
+    const prev = prevReadySessionRef.current;
+    if (session !== null && prev !== null && prev !== session) {
+      setBotFilter('all');
+    }
+    if (session !== null) {
+      prevReadySessionRef.current = session;
+    }
+  }, [session]);
 
   const queryParams = useMemo<UsageQuery>(
     () => buildUsageQueryParams({ window, botFilter, harnessFilter }),
     [window, botFilter, harnessFilter],
   );
 
+  // 筛选条件或主机连接变更时递进刷新代次并释放防重入锁，避免旧键刷新阻塞新筛选视图的手动刷新
+  useEffect(() => {
+    refreshEpochRef.current += 1;
+    refreshInFlightRef.current = false;
+  }, [queryParams, session]);
+
   const usageQuery = useUsage(queryParams, enabled);
   const botsQuery = useBots({ include_paused: true });
+  const isUsageFetchingRef = useRef(false);
+  isUsageFetchingRef.current = usageQuery.isFetching;
 
   const botAvatars = useMemo(
     () => buildBotAvatarMap(botsQuery.bots),
@@ -210,11 +232,25 @@ export function useLiveUsage(
   const { isError: isBotsError, refetch: refetchBots } = botsQuery;
 
   const refresh = useCallback(() => {
-    if (boot.kind !== 'ready' || !enabled) return;
-    void refetchUsage();
-    if (isBotsError) {
-      void refetchBots();
+    if (
+      boot.kind !== 'ready' ||
+      !enabled ||
+      refreshInFlightRef.current ||
+      isUsageFetchingRef.current
+    ) {
+      return;
     }
+    refreshInFlightRef.current = true;
+    const epoch = refreshEpochRef.current;
+    const tasks: Promise<unknown>[] = [refetchUsage({ cancelRefetch: false })];
+    if (isBotsError) {
+      tasks.push(refetchBots({ cancelRefetch: false }));
+    }
+    void Promise.allSettled(tasks).finally(() => {
+      if (refreshEpochRef.current === epoch) {
+        refreshInFlightRef.current = false;
+      }
+    });
   }, [boot.kind, enabled, isBotsError, refetchBots, refetchUsage]);
 
   const resetFilters = useCallback(() => {

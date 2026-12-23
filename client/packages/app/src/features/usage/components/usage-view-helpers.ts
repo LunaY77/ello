@@ -99,6 +99,74 @@ export function sanitizeUsd(value: number | null | undefined): number {
   return Number(sanitizeNonNegativeNumber(value).toFixed(2));
 }
 
+const MAX_AVATAR_BYTES = 2 * 1024 * 1024;
+const MAX_AVATAR_DATA_URL_CHARS = Math.ceil((MAX_AVATAR_BYTES * 4) / 3) + 64;
+const PRESET_AVATAR_RE = /^preset:[a-z0-9][a-z0-9_-]{0,63}$/i;
+const SAFE_RASTER_DATA_URL_RE =
+  /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/i;
+const SAFE_RELATIVE_RASTER_PATH_RE =
+  /^\/(?!\/)[A-Za-z0-9._/-]+\.(?:png|jpe?g|webp|gif)$/i;
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * 清洗并校验用量视图中使用的 Bot 头像载荷，防御 SVG XSS、`javascript:`、凭据 URL 与公网明文 HTTP 注入：
+ * 仅放行受控预设键（`preset:*`）、安全位图 Base64 DataURL（png/jpeg/webp/gif 且受体积上限约束）、
+ * 无凭据的 `https://` 或本机回环 `http://` URL、以及无路径穿越的站内位图相对路径；其余一律降级为 `null`。
+ */
+export function sanitizeUsageAvatarRef(avatarRef: unknown): string | null {
+  if (typeof avatarRef !== 'string' || hasControlChar(avatarRef)) return null;
+  const trimmed = avatarRef.trim();
+  if (!trimmed) return null;
+
+  if (PRESET_AVATAR_RE.test(trimmed)) {
+    return trimmed;
+  }
+
+  if (
+    trimmed.length <= MAX_AVATAR_DATA_URL_CHARS &&
+    SAFE_RASTER_DATA_URL_RE.test(trimmed)
+  ) {
+    return trimmed;
+  }
+
+  if (
+    SAFE_RELATIVE_RASTER_PATH_RE.test(trimmed) &&
+    !trimmed.includes('..') &&
+    !trimmed.includes('\\') &&
+    !trimmed.includes(':')
+  ) {
+    return trimmed;
+  }
+
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.username || parsed.password) return null;
+    if (parsed.protocol === 'https:') {
+      return trimmed;
+    }
+    if (
+      parsed.protocol === 'http:' &&
+      LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())
+    ) {
+      return trimmed;
+    }
+  } catch {
+    // 非法 URL 统一降级为 null，由 BotAvatar 回退至确定性内置预设头像
+  }
+
+  return null;
+}
+
 /** 清洗 Bot 显示名：移除首尾空白及任意前导 `@` 符号。 */
 export function sanitizeBotDisplayName(
   rawName: string | null | undefined,

@@ -1,4 +1,5 @@
 import type {
+  UsageBotAvatarLookup,
   UsageBotItem,
   UsageBotOption,
   UsageHeatmapCell,
@@ -18,6 +19,7 @@ import {
   sanitizeBotDisplayName,
   sanitizeNonNegativeInt,
   sanitizeNonNegativeNumber,
+  sanitizeUsageAvatarRef,
   sanitizeUsd,
   USAGE_SECTION_WINDOWS,
 } from '../components/usage-view-helpers';
@@ -74,21 +76,47 @@ export function buildUsageQueryParams(filters: UsageFilterState): UsageQuery {
   return query;
 }
 
-/** 从真实 `Bot[]` 构建 `botId -> avatar_ref` 查找表，为 `by_bot` 明细行补全真实头像。 */
+export { sanitizeUsageAvatarRef };
+
+/**
+ * 原型安全读取 Bot 头像查找表：
+ * - `Map` 路径天然免疫 `__proto__` / `toString` / `constructor` 等原型链属性；
+ * - 普通对象路径强制 `Object.hasOwn` + `string` 类型校验并统一过 `sanitizeUsageAvatarRef` 白名单清洗。
+ */
+export function lookupBotAvatar(
+  botAvatars: UsageBotAvatarLookup | undefined,
+  botId: string,
+): string | null {
+  if (!botAvatars) return null;
+  const trimmedId = botId.trim();
+  if (!trimmedId) return null;
+  if (botAvatars instanceof Map) {
+    return sanitizeUsageAvatarRef(botAvatars.get(trimmedId));
+  }
+  if (!Object.hasOwn(botAvatars, trimmedId)) {
+    return null;
+  }
+  const raw = (botAvatars as Record<string, unknown>)[trimmedId];
+  return sanitizeUsageAvatarRef(raw);
+}
+
+/** 从真实 `Bot[]` 构建原型安全的 `Map<botId, sanitizedAvatarRef>` 查找表，为 `by_bot` 明细行补全真实头像。 */
 export function buildBotAvatarMap(
   bots: readonly Pick<Bot, 'id' | 'avatar_ref'>[],
-): Record<string, string | null> {
-  const map: Record<string, string | null> = {};
+): Map<string, string | null> {
+  const map = new Map<string, string | null>();
   for (const bot of bots) {
-    if (typeof bot.id !== 'string' || bot.id.trim().length === 0) continue;
-    map[bot.id] = bot.avatar_ref ?? null;
+    if (typeof bot.id !== 'string') continue;
+    const trimmedId = bot.id.trim();
+    if (trimmedId.length === 0) continue;
+    map.set(trimmedId, sanitizeUsageAvatarRef(bot.avatar_ref));
   }
   return map;
 }
 
 /**
  * 合并真实 `Bot[]`、当前用量响应中的 `by_bot` 以及同会话内已见过的历史 Bot 选项：
- * - 以实时 `Bot[]` 的纯名（零 `@`）与 `avatar_ref` 为优先真值；
+ * - 以实时 `Bot[]` 的纯名（零 `@`）与经白名单清洗的 `avatar_ref` 为优先真值；
  * - 保留仅存在于 `by_bot` 或历史缓存中的已归档/已删除 Bot，避免切换筛选时选项丢失；
  * - 按 `id` 严格去重并维持稳定顺序。
  */
@@ -112,7 +140,7 @@ export function mergeUsageBotOptions(
     result.push({
       id: trimmedId,
       name: sanitizeBotDisplayName(name, trimmedId),
-      avatar: avatar ?? null,
+      avatar: sanitizeUsageAvatarRef(avatar),
     });
   };
 
@@ -129,7 +157,7 @@ export function mergeUsageBotOptions(
   return result;
 }
 
-/** 从外部选项或报告 `byBot` 构建清洗去重后的 Bot 下拉选项列表（零 `@` 前缀）。 */
+/** 从外部选项或报告 `byBot` 构建清洗去重后的 Bot 下拉选项列表（零 `@` 前缀，头像过安全白名单）。 */
 export function resolveBotFilterOptions(
   bots: readonly UsageBotOption[] | undefined,
   byBot: readonly UsageBotItem[],
@@ -137,14 +165,14 @@ export function resolveBotFilterOptions(
   const source: UsageBotOption[] =
     bots && bots.length > 0
       ? bots.map((b) => ({
-          id: b.id,
+          id: typeof b.id === 'string' ? b.id.trim() : '',
           name: sanitizeBotDisplayName(b.name, b.id),
-          avatar: b.avatar ?? null,
+          avatar: sanitizeUsageAvatarRef(b.avatar),
         }))
       : byBot.map((b) => ({
-          id: b.botId,
+          id: typeof b.botId === 'string' ? b.botId.trim() : '',
           name: sanitizeBotDisplayName(b.botName, b.botId),
-          avatar: b.avatar ?? null,
+          avatar: sanitizeUsageAvatarRef(b.avatar),
         }));
 
   const seen = new Set<string>();
@@ -274,11 +302,11 @@ function adaptHeatmapDays(
 export function adaptUsageApiReport(
   api: UsageReportWithModels,
   options: {
-    readonly botAvatars?: Readonly<Record<string, string | null | undefined>>;
+    readonly botAvatars?: UsageBotAvatarLookup;
     readonly now?: number;
   } = {},
 ): UsageSectionReport {
-  const botAvatars = options.botAvatars ?? {};
+  const botAvatars = options.botAvatars;
   const now = options.now ?? Date.now();
 
   const rawProviders = Array.isArray(api.by_harness) ? api.by_harness : [];
@@ -361,20 +389,23 @@ export function adaptUsageApiReport(
         typeof b.bot_id === 'string' &&
         b.bot_id.trim().length > 0,
     )
-    .map((b) => ({
-      botId: b.bot_id.trim(),
-      botName: sanitizeBotDisplayName(b.bot_name, b.bot_id),
-      avatar: botAvatars[b.bot_id.trim()] ?? null,
-      sessions: sanitizeNonNegativeInt(b.session_count),
-      runs: sanitizeNonNegativeInt(b.run_count),
-      costUsd: sanitizeUsd(b.cost_usd_est),
-      cacheSavingsUsd: sanitizeUsd(b.cache_savings_usd_est),
-      inputTokens: sanitizeNonNegativeInt(b.input_tokens),
-      outputTokens: sanitizeNonNegativeInt(b.output_tokens),
-      cacheReadTokens: sanitizeNonNegativeInt(b.cache_read_tokens),
-      cacheWriteTokens: sanitizeNonNegativeInt(b.cache_write_tokens),
-      totalTokens: sanitizeNonNegativeInt(b.total_tokens),
-    }));
+    .map((b) => {
+      const trimmedId = b.bot_id.trim();
+      return {
+        botId: trimmedId,
+        botName: sanitizeBotDisplayName(b.bot_name, trimmedId),
+        avatar: lookupBotAvatar(botAvatars, trimmedId),
+        sessions: sanitizeNonNegativeInt(b.session_count),
+        runs: sanitizeNonNegativeInt(b.run_count),
+        costUsd: sanitizeUsd(b.cost_usd_est),
+        cacheSavingsUsd: sanitizeUsd(b.cache_savings_usd_est),
+        inputTokens: sanitizeNonNegativeInt(b.input_tokens),
+        outputTokens: sanitizeNonNegativeInt(b.output_tokens),
+        cacheReadTokens: sanitizeNonNegativeInt(b.cache_read_tokens),
+        cacheWriteTokens: sanitizeNonNegativeInt(b.cache_write_tokens),
+        totalTokens: sanitizeNonNegativeInt(b.total_tokens),
+      };
+    });
 
   const rawLimits = Array.isArray(api.limits) ? api.limits : [];
   const limits: UsageLimitItem[] = rawLimits.map((l) => ({

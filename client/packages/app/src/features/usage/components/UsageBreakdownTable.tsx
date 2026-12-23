@@ -15,6 +15,7 @@ import {
   formatUsd,
   sanitizeBotDisplayName,
   sanitizeNonNegativeInt,
+  sanitizeUsageAvatarRef,
   usageBotRankFill,
   usageHarnessColor,
 } from './usage-view-helpers';
@@ -335,7 +336,7 @@ export function UsageBreakdownTable({
                   <div className="flex min-w-0 items-center gap-[7px] text-xs">
                     <BotAvatar
                       botId={bot.botId}
-                      avatar={bot.avatar}
+                      avatar={sanitizeUsageAvatarRef(bot.avatar)}
                       name={pureName}
                       size="xs"
                     />

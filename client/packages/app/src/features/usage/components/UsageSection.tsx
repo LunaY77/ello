@@ -467,8 +467,8 @@ export function UsageSection({
                     type="button"
                     data-testid="usage-section-refresh"
                     aria-label={t('usage.refresh')}
-                    aria-busy={refreshing || undefined}
-                    disabled={refreshing}
+                    aria-busy={loading || refreshing || undefined}
+                    disabled={loading || refreshing}
                     onClick={() => {
                       onRefresh?.();
                     }}
