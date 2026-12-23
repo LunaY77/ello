@@ -10,32 +10,35 @@ import {
 import { useCallback, useMemo, useState, type CSSProperties } from 'react';
 
 import {
-  adaptSettingsUsageApiReport,
-  createEmptySettingsUsageReport,
+  adaptUsageApiReport,
+  createEmptyUsageSectionReport,
+  hasActiveUsageSectionFilters,
+  isUsageSectionReportEmpty,
+  resolveBotFilterOptions,
+} from '../model/usage-mappers';
+
+import type {
+  UsageBreakdownTab,
+  UsageSectionProps,
+  UsageSectionReport,
+  UsageSectionWindow,
+  UsageTrendMetric,
+} from './usage-section-types';
+import {
   formatCacheHitRate,
   formatTokenCount,
   formatUsd,
   formatWindowButtonLabel,
   formatWindowSummaryLabel,
-  hasActiveSettingsUsageFilters,
-  isSettingsUsageReportEmpty,
-  resolveBotFilterOptions,
   sanitizeBotDisplayName,
   sanitizeNonNegativeInt,
-  SETTINGS_USAGE_WINDOWS,
-} from './settings-usage-helpers';
-import type {
-  SettingsUsageBreakdownTab,
-  SettingsUsageRedesignProps,
-  SettingsUsageReport,
-  SettingsUsageTrendMetric,
-  SettingsUsageWindow,
-} from './settings-usage-types';
-import { SettingsUsageActivityCard } from './SettingsUsageActivityCard';
-import { SettingsUsageBreakdownRow } from './SettingsUsageBreakdownRow';
-import { SettingsUsageLimitsCard } from './SettingsUsageLimitsCard';
-import { SettingsUsageProviderMixCard } from './SettingsUsageProviderMixCard';
-import { SettingsUsageTrendCard } from './SettingsUsageTrendCard';
+  USAGE_SECTION_WINDOWS,
+} from './usage-view-helpers';
+import { UsageBreakdownTable } from './UsageBreakdownTable';
+import { UsageHeatmap } from './UsageHeatmap';
+import { UsageLimitsCard } from './UsageLimitsCard';
+import { UsageProviderMixCard } from './UsageProviderMixCard';
+import { UsageTrendCard } from './UsageTrendCard';
 
 import { BotAvatar, HarnessIcon } from '@/components/bot-avatar';
 import { useRedesignI18n } from '@/components/layouts/redesign';
@@ -59,7 +62,7 @@ import { HARNESS_UI_META } from '@/lib/composer';
 import { cn } from '@/utils/cn';
 
 /**
- * 本页局部防融边语义变量：
+ * 用量面板局部防融边语义变量：
  * 100% 由全局语义 Token 通过 `color-mix()` 实时派生，零硬编码颜色字面量，
  * 确保暗色 `--paper` 内的 `--paper-inset` 卡片、进度条轨道与热力图空格均清晰可辨。
  */
@@ -77,15 +80,16 @@ const USAGE_SURFACE_STYLE = {
 } as CSSProperties;
 
 /**
- * `Redesign/11-SettingsUsage` 设置内嵌宽屏「用量」分析页。
+ * 设置页内嵌宽屏「用量」分析分区（`Settings/UsageSection`）。
  *
  * 架构与视觉不变量：
- * 1. 彻底去除旧弹窗标题栏与关闭按钮，直接融入全高 `--paper` 纸面，居中读宽 `max-w-[960px]`；
- * 2. 100% 消费 `GET /v1/usage` 真实字段与四档时间窗（`24h | 7d | 30d | 90d`），严禁虚构不存在指标；
+ * 1. 直接铺满 `--paper` 纸面，居中读宽 `max-w-[960px]`；
+ * 2. 完整消费 `GET /v1/usage` 真实字段与四档时间窗（`24h | 7d | 30d | 90d`）；
  * 3. 四层宽屏信息层次：4 卡核心 KPI → 每日趋势 & 按引擎分布/Token 构成 → 按模型/按日 & 按 Bot → 44 周热力图 & 并发/订阅限额；
- * 4. 基于 `@container/usage-page` 容器查询在 `< 740px` / `< 780px`（含 `720px` 窄屏）平滑折叠为 `2×2` KPI 与单列卡片，中英文零横向溢出。
+ * 4. 基于 `@container/usage-page` 容器查询在窄屏下平滑折叠为 `2×2` KPI 与单列卡片，中英文零横向溢出；
+ * 5. Bot 与引擎筛选下拉受控接入 `useNativeBrowserOcclusion`，确保 Electron 原生浏览器视口下零遮挡。
  */
-export function SettingsUsageRedesign({
+export function UsageSection({
   report: reportProp,
   apiReport,
   botAvatars,
@@ -113,20 +117,20 @@ export function SettingsUsageRedesign({
   onResetFilters,
   embeddedInShell = false,
   className,
-}: SettingsUsageRedesignProps) {
+}: UsageSectionProps) {
   const { locale, t, pick } = useRedesignI18n();
 
   const [uncontrolledWindow, setUncontrolledWindow] =
-    useState<SettingsUsageWindow>(defaultWindow);
+    useState<UsageSectionWindow>(defaultWindow);
   const [uncontrolledBotFilter, setUncontrolledBotFilter] =
     useState<string>(defaultBotFilter);
   const [uncontrolledHarnessFilter, setUncontrolledHarnessFilter] = useState<
     HarnessId | 'all'
   >(defaultHarnessFilter);
   const [uncontrolledTrendMetric, setUncontrolledTrendMetric] =
-    useState<SettingsUsageTrendMetric>(defaultTrendMetric);
+    useState<UsageTrendMetric>(defaultTrendMetric);
   const [uncontrolledBreakdownTab, setUncontrolledBreakdownTab] =
-    useState<SettingsUsageBreakdownTab>(defaultBreakdownTab);
+    useState<UsageBreakdownTab>(defaultBreakdownTab);
   const [botMenuOpen, setBotMenuOpen] = useState(false);
   const [harnessMenuOpen, setHarnessMenuOpen] = useState(false);
 
@@ -142,7 +146,7 @@ export function SettingsUsageRedesign({
   const activeBreakdownTab = controlledBreakdownTab ?? uncontrolledBreakdownTab;
 
   const handleWindowChange = useCallback(
-    (next: SettingsUsageWindow) => {
+    (next: UsageSectionWindow) => {
       if (controlledWindow === undefined) {
         setUncontrolledWindow(next);
       }
@@ -172,7 +176,7 @@ export function SettingsUsageRedesign({
   );
 
   const handleTrendMetricChange = useCallback(
-    (next: SettingsUsageTrendMetric) => {
+    (next: UsageTrendMetric) => {
       if (controlledTrendMetric === undefined) {
         setUncontrolledTrendMetric(next);
       }
@@ -182,7 +186,7 @@ export function SettingsUsageRedesign({
   );
 
   const handleBreakdownTabChange = useCallback(
-    (next: SettingsUsageBreakdownTab) => {
+    (next: UsageBreakdownTab) => {
       if (controlledBreakdownTab === undefined) {
         setUncontrolledBreakdownTab(next);
       }
@@ -210,12 +214,12 @@ export function SettingsUsageRedesign({
     onWindowChange,
   ]);
 
-  const resolvedReport = useMemo<SettingsUsageReport>(() => {
+  const resolvedReport = useMemo<UsageSectionReport>(() => {
     if (reportProp) return reportProp;
     if (apiReport) {
-      return adaptSettingsUsageApiReport(apiReport, { botAvatars });
+      return adaptUsageApiReport(apiReport, { botAvatars });
     }
-    return createEmptySettingsUsageReport(activeWindow);
+    return createEmptyUsageSectionReport(activeWindow);
   }, [activeWindow, apiReport, botAvatars, reportProp]);
 
   const botOptions = useMemo(
@@ -238,8 +242,8 @@ export function SettingsUsageRedesign({
       : pick(HARNESS_UI_META[activeHarnessFilter].label);
 
   const isEmpty =
-    !loading && !error && isSettingsUsageReportEmpty(resolvedReport);
-  const filtersActive = hasActiveSettingsUsageFilters({
+    !loading && !error && isUsageSectionReportEmpty(resolvedReport);
+  const filtersActive = hasActiveUsageSectionFilters({
     window: activeWindow,
     botFilter: activeBotFilter,
     harnessFilter: activeHarnessFilter,
@@ -282,7 +286,7 @@ export function SettingsUsageRedesign({
   const content = (
     <div
       style={USAGE_SURFACE_STYLE}
-      data-testid="settings-usage-redesign"
+      data-testid="usage-section"
       className={cn(
         '@container/usage-page flex min-h-0 w-full flex-1 flex-col bg-paper text-foreground',
         !embeddedInShell &&
@@ -295,12 +299,12 @@ export function SettingsUsageRedesign({
           {/* 顶栏控制条：标题 + 实时范围汇总 + Bot 筛选 + 引擎筛选 + 四档真实时间窗 + 刷新 */}
           <header className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2.5">
             <div className="flex min-w-0 flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
-              <h1 className="text-[18px] leading-[1.3] font-semibold tracking-[-0.02em] text-foreground">
+              <h1 className="text-xl leading-[1.3] font-semibold tracking-[-0.02em] text-foreground">
                 {t('usage.title')}
               </h1>
               <span
-                data-testid="settings-usage-subtitle"
-                className="text-[12px] text-muted-foreground tabular-nums"
+                data-testid="usage-section-subtitle"
+                className="text-xs text-muted-foreground tabular-nums"
               >
                 {subtitleText}
               </span>
@@ -312,9 +316,9 @@ export function SettingsUsageRedesign({
                 <DropdownMenuTrigger asChild>
                   <button
                     type="button"
-                    data-testid="settings-usage-bot-filter"
+                    data-testid="usage-section-bot-filter"
                     aria-label={`${t('usage.filterBot')}: ${botTriggerLabel}`}
-                    className="ello-press-subtle inline-flex h-[29px] max-w-[168px] items-center gap-1.5 rounded-[7px] border border-[var(--usage-inset-border)] bg-paper-inset px-2.5 text-[12px] font-medium text-foreground transition-colors duration-[120ms] hover:bg-foreground/[0.06]"
+                    className="ello-press-subtle inline-flex h-[29px] max-w-[168px] items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--usage-inset-border)] bg-paper-inset px-2.5 text-xs font-medium text-foreground transition-colors duration-[120ms] hover:bg-foreground/[0.06]"
                   >
                     <span className="truncate">{botTriggerLabel}</span>
                     <ChevronDown
@@ -328,7 +332,7 @@ export function SettingsUsageRedesign({
                     onSelect={() => {
                       handleBotFilterChange('all');
                     }}
-                    className="justify-between text-[12px]"
+                    className="justify-between text-xs"
                   >
                     <span>{t('usage.allBots')}</span>
                     {activeBotFilter === 'all' ? (
@@ -344,7 +348,7 @@ export function SettingsUsageRedesign({
                       onSelect={() => {
                         handleBotFilterChange(bot.id);
                       }}
-                      className="justify-between gap-2 text-[12px]"
+                      className="justify-between gap-2 text-xs"
                     >
                       <span className="flex min-w-0 items-center gap-1.5">
                         <BotAvatar
@@ -374,9 +378,9 @@ export function SettingsUsageRedesign({
                 <DropdownMenuTrigger asChild>
                   <button
                     type="button"
-                    data-testid="settings-usage-harness-filter"
+                    data-testid="usage-section-harness-filter"
                     aria-label={`${t('usage.filterHarness')}: ${harnessTriggerLabel}`}
-                    className="ello-press-subtle inline-flex h-[29px] max-w-[168px] items-center gap-1.5 rounded-[7px] border border-[var(--usage-inset-border)] bg-paper-inset px-2.5 text-[12px] font-medium text-foreground transition-colors duration-[120ms] hover:bg-foreground/[0.06]"
+                    className="ello-press-subtle inline-flex h-[29px] max-w-[168px] items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--usage-inset-border)] bg-paper-inset px-2.5 text-xs font-medium text-foreground transition-colors duration-[120ms] hover:bg-foreground/[0.06]"
                   >
                     <span className="truncate">{harnessTriggerLabel}</span>
                     <ChevronDown
@@ -390,7 +394,7 @@ export function SettingsUsageRedesign({
                     onSelect={() => {
                       handleHarnessFilterChange('all');
                     }}
-                    className="justify-between text-[12px]"
+                    className="justify-between text-xs"
                   >
                     <span>{t('usage.allHarnesses')}</span>
                     {activeHarnessFilter === 'all' ? (
@@ -406,7 +410,7 @@ export function SettingsUsageRedesign({
                       onSelect={() => {
                         handleHarnessFilterChange(hid);
                       }}
-                      className="justify-between gap-2 text-[12px]"
+                      className="justify-between gap-2 text-xs"
                     >
                       <span className="flex min-w-0 items-center gap-1.5">
                         <HarnessIcon engine={hid} size={13} />
@@ -428,23 +432,23 @@ export function SettingsUsageRedesign({
               {/* 真实四档时间窗分段（24h | 7d | 30d | 90d） */}
               <div
                 role="group"
-                data-testid="settings-usage-window-group"
+                data-testid="usage-section-window-group"
                 aria-label={pick({ zh: '时间范围', en: 'Time range' })}
-                className="inline-flex h-[29px] items-center rounded-[7px] border border-[var(--usage-inset-border)] bg-paper-inset p-[2px]"
+                className="inline-flex h-[29px] items-center rounded-[var(--radius-sm)] border border-[var(--usage-inset-border)] bg-paper-inset p-[2px]"
               >
-                {SETTINGS_USAGE_WINDOWS.map((win) => {
+                {USAGE_SECTION_WINDOWS.map((win) => {
                   const selected = activeWindow === win;
                   return (
                     <button
                       key={win}
                       type="button"
-                      data-testid={`settings-usage-window-${win}`}
+                      data-testid={`usage-section-window-${win}`}
                       aria-pressed={selected}
                       onClick={() => {
                         handleWindowChange(win);
                       }}
                       className={cn(
-                        'ello-press-subtle inline-flex h-[23px] items-center rounded-[5px] px-[9px] text-[11.5px] font-medium whitespace-nowrap tabular-nums transition-colors duration-[120ms]',
+                        'ello-press-subtle inline-flex h-[23px] items-center rounded-[var(--radius-xs)] px-[9px] text-2xs font-medium whitespace-nowrap tabular-nums transition-colors duration-[120ms]',
                         selected
                           ? 'bg-paper text-foreground shadow-sm'
                           : 'text-muted-foreground hover:text-foreground',
@@ -461,14 +465,14 @@ export function SettingsUsageRedesign({
                 <TooltipTrigger asChild>
                   <button
                     type="button"
-                    data-testid="settings-usage-refresh"
+                    data-testid="usage-section-refresh"
                     aria-label={t('usage.refresh')}
-                    aria-busy={refreshing || undefined}
-                    disabled={refreshing}
+                    aria-busy={loading || refreshing || undefined}
+                    disabled={loading || refreshing}
                     onClick={() => {
                       onRefresh?.();
                     }}
-                    className="ello-press inline-flex size-[29px] shrink-0 items-center justify-center rounded-[7px] border border-[var(--usage-inset-border)] bg-paper-inset text-muted-foreground transition-colors duration-[120ms] hover:bg-foreground/[0.06] hover:text-foreground disabled:pointer-events-none disabled:opacity-60"
+                    className="ello-press inline-flex size-[29px] shrink-0 items-center justify-center rounded-[var(--radius-sm)] border border-[var(--usage-inset-border)] bg-paper-inset text-muted-foreground transition-colors duration-[120ms] hover:bg-foreground/[0.06] hover:text-foreground disabled:pointer-events-none disabled:opacity-60"
                   >
                     <RotateCw
                       aria-hidden="true"
@@ -490,24 +494,22 @@ export function SettingsUsageRedesign({
           {error ? (
             <section
               role="alert"
-              data-testid="settings-usage-error"
-              className="flex flex-col items-center justify-center gap-2.5 rounded-[11px] border border-[var(--usage-inset-border)] bg-paper-inset px-6 py-14 text-center"
+              data-testid="usage-section-error"
+              className="flex flex-col items-center justify-center gap-2.5 rounded-[var(--radius-lg)] border border-[var(--usage-inset-border)] bg-paper-inset px-6 py-14 text-center"
             >
               <AlertCircle
                 aria-hidden="true"
                 className="size-5 text-destructive"
               />
-              <h2 className="text-[14px] font-semibold text-foreground">
+              <h2 className="text-base font-semibold text-foreground">
                 {t('usage.errorTitle')}
               </h2>
-              <p className="max-w-md text-[12px] text-muted-foreground">
-                {error}
-              </p>
+              <p className="max-w-md text-xs text-muted-foreground">{error}</p>
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
-                data-testid="settings-usage-retry"
+                data-testid="usage-section-retry"
                 onClick={() => {
                   (onRetry ?? onRefresh)?.();
                 }}
@@ -518,10 +520,10 @@ export function SettingsUsageRedesign({
               </Button>
             </section>
           ) : loading ? (
-            /* 加载骨架态（精确对齐 4 层高度，避免载入跳动） */
+            /* 加载骨架态（对齐 4 层高度，避免载入跳动） */
             <div
               role="status"
-              data-testid="settings-usage-loading"
+              data-testid="usage-section-loading"
               aria-busy="true"
               aria-label={pick({ zh: '正在加载用量数据', en: 'Loading usage' })}
               className="flex flex-col gap-3.5"
@@ -530,7 +532,7 @@ export function SettingsUsageRedesign({
                 {[0, 1, 2, 3].map((idx) => (
                   <div
                     key={idx}
-                    className="flex flex-col gap-2 rounded-[11px] border border-[var(--usage-inset-border)] bg-paper-inset px-[14px] py-[12px]"
+                    className="flex flex-col gap-2 rounded-[var(--radius-lg)] border border-[var(--usage-inset-border)] bg-paper-inset px-[14px] py-[12px]"
                   >
                     <Skeleton className="h-3.5 w-20 animate-shimmer bg-foreground/[0.08]" />
                     <Skeleton className="h-6 w-24 animate-shimmer bg-foreground/[0.10]" />
@@ -540,11 +542,11 @@ export function SettingsUsageRedesign({
               </div>
 
               <div className="grid grid-cols-1 gap-2.5 @[780px]/usage-page:grid-cols-[minmax(0,1.52fr)_minmax(0,1fr)]">
-                <div className="rounded-[11px] border border-[var(--usage-inset-border)] bg-paper-inset p-4">
+                <div className="rounded-[var(--radius-lg)] border border-[var(--usage-inset-border)] bg-paper-inset p-4">
                   <Skeleton className="mb-3 h-4 w-36 animate-shimmer bg-foreground/[0.08]" />
-                  <Skeleton className="h-[160px] w-full animate-shimmer rounded-[8px] bg-foreground/[0.07]" />
+                  <Skeleton className="h-[160px] w-full animate-shimmer rounded-[var(--radius-md)] bg-foreground/[0.07]" />
                 </div>
-                <div className="flex flex-col gap-3 rounded-[11px] border border-[var(--usage-inset-border)] bg-paper-inset p-4">
+                <div className="flex flex-col gap-3 rounded-[var(--radius-lg)] border border-[var(--usage-inset-border)] bg-paper-inset p-4">
                   <Skeleton className="h-4 w-28 animate-shimmer bg-foreground/[0.08]" />
                   <Skeleton className="h-7 w-full animate-shimmer bg-foreground/[0.07]" />
                   <Skeleton className="h-7 w-full animate-shimmer bg-foreground/[0.07]" />
@@ -553,13 +555,13 @@ export function SettingsUsageRedesign({
               </div>
 
               <div className="grid grid-cols-1 gap-2.5 @[780px]/usage-page:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
-                <div className="flex flex-col gap-2.5 rounded-[11px] border border-[var(--usage-inset-border)] bg-paper-inset p-4">
+                <div className="flex flex-col gap-2.5 rounded-[var(--radius-lg)] border border-[var(--usage-inset-border)] bg-paper-inset p-4">
                   <Skeleton className="h-4 w-28 animate-shimmer bg-foreground/[0.08]" />
                   <Skeleton className="h-8 w-full animate-shimmer bg-foreground/[0.07]" />
                   <Skeleton className="h-8 w-full animate-shimmer bg-foreground/[0.07]" />
                   <Skeleton className="h-8 w-full animate-shimmer bg-foreground/[0.07]" />
                 </div>
-                <div className="flex flex-col gap-2.5 rounded-[11px] border border-[var(--usage-inset-border)] bg-paper-inset p-4">
+                <div className="flex flex-col gap-2.5 rounded-[var(--radius-lg)] border border-[var(--usage-inset-border)] bg-paper-inset p-4">
                   <Skeleton className="h-4 w-28 animate-shimmer bg-foreground/[0.08]" />
                   <Skeleton className="h-7 w-full animate-shimmer bg-foreground/[0.07]" />
                   <Skeleton className="h-7 w-full animate-shimmer bg-foreground/[0.07]" />
@@ -568,11 +570,11 @@ export function SettingsUsageRedesign({
               </div>
 
               <div className="grid grid-cols-1 gap-2.5 @[780px]/usage-page:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)]">
-                <div className="rounded-[11px] border border-[var(--usage-inset-border)] bg-paper-inset p-4">
+                <div className="rounded-[var(--radius-lg)] border border-[var(--usage-inset-border)] bg-paper-inset p-4">
                   <Skeleton className="mb-3 h-4 w-36 animate-shimmer bg-foreground/[0.08]" />
-                  <Skeleton className="h-[104px] w-full animate-shimmer rounded-[8px] bg-foreground/[0.07]" />
+                  <Skeleton className="h-[104px] w-full animate-shimmer rounded-[var(--radius-md)] bg-foreground/[0.07]" />
                 </div>
-                <div className="flex flex-col gap-3 rounded-[11px] border border-[var(--usage-inset-border)] bg-paper-inset p-4">
+                <div className="flex flex-col gap-3 rounded-[var(--radius-lg)] border border-[var(--usage-inset-border)] bg-paper-inset p-4">
                   <Skeleton className="h-4 w-32 animate-shimmer bg-foreground/[0.08]" />
                   <Skeleton className="h-10 w-full animate-shimmer bg-foreground/[0.07]" />
                   <Skeleton className="h-10 w-full animate-shimmer bg-foreground/[0.07]" />
@@ -583,15 +585,15 @@ export function SettingsUsageRedesign({
             /* 零用量空态 / 筛选无结果空态（保留实时 limits 面板） */
             <div className="flex flex-col gap-3.5">
               <section
-                data-testid="settings-usage-empty"
+                data-testid="usage-section-empty"
                 aria-label={t('usage.emptyTitle')}
-                className="flex flex-col items-center justify-center gap-2 rounded-[11px] border border-[var(--usage-inset-border)] bg-paper-inset px-6 py-14 text-center"
+                className="flex flex-col items-center justify-center gap-2 rounded-[var(--radius-lg)] border border-[var(--usage-inset-border)] bg-paper-inset px-6 py-14 text-center"
               >
                 <BarChart3
                   aria-hidden="true"
                   className="size-5 text-muted-foreground"
                 />
-                <h2 className="text-[14px] font-semibold text-foreground">
+                <h2 className="text-base font-semibold text-foreground">
                   {filtersActive
                     ? t('usage.emptyTitle')
                     : pick({
@@ -599,7 +601,7 @@ export function SettingsUsageRedesign({
                         en: 'No usage recorded yet',
                       })}
                 </h2>
-                <p className="max-w-sm text-[12px] text-muted-foreground">
+                <p className="max-w-sm text-xs text-muted-foreground">
                   {filtersActive
                     ? t('usage.emptyDesc')
                     : pick({
@@ -612,7 +614,7 @@ export function SettingsUsageRedesign({
                     type="button"
                     variant="outline"
                     size="sm"
-                    data-testid="settings-usage-reset-filters"
+                    data-testid="usage-section-reset-filters"
                     onClick={handleResetFilters}
                     className="mt-1.5"
                   >
@@ -622,7 +624,7 @@ export function SettingsUsageRedesign({
               </section>
 
               {resolvedReport.limits.length > 0 ? (
-                <SettingsUsageLimitsCard limits={resolvedReport.limits} />
+                <UsageLimitsCard limits={resolvedReport.limits} />
               ) : null}
             </div>
           ) : (
@@ -630,24 +632,24 @@ export function SettingsUsageRedesign({
             <>
               {/* 第 1 层：4 卡核心 KPI 行 */}
               <div
-                data-testid="settings-usage-kpi-grid"
+                data-testid="usage-section-kpi-grid"
                 className="grid grid-cols-2 gap-2.5 @[740px]/usage-page:grid-cols-4"
               >
                 {/* KPI 1: 总 Tokens */}
                 <section
                   aria-label={pick({ zh: '总 Tokens', en: 'Total tokens' })}
-                  className="flex min-w-0 flex-col gap-1 rounded-[11px] border border-[var(--usage-inset-border)] bg-paper-inset px-[14px] py-[12px]"
+                  className="flex min-w-0 flex-col gap-1 rounded-[var(--radius-lg)] border border-[var(--usage-inset-border)] bg-paper-inset px-[14px] py-[12px]"
                 >
-                  <h2 className="text-[11.5px] font-medium text-muted-foreground">
+                  <h2 className="text-2xs font-medium text-muted-foreground">
                     {pick({ zh: '总 Tokens', en: 'Total tokens' })}
                   </h2>
                   <div
-                    data-testid="settings-usage-kpi-tokens"
-                    className="font-mono text-[22px] leading-[1.15] font-semibold tracking-[-0.02em] text-foreground tabular-nums"
+                    data-testid="usage-section-kpi-tokens"
+                    className="font-mono text-2xl leading-[1.15] font-semibold tracking-[-0.02em] text-foreground tabular-nums"
                   >
                     {formatTokenCount(resolvedReport.tokens.total)}
                   </div>
-                  <div className="truncate text-[11px] text-muted-foreground tabular-nums">
+                  <div className="truncate text-2xs text-muted-foreground tabular-nums">
                     {inputOutputSubText}
                   </div>
                 </section>
@@ -655,19 +657,19 @@ export function SettingsUsageRedesign({
                 {/* KPI 2: 参考估算费用 */}
                 <section
                   aria-label={pick({ zh: '参考估算费用', en: 'Est. cost' })}
-                  className="flex min-w-0 flex-col gap-1 rounded-[11px] border border-[var(--usage-inset-border)] bg-paper-inset px-[14px] py-[12px]"
+                  className="flex min-w-0 flex-col gap-1 rounded-[var(--radius-lg)] border border-[var(--usage-inset-border)] bg-paper-inset px-[14px] py-[12px]"
                 >
                   <div className="flex items-center gap-1.5">
-                    <h2 className="truncate text-[11.5px] font-medium text-muted-foreground">
+                    <h2 className="truncate text-2xs font-medium text-muted-foreground">
                       {pick({ zh: '参考估算费用', en: 'Est. cost' })}
                     </h2>
                     <Tooltip>
                       <TooltipTrigger asChild>
                         <button
                           type="button"
-                          data-testid="settings-usage-cost-info"
+                          data-testid="usage-section-cost-info"
                           aria-label={t('usage.apiEstimate')}
-                          className="inline-flex shrink-0 items-center justify-center rounded-[4px] text-muted-foreground transition-colors duration-[120ms] hover:text-foreground"
+                          className="inline-flex shrink-0 items-center justify-center rounded-[var(--radius-xs)] text-muted-foreground transition-colors duration-[120ms] hover:text-foreground"
                         >
                           <Info aria-hidden="true" className="size-3" />
                         </button>
@@ -678,12 +680,12 @@ export function SettingsUsageRedesign({
                     </Tooltip>
                   </div>
                   <div
-                    data-testid="settings-usage-kpi-cost"
-                    className="font-mono text-[22px] leading-[1.15] font-semibold tracking-[-0.02em] text-foreground tabular-nums"
+                    data-testid="usage-section-kpi-cost"
+                    className="font-mono text-2xl leading-[1.15] font-semibold tracking-[-0.02em] text-foreground tabular-nums"
                   >
                     {formatUsd(resolvedReport.netSpendUsd)}
                   </div>
-                  <div className="truncate text-[11px] text-muted-foreground tabular-nums">
+                  <div className="truncate text-2xs text-muted-foreground tabular-nums">
                     <span>{t('usage.cacheSavings')} </span>
                     <span className="font-medium text-success">
                       {formatUsd(resolvedReport.cacheSavingsUsd)}
@@ -694,21 +696,21 @@ export function SettingsUsageRedesign({
                 {/* KPI 3: 会话与运行 */}
                 <section
                   aria-label={pick({ zh: '会话与运行', en: 'Sessions & runs' })}
-                  className="flex min-w-0 flex-col gap-1 rounded-[11px] border border-[var(--usage-inset-border)] bg-paper-inset px-[14px] py-[12px]"
+                  className="flex min-w-0 flex-col gap-1 rounded-[var(--radius-lg)] border border-[var(--usage-inset-border)] bg-paper-inset px-[14px] py-[12px]"
                 >
-                  <h2 className="text-[11.5px] font-medium text-muted-foreground">
+                  <h2 className="text-2xs font-medium text-muted-foreground">
                     {pick({ zh: '会话与运行', en: 'Sessions & runs' })}
                   </h2>
                   <div
-                    data-testid="settings-usage-kpi-sessions"
-                    className="flex items-baseline gap-1 font-mono text-[22px] leading-[1.15] font-semibold tracking-[-0.02em] text-foreground tabular-nums"
+                    data-testid="usage-section-kpi-sessions"
+                    className="flex items-baseline gap-1 font-mono text-2xl leading-[1.15] font-semibold tracking-[-0.02em] text-foreground tabular-nums"
                   >
                     <span>{safeTotalSessions}</span>
-                    <span className="font-sans text-[12px] font-medium text-muted-foreground">
+                    <span className="font-sans text-xs font-medium text-muted-foreground">
                       {sessionsUnitLabel}
                     </span>
                   </div>
-                  <div className="truncate text-[11px] text-muted-foreground tabular-nums">
+                  <div className="truncate text-2xs text-muted-foreground tabular-nums">
                     {runsCountLabel}
                   </div>
                 </section>
@@ -716,18 +718,18 @@ export function SettingsUsageRedesign({
                 {/* KPI 4: 缓存命中率 */}
                 <section
                   aria-label={pick({ zh: '缓存命中率', en: 'Cache hit rate' })}
-                  className="flex min-w-0 flex-col gap-1 rounded-[11px] border border-[var(--usage-inset-border)] bg-paper-inset px-[14px] py-[12px]"
+                  className="flex min-w-0 flex-col gap-1 rounded-[var(--radius-lg)] border border-[var(--usage-inset-border)] bg-paper-inset px-[14px] py-[12px]"
                 >
-                  <h2 className="text-[11.5px] font-medium text-muted-foreground">
+                  <h2 className="text-2xs font-medium text-muted-foreground">
                     {pick({ zh: '缓存命中率', en: 'Cache hit rate' })}
                   </h2>
                   <div
-                    data-testid="settings-usage-kpi-cache"
-                    className="font-mono text-[22px] leading-[1.15] font-semibold tracking-[-0.02em] text-foreground tabular-nums"
+                    data-testid="usage-section-kpi-cache"
+                    className="font-mono text-2xl leading-[1.15] font-semibold tracking-[-0.02em] text-foreground tabular-nums"
                   >
                     {cacheHitRateText}
                   </div>
-                  <div className="truncate text-[11px] text-muted-foreground tabular-nums">
+                  <div className="truncate text-2xs text-muted-foreground tabular-nums">
                     {cacheDetailSubText}
                   </div>
                 </section>
@@ -735,13 +737,13 @@ export function SettingsUsageRedesign({
 
               {/* 第 2 层：每日趋势 + 按引擎分布 & Token 构成 */}
               <div className="grid grid-cols-1 gap-2.5 @[780px]/usage-page:grid-cols-[minmax(0,1.52fr)_minmax(0,1fr)]">
-                <SettingsUsageTrendCard
+                <UsageTrendCard
                   daily={resolvedReport.daily}
                   providers={resolvedReport.providers}
                   metric={activeTrendMetric}
                   onMetricChange={handleTrendMetricChange}
                 />
-                <SettingsUsageProviderMixCard
+                <UsageProviderMixCard
                   providers={resolvedReport.providers}
                   tokens={resolvedReport.tokens}
                   metric={activeTrendMetric}
@@ -749,7 +751,7 @@ export function SettingsUsageRedesign({
               </div>
 
               {/* 第 3 层：按模型/按日分解 + 按 Bot 分解 */}
-              <SettingsUsageBreakdownRow
+              <UsageBreakdownTable
                 byModel={resolvedReport.byModel}
                 byBot={resolvedReport.byBot}
                 daily={resolvedReport.daily}
@@ -762,8 +764,8 @@ export function SettingsUsageRedesign({
 
               {/* 第 4 层：44 周活跃度热力图 + 并发与订阅限额 */}
               <div className="grid grid-cols-1 gap-2.5 @[780px]/usage-page:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)]">
-                <SettingsUsageActivityCard calendar={resolvedReport.activity} />
-                <SettingsUsageLimitsCard limits={resolvedReport.limits} />
+                <UsageHeatmap calendar={resolvedReport.activity} />
+                <UsageLimitsCard limits={resolvedReport.limits} />
               </div>
             </>
           )}

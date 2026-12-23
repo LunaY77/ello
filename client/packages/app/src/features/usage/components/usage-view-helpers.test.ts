@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
 import {
-  adaptSettingsUsageApiReport,
   buildSmoothAreaPath,
   buildSmoothCurvePath,
   buildTrendChartGeometry,
@@ -12,8 +11,6 @@ import {
   computeSafeShare,
   computeTokenMixSegments,
   computeTrendHitZones,
-  createEmptySettingsUsageReport,
-  filterSettingsUsageReport,
   findPeakDayIndex,
   formatAxisDateLabel,
   formatCacheHitRate,
@@ -21,27 +18,25 @@ import {
   formatReadableDayLabel,
   formatShare,
   formatTokenCount,
+  formatTrendAxisTick,
   formatUsd,
   formatWindowButtonLabel,
   formatWindowSummaryLabel,
-  hasActiveSettingsUsageFilters,
-  isSettingsUsageReportEmpty,
+  limitToneBarCssVar,
   normalizeShares,
-  resolveBotFilterOptions,
   resolveLimitTone,
   sanitizeBotDisplayName,
   sanitizeFiniteNumber,
   sanitizeNonNegativeInt,
   sanitizeNonNegativeNumber,
-  SETTINGS_USAGE_WINDOWS,
-  settingsUsageHarnessColor,
-} from './settings-usage-helpers';
+  USAGE_SECTION_WINDOWS,
+  usageBotRankFill,
+  usageHarnessColor,
+} from './usage-view-helpers';
 
-import type { UsageReportWithModels } from '@/lib/api';
-
-describe('settings-usage-helpers (pure Node logic)', () => {
-  it('enforces exact real UsageWindow enum values without fake all option', () => {
-    expect(SETTINGS_USAGE_WINDOWS).toEqual(['24h', '7d', '30d', '90d']);
+describe('usage-view-helpers (pure Node logic)', () => {
+  it('enforces exact real UsageWindow enum values and formats bilingual labels', () => {
+    expect(USAGE_SECTION_WINDOWS).toEqual(['24h', '7d', '30d', '90d']);
     expect(formatWindowButtonLabel('24h', 'zh-CN')).toBe('24h');
     expect(formatWindowButtonLabel('7d', 'zh-CN')).toBe('7 天');
     expect(formatWindowButtonLabel('30d', 'en')).toBe('30d');
@@ -59,7 +54,6 @@ describe('settings-usage-helpers (pure Node logic)', () => {
     expect(sanitizeNonNegativeInt(12.6)).toBe(13);
     expect(sanitizeNonNegativeInt(-9.9)).toBe(0);
 
-    // 包装版格式化函数严禁输出 $NaN / InfinityB / NaN% / 负数
     expect(formatUsd(Number.NaN)).toBe('$0.00');
     expect(formatUsd(Number.POSITIVE_INFINITY)).toBe('$0.00');
     expect(formatUsd(-12.34)).toBe('$0.00');
@@ -72,10 +66,13 @@ describe('settings-usage-helpers (pure Node logic)', () => {
     expect(formatShare(Number.POSITIVE_INFINITY)).toBe('0.0%');
     expect(formatShare(-0.5)).toBe('0.0%');
     expect(formatShare(1.8)).toBe('100.0%');
+    expect(formatTrendAxisTick(0, 'cost')).toBe('0');
+    expect(formatTrendAxisTick(12.4, 'cost')).toBe('$12');
+    expect(formatTrendAxisTick(2.45, 'cost')).toBe('$2.5');
+    expect(formatTrendAxisTick(120_000, 'tokens')).toBe('120.0K');
   });
 
   it('computes cache hit rate safely: returns — for 0 denominator, omits .0 on integers, preserves 1 decimal otherwise', () => {
-    // 0 分母诚实返回 '—'（Spec §3.1）
     expect(computeCacheHitRate(0, 0, 0)).toEqual({
       ratio: 0,
       percent: 0,
@@ -85,20 +82,13 @@ describe('settings-usage-helpers (pure Node logic)', () => {
     expect(formatCacheHitRate(Number.NaN, Number.POSITIVE_INFINITY, -5)).toBe(
       '—',
     );
-
-    // 非零分母且 0 命中 -> '0%'
     expect(formatCacheHitRate(1000, 0, 0)).toBe('0%');
-
-    // 整数百分比省略 '.0'
     expect(formatCacheHitRate(500, 500, 0)).toBe('50%');
 
-    // 标准场景：28.6M / (9.6M + 28.6M + 1.85M) = 71.41% -> 71.4%
     const normal = computeCacheHitRate(9_600_000, 28_600_000, 1_850_000);
     expect(normal.hasDenominator).toBe(true);
     expect(normal.percent).toBe(71.4);
     expect(formatCacheHitRate(9_600_000, 28_600_000, 1_850_000)).toBe('71.4%');
-
-    // 100% 命中边界
     expect(formatCacheHitRate(0, 5000, 0)).toBe('100%');
   });
 
@@ -139,26 +129,11 @@ describe('settings-usage-helpers (pure Node logic)', () => {
     expect(clampHeatmapLevel(Number.NaN)).toBe(0);
   });
 
-  it('strips leading @ from bot names and deduplicates bot filter options', () => {
+  it('strips leading @ from bot names and outputs semantic CSS tokens only', () => {
     expect(sanitizeBotDisplayName('@主控')).toBe('主控');
     expect(sanitizeBotDisplayName('@@lead-mac ')).toBe('lead-mac');
     expect(sanitizeBotDisplayName('   ', '@fallback')).toBe('fallback');
 
-    const opts = resolveBotFilterOptions(
-      [
-        { id: 'b1', name: '@主控', avatar: 'preset:lead' },
-        { id: 'b1', name: '@重复主控', avatar: 'preset:lead' },
-        { id: 'b2', name: '后端', avatar: 'preset:backend' },
-      ],
-      [],
-    );
-    expect(opts).toEqual([
-      { id: 'b1', name: '主控', avatar: 'preset:lead' },
-      { id: 'b2', name: '后端', avatar: 'preset:backend' },
-    ]);
-  });
-
-  it('builds safe token mix segments and limit health tones with semantic CSS vars only', () => {
     const segments = computeTokenMixSegments({
       cacheRead: 600,
       input: 200,
@@ -190,8 +165,13 @@ describe('settings-usage-helpers (pure Node logic)', () => {
       'destructive',
     );
 
+    expect(limitToneBarCssVar('warning')).toBe('var(--warning-dot)');
+    expect(limitToneBarCssVar('destructive')).toBe('var(--destructive)');
+    expect(usageBotRankFill(0)).toBe('var(--foreground)');
+    expect(usageBotRankFill(4)).toContain('color-mix');
+
     for (const h of ['claude', 'agy', 'codex', 'native'] as const) {
-      expect(settingsUsageHarnessColor(h)).toMatch(/^var\(--/);
+      expect(usageHarnessColor(h)).toMatch(/^var\(--/);
     }
   });
 
@@ -243,7 +223,6 @@ describe('settings-usage-helpers (pure Node logic)', () => {
     expect(formatReadableDayLabel('2026-12-18', 'zh-CN')).toBe('12月18日');
     expect(formatReadableDayLabel('2026-12-18', 'en')).toBe('Dec 18');
 
-    // 钳制悬停命中列区间：1 / 2(24h) / 7(7d) / 30(30d) / 90(90d) 点均严格落于 [padLeft, plotRight]
     const padLeft = 44;
     const plotRight = 480;
     for (const count of [1, 2, 7, 30, 90]) {
@@ -257,7 +236,6 @@ describe('settings-usage-helpers (pure Node logic)', () => {
       }
     }
 
-    // daily 非空但 providers 为空时，仍须绘制单条总趋势线，不能只剩空坐标轴
     const aggregateOnlyGeo = buildTrendChartGeometry(
       [
         ...singleDay,
@@ -287,14 +265,40 @@ describe('settings-usage-helpers (pure Node logic)', () => {
     ).toBeLessThanOrEqual(480);
   });
 
-  it('localizes single-engine concurrent_runs and strips duplicate provider prefixes in limit window labels', () => {
+  it('localizes Go backend concurrent_runs labels and strips duplicate engine prefixes', () => {
     expect(
       formatLimitWindowLabel(
-        { harness: null, windowLabel: 'Concurrency', unit: 'concurrent_runs' },
+        {
+          harness: null,
+          windowLabel: 'Global concurrent runs',
+          unit: 'concurrent_runs',
+        },
         '全局并发上限',
         'zh-CN',
       ),
     ).toBe('');
+    expect(
+      formatLimitWindowLabel(
+        {
+          harness: 'agy',
+          windowLabel: 'agy concurrent runs',
+          unit: 'concurrent_runs',
+        },
+        'Antigravity',
+        'zh-CN',
+      ),
+    ).toBe('并发上限');
+    expect(
+      formatLimitWindowLabel(
+        {
+          harness: 'native',
+          windowLabel: 'native concurrent runs',
+          unit: 'concurrent_runs',
+        },
+        'Ello Native',
+        'en',
+      ),
+    ).toBe('Concurrency');
     expect(
       formatLimitWindowLabel(
         {
@@ -320,234 +324,5 @@ describe('settings-usage-helpers (pure Node logic)', () => {
         'en',
       ),
     ).toBe('5h window');
-  });
-
-  it('adapts real GET /v1/usage payload preserving run_count, by_model, by_bot, and limits', () => {
-    const apiPayload: UsageReportWithModels = {
-      window: '30d',
-      window_start: '2026-11-24T00:00:00Z',
-      window_end: '2026-12-23T23:59:59Z',
-      session_count: 12,
-      run_count: 84,
-      input_tokens: 400_000,
-      output_tokens: 100_000,
-      cache_read_tokens: 500_000,
-      cache_write_tokens: 100_000,
-      total_tokens: 1_100_000,
-      cost_usd_est: 6.45,
-      cache_savings_usd_est: 2.15,
-      active_days: 19,
-      current_streak: 5,
-      by_harness: [
-        {
-          harness: 'claude',
-          session_count: 8,
-          run_count: 60,
-          input_tokens: 300_000,
-          output_tokens: 70_000,
-          cache_read_tokens: 400_000,
-          cache_write_tokens: 80_000,
-          total_tokens: 850_000,
-          cost_usd_est: 5.0,
-          cache_savings_usd_est: 1.8,
-          cost_share: 0.775,
-          token_share: 0.773,
-        },
-        {
-          harness: 'codex',
-          session_count: 4,
-          run_count: 24,
-          input_tokens: 100_000,
-          output_tokens: 30_000,
-          cache_read_tokens: 100_000,
-          cache_write_tokens: 20_000,
-          total_tokens: 250_000,
-          cost_usd_est: 1.45,
-          cache_savings_usd_est: 0.35,
-          cost_share: 0.225,
-          token_share: 0.227,
-        },
-      ],
-      by_bot: [
-        {
-          bot_id: 'bot-1',
-          bot_name: '@主控',
-          session_count: 7,
-          run_count: 50,
-          input_tokens: 250_000,
-          output_tokens: 60_000,
-          cache_read_tokens: 300_000,
-          cache_write_tokens: 60_000,
-          total_tokens: 670_000,
-          cost_usd_est: 4.1,
-          cache_savings_usd_est: 1.4,
-        },
-        {
-          bot_id: 'bot-2',
-          bot_name: '后端',
-          session_count: 5,
-          run_count: 34,
-          input_tokens: 150_000,
-          output_tokens: 40_000,
-          cache_read_tokens: 200_000,
-          cache_write_tokens: 40_000,
-          total_tokens: 430_000,
-          cost_usd_est: 2.35,
-          cache_savings_usd_est: 0.75,
-        },
-      ],
-      by_model: [
-        {
-          model: 'claude-sonnet-4-5',
-          harness: 'claude',
-          session_count: 8,
-          run_count: 60,
-          input_tokens: 300_000,
-          output_tokens: 70_000,
-          cached_tokens: 400_000,
-          cache_read_tokens: 400_000,
-          cache_write_tokens: 80_000,
-          total_tokens: 850_000,
-          cost_usd_est: 5.0,
-          cache_savings_usd_est: 1.8,
-        },
-        {
-          model: 'gpt-5.3-codex',
-          harness: 'codex',
-          session_count: 4,
-          run_count: 24,
-          input_tokens: 100_000,
-          output_tokens: 30_000,
-          cached_tokens: 100_000,
-          cache_read_tokens: 100_000,
-          cache_write_tokens: 20_000,
-          total_tokens: 250_000,
-          cost_usd_est: 1.45,
-          cache_savings_usd_est: 0.35,
-        },
-      ],
-      daily_series: [
-        {
-          date: '2026-12-22',
-          session_count: 5,
-          run_count: 30,
-          input_tokens: 160_000,
-          output_tokens: 40_000,
-          cache_read_tokens: 200_000,
-          cache_write_tokens: 40_000,
-          total_tokens: 440_000,
-          cost_usd_est: 2.45,
-          cache_savings_usd_est: 0.85,
-          cost_by_harness: { claude: 1.9, codex: 0.55 },
-          tokens_by_harness: { claude: 340_000, codex: 100_000 },
-        },
-        {
-          date: '2026-12-23',
-          session_count: 7,
-          run_count: 54,
-          input_tokens: 240_000,
-          output_tokens: 60_000,
-          cache_read_tokens: 300_000,
-          cache_write_tokens: 60_000,
-          total_tokens: 660_000,
-          cost_usd_est: 4.0,
-          cache_savings_usd_est: 1.3,
-          cost_by_harness: { claude: 3.1, codex: 0.9 },
-          tokens_by_harness: { claude: 510_000, codex: 150_000 },
-        },
-      ],
-      heatmap_days: [
-        {
-          date: '2026-12-22',
-          level: 2,
-          session_count: 5,
-          run_count: 30,
-          total_tokens: 440_000,
-          cost_usd_est: 2.45,
-        },
-        {
-          date: '2026-12-23',
-          level: 4,
-          session_count: 7,
-          run_count: 54,
-          total_tokens: 660_000,
-          cost_usd_est: 4.0,
-        },
-      ],
-      limits: [
-        {
-          id: 'global:concurrent',
-          harness: null,
-          label: 'Concurrency',
-          used: 2,
-          limit: 6,
-          unit: 'concurrent_runs',
-          used_percent: 33.3,
-          resets_at: null,
-        },
-      ],
-    };
-
-    const adapted = adaptSettingsUsageApiReport(apiPayload, {
-      botAvatars: { 'bot-1': 'preset:lead' },
-    });
-
-    expect(adapted.totalSessions).toBe(12);
-    expect(adapted.totalRuns).toBe(84);
-    expect(adapted.byBot[0]?.botName).toBe('主控');
-    expect(adapted.byBot[0]?.avatar).toBe('preset:lead');
-    expect(adapted.byModel).toHaveLength(2);
-    expect(adapted.limits[0]?.usedPercent).toBe(33);
-    expect(isSettingsUsageReportEmpty(adapted)).toBe(false);
-
-    // 按引擎过滤：仅保留 codex，重新归一化占比，且 KPI 费用严格等于明细真实费用（杜绝按 token 比例重乘偏差）
-    const codexOnly = filterSettingsUsageReport(adapted, {
-      harnessFilter: 'codex',
-    });
-    expect(codexOnly.providers).toHaveLength(1);
-    expect(codexOnly.providers[0]?.harness).toBe('codex');
-    expect(codexOnly.providers[0]?.costShare).toBeCloseTo(1, 5);
-    expect(codexOnly.netSpendUsd).toBe(1.45);
-    expect(codexOnly.netSpendUsd).toBe(codexOnly.providers[0]?.costUsd);
-    expect(codexOnly.totalSessions).toBe(4);
-    expect(codexOnly.totalRuns).toBe(24);
-    expect(codexOnly.byModel.map((m) => m.model)).toEqual(['gpt-5.3-codex']);
-
-    // 按不存在的引擎过滤 -> 安全归空报告且保留全局并发限额
-    const noMatch = filterSettingsUsageReport(adapted, {
-      harnessFilter: 'native',
-    });
-    expect(isSettingsUsageReportEmpty(noMatch)).toBe(true);
-    expect(noMatch.limits).toHaveLength(1);
-
-    // 按单 Bot 过滤：KPI 费用、会话数、运行数与 Token 严格等于目标 Bot 真实明细
-    const bot1Only = filterSettingsUsageReport(adapted, {
-      botFilter: 'bot-1',
-    });
-    expect(bot1Only.byBot).toHaveLength(1);
-    expect(bot1Only.byBot[0]?.botId).toBe('bot-1');
-    expect(bot1Only.netSpendUsd).toBe(4.1);
-    expect(bot1Only.netSpendUsd).toBe(bot1Only.byBot[0]?.costUsd);
-    expect(bot1Only.totalSessions).toBe(7);
-    expect(bot1Only.totalRuns).toBe(50);
-    expect(bot1Only.tokens.total).toBe(670_000);
-
-    expect(
-      hasActiveSettingsUsageFilters({
-        window: '30d',
-        botFilter: 'all',
-        harnessFilter: 'all',
-      }),
-    ).toBe(false);
-    expect(
-      hasActiveSettingsUsageFilters({
-        window: '7d',
-        botFilter: 'all',
-        harnessFilter: 'all',
-      }),
-    ).toBe(true);
-    expect(isSettingsUsageReportEmpty(createEmptySettingsUsageReport())).toBe(
-      true,
-    );
   });
 });

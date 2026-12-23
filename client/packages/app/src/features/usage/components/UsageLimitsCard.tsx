@@ -1,50 +1,46 @@
+import type { UsageLimitItem } from './usage-section-types';
 import {
   formatLimitWindowLabel,
   formatTokenCount,
   limitToneBarCssVar,
   resolveLimitTone,
   sanitizeNonNegativeNumber,
-} from './settings-usage-helpers';
-import type { SettingsUsageLimitItem } from './settings-usage-types';
+} from './usage-view-helpers';
 
 import { useRedesignI18n } from '@/components/layouts/redesign';
 import { HARNESS_UI_META } from '@/lib/composer';
 import { cn } from '@/utils/cn';
 
-export interface SettingsUsageLimitsCardProps {
-  readonly limits: readonly SettingsUsageLimitItem[];
+export interface UsageLimitsCardProps {
+  readonly limits: readonly UsageLimitItem[];
 }
 
 /**
- * 第 4 层右卡：并发与订阅限额（直接消费 `GET /v1/usage` `limits`）。
+ * 并发与订阅限额卡片（直接消费 `GET /v1/usage` `limits`）。
  *
- * 视觉红线：
+ * 视觉不变量：
  * - 进度条仅使用 `5px` 细轨与 GPU `scaleX` 过渡（零大面积琥珀铺底）；
  * - 暗色进度轨道走 `--usage-track-bg` 防融边；
  * - `80–89%` 使用 `--warning-dot` 进度条与 `--warning` 数值文字，`>=90%` 使用 `--destructive`。
  */
-export function SettingsUsageLimitsCard({
-  limits,
-}: SettingsUsageLimitsCardProps) {
+export function UsageLimitsCard({ limits }: UsageLimitsCardProps) {
   const { locale, t, pick } = useRedesignI18n();
   const cardTitle = pick({ zh: '并发与订阅限额', en: 'Concurrency & limits' });
 
   return (
     <section
       aria-label={cardTitle}
-      data-testid="settings-usage-limits-card"
-      className="flex min-w-0 flex-col rounded-[11px] border border-[var(--usage-inset-border)] bg-paper-inset px-[15px] py-[13px]"
+      data-testid="usage-limits-card"
+      className="flex min-w-0 flex-col rounded-[var(--radius-lg)] border border-[var(--usage-inset-border)] bg-paper-inset px-[15px] py-[13px]"
     >
       <div className="mb-2.5 flex items-baseline justify-between gap-2">
-        <h2 className="text-[12.5px] font-semibold text-foreground">
-          {cardTitle}
-        </h2>
+        <h2 className="text-sm font-semibold text-foreground">{cardTitle}</h2>
       </div>
 
       {limits.length === 0 ? (
         <p
-          data-testid="settings-usage-limits-empty"
-          className="py-3 text-[12px] text-muted-foreground"
+          data-testid="usage-limits-empty"
+          className="py-3 text-xs text-muted-foreground"
         >
           {t('usage.limitsEmpty')}
         </p>
@@ -100,21 +96,21 @@ export function SettingsUsageLimitsCard({
             return (
               <div
                 key={item.id}
-                data-testid={`settings-usage-limit-${item.id}`}
+                data-testid={`usage-limit-${item.id}`}
                 className="flex min-w-0 flex-col gap-[5px]"
               >
-                <div className="flex items-baseline justify-between gap-2 text-[12px]">
+                <div className="flex items-baseline justify-between gap-2 text-xs">
                   <div className="min-w-0 truncate">
                     <span className="font-medium text-foreground">
                       {titleText}
                     </span>
                     {showWindowLabel ? (
-                      <span className="ml-1 text-[11px] text-muted-foreground">
+                      <span className="ml-1 text-2xs text-muted-foreground">
                         {formattedWindowLabel}
                       </span>
                     ) : null}
                   </div>
-                  <span className="shrink-0 font-mono text-[10.5px] whitespace-nowrap text-muted-foreground tabular-nums">
+                  <span className="shrink-0 font-mono text-2xs whitespace-nowrap text-muted-foreground tabular-nums">
                     {resetText}
                   </span>
                 </div>
@@ -136,7 +132,7 @@ export function SettingsUsageLimitsCard({
                   />
                 </div>
 
-                <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground tabular-nums">
+                <div className="flex items-center justify-between gap-2 text-2xs text-muted-foreground tabular-nums">
                   <span className="truncate">{detailText}</span>
                   <span
                     className={cn(
