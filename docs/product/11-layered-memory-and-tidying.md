@@ -46,7 +46,7 @@
 2. **会话内分屏 `PromptContextTab` 实时透视**：
    - 在 `/s/:sessionId` 输入框底部点击上下文进度胶囊（`ContextPopover` →「查看完整上下文」），直接在当前会话的 `SplitWorkbenchCanvas` 分屏打开或复用唯一的 `PromptContextTab` 标签。
    - 顶部展示当前会话上下文总占用（单色四档灰阶比例条区分 `提示词`、`工具定义`、`对话历史` 与 `剩余窗口`）及一键 `/compact` 手动压缩按钮。
-   - 下方按真实注入顺序列出宿主环境、官方技能、全局规则（`RULES.md`）、`SOUL.md`、只读记忆索引（`MEMORY.md`，含 Bot 级与已绑定项目级索引）及行为规范各层精确 Token 数；其中 `RULES.md` 与 `SOUL.md` 支持就地回拉权威 ETag 编辑保存（`⌘S`），而 **`MEMORY.md` 明确标为 `只读`**，点击「去管理主题」直接跳转至 `/b/:botId?tab=about` 的 `BotConfigView` 记忆库编辑主题源文件。
+   - 下方按真实注入顺序列出宿主环境、官方技能、全局规则（`RULES.md`）、`SOUL.md`、只读记忆索引（`MEMORY.md`，含 Bot 级与已绑定项目级索引）及行为规范各层精确 Token 数；其中 `RULES.md` 与 `SOUL.md` 支持就地回拉权威 ETag 编辑保存（`⌘S`），而 **`MEMORY.md` 明确标为 `只读索引`**，点击「前往右栏编辑记忆 ↗」直接跳转至 `/b/:botId?tab=about` 的 `BotConfigView` 记忆库编辑主题源文件。
 
 ---
 

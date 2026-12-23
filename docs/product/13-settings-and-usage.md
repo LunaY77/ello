@@ -28,7 +28,7 @@
 2. **关键分区交互主线**：
    - **通用分区（`GeneralSection`）**：配置消息发送键（`Enter` / `⌘Enter`，运行中自动映射 Steer ↔ Queue 反转键）、全局默认权限模式（默认 `accept_edits`，作为 `会话 > Bot > 全局` 三层继承兜底）、系统通知总开关与窗口聚焦静默、Git 提交自动剥离 `Co-Authored-By` 署名、重启后自动续跑中断会话，以及桌面端专属的 **防休眠（`keep_awake`）** 与 **长按 `⌘Q` 退出（`quit_hold`）** 开关。
    - **外观与首帧零闪白（`AppearanceSection`）**：支持浅色/深色/跟随系统线框卡片切换、**`Bot 环境底色微光`** 开关（控制单 Bot 上下文下外层 `--floor` 是否透出头像 OKLCH 柔和微光）、中英双语与桌面端 `12–18px` 基准字号调节；`theme-boot.js` 与 Electron 主进程 `BrowserWindow` 初始 `backgroundColor`、`nativeTheme.themeSource` 及持久化底色微光实时联动，消除深色模式冷启动白屏闪烁。
-   - **引擎管理（`EnginesSection`）与左下角多供应商实时额度（`LiveProviderQuota`）**：实时探测四套引擎可用状态；AGY 支持在设置页内联发起 Google OAuth 登录（浏览器自动回调或手动粘贴授权码）、登出及计费保护熔断重置。同时在 `LiveAppSidebar` 左下角常驻 **`LiveProviderQuota`**（侧栏收起 `72px` 时呈现紧凑胶囊，展开 `272px` 时呈现完整触发条），点击展开 `w-[376px]` 的 **`ProviderQuotaPopover`**：
+   - **引擎管理（`EnginesSection`）与左下角多供应商实时额度（`LiveProviderQuota`）**：实时探测四套引擎可用状态；AGY 支持在设置页内联发起 Google OAuth 登录（浏览器自动回调或手动粘贴授权码）、切换账号（`change_account`）、取消登录及计费保护熔断重置。同时在 `LiveAppSidebar` 左下角常驻 **`LiveProviderQuota`**（侧栏收起 `72px` 时呈现紧凑胶囊，展开 `272px` 时呈现完整触发条），点击展开 `w-[376px]` 的 **`ProviderQuotaPopover`**：
      - 顶栏支持 **「剩余 | 已用」** 读数口径切换（健康色档位始终按真实已用占比判定，不因切换口径反转颜色）与全部刷新钮；
      - 实时承接 **Antigravity 真实周期模型池配额**（`GET /v1/harnesses/agy/quota` + 登录态/切号/重试处理）以及 **Claude / Codex / Ello 等引擎的 24h 真实计量聚合**（消费 `GET /v1/usage?window=24h`，无月度预算时不画假进度条）；
      - 底栏直通 **「完整用量 `⌘U`」**（跳转 `/settings/usage`）与 **「管理供应商」**（跳转 `/settings/engines`）。
@@ -138,7 +138,7 @@ erDiagram
 | 4 | `workspaces` 工作目录 | 工作台 | 服务端 `projects` / `worktrees` | 添加本地仓库、异步克隆轮询、隔离 Worktree 创建与带确认弹窗的安全删除 |
 | 5 | `shortcuts` 快捷键 | 工作台 | 只读快捷键数据源（`useShortcutGroups`） | 与 `⌘/` 弹窗共用数据源，按当前可见路由作用域严格隔离（三层变焦 `⌘↑`/`⌘↓`、`⌘⇧H` 所有 Bot、`⌘⇧L` 当前 Bot、`⌘B` 侧栏、`⌘K` 命令面板、`⌘\` 分屏、`⌘J` 终端、`⌘U` 设置用量页、`⌘⇧U` 总控台急跳、`⌘[`/`⌘]` 历史导航、`⌘1–9` 切 Bot、`⌃1–9` 切标签、`F6` 焦点循环） |
 | 6 | `search` 联网搜索 | 工作台 | 服务端只读探测 | 只读展示宿主 `GEMINI_API_KEY` / `DEEPSEEK_API_KEY` 环境变量就绪状态 |
-| 7 | `engines` 引擎 | 工作台 | 服务端 `/v1/harnesses*` | 四引擎安装与健康探活、AGY Google OAuth 登录/取消/登出与计费熔断重置 |
+| 7 | `engines` 引擎 | 工作台 | 服务端 `/v1/harnesses*` | 四引擎安装与健康探活、AGY Google OAuth 登录/切换账号（`change_account`）/完成/取消与计费熔断重置 |
 | 8 | `usage` **用量（+1 内嵌分析页）** | 服务与用量 | 服务端 `runs` + `ConcurrencyGate` + AGY 配额快照 | 宽屏 `UsageSection`（`max-w-[960px]`）：4 卡 KPI、每日趋势、引擎分布、按模型/按日/按 Bot 明细、44 周热力图与并发/订阅限额 |
 | 9 | `models` 模型 | 服务与用量 | 服务端 `/v1/harnesses` | 展示各引擎本机真实探测到的可用模型、上下文窗口与思考强度支持矩阵（`fast` 仅在真实支持的模型上展示） |
 | 10 | `agents` Bot | 服务与用量 | 服务端 `bots` + `/v1/skills` | Bots 概览直达对应 `/b/:botId` 与 `GET /v1/skills` 三级技能目录切换（支持 `?view=skills`） |
@@ -164,7 +164,7 @@ erDiagram
   - `GET /v1/bootstrap`、`GET /v1/health`、`GET /v1/observability/status`。
 - **引擎、认证、配额与技能**：
   - `GET /v1/harnesses`、`POST /v1/harnesses/probe`
-  - `POST /v1/harnesses/agy/auth/login`、`GET /v1/harnesses/agy/auth/status`、`POST /v1/harnesses/agy/auth/complete`、`POST /v1/harnesses/agy/auth/cancel`、`POST /v1/harnesses/agy/auth/logout`、`POST /v1/harnesses/agy/circuit-breaker/reset`
+  - `POST /v1/harnesses/agy/auth/login`（支持 `intent: "sign_in" | "change_account"`）、`GET /v1/harnesses/agy/auth/status`、`POST /v1/harnesses/agy/auth/complete`、`POST /v1/harnesses/agy/auth/cancel`、`POST /v1/harnesses/agy/circuit-breaker/reset`
   - `GET /v1/harnesses/agy/quota`、`POST /v1/harnesses/agy/quota/refresh`
   - `GET /v1/skills?bot_id=<id>&project_id=<pid>`（合并全局、项目与 Bot 三级技能目录）
 - **设备配对与用量统计**：

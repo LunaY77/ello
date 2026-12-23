@@ -9,7 +9,7 @@
 - **入站三级默认拒绝门卫 vs 可靠外发 `Outbox`**：外部平台（飞书、GitHub）入站消息必须依次通过 `白名单（Whitelist） -> Bot 授权（Bot ACL） -> 会话路由` 三道校验，且对非 Owner 外部触发事件强制附加 `EventTrustContext` 防提示词注入隔离头；所有对外回复与汇报统一写入持久化 `outbox_items`，经脱敏、分段、幂等去重与后台指数退避重试安全送达。
 
 **功能范围**：
-- **当前覆盖**：4 类工作流触发器、无壳 `precheck_cmd` AST 前置过滤、订阅制外部 CLI 真实认证探测与 `900s` 安全护栏、会话真实完赛状态与耗时回写、新建/编辑工作流外发接收人（`target_peer_id`）配置、GitHub 按 Bot 粒度凭据授权（`all` / `allowlist`）与五列调用审计日志表（`connector_audit_logs`）、GitHub Webhook 防注入 `EventTrustContext`、本地无公网模式下 `ello github watch-pr` 按需 `ETag 304` 免配额轮询与原会话唤醒、工作流页同页置顶「等待中（一次）」区块查看与取消、仅限 **GitHub** 与 **飞书（Feishu）** 两类真实连接器的配置与 Bot 级授权（同步呈现于全局 `/connectors` 与单 Bot `BotConfigView → 连接器与技能`）、服务启动自动重连已启用连接器、飞书白名单入站 `@Bot`/默认 Bot 双向对话路由、以及 `Outbox` 后台定时重试与会话内失败重试/确认已送达处理。
+- **当前覆盖**：4 类工作流触发器、无壳 `precheck_cmd` AST 前置过滤、订阅制外部 CLI 真实认证探测与 `900s` 安全护栏、会话真实完赛状态与耗时回写、新建/编辑工作流外发接收人（`target_peer_id`）配置、GitHub 按 Bot 粒度凭据授权（`all` / `allowlist`）与五列调用审计日志表（`connector_audit_logs`）、GitHub Webhook 防注入 `EventTrustContext`、本地无公网模式下 `ello github watch-pr` 按需 `ETag 304` 免配额轮询与原会话唤醒、工作流页同页置顶「等待中（一次）」区块查看与取消、仅限 **GitHub** 与 **飞书（Feishu）** 两类真实连接器的配置与 Bot 级授权（同步呈现于全局 `/connectors` 与单 Bot `BotConfigView → 连接器与技能`）、服务启动自动重连已启用连接器、飞书白名单入站 `@Bot`/默认 Bot 双向对话路由、以及基于后端 `outbox.go`（`Enqueue` / `DeliverItem` / `ProcessDueRetries`）的异步幂等外发、定时退避重试与 Global Delta SSE 状态推送。
 - **明确边界**：不做拖拽式图形化节点编排画布，不开放无鉴权公网任意脚本执行 Webhook，外部连接器严格聚焦 GitHub 与飞书两类已完整打通的通道，且禁止 Agent 经 GitHub 连接器执行 `pr merge`、删库或直推受保护分支。
 
 ---
@@ -29,7 +29,7 @@
 
 ### 2.2 外部连接器管理：GitHub 授权策略审计与飞书双向接入
 
-![外部连接器页面：上方为 GitHub 按 Bot 授权范围与五列调用审计记录表，下方为飞书长连接白名单与默认回复配置](./assets/p12-connectors-feishu-and-github.png)
+![外部连接器页面：展示 GitHub 连接器按 Bot 授权范围开关、五列调用审计记录表与默认回复 Bot 配置](./assets/p12-connectors-feishu-and-github.png)
 
 1. **聚焦真实能力的双连接器面板（`ConnectorsView` & `BotConfigConnectorsSection`）**：
    - 全局 `/connectors` 页顶栏「添加连接器」严格提供 **GitHub（`github`）** 与 **飞书（`feishu`）** 两类连接器；`ello-server` 守护进程启动时自动拉起并重连所有 `enabled = 1` 的连接器。
@@ -69,14 +69,12 @@ stateDiagram-v2
     }
 
     state "可靠外发队列 (outbox_items)" as OutboxSM {
-        [*] --> pending: 回复或工作流摘要入队 (按 idem_key 幂等去重)
-        pending --> sending: 投递协程或 ProcessDueRetries 定时拾取
-        sending --> sent: 外部平台确认送达
+        [*] --> pending: outbox.Enqueue 幂等入队 (按 idem_key 去重)
+        pending --> sending: outbox.DeliverItem 或 ProcessDueRetries 定时拾取
+        sending --> sent: 外部平台确认送达 (回写 external_id 并广播 outbox_item SSE)
         sending --> pending: 可重试网络错误且 attempts < 3 (1s / 5s / 15s 退避)
-        sending --> uncertain: 请求超时无法判定远端是否已落盘 (暂停自动重发防刷屏，转会话人工确认)
-        sending --> dead: 重试满 3 次或不可恢复凭据/权限错误 (会话流提示并支持手动重试)
-        uncertain --> sent: 人类点击「确认已送达」或手动触发「重新发送」成功
-        dead --> pending: 修复连接器后人类点击「重新发送」
+        sending --> uncertain: 发送结果不明且超出退避/去重窗 (停止自动重发防刷屏并广播 outbox_item SSE)
+        sending --> dead: 重试满 3 次或不可恢复凭据/权限错误 (持久化终态并广播 outbox_item SSE)
     }
 ```
 
@@ -243,9 +241,8 @@ erDiagram
 
 - **常驻工作流与一次性等待**：
   - `GET /v1/workflows/constraints`（只读查询各引擎实时鉴权模式、`900s` 护栏激活态与合法枚举，支持 `?harness_id=` / `?bot_id=`）
-  - `GET /v1/workflows`、`POST /v1/workflows`、`GET /v1/workflows/:wf_id`、`PATCH /v1/workflows/:wf_id`、`DELETE /v1/workflows/:wf_id`
+  - `GET /v1/workflows`（包含 `once=true` 的一次性等待项，前端据此拆出顶部「等待中（一次）」区块）、`POST /v1/workflows`、`GET /v1/workflows/:wf_id`、`PATCH /v1/workflows/:wf_id`、`DELETE /v1/workflows/:wf_id`（删除常驻工作流或手动取消 `once=true` 一次性等待；`once_waits` 表的 PR 监听挂载与取消由运行期内部接口 `POST /internal/v1/github/watch-pr` 与 `DELETE /internal/v1/github/watch-pr/:wait_id` 承接）
   - `POST /v1/workflows/:wf_id/run`、`GET /v1/workflows/:wf_id/runs`（返回 `delivery_reason` 与 200 字 `output_preview`）、`GET /v1/workflows/:wf_id/runs/:wfr_id`（严格校验归属并返回完整脱敏 `output_summary`）
-  - `GET /v1/once-waits`（按 `state=armed|all` 分页查询一次性条件等待）、`DELETE /v1/once-waits/:wait_id`（手动取消等待）
 - **外部连接器与可靠外发队列**：
   - `GET /v1/connectors`、`POST /v1/connectors`（仅接受 `kind: "feishu" | "github"`）、`PATCH /v1/connectors/:cid`、`DELETE /v1/connectors/:cid`
   - `POST /v1/connectors/:cid/{start,stop,reconnect,probe}`
@@ -253,7 +250,7 @@ erDiagram
   - `GET /v1/connectors/:cid/bot-acl`、`PUT /v1/connectors/:cid/bot-acl/:bot_id`、`DELETE /v1/connectors/:cid/bot-acl/:bot_id`
   - `GET /v1/connectors/:cid/github/status`、`POST /v1/connectors/:cid/webhooks/github`（HMAC-SHA256 验签 + `EventTrustContext` 透传）
   - `GET /v1/connectors/github/policy`、`PUT /v1/connectors/github/policy`（按 Bot 凭据授权策略：`mode: "all" | "allowlist"` + `allowed_bot_ids[]`，同时更新 `connector_bot_acl`）、`GET /v1/connectors/audit-logs`（按 `connector_kind`、`connector_id`、`bot_id`、`outcome`、`cursor`、`limit` 查询五列调用审计流水）
-  - `GET /v1/outbox`、`POST /v1/outbox/:id/retry`（真实重新入队投递）、`POST /v1/outbox/:id/mark-sent`（人工确认 `uncertain` 消息已送达）
+  - **可靠外发队列内部引擎（`server/biz/service/connector/core/outbox.go`，不暴露公开 `/v1/outbox*` HTTP 接口）**：由服务端内部 `Outbox.Enqueue`（幂等入队）、`DeliverItem`（分段发送与进度落盘）和 `ProcessDueRetries`（后台定时退避重试）统一驱动，并通过 Global Delta SSE（`outbox_item`）向外广播投递状态变化。
 
 ### 5.3 实时同步事件
 
@@ -308,4 +305,4 @@ ello github policy set --mode all [--json|--text]
 
 1. **「无壳 `precheck_cmd` + 自然语言提示词」取代拖拽式流程图**：研发巡检场景里，90% 的定时触发并没有异常变化；先用零 Token 成本的受限命令（如 `git status --porcelain`）快速筛掉空跑，确有变更再唤醒 Bot 用大模型推理决策，既省额度又比维护脆弱的图形节点连线更直观可靠。
 2. **本地按需 `ETag 304` 轮询兜底 `watch-pr`，且唤醒回到原等待会话**：绝大多数个人开发机运行在家庭或办公 NAT 内网，强制要求配置公网 Webhook 会让 `watch-pr` 无法开箱即用。仅在有 `armed` 监听时按 `If-None-Match` 轻量轮询（`304` 不扣 GitHub 配额、无监听零请求），并在触发时直接唤醒原 `owner_session_id`，让开发者零配置即可获得完整的异步盯单体验。
-3. **对 `uncertain` 外发状态暂停自动重发，交由人工一键裁决**：IM 平台网络超时无法保证“未收到响应等于未发出”，盲目自动重试极易在研发群连续刷出多条长篇报告；仅对明确可重试错误执行 3 次退避重试，对结果不明的请求标为 `uncertain` 并在对应会话顶部提供「重新发送 / 确认已送达」，彻底杜绝群聊刷屏事故。
+3. **对 `uncertain` 外发状态停止盲目重发，避免研发群刷屏**：IM 平台网络超时无法保证“未收到响应等于未发出”，盲目自动重试极易在群聊连续刷出多条长篇报告；`outbox.go` 仅对明确可重试错误通过 `ProcessDueRetries` 执行最多 3 次指数退避（`1s / 5s / 15s`），对超出退避或去重窗且结果不明的请求落盘为 `uncertain` 终止自动重发并经 Global Delta SSE（`outbox_item`）推送状态变更，彻底杜绝群聊刷屏事故。
