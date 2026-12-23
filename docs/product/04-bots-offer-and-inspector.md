@@ -66,10 +66,10 @@
 stateDiagram-v2
     state "Bot 实体生命周期" as BotLifecycle {
         [*] --> active: 人工 NewBotDialog 创建 / 批准 Bot Offer 原子创建
-        active --> paused: POST /v1/bots/{id}/pause (停工作流与自动唤醒，挂横幅，可手聊)
-        paused --> active: POST /v1/bots/{id}/resume
-        active --> deleted: DELETE /v1/bots/{id} (无活跃 Run，完成全表资产过户或单 Bot 孤儿清理)
-        paused --> deleted: DELETE /v1/bots/{id} (释放唯一 name_key 并清理工作台缓存)
+        active --> paused: POST /v1/bots/:bot_id/pause (停工作流与自动唤醒，挂横幅，可手聊)
+        paused --> active: POST /v1/bots/:bot_id/resume
+        active --> deleted: DELETE /v1/bots/:bot_id (无活跃 Run，完成全表资产过户或孤儿归档清理)
+        paused --> deleted: DELETE /v1/bots/:bot_id (释放唯一 name_key 并清理工作台缓存)
     }
 
     state "BotCreateOffer 提案状态机" as OfferLifecycle {
@@ -159,13 +159,13 @@ erDiagram
 
 ### 4.2 删除 Bot 时的全表资产过户与清理覆盖清单
 
-| 关联表与外键列 | 转交其他 Bot 模式（`reassign_to_bot_id`） | 单 Bot 孤儿清理模式（`allow_orphan_archive`） |
+| 关联表与外键列 | 转交其他 Bot 模式（`reassign_to_bot_id`） | 单 Bot 孤儿归档模式（`allow_orphan_archive`） |
 | :--- | :--- | :--- |
-| `sessions.bot_id` | 原活跃 `Home` 先置 `archived_at` 降为历史会话，再连同全部子会话改绑至接管 Bot | 级联删除该 Bot 名下会话索引与归档记录 |
-| `work_items.owner_bot_id` & `inbox_items.bot_id` | 全部未结与历史工作项、收件箱记录原子过户给接管 Bot | 清理该 Bot 名下工作项与收件箱记录 |
-| `worktrees.owner_bot_id` / `projects.default_bot_id` / `connectors.default_bot_id` | 归属权与默认路由目标无缝切换至接管 Bot | 置为 `NULL`（保留代码仓库与磁盘 Worktree 文件） |
-| `workflows.bot_id` & `once_waits.owner_bot_id` | 迁移至接管 Bot 并自动置为停用态（待人类确认后再开） | 级联清理定时工作流与一次性等待器 |
-| `swarm_dispatches.bot_id` & `bot_messages.{from_bot_id, to_bot_id}` | 同事务批量过户至接管 Bot，避免外键约束冲突 | 同事务解除外键引用或归档清理，保证零外键报错 |
+| `sessions.bot_id` | 原活跃 `Home` 先置 `archived_at` 降为历史会话，再连同已归档 `Home` 及全部非 `Home` 子会话改绑至接管 Bot（`revision + 1`） | 若存在历史审计（`runs` / `work_items` / `swarm_dispatches` / `bot_messages` / 非空 `sessions`），保留全部历史会话并仅将活跃会话置 `archived_at`；无历史审计时物理删除空会话与 `bots` 行 |
+| `runs.bot_id` / `work_items.owner_bot_id` / `inbox_items.bot_id` | 全部执行记录、工作项与收件箱条目同事务过户至接管 Bot | 存在历史审计时完整保留，原 `bots` 行转为 `deleted-<suffix>` 墓碑归档行（`archived_at = now`、`enabled = 0`、`paused = 1`、`orphan_archived = true`）并释放原 `name_key` |
+| `worktrees.owner_bot_id` / `projects.default_bot_id` / `connectors.default_bot_id` | 归属权与默认路由目标无缝切换至接管 Bot（`revision + 1`） | 置为 `NULL`（保留代码仓库与磁盘 Worktree 文件），并删除 `bot_projects`、`connector_bot_acl` 与 `connector_routes` 关联行 |
+| `workflows.bot_id` & `once_waits.owner_bot_id` | `workflows.bot_id` 过户至接管 Bot（`revision + 1`，不修改 `enabled`）；`once_waits` 不执行过户，随原 `bots` 行删除由外键 `ON DELETE CASCADE` 级联清理 | 物理删除 `workflows`；无历史审计且删除 `bots` 行时 `once_waits` 随外键 `ON DELETE CASCADE` 级联清理，存在历史审计时原 Bot 转为 `paused = 1` 墓碑归档行 |
+| `swarm_dispatches.bot_id` & `bot_messages.{from_bot_id, to_bot_id}` | 同事务批量过户至接管 Bot，避免外键 `ON DELETE RESTRICT` 冲突 | 存在历史审计时完整保留记录并由 `deleted-<suffix>` 墓碑行承接外键引用，保证零外键报错 |
 
 ### 4.3 核心领域不变量
 

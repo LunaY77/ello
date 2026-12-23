@@ -174,12 +174,14 @@ erDiagram
 ello session list [--bot <id|name>] [--live] [--limit 50] [--json|--text]
 ello session show [--json|--text]
 
-# 2. 查询全部 P0 待你处理工作项与挂起提问
+# 2. 查询 P0 待你处理工作项（宿主机与运行期均可用）
 ello items list --status needs_you [--limit 50] [--json|--text]
+
+# 3. 查询当前调用方 Bot 与 Session 作用域下的挂起提问（仅限运行期 Internal Agent Bridge）
 ello ask list --state pending [--limit 50] [--json|--text]
 ```
 
-> 单 Bot 静音（`POST /v1/bots/:bot_id/mute|unmute`）、单会话已读/静音（`PATCH /v1/sessions/:sid`）与免打扰本地定时策略通过 Public Control Plane API 及桌面端 `Settings → 通知与免打扰` 管理。
+> 宿主机全局查询跨 Bot 全部挂起提问与命令审批走 Public Control Plane `GET /v1/inbox?state=pending`；单 Bot 静音（`POST /v1/bots/:bot_id/mute|unmute`）、单会话已读/静音（`PATCH /v1/sessions/:sid`）与免打扰本地定时策略通过 Public Control Plane API 及桌面端 `Settings → 通知与免打扰` 管理。
 
 ---
 

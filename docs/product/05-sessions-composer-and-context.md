@@ -226,11 +226,11 @@ ello session show [--json|--text]
 ello session list [--bot <id|name>] [--from <bot>] [--parent-session <sid>] [--workflow <wf_id>] [--live|--live=false] [--q '<keyword>'] [--include-archived] [--limit 50] [--cursor <cur>] [--json|--text]
 ello session delegations [session_id] [--json|--text]
 
-# 3. 当前会话工作台终端、文件与浏览器协作原语
+# 3. 当前会话工作台终端、文件与浏览器协作原语（read/wait/kill 必填 <terminal_id> 或 --terminal-id <tid>）
 ello space terminal run --cmd '...' [--json|--text]
-ello space terminal read [terminal_id] [--json|--text]
-ello space terminal wait [terminal_id] [--json|--text]
-ello space terminal kill [terminal_id] [--json|--text]
+ello space terminal read <terminal_id> [--lines 80] [--json|--text]
+ello space terminal wait <terminal_id> (--wait-pattern '<regex>' | --wait-port <port> | --wait-http '<url>' | --wait-exit) [--timeout 30] [--lines 80] [--json|--text]
+ello space terminal kill <terminal_id> [--json|--text]
 ello space file open <path> [--json|--text]
 ello space browser open <url> [--json|--text]
 ello space list [--json|--text]

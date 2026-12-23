@@ -236,7 +236,7 @@ ello-node join 'ello://pair?v=1&...&r=n&...' [--name '<node_name>'] [--host-id '
 ello-node start [--config ~/.ello/node.json] [--heartbeat-interval 15s] [--cwd /srv/workspaces]
 ello-node status [--config ~/.ello/node.json] [--json]
 ello-node doctor [--config ~/.ello/node.json]
-ello-node probe [--config ~/.ello/node.json]
+ello-node probe [--json]
 ```
 
 > 配对码签发（`POST /v1/pairing/codes`）与设备改名（`PATCH /v1/devices/:device_id`）通过控制面 HTTP API 与桌面端 `Settings → 连接与设备`（`AddDeviceModal` / `DevicesPanel`）操作。
