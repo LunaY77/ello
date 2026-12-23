@@ -61,9 +61,9 @@ sequenceDiagram
 
 ## 3. 全库 44 张 SQLite 控制表分域总览
 
-控制库共包含 **44 张业务与系统表**（定义于 `00001_init.sql` 与 `00002_work_item_shares.sql`，由 `00003_work_item_asks.sql` 为 `work_item_comments` 扩展结构化提问列与索引，由 `00004_drop_page_annotations.sql` 下线无路由的 `page_annotations` 空表，由 `00005_connector_audit_logs.sql` 新增第 44 张表 `connector_audit_logs` 且扩展 `inbox_items.kind` 支持 `soul_edit`，由 `00006` 迁移移除 `bots` 表冗余的工具配置 JSON 列，由 `00007_bot_message_queued_at.sql` 为 `bot_messages` 新增可空 `queued_at` 列以支持三阶段投递状态机，由 `00008_workflow_observability.sql` 为 `workflows` 新增 `last_run_at` 及为 `workflow_runs` 新增 `delivery_reason`、`output_summary` 以支持工作流运行可观测性，并由 `00009_desktop_v2_contracts.sql` 为 `work_items` / `work_item_comments` 扩展原话锚点列及为 `sessions` 新增 `last_message_preview` / `origin_bot_id` / `origin_workflow_id` 与组合索引），实体主键统一采用 `server/pkg/constants/` 定义的带业务前缀时间排序 ULID（如 `bot_<ULID>`、`sess_<ULID>`、`witem_<ULID>`、`caud_<ULID>`），天然支持按创建时间排序且不在 API 中暴露易遍历的自增整数。各领域完整业务状态机请查阅对应的 `docs/product/01..13-*.md`：
+控制库共包含 **44 张业务与系统表**（由 `server/biz/dal/migrations/` 下 `00001` 至 `00009` 共 9 份嵌入式 `goose` 迁移脚本顺序构建：覆盖基础 43 表、`work_item_shares`、`work_item_comments` 结构化提问列、`connector_audit_logs` 第 44 张表与 `inbox_items.kind = 'soul_edit'`、`bot_messages.queued_at` 三阶段投递时间戳、`workflows.last_run_at` 与 `workflow_runs.{delivery_reason,output_summary}` 工作流可观测列，以及 `work_items` / `work_item_comments` 原话锚点列与 `sessions.{last_message_preview,origin_bot_id,origin_workflow_id}` 组合索引），实体主键统一采用 `server/pkg/constants/` 定义的带业务前缀时间排序 ULID（如 `bot_<ULID>`、`sess_<ULID>`、`witem_<ULID>`、`caud_<ULID>`），天然支持按创建时间排序且不在 API 中暴露易遍历的自增整数。各领域完整业务状态机请查阅对应的 `docs/product/01..13-*.md`：
 
-| 业务分域 | 表名清单（合计 44 张） | 主键前缀 / 复合键 | 核心存储职责与关键演进字段 | 关联纵向规范 |
+| 业务分域 | 表名清单（合计 44 张） | 主键前缀 / 复合键 | 核心存储职责与关键索引字段 | 关联纵向规范 |
 | :--- | :--- | :--- | :--- | :--- |
 | **1. Bot、分组与记忆整理 (4)** | `bot_folders`<br>`bots`<br>`bot_projects`<br>`memory_tidy_runs` | `bfld_`<br>`bot_`<br>`(bot_id, project_id)`<br>`mtr_` | 单层文件夹（解散 `ON DELETE SET NULL` 不删 Bot）、Bot 身份与唯一 `paused` 状态及引擎/权限配置、多项目 M:N 绑定、记忆整理任务快照与撤回记录 | [02 壳层与侧栏](../product/02-app-shell-sidebar-and-navigation.md)<br>[04 Bot 生命周期](../product/04-bots-offer-and-inspector.md)<br>[11 两层记忆](../product/11-layered-memory-and-tidying.md) |
 | **2. 工作区与代码批注 (4)** | `projects`<br>`worktrees`<br>`retired_worktree_names`<br>`code_comments` | `proj_`<br>`wt_`<br>`(project_id, dir_basename)`<br>`cmt_` | 本地/克隆 Git 仓库注册、隔离 Git Worktree（看板状态、`active\|sleeping` 休眠态与 `owner_bot_id`）、已回收工作树目录名防撞表、行级代码批注（`open -> sent -> resolved`） | [08 分屏工作台、代码与终端](../product/08-bot-spaces-code-and-terminal.md) |
@@ -92,14 +92,14 @@ sequenceDiagram
 
 ### 3.2 迁移 `00006`、`00007`、`00008` 与 `00009` 明细
 
-- **`00006`**：通过 `ALTER TABLE bots DROP COLUMN` 移除 `bots` 表中不再使用的工具配置 JSON 列（全库表数量保持 **44 张** 不变），所有 Bot 统一拥有完整内置工具集，由三层权限模式与项目/连接器授权控制边界；回滚块对称恢复该列默认值。
-- **`00007_bot_message_queued_at.sql`**：通过 `ALTER TABLE bot_messages ADD COLUMN queued_at TEXT` 新增可空列记录邮箱唤醒消息进入 `run_queue_items` 排队的时间戳（全库表数量保持 **44 张** 不变），支撑 `pending -> queued -> consumed` 三阶段投递可见性与 `ello swarm status` 的 `coordinator_wake` 视图；回滚块通过 `ALTER TABLE bot_messages DROP COLUMN queued_at` 可逆撤销。
-- **`00008_workflow_observability.sql`**：通过 `ALTER TABLE workflows ADD COLUMN last_run_at TEXT`、`ALTER TABLE workflow_runs ADD COLUMN delivery_reason TEXT` 与 `ALTER TABLE workflow_runs ADD COLUMN output_summary TEXT` 为工作流及运行记录补充最近完赛时间、确定性外发原因与脱敏摘要（全库表数量保持 **44 张** 不变）；回滚块通过对应 `DROP COLUMN` 可逆撤销。
-- **`00009_desktop_v2_contracts.sql`**：全库表数量保持 **44 张** 不变，完成跨端工作项原话锚点与会话列表契约扩展：
-  - `work_items` 新增可空列 `source_session_id TEXT`、`source_node_id TEXT`（存量旧数据不回填）；
+- **`00006`**：通过 `ALTER TABLE bots DROP COLUMN` 清理 `bots` 表冗余工具配置 JSON 列（全库表数量保持 **44 张**），所有 Bot 统一拥有完整内置工具集，由三层权限模式与项目/连接器授权控制边界；回滚块对称恢复该列默认值。
+- **`00007_bot_message_queued_at.sql`**：通过 `ALTER TABLE bot_messages ADD COLUMN queued_at TEXT` 新增可空列记录邮箱唤醒消息进入 `run_queue_items` 排队的时间戳（全库表数量保持 **44 张**），支撑 `pending -> queued -> consumed` 三阶段投递可见性与 `ello swarm status` 的 `coordinator_wake` 视图；回滚块通过 `ALTER TABLE bot_messages DROP COLUMN queued_at` 可逆撤销。
+- **`00008_workflow_observability.sql`**：通过 `ALTER TABLE workflows ADD COLUMN last_run_at TEXT`、`ALTER TABLE workflow_runs ADD COLUMN delivery_reason TEXT` 与 `ALTER TABLE workflow_runs ADD COLUMN output_summary TEXT` 为工作流及运行记录补充最近完赛时间、确定性外发原因与脱敏摘要（全库表数量保持 **44 张**）；回滚块通过对应 `DROP COLUMN` 可逆撤销。
+- **`00009`**：全库表数量保持 **44 张**，完成跨端工作项原话锚点与会话列表筛选索引扩展：
+  - `work_items` 新增可空列 `source_session_id TEXT`、`source_node_id TEXT`；
   - `work_item_comments` 新增可空列 `source_session_id TEXT`、`source_node_id TEXT`、`source_run_id TEXT`；
   - `sessions` 新增 `last_message_preview TEXT NOT NULL DEFAULT ''`、`origin_bot_id TEXT`、`origin_workflow_id TEXT`，并建立组合索引 `idx_sessions_bot_origin (bot_id, origin_bot_id)` 与 `idx_workflow_runs_session_id (workflow_runs.session_id)`；
-  - 迁移内对存量 `sessions` 执行一次性 SQL 回填 `origin_bot_id`（取自 `parent_session_id`/`forked_from_session_id` 父会话的 `bot_id`）与 `origin_workflow_id`（取自最早关联的 `workflow_runs.workflow_id`）；`-- +goose Down` 先删除索引再逐列 `DROP COLUMN` 可逆回滚。
+  - 迁移内对已有 `sessions` 执行一次性 SQL 填充 `origin_bot_id`（取自 `parent_session_id`/`forked_from_session_id` 父会话的 `bot_id`）与 `origin_workflow_id`（取自最早关联的 `workflow_runs.workflow_id`）；`-- +goose Down` 先删除索引再逐列 `DROP COLUMN` 可逆回滚。
 
 ---
 

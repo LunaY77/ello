@@ -6,25 +6,25 @@
 
 ---
 
-## 1. 四种验证与本地联调模式矩阵
+## 1. 四层验证与本地联调模式矩阵
 
-内存态 `client/packages/app/src/testing/fake-backend.ts` 仅保留作为 Vitest 单测与静态 Storybook 的轻量 stub（不再维护独立 HTTP 假后端服务，也无需复刻 Go 控制面业务逻辑）；所有 Playwright E2E 与桌面联调统一对接默认监听 **`18421`**（或临时动态 `127.0.0.1:0`）的真实编译版 Go `ello-server`。
+Vitest 单元测试与静态 Storybook 仅依赖内存级轻量组件测试夹具（零网络、零外部模型）；所有 Playwright E2E 与桌面端联调统一对接默认监听 **`18421`**（或临时动态 `127.0.0.1:0`）的真实编译版 Go `ello-server`。
 
 | 模式 | 执行命令（仓库根目录） | 对接后端与模型 | 端口与状态隔离机制 | 适用场景与验证目标 |
 | :--- | :--- | :--- | :--- | :--- |
-| **1. 静态门禁与 Vitest 单测** | `make client-check` | 内存轻量 stub `testing/fake-backend.ts`（零网络、零模型） | `.test.ts` 跑 Node 环境，`.test.tsx` 跑 `jsdom` + 虚拟时钟 | 每次提交必跑：全量 TypeScript 类型校验、ESLint（`--max-warnings 0`）、Prettier、对比度与零硬编码色值单测、三包生产构建 |
-| **2. Storybook 10 双主题巡检** | `make storybook-check` | 纯静态组件桩 | 构建 `storybook-static` 后以 6 路并发无头浏览器扫描 | UI 改动必跑：对全仓 `*.stories.tsx` 自动执行 `light` + `dark` 双主题渲染，强制 `0 pageerror`、`0 console.error`、`0 axe-core` 无障碍违规 |
-| **3. Go 控制面全量 Playwright E2E（L1/L3）** | `./scripts/run-smoke.sh` / `make app-go-e2e`（或 `./scripts/run-live.sh go-e2e`） | **真实编译版 Go `ello-server`** + 本地 `MockOpenAIServer`（零外部模型费用） | `scripts/free-port.mjs` 动态分配 `ELLO_SMOKE_APP_PORT` + 隔离临时 `ELLO_HOME` + `127.0.0.1:0` 动态后端端口 | 运行全量 10 份 `e2e/*.spec.ts`：一次性检验真实 Hertz `StrictBinder`、SQLite 双池、双通道 SSE、PTY 终端与前端响应式布局、分屏拖拽、快捷键与双语切换 |
-| **4. Electron 40 桌面端联调与冒烟（L3）** | `pnpm --dir client desktop:dev` 或 `./scripts/run-electron-smoke.sh` | 本机 `~/.ello/run/server.json` 发现或托管拉起的真实 `ello-server`（`:18421`） | 支持 `ELLO_HOME`、`ELLO_DEV_APP_PORT`、`ELLO_DESKTOP_DISABLE_SINGLE_INSTANCE=1` 全隔离 | 验证主进程服务自启、双 Preload IPC、`WebContentsView` 6-LRU 视口池、受管工作树 HTML 预览、浮层遮挡避让、Dock 角标与原生通知跳转 |
+| **1. 静态门禁、4 项 UI 守卫与 Vitest 单测** | `make client-check` | 纯内存测试夹具（零网络、零模型） | `.test.ts` 跑 Node 环境，`.test.tsx` 跑 `jsdom` + 虚拟时钟 | 每次提交必跑：全量 TypeScript 类型校验、ESLint（`--max-warnings 0`）、Prettier、4 项静态 UI 守卫（`no-color-literals` / `no-sluggish-motion` / `no-raw-radius-or-fontsize` / `no-hardcoded-chinese`）、`contrast.test.ts`（88 组 Light/Dark 对比度 + 12 色相 OKLCH Bot 底板）及三包生产构建 |
+| **2. Storybook 10 双主题巡检** | `make storybook-check` | 纯静态组件夹具 | 构建 `storybook-static` 后以 6 路并发无头浏览器扫描 | UI 改动必跑：对全仓 `*.stories.tsx` 自动执行 `light` + `dark` 双主题渲染，强制 `0 pageerror`、`0 console.error`、`0 axe-core` 无障碍违规 |
+| **3. L1 编译版 Go Server Playwright E2E** | `./scripts/run-smoke.sh` / `make app-go-e2e`（或 `./scripts/run-live.sh go-e2e`） | **真实编译版 Go `ello-server`** + 本地 `MockOpenAIServer`（零外部模型费用） | `scripts/free-port.mjs` 动态分配 `ELLO_SMOKE_APP_PORT` + 隔离临时 `ELLO_HOME` + `127.0.0.1:0` 动态后端端口 | 运行全量 10 份 `e2e/*.spec.ts`：一次性检验真实 Hertz `StrictBinder`、SQLite 双池、双通道 SSE（含 `run.activity`）、PTY 终端、三层变焦路由、全局一叠与每会话二叉树分屏拖拽及双语切换 |
+| **4. L3 打包态 Electron 40 冒烟与桌面联调** | `./scripts/run-electron-smoke.sh` 或 `pnpm --dir client desktop:dev` | 编译版 `ello-server`（冒烟脚本使用独立临时 `ELLO_HOME` 与非 `18421` 动态端口，直接加载生产产物 `file://.../app/dist/index.html`，零 Vite） | 独立 `ELLO_HOME`、`user-data-dir`、`ELLO_DEV_APP_PORT`、`ELLO_DESKTOP_DISABLE_SINGLE_INSTANCE=1` 全隔离 + `trap` 精确按 PID 清理 | 验证打包产物零白屏与零 `ERR_FILE_NOT_FOUND`、主进程 `DesktopApiProxy` 无 CORS 直连、双 Preload IPC、`WebContentsView` 6-LRU 与冻结帧捕获（`browserCaptureFreezeFrame`）、受管工作树 HTML 预览、浮层遮挡避让、Dock 角标与原生通知跳转 |
 
 ### 测试与进程隔离拓扑
 
 ```mermaid
 flowchart TD
-  Dev["本地开发 / 并行 Worktree / CI"] --> Static["1. make client-check\n(.test.ts Node | .test.tsx jsdom | contrast & color guards)"]
+  Dev["本地开发 / 并行 Worktree / CI"] --> Static["1. make client-check\n(.test.ts Node | .test.tsx jsdom | 4 项静态 UI 守卫 + contrast.test.ts)"]
   Dev --> Story["2. make storybook-check\n(*.stories.tsx x Light/Dark + axe-core)"]
-  Dev --> GoFullstack["3. ./scripts/run-smoke.sh / make app-go-e2e\n(free-port.mjs -> 编译版 ello-server :0 + MockOpenAIServer + Vite)"]
-  Dev --> ElectronSmoke["4. pnpm desktop:dev / run-electron-smoke.sh\n(Electron 40 主进程 + run/server.json 服务发现/自启)"]
+  Dev --> GoFullstack["3. ./scripts/run-smoke.sh / make app-go-e2e (L1)\n(free-port.mjs -> 编译版 ello-server :0 + MockOpenAIServer + 10 份 spec)"]
+  Dev --> ElectronSmoke["4. ./scripts/run-electron-smoke.sh / desktop:dev (L3)\n(Electron 40 打包产物 + 独立 ELLO_HOME 编译版 ello-server + trap PID 清场)"]
 ```
 
 ---
@@ -37,7 +37,7 @@ flowchart TD
 
 ```bash
 # 1. 创建独立临时数据目录并记录路径
-WT_HOME="$(mktemp -d /tmp/ello-wt-323.XXXXXX)"
+WT_HOME="$(mktemp -d /tmp/ello-wt.XXXXXX)"
 
 # 2. 终端 A：在隔离目录与自定义端口拉起真实 ello-server（自动发布 $WT_HOME/run/server.json）
 (cd server && go run ./cmd/ello-server serve \
@@ -81,8 +81,8 @@ rm -rf "$WT_HOME"
 | **桌面端冷启动连错旧后端或卡在离线重试** | 目标 `ELLO_HOME` 与正在运行的 `ello-server --data-dir` 不一致，或手动填地址时末尾多加了 `/v1` | 核对 `$ELLO_HOME/run/server.json` 中的 `url` 与 `pid`；手动连接地址格式固定为 `http://127.0.0.1:18421`（不带 `/v1`） |
 | **桌面端提示未找到内置 `ello-server` / `ello` 二进制** | 刚拉取新分支尚未编译 Go 产物或未同步至桌面资源目录 | 在仓库根目录执行 `bash server/script/build.sh --stage-electron`（或 `make build`） |
 | **内置浏览器打开本地 `.html` 报 `Refused to authorize sensitive local directory`** | 目标文件不在已授权项目目录或 `~/.ello/worktrees/<project>/<wt>/` 围栏内，或文件名命中凭据黑名单（如 `.env`、`*.pem`、`api.token`） | 将待预览的原型或报告生成在绑定 Worktree（含 `~/.ello/worktrees/` 受管子目录）中，且不要引用围栏外子资源 |
-| **弹窗、下拉菜单被内置网页盖住，或拖侧栏/分屏条时鼠标松手失灵** | 原生 `WebContentsView` 位于操作系统窗口合成层顶层；自定义浮层未挂标准 ARIA role，或拖拽手柄未登记原生遮挡 | 标准浮层使用 Radix `Dialog/Popover/DropdownMenu`（自动被 `MutationObserver` 识别）；自定义全屏浮层或拖拽交互必须成对调用 `pushNativeBrowserOcclusion()` / `popNativeBrowserOcclusion()` |
+| **弹窗、下拉菜单被内置网页盖住，或拖侧栏/分屏条时鼠标松手失灵** | 原生 `WebContentsView` 位于操作系统窗口合成层顶层；自定义浮层未挂标准 ARIA role，或拖拽手柄未登记原生遮挡与冻结帧 | 标准浮层使用 Radix `Dialog/Popover/DropdownMenu`（自动被 `MutationObserver` 识别并经 `captureBrowserFreezeFrame` 捕获冻结帧衔接）；自定义全屏浮层或拖拽交互必须成对调用 `pushNativeBrowserOcclusion()` / `popNativeBrowserOcclusion()` |
 | **Agent 执行 `ello browser *` 没有在桌面窗口同屏动作，而是退回后台无头池** | 桌面端未连接同一控制面实例，或 `HostBridgeClient`（`WS /v1/hosts/bridge`）握手凭据失效 | 打开 `Settings -> 服务状态` 核查桌面宿主在线状态，确认桌面端与 Agent 运行在同一 `ello-server`（`:18421`）实例上 |
-| **`make client-check` 挂在 `no-color-literals` 或 `contrast.test.ts`** | 业务 `.tsx` 写了 `#hex`/`rgb()`/`oklch()` 硬编码颜色，或修改 `src/index.css` 后某组亮/暗语义色对比度低于 WCAG AA（文本 `< 4.5:1`、控件描边 `< 3:1`） | 业务组件一律改用 `src/index.css` 语义 Token 与 `color-mix()`；调整色值后单跑 `pnpm --dir client --filter @ello/app test contrast` 校验 88 组对比度矩阵 |
+| **`make client-check` 挂在 4 项静态 UI 守卫或 `contrast.test.ts`** | 生产源码出现硬编码颜色（`no-color-literals`）、禁止动效或超预算时长（`no-sluggish-motion`）、新增裸像素字号/圆角 `text-[Npx]`/`rounded-[Npx]`（`no-raw-radius-or-fontsize`）、未接入双语的裸写中文（`no-hardcoded-chinese`），或修改 `src/index.css` 后亮/暗对比度低于 WCAG AA（文本 `< 4.5:1`、控件描边 `< 3:1`） | 颜色/圆角/字号/动效统一使用 `src/index.css` 语义 Token 与标准工具类，中文文案接入 `src/lib/i18n/**` 或双语分支；调整色值后单跑 `pnpm --dir client --filter @ello/app test contrast` 校验 88 组对比度矩阵与 12 色相 OKLCH 底板 |
 | **`make storybook-check` 报 `axe-core` 违规或执行超时** | 出现 `<button>` 嵌套 `<button>`（如行容器与行内操作钮嵌套）、图标按钮缺 `aria-label`，或手写了重复 Light/Dark 变体及超大列表循环 | 用兄弟定位布局消除交互元素嵌套（参考 `DelegationCard`），补齐双语无障碍标签，删除手动重复主题变体 Story |
 | **真实后端联调返回 `422 VALIDATION_ERROR` 但 Vitest 单测没报错** | 前端请求体多传了 `idl/public/*.proto` 未声明的字段，被 Go Hertz `pack.NewStrictBinder()`（`DisallowUnknownFields`）拦截 | 以 `idl/public/*.proto` 为准补齐字段并执行 `make openapi && pnpm --dir client --filter @ello/app gen:api`，同时跑通 `make app-go-e2e` 验证真实控制面校验 |

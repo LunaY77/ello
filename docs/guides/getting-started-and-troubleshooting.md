@@ -14,7 +14,7 @@
 | :--- | :--- | :--- |
 | **Go** | `1.25+`（`go.work` 声明 `go 1.25.7`） | 编译 `server/` 与 `cli/` 双模块（全程 `CGO_ENABLED=0`，Windows 禁用 UPX） |
 | **Node.js & pnpm** | `Node.js >= 22.18`（推荐 Node 24 LTS）、`pnpm 10` | 构建 `client/`（`@ello/desktop-contract`、`@ello/desktop-electron`、`@ello/app`） |
-| **代码生成与静态检查** | `golangci-lint v2`、`protoc`、`hz` | Go 双模块静态检查，以及修改 `idl/` 后重新生成路由与 `docs/openapi.json` |
+| **代码生成与静态检查** | `golangci-lint 2.x`、`protoc`、`hz` | Go 双模块静态检查，以及修改 `idl/` 后重新生成路由与 `docs/openapi.json` |
 
 ### 1.2 从零编译与安装
 

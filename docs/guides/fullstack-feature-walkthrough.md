@@ -59,7 +59,7 @@ sequenceDiagram
 | **3. 生成路由、OpenAPI 与 CLI DTO** | `make openapi`（底层调用 `bash server/script/gen_idl.sh`） | 一键生成 `server/biz/{model,router}/*/routes_gen.go`、`docs/openapi.json` 与 `cli/internal/api/` | 连续执行两次必须 100% 幂等（零 `git diff`）；`docs/openapi.json` 必须零 `/internal/` 路径；严禁手改生成文件 |
 | **4. 实现高内聚 Service 与薄 Handler** | `server/biz/service/<domain>/`、`server/biz/handler/<domain>/`、`server/biz/app/` | 按业务子域组织内聚子包（文件长度以 800–1,000 行为软参考，不搞机械碎片拆分，写清包头注释与并发/安全不变量）；Handler 仅做 `pack.Bind` → 调 Service → `pack.OK/Error`（Handler 层严禁 `map[string]any`） | 状态变更必须在 `WriteTx` 返回对应 `dal.OutboxEvent`，否则前端与多端无法收到增量推送 |
 | **5. 补齐 `ello` CLI 子命令** | `cli/internal/commands/`（同步 `skills/ello/` 与 `bundled/ello/`） | 基于 `cli/internal/api/` 暴露默认 `--json`（兼顾 `--text` 与非 TTY 洁净输出）的 CLI 命令；若涉及 Agent 技能手册，同步更新双份 `skills/ello` | `cli/go.mod` 严禁依赖 `server/`；错误输出统一遵循 `{ok: false, error_code, message, usage_hint}` |
-| **6. 生成前端强类型客户端** | `client/packages/app/src/lib/api/schema.d.ts` | 运行 `pnpm --dir client --filter @ello/app gen:api`（仅当 Vitest / Storybook 需要新路由响应桩时按需补充内存 stub `src/testing/fake-backend.ts`，Playwright E2E 直接对接真实 Go `ello-server`） | 严禁手改 `schema.d.ts`；禁止在假后端复刻 Go 业务逻辑 |
+| **6. 生成前端强类型客户端** | `client/packages/app/src/lib/api/schema.d.ts` | 运行 `pnpm --dir client --filter @ello/app gen:api`（Vitest 单测与静态 Storybook 仅在内存夹具中构造轻量组件数据，Playwright E2E 直接对接真实编译版 Go `ello-server`） | 严禁手改 `schema.d.ts`；禁止在前端复刻 Go 业务逻辑 |
 | **7. 接入前端 Query、SSE 与双语 UI** | `client/packages/app/src/features/<domain>/` & `change-sync-bridge.ts` | 在 `src/lib/api/domains/` 封装强类型调用，在 `ChangeSyncBridge` 注册实体 `patch` / `invalidate` 规则，按 [`DESIGN.md`](../../DESIGN.md) 编写语义 Token 样式、中英双语字典与五态 Story | 服务端实体禁止复制进 Zustand；修改操作须携带 `expected_revision` / `expected_etag` 并处理 `409` 冲突提示；严禁硬编码颜色值 |
 | **8. 执行分级门禁与真实二进制实测** | 仓库根目录 & `server/` & `client/` | 跑通 `make check`、Storybook 巡检以及基于真实编译 `ello-server` 的 L1/L2/L3 验证 | 涉及 HTTP/SSE/WS/Harness/Runtime 的改动严禁仅凭 Mock 放行，必须在隔离 `ELLO_HOME` 下实测编译产物并精确按 PID 清场 |
 
@@ -72,16 +72,16 @@ sequenceDiagram
 make openapi
 pnpm --dir client --filter @ello/app gen:api
 
-# 2. Go 架构防线 + 双模块 golangci-lint v2 + 全量单测（含 bundled/ello 一致性校验）
+# 2. Go 架构防线 + 双模块 golangci-lint 2.x + 全量单测（含 bundled/ello 一致性校验）
 make go-check
 
-# 3. 前端类型检查 + ESLint + Prettier + Vitest + 桌面端与应用包构建
+# 3. 前端类型检查 + ESLint + Prettier + 4 项静态 UI 守卫 + Vitest + 桌面端与应用包构建
 make client-check
 
 # 4. Storybook 10 双主题渲染与 axe-core 无障碍自动巡检（UI 改动必跑）
 make storybook-check
 
-# 5. L1/L3 真实编译版 ello-server + Playwright 全栈联调回归（隔离 ELLO_HOME、零模型费用）
+# 5. L1 编译版 Go Server Playwright 全栈 E2E + L3 打包态 Electron 40 冒烟（隔离 ELLO_HOME、零模型费用）
 make app-go-e2e
 ./scripts/run-electron-smoke.sh
 ```

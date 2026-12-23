@@ -101,20 +101,36 @@ Go 标准库 `encoding/json` 即使开启 `DisallowUnknownFields()`，其结构�
 
 ## 5. 11 个强类型生成式 DI 路由域全景
 
-所有路由均由 `server/cmd/idlgen` 从 `idl/{public,internal}/*.proto` 自动生成强类型接口与注册函数（零全局单例），具体业务状态机与前后端交互详见对应的 `docs/product/` 纵向定稿规范：
+所有路由均由 `server/cmd/idlgen` 从 `idl/{public,internal}/*.proto` 自动生成强类型接口与注册函数（零全局单例）。公开控制面共暴露 **164 条 `/v1/*` 路径 / 214 个操作**（`docs/openapi.json` 严格保持 `0` 条 `/internal/` 路径），具体业务状态机与前后端交互详见对应的 `docs/product/` 纵向规范：
 
 | # | 路由与 Handler 域 | 挂载监听器 | 基础设施与核心接口范围 | 对应纵向业务规范 |
 | :-: | :--- | :--- | :--- | :--- |
 | 1 | `auth` | 公开 Hertz (`/v1/*`) | `/v1/health`、`/v1/bootstrap`、Ed25519 设备配对与在线吊销、30s `stream-ticket` 签发、Global SSE 与 `changes` 补偿、全局设置 | [01 启动连接与多机](../product/01-startup-connection-and-multihost.md) · [13 全局设置与用量](../product/13-settings-and-usage.md) |
-| 2 | `bot` | 公开 Hertz (`/v1/*`) | Bot 生命周期（活跃/`paused`/安全删除转交、`runtime_summary.session_count` 与含 `queued` 的统一活跃 Run 计数、主会话重置直接复用 `SessionView` 消除重复 DTO）、单层 `bot_folders`、两层记忆与整理、`inbox_items` 决议、3 层 `work_items` 树与 `Needs you` 答复（含原话锚点 `source`、`waiting_since`、`active_ask.created_at` 与不递增 `revision` 的小事务锚点补写） | [04 Bot 生命周期与检查器](../product/04-bots-offer-and-inspector.md) · [06 工作项与总控台](../product/06-work-items-needs-you-and-mission-control.md) · [11 两层记忆体系](../product/11-layered-memory-and-tidying.md) |
-| 3 | `session` | 公开 Hertz (`/v1/*`) | 四类会话与 `btw` 旁路（`GET /v1/sessions` 支持 `origin_bot_id`、统一互斥完备 SQL 口径 `live=true\|false` 与分页前 `total`；`SessionView` 携带落库脱敏 `last_message_preview`、来源 `origin_bot_*`/`origin_workflow_*` 及带 `status`/`has_active_run` 的 `side_chats`；`PromoteSession` 校验无活跃 Run；`GET /v1/sessions/:sid/records` 修复纯 `before_seq` 倒序切片并新增 `around_seq` 跳窗返回 `has_more_before`/`has_more_after`）、多模态消息与队列转向、`PromptContextTab` 预览、`/compact` 压缩、`Rewind/Restore`、用量聚合与单会话 SSE | [05 四类会话与上下文](../product/05-sessions-composer-and-context.md) · [03 未读与桌面通知](../product/03-unread-dnd-and-notifications.md) |
+| 2 | `bot` | 公开 Hertz (`/v1/*`) | Bot 生命周期（活跃/`paused`/安全删除转交、`runtime_summary.session_count` 与含 `queued` 的统一活跃 Run 计数、主会话重置直接复用 `SessionView`）、单层 `bot_folders`、两层记忆与整理、`inbox_items` 决议（含 `POST /v1/inbox/:item_id/resolve` 的 `kind=choice` 原子 `attachments[]` 校验与落盘）、3 层 `work_items` 树与 `Needs you` 答复（`GET /v1/items` 支持 `session_id` 筛选、`WorkItemDetailView` 含双向 `dependencies[]`/`dependents[]` 与权威 `swarm_id`、原话锚点 `source`、`waiting_since` 与 `active_ask.created_at`） | [04 Bot 生命周期与检查器](../product/04-bots-offer-and-inspector.md) · [06 工作项与总控台](../product/06-work-items-needs-you-and-mission-control.md) · [11 两层记忆体系](../product/11-layered-memory-and-tidying.md) |
+| 3 | `session` | 公开 Hertz (`/v1/*`) | 四类会话与 `btw` 旁路（`GET /v1/sessions` 支持 `parent_session_id`、`origin_workflow_id`、`origin_bot_id`、统一互斥完备 SQL 口径 `live=true\|false` 与分页前 `total`；`GET /v1/sessions/:sid/delegations` 实时聚合子委派与 Swarm 任务；`SessionView` 携带落库脱敏 `last_message_preview`、来源 `origin_bot_*`/`origin_workflow_*` 及带 `status`/`has_active_run` 的 `side_chats`；`PromoteSession` 校验无活跃 Run；`GET /v1/sessions/:sid/records` 支持纯 `before_seq` 倒序切片与 `around_seq` 跳窗返回 `has_more_before`/`has_more_after`）、多模态消息与队列转向、`PromptContextTab` 预览、`/compact` 压缩、`Rewind/Restore`、用量聚合与单会话 SSE | [05 四类会话与上下文](../product/05-sessions-composer-and-context.md) · [03 未读与桌面通知](../product/03-unread-dnd-and-notifications.md) |
 | 4 | `harness` | 公开 Hertz (`/v1/*`) | 四大执行引擎健康探测、AGY 登录与配额查询、五级 `SKILL.md` 扫描、OTel 可观测状态与运行评分 | [多引擎执行协议](./harness-protocols.md) · [13 全局设置与用量](../product/13-settings-and-usage.md) |
 | 5 | `orchestrate` | 公开 Hertz (`/v1/*`) | Swarm 任务与派发查询、Bot 邮箱记录、Cron/Interval/Event/Manual 工作流管理（含单条运行详情 `/v1/workflows/:wf_id/runs/:wfr_id` 与约束探测 `/v1/workflows/constraints`）及 `once_waits` 一次性等待列表/取消 | [10 跨 Bot 邮箱与 Swarm](../product/10-mailbox-and-swarm-orchestration.md) · [12 工作流与连接器](../product/12-workflows-and-connectors.md) |
 | 6 | `workspace` | 公开 Hertz (`/v1/*`) | 本地目录浏览、项目注册与克隆、Git Worktree 生命周期与休眠、结构化 Git Diff / Hunk 暂存 / 提交 / PR 摘要 | [08 分屏工作台、代码与终端](../product/08-bot-spaces-code-and-terminal.md) |
-| 7 | `workspacert` | 公开 Hertz (`/v1/*`) | `os.Root` 沙箱文件读写（强 ETag）、`rg` 代码搜索、行级 `code_comments`、真 PTY 终端管理、监听端口发现与工作台铺场 | [08 分屏工作台、代码与终端](../product/08-bot-spaces-code-and-terminal.md) |
+| 7 | `workspacert` | 公开 Hertz (`/v1/*`) | `os.Root` 沙箱文件读写（强 ETag）、`rg` 代码搜索、行级 `code_comments`、真 PTY 终端管理、监听端口发现与工作台铺场（`POST /v1/workbench/ack`） | [08 分屏工作台、代码与终端](../product/08-bot-spaces-code-and-terminal.md) |
 | 8 | `automation` | 公开 Hertz (`/v1/*`) | 受管浏览器配置档（自动初始化 `default`）、标签页控制、语义快照与批处理、`control_epoch` 人工接力 `takeover/resume` | [09 内置浏览器与人工接力](../product/09-builtin-browser-and-handoff.md) |
 | 9 | `hostbridge` | 公开 Hertz (`/v1/*`) | 在线执行宿主列表、最大 `50 MiB` 远端产物上传下载与 `WS /v1/hosts/bridge` JSON-RPC 2.0 双向隧道 | [实时流与 WS 协议](./realtime-streaming-protocols.md) · [01 启动连接与多机](../product/01-startup-connection-and-multihost.md) |
 | 10 | `connector` | 公开 Hertz (`/v1/*`) | 飞书与 GitHub 连接器配置启停、联系人白名单、Bot ACL、会话路由表、Webhook 接入与 `outbox_items` 重试队列 | [12 工作流与连接器](../product/12-workflows-and-connectors.md) |
 | 11 | `agentbridge` | **独立本机内部监听** | **68 条 `/internal/v1/*` 路由**（仅绑 `127.0.0.1:0` 或 `0600` UDS，凭单 Run `ELLO_RUN_TOKEN` 鉴权，零公开暴露） | [本机 Internal Agent Bridge](./internal-agent-bridge.md) |
 
-> 公开监听器在 10 个生成路由域之外额外挂载 3 个底层基础端点：无鉴权存活探针 `GET /healthz`、SSE 显式断流端点 `POST /v1/events/cancel`，以及两路公开 WebSocket 升级端点 `GET /v1/ws` 与 `GET /v1/terminals/:tid/ws`。
+> 公开监听器在 10 个生成路由域之外额外挂载 4 个基础端点：无鉴权存活探针 `GET /healthz`、SSE 显式断流端点 `POST /v1/events/cancel`，以及两路公开 WebSocket 升级端点 `GET /v1/ws` 与 `GET /v1/terminals/:tid/ws`。
+
+### 5.1 委派聚合、跨维筛选与 `choice` 附件决议契约
+
+1. **实时委派聚合（`GET /v1/sessions/:sid/delegations`）**：
+   - `session.Service.ListSessionDelegations` 联合查询目标会话的未归档子会话（`sessions.parent_session_id = :sid`）与关联 Swarm 任务（`swarm_tasks.coordinator_session_id = :sid`），按 Worker `session_id` 合并去重（同一会话同时存在活跃与终态任务时优先活跃任务），全程批量水合零 N+1 查询；
+   - 返回 `SessionDelegationView` 列表，每项包含 `id`、`session_id`、`task_id?`、`bot_id`、`bot_name`、`bot_avatar_ref?`、`origin_bot_name?`、`title`、`status`（`running | needs_you | completed | failed`）、`current_activity?`（优先取自内存 `RunActivityTracker`，回退待拍板问题或派发进展摘要，脱敏截短至 `140` 字符）、`started_at`、`elapsed_seconds`、`branch?`、`sub_worker_count`（深度上限 `8` 的防环批量 BFS 统计活跃后代委派数）、`brief?`（脱敏截短至 `480` 字符）以及内联 `pending_decision?`（`{inbox_item_id, ask_id, question, options[], args_hash?, revision}`，同时覆盖直连 `inbox_items.session_id` 与经 `work_items`/`work_item_links` 关联的待拍板卡片）。
+2. **会话与工作项定向筛选**：
+   - `GET /v1/sessions` 支持 `parent_session_id`（按父会话筛选派生子会话）与 `origin_workflow_id`（按触发工作流筛选会话），并可与 `bot_id`、`origin_bot_id`、`live=true|false`、`q` 组合查询；
+   - `GET /v1/items`（及内部桥接 `GET /internal/v1/items`）支持 `session_id` 参数，SQL 条件按 `(session_id = ? OR source_session_id = ?)` 同时匹配显式绑定该会话与原话锚点源自该会话的工作项。
+3. **工作项双向依赖与权威 Swarm 归属（`WorkItemDetailView`）**：
+   - `GET /v1/items/:item_id`（及 `GET /internal/v1/items/:item_id`）在单次批量查询中水合双向依赖视图：`dependencies[]` 携带上游前置项的 `{item_id, depends_on_item_id, created_at, title, status}`，`dependents[]` 携带下游被阻塞项的 `{item_id, depends_on_item_id, created_at, title, status}`；
+   - 同步返回由服务端确定性解析的 `swarm_id`（依次核查 `swarm_task_id`、反向 `swarm_tasks.work_item_id`、`work_item_links` 的 `swarm_task`/`swarm_dispatch` 链接及关联会话的 `assigned_session_id`），客户端无需通过正则猜测归属 Swarm。
+4. **`POST /v1/inbox/:item_id/resolve`（`kind="choice"` 原子附件与 `safefs` 校验）**：
+   - `kind="choice"` 决议支持可选 `attachments[]`（上限 `32` 条、单条 `<= 512` 字节，拒绝显式 `null` 与非字符串数组项，按序去重）；支持仅凭选项、仅凭自由文本 `note` 或仅凭 `attachments[]` 完成答复；
+   - `inbox.ValidateAttachmentRefs` 仅允许标准工作项附件 URI（`/v1/items/<item_id>/attachments/<filename>`）或安全裸文件名（`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`），结合 `pkg/safefs` 严格拦截控制字符、`\ ? # :`、`..` 目录穿越、Windows 扩展/NT 前缀、驱动器相对路径、NTFS ADS、尾部点号/空格及 Windows 保留设备名；当关联到具体工作项时额外核对 `<item_id>` 与目标工作项一致，阻断跨工作项附件 URI 走私；
+   - 经 `workitem.ResolveChoiceInbox` 在单次 `WriteTx` 内原子校验 `expected_revision` 与 `args_hash`、更新 `inbox_items` 与原提问评论状态、写入携带 `attachments_json` 的 `kind="answer"` 评论并提交 `change_events` Outbox，随后触发 `resumed_via="inline"`（唤醒阻塞 `ello ask --wait`）或 `resumed_via="durable_resume"`（携附件唤醒归属 Bot 会话）。
