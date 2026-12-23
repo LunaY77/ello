@@ -64,6 +64,9 @@ export const DESKTOP_INVOKE_ROUTES: Readonly<DesktopInvokeMap> =
     browserCaptureScreenshot: defineInvokeRoute(
       'ello:desktop:browser:capture-screenshot',
     ),
+    browserCaptureFreezeFrame: defineInvokeRoute(
+      'ello:desktop:browser:capture-freeze-frame',
+    ),
     browserSetInspectMode: defineInvokeRoute(
       'ello:desktop:browser:set-inspect-mode',
     ),
@@ -138,6 +141,8 @@ export const DESKTOP_IPC_CHANNELS: DesktopIpcChannels = Object.freeze({
   browserCloseTab: DESKTOP_INVOKE_ROUTES.browserCloseTab.channel,
   browserCaptureScreenshot:
     DESKTOP_INVOKE_ROUTES.browserCaptureScreenshot.channel,
+  browserCaptureFreezeFrame:
+    DESKTOP_INVOKE_ROUTES.browserCaptureFreezeFrame.channel,
   browserSetInspectMode: DESKTOP_INVOKE_ROUTES.browserSetInspectMode.channel,
   browserSyncComments: DESKTOP_INVOKE_ROUTES.browserSyncComments.channel,
   browserFocusComment: DESKTOP_INVOKE_ROUTES.browserFocusComment.channel,
@@ -268,6 +273,8 @@ export function createElloDesktopBridge(
     closeBrowserTab: (browserTabId) => invoke('browserCloseTab', browserTabId),
     captureBrowserScreenshot: (browserTabId, rect) =>
       invoke('browserCaptureScreenshot', browserTabId, rect),
+    captureBrowserFreezeFrame: (browserTabId) =>
+      invoke('browserCaptureFreezeFrame', browserTabId),
     setBrowserInspectMode: (browserTabId, enabled, labels) =>
       invoke('browserSetInspectMode', browserTabId, enabled, labels),
     syncBrowserComments: (browserTabId, comments, labels) =>

@@ -28,6 +28,7 @@ export {
 } from './runtime.js';
 export type {
   BrowserAgentCursorEvent,
+  BrowserCaptureFreezeFrameResult,
   BrowserCreateTabOptions,
   BrowserElementCommentDeletedEvent,
   BrowserElementCommentEvent,

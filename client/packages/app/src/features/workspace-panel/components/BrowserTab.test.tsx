@@ -1,10 +1,11 @@
-import { act, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { useState } from 'react';
+import { createRef, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { type BrowserHandoffApi } from './browser-handoff-api';
 import { BrowserTab, type BrowserTabProps } from './BrowserTab';
+import { BrowserViewportStage } from './BrowserViewportStage';
 
 import { PaneActiveContext } from '@/components/layouts';
 import type {
@@ -344,13 +345,18 @@ describe('BrowserTab', () => {
     const urlInput = screen.getByLabelText('页面地址');
     expect(urlInput).toHaveValue('http://localhost:3000');
 
-    // Pure Web mode without headlessSnapshot shows honest guidance without dev-only mock command
-    expect(screen.getByTestId('browser-web-guidance')).toHaveTextContent(
-      'http://localhost:3000',
+    // Pure Web mode without headlessSnapshot shows honest guidance with actionable buttons and never exposes internal dev commands
+    const webGuidance = screen.getByTestId('browser-web-guidance');
+    expect(webGuidance).toHaveTextContent('http://localhost:3000');
+    expect(webGuidance.textContent).not.toMatch(
+      /\bpnpm\b|\bdesktop:dev\b|\bvite\b/i,
     );
-    expect(screen.getByTestId('browser-web-guidance')).not.toHaveTextContent(
-      'pnpm --dir client desktop:dev:mock',
-    );
+    expect(
+      within(webGuidance).getByRole('button', { name: '在新标签页打开' }),
+    ).toBeInTheDocument();
+    expect(
+      within(webGuidance).getByRole('button', { name: '复制地址' }),
+    ).toBeInTheDocument();
 
     // Enter navigates to HTTPS URL and updates trust icon; Back/Forward works
     await user.clear(urlInput);
@@ -1633,5 +1639,99 @@ describe('BrowserTab', () => {
     } finally {
       getPrefsActions().setFontSize(14);
     }
+  });
+
+  it('renders a non-jittering absolute object-cover freeze frame slot in BrowserViewportStage only for valid image data URLs', async () => {
+    const user = userEvent.setup();
+    const noop = () => undefined;
+
+    function FreezeFrameHarness() {
+      const hostRef = createRef<HTMLDivElement>();
+      const [freezeFrame, setFreezeFrame] = useState<string | null | undefined>(
+        undefined,
+      );
+      return (
+        <>
+          <button
+            type="button"
+            data-testid="freeze-set-invalid"
+            onClick={() => {
+              setFreezeFrame('javascript:alert(1)');
+            }}
+          >
+            invalid
+          </button>
+          <button
+            type="button"
+            data-testid="freeze-set-valid"
+            onClick={() => {
+              setFreezeFrame(SAMPLE_PNG_DATA_URL);
+            }}
+          >
+            valid
+          </button>
+          <button
+            type="button"
+            data-testid="freeze-clear"
+            onClick={() => {
+              setFreezeFrame(null);
+            }}
+          >
+            clear
+          </button>
+          <BrowserViewportStage
+            hostRef={hostRef}
+            browserTabId="btab_freeze_ui"
+            mode="desktop"
+            url="http://localhost:5173"
+            loading={false}
+            slowLoading={false}
+            error={null}
+            devServers={[]}
+            agentCursor={null}
+            headlessSnapshot={null}
+            freezeFrameDataUrl={freezeFrame}
+            onJumpToUrl={noop}
+            onRetry={noop}
+            onStopLoading={noop}
+            onCopyUrl={noop}
+            onOpenExternal={noop}
+          />
+        </>
+      );
+    }
+
+    render(<FreezeFrameHarness />);
+
+    // 1. 缺省不传 freezeFrameDataUrl 时完全向后兼容，不渲染冻结帧槽
+    expect(
+      screen.queryByTestId('browser-freeze-frame'),
+    ).not.toBeInTheDocument();
+
+    // 2. 非法协议或空白字符串安全忽略，不渲染潜在危险 src
+    await user.click(screen.getByTestId('freeze-set-invalid'));
+    expect(
+      screen.queryByTestId('browser-freeze-frame'),
+    ).not.toBeInTheDocument();
+
+    // 3. 合法 data:image/* 冻结帧以脱离文档流的 absolute inset-0 object-cover 铺满呈现，避免布局抖动
+    await user.click(screen.getByTestId('freeze-set-valid'));
+    const freezeImg = screen.getByTestId('browser-freeze-frame');
+    expect(freezeImg.tagName).toBe('IMG');
+    expect(freezeImg).toHaveAttribute('src', SAMPLE_PNG_DATA_URL);
+    expect(freezeImg).toHaveAttribute('alt', '');
+    expect(freezeImg).toHaveAttribute('aria-hidden', 'true');
+    expect(freezeImg).toHaveAttribute('decoding', 'sync');
+    expect(freezeImg).toHaveAttribute('draggable', 'false');
+    expect(freezeImg.className).toContain('absolute');
+    expect(freezeImg.className).toContain('inset-0');
+    expect(freezeImg.className).toContain('object-cover');
+    expect(freezeImg.className).toContain('pointer-events-none');
+
+    // 4. 动画结束清除 freezeFrameDataUrl 后立即卸载静态帧，宿主容器保持完整无抖动
+    await user.click(screen.getByTestId('freeze-clear'));
+    expect(
+      screen.queryByTestId('browser-freeze-frame'),
+    ).not.toBeInTheDocument();
   });
 });

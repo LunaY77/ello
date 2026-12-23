@@ -39,6 +39,8 @@ export interface BrowserViewportStageProps {
   devServers: readonly BrowserDevServer[];
   agentCursor: BrowserAgentCursorEvent | null;
   headlessSnapshot: HeadlessBrowserSnapshot | null;
+  /** 可选静态冻结帧 `data:image/*` URL（侧栏/分屏过渡动画期间覆盖原生视图避免缩放穿帮）。 */
+  freezeFrameDataUrl?: string | null;
   onJumpToUrl: (url: string) => void;
   onRetry: () => void;
   onStopLoading: () => void;
@@ -67,6 +69,7 @@ export function BrowserViewportStage({
   devServers,
   agentCursor,
   headlessSnapshot,
+  freezeFrameDataUrl = null,
   onJumpToUrl,
   onRetry,
   onStopLoading,
@@ -77,6 +80,10 @@ export function BrowserViewportStage({
   onHeadlessElementSelect,
 }: BrowserViewportStageProps) {
   const { t } = useI18n();
+  const trimmedFreezeFrame = freezeFrameDataUrl?.trim() ?? '';
+  const activeFreezeFrame = /^data:image\//i.test(trimmedFreezeFrame)
+    ? trimmedFreezeFrame
+    : null;
 
   // 1. Empty state (no active URL)
   if (!url.trim()) {
@@ -483,6 +490,19 @@ export function BrowserViewportStage({
           </div>
         </div>
       )}
+
+      {/* Static freeze-frame slot shown over the desktop host while the native WebContentsView hides during transitions */}
+      {activeFreezeFrame ? (
+        <img
+          src={activeFreezeFrame}
+          alt=""
+          aria-hidden="true"
+          draggable={false}
+          decoding="sync"
+          data-testid="browser-freeze-frame"
+          className="pointer-events-none absolute inset-0 z-10 block size-full bg-background object-cover object-top-left select-none"
+        />
+      ) : null}
 
       {/* Static fallback marker when desktop main process emits browser.agent_cursor */}
       {agentCursor && !loading ? (

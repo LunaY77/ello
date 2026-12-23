@@ -83,6 +83,13 @@ export interface BrowserScreenshotResult {
   title: string;
 }
 
+/** 侧栏推开等布局过渡动画期间捕获的轻量瞬时冻结帧（零 load-wait，不可用时安全降级为 `null`）。 */
+export interface BrowserCaptureFreezeFrameResult {
+  dataUrl: string;
+  width: number;
+  height: number;
+}
+
 export interface BrowserInspectLabels {
   placeholder?: string;
   cancelLabel?: string;

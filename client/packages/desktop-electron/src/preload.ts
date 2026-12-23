@@ -4,6 +4,7 @@ import {
   clampZoomFactor,
   createElloDesktopBridge,
   type BrowserAgentCursorEvent,
+  type BrowserCaptureFreezeFrameResult,
   type BrowserHandoffEvent,
   type ElloDesktopBridge,
 } from '@ello/desktop-contract';
@@ -17,6 +18,7 @@ import type {
 export type DesktopAgentCursorPayload = BrowserAgentCursorEvent;
 export type DesktopHandoffPayload = BrowserHandoffEvent;
 export type ElloDesktopPreloadApi = ElloDesktopBridge;
+export type { BrowserCaptureFreezeFrameResult };
 
 export { MAX_ZOOM_FACTOR, MIN_ZOOM_FACTOR, clampZoomFactor };
 

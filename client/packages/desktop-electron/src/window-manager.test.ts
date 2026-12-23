@@ -14,6 +14,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { DESKTOP_IPC_CHANNELS } from './desktop-ipc.js';
 import {
+  MAC_COLLAPSED_SIDEBAR_WIDTH_PX,
+  MAC_TOPBAR_HEIGHT_PX,
+  MAC_TRAFFIC_LIGHT_BUTTON_FRAME_HEIGHT_PX,
+  MAC_TRAFFIC_LIGHT_CLUSTER_WIDTH_PX,
+  MAC_TRAFFIC_LIGHT_POSITION,
+  buildMainBrowserWindowOptions,
+} from './electron-types.js';
+import {
   clampCaptureRect,
   parseInspectConsoleMessage,
   type BrowserElementCommentPayload,
@@ -1767,5 +1775,154 @@ describe('WindowManager', () => {
       width: 562,
       height: 1150,
     });
+  });
+
+  it('calibrates macOS trafficLightPosition to vertically center in the 44px RedesignTopBar without colliding with the 72px collapsed sidebar', () => {
+    const darwinOpts = buildMainBrowserWindowOptions({
+      width: 1200,
+      height: 800,
+      platform: 'darwin',
+    });
+    expect(darwinOpts.titleBarStyle).toBe('hiddenInset');
+    expect(darwinOpts.trafficLightPosition).toEqual({ x: 12, y: 14 });
+    expect(darwinOpts.trafficLightPosition).toEqual(MAC_TRAFFIC_LIGHT_POSITION);
+
+    // 垂直居中不变量：AppKit 16px 按钮帧（内含 12px 视觉圆点）在 44px 顶栏内居中，
+    // Electron titleBarContainer 高度 = 16 + 2 * y === 44，圆点落位于 y: 16..28px，中轴精准对齐 22px
+    const { x, y } = MAC_TRAFFIC_LIGHT_POSITION;
+    expect(MAC_TOPBAR_HEIGHT_PX).toBe(44);
+    expect(MAC_TRAFFIC_LIGHT_BUTTON_FRAME_HEIGHT_PX + 2 * y).toBe(
+      MAC_TOPBAR_HEIGHT_PX,
+    );
+    expect(y + MAC_TRAFFIC_LIGHT_BUTTON_FRAME_HEIGHT_PX / 2).toBe(
+      MAC_TOPBAR_HEIGHT_PX / 2,
+    );
+    const visualDotDiameter = 12;
+    const visualDotTop =
+      y + (MAC_TRAFFIC_LIGHT_BUTTON_FRAME_HEIGHT_PX - visualDotDiameter) / 2;
+    const visualDotBottom = visualDotTop + visualDotDiameter;
+    expect(visualDotTop).toBe(16);
+    expect(visualDotBottom).toBe(28);
+    expect((visualDotTop + visualDotBottom) / 2).toBe(MAC_TOPBAR_HEIGHT_PX / 2);
+
+    // 水平零碰撞不变量：3 颗按钮帧（54px）严格落在 72px 收起态侧栏内，与 x=76px 起的 ToggleSidebarButton 零重叠
+    expect(x).toBe(12);
+    expect(x + MAC_TRAFFIC_LIGHT_CLUSTER_WIDTH_PX).toBeLessThan(
+      MAC_COLLAPSED_SIDEBAR_WIDTH_PX,
+    );
+    expect(MAC_COLLAPSED_SIDEBAR_WIDTH_PX).toBe(72);
+
+    // 非 macOS 平台不设置 hiddenInset / trafficLightPosition
+    for (const nonMac of ['win32', 'linux'] as const) {
+      const opts = buildMainBrowserWindowOptions({
+        width: 1200,
+        height: 800,
+        platform: nonMac,
+      });
+      expect('titleBarStyle' in opts).toBe(false);
+      expect('trafficLightPosition' in opts).toBe(false);
+    }
+  });
+
+  it('captures lightweight freeze frames immediately without waiting for did-finish-load and degrades safely to null on errors/destroyed/timeout', async () => {
+    const mock = createMockElectronRuntime();
+    const manager = new WindowManager(mock.runtime);
+    await manager.createMainWindow({ appUrl: 'http://127.0.0.1:4198' });
+
+    // 1. 缺失或未知 tabId 安全返回 null
+    await expect(manager.captureTabFreezeFrame('')).resolves.toBeNull();
+    await expect(manager.captureTabFreezeFrame('   ')).resolves.toBeNull();
+    await expect(
+      manager.captureTabFreezeFrame('btab_missing'),
+    ).resolves.toBeNull();
+
+    // 2. 正常 PNG 捕获（无 toJPEG 能力时回退 PNG）
+    await manager.createTab({
+      browserTabId: 'btab_freeze_png',
+      url: 'http://localhost:5173',
+      bounds: { x: 300, y: 80, width: 640, height: 480, visible: true },
+    });
+    const pngFrame = await manager.captureTabFreezeFrame('btab_freeze_png');
+    expect(pngFrame).toEqual({
+      dataUrl: `data:image/png;base64,${Buffer.from('mock-png-bytes').toString('base64')}`,
+      width: 640,
+      height: 480,
+    });
+
+    // 3. 优先 JPEG 编码并在页面仍在加载中时零 load-wait 立即返回（绝不等待 did-finish-load 或 rAF）
+    const tabWc = mock.createdViews[0]?.webContents;
+    expect(tabWc).toBeDefined();
+    if (!tabWc) return;
+
+    let jpegQualityUsed = 0;
+    tabWc.capturePage = () =>
+      Promise.resolve({
+        toPNG: () => Buffer.from('fallback-png'),
+        toJPEG: (quality: number) => {
+          jpegQualityUsed = quality;
+          return Buffer.from('mock-jpeg-bytes');
+        },
+        getSize: () => ({ width: 800, height: 600 }),
+        isEmpty: () => false,
+      });
+
+    // 模拟页面处于加载态且存在未完成的 loadURL，验证 captureTabFreezeFrame 立即完成且零 executeJavaScript / CDP 调度
+    tabWc.setLoadingState({ loading: true, mainFrame: true });
+    const scriptsBefore = tabWc.executedScripts.length;
+    const cdpBefore = tabWc.mockDebugger.commands.length;
+    const jpegFrame = await manager.captureTabFreezeFrame('btab_freeze_png');
+    expect(jpegQualityUsed).toBe(85);
+    expect(jpegFrame).toEqual({
+      dataUrl: `data:image/jpeg;base64,${Buffer.from('mock-jpeg-bytes').toString('base64')}`,
+      width: 800,
+      height: 600,
+    });
+    expect(tabWc.executedScripts.length).toBe(scriptsBefore);
+    expect(tabWc.mockDebugger.commands.length).toBe(cdpBefore);
+
+    // 4. 空图像 / 0x0 尺寸 / capturePage 异常均安全降级返回 null
+    tabWc.capturePage = () =>
+      Promise.resolve({
+        toPNG: () => Buffer.alloc(0),
+        getSize: () => ({ width: 0, height: 0 }),
+        isEmpty: () => true,
+      });
+    await expect(
+      manager.captureTabFreezeFrame('btab_freeze_png'),
+    ).resolves.toBeNull();
+
+    tabWc.capturePage = () => Promise.reject(new Error('GPU surface lost'));
+    await expect(
+      manager.captureTabFreezeFrame('btab_freeze_png'),
+    ).resolves.toBeNull();
+
+    // 5. capturePage 挂起时短超时兜底生效（使用假时钟零真实 sleep）
+    vi.useFakeTimers();
+    tabWc.capturePage = () => new Promise(() => undefined);
+    const timedOutPromise = manager.captureTabFreezeFrame('btab_freeze_png', {
+      timeoutMs: 120,
+    });
+    await vi.advanceTimersByTimeAsync(120);
+    await expect(timedOutPromise).resolves.toBeNull();
+
+    // 6. 捕获挂起期间标签被销毁 -> 立即解除挂起并返回 null（零泄漏）
+    const closingPromise = manager.captureTabFreezeFrame('btab_freeze_png', {
+      timeoutMs: 500,
+    });
+    manager.destroyTab('btab_freeze_png');
+    await expect(closingPromise).resolves.toBeNull();
+    vi.useRealTimers();
+
+    // 7. 已销毁 WebContents 守卫安全返回 null
+    await manager.createTab({
+      browserTabId: 'btab_freeze_dead',
+      url: 'http://localhost:5173',
+      bounds: { x: 0, y: 0, width: 640, height: 480, visible: true },
+    });
+    const deadWc = mock.createdViews.at(-1)?.webContents;
+    deadWc?.destroy?.();
+    await expect(
+      manager.captureTabFreezeFrame('btab_freeze_dead'),
+    ).resolves.toBeNull();
   });
 });

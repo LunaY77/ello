@@ -1,5 +1,6 @@
 import type {
   BrowserAgentCursorEvent,
+  BrowserCaptureFreezeFrameResult,
   BrowserCreateTabOptions,
   BrowserElementCommentDeletedEvent,
   BrowserElementCommentEvent,
@@ -165,6 +166,11 @@ export interface DesktopInvokeMap {
     'ello:desktop:browser:capture-screenshot',
     [browserTabId: string, rect?: BrowserScreenshotRect],
     BrowserScreenshotResult
+  >;
+  browserCaptureFreezeFrame: DesktopInvokeRoute<
+    'ello:desktop:browser:capture-freeze-frame',
+    [browserTabId: string],
+    BrowserCaptureFreezeFrameResult | null
   >;
   browserSetInspectMode: DesktopInvokeRoute<
     'ello:desktop:browser:set-inspect-mode',
@@ -364,6 +370,9 @@ export interface ElloDesktopBridge {
     browserTabId: string,
     rect?: BrowserScreenshotRect,
   ): Promise<BrowserScreenshotResult>;
+  captureBrowserFreezeFrame?(
+    browserTabId: string,
+  ): Promise<BrowserCaptureFreezeFrameResult | null>;
   setBrowserInspectMode(
     browserTabId: string,
     enabled: boolean,

@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 
 import {
   DESKTOP_IPC_CHANNELS,
+  type BrowserCaptureFreezeFrameResult,
   type DesktopBrowserDownloadDecision,
   type DesktopLocale,
   type DesktopLogLevel,
@@ -856,6 +857,24 @@ export function registerDesktopIpcHandlers(
         browserTabId,
         parsedRect,
       );
+    },
+  );
+
+  // 轻量无 load-wait 冻结帧通道：缺失 tabId、已销毁、超时或任意异常均安全降级返回 null
+  register(
+    DESKTOP_IPC_CHANNELS.browserCaptureFreezeFrame,
+    async (
+      _event,
+      browserTabId: unknown,
+    ): Promise<BrowserCaptureFreezeFrameResult | null> => {
+      if (typeof browserTabId !== 'string' || !browserTabId.trim()) {
+        return null;
+      }
+      try {
+        return await windowManager.captureTabFreezeFrame(browserTabId);
+      } catch {
+        return null;
+      }
     },
   );
 

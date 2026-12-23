@@ -117,6 +117,7 @@ describe('@ello/desktop-contract', () => {
     await bridge.setThemeSource('dark');
     await bridge.setUnreadBadge({ count: 3, hasNeedsYou: true });
     await bridge.resolveBrowserDownload('btab_1', 'dl_abc123', 'allow');
+    await bridge.captureBrowserFreezeFrame('btab_1');
 
     expect(invoked).toEqual([
       { channel: DESKTOP_IPC_CHANNELS.setZoomFactor, args: [16 / 14] },
@@ -151,6 +152,10 @@ describe('@ello/desktop-contract', () => {
       {
         channel: DESKTOP_IPC_CHANNELS.browserResolveDownload,
         args: ['btab_1', 'dl_abc123', 'allow'],
+      },
+      {
+        channel: DESKTOP_IPC_CHANNELS.browserCaptureFreezeFrame,
+        args: ['btab_1'],
       },
     ]);
 

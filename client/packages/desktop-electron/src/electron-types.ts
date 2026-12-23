@@ -13,6 +13,34 @@ export type { DesktopLocale };
 export const DARK_WINDOW_BACKGROUND_COLOR = '#0a0a0b';
 export const LIGHT_WINDOW_BACKGROUND_COLOR = '#ffffff';
 
+/** `RedesignTopBar` 与 `RedesignSidebar` 顶部拖拽安全带高度（px）。 */
+export const MAC_TOPBAR_HEIGHT_PX = 44;
+
+/** 收起态左侧栏宽度（px），右侧紧接 `RedesignTopBar` 内 `x = 76px` 起的 `ToggleSidebarButton`。 */
+export const MAC_COLLAPSED_SIDEBAR_WIDTH_PX = 72;
+
+/**
+ * macOS AppKit `NSWindow.standardWindowButton` 单个红绿灯按钮帧高度（px）：
+ * `NSWindowCloseButton.frame` 为 `14×16pt`（内含 `12pt` 圆形图标，上下各 `2pt` 帧留白），
+ * Electron `WindowButtonsProxy` 会将原生 `titleBarContainer` 高度设为 `buttonHeight + 2 * y`。
+ */
+export const MAC_TRAFFIC_LIGHT_BUTTON_FRAME_HEIGHT_PX = 16;
+
+/** macOS 原生红绿灯 3 颗 `NSButton` 帧总宽（`14 + 6 + 14 + 6 + 14 = 54pt`，视觉圆点跨度 `52pt`）。 */
+export const MAC_TRAFFIC_LIGHT_CLUSTER_WIDTH_PX = 54;
+
+/**
+ * macOS `hiddenInset` 标题栏红绿灯坐标（适配 `44px` 顶栏与 `72px` 收起态侧栏）：
+ * - `y = (44 - 16) / 2 = 14`：原生 `titleBarContainer` 精准贴合 `44px`（`16 + 2 * 14`），
+ *   `NSButton` 落位于 `y: 14..30px`，内部 `12px` 圆形图标落位于 `y: 16..28px`，严格居中对齐 `y = 22px`；
+ * - `x = 12`：三颗按钮帧落位于 `x: 12..66px`（`< 72px` 收起态侧栏右界），与 `x = 76px` 起的 `ToggleSidebarButton` 零碰撞。
+ */
+export const MAC_TRAFFIC_LIGHT_POSITION: Readonly<{ x: number; y: number }> =
+  Object.freeze({
+    x: 12,
+    y: (MAC_TOPBAR_HEIGHT_PX - MAC_TRAFFIC_LIGHT_BUTTON_FRAME_HEIGHT_PX) / 2,
+  });
+
 /** 屏幕逻辑像素矩形，用于同步 `WebContentsView` 布局边界。 */
 export interface ElectronRectangle {
   x: number;
@@ -95,6 +123,8 @@ export interface ElectronWebContents {
   ): void;
   capturePage?(rect?: ElectronRectangle): Promise<{
     toPNG(): Buffer;
+    toJPEG?(quality: number): Buffer;
+    isEmpty?(): boolean;
     getSize?(): { width: number; height: number };
   }>;
   executeJavaScript?(code: string, userGesture?: boolean): Promise<unknown>;
@@ -490,6 +520,54 @@ export function resolveStartupBackgroundColor(
   return useDark ? DARK_WINDOW_BACKGROUND_COLOR : LIGHT_WINDOW_BACKGROUND_COLOR;
 }
 
+/** 构造主窗口 `BrowserWindow` 配置项（macOS 自动挂载 `hiddenInset` 与适配 `44px` 顶栏的红绿灯坐标）。 */
+export function buildMainBrowserWindowOptions(options: {
+  width: number;
+  height: number;
+  minWidth?: number;
+  minHeight?: number;
+  backgroundColor?: string;
+  preloadPath?: string;
+  platform?: NodeJS.Platform;
+  nativeTheme?: Pick<
+    ElectronNativeTheme,
+    'themeSource' | 'shouldUseDarkColors'
+  >;
+}): Record<string, unknown> {
+  const {
+    width,
+    height,
+    minWidth = 720,
+    minHeight = 480,
+    backgroundColor,
+    preloadPath,
+    platform = process.platform,
+    nativeTheme,
+  } = options;
+  const resolvedBg =
+    backgroundColor ?? resolveStartupBackgroundColor(undefined, nativeTheme);
+  const windowOptions: Record<string, unknown> = {
+    title: 'Ello',
+    width,
+    height,
+    minWidth,
+    minHeight,
+    backgroundColor: resolvedBg,
+    show: true,
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      preload: preloadPath,
+    },
+  };
+  if (platform === 'darwin') {
+    windowOptions.titleBarStyle = 'hiddenInset';
+    windowOptions.trafficLightPosition = { ...MAC_TRAFFIC_LIGHT_POSITION };
+  }
+  return windowOptions;
+}
+
 /** 在真实 Electron 主进程中按需加载运行时；纯 Node 环境调用时给出明确错误。 */
 export function loadElectronRuntime(): ElectronRuntime {
   const req = createRequire(import.meta.url);
@@ -518,39 +596,13 @@ export function loadElectronRuntime(): ElectronRuntime {
     nativeTheme: mod.nativeTheme,
     protocol: mod.protocol,
     session: mod.session,
-    createBrowserWindow: ({
-      width,
-      height,
-      minWidth = 720,
-      minHeight = 480,
-      backgroundColor,
-      preloadPath,
-      platform = process.platform,
-    }) => {
-      const resolvedBg =
-        backgroundColor ??
-        resolveStartupBackgroundColor(undefined, mod.nativeTheme);
-      const options: Record<string, unknown> = {
-        title: 'Ello',
-        width,
-        height,
-        minWidth,
-        minHeight,
-        backgroundColor: resolvedBg,
-        show: true,
-        webPreferences: {
-          contextIsolation: true,
-          nodeIntegration: false,
-          sandbox: true,
-          preload: preloadPath,
-        },
-      };
-      if (platform === 'darwin') {
-        options.titleBarStyle = 'hiddenInset';
-        options.trafficLightPosition = { x: 12, y: 12 };
-      }
-      return new mod.BrowserWindow(options);
-    },
+    createBrowserWindow: (winOpts) =>
+      new mod.BrowserWindow(
+        buildMainBrowserWindowOptions({
+          ...winOpts,
+          nativeTheme: mod.nativeTheme,
+        }),
+      ),
     createWebContentsView: ({ session }) =>
       new mod.WebContentsView({
         webPreferences: {

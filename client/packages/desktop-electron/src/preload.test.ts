@@ -101,6 +101,7 @@ describe('preload & main bootstrap', () => {
     await api.setUnreadBadge({ count: 2, hasNeedsYou: true });
     await api.focusWindow();
     await api.resolveBrowserDownload('btab_01', 'dl_1', 'allow');
+    await api.captureBrowserFreezeFrame('btab_01');
 
     expect(invoked.map((entry) => entry.channel)).toEqual([
       DESKTOP_IPC_CHANNELS.setZoomFactor,
@@ -121,6 +122,7 @@ describe('preload & main bootstrap', () => {
       DESKTOP_IPC_CHANNELS.setUnreadBadge,
       DESKTOP_IPC_CHANNELS.windowFocus,
       DESKTOP_IPC_CHANNELS.browserResolveDownload,
+      DESKTOP_IPC_CHANNELS.browserCaptureFreezeFrame,
     ]);
     expect(invoked.slice(0, 3)).toEqual([
       { channel: DESKTOP_IPC_CHANNELS.setZoomFactor, args: [0.75] },
@@ -253,6 +255,10 @@ describe('preload & main bootstrap', () => {
       src: string,
     ) => Promise<boolean>;
     await proxyHasToken('local');
+    const captureFreezeFrame = bridge?.captureBrowserFreezeFrame as (
+      tabId: string,
+    ) => Promise<unknown>;
+    await captureFreezeFrame('btab_01');
     expect(invoked).toEqual([
       { channel: DESKTOP_IPC_CHANNELS.setZoomFactor, args: [12 / 14] },
       { channel: DESKTOP_IPC_CHANNELS.setZoomFactor, args: [13 / 14] },
@@ -260,6 +266,10 @@ describe('preload & main bootstrap', () => {
       { channel: DESKTOP_IPC_CHANNELS.setZoomFactor, args: [15 / 14] },
       { channel: DESKTOP_IPC_CHANNELS.setZoomFactor, args: [18 / 14] },
       { channel: DESKTOP_IPC_CHANNELS.proxyHasToken, args: ['local'] },
+      {
+        channel: DESKTOP_IPC_CHANNELS.browserCaptureFreezeFrame,
+        args: ['btab_01'],
+      },
     ]);
   });
 
