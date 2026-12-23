@@ -10,6 +10,15 @@ export {
   type DeckInlineOverflowPanelProps,
   type DeckOverflowMenuProps,
 } from './DeckOverflowMenu';
+export { DeckMarkdown, type DeckMarkdownProps } from './DeckMarkdown';
+export {
+  parseDeckInlineMarkdown,
+  parseDeckMarkdown,
+  type DeckMarkdownBlock,
+  type DeckMarkdownHeadingLevel,
+  type DeckMarkdownInlineNode,
+  type DeckMarkdownTableAlignment,
+} from './deck-markdown';
 export {
   DeckReadonlyTranscript,
   type DeckReadonlyTranscriptProps,
@@ -18,6 +27,7 @@ export {
   clearDeckDraft,
   createEmptyDeckDraft,
   createLockedDeckQueue,
+  DEFAULT_VISIBLE_ACTIVITY_COUNT,
   formatDeckStatusLabel,
   getDeckQueueProgress,
   getDeckStackDepth,
@@ -30,12 +40,14 @@ export {
   readDeckDraft,
   reconcileDeckQueue,
   resolveAnchoredTranscriptMessageIds,
+  sliceDeckActivities,
   sortNeedsYouByWaitOrder,
   stripLeadingAtPrefix,
   toBotItemIconStatus,
   writeDeckDraft,
   type DeckActivityEntry,
   type DeckActivityKind,
+  type DeckActivitySlice,
   type DeckAttachment,
   type DeckBotRef,
   type DeckDecisionQuestion,

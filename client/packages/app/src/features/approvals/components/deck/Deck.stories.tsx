@@ -2225,3 +2225,528 @@ export const EmptyAllCaughtUp: Story = {
     autoFocusOnOpen: false,
   },
 };
+
+function createLongActivityStressEntries(
+  pick: (v: { zh: string; en: string }) => string,
+): DeckItem['activities'] {
+  const sessionId = 'sess-deck-stress';
+  const entries: DeckItem['activities'][number][] = [];
+
+  for (let idx = 1; idx <= 50; idx += 1) {
+    const totalMinutes = 9 * 60 + (idx - 1) * 8;
+    const hh = String(Math.floor(totalMinutes / 60)).padStart(2, '0');
+    const mm = String(totalMinutes % 60).padStart(2, '0');
+    const timestampLabel = `${hh}:${mm}`;
+
+    if (idx === 3) {
+      entries.push({
+        id: 'act-long-3',
+        kind: 'comment',
+        authorKind: 'bot',
+        authorBotId: 'bot-backend',
+        authorAvatar: 'preset:backend',
+        authorName: pick({ zh: '后端', en: 'Backend' }),
+        text: pick({
+          zh: '已完成连接池读写隔离基线排查，详见 Go 事务锁与路径沙盒代码片段。',
+          en: 'Completed baseline audit for writer/reader pool isolation; see Go snippet in transcript.',
+        }),
+        timestampLabel,
+        metaBadge: 'Go',
+        source: {
+          sessionId,
+          nodeId: 'n-md-baseline',
+          seq: 12,
+          runId: 'run-md-1',
+          reachable: true,
+        },
+      });
+      continue;
+    }
+
+    if (idx === 18) {
+      entries.push({
+        id: 'act-long-18',
+        kind: 'comment',
+        authorKind: 'bot',
+        authorBotId: 'bot-frontend',
+        authorAvatar: 'preset:frontend',
+        authorName: pick({ zh: '前端', en: 'Frontend' }),
+        text: pick({
+          zh: '已对比两种流式重连与表格渲染方案，并补充 TypeScript AST 解析基准。',
+          en: 'Compared streaming reconnect and table rendering strategies with TypeScript AST notes.',
+        }),
+        timestampLabel,
+        metaBadge: 'Spec',
+        source: {
+          sessionId,
+          nodeId: 'n-md-compare',
+          seq: 28,
+          runId: 'run-md-2',
+          reachable: true,
+        },
+      });
+      continue;
+    }
+
+    if (idx === 48) {
+      entries.push({
+        id: 'act-long-48',
+        kind: 'watch_pr',
+        authorKind: 'system',
+        authorName: 'CI',
+        text: pick({
+          zh: '双平台构建与 Race 单测全部通过（macOS arm64 + Windows x64）。',
+          en: 'Cross-platform builds and race tests passed (macOS arm64 + Windows x64).',
+        }),
+        timestampLabel,
+        metaBadge: 'CI',
+        source: null,
+      });
+      continue;
+    }
+
+    if (idx === 49) {
+      entries.push({
+        id: 'act-long-49',
+        kind: 'comment',
+        authorKind: 'user',
+        authorName: pick({ zh: '我', en: 'You' }),
+        text: pick({
+          zh: '把最终发布风险和灰度策略总结出来，确认后我直接拍板。',
+          en: 'Summarize the final rollout risks and canary options so I can sign off.',
+        }),
+        timestampLabel,
+        source: {
+          sessionId,
+          nodeId: 'n-md-user-final',
+          seq: 49,
+          reachable: true,
+        },
+      });
+      continue;
+    }
+
+    if (idx === 50) {
+      entries.push({
+        id: 'act-long-50',
+        kind: 'question',
+        authorKind: 'bot',
+        authorBotId: 'bot-lead',
+        authorAvatar: 'preset:lead',
+        authorName: pick({ zh: '主控', en: 'Lead' }),
+        text: pick({
+          zh: '最终方案汇总已整理完毕，请拍板今晚灰度切流比例与回滚阈值。',
+          en: 'Final decision brief is ready — please confirm canary split and rollback threshold.',
+        }),
+        timestampLabel,
+        source: {
+          sessionId,
+          nodeId: 'n-md-final',
+          seq: 50,
+          runId: 'run-md-3',
+          reachable: true,
+        },
+      });
+      continue;
+    }
+
+    const mod = idx % 5;
+    if (mod === 0) {
+      entries.push({
+        id: `act-long-${idx}`,
+        kind: 'watch_pr',
+        authorKind: 'system',
+        authorName: 'CI',
+        text: pick({
+          zh: `PR #418 第 ${idx} 轮自动巡检通过：OpenAPI 与前端契约零漂移。`,
+          en: `PR #418 check round ${idx} green: zero OpenAPI and frontend contract drift.`,
+        }),
+        timestampLabel,
+        metaBadge: 'watch-pr',
+        source: null,
+      });
+    } else if (mod === 1) {
+      entries.push({
+        id: `act-long-${idx}`,
+        kind: 'swarm',
+        authorKind: 'bot',
+        authorBotId: 'bot-backend',
+        authorAvatar: 'preset:backend',
+        authorName: pick({ zh: '后端', en: 'Backend' }),
+        text: pick({
+          zh: `完成子阶段 #${idx}：补齐 SSE 心跳保活与 WriterDB 事务边界单测。`,
+          en: `Finished substep #${idx}: added SSE keepalive and WriterDB transaction tests.`,
+        }),
+        timestampLabel,
+        metaBadge: 'Swarm',
+        source: null,
+      });
+    } else if (mod === 2) {
+      entries.push({
+        id: `act-long-${idx}`,
+        kind: 'status',
+        authorKind: 'system',
+        authorName: 'System',
+        text: pick({
+          zh: `工作流自动推进至校验节点 #${idx}（进行中）。`,
+          en: `Workflow advanced to verification checkpoint #${idx} (In progress).`,
+        }),
+        timestampLabel,
+        source: null,
+      });
+    } else if (mod === 3) {
+      entries.push({
+        id: `act-long-${idx}`,
+        kind: 'comment',
+        authorKind: 'user',
+        authorName: pick({ zh: '我', en: 'You' }),
+        text: pick({
+          zh: `追问 #${idx}：确认 Windows 路径沙盒与窄屏 720px 零横向溢出。`,
+          en: `Follow-up #${idx}: verify Windows path sandbox and 0px overflow at 720px.`,
+        }),
+        timestampLabel,
+        source: null,
+      });
+    } else {
+      entries.push({
+        id: `act-long-${idx}`,
+        kind: 'comment',
+        authorKind: 'bot',
+        authorBotId: 'bot-frontend',
+        authorAvatar: 'preset:frontend',
+        authorName: pick({ zh: '前端', en: 'Frontend' }),
+        text: pick({
+          zh: `阶段汇报 #${idx}：Storybook 亮暗双主题 axe-core 巡检零违规。`,
+          en: `Progress #${idx}: Storybook light & dark axe-core sweep passed with 0 violations.`,
+        }),
+        timestampLabel,
+        source: null,
+      });
+    }
+  }
+
+  return entries;
+}
+
+/**
+ * 10. 压力验证：50 条长动态默认折起近 4 条 + 底部决策区固定贴底 + 右栏安全 Markdown 富排版与早期锚点联动。
+ */
+export const LongActivityAndMarkdownTranscript: Story = {
+  render: function RenderLongActivityAndMarkdownTranscript() {
+    const { locale, pick } = useI18n();
+    const teamBots = useMemo(() => getTeamBots(pick), [pick]);
+    const [answered, setAnswered] = useState(false);
+    const [resolvedAnswer, setResolvedAnswer] = useState<string | null>(null);
+
+    const item: DeckItem = useMemo(() => {
+      const sessionId = 'sess-deck-stress';
+      const activities = createLongActivityStressEntries(pick);
+      return {
+        id: 'item-long-activity-markdown',
+        title: pick({
+          zh: '0.9.3 灰度切流与一叠长动态升级拍板',
+          en: '0.9.3 canary cutover & Deck long-activity sign-off',
+        }),
+        doneMeans: pick({
+          zh: '锁定灰度切流比例与自动回滚阈值，并保持长动态下决策区贴底',
+          en: 'Lock canary split & rollback threshold with pinned decision zone',
+        }),
+        status: answered ? 'in_progress' : 'needs_you',
+        waitStartedAt: 1_700_000_000_000,
+        waitLabel: pick({ zh: '52 分钟', en: '52m' }),
+        bot: {
+          id: 'bot-lead',
+          name: pick({ zh: '主控', en: 'Lead' }),
+          avatar: 'preset:lead',
+        },
+        sessionId,
+        sessionTitle: pick({
+          zh: '0.9.3 发布与架构评审',
+          en: '0.9.3 release & architecture review',
+        }),
+        subtasks: [
+          {
+            id: 'sub-pool',
+            title: pick({
+              zh: 'SQLite WriterDB 写锁隔离与 L1 真机回归',
+              en: 'SQLite WriterDB isolation & L1 binary regression',
+            }),
+            status: 'done',
+            ownerBotName: pick({ zh: '后端', en: 'Backend' }),
+          },
+          {
+            id: 'sub-deck-ui',
+            title: pick({
+              zh: 'Deck 左栏贴底决策区 + 右栏安全 Markdown',
+              en: 'Deck pinned decision zone + safe Markdown transcript',
+            }),
+            status: 'in_progress',
+            ownerBotName: pick({ zh: '前端', en: 'Frontend' }),
+          },
+        ],
+        attachments: [
+          {
+            id: 'att-pr-418',
+            name: 'PR #418',
+            kind: 'pr',
+            statusLabel: pick({ zh: 'CI 全绿', en: 'CI green' }),
+          },
+          {
+            id: 'att-canary-plan',
+            name: 'rollout-0.9.3.md',
+            kind: 'file',
+            meta: '6.8 KB',
+          },
+          {
+            id: 'att-deck-md',
+            name: 'DeckMarkdown.tsx',
+            kind: 'file',
+          },
+        ],
+        activities,
+        question: {
+          askId: 'ask-canary-cutover',
+          prompt: pick({
+            zh: '今晚 0.9.3 灰度切流采用哪一档放量与自动回滚策略？',
+            en: 'Which canary rollout ramp and rollback policy should 0.9.3 use tonight?',
+          }),
+          resolvedAnswer,
+          options: [
+            {
+              id: 'opt-canary-20',
+              label: pick({
+                zh: '先切 20% 灰度 12 小时，错误率 > 0.5% 自动回滚',
+                en: 'Start at 20% canary for 12h, auto-rollback above 0.5% error rate',
+              }),
+              recommended: true,
+            },
+            {
+              id: 'opt-canary-50',
+              label: pick({
+                zh: '直接切 50% 灰度，6 小时后全量',
+                en: 'Jump to 50% canary, promote to GA after 6h',
+              }),
+            },
+            {
+              id: 'opt-hold-dev',
+              label: pick({
+                zh: '暂留 dev 观察一晚，明早再开灰度',
+                en: 'Hold on dev overnight and start canary tomorrow morning',
+              }),
+            },
+          ],
+          shortcutsEnabled: true,
+        },
+        sourceExcerpt: {
+          sessionId,
+          sessionTitle: pick({
+            zh: '0.9.3 发布与架构评审',
+            en: '0.9.3 release & architecture review',
+          }),
+          state: 'anchored',
+          anchor: {
+            sessionId,
+            nodeId: 'n-md-final',
+            seq: 50,
+            runId: 'run-md-3',
+            reachable: true,
+          },
+          hasEarlier: true,
+          hasLater: false,
+          messages: [
+            {
+              id: 'msg-md-user-1',
+              nodeId: 'n-md-user-1',
+              seq: 10,
+              role: 'user',
+              content: pick({
+                zh: '把 Go 存储层写锁基线和一叠 Markdown 渲染方案贴出来对照看。',
+                en: 'Share the Go writer-pool baseline and Deck Markdown rendering comparison side by side.',
+              }),
+              timestampLabel: '09:10',
+            },
+            {
+              id: 'msg-md-baseline',
+              nodeId: 'n-md-baseline',
+              seq: 12,
+              runId: 'run-md-1',
+              role: 'assistant',
+              content: pick({
+                zh: [
+                  '# 一、基线排障结论',
+                  '已完成 `WriterDB` 与 `ReaderDB` 并发隔离验证，标签 #release-0.9 已同步至巡检流水线。',
+                  '',
+                  '## 核心守卫不变量',
+                  '- **单写多读隔离**：`WriterDB` 强制单连接并开启 `_txlock=immediate`，避免并发写锁竞争。',
+                  '- **路径沙盒校验**：全部工作区访问经 Go 1.25 `os.Root` 拦截越界路径与 NTFS Junction。',
+                  '- 诊断命令示例 `go test -race ./... | grep -E "FAIL|DATA RACE"` 输出 0 告警。',
+                  '',
+                  '```go',
+                  'func OpenWriterPool(dsn string) (*gorm.DB, error) {',
+                  '    db, err := gorm.Open(gormlite.Open(dsn+"?_txlock=immediate&_busy_timeout=5000"), &gorm.Config{})',
+                  '    if err != nil {',
+                  '        return nil, errno.Wrap(errno.ErrStorageInit, err)',
+                  '    }',
+                  '    return db, nil',
+                  '}',
+                  '```',
+                ].join('\n'),
+                en: [
+                  '# 1. Baseline Audit Findings',
+                  'Completed `WriterDB` and `ReaderDB` concurrency isolation under #release-0.9 verification.',
+                  '',
+                  '## Core Safety Invariants',
+                  '- **Single-writer isolation**: `WriterDB` pins 1 connection with `_txlock=immediate` to prevent lock contention.',
+                  '- **Path sandbox**: workspace I/O runs through Go 1.25 `os.Root` to block traversal and NTFS Junction escapes.',
+                  '- Diagnostic pipeline `go test -race ./... | grep -E "FAIL|DATA RACE"` reported 0 issues.',
+                  '',
+                  '```go',
+                  'func OpenWriterPool(dsn string) (*gorm.DB, error) {',
+                  '    db, err := gorm.Open(gormlite.Open(dsn+"?_txlock=immediate&_busy_timeout=5000"), &gorm.Config{})',
+                  '    if err != nil {',
+                  '        return nil, errno.Wrap(errno.ErrStorageInit, err)',
+                  '    }',
+                  '    return db, nil',
+                  '}',
+                  '```',
+                ].join('\n'),
+              }),
+              attachments: [
+                {
+                  id: 'tr-go-pool',
+                  name: 'server/biz/dal/sqlite/pool.go',
+                  kind: 'file',
+                  meta: 'Go',
+                },
+              ],
+            },
+            {
+              id: 'msg-md-compare',
+              nodeId: 'n-md-compare',
+              seq: 28,
+              runId: 'run-md-2',
+              role: 'assistant',
+              content: pick({
+                zh: [
+                  '### 二、右栏 Markdown 渲染方案对比',
+                  '',
+                  '| 维度 | 纯 React AST（采用） | `dangerouslySetInnerHTML` |',
+                  '| :--- | :---: | ---: |',
+                  '| **XSS 安全边界** | 100% 文本转义 | 需额外清洗 |',
+                  '| **窄屏 720px 溢出** | `0px` 独立横滚 | 易撑爆表格 |',
+                  '| **打包增量体积** | `< 2 KB` | 偏重 |',
+                  '',
+                  '1. 仅在合法 `^#{1,6}` 标题与合法 `|---|` 分隔行处切块，普通 `|` 文本绝不丢失。',
+                  '2. 围栏代码块使用语义 `bg-paper` 与 `--deck-inset-border`，亮暗双主题零融边。',
+                  '',
+                  '```ts',
+                  'export const DEFAULT_VISIBLE_ACTIVITY_COUNT = 4;',
+                  'const slice = sliceDeckActivities(item.activities, expanded, DEFAULT_VISIBLE_ACTIVITY_COUNT);',
+                  '```',
+                ].join('\n'),
+                en: [
+                  '### 2. Right-Pane Markdown Strategy Comparison',
+                  '',
+                  '| Dimension | Pure React AST (Chosen) | `dangerouslySetInnerHTML` |',
+                  '| :--- | :---: | ---: |',
+                  '| **XSS boundary** | 100% React-escaped | Needs sanitizer |',
+                  '| **720px overflow** | `0px` isolated scroll | Table blowout risk |',
+                  '| **Bundle footprint** | `< 2 KB` | Heavy |',
+                  '',
+                  '1. Break blocks only on valid ATX headings and `|---|` separators so plain `|` text is never dropped.',
+                  '2. Fenced code uses semantic `bg-paper` + `--deck-inset-border` for crisp Light/Dark separation.',
+                  '',
+                  '```ts',
+                  'export const DEFAULT_VISIBLE_ACTIVITY_COUNT = 4;',
+                  'const slice = sliceDeckActivities(item.activities, expanded, DEFAULT_VISIBLE_ACTIVITY_COUNT);',
+                  '```',
+                ].join('\n'),
+              }),
+              attachments: [
+                {
+                  id: 'tr-deck-md-file',
+                  name: 'DeckMarkdown.tsx',
+                  kind: 'file',
+                  meta: 'PR #418',
+                },
+              ],
+            },
+            {
+              id: 'msg-md-user-final',
+              nodeId: 'n-md-user-final',
+              seq: 49,
+              role: 'user',
+              content: pick({
+                zh: '把最终发布风险和灰度策略总结出来，确认后我直接拍板。',
+                en: 'Summarize the final rollout risks and canary options so I can sign off.',
+              }),
+              timestampLabel: '15:24',
+            },
+            {
+              id: 'msg-md-final',
+              nodeId: 'n-md-final',
+              seq: 50,
+              runId: 'run-md-3',
+              role: 'assistant',
+              content: pick({
+                zh: [
+                  '#### 最终拍板摘要',
+                  '> 推荐采用 **20% 灰度 12 小时 + 0.5% 自动回滚阈值**，兼顾验证充分度与零人工盯盘成本。',
+                  '',
+                  '- 全部 50 条任务经过已归档，默认折叠前 46 条以保持左栏决策区 **100% 固定贴底**。',
+                  '- 展开后点击任意早期带锚点经过（如 `09:16` 基线排查或 `11:16` 方案对比），右栏均会精准滚至对应 Markdown 片段并触发 `1.6s` 高亮。',
+                ].join('\n'),
+                en: [
+                  '#### Final Decision Summary',
+                  '> Recommend **20% canary for 12h with automatic rollback above 0.5% error rate** for safe unattended verification.',
+                  '',
+                  '- All 50 task updates are preserved with the earliest 46 collapsed by default so the decision zone stays **100% pinned at the bottom**.',
+                  '- Expanding lets you click any earlier anchored update (`09:16` baseline or `11:16` comparison) to scroll and flash the matching Markdown block.',
+                ].join('\n'),
+              }),
+            },
+          ],
+        },
+      };
+    }, [answered, pick, resolvedAnswer]);
+
+    return (
+      <DeckDialog
+        open
+        presentation="contained"
+        autoFocusOnOpen={false}
+        item={item}
+        queueIndex={1}
+        queueTotal={3}
+        remainingNeedsYouCount={answered ? 1 : 2}
+        nextItemPreview={{
+          id: 'item-next-after-stress',
+          title: pick({
+            zh: '桌面打包目标平台',
+            en: 'Desktop release build targets',
+          }),
+        }}
+        answered={answered}
+        availableBots={teamBots}
+        onDecisionSubmit={(_id, payload) => {
+          const labels = item.question?.options
+            ? formatSelectedOptionLabels(
+                payload.selectedOptionIds,
+                item.question.options,
+                locale,
+              )
+            : '';
+          const summary =
+            [labels, payload.text].filter(Boolean).join(' · ') ||
+            pick({ zh: '已答复', en: 'Answered' });
+          setResolvedAnswer(summary);
+          setAnswered(true);
+        }}
+        onOpenAttachment={fn()}
+        onJumpToSource={fn()}
+        onLoadEarlierTranscript={fn()}
+        onClose={fn()}
+      />
+    );
+  },
+};

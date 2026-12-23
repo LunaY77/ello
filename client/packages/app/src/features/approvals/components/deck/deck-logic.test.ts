@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
+import { parseDeckInlineMarkdown, parseDeckMarkdown } from './deck-markdown';
 import {
   clearDeckDraft,
   createEmptyDeckDraft,
   createLockedDeckQueue,
+  DEFAULT_VISIBLE_ACTIVITY_COUNT,
   formatDeckStatusLabel,
   getDeckQueueProgress,
   getDeckStackDepth,
@@ -15,6 +17,7 @@ import {
   readDeckDraft,
   reconcileDeckQueue,
   resolveAnchoredTranscriptMessageIds,
+  sliceDeckActivities,
   sortNeedsYouByWaitOrder,
   stripLeadingAtPrefix,
   toBotItemIconStatus,
@@ -302,6 +305,228 @@ describe('Redesign/05-Deck pure queue, draft, and anchor logic', () => {
     expect(sortNeedsYouByWaitOrder([tie1, tie2]).map((i) => i.id)).toEqual([
       't1',
       't2',
+    ]);
+  });
+
+  it('slices long activity timelines to latest 4 by default and expands cleanly without data loss', () => {
+    expect(DEFAULT_VISIBLE_ACTIVITY_COUNT).toBe(4);
+
+    // 0, 1, 4 items -> never collapsible
+    expect(sliceDeckActivities([], false)).toEqual({
+      visibleActivities: [],
+      hiddenCount: 0,
+      isCollapsible: false,
+    });
+    const four = ['a1', 'a2', 'a3', 'a4'];
+    expect(sliceDeckActivities(four, false)).toEqual({
+      visibleActivities: four,
+      hiddenCount: 0,
+      isCollapsible: false,
+    });
+
+    // 5 items -> hides earliest 1, shows latest 4
+    const five = ['a1', 'a2', 'a3', 'a4', 'a5'];
+    expect(sliceDeckActivities(five, false)).toEqual({
+      visibleActivities: ['a2', 'a3', 'a4', 'a5'],
+      hiddenCount: 1,
+      isCollapsible: true,
+    });
+
+    // 50 items collapsed vs expanded
+    const fifty = Array.from({ length: 50 }, (_, idx) => `act-${idx + 1}`);
+    const collapsed = sliceDeckActivities(fifty, false);
+    expect(collapsed.isCollapsible).toBe(true);
+    expect(collapsed.hiddenCount).toBe(46);
+    expect(collapsed.visibleActivities).toEqual([
+      'act-47',
+      'act-48',
+      'act-49',
+      'act-50',
+    ]);
+
+    const expanded = sliceDeckActivities(fifty, true);
+    expect(expanded.isCollapsible).toBe(true);
+    expect(expanded.hiddenCount).toBe(0);
+    expect(expanded.visibleActivities).toHaveLength(50);
+    expect(expanded.visibleActivities[0]).toBe('act-1');
+    expect(expanded.visibleActivities[49]).toBe('act-50');
+
+    // Non-positive or NaN maxVisible clamps safely
+    expect(sliceDeckActivities(five, false, 0).visibleActivities).toEqual([
+      'a5',
+    ]);
+    expect(
+      sliceDeckActivities(five, false, Number.NaN).visibleActivities,
+    ).toEqual(['a2', 'a3', 'a4', 'a5']);
+  });
+
+  it('parses safe Deck Markdown AST across headings, tags, plain pipes, tables, fences, lists, quotes, and inline spans with zero dropped lines', () => {
+    // 1. Headings #..#### (including C# suffix) vs #tag / non-heading lines
+    const headingAndTags = [
+      '# Level 1',
+      '## Level 2',
+      '### Level 3 C#',
+      '#### Level 4 Detail',
+      '#tag-release and ##not-a-heading',
+      '####### seven hashes stays paragraph',
+      '###   ',
+    ].join('\n');
+    const headingBlocks = parseDeckMarkdown(headingAndTags);
+    expect(headingBlocks).toEqual([
+      {
+        type: 'heading',
+        level: 1,
+        inlines: [{ type: 'text', value: 'Level 1' }],
+      },
+      {
+        type: 'heading',
+        level: 2,
+        inlines: [{ type: 'text', value: 'Level 2' }],
+      },
+      {
+        type: 'heading',
+        level: 3,
+        inlines: [{ type: 'text', value: 'Level 3 C#' }],
+      },
+      {
+        type: 'heading',
+        level: 4,
+        inlines: [{ type: 'text', value: 'Level 4 Detail' }],
+      },
+      {
+        type: 'paragraph',
+        lines: [
+          [{ type: 'text', value: '#tag-release and ##not-a-heading' }],
+          [{ type: 'text', value: '####### seven hashes stays paragraph' }],
+          [{ type: 'text', value: '###   ' }],
+        ],
+      },
+    ]);
+
+    // 2. Non-table plain '|' lines stay in paragraph and are NEVER silently dropped
+    const plainPipes = [
+      'Run `go test ./...` | grep FAIL',
+      '| standalone pipe text without separator |',
+      'status: ok | pending',
+    ].join('\n');
+    const plainPipeBlocks = parseDeckMarkdown(plainPipes);
+    expect(plainPipeBlocks).toHaveLength(1);
+    expect(plainPipeBlocks[0]?.type).toBe('paragraph');
+    if (plainPipeBlocks[0]?.type === 'paragraph') {
+      expect(plainPipeBlocks[0].lines).toHaveLength(3);
+    }
+
+    // 3. Valid GFM table with alignments, escaped pipes, inline code pipes, and uneven row lengths
+    const tableMd = [
+      '| Name | Alignment | Notes |',
+      '| :--- | :---: | ---: |',
+      '| **Go** | `a | b` | escaped \\| pipe |',
+      '| Short | only-two |',
+      '| Extra | col2 | col3 | col4 |',
+      'Paragraph immediately after table',
+    ].join('\n');
+    const tableBlocks = parseDeckMarkdown(tableMd);
+    expect(tableBlocks).toHaveLength(2);
+    const table = tableBlocks[0];
+    expect(table?.type).toBe('table');
+    if (table?.type === 'table') {
+      expect(table.alignments).toEqual(['left', 'center', 'right']);
+      expect(table.headers).toHaveLength(3);
+      expect(table.rows).toHaveLength(3);
+      // Row 0 keeps inline code with `|` and unescapes `\|`
+      expect(table.rows[0]?.[0]).toEqual([{ type: 'strong', value: 'Go' }]);
+      expect(table.rows[0]?.[1]).toEqual([{ type: 'code', value: 'a | b' }]);
+      expect(table.rows[0]?.[2]).toEqual([
+        { type: 'text', value: 'escaped | pipe' },
+      ]);
+      // Row 1 pads missing trailing cell cleanly
+      expect(table.rows[1]?.[2]).toEqual([]);
+      // Row 2 merges overflow cell into last column without dropping content
+      expect(table.rows[2]?.[2]).toEqual([
+        { type: 'text', value: 'col3 | col4' },
+      ]);
+    }
+    expect(tableBlocks[1]).toEqual({
+      type: 'paragraph',
+      lines: [[{ type: 'text', value: 'Paragraph immediately after table' }]],
+    });
+
+    // 4. Closed & unclosed fenced code blocks (zero dropped lines on unclosed EOF fence)
+    const fencesMd = [
+      '```go',
+      'fmt.Println("ok")',
+      '```',
+      '',
+      '```ts',
+      'const unclosed = true;',
+      'export default unclosed;',
+    ].join('\n');
+    expect(parseDeckMarkdown(fencesMd)).toEqual([
+      { type: 'code', lang: 'go', code: 'fmt.Println("ok")' },
+      {
+        type: 'code',
+        lang: 'ts',
+        code: 'const unclosed = true;\nexport default unclosed;',
+      },
+    ]);
+
+    // 5. Blockquotes + unordered & ordered lists split cleanly
+    const listsAndQuotes = [
+      '> First **quoted** line',
+      '> Second `quoted` line',
+      '- Bullet one',
+      '  wrapped continuation',
+      '- Bullet two',
+      '1. Step one',
+      '2) Step two',
+    ].join('\n');
+    expect(parseDeckMarkdown(listsAndQuotes)).toEqual([
+      {
+        type: 'blockquote',
+        lines: [
+          [
+            { type: 'text', value: 'First ' },
+            { type: 'strong', value: 'quoted' },
+            { type: 'text', value: ' line' },
+          ],
+          [
+            { type: 'text', value: 'Second ' },
+            { type: 'code', value: 'quoted' },
+            { type: 'text', value: ' line' },
+          ],
+        ],
+      },
+      {
+        type: 'list',
+        ordered: false,
+        items: [
+          [{ type: 'text', value: 'Bullet one wrapped continuation' }],
+          [{ type: 'text', value: 'Bullet two' }],
+        ],
+      },
+      {
+        type: 'list',
+        ordered: true,
+        items: [
+          [{ type: 'text', value: 'Step one' }],
+          [{ type: 'text', value: 'Step two' }],
+        ],
+      },
+    ]);
+
+    // 6. Inline parser edge cases: code takes precedence over bold; unclosed delimiters stay literal
+    expect(
+      parseDeckInlineMarkdown(
+        '**bold** and `**literal**` and **unclosed and `tick and <script>x</script>',
+      ),
+    ).toEqual([
+      { type: 'strong', value: 'bold' },
+      { type: 'text', value: ' and ' },
+      { type: 'code', value: '**literal**' },
+      {
+        type: 'text',
+        value: ' and **unclosed and `tick and <script>x</script>',
+      },
     ]);
   });
 });

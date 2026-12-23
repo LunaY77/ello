@@ -582,6 +582,47 @@ export function getDeckStackDepth(remainingTotalCount: number): 0 | 1 | 2 {
   return 0;
 }
 
+/** 左栏「经过（Activity）」时间线默认折叠时保留的最新动态条数。 */
+export const DEFAULT_VISIBLE_ACTIVITY_COUNT = 4;
+
+/** 左栏动态折叠切片计算结果。 */
+export interface DeckActivitySlice<T = DeckActivityEntry> {
+  visibleActivities: readonly T[];
+  hiddenCount: number;
+  isCollapsible: boolean;
+}
+
+/**
+ * 计算左栏「经过（Activity）」时间线的默认折叠切片：
+ * - 总数不超过 `maxVisible`（默认 `DEFAULT_VISIBLE_ACTIVITY_COUNT = 4`）时不可折叠，完整返回全部记录；
+ * - 总数超过 `maxVisible` 且未展开时，仅保留最新的 `maxVisible` 条（`activities.slice(-maxVisible)`），
+ *   返回被折起的更早记录条数 `hiddenCount`；
+ * - 展开后完整返回全部记录，当前隐藏条数归零。
+ */
+export function sliceDeckActivities<T = DeckActivityEntry>(
+  activities: readonly T[],
+  expanded: boolean,
+  maxVisible = DEFAULT_VISIBLE_ACTIVITY_COUNT,
+): DeckActivitySlice<T> {
+  const safeMax = Number.isFinite(maxVisible)
+    ? Math.max(1, Math.floor(maxVisible))
+    : DEFAULT_VISIBLE_ACTIVITY_COUNT;
+  const total = activities.length;
+  const isCollapsible = total > safeMax;
+  if (!isCollapsible || expanded) {
+    return {
+      visibleActivities: activities,
+      hiddenCount: 0,
+      isCollapsible,
+    };
+  }
+  return {
+    visibleActivities: activities.slice(-safeMax),
+    hiddenCount: total - safeMax,
+    isCollapsible: true,
+  };
+}
+
 /**
  * 计算右栏只读原话窗口中应当用细框标出并参与 `.ello-source-hit` 高亮的消息 ID 集合：
  * 1. 若锚点不可达（`reachable === false`）或为空，不标任何框；
