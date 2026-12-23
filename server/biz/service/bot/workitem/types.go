@@ -278,20 +278,27 @@ type LinkView struct {
 	CreatedAt   string   `json:"created_at"`
 }
 
-// DependencyView represents a single directed dependency edge.
+// DependencyView represents a single directed dependency edge together with
+// peer work item title and status metadata (upstream dependency for
+// dependencies; downstream blocked work item for dependents).
 type DependencyView struct {
-	ItemID          string `json:"item_id"`
-	DependsOnItemID string `json:"depends_on_item_id"`
-	CreatedAt       string `json:"created_at"`
+	ItemID          string  `json:"item_id"`
+	DependsOnItemID string  `json:"depends_on_item_id"`
+	CreatedAt       string  `json:"created_at"`
+	Title           *string `json:"title,omitempty"`
+	Status          *Status `json:"status,omitempty"`
 }
 
-// DetailView extends View with children, dependencies, links, and comments.
+// DetailView extends View with children, dependencies, reverse dependents,
+// links, comments, and resolved Swarm ID.
 type DetailView struct {
 	View
 	Children     []View           `json:"children"`
 	Dependencies []DependencyView `json:"dependencies"`
+	Dependents   []DependencyView `json:"dependents"`
 	Links        []LinkView       `json:"links"`
 	Comments     []CommentView    `json:"comments"`
+	SwarmID      *string          `json:"swarm_id,omitempty"`
 }
 
 // ListResponse holds a keyset-paginated slice of View items.
@@ -364,6 +371,7 @@ type ListOptions struct {
 	OriginBotID  *string
 	ProjectID    *string
 	ParentItemID *string
+	SessionID    *string
 	RootOnly     bool
 	Query        string
 	Cursor       string

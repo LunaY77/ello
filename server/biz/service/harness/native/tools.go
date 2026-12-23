@@ -49,7 +49,7 @@ func NewInboxInteractiveApprover(
 		if inbox == nil || waiters == nil {
 			return core.ApprovalDecision{Approved: false, Reason: "Interactive approval inbox is not configured."}, nil
 		}
-		cmdText, payload, err := buildCmdInboxPayload(req)
+		cmdText, riskLevel, payload, err := buildCmdInboxPayload(req)
 		if err != nil {
 			return core.ApprovalDecision{Approved: false, Reason: err.Error()}, nil
 		}
@@ -63,7 +63,7 @@ func NewInboxInteractiveApprover(
 		sessID := req.SessionID
 		runID := req.RunID
 		callID := req.RequestID
-		if _, err := inbox.CreateItem(ctx, botinbox.CreateItemInput{
+		created, err := inbox.CreateItem(ctx, botinbox.CreateItemInput{
 			ID:        itemID,
 			Kind:      botinbox.KindCmd,
 			BotID:     req.BotID,
@@ -73,21 +73,38 @@ func NewInboxInteractiveApprover(
 			Title:     fmt.Sprintf("Approve %s", req.ToolName),
 			Summary:   cmdText,
 			Payload:   payload,
-		}); err != nil {
+		})
+		if err != nil {
 			return core.ApprovalDecision{Approved: false, Reason: "Failed to persist approval request: " + err.Error()}, nil
+		}
+		if req.OnRequested != nil && created != nil {
+			var argsHash string
+			if created.ArgsHash != nil {
+				argsHash = *created.ArgsHash
+			}
+			req.OnRequested(core.ApprovalRequestedEventPayload{
+				RequestID:   req.RequestID,
+				InboxItemID: created.ID,
+				ToolName:    req.ToolName,
+				Arguments:   core.NormalizeJSONObjectRaw(req.RawArguments),
+				Summary:     created.Summary,
+				ArgsHash:    argsHash,
+				Revision:    created.Revision,
+				RiskLevel:   riskLevel,
+			})
 		}
 		return waitInboxApprovalDecision(ctx, ch)
 	}
 }
 
-func buildCmdInboxPayload(req core.ApprovalRequest) (string, json.RawMessage, error) {
+func buildCmdInboxPayload(req core.ApprovalRequest) (string, string, json.RawMessage, error) {
 	cmdText := extractApprovalCommandText(req)
 	commandOrArgs := req.RawArguments
 	trimmedArgs := strings.TrimSpace(string(commandOrArgs))
 	if len(trimmedArgs) == 0 || trimmedArgs[0] != '{' || !json.Valid(commandOrArgs) {
 		encoded, err := json.Marshal(cmdText)
 		if err != nil {
-			return "", nil, fmt.Errorf("failed to encode approval command: %w", err)
+			return "", "", nil, fmt.Errorf("failed to encode approval command: %w", err)
 		}
 		commandOrArgs = json.RawMessage(encoded)
 	}
@@ -99,6 +116,7 @@ func buildCmdInboxPayload(req core.ApprovalRequest) (string, json.RawMessage, er
 	if trimmedCWD := strings.TrimSpace(req.CWD); trimmedCWD != "" {
 		cwdPtr = &trimmedCWD
 	}
+	riskLevel := string(shell.RiskL2)
 	payload, err := json.Marshal(struct {
 		Tool          string          `json:"tool"`
 		CommandOrArgs json.RawMessage `json:"command_or_args"`
@@ -109,13 +127,13 @@ func buildCmdInboxPayload(req core.ApprovalRequest) (string, json.RawMessage, er
 		Tool:          req.ToolName,
 		CommandOrArgs: commandOrArgs,
 		CWD:           cwdPtr,
-		RiskLevel:     string(shell.RiskL2),
+		RiskLevel:     riskLevel,
 		TargetPaths:   targetPaths,
 	})
 	if err != nil {
-		return "", nil, fmt.Errorf("failed to encode approval payload: %w", err)
+		return "", "", nil, fmt.Errorf("failed to encode approval payload: %w", err)
 	}
-	return cmdText, json.RawMessage(payload), nil
+	return cmdText, riskLevel, json.RawMessage(payload), nil
 }
 
 func waitInboxApprovalDecision(ctx context.Context, ch <-chan *botinbox.ResolutionResult) (core.ApprovalDecision, error) {
@@ -208,11 +226,6 @@ func buildNativeApprovalHook(req core.RunRequest, redactor *eventbus.SecretRedac
 			}, nil
 		}
 
-		core.EmitEvent(req, sse.EventApprovalRequested, core.ApprovalRequestedEventPayload{
-			RequestID: requestID,
-			ToolName:  areq.ToolName,
-			Arguments: sse.RedactEventPayload(redactor, rawArgs),
-		})
 		return resolveInteractiveApproval(ctx, req, approvalReq, redactor)
 	})
 }
@@ -223,21 +236,16 @@ func resolveInteractiveApproval(
 	approvalReq core.ApprovalRequest,
 	redactor *eventbus.SecretRedactor,
 ) (agent.ApprovalDecision, error) {
-	dec, err := req.Approval.Decide(ctx, approvalReq)
-	if err != nil {
-		reason := redactor.RedactText(err.Error())
-		core.EmitEvent(req, sse.EventApprovalResolved, core.ApprovalResolvedEventPayload{
-			RequestID: approvalReq.RequestID,
-			Approved:  false,
-			Reason:    reason,
-		})
-		return agent.ApprovalDecision{Action: agent.ApprovalDeny, Reason: reason}, nil
-	}
-	core.EmitEvent(req, sse.EventApprovalResolved, core.ApprovalResolvedEventPayload{
-		RequestID: approvalReq.RequestID,
-		Approved:  dec.Approved,
-		Reason:    redactor.RedactText(dec.Reason),
-	})
+	dec := core.DecideApprovalWithEvents(
+		ctx,
+		req,
+		redactor,
+		sse.HarnessNative,
+		approvalReq.RequestID,
+		approvalReq.ToolName,
+		approvalReq.Arguments,
+		approvalReq.RawArguments,
+	)
 	if !dec.Approved {
 		reason := strings.TrimSpace(dec.Reason)
 		if reason == "" {

@@ -423,6 +423,9 @@ func (s *RunScheduler) spawnManagedRunWithHandoffLocked(
 	}
 
 	harnessID := sse.NormalizeHarnessID(sessRow.HarnessID)
+	if s.activity != nil {
+		s.activity.TrackRun(runID, sessRow.BotID, sessRow.ID, sessRow.ParentSessionID, RunStatusQueued)
+	}
 	s.publishRunState(sessRow.ID, harnessID, runID, RunStatusQueued)
 	s.signalOrphanWatcher()
 
@@ -1100,6 +1103,9 @@ func (s *RunScheduler) finalizeActiveRun(ctx context.Context, active *activeRunS
 		delete(s.activeByRun, active.runID)
 	}
 	s.activeMu.Unlock()
+	if s.activity != nil {
+		s.activity.ClearRun(active.runID, active.sessionID)
+	}
 
 	active.mu.Lock()
 	shouldDrain := active.drainQueueOnExit

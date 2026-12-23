@@ -14,9 +14,10 @@ import (
 
 // ActiveRunSummaryView is an IDL-generated DTO for the Ello CLI.
 type ActiveRunSummaryView struct {
-	Id        string `json:"id,omitempty"`
-	Status    string `json:"status,omitempty"`
-	StartedAt string `json:"started_at,omitempty"`
+	Id              string `json:"id,omitempty"`
+	Status          string `json:"status,omitempty"`
+	StartedAt       string `json:"started_at,omitempty"`
+	CurrentActivity string `json:"current_activity,omitempty"`
 }
 
 // AddWorkItemCommentRequest is an IDL-generated DTO for the Ello CLI.
@@ -1167,6 +1168,16 @@ type CreateWorktreeFileRequest struct {
 	Path          string `json:"path,omitempty"`
 	Content       string `json:"content,omitempty"`
 	CreateParents bool   `json:"create_parents,omitempty"`
+}
+
+// DelegationPendingDecisionView is an IDL-generated DTO for the Ello CLI.
+type DelegationPendingDecisionView struct {
+	InboxItemId string   `json:"inbox_item_id,omitempty"`
+	AskId       string   `json:"ask_id,omitempty"`
+	Question    string   `json:"question,omitempty"`
+	Options     []string `json:"options,omitempty"`
+	ArgsHash    string   `json:"args_hash,omitempty"`
+	Revision    int64    `json:"revision,omitempty"`
 }
 
 // DeleteBotFolderRequest is an IDL-generated DTO for the Ello CLI.
@@ -2855,6 +2866,7 @@ type InternalListWorkItemsRequest struct {
 	Q            string `json:"-"`
 	Cursor       string `json:"-"`
 	Limit        int32  `json:"-"`
+	SessionId    string `json:"-"`
 }
 
 // InternalListWorkflowRunsRequest is an IDL-generated DTO for the Ello CLI.
@@ -3543,6 +3555,8 @@ type InternalWorkItemDependencyView struct {
 	ItemId          string `json:"item_id,omitempty"`
 	DependsOnItemId string `json:"depends_on_item_id,omitempty"`
 	CreatedAt       string `json:"created_at,omitempty"`
+	Title           string `json:"title,omitempty"`
+	Status          string `json:"status,omitempty"`
 }
 
 // InternalWorkItemDetailView is an IDL-generated DTO for the Ello CLI.
@@ -3580,6 +3594,8 @@ type InternalWorkItemDetailView struct {
 	Comments          []InternalWorkItemCommentView    `json:"comments,omitempty"`
 	Source            *InternalWorkItemSourceView      `json:"source,omitempty"`
 	WaitingSince      string                           `json:"waiting_since,omitempty"`
+	Dependents        []InternalWorkItemDependencyView `json:"dependents,omitempty"`
+	SwarmId           string                           `json:"swarm_id,omitempty"`
 }
 
 // InternalWorkItemLinkView is an IDL-generated DTO for the Ello CLI.
@@ -4219,6 +4235,11 @@ type ListSessionBranchesRequest struct {
 	Sid string `json:"-"`
 }
 
+// ListSessionDelegationsRequest is an IDL-generated DTO for the Ello CLI.
+type ListSessionDelegationsRequest struct {
+	Sid string `json:"-"`
+}
+
 // ListSessionQueueRequest is an IDL-generated DTO for the Ello CLI.
 type ListSessionQueueRequest struct {
 	Sid string `json:"-"`
@@ -4252,6 +4273,8 @@ type ListSessionsRequest struct {
 	Limit            int32  `json:"-"`
 	OriginBotId      string `json:"-"`
 	Live             *bool  `json:"-"`
+	ParentSessionId  string `json:"-"`
+	OriginWorkflowId string `json:"-"`
 }
 
 // ListSkillsRequest is an IDL-generated DTO for the Ello CLI.
@@ -4305,6 +4328,7 @@ type ListWorkItemsRequest struct {
 	Q            string `json:"-"`
 	Cursor       string `json:"-"`
 	Limit        int32  `json:"-"`
+	SessionId    string `json:"-"`
 }
 
 // ListWorkflowRunsRequest is an IDL-generated DTO for the Ello CLI.
@@ -5028,6 +5052,7 @@ type ResolveInboxItemRequest struct {
 	DecidedVia        string   `json:"decided_via,omitempty"`
 	Note              string   `json:"note,omitempty"`
 	Force             bool     `json:"force,omitempty"`
+	Attachments       []string `json:"attachments,omitempty"`
 }
 
 // ResolvedBotMentionView is an IDL-generated DTO for the Ello CLI.
@@ -5210,6 +5235,31 @@ type SessionBranchesResponse struct {
 	SessionId     string            `json:"session_id,omitempty"`
 	RootSessionId string            `json:"root_session_id,omitempty"`
 	Groups        []BranchGroupView `json:"groups,omitempty"`
+}
+
+// SessionDelegationView is an IDL-generated DTO for the Ello CLI.
+type SessionDelegationView struct {
+	Id              string                         `json:"id,omitempty"`
+	SessionId       string                         `json:"session_id,omitempty"`
+	TaskId          string                         `json:"task_id,omitempty"`
+	BotId           string                         `json:"bot_id,omitempty"`
+	BotName         string                         `json:"bot_name,omitempty"`
+	BotAvatarRef    string                         `json:"bot_avatar_ref,omitempty"`
+	OriginBotName   string                         `json:"origin_bot_name,omitempty"`
+	Title           string                         `json:"title,omitempty"`
+	Status          string                         `json:"status,omitempty"`
+	CurrentActivity string                         `json:"current_activity,omitempty"`
+	StartedAt       string                         `json:"started_at,omitempty"`
+	ElapsedSeconds  int64                          `json:"elapsed_seconds,omitempty"`
+	Branch          string                         `json:"branch,omitempty"`
+	SubWorkerCount  int32                          `json:"sub_worker_count,omitempty"`
+	Brief           string                         `json:"brief,omitempty"`
+	PendingDecision *DelegationPendingDecisionView `json:"pending_decision,omitempty"`
+}
+
+// SessionDelegationsResponse is an IDL-generated DTO for the Ello CLI.
+type SessionDelegationsResponse struct {
+	Items []SessionDelegationView `json:"items,omitempty"`
 }
 
 // SessionEmptyResponse is an IDL-generated DTO for the Ello CLI.
@@ -5898,6 +5948,8 @@ type WorkItemDependencyView struct {
 	ItemId          string `json:"item_id,omitempty"`
 	DependsOnItemId string `json:"depends_on_item_id,omitempty"`
 	CreatedAt       string `json:"created_at,omitempty"`
+	Title           string `json:"title,omitempty"`
+	Status          string `json:"status,omitempty"`
 }
 
 // WorkItemDetailView is an IDL-generated DTO for the Ello CLI.
@@ -5936,6 +5988,8 @@ type WorkItemDetailView struct {
 	Comments          []WorkItemCommentView    `json:"comments,omitempty"`
 	Source            *WorkItemSourceView      `json:"source,omitempty"`
 	WaitingSince      string                   `json:"waiting_since,omitempty"`
+	Dependents        []WorkItemDependencyView `json:"dependents,omitempty"`
+	SwarmId           string                   `json:"swarm_id,omitempty"`
 }
 
 // WorkItemLinkView is an IDL-generated DTO for the Ello CLI.
@@ -9185,6 +9239,9 @@ func (c *Client) InternalListWorkItems(ctx context.Context, req *InternalListWor
 		if req.Limit != 0 {
 			query.Set("limit", strconv.FormatInt(int64(req.Limit), 10))
 		}
+		if req.SessionId != "" {
+			query.Set("session_id", req.SessionId)
+		}
 	}
 	var body any
 	var resp InternalWorkItemListResponse
@@ -10415,6 +10472,27 @@ func (c *Client) ListSessionBranches(ctx context.Context, req *ListSessionBranch
 	return &resp, nil
 }
 
+// ListSessionDelegations calls GET /v1/sessions/:sid/delegations.
+func (c *Client) ListSessionDelegations(ctx context.Context, req *ListSessionDelegationsRequest) (*SessionDelegationsResponse, error) {
+	routePath := "/v1/sessions/:sid/delegations"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("ListSessionDelegations: request with required path parameters is nil")
+	}
+	encodedSid, err := encodePathParam("sid", req.Sid)
+	if err != nil {
+		return nil, fmt.Errorf("ListSessionDelegations: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":sid", encodedSid)
+	routePath = strings.ReplaceAll(routePath, "{sid}", encodedSid)
+	var body any
+	var resp SessionDelegationsResponse
+	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("ListSessionDelegations: %w", err)
+	}
+	return &resp, nil
+}
+
 // ListSessionQueue calls GET /v1/sessions/:sid/queue.
 func (c *Client) ListSessionQueue(ctx context.Context, req *ListSessionQueueRequest) (*SessionQueueListResponse, error) {
 	routePath := "/v1/sessions/:sid/queue"
@@ -10528,6 +10606,12 @@ func (c *Client) ListSessions(ctx context.Context, req *ListSessionsRequest) (*S
 		}
 		if req.Live != nil {
 			query.Set("live", strconv.FormatBool(*req.Live))
+		}
+		if req.ParentSessionId != "" {
+			query.Set("parent_session_id", req.ParentSessionId)
+		}
+		if req.OriginWorkflowId != "" {
+			query.Set("origin_workflow_id", req.OriginWorkflowId)
 		}
 	}
 	var body any
@@ -10729,6 +10813,9 @@ func (c *Client) ListWorkItems(ctx context.Context, req *ListWorkItemsRequest) (
 		}
 		if req.Limit != 0 {
 			query.Set("limit", strconv.FormatInt(int64(req.Limit), 10))
+		}
+		if req.SessionId != "" {
+			query.Set("session_id", req.SessionId)
 		}
 	}
 	var body any

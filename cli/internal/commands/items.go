@@ -146,7 +146,8 @@ func renderWorkItemDetailText(
 	id, title, status, priority, owner string,
 	revision int64,
 	blockedBy []string,
-	waitingNote, waitingSince string,
+	blocks []string,
+	swarmID, waitingNote, waitingSince string,
 	source *workItemSourceText,
 ) error {
 	pairs := [][2]string{
@@ -159,6 +160,12 @@ func renderWorkItemDetailText(
 	}
 	if len(blockedBy) > 0 {
 		pairs = append(pairs, [2]string{"BLOCKED_BY", strings.Join(blockedBy, ", ")})
+	}
+	if len(blocks) > 0 {
+		pairs = append(pairs, [2]string{"BLOCKS", strings.Join(blocks, ", ")})
+	}
+	if strings.TrimSpace(swarmID) != "" {
+		pairs = append(pairs, [2]string{"SWARM_ID", strings.TrimSpace(swarmID)})
 	}
 	if strings.TrimSpace(waitingNote) != "" {
 		pairs = append(pairs, [2]string{"WAITING_NOTE", waitingNote})
@@ -176,6 +183,7 @@ func newItemsListCmd(rt *cliRuntime) *cobra.Command {
 	var (
 		status       string
 		parentItemID string
+		sessionID    string
 		rootOnly     bool
 		q            string
 		cursor       string
@@ -186,7 +194,7 @@ func newItemsListCmd(rt *cliRuntime) *cobra.Command {
 		Short: "List work items visible within the active caller scope",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			const hint = "ello items list [--status in_progress] [--parent <id>] [--root-only] [--limit 50] --json"
+			const hint = "ello items list [--status in_progress] [--parent <id>] [--session <sid>] [--root-only] [--limit 50] --json"
 			if status != "" && !slices.Contains(validItemStatuses, status) {
 				return rt.failValidation(fmt.Sprintf("Invalid --status %q.", status), hint)
 			}
@@ -201,6 +209,7 @@ func newItemsListCmd(rt *cliRuntime) *cobra.Command {
 				resp, err := client.InternalListWorkItems(cmd.Context(), &api.InternalListWorkItemsRequest{
 					Status:       status,
 					ParentItemId: strings.TrimSpace(parentItemID),
+					SessionId:    strings.TrimSpace(sessionID),
 					RootOnly:     rootOnly,
 					Q:            q,
 					Cursor:       cursor,
@@ -226,6 +235,7 @@ func newItemsListCmd(rt *cliRuntime) *cobra.Command {
 			resp, err := client.ListWorkItems(cmd.Context(), &api.ListWorkItemsRequest{
 				Status:       status,
 				ParentItemId: strings.TrimSpace(parentItemID),
+				SessionId:    strings.TrimSpace(sessionID),
 				RootOnly:     rootOnly,
 				Q:            q,
 				Cursor:       cursor,
@@ -246,6 +256,7 @@ func newItemsListCmd(rt *cliRuntime) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&status, "status", "", "Filter by work item status")
 	cmd.Flags().StringVar(&parentItemID, "parent", "", "Filter by parent work item ID")
+	cmd.Flags().StringVar(&sessionID, "session", "", "Filter by bound or originating session ID")
 	cmd.Flags().BoolVar(&rootOnly, "root-only", false, "List top-level work items only")
 	cmd.Flags().StringVar(&q, "q", "", "Keyword search query")
 	cmd.Flags().StringVar(&cursor, "cursor", "", "Pagination cursor")
@@ -286,7 +297,11 @@ func newItemsShowCmd(rt *cliRuntime) *cobra.Command {
 						reachable: resp.Source.Reachable,
 					}
 				}
-				return renderWorkItemDetailText(rt, resp.Id, resp.Title, resp.Status, resp.Priority, resp.OwnerBotName, resp.Revision, resp.BlockedByItemIds, resp.WaitingNote, resp.WaitingSince, src)
+				blocks := make([]string, 0, len(resp.Dependents))
+				for _, dep := range resp.Dependents {
+					blocks = append(blocks, dep.ItemId)
+				}
+				return renderWorkItemDetailText(rt, resp.Id, resp.Title, resp.Status, resp.Priority, resp.OwnerBotName, resp.Revision, resp.BlockedByItemIds, blocks, resp.SwarmId, resp.WaitingNote, resp.WaitingSince, src)
 			}
 
 			client, err := rt.publicClient(cmd, hint)
@@ -310,7 +325,11 @@ func newItemsShowCmd(rt *cliRuntime) *cobra.Command {
 					reachable: resp.Source.Reachable,
 				}
 			}
-			return renderWorkItemDetailText(rt, resp.Id, resp.Title, resp.Status, resp.Priority, resp.OwnerBotName, resp.Revision, resp.BlockedByItemIds, resp.WaitingNote, resp.WaitingSince, src)
+			blocks := make([]string, 0, len(resp.Dependents))
+			for _, dep := range resp.Dependents {
+				blocks = append(blocks, dep.ItemId)
+			}
+			return renderWorkItemDetailText(rt, resp.Id, resp.Title, resp.Status, resp.Priority, resp.OwnerBotName, resp.Revision, resp.BlockedByItemIds, blocks, resp.SwarmId, resp.WaitingNote, resp.WaitingSince, src)
 		},
 	}
 }

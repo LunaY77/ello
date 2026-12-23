@@ -8,10 +8,127 @@ import (
 	"io"
 	"math"
 	"reflect"
+	"regexp"
 	"strings"
 
 	"github.com/LunaY77/ello/server/pkg/errno"
+	"github.com/LunaY77/ello/server/pkg/safefs"
 )
+
+const (
+	// MaxChoiceResolutionAttachments bounds attachments per choice resolution.
+	MaxChoiceResolutionAttachments = 32
+	// MaxAttachmentRefBytes bounds each serialized attachment reference length.
+	MaxAttachmentRefBytes = 512
+)
+
+var safeAttachmentSegmentRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+
+// ValidateAttachmentRefs strictly validates attachment references submitted
+// with a choice resolution (either canonical work item attachment URIs
+// `/v1/items/<item_id>/attachments/<filename>` or bare safe filenames/IDs).
+// It rejects empty strings, whitespace padding, control bytes, path traversal,
+// URL schemes/queries/fragments, Windows extended prefixes, drive-relative
+// paths, NTFS alternate data streams, trailing dots/spaces, and Windows
+// reserved device names. When expectedItemID is non-empty, `/v1/items/...` URIs
+// must match expectedItemID to prevent cross-item attachment smuggling.
+func ValidateAttachmentRefs(raw []string, expectedItemID string) ([]string, error) {
+	if len(raw) == 0 {
+		return []string{}, nil
+	}
+	if len(raw) > MaxChoiceResolutionAttachments {
+		return nil, errno.ValidationError.WithMessage(
+			fmt.Sprintf("attachments exceeds maximum count of %d.", MaxChoiceResolutionAttachments),
+		)
+	}
+	cleanExpected := strings.TrimSpace(expectedItemID)
+	seen := make(map[string]struct{}, len(raw))
+	out := make([]string, 0, len(raw))
+	for i, entry := range raw {
+		if err := validateSingleAttachmentRef(entry, cleanExpected, i); err != nil {
+			return nil, err
+		}
+		if _, dup := seen[entry]; dup {
+			continue
+		}
+		seen[entry] = struct{}{}
+		out = append(out, entry)
+	}
+	return out, nil
+}
+
+func validateSingleAttachmentRef(entry, expectedItemID string, idx int) error {
+	if entry == "" || strings.TrimSpace(entry) != entry {
+		return errno.ValidationError.WithMessage(
+			fmt.Sprintf("attachments[%d] must be a non-empty attachment reference without leading or trailing whitespace.", idx),
+		)
+	}
+	if len(entry) > MaxAttachmentRefBytes {
+		return errno.ValidationError.WithMessage(
+			fmt.Sprintf("attachments[%d] exceeds maximum length of %d bytes.", idx, MaxAttachmentRefBytes),
+		)
+	}
+	for j := 0; j < len(entry); j++ {
+		if entry[j] < 0x20 || entry[j] == 0x7f {
+			return errno.ValidationError.WithMessage(
+				fmt.Sprintf("attachments[%d] contains forbidden control characters.", idx),
+			)
+		}
+	}
+	if strings.ContainsAny(entry, `\?#:`) ||
+		safefs.HasExtendedOrNTPrefix(entry) ||
+		safefs.IsWindowsDriveRelative(entry) ||
+		safefs.HasNTFSADS(entry) {
+		return errno.ValidationError.WithMessage(
+			fmt.Sprintf("attachments[%d] contains forbidden path or URI characters.", idx),
+		)
+	}
+	if strings.HasPrefix(entry, "/") {
+		parts := strings.Split(entry, "/")
+		if len(parts) != 6 || parts[0] != "" || parts[1] != "v1" || parts[2] != "items" || parts[4] != "attachments" {
+			return errno.ValidationError.WithMessage(
+				fmt.Sprintf("attachments[%d] must match /v1/items/<item_id>/attachments/<filename> or a safe attachment filename.", idx),
+			)
+		}
+		if err := validateSafeAttachmentSegment(parts[3], "item_id", idx); err != nil {
+			return err
+		}
+		if err := validateSafeAttachmentSegment(parts[5], "filename", idx); err != nil {
+			return err
+		}
+		if expectedItemID != "" && parts[3] != expectedItemID {
+			return errno.ValidationError.WithMessage(
+				fmt.Sprintf("attachments[%d] references work item %q instead of target work item %q.", idx, parts[3], expectedItemID),
+			)
+		}
+		return nil
+	}
+	if strings.ContainsRune(entry, '/') {
+		return errno.ValidationError.WithMessage(
+			fmt.Sprintf("attachments[%d] must be a safe attachment filename or /v1/items/<item_id>/attachments/<filename> URI.", idx),
+		)
+	}
+	return validateSafeAttachmentSegment(entry, "filename", idx)
+}
+
+func validateSafeAttachmentSegment(seg, label string, idx int) error {
+	if seg == "" || seg == "." || seg == ".." || !safeAttachmentSegmentRe.MatchString(seg) {
+		return errno.ValidationError.WithMessage(
+			fmt.Sprintf("attachments[%d] has invalid %s %q.", idx, label, seg),
+		)
+	}
+	if safefs.HasTrailingDotOrSpace(seg) {
+		return errno.ValidationError.WithMessage(
+			fmt.Sprintf("attachments[%d] has forbidden trailing dot or space in %s %q.", idx, label, seg),
+		)
+	}
+	if safefs.IsWindowsReservedDeviceName(seg) {
+		return errno.ValidationError.WithMessage(
+			fmt.Sprintf("attachments[%d] uses forbidden Windows reserved device name %q.", idx, seg),
+		)
+	}
+	return nil
+}
 
 type cmdPayload struct {
 	Tool          string          `json:"tool"`
@@ -826,6 +943,13 @@ func validateChoiceResolution(raw, storedPayload json.RawMessage) (State, Resolu
 	}
 	if err := rejectNonStringArrayElements(fields, "attachments"); err != nil {
 		return "", "", nil, errno.InboxInvalidResolution.WithMessage(fmt.Sprintf("Invalid choice resolution: %v", err))
+	}
+	if len(r.Attachments) > 0 {
+		cleanAttachments, aErr := ValidateAttachmentRefs(r.Attachments, "")
+		if aErr != nil {
+			return "", "", nil, aErr
+		}
+		r.Attachments = cleanAttachments
 	}
 	if r.Decision == "" {
 		r.Decision = "selected"

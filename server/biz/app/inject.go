@@ -155,6 +155,29 @@ func (a globalEventBusAdapter) PublishNamed(
 	}
 }
 
+// PublishRunActivity forwards a throttled in-memory run activity summary onto
+// the Global SSE bus without persisting to SQLite change_events.
+func (a globalEventBusAdapter) PublishRunActivity(ev scheduler.RunActivityEvent) {
+	if a.bus == nil {
+		return
+	}
+	_, _ = a.bus.PublishRunActivity(realtime.RunActivityPayload{
+		BotID:           ev.BotID,
+		SessionID:       ev.SessionID,
+		ParentSessionID: ev.ParentSessionID,
+		RunID:           ev.RunID,
+		Status:          ev.Status,
+		CurrentActivity: ev.CurrentActivity,
+	})
+}
+
+// ClearRunActivity evicts any cached per-run throttle entry from the Global SSE bus.
+func (a globalEventBusAdapter) ClearRunActivity(runID string) {
+	if a.bus != nil {
+		a.bus.ClearRunActivity(runID)
+	}
+}
+
 // New assembles a real SQLite-backed ello-server App with Hertz
 // standard.NewTransporter, strict JSON binder, security middleware, Ed25519
 // ServerIdentity, all public and internal routes, Global SSE, and Device WS.

@@ -45,12 +45,21 @@
 ### 2.2 线级 SSE 帧结构与断线补偿状态机
 
 **1. 正常增量帧（带单调递增 `id: <seq>`）**：
-`event` 按实体类型映射为 `entity.changed`（默认）、`device.created`、`device.updated`、`device.revoked`、`swarm.task_updated`、`swarm.dispatch_updated`、`bot.message_created`、`bot.message_consumed` 或跨工作台铺场联动事件：
+`event` 按实体类型映射为 `entity.changed`（默认）、`device.created`、`device.updated`、`device.revoked`、`swarm.task_updated`、`swarm.dispatch_updated`、`bot.message_created`、`bot.message_consumed`、纯内存节流运行态摘要 `run.activity` 或跨工作台铺场联动事件：
 
 ```text
 id: 1052
 event: entity.changed
 data: {"seq":1052,"event":"entity.changed","entity":"work_item","entity_id":"witem_01J...","op":"state_changed","revision":4,"payload":{"db_seq":1052,"status":"needs_you"},"scope":{"bot_id":"bot_01J...","session_id":"sess_01J..."},"at":"2026-12-20T09:30:00.120Z"}
+```
+
+**1.1 纯内存节流运行态摘要帧 `run.activity`（不落 SQLite `change_events` 表）**：
+由 `RunScheduler` 内的 `RunActivityTracker` 消费单会话 `tool.started`、`approval.requested`、`approval.resolved` 与 `run.state` 事件，经 `SecretRedactor.RedactAndTruncate` 脱敏截短后调用 `GlobalEventBus.PublishRunActivity` 推送。单条 Run 在同状态下的文本更新最小节流间隔 **`1.5 秒`**，发生状态切换或进入终态（`completed` / `failed` / `cancelled` / `interrupted`）时**立即穿透**并自动清理内存状态，驱动父会话底部委派胶囊与缩略卡片实时刷新而无需为每个子会话并发建立多条 SSE：
+
+```text
+id: 1053
+event: run.activity
+data: {"seq":1053,"event":"run.activity","entity":"run","entity_id":"run_01J...","op":"activity","payload":{"bot_id":"bot_01J...","session_id":"sess_01J...","parent_session_id":"sess_01H...","run_id":"run_01J...","status":"running","current_activity":"bash: go test -race ./..."},"scope":{"bot_id":"bot_01J...","parent_session_id":"sess_01H...","run_id":"run_01J...","session_id":"sess_01J..."},"at":"2026-12-20T09:30:01.250Z"}
 ```
 
 **2. 游标失效重同步指令帧（严禁带 `id:` 行，防止污染客户端 `Last-Event-ID`）**：
@@ -126,8 +135,8 @@ sequenceDiagram
 | 4 | `tool.started` | 工具生命周期 | 工具调用启动通知，含 `call_id`、工具名、展示标题与脱敏参数摘要 |
 | 5 | `tool.delta` | 工具生命周期 | 长耗时工具（如前台 Shell / 远端命令）运行期增量输出片段 |
 | 6 | `tool.finished` | 工具生命周期 | 工具调用结算结果，含 `call_id`、`outcome`（`success\|retry\|failed`）、耗时与脱敏输出摘要 |
-| 7 | `approval.requested` | 内联审批 | 挂起待决审批单，携带 `inbox_item_id`、工具名、命令/路径参数与风险等级 |
-| 8 | `approval.resolved` | 内联审批 | 人类完成允许/本会话允许/拒绝决议，驱动对话流审批卡实时闭合 |
+| 7 | `approval.requested` | 内联审批 | **仅在 `inbox_items` 真实落库创建 `inb_*` 记录之后发射**（自动放行、会话内已记住规则或策略硬拦截工具零噪声不发射）；载荷携带 `{request_id, inbox_item_id, tool_name, arguments, summary, args_hash, revision, risk_level}`，其中 `summary` 与 `arguments` 均经 `SecretRedactor` 脱敏 |
+| 8 | `approval.resolved` | 内联审批 | 仅对实际发起过 `approval.requested` 的交互审批闭合时发射，携带 `{request_id, inbox_item_id?, approved, reason}` 驱动对话流审批卡实时闭合 |
 | 9 | `context.updated` | 上下文透视 | `{tokens, prev_tokens?, window, context_tokens, context_window, breakdown?: {precision, system_prompt, system_tools, skills, memory_files, messages, autocompact_buffer, free_space}, kind?, trigger?, tokens_before?, tokens_after?, pruned?}` |
 | 10 | `subagent.started` | 子代理协作 | 深度受限子代理启动通知（含 `subagent_id`、`role`） |
 | 11 | `subagent.progress` | 子代理协作 | 子代理轮次与工具执行阶段进度 |

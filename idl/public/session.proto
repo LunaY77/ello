@@ -20,6 +20,7 @@ message ActiveRunSummaryView {
   string id = 1 [(api.go_tag) = 'json:"id"'];
   string status = 2 [(api.go_tag) = 'json:"status"'];
   optional string started_at = 3;
+  optional string current_activity = 4;
 }
 
 // SideChatSummaryView summarizes an ephemeral or promoted btw side-chat attached to a session.
@@ -127,6 +128,8 @@ message ListSessionsRequest {
   optional int32 limit = 11 [(api.query) = "limit"];
   string origin_bot_id = 12 [(api.query) = "origin_bot_id"];
   optional bool live = 13 [(api.query) = "live"];
+  string parent_session_id = 14 [(api.query) = "parent_session_id"];
+  string origin_workflow_id = 15 [(api.query) = "origin_workflow_id"];
 }
 
 // SessionListResponse returns keyset-paginated sessions.
@@ -794,6 +797,49 @@ message PromptPreviewView {
   repeated PromptPreviewLayer layers = 7 [(api.go_tag) = 'json:"layers"'];
 }
 
+// ListSessionDelegationsRequest lists delegated worker sessions and Swarm tasks
+// spawned from a parent coordinator session.
+message ListSessionDelegationsRequest {
+  string sid = 1 [(api.path) = "sid"];
+}
+
+// DelegationPendingDecisionView describes the active pending choice or approval
+// card blocking a delegated worker session so callers can resolve it inline.
+message DelegationPendingDecisionView {
+  string inbox_item_id = 1 [(api.go_tag) = 'json:"inbox_item_id"'];
+  string ask_id = 2 [(api.go_tag) = 'json:"ask_id"'];
+  string question = 3 [(api.go_tag) = 'json:"question"'];
+  repeated string options = 4 [(api.go_tag) = 'json:"options"'];
+  optional string args_hash = 5;
+  int64 revision = 6 [(api.go_tag) = 'json:"revision"'];
+}
+
+// SessionDelegationView projects a deduplicated child delegation session or
+// Swarm task spawned from a parent session.
+message SessionDelegationView {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  string session_id = 2 [(api.go_tag) = 'json:"session_id"'];
+  optional string task_id = 3;
+  string bot_id = 4 [(api.go_tag) = 'json:"bot_id"'];
+  string bot_name = 5 [(api.go_tag) = 'json:"bot_name"'];
+  optional string bot_avatar_ref = 6;
+  optional string origin_bot_name = 7;
+  string title = 8 [(api.go_tag) = 'json:"title"'];
+  string status = 9 [(api.go_tag) = 'json:"status"'];
+  optional string current_activity = 10;
+  string started_at = 11 [(api.go_tag) = 'json:"started_at"'];
+  int64 elapsed_seconds = 12 [(api.go_tag) = 'json:"elapsed_seconds"'];
+  optional string branch = 13;
+  int32 sub_worker_count = 14 [(api.go_tag) = 'json:"sub_worker_count"'];
+  optional string brief = 15;
+  optional DelegationPendingDecisionView pending_decision = 16;
+}
+
+// SessionDelegationsResponse lists deduplicated live and recent delegations for a session.
+message SessionDelegationsResponse {
+  repeated SessionDelegationView items = 1 [(api.go_tag) = 'json:"items"'];
+}
+
 // SessionService exposes the public Session control-plane routes,
 // structured prompt preview routes, and GET /v1/usage.
 service SessionService {
@@ -846,6 +892,13 @@ service SessionService {
     option (api.get) = "/v1/sessions/:sid/branches";
     option (google.api.http) = {
       get: "/v1/sessions/{sid}/branches"
+    };
+  }
+
+  rpc ListSessionDelegations(ListSessionDelegationsRequest) returns (SessionDelegationsResponse) {
+    option (api.get) = "/v1/sessions/:sid/delegations";
+    option (google.api.http) = {
+      get: "/v1/sessions/{sid}/delegations"
     };
   }
 

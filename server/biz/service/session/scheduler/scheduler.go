@@ -35,6 +35,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
+	"github.com/LunaY77/ello/server/pkg/eventbus"
 	"github.com/LunaY77/ello/server/pkg/keylock"
 )
 
@@ -63,6 +64,8 @@ type RunSchedulerOptions struct {
 	Gate                    *ConcurrencyGate
 	GitCheckpoint           GitCheckpointPort
 	PromptAssembler         *sessionprompt.Assembler
+	Redactor                *eventbus.SecretRedactor
+	GlobalActivity          GlobalRunActivityPublisher
 	OnSessionStopped        func(sessionID string)
 	OnWorkItemWakePersisted func(ctx context.Context, commentID, sessionID, nodeID string, runID *string)
 	WakeDelayThreshold      time.Duration
@@ -95,6 +98,7 @@ type RunScheduler struct {
 	gate                    *ConcurrencyGate
 	gitCheckpoint           GitCheckpointPort
 	promptAssembler         *sessionprompt.Assembler
+	activity                *RunActivityTracker
 	onSessionStopped        func(sessionID string)
 	onWorkItemWakePersisted func(ctx context.Context, commentID, sessionID, nodeID string, runID *string)
 	wakeDelayThreshold      time.Duration
@@ -139,7 +143,8 @@ func NewRunScheduler(opts RunSchedulerOptions) *RunScheduler {
 	if clk == nil {
 		clk = func() time.Time { return time.Now().UTC() }
 	}
-	return &RunScheduler{
+	tracker := NewRunActivityTracker(opts.Redactor, opts.GlobalActivity)
+	sched := &RunScheduler{
 		db:                      opts.DB,
 		journal:                 opts.Journal,
 		runner:                  opts.Runner,
@@ -147,6 +152,7 @@ func NewRunScheduler(opts RunSchedulerOptions) *RunScheduler {
 		gate:                    gate,
 		gitCheckpoint:           opts.GitCheckpoint,
 		promptAssembler:         opts.PromptAssembler,
+		activity:                tracker,
 		onSessionStopped:        opts.OnSessionStopped,
 		onWorkItemWakePersisted: opts.OnWorkItemWakePersisted,
 		wakeDelayThreshold:      wakeThreshold,
@@ -160,6 +166,36 @@ func NewRunScheduler(opts RunSchedulerOptions) *RunScheduler {
 		orphanWakeCh:            make(chan struct{}, 1),
 		warnedDelayedQueueItems: make(map[string]struct{}),
 	}
+	if opts.Bus != nil {
+		opts.Bus.SetOnPublish(tracker.ObserveEvent)
+	}
+	return sched
+}
+
+// CurrentActivityForRun returns the latest in-memory redacted activity phrase
+// for runID, or nil when no live activity has been recorded.
+func (s *RunScheduler) CurrentActivityForRun(runID string) *string {
+	if s == nil || s.activity == nil {
+		return nil
+	}
+	return s.activity.CurrentActivityForRun(runID)
+}
+
+// CurrentActivityForSession returns the latest in-memory redacted activity
+// phrase for sessionID's active run, or nil when none is active.
+func (s *RunScheduler) CurrentActivityForSession(sessionID string) *string {
+	if s == nil || s.activity == nil {
+		return nil
+	}
+	return s.activity.CurrentActivityForSession(sessionID)
+}
+
+// ActivityTracker returns the scheduler's in-memory RunActivityTracker.
+func (s *RunScheduler) ActivityTracker() *RunActivityTracker {
+	if s == nil {
+		return nil
+	}
+	return s.activity
 }
 
 // SetPromptAssembler configures the Bot Host System Prompt assembler used by

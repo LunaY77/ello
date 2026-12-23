@@ -487,12 +487,12 @@ func TestAGYDenialBoundedContinuation(t *testing.T) {
 
 		var approvalEvents int
 		for _, ev := range sink.snapshot() {
-			if ev.eventType == sse.EventApprovalResolved {
+			if ev.eventType == sse.EventApprovalRequested || ev.eventType == sse.EventApprovalResolved {
 				approvalEvents++
 			}
 		}
-		if approvalEvents != 2 {
-			t.Fatalf("expected 2 EventApprovalResolved events (L3 deny + safe allow), got %d", approvalEvents)
+		if approvalEvents != 0 {
+			t.Fatalf("expected 0 interactive approval SSE events for policy L3 block + auto-allow, got %d", approvalEvents)
 		}
 	})
 

@@ -212,6 +212,7 @@ ello swarm status [--swarm-id '<swarm_id>'] [--status pending|running|awaiting_v
 ```
 
 - `--limit`: `1`–`200` (default `100`).
+- **Parent-session delegation view (Public Control-Plane)**: To inspect all child delegation sessions and Swarm tasks spawned from a coordinator session in one deduplicated list (including live `current_activity`, recursive `sub_worker_count`, branch, elapsed seconds, and inline `pending_decision`), use `ello session delegations [session_id] --json` (defaults to `ELLO_SESSION_ID` inside a run; see [bots-and-items.md](bots-and-items.md)).
 
 ### `ello swarm wait`
 

@@ -33,6 +33,8 @@ func (h *Handler) ListSessions(ctx context.Context, c *app.RequestContext) {
 	resp, err := h.svc.ListSessions(ctx, sessionsvc.ListRequest{
 		BotID:            req.GetBotId(),
 		OriginBotID:      req.GetOriginBotId(),
+		ParentSessionID:  strings.TrimSpace(req.GetParentSessionId()),
+		OriginWorkflowID: strings.TrimSpace(req.GetOriginWorkflowId()),
 		ProjectID:        req.GetProjectId(),
 		WorktreeID:       req.GetWorktreeId(),
 		SessionKind:      sessionsvc.Kind(strings.TrimSpace(req.GetSessionKind())),
@@ -110,6 +112,21 @@ func (h *Handler) GetSession(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	resp, err := h.svc.GetSession(ctx, req.GetSid())
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	pack.OK(c, resp)
+}
+
+// ListSessionDelegations handles GET /v1/sessions/:sid/delegations.
+func (h *Handler) ListSessionDelegations(ctx context.Context, c *app.RequestContext) {
+	var req sessionmodel.ListSessionDelegationsRequest
+	if err := pack.Bind(c, &req); err != nil {
+		pack.Error(c, err)
+		return
+	}
+	resp, err := h.svc.ListSessionDelegations(ctx, req.GetSid())
 	if err != nil {
 		pack.Error(c, err)
 		return

@@ -3,6 +3,7 @@ package commands
 import (
 	"context"
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -137,26 +138,84 @@ func newSessionCmd(rt *cliRuntime) *cobra.Command {
 			return rt.printer().WriteKV(pairs)
 		},
 	}
-	sessCmd.AddCommand(showCmd, newSessionListCmd(rt))
+	sessCmd.AddCommand(showCmd, newSessionListCmd(rt), newSessionDelegationsCmd(rt))
 	return sessCmd
+}
+
+func newSessionDelegationsCmd(rt *cliRuntime) *cobra.Command {
+	return &cobra.Command{
+		Use:   "delegations [session_id]",
+		Short: "List live and recent delegated worker sessions and Swarm tasks for a session",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			const hint = "ello session delegations [session_id] [--json|--text]"
+			var sessionID string
+			if len(args) == 1 {
+				sessionID = strings.TrimSpace(args[0])
+			}
+			if sessionID == "" {
+				sessionID = strings.TrimSpace(os.Getenv("ELLO_SESSION_ID"))
+			}
+			if sessionID == "" {
+				if auth, err := loadFallbackRunAuthFile(); err == nil && auth != nil {
+					sessionID = strings.TrimSpace(auth.SessionID)
+				}
+			}
+			if sessionID == "" {
+				return rt.failValidation("session_id is required (pass <session_id> or run inside an active session with ELLO_SESSION_ID set).", hint)
+			}
+			client, err := rt.publicClient(cmd, hint)
+			if err != nil {
+				return err
+			}
+			resp, err := client.ListSessionDelegations(cmd.Context(), &api.ListSessionDelegationsRequest{
+				Sid: sessionID,
+			})
+			if err != nil {
+				return rt.failAPI(err, hint)
+			}
+			if rt.isJSON() {
+				return rt.writeJSONOK(resp)
+			}
+			rows := make([][]string, 0, len(resp.Items))
+			for _, item := range resp.Items {
+				activity := firstNonEmpty(item.CurrentActivity, "-")
+				branch := firstNonEmpty(item.Branch, "-")
+				rows = append(rows, []string{
+					item.Id,
+					firstNonEmpty(item.SessionId, "-"),
+					firstNonEmpty(item.BotName, item.BotId),
+					item.Status,
+					fmt.Sprintf("%ds", item.ElapsedSeconds),
+					fmt.Sprintf("%d", item.SubWorkerCount),
+					branch,
+					activity,
+					item.Title,
+				})
+			}
+			return rt.printer().WriteTable([]string{"ID", "SESSION", "BOT", "STATUS", "ELAPSED", "SUB", "BRANCH", "ACTIVITY", "TITLE"}, rows)
+		},
+	}
 }
 
 func newSessionListCmd(rt *cliRuntime) *cobra.Command {
 	var (
-		botRef          string
-		fromRef         string
-		live            bool
-		q               string
-		includeArchived bool
-		limit           int32
-		cursor          string
+		botRef           string
+		fromRef          string
+		parentSessionID  string
+		originWorkflowID string
+		live             bool
+		q                string
+		includeArchived  bool
+		limit            int32
+		cursor           string
 	)
 	cmd := &cobra.Command{
 		Use:   "list",
-		Short: "List sessions from the public control-plane with bot, origin, and live filters",
+		Short: "List sessions from the public control-plane with bot, origin, parent, workflow, and live filters",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			const hint = "ello session list [--bot <id|name>] [--from <bot id|name>] [--live|--live=false] [--q <query>] [--include-archived] [--limit 50] [--cursor <cursor>] [--json|--text]"
+			const hint = "ello session list [--bot <id|name>] [--from <bot id|name>] [--parent-session <sid>] [--workflow <wf_id>] [--live|--live=false] [--q <query>] [--include-archived] [--limit 50] [--cursor <cursor>] [--json|--text]"
 			if limit < 1 || limit > 200 {
 				return rt.failValidation("--limit must be between 1 and 200.", hint)
 			}
@@ -178,13 +237,15 @@ func newSessionListCmd(rt *cliRuntime) *cobra.Command {
 				livePtr = &v
 			}
 			resp, err := client.ListSessions(cmd.Context(), &api.ListSessionsRequest{
-				BotId:           resolvedBotID,
-				OriginBotId:     resolvedOriginBotID,
-				Live:            livePtr,
-				Q:               strings.TrimSpace(q),
-				IncludeArchived: includeArchived,
-				Limit:           limit,
-				Cursor:          strings.TrimSpace(cursor),
+				BotId:            resolvedBotID,
+				OriginBotId:      resolvedOriginBotID,
+				ParentSessionId:  strings.TrimSpace(parentSessionID),
+				OriginWorkflowId: strings.TrimSpace(originWorkflowID),
+				Live:             livePtr,
+				Q:                strings.TrimSpace(q),
+				IncludeArchived:  includeArchived,
+				Limit:            limit,
+				Cursor:           strings.TrimSpace(cursor),
 			})
 			if err != nil {
 				return rt.failAPI(err, hint)
@@ -217,6 +278,8 @@ func newSessionListCmd(rt *cliRuntime) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&botRef, "bot", "", "Filter by owner Bot ID or name")
 	cmd.Flags().StringVar(&fromRef, "from", "", "Filter by originating Bot ID or name (origin_bot_id)")
+	cmd.Flags().StringVar(&parentSessionID, "parent-session", "", "Filter by parent session ID (parent_session_id)")
+	cmd.Flags().StringVar(&originWorkflowID, "workflow", "", "Filter by originating workflow ID (origin_workflow_id)")
 	cmd.Flags().BoolVar(&live, "live", false, "Filter live sessions (--live for true, --live=false for non-live)")
 	cmd.Flags().StringVar(&q, "q", "", "Filter sessions by title substring")
 	cmd.Flags().BoolVar(&includeArchived, "include-archived", false, "Include archived sessions")

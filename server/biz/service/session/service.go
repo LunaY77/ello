@@ -64,6 +64,7 @@ type Options struct {
 	Gate                           *scheduler.ConcurrencyGate
 	GitCheckpoint                  scheduler.GitCheckpointPort
 	Redactor                       *eventbus.SecretRedactor
+	GlobalActivity                 scheduler.GlobalRunActivityPublisher
 	ElloHome                       string
 	AgyQuotaProvider               func() *QuotaSnapshotForUsage
 	AGYFallbackHostContextProvider func(ctx context.Context) bool
@@ -85,6 +86,7 @@ type Service struct {
 	gitCheckpoint       scheduler.GitCheckpointPort
 	visuals             *visuals.VisualScratchService
 	usage               *UsageService
+	redactor            *eventbus.SecretRedactor
 	elloHome            string
 	logger              *slog.Logger
 	promptMu            sync.RWMutex
@@ -124,9 +126,11 @@ func NewService(opts Options) (*Service, error) {
 	if jCoord == nil {
 		jCoord = sessionjournal.NewCoordinator(opts.DB, opts.JournalStore)
 	}
-	if opts.Redactor != nil {
-		jCoord.SetRedactor(opts.Redactor)
+	redactor := opts.Redactor
+	if redactor == nil {
+		redactor = eventbus.NewSecretRedactor()
 	}
+	jCoord.SetRedactor(redactor)
 	sched := scheduler.NewRunScheduler(scheduler.RunSchedulerOptions{
 		DB:               opts.DB,
 		Journal:          jCoord,
@@ -134,6 +138,8 @@ func NewService(opts Options) (*Service, error) {
 		Bus:              bus,
 		Gate:             gate,
 		GitCheckpoint:    opts.GitCheckpoint,
+		Redactor:         redactor,
+		GlobalActivity:   opts.GlobalActivity,
 		OnSessionStopped: opts.OnSessionTerminated,
 		Logger:           logger,
 	})
@@ -155,6 +161,7 @@ func NewService(opts Options) (*Service, error) {
 		gitCheckpoint:       opts.GitCheckpoint,
 		visuals:             vis,
 		usage:               usageSvc,
+		redactor:            redactor,
 		elloHome:            opts.ElloHome,
 		logger:              logger,
 		offerLocks:          make(map[string]*sync.Mutex),
@@ -326,7 +333,12 @@ func (s *Service) GetSession(ctx context.Context, sessionID string) (*Response, 
 	if err != nil {
 		return nil, err
 	}
-	hydrated, err := hydrateSessionsWithJournal(ctx, s.db, s.journal, s.logger, []*model.Session{row})
+	hydrated, err := hydrateSessionsWithJournal(
+		ctx, s.db, s.journal, s.logger,
+		s.scheduler.CurrentActivityForRun,
+		s.scheduler.CurrentActivityForSession,
+		[]*model.Session{row},
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -365,7 +377,12 @@ func (s *Service) ListSessions(ctx context.Context, req ListRequest) (*ListRespo
 		c := EncodeSessionCursor(last.Pinned, last.UpdatedAt, last.ID)
 		nextCursor = &c
 	}
-	items, err := hydrateSessionsWithJournal(ctx, s.db, s.journal, s.logger, rows)
+	items, err := hydrateSessionsWithJournal(
+		ctx, s.db, s.journal, s.logger,
+		s.scheduler.CurrentActivityForRun,
+		s.scheduler.CurrentActivityForSession,
+		rows,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -1145,6 +1162,12 @@ func applySessionListFilters(db *gorm.DB, req ListRequest) *gorm.DB {
 	}
 	if req.OriginBotID != "" {
 		db = db.Where("origin_bot_id = ?", req.OriginBotID)
+	}
+	if req.ParentSessionID != "" {
+		db = db.Where("parent_session_id = ?", req.ParentSessionID)
+	}
+	if req.OriginWorkflowID != "" {
+		db = db.Where("origin_workflow_id = ?", req.OriginWorkflowID)
 	}
 	if req.ProjectID != "" {
 		db = db.Where("project_id = ?", req.ProjectID)

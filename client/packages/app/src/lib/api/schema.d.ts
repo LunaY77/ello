@@ -1645,6 +1645,22 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/v1/sessions/{sid}/delegations': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['SessionService_ListSessionDelegations'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/v1/sessions/{sid}/fork': {
     parameters: {
       query?: never;
@@ -2631,6 +2647,7 @@ export interface components {
   schemas: {
     /** @description ActiveRunSummaryView summarizes a session's currently active run. */
     ActiveRunSummaryView: {
+      current_activity?: string | null;
       id: string;
       started_at?: string | null;
       status: components['schemas']['RunStatus'];
@@ -3849,6 +3866,21 @@ export interface components {
     };
     /** @enum {string} */
     DefaultDeliveryMode: 'steer' | 'queue';
+    /**
+     * @description DelegationPendingDecisionView describes the active pending choice or approval
+     *      card blocking a delegated worker session so callers can resolve it inline.
+     */
+    DelegationPendingDecisionView: {
+      args_hash?: string | null;
+      ask_id: string;
+      inbox_item_id: string;
+      options: string[];
+      question: string;
+      /** Format: int64 */
+      revision: number;
+    };
+    /** @enum {string} */
+    DelegationStatus: 'needs_you' | 'running' | 'failed' | 'completed';
     /** @description DeleteBotResult summarizes soft archival, hard reassignment, or orphan archival. */
     DeleteBotResult: {
       archived_at?: string | null;
@@ -5211,6 +5243,7 @@ export interface components {
     /** @description ResolveInboxItemRequest submits a discriminated-union resolution for a pending Inbox card. */
     ResolveInboxItemRequest: {
       action?: string | null;
+      attachments?: string[];
       decided_via?: string | null;
       decision?: string | null;
       edited_body?: string | null;
@@ -5388,6 +5421,35 @@ export interface components {
       groups: components['schemas']['BranchGroupView'][];
       root_session_id: string;
       session_id: string;
+    };
+    /**
+     * @description SessionDelegationView projects a deduplicated child delegation session or
+     *      Swarm task spawned from a parent session.
+     */
+    SessionDelegationView: {
+      bot_avatar_ref?: string | null;
+      bot_id: string;
+      bot_name: string;
+      branch?: string | null;
+      brief?: string | null;
+      current_activity?: string | null;
+      /** Format: int64 */
+      elapsed_seconds: number;
+      id: string;
+      origin_bot_name?: string | null;
+      pending_decision?:
+        components['schemas']['DelegationPendingDecisionView'] | null;
+      session_id: string;
+      started_at: string;
+      status: components['schemas']['DelegationStatus'];
+      /** Format: int32 */
+      sub_worker_count: number;
+      task_id?: string | null;
+      title: string;
+    };
+    /** @description SessionDelegationsResponse lists deduplicated live and recent delegations for a session. */
+    SessionDelegationsResponse: {
+      items: components['schemas']['SessionDelegationView'][];
     };
     /** @description SessionEmptyResponse represents an empty HTTP 204 No Content or binary/SSE response. */
     SessionEmptyResponse: Record<string, never>;
@@ -6108,11 +6170,16 @@ export interface components {
       reply_to_question?: string | null;
       source?: components['schemas']['WorkItemSourceView'] | null;
     };
-    /** @description WorkItemDependencyView represents a single directed dependency edge. */
+    /**
+     * @description WorkItemDependencyView represents a single directed dependency edge with
+     *      peer work item title and status metadata.
+     */
     WorkItemDependencyView: {
       created_at: string;
       depends_on_item_id: string;
       item_id: string;
+      status?: components['schemas']['WorkItemStatus'] | null;
+      title?: string | null;
     };
     /** @description WorkItemDetailView extends WorkItemView with children, dependencies, and links. */
     WorkItemDetailView: {
@@ -6123,6 +6190,7 @@ export interface components {
       comments?: components['schemas']['WorkItemCommentView'][];
       created_at: string;
       dependencies: components['schemas']['WorkItemDependencyView'][];
+      dependents?: components['schemas']['WorkItemDependencyView'][];
       /** Format: int64 */
       depth: number;
       description: string;
@@ -6147,6 +6215,7 @@ export interface components {
       session_id?: string | null;
       source?: components['schemas']['WorkItemSourceView'] | null;
       status: components['schemas']['WorkItemStatus'];
+      swarm_id?: string | null;
       swarm_task_id?: string | null;
       title: string;
       updated_at: string;
@@ -8769,6 +8838,7 @@ export interface operations {
         q?: string | null;
         cursor?: string | null;
         limit?: number | null;
+        session_id?: string | null;
       };
       header?: never;
       path?: never;
@@ -9639,6 +9709,8 @@ export interface operations {
         limit?: number | null;
         origin_bot_id?: string | null;
         live?: boolean | null;
+        parent_session_id?: string | null;
+        origin_workflow_id?: string | null;
       };
       header?: never;
       path?: never;
@@ -9842,6 +9914,28 @@ export interface operations {
         };
         content: {
           'application/json': components['schemas']['CompactSessionView'];
+        };
+      };
+    };
+  };
+  SessionService_ListSessionDelegations: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        sid: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['SessionDelegationsResponse'];
         };
       };
     };

@@ -15,11 +15,13 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal/journal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/dal/query"
+	"github.com/LunaY77/ello/server/biz/service/bot/inbox"
 	"github.com/LunaY77/ello/server/biz/service/harness"
 	hagy "github.com/LunaY77/ello/server/biz/service/harness/agy"
 	"github.com/LunaY77/ello/server/biz/service/harness/claude"
 	"github.com/LunaY77/ello/server/biz/service/harness/codex"
 	"github.com/LunaY77/ello/server/biz/service/harness/core"
+	"github.com/LunaY77/ello/server/biz/service/harness/native"
 	"github.com/LunaY77/ello/server/biz/service/permission"
 	"github.com/LunaY77/ello/server/biz/service/session"
 	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
@@ -118,6 +120,18 @@ func TestClaudeStreamJSONApprovalRedactionAndSteer(t *testing.T) {
 	bridge := &core.PermissionApprovalBridge{
 		Engine: permission.NewEngine(nil, nil),
 		InteractiveApprover: func(_ context.Context, req core.ApprovalRequest) (core.ApprovalDecision, error) {
+			if req.OnRequested != nil {
+				req.OnRequested(core.ApprovalRequestedEventPayload{
+					RequestID:   req.RequestID,
+					InboxItemID: "inb_test_claude_1",
+					ToolName:    req.ToolName,
+					Arguments:   req.RawArguments,
+					Summary:     "Run command",
+					ArgsHash:    "hash_claude_1",
+					Revision:    1,
+					RiskLevel:   "L2",
+				})
+			}
 			return core.ApprovalDecision{Approved: req.ToolName == "bash", Reason: "approved by test"}, nil
 		},
 	}
@@ -821,6 +835,202 @@ func TestDetailedVersionProberAndApprovalErrorSurfacing(t *testing.T) {
 	}
 	if strings.Contains(dec.Reason, "sk-secret-approval-999") {
 		t.Fatalf("secret leaked into approval error reason: %q", dec.Reason)
+	}
+}
+
+func TestApprovalRequestedEmitsAfterInboxCommitWithFullPayloadAndZeroNoise(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+
+	db, err := dal.Open(ctx, dal.Options{Path: filepath.Join(tmp, "ello.db")})
+	if err != nil {
+		t.Fatalf("dal.Open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	now := "2026-12-23T02:00:00Z"
+	if err := db.WriterDB.WithContext(ctx).Create(&model.Bot{
+		ID: "bot_apr_1", Name: "approver_bot", NameKey: "approver_bot",
+		DefaultHarnessID: "claude", Enabled: 1, Revision: 1, CreatedAt: now, UpdatedAt: now,
+	}).Error; err != nil {
+		t.Fatalf("seed bot: %v", err)
+	}
+	if err := db.WriterDB.WithContext(ctx).Create(&model.Session{
+		ID: "sess_apr_1", SessionKind: "project", BotID: "bot_apr_1",
+		HarnessID: "claude", Title: "Approval Timing Test", Revision: 1, CreatedAt: now, UpdatedAt: now,
+	}).Error; err != nil {
+		t.Fatalf("seed session: %v", err)
+	}
+	if err := db.WriterDB.WithContext(ctx).Create(&model.Run{
+		ID: "run_hitl_ext", SessionID: "sess_apr_1", BotID: "bot_apr_1", HarnessID: "claude",
+		Status: "running", TriggerKind: "user", Priority: 100, CreatedAt: now,
+	}).Error; err != nil {
+		t.Fatalf("seed run: %v", err)
+	}
+
+	inboxSvc, err := inbox.NewService(db, nil)
+	if err != nil {
+		t.Fatalf("inbox.NewService: %v", err)
+	}
+	waiters := inbox.NewAskWaiterRegistry()
+	secretTok := "sk-approval-leak-check-1234567890"
+	redactor := eventbus.NewSecretRedactor(eventbus.WithRegistry(eventbus.NewInMemorySecretRegistry(8, 4, secretTok)))
+	bridge := &core.PermissionApprovalBridge{
+		Engine:              permission.NewEngine(nil, nil),
+		Policy:              permission.Policy{CWD: tmp, AllowedRoots: []string{tmp}, AllowFullAccess: true},
+		InteractiveApprover: native.NewInboxInteractiveApprover(inboxSvc, waiters),
+	}
+
+	// 1. Auto-allowed (full_access) and L3 hard-blocked tools MUST emit zero approval SSE noise.
+	noiseSink := newCapturingSink(nil)
+	decAuto := core.DecideApprovalWithEvents(
+		ctx,
+		core.RunRequest{
+			RunID:          "run_auto_1",
+			SessionID:      "sess_apr_1",
+			BotID:          "bot_apr_1",
+			HarnessID:      sse.HarnessClaude,
+			PermissionMode: permission.ModeFullAccess,
+			Boundary:       core.ExecutionBoundary{CWD: tmp, Roots: []string{tmp}, AllowFullAccess: true},
+			EventSink:      noiseSink,
+			Approval:       bridge,
+		},
+		redactor, sse.HarnessClaude, "req_auto_1",
+		"bash",
+		permission.ToolInputFromJSON(json.RawMessage(`{"command":"echo ok"}`)),
+		json.RawMessage(`{"command":"echo ok"}`),
+	)
+	if !decAuto.Approved {
+		t.Fatalf("expected full_access safe command approved, got %+v", decAuto)
+	}
+	decL3 := core.DecideApprovalWithEvents(
+		ctx,
+		core.RunRequest{
+			RunID:          "run_l3_1",
+			SessionID:      "sess_apr_1",
+			BotID:          "bot_apr_1",
+			HarnessID:      sse.HarnessClaude,
+			PermissionMode: permission.ModeAsk,
+			Boundary:       core.ExecutionBoundary{CWD: tmp, Roots: []string{tmp}},
+			EventSink:      noiseSink,
+			Approval:       bridge,
+		},
+		redactor, sse.HarnessClaude, "req_l3_1",
+		"bash",
+		permission.ToolInputFromJSON(json.RawMessage(`{"command":"rm -rf /"}`)),
+		json.RawMessage(`{"command":"rm -rf /"}`),
+	)
+	if decL3.Approved {
+		t.Fatalf("expected L3 command hard-blocked")
+	}
+	if noiseSink.hasEvent(sse.EventApprovalRequested) || noiseSink.hasEvent(sse.EventApprovalResolved) {
+		t.Fatalf("expected zero approval SSE noise for auto-allow/L3-block, got %+v", noiseSink.snapshot())
+	}
+
+	// 2. Failed inbox persistence (missing bot) MUST fail closed and emit zero approval.requested events.
+	failSink := newCapturingSink(nil)
+	decMissingBot := core.DecideApprovalWithEvents(
+		ctx,
+		core.RunRequest{
+			RunID:          "run_missing_bot",
+			SessionID:      "sess_apr_1",
+			BotID:          "bot_does_not_exist",
+			HarnessID:      sse.HarnessClaude,
+			PermissionMode: permission.ModeAsk,
+			Boundary:       core.ExecutionBoundary{CWD: tmp, Roots: []string{tmp}},
+			EventSink:      failSink,
+			Approval:       bridge,
+		},
+		redactor, sse.HarnessClaude, "req_missing_bot",
+		"bash",
+		permission.ToolInputFromJSON(json.RawMessage(`{"command":"echo hi"}`)),
+		json.RawMessage(`{"command":"echo hi"}`),
+	)
+	if decMissingBot.Approved || failSink.hasEvent(sse.EventApprovalRequested) {
+		t.Fatalf("expected fail-closed with zero approval.requested when inbox persistence fails, dec=%+v events=%+v", decMissingBot, failSink.snapshot())
+	}
+
+	// 3. Interactive ModeAsk tool commits inbox_items FIRST, then emits approval.requested with full payload.
+	hitlSink := newCapturingSink(nil)
+	cmdArgs := json.RawMessage(`{"command":"echo ` + secretTok + `"}`)
+	doneCh := make(chan core.ApprovalDecision, 1)
+	go func() {
+		doneCh <- core.DecideApprovalWithEvents(
+			ctx,
+			core.RunRequest{
+				RunID:          "run_hitl_ext",
+				SessionID:      "sess_apr_1",
+				BotID:          "bot_apr_1",
+				HarnessID:      sse.HarnessClaude,
+				PermissionMode: permission.ModeAsk,
+				Boundary:       core.ExecutionBoundary{CWD: tmp, Roots: []string{tmp}},
+				EventSink:      hitlSink,
+				Approval:       bridge,
+			},
+			redactor, sse.HarnessClaude, "req_hitl_ext_1",
+			"bash",
+			permission.ToolInputFromJSON(cmdArgs),
+			cmdArgs,
+		)
+	}()
+
+	var reqEv recordedSSEEvent
+	for {
+		select {
+		case ev := <-hitlSink.notifyCh:
+			if ev.EventType == sse.EventApprovalRequested {
+				reqEv = ev
+				goto gotReq
+			}
+		case dec := <-doneCh:
+			t.Fatalf("DecideApprovalWithEvents returned prematurely without approval.requested: %+v", dec)
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for approval.requested")
+		}
+	}
+gotReq:
+	if strings.Contains(string(reqEv.Payload), secretTok) {
+		t.Fatalf("secret leaked into approval.requested payload: %s", string(reqEv.Payload))
+	}
+	var payload core.ApprovalRequestedEventPayload
+	if err := json.Unmarshal(reqEv.Payload, &payload); err != nil {
+		t.Fatalf("unmarshal approval.requested: %v", err)
+	}
+	if payload.RequestID != "req_hitl_ext_1" ||
+		!strings.HasPrefix(payload.InboxItemID, "inb_") ||
+		payload.ToolName != "bash" ||
+		payload.Summary == "" ||
+		payload.ArgsHash == "" ||
+		payload.Revision != 1 ||
+		payload.RiskLevel != "L2" {
+		t.Fatalf("unexpected approval.requested payload: %+v", payload)
+	}
+
+	// Verify DB row already exists immediately (zero race) and resolves cleanly using SSE metadata.
+	persisted, err := inboxSvc.GetItem(ctx, payload.InboxItemID)
+	if err != nil || persisted == nil {
+		t.Fatalf("expected persisted inbox item %q immediately, err=%v", payload.InboxItemID, err)
+	}
+	res, err := inboxSvc.Resolve(ctx, payload.InboxItemID, inbox.ResolveInput{
+		Decision:         "allow",
+		ExpectedArgsHash: &payload.ArgsHash,
+		ExpectedRevision: &payload.Revision,
+	})
+	if err != nil {
+		t.Fatalf("inboxSvc.Resolve using SSE hash/revision: %v", err)
+	}
+	waiters.Notify(payload.InboxItemID, res)
+
+	dec := <-doneCh
+	if !dec.Approved {
+		t.Fatalf("expected interactive approval to return Approved=true, got %+v", dec)
+	}
+	if !hitlSink.hasEvent(sse.EventApprovalResolved) {
+		t.Fatal("expected approval.resolved event after interactive resolution")
 	}
 }
 

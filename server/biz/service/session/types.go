@@ -91,9 +91,59 @@ const (
 
 // ActiveRunSummary summarizes a session's currently active run.
 type ActiveRunSummary struct {
-	ID        string              `json:"id"`
-	Status    scheduler.RunStatus `json:"status"`
-	StartedAt *string             `json:"started_at"`
+	ID              string              `json:"id"`
+	Status          scheduler.RunStatus `json:"status"`
+	StartedAt       *string             `json:"started_at"`
+	CurrentActivity *string             `json:"current_activity,omitempty"`
+}
+
+// DelegationStatus classifies a delegated child session or Swarm task into the
+// canonical 4-state LiveDelegation summary lifecycle.
+type DelegationStatus string
+
+// Canonical DelegationStatus values aligned with SessionDelegationView.status.
+const (
+	DelegationStatusNeedsYou  DelegationStatus = "needs_you"
+	DelegationStatusRunning   DelegationStatus = "running"
+	DelegationStatusFailed    DelegationStatus = "failed"
+	DelegationStatusCompleted DelegationStatus = "completed"
+)
+
+// DelegationPendingDecision describes the active pending choice or approval
+// card blocking a delegated worker session for inline resolution.
+type DelegationPendingDecision struct {
+	InboxItemID string   `json:"inbox_item_id"`
+	AskID       string   `json:"ask_id"`
+	Question    string   `json:"question"`
+	Options     []string `json:"options"`
+	ArgsHash    *string  `json:"args_hash,omitempty"`
+	Revision    int64    `json:"revision"`
+}
+
+// DelegationItem is one deduplicated child delegation session or Swarm task
+// entry returned by GET /v1/sessions/:sid/delegations.
+type DelegationItem struct {
+	ID              string                     `json:"id"`
+	SessionID       string                     `json:"session_id"`
+	TaskID          *string                    `json:"task_id,omitempty"`
+	BotID           string                     `json:"bot_id"`
+	BotName         string                     `json:"bot_name"`
+	BotAvatarRef    *string                    `json:"bot_avatar_ref,omitempty"`
+	OriginBotName   *string                    `json:"origin_bot_name,omitempty"`
+	Title           string                     `json:"title"`
+	Status          DelegationStatus           `json:"status"`
+	CurrentActivity *string                    `json:"current_activity,omitempty"`
+	StartedAt       string                     `json:"started_at"`
+	ElapsedSeconds  int64                      `json:"elapsed_seconds"`
+	Branch          *string                    `json:"branch,omitempty"`
+	SubWorkerCount  int32                      `json:"sub_worker_count"`
+	Brief           *string                    `json:"brief,omitempty"`
+	PendingDecision *DelegationPendingDecision `json:"pending_decision,omitempty"`
+}
+
+// DelegationsResponse is returned by GET /v1/sessions/:sid/delegations.
+type DelegationsResponse struct {
+	Items []DelegationItem `json:"items"`
 }
 
 // SideChatSummary summarizes a btw side-chat attached to a main session.
@@ -168,6 +218,8 @@ type Response struct {
 type ListRequest struct {
 	BotID            string
 	OriginBotID      string
+	ParentSessionID  string
+	OriginWorkflowID string
 	ProjectID        string
 	WorktreeID       string
 	SessionKind      Kind

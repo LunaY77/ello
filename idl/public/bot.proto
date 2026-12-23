@@ -751,11 +751,14 @@ message WorkItemLinkView {
   optional GitHubLinkSnapshotView github_snapshot = 8;
 }
 
-// WorkItemDependencyView represents a single directed dependency edge.
+// WorkItemDependencyView represents a single directed dependency edge with
+// peer work item title and status metadata.
 message WorkItemDependencyView {
   string item_id = 1 [(api.go_tag) = 'json:"item_id"'];
   string depends_on_item_id = 2 [(api.go_tag) = 'json:"depends_on_item_id"'];
   string created_at = 3 [(api.go_tag) = 'json:"created_at"'];
+  optional string title = 4;
+  optional string status = 5;
 }
 
 // WorkItemDetailView extends WorkItemView with children, dependencies, and links.
@@ -794,6 +797,8 @@ message WorkItemDetailView {
   repeated WorkItemCommentView comments = 32 [(api.go_tag) = 'json:"comments,omitempty"'];
   optional WorkItemSourceView source = 33;
   optional string waiting_since = 34;
+  repeated WorkItemDependencyView dependents = 35 [(api.go_tag) = 'json:"dependents,omitempty"'];
+  optional string swarm_id = 36;
 }
 
 // ListWorkItemsRequest filters and paginates cross-Bot work items.
@@ -807,6 +812,7 @@ message ListWorkItemsRequest {
   string q = 7 [(api.query) = "q"];
   string cursor = 8 [(api.query) = "cursor"];
   optional int32 limit = 9 [(api.query) = "limit"];
+  optional string session_id = 10 [(api.query) = "session_id"];
 }
 
 // WorkItemListResponse returns keyset-paginated work items.
@@ -1009,6 +1015,7 @@ message ResolveInboxItemRequest {
   optional string decided_via = 11 [(api.body) = "decided_via"];
   optional string note = 12 [(api.body) = "note"];
   optional bool force = 13 [(api.body) = "force"];
+  repeated string attachments = 14 [(api.body) = "attachments"];
 }
 
 // InboxResolveResponse is returned by POST /v1/inbox/{item_id}/resolve.

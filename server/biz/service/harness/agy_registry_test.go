@@ -654,10 +654,22 @@ func TestAgyACPPoolPerSessionApprovalIsolation(t *testing.T) {
 	sinkA := &recordingSink{}
 	sinkB := &recordingSink{}
 
-	// Session A denies interactive prompts; Session B auto-allows (ModeFullAccess).
+	// Session A denies interactive prompts after emitting approval.requested; Session B auto-allows (ModeFullAccess).
 	denyBridge := &core.PermissionApprovalBridge{
 		Engine: permission.NewEngine(nil, nil),
-		InteractiveApprover: func(_ context.Context, _ core.ApprovalRequest) (core.ApprovalDecision, error) {
+		InteractiveApprover: func(_ context.Context, req core.ApprovalRequest) (core.ApprovalDecision, error) {
+			if req.OnRequested != nil {
+				req.OnRequested(core.ApprovalRequestedEventPayload{
+					RequestID:   req.RequestID,
+					InboxItemID: "inb_test_session_a",
+					ToolName:    req.ToolName,
+					Arguments:   req.RawArguments,
+					Summary:     "Interactive check for Session A",
+					ArgsHash:    "hash_a",
+					Revision:    1,
+					RiskLevel:   "L2",
+				})
+			}
 			return core.ApprovalDecision{Approved: false, Reason: "denied by Session A policy"}, nil
 		},
 	}
@@ -732,8 +744,8 @@ func TestAgyACPPoolPerSessionApprovalIsolation(t *testing.T) {
 	if got := countApproval(sinkA.snapshot()); got != 2 {
 		t.Fatalf("expected exactly 2 approval events on sinkA (requested+resolved), got %d", got)
 	}
-	if got := countApproval(sinkB.snapshot()); got != 2 {
-		t.Fatalf("expected exactly 2 approval events on sinkB (requested+resolved), got %d", got)
+	if got := countApproval(sinkB.snapshot()); got != 0 {
+		t.Fatalf("expected 0 noisy approval events on auto-allowed sinkB, got %d", got)
 	}
 }
 

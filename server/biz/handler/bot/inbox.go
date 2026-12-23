@@ -221,13 +221,21 @@ func buildKindSpecificDecision(kind inbox.Kind, req *botmodel.ResolveInboxItemRe
 			RememberScope: req.RememberScope,
 		}, nil
 	case inbox.KindChoice:
-		if err := rejectDisallowedFields(fields, "decision", "selected_option_ids"); err != nil {
+		if err := rejectDisallowedFields(fields, "decision", "selected_option_ids", "attachments"); err != nil {
 			return nil, err
+		}
+		if fields.Has("attachments") && fields.IsNull("attachments") {
+			return nil, errno.ValidationError.WithMessage(`field "attachments" must not be null.`)
+		}
+		attachments, aErr := inbox.ValidateAttachmentRefs(req.GetAttachments(), "")
+		if aErr != nil {
+			return nil, aErr
 		}
 		return inbox.ChoiceResolutionDecision{
 			Kind:              string(kind),
 			Decision:          req.Decision,
 			SelectedOptionIDs: req.GetSelectedOptionIds(),
+			Attachments:       attachments,
 		}, nil
 	case inbox.KindFail:
 		if err := rejectDisallowedFields(fields, "action"); err != nil {

@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -677,4 +678,143 @@ func TestGlobalSSEEmptyStreamImmediateConnectedHeaderAndLiveEvent(t *testing.T) 
 	if got := hub.ActiveStreamCount(); got != 0 {
 		t.Fatalf("ActiveStreamCount = %d after cancel, want 0", got)
 	}
+}
+
+func TestGlobalEventBusRunActivityThrottlingAndBypass(t *testing.T) {
+	var (
+		clockMu sync.Mutex
+		now     = time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
+	)
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		now = now.Add(d)
+		clockMu.Unlock()
+	}
+	bus := realtime.NewGlobalEventBus(64, 64, func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	})
+	defer bus.Close()
+
+	sub := bus.Subscribe("", "dev_1")
+	defer sub.Close("test_done")
+
+	parentSID := "sess_parent_1"
+	// 1. First event for a run publishes immediately.
+	ev1, ok := bus.PublishRunActivity(realtime.RunActivityPayload{
+		BotID:           "bot_1",
+		SessionID:       "sess_child_1",
+		ParentSessionID: &parentSID,
+		RunID:           "run_act_1",
+		Status:          "running",
+		CurrentActivity: "bash: go test ./...",
+	})
+	if !ok || ev1.Event != "run.activity" || ev1.Entity != "run" || ev1.EntityID != "run_act_1" {
+		t.Fatalf("first PublishRunActivity = (%+v, %t), want published run.activity", ev1, ok)
+	}
+	if ev1.Scope["parent_session_id"] != parentSID {
+		t.Fatalf("expected parent_session_id in scope, got %+v", ev1.Scope)
+	}
+
+	// 2. Rapid same-status update inside the 1.5s throttle window is suppressed.
+	advance(500 * time.Millisecond)
+	if _, ok := bus.PublishRunActivity(realtime.RunActivityPayload{
+		BotID:           "bot_1",
+		SessionID:       "sess_child_1",
+		ParentSessionID: &parentSID,
+		RunID:           "run_act_1",
+		Status:          "running",
+		CurrentActivity: "read: service.go",
+	}); ok {
+		t.Fatal("expected rapid same-status activity update within 1.5s to be throttled")
+	}
+
+	// 3. Advancing past the 1.5s window permits the next same-status update.
+	advance(1100 * time.Millisecond)
+	ev2, ok := bus.PublishRunActivity(realtime.RunActivityPayload{
+		BotID:           "bot_1",
+		SessionID:       "sess_child_1",
+		ParentSessionID: &parentSID,
+		RunID:           "run_act_1",
+		Status:          "running",
+		CurrentActivity: "edit: delegations.go",
+	})
+	if !ok || !strings.Contains(string(ev2.Payload), `"current_activity":"edit: delegations.go"`) {
+		t.Fatalf("expected post-window activity update to publish, got (%+v, %t)", ev2, ok)
+	}
+
+	// 4. Status transition bypasses throttle immediately even 100ms later.
+	advance(100 * time.Millisecond)
+	ev3, ok := bus.PublishRunActivity(realtime.RunActivityPayload{
+		BotID:           "bot_1",
+		SessionID:       "sess_child_1",
+		ParentSessionID: &parentSID,
+		RunID:           "run_act_1",
+		Status:          "waiting_for_user",
+		CurrentActivity: "Waiting for approval: bash",
+	})
+	if !ok || !strings.Contains(string(ev3.Payload), `"status":"waiting_for_user"`) {
+		t.Fatalf("expected status transition to bypass throttle, got (%+v, %t)", ev3, ok)
+	}
+
+	// 5. Terminal status bypasses throttle immediately and evicts throttle map entry.
+	advance(50 * time.Millisecond)
+	ev4, ok := bus.PublishRunActivity(realtime.RunActivityPayload{
+		BotID:           "bot_1",
+		SessionID:       "sess_child_1",
+		ParentSessionID: &parentSID,
+		RunID:           "run_act_1",
+		Status:          "completed",
+		CurrentActivity: "",
+	})
+	if !ok || !strings.Contains(string(ev4.Payload), `"status":"completed"`) {
+		t.Fatalf("expected terminal status to bypass throttle, got (%+v, %t)", ev4, ok)
+	}
+
+	// Explicit ClearRunActivity also resets throttle state immediately.
+	if _, ok := bus.PublishRunActivity(realtime.RunActivityPayload{
+		BotID:           "bot_1",
+		SessionID:       "sess_child_1",
+		RunID:           "run_act_clear",
+		Status:          "running",
+		CurrentActivity: "step 1",
+	}); !ok {
+		t.Fatal("expected initial run_act_clear publish to succeed")
+	}
+	bus.ClearRunActivity("run_act_clear")
+	advance(10 * time.Millisecond)
+	if _, ok := bus.PublishRunActivity(realtime.RunActivityPayload{
+		BotID:           "bot_1",
+		SessionID:       "sess_child_1",
+		RunID:           "run_act_clear",
+		Status:          "running",
+		CurrentActivity: "step 1",
+	}); !ok {
+		t.Fatal("expected publish immediately after ClearRunActivity to bypass previous throttle state")
+	}
+
+	// 6. Concurrent publishes across runs remain race-free.
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			rid := "run_conc_" + strconv.Itoa(idx)
+			bus.PublishRunActivity(realtime.RunActivityPayload{
+				BotID:           "bot_c",
+				SessionID:       "sess_c_" + strconv.Itoa(idx),
+				RunID:           rid,
+				Status:          "running",
+				CurrentActivity: "running step",
+			})
+			bus.PublishRunActivity(realtime.RunActivityPayload{
+				BotID:     "bot_c",
+				SessionID: "sess_c_" + strconv.Itoa(idx),
+				RunID:     rid,
+				Status:    "completed",
+			})
+		}(i)
+	}
+	wg.Wait()
 }

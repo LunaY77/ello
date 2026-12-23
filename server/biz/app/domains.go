@@ -285,17 +285,22 @@ func initBotAndSessionAndHarness(
 		Redactor:         redactor.Redactor(),
 	})
 
+	var globalActivity scheduler.GlobalRunActivityPublisher
+	if hub != nil && hub.Bus() != nil {
+		globalActivity = globalEventBusAdapter{bus: hub.Bus()}
+	}
 	baseCtx := context.WithoutCancel(ctx)
 	sessSvc, err := sessionsvc.NewService(sessionsvc.Options{
-		DB:            pair,
-		JournalStore:  journalStore,
-		Journal:       journalCoord,
-		Runner:        runnerBridge,
-		Bus:           sessBus,
-		Gate:          scheduler.NewConcurrencyGate(nil, nil),
-		GitCheckpoint: &GitCheckpointAdapter{DB: pair, Workspace: b.workspaceSvc},
-		Redactor:      redactor.Redactor(),
-		ElloHome:      dataDir,
+		DB:             pair,
+		JournalStore:   journalStore,
+		Journal:        journalCoord,
+		Runner:         runnerBridge,
+		Bus:            sessBus,
+		Gate:           scheduler.NewConcurrencyGate(nil, nil),
+		GitCheckpoint:  &GitCheckpointAdapter{DB: pair, Workspace: b.workspaceSvc},
+		Redactor:       redactor.Redactor(),
+		GlobalActivity: globalActivity,
+		ElloHome:       dataDir,
 		AgyQuotaProvider: func() *sessionsvc.QuotaSnapshotForUsage {
 			if b.harnessRegistry == nil {
 				return nil
