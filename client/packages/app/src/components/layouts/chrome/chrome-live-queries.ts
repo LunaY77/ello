@@ -163,6 +163,8 @@ export function useChromeBots(
     bots: overrideBots ?? (cachedBots.length > 0 ? cachedBots : EMPTY_BOTS),
     isLoading: enabled && query.isLoading,
     isLoaded: overrideBots !== undefined || query.isSuccess,
+    allBotsLoaded:
+      overrideBots !== undefined || (query.isSuccess && !query.hasNextPage),
   };
 }
 

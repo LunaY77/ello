@@ -72,8 +72,12 @@ export interface LiveTopBarProps {
   api?: ChromeLiveApi | null;
   /** 可选由外层注入的实时 Bots 列表（传入时跳过重复查询）。 */
   bots?: readonly Bot[];
+  /** Bots 列表是否已全量分页加载完毕（影响历史栈存活 Bot 裁剪门控）。 */
+  allBotsLoaded?: boolean;
   /** 可选由外层注入的实时会话列表（传入时跳过重复查询）。 */
   sessions?: readonly Session[];
+  /** 会话列表是否已全量分页加载完毕（仅全量就绪后发布 `validSessionIds`，杜绝分页未完误删存活历史）。 */
+  allSessionsLoaded?: boolean;
   /** 可选由外层注入的当前路由会话详情。 */
   routeSession?: Session | null;
   /** 可选由外层注入的当前路由 Bot 详情。 */
@@ -242,7 +246,9 @@ function LiveTopBarInner({
   inRouter,
   api: apiOverride,
   bots: botsOverride,
+  allBotsLoaded: allBotsLoadedOverride,
   sessions: sessionsOverride,
+  allSessionsLoaded: allSessionsLoadedOverride,
   routeSession: routeSessionOverride,
   routeBot: routeBotOverride,
   zoomLevel: zoomLevelOverride,
@@ -332,27 +338,48 @@ function LiveTopBarInner({
     needsBotLookup,
   );
 
-  // 同步当前存活 Bot / Session 目录至历史栈，自动跳过已删除实体。
+  const allBotsLoaded = allBotsLoadedOverride ?? botsData.allBotsLoaded;
+  const allSessionsLoaded =
+    allSessionsLoadedOverride ?? sessionsData.allSessionsLoaded;
+
+  // 严格按全量加载门控同步存活实体目录至历史栈：
+  // - 仅当 `allBotsLoaded` 为真时发布 `validBotIds`（允许空 Set 以正确跳过已删除 Bot）；
+  // - 仅当 `allSessionsLoaded` 为真时发布 `validSessionIds`，未就绪或仍有未拉取分页时保持 `null`，
+  //   杜绝 `bots` 先于 `sessions` 返回时凭 `home_session_id` 误将存活子会话判定为已删除。
   useEffect(() => {
-    if (!botsData.isLoaded && botsData.bots.length === 0) return;
-    const validBotIds = new Set<string>();
-    const validSessionIds = new Set<string>();
-    for (const bot of botsData.bots) {
-      if (!bot.archived_at) validBotIds.add(bot.id);
-      if (bot.home_session_id) validSessionIds.add(bot.home_session_id);
+    if (!allBotsLoaded && !allSessionsLoaded) return;
+
+    let validBotIds: ReadonlySet<string> | null = null;
+    if (allBotsLoaded) {
+      const botSet = new Set<string>();
+      for (const bot of botsData.bots) {
+        if (!bot.archived_at) botSet.add(bot.id);
+      }
+      validBotIds = botSet;
     }
-    for (const session of sessionsData.sessions) {
-      validSessionIds.add(session.id);
+
+    let validSessionIds: ReadonlySet<string> | null = null;
+    if (allSessionsLoaded) {
+      const sessionSet = new Set<string>();
+      for (const bot of botsData.bots) {
+        if (bot.home_session_id) sessionSet.add(bot.home_session_id);
+      }
+      for (const session of sessionsData.sessions) {
+        sessionSet.add(session.id);
+      }
+      if (routeSessionOverride) sessionSet.add(routeSessionOverride.id);
+      if (fetchedRouteSession) sessionSet.add(fetchedRouteSession.id);
+      validSessionIds = sessionSet;
     }
-    if (routeSessionOverride) validSessionIds.add(routeSessionOverride.id);
-    if (fetchedRouteSession) validSessionIds.add(fetchedRouteSession.id);
+
     getNavHistoryActions().setLiveCatalog({
-      validBotIds: validBotIds.size > 0 ? validBotIds : null,
-      validSessionIds: validSessionIds.size > 0 ? validSessionIds : null,
+      validBotIds,
+      validSessionIds,
     });
   }, [
+    allBotsLoaded,
+    allSessionsLoaded,
     botsData.bots,
-    botsData.isLoaded,
     fetchedRouteSession,
     routeSessionOverride,
     sessionsData.sessions,
@@ -451,6 +478,17 @@ function LiveTopBarInner({
 
   const sessionMenuLabel = pick({ zh: '会话操作', en: 'Session actions' });
 
+  const copySessionHref = useMemo(() => {
+    const sid = projected.activeSession?.id;
+    if (!sid) return null;
+    if (sid.startsWith('home:')) {
+      return projected.activeBot
+        ? paths.bot.getHref(projected.activeBot.id)
+        : null;
+    }
+    return paths.session.getHref(sid);
+  }, [projected.activeBot, projected.activeSession?.id]);
+
   const builtInSessionMenuSlot = !hasExternalSessionMenu ? (
     <Popover
       open={internalSessionMenuOpen}
@@ -529,17 +567,14 @@ function LiveTopBarInner({
               {pick({ zh: '新建会话', en: 'New session' })}
             </span>
           </button>
-          {projected.activeSession ? (
+          {copySessionHref ? (
             <button
               type="button"
               role="menuitem"
               data-testid={`${testIdPrefix}-session-menu-copy-link`}
               onClick={() => {
                 setInternalSessionMenuOpen(false);
-                const sid = projected.activeSession?.id;
-                if (sid) {
-                  void copyText(paths.session.getHref(sid));
-                }
+                void copyText(copySessionHref, locale);
               }}
               className="flex h-8 w-full items-center gap-2 rounded-[var(--radius-sm)] px-2 text-left text-xs text-foreground transition-colors hover:bg-accent"
             >

@@ -123,6 +123,7 @@ export function AppSidebar({
   onToggleGroup,
   onCreateBot,
   onCreateGroup,
+  createGroupSlot,
   quotaSlot,
   host,
   onOpenHostSwitcher,
@@ -1145,25 +1146,27 @@ export function AppSidebar({
                       {createBotLabel}
                     </TooltipContent>
                   </Tooltip>
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <button
-                        type="button"
-                        data-testid={`${testIdPrefix}-create-group`}
-                        aria-label={createGroupLabel}
-                        onClick={onCreateGroup}
-                        className="ello-press inline-flex size-[22px] items-center justify-center rounded-[var(--radius-sm)] text-muted-foreground transition-colors hover:bg-foreground/[0.05] hover:text-foreground"
-                      >
-                        <FolderPlus
-                          aria-hidden="true"
-                          className="size-[13px]"
-                        />
-                      </button>
-                    </TooltipTrigger>
-                    <TooltipContent side="bottom">
-                      {createGroupLabel}
-                    </TooltipContent>
-                  </Tooltip>
+                  {createGroupSlot ?? (
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <button
+                          type="button"
+                          data-testid={`${testIdPrefix}-create-group`}
+                          aria-label={createGroupLabel}
+                          onClick={onCreateGroup}
+                          className="ello-press inline-flex size-[22px] items-center justify-center rounded-[var(--radius-sm)] text-muted-foreground transition-colors hover:bg-foreground/[0.05] hover:text-foreground"
+                        >
+                          <FolderPlus
+                            aria-hidden="true"
+                            className="size-[13px]"
+                          />
+                        </button>
+                      </TooltipTrigger>
+                      <TooltipContent side="bottom">
+                        {createGroupLabel}
+                      </TooltipContent>
+                    </Tooltip>
+                  )}
                 </span>
               </>
             ) : (

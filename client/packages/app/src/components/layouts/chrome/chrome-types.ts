@@ -220,6 +220,8 @@ export interface AppSidebarProps {
   onToggleGroup?: (groupId: string) => void;
   onCreateBot?: () => void;
   onCreateGroup?: () => void;
+  /** 可选自定义新建分组按钮/锚定弹层插槽（用于挂载受控 Popover）。 */
+  createGroupSlot?: ReactNode;
   /** 左下角通用额度插槽，支持静态节点或按收起/展开态自适应渲染函数。 */
   quotaSlot?: ReactNode | ((ctx: QuotaSlotContext) => ReactNode);
   /** 底部主机信息与切换触发回调。 */

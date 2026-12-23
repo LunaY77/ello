@@ -30,10 +30,19 @@ import {
   type WorkItemView,
 } from '@/lib/api';
 import type { ElloDesktopBridge } from '@/lib/desktop';
-import { resetConnectionState, getConnectionActions } from '@/store/connection';
-import { resetNavHistoryState } from '@/store/nav-history';
+import { getConnectionActions, resetConnectionState } from '@/store/connection';
+import {
+  getNavHistoryActions,
+  getNavHistoryState,
+  resetNavHistoryState,
+} from '@/store/nav-history';
 import { getOverlaysState, resetOverlaysState } from '@/store/overlays';
-import { getPrefsActions, getPrefsState, resetPrefsState } from '@/store/prefs';
+import {
+  getPrefsActions,
+  getPrefsState,
+  patchPrefsState,
+  resetPrefsState,
+} from '@/store/prefs';
 import { resetWorkbenchState } from '@/store/workbench';
 import { FakeBackend } from '@/testing/fake-backend';
 
@@ -1003,5 +1012,300 @@ describe('LiveAppSidebar & LiveTopBar', () => {
     await user.click(screen.getByTestId('chrome-session-menu-trigger'));
     expect(document.body.textContent).not.toMatch(CJK_RE);
     await user.keyboard('{Escape}');
+  });
+
+  it('uses prototype-safe host probe lookups, locks async host switching against double clicks, and surfaces switch failures without unhandled rejections', async () => {
+    const user = userEvent.setup();
+    const pendingProbe = new Promise<Response>(() => {});
+    const probeFetch = vi.fn(() => pendingProbe);
+
+    patchPrefsState({
+      hostProfiles: [
+        {
+          id: 'host_local',
+          name: 'This Mac',
+          source: 'local',
+          baseUrl: 'http://127.0.0.1:18421',
+        },
+        {
+          id: 'toString',
+          name: 'Proto ToString Host',
+          source: 'manual',
+          baseUrl: 'http://127.0.0.1:19421',
+        },
+        {
+          id: 'constructor',
+          name: 'Proto Constructor Host',
+          source: 'manual',
+          baseUrl: 'http://127.0.0.1:19422',
+        },
+      ],
+      activeHostProfileId: 'host_local',
+    });
+
+    let rejectSwitch: ((reason?: unknown) => void) | null = null;
+    const onSwitchHostProfile = vi.fn(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectSwitch = reject;
+        }),
+    );
+
+    renderInChromeProviders(
+      <LiveAppSidebar
+        bots={[]}
+        folders={[]}
+        sessions={[]}
+        probeFetchOverride={probeFetch}
+        onSwitchHostProfile={onSwitchHostProfile}
+      />,
+    );
+
+    await user.click(screen.getByTestId('chrome-host-switcher'));
+    const toStringOpt = screen.getByTestId('chrome-host-option-toString');
+    const constructorOpt = screen.getByTestId('chrome-host-option-constructor');
+
+    // Prototype property names MUST default to probing (never misclassified as offline via Object.prototype)
+    expect(toStringOpt).toHaveTextContent('探测中');
+    expect(toStringOpt).not.toHaveTextContent('离线');
+    expect(constructorOpt).toHaveTextContent('探测中');
+    expect(constructorOpt).not.toHaveTextContent('离线');
+
+    // Rapid double-click invokes async switch strictly once while in flight
+    fireEvent.click(toStringOpt);
+    fireEvent.click(constructorOpt);
+    expect(onSwitchHostProfile).toHaveBeenCalledTimes(1);
+    expect(toStringOpt).toBeDisabled();
+
+    // Rejection surfaces inline error alert and keeps popover open without unhandled rejection
+    act(() => {
+      rejectSwitch?.(new Error('Host unreachable'));
+    });
+    expect(
+      await screen.findByTestId('chrome-host-switch-error'),
+    ).toHaveTextContent('Host unreachable');
+    expect(
+      screen.getByTestId('chrome-host-switcher-popover'),
+    ).toBeInTheDocument();
+  });
+
+  it('locks Create Group popover against concurrent double submit, surfaces !api and API errors, closes via Escape/outside, and omits occlusion when pinned+hoverPeek', async () => {
+    const user = userEvent.setup();
+
+    // P2-1: controlled pinned + hoverPeek MUST NOT hold native browser occlusion
+    const { unmount: unmountPinned } = renderInChromeProviders(
+      <LiveAppSidebar bots={[]} folders={[]} sessions={[]} pinned hoverPeek />,
+    );
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+
+    // P1-3: without api, Create Group shows explicit bilingual error instead of silently closing
+    await user.click(screen.getByTestId('chrome-create-group'));
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
+    await user.type(screen.getByTestId('chrome-create-group-input'), 'TestGrp');
+    await user.click(screen.getByTestId('chrome-create-group-submit'));
+    expect(screen.getByTestId('chrome-create-group-error')).toHaveTextContent(
+      '服务尚未连接，暂时无法创建分组',
+    );
+    expect(
+      screen.getByTestId('chrome-create-group-popover'),
+    ).toBeInTheDocument();
+
+    // Escape closes popover even when focus is on the Submit button (not just inside <input>)
+    screen.getByTestId('chrome-create-group-submit').focus();
+    await user.keyboard('{Escape}');
+    expect(
+      screen.queryByTestId('chrome-create-group-popover'),
+    ).not.toBeInTheDocument();
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+    unmountPinned();
+
+    // P1-3: synchronous ref lock prevents duplicate POST /v1/bot-folders and disables Cancel during in-flight submit
+    let resolveCreate: ((folder: BotFolderView) => void) | null = null;
+    const baseApi = createMockChromeApi({
+      bots: [],
+      folders: [],
+      sessions: [],
+      workItems: [],
+      inbox: [],
+    });
+    const slowCreateBotFolder = vi.fn(
+      () =>
+        new Promise<BotFolderView>((resolve) => {
+          resolveCreate = resolve;
+        }),
+    );
+    const slowApi: ChromeLiveApi = {
+      ...baseApi,
+      createBotFolder: slowCreateBotFolder,
+    };
+
+    renderInChromeProviders(<LiveAppSidebar api={slowApi} />);
+    await user.click(screen.getByTestId('chrome-create-group'));
+    const input = screen.getByTestId('chrome-create-group-input');
+    const submitBtn = screen.getByTestId('chrome-create-group-submit');
+    await user.type(input, 'Core');
+
+    // Synchronous double submit inside same tick calls createBotFolder strictly once
+    fireEvent.click(submitBtn);
+    fireEvent.click(submitBtn);
+    expect(slowCreateBotFolder).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('chrome-create-group-cancel')).toBeDisabled();
+
+    // Escape while in flight is locked and does not dismiss mid-submit
+    await user.keyboard('{Escape}');
+    expect(
+      screen.getByTestId('chrome-create-group-popover'),
+    ).toBeInTheDocument();
+
+    act(() => {
+      resolveCreate?.({
+        id: 'fld-core',
+        name: 'Core',
+        position: 0,
+        revision: 1,
+        created_at: '2026-12-23T09:30:00.000Z',
+        updated_at: '2026-12-23T09:30:00.000Z',
+      });
+    });
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId('chrome-create-group-popover'),
+      ).not.toBeInTheDocument();
+    });
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+  });
+
+  it('gates nav-history validSessionIds on allSessionsLoaded, publishes empty Set for allBotsLoaded=[], copies /b/:botId for synthetic home session, and keeps narrow TopBar unclipped', async () => {
+    const user = userEvent.setup();
+    const bot = makeBot({
+      id: 'bot-lead',
+      name: 'Lead',
+      home_session_id: 'sess-home-bot-lead',
+    });
+
+    // 1. Bots finish first while sessions are still pending -> validSessionIds MUST stay null so /s/sess-42 is NOT disabled
+    let resolveSessions:
+      | ((res: {
+          items: Session[];
+          has_more: boolean;
+          next_cursor: string | null;
+          total: number;
+        }) => void)
+      | null = null;
+    const baseApi = createMockChromeApi({
+      bots: [bot],
+      folders: [],
+      sessions: [],
+      workItems: [],
+      inbox: [],
+    });
+    const asyncApi: ChromeLiveApi = {
+      ...baseApi,
+      listSessions: vi.fn(
+        () =>
+          new Promise<{
+            items: Session[];
+            has_more: boolean;
+            next_cursor: string | null;
+            total: number;
+          }>((resolve) => {
+            resolveSessions = resolve;
+          }),
+      ),
+    };
+
+    // Seed history: /s/sess-42 -> /b/bot-lead
+    getNavHistoryActions().record('/s/sess-42', 'PUSH');
+    const { unmount: unmountAsync } = renderInChromeProviders(
+      <LiveTopBar api={asyncApi} />,
+      { initialEntries: ['/b/bot-lead'] },
+    );
+
+    await waitFor(() => {
+      expect(getNavHistoryState().liveCatalog.validBotIds).not.toBeNull();
+    });
+    expect(getNavHistoryState().liveCatalog.validBotIds?.has('bot-lead')).toBe(
+      true,
+    );
+    expect(getNavHistoryState().liveCatalog.validSessionIds).toBeNull();
+    expect(screen.getByTestId('chrome-nav-back')).not.toBeDisabled();
+
+    // 2. Sessions resolves with has_more=true (incomplete pagination) -> validSessionIds MUST still remain null
+    act(() => {
+      resolveSessions?.({
+        items: [
+          makeSession({
+            id: 'sess-page-1',
+            bot_id: 'bot-lead',
+            title: 'Page 1',
+          }),
+        ],
+        has_more: true,
+        next_cursor: 'cursor-2',
+        total: 2,
+      });
+    });
+    await waitFor(() => {
+      expect(asyncApi.listSessions).toHaveBeenCalledTimes(1);
+    });
+    expect(getNavHistoryState().liveCatalog.validSessionIds).toBeNull();
+    expect(screen.getByTestId('chrome-nav-back')).not.toBeDisabled();
+    unmountAsync();
+
+    // 3. When allBotsLoaded=true with 0 bots, validBotIds MUST be an empty Set (NOT null) so deleted bots are skipped
+    resetNavHistoryState();
+    getNavHistoryActions().record('/b/bot-deleted', 'PUSH');
+    const { unmount: unmountEmpty } = renderInChromeProviders(
+      <LiveTopBar bots={[]} sessions={[]} allBotsLoaded allSessionsLoaded />,
+      { initialEntries: ['/'] },
+    );
+    await waitFor(() => {
+      expect(getNavHistoryState().liveCatalog.validBotIds).toBeInstanceOf(Set);
+    });
+    expect(getNavHistoryState().liveCatalog.validBotIds?.size).toBe(0);
+    expect(screen.getByTestId('chrome-nav-back')).toBeDisabled();
+    unmountEmpty();
+
+    // 4. P2-2 + P2-4: synthetic home:${botId} copies /b/:botId (never /s/home%3A...) and narrow TopBar allows min-w-0 shrink
+    const originalClipboardDesc = Object.getOwnPropertyDescriptor(
+      navigator,
+      'clipboard',
+    );
+    const writeText = vi.fn(() => Promise.resolve());
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+    try {
+      resetNavHistoryState();
+      renderInChromeProviders(
+        <LiveTopBar
+          bots={[bot]}
+          sessions={[]}
+          zoomLevel="session"
+          actionsSlot={
+            <>
+              <button type="button">Code</button>
+              <button type="button">Terminal</button>
+            </>
+          }
+        />,
+        { initialEntries: ['/b/bot-lead'] },
+      );
+
+      const sessionTitleParent = screen.getByTestId(
+        'chrome-zoom-session-title',
+      ).parentElement;
+      expect(sessionTitleParent?.className).toContain('min-w-0');
+      expect(sessionTitleParent?.className).toContain('@[560px]:min-w-[80px]');
+
+      await user.click(screen.getByTestId('chrome-session-menu-trigger'));
+      await user.click(screen.getByTestId('chrome-session-menu-copy-link'));
+      expect(writeText).toHaveBeenCalledWith('/b/bot-lead');
+    } finally {
+      if (originalClipboardDesc) {
+        Object.defineProperty(navigator, 'clipboard', originalClipboardDesc);
+      }
+    }
   });
 });

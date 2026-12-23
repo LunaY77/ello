@@ -8,6 +8,7 @@ export {
   projectSidebarWorkspace,
   projectTopBarRoute,
   resolveSessionOriginBotName,
+  sanitizeChromeAvatarRef,
   type ProjectedAttentionSummary,
 } from './chrome-live-mappers';
 export {

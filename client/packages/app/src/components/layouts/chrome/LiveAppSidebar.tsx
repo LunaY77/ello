@@ -1,12 +1,11 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { Check, ChevronsUpDown, Plus } from 'lucide-react';
+import { Check, ChevronsUpDown, FolderPlus, Plus } from 'lucide-react';
 import {
   useCallback,
   useEffect,
   useMemo,
   useRef,
   useState,
-  type KeyboardEvent as ReactKeyboardEvent,
   type SyntheticEvent as ReactSyntheticEvent,
 } from 'react';
 import { useInRouterContext, useNavigate } from 'react-router';
@@ -30,7 +29,6 @@ import {
 import { setChromeHoverPeek, useChromeHoverPeek } from './chrome-shell-state';
 import {
   deriveSidebarVisualState,
-  isImeComposingEvent,
   type AppSidebarProps,
   type HostStatus,
   type NeedsYouItem,
@@ -47,6 +45,11 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from '@/components/ui/popover';
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/ui/tooltip';
 import { paths, type Route } from '@/config/paths';
 import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
 import { useNow } from '@/hooks/use-now';
@@ -121,8 +124,8 @@ export interface LiveAppSidebarProps {
   /** 覆盖默认原地新建分组弹层行为。 */
   onCreateGroup?: () => void;
   onOpenSettings?: () => void;
-  /** 切换已保存主机书签的回调（由连接层注入）。 */
-  onSwitchHostProfile?: (profile: SavedHostProfile) => void;
+  /** 切换已保存主机书签的回调（支持同步或异步 Promise，由连接层注入）。 */
+  onSwitchHostProfile?: (profile: SavedHostProfile) => void | Promise<void>;
   /** 打开添加主机流程的回调。 */
   onAddHost?: () => void;
   /** 仅用于测试注入 `/healthz` 探测函数。 */
@@ -222,27 +225,37 @@ function LiveAppSidebarInner({
   const hoverPeek = controlledHoverPeek ?? sharedHoverPeek;
 
   const [hostMenuOpen, setHostMenuOpen] = useState(false);
+  const [hostSwitching, setHostSwitching] = useState(false);
+  const [hostSwitchError, setHostSwitchError] = useState<string | null>(null);
   const [createGroupOpen, setCreateGroupOpen] = useState(false);
   const [groupNameDraft, setGroupNameDraft] = useState('');
   const [groupCreating, setGroupCreating] = useState(false);
   const [groupError, setGroupError] = useState<string | null>(null);
   const [probedStatusById, setProbedStatusById] = useState<
-    Readonly<Record<string, ProbedHostStatus>>
-  >({});
+    ReadonlyMap<string, ProbedHostStatus>
+  >(() => new Map());
 
   const groupInputRef = useRef<HTMLInputElement | null>(null);
+  const hostSwitchInFlightRef = useRef(false);
+  const hostSwitchReqSeqRef = useRef(0);
+  const createGroupInFlightRef = useRef(false);
+  const createGroupReqSeqRef = useRef(0);
   const mountedRef = useRef(true);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      hostSwitchInFlightRef.current = false;
+      createGroupInFlightRef.current = false;
       setChromeHoverPeek(false);
     };
   }, []);
 
-  // 严格对称避让 Electron 原生浏览器：悬停展开、主机弹层或新建分组弹层任一激活期间均持有避让计数，关闭或卸载归零。
-  useNativeBrowserOcclusion(hoverPeek || hostMenuOpen || createGroupOpen);
+  // 严格对称避让 Electron 原生浏览器：仅非固定悬停展开、主机弹层或新建分组弹层激活期间持有避让计数，关闭或卸载归零。
+  useNativeBrowserOcclusion(
+    (!pinned && hoverPeek) || hostMenuOpen || createGroupOpen,
+  );
 
   const botsData = useChromeBots(api, botsOverride);
   const foldersData = useChromeBotFolders(api, foldersOverride);
@@ -352,9 +365,9 @@ function LiveAppSidebarInner({
 
     const controller = new AbortController();
     setProbedStatusById((prev) => {
-      const next: Record<string, ProbedHostStatus> = { ...prev };
+      const next = new Map(prev);
       for (const target of targets) {
-        next[target.id] = 'probing';
+        next.set(target.id, 'probing');
       }
       return next;
     });
@@ -366,10 +379,11 @@ function LiveAppSidebarInner({
         fetchFn: probeFetchOverride,
       }).then((ok) => {
         if (controller.signal.aborted || !mountedRef.current) return;
-        setProbedStatusById((prev) => ({
-          ...prev,
-          [target.id]: ok ? 'online' : 'offline',
-        }));
+        setProbedStatusById((prev) => {
+          const next = new Map(prev);
+          next.set(target.id, ok ? 'online' : 'offline');
+          return next;
+        });
       });
     }
 
@@ -506,25 +520,85 @@ function LiveAppSidebarInner({
     overlaysActions.openDialog('new-bot');
   }, [onCreateBot, overlaysActions]);
 
-  const handleOpenCreateGroup = useCallback(() => {
-    if (onCreateGroup) {
-      onCreateGroup();
-      return;
+  const handleHostMenuOpenChange = useCallback((nextOpen: boolean) => {
+    if (!nextOpen && hostSwitchInFlightRef.current) return;
+    hostSwitchReqSeqRef.current += 1;
+    setHostSwitchError(null);
+    setHostMenuOpen(nextOpen);
+  }, []);
+
+  const handleSelectHostProfile = useCallback(
+    async (profile: SavedHostProfile, isActive: boolean) => {
+      if (isActive) {
+        if (!hostSwitchInFlightRef.current) {
+          setHostSwitchError(null);
+          setHostMenuOpen(false);
+        }
+        return;
+      }
+      if (hostSwitchInFlightRef.current) return;
+      hostSwitchInFlightRef.current = true;
+      const reqSeq = ++hostSwitchReqSeqRef.current;
+      setHostSwitching(true);
+      setHostSwitchError(null);
+      try {
+        if (onSwitchHostProfile) {
+          await onSwitchHostProfile(profile);
+        } else {
+          prefsActions.setActiveHostProfile(profile.id);
+        }
+        if (mountedRef.current && hostSwitchReqSeqRef.current === reqSeq) {
+          setHostMenuOpen(false);
+        }
+      } catch (err: unknown) {
+        if (mountedRef.current && hostSwitchReqSeqRef.current === reqSeq) {
+          const message =
+            err instanceof Error && err.message.trim()
+              ? err.message
+              : pick({
+                  zh: '切换主机失败，请重试',
+                  en: 'Failed to switch host, please retry',
+                });
+          setHostSwitchError(message);
+        }
+      } finally {
+        if (hostSwitchReqSeqRef.current === reqSeq) {
+          hostSwitchInFlightRef.current = false;
+        }
+        if (mountedRef.current && hostSwitchReqSeqRef.current === reqSeq) {
+          setHostSwitching(false);
+        }
+      }
+    },
+    [onSwitchHostProfile, pick, prefsActions],
+  );
+
+  const handleCreateGroupOpenChange = useCallback((nextOpen: boolean) => {
+    if (!nextOpen && createGroupInFlightRef.current) return;
+    createGroupReqSeqRef.current += 1;
+    if (nextOpen) {
+      setGroupNameDraft('');
+      setGroupError(null);
     }
-    setGroupNameDraft('');
-    setGroupError(null);
-    setCreateGroupOpen(true);
-  }, [onCreateGroup]);
+    setCreateGroupOpen(nextOpen);
+  }, []);
 
   const handleSubmitCreateGroup = useCallback(
     async (event: ReactSyntheticEvent<HTMLFormElement>) => {
       event.preventDefault();
       const trimmed = groupNameDraft.trim();
-      if (!trimmed || groupCreating) return;
+      if (!trimmed || createGroupInFlightRef.current) return;
       if (!api) {
-        setCreateGroupOpen(false);
+        setGroupError(
+          pick({
+            zh: '服务尚未连接，暂时无法创建分组',
+            en: 'Service is not connected; unable to create group',
+          }),
+        );
         return;
       }
+      createGroupInFlightRef.current = true;
+      const reqSeq = ++createGroupReqSeqRef.current;
       setGroupCreating(true);
       setGroupError(null);
       try {
@@ -532,35 +606,28 @@ function LiveAppSidebarInner({
         await queryClient.invalidateQueries({
           queryKey: CHROME_QUERY_KEYS.botFolders(),
         });
-        if (mountedRef.current) {
+        if (mountedRef.current && createGroupReqSeqRef.current === reqSeq) {
           setGroupNameDraft('');
           setCreateGroupOpen(false);
         }
       } catch (err: unknown) {
-        if (mountedRef.current) {
+        if (mountedRef.current && createGroupReqSeqRef.current === reqSeq) {
           setGroupError(
-            err instanceof Error
+            err instanceof Error && err.message.trim()
               ? err.message
               : pick({ zh: '创建分组失败', en: 'Failed to create group' }),
           );
         }
       } finally {
-        if (mountedRef.current) {
+        if (createGroupReqSeqRef.current === reqSeq) {
+          createGroupInFlightRef.current = false;
+        }
+        if (mountedRef.current && createGroupReqSeqRef.current === reqSeq) {
           setGroupCreating(false);
         }
       }
     },
-    [api, groupCreating, groupNameDraft, pick, queryClient],
-  );
-
-  const handleCreateGroupKeyDown = useCallback(
-    (event: ReactKeyboardEvent<HTMLInputElement>) => {
-      if (event.key === 'Escape' && !isImeComposingEvent(event)) {
-        event.preventDefault();
-        setCreateGroupOpen(false);
-      }
-    },
-    [],
+    [api, groupNameDraft, pick, queryClient],
   );
 
   const handleToggleDnd = useCallback(() => {
@@ -615,7 +682,7 @@ function LiveAppSidebarInner({
       const activeStatusText = statusTextOf(activeHostStatus);
       const isExpanded = !ctx.collapsed;
       return (
-        <Popover open={hostMenuOpen} onOpenChange={setHostMenuOpen}>
+        <Popover open={hostMenuOpen} onOpenChange={handleHostMenuOpenChange}>
           <PopoverTrigger asChild>
             <button
               type="button"
@@ -662,6 +729,12 @@ function LiveAppSidebarInner({
             align="start"
             sideOffset={6}
             data-testid={`${testIdPrefix}-host-switcher-popover`}
+            onEscapeKeyDown={(event) => {
+              if (hostSwitchInFlightRef.current) event.preventDefault();
+            }}
+            onPointerDownOutside={(event) => {
+              if (hostSwitchInFlightRef.current) event.preventDefault();
+            }}
             className="w-[244px] rounded-[var(--radius-lg)] border border-border bg-popover p-1 shadow-md"
           >
             <div
@@ -673,26 +746,20 @@ function LiveAppSidebarInner({
                 const isActive = profile.id === resolvedHostProfile?.id;
                 const rowStatus: ProbedHostStatus = isActive
                   ? activeHostStatus
-                  : (probedStatusById[profile.id] ?? 'probing');
+                  : (probedStatusById.get(profile.id) ?? 'probing');
                 return (
                   <button
                     key={profile.id}
                     type="button"
                     role="option"
                     aria-selected={isActive}
+                    disabled={hostSwitching}
                     data-testid={`${testIdPrefix}-host-option-${profile.id}`}
                     onClick={() => {
-                      setHostMenuOpen(false);
-                      if (!isActive) {
-                        if (onSwitchHostProfile) {
-                          onSwitchHostProfile(profile);
-                        } else {
-                          prefsActions.setActiveHostProfile(profile.id);
-                        }
-                      }
+                      void handleSelectHostProfile(profile, isActive);
                     }}
                     className={cn(
-                      'flex h-8 w-full items-center justify-between gap-2 rounded-[var(--radius-sm)] px-2 text-left text-xs transition-colors',
+                      'flex h-8 w-full items-center justify-between gap-2 rounded-[var(--radius-sm)] px-2 text-left text-xs transition-colors disabled:opacity-60',
                       isActive
                         ? 'bg-accent font-medium text-foreground'
                         : 'text-foreground hover:bg-accent/60',
@@ -732,17 +799,28 @@ function LiveAppSidebarInner({
                 );
               })}
             </div>
+            {hostSwitchError ? (
+              <p
+                role="alert"
+                data-testid={`${testIdPrefix}-host-switch-error`}
+                className="px-2 pt-1.5 pb-1 text-2xs text-destructive"
+              >
+                {hostSwitchError}
+              </p>
+            ) : null}
             {onAddHost ? (
               <>
                 <div className="my-1 border-t border-border" />
                 <button
                   type="button"
+                  disabled={hostSwitching}
                   data-testid={`${testIdPrefix}-host-add-btn`}
                   onClick={() => {
+                    if (hostSwitchInFlightRef.current) return;
                     setHostMenuOpen(false);
                     onAddHost();
                   }}
-                  className="flex h-[30px] w-full items-center gap-2 rounded-[var(--radius-sm)] px-2 text-left text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                  className="flex h-[30px] w-full items-center gap-2 rounded-[var(--radius-sm)] px-2 text-left text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-60"
                 >
                   <Plus aria-hidden="true" className="size-3.5 shrink-0" />
                   <span>{pick({ zh: '添加主机', en: 'Add host' })}</span>
@@ -757,129 +835,163 @@ function LiveAppSidebarInner({
     [
       activeHostStatus,
       effectiveProfiles,
+      handleHostMenuOpenChange,
+      handleSelectHostProfile,
       hostMenuOpen,
+      hostSwitchError,
+      hostSwitching,
       onAddHost,
-      onSwitchHostProfile,
       pick,
-      prefsActions,
       probedStatusById,
       resolvedHostProfile,
       testIdPrefix,
     ],
   );
 
+  const createGroupLabel = pick({ zh: '新建分组', en: 'New group' });
+
+  const builtInCreateGroupSlot = !onCreateGroup ? (
+    <Popover open={createGroupOpen} onOpenChange={handleCreateGroupOpenChange}>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              data-testid={`${testIdPrefix}-create-group`}
+              aria-label={createGroupLabel}
+              aria-haspopup="dialog"
+              aria-expanded={createGroupOpen}
+              className="ello-press inline-flex size-[22px] items-center justify-center rounded-[var(--radius-sm)] text-muted-foreground transition-colors hover:bg-foreground/[0.05] hover:text-foreground"
+            >
+              <FolderPlus aria-hidden="true" className="size-[13px]" />
+            </button>
+          </PopoverTrigger>
+        </TooltipTrigger>
+        <TooltipContent side="bottom">{createGroupLabel}</TooltipContent>
+      </Tooltip>
+      <PopoverContent
+        side="bottom"
+        align="end"
+        sideOffset={6}
+        data-testid={`${testIdPrefix}-create-group-popover`}
+        aria-label={pick({ zh: '新建 Bot 分组', en: 'New Bot group' })}
+        onEscapeKeyDown={(event) => {
+          if (createGroupInFlightRef.current) event.preventDefault();
+        }}
+        onPointerDownOutside={(event) => {
+          if (createGroupInFlightRef.current) event.preventDefault();
+        }}
+        className="w-[248px] rounded-[var(--radius-lg)] border border-border bg-popover p-2.5 shadow-md"
+      >
+        <form
+          onSubmit={(event) => {
+            void handleSubmitCreateGroup(event);
+          }}
+          className="flex flex-col gap-2"
+        >
+          <label
+            htmlFor={`${testIdPrefix}-create-group-input`}
+            className="text-2xs font-medium text-muted-foreground"
+          >
+            {createGroupLabel}
+          </label>
+          <input
+            ref={groupInputRef}
+            id={`${testIdPrefix}-create-group-input`}
+            type="text"
+            data-testid={`${testIdPrefix}-create-group-input`}
+            value={groupNameDraft}
+            disabled={groupCreating}
+            onChange={(event) => {
+              setGroupNameDraft(event.target.value);
+            }}
+            placeholder={pick({ zh: '输入分组名称…', en: 'Group name…' })}
+            className="h-8 rounded-[var(--radius-sm)] border border-border bg-paper px-2 text-xs text-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none disabled:opacity-60"
+          />
+          {groupError ? (
+            <p
+              role="alert"
+              data-testid={`${testIdPrefix}-create-group-error`}
+              className="text-2xs text-destructive"
+            >
+              {groupError}
+            </p>
+          ) : null}
+          <div className="flex items-center justify-end gap-1.5">
+            <button
+              type="button"
+              data-testid={`${testIdPrefix}-create-group-cancel`}
+              disabled={groupCreating}
+              onClick={() => {
+                handleCreateGroupOpenChange(false);
+              }}
+              className="ello-press h-7 rounded-[var(--radius-sm)] px-2 text-2xs text-muted-foreground hover:bg-foreground/[0.05] hover:text-foreground disabled:opacity-50"
+            >
+              {pick({ zh: '取消', en: 'Cancel' })}
+            </button>
+            <button
+              type="submit"
+              data-testid={`${testIdPrefix}-create-group-submit`}
+              disabled={!groupNameDraft.trim() || groupCreating}
+              className="ello-press h-7 rounded-[var(--radius-sm)] bg-primary px-2.5 text-2xs font-medium text-primary-foreground disabled:opacity-50"
+            >
+              {pick({ zh: '创建', en: 'Create' })}
+            </button>
+          </div>
+        </form>
+      </PopoverContent>
+    </Popover>
+  ) : undefined;
+
   const activeNavId = resolveActiveNavFromRoute(route);
 
   return (
-    <div className="relative flex h-full shrink-0">
-      <AppSidebar
-        pinned={pinned}
-        onPinnedChange={handlePinnedChange}
-        hoverPeek={hoverPeek}
-        onHoverPeekChange={handleHoverPeekChange}
-        onVisualStateChange={(state) => {
-          onVisualStateChange?.(
-            deriveSidebarVisualState(
-              state === 'pinned',
-              state === 'hover-peek',
-            ),
-          );
-        }}
-        lockExpanded={lockExpanded || hostMenuOpen || createGroupOpen}
-        onAnimationTransition={onAnimationTransition}
-        activeNavId={activeNavId}
-        onSelectNav={handleSelectNav}
-        needsYouItems={attention.items}
-        onSelectNeedsYou={handleSelectNeedsYou}
-        onViewAllNeedsYou={handleViewAllNeedsYou}
-        ungroupedBots={workspace.ungroupedBots}
-        groups={workspace.groups}
-        activeBotId={activeBotId}
-        onSelectBot={handleSelectBot}
-        onSelectSession={handleSelectSession}
-        onToggleGroup={handleToggleGroup}
-        onCreateBot={handleCreateBot}
-        onCreateGroup={handleOpenCreateGroup}
-        quotaSlot={quotaSlot}
-        host={{
-          id: resolvedHostProfile?.id ?? HOST_PROFILE_ID_LOCAL,
-          label:
-            resolvedHostProfile?.name ?? pick({ zh: '本机', en: 'This Mac' }),
-          status: activeHostStatus,
-        }}
-        hostMenuOpen={hostMenuOpen}
-        hostSlot={renderHostSlot}
-        dndEnabled={dndActive}
-        onToggleDnd={handleToggleDnd}
-        themeMode={effectiveThemeMode}
-        onToggleTheme={handleToggleTheme}
-        onOpenSettings={handleOpenSettings}
-        simulateMacTrafficLights={simulateMacTrafficLights}
-        isMac={isMac}
-        ariaLabel={ariaLabel}
-        testIdPrefix={testIdPrefix}
-        className={className}
-      />
-
-      {createGroupOpen ? (
-        <div
-          role="dialog"
-          aria-label={pick({ zh: '新建 Bot 分组', en: 'New Bot group' })}
-          data-testid={`${testIdPrefix}-create-group-popover`}
-          className="absolute top-[168px] left-[12px] z-[var(--z-overlay)] w-[248px] rounded-[var(--radius-lg)] border border-border bg-popover p-2.5 shadow-md"
-        >
-          <form
-            onSubmit={(event) => {
-              void handleSubmitCreateGroup(event);
-            }}
-            className="flex flex-col gap-2"
-          >
-            <label
-              htmlFor={`${testIdPrefix}-create-group-input`}
-              className="text-2xs font-medium text-muted-foreground"
-            >
-              {pick({ zh: '新建分组', en: 'New group' })}
-            </label>
-            <input
-              ref={groupInputRef}
-              id={`${testIdPrefix}-create-group-input`}
-              type="text"
-              data-testid={`${testIdPrefix}-create-group-input`}
-              value={groupNameDraft}
-              onChange={(event) => {
-                setGroupNameDraft(event.target.value);
-              }}
-              onKeyDown={handleCreateGroupKeyDown}
-              placeholder={pick({ zh: '输入分组名称…', en: 'Group name…' })}
-              className="h-8 rounded-[var(--radius-sm)] border border-border bg-paper px-2 text-xs text-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none"
-            />
-            {groupError ? (
-              <p className="text-2xs text-destructive">{groupError}</p>
-            ) : null}
-            <div className="flex items-center justify-end gap-1.5">
-              <button
-                type="button"
-                data-testid={`${testIdPrefix}-create-group-cancel`}
-                onClick={() => {
-                  setCreateGroupOpen(false);
-                }}
-                className="ello-press h-7 rounded-[var(--radius-sm)] px-2 text-2xs text-muted-foreground hover:bg-foreground/[0.05] hover:text-foreground"
-              >
-                {pick({ zh: '取消', en: 'Cancel' })}
-              </button>
-              <button
-                type="submit"
-                data-testid={`${testIdPrefix}-create-group-submit`}
-                disabled={!groupNameDraft.trim() || groupCreating}
-                className="ello-press h-7 rounded-[var(--radius-sm)] bg-primary px-2.5 text-2xs font-medium text-primary-foreground disabled:opacity-50"
-              >
-                {pick({ zh: '创建', en: 'Create' })}
-              </button>
-            </div>
-          </form>
-        </div>
-      ) : null}
-    </div>
+    <AppSidebar
+      pinned={pinned}
+      onPinnedChange={handlePinnedChange}
+      hoverPeek={hoverPeek}
+      onHoverPeekChange={handleHoverPeekChange}
+      onVisualStateChange={(state) => {
+        onVisualStateChange?.(
+          deriveSidebarVisualState(state === 'pinned', state === 'hover-peek'),
+        );
+      }}
+      lockExpanded={lockExpanded || hostMenuOpen || createGroupOpen}
+      onAnimationTransition={onAnimationTransition}
+      activeNavId={activeNavId}
+      onSelectNav={handleSelectNav}
+      needsYouItems={attention.items}
+      onSelectNeedsYou={handleSelectNeedsYou}
+      onViewAllNeedsYou={handleViewAllNeedsYou}
+      ungroupedBots={workspace.ungroupedBots}
+      groups={workspace.groups}
+      activeBotId={activeBotId}
+      onSelectBot={handleSelectBot}
+      onSelectSession={handleSelectSession}
+      onToggleGroup={handleToggleGroup}
+      onCreateBot={handleCreateBot}
+      onCreateGroup={onCreateGroup}
+      createGroupSlot={builtInCreateGroupSlot}
+      quotaSlot={quotaSlot}
+      host={{
+        id: resolvedHostProfile?.id ?? HOST_PROFILE_ID_LOCAL,
+        label:
+          resolvedHostProfile?.name ?? pick({ zh: '本机', en: 'This Mac' }),
+        status: activeHostStatus,
+      }}
+      hostMenuOpen={hostMenuOpen}
+      hostSlot={renderHostSlot}
+      dndEnabled={dndActive}
+      onToggleDnd={handleToggleDnd}
+      themeMode={effectiveThemeMode}
+      onToggleTheme={handleToggleTheme}
+      onOpenSettings={handleOpenSettings}
+      simulateMacTrafficLights={simulateMacTrafficLights}
+      isMac={isMac}
+      ariaLabel={ariaLabel}
+      testIdPrefix={testIdPrefix}
+      className={className}
+    />
   );
 }
 

@@ -7,6 +7,7 @@ import {
   projectSidebarWorkspace,
   projectTopBarRoute,
   resolveSessionOriginBotName,
+  sanitizeChromeAvatarRef,
 } from './chrome-live-mappers';
 
 import type { Bot, InboxItem, Session, WorkItemView } from '@/lib/api';
@@ -375,5 +376,264 @@ describe('chrome-live-mappers (Node pure logic)', () => {
     expect(mapConnectionPhaseToHostStatus('connecting')).toBe('reconnecting');
     expect(mapConnectionPhaseToHostStatus('offline')).toBe('offline');
     expect(mapConnectionPhaseToHostStatus('unauthorized')).toBe('offline');
+  });
+
+  it('sanitizes bot avatar_ref across all attention, sidebar, and topbar projection paths', () => {
+    // Allowlist: preset, raster Base64 DataURL within 2 MiB, cred-free https, loopback http, safe relative raster path
+    expect(sanitizeChromeAvatarRef('preset:lead')).toBe('preset:lead');
+    expect(sanitizeChromeAvatarRef('data:image/png;base64,iVBORw0KGgo=')).toBe(
+      'data:image/png;base64,iVBORw0KGgo=',
+    );
+    expect(
+      sanitizeChromeAvatarRef('data:image/webp;base64,UklGRh4AAABXRUJQ'),
+    ).toBe('data:image/webp;base64,UklGRh4AAABXRUJQ');
+    expect(sanitizeChromeAvatarRef('https://avatars.example.com/u/1.png')).toBe(
+      'https://avatars.example.com/u/1.png',
+    );
+    expect(sanitizeChromeAvatarRef('http://127.0.0.1:8080/avatar.png')).toBe(
+      'http://127.0.0.1:8080/avatar.png',
+    );
+    expect(sanitizeChromeAvatarRef('http://localhost:3000/bot.gif')).toBe(
+      'http://localhost:3000/bot.gif',
+    );
+    expect(sanitizeChromeAvatarRef('/assets/bot-lead.png')).toBe(
+      '/assets/bot-lead.png',
+    );
+
+    // Denylist: SVG data URLs, oversized DataURL, javascript:, blob:, file://, public http://, credentialed URLs, traversal, SVG path, control chars
+    expect(
+      sanitizeChromeAvatarRef('data:image/svg+xml;base64,PHN2Zz48L3N2Zz4='),
+    ).toBeNull();
+    expect(
+      sanitizeChromeAvatarRef('data:image/svg+xml,<svg onload=alert(1)>'),
+    ).toBeNull();
+    expect(sanitizeChromeAvatarRef('data:image/png;base64,')).toBeNull();
+    expect(
+      sanitizeChromeAvatarRef(`data:image/png;base64,${'A'.repeat(2_800_000)}`),
+    ).toBeNull();
+    expect(sanitizeChromeAvatarRef('javascript:alert(1)')).toBeNull();
+    expect(sanitizeChromeAvatarRef('blob:https://example.com/123')).toBeNull();
+    expect(sanitizeChromeAvatarRef('file:///etc/passwd')).toBeNull();
+    expect(
+      sanitizeChromeAvatarRef('http://evil.example/avatar.png'),
+    ).toBeNull();
+    expect(
+      sanitizeChromeAvatarRef('https://user:pass@evil.example/avatar.png'),
+    ).toBeNull();
+    expect(sanitizeChromeAvatarRef('/assets/../secret.png')).toBeNull();
+    expect(sanitizeChromeAvatarRef('/assets/xss.svg')).toBeNull();
+    expect(sanitizeChromeAvatarRef('//evil.example/avatar.png')).toBeNull();
+    expect(sanitizeChromeAvatarRef('preset:lead\n')).toBe('preset:lead');
+    expect(sanitizeChromeAvatarRef('preset:le\x00ad')).toBeNull();
+
+    // Verify all 6 mapper sites sanitize untrusted bot.avatar_ref to null
+    const maliciousBot = buildBot({
+      id: 'b-xss',
+      name: 'UnsafeBot',
+      avatar_ref: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=',
+    });
+    const botsById = new Map([[maliciousBot.id, maliciousBot]]);
+    const wi: WorkItemView = {
+      active_ask: null,
+      blocked_by_item_ids: [],
+      closed_at: null,
+      created_at: '2026-12-23T09:10:00.000Z',
+      depth: 0,
+      description: '',
+      done_means: '',
+      github_pr_snapshot: null,
+      id: 'wi-xss',
+      origin_bot_id: null,
+      origin_bot_name: null,
+      owner_bot_id: maliciousBot.id,
+      owner_bot_name: maliciousBot.name,
+      parent_item_id: null,
+      pending_inbox_count: 0,
+      pending_inbox_ids: [],
+      priority: 'p1',
+      progress: {
+        cancelled: 0,
+        done: 0,
+        in_progress: 0,
+        needs_you: 1,
+        total: 1,
+        waiting: 0,
+      },
+      project_id: null,
+      revision: 1,
+      session_id: null,
+      source: null,
+      status: 'needs_you',
+      swarm_task_id: null,
+      title: 'Work item',
+      updated_at: '2026-12-23T09:10:00.000Z',
+      waiting_note: null,
+      waiting_since: '2026-12-23T09:10:00.000Z',
+      worktree_branch: null,
+      worktree_id: null,
+    };
+    const choiceInbox: InboxItem = {
+      args_hash: null,
+      bot_id: maliciousBot.id,
+      call_id: null,
+      created_at: '2026-12-23T09:15:00.000Z',
+      decided_via: null,
+      expires_at: null,
+      id: 'inb-choice',
+      kind: 'choice',
+      outcome: null,
+      payload: { work_item_id: 'wi-other' },
+      resolution: null,
+      resolved_at: null,
+      revision: 1,
+      run_id: null,
+      session_id: null,
+      state: 'pending',
+      summary: '',
+      title: 'Unattached choice',
+    };
+    const cmdInbox: InboxItem = {
+      args_hash: null,
+      bot_id: maliciousBot.id,
+      call_id: null,
+      created_at: '2026-12-23T09:20:00.000Z',
+      decided_via: null,
+      expires_at: null,
+      id: 'inb-cmd',
+      kind: 'cmd',
+      outcome: null,
+      payload: {},
+      resolution: null,
+      resolved_at: null,
+      revision: 1,
+      run_id: null,
+      session_id: null,
+      state: 'pending',
+      summary: '',
+      title: 'Standalone cmd',
+    };
+
+    const attn = projectChromeAttention({
+      needsYouWorkItems: [wi],
+      pendingInbox: [choiceInbox, cmdInbox],
+      botsById,
+      nowMs: NOW_MS,
+      locale: 'en',
+    });
+    expect(attn.items).toHaveLength(3);
+    for (const item of attn.items) {
+      expect(item.botAvatar).toBeNull();
+    }
+
+    const ws = projectSidebarWorkspace({
+      bots: [maliciousBot],
+      folders: [],
+      sessions: [],
+      attention: attn,
+      collapsedFolderIds: [],
+      spacesByKey: {},
+      activeSessionId: null,
+      nowMs: NOW_MS,
+      locale: 'en',
+      allSessionsLoaded: true,
+      attentionLoaded: true,
+    });
+    expect(ws.ungroupedBots[0]?.avatar).toBeNull();
+
+    const sess = buildSession({
+      id: 'sess-xss',
+      bot_id: maliciousBot.id,
+      bot_name: maliciousBot.name,
+      title: 'Chat',
+    });
+    expect(
+      projectTopBarRoute({
+        route: { kind: 'session', botId: null, sessionId: sess.id },
+        bots: [maliciousBot],
+        sessions: [sess],
+        locale: 'en',
+      }).activeBot?.avatar,
+    ).toBeNull();
+    expect(
+      projectTopBarRoute({
+        route: { kind: 'bot', botId: maliciousBot.id, sessionId: null },
+        bots: [maliciousBot],
+        sessions: [sess],
+        locale: 'en',
+      }).activeBot?.avatar,
+    ).toBeNull();
+  });
+
+  it('guards against Object.prototype lookups and returns 0 unread when allSessionsLoaded is true with 0 sessions', () => {
+    const inheritedPayload = Object.create({
+      work_item_id: 'wi_inherited',
+    }) as Record<string, unknown>;
+    expect(extractLinkedWorkItemId(inheritedPayload)).toBeNull();
+
+    const protoBots = [
+      buildBot({
+        id: 'toString',
+        name: 'ToStringBot',
+        runtime_summary: {
+          active_run_count: 0,
+          last_active_at: '2026-12-23T09:00:00.000Z',
+          next_scheduled_at: null,
+          pending_inbox_count: 0,
+          session_count: 0,
+          unread_session_count: 5,
+        },
+      }),
+      buildBot({ id: 'constructor', name: 'ConstructorBot' }),
+      buildBot({ id: '__proto__', name: 'ProtoBot' }),
+    ];
+    const botsById = new Map(protoBots.map((b) => [b.id, b]));
+    const emptyAttention = projectChromeAttention({
+      needsYouWorkItems: [],
+      pendingInbox: [],
+      botsById,
+      nowMs: NOW_MS,
+      locale: 'en',
+    });
+
+    // When allSessionsLoaded=true and bot has 0 sessions, unreadCount MUST be 0 (not stale serverUnread=5)
+    const loadedWorkspace = projectSidebarWorkspace({
+      bots: protoBots,
+      folders: [],
+      sessions: [],
+      attention: emptyAttention,
+      collapsedFolderIds: [],
+      spacesByKey: {},
+      activeSessionId: null,
+      nowMs: NOW_MS,
+      locale: 'en',
+      allSessionsLoaded: true,
+      attentionLoaded: true,
+    });
+    expect(loadedWorkspace.ungroupedBots).toHaveLength(3);
+    const toStringBotLoaded = loadedWorkspace.ungroupedBots.find(
+      (b) => b.id === 'toString',
+    );
+    expect(toStringBotLoaded?.unreadCount).toBe(0);
+    expect(toStringBotLoaded?.unread).toBe(false);
+
+    // When allSessionsLoaded=false and botSessions is empty, falls back to serverUnread=5
+    const loadingWorkspace = projectSidebarWorkspace({
+      bots: protoBots,
+      folders: [],
+      sessions: [],
+      attention: emptyAttention,
+      collapsedFolderIds: [],
+      spacesByKey: {},
+      activeSessionId: null,
+      nowMs: NOW_MS,
+      locale: 'en',
+      allSessionsLoaded: false,
+      attentionLoaded: false,
+    });
+    const toStringBotLoading = loadingWorkspace.ungroupedBots.find(
+      (b) => b.id === 'toString',
+    );
+    expect(toStringBotLoading?.unreadCount).toBe(5);
+    expect(toStringBotLoading?.unread).toBe(true);
   });
 });

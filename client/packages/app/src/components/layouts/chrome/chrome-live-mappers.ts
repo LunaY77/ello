@@ -31,18 +31,90 @@ import { elapsed, relativeTime } from '@/utils/format';
 
 const INBOX_ID_PREFIX_RE = /^inb[_-]/i;
 
+/** 头像 DataURL 最大原始字节预算（2 MiB）。 */
+const MAX_AVATAR_BYTES = 2 * 1024 * 1024;
+const MAX_AVATAR_DATA_URL_CHARS = Math.ceil((MAX_AVATAR_BYTES * 4) / 3) + 64;
+const PRESET_AVATAR_RE = /^preset:[a-z0-9][a-z0-9_-]{0,63}$/i;
+const SAFE_RASTER_DATA_URL_RE =
+  /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/i;
+const SAFE_RELATIVE_RASTER_PATH_RE =
+  /^\/(?!\/)[A-Za-z0-9._/-]+\.(?:png|jpe?g|webp|gif)$/i;
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * 清洗并校验 Bot `avatar_ref` 载荷，防御 SVG XSS / `javascript:` / `blob:` / 公网明文 HTTP 与凭据 URL 注入：
+ * 仅放行受控预设键（`preset:*`）、2 MiB 内位图 Base64 DataURL（png/jpeg/webp/gif）、
+ * 无凭据 `https://`、本机回环 `http://` 以及无 `..`/`\`/`:` 的站内位图相对路径。
+ */
+export function sanitizeChromeAvatarRef(
+  avatarRef: string | null | undefined,
+): string | null {
+  if (!avatarRef) return null;
+  const trimmed = avatarRef.trim();
+  if (!trimmed || hasControlChar(trimmed)) return null;
+
+  if (PRESET_AVATAR_RE.test(trimmed)) {
+    return trimmed;
+  }
+
+  if (
+    trimmed.length <= MAX_AVATAR_DATA_URL_CHARS &&
+    SAFE_RASTER_DATA_URL_RE.test(trimmed)
+  ) {
+    return trimmed;
+  }
+
+  if (
+    SAFE_RELATIVE_RASTER_PATH_RE.test(trimmed) &&
+    !trimmed.includes('..') &&
+    !trimmed.includes('\\') &&
+    !trimmed.includes(':')
+  ) {
+    return trimmed;
+  }
+
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.username || parsed.password) return null;
+    if (parsed.protocol === 'https:') {
+      return trimmed;
+    }
+    if (
+      parsed.protocol === 'http:' &&
+      LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())
+    ) {
+      return trimmed;
+    }
+  } catch {
+    // 非法 URL 统一降级为 null，交由头像组件回退至确定性内置预设头像
+  }
+
+  return null;
+}
+
 function nonEmptyTrimmed(value: string | null | undefined): string | null {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
   return trimmed.length > 0 ? trimmed : null;
 }
 
-/** 提取 `payload.work_item_id` 或 `payload.item_id` 中的真实工作项 ID，排除 `inb_*`。 */
+/** 提取 `payload.work_item_id` 或 `payload.item_id` 中的真实工作项 ID，排除 `inb_*` 并防止原型链误命中。 */
 export function extractLinkedWorkItemId(
   payload: Record<string, unknown> | null | undefined,
 ): string | null {
   if (!payload || typeof payload !== 'object') return null;
   for (const key of ['work_item_id', 'item_id'] as const) {
+    if (!Object.hasOwn(payload, key)) continue;
     const raw = typeof payload[key] === 'string' ? payload[key].trim() : '';
     if (raw && !INBOX_ID_PREFIX_RE.test(raw)) {
       return raw;
@@ -182,7 +254,7 @@ export function projectChromeAttention(params: {
       title,
       botId: wi.owner_bot_id,
       botName,
-      botAvatar: bot?.avatar_ref ?? null,
+      botAvatar: sanitizeChromeAvatarRef(bot?.avatar_ref),
       waitingSince: resolveWaitingSince(wi),
       workItemId: wi.id,
       inboxId: primaryInbox?.id ?? wi.pending_inbox_ids[0] ?? null,
@@ -219,7 +291,7 @@ export function projectChromeAttention(params: {
         (locale === 'en' ? 'Needs your decision' : '等你确认'),
       botId: primary.bot_id,
       botName: formatBotDisplayName(bot?.name || primary.bot_id),
-      botAvatar: bot?.avatar_ref ?? null,
+      botAvatar: sanitizeChromeAvatarRef(bot?.avatar_ref),
       waitingSince: primary.created_at,
       workItemId: linkedItemId,
       inboxId: primary.id,
@@ -241,7 +313,7 @@ export function projectChromeAttention(params: {
         (locale === 'en' ? 'Approval required' : '需要审批'),
       botId: inbox.bot_id,
       botName: formatBotDisplayName(bot?.name || inbox.bot_id),
-      botAvatar: bot?.avatar_ref ?? null,
+      botAvatar: sanitizeChromeAvatarRef(bot?.avatar_ref),
       waitingSince: inbox.created_at,
       workItemId: linkedItemId,
       inboxId: inbox.id,
@@ -513,12 +585,16 @@ export function projectSidebarWorkspace(params: {
 
   const toSidebarBot = (bot: Bot): SidebarBot => {
     const botSessions = sessionsByBotId.get(bot.id) ?? [];
+    const spaceKey = botSpaceKey(bot.id);
+    const spaceLayout = Object.hasOwn(spacesByKey, spaceKey)
+      ? spacesByKey[spaceKey]
+      : undefined;
     const activeSessions = projectActiveBotSessions({
       botId: bot.id,
       sessions: botSessions,
       sessionsById,
       botsById,
-      spaceLayout: spacesByKey[botSpaceKey(bot.id)],
+      spaceLayout,
       activeSessionId,
       attentionSessionIds: attention.attentionSessionIds,
       locale,
@@ -555,15 +631,14 @@ export function projectSidebarWorkspace(params: {
       (s) => s.muted && s.unread_count > 0,
     ).length;
     const serverUnread = Math.max(0, bot.runtime_summary.unread_session_count);
-    const rawUnread =
-      botSessions.length === 0
+    const rawUnread = allSessionsLoaded
+      ? unmutedUnreadSessions
+      : botSessions.length === 0
         ? serverUnread
-        : allSessionsLoaded
-          ? unmutedUnreadSessions
-          : Math.max(
-              unmutedUnreadSessions,
-              Math.max(0, serverUnread - mutedUnreadSessions),
-            );
+        : Math.max(
+            unmutedUnreadSessions,
+            Math.max(0, serverUnread - mutedUnreadSessions),
+          );
     const unreadCount = bot.muted ? 0 : rawUnread;
     totalUnreadCount += unreadCount;
 
@@ -612,7 +687,7 @@ export function projectSidebarWorkspace(params: {
     return {
       id: bot.id,
       name: formatBotDisplayName(bot.name),
-      avatar: bot.avatar_ref ?? null,
+      avatar: sanitizeChromeAvatarRef(bot.avatar_ref),
       lastSummary,
       lastActivityTime,
       status,
@@ -752,7 +827,7 @@ export function projectTopBarRoute(params: {
       ? {
           id: bot.id,
           name: formatBotDisplayName(bot.name),
-          avatar: bot.avatar_ref ?? null,
+          avatar: sanitizeChromeAvatarRef(bot.avatar_ref),
           sessionCount: countBotSessions(bot.id, bot),
         }
       : ownerBotId && fallbackBotName
@@ -792,7 +867,7 @@ export function projectTopBarRoute(params: {
       ? {
           id: bot.id,
           name: formatBotDisplayName(bot.name),
-          avatar: bot.avatar_ref ?? null,
+          avatar: sanitizeChromeAvatarRef(bot.avatar_ref),
           sessionCount: countBotSessions(bot.id, bot),
         }
       : null;
