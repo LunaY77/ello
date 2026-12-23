@@ -1,4 +1,10 @@
-import { ArrowLeft, ArrowRight, MoreHorizontal, Plus } from 'lucide-react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  ChevronRight,
+  MoreHorizontal,
+  Plus,
+} from 'lucide-react';
 
 import {
   formatBotDisplayName,
@@ -17,10 +23,25 @@ import { isMac as detectIsMac } from '@/lib/platform';
 import { cn } from '@/utils/cn';
 
 /**
+ * 顶栏高对比度 Tooltip 快捷键键帽（Light >= 6:1 / Dark >= 5:1，独立样式不修改共享 `Kbd.tsx`）。
+ */
+function TooltipShortcutKbd({ shortcut }: { shortcut: string }) {
+  return (
+    <kbd
+      data-slot="redesign-tooltip-kbd"
+      className="pointer-events-none inline-flex h-[18px] w-fit min-w-[18px] items-center justify-center rounded-[4px] border border-foreground/[0.12] bg-paper-inset px-1 font-mono text-[10px] font-medium text-muted-foreground tabular-nums select-none"
+    >
+      {shortcut}
+    </kbd>
+  );
+}
+
+/**
  * 统一 `44px` 高度桌面主区顶栏：
  * - 侧栏收起态（且非设置目录态）在最左紧贴 `72px` 缝隙右侧呈现空心 `Toggle Sidebar`，展开态彻底隐藏杜绝双开关；
  * - `← / →` 应用内前进后退导航永驻主顶栏最左，边界处呈 `opacity-[0.32]` 原生禁用态；
- * - 三级变焦地名按钮：「所有 Bot」→「`<Bot 名>`的会话 N」→ 会话标题 + 「来自 `<来源>`」+ 「⋯」会话菜单触发钮；
+ * - 无框轻盈 `>` 路径面包屑：`所有 Bot` `›` `[18px 头像] <Bot>的会话 N` `›` `会话标题` `· 来自 <来源>` + `⋯` 会话菜单触发钮，
+ *   祖先节点悬停 Tooltip 标注全局直达快捷键（`⌘⇧H` / `⌘⇧L`，非 macOS 为 `Ctrl+Shift+H` / `Ctrl+Shift+L`）；
  * - 右侧聚合「`N` 个后台进程」胶囊与「`+`」新建会话按钮。
  */
 export function RedesignTopBar({
@@ -58,6 +79,11 @@ export function RedesignTopBar({
   const backAriaShortcut = mac ? 'Meta+[' : 'Alt+ArrowLeft';
   const forwardAriaShortcut = mac ? 'Meta+]' : 'Alt+ArrowRight';
 
+  const allBotsShortcut = mac ? '⌘⇧H' : 'Ctrl+Shift+H';
+  const allBotsAriaShortcut = mac ? 'Meta+Shift+H' : 'Control+Shift+H';
+  const botSessionsShortcut = mac ? '⌘⇧L' : 'Ctrl+Shift+L';
+  const botSessionsAriaShortcut = mac ? 'Meta+Shift+L' : 'Control+Shift+L';
+
   const allBotsLabel = pick({ zh: '所有 Bot', en: 'All Bots' });
   const cleanBotName = activeBot ? formatBotDisplayName(activeBot.name) : '';
   const botSessionsLabel = activeBot
@@ -84,7 +110,58 @@ export function RedesignTopBar({
   const navAriaLabel =
     ariaLabel ?? pick({ zh: '主视口导航栏', en: 'Main navigation bar' });
 
+  const isAllBotsCurrent = zoomLevel === 'all-bots';
+  const isBotSessionsCurrent = zoomLevel === 'bot-sessions';
+  const showBotSessionsSegment =
+    activeBot !== null &&
+    (zoomLevel === 'bot-sessions' || zoomLevel === 'session');
   const showSessionSegment = activeSession !== null && zoomLevel === 'session';
+
+  const allBotsButton = (
+    <button
+      type="button"
+      data-testid="redesign-zoom-all-bots"
+      aria-current={isAllBotsCurrent ? 'page' : undefined}
+      aria-keyshortcuts={allBotsAriaShortcut}
+      onClick={onSelectAllBots}
+      className={cn(
+        'inline-flex h-7 shrink-0 items-center rounded-[6px] whitespace-nowrap transition-colors duration-[120ms] focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+        isAllBotsCurrent
+          ? 'cursor-default px-2 text-[13px] font-semibold text-foreground'
+          : 'ello-press cursor-pointer px-1.5 text-[12.5px] font-medium text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground @[640px]:px-2',
+      )}
+    >
+      <span>{allBotsLabel}</span>
+    </button>
+  );
+
+  const botSessionsButton = activeBot ? (
+    <button
+      type="button"
+      data-testid="redesign-zoom-bot-sessions"
+      aria-current={isBotSessionsCurrent ? 'page' : undefined}
+      aria-keyshortcuts={botSessionsAriaShortcut}
+      onClick={onSelectBotSessions}
+      className={cn(
+        'inline-flex h-7 shrink items-center overflow-hidden rounded-[6px] whitespace-nowrap transition-colors duration-[120ms] focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+        isBotSessionsCurrent
+          ? 'max-w-full min-w-0 cursor-default gap-[6px] px-2 text-[13px] font-semibold text-foreground'
+          : 'ello-press max-w-[96px] min-w-[68px] cursor-pointer gap-[5px] px-1.5 text-[12.5px] font-medium text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground @[520px]:max-w-[132px] @[640px]:max-w-[152px] @[640px]:gap-[6px] @[640px]:px-2 @[820px]:max-w-[196px] @[940px]:max-w-[224px]',
+      )}
+    >
+      <BotAvatar
+        botId={activeBot.id}
+        avatar={activeBot.avatar}
+        name={cleanBotName}
+        size="xs"
+        className="size-[18px] rounded-[5px]"
+      />
+      <span className="truncate">{botSessionsLabel}</span>
+      <span className="shrink-0 text-[11px] font-normal text-muted-foreground tabular-nums">
+        {activeBot.sessionCount}
+      </span>
+    </button>
+  ) : null;
 
   return (
     <header
@@ -140,12 +217,7 @@ export function RedesignTopBar({
           </TooltipTrigger>
           <TooltipContent side="bottom">
             <span>{backLabel}</span>
-            <kbd
-              data-slot="redesign-tooltip-kbd"
-              className="pointer-events-none inline-flex h-[18px] w-fit min-w-[18px] items-center justify-center rounded-[4px] border border-border bg-paper-inset px-1 font-mono text-[10px] font-medium text-muted-foreground tabular-nums select-none"
-            >
-              {backShortcut}
-            </kbd>
+            <TooltipShortcutKbd shortcut={backShortcut} />
           </TooltipContent>
         </Tooltip>
 
@@ -174,12 +246,7 @@ export function RedesignTopBar({
           </TooltipTrigger>
           <TooltipContent side="bottom">
             <span>{forwardLabel}</span>
-            <kbd
-              data-slot="redesign-tooltip-kbd"
-              className="pointer-events-none inline-flex h-[18px] w-fit min-w-[18px] items-center justify-center rounded-[4px] border border-border bg-paper-inset px-1 font-mono text-[10px] font-medium text-muted-foreground tabular-nums select-none"
-            >
-              {forwardShortcut}
-            </kbd>
+            <TooltipShortcutKbd shortcut={forwardShortcut} />
           </TooltipContent>
         </Tooltip>
       </div>
@@ -189,106 +256,104 @@ export function RedesignTopBar({
         className="mx-[4px] h-[14px] w-px shrink-0 bg-foreground/[0.12]"
       />
 
-      {/* 三级变焦地名按钮 + 会话标题与来源 + 会话菜单 */}
+      {/* 无框轻盈 `>` 路径面包屑 + 极轻次级来源文字 + 会话菜单（仅祖先可跳转节点悬停弹快捷键 Tooltip） */}
       <nav
         aria-label={navAriaLabel}
-        className="app-no-drag flex min-w-0 flex-1 items-center gap-[6px] overflow-hidden"
+        className="app-no-drag flex min-w-0 flex-1 items-center gap-[2px] overflow-hidden"
       >
-        <button
-          type="button"
-          data-testid="redesign-zoom-all-bots"
-          aria-current={zoomLevel === 'all-bots' ? 'page' : undefined}
-          onClick={onSelectAllBots}
-          className={cn(
-            'ello-press inline-flex h-[28px] shrink-0 items-center gap-[6px] rounded-[8px] px-[10px] text-[12.5px] font-medium whitespace-nowrap transition-colors duration-[120ms]',
-            zoomLevel === 'all-bots'
-              ? 'bg-foreground text-background'
-              : 'bg-paper/70 text-muted-foreground shadow-paper-lift hover:bg-paper hover:text-foreground',
-          )}
-        >
-          <span>{allBotsLabel}</span>
-        </button>
+        {isAllBotsCurrent ? (
+          allBotsButton
+        ) : (
+          <Tooltip>
+            <TooltipTrigger asChild>{allBotsButton}</TooltipTrigger>
+            <TooltipContent side="bottom">
+              <span>{allBotsLabel}</span>
+              <TooltipShortcutKbd shortcut={allBotsShortcut} />
+            </TooltipContent>
+          </Tooltip>
+        )}
 
-        {activeBot !== null &&
-        (zoomLevel === 'bot-sessions' || zoomLevel === 'session') ? (
-          <button
-            type="button"
-            data-testid="redesign-zoom-bot-sessions"
-            aria-current={zoomLevel === 'bot-sessions' ? 'page' : undefined}
-            onClick={onSelectBotSessions}
-            className={cn(
-              'ello-press inline-flex h-[28px] max-w-[104px] min-w-[72px] shrink items-center gap-[6px] overflow-hidden rounded-[8px] pr-[10px] pl-[7px] text-[12.5px] font-medium whitespace-nowrap transition-colors duration-[120ms] @[520px]:max-w-[140px] @[640px]:max-w-[164px] @[820px]:max-w-[200px] @[940px]:max-w-[220px]',
-              zoomLevel === 'bot-sessions'
-                ? 'bg-foreground text-background'
-                : 'bg-paper/70 text-muted-foreground shadow-paper-lift hover:bg-paper hover:text-foreground',
-            )}
-          >
-            <BotAvatar
-              botId={activeBot.id}
-              avatar={activeBot.avatar}
-              name={cleanBotName}
-              size="xs"
-              className="size-[18px] rounded-[5px]"
+        {showBotSessionsSegment && botSessionsButton ? (
+          <>
+            <ChevronRight
+              aria-hidden="true"
+              data-slot="redesign-breadcrumb-sep"
+              className="size-3.5 shrink-0 text-muted-foreground/45"
             />
-            <span className="truncate">{botSessionsLabel}</span>
-            <span
-              className={cn(
-                'shrink-0 text-[11px] tabular-nums',
-                zoomLevel === 'bot-sessions'
-                  ? 'text-background/75'
-                  : 'text-muted-foreground',
-              )}
-            >
-              {activeBot.sessionCount}
-            </span>
-          </button>
+            {isBotSessionsCurrent ? (
+              botSessionsButton
+            ) : (
+              <Tooltip>
+                <TooltipTrigger asChild>{botSessionsButton}</TooltipTrigger>
+                <TooltipContent side="bottom">
+                  <span>{botSessionsLabel}</span>
+                  <TooltipShortcutKbd shortcut={botSessionsShortcut} />
+                </TooltipContent>
+              </Tooltip>
+            )}
+          </>
         ) : null}
 
         {showSessionSegment ? (
-          <div className="flex min-w-[92px] flex-1 items-center gap-[6px] overflow-hidden pl-[2px]">
-            <span
-              data-testid="redesign-zoom-session-title"
-              className="min-w-0 shrink truncate text-[13px] font-semibold text-foreground"
-            >
-              {sessionTitle}
-            </span>
-
-            {sessionSource ? (
+          <>
+            <ChevronRight
+              aria-hidden="true"
+              data-slot="redesign-breadcrumb-sep"
+              className="size-3.5 shrink-0 text-muted-foreground/45"
+            />
+            <div className="flex min-w-[80px] flex-1 items-center gap-[5px] overflow-hidden pl-[2px]">
               <span
-                data-testid="redesign-zoom-session-source"
-                className="hidden h-[22px] max-w-[124px] min-w-0 shrink items-center overflow-hidden rounded-[6px] bg-foreground/[0.06] px-[8px] text-[11.5px] font-medium text-muted-foreground @[750px]:inline-flex @[900px]:max-w-[150px]"
+                data-testid="redesign-zoom-session-title"
+                className="min-w-0 shrink truncate text-[13px] font-semibold text-foreground"
               >
-                <span className="truncate">
-                  {pick({
-                    zh: `来自 ${sessionSource}`,
-                    en: `from ${sessionSource}`,
-                  })}
-                </span>
+                {sessionTitle}
               </span>
-            ) : null}
 
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <button
-                  type="button"
-                  data-testid="redesign-session-menu-trigger"
-                  aria-label={sessionMenuLabel}
-                  aria-haspopup="menu"
-                  aria-expanded={sessionMenuOpen}
-                  onClick={onOpenSessionMenu}
-                  className={cn(
-                    'ello-press inline-flex size-[28px] shrink-0 items-center justify-center rounded-[7px] transition-colors duration-[120ms]',
-                    sessionMenuOpen
-                      ? 'bg-foreground/[0.085] text-foreground'
-                      : 'text-muted-foreground hover:bg-foreground/[0.05] hover:text-foreground',
-                  )}
+              {sessionSource ? (
+                <span
+                  data-testid="redesign-zoom-session-source"
+                  className="hidden max-w-[100px] min-w-0 shrink items-center gap-[4px] overflow-hidden text-[12px] font-normal whitespace-nowrap text-muted-foreground @[750px]:inline-flex @[900px]:max-w-[144px]"
                 >
-                  <MoreHorizontal aria-hidden="true" className="size-[15px]" />
-                </button>
-              </TooltipTrigger>
-              <TooltipContent side="bottom">{sessionMenuLabel}</TooltipContent>
-            </Tooltip>
-          </div>
+                  <span aria-hidden="true" className="shrink-0">
+                    ·
+                  </span>
+                  <span className="truncate">
+                    {pick({
+                      zh: `来自 ${sessionSource}`,
+                      en: `from ${sessionSource}`,
+                    })}
+                  </span>
+                </span>
+              ) : null}
+
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    data-testid="redesign-session-menu-trigger"
+                    aria-label={sessionMenuLabel}
+                    aria-haspopup="menu"
+                    aria-expanded={sessionMenuOpen}
+                    onClick={onOpenSessionMenu}
+                    className={cn(
+                      'ello-press inline-flex size-[28px] shrink-0 items-center justify-center rounded-[7px] transition-colors duration-[120ms]',
+                      sessionMenuOpen
+                        ? 'bg-foreground/[0.085] text-foreground'
+                        : 'text-muted-foreground hover:bg-foreground/[0.05] hover:text-foreground',
+                    )}
+                  >
+                    <MoreHorizontal
+                      aria-hidden="true"
+                      className="size-[15px]"
+                    />
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent side="bottom">
+                  {sessionMenuLabel}
+                </TooltipContent>
+              </Tooltip>
+            </div>
+          </>
         ) : null}
       </nav>
 

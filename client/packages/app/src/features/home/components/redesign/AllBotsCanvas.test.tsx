@@ -73,6 +73,7 @@ function buildBaseGroups(): AllBotsFolderGroup[] {
               kind: 'delegation',
               originBotId: 'bot-lead',
               originBotName: '@主控',
+              originBotAvatar: 'preset:lead',
               lastMessagePreview: '24 项单测通过。',
               state: 'asking',
               pendingQuestionTitle: 'OneBot 默认用哪种连接？',
@@ -233,6 +234,21 @@ describe('AllBotsCanvas', () => {
     expect(
       screen.getByTestId('bot-swimlane-more-bot-backend'),
     ).toHaveTextContent('另外 2 个');
+
+    // 头像只属于归属 Bot：每条泳道仅保留左侧 32px 归属 Bot 头像（1 个），缩略图卡内严格为 0 个
+    const canvas = screen.getByTestId('all-bots-canvas');
+    for (const lane of canvas.querySelectorAll(
+      '[data-slot="bot-swimlane-card"]',
+    )) {
+      expect(lane.querySelectorAll('[data-slot="bot-avatar"]')).toHaveLength(1);
+    }
+    for (const thumb of canvas.querySelectorAll(
+      '[data-slot="session-thumbnail-card"]',
+    )) {
+      expect(thumb.querySelectorAll('[data-slot="bot-avatar"]')).toHaveLength(
+        0,
+      );
+    }
 
     // 点击泳道头与缩略图回调精确触发
     await user.click(screen.getByTestId('bot-swimlane-header-bot-backend'));

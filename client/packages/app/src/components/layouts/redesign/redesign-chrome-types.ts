@@ -245,7 +245,7 @@ export interface RedesignTopBarProps {
   onOpenBackgroundProcesses?: () => void;
   /** 右侧「+」新建会话回调。 */
   onNewSession?: () => void;
-  /** 覆盖快捷键提示平台（macOS 显示 `⌘B`/`⌘[`/`⌘]`）。 */
+  /** 覆盖快捷键提示平台（macOS 显示 `⌘B`/`⌘[`/`⌘]`/`⌘⇧H`/`⌘⇧L`，非 macOS 显示 `Ctrl+B`/`Alt+←`/`Alt+→`/`Ctrl+Shift+H`/`Ctrl+Shift+L`）。 */
   isMac?: boolean;
   /** 自定义导航 Landmark 名称（对比展示多组顶栏时保证唯一）。 */
   ariaLabel?: string;

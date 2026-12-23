@@ -11,6 +11,7 @@ import type {
 import { BotOverviewPage } from './BotOverviewPage';
 import { SessionThumbnailCard } from './SessionThumbnailCard';
 
+import { getOverlaysState } from '@/store/overlays';
 import { getPrefsActions } from '@/store/prefs';
 
 const FIXED_NOW = Date.parse('2026-12-22T12:00:00.000Z');
@@ -189,8 +190,15 @@ describe('SessionThumbnailCard & BotOverviewPage', () => {
     const card = screen.getByTestId('session-thumbnail-card-s-asking');
     expect(card).toHaveAttribute('data-size', 'overview');
     expect(card).toHaveAttribute('data-state', 'asking');
+    // card 与 footer 必须为 relative 包含块，防止 sr-only 绝对定位逃逸撑破窄屏横向滚动宽度
+    expect(card.className).toContain('relative');
+    expect(
+      card.querySelector('[data-slot="session-thumbnail-footer"]')?.className,
+    ).toContain('relative');
     expect(card.textContent).toContain('主控 交代');
     expect(card.textContent).not.toContain('@主控');
+    // 头像只属于归属 Bot：缩略图卡顶部来源行与底栏绝不渲染任何来源 BotAvatar
+    expect(card.querySelectorAll('[data-slot="bot-avatar"]')).toHaveLength(0);
     // overview 档非 home 会话隐藏 modelLabel，避免顶部元信息行双侧截断
     expect(card.textContent).not.toContain('GPT-5.5 Codex');
     expect(card.textContent).toContain('OneBot 默认用哪种连接？');
@@ -337,13 +345,63 @@ describe('SessionThumbnailCard & BotOverviewPage', () => {
       screen.queryByTestId('bot-overview-load-earlier'),
     ).not.toBeInTheDocument();
 
+    // 整张 BotOverviewPage 从上到下只有顶部 60px 归属 Bot 头像（1 个），缩略图卡与安静会话行内严格为 0 个
+    const pageRoot = screen.getByTestId('bot-overview-page');
+    expect(pageRoot.querySelectorAll('[data-slot="bot-avatar"]')).toHaveLength(
+      1,
+    );
+    for (const thumb of pageRoot.querySelectorAll(
+      '[data-slot="session-thumbnail-card"]',
+    )) {
+      expect(thumb.querySelectorAll('[data-slot="bot-avatar"]')).toHaveLength(
+        0,
+      );
+    }
+    for (const row of pageRoot.querySelectorAll(
+      '[data-slot="bot-overview-session-row"]',
+    )) {
+      expect(row.querySelectorAll('[data-slot="bot-avatar"]')).toHaveLength(0);
+    }
+    expect(
+      screen.getByTestId('bot-overview-session-row-q-1').textContent,
+    ).toContain('主控 交代');
+
     // 默认不包含已归档；勾选「包含已归档」后显现
     expect(screen.queryByText('历史归档会话')).not.toBeInTheDocument();
     await user.click(screen.getByRole('checkbox', { name: /包含已归档/ }));
     expect(screen.getByText('历史归档会话')).toBeInTheDocument();
 
-    // 按自动化来源芯片「每日巡检」筛选：占位符计数应与命中数（1）一致，不混加未筛选活跃会话数
-    await user.click(screen.getByRole('button', { name: '每日巡检' }));
+    // 打开轻量「来源筛选」下拉菜单（对称维护原生浏览器遮挡计数、menuitemradio 选中态、零别家 Bot 头像）
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+    const originTrigger = screen.getByTestId('bot-overview-origin-filter');
+    expect(originTrigger).toHaveTextContent('来源：全部');
+    await user.click(originTrigger);
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
+    const menuContent = document.querySelector(
+      '[data-slot="dropdown-menu-content"]',
+    );
+    expect(menuContent).not.toBeNull();
+    expect(
+      menuContent?.querySelectorAll('[data-slot="bot-avatar"]'),
+    ).toHaveLength(0);
+    expect(
+      screen.getByTestId('bot-overview-origin-option-all'),
+    ).toHaveAttribute('role', 'menuitemradio');
+    expect(
+      screen.getByTestId('bot-overview-origin-option-all'),
+    ).toHaveAttribute('aria-checked', 'true');
+    expect(
+      screen.getByTestId('bot-overview-origin-option-workflow:每日巡检'),
+    ).toHaveAttribute('aria-checked', 'false');
+
+    await user.click(
+      screen.getByTestId('bot-overview-origin-option-workflow:每日巡检'),
+    );
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+    expect(originTrigger).toHaveTextContent('来源：每日巡检');
+    expect(
+      originTrigger.closest('[data-slot="bot-overview-origin-filter-group"]'),
+    ).toHaveAttribute('data-active', 'true');
     expect(
       within(screen.getByTestId('bot-overview-quiet-list')).getAllByTestId(
         /^bot-overview-session-row-/,
@@ -353,6 +411,41 @@ describe('SessionThumbnailCard & BotOverviewPage', () => {
     expect(screen.getByRole('searchbox', { name: '搜索会话' })).toHaveAttribute(
       'placeholder',
       '搜索 1 个会话',
+    );
+
+    // 再次打开菜单验证选中项 aria-checked="true"，按 Escape 关闭后遮挡计数归零
+    await user.click(originTrigger);
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
+    expect(
+      screen.getByTestId('bot-overview-origin-option-workflow:每日巡检'),
+    ).toHaveAttribute('aria-checked', 'true');
+    expect(
+      screen.getByTestId('bot-overview-origin-option-all'),
+    ).toHaveAttribute('aria-checked', 'false');
+    await user.keyboard('{Escape}');
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+
+    // 点击一键清除来源筛选按钮后焦点安全归还给触发器，不跌回 document.body
+    await user.click(screen.getByTestId('bot-overview-origin-filter-clear'));
+    expect(originTrigger).toHaveTextContent('来源：全部');
+    expect(originTrigger).toHaveFocus();
+    await user.click(originTrigger);
+    await user.click(
+      screen.getByTestId('bot-overview-origin-option-bot:bot-lead'),
+    );
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+    expect(originTrigger).toHaveTextContent('来源：主控');
+    expect(
+      screen.getByTestId('bot-overview-session-row-s-asking'),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId('bot-overview-session-row-q-1'),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByTestId('bot-overview-session-row-q-2'),
+    ).not.toBeInTheDocument();
+    expect(pageRoot.querySelectorAll('[data-slot="bot-avatar"]')).toHaveLength(
+      1,
     );
 
     // 清除筛选后测试搜索与「放到旁边」回调
@@ -422,6 +515,65 @@ describe('SessionThumbnailCard & BotOverviewPage', () => {
       'bot-overview-memory-topic-sqlite-write-discipline',
     );
     expect(topicNode.tagName).toBe('DIV');
+  });
+
+  it('resets native browser occlusion count to 0 when origin options disappear or page unmounts while dropdown is open', async () => {
+    const user = userEvent.setup();
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+
+    const sessionsWithOrigin = buildSampleSessions();
+    const sessionsWithoutOrigin: SessionThumbnailItem[] = [
+      {
+        id: 's-home-only',
+        title: '主对话',
+        kind: 'home',
+        lastMessagePreview: '仅主对话。',
+        state: 'quiet',
+        updatedAt: minutesAgo(1),
+      },
+    ];
+
+    const { rerender, unmount } = render(
+      <BotOverviewPage
+        bot={SAMPLE_BOT}
+        sessions={sessionsWithOrigin}
+        items={SAMPLE_ITEMS}
+        about={SAMPLE_ABOUT}
+        now={FIXED_NOW}
+      />,
+    );
+
+    await user.click(screen.getByTestId('bot-overview-origin-filter'));
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
+
+    // 选项归零卸载下拉菜单时，遮挡计数必须立刻归零防泄漏
+    rerender(
+      <BotOverviewPage
+        bot={SAMPLE_BOT}
+        sessions={sessionsWithoutOrigin}
+        items={SAMPLE_ITEMS}
+        about={SAMPLE_ABOUT}
+        now={FIXED_NOW}
+      />,
+    );
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+
+    // 重新有选项并打开菜单后直接卸载页面，遮挡计数同样归零
+    rerender(
+      <BotOverviewPage
+        bot={SAMPLE_BOT}
+        sessions={sessionsWithOrigin}
+        items={SAMPLE_ITEMS}
+        about={SAMPLE_ABOUT}
+        now={FIXED_NOW}
+      />,
+    );
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+    await user.click(screen.getByTestId('bot-overview-origin-filter'));
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
+
+    unmount();
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
   });
 
   it('groups items in 4 buckets, invokes onOpenItem without mutating status, and omits abolished fake Tools row in About tab', async () => {
@@ -513,7 +665,10 @@ describe('SessionThumbnailCard & BotOverviewPage', () => {
           ...Array.from({ length: 7 }, (_, idx) => ({
             id: `en-q-${idx}`,
             title: `Quiet session ${idx + 1}`,
-            kind: 'project' as const,
+            kind: idx === 0 ? ('delegation' as const) : ('project' as const),
+            originBotId: idx === 0 ? 'bot-lead' : null,
+            originBotName: idx === 0 ? 'Lead' : null,
+            originBotAvatar: idx === 0 ? 'preset:lead' : null,
             lastMessagePreview: 'Merged to dev.',
             state: 'quiet' as const,
             updatedAt: daysAgo(idx + 1),
@@ -559,6 +714,13 @@ describe('SessionThumbnailCard & BotOverviewPage', () => {
     expect(screen.getByTestId('bot-overview-load-earlier')).toHaveTextContent(
       '1 earlier',
     );
+    expect(screen.getByTestId('bot-overview-origin-filter')).toHaveTextContent(
+      'Origin: All',
+    );
+    expect(
+      screen.getByTestId('bot-overview-session-row-en-q-0').textContent,
+    ).toContain('From Lead');
+    expect(root.querySelectorAll('[data-slot="bot-avatar"]')).toHaveLength(1);
     expect(root.textContent).not.toMatch(/[\u4e00-\u9fff]/);
 
     await user.click(screen.getByRole('tab', { name: /Items/ }));

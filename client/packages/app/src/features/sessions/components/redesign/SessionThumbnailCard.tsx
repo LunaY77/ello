@@ -1,4 +1,4 @@
-import { CalendarClock, MessageSquare } from 'lucide-react';
+import { CalendarClock, CornerDownRight, MessageSquare } from 'lucide-react';
 import type { KeyboardEvent } from 'react';
 
 import { formatPureBotName } from './bot-overview-helpers';
@@ -7,7 +7,6 @@ import type {
   SessionThumbnailSize,
 } from './bot-overview-types';
 
-import { BotAvatar } from '@/components/bot-avatar';
 import { useI18n } from '@/hooks/use-i18n';
 import { cn } from '@/utils/cn';
 
@@ -70,7 +69,8 @@ export interface SessionThumbnailCardProps {
  * 1. 纯静态轻 DOM 排版，严禁挂载或缩放真实 `Transcript`，严禁发起 `/records` 请求；
  * 2. 使用 `--paper` 纸面、`--paper-inset` 暗色防融边内嵌条、`--paper-lift` 轻投影与 `--radius-xl` 同心圆角（与整页 `--radius-paper`、一叠 `--radius-deck` 保持递进阶梯）；
  * 3. `asking` 态仅使用 `1.5px` 暖琥珀外描边 + 底部 `20px` 中性内嵌微条与小点，严禁铺设琥珀底色；
- * 4. 所有 Bot 来源名强制剥离前导 `@`，整卡支持 `Enter` / `Space` 键盘打开且无嵌套交互元素。
+ * 4. 所有 Bot 来源名强制剥离前导 `@`，整卡支持 `Enter` / `Space` 键盘打开且无嵌套交互元素；
+ * 5. 头像只属于归属 Bot：缩略图卡片顶部来源行与底栏绝不渲染任何来源 `<BotAvatar>`，委派来源统一采用单色 `CornerDownRight` 微图标与安静纯文字。
  */
 export function SessionThumbnailCard({
   session,
@@ -150,7 +150,7 @@ export function SessionThumbnailCard({
       onClick={handleOpen}
       onKeyDown={handleKeyDown}
       className={cn(
-        'group flex flex-none cursor-pointer flex-col text-left outline-none focus-visible:outline-none',
+        'group relative flex flex-none cursor-pointer flex-col text-left outline-none focus-visible:outline-none',
         dims.rootWidth,
         className,
       )}
@@ -169,15 +169,12 @@ export function SessionThumbnailCard({
             : 'shadow-[var(--paper-lift)] pointer-hover:group-hover:shadow-[0_0_0_1px_var(--ring),var(--shadow-md)]',
         )}
       >
-        {/* 1. 顶部微来源行 */}
+        {/* 1. 顶部微来源行（彻底去来源 Bot 彩色头像：委派用单色 CornerDownRight，自动化用 CalendarClock，普通用 MessageSquare） */}
         <span className="flex h-4 shrink-0 items-center gap-1.5 text-[10.5px] leading-4 text-muted-foreground">
           {session.kind !== 'home' && cleanOriginBotName ? (
-            <BotAvatar
-              botId={session.originBotId}
-              avatar={session.originBotAvatar}
-              name={cleanOriginBotName}
-              size="2xs"
-              className="size-[14px] rounded-[4px]"
+            <CornerDownRight
+              aria-hidden="true"
+              className="size-3 shrink-0 text-muted-foreground/75"
             />
           ) : session.kind !== 'home' && workflowName ? (
             <CalendarClock
@@ -264,25 +261,15 @@ export function SessionThumbnailCard({
         ) : null}
       </span>
 
-      {/* 下半部分：卡片外底栏（来源小头像 + 截断标题 + 7px 状态微点） */}
+      {/* 下半部分：卡片外底栏（纯净截断标题 + 7px 状态微点，零重复来源头像；relative 约束 sr-only 包含块防横向滚动溢出） */}
       <span
         data-slot="session-thumbnail-footer"
         className={cn(
-          'flex w-full items-center gap-1.5 px-0.5',
+          'relative flex w-full items-center gap-1.5 px-0.5',
           dims.footerHeight,
           dims.footerText,
         )}
       >
-        {session.kind !== 'home' && cleanOriginBotName ? (
-          <BotAvatar
-            botId={session.originBotId}
-            avatar={session.originBotAvatar}
-            name={cleanOriginBotName}
-            size="2xs"
-            className="size-4 rounded-[4px]"
-          />
-        ) : null}
-
         <span className="min-w-0 flex-1 truncate font-[550] text-foreground">
           {resolvedTitle}
         </span>

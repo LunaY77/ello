@@ -10,6 +10,7 @@ import {
 
 import {
   deriveSidebarVisualState,
+  isImeComposingEvent,
   REDESIGN_SETTINGS_GROUPS,
   type RedesignBotGroup,
   type RedesignNeedsYouItem,
@@ -488,6 +489,132 @@ function InteractiveChromeShowcaseInner({
     [historyIndex],
   );
 
+  const navigateZoom = useCallback(
+    (targetZoom: RedesignZoomLevel) => {
+      const targetBotId = activeBot?.id ?? 'bot-lead';
+      const targetSessionTitle = currentEntry?.sessionTitle ?? {
+        zh: '主对话',
+        en: 'Home Chat',
+      };
+      if (
+        mode === 'workspace' &&
+        currentEntry?.zoomLevel === targetZoom &&
+        currentEntry.botId === targetBotId
+      ) {
+        return;
+      }
+      pushEntry({
+        zoomLevel: targetZoom,
+        botId: targetBotId,
+        sessionTitle: targetSessionTitle,
+      });
+    },
+    [activeBot?.id, currentEntry, mode, pushEntry],
+  );
+
+  // Storybook 交互快捷键：支持 ⌘⇧H 直达所有 Bot、⌘⇧L 直达当前 Bot 会话、⌘↑/⌘↓ 浏览态变焦、⌘B 切侧栏与 ⌘[/⌘] 历史前进后退。
+  useEffect(() => {
+    const isEditableTarget = (target: EventTarget | null): boolean => {
+      if (!(target instanceof HTMLElement)) return false;
+      const tag = target.tagName;
+      if (
+        tag === 'INPUT' ||
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        target.isContentEditable
+      ) {
+        return true;
+      }
+      const role = target.getAttribute('role');
+      return role === 'textbox' || role === 'combobox' || role === 'searchbox';
+    };
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.repeat || isImeComposingEvent(event)) return;
+      const mod = event.metaKey || event.ctrlKey;
+      if (!mod || event.altKey) return;
+
+      const lowerKey = event.key.toLowerCase();
+      if (event.shiftKey && lowerKey === 'h') {
+        event.preventDefault();
+        navigateZoom('all-bots');
+        return;
+      }
+      if (event.shiftKey && lowerKey === 'l') {
+        event.preventDefault();
+        navigateZoom('bot-sessions');
+        return;
+      }
+
+      if (isEditableTarget(event.target)) return;
+
+      if (
+        !event.shiftKey &&
+        event.key === 'ArrowUp' &&
+        mode === 'workspace' &&
+        !sessionMenuOpen
+      ) {
+        const zoom = currentEntry?.zoomLevel ?? 'session';
+        if (zoom === 'session') {
+          event.preventDefault();
+          navigateZoom('bot-sessions');
+        } else if (zoom === 'bot-sessions') {
+          event.preventDefault();
+          navigateZoom('all-bots');
+        }
+        return;
+      }
+      if (
+        !event.shiftKey &&
+        event.key === 'ArrowDown' &&
+        mode === 'workspace' &&
+        !sessionMenuOpen
+      ) {
+        const zoom = currentEntry?.zoomLevel ?? 'session';
+        if (zoom === 'all-bots') {
+          event.preventDefault();
+          navigateZoom('bot-sessions');
+        } else if (zoom === 'bot-sessions') {
+          event.preventDefault();
+          navigateZoom('session');
+        }
+        return;
+      }
+      if (!event.shiftKey && lowerKey === 'b' && mode === 'workspace') {
+        event.preventDefault();
+        handlePinnedChange(!pinned);
+        return;
+      }
+      if (!event.shiftKey && event.key === '[' && mode === 'workspace') {
+        if (historyIndex > 0) {
+          event.preventDefault();
+          setHistoryIndex((prev) => Math.max(0, prev - 1));
+        }
+        return;
+      }
+      if (!event.shiftKey && event.key === ']' && mode === 'workspace') {
+        if (historyIndex < history.length - 1) {
+          event.preventDefault();
+          setHistoryIndex((prev) => Math.min(history.length - 1, prev + 1));
+        }
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [
+    currentEntry?.zoomLevel,
+    handlePinnedChange,
+    history.length,
+    historyIndex,
+    mode,
+    navigateZoom,
+    pinned,
+    sessionMenuOpen,
+  ]);
+
   const handleToggleGroup = useCallback((groupId: string) => {
     setGroups((prev) =>
       prev.map((group) =>
@@ -633,18 +760,10 @@ function InteractiveChromeShowcaseInner({
                 : null
             }
             onSelectAllBots={() => {
-              pushEntry({
-                zoomLevel: 'all-bots',
-                botId: activeBot?.id ?? 'bot-lead',
-                sessionTitle: { zh: '主对话', en: 'Home Chat' },
-              });
+              navigateZoom('all-bots');
             }}
             onSelectBotSessions={() => {
-              pushEntry({
-                zoomLevel: 'bot-sessions',
-                botId: activeBot?.id ?? 'bot-lead',
-                sessionTitle: { zh: '主对话', en: 'Home Chat' },
-              });
+              navigateZoom('bot-sessions');
             }}
             sessionMenuOpen={sessionMenuOpen}
             onOpenSessionMenu={() => {
@@ -732,6 +851,12 @@ function InteractiveChromeShowcaseInner({
                   <dt>{pick({ zh: '历史栈深度', en: 'History index' })}</dt>
                   <dd className="font-mono text-foreground tabular-nums">
                     {historyIndex + 1} / {history.length}
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <dt>{pick({ zh: '变焦快捷键', en: 'Zoom shortcuts' })}</dt>
+                  <dd className="font-mono text-foreground">
+                    ⌘⇧H · ⌘⇧L · ⌘↑/↓
                   </dd>
                 </div>
               </dl>

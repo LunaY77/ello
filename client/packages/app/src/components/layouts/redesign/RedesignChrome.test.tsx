@@ -6,6 +6,7 @@ import {
   screen,
   within,
 } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -498,7 +499,7 @@ describe('Redesign/01-Chrome', () => {
     ).not.toContain('@');
     expect(
       screen.getByTestId('redesign-zoom-session-source'),
-    ).toHaveTextContent('from Feishu');
+    ).toHaveTextContent('·from Feishu');
     expect(
       screen.getByTestId('redesign-session-menu-trigger'),
     ).toBeInTheDocument();
@@ -825,9 +826,108 @@ describe('Redesign/01-Chrome', () => {
     expect(onBack).toHaveBeenCalledTimes(1);
   });
 
-  it('configures TopBar @container responsive narrow rules, neutral floor source tint, and high-contrast tooltip kbd', () => {
-    render(
-      <TooltipProvider>
+  it('renders frameless > breadcrumb across zoom levels with shortcut tooltips, light secondary source text, and @container narrow rules', async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(
+      <TooltipProvider delayDuration={0}>
+        <RedesignTopBar
+          sidebarVisualState="pinned"
+          canGoBack
+          canGoForward
+          zoomLevel="all-bots"
+          activeBot={{
+            id: 'bot-1',
+            name: 'Principal Architecture Coordinator',
+            avatar: 'preset:lead',
+            sessionCount: 42,
+          }}
+          activeSession={{
+            id: 'sess-1',
+            title: 'Cross-Region Database Failover Checklist',
+            source: 'GitHub Actions',
+          }}
+          backgroundProcessCount={3}
+          isMac
+        />
+      </TooltipProvider>,
+    );
+
+    const topbar = screen.getByTestId('redesign-topbar');
+    expect(topbar.className).toContain('@container');
+
+    // 1. all-bots 层级：当前页无胶囊底、加粗，0 个 › 分隔符，且静态当前页不弹跳转快捷键 Tooltip
+    const allBotsBtn = screen.getByTestId('redesign-zoom-all-bots');
+    expect(allBotsBtn).toHaveAttribute('aria-current', 'page');
+    expect(allBotsBtn).toHaveAttribute('aria-keyshortcuts', 'Meta+Shift+H');
+    expect(allBotsBtn.className).toContain('font-semibold');
+    expect(allBotsBtn.className).toContain('text-foreground');
+    expect(allBotsBtn.className).not.toContain('bg-foreground');
+    expect(allBotsBtn.className).not.toContain('bg-paper/70');
+    expect(allBotsBtn.className).not.toContain('shadow-paper-lift');
+    expect(
+      topbar.querySelectorAll('[data-slot="redesign-breadcrumb-sep"]'),
+    ).toHaveLength(0);
+    await user.hover(allBotsBtn);
+    expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+    await user.unhover(allBotsBtn);
+
+    // 2. bot-sessions 层级：所有 Bot 退为柔和祖先可点态（悬停弹 ⌘⇧H），1 个 › 分隔符，Bot 会话为静态当前页（不弹 Tooltip）
+    rerender(
+      <TooltipProvider delayDuration={0}>
+        <RedesignTopBar
+          sidebarVisualState="pinned"
+          canGoBack
+          canGoForward
+          zoomLevel="bot-sessions"
+          activeBot={{
+            id: 'bot-1',
+            name: 'Principal Architecture Coordinator',
+            avatar: 'preset:lead',
+            sessionCount: 42,
+          }}
+          activeSession={{
+            id: 'sess-1',
+            title: 'Cross-Region Database Failover Checklist',
+            source: 'GitHub Actions',
+          }}
+          backgroundProcessCount={3}
+          isMac
+        />
+      </TooltipProvider>,
+    );
+
+    expect(
+      topbar.querySelectorAll('[data-slot="redesign-breadcrumb-sep"]'),
+    ).toHaveLength(1);
+    expect(screen.getByTestId('redesign-zoom-all-bots').className).toContain(
+      'text-muted-foreground',
+    );
+    expect(screen.getByTestId('redesign-zoom-all-bots').className).toContain(
+      'hover:bg-foreground/[0.06]',
+    );
+    const botSessionsCurrent = screen.getByTestId('redesign-zoom-bot-sessions');
+    expect(botSessionsCurrent).toHaveAttribute('aria-current', 'page');
+    expect(botSessionsCurrent).toHaveAttribute(
+      'aria-keyshortcuts',
+      'Meta+Shift+L',
+    );
+    expect(botSessionsCurrent.className).toContain('font-semibold');
+    expect(botSessionsCurrent.className).toContain('text-foreground');
+    expect(botSessionsCurrent.className).not.toContain('bg-foreground');
+    expect(botSessionsCurrent.className).not.toContain('bg-paper/70');
+    await user.hover(botSessionsCurrent);
+    expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+    await user.unhover(botSessionsCurrent);
+
+    await user.hover(screen.getByTestId('redesign-zoom-all-bots'));
+    expect(
+      await screen.findByRole('tooltip', { name: /所有 Bot.*⌘⇧H/ }),
+    ).toBeInTheDocument();
+    await user.unhover(screen.getByTestId('redesign-zoom-all-bots'));
+
+    // 3. session 层级：2 个 › 分隔符，双祖先节点悬停 Tooltip 标注 ⌘⇧H 与 ⌘⇧L
+    rerender(
+      <TooltipProvider delayDuration={0}>
         <RedesignTopBar
           sidebarVisualState="pinned"
           canGoBack
@@ -850,8 +950,33 @@ describe('Redesign/01-Chrome', () => {
       </TooltipProvider>,
     );
 
-    const topbar = screen.getByTestId('redesign-topbar');
-    expect(topbar.className).toContain('@container');
+    expect(
+      topbar.querySelectorAll('[data-slot="redesign-breadcrumb-sep"]'),
+    ).toHaveLength(2);
+    const botSessionsAncestor = screen.getByTestId(
+      'redesign-zoom-bot-sessions',
+    );
+    expect(botSessionsAncestor.className).toContain('text-muted-foreground');
+    expect(botSessionsAncestor.className).not.toContain('bg-paper/70');
+    expect(botSessionsAncestor.className).not.toContain('shadow-paper-lift');
+
+    await user.hover(screen.getByTestId('redesign-zoom-all-bots'));
+    expect(
+      await screen.findByRole('tooltip', { name: /所有 Bot.*⌘⇧H/ }),
+    ).toBeInTheDocument();
+    const tooltipKbd = document.querySelector(
+      '[data-slot="redesign-tooltip-kbd"]',
+    );
+    expect(tooltipKbd).toHaveTextContent('⌘⇧H');
+    expect(tooltipKbd?.className).toContain('border-foreground/[0.12]');
+
+    await user.unhover(screen.getByTestId('redesign-zoom-all-bots'));
+    await user.hover(botSessionsAncestor);
+    expect(
+      await screen.findByRole('tooltip', {
+        name: /Principal Architecture Coordinator的会话.*⌘⇧L/,
+      }),
+    ).toBeInTheDocument();
 
     const bgBtn = screen.getByTestId('redesign-bg-processes');
     expect(bgBtn).toHaveAttribute('aria-label', '3 个后台进程');
@@ -862,12 +987,17 @@ describe('Redesign/01-Chrome', () => {
       screen.getByTestId('redesign-bg-processes-full').className,
     ).toContain('@[740px]:inline');
 
-    const sourceBadge = screen.getByTestId('redesign-zoom-session-source');
-    expect(sourceBadge.className).toContain('bg-foreground/[0.06]');
-    expect(sourceBadge.className).not.toContain('bg-paper-inset');
-    expect(sourceBadge.className).not.toContain('shrink-0');
-    expect(sourceBadge.className).toContain('shrink');
-    expect(sourceBadge.className).toContain('@[750px]:inline-flex');
+    // 极轻次级来源文字：无胶囊底、无头像、窄屏 < @[750px] 隐去
+    const sourceText = screen.getByTestId('redesign-zoom-session-source');
+    expect(sourceText).toHaveTextContent('来自 GitHub Actions');
+    expect(sourceText.className).not.toContain('bg-foreground/[0.06]');
+    expect(sourceText.className).not.toContain('bg-paper-inset');
+    expect(sourceText.className).not.toContain('shrink-0');
+    expect(sourceText.className).toContain('shrink');
+    expect(sourceText.className).toContain('@[750px]:inline-flex');
+    expect(
+      sourceText.querySelectorAll('[data-slot="bot-avatar"]'),
+    ).toHaveLength(0);
 
     const titleEl = screen.getByTestId('redesign-zoom-session-title');
     expect(titleEl.className).toContain('shrink');
@@ -876,5 +1006,48 @@ describe('Redesign/01-Chrome', () => {
     expect(
       screen.getByTestId('redesign-session-menu-trigger').className,
     ).toContain('shrink-0');
+
+    // 4. 非 macOS 平台显示 Ctrl+Shift+H 与 Ctrl+Shift+L
+    rerender(
+      <TooltipProvider delayDuration={0}>
+        <RedesignTopBar
+          sidebarVisualState="pinned"
+          canGoBack
+          canGoForward
+          zoomLevel="session"
+          activeBot={{
+            id: 'bot-1',
+            name: 'Lead',
+            avatar: 'preset:lead',
+            sessionCount: 5,
+          }}
+          activeSession={{
+            id: 'sess-1',
+            title: 'Home',
+          }}
+          isMac={false}
+        />
+      </TooltipProvider>,
+    );
+
+    expect(screen.getByTestId('redesign-zoom-all-bots')).toHaveAttribute(
+      'aria-keyshortcuts',
+      'Control+Shift+H',
+    );
+    expect(screen.getByTestId('redesign-zoom-bot-sessions')).toHaveAttribute(
+      'aria-keyshortcuts',
+      'Control+Shift+L',
+    );
+    await user.hover(screen.getByTestId('redesign-zoom-all-bots'));
+    expect(
+      await screen.findByRole('tooltip', { name: /所有 Bot.*Ctrl\+Shift\+H/ }),
+    ).toBeInTheDocument();
+    await user.unhover(screen.getByTestId('redesign-zoom-all-bots'));
+    await user.hover(screen.getByTestId('redesign-zoom-bot-sessions'));
+    expect(
+      await screen.findByRole('tooltip', {
+        name: /Lead的会话.*Ctrl\+Shift\+L/,
+      }),
+    ).toBeInTheDocument();
   });
 });

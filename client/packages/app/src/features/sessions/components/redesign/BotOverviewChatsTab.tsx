@@ -1,11 +1,14 @@
 import {
   CalendarClock,
+  ChevronDown,
   Columns2,
+  CornerDownRight,
+  ListFilter,
   MessageSquare,
   Search,
   X,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 
 import {
   collectOriginFilterOptions,
@@ -17,9 +20,18 @@ import {
 import type { SessionThumbnailItem } from './bot-overview-types';
 import { SessionThumbnailCard } from './SessionThumbnailCard';
 
-import { BotAvatar } from '@/components/bot-avatar';
 import { RelativeTime } from '@/components/time';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { useI18n } from '@/hooks/use-i18n';
+import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
 import { useNow } from '@/hooks/use-now';
 import { cn } from '@/utils/cn';
 
@@ -27,6 +39,8 @@ import { cn } from '@/utils/cn';
 const DEFAULT_INITIAL_QUIET_COUNT = 6;
 /** 每次点击「更早的 N 个」增量展开条数，避免 100+ 会话一次性灌入 DOM。 */
 const DEFAULT_QUIET_PAGE_SIZE = 20;
+/** 来源下拉单选组中代表「全部来源」的哨兵值。 */
+const ALL_ORIGINS_RADIO_VALUE = '__all__';
 
 export interface BotOverviewChatsTabProps {
   readonly sessions: readonly SessionThumbnailItem[];
@@ -87,25 +101,18 @@ function QuietSessionRow({
         }}
         className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-[var(--radius-lg)] px-2.5 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
-        {cleanOriginBot ? (
-          <BotAvatar
-            botId={session.originBotId}
-            avatar={session.originBotAvatar}
-            name={cleanOriginBot}
-            size="sm"
-          />
-        ) : (
-          <span
-            aria-hidden="true"
-            className="grid size-[22px] shrink-0 place-items-center rounded-[var(--radius-sm)] bg-foreground/[0.06] text-muted-foreground"
-          >
-            {workflowName ? (
-              <CalendarClock className="size-3.5" />
-            ) : (
-              <MessageSquare className="size-3.5" />
-            )}
-          </span>
-        )}
+        <span
+          aria-hidden="true"
+          className="grid size-[22px] shrink-0 place-items-center rounded-[var(--radius-sm)] bg-foreground/[0.06] text-muted-foreground"
+        >
+          {cleanOriginBot ? (
+            <CornerDownRight className="size-3" />
+          ) : workflowName ? (
+            <CalendarClock className="size-3.5" />
+          ) : (
+            <MessageSquare className="size-3.5" />
+          )}
+        </span>
 
         <span className="min-w-0 flex-1">
           <span className="flex items-center gap-1.5">
@@ -117,8 +124,18 @@ function QuietSessionRow({
             >
               {resolvedTitle}
             </span>
-            {workflowName && !cleanOriginBot ? (
-              <span className="shrink-0 truncate rounded-[var(--radius-xs)] bg-foreground/[0.06] px-1.5 text-2xs text-muted-foreground">
+            {cleanOriginBot ? (
+              <span
+                data-slot="quiet-session-origin"
+                className="max-w-[140px] shrink-0 truncate rounded-[var(--radius-xs)] bg-foreground/[0.06] px-1.5 text-2xs text-muted-foreground"
+              >
+                {pick({
+                  zh: `${cleanOriginBot} 交代`,
+                  en: `From ${cleanOriginBot}`,
+                })}
+              </span>
+            ) : workflowName ? (
+              <span className="max-w-[140px] shrink-0 truncate rounded-[var(--radius-xs)] bg-foreground/[0.06] px-1.5 text-2xs text-muted-foreground">
                 {workflowName}
               </span>
             ) : null}
@@ -194,7 +211,7 @@ function QuietSessionRow({
 /**
  * Bot 概览页「会话」切页：
  * - 上半区：固定首张主对话缩略图（`home` 档 `292×150`）+ 活跃会话缩略图（`active` 档 `220×136`）；
- * - 中部：搜索框 + 勾选「包含已归档」+ 「谁交代的」头像与自动化来源筛选芯片；
+ * - 中部：搜索框 + 轻量单色「来源筛选」下拉菜单（聚合委派 Bot 纯名与自动化来源，零他家 Bot 头像）+ 勾选「包含已归档」；
  * - 下半区：安静会话按日期分组（先展示 6 条 + 精确「更早的 N 个」增量加载按钮），悬停/聚焦显示「放到旁边」。
  */
 export function BotOverviewChatsTab({
@@ -213,7 +230,10 @@ export function BotOverviewChatsTab({
   const [selectedOriginKey, setSelectedOriginKey] = useState<string | null>(
     null,
   );
+  const [originMenuOpen, setOriginMenuOpen] = useState(false);
   const [visibleQuietLimit, setVisibleQuietLimit] = useState(initialQuietCount);
+  const originTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const closeOriginMenuByPointerRef = useRef(false);
 
   const liveNow = useNow(now === undefined, 60_000);
   const bucketNow = now ?? liveNow;
@@ -228,12 +248,23 @@ export function BotOverviewChatsTab({
     [sessions, includeArchived],
   );
 
-  /** 当取消勾选归档导致当前选中的来源芯片消失时自动清空来源过滤。 */
-  const activeOriginKey =
-    selectedOriginKey &&
-    originOptions.some((option) => option.key === selectedOriginKey)
-      ? selectedOriginKey
-      : null;
+  // 选项归零卸载下拉菜单时同步收敛受控开关态，防止后续选项重新出现时意外自动弹出，并确保原生浏览器遮挡计数归零。
+  if (originMenuOpen && originOptions.length === 0) {
+    setOriginMenuOpen(false);
+  }
+  const effectiveOriginMenuOpen = originMenuOpen && originOptions.length > 0;
+  useNativeBrowserOcclusion(effectiveOriginMenuOpen);
+
+  /** 当取消勾选归档导致当前选中的来源项消失时自动清空来源过滤。 */
+  const activeOriginOption = useMemo(
+    () =>
+      selectedOriginKey
+        ? (originOptions.find((option) => option.key === selectedOriginKey) ??
+          null)
+        : null,
+    [originOptions, selectedOriginKey],
+  );
+  const activeOriginKey = activeOriginOption?.key ?? null;
 
   const isFiltering = query.trim().length > 0 || activeOriginKey !== null;
 
@@ -298,6 +329,12 @@ export function BotOverviewChatsTab({
     setSelectedOriginKey(null);
   };
 
+  /** 清除按钮卸载前将焦点安全归还给来源筛选触发器，避免焦点跌回 document.body。 */
+  const handleClearOrigin = () => {
+    setSelectedOriginKey(null);
+    originTriggerRef.current?.focus();
+  };
+
   if (!hasAnySessions) {
     return (
       <div
@@ -345,90 +382,235 @@ export function BotOverviewChatsTab({
         </section>
       ) : null}
 
-      {/* 中部：搜索框 + 「谁交代的」头像芯片 + 自动化来源芯片 + 「包含已归档」勾选 */}
+      {/* 中部：搜索框 + 轻量单色「来源筛选」下拉触发器（零他家 Bot 彩色头像）+ 「包含已归档」勾选 */}
       <div className="flex flex-col gap-2">
-        <div className="flex min-h-[40px] flex-wrap items-center gap-2 rounded-[var(--radius-xl)] bg-paper px-3 py-1.5 shadow-[var(--paper-lift)] focus-within:ring-1 focus-within:ring-ring">
-          <Search
-            aria-hidden="true"
-            className="size-3.5 shrink-0 text-muted-foreground"
-          />
-          <input
-            type="search"
-            value={query}
-            onChange={(event) => {
-              setQuery(event.target.value);
-            }}
-            aria-label={pick({ zh: '搜索会话', en: 'Search sessions' })}
-            placeholder={pick({
-              zh: `搜索 ${searchPlaceholderCount} 个会话`,
-              en:
-                searchPlaceholderCount === 1
-                  ? 'Search 1 chat'
-                  : `Search ${searchPlaceholderCount} chats`,
-            })}
-            className="min-w-[140px] flex-1 bg-transparent text-sm text-foreground placeholder:text-muted-foreground focus:outline-none"
-          />
-
-          {query ? (
-            <button
-              type="button"
-              aria-label={pick({ zh: '清空搜索', en: 'Clear search' })}
-              onClick={() => {
-                setQuery('');
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex min-h-[40px] min-w-[200px] flex-1 items-center gap-2 rounded-[var(--radius-xl)] bg-paper px-3 py-1.5 shadow-[var(--paper-lift)] focus-within:ring-1 focus-within:ring-ring">
+            <Search
+              aria-hidden="true"
+              className="size-3.5 shrink-0 text-muted-foreground"
+            />
+            <input
+              type="search"
+              value={query}
+              onChange={(event) => {
+                setQuery(event.target.value);
               }}
-              className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-[var(--radius-sm)] text-muted-foreground transition-[background-color,color] duration-[120ms] ease-[var(--ease-out)] hover:bg-accent hover:text-foreground"
-            >
-              <X aria-hidden="true" className="size-3.5" />
-            </button>
-          ) : null}
-
-          {botOriginOptions.length > 0 ? (
-            <div
-              role="group"
-              aria-label={pick({
-                zh: '按谁交代的筛选',
-                en: 'Filter by sender',
+              aria-label={pick({ zh: '搜索会话', en: 'Search sessions' })}
+              placeholder={pick({
+                zh: `搜索 ${searchPlaceholderCount} 个会话`,
+                en:
+                  searchPlaceholderCount === 1
+                    ? 'Search 1 chat'
+                    : `Search ${searchPlaceholderCount} chats`,
               })}
-              className="flex shrink-0 items-center gap-1"
+              className="min-w-[140px] flex-1 bg-transparent text-sm text-foreground placeholder:text-muted-foreground focus:outline-none"
+            />
+
+            {query ? (
+              <button
+                type="button"
+                aria-label={pick({ zh: '清空搜索', en: 'Clear search' })}
+                onClick={() => {
+                  setQuery('');
+                }}
+                className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-[var(--radius-sm)] text-muted-foreground transition-[background-color,color] duration-[120ms] ease-[var(--ease-out)] hover:bg-accent hover:text-foreground"
+              >
+                <X aria-hidden="true" className="size-3.5" />
+              </button>
+            ) : null}
+          </div>
+
+          {originOptions.length > 0 ? (
+            <div
+              data-slot="bot-overview-origin-filter-group"
+              data-active={activeOriginOption ? 'true' : 'false'}
+              className={cn(
+                'inline-flex h-10 shrink-0 items-center overflow-hidden rounded-[var(--radius-xl)] transition-[background-color,box-shadow] duration-[120ms] ease-[var(--ease-out)]',
+                activeOriginOption
+                  ? 'bg-foreground/[0.09] text-foreground ring-1 ring-foreground/20 dark:bg-foreground/[0.13] dark:ring-foreground/25'
+                  : 'bg-paper text-muted-foreground shadow-[var(--paper-lift)]',
+                'has-[:focus-visible]:ring-1 has-[:focus-visible]:ring-ring',
+              )}
             >
-              {botOriginOptions.map((option) => {
-                const pressed = activeOriginKey === option.key;
-                const originLabel = pick({
-                  zh: `${option.label} 交代`,
-                  en: `From ${option.label}`,
-                });
-                return (
+              <DropdownMenu
+                open={effectiveOriginMenuOpen}
+                onOpenChange={(nextOpen) => {
+                  if (nextOpen) {
+                    closeOriginMenuByPointerRef.current = false;
+                  }
+                  setOriginMenuOpen(nextOpen);
+                }}
+              >
+                <DropdownMenuTrigger asChild>
                   <button
-                    key={option.key}
+                    ref={originTriggerRef}
                     type="button"
-                    aria-label={originLabel}
-                    aria-pressed={pressed}
-                    title={originLabel}
-                    onClick={() => {
-                      setSelectedOriginKey(pressed ? null : option.key);
-                    }}
+                    data-testid="bot-overview-origin-filter"
                     className={cn(
-                      'ello-press inline-flex size-7 cursor-pointer items-center justify-center rounded-[var(--radius-md)] transition-[background-color,box-shadow] duration-[120ms] ease-[var(--ease-out)]',
-                      pressed
-                        ? 'bg-accent ring-[1.5px] ring-ring'
-                        : 'hover:bg-accent/70',
+                      'ello-press inline-flex h-full cursor-pointer items-center gap-1.5 px-3 text-xs font-medium transition-colors duration-[120ms] outline-none focus-visible:bg-foreground/[0.06]',
+                      activeOriginOption
+                        ? 'rounded-l-[var(--radius-xl)] pr-2.5 text-foreground hover:bg-foreground/[0.05]'
+                        : 'rounded-[var(--radius-xl)] text-muted-foreground hover:text-foreground',
                     )}
                   >
-                    <BotAvatar
-                      botId={option.botId}
-                      avatar={option.botAvatar}
-                      name={option.label}
-                      size="xs"
-                      className="size-5 rounded-[5px]"
+                    {activeOriginOption?.kind === 'workflow' ? (
+                      <CalendarClock
+                        aria-hidden="true"
+                        className="size-3.5 shrink-0 text-foreground/75"
+                      />
+                    ) : activeOriginOption?.kind === 'bot' ? (
+                      <CornerDownRight
+                        aria-hidden="true"
+                        className="size-3.5 shrink-0 text-foreground/75"
+                      />
+                    ) : (
+                      <ListFilter
+                        aria-hidden="true"
+                        className="size-3.5 shrink-0 text-muted-foreground"
+                      />
+                    )}
+                    <span className="max-w-[160px] truncate">
+                      {activeOriginOption
+                        ? pick({
+                            zh: `来源：${activeOriginOption.label}`,
+                            en: `Origin: ${activeOriginOption.label}`,
+                          })
+                        : pick({ zh: '来源：全部', en: 'Origin: All' })}
+                    </span>
+                    <ChevronDown
+                      aria-hidden="true"
+                      className="size-3.5 shrink-0 opacity-70"
                     />
                   </button>
-                );
-              })}
+                </DropdownMenuTrigger>
+
+                <DropdownMenuContent
+                  align="end"
+                  className="w-[220px]"
+                  onPointerDownOutside={() => {
+                    closeOriginMenuByPointerRef.current = true;
+                  }}
+                  onCloseAutoFocus={(event) => {
+                    if (closeOriginMenuByPointerRef.current) {
+                      closeOriginMenuByPointerRef.current = false;
+                      event.preventDefault();
+                    }
+                  }}
+                >
+                  <DropdownMenuRadioGroup
+                    value={activeOriginKey ?? ALL_ORIGINS_RADIO_VALUE}
+                    onValueChange={(nextValue) => {
+                      setSelectedOriginKey(
+                        nextValue === ALL_ORIGINS_RADIO_VALUE
+                          ? null
+                          : nextValue,
+                      );
+                    }}
+                  >
+                    <DropdownMenuRadioItem
+                      value={ALL_ORIGINS_RADIO_VALUE}
+                      data-testid="bot-overview-origin-option-all"
+                      onPointerDown={() => {
+                        closeOriginMenuByPointerRef.current = true;
+                      }}
+                      className="flex cursor-pointer items-center gap-2 text-xs"
+                    >
+                      <span className="min-w-0 flex-1 truncate">
+                        {pick({ zh: '全部来源', en: 'All origins' })}
+                      </span>
+                    </DropdownMenuRadioItem>
+
+                    {botOriginOptions.length > 0 ? (
+                      <>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuLabel className="px-2 py-1 text-2xs font-medium text-muted-foreground">
+                          {pick({ zh: '委派来源', en: 'Delegated from' })}
+                        </DropdownMenuLabel>
+                        {botOriginOptions.map((option) => (
+                          <DropdownMenuRadioItem
+                            key={option.key}
+                            value={option.key}
+                            data-testid={`bot-overview-origin-option-${option.key}`}
+                            onPointerDown={() => {
+                              closeOriginMenuByPointerRef.current = true;
+                            }}
+                            className="flex cursor-pointer items-center gap-2 text-xs"
+                          >
+                            <CornerDownRight
+                              aria-hidden="true"
+                              className="size-3 shrink-0 text-muted-foreground/75"
+                            />
+                            <span className="min-w-0 flex-1 truncate">
+                              {option.label}
+                            </span>
+                            <span className="shrink-0 text-2xs text-muted-foreground tabular-nums">
+                              {option.count}
+                            </span>
+                          </DropdownMenuRadioItem>
+                        ))}
+                      </>
+                    ) : null}
+
+                    {workflowOriginOptions.length > 0 ? (
+                      <>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuLabel className="px-2 py-1 text-2xs font-medium text-muted-foreground">
+                          {pick({ zh: '自动化', en: 'Automations' })}
+                        </DropdownMenuLabel>
+                        {workflowOriginOptions.map((option) => (
+                          <DropdownMenuRadioItem
+                            key={option.key}
+                            value={option.key}
+                            data-testid={`bot-overview-origin-option-${option.key}`}
+                            onPointerDown={() => {
+                              closeOriginMenuByPointerRef.current = true;
+                            }}
+                            className="flex cursor-pointer items-center gap-2 text-xs"
+                          >
+                            <CalendarClock
+                              aria-hidden="true"
+                              className="size-3 shrink-0 text-muted-foreground/75"
+                            />
+                            <span className="min-w-0 flex-1 truncate">
+                              {option.label}
+                            </span>
+                            <span className="shrink-0 text-2xs text-muted-foreground tabular-nums">
+                              {option.count}
+                            </span>
+                          </DropdownMenuRadioItem>
+                        ))}
+                      </>
+                    ) : null}
+                  </DropdownMenuRadioGroup>
+                </DropdownMenuContent>
+              </DropdownMenu>
+
+              {activeOriginOption ? (
+                <>
+                  <span
+                    aria-hidden="true"
+                    className="h-4 w-px shrink-0 bg-foreground/15"
+                  />
+                  <button
+                    type="button"
+                    data-testid="bot-overview-origin-filter-clear"
+                    aria-label={pick({
+                      zh: '清除来源筛选',
+                      en: 'Clear origin filter',
+                    })}
+                    onClick={handleClearOrigin}
+                    className="inline-flex h-full shrink-0 cursor-pointer items-center justify-center rounded-r-[var(--radius-xl)] px-2.5 text-muted-foreground transition-[background-color,color] duration-[120ms] ease-[var(--ease-out)] outline-none hover:bg-foreground/[0.08] hover:text-foreground focus-visible:bg-foreground/[0.06]"
+                  >
+                    <X aria-hidden="true" className="size-3.5" />
+                  </button>
+                </>
+              ) : null}
             </div>
           ) : null}
         </div>
 
-        {/* 次行：包含已归档勾选 + 自动化来源芯片 + 筛选重置 */}
+        {/* 次行：包含已归档勾选 + 筛选重置 */}
         <div className="flex flex-wrap items-center gap-2 px-0.5">
           <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground select-none hover:text-foreground">
             <input
@@ -448,42 +630,6 @@ export function BotOverviewChatsTab({
                 : pick({ zh: '包含已归档', en: 'Include archived' })}
             </span>
           </label>
-
-          {workflowOriginOptions.length > 0 ? (
-            <div
-              role="group"
-              aria-label={pick({
-                zh: '按自动化来源筛选',
-                en: 'Filter by automation',
-              })}
-              className="flex flex-wrap items-center gap-1.5"
-            >
-              {workflowOriginOptions.map((option) => {
-                const pressed = activeOriginKey === option.key;
-                return (
-                  <button
-                    key={option.key}
-                    type="button"
-                    aria-pressed={pressed}
-                    onClick={() => {
-                      setSelectedOriginKey(pressed ? null : option.key);
-                    }}
-                    className={cn(
-                      'ello-press inline-flex h-6 cursor-pointer items-center gap-1 rounded-[var(--radius-sm)] px-2 text-xs transition-[background-color,color,box-shadow] duration-[120ms] ease-[var(--ease-out)]',
-                      pressed
-                        ? 'bg-primary text-primary-foreground'
-                        : 'bg-paper text-muted-foreground shadow-[var(--paper-lift)] hover:text-foreground',
-                    )}
-                  >
-                    <CalendarClock aria-hidden="true" className="size-3" />
-                    <span className="max-w-[140px] truncate">
-                      {option.label}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          ) : null}
 
           {isFiltering ? (
             <button

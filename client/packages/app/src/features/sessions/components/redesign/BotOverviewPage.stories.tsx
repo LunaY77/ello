@@ -440,7 +440,7 @@ export const AboutTabRealAttributes: Story = {
   render: (args) => <InteractiveBotOverview {...args} />,
 };
 
-/** 100+ 会话分页与搜索/归档/来源芯片交互压力场景（首屏仅渲染 6 条安静会话 + 精确「更早的 N 个」）。 */
+/** 100+ 会话分页与搜索/归档/来源筛选下拉交互压力场景（首屏仅渲染 6 条安静会话 + 精确「更早的 N 个」）。 */
 export const HundredPlusSessionsPagination: Story = {
   args: {
     bot: {
