@@ -123,7 +123,7 @@ export function AttentionShortcutStrip({
                 avatar={item.botAvatar}
                 name={pureBotName}
                 size="md"
-                className="size-7 rounded-[7px]"
+                className="size-7 rounded-[var(--radius-sm)]"
               />
 
               <span className="min-w-0 flex-1">

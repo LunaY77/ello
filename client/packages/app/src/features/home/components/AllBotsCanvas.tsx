@@ -1,7 +1,10 @@
 import {
   ChevronDown,
   ChevronRight,
+  FolderMinus,
   LayoutGrid,
+  MoreHorizontal,
+  Pencil,
   Plus,
   RefreshCw,
   WifiOff,
@@ -15,6 +18,7 @@ import {
   sortFolderGroups,
   summarizeCollapsedFolder,
   type AllBotsCanvasProps,
+  type AllBotsFolderOption,
   type AllBotsLaneModel,
   type AllBotsVirtualizationConfig,
 } from './all-bots-types';
@@ -22,17 +26,93 @@ import { AttentionShortcutStrip } from './AttentionShortcutStrip';
 import { BotSwimlaneCard } from './BotSwimlaneCard';
 
 import { BotAvatar } from '@/components/bot-avatar';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { Skeleton } from '@/components/ui/skeleton';
 import { formatPureBotName } from '@/features/sessions';
 import { useI18n } from '@/hooks/use-i18n';
+import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
 import { cn } from '@/utils/cn';
+
+/**
+ * 文件夹标题行右侧受控操作菜单（重命名 / 解散文件夹），对称接入 `useNativeBrowserOcclusion` 避让原生浏览器。
+ */
+function FolderActionsMenu({
+  folderId,
+  folderTitle,
+  onRenameFolder,
+  onDeleteFolder,
+}: {
+  readonly folderId: string;
+  readonly folderTitle: string;
+  readonly onRenameFolder?: (folderId: string) => void;
+  readonly onDeleteFolder?: (folderId: string) => void;
+}) {
+  const { pick } = useI18n();
+  const [open, setOpen] = useState(false);
+
+  useNativeBrowserOcclusion(open);
+
+  return (
+    <DropdownMenu open={open} onOpenChange={setOpen}>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          data-testid={`all-bots-folder-menu-${folderId}`}
+          aria-label={pick({
+            zh: `管理文件夹 ${folderTitle}`,
+            en: `Manage folder ${folderTitle}`,
+          })}
+          className="ello-press inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-sm)] text-muted-foreground transition-[background-color,color] duration-[120ms] ease-[var(--ease-out)] hover:bg-foreground/[0.06] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+        >
+          <MoreHorizontal aria-hidden="true" className="size-3.5" />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        align="end"
+        data-testid={`all-bots-folder-menu-content-${folderId}`}
+        className="min-w-40"
+      >
+        {onRenameFolder ? (
+          <DropdownMenuItem
+            data-testid={`all-bots-folder-rename-${folderId}`}
+            onSelect={() => {
+              onRenameFolder(folderId);
+            }}
+            className="text-xs"
+          >
+            <Pencil aria-hidden="true" className="size-3.5" />
+            <span>{pick({ zh: '重命名文件夹', en: 'Rename folder' })}</span>
+          </DropdownMenuItem>
+        ) : null}
+        {onDeleteFolder ? (
+          <DropdownMenuItem
+            variant="destructive"
+            data-testid={`all-bots-folder-delete-${folderId}`}
+            onSelect={() => {
+              onDeleteFolder(folderId);
+            }}
+            className="text-xs"
+          >
+            <FolderMinus aria-hidden="true" className="size-3.5" />
+            <span>{pick({ zh: '解散文件夹', en: 'Ungroup folder' })}</span>
+          </DropdownMenuItem>
+        ) : null}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
 
 /**
  * 视口懒渲染泳道槽位（基于 `IntersectionObserver` 预热懒挂载）：
  * - 首屏前 `initialEagerCount` 条泳道直接挂载，零首屏闪烁；
  * - 超出首屏的泳道在具备 `IntersectionObserver` 的浏览器环境先渲染 `min-h-[200px]` 等高轻骨架（零缩略图挂载），
  *   进入 `rootMargin` 预热区后原地挂载真实 `BotSwimlaneCard`；
- * - 一旦某条泳道完成挂载（无论源自首屏 `eager`、上方折叠后前移或视口命中），挂载态永久锁存，
+ * - 一旦某条泳道完成挂载（无论源自首屏 `eager`、键盘焦点命中、上方折叠后前移或视口命中），挂载态永久锁存，
  *   避免上方折叠分组展开或头部新增 Bot 令 `laneIndex` 后移时闪回骨架、丢失焦点与横向滚动位置；
  * - 在无 `IntersectionObserver`（如未注入桩的 jsdom）环境自动优雅降级为直渲染。
  */
@@ -40,6 +120,9 @@ function LazySwimlaneSlot({
   bot,
   laneIndex,
   attentionCount,
+  focused,
+  folderOptions,
+  onMoveBotToFolder,
   virtualization,
   now,
   onOpenBot,
@@ -49,6 +132,9 @@ function LazySwimlaneSlot({
   readonly bot: AllBotsLaneModel;
   readonly laneIndex: number;
   readonly attentionCount: number;
+  readonly focused: boolean;
+  readonly folderOptions?: readonly AllBotsFolderOption[];
+  readonly onMoveBotToFolder?: (botId: string, folderId: string | null) => void;
   readonly virtualization?: AllBotsVirtualizationConfig;
   readonly now?: number;
   readonly onOpenBot?: (botId: string) => void;
@@ -58,7 +144,7 @@ function LazySwimlaneSlot({
   const canObserve =
     virtualization?.enabled !== false &&
     typeof IntersectionObserver !== 'undefined';
-  const eager = shouldEagerlyMountLane(laneIndex, virtualization);
+  const eager = focused || shouldEagerlyMountLane(laneIndex, virtualization);
   const shouldDefer = canObserve && !eager;
   const rootMargin = virtualization?.rootMargin ?? DEFAULT_VIRTUAL_ROOT_MARGIN;
 
@@ -89,6 +175,14 @@ function LazySwimlaneSlot({
     };
   }, [isMounted, rootMargin]);
 
+  useEffect(() => {
+    if (!focused) return;
+    const node = slotRef.current;
+    if (node && typeof node.scrollIntoView === 'function') {
+      node.scrollIntoView({ block: 'nearest' });
+    }
+  }, [focused]);
+
   const pureBotName = formatPureBotName(bot.name, bot.id);
 
   return (
@@ -102,6 +196,9 @@ function LazySwimlaneSlot({
         <BotSwimlaneCard
           bot={bot}
           attentionCount={attentionCount}
+          focused={focused}
+          folderOptions={folderOptions}
+          onMoveBotToFolder={onMoveBotToFolder}
           now={now}
           onOpenBot={onOpenBot}
           onOpenSession={onOpenSession}
@@ -133,7 +230,7 @@ function LazySwimlaneSlot({
 }
 
 /**
- * 「所有 Bot」总览画布（`Redesign/07-AllBotsCanvas`）：
+ * 「所有 Bot」总览画布（`AllBotsCanvas`）：
  * - 顶部克制断线横幅（非 `connected` 时呈现，保留已有缓存泳道可读）；
  * - 顶部「等你处理」快捷区（0 条时整块不渲染；最多展示前 6 条 + 「查看全部 N 项 ↗」；严格以 `itemId` 为 key）；
  * - 下方原分组完整保留（`未分组` + 各用户文件夹），绝不因产生 `Needs you` 将 Bot 从原分组抽走；
@@ -157,6 +254,13 @@ export function AllBotsCanvas({
   collapsedFolderIds,
   defaultCollapsedFolderIds,
   onToggleFolderCollapse,
+  preserveEmptyFolders = false,
+  focusedBotId = null,
+  folderOptions,
+  onRenameFolder,
+  onDeleteFolder,
+  onMoveBotToFolder,
+  topBar,
   now,
   virtualization,
   className,
@@ -177,7 +281,10 @@ export function AllBotsCanvas({
       : new Set(collapsedFolderIds);
   }, [collapsedFolderIds, uncontrolledCollapsed]);
 
-  const sortedGroups = useMemo(() => sortFolderGroups(groups), [groups]);
+  const sortedGroups = useMemo(
+    () => sortFolderGroups(groups, { preserveEmptyFolders }),
+    [groups, preserveEmptyFolders],
+  );
 
   const attentionByBot = useMemo(
     () => countAttentionItemsByBot(attentionItems),
@@ -224,6 +331,7 @@ export function AllBotsCanvas({
 
   const isOffline = connectionState !== 'connected';
   const isReconnecting = connectionState === 'reconnecting';
+  const hasFolderActions = Boolean(onRenameFolder || onDeleteFolder);
 
   return (
     <div
@@ -236,6 +344,8 @@ export function AllBotsCanvas({
       )}
     >
       <div className="mx-auto flex w-full max-w-[1520px] min-w-0 flex-1 flex-col gap-5">
+        {topBar ?? null}
+
         {/* 断线 / 离线顶部克制横幅（中性纸面，零琥珀/红底铺色；不阻塞下方已缓存泳道阅读） */}
         {isOffline ? (
           <div
@@ -358,7 +468,7 @@ export function AllBotsCanvas({
                       data-collapsed={collapsed ? 'true' : 'false'}
                       className="flex min-w-0 flex-col gap-3"
                     >
-                      {/* 分组标题行 + 折叠态紧凑头像叠层 + 暗/亮防融边分隔线 */}
+                      {/* 分组标题行 + 折叠态紧凑头像叠层 + 暗/亮防融边分隔线 + 可选文件夹管理菜单 */}
                       <div className="flex min-w-0 items-center gap-2.5">
                         <button
                           type="button"
@@ -396,29 +506,31 @@ export function AllBotsCanvas({
                               data-testid={`all-bots-folder-collapsed-summary-${group.id}`}
                               className="ml-1 inline-flex shrink-0 items-center gap-2"
                             >
-                              <span
-                                aria-hidden="true"
-                                className="flex items-center -space-x-1.5"
-                              >
-                                {summary.previewBots.map((previewBot) => (
-                                  <BotAvatar
-                                    key={previewBot.id}
-                                    botId={previewBot.id}
-                                    avatar={previewBot.avatar}
-                                    name={formatPureBotName(
-                                      previewBot.name,
-                                      previewBot.id,
-                                    )}
-                                    size="xs"
-                                    className="size-5 rounded-[5px] ring-2 ring-floor"
-                                  />
-                                ))}
-                                {summary.extraBotCount > 0 ? (
-                                  <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-[5px] bg-paper px-1 text-2xs font-medium text-muted-foreground tabular-nums ring-2 ring-floor">
-                                    +{summary.extraBotCount}
-                                  </span>
-                                ) : null}
-                              </span>
+                              {summary.previewBots.length > 0 ? (
+                                <span
+                                  aria-hidden="true"
+                                  className="flex items-center -space-x-1.5"
+                                >
+                                  {summary.previewBots.map((previewBot) => (
+                                    <BotAvatar
+                                      key={previewBot.id}
+                                      botId={previewBot.id}
+                                      avatar={previewBot.avatar}
+                                      name={formatPureBotName(
+                                        previewBot.name,
+                                        previewBot.id,
+                                      )}
+                                      size="xs"
+                                      className="size-5 rounded-[var(--radius-xs)] ring-2 ring-floor"
+                                    />
+                                  ))}
+                                  {summary.extraBotCount > 0 ? (
+                                    <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-[var(--radius-xs)] bg-paper px-1 text-2xs font-medium text-muted-foreground tabular-nums ring-2 ring-floor">
+                                      +{summary.extraBotCount}
+                                    </span>
+                                  ) : null}
+                                </span>
+                              ) : null}
 
                               {summary.attentionCount > 0 ? (
                                 <span
@@ -447,34 +559,59 @@ export function AllBotsCanvas({
                           aria-hidden="true"
                           className="h-px min-w-4 flex-1 bg-foreground/[0.12]"
                         />
+
+                        {!group.isUngrouped && hasFolderActions ? (
+                          <FolderActionsMenu
+                            folderId={group.id}
+                            folderTitle={folderTitle}
+                            onRenameFolder={onRenameFolder}
+                            onDeleteFolder={onDeleteFolder}
+                          />
+                        ) : null}
                       </div>
 
                       {/* 展开态泳道响应式栅格：列下限 672px（3×184 + 3×10 + 88 = 670px），>=1440px 双列零裁切，1280/960/720px 平滑退让单列；单 Bot 自然全宽 */}
                       {!collapsed ? (
-                        <div
-                          id={panelId}
-                          data-slot="all-bots-lanes-grid"
-                          className={cn(
-                            'grid min-w-0 gap-x-[26px] gap-y-4',
-                            isSingleBotGroup
-                              ? 'grid-cols-1'
-                              : 'grid-cols-[repeat(auto-fill,minmax(min(672px,100%),1fr))]',
-                          )}
-                        >
-                          {group.bots.map((bot, idx) => (
-                            <LazySwimlaneSlot
-                              key={bot.id}
-                              bot={bot}
-                              laneIndex={startLaneIndex + idx}
-                              attentionCount={attentionByBot.get(bot.id) ?? 0}
-                              virtualization={virtualization}
-                              now={now}
-                              onOpenBot={onOpenBot}
-                              onOpenSession={onOpenSession}
-                              onStartNewChat={onStartNewChat}
-                            />
-                          ))}
-                        </div>
+                        group.bots.length === 0 ? (
+                          <div
+                            id={panelId}
+                            data-testid={`all-bots-folder-empty-${group.id}`}
+                            className="flex h-12 items-center rounded-[var(--radius-lg)] border border-dashed border-foreground/[0.14] px-3.5 text-xs text-muted-foreground"
+                          >
+                            {pick({
+                              zh: '此文件夹暂无 Bot，可在任意 Bot 右上角将其移入此处。',
+                              en: 'No bots in this folder yet. Move a bot here from its folder menu.',
+                            })}
+                          </div>
+                        ) : (
+                          <div
+                            id={panelId}
+                            data-slot="all-bots-lanes-grid"
+                            className={cn(
+                              'grid min-w-0 gap-x-[26px] gap-y-4',
+                              isSingleBotGroup
+                                ? 'grid-cols-1'
+                                : 'grid-cols-[repeat(auto-fill,minmax(min(672px,100%),1fr))]',
+                            )}
+                          >
+                            {group.bots.map((bot, idx) => (
+                              <LazySwimlaneSlot
+                                key={bot.id}
+                                bot={bot}
+                                laneIndex={startLaneIndex + idx}
+                                attentionCount={attentionByBot.get(bot.id) ?? 0}
+                                focused={focusedBotId === bot.id}
+                                folderOptions={folderOptions}
+                                onMoveBotToFolder={onMoveBotToFolder}
+                                virtualization={virtualization}
+                                now={now}
+                                onOpenBot={onOpenBot}
+                                onOpenSession={onOpenSession}
+                                onStartNewChat={onStartNewChat}
+                              />
+                            ))}
+                          </div>
+                        )
                       ) : null}
                     </section>
                   );

@@ -1,13 +1,15 @@
 /**
- * Redesign 组件组 7（`Redesign/07-AllBotsCanvas`）强类型数据模型与纯逻辑辅助函数。
+ * 「所有 Bot」总览画布（`AllBotsCanvas`）强类型数据模型与纯逻辑辅助函数。
  *
- * 工程不变量（与设计规格 `04-all-bots-and-static-thumbnails.md` 及 Owner 拍板裁决 1:1 对齐）：
+ * 工程不变量：
  * 1. 顶部「等你处理」快捷区严格以 `itemId` 作为唯一键，允许同一 Bot 同时展示多条独立待办卡；
  * 2. 所有 Bot 永远完整保留在原分组（`未分组` + 各用户文件夹）中，绝不因产生 `Needs you` 而从原分组抽离；
  * 3. 每条 Bot 泳道最多横排 3 张静态 `SessionThumbnailCard`（`size="overview"`），严禁挂载真实 `Transcript`；
  * 4. 溢出计数严格遵循 `Math.max(0, totalSessionCount - visibleSessions.length)`，保证零负值与零口径漂移；
  * 5. 纯逻辑函数零 React / DOM 依赖，全部在极速 Node 测试环境完成确定性单测。
  */
+
+import type { ReactNode } from 'react';
 
 import {
   formatPureBotName,
@@ -89,6 +91,12 @@ export interface AllBotsFolderGroup {
   readonly bots: readonly AllBotsLaneModel[];
 }
 
+/** 用于 Bot 分组归类下拉菜单的轻量文件夹选项。 */
+export interface AllBotsFolderOption {
+  readonly id: string;
+  readonly name: string;
+}
+
 /** 顶部连接状态横幅语义。 */
 export type AllBotsConnectionState = 'connected' | 'reconnecting' | 'offline';
 
@@ -137,6 +145,20 @@ export interface AllBotsCanvasProps {
     folderId: string,
     collapsed: boolean,
   ) => void;
+  /** 是否在存在至少 1 个 Bot 时保留空的用户文件夹（便于新建后立即重命名/移入 Bot；默认 `false`）。 */
+  readonly preserveEmptyFolders?: boolean;
+  /** 当前键盘焦点高亮的 Bot ID（供 `⌘↑` / `⌘↓` 焦点漫游使用）。 */
+  readonly focusedBotId?: string | null;
+  /** 可选用户文件夹列表（传入且配合 `onMoveBotToFolder` 时在 Bot 泳道头右侧呈现分组归类菜单）。 */
+  readonly folderOptions?: readonly AllBotsFolderOption[];
+  /** 重命名指定用户文件夹回调（传入时在文件夹标题行右侧呈现操作菜单）。 */
+  readonly onRenameFolder?: (folderId: string) => void;
+  /** 解散/删除指定用户文件夹回调（仅解散分组、不删除 Bot）。 */
+  readonly onDeleteFolder?: (folderId: string) => void;
+  /** 将指定 Bot 归类至目标文件夹或移回未分组（`folderId = null`）回调。 */
+  readonly onMoveBotToFolder?: (botId: string, folderId: string | null) => void;
+  /** 可选画布顶部扩展槽位（如搜索栏、快捷键提示与新建操作条，与主体内容等宽对齐）。 */
+  readonly topBar?: ReactNode;
   /** 确定性基准时间（Storybook 与单测传入，避免相对时间漂移）。 */
   readonly now?: number;
   /** 20 Bot / 100+ 会话视口懒渲染配置。 */
@@ -165,6 +187,12 @@ export interface FolderCollapsedSummary {
   readonly attentionCount: number;
   readonly previewBots: readonly AllBotsLaneModel[];
   readonly extraBotCount: number;
+}
+
+/** 原分组排序选项。 */
+export interface SortFolderGroupsOptions {
+  /** 为 `true` 时保留非未分组的空用户文件夹（默认 `false`，过滤全部空分组）。 */
+  readonly preserveEmptyFolders?: boolean;
 }
 
 function clampNonNegativeInt(value: number | null | undefined): number {
@@ -306,12 +334,14 @@ export function selectLanePreviewSessions(
  * 原分组排序与规范化：
  * - 永远保持全部 Bot 留在原分组内，绝不因 `Needs you` 抽离；
  * - 未分组（`isUngrouped === true` 或 `id === UNGROUPED_FOLDER_ID`）置顶，随后按用户文件夹 `order` 与原始顺序稳定排列；
- * - 过滤空分组（`bots.length === 0`），确保 0-Bot 空态零多余分组标题；
+ * - 默认过滤空分组（`bots.length === 0`），确保 0-Bot 空态零多余分组标题；当 `preserveEmptyFolders` 为 `true` 时保留非未分组的空用户文件夹；
  * - 对单分组内重复 `bot.id` 做防御性去重。
  */
 export function sortFolderGroups(
   groups: readonly AllBotsFolderGroup[],
+  options?: SortFolderGroupsOptions,
 ): AllBotsFolderGroup[] {
+  const preserveEmptyFolders = Boolean(options?.preserveEmptyFolders);
   const normalized: {
     readonly group: AllBotsFolderGroup;
     readonly originalIndex: number;
@@ -326,11 +356,11 @@ export function sortFolderGroups(
       seenBotIds.add(bot.id);
       uniqueBots.push(bot);
     }
-    if (uniqueBots.length === 0) {
-      return;
-    }
     const isUngrouped =
       Boolean(group.isUngrouped) || group.id === UNGROUPED_FOLDER_ID;
+    if (uniqueBots.length === 0 && (isUngrouped || !preserveEmptyFolders)) {
+      return;
+    }
     normalized.push({
       group: {
         ...group,

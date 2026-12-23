@@ -24,7 +24,7 @@ const hoursAgo = (hours: number) =>
 const DEFAULT_ATTENTION_ITEMS: readonly AllBotsAttentionShortcut[] = [
   {
     itemId: 'item-lead-settings',
-    title: '设置页改版放 12 月还是 1 月？',
+    title: '设置页导航调整放 12 月还是 1 月？',
     botId: 'bot-lead',
     botName: '主控',
     botAvatar: 'preset:lead',
@@ -118,7 +118,7 @@ const MULTI_FOLDER_GROUPS: readonly AllBotsFolderGroup[] = [
         id: 'bot-lead',
         name: '主控',
         avatar: 'preset:lead',
-        summary: '设置页改版放哪个月？',
+        summary: '设置页导航调整放哪个月？',
         updatedAt: minutesAgo(0),
         totalSessionCount: 10,
         sessions: [
@@ -128,9 +128,9 @@ const MULTI_FOLDER_GROUPS: readonly AllBotsFolderGroup[] = [
             kind: 'home',
             modelLabel: 'Sonnet 4.5',
             lastMessagePreview:
-              '查过了：设置页改版和连接器拆分会改到同一批文件，建议 12 月先发连接器拆分。',
+              '查过了：设置页导航调整和连接器拆分会改到同一批文件，建议 12 月先发连接器拆分。',
             state: 'asking',
-            pendingQuestionTitle: '设置页改版放 12 月还是 1 月？',
+            pendingQuestionTitle: '设置页导航调整放 12 月还是 1 月？',
             updatedAt: minutesAgo(1),
           },
           {
@@ -140,7 +140,7 @@ const MULTI_FOLDER_GROUPS: readonly AllBotsFolderGroup[] = [
             originWorkflowName: '定时 · 日报',
             modelLabel: 'Sonnet 4.5',
             lastMessagePreview:
-              '今日 3 个 PR 已通过白盒审查并合并到 dev，剩余 1 条等待明早确认。',
+              '今日 3 个 PR 已通过审查并合并到 dev，剩余 1 条等待明早确认。',
             state: 'quiet',
             updatedAt: minutesAgo(18),
           },
@@ -162,7 +162,7 @@ const MULTI_FOLDER_GROUPS: readonly AllBotsFolderGroup[] = [
             originBotName: '主控',
             originBotAvatar: 'preset:lead',
             lastMessagePreview:
-              '迁移指南已完成初稿，覆盖 00009 数据库升级与旧布局自动迁移注意事项。',
+              '迁移指南已完成初稿，覆盖 00009 数据库升级与工作区布局同步注意事项。',
             state: 'unread',
             updatedAt: minutesAgo(12),
           },
@@ -244,7 +244,7 @@ const MULTI_FOLDER_GROUPS: readonly AllBotsFolderGroup[] = [
             originBotName: '设计',
             originBotAvatar: 'preset:designer',
             lastMessagePreview:
-              '正在按 720 / 960 / 1280 三档断点重构 layout-math.ts 并补齐 Storybook。',
+              '正在按 720 / 960 / 1440 三档断点优化 layout-math.ts 并补齐 Storybook。',
             state: 'running',
             runningActivityLabel: '正在编辑 layout-math.ts',
             updatedAt: minutesAgo(2),
@@ -273,7 +273,7 @@ const MULTI_FOLDER_GROUPS: readonly AllBotsFolderGroup[] = [
             title: '连接器空状态',
             kind: 'project',
             lastMessagePreview:
-              '已输出 Light / Dark 双版本静态缩略图规格，待你确认默认间距。',
+              '已输出 Light / Dark 双主题静态缩略图规格，待你确认默认间距。',
             state: 'unread',
             updatedAt: minutesAgo(26),
           },
@@ -317,7 +317,7 @@ const MULTI_FOLDER_GROUPS: readonly AllBotsFolderGroup[] = [
             id: 'sess-acc-home',
             title: '主对话',
             kind: 'home',
-            lastMessagePreview: '本轮 6 组 Redesign 组件验收清单已归档。',
+            lastMessagePreview: '本轮 6 组工作台组件验收清单已归档。',
             state: 'quiet',
             updatedAt: minutesAgo(35),
           },
@@ -418,7 +418,7 @@ function buildScale20BotsData(): {
       const botId = `scale-bot-${botCounter}`;
       const botName = `工程助手 ${String(botCounter).padStart(2, '0')}`;
       const avatar = presets[botCounter % presets.length] ?? 'preset:lead';
-      const sessionCount = 5 + (botCounter % 3); // 20 bots × ~6 sessions ≈ 120 sessions
+      const sessionCount = 5 + (botCounter % 3);
       const sessions: SessionThumbnailItem[] = [];
 
       for (let s = 1; s <= sessionCount; s += 1) {
@@ -514,16 +514,16 @@ const LONG_UNBREAKABLE_GROUPS: readonly AllBotsFolderGroup[] = [
           {
             id: 'long-s-1',
             title:
-              'WebContentsViewOcclusionAndHighDPISynchronizationRegressionSuite_v2026',
+              'WebContentsViewOcclusionAndHighDPISynchronizationRegressionSuite_2026',
             kind: 'delegation',
             originBotId: 'bot-long-reviewer',
             originBotName: 'autonomous-security-and-accessibility-gatekeeper',
             originBotAvatar: 'preset:backend-reviewer',
             lastMessagePreview:
-              'VerifiedZeroHorizontalOverflowAcross1600_1280_960_720BreakpointsWithUnbreakableIdentifiersAndContinuousStrings.',
+              'VerifiedZeroHorizontalOverflowAcross1440_960_720BreakpointsWithUnbreakableIdentifiersAndContinuousStrings.',
             state: 'asking',
             pendingQuestionTitle:
-              'EnableStrictContainerResponsiveTwoColumnThresholdAt1280px?',
+              'EnableStrictContainerResponsiveTwoColumnThresholdAt1440px?',
             updatedAt: minutesAgo(3),
           },
           {
@@ -593,7 +593,7 @@ const LONG_UNBREAKABLE_ATTENTION: readonly AllBotsAttentionShortcut[] = [
     botAvatar: 'preset:lead',
     sessionId: 'long-s-1',
     sessionTitle:
-      'WebContentsViewOcclusionAndHighDPISynchronizationRegressionSuite_v2026',
+      'WebContentsViewOcclusionAndHighDPISynchronizationRegressionSuite_2026',
     waitingSince: minutesAgo(42),
   },
 ];
@@ -601,7 +601,7 @@ const LONG_UNBREAKABLE_ATTENTION: readonly AllBotsAttentionShortcut[] = [
 const SCALE_20_DATA = buildScale20BotsData();
 
 const meta = {
-  title: 'Redesign/07-AllBotsCanvas',
+  title: 'Home/AllBotsCanvas',
   component: AllBotsCanvas,
   args: {
     groups: MULTI_FOLDER_GROUPS,
@@ -709,7 +709,7 @@ function SingleBotPausedAndOfflineShowcase(args: AllBotsCanvasProps) {
         },
         {
           id: 'bot-offline-zero',
-          name: '新实验节点',
+          name: '实验节点',
           avatar: 'preset:ops',
           summary: '等待远端工作节点上线',
           paused: true,
@@ -775,7 +775,7 @@ export const Scale20Bots100SessionsVirtualized: Story = {
   },
 };
 
-type ResponsivePreset = 'all' | 1600 | 1280 | 960 | 720;
+type ResponsivePreset = 'all' | 1440 | 960 | 720;
 
 function ResponsiveWidthShowcase(
   props: AllBotsCanvasProps & { readonly initialWidth?: ResponsivePreset },
@@ -784,8 +784,8 @@ function ResponsiveWidthShowcase(
   const [selected, setSelected] = useState<ResponsivePreset>(
     props.initialWidth ?? 'all',
   );
-  const widths: readonly (1600 | 1280 | 960 | 720)[] =
-    selected === 'all' ? [1600, 1280, 960, 720] : [selected];
+  const widths: readonly (1440 | 960 | 720)[] =
+    selected === 'all' ? [1440, 960, 720] : [selected];
 
   const options: readonly {
     readonly value: ResponsivePreset;
@@ -794,12 +794,11 @@ function ResponsiveWidthShowcase(
     {
       value: 'all',
       label: pick({
-        zh: '全部四档 (1600/1280/960/720)',
-        en: 'All 4 widths (1600/1280/960/720)',
+        zh: '全部三档 (1440/960/720)',
+        en: 'All 3 widths (1440/960/720)',
       }),
     },
-    { value: 1600, label: '1600px' },
-    { value: 1280, label: '1280px' },
+    { value: 1440, label: '1440px' },
     { value: 960, label: '960px' },
     { value: 720, label: '720px' },
   ];
@@ -863,8 +862,8 @@ function ResponsiveWidthShowcase(
   );
 }
 
-/** 7. 1600 / 1280 / 960 / 720 四档宽度自适应验证，含英文超长不可断 Bot 名与会话名零溢出。 */
-export const Responsive1600_1280_960_720: Story = {
+/** 7. 1440 / 960 / 720 三档宽度自适应验证，含英文超长不可断 Bot 名与会话名零溢出。 */
+export const Responsive1440_960_720: Story = {
   args: {
     groups: LONG_UNBREAKABLE_GROUPS,
     attentionItems: LONG_UNBREAKABLE_ATTENTION,
