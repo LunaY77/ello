@@ -76,6 +76,22 @@ import { cn } from '@/utils/cn';
 
 const STACKED_BREAKPOINT_PX = 959;
 
+/**
+ * 测量与 `ResizeObserver` `contentRect.width` 及 CSS `@container` 内联尺寸严格一致的 content-box 宽度，
+ * 消除 `960–1015px` 区间首帧（border-box）与次帧（content-box）翻转 `isStackedLayout` 的布局抖动。
+ */
+function measureContentBoxWidth(element: HTMLElement): number {
+  const rectWidth = element.getBoundingClientRect().width;
+  if (rectWidth <= 0) return 0;
+  const style = window.getComputedStyle(element);
+  const horizontalInsets =
+    (Number.parseFloat(style.paddingLeft) || 0) +
+    (Number.parseFloat(style.paddingRight) || 0) +
+    (Number.parseFloat(style.borderLeftWidth) || 0) +
+    (Number.parseFloat(style.borderRightWidth) || 0);
+  return Math.max(0, rectWidth - horizontalInsets);
+}
+
 const FOCUSABLE_SELECTOR = [
   'a[href]',
   'area[href]',
@@ -394,6 +410,8 @@ export function DeckDialog({
   const titleId = useId();
   const stageRef = useRef<HTMLDivElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
+  const leftScrollBodyRef = useRef<HTMLDivElement>(null);
+  const pinnedInnerScrollRef = useRef<HTMLDivElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const wasOpenRef = useRef(false);
   const nextActionButtonRef = useRef<HTMLButtonElement>(null);
@@ -427,6 +445,8 @@ export function DeckDialog({
   } | null>(null);
   const [escBlurredNotice, setEscBlurredNotice] = useState(false);
   const [activitiesExpanded, setActivitiesExpanded] = useState(false);
+  const [leftScrollHasBottomOverflow, setLeftScrollHasBottomOverflow] =
+    useState(false);
   const [followUpWakeBot, setFollowUpWakeBot] = useState(true);
   const [followUpSubmittingByItem, setFollowUpSubmittingByItem] = useState<
     Record<string, boolean>
@@ -469,7 +489,17 @@ export function DeckDialog({
     };
   }, []);
 
-  // 监听舞台容器宽度以将单一关闭按钮 `×` 精准排入左/右顶栏 Flex 行，首帧前即完成对齐零跳动。
+  const updateLeftScrollOverflow = useCallback(() => {
+    const el = leftScrollBodyRef.current;
+    if (!el) {
+      setLeftScrollHasBottomOverflow(false);
+      return;
+    }
+    const remaining = el.scrollHeight - el.scrollTop - el.clientHeight;
+    setLeftScrollHasBottomOverflow(remaining > 2);
+  }, []);
+
+  // 监听舞台容器 content-box 宽度以将单一关闭按钮 `×` 精准排入左/右顶栏 Flex 行，首帧前即完成对齐零跳动。
   useLayoutEffect(() => {
     if (!open) return;
     const stage = stageRef.current;
@@ -481,7 +511,7 @@ export function DeckDialog({
       }
     };
 
-    updateStackedFromWidth(stage.getBoundingClientRect().width);
+    updateStackedFromWidth(measureContentBoxWidth(stage));
 
     if (typeof ResizeObserver === 'undefined') {
       return;
@@ -497,6 +527,45 @@ export function DeckDialog({
       observer.disconnect();
     };
   }, [open, currentItemId]);
+
+  // 切卡或重新打开时同步复位左栏滚区与底部决策滚区的 scrollTop，防止上一张卡滚动位置串台。
+  useLayoutEffect(() => {
+    if (!open) return;
+    if (leftScrollBodyRef.current) {
+      leftScrollBodyRef.current.scrollTop = 0;
+    }
+    if (pinnedInnerScrollRef.current) {
+      pinnedInnerScrollRef.current.scrollTop = 0;
+    }
+    updateLeftScrollOverflow();
+  }, [open, currentItemId, updateLeftScrollOverflow]);
+
+  // 监测左栏上方滚区的内容/尺寸变化，仅在下方存在剩余可滚内容时叠加柔和底部羽化遮罩。
+  const currentActivityCount = item?.activities.length ?? 0;
+  useLayoutEffect(() => {
+    if (!open) return;
+    updateLeftScrollOverflow();
+    const scrollEl = leftScrollBodyRef.current;
+    if (!scrollEl || typeof ResizeObserver === 'undefined') {
+      return;
+    }
+    const observer = new ResizeObserver(() => {
+      updateLeftScrollOverflow();
+    });
+    observer.observe(scrollEl);
+    return () => {
+      observer.disconnect();
+    };
+  }, [
+    open,
+    currentItemId,
+    activitiesExpanded,
+    currentActivityCount,
+    isStackedLayout,
+    inlineOverflowMode,
+    locale,
+    updateLeftScrollOverflow,
+  ]);
 
   const currentItemKey = currentItemId ? makeDeckDraftKey(currentItemId) : null;
   const currentFollowUpSubmitting = Boolean(
@@ -1127,7 +1196,7 @@ export function DeckDialog({
             className="ello-deck-left-pane flex flex-col"
           >
             {/* 1. 顶部固定头：Bot 头像 + 纯名 + 状态 + 等待时长 + 队列计数 + `⋯` 菜单（单栏/窄屏含 0px 对齐 `×`） */}
-            <div className="shrink-0 px-5 pt-4 pb-1.5">
+            <div className="shrink-0 px-5 pt-3.5 pb-1.5">
               <header className="flex min-w-0 items-center gap-2">
                 <BotAvatar
                   botId={item.bot.id}
@@ -1218,308 +1287,332 @@ export function DeckDialog({
               )}
             </div>
 
-            {/* 2. 上方独立滚动区：任务标题、完成标准、子任务/依赖、资源芯片与可折叠「经过」时间线 */}
-            <div
-              data-testid="deck-left-scroll-body"
-              tabIndex={0}
-              role="region"
-              aria-label={pick({
-                zh: '任务详情与经过',
-                en: 'Task details and updates',
-              })}
-              className="ello-deck-left-scroll-body flex min-w-0 flex-col px-5 pt-1.5 pb-3 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring"
-            >
-              {/* 任务标题 + 可选完成标准 */}
-              <div className="flex min-w-0 flex-col gap-1">
-                <h2
-                  id={titleId}
-                  data-testid="deck-item-title"
-                  className="text-[15px] leading-[1.38] font-semibold tracking-[-0.01em] [overflow-wrap:anywhere] break-words text-foreground"
-                >
-                  {item.title}
-                </h2>
-                {item.doneMeans && (
-                  <p
-                    data-testid="deck-done-means"
-                    className="text-[13px] leading-[1.5] [overflow-wrap:anywhere] break-words text-muted-foreground"
+            {/* 2. 上方独立滚动区：任务标题、完成标准、子任务/依赖、资源芯片与可折叠「经过」时间线（下方可滚时叠加柔和羽化遮罩） */}
+            <div className="ello-deck-left-scroll-shell relative flex min-h-0 flex-1 flex-col">
+              <div
+                ref={leftScrollBodyRef}
+                data-testid="deck-left-scroll-body"
+                data-has-bottom-overflow={
+                  leftScrollHasBottomOverflow ? 'true' : 'false'
+                }
+                tabIndex={0}
+                role="region"
+                aria-label={pick({
+                  zh: '任务详情与经过',
+                  en: 'Task details and updates',
+                })}
+                onScroll={updateLeftScrollOverflow}
+                className="ello-deck-left-scroll-body flex min-w-0 flex-col px-5 pt-1 pb-4 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring"
+              >
+                {/* 任务标题 + 可选完成标准 */}
+                <div className="flex min-w-0 flex-col gap-0.5">
+                  <h2
+                    id={titleId}
+                    data-testid="deck-item-title"
+                    className="text-[15px] leading-[1.35] font-semibold tracking-[-0.01em] [overflow-wrap:anywhere] break-words text-foreground"
                   >
-                    {item.doneMeans}
-                  </p>
+                    {item.title}
+                  </h2>
+                  {item.doneMeans && (
+                    <p
+                      data-testid="deck-done-means"
+                      className="text-[12.5px] leading-[1.45] [overflow-wrap:anywhere] break-words text-muted-foreground"
+                    >
+                      {item.doneMeans}
+                    </p>
+                  )}
+                </div>
+
+                {/* 3. 子任务与依赖清单（位于「经过」上方，点击无缝切卡） */}
+                {(hasSubtasks || hasDependencies) && (
+                  <div
+                    data-testid="deck-relations-section"
+                    className="mt-2.5 flex min-w-0 flex-col gap-1.5 border-t border-border-subtle pt-2.5"
+                  >
+                    {hasSubtasks && item.subtasks && (
+                      <div className="flex min-w-0 flex-col gap-0.5">
+                        <div className="text-[11px] font-medium text-muted-foreground">
+                          {pick({ zh: '子任务', en: 'Subtasks' })}
+                        </div>
+                        <div className="flex min-w-0 flex-col gap-0.5">
+                          {item.subtasks.map((sub) => {
+                            const targetId = sub.targetItemId ?? sub.id;
+                            const ownerPure = sub.ownerBotName
+                              ? stripLeadingAtPrefix(sub.ownerBotName)
+                              : null;
+                            return (
+                              <button
+                                key={sub.id}
+                                type="button"
+                                data-testid={`deck-subtask-${sub.id}`}
+                                onClick={() => {
+                                  onSelectItem?.(targetId);
+                                }}
+                                className="ello-press-subtle flex min-h-[26px] w-full min-w-0 cursor-pointer items-center gap-2 rounded-[7px] px-1.5 py-0.5 text-left text-[12.5px] text-foreground transition-colors hover:bg-paper-inset focus-visible:outline-2 focus-visible:outline-ring"
+                              >
+                                <DeckItemStatusIcon status={sub.status} />
+                                <span className="min-w-0 flex-1 [overflow-wrap:anywhere] break-words">
+                                  {sub.title}
+                                </span>
+                                {ownerPure && (
+                                  <span className="shrink-0 text-[11px] text-muted-foreground">
+                                    {ownerPure}
+                                  </span>
+                                )}
+                                <ChevronRight
+                                  aria-hidden
+                                  className="size-3 shrink-0 text-muted-foreground"
+                                />
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {hasDependencies && item.dependencies && (
+                      <div className="flex min-w-0 flex-col gap-0.5">
+                        <div className="text-[11px] font-medium text-muted-foreground">
+                          {pick({ zh: '依赖', en: 'Dependencies' })}
+                        </div>
+                        <div className="flex min-w-0 flex-col gap-0.5">
+                          {item.dependencies.map((dep) => {
+                            const targetId = dep.targetItemId ?? dep.id;
+                            const relationLabel =
+                              dep.relation === 'blocked_by'
+                                ? pick({ zh: '等待前置', en: 'Blocked by' })
+                                : pick({ zh: '阻塞后续', en: 'Blocks' });
+                            return (
+                              <button
+                                key={dep.id}
+                                type="button"
+                                data-testid={`deck-dependency-${dep.id}`}
+                                onClick={() => {
+                                  onSelectItem?.(targetId);
+                                }}
+                                className="ello-press-subtle flex min-h-[26px] w-full min-w-0 cursor-pointer items-center gap-2 rounded-[7px] px-1.5 py-0.5 text-left text-[12.5px] text-foreground transition-colors hover:bg-paper-inset focus-visible:outline-2 focus-visible:outline-ring"
+                              >
+                                <DeckItemStatusIcon status={dep.status} />
+                                <span className="shrink-0 rounded-[4px] bg-paper-inset px-1.5 py-0.5 text-[10.5px] font-medium text-muted-foreground">
+                                  {relationLabel}
+                                </span>
+                                <span className="min-w-0 flex-1 [overflow-wrap:anywhere] break-words">
+                                  {dep.title}
+                                </span>
+                                <ChevronRight
+                                  aria-hidden
+                                  className="size-3 shrink-0 text-muted-foreground"
+                                />
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* 4. 相关文件 / PR / Swarm / Honest Relay 紧凑芯片（中性 bg-paper-inset，零大面积彩底） */}
+                {(hasAttachments || hasSwarmLinks) && (
+                  <div
+                    data-testid="deck-resources-section"
+                    className="mt-2 flex flex-wrap items-center gap-1.5"
+                  >
+                    {item.attachments?.map((att) => (
+                      <button
+                        key={att.id}
+                        type="button"
+                        data-testid={`deck-attachment-chip-${att.id}`}
+                        title={
+                          att.meta ? `${att.name} · ${att.meta}` : att.name
+                        }
+                        onClick={() => {
+                          onOpenAttachment?.(att);
+                        }}
+                        className="ello-press-subtle inline-flex h-[22px] max-w-full cursor-pointer items-center gap-1.5 rounded-[6px] border border-[var(--deck-inset-border)] bg-paper-inset px-2 text-[11.5px] text-foreground transition-colors hover:bg-foreground/[0.06] focus-visible:outline-2 focus-visible:outline-ring"
+                      >
+                        <DeckAttachmentIcon kind={att.kind} />
+                        <span className="min-w-0 truncate">{att.name}</span>
+                        {att.meta && (
+                          <span className="shrink-0 text-muted-foreground">
+                            {att.meta}
+                          </span>
+                        )}
+                        {att.statusLabel && (
+                          <span className="shrink-0 text-[11px] font-medium text-muted-foreground">
+                            {att.statusLabel}
+                          </span>
+                        )}
+                      </button>
+                    ))}
+
+                    {item.swarmLinks?.map((link) => {
+                      const workerPure = stripLeadingAtPrefix(link.workerName);
+                      return (
+                        <button
+                          key={link.id}
+                          type="button"
+                          data-testid={`deck-swarm-chip-${link.id}`}
+                          title={
+                            link.summary
+                              ? `${workerPure}: ${link.label} · ${link.summary}`
+                              : `${workerPure}: ${link.label}`
+                          }
+                          onClick={() => {
+                            if (onOpenSwarmLink) {
+                              onOpenSwarmLink(link);
+                            } else if (link.targetItemId) {
+                              onSelectItem?.(link.targetItemId);
+                            }
+                          }}
+                          className="ello-press-subtle inline-flex h-[22px] max-w-full cursor-pointer items-center gap-1.5 rounded-[6px] border border-[var(--deck-inset-border)] bg-paper-inset px-2 text-[11.5px] text-foreground transition-colors hover:bg-foreground/[0.06] focus-visible:outline-2 focus-visible:outline-ring"
+                        >
+                          <span
+                            aria-hidden
+                            className={cn(
+                              'size-1.5 shrink-0 rounded-full',
+                              getSwarmStateDotClass(link.state),
+                            )}
+                          />
+                          <span className="shrink-0 font-medium">
+                            {workerPure}
+                          </span>
+                          <span className="min-w-0 truncate text-muted-foreground">
+                            {link.label}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* 5. 可点击「经过（Activity）」时间线：默认折起更早记录仅显近 4 条，严格校验 reachable 与同会话 */}
+                {item.activities.length > 0 && (
+                  <div
+                    data-testid="deck-activity-list"
+                    data-activities-expanded={
+                      activitiesExpanded ? 'true' : 'false'
+                    }
+                    className="mt-2.5 flex min-w-0 flex-col gap-0.5 border-t border-border-subtle pt-2.5"
+                  >
+                    {activitySlice.isCollapsible && (
+                      <button
+                        type="button"
+                        data-testid="deck-activity-expand-toggle"
+                        aria-expanded={activitiesExpanded}
+                        onClick={() => {
+                          setActivitiesExpanded((prev) => !prev);
+                        }}
+                        className="ello-press-subtle mb-0.5 inline-flex h-[24px] w-fit cursor-pointer items-center gap-1.5 rounded-[6px] border border-[var(--deck-inset-border)] bg-paper-inset px-2 text-[11.5px] font-medium text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                      >
+                        {activitiesExpanded ? (
+                          <ChevronUp aria-hidden className="size-3 shrink-0" />
+                        ) : (
+                          <ChevronDown
+                            aria-hidden
+                            className="size-3 shrink-0"
+                          />
+                        )}
+                        <span>
+                          {activitiesExpanded
+                            ? pick({
+                                zh: '收起更早经过',
+                                en: 'Show fewer updates',
+                              })
+                            : pick({
+                                zh: `展开更早 ${activitySlice.hiddenCount} 条经过`,
+                                en:
+                                  activitySlice.hiddenCount === 1
+                                    ? 'Show 1 earlier update'
+                                    : `Show ${activitySlice.hiddenCount} earlier updates`,
+                              })}
+                        </span>
+                      </button>
+                    )}
+
+                    {activitySlice.visibleActivities.map((entry) => {
+                      const clickable = Boolean(
+                        hasRightPane &&
+                        entry.source?.reachable &&
+                        excerptSessionId &&
+                        entry.source.sessionId === excerptSessionId,
+                      );
+                      const rowContent = (
+                        <>
+                          <ActivityLeadingGlyph entry={entry} />
+                          <span className="min-w-0 flex-1 text-[12.5px] leading-[1.46] [overflow-wrap:anywhere] break-words text-foreground">
+                            {entry.metaBadge && (
+                              <span className="mr-1.5 inline-flex h-[18px] items-center rounded-[4px] bg-paper-inset px-1.5 align-middle text-[10.5px] font-medium text-muted-foreground">
+                                {entry.metaBadge}
+                              </span>
+                            )}
+                            {entry.text}
+                          </span>
+                          <time className="shrink-0 font-mono text-[11px] whitespace-nowrap text-muted-foreground tabular-nums">
+                            {entry.timestampLabel}
+                          </time>
+                        </>
+                      );
+
+                      if (clickable && entry.source) {
+                        const sourceAnchor = entry.source;
+                        return (
+                          <button
+                            key={entry.id}
+                            type="button"
+                            data-testid={`deck-activity-${entry.id}`}
+                            data-activity-anchored="true"
+                            title={pick({
+                              zh: '在右栏定位原话',
+                              en: 'Highlight in transcript',
+                            })}
+                            onClick={() => {
+                              setHighlightState((prev) => ({
+                                anchor: sourceAnchor,
+                                nonce: (prev?.nonce ?? 0) + 1,
+                              }));
+                            }}
+                            className="ello-press-subtle -mx-1.5 flex w-[calc(100%+12px)] min-w-0 cursor-pointer items-start gap-2 rounded-[8px] px-1.5 py-1 text-left transition-colors hover:bg-paper-inset focus-visible:outline-2 focus-visible:outline-ring"
+                          >
+                            {rowContent}
+                          </button>
+                        );
+                      }
+
+                      return (
+                        <div
+                          key={entry.id}
+                          data-testid={`deck-activity-${entry.id}`}
+                          data-activity-anchored="false"
+                          className="flex min-w-0 items-start gap-2 py-1 text-muted-foreground"
+                        >
+                          {rowContent}
+                        </div>
+                      );
+                    })}
+                  </div>
                 )}
               </div>
 
-              {/* 3. 子任务与依赖清单（位于「经过」上方，点击无缝切卡） */}
-              {(hasSubtasks || hasDependencies) && (
+              {leftScrollHasBottomOverflow && (
                 <div
-                  data-testid="deck-relations-section"
-                  className="mt-3.5 flex min-w-0 flex-col gap-2 border-t border-border-subtle pt-3"
-                >
-                  {hasSubtasks && item.subtasks && (
-                    <div className="flex min-w-0 flex-col gap-1">
-                      <div className="text-[11.5px] font-medium text-muted-foreground">
-                        {pick({ zh: '子任务', en: 'Subtasks' })}
-                      </div>
-                      <div className="flex min-w-0 flex-col gap-0.5">
-                        {item.subtasks.map((sub) => {
-                          const targetId = sub.targetItemId ?? sub.id;
-                          const ownerPure = sub.ownerBotName
-                            ? stripLeadingAtPrefix(sub.ownerBotName)
-                            : null;
-                          return (
-                            <button
-                              key={sub.id}
-                              type="button"
-                              data-testid={`deck-subtask-${sub.id}`}
-                              onClick={() => {
-                                onSelectItem?.(targetId);
-                              }}
-                              className="ello-press-subtle flex min-h-[28px] w-full min-w-0 cursor-pointer items-center gap-2 rounded-[7px] px-2 py-1 text-left text-[12.5px] text-foreground transition-colors hover:bg-paper-inset focus-visible:outline-2 focus-visible:outline-ring"
-                            >
-                              <DeckItemStatusIcon status={sub.status} />
-                              <span className="min-w-0 flex-1 [overflow-wrap:anywhere] break-words">
-                                {sub.title}
-                              </span>
-                              {ownerPure && (
-                                <span className="shrink-0 text-[11px] text-muted-foreground">
-                                  {ownerPure}
-                                </span>
-                              )}
-                              <ChevronRight
-                                aria-hidden
-                                className="size-3 shrink-0 text-muted-foreground"
-                              />
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-
-                  {hasDependencies && item.dependencies && (
-                    <div className="flex min-w-0 flex-col gap-1">
-                      <div className="text-[11.5px] font-medium text-muted-foreground">
-                        {pick({ zh: '依赖', en: 'Dependencies' })}
-                      </div>
-                      <div className="flex min-w-0 flex-col gap-0.5">
-                        {item.dependencies.map((dep) => {
-                          const targetId = dep.targetItemId ?? dep.id;
-                          const relationLabel =
-                            dep.relation === 'blocked_by'
-                              ? pick({ zh: '等待前置', en: 'Blocked by' })
-                              : pick({ zh: '阻塞后续', en: 'Blocks' });
-                          return (
-                            <button
-                              key={dep.id}
-                              type="button"
-                              data-testid={`deck-dependency-${dep.id}`}
-                              onClick={() => {
-                                onSelectItem?.(targetId);
-                              }}
-                              className="ello-press-subtle flex min-h-[28px] w-full min-w-0 cursor-pointer items-center gap-2 rounded-[7px] px-2 py-1 text-left text-[12.5px] text-foreground transition-colors hover:bg-paper-inset focus-visible:outline-2 focus-visible:outline-ring"
-                            >
-                              <DeckItemStatusIcon status={dep.status} />
-                              <span className="shrink-0 rounded-[4px] bg-paper-inset px-1.5 py-0.5 text-[10.5px] font-medium text-muted-foreground">
-                                {relationLabel}
-                              </span>
-                              <span className="min-w-0 flex-1 [overflow-wrap:anywhere] break-words">
-                                {dep.title}
-                              </span>
-                              <ChevronRight
-                                aria-hidden
-                                className="size-3 shrink-0 text-muted-foreground"
-                              />
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* 4. 相关文件 / PR / Swarm / Honest Relay 紧凑芯片（中性 bg-paper-inset，零大面积彩底） */}
-              {(hasAttachments || hasSwarmLinks) && (
-                <div
-                  data-testid="deck-resources-section"
-                  className="mt-3 flex flex-wrap items-center gap-1.5"
-                >
-                  {item.attachments?.map((att) => (
-                    <button
-                      key={att.id}
-                      type="button"
-                      data-testid={`deck-attachment-chip-${att.id}`}
-                      title={att.meta ? `${att.name} · ${att.meta}` : att.name}
-                      onClick={() => {
-                        onOpenAttachment?.(att);
-                      }}
-                      className="ello-press-subtle inline-flex h-[24px] max-w-full cursor-pointer items-center gap-1.5 rounded-[6px] border border-[var(--deck-inset-border)] bg-paper-inset px-2 text-[11.5px] text-foreground transition-colors hover:bg-foreground/[0.06] focus-visible:outline-2 focus-visible:outline-ring"
-                    >
-                      <DeckAttachmentIcon kind={att.kind} />
-                      <span className="min-w-0 truncate">{att.name}</span>
-                      {att.meta && (
-                        <span className="shrink-0 text-muted-foreground">
-                          {att.meta}
-                        </span>
-                      )}
-                      {att.statusLabel && (
-                        <span className="shrink-0 text-[11px] font-medium text-muted-foreground">
-                          {att.statusLabel}
-                        </span>
-                      )}
-                    </button>
-                  ))}
-
-                  {item.swarmLinks?.map((link) => {
-                    const workerPure = stripLeadingAtPrefix(link.workerName);
-                    return (
-                      <button
-                        key={link.id}
-                        type="button"
-                        data-testid={`deck-swarm-chip-${link.id}`}
-                        title={
-                          link.summary
-                            ? `${workerPure}: ${link.label} · ${link.summary}`
-                            : `${workerPure}: ${link.label}`
-                        }
-                        onClick={() => {
-                          if (onOpenSwarmLink) {
-                            onOpenSwarmLink(link);
-                          } else if (link.targetItemId) {
-                            onSelectItem?.(link.targetItemId);
-                          }
-                        }}
-                        className="ello-press-subtle inline-flex h-[24px] max-w-full cursor-pointer items-center gap-1.5 rounded-[6px] border border-[var(--deck-inset-border)] bg-paper-inset px-2 text-[11.5px] text-foreground transition-colors hover:bg-foreground/[0.06] focus-visible:outline-2 focus-visible:outline-ring"
-                      >
-                        <span
-                          aria-hidden
-                          className={cn(
-                            'size-1.5 shrink-0 rounded-full',
-                            getSwarmStateDotClass(link.state),
-                          )}
-                        />
-                        <span className="shrink-0 font-medium">
-                          {workerPure}
-                        </span>
-                        <span className="min-w-0 truncate text-muted-foreground">
-                          {link.label}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-
-              {/* 5. 可点击「经过（Activity）」时间线：默认折起更早记录仅显近 4 条，严格校验 reachable 与同会话 */}
-              {item.activities.length > 0 && (
-                <div
-                  data-testid="deck-activity-list"
-                  data-activities-expanded={
-                    activitiesExpanded ? 'true' : 'false'
-                  }
-                  className="mt-3.5 flex min-w-0 flex-col gap-0.5 border-t border-border-subtle pt-3"
-                >
-                  {activitySlice.isCollapsible && (
-                    <button
-                      type="button"
-                      data-testid="deck-activity-expand-toggle"
-                      aria-expanded={activitiesExpanded}
-                      onClick={() => {
-                        setActivitiesExpanded((prev) => !prev);
-                      }}
-                      className="ello-press-subtle mb-1 inline-flex h-[26px] w-fit cursor-pointer items-center gap-1.5 rounded-[6px] border border-[var(--deck-inset-border)] bg-paper-inset px-2 text-[11.5px] font-medium text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-                    >
-                      {activitiesExpanded ? (
-                        <ChevronUp aria-hidden className="size-3 shrink-0" />
-                      ) : (
-                        <ChevronDown aria-hidden className="size-3 shrink-0" />
-                      )}
-                      <span>
-                        {activitiesExpanded
-                          ? pick({
-                              zh: '收起更早经过',
-                              en: 'Show fewer updates',
-                            })
-                          : pick({
-                              zh: `展开更早 ${activitySlice.hiddenCount} 条经过`,
-                              en:
-                                activitySlice.hiddenCount === 1
-                                  ? 'Show 1 earlier update'
-                                  : `Show ${activitySlice.hiddenCount} earlier updates`,
-                            })}
-                      </span>
-                    </button>
-                  )}
-
-                  {activitySlice.visibleActivities.map((entry) => {
-                    const clickable = Boolean(
-                      hasRightPane &&
-                      entry.source?.reachable &&
-                      excerptSessionId &&
-                      entry.source.sessionId === excerptSessionId,
-                    );
-                    const rowContent = (
-                      <>
-                        <ActivityLeadingGlyph entry={entry} />
-                        <span className="min-w-0 flex-1 text-[12.5px] leading-[1.48] [overflow-wrap:anywhere] break-words text-foreground">
-                          {entry.metaBadge && (
-                            <span className="mr-1.5 inline-flex h-[18px] items-center rounded-[4px] bg-paper-inset px-1.5 align-middle text-[10.5px] font-medium text-muted-foreground">
-                              {entry.metaBadge}
-                            </span>
-                          )}
-                          {entry.text}
-                        </span>
-                        <time className="shrink-0 font-mono text-[11px] whitespace-nowrap text-muted-foreground tabular-nums">
-                          {entry.timestampLabel}
-                        </time>
-                      </>
-                    );
-
-                    if (clickable && entry.source) {
-                      const sourceAnchor = entry.source;
-                      return (
-                        <button
-                          key={entry.id}
-                          type="button"
-                          data-testid={`deck-activity-${entry.id}`}
-                          data-activity-anchored="true"
-                          title={pick({
-                            zh: '在右栏定位原话',
-                            en: 'Highlight in transcript',
-                          })}
-                          onClick={() => {
-                            setHighlightState((prev) => ({
-                              anchor: sourceAnchor,
-                              nonce: (prev?.nonce ?? 0) + 1,
-                            }));
-                          }}
-                          className="ello-press-subtle -mx-1.5 flex w-[calc(100%+12px)] min-w-0 cursor-pointer items-start gap-2 rounded-[8px] px-1.5 py-1.5 text-left transition-colors hover:bg-paper-inset focus-visible:outline-2 focus-visible:outline-ring"
-                        >
-                          {rowContent}
-                        </button>
-                      );
-                    }
-
-                    return (
-                      <div
-                        key={entry.id}
-                        data-testid={`deck-activity-${entry.id}`}
-                        data-activity-anchored="false"
-                        className="flex min-w-0 items-start gap-2 py-1.5 text-muted-foreground"
-                      >
-                        {rowContent}
-                      </div>
-                    );
-                  })}
-                </div>
+                  aria-hidden="true"
+                  data-testid="deck-left-scroll-fade"
+                  className="ello-deck-scroll-fade pointer-events-none absolute inset-x-0 bottom-0 h-7"
+                />
               )}
             </div>
 
-            {/* 3. 底部固定贴底区：始终锁定决策/续说交互与队列导航；极端高决策表单独立内部滚动不挤爆上栏 */}
+            {/* 3. 底部固定贴底区：始终锁定决策/续说交互与队列导航；极端高决策表单仅内滚选项区，不裁切琥珀底边与主提交栏 */}
             <div
               data-testid="deck-left-pinned-bottom"
-              className="ello-deck-left-pinned-bottom flex min-w-0 flex-col border-t border-border-subtle bg-paper px-5 pt-2.5 pb-3.5"
+              className="ello-deck-left-pinned-bottom flex min-w-0 flex-col border-t border-border-subtle bg-paper px-5 pt-2.5 pb-3"
             >
-              <div className="min-h-0 flex-1 overflow-y-auto">
+              <div
+                ref={pinnedInnerScrollRef}
+                data-testid="deck-left-pinned-scroll"
+                className="flex min-h-0 flex-1 flex-col overflow-y-auto"
+              >
                 {/* 6. 决策 / 续说交互区 */}
                 {showQuestionBlock && item.question ? (
                   <div
@@ -1528,7 +1621,7 @@ export function DeckDialog({
                       isConflictResolved ? 'true' : 'false'
                     }
                     className={cn(
-                      'overflow-hidden rounded-[12px] border bg-paper p-3',
+                      'ello-deck-decision-zone flex min-h-0 flex-1 flex-col overflow-hidden rounded-[12px] border bg-paper p-2.5',
                       isConflictResolved
                         ? 'border-border'
                         : 'border-[color-mix(in_srgb,var(--warning-dot)_38%,var(--border))] dark:border-[color-mix(in_srgb,var(--warning-dot)_34%,var(--border))]',
@@ -1536,7 +1629,7 @@ export function DeckDialog({
                   >
                     <div
                       data-testid="deck-question-prompt"
-                      className="mb-2.5 text-[13.5px] leading-[1.4] font-semibold [overflow-wrap:anywhere] break-words text-foreground"
+                      className="mb-2 shrink-0 text-[13.5px] leading-[1.4] font-semibold [overflow-wrap:anywhere] break-words text-foreground"
                     >
                       {item.question.prompt}
                     </div>

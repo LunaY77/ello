@@ -1,14 +1,14 @@
 /**
  * 「一叠（Deck）」右栏只读原话窗口专用轻量安全 Markdown 纯 AST 解析器：
  * - 零 HTML 拼接、零 `dangerouslySetInnerHTML`，输出纯结构化块级/行内节点供 React 安全渲染；
- * - 覆盖 `#`–`######` 标题、普通段落、无序/有序列表、引用块、围栏代码块、紧凑 GFM 表格与行内加粗/代码；
- * - 健壮性铁律：绝不静默丢弃 `####` 四级标题、`#tag` 标签行、非表格普通 `|` 文本行或未闭合围栏代码块，
- *   仅在合法 `^#{1,6}\s+\S` 标题与合法带分隔行（`|---|`）的表格处断段。
+ * - 覆盖 `#`–`######` 标题、普通段落、无序/有序列表、引用块、围栏代码块、紧凑 GFM 表格与行内加粗/代码（支持加粗内嵌行内代码）；
+ * - 健壮性铁律：全程 $O(N)$ 线性扫描消除回溯型 ReDoS；绝不静默丢弃 `####` 四级标题、`#tag` 标签行、
+ *   非表格普通 `|` 文本行或未闭合围栏代码块，仅在合法 `^#{1,6}\s+\S` 标题与合法带分隔行（`|---|`）的表格处断段。
  */
 
 export type DeckMarkdownInlineNode =
   | { type: 'text'; value: string }
-  | { type: 'strong'; value: string }
+  | { type: 'strong'; children: DeckMarkdownInlineNode[] }
   | { type: 'code'; value: string };
 
 export type DeckMarkdownTableAlignment = 'left' | 'center' | 'right';
@@ -62,6 +62,38 @@ function toHeadingLevel(count: number): DeckMarkdownHeadingLevel {
   return 6;
 }
 
+function isWhitespaceChar(ch: string | undefined): boolean {
+  return ch !== undefined && ch.trim().length === 0;
+}
+
+/**
+ * 纯线性 $O(N)$ 反向扫描剥离 ATX 标题尾部可选的 ` ###` 闭合井号：
+ * - 彻底杜绝 `\s+#+\s*$` 在超长尾随空白行上的 $O(N^2)$ 正则回溯；
+ * - 仅当尾部 `#` 前紧邻空白字符时剥离，保留 `### C#` 中的有效 `#`。
+ */
+function stripTrailingAtxHashes(raw: string): string {
+  let end = raw.length;
+  while (end > 0 && isWhitespaceChar(raw[end - 1])) {
+    end -= 1;
+  }
+  let hashStart = end;
+  while (hashStart > 0 && raw[hashStart - 1] === '#') {
+    hashStart -= 1;
+  }
+  if (
+    hashStart < end &&
+    hashStart > 0 &&
+    isWhitespaceChar(raw[hashStart - 1])
+  ) {
+    let trimmedEnd = hashStart;
+    while (trimmedEnd > 0 && isWhitespaceChar(raw[trimmedEnd - 1])) {
+      trimmedEnd -= 1;
+    }
+    return raw.slice(0, trimmedEnd).trimStart();
+  }
+  return raw.slice(0, end).trimStart();
+}
+
 /** 识别合法围栏代码块起始行（反引号围栏的 info string 不允许含反引号，防止误把单行内联代码当围栏）。 */
 function matchFenceOpen(
   line: string,
@@ -98,7 +130,7 @@ function matchHeadingLine(
 ): { level: DeckMarkdownHeadingLevel; text: string } | null {
   const match = ATX_HEADING_RE.exec(line);
   if (!match?.[1] || !match[2]) return null;
-  const cleaned = match[2].replace(/\s+#+\s*$/, '').trim();
+  const cleaned = stripTrailingAtxHashes(match[2]);
   if (cleaned.length === 0) return null;
   return {
     level: toHeadingLevel(match[1].length),
@@ -207,7 +239,7 @@ function matchTableStart(
   return { headerCells, alignments };
 }
 
-/** 判断指定行是否开启了一个新块级结构（用于段落与表格体终止边界判定）。 */
+/** 判断指定行是否开启了一个新块级结构（用于段落、表格体与列表续行的统一终止边界判定）。 */
 function isBlockBoundaryLine(lines: readonly string[], index: number): boolean {
   const line = lines[index];
   if (line === undefined) return true;
@@ -221,9 +253,92 @@ function isBlockBoundaryLine(lines: readonly string[], index: number): boolean {
 }
 
 /**
+ * 从 `fromIndex` 线性扫描与外层 `**` 配对的闭合 `**`：
+ * - 遇到合法行内代码段（`` `...` ``）时整体跳过，保证反引号内的 `**` 绝不提前截断加粗；
+ * - 遇到空反引号对（`` `` ``）时成对跳过，避免半截消费导致极性反转。
+ */
+function findClosingBold(input: string, fromIndex: number): number {
+  let cursor = fromIndex;
+  let hasMoreTicks = true;
+
+  while (cursor < input.length) {
+    const ch = input[cursor];
+    if (ch === '`') {
+      if (hasMoreTicks) {
+        const closeTick = input.indexOf('`', cursor + 1);
+        if (closeTick === cursor + 1) {
+          cursor += 2;
+          continue;
+        }
+        if (closeTick > cursor + 1) {
+          cursor = closeTick + 1;
+          continue;
+        }
+        hasMoreTicks = false;
+      }
+      cursor += 1;
+      continue;
+    }
+    if (ch === '*' && input[cursor + 1] === '*') {
+      return cursor;
+    }
+    cursor += 1;
+  }
+  return -1;
+}
+
+/** 解析加粗内部的行内代码段（支持 `**run \`go test\` now**` 与 `**foo \`a ** b\` bar**`）。 */
+function parseBoldChildren(inner: string): DeckMarkdownInlineNode[] {
+  const children: DeckMarkdownInlineNode[] = [];
+  let plain = '';
+  let cursor = 0;
+  let hasMoreTicks = true;
+
+  const flush = () => {
+    if (plain.length > 0) {
+      children.push({ type: 'text', value: plain });
+      plain = '';
+    }
+  };
+
+  while (cursor < inner.length) {
+    const ch = inner[cursor];
+    if (ch === '`') {
+      if (hasMoreTicks) {
+        const closeTick = inner.indexOf('`', cursor + 1);
+        if (closeTick === cursor + 1) {
+          plain += '``';
+          cursor += 2;
+          continue;
+        }
+        if (closeTick > cursor + 1) {
+          flush();
+          children.push({
+            type: 'code',
+            value: inner.slice(cursor + 1, closeTick),
+          });
+          cursor = closeTick + 1;
+          continue;
+        }
+        hasMoreTicks = false;
+      }
+      plain += '`';
+      cursor += 1;
+      continue;
+    }
+    plain += ch ?? '';
+    cursor += 1;
+  }
+
+  flush();
+  return children;
+}
+
+/**
  * 解析轻量行内 Markdown（`**加粗**` 与 `` `行内代码` ``）：
- * - 行内代码优先级高于加粗，反引号内部的 `**` 保持原文；
- * - 未闭合的 `**` 或 `` ` `` 按纯文本保留，绝不吞字或丢字符。
+ * - 行内代码优先级严格高于加粗，反引号内部的 `**` 既不提前闭合外层加粗也不被解析为加粗；
+ * - 加粗内部支持递归解析行内代码（如 `**run \`go test\` now**`）；
+ * - 空定界符（`` `` `` / `****`）成对原样保留且绝不污染后续样式，未闭合定界符按纯文本保留零丢字。
  */
 export function parseDeckInlineMarkdown(
   input: string,
@@ -233,6 +348,8 @@ export function parseDeckInlineMarkdown(
   const nodes: DeckMarkdownInlineNode[] = [];
   let plainBuffer = '';
   let index = 0;
+  let hasMoreTicks = true;
+  let hasMoreBold = true;
 
   const flushPlain = () => {
     if (plainBuffer.length > 0) {
@@ -245,31 +362,48 @@ export function parseDeckInlineMarkdown(
     const ch = input[index];
 
     if (ch === '`') {
-      const closeIndex = input.indexOf('`', index + 1);
-      if (closeIndex > index + 1) {
-        flushPlain();
-        nodes.push({
-          type: 'code',
-          value: input.slice(index + 1, closeIndex),
-        });
-        index = closeIndex + 1;
-        continue;
+      if (hasMoreTicks) {
+        const closeIndex = input.indexOf('`', index + 1);
+        if (closeIndex === index + 1) {
+          plainBuffer += '``';
+          index += 2;
+          continue;
+        }
+        if (closeIndex > index + 1) {
+          flushPlain();
+          nodes.push({
+            type: 'code',
+            value: input.slice(index + 1, closeIndex),
+          });
+          index = closeIndex + 1;
+          continue;
+        }
+        hasMoreTicks = false;
       }
-      plainBuffer += ch;
+      plainBuffer += '`';
       index += 1;
       continue;
     }
 
     if (ch === '*' && input[index + 1] === '*') {
-      const closeIndex = input.indexOf('**', index + 2);
-      if (closeIndex > index + 2) {
-        flushPlain();
-        nodes.push({
-          type: 'strong',
-          value: input.slice(index + 2, closeIndex),
-        });
-        index = closeIndex + 2;
-        continue;
+      if (hasMoreBold) {
+        const closeIndex = findClosingBold(input, index + 2);
+        if (closeIndex === index + 2) {
+          plainBuffer += '****';
+          index += 4;
+          continue;
+        }
+        if (closeIndex > index + 2) {
+          flushPlain();
+          const inner = input.slice(index + 2, closeIndex);
+          nodes.push({
+            type: 'strong',
+            children: parseBoldChildren(inner),
+          });
+          index = closeIndex + 2;
+          continue;
+        }
+        hasMoreBold = false;
       }
       plainBuffer += '**';
       index += 2;
@@ -339,22 +473,17 @@ export function parseDeckMarkdown(source: string): DeckMarkdownBlock[] {
       continue;
     }
 
-    // 3. 合法带分隔行的 GFM 紧凑表格（非表格 `|` 行绝不误拆）
+    // 3. 合法带分隔行的 GFM 紧凑表格（复用统一块边界守卫，绝不吞并紧邻列表或第二张表格）
     const tableStart = matchTableStart(lines, i);
     if (tableStart) {
       const colCount = tableStart.headerCells.length;
       const rows: DeckMarkdownInlineNode[][][] = [];
       i += 2;
       while (i < lines.length) {
-        const rowLine = lines[i] ?? '';
-        if (rowLine.trim().length === 0) break;
-        if (
-          matchFenceOpen(rowLine) !== null ||
-          matchHeadingLine(rowLine) !== null ||
-          BLOCKQUOTE_RE.test(rowLine)
-        ) {
+        if (isBlockBoundaryLine(lines, i)) {
           break;
         }
+        const rowLine = lines[i] ?? '';
         const rawCells = splitTableRowCells(rowLine);
         if (!rawCells) break;
 

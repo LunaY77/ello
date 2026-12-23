@@ -434,7 +434,9 @@ describe('Redesign/05-Deck pure queue, draft, and anchor logic', () => {
       expect(table.headers).toHaveLength(3);
       expect(table.rows).toHaveLength(3);
       // Row 0 keeps inline code with `|` and unescapes `\|`
-      expect(table.rows[0]?.[0]).toEqual([{ type: 'strong', value: 'Go' }]);
+      expect(table.rows[0]?.[0]).toEqual([
+        { type: 'strong', children: [{ type: 'text', value: 'Go' }] },
+      ]);
       expect(table.rows[0]?.[1]).toEqual([{ type: 'code', value: 'a | b' }]);
       expect(table.rows[0]?.[2]).toEqual([
         { type: 'text', value: 'escaped | pipe' },
@@ -486,7 +488,7 @@ describe('Redesign/05-Deck pure queue, draft, and anchor logic', () => {
         lines: [
           [
             { type: 'text', value: 'First ' },
-            { type: 'strong', value: 'quoted' },
+            { type: 'strong', children: [{ type: 'text', value: 'quoted' }] },
             { type: 'text', value: ' line' },
           ],
           [
@@ -520,7 +522,7 @@ describe('Redesign/05-Deck pure queue, draft, and anchor logic', () => {
         '**bold** and `**literal**` and **unclosed and `tick and <script>x</script>',
       ),
     ).toEqual([
-      { type: 'strong', value: 'bold' },
+      { type: 'strong', children: [{ type: 'text', value: 'bold' }] },
       { type: 'text', value: ' and ' },
       { type: 'code', value: '**literal**' },
       {
@@ -528,5 +530,114 @@ describe('Redesign/05-Deck pure queue, draft, and anchor logic', () => {
         value: ' and **unclosed and `tick and <script>x</script>',
       },
     ]);
+  });
+
+  it('guarantees linear O(N) heading parsing, safe empty/nested inline delimiters, and strict table body boundaries (P1-1/2/3)', () => {
+    // P1-1: 50k trailing spaces on an ATX heading must complete in linear time (zero regex ReDoS)
+    const hugeTrailingSpaces = `# Benchmark${' '.repeat(50_000)}`;
+    const hugeClosedHashes = `## Heading${' '.repeat(50_000)}###   `;
+    const start = performance.now();
+    const res1 = parseDeckMarkdown(hugeTrailingSpaces);
+    const res2 = parseDeckMarkdown(hugeClosedHashes);
+    const elapsedMs = performance.now() - start;
+
+    expect(res1).toEqual([
+      {
+        type: 'heading',
+        level: 1,
+        inlines: [{ type: 'text', value: 'Benchmark' }],
+      },
+    ]);
+    expect(res2).toEqual([
+      {
+        type: 'heading',
+        level: 2,
+        inlines: [{ type: 'text', value: 'Heading' }],
+      },
+    ]);
+    expect(elapsedMs).toBeLessThan(200);
+
+    // P1-2a: Empty delimiters (`` and ****) must be consumed as whole pairs without inverting later spans
+    expect(parseDeckInlineMarkdown('`` hello `code`')).toEqual([
+      { type: 'text', value: '`` hello ' },
+      { type: 'code', value: 'code' },
+    ]);
+    expect(parseDeckInlineMarkdown('**** hello **bold**')).toEqual([
+      { type: 'text', value: '**** hello ' },
+      { type: 'strong', children: [{ type: 'text', value: 'bold' }] },
+    ]);
+
+    // P1-2b: Inline code inside bold (including `**` inside backticks) keeps code precedence & renders cleanly
+    expect(parseDeckInlineMarkdown('**run `go test` now**')).toEqual([
+      {
+        type: 'strong',
+        children: [
+          { type: 'text', value: 'run ' },
+          { type: 'code', value: 'go test' },
+          { type: 'text', value: ' now' },
+        ],
+      },
+    ]);
+    expect(parseDeckInlineMarkdown('**foo `a ** b` bar**')).toEqual([
+      {
+        type: 'strong',
+        children: [
+          { type: 'text', value: 'foo ' },
+          { type: 'code', value: 'a ** b' },
+          { type: 'text', value: ' bar' },
+        ],
+      },
+    ]);
+    expect(parseDeckInlineMarkdown('**unclosed `ok` tail')).toEqual([
+      { type: 'text', value: '**unclosed ' },
+      { type: 'code', value: 'ok' },
+      { type: 'text', value: ' tail' },
+    ]);
+
+    // P1-2 linear safety on adversarial repeated unclosed delimiters
+    const advStart = performance.now();
+    parseDeckInlineMarkdown('** a ` '.repeat(2_000));
+    expect(performance.now() - advStart).toBeLessThan(200);
+
+    // P1-3: Table body loop stops at piped unordered/ordered lists and adjacent second tables
+    const tableBoundaryMd = [
+      '| Col A | Col B |',
+      '| --- | --- |',
+      '| r1 | r2 |',
+      '- run `go test` | grep FAIL',
+      '1. verify a | b',
+      '| T2 H1 | T2 H2 |',
+      '| :--- | ---: |',
+      '| x | y |',
+      '| T3 H1 | T3 H2 |',
+      '| --- | --- |',
+      '| m | n |',
+    ].join('\n');
+
+    const blocks = parseDeckMarkdown(tableBoundaryMd);
+    expect(blocks.map((b) => b.type)).toEqual([
+      'table',
+      'list',
+      'list',
+      'table',
+      'table',
+    ]);
+    if (blocks[0]?.type === 'table') {
+      expect(blocks[0].rows).toHaveLength(1);
+    }
+    if (blocks[1]?.type === 'list') {
+      expect(blocks[1].ordered).toBe(false);
+      expect(blocks[1].items).toHaveLength(1);
+    }
+    if (blocks[2]?.type === 'list') {
+      expect(blocks[2].ordered).toBe(true);
+      expect(blocks[2].items).toHaveLength(1);
+    }
+    if (blocks[3]?.type === 'table') {
+      expect(blocks[3].rows).toHaveLength(1);
+    }
+    if (blocks[4]?.type === 'table') {
+      expect(blocks[4].rows).toHaveLength(1);
+    }
   });
 });

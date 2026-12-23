@@ -2445,11 +2445,11 @@ export const LongActivityAndMarkdownTranscript: Story = {
         id: 'item-long-activity-markdown',
         title: pick({
           zh: '0.9.3 灰度切流与一叠长动态升级拍板',
-          en: '0.9.3 canary cutover & Deck long-activity sign-off',
+          en: '0.9.3 canary cutover & Deck upgrade sign-off',
         }),
         doneMeans: pick({
           zh: '锁定灰度切流比例与自动回滚阈值，并保持长动态下决策区贴底',
-          en: 'Lock canary split & rollback threshold with pinned decision zone',
+          en: 'Lock canary split & rollback threshold for 0.9.3',
         }),
         status: answered ? 'in_progress' : 'needs_you',
         waitStartedAt: 1_700_000_000_000,
@@ -2469,7 +2469,7 @@ export const LongActivityAndMarkdownTranscript: Story = {
             id: 'sub-pool',
             title: pick({
               zh: 'SQLite WriterDB 写锁隔离与 L1 真机回归',
-              en: 'SQLite WriterDB isolation & L1 binary regression',
+              en: 'SQLite WriterDB isolation & L1 regression',
             }),
             status: 'done',
             ownerBotName: pick({ zh: '后端', en: 'Backend' }),
@@ -2478,7 +2478,7 @@ export const LongActivityAndMarkdownTranscript: Story = {
             id: 'sub-deck-ui',
             title: pick({
               zh: 'Deck 左栏贴底决策区 + 右栏安全 Markdown',
-              en: 'Deck pinned decision zone + safe Markdown transcript',
+              en: 'Deck pinned footer & safe Markdown',
             }),
             status: 'in_progress',
             ownerBotName: pick({ zh: '前端', en: 'Frontend' }),
@@ -2495,7 +2495,6 @@ export const LongActivityAndMarkdownTranscript: Story = {
             id: 'att-canary-plan',
             name: 'rollout-0.9.3.md',
             kind: 'file',
-            meta: '6.8 KB',
           },
           {
             id: 'att-deck-md',

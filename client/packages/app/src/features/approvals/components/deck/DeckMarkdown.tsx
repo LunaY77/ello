@@ -13,7 +13,7 @@ import { cn } from '@/utils/cn';
 export interface DeckMarkdownProps {
   /** 待安全渲染的助手 Markdown 原文（纯 React AST，严禁 `dangerouslySetInnerHTML`）。 */
   content: string;
-  /** 所在气泡底板表面：未锚定消息在 `paper-inset` 上，已锚定消息在 `paper` 上，确保行内代码零融边。 */
+  /** 所在气泡底板表面：未锚定消息在 `paper-inset` 上，已锚定消息在 `paper` 上，确保代码块/表格/行内代码零融边。 */
   surface?: 'inset' | 'paper';
   className?: string;
 }
@@ -51,7 +51,7 @@ function renderInlineNodes(
       case 'strong':
         return (
           <strong key={idx} className="font-semibold text-foreground">
-            {node.value}
+            {renderInlineNodes(node.children, surface)}
           </strong>
         );
       case 'code':
@@ -145,16 +145,29 @@ function renderBlock(
         </blockquote>
       );
 
-    case 'code':
+    case 'code': {
+      const codeContainerBg =
+        surface === 'paper' ? 'bg-paper-inset' : 'bg-paper';
+      const codeHeaderBg =
+        surface === 'paper' ? 'bg-paper/70' : 'bg-paper-inset/70';
       return (
         <div
           key={index}
           data-testid="deck-md-code-block"
+          data-md-surface={surface}
           data-code-lang={block.lang || undefined}
-          className="max-w-full min-w-0 overflow-hidden rounded-[8px] border border-[var(--deck-inset-border)] bg-paper"
+          className={cn(
+            'max-w-full min-w-0 overflow-hidden rounded-[8px] border border-[var(--deck-inset-border)]',
+            codeContainerBg,
+          )}
         >
           {block.lang && (
-            <div className="border-b border-[var(--deck-inset-border)] bg-paper-inset/70 px-2.5 py-1 font-mono text-[10.5px] font-medium text-muted-foreground">
+            <div
+              className={cn(
+                'border-b border-[var(--deck-inset-border)] px-2.5 py-1 font-mono text-[10.5px] font-medium text-muted-foreground',
+                codeHeaderBg,
+              )}
+            >
               {block.lang}
             </div>
           )}
@@ -166,18 +179,38 @@ function renderBlock(
           </pre>
         </div>
       );
+    }
 
-    case 'table':
+    case 'table': {
+      const hasRows = block.rows.length > 0;
+      const tableContainerBg =
+        surface === 'paper' ? 'bg-paper-inset' : 'bg-paper';
+      const tableHeaderBg =
+        surface === 'paper' ? 'bg-paper/75' : 'bg-paper-inset/75';
+      const headerInlineSurface: 'inset' | 'paper' =
+        surface === 'paper' ? 'paper' : 'inset';
+      const bodyInlineSurface: 'inset' | 'paper' =
+        surface === 'paper' ? 'inset' : 'paper';
+
       return (
         <div
           key={index}
           tabIndex={0}
           data-testid="deck-md-table-wrap"
-          className="max-w-full min-w-0 overflow-x-auto rounded-[8px] border border-[var(--deck-inset-border)] bg-paper focus-visible:outline-2 focus-visible:outline-ring"
+          data-md-surface={surface}
+          className={cn(
+            'max-w-full min-w-0 overflow-x-auto rounded-[8px] border border-[var(--deck-inset-border)] focus-visible:outline-2 focus-visible:outline-ring',
+            tableContainerBg,
+          )}
         >
           <table className="w-full border-collapse text-[12px] leading-[1.48]">
             <thead>
-              <tr className="border-b border-[var(--deck-inset-border)] bg-paper-inset/75">
+              <tr
+                className={cn(
+                  tableHeaderBg,
+                  hasRows && 'border-b border-[var(--deck-inset-border)]',
+                )}
+              >
                 {block.headers.map((headerNodes, colIdx) => (
                   <th
                     key={colIdx}
@@ -187,41 +220,44 @@ function renderBlock(
                       getAlignmentClass(block.alignments[colIdx]),
                     )}
                   >
-                    {renderInlineNodes(headerNodes, 'inset')}
+                    {renderInlineNodes(headerNodes, headerInlineSurface)}
                   </th>
                 ))}
               </tr>
             </thead>
-            <tbody>
-              {block.rows.map((row, rowIdx) => (
-                <tr
-                  key={rowIdx}
-                  className="border-b border-[var(--deck-inset-border)] last:border-b-0"
-                >
-                  {row.map((cellNodes, colIdx) => (
-                    <td
-                      key={colIdx}
-                      className={cn(
-                        'px-2.5 py-1.5 [overflow-wrap:anywhere] break-words text-foreground',
-                        getAlignmentClass(block.alignments[colIdx]),
-                      )}
-                    >
-                      {renderInlineNodes(cellNodes, 'paper')}
-                    </td>
-                  ))}
-                </tr>
-              ))}
-            </tbody>
+            {hasRows && (
+              <tbody>
+                {block.rows.map((row, rowIdx) => (
+                  <tr
+                    key={rowIdx}
+                    className="border-b border-[var(--deck-inset-border)] last:border-b-0"
+                  >
+                    {row.map((cellNodes, colIdx) => (
+                      <td
+                        key={colIdx}
+                        className={cn(
+                          'px-2.5 py-1.5 [overflow-wrap:anywhere] break-words text-foreground',
+                          getAlignmentClass(block.alignments[colIdx]),
+                        )}
+                      >
+                        {renderInlineNodes(cellNodes, bodyInlineSurface)}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            )}
           </table>
         </div>
       );
+    }
   }
 }
 
 /**
  * 「一叠（Deck）」右栏只读助手消息轻量安全 Markdown 渲染器：
  * - 纯 React 元素树构建，绝不调用 `dangerouslySetInnerHTML`；
- * - 全语义 Token（`bg-paper`、`bg-paper-inset`、`--deck-inset-border`），暗亮色层次清晰零颜色字面量；
+ * - 全语义 Token（`bg-paper`、`bg-paper-inset`、`--deck-inset-border`），随 `surface` 反转块底色确保锚定态零融边；
  * - 全部代码块、表格与长不可断文本均配置 `min-w-0` + `overflow-x-auto` / `[overflow-wrap:anywhere]` 防窄屏横向溢出。
  */
 export function DeckMarkdown({

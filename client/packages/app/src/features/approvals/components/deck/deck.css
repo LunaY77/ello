@@ -86,15 +86,53 @@
   flex: 1 1 auto;
 }
 
+.ello-deck-left-scroll-shell {
+  min-height: 0;
+  min-width: 0;
+}
+
 .ello-deck-left-scroll-body {
   flex: 1 1 0%;
   min-height: 0;
   overflow-y: auto;
 }
 
+.ello-deck-scroll-fade {
+  background: linear-gradient(
+    to bottom,
+    color-mix(in srgb, var(--paper) 0%, transparent),
+    color-mix(in srgb, var(--paper) 82%, transparent) 62%,
+    var(--paper)
+  );
+}
+
+/* 桌面贴底决策区放宽至 69%，确保 3–4 项多选+补充+草稿附件 100% 完整无滚条；超高决策卡仅内滚选项列表，保底边与提交栏完整 */
 .ello-deck-left-pinned-bottom {
   flex: 0 0 auto;
-  max-height: 54%;
+  max-height: 69%;
+}
+
+.ello-deck-decision-zone [data-testid='decision-input-block'] {
+  min-height: 0;
+  flex: 1 1 auto;
+}
+
+.ello-deck-decision-zone
+  [data-testid='decision-input-block']
+  > :has(
+    [data-testid='decision-options-list'],
+    [data-testid='decision-notes-list'],
+    [data-testid='decision-context-attachments']
+  ) {
+  min-height: 0;
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.ello-deck-decision-zone [data-testid='decision-input-block'] > :last-child,
+.ello-deck-decision-zone [data-testid='decision-submit-error'] {
+  flex-shrink: 0;
 }
 
 .ello-deck-right-pane {
@@ -118,12 +156,18 @@
   .ello-deck-card-grid {
     flex-direction: column;
     overflow-y: auto;
+    padding-bottom: 4px;
   }
 
   .ello-deck-left-pane:not([data-single-column='true']) {
     width: 100%;
     flex: 0 0 auto;
     overflow: visible;
+  }
+
+  .ello-deck-left-pane:not([data-single-column='true'])
+    .ello-deck-left-scroll-shell {
+    flex: 0 1 auto;
   }
 
   .ello-deck-left-pane:not([data-single-column='true'])
@@ -138,10 +182,26 @@
     max-height: none;
   }
 
+  .ello-deck-left-pane:not([data-single-column='true'])
+    .ello-deck-decision-zone
+    [data-testid='decision-input-block']
+    > :has(
+      [data-testid='decision-options-list'],
+      [data-testid='decision-notes-list'],
+      [data-testid='decision-context-attachments']
+    ) {
+    overflow-y: visible;
+    padding-right: 0;
+  }
+
   .ello-deck-right-pane {
     flex: 0 0 auto;
-    margin: 0 12px 12px;
+    margin: 0 12px 14px;
     max-height: 320px;
+  }
+
+  .ello-deck-right-pane [data-testid='deck-transcript-scroll'] {
+    padding-bottom: 20px;
   }
 
   .ello-deck-right-pane[data-stacked-collapsed='true'] {
@@ -157,12 +217,18 @@
   .ello-deck-card-grid {
     flex-direction: column;
     overflow-y: auto;
+    padding-bottom: 4px;
   }
 
   .ello-deck-left-pane:not([data-single-column='true']) {
     width: 100%;
     flex: 0 0 auto;
     overflow: visible;
+  }
+
+  .ello-deck-left-pane:not([data-single-column='true'])
+    .ello-deck-left-scroll-shell {
+    flex: 0 1 auto;
   }
 
   .ello-deck-left-pane:not([data-single-column='true'])
@@ -177,10 +243,26 @@
     max-height: none;
   }
 
+  .ello-deck-left-pane:not([data-single-column='true'])
+    .ello-deck-decision-zone
+    [data-testid='decision-input-block']
+    > :has(
+      [data-testid='decision-options-list'],
+      [data-testid='decision-notes-list'],
+      [data-testid='decision-context-attachments']
+    ) {
+    overflow-y: visible;
+    padding-right: 0;
+  }
+
   .ello-deck-right-pane {
     flex: 0 0 auto;
-    margin: 0 12px 12px;
+    margin: 0 12px 14px;
     max-height: 320px;
+  }
+
+  .ello-deck-right-pane [data-testid='deck-transcript-scroll'] {
+    padding-bottom: 20px;
   }
 
   .ello-deck-right-pane[data-stacked-collapsed='true'] {

@@ -1807,4 +1807,144 @@ describe('Redesign/05-Deck DeckDialog', () => {
     expect(document.activeElement).toBe(enToggle);
     expect(container.textContent).not.toMatch(/[\u4e00-\u9fff]/);
   });
+
+  it('resets scrollTop on card switch, omits tbody on header-only tables, renders nested code in bold, flips anchored surface colors, and toggles bottom scroll fade', () => {
+    const itemA = createSampleItem({
+      id: 'item-scroll-a',
+      title: 'Card A',
+      sourceExcerpt: {
+        sessionId: 'sess-polish',
+        sessionTitle: 'Polish check',
+        state: 'anchored',
+        anchor: {
+          sessionId: 'sess-polish',
+          nodeId: 'n-anchored',
+          seq: 2,
+          runId: 'run-p',
+          reachable: true,
+        },
+        messages: [
+          {
+            id: 'm-unanchored',
+            nodeId: 'n-unanchored',
+            seq: 1,
+            role: 'assistant',
+            content: [
+              'Run **check `go test` and `a ** b` now**.',
+              '',
+              '| Header Only A | Header Only B |',
+              '| :--- | ---: |',
+              '',
+              '```ts',
+              'const x = 1;',
+              '```',
+            ].join('\n'),
+          },
+          {
+            id: 'm-anchored',
+            nodeId: 'n-anchored',
+            seq: 2,
+            runId: 'run-p',
+            role: 'assistant',
+            content: [
+              '```go',
+              'fmt.Println("anchored")',
+              '```',
+              '',
+              '| K | V |',
+              '| --- | --- |',
+              '| ok | true |',
+            ].join('\n'),
+          },
+        ],
+      },
+    });
+    const itemB = createSampleItem({
+      id: 'item-scroll-b',
+      title: 'Card B',
+      sourceExcerpt: itemA.sourceExcerpt,
+    });
+
+    const { rerender } = render(
+      <DeckDialog
+        open
+        autoFocusOnOpen={false}
+        item={itemA}
+        onClose={vi.fn()}
+      />,
+    );
+
+    // 1. Nested inline code inside bold renders <strong> containing <code> without raw backticks
+    const unanchoredMsg = screen.getByTestId(
+      'deck-transcript-msg-m-unanchored',
+    );
+    const strongEl = unanchoredMsg.querySelector('strong');
+    expect(strongEl).not.toBeNull();
+    expect(strongEl?.textContent).toBe('check go test and a ** b now');
+    expect(
+      Array.from(strongEl?.querySelectorAll('code') ?? []).map(
+        (el) => el.textContent,
+      ),
+    ).toEqual(['go test', 'a ** b']);
+
+    // 2. Header-only table omits empty <tbody> and drops bottom border on header row
+    const headerOnlyTable = unanchoredMsg.querySelector('table');
+    expect(headerOnlyTable?.querySelector('tbody')).toBeNull();
+    expect(headerOnlyTable?.querySelector('thead tr')?.className).not.toContain(
+      'border-b',
+    );
+
+    // 3. Anchored vs unanchored code block & table invert surface background cleanly
+    const unanchoredCode = unanchoredMsg.querySelector(
+      '[data-testid="deck-md-code-block"]',
+    );
+    expect(unanchoredCode).toHaveAttribute('data-md-surface', 'inset');
+    expect(unanchoredCode?.className).toContain('bg-paper');
+
+    const anchoredMsg = screen.getByTestId('deck-transcript-msg-m-anchored');
+    const anchoredCode = anchoredMsg.querySelector(
+      '[data-testid="deck-md-code-block"]',
+    );
+    const anchoredTableWrap = anchoredMsg.querySelector(
+      '[data-testid="deck-md-table-wrap"]',
+    );
+    expect(anchoredCode).toHaveAttribute('data-md-surface', 'paper');
+    expect(anchoredCode?.className).toContain('bg-paper-inset');
+    expect(anchoredTableWrap).toHaveAttribute('data-md-surface', 'paper');
+    expect(anchoredTableWrap?.className).toContain('bg-paper-inset');
+
+    // 4. Scroll fade appears when bottom overflow > 2 and hides at bottom
+    const scrollBody = screen.getByTestId('deck-left-scroll-body');
+    const pinnedScroll = screen.getByTestId('deck-left-pinned-scroll');
+    Object.defineProperty(scrollBody, 'scrollHeight', {
+      configurable: true,
+      value: 500,
+    });
+    Object.defineProperty(scrollBody, 'clientHeight', {
+      configurable: true,
+      value: 200,
+    });
+    scrollBody.scrollTop = 120;
+    pinnedScroll.scrollTop = 80;
+    fireEvent.scroll(scrollBody);
+    expect(screen.getByTestId('deck-left-scroll-fade')).toBeInTheDocument();
+
+    scrollBody.scrollTop = 300;
+    fireEvent.scroll(scrollBody);
+    expect(screen.queryByTestId('deck-left-scroll-fade')).toBeNull();
+
+    // 5. Card switch resets scrollTop = 0 on both upper and pinned scroll containers
+    scrollBody.scrollTop = 180;
+    pinnedScroll.scrollTop = 64;
+    rerender(
+      <DeckDialog
+        open
+        autoFocusOnOpen={false}
+        item={itemB}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId('deck-left-scroll-body').scrollTop).toBe(0);
+    expect(screen.getByTestId('deck-left-pinned-scroll').scrollTop).toBe(0);
+  });
 });
