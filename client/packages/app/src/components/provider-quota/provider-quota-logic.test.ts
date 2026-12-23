@@ -517,6 +517,22 @@ describe('billingKind gating & metered budget guards', () => {
     expect(getProviderUsedPercent(meteredDirty)).toBeNull();
     expect(getProviderSeverity(meteredDirty)).toBe('healthy');
 
+    const metered24hDirty: ProviderQuotaItem = {
+      providerId: 'claude-metered-dirty',
+      displayName: 'Claude',
+      iconKey: 'claude',
+      billingKind: 'metered',
+      meteredSummary: {
+        todayTokens: 320_000,
+        todayCostText: '$0.92',
+      },
+      windows: staleWindows,
+    };
+    expect(isProviderRateLimited(metered24hDirty)).toBe(false);
+    expect(getMostConstrainedWindow(metered24hDirty)).toBeNull();
+    expect(getProviderUsedPercent(metered24hDirty)).toBeNull();
+    expect(getProviderSeverity(metered24hDirty)).toBe('healthy');
+
     // 不得因残留窗口抢占健康活跃会话焦点
     const claudeHealthy: ProviderQuotaItem = {
       providerId: 'claude',
@@ -527,7 +543,13 @@ describe('billingKind gating & metered budget guards', () => {
       windows: [{ id: '5h', label: '5h', usedPercent: 30 }],
     };
     const summary = selectPrimaryQuotaSummary(
-      [claudeHealthy, signedOutDirty, localDirty, meteredDirty],
+      [
+        claudeHealthy,
+        signedOutDirty,
+        localDirty,
+        meteredDirty,
+        metered24hDirty,
+      ],
       'claude',
     );
     expect(summary.provider?.providerId).toBe('claude');

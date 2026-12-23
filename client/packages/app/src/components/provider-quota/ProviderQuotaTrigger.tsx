@@ -17,6 +17,7 @@ import {
 import {
   computeDisplayPercent,
   formatCompactReset,
+  formatCompactTokens,
   selectPrimaryQuotaSummary,
   type HostConnectionStatus,
   type PrimaryQuotaSummary,
@@ -125,7 +126,7 @@ export const ProviderQuotaTriggerButton = forwardRef<
         data-quota-severity={summary.severity}
         data-quota-provider={summary.provider?.providerId ?? 'none'}
         className={cn(
-          'ello-press-subtle relative mx-auto flex h-9 w-[52px] flex-col items-center justify-center gap-1 rounded-[8px] text-muted-foreground tabular-nums hover:bg-accent/70 hover:text-foreground',
+          'ello-press-subtle relative mx-auto flex h-9 w-[52px] flex-col items-center justify-center gap-1 rounded-[var(--radius-md)] text-muted-foreground tabular-nums hover:bg-accent/70 hover:text-foreground',
           active && 'bg-accent text-foreground',
           FOCUS_RING,
           className,
@@ -148,7 +149,7 @@ export const ProviderQuotaTriggerButton = forwardRef<
 
         <span
           className={cn(
-            'text-[11px] leading-none font-semibold',
+            'text-2xs leading-none font-semibold',
             summary.severity === 'critical'
               ? 'text-destructive'
               : summary.severity === 'warning'
@@ -201,7 +202,7 @@ export const ProviderQuotaTriggerButton = forwardRef<
       data-quota-severity={summary.severity}
       data-quota-provider={provider?.providerId ?? 'none'}
       className={cn(
-        'ello-press-subtle flex h-8 w-full min-w-0 items-center gap-[7px] rounded-[8px] px-2 text-xs text-muted-foreground tabular-nums hover:bg-accent/70 hover:text-foreground',
+        'ello-press-subtle flex h-8 w-full min-w-0 items-center gap-[7px] rounded-[var(--radius-md)] px-2 text-xs text-muted-foreground tabular-nums hover:bg-accent/70 hover:text-foreground',
         active && 'bg-accent text-foreground',
         FOCUS_RING,
         className,
@@ -286,7 +287,7 @@ function ExpandedStatusReading({
 
   if (summary.isRateLimited) {
     return (
-      <span className="inline-flex items-center gap-1 text-[11.5px] font-medium whitespace-nowrap text-destructive">
+      <span className="inline-flex items-center gap-1 text-2xs font-medium whitespace-nowrap text-destructive">
         <span
           aria-hidden="true"
           className="size-1.5 shrink-0 rounded-full bg-destructive"
@@ -312,7 +313,7 @@ function ExpandedStatusReading({
       return (
         <span
           className={cn(
-            'inline-flex items-center gap-1 text-[11.5px] font-medium whitespace-nowrap',
+            'inline-flex items-center gap-1 text-2xs font-medium whitespace-nowrap',
             textClass,
           )}
         >
@@ -330,7 +331,7 @@ function ExpandedStatusReading({
     }
 
     return (
-      <span className="text-[11.5px] whitespace-nowrap text-muted-foreground">
+      <span className="text-2xs whitespace-nowrap text-muted-foreground">
         {displayMode === 'remaining'
           ? pick({
               zh: `剩余 ${displayPercent}%`,
@@ -344,9 +345,32 @@ function ExpandedStatusReading({
     );
   }
 
+  if (provider.loading) {
+    return (
+      <span className="text-2xs whitespace-nowrap text-muted-foreground">
+        {pick({ zh: '加载中…', en: 'Loading…' })}
+      </span>
+    );
+  }
+
+  if (provider.billingKind === 'metered') {
+    const cost = provider.meteredSummary?.todayCostText;
+    const tokens = provider.meteredSummary?.todayTokens;
+    const hasTokens =
+      typeof tokens === 'number' && Number.isFinite(tokens) && tokens > 0;
+    return (
+      <span className="text-2xs whitespace-nowrap text-muted-foreground">
+        {cost ||
+          (hasTokens
+            ? `${formatCompactTokens(tokens)} tok`
+            : pick({ zh: '24h 计量', en: '24h metered' }))}
+      </span>
+    );
+  }
+
   if (provider.billingKind === 'pay_as_you_go') {
     return (
-      <span className="text-[11.5px] whitespace-nowrap text-muted-foreground">
+      <span className="text-2xs whitespace-nowrap text-muted-foreground">
         {provider.meteredSummary?.todayCostText ||
           pick({ zh: '按量计费', en: 'Pay-as-you-go' })}
       </span>
@@ -355,7 +379,7 @@ function ExpandedStatusReading({
 
   if (provider.billingKind === 'unlimited_local') {
     return (
-      <span className="text-[11.5px] whitespace-nowrap text-muted-foreground">
+      <span className="text-2xs whitespace-nowrap text-muted-foreground">
         {pick({ zh: '本地无限额', en: 'Unlimited' })}
       </span>
     );
@@ -363,7 +387,7 @@ function ExpandedStatusReading({
 
   if (provider.billingKind === 'unauthenticated') {
     return (
-      <span className="text-[11.5px] whitespace-nowrap text-muted-foreground">
+      <span className="text-2xs whitespace-nowrap text-muted-foreground">
         {provider.unauthenticatedReason === 'no_plan'
           ? pick({ zh: '无订阅', en: 'No plan' })
           : pick({ zh: '未登录', en: 'Signed out' })}
@@ -372,7 +396,7 @@ function ExpandedStatusReading({
   }
 
   return (
-    <span className="text-[11.5px] whitespace-nowrap text-destructive">
+    <span className="text-2xs whitespace-nowrap text-destructive">
       {pick({ zh: '读取失败', en: 'Failed' })}
     </span>
   );
@@ -387,6 +411,7 @@ function resolveCollapsedDisplayValue(
     return displayMode === 'used' ? '100%' : '0%';
   }
   if (displayPercent !== null) return `${displayPercent}%`;
+  if (summary.provider?.loading) return '···';
   if (summary.provider?.billingKind === 'unlimited_local') return '∞';
   return '--';
 }
@@ -431,6 +456,15 @@ function buildTriggerScreenReaderContext(
       suffix: `${modeLabel}${more}`,
     };
   }
+  if (summary.provider.loading) {
+    return {
+      prefix: `${name} `,
+      suffix: pick({
+        zh: ` 正在读取额度${more}`,
+        en: ` loading quota${more}`,
+      }),
+    };
+  }
   if (summary.provider.billingKind === 'unlimited_local') {
     return {
       prefix: `${name} `,
@@ -438,6 +472,18 @@ function buildTriggerScreenReaderContext(
         zh: ` 本地无限额${more}`,
         en: ` unlimited local${more}`,
       }),
+    };
+  }
+  if (summary.provider.billingKind === 'metered') {
+    const cost = summary.provider.meteredSummary?.todayCostText;
+    return {
+      prefix: `${name} `,
+      suffix: cost
+        ? pick({
+            zh: ` 24h 计量 ${cost}${more}`,
+            en: ` 24h metered ${cost}${more}`,
+          })
+        : pick({ zh: ` 24h 计量${more}`, en: ` 24h metered${more}` }),
     };
   }
   if (summary.provider.billingKind === 'pay_as_you_go') {
@@ -587,7 +633,7 @@ export function ProviderQuotaTrigger({
             title={`${host.name} · ${hostStatusLabel}`}
             onClick={host.onClick}
             className={cn(
-              'ello-press-subtle inline-flex size-8 items-center justify-center rounded-[7px] hover:bg-accent/70',
+              'ello-press-subtle inline-flex size-8 items-center justify-center rounded-[var(--radius-sm)] hover:bg-accent/70',
               FOCUS_RING,
             )}
           >
@@ -616,7 +662,7 @@ export function ProviderQuotaTrigger({
       {diagnostic && (
         <div
           data-testid="provider-quota-diagnostic-strip"
-          className="flex h-[26px] items-center gap-1.5 rounded-[6px] bg-paper-inset px-2 text-[11.5px]"
+          className="flex h-[26px] items-center gap-1.5 rounded-[var(--radius-sm)] bg-paper-inset px-2 text-2xs"
         >
           <span
             aria-hidden="true"
@@ -643,7 +689,7 @@ export function ProviderQuotaTrigger({
               data-testid="provider-quota-diagnostic-action"
               onClick={diagnostic.onAction}
               className={cn(
-                'inline-flex shrink-0 items-center gap-0.5 rounded-[4px] px-1 text-[11.5px] font-medium text-foreground transition-colors hover:bg-accent',
+                'inline-flex shrink-0 items-center gap-0.5 rounded-[var(--radius-xs)] px-1 text-2xs font-medium text-foreground transition-colors hover:bg-accent',
                 FOCUS_RING,
               )}
             >
@@ -666,7 +712,7 @@ export function ProviderQuotaTrigger({
             aria-label={`${host.name} · ${hostStatusLabel}`}
             onClick={host.onClick}
             className={cn(
-              'ello-press-subtle flex h-[30px] min-w-0 flex-1 items-center gap-[7px] rounded-[7px] px-2 text-xs font-medium text-foreground hover:bg-accent/70',
+              'ello-press-subtle flex h-[30px] min-w-0 flex-1 items-center gap-[7px] rounded-[var(--radius-sm)] px-2 text-xs font-medium text-foreground hover:bg-accent/70',
               FOCUS_RING,
             )}
           >
@@ -699,7 +745,7 @@ export function ProviderQuotaTrigger({
               aria-pressed={dndEnabled}
               onClick={onToggleDnd}
               className={cn(
-                'ello-press inline-flex size-[26px] items-center justify-center rounded-[7px] text-muted-foreground hover:bg-accent/70 hover:text-foreground',
+                'ello-press inline-flex size-[26px] items-center justify-center rounded-[var(--radius-sm)] text-muted-foreground hover:bg-accent/70 hover:text-foreground',
                 dndEnabled && 'bg-accent text-foreground',
                 FOCUS_RING,
               )}
@@ -717,7 +763,7 @@ export function ProviderQuotaTrigger({
               aria-label={pick({ zh: '切换明暗外观', en: 'Toggle theme' })}
               onClick={onToggleTheme}
               className={cn(
-                'ello-press inline-flex size-[26px] items-center justify-center rounded-[7px] text-muted-foreground hover:bg-accent/70 hover:text-foreground',
+                'ello-press inline-flex size-[26px] items-center justify-center rounded-[var(--radius-sm)] text-muted-foreground hover:bg-accent/70 hover:text-foreground',
                 FOCUS_RING,
               )}
             >
@@ -734,7 +780,7 @@ export function ProviderQuotaTrigger({
               aria-label={pick({ zh: '打开设置', en: 'Open settings' })}
               onClick={onOpenSettings}
               className={cn(
-                'ello-press inline-flex size-[26px] items-center justify-center rounded-[7px] text-muted-foreground hover:bg-accent/70 hover:text-foreground',
+                'ello-press inline-flex size-[26px] items-center justify-center rounded-[var(--radius-sm)] text-muted-foreground hover:bg-accent/70 hover:text-foreground',
                 FOCUS_RING,
               )}
             >

@@ -1,6 +1,7 @@
 import {
   ChevronDown,
   ChevronUp,
+  Loader2,
   RefreshCw,
   SlidersHorizontal,
 } from 'lucide-react';
@@ -13,6 +14,8 @@ import {
   formatCompactTokens,
   formatDetailedReset,
   formatElapsedAge,
+  isMeteredBillingKind,
+  isProviderRateLimited,
   resolveMeteredBudgetPercent,
   resolveProviderPoolGroups,
   selectTopConstrainedWindows,
@@ -184,20 +187,20 @@ export function ProviderQuotaPopoverPanel({
       data-testid="provider-quota-popover"
       data-display-mode={mode}
       className={cn(
-        'w-[376px] max-w-[calc(100vw-24px)] overflow-hidden rounded-[12px] bg-popover text-popover-foreground tabular-nums',
+        'w-[376px] max-w-[calc(100vw-24px)] overflow-hidden rounded-[var(--radius-xl)] bg-popover text-popover-foreground tabular-nums',
         className,
       )}
     >
       {!hideHeader && (
         <div className="flex h-[44px] items-center justify-between gap-2 border-b border-border pr-3 pl-3.5">
           <div className="flex min-w-0 items-center gap-[7px]">
-            <span className="truncate text-[13px] font-semibold text-foreground">
+            <span className="truncate text-sm font-semibold text-foreground">
               {pick({ zh: '模型额度', en: 'Provider Quotas' })}
             </span>
             {sortedProviders.length > 1 && (
               <span
                 data-testid="provider-quota-count"
-                className="inline-flex h-[18px] shrink-0 items-center rounded-[5px] bg-paper-inset px-1.5 text-[11px] font-medium text-muted-foreground"
+                className="inline-flex h-[18px] shrink-0 items-center rounded-[var(--radius-xs)] bg-paper-inset px-1.5 text-2xs font-medium text-muted-foreground"
               >
                 {sortedProviders.length}
               </span>
@@ -211,7 +214,7 @@ export function ProviderQuotaPopoverPanel({
                 zh: '额度显示口径',
                 en: 'Quota display mode',
               })}
-              className="inline-flex h-6 items-center rounded-[6px] bg-muted p-0.5 text-[11px] dark:bg-background/60"
+              className="inline-flex h-6 items-center rounded-[var(--radius-sm)] bg-muted p-0.5 text-2xs dark:bg-background/60"
             >
               <button
                 type="button"
@@ -221,7 +224,7 @@ export function ProviderQuotaPopoverPanel({
                   handleModeSelect('remaining');
                 }}
                 className={cn(
-                  'h-5 rounded-[4px] px-2 font-medium transition-colors',
+                  'h-5 rounded-[var(--radius-xs)] px-2 font-medium transition-colors',
                   mode === 'remaining'
                     ? 'bg-popover text-foreground shadow-sm dark:bg-accent'
                     : 'text-muted-foreground hover:text-foreground',
@@ -238,7 +241,7 @@ export function ProviderQuotaPopoverPanel({
                   handleModeSelect('used');
                 }}
                 className={cn(
-                  'h-5 rounded-[4px] px-2 font-medium transition-colors',
+                  'h-5 rounded-[var(--radius-xs)] px-2 font-medium transition-colors',
                   mode === 'used'
                     ? 'bg-popover text-foreground shadow-sm dark:bg-accent'
                     : 'text-muted-foreground hover:text-foreground',
@@ -259,7 +262,7 @@ export function ProviderQuotaPopoverPanel({
               disabled={refreshing}
               onClick={onRefreshAll}
               className={cn(
-                'ello-press inline-flex size-6 items-center justify-center rounded-[6px] text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50',
+                'ello-press inline-flex size-6 items-center justify-center rounded-[var(--radius-sm)] text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50',
                 FOCUS_RING,
               )}
             >
@@ -310,7 +313,7 @@ export function ProviderQuotaPopoverPanel({
             data-testid="provider-quota-open-usage"
             onClick={onOpenUsage}
             className={cn(
-              'ello-press-subtle inline-flex h-[26px] items-center gap-1.5 rounded-[5px] px-1.5 text-[11.5px] text-muted-foreground hover:bg-accent hover:text-foreground',
+              'ello-press-subtle inline-flex h-[26px] items-center gap-1.5 rounded-[var(--radius-xs)] px-1.5 text-2xs text-muted-foreground hover:bg-accent hover:text-foreground',
               FOCUS_RING,
             )}
           >
@@ -323,7 +326,7 @@ export function ProviderQuotaPopoverPanel({
             data-testid="provider-quota-manage-providers"
             onClick={onManageProviders}
             className={cn(
-              'ello-press-subtle inline-flex h-[26px] items-center gap-1.5 rounded-[5px] px-1.5 text-[11.5px] text-muted-foreground hover:bg-accent hover:text-foreground',
+              'ello-press-subtle inline-flex h-[26px] items-center gap-1.5 rounded-[var(--radius-xs)] px-1.5 text-2xs text-muted-foreground hover:bg-accent hover:text-foreground',
               FOCUS_RING,
             )}
           >
@@ -376,53 +379,64 @@ function ProviderQuotaSection({
       >
         <div className="flex min-w-0 flex-1 items-center gap-2">
           <ProviderIcon iconKey={provider.iconKey} size={14} />
-          <span className="min-w-0 truncate text-[13px] font-medium text-foreground">
+          <span className="min-w-0 truncate text-sm font-medium text-foreground">
             {provider.displayName}
           </span>
           {isActive && <ActiveSessionPill />}
         </div>
-        <span className="shrink-0 text-[11.5px] whitespace-nowrap text-muted-foreground">
+        <span className="shrink-0 text-2xs whitespace-nowrap text-muted-foreground">
           {pick({ zh: '无限额 · 本地运行', en: 'Unlimited · Local' })}
         </span>
       </section>
     );
   }
 
-  // 形态 2：按量计费型（展示今日 token 与费用，无合法月度预算时严禁画假进度条）
-  if (provider.billingKind === 'pay_as_you_go') {
+  // 形态 2：按量计费与 24h 计量聚合型（展示真实 Token 与费用，无合法月度预算时严禁画假进度条）
+  if (isMeteredBillingKind(provider.billingKind)) {
+    const is24hMetered = provider.billingKind === 'metered';
     const metered = provider.meteredSummary;
     const planLabel = metered?.planLabel
       ? pick(metered.planLabel)
-      : pick({ zh: 'API Key · 按量计费', en: 'API Key · Pay-as-you-go' });
+      : is24hMetered
+        ? pick({ zh: '24h 计量', en: '24h metered' })
+        : pick({ zh: 'API Key · 按量计费', en: 'API Key · Pay-as-you-go' });
     const hasTokens =
       metered?.todayTokens !== undefined &&
       Number.isFinite(metered.todayTokens);
-    const tokenText = hasTokens
-      ? pick({
-          zh: `今日已用 ${formatCompactTokens(metered.todayTokens ?? 0)} tokens`,
-          en: `Used ${formatCompactTokens(metered.todayTokens ?? 0)} tokens today`,
-        })
-      : pick({ zh: '今日暂无用量', en: 'No usage today' });
+    const nonZeroTokens = hasTokens && (metered.todayTokens ?? 0) > 0;
+    const tokenText = is24hMetered
+      ? nonZeroTokens
+        ? pick({
+            zh: `近 24h 已用 ${formatCompactTokens(metered.todayTokens ?? 0)} tokens`,
+            en: `Used ${formatCompactTokens(metered.todayTokens ?? 0)} tokens (24h)`,
+          })
+        : pick({ zh: '近 24h 暂无用量', en: 'No usage in 24h' })
+      : hasTokens
+        ? pick({
+            zh: `今日已用 ${formatCompactTokens(metered.todayTokens ?? 0)} tokens`,
+            en: `Used ${formatCompactTokens(metered.todayTokens ?? 0)} tokens today`,
+          })
+        : pick({ zh: '今日暂无用量', en: 'No usage today' });
     const budgetPercent = resolveMeteredBudgetPercent(metered);
 
     return (
       <section
         aria-label={provider.displayName}
         data-testid={`provider-section-${provider.providerId}`}
-        data-billing-kind="pay_as_you_go"
+        data-billing-kind={provider.billingKind}
         className="flex flex-col gap-2.5 px-3.5 py-3"
       >
         <div className="flex min-w-0 items-center gap-2">
           <div className="flex min-w-0 flex-1 items-center gap-[7px]">
             <ProviderIcon iconKey={provider.iconKey} size={14} />
-            <span className="min-w-0 truncate text-[13px] font-semibold text-foreground">
+            <span className="min-w-0 truncate text-sm font-semibold text-foreground">
               {provider.displayName}
             </span>
             {isActive && <ActiveSessionPill />}
           </div>
           <span
             title={planLabel}
-            className="max-w-[175px] shrink-0 truncate text-[11.5px] text-muted-foreground"
+            className="max-w-[175px] shrink-0 truncate text-2xs text-muted-foreground"
           >
             {planLabel}
           </span>
@@ -488,17 +502,17 @@ function ProviderQuotaSection({
         <div className="flex min-w-0 items-center gap-2">
           <div className="flex min-w-0 flex-1 items-center gap-[7px]">
             <ProviderIcon iconKey={provider.iconKey} size={14} />
-            <span className="min-w-0 truncate text-[13px] font-semibold text-foreground">
+            <span className="min-w-0 truncate text-sm font-semibold text-foreground">
               {provider.displayName}
             </span>
             {isActive && <ActiveSessionPill />}
           </div>
-          <span className="shrink-0 text-[11.5px] whitespace-nowrap text-muted-foreground">
+          <span className="shrink-0 text-2xs whitespace-nowrap text-muted-foreground">
             {statusText}
           </span>
         </div>
 
-        <div className="flex items-center justify-between gap-2 rounded-[7px] border border-border-subtle bg-paper-inset px-2.5 py-[7px] text-xs text-muted-foreground dark:border-border">
+        <div className="flex items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-border-subtle bg-paper-inset px-2.5 py-[7px] text-xs text-muted-foreground dark:border-border">
           <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
             {hintText}
           </span>
@@ -513,7 +527,7 @@ function ProviderQuotaSection({
                 onSignIn?.(provider.providerId);
               }
             }}
-            className="h-6 shrink-0 px-2.5 text-[11px]"
+            className="h-6 shrink-0 px-2.5 text-2xs"
           >
             {ctaText}
           </Button>
@@ -522,21 +536,28 @@ function ProviderQuotaSection({
     );
   }
 
-  // 形态 4 & 1：刷新失败/限流错误态，以及周期配额窗口型（支持有旧缓存的 error 降级展示）
+  // 形态 4 & 1：刷新失败/限流错误态，以及周期配额窗口型（支持有旧缓存的 error 降级展示与首次加载态）
   const allWindows = flattenProviderWindows(provider);
   const poolGroups = resolveProviderPoolGroups(provider);
   const isError = provider.billingKind === 'error';
+  const providerIsRateLimited = isProviderRateLimited(provider);
+  const accountLabelText = provider.accountLabel
+    ? pick(provider.accountLabel)
+    : null;
   const showFullPools = isSingleProvider || isExpanded;
   const elapsedAge = formatElapsedAge(provider.fetchedAt, locale, nowMs);
 
-  const retryNoticeText = elapsedAge
-    ? pick({
-        zh: `上次刷新失败（${elapsedAge}）`,
-        en: `Last refresh failed (${elapsedAge})`,
-      })
-    : provider.errorMessage
+  const retryNoticeText =
+    allWindows.length === 0 && provider.errorMessage
       ? pick(provider.errorMessage)
-      : pick({ zh: '上次刷新失败', en: 'Last refresh failed' });
+      : elapsedAge
+        ? pick({
+            zh: `上次刷新失败（${elapsedAge}）`,
+            en: `Last refresh failed (${elapsedAge})`,
+          })
+        : provider.errorMessage
+          ? pick(provider.errorMessage)
+          : pick({ zh: '上次刷新失败', en: 'Last refresh failed' });
 
   const collapsedWindows =
     !showFullPools && allWindows.length > 2
@@ -553,32 +574,32 @@ function ProviderQuotaSection({
       <div className="flex min-w-0 items-center gap-2">
         <div className="flex min-w-0 flex-1 items-center gap-[7px]">
           <ProviderIcon iconKey={provider.iconKey} size={14} />
-          <span className="min-w-0 truncate text-[13px] font-semibold text-foreground">
+          <span className="min-w-0 truncate text-sm font-semibold text-foreground">
             {provider.displayName}
           </span>
           {isActive && <ActiveSessionPill />}
         </div>
 
-        <div className="flex shrink-0 items-center gap-1.5 text-[11.5px] text-muted-foreground">
+        <div className="flex shrink-0 items-center gap-1.5 text-2xs text-muted-foreground">
           {isError && allWindows.length === 0 ? (
             <span className="shrink-0 font-medium whitespace-nowrap text-destructive">
-              {provider.rateLimited
+              {providerIsRateLimited
                 ? pick({ zh: '已达上限', en: 'Rate limited' })
                 : pick({ zh: '读取失败', en: 'Failed' })}
             </span>
           ) : (
             <>
-              {provider.rateLimited && (
+              {providerIsRateLimited && (
                 <span className="shrink-0 font-medium whitespace-nowrap text-destructive">
                   {pick({ zh: '已达上限', en: 'Rate limited' })}
                 </span>
               )}
-              {provider.accountLabel && (
+              {accountLabelText && (
                 <span
-                  title={provider.accountLabel}
+                  title={accountLabelText}
                   className="max-w-[110px] truncate"
                 >
-                  {provider.accountLabel}
+                  {accountLabelText}
                 </span>
               )}
               {provider.canSwitchAccount && (
@@ -589,7 +610,7 @@ function ProviderQuotaSection({
                     onSwitchAccount?.(provider.providerId);
                   }}
                   className={cn(
-                    'shrink-0 rounded-[5px] px-1.5 py-0.5 text-[11.5px] font-medium whitespace-nowrap text-foreground transition-colors hover:bg-accent',
+                    'shrink-0 rounded-[var(--radius-xs)] px-1.5 py-0.5 text-2xs font-medium whitespace-nowrap text-foreground transition-colors hover:bg-accent',
                     FOCUS_RING,
                   )}
                 >
@@ -601,11 +622,25 @@ function ProviderQuotaSection({
         </div>
       </div>
 
+      {/* 首次拉取加载态（无缓存窗口时呈现，绝不编造假额度） */}
+      {provider.loading && allWindows.length === 0 && !isError && (
+        <div
+          data-testid={`provider-loading-strip-${provider.providerId}`}
+          className="flex items-center gap-2 rounded-[var(--radius-sm)] border border-border-subtle bg-paper-inset px-2.5 py-[7px] text-xs text-muted-foreground dark:border-border"
+        >
+          <Loader2
+            aria-hidden="true"
+            className="size-3.5 shrink-0 animate-spin"
+          />
+          <span>{pick({ zh: '正在读取额度…', en: 'Loading quota…' })}</span>
+        </div>
+      )}
+
       {/* 刷新失败或过期缓存提示条（有旧数据时保留进度条并附重试，无旧数据时直接重试） */}
       {(isError || provider.stale) && (
         <div
           data-testid={`provider-error-strip-${provider.providerId}`}
-          className="flex items-center justify-between gap-2 rounded-[7px] border border-border-subtle bg-paper-inset px-2.5 py-[7px] text-xs text-muted-foreground dark:border-border"
+          className="flex items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-border-subtle bg-paper-inset px-2.5 py-[7px] text-xs text-muted-foreground dark:border-border"
         >
           <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
             {retryNoticeText}
@@ -618,7 +653,7 @@ function ProviderQuotaSection({
             onClick={() => {
               onRetry?.(provider.providerId);
             }}
-            className="h-6 shrink-0 bg-popover px-2 text-[11px]"
+            className="h-6 shrink-0 bg-popover px-2 text-2xs"
           >
             {pick({ zh: '重试', en: 'Retry' })}
           </Button>
@@ -637,7 +672,7 @@ function ProviderQuotaSection({
                     groupIndex > 0 && 'pt-1',
                   )}
                 >
-                  <div className="-mb-1 text-[11px] font-medium [overflow-wrap:anywhere] text-muted-foreground">
+                  <div className="-mb-1 text-2xs font-medium [overflow-wrap:anywhere] text-muted-foreground">
                     {pick(group.label)}
                   </div>
                   {group.windows.map((win) => (
@@ -675,7 +710,7 @@ function ProviderQuotaSection({
                 onToggleExpand(provider.providerId);
               }}
               className={cn(
-                'inline-flex w-fit items-center gap-1 rounded-[4px] py-0.5 text-[11.5px] text-muted-foreground transition-colors hover:text-foreground',
+                'inline-flex w-fit items-center gap-1 rounded-[var(--radius-xs)] py-0.5 text-2xs text-muted-foreground transition-colors hover:text-foreground',
                 FOCUS_RING,
               )}
             >
@@ -703,7 +738,7 @@ function ProviderQuotaSection({
 function ActiveSessionPill() {
   const { pick } = useI18n();
   return (
-    <span className="inline-flex h-[18px] shrink-0 items-center rounded-[5px] border border-border bg-secondary px-1.5 text-[10.5px] font-medium whitespace-nowrap text-foreground">
+    <span className="inline-flex h-[18px] shrink-0 items-center rounded-[var(--radius-xs)] border border-border bg-secondary px-1.5 text-2xs font-medium whitespace-nowrap text-foreground">
       {pick({ zh: '当前会话', en: 'Active' })}
     </span>
   );
@@ -761,7 +796,7 @@ function QuotaWindowMeter({
           {labelText}
         </span>
         {resetText && (
-          <span className="shrink-0 text-[11px] whitespace-nowrap text-muted-foreground">
+          <span className="shrink-0 text-2xs whitespace-nowrap text-muted-foreground">
             {resetText}
           </span>
         )}
@@ -913,7 +948,7 @@ export function ProviderQuotaPopover({
       sideOffset={8}
       aria-label={pick({ zh: '模型额度', en: 'Provider Quotas' })}
       className={cn(
-        'z-[var(--z-overlay)] w-auto rounded-[12px] p-0 shadow-lg',
+        'z-[var(--z-overlay)] w-auto rounded-[var(--radius-xl)] p-0 shadow-lg',
         className,
       )}
     >

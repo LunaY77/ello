@@ -244,7 +244,7 @@ const OVERFLOW_LONG_ENGLISH_PROVIDERS: readonly ProviderQuotaItem[] = [
 ];
 
 const meta = {
-  title: 'Redesign/02-ProviderQuota',
+  title: 'Chrome/ProviderQuota',
   component: ProviderQuotaPopoverPanel,
   args: {
     providers: FOUR_PROVIDERS_MIXED,
@@ -299,14 +299,14 @@ function CollapsedHealthStatesShowcase() {
   ];
 
   return (
-    <div className="w-fit rounded-[14px] bg-floor p-3.5 shadow-paper-lift">
+    <div className="w-fit rounded-[var(--radius-paper)] bg-floor p-3.5 shadow-paper-lift">
       <div className="grid grid-cols-3 gap-2.5">
         {cases.map((item) => (
           <div
             key={item.id}
-            className="flex w-[120px] flex-col items-center gap-1.5 rounded-[11px] border border-border bg-paper px-2 pt-2.5 pb-1 text-center"
+            className="flex w-[120px] flex-col items-center gap-1.5 rounded-[var(--radius-lg)] border border-border bg-paper px-2 pt-2.5 pb-1 text-center"
           >
-            <span className="text-[11px] font-medium text-muted-foreground">
+            <span className="text-2xs font-medium text-muted-foreground">
               {item.caption}
             </span>
             <ProviderQuotaTrigger
@@ -338,9 +338,9 @@ function ExpandedScenariosShowcase() {
   });
 
   return (
-    <div className="flex w-fit flex-col gap-3 rounded-[14px] bg-floor p-3.5 shadow-paper-lift">
+    <div className="flex w-fit flex-col gap-3 rounded-[var(--radius-paper)] bg-floor p-3.5 shadow-paper-lift">
       <div className="flex flex-col gap-1.5">
-        <div className="flex items-center justify-between gap-2 text-[11.5px] font-medium text-muted-foreground">
+        <div className="flex items-center justify-between gap-2 text-2xs font-medium text-muted-foreground">
           <span>
             {pick({
               zh: 'A · 正常多供应商态',
@@ -349,7 +349,7 @@ function ExpandedScenariosShowcase() {
           </span>
           <span>{pick({ zh: '当前会话 Claude', en: 'Active: Claude' })}</span>
         </div>
-        <div className="w-[272px] rounded-[11px] border border-border bg-paper">
+        <div className="w-[272px] rounded-[var(--radius-lg)] border border-border bg-paper">
           <ProviderQuotaTrigger
             variant="expanded"
             providers={ALL_HEALTHY_PROVIDERS}
@@ -363,7 +363,7 @@ function ExpandedScenariosShowcase() {
       </div>
 
       <div className="flex flex-col gap-1.5">
-        <div className="flex items-center justify-between gap-2 text-[11.5px] font-medium text-muted-foreground">
+        <div className="flex items-center justify-between gap-2 text-2xs font-medium text-muted-foreground">
           <span>
             {pick({
               zh: 'B · 任一供应商低额度预警',
@@ -377,7 +377,7 @@ function ExpandedScenariosShowcase() {
             })}
           </span>
         </div>
-        <div className="w-[272px] rounded-[11px] border border-border bg-paper">
+        <div className="w-[272px] rounded-[var(--radius-lg)] border border-border bg-paper">
           <ProviderQuotaTrigger
             variant="expanded"
             providers={FOUR_PROVIDERS_MIXED}
@@ -391,7 +391,7 @@ function ExpandedScenariosShowcase() {
       </div>
 
       <div className="flex flex-col gap-1.5">
-        <div className="flex items-center justify-between gap-2 text-[11.5px] font-medium text-muted-foreground">
+        <div className="flex items-center justify-between gap-2 text-2xs font-medium text-muted-foreground">
           <span>
             {pick({
               zh: 'C · 服务降级 + 额度限流',
@@ -402,7 +402,7 @@ function ExpandedScenariosShowcase() {
             {pick({ zh: '诊断条按需出现', en: 'On-demand diagnostic' })}
           </span>
         </div>
-        <div className="w-[272px] rounded-[11px] border border-border bg-paper">
+        <div className="w-[272px] rounded-[var(--radius-lg)] border border-border bg-paper">
           <ProviderQuotaTrigger
             variant="expanded"
             providers={[
@@ -434,7 +434,7 @@ export const ExpandedScenarios: Story = {
 /** 3. Popover 单供应商完整展开态（Antigravity 多模型池分组全量呈现）。 */
 export const PopoverSingleProvider: Story = {
   render: (args) => (
-    <div className="w-fit rounded-[12px] border border-border bg-popover shadow-lg">
+    <div className="w-fit rounded-[var(--radius-xl)] border border-border bg-popover shadow-lg">
       <ProviderQuotaPopoverPanel
         {...args}
         providers={[{ ...ANTIGRAVITY_MULTI_POOL, isActiveInSession: true }]}
@@ -447,7 +447,7 @@ export const PopoverSingleProvider: Story = {
 /** 4. Popover 4 供应商混合扩展态（Claude 当前会话 + Antigravity 预警可展开 + Codex 未登录 + Ollama 本地无限额）。 */
 export const PopoverFourProvidersMixed: Story = {
   render: (args) => (
-    <div className="w-fit rounded-[12px] border border-border bg-popover shadow-lg">
+    <div className="w-fit rounded-[var(--radius-xl)] border border-border bg-popover shadow-lg">
       <ProviderQuotaPopoverPanel
         {...args}
         providers={FOUR_PROVIDERS_MIXED}
@@ -457,19 +457,36 @@ export const PopoverFourProvidersMixed: Story = {
   ),
 };
 
-/** 5. 按量计费与刷新失败重试态（Kimi 不画假进度条 + OpenAI 失败重试 + 过期旧缓存重试）。 */
+/** 5. 按量计费、24h 计量与刷新失败重试态（无预算不画假进度条 + 失败重试 + 过期旧缓存重试）。 */
 export const PopoverPayAsYouGoAndError: Story = {
   render: (args) => (
     <div className="flex flex-wrap items-start gap-6">
-      <div className="w-fit rounded-[12px] border border-border bg-popover shadow-lg">
+      <div className="w-fit rounded-[var(--radius-xl)] border border-border bg-popover shadow-lg">
         <ProviderQuotaPopoverPanel
           {...args}
-          providers={[KIMI_PAY_AS_YOU_GO, OPENAI_REFRESH_FAILED]}
+          providers={[
+            {
+              providerId: 'opencode',
+              displayName: 'OpenCode',
+              iconKey: 'opencode',
+              billingKind: 'metered',
+              meteredSummary: {
+                todayTokens: 329_900,
+                todayCostText: '$0.92',
+                planLabel: {
+                  zh: '个人订阅 · 24h 计量',
+                  en: 'Personal · 24h metered',
+                },
+              },
+            },
+            KIMI_PAY_AS_YOU_GO,
+            OPENAI_REFRESH_FAILED,
+          ]}
           activeProviderId={null}
         />
       </div>
 
-      <div className="w-fit rounded-[12px] border border-border bg-popover shadow-lg">
+      <div className="w-fit rounded-[var(--radius-xl)] border border-border bg-popover shadow-lg">
         <ProviderQuotaPopoverPanel
           {...args}
           providers={[
@@ -491,7 +508,7 @@ export const PopoverPayAsYouGoAndError: Story = {
 export const LongEnglishOverflow: Story = {
   render: (args) => (
     <div className="flex flex-wrap items-start gap-6">
-      <div className="w-[272px] rounded-[11px] border border-border bg-paper shadow-paper-lift">
+      <div className="w-[272px] rounded-[var(--radius-lg)] border border-border bg-paper shadow-paper-lift">
         <ProviderQuotaTrigger
           variant="expanded"
           providers={OVERFLOW_LONG_ENGLISH_PROVIDERS}
@@ -512,7 +529,7 @@ export const LongEnglishOverflow: Story = {
         />
       </div>
 
-      <div className="w-fit rounded-[12px] border border-border bg-popover shadow-lg">
+      <div className="w-fit rounded-[var(--radius-xl)] border border-border bg-popover shadow-lg">
         <ProviderQuotaPopoverPanel
           {...args}
           providers={OVERFLOW_LONG_ENGLISH_PROVIDERS}
@@ -569,7 +586,7 @@ function InteractiveDemoShowcase() {
               en: 'Collapsed trigger (opens right-end)',
             })}
           </span>
-          <div className="w-[72px] rounded-[12px] border border-border bg-paper shadow-paper-lift">
+          <div className="w-[72px] rounded-[var(--radius-xl)] border border-border bg-paper shadow-paper-lift">
             <ProviderQuotaPopover
               variant="collapsed"
               includeFooterChrome
@@ -619,7 +636,7 @@ function InteractiveDemoShowcase() {
               en: 'Expanded trigger (opens top-start)',
             })}
           </span>
-          <div className="w-[272px] rounded-[12px] border border-border bg-paper shadow-paper-lift">
+          <div className="w-[272px] rounded-[var(--radius-xl)] border border-border bg-paper shadow-paper-lift">
             <ProviderQuotaPopover
               variant="expanded"
               includeFooterChrome
