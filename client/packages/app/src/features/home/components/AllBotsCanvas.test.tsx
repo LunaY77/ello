@@ -27,7 +27,7 @@ function buildBaseGroups(): AllBotsFolderGroup[] {
           id: 'bot-lead',
           name: '@主控',
           avatar: 'preset:lead',
-          summary: '设置页改版放哪个月？',
+          summary: '设置页导航调整放哪个月？',
           updatedAt: minutesAgo(1),
           totalSessionCount: 10,
           sessions: [
@@ -38,7 +38,7 @@ function buildBaseGroups(): AllBotsFolderGroup[] {
               modelLabel: 'Sonnet 4.5',
               lastMessagePreview: '建议 12 月先发连接器拆分。',
               state: 'asking',
-              pendingQuestionTitle: '设置页改版放 12 月还是 1 月？',
+              pendingQuestionTitle: '设置页导航调整放 12 月还是 1 月？',
               updatedAt: minutesAgo(1),
             },
             {
@@ -73,7 +73,6 @@ function buildBaseGroups(): AllBotsFolderGroup[] {
               kind: 'delegation',
               originBotId: 'bot-lead',
               originBotName: '@主控',
-              originBotAvatar: 'preset:lead',
               lastMessagePreview: '24 项单测通过。',
               state: 'asking',
               pendingQuestionTitle: 'OneBot 默认用哪种连接？',
@@ -108,7 +107,7 @@ function buildBaseGroups(): AllBotsFolderGroup[] {
         },
         {
           id: 'bot-empty',
-          name: '新实验',
+          name: '实验节点',
           avatar: 'preset:ops',
           paused: true,
           sessions: [],
@@ -170,7 +169,7 @@ describe('AllBotsCanvas', () => {
     const sameBotAttention: AllBotsAttentionShortcut[] = [
       {
         itemId: 'item-lead-1',
-        title: '设置页改版放 12 月还是 1 月？',
+        title: '设置页导航调整放 12 月还是 1 月？',
         botId: 'bot-lead',
         botName: '@主控',
         sessionTitle: '主对话',

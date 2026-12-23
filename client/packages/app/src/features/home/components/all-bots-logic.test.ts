@@ -217,7 +217,7 @@ describe('all-bots pure logic (Node)', () => {
     }
   });
 
-  it('keeps all bots intact in their original folders (ungrouped first, ordered folders next) and drops empty groups', () => {
+  it('keeps all bots intact in their original folders (ungrouped first, ordered folders next) and drops empty groups by default while allowing opt-in preserveEmptyFolders', () => {
     const botLead: AllBotsLaneModel = {
       id: 'bot-lead',
       name: '主控',
@@ -255,6 +255,15 @@ describe('all-bots pure logic (Node)', () => {
     // 带 asking 的 Bot 完整留在原分组内，零抽离
     expect(sorted[0]?.bots.map((b) => b.id)).toEqual(['bot-lead']);
     expect(sorted[1]?.bots.map((b) => b.id)).toEqual(['bot-backend']);
+
+    // 开启 preserveEmptyFolders 时保留空用户文件夹，未分组仍置顶
+    const withEmpty = sortFolderGroups(groups, { preserveEmptyFolders: true });
+    expect(withEmpty.map((g) => g.id)).toEqual([
+      UNGROUPED_FOLDER_ID,
+      'folder-empty',
+      'folder-rd',
+      'folder-ops',
+    ]);
 
     // 折叠文件夹统计与状态推导
     const attentionMap = new Map([['bot-backend', 2]]);
