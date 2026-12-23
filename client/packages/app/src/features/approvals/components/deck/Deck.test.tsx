@@ -1498,4 +1498,453 @@ describe('Redesign/05-Deck DeckDialog', () => {
     );
     expect(document.activeElement).toBe(reasonInput);
   });
+
+  it('pins decision/follow-up outside the activity scroll body, collapses 50 activities to latest 4 with card-switch reset & focus hygiene, and renders safe Markdown with early-anchor highlighting', async () => {
+    const user = userEvent.setup();
+
+    const makeFiftyActivities = (
+      prefix: string,
+      sessionId: string,
+    ): DeckItem['activities'] =>
+      Array.from({ length: 50 }, (_, idx) => {
+        const num = idx + 1;
+        const isEarlyAnchored = num === 3;
+        return {
+          id: `${prefix}-${num}`,
+          kind: isEarlyAnchored ? 'comment' : 'system',
+          authorKind: isEarlyAnchored ? 'bot' : 'system',
+          authorBotId: isEarlyAnchored ? 'bot-lead' : null,
+          authorName: isEarlyAnchored ? 'Lead' : 'System',
+          text: isEarlyAnchored
+            ? `Early anchored milestone ${num}`
+            : `Timeline checkpoint ${num}`,
+          timestampLabel: `10:${String(num % 60).padStart(2, '0')}`,
+          source: isEarlyAnchored
+            ? {
+                sessionId,
+                nodeId: 'n-early-md',
+                seq: 3,
+                runId: 'run-md-early',
+                reachable: true,
+              }
+            : null,
+        };
+      });
+
+    const markdownContent = [
+      '#### Deep Audit Summary',
+      'Check **writer lock** and `os.Root` under #release-0.9 plus cmd | grep ok.',
+      '',
+      '| Target | Status |',
+      '| :--- | ---: |',
+      '| `macOS` | **Pass** |',
+      '',
+      '```go',
+      'func Ready() bool { return true }',
+      '```',
+      '',
+      '> Quoted note for <script>alert(1)</script>',
+      '- Item alpha',
+    ].join('\n');
+
+    const longItemA = createSampleItem({
+      id: 'item-long-a',
+      title: 'Long Activity Card A',
+      activities: makeFiftyActivities('a', 'sess-md'),
+      sourceExcerpt: {
+        sessionId: 'sess-md',
+        sessionTitle: 'Architecture review',
+        state: 'anchored',
+        anchor: {
+          sessionId: 'sess-md',
+          nodeId: 'n-latest-md',
+          seq: 50,
+          runId: 'run-md-latest',
+          reachable: true,
+        },
+        messages: [
+          {
+            id: 'msg-early-md',
+            nodeId: 'n-early-md',
+            seq: 3,
+            runId: 'run-md-early',
+            role: 'assistant',
+            content: markdownContent,
+          },
+          {
+            id: 'msg-latest-md',
+            nodeId: 'n-latest-md',
+            seq: 50,
+            runId: 'run-md-latest',
+            role: 'assistant',
+            content: 'Latest summary **ready**.',
+          },
+        ],
+      },
+    });
+
+    const longItemB = createSampleItem({
+      id: 'item-long-b',
+      title: 'Long Activity Card B',
+      activities: makeFiftyActivities('b', 'sess-md'),
+      sourceExcerpt: longItemA.sourceExcerpt,
+    });
+
+    const { rerender } = render(
+      <DeckDialog
+        open
+        autoFocusOnOpen={false}
+        item={longItemA}
+        remainingNeedsYouCount={2}
+        onClose={vi.fn()}
+      />,
+    );
+
+    // 1. Pinned layout boundary: decision zone & footer live in deck-left-pinned-bottom, NOT inside deck-left-scroll-body
+    const scrollBody = screen.getByTestId('deck-left-scroll-body');
+    const pinnedBottom = screen.getByTestId('deck-left-pinned-bottom');
+    const activityList = screen.getByTestId('deck-activity-list');
+    const decisionZone = screen.getByTestId('deck-decision-zone');
+    const footer = screen.getByTestId('deck-footer');
+
+    expect(scrollBody.contains(activityList)).toBe(true);
+    expect(scrollBody.contains(decisionZone)).toBe(false);
+    expect(scrollBody.contains(footer)).toBe(false);
+    expect(pinnedBottom.contains(decisionZone)).toBe(true);
+    expect(pinnedBottom.contains(footer)).toBe(true);
+
+    // 2. Default collapsed state: only latest 4 of 50 activities rendered + toggle showing 46 hidden
+    expect(
+      activityList.querySelectorAll('[data-testid^="deck-activity-a-"]'),
+    ).toHaveLength(4);
+    expect(screen.queryByTestId('deck-activity-a-3')).toBeNull();
+    expect(screen.getByTestId('deck-activity-a-47')).toBeInTheDocument();
+    expect(screen.getByTestId('deck-activity-a-50')).toBeInTheDocument();
+
+    const toggleBtn = screen.getByTestId('deck-activity-expand-toggle');
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'false');
+    expect(toggleBtn).toHaveTextContent('展开更早 46 条经过');
+
+    // 3. Expand all 50 activities -> focus stays on toggle button (never lost to document.body)
+    await user.click(toggleBtn);
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'true');
+    expect(toggleBtn).toHaveTextContent('收起更早经过');
+    expect(document.activeElement).toBe(toggleBtn);
+    expect(
+      activityList.querySelectorAll('[data-testid^="deck-activity-a-"]'),
+    ).toHaveLength(50);
+
+    // 4. Clicking an earlier anchored activity highlights the matching right-pane Markdown message
+    const earlyActivityBtn = screen.getByTestId('deck-activity-a-3');
+    expect(earlyActivityBtn.tagName).toBe('BUTTON');
+    await user.click(earlyActivityBtn);
+    const earlyMsg = screen.getByTestId('deck-transcript-msg-msg-early-md');
+    expect(earlyMsg).toHaveAttribute('data-source-anchored', 'true');
+    expect(earlyMsg).toHaveAttribute('data-source-hit', 'true');
+    expect(earlyMsg).toHaveClass('ello-source-hit');
+
+    // 5. Right-pane safe Markdown assertions (headings, bold, inline code, fenced code, table, quote, list, #tag, plain |, zero raw HTML)
+    expect(earlyMsg.querySelector('[data-md-heading="4"]')).toHaveTextContent(
+      'Deep Audit Summary',
+    );
+    expect(earlyMsg.querySelector('strong')).toHaveTextContent('writer lock');
+    expect(earlyMsg.querySelector('pre code')).toHaveTextContent(
+      'func Ready() bool { return true }',
+    );
+    expect(earlyMsg.querySelector('table thead th')).toHaveTextContent(
+      'Target',
+    );
+    expect(earlyMsg.querySelector('table tbody td')).toHaveTextContent('macOS');
+    expect(earlyMsg.querySelector('blockquote')).toHaveTextContent(
+      'Quoted note for <script>alert(1)</script>',
+    );
+    expect(earlyMsg.querySelector('script')).toBeNull();
+    expect(earlyMsg.querySelector('ul li')).toHaveTextContent('Item alpha');
+    expect(earlyMsg.textContent).toContain('#release-0.9');
+    expect(earlyMsg.textContent).toContain('cmd | grep ok');
+
+    // 6. Collapse back retains focus on toggle button
+    await user.click(toggleBtn);
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'false');
+    expect(document.activeElement).toBe(toggleBtn);
+    expect(
+      activityList.querySelectorAll('[data-testid^="deck-activity-a-"]'),
+    ).toHaveLength(4);
+
+    // 7. Expand Card A then switch to Card B -> Card B auto-resets to collapsed (4 visible)
+    await user.click(toggleBtn);
+    expect(
+      activityList.querySelectorAll('[data-testid^="deck-activity-a-"]'),
+    ).toHaveLength(50);
+
+    rerender(
+      <DeckDialog
+        open
+        autoFocusOnOpen={false}
+        item={longItemB}
+        remainingNeedsYouCount={1}
+        onClose={vi.fn()}
+      />,
+    );
+    const resetList = screen.getByTestId('deck-activity-list');
+    expect(
+      resetList.querySelectorAll('[data-testid^="deck-activity-b-"]'),
+    ).toHaveLength(4);
+    expect(screen.getByTestId('deck-activity-expand-toggle')).toHaveAttribute(
+      'aria-expanded',
+      'false',
+    );
+
+    // 8. Non-needs_you follow-up zone also stays pinned outside deck-left-scroll-body
+    rerender(
+      <DeckDialog
+        open
+        autoFocusOnOpen={false}
+        item={{ ...longItemB, status: 'in_progress', question: null }}
+        onClose={vi.fn()}
+      />,
+    );
+    const followUpZone = screen.getByTestId('deck-followup-zone');
+    expect(
+      screen.getByTestId('deck-left-scroll-body').contains(followUpZone),
+    ).toBe(false);
+    expect(
+      screen.getByTestId('deck-left-pinned-bottom').contains(followUpZone),
+    ).toBe(true);
+  });
+
+  it('renders English locale cleanly for 50-activity collapse toggle and Markdown transcript with zero leaked Chinese', async () => {
+    const user = userEvent.setup();
+    getPrefsActions().setLocale('en');
+
+    const enActivities: DeckItem['activities'] = Array.from(
+      { length: 50 },
+      (_, idx) => ({
+        id: `en-act-${idx + 1}`,
+        kind: 'system',
+        authorKind: 'system',
+        authorName: 'System',
+        text: `Checkpoint ${idx + 1}`,
+        timestampLabel: `11:${String(idx % 60).padStart(2, '0')}`,
+        source: null,
+      }),
+    );
+
+    const enLongItem = createSampleItem({
+      id: 'item-long-en',
+      title: 'English long activity task',
+      doneMeans: 'Confirm pinned decision bar and safe Markdown',
+      waitLabel: '52m',
+      bot: { id: 'bot-lead', name: 'Lead', avatar: 'preset:lead' },
+      sessionTitle: 'Architecture review',
+      subtasks: [
+        {
+          id: 'sub-en-1',
+          title: 'Verify pool isolation',
+          status: 'done',
+          ownerBotName: 'Backend',
+        },
+      ],
+      dependencies: [],
+      attachments: [
+        { id: 'att-en-1', name: 'PR #418', kind: 'pr', statusLabel: 'Merged' },
+      ],
+      activities: enActivities,
+      question: {
+        askId: 'ask-en-long',
+        prompt: 'Ship 20% canary tonight?',
+        options: [
+          { id: 'yes', label: 'Start 20% canary', recommended: true },
+          { id: 'no', label: 'Hold overnight' },
+        ],
+      },
+      sourceExcerpt: {
+        sessionId: 'sess-en-md',
+        sessionTitle: 'Architecture review',
+        state: 'anchored',
+        anchor: {
+          sessionId: 'sess-en-md',
+          nodeId: 'n-en-md',
+          seq: 1,
+          runId: 'run-en-md',
+          reachable: true,
+        },
+        messages: [
+          {
+            id: 'msg-en-md',
+            nodeId: 'n-en-md',
+            seq: 1,
+            runId: 'run-en-md',
+            role: 'assistant',
+            content: [
+              '#### Release Readiness',
+              'Verified **writer lock** and `os.Root` under #release-0.9.',
+              '',
+              '| Check | Result |',
+              '| :--- | ---: |',
+              '| Race suite | **Pass** |',
+            ].join('\n'),
+          },
+        ],
+      },
+    });
+
+    const { container } = render(
+      <DeckDialog
+        open
+        autoFocusOnOpen={false}
+        item={enLongItem}
+        remainingNeedsYouCount={1}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const enToggle = screen.getByTestId('deck-activity-expand-toggle');
+    expect(enToggle).toHaveTextContent('Show 46 earlier updates');
+    expect(container.textContent).not.toMatch(/[\u4e00-\u9fff]/);
+    await user.click(enToggle);
+    expect(enToggle).toHaveTextContent('Show fewer updates');
+    expect(document.activeElement).toBe(enToggle);
+    expect(container.textContent).not.toMatch(/[\u4e00-\u9fff]/);
+  });
+
+  it('resets scrollTop on card switch, omits tbody on header-only tables, renders nested code in bold, flips anchored surface colors, and toggles bottom scroll fade', () => {
+    const itemA = createSampleItem({
+      id: 'item-scroll-a',
+      title: 'Card A',
+      sourceExcerpt: {
+        sessionId: 'sess-polish',
+        sessionTitle: 'Polish check',
+        state: 'anchored',
+        anchor: {
+          sessionId: 'sess-polish',
+          nodeId: 'n-anchored',
+          seq: 2,
+          runId: 'run-p',
+          reachable: true,
+        },
+        messages: [
+          {
+            id: 'm-unanchored',
+            nodeId: 'n-unanchored',
+            seq: 1,
+            role: 'assistant',
+            content: [
+              'Run **check `go test` and `a ** b` now**.',
+              '',
+              '| Header Only A | Header Only B |',
+              '| :--- | ---: |',
+              '',
+              '```ts',
+              'const x = 1;',
+              '```',
+            ].join('\n'),
+          },
+          {
+            id: 'm-anchored',
+            nodeId: 'n-anchored',
+            seq: 2,
+            runId: 'run-p',
+            role: 'assistant',
+            content: [
+              '```go',
+              'fmt.Println("anchored")',
+              '```',
+              '',
+              '| K | V |',
+              '| --- | --- |',
+              '| ok | true |',
+            ].join('\n'),
+          },
+        ],
+      },
+    });
+    const itemB = createSampleItem({
+      id: 'item-scroll-b',
+      title: 'Card B',
+      sourceExcerpt: itemA.sourceExcerpt,
+    });
+
+    const { rerender } = render(
+      <DeckDialog
+        open
+        autoFocusOnOpen={false}
+        item={itemA}
+        onClose={vi.fn()}
+      />,
+    );
+
+    // 1. Nested inline code inside bold renders <strong> containing <code> without raw backticks
+    const unanchoredMsg = screen.getByTestId(
+      'deck-transcript-msg-m-unanchored',
+    );
+    const strongEl = unanchoredMsg.querySelector('strong');
+    expect(strongEl).not.toBeNull();
+    expect(strongEl?.textContent).toBe('check go test and a ** b now');
+    expect(
+      Array.from(strongEl?.querySelectorAll('code') ?? []).map(
+        (el) => el.textContent,
+      ),
+    ).toEqual(['go test', 'a ** b']);
+
+    // 2. Header-only table omits empty <tbody> and drops bottom border on header row
+    const headerOnlyTable = unanchoredMsg.querySelector('table');
+    expect(headerOnlyTable?.querySelector('tbody')).toBeNull();
+    expect(headerOnlyTable?.querySelector('thead tr')?.className).not.toContain(
+      'border-b',
+    );
+
+    // 3. Anchored vs unanchored code block & table invert surface background cleanly
+    const unanchoredCode = unanchoredMsg.querySelector(
+      '[data-testid="deck-md-code-block"]',
+    );
+    expect(unanchoredCode).toHaveAttribute('data-md-surface', 'inset');
+    expect(unanchoredCode?.className).toContain('bg-paper');
+
+    const anchoredMsg = screen.getByTestId('deck-transcript-msg-m-anchored');
+    const anchoredCode = anchoredMsg.querySelector(
+      '[data-testid="deck-md-code-block"]',
+    );
+    const anchoredTableWrap = anchoredMsg.querySelector(
+      '[data-testid="deck-md-table-wrap"]',
+    );
+    expect(anchoredCode).toHaveAttribute('data-md-surface', 'paper');
+    expect(anchoredCode?.className).toContain('bg-paper-inset');
+    expect(anchoredTableWrap).toHaveAttribute('data-md-surface', 'paper');
+    expect(anchoredTableWrap?.className).toContain('bg-paper-inset');
+
+    // 4. Scroll fade appears when bottom overflow > 2 and hides at bottom
+    const scrollBody = screen.getByTestId('deck-left-scroll-body');
+    const pinnedScroll = screen.getByTestId('deck-left-pinned-scroll');
+    Object.defineProperty(scrollBody, 'scrollHeight', {
+      configurable: true,
+      value: 500,
+    });
+    Object.defineProperty(scrollBody, 'clientHeight', {
+      configurable: true,
+      value: 200,
+    });
+    scrollBody.scrollTop = 120;
+    pinnedScroll.scrollTop = 80;
+    fireEvent.scroll(scrollBody);
+    expect(screen.getByTestId('deck-left-scroll-fade')).toBeInTheDocument();
+
+    scrollBody.scrollTop = 300;
+    fireEvent.scroll(scrollBody);
+    expect(screen.queryByTestId('deck-left-scroll-fade')).toBeNull();
+
+    // 5. Card switch resets scrollTop = 0 on both upper and pinned scroll containers
+    scrollBody.scrollTop = 180;
+    pinnedScroll.scrollTop = 64;
+    rerender(
+      <DeckDialog
+        open
+        autoFocusOnOpen={false}
+        item={itemB}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId('deck-left-scroll-body').scrollTop).toBe(0);
+    expect(screen.getByTestId('deck-left-pinned-scroll').scrollTop).toBe(0);
+  });
 });

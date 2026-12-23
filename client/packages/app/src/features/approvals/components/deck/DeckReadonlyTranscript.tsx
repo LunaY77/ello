@@ -29,6 +29,7 @@ import {
   type DeckSourceState,
   type DeckTranscriptMessage,
 } from './deck-types';
+import { DeckMarkdown } from './DeckMarkdown';
 
 import { useI18n } from '@/hooks/use-i18n';
 import { cn } from '@/utils/cn';
@@ -132,9 +133,10 @@ function TranscriptMessageRow({
         </div>
       ) : (
         <div className="flex min-w-0 flex-col gap-2">
-          <div className="text-[13px] leading-[1.62] [overflow-wrap:anywhere] break-words whitespace-pre-wrap text-foreground">
-            {message.content}
-          </div>
+          <DeckMarkdown
+            content={message.content}
+            surface={isAnchored ? 'paper' : 'inset'}
+          />
           {message.attachments && message.attachments.length > 0 && (
             <div className="flex flex-wrap items-center gap-1.5">
               {message.attachments.map((att) => (
