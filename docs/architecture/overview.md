@@ -13,10 +13,14 @@ Ello 采用 **「无头状态内核（`ello-server`） + 零依赖对等命令�
    - 多 Bot 编排、会话排队、工作项树、三层权限审批、Git Worktree、PTY 终端与外部连接器统一由 `server/biz/` 11 个领域服务管理。
 2. **三二进制职责正交、依赖零耦合**：
    - `ello-server`（`server/cmd/ello-server/`）：常驻控制面守护进程与离线直连 SQLite 运维工具，默认监听 `127.0.0.1:18421`，统一管理 `~/.ello` 数据目录；
-   - `ello`（`cli/`）：独立 `go.mod` 构建的轻量命令行（18 个顶层命令组、87 条可执行子命令），仅依赖 `cobra` 与标准库 `net/http`，**零 `server/` / SQLite / Hertz 依赖**，同时服务人类终端用户与外部 Agent 子进程；
+   - `ello`（`cli/`）：独立 `go.mod` 构建的轻量命令行（18 个顶层命令组、89 条可执行子命令），仅依赖 `cobra` 与标准库 `net/http`，**零 `server/` / SQLite / Hertz 依赖**，同时服务人类终端用户与外部 Agent 子进程；
    - `ello-node`（`server/cmd/ello-node/`）：无状态跨主机执行节点，零数据库与 Web 框架依赖，通过反向 WebSocket 隧道接入主控端执行远端宿主指令。
 3. **单进程零外部中间件**：控制面在单进程内通过 `ncruces/go-sqlite3/gormlite`（`CGO_ENABLED=0`）显式分离 `WriterDB(1)` 与 `ReaderDB(4)` 驱动 SQLite WAL 控制库，配合追加式 `.v4.jsonl` 存储会话正文，不依赖 Redis、Kafka 或外部数据库。
 4. **崩溃恢复绝不重放外部副作用**：进程异常中断时，未走完的工具调用、挂起的审批单与结果未知的外发消息在重启后统一转入 `interrupted`、`failed` 或 `uncertain`，交由人类或上层显式续跑，杜绝重复改文件、重复发外部消息或重复扣费。
+5. **薄图形客户端与桌面壳层架构**：
+   - **已挂载路由与每会话分屏**：前端 `@ello/app` 保持零业务状态机，全部权威实体由 Go 控制面与双通道 SSE 驱动；当前 `AppRouter`（`HashRouter`）挂载 `/`、`/new`、`/b/:botId`、`/s/:sessionId`、`/mission-control`、`/workflows`、`/connectors`、`/settings/:tab?`，其中 `/b/:botId` 与 `/s/:sessionId` 渲染 `SessionView`（搭配每会话二叉树分屏画布 `SplitWorkbenchCanvas` 与纯函数布局引擎 `store/workbench-layout.ts`，上限 `4` 叶节点、单格最小 `320 × 200 px`，集成实时 `/btw` 旁路面板 `LiveSideQuestionPane` 与由 `GET /v1/sessions/:sid/delegations` + Global SSE `run.activity` 驱动的委派面板 `LiveDelegationPeekPane`）；
+   - **全局一叠与就绪页面容器**：根路由 `Root.tsx` 全局挂载唯一 `LiveDeckOverlay`，统一承接工作项详情、结构化 `Needs you` 拍板与 Mission Control（`/mission-control`）；多 Bot 画布（`AllBotsCanvas` / `LiveAllBotsCanvas`）、单 Bot 总览（`BotOverview` / `LiveBotOverviewPage` / `SessionThumbnailCard`）与 Bot 配置页（`BotConfigView` / `LiveBotConfigView`）已作为实时页面容器模块就绪并导出于 `src/features/{home,sessions,bots}/`；
+   - **Electron 40 托管与冻结帧 IPC**：`@ello/desktop-electron` 通过双 Preload 契约 `@ello/desktop-contract` 提供 `ello-server` 自动发现与拉起、`safeStorage` 凭据加密、`WebContentsView` 6-LRU 原生浏览器视口池，并在主进程、预加载桥与渲染槽位就绪无加载等待的冻结帧捕获通道（`ello:desktop:browser:capture-freeze-frame` / `captureTabFreezeFrame` / `BrowserViewportStage.freezeFrameDataUrl`，优先 JPEG 85 编码并支持 PNG 回退与安全 `null` 降级）。
 
 ---
 
@@ -27,9 +31,9 @@ Ello 采用 **「无头状态内核（`ello-server`） + 零依赖对等命令�
 ```mermaid
 flowchart TB
     subgraph Client["表现层：桌面端与 Web（client/）"]
-        App["@ello/app\n(React 19 + Compiler 1.0 + TanStack Query 5 + 7 Zustand Stores)"]
+        App["@ello/app\n(React 19 + Compiler 1.0 + SessionView / 全局一叠 / 每会话二叉树分屏)"]
         Contract["@ello/desktop-contract\n(双 Preload 强类型 IPC 契约)"]
-        Desktop["@ello/desktop-electron\n(Electron 40 主进程 / 托管拉起 ello-server / WebContentsView 6-LRU / safeStorage)"]
+        Desktop["@ello/desktop-electron\n(Electron 40 主进程 / 托管拉起 ello-server / WebContentsView 6-LRU / 冻结帧 IPC / safeStorage)"]
         Desktop --- Contract
         App --- Contract
     end
@@ -40,11 +44,11 @@ flowchart TB
     end
 
     subgraph CLI["独立命令行：ello（cli/ · 零 server/ 依赖）"]
-        ElloCLI["ello CLI\n(18 命令组 / 87 条可执行子命令 · Loopback HTTP / UDS)"]
+        ElloCLI["ello CLI\n(18 命令组 / 89 条可执行子命令 · Loopback HTTP / UDS)"]
     end
 
     subgraph Server["控制面守护进程：ello-server（server/）"]
-        PublicHertz["公开控制面 Hertz\n(standard.NewTransporter · 默认 127.0.0.1:18421 · /v1/* 163 路径 / 213 操作 · SSE / WS)"]
+        PublicHertz["公开控制面 Hertz\n(standard.NewTransporter · 默认 127.0.0.1:18421 · /v1/* 164 路径 / 214 操作 · SSE / WS)"]
         InternalHertz["本机 Internal Agent Bridge\n(独立 Hertz · 127.0.0.1:0 或 0600 UDS · /internal/v1/* 68 条路由)"]
         AppRoot["server/biz/app 组合根\n(构造器 DI · DrainState 停机 · RunTokenStore)"]
         Services["11 个领域服务（server/biz/service/）\n(auth / automation / bot / connector / harness / hostbridge / orchestrate / permission / session / workspace / workspacert)"]
@@ -206,8 +210,9 @@ erDiagram
 | **数据访问层** | `server/biz/dal/` | `DBPair`、`WriteTx` + Outbox、`goose` 迁移、`gorm/gen` 强类型模型与 `journal.Store` | 禁止 `biz/dal/adapters/` 二次包装；所有查询强制 `.WithContext(ctx)` |
 | **Agent 内核层** | `server/pkg/agent/` | `loop`、`provider`、`tool`、`builtin`（17 工具）、`compaction`、`mcp`、`skill` | **严禁 import `server/biz/**`**；禁止引入黑盒 Agent 框架 |
 | **通用基础库** | `server/pkg/{configs,constants,envguard,errno,eventbus,keylock,netguard,pairing,proc,pty,safefs,tracer,watcher}/` | 沙箱文件 `os.Root`、进程树/Job Object 回收、伪终端、防抖文件监听、SSRF 防护、97 项错误码与实时脱敏 | 跨包共享基础设施，零业务域依赖 |
-| **独立 CLI** | `cli/` | `cmd/ello` 与 `internal/{api,commands,output,transport}`（87 条可执行子命令） | `cli/go.mod` 严禁依赖 `server/`、GORM、SQLite、Hertz 或各大 LLM SDK |
+| **独立 CLI** | `cli/` | `cmd/ello` 与 `internal/{api,commands,output,transport}`（89 条可执行子命令） | `cli/go.mod` 严禁依赖 `server/`、GORM、SQLite、Hertz 或各大 LLM SDK |
 | **无状态节点** | `server/cmd/ello-node/` | `join` / `start` / `status` / `doctor` / `probe` / `version` | 依赖图传递闭包严禁引入 `biz/dal`、`hostbridge/hub`、GORM、SQLite 或 Hertz |
+| **薄图形客户端与桌面壳** | `client/packages/{app,desktop-contract,desktop-electron}/` | `AppRouter` 路由、主会话 `SessionView` + `SplitWorkbenchCanvas`、全局一叠 `LiveDeckOverlay`、已导出实时页面容器（`LiveAllBotsCanvas` / `LiveBotOverviewPage` / `SessionThumbnailCard` / `LiveBotConfigView`）与 Electron 40 冻结帧 IPC | 仅消费 `docs/openapi.json` 生成的 `schema.d.ts` 与 SSE/WS 流；严禁在 React/Zustand 中复刻后端状态机或绕过控制面直写本地状态 |
 
 ---
 

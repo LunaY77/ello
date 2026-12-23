@@ -53,13 +53,48 @@ event: entity.changed
 data: {"seq":1052,"event":"entity.changed","entity":"work_item","entity_id":"witem_01J...","op":"state_changed","revision":4,"payload":{"db_seq":1052,"status":"needs_you"},"scope":{"bot_id":"bot_01J...","session_id":"sess_01J..."},"at":"2026-12-20T09:30:00.120Z"}
 ```
 
-**1.1 纯内存节流运行态摘要帧 `run.activity`（不落 SQLite `change_events` 表）**：
-由 `RunScheduler` 内的 `RunActivityTracker` 消费单会话 `tool.started`、`approval.requested`、`approval.resolved` 与 `run.state` 事件，经 `SecretRedactor.RedactAndTruncate` 脱敏截短后调用 `GlobalEventBus.PublishRunActivity` 推送。单条 Run 在同状态下的文本更新最小节流间隔 **`1.5 秒`**，发生状态切换或进入终态（`completed` / `failed` / `cancelled` / `interrupted`）时**立即穿透**并自动清理内存状态，驱动父会话底部委派胶囊与缩略卡片实时刷新而无需为每个子会话并发建立多条 SSE：
+**1.1 纯内存节流运行态摘要帧 `run.activity` 与 `RunActivityTracker` 生命周期（不落 SQLite `change_events` 表）**：
+由 `RunScheduler` 内的 `RunActivityTracker`（`server/biz/service/session/scheduler/activity.go`）与 `GlobalEventBus.PublishRunActivity`（`server/biz/handler/realtime/global_bus.go`）协同驱动，让父会话底部实时委派胶囊、单 Bot 总览缩略卡片与工作项列表在不为每个子会话并发建连多条 Per-Session SSE 的前提下即时感知运行态与当前动作：
 
 ```text
 id: 1053
 event: run.activity
 data: {"seq":1053,"event":"run.activity","entity":"run","entity_id":"run_01J...","op":"activity","payload":{"bot_id":"bot_01J...","session_id":"sess_01J...","parent_session_id":"sess_01H...","run_id":"run_01J...","status":"running","current_activity":"bash: go test -race ./..."},"scope":{"bot_id":"bot_01J...","parent_session_id":"sess_01H...","run_id":"run_01J...","session_id":"sess_01J..."},"at":"2026-12-20T09:30:01.250Z"}
+```
+
+- **线级契约与 `started_at` 投影规则**：
+  - 信封固定 `event: "run.activity"`、`entity: "run"`、`entity_id: "<run_id>"`、`op: "activity"`、`revision: null`（不写 SQLite `change_events`）、`scope: {bot_id, session_id, run_id, parent_session_id?}` 与帧时间戳 `at`；
+  - `payload`（`realtime.RunActivityPayload`）携带 6 个字段：`bot_id`、`session_id`、`parent_session_id`（可空）、`run_id`、`status`（`queued | running | waiting_for_user | waiting_for_peer | completed | failed | cancelled | interrupted`）与 `current_activity`（折叠空白后经 `SecretRedactor.RedactAndTruncate` 脱敏并截短至最多 **`140` 字符**）；
+  - 前端 `ChangeSyncBridge` 收到 `run.activity` 后原地修补 `queryKeys.session(session_id)` 的 `active_run` 缓存（新 Run 将 `started_at` 置为 `delta.at`，同一 Run 延续原 `active_run.started_at ?? delta.at`；终态时清空 `active_run`），并同步更新父会话委派列表中的 `status` 与 `current_activity`；权威 `started_at` 与 `elapsed_seconds` 则由 `GET /v1/sessions/:sid/delegations`（`SessionDelegationView`）从 `runs` / `swarm_dispatches` 聚合水合。
+- **`RunActivityTracker` 与 `GlobalEventBus` 内存生命周期（四阶段有界零泄漏）**：
+  1. **登记（`TrackRun`）**：`RunScheduler` 为新入队 Run 落库后调用 `TrackRun(runID, botID, sessionID, parentSessionID, status)`，写入受上限 **`1024`**（`maxTrackedActivityItems`）约束的内存索引表 `byRun` / `bySession`（满时驱逐非当前会话条目），同时供 `GET /v1/sessions/:sid/delegations` 零查库读取最新活动短语；
+  2. **观测与无环锁转发（`ObserveEvent`）**：监听单会话 4 类事件——`tool.started`（提取标题/摘要/关键参数如命令、文件名）、`approval.requested`（切为 `waiting_for_user` 并生成脱敏等待提示）、`approval.resolved`（恢复 `running`）以及 `run.state`（含 `state="compacting"|"retrying"` 过程提示与四类终态）；更新内存记录后**先释放 `RunActivityTracker.mu` 再调用 `publisher.PublishRunActivity`**，保持与 `GlobalEventBus`、`RunScheduler` 的锁序严格无环；
+  3. **每 Run 节流与状态穿透（`PublishRunActivity`）**：`GlobalEventBus` 维护容量上限 **`4096`**（`maxTrackedRunActivityStates`，满时淘汰最旧时间戳条目）的 `runActivityState` 节流表；同状态非终态下，文案未变化或距上次发送不足 **`1.5 秒`**（`defaultRunActivityMinInterval`）的更新会被丢弃；一旦发生**状态切换**或进入**终态**（`completed / failed / cancelled / interrupted`），立即绕过节流发射并从 `runActivityState` 删除该 `run_id`；
+  4. **终态与异常兜底清理（`ClearRun`）**：除终态 `run.state` 在 `ObserveEvent` 内即时摘除外，`RunScheduler.finalizeActiveRun` 退出路径无条件调用 `ClearRun(runID, sessionID)` 并联动 `GlobalEventBus.ClearRunActivity(runID)`，确保正常完结、取消或异常中断的 Run 均不留内存残留。
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Sched as RunScheduler
+    participant Tracker as RunActivityTracker (上限 1024 项)
+    participant GBus as GlobalEventBus (1.5s 节流 · 上限 4096 项)
+    participant UI as 前端 ChangeSyncBridge
+
+    Sched->>Tracker: TrackRun(runID, botID, sessionID, parentSessionID, queued)
+    loop 单会话运行期 (tool.started / approval.* / run.state)
+        Sched->>Tracker: ObserveEvent(StreamEvent)
+        Tracker->>Tracker: SecretRedactor.RedactAndTruncate(140) 并释放 tracker.mu
+        Tracker->>GBus: PublishRunActivity(RunActivityPayload)
+        alt 状态切换 或 距上次发送达 1.5s 且文案变化
+            GBus-->>UI: run.activity (op=activity, 仅内存不写 change_events)
+            UI->>UI: 原地修补 session.active_run (含 started_at) 与父会话委派卡片
+        else 同状态 1.5s 内重复或高频事件
+            GBus->>GBus: 节流丢弃
+        end
+    end
+    Sched->>Tracker: 终态 run.state + finalizeActiveRun 调 ClearRun(runID, sessionID)
+    Tracker->>GBus: PublishRunActivity(terminal) + ClearRunActivity(runID)
+    Note over Tracker,GBus: 删除 byRun / bySession 与 runActivityState 条目，零内存泄漏
 ```
 
 **2. 游标失效重同步指令帧（严禁带 `id:` 行，防止污染客户端 `Last-Event-ID`）**：
@@ -135,7 +170,7 @@ sequenceDiagram
 | 4 | `tool.started` | 工具生命周期 | 工具调用启动通知，含 `call_id`、工具名、展示标题与脱敏参数摘要 |
 | 5 | `tool.delta` | 工具生命周期 | 长耗时工具（如前台 Shell / 远端命令）运行期增量输出片段 |
 | 6 | `tool.finished` | 工具生命周期 | 工具调用结算结果，含 `call_id`、`outcome`（`success\|retry\|failed`）、耗时与脱敏输出摘要 |
-| 7 | `approval.requested` | 内联审批 | **仅在 `inbox_items` 真实落库创建 `inb_*` 记录之后发射**（自动放行、会话内已记住规则或策略硬拦截工具零噪声不发射）；载荷携带 `{request_id, inbox_item_id, tool_name, arguments, summary, args_hash, revision, risk_level}`，其中 `summary` 与 `arguments` 均经 `SecretRedactor` 脱敏 |
+| 7 | `approval.requested` | 内联审批 | **仅在 `inbox_items` 真实落库提交 `inb_*` 记录之后**经 `ApprovalRequest.OnRequested` 发射（自动放行、会话内已记住规则、L3 策略硬拦截或持久化失败时的 fail-closed 分支均不发射任何审批事件）；载荷严格对应 `ApprovalRequestedEventPayload`（`{request_id, inbox_item_id?, tool_name, arguments, summary?, args_hash?, revision?, risk_level?}`），其中 `arguments` 归一为合法 JSON 对象并递归脱敏，`summary` 经 `SecretRedactor.RedactText` 脱敏 |
 | 8 | `approval.resolved` | 内联审批 | 仅对实际发起过 `approval.requested` 的交互审批闭合时发射，携带 `{request_id, inbox_item_id?, approved, reason}` 驱动对话流审批卡实时闭合 |
 | 9 | `context.updated` | 上下文透视 | `{tokens, prev_tokens?, window, context_tokens, context_window, breakdown?: {precision, system_prompt, system_tools, skills, memory_files, messages, autocompact_buffer, free_space}, kind?, trigger?, tokens_before?, tokens_after?, pruned?}` |
 | 10 | `subagent.started` | 子代理协作 | 深度受限子代理启动通知（含 `subagent_id`、`role`） |
@@ -144,7 +179,7 @@ sequenceDiagram
 | 13 | `queue.updated` | 排队与转向 | `{queue_item_id, status, delivery_mode, position}`，反映 `run_queue_items` 入队、插队转向或取消 |
 | 14 | `browser.agent_cursor` | 受管浏览器 | **强校验必填精确小写 `browser_tab_id`**（严禁废弃别名 `browser_page_id`），携带目标元素/坐标驱动桌面同屏虚拟光标 |
 | 15 | `browser.handoff_required` | 受管浏览器 | **强校验必填精确小写 `browser_tab_id` 与枚举 `reason`**（仅允许 `passkey \| captcha \| login \| payment \| permission \| other`），通知用户人工接管登录/验证码 |
-| 16 | `workbench.command` | 工作台铺场 | 携带 `action`（打开文件/终端/浏览器或 `cleanup_lease` 清场）、`bot_id`、可选 `session_id`、`terminal_id`、`url`、`lease` 等指令联动 Bot Space 标签栏 |
+| 16 | `workbench.command` | 工作台铺场 | 载荷结构为 `{command_id, action, bot_id, bot_name?, session_id?, tab_kind?, pane?, focus, terminal_id?, browser_tab_id?, lease_id?, url?, reuse_origin?, file_path?, view_mode?, line?, title?, summary?}`；服务端自动从 `caller.SessionID`（或租约元数据）透传 `session_id`，同步发布至单会话 SSE 与 Global SSE（`scope: {bot_id, session_id?}`），驱动每会话二叉树分屏工作台精准落位，前端完成后通过 `POST /v1/workbench/ack` 回执确认 |
 | 17 | `suggestion.generated` | 交互辅助 | 单轮完成后推送的后续快捷追问建议 |
 | 18 | `system.notice` | 系统时间线 | 时间线结构化通知（含 `session.activity` 统一活动流动词 `item_updated\|asked\|commented\|handed\|spawned\|watch_armed\|watch_over\|watch_cancelled`、`bot.create_offer`、`bot.create_offer.resolved`、引擎切换、旁路合并）；工作项活动行与唤醒节点落盘后经不递增 `revision` 的小事务回写原话锚点并广播 `work_item` `entity.changed` 增量刷新 |
 | 19 | `error` | 异常上报 | `{"code": "<ERRNO_KEY>", "message": "<脱敏可读错误说明>"}` |

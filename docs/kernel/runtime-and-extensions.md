@@ -70,7 +70,7 @@ flowchart LR
 | :--- | :--- | :--- |
 | **`stdio`** | `Name`、`Command`（可选 `Args`、`Env`、`Dir`） | 强制经 `envguard.SanitizeEnv(os.Environ(), cfg.Env)` 剥离宿主机密钥（仅保留显式 `cfg.Env`），绑定 `proc.TreeGuard`（POSIX 进程组 / Windows Job Object）通过 `mcpsdk.IOTransport` 完成握手 |
 | **`streamable_http`** | `Name`、`URL`（可选 `Headers`、`AllowCleartextMode`） | 连接前强制通过 `netguard.ValidateOutboundURL`（阻断私网 SSRF 及携带 `Headers` 凭据时的非回环明文 `http://`），使用 `mcpsdk.StreamableClientTransport`（`DisableStandaloneSSE: true`） |
-| **`sse`** | `Name`、`URL`（可选 `Headers`、`AllowCleartextMode`） | 同上执行 `netguard.ValidateOutboundURL` 出站校验，兼容旧版 `mcpsdk.SSEClientTransport` |
+| **`sse`** | `Name`、`URL`（可选 `Headers`、`AllowCleartextMode`） | 同上执行 `netguard.ValidateOutboundURL` 出站校验，通过 `mcpsdk.SSEClientTransport` 对接 SSE 传输端点 |
 | **`custom`** | `Name`、`CustomTransport` | 供离线单测直接注入内存 `mcpsdk.Transport` 验证协议交互 |
 
 ### 2.2 连接生命周期、并发防重与无僵尸进程回收

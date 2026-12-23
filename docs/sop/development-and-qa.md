@@ -11,7 +11,7 @@
 ### 1.1 受控资产与本地草稿隔离
 
 - **受 Git 追踪的权威资产**：
-  - 双流水线 `.github/workflows/ci.yml`（按变更路径精准触发 OpenAPI 零漂移校验、`client_app`、`client_desktop`、`magpie`、`storybook` 与统一编译版 Go `go_e2e` Playwright 套件）与 `.github/workflows/go-server.yml`（Linux / Windows 双平台运行 `server/` 与 `cli/` 的 `golangci-lint` v2、`golangci-lint fmt --diff`、`go test -race` 及 `bash server/script/check_arch.sh`）；
+  - 双流水线 `.github/workflows/ci.yml`（按变更路径精准触发 OpenAPI 零漂移校验、`client_app`、`client_desktop`、`magpie`、`storybook` 与统一编译版 Go `go_e2e` Playwright 套件）与 `.github/workflows/go-server.yml`（Linux / Windows 双平台运行 `server/` 与 `cli/` 的 `golangci-lint` 2.x、`golangci-lint fmt --diff`、`go test -race` 及 `bash server/script/check_arch.sh`）；
   - `go.work`、`idl/`、`server/`、`cli/`、`client/`、`skills/ello/`、`integrations/`、`deploy/`、`scripts/`、`Makefile`、`DESIGN.md`、`*AGENTS.md` 与 `docs/`（33 篇横纵双轨文档 + 自动生成的 `docs/openapi.json`）。
 - **严禁提交的本地工作目录（已列入 `.gitignore`）**：
   - `docs/research/`、`docs/.scratch/`、`docs/implementation/`、`design/mockups/`；仓库不设 `adr/` 目录。任何自动化工具或脚本均不得触碰未入库的本地调研目录。
@@ -30,7 +30,7 @@ flowchart LR
 **关键流程纪律**：
 1. **物理隔离开发**：所有编码严格在基于 `origin/dev` 创建的独立 Git Worktree（如 `./scripts/wt.sh create <type>/<issue-id>-<slug> dev`）中执行，严禁直接向 `dev` 或 `master` 推送，也不用裸 `git stash` 跨任务暂存。
 2. **契约先行与双目录同步**：
-   - 修改 `idl/` 后立即执行 `make openapi`（连跑两次必须零 `git diff`）与 `pnpm --dir client --filter @ello/app gen:api`；Playwright E2E 统一对接真实编译版 Go `ello-server` + 本地 `MockOpenAIServer`，无需在假后端复刻 Go 业务逻辑（`client/packages/app/src/testing/fake-backend.ts` 仅保留作为静态 Storybook / Vitest 的轻量内存 stub）；
+   - 修改 `idl/` 后立即执行 `make openapi`（连跑两次必须零 `git diff`）与 `pnpm --dir client --filter @ello/app gen:api`；全量 Playwright E2E 统一在隔离临时 `ELLO_HOME` 下对接真实编译版 Go `ello-server` + 本地 `MockOpenAIServer`，前端组件单测与 Storybook 仅使用轻量内存夹具（零网络、零业务状态机复刻）；
    - 修改 `skills/ello/**` 时必须与 `server/biz/service/session/prompt/bundled/ello/**` 保持字节级一致（由 `go test ./biz/service/session/prompt/...` 强制守护）。
 3. **提交与 PR 规范**：Commit 标题遵循 Conventional Commits（`feat:` / `fix:` / `refactor:` / `docs:` / `test:` / `chore:`），不写临时施工编号，**严禁添加 `Co-Authored-By` 或任何 AI 署名行**；所有正式 PR 均以正常 Open PR 指向 `dev`（不使用 Draft PR 挂起流程），并在正文如实附上本地静态门禁与 L1/L2/L3 实测输出。
 
@@ -53,8 +53,13 @@ flowchart LR
 
 ### 2.2 前端与 Electron 桌面端（`client/`）
 
-1. **语义 Token 与克制视觉**：遵循 [`DESIGN.md`](../../DESIGN.md)，严禁在业务 `.tsx` 中硬编码 `#hex` / `rgb()` / `oklch()` / `hsl()`；禁止在高度 `> 20px` 的容器铺设琥珀底色；禁止给具体 Bot 名称强加 `@` 前缀；禁止在控件下方堆砌灰色解释副标题或放置无后端行为的假开关。
-2. **双语完整与五态覆盖**：所有用户可见文案同步维护 `zh-CN` 与 `en` 字典；新增或改版组件补齐五态 Storybook 用例（Default / Empty / Loading / Error / Overflow）。
+1. **4 项静态 UI 守卫与语义对比度门禁（`make client-check` 自动执行）**：
+   - **`no-color-literals.test.ts`**：业务 `.tsx`（排除 `src/components/ui/**`）严禁硬编码 `#hex` / `rgb()` / `oklch()` / `hsl()`，所有颜色统一来自 `src/index.css` 语义 Token；
+   - **`no-sluggish-motion.test.ts`**：全仓零 `transition-all` / `transition: all`、零 UI `ease-in`、零业务裸 `cubic-bezier(...)`、零 `transition-[max-height]`、严控时长预算并校验 `prefers-reduced-motion: reduce` 归零规则；
+   - **`no-raw-radius-or-fontsize.test.ts`**：阻断生产 TS/TSX 中新增裸像素字号 `text-[Npx]` 与圆角 `rounded-[Npx]`，仅放行语义 CSS 变量与标准字号档位；
+   - **`no-hardcoded-chinese.test.ts`**：通过 TypeScript AST 扫描阻断未接入 `src/lib/i18n/**` 或双语条件分支的裸写中文文本；
+   - **`contrast.test.ts`**：校验 88 组 Light/Dark WCAG AA 对比度（文本 `>= 4.5:1`、控件描边 `>= 3:1`）、12 种代表色相 OKLCH Bot 底板对比度、4 层递增语义 `z-index` 与 `.security-surface` 隔离。
+2. **克制视觉、双语完整与五态覆盖**：遵循 [`DESIGN.md`](../../DESIGN.md)，禁止在高度 `> 20px` 的容器铺设琥珀底色、禁止给具体 Bot 名称强加 `@` 前缀、禁止在控件下方堆砌灰色解释副标题或放置无后端行为的空开关；所有用户可见文案同步维护 `zh-CN` 与 `en` 字典；新增或调整组件补齐五态 Storybook 用例（Default / Empty / Loading / Error / Overflow）。
 
 ---
 
@@ -76,6 +81,6 @@ flowchart LR
 
 | 验证层级 | 运行环境与真实组件 | 必跑触发范围 | 标准执行方式与通过判据 |
 | :--- | :--- | :--- | :--- |
-| **`L1` 无模型编译双二进制回归** | 真实编译的 `ello-server` + `ello` CLI + SQLite WAL + 隔离临时 `ELLO_HOME`（零 Mock、零外部 LLM 费用） | 所有改动 `idl/`、`server/`、`cli/`、HTTP/SSE/WS 路由或跨端契约的 PR（本地与 Linux/Windows 双平台 CI 必跑） | 编译真实二进制，在临时 `--data-dir` 与 `127.0.0.1:0` 下启动 `ello-server serve`，通过真实 HTTP/SSE 请求、`ello` CLI 子命令、`server/tests/live/` 或 `make app-go-e2e` 验证完整状态流转、落盘记录与错误码，退出后核验进程零残留 |
-| **`L2` 按需真模型本地回声实测** | 真实编译的 `ello-server` + 真实大模型 API 或本机 `claude` / `codex app-server` / `agy acp` 子进程 | 所有改动 `server/pkg/agent/`、`biz/service/harness/`、流式解析、Prompt 组装、上下文压缩、时光倒流或权限拦截的 PR | 通过 `ELLO_LIVE_LLM=1` 在隔离 `ELLO_HOME` 下**只读复用**宿主机凭证（严禁向 `~/.claude`、`~/.codex` 或 `~/.ello` 写入测试数据），跑通真实模型推理、工具调用与审批续跑，记录脱敏响应与子进程 PID 清场结果 |
-| **`L3` 真实桌面端联调与发版多 Bot 终验** | 打包态 / 真实启动路径 Electron 40（`@ello/desktop-electron` + `@ello/app`）+ 编译版 `ello-server` | ① 所有 UI、Electron 主进程、内置浏览器、原生通知、工作台铺场与跨端 PR；<br>② `dev -> master` 发版合入前终验 | ① 日常跨端 PR：运行 `./scripts/run-electron-smoke.sh`、`make app-go-e2e` 及四象限（`Dark/Light × 中文/English`）真机走查，验证 `~/.ello/run/server.json` 自启连接、`WebContentsView` 遮挡避让与实时 SSE；<br>② 发版前终验：从空白隔离目录冷启动桌面端，亲历多 Bot 创建、提案批准、工作项 `Needs you` 拍板、代码批注、分屏自动铺场、Swarm 派发与飞书/GitHub 联动的开放式全链路探索验收 |
+| **`L1` 无模型编译双二进制回归** | 真实编译的 `ello-server` + `ello` CLI + SQLite WAL + 隔离临时 `ELLO_HOME` + 本地 `MockOpenAIServer`（零外部 LLM 费用） | 所有改动 `idl/`、`server/`、`cli/`、HTTP/SSE/WS 路由、前端交互或跨端契约的 PR（本地与 Linux/Windows 双平台 CI 必跑） | 编译真实二进制，在临时 `--data-dir` 与 `127.0.0.1:0` 下启动 `ello-server serve`，通过真实 HTTP/SSE 请求、`ello` CLI 子命令、`server/tests/live/` 以及 `./scripts/run-smoke.sh` / `make app-go-e2e`（全部 10 份 Playwright E2E 套件）验证完整状态流转、落盘记录与错误码，退出后核验进程零残留 |
+| **`L2` 按需真模型本地回声实测** | 真实编译的 `ello-server` + 真实大模型 API 或本机 `claude` / `codex app-server` / `agy acp` 子进程 | 所有改动 `server/pkg/agent/`、`biz/service/harness/`、流式解析、Prompt 组装、上下文压缩、时光倒流或权限拦截的 PR | 通过 `ELLO_LIVE_LLM=1` 在隔离临时 `ELLO_HOME` 下**只读复用**宿主机凭证（严禁向 `~/.claude`、`~/.codex` 或 `~/.ello` 写入任何测试数据），跑通真实模型推理、工具调用与审批续跑，记录脱敏响应与精确 PID 清场结果 |
+| **`L3` 打包态 Electron 40 冒烟与发版终验** | 真实生产打包产物（`file://.../app/dist/index.html`，零 Vite DevServer）Electron 40（`@ello/desktop-electron` + `@ello/app`）+ 编译版 `ello-server` | ① 所有 UI、Electron 主进程、内置浏览器、原生通知、工作台铺场与跨端 PR；<br>② `dev -> master` 发版合入前终验 | ① 日常跨端 PR：运行 `./scripts/run-electron-smoke.sh`（独立临时 `ELLO_HOME` 与 `user-data-dir`、动态非 `18421` 端口、`DesktopApiProxy` 无 CORS 直连、本地 HTML 围栏、`trap` 精确 PID 清场）并做四象限（`Dark/Light × 中文/English`）真机走查，验证 `~/.ello/run/server.json` 自启连接、`WebContentsView` 遮挡避让及实时 SSE；<br>② 发版前终验：从空白隔离目录冷启动打包桌面端，亲历多 Bot 创建、提案批准、工作项 `Needs you` 拍板、代码批注、每会话二叉树分屏自动铺场、Swarm 派发与飞书/GitHub 联动的开放式全链路内部自测 |
