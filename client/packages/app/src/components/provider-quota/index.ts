@@ -1,4 +1,24 @@
 export {
+  LiveProviderQuota,
+  ProviderQuotaApiProvider,
+  type LiveProviderQuotaProps,
+  type ProviderQuotaApiProviderProps,
+} from './LiveProviderQuota';
+export {
+  buildLiveProviderQuotaItems,
+  formatMeteredAuthPlanLabel,
+  formatMeteredUsdCost,
+  mapAgyBucketsToPoolGroups,
+  mapAgyQuotaToProviderItem,
+  mapMeteredHarnessToProviderItem,
+  normalizeProviderKey,
+  resolveHarnessDisplayName,
+  resolveHarnessIconKey,
+  type BuildLiveProviderQuotaInput,
+  type MapAgyQuotaOptions,
+  type MapMeteredHarnessOptions,
+} from './provider-quota-mappers';
+export {
   clampPercent,
   computeDisplayPercent,
   computeWindowSeverity,
@@ -10,6 +30,7 @@ export {
   getMostConstrainedWindow,
   getProviderSeverity,
   getProviderUsedPercent,
+  isMeteredBillingKind,
   isProviderRateLimited,
   resolveMeteredBudgetPercent,
   resolveProviderPoolGroups,
@@ -29,10 +50,12 @@ export {
 } from './provider-quota-types';
 export { ProviderIcon, type ProviderIconProps } from './ProviderIcon';
 export {
+  ProviderQuotaPopover as ProviderQuota,
   ProviderQuotaPopover,
   ProviderQuotaPopoverPanel,
   type ProviderQuotaPopoverPanelProps,
   type ProviderQuotaPopoverProps,
+  type ProviderQuotaPopoverProps as ProviderQuotaProps,
 } from './ProviderQuotaPopover';
 export {
   ProviderQuotaTrigger,
@@ -41,3 +64,11 @@ export {
   type ProviderQuotaTriggerButtonProps,
   type ProviderQuotaTriggerProps,
 } from './ProviderQuotaTrigger';
+export {
+  PROVIDER_QUOTA_QUERY_KEYS,
+  ProviderQuotaApiContext,
+  useLiveProviderQuota,
+  type LiveProviderQuotaState,
+  type ProviderQuotaApiClient,
+  type UseLiveProviderQuotaOptions,
+} from './use-live-provider-quota';

@@ -3,6 +3,7 @@ import type { Locale, LocalizedText } from '@/lib/i18n';
 /**
  * 通用供应商计费与认证形态（数据驱动，零单一供应商硬编码）：
  * - `windowed`：周期配额窗口型（如 5h / 周窗口、多模型池）；
+ * - `metered`：已安装引擎的真实 24h 计量聚合态（展示真实 Token 与费用，无配额百分比时绝不画假进度条）；
  * - `pay_as_you_go`：按量计费型（API Key，仅展示今日用量与费用，无月度预算时不画假进度条）；
  * - `unlimited_local`：本地模型无限额型（紧凑单行态，无进度条）；
  * - `unauthenticated`：未登录或无有效订阅（展示引导登录 / 切号入口）；
@@ -10,6 +11,7 @@ import type { Locale, LocalizedText } from '@/lib/i18n';
  */
 export type ProviderBillingKind =
   | 'windowed'
+  | 'metered'
   | 'pay_as_you_go'
   | 'unlimited_local'
   | 'unauthenticated'
@@ -100,8 +102,10 @@ export interface ProviderQuotaItem {
   billingKind: ProviderBillingKind;
   /** 是否为当前活跃会话使用的供应商（外部也可经 `activeProviderId` 覆盖）。 */
   isActiveInSession?: boolean;
-  /** 账号邮箱或套餐名（超长邮箱自动单行截断）。 */
-  accountLabel?: string | null;
+  /** 账号邮箱或套餐名（支持双语对象或纯字符串；超长自动单行截断）。 */
+  accountLabel?: string | LocalizedText | null;
+  /** 是否正在执行首次额度拉取（尚无缓存快照时展示加载态，绝不编造假额度）。 */
+  loading?: boolean;
   /** 是否在供应商头右侧显示「切号 / Switch」入口。 */
   canSwitchAccount?: boolean;
   /** 供应商级 429 限流标记。 */
@@ -110,7 +114,7 @@ export interface ProviderQuotaItem {
   poolGroups?: readonly QuotaPoolGroup[];
   /** 平铺窗口列表（可选）。 */
   windows?: readonly QuotaWindow[];
-  /** `billingKind === 'pay_as_you_go'` 时的按量用量摘要。 */
+  /** `billingKind === 'pay_as_you_go' | 'metered'` 时的按量 / 24h 计量用量摘要。 */
   meteredSummary?: MeteredUsageSummary;
   /** `billingKind === 'unauthenticated'` 细分未登录与无有效订阅。 */
   unauthenticatedReason?: 'signed_out' | 'no_plan';
@@ -188,6 +192,11 @@ function parseIsoMs(iso: string | null | undefined): number | null {
 
 function supportsQuotaWindows(kind: ProviderBillingKind): boolean {
   return kind === 'windowed' || kind === 'error';
+}
+
+/** 判定是否属于按量 / 24h 计量形态（无合法月度预算时绝不绘制假进度条）。 */
+export function isMeteredBillingKind(kind: ProviderBillingKind): boolean {
+  return kind === 'metered' || kind === 'pay_as_you_go';
 }
 
 /**
@@ -458,7 +467,7 @@ export function getProviderUsedPercent(
   ) {
     return null;
   }
-  if (provider.billingKind === 'pay_as_you_go') {
+  if (isMeteredBillingKind(provider.billingKind)) {
     const budgetPercent = resolveMeteredBudgetPercent(provider.meteredSummary);
     if (budgetPercent !== null) return budgetPercent;
     return provider.rateLimited ? 100 : null;
@@ -646,7 +655,7 @@ function providerUrgencyTier(provider: ProviderQuotaItem): number {
   if (severity === 'warning') return 2;
   if (
     provider.billingKind === 'windowed' ||
-    provider.billingKind === 'pay_as_you_go'
+    isMeteredBillingKind(provider.billingKind)
   ) {
     return 3;
   }
