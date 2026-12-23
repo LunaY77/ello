@@ -30,6 +30,39 @@ import type { Locale } from '@/lib/i18n';
 const FOREGROUND_OVERLAY_SELECTOR =
   '[role="dialog"], [aria-modal="true"], [role="alertdialog"], [role="menu"], [role="listbox"]:not([data-mc-list])';
 
+const INTERACTIVE_CONTROL_SELECTOR =
+  'button, a[href], summary, [role="button"], [role="link"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="checkbox"], [role="radio"], [role="switch"], [role="tab"], [role="option"], [role="combobox"]';
+
+/** 安全读取以 ID 为键的普通对象属性（免疫 `constructor` / `hasOwnProperty` / `__proto__` 原型链键碰撞）。 */
+export function getOwnChildren(
+  childrenByParent: Readonly<
+    Record<string, readonly MissionControlRedesignItem[]>
+  >,
+  parentId: string,
+): readonly MissionControlRedesignItem[] {
+  if (!Object.hasOwn(childrenByParent, parentId)) {
+    return [];
+  }
+  return childrenByParent[parentId] ?? [];
+}
+
+/**
+ * 判断键盘事件目标是否处于原生或 ARIA 可交互控件（按钮、链接、折叠钮、菜单项、页签等）内部，
+ * 防止全局 `Enter` 快捷键劫持用户对已聚焦按钮/链接的原生回车激活。
+ */
+export function isInteractiveControlTarget(
+  target: EventTarget | null,
+): boolean {
+  const element =
+    target instanceof Element
+      ? target
+      : target instanceof Node
+        ? target.parentElement
+        : null;
+  if (!element) return false;
+  return element.closest(INTERACTIVE_CONTROL_SELECTOR) !== null;
+}
+
 /**
  * 过滤可在任务页多选器中展示的 Bot：
  * - 保留全部未暂停常驻 Bot；
@@ -257,7 +290,7 @@ export function resolveDeckItemForWorkItem(
     ? Date.parse(item.waiting_since)
     : Date.parse(item.updated_at);
   const status = toDeckItemStatus(item);
-  const children = childrenByParent[item.id] ?? [];
+  const children = getOwnChildren(childrenByParent, item.id);
   const prSnapshot = item.github_pr_snapshot;
 
   const attachments = prSnapshot
@@ -411,6 +444,39 @@ export function buildMissionControlDeckQueue(
     answeredIds: [],
     skippedIds: [],
   };
+}
+
+/**
+ * 构造限定于当前 Mission Control 筛选范围的 `DeckItem` 集合，供 `reconcileDeckQueue` 与 `getNextDeckItemId` 使用：
+ * - 严格只包含当前筛选可见行（`visibleRows`）对应的工作项，以及已锁入 `deckQueue.lockedOrder` / `deckQueue.currentItemId`
+ *   的当前审阅项（保证作答迁态、子任务切卡或标记终态时当前卡不突然丢失）；
+ * - 彻底阻断未命中当前 Bot/搜索筛选的其他 Bot `needs_you` 工作项被 `reconcileDeckQueue` 泄漏补回队尾。
+ */
+export function collectScopedDeckItems(
+  visibleRows: readonly MissionControlRowEntry[],
+  deckItemsMap: ReadonlyMap<string, DeckItem>,
+  deckQueue: Pick<DeckQueueState, 'lockedOrder' | 'currentItemId'>,
+): DeckItem[] {
+  const seen = new Set<string>();
+  const scoped: DeckItem[] = [];
+
+  const appendById = (id: string | null | undefined) => {
+    if (!id || seen.has(id)) return;
+    const item = deckItemsMap.get(id);
+    if (!item) return;
+    seen.add(id);
+    scoped.push(item);
+  };
+
+  for (const row of visibleRows) {
+    appendById(row.item.id);
+  }
+  for (const lockedId of deckQueue.lockedOrder) {
+    appendById(lockedId);
+  }
+  appendById(deckQueue.currentItemId);
+
+  return scoped;
 }
 
 /**

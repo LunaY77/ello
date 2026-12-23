@@ -18,7 +18,7 @@ import { MissionControlRedesign } from './MissionControlRedesign';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import type { DeckItem } from '@/features/approvals';
 import type { WorkItemProgressSummary, WorkItemStatus } from '@/lib/api';
-import { resetOverlaysState } from '@/store/overlays';
+import { getOverlaysState, resetOverlaysState } from '@/store/overlays';
 import { getPrefsActions } from '@/store/prefs';
 
 const EMPTY_PROGRESS: WorkItemProgressSummary = {
@@ -720,5 +720,220 @@ describe('MissionControlRedesign', () => {
     }
     expect(screen.getByTestId('deck-dialog')).toBeInTheDocument();
     expect(document.body.textContent).not.toMatch(cjkRe);
+  });
+
+  it('scopes Deck queue strictly to single-Bot filter so answering never leaps to filtered-out bots', async () => {
+    const user = userEvent.setup();
+    const fixture = buildFixture('zh');
+
+    renderWithTooltip(
+      <MissionControlRedesign
+        items={fixture.items}
+        childrenByParent={fixture.childrenByParent}
+        needsYouChildren={fixture.needsYouChildren}
+        bots={fixture.bots}
+        deckItemsById={fixture.deckItemsById}
+        initialSelectedBotIds={['bot-paused']}
+      />,
+    );
+
+    // Only wi-109 belongs to bot-paused
+    const row109 = document.querySelector<HTMLElement>(
+      '[data-row-key="item:wi-109"]',
+    );
+    expect(row109).not.toBeNull();
+    if (row109) {
+      await user.click(row109);
+    }
+
+    const deck = screen.getByTestId('deck-dialog');
+    expect(deck).toHaveAttribute('data-item-id', 'wi-109');
+    expect(deck).toHaveAttribute('data-stack-depth', '0');
+    expect(screen.getByTestId('deck-queue-counter')).toHaveTextContent('1 / 1');
+
+    // Submit decision -> must NOT leak filtered-out wi-104 or wi-112 as "next"
+    await user.click(screen.getByText('归档'));
+    expect(screen.queryByTestId('deck-next-primary-btn')).toBeNull();
+    expect(screen.getByTestId('deck-done-close-btn')).toBeInTheDocument();
+  });
+
+  it('manages native browser occlusion for Bot Popover, closes Popover before opening Deck, and restores focus on clear buttons', async () => {
+    const user = userEvent.setup();
+    const fixture = buildFixture('zh');
+
+    const { unmount } = renderWithTooltip(
+      <MissionControlRedesign
+        items={fixture.items}
+        childrenByParent={fixture.childrenByParent}
+        needsYouChildren={fixture.needsYouChildren}
+        bots={fixture.bots}
+        deckItemsById={fixture.deckItemsById}
+        initialSelectedBotIds={['bot-lead']}
+        initialSearchText="发布"
+      />,
+    );
+
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+
+    // 1. Search clear returns focus to search input (never document.body)
+    await user.click(screen.getByTestId('mc-redesign-search-clear'));
+    expect(screen.getByTestId('mc-redesign-search-input')).toHaveFocus();
+
+    // 2. Inline Bot clear returns focus to Bot trigger (never document.body)
+    await user.click(screen.getByTestId('mc-redesign-bot-clear'));
+    expect(screen.getByTestId('mc-redesign-bot-trigger')).toHaveFocus();
+
+    // 3. Opening Bot Popover increments occlusion count; Popover clear restores focus to popover search
+    await user.click(screen.getByTestId('mc-redesign-bot-trigger'));
+    expect(screen.getByTestId('mc-redesign-bot-popover')).toBeInTheDocument();
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
+
+    await user.click(screen.getByTestId('mc-redesign-bot-option-bot-lead'));
+    await user.click(screen.getByTestId('mc-redesign-bot-popover-clear'));
+    expect(screen.getByTestId('mc-redesign-bot-popover-search')).toHaveFocus();
+
+    // 4. Clicking a row while Bot Popover is open closes Popover and cleanly opens Deck (Esc works without deadlock)
+    const row104 = document.querySelector<HTMLElement>(
+      '[data-row-key="item:wi-104"]',
+    );
+    expect(row104).not.toBeNull();
+    if (row104) {
+      fireEvent.click(row104);
+    }
+    expect(screen.queryByTestId('mc-redesign-bot-popover')).toBeNull();
+    expect(screen.getByTestId('deck-dialog')).toHaveAttribute(
+      'data-item-id',
+      'wi-104',
+    );
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
+
+    await user.keyboard('{Escape}');
+    expect(screen.queryByTestId('deck-dialog')).toBeNull();
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+
+    // 5. Unmounting while Bot Popover is open symmetrically resets occlusion count to 0
+    await user.click(screen.getByTestId('mc-redesign-bot-trigger'));
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
+    unmount();
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+  });
+
+  it('prevents global Enter from hijacking focused buttons and guards Escape against IME and repeat in filter bar', async () => {
+    const user = userEvent.setup();
+    const fixture = buildFixture('zh');
+
+    renderWithTooltip(
+      <MissionControlRedesign
+        items={fixture.items}
+        childrenByParent={fixture.childrenByParent}
+        needsYouChildren={fixture.needsYouChildren}
+        doneRootItems={fixture.doneRootItems}
+        bots={fixture.bots}
+        deckItemsById={fixture.deckItemsById}
+      />,
+    );
+
+    // 1. Pressing Enter on focused scope button toggles All without opening DeckDialog
+    const scopeAllBtn = screen.getByTestId('mc-redesign-scope-all');
+    scopeAllBtn.focus();
+    await user.keyboard('{Enter}');
+    expect(scopeAllBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.queryByTestId('deck-dialog')).toBeNull();
+
+    // 2. Pressing Enter on focused expand chevron collapses subtree without opening DeckDialog
+    const expandBtn = document.querySelector<HTMLButtonElement>(
+      '[data-slot="mc-redesign-expand-btn"]',
+    );
+    expect(expandBtn).not.toBeNull();
+    if (expandBtn) {
+      expandBtn.focus();
+      await user.keyboard('{Enter}');
+      expect(expandBtn).toHaveAttribute('aria-expanded', 'false');
+    }
+    expect(screen.queryByTestId('deck-dialog')).toBeNull();
+
+    // 3. Pressing Enter on focused live Bot chip toggles filter without opening DeckDialog
+    const liveChip = screen.getByTestId('mc-redesign-live-chip-bot-lead');
+    liveChip.focus();
+    await user.keyboard('{Enter}');
+    expect(liveChip).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.queryByTestId('deck-dialog')).toBeNull();
+    await user.keyboard('{Enter}');
+
+    // 4. Search input Escape respects IME composing & repeat, plain Escape blurs cleanly
+    const searchInput = screen.getByTestId('mc-redesign-search-input');
+    searchInput.focus();
+    fireEvent.keyDown(searchInput, { key: 'Escape', isComposing: true });
+    expect(searchInput).toHaveFocus();
+    fireEvent.keyDown(searchInput, { key: 'Escape', keyCode: 229 });
+    expect(searchInput).toHaveFocus();
+    fireEvent.keyDown(searchInput, { key: 'Escape', repeat: true });
+    expect(searchInput).toHaveFocus();
+    fireEvent.keyDown(searchInput, { key: 'Escape' });
+    expect(searchInput).not.toHaveFocus();
+
+    // 5. Bot Popover Escape respects IME composing & repeat
+    await user.click(screen.getByTestId('mc-redesign-bot-trigger'));
+    const popoverSearch = screen.getByTestId('mc-redesign-bot-popover-search');
+    fireEvent.keyDown(popoverSearch, { key: 'Escape', isComposing: true });
+    fireEvent.keyDown(popoverSearch, { key: 'Escape', repeat: true });
+    expect(screen.getByTestId('mc-redesign-bot-popover')).toBeInTheDocument();
+  });
+
+  it('handles prototype-chain item IDs, omits duplicate All clear strip on global empty, and renders cool-blue arc for in_progress', async () => {
+    const user = userEvent.setup();
+    const fixture = buildFixture('zh');
+
+    // 1. Global 0-task empty state does NOT duplicate All clear strip
+    const { rerender } = renderWithTooltip(
+      <MissionControlRedesign items={[]} bots={fixture.bots} />,
+    );
+    expect(screen.getByTestId('mc-redesign-empty')).toBeInTheDocument();
+    expect(screen.queryByTestId('mc-redesign-all-clear')).toBeNull();
+
+    // 2. Prototype-chain IDs ("constructor", "hasOwnProperty") and cool-blue in_progress glyph
+    const protoItem = makeItem({
+      id: 'constructor',
+      title: 'Prototype key task',
+      status: 'needs_you',
+      owner_bot_id: 'bot-lead',
+      owner_bot_name: '主控',
+    });
+    const runningItem = makeItem({
+      id: 'hasOwnProperty',
+      title: 'Running blue arc task',
+      status: 'in_progress',
+      owner_bot_id: 'bot-backend',
+      owner_bot_name: '后端',
+    });
+
+    rerender(
+      <TooltipProvider>
+        <MissionControlRedesign
+          key="proto"
+          items={[protoItem, runningItem]}
+          bots={fixture.bots}
+        />
+      </TooltipProvider>,
+    );
+
+    const runningRow = document.querySelector<HTMLElement>(
+      '[data-row-key="item:hasOwnProperty"]',
+    );
+    expect(
+      runningRow?.querySelector('[data-slot="mc-redesign-status-running"]'),
+    ).not.toBeNull();
+
+    const protoRow = document.querySelector<HTMLElement>(
+      '[data-row-key="item:constructor"]',
+    );
+    expect(protoRow).not.toBeNull();
+    if (protoRow) {
+      await user.click(protoRow);
+    }
+    expect(screen.getByTestId('deck-dialog')).toHaveAttribute(
+      'data-item-id',
+      'constructor',
+    );
   });
 });

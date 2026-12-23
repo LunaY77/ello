@@ -26,12 +26,15 @@ import {
 
 import {
   buildMissionControlDeckQueue,
+  collectScopedDeckItems,
   collectSearchMatchedItems,
   evaluateRedesignKeyboardGuard,
   filterBotsForMissionControl,
   findMostUrgentNeedsYouTarget,
   getMissionControlDeckDisplayProgress,
+  getOwnChildren,
   hasVisibleForegroundOverlay,
+  isInteractiveControlTarget,
   resolveDeckItemForWorkItem,
   resolveRestoreRowKey,
 } from './mission-control-redesign-helpers';
@@ -189,8 +192,12 @@ export function MissionControlRedesign({
     [allBots, allLoadedItems, selectedBotSet],
   );
 
+  // 使用无原型对象存储动态 ID 索引，避免传入 `constructor` / `hasOwnProperty` / `__proto__` 触发原型链碰撞
   const mutableChildrenByParent = useMemo(() => {
-    const record: Record<string, MissionControlRedesignItem[]> = {};
+    const record = Object.create(null) as Record<
+      string,
+      MissionControlRedesignItem[]
+    >;
     for (const [parentId, list] of Object.entries(childrenByParent)) {
       record[parentId] = [...list];
     }
@@ -198,7 +205,7 @@ export function MissionControlRedesign({
   }, [childrenByParent]);
 
   const parentTitleById = useMemo(() => {
-    const map: Record<string, string> = {};
+    const map = Object.create(null) as Record<string, string>;
     for (const item of allLoadedItems) {
       map[item.id] = item.title;
     }
@@ -292,10 +299,10 @@ export function MissionControlRedesign({
     ],
   );
 
-  // ---- 一叠（DeckDialog）数据映射与本地作答回执合并 ----
+  // ---- 一叠（DeckDialog）数据映射与本地作答回执合并（Map 免疫原型链键名碰撞） ----
   const [localResolvedAnswers, setLocalResolvedAnswers] = useState<
-    Record<string, string>
-  >({});
+    ReadonlyMap<string, string>
+  >(() => new Map());
 
   const deckItemsMap = useMemo(() => {
     const map = new Map<string, DeckItem>();
@@ -306,9 +313,7 @@ export function MissionControlRedesign({
         childrenByParent,
         locale,
       });
-      const localAnswer = Object.hasOwn(localResolvedAnswers, item.id)
-        ? localResolvedAnswers[item.id]
-        : undefined;
+      const localAnswer = localResolvedAnswers.get(item.id);
       if (
         localAnswer &&
         resolved.question &&
@@ -341,11 +346,6 @@ export function MissionControlRedesign({
     localResolvedAnswers,
     locale,
   ]);
-
-  const allDeckItems = useMemo(
-    () => Array.from(deckItemsMap.values()),
-    [deckItemsMap],
-  );
 
   const deckAvailableBots = useMemo<DeckBotRef[]>(
     () =>
@@ -415,9 +415,15 @@ export function MissionControlRedesign({
     );
   }, [effectiveSelectedRowKey, visibleRows]);
 
+  // 仅向一叠暴露当前筛选可见范围及队列已锁定工作项，严禁把被筛掉的其他 Bot 待处理项补回队尾
+  const scopedDeckItems = useMemo(
+    () => collectScopedDeckItems(visibleRows, deckItemsMap, deckQueue),
+    [deckItemsMap, deckQueue, visibleRows],
+  );
+
   const deckDisplay = useMemo(
-    () => getMissionControlDeckDisplayProgress(deckQueue, allDeckItems),
-    [allDeckItems, deckQueue],
+    () => getMissionControlDeckDisplayProgress(deckQueue, scopedDeckItems),
+    [deckQueue, scopedDeckItems],
   );
 
   // 同步记录一叠内最后停留的非空工作项 ID，确保即使推进到完成态关闭也能回落原行
@@ -438,6 +444,8 @@ export function MissionControlRedesign({
       const rowIdx = visibleRows.findIndex((r) => r.rowKey === entry.rowKey);
       previousSelectedIndexRef.current = rowIdx >= 0 ? rowIdx : 0;
       if (!nextQueue.currentItemId) return;
+      // 开叠前主动关闭已展开的 Bot Popover，杜绝 DeckDialog 内 hasVisibleRadixPopper 拦截 Esc/Tab
+      setBotPickerOpen(false);
       lastNonNullDeckItemIdRef.current = nextQueue.currentItemId;
       setDeckQueue(nextQueue);
       setDeckOpen(true);
@@ -558,7 +566,7 @@ export function MissionControlRedesign({
 
   const handleNextDeckItem = useCallback(() => {
     setDeckQueue((prev) => {
-      const nextId = getNextDeckItemId(prev, allDeckItems);
+      const nextId = getNextDeckItemId(prev, scopedDeckItems);
       if (nextId) {
         lastNonNullDeckItemIdRef.current = nextId;
       }
@@ -572,7 +580,7 @@ export function MissionControlRedesign({
         skippedIds: nextSkipped,
       };
     });
-  }, [allDeckItems]);
+  }, [scopedDeckItems]);
 
   const handleDeckDecisionSubmit = useCallback(
     async (itemId: string, payload: DecisionSubmitPayload) => {
@@ -589,12 +597,11 @@ export function MissionControlRedesign({
           [optionSummary, payload.text.trim()].filter(Boolean).join(' · ') ||
           pick({ zh: '已提交决定', en: 'Decision submitted' });
 
-        setLocalResolvedAnswers((prev) =>
-          Object.fromEntries([
-            ...Object.entries(prev),
-            [itemId, answerSummary],
-          ]),
-        );
+        setLocalResolvedAnswers((prev) => {
+          const next = new Map(prev);
+          next.set(itemId, answerSummary);
+          return next;
+        });
         setDeckQueue((prev) => ({
           ...prev,
           answeredIds: prev.answeredIds.includes(itemId)
@@ -712,6 +719,13 @@ export function MissionControlRedesign({
       }
 
       if (event.key === 'Enter') {
+        // 严禁劫持聚焦在原生/ARIA 按钮、链接、展开箭头、活态 Bot 胶囊等控件上的回车
+        if (
+          isInteractiveControlTarget(event.target) ||
+          isInteractiveControlTarget(document.activeElement)
+        ) {
+          return;
+        }
         const target =
           selectedIndex >= 0 ? visibleRows[selectedIndex] : visibleRows[0];
         if (!target) return;
@@ -764,7 +778,7 @@ export function MissionControlRedesign({
     !hasError &&
     !isSearchMode &&
     needsYouCount === 0 &&
-    (totalSectionRows > 0 || selectedBotIds.length === 0);
+    totalSectionRows > 0;
 
   const bucketLabel = (bucket: MissionControlBucket): string => {
     switch (bucket) {
@@ -821,7 +835,7 @@ export function MissionControlRedesign({
             headingLevel={headingLevel}
           />
 
-          {/* All clear 安静绿勾条（0 待处理但有进行中/等待中，或全空） */}
+          {/* All clear 安静绿勾条（仅当 0 待处理且存在进行中/等待中/已规划工作项时渲染，避免与全局 0 任务空态重复） */}
           {showAllClearStrip ? (
             <div
               data-testid="mc-redesign-all-clear"
@@ -1075,8 +1089,8 @@ export function MissionControlRedesign({
                           const hasChildren =
                             entry.variant === 'parent' &&
                             (entry.item.progress.total > 0 ||
-                              (childrenByParent[entry.item.id]?.length ?? 0) >
-                                0);
+                              getOwnChildren(childrenByParent, entry.item.id)
+                                .length > 0);
 
                           return (
                             <MissionControlRow
@@ -1152,7 +1166,8 @@ export function MissionControlRedesign({
         autoFocusOnOpen={deckAutoFocusOnOpen}
         className={cn(
           'backdrop-blur-[2px]',
-          deckPresentation === 'contained' && 'absolute inset-0 h-full min-h-0',
+          deckPresentation === 'contained' &&
+            'absolute inset-0 h-full min-h-0 items-start overflow-y-auto overscroll-contain p-3 pb-6 sm:p-4 sm:pb-7 [&>div]:my-auto',
         )}
       />
     </div>

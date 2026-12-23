@@ -32,7 +32,9 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
+import { isImeComposingEvent } from '@/features/approvals';
 import { useI18n } from '@/hooks/use-i18n';
+import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
 import { cn } from '@/utils/cn';
 
 const BRAILLE_FRAMES = [
@@ -163,10 +165,16 @@ export function MissionControlFilterBar({
 }: MissionControlFilterBarProps) {
   const { pick } = useI18n();
   const [botSearchQuery, setBotSearchQuery] = useState('');
+  const botTriggerRef = useRef<HTMLButtonElement>(null);
+  const localSearchRef = useRef<HTMLInputElement>(null);
+  const resolvedSearchRef = searchInputRef ?? localSearchRef;
   const popoverSearchRef = useRef<HTMLInputElement>(null);
   const activeAreaRef = useRef<HTMLDivElement>(null);
   const measureRefs = useRef<Map<string, HTMLSpanElement>>(new Map());
   const moreMeasureRef = useRef<HTMLSpanElement>(null);
+
+  // Electron 原生 WebContentsView 遮挡协议：Popover 打开时 +1，关闭或卸载时对称归零
+  useNativeBrowserOcclusion(pickerOpen);
 
   const selectedSet = useMemo(() => new Set(selectedBotIds), [selectedBotIds]);
 
@@ -274,11 +282,29 @@ export function MissionControlFilterBar({
   });
 
   const handleSearchKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
-    if (event.key === 'Escape') {
-      event.preventDefault();
+    if (event.key !== 'Escape') return;
+    if (isImeComposingEvent(event.nativeEvent) || event.repeat) {
       event.stopPropagation();
-      event.currentTarget.blur();
+      return;
     }
+    event.preventDefault();
+    event.stopPropagation();
+    event.currentTarget.blur();
+  };
+
+  const handleClearBotsFromTrigger = () => {
+    onClearBots();
+    botTriggerRef.current?.focus();
+  };
+
+  const handleClearBotsFromPopover = () => {
+    onClearBots();
+    popoverSearchRef.current?.focus();
+  };
+
+  const handleClearSearch = () => {
+    onSearchChange('');
+    resolvedSearchRef.current?.focus();
   };
 
   return (
@@ -308,6 +334,7 @@ export function MissionControlFilterBar({
                 <TooltipTrigger asChild>
                   <PopoverTrigger asChild>
                     <button
+                      ref={botTriggerRef}
                       type="button"
                       data-testid="mc-redesign-bot-trigger"
                       aria-expanded={pickerOpen}
@@ -378,6 +405,11 @@ export function MissionControlFilterBar({
                 align="end"
                 sideOffset={6}
                 data-testid="mc-redesign-bot-popover"
+                onEscapeKeyDown={(event) => {
+                  if (isImeComposingEvent(event) || event.repeat) {
+                    event.preventDefault();
+                  }
+                }}
                 className="z-[var(--z-overlay)] flex max-h-[360px] w-[292px] flex-col overflow-hidden rounded-[10px] border border-border bg-popover p-0 shadow-md"
               >
                 {/* 顶部搜索框 */}
@@ -436,7 +468,7 @@ export function MissionControlFilterBar({
                         <button
                           type="button"
                           data-testid="mc-redesign-bot-popover-clear"
-                          onClick={onClearBots}
+                          onClick={handleClearBotsFromPopover}
                           className="text-[11.5px] font-medium text-muted-foreground transition-colors hover:text-foreground hover:underline"
                         >
                           {pick({ zh: '清空全部', en: 'Clear all' })}
@@ -607,7 +639,7 @@ export function MissionControlFilterBar({
                   zh: '清空 Bot 筛选',
                   en: 'Clear bot filter',
                 })}
-                onClick={onClearBots}
+                onClick={handleClearBotsFromTrigger}
                 className="ello-press ml-1 inline-flex size-6 items-center justify-center rounded-[6px] text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
               >
                 <X aria-hidden="true" className="size-3" />
@@ -622,7 +654,7 @@ export function MissionControlFilterBar({
               className="size-3.5 shrink-0 text-muted-foreground"
             />
             <input
-              ref={searchInputRef}
+              ref={resolvedSearchRef}
               type="text"
               value={searchText}
               onChange={(event) => {
@@ -639,9 +671,7 @@ export function MissionControlFilterBar({
                 type="button"
                 data-testid="mc-redesign-search-clear"
                 aria-label={pick({ zh: '清空搜索', en: 'Clear search' })}
-                onClick={() => {
-                  onSearchChange('');
-                }}
+                onClick={handleClearSearch}
                 className="inline-flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:text-foreground"
               >
                 <X aria-hidden="true" className="size-3" />

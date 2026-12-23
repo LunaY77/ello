@@ -9,14 +9,17 @@ export {
 } from './MissionControlRow';
 export {
   buildMissionControlDeckQueue,
+  collectScopedDeckItems,
   collectSearchMatchedItems,
   computeBotLiveStats,
   evaluateRedesignKeyboardGuard,
   filterBotsForMissionControl,
   findMostUrgentNeedsYouTarget,
   getMissionControlDeckDisplayProgress,
+  getOwnChildren,
   hasVisibleForegroundOverlay,
   isElementInertOrHidden,
+  isInteractiveControlTarget,
   matchesWorkItemSearchQuery,
   resolveDeckItemForWorkItem,
   resolveRestoreRowKey,

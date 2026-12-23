@@ -7,11 +7,13 @@ import {
 
 import {
   buildMissionControlDeckQueue,
+  collectScopedDeckItems,
   collectSearchMatchedItems,
   computeBotLiveStats,
   filterBotsForMissionControl,
   findMostUrgentNeedsYouTarget,
   getMissionControlDeckDisplayProgress,
+  getOwnChildren,
   matchesWorkItemSearchQuery,
   resolveDeckItemForWorkItem,
   resolveRestoreRowKey,
@@ -455,5 +457,92 @@ describe('mission-control-redesign-helpers (pure Node)', () => {
     );
     expect(matchedRoots.map((r) => r.id)).toEqual(['wi-plan']);
     expect(autoExpandParentIds.has('wi-plan')).toBe(true);
+  });
+
+  it('scopes Deck reconciliation strictly to filtered visible rows without leaking filtered-out bots', () => {
+    const itemLead = makeItem({
+      id: 'wi-lead',
+      title: 'Lead decision',
+      status: 'needs_you',
+      owner_bot_id: 'bot-lead',
+      owner_bot_name: '主控',
+      waiting_since: '2026-12-23T08:00:00.000Z',
+    });
+    const itemBe = makeItem({
+      id: 'wi-be',
+      title: 'Backend decision',
+      status: 'needs_you',
+      owner_bot_id: 'bot-be',
+      owner_bot_name: '后端',
+      waiting_since: '2026-12-23T08:10:00.000Z',
+    });
+    const itemFe = makeItem({
+      id: 'wi-fe',
+      title: 'Frontend decision',
+      status: 'needs_you',
+      owner_bot_id: 'bot-fe',
+      owner_bot_name: '前端',
+      waiting_since: '2026-12-23T08:20:00.000Z',
+    });
+
+    const botsById = new Map(BOTS.map((b) => [b.id, b]));
+    const deckMap = new Map<string, DeckItem>();
+    for (const it of [itemLead, itemBe, itemFe]) {
+      deckMap.set(
+        it.id,
+        resolveDeckItemForWorkItem(it, {
+          botsById,
+          childrenByParent: {},
+          locale: 'en',
+        }),
+      );
+    }
+
+    // Filtered down to bot-fe only (visibleRows contains only wi-fe)
+    const { visibleRows } = buildMissionControlSections({
+      rootItems: [itemFe],
+      expandedParentIds: new Set(),
+      childrenByParent: {},
+      doneExpanded: false,
+      doneRootItems: [],
+      scope: 'active',
+      isSearchMode: false,
+    });
+
+    const queue = buildMissionControlDeckQueue(visibleRows, deckMap, 'wi-fe');
+    expect(queue.lockedOrder).toEqual(['wi-fe']);
+
+    const scopedItems = collectScopedDeckItems(visibleRows, deckMap, queue);
+    expect(scopedItems.map((d) => d.id)).toEqual(['wi-fe']);
+
+    const progress = getMissionControlDeckDisplayProgress(queue, scopedItems);
+    expect(progress.queueIndex).toBe(1);
+    expect(progress.queueTotal).toBe(1);
+    expect(progress.remainingNeedsYouCount).toBe(0);
+    expect(progress.nextItemPreview).toBeNull();
+  });
+
+  it('handles prototype-chain item IDs (constructor / hasOwnProperty / toString) without TypeError', () => {
+    const botsById = new Map(BOTS.map((b) => [b.id, b]));
+    const protoIds = ['constructor', 'hasOwnProperty', 'toString', 'valueOf'];
+
+    for (const id of protoIds) {
+      const item = makeItem({
+        id,
+        title: `Prototype key ${id}`,
+        status: 'needs_you',
+        owner_bot_id: 'bot-lead',
+        owner_bot_name: '主控',
+      });
+      expect(getOwnChildren({}, id)).toEqual([]);
+      const resolved = resolveDeckItemForWorkItem(item, {
+        deckItemsById: {},
+        botsById,
+        childrenByParent: {},
+        locale: 'en',
+      });
+      expect(resolved.id).toBe(id);
+      expect(resolved.subtasks).toBeUndefined();
+    }
   });
 });

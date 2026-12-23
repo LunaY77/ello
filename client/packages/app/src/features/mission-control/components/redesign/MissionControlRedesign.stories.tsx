@@ -971,7 +971,9 @@ function InteractiveMissionControlStory({
   const handleDecisionSubmit = useCallback(
     (itemId: string, payload: DecisionSubmitPayload) => {
       if (payload.mode !== 'decide') return;
-      const targetDeck = deckItemsById[itemId];
+      const targetDeck = Object.hasOwn(deckItemsById, itemId)
+        ? deckItemsById[itemId]
+        : undefined;
       const optionSummary = formatSelectedOptionLabels(
         payload.selectedOptionIds,
         targetDeck?.question?.options ?? [],

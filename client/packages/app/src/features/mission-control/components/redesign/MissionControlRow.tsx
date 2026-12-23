@@ -24,7 +24,60 @@ import {
   pureBotName,
 } from '@/features/workspace-panel';
 import { useI18n } from '@/hooks/use-i18n';
+import type { WorkItemStatus } from '@/lib/api';
 import { cn } from '@/utils/cn';
+
+/**
+ * 改版任务行 10×10px 状态图标（不修改共享旧组件 `WorkItemStatusGlyph`）：
+ * - `in_progress`（且无待拍板冒泡）：渲染静冷蓝弧（`var(--running)`），与上方蓝色分组点一致并与暖琥珀 `needs_you` 清晰区分；
+ * - 其余状态直接复用既有 `WorkItemStatusGlyph`。
+ */
+function RedesignStatusGlyph({
+  status,
+  pendingInboxCount = 0,
+  mutedAttention = false,
+}: {
+  status: WorkItemStatus;
+  pendingInboxCount?: number;
+  mutedAttention?: boolean;
+}) {
+  if (status === 'in_progress' && pendingInboxCount <= 0) {
+    return (
+      <svg
+        data-slot="mc-redesign-status-running"
+        data-status="in_progress"
+        viewBox="0 0 10 10"
+        width={10}
+        height={10}
+        fill="none"
+        strokeLinecap="round"
+        aria-hidden="true"
+        className="shrink-0"
+      >
+        <circle
+          cx={5}
+          cy={5}
+          r={3.75}
+          stroke="var(--border)"
+          strokeWidth={1.35}
+        />
+        <path
+          d="M 5 1.25 A 3.75 3.75 0 0 1 8.75 5"
+          stroke="var(--running)"
+          strokeWidth={1.5}
+        />
+      </svg>
+    );
+  }
+
+  return (
+    <WorkItemStatusGlyph
+      status={status}
+      pendingInboxCount={pendingInboxCount}
+      mutedAttention={mutedAttention}
+    />
+  );
+}
 
 export interface MissionControlRowProps {
   entry: MissionControlRowEntry;
@@ -154,7 +207,7 @@ export function MissionControlRow({
               selectedSurfaceClass,
             )}
           >
-            <WorkItemStatusGlyph
+            <RedesignStatusGlyph
               status={item.status}
               pendingInboxCount={item.pending_inbox_count}
               mutedAttention={mutedAttention}
@@ -286,7 +339,7 @@ export function MissionControlRow({
             ) : null}
           </div>
 
-          <WorkItemStatusGlyph
+          <RedesignStatusGlyph
             status={item.status}
             pendingInboxCount={item.pending_inbox_count}
             mutedAttention={mutedAttention}
@@ -296,11 +349,13 @@ export function MissionControlRow({
             {itemNum}
           </span>
 
-          {/* 标题 + 可选跨层父项面包屑 */}
-          <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
+          {/* 标题 + 可选跨层父项面包屑（保证 720px 窄屏主标题 >= 120px，面包屑自动收缩退让且零横向溢出） */}
+          <div className="flex min-w-[120px] flex-1 items-center gap-1.5 overflow-hidden">
             <span
+              data-slot="mc-redesign-row-title"
               className={cn(
-                'truncate font-[480] transition-colors',
+                'min-w-[120px] shrink truncate font-[480] transition-colors',
+                !showBreadcrumb && 'flex-1',
                 terminal
                   ? 'text-muted-foreground group-hover:text-foreground'
                   : 'text-foreground',
@@ -313,7 +368,7 @@ export function MissionControlRow({
               <span
                 data-slot="mc-redesign-parent-breadcrumb"
                 title={parentTitle}
-                className="inline-flex max-w-[180px] shrink-0 items-center gap-1 truncate text-[11px] text-muted-foreground"
+                className="inline-flex max-w-[104px] min-w-0 shrink items-center gap-1 truncate text-[11px] text-muted-foreground @[760px]/mc-list:max-w-[180px]"
               >
                 <CornerDownRight
                   aria-hidden="true"
