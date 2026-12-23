@@ -10,6 +10,7 @@ import {
   mergeBotWorkItems,
   parseBotOverviewTab,
   resolveSessionThumbnailState,
+  sanitizeOverviewAvatarRef,
 } from './bot-overview-mappers';
 
 import type { AttentionItem } from '@/features/approvals';
@@ -528,5 +529,107 @@ describe('bot-overview-mappers', () => {
 
     // 拦截 inb_* 非工作项 ID
     expect(buildBotOverviewDeckQueueOrder('inb_123', items)).toEqual([]);
+  });
+
+  it('sanitizes avatar_ref strictly against SVG XSS, javascript:, credentialed URLs, and cleartext public http', () => {
+    // 合法白名单
+    expect(sanitizeOverviewAvatarRef('preset:turtle')).toBe('preset:turtle');
+    expect(
+      sanitizeOverviewAvatarRef('data:image/png;base64,iVBORw0KGgo='),
+    ).toBe('data:image/png;base64,iVBORw0KGgo=');
+    expect(sanitizeOverviewAvatarRef('/avatars/team/bot-1.webp')).toBe(
+      '/avatars/team/bot-1.webp',
+    );
+    expect(sanitizeOverviewAvatarRef('https://cdn.example.com/a.png')).toBe(
+      'https://cdn.example.com/a.png',
+    );
+    expect(sanitizeOverviewAvatarRef('http://127.0.0.1:8765/a.png')).toBe(
+      'http://127.0.0.1:8765/a.png',
+    );
+    expect(sanitizeOverviewAvatarRef('http://localhost:3000/a.jpg')).toBe(
+      'http://localhost:3000/a.jpg',
+    );
+    expect(sanitizeOverviewAvatarRef('http://[::1]:8765/a.gif')).toBe(
+      'http://[::1]:8765/a.gif',
+    );
+
+    // 恶意与越界载荷全部拦截归 null
+    expect(
+      sanitizeOverviewAvatarRef('data:image/svg+xml;base64,PHN2Zy8+'),
+    ).toBeNull();
+    expect(
+      sanitizeOverviewAvatarRef('data:image/svg+xml,<svg onload=alert(1)/>'),
+    ).toBeNull();
+    expect(sanitizeOverviewAvatarRef('javascript:alert(1)')).toBeNull();
+    expect(sanitizeOverviewAvatarRef('blob:https://example.com/1')).toBeNull();
+    expect(
+      sanitizeOverviewAvatarRef('http://evil.example.com/a.png'),
+    ).toBeNull();
+    expect(
+      sanitizeOverviewAvatarRef('https://user:pass@cdn.example.com/a.png'),
+    ).toBeNull();
+    expect(sanitizeOverviewAvatarRef('//evil.example.com/a.png')).toBeNull();
+    expect(sanitizeOverviewAvatarRef('/avatars/../secret.png')).toBeNull();
+    expect(sanitizeOverviewAvatarRef('preset:lead\n')).toBeNull();
+
+    // 验证 mapBotToOverviewProfile 与 mapSessionsToThumbnails 同步清洗
+    const unsafeBot = makeBot({
+      id: 'bot-xss',
+      name: 'Unsafe',
+      avatar_ref: 'data:image/svg+xml;base64,PHN2Zy8+',
+    });
+    expect(mapBotToOverviewProfile(unsafeBot).avatar).toBeNull();
+
+    const mapped = mapSessionsToThumbnails({
+      botId: 'bot-target',
+      sessions: [
+        makeSession({
+          id: 's-from-xss',
+          bot_id: 'bot-target',
+          origin_bot_id: unsafeBot.id,
+          origin_bot_name: unsafeBot.name,
+        }),
+      ],
+      botsById: new Map([[unsafeBot.id, unsafeBot]]),
+    });
+    expect(mapped[0]?.originBotAvatar).toBeNull();
+  });
+
+  it('handles prototype-chain keys (toString, constructor, __proto__) safely in optimisticPatches', () => {
+    const protoSessions: Session[] = [
+      makeSession({ id: 'toString', bot_id: 'constructor', title: 'S1' }),
+      makeSession({ id: 'constructor', bot_id: 'constructor', title: 'S2' }),
+      makeSession({ id: '__proto__', bot_id: 'constructor', title: 'S3' }),
+    ];
+
+    // 普通空对象不应误命中 Object.prototype 属性
+    const withEmptyRecord = mapSessionsToThumbnails({
+      botId: 'constructor',
+      sessions: protoSessions,
+      optimisticPatches: {},
+    });
+    expect(withEmptyRecord.map((s) => ({ id: s.id, title: s.title }))).toEqual([
+      { id: 'toString', title: 'S1' },
+      { id: 'constructor', title: 'S2' },
+      { id: '__proto__', title: 'S3' },
+    ]);
+
+    // Map 形式的原型键补丁精确生效
+    const patchMap = new Map([
+      ['toString', { title: 'Updated S1' }],
+      ['__proto__', { archived: true }],
+    ]);
+    const withMap = mapSessionsToThumbnails({
+      botId: 'constructor',
+      sessions: protoSessions,
+      optimisticPatches: patchMap,
+    });
+    expect(withMap[0]).toMatchObject({ id: 'toString', title: 'Updated S1' });
+    expect(withMap[1]).toMatchObject({ id: 'constructor', title: 'S2' });
+    expect(withMap[2]).toMatchObject({
+      id: '__proto__',
+      archived: true,
+      state: 'quiet',
+    });
   });
 });

@@ -728,7 +728,7 @@ describe('LiveBotOverviewPage', () => {
         worktree_branch: null,
         session_id: null,
         swarm_task_id: null,
-        title: 'Verify English overview parity',
+        title: 'Verify English overview layout',
         description: '',
         done_means: '',
         status: 'needs_you',
@@ -790,5 +790,145 @@ describe('LiveBotOverviewPage', () => {
     expect(
       within(root).getByTestId('bot-config-subnav').textContent,
     ).not.toMatch(CJK_RE);
+  });
+
+  it('sanitizes malicious avatar_ref (data:image/svg+xml and javascript:) in rendered BotOverview header', async () => {
+    const backend = new FakeBackend();
+    const botId = SEED_BOT_IDS.devLead;
+    const targetBot = backend.bots.find((b) => b.id === botId);
+    if (targetBot) {
+      targetBot.avatar_ref = 'data:image/svg+xml;base64,PHN2Zy8+';
+    }
+
+    const { shell } = createInstrumentedShell(backend);
+    renderWithProviders(<LiveBotOverviewPage botId={botId} />, { shell });
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(
+        'Dev Lead',
+      );
+    });
+
+    const avatarImg = screen
+      .getByTestId('live-bot-overview-page')
+      .querySelector('[data-slot="bot-avatar"] img');
+    expect(avatarImg).not.toBeNull();
+    const src = avatarImg?.getAttribute('src') ?? '';
+    expect(src).not.toContain('svg+xml');
+    expect(src).not.toContain('javascript:');
+  });
+
+  it('handles prototype-property botId (toString) and sessionId (constructor) without runtime crash', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const templateBot = backend.bots[0];
+    if (!templateBot) throw new Error('expected seed bot');
+
+    const protoBot = {
+      ...structuredClone(templateBot),
+      id: 'toString',
+      name: 'Proto Safe Bot',
+      role: 'Prototype safety test',
+    };
+    backend.bots.push(protoBot);
+    backend.addSession({
+      id: 'constructor',
+      bot_id: 'toString',
+      session_kind: 'project',
+      title: '原型安全会话',
+    });
+
+    const { shell } = createInstrumentedShell(backend, (req) => {
+      if (req.method === 'GET' && req.url.pathname === '/v1/bots/toString') {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              ...protoBot,
+              memory_stats: {
+                topic_count: 0,
+                auto_count: 0,
+                manual_count: 0,
+                problem_count: 0,
+                index_line_count: 0,
+                last_tidy_at: null,
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
+      }
+      return null;
+    });
+    renderWithProviders(<LiveBotOverviewPage botId="toString" />, { shell });
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(
+        'Proto Safe Bot',
+      );
+      expect(
+        screen.getByTestId('bot-overview-session-row-constructor'),
+      ).toBeInTheDocument();
+    });
+
+    // 验证原型键会话的归档写入不崩溃且正确落盘
+    await user.click(
+      screen.getByTestId('bot-overview-session-menu-constructor'),
+    );
+    await user.click(
+      screen.getByTestId('bot-overview-session-archive-constructor'),
+    );
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId('bot-overview-session-row-constructor'),
+      ).not.toBeInTheDocument();
+    });
+  });
+
+  it('surfaces error recovery card on items tab when one work-item query fails and visible items are empty', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const botId = SEED_BOT_IDS.devLead;
+    backend.workItems = [];
+
+    let failOwnedOnce = true;
+    const { shell } = createInstrumentedShell(backend, (req) => {
+      if (
+        req.method === 'GET' &&
+        req.url.pathname === '/v1/items' &&
+        req.url.searchParams.get('owner_bot_id') === botId &&
+        failOwnedOnce
+      ) {
+        failOwnedOnce = false;
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              error: { code: 'E500', message: 'Owned work items query failed' },
+            }),
+            { status: 500, headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
+      }
+      return null;
+    });
+
+    renderWithProviders(
+      <LiveBotOverviewPage botId={botId} defaultTab="items" />,
+      { shell },
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('bot-overview-error')).toBeInTheDocument();
+    });
+    expect(screen.getByTestId('bot-overview-error').textContent).toContain(
+      'Owned work items query failed',
+    );
+
+    await user.click(screen.getByRole('button', { name: '重新连接' }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('bot-overview-items-empty'),
+      ).toBeInTheDocument();
+    });
   });
 });

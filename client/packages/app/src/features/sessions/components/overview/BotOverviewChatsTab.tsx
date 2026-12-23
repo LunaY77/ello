@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  useEffect,
   useId,
   useMemo,
   useRef,
@@ -100,6 +101,7 @@ export interface BotOverviewChatsTabProps {
 interface SessionActionsMenuProps {
   readonly session: SessionThumbnailItem;
   readonly resolvedTitle: string;
+  readonly testIdPrefix: 'bot-overview-session' | 'bot-overview-card-session';
   readonly open: boolean;
   readonly pending: boolean;
   readonly onOpenChange: (open: boolean) => void;
@@ -114,10 +116,30 @@ interface SessionActionsMenuProps {
   readonly triggerClassName?: string;
 }
 
-/** 统一会话操作下拉菜单（受控 `open` 由父层汇总接入 `useNativeBrowserOcclusion`）。 */
+/** 判断列表行是否实际挂载会话操作菜单（与 `mountedMenuKeys` 共享同一判定逻辑）。 */
+function hasRowActionMenu(
+  session: SessionThumbnailItem,
+  opts: {
+    readonly hasRename: boolean;
+    readonly hasArchive: boolean;
+    readonly hasDelete: boolean;
+    readonly hasOpenItem: boolean;
+  },
+): boolean {
+  const isHome = session.kind === 'home';
+  return (
+    opts.hasRename ||
+    (!isHome && opts.hasArchive) ||
+    (!isHome && opts.hasDelete) ||
+    (Boolean(session.pendingWorkItemId?.trim()) && opts.hasOpenItem)
+  );
+}
+
+/** 统一会话操作下拉菜单（受控 `open` 由父层按挂载槽位汇总接入 `useNativeBrowserOcclusion`）。 */
 function SessionActionsMenu({
   session,
   resolvedTitle,
+  testIdPrefix,
   open,
   pending,
   onOpenChange,
@@ -148,7 +170,7 @@ function SessionActionsMenu({
         <button
           type="button"
           disabled={pending}
-          data-testid={`bot-overview-session-menu-${session.id}`}
+          data-testid={`${testIdPrefix}-menu-${session.id}`}
           aria-label={pick({
             zh: `会话操作：${resolvedTitle}`,
             en: `Session actions: ${resolvedTitle}`,
@@ -168,7 +190,7 @@ function SessionActionsMenu({
       <DropdownMenuContent align="end" className="w-44">
         {onOpenBeside ? (
           <DropdownMenuItem
-            data-testid={`bot-overview-session-beside-${session.id}`}
+            data-testid={`${testIdPrefix}-beside-${session.id}`}
             onSelect={() => {
               onOpenBeside(session.id);
             }}
@@ -180,7 +202,7 @@ function SessionActionsMenu({
 
         {pendingWorkItemId && onOpenItem ? (
           <DropdownMenuItem
-            data-testid={`bot-overview-session-open-item-${session.id}`}
+            data-testid={`${testIdPrefix}-open-item-${session.id}`}
             onSelect={() => {
               onOpenItem(pendingWorkItemId);
             }}
@@ -193,7 +215,7 @@ function SessionActionsMenu({
         {onRequestRename ? (
           <DropdownMenuItem
             disabled={pending}
-            data-testid={`bot-overview-session-rename-${session.id}`}
+            data-testid={`${testIdPrefix}-rename-${session.id}`}
             onSelect={() => {
               onRequestRename(session);
             }}
@@ -208,7 +230,7 @@ function SessionActionsMenu({
         {!isHome && onArchiveSession ? (
           <DropdownMenuItem
             disabled={pending}
-            data-testid={`bot-overview-session-archive-${session.id}`}
+            data-testid={`${testIdPrefix}-archive-${session.id}`}
             onSelect={() => {
               void onArchiveSession(session.id, !session.archived);
             }}
@@ -229,7 +251,7 @@ function SessionActionsMenu({
         {!isHome && onDeleteSession ? (
           <DropdownMenuItem
             disabled={pending}
-            data-testid={`bot-overview-session-delete-${session.id}`}
+            data-testid={`${testIdPrefix}-delete-${session.id}`}
             onSelect={() => {
               void onDeleteSession(session.id);
             }}
@@ -291,11 +313,12 @@ function QuietSessionRow({
 
   const besideLabel = pick({ zh: '放到旁边', en: 'Open beside' });
   const canOpenBeside = Boolean(onOpenBeside);
-  const hasMutationMenu =
-    Boolean(onRequestRename) ||
-    Boolean(session.kind !== 'home' && onArchiveSession) ||
-    Boolean(session.kind !== 'home' && onDeleteSession) ||
-    Boolean(session.pendingWorkItemId && onOpenItem);
+  const hasMutationMenu = hasRowActionMenu(session, {
+    hasRename: Boolean(onRequestRename),
+    hasArchive: Boolean(onArchiveSession),
+    hasDelete: Boolean(onDeleteSession),
+    hasOpenItem: Boolean(onOpenItem),
+  });
   const hasRowActions = canOpenBeside || hasMutationMenu;
 
   return (
@@ -430,6 +453,7 @@ function QuietSessionRow({
             <SessionActionsMenu
               session={session}
               resolvedTitle={resolvedTitle}
+              testIdPrefix="bot-overview-session"
               open={menuOpen}
               pending={pending}
               onOpenChange={onMenuOpenChange}
@@ -453,7 +477,7 @@ interface RenameSessionDialogProps {
   readonly onSubmit: (sessionId: string, nextTitle: string) => Promise<void>;
 }
 
-/** 受控重命名会话弹窗（带防连击与 IME 组合输入保护）。 */
+/** 受控重命名会话弹窗（内置与外部双防连击锁 + IME 组合输入保护）。 */
 function RenameSessionDialog({
   target,
   submitting,
@@ -464,10 +488,22 @@ function RenameSessionDialog({
   const inputId = useId();
   const [draft, setDraft] = useState(target?.title ?? '');
   const [errorText, setErrorText] = useState<string | null>(null);
+  const [localSubmitting, setLocalSubmitting] = useState(false);
+  const submittingRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const isBusy = submitting || localSubmitting;
 
   const handleFormSubmit = (event: SyntheticEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!target || submitting) return;
+    if (!target || isBusy || submittingRef.current) return;
     const trimmed = draft.trim();
     if (!trimmed) {
       setErrorText(
@@ -475,13 +511,25 @@ function RenameSessionDialog({
       );
       return;
     }
+    submittingRef.current = true;
+    setLocalSubmitting(true);
     setErrorText(null);
     void onSubmit(target.id, trimmed)
       .then(() => {
-        onClose();
+        if (mountedRef.current) {
+          onClose();
+        }
       })
       .catch((err: unknown) => {
-        setErrorText(err instanceof Error ? err.message : String(err));
+        if (mountedRef.current) {
+          setErrorText(err instanceof Error ? err.message : String(err));
+        }
+      })
+      .finally(() => {
+        submittingRef.current = false;
+        if (mountedRef.current) {
+          setLocalSubmitting(false);
+        }
       });
   };
 
@@ -495,7 +543,7 @@ function RenameSessionDialog({
     <Dialog
       open={target !== null}
       onOpenChange={(nextOpen) => {
-        if (!nextOpen && !submitting) {
+        if (!nextOpen && !isBusy) {
           onClose();
         }
       }}
@@ -548,7 +596,7 @@ function RenameSessionDialog({
               type="button"
               variant="outline"
               size="sm"
-              disabled={submitting}
+              disabled={isBusy}
               onClick={onClose}
             >
               {pick({ zh: '取消', en: 'Cancel' })}
@@ -556,10 +604,10 @@ function RenameSessionDialog({
             <Button
               type="submit"
               size="sm"
-              disabled={submitting}
+              disabled={isBusy}
               data-testid="bot-overview-rename-submit"
             >
-              {submitting ? (
+              {isBusy ? (
                 <Loader2 aria-hidden="true" className="size-3.5 animate-spin" />
               ) : null}
               <span>{pick({ zh: '保存', en: 'Save' })}</span>
@@ -602,9 +650,8 @@ export function BotOverviewChatsTab({
     null,
   );
   const [originMenuOpen, setOriginMenuOpen] = useState(false);
-  const [actionMenuSessionId, setActionMenuSessionId] = useState<string | null>(
-    null,
-  );
+  /** 按实际渲染槽位隔离的操作菜单受控键：`card:<id>`（活跃条）或 `row:<id>`（列表行）。 */
+  const [actionMenuKey, setActionMenuKey] = useState<string | null>(null);
   const [renameTarget, setRenameTarget] = useState<SessionThumbnailItem | null>(
     null,
   );
@@ -624,26 +671,6 @@ export function BotOverviewChatsTab({
     () => collectOriginFilterOptions(sessions, includeArchived),
     [sessions, includeArchived],
   );
-
-  // 选项归零或目标会话被删除/移出时同步收敛受控开关态，防止原生浏览器遮挡计数泄漏。
-  if (originMenuOpen && originOptions.length === 0) {
-    setOriginMenuOpen(false);
-  }
-  const hasActionMenuTarget =
-    actionMenuSessionId !== null &&
-    sessions.some((item) => item.id === actionMenuSessionId);
-  if (actionMenuSessionId !== null && !hasActionMenuTarget) {
-    setActionMenuSessionId(null);
-  }
-  const effectiveOriginMenuOpen = originMenuOpen && originOptions.length > 0;
-  const effectiveActionMenuId = hasActionMenuTarget
-    ? actionMenuSessionId
-    : null;
-  const anyOverlayOpen =
-    effectiveOriginMenuOpen ||
-    effectiveActionMenuId !== null ||
-    renameTarget !== null;
-  useNativeBrowserOcclusion(anyOverlayOpen);
 
   /** 当取消勾选归档导致当前选中的来源项消失时自动清空来源过滤。 */
   const activeOriginOption = useMemo(
@@ -713,6 +740,77 @@ export function BotOverviewChatsTab({
     Boolean(onArchiveSession) ||
     Boolean(onDeleteSession);
 
+  // 计算本次渲染实际挂载的全部操作菜单槽位集合，严格同步清理已卸载的菜单与重命名弹窗，彻底杜绝原生浏览器遮挡泄漏。
+  const mountedMenuKeys = useMemo(() => {
+    const keys = new Set<string>();
+    if (!hasAnySessions) return keys;
+    const rowMenuOpts = {
+      hasRename: Boolean(onRenameSession),
+      hasArchive: Boolean(onArchiveSession),
+      hasDelete: Boolean(onDeleteSession),
+      hasOpenItem: Boolean(onOpenItem),
+    };
+    if (hasCardMutationActions) {
+      for (const session of activeSessions) {
+        keys.add(`card:${session.id}`);
+      }
+    }
+    if (isFiltering) {
+      for (const session of filteredActive) {
+        if (hasRowActionMenu(session, rowMenuOpts)) {
+          keys.add(`row:${session.id}`);
+        }
+      }
+    }
+    for (const session of shownQuiet) {
+      if (hasRowActionMenu(session, rowMenuOpts)) {
+        keys.add(`row:${session.id}`);
+      }
+    }
+    return keys;
+  }, [
+    activeSessions,
+    filteredActive,
+    hasAnySessions,
+    hasCardMutationActions,
+    isFiltering,
+    onArchiveSession,
+    onDeleteSession,
+    onOpenItem,
+    onRenameSession,
+    shownQuiet,
+  ]);
+
+  const effectiveOriginMenuOpen =
+    hasAnySessions && originMenuOpen && originOptions.length > 0;
+  const effectiveActionMenuKey =
+    actionMenuKey !== null && mountedMenuKeys.has(actionMenuKey)
+      ? actionMenuKey
+      : null;
+  const effectiveRenameTarget =
+    renameTarget !== null &&
+    hasAnySessions &&
+    Boolean(onRenameSession) &&
+    sessions.some((item) => item.id === renameTarget.id)
+      ? renameTarget
+      : null;
+
+  if (originMenuOpen && !effectiveOriginMenuOpen) {
+    setOriginMenuOpen(false);
+  }
+  if (actionMenuKey !== null && effectiveActionMenuKey === null) {
+    setActionMenuKey(null);
+  }
+  if (renameTarget !== null && effectiveRenameTarget === null) {
+    setRenameTarget(null);
+  }
+
+  const anyOverlayOpen =
+    effectiveOriginMenuOpen ||
+    effectiveActionMenuKey !== null ||
+    effectiveRenameTarget !== null;
+  useNativeBrowserOcclusion(anyOverlayOpen);
+
   const handleLoadEarlier = () => {
     setVisibleQuietLimit((prev) => prev + quietPageSize);
     onLoadMoreQuiet?.();
@@ -731,7 +829,7 @@ export function BotOverviewChatsTab({
 
   const handleRequestRename = onRenameSession
     ? (session: SessionThumbnailItem) => {
-        setActionMenuSessionId(null);
+        setActionMenuKey(null);
         setRenameTarget(session);
       }
     : undefined;
@@ -795,7 +893,8 @@ export function BotOverviewChatsTab({
             />
           ) : null}
           {activeSessions.map((session) => {
-            const isMenuOpen = effectiveActionMenuId === session.id;
+            const cardMenuKey = `card:${session.id}`;
+            const isMenuOpen = effectiveActionMenuKey === cardMenuKey;
             const isPending = pendingSessionIds?.has(session.id) ?? false;
             const resolvedTitle =
               session.title.trim() ||
@@ -835,10 +934,11 @@ export function BotOverviewChatsTab({
                   <SessionActionsMenu
                     session={session}
                     resolvedTitle={resolvedTitle}
+                    testIdPrefix="bot-overview-card-session"
                     open={isMenuOpen}
                     pending={isPending}
                     onOpenChange={(nextOpen) => {
-                      setActionMenuSessionId(nextOpen ? session.id : null);
+                      setActionMenuKey(nextOpen ? cardMenuKey : null);
                     }}
                     onOpenBeside={onOpenBeside}
                     onOpenItem={onOpenItem}
@@ -1138,24 +1238,27 @@ export function BotOverviewChatsTab({
           <h2 className="px-2.5 pb-1 text-xs font-medium text-muted-foreground">
             {pick({ zh: '活跃会话', en: 'Active sessions' })}
           </h2>
-          {filteredActive.map((session) => (
-            <QuietSessionRow
-              key={session.id}
-              session={session}
-              now={now}
-              menuOpen={effectiveActionMenuId === session.id}
-              pending={pendingSessionIds?.has(session.id) ?? false}
-              onMenuOpenChange={(nextOpen) => {
-                setActionMenuSessionId(nextOpen ? session.id : null);
-              }}
-              onOpenSession={onOpenSession}
-              onOpenBeside={onOpenBeside}
-              onOpenItem={onOpenItem}
-              onRequestRename={handleRequestRename}
-              onArchiveSession={onArchiveSession}
-              onDeleteSession={onDeleteSession}
-            />
-          ))}
+          {filteredActive.map((session) => {
+            const rowMenuKey = `row:${session.id}`;
+            return (
+              <QuietSessionRow
+                key={session.id}
+                session={session}
+                now={now}
+                menuOpen={effectiveActionMenuKey === rowMenuKey}
+                pending={pendingSessionIds?.has(session.id) ?? false}
+                onMenuOpenChange={(nextOpen) => {
+                  setActionMenuKey(nextOpen ? rowMenuKey : null);
+                }}
+                onOpenSession={onOpenSession}
+                onOpenBeside={onOpenBeside}
+                onOpenItem={onOpenItem}
+                onRequestRename={handleRequestRename}
+                onArchiveSession={onArchiveSession}
+                onDeleteSession={onDeleteSession}
+              />
+            );
+          })}
         </section>
       ) : null}
 
@@ -1170,24 +1273,27 @@ export function BotOverviewChatsTab({
               <h2 className="px-2.5 pb-1 text-xs font-medium text-muted-foreground">
                 {bucket.label}
               </h2>
-              {bucket.sessions.map((session) => (
-                <QuietSessionRow
-                  key={session.id}
-                  session={session}
-                  now={now}
-                  menuOpen={effectiveActionMenuId === session.id}
-                  pending={pendingSessionIds?.has(session.id) ?? false}
-                  onMenuOpenChange={(nextOpen) => {
-                    setActionMenuSessionId(nextOpen ? session.id : null);
-                  }}
-                  onOpenSession={onOpenSession}
-                  onOpenBeside={onOpenBeside}
-                  onOpenItem={onOpenItem}
-                  onRequestRename={handleRequestRename}
-                  onArchiveSession={onArchiveSession}
-                  onDeleteSession={onDeleteSession}
-                />
-              ))}
+              {bucket.sessions.map((session) => {
+                const rowMenuKey = `row:${session.id}`;
+                return (
+                  <QuietSessionRow
+                    key={session.id}
+                    session={session}
+                    now={now}
+                    menuOpen={effectiveActionMenuKey === rowMenuKey}
+                    pending={pendingSessionIds?.has(session.id) ?? false}
+                    onMenuOpenChange={(nextOpen) => {
+                      setActionMenuKey(nextOpen ? rowMenuKey : null);
+                    }}
+                    onOpenSession={onOpenSession}
+                    onOpenBeside={onOpenBeside}
+                    onOpenItem={onOpenItem}
+                    onRequestRename={handleRequestRename}
+                    onArchiveSession={onArchiveSession}
+                    onDeleteSession={onDeleteSession}
+                  />
+                );
+              })}
             </section>
           ))}
 
@@ -1225,11 +1331,11 @@ export function BotOverviewChatsTab({
         </div>
       ) : null}
 
-      {renameTarget ? (
+      {effectiveRenameTarget ? (
         <RenameSessionDialog
-          key={renameTarget.id}
-          target={renameTarget}
-          submitting={pendingSessionIds?.has(renameTarget.id) ?? false}
+          key={effectiveRenameTarget.id}
+          target={effectiveRenameTarget}
+          submitting={pendingSessionIds?.has(effectiveRenameTarget.id) ?? false}
           onClose={() => {
             setRenameTarget(null);
           }}

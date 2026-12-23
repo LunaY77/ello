@@ -75,6 +75,7 @@ export {
   mergeBotWorkItems,
   parseBotOverviewTab,
   resolveSessionThumbnailState,
+  sanitizeOverviewAvatarRef,
   type BotOverviewItemFilter,
   type SessionOptimisticPatch,
 } from './model/bot-overview-mappers';

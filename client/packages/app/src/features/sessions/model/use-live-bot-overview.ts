@@ -36,8 +36,8 @@ import type { Bot, Session } from '@/lib/api';
 import { describeError } from '@/lib/errors';
 import { botSpaceKey, getWorkbenchActions } from '@/store/workbench';
 
-const EMPTY_OPTIMISTIC_MAP: Readonly<Record<string, SessionOptimisticPatch>> =
-  {};
+const EMPTY_OPTIMISTIC_MAP: ReadonlyMap<string, SessionOptimisticPatch> =
+  new Map<string, SessionOptimisticPatch>();
 const EMPTY_PENDING_SET: ReadonlySet<string> = new Set<string>();
 
 export interface UseLiveBotOverviewOptions {
@@ -99,15 +99,15 @@ export function useLiveBotOverview(
     };
   }, []);
 
-  // 按 botId 物理分桶的乐观补丁，切换 botId 时天然零串台
+  // 按 botId 物理分桶的 Map 乐观补丁与防连击集合，彻底免疫原型键（toString/constructor/__proto__）并防止切换 botId 串台
   const [optimisticByBot, setOptimisticByBot] = useState<
-    Readonly<Record<string, Readonly<Record<string, SessionOptimisticPatch>>>>
-  >({});
+    ReadonlyMap<string, ReadonlyMap<string, SessionOptimisticPatch>>
+  >(() => new Map());
   // 按 `${botId}:${sessionId}` 隔离的写操作防连击互斥锁
   const inFlightKeysRef = useRef(new Set<string>());
   const [pendingByBot, setPendingByBot] = useState<
-    Readonly<Record<string, ReadonlySet<string>>>
-  >({});
+    ReadonlyMap<string, ReadonlySet<string>>
+  >(() => new Map());
   // 按 botId 隔离的新建会话防连击互斥锁
   const creatingBotsRef = useRef(new Set<string>());
   const [creatingBots, setCreatingBots] = useState<ReadonlySet<string>>(
@@ -163,8 +163,8 @@ export function useLiveBotOverview(
   }, [rawSessions]);
 
   const activeOptimisticPatches =
-    optimisticByBot[botId] ?? EMPTY_OPTIMISTIC_MAP;
-  const pendingSessionIds = pendingByBot[botId] ?? EMPTY_PENDING_SET;
+    optimisticByBot.get(botId) ?? EMPTY_OPTIMISTIC_MAP;
+  const pendingSessionIds = pendingByBot.get(botId) ?? EMPTY_PENDING_SET;
   const isCreatingSession = creatingBots.has(botId);
 
   const sessions = useMemo(
@@ -233,21 +233,27 @@ export function useLiveBotOverview(
     ) => {
       if (!mountedRef.current) return;
       setOptimisticByBot((prev) => {
-        const currentBotMap = prev[targetBotId] ?? {};
+        const existingBotMap = prev.get(targetBotId);
         if (patch === null) {
-          if (!(sessionId in currentBotMap)) return prev;
-          const rest = Object.fromEntries(
-            Object.entries(currentBotMap).filter(([id]) => id !== sessionId),
-          );
-          return { ...prev, [targetBotId]: rest };
+          if (!existingBotMap?.has(sessionId)) return prev;
+          const nextOuter = new Map(prev);
+          const nextInner = new Map(existingBotMap);
+          nextInner.delete(sessionId);
+          if (nextInner.size === 0) {
+            nextOuter.delete(targetBotId);
+          } else {
+            nextOuter.set(targetBotId, nextInner);
+          }
+          return nextOuter;
         }
-        return {
-          ...prev,
-          [targetBotId]: {
-            ...currentBotMap,
-            [sessionId]: { ...currentBotMap[sessionId], ...patch },
-          },
-        };
+        const nextOuter = new Map(prev);
+        const nextInner = new Map(existingBotMap ?? []);
+        nextInner.set(sessionId, {
+          ...nextInner.get(sessionId),
+          ...patch,
+        });
+        nextOuter.set(targetBotId, nextInner);
+        return nextOuter;
       });
     },
     [],
@@ -263,13 +269,19 @@ export function useLiveBotOverview(
       }
       if (!mountedRef.current) return;
       setPendingByBot((prev) => {
-        const nextSet = new Set(prev[targetBotId] ?? []);
+        const nextOuter = new Map(prev);
+        const nextSet = new Set(prev.get(targetBotId) ?? []);
         if (pending) {
           nextSet.add(sessionId);
         } else {
           nextSet.delete(sessionId);
         }
-        return { ...prev, [targetBotId]: nextSet };
+        if (nextSet.size === 0) {
+          nextOuter.delete(targetBotId);
+        } else {
+          nextOuter.set(targetBotId, nextSet);
+        }
+        return nextOuter;
       });
     },
     [],
@@ -569,17 +581,16 @@ export function useLiveBotOverview(
     loadState = 'loading';
   } else if (
     activeTab === 'items' &&
-    ownedItemsQuery.isError &&
-    !ownedItemsQuery.data &&
-    originItemsQuery.isError &&
-    !originItemsQuery.data
+    items.length === 0 &&
+    (ownedItemsQuery.isError || originItemsQuery.isError)
   ) {
     loadState = 'error';
-    errorMessage = describeError(ownedItemsQuery.error, locale).text;
+    const itemsError = ownedItemsQuery.error ?? originItemsQuery.error;
+    errorMessage = describeError(itemsError, locale).text;
   } else if (
     activeTab === 'items' &&
-    ownedItemsQuery.isLoading &&
-    originItemsQuery.isLoading
+    items.length === 0 &&
+    (ownedItemsQuery.isLoading || originItemsQuery.isLoading)
   ) {
     loadState = 'loading';
   }

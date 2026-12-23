@@ -33,6 +33,101 @@ import type {
 } from '@/lib/api';
 
 const INBOX_ID_PREFIX_RE = /^inb[_-]/i;
+const MAX_AVATAR_BYTES = 2 * 1024 * 1024;
+const MAX_AVATAR_DATA_URL_CHARS = Math.ceil((MAX_AVATAR_BYTES * 4) / 3) + 64;
+const PRESET_AVATAR_RE = /^preset:[a-z0-9][a-z0-9_-]{0,63}$/i;
+const SAFE_RASTER_DATA_URL_RE =
+  /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/i;
+const SAFE_RELATIVE_RASTER_PATH_RE =
+  /^\/(?!\/)[A-Za-z0-9._/-]+\.(?:png|jpe?g|webp|gif)$/i;
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * 清洗并验证 Bot `avatar_ref` 载荷，防御 SVG XSS、`javascript:` 与公网明文 HTTP 注入：
+ * 仅放行受控预设键（`preset:*`）、安全位图 Base64 DataURL（png/jpeg/webp/gif）、
+ * 无凭据的 `https://` 或本机回环 `http://` URL、以及安全站内位图相对路径。
+ */
+export function sanitizeOverviewAvatarRef(
+  avatarRef: string | null | undefined,
+): string | null {
+  if (!avatarRef || hasControlChar(avatarRef)) return null;
+  const trimmed = avatarRef.trim();
+  if (!trimmed) return null;
+
+  if (PRESET_AVATAR_RE.test(trimmed)) {
+    return trimmed;
+  }
+
+  if (
+    trimmed.length <= MAX_AVATAR_DATA_URL_CHARS &&
+    SAFE_RASTER_DATA_URL_RE.test(trimmed)
+  ) {
+    return trimmed;
+  }
+
+  if (
+    SAFE_RELATIVE_RASTER_PATH_RE.test(trimmed) &&
+    !trimmed.includes('..') &&
+    !trimmed.includes('\\') &&
+    !trimmed.includes(':')
+  ) {
+    return trimmed;
+  }
+
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.username || parsed.password) return null;
+    if (parsed.protocol === 'https:') {
+      return trimmed;
+    }
+    if (
+      parsed.protocol === 'http:' &&
+      LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())
+    ) {
+      return trimmed;
+    }
+  } catch {
+    // 非法 URL 统一降级为 null，由渲染层回退至确定性内置预设头像
+  }
+
+  return null;
+}
+
+function isPatchMap(
+  patches:
+    | ReadonlyMap<string, SessionOptimisticPatch>
+    | Readonly<Record<string, SessionOptimisticPatch>>,
+): patches is ReadonlyMap<string, SessionOptimisticPatch> {
+  return patches instanceof Map;
+}
+
+/** 原型安全读取单条会话乐观补丁，防止 `toString` / `constructor` / `__proto__` 命中原型链。 */
+function readOptimisticPatch(
+  patches:
+    | ReadonlyMap<string, SessionOptimisticPatch>
+    | Readonly<Record<string, SessionOptimisticPatch>>
+    | undefined,
+  sessionId: string,
+): SessionOptimisticPatch | undefined {
+  if (!patches) return undefined;
+  if (isPatchMap(patches)) {
+    return patches.get(sessionId);
+  }
+  const record = patches as Readonly<
+    Record<string, SessionOptimisticPatch | undefined>
+  >;
+  return Object.hasOwn(record, sessionId) ? record[sessionId] : undefined;
+}
 
 /** 单条会话在本地乐观写入期间的覆盖补丁（失败时直接剔除完成回滚）。 */
 export interface SessionOptimisticPatch {
@@ -132,7 +227,7 @@ export function parseBotOverviewTab(
   return 'chats';
 }
 
-/** 将服务端 `Bot` / `BotDetail` 映射为 `BotOverviewProfile`（自动剥离前导 `@`）。 */
+/** 将服务端 `Bot` / `BotDetail` 映射为 `BotOverviewProfile`（自动剥离前导 `@` 并按白名单清洗头像）。 */
 export function mapBotToOverviewProfile(
   bot: Pick<Bot, 'id' | 'name' | 'role' | 'avatar_ref' | 'paused'>,
 ): BotOverviewProfile {
@@ -140,7 +235,7 @@ export function mapBotToOverviewProfile(
     id: bot.id,
     name: formatPureBotName(bot.name, bot.id),
     role: bot.role.trim() || null,
-    avatar: bot.avatar_ref ?? null,
+    avatar: sanitizeOverviewAvatarRef(bot.avatar_ref),
     paused: bot.paused,
   };
 }
@@ -265,7 +360,9 @@ export interface MapSessionsToThumbnailsOptions {
   readonly botsById?: ReadonlyMap<string, Bot>;
   readonly pendingInbox?: readonly InboxItem[];
   readonly needsYouWorkItems?: readonly WorkItemView[];
-  readonly optimisticPatches?: Readonly<Record<string, SessionOptimisticPatch>>;
+  readonly optimisticPatches?:
+    | ReadonlyMap<string, SessionOptimisticPatch>
+    | Readonly<Record<string, SessionOptimisticPatch>>;
 }
 
 /**
@@ -308,7 +405,7 @@ export function mapSessionsToThumbnails({
     if (session.bot_id !== botId) continue;
     if (session.session_kind === 'btw') continue;
 
-    const patch = optimisticPatches?.[session.id];
+    const patch = readOptimisticPatch(optimisticPatches, session.id);
     if (patch?.deleted) continue;
 
     const archived =
@@ -344,7 +441,7 @@ export function mapSessionsToThumbnails({
         if (!originBotName) {
           originBotName = formatPureBotName(originBot.name, originBot.id);
         }
-        originBotAvatar = originBot.avatar_ref ?? null;
+        originBotAvatar = sanitizeOverviewAvatarRef(originBot.avatar_ref);
       }
     }
 

@@ -7,6 +7,8 @@ import {
   type ReactNode,
 } from 'react';
 
+import { sanitizeOverviewAvatarRef } from '../../model/bot-overview-mappers';
+
 import { formatPureBotName } from './bot-overview-helpers';
 import type {
   BotOverviewAboutData,
@@ -187,6 +189,7 @@ export function BotOverviewPage({
 
   const activeTab = controlledTab ?? uncontrolledTab;
   const displayName = formatPureBotName(bot.name, bot.id);
+  const safeAvatar = sanitizeOverviewAvatarRef(bot.avatar);
   const isPaused = bot.paused ?? about?.controls.paused ?? false;
   const isCustomAboutPanel = activeTab === 'about' && Boolean(renderAboutTab);
 
@@ -269,7 +272,7 @@ export function BotOverviewPage({
           <div className="flex min-w-0 flex-1 items-center gap-4">
             <BotAvatar
               botId={bot.id}
-              avatar={bot.avatar}
+              avatar={safeAvatar}
               name={displayName}
               size="lg"
               className={cn(
