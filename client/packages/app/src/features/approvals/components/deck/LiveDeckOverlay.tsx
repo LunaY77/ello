@@ -2,6 +2,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -10,7 +11,10 @@ import {
 import { useBlocker, useInRouterContext, useNavigate } from 'react-router';
 import { toast } from 'sonner';
 
-import { formatChoiceAnswerLabel } from '../../model/choice';
+import {
+  extractLinkedWorkItemId,
+  formatChoiceAnswerLabel,
+} from '../../model/choice';
 import { approvalStatusOf } from '../../model/status';
 import { useAttention } from '../../model/use-attention';
 import {
@@ -23,10 +27,13 @@ import {
 } from '../decision/decision-types';
 
 import {
+  buildDecisionIdempotencyFingerprint,
   buildLiveDeckItem,
   extractDeckConflictResolution,
   isCommandApprovalInboxKind,
   isDeckConflictError,
+  isIdempotencyConflictError,
+  isSafeExternalUrl,
   loadPersistedDeckDrafts,
   mapAttentionItemToDeckSummary,
   mapRecordLinesToDeckMessages,
@@ -75,6 +82,7 @@ import {
   ApiError,
   createIdempotencyKey,
   type Bot,
+  type InboxItem,
   type InboxResolveRequest,
   type RecordLine,
 } from '@/lib/api';
@@ -259,6 +267,7 @@ export function LiveDeckOverlay() {
       ) : null}
       {deck ? (
         <LiveDeckOverlaySession
+          key={deck.openSeq}
           deckItemId={deck.itemId}
           initialQueueOrder={deck.queueOrder}
           scopedQueue={Boolean(deck.scopedQueue)}
@@ -308,6 +317,9 @@ function LiveDeckOverlaySession({
     Map<string, { fingerprint: string; key: string }>
   >(new Map());
   const transcriptReqSeqRef = useRef(0);
+  const paginationAbortRef = useRef<AbortController | null>(null);
+  const inFlightDecisionItemsRef = useRef<Set<string>>(new Set());
+  const inFlightOverflowItemsRef = useRef<Set<string>>(new Set());
 
   useWorkItemRealtimeSync();
 
@@ -315,6 +327,8 @@ function LiveDeckOverlaySession({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      paginationAbortRef.current?.abort();
+      paginationAbortRef.current = null;
     };
   }, []);
 
@@ -546,18 +560,26 @@ function LiveDeckOverlaySession({
   const [transcriptSlice, setTranscriptSlice] =
     useState<TranscriptSliceState>(EMPTY_SLICE);
 
+  // 严格提取标量依赖：禁止把每次渲染重建的 `primaryAnchor` 对象引用放入依赖数组，
+  // 防止评论提交/SSE 刷新误中止并清空用户已展开的「加载更早 / 加载后续」翻页记录。
+  const anchorSessionId = primaryAnchor?.sessionId ?? null;
+  const anchorSeq = primaryAnchor?.reachable ? primaryAnchor.seq : null;
   const anchorFetchKey = targetSessionId
-    ? `${targetSessionId}:${primaryAnchor?.reachable ? primaryAnchor.seq : 'tail'}`
+    ? `${targetSessionId}:${anchorSessionId ?? ''}:${anchorSeq ?? 'tail'}`
     : 'none';
 
   useEffect(() => {
+    // 无论是否切入无会话卡，始终递增请求序号并中止旧分页请求，杜绝旧卡滞后回包串台
+    const reqSeq = transcriptReqSeqRef.current + 1;
+    transcriptReqSeqRef.current = reqSeq;
+    paginationAbortRef.current?.abort();
+    paginationAbortRef.current = null;
+
     if (!shell || !targetSessionId) {
       setTranscriptSlice(EMPTY_SLICE);
       return;
     }
 
-    const reqSeq = transcriptReqSeqRef.current + 1;
-    transcriptReqSeqRef.current = reqSeq;
     const controller = new AbortController();
 
     setTranscriptSlice({
@@ -571,8 +593,8 @@ function LiveDeckOverlaySession({
     });
 
     const query =
-      primaryAnchor && primaryAnchor.reachable
-        ? { around_seq: primaryAnchor.seq, before_limit: 12, after_limit: 12 }
+      anchorSeq !== null
+        ? { around_seq: anchorSeq, before_limit: 12, after_limit: 12 }
         : { limit: 25 };
 
     void shell.api
@@ -613,7 +635,7 @@ function LiveDeckOverlaySession({
     return () => {
       controller.abort();
     };
-  }, [anchorFetchKey, primaryAnchor, shell, targetSessionId]);
+  }, [anchorFetchKey, anchorSeq, shell, targetSessionId]);
 
   const handleLoadEarlierTranscript = useCallback(
     async (sessionId: string) => {
@@ -623,13 +645,24 @@ function LiveDeckOverlaySession({
       if (firstSeq === undefined) return;
 
       const reqSeq = transcriptReqSeqRef.current;
+      paginationAbortRef.current?.abort();
+      const controller = new AbortController();
+      paginationAbortRef.current = controller;
       setTranscriptSlice((prev) => ({ ...prev, loadingEarlier: true }));
       try {
-        const page = await shell.api.records(sessionId, {
-          before_seq: firstSeq,
-          limit: 20,
-        });
-        if (!mountedRef.current || transcriptReqSeqRef.current !== reqSeq) {
+        const page = await shell.api.records(
+          sessionId,
+          {
+            before_seq: firstSeq,
+            limit: 20,
+          },
+          controller.signal,
+        );
+        if (
+          !mountedRef.current ||
+          transcriptReqSeqRef.current !== reqSeq ||
+          controller.signal.aborted
+        ) {
           return;
         }
         setTranscriptSlice((prev) => ({
@@ -639,7 +672,11 @@ function LiveDeckOverlaySession({
           loadingEarlier: false,
         }));
       } catch (err) {
-        if (!mountedRef.current || transcriptReqSeqRef.current !== reqSeq) {
+        if (
+          !mountedRef.current ||
+          transcriptReqSeqRef.current !== reqSeq ||
+          controller.signal.aborted
+        ) {
           return;
         }
         setTranscriptSlice((prev) => ({ ...prev, loadingEarlier: false }));
@@ -657,13 +694,24 @@ function LiveDeckOverlaySession({
       if (lastSeq === undefined) return;
 
       const reqSeq = transcriptReqSeqRef.current;
+      paginationAbortRef.current?.abort();
+      const controller = new AbortController();
+      paginationAbortRef.current = controller;
       setTranscriptSlice((prev) => ({ ...prev, loadingLater: true }));
       try {
-        const page = await shell.api.records(sessionId, {
-          after_seq: lastSeq,
-          limit: 20,
-        });
-        if (!mountedRef.current || transcriptReqSeqRef.current !== reqSeq) {
+        const page = await shell.api.records(
+          sessionId,
+          {
+            after_seq: lastSeq,
+            limit: 20,
+          },
+          controller.signal,
+        );
+        if (
+          !mountedRef.current ||
+          transcriptReqSeqRef.current !== reqSeq ||
+          controller.signal.aborted
+        ) {
           return;
         }
         setTranscriptSlice((prev) => ({
@@ -673,7 +721,11 @@ function LiveDeckOverlaySession({
           loadingLater: false,
         }));
       } catch (err) {
-        if (!mountedRef.current || transcriptReqSeqRef.current !== reqSeq) {
+        if (
+          !mountedRef.current ||
+          transcriptReqSeqRef.current !== reqSeq ||
+          controller.signal.aborted
+        ) {
           return;
         }
         setTranscriptSlice((prev) => ({ ...prev, loadingLater: false }));
@@ -759,7 +811,7 @@ function LiveDeckOverlaySession({
       sourceExcerpt,
       locale,
       clockNow,
-      submitPhase: currentSubmitState?.phase,
+      submitPhase: currentSubmitState?.phase ?? 'idle',
       errorMessage: currentSubmitState?.errorMessage ?? null,
       conflictResolution: currentSubmitState?.conflictResolution ?? null,
       resolvedAnswer: currentSubmitState?.resolvedAnswer ?? null,
@@ -821,6 +873,12 @@ function LiveDeckOverlaySession({
   const isAnswered = Boolean(
     currentItemId && queue.answeredIds.includes(currentItemId),
   );
+  const latestQueueRef = useRef(queue);
+  const latestQueuePoolRef = useRef(queuePoolItems);
+  useLayoutEffect(() => {
+    latestQueueRef.current = queue;
+    latestQueuePoolRef.current = queuePoolItems;
+  }, [queue, queuePoolItems]);
   const isReviewingNonNeedsYouAlone =
     currentDeckItem !== null &&
     currentDeckItem.status !== 'needs_you' &&
@@ -1035,11 +1093,14 @@ function LiveDeckOverlaySession({
     [currentDeckItem?.status, currentItemId, isAnswered, locale, shell],
   );
 
-  // 提交决策 / 只补充（支持原子 resolveInboxItem attachments[] + 409 刷新 + 失败保稿重试）
+  // 提交决策 / 只补充（支持原子 resolveInboxItem attachments[] + 409 刷新 + 失败保稿重试 + 并发互斥）
   const handleDecisionSubmit = useCallback(
     async (itemId: string, payload: DecisionSubmitPayload) => {
       if (!shell) return;
-      const uploadingSlot = uploadingSlotByItem[itemId];
+      if (inFlightDecisionItemsRef.current.has(itemId)) return;
+      const uploadingSlot = Object.hasOwn(uploadingSlotByItem, itemId)
+        ? uploadingSlotByItem[itemId]
+        : null;
       if (uploadingSlot === 'decision') return;
 
       const trimmedText = payload.text.trim();
@@ -1048,202 +1109,259 @@ function LiveDeckOverlaySession({
         .map((att) => att.name)
         .join(', ');
 
-      // 1. 「只补充」模式：plain: true 评论，不改变 needs_you 状态、不唤醒 Bot
-      if (payload.mode === 'note') {
-        const fingerprint = `note:${itemId}:${trimmedText}:${attachmentUris.join(',')}`;
-        const existingIdem = idempotencyMapRef.current.get(itemId);
-        const idemKey =
-          existingIdem && existingIdem.fingerprint === fingerprint
-            ? existingIdem.key
-            : createIdempotencyKey();
-        idempotencyMapRef.current.set(itemId, { fingerprint, key: idemKey });
+      inFlightDecisionItemsRef.current.add(itemId);
+      try {
+        // 1. 「只补充」模式：plain: true 评论，不改变 needs_you 状态、不唤醒 Bot
+        if (payload.mode === 'note') {
+          const fingerprint = buildDecisionIdempotencyFingerprint([
+            'note',
+            itemId,
+            trimmedText,
+            attachmentUris,
+          ]);
+          const existingIdem = idempotencyMapRef.current.get(itemId);
+          const idemKey =
+            existingIdem && existingIdem.fingerprint === fingerprint
+              ? existingIdem.key
+              : createIdempotencyKey();
+          idempotencyMapRef.current.set(itemId, { fingerprint, key: idemKey });
+
+          setItemSubmitState(itemId, (prev) => ({
+            ...prev,
+            phase: 'submitting',
+            errorMessage: null,
+          }));
+          try {
+            await persistCommentWithFallback({
+              itemId,
+              body: trimmedText,
+              attachmentUris,
+              fallbackNames: attachmentNames,
+              plain: true,
+              idempotencyKey: idemKey,
+            });
+            if (!mountedRef.current) return;
+            idempotencyMapRef.current.delete(itemId);
+
+            setDrafts((prev) => {
+              const cur = readDeckDraft(prev, itemId);
+              return savePersistedDeckDraft(itemId, {
+                ...cur,
+                text: '',
+                attachments: [],
+              });
+            });
+            setItemSubmitState(itemId, (prev) => ({
+              ...prev,
+              phase: 'idle',
+              errorMessage: null,
+              localNotes: [
+                ...prev.localNotes,
+                {
+                  id: `note-${Date.now()}-${prev.localNotes.length + 1}`,
+                  author: pick({ zh: '我', en: 'You' }),
+                  text: trimmedText || attachmentNames,
+                  timestampLabel: pick({ zh: '刚刚', en: 'Just now' }),
+                },
+              ],
+            }));
+            invalidateWorkItemQueries(queryClient, itemId);
+          } catch (err) {
+            if (!mountedRef.current) return;
+            if (isIdempotencyConflictError(err)) {
+              idempotencyMapRef.current.delete(itemId);
+            }
+            setItemSubmitState(itemId, (prev) => ({
+              ...prev,
+              phase: 'error',
+              errorMessage: describeError(err, locale).text,
+            }));
+          }
+          return;
+        }
+
+        // 2. 「决定」模式：严格按 itemId 绑定所属 choice inbox，禁止跨卡串台与冷加载静默降级
+        const targetWorkItem =
+          activeWorkItem?.id === itemId ? activeWorkItem : null;
+        if (!targetWorkItem) return;
+
+        const targetAskInboxId =
+          targetWorkItem.active_ask?.inbox_item_id ?? null;
+        const targetPendingInboxIds = targetWorkItem.pending_inbox_ids;
+        const isInboxOwnedByTarget = (inb: InboxItem): boolean => {
+          if (inb.kind !== 'choice') return false;
+          if (targetAskInboxId && inb.id === targetAskInboxId) return true;
+          if (targetPendingInboxIds.includes(inb.id)) return true;
+          return extractLinkedWorkItemId(inb.payload) === itemId;
+        };
+
+        let inboxToResolve: InboxItem | null =
+          activeChoiceInbox && isInboxOwnedByTarget(activeChoiceInbox)
+            ? activeChoiceInbox
+            : null;
 
         setItemSubmitState(itemId, (prev) => ({
           ...prev,
           phase: 'submitting',
           errorMessage: null,
         }));
-        try {
-          await persistCommentWithFallback({
-            itemId,
-            body: trimmedText,
-            attachmentUris,
-            fallbackNames: attachmentNames,
-            plain: true,
-            idempotencyKey: idemKey,
-          });
-          if (!mountedRef.current) return;
-          idempotencyMapRef.current.delete(itemId);
 
-          setDrafts((prev) => {
-            const cur = readDeckDraft(prev, itemId);
-            return savePersistedDeckDraft(itemId, {
-              ...cur,
-              text: '',
-              attachments: [],
+        try {
+          // 冷加载保护：若详情已含 active_ask.inbox_item_id 或 pending_inbox_ids 但收件箱查询尚未返回，
+          // 显式按 ID 补拉对应 choice inbox，绝不跌入 /comments 丢弃 selected_option_ids。
+          if (
+            !inboxToResolve &&
+            (targetAskInboxId || targetPendingInboxIds.length > 0)
+          ) {
+            if (targetAskInboxId) {
+              const hydrated = await shell.api.getInboxItem(targetAskInboxId);
+              if (!mountedRef.current) return;
+              if (hydrated.kind === 'choice') {
+                inboxToResolve = hydrated;
+              }
+            } else {
+              for (const candidateId of targetPendingInboxIds) {
+                const hydrated = await shell.api.getInboxItem(candidateId);
+                if (!mountedRef.current) return;
+                if (
+                  hydrated.kind === 'choice' &&
+                  hydrated.state === 'pending'
+                ) {
+                  inboxToResolve = hydrated;
+                  break;
+                }
+              }
+            }
+          }
+
+          if (
+            !inboxToResolve &&
+            (targetAskInboxId || payload.selectedOptionIds.length > 0)
+          ) {
+            setItemSubmitState(itemId, (prev) => ({
+              ...prev,
+              phase: 'error',
+              errorMessage: pick({
+                zh: '当前待决问题尚未同步完成，请重试提交。',
+                en: 'Decision details are still syncing. Please retry.',
+              }),
+            }));
+            return;
+          }
+
+          const fingerprint = buildDecisionIdempotencyFingerprint([
+            'decide',
+            itemId,
+            inboxToResolve?.id ?? 'comment',
+            inboxToResolve?.revision ?? null,
+            payload.selectedOptionIds,
+            trimmedText,
+            attachmentUris,
+          ]);
+          const existingIdem = idempotencyMapRef.current.get(itemId);
+          const idemKey =
+            existingIdem && existingIdem.fingerprint === fingerprint
+              ? existingIdem.key
+              : createIdempotencyKey();
+          idempotencyMapRef.current.set(itemId, { fingerprint, key: idemKey });
+
+          const effectiveNote =
+            trimmedText ||
+            (payload.selectedOptionIds.length === 0 && attachmentNames
+              ? attachmentNames
+              : '');
+
+          let answerSummary = effectiveNote;
+
+          if (inboxToResolve) {
+            const resolveBody: InboxResolveRequest = {
+              kind: 'choice',
+              decision: 'selected',
+              decided_via: 'app',
+              expected_revision: inboxToResolve.revision,
+              ...(payload.selectedOptionIds.length > 0
+                ? { selected_option_ids: payload.selectedOptionIds }
+                : {}),
+              ...(effectiveNote ? { note: effectiveNote } : {}),
+              ...(attachmentUris.length > 0
+                ? { attachments: attachmentUris }
+                : {}),
+            };
+
+            const result = await shell.resolveInboxItem(
+              inboxToResolve.id,
+              resolveBody,
+              idemKey,
+            );
+            if (!mountedRef.current) return;
+            idempotencyMapRef.current.delete(itemId);
+
+            if (
+              'already_resolved' in result &&
+              (result as { already_resolved?: boolean }).already_resolved ===
+                true
+            ) {
+              const conflictInfo = extractDeckConflictResolution(
+                result.item,
+                locale,
+              );
+              setDrafts(removePersistedDeckDraft(itemId));
+              setItemSubmitState(itemId, (prev) => ({
+                ...prev,
+                phase: 'conflict',
+                errorMessage: null,
+                conflictResolution: conflictInfo,
+              }));
+              setQueue((prev) => ({
+                ...prev,
+                answeredIds: prev.answeredIds.includes(itemId)
+                  ? prev.answeredIds
+                  : [...prev.answeredIds, itemId],
+              }));
+              invalidateWorkItemQueries(queryClient, itemId);
+              void queryClient.invalidateQueries({
+                queryKey: queryKeys.inbox(),
+              });
+              return;
+            }
+
+            const resolvedFromServer = formatChoiceAnswerLabel(
+              result.item,
+              approvalStatusOf(result.item),
+              locale,
+            );
+            const selectedLabels = formatSelectedOptionLabels(
+              payload.selectedOptionIds,
+              currentDeckItem?.question?.options ?? [],
+              locale,
+            );
+            answerSummary =
+              resolvedFromServer ??
+              ([selectedLabels, effectiveNote].filter(Boolean).join(' · ') ||
+                pick({ zh: '已提交决定', en: 'Decision submitted' }));
+          } else {
+            // 无关联 choice inbox 的开放式 needs_you 任务：通过 plain: false 唤醒评论提交答复
+            await persistCommentWithFallback({
+              itemId,
+              body: effectiveNote,
+              attachmentUris,
+              fallbackNames: attachmentNames,
+              plain: false,
+              idempotencyKey: idemKey,
             });
-          });
+            if (!mountedRef.current) return;
+            idempotencyMapRef.current.delete(itemId);
+            answerSummary =
+              effectiveNote ||
+              pick({ zh: '已提交决定', en: 'Decision submitted' });
+          }
+
+          setDrafts(removePersistedDeckDraft(itemId));
           setItemSubmitState(itemId, (prev) => ({
             ...prev,
             phase: 'idle',
             errorMessage: null,
-            localNotes: [
-              ...prev.localNotes,
-              {
-                id: `note-${Date.now()}-${prev.localNotes.length + 1}`,
-                author: pick({ zh: '我', en: 'You' }),
-                text: trimmedText || attachmentNames,
-                timestampLabel: pick({ zh: '刚刚', en: 'Just now' }),
-              },
-            ],
-          }));
-          invalidateWorkItemQueries(queryClient, itemId);
-        } catch (err) {
-          if (!mountedRef.current) return;
-          setItemSubmitState(itemId, (prev) => ({
-            ...prev,
-            phase: 'error',
-            errorMessage: describeError(err, locale).text,
-          }));
-        }
-        return;
-      }
-
-      // 2. 「决定」模式：优先走原子 POST /v1/inbox/{id}/resolve（携带 attachments[]）
-      const inboxToResolve =
-        activeChoiceInbox &&
-        (activeWorkItem?.id === itemId ||
-          activeWorkItem?.pending_inbox_ids.includes(activeChoiceInbox.id))
-          ? activeChoiceInbox
-          : null;
-
-      const fingerprint = `decide:${itemId}:${inboxToResolve?.id ?? 'comment'}:${payload.selectedOptionIds.join(',')}:${trimmedText}:${attachmentUris.join(',')}`;
-      const existingIdem = idempotencyMapRef.current.get(itemId);
-      const idemKey =
-        existingIdem && existingIdem.fingerprint === fingerprint
-          ? existingIdem.key
-          : createIdempotencyKey();
-      idempotencyMapRef.current.set(itemId, { fingerprint, key: idemKey });
-
-      setItemSubmitState(itemId, (prev) => ({
-        ...prev,
-        phase: 'submitting',
-        errorMessage: null,
-      }));
-
-      try {
-        const effectiveNote =
-          trimmedText ||
-          (payload.selectedOptionIds.length === 0 && attachmentNames
-            ? attachmentNames
-            : '');
-
-        let answerSummary = effectiveNote;
-
-        if (inboxToResolve) {
-          const resolveBody: InboxResolveRequest = {
-            kind: 'choice',
-            decision: 'selected',
-            decided_via: 'app',
-            expected_revision: inboxToResolve.revision,
-            ...(payload.selectedOptionIds.length > 0
-              ? { selected_option_ids: payload.selectedOptionIds }
-              : {}),
-            ...(effectiveNote ? { note: effectiveNote } : {}),
-            ...(attachmentUris.length > 0
-              ? { attachments: attachmentUris }
-              : {}),
-          };
-
-          const result = await shell.resolveInboxItem(
-            inboxToResolve.id,
-            resolveBody,
-            idemKey,
-          );
-          if (!mountedRef.current) return;
-          idempotencyMapRef.current.delete(itemId);
-
-          if (
-            'already_resolved' in result &&
-            (result as { already_resolved?: boolean }).already_resolved === true
-          ) {
-            const conflictInfo = extractDeckConflictResolution(
-              result.item,
-              locale,
-            );
-            setDrafts(removePersistedDeckDraft(itemId));
-            setItemSubmitState(itemId, (prev) => ({
-              ...prev,
-              phase: 'conflict',
-              errorMessage: null,
-              conflictResolution: conflictInfo,
-            }));
-            setQueue((prev) => ({
-              ...prev,
-              answeredIds: prev.answeredIds.includes(itemId)
-                ? prev.answeredIds
-                : [...prev.answeredIds, itemId],
-            }));
-            invalidateWorkItemQueries(queryClient, itemId);
-            void queryClient.invalidateQueries({ queryKey: queryKeys.inbox() });
-            return;
-          }
-
-          const resolvedFromServer = formatChoiceAnswerLabel(
-            result.item,
-            approvalStatusOf(result.item),
-            locale,
-          );
-          const selectedLabels = formatSelectedOptionLabels(
-            payload.selectedOptionIds,
-            currentDeckItem?.question?.options ?? [],
-            locale,
-          );
-          answerSummary =
-            resolvedFromServer ??
-            ([selectedLabels, effectiveNote].filter(Boolean).join(' · ') ||
-              pick({ zh: '已提交决定', en: 'Decision submitted' }));
-        } else {
-          // 无 choice inbox 的 needs_you 任务：通过 plain: false 唤醒评论提交答复
-          await persistCommentWithFallback({
-            itemId,
-            body: effectiveNote,
-            attachmentUris,
-            fallbackNames: attachmentNames,
-            plain: false,
-            idempotencyKey: idemKey,
-          });
-          if (!mountedRef.current) return;
-          idempotencyMapRef.current.delete(itemId);
-          answerSummary =
-            effectiveNote ||
-            pick({ zh: '已提交决定', en: 'Decision submitted' });
-        }
-
-        setDrafts(removePersistedDeckDraft(itemId));
-        setItemSubmitState(itemId, (prev) => ({
-          ...prev,
-          phase: 'idle',
-          errorMessage: null,
-          resolvedAnswer: answerSummary,
-        }));
-        setQueue((prev) => ({
-          ...prev,
-          answeredIds: prev.answeredIds.includes(itemId)
-            ? prev.answeredIds
-            : [...prev.answeredIds, itemId],
-        }));
-        invalidateWorkItemQueries(queryClient, itemId);
-        void queryClient.invalidateQueries({ queryKey: queryKeys.inbox() });
-      } catch (err) {
-        if (!mountedRef.current) return;
-        if (isDeckConflictError(err)) {
-          idempotencyMapRef.current.delete(itemId);
-          setDrafts(removePersistedDeckDraft(itemId));
-          setItemSubmitState(itemId, (prev) => ({
-            ...prev,
-            phase: 'conflict',
-            errorMessage: null,
+            resolvedAnswer: answerSummary,
           }));
           setQueue((prev) => ({
             ...prev,
@@ -1251,30 +1369,61 @@ function LiveDeckOverlaySession({
               ? prev.answeredIds
               : [...prev.answeredIds, itemId],
           }));
-          void queryClient.invalidateQueries({ queryKey: queryKeys.inbox() });
           invalidateWorkItemQueries(queryClient, itemId);
-          if (inboxToResolve) {
-            void shell.api
-              .getInboxItem(inboxToResolve.id)
-              .then((latest) => {
-                if (!mountedRef.current) return;
-                setItemSubmitState(itemId, (prev) => ({
-                  ...prev,
-                  conflictResolution: extractDeckConflictResolution(
-                    latest,
-                    locale,
-                  ),
-                }));
-              })
-              .catch(() => undefined);
+          void queryClient.invalidateQueries({ queryKey: queryKeys.inbox() });
+        } catch (err) {
+          if (!mountedRef.current) return;
+          if (isIdempotencyConflictError(err)) {
+            // 幂等键载荷不匹配：清掉旧键并保留草稿进入可重试错误态，绝不误判为他端已答
+            idempotencyMapRef.current.delete(itemId);
+            setItemSubmitState(itemId, (prev) => ({
+              ...prev,
+              phase: 'error',
+              errorMessage: describeError(err, locale).text,
+            }));
+            return;
           }
-          return;
+          if (isDeckConflictError(err)) {
+            idempotencyMapRef.current.delete(itemId);
+            setDrafts(removePersistedDeckDraft(itemId));
+            setItemSubmitState(itemId, (prev) => ({
+              ...prev,
+              phase: 'conflict',
+              errorMessage: null,
+            }));
+            setQueue((prev) => ({
+              ...prev,
+              answeredIds: prev.answeredIds.includes(itemId)
+                ? prev.answeredIds
+                : [...prev.answeredIds, itemId],
+            }));
+            void queryClient.invalidateQueries({ queryKey: queryKeys.inbox() });
+            invalidateWorkItemQueries(queryClient, itemId);
+            if (inboxToResolve) {
+              void shell.api
+                .getInboxItem(inboxToResolve.id)
+                .then((latest) => {
+                  if (!mountedRef.current) return;
+                  setItemSubmitState(itemId, (prev) => ({
+                    ...prev,
+                    conflictResolution: extractDeckConflictResolution(
+                      latest,
+                      locale,
+                    ),
+                  }));
+                })
+                .catch(() => undefined);
+            }
+            return;
+          }
+          setItemSubmitState(itemId, (prev) => ({
+            ...prev,
+            phase: 'error',
+            errorMessage: describeError(err, locale).text,
+          }));
         }
-        setItemSubmitState(itemId, (prev) => ({
-          ...prev,
-          phase: 'error',
-          errorMessage: describeError(err, locale).text,
-        }));
+      } finally {
+        inFlightDecisionItemsRef.current.delete(itemId);
       }
     },
     [
@@ -1335,11 +1484,12 @@ function LiveDeckOverlaySession({
     [locale, persistCommentWithFallback, queryClient, shell],
   );
 
-  // 右上角 `⋯` 溢出菜单：改状态 / 填原因强制完成或取消 / 转交 owner_bot_id / 删除
+  // 右上角 `⋯` 溢出菜单：改状态 / 填原因强制完成或取消 / 转交 owner_bot_id / 删除（按 itemId 互斥防连击）
   const handleOverflowAction = useCallback(
     async (action: DeckOverflowAction) => {
       if (!shell) return;
       const itemId = action.itemId;
+      if (inFlightOverflowItemsRef.current.has(itemId)) return;
       const expectedRevision =
         detailQuery.data?.id === itemId
           ? detailQuery.data.revision
@@ -1347,6 +1497,7 @@ function LiveDeckOverlaySession({
             ? activeWorkItem.revision
             : undefined;
 
+      inFlightOverflowItemsRef.current.add(itemId);
       try {
         if (action.type === 'delete') {
           await shell.api.deleteWorkItem(itemId, true);
@@ -1356,18 +1507,45 @@ function LiveDeckOverlaySession({
           void queryClient.invalidateQueries({ queryKey: queryKeys.inbox() });
           toast.success(pick({ zh: '已删除任务', en: 'Task deleted' }));
 
-          // 删除后平滑切到队列下一件；若队列已空则直接关闭一叠
-          const remainingPool = queuePoolItems.filter((i) => i.id !== itemId);
-          const nextQueue: DeckQueueState = {
-            lockedOrder: queue.lockedOrder.filter((id) => id !== itemId),
+          // 基于最新状态核对归属：若在途期间用户已切到另一张卡，仅摘除被删项而不误关/误切当前卡
+          const latestQueue = latestQueueRef.current;
+          const remainingPool = latestQueuePoolRef.current.filter(
+            (i) => i.id !== itemId,
+          );
+          const nextLockedOrder = latestQueue.lockedOrder.filter(
+            (id) => id !== itemId,
+          );
+          const nextAnsweredIds = latestQueue.answeredIds.filter(
+            (id) => id !== itemId,
+          );
+          const nextSkippedIds = latestQueue.skippedIds.filter(
+            (id) => id !== itemId,
+          );
+
+          if (latestQueue.currentItemId !== itemId) {
+            const preservedCurrentId = latestQueue.currentItemId;
+            setQueue({
+              lockedOrder: nextLockedOrder,
+              currentItemId: preservedCurrentId,
+              answeredIds: nextAnsweredIds,
+              skippedIds: nextSkippedIds,
+            });
+            if (preservedCurrentId) {
+              onSyncStoreItem(preservedCurrentId, nextLockedOrder);
+            }
+            return;
+          }
+
+          const prunedQueue: DeckQueueState = {
+            lockedOrder: nextLockedOrder,
             currentItemId: null,
-            answeredIds: queue.answeredIds.filter((id) => id !== itemId),
-            skippedIds: queue.skippedIds.filter((id) => id !== itemId),
+            answeredIds: nextAnsweredIds,
+            skippedIds: nextSkippedIds,
           };
-          const nextId = getNextDeckItemId(nextQueue, remainingPool);
+          const nextId = getNextDeckItemId(prunedQueue, remainingPool);
           if (nextId) {
-            onSyncStoreItem(nextId, nextQueue.lockedOrder);
-            setQueue({ ...nextQueue, currentItemId: nextId });
+            onSyncStoreItem(nextId, prunedQueue.lockedOrder);
+            setQueue({ ...prunedQueue, currentItemId: nextId });
           } else {
             onClose();
           }
@@ -1419,6 +1597,8 @@ function LiveDeckOverlaySession({
         } else {
           toast.error(describeError(err, locale).text);
         }
+      } finally {
+        inFlightOverflowItemsRef.current.delete(itemId);
       }
     },
     [
@@ -1429,10 +1609,6 @@ function LiveDeckOverlaySession({
       onSyncStoreItem,
       pick,
       queryClient,
-      queue.answeredIds,
-      queue.lockedOrder,
-      queue.skippedIds,
-      queuePoolItems,
       shell,
     ],
   );
@@ -1448,8 +1624,9 @@ function LiveDeckOverlaySession({
 
   const handleOpenAttachment = useCallback(
     (att: DeckAttachment | DecisionAttachment) => {
-      if ('href' in att && att.href) {
-        window.open(att.href, '_blank', 'noopener,noreferrer');
+      const safeHref = 'href' in att ? isSafeExternalUrl(att.href) : undefined;
+      if (safeHref) {
+        window.open(safeHref, '_blank', 'noopener,noreferrer');
       }
     },
     [],
@@ -1479,12 +1656,12 @@ function LiveDeckOverlaySession({
       ? describeError(detailQuery.error, locale).text
       : null;
 
-  const decisionUploading = Boolean(
-    currentItemId && uploadingSlotByItem[currentItemId] === 'decision',
-  );
-  const followUpUploading = Boolean(
-    currentItemId && uploadingSlotByItem[currentItemId] === 'followUp',
-  );
+  const activeUploadingSlot =
+    currentItemId && Object.hasOwn(uploadingSlotByItem, currentItemId)
+      ? uploadingSlotByItem[currentItemId]
+      : null;
+  const decisionUploading = activeUploadingSlot === 'decision';
+  const followUpUploading = activeUploadingSlot === 'followUp';
   const decisionUploadError =
     (currentItemId && Object.hasOwn(uploadErrorByItem, currentItemId)
       ? uploadErrorByItem[currentItemId]

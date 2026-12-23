@@ -10,8 +10,7 @@ import { describe, expect, it } from 'vitest';
  * `text-2xs/xs/sm/base` 完全放行）。
  *
  * 存量文件以当前 `origin/dev` 基线建立精确文件级 ratchet 上限（只允许减少，严禁新增或涨数）；
- * 仍在并行合入中的 `**\/redesign/**` 暂行排除，
- * 待全部 Storybook 重构组件合入 `dev` 后统一 0 违例收口。
+ * 仍在并行集成中的独立目录暂行排除，全部收口合入 `dev` 后统一 0 违例收敛。
  */
 
 const SRC_ROOT = resolve(__dirname, '..');
@@ -156,7 +155,7 @@ function isExcludedPath(relPath: string): boolean {
   if (relPath.startsWith('testing/') || relPath.startsWith('components/ui/')) {
     return true;
   }
-  // 暂排除仍在并行合入中的 Storybook redesign 目录
+  // 暂排除仍在并行集成中的独立实验目录
   if (relPath.includes('/redesign/') || relPath.startsWith('redesign/')) {
     return true;
   }

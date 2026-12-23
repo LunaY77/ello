@@ -1,12 +1,15 @@
 export { DeckDialog, type DeckDialogProps } from './DeckDialog';
 export { LiveDeckOverlay } from './LiveDeckOverlay';
 export {
+  buildDecisionIdempotencyFingerprint,
   buildLiveDeckItem,
   extractDeckConflictResolution,
   extractDeckContextAttachments,
   extractDecisionNotesFromComments,
   isCommandApprovalInboxKind,
   isDeckConflictError,
+  isIdempotencyConflictError,
+  isSafeExternalUrl,
   loadPersistedDeckDrafts,
   mapAttentionItemToDeckSummary,
   mapCommentsToDeckActivities,

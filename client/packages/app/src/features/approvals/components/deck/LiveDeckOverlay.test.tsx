@@ -31,7 +31,7 @@ function makeWorkItem(overrides: Partial<WorkItemView> = {}): WorkItemView {
     owner_bot_name: 'Dev Lead',
     parent_item_id: null,
     depth: 0,
-    title: '确认 Wave 2 切流窗口',
+    title: '确认发布切流窗口',
     description: '核对所有依赖后切流',
     done_means: '线上验证通过且无回归',
     status: 'needs_you',
@@ -117,7 +117,7 @@ describe('LiveDeckOverlay', () => {
     backend.workItems = [];
     backend.inbox = [];
 
-    const session = backend.addSession({ title: 'Wave 2 发布讨论' });
+    const session = backend.addSession({ title: '发布切流讨论' });
     backend.startRun(session.id, 'run_deck_1');
     for (let i = 1; i <= 14; i += 1) {
       if (i % 2 === 1) {
@@ -201,7 +201,7 @@ describe('LiveDeckOverlay', () => {
     const dialog = await screen.findByTestId('deck-dialog');
     expect(
       await within(dialog).findByTestId('deck-item-title'),
-    ).toHaveTextContent('确认 Wave 2 切流窗口');
+    ).toHaveTextContent('确认发布切流窗口');
     expect(within(dialog).getByTestId('deck-done-means')).toHaveTextContent(
       '线上验证通过且无回归',
     );
@@ -519,5 +519,423 @@ describe('LiveDeckOverlay', () => {
       ).toBe(true);
       expect(getOverlaysState().deck).toBeNull();
     });
+  });
+
+  it('P1-1: hydrates cold-loading choice inbox before resolving when clicking an option from detail.active_ask instead of degrading to empty /comments', async () => {
+    const backend = new FakeBackend();
+    backend.workItems = [
+      makeWorkItem({
+        id: 'wi_cold_1',
+        title: '冷加载选项点击回归',
+        pending_inbox_ids: ['inb_cold_1'],
+        active_ask: {
+          comment_id: 'cmt_ask_1',
+          inbox_item_id: 'inb_cold_1',
+          question: '冷加载窗口直接点选项？',
+          state: 'pending',
+          multi_select: false,
+          options: [
+            { id: 'fast', label: '立即执行', recommended: true },
+            { id: 'later', label: '稍后再说', recommended: false },
+          ],
+          created_at: '2026-12-22T08:00:00.000Z',
+        },
+      }),
+    ];
+    backend.inbox = [
+      makeChoiceInbox({
+        id: 'inb_cold_1',
+        title: '冷加载窗口直接点选项？',
+        payload: {
+          work_item_id: 'wi_cold_1',
+          question: '冷加载窗口直接点选项？',
+          options: [
+            { id: 'fast', label: '立即执行', recommended: true },
+            { id: 'later', label: '稍后再说', recommended: false },
+          ],
+        },
+      }),
+    ];
+
+    const shell = createTestShell(backend);
+    const baseFetch = shell.shellOptions.fetch;
+    if (!baseFetch) throw new Error('missing fetch');
+    let inboxGetCount = 0;
+    let releaseFirstInboxGet!: () => void;
+    const firstInboxGate = new Promise<void>((resolve) => {
+      releaseFirstInboxGet = resolve;
+    });
+
+    shell.shellOptions.fetch = async (input, init) => {
+      const url = new URL(
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url,
+      );
+      if (url.pathname === '/v1/inbox/inb_cold_1') {
+        inboxGetCount += 1;
+        // 挂起首轮背景拉取，确保用户点击选项时 activeChoiceInbox 仍为 null
+        if (inboxGetCount === 1) {
+          await firstInboxGate;
+        }
+      }
+      return baseFetch(input, init);
+    };
+
+    const user = userEvent.setup();
+    renderWithProviders(
+      <>
+        <LocationProbe />
+        <LiveDeckOverlay />
+      </>,
+      { route: '/mission-control', shell },
+    );
+
+    act(() => {
+      getOverlaysActions().openDeckItem('wi_cold_1');
+    });
+
+    const dialog = await screen.findByTestId('deck-dialog');
+    const fastBtn = await within(dialog).findByTestId('decision-option-fast');
+
+    // 在背景 GET /v1/inbox/inb_cold_1 尚未返回时点击单选选项 -> 显式补拉后走 /resolve，0 次误写 /comments
+    await user.click(fastBtn);
+    await waitFor(() => {
+      expect(backend.inbox.find((i) => i.id === 'inb_cold_1')?.state).toBe(
+        'resolved',
+      );
+    });
+    const resolveReq = backend.requests.find(
+      (r) => r.method === 'POST' && r.path === '/v1/inbox/inb_cold_1/resolve',
+    );
+    expect(resolveReq?.body).toMatchObject({
+      kind: 'choice',
+      decision: 'selected',
+      selected_option_ids: ['fast'],
+    });
+    expect(
+      backend.requests.filter(
+        (r) => r.method === 'POST' && r.path === '/v1/items/wi_cold_1/comments',
+      ),
+    ).toHaveLength(0);
+
+    releaseFirstInboxGet();
+  });
+
+  it('P1-2: preserves user draft on 409 IDEMPOTENCY_CONFLICT and mints a fresh Idempotency-Key on retry', async () => {
+    const backend = new FakeBackend();
+    backend.workItems = [
+      makeWorkItem({
+        id: 'wi_idem_409',
+        pending_inbox_ids: ['inb_idem_409'],
+      }),
+    ];
+    backend.inbox = [
+      makeChoiceInbox({
+        id: 'inb_idem_409',
+        payload: {
+          work_item_id: 'wi_idem_409',
+          question: '幂等冲突保稿测试？',
+          multi_select: true,
+          options: [{ id: 'opt_1', label: '确认方案', recommended: true }],
+        },
+      }),
+    ];
+
+    const user = userEvent.setup();
+    mountLiveDeck(backend, '/mission-control');
+    act(() => {
+      getOverlaysActions().openDeckItem('wi_idem_409');
+    });
+
+    const dialog = await screen.findByTestId('deck-dialog');
+    await user.click(
+      await within(dialog).findByTestId('decision-option-opt_1'),
+    );
+    await user.type(
+      within(dialog).getByTestId('decision-reply-input'),
+      '关键备注不可丢失',
+    );
+
+    backend.failNext(
+      (r) => r.method === 'POST' && r.path === '/v1/inbox/inb_idem_409/resolve',
+      { status: 409, code: 'IDEMPOTENCY_CONFLICT' },
+    );
+    await user.click(within(dialog).getByTestId('decision-submit-btn'));
+
+    // 409 IDEMPOTENCY_CONFLICT 绝不误判为他端已答，完整保留草稿并展示重试按钮
+    expect(
+      await within(dialog).findByTestId('decision-submit-error'),
+    ).toBeInTheDocument();
+    expect(within(dialog).queryByTestId('decision-input-conflict')).toBeNull();
+    expect(within(dialog).getByTestId('decision-reply-input')).toHaveValue(
+      '关键备注不可丢失',
+    );
+
+    // 点重试签发全新 Idempotency-Key 并成功收敛
+    await user.click(within(dialog).getByTestId('decision-retry-btn'));
+    await waitFor(() => {
+      expect(backend.inbox.find((i) => i.id === 'inb_idem_409')?.state).toBe(
+        'resolved',
+      );
+    });
+    const resolveReqs = backend.requests.filter(
+      (r) => r.method === 'POST' && r.path === '/v1/inbox/inb_idem_409/resolve',
+    );
+    expect(resolveReqs).toHaveLength(2);
+    const key1 =
+      resolveReqs[0]?.headers?.['idempotency-key'] ??
+      resolveReqs[0]?.headers?.['Idempotency-Key'];
+    const key2 =
+      resolveReqs[1]?.headers?.['idempotency-key'] ??
+      resolveReqs[1]?.headers?.['Idempotency-Key'];
+    expect(key1).toBeTruthy();
+    expect(key2).toBeTruthy();
+    expect(key2).not.toBe(key1);
+  });
+
+  it('P1-3: retains Load earlier transcript pagination across work-item/comment refreshes', async () => {
+    const backend = new FakeBackend();
+    backend.workItems = [];
+    backend.inbox = [];
+    const session = backend.addSession({ title: '长对话分页保活' });
+    backend.startRun(session.id, 'run_page_1');
+    for (let i = 1; i <= 30; i += 1) {
+      if (i % 2 === 1) {
+        backend.appendOwnerMessage(session.id, `历史消息 #${i}`);
+      } else {
+        backend.appendItem(session.id, {
+          type: 'message',
+          role: 'assistant',
+          content: [{ type: 'output_text', text: `历史消息 #${i}` }],
+        });
+      }
+    }
+    backend.endRun(session.id);
+
+    const anchorRec = backend.recordsOf(session.id).find((r) => r.seq === 24);
+    if (!anchorRec) throw new Error('missing seq 24');
+    backend.workItems.push(
+      makeWorkItem({
+        id: 'wi_page_keep',
+        session_id: session.id,
+        pending_inbox_ids: ['inb_page_keep'],
+        source: {
+          session_id: session.id,
+          node_id: anchorRec.node_id ?? 'seq-24',
+          seq: anchorRec.seq,
+          reachable: true,
+        },
+      }),
+    );
+    backend.inbox.push(
+      makeChoiceInbox({
+        id: 'inb_page_keep',
+        session_id: session.id,
+        payload: {
+          work_item_id: 'wi_page_keep',
+          question: '补充评论不抹掉翻页？',
+          options: [{ id: 'yes', label: '确认', recommended: true }],
+        },
+      }),
+    );
+
+    const user = userEvent.setup();
+    mountLiveDeck(backend, '/mission-control');
+    act(() => {
+      getOverlaysActions().openDeckItem('wi_page_keep');
+    });
+
+    const dialog = await screen.findByTestId('deck-dialog');
+    const transcript = await within(dialog).findByTestId(
+      'deck-readonly-transcript',
+    );
+    const loadEarlierBtn = await within(transcript).findByTestId(
+      'deck-transcript-load-earlier',
+    );
+    await user.click(loadEarlierBtn);
+    await waitFor(() => {
+      expect(transcript).toHaveTextContent('历史消息 #1');
+    });
+
+    const recordsGetCountBeforeNote = backend.requests.filter(
+      (r) =>
+        r.method === 'GET' && r.path === `/v1/sessions/${session.id}/records`,
+    ).length;
+
+    // 提交「只补充」触发工作项与评论 query 刷新：右栏已展开的历史消息 #1 必须完整保留且不重拉
+    await user.click(within(dialog).getByTestId('decision-mode-note'));
+    await user.type(
+      within(dialog).getByTestId('decision-reply-input'),
+      '补充上下文不影响右栏翻页',
+    );
+    await user.click(within(dialog).getByTestId('decision-submit-btn'));
+    await waitFor(() => {
+      expect(
+        backend.requests.some(
+          (r) =>
+            r.method === 'POST' && r.path === '/v1/items/wi_page_keep/comments',
+        ),
+      ).toBe(true);
+    });
+
+    expect(transcript).toHaveTextContent('历史消息 #1');
+    expect(
+      backend.requests.filter(
+        (r) =>
+          r.method === 'GET' && r.path === `/v1/sessions/${session.id}/records`,
+      ),
+    ).toHaveLength(recordsGetCountBeforeNote);
+  });
+
+  it('P1-4: resets session state on batched closeOverlays + openDeckItem and prevents stale in-flight delete from closing another card', async () => {
+    const backend = new FakeBackend();
+    backend.workItems = [
+      makeWorkItem({
+        id: 'wi_del_a',
+        title: '待删除卡 A',
+        status: 'in_progress',
+        pending_inbox_count: 0,
+        pending_inbox_ids: [],
+      }),
+      makeWorkItem({
+        id: 'wi_keep_b',
+        title: '已切换停留卡 B',
+        status: 'in_progress',
+        pending_inbox_count: 0,
+        pending_inbox_ids: [],
+      }),
+    ];
+    backend.inbox = [];
+
+    const shell = createTestShell(backend);
+    const baseFetch = shell.shellOptions.fetch;
+    if (!baseFetch) throw new Error('missing fetch');
+    let releaseDelete!: () => void;
+    const deleteGate = new Promise<void>((resolve) => {
+      releaseDelete = resolve;
+    });
+
+    shell.shellOptions.fetch = async (input, init) => {
+      const url = new URL(
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url,
+      );
+      if (init?.method === 'DELETE' && url.pathname === '/v1/items/wi_del_a') {
+        await deleteGate;
+      }
+      return baseFetch(input, init);
+    };
+
+    const user = userEvent.setup();
+    renderWithProviders(
+      <>
+        <LocationProbe />
+        <LiveDeckOverlay />
+      </>,
+      { route: '/mission-control', shell },
+    );
+
+    // 1. 打开 wi_del_a 并触发删除（DELETE 在途）
+    act(() => {
+      getOverlaysActions().openDeckItem('wi_del_a', ['wi_del_a'], {
+        scopedQueue: true,
+      });
+    });
+    const dialog = await screen.findByTestId('deck-dialog');
+    await within(dialog).findByTestId('deck-item-title');
+    await user.click(within(dialog).getByTestId('deck-overflow-trigger'));
+    await user.click(await screen.findByTestId('deck-overflow-delete'));
+    await user.click(
+      await within(dialog).findByTestId('deck-inline-confirm-delete-btn'),
+    );
+
+    // 2. 在 DELETE 返回前，先同步批处理切到 wi_keep_b（不关闭一叠而是通过 setDeckItem 停留卡 B）
+    act(() => {
+      getOverlaysActions().setDeckItem('wi_keep_b', ['wi_del_a', 'wi_keep_b']);
+    });
+    await waitFor(() => {
+      expect(within(dialog).getByTestId('deck-item-title')).toHaveTextContent(
+        '已切换停留卡 B',
+      );
+    });
+
+    // 3. 放行 wi_del_a 的 DELETE 回包：不得误关一叠，仍稳停在卡 B
+    releaseDelete();
+    await waitFor(() => {
+      expect(
+        backend.requests.some(
+          (r) => r.method === 'DELETE' && r.path === '/v1/items/wi_del_a',
+        ),
+      ).toBe(true);
+    });
+    expect(getOverlaysState().deck?.itemId).toBe('wi_keep_b');
+    expect(screen.getByTestId('deck-item-title')).toHaveTextContent(
+      '已切换停留卡 B',
+    );
+
+    // 4. 同步批处理 closeOverlays() + openDeckItem() 递增 openSeq 彻底重挂会话
+    const prevOpenSeq = getOverlaysState().deck?.openSeq ?? 0;
+    act(() => {
+      getOverlaysActions().closeOverlays();
+      getOverlaysActions().openDeckItem('wi_keep_b');
+    });
+    expect(getOverlaysState().deck?.openSeq).toBeGreaterThan(prevOpenSeq);
+  });
+
+  it('P2: renders LiveDeckOverlay cleanly in English locale with zero CJK residue', async () => {
+    const cjk = /[\u4e00-\u9fff]/;
+    getPrefsActions().setLocale('en');
+    const backend = new FakeBackend();
+    const session = backend.addSession({ title: 'Release checklist' });
+    backend.startRun(session.id, 'run_en_1');
+    backend.appendOwnerMessage(session.id, 'Please review release scope.');
+    backend.endRun(session.id);
+
+    backend.workItems = [
+      makeWorkItem({
+        id: 'wi_en_1',
+        title: 'Confirm desktop rollout window',
+        done_means: 'All checks green and telemetry stable',
+        session_id: session.id,
+        pending_inbox_ids: ['inb_en_1'],
+      }),
+    ];
+    backend.inbox = [
+      makeChoiceInbox({
+        id: 'inb_en_1',
+        session_id: session.id,
+        title: 'Ship desktop build now?',
+        payload: {
+          work_item_id: 'wi_en_1',
+          question: 'Ship desktop build now?',
+          options: [
+            { id: 'now', label: 'Ship now', recommended: true },
+            { id: 'later', label: 'Defer to tomorrow', recommended: false },
+          ],
+        },
+      }),
+    ];
+
+    mountLiveDeck(backend, '/mission-control');
+    act(() => {
+      getOverlaysActions().openDeckItem('wi_en_1');
+    });
+
+    const dialog = await screen.findByTestId('deck-dialog');
+    expect(
+      await within(dialog).findByTestId('deck-item-title'),
+    ).toHaveTextContent('Confirm desktop rollout window');
+    await waitFor(() => {
+      expect(
+        within(dialog).getByTestId('deck-readonly-transcript'),
+      ).toHaveTextContent('Please review release scope.');
+    });
+    expect(dialog.textContent).not.toMatch(cjk);
   });
 });

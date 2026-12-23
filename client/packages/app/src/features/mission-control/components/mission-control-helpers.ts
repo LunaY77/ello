@@ -683,29 +683,29 @@ export function hasVisibleForegroundOverlay(): boolean {
   return false;
 }
 
-export interface RedesignKeyboardGuardContext {
+export interface MissionControlKeyboardGuardContext {
   paneActive: boolean;
   deckOpen: boolean;
   listContainer: HTMLElement | null;
 }
 
-export type RedesignKeyboardGuardResult =
+export type MissionControlKeyboardGuardResult =
   | { allowed: false }
   | { allowed: true; action: 'urgent_jump' }
   | { allowed: true; action: 'list' };
 
 /**
- * 改版全局任务页键盘守卫：
+ * 全局任务页键盘守卫：
  * 1. `paneActive === true` 且未 `defaultPrevented`；
  * 2. 跳过 IME 组词（`isComposing` / `key === 'Process'` / `keyCode === 229`）与 `event.repeat`；
  * 3. 当 `deckOpen === true`、列表容器处于 `[inert]` / 隐藏态、或存在其他前景模态/浮层时一律拦截；
  * 4. 放行 `⌘⇧U` / `Ctrl+Shift+U` 全局急跳最紧急待处理项；
  * 5. 常规列表快捷键（`j`/`k`/`ArrowDown`/`ArrowUp`/`Enter`/`B`/`/`/`Escape`）在可编辑控件内一律拦截。
  */
-export function evaluateRedesignKeyboardGuard(
+export function evaluateMissionControlKeyboardGuard(
   event: KeyboardEvent,
-  ctx: RedesignKeyboardGuardContext,
-): RedesignKeyboardGuardResult {
+  ctx: MissionControlKeyboardGuardContext,
+): MissionControlKeyboardGuardResult {
   if (!ctx.paneActive || event.defaultPrevented) {
     return { allowed: false };
   }

@@ -118,7 +118,7 @@ interface PendingCloseSpaceTerminal {
   ports?: readonly number[];
 }
 
-/** 主界面：四象限安静壳层（40px AppRail + 36px Top Chrome + 24px StatusBar）、Bot Spaces v2 多空间分屏、全局快捷键与弹窗。 */
+/** 主界面：四象限安静壳层（40px AppRail + 36px Top Chrome + 24px StatusBar）、Bot Spaces 多空间分屏、全局快捷键与弹窗。 */
 export default function RootRoute() {
   useGlobalShortcuts();
   const { pick } = useI18n();
@@ -348,7 +348,7 @@ export default function RootRoute() {
   const isRouteSessionHome = sessionOwnership.isHome;
   const routeSessionTitle = sessionOwnership.title;
 
-  // 路由 -> Bot Spaces v2 同步（严格仅在路由或目标会话归属就绪时触发；绝不在首帧未解析归属时误回退 bots[0] 污染其他 Bot Space）
+  // 路由 -> Bot Spaces 同步（严格仅在路由或目标会话归属就绪时触发；绝不在首帧未解析归属时误回退 bots[0] 污染其他 Bot Space）
   const lastSyncedNavSigRef = useRef<string | null>(null);
   useEffect(() => {
     if (!routeKind) return;

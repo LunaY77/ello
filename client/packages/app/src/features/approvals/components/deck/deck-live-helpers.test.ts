@@ -3,8 +3,12 @@ import { describe, expect, it } from 'vitest';
 import type { AttentionItem } from '../../model/use-attention';
 
 import {
+  buildDecisionIdempotencyFingerprint,
   buildLiveDeckItem,
   isCommandApprovalInboxKind,
+  isDeckConflictError,
+  isIdempotencyConflictError,
+  isSafeExternalUrl,
   loadPersistedDeckDrafts,
   mapAttentionItemToDeckSummary,
   mapCommentsToDeckActivities,
@@ -17,12 +21,13 @@ import {
 } from './deck-live-helpers';
 import { createEmptyDeckDraft, readDeckDraft } from './deck-types';
 
-import type {
-  Bot,
-  InboxItem,
-  RecordLine,
-  WorkItemCommentView,
-  WorkItemDetailView,
+import {
+  ApiError,
+  type Bot,
+  type InboxItem,
+  type RecordLine,
+  type WorkItemCommentView,
+  type WorkItemDetailView,
 } from '@/lib/api';
 import { createDefaultBots } from '@/testing/fake-seed';
 
@@ -46,7 +51,7 @@ function makeDetail(
     owner_bot_name: '@Dev Lead',
     parent_item_id: null,
     depth: 0,
-    title: '上线全局一叠与新版待办',
+    title: '上线全局一叠与任务控制面',
     description: '完整接线',
     done_means: '双端门禁与 L1/L3 冒烟全绿',
     status: 'needs_you',
@@ -117,7 +122,7 @@ function makeDetail(
         item_id: 'wi_downstream',
         depends_on_item_id: 'wi_main',
         created_at: '2026-12-22T08:02:00.000Z',
-        title: 'Phase 3 Bot 空间整合',
+        title: 'Bot 空间集成收口',
         status: 'waiting',
       },
     ],
@@ -163,7 +168,7 @@ describe('deck-live-helpers', () => {
       },
       {
         id: 'dep-blocks-wi_downstream',
-        title: 'Phase 3 Bot 空间整合',
+        title: 'Bot 空间集成收口',
         status: 'waiting',
         relation: 'blocks',
         targetItemId: 'wi_downstream',
@@ -411,5 +416,136 @@ describe('deck-live-helpers', () => {
     const afterRemove = removePersistedDeckDraft('wi_persist_1');
     expect(readDeckDraft(afterRemove, 'wi_persist_1').text).toBe('');
     resetPersistedDeckDrafts();
+  });
+
+  it('distinguishes 409 IDEMPOTENCY_CONFLICT from already-resolved conflicts and includes revision in structured fingerprint', () => {
+    const idemConflict = new ApiError(
+      409,
+      'IDEMPOTENCY_CONFLICT',
+      'Body mismatch',
+    );
+    const alreadyResolved = new ApiError(
+      409,
+      'INBOX_ALREADY_RESOLVED',
+      'Already resolved',
+    );
+    const legacyConflict = new ApiError(409, 'B2013', 'Conflict');
+
+    expect(isIdempotencyConflictError(idemConflict)).toBe(true);
+    expect(isDeckConflictError(idemConflict)).toBe(false);
+    expect(isDeckConflictError(alreadyResolved)).toBe(true);
+    expect(isDeckConflictError(legacyConflict)).toBe(true);
+
+    const fpRev1 = buildDecisionIdempotencyFingerprint([
+      'decide',
+      'wi_1',
+      'inb_1',
+      1,
+      ['opt_a'],
+      'note:with:colons',
+      [],
+    ]);
+    const fpRev2 = buildDecisionIdempotencyFingerprint([
+      'decide',
+      'wi_1',
+      'inb_1',
+      2,
+      ['opt_a'],
+      'note:with:colons',
+      [],
+    ]);
+    expect(fpRev1).not.toBe(fpRev2);
+  });
+
+  it('validates safe http/https URLs strictly via URL parsing', () => {
+    expect(isSafeExternalUrl('https://github.com/LunaY77/ello/pull/419')).toBe(
+      'https://github.com/LunaY77/ello/pull/419',
+    );
+    expect(isSafeExternalUrl('http://127.0.0.1:8080/health')).toBe(
+      'http://127.0.0.1:8080/health',
+    );
+    expect(isSafeExternalUrl('javascript:alert(1)')).toBeUndefined();
+    expect(
+      isSafeExternalUrl('data:text/html,<script>1</script>'),
+    ).toBeUndefined();
+    expect(isSafeExternalUrl('file:///etc/passwd')).toBeUndefined();
+    expect(isSafeExternalUrl('https://not a valid url')).toBeUndefined();
+  });
+
+  it('sanitizes malformed or unsafe attachment entries when loading persisted drafts', () => {
+    const fakeStorage = new Map<string, string>();
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    (globalThis as { window?: unknown }).window = {
+      sessionStorage: {
+        getItem: (k: string) => fakeStorage.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          fakeStorage.set(k, v);
+        },
+        removeItem: (k: string) => {
+          fakeStorage.delete(k);
+        },
+      },
+    };
+    try {
+      fakeStorage.set(
+        'ello.deck.drafts.v1',
+        JSON.stringify({
+          'item:wi_san': {
+            mode: 'decide',
+            text: 'draft',
+            selectedOptionIds: ['opt_1', 42],
+            attachments: [
+              {
+                id: 'att_good',
+                name: 'proof.png',
+                kind: 'file',
+                uri: '/v1/items/wi_san/attachments/proof.png',
+              },
+              {
+                id: 'att_bad_uri',
+                name: 'xss.png',
+                kind: 'link',
+                uri: 'javascript:alert(1)',
+                href: 'javascript:alert(1)',
+              },
+              { id: '', name: 'missing-id.png' },
+              'not-an-object',
+            ],
+            followUpText: 'hi',
+            followUpAttachments: [null, { id: 'f1', name: 'log.txt' }],
+          },
+          'non-item-key': { text: 'ignored' },
+        }),
+      );
+      const loaded = loadPersistedDeckDrafts();
+      expect(Object.keys(loaded)).toEqual(['item:wi_san']);
+      const draft = readDeckDraft(loaded, 'wi_san');
+      expect(draft.selectedOptionIds).toEqual(['opt_1']);
+      expect(draft.attachments).toEqual([
+        {
+          id: 'att_good',
+          name: 'proof.png',
+          kind: 'file',
+          removable: true,
+          uri: '/v1/items/wi_san/attachments/proof.png',
+        },
+        {
+          id: 'att_bad_uri',
+          name: 'xss.png',
+          kind: 'link',
+          removable: true,
+        },
+      ]);
+      expect(draft.followUpAttachments).toEqual([
+        { id: 'f1', name: 'log.txt', kind: 'file', removable: true },
+      ]);
+      resetPersistedDeckDrafts();
+    } finally {
+      if (prevWindow === undefined) {
+        delete (globalThis as { window?: unknown }).window;
+      } else {
+        (globalThis as { window?: unknown }).window = prevWindow;
+      }
+    }
   });
 });

@@ -55,8 +55,8 @@ export function openWorkItemInDeck(
 }
 
 /**
- * 兼容旧入口别名（供 `SessionView`、`Transcript` 等现有调用方无缝归口至全局唯一一叠）：
- * Phase 2 彻底移除旧侧栏 `ItemDetailView`，所有工作项点击统一唤起 `LiveDeckOverlay`。
+ * 工作项打开入口别名（供会话与消息流组件统一归口至全局唯一一叠）：
+ * 所有工作项点击均直接唤起全局 `LiveDeckOverlay`。
  */
 export function openWorkItemDetailInSidebar(
   itemId: string | null | undefined,

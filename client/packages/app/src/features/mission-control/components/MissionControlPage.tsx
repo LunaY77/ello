@@ -28,7 +28,7 @@ import {
   buildMissionControlDeckQueue,
   collectScopedDeckItems,
   collectSearchMatchedItems,
-  evaluateRedesignKeyboardGuard,
+  evaluateMissionControlKeyboardGuard,
   filterBotsForMissionControl,
   findMostUrgentNeedsYouTarget,
   getMissionControlDeckDisplayProgress,
@@ -113,6 +113,9 @@ export function MissionControlPage({
   initialBotPickerOpen = false,
   initialOpenDeckItemId = null,
   urgentJumpSeq = 0,
+  consumedUrgentJumpSeq,
+  onConsumeUrgentJump,
+  urgentJumpLoading = false,
   deckPresentation = 'modal',
   deckAutoFocusOnOpen = true,
   headingLevel = 'h1',
@@ -437,7 +440,7 @@ export function MissionControlPage({
   const lastNonNullDeckItemIdRef = useRef<string | null>(initialOpenDeckItemId);
   const previousSelectedIndexRef = useRef<number>(0);
   const pendingFocusRestoreRef = useRef<string | null>(null);
-  const lastUrgentJumpSeqRef = useRef<number>(urgentJumpSeq);
+  const lastUrgentJumpSeqRef = useRef<number>(consumedUrgentJumpSeq ?? 0);
   const lastExternalDeckCloseSeqRef = useRef<number>(externalDeckCloseSeq);
 
   const effectiveSelectedRowKey = useMemo(() => {
@@ -534,12 +537,25 @@ export function MissionControlPage({
     setDeckOpen(true);
   }, [allLoadedItems, deckItemsMap, onOpenDeckItem]);
 
-  // 响应外部传入的 urgentJumpSeq 递增信号（如来自全局快捷键调度器）
+  // 响应外部传入的 urgentJumpSeq 递增信号（跨路由首次挂载时不吞号，等待列表与待处理数据就绪后再自动打开最紧急一叠）
   useEffect(() => {
-    if (urgentJumpSeq === lastUrgentJumpSeqRef.current) return;
+    const effectiveConsumed =
+      consumedUrgentJumpSeq !== undefined
+        ? Math.max(consumedUrgentJumpSeq, lastUrgentJumpSeqRef.current)
+        : lastUrgentJumpSeqRef.current;
+    if (urgentJumpSeq <= effectiveConsumed) return;
+    if (loading || urgentJumpLoading) return;
     lastUrgentJumpSeqRef.current = urgentJumpSeq;
+    onConsumeUrgentJump?.(urgentJumpSeq);
     handleTriggerUrgentJump();
-  }, [handleTriggerUrgentJump, urgentJumpSeq]);
+  }, [
+    consumedUrgentJumpSeq,
+    handleTriggerUrgentJump,
+    loading,
+    onConsumeUrgentJump,
+    urgentJumpLoading,
+    urgentJumpSeq,
+  ]);
 
   const handleCloseDeck = useCallback(() => {
     const lastViewedId =
@@ -754,7 +770,7 @@ export function MissionControlPage({
   // ---- 严格守卫的全局键盘 Triage（j/k/Enter/B///⌘⇧U，严禁 C/e） ----
   useEffect(() => {
     const handleWindowKeyDown = (event: KeyboardEvent) => {
-      const guard = evaluateRedesignKeyboardGuard(event, {
+      const guard = evaluateMissionControlKeyboardGuard(event, {
         paneActive,
         deckOpen: effectiveDeckOpen,
         listContainer: listSurfaceRef.current,
@@ -908,7 +924,7 @@ export function MissionControlPage({
         ref={listSurfaceRef}
         inert={effectiveDeckOpen}
         aria-hidden={effectiveDeckOpen ? 'true' : undefined}
-        data-testid="mc-redesign-list-surface"
+        data-testid="mc-list-surface"
         className="flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto overscroll-contain px-[14px] pt-2 pb-6 @[780px]/mc-stage:px-6"
       >
         <div className="@container/mc-list mx-auto flex w-full max-w-[1000px] flex-1 flex-col gap-3">
@@ -933,7 +949,7 @@ export function MissionControlPage({
           {/* All clear 安静绿勾条（仅当 0 待处理且存在进行中/等待中/已规划工作项时渲染，避免与全局 0 任务空态重复） */}
           {showAllClearStrip ? (
             <div
-              data-testid="mc-redesign-all-clear"
+              data-testid="mc-all-clear"
               className="flex min-h-[38px] items-center gap-2 rounded-[var(--radius-lg)] bg-paper px-3.5 py-2 text-xs text-foreground shadow-[var(--paper-lift)]"
             >
               <CheckCircle2
@@ -962,7 +978,7 @@ export function MissionControlPage({
           {/* 主体状态矩阵：加载骨架 / 失败重试 / 空态 / 分组 --paper 卡片列表 */}
           {loading ? (
             <div
-              data-testid="mc-redesign-loading"
+              data-testid="mc-loading"
               aria-busy="true"
               className="flex flex-col gap-4 pt-1"
             >
@@ -980,7 +996,7 @@ export function MissionControlPage({
           ) : hasError ? (
             <div
               role="alert"
-              data-testid="mc-redesign-error"
+              data-testid="mc-error"
               className="my-4 flex flex-col items-center justify-center gap-3 rounded-[var(--radius-paper)] bg-paper px-6 py-12 text-center shadow-[var(--paper-lift)]"
             >
               <AlertCircle
@@ -1005,7 +1021,7 @@ export function MissionControlPage({
                 type="button"
                 variant="outline"
                 size="sm"
-                data-testid="mc-redesign-retry-btn"
+                data-testid="mc-retry-btn"
                 onClick={onRetry}
               >
                 {pick({ zh: '重试', en: 'Retry' })}
@@ -1013,7 +1029,7 @@ export function MissionControlPage({
             </div>
           ) : totalSectionRows === 0 ? (
             <div
-              data-testid="mc-redesign-empty"
+              data-testid="mc-empty"
               className="my-4 flex flex-col items-center justify-center gap-3 rounded-[var(--radius-paper)] bg-paper px-6 py-14 text-center shadow-[var(--paper-lift)]"
             >
               <Inbox
@@ -1034,7 +1050,7 @@ export function MissionControlPage({
                       type="button"
                       variant="outline"
                       size="sm"
-                      data-testid="mc-redesign-view-all-bots-btn"
+                      data-testid="mc-view-all-bots-btn"
                       onClick={handleClearBots}
                     >
                       {pick({ zh: '查看全部 Bots', en: 'View all bots' })}
@@ -1042,7 +1058,7 @@ export function MissionControlPage({
                     <Button
                       type="button"
                       size="sm"
-                      data-testid="mc-redesign-chat-bot-btn"
+                      data-testid="mc-chat-bot-btn"
                       onClick={() => {
                         onChatWithBot?.(singleSelectedBot.id);
                       }}
@@ -1069,7 +1085,7 @@ export function MissionControlPage({
                     type="button"
                     variant="outline"
                     size="sm"
-                    data-testid="mc-redesign-reset-filters-btn"
+                    data-testid="mc-reset-filters-btn"
                     onClick={handleResetFilters}
                   >
                     {pick({ zh: '重置筛选', en: 'Reset filters' })}
@@ -1101,7 +1117,7 @@ export function MissionControlPage({
                 return (
                   <div
                     key={section.bucket}
-                    data-slot="mc-redesign-group"
+                    data-slot="mc-group"
                     data-bucket={section.bucket}
                     className="flex flex-col gap-1.5"
                   >
@@ -1110,7 +1126,7 @@ export function MissionControlPage({
                       {isDone ? (
                         <button
                           type="button"
-                          data-testid="mc-redesign-done-toggle"
+                          data-testid="mc-done-toggle"
                           aria-expanded={showCardRows}
                           onClick={() => {
                             setDoneExpanded((prev) => !prev);
@@ -1138,7 +1154,7 @@ export function MissionControlPage({
                           {isNeedsYou ? (
                             <span
                               aria-hidden="true"
-                              data-slot="mc-redesign-needs-you-dot"
+                              data-slot="mc-needs-you-dot"
                               className={cn(
                                 'size-1.5 shrink-0 rounded-full',
                                 dndSuppressed
@@ -1150,7 +1166,7 @@ export function MissionControlPage({
                           {isInProgress ? (
                             <span
                               aria-hidden="true"
-                              data-slot="mc-redesign-running-dot"
+                              data-slot="mc-running-dot"
                               className="size-1.5 shrink-0 rounded-full bg-running"
                             />
                           ) : null}
@@ -1173,7 +1189,7 @@ export function MissionControlPage({
                     {/* 独立圆角 --paper 卡片（严禁琥珀铺底） */}
                     {showCardRows ? (
                       <div
-                        data-slot="mc-redesign-group-card"
+                        data-slot="mc-group-card"
                         className="flex flex-col overflow-hidden rounded-[var(--radius-paper)] bg-paper py-1 shadow-[var(--paper-lift)]"
                       >
                         {section.rows.map((entry, idx) => {
@@ -1226,7 +1242,7 @@ export function MissionControlPage({
                     type="button"
                     variant="outline"
                     size="sm"
-                    data-testid="mc-redesign-load-more"
+                    data-testid="mc-load-more"
                     loading={loadingMore}
                     onClick={onLoadMore}
                     className="bg-paper shadow-[var(--paper-lift)]"

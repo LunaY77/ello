@@ -308,18 +308,18 @@ export function MissionControlFilterBar({
   };
 
   return (
-    <div data-testid="mc-redesign-filter-bar" className="flex flex-col gap-2">
+    <div data-testid="mc-filter-bar" className="flex flex-col gap-2">
       {/* 第 1 行：单层主筛选栏（严禁 + New Item） */}
       <div className="flex min-h-[40px] flex-wrap items-center justify-between gap-x-3 gap-y-2">
         <div className="flex min-w-0 items-baseline gap-2.5">
           <HeadingTag
-            data-testid="mc-redesign-title"
+            data-testid="mc-title"
             className="truncate text-xl leading-[1.3] font-semibold tracking-[-0.015em] text-foreground"
           >
             {pageTitle}
           </HeadingTag>
           <span
-            data-testid="mc-redesign-active-count"
+            data-testid="mc-active-count"
             className="shrink-0 font-mono text-xs text-muted-foreground tabular-nums"
           >
             {countLabel}
@@ -336,7 +336,7 @@ export function MissionControlFilterBar({
                     <button
                       ref={botTriggerRef}
                       type="button"
-                      data-testid="mc-redesign-bot-trigger"
+                      data-testid="mc-bot-trigger"
                       aria-expanded={pickerOpen}
                       aria-haspopup="dialog"
                       className={cn(
@@ -404,7 +404,7 @@ export function MissionControlFilterBar({
               <PopoverContent
                 align="end"
                 sideOffset={6}
-                data-testid="mc-redesign-bot-popover"
+                data-testid="mc-bot-popover"
                 onEscapeKeyDown={(event) => {
                   if (isImeComposingEvent(event) || event.repeat) {
                     event.preventDefault();
@@ -433,7 +433,7 @@ export function MissionControlFilterBar({
                       zh: `筛选 ${bots.length} 个 Bot`,
                       en: `Filter ${bots.length} bots`,
                     })}
-                    data-testid="mc-redesign-bot-popover-search"
+                    data-testid="mc-bot-popover-search"
                     className="min-w-0 flex-1 border-none bg-transparent text-xs text-foreground placeholder:text-muted-foreground focus:outline-none"
                   />
                   <kbd className="inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-[var(--radius-xs)] border border-foreground/12 bg-paper-inset px-1 font-mono text-2xs text-muted-foreground">
@@ -467,7 +467,7 @@ export function MissionControlFilterBar({
                         </span>
                         <button
                           type="button"
-                          data-testid="mc-redesign-bot-popover-clear"
+                          data-testid="mc-bot-popover-clear"
                           onClick={handleClearBotsFromPopover}
                           className="text-2xs font-medium text-muted-foreground transition-colors hover:text-foreground hover:underline"
                         >
@@ -497,7 +497,7 @@ export function MissionControlFilterBar({
                             type="button"
                             role="checkbox"
                             aria-checked={checked}
-                            data-testid={`mc-redesign-bot-option-${stat.bot.id}`}
+                            data-testid={`mc-bot-option-${stat.bot.id}`}
                             onClick={() => {
                               onToggleBot(stat.bot.id);
                             }}
@@ -574,7 +574,7 @@ export function MissionControlFilterBar({
                             type="button"
                             role="checkbox"
                             aria-checked={checked}
-                            data-testid={`mc-redesign-bot-option-${stat.bot.id}`}
+                            data-testid={`mc-bot-option-${stat.bot.id}`}
                             onClick={() => {
                               onToggleBot(stat.bot.id);
                             }}
@@ -634,7 +634,7 @@ export function MissionControlFilterBar({
             {selectedStats.length > 0 ? (
               <button
                 type="button"
-                data-testid="mc-redesign-bot-clear"
+                data-testid="mc-bot-clear"
                 aria-label={pick({
                   zh: '清空 Bot 筛选',
                   en: 'Clear bot filter',
@@ -663,13 +663,13 @@ export function MissionControlFilterBar({
               onKeyDown={handleSearchKeyDown}
               placeholder={searchPlaceholder}
               aria-label={searchPlaceholder}
-              data-testid="mc-redesign-search-input"
+              data-testid="mc-search-input"
               className="min-w-0 flex-1 border-none bg-transparent text-xs text-foreground placeholder:text-muted-foreground focus:outline-none"
             />
             {searchText.length > 0 ? (
               <button
                 type="button"
-                data-testid="mc-redesign-search-clear"
+                data-testid="mc-search-clear"
                 aria-label={pick({ zh: '清空搜索', en: 'Clear search' })}
                 onClick={handleClearSearch}
                 className="inline-flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:text-foreground"
@@ -683,12 +683,12 @@ export function MissionControlFilterBar({
           <div
             role="group"
             aria-label={pick({ zh: '范围筛选', en: 'Scope filter' })}
-            data-testid="mc-redesign-scope-toggle"
+            data-testid="mc-scope-toggle"
             className="inline-flex h-[30px] items-center rounded-[var(--radius-md)] border border-foreground/12 bg-[color-mix(in_srgb,var(--foreground)_6.5%,var(--floor))] p-[2px]"
           >
             <button
               type="button"
-              data-testid="mc-redesign-scope-active"
+              data-testid="mc-scope-active"
               aria-pressed={scope === 'active'}
               onClick={() => {
                 onScopeChange('active');
@@ -704,7 +704,7 @@ export function MissionControlFilterBar({
             </button>
             <button
               type="button"
-              data-testid="mc-redesign-scope-all"
+              data-testid="mc-scope-all"
               aria-pressed={scope === 'all'}
               onClick={() => {
                 onScopeChange('all');
@@ -726,11 +726,11 @@ export function MissionControlFilterBar({
       {activeBots.length > 0 ? (
         <div
           ref={activeAreaRef}
-          data-testid="mc-redesign-live-strip"
+          data-testid="mc-live-strip"
           className="relative flex h-[28px] min-w-0 items-center gap-1.5 overflow-hidden"
         >
           <div
-            data-testid="mc-redesign-live-chips"
+            data-testid="mc-live-chips"
             className="flex min-w-0 items-center gap-1.5 overflow-hidden"
           >
             {visibleActiveChips.map((stat) => {
@@ -740,7 +740,7 @@ export function MissionControlFilterBar({
                   key={stat.bot.id}
                   type="button"
                   aria-pressed={selected}
-                  data-testid={`mc-redesign-live-chip-${stat.bot.id}`}
+                  data-testid={`mc-live-chip-${stat.bot.id}`}
                   onClick={() => {
                     onToggleBot(stat.bot.id);
                   }}
@@ -768,7 +768,7 @@ export function MissionControlFilterBar({
           {overflowActiveCount > 0 ? (
             <button
               type="button"
-              data-testid="mc-redesign-live-overflow"
+              data-testid="mc-live-overflow"
               onClick={() => {
                 onPickerOpenChange(true);
               }}

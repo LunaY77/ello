@@ -1626,6 +1626,84 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
     ).toHaveLength(0);
   });
 
+  it('P1-2b: keeps draft and mints a fresh Idempotency-Key on 409 IDEMPOTENCY_CONFLICT instead of treating it as answered elsewhere', async () => {
+    const backend = new FakeBackend();
+    const session = backend.addSession({ title: '幂等冲突保稿回归' });
+    backend.inbox.unshift({
+      id: 'inb_idem_card_1',
+      kind: 'choice',
+      state: 'pending',
+      bot_id: SEED_BOT_IDS.devLead,
+      session_id: session.id,
+      run_id: 'run-idem-1',
+      title: '确认重试保稿？',
+      summary: '',
+      payload: {
+        question: '确认重试保稿？',
+        multi_select: true,
+        options: [{ id: 'go', label: '继续发布', recommended: true }],
+      },
+      resolution: null,
+      created_at: '2026-12-22T09:10:00.000Z',
+      resolved_at: null,
+      expires_at: null,
+      revision: 1,
+    });
+    backend.startRun(session.id, 'run-idem-1');
+    backend.appendOwnerMessage(session.id, '准备发布');
+    backend.endRun(session.id);
+
+    const user = userEvent.setup();
+    open(backend, session.id);
+
+    const card = await screen.findByTestId('in-session-decision-card');
+    await user.click(within(card).getByTestId('decision-option-go'));
+    await user.type(
+      within(card).getByTestId('decision-reply-input'),
+      '保留输入草稿',
+    );
+
+    backend.failNext(
+      (req) =>
+        req.method === 'POST' &&
+        req.path === '/v1/inbox/inb_idem_card_1/resolve',
+      { status: 409, code: 'IDEMPOTENCY_CONFLICT' },
+    );
+    await user.click(within(card).getByTestId('decision-submit-btn'));
+
+    // 409 IDEMPOTENCY_CONFLICT 保持可重试错误态与草稿，绝不误收敛为他端已答回执
+    expect(
+      await within(card).findByTestId('decision-submit-error'),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId('in-session-decision-receipt')).toBeNull();
+    expect(within(card).getByTestId('decision-reply-input')).toHaveValue(
+      '保留输入草稿',
+    );
+
+    await user.click(within(card).getByTestId('decision-retry-btn'));
+    await waitFor(() => {
+      expect(
+        backend.inbox.find((item) => item.id === 'inb_idem_card_1')?.state,
+      ).toBe('resolved');
+    });
+
+    const resolveReqs = backend.requests.filter(
+      (req) =>
+        req.method === 'POST' &&
+        req.path === '/v1/inbox/inb_idem_card_1/resolve',
+    );
+    expect(resolveReqs).toHaveLength(2);
+    const key1 =
+      resolveReqs[0]?.headers?.['idempotency-key'] ??
+      resolveReqs[0]?.headers?.['Idempotency-Key'];
+    const key2 =
+      resolveReqs[1]?.headers?.['idempotency-key'] ??
+      resolveReqs[1]?.headers?.['Idempotency-Key'];
+    expect(key1).toBeTruthy();
+    expect(key2).toBeTruthy();
+    expect(key2).not.toBe(key1);
+  });
+
   it('P1-3: clears failed single-select option before free-text submission and isolates LiveDecisionCard state across approval.id changes', async () => {
     const backend = new FakeBackend();
     const session = backend.addSession({

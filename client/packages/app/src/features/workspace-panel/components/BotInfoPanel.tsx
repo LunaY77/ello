@@ -498,7 +498,7 @@ function BotHomeItemsBody({
 
 export interface BotInfoPanelProps {
   botId: string;
-  /** 受控视图切页（由 Bot Spaces v2 右侧三切页 WorkspacePanel 传入）。 */
+  /** 受控视图切页（由 Bot Spaces 右侧切页 WorkspacePanel 传入）。 */
   mode?: InspectorTab;
   onRequestModeChange?: (mode: InspectorTab) => void;
   initialSettingsOpen?: boolean;

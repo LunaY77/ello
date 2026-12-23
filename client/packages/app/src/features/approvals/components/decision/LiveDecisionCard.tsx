@@ -163,7 +163,12 @@ function extractConflictDetails(
   };
 }
 
+function isIdempotencyConflictError(reason: unknown): boolean {
+  return reason instanceof ApiError && reason.code === 'IDEMPOTENCY_CONFLICT';
+}
+
 function isChoiceConflictError(reason: unknown): boolean {
+  if (isIdempotencyConflictError(reason)) return false;
   if (isConflict(reason)) return true;
   if (reason instanceof ApiError) {
     return (
@@ -448,7 +453,13 @@ export function LiveDecisionCard({
           );
           return;
         }
-        const fingerprint = `note:${targetApprovalId}:${linkedItemId}:${trimmedText}:${attachmentUris.join(',')}`;
+        const fingerprint = JSON.stringify([
+          'note',
+          targetApprovalId,
+          linkedItemId,
+          trimmedText,
+          attachmentUris,
+        ]);
         if (
           !idempotencyRef.current ||
           idempotencyRef.current.fingerprint !== fingerprint
@@ -500,6 +511,9 @@ export function LiveDecisionCard({
           ) {
             return;
           }
+          if (isIdempotencyConflictError(err)) {
+            idempotencyRef.current = null;
+          }
           setSubmitPhase('error');
           setErrorMessage(describeError(err, locale).text);
         }
@@ -507,7 +521,14 @@ export function LiveDecisionCard({
       }
 
       // 2. 「决定」模式：经真实 resolveInboxItem 原子提交单选 / 多选 / 自由文本 / attachments[]
-      const fingerprint = `decide:${targetApprovalId}:${submitPayload.selectedOptionIds.join(',')}:${trimmedText}:${attachmentUris.join(',')}`;
+      const fingerprint = JSON.stringify([
+        'decide',
+        targetApprovalId,
+        approval.revision,
+        submitPayload.selectedOptionIds,
+        trimmedText,
+        attachmentUris,
+      ]);
       if (
         !idempotencyRef.current ||
         idempotencyRef.current.fingerprint !== fingerprint
@@ -592,6 +613,13 @@ export function LiveDecisionCard({
           !mountedRef.current ||
           activeApprovalIdRef.current !== targetApprovalId
         ) {
+          return;
+        }
+        if (isIdempotencyConflictError(err)) {
+          // 幂等键冲突保留用户草稿并清掉旧键，点击重试自动签发新键
+          idempotencyRef.current = null;
+          setSubmitPhase('error');
+          setErrorMessage(describeError(err, locale).text);
           return;
         }
         if (isChoiceConflictError(err)) {

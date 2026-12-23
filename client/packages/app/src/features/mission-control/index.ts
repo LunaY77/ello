@@ -12,7 +12,7 @@ export {
   collectScopedDeckItems,
   collectSearchMatchedItems,
   computeBotLiveStats,
-  evaluateRedesignKeyboardGuard,
+  evaluateMissionControlKeyboardGuard,
   filterBotsForMissionControl,
   findMostUrgentNeedsYouTarget,
   getMissionControlDeckDisplayProgress,
@@ -24,8 +24,8 @@ export {
   resolveDeckItemForWorkItem,
   resolveRestoreRowKey,
   toDeckItemStatus,
-  type RedesignKeyboardGuardContext,
-  type RedesignKeyboardGuardResult,
+  type MissionControlKeyboardGuardContext,
+  type MissionControlKeyboardGuardResult,
 } from './components/mission-control-helpers';
 export type {
   MissionControlBot,

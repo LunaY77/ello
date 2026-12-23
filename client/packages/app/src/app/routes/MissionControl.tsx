@@ -24,6 +24,7 @@ import {
   useDeckCloseSeq,
   useDeckOverlay,
   useLastClosedDeckItemId,
+  useLastConsumedUrgentJumpSeq,
   useOverlaysActions,
 } from '@/store/overlays';
 import { useDndPrefs } from '@/store/prefs';
@@ -46,7 +47,8 @@ export default function MissionControlRoute() {
   const deckOverlay = useDeckOverlay();
   const deckCloseSeq = useDeckCloseSeq();
   const lastClosedDeckItemId = useLastClosedDeckItemId();
-  const { openDeckItem } = useOverlaysActions();
+  const lastConsumedUrgentJumpSeq = useLastConsumedUrgentJumpSeq();
+  const { openDeckItem, markUrgentJumpConsumed } = useOverlaysActions();
 
   useWorkItemRealtimeSync();
 
@@ -192,6 +194,10 @@ export default function MissionControlRoute() {
     rootQuery.isLoading &&
     allRootItems.length === 0 &&
     !rootQuery.isPlaceholderData;
+  const isUrgentJumpLoading =
+    rootQuery.isLoading ||
+    (!isSearchMode && needsYouItemsQuery.isLoading) ||
+    attention.isLoading;
   const errorMessage = rootQuery.isError
     ? describeError(rootQuery.error, locale).text
     : null;
@@ -213,6 +219,9 @@ export default function MissionControlRoute() {
       paneActive={paneActive}
       dndSuppressed={dndSuppressed}
       urgentJumpSeq={mcUrgentJumpSeq}
+      consumedUrgentJumpSeq={lastConsumedUrgentJumpSeq}
+      onConsumeUrgentJump={markUrgentJumpConsumed}
+      urgentJumpLoading={isUrgentJumpLoading}
       onOpenDeckItem={openDeckItem}
       externalDeckOpen={deckOverlay !== null}
       externalDeckCloseSeq={deckCloseSeq}

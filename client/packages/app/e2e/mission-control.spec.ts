@@ -26,7 +26,7 @@ test.afterEach(async () => {
   }
 });
 
-test('Mission Control (Phase 2 cutover) + Global LiveDeckOverlay: centered list, multi-select Bot filter, 2-level delegation tree, real choice resolution, and Cmd+Shift+U', async ({
+test('Mission Control + Global LiveDeckOverlay: centered list, multi-select Bot filter, 2-level delegation tree, real choice resolution, and Cmd+Shift+U', async ({
   page,
 }) => {
   mockOpenAI = await startMockOpenAIServer((ctx) => {
@@ -38,7 +38,7 @@ test('Mission Control (Phase 2 cutover) + Global LiveDeckOverlay: centered list,
             id: 'call_mc_deck_choice',
             name: 'ask_user',
             arguments: {
-              question: '确认 Wave 2 发布基线策略？',
+              question: '确认发布基线切流策略？',
               options: [
                 {
                   id: 'direct_cutover',
@@ -81,7 +81,7 @@ test('Mission Control (Phase 2 cutover) + Global LiveDeckOverlay: centered list,
   // Trigger a real Native `ask_user` tool call so Go ello-server auto-creates a real `needs_you` WorkItem + pending `choice` inbox item + session transcript.
   const msgResp = await server.sendMessage(
     aclSessionId ?? '',
-    '请先向我确认 Wave 2 切流策略',
+    '请先向我确认发布切流策略',
   );
   expect(msgResp.status).toBe(202);
   await server.waitForPendingInbox(
@@ -90,7 +90,7 @@ test('Mission Control (Phase 2 cutover) + Global LiveDeckOverlay: centered list,
 
   // Create delegated 2-level parent-child WorkItems to verify tree expansion & Deck inspection without status mutation.
   const parentResp = await server.apiJson('POST', '/v1/items', {
-    title: '交付全局一叠与新版待办',
+    title: '交付全局一叠与任务控制面',
     owner_bot_id: seeded.devLead.id,
     project_id: seeded.projectId,
     status: 'in_progress',
@@ -118,45 +118,53 @@ test('Mission Control (Phase 2 cutover) + Global LiveDeckOverlay: centered list,
 
   await page.getByTestId('rail-tasks').click();
 
-  // 1. Promoted centered wide MissionControlPage renders with zero legacy drawer and zero + New Item button
+  // 1. Centered wide MissionControlPage renders with zero drawer and zero + New Item button
   await expect(page.getByTestId('mission-control-page')).toBeVisible();
-  await expect(page.getByTestId('mc-redesign-list-surface')).toBeVisible();
+  await expect(page.getByTestId('mc-list-surface')).toBeVisible();
   await expect(page.getByTestId('mc-new-item-btn')).toHaveCount(0);
   await expect(page.getByTestId('item-detail-view')).toHaveCount(0);
 
   const choiceRow = page
-    .locator('[data-slot="mc-redesign-row"]')
-    .filter({ hasText: '确认 Wave 2 发布基线策略？' });
+    .locator('[data-slot="mc-row"]')
+    .filter({ hasText: '确认发布基线切流策略？' });
   await expect(choiceRow).toBeVisible();
 
   // 2. Multi-select Bot filter via B keyboard shortcut
   await page.keyboard.press('b');
-  const botPopover = page.getByTestId('mc-redesign-bot-popover');
+  const botPopover = page.getByTestId('mc-bot-popover');
   await expect(botPopover).toBeVisible();
-  await botPopover
-    .getByTestId(`mc-redesign-bot-option-${seeded.researcher.id}`)
-    .click();
+  await botPopover.getByTestId(`mc-bot-option-${seeded.researcher.id}`).click();
   await page.keyboard.press('Escape');
   await expect(botPopover).toBeHidden();
-  await expect(page.getByTestId('mc-redesign-bot-clear')).toBeVisible();
-  await page.getByTestId('mc-redesign-bot-clear').click();
+  await expect(page.getByTestId('mc-bot-clear')).toBeVisible();
+  await page.getByTestId('mc-bot-clear').click();
   await expect(choiceRow).toBeVisible();
 
-  // 3. Click Needs you row -> opens global unique LiveDeckOverlay (URL stays on /mission-control)
-  const hashBeforeDeck = await page.evaluate(() => location.hash);
-  await choiceRow.click();
+  // 3. Cross-route Cmd+Shift+U from Bots route jumps to Mission Control and auto-opens the most urgent Deck
+  await page.getByTestId('rail-bots').click();
+  await expect(page.getByTestId('mission-control-page')).toHaveCount(0);
+  const urgentShortcut = await page.evaluate(() => {
+    const navObj = navigator as Navigator & {
+      userAgentData?: { platform?: string };
+    };
+    const mac = /mac/i.test(navObj.userAgentData?.platform ?? navObj.userAgent);
+    return mac ? 'Meta+Shift+KeyU' : 'Control+Shift+KeyU';
+  });
+  await page.keyboard.press(urgentShortcut);
+  await expect(page.getByTestId('mission-control-page')).toBeVisible();
 
   const deckDialog = page.getByTestId('deck-dialog');
   await expect(deckDialog).toBeVisible();
   await expect(deckDialog.getByTestId('deck-item-title')).toHaveText(
-    '确认 Wave 2 发布基线策略？',
+    '确认发布基线切流策略？',
   );
-  expect(await page.evaluate(() => location.hash)).toBe(hashBeforeDeck);
+  const hashDuringDeck = await page.evaluate(() => location.hash);
+  expect(hashDuringDeck).toContain('/mission-control');
 
   // Right-pane readonly transcript loads real session context from Go ello-server
   const transcript = deckDialog.getByTestId('deck-readonly-transcript');
   await expect(transcript).toBeVisible();
-  await expect(transcript).toContainText('请先向我确认 Wave 2 切流策略');
+  await expect(transcript).toContainText('请先向我确认发布切流策略');
 
   // 4. Resolve choice decision directly inside global Deck -> real POST /v1/inbox/{id}/resolve wakes Native run
   await expect(
@@ -167,16 +175,17 @@ test('Mission Control (Phase 2 cutover) + Global LiveDeckOverlay: centered list,
     '立即全量切流',
   );
 
-  // Close Deck with Escape
+  // Close Deck with Escape (URL remains on /mission-control)
   await page.keyboard.press('Escape');
   await expect(deckDialog).toBeHidden();
+  expect(await page.evaluate(() => location.hash)).toBe(hashDuringDeck);
 
   // 5. Expand 2-level delegation tree & inspect child in global Deck without mutating status
   const parentRow = page
-    .locator('[data-slot="mc-redesign-row"]')
-    .filter({ hasText: '交付全局一叠与新版待办' });
+    .locator('[data-slot="mc-row"]')
+    .filter({ hasText: '交付全局一叠与任务控制面' });
   await expect(parentRow).toBeVisible();
-  await parentRow.locator('[data-slot="mc-redesign-expand-btn"]').click();
+  await parentRow.locator('[data-slot="mc-expand-btn"]').click();
 
   const childRow = page
     .locator('[data-row-variant="child"]')
@@ -194,19 +203,6 @@ test('Mission Control (Phase 2 cutover) + Global LiveDeckOverlay: centered list,
   await expect(deckDialog.getByTestId('deck-followup-input')).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(deckDialog).toBeHidden();
-
-  // 6. Navigate away and verify global Cmd+Shift+U jumps straight back to Mission Control
-  await page.getByTestId('rail-bots').click();
-  await expect(page.getByTestId('mission-control-page')).toHaveCount(0);
-  const urgentShortcut = await page.evaluate(() => {
-    const navObj = navigator as Navigator & {
-      userAgentData?: { platform?: string };
-    };
-    const mac = /mac/i.test(navObj.userAgentData?.platform ?? navObj.userAgent);
-    return mac ? 'Meta+Shift+KeyU' : 'Control+Shift+KeyU';
-  });
-  await page.keyboard.press(urgentShortcut);
-  await expect(page.getByTestId('mission-control-page')).toBeVisible();
 
   await server.waitForSessionIdle(aclSessionId ?? '');
   expect(failures).toEqual([]);

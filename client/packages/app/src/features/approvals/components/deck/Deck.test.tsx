@@ -58,7 +58,7 @@ function createSampleItem(overrides: Partial<DeckItem> = {}): DeckItem {
         authorBotId: 'bot-lead',
         authorAvatar: 'preset:lead',
         authorName: '@主控',
-        text: '建议把设置页改版挪到 1 月。',
+        text: '建议把设置页方案挪到 1 月。',
         timestampLabel: '11:40',
         source: {
           sessionId: 'sess-1',
@@ -80,7 +80,7 @@ function createSampleItem(overrides: Partial<DeckItem> = {}): DeckItem {
     ],
     question: {
       askId: 'ask-1',
-      prompt: '设置页改版放 12 月还是 1 月？',
+      prompt: '设置页方案放 12 月还是 1 月？',
       options: [
         { id: 'opt-jan', label: '挪到 1 月', recommended: true },
         { id: 'opt-dec', label: '仍放 12 月' },
@@ -123,7 +123,7 @@ function createSampleItem(overrides: Partial<DeckItem> = {}): DeckItem {
   };
 }
 
-describe('Redesign/05-Deck DeckDialog', () => {
+describe('Approvals/Deck DeckDialog', () => {
   beforeEach(() => {
     getPrefsActions().setLocale('zh-CN');
     resetOverlaysState();
@@ -1301,7 +1301,7 @@ describe('Redesign/05-Deck DeckDialog', () => {
           title: '第一件：12 月发布范围',
           question: {
             askId: 'ask-q1',
-            prompt: '设置页改版放 12 月还是 1 月？',
+            prompt: '设置页方案放 12 月还是 1 月？',
             options: [
               { id: 'opt-jan', label: '挪到 1 月', recommended: true },
               { id: 'opt-dec', label: '仍放 12 月' },
@@ -1424,7 +1424,7 @@ describe('Redesign/05-Deck DeckDialog', () => {
       sourceExcerpt: { state: 'no_session', messages: [] },
       question: {
         askId: 'ask-1',
-        prompt: '设置页改版放 12 月还是 1 月？',
+        prompt: '设置页方案放 12 月还是 1 月？',
         options: [{ id: 'opt-jan', label: '挪到 1 月' }],
         submitPhase: 'conflict',
         conflictResolution: { answer: '挪到 1 月', decidedBy: '飞书' },

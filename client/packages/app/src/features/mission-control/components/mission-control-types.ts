@@ -115,6 +115,12 @@ export interface MissionControlPageProps {
   initialOpenDeckItemId?: string | null;
   /** 外部递增序号触发全局 `⌘⇧U` 急跳最紧急待处理项并原地打开一叠。 */
   urgentJumpSeq?: number;
+  /** 外部持久化的已消费急跳序号（防跨路由首帧吞号或普通重访重复弹出）。 */
+  consumedUrgentJumpSeq?: number;
+  /** 消费完 `urgentJumpSeq` 后的持久化回调。 */
+  onConsumeUrgentJump?: (seq: number) => void;
+  /** 待处理紧急列表仍在加载时暂缓消费 `urgentJumpSeq`，待数据就绪再自动打开一叠。 */
+  urgentJumpLoading?: boolean;
   /**
    * 一叠展示模式：
    * - `'modal'`（默认）：全视口 `fixed inset-0` 浮层；

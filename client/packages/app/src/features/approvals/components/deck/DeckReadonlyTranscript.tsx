@@ -35,7 +35,7 @@ import { useI18n } from '@/hooks/use-i18n';
 import { cn } from '@/utils/cn';
 
 export interface DeckReadonlyTranscriptProps {
-  /** 服务端切片返回的只读原话数据（纯受控展示，供 Phase 2 接真实 `ReadonlyTranscriptWindow`）。 */
+  /** 服务端切片返回的只读原话数据（纯受控展示）。 */
   excerpt: DeckSourceExcerpt;
   /** 当前高亮目标锚点；点击左栏「经过」时动态更新，缺省沿用 `excerpt.anchor`。 */
   activeAnchor?: DeckSourceAnchor | null;
@@ -167,7 +167,7 @@ function TranscriptMessageRow({
 }
 
 /**
- * 一叠（Deck）右栏只读原话窗口（纯受控展示，供 Phase 2 接真实 `ReadonlyTranscriptWindow`）：
+ * 一叠（Deck）右栏只读原话窗口（纯受控展示）：
  * - 使用 `bg-paper-inset` 底板与 `--deck-inset-border` 细边（暗/亮色均不融边）；
  * - 使用 `Map<string, HTMLElement>` ref 映射定位消息，免疫特殊字符 `msg.id` 导致的 `querySelector` 崩溃；
  * - 严格校验 `anchor.sessionId === excerpt.sessionId`，杜绝跨会话 `seq` 错位高亮或参数错配；

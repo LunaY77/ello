@@ -80,8 +80,21 @@ export function isCommandApprovalInboxKind(
   return typeof kind === 'string' && COMMAND_APPROVAL_INBOX_KINDS.has(kind);
 }
 
-/** 判断异常是否属于 409 冲突（已被他端作答或乐观锁版本冲突）。 */
+/** 判断异常是否属于幂等键请求体不匹配（`409 IDEMPOTENCY_CONFLICT`），严禁误判为「他端已答」。 */
+export function isIdempotencyConflictError(reason: unknown): boolean {
+  return reason instanceof ApiError && reason.code === 'IDEMPOTENCY_CONFLICT';
+}
+
+/** 构造结构安全的幂等请求指纹（`JSON.stringify` 避免分隔符碰撞）。 */
+export function buildDecisionIdempotencyFingerprint(
+  parts: readonly unknown[],
+): string {
+  return JSON.stringify(parts);
+}
+
+/** 判断异常是否属于业务 409 冲突（已被他端作答或乐观锁版本冲突；显式排除 `IDEMPOTENCY_CONFLICT`）。 */
 export function isDeckConflictError(reason: unknown): boolean {
+  if (isIdempotencyConflictError(reason)) return false;
   if (isConflict(reason)) return true;
   if (reason instanceof ApiError) {
     return (
@@ -209,13 +222,22 @@ export function resolvePrimaryWorkItemAnchor(
   return null;
 }
 
-function isSafeExternalUrl(raw: string | null | undefined): string | undefined {
+/** 严格校验外部链接仅允许 `http:` / `https:` 协议（使用 `new URL()` 阻断 `javascript:`、`data:` 与畸形 URI）。 */
+export function isSafeExternalUrl(
+  raw: string | null | undefined,
+): string | undefined {
   if (!raw) return undefined;
   const trimmed = raw.trim();
-  if (trimmed.startsWith('https://') || trimmed.startsWith('http://')) {
-    return trimmed;
+  if (!trimmed) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.href;
+    }
+    return undefined;
+  } catch {
+    return undefined;
   }
-  return undefined;
 }
 
 function extractFilenameFromUri(uri: string): string {
@@ -963,6 +985,49 @@ export function buildLiveDeckItem({
 
 let memoryDeckDrafts: Record<string, DeckDraftRecord> = {};
 
+function hasControlChar(value: string): boolean {
+  for (let idx = 0; idx < value.length; idx += 1) {
+    const code = value.charCodeAt(idx);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function sanitizeStoredAttachments(rawList: unknown): DeckUploadedAttachment[] {
+  if (!Array.isArray(rawList)) return [];
+  const out: DeckUploadedAttachment[] = [];
+  for (const entry of rawList) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const obj = entry as Record<string, unknown>;
+    const id = typeof obj.id === 'string' ? obj.id.trim() : '';
+    const name = typeof obj.name === 'string' ? obj.name.trim() : '';
+    if (!id || !name) continue;
+    const kind: DecisionAttachment['kind'] =
+      obj.kind === 'pr' || obj.kind === 'link' ? obj.kind : 'file';
+    const meta =
+      typeof obj.meta === 'string' && obj.meta.trim()
+        ? obj.meta.trim()
+        : undefined;
+    const rawUri = typeof obj.uri === 'string' ? obj.uri.trim() : '';
+    // 拒绝控制字符或危险协议注入，仅允许受控附件路径或安全 URI
+    const safeUri =
+      rawUri &&
+      !hasControlChar(rawUri) &&
+      !/^(?:javascript|data|vbscript|file):/i.test(rawUri)
+        ? rawUri
+        : undefined;
+    out.push({
+      id,
+      name,
+      kind,
+      removable: true,
+      ...(meta ? { meta } : {}),
+      ...(safeUri ? { uri: safeUri } : {}),
+    });
+  }
+  return out;
+}
+
 function parseStoredDraftMap(
   raw: string | null,
 ): Record<string, DeckDraftRecord> {
@@ -976,7 +1041,14 @@ function parseStoredDraftMap(
     for (const [key, val] of Object.entries(
       parsed as Record<string, unknown>,
     )) {
-      if (!key.startsWith('item:') || !val || typeof val !== 'object') continue;
+      if (
+        !key.startsWith('item:') ||
+        !val ||
+        typeof val !== 'object' ||
+        Array.isArray(val)
+      ) {
+        continue;
+      }
       const obj = val as Partial<DeckDraftRecord>;
       clean[key] = {
         mode: obj.mode === 'note' ? 'note' : 'decide',
@@ -986,12 +1058,10 @@ function parseStoredDraftMap(
               (s): s is string => typeof s === 'string',
             )
           : [],
-        attachments: Array.isArray(obj.attachments) ? obj.attachments : [],
+        attachments: sanitizeStoredAttachments(obj.attachments),
         followUpText:
           typeof obj.followUpText === 'string' ? obj.followUpText : '',
-        followUpAttachments: Array.isArray(obj.followUpAttachments)
-          ? obj.followUpAttachments
-          : [],
+        followUpAttachments: sanitizeStoredAttachments(obj.followUpAttachments),
       };
     }
     return clean;

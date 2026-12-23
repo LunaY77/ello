@@ -160,8 +160,8 @@ function createRichDataset(pick: (v: { zh: string; en: string }) => string): {
     status: 'needs_you',
     parent_item_id: 'wi-101',
     parent_title: pick({
-      zh: '连接器 v2 重构与窄屏适配',
-      en: 'Connector v2 refactor & narrow layout',
+      zh: '连接器适配器拆分与窄屏适配',
+      en: 'Connector split & narrow layout',
     }),
     owner_bot_id: 'bot-backend',
     owner_bot_name: nameOf('bot-backend'),
@@ -190,7 +190,7 @@ function createRichDataset(pick: (v: { zh: string; en: string }) => string): {
   const child113 = makeWorkItem({
     id: 'wi-113',
     title: pick({
-      zh: '重构 layout-math.ts 720px 窄屏断点',
+      zh: '调整 layout-math.ts 720px 窄屏断点',
       en: 'Refactor layout-math.ts 720px breakpoint',
     }),
     done_means: pick({
@@ -200,8 +200,8 @@ function createRichDataset(pick: (v: { zh: string; en: string }) => string): {
     status: 'in_progress',
     parent_item_id: 'wi-101',
     parent_title: pick({
-      zh: '连接器 v2 重构与窄屏适配',
-      en: 'Connector v2 refactor & narrow layout',
+      zh: '连接器适配器拆分与窄屏适配',
+      en: 'Connector split & narrow layout',
     }),
     owner_bot_id: 'bot-frontend',
     owner_bot_name: nameOf('bot-frontend'),
@@ -224,8 +224,8 @@ function createRichDataset(pick: (v: { zh: string; en: string }) => string): {
     status: 'done',
     parent_item_id: 'wi-101',
     parent_title: pick({
-      zh: '连接器 v2 重构与窄屏适配',
-      en: 'Connector v2 refactor & narrow layout',
+      zh: '连接器适配器拆分与窄屏适配',
+      en: 'Connector split & narrow layout',
     }),
     owner_bot_id: 'bot-backend',
     owner_bot_name: nameOf('bot-backend'),
@@ -289,7 +289,7 @@ function createRichDataset(pick: (v: { zh: string; en: string }) => string): {
       repo: 'ello',
       state: 'open',
       synced_at: minutesAgo(5),
-      title: 'feat(connectors): split connector runtime v2',
+      title: 'feat(connectors): split connector runtime',
       unresolved_threads: 0,
       url: 'https://github.com/LunaY77/ello/pull/396',
     },
@@ -316,11 +316,11 @@ function createRichDataset(pick: (v: { zh: string; en: string }) => string): {
   const item101 = makeWorkItem({
     id: 'wi-101',
     title: pick({
-      zh: '连接器 v2 重构与窄屏适配',
-      en: 'Connector v2 refactor & narrow layout',
+      zh: '连接器适配器拆分与窄屏适配',
+      en: 'Connector split & narrow layout',
     }),
     done_means: pick({
-      zh: '完成 OneBot 适配器拆分、720px 断点重构与 scoped token 回归',
+      zh: '完成 OneBot 适配器拆分、720px 断点适配与 scoped token 回归',
       en: 'Finish OneBot split, 720px layout pass, and scoped token tests',
     }),
     status: 'in_progress',
@@ -345,7 +345,7 @@ function createRichDataset(pick: (v: { zh: string; en: string }) => string): {
       en: 'Storybook dual-theme & axe-core full gate',
     }),
     done_means: pick({
-      zh: '全部 Redesign 套件在 Light/Dark 下零控制台错误与零 axe 违规',
+      zh: '全部组件套件在 Light/Dark 下零控制台错误与零 axe 违规',
       en: 'Zero console errors and zero axe-core violations across themes',
     }),
     status: 'in_progress',
@@ -425,7 +425,7 @@ function createRichDataset(pick: (v: { zh: string; en: string }) => string): {
     makeWorkItem({
       id: 'wi-096',
       title: pick({
-        zh: '废弃旧版 HTTP fake-backend 独立进程脚本',
+        zh: '清理独立 HTTP fake-backend 进程脚本',
         en: 'Retire legacy standalone HTTP fake-backend script',
       }),
       status: 'cancelled',
@@ -522,15 +522,15 @@ function createRichDataset(pick: (v: { zh: string; en: string }) => string): {
       question: {
         askId: 'ask-104',
         prompt: pick({
-          zh: '设置页改版 12 月一起发，还是拆到 1 月？',
-          en: 'Ship settings redesign in December or defer to January?',
+          zh: '设置页方案 12 月一起发，还是拆到 1 月？',
+          en: 'Ship settings update in December or defer to January?',
         }),
         options: [
           {
             id: 'opt-jan',
             label: pick({
-              zh: '12 月只发连接器拆分，设置页改版放 1 月',
-              en: 'Ship connector split in Dec; move settings redesign to Jan',
+              zh: '12 月只发连接器拆分，设置页方案放 1 月',
+              en: 'Ship connector split in Dec; move settings update to Jan',
             }),
             recommended: true,
           },
@@ -564,8 +564,8 @@ function createRichDataset(pick: (v: { zh: string; en: string }) => string): {
             seq: 16,
             role: 'user',
             content: pick({
-              zh: '帮我核一下 0.9.2 的改动范围，看看设置页改版和连接器拆分有没有文件冲突。',
-              en: 'Check 0.9.2 scope and see whether settings redesign overlaps with the connector split.',
+              zh: '帮我核一下 0.9.2 的改动范围，看看设置页方案和连接器拆分有没有文件冲突。',
+              en: 'Check 0.9.2 scope and see whether settings update overlaps with the connector split.',
             }),
             timestampLabel: '10:08',
           },
@@ -576,8 +576,8 @@ function createRichDataset(pick: (v: { zh: string; en: string }) => string): {
             runId: 'run-104',
             role: 'assistant',
             content: pick({
-              zh: '我对比了两条分支的改动清单：后端连接器拆分已经跑通全部单测并合入 PR #396；设置页改版触及顶栏与导航壳层。如果 12 月只先发连接器拆分，今晚就能切候选分支。',
-              en: 'Backend connector split already passed tests and merged in PR #396; settings redesign touches topbar chrome. Shipping connector split alone lets us cut a release candidate tonight.',
+              zh: '我对比了两条分支的改动清单：后端连接器拆分已经跑通全部单测并合入 PR #396；设置页方案触及顶栏与导航壳层。如果 12 月只先发连接器拆分，今晚就能切候选分支。',
+              en: 'Backend connector split already passed tests and merged in PR #396; settings update touches topbar chrome. Shipping connector split alone lets us cut a release candidate tonight.',
             }),
             timestampLabel: '10:14',
             attachments: [

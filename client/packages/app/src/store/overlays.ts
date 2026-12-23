@@ -36,7 +36,7 @@ export type BrowserNavRequest =
   | { kind: 'navigate'; url: string; nonce: number }
   | { kind: 'focus-comment'; url: string; commentId: string; nonce: number };
 
-/** 从对话内 `BotCreateOfferCard` 点「编辑…」/「重命名并创建…」带入 `NewBotDialog v2.1` 的预填草稿。 */
+/** 从对话内 `BotCreateOfferCard` 点「编辑…」/「重命名并创建…」带入 `NewBotDialog` 的预填草稿。 */
 export interface NewBotOfferDraft {
   sessionId: string;
   offerId: string;
@@ -53,16 +53,22 @@ export interface DeckOverlayState {
   queueOrder: string[];
   /** 为 `true` 时锁定在调用方（如已筛选的 Mission Control）提供的可见队列内，不自动混入其他被筛掉的 Bot 待处理项。 */
   scopedQueue?: boolean;
+  /** 单调递增的开叠会话序号：仅在全新 `openDeckItem` 时递增，用于彻底重置 `LiveDeckOverlaySession` 内部队列态。 */
+  openSeq: number;
 }
 
 export interface OverlaysState {
   dialog: Dialog;
   /** 全局唯一「一叠（Deck）」浮层当前打开的工作项与锁定队列顺序；`null` 表示关闭。 */
   deck: DeckOverlayState | null;
+  /** 单调递增的一叠打开序号，确保同步批处理 `closeOverlays() + openDeckItem()` 也强制重挂会话。 */
+  deckOpenSeq: number;
   /** 最近一次关闭一叠时停留的工作项 ID，供 Mission Control 精确恢复行焦点。 */
   lastClosedDeckItemId: string | null;
   /** 一叠关闭递增序号，供列表视图感知关闭时机执行焦点恢复。 */
   deckCloseSeq: number;
+  /** 已由 Mission Control 消费过的 `⌘⇧U` 急跳序号，避免跨路由首次挂载吞掉或再次访问时重复弹出。 */
+  lastConsumedUrgentJumpSeq: number;
   /** 从对话提议卡拉起 `NewBotDialog` 时携带的预填草稿，关闭弹窗时自动清空。 */
   newBotOfferDraft: NewBotOfferDraft | null;
   /** 窄屏下的会话抽屉（侧栏）是否打开。 */
@@ -74,11 +80,11 @@ export interface OverlaysState {
   nativeBrowserOccludedCount: number;
   /** 待右侧内嵌浏览器消费的站点跳转或批注编辑定位请求。 */
   browserNavRequest: BrowserNavRequest | null;
-  /** 快捷键 `⌘W` 发出的「关闭当前焦点分屏激活非钉死标签」强类型请求序号（替代旧 `ello:space-close-active-tab`）。 */
+  /** 快捷键 `⌘W` 发出的「关闭当前焦点分屏激活非钉死标签」强类型请求序号。 */
   closeActiveTabRequestSeq: number;
-  /** 「跳到输入框」发出的聚焦 Composer 强类型请求序号（替代旧 `ello:focus-composer`）。 */
+  /** 「跳到输入框」发出的聚焦 Composer 强类型请求序号。 */
   focusComposerRequestSeq: number;
-  /** 代码面板空态「绑定工作目录」发出的打开目录选择器强类型请求序号（替代旧 `ello:open-worktree-picker`）。 */
+  /** 代码面板空态「绑定工作目录」发出的打开目录选择器强类型请求序号。 */
   openWorktreePickerRequestSeq: number;
 }
 
@@ -94,7 +100,9 @@ export interface OverlaysActions {
   setDeckItem: (itemId: string, queueOrder?: readonly string[]) => void;
   /** 关闭全局唯一「一叠（Deck）」并记录最后停留工作项 ID 供调用方恢复焦点。 */
   closeDeck: (lastViewedItemId?: string | null) => void;
-  /** 从对话内 `BotCreateOfferCard` 拉起预填 `NewBotDialog v2.1`。 */
+  /** 记录已消费的 `⌘⇧U` 急跳序号。 */
+  markUrgentJumpConsumed: (seq: number) => void;
+  /** 从对话内 `BotCreateOfferCard` 拉起预填 `NewBotDialog`。 */
   openNewBotDialogFromOffer: (draft: NewBotOfferDraft) => void;
   clearNewBotOfferDraft: () => void;
   setDrawer: (drawer: boolean) => void;
@@ -161,8 +169,10 @@ function buildNormalizedDeckQueueOrder(
 const initialOverlaysState: OverlaysState = {
   dialog: null,
   deck: null,
+  deckOpenSeq: 0,
   lastClosedDeckItemId: null,
   deckCloseSeq: 0,
+  lastConsumedUrgentJumpSeq: 0,
   newBotOfferDraft: null,
   drawer: false,
   settingsTab: 'general',
@@ -189,15 +199,20 @@ const useOverlaysStore = create<OverlaysStore>()((set, get) => ({
       const itemId = normalizeDeckWorkItemId(rawItemId);
       if (!itemId) return;
       const nextQueueOrder = buildNormalizedDeckQueueOrder(itemId, queueOrder);
-      set({
-        deck: {
-          itemId,
-          queueOrder: nextQueueOrder,
-          scopedQueue: options?.scopedQueue ?? false,
-        },
-        dialog: null,
-        newBotOfferDraft: null,
-        drawer: false,
+      set((state) => {
+        const nextOpenSeq = state.deckOpenSeq + 1;
+        return {
+          deckOpenSeq: nextOpenSeq,
+          deck: {
+            itemId,
+            queueOrder: nextQueueOrder,
+            scopedQueue: options?.scopedQueue ?? false,
+            openSeq: nextOpenSeq,
+          },
+          dialog: null,
+          newBotOfferDraft: null,
+          drawer: false,
+        };
       });
     },
     setDeckItem: (rawItemId, queueOrder) => {
@@ -210,6 +225,7 @@ const useOverlaysStore = create<OverlaysStore>()((set, get) => ({
             itemId,
             queueOrder: buildNormalizedDeckQueueOrder(itemId, baseOrder),
             scopedQueue: state.deck?.scopedQueue ?? false,
+            openSeq: state.deck?.openSeq ?? state.deckOpenSeq,
           },
         };
       });
@@ -225,6 +241,13 @@ const useOverlaysStore = create<OverlaysStore>()((set, get) => ({
           deckCloseSeq: state.deckCloseSeq + 1,
         };
       });
+    },
+    markUrgentJumpConsumed: (seq) => {
+      set((state) =>
+        seq > state.lastConsumedUrgentJumpSeq
+          ? { lastConsumedUrgentJumpSeq: seq }
+          : state,
+      );
     },
     openNewBotDialogFromOffer: (draft) => {
       set({ dialog: 'new-bot', newBotOfferDraft: draft });
@@ -331,6 +354,8 @@ export const useDeckOverlay = () => useOverlaysStore((s) => s.deck);
 export const useLastClosedDeckItemId = () =>
   useOverlaysStore((s) => s.lastClosedDeckItemId);
 export const useDeckCloseSeq = () => useOverlaysStore((s) => s.deckCloseSeq);
+export const useLastConsumedUrgentJumpSeq = () =>
+  useOverlaysStore((s) => s.lastConsumedUrgentJumpSeq);
 export const useNewBotOfferDraft = () =>
   useOverlaysStore((s) => s.newBotOfferDraft);
 export const useDrawerOpen = () => useOverlaysStore((s) => s.drawer);

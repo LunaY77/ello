@@ -139,7 +139,7 @@ function createCrossBotSampleItems(
           authorAvatar: 'preset:lead',
           authorName: pick({ zh: '主控', en: 'Lead' }),
           text: pick({
-            zh: '设置页改版会撞上连接器拆分，建议挪到 1 月。',
+            zh: '设置页方案会撞上连接器拆分，建议挪到 1 月。',
             en: 'Settings overhaul overlaps connector split; recommend deferring to January.',
           }),
           timestampLabel: '11:40',
@@ -167,7 +167,7 @@ function createCrossBotSampleItems(
       question: {
         askId: 'ask-release-scope',
         prompt: pick({
-          zh: '设置页改版放 12 月还是 1 月？',
+          zh: '设置页方案放 12 月还是 1 月？',
           en: 'Ship settings overhaul in December or January?',
         }),
         options: [
@@ -221,7 +221,7 @@ function createCrossBotSampleItems(
             runId: 'run-lead-1',
             role: 'assistant',
             content: pick({
-              zh: '候选有三件：连接器拆分、发布流程、设置页改版。我先看它们会不会改到同一批文件。',
+              zh: '候选有三件：连接器拆分、发布流程、设置页方案。我先看它们会不会改到同一批文件。',
               en: 'Three candidates: connector split, release pipeline, and settings overhaul. Checking file overlap first.',
             }),
             attachments: [
@@ -284,7 +284,7 @@ function createCrossBotSampleItems(
             runId: 'run-lead-2',
             role: 'assistant',
             content: pick({
-              zh: '查过了：设置页改版和连接器拆分会改到同一批文件，一起放要多花两天合并。\n我建议 12 月只放连接器拆分和发布流程。',
+              zh: '查过了：设置页方案和连接器拆分会改到同一批文件，一起放要多花两天合并。\n我建议 12 月只放连接器拆分和发布流程。',
               en: 'Checked: settings overhaul and connector split touch the same files and add 2 merge days.\nI recommend shipping only connector split and release pipeline in December.',
             }),
           },
@@ -971,8 +971,8 @@ export const SubtasksDependenciesAndSwarm: Story = {
         parent: {
           id: 'parent',
           title: pick({
-            zh: '桌面改版全量验收与合入',
-            en: 'Desktop redesign end-to-end sign-off',
+            zh: '桌面交付全量验收与合入',
+            en: 'Desktop delivery end-to-end sign-off',
           }),
           doneMeans: pick({
             zh: '所有子组件 Storybook 双主题 0 违规且 PR CI 全绿',
@@ -987,15 +987,15 @@ export const SubtasksDependenciesAndSwarm: Story = {
           },
           sessionId: 'sess-wave-orchestration',
           sessionTitle: pick({
-            zh: '桌面端改版总控',
-            en: 'Redesign orchestration',
+            zh: '桌面端交付总控',
+            en: 'Desktop delivery orchestration',
           }),
           subtasks: [
             {
               id: 'sub-1',
               title: pick({
-                zh: 'Redesign/05-Deck 一叠组件与 11 边界态',
-                en: 'Redesign/05-Deck components & 11 edge states',
+                zh: 'Approvals/Deck 一叠组件与 11 边界态',
+                en: 'Approvals/Deck components & 11 edge states',
               }),
               status: 'in_progress',
               ownerBotName: pick({ zh: '前端', en: 'Frontend' }),
@@ -1004,8 +1004,8 @@ export const SubtasksDependenciesAndSwarm: Story = {
             {
               id: 'sub-2',
               title: pick({
-                zh: 'Redesign/03-SessionDecision 共享表单',
-                en: 'Redesign/03-SessionDecision shared block',
+                zh: 'Approvals/SessionDecision 共享表单',
+                en: 'Approvals/SessionDecision shared block',
               }),
               status: 'done',
               ownerBotName: pick({ zh: '前端', en: 'Frontend' }),
@@ -1106,23 +1106,23 @@ export const SubtasksDependenciesAndSwarm: Story = {
           question: {
             askId: 'ask-merge-window',
             prompt: pick({
-              zh: 'Phase 1 全量组件合入后，是否立即切入 Phase 2 路由接通？',
-              en: 'Proceed directly to Phase 2 route integration after Phase 1 lands?',
+              zh: '组件全量合入后，是否立即切入全局路由接通？',
+              en: 'Proceed directly to global route integration after components land?',
             }),
             options: [
               {
                 id: 'go-p2',
                 label: pick({
-                  zh: '立即启动 Phase 2',
-                  en: 'Start Phase 2 immediately',
+                  zh: '立即启动路由接通',
+                  en: 'Start route integration immediately',
                 }),
                 recommended: true,
               },
               {
                 id: 'pause-uat',
                 label: pick({
-                  zh: '先在 Storybook 逐项验收再开 Phase 2',
-                  en: 'Run Storybook UAT first before Phase 2',
+                  zh: '先在 Storybook 逐项验收再接通路由',
+                  en: 'Run Storybook UAT first before route integration',
                 }),
               },
             ],
@@ -1130,8 +1130,8 @@ export const SubtasksDependenciesAndSwarm: Story = {
           sourceExcerpt: {
             sessionId: 'sess-wave-orchestration',
             sessionTitle: pick({
-              zh: '桌面端改版总控',
-              en: 'Redesign orchestration',
+              zh: '桌面端交付总控',
+              en: 'Desktop delivery orchestration',
             }),
             state: 'anchored',
             anchor: {
@@ -1149,8 +1149,8 @@ export const SubtasksDependenciesAndSwarm: Story = {
                 runId: 'run-sw-1',
                 role: 'assistant',
                 content: pick({
-                  zh: '已将桌面改版拆为独立目录并行推进：03-SessionDecision、04-BotOverview 已合入 dev，05-Deck 正在做最后收尾。',
-                  en: 'Split the redesign into isolated directories: 03-SessionDecision and 04-BotOverview are merged into dev; 05-Deck is wrapping up.',
+                  zh: '已按功能模块拆分并行推进：会话决策卡、Bot 概览已合入 dev，一叠组件正在做最后收尾。',
+                  en: 'Split delivery by feature module: SessionDecision and BotOverview are merged into dev; Deck is wrapping up.',
                 }),
               },
             ],
@@ -1159,8 +1159,8 @@ export const SubtasksDependenciesAndSwarm: Story = {
         'sub-1': {
           id: 'sub-1',
           title: pick({
-            zh: 'Redesign/05-Deck 一叠组件与 11 边界态',
-            en: 'Redesign/05-Deck components & 11 edge states',
+            zh: 'Approvals/Deck 一叠组件与 11 边界态',
+            en: 'Approvals/Deck components & 11 edge states',
           }),
           doneMeans: pick({
             zh: '100% 复用 DecisionInputBlock，零 stderr 告警与零 axe 违规',
@@ -1177,8 +1177,8 @@ export const SubtasksDependenciesAndSwarm: Story = {
             {
               id: 'back-parent',
               title: pick({
-                zh: '返回父任务：桌面改版全量验收与合入',
-                en: 'Back to parent: Desktop redesign sign-off',
+                zh: '返回父任务：桌面交付全量验收与合入',
+                en: 'Back to parent: Desktop delivery sign-off',
               }),
               status: 'needs_you',
               relation: 'blocks',
@@ -1222,8 +1222,8 @@ export const SubtasksDependenciesAndSwarm: Story = {
             {
               id: 'dep-back-parent',
               title: pick({
-                zh: '返回父任务：桌面改版全量验收与合入',
-                en: 'Back to parent: Desktop redesign sign-off',
+                zh: '返回父任务：桌面交付全量验收与合入',
+                en: 'Back to parent: Desktop delivery sign-off',
               }),
               status: 'needs_you',
               relation: 'blocks',
@@ -1448,7 +1448,7 @@ export const SourceDegradedStates: Story = {
       return {
         id: 'item-unanchored',
         title: pick({
-          zh: '旧版迁移任务：验证 SQLite WAL 检查点',
+          zh: '数据迁移任务：验证 SQLite WAL 检查点',
           en: 'Legacy task: verify SQLite WAL checkpoint',
         }),
         doneMeans: pick({
@@ -1882,11 +1882,11 @@ export const FollowUpNonNeedsYou: Story = {
             : pick({ zh: '运行中 8m', en: 'Running 8m' }),
         bot: owner,
         sessionId: 'sess-db-pool',
-        sessionTitle: pick({ zh: '存储层重构', en: 'Storage refactor' }),
+        sessionTitle: pick({ zh: '存储层维护', en: 'Storage maintenance' }),
         activities,
         sourceExcerpt: {
           sessionId: 'sess-db-pool',
-          sessionTitle: pick({ zh: '存储层重构', en: 'Storage refactor' }),
+          sessionTitle: pick({ zh: '存储层维护', en: 'Storage maintenance' }),
           state: 'anchored',
           anchor: {
             sessionId: 'sess-db-pool',
