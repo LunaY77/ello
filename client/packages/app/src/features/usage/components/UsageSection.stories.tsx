@@ -1,38 +1,309 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Activity,
+  ArrowLeft,
+  BarChart3,
+  Bell,
+  Bot,
+  Check,
+  ChevronDown,
+  Cpu,
+  Folder,
+  Globe,
+  Keyboard,
+  Layers,
+  Plug,
+  SlidersHorizontal,
+  Sun,
+  Terminal,
+} from 'lucide-react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentType,
+  type CSSProperties,
+} from 'react';
 
+import {
+  createEmptyUsageSectionReport,
+  filterUsageSectionReport,
+} from '../model/usage-mappers';
+
+import type {
+  UsageBotOption,
+  UsageHeatmapCell,
+  UsageLimitItem,
+  UsageSectionActivityCalendar,
+  UsageSectionDailyPoint,
+  UsageSectionProps,
+  UsageSectionReport,
+  UsageSectionWindow,
+} from './usage-section-types';
 import {
   classifyHeatmapLevel,
-  createEmptySettingsUsageReport,
-  filterSettingsUsageReport,
   formatAxisDateLabel,
   normalizeShares,
-} from './settings-usage-helpers';
-import type {
-  SettingsUsageActivityCalendar,
-  SettingsUsageBotOption,
-  SettingsUsageDailyPoint,
-  SettingsUsageHeatmapCell,
-  SettingsUsageLimitItem,
-  SettingsUsageReport,
-  SettingsUsageWindow,
-} from './settings-usage-types';
-import { SettingsUsageRedesign } from './SettingsUsageRedesign';
-import { SettingsUsageShell } from './SettingsUsageShell';
+} from './usage-view-helpers';
+import { UsageSection } from './UsageSection';
 
+import { useMacTrafficLightInset } from '@/components/layouts';
 import {
+  REDESIGN_SETTINGS_GROUPS,
   RedesignLocaleContext,
+  RedesignSettingsNav,
   useRedesignI18n,
+  type RedesignSettingsTabId,
 } from '@/components/layouts/redesign';
+import { Button } from '@/components/ui/button';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
 import type { HarnessId } from '@/lib/api';
 import type { Locale } from '@/lib/i18n';
+import { cn } from '@/utils/cn';
+
+const NEUTRAL_FLOOR_STYLE = {
+  '--bot-hue': '260',
+  '--bot-chroma': '0',
+} as CSSProperties;
+
+const SETTINGS_SECTION_ICONS: Record<
+  RedesignSettingsTabId,
+  ComponentType<{ className?: string }>
+> = {
+  general: SlidersHorizontal,
+  appearance: Sun,
+  terminal: Terminal,
+  workspaces: Folder,
+  shortcuts: Keyboard,
+  search: Globe,
+  engines: Cpu,
+  usage: BarChart3,
+  models: Layers,
+  agents: Bot,
+  notifications: Bell,
+  connections: Plug,
+  status: Activity,
+};
+
+interface UsageSettingsPreviewShellProps {
+  readonly activeTab?: RedesignSettingsTabId;
+  readonly defaultActiveTab?: RedesignSettingsTabId;
+  readonly onSelectTab?: (tab: RedesignSettingsTabId) => void;
+  readonly onBack?: () => void;
+  readonly simulateMacTrafficLights?: boolean;
+  readonly usageProps: UsageSectionProps;
+  readonly className?: string;
+  readonly style?: CSSProperties;
+}
+
+/**
+ * Story 预览外壳：左侧设置导航 + 右侧 `--paper` 纸面中的 `UsageSection`，
+ * 仅用于在 Storybook 中演示宽屏与 720px 窄屏的设置页内嵌效果。
+ */
+function UsageSettingsPreviewShell({
+  activeTab: controlledActiveTab,
+  defaultActiveTab = 'usage',
+  onSelectTab,
+  onBack,
+  simulateMacTrafficLights,
+  usageProps,
+  className,
+  style,
+}: UsageSettingsPreviewShellProps) {
+  const { pick } = useRedesignI18n();
+  const hasMacTrafficLights = useMacTrafficLightInset(simulateMacTrafficLights);
+  const [uncontrolledTab, setUncontrolledTab] =
+    useState<RedesignSettingsTabId>(defaultActiveTab);
+  const [compactMenuOpen, setCompactMenuOpen] = useState(false);
+
+  useNativeBrowserOcclusion(compactMenuOpen);
+
+  const activeTab = controlledActiveTab ?? uncontrolledTab;
+
+  const handleSelectTab = useCallback(
+    (tab: RedesignSettingsTabId) => {
+      if (controlledActiveTab === undefined) {
+        setUncontrolledTab(tab);
+      }
+      onSelectTab?.(tab);
+    },
+    [controlledActiveTab, onSelectTab],
+  );
+
+  const handleBack = useCallback(() => {
+    onBack?.();
+  }, [onBack]);
+
+  const activeSection = useMemo(() => {
+    for (const group of REDESIGN_SETTINGS_GROUPS) {
+      const hit = group.items.find((item) => item.id === activeTab);
+      if (hit) return hit;
+    }
+    return REDESIGN_SETTINGS_GROUPS[1]?.items[0];
+  }, [activeTab]);
+
+  const ActiveSectionIcon = SETTINGS_SECTION_ICONS[activeTab];
+  const settingsLabel = pick({ zh: '设置', en: 'Settings' });
+  const activeSectionLabel = pick(
+    activeSection?.label ?? { zh: '用量', en: 'Usage' },
+  );
+
+  return (
+    <div
+      data-bot-floor=""
+      data-testid="usage-preview-shell"
+      style={{ ...NEUTRAL_FLOOR_STYLE, ...style }}
+      className={cn(
+        '@container/settings-shell relative h-full w-full overflow-hidden bg-floor text-foreground',
+        className,
+      )}
+    >
+      <div className="flex h-full w-full flex-col @[960px]/settings-shell:flex-row">
+        <div className="hidden h-full shrink-0 @[960px]/settings-shell:flex">
+          <RedesignSettingsNav
+            activeTab={activeTab}
+            onSelectTab={handleSelectTab}
+            onBack={handleBack}
+            simulateMacTrafficLights={simulateMacTrafficLights}
+          />
+        </div>
+
+        <div
+          data-testid="usage-preview-compact-nav"
+          data-mac-traffic-lights={hasMacTrafficLights ? 'true' : 'false'}
+          className={cn(
+            'app-drag-region flex h-[44px] shrink-0 items-center justify-between gap-2 pr-3 @[960px]/settings-shell:hidden',
+            hasMacTrafficLights ? 'pl-[76px]' : 'pl-3',
+          )}
+        >
+          <div className="app-no-drag flex min-w-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={handleBack}
+              className="ello-press-subtle inline-flex h-[30px] items-center gap-1.5 rounded-[var(--radius-sm)] px-2 text-xs font-semibold text-foreground transition-colors duration-[120ms] hover:bg-foreground/[0.06]"
+            >
+              <ArrowLeft aria-hidden="true" className="size-3.5 shrink-0" />
+              <span>{settingsLabel}</span>
+            </button>
+
+            <span aria-hidden="true" className="text-xs text-muted-foreground">
+              /
+            </span>
+
+            <DropdownMenu
+              open={compactMenuOpen}
+              onOpenChange={setCompactMenuOpen}
+            >
+              <DropdownMenuTrigger asChild>
+                <button
+                  type="button"
+                  data-active-section={activeTab}
+                  aria-label={`${pick({ zh: '切换设置分区', en: 'Switch settings section' })}: ${activeSectionLabel}`}
+                  className="ello-press-subtle inline-flex h-[28px] max-w-[180px] items-center gap-1.5 rounded-[var(--radius-sm)] bg-paper px-2.5 text-xs font-medium text-foreground shadow-[var(--paper-lift)] transition-colors duration-[120ms] hover:bg-popover"
+                >
+                  <ActiveSectionIcon
+                    aria-hidden="true"
+                    className="size-3.5 shrink-0 text-muted-foreground"
+                  />
+                  <span className="truncate">{activeSectionLabel}</span>
+                  <ChevronDown
+                    aria-hidden="true"
+                    className="size-3 shrink-0 text-muted-foreground"
+                  />
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start" className="min-w-[200px]">
+                {REDESIGN_SETTINGS_GROUPS.map((group, gIdx) => (
+                  <DropdownMenuGroup key={group.id}>
+                    {gIdx > 0 ? <DropdownMenuSeparator /> : null}
+                    <DropdownMenuLabel className="text-2xs font-medium text-muted-foreground">
+                      {pick(group.label)}
+                    </DropdownMenuLabel>
+                    {group.items.map((item) => {
+                      const ItemIcon = SETTINGS_SECTION_ICONS[item.id];
+                      return (
+                        <DropdownMenuItem
+                          key={item.id}
+                          onSelect={() => {
+                            handleSelectTab(item.id);
+                          }}
+                          className="justify-between gap-2 text-xs"
+                        >
+                          <span className="flex min-w-0 items-center gap-2">
+                            <ItemIcon
+                              aria-hidden="true"
+                              className="size-3.5 shrink-0 text-muted-foreground"
+                            />
+                            <span className="truncate">{pick(item.label)}</span>
+                          </span>
+                          {activeTab === item.id ? (
+                            <Check
+                              aria-hidden="true"
+                              className="size-3.5 shrink-0 text-primary"
+                            />
+                          ) : null}
+                        </DropdownMenuItem>
+                      );
+                    })}
+                  </DropdownMenuGroup>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+        </div>
+
+        <main
+          aria-label={activeSectionLabel}
+          className="mx-[10px] mb-[10px] flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[var(--radius-paper)] bg-paper shadow-[var(--paper-lift)] @[960px]/settings-shell:my-[10px] @[960px]/settings-shell:mr-[10px] @[960px]/settings-shell:ml-0"
+        >
+          {activeTab === 'usage' ? (
+            <UsageSection {...usageProps} embeddedInShell />
+          ) : (
+            <div className="flex flex-1 flex-col items-center justify-center gap-2.5 p-8 text-center">
+              <h1 className="text-lg font-semibold text-foreground">
+                {activeSectionLabel}
+              </h1>
+              <p className="max-w-sm text-xs text-muted-foreground">
+                {pick({
+                  zh: '当前预览聚焦于「用量」分区，你可以随时切回查看完整用量看板。',
+                  en: 'This preview focuses on the Usage section. Switch back anytime to inspect the full analytics sheet.',
+                })}
+              </p>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  handleSelectTab('usage');
+                }}
+              >
+                {pick({ zh: '返回用量分区', en: 'Back to Usage' })}
+              </Button>
+            </div>
+          )}
+        </main>
+      </div>
+    </div>
+  );
+}
 
 /** 生成确定性 44 周（308 天）活跃度热力图数据（零随机抖动，截断日期为 2026-12-23）。 */
-function buildDeterministicHeatmap(weeks = 44): SettingsUsageActivityCalendar {
+function buildDeterministicHeatmap(weeks = 44): UsageSectionActivityCalendar {
   const totalDays = weeks * 7;
   const endMs = Date.parse('2026-12-23T00:00:00Z');
   const startMs = endMs - (totalDays - 1) * 86_400_000;
-  const cells: SettingsUsageHeatmapCell[] = [];
+  const cells: UsageHeatmapCell[] = [];
   let activeDays = 0;
 
   for (let idx = 0; idx < totalDays; idx += 1) {
@@ -82,9 +353,9 @@ function buildDeterministicHeatmap(weeks = 44): SettingsUsageActivityCalendar {
 
 /** 构造确定性每日趋势序列（按窗口长度 2 / 7 / 30 / 90 天缩放）。 */
 function buildDeterministicDaily(
-  window: SettingsUsageWindow,
-): SettingsUsageDailyPoint[] {
-  const daysByWindow: Record<SettingsUsageWindow, number> = {
+  window: UsageSectionWindow,
+): UsageSectionDailyPoint[] {
+  const daysByWindow: Record<UsageSectionWindow, number> = {
     '24h': 2,
     '7d': 7,
     '30d': 30,
@@ -93,7 +364,7 @@ function buildDeterministicDaily(
   const count = daysByWindow[window];
   const endMs = Date.parse('2026-12-23T00:00:00Z');
   const startMs = endMs - (count - 1) * 86_400_000;
-  const out: SettingsUsageDailyPoint[] = [];
+  const out: UsageSectionDailyPoint[] = [];
 
   for (let i = 0; i < count; i += 1) {
     const isoDate = new Date(startMs + i * 86_400_000)
@@ -151,7 +422,7 @@ function buildDeterministicDaily(
   return out;
 }
 
-const DEFAULT_LIMITS: readonly SettingsUsageLimitItem[] = [
+const DEFAULT_LIMITS: readonly UsageLimitItem[] = [
   {
     id: 'global:concurrent',
     harness: null,
@@ -186,7 +457,7 @@ const DEFAULT_LIMITS: readonly SettingsUsageLimitItem[] = [
 
 const SAMPLE_HEATMAP = buildDeterministicHeatmap(44);
 
-const SAMPLE_BOTS_ZH: readonly SettingsUsageBotOption[] = [
+const SAMPLE_BOTS_ZH: readonly UsageBotOption[] = [
   { id: 'bot-lead', name: '主控', avatar: 'preset:lead' },
   { id: 'bot-backend', name: '后端', avatar: 'preset:backend' },
   { id: 'bot-frontend', name: '前端', avatar: 'preset:frontend' },
@@ -194,7 +465,7 @@ const SAMPLE_BOTS_ZH: readonly SettingsUsageBotOption[] = [
   { id: 'bot-docs', name: '文档', avatar: 'preset:studio' },
 ];
 
-const SAMPLE_BOTS_EN: readonly SettingsUsageBotOption[] = [
+const SAMPLE_BOTS_EN: readonly UsageBotOption[] = [
   { id: 'bot-lead', name: 'Lead', avatar: 'preset:lead' },
   { id: 'bot-backend', name: 'Backend', avatar: 'preset:backend' },
   { id: 'bot-frontend', name: 'Frontend', avatar: 'preset:frontend' },
@@ -202,19 +473,19 @@ const SAMPLE_BOTS_EN: readonly SettingsUsageBotOption[] = [
   { id: 'bot-docs', name: 'Docs', avatar: 'preset:studio' },
 ];
 
-function getSampleBots(locale: Locale): readonly SettingsUsageBotOption[] {
+function getSampleBots(locale: Locale): readonly UsageBotOption[] {
   return locale === 'en' ? SAMPLE_BOTS_EN : SAMPLE_BOTS_ZH;
 }
 
 /** 按四档真实时间窗口（`24h | 7d | 30d | 90d`）与当前语言生成数学完全自洽的演示报告。 */
 function buildSampleReport(
-  window: SettingsUsageWindow,
+  window: UsageSectionWindow,
   locale: Locale = 'zh-CN',
-): SettingsUsageReport {
+): UsageSectionReport {
   const sampleBots = getSampleBots(locale);
   const botNameOf = (id: string, fallback: string) =>
     sampleBots.find((b) => b.id === id)?.name ?? fallback;
-  const scaleByWindow: Record<SettingsUsageWindow, number> = {
+  const scaleByWindow: Record<UsageSectionWindow, number> = {
     '24h': 0.08,
     '7d': 0.32,
     '30d': 1,
@@ -419,9 +690,9 @@ function buildSampleReport(
   };
 }
 
-/** 构造英文长模型名 + 长 Bot 名报告（供 720px 窄屏溢出压力测试）。 */
-function buildLongEnglishReport(): SettingsUsageReport {
-  const base = buildSampleReport('30d');
+/** 构造英文长模型名与长 Bot 名报告（用于 720px 窄屏溢出压力测试）。 */
+function buildLongEnglishReport(): UsageSectionReport {
+  const base = buildSampleReport('30d', 'en');
   const longModelNames = [
     'anthropic/claude-opus-4-5-20251101-extended-thinking-preview',
     'google/gemini-3-pro-experimental-1m-context-window',
@@ -450,7 +721,7 @@ function buildLongEnglishReport(): SettingsUsageReport {
 
 function InteractiveShellStory() {
   const { locale } = useRedesignI18n();
-  const [window, setWindow] = useState<SettingsUsageWindow>('30d');
+  const [window, setWindow] = useState<UsageSectionWindow>('30d');
   const [botFilter, setBotFilter] = useState<string>('all');
   const [harnessFilter, setHarnessFilter] = useState<HarnessId | 'all'>('all');
   const [refreshing, setRefreshing] = useState(false);
@@ -473,7 +744,7 @@ function InteractiveShellStory() {
   );
   const filteredReport = useMemo(
     () =>
-      filterSettingsUsageReport(baseReport, {
+      filterUsageSectionReport(baseReport, {
         botFilter,
         harnessFilter,
       }),
@@ -492,8 +763,8 @@ function InteractiveShellStory() {
   }, []);
 
   return (
-    <div className="h-[950px] w-[1240px] max-w-full overflow-hidden rounded-[14px] border border-border shadow-lg">
-      <SettingsUsageShell
+    <div className="h-[950px] w-[1240px] max-w-full overflow-hidden rounded-[var(--radius-paper)] border border-border shadow-lg">
+      <UsageSettingsPreviewShell
         simulateMacTrafficLights
         usageProps={{
           report: filteredReport,
@@ -517,8 +788,8 @@ function StandaloneFullReportStory() {
   const bots = useMemo(() => getSampleBots(locale), [locale]);
   const report = useMemo(() => buildSampleReport('30d', locale), [locale]);
   return (
-    <div className="flex h-[950px] w-[1020px] max-w-full flex-col overflow-hidden rounded-[14px] border border-border bg-floor p-[10px] shadow-lg">
-      <SettingsUsageRedesign report={report} bots={bots} />
+    <div className="flex h-[950px] w-[1020px] max-w-full flex-col overflow-hidden rounded-[var(--radius-paper)] border border-border bg-floor p-[10px] shadow-lg">
+      <UsageSection report={report} bots={bots} />
     </div>
   );
 }
@@ -527,9 +798,9 @@ function ZeroUsageEmptyStory() {
   const { locale } = useRedesignI18n();
   const bots = useMemo(() => getSampleBots(locale), [locale]);
   return (
-    <div className="flex h-[680px] w-[1020px] max-w-full flex-col overflow-hidden rounded-[14px] border border-border bg-floor p-[10px] shadow-lg">
-      <SettingsUsageRedesign
-        report={createEmptySettingsUsageReport(
+    <div className="flex h-[680px] w-[1020px] max-w-full flex-col overflow-hidden rounded-[var(--radius-paper)] border border-border bg-floor p-[10px] shadow-lg">
+      <UsageSection
+        report={createEmptyUsageSectionReport(
           '30d',
           DEFAULT_LIMITS.slice(0, 1),
         )}
@@ -541,7 +812,7 @@ function ZeroUsageEmptyStory() {
 
 function FilteredEmptyInteractiveStory() {
   const { locale } = useRedesignI18n();
-  const [window, setWindow] = useState<SettingsUsageWindow>('7d');
+  const [window, setWindow] = useState<UsageSectionWindow>('7d');
   const [botFilter, setBotFilter] = useState<string>('bot-docs');
   const [harnessFilter, setHarnessFilter] = useState<HarnessId | 'all'>(
     'native',
@@ -550,17 +821,17 @@ function FilteredEmptyInteractiveStory() {
 
   const report = useMemo(() => {
     if (botFilter === 'bot-docs' && harnessFilter === 'native') {
-      return createEmptySettingsUsageReport(window, DEFAULT_LIMITS.slice(0, 1));
+      return createEmptyUsageSectionReport(window, DEFAULT_LIMITS.slice(0, 1));
     }
-    return filterSettingsUsageReport(buildSampleReport(window, locale), {
+    return filterUsageSectionReport(buildSampleReport(window, locale), {
       botFilter,
       harnessFilter,
     });
   }, [window, locale, botFilter, harnessFilter]);
 
   return (
-    <div className="flex h-[740px] w-[1040px] max-w-full flex-col overflow-hidden rounded-[14px] border border-border bg-floor p-[10px] shadow-lg">
-      <SettingsUsageRedesign
+    <div className="flex h-[740px] w-[1040px] max-w-full flex-col overflow-hidden rounded-[var(--radius-paper)] border border-border bg-floor p-[10px] shadow-lg">
+      <UsageSection
         report={report}
         bots={bots}
         window={window}
@@ -578,9 +849,9 @@ function LoadingSkeletonStory() {
   const { locale } = useRedesignI18n();
   const bots = useMemo(() => getSampleBots(locale), [locale]);
   return (
-    <div className="flex h-[860px] w-[1020px] max-w-full flex-col overflow-hidden rounded-[14px] border border-border bg-floor p-[10px] shadow-lg">
-      <SettingsUsageRedesign
-        report={createEmptySettingsUsageReport('30d')}
+    <div className="flex h-[860px] w-[1020px] max-w-full flex-col overflow-hidden rounded-[var(--radius-paper)] border border-border bg-floor p-[10px] shadow-lg">
+      <UsageSection
+        report={createEmptyUsageSectionReport('30d')}
         bots={bots}
         loading
       />
@@ -595,8 +866,8 @@ function ErrorRetryInteractiveStory() {
   const report = useMemo(() => buildSampleReport('30d', locale), [locale]);
 
   return (
-    <div className="flex h-[740px] w-[1040px] max-w-full flex-col overflow-hidden rounded-[14px] border border-border bg-floor p-[10px] shadow-lg">
-      <SettingsUsageRedesign
+    <div className="flex h-[740px] w-[1040px] max-w-full flex-col overflow-hidden rounded-[var(--radius-paper)] border border-border bg-floor p-[10px] shadow-lg">
+      <UsageSection
         report={report}
         bots={bots}
         error={
@@ -616,17 +887,17 @@ function ErrorRetryInteractiveStory() {
 }
 
 const meta = {
-  title: 'Redesign/11-SettingsUsage',
-  component: SettingsUsageRedesign,
+  title: 'Settings/UsageSection',
+  component: UsageSection,
   parameters: {
     layout: 'padded',
   },
-} satisfies Meta<typeof SettingsUsageRedesign>;
+} satisfies Meta<typeof UsageSection>;
 
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-/** 1. 完整设置外壳联动：左侧 272px `RedesignSettingsNav` 选中「用量」+ 右侧宽屏可交互用量页。 */
+/** 1. 完整设置外壳联动：左侧 272px 设置导航选中「用量」+ 右侧宽屏可交互用量页。 */
 export const InSettingsShellInteractive: Story = {
   render: () => <InteractiveShellStory />,
 };
@@ -660,15 +931,15 @@ export const ErrorRetryState: Story = {
 export const Narrow720pxResponsive: Story = {
   render: () => {
     const report = buildLongEnglishReport();
-    const longBots: SettingsUsageBotOption[] = report.byBot.map((b) => ({
+    const longBots: UsageBotOption[] = report.byBot.map((b) => ({
       id: b.botId,
       name: b.botName,
       avatar: b.avatar,
     }));
     return (
       <RedesignLocaleContext.Provider value="en">
-        <div className="h-[880px] w-[720px] max-w-full overflow-hidden rounded-[14px] border border-border shadow-lg">
-          <SettingsUsageShell
+        <div className="h-[880px] w-[720px] max-w-full overflow-hidden rounded-[var(--radius-paper)] border border-border shadow-lg">
+          <UsageSettingsPreviewShell
             simulateMacTrafficLights={false}
             usageProps={{
               report,

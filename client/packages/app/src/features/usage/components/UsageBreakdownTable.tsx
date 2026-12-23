@@ -1,5 +1,12 @@
 import { useMemo } from 'react';
 
+import type {
+  UsageBotItem,
+  UsageBreakdownTab,
+  UsageModelItem,
+  UsageSectionDailyPoint,
+  UsageTrendMetric,
+} from './usage-section-types';
 import {
   computeBarWidthPercent,
   computeSafeShare,
@@ -8,39 +15,32 @@ import {
   formatUsd,
   sanitizeBotDisplayName,
   sanitizeNonNegativeInt,
-  settingsUsageBotRankFill,
-  settingsUsageHarnessColor,
-} from './settings-usage-helpers';
-import type {
-  SettingsUsageBotItem,
-  SettingsUsageBreakdownTab,
-  SettingsUsageDailyPoint,
-  SettingsUsageModelItem,
-  SettingsUsageTrendMetric,
-} from './settings-usage-types';
+  usageBotRankFill,
+  usageHarnessColor,
+} from './usage-view-helpers';
 
 import { BotAvatar } from '@/components/bot-avatar';
 import { useRedesignI18n } from '@/components/layouts/redesign';
 import { cn } from '@/utils/cn';
 
-export interface SettingsUsageBreakdownRowProps {
-  readonly byModel: readonly SettingsUsageModelItem[];
-  readonly byBot: readonly SettingsUsageBotItem[];
-  readonly daily: readonly SettingsUsageDailyPoint[];
+export interface UsageBreakdownTableProps {
+  readonly byModel: readonly UsageModelItem[];
+  readonly byBot: readonly UsageBotItem[];
+  readonly daily: readonly UsageSectionDailyPoint[];
   readonly netSpendUsd: number;
   readonly totalTokens: number;
-  readonly metric: SettingsUsageTrendMetric;
-  readonly breakdownTab: SettingsUsageBreakdownTab;
-  readonly onBreakdownTabChange: (tab: SettingsUsageBreakdownTab) => void;
+  readonly metric: UsageTrendMetric;
+  readonly breakdownTab: UsageBreakdownTab;
+  readonly onBreakdownTabChange: (tab: UsageBreakdownTab) => void;
 }
 
 /**
- * 第 3 层双栏分解卡：
+ * 双栏明细分解区：
  * - 左卡：按模型分解（`by_model`）与按日分解（`daily_series` 倒序）切换；
- *   若旧后端未返回 `by_model` 自动退让展示按日，绝不把 `by_bot` 填进模型列；长模型名优雅截断零溢出。
- * - 右卡：按 Bot 分解（`by_bot`），展示 `18px` 头像 + 纯名（零 `@`）+ 运行次数 + 费用/Tokens 与中性比例条。
+ *   当接口未返回 `by_model` 时自动展示按日明细，绝不把 `by_bot` 混入模型列；长模型名省略号截断零溢出。
+ * - 右卡：按 Bot 分解（`by_bot`），展示头像 + 纯名（零 `@` 前缀）+ 运行次数 + 费用/Tokens 与中性比例条。
  */
-export function SettingsUsageBreakdownRow({
+export function UsageBreakdownTable({
   byModel,
   byBot,
   daily,
@@ -49,7 +49,7 @@ export function SettingsUsageBreakdownRow({
   metric,
   breakdownTab,
   onBreakdownTabChange,
-}: SettingsUsageBreakdownRowProps) {
+}: UsageBreakdownTableProps) {
   const { locale, t, pick } = useRedesignI18n();
   const isCost = metric === 'cost';
 
@@ -78,7 +78,7 @@ export function SettingsUsageBreakdownRow({
   const dailyDesc = useMemo(() => [...daily].reverse(), [daily]);
 
   const hasModelRows = sortedModels.length > 0;
-  const activeTab: SettingsUsageBreakdownTab =
+  const activeTab: UsageBreakdownTab =
     breakdownTab === 'model' && !hasModelRows ? 'day' : breakdownTab;
 
   const modelCardTitle =
@@ -96,28 +96,28 @@ export function SettingsUsageBreakdownRow({
       {/* 左卡：按模型 / 按日分解 */}
       <section
         aria-label={modelCardTitle}
-        data-testid="settings-usage-model-card"
-        className="flex min-w-0 flex-col rounded-[11px] border border-[var(--usage-inset-border)] bg-paper-inset px-[15px] py-[13px]"
+        data-testid="usage-model-card"
+        className="flex min-w-0 flex-col rounded-[var(--radius-lg)] border border-[var(--usage-inset-border)] bg-paper-inset px-[15px] py-[13px]"
       >
         <div className="mb-2.5 flex items-center justify-between gap-2">
-          <h2 className="truncate text-[12.5px] font-semibold text-foreground">
+          <h2 className="truncate text-sm font-semibold text-foreground">
             {modelCardTitle}
           </h2>
           {hasModelRows ? (
             <div
               role="group"
               aria-label={t('usage.breakdown')}
-              className="inline-flex h-[23px] shrink-0 items-center rounded-[6px] border border-[var(--usage-inset-border)] bg-[var(--usage-seg-bg)] p-[2px]"
+              className="inline-flex h-[23px] shrink-0 items-center rounded-[var(--radius-sm)] border border-[var(--usage-inset-border)] bg-[var(--usage-seg-bg)] p-[2px]"
             >
               <button
                 type="button"
-                data-testid="settings-usage-breakdown-model"
+                data-testid="usage-breakdown-model"
                 aria-pressed={activeTab === 'model'}
                 onClick={() => {
                   onBreakdownTabChange('model');
                 }}
                 className={cn(
-                  'ello-press-subtle inline-flex h-[17px] items-center rounded-[4px] px-[7px] text-[11px] font-medium transition-colors duration-[120ms]',
+                  'ello-press-subtle inline-flex h-[17px] items-center rounded-[var(--radius-xs)] px-[7px] text-2xs font-medium transition-colors duration-[120ms]',
                   activeTab === 'model'
                     ? 'bg-paper text-foreground shadow-sm'
                     : 'text-muted-foreground hover:text-foreground',
@@ -127,13 +127,13 @@ export function SettingsUsageBreakdownRow({
               </button>
               <button
                 type="button"
-                data-testid="settings-usage-breakdown-day"
+                data-testid="usage-breakdown-day"
                 aria-pressed={activeTab === 'day'}
                 onClick={() => {
                   onBreakdownTabChange('day');
                 }}
                 className={cn(
-                  'ello-press-subtle inline-flex h-[17px] items-center rounded-[4px] px-[7px] text-[11px] font-medium transition-colors duration-[120ms]',
+                  'ello-press-subtle inline-flex h-[17px] items-center rounded-[var(--radius-xs)] px-[7px] text-2xs font-medium transition-colors duration-[120ms]',
                   activeTab === 'day'
                     ? 'bg-paper text-foreground shadow-sm'
                     : 'text-muted-foreground hover:text-foreground',
@@ -146,22 +146,22 @@ export function SettingsUsageBreakdownRow({
         </div>
 
         {activeTab === 'model' && sortedModels.length === 0 ? (
-          <p className="py-4 text-[12px] text-muted-foreground">
+          <p className="py-4 text-xs text-muted-foreground">
             {pick({ zh: '暂无模型分解数据', en: 'No model breakdown data' })}
           </p>
         ) : activeTab === 'day' && dailyDesc.length === 0 ? (
-          <p className="py-4 text-[12px] text-muted-foreground">
+          <p className="py-4 text-xs text-muted-foreground">
             {pick({ zh: '暂无按日明细数据', en: 'No daily breakdown data' })}
           </p>
         ) : (
           <div
             tabIndex={0}
-            data-testid="settings-usage-breakdown-table-scroll"
-            className="max-h-[280px] min-w-0 overflow-x-auto overflow-y-auto overscroll-contain focus-visible:rounded-[6px] focus-visible:outline-2 focus-visible:outline-ring"
+            data-testid="usage-breakdown-table-scroll"
+            className="max-h-[280px] min-w-0 overflow-x-auto overflow-y-auto overscroll-contain focus-visible:rounded-[var(--radius-sm)] focus-visible:outline-2 focus-visible:outline-ring"
           >
-            <table className="w-full table-fixed border-collapse text-left text-[12px]">
+            <table className="w-full table-fixed border-collapse text-left text-xs">
               <thead className="sticky top-0 z-10 bg-paper-inset">
-                <tr className="text-[11px] text-muted-foreground">
+                <tr className="text-2xs text-muted-foreground">
                   <th className="w-[24px] bg-paper-inset pr-1.5 pb-[7px] font-medium shadow-[inset_0_-1px_0_var(--usage-inset-border)]">
                     #
                   </th>
@@ -188,14 +188,14 @@ export function SettingsUsageBreakdownRow({
                         ? computeSafeShare(row.costUsd, netSpendUsd)
                         : computeSafeShare(row.totalTokens, totalTokens);
                       const widthPct = computeBarWidthPercent(share, 3);
-                      const accent = settingsUsageHarnessColor(row.harness);
+                      const accent = usageHarnessColor(row.harness);
 
                       return (
                         <tr
                           key={row.id}
                           className="border-b border-[var(--usage-inset-border)]/65 last:border-b-0"
                         >
-                          <td className="py-[7px] pr-1.5 align-top font-mono text-[11.5px] text-muted-foreground tabular-nums">
+                          <td className="py-[7px] pr-1.5 align-top font-mono text-2xs text-muted-foreground tabular-nums">
                             {idx + 1}
                           </td>
                           <td className="min-w-0 py-[7px] pr-2 align-top">
@@ -207,7 +207,7 @@ export function SettingsUsageBreakdownRow({
                               />
                               <span
                                 title={row.model}
-                                className="min-w-0 truncate font-mono text-[11.5px] text-foreground"
+                                className="min-w-0 truncate font-mono text-2xs text-foreground"
                               >
                                 {row.model}
                               </span>
@@ -222,7 +222,7 @@ export function SettingsUsageBreakdownRow({
                               />
                             </div>
                           </td>
-                          <td className="py-[7px] pl-2 text-right align-top font-mono text-[11.5px] tabular-nums">
+                          <td className="py-[7px] pl-2 text-right align-top font-mono text-2xs tabular-nums">
                             {row.unpriced ? (
                               <span className="text-muted-foreground">
                                 {t('usage.unpriced')}
@@ -233,10 +233,10 @@ export function SettingsUsageBreakdownRow({
                               </span>
                             )}
                           </td>
-                          <td className="py-[7px] pl-2 text-right align-top font-mono text-[11.5px] text-muted-foreground tabular-nums">
+                          <td className="py-[7px] pl-2 text-right align-top font-mono text-2xs text-muted-foreground tabular-nums">
                             {row.unpriced && isCost ? '—' : formatShare(share)}
                           </td>
-                          <td className="py-[7px] pl-2 text-right align-top font-mono text-[11.5px] text-muted-foreground tabular-nums">
+                          <td className="py-[7px] pl-2 text-right align-top font-mono text-2xs text-muted-foreground tabular-nums">
                             {formatTokenCount(row.totalTokens)}
                           </td>
                         </tr>
@@ -253,11 +253,11 @@ export function SettingsUsageBreakdownRow({
                           key={day.date}
                           className="border-b border-[var(--usage-inset-border)]/65 last:border-b-0"
                         >
-                          <td className="py-[7px] pr-1.5 align-top font-mono text-[11.5px] text-muted-foreground tabular-nums">
+                          <td className="py-[7px] pr-1.5 align-top font-mono text-2xs text-muted-foreground tabular-nums">
                             {idx + 1}
                           </td>
                           <td className="min-w-0 py-[7px] pr-2 align-top">
-                            <div className="truncate font-mono text-[11.5px] text-foreground">
+                            <div className="truncate font-mono text-2xs text-foreground">
                               {day.date}
                             </div>
                             <div className="mt-1 h-[2.5px] w-full max-w-[180px] overflow-hidden rounded-full bg-[var(--usage-track-bg)]">
@@ -270,13 +270,13 @@ export function SettingsUsageBreakdownRow({
                               />
                             </div>
                           </td>
-                          <td className="py-[7px] pl-2 text-right align-top font-mono text-[11.5px] font-medium text-foreground tabular-nums">
+                          <td className="py-[7px] pl-2 text-right align-top font-mono text-2xs font-medium text-foreground tabular-nums">
                             {formatUsd(day.costUsd)}
                           </td>
-                          <td className="py-[7px] pl-2 text-right align-top font-mono text-[11.5px] text-muted-foreground tabular-nums">
+                          <td className="py-[7px] pl-2 text-right align-top font-mono text-2xs text-muted-foreground tabular-nums">
                             {formatShare(share)}
                           </td>
-                          <td className="py-[7px] pl-2 text-right align-top font-mono text-[11.5px] text-muted-foreground tabular-nums">
+                          <td className="py-[7px] pl-2 text-right align-top font-mono text-2xs text-muted-foreground tabular-nums">
                             {formatTokenCount(day.tokens)}
                           </td>
                         </tr>
@@ -291,20 +291,20 @@ export function SettingsUsageBreakdownRow({
       {/* 右卡：按 Bot 分解 */}
       <section
         aria-label={botCardTitle}
-        data-testid="settings-usage-bot-card"
-        className="flex min-w-0 flex-col rounded-[11px] border border-[var(--usage-inset-border)] bg-paper-inset px-[15px] py-[13px]"
+        data-testid="usage-bot-card"
+        className="flex min-w-0 flex-col rounded-[var(--radius-lg)] border border-[var(--usage-inset-border)] bg-paper-inset px-[15px] py-[13px]"
       >
         <div className="mb-2.5 flex items-baseline justify-between gap-2">
-          <h2 className="truncate text-[12.5px] font-semibold text-foreground">
+          <h2 className="truncate text-sm font-semibold text-foreground">
             {botCardTitle}
           </h2>
-          <span className="shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums">
+          <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
             {activeBotCountLabel}
           </span>
         </div>
 
         {sortedBots.length === 0 ? (
-          <p className="py-4 text-[12px] text-muted-foreground">
+          <p className="py-4 text-xs text-muted-foreground">
             {pick({ zh: '暂无 Bot 归因数据', en: 'No bot attribution data' })}
           </p>
         ) : (
@@ -329,10 +329,10 @@ export function SettingsUsageBreakdownRow({
               return (
                 <div
                   key={bot.botId}
-                  data-testid={`settings-usage-bot-row-${bot.botId}`}
+                  data-testid={`usage-bot-row-${bot.botId}`}
                   className="flex min-w-0 flex-col gap-1"
                 >
-                  <div className="flex min-w-0 items-center gap-[7px] text-[12px]">
+                  <div className="flex min-w-0 items-center gap-[7px] text-xs">
                     <BotAvatar
                       botId={bot.botId}
                       avatar={bot.avatar}
@@ -345,10 +345,10 @@ export function SettingsUsageBreakdownRow({
                     >
                       {pureName}
                     </span>
-                    <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">
+                    <span className="shrink-0 text-2xs text-muted-foreground tabular-nums">
                       {activityCountLabel}
                     </span>
-                    <div className="ml-auto flex shrink-0 items-baseline gap-2 font-mono text-[11.5px] tabular-nums">
+                    <div className="ml-auto flex shrink-0 items-baseline gap-2 font-mono text-2xs tabular-nums">
                       <span className="font-medium text-foreground">
                         {formatUsd(bot.costUsd)}
                       </span>
@@ -361,7 +361,7 @@ export function SettingsUsageBreakdownRow({
                     <div
                       style={{
                         transform: `scaleX(${(widthPct / 100).toFixed(4)})`,
-                        backgroundColor: settingsUsageBotRankFill(idx),
+                        backgroundColor: usageBotRankFill(idx),
                       }}
                       className="h-full w-full origin-left rounded-full transition-transform duration-[220ms] ease-[var(--ease-out)] motion-reduce:transition-none"
                     />

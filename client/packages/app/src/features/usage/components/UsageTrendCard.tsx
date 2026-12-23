@@ -1,5 +1,10 @@
 import { useId, useMemo, useState } from 'react';
 
+import type {
+  UsageProviderItem,
+  UsageSectionDailyPoint,
+  UsageTrendMetric,
+} from './usage-section-types';
 import {
   buildTrendChartGeometry,
   findPeakDayIndex,
@@ -7,38 +12,33 @@ import {
   formatTokenCount,
   formatTrendAxisTick,
   formatUsd,
-  settingsUsageHarnessColor,
-} from './settings-usage-helpers';
-import type {
-  SettingsUsageDailyPoint,
-  SettingsUsageProviderItem,
-  SettingsUsageTrendMetric,
-} from './settings-usage-types';
+  usageHarnessColor,
+} from './usage-view-helpers';
 
 import { useRedesignI18n } from '@/components/layouts/redesign';
 import { HARNESS_UI_META } from '@/lib/composer';
 import { cn } from '@/utils/cn';
 
-export interface SettingsUsageTrendCardProps {
-  readonly daily: readonly SettingsUsageDailyPoint[];
-  readonly providers: readonly SettingsUsageProviderItem[];
-  readonly metric: SettingsUsageTrendMetric;
-  readonly onMetricChange: (metric: SettingsUsageTrendMetric) => void;
+export interface UsageTrendCardProps {
+  readonly daily: readonly UsageSectionDailyPoint[];
+  readonly providers: readonly UsageProviderItem[];
+  readonly metric: UsageTrendMetric;
+  readonly onMetricChange: (metric: UsageTrendMetric) => void;
 }
 
 /**
- * 第 2 层左卡：每日趋势折线/面积图。
+ * 每日趋势折线/面积图卡片。
  *
  * - 支持在卡头微切换 `费用 | Tokens`；
  * - 悬停任意日期列显示垂直准星线、各引擎节点与单日精确明细（日期 · 费用 · Tokens）；
  * - 纯 SVG + 语义 CSS 变量绘制，零硬编码颜色字面量，亮暗双主题自动适配。
  */
-export function SettingsUsageTrendCard({
+export function UsageTrendCard({
   daily,
   providers,
   metric,
   onMetricChange,
-}: SettingsUsageTrendCardProps) {
+}: UsageTrendCardProps) {
   const { locale, t, pick } = useRedesignI18n();
   const rawId = useId();
   const gradPrefix = rawId.replace(/[^a-zA-Z0-9_-]/g, '');
@@ -79,18 +79,16 @@ export function SettingsUsageTrendCard({
   return (
     <section
       aria-label={cardTitle}
-      data-testid="settings-usage-trend-card"
-      className="flex min-w-0 flex-col rounded-[11px] border border-[var(--usage-inset-border)] bg-paper-inset px-[15px] py-[13px]"
+      data-testid="usage-trend-card"
+      className="flex min-w-0 flex-col rounded-[var(--radius-lg)] border border-[var(--usage-inset-border)] bg-paper-inset px-[15px] py-[13px]"
     >
       <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-baseline gap-2.5">
-          <h2 className="text-[12.5px] font-semibold text-foreground">
-            {cardTitle}
-          </h2>
+          <h2 className="text-sm font-semibold text-foreground">{cardTitle}</h2>
           {readoutDay ? (
             <span
-              data-testid="settings-usage-trend-readout"
-              className="truncate font-mono text-[11px] text-muted-foreground tabular-nums"
+              data-testid="usage-trend-readout"
+              className="truncate font-mono text-2xs text-muted-foreground tabular-nums"
             >
               {formatReadableDayLabel(readoutDay.date, locale)}
               {' · '}
@@ -104,17 +102,17 @@ export function SettingsUsageTrendCard({
         <div
           role="group"
           aria-label={pick({ zh: '趋势指标切换', en: 'Trend metric' })}
-          className="inline-flex h-[23px] shrink-0 items-center rounded-[6px] border border-[var(--usage-inset-border)] bg-[var(--usage-seg-bg)] p-[2px]"
+          className="inline-flex h-[23px] shrink-0 items-center rounded-[var(--radius-sm)] border border-[var(--usage-inset-border)] bg-[var(--usage-seg-bg)] p-[2px]"
         >
           <button
             type="button"
-            data-testid="settings-usage-trend-cost"
+            data-testid="usage-trend-cost"
             aria-pressed={metric === 'cost'}
             onClick={() => {
               onMetricChange('cost');
             }}
             className={cn(
-              'ello-press-subtle inline-flex h-[17px] items-center rounded-[4px] px-[7px] text-[11px] font-medium transition-colors duration-[120ms]',
+              'ello-press-subtle inline-flex h-[17px] items-center rounded-[var(--radius-xs)] px-[7px] text-2xs font-medium transition-colors duration-[120ms]',
               metric === 'cost'
                 ? 'bg-paper text-foreground shadow-sm'
                 : 'text-muted-foreground hover:text-foreground',
@@ -124,13 +122,13 @@ export function SettingsUsageTrendCard({
           </button>
           <button
             type="button"
-            data-testid="settings-usage-trend-tokens"
+            data-testid="usage-trend-tokens"
             aria-pressed={metric === 'tokens'}
             onClick={() => {
               onMetricChange('tokens');
             }}
             className={cn(
-              'ello-press-subtle inline-flex h-[17px] items-center rounded-[4px] px-[7px] text-[11px] font-medium transition-colors duration-[120ms]',
+              'ello-press-subtle inline-flex h-[17px] items-center rounded-[var(--radius-xs)] px-[7px] text-2xs font-medium transition-colors duration-[120ms]',
               metric === 'tokens'
                 ? 'bg-paper text-foreground shadow-sm'
                 : 'text-muted-foreground hover:text-foreground',
@@ -142,7 +140,7 @@ export function SettingsUsageTrendCard({
       </div>
 
       {daily.length === 0 ? (
-        <div className="flex h-[156px] items-center justify-center text-[12px] text-muted-foreground">
+        <div className="flex h-[156px] items-center justify-center text-xs text-muted-foreground">
           {pick({ zh: '暂无每日趋势数据', en: 'No daily trend data' })}
         </div>
       ) : (
@@ -267,7 +265,7 @@ export function SettingsUsageTrendCard({
               return (
                 <rect
                   key={day.date}
-                  data-testid={`settings-usage-trend-col-${zone.index}`}
+                  data-testid={`usage-trend-col-${zone.index}`}
                   x={zone.x}
                   y={geometry.padTop}
                   width={zone.width}
@@ -316,7 +314,7 @@ export function SettingsUsageTrendCard({
 
       {/* 底部引擎图例 */}
       {sortedProviders.length > 0 ? (
-        <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
+        <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-2xs text-muted-foreground">
           {sortedProviders.map((prov) => (
             <span
               key={prov.harness}
@@ -325,7 +323,7 @@ export function SettingsUsageTrendCard({
               <span
                 aria-hidden="true"
                 style={{
-                  backgroundColor: settingsUsageHarnessColor(prov.harness),
+                  backgroundColor: usageHarnessColor(prov.harness),
                 }}
                 className="size-[7px] shrink-0 rounded-full"
               />

@@ -1,5 +1,9 @@
 import { useMemo } from 'react';
 
+import type {
+  UsageProviderItem,
+  UsageTrendMetric,
+} from './usage-section-types';
 import {
   computeBarWidthPercent,
   computeTokenMixSegments,
@@ -7,18 +11,14 @@ import {
   formatTokenCount,
   formatUsd,
   sanitizeNonNegativeInt,
-  settingsUsageHarnessColor,
-} from './settings-usage-helpers';
-import type {
-  SettingsUsageProviderItem,
-  SettingsUsageTrendMetric,
-} from './settings-usage-types';
+  usageHarnessColor,
+} from './usage-view-helpers';
 
 import { useRedesignI18n } from '@/components/layouts/redesign';
 import { HARNESS_UI_META } from '@/lib/composer';
 
-export interface SettingsUsageProviderMixCardProps {
-  readonly providers: readonly SettingsUsageProviderItem[];
+export interface UsageProviderMixCardProps {
+  readonly providers: readonly UsageProviderItem[];
   readonly tokens: {
     readonly input: number;
     readonly output: number;
@@ -26,21 +26,21 @@ export interface SettingsUsageProviderMixCardProps {
     readonly cacheWrite: number;
     readonly total: number;
   };
-  readonly metric: SettingsUsageTrendMetric;
+  readonly metric: UsageTrendMetric;
 }
 
 /**
- * 第 2 层右卡：按引擎分布占比条 + 4 类 Token 真实整型构成条。
+ * 按引擎分布占比条与 4 类真实整型 Token 构成条卡片。
  *
- * 严格口径：
+ * 数据口径：
  * - 上半区按当前趋势指标（`cost` 或 `tokens`）展示各引擎汇总与占比条；
- * - 下半区严格消费后端真实整型 `cacheRead` / `input` / `output` / `cacheWrite`，绝不虚构客户端分项美元权重。
+ * - 下半区直接消费后端整型 `cacheRead` / `input` / `output` / `cacheWrite`，不编造分项费用权重。
  */
-export function SettingsUsageProviderMixCard({
+export function UsageProviderMixCard({
   providers,
   tokens,
   metric,
-}: SettingsUsageProviderMixCardProps) {
+}: UsageProviderMixCardProps) {
   const { locale, t, pick } = useRedesignI18n();
 
   const sortedProviders = useMemo(
@@ -81,21 +81,21 @@ export function SettingsUsageProviderMixCard({
   return (
     <section
       aria-label={providerTitle}
-      data-testid="settings-usage-provider-mix-card"
-      className="flex min-w-0 flex-col justify-between rounded-[11px] border border-[var(--usage-inset-border)] bg-paper-inset px-[15px] py-[13px]"
+      data-testid="usage-provider-mix-card"
+      className="flex min-w-0 flex-col justify-between rounded-[var(--radius-lg)] border border-[var(--usage-inset-border)] bg-paper-inset px-[15px] py-[13px]"
     >
       <div>
         <div className="mb-2.5 flex items-baseline justify-between gap-2">
-          <h2 className="text-[12.5px] font-semibold text-foreground">
+          <h2 className="text-sm font-semibold text-foreground">
             {providerTitle}
           </h2>
-          <span className="shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums">
+          <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
             {providerCountLabel}
           </span>
         </div>
 
         {sortedProviders.length === 0 ? (
-          <p className="py-4 text-[12px] text-muted-foreground">
+          <p className="py-4 text-xs text-muted-foreground">
             {pick({ zh: '暂无引擎用量数据', en: 'No provider usage data' })}
           </p>
         ) : (
@@ -104,13 +104,13 @@ export function SettingsUsageProviderMixCard({
               const share =
                 metric === 'cost' ? prov.costShare : prov.tokenShare;
               const widthPct = computeBarWidthPercent(share, 2);
-              const accent = settingsUsageHarnessColor(prov.harness);
+              const accent = usageHarnessColor(prov.harness);
               const safeSessions = sanitizeNonNegativeInt(prov.sessions);
               const sessionsCompact =
                 locale === 'en' ? `${safeSessions} sess` : `${safeSessions} 次`;
               return (
                 <div key={prov.harness} className="flex min-w-0 flex-col gap-1">
-                  <div className="flex items-center justify-between gap-2 text-[12px]">
+                  <div className="flex items-center justify-between gap-2 text-xs">
                     <div className="flex min-w-0 items-center gap-1.5">
                       <span
                         aria-hidden="true"
@@ -120,11 +120,11 @@ export function SettingsUsageProviderMixCard({
                       <span className="truncate font-medium text-foreground">
                         {pick(HARNESS_UI_META[prov.harness].label)}
                       </span>
-                      <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">
+                      <span className="shrink-0 text-2xs text-muted-foreground tabular-nums">
                         {sessionsCompact}
                       </span>
                     </div>
-                    <div className="flex shrink-0 items-baseline gap-1.5 font-mono text-[11.5px] tabular-nums">
+                    <div className="flex shrink-0 items-baseline gap-1.5 font-mono text-2xs tabular-nums">
                       <span className="font-medium text-foreground">
                         {metric === 'cost'
                           ? formatUsd(prov.costUsd)
@@ -154,10 +154,10 @@ export function SettingsUsageProviderMixCard({
       {/* 4 类真实整型 Token 构成条 */}
       <div className="mt-3 border-t border-[var(--usage-inset-border)] pt-[11px]">
         <div className="flex items-baseline justify-between gap-2">
-          <h2 className="text-[12.5px] font-semibold text-foreground">
+          <h2 className="text-sm font-semibold text-foreground">
             {tokenMixTitle}
           </h2>
-          <span className="shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums">
+          <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
             {formatTokenCount(tokens.total)}
           </span>
         </div>
@@ -182,13 +182,13 @@ export function SettingsUsageProviderMixCard({
           )}
         </div>
 
-        <div className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
+        <div className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-2xs text-muted-foreground">
           {tokenMixSegments.map((seg) => (
             <div key={seg.id} className="flex min-w-0 items-center gap-1.5">
               <span
                 aria-hidden="true"
                 style={{ backgroundColor: seg.fillCssVar }}
-                className="size-[7px] shrink-0 rounded-[2px]"
+                className="size-[7px] shrink-0 rounded-[calc(var(--radius-xs)*0.4)]"
               />
               <span className="truncate">{segmentLabel(seg.id)}</span>
               <span className="ml-auto shrink-0 font-mono font-medium text-foreground tabular-nums">

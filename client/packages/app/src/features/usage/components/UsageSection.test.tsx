@@ -10,16 +10,16 @@ import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
-  createEmptySettingsUsageReport,
-  filterSettingsUsageReport,
-} from './settings-usage-helpers';
+  createEmptyUsageSectionReport,
+  filterUsageSectionReport,
+} from '../model/usage-mappers';
+
 import type {
-  SettingsUsageBotOption,
-  SettingsUsageReport,
-  SettingsUsageWindow,
-} from './settings-usage-types';
-import { SettingsUsageRedesign } from './SettingsUsageRedesign';
-import { SettingsUsageShell } from './SettingsUsageShell';
+  UsageBotOption,
+  UsageSectionReport,
+  UsageSectionWindow,
+} from './usage-section-types';
+import { UsageSection } from './UsageSection';
 
 import { RedesignLocaleContext } from '@/components/layouts/redesign';
 import type { HarnessId } from '@/lib/api';
@@ -29,8 +29,8 @@ import { getPrefsActions } from '@/store/prefs';
 const CJK_RE = /[\u4e00-\u9fff]/;
 
 function buildTestReport(
-  window: SettingsUsageWindow = '30d',
-): SettingsUsageReport {
+  window: UsageSectionWindow = '30d',
+): UsageSectionReport {
   return {
     window,
     totalSessions: 48,
@@ -212,9 +212,9 @@ function buildTestReport(
     },
     limits: [
       {
-        id: 'global:concurrent',
+        id: 'global_runs',
         harness: null,
-        windowLabel: 'Concurrency',
+        windowLabel: 'Global concurrent runs',
         used: 2,
         limit: 6,
         unit: 'concurrent_runs',
@@ -235,24 +235,24 @@ function buildTestReport(
   };
 }
 
-const TEST_BOTS: readonly SettingsUsageBotOption[] = [
+const TEST_BOTS: readonly UsageBotOption[] = [
   { id: 'bot-lead', name: '@LeadCoordinator', avatar: 'preset:lead' },
   { id: 'bot-backend', name: 'BackendEngineer', avatar: 'preset:backend' },
 ];
 
 function InteractiveTestHarness() {
-  const [window, setWindow] = useState<SettingsUsageWindow>('30d');
+  const [window, setWindow] = useState<UsageSectionWindow>('30d');
   const [botFilter, setBotFilter] = useState<string>('all');
   const [harnessFilter, setHarnessFilter] = useState<HarnessId | 'all'>('all');
 
   const baseReport = buildTestReport(window);
-  const filtered = filterSettingsUsageReport(baseReport, {
+  const filtered = filterUsageSectionReport(baseReport, {
     botFilter,
     harnessFilter,
   });
 
   return (
-    <SettingsUsageRedesign
+    <UsageSection
       report={filtered}
       bots={TEST_BOTS}
       window={window}
@@ -265,7 +265,7 @@ function InteractiveTestHarness() {
   );
 }
 
-describe('SettingsUsageRedesign (jsdom component tests)', () => {
+describe('UsageSection (jsdom component tests)', () => {
   beforeEach(() => {
     getPrefsActions().setLocale('zh-CN');
     resetOverlaysState();
@@ -277,66 +277,57 @@ describe('SettingsUsageRedesign (jsdom component tests)', () => {
     getPrefsActions().setLocale('zh-CN');
   });
 
-  it('renders all 4 layers without dialog chrome, strips @ from bot names, and toggles chart/breakdown dimensions', async () => {
+  it('renders all 4 layers inline without dialog chrome, strips @ from bot names, and toggles chart/breakdown dimensions', async () => {
     const user = userEvent.setup();
     const onRefresh = vi.fn();
 
     render(
-      <SettingsUsageRedesign
+      <UsageSection
         report={buildTestReport('30d')}
         bots={TEST_BOTS}
         onRefresh={onRefresh}
       />,
     );
 
-    // 彻底去掉弹窗壳，无 dialog 角色与关闭按钮
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(screen.queryByRole('button', { name: '关闭' })).toBeNull();
 
-    // 4 项核心 KPI 真实呈现
-    expect(screen.getByTestId('settings-usage-kpi-tokens')).toHaveTextContent(
+    expect(screen.getByTestId('usage-section-kpi-tokens')).toHaveTextContent(
       '42.8M',
     );
-    expect(screen.getByTestId('settings-usage-kpi-cost')).toHaveTextContent(
+    expect(screen.getByTestId('usage-section-kpi-cost')).toHaveTextContent(
       '$38.42',
     );
-    expect(screen.getByTestId('settings-usage-kpi-sessions')).toHaveTextContent(
+    expect(screen.getByTestId('usage-section-kpi-sessions')).toHaveTextContent(
       '48',
     );
-    expect(screen.getByTestId('settings-usage-kpi-cache')).toHaveTextContent(
+    expect(screen.getByTestId('usage-section-kpi-cache')).toHaveTextContent(
       '71.4%',
     );
 
-    // 具体 Bot 纯名零 @ 前缀
-    const botCard = screen.getByTestId('settings-usage-bot-card');
+    const botCard = screen.getByTestId('usage-bot-card');
     expect(within(botCard).getByText('LeadCoordinator')).toBeInTheDocument();
     expect(within(botCard).queryByText('@LeadCoordinator')).toBeNull();
 
-    // 切换趋势指标：费用 -> Tokens
-    const tokensToggle = screen.getByTestId('settings-usage-trend-tokens');
+    const tokensToggle = screen.getByTestId('usage-trend-tokens');
     await user.click(tokensToggle);
     expect(tokensToggle).toHaveAttribute('aria-pressed', 'true');
     expect(
       screen.getByRole('img', { name: '每日处理 Tokens' }),
     ).toBeInTheDocument();
 
-    // 悬停趋势列查看单日明细
-    fireEvent.mouseEnter(screen.getByTestId('settings-usage-trend-col-0'));
-    expect(
-      screen.getByTestId('settings-usage-trend-readout'),
-    ).toHaveTextContent('12月21日');
+    fireEvent.mouseEnter(screen.getByTestId('usage-trend-col-0'));
+    expect(screen.getByTestId('usage-trend-readout')).toHaveTextContent(
+      '12月21日',
+    );
 
-    // 切换按模型 -> 按日分解
-    const dayToggle = screen.getByTestId('settings-usage-breakdown-day');
+    const dayToggle = screen.getByTestId('usage-breakdown-day');
     await user.click(dayToggle);
     expect(dayToggle).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByText('2026-12-23')).toBeInTheDocument();
 
-    // 44 周热力图星期纵轴独立固定在横向滚动容器之外，支持悬停读数
-    const heatmapWeekdays = screen.getByTestId(
-      'settings-usage-heatmap-weekdays',
-    );
-    const heatmapScroll = screen.getByTestId('settings-usage-heatmap-scroll');
+    const heatmapWeekdays = screen.getByTestId('usage-heatmap-weekdays');
+    const heatmapScroll = screen.getByTestId('usage-heatmap-scroll');
     expect(heatmapScroll.contains(heatmapWeekdays)).toBe(false);
     const heatmap = screen.getByRole('grid', { name: '活跃度' });
     const cells = within(heatmap).getAllByRole('gridcell');
@@ -346,19 +337,15 @@ describe('SettingsUsageRedesign (jsdom component tests)', () => {
     if (secondCell) {
       fireEvent.mouseEnter(secondCell);
     }
-    expect(
-      screen.getByTestId('settings-usage-heatmap-readout'),
-    ).toHaveTextContent('2026-12-11');
-
-    // 明细表容器具备 max-h-[280px] 纵向滚动边界防按日视图撑爆右侧卡片
-    const tableScroll = screen.getByTestId(
-      'settings-usage-breakdown-table-scroll',
+    expect(screen.getByTestId('usage-heatmap-readout')).toHaveTextContent(
+      '2026-12-11',
     );
+
+    const tableScroll = screen.getByTestId('usage-breakdown-table-scroll');
     expect(tableScroll.className).toContain('max-h-[280px]');
     expect(tableScroll.className).toContain('overflow-y-auto');
 
-    // 并发与订阅限额渲染正确且零 raw unit 泄露
-    const limitsCard = screen.getByTestId('settings-usage-limits-card');
+    const limitsCard = screen.getByTestId('usage-limits-card');
     expect(within(limitsCard).getByText('2 / 6 并发任务')).toBeInTheDocument();
     expect(
       within(limitsCard).getByText('已用 82% · 剩余 18%'),
@@ -367,54 +354,48 @@ describe('SettingsUsageRedesign (jsdom component tests)', () => {
       within(limitsCard).queryByText(/concurrent_runs|quota_percent/),
     ).toBeNull();
 
-    // 点击刷新按钮
-    await user.click(screen.getByTestId('settings-usage-refresh'));
+    await user.click(screen.getByTestId('usage-section-refresh'));
     expect(onRefresh).toHaveBeenCalledTimes(1);
   });
 
-  it('supports real 4-window switch, Bot/Harness filters, and filtered empty state reset', async () => {
+  it('supports 4-window switch, Bot/Harness filters, and filtered empty state reset', async () => {
     const user = userEvent.setup();
     render(<InteractiveTestHarness />);
 
-    // 仅存在 4 档真实时间窗，绝无虚构「全部」时间窗
-    const winGroup = screen.getByTestId('settings-usage-window-group');
+    const winGroup = screen.getByTestId('usage-section-window-group');
     expect(within(winGroup).getAllByRole('button')).toHaveLength(4);
 
-    // 切换 7d 时间窗
-    const win7d = screen.getByTestId('settings-usage-window-7d');
+    const win7d = screen.getByTestId('usage-section-window-7d');
     await user.click(win7d);
     expect(win7d).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.getByTestId('settings-usage-subtitle')).toHaveTextContent(
+    expect(screen.getByTestId('usage-section-subtitle')).toHaveTextContent(
       '最近 7 天',
     );
 
-    // 按 Bot 筛选（菜单中零 @）
-    await user.click(screen.getByTestId('settings-usage-bot-filter'));
+    await user.click(screen.getByTestId('usage-section-bot-filter'));
     await user.click(
       await screen.findByRole('menuitem', { name: 'LeadCoordinator' }),
     );
-    expect(screen.getByTestId('settings-usage-bot-filter')).toHaveTextContent(
+    expect(screen.getByTestId('usage-section-bot-filter')).toHaveTextContent(
       'LeadCoordinator',
     );
     expect(
-      within(screen.getByTestId('settings-usage-bot-card')).queryByText(
+      within(screen.getByTestId('usage-bot-card')).queryByText(
         'BackendEngineer',
       ),
     ).toBeNull();
 
-    // 再叠加筛选一个无数据的引擎（Ello Native）-> 触发筛选无结果空态
-    await user.click(screen.getByTestId('settings-usage-harness-filter'));
+    await user.click(screen.getByTestId('usage-section-harness-filter'));
     await user.click(
       await screen.findByRole('menuitem', { name: 'Ello 内置' }),
     );
-    expect(screen.getByTestId('settings-usage-empty')).toBeInTheDocument();
-    const resetBtn = screen.getByTestId('settings-usage-reset-filters');
+    expect(screen.getByTestId('usage-section-empty')).toBeInTheDocument();
+    const resetBtn = screen.getByTestId('usage-section-reset-filters');
     expect(resetBtn).toBeInTheDocument();
 
-    // 点击重置筛选 -> 恢复完整报告与 30d 窗口
     await user.click(resetBtn);
-    expect(screen.queryByTestId('settings-usage-empty')).toBeNull();
-    expect(screen.getByTestId('settings-usage-window-30d')).toHaveAttribute(
+    expect(screen.queryByTestId('usage-section-empty')).toBeNull();
+    expect(screen.getByTestId('usage-section-window-30d')).toHaveAttribute(
       'aria-pressed',
       'true',
     );
@@ -424,106 +405,67 @@ describe('SettingsUsageRedesign (jsdom component tests)', () => {
     const user = userEvent.setup();
     const onRetry = vi.fn();
 
-    // 1. 全新零用量空态（无误导重置筛选钮）
     const { rerender } = render(
-      <SettingsUsageRedesign
-        report={createEmptySettingsUsageReport('30d')}
+      <UsageSection
+        report={createEmptyUsageSectionReport('30d')}
         bots={TEST_BOTS}
       />,
     );
-    expect(screen.getByTestId('settings-usage-empty')).toBeInTheDocument();
-    expect(screen.queryByTestId('settings-usage-reset-filters')).toBeNull();
+    expect(screen.getByTestId('usage-section-empty')).toBeInTheDocument();
+    expect(screen.queryByTestId('usage-section-reset-filters')).toBeNull();
 
-    // 2. 加载骨架态
     rerender(
-      <SettingsUsageRedesign
-        report={createEmptySettingsUsageReport('30d')}
+      <UsageSection
+        report={createEmptyUsageSectionReport('30d')}
         bots={TEST_BOTS}
         loading
       />,
     );
-    expect(screen.getByTestId('settings-usage-loading')).toBeInTheDocument();
+    expect(screen.getByTestId('usage-section-loading')).toBeInTheDocument();
 
-    // 3. 报错重试态：页头隐藏旧会话数（仅保留时间窗）且按钮为简短「重试」
     rerender(
-      <SettingsUsageRedesign
+      <UsageSection
         report={buildTestReport('30d')}
         bots={TEST_BOTS}
         error="GET /v1/usage returned 503"
         onRetry={onRetry}
       />,
     );
-    expect(screen.getByTestId('settings-usage-subtitle')).toHaveTextContent(
+    expect(screen.getByTestId('usage-section-subtitle')).toHaveTextContent(
       '最近 30 天',
     );
-    expect(screen.getByTestId('settings-usage-subtitle')).not.toHaveTextContent(
+    expect(screen.getByTestId('usage-section-subtitle')).not.toHaveTextContent(
       '48',
     );
     expect(screen.getByRole('alert')).toHaveTextContent(
       'GET /v1/usage returned 503',
     );
-    const retryBtn = screen.getByTestId('settings-usage-retry');
+    const retryBtn = screen.getByTestId('usage-section-retry');
     expect(retryBtn).toHaveTextContent('重试');
     await user.click(retryBtn);
     expect(onRetry).toHaveBeenCalledTimes(1);
   });
 
-  it('maintains symmetric useNativeBrowserOcclusion counts across all three dropdowns on open, close, and unmount', async () => {
+  it('maintains symmetric useNativeBrowserOcclusion counts across filter dropdowns on open, close, and unmount', async () => {
     const user = userEvent.setup();
     const report = buildTestReport('30d');
 
-    // 1. Bot 筛选与引擎筛选 DropdownMenu
-    const first = render(
-      <SettingsUsageRedesign report={report} bots={TEST_BOTS} />,
-    );
+    const rendered = render(<UsageSection report={report} bots={TEST_BOTS} />);
     expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
 
-    await user.click(screen.getByTestId('settings-usage-bot-filter'));
+    await user.click(screen.getByTestId('usage-section-bot-filter'));
     expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
     await user.keyboard('{Escape}');
     expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
 
-    await user.click(screen.getByTestId('settings-usage-harness-filter'));
+    await user.click(screen.getByTestId('usage-section-harness-filter'));
     expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
-    // 打开状态下卸载组件必须对称归零
-    first.unmount();
-    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
-
-    // 2. SettingsUsageShell 窄屏分区 DropdownMenu + macOS 红绿灯安全区与动态图标
-    const second = render(
-      <SettingsUsageShell
-        simulateMacTrafficLights
-        usageProps={{ report, bots: TEST_BOTS }}
-      />,
-    );
-    const compactNav = screen.getByTestId('settings-usage-compact-nav');
-    expect(compactNav).toHaveAttribute('data-mac-traffic-lights', 'true');
-    expect(compactNav.className).toContain('app-drag-region');
-    expect(compactNav.className).toContain('pl-[76px]');
-
-    const sectionTrigger = screen.getByTestId(
-      'settings-usage-compact-section-trigger',
-    );
-    expect(sectionTrigger).toHaveAttribute('data-active-section', 'usage');
-    await user.click(sectionTrigger);
-    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
-    await user.click(await screen.findByRole('menuitem', { name: '通用' }));
-    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
-    expect(
-      screen.getByTestId('settings-usage-compact-section-trigger'),
-    ).toHaveAttribute('data-active-section', 'general');
-
-    // 再次打开并在打开态卸载，遮挡计数必须归零
-    await user.click(
-      screen.getByTestId('settings-usage-compact-section-trigger'),
-    );
-    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
-    second.unmount();
+    rendered.unmount();
     expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
   });
 
   it('sanitizes dirty NaN/Infinity/negative report fields and displays — when cache denominator is 0', () => {
-    const dirtyReport: SettingsUsageReport = {
+    const dirtyReport: UsageSectionReport = {
       ...buildTestReport('30d'),
       totalSessions: Number.NaN,
       totalRuns: -5,
@@ -550,55 +492,31 @@ describe('SettingsUsageRedesign (jsdom component tests)', () => {
     };
 
     const { container } = render(
-      <SettingsUsageRedesign report={dirtyReport} bots={TEST_BOTS} />,
+      <UsageSection report={dirtyReport} bots={TEST_BOTS} />,
     );
     expect(container.textContent).not.toContain('NaN');
     expect(container.textContent).not.toContain('Infinity');
-    expect(screen.getByTestId('settings-usage-kpi-cost')).toHaveTextContent(
+    expect(screen.getByTestId('usage-section-kpi-cost')).toHaveTextContent(
       '$0.00',
     );
-    expect(screen.getByTestId('settings-usage-kpi-sessions')).toHaveTextContent(
+    expect(screen.getByTestId('usage-section-kpi-sessions')).toHaveTextContent(
       '0',
     );
-    expect(screen.getByTestId('settings-usage-kpi-cache')).toHaveTextContent(
+    expect(screen.getByTestId('usage-section-kpi-cache')).toHaveTextContent(
       '—',
     );
   });
 
-  it('renders SettingsUsageShell with RedesignSettingsNav and zero leaked Chinese under English locale', async () => {
-    const user = userEvent.setup();
-    const report = buildTestReport('30d');
-
+  it('renders zero leaked Chinese under English locale', () => {
     const { container } = render(
       <RedesignLocaleContext.Provider value="en">
-        <SettingsUsageShell
-          simulateMacTrafficLights={false}
-          usageProps={{
-            report,
-            bots: TEST_BOTS,
-          }}
-        />
+        <UsageSection report={buildTestReport('30d')} bots={TEST_BOTS} />
       </RedesignLocaleContext.Provider>,
     );
 
-    // 英文模式下整棵 DOM 文本零漏中文
     expect(container.textContent).not.toMatch(CJK_RE);
     expect(
       screen.getByRole('heading', { level: 1, name: 'Usage' }),
     ).toBeInTheDocument();
-    expect(screen.getByTestId('redesign-settings-item-usage')).toHaveAttribute(
-      'aria-current',
-      'page',
-    );
-
-    // 在设置目录点击其他分区可平滑切换并支持一键返回用量页
-    await user.click(screen.getByTestId('redesign-settings-item-general'));
-    expect(
-      screen.getByTestId('settings-usage-other-tab-panel'),
-    ).toBeInTheDocument();
-    expect(container.textContent).not.toMatch(CJK_RE);
-
-    await user.click(screen.getByRole('button', { name: 'Back to Usage' }));
-    expect(screen.getByTestId('settings-usage-redesign')).toBeInTheDocument();
   });
 });

@@ -1,20 +1,20 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 
+import type {
+  UsageHeatmapCell,
+  UsageSectionActivityCalendar,
+} from './usage-section-types';
 import {
   formatTokenCount,
   formatUsd,
   sanitizeNonNegativeInt,
-} from './settings-usage-helpers';
-import type {
-  SettingsUsageActivityCalendar,
-  SettingsUsageHeatmapCell,
-} from './settings-usage-types';
+} from './usage-view-helpers';
 
 import { useRedesignI18n } from '@/components/layouts/redesign';
 import { cn } from '@/utils/cn';
 
-export interface SettingsUsageActivityCardProps {
-  readonly calendar: SettingsUsageActivityCalendar;
+export interface UsageHeatmapProps {
+  readonly calendar: UsageSectionActivityCalendar;
 }
 
 const MONTHS_EN = [
@@ -50,7 +50,7 @@ const MONTHS_ZH = [
 /** 单元格步距（px）：`10px` 格宽 + `3px` 间隙 = `13px`，用于月份刻度与热力列精确对齐。 */
 const CELL_PITCH_PX = 13;
 
-function heatmapCellStyle(level: SettingsUsageHeatmapCell['level']): {
+function heatmapCellStyle(level: UsageHeatmapCell['level']): {
   backgroundColor: string;
   boxShadow?: string;
 } {
@@ -83,19 +83,17 @@ function heatmapCellStyle(level: SettingsUsageHeatmapCell['level']): {
 }
 
 /**
- * 第 4 层左卡：44 周（308 天）活跃度热力图。
+ * 44 周（308 天）活跃度热力图卡片。
  *
- * 暗色防融边不变量：
+ * 视觉与交互不变量：
  * - `level 0` 空格在 `--paper-inset` 卡片内使用独立混合背景与 `1px` 内描边，杜绝暗色融边；
- * - 窄屏下横向容器自带 `overflow-x-auto` 并默认滚动至最新右端，绝不引起整页横向滚动条；
+ * - 左侧星期纵轴独立固定于横向滚动容器之外，右滚至最新日期时常驻清晰可见；
+ * - 窄屏下横向容器自带 `overflow-x-auto` 并默认滚动至最新右端，不引发整页横向滚动条；
  * - 支持悬停与键盘聚焦逐日读取精确日期、会话数、Token 与估算费用。
  */
-export function SettingsUsageActivityCard({
-  calendar,
-}: SettingsUsageActivityCardProps) {
+export function UsageHeatmap({ calendar }: UsageHeatmapProps) {
   const { locale, t, pick } = useRedesignI18n();
-  const [hoveredCell, setHoveredCell] =
-    useState<SettingsUsageHeatmapCell | null>(null);
+  const [hoveredCell, setHoveredCell] = useState<UsageHeatmapCell | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -107,7 +105,7 @@ export function SettingsUsageActivityCard({
   }, [calendar.weeks]);
 
   const columns = useMemo(() => {
-    const cols: SettingsUsageHeatmapCell[][] = [];
+    const cols: UsageHeatmapCell[][] = [];
     for (let w = 0; w < calendar.weeks; w += 1) {
       cols.push(calendar.cells.slice(w * 7, w * 7 + 7));
     }
@@ -143,18 +141,18 @@ export function SettingsUsageActivityCard({
   return (
     <section
       aria-label={t('usage.activityTitle')}
-      data-testid="settings-usage-activity-card"
-      className="flex min-w-0 flex-col rounded-[11px] border border-[var(--usage-inset-border)] bg-paper-inset px-[15px] py-[13px]"
+      data-testid="usage-heatmap-card"
+      className="flex min-w-0 flex-col rounded-[var(--radius-lg)] border border-[var(--usage-inset-border)] bg-paper-inset px-[15px] py-[13px]"
     >
       <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-baseline gap-2">
-          <h2 className="text-[12.5px] font-semibold text-foreground">
+          <h2 className="text-sm font-semibold text-foreground">
             {t('usage.activityTitle')}
           </h2>
           {hoveredCell ? (
             <span
-              data-testid="settings-usage-heatmap-readout"
-              className="truncate font-mono text-[11px] text-muted-foreground tabular-nums"
+              data-testid="usage-heatmap-readout"
+              className="truncate font-mono text-2xs text-muted-foreground tabular-nums"
             >
               {hoveredCell.date}
               {' · '}
@@ -164,7 +162,7 @@ export function SettingsUsageActivityCard({
                 : t('usage.activityEmptyDay')}
             </span>
           ) : (
-            <span className="truncate font-mono text-[11px] text-muted-foreground tabular-nums">
+            <span className="truncate font-mono text-2xs text-muted-foreground tabular-nums">
               {t('usage.activitySummary', {
                 days: sanitizeNonNegativeInt(calendar.activeDays),
                 streak: sanitizeNonNegativeInt(calendar.currentStreak),
@@ -175,7 +173,7 @@ export function SettingsUsageActivityCard({
 
         <div
           aria-hidden="true"
-          className="flex shrink-0 items-center gap-1 text-[10.5px] text-muted-foreground"
+          className="flex shrink-0 items-center gap-1 text-2xs text-muted-foreground"
         >
           <span>{t('usage.activityLess')}</span>
           <span className="inline-flex items-center gap-[3px]">
@@ -183,7 +181,7 @@ export function SettingsUsageActivityCard({
               <span
                 key={lvl}
                 style={heatmapCellStyle(lvl)}
-                className="size-[9px] rounded-[2px]"
+                className="size-[9px] rounded-[calc(var(--radius-xs)*0.4)]"
               />
             ))}
           </span>
@@ -192,7 +190,7 @@ export function SettingsUsageActivityCard({
       </div>
 
       {columns.length === 0 ? (
-        <p className="py-6 text-center text-[12px] text-muted-foreground">
+        <p className="py-6 text-center text-xs text-muted-foreground">
           {pick({ zh: '暂无活跃度记录', en: 'No activity recorded yet' })}
         </p>
       ) : (
@@ -200,11 +198,11 @@ export function SettingsUsageActivityCard({
           {/* 固定左侧星期纵轴（独立于横向滚动容器，右滚至最新日期时常驻清晰可见） */}
           <div
             aria-hidden="true"
-            data-testid="settings-usage-heatmap-weekdays"
-            className="flex w-6 shrink-0 flex-col gap-1.5"
+            data-testid="usage-heatmap-weekdays"
+            className="flex w-7 shrink-0 flex-col gap-1.5"
           >
             <div className="h-3.5" />
-            <div className="grid grid-rows-7 gap-[3px] text-right text-[9.5px] leading-[10px] text-muted-foreground">
+            <div className="grid grid-rows-7 gap-[3px] text-right text-2xs leading-[10px] text-muted-foreground">
               {weekdayLabels.map((label, idx) => (
                 <span key={idx} className="h-[10px] leading-[10px]">
                   {label}
@@ -216,7 +214,7 @@ export function SettingsUsageActivityCard({
           {/* 独立横向滚动区：仅承载月份刻度轴与 44 周热力网格 */}
           <div
             ref={scrollContainerRef}
-            data-testid="settings-usage-heatmap-scroll"
+            data-testid="usage-heatmap-scroll"
             className="min-w-0 flex-1 overflow-x-auto pb-1"
           >
             <div className="inline-flex flex-col gap-1.5">
@@ -225,7 +223,7 @@ export function SettingsUsageActivityCard({
                 style={{
                   width: `${Math.max(columns.length * CELL_PITCH_PX, 120)}px`,
                 }}
-                className="relative h-3.5 text-[10.5px] text-muted-foreground"
+                className="relative h-3.5 text-2xs text-muted-foreground"
               >
                 {monthLabels.map((item) => (
                   <span
@@ -287,7 +285,7 @@ export function SettingsUsageActivityCard({
                           }}
                           style={heatmapCellStyle(cell.level)}
                           className={cn(
-                            'size-[10px] rounded-[2px] outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-paper-inset',
+                            'size-[10px] rounded-[calc(var(--radius-xs)*0.4)] outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-paper-inset',
                             isHovered && 'ring-1 ring-foreground/60',
                           )}
                         />
