@@ -1,30 +1,59 @@
-import { useParams } from 'react-router';
+import { useCallback } from 'react';
+import { Navigate, useParams, useSearchParams } from 'react-router';
 
-import { Skeleton } from '@/components/ui/skeleton';
-import { useBotDetail, useSessions } from '@/features/connection';
-import { NewSessionView, SessionView } from '@/features/session';
+import { paths } from '@/config/paths';
+import {
+  LiveBotOverviewPage,
+  parseBotOverviewTab,
+  type BotOverviewTab,
+} from '@/features/sessions';
+import { navigateWithViewTransition } from '@/lib/navigation';
 
+/** 单 Bot 概览页（`/b/:botId`，支持 `?tab=chats|items|about` 双向查询参数同步）。 */
 export default function BotRoute() {
   const { botId = '' } = useParams();
-  const botQuery = useBotDetail(botId || null);
-  const sessionsQuery = useSessions(
-    botId ? { bot_id: botId, session_kind: 'home', limit: 5 } : {},
-  );
-  const sessionId =
-    botQuery.data?.home_session_id ??
-    sessionsQuery.sessions.find((s) => s.bot_id === botId)?.id ??
-    null;
+  const [searchParams, setSearchParams] = useSearchParams();
+  const activeTab = parseBotOverviewTab(searchParams.get('tab'));
 
-  if (sessionId) {
-    return <SessionView key={sessionId} sessionId={sessionId} />;
+  const handleTabChange = useCallback(
+    (nextTab: BotOverviewTab) => {
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          if (nextTab === 'chats') {
+            next.delete('tab');
+          } else {
+            next.set('tab', nextTab);
+          }
+          return next;
+        },
+        { replace: true },
+      );
+    },
+    [setSearchParams],
+  );
+
+  const handleOpenSession = useCallback((sessionId: string) => {
+    navigateWithViewTransition(paths.session.getHref(sessionId));
+  }, []);
+
+  const handleBotDeleted = useCallback(() => {
+    navigateWithViewTransition(paths.root.getHref(), { replace: true });
+  }, []);
+
+  if (!botId) {
+    return <Navigate to={paths.root.getHref()} replace />;
   }
-  if (botQuery.isPending || sessionsQuery.isPending) {
-    return (
-      <div className="grid content-start gap-2.5 p-6" aria-busy="true">
-        <Skeleton className="h-5 w-44 animate-shimmer bg-muted" />
-        <Skeleton className="h-4 w-72 animate-shimmer bg-muted" />
-      </div>
-    );
-  }
-  return <NewSessionView />;
+
+  return (
+    <div className="flex h-full min-h-0 flex-1 flex-col overflow-y-auto bg-floor">
+      <LiveBotOverviewPage
+        botId={botId}
+        activeTab={activeTab}
+        onTabChange={handleTabChange}
+        onOpenSession={handleOpenSession}
+        onBotDeleted={handleBotDeleted}
+      />
+    </div>
+  );
 }

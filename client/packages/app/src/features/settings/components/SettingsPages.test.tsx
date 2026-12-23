@@ -617,11 +617,21 @@ describe('SettingsPage (C29 + C30)', () => {
     });
     first.unmount();
 
-    // Orca-aligned keymap: right-panel = Cmd/Ctrl+L, split-pane = Cmd/Ctrl+\ (zero collision)
-    expect(SHORTCUTS['app.right-panel'].chord.key).toBe('l');
+    // Global zoom and split-pane keymaps have zero collision
+    expect(SHORTCUTS['app.zoom-all-bots'].chord).toEqual({
+      key: 'h',
+      shift: true,
+    });
+    expect(SHORTCUTS['app.zoom-bot-overview'].chord).toEqual({
+      key: 'l',
+      shift: true,
+    });
     expect(SHORTCUTS['app.split-pane'].chord.key).toBe('\\');
-    expect(shortcutText('app.right-panel')).not.toBe(
+    expect(shortcutText('app.zoom-bot-overview')).not.toBe(
       shortcutText('app.split-pane'),
+    );
+    expect(shortcutText('app.zoom-all-bots')).not.toBe(
+      shortcutText('app.zoom-bot-overview'),
     );
 
     getPrefsActions().setSendKeyMode('cmd-enter');
@@ -630,6 +640,14 @@ describe('SettingsPage (C29 + C30)', () => {
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getAllByText('新会话')).toHaveLength(1);
     expect(within(dialog).getByText('插入换行')).toBeInTheDocument();
+    expect(within(dialog).getByText('前往所有 Bot 画布')).toBeInTheDocument();
+    expect(within(dialog).getByText('前往当前 Bot 概览')).toBeInTheDocument();
+    expect(
+      within(dialog).getByText('向上变焦（会话 → Bot → 所有 Bot）'),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByText('向下变焦（所有 Bot → Bot → 会话）'),
+    ).toBeInTheDocument();
     expect(within(dialog).getByText('后退上一视图')).toBeInTheDocument();
     expect(within(dialog).getByText('前进下一视图')).toBeInTheDocument();
     expect(

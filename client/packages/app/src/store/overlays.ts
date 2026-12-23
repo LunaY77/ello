@@ -31,7 +31,7 @@ export const SETTINGS_TABS = [
 ] as const;
 export type SettingsTab = (typeof SETTINGS_TABS)[number];
 
-/** 跨面板的浏览器跳转或批注编辑定位请求（由左侧批注 Popover 触发，由右侧 WorkspacePanel / BrowserTab 消费）。 */
+/** 跨面板的浏览器跳转或批注编辑定位请求（由对话流批注 Popover 触发，由分屏 BrowserTab 消费）。 */
 export type BrowserNavRequest =
   | { kind: 'navigate'; url: string; nonce: number }
   | { kind: 'focus-comment'; url: string; commentId: string; nonce: number };

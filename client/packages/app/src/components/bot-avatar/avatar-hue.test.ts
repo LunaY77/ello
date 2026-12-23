@@ -173,10 +173,12 @@ describe('avatar-hue preset table & offscreen canvas extraction', () => {
     expect(hashAvatarRef(dataUrl)).not.toBe(hashAvatarRef(`${dataUrl}=`));
 
     const totalInserts = MAX_AVATAR_HUE_CACHE_SIZE + 12;
-    const firstKeyUrl = 'data:image/png;base64,evict-candidate-0';
+    const makeSampleDataUrl = (tag: string) =>
+      `data:image/png;base64,${Buffer.from(tag).toString('base64')}`;
+    const firstKeyUrl = makeSampleDataUrl('evict-candidate-0');
     for (let i = 0; i < totalInserts; i += 1) {
       const url =
-        i === 0 ? firstKeyUrl : `data:image/png;base64,evict-candidate-${i}`;
+        i === 0 ? firstKeyUrl : makeSampleDataUrl(`evict-candidate-${i}`);
       await resolveAvatarHue(url, undefined, {
         sampleImagePixels: () => Promise.resolve(solidRgba(120, 70, 230)),
       });
@@ -186,33 +188,31 @@ describe('avatar-hue preset table & offscreen canvas extraction', () => {
     expect(getAvatarHueSync(firstKeyUrl)).toBeNull();
     expect(
       getAvatarHueSync(
-        `data:image/png;base64,evict-candidate-${totalInserts - 1}`,
+        makeSampleDataUrl(`evict-candidate-${totalInserts - 1}`),
       ),
     ).not.toBeNull();
 
     // 验证 LRU 访问刷新：填满缓存后触碰最旧项，再插入新项应淘汰次旧项而保留被刷新的项
     clearAvatarHueCache();
     for (let i = 0; i < MAX_AVATAR_HUE_CACHE_SIZE; i += 1) {
-      await resolveAvatarHue(`data:image/png;base64,lru-item-${i}`, undefined, {
+      await resolveAvatarHue(makeSampleDataUrl(`lru-item-${i}`), undefined, {
         sampleImagePixels: () => Promise.resolve(solidRgba(26, 168, 106)),
       });
     }
     expect(getAvatarHueCacheSize()).toBe(MAX_AVATAR_HUE_CACHE_SIZE);
     // 访问 lru-item-0 将其刷新为 MRU，此时 lru-item-1 成为最旧条目
-    expect(getAvatarHueSync('data:image/png;base64,lru-item-0')).not.toBeNull();
-    await resolveAvatarHue('data:image/png;base64,lru-item-new', undefined, {
+    expect(getAvatarHueSync(makeSampleDataUrl('lru-item-0'))).not.toBeNull();
+    await resolveAvatarHue(makeSampleDataUrl('lru-item-new'), undefined, {
       sampleImagePixels: () => Promise.resolve(solidRgba(22, 152, 224)),
     });
     expect(getAvatarHueCacheSize()).toBe(MAX_AVATAR_HUE_CACHE_SIZE);
-    expect(getAvatarHueSync('data:image/png;base64,lru-item-0')).not.toBeNull();
-    expect(getAvatarHueSync('data:image/png;base64,lru-item-1')).toBeNull();
-    expect(
-      getAvatarHueSync('data:image/png;base64,lru-item-new'),
-    ).not.toBeNull();
+    expect(getAvatarHueSync(makeSampleDataUrl('lru-item-0'))).not.toBeNull();
+    expect(getAvatarHueSync(makeSampleDataUrl('lru-item-1'))).toBeNull();
+    expect(getAvatarHueSync(makeSampleDataUrl('lru-item-new'))).not.toBeNull();
   });
 
   it('does not leak in-flight entries on synchronous sampler throws or clearAvatarHueCache() races', async () => {
-    const syncThrowUrl = 'data:image/png;base64,sync-throw-avatar';
+    const syncThrowUrl = `data:image/png;base64,${Buffer.from('sync-throw-avatar').toString('base64')}`;
     const syncThrowSampler = vi.fn(() => {
       throw new Error('synchronous boom');
     });
@@ -233,7 +233,7 @@ describe('avatar-hue preset table & offscreen canvas extraction', () => {
 
     // 验证 clearAvatarHueCache() 与在途提取并发：旧提取不得回写陈旧值或误删新提取句柄
     clearAvatarHueCache();
-    const raceUrl = 'data:image/png;base64,clear-race-avatar';
+    const raceUrl = `data:image/png;base64,${Buffer.from('clear-race-avatar').toString('base64')}`;
     let resolveOld: ((pixels: Uint8ClampedArray) => void) | undefined;
     let resolveNew: ((pixels: Uint8ClampedArray) => void) | undefined;
     const oldPromise = resolveAvatarHue(raceUrl, undefined, {
@@ -337,7 +337,7 @@ describe('avatar-hue preset table & offscreen canvas extraction', () => {
     vi.stubGlobal('OffscreenCanvas', TaintedOffscreenCanvas);
 
     const browserCorsResult = await resolveAvatarHue(
-      'http://untrusted.example.com/avatar.jpg',
+      'https://untrusted.example.com/avatar.jpg',
     );
     expect(observedCrossOrigin).toBe('anonymous');
     expect(browserCorsResult).toEqual(NEUTRAL_AVATAR_HUE);
@@ -365,7 +365,7 @@ describe('avatar-hue preset table & offscreen canvas extraction', () => {
       },
     });
     const htmlCanvasResult = await resolveAvatarHue(
-      'data:image/png;base64,html-canvas-fallback',
+      `data:image/png;base64,${Buffer.from('html-canvas-fallback').toString('base64')}`,
     );
     expect(circularDiff(htmlCanvasResult.hue, 156)).toBeLessThan(10);
     expect(htmlCanvases).toHaveLength(1);
@@ -386,7 +386,7 @@ describe('avatar-hue preset table & offscreen canvas extraction', () => {
     vi.stubGlobal('Image', FailingImage);
 
     const corruptResult = await resolveAvatarHue(
-      'data:image/png;base64,not-valid-image',
+      `data:image/png;base64,${Buffer.from('not-valid-image').toString('base64')}`,
     );
     expect(corruptResult).toEqual(NEUTRAL_AVATAR_HUE);
   });

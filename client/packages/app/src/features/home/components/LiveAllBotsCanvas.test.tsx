@@ -23,7 +23,6 @@ import { LiveAllBotsCanvas } from './LiveAllBotsCanvas';
 import { useConnection } from '@/features/connection';
 import type { WorkItemView } from '@/lib/api';
 import { registerNavigator } from '@/lib/navigation';
-import { isMac } from '@/lib/platform';
 import { getOverlaysState, resetOverlaysState } from '@/store/overlays';
 import {
   getPrefsActions,
@@ -224,7 +223,7 @@ describe('LiveAllBotsCanvas', () => {
     expect(deck?.queueOrder).toEqual(['witem_oldest', 'witem_newer']);
   });
 
-  it('navigates to /b/:botId and /s/:sessionId, triggers openCreateBot, and supports Cmd/Ctrl+Arrow focus stepping', async () => {
+  it('navigates to /b/:botId and /s/:sessionId, triggers openCreateBot, and supports unmodified Arrow and j/k focus stepping', async () => {
     const user = userEvent.setup();
     const backend = createConfiguredBackend();
     const shell = createTestShell(backend);
@@ -264,10 +263,10 @@ describe('LiveAllBotsCanvas', () => {
         `/s/${encodeURIComponent(expectedSessionId)}`,
       );
 
-      // ⌘↓（非 macOS 为 Alt+↓）聚焦首个可见 Bot，Enter 进入对应 Bot 页
-      const modInit = isMac() ? { metaKey: true } : { altKey: true };
+      // 无修饰键 ↓（或 j）聚焦首个可见 Bot，Enter 进入对应 Bot 页
+      (document.activeElement as HTMLElement | null)?.blur();
       await act(async () => {
-        fireEvent.keyDown(window, { key: 'ArrowDown', ...modInit });
+        fireEvent.keyDown(window, { key: 'ArrowDown' });
         await Promise.resolve();
       });
 
@@ -521,39 +520,35 @@ describe('LiveAllBotsCanvas', () => {
     expect(zeroState.textContent).not.toMatch(CJK_RE);
   });
 
-  it('uses Cmd+Arrow on macOS and Alt+Arrow on non-macOS (never Ctrl+Arrow), and guards editable targets, menus, alertdialogs, repeat, and IME keyCode 229', async () => {
+  it('roams focus strictly with unmodified ArrowUp/ArrowDown and j/k (never modified arrows reserved for global zoom) and guards editable targets, menus, alertdialogs, repeat, and IME keyCode 229', async () => {
     const user = userEvent.setup();
-    const uaSpy = vi.spyOn(navigator, 'userAgent', 'get');
-    const setDesktopPlatform = (platform: 'darwin' | 'win32') => {
-      uaSpy.mockReturnValue(
-        platform === 'darwin'
-          ? 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)'
-          : 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
-      );
-    };
-
-    // 1. 非 macOS（win32）：显示 Alt+↑/Alt+↓；Ctrl+↓ 不触发，Alt+↓ 触发，repeat/IME/输入框/菜单/alertdialog 均拦截
-    setDesktopPlatform('win32');
-    const winBackend = createConfiguredBackend();
+    const backend = createConfiguredBackend();
     const onOpenBot = vi.fn();
-    const { unmount } = renderWithProviders(
+    renderWithProviders(
       <div>
         <LiveAllBotsCanvas onOpenBot={onOpenBot} />
         <textarea data-testid="external-textarea" />
         <div data-testid="external-xterm" className="xterm" tabIndex={0} />
       </div>,
-      { shell: createTestShell(winBackend) },
+      { shell: createTestShell(backend) },
     );
 
     await screen.findByTestId('all-bots-folder-bfld_eng');
     const hint = screen.getByTestId('live-all-bots-focus-hint');
-    expect(hint.textContent).toContain('Alt+↑');
-    expect(hint.textContent).toContain('Alt+↓');
+    expect(hint.textContent).toContain('↑');
+    expect(hint.textContent).toContain('↓');
+    expect(hint.textContent).not.toContain('⌘');
+    expect(hint.textContent).not.toContain('Alt');
     expect(hint.textContent).not.toContain('Ctrl');
 
-    // Ctrl+↓ 在非 macOS 严禁抢占触发
+    // 带任意修饰键（⌘/Alt/Ctrl/Shift）的方向键归属全局变焦，严禁触发画布焦点漫游
     await act(async () => {
+      fireEvent.keyDown(window, { key: 'ArrowDown', metaKey: true });
+      fireEvent.keyDown(window, { key: 'ArrowUp', metaKey: true });
+      fireEvent.keyDown(window, { key: 'ArrowDown', altKey: true });
+      fireEvent.keyDown(window, { key: 'ArrowUp', altKey: true });
       fireEvent.keyDown(window, { key: 'ArrowDown', ctrlKey: true });
+      fireEvent.keyDown(window, { key: 'j', metaKey: true });
       await Promise.resolve();
     });
     expect(
@@ -562,32 +557,22 @@ describe('LiveAllBotsCanvas', () => {
 
     // repeat: true 与 IME（isComposing / keyCode: 229）均被拦截
     await act(async () => {
-      fireEvent.keyDown(window, {
-        key: 'ArrowDown',
-        altKey: true,
-        repeat: true,
-      });
-      fireEvent.keyDown(window, {
-        key: 'ArrowDown',
-        altKey: true,
-        isComposing: true,
-      });
-      fireEvent.keyDown(window, {
-        key: 'ArrowDown',
-        altKey: true,
-        keyCode: 229,
-      });
+      fireEvent.keyDown(window, { key: 'ArrowDown', repeat: true });
+      fireEvent.keyDown(window, { key: 'ArrowDown', isComposing: true });
+      fireEvent.keyDown(window, { key: 'ArrowDown', keyCode: 229 });
+      fireEvent.keyDown(window, { key: 'j', keyCode: 229 });
       await Promise.resolve();
     });
     expect(
       screen.queryByTestId('live-all-bots-enter-focused-btn'),
     ).not.toBeInTheDocument();
 
-    // 在搜索输入框、textarea 与 .xterm 终端内按下 Alt+↓ 均不被劫持
+    // 在搜索输入框、textarea 与 .xterm 终端内按下 ↓ / j 均不被劫持
     const searchInput = screen.getByTestId('live-all-bots-search');
     searchInput.focus();
     await act(async () => {
-      fireEvent.keyDown(searchInput, { key: 'ArrowDown', altKey: true });
+      fireEvent.keyDown(searchInput, { key: 'ArrowDown' });
+      fireEvent.keyDown(searchInput, { key: 'j' });
       await Promise.resolve();
     });
     expect(
@@ -597,7 +582,8 @@ describe('LiveAllBotsCanvas', () => {
     const textarea = screen.getByTestId('external-textarea');
     textarea.focus();
     await act(async () => {
-      fireEvent.keyDown(textarea, { key: 'ArrowDown', altKey: true });
+      fireEvent.keyDown(textarea, { key: 'ArrowDown' });
+      fireEvent.keyDown(textarea, { key: 'k' });
       await Promise.resolve();
     });
     expect(
@@ -607,19 +593,21 @@ describe('LiveAllBotsCanvas', () => {
     const xtermEl = screen.getByTestId('external-xterm');
     xtermEl.focus();
     await act(async () => {
-      fireEvent.keyDown(xtermEl, { key: 'ArrowDown', altKey: true });
+      fireEvent.keyDown(xtermEl, { key: 'ArrowDown' });
+      fireEvent.keyDown(xtermEl, { key: 'j' });
       await Promise.resolve();
     });
     expect(
       screen.queryByTestId('live-all-bots-enter-focused-btn'),
     ).not.toBeInTheDocument();
 
-    // 打开下拉菜单（[role="menu"] + nativeBrowserOccludedCount > 0）时拦截 Alt+↓
+    // 打开下拉菜单（[role="menu"] + nativeBrowserOccludedCount > 0）时拦截 ↓ / j
     xtermEl.blur();
     await user.click(screen.getByTestId('all-bots-folder-menu-bfld_eng'));
     expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
     await act(async () => {
-      fireEvent.keyDown(window, { key: 'ArrowDown', altKey: true });
+      fireEvent.keyDown(window, { key: 'ArrowDown' });
+      fireEvent.keyDown(window, { key: 'j' });
       await Promise.resolve();
     });
     expect(
@@ -628,13 +616,13 @@ describe('LiveAllBotsCanvas', () => {
     await user.keyboard('{Escape}');
     expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
 
-    // 外部 [role="alertdialog"] 打开时拦截 Alt+↓
+    // 外部 [role="alertdialog"] 打开时拦截 ↓ / j
     const alertDialog = document.createElement('div');
     alertDialog.setAttribute('role', 'alertdialog');
     document.body.appendChild(alertDialog);
     try {
       await act(async () => {
-        fireEvent.keyDown(window, { key: 'ArrowDown', altKey: true });
+        fireEvent.keyDown(window, { key: 'ArrowDown' });
         await Promise.resolve();
       });
       expect(
@@ -644,14 +632,40 @@ describe('LiveAllBotsCanvas', () => {
       alertDialog.remove();
     }
 
-    // 正常画布态按下 Alt+↓ 聚焦 Bot，Enter 进入对应 Bot
+    // 正常画布态按下 j / k / ↓ / ↑ 漫游焦点，Enter 进入对应 Bot
+    (document.activeElement as HTMLElement | null)?.blur();
     await act(async () => {
-      fireEvent.keyDown(window, { key: 'ArrowDown', altKey: true });
+      fireEvent.keyDown(window, { key: 'j' });
       await Promise.resolve();
     });
     expect(
       screen.getByTestId('live-all-bots-enter-focused-btn'),
     ).toBeInTheDocument();
+    const firstFocused = screen
+      .getAllByTestId(/^bot-swimlane-/)
+      .find((el) => el.getAttribute('data-focused') === 'true')
+      ?.getAttribute('data-bot-id');
+
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'ArrowDown' });
+      await Promise.resolve();
+    });
+    const secondFocused = screen
+      .getAllByTestId(/^bot-swimlane-/)
+      .find((el) => el.getAttribute('data-focused') === 'true')
+      ?.getAttribute('data-bot-id');
+    expect(secondFocused).toBeTruthy();
+    expect(secondFocused).not.toBe(firstFocused);
+
+    await act(async () => {
+      fireEvent.keyDown(window, { key: 'k' });
+      await Promise.resolve();
+    });
+    const backToFirst = screen
+      .getAllByTestId(/^bot-swimlane-/)
+      .find((el) => el.getAttribute('data-focused') === 'true')
+      ?.getAttribute('data-bot-id');
+    expect(backToFirst).toBe(firstFocused);
 
     // 带 repeat: true 的 Enter 不触发重复导航，正常 Enter 仅触发 1 次
     await act(async () => {
@@ -665,36 +679,7 @@ describe('LiveAllBotsCanvas', () => {
       await Promise.resolve();
     });
     expect(onOpenBot).toHaveBeenCalledTimes(1);
-
-    unmount();
-
-    // 2. macOS（darwin）：显示 ⌘↑ / ⌘↓；Alt+↓ 不触发，⌘↓ 触发
-    setDesktopPlatform('darwin');
-    const macBackend = createConfiguredBackend();
-    renderWithProviders(<LiveAllBotsCanvas />, {
-      shell: createTestShell(macBackend),
-    });
-
-    await screen.findByTestId('all-bots-folder-bfld_eng');
-    const macHint = screen.getByTestId('live-all-bots-focus-hint');
-    expect(macHint.textContent).toContain('⌘↑');
-    expect(macHint.textContent).toContain('⌘↓');
-
-    await act(async () => {
-      fireEvent.keyDown(window, { key: 'ArrowDown', altKey: true });
-      await Promise.resolve();
-    });
-    expect(
-      screen.queryByTestId('live-all-bots-enter-focused-btn'),
-    ).not.toBeInTheDocument();
-
-    await act(async () => {
-      fireEvent.keyDown(window, { key: 'ArrowDown', metaKey: true });
-      await Promise.resolve();
-    });
-    expect(
-      screen.getByTestId('live-all-bots-enter-focused-btn'),
-    ).toBeInTheDocument();
+    expect(onOpenBot).toHaveBeenCalledWith(firstFocused);
   });
 
   it('prevents double submission via synchronous ref locks and rolls back folder, member bots, and collapsed state on deleteFolder / moveBotToFolder failure', async () => {
@@ -921,10 +906,9 @@ describe('LiveAllBotsCanvas', () => {
 
     // 在 Host A 上填写搜索词、聚焦 Bot、打开新建文件夹弹窗并挂起在途 POST
     await user.type(screen.getByTestId('live-all-bots-search'), 'dev');
-    const modInit = isMac() ? { metaKey: true } : { altKey: true };
     (document.activeElement as HTMLElement | null)?.blur();
     await act(async () => {
-      fireEvent.keyDown(window, { key: 'ArrowDown', ...modInit });
+      fireEvent.keyDown(window, { key: 'ArrowDown' });
       await Promise.resolve();
     });
     expect(

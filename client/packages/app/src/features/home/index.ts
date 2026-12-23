@@ -37,7 +37,6 @@ export {
   type BotSwimlaneCardProps,
 } from './components/BotSwimlaneCard';
 export { CommandPaletteDialog } from './components/CommandPaletteDialog';
-export { HomeView, type HomeViewProps } from './components/HomeView';
 export {
   LiveAllBotsCanvas,
   type LiveAllBotsCanvasProps,

@@ -61,11 +61,12 @@ import { useI18n } from '@/hooks/use-i18n';
 import type { Bot, Project, Session, SessionPatchRequest } from '@/lib/api';
 import { copyText } from '@/lib/clipboard';
 import { describeError } from '@/lib/errors';
-import { getPrefsActions } from '@/store/prefs';
-import { getWorkbenchState, getWorkbenchActions } from '@/store/workbench';
+import {
+  botSpaceKey,
+  getWorkbenchActions,
+  getWorkbenchState,
+} from '@/store/workbench';
 import { cn } from '@/utils/cn';
-
-const AUTO_COLLAPSE_PANEL_WIDTH = 1600;
 
 export type SessionRowPatch = Omit<SessionPatchRequest, 'expected_revision'>;
 
@@ -231,27 +232,30 @@ export const SessionRow = memo(function SessionRow({
     });
   }, [handlePatch, muted, t]);
 
-  const handleSplit = useCallback(
-    (direction: 'right' | 'down') => {
-      const wb = getWorkbenchState();
-      if (
-        wb.split?.sessionId === session.id &&
-        wb.split.direction === direction
-      ) {
-        toast(t('session.alreadyOpen'));
-        return;
-      }
-      if (
-        direction === 'right' &&
-        typeof window !== 'undefined' &&
-        window.innerWidth < AUTO_COLLAPSE_PANEL_WIDTH
-      ) {
-        getPrefsActions().setRightPanelOpen(false);
-      }
-      getWorkbenchActions().setSplit({ sessionId: session.id, direction });
-    },
-    [session.id, t],
-  );
+  const handleSplit = useCallback(() => {
+    const targetBotId = session.bot_id;
+    if (!targetBotId) return;
+    const wb = getWorkbenchState();
+    const spaceKey = botSpaceKey(targetBotId);
+    const spaceV3 = wb.spacesV3ByKey[spaceKey];
+    const currentSessionKey = spaceV3?.activeSessionId ?? null;
+    const title = sessionDisplayTitle(session, t('nav.newChat'));
+    if (currentSessionKey && currentSessionKey !== session.id) {
+      getWorkbenchActions().openSessionCompareTab(
+        targetBotId,
+        currentSessionKey,
+        session.id,
+        title,
+      );
+      return;
+    }
+    getWorkbenchActions().openSessionTab({
+      botId: targetBotId,
+      sessionId: session.id,
+      title,
+      pane: 'secondary',
+    });
+  }, [session, t]);
 
   const handleToggleArchive = useCallback(() => {
     const nextArchived = !archived;
@@ -335,7 +339,7 @@ export const SessionRow = memo(function SessionRow({
           <SubContent className="w-40">
             <Item
               onSelect={() => {
-                handleSplit('right');
+                handleSplit();
               }}
             >
               <PanelRight />
@@ -343,7 +347,7 @@ export const SessionRow = memo(function SessionRow({
             </Item>
             <Item
               onSelect={() => {
-                handleSplit('down');
+                handleSplit();
               }}
             >
               <PanelBottom />

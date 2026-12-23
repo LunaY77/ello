@@ -1,20 +1,19 @@
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { PromptContextTab } from './PromptContextTab';
-import { SoulCard } from './SoulCard';
 
 import { paths } from '@/config/paths';
+import { LiveBotConfigView } from '@/features/bots';
 import { Composer, ContextPopover } from '@/features/session';
 import { registerNavigator } from '@/lib/navigation';
-import { getPrefsActions, getPrefsState } from '@/store/prefs';
+import { getPrefsActions } from '@/store/prefs';
 import {
   botSpaceKey,
   getWorkbenchActions,
   getWorkbenchState,
-  patchWorkbenchState,
   resetWorkbenchState,
 } from '@/store/workbench';
 import {
@@ -220,7 +219,7 @@ describe('PromptContextTab & dual entry points', () => {
     });
   });
 
-  it('treats MEMORY.md as a read-only auto-maintained index, guides to right-panel Memory tab, and preserves non-zero snapshot while streaming', async () => {
+  it('treats MEMORY.md as a read-only auto-maintained index, navigates to Bot config on link click, and preserves non-zero snapshot while streaming', async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
     const originalMemoryIndex = backend.memoryIndices[SEED_BOT_IDS.devLead];
@@ -231,8 +230,8 @@ describe('PromptContextTab & dual entry points', () => {
       context: { tokens: 24_000, prev_tokens: 24_000, window: 1_000_000 },
     });
     const shell = createTestShell(backend);
-    getPrefsActions().setRightPanelOpen(false);
-    getWorkbenchActions().setInspectorTab('home');
+    const navSpy = vi.fn();
+    const unregister = registerNavigator(navSpy);
 
     function StreamingHarness() {
       const [running, setRunning] = useState(false);
@@ -256,37 +255,43 @@ describe('PromptContextTab & dual entry points', () => {
       );
     }
 
-    renderWithProviders(<StreamingHarness />, { shell });
+    try {
+      renderWithProviders(<StreamingHarness />, { shell });
 
-    expect(await screen.findByTestId('prompt-context-total')).toHaveTextContent(
-      '24.0K',
-    );
+      expect(
+        await screen.findByTestId('prompt-context-total'),
+      ).toHaveTextContent('24.0K');
 
-    // Enter streaming state: retains non-zero total and disables compact button
-    await user.click(screen.getByTestId('toggle-streaming'));
-    expect(screen.getByTestId('prompt-context-total')).toHaveTextContent(
-      '24.0K',
-    );
-    expect(screen.getByTestId('prompt-context-compact-btn')).toBeDisabled();
+      // Enter streaming state: retains non-zero total and disables compact button
+      await user.click(screen.getByTestId('toggle-streaming'));
+      expect(screen.getByTestId('prompt-context-total')).toHaveTextContent(
+        '24.0K',
+      );
+      expect(screen.getByTestId('prompt-context-compact-btn')).toBeDisabled();
 
-    // MEMORY.md is strictly read-only (no hover/inline edit buttons) and links to right-panel Memory tab
-    expect(
-      screen.getByTestId('prompt-layer-memory-readonly-badge'),
-    ).toHaveTextContent('只读索引');
-    expect(screen.queryByTestId('prompt-layer-hover-edit-memory')).toBeNull();
+      // MEMORY.md is strictly read-only (no hover/inline edit buttons) and links to Bot config route
+      expect(
+        screen.getByTestId('prompt-layer-memory-readonly-badge'),
+      ).toHaveTextContent('只读索引');
+      expect(screen.queryByTestId('prompt-layer-hover-edit-memory')).toBeNull();
 
-    await user.click(screen.getByTestId('prompt-layer-toggle-memory'));
-    expect(screen.queryByTestId('prompt-layer-edit-memory')).toBeNull();
-    await user.click(screen.getByTestId('prompt-layer-open-memory-tab'));
+      await user.click(screen.getByTestId('prompt-layer-toggle-memory'));
+      expect(screen.queryByTestId('prompt-layer-edit-memory')).toBeNull();
+      await user.click(screen.getByTestId('prompt-layer-open-memory-tab'));
 
-    expect(getPrefsState().rightPanel.open).toBe(true);
-    expect(getWorkbenchState().inspectorTab).toBe('memory');
-    expect(backend.memoryIndices[SEED_BOT_IDS.devLead]).toBe(
-      originalMemoryIndex,
-    );
+      expect(navSpy).toHaveBeenCalledWith(
+        paths.bot.getHref(SEED_BOT_IDS.devLead, 'about'),
+        { replace: false, state: undefined },
+      );
+      expect(backend.memoryIndices[SEED_BOT_IDS.devLead]).toBe(
+        originalMemoryIndex,
+      );
+    } finally {
+      unregister();
+    }
   });
 
-  it('wires ContextPopover and SoulCard entry points to open/focus the right workbench context tab', async () => {
+  it('wires ContextPopover and openContextTab idempotently in the session split workbench', async () => {
     const user = userEvent.setup();
     const onOpenInspector = vi.fn();
     const backend = new FakeBackend();
@@ -294,17 +299,14 @@ describe('PromptContextTab & dual entry points', () => {
     if (!bot) throw new Error('expected default bot');
 
     renderWithProviders(
-      <div>
-        <ContextPopover
-          ctxTokens={18_400}
-          ctxPrevTokens={18_400}
-          ctxWindow={1_000_000}
-          running={false}
-          onOpenInspector={onOpenInspector}
-          defaultOpen
-        />
-        <SoulCard botId={bot.id} />
-      </div>,
+      <ContextPopover
+        ctxTokens={18_400}
+        ctxPrevTokens={18_400}
+        ctxWindow={1_000_000}
+        running={false}
+        onOpenInspector={onOpenInspector}
+        defaultOpen
+      />,
       { shell: createTestShell(backend) },
     );
 
@@ -315,14 +317,20 @@ describe('PromptContextTab & dual entry points', () => {
       expect(screen.queryByTestId('context-open-inspector')).toBeNull();
     });
 
-    // Entry 2: SoulCard opens right workbench tab idempotently
+    // Entry 2: openContextTab focuses split tab idempotently
     getWorkbenchActions().openSessionTab({
       botId: bot.id,
       sessionId: 'sess_active_9',
       title: '权限审查',
     });
-    await user.click(screen.getByTestId('soul-preview-prompt-btn'));
-    await user.click(screen.getByTestId('soul-preview-prompt-btn'));
+    getWorkbenchActions().openContextTab(bot.id, {
+      sessionId: 'sess_active_9',
+      title: '提示词与上下文',
+    });
+    getWorkbenchActions().openContextTab(bot.id, {
+      sessionId: 'sess_active_9',
+      title: '提示词与上下文',
+    });
 
     const layout = getWorkbenchState().spacesByKey[botSpaceKey(bot.id)];
     expect(layout?.secondary?.activeTabId).toBe(
@@ -381,7 +389,7 @@ describe('PromptContextTab & dual entry points', () => {
     }
   });
 
-  it('P1 #2 regression: saving SOUL.md in SoulCard live-syncs side-by-side PromptContextTab', async () => {
+  it('P1 #2 regression: saving SOUL.md in LiveBotConfigView live-syncs side-by-side PromptContextTab', async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
     const bot = backend.bots[0];
@@ -391,7 +399,6 @@ describe('PromptContextTab & dual entry points', () => {
       bot_id: bot.id,
       project_id: SEED_PROJECT_IDS.ello,
     });
-    patchWorkbenchState({ soulMode: 'read' });
 
     renderWithProviders(
       <div className="flex">
@@ -400,7 +407,7 @@ describe('PromptContextTab & dual entry points', () => {
           sessionId={session.id}
           initialExpandedIds={['soul']}
         />
-        <SoulCard botId={bot.id} />
+        <LiveBotConfigView botId={bot.id} />
       </div>,
       { shell: createTestShell(backend) },
     );
@@ -409,20 +416,16 @@ describe('PromptContextTab & dual entry points', () => {
       await screen.findByTestId('prompt-layer-content-soul'),
     ).toHaveTextContent(/开发负责人/);
 
-    const soulCard = screen.getByTestId('soul-card');
-    await user.click(within(soulCard).getByRole('button', { name: '编辑' }));
-    const soulEditor = within(soulCard).getByRole('textbox', {
-      name: 'SOUL.md',
-    });
+    await user.click(await screen.findByTestId('subnav-item-soul'));
+    await user.click(await screen.findByTestId('soul-mode-source'));
+    const soulEditor = await screen.findByTestId('soul-source-textarea');
     await user.clear(soulEditor);
-    await user.type(soulEditor, '# Edited From SoulCard Side-by-Side');
-    await user.click(
-      within(soulCard).getByRole('button', { name: '未保存 · 保存' }),
-    );
+    await user.type(soulEditor, '# Edited From BotConfig Side-by-Side');
+    await user.click(screen.getByTestId('soul-save-btn'));
 
     await waitFor(() => {
       expect(screen.getByTestId('prompt-layer-content-soul')).toHaveTextContent(
-        '# Edited From SoulCard Side-by-Side',
+        '# Edited From BotConfig Side-by-Side',
       );
     });
   });

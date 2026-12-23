@@ -14,8 +14,14 @@ import type {
   BrowserElementComment,
 } from '@/store/composer-drafts';
 import { getOverlaysState } from '@/store/overlays';
-import { getPrefsActions, getPrefsState } from '@/store/prefs';
-import { getWorkbenchState } from '@/store/workbench';
+import { getPrefsActions } from '@/store/prefs';
+import {
+  botSpaceKey,
+  getWorkbenchActions,
+  getWorkbenchState,
+  resetWorkbenchState,
+} from '@/store/workbench';
+import { SEED_BOT_IDS } from '@/testing/fake-seed';
 import { renderWithProviders } from '@/testing/RenderWithProviders';
 
 describe('parseUserMessageTokens', () => {
@@ -169,15 +175,16 @@ describe('UserMessage inline atomic chips', () => {
     await user.click(screen.getByRole('button', { name: '复制消息' }));
     expect(writeText).toHaveBeenCalledWith(rawText);
 
-    // Clicking a file chip in UserMessage opens the right workspace panel CodeBrowser tab
-    getPrefsActions().setRightPanelOpen(false);
+    // Clicking a file chip in UserMessage opens the split CodeBrowser tab
+    resetWorkbenchState();
+    getWorkbenchActions().activateBotSpace(SEED_BOT_IDS.devLead);
     const fileChip = chips[3];
     if (!fileChip) throw new Error('expected file chip');
     await user.click(fileChip);
-    expect(getPrefsState().rightPanel.open).toBe(true);
-    expect(getWorkbenchState().activeTab).toBe(
-      'file:client/packages/app/src/app.tsx',
-    );
+    expect(
+      getWorkbenchState().spacesByKey[botSpaceKey(SEED_BOT_IDS.devLead)]
+        ?.secondary?.activeTabId,
+    ).toBe('file:client/packages/app/src/app.tsx');
   });
 
   it('supports pre-parsed structured segments directly and preserves 12-line collapse behavior', async () => {

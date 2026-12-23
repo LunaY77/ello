@@ -1,6 +1,10 @@
 import { expect, test } from '@playwright/test';
 
-import { connectToShell, openBotHistoryChat } from './connect-helper';
+import {
+  connectToShell,
+  openBotHistoryChat,
+  openBotHomeSession,
+} from './connect-helper';
 import {
   DEFAULT_WORKSPACE_FILES,
   seedStandardWorkspace,
@@ -387,12 +391,7 @@ test('Bot Home Chat Tidied memory audit & Undo, Hand off dialog (3 strategies), 
   await page.setViewportSize({ width: 1440, height: 900 });
   await connectToShell(page, server.url, server.token);
 
-  const nav = page.getByRole('navigation', { name: 'Bots' });
-  await nav
-    .getByRole('region', { name: 'Bots' })
-    .getByText('Dev Lead', { exact: true })
-    .first()
-    .click();
+  await openBotHomeSession(page, 'Dev Lead');
 
   // Frameless Tidied memory receipt in Bot Home Chat -> audit modal -> Undo tidy-up
   const receipt = page.getByTestId('memory-tidy-receipt');
@@ -576,12 +575,7 @@ test('narrow 1024x720 3-pane header non-overlap, TurnRail gutter separation, mod
     .click();
   await expect(log.getByLabel('Done').first()).toBeVisible();
 
-  const enNav = page.getByRole('navigation', { name: 'Bots' });
-  await enNav
-    .getByRole('region', { name: 'Bots' })
-    .getByText('Dev Lead', { exact: true })
-    .first()
-    .click();
+  await openBotHomeSession(page, 'Dev Lead');
   const receipt = page.getByTestId('memory-tidy-receipt');
   await expect(receipt).toContainText('Tidied memory');
   await receipt.getByRole('button').click();
@@ -715,9 +709,8 @@ test('clicking interactive file and Bot chips in Assistant Markdown opens CodeBr
 
   await openBotHistoryChat(page, 'Dev Lead', 'AgentCatalog 权限审查');
 
-  // Close right workspace panel first to verify clicking a chip auto-expands it
-  await page.getByRole('button', { name: '收起右侧栏' }).click();
-  await expect(page.getByRole('button', { name: '打开右侧栏' })).toBeVisible();
+  // Session starts in clean single-pane layout; clicking a file chip auto-opens the split CodeBrowser pane
+  await expect(page.getByTestId('split-pane-g-2')).toHaveCount(0);
 
   // Send a prompt whose real Go Native assistant reply includes file, dir, and @bot references
   const composer = page.getByRole('textbox', { name: '消息' });
@@ -750,14 +743,16 @@ test('clicking interactive file and Bot chips in Assistant Markdown opens CodeBr
 
   // Click the file chip in the AI reply -> right split opens real permissions.py from Go server!
   await assistantFileChip.click();
+  await expect(page.getByTestId('split-pane-g-2')).toBeVisible();
   await expect(page.getByText('SAFE_READ_TOOLS').first()).toBeVisible();
   await expect(page.getByText('PermissionMode').first()).toBeVisible();
 
-  // Click the Researcher Bot chip in the AI reply -> navigates to Researcher Home Chat & shows Bot info
+  // Click the Researcher Bot chip in the AI reply -> navigates to Researcher Bot Overview (/b/:botId)
   await assistantBotChip.click();
-  await expect(
-    page.getByRole('main').getByRole('heading', { name: 'Researcher' }),
-  ).toBeVisible();
+  await expect(page.getByTestId('bot-overview-page')).toBeVisible();
+  await expect(page.getByTestId('bot-overview-page')).toContainText(
+    'Researcher',
+  );
 
   await server.waitForSessionIdle(seeded.aclSessionId ?? '');
   expect(failures).toEqual([]);

@@ -55,19 +55,16 @@ export const SHORTCUTS = {
     label: { zh: '命令面板与搜索', en: 'Command palette & search' },
     group: 'global',
   },
-  'app.right-panel': {
-    id: 'app.right-panel',
-    chord: { key: 'l' },
-    label: { zh: '展开或收起右侧栏', en: 'Toggle side panel' },
+  'app.zoom-all-bots': {
+    id: 'app.zoom-all-bots',
+    chord: { key: 'h', shift: true },
+    label: { zh: '前往所有 Bot 画布', en: 'Go to All Bots canvas' },
     group: 'global',
   },
-  'app.right-panel-max': {
-    id: 'app.right-panel-max',
-    chord: { key: 'm', shift: true },
-    label: {
-      zh: '最大化或还原右侧栏',
-      en: 'Maximize or restore side panel',
-    },
+  'app.zoom-bot-overview': {
+    id: 'app.zoom-bot-overview',
+    chord: { key: 'l', shift: true },
+    label: { zh: '前往当前 Bot 概览', en: 'Go to current Bot overview' },
     group: 'global',
   },
   'app.split-pane': {
@@ -254,6 +251,22 @@ export function buildShortcutGroups(options: {
   const modPrefix = mac ? '⌘' : 'Ctrl+';
   const extraWorkspaceRows: ShortcutRowItem[] = [
     {
+      id: 'zoom.out',
+      title: pick({
+        zh: '向上变焦（会话 → Bot → 所有 Bot）',
+        en: 'Zoom out (Session → Bot → All Bots)',
+      }),
+      keys: mac ? '⌘↑' : 'Alt+↑',
+    },
+    {
+      id: 'zoom.in',
+      title: pick({
+        zh: '向下变焦（所有 Bot → Bot → 会话）',
+        en: 'Zoom in (All Bots → Bot → Session)',
+      }),
+      keys: mac ? '⌘↓' : 'Alt+↓',
+    },
+    {
       id: 'nav.back',
       title: pick({ zh: '后退上一视图', en: 'Navigate back' }),
       keys: mac ? '⌘[' : 'Alt+←',
@@ -359,6 +372,28 @@ export function primaryModifier(
     : event.ctrlKey && !event.metaKey;
 }
 
+/**
+ * 守卫中文/日文/韩文输入法组合态按键事件（统一覆盖 `isComposing`、`key === 'Process'` 与 `keyCode === 229`），
+ * 防止候选词回车、方向键或 Esc 误触发快捷键、弹层选择与提交。
+ */
+export function isImeComposingKeyEvent(event: {
+  readonly isComposing?: boolean;
+  readonly key?: string;
+  readonly keyCode?: number;
+  readonly nativeEvent?: {
+    readonly isComposing?: boolean;
+    readonly key?: string;
+    readonly keyCode?: number;
+  };
+}): boolean {
+  if (event.isComposing || event.nativeEvent?.isComposing) return true;
+  if (event.key === 'Process' || event.nativeEvent?.key === 'Process') {
+    return true;
+  }
+  if (event.nativeEvent?.keyCode === 229 || event.keyCode === 229) return true;
+  return false;
+}
+
 /** 事件是否是该快捷键；忽略组字、长按重复与已处理的事件。 */
 export function matches(
   event: KeyboardEvent,
@@ -367,7 +402,9 @@ export function matches(
 ): boolean {
   const shortcut: Shortcut = SHORTCUTS[id];
   if (shortcut.desktopOnly && !options.desktop) return false;
-  if (event.isComposing || event.repeat || event.defaultPrevented) return false;
+  if (isImeComposingKeyEvent(event) || event.repeat || event.defaultPrevented) {
+    return false;
+  }
   if (!primaryModifier(event, options.mac)) return false;
   if (Boolean(shortcut.chord.shift) !== event.shiftKey) return false;
   const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;

@@ -19,9 +19,14 @@ import {
 } from '@/store/composer-drafts';
 import { getOverlaysState, resetOverlaysState } from '@/store/overlays';
 import { getPrefsActions } from '@/store/prefs';
-import { getWorkbenchActions, getWorkbenchState } from '@/store/workbench';
+import {
+  botSpaceKey,
+  getWorkbenchActions,
+  getWorkbenchState,
+  resetWorkbenchState,
+} from '@/store/workbench';
 import { FakeBackend } from '@/testing/fake-backend';
-import { SEED_WORKTREE_IDS } from '@/testing/fake-seed';
+import { SEED_BOT_IDS, SEED_WORKTREE_IDS } from '@/testing/fake-seed';
 import {
   createTestShell,
   renderWithProviders,
@@ -31,6 +36,8 @@ const SAMPLE_FILE = 'python/ello/agents/__init__.py';
 
 function resetStores() {
   getPrefsActions().setLocale('zh-CN');
+  resetWorkbenchState();
+  getWorkbenchActions().activateBotSpace(SEED_BOT_IDS.devLead);
   getWorkbenchActions().setCodeTreeOpen(false);
   getWorkbenchActions().setCodeFlash(null);
   getComposerDraftsActions().clearComposerChips('s-acl', false);
@@ -201,9 +208,10 @@ describe('CodeBrowserPanel', () => {
       within(treeNav).getByRole('button', { name: /permissions\.py/ }),
     );
 
-    expect(getWorkbenchState().activeTab).toBe(
-      'file:python/ello/agents/permissions.py',
-    );
+    expect(
+      getWorkbenchState().spacesByKey[botSpaceKey(SEED_BOT_IDS.devLead)]
+        ?.secondary?.activeTabId,
+    ).toBe('file:python/ello/agents/permissions.py');
   });
 
   it('flashes lines when codeFlash targets the current file', async () => {
@@ -470,9 +478,10 @@ describe('CodeBrowserPanel', () => {
     await user.click(firstHit);
 
     await waitFor(() => {
-      expect(getWorkbenchState().activeTab).toBe(
-        'file:python/ello/agents/permissions.py',
-      );
+      expect(
+        getWorkbenchState().spacesByKey[botSpaceKey(SEED_BOT_IDS.devLead)]
+          ?.secondary?.activeTabId,
+      ).toBe('file:python/ello/agents/permissions.py');
     });
   });
 

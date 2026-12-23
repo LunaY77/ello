@@ -76,7 +76,6 @@ import {
   useRightPanelPrefs,
   useSidebarPrefs,
 } from '@/store/prefs';
-import { useRpMax } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
 const NARROW_MEDIA = '(max-width: 767px)';
@@ -305,7 +304,6 @@ export function AppShell({
   const setRightPanelOpen = usePrefsActions().setRightPanelOpen;
 
   const { t, pick } = useI18n();
-  const rpMax = useRpMax();
   const drawer = useDrawerOpen();
   const focusComposerRequestSeq = useFocusComposerRequestSeq();
   const setDrawer = useOverlaysActions().setDrawer;
@@ -394,7 +392,7 @@ export function AppShell({
         prefRightPanelWidth,
         prefRightPanelOpen,
         hasRightPanel,
-        rpMax,
+        rpMax: false,
         lastActiveSide,
       }),
     [
@@ -404,7 +402,6 @@ export function AppShell({
       prefRightPanelWidth,
       prefRightPanelOpen,
       hasRightPanel,
-      rpMax,
       lastActiveSide,
     ],
   );
@@ -738,8 +735,7 @@ export function AppShell({
                           </button>
                         </TooltipTrigger>
                         <TooltipContent side="bottom" align="end">
-                          {pick({ zh: '右侧栏', en: 'Side panel' })}{' '}
-                          {shortcutText('app.right-panel')}
+                          {pick({ zh: '右侧栏', en: 'Side panel' })}
                         </TooltipContent>
                       </Tooltip>
                     </div>

@@ -1,17 +1,25 @@
 import {
   act,
   fireEvent,
+  render,
   screen,
   waitFor,
   within,
 } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { createMemoryRouter, RouterProvider } from 'react-router';
 import { toast } from 'sonner';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { BotSpaceWorkspace } from './BotSpaceWorkspace';
+import BotRoute from './Bot';
+import IndexRoute from './Index';
 import RootRoute from './Root';
+import SessionRoute from './Session';
+import { SessionWorkbench } from './SessionWorkbench';
 
+import { TooltipProvider } from '@/components/ui/tooltip';
+import { paths } from '@/config/paths';
+import { ConnectionProvider } from '@/features/connection';
 import {
   acquirePtyEntry,
   destroyAllPtyEntries,
@@ -25,6 +33,8 @@ import type {
   DesktopQuitHoldPromptEvent,
   ElloDesktopBridge,
 } from '@/lib/desktop';
+import { registerNavigator } from '@/lib/navigation';
+import { isMac } from '@/lib/platform';
 import { getComposerDraftsActions } from '@/store/composer-drafts';
 import { getOverlaysActions, resetOverlaysState } from '@/store/overlays';
 import { getPrefsActions, getPrefsState } from '@/store/prefs';
@@ -39,6 +49,7 @@ import { SEED_BOT_IDS, SEED_WORKTREE_IDS } from '@/testing/fake-seed';
 import {
   createTestShell,
   renderWithProviders,
+  TEST_BASE_URL,
 } from '@/testing/RenderWithProviders';
 
 describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
@@ -66,9 +77,14 @@ describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
     const botId = SEED_BOT_IDS.devLead;
+    const homeSessionId = backend.bots.find(
+      (b) => b.id === botId,
+    )?.home_session_id;
+    if (!homeSessionId) throw new Error('expected devLead home_session_id');
     const attachedTermId = 'term_agent_live_343';
 
     const wb = getWorkbenchActions();
+    wb.bindBotHomeSession(botId, homeSessionId);
     wb.openHomeTab(botId);
     const opened = wb.openToolTab(
       botId,
@@ -103,7 +119,7 @@ describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
     });
 
     renderWithProviders(<RootRoute />, {
-      route: `/b/${botId}`,
+      route: `/s/${homeSessionId}`,
       shell: createTestShell(backend),
     });
 
@@ -162,19 +178,15 @@ describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
     if (!layout) throw new Error('expected space layout');
 
     renderWithProviders(
-      <BotSpaceWorkspace
+      <SessionWorkbench
         spaceKey={spaceKey}
-        spaceKind="bot"
         botId={botId}
         layout={layout}
         onFocusPane={() => {}}
-        onMoveTabAcrossPanes={() => {}}
         onCreateTab={() => {}}
-        onSetSplitRatio={() => {}}
-        onResetSplitRatio={() => {}}
       />,
       {
-        route: `/b/${botId}`,
+        route: `/s/${homeSessionId}`,
         shell: createTestShell(backend),
       },
     );
@@ -327,11 +339,16 @@ describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
 
     const toastInfoSpy = vi.spyOn(toast, 'info');
 
+    const homeSessionId = backend.bots.find(
+      (b) => b.id === botId,
+    )?.home_session_id;
+    if (!homeSessionId) throw new Error('expected devLead home_session_id');
     const wb = getWorkbenchActions();
+    wb.bindBotHomeSession(botId, homeSessionId);
     wb.openHomeTab(botId);
 
     const { unmount } = renderWithProviders(<RootRoute />, {
-      route: `/b/${botId}`,
+      route: `/s/${homeSessionId}`,
       shell: createTestShell(backend),
     });
 
@@ -435,9 +452,14 @@ describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
     const botId = SEED_BOT_IDS.devLead;
+    const homeSessionId = backend.bots.find(
+      (b) => b.id === botId,
+    )?.home_session_id;
+    if (!homeSessionId) throw new Error('expected devLead home_session_id');
     const spaceKey = botSpaceKey(botId);
 
     const wb = getWorkbenchActions();
+    wb.bindBotHomeSession(botId, homeSessionId);
     wb.openHomeTab(botId);
     const terminalTab = wb.openToolTab(
       botId,
@@ -476,7 +498,7 @@ describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
 
     const shell = createTestShell(backend);
     renderWithProviders(<RootRoute />, {
-      route: `/b/${botId}`,
+      route: `/s/${homeSessionId}`,
       shell,
     });
 
@@ -517,5 +539,249 @@ describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
     await waitFor(() => {
       expect(getBrowserSessionSnapshot('btab_recycle_1')).toBeUndefined();
     });
+  });
+
+  it('wires three-level zoom routes (/ -> /b/:botId?tab=about -> /s/:sessionId) and navigates back to / when deleting a Bot', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const shell = createTestShell(backend);
+    getPrefsActions().saveConnection({
+      source: 'local',
+      baseUrl: TEST_BASE_URL,
+    });
+
+    const botId = SEED_BOT_IDS.dailyBrief;
+    const homeSessionId = backend.bots.find(
+      (b) => b.id === botId,
+    )?.home_session_id;
+    if (!homeSessionId) throw new Error('expected dailyBrief home_session_id');
+
+    const router = createMemoryRouter(
+      [
+        {
+          path: paths.root.path,
+          element: (
+            <TooltipProvider>
+              <ConnectionProvider
+                credentials={shell.credentials}
+                shellOptions={shell.shellOptions}
+              >
+                <RootRoute />
+              </ConnectionProvider>
+            </TooltipProvider>
+          ),
+          children: [
+            { index: true, element: <IndexRoute /> },
+            { path: paths.bot.path, element: <BotRoute /> },
+            { path: paths.session.path, element: <SessionRoute /> },
+            {
+              path: paths.missionControl.path,
+              element: <div data-testid="mock-mission-control">MC</div>,
+            },
+          ],
+        },
+      ],
+      { initialEntries: ['/'] },
+    );
+
+    const unregister = registerNavigator(
+      (to, options) => void router.navigate(to, options),
+    );
+
+    try {
+      render(<RouterProvider router={router} />);
+
+      // Level 1 (/): All Bots canvas renders without SessionWorkbench top bar
+      expect(await screen.findByTestId('all-bots-canvas')).toBeInTheDocument();
+      expect(screen.queryByTestId('session-workbench')).toBeNull();
+
+      // Navigate into Level 2 (/b/:botId): LiveBotOverviewPage with 3 tabs + ?tab= query sync
+      await act(async () => {
+        await router.navigate(`/b/${botId}`);
+      });
+      expect(
+        await screen.findByTestId('bot-overview-page'),
+      ).toBeInTheDocument();
+
+      // Clicking a session card enters Level 3 (/s/:sessionId) with SessionWorkbench
+      await act(async () => {
+        await router.navigate(`/s/${homeSessionId}`);
+      });
+      expect(
+        await screen.findByTestId('session-workbench'),
+      ).toBeInTheDocument();
+
+      // Navigate to /b/:botId?tab=about -> embeds LiveBotConfigView and deletes Bot smoothly back to /
+      await act(async () => {
+        await router.navigate(`/b/${botId}?tab=about`);
+      });
+      expect(await screen.findByTestId('bot-config-view')).toBeInTheDocument();
+
+      await user.click(screen.getByTestId('open-delete-bot-btn'));
+      await user.click(await screen.findByTestId('confirm-delete-bot-btn'));
+
+      await waitFor(() => {
+        expect(router.state.location.pathname).toBe('/');
+      });
+      expect(await screen.findByTestId('all-bots-canvas')).toBeInTheDocument();
+
+      // Navigating to /mission-control after deleting the Bot must NOT resurrect its deleted SessionWorkbench inside w-0 inert
+      await act(async () => {
+        await router.navigate(paths.missionControl.getHref());
+      });
+      expect(
+        await screen.findByTestId('mock-mission-control'),
+      ).toBeInTheDocument();
+      expect(screen.queryByTestId('session-workbench')).toBeNull();
+    } finally {
+      unregister();
+    }
+  });
+
+  it('coordinates RootRoute global zoom (Cmd/Alt+Arrows) with LiveAllBotsCanvas unmodified Arrow/j/k focus roaming on / without key conflicts', async () => {
+    const backend = new FakeBackend();
+    const shell = createTestShell(backend);
+    getPrefsActions().saveConnection({
+      source: 'local',
+      baseUrl: TEST_BASE_URL,
+    });
+
+    const router = createMemoryRouter(
+      [
+        {
+          path: paths.root.path,
+          element: (
+            <TooltipProvider>
+              <ConnectionProvider
+                credentials={shell.credentials}
+                shellOptions={shell.shellOptions}
+              >
+                <RootRoute />
+              </ConnectionProvider>
+            </TooltipProvider>
+          ),
+          children: [
+            { index: true, element: <IndexRoute /> },
+            { path: paths.bot.path, element: <BotRoute /> },
+            { path: paths.session.path, element: <SessionRoute /> },
+          ],
+        },
+      ],
+      { initialEntries: ['/'] },
+    );
+
+    const syncLocationHash = (path: string) => {
+      window.location.hash = `#${path}`;
+    };
+    syncLocationHash('/');
+    const unregister = registerNavigator((to, options) => {
+      syncLocationHash(to);
+      void router.navigate(to, options);
+    });
+    const unsubRouter = router.subscribe((state) => {
+      syncLocationHash(`${state.location.pathname}${state.location.search}`);
+    });
+
+    const zoomModInit = isMac() ? { metaKey: true } : { altKey: true };
+
+    try {
+      render(<RouterProvider router={router} />);
+
+      await screen.findByTestId('all-bots-canvas');
+      const hint = await screen.findByTestId('live-all-bots-focus-hint');
+      expect(hint.textContent).toContain('↑');
+      expect(hint.textContent).toContain('↓');
+      expect(hint.textContent).not.toContain('⌘');
+      expect(hint.textContent).not.toContain('Alt');
+
+      // 1. At top-level /, Cmd/Alt+ArrowUp stays on / and does NOT penetrate into LiveAllBotsCanvas focus roaming
+      await act(async () => {
+        fireEvent.keyDown(window, { key: 'ArrowUp', ...zoomModInit });
+        await Promise.resolve();
+      });
+      expect(router.state.location.pathname).toBe('/');
+      expect(
+        screen.queryByTestId('live-all-bots-enter-focused-btn'),
+      ).not.toBeInTheDocument();
+
+      // 2. Unmodified ArrowDown & j step focus across swimlanes without navigating away from /
+      await act(async () => {
+        fireEvent.keyDown(window, { key: 'ArrowDown' });
+        await Promise.resolve();
+      });
+      const firstFocusedId = screen
+        .getAllByTestId(/^bot-swimlane-/)
+        .find((el) => el.getAttribute('data-focused') === 'true')
+        ?.getAttribute('data-bot-id');
+      expect(firstFocusedId).toBeTruthy();
+      expect(router.state.location.pathname).toBe('/');
+
+      await act(async () => {
+        fireEvent.keyDown(window, { key: 'j' });
+        await Promise.resolve();
+      });
+      const secondFocusedId = screen
+        .getAllByTestId(/^bot-swimlane-/)
+        .find((el) => el.getAttribute('data-focused') === 'true')
+        ?.getAttribute('data-bot-id');
+      expect(secondFocusedId).toBeTruthy();
+      expect(secondFocusedId).not.toBe(firstFocusedId);
+      expect(router.state.location.pathname).toBe('/');
+
+      // 3. Cmd/Alt+ArrowDown zooms directly from / into the currently focused Bot's /b/:botId
+      await act(async () => {
+        fireEvent.keyDown(window, { key: 'ArrowDown', ...zoomModInit });
+        await Promise.resolve();
+      });
+      await waitFor(() => {
+        expect(router.state.location.pathname).toBe(`/b/${secondFocusedId}`);
+      });
+      expect(
+        await screen.findByTestId('bot-overview-page'),
+      ).toBeInTheDocument();
+
+      // 4. Cmd/Alt+ArrowDown again zooms into that Bot's session (/s/:sessionId)
+      const secondBotHomeSid = backend.bots.find(
+        (b) => b.id === secondFocusedId,
+      )?.home_session_id;
+      expect(secondBotHomeSid).toBeTruthy();
+      await waitFor(() => {
+        expect(
+          getWorkbenchState().homeSessionIdByBotId[secondFocusedId ?? ''],
+        ).toBe(secondBotHomeSid);
+      });
+      await act(async () => {
+        fireEvent.keyDown(window, { key: 'ArrowDown', ...zoomModInit });
+        await Promise.resolve();
+      });
+      await waitFor(() => {
+        expect(router.state.location.pathname).toBe(`/s/${secondBotHomeSid}`);
+      });
+      expect(
+        await screen.findByTestId('session-workbench'),
+      ).toBeInTheDocument();
+
+      // 5. Cmd/Alt+ArrowUp zooms step-by-step back: /s/:sessionId -> /b/:botId -> /
+      await act(async () => {
+        fireEvent.keyDown(window, { key: 'ArrowUp', ...zoomModInit });
+        await Promise.resolve();
+      });
+      await waitFor(() => {
+        expect(router.state.location.pathname).toBe(`/b/${secondFocusedId}`);
+      });
+
+      await act(async () => {
+        fireEvent.keyDown(window, { key: 'ArrowUp', ...zoomModInit });
+        await Promise.resolve();
+      });
+      await waitFor(() => {
+        expect(router.state.location.pathname).toBe('/');
+      });
+      expect(await screen.findByTestId('all-bots-canvas')).toBeInTheDocument();
+    } finally {
+      unsubRouter();
+      unregister();
+      window.location.hash = '';
+    }
   });
 });

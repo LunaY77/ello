@@ -16,7 +16,6 @@ import type {
 import { buildLocalFileUrl } from '@/lib/desktop';
 import { openLink } from '@/lib/links';
 import { navigate, navigateBot } from '@/lib/navigation';
-import { getPrefsActions } from '@/store/prefs';
 import {
   extractBotIdFromSpaceKey,
   getWorkbenchActions,
@@ -731,7 +730,6 @@ export function openInternalResource(
   }
 
   // 无活跃 Bot Space 时的兼容回退
-  getPrefsActions().setRightPanelOpen(true);
   wbActions.openPanelTab({
     id: `file:${resolved.file}`,
     kind: 'code',
@@ -780,9 +778,7 @@ export function openBotRef(
     (item) => item.id === cleanId || item.name.toLowerCase() === cleanKey,
   );
   if (matched) {
-    getWorkbenchActions().setActiveTab('info');
-    getPrefsActions().setRightPanelOpen(true);
-    navigateBot(matched.id);
+    navigateBot(matched.id, { viewTransition: true });
     return;
   }
 

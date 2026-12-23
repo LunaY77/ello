@@ -215,11 +215,15 @@ export function AppRail({
               }}
               onClick={(event) => {
                 event.currentTarget.blur();
+                if (activeId === 'bots') {
+                  go(paths.root.getHref());
+                  return;
+                }
                 const saved = getPrefsState().lastActiveRoute;
                 const target =
                   saved && /^\/(b|s)\/[^/?#]+/.test(saved)
                     ? saved
-                    : paths.newChat.getHref();
+                    : paths.root.getHref();
                 go(target);
               }}
               className={navBtnClass(activeId === 'bots')}

@@ -118,23 +118,7 @@ export function formatPureBotName(
 /**
  * 守卫中文/日文/韩文输入法组合态按键事件，防止候选词回车或 Esc 误触发弹层选择与提交。
  */
-export function isImeComposingKeyEvent(event: {
-  readonly isComposing?: boolean;
-  readonly key?: string;
-  readonly keyCode?: number;
-  readonly nativeEvent?: {
-    readonly isComposing?: boolean;
-    readonly key?: string;
-    readonly keyCode?: number;
-  };
-}): boolean {
-  if (event.isComposing || event.nativeEvent?.isComposing) return true;
-  if (event.key === 'Process' || event.nativeEvent?.key === 'Process') {
-    return true;
-  }
-  if (event.nativeEvent?.keyCode === 229 || event.keyCode === 229) return true;
-  return false;
-}
+export { isImeComposingKeyEvent } from '@/lib/keymap';
 
 /** 统计多行文本精确行数（空字符串记为 0 行）。 */
 export function countDocumentLines(content: string): number {

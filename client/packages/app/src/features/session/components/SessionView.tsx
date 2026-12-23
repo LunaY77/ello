@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowRightLeft, Plus, X } from 'lucide-react';
+import { ArrowRightLeft, Plus } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
@@ -51,13 +51,7 @@ import {
 } from './transcript/transcript-state';
 
 import { announce } from '@/components/announcer';
-import { BotAvatar } from '@/components/bot-avatar';
 import { Button } from '@/components/ui/button';
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from '@/components/ui/tooltip';
 import {
   ScrolledAwayDecisionPill,
   SessionTasksBar,
@@ -108,11 +102,8 @@ import {
   getWorkbenchActions,
   getWorkbenchState,
   useSpaceV3,
-  useSplitView,
-  useWorkbenchActions,
 } from '@/store/workbench';
 import { listGroups } from '@/store/workbench-layout';
-import { cn } from '@/utils/cn';
 import { formatCompactAge } from '@/utils/format';
 
 const NO_MERGED = [] as const;
@@ -173,109 +164,9 @@ function mapServerTidyRun(run: MemoryTidyRun): TranscriptMemoryTidyRun {
   };
 }
 
-/** 一个会话（支持左右/上下双栏拆分视图）：header、连接横幅、对话视图与输入框。 */
+/** 单会话视图：header、连接横幅、对话时间线、会话内决策卡与输入器。 */
 export function SessionView({ sessionId }: { sessionId: string }) {
-  const split = useSplitView();
-  const setSplit = useWorkbenchActions().setSplit;
-  const hasSplit = Boolean(split && split.sessionId !== sessionId);
-
-  if (!hasSplit || !split) {
-    return <SessionPane sessionId={sessionId} />;
-  }
-
-  return (
-    <div
-      data-testid="split-view"
-      className={cn(
-        'flex h-full min-h-0 min-w-0 flex-1',
-        split.direction === 'down'
-          ? 'flex-col divide-y divide-border'
-          : 'flex-row divide-x divide-border',
-      )}
-    >
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <SessionPane sessionId={sessionId} />
-      </div>
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <SplitPaneHeader
-          sessionId={split.sessionId}
-          onClose={() => {
-            setSplit(null);
-          }}
-        />
-        <SessionPane
-          key={split.sessionId}
-          sessionId={split.sessionId}
-          isSplitPane
-        />
-      </div>
-    </div>
-  );
-}
-
-/** 拆分视图副面板顶栏：Bot 头像、会话标题、@botHandle 与关闭按钮。 */
-function SplitPaneHeader({
-  sessionId,
-  onClose,
-}: {
-  sessionId: string;
-  onClose: () => void;
-}) {
-  const { t, pick } = useI18n();
-  const { data: session } = useSession(sessionId);
-  const { bots } = useBots();
-  const { projects } = useProjects();
-  const { harnesses } = useHarnesses();
-  const ctx = useMemo(
-    () =>
-      resolveSessionContext({
-        session,
-        bots,
-        projects,
-        harnesses,
-        sessionId,
-      }),
-    [session, bots, projects, harnesses, sessionId],
-  );
-  const title =
-    session?.title.trim() || pick({ zh: '新会话', en: 'New conversation' });
-
-  return (
-    <div className="flex h-11 shrink-0 items-center gap-2 border-b border-border bg-muted/30 px-3 text-sm">
-      {ctx.bot && (
-        <BotAvatar
-          botId={ctx.bot.id}
-          icon={ctx.bot.icon}
-          color={ctx.bot.color}
-          avatar={ctx.bot.avatar_ref}
-          name={ctx.bot.name}
-          size="xs"
-        />
-      )}
-      <span className="min-w-0 truncate font-medium text-foreground">
-        {title}
-      </span>
-      {ctx.bot && (
-        <span className="shrink-0 text-xs text-muted-foreground">
-          {ctx.bot.name}
-        </span>
-      )}
-      <span className="flex-1" />
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <button
-            type="button"
-            aria-label={t('session.closeSplit')}
-            onClick={onClose}
-            className="flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors duration-[150ms] hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-          >
-            <X aria-hidden className="size-3.5" />
-          </button>
-        </TooltipTrigger>
-        <TooltipContent>{t('session.closeSplit')}</TooltipContent>
-      </Tooltip>
-    </div>
-  );
+  return <SessionPane sessionId={sessionId} />;
 }
 
 function strategyLabelKey(strategy: HandoffStrategy) {

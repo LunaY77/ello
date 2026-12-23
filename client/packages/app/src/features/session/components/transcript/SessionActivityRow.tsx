@@ -13,7 +13,7 @@ import {
 import { paths } from '@/config/paths';
 import { useBots } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
-import { getPrefsActions } from '@/store/prefs';
+import { getOverlaysActions } from '@/store/overlays';
 import { getWorkbenchActions } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 import { formatRowTime } from '@/utils/format';
@@ -289,14 +289,8 @@ function MicroCornerBadge({ state }: { state: string | null }) {
   return null;
 }
 
-function openWorkItemSidebar(workItemId: string): void {
-  getPrefsActions().setRightPanelOpen(true);
-  const wb = getWorkbenchActions();
-  wb.setActiveTab('info');
-  wb.setInspectorTab('home');
-  wb.setBotDrill(null);
-  wb.selectInbox(null);
-  wb.selectItem(workItemId);
+function openWorkItemDeck(workItemId: string): void {
+  getOverlaysActions().openDeckItem(workItemId);
 }
 
 /**
@@ -384,7 +378,7 @@ export const SessionActivityStreamRow = memo(function SessionActivityStreamRow({
         type="button"
         data-testid="activity-entity-work-item"
         onClick={() => {
-          openWorkItemSidebar(workItemTargetId);
+          openWorkItemDeck(workItemTargetId);
         }}
         className={cn(entityClass, 'min-w-0 truncate text-left')}
       >

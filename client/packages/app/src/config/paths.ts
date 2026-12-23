@@ -1,21 +1,26 @@
+export type BotRouteTab = 'chats' | 'items' | 'about';
+
 /** 全部路由的 path 与 href；新增路由时同时更新这里与 `app/AppRouter.tsx`。 */
 export const paths = {
-  /** 首页：冷启动恢复入口或极净起始画布。 */
+  /** 首页：所有 Bot 总览画布。 */
   root: {
     path: '/',
     getHref: () => '/',
   },
-  /** 显式新建画布路由（永不触发冷启动自动恢复重定向）。 */
+  /** 显式新建会话页。 */
   newChat: {
     path: '/new',
     getHref: () => '/new',
   },
-  /** Bot 主聊页（右侧面板默认打开 Bot 信息）。 */
+  /** 单 Bot 概览页（支持 `?tab=chats|items|about`）。 */
   bot: {
     path: '/b/:botId',
-    getHref: (botId: string) => `/b/${encodeURIComponent(botId)}`,
+    getHref: (botId: string, tab?: BotRouteTab) => {
+      const base = `/b/${encodeURIComponent(botId)}`;
+      return tab && tab !== 'chats' ? `${base}?tab=${tab}` : base;
+    },
   },
-  /** 项目/Bot 对话页。 */
+  /** 单会话工作台（含每会话分屏、旁问、委派观测与决策卡）。 */
   session: {
     path: '/s/:sessionId',
     getHref: (sessionId: string) => `/s/${encodeURIComponent(sessionId)}`,

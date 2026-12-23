@@ -1,8 +1,8 @@
 /**
  * 极简工作台顶栏组件（`WorkbenchTopBar`）：
- * - 展示当前 Bot 身份标识（纯名零 `@` 前缀）与活跃会话标题；
+ * - 展示当前 Bot 身份标识（纯名零 `@` 前缀，点击返回 `/b/:botId` 概览）与活跃会话标题；
  * - 提供一键在当前会话右侧开分屏的工具入口（代码 / 终端 / 浏览器）、分屏切换按钮、
- *   后台运行进程浮层、活跃终端关闭确认弹窗与展开右侧栏入口；
+ *   后台运行进程浮层与活跃终端关闭确认弹窗；
  * - 严格零裸像素字号与圆角，保持与宿主路由兼容的属性接口。
  */
 
@@ -11,7 +11,6 @@ import {
   ExternalLink,
   FileCode2,
   Globe,
-  PanelRightOpen,
   Square,
   Terminal,
 } from 'lucide-react';
@@ -93,9 +92,6 @@ export interface SpaceTabBarProps {
   spaceKind: 'bot';
   layout: BotSpaceLayout;
   botMeta?: SpaceBotMeta | null;
-  /** 当右侧栏收起时展示展开右侧栏按钮。 */
-  showExpandRightPanel?: boolean;
-  onExpandRightPanel?: () => void;
   /** 当前等待确认关闭的活跃终端目标。 */
   pendingCloseTerminal?: PendingCloseTerminalTarget | null;
   onDismissCloseTerminal?: () => void;
@@ -149,13 +145,11 @@ function pureBotDisplayName(raw: string): string {
 
 /**
  * 极简工作台顶栏：在顶栏保留 Bot/会话身份、开分屏快捷入口（代码/终端/浏览器）、
- * 后台进程巡检浮层、活跃终端关闭确认弹窗与展开右侧栏入口。
+ * 后台进程巡检浮层与活跃终端关闭确认弹窗。
  */
 export function WorkbenchTopBar({
   layout,
   botMeta,
-  showExpandRightPanel = false,
-  onExpandRightPanel,
   pendingCloseTerminal = null,
   onDismissCloseTerminal,
   onCloseTerminalViewOnly,
@@ -504,25 +498,6 @@ export function WorkbenchTopBar({
             {pick({ zh: '分屏', en: 'Split' })} {modKey}\
           </TooltipContent>
         </Tooltip>
-
-        {showExpandRightPanel && onExpandRightPanel ? (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <button
-                type="button"
-                data-testid="space-expand-right-panel"
-                aria-label={pick({ zh: '展开右侧栏', en: 'Show right panel' })}
-                onClick={onExpandRightPanel}
-                className="ello-press app-no-drag inline-flex size-6 cursor-pointer items-center justify-center rounded-xs text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-              >
-                <PanelRightOpen aria-hidden="true" className="size-3.5" />
-              </button>
-            </TooltipTrigger>
-            <TooltipContent side="bottom" align="end">
-              {pick({ zh: '展开右侧栏', en: 'Show right panel' })} {modKey}.
-            </TooltipContent>
-          </Tooltip>
-        ) : null}
       </div>
 
       {/* 活跃终端关窗确认弹窗 */}

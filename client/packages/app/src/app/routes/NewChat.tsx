@@ -1,6 +1,6 @@
-import { HomeView } from '@/features/home';
+import { NewSessionView } from '@/features/session';
 
-/** 显式新建画布路由（/new）：永不触发冷启动恢复重定向。 */
+/** 显式新建会话页（`/new`）。 */
 export default function NewChatRoute() {
-  return <HomeView explicitNew />;
+  return <NewSessionView />;
 }

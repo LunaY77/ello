@@ -379,7 +379,7 @@ export function getAvatarHueSync(
 }
 
 /**
- * 解析任意 Bot 头像（预设 key、语义别名、`data:image/*` 上传图、`blob:` 或远端 `http(s)://` URL）
+ * 解析任意 Bot 头像（预设 key、语义别名、安全位图 `data:image/*`、相对路径或受控 `https://` / 回环 `http://` URL）
  * 对应的底板 OKLCH `{ hue, chroma }`：
  * - 预设头像直接查表返回，绝不触发图片解码；
  * - 自定义图片通过离屏 Canvas 采样主色，并按 `avatar_ref` 哈希写入有界 LRU 缓存避免重复解码；

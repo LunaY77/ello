@@ -59,12 +59,12 @@ test('home inbox, @Bot dispatch, and synchronized Bot × Project sidebar', async
   await page.setViewportSize({ width: 1440, height: 900 });
   await connectToShell(page, server.url, server.token);
 
-  await expect(page.getByTestId('home-bot-picker')).toBeVisible();
+  await expect(page.getByTestId('all-bots-canvas')).toBeVisible();
   await expect(page.getByTestId('top-chrome-left')).toContainText('Ello');
   const nav = page.getByRole('navigation', { name: 'Bots' });
   await expect(nav.getByText('Dev Lead').first()).toBeVisible();
 
-  // Open historical sessions from right-panel Chats -> they appear in left sidebar as open workspace tabs
+  // Open historical sessions from Bot overview -> they appear in left sidebar as open workspace sessions
   await openBotHistoryChat(page, 'Dev Lead', 'wt-5-connectors');
   await openBotHistoryChat(page, 'Dev Lead', 'AgentCatalog 权限审查');
   await expect(nav.getByText('AgentCatalog 权限审查').first()).toBeVisible();
@@ -81,16 +81,17 @@ test('home inbox, @Bot dispatch, and synchronized Bot × Project sidebar', async
   await expect(menu.getByRole('menuitem', { name: /删除/ })).toBeVisible();
   await page.keyboard.press('Escape');
 
-  // Verify left & right resize handles exist
+  // Verify left resize handle exists and right inspector handle is absent
   const leftHandle = page.getByRole('separator', { name: '调整侧栏宽度' });
-  const rightHandle = page.getByRole('separator', { name: '调整右侧栏宽度' });
   await expect(leftHandle).toBeVisible();
-  await expect(rightHandle).toBeVisible();
+  await expect(
+    page.getByRole('separator', { name: '调整右侧栏宽度' }),
+  ).toHaveCount(0);
 
   expect(failures).toEqual([]);
 });
 
-test('conversation actions, Composer model/context popovers, and hybrid right panel', async ({
+test('conversation actions, Composer model/context popovers, split terminal, and Bot config SOUL editor', async ({
   page,
 }) => {
   mockOpenAI = await startMockOpenAIServer(() => ({
@@ -166,12 +167,9 @@ test('conversation actions, Composer model/context popovers, and hybrid right pa
   await expect(forkBtn).toBeVisible();
   await expect(page.getByRole('button', { name: /1 条批注/ })).toBeVisible();
 
-  // Close right panel -> verify top-right expand button works cleanly!
-  await page.getByTestId('inspector-collapse-button').click();
-  const reopenBtn = page.getByTestId('space-expand-right-panel');
-  await expect(reopenBtn).toBeVisible();
-  await reopenBtn.click();
-  await expect(page.getByTestId('inspector-collapse-button')).toBeVisible();
+  // Right inspector is completely removed
+  await expect(page.getByTestId('inspector-collapse-button')).toHaveCount(0);
+  await expect(page.getByTestId('space-expand-right-panel')).toHaveCount(0);
 
   // Click Fork -> opens btw side question pane in right split pane (without leaving main chat)
   await forkBtn.click();
@@ -202,15 +200,14 @@ test('conversation actions, Composer model/context popovers, and hybrid right pa
   await page.keyboard.press('Enter');
   await expect(page.getByText(/ELLO_PTY_42_PASSED/).last()).toBeVisible();
 
-  // Slimmed right inspector: Memory tab -> Soul Read/Edit
-  await page.getByTestId('inspector-tab-memory').click();
-  await expect(page.getByTestId('bot-memory-inspector')).toBeVisible();
-  await expect(page.getByRole('button', { name: '阅读' })).toHaveAttribute(
-    'aria-pressed',
-    'true',
-  );
-  await page.getByRole('button', { name: '编辑', exact: true }).click();
-  await expect(page.getByRole('textbox', { name: 'SOUL.md' })).toBeVisible();
+  // Zoom up to Bot overview -> Config tab -> SOUL.md preview & source editor
+  await page.getByTestId('workbench-bot-home-btn').click();
+  await expect(page.getByTestId('bot-overview-page')).toBeVisible();
+  await page.getByTestId('bot-overview-tab-about').click();
+  await expect(page.getByTestId('bot-config-view')).toBeVisible();
+  await page.getByTestId('subnav-item-soul').click();
+  await page.getByTestId('soul-mode-source').click();
+  await expect(page.getByTestId('soul-source-textarea')).toBeVisible();
 
   // AppRail pages: Automations & Connectors + Locale switch via account popover
   await page.getByTestId('rail-automations').click();

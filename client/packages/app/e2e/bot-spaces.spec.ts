@@ -1,6 +1,11 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 
-import { connectToShell, openBotHistoryChat } from './connect-helper';
+import {
+  connectToShell,
+  openBotHistoryChat,
+  openBotHomeSession,
+  openBotOverview,
+} from './connect-helper';
 import {
   DEFAULT_WORKSPACE_FILES,
   seedStandardWorkspace,
@@ -9,6 +14,16 @@ import {
   type GoServerHandle,
 } from './go-server-launcher';
 
+async function resolveShiftShortcut(page: Page, key: string): Promise<string> {
+  return page.evaluate((k) => {
+    const navObj = navigator as Navigator & {
+      userAgentData?: { platform?: string };
+    };
+    const mac = /mac/i.test(navObj.userAgentData?.platform ?? navObj.userAgent);
+    return mac ? `Meta+Shift+Key${k}` : `Control+Shift+Key${k}`;
+  }, key);
+}
+
 let server: GoServerHandle | null = null;
 
 test.afterEach(async () => {
@@ -16,7 +31,7 @@ test.afterEach(async () => {
   server = null;
 });
 
-test('Per-session Split Workbench: protected Home session, cross-Bot isolation, per-session split isolation, and right inspector 4 tabs', async ({
+test('Three-level zoom routes, per-session split workbench, cross-Bot isolation, and Bot Overview 3 tabs', async ({
   page,
 }) => {
   server = await startGoServer({ workspaceFiles: DEFAULT_WORKSPACE_FILES });
@@ -26,10 +41,11 @@ test('Per-session Split Workbench: protected Home session, cross-Bot isolation, 
   await page.setViewportSize({ width: 1440, height: 900 });
   await connectToShell(page, server.url, server.token);
 
-  const nav = page.getByRole('navigation', { name: 'Bots' });
+  // Level 1 (/): All Bots canvas renders by default
+  await expect(page.getByTestId('all-bots-canvas')).toBeVisible();
 
-  // 1. Open Dev Lead -> minimal single-pane workbench with Bot Home identity button and protected session leaf
-  await nav.getByText('Dev Lead').first().click();
+  // 1. Open Dev Lead Home session -> minimal single-pane workbench with Bot identity button and protected session leaf
+  await openBotHomeSession(page, 'Dev Lead');
   const botHomeBtn = page.getByTestId('workbench-bot-home-btn');
   await expect(botHomeBtn).toBeVisible();
   await expect(botHomeBtn).toContainText('Dev Lead');
@@ -49,15 +65,15 @@ test('Per-session Split Workbench: protected Home session, cross-Bot isolation, 
   await expect(page.locator('[data-tab-kind="browser"]')).toHaveCount(1);
 
   // Switch to another Bot (Researcher) -> isolated space has 0 terminal/browser tabs from Dev Lead
-  await nav.getByText('Researcher').first().click();
+  await openBotHomeSession(page, 'Researcher');
   await expect(page.getByTestId('workbench-bot-home-btn')).toContainText(
     'Researcher',
   );
   await expect(page.locator('[data-tab-kind="terminal"]')).toHaveCount(0);
   await expect(page.locator('[data-tab-kind="browser"]')).toHaveCount(0);
 
-  // Switch back to Dev Lead -> its Terminal & Browser split tabs are preserved!
-  await nav.getByText('Dev Lead').first().click();
+  // Switch back to Dev Lead Home -> its Terminal & Browser split tabs are preserved!
+  await openBotHomeSession(page, 'Dev Lead');
   await expect(page.locator('[data-tab-kind="terminal"]')).toHaveCount(1);
   await expect(page.locator('[data-tab-kind="browser"]')).toHaveCount(1);
 
@@ -83,34 +99,40 @@ test('Per-session Split Workbench: protected Home session, cross-Bot isolation, 
   // Closing last side tab auto-collapses split back to single pane
   await expect(page.getByTestId('split-pane-g-2')).toHaveCount(0);
 
-  // Returning to Dev Lead Home preserves Home's own Terminal & Browser split
+  // 4. Zoom up from session workbench to /b/:botId (Single Bot Overview) with 3 tabs & ?tab= sync
   await page.getByTestId('workbench-bot-home-btn').click();
+  const overview = page.getByTestId('bot-overview-page');
+  await expect(overview).toBeVisible();
+  await expect(overview.getByTestId('bot-overview-tab-chats')).toBeVisible();
+  await expect(overview.getByTestId('bot-overview-tab-items')).toBeVisible();
+  await expect(overview.getByTestId('bot-overview-tab-about')).toBeVisible();
+
+  await overview.getByTestId('bot-overview-tab-items').click();
+  await expect(page).toHaveURL(/tab=items/);
+
+  await overview.getByTestId('bot-overview-tab-about').click();
+  await expect(page).toHaveURL(/tab=about/);
+  await expect(page.getByTestId('bot-config-view')).toBeVisible();
+  await page.getByTestId('subnav-item-memory').click();
+  await page.getByTestId('memory-tab-topics').click();
+  await expect(page.getByTestId('memory-topics-panel')).toBeVisible();
+
+  // 5. Global zoom shortcuts: Cmd/Ctrl+Shift+H -> / All Bots canvas, Cmd/Ctrl+Shift+L -> /b/:botId
+  const allBotsShortcut = await resolveShiftShortcut(page, 'H');
+  await page.keyboard.press(allBotsShortcut);
+  await expect(page.getByTestId('all-bots-canvas')).toBeVisible();
+
+  const botOverviewShortcut = await resolveShiftShortcut(page, 'L');
+  await page.keyboard.press(botOverviewShortcut);
+  await expect(page.getByTestId('bot-overview-page')).toBeVisible();
+
+  // Re-entering Dev Lead Home session preserves Home's own Terminal & Browser split
+  await overview
+    .locator('[data-slot="session-thumbnail-card"][data-size="home"]')
+    .first()
+    .click();
   await expect(page.locator('[data-tab-kind="terminal"]')).toHaveCount(1);
   await expect(page.locator('[data-tab-kind="browser"]')).toHaveCount(1);
-
-  // 4. Right inspector fixed 4 tabs (Home / Chats / Memory / Settings)
-  const inspectorBar = page.getByTestId('inspector-tab-bar');
-  await expect(inspectorBar.getByTestId('inspector-tab-home')).toBeVisible();
-  await expect(inspectorBar.getByTestId('inspector-tab-chats')).toBeVisible();
-  await expect(inspectorBar.getByTestId('inspector-tab-memory')).toBeVisible();
-  await expect(
-    inspectorBar.getByTestId('inspector-tab-settings'),
-  ).toBeVisible();
-
-  await inspectorBar.getByTestId('inspector-tab-chats').click();
-  await expect(page.getByTestId('bot-chats-panel')).toBeVisible();
-  await expect(page.getByTestId('bot-chat-row-home')).toBeVisible();
-
-  await inspectorBar.getByTestId('inspector-tab-memory').click();
-  await expect(page.getByTestId('bot-memory-inspector')).toBeVisible();
-  await page.getByTestId('bot-memory-tab-topics').click();
-  await expect(page.getByTestId('bot-memory-tab-topics')).toHaveAttribute(
-    'aria-selected',
-    'true',
-  );
-
-  await inspectorBar.getByTestId('inspector-tab-settings').click();
-  await expect(page.getByTestId('bot-settings-view')).toBeVisible();
 
   expect(failures).toEqual([]);
 });
@@ -127,8 +149,8 @@ test('Per-session split regression: switching bots and sessions never leaks tool
 
   const nav = page.getByRole('navigation', { name: 'Bots' });
 
-  // 1. Open Bot A (Dev Lead) and open Terminal in right split pane
-  await nav.getByText('Dev Lead').first().click();
+  // 1. Open Bot A (Dev Lead) Home session and open Terminal in right split pane
+  await openBotHomeSession(page, 'Dev Lead');
   await expect(page.getByTestId('workbench-bot-home-btn')).toBeVisible();
   await page.getByTestId('workbench-open-terminal').click();
 
@@ -136,14 +158,14 @@ test('Per-session split regression: switching bots and sessions never leaks tool
   await expect(secPane).toBeVisible();
   await expect(secPane.locator('[data-tab-kind="terminal"]')).toHaveCount(1);
 
-  // 2. Switch to Bot B (Researcher) Home session -> then switch back to Bot A
-  await nav.getByText('Researcher').first().click();
+  // 2. Switch to Bot B (Researcher) Home session -> then switch back to Bot A Home
+  await openBotHomeSession(page, 'Researcher');
   await expect(page.getByTestId('workbench-bot-home-btn')).toContainText(
     'Researcher',
   );
   await expect(page.getByTestId('split-pane-g-2')).toHaveCount(0);
 
-  await nav.getByText('Dev Lead').first().click();
+  await openBotHomeSession(page, 'Dev Lead');
   // Bot A's right split still holds ONLY its Terminal (zero foreign tabs from Bot B!)
   await expect(
     page.getByTestId('split-pane-g-2').locator('[data-tab-kind="terminal"]'),
@@ -152,15 +174,15 @@ test('Per-session split regression: switching bots and sessions never leaks tool
     page.getByTestId('split-pane-g-2').locator('[data-tab-kind="session"]'),
   ).toHaveCount(0);
 
-  // 3. Open historical chat from right Chats -> starts clean in its own 1-pane layout,
-  //    switching back to Home restores Home's terminal, and clicking the sidebar session restores the historical chat cleanly
+  // 3. Open historical chat from Bot Overview -> starts clean in its own 1-pane layout,
+  //    re-entering Home restores Home's terminal, and clicking sidebar session restores historical chat cleanly
   await openBotHistoryChat(page, 'Dev Lead', 'AgentCatalog 权限审查');
   await expect(page.getByTestId('split-pane-g-2')).toHaveCount(0);
   await expect(
     page.getByTestId('workbench-active-session-title'),
   ).toContainText('AgentCatalog 权限审查');
 
-  await page.getByTestId('workbench-bot-home-btn').click();
+  await openBotHomeSession(page, 'Dev Lead');
   await expect(
     page.getByTestId('split-pane-g-2').locator('[data-tab-kind="terminal"]'),
   ).toHaveCount(1);
@@ -174,7 +196,7 @@ test('Per-session split regression: switching bots and sessions never leaks tool
   expect(failures).toEqual([]);
 });
 
-test('left sidebar rules: opening a historical chat from right Chats surfaces it in left sidebar while keeping it accessible in right Chats', async ({
+test('left sidebar & Bot Overview: opening a historical chat from Bot Overview surfaces it in left sidebar while keeping it accessible in Bot Overview', async ({
   page,
 }) => {
   server = await startGoServer({ workspaceFiles: DEFAULT_WORKSPACE_FILES });
@@ -186,25 +208,26 @@ test('left sidebar rules: opening a historical chat from right Chats surfaces it
 
   const nav = page.getByRole('navigation', { name: 'Bots' });
 
-  // Inactive historical chat stays in right-panel Chats initially (not cluttering left sidebar as an open session link)
-  await nav.getByText('Dev Lead', { exact: true }).first().click();
+  // Inactive historical chat stays in Bot Overview initially (not cluttering left sidebar as an open session link)
+  await openBotOverview(page, 'Dev Lead');
   await expect(
     nav.getByRole('link', { name: 'AgentCatalog 权限审查' }),
   ).toHaveCount(0);
 
-  // Open historical chat from right-panel Chats -> immediately appears in left sidebar and active workbench header
-  await openBotHistoryChat(page, 'Dev Lead', 'AgentCatalog 权限审查', {
-    returnToHomeTab: false,
-  });
+  // Open historical chat from Bot Overview -> immediately appears in left sidebar and active workbench header
+  await openBotHistoryChat(page, 'Dev Lead', 'AgentCatalog 权限审查');
   await expect(
     nav.getByRole('link', { name: 'AgentCatalog 权限审查' }),
   ).toBeVisible();
   await expect(
     page.getByTestId('workbench-active-session-title'),
   ).toContainText('AgentCatalog 权限审查');
+
+  // Zooming up to Bot Overview still lists the historical chat
+  await page.getByTestId('workbench-bot-home-btn').click();
   await expect(
     page
-      .getByTestId('bot-chats-panel')
+      .getByTestId('bot-overview-page')
       .getByText('AgentCatalog 权限审查')
       .first(),
   ).toBeVisible();

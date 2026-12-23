@@ -15,7 +15,6 @@ import { queryKeys, useBots, useSession } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
 import type { Session } from '@/lib/api';
 import { formatMessageTime } from '@/lib/i18n';
-import { getPrefsActions } from '@/store/prefs';
 import { getWorkbenchActions } from '@/store/workbench';
 
 interface Props {
@@ -109,17 +108,31 @@ export function AssistantActions({
       excerpt,
     });
 
-    getPrefsActions().setRightPanelOpen(true);
-    getWorkbenchActions().openPanelTab({
+    const forkTab = {
       id: forkTabId,
-      kind: 'fork',
+      kind: 'fork' as const,
       sourceSessionId: sessionId,
       sourceSeq: seq,
       sourceNodeId: resolvedNodeId,
       botId: resolvedBotId ?? undefined,
       title: resolvedTitle,
       excerpt,
-    });
+    };
+    if (resolvedBotId) {
+      getWorkbenchActions().openToolTab(
+        resolvedBotId,
+        {
+          kind: 'fork',
+          id: forkTabId,
+          title: resolvedTitle,
+          sessionId,
+          forkTab,
+        },
+        'secondary',
+      );
+    } else {
+      getWorkbenchActions().openPanelTab(forkTab);
+    }
     toast.success(t('msg.forked'));
   };
 

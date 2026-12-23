@@ -4,18 +4,11 @@ import { memo } from 'react';
 import type { WorkItemNoticeStep } from '../../model/step-types';
 
 import { useI18n } from '@/hooks/use-i18n';
-import { getPrefsActions } from '@/store/prefs';
-import { getWorkbenchActions } from '@/store/workbench';
+import { getOverlaysActions } from '@/store/overlays';
 import { cn } from '@/utils/cn';
 
 function openWorkItemFromNotice(workItemId: string): void {
-  getPrefsActions().setRightPanelOpen(true);
-  const wb = getWorkbenchActions();
-  wb.setActiveTab('info');
-  wb.setInspectorTab('home');
-  wb.setBotDrill(null);
-  wb.selectInbox(null);
-  wb.selectItem(workItemId);
+  getOverlaysActions().openDeckItem(workItemId);
 }
 
 /**

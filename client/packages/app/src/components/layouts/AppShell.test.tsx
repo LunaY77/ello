@@ -145,12 +145,12 @@ describe('AppRail (C05)', () => {
     expect(window.location.hash).toBe('#/settings/agents?view=skills');
   });
 
-  it('routes rail-bots directly to recent bot/session or /new without bouncing to non-bot routes', async () => {
+  it('routes rail-bots to recent bot/session or / from non-bot routes, and to / when already on a Bots route', async () => {
     const user = userEvent.setup();
     const navigated: string[] = [];
     getPrefsActions().setLastActiveRoute('/connectors');
 
-    const { rerender } = renderWithProviders(
+    const { unmount } = renderWithProviders(
       <AppRail
         route={{ kind: 'connectors', sessionId: null, botId: null }}
         onNavigate={(href) => {
@@ -160,19 +160,23 @@ describe('AppRail (C05)', () => {
     );
 
     await user.click(screen.getByTestId('rail-bots'));
-    expect(navigated.at(-1)).toBe('/new');
+    expect(navigated.at(-1)).toBe('/');
 
     getPrefsActions().setLastActiveRoute('/b/dev-lead');
-    rerender(
+    await user.click(screen.getByTestId('rail-bots'));
+    expect(navigated.at(-1)).toBe('/b/dev-lead');
+    unmount();
+
+    renderWithProviders(
       <AppRail
-        route={{ kind: 'connectors', sessionId: null, botId: null }}
+        route={{ kind: 'bot', sessionId: null, botId: 'dev-lead' }}
         onNavigate={(href) => {
           navigated.push(href);
         }}
       />,
     );
     await user.click(screen.getByTestId('rail-bots'));
-    expect(navigated.at(-1)).toBe('/b/dev-lead');
+    expect(navigated.at(-1)).toBe('/');
   });
 
   it('hides warm amber dot when DND is enabled and allowP0Bypass is false', () => {

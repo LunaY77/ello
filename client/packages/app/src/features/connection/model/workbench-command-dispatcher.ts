@@ -129,8 +129,8 @@ export function resolveCurrentWorkbenchRoutePath(
 }
 
 /**
- * 判断当前路由是否正停留在目标 `botId` 的 Bot Space 工作台内：
- * - 首页 `'/'`（`HomeView`）与全局页 `/mission-control`、`/workflows`、`/connectors`、`/settings`、`/new`（及旧别名 `/tasks`、`/automations`）均不在任何 Bot Space；
+ * 判断当前路由是否正停留在目标 `botId` 的 Bot 工作台内：
+ * - 首页 `'/'`（所有 Bot 画布）与全局页 `/mission-control`、`/workflows`、`/connectors`、`/settings`、`/new`（及别名 `/tasks`、`/automations`）均不在会话工作台；
  * - `/b/:routeBotId` 必须与目标 `botId` 精确一致；
  * - 会话路由 `/s/:sessionId` 等工作台内路径按 `activeSpaceKey === bot:${botId}` 判定。
  */
