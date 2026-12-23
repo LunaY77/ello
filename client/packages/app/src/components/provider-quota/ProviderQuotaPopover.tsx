@@ -60,6 +60,8 @@ export interface ProviderQuotaPopoverPanelProps {
   onDisplayModeChange?: (mode: QuotaDisplayMode) => void;
   /** 可选 localStorage 持久化键；未传时不读写存储，保证单测与 Storybook 确定性。 */
   persistModeKey?: string;
+  /** 首次拉取尚未完成时的加载状态（期间禁用重复刷新与重试按钮）。 */
+  loading?: boolean;
   /** 正在刷新全部供应商额度。 */
   refreshing?: boolean;
   /** 供单测与 Storybook 注入稳定时间戳。 */
@@ -112,6 +114,7 @@ export function ProviderQuotaPopoverPanel({
   initialDisplayMode = 'remaining',
   onDisplayModeChange,
   persistModeKey,
+  loading = false,
   refreshing = false,
   nowMsOverride,
   hideFooter = false,
@@ -259,7 +262,7 @@ export function ProviderQuotaPopoverPanel({
                 zh: '刷新全部模型额度',
                 en: 'Refresh all provider quotas',
               })}
-              disabled={refreshing}
+              disabled={refreshing || loading}
               onClick={onRefreshAll}
               className={cn(
                 'ello-press inline-flex size-6 items-center justify-center rounded-[var(--radius-sm)] text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50',
@@ -297,6 +300,7 @@ export function ProviderQuotaPopoverPanel({
               displayMode={mode}
               locale={locale}
               nowMs={nowMs}
+              retryDisabled={refreshing || loading}
               onToggleExpand={toggleProviderExpand}
               onSignIn={onSignIn}
               onSwitchAccount={onSwitchAccount}
@@ -347,6 +351,7 @@ interface ProviderQuotaSectionProps {
   displayMode: QuotaDisplayMode;
   locale: 'zh-CN' | 'en';
   nowMs: number;
+  retryDisabled: boolean;
   onToggleExpand: (providerId: string) => void;
   onSignIn?: (providerId: string) => void;
   onSwitchAccount?: (providerId: string) => void;
@@ -361,6 +366,7 @@ function ProviderQuotaSection({
   displayMode,
   locale,
   nowMs,
+  retryDisabled,
   onToggleExpand,
   onSignIn,
   onSwitchAccount,
@@ -636,6 +642,20 @@ function ProviderQuotaSection({
         </div>
       )}
 
+      {/* 周期配额型无可用窗口且非错误/加载态（如离线暂停或全桶禁用）时呈现中性空提示 */}
+      {!provider.loading &&
+        !isError &&
+        !provider.stale &&
+        !providerIsRateLimited &&
+        allWindows.length === 0 && (
+          <div
+            data-testid={`provider-unavailable-strip-${provider.providerId}`}
+            className="rounded-[var(--radius-sm)] border border-border-subtle bg-paper-inset px-2.5 py-[7px] text-xs text-muted-foreground dark:border-border"
+          >
+            {pick({ zh: '暂无额度数据', en: 'Quota data unavailable' })}
+          </div>
+        )}
+
       {/* 刷新失败或过期缓存提示条（有旧数据时保留进度条并附重试，无旧数据时直接重试） */}
       {(isError || provider.stale) && (
         <div
@@ -650,6 +670,7 @@ function ProviderQuotaSection({
             variant="outline"
             size="xs"
             data-testid={`provider-retry-${provider.providerId}`}
+            disabled={retryDisabled}
             onClick={() => {
               onRetry?.(provider.providerId);
             }}
@@ -890,6 +911,7 @@ export function ProviderQuotaPopover({
   initialDisplayMode = 'remaining',
   onDisplayModeChange,
   persistModeKey,
+  loading = false,
   refreshing = false,
   nowMsOverride,
   onRefreshAll,
@@ -957,6 +979,7 @@ export function ProviderQuotaPopover({
         activeProviderId={activeProviderId}
         displayMode={displayMode}
         onDisplayModeChange={handleModeChange}
+        loading={loading}
         refreshing={refreshing}
         nowMsOverride={nowMsOverride}
         onRefreshAll={onRefreshAll}

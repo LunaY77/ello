@@ -570,4 +570,71 @@ describe('buildLiveProviderQuotaItems & metered 24h aggregation', () => {
 
     expect(empty).toEqual([]);
   });
+
+  it('guards against Object.prototype key collisions (__proto__, constructor, toString, valueOf)', () => {
+    const protoKeys = ['__proto__', 'constructor', 'toString', 'valueOf'];
+    for (const key of protoKeys) {
+      const display = resolveHarnessDisplayName(key);
+      expect(typeof display).toBe('string');
+      expect(display.length).toBeGreaterThan(0);
+      expect(typeof resolveHarnessIconKey(key)).toBe('string');
+    }
+
+    const adversarialHarnesses = protoKeys.map((key) =>
+      makeHarness(key as HarnessInfo['harness_id'], { installed: true }),
+    );
+    const items = buildLiveProviderQuotaItems({
+      harnesses: [makeHarness('claude'), ...adversarialHarnesses],
+      usage24h: makeUsageReport([]),
+    });
+
+    // Claude 按规范序排在最前，全部原型键均返回合法字符串且无 NaN 排序破坏
+    expect(items[0]?.providerId).toBe('claude');
+    expect(items).toHaveLength(5);
+    for (const item of items) {
+      expect(typeof item.displayName).toBe('string');
+      expect(item.displayName).not.toBe('[object Object]');
+    }
+  });
+
+  it('clamps negative per-row costs in mergeUsageByHarness and keeps paused/pending AGY non-error', () => {
+    const clamped = buildLiveProviderQuotaItems({
+      harnesses: [makeHarness('claude'), makeHarness('codex')],
+      usage24h: makeUsageReport([
+        makeUsageByHarness('claude', {
+          total_tokens: 100_000,
+          cost_usd_est: -4.5,
+          cache_savings_usd_est: -1.2,
+        }),
+        makeUsageByHarness('claude', {
+          total_tokens: 50_000,
+          cost_usd_est: 0.92,
+          cache_savings_usd_est: 0.3,
+        }),
+        makeUsageByHarness('codex', {
+          total_tokens: 0,
+          cost_usd_est: -2.0,
+          run_count: 1,
+        }),
+      ]),
+    });
+
+    const claude = clamped.find((p) => p.providerId === 'claude');
+    expect(claude?.meteredSummary?.todayTokens).toBe(150_000);
+    expect(claude?.meteredSummary?.todayCostText).toBe('$0.92');
+
+    const codex = clamped.find((p) => p.providerId === 'codex');
+    expect(codex?.meteredSummary?.todayCostText).toBeNull();
+
+    const pausedAgy = mapAgyQuotaToProviderItem({
+      harness: makeHarness('agy'),
+      snapshot: null,
+      loading: false,
+      pending: true,
+    });
+    expect(pausedAgy).not.toBeNull();
+    expect(pausedAgy?.billingKind).toBe('windowed');
+    expect(pausedAgy?.loading).toBe(false);
+    expect(pausedAgy?.poolGroups).toEqual([]);
+  });
 });

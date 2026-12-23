@@ -395,9 +395,17 @@ function ExpandedStatusReading({
     );
   }
 
+  if (provider.billingKind === 'error') {
+    return (
+      <span className="text-2xs whitespace-nowrap text-destructive">
+        {pick({ zh: '读取失败', en: 'Failed' })}
+      </span>
+    );
+  }
+
   return (
-    <span className="text-2xs whitespace-nowrap text-destructive">
-      {pick({ zh: '读取失败', en: 'Failed' })}
+    <span className="text-2xs whitespace-nowrap text-muted-foreground">
+      {pick({ zh: '暂无额度数据', en: 'Unavailable' })}
     </span>
   );
 }

@@ -12,11 +12,9 @@ import {
   type ProviderQuotaApiClient,
 } from './use-live-provider-quota';
 
-import { navigateTo } from '@/lib/navigation';
 import { getOverlaysActions } from '@/store/overlays';
 
 const DEFAULT_DISPLAY_MODE_STORAGE_KEY = 'ello.provider-quota.display-mode';
-const SETTINGS_USAGE_HREF = '/settings?section=usage';
 
 export interface ProviderQuotaApiProviderProps {
   /** 控制面 `ApiClient` 实例（连接未就绪时传 `null`）。 */
@@ -75,9 +73,9 @@ export interface LiveProviderQuotaProps {
   onToggleDnd?: () => void;
   onToggleTheme?: () => void;
   onOpenSettings?: () => void;
-  /** 点击底栏「完整用量」跳转回调（缺省自动导航至 `/settings?section=usage`）。 */
+  /** 点击底栏「完整用量」回调（缺省打开全局用量弹窗 `usage`，外层可按需注入自定义路由）。 */
   onOpenSettingsUsage?: () => void;
-  /** 点击底栏「管理供应商」或登录/切号兜底设置跳转回调（缺省打开设置中的引擎管理页）。 */
+  /** 点击底栏「管理供应商」或登录/切号兜底设置跳转回调（缺省导航至 `/settings/engines`）。 */
   onOpenProviderSettings?: (providerId?: string) => void;
   /** 自定义登录回调（仍会按需触发 AGY 后端登录流）。 */
   onSignIn?: (providerId: string) => void;
@@ -126,6 +124,7 @@ export function LiveProviderQuota({
   const {
     providers,
     activeProviderId: resolvedActiveProviderId,
+    loading,
     refreshing,
     refreshAll,
     retryProvider,
@@ -142,8 +141,7 @@ export function LiveProviderQuota({
       onOpenSettingsUsage();
       return;
     }
-    getOverlaysActions().closeOverlays();
-    navigateTo(SETTINGS_USAGE_HREF);
+    getOverlaysActions().openDialog('usage');
   }, [onOpenSettingsUsage]);
 
   const handleOpenProviderSettings = useCallback(
@@ -212,6 +210,7 @@ export function LiveProviderQuota({
       initialDisplayMode={initialDisplayMode}
       onDisplayModeChange={onDisplayModeChange}
       persistModeKey={persistModeKey || undefined}
+      loading={loading}
       refreshing={refreshing}
       nowMsOverride={nowMsOverride}
       onRefreshAll={handleRefreshAll}

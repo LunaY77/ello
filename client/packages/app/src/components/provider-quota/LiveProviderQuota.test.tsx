@@ -1,17 +1,31 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import {
+  act,
+  cleanup,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import type { ReactElement } from 'react';
+import type { ReactElement, ReactNode } from 'react';
+import { toast } from 'sonner';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   LiveProviderQuota,
   ProviderQuotaApiProvider,
 } from './LiveProviderQuota';
+import {
+  PROVIDER_QUOTA_QUERY_KEYS,
+  useLiveProviderQuota,
+  type ProviderQuotaApiClient,
+} from './use-live-provider-quota';
 
-import { ApiClient } from '@/lib/api';
+import { ApiClient, type AgyQuotaSnapshot } from '@/lib/api';
 import { getOverlaysState, resetOverlaysState } from '@/store/overlays';
-import { getPrefsActions } from '@/store/prefs';
+import { getPrefsActions, resetPrefsState } from '@/store/prefs';
 import { FakeBackend } from '@/testing/fake-backend';
 
 const BASE_URL = 'http://127.0.0.1:8765';
@@ -45,16 +59,21 @@ describe('LiveProviderQuota', () => {
 
   beforeEach(() => {
     window.localStorage.clear();
+    window.sessionStorage.clear();
     window.location.hash = '';
+    resetPrefsState();
     getPrefsActions().setLocale('zh-CN');
     resetOverlaysState();
   });
 
   afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
     for (const client of activeClients.splice(0)) {
       client.clear();
     }
     resetOverlaysState();
+    resetPrefsState();
   });
 
   it('wires live AGY quota pools, real 24h metered engines without fake progress bars, and manual refresh', async () => {
@@ -391,18 +410,19 @@ describe('LiveProviderQuota', () => {
     await screen.findByRole('dialog', { name: '模型额度' });
     expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
 
-    // 默认「完整用量」跳 /settings?section=usage 并对称释放遮罩
+    // 默认「完整用量」打开全局 usage 弹窗并对称释放遮罩
     await user.click(screen.getByTestId('provider-quota-open-usage'));
-    expect(window.location.hash).toBe('#/settings?section=usage');
+    expect(getOverlaysState().dialog).toBe('usage');
     expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
 
-    // 再次打开后点「管理供应商」默认切到 engines 设置
+    // 再次打开后点「管理供应商」默认切到真实路径 /settings/engines
     await user.click(screen.getByTestId('provider-quota-trigger-collapsed'));
     await screen.findByRole('dialog', { name: '模型额度' });
     expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
 
     await user.click(screen.getByTestId('provider-quota-manage-providers'));
     expect(getOverlaysState().settingsTab).toBe('engines');
+    expect(window.location.hash).toBe('#/settings/engines');
     expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
 
     // 展开态直接 unmount，遮罩计数必须严格归零
@@ -412,6 +432,349 @@ describe('LiveProviderQuota', () => {
 
     unmount();
     expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+  });
+
+  it('guards startAgyLogin against concurrent double clicks and suppresses error toasts after unmount', async () => {
+    const { api, queryClient } = createLiveHarness();
+    activeClients.push(queryClient);
+    const toastErrorSpy = vi.spyOn(toast, 'error').mockImplementation(() => '');
+
+    let rejectLogin!: (reason?: unknown) => void;
+    let loginSignal: AbortSignal | undefined;
+    const startAgyAuthLogin = vi.fn(
+      (_body?: unknown, signal?: AbortSignal) =>
+        new Promise<Awaited<ReturnType<ApiClient['startAgyAuthLogin']>>>(
+          (_resolve, reject) => {
+            loginSignal = signal;
+            rejectLogin = reject;
+          },
+        ),
+    );
+
+    const controlledApi: ProviderQuotaApiClient = {
+      listHarnesses: api.listHarnesses,
+      getAgyQuota: api.getAgyQuota,
+      refreshAgyQuota: api.refreshAgyQuota,
+      getAgyAuthStatus: api.getAgyAuthStatus,
+      startAgyAuthLogin,
+      getUsage: api.getUsage,
+    };
+
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    );
+
+    const { result, unmount } = renderHook(
+      () => useLiveProviderQuota({ api: controlledApi }),
+      { wrapper },
+    );
+
+    await waitFor(() => {
+      expect(result.current.loading).toBe(false);
+    });
+
+    // 同步并发连点：只发送一次 POST /v1/harnesses/agy/auth/login
+    const p1 = result.current.signInProvider('agy');
+    const p2 = result.current.signInProvider('agy');
+    expect(startAgyAuthLogin).toHaveBeenCalledTimes(1);
+
+    // 卸载时立即 abort 在途登录请求；随后旧 Promise 拒绝不得弹出 toast
+    unmount();
+    expect(loginSignal?.aborted).toBe(true);
+    rejectLogin(new Error('network boom after unmount'));
+    await Promise.all([p1, p2]);
+    expect(toastErrorSpy).not.toHaveBeenCalled();
+  });
+
+  it('drops stale refresh responses on host switch, aborts old host request, and keeps new host unlocked', async () => {
+    const hostA = createLiveHarness();
+    const hostB = createLiveHarness();
+    activeClients.push(hostA.queryClient);
+
+    const hostAStamp = hostA.backend.agyQuota.fetched_at ?? '';
+    hostB.backend.agyQuota = {
+      ...hostB.backend.agyQuota,
+      most_constrained_percent: 12,
+      buckets: hostB.backend.agyQuota.buckets.map((bucket) =>
+        bucket.id === 'gemini-weekly'
+          ? { ...bucket, used_percent: 12, remaining_fraction: 0.88 }
+          : bucket,
+      ),
+    };
+
+    let resolveHostARefresh!: (snap: AgyQuotaSnapshot) => void;
+    let hostASignal: AbortSignal | undefined;
+    const hostARefreshMock = vi.fn(
+      (signal?: AbortSignal) =>
+        new Promise<AgyQuotaSnapshot>((resolve) => {
+          hostASignal = signal;
+          resolveHostARefresh = resolve;
+        }),
+    );
+
+    const apiA: ProviderQuotaApiClient = {
+      listHarnesses: hostA.api.listHarnesses,
+      getAgyQuota: hostA.api.getAgyQuota,
+      refreshAgyQuota: hostARefreshMock,
+      getAgyAuthStatus: hostA.api.getAgyAuthStatus,
+      startAgyAuthLogin: hostA.api.startAgyAuthLogin,
+      getUsage: hostA.api.getUsage,
+    };
+
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={hostA.queryClient}>
+        {children}
+      </QueryClientProvider>
+    );
+
+    const { result, rerender } = renderHook(
+      ({ api }: { api: ProviderQuotaApiClient }) =>
+        useLiveProviderQuota({ api }),
+      { initialProps: { api: apiA }, wrapper },
+    );
+
+    await waitFor(() => {
+      expect(result.current.loading).toBe(false);
+    });
+
+    let staleRefreshPromise!: Promise<void>;
+    act(() => {
+      staleRefreshPromise = result.current.refreshAll();
+    });
+    expect(result.current.refreshing).toBe(true);
+    expect(hostARefreshMock).toHaveBeenCalledTimes(1);
+
+    // 在 Host A 刷新尚未返回时切换到 Host B，并写入 Host B 的缓存快照
+    hostA.queryClient.setQueryData(
+      PROVIDER_QUOTA_QUERY_KEYS.agyQuota,
+      hostB.backend.agyQuota,
+    );
+    rerender({ api: hostB.api });
+
+    // Host A 的请求被中止，Host B 的刷新锁立刻复位可用
+    expect(hostASignal?.aborted).toBe(true);
+    expect(result.current.refreshing).toBe(false);
+
+    // 即使 Host A 的迟到 Promise 带着旧数据回包，也严禁覆写 Host B 的缓存
+    await act(async () => {
+      resolveHostARefresh({
+        status: 'ok',
+        fetched_at: hostAStamp,
+        stale: false,
+        error_message: null,
+        most_constrained_percent: 95,
+        buckets: [
+          {
+            id: 'gemini-weekly',
+            group: 'Gemini models',
+            label: 'Weekly',
+            window: 'weekly',
+            window_minutes: 10080,
+            remaining_fraction: 0.05,
+            used_percent: 95,
+            resets_at: null,
+          },
+        ],
+      });
+      await staleRefreshPromise;
+    });
+
+    const cachedAfterStale = hostA.queryClient.getQueryData<AgyQuotaSnapshot>(
+      PROVIDER_QUOTA_QUERY_KEYS.agyQuota,
+    );
+    expect(cachedAfterStale?.buckets[0]?.used_percent).toBe(12);
+
+    // Host B 可以立即执行自己的刷新而不受 Host A 卡锁影响
+    await act(async () => {
+      await result.current.refreshAll();
+    });
+    expect(
+      hostB.backend.requests.some(
+        (r) =>
+          r.method === 'POST' && r.path === '/v1/harnesses/agy/quota/refresh',
+      ),
+    ).toBe(true);
+  });
+
+  it('invalidates agyQuota when Go auth status transitions from null to true and stays non-error when disabled', async () => {
+    const { backend, api, queryClient } = createLiveHarness();
+    activeClients.push(queryClient);
+
+    backend.agyAuthStatus = {
+      authenticated: null,
+      auth_mode: 'personal_subscription',
+      flow: null,
+    };
+    backend.agyQuota = {
+      status: 'missing_credentials',
+      fetched_at: backend.agyQuota.fetched_at,
+      stale: false,
+      error_message: null,
+      most_constrained_percent: null,
+      buckets: [],
+    };
+
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    );
+
+    const { result } = renderHook(() => useLiveProviderQuota({ api }), {
+      wrapper,
+    });
+
+    await waitFor(() => {
+      const agy = result.current.providers.find((p) => p.providerId === 'agy');
+      expect(agy?.billingKind).toBe('unauthenticated');
+    });
+
+    const quotaFetchesBefore = backend.requests.filter(
+      (r) => r.method === 'GET' && r.path === '/v1/harnesses/agy/quota',
+    ).length;
+
+    // 后端登录完成：authenticated 从 null 跳变为 true，必须自动失效并重拉 agyQuota
+    backend.agyAuthStatus = {
+      authenticated: true,
+      auth_mode: 'personal_subscription',
+      flow: null,
+    };
+    backend.agyQuota = {
+      status: 'ok',
+      fetched_at: backend.agyQuota.fetched_at,
+      stale: false,
+      error_message: null,
+      most_constrained_percent: 18,
+      buckets: [
+        {
+          id: 'gemini-weekly',
+          group: 'Gemini models',
+          label: 'Weekly',
+          window: 'weekly',
+          window_minutes: 10080,
+          remaining_fraction: 0.82,
+          used_percent: 18,
+          resets_at: null,
+        },
+      ],
+    };
+
+    await act(async () => {
+      await queryClient.invalidateQueries({
+        queryKey: PROVIDER_QUOTA_QUERY_KEYS.agyAuth,
+      });
+    });
+
+    await waitFor(() => {
+      const quotaFetchesAfter = backend.requests.filter(
+        (r) => r.method === 'GET' && r.path === '/v1/harnesses/agy/quota',
+      ).length;
+      expect(quotaFetchesAfter).toBeGreaterThan(quotaFetchesBefore);
+      const agy = result.current.providers.find((p) => p.providerId === 'agy');
+      expect(agy?.billingKind).toBe('windowed');
+      expect(agy?.poolGroups?.[0]?.windows[0]?.usedPercent).toBe(18);
+    });
+
+    // 离线/禁用态下，即使 harnesses 已缓存且 agyQuota 未拉取，也绝不误报 AGY 读取失败
+    const offlineClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    activeClients.push(offlineClient);
+    offlineClient.setQueryData(PROVIDER_QUOTA_QUERY_KEYS.harnesses, {
+      items: backend.harnesses,
+    });
+
+    const offlineWrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={offlineClient}>
+        {children}
+      </QueryClientProvider>
+    );
+    const { result: offlineResult } = renderHook(
+      () => useLiveProviderQuota({ api, enabled: false }),
+      { wrapper: offlineWrapper },
+    );
+
+    const offlineAgy = offlineResult.current.providers.find(
+      (p) => p.providerId === 'agy',
+    );
+    expect(offlineAgy?.billingKind).toBe('windowed');
+    expect(offlineAgy?.loading).toBe(false);
+  });
+
+  it('reactively subscribes to prefs.connection updates when api prop is omitted', async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    activeClients.push(queryClient);
+
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation((input) => {
+        const url =
+          typeof input === 'string'
+            ? input
+            : input instanceof URL
+              ? input.href
+              : input.url;
+        if (url.includes('/v1/harnesses')) {
+          return Promise.resolve(
+            new Response(JSON.stringify({ items: [] }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            }),
+          );
+        }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              window: '24h',
+              window_start: '2026-12-22T00:00:00.000Z',
+              window_end: '2026-12-23T00:00:00.000Z',
+              harness: null,
+              bot_id: null,
+              input_tokens: 0,
+              output_tokens: 0,
+              cache_read_tokens: 0,
+              cache_write_tokens: 0,
+              total_tokens: 0,
+              cost_usd_est: 0,
+              cache_savings_usd_est: 0,
+              run_count: 0,
+              session_count: 0,
+              active_days: 0,
+              current_streak: 0,
+              daily_series: [],
+              heatmap_days: [],
+              by_harness: [],
+              by_bot: [],
+              limits: [],
+            }),
+            {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            },
+          ),
+        );
+      });
+
+    window.sessionStorage.setItem('ello.token', 'reactive-web-token');
+
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    );
+
+    const { result } = renderHook(() => useLiveProviderQuota(), { wrapper });
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    act(() => {
+      getPrefsActions().saveConnection({
+        source: 'local',
+        baseUrl: BASE_URL,
+      });
+    });
+
+    await waitFor(() => {
+      expect(fetchSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+      expect(result.current.loading).toBe(false);
+    });
   });
 
   it('renders zero Chinese characters anywhere in English locale across trigger and Popover', async () => {

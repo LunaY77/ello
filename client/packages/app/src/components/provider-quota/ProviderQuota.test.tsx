@@ -412,4 +412,56 @@ describe('ProviderQuotaTrigger & ProviderQuotaPopoverPanel', () => {
     unmount();
     expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
   });
+
+  it('renders neutral unavailable label for empty-bucket windowed providers and disables retry while refreshing or loading', () => {
+    const emptyWindowed: ProviderQuotaItem = {
+      providerId: 'agy',
+      displayName: 'Antigravity',
+      iconKey: 'antigravity',
+      billingKind: 'windowed',
+      poolGroups: [],
+    };
+    const failedProvider: ProviderQuotaItem = {
+      providerId: 'openai',
+      displayName: 'OpenAI',
+      iconKey: 'openai',
+      billingKind: 'error',
+      fetchedAt: minutesBefore(5),
+    };
+
+    const { rerender } = render(
+      <ProviderQuotaTrigger
+        variant="expanded"
+        providers={[emptyWindowed]}
+        nowMsOverride={NOW_MS}
+      />,
+    );
+    const trigger = screen.getByTestId('provider-quota-trigger-expanded');
+    expect(trigger).toHaveTextContent('暂无额度数据');
+    expect(trigger).not.toHaveTextContent('读取失败');
+    expect(trigger.querySelector('.text-destructive')).toBeNull();
+
+    rerender(
+      <ProviderQuotaPopoverPanel
+        providers={[emptyWindowed, failedProvider]}
+        refreshing
+        nowMsOverride={NOW_MS}
+      />,
+    );
+    expect(
+      screen.getByTestId('provider-unavailable-strip-agy'),
+    ).toHaveTextContent('暂无额度数据');
+    expect(screen.getByTestId('provider-quota-refresh-all')).toBeDisabled();
+    expect(screen.getByTestId('provider-retry-openai')).toBeDisabled();
+
+    rerender(
+      <ProviderQuotaPopoverPanel
+        providers={[failedProvider]}
+        loading
+        nowMsOverride={NOW_MS}
+      />,
+    );
+    expect(screen.getByTestId('provider-quota-refresh-all')).toBeDisabled();
+    expect(screen.getByTestId('provider-retry-openai')).toBeDisabled();
+  });
 });

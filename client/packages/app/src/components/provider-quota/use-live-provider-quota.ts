@@ -7,6 +7,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from 'react';
 import { toast } from 'sonner';
 
@@ -19,6 +20,7 @@ import type { ProviderQuotaItem } from './provider-quota-types';
 import { useI18n } from '@/hooks/use-i18n';
 import {
   ApiClient,
+  isAbort,
   isLoopbackUrl,
   type AgyAuthStatusResponse,
   type AgyQuotaSnapshot,
@@ -31,6 +33,7 @@ import { logger } from '@/lib/logger';
 import {
   getPrefsState,
   hostProfileToConnection,
+  subscribePrefs,
   useActiveHostProfile,
   type SavedConnection,
 } from '@/store/prefs';
@@ -64,6 +67,18 @@ export const ProviderQuotaApiContext = createContext<
   ProviderQuotaApiClient | null | undefined
 >(undefined);
 
+function subscribeConnectionPrefs(onStoreChange: () => void): () => void {
+  return subscribePrefs((state, prevState) => {
+    if (state.connection !== prevState.connection) {
+      onStoreChange();
+    }
+  });
+}
+
+function readConnectionPrefsSnapshot(): SavedConnection | null {
+  return getPrefsState().connection;
+}
+
 function readWebSessionToken(connection: SavedConnection): string | null {
   if (typeof window === 'undefined') return null;
   try {
@@ -85,19 +100,24 @@ function readWebSessionToken(connection: SavedConnection): string | null {
  * 解析当前可用的控制面 `ProviderQuotaApiClient`：
  * 1. 优先使用显式传入的 `explicitApi`；
  * 2. 其次读取上层 `ProviderQuotaApiContext`；
- * 3. 若均未传入，则按本机/桌面代理或 Web 会话凭据懒构造回退实例（严格校验本机回环约束）。
+ * 3. 若均未传入，则响应式订阅 `prefs.connection` 与 `activeProfile` 懒构造回退实例（严格校验本机回环约束）。
  */
 function useResolvedProviderQuotaApi(
   explicitApi?: ProviderQuotaApiClient | null,
 ): ProviderQuotaApiClient | null {
   const contextApi = useContext(ProviderQuotaApiContext);
+  const savedPrefsConnection = useSyncExternalStore(
+    subscribeConnectionPrefs,
+    readConnectionPrefsSnapshot,
+    readConnectionPrefsSnapshot,
+  );
   const activeProfile = useActiveHostProfile();
 
   const shouldBuildFallback =
     explicitApi === undefined && contextApi === undefined;
 
   const savedConnection: SavedConnection | null = shouldBuildFallback
-    ? (getPrefsState().connection ??
+    ? (savedPrefsConnection ??
       (activeProfile ? hostProfileToConnection(activeProfile) : null))
     : null;
   const fallbackSource = savedConnection?.source ?? null;
@@ -177,7 +197,7 @@ export interface LiveProviderQuotaState {
  * - `GET /v1/harnesses`：动态发现已安装引擎目录与认证方式；
  * - `GET /v1/harnesses/agy/quota` + `GET /v1/harnesses/agy/auth/status`：仅在 AGY 已安装时拉取真实模型池额度与 Google 登录态；
  * - `GET /v1/usage?window=24h`：为 Claude / Codex / OpenCode / Native 等已安装计量引擎聚合真实 24h Token 与费用；
- * - 手动刷新/重试走 `POST /v1/harnesses/agy/quota/refresh`，防重入与卸载竞态，失败时保留既有缓存并呈现错误重试条。
+ * - 通过单调 `requestEpochRef`、`AbortController` 与同步并发锁，确保切主机与卸载立即中止在途请求、丢弃陈旧回包、阻断连点重入。
  */
 export function useLiveProviderQuota(
   options: UseLiveProviderQuotaOptions = {},
@@ -188,7 +208,14 @@ export function useLiveProviderQuota(
   const api = useResolvedProviderQuotaApi(explicitApi);
 
   const mountedRef = useRef(true);
+  const requestEpochRef = useRef(0);
+  const prevApiRef = useRef<ProviderQuotaApiClient | null>(api);
+  const refreshAbortRef = useRef<AbortController | null>(null);
+  const loginAbortRef = useRef<AbortController | null>(null);
   const refreshingRef = useRef(false);
+  const loginInFlightRef = useRef(false);
+  const prevAgyAuthenticatedRef = useRef<boolean | null | undefined>(undefined);
+
   const [refreshing, setRefreshing] = useState(false);
   const [agyRefreshError, setAgyRefreshError] = useState<string | null>(null);
 
@@ -196,11 +223,29 @@ export function useLiveProviderQuota(
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      requestEpochRef.current += 1;
+      refreshAbortRef.current?.abort();
+      refreshAbortRef.current = null;
+      loginAbortRef.current?.abort();
+      loginAbortRef.current = null;
+      refreshingRef.current = false;
+      loginInFlightRef.current = false;
     };
   }, []);
 
-  // 切换连接实例时清零旧主机的临时刷新错误，防止跨主机状态污染。
+  // 切换主机 / ApiClient 时原子递增 epoch、中止旧主机在途请求并复位并发锁与认证跳变追踪，彻底防止跨主机串台。
   useEffect(() => {
+    if (prevApiRef.current === api) return;
+    prevApiRef.current = api;
+    requestEpochRef.current += 1;
+    refreshAbortRef.current?.abort();
+    refreshAbortRef.current = null;
+    loginAbortRef.current?.abort();
+    loginAbortRef.current = null;
+    refreshingRef.current = false;
+    loginInFlightRef.current = false;
+    prevAgyAuthenticatedRef.current = undefined;
+    setRefreshing(false);
     setAgyRefreshError(null);
   }, [api]);
 
@@ -258,16 +303,19 @@ export function useLiveProviderQuota(
     },
   });
 
-  const prevAgyAuthenticatedRef = useRef<boolean | null | undefined>(undefined);
+  // 兼容 Go 后端真实未登录初始态（`authenticated: null` 或 `false`）跃迁至 `true` 时自动失效额度缓存。
+  const agyAuthData = agyAuthQuery.data;
   useEffect(() => {
-    const currentAuth = agyAuthQuery.data?.authenticated;
-    if (prevAgyAuthenticatedRef.current === false && currentAuth === true) {
+    if (agyAuthData === undefined) return;
+    const currentAuth = agyAuthData.authenticated ?? null;
+    const prevAuth = prevAgyAuthenticatedRef.current;
+    if (prevAuth !== undefined && prevAuth !== true && currentAuth === true) {
       void queryClient.invalidateQueries({
         queryKey: PROVIDER_QUOTA_QUERY_KEYS.agyQuota,
       });
     }
     prevAgyAuthenticatedRef.current = currentAuth;
-  }, [agyAuthQuery.data?.authenticated, queryClient]);
+  }, [agyAuthData, queryClient]);
 
   const usage24hQuery = useQuery<UsageReportWithModels>({
     queryKey: PROVIDER_QUOTA_QUERY_KEYS.usage24h,
@@ -290,6 +338,19 @@ export function useLiveProviderQuota(
   const agyLoading =
     agyQueriesEnabled && agyQuotaQuery.isLoading && !agyQuotaQuery.data;
 
+  // 离线、禁用（`enabled={false}`）或尚未触发首次抓取时（`isPending && !isFetching`），
+  // 绝不把无缓存的 AGY 误判为「读取失败」。
+  const agyPending =
+    agyInstalled &&
+    !agyQuotaQuery.data &&
+    !agyQueryErrorText &&
+    (!agyQueriesEnabled ||
+      (agyQuotaQuery.isPending && !agyQuotaQuery.isFetching));
+
+  const loading =
+    queriesEnabled &&
+    ((harnessesQuery.isLoading && !harnessesQuery.data) || agyLoading);
+
   const normalizedActiveId = useMemo(
     () => normalizeProviderKey(activeProviderId),
     [activeProviderId],
@@ -304,11 +365,13 @@ export function useLiveProviderQuota(
         usage24h: usage24hQuery.data ?? null,
         activeProviderId: normalizedActiveId,
         agyLoading,
+        agyPending,
         agyErrorMessage: agyQueryErrorText,
       }),
     [
       agyAuthQuery.data,
       agyLoading,
+      agyPending,
       agyQueryErrorText,
       agyQuotaQuery.data,
       harnesses,
@@ -317,40 +380,60 @@ export function useLiveProviderQuota(
     ],
   );
 
-  const runAgyQuotaRefresh = useCallback(async () => {
-    if (!api) return;
-    try {
-      const fresh = await api.refreshAgyQuota();
-      if (!mountedRef.current) return;
-      queryClient.setQueryData(PROVIDER_QUOTA_QUERY_KEYS.agyQuota, fresh);
-      setAgyRefreshError(null);
-      void queryClient.invalidateQueries({ queryKey: ['usage'] });
-    } catch (error) {
-      const msg = describeError(error, locale).text;
-      logger.warn('Failed to refresh Antigravity quota', { error: msg });
-      if (mountedRef.current) {
+  const runAgyQuotaRefresh = useCallback(
+    async (epoch: number, signal: AbortSignal) => {
+      if (!api) return;
+      try {
+        const fresh = await api.refreshAgyQuota(signal);
+        if (!mountedRef.current || requestEpochRef.current !== epoch) return;
+        queryClient.setQueryData(PROVIDER_QUOTA_QUERY_KEYS.agyQuota, fresh);
+        setAgyRefreshError(null);
+        void queryClient.invalidateQueries({ queryKey: ['usage'] });
+      } catch (error) {
+        if (
+          !mountedRef.current ||
+          requestEpochRef.current !== epoch ||
+          signal.aborted ||
+          isAbort(error)
+        ) {
+          return;
+        }
+        const msg = describeError(error, locale).text;
+        logger.warn('Failed to refresh Antigravity quota', { error: msg });
         setAgyRefreshError(msg);
       }
-    }
-  }, [api, locale, queryClient]);
+    },
+    [api, locale, queryClient],
+  );
 
   const refreshAll = useCallback(async () => {
-    if (!api || refreshingRef.current) return;
+    if (!api || refreshingRef.current || loading) return;
+    const epoch = requestEpochRef.current;
+    const controller = new AbortController();
+    refreshAbortRef.current = controller;
     refreshingRef.current = true;
     setRefreshing(true);
     try {
       const tasks: Promise<unknown>[] = [
-        harnessesQuery.refetch(),
-        usage24hQuery.refetch(),
+        harnessesQuery.refetch({ cancelRefetch: false }),
+        usage24hQuery.refetch({ cancelRefetch: false }),
       ];
       if (agyInstalled) {
-        tasks.push(runAgyQuotaRefresh(), agyAuthQuery.refetch());
+        tasks.push(
+          runAgyQuotaRefresh(epoch, controller.signal),
+          agyAuthQuery.refetch({ cancelRefetch: false }),
+        );
       }
       await Promise.allSettled(tasks);
     } finally {
-      refreshingRef.current = false;
-      if (mountedRef.current) {
-        setRefreshing(false);
+      if (refreshAbortRef.current === controller) {
+        refreshAbortRef.current = null;
+      }
+      if (requestEpochRef.current === epoch) {
+        refreshingRef.current = false;
+        if (mountedRef.current) {
+          setRefreshing(false);
+        }
       }
     }
   }, [
@@ -358,43 +441,63 @@ export function useLiveProviderQuota(
     agyInstalled,
     api,
     harnessesQuery,
+    loading,
     runAgyQuotaRefresh,
     usage24hQuery,
   ]);
 
   const retryProvider = useCallback(
     async (providerId: string) => {
-      if (!api || refreshingRef.current) return;
+      if (!api || refreshingRef.current || loading) return;
+      const epoch = requestEpochRef.current;
+      const controller = new AbortController();
+      refreshAbortRef.current = controller;
       refreshingRef.current = true;
       setRefreshing(true);
       try {
         if (normalizeProviderKey(providerId) === 'agy') {
           await Promise.allSettled([
-            runAgyQuotaRefresh(),
-            agyAuthQuery.refetch(),
+            runAgyQuotaRefresh(epoch, controller.signal),
+            agyAuthQuery.refetch({ cancelRefetch: false }),
           ]);
         } else {
           await Promise.allSettled([
-            harnessesQuery.refetch(),
-            usage24hQuery.refetch(),
+            harnessesQuery.refetch({ cancelRefetch: false }),
+            usage24hQuery.refetch({ cancelRefetch: false }),
           ]);
         }
       } finally {
-        refreshingRef.current = false;
-        if (mountedRef.current) {
-          setRefreshing(false);
+        if (refreshAbortRef.current === controller) {
+          refreshAbortRef.current = null;
+        }
+        if (requestEpochRef.current === epoch) {
+          refreshingRef.current = false;
+          if (mountedRef.current) {
+            setRefreshing(false);
+          }
         }
       }
     },
-    [agyAuthQuery, api, harnessesQuery, runAgyQuotaRefresh, usage24hQuery],
+    [
+      agyAuthQuery,
+      api,
+      harnessesQuery,
+      loading,
+      runAgyQuotaRefresh,
+      usage24hQuery,
+    ],
   );
 
   const startAgyLogin = useCallback(
     async (intent: 'sign_in' | 'change_account') => {
-      if (!api) return;
+      if (!api || loginInFlightRef.current) return;
+      const epoch = requestEpochRef.current;
+      const controller = new AbortController();
+      loginAbortRef.current = controller;
+      loginInFlightRef.current = true;
       try {
-        const flow = await api.startAgyAuthLogin({ intent });
-        if (!mountedRef.current) return;
+        const flow = await api.startAgyAuthLogin({ intent }, controller.signal);
+        if (!mountedRef.current || requestEpochRef.current !== epoch) return;
         void queryClient.invalidateQueries({
           queryKey: PROVIDER_QUOTA_QUERY_KEYS.agyAuth,
         });
@@ -405,12 +508,27 @@ export function useLiveProviderQuota(
           toast.error(flow.error);
         }
       } catch (error) {
+        if (
+          !mountedRef.current ||
+          requestEpochRef.current !== epoch ||
+          controller.signal.aborted ||
+          isAbort(error)
+        ) {
+          return;
+        }
         const msg = describeError(error, locale).text;
         logger.warn('Failed to start Antigravity Google login flow', {
           intent,
           error: msg,
         });
         toast.error(msg);
+      } finally {
+        if (loginAbortRef.current === controller) {
+          loginAbortRef.current = null;
+        }
+        if (requestEpochRef.current === epoch) {
+          loginInFlightRef.current = false;
+        }
       }
     },
     [api, locale, queryClient],
@@ -433,10 +551,6 @@ export function useLiveProviderQuota(
     },
     [startAgyLogin],
   );
-
-  const loading =
-    queriesEnabled &&
-    ((harnessesQuery.isLoading && !harnessesQuery.data) || agyLoading);
 
   return {
     providers,

@@ -31,6 +31,8 @@ export interface BuildLiveProviderQuotaInput {
   activeProviderId?: string | null;
   /** Antigravity 额度首次拉取中（尚无缓存快照时呈现加载态，绝不编造假额度）。 */
   agyLoading?: boolean;
+  /** Antigravity 额度查询处于暂停/离线等待态（尚未触发首次请求，不应误报读取失败）。 */
+  agyPending?: boolean;
   /** Antigravity 额度拉取或手动刷新失败时的错误描述。 */
   agyErrorMessage?: string | LocalizedText | null;
 }
@@ -41,6 +43,8 @@ export interface MapAgyQuotaOptions {
   snapshot?: AgyQuotaSnapshot | null;
   auth?: AgyAuthStatusResponse | null;
   loading?: boolean;
+  /** 查询处于未启用或离线暂停态（尚未发起真实请求，不误报错误）。 */
+  pending?: boolean;
   errorMessage?: string | LocalizedText | null;
   isActive?: boolean;
 }
@@ -53,17 +57,18 @@ export interface MapMeteredHarnessOptions {
   isActive?: boolean;
 }
 
-const KNOWN_HARNESS_NAMES: Readonly<Record<string, string>> = {
-  agy: 'Antigravity',
-  antigravity: 'Antigravity',
-  claude: 'Claude',
-  codex: 'Codex',
-  opencode: 'OpenCode',
-  native: 'Ello',
-};
+const KNOWN_HARNESS_NAMES: ReadonlyMap<string, string> = new Map([
+  ['agy', 'Antigravity'],
+  ['antigravity', 'Antigravity'],
+  ['claude', 'Claude'],
+  ['codex', 'Codex'],
+  ['opencode', 'OpenCode'],
+  ['native', 'Ello'],
+]);
 
-const HARNESS_ORDER_INDEX: Readonly<Record<string, number>> =
-  Object.fromEntries(HARNESS_ORDER.map((id, index) => [id, index]));
+const HARNESS_ORDER_INDEX: ReadonlyMap<string, number> = new Map(
+  HARNESS_ORDER.map((id, index) => [id, index]),
+);
 
 /**
  * 规范化供应商 / Harness 标识：去除空白并小写化，将 `antigravity` 统一归并为 `agy`，
@@ -78,18 +83,18 @@ export function normalizeProviderKey(
   return trimmed;
 }
 
-/** 解析供应商面向用户的展示名称（未知引擎自动首字母大写）。 */
+/** 解析供应商面向用户的展示名称（使用 `Map` 避开原型链键碰撞，未知引擎自动首字母大写）。 */
 export function resolveHarnessDisplayName(harnessId: string): string {
   const key = normalizeProviderKey(harnessId) ?? harnessId.trim().toLowerCase();
-  const known = KNOWN_HARNESS_NAMES[key];
+  const known = KNOWN_HARNESS_NAMES.get(key);
   if (known) return known;
   const clean = harnessId.trim();
   if (!clean) return 'Provider';
-  return clean
+  const words = clean
     .split(/[-_\s]+/)
     .filter(Boolean)
-    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
-    .join(' ');
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1));
+  return words.length > 0 ? words.join(' ') : clean;
 }
 
 /** 解析交由 `<ProviderIcon />` 渲染的图标键。 */
@@ -104,6 +109,13 @@ function clampNonNegativeTokens(value: number | null | undefined): number {
     return 0;
   }
   return Math.max(0, Math.round(value));
+}
+
+function clampNonNegativeCost(value: number | null | undefined): number {
+  if (value === null || value === undefined || !Number.isFinite(value)) {
+    return 0;
+  }
+  return Math.max(0, value);
 }
 
 function sanitizeOptionalMessage(
@@ -334,6 +346,7 @@ export function mapAgyQuotaToProviderItem({
   snapshot = null,
   auth = null,
   loading = false,
+  pending = false,
   errorMessage = null,
   isActive = false,
 }: MapAgyQuotaOptions): ProviderQuotaItem | null {
@@ -405,12 +418,12 @@ export function mapAgyQuotaToProviderItem({
     };
   }
 
-  // 3. 首次拉取加载中且尚无缓存快照（绝不编造假额度）
-  if (loading && !snapshot && !externalError) {
+  // 3. 首次拉取加载中或离线/禁用等待态（尚无缓存快照时不编造假额度，也不误报失败）
+  if ((loading || pending) && !snapshot && !externalError) {
     return {
       ...base,
       billingKind: 'windowed',
-      loading: true,
+      loading,
       accountLabel: resolveAgyAccountLabel(auth, harness),
       poolGroups: [],
     };
@@ -563,7 +576,18 @@ function mergeUsageByHarness(
     if (!key) continue;
     const prev = merged.get(key);
     if (!prev) {
-      merged.set(key, { ...row });
+      merged.set(key, {
+        ...row,
+        input_tokens: clampNonNegativeTokens(row.input_tokens),
+        output_tokens: clampNonNegativeTokens(row.output_tokens),
+        cache_read_tokens: clampNonNegativeTokens(row.cache_read_tokens),
+        cache_write_tokens: clampNonNegativeTokens(row.cache_write_tokens),
+        total_tokens: clampNonNegativeTokens(row.total_tokens),
+        cost_usd_est: clampNonNegativeCost(row.cost_usd_est),
+        cache_savings_usd_est: clampNonNegativeCost(row.cache_savings_usd_est),
+        run_count: clampNonNegativeTokens(row.run_count),
+        session_count: clampNonNegativeTokens(row.session_count),
+      });
       continue;
     }
     merged.set(key, {
@@ -584,15 +608,11 @@ function mergeUsageByHarness(
         clampNonNegativeTokens(prev.total_tokens) +
         clampNonNegativeTokens(row.total_tokens),
       cost_usd_est:
-        (Number.isFinite(prev.cost_usd_est) ? prev.cost_usd_est : 0) +
-        (Number.isFinite(row.cost_usd_est) ? row.cost_usd_est : 0),
+        clampNonNegativeCost(prev.cost_usd_est) +
+        clampNonNegativeCost(row.cost_usd_est),
       cache_savings_usd_est:
-        (Number.isFinite(prev.cache_savings_usd_est)
-          ? prev.cache_savings_usd_est
-          : 0) +
-        (Number.isFinite(row.cache_savings_usd_est)
-          ? row.cache_savings_usd_est
-          : 0),
+        clampNonNegativeCost(prev.cache_savings_usd_est) +
+        clampNonNegativeCost(row.cache_savings_usd_est),
       run_count:
         clampNonNegativeTokens(prev.run_count) +
         clampNonNegativeTokens(row.run_count),
@@ -634,6 +654,7 @@ export function buildLiveProviderQuotaItems(
     snapshot: input.agyQuota ?? null,
     auth: input.agyAuth ?? null,
     loading: input.agyLoading ?? false,
+    pending: input.agyPending ?? false,
     errorMessage: input.agyErrorMessage ?? null,
     isActive: activeKey === 'agy',
   });
@@ -677,7 +698,7 @@ export function buildLiveProviderQuotaItems(
           ? Math.max(0, usageItem.cost_usd_est)
           : 0;
       const tokens = clampNonNegativeTokens(usageItem?.total_tokens);
-      const canonicalRank = HARNESS_ORDER_INDEX[id] ?? 100 + index;
+      const canonicalRank = HARNESS_ORDER_INDEX.get(id) ?? 100 + index;
       return {
         item: mapMeteredHarnessToProviderItem({
           harnessId: id,
@@ -707,10 +728,12 @@ export function buildLiveProviderQuotaItems(
     return meteredItems;
   }
 
-  // 当 AGY 具备真实周期配额窗口（或正在拉取）时置前，让未指定活跃供应商时的默认触发器直接呈现真实百分比；
-  // 若 AGY 为未登录或无缓存错误态且存在计量引擎，则把计量引擎放在首位展示真实 24h 消耗。
+  // 当 AGY 具备真实周期配额窗口、处于限流态或正在首次拉取时置前，让未指定活跃供应商时的默认触发器直接呈现真实百分比；
+  // 若 AGY 为未登录、无缓存错误态或离线暂停态且存在计量引擎，则把计量引擎放在首位展示真实 24h 消耗。
   const agyHasWindowFocus =
-    agyItem.billingKind === 'windowed' || (agyItem.poolGroups?.length ?? 0) > 0;
+    agyItem.loading === true ||
+    agyItem.rateLimited === true ||
+    (agyItem.poolGroups?.length ?? 0) > 0;
 
   return agyHasWindowFocus
     ? [agyItem, ...meteredItems]
