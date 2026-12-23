@@ -832,8 +832,8 @@ export function useLiveBotConfig(
           );
         }
         getWorkbenchActions().removeBotSpace(targetBotId);
-        // 先触发路由退出卸载当前 Bot 页面，再取消并清理该 Bot 缓存与全局列表，彻底杜绝删除后 404 风暴
-        if (trackedBotIdRef.current === targetBotId) {
+        // 仅在仍停留于被删 Bot 配置视图时触发路由退出，防止请求在途切页后反向劫持当前路由
+        if (mountedRef.current && trackedBotIdRef.current === targetBotId) {
           toast.success(pick({ zh: '已删除 Bot', en: 'Bot deleted' }));
           onDeleted?.(targetBotId);
         }

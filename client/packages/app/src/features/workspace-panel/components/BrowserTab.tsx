@@ -575,6 +575,8 @@ export function BrowserTab({
     (nextBounds: BrowserBoundsTuple) => {
       if (!isElectronDesktop() || !tabCreatedRef.current) return;
       if (freezeCaptureInFlightRef.current && !nextBounds.visible) {
+        // 本次隐藏被在途冻结捕获拦截未真正下发，清空调度器去重缓存防止后续 hideNow 被吞掉
+        boundsSchedulerRef.current?.resetLastSent();
         return;
       }
       void syncBrowserTabBounds(browserTabId, nextBounds).catch(
@@ -681,7 +683,7 @@ export function BrowserTab({
             entry.target === currentHost &&
             (entry.contentRect.width <= 0 || entry.contentRect.height <= 0)
           ) {
-            scheduler.hideNow();
+            scheduler.hideNow({ force: true });
             return;
           }
         }
@@ -880,7 +882,7 @@ export function BrowserTab({
         freezeFrameDataUrlRef.current = null;
         setFreezeFrameDataUrl(null);
       }
-      scheduler.hideNow();
+      scheduler.hideNow({ force: true });
       return;
     }
 
@@ -898,7 +900,7 @@ export function BrowserTab({
       boundsSchedulerRef.current?.hideNow({ force: true });
     };
 
-    // 渲染侧兜底超时（与主进程 250ms 冻结帧预算对齐），防止异常通道悬挂导致原生视图未隐藏
+    // 渲染侧兜底超时（与主进程 250ms 冻结帧预算对齐），防止异常通道悬挂或 rAF 暂停导致原生视图未隐藏
     freezeTimerRef.current = setTimeout(finalizeHide, 280);
 
     void captureBrowserFreezeFrame(browserTabId).then((frame) => {
@@ -909,7 +911,6 @@ export function BrowserTab({
       ) {
         return;
       }
-      clearFreezeTimers();
       if (frame?.dataUrl) {
         freezeFrameDataUrlRef.current = frame.dataUrl;
         setFreezeFrameDataUrl(frame.dataUrl);

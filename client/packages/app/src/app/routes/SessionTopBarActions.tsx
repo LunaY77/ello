@@ -677,7 +677,25 @@ export function SessionActionDialogs({
   const [handingOff, setHandingOff] = useState(false);
   const [handoffError, setHandoffError] = useState<string | null>(null);
 
-  useNativeBrowserOcclusion(renameOpen || handoverOpen || stopChildOpen);
+  useNativeBrowserOcclusion(
+    Boolean(session) && (renameOpen || handoverOpen || stopChildOpen),
+  );
+
+  // 当会话被切换清空为 null 时同步复位弹窗态，避免后续切回会话误弹并确保遮罩计数严格对称
+  useEffect(() => {
+    if (session) return;
+    if (renameOpen) onRenameOpenChange(false);
+    if (handoverOpen) onHandoverOpenChange(false);
+    if (stopChildOpen) onStopChildOpenChange(false);
+  }, [
+    handoverOpen,
+    onHandoverOpenChange,
+    onRenameOpenChange,
+    onStopChildOpenChange,
+    renameOpen,
+    session,
+    stopChildOpen,
+  ]);
 
   useEffect(() => {
     if (renameOpen && session) {

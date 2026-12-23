@@ -336,8 +336,10 @@ export default function RootRoute() {
   const routeBotId = route?.kind === 'bot' ? route.botId : null;
   const routeSessionId = route?.sessionId ?? null;
 
-  const { data: routeBotDetail } = useBotDetail(routeBotId);
-  const { data: routeSession } = useSession(routeSessionId);
+  const { data: routeBotDetail, isPending: routeBotDetailPending } =
+    useBotDetail(routeBotId);
+  const { data: routeSession, isPending: routeSessionPending } =
+    useSession(routeSessionId);
 
   const sessionOwnership = useMemo(
     () =>
@@ -374,8 +376,25 @@ export default function RootRoute() {
     routeKind,
   ]);
 
+  // 冷启动直达 `/b/:botId` 或 `/s/:sessionId` 时，在关联查询尚处 pending 期间保留 `theme-boot.js`
+  // 首帧恢复的持久化底色微光，避免首帧闪回中性灰并覆写 localStorage。
+  const isFloorBotResolving =
+    !routeKind ||
+    (routeKind === 'bot' &&
+      Boolean(routeBotId) &&
+      (shell === null || botsPending || routeBotDetailPending)) ||
+    (routeKind === 'session' &&
+      Boolean(routeSessionId) &&
+      (shell === null ||
+        botsPending ||
+        sessionsPending ||
+        routeSessionPending));
+
   useEffect(() => {
     if (!activeFloorBot) {
+      if (isFloorBotResolving) {
+        return;
+      }
       getPrefsActions().setBotFloorHue(
         NEUTRAL_AVATAR_HUE.hue,
         NEUTRAL_AVATAR_HUE.chroma,
@@ -401,7 +420,7 @@ export default function RootRoute() {
     return () => {
       cancelled = true;
     };
-  }, [activeFloorBot]);
+  }, [activeFloorBot, isFloorBotResolving]);
 
   const floorStyle = useMemo<CSSProperties>(
     () =>

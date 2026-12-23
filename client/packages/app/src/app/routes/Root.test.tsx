@@ -7,6 +7,7 @@ import {
   within,
 } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useState } from 'react';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { toast } from 'sonner';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -41,7 +42,11 @@ import type {
 import { registerNavigator } from '@/lib/navigation';
 import { isMac } from '@/lib/platform';
 import { getComposerDraftsActions } from '@/store/composer-drafts';
-import { getOverlaysActions, resetOverlaysState } from '@/store/overlays';
+import {
+  getOverlaysActions,
+  getOverlaysState,
+  resetOverlaysState,
+} from '@/store/overlays';
 import { getPrefsActions, getPrefsState } from '@/store/prefs';
 import {
   botSpaceKey,
@@ -1032,6 +1037,154 @@ describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
             req.path === `/v1/sessions/${child.id}/stop`,
         ),
       ).toBe(true);
+    });
+  });
+
+  it('preserves persisted botFloor tint without flashing to neutral during cold-boot query hydration on /b/:botId', async () => {
+    const backend = new FakeBackend();
+    const shell = createTestShell(backend);
+    const origFetch = shell.shellOptions.fetch;
+    if (!origFetch) throw new Error('expected shell fetch');
+
+    let releaseBotQueries!: () => void;
+    const botQueriesGate = new Promise<void>((resolve) => {
+      releaseBotQueries = resolve;
+    });
+
+    shell.shellOptions.fetch = async (input, init) => {
+      const url = new URL(
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url,
+      );
+      if (url.pathname.startsWith('/v1/bots')) {
+        await botQueriesGate;
+      }
+      return origFetch(input, init);
+    };
+
+    getPrefsActions().saveConnection({
+      source: 'local',
+      baseUrl: TEST_BASE_URL,
+    });
+    getPrefsActions().setBotFloorEnabled(true);
+    getPrefsActions().setBotFloorHue(192, 0.9);
+
+    const botId = SEED_BOT_IDS.devLead;
+    const router = createMemoryRouter(
+      [
+        {
+          path: paths.root.path,
+          element: (
+            <TooltipProvider>
+              <ConnectionProvider
+                credentials={shell.credentials}
+                shellOptions={shell.shellOptions}
+              >
+                <RootRoute />
+              </ConnectionProvider>
+            </TooltipProvider>
+          ),
+          children: [
+            { index: true, element: <IndexRoute /> },
+            { path: paths.bot.path, element: <BotRoute /> },
+          ],
+        },
+      ],
+      { initialEntries: [`/b/${botId}`] },
+    );
+
+    const unregister = registerNavigator(
+      (to, options) => void router.navigate(to, options),
+    );
+
+    try {
+      const view = render(<RouterProvider router={router} />);
+      const floorRoot =
+        view.container.querySelector<HTMLElement>('[data-bot-floor]');
+      expect(floorRoot).not.toBeNull();
+
+      // 冷启动查询尚在 pending 期间：必须保持 theme-boot.js 恢复的色相与色度，绝不归零并覆写偏好
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(getPrefsState().botFloor).toEqual({
+        enabled: true,
+        hue: 192,
+        chroma: 0.9,
+      });
+      expect(floorRoot?.style.getPropertyValue('--bot-hue')).toBe('192');
+      expect(floorRoot?.style.getPropertyValue('--bot-chroma')).toBe('0.9');
+
+      // 放行查询：解析出真实 Bot 后平滑收敛至目标 Bot 色相，且离开 Bot 路由回 / 后归零
+      releaseBotQueries();
+      expect(
+        await screen.findByTestId('bot-overview-page'),
+      ).toBeInTheDocument();
+      await waitFor(() => {
+        expect(
+          Number(floorRoot?.style.getPropertyValue('--bot-chroma') || '0'),
+        ).toBeGreaterThan(0);
+      });
+
+      await act(async () => {
+        await router.navigate('/');
+      });
+      await waitFor(() => {
+        expect(floorRoot?.style.getPropertyValue('--bot-chroma')).toBe('0');
+      });
+    } finally {
+      releaseBotQueries();
+      unregister();
+    }
+  });
+
+  it('SessionActionDialogs releases nativeBrowserOccludedCount and resets open flags when session becomes null', async () => {
+    const backend = new FakeBackend();
+    const shell = createTestShell(backend);
+    const initialSession = backend.addSession({
+      id: 'sess-occlusion-reset',
+      title: '遮罩对称测试',
+    });
+
+    const onRenameOpenChange = vi.fn();
+    const onHandoverOpenChange = vi.fn();
+    const onStopChildOpenChange = vi.fn();
+    let clearSession!: () => void;
+
+    function DialogHarness() {
+      const [activeSession, setActiveSession] = useState<
+        typeof initialSession | null
+      >(initialSession);
+      clearSession = () => {
+        setActiveSession(null);
+      };
+      return (
+        <SessionActionDialogs
+          session={activeSession}
+          renameOpen
+          onRenameOpenChange={onRenameOpenChange}
+          handoverOpen={false}
+          onHandoverOpenChange={onHandoverOpenChange}
+          stopChildOpen={false}
+          onStopChildOpenChange={onStopChildOpenChange}
+        />
+      );
+    }
+
+    renderWithProviders(<DialogHarness />, { shell });
+
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
+
+    act(() => {
+      clearSession();
+    });
+
+    await waitFor(() => {
+      expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+      expect(onRenameOpenChange).toHaveBeenCalledWith(false);
     });
   });
 });

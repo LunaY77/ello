@@ -1420,4 +1420,46 @@ describe('LiveBotConfigView (real Go API contract wiring)', () => {
       expect(soulPut409Count).toBe(0);
     });
   });
+
+  it('skips onDeleted navigation callback if LiveBotConfigView unmounts while DELETE /v1/bots/:id is still in flight', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const deleteGate = createDeferred();
+    const onDeleted = vi.fn();
+
+    const { shell } = createInstrumentedShell(backend, {}, (req, next) => {
+      if (
+        req.method === 'DELETE' &&
+        req.url.pathname.startsWith(`/v1/bots/${SEED_BOT_IDS.devLead}`)
+      ) {
+        return deleteGate.promise.then(() => next());
+      }
+      return null;
+    });
+
+    const view = renderWithProviders(
+      <LiveBotConfigView
+        botId={SEED_BOT_IDS.devLead}
+        defaultSection="general"
+        onDeleted={onDeleted}
+      />,
+      { shell },
+    );
+
+    await user.click(await screen.findByTestId('open-delete-bot-btn'));
+    await user.click(screen.getByTestId('confirm-delete-bot-btn'));
+
+    // 用户在删除请求完成前已切换离开配置页（组件卸载）
+    view.unmount();
+
+    await act(async () => {
+      deleteGate.resolve();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(onDeleted).not.toHaveBeenCalled();
+  });
 });

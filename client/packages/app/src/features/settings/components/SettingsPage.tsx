@@ -181,7 +181,21 @@ export function SettingsPage({
         : 1280,
   );
 
-  useNativeBrowserOcclusion(narrowSelectOpen);
+  const effectiveWidth =
+    typeof viewportWidthOverride === 'number'
+      ? viewportWidthOverride
+      : measuredWidth;
+  const isNarrow = effectiveWidth < 960;
+  const isCompactPadding = effectiveWidth < 768;
+
+  // 仅在窄屏 Select 实际挂载且展开时计入遮罩，视口拖宽卸载 Select 时同步复位防止计数泄漏
+  useNativeBrowserOcclusion(isNarrow && narrowSelectOpen);
+
+  useEffect(() => {
+    if (!isNarrow && narrowSelectOpen) {
+      setNarrowSelectOpen(false);
+    }
+  }, [isNarrow, narrowSelectOpen]);
 
   useEffect(() => {
     if (typeof viewportWidthOverride === 'number') {
@@ -202,13 +216,6 @@ export function SettingsPage({
       observer.disconnect();
     };
   }, [viewportWidthOverride]);
-
-  const effectiveWidth =
-    typeof viewportWidthOverride === 'number'
-      ? viewportWidthOverride
-      : measuredWidth;
-  const isNarrow = effectiveWidth < 960;
-  const isCompactPadding = effectiveWidth < 768;
 
   const handleSelectTab = useCallback(
     (nextTab: SettingsTabId) => {

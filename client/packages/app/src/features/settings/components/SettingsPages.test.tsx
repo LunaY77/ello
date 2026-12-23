@@ -1,5 +1,6 @@
 import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useState } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { AgentsSection } from './AgentsSection';
@@ -772,5 +773,50 @@ describe('SettingsPage (C29 + C30)', () => {
     } finally {
       (window as { elloDesktop?: unknown }).elloDesktop = prevDesktop;
     }
+  });
+
+  it('resets narrow section Select and releases nativeBrowserOccludedCount when viewport widens across 960px', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const shell = createTestShell(backend);
+
+    while (getOverlaysState().nativeBrowserOccludedCount > 0) {
+      getOverlaysActions().popNativeBrowserOcclusion();
+    }
+
+    let setViewportWidth!: (nextWidth: number) => void;
+    function ResizeHarness() {
+      const [width, setWidth] = useState(720);
+      setViewportWidth = setWidth;
+      return <SettingsPage activeTab="general" viewportWidthOverride={width} />;
+    }
+
+    renderWithProviders(<ResizeHarness />, { shell });
+
+    const narrowBar = screen.getByTestId('settings-narrow-bar');
+    const selectTrigger = within(narrowBar).getByRole('combobox', {
+      name: '选择设置分区',
+    });
+    selectTrigger.focus();
+    await user.keyboard('{Enter}');
+    await waitFor(() => {
+      expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
+    });
+
+    // 视口拖宽至 >= 960px 卸载窄屏 Select：必须立刻归零遮罩计数且复位状态
+    act(() => {
+      setViewportWidth(1280);
+    });
+    await waitFor(() => {
+      expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+    });
+    expect(screen.queryByTestId('settings-narrow-bar')).toBeNull();
+
+    // 再次缩回窄屏时不得恢复为打开状态或重新累加遮罩计数
+    act(() => {
+      setViewportWidth(720);
+    });
+    expect(screen.getByTestId('settings-narrow-bar')).toBeInTheDocument();
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
   });
 });
