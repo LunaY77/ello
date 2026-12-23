@@ -1,153 +1,146 @@
-# 应用四栏壳层、左侧栏文件夹与全局导航规范
+# 桌面壳层、推开式侧栏与三层变焦导航规范
 
 ## 1. 业务背景与概念边界
 
-在同时驱动多个专职 Bot、并行会话、代码文件、终端与内嵌浏览器时，桌面工作台需要在极低视觉干扰下保持清晰的层级定位，做到跨全页路由零等待切换不断流、键盘全链路无冲突直达，并防止历史子会话把左侧导航栏无限撑长。
+在同时统筹多个专职 Bot、并行会话、代码文件、真 PTY 终端与内置浏览器时，桌面工作台需要在极低视觉干扰下保持清晰的空间层级：既能一览全局 Bot 动态，又能纵深钻入单个 Bot 的总览与独立分屏会话，并做到跨全局路由切换零中断不断流、键盘全链路无冲突直达。
 
-在空间职责划分上，应用骨架严格遵循四栏分工与视图作用域隔离：
-- **纯 Bot-First 左侧栏（`Sidebar`）**：仅负责置顶 Bot、单层 `bot_folders`、独立 Bot 以及当前正在使用或活跃待处理的会话导航；代码仓库文件树留在主区代码标签（`CodeBrowserPanel`）内，不在左栏做 `Bots | Files` 双模式切换。
-- **后台保活与快捷键作用域隔离**：中央 `BotSpaceWorkspace` 与右侧 `WorkspacePanel` 在切往总控台、工作流、连接器、设置等全页路由时保持后台 `inert` 保活；所有工作区与标签页快捷键严格按当前激活视图作用域与焦点上下文判定，绝不在全页视图中暗改后台隐藏标签。
+在空间架构与视图边界上，桌面壳层严格遵循三项核心原则：
+- **底板微光 + 纸面层级（`--floor` + `--paper`）**：顶层外壳以 `--floor` 底板（在单 Bot 路由 `/b/:botId` 与 `/s/:sessionId` 启用 `[data-bot-floor]`，由 Bot 头像提取的 OKLCH `--bot-hue` / `--bot-chroma` 驱动环境微光；`/` 与 `/mission-control` 等跨 Bot 全局页采用中性 `--bot-chroma: 0`）承载推开式左侧栏、`44px` 顶栏与圆角 `--paper` 主纸面；全页没有固定右侧检查器栏，所有 Bot 配置、人设与记忆均归属 `/b/:botId` 的「配置」页签，任务审阅统一由全局唯一浮层 `LiveDeckOverlay` 承接。
+- **三层变焦导航（`/` ↔ `/b/:botId` ↔ `/s/:sessionId`）**：三层分别对应「所有 Bot 画布 → 单个 Bot 三页签总览 → 单个会话二叉树分屏工作台」，配合顶栏无框 `>` 面包屑与渐进式 `document.startViewTransition` 实现清晰的空间缩放定位。
+- **后台工作台保活与快捷键作用域隔离**：离开 `/s/:sessionId` 进入 `/`、`/b/:botId`、`/mission-control`、`/workflows`、`/connectors` 或 `/settings` 时，最近一次活跃的 `SessionWorkbench` 保持恒定树位置 `w-0 h-0 inert` 零销毁保活（保留 PTY、内置浏览器与滚动现场）；所有全局与工作台快捷键严格按前台可见路由、焦点上下文、前景弹窗与 IME 组字状态门控，绝不暗改后台隐藏分屏。
 
 **功能范围**：
-- **本次覆盖**：`36px` 单层顶栏与四栏空间骨架、四档视口自适应与非破坏性拖拽调宽、路由切换后台保活、`←/→` 历史栈（自动跳过已删实体）、置顶区与单层 `bot_folders`、左栏会话展示 4 条规则、`⌘K` 命令面板、以及 1:1 对齐 Orca 架构的统一快捷键注册表。
-- **明确不做**：多层嵌套文件夹、多 Bot 群聊室、左栏直接挂载 Worktree 分支列表、多独立主窗口同步。
+- **当前覆盖**：`--floor` / `--paper` 桌面外壳与 Bot 环境底色微光、推开式 `AppSidebar` / `LiveAppSidebar`（`72px` ↔ `272px`、`x = 36px` 零偏移锁轴、左下角 `LiveProviderQuota` 多供应商真实额度与主机切换器）、`44px` 无框 `>` 面包屑 `TopBar` / `LiveTopBar` 与 `←/→` 历史栈、三层变焦路由与 `⌘↑`/`⌘↓`（Win/Linux `Alt+↑`/`Alt+↓`）及 `⌘⇧H`/`⌘⇧L` 快捷键、`AllBotsCanvas` 泳道画布、`⌘K` `CommandPaletteDialog`，以及统一快捷键注册表。
+- **明确边界**：不设多层嵌套文件夹、不设多 Bot 同房间群聊室、不在左侧栏挂载代码仓库文件树、不同步多独立主窗口。
 
 ---
 
 ## 2. 界面布局与交互主链路
 
-### 2.1 四栏空间骨架、单层顶栏与纯 Bot-First 左侧栏
+### 2.1 推开式左侧栏、`44px` 无框面包屑顶栏与三层变焦空间
 
-![四栏应用壳层：40px 左缘导航轨、纯 Bot-First 左侧栏（置顶区 + 单层文件夹 + 活跃会话）、中央工作区与右侧四切页检查器](./assets/p02-app-shell-four-column.png)
+![桌面主界面壳层：底板微光承载推开式左侧栏（顶部全局导航、等你处理区、Bots 分组与左下角多供应商真实额度及主机工具行）、44px 无框 > 面包屑顶栏与圆角纸面主视口](./assets/p02-app-shell-four-column.png)
 
-1. **`36px` 固定单层顶栏（Top Chrome）**：
-   - macOS 非全屏态左端自动预留系统红绿灯避让区；左区放置侧栏展开/收起按钮与 `←` / `→` 历史导航按钮（无论左栏展开或收起，空白顶栏区域均统一绑定双击系统窗口缩放）。
-   - 中区在 Bots 路由下渲染 `SpaceTabBar`；切入 `/mission-control`、`/workflows`、`/connectors`、`/settings` 等全页路由时直接原位显示该页标题，严禁在顶栏下方再叠出第二层页面标题栏。
-   - 右区与右侧检查器等宽对齐，放置 `主页 | 会话 | 记忆 | 设置` 四枚固定切页与收起按钮。
-2. **`40px` 左缘导航轨（`AppRail`）与 `24px` 底栏（`ShellStatus`）**：
-   - `AppRail` 上方依次排列 `Bots`、`Tasks`（有 `Needs you` 时右上角亮暖琥珀点）、`Automations`、`Connectors`、`More`（用量统计、快捷键速查、Skills 列表弹层），底部放置外观/语言与全局设置入口，支持键盘上下方向键循环聚焦。
-   - `ShellStatus` 左侧展示 Antigravity 分组配额与当前会话上下文微芯片（`>= 90%` 转暖琥珀、`100%` 转红，点击打开用量弹窗），右侧展示实时连接状态与免打扰快速开关。
-   - 拖拽左右栏 `ResizeHandle`、展开 `AppRail` 弹层、展开 `ShellStatus` 免打扰弹层以及打开 `⌘K` 面板时，全部对称调用 `useNativeBrowserOcclusion` 临时避让 Electron 原生 `WebContentsView`，防止原生浏览器视口遮挡浮层或吞掉拖拽手势。
-3. **四档视口响应与非破坏性挤压**：
-   - **宽屏（`>= 1280px`）**：四栏完整并存（左栏可拖范围 `200–360px`、默认 `252px`；右栏可拖范围 `320–760px`、默认 `440px`）。
-   - **中屏（`1024–1279px`）**：四栏并存，空间不足时按「先收紧右栏显示上限 → 再收紧左栏显示上限」顺序让位，优先保障中央主区可读宽度。
-   - **紧凑屏（`768–1023px`）**：左右侧栏互斥展开，展开一侧自动收起另一侧。
-   - **窄屏（`< 768px`，含桌面最小窗宽 `720px` 边界）**：左右侧栏转为遮罩互斥抽屉。
-   - **偏好保护**：拖拽分割线保持 `0ms` 跟手（双击或聚焦按 `Enter` 复位默认宽），按钮展开/收起采用 `500ms` 过渡；窗口临时拉窄引发的自动挤压仅作用于渲染期计算值，拉回宽屏后立即还原用户此前拖好的偏好宽度。
-4. **纯 Bot-First 左侧栏层级与会话 4 条规则（上图左栏）**：
-   - 自上而下依次为：`Search` 搜索触发条 → `Bots` 分区头（行内轻搜、最近/活跃度/手动排序与未读/暂停筛选、`+` 新建 Bot/文件夹菜单） → **置顶区（`Pinned`）** → **单层文件夹（`BotFolderRow`）** → **未分组 `BotRow`** → 底部 **`HostSwitcher`**。
-   - **置顶与单层文件夹交互**：置顶 Bot 仅在顶部置顶区单份渲染，不在原所属文件夹内重复出现，取消置顶后按 `folder_id` 自动归回原文件夹；点击「新建文件夹」在列表顶部直接插入自动聚焦行内输入框（回车/失焦创建、`Esc` 取消）；双击文件夹名原地改名；点击「解散文件夹」零弹窗立即将成员释放回未分组区，并在底部弹出 `4.8s` 撤销 Toast（鼠标悬停或窗口失焦暂停计时）。
-   - **文件夹「所见即所清」规则**：文件夹折叠态右侧按 `Needs you > 未静音未读 > 静音未读 > 成员数` 择一展示聚合标（有成员运行时亮呼吸点），且折叠统计与菜单「全部标记已读」严格只作用于当前留在文件夹内的未置顶成员。
-   - **左栏会话展示 4 条硬规则**：
-     1. 展示该 Bot 工作区当前已打开为标签页（含右分屏）的会话；
-     2. 展示其他 Bot 经邮箱、会话移交或 Swarm 派入的活跃或未读会话，并在标题旁标注纯名来源 `← <源 Bot 名>`；
-     3. 在顶栏点 `×` 关闭标签且处于空闲已读态的会话立即从左栏撤出，完整保留在右侧栏 `会话` 历史树内（行内轻搜可跨全量历史检索并临时展开命中项）；
-     4. 跨 Bot 委派会话（`delegation`）拥有完整独立底部输入框，用户可直接打字干预、排队或打断，无需切回发起方父会话。
+1. **推开式左侧栏（`AppSidebar` / `LiveAppSidebar`，上图左侧）**：
+   - **零偏移锁轴展收**：收起态宽 `72px`、展开态宽 `272px`（`240ms var(--ease-drawer)` 平滑推开主区）；所有 `30px` Bot 头像（`x: 21..51px`）、`22px` 待处理头像（`x: 25..47px`）、`16px` 导航图标（`x: 28..44px`）与 `14px` 分组图标（`x: 29..43px`）严格共享 `x = 36px` 视觉中轴，展收过程水平位移 `0.0px`。
+   - **红绿灯安全区与悬停临时展开**：顶部预留 `44px` macOS 红绿灯安全区（`x: 12..64px` 留白 `8px` 零碰撞）；非固定态鼠标移入 `110ms` 临时推开（`hover-peek`）、移出 `220ms` 自动收回，键盘焦点进入、输入框聚焦、弹层打开（如额度浮层或主机菜单）或拖拽期间自动锁展不收回；点击收起后置 `suppressHoverUntilLeave` 防止指针仍在侧栏内时即刻重弹。
+   - **Electron 冻结帧联动**：侧栏宽度过渡期间（`onAnimationTransition`）与弹层打开期间均对称调用 `useNativeBrowserOcclusion`，驱动内置 `BrowserTab` 经 `browserCaptureFreezeFrame` IPC 捕获静态冻结帧，彻底消除原生 `WebContentsView` 穿模或闪烁。
+   - **自上而下四段结构**：
+     1. **全局导航**：`搜索`（附 `⌘K` / `Ctrl+K` 键帽）、`任务`（`/mission-control`）、`自动化`（`/workflows`）、`连接器`（`/connectors`）。
+     2. **`等你处理` 快捷区**：0 条时整块不渲染；存在待办时按等待时长升序最多展示 4 条（Bot 头像 + 标题 + Bot 纯名 + 等待时长），超出显示「还有 N 项」直达总控台；点击工作项直接唤起全局唯一 `LiveDeckOverlay`。
+     3. **`Bots` 区**：标题右侧提供「新建 Bot（`+`）」与原地「新建分组（`FolderPlus`）」弹层；依次渲染未分组 Bot 与可折叠单层分组（折叠态展示成员缩略头像栈与组内待处理总数）；每个 Bot 行下方展开当前活跃会话与跨 Bot 委派子行（标注 `来自 <源 Bot 名>` 与单色未读数）。
+     4. **底部两行区**：上方嵌入 **`LiveProviderQuota`** 多供应商实时额度入口（Antigravity 实时消费 `GET /v1/harnesses/agy/quota` 与 `auth/status`，其余已安装引擎消费 `GET /v1/harnesses` 与 `GET /v1/usage?window=24h` 真实计量；点击弹出 `376px` `ProviderQuotaPopover`，支持「剩余 | 已用」口径切换且健康色档位永不反转，底部直达「完整用量 `⌘U`」`/settings/usage` 与「管理供应商」`/settings/engines`）；下方为主机切换器 + 展开态免打扰（`Bell`/`BellOff`）、明暗主题（`Sun`/`Moon`）与全局设置（`Settings`）按钮。
+2. **`44px` 无框 `>` 面包屑顶栏（`TopBar` / `LiveTopBar`）**：
+   - **唯一侧栏开关与历史栈**：侧栏收起态由顶栏最左承接 `ToggleSidebarButton`（展开态移入侧栏顶栏最右，绝不双开关并存）；紧邻永驻 `←` / `→` 前进后退按钮（边界呈禁用态，自动跳过已删 Bot 或会话）；顶栏空白区双击触发系统窗口缩放。
+   - **无框 `>` 路径面包屑**：按当前变焦层级渲染 `所有 Bot` `›` `[18px 头像] <Bot>的会话 N` `›` `会话标题 · 来自 <来源>` + `⋯` 会话菜单（内含重命名、在终端中继续、移交会话、三档过程显示切换与复制路径）；祖先可跳转节点悬停 Tooltip 明确标注全局直达快捷键（`⌘⇧H` / `⌘⇧L`，Win/Linux 为 `Ctrl+Shift+H` / `Ctrl+Shift+L`）。
+   - **右侧扩展操作区**：在 `/s/:sessionId` 注入 `SessionTopBarActions`（活跃后台进程胶囊与巡检浮层、一键打开代码/终端/内置浏览器、分屏切换 `⌘\`），末尾常驻 `+` 新建会话按钮。
+3. **三层变焦视图与 Bot 环境底色微光**：
+   - **第一层 `/`（所有 Bot 画布 · `AllBotsCanvas`）**：中性 `--floor` 底板；顶部按需展示断线横幅与 `AttentionShortcutStrip`（最多 6 条待拍板项 + 「查看全部 N 项 ↗」）；下方保留 `未分组` 与各用户文件夹（支持折叠/重命名/解散），展开态以自适应栅格（列下限 `672px`，`>= 1440px` 双列、`1280/960/720px` 平滑退让单列）展示各 Bot 泳道卡与会话缩略卡，并通过 `IntersectionObserver` 懒挂载保障大量 Bot 流畅滚动。
+   - **第二层 `/b/:botId`（单 Bot 三页签总览 · `BotOverviewPage`）**：启用该 Bot 的 `[data-bot-floor]` 环境底色微光，顶部展示 `60px` 头像、纯名、一句话职责与 `会话 | 任务 | 配置` 三页签（详见 [04 Bot 生命周期、提案卡与配置工作区规范](./04-bots-offer-and-inspector.md)）。
+   - **第三层 `/s/:sessionId`（单会话分屏工作台 · `SessionWorkbench`）**：同样承接该 Bot 环境底色微光，在圆角 `--paper` 纸面内承载 1–4 格二叉树分屏工作台（详见 [05 会话生命周期、分屏工作台与上下文透视规范](./05-sessions-composer-and-context.md)）。
+   - **冷启动底色首帧防闪**：通过 `theme-boot.js` 与本地持久化记住上次单 Bot 环境的 OKLCH 色相参数，冷启动直达 `/b/:botId` 或 `/s/:sessionId` 时在关联查询返回前保持平滑微光不闪灰。
 
 ### 2.2 `⌘K` 全局命令面板与统一快捷键体系
 
-![⌘K 全局命令面板：按待你处理、Bot、会话、工作区与全局命令五组聚合检索，支持 @ 单 Bot 过滤与数字直达](./assets/p02-command-palette-search.png)
+![⌘K 全局命令面板：按待你处理、Bot、会话、工作区与全局命令五组聚合检索，支持 @ 单 Bot 过滤芯片与数字直达](./assets/p02-command-palette-search.png)
 
 1. **`⌘K` 命令面板（`CommandPaletteDialog`）**：
-   - 按下 `⌘K`（Windows/Linux `Ctrl+K`）`0ms` 瞬开，按 `Esc` 关闭并将键盘焦点精确归还触发前元素；空输入时敲 `@` 切换为单 Bot 作用域过滤芯片。
-   - 结果固定按 5 组优先级排序：**`Needs you`**（汇总全部 `status = 'needs_you'` 工作项与挂起审批） → **`Bots`** → **`Sessions`**（含主会话与已归档历史会话） → **`Workspaces & Worktrees`**（点选次级 Worktree 精准定位该目标 Worktree，不误跳 `is_primary` 主目录） → **`Commands`**（直达 `/mission-control`、`/workflows`、`/connectors`、用量弹窗、快捷键表、切换/添加主机）。
-   - 面板打开期间按 `⌘1`–`⌘9`（Windows/Linux `Ctrl+1`–`Ctrl+9`）直接跳往列表前 9 条结果，同时屏蔽底层工作区切 Bot 动作。
-2. **1:1 对齐软件内 `⌘/` 面板与监听器的快捷键表**：
-   - 全局快捷键定义由 `client/packages/app/src/lib/keymap.ts`、`features/settings/model/shortcuts-model.ts`、`app/use-global-shortcuts.ts` 与 `store/nav-history.ts` 共同驱动，软件内 `⌘/` 弹窗（`ShortcutsDialog`）与设置页快捷键分区（`ShortcutsSection`）共用同一份 `useShortcutGroups()` 数据源。
-   - 每个命令处理器仅在命中当前可见路由作用域且无弹窗/输入法组字冲突时认领并调用 `preventDefault()`；非 macOS 下终端 `.xterm` 内的 `Ctrl+L` 原样放行用于清屏，避免与系统热键或 Shell Readline 冲突。
+   - 按下 `⌘K`（Windows/Linux `Ctrl+K`）`0ms` 瞬开独立 Portal，全程启用 `useNativeBrowserOcclusion` 避让原生浏览器；按 `Esc` 关闭并将焦点精确归还触发前元素；空输入时敲 `@` 切换单 Bot 作用域过滤芯片。
+   - 结果固定按 5 组有序聚合：**`Needs you`**（由统一 `useAttention()` 去重排序；点选工作项决策打开 `LiveDeckOverlay`，点选命令审批直达原会话） → **`Bots`**（跳 `/b/:botId`） → **`Sessions`**（含 Home 与已归档历史会话） → **`Workspaces & Worktrees`**（支持定位次级 Worktree、添加本地项目与新建 Worktree） → **`Commands`**（新建 Bot/会话、总控台、自动化、连接器、用量与成本 `/settings/usage`、快捷键表、主机设置、明暗/语言/免打扰切换）。
+   - 面板打开期间支持 `⌘1`–`⌘9`（Windows/Linux `Ctrl+1`–`Ctrl+9`）直达前 9 条结果。
+2. **统一快捷键注册表（单一数据源 `keymap.ts` + `use-global-shortcuts.ts`）**：
+   - 软件内 `⌘/` 弹窗（`ShortcutsDialog`）与 `/settings/shortcuts`（`ShortcutsSection`）共用 `buildShortcutGroups()` 同一份定义；每个处理器仅在命中可见路由作用域且无前景弹窗、无 `LiveDeckOverlay`、无 IME 组字冲突时才认领并调用 `preventDefault()`。
 
-| 动作 ID | 功能说明 | 生效作用域（`scope`） | macOS 默认键位 | Windows / Linux 默认键位 |
+| 动作 ID | 功能说明 | 生效作用域 | macOS 默认键位 | Windows / Linux 默认键位 |
 | :--- | :--- | :---: | :---: | :---: |
-| `app.new-session-desktop` / `app.new-session` | 新建会话（桌面端 `⌘/` 仅展示 `⌘N` / `Ctrl+N`，Web 端展示 `⌘⇧O` / `Ctrl+Shift+O`，桌面监听层两者均生效） | `global` | `⌘N`（桌面）/ `⌘⇧O` | `Ctrl+N`（桌面）/ `Ctrl+Shift+O` |
-| `app.sidebar` | 收起或展开左侧栏（仅 Bots 工作区路由 `/`, `/new`, `/b/:id`, `/s/:id` 生效） | `bots-workspace` | `⌘B` | `Ctrl+B` |
-| `app.palette` | 打开或关闭命令面板与搜索（对称开关） | `global` | `⌘K` | `Ctrl+K` |
-| `app.right-panel` | 展开或收起右侧栏（非 macOS 终端 `.xterm` 内放行 `Ctrl+L` 清屏） | `bot-space`（仅 `/b/:id`、`/s/:id`） | `⌘L` | `Ctrl+L` |
-| `app.right-panel-max` | 最大化或还原右侧栏（右栏关闭时自动先展开） | `bot-space`（仅 `/b/:id`、`/s/:id`） | `⌘⇧M` | `Ctrl+Shift+M` |
-| `app.split-pane` | 开启或收起双栏分屏 | `bot-space`（仅 `/b/:id`、`/s/:id`） | `⌘\` | `Ctrl+\` |
-| `app.terminal` | 打开或收起工作区终端（对称开关，记录 `returnTabId` 返回原标签并同步 URL） | `bot-space`（仅 `/b/:id`、`/s/:id`） | `⌘J` | `Ctrl+J` |
-| `app.usage` | 打开或关闭用量与成本分析弹窗 | `global` | `⌘U` | `Ctrl+U` |
-| `app.mission-control-urgent` | 急跳 Mission Control 待拍板事项 | `global` | `⌘⇧U` | `Ctrl+Shift+U` |
-| `app.settings` | 打开全局设置（仅桌面端 `desktopOnly` 绑定） | `global`（桌面端） | `⌘,` | `Ctrl+,` |
-| `app.shortcuts` | 打开或关闭键盘快捷键速查表（对称开关） | `global` | `⌘/` | `Ctrl+/` |
-| `app.zoom-in` / `app.zoom-out` / `app.zoom-reset` | 放大 / 缩小 / 恢复界面字号（`12–18px`，仅桌面端 `desktopOnly` 绑定） | `global`（桌面端） | `⌘=` / `⌘-` / `⌘0` | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` |
-| `nav.back` / `nav.forward` | 后退上一视图 / 前进下一视图（自动跳过已删实体，忽略弹窗、编辑控件与 `.xterm` 终端；另支持鼠标侧键 3/4） | `global`（非编辑/弹窗） | `⌘[` / `⌘]` | `Alt+←` / `Alt+→` |
-| `space.new-tab` | 在当前工作区新建子会话标签页 | `bot-space`（仅 `/b/:id`、`/s/:id`） | `⌘T` | `Ctrl+T` |
-| `space.close-tab` | 关闭当前焦点分屏可关闭标签页（钉死标签或非 Bots 路由时放行系统关窗） | `bot-space`（仅 `/b/:id`、`/s/:id`） | `⌘W` | `Ctrl+W` |
-| `workspace.select-by-index` | 切换侧栏第 `1–9` 个可见 Bot 工作区（侧栏收起态自动展开；命令面板开时改为跳前 9 条结果） | `bots-workspace` / `palette` | `⌘1–9` | `Ctrl+1–9` |
-| `space.switch-tab` | 切换当前分屏第 `1–9` 个标签页并同步主分屏路由 URL | `bot-space`（仅 `/b/:id`、`/s/:id`） | `⌃1–9` | `Alt+1–9` |
-| `app.focus-cycle` | 跨当前可见地标区域循环切换焦点（跳过隐藏或 `inert` 区） | `global` | `F6` / `⇧F6` | `F6` / `Shift+F6` |
+| `app.new-session-desktop` / `app.new-session` | 新建会话（桌面端 `⌘/` 展示 `⌘N`/`Ctrl+N`，Web 端展示 `⌘⇧O`/`Ctrl+Shift+O`） | 全局 | `⌘N`（桌面）/ `⌘⇧O` | `Ctrl+N`（桌面）/ `Ctrl+Shift+O` |
+| `app.sidebar` | 收起或展开推开式左侧栏（`/settings` 外生效） | 非设置路由 | `⌘B` | `Ctrl+B` |
+| `app.palette` | 打开或关闭命令面板与搜索（对称开关） | 全局 | `⌘K` | `Ctrl+K` |
+| `app.zoom-all-bots` | 全局直达 `/` 所有 Bot 画布（自动收起一叠并触发 View Transition） | 全局（无模态弹窗） | `⌘⇧H` | `Ctrl+Shift+H` |
+| `app.zoom-bot-overview` | 全局直达当前上下文 Bot 的 `/b/:botId` 三页签总览 | 全局（无模态弹窗） | `⌘⇧L` | `Ctrl+Shift+L` |
+| `zoom.out` / `zoom.in` | 三层逐级向上/向下变焦（`/s/:sid` ↔ `/b/:botId` ↔ `/`） | 浏览态（非编辑/终端/浮层） | `⌘↑` / `⌘↓` | `Alt+↑` / `Alt+↓` |
+| `nav.back` / `nav.forward` | 后退上一视图 / 前进下一视图（自动跳过已删实体；一叠打开时优先关一叠；另支持鼠标侧键 3/4） | 全局（非编辑/弹窗） | `⌘[` / `⌘]` | `Alt+←` / `Alt+→` |
+| `app.split-pane` | 开启或收起当前会话分屏 | `/s/:sessionId` | `⌘\` | `Ctrl+\` |
+| `app.terminal` | 聚焦、打开或切回当前会话工作区终端 | `/s/:sessionId` | `⌘J` | `Ctrl+J` |
+| `app.usage` | 直达设置页内嵌用量与成本分析（`/settings/usage`） | 全局 | `⌘U` | `Ctrl+U` |
+| `app.mission-control-urgent` | 急跳总控台最紧急待拍板工作项并打开一叠 | 全局 | `⌘⇧U` | `Ctrl+Shift+U` |
+| `app.settings` | 打开全局设置（仅桌面端绑定） | 全局（桌面端） | `⌘,` | `Ctrl+,` |
+| `app.shortcuts` | 打开或关闭键盘快捷键速查表（对称开关） | 全局 | `⌘/` | `Ctrl+/` |
+| `app.zoom-in` / `app.zoom-out` / `app.zoom-reset` | 放大 / 缩小 / 恢复界面字号（仅桌面端绑定） | 全局（桌面端） | `⌘=` / `⌘-` / `⌘0` | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` |
+| `space.new-tab` | 新建会话并进入 `/new` | `/b/:id`、`/s/:id` | `⌘T` | `Ctrl+T` |
+| `space.close-tab` | 关闭当前聚焦分屏的非主会话标签页（聚焦受保护主会话时不误关） | `/s/:sessionId` | `⌘W` | `Ctrl+W` |
+| `workspace.select-by-index` | 切换侧栏第 `1–9` 个可见 Bot 概览（收起态自动展开；命令面板开时跳前 9 条） | Bots 工作区 / 命令面板 | `⌘1–9` | `Ctrl+1–9` |
+| `space.switch-tab` | 切换当前分屏第 `1–9` 个标签页并同步 URL | `/s/:sessionId` | `⌃1–9` | `Alt+1–9` |
+| `app.focus-cycle` | 在可见 `sidebar` 与 `main` 地标区域间循环切换焦点 | 全局 | `F6` / `⇧F6` | `F6` / `Shift+F6` |
+| `delegation.toggle` | 展开或收起当前会话底部委派活态清单 | `/s/:sessionId`（非编辑） | `⌥⇧D` | `Alt+Shift+D` |
 
-   - **输入框分组（同显于 `⌘/` 面板，实时跟随发送键设置）**：
-     - Enter 发送模式：`↩` 发送消息、`⇧↩` 插入换行、`⌘↩` / `Ctrl+↩` 运行中反转 Steer ↔ Queue；
-     - `⌘Enter` 发送模式：`⌘↩` / `Ctrl+↩` 发送消息、`↩` 插入换行、`⌥⌘↩` / `Ctrl+Alt+↩` 运行中反转 Steer ↔ Queue；
-     - 队列快捷操作：`⇧⌘↩` / `Ctrl+Shift+↩` 立即发射队列首条消息（引擎不支持热注入时以打断当前轮方式立即发送）、`⌥↑` 撤回末条排队消息回填编辑；
-     - 通用：`↑ / ↓` 输入框为空时浏览已发送消息历史、`Esc` 返回应用 / 关闭浮层（另有 `SOUL.md` 与 `PromptContextTab` 编辑态局部保存快捷键 `⌘S` / `Ctrl+S`）。
+   - **输入框分组（实时跟随发送键设置）**：
+     - Enter 发送模式：`↩` 发送、`⇧↩` 换行、`⌘↩` / `Ctrl+↩` 运行中反转 Steer ↔ Queue；
+     - `⌘Enter` 发送模式：`⌘↩` / `Ctrl+↩` 发送、`↩` 换行、`⌥⌘↩` / `Ctrl+Alt+↩` 运行中反转 Steer ↔ Queue；
+     - 队列与历史：`⇧⌘↩` / `Ctrl+Shift+↩` 立即发射队首项、`⌥↑` / `Alt+↑` 取回末条排队消息编辑、`↑ / ↓` 空输入浏览已发送历史、`Esc` 关闭浮层或返回应用（`SOUL.md` 与主题笔记编辑态另支持 `⌘S` / `Ctrl+S` 保存）。
 
 ---
 
 ## 3. 状态流转与端到端调用时序
 
-### 3.1 路由切换后台保活与视口自适应状态机
+### 3.1 三层变焦、后台工作台保活与推开式侧栏状态机
 
 ```mermaid
 stateDiagram-v2
-    [*] --> cold_restore: 冷启动进入根路径 /
-    cold_restore --> bots_space_active: 恢复上次有效 /b/{botId} 或 /s/{sid} (禁止自动恢复到 /settings)
-    cold_restore --> home_canvas: 无历史记录或显式访问 /new
+    [*] --> all_bots: 冷启动进入 / (AllBotsCanvas，中性底板)
+    all_bots --> bot_overview: 点击 Bot / ⌘↓ / ⌘1-9 (/b/:botId，启用 Bot 环境微光)
+    bot_overview --> session_workbench: 点击会话 / ⌘↓ (/s/:sessionId，挂载二叉树分屏工作台)
 
-    bots_space_active --> fullpage_with_inert_space: 切往 /mission-control | /workflows | /connectors | /settings
-    bots_space_active --> new_canvas_with_inert_space: 按 ⌘N 进入 /new 新建画布
+    session_workbench --> bot_overview: 点击面包屑 Bot / ⌘↑ / ⌘⇧L (工作台置 w-0 h-0 inert 保活)
+    bot_overview --> all_bots: 点击面包屑所有 Bot / ⌘↑ / ⌘⇧H
+    session_workbench --> all_bots: 点击面包屑所有 Bot / ⌘⇧H (工作台置 w-0 h-0 inert 保活)
 
-    state "全页视图激活 (BotSpaceWorkspace + WorkspacePanel 保持 w-0 inert 保活)" as fullpage_with_inert_space
-    state "新建画布激活 (原 BotSpaceWorkspace 保持后台挂载不销毁)" as new_canvas_with_inert_space
+    session_workbench --> fullpage_view: 进入 /mission-control | /workflows | /connectors | /settings
+    fullpage_view --> session_workbench: 历史后退 / ⌘K 跳转 / 点回会话 (0ms 还原 PTY 与滚动现场)
 
-    fullpage_with_inert_space --> bots_space_active: 点击 AppRail Bots / ⌘K 跳转 / 历史后退 (0ms 还原滚动、PTY 与 WebContentsView)
-    new_canvas_with_inert_space --> bots_space_active: 发送首条消息落入会话或切回原 Bot
-
-    state bots_space_active {
-        [*] --> wide_four_col: 视口 >= 1280px (四栏展开，应用用户拖拽偏好宽)
-        wide_four_col --> medium_clamped: 1024px..1279px (先钳制右栏再钳制左栏，不改偏好存储)
-        medium_clamped --> compact_mutex: 768px..1023px (左右侧栏互斥展开)
-        compact_mutex --> narrow_drawer: < 768px (遮罩互斥抽屉)
-        narrow_drawer --> wide_four_col: 拉回 >= 1280px (无损还原原拖拽偏好宽)
+    state "推开式左侧栏 (AppSidebar)" as sidebar_fsm {
+        [*] --> collapsed_72px: 默认收起 72px (x=36px 锁轴)
+        collapsed_72px --> hover_peek_272px: 悬停 110ms (触发冻结帧避让)
+        hover_peek_272px --> collapsed_72px: 移出 220ms 且无锁展守卫
+        collapsed_72px --> pinned_272px: 点击 TopBar 展开钮或 ⌘B
+        hover_peek_272px --> pinned_272px: 点击侧栏固定钮或 ⌘B
+        pinned_272px --> collapsed_72px: 点击侧栏收起钮或 ⌘B (置 suppressHoverUntilLeave)
     }
 ```
 
-### 3.2 快捷键多级门控与单层文件夹「所见即所清」时序
+### 3.2 快捷键作用域门控、侧栏冻结帧避让与历史栈跳删时序
 
 ```mermaid
 sequenceDiagram
-    participant User as 用户键鼠输入
-    participant Dispatch as Renderer (use-global-shortcuts & nav-history)
+    participant User as 用户键鼠操作
+    participant Shell as Renderer (Root / LiveAppSidebar / LiveTopBar)
+    participant Electron as Electron Main (WebContentsView FreezeFrame)
     participant Server as ello-server (FolderService & SessionService)
-    participant DB as SQLite + Outbox SSE
 
-    Note over User,Dispatch: 场景 A：跨视图快捷键作用域门控与历史回退跳删
-    User->>Dispatch: 按下快捷键 (如 ⌘W / ⌃1 / ⌘[ 或 Alt+←)
-    Dispatch->>Dispatch: 校验 IME 组字、模态框状态、编辑区焦点与 resolveActiveShortcutRouteKind()
-    alt 当前位于 /settings 且按下 space.close-tab (⌘W) 或 space.switch-tab
-        Dispatch-->>User: 处理器返回 false (不调 preventDefault，保留系统原生行为且不改隐藏标签)
-    else 按下 nav.back (macOS ⌘[ / Win & Linux Alt+←)
-        Dispatch->>Dispatch: 沿 nav-history 向前扫描并执行 isLiveNavPath(bots, sessions) 跳过已删实体
-        Dispatch->>Dispatch: 按 targetHistoryIdx 步进并同步 URL 与 SpaceTabBar 激活标签
-    end
+    Note over User,Electron: 场景 A：推开式侧栏展开动画与原生浏览器冻结帧避让
+    User->>Shell: 悬停侧栏 110ms 或按 ⌘B 切换 72px ↔ 272px
+    Shell->>Shell: onAnimationTransition('start') -> useNativeBrowserOcclusion(+1)
+    Shell->>Electron: IPC browserCaptureFreezeFrame(browserTabId)
+    Electron-->>Shell: 返回瞬时静态帧 dataUrl 覆盖视口并隐藏原生 WebContentsView
+    Shell->>Shell: 240ms 推开过渡结束 (onTransitionEnd) -> onAnimationTransition('end') 释放避让并恢复真实视口
 
-    Note over User,DB: 场景 B：文件夹「全部标记已读」（排除顶部置顶 Bot）
-    User->>Dispatch: 点击文件夹菜单「全部标记已读」
-    alt 文件夹内含已置顶 Bot (所见即所清)
-        Dispatch->>Server: 仅对未置顶成员的未读会话逐一调用 POST /v1/sessions/:sid/read
-    else 文件夹内无置顶 Bot
-        Dispatch->>Server: POST /v1/bot-folders/:folder_id/mark-read
+    Note over User,Server: 场景 B：历史栈后退自动跳删与三层变焦快捷键守卫
+    User->>Shell: 按下 ⌘↑ (Win Alt+↑) 或 ⌘[ (Win Alt+←)
+    Shell->>Shell: 校验 IME、repeat、dialog/deck 浮层、编辑区/.xterm 焦点与路由种类
+    alt LiveDeckOverlay 处于打开态且按下后退 (⌘[ / Alt+← / 鼠标侧键)
+        Shell-->>User: 优先关闭一叠浮层，URL 保持不变
+    else 常规历史后退 (nav.back)
+        Shell->>Shell: 依据全量加载的 liveCatalog (validBotIds/validSessionIds) 跳过已删实体并步进历史栈
+    else 浏览态三层变焦 (⌘↑ / ⌘↓)
+        Shell->>Shell: 解析目标层 (/s/:sid ↔ /b/:botId ↔ /) 并执行 navigateWithViewTransition()
     end
-    Server->>DB: WriteTx 将目标未静音未读会话推进 last_read_seq = latest_seq
-    DB-->>Dispatch: Global SSE 推送 session 与 bot 未读计数清零事件
 ```
 
 ---
 
-## 4. 核心领域模型与字段关系
+## 4. 核心领域模型与字段不变量
 
-### 4.1 左侧栏文件夹与跨端导航偏好模型
+### 4.1 侧栏分组、Bot 排序与跨端偏好模型
 
 ```mermaid
 erDiagram
@@ -168,12 +161,12 @@ erDiagram
         bool paused "是否暂停自动任务"
         bool muted "是否静音常规提醒"
         string folder_id FK "所属单层文件夹 ID (未分组为 null)"
-        int folder_position "组内或未分组区手动排序序号"
+        int folder_position "组内或未分组区排序序号"
         int revision "乐观锁版本号"
     }
     APP_SETTINGS {
         string key PK "单行主键 global"
-        json value_json "全局配置 JSON (扩展 pinned_bot_ids[], sidebar_sort_mode)"
+        json value_json "全局配置 JSON (pinned_bot_ids, sidebar_sort_mode 等)"
         int revision "乐观锁版本号"
     }
 ```
@@ -183,53 +176,62 @@ erDiagram
 | 状态字段 | 存储归属 | 跨端同步 | 作用域与更新规则 |
 | :--- | :--- | :---: | :--- |
 | `bot_folders` 与 `bots.folder_id / folder_position` | 服务端 SQLite 控制库 | 是 | 单层分组与手动排序权威顺序；解散文件夹时 `ON DELETE SET NULL` 自动释放成员，绝不级联删 Bot |
-| `pinned_bot_ids`、`sidebar_sort_mode` | 服务端 `app_settings`（`key = 'global'`） | 是 | 跨桌面端、Web 与移动端同步主力置顶 Bot 列表（保留原 `bots.folder_id` 以便取消置顶归位） |
-| `sidebarWidth`、`rightPanelWidth`、`collapsedFolderIds`、`fontSize`、`theme` | 本机 `ello.prefs` | 否 | 绑定当前显示器尺寸与本机阅读习惯，窗口缩窄时仅临时钳制渲染宽度而不覆写存储值 |
-| `spacesByKey`（工作区已开标签与分屏布局）、`navHistory`（最近 100 条路由栈） | 本机按 `HostProfile` 隔离存储 | 否 | 按主机书签物理隔离；冷启动打开 `/` 时仅恢复最近有效 `/b/:id` 或 `/s/:id`，忽略 `/settings` 等工具页 |
+| `pinned_bot_ids`、`sidebar_sort_mode` | 服务端 `app_settings`（`key = 'global'`） | 是 | 跨桌面端与 Web 同步侧栏排序与偏好 |
+| `sidebar.collapsed`、`collapsedFolderIds`、`botFloor`、`fontSize`、`theme` | 本机 `ello.prefs` | 否 | 绑定当前设备阅读习惯；`botFloor` 持久化最近单 Bot OKLCH 色相保障冷启动首帧不闪烁 |
+| 每会话二叉树分屏布局（`workbench` Store）、`navHistory`（路由历史栈） | 本机按 `SavedHostProfile` 隔离存储 | 否 | 按主机书签物理隔离；删除 Bot 或会话后同步裁剪失效引用与后台 `keptSessionContext` |
 
 ### 4.3 核心领域不变量
 
-1. **单层文件夹无级联误删不变量**：`bot_folders` 无 `parent_folder_id` 列，从物理表结构根绝多层嵌套；删除文件夹仅将组内 `bots.folder_id` 置 `NULL`，任何情况下不会删除或暂停组内 Bot。
-2. **置顶单份渲染与「所见即所清」不变量**：处于 `pinned_bot_ids` 中的 Bot 在左栏仅渲染于顶部置顶区，不计入原文件夹折叠态的未读/待处理数字，也不被原文件夹的「全部标记已读」操作清掉未读状态。
-3. **后台保活视图零幽灵突变不变量**：当 `isBotsWorkspaceRoute(route.kind) === false` 或顶层模态框打开时，所有 `bot-space` 与 `bots-workspace` 作用域的动作处理器必须拒绝执行且不得阻断浏览器默认事件，后台 `w-0 inert` 容器内的标签集合、分屏开关与滚动位点保持严格只读。
-4. **历史栈存活可达不变量**：通过 `←/→`、`⌘[` / `⌘]`（Win/Linux `Alt+←` / `Alt+→`）或鼠标侧键移动历史游标时，目标条目关联的 `botId` 或 `sessionId` 必须在当前主机存活缓存中存在；已删除条目在导航时即时跳过，且切标签动作（包括 `⌃1–9` / `Alt+1–9` 与 `⌘J` 终端往返）必须同步调用 `syncRouteToTab` 保持地址栏与激活标签一致。
+1. **单层文件夹无级联误删不变量**：`bot_folders` 无 `parent_folder_id` 列，物理表结构保证严格单层分组；删除文件夹仅将组内 `bots.folder_id` 置 `NULL`，绝不删除或暂停组内 Bot。
+2. **侧栏视觉轴零漂移与遮挡对称不变量**：`AppSidebar` 展开与收起必须严格共用 `x = 36px` 视觉中轴且顶部恒定预留 `44px` macOS 红绿灯区；所有浮层、弹层与侧栏推开动画均须经 `useNativeBrowserOcclusion` 对称计数（打开/启动 `+1`，关闭/结束/卸载归 `0`），防止 Electron `WebContentsView` 永久隐藏或穿模。
+3. **后台保活工作台零幽灵突变不变量**：离开 `/s/:sessionId` 后，`SessionWorkbench` 置入 `w-0 h-0 inert` 容器保活；所有会话分屏、终端与 `⌘W` 快捷键必须校验前台路由为 `session` 且无前景弹窗/一叠，绝不在全局页暗改隐藏分屏或误关受保护主会话叶节点。
+4. **历史栈全量门控跳删不变量**：`LiveTopBar` 仅在 `allBotsLoaded` / `allSessionsLoaded` 全量就绪后才向 `nav-history` 发布 `validBotIds` / `validSessionIds`，杜绝分页未完时误将存活子会话判定为已删条目；执行 `←/→`、`⌘[`/`⌘]` 或鼠标侧键导航时自动跳过已删实体。
 
 ---
 
 ## 5. 跨端接口、SSE 事件与 CLI 契约
 
-### 5.1 Public Control Plane 接口（文件夹与侧栏排序）
+### 5.1 Public Control Plane 接口（文件夹、额度与导航数据源）
 
-- **`GET /v1/bot-folders`**：按 `position ASC` 返回全部单层文件夹列表（亦随首屏 `GET /v1/bootstrap` 一并下发）。
-- **`POST /v1/bot-folders`**：请求 `{ name: string, position?: number, bot_ids?: string[] }`，单事务创建文件夹并可选将一批活跃/暂停 Bot 移入该组。
-- **`PATCH /v1/bot-folders/:folder_id`**：请求 `{ name?: string, position?: number, expected_revision?: number }`，原地重命名或调整文件夹顺序。
-- **`POST /v1/bot-folders/reorder`**：请求 `{ ordered_ids: string[] }`，单事务按传入顺序批量重排全部单层文件夹（仅重排文件夹顺序；组内 Bot 手动排序通过 `PATCH /v1/bots/:bot_id` 更新 `folder_id` 与 `folder_position`）。
-- **`POST /v1/bot-folders/:folder_id/mark-read`**：将该文件夹内活跃成员名下的未静音、非临时未读会话批量推进至已读（若侧栏文件夹中存在已置顶 Bot，前端按「所见即所清」仅对未置顶成员逐会话调用 `POST /v1/sessions/:sid/read`）。
-- **`DELETE /v1/bot-folders/:folder_id`**：解散文件夹，组内成员自动回到未分组列表。
+- **单层文件夹管理**：
+  - `GET /v1/bot-folders`：按 `position ASC` 返回全部单层文件夹列表（随 `GET /v1/bootstrap` 一并下发）。
+  - `POST /v1/bot-folders`：请求 `{ name: string, position?: number, bot_ids?: string[] }`，单事务创建文件夹并可选移入成员。
+  - `PATCH /v1/bot-folders/:folder_id`：请求 `{ name?: string, position?: number, expected_revision?: number }`，原地重命名或调序。
+  - `POST /v1/bot-folders/reorder`：请求 `{ ordered_ids: string[] }`，单事务批量重排文件夹。
+  - `POST /v1/bot-folders/:folder_id/mark-read`：将该文件夹内成员名下的未静音、非临时未读会话批量推进至已读。
+  - `DELETE /v1/bot-folders/:folder_id`：解散文件夹，成员自动回归未分组列表。
+- **多供应商实时额度（供左下角 `LiveProviderQuota` 消费）**：
+  - `GET /v1/harnesses`：列出全部已注册执行引擎及其安装与登录态。
+  - `GET /v1/harnesses/agy/quota` 与 `GET /v1/harnesses/agy/auth/status`：实时拉取 Antigravity 各模型池周期配额与重置倒计时。
+  - `GET /v1/usage?window=24h`：按引擎聚合近 24 小时真实 Token 与费用计量。
 
 ### 5.2 实时同步事件
 
 - **Global Delta SSE（`GET /v1/events/stream`）**：
   - 文件夹新建、改名、重排、解散均通过 `WriteTx` 发射 `entity = "bot_folder"`（`action = "created" | "updated" | "deleted"`）事件；
-  - Bot 跨文件夹拖拽或置顶偏好更新分别发射 `entity = "bot"` 与 `entity = "settings"` 事件，多窗口与跨端侧栏实时对齐。
+  - Bot 分组变动、全局设置更新与会话未读变更分别发射 `entity = "bot" | "settings" | "session"` 事件，多端侧栏与画布实时对齐。
 
 ### 5.3 `ello` CLI 契约
 
-> 窗口尺寸、分屏开关、本地路由历史与 `⌘K` 面板属于纯 GUI 视图层状态，不设服务端接口或 CLI 命令；Bot 按文件夹筛选列表与当前运行会话概览支持 CLI 查询（文件夹 CRUD 与排序当前经 `/v1/bot-folders*` Public API 与桌面侧栏管理）：
+> 窗口尺寸、推开式侧栏展收、Bot 底色微光、本地路由历史与 `⌘K` 面板属于桌面 GUI 视图层状态；Bot 按文件夹筛选列表与会话查询提供对应 CLI 契约（文件夹 CRUD 与排序通过 `/v1/bot-folders*` Public API 与侧栏管理）：
 
 ```bash
-# 1. 按文件夹 ID 筛选 Bot 列表（运行期自动走只读 Internal Bridge，独立终端走 Public API）
+# 1. 按文件夹 ID 筛选 Bot 列表
 ello bot list [--folder-id <folder_id>] [--limit 1..200] [--json|--text]
 
-# 2. 查看当前会话身份、工作树、活跃运行与待处理计数
+# 2. 按归属 Bot、来源 Bot、父会话、工作流或活跃状态筛选会话列表
+ello session list [--bot <id|name>] [--from <bot>] [--parent-session <sid>] [--workflow <wf_id>] [--live] [--q '<keyword>'] [--include-archived] [--limit 50] [--json|--text]
+
+# 3. 运行期查看当前会话身份与实时委派清单
 ello whoami [--json|--text]
 ello session show [--json|--text]
+ello session delegations [session_id] [--json|--text]
 ```
 
 ---
 
 ## 6. 关键设计取舍
 
-1. **维持纯 Bot-First 左侧栏，不做左栏 `Bots | Files` 双模式切换**：部分 Bot 并未绑定代码仓库（如日常资讯、飞书助理或运维巡检 Bot），若把代码树塞进左栏会产生大量无意义的空态切换，还会与主区 `CodeBrowserPanel` 的代码树形成两套重复控件；让左栏专注管人与当前活跃对话、主区标签专注管代码与终端，职责边界最清晰。
-2. **全页路由采用 `w-0 inert` 后台同时保活中栏与右栏，而非路由卸载重建**：终端 PTY 输出流、内嵌浏览器登录态与万行对话滚动位置一旦随路由切换卸载就会引发重连闪烁与现场丢失；保留后台挂载并通过统一路由作用域门控切断隐藏区的键盘与焦点响应，兼顾 0ms 秒切体验与键盘安全性。
-3. **统一快捷键表与 `⌘/` 面板单一数据源，彻底终结硬编码抢键**：将左栏（`⌘B`，仅 Bots 工作区路由）、右栏（`⌘L` / 最大化 `⌘⇧M`）、工作区双分屏（`⌘\`）、新建子会话标签（`⌘T`）、终端对称开关（`⌘J`）、跳 Bot（`⌘1–9`）与切标签（`⌃1–9` / `Alt+1–9`）正交分配并共用 `useShortcutGroups()`，既消除右栏与分屏争抢同一组合键的冲突，又避免非 macOS 终端 `Ctrl+L` 与 `AltGr` 热键误踩。
+1. **推开式单侧栏 + 三层变焦，而不采用常驻多栏检查器**：常驻右侧面板和双层标签栏会大幅挤占主会话和分屏工作台的水平空间；将 Bot 配置、人设与记忆安排在 `/b/:botId` 独立大画布，将任务审阅统一于不改 URL 的全局 `LiveDeckOverlay`，让 `/s/:sessionId` 获得最大化净宽承载 1–4 格分屏。
+2. **侧栏折叠/展开锁定 `x = 36px` 共轴并联动 Electron 冻结帧**：常见侧栏在展开/收起时头像与图标会左右跳动，且 Electron `WebContentsView` 在宽度动画中易出现黑边穿模；统一 `x = 36px` 像素中轴并在宽度过渡起止成对捕获/释放冻结帧，兼顾丝滑推开动效与视觉稳态。
+3. **左下角多供应商额度仅展示真实数据源，绝不编造假进度条**：Antigravity 有真实周期配额接口则展示模型池进度条与重置倒计时；其余无远端配额窗口的引擎则按 `GET /v1/usage?window=24h` 诚实呈现近 24 小时 Token 与费用计量（无预算不画假条），并保持「剩余 | 已用」切换不反转健康色档位。
