@@ -122,6 +122,11 @@ export type SessionTimelineItem =
       content: string | LocalizedText;
       chips?: readonly string[];
       timestamp?: string;
+      /**
+       * 可选消息来源标识（如 `'app'` / `'work_item_ask_answered'` / `'work_item_comment'`），
+       * 透传给真实 `parseWorkItemWakeNotice` 做来源白名单守卫，绝不误吞普通用户手打报文。
+       */
+      sourceKind?: string | null;
     }
   | {
       kind: 'code_change_snapshot';
@@ -157,14 +162,16 @@ export type SessionTimelineItem =
     }
   | {
       /**
-       * 已答复历史工作项的无框单行回执（`✓ 已回答 <问题…>` / `✓ Answered <question…>`），
-       * 绝不把 `[work_item_ask_answered]` 协议原文当用户气泡渲染。
+       * 已答复历史工作项或工作项留言的无框单行回执（`✓ 已回答 <问题…>` / `工作项留言 · <正文…>`），
+       * 绝不把 `[work_item_ask_answered]` / `[work_item_comment]` 协议原文当用户气泡渲染。
        */
       kind: 'work_item_answer_receipt';
       id: string;
+      variant?: 'ask_answered' | 'comment';
       workItemId?: string | null;
       question: string | LocalizedText;
       answerSummary?: string | LocalizedText | null;
+      attachments?: readonly string[];
     }
   | {
       kind: 'command_approval';
@@ -381,6 +388,17 @@ export const SESSION_WORKSPACE_COPY = {
   queueNextTurnOnly: { zh: '排队（下一轮发送）', en: 'Queue (next turn)' },
   stopAction: { zh: '停止', en: 'Stop' },
   answeredPrefix: { zh: '已回答', en: 'Answered' },
+  workItemCommentPrefix: { zh: '工作项留言', en: 'Work item comment' },
+  workItemQuestionFallback: { zh: '工作项提问', en: 'Work item question' },
+  workItemCommentFallback: { zh: '收到新留言', en: 'New comment' },
+  sessionMenuToggleSplit: {
+    zh: '切换分屏工作台',
+    en: 'Toggle split workbench',
+  },
+  sessionMenuOpenBtw: { zh: '打开旁问 /btw', en: 'Open side question /btw' },
+  sessionMenuOpenDeck: { zh: '在一叠中查看任务', en: 'View tasks in Deck' },
+  sessionMenuNewSession: { zh: '新建会话', en: 'New session' },
+  sessionMenuRegion: { zh: '会话操作菜单', en: 'Session actions menu' },
   streamingLabel: { zh: '正在思考并生成回复…', en: 'Thinking and generating…' },
   openInWorkbench: { zh: '在工作台查看 Diff', en: 'Inspect diff in workbench' },
   commandApprovalTitle: { zh: '需要命令授权', en: 'Command approval required' },
@@ -436,8 +454,8 @@ export const SESSION_WORKSPACE_COPY = {
   workspaceSideTabTitle: { zh: '工作台', en: 'Workbench' },
   btwDefaultTitle: { zh: '临时旁问', en: 'Quick side question' },
   btwConclusionAdded: {
-    zh: '结论已带回：',
-    en: 'Conclusion brought back: ',
+    zh: '已记录旁问结论',
+    en: 'Side question conclusion recorded',
   },
 } as const satisfies Record<string, LocalizedText>;
 

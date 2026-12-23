@@ -16,6 +16,7 @@ import {
   CircleAlert,
   FileCode2,
   FileDiff,
+  MessageSquare,
   RotateCcw,
   ShieldCheck,
   ShieldX,
@@ -392,14 +393,16 @@ export function CodeChangeSnapshotCard({
 }
 
 /**
- * 已答复工作项的无框单行回执（`✓ 已回答 <问题…>` / `✓ Answered <question…>`）：
- * 对齐 `WorkItemAnswerNoticeRow`，绝不把 `[work_item_ask_answered]` 协议原文渲染成用户气泡。
+ * 已答复工作项或工作项留言的无框单行回执（`✓ 已回答 <问题…>` / `工作项留言 · <正文…>`）：
+ * 对齐 `WorkItemAnswerNoticeRow`，绝不把 `[work_item_ask_answered]` / `[work_item_comment]` 协议原文渲染成用户气泡。
  */
 export function WorkItemAnswerReceiptRow({
+  variant = 'ask_answered',
   question,
   answerSummary,
   onOpenDeck,
 }: {
+  variant?: 'ask_answered' | 'comment';
   question: string | LocalizedText;
   answerSummary?: string | LocalizedText | null;
   onOpenDeck?: () => void;
@@ -407,14 +410,21 @@ export function WorkItemAnswerReceiptRow({
   const { pick } = useI18n();
   const questionText = pick(question);
   const answerText = answerSummary ? pick(answerSummary) : '';
-  const prefix = pick(SESSION_WORKSPACE_COPY.answeredPrefix);
+  const isComment = variant === 'comment';
+  const prefix = isComment
+    ? pick(SESSION_WORKSPACE_COPY.workItemCommentPrefix)
+    : pick(SESSION_WORKSPACE_COPY.answeredPrefix);
   const hoverTitle = answerText
     ? `${questionText} → ${answerText}`
     : questionText;
 
   return (
     <div
-      data-testid="work-item-answer-receipt-row"
+      data-testid={
+        isComment
+          ? 'work-item-comment-receipt-row'
+          : 'work-item-answer-receipt-row'
+      }
       className="flex w-full min-w-0"
     >
       <button
@@ -424,12 +434,25 @@ export function WorkItemAnswerReceiptRow({
         onClick={onOpenDeck}
         className="inline-flex max-w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-sm py-0.5 text-left text-sm leading-snug text-muted-foreground transition-colors duration-[120ms] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-default"
       >
-        <Check
-          aria-hidden="true"
-          className="size-3.5 shrink-0 text-success"
-          strokeWidth={2.2}
-        />
+        {isComment ? (
+          <MessageSquare
+            aria-hidden="true"
+            className="size-3.5 shrink-0 text-muted-foreground"
+            strokeWidth={1.9}
+          />
+        ) : (
+          <Check
+            aria-hidden="true"
+            className="size-3.5 shrink-0 text-success"
+            strokeWidth={2.2}
+          />
+        )}
         <span className="shrink-0">{prefix}</span>
+        {isComment ? (
+          <span aria-hidden="true" className="shrink-0">
+            ·
+          </span>
+        ) : null}
         <span className="min-w-0 truncate">{questionText}</span>
       </button>
     </div>

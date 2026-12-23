@@ -8,13 +8,19 @@ import {
   countNeedsYouTasks,
   countPendingDecisions,
   createQueuedComposerItem,
+  createSafeRecord,
+  formatComposerReverseDeliveryHint,
   formatPureBotName,
+  getOwnRecordValue,
   hasPendingCommandApproval,
+  isImeComposingKeyboardEvent,
   isRawWorkItemProtocolText,
   isWorkbenchTabOpen,
   normalizeTimelineItems,
   openOrFocusWorkbenchTab,
   parseRawWorkItemProtocolText,
+  resolveComposerEnterDelivery,
+  setOwnRecordValue,
   toggleSplitWorkbenchLayout,
 } from './session-workspace-helpers';
 import type { SessionTimelineItem } from './session-workspace-types';
@@ -35,60 +41,213 @@ describe('session-workspace-helpers (Node pure logic)', () => {
     expect(formatPureBotName('后端')).toBe('后端');
   });
 
-  it('normalizes raw [work_item_ask_answered] protocol strings into borderless receipts instead of user bubbles', () => {
-    const raw =
-      '[work_item_ask_answered item="wi-42" question="设置页改版放 12 月还是 1 月？" answer="挪到 1 月"]';
-    expect(isRawWorkItemProtocolText(raw)).toBe(true);
-    expect(parseRawWorkItemProtocolText(raw)).toEqual({
-      tag: 'work_item_ask_answered',
-      workItemId: 'wi-42',
-      question: '设置页改版放 12 月还是 1 月？',
-      answerSummary: '挪到 1 月',
+  it('reuses real workitem-wake-parser for backend [work_item_ask_answered] and [work_item_comment] without swallowing normal app messages', () => {
+    const rawBackendAsk = [
+      '[work_item_ask_answered] item=witem_378 (WI-378) status=in_progress title="发布确认" comment_id=wicmt_1',
+      'Question: 确认使用 SQLite WAL 吗？',
+      'Selected option: 确认采用',
+      'User reply: 顺便打开 busy_timeout',
+    ].join('\n');
+
+    expect(
+      isRawWorkItemProtocolText(rawBackendAsk, 'work_item_ask_answered'),
+    ).toBe(true);
+    const parsedAsk = parseRawWorkItemProtocolText(
+      rawBackendAsk,
+      'work_item_ask_answered',
+    );
+    expect(parsedAsk).toEqual({
+      variant: 'ask_answered',
+      workItemId: 'witem_378',
+      workItemTitle: '发布确认',
+      commentId: 'wicmt_1',
+      question: '确认使用 SQLite WAL 吗？',
+      answerSummary: '确认采用 · 顺便打开 busy_timeout',
+      commentBody: null,
+      attachments: [],
     });
+
+    const rawBackendComment = [
+      '[work_item_comment] item=witem_cmt (WI-cmt) status=in_progress title="界面验收" comment_id=wicmt_3',
+      'User comment on work item WI-cmt ("界面验收"):',
+      '暗色模式下再检查一下卡片对比度。',
+      'Attachments on work item witem_cmt (WI-cmt):',
+      '- dark-mode.png (uri: /v1/items/witem_cmt/attachments/dark-mode.png)',
+      'Download/inspect via:',
+      '- ello items attachment get witem_cmt dark-mode.png --out dark-mode.png --json',
+    ].join('\n');
 
     const items: SessionTimelineItem[] = [
-      { kind: 'user_message', id: 'u1', content: raw },
-      { kind: 'user_message', id: 'u2', content: '请继续合并 PR' },
+      {
+        kind: 'user_message',
+        id: 'u-ask',
+        sourceKind: 'work_item_ask_answered',
+        content: rawBackendAsk,
+      },
+      {
+        kind: 'user_message',
+        id: 'u-cmt',
+        sourceKind: 'work_item_comment',
+        content: rawBackendComment,
+      },
+      // Normal user message explicitly typed in app must NEVER be swallowed even with protocol prefix
+      {
+        kind: 'user_message',
+        id: 'u-app-raw',
+        sourceKind: 'app',
+        content:
+          '[work_item_ask_answered] item=witem_fake status=in_progress comment_id=c1\nQuestion: user quote',
+      },
+      // Unstructured header without sourceKind must NOT be swallowed
+      {
+        kind: 'user_message',
+        id: 'u-unstructured',
+        content: '[work_item_ask_answered] 无结构化协议头',
+      },
+      // Missing question & title uses locale-aware fallback (zh-CN)
+      {
+        kind: 'user_message',
+        id: 'u-fallback',
+        sourceKind: 'work_item_ask_answered',
+        content: '[work_item_ask_answered] item=witem_empty status=in_progress',
+      },
     ];
 
-    const normalized = normalizeTimelineItems(items, 'zh-CN');
-    expect(normalized[0]).toEqual({
+    const normalizedZh = normalizeTimelineItems(items, 'zh-CN');
+    expect(normalizedZh[0]).toEqual({
       kind: 'work_item_answer_receipt',
-      id: 'u1',
-      workItemId: 'wi-42',
-      question: '设置页改版放 12 月还是 1 月？',
-      answerSummary: '挪到 1 月',
+      id: 'u-ask',
+      variant: 'ask_answered',
+      workItemId: 'witem_378',
+      question: '确认使用 SQLite WAL 吗？',
+      answerSummary: '确认采用 · 顺便打开 busy_timeout',
+      attachments: [],
     });
-    expect(normalized[1]).toEqual(items[1]);
+    expect(normalizedZh[1]).toEqual({
+      kind: 'work_item_answer_receipt',
+      id: 'u-cmt',
+      variant: 'comment',
+      workItemId: 'witem_cmt',
+      question: '暗色模式下再检查一下卡片对比度。',
+      answerSummary: 'dark-mode.png',
+      attachments: ['dark-mode.png'],
+    });
+    expect(normalizedZh[2]).toEqual(items[2]);
+    expect(normalizedZh[3]).toEqual(items[3]);
+    expect(normalizedZh[4]).toEqual({
+      kind: 'work_item_answer_receipt',
+      id: 'u-fallback',
+      variant: 'ask_answered',
+      workItemId: 'witem_empty',
+      question: '工作项提问',
+      answerSummary: null,
+      attachments: [],
+    });
+
+    const fallbackItem = items[4];
+    expect(fallbackItem).toBeDefined();
+    const normalizedEn = normalizeTimelineItems(
+      fallbackItem ? [fallbackItem] : [],
+      'en',
+    );
+    expect(normalizedEn[0]).toEqual({
+      kind: 'work_item_answer_receipt',
+      id: 'u-fallback',
+      variant: 'ask_answered',
+      workItemId: 'witem_empty',
+      question: 'Work item question',
+      answerSummary: null,
+      attachments: [],
+    });
   });
 
-  it('converges Scheme A decision card on decide and immediately decrements linked SessionTasksBar needs_you count', () => {
+  it('guards tab and tabContents records against Object.prototype key collisions', () => {
+    const empty = createSafeRecord<{ label: string }>();
+    expect(getOwnRecordValue(empty, 'toString')).toBeUndefined();
+    expect(getOwnRecordValue(empty, 'constructor')).toBeUndefined();
+    expect(getOwnRecordValue(empty, 'valueOf')).toBeUndefined();
+    expect(getOwnRecordValue(empty, '__proto__')).toBeUndefined();
+
+    const withProtoKeys = setOwnRecordValue(
+      setOwnRecordValue(empty, 'toString', { label: 'Tab toString' }),
+      'constructor',
+      { label: 'Tab constructor' },
+    );
+    expect(getOwnRecordValue(withProtoKeys, 'toString')).toEqual({
+      label: 'Tab toString',
+    });
+    expect(getOwnRecordValue(withProtoKeys, 'constructor')).toEqual({
+      label: 'Tab constructor',
+    });
+
+    const withDunderProto = setOwnRecordValue(withProtoKeys, '__proto__', {
+      label: 'Tab proto',
+    });
+    expect(getOwnRecordValue(withDunderProto, '__proto__')).toEqual({
+      label: 'Tab proto',
+    });
+    expect(Object.getPrototypeOf(withDunderProto)).toBeNull();
+  });
+
+  it('guards non-pending decisions and only downgrades a taskId when all pending decisions on that task are answered', () => {
     const items: SessionTimelineItem[] = [
       {
         kind: 'in_session_decision',
         id: 'dec-1',
-        taskId: 't-1',
-        question: { zh: '放 12 月还是 1 月？', en: 'Dec or Jan?' },
+        taskId: 't-shared',
+        question: { zh: '问题 A？', en: 'Question A?' },
         state: 'pending',
         options: [
           {
-            id: 'jan',
-            label: { zh: '挪到 1 月', en: 'Move to Jan' },
+            id: 'opt-a',
+            label: { zh: '方案 A', en: 'Option A' },
             recommended: true,
           },
-          { id: 'dec', label: { zh: '仍放 12 月', en: 'Keep in Dec' } },
         ],
+      },
+      {
+        kind: 'in_session_decision',
+        id: 'dec-2',
+        taskId: 't-shared',
+        question: { zh: '问题 B？', en: 'Question B?' },
+        state: 'pending',
+        options: [{ id: 'opt-b', label: { zh: '方案 B', en: 'Option B' } }],
+      },
+      {
+        kind: 'in_session_decision',
+        id: 'dec-voided',
+        taskId: 't-shared',
+        question: { zh: '作废问题', en: 'Voided question' },
+        state: 'voided',
+        options: [],
       },
     ];
     const tasks: SessionTaskEntry[] = [
-      { id: 't-1', title: '12 月发布范围', status: 'needs_you' },
-      { id: 't-2', title: '连接器拆分', status: 'in_progress' },
+      { id: 't-shared', title: '12 月发布范围', status: 'needs_you' },
+      { id: 't-other', title: '连接器拆分', status: 'in_progress' },
     ];
 
-    expect(countPendingDecisions(items)).toBe(1);
-    expect(countNeedsYouTasks(tasks)).toBe(1);
+    // Non-pending decision must be ignored completely (cannot overwrite voided state)
+    const ignored = applyDecisionSubmission({
+      items,
+      tasks,
+      decisionId: 'dec-voided',
+      payload: {
+        mode: 'decide',
+        selectedOptionIds: [],
+        text: '试图覆写',
+        attachments: [],
+      },
+      locale: 'zh-CN',
+    });
+    expect(ignored.resolvedAnswer).toBeNull();
+    expect(
+      ignored.items[2]?.kind === 'in_session_decision' &&
+        ignored.items[2].state,
+    ).toBe('voided');
+    expect(countNeedsYouTasks(ignored.tasks)).toBe(1);
 
-    // Note-only mode keeps pending state and needs_you count intact
+    // Note-only keeps pending count and needs_you intact
     const noteRes = applyDecisionSubmission({
       items,
       tasks,
@@ -101,34 +260,177 @@ describe('session-workspace-helpers (Node pure logic)', () => {
       },
       locale: 'zh-CN',
     });
-    expect(countPendingDecisions(noteRes.items)).toBe(1);
+    expect(countPendingDecisions(noteRes.items)).toBe(2);
     expect(countNeedsYouTasks(noteRes.tasks)).toBe(1);
-    const noteItem = noteRes.items[0];
-    expect(
-      noteItem?.kind === 'in_session_decision' && noteItem.notes?.length,
-    ).toBe(1);
 
-    // Decide mode converges card to answered and moves linked task out of needs_you
-    const decideRes = applyDecisionSubmission({
+    // Answering dec-1 while dec-2 on the SAME taskId is still pending must keep t-shared as needs_you
+    const afterFirst = applyDecisionSubmission({
       items: noteRes.items,
       tasks: noteRes.tasks,
       decisionId: 'dec-1',
       payload: {
         mode: 'decide',
-        selectedOptionIds: ['jan'],
+        selectedOptionIds: ['opt-a'],
         text: '',
         attachments: [],
       },
       locale: 'zh-CN',
     });
-    expect(countPendingDecisions(decideRes.items)).toBe(0);
-    expect(countNeedsYouTasks(decideRes.tasks)).toBe(0);
-    expect(decideRes.resolvedAnswer).toBe('挪到 1 月');
-    expect(decideRes.tasks[0]?.status).toBe('in_progress');
-    const resolvedItem = decideRes.items[0];
+    expect(countPendingDecisions(afterFirst.items)).toBe(1);
+    expect(afterFirst.resolvedAnswer).toBe('方案 A');
+    expect(afterFirst.tasks[0]?.status).toBe('needs_you');
+    expect(countNeedsYouTasks(afterFirst.tasks)).toBe(1);
+
+    // Answering dec-2 clears the last pending decision on t-shared -> task now downgrades to in_progress
+    const afterSecond = applyDecisionSubmission({
+      items: afterFirst.items,
+      tasks: afterFirst.tasks,
+      decisionId: 'dec-2',
+      payload: {
+        mode: 'decide',
+        selectedOptionIds: ['opt-b'],
+        text: '',
+        attachments: [],
+      },
+      locale: 'zh-CN',
+    });
+    expect(countPendingDecisions(afterSecond.items)).toBe(0);
+    expect(afterSecond.tasks[0]?.status).toBe('in_progress');
+    expect(countNeedsYouTasks(afterSecond.tasks)).toBe(0);
+  });
+
+  it('detects IME composing events across standard isComposing, Process key, and WebKit keyCode 229', () => {
     expect(
-      resolvedItem?.kind === 'in_session_decision' && resolvedItem.state,
-    ).toBe('answered');
+      isImeComposingKeyboardEvent({ isComposing: true, key: 'Enter' }),
+    ).toBe(true);
+    expect(
+      isImeComposingKeyboardEvent({
+        isComposing: false,
+        key: 'Process',
+      }),
+    ).toBe(true);
+    expect(
+      isImeComposingKeyboardEvent({
+        key: 'Enter',
+        keyCode: 229,
+      } as unknown as KeyboardEvent),
+    ).toBe(true);
+    expect(
+      isImeComposingKeyboardEvent({
+        key: 'Enter',
+        nativeEvent: { key: 'Enter', keyCode: 229 } as unknown as KeyboardEvent,
+      }),
+    ).toBe(true);
+    expect(
+      isImeComposingKeyboardEvent({ isComposing: false, key: 'Enter' }),
+    ).toBe(false);
+  });
+
+  it('resolves enter / cmd-enter delivery modes and dynamic reverse footer hints accurately', () => {
+    // cmd-enter + running + supportsLiveSteer: Cmd+Enter MUST submit in active followUpMode (not inverted!)
+    expect(
+      resolveComposerEnterDelivery({
+        sendKeyMode: 'cmd-enter',
+        running: true,
+        supportsLiveSteer: true,
+        followUpMode: 'steer',
+        mac: true,
+        metaKey: true,
+        ctrlKey: false,
+        altKey: false,
+        shiftKey: false,
+      }),
+    ).toBe('steer');
+    expect(
+      resolveComposerEnterDelivery({
+        sendKeyMode: 'cmd-enter',
+        running: true,
+        supportsLiveSteer: true,
+        followUpMode: 'queue',
+        mac: true,
+        metaKey: true,
+        ctrlKey: false,
+        altKey: false,
+        shiftKey: false,
+      }),
+    ).toBe('queue');
+
+    // cmd-enter + running + Opt+Cmd+Enter inverts steer <-> queue
+    expect(
+      resolveComposerEnterDelivery({
+        sendKeyMode: 'cmd-enter',
+        running: true,
+        supportsLiveSteer: true,
+        followUpMode: 'steer',
+        mac: true,
+        metaKey: true,
+        ctrlKey: false,
+        altKey: true,
+        shiftKey: false,
+      }),
+    ).toBe('queue');
+    expect(
+      resolveComposerEnterDelivery({
+        sendKeyMode: 'cmd-enter',
+        running: true,
+        supportsLiveSteer: true,
+        followUpMode: 'queue',
+        mac: true,
+        metaKey: true,
+        ctrlKey: false,
+        altKey: true,
+        shiftKey: false,
+      }),
+    ).toBe('steer');
+
+    // enter + running + Cmd+Enter inverts steer <-> queue
+    expect(
+      resolveComposerEnterDelivery({
+        sendKeyMode: 'enter',
+        running: true,
+        supportsLiveSteer: true,
+        followUpMode: 'queue',
+        mac: true,
+        metaKey: true,
+        ctrlKey: false,
+        altKey: false,
+        shiftKey: false,
+      }),
+    ).toBe('steer');
+
+    // Dynamic reverse hints reflect both sendKeyMode and current followUpMode
+    expect(
+      formatComposerReverseDeliveryHint({
+        sendKeyMode: 'enter',
+        followUpMode: 'steer',
+        mac: true,
+        locale: 'zh-CN',
+      }),
+    ).toBe('⌘↩ 排队');
+    expect(
+      formatComposerReverseDeliveryHint({
+        sendKeyMode: 'enter',
+        followUpMode: 'queue',
+        mac: true,
+        locale: 'zh-CN',
+      }),
+    ).toBe('⌘↩ 插队');
+    expect(
+      formatComposerReverseDeliveryHint({
+        sendKeyMode: 'cmd-enter',
+        followUpMode: 'queue',
+        mac: true,
+        locale: 'en',
+      }),
+    ).toBe('⌥⌘↩ Steer');
+    expect(
+      formatComposerReverseDeliveryHint({
+        sendKeyMode: 'cmd-enter',
+        followUpMode: 'steer',
+        mac: false,
+        locale: 'en',
+      }),
+    ).toBe('Alt+Ctrl+↩ Queue');
   });
 
   it('tracks pending command approvals to gate decision 1-9 shortcuts and updates on resolution', () => {
@@ -154,7 +456,7 @@ describe('session-workspace-helpers (Node pure logic)', () => {
     expect(hasPendingCommandApproval(resolved)).toBe(false);
   });
 
-  it('appends user messages and queued items cleanly without empty entries', () => {
+  it('appends user messages (marked sourceKind app) and queued items cleanly without empty entries', () => {
     const empty = appendUserMessageToTimeline([], '   ');
     expect(empty).toHaveLength(0);
 
@@ -170,6 +472,7 @@ describe('session-workspace-helpers (Node pure logic)', () => {
         id: 'u-custom',
         content: '核对 00009 迁移脚本',
         chips: ['layout-math.ts'],
+        sourceKind: 'app',
       },
     ]);
 

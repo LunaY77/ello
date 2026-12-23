@@ -103,7 +103,7 @@ function WorkbenchDiffPane({ data }: { data: WorkbenchDiffData }) {
   );
 }
 
-/** 右侧终端输出面板（使用语义 `--term-bg` / `--term-fg`）。 */
+/** 右侧终端输出面板（纸面底色对齐 `--paper`，保留 `--term-fg` 与横向滚动防右缘裁切）。 */
 function WorkbenchTerminalPane({ data }: { data: WorkbenchTerminalData }) {
   const { pick } = useI18n();
   const [cleared, setCleared] = useState(false);
@@ -111,7 +111,7 @@ function WorkbenchTerminalPane({ data }: { data: WorkbenchTerminalData }) {
   return (
     <div
       data-testid="workbench-terminal-pane"
-      className="flex h-full min-h-0 flex-col bg-term-bg text-term-fg"
+      className="flex h-full min-h-0 flex-col bg-paper text-term-fg"
     >
       <div className="flex min-w-0 items-center gap-2 border-b border-border-subtle px-3.5 py-2 text-xs text-muted-foreground">
         <TerminalIcon aria-hidden="true" className="size-3.5 shrink-0" />
@@ -146,20 +146,22 @@ function WorkbenchTerminalPane({ data }: { data: WorkbenchTerminalData }) {
             {pick(SESSION_WORKSPACE_COPY.terminalCleared)}
           </div>
         ) : (
-          data.lines.map((line) => (
-            <div
-              key={line.id}
-              className={cn(
-                'whitespace-pre',
-                line.kind === 'cmd' && 'font-semibold text-foreground',
-                line.kind === 'success' && 'text-success',
-                line.kind === 'error' && 'text-destructive',
-                line.kind === 'muted' && 'text-muted-foreground',
-              )}
-            >
-              {line.text}
-            </div>
-          ))
+          <div className="min-w-max pr-3.5">
+            {data.lines.map((line) => (
+              <div
+                key={line.id}
+                className={cn(
+                  'whitespace-pre',
+                  line.kind === 'cmd' && 'font-semibold text-foreground',
+                  line.kind === 'success' && 'text-success',
+                  line.kind === 'error' && 'text-destructive',
+                  line.kind === 'muted' && 'text-muted-foreground',
+                )}
+              >
+                {line.text}
+              </div>
+            ))}
+          </div>
         )}
       </div>
     </div>
@@ -234,6 +236,20 @@ function WorkbenchPreviewPane({ data }: { data: WorkbenchPreviewData }) {
   );
 }
 
+/** 校验运行时标签内容声明是否为合法结构化对象（免疫原型链属性误入）。 */
+function isValidTabContentSpec(
+  value: unknown,
+): value is WorkbenchTabContentSpec {
+  if (typeof value !== 'object' || value === null) return false;
+  const kind: unknown = Reflect.get(value, 'kind');
+  return (
+    kind === 'btw' ||
+    kind === 'diff' ||
+    kind === 'terminal' ||
+    kind === 'preview'
+  );
+}
+
 /** 统一分发渲染右侧工作台标签内容（保活于 `SplitWorkbenchCanvas` Portal 内）。 */
 export function WorkbenchSideTabContent({
   tab,
@@ -250,8 +266,9 @@ export function WorkbenchSideTabContent({
   onMergeBtwConclusion: (tabId: string) => void;
   onPromoteBtw: (tabId: string) => void;
 }) {
-  if (!spec || spec.kind === 'btw') {
-    const btwSpec = spec?.kind === 'btw' ? spec : undefined;
+  const safeSpec = isValidTabContentSpec(spec) ? spec : undefined;
+  if (!safeSpec || safeSpec.kind === 'btw') {
+    const btwSpec = safeSpec?.kind === 'btw' ? safeSpec : undefined;
     return (
       <SideQuestionPane
         title={btwSpec?.title ?? tab.title}
@@ -273,13 +290,13 @@ export function WorkbenchSideTabContent({
     );
   }
 
-  if (spec.kind === 'diff') {
-    return <WorkbenchDiffPane data={spec.data} />;
+  if (safeSpec.kind === 'diff') {
+    return <WorkbenchDiffPane data={safeSpec.data} />;
   }
 
-  if (spec.kind === 'terminal') {
-    return <WorkbenchTerminalPane data={spec.data} />;
+  if (safeSpec.kind === 'terminal') {
+    return <WorkbenchTerminalPane data={safeSpec.data} />;
   }
 
-  return <WorkbenchPreviewPane data={spec.data} />;
+  return <WorkbenchPreviewPane data={safeSpec.data} />;
 }

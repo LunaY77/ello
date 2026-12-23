@@ -3,18 +3,19 @@
  *
  * 100% 真组件装配与联动契约：
  * 1. 左外框 + 顶栏：复用真实 `RedesignSidebar`（72px 收起 / 272px 悬停或固定展开，左下角挂真实 `ProviderQuotaPopover`）
- *    与新版无框 `›` 路径面包屑 `RedesignTopBar`（含 `⌘⇧H`/`⌘⇧L` Tooltip 与无头像纯文本 `· 来自 <来源>`），
+ *    与新版无框 `›` 路径面包屑 `RedesignTopBar`（含 `⌘⇧H`/`⌘⇧L` Tooltip、无头像纯文本 `· 来自 <来源>` 与可交互 `⋯` 菜单），
  *    外层承接 `[data-bot-floor]` 极淡归属 Bot 底色微光；
- * 2. 主分屏容器：复用真实 `SplitWorkbenchCanvas`，支持拖拽调宽、切单栏/双栏/最多 4 格、`⌘\` 快捷键与放大还原，
- *    单会话态自动隐藏分屏标签头；
+ * 2. 主分屏容器：复用真实 `SplitWorkbenchCanvas`，支持拖拽调宽、切单栏/双栏/最多 4 格、`⌘\` 快捷键（含 IME、前景弹层与可编辑焦点守卫）与放大还原，
+ *    所有标签与内容字典读写均经 `createSafeRecord` / `getOwnRecordValue` / `setOwnRecordValue` 免疫原型链键碰撞；
  * 3. 主会话纸面（`bg-paper`）：
- *    - 顶部：真实 `SessionTasksBar`（提交决策后实时扣减待决计数，点击滚动定位或打开一叠）；
+ *    - 顶部：真实 `SessionTasksBar`（同 `taskId` 全部待决决策均答复后才降级，点击滚动定位或打开一叠）；
  *    - 中部：居中 `680px` 舒适读宽对话消息流，原位嵌入真实方案 A `InSessionDecisionCard` 与真实 `SideQuestionFoldRow`，
- *      自动归一化 `[work_item_ask_answered]` 为无框单行回执，且存在待确认命令授权时自动暂停决策卡 `1–9` 速选键；
+ *      复用真实 `workitem-wake-parser` 将后端 `[work_item_*]` 归一化为无框单行回执，存在待确认命令授权时自动暂停决策卡 `1–9` 速选键；
  *    - 滚离提示：待决决策卡滚出底部视口时在 Composer 上方 `8px` 独立悬浮真实 `ScrolledAwayDecisionPill`；
  *    - 底部：100% 纯净 `SessionWorkspaceComposer`（严格 `0px` 左右对齐，绝不内联决策卡，绝无废弃工具开关与灰色副文案）。
  */
 
+import { Columns2, Layers, MessageCircleQuestion, Plus } from 'lucide-react';
 import {
   useCallback,
   useEffect,
@@ -32,13 +33,17 @@ import {
   applyDecisionSubmission,
   countPendingDecisions,
   createQueuedComposerItem,
+  createSafeRecord,
   DEFAULT_SESSION_SPLIT_RATIO,
   formatPureBotName,
+  getOwnRecordValue,
   hasPendingCommandApproval,
   isWorkbenchTabOpen,
   localizeDecisionOptions,
   normalizeTimelineItems,
   openOrFocusWorkbenchTab,
+  setOwnRecordValue,
+  shouldHandleSessionSplitShortcut,
   toggleSplitWorkbenchLayout,
 } from './session-workspace-helpers';
 import {
@@ -83,6 +88,7 @@ import {
   type SplitWorkbenchTab,
 } from '@/features/workspace-panel';
 import { useI18n } from '@/hooks/use-i18n';
+import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
 import type {
   ComposerPermissionMode,
   FollowUpDeliveryMode,
@@ -157,8 +163,10 @@ export function SessionWorkspaceRedesign({
   const { locale, pick } = useI18n();
   const mac = isMac ?? detectIsMac();
   const rootRef = useRef<HTMLDivElement>(null);
+  const topBarWrapperRef = useRef<HTMLDivElement>(null);
   const composerInputRef = useRef<HTMLTextAreaElement>(null);
-  const transcriptViewportRef = useRef<HTMLDivElement>(null);
+  const [transcriptViewportEl, setTranscriptViewportEl] =
+    useState<HTMLDivElement | null>(null);
   const decisionAnchorMapRef = useRef<Map<string, HTMLDivElement>>(new Map());
   const msgCounterRef = useRef(0);
 
@@ -178,6 +186,35 @@ export function SessionWorkspaceRedesign({
         : 'light',
   );
   const themeMode = controlledThemeMode ?? internalThemeMode;
+
+  // 顶栏「⋯」菜单打开时同步通知 Electron 原生浏览器避让遮挡。
+  useNativeBrowserOcclusion(sessionMenuOpen);
+
+  useEffect(() => {
+    if (!sessionMenuOpen) return;
+    const handlePointerDown = (event: PointerEvent) => {
+      const container = topBarWrapperRef.current;
+      if (
+        container &&
+        event.target instanceof Node &&
+        !container.contains(event.target)
+      ) {
+        setSessionMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setSessionMenuOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [sessionMenuOpen]);
 
   useEffect(() => {
     if (controlledThemeMode !== undefined || typeof document === 'undefined') {
@@ -232,12 +269,13 @@ export function SessionWorkspaceRedesign({
     ...(composerConfig.initialQueuedItems ?? []),
   ]);
 
-  // 分屏工作台布局与右侧标签内容（含 `/btw` 旁问交互）
+  // 分屏工作台布局与右侧标签内容（统一经安全空原型字典管理，免疫原型链键碰撞）
   const [layout, setLayout] = useState<LayoutNode>(
     () => initialLayout ?? createSinglePaneLayout(mainSessionTabId),
   );
-  const [tabs, setTabs] = useState<Record<string, SplitWorkbenchTab>>(() => ({
-    [mainSessionTabId]: {
+  const [tabs, setTabs] = useState<Record<string, SplitWorkbenchTab>>(() => {
+    const base = createSafeRecord(initialTabs);
+    return setOwnRecordValue(base, mainSessionTabId, {
       id: mainSessionTabId,
       kind: 'session',
       title: activeSession.title,
@@ -245,24 +283,31 @@ export function SessionWorkspaceRedesign({
       botName: formatPureBotName(activeBot.name),
       botAvatar: activeBot.avatar,
       running: initialRunning,
-    },
-    ...initialTabs,
-  }));
+    });
+  });
   const [tabContents, setTabContents] = useState<
     Record<string, WorkbenchTabContentSpec>
-  >(() => ({ ...initialTabContents }));
+  >(() => createSafeRecord(initialTabContents));
+
+  // 用 ref 持有最新 `tabContents` 与 `queuedItems`，保证回调纯函数无陈旧闭包且 updater 绝不嵌副作用。
+  const tabContentsRef = useRef(tabContents);
+  useEffect(() => {
+    tabContentsRef.current = tabContents;
+  }, [tabContents]);
+
+  const queuedItemsRef = useRef(queuedItems);
+  useEffect(() => {
+    queuedItemsRef.current = queuedItems;
+  }, [queuedItems]);
 
   // 同步主会话标签上的运行呼吸点，不破坏其他标签。
   const effectiveTabs = useMemo<Record<string, SplitWorkbenchTab>>(() => {
-    const mainTab = tabs[mainSessionTabId];
+    const mainTab = getOwnRecordValue(tabs, mainSessionTabId);
     if (!mainTab || mainTab.running === running) return tabs;
-    return {
-      ...tabs,
-      [mainSessionTabId]: {
-        ...mainTab,
-        running,
-      },
-    };
+    return setOwnRecordValue(tabs, mainSessionTabId, {
+      ...mainTab,
+      running,
+    });
   }, [mainSessionTabId, running, tabs]);
 
   const normalizedTimeline = useMemo(
@@ -287,51 +332,84 @@ export function SessionWorkspaceRedesign({
     return firstNonMain ?? defaultBtwTabId;
   }, [defaultBtwTabId, defaultSplitSideTabId, mainSessionTabId, tabs]);
 
-  // 监听待决决策卡滚出底部视口（无真实布局引擎时保持 `forceScrolledAwayPill` 精确可控）
+  // 监听待决决策卡滚出底部视口（绑定 Portal 真实挂载后的视口 callback ref + IntersectionObserver / scroll / ResizeObserver）
   useEffect(() => {
-    if (
-      pendingDecisionCount <= 0 ||
-      typeof IntersectionObserver === 'undefined'
-    ) {
+    if (pendingDecisionCount <= 0 || !transcriptViewportEl) {
       setDecisionScrolledAway(false);
       return;
     }
-    const viewport = transcriptViewportRef.current;
-    if (!viewport) return;
 
-    const pendingNodes: HTMLDivElement[] = [];
-    for (const item of normalizedTimeline) {
-      if (item.kind === 'in_session_decision' && item.state === 'pending') {
-        const el = decisionAnchorMapRef.current.get(item.id);
-        if (el) pendingNodes.push(el);
+    const collectPendingNodes = (): HTMLDivElement[] => {
+      const nodes: HTMLDivElement[] = [];
+      for (const item of normalizedTimeline) {
+        if (item.kind === 'in_session_decision' && item.state === 'pending') {
+          const el = decisionAnchorMapRef.current.get(item.id);
+          if (el) nodes.push(el);
+        }
       }
-    }
+      return nodes;
+    };
+
+    const pendingNodes = collectPendingNodes();
     if (pendingNodes.length === 0) {
       setDecisionScrolledAway(false);
       return;
     }
 
-    const visibilityMap = new Map<Element, boolean>();
-    const observer = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) {
-          visibilityMap.set(entry.target, entry.isIntersecting);
-        }
-        const anyVisible = pendingNodes.some(
-          (node) => visibilityMap.get(node) !== false,
+    const evaluateScrolledAway = () => {
+      const viewportRect = transcriptViewportEl.getBoundingClientRect();
+      if (viewportRect.height <= 0) {
+        setDecisionScrolledAway(false);
+        return;
+      }
+      const anyVisible = pendingNodes.some((node) => {
+        const rect = node.getBoundingClientRect();
+        return (
+          rect.height > 0 &&
+          rect.top < viewportRect.bottom - 12 &&
+          rect.bottom > viewportRect.top + 12
         );
-        setDecisionScrolledAway(!anyVisible);
-      },
-      { root: viewport, threshold: 0.15 },
-    );
-
-    for (const node of pendingNodes) {
-      observer.observe(node);
-    }
-    return () => {
-      observer.disconnect();
+      });
+      const anyBelowFold = pendingNodes.some((node) => {
+        const rect = node.getBoundingClientRect();
+        return rect.height > 0 && rect.top >= viewportRect.bottom - 12;
+      });
+      setDecisionScrolledAway(!anyVisible && anyBelowFold);
     };
-  }, [normalizedTimeline, pendingDecisionCount]);
+
+    evaluateScrolledAway();
+
+    let intersectionObserver: IntersectionObserver | null = null;
+    if (typeof IntersectionObserver !== 'undefined') {
+      intersectionObserver = new IntersectionObserver(
+        () => {
+          evaluateScrolledAway();
+        },
+        { root: transcriptViewportEl, threshold: [0, 0.15, 0.5] },
+      );
+      for (const node of pendingNodes) {
+        intersectionObserver.observe(node);
+      }
+    }
+
+    let resizeObserver: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      resizeObserver = new ResizeObserver(() => {
+        evaluateScrolledAway();
+      });
+      resizeObserver.observe(transcriptViewportEl);
+    }
+
+    transcriptViewportEl.addEventListener('scroll', evaluateScrolledAway, {
+      passive: true,
+    });
+
+    return () => {
+      intersectionObserver?.disconnect();
+      resizeObserver?.disconnect();
+      transcriptViewportEl.removeEventListener('scroll', evaluateScrolledAway);
+    };
+  }, [normalizedTimeline, pendingDecisionCount, transcriptViewportEl]);
 
   // 归属 Bot 极淡底色微光变量
   const botFloorStyle = useMemo(() => {
@@ -347,28 +425,22 @@ export function SessionWorkspaceRedesign({
   const openSideQuestionTab = useCallback(
     (tabId: string, titleOverride?: string | { zh: string; en: string }) => {
       setTabs((prev) => {
-        if (prev[tabId]) return prev;
-        return {
-          ...prev,
-          [tabId]: {
-            id: tabId,
-            kind: 'btw',
-            title: titleOverride ?? SESSION_WORKSPACE_COPY.btwDefaultTitle,
-            sessionId: activeSession.id,
-          },
-        };
+        if (getOwnRecordValue(prev, tabId)) return prev;
+        return setOwnRecordValue(prev, tabId, {
+          id: tabId,
+          kind: 'btw',
+          title: titleOverride ?? SESSION_WORKSPACE_COPY.btwDefaultTitle,
+          sessionId: activeSession.id,
+        });
       });
       setTabContents((prev) => {
-        if (prev[tabId]) return prev;
-        return {
-          ...prev,
-          [tabId]: {
-            kind: 'btw',
-            title: titleOverride ?? SESSION_WORKSPACE_COPY.btwDefaultTitle,
-            status: 'ready',
-            messages: [],
-          },
-        };
+        if (getOwnRecordValue(prev, tabId)) return prev;
+        return setOwnRecordValue(prev, tabId, {
+          kind: 'btw',
+          title: titleOverride ?? SESSION_WORKSPACE_COPY.btwDefaultTitle,
+          status: 'ready',
+          messages: [],
+        });
       });
       setLayout((prev) =>
         openOrFocusWorkbenchTab({
@@ -385,7 +457,7 @@ export function SessionWorkspaceRedesign({
 
   // `⌘\`（或非 macOS `Ctrl+\`）快速切换单栏纯对话与双栏分屏工作台
   const handleToggleSplitLayout = useCallback(() => {
-    if (!tabs[fallbackSideTabId]) {
+    if (!getOwnRecordValue(tabs, fallbackSideTabId)) {
       openSideQuestionTab(fallbackSideTabId);
       return;
     }
@@ -408,15 +480,9 @@ export function SessionWorkspaceRedesign({
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.repeat) return;
-      const modPressed = mac ? event.metaKey : event.ctrlKey;
-      if (!modPressed || event.altKey || event.shiftKey) return;
-      if (event.key !== '\\') return;
-
-      const root = rootRef.current;
-      if (!root || !root.isConnected) return;
-      if (root.closest('[inert], [hidden]')) return;
-
+      if (!shouldHandleSessionSplitShortcut(event, rootRef.current, mac)) {
+        return;
+      }
       event.preventDefault();
       handleToggleSplitLayout();
     };
@@ -575,9 +641,9 @@ export function SessionWorkspaceRedesign({
   }, []);
 
   const handlePromoteQueueHead = useCallback(() => {
-    const head = queuedItems[0];
+    const head = queuedItemsRef.current[0];
     if (!head) return;
-    setQueuedItems((prev) => prev.slice(1));
+    setQueuedItems((prev) => prev.filter((item) => item.id !== head.id));
     setTimeline((prev) =>
       appendUserMessageToTimeline(
         prev,
@@ -586,7 +652,7 @@ export function SessionWorkspaceRedesign({
         `q-sent-${head.id}`,
       ),
     );
-  }, [queuedItems]);
+  }, []);
 
   const handlePromoteQueueItemToFront = useCallback((id: string) => {
     setQueuedItems((prev) => {
@@ -596,14 +662,12 @@ export function SessionWorkspaceRedesign({
     });
   }, []);
 
+  // 严格保持 updater 纯函数：先在事件回调外读取目标项，再分别更新 `queuedItems` 与 `draft`。
   const handleRecallQueueItem = useCallback((id: string) => {
-    setQueuedItems((prev) => {
-      const target = prev.find((item) => item.id === id);
-      if (target) {
-        setDraft(target.plainText);
-      }
-      return prev.filter((item) => item.id !== id);
-    });
+    const target = queuedItemsRef.current.find((item) => item.id === id);
+    if (!target) return;
+    setQueuedItems((prev) => prev.filter((item) => item.id !== id));
+    setDraft(target.plainText);
     composerInputRef.current?.focus();
   }, []);
 
@@ -613,42 +677,39 @@ export function SessionWorkspaceRedesign({
 
   const handleSendBtwMessage = useCallback((tabId: string, text: string) => {
     setTabContents((prev) => {
-      const current = prev[tabId];
+      const current = getOwnRecordValue(prev, tabId);
       const prevMessages = current?.kind === 'btw' ? current.messages : [];
       const nextIndex = prevMessages.length + 1;
-      return {
-        ...prev,
-        [tabId]: {
-          kind: 'btw',
-          title:
-            current?.kind === 'btw'
-              ? current.title
-              : SESSION_WORKSPACE_COPY.btwDefaultTitle,
-          status: 'ready',
-          messages: [
-            ...prevMessages,
-            {
-              id: `btw-u-${nextIndex}`,
-              role: 'user',
-              content: text,
+      return setOwnRecordValue(prev, tabId, {
+        kind: 'btw',
+        title:
+          current?.kind === 'btw'
+            ? current.title
+            : SESSION_WORKSPACE_COPY.btwDefaultTitle,
+        status: 'ready',
+        messages: [
+          ...prevMessages,
+          {
+            id: `btw-u-${nextIndex}`,
+            role: 'user',
+            content: text,
+          },
+          {
+            id: `btw-a-${nextIndex}`,
+            role: 'assistant',
+            content: {
+              zh: `已记录旁问补充：「${text}」，不打断主对话执行流。`,
+              en: `Noted side question: "${text}" without interrupting the main session.`,
             },
-            {
-              id: `btw-a-${nextIndex}`,
-              role: 'assistant',
-              content: {
-                zh: `已记录旁问补充：「${text}」，不打断主对话执行流。`,
-                en: `Noted side question: "${text}" without interrupting the main session.`,
-              },
-            },
-          ],
-        },
-      };
+          },
+        ],
+      });
     });
   }, []);
 
   const handleMergeBtwConclusion = useCallback(
     (tabId: string) => {
-      const current = tabContents[tabId];
+      const current = getOwnRecordValue(tabContentsRef.current, tabId);
       if (!current || current.kind !== 'btw') return;
       const lastAssistant = [...current.messages]
         .reverse()
@@ -657,13 +718,14 @@ export function SessionWorkspaceRedesign({
         ? pick(lastAssistant.content)
         : pick(SESSION_WORKSPACE_COPY.btwConclusionAdded);
 
-      setTabContents((prev) => ({
-        ...prev,
-        [tabId]: {
-          ...current,
+      setTabContents((prev) => {
+        const latest = getOwnRecordValue(prev, tabId);
+        if (!latest || latest.kind !== 'btw') return prev;
+        return setOwnRecordValue(prev, tabId, {
+          ...latest,
           status: 'merged',
-        },
-      }));
+        });
+      });
 
       setTimeline((prev) => {
         const exists = prev.some(
@@ -700,23 +762,19 @@ export function SessionWorkspaceRedesign({
         ];
       });
     },
-    [pick, tabContents],
+    [pick],
   );
 
-  const handlePromoteBtw = useCallback(
-    (tabId: string) => {
-      const current = tabContents[tabId];
-      if (!current || current.kind !== 'btw') return;
-      setTabContents((prev) => ({
-        ...prev,
-        [tabId]: {
-          ...current,
-          status: 'promoted',
-        },
-      }));
-    },
-    [tabContents],
-  );
+  const handlePromoteBtw = useCallback((tabId: string) => {
+    setTabContents((prev) => {
+      const latest = getOwnRecordValue(prev, tabId);
+      if (!latest || latest.kind !== 'btw') return prev;
+      return setOwnRecordValue(prev, tabId, {
+        ...latest,
+        status: 'promoted',
+      });
+    });
+  }, []);
 
   const showFloatingScrolledPill =
     pendingDecisionCount > 0 && (forceScrolledAwayPill || decisionScrolledAway);
@@ -749,7 +807,7 @@ export function SessionWorkspaceRedesign({
 
       {/* 中部可滚动对话消息流（与底部 Composer 共享精确 680px 列宽与水平内边距） */}
       <div
-        ref={transcriptViewportRef}
+        ref={setTranscriptViewportEl}
         aria-label={pick(SESSION_WORKSPACE_COPY.transcriptRegionLabel)}
         data-testid="session-transcript-scroll"
         className="@container flex min-h-0 flex-1 flex-col overflow-y-auto"
@@ -816,17 +874,27 @@ export function SessionWorkspaceRedesign({
                       }}
                     />
                   );
-                case 'side_question_fold':
+                case 'side_question_fold': {
+                  const isFoldActive = isWorkbenchTabOpen(
+                    layout,
+                    item.data.tabId,
+                  );
                   return (
                     <SideQuestionFoldRow
                       key={item.id}
                       data={item.data}
-                      active={isWorkbenchTabOpen(layout, item.data.tabId)}
+                      active={isFoldActive}
+                      className={
+                        isFoldActive
+                          ? 'border-foreground/20 dark:border-ring/70'
+                          : undefined
+                      }
                       onOpen={(foldData) => {
                         openSideQuestionTab(foldData.tabId, foldData.question);
                       }}
                     />
                   );
+                }
                 case 'in_session_decision': {
                   const localizedOptions = localizeDecisionOptions(
                     item.options,
@@ -891,6 +959,7 @@ export function SessionWorkspaceRedesign({
                   return (
                     <WorkItemAnswerReceiptRow
                       key={item.id}
+                      variant={item.variant}
                       question={item.question}
                       answerSummary={item.answerSummary}
                       onOpenDeck={() => {
@@ -1056,28 +1125,119 @@ export function SessionWorkspaceRedesign({
         aria-label={pick(SESSION_WORKSPACE_COPY.mainRegionLabel)}
         className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
       >
-        <RedesignTopBar
-          sidebarVisualState={sidebarVisualState}
-          onToggleSidebar={() => {
-            setSidebarPinned((prev) => !prev);
-            setSidebarHoverPeek(false);
-          }}
-          canGoBack={canGoBack}
-          canGoForward={canGoForward}
-          zoomLevel="session"
-          activeBot={activeBot}
-          activeSession={activeSession}
-          sessionMenuOpen={sessionMenuOpen}
-          onOpenSessionMenu={() => {
-            setSessionMenuOpen((prev) => !prev);
-          }}
-          backgroundProcessCount={backgroundProcessCount}
-          onOpenBackgroundProcesses={() => {
-            handleToggleSplitLayout();
-          }}
-          onNewSession={onNewSession}
-          isMac={mac}
-        />
+        <div ref={topBarWrapperRef} className="relative shrink-0">
+          <RedesignTopBar
+            sidebarVisualState={sidebarVisualState}
+            onToggleSidebar={() => {
+              setSidebarPinned((prev) => !prev);
+              setSidebarHoverPeek(false);
+            }}
+            canGoBack={canGoBack}
+            canGoForward={canGoForward}
+            zoomLevel="session"
+            activeBot={activeBot}
+            activeSession={activeSession}
+            sessionMenuOpen={sessionMenuOpen}
+            onOpenSessionMenu={() => {
+              setSessionMenuOpen((prev) => !prev);
+            }}
+            backgroundProcessCount={backgroundProcessCount}
+            onOpenBackgroundProcesses={() => {
+              handleToggleSplitLayout();
+            }}
+            onNewSession={onNewSession}
+            isMac={mac}
+          />
+
+          {sessionMenuOpen ? (
+            <div
+              role="menu"
+              aria-label={pick(SESSION_WORKSPACE_COPY.sessionMenuRegion)}
+              data-testid="session-topbar-menu"
+              data-placement="bottom"
+              className="ello-enter-popover absolute top-[40px] left-[220px] z-[var(--z-overlay)] w-[224px] max-w-[calc(100%-16px)] rounded-lg border border-border bg-popover p-1 text-xs text-popover-foreground shadow-md"
+            >
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="session-menu-toggle-split"
+                onClick={() => {
+                  setSessionMenuOpen(false);
+                  handleToggleSplitLayout();
+                }}
+                className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left transition-colors duration-[120ms] hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+              >
+                <Columns2
+                  aria-hidden="true"
+                  className="size-3.5 shrink-0 text-muted-foreground"
+                />
+                <span className="min-w-0 flex-1 truncate">
+                  {pick(SESSION_WORKSPACE_COPY.sessionMenuToggleSplit)}
+                </span>
+                <span className="shrink-0 font-mono text-2xs text-muted-foreground">
+                  {mac ? '⌘\\' : 'Ctrl+\\'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="session-menu-open-btw"
+                onClick={() => {
+                  setSessionMenuOpen(false);
+                  openSideQuestionTab(defaultBtwTabId);
+                }}
+                className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left transition-colors duration-[120ms] hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+              >
+                <MessageCircleQuestion
+                  aria-hidden="true"
+                  className="size-3.5 shrink-0 text-muted-foreground"
+                />
+                <span className="min-w-0 flex-1 truncate">
+                  {pick(SESSION_WORKSPACE_COPY.sessionMenuOpenBtw)}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="session-menu-open-deck"
+                onClick={() => {
+                  setSessionMenuOpen(false);
+                  handleOpenDeck({ title: pick(activeSession.title) });
+                }}
+                className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left transition-colors duration-[120ms] hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+              >
+                <Layers
+                  aria-hidden="true"
+                  className="size-3.5 shrink-0 text-muted-foreground"
+                />
+                <span className="min-w-0 flex-1 truncate">
+                  {pick(SESSION_WORKSPACE_COPY.sessionMenuOpenDeck)}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="session-menu-new-session"
+                onClick={() => {
+                  setSessionMenuOpen(false);
+                  onNewSession?.();
+                }}
+                className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left transition-colors duration-[120ms] hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+              >
+                <Plus
+                  aria-hidden="true"
+                  className="size-3.5 shrink-0 text-muted-foreground"
+                />
+                <span className="min-w-0 flex-1 truncate">
+                  {pick(SESSION_WORKSPACE_COPY.sessionMenuNewSession)}
+                </span>
+              </button>
+            </div>
+          ) : null}
+        </div>
 
         <div className="min-h-0 flex-1 overflow-hidden">
           <SplitWorkbenchCanvas
@@ -1094,7 +1254,7 @@ export function SessionWorkspaceRedesign({
               return (
                 <WorkbenchSideTabContent
                   tab={tab}
-                  spec={tabContents[tab.id]}
+                  spec={getOwnRecordValue(tabContents, tab.id)}
                   context={ctx}
                   onSendBtwMessage={handleSendBtwMessage}
                   onMergeBtwConclusion={handleMergeBtwConclusion}

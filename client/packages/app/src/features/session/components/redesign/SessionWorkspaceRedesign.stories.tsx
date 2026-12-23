@@ -23,13 +23,14 @@ import {
 import type { ProviderQuotaItem } from '@/components/provider-quota';
 import type { SessionTaskEntry } from '@/features/approvals';
 import type { SplitWorkbenchTab } from '@/features/workspace-panel';
-import type { Locale } from '@/hooks/use-i18n';
+import { useI18n, type Locale } from '@/hooks/use-i18n';
 import type { HarnessId } from '@/lib/api';
 import {
   emptyHarnessCapabilities,
   type HarnessCapabilitySchema,
   type QueuedComposerItem,
 } from '@/lib/composer';
+import { pickText } from '@/lib/i18n';
 import { getPrefsActions, getPrefsState } from '@/store/prefs';
 import {
   createSinglePaneLayout,
@@ -151,13 +152,6 @@ function buildStoryCatalog(): Record<HarnessId, HarnessCapabilitySchema> {
 
 const STORY_CATALOG = buildStoryCatalog();
 
-const LEAD_BOT: RedesignTopBarBot = {
-  id: 'bot-lead',
-  name: '主控',
-  avatar: 'preset:lead',
-  sessionCount: 12,
-};
-
 const MAIN_SESSION: RedesignTopBarSession = {
   id: 'sess-main-release',
   title: { zh: '主对话', en: 'Main chat' },
@@ -233,251 +227,299 @@ const SAMPLE_QUOTA_PROVIDERS: readonly ProviderQuotaItem[] = [
   },
 ];
 
-const SAMPLE_SIDEBAR_NEEDS_YOU: readonly RedesignNeedsYouItem[] = [
-  {
-    id: 'ny-1',
-    title: {
-      zh: '设置页改版放 12 月还是 1 月？',
-      en: 'Ship settings redesign in Dec or Jan?',
-    },
-    botId: 'bot-lead',
-    botName: '主控',
-    botAvatar: 'preset:lead',
-    waitingDuration: { zh: '40 分钟', en: '40m' },
-    waitingMinutes: 40,
-    active: true,
-  },
-  {
-    id: 'ny-2',
-    title: {
-      zh: 'OneBot 默认用哪种连接？',
-      en: 'Default OneBot transport mode?',
-    },
-    botId: 'bot-backend',
-    botName: '后端',
-    botAvatar: 'preset:backend',
-    waitingDuration: { zh: '14 分钟', en: '14m' },
-    waitingMinutes: 14,
-  },
-  {
-    id: 'ny-3',
-    title: {
-      zh: '连接器空状态选哪一版？',
-      en: 'Which empty state for Connectors?',
-    },
-    botId: 'bot-designer',
-    botName: '设计',
-    botAvatar: 'preset:designer',
-    waitingDuration: { zh: '8 分钟', en: '8m' },
-    waitingMinutes: 8,
-  },
-];
+/** 按当前语言构造 100% 双语一致的夹具集合（宽屏切 `en` 零 CJK 混排）。 */
+function buildLocalizedStoryData(locale: Locale) {
+  const leadName = pickText(locale, { zh: '主控', en: 'Lead' });
+  const frontendName = pickText(locale, { zh: '前端', en: 'Frontend' });
+  const backendName = pickText(locale, { zh: '后端', en: 'Backend' });
+  const designerName = pickText(locale, { zh: '设计', en: 'Design' });
+  const releaseNotesChip = pickText(locale, {
+    zh: '0.9.2 版本说明.md',
+    en: 'release-notes-0.9.2.md',
+  });
 
-const SAMPLE_UNGROUPED_BOTS: readonly RedesignSidebarBot[] = [
-  {
+  const activeBot: RedesignTopBarBot = {
     id: 'bot-lead',
-    name: '主控',
+    name: leadName,
     avatar: 'preset:lead',
-    lastSummary: {
-      zh: '设置页改版放 12 月还是 1 月？',
-      en: 'Dec or Jan for settings redesign?',
-    },
-    lastActivityTime: { zh: '刚刚', en: 'now' },
-    status: 'needs_you',
-    pendingCount: 1,
-    unread: true,
-  },
-];
+    sessionCount: 12,
+  };
 
-const SAMPLE_SIDEBAR_GROUPS: readonly RedesignBotGroup[] = [
-  {
-    id: 'grp-product',
-    name: { zh: '产品研发', en: 'Product Engineering' },
-    collapsed: false,
-    bots: [
-      {
-        id: 'bot-frontend',
-        name: '前端',
-        avatar: 'preset:frontend',
-        lastSummary: {
-          zh: '联调主会话分屏工作台',
-          en: 'Integrating split session workbench',
-        },
-        lastActivityTime: '2m',
-        status: 'running',
+  const sidebarNeedsYou: readonly RedesignNeedsYouItem[] = [
+    {
+      id: 'ny-1',
+      title: {
+        zh: '设置页改版放 12 月还是 1 月？',
+        en: 'Ship settings redesign in Dec or Jan?',
       },
-      {
-        id: 'bot-backend',
-        name: '后端',
-        avatar: 'preset:backend',
-        lastSummary: {
-          zh: 'OneBot 默认用哪种连接？',
-          en: 'Default OneBot transport mode?',
-        },
-        lastActivityTime: '4m',
-        status: 'needs_you',
-        pendingCount: 1,
-      },
-      {
-        id: 'bot-designer',
-        name: '设计',
-        avatar: 'preset:designer',
-        lastSummary: {
-          zh: '定稿 10-SessionWorkspace',
-          en: 'Finalized 10-SessionWorkspace spec',
-        },
-        lastActivityTime: '18m',
-        status: 'idle',
-      },
-    ],
-  },
-];
-
-const SAMPLE_TASKS: readonly SessionTaskEntry[] = [
-  {
-    id: 'task-dec-scope',
-    title: '12 月发布范围',
-    status: 'needs_you',
-    ageLabel: '40m',
-  },
-  {
-    id: 'task-connectors',
-    title: '连接器拆分并合并',
-    status: 'in_progress',
-    ageLabel: '12m',
-  },
-  {
-    id: 'task-changelog',
-    title: '更新 0.9.2 发版说明',
-    status: 'in_progress',
-    ageLabel: '6m',
-  },
-  {
-    id: 'task-notarize',
-    title: 'macOS 公证校验',
-    status: 'waiting',
-    ageLabel: '3m',
-  },
-  {
-    id: 'task-done-1',
-    title: '同步 OpenAPI 契约',
-    status: 'done',
-    ageLabel: '1h',
-  },
-  {
-    id: 'task-done-2',
-    title: '合并无框顶栏面包屑',
-    status: 'done',
-    ageLabel: '2h',
-  },
-  {
-    id: 'task-done-3',
-    title: '验证 SQLite 00009 迁移',
-    status: 'done',
-    ageLabel: '3h',
-  },
-];
-
-const CORE_TIMELINE: readonly SessionTimelineItem[] = [
-  {
-    kind: 'tool_process',
-    id: 'proc-1',
-    summary: {
-      zh: '已核对 4 个改动分支与发布日程',
-      en: 'Checked 4 active branches against release schedule',
+      botId: 'bot-lead',
+      botName: leadName,
+      botAvatar: 'preset:lead',
+      waitingDuration: { zh: '40 分钟', en: '40m' },
+      waitingMinutes: 40,
+      active: true,
     },
-    durationLabel: '1.8s',
-    fileChips: ['0.9.2 版本说明.md'],
-    details: [
-      {
-        id: 'd-1',
-        toolName: 'git.diff',
-        summary: {
-          zh: '比对 connector-split 与 settings-overhaul 重叠文件集合',
-          en: 'Compared overlapping files between connector-split and settings-overhaul',
-        },
-        status: 'done',
-        durationLabel: '0.7s',
-        outputPreview:
-          'client/packages/app/src/features/settings/components/SettingsPage.tsx\nclient/packages/app/src/config/paths.ts',
+    {
+      id: 'ny-2',
+      title: {
+        zh: 'OneBot 默认用哪种连接？',
+        en: 'Default OneBot transport mode?',
       },
-      {
-        id: 'd-2',
-        toolName: 'read_file',
-        summary: {
-          zh: '读取 0.9.2 发布窗口与冻结里程碑',
-          en: 'Read 0.9.2 release window and freeze milestones',
-        },
-        status: 'done',
-        durationLabel: '1.1s',
-      },
-    ],
-  },
-  {
-    kind: 'assistant_message',
-    id: 'asst-1',
-    paragraphs: [
-      {
-        zh: '查过了：设置页改版和连接器拆分会改到同一批文件，一起放要多花两天解决合并冲突。建议 12 月先发连接器拆分，设置页改版挪到 1 月窗口。',
-        en: 'Checked both branches: the settings redesign and connector split touch the same routing files, adding roughly two days of merge resolution. Recommend shipping the connector split in December and moving settings to January.',
-      },
-    ],
-  },
-  {
-    kind: 'user_message',
-    id: 'user-1',
-    content: {
-      zh: '下午我外出，把需要我拍板的整理成明确选项，我直接点选。',
-      en: 'I will be away this afternoon — put the release decision into clear options so I can pick directly.',
+      botId: 'bot-backend',
+      botName: backendName,
+      botAvatar: 'preset:backend',
+      waitingDuration: { zh: '14 分钟', en: '14m' },
+      waitingMinutes: 14,
     },
-  },
-  {
-    kind: 'side_question_fold',
-    id: 'btw-fold-1',
-    data: {
+    {
+      id: 'ny-3',
+      title: {
+        zh: '连接器空状态选哪一版？',
+        en: 'Which empty state for Connectors?',
+      },
+      botId: 'bot-designer',
+      botName: designerName,
+      botAvatar: 'preset:designer',
+      waitingDuration: { zh: '8 分钟', en: '8m' },
+      waitingMinutes: 8,
+    },
+  ];
+
+  const sidebarUngroupedBots: readonly RedesignSidebarBot[] = [
+    {
+      id: 'bot-lead',
+      name: leadName,
+      avatar: 'preset:lead',
+      lastSummary: {
+        zh: '设置页改版放 12 月还是 1 月？',
+        en: 'Dec or Jan for settings redesign?',
+      },
+      lastActivityTime: { zh: '刚刚', en: 'now' },
+      status: 'needs_you',
+      pendingCount: 1,
+      unread: true,
+    },
+  ];
+
+  const sidebarGroups: readonly RedesignBotGroup[] = [
+    {
+      id: 'grp-product',
+      name: { zh: '产品研发', en: 'Product Engineering' },
+      collapsed: false,
+      bots: [
+        {
+          id: 'bot-frontend',
+          name: frontendName,
+          avatar: 'preset:frontend',
+          lastSummary: {
+            zh: '联调主会话分屏工作台',
+            en: 'Integrating split session workbench',
+          },
+          lastActivityTime: '2m',
+          status: 'running',
+        },
+        {
+          id: 'bot-backend',
+          name: backendName,
+          avatar: 'preset:backend',
+          lastSummary: {
+            zh: 'OneBot 默认用哪种连接？',
+            en: 'Default OneBot transport mode?',
+          },
+          lastActivityTime: '4m',
+          status: 'needs_you',
+          pendingCount: 1,
+        },
+        {
+          id: 'bot-designer',
+          name: designerName,
+          avatar: 'preset:designer',
+          lastSummary: {
+            zh: '定稿 10-SessionWorkspace',
+            en: 'Finalized 10-SessionWorkspace spec',
+          },
+          lastActivityTime: '18m',
+          status: 'idle',
+        },
+      ],
+    },
+  ];
+
+  const tasks: readonly SessionTaskEntry[] = [
+    {
+      id: 'task-dec-scope',
+      title: pickText(locale, { zh: '12 月发布范围', en: 'Dec release scope' }),
+      status: 'needs_you',
+      ageLabel: '40m',
+    },
+    {
+      id: 'task-connectors',
+      title: pickText(locale, {
+        zh: '连接器拆分并合并',
+        en: 'Split & merge connectors',
+      }),
+      status: 'in_progress',
+      ageLabel: '12m',
+    },
+    {
+      id: 'task-changelog',
+      title: pickText(locale, {
+        zh: '更新 0.9.2 发版说明',
+        en: 'Update 0.9.2 release notes',
+      }),
+      status: 'in_progress',
+      ageLabel: '6m',
+    },
+    {
+      id: 'task-notarize',
+      title: pickText(locale, {
+        zh: 'macOS 公证校验',
+        en: 'macOS notarization check',
+      }),
+      status: 'waiting',
+      ageLabel: '3m',
+    },
+    {
+      id: 'task-done-1',
+      title: pickText(locale, {
+        zh: '同步 OpenAPI 契约',
+        en: 'Sync OpenAPI contract',
+      }),
+      status: 'done',
+      ageLabel: '1h',
+    },
+    {
+      id: 'task-done-2',
+      title: pickText(locale, {
+        zh: '合并无框顶栏面包屑',
+        en: 'Merge borderless topbar breadcrumb',
+      }),
+      status: 'done',
+      ageLabel: '2h',
+    },
+    {
+      id: 'task-done-3',
+      title: pickText(locale, {
+        zh: '验证 SQLite 00009 迁移',
+        en: 'Verify SQLite 00009 migration',
+      }),
+      status: 'done',
+      ageLabel: '3h',
+    },
+  ];
+
+  const timeline: readonly SessionTimelineItem[] = [
+    {
+      kind: 'tool_process',
+      id: 'proc-1',
+      summary: {
+        zh: '已核对 4 个改动分支与发布日程',
+        en: 'Checked 4 active branches against release schedule',
+      },
+      durationLabel: '1.8s',
+      fileChips: [releaseNotesChip],
+      details: [
+        {
+          id: 'd-1',
+          toolName: 'git.diff',
+          summary: {
+            zh: '比对 connector-split 与 settings-overhaul 重叠文件集合',
+            en: 'Compared overlapping files between connector-split and settings-overhaul',
+          },
+          status: 'done',
+          durationLabel: '0.7s',
+          outputPreview:
+            'client/packages/app/src/features/settings/components/SettingsPage.tsx\nclient/packages/app/src/config/paths.ts',
+        },
+        {
+          id: 'd-2',
+          toolName: 'read_file',
+          summary: {
+            zh: '读取 0.9.2 发布窗口与冻结里程碑',
+            en: 'Read 0.9.2 release window and freeze milestones',
+          },
+          status: 'done',
+          durationLabel: '1.1s',
+        },
+      ],
+    },
+    {
+      kind: 'assistant_message',
+      id: 'asst-1',
+      paragraphs: [
+        {
+          zh: '查过了：设置页改版和连接器拆分会改到同一批文件，一起放要多花两天解决合并冲突。建议 12 月先发连接器拆分，设置页改版挪到 1 月窗口。',
+          en: 'Checked both branches: the settings redesign and connector split touch the same routing files, adding roughly two days of merge resolution. Recommend shipping the connector split in December and moving settings to January.',
+        },
+      ],
+    },
+    {
+      kind: 'user_message',
+      id: 'user-1',
+      sourceKind: 'app',
+      content: {
+        zh: '下午我外出，把需要我拍板的整理成明确选项，我直接点选。',
+        en: 'I will be away this afternoon — put the release decision into clear options so I can pick directly.',
+      },
+    },
+    {
+      kind: 'side_question_fold',
       id: 'btw-fold-1',
-      tabId: BTW_MIGRATION_TAB_ID,
+      data: {
+        id: 'btw-fold-1',
+        tabId: BTW_MIGRATION_TAB_ID,
+        question: {
+          zh: '合并冲突会影响 00009 数据库迁移吗？',
+          en: 'Will merge conflicts affect the 00009 SQLite migration?',
+        },
+        status: 'merged',
+        conclusionSummary: {
+          zh: '结论已带回：两批改动不涉及 SQLite schema 变更，00009 迁移脚本可独立合入 dev。',
+          en: 'Conclusion brought back: neither branch touches SQLite schema; migration 00009 can land on dev independently.',
+        },
+      },
+    },
+    {
+      kind: 'in_session_decision',
+      id: 'dec-release-scope',
+      taskId: 'task-dec-scope',
+      taskTitle: { zh: '12 月发布范围', en: 'Dec release scope' },
       question: {
-        zh: '合并冲突会影响 00009 数据库迁移吗？',
-        en: 'Will merge conflicts affect the 00009 SQLite migration?',
+        zh: '设置页改版放 12 月还是 1 月？',
+        en: 'Ship settings redesign in Dec or Jan?',
       },
-      status: 'merged',
-      conclusionSummary: {
-        zh: '结论已带回：两批改动不涉及 SQLite schema 变更，00009 迁移脚本可独立合入 dev。',
-        en: 'Conclusion brought back: neither branch touches SQLite schema; migration 00009 can land on dev independently.',
-      },
-    },
-  },
-  {
-    kind: 'in_session_decision',
-    id: 'dec-release-scope',
-    taskId: 'task-dec-scope',
-    taskTitle: { zh: '12 月发布范围', en: 'Dec release scope' },
-    question: {
-      zh: '设置页改版放 12 月还是 1 月？',
-      en: 'Ship settings redesign in Dec or Jan?',
-    },
-    waitLabel: { zh: '40 分钟', en: '40m' },
-    state: 'pending',
-    options: [
-      {
-        id: 'opt-jan',
-        label: {
-          zh: '挪到 1 月，12 月先发连接器拆分',
-          en: 'Move to Jan; ship connector split in Dec',
+      waitLabel: { zh: '40 分钟', en: '40m' },
+      state: 'pending',
+      options: [
+        {
+          id: 'opt-jan',
+          label: {
+            zh: '挪到 1 月，12 月先发连接器拆分',
+            en: 'Move to Jan; ship connector split in Dec',
+          },
+          recommended: true,
         },
-        recommended: true,
-      },
-      {
-        id: 'opt-dec',
-        label: {
-          zh: '仍放 12 月，接受多两天合并成本',
-          en: 'Keep in Dec and absorb two merge days',
+        {
+          id: 'opt-dec',
+          label: {
+            zh: '仍放 12 月，接受多两天合并成本',
+            en: 'Keep in Dec and absorb two merge days',
+          },
         },
-      },
-    ],
-  },
-];
+      ],
+    },
+  ];
+
+  return {
+    activeBot,
+    sidebarNeedsYou,
+    sidebarUngroupedBots,
+    sidebarGroups,
+    tasks,
+    timeline,
+    releaseNotesChip,
+  };
+}
 
 const WORKBENCH_TABS: Record<string, SplitWorkbenchTab> = {
   [BTW_MIGRATION_TAB_ID]: {
@@ -607,7 +649,7 @@ const WORKBENCH_CONTENTS: Record<string, WorkbenchTabContentSpec> = {
         {
           id: 't-6',
           kind: 'muted',
-          text: 'ok  \tgithub.com/LunaY77/ello/server/biz/service/connector\t0.29s',
+          text: 'ok  ./biz/service/connector  0.29s',
         },
       ],
     },
@@ -686,20 +728,22 @@ const BASE_COMPOSER_CONFIG: SessionWorkspaceComposerConfig = {
   catalog: STORY_CATALOG,
 };
 
+const DEFAULT_STORY_DATA = buildLocalizedStoryData('zh-CN');
+
 const BASE_PROPS: SessionWorkspaceRedesignProps = {
-  activeBot: LEAD_BOT,
+  activeBot: DEFAULT_STORY_DATA.activeBot,
   activeSession: MAIN_SESSION,
-  sidebarNeedsYou: SAMPLE_SIDEBAR_NEEDS_YOU,
-  sidebarUngroupedBots: SAMPLE_UNGROUPED_BOTS,
-  sidebarGroups: SAMPLE_SIDEBAR_GROUPS,
+  sidebarNeedsYou: DEFAULT_STORY_DATA.sidebarNeedsYou,
+  sidebarUngroupedBots: DEFAULT_STORY_DATA.sidebarUngroupedBots,
+  sidebarGroups: DEFAULT_STORY_DATA.sidebarGroups,
   quotaProviders: SAMPLE_QUOTA_PROVIDERS,
   activeProviderId: 'claude',
   host: SAMPLE_HOST,
   canGoBack: true,
   canGoForward: false,
   backgroundProcessCount: 2,
-  initialTasks: SAMPLE_TASKS,
-  initialTimeline: CORE_TIMELINE,
+  initialTasks: DEFAULT_STORY_DATA.tasks,
+  initialTimeline: DEFAULT_STORY_DATA.timeline,
   initialTabs: WORKBENCH_TABS,
   initialTabContents: WORKBENCH_CONTENTS,
   mainSessionTabId: MAIN_SESSION_TAB_ID,
@@ -715,24 +759,65 @@ const BASE_PROPS: SessionWorkspaceRedesignProps = {
   onRetryRunError: fn(),
 };
 
+/** 响应式窗口外框：支持随真实视口缩窄触发 `SplitWorkbenchCanvas` 真实 `ResizeObserver` 退让，严禁硬编码覆写。 */
 function WorkspaceFrame({
-  width = 1280,
+  maxWidth = 1280,
   height = 760,
   children,
 }: {
-  width?: number;
+  maxWidth?: number;
   height?: number;
   children: ReactNode;
 }) {
   return (
     <div className="flex min-h-screen w-full items-start justify-center bg-background p-4">
       <div
-        style={{ width: `${width}px`, height: `${height}px` }}
-        className="max-w-full overflow-hidden rounded-[var(--radius-paper)] border border-border shadow-lg"
+        style={{
+          width: '100%',
+          maxWidth: `${maxWidth}px`,
+          height: `${height}px`,
+        }}
+        className="min-w-0 overflow-hidden rounded-[var(--radius-paper)] border border-border shadow-lg"
       >
         {children}
       </div>
     </div>
+  );
+}
+
+/** 响应式双语故事包装器：自动消费当前 locale 并以 `key={locale}` 同步刷新全部夹具，确保切 `en` 零 CJK 混排。 */
+function LocalizedWorkspaceStory({
+  args,
+  maxWidth = 1280,
+  height = 760,
+  buildOverrides,
+}: {
+  args: SessionWorkspaceRedesignProps;
+  maxWidth?: number;
+  height?: number;
+  buildOverrides: (
+    locale: Locale,
+    base: ReturnType<typeof buildLocalizedStoryData>,
+  ) => Partial<SessionWorkspaceRedesignProps>;
+}) {
+  const { locale } = useI18n();
+  const localized = buildLocalizedStoryData(locale);
+  const overrides = buildOverrides(locale, localized);
+
+  return (
+    <WorkspaceFrame maxWidth={maxWidth} height={height}>
+      <SessionWorkspaceRedesign
+        key={locale}
+        {...args}
+        activeBot={localized.activeBot}
+        sidebarNeedsYou={localized.sidebarNeedsYou}
+        sidebarUngroupedBots={localized.sidebarUngroupedBots}
+        sidebarGroups={localized.sidebarGroups}
+        initialTasks={localized.tasks}
+        initialTimeline={localized.timeline}
+        {...overrides}
+      />
+    </WorkspaceFrame>
   );
 }
 
@@ -750,16 +835,18 @@ type Story = StoryObj<typeof meta>;
 
 /**
  * 1. 完整可交互组合页（72px 推开侧栏 + 无框 `›` 顶栏 + 双栏分屏 + `SessionTasksBar` + 方案 A 决策卡可点选收敛 + 纯净 Composer 可输入追加 + 右栏 `/btw`/代码/终端切换）。
+ * 不传递硬编码 `workbenchViewportOverride`，视口缩窄至 720px 时由 `ResizeObserver` 自然退让为可关闭浮层。
  */
 export const InteractiveFullWorkspace: Story = {
   render: (args) => (
-    <WorkspaceFrame width={1280} height={760}>
-      <SessionWorkspaceRedesign
-        {...args}
-        initialLayout={DUAL_SPLIT_LAYOUT}
-        workbenchViewportOverride={{ width: 1208, height: 716 }}
-      />
-    </WorkspaceFrame>
+    <LocalizedWorkspaceStory
+      args={args}
+      maxWidth={1280}
+      height={760}
+      buildOverrides={() => ({
+        initialLayout: DUAL_SPLIT_LAYOUT,
+      })}
+    />
   ),
 };
 
@@ -768,274 +855,350 @@ export const InteractiveFullWorkspace: Story = {
  */
 export const SinglePaneFocusedChat: Story = {
   render: (args) => (
-    <WorkspaceFrame width={1120} height={760}>
-      <SessionWorkspaceRedesign
-        {...args}
-        initialLayout={createSinglePaneLayout(MAIN_SESSION_TAB_ID)}
-        workbenchViewportOverride={{ width: 1048, height: 716 }}
-        composerConfig={{
+    <LocalizedWorkspaceStory
+      args={args}
+      maxWidth={1120}
+      height={760}
+      buildOverrides={() => ({
+        initialLayout: createSinglePaneLayout(MAIN_SESSION_TAB_ID),
+        composerConfig: {
           ...BASE_COMPOSER_CONFIG,
           initialChips: [
             { id: 'chip-layout-math', type: 'file', label: 'layout-math.ts' },
           ],
-        }}
-      />
-    </WorkspaceFrame>
+        },
+      })}
+    />
   ),
 };
 
 /**
- * 3. 流式输出中 + 悬浮滚离胶囊 + 队列中追问 + 停止生成（对齐 10B 截图：57%/43% 双栏 + Steer/Queue 底栏 + 排队条）。
+ * 3. 流式输出中 + 真实滚离触发 `ScrolledAwayDecisionPill`（零 `forceScrolledAwayPill` 假覆盖、零重叠）+ 队列中追问 + 停止生成。
  */
 export const StreamingWithQueuedMessage: Story = {
-  render: (args) => {
-    const queuedItems: QueuedComposerItem[] = [
-      {
-        id: 'q-1',
-        segments: [
+  render: (args) => (
+    <LocalizedWorkspaceStory
+      args={args}
+      maxWidth={1280}
+      height={760}
+      buildOverrides={(locale, base) => {
+        const queuedText = pickText(locale, {
+          zh: '等 0.9.2 发版检查清单生成后，一并补充 Android 最小版本号说明',
+          en: 'Once the 0.9.2 release checklist is ready, also note the minimum Android version.',
+        });
+        const draftText = pickText(locale, {
+          zh: '顺便把 00009 迁移说明也同步核对一下',
+          en: 'Please also double-check the 00009 migration notes',
+        });
+        const queuedItems: QueuedComposerItem[] = [
           {
-            type: 'text',
-            text: '等 0.9.2 发版检查清单生成后，一并补充 Android 最小版本号说明',
+            id: 'q-1',
+            segments: [{ type: 'text', text: queuedText }],
+            plainText: queuedText,
+            attachments: [],
+            deliveryMode: 'queue',
+            createdAt: FIXED_NOW_MS - 30_000,
           },
-        ],
-        plainText:
-          '等 0.9.2 发版检查清单生成后，一并补充 Android 最小版本号说明',
-        attachments: [],
-        deliveryMode: 'queue',
-        createdAt: FIXED_NOW_MS - 30_000,
-      },
-    ];
+        ];
 
-    const streamingTimeline: SessionTimelineItem[] = [
-      {
-        kind: 'assistant_message',
-        id: 'stream-a1',
-        paragraphs: [
+        // 上半段流式进展与改动快照自然填满首屏可视高度，使待决决策卡真正位于视口下方，
+        // 经 `IntersectionObserver` 自然浮现 `ScrolledAwayDecisionPill`，点击后平滑滚回并隐藏胶囊。
+        const streamingTimeline: SessionTimelineItem[] = [
           {
-            zh: '正在按 12 月连接器拆分清单逐项核对 PR 依赖与 CI 状态，同时把设置页改版标记为 1 月里程碑。',
-            en: 'Verifying PR dependencies and CI status for the December connector split while scheduling the settings redesign for January.',
-          },
-        ],
-        streaming: true,
-      },
-      {
-        kind: 'tool_process',
-        id: 'stream-p1',
-        summary: {
-          zh: '已校验 PR 402 / 405 变基状态与回归测试',
-          en: 'Verified PR 402 / 405 rebase state and regression tests',
-        },
-        durationLabel: '2.4s',
-      },
-      {
-        kind: 'tool_process',
-        id: 'stream-p2',
-        summary: {
-          zh: '正在生成 0.9.2 发版检查清单…',
-          en: 'Generating 0.9.2 release checklist…',
-        },
-        running: true,
-      },
-      {
-        kind: 'in_session_decision',
-        id: 'dec-stream-pending',
-        taskId: 'task-dec-scope',
-        taskTitle: { zh: '12 月发布范围', en: 'Dec release scope' },
-        question: {
-          zh: '设置页改版放 12 月还是 1 月？',
-          en: 'Ship settings redesign in Dec or Jan?',
-        },
-        waitLabel: { zh: '40 分钟', en: '40m' },
-        state: 'pending',
-        options: [
-          {
-            id: 'opt-jan',
-            label: {
-              zh: '挪到 1 月，12 月先发连接器拆分',
-              en: 'Move to Jan; ship connector split in Dec',
-            },
-            recommended: true,
-          },
-          {
-            id: 'opt-dec',
-            label: {
-              zh: '仍放 12 月，接受多两天合并成本',
-              en: 'Keep in Dec and absorb two merge days',
+            kind: 'user_message',
+            id: 'stream-u1',
+            sourceKind: 'app',
+            content: {
+              zh: '先核对 12 月连接器拆分分支、PR 依赖和 00009 迁移，同时生成 0.9.2 发版检查清单。',
+              en: 'Audit the December connector split, PR dependencies, and migration 00009, then draft the 0.9.2 release checklist.',
             },
           },
-        ],
-      },
-    ];
+          {
+            kind: 'assistant_message',
+            id: 'stream-a1',
+            paragraphs: [
+              {
+                zh: '正在按 12 月连接器拆分清单逐项核对 PR 依赖与 CI 状态，同时把设置页改版标记为 1 月里程碑。',
+                en: 'Verifying PR dependencies and CI status for the December connector split while scheduling the settings redesign for January.',
+              },
+              {
+                zh: '目前已完成连接器配置层、OneBot 传输模式默认值和 SQLite 00009 索引脚本的交叉校验，均未引入破坏性变更。',
+                en: 'Cross-checked the connector config layer, OneBot default transport mode, and SQLite 00009 index migration with zero breaking changes.',
+              },
+            ],
+            streaming: true,
+          },
+          {
+            kind: 'tool_process',
+            id: 'stream-p1',
+            summary: {
+              zh: '已校验 PR 402 / 405 变基状态与回归测试',
+              en: 'Verified PR 402 / 405 rebase state and regression tests',
+            },
+            durationLabel: '2.4s',
+            fileChips: [base.releaseNotesChip],
+          },
+          {
+            kind: 'code_change_snapshot',
+            id: 'stream-snap-1',
+            snapshot: {
+              id: 'stream-snap-1',
+              filePath: 'server/biz/service/connector/onebot.go',
+              additions: 14,
+              deletions: 3,
+              workbenchTabId: DIFF_ONEBOT_TAB_ID,
+              summary: {
+                zh: '默认启用正向连接并补充上下文重连退避',
+                en: 'Default to forward transport with context-aware reconnect backoff',
+              },
+              previewLines: [
+                { kind: 'ctx', lineNo: '19', code: '    Endpoint string' },
+                {
+                  kind: 'add',
+                  lineNo: '20',
+                  code: '    Mode     TransportMode // forward | reverse',
+                },
+                {
+                  kind: 'del',
+                  lineNo: '',
+                  code: 'func NewClient(cfg OneBotConfig) *Client {',
+                },
+                {
+                  kind: 'add',
+                  lineNo: '23',
+                  code: 'func NewClient(ctx context.Context, cfg OneBotConfig) (*Client, error) {',
+                },
+              ],
+            },
+          },
+          {
+            kind: 'tool_process',
+            id: 'stream-p2',
+            summary: {
+              zh: '正在生成 0.9.2 发版检查清单…',
+              en: 'Generating 0.9.2 release checklist…',
+            },
+            running: true,
+          },
+          {
+            kind: 'in_session_decision',
+            id: 'dec-stream-pending',
+            taskId: 'task-dec-scope',
+            taskTitle: { zh: '12 月发布范围', en: 'Dec release scope' },
+            question: {
+              zh: '设置页改版放 12 月还是 1 月？',
+              en: 'Ship settings redesign in Dec or Jan?',
+            },
+            waitLabel: { zh: '40 分钟', en: '40m' },
+            state: 'pending',
+            options: [
+              {
+                id: 'opt-jan',
+                label: {
+                  zh: '挪到 1 月，12 月先发连接器拆分',
+                  en: 'Move to Jan; ship connector split in Dec',
+                },
+                recommended: true,
+              },
+              {
+                id: 'opt-dec',
+                label: {
+                  zh: '仍放 12 月，接受多两天合并成本',
+                  en: 'Keep in Dec and absorb two merge days',
+                },
+              },
+            ],
+          },
+        ];
 
-    const streamingSplitLayout: LayoutNode = {
-      type: 'split',
-      id: 's-stream',
-      dir: 'row',
-      ratio: 0.57,
-      a: {
-        type: 'group',
-        id: 'g-stream-main',
-        tabs: [MAIN_SESSION_TAB_ID],
-        active: MAIN_SESSION_TAB_ID,
-      },
-      b: {
-        type: 'group',
-        id: 'g-stream-side',
-        tabs: [BTW_MIGRATION_TAB_ID, TERMINAL_TEST_TAB_ID],
-        active: BTW_MIGRATION_TAB_ID,
-      },
-    };
+        const streamingSplitLayout: LayoutNode = {
+          type: 'split',
+          id: 's-stream',
+          dir: 'row',
+          ratio: 0.57,
+          a: {
+            type: 'group',
+            id: 'g-stream-main',
+            tabs: [MAIN_SESSION_TAB_ID],
+            active: MAIN_SESSION_TAB_ID,
+          },
+          b: {
+            type: 'group',
+            id: 'g-stream-side',
+            tabs: [BTW_MIGRATION_TAB_ID, TERMINAL_TEST_TAB_ID],
+            active: BTW_MIGRATION_TAB_ID,
+          },
+        };
 
-    return (
-      <WorkspaceFrame width={1280} height={760}>
-        <SessionWorkspaceRedesign
-          {...args}
-          initialRunning
-          forceScrolledAwayPill
-          initialTimeline={streamingTimeline}
-          initialLayout={streamingSplitLayout}
-          workbenchViewportOverride={{ width: 1208, height: 716 }}
-          composerConfig={{
+        return {
+          initialRunning: true,
+          initialTimeline: streamingTimeline,
+          initialLayout: streamingSplitLayout,
+          composerConfig: {
             ...BASE_COMPOSER_CONFIG,
-            initialDraft: '顺便把 00009 迁移说明也同步核对一下',
+            initialDraft: draftText,
             initialQueuedItems: queuedItems,
-          }}
-        />
-      </WorkspaceFrame>
-    );
-  },
+          },
+        };
+      }}
+    />
+  ),
 };
 
 /**
- * 4. 多条已答复决策收敛时间线（含 `[work_item_ask_answered]` 自动归一化为无框单行 `✓ 已回答 …`、方案 A 已答复回执、工具块与代码改动快照）。
+ * 4. 多条已答复决策收敛时间线（真实后端 `[work_item_ask_answered]` 经 `workitem-wake-parser` 归一化为无框单行 `✓ 已回答 …`、方案 A 已答复回执、工具块与代码改动快照）。
  */
 export const ResolvedDecisionTimeline: Story = {
-  render: (args) => {
-    const resolvedTasks: SessionTaskEntry[] = [
-      {
-        id: 't-done-1',
-        title: '12 月发布范围',
-        status: 'done',
-        ageLabel: '18m',
-      },
-      {
-        id: 't-done-2',
-        title: '连接器拆分并合并',
-        status: 'done',
-        ageLabel: '9m',
-      },
-      {
-        id: 't-done-3',
-        title: '00009 迁移核验',
-        status: 'done',
-        ageLabel: '4m',
-      },
-    ];
-
-    const resolvedTimeline: SessionTimelineItem[] = [
-      {
-        kind: 'user_message',
-        id: 'raw-protocol-normalized',
-        content:
-          '[work_item_ask_answered item="wi-00009" question="是否将 00009 迁移脚本随 12 月批次独立合入 dev？" answer="独立合入 dev"]',
-      },
-      {
-        kind: 'in_session_decision',
-        id: 'dec-resolved-1',
-        taskId: 't-done-1',
-        taskTitle: { zh: '12 月发布范围', en: 'Dec release scope' },
-        question: {
-          zh: '设置页改版放 12 月还是 1 月？',
-          en: 'Ship settings redesign in Dec or Jan?',
-        },
-        state: 'answered',
-        resolvedAnswer: {
-          zh: '挪到 1 月，12 月先发连接器拆分',
-          en: 'Move to Jan; ship connector split in Dec',
-        },
-        options: [],
-      },
-      {
-        kind: 'work_item_answer_receipt',
-        id: 'receipt-onebot-mode',
-        workItemId: 'wi-onebot',
-        question: {
-          zh: 'OneBot 连接器默认传输模式选正向还是反向？',
-          en: 'Default OneBot transport: forward or reverse?',
-        },
-        answerSummary: {
-          zh: '默认正向连接，保留反向配置项',
-          en: 'Default to forward mode with reverse opt-in',
-        },
-      },
-      {
-        kind: 'tool_process',
-        id: 'proc-resolved-1',
-        summary: {
-          zh: '已运行 Go 后端单测与 OpenAPI 零漂移校验',
-          en: 'Ran Go backend tests and OpenAPI zero-drift check',
-        },
-        durationLabel: '3.2s',
-        fileChips: ['onebot.go', 'openapi.json'],
-      },
-      {
-        kind: 'code_change_snapshot',
-        id: 'snap-onebot',
-        snapshot: {
-          id: 'snap-onebot',
-          filePath: 'server/biz/service/connector/onebot.go',
-          additions: 14,
-          deletions: 3,
-          workbenchTabId: DIFF_ONEBOT_TAB_ID,
-          summary: {
-            zh: '新增 TransportMode 默认回退与带上下文的重连退避',
-            en: 'Added default TransportMode fallback and context-aware reconnect backoff',
-          },
-          previewLines: [
-            { kind: 'ctx', lineNo: '19', code: '    Endpoint string' },
-            {
-              kind: 'add',
-              lineNo: '20',
-              code: '    Mode     TransportMode // forward | reverse',
-            },
-            {
-              kind: 'del',
-              lineNo: '',
-              code: 'func NewClient(cfg OneBotConfig) *Client {',
-            },
-            {
-              kind: 'add',
-              lineNo: '23',
-              code: 'func NewClient(ctx context.Context, cfg OneBotConfig) (*Client, error) {',
-            },
-          ],
-        },
-      },
-      {
-        kind: 'assistant_message',
-        id: 'asst-resolved-final',
-        paragraphs: [
+  render: (args) => (
+    <LocalizedWorkspaceStory
+      args={args}
+      maxWidth={1180}
+      height={760}
+      buildOverrides={(locale) => {
+        const resolvedTasks: SessionTaskEntry[] = [
           {
-            zh: '全部决定已按顺序落盘，代码改动和单测已就绪，点击上方快照可在右侧工作台查看完整 Diff。',
-            en: 'All decisions have been applied and tests are green. Open the snapshot above to inspect the full diff in the side workbench.',
+            id: 't-done-1',
+            title: pickText(locale, {
+              zh: '12 月发布范围',
+              en: 'Dec release scope',
+            }),
+            status: 'done',
+            ageLabel: '18m',
           },
-        ],
-      },
-    ];
+          {
+            id: 't-done-2',
+            title: pickText(locale, {
+              zh: '连接器拆分并合并',
+              en: 'Split & merge connectors',
+            }),
+            status: 'done',
+            ageLabel: '9m',
+          },
+          {
+            id: 't-done-3',
+            title: pickText(locale, {
+              zh: '00009 迁移核验',
+              en: 'Verify migration 00009',
+            }),
+            status: 'done',
+            ageLabel: '4m',
+          },
+        ];
 
-    return (
-      <WorkspaceFrame width={1180} height={760}>
-        <SessionWorkspaceRedesign
-          {...args}
-          backgroundProcessCount={0}
-          initialTasks={resolvedTasks}
-          initialTimeline={resolvedTimeline}
-          initialLayout={createSinglePaneLayout(MAIN_SESSION_TAB_ID)}
-          workbenchViewportOverride={{ width: 1108, height: 716 }}
-        />
-      </WorkspaceFrame>
-    );
-  },
+        const rawBackendWakePayload =
+          locale === 'en'
+            ? [
+                '[work_item_ask_answered] item=witem_00009 (WI-00009) status=in_progress title="Migration 00009" comment_id=wicmt_00009',
+                'Question: Merge migration 00009 into dev independently with the December batch?',
+                'Selected option: Merge into dev independently',
+              ].join('\n')
+            : [
+                '[work_item_ask_answered] item=witem_00009 (WI-00009) status=in_progress title="00009 迁移" comment_id=wicmt_00009',
+                'Question: 是否将 00009 迁移脚本随 12 月批次独立合入 dev？',
+                'Selected option: 独立合入 dev',
+              ].join('\n');
+
+        const resolvedTimeline: SessionTimelineItem[] = [
+          {
+            kind: 'user_message',
+            id: 'raw-protocol-normalized',
+            sourceKind: 'work_item_ask_answered',
+            content: rawBackendWakePayload,
+          },
+          {
+            kind: 'in_session_decision',
+            id: 'dec-resolved-1',
+            taskId: 't-done-1',
+            taskTitle: { zh: '12 月发布范围', en: 'Dec release scope' },
+            question: {
+              zh: '设置页改版放 12 月还是 1 月？',
+              en: 'Ship settings redesign in Dec or Jan?',
+            },
+            state: 'answered',
+            resolvedAnswer: {
+              zh: '挪到 1 月，12 月先发连接器拆分',
+              en: 'Move to Jan; ship connector split in Dec',
+            },
+            options: [],
+          },
+          {
+            kind: 'work_item_answer_receipt',
+            id: 'receipt-onebot-mode',
+            variant: 'ask_answered',
+            workItemId: 'wi-onebot',
+            question: {
+              zh: 'OneBot 连接器默认传输模式选正向还是反向？',
+              en: 'Default OneBot transport: forward or reverse?',
+            },
+            answerSummary: {
+              zh: '默认正向连接，保留反向配置项',
+              en: 'Default to forward mode with reverse opt-in',
+            },
+          },
+          {
+            kind: 'tool_process',
+            id: 'proc-resolved-1',
+            summary: {
+              zh: '已运行 Go 后端单测与 OpenAPI 零漂移校验',
+              en: 'Ran Go backend tests and OpenAPI zero-drift check',
+            },
+            durationLabel: '3.2s',
+            fileChips: ['onebot.go', 'openapi.json'],
+          },
+          {
+            kind: 'code_change_snapshot',
+            id: 'snap-onebot',
+            snapshot: {
+              id: 'snap-onebot',
+              filePath: 'server/biz/service/connector/onebot.go',
+              additions: 14,
+              deletions: 3,
+              workbenchTabId: DIFF_ONEBOT_TAB_ID,
+              summary: {
+                zh: '新增 TransportMode 默认回退与带上下文的重连退避',
+                en: 'Added default TransportMode fallback and context-aware reconnect backoff',
+              },
+              previewLines: [
+                { kind: 'ctx', lineNo: '19', code: '    Endpoint string' },
+                {
+                  kind: 'add',
+                  lineNo: '20',
+                  code: '    Mode     TransportMode // forward | reverse',
+                },
+                {
+                  kind: 'del',
+                  lineNo: '',
+                  code: 'func NewClient(cfg OneBotConfig) *Client {',
+                },
+                {
+                  kind: 'add',
+                  lineNo: '23',
+                  code: 'func NewClient(ctx context.Context, cfg OneBotConfig) (*Client, error) {',
+                },
+              ],
+            },
+          },
+          {
+            kind: 'assistant_message',
+            id: 'asst-resolved-final',
+            paragraphs: [
+              {
+                zh: '全部决定已按顺序落盘，代码改动和单测已就绪，点击上方快照可在右侧工作台查看完整 Diff。',
+                en: 'All decisions have been applied and tests are green. Open the snapshot above to inspect the full diff in the side workbench.',
+              },
+            ],
+          },
+        ];
+
+        return {
+          backgroundProcessCount: 0,
+          initialTasks: resolvedTasks,
+          initialTimeline: resolvedTimeline,
+          initialLayout: createSinglePaneLayout(MAIN_SESSION_TAB_ID),
+        };
+      }}
+    />
+  ),
 };
 
 /**
@@ -1091,26 +1254,27 @@ export const FreshEmptySession: Story = {
     ];
 
     return (
-      <WorkspaceFrame width={1120} height={720}>
-        <SessionWorkspaceRedesign
-          {...args}
-          activeSession={{
+      <LocalizedWorkspaceStory
+        args={args}
+        maxWidth={1120}
+        height={720}
+        buildOverrides={() => ({
+          activeSession: {
             id: 'sess-fresh',
             title: { zh: '新会话', en: 'New chat' },
-          }}
-          backgroundProcessCount={0}
-          initialTasks={[]}
-          initialTimeline={[]}
-          starterPrompts={starterPrompts}
-          initialLayout={createSinglePaneLayout(MAIN_SESSION_TAB_ID)}
-          workbenchViewportOverride={{ width: 1048, height: 676 }}
-          composerConfig={{
+          },
+          backgroundProcessCount: 0,
+          initialTasks: [],
+          initialTimeline: [],
+          starterPrompts,
+          initialLayout: createSinglePaneLayout(MAIN_SESSION_TAB_ID),
+          composerConfig: {
             ...BASE_COMPOSER_CONFIG,
             ctxTokens: 4_200,
             ctxPrevTokens: 4_200,
-          }}
-        />
-      </WorkspaceFrame>
+          },
+        })}
+      />
     );
   },
 };
@@ -1119,88 +1283,89 @@ export const FreshEmptySession: Story = {
  * 6. 会话内命令授权待确认条（`.security-surface` 中性面，自动暂停方案 A 决策卡 `1–9` 键帽防误触）+ 错误重试恢复态。
  */
 export const CommandApprovalAndErrorRecovery: Story = {
-  render: (args) => {
-    const securityTimeline: SessionTimelineItem[] = [
-      {
-        kind: 'assistant_message',
-        id: 'sec-a1',
-        paragraphs: [
+  render: (args) => (
+    <LocalizedWorkspaceStory
+      args={args}
+      maxWidth={1180}
+      height={780}
+      buildOverrides={(_locale, base) => {
+        const securityTimeline: SessionTimelineItem[] = [
           {
-            zh: '分支变基已完成，准备更新远端特性分支前需要你确认下面这条命令：',
-            en: 'Rebase finished cleanly. Please confirm the command below before updating the remote feature branch:',
+            kind: 'assistant_message',
+            id: 'sec-a1',
+            paragraphs: [
+              {
+                zh: '分支变基已完成，准备更新远端特性分支前需要你确认下面这条命令：',
+                en: 'Rebase finished cleanly. Please confirm the command below before updating the remote feature branch:',
+              },
+            ],
           },
-        ],
-      },
-      {
-        kind: 'command_approval',
-        id: 'cmd-app-1',
-        approval: {
-          id: 'cmd-push-lease',
-          command:
-            'git push --force-with-lease origin feat/connector-split-dec',
-          cwd: '~/code/ello/worktrees/connector-split',
-          riskLevel: 'high',
-          reason: {
-            zh: '仅在远端分支无他人新提交时覆写变基后的历史。',
-            en: 'Updates the rebased branch only if remote HEAD has not moved.',
-          },
-          status: 'pending',
-        },
-      },
-      {
-        kind: 'in_session_decision',
-        id: 'dec-coexist-1',
-        taskId: 'task-dec-scope',
-        taskTitle: { zh: '发版通知', en: 'Release notice' },
-        question: {
-          zh: '合并后是否同步在研发群播报 0.9.2 变更摘要？',
-          en: 'Post the 0.9.2 summary to the engineering channel after merge?',
-        },
-        waitLabel: { zh: '6 分钟', en: '6m' },
-        state: 'pending',
-        options: [
           {
-            id: 'notify-yes',
-            label: {
-              zh: '合并后自动播报',
-              en: 'Post automatically after merge',
+            kind: 'command_approval',
+            id: 'cmd-app-1',
+            approval: {
+              id: 'cmd-push-lease',
+              command:
+                'git push --force-with-lease origin feat/connector-split-dec',
+              cwd: '~/code/ello/worktrees/connector-split',
+              riskLevel: 'high',
+              reason: {
+                zh: '仅在远端分支无他人新提交时覆写变基后的历史。',
+                en: 'Updates the rebased branch only if remote HEAD has not moved.',
+              },
+              status: 'pending',
             },
-            recommended: true,
           },
           {
-            id: 'notify-no',
-            label: { zh: '仅记录在 PR，不群发', en: 'Keep on PR only' },
+            kind: 'in_session_decision',
+            id: 'dec-coexist-1',
+            taskId: 'task-dec-scope',
+            taskTitle: { zh: '发版通知', en: 'Release notice' },
+            question: {
+              zh: '合并后是否同步在研发群播报 0.9.2 变更摘要？',
+              en: 'Post the 0.9.2 summary to the engineering channel after merge?',
+            },
+            waitLabel: { zh: '6 分钟', en: '6m' },
+            state: 'pending',
+            options: [
+              {
+                id: 'notify-yes',
+                label: {
+                  zh: '合并后自动播报',
+                  en: 'Post automatically after merge',
+                },
+                recommended: true,
+              },
+              {
+                id: 'notify-no',
+                label: { zh: '仅记录在 PR，不群发', en: 'Keep on PR only' },
+              },
+            ],
           },
-        ],
-      },
-      {
-        kind: 'run_error',
-        id: 'err-upstream-1',
-        errorCode: 'UPSTREAM_TIMEOUT',
-        errorMessage: {
-          zh: '上游模型连接在 45 秒后超时，本地草稿与已执行工具记录已完整保留，可点击下方按钮安全重试。',
-          en: 'Upstream model stream timed out after 45s. Local draft and completed tool records are preserved; retry safely below.',
-        },
-        timestamp: '10:12',
-      },
-    ];
+          {
+            kind: 'run_error',
+            id: 'err-upstream-1',
+            errorCode: 'UPSTREAM_TIMEOUT',
+            errorMessage: {
+              zh: '上游模型连接在 45 秒后超时，本地草稿与已执行工具记录已完整保留，可点击下方按钮安全重试。',
+              en: 'Upstream model stream timed out after 45s. Local draft and completed tool records are preserved; retry safely below.',
+            },
+            timestamp: '10:12',
+          },
+        ];
 
-    return (
-      <WorkspaceFrame width={1180} height={780}>
-        <SessionWorkspaceRedesign
-          {...args}
-          initialTasks={SAMPLE_TASKS.slice(0, 3)}
-          initialTimeline={securityTimeline}
-          initialLayout={createSinglePaneLayout(MAIN_SESSION_TAB_ID)}
-          workbenchViewportOverride={{ width: 1108, height: 736 }}
-        />
-      </WorkspaceFrame>
-    );
-  },
+        return {
+          initialTasks: base.tasks.slice(0, 3),
+          initialTimeline: securityTimeline,
+          initialLayout: createSinglePaneLayout(MAIN_SESSION_TAB_ID),
+        };
+      }}
+    />
+  ),
 };
 
 /**
- * 7. `720px` 窄屏自动退让 + 英文极长不可断标题/文件路径/代码零横向溢出（含 100% 英文双语切换与窄屏旁栏浮层联动）。
+ * 7. `720px` 窄屏自动退让 + 英文极长不可断标题/文件路径/代码零横向溢出（含 100% 英文双语切换与真实 `ResizeObserver` 窄屏浮层联动）。
  */
 export const Narrow720pxEnglishOverflow: Story = {
   render: (args) => {
@@ -1253,6 +1418,7 @@ export const Narrow720pxEnglishOverflow: Story = {
       {
         kind: 'user_message',
         id: 'en-user-1',
+        sourceKind: 'app',
         content:
           'Confirm whether https://internal.engineering.example.com/releases/2026-12/superlongunbreakableartifactidentifier/checksums.sha256 needs manual pinning before tagging.',
       },
@@ -1298,7 +1464,7 @@ export const Narrow720pxEnglishOverflow: Story = {
 
     return (
       <StoryLocaleScope locale="en">
-        <WorkspaceFrame width={720} height={740}>
+        <WorkspaceFrame maxWidth={720} height={740}>
           <SessionWorkspaceRedesign
             {...args}
             activeBot={enBot}
@@ -1330,7 +1496,6 @@ export const Narrow720pxEnglishOverflow: Story = {
             initialTasks={enTasks}
             initialTimeline={enTimeline}
             initialLayout={createSinglePaneLayout(MAIN_SESSION_TAB_ID)}
-            workbenchViewportOverride={{ width: 648, height: 696 }}
             composerConfig={{
               ...BASE_COMPOSER_CONFIG,
               projectLabel: 'ello-distributed-monorepo',

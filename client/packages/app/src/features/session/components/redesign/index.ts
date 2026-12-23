@@ -1,20 +1,4 @@
 export {
-  SessionWorkspaceComposer,
-  type SessionWorkspaceComposerProps,
-} from './SessionWorkspaceComposer';
-export {
-  AssistantMessageBlock,
-  CodeChangeSnapshotCard,
-  CommandApprovalInlineCard,
-  EmptySessionStarter,
-  SessionRunErrorBanner,
-  ToolProcessRow,
-  UserMessageBubble,
-  WorkItemAnswerReceiptRow,
-} from './SessionTimelineBlocks';
-export { SessionWorkspaceRedesign } from './SessionWorkspaceRedesign';
-export { WorkbenchSideTabContent } from './WorkbenchToolPanes';
-export {
   DEFAULT_SESSION_SPLIT_RATIO,
   appendUserMessageToTimeline,
   applyCommandApprovalDecision,
@@ -23,15 +7,22 @@ export {
   countNeedsYouTasks,
   countPendingDecisions,
   createQueuedComposerItem,
+  createSafeRecord,
+  formatComposerReverseDeliveryHint,
   formatDecisionAnswerSummary,
   formatPureBotName,
+  getOwnRecordValue,
   hasPendingCommandApproval,
+  isImeComposingKeyboardEvent,
   isRawWorkItemProtocolText,
   isWorkbenchTabOpen,
   localizeDecisionOptions,
   normalizeTimelineItems,
   openOrFocusWorkbenchTab,
   parseRawWorkItemProtocolText,
+  resolveComposerEnterDelivery,
+  setOwnRecordValue,
+  shouldHandleSessionSplitShortcut,
   toggleSplitWorkbenchLayout,
 } from './session-workspace-helpers';
 export {
@@ -51,3 +42,19 @@ export {
   type WorkbenchTerminalData,
   type WorkbenchTerminalLine,
 } from './session-workspace-types';
+export {
+  AssistantMessageBlock,
+  CodeChangeSnapshotCard,
+  CommandApprovalInlineCard,
+  EmptySessionStarter,
+  SessionRunErrorBanner,
+  ToolProcessRow,
+  UserMessageBubble,
+  WorkItemAnswerReceiptRow,
+} from './SessionTimelineBlocks';
+export {
+  SessionWorkspaceComposer,
+  type SessionWorkspaceComposerProps,
+} from './SessionWorkspaceComposer';
+export { SessionWorkspaceRedesign } from './SessionWorkspaceRedesign';
+export { WorkbenchSideTabContent } from './WorkbenchToolPanes';
