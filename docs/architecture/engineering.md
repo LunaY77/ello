@@ -40,7 +40,7 @@ ello/
 │   └── internal/                   # api（生成客户端）、commands（89 条可执行子命令）、output、transport（HTTP/UDS）
 ├── client/                         # 前端 pnpm 10 工作区（Node >= 22.18.0，推荐 Node 24 LTS）
 │   └── packages/
-│       ├── app/                    # @ello/app：React 19 + Compiler 1.0 渲染层（三层变焦路由、全局一叠、每会话二叉树分屏与 7 个扁平 Zustand Store）
+│       ├── app/                    # @ello/app：React 19 + Compiler 1.0 渲染层（SessionView、全局一叠 LiveDeckOverlay、每会话二叉树分屏与 7 个扁平 Zustand Store）
 │       ├── desktop-contract/       # @ello/desktop-contract：Electron 主进程与渲染层共享 IPC 契约（含冻结帧捕获通道）
 │       └── desktop-electron/       # @ello/desktop-electron：Electron 40 主进程壳、自动拉起守护进程、WebContentsView 6-LRU 与冻结帧 IPC
 ├── skills/ello/                    # 官方 ello CLI 技能手册（与 server/biz/service/session/prompt/bundled/ello/ 镜像同步）
@@ -77,10 +77,10 @@ ello/
 
 | 层次 | 技术选型 | 工程用途与约束 |
 | :--- | :--- | :--- |
-| **核心视图与状态** | React 19、React Compiler 1.0、React Router 8（`HashRouter`）、TypeScript 5.9、TanStack Query 5、Zustand 5 | 单向数据流组件架构：三层变焦路由（`/` ↔ `/b/:botId` ↔ `/s/:sessionId`）、根路由全局一叠（`LiveDeckOverlay`）、每会话二叉树分屏纯函数引擎（`store/workbench-layout.ts`，上限 `4` 格）、每主机独立 `QueryClient`，以及 7 个扁平 Store（`connection` / `stream-buffer` / `composer-drafts` / `prefs` / `overlays` / `workbench` / `nav-history`） |
+| **核心视图与状态** | React 19、React Compiler 1.0、React Router 8（`HashRouter`）、TypeScript 5.9、TanStack Query 5、Zustand 5 | 单向数据流组件架构：`AppRouter` 路由（`/`、`/new`、`/b/:botId`、`/s/:sessionId`、`/mission-control`、`/workflows`、`/connectors`、`/settings/:tab?`）承载 `SessionView`、每会话二叉树分屏画布 `SplitWorkbenchCanvas`（`store/workbench-layout.ts`，上限 `4` 格）与根路由全局一叠 `LiveDeckOverlay`，同时导出 `LiveAllBotsCanvas` / `LiveBotOverviewPage`（含 `SessionThumbnailCard`）/ `LiveBotConfigView` 实时容器模块；每主机独立 `QueryClient`，本地状态收敛为 7 个扁平 Store（`connection` / `stream-buffer` / `composer-drafts` / `prefs` / `overlays` / `workbench` / `nav-history`） |
 | **契约与实时流** | `openapi-typescript`、`openapi-fetch`、`eventsource-parser`、Zod 4 | 由 `docs/openapi.json` 直接生成 `schema.d.ts`，消费 Global Delta SSE（含 `run.activity` 实时委派感知）与 Per-Session SSE |
 | **样式与专业工作台** | Vite 8、Tailwind CSS 4、Radix UI、Streamdown、TipTap 3、`@xterm/xterm`（WebGL）+ `ghostty-web`、`@pierre/diffs` | Light/Dark 双主题语义 Token、富文本/多模态输入、双渲染器真终端与行级代码差异审阅 |
-| **桌面宿主壳** | Electron 40 + `@ello/desktop-contract` | 自动发现与托管拉起内置 `ello-server`、双 Preload 安全桥、`safeStorage` 凭据加密、`WebContentsView` 6-LRU 原生浏览器视口池、冻结帧捕获 IPC（`ello:desktop:browser:capture-freeze-frame`）与遮挡避让 |
+| **桌面宿主壳** | Electron 40 + `@ello/desktop-contract` | 自动发现与托管拉起内置 `ello-server`、双 Preload 安全桥、`safeStorage` 凭据加密、`WebContentsView` 6-LRU 原生浏览器视口池、主进程与预加载桥已就绪的冻结帧捕获 IPC（`ello:desktop:browser:capture-freeze-frame`）与遮挡避让 |
 | **验证工具链** | ESLint 10（`--max-warnings 0`）、Prettier 3、Vitest 5、Storybook 10 + `axe-core`、Playwright | Node（`.test.ts`）与 jsdom（`.test.tsx`）分离单测、4 项静态 UI 守卫与 WCAG 对比度门禁、Storybook 双主题无障碍巡检、编译版 Go Server Playwright E2E 与打包态 Electron 40 冒烟 |
 
 ---

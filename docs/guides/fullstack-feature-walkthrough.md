@@ -54,7 +54,7 @@ sequenceDiagram
 
 | 步骤 | 作用层与目录 | 标准工程动作 | 关键防坑检查 |
 | :-: | :--- | :--- | :--- |
-| **1. 数据库迁移与 DAL** | `server/biz/dal/migrations/` + `bash server/script/gen_dal.sh` | 新增递增编号的 `goose` SQL 文件，执行 `gen_dal.sh` 重新生成 `biz/dal/{model,query}` | 严禁修改已合入的历史迁移文件；外键级联策略须兼顾 Bot 删除/资产转交 |
+| **1. 数据库迁移与 DAL** | `server/biz/dal/migrations/` + `bash server/script/gen_dal.sh` | 新增递增编号的 `goose` SQL 文件，在手工维护的 `server/biz/dal/model/*.go` 中同步结构体并注册至 `model.AllModels()`，再执行 `gen_dal.sh` 重新生成 `server/biz/dal/query/` | 严禁修改已合入的历史迁移文件；外键级联策略须兼顾 Bot 删除/资产转交 |
 | **2. Protobuf 契约定义** | `idl/public/<domain>.proto`（或内部桥接 `idl/internal/*.proto`） | 定义强类型请求/响应 Message 与 HTTP 路由注解 | 公开接口严禁放入 `idl/internal/`；局部更新 PATCH 需配合 `pack.BindPatch` 区分“省略字段”与显式清空 |
 | **3. 生成路由、OpenAPI 与 CLI DTO** | `make openapi`（底层调用 `bash server/script/gen_idl.sh`） | 一键生成 `server/biz/{model,router}/*/routes_gen.go`、`docs/openapi.json` 与 `cli/internal/api/` | 连续执行两次必须 100% 幂等（零 `git diff`）；`docs/openapi.json` 必须零 `/internal/` 路径；严禁手改生成文件 |
 | **4. 实现高内聚 Service 与薄 Handler** | `server/biz/service/<domain>/`、`server/biz/handler/<domain>/`、`server/biz/app/` | 按业务子域组织内聚子包（文件长度以 800–1,000 行为软参考，不搞机械碎片拆分，写清包头注释与并发/安全不变量）；Handler 仅做 `pack.Bind` → 调 Service → `pack.OK/Error`（Handler 层严禁 `map[string]any`） | 状态变更必须在 `WriteTx` 返回对应 `dal.OutboxEvent`，否则前端与多端无法收到增量推送 |
