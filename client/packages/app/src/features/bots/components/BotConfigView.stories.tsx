@@ -29,7 +29,7 @@ import type {
   BotConfigSkillItem,
   BotConfigTopicNote,
 } from './bot-config-types';
-import { BotConfigRedesign } from './BotConfigRedesign';
+import { BotConfigView } from './BotConfigView';
 
 import { getAvatarHueSync } from '@/components/bot-avatar';
 import {
@@ -236,7 +236,7 @@ function BotConfigStoryInner({
   };
 
   const workspaceNode = (
-    <BotConfigRedesign
+    <BotConfigView
       profile={profile}
       folders={STORY_FOLDERS}
       harnesses={STORY_HARNESSES}
@@ -361,7 +361,7 @@ function BotConfigStoryHarness({
 }
 
 const meta = {
-  title: 'Redesign/09-BotConfig',
+  title: 'Bots/BotConfig',
   component: BotConfigStoryHarness,
   args: {
     onUpdateProfile: fn(),

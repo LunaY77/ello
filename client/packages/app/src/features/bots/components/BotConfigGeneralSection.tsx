@@ -183,6 +183,12 @@ export function BotConfigGeneralSection({
           },
         ];
 
+  const effectiveTransferTargetId = defaultTransferOptions.some(
+    (opt) => opt.id === transferTargetId,
+  )
+    ? transferTargetId
+    : (defaultTransferOptions[0]?.id ?? '');
+
   const handleToggleNotify = (key: keyof BotConfigNotifyPrefs) => {
     onUpdateProfile({
       muted: false,
@@ -204,13 +210,13 @@ export function BotConfigGeneralSection({
     >
       <div className="mx-auto w-full max-w-[680px]">
         <div className="flex items-center justify-between gap-3 border-b border-border-subtle pb-[18px]">
-          <h1 className="text-[17px] font-semibold tracking-[-0.02em] text-foreground">
+          <h1 className="text-lg font-semibold tracking-[-0.02em] text-foreground">
             {pick({ zh: '通用与身份', en: 'General & Identity' })}
           </h1>
           <span
             aria-live="polite"
             className={cn(
-              'inline-flex items-center gap-1.5 text-[11.5px] font-medium text-success transition-[opacity] duration-[160ms] ease-[var(--ease-out)]',
+              'inline-flex items-center gap-1.5 text-2xs font-medium text-success transition-[opacity] duration-[160ms] ease-[var(--ease-out)]',
               savedVisible ? 'opacity-100' : 'opacity-0',
             )}
           >
@@ -221,7 +227,7 @@ export function BotConfigGeneralSection({
 
         {/* 头像 */}
         <div className="flex flex-col gap-2.5 border-b border-border-subtle py-4 @[840px]:flex-row @[840px]:items-center @[840px]:justify-between @[840px]:gap-6 @[840px]:py-5">
-          <span className="text-[13px] font-medium whitespace-nowrap text-foreground @[840px]:w-[156px] @[840px]:flex-none">
+          <span className="text-sm font-medium whitespace-nowrap text-foreground @[840px]:w-[156px] @[840px]:flex-none">
             {pick({ zh: '头像', en: 'Avatar' })}
           </span>
           <div className="flex min-w-0 flex-1 items-center @[840px]:justify-end">
@@ -235,7 +241,7 @@ export function BotConfigGeneralSection({
                   avatar={profile.avatarRef}
                   name={pureName}
                   size="lg"
-                  className="size-[52px] rounded-[13px]"
+                  className="size-[52px] rounded-[var(--radius-xl)]"
                 />
                 <div
                   role="group"
@@ -258,7 +264,7 @@ export function BotConfigGeneralSection({
                           onUpdateProfile({ avatarRef: preset.key });
                         }}
                         className={cn(
-                          'ello-press grid size-[34px] cursor-pointer place-items-center rounded-[9px] border-[1.5px] transition-[border-color,background-color] duration-[120ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                          'ello-press grid size-[34px] cursor-pointer place-items-center rounded-[var(--radius-md)] border-[1.5px] transition-[border-color,background-color] duration-[120ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
                           selected
                             ? 'border-foreground bg-paper-inset'
                             : 'border-transparent pointer-hover:hover:bg-foreground/[0.05]',
@@ -269,7 +275,7 @@ export function BotConfigGeneralSection({
                           avatar={preset.key}
                           name={pick(preset.label)}
                           size="sm"
-                          className="size-7 rounded-[7.5px]"
+                          className="size-7 rounded-[var(--radius-md)]"
                         />
                       </button>
                     );
@@ -286,7 +292,7 @@ export function BotConfigGeneralSection({
                   onClick={() => {
                     setAvatarPopOpen((prev) => !prev);
                   }}
-                  className="ello-press inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[7px] border border-border bg-paper px-2.5 text-[12px] font-medium whitespace-nowrap text-foreground transition-[background-color,border-color] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-hover:hover:bg-foreground/[0.05]"
+                  className="ello-press inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[var(--radius-sm)] border border-border bg-paper px-2.5 text-xs font-medium whitespace-nowrap text-foreground transition-[background-color,border-color] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-hover:hover:bg-foreground/[0.05]"
                 >
                   {pick({ zh: '全部预设', en: 'Presets' })}
                 </button>
@@ -294,18 +300,15 @@ export function BotConfigGeneralSection({
                   type="button"
                   data-testid="avatar-upload-btn"
                   onClick={() => {
-                    if (onUploadAvatar) {
-                      onUploadAvatar();
-                    } else {
-                      fileInputRef.current?.click();
-                    }
+                    fileInputRef.current?.click();
                   }}
-                  className="ello-press inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[7px] border border-border bg-paper px-2.5 text-[12px] font-medium whitespace-nowrap text-foreground transition-[background-color,border-color] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-hover:hover:bg-foreground/[0.05]"
+                  className="ello-press inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[var(--radius-sm)] border border-border bg-paper px-2.5 text-xs font-medium whitespace-nowrap text-foreground transition-[background-color,border-color] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-hover:hover:bg-foreground/[0.05]"
                 >
                   {pick({ zh: '上传图片', en: 'Upload' })}
                 </button>
                 <input
                   ref={fileInputRef}
+                  data-testid="avatar-file-input"
                   type="file"
                   accept="image/*"
                   aria-hidden="true"
@@ -331,7 +334,7 @@ export function BotConfigGeneralSection({
                   data-testid="avatar-presets-popover"
                   data-placement="bottom"
                   className={cn(
-                    'ello-enter-popover absolute top-[calc(100%+8px)] right-0 z-50 flex w-[244px] flex-col gap-2.5 rounded-[12px] p-3',
+                    'ello-enter-popover absolute top-[calc(100%+8px)] right-0 z-50 flex w-[244px] flex-col gap-2.5 rounded-[var(--radius-xl)] p-3',
                     POPOVER_SURFACE_CLASS,
                   )}
                 >
@@ -349,7 +352,7 @@ export function BotConfigGeneralSection({
                             setAvatarPopOpen(false);
                           }}
                           className={cn(
-                            'ello-press grid h-[52px] w-full cursor-pointer place-items-center rounded-[10px] border-[1.5px] transition-[border-color,background-color] duration-[120ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                            'ello-press grid h-[52px] w-full cursor-pointer place-items-center rounded-[var(--radius-lg)] border-[1.5px] transition-[border-color,background-color] duration-[120ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
                             selected
                               ? 'border-foreground bg-paper-inset'
                               : 'border-transparent pointer-hover:hover:bg-foreground/[0.05]',
@@ -360,7 +363,7 @@ export function BotConfigGeneralSection({
                             avatar={preset.key}
                             name={pick(preset.label)}
                             size="md"
-                            className="size-9 rounded-[10px]"
+                            className="size-9 rounded-[var(--radius-lg)]"
                           />
                         </button>
                       );
@@ -370,10 +373,10 @@ export function BotConfigGeneralSection({
                     <button
                       type="button"
                       onClick={() => {
-                        onUploadAvatar?.();
                         setAvatarPopOpen(false);
+                        fileInputRef.current?.click();
                       }}
-                      className="ello-press inline-flex h-7 flex-1 cursor-pointer items-center justify-center rounded-[7px] border border-border bg-paper px-2.5 text-[12px] font-medium text-foreground pointer-hover:hover:bg-foreground/[0.05]"
+                      className="ello-press inline-flex h-7 flex-1 cursor-pointer items-center justify-center rounded-[var(--radius-sm)] border border-border bg-paper px-2.5 text-xs font-medium text-foreground pointer-hover:hover:bg-foreground/[0.05]"
                     >
                       {pick({ zh: '上传图片', en: 'Upload' })}
                     </button>
@@ -383,7 +386,7 @@ export function BotConfigGeneralSection({
                         onUpdateProfile({ avatarRef: 'preset:turtle' });
                         setAvatarPopOpen(false);
                       }}
-                      className="ello-press inline-flex h-7 cursor-pointer items-center justify-center rounded-[7px] border border-border bg-paper px-2.5 text-[12px] font-medium text-foreground pointer-hover:hover:bg-foreground/[0.05]"
+                      className="ello-press inline-flex h-7 cursor-pointer items-center justify-center rounded-[var(--radius-sm)] border border-border bg-paper px-2.5 text-xs font-medium text-foreground pointer-hover:hover:bg-foreground/[0.05]"
                     >
                       {pick({ zh: '恢复默认', en: 'Reset' })}
                     </button>
@@ -398,7 +401,7 @@ export function BotConfigGeneralSection({
         <div className="flex flex-col gap-2.5 border-b border-border-subtle py-4 @[840px]:flex-row @[840px]:items-center @[840px]:justify-between @[840px]:gap-6 @[840px]:py-5">
           <label
             htmlFor={nameInputId}
-            className="text-[13px] font-medium whitespace-nowrap text-foreground @[840px]:w-[156px] @[840px]:flex-none"
+            className="text-sm font-medium whitespace-nowrap text-foreground @[840px]:w-[156px] @[840px]:flex-none"
           >
             {pick({ zh: '名称', en: 'Name' })}
           </label>
@@ -433,7 +436,7 @@ export function BotConfigGeneralSection({
               autoComplete="off"
               spellCheck={false}
               className={cn(
-                'h-9 w-full max-w-[460px] rounded-[9px] border bg-paper px-3 text-[13px] text-foreground transition-[border-color,box-shadow] duration-[140ms] ease-[var(--ease-out)] outline-none placeholder:text-muted-foreground focus:shadow-[0_0_0_2px_color-mix(in_srgb,var(--ring)_14%,transparent)]',
+                'h-9 w-full max-w-[460px] rounded-[var(--radius-md)] border bg-paper px-3 text-sm text-foreground transition-[border-color,box-shadow] duration-[140ms] ease-[var(--ease-out)] outline-none placeholder:text-muted-foreground focus:shadow-[0_0_0_2px_color-mix(in_srgb,var(--ring)_14%,transparent)]',
                 isNameEmpty
                   ? 'border-destructive focus:border-destructive'
                   : 'border-border focus:border-ring',
@@ -446,7 +449,7 @@ export function BotConfigGeneralSection({
         <div className="flex flex-col gap-2.5 border-b border-border-subtle py-4 @[840px]:flex-row @[840px]:items-center @[840px]:justify-between @[840px]:gap-6 @[840px]:py-5">
           <label
             htmlFor={roleInputId}
-            className="text-[13px] font-medium whitespace-nowrap text-foreground @[840px]:w-[156px] @[840px]:flex-none"
+            className="text-sm font-medium whitespace-nowrap text-foreground @[840px]:w-[156px] @[840px]:flex-none"
           >
             {pick({ zh: '职责描述', en: 'Role' })}
           </label>
@@ -459,14 +462,14 @@ export function BotConfigGeneralSection({
               onChange={(event) => {
                 onUpdateProfile({ role: event.target.value });
               }}
-              className="h-9 w-full max-w-[460px] rounded-[9px] border border-border bg-paper px-3 text-[13px] text-foreground transition-[border-color,box-shadow] duration-[140ms] ease-[var(--ease-out)] outline-none focus:border-ring focus:shadow-[0_0_0_2px_color-mix(in_srgb,var(--ring)_14%,transparent)]"
+              className="h-9 w-full max-w-[460px] rounded-[var(--radius-md)] border border-border bg-paper px-3 text-sm text-foreground transition-[border-color,box-shadow] duration-[140ms] ease-[var(--ease-out)] outline-none focus:border-ring focus:shadow-[0_0_0_2px_color-mix(in_srgb,var(--ring)_14%,transparent)]"
             />
           </div>
         </div>
 
         {/* 所属分组 */}
         <div className="flex flex-col gap-2.5 border-b border-border-subtle py-4 @[840px]:flex-row @[840px]:items-center @[840px]:justify-between @[840px]:gap-6 @[840px]:py-5">
-          <span className="text-[13px] font-medium whitespace-nowrap text-foreground @[840px]:w-[156px] @[840px]:flex-none">
+          <span className="text-sm font-medium whitespace-nowrap text-foreground @[840px]:w-[156px] @[840px]:flex-none">
             {pick({ zh: '所属分组', en: 'Folder' })}
           </span>
           <div className="flex min-w-0 flex-1 items-center @[840px]:justify-end">
@@ -484,16 +487,16 @@ export function BotConfigGeneralSection({
                   setFolderPopOpen((prev) => !prev);
                 }}
                 className={cn(
-                  'ello-press-subtle flex h-9 w-full cursor-pointer items-center gap-2 rounded-[9px] border bg-paper pr-[11px] pl-[9px] text-left transition-[border-color,background-color,box-shadow] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                  'ello-press-subtle flex h-9 w-full cursor-pointer items-center gap-2 rounded-[var(--radius-md)] border bg-paper pr-[11px] pl-[9px] text-left transition-[border-color,background-color,box-shadow] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
                   folderPopOpen
                     ? 'border-ring shadow-[0_0_0_2px_color-mix(in_srgb,var(--ring)_14%,transparent)]'
                     : 'border-border pointer-hover:hover:border-input pointer-hover:hover:bg-[color-mix(in_srgb,var(--foreground)_1.5%,var(--paper))]',
                 )}
               >
-                <span className="inline-grid size-5 shrink-0 place-items-center rounded-[5.5px] border border-foreground/[0.07] bg-paper-inset text-foreground">
+                <span className="inline-grid size-5 shrink-0 place-items-center rounded-[var(--radius-xs)] border border-foreground/[0.07] bg-paper-inset text-foreground">
                   <Folder aria-hidden="true" className="size-3" />
                 </span>
-                <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-foreground">
+                <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
                   {currentFolder
                     ? pick(currentFolder.name)
                     : pick({ zh: '未分组', en: 'Ungrouped' })}
@@ -511,7 +514,7 @@ export function BotConfigGeneralSection({
                   data-testid="general-folder-popover"
                   data-placement="bottom"
                   className={cn(
-                    'ello-enter-popover absolute top-[calc(100%+6px)] right-0 z-50 flex w-[260px] max-w-full flex-col gap-0.5 rounded-[10px] p-1.5',
+                    'ello-enter-popover absolute top-[calc(100%+6px)] right-0 z-50 flex w-[260px] max-w-full flex-col gap-0.5 rounded-[var(--radius-lg)] p-1.5',
                     POPOVER_SURFACE_CLASS,
                   )}
                 >
@@ -530,7 +533,7 @@ export function BotConfigGeneralSection({
                           setFolderPopOpen(false);
                         }}
                         className={cn(
-                          'flex h-8 w-full cursor-pointer items-center gap-2 rounded-[7px] px-2 text-left text-[12.5px] text-foreground transition-[background-color] duration-[120ms] ease-[var(--ease-hover)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                          'flex h-8 w-full cursor-pointer items-center gap-2 rounded-[var(--radius-sm)] px-2 text-left text-xs text-foreground transition-[background-color] duration-[120ms] ease-[var(--ease-hover)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
                           selected
                             ? 'bg-paper-inset font-semibold'
                             : 'pointer-hover:hover:bg-foreground/[0.05]',
@@ -560,7 +563,7 @@ export function BotConfigGeneralSection({
 
         {/* 暂停运行（单 paused 态，无 archive） */}
         <div className="flex items-center justify-between gap-6 border-b border-border-subtle py-4 @[840px]:py-5">
-          <span className="text-[13px] font-medium whitespace-nowrap text-foreground @[840px]:w-[156px] @[840px]:flex-none">
+          <span className="text-sm font-medium whitespace-nowrap text-foreground @[840px]:w-[156px] @[840px]:flex-none">
             {pick({ zh: '暂停运行', en: 'Pause Bot' })}
           </span>
           <div className="flex min-w-0 flex-1 items-center justify-end">
@@ -592,7 +595,7 @@ export function BotConfigGeneralSection({
 
         {/* 通知提醒（BotNotifyPrefs + muted） */}
         <div className="flex flex-col gap-2.5 border-b border-border-subtle py-4 @[840px]:flex-row @[840px]:items-center @[840px]:justify-between @[840px]:gap-6 @[840px]:py-5">
-          <span className="text-[13px] font-medium whitespace-nowrap text-foreground @[840px]:w-[156px] @[840px]:flex-none">
+          <span className="text-sm font-medium whitespace-nowrap text-foreground @[840px]:w-[156px] @[840px]:flex-none">
             {pick({ zh: '通知提醒', en: 'Notifications' })}
           </span>
           <div className="flex min-w-0 flex-1 items-center @[840px]:justify-end">
@@ -624,7 +627,7 @@ export function BotConfigGeneralSection({
                       handleToggleNotify(item.key);
                     }}
                     className={cn(
-                      'ello-press inline-flex h-[30px] cursor-pointer items-center gap-1.5 rounded-[8px] border px-[11px] text-[12.5px] whitespace-nowrap transition-[background-color,border-color,color,opacity] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                      'ello-press inline-flex h-[30px] cursor-pointer items-center gap-1.5 rounded-[var(--radius-md)] border px-[11px] text-xs whitespace-nowrap transition-[background-color,border-color,color,opacity] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
                       active
                         ? 'border-[color-mix(in_srgb,var(--foreground)_22%,var(--border))] bg-paper-inset font-medium text-foreground'
                         : 'border-border bg-paper font-medium text-muted-foreground pointer-hover:hover:bg-foreground/[0.05] pointer-hover:hover:text-foreground',
@@ -651,7 +654,7 @@ export function BotConfigGeneralSection({
                   onUpdateProfile({ muted: !profile.muted });
                 }}
                 className={cn(
-                  'ello-press inline-flex h-[30px] cursor-pointer items-center gap-1.5 rounded-[8px] border px-[11px] text-[12.5px] font-medium whitespace-nowrap transition-[background-color,border-color,color] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                  'ello-press inline-flex h-[30px] cursor-pointer items-center gap-1.5 rounded-[var(--radius-md)] border px-[11px] text-xs font-medium whitespace-nowrap transition-[background-color,border-color,color] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
                   profile.muted
                     ? 'border-[color-mix(in_srgb,var(--foreground)_22%,var(--border))] bg-paper-inset text-foreground'
                     : 'border-border bg-paper text-muted-foreground pointer-hover:hover:bg-foreground/[0.05] pointer-hover:hover:text-foreground',
@@ -667,7 +670,7 @@ export function BotConfigGeneralSection({
         {/* 危险区：原位内联二次确认删除 Bot */}
         <div className="mt-3 pt-2">
           <div className="flex flex-col gap-2.5 py-4 @[840px]:flex-row @[840px]:items-start @[840px]:justify-between @[840px]:gap-6 @[840px]:py-5">
-            <span className="text-[13px] font-medium whitespace-nowrap text-foreground @[840px]:w-[156px] @[840px]:flex-none @[840px]:pt-1.5">
+            <span className="text-sm font-medium whitespace-nowrap text-foreground @[840px]:w-[156px] @[840px]:flex-none @[840px]:pt-1.5">
               {pick({ zh: '删除 Bot', en: 'Delete Bot' })}
             </span>
             <div className="flex min-w-0 flex-1 flex-col items-start @[840px]:items-end">
@@ -678,7 +681,7 @@ export function BotConfigGeneralSection({
                 onClick={() => {
                   setDeleteConfirmOpen((prev) => !prev);
                 }}
-                className="ello-press inline-flex h-[30px] cursor-pointer items-center gap-1.5 rounded-[7px] px-2.5 text-[12.5px] font-medium text-destructive transition-[background-color] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-hover:hover:bg-destructive/10"
+                className="ello-press inline-flex h-[30px] cursor-pointer items-center gap-1.5 rounded-[var(--radius-sm)] px-2.5 text-xs font-medium text-destructive transition-[background-color] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-hover:hover:bg-destructive/10"
               >
                 <Trash2 aria-hidden="true" className="size-3.5" />
                 <span>{pick({ zh: '删除 Bot…', en: 'Delete Bot…' })}</span>
@@ -692,9 +695,9 @@ export function BotConfigGeneralSection({
                     en: 'Confirm delete Bot',
                   })}
                   data-testid="delete-bot-confirm-box"
-                  className="mt-3 flex w-full max-w-[460px] flex-col gap-3 rounded-[10px] border border-destructive/40 bg-paper-inset px-4 py-3.5"
+                  className="mt-3 flex w-full max-w-[460px] flex-col gap-3 rounded-[var(--radius-lg)] border border-destructive/40 bg-paper-inset px-4 py-3.5"
                 >
-                  <div className="text-[13px] font-semibold text-destructive">
+                  <div className="text-sm font-semibold text-destructive">
                     {pick({
                       zh: `彻底删除 ${pureName}？`,
                       en: `Permanently delete ${pureName}?`,
@@ -706,11 +709,11 @@ export function BotConfigGeneralSection({
                       zh: '未完成任务移交目标',
                       en: 'Open items transfer target',
                     })}
-                    value={transferTargetId}
+                    value={effectiveTransferTargetId}
                     onChange={(event) => {
                       setTransferTargetId(event.target.value);
                     }}
-                    className="h-8 w-full rounded-[7px] border border-border bg-paper px-2.5 text-[12.5px] text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    className="h-8 w-full rounded-[var(--radius-sm)] border border-border bg-paper px-2.5 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     {defaultTransferOptions.map((opt) => (
                       <option key={opt.id} value={opt.id}>
@@ -726,7 +729,7 @@ export function BotConfigGeneralSection({
                       onClick={() => {
                         setDeleteConfirmOpen(false);
                       }}
-                      className="ello-press inline-flex h-7 cursor-pointer items-center rounded-[7px] border border-border bg-paper px-2.5 text-[12px] font-medium text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-hover:hover:bg-foreground/[0.05]"
+                      className="ello-press inline-flex h-7 cursor-pointer items-center rounded-[var(--radius-sm)] border border-border bg-paper px-2.5 text-xs font-medium text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-hover:hover:bg-foreground/[0.05]"
                     >
                       {pick({ zh: '取消', en: 'Cancel' })}
                     </button>
@@ -734,10 +737,10 @@ export function BotConfigGeneralSection({
                       type="button"
                       data-testid="confirm-delete-bot-btn"
                       onClick={() => {
-                        onDeleteBot?.(transferTargetId);
+                        onDeleteBot?.(effectiveTransferTargetId);
                         setDeleteConfirmOpen(false);
                       }}
-                      className="ello-press inline-flex h-7 cursor-pointer items-center rounded-[7px] bg-destructive px-3 text-[12px] font-semibold text-destructive-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      className="ello-press inline-flex h-7 cursor-pointer items-center rounded-[var(--radius-sm)] bg-destructive px-3 text-xs font-semibold text-destructive-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     >
                       {pick({ zh: '确认删除', en: 'Delete permanently' })}
                     </button>

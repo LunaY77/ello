@@ -23,7 +23,7 @@ function renderInlineTokens(tokens: readonly MarkdownInlineToken[]) {
         return (
           <code
             key={key}
-            className="rounded-[5px] border border-foreground/[0.07] bg-paper-inset px-1.5 py-[1.5px] font-mono text-[12px] whitespace-nowrap text-foreground"
+            className="rounded-[var(--radius-xs)] border border-foreground/[0.07] bg-paper-inset px-1.5 py-[1.5px] font-mono text-xs whitespace-nowrap text-foreground"
           >
             {token.text}
           </code>
@@ -48,7 +48,7 @@ function renderBlock(block: MarkdownBlockNode, idx: number) {
         return (
           <h1
             key={key}
-            className="mb-4 text-[22px] leading-[1.28] font-bold tracking-[-0.025em] text-foreground"
+            className="mb-4 text-2xl leading-[1.28] font-bold tracking-[-0.025em] text-foreground"
           >
             {renderInlineTokens(block.tokens)}
           </h1>
@@ -59,7 +59,7 @@ function renderBlock(block: MarkdownBlockNode, idx: number) {
           <h2
             key={key}
             id={block.id}
-            className="mt-7 mb-2.5 scroll-mt-5 border-b border-border-subtle pb-1.5 text-[15.5px] leading-[1.38] font-semibold tracking-[-0.015em] text-foreground"
+            className="mt-7 mb-2.5 scroll-mt-5 border-b border-border-subtle pb-1.5 text-lg leading-[1.38] font-semibold tracking-[-0.015em] text-foreground"
           >
             {renderInlineTokens(block.tokens)}
           </h2>
@@ -69,7 +69,7 @@ function renderBlock(block: MarkdownBlockNode, idx: number) {
         return (
           <h3
             key={key}
-            className="mt-5 mb-2 text-[13.75px] font-semibold text-foreground"
+            className="mt-5 mb-2 text-base font-semibold text-foreground"
           >
             {renderInlineTokens(block.tokens)}
           </h3>
@@ -79,7 +79,7 @@ function renderBlock(block: MarkdownBlockNode, idx: number) {
         return (
           <h4
             key={key}
-            className="mt-4 mb-1.5 text-[13px] font-semibold text-foreground"
+            className="mt-4 mb-1.5 text-sm font-semibold text-foreground"
           >
             {renderInlineTokens(block.tokens)}
           </h4>
@@ -89,7 +89,7 @@ function renderBlock(block: MarkdownBlockNode, idx: number) {
         return (
           <h5
             key={key}
-            className="mt-3.5 mb-1.5 text-[12.5px] font-semibold text-muted-foreground"
+            className="mt-3.5 mb-1.5 text-xs font-semibold text-muted-foreground"
           >
             {renderInlineTokens(block.tokens)}
           </h5>
@@ -98,7 +98,7 @@ function renderBlock(block: MarkdownBlockNode, idx: number) {
       return (
         <h6
           key={key}
-          className="mt-3 mb-1 text-[12px] font-semibold text-muted-foreground"
+          className="mt-3 mb-1 text-xs font-semibold text-muted-foreground"
         >
           {renderInlineTokens(block.tokens)}
         </h6>
@@ -134,7 +134,7 @@ function renderBlock(block: MarkdownBlockNode, idx: number) {
           tabIndex={0}
           className="my-4 overflow-x-auto rounded-[var(--radius-lg)] border border-foreground/[0.07] bg-paper-inset px-4 py-3.5 outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
-          <code className="block font-mono text-[12px] leading-[1.65] whitespace-pre text-foreground">
+          <code className="block font-mono text-xs leading-[1.65] whitespace-pre text-foreground">
             {block.code}
           </code>
         </pre>
@@ -165,7 +165,7 @@ function renderBlock(block: MarkdownBlockNode, idx: number) {
                   <span
                     aria-hidden="true"
                     className={cn(
-                      'mt-[5px] inline-grid size-3.5 shrink-0 place-items-center rounded-[4px] border border-border bg-paper-inset',
+                      'mt-[5px] inline-grid size-3.5 shrink-0 place-items-center rounded-[var(--radius-xs)] border border-border bg-paper-inset',
                       item.checked ? 'text-success' : 'text-transparent',
                     )}
                   >
@@ -193,14 +193,14 @@ function renderBlock(block: MarkdownBlockNode, idx: number) {
     case 'table':
       return (
         <div key={key} className="my-4 overflow-x-auto">
-          <table className="w-full border-collapse text-[12.75px]">
+          <table className="w-full border-collapse text-sm">
             <thead>
               <tr>
                 {block.headers.map((cell, cIdx) => (
                   <th
                     key={`${key}-th-${cIdx}`}
                     className={cn(
-                      'border-b border-border px-2.5 py-2 text-left text-[11.5px] font-semibold text-muted-foreground',
+                      'border-b border-border px-2.5 py-2 text-left text-2xs font-semibold text-muted-foreground',
                       cIdx === 0 && 'w-24 whitespace-nowrap',
                     )}
                   >
@@ -249,7 +249,7 @@ export function BotConfigMarkdownView({
   return (
     <article
       className={cn(
-        'mx-auto max-w-[70ch] text-[13.75px] leading-[1.72] text-foreground',
+        'mx-auto max-w-[70ch] text-base leading-[1.72] text-foreground',
         className,
       )}
     >

@@ -26,8 +26,8 @@ import type {
   BotConfigSkillItem,
 } from './bot-config-types';
 import { BotConfigMemorySection } from './BotConfigMemorySection';
-import { BotConfigRedesign } from './BotConfigRedesign';
 import { BotConfigSoulSection } from './BotConfigSoulSection';
+import { BotConfigView } from './BotConfigView';
 
 import { RedesignLocaleContext } from '@/components/layouts/redesign';
 import type { Locale } from '@/lib/i18n';
@@ -69,7 +69,7 @@ function ControlledBotConfigHarness({
 
   return (
     <RedesignLocaleContext.Provider value={locale}>
-      <BotConfigRedesign
+      <BotConfigView
         profile={profile}
         folders={STORY_FOLDERS}
         harnesses={STORY_HARNESSES}
@@ -120,7 +120,7 @@ function ControlledBotConfigHarness({
   );
 }
 
-describe('BotConfigRedesign (jsdom component tests)', () => {
+describe('BotConfigView (jsdom component tests)', () => {
   beforeEach(() => {
     getPrefsActions().setLocale('zh-CN');
     expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
@@ -577,7 +577,7 @@ describe('BotConfigRedesign (jsdom component tests)', () => {
     try {
       render(
         <RedesignLocaleContext.Provider value="zh-CN">
-          <BotConfigRedesign
+          <BotConfigView
             profile={{
               ...createStoryDefaultProfile('zh-CN'),
               defaultHarnessId: 'agy',

@@ -209,7 +209,7 @@ export interface BotConfigProfile {
 export type BotConfigProfilePatch = Partial<Omit<BotConfigProfile, 'id'>>;
 
 /** 主组件属性契约。 */
-export interface BotConfigRedesignProps {
+export interface BotConfigViewProps {
   readonly profile: BotConfigProfile;
   readonly folders: readonly BotConfigFolderOption[];
   readonly harnesses: readonly BotConfigHarnessOption[];
@@ -257,7 +257,7 @@ export interface BotConfigRedesignProps {
   ) => void;
   readonly onOpenGlobalConnectors?: () => void;
   readonly onToggleSkill?: (skillId: string, enabled: boolean) => void;
-  readonly onSaveSoul?: (nextContent: string) => void;
+  readonly onSaveSoul?: (nextContent: string) => void | Promise<void>;
   readonly onForgetMemoryFact?: (factId: string) => void;
   readonly onRestoreMemoryFact?: (
     fact: BotConfigMemoryFact,
@@ -265,7 +265,11 @@ export interface BotConfigRedesignProps {
   ) => void;
   readonly onTidyMemory?: () => void;
   readonly onCreateTopicNote?: () => void;
-  readonly onSaveTopicNote?: (slug: string, nextContent: string) => void;
+  readonly onSaveTopicNote?: (
+    slug: string,
+    nextContent: string,
+  ) => void | Promise<void>;
+  readonly onDeleteTopicNote?: (slug: string) => void | Promise<void>;
   readonly onToggleTopicLock?: (slug: string, locked: boolean) => void;
 
   readonly className?: string;

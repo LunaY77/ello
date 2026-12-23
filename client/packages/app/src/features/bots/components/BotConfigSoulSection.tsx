@@ -21,7 +21,7 @@ import { cn } from '@/utils/cn';
 export interface BotConfigSoulSectionProps {
   readonly content: string;
   readonly initialMode?: BotConfigDocMode;
-  readonly onSave?: (nextContent: string) => void;
+  readonly onSave?: (nextContent: string) => void | Promise<void>;
   readonly onLineCountChange?: (lines: number) => void;
 }
 
@@ -75,8 +75,24 @@ export function BotConfigSoulSection({
   const effectiveActiveTocId = activeTocId ?? toc[0]?.id ?? null;
 
   const commitSave = () => {
-    onSave?.(draft);
-    setSavedBaseline(draft);
+    const draftToSave = draft;
+    if (!onSave) {
+      setSavedBaseline(draftToSave);
+      return;
+    }
+    const pending = onSave(draftToSave);
+    if (pending && typeof pending.then === 'function') {
+      void pending.then(
+        () => {
+          setSavedBaseline(draftToSave);
+        },
+        () => {
+          // Keep dirty state on failed async save so user can retry or resolve conflict.
+        },
+      );
+      return;
+    }
+    setSavedBaseline(draftToSave);
   };
 
   const handleRootKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -107,7 +123,7 @@ export function BotConfigSoulSection({
       {/* 44px 极简工具栏 */}
       <div className="flex min-h-[44px] flex-none flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-paper px-4 py-1.5 @[840px]:px-5">
         <div className="flex min-w-0 items-center gap-2.5">
-          <span className="font-mono text-[13px] font-semibold text-foreground">
+          <span className="font-mono text-sm font-semibold text-foreground">
             SOUL.md
           </span>
           <span aria-hidden="true" className="text-muted-foreground opacity-50">
@@ -115,7 +131,7 @@ export function BotConfigSoulSection({
           </span>
           <span
             data-testid="soul-line-status"
-            className="inline-flex items-center gap-1.5 text-[12px] text-muted-foreground"
+            className="inline-flex items-center gap-1.5 text-xs text-muted-foreground"
           >
             {dirty ? (
               <span
@@ -137,7 +153,7 @@ export function BotConfigSoulSection({
           <div
             role="radiogroup"
             aria-label={pick({ zh: '文档模式', en: 'Document mode' })}
-            className="inline-flex items-center gap-0.5 rounded-[8px] border border-foreground/[0.07] bg-paper-inset p-[3px]"
+            className="inline-flex items-center gap-0.5 rounded-[var(--radius-md)] border border-foreground/[0.07] bg-paper-inset p-[3px]"
           >
             <button
               type="button"
@@ -148,7 +164,7 @@ export function BotConfigSoulSection({
                 setMode('preview');
               }}
               className={cn(
-                'ello-press inline-flex h-6 cursor-pointer items-center rounded-[6px] px-2.5 text-[12px] whitespace-nowrap transition-[background-color,color,box-shadow] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                'ello-press inline-flex h-6 cursor-pointer items-center rounded-[var(--radius-sm)] px-2.5 text-xs whitespace-nowrap transition-[background-color,color,box-shadow] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
                 mode === 'preview'
                   ? 'bg-paper font-semibold text-foreground shadow-[var(--shadow-sm)]'
                   : 'font-medium text-muted-foreground pointer-hover:hover:text-foreground',
@@ -165,7 +181,7 @@ export function BotConfigSoulSection({
                 setMode('source');
               }}
               className={cn(
-                'ello-press inline-flex h-6 cursor-pointer items-center rounded-[6px] px-2.5 text-[12px] whitespace-nowrap transition-[background-color,color,box-shadow] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                'ello-press inline-flex h-6 cursor-pointer items-center rounded-[var(--radius-sm)] px-2.5 text-xs whitespace-nowrap transition-[background-color,color,box-shadow] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
                 mode === 'source'
                   ? 'bg-paper font-semibold text-foreground shadow-[var(--shadow-sm)]'
                   : 'font-medium text-muted-foreground pointer-hover:hover:text-foreground',
@@ -180,14 +196,14 @@ export function BotConfigSoulSection({
             data-testid="soul-save-btn"
             onClick={commitSave}
             className={cn(
-              'ello-press inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[7px] px-[11px] text-[12px] font-medium whitespace-nowrap transition-[background-color,color,border-color] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
+              'ello-press inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[var(--radius-sm)] px-[11px] text-xs font-medium whitespace-nowrap transition-[background-color,color,border-color] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
               dirty
                 ? 'bg-primary text-primary-foreground'
                 : 'border border-foreground/[0.07] bg-paper-inset text-muted-foreground pointer-hover:hover:text-foreground',
             )}
           >
             <span>{pick({ zh: '保存', en: 'Save' })}</span>
-            <span aria-hidden="true" className="font-mono text-[10.5px]">
+            <span aria-hidden="true" className="font-mono text-2xs">
               ⌘S
             </span>
           </button>
@@ -217,7 +233,7 @@ export function BotConfigSoulSection({
               data-testid="soul-toc"
               className="hidden w-[196px] flex-none overflow-y-auto py-8 pr-[18px] pl-2 select-none @[880px]:block"
             >
-              <div className="px-2 pb-2 text-[11px] font-medium text-muted-foreground">
+              <div className="px-2 pb-2 text-2xs font-medium text-muted-foreground">
                 {pick({ zh: '本页目录', en: 'On this page' })}
               </div>
               <nav className="flex flex-col gap-0.5">
@@ -242,7 +258,7 @@ export function BotConfigSoulSection({
                         }
                       }}
                       className={cn(
-                        'block w-full cursor-pointer truncate rounded-[6px] px-2 py-[5px] text-left text-[12px] transition-[background-color,color] duration-[120ms] ease-[var(--ease-hover)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                        'block w-full cursor-pointer truncate rounded-[var(--radius-sm)] px-2 py-[5px] text-left text-xs transition-[background-color,color] duration-[120ms] ease-[var(--ease-hover)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
                         active
                           ? 'bg-paper-inset font-medium text-foreground'
                           : 'text-muted-foreground pointer-hover:hover:bg-foreground/[0.05] pointer-hover:hover:text-foreground',
@@ -262,7 +278,7 @@ export function BotConfigSoulSection({
           <div
             ref={gutterRef}
             aria-hidden="true"
-            className="w-[54px] flex-none overflow-hidden border-r border-border-subtle bg-[color-mix(in_srgb,var(--floor)_42%,var(--paper))] pt-5 pr-3 pb-12 text-right font-mono text-[12px] leading-[1.72] text-muted-foreground select-none"
+            className="w-[54px] flex-none overflow-hidden border-r border-border-subtle bg-[color-mix(in_srgb,var(--floor)_42%,var(--paper))] pt-5 pr-3 pb-12 text-right font-mono text-xs leading-[1.72] text-muted-foreground select-none"
           >
             {lineNumbers.map((num) => (
               <div key={num}>{num}</div>
@@ -282,7 +298,7 @@ export function BotConfigSoulSection({
             onChange={(event) => {
               setDraft(event.target.value);
             }}
-            className="h-full min-w-0 flex-1 resize-none overflow-x-auto overflow-y-auto border-0 bg-transparent px-5 pt-5 pb-12 font-mono text-[12.5px] leading-[1.72] whitespace-pre text-foreground outline-none @[840px]:px-7"
+            className="h-full min-w-0 flex-1 resize-none overflow-x-auto overflow-y-auto border-0 bg-transparent px-5 pt-5 pb-12 font-mono text-xs leading-[1.72] whitespace-pre text-foreground outline-none @[840px]:px-7"
           />
         </div>
       )}

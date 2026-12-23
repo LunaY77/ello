@@ -170,13 +170,13 @@ export function BotConfigEngineSection({
     >
       <div className="mx-auto w-full max-w-[680px]">
         <div className="flex items-center justify-between gap-3 border-b border-border-subtle pb-[18px]">
-          <h1 className="text-[17px] font-semibold tracking-[-0.02em] text-foreground">
+          <h1 className="text-lg font-semibold tracking-[-0.02em] text-foreground">
             {pick({ zh: '引擎与模型', en: 'Engine & Model' })}
           </h1>
           <span
             aria-live="polite"
             className={cn(
-              'inline-flex items-center gap-1.5 text-[11.5px] font-medium text-success transition-[opacity] duration-[160ms] ease-[var(--ease-out)]',
+              'inline-flex items-center gap-1.5 text-2xs font-medium text-success transition-[opacity] duration-[160ms] ease-[var(--ease-out)]',
               savedVisible ? 'opacity-100' : 'opacity-0',
             )}
           >
@@ -187,7 +187,7 @@ export function BotConfigEngineSection({
 
         {/* Row 1: 执行引擎 */}
         <div className="flex flex-col gap-2.5 border-b border-border-subtle py-4 @[840px]:flex-row @[840px]:items-center @[840px]:justify-between @[840px]:gap-6 @[840px]:py-5">
-          <span className="text-[13px] font-medium whitespace-nowrap text-foreground @[840px]:w-[156px] @[840px]:flex-none">
+          <span className="text-sm font-medium whitespace-nowrap text-foreground @[840px]:w-[156px] @[840px]:flex-none">
             {pick({ zh: '执行引擎', en: 'Execution Engine' })}
           </span>
           <div className="flex min-w-0 flex-1 items-center @[840px]:justify-end">
@@ -210,7 +210,7 @@ export function BotConfigEngineSection({
             dimAfterHarness && 'opacity-70',
           )}
         >
-          <span className="text-[13px] font-medium whitespace-nowrap text-foreground @[840px]:w-[156px] @[840px]:flex-none">
+          <span className="text-sm font-medium whitespace-nowrap text-foreground @[840px]:w-[156px] @[840px]:flex-none">
             {pick({ zh: '默认模型', en: 'Default Model' })}
           </span>
           <div className="flex min-w-0 flex-1 items-center @[840px]:justify-end">
@@ -234,14 +234,14 @@ export function BotConfigEngineSection({
             dimAfterModel && 'opacity-70',
           )}
         >
-          <span className="text-[13px] font-medium whitespace-nowrap text-foreground @[840px]:w-[156px] @[840px]:flex-none">
+          <span className="text-sm font-medium whitespace-nowrap text-foreground @[840px]:w-[156px] @[840px]:flex-none">
             {pick({ zh: '推理深度', en: 'Reasoning Effort' })}
           </span>
           <div className="flex min-w-0 flex-1 items-center @[840px]:justify-end">
             <div
               role="radiogroup"
               aria-label={pick({ zh: '推理深度', en: 'Reasoning Effort' })}
-              className="inline-flex max-w-full flex-wrap items-center gap-0.5 rounded-[9px] border border-foreground/[0.07] bg-paper-inset p-[3px]"
+              className="inline-flex max-w-full flex-wrap items-center gap-0.5 rounded-[var(--radius-md)] border border-foreground/[0.07] bg-paper-inset p-[3px]"
             >
               {EFFORT_STOPS.map((stop) => {
                 const supported = supportedEfforts.includes(stop.id);
@@ -259,7 +259,7 @@ export function BotConfigEngineSection({
                       onUpdateProfile({ defaultEffort: stop.id });
                     }}
                     className={cn(
-                      'ello-press inline-flex h-7 items-center justify-center rounded-[6.5px] px-[11px] text-[12.5px] whitespace-nowrap transition-[background-color,color,box-shadow] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                      'ello-press inline-flex h-7 items-center justify-center rounded-[var(--radius-sm)] px-[11px] text-xs whitespace-nowrap transition-[background-color,color,box-shadow] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
                       !supported && 'cursor-not-allowed opacity-35',
                       supported && 'cursor-pointer',
                       selected
@@ -285,7 +285,7 @@ export function BotConfigEngineSection({
               dimAfterModel && 'opacity-70',
             )}
           >
-            <span className="text-[13px] font-medium whitespace-nowrap text-foreground @[840px]:w-[156px] @[840px]:flex-none">
+            <span className="text-sm font-medium whitespace-nowrap text-foreground @[840px]:w-[156px] @[840px]:flex-none">
               {pick({ zh: '快速模式', en: 'Fast Mode' })}
             </span>
             <div className="flex min-w-0 flex-1 items-center justify-end">
@@ -324,7 +324,7 @@ export function BotConfigEngineSection({
             dimAfterModel && 'opacity-70',
           )}
         >
-          <span className="text-[13px] font-medium whitespace-nowrap text-foreground @[840px]:w-[156px] @[840px]:flex-none">
+          <span className="text-sm font-medium whitespace-nowrap text-foreground @[840px]:w-[156px] @[840px]:flex-none">
             {pick({ zh: '备用回退模型', en: 'Fallback Model' })}
           </span>
           <div className="flex min-w-0 flex-1 items-center @[840px]:justify-end">
