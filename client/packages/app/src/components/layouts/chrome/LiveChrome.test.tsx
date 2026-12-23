@@ -1,0 +1,1311 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import type { ReactNode } from 'react';
+import { MemoryRouter, useLocation } from 'react-router';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import {
+  ChromeLiveApiContext,
+  type ChromeLiveApi,
+} from './chrome-live-queries';
+import { resetChromeHoverPeek } from './chrome-shell-state';
+import { LiveAppSidebar } from './LiveAppSidebar';
+import { LiveTopBar } from './LiveTopBar';
+
+import { TooltipProvider } from '@/components/ui/tooltip';
+import {
+  ApiClient,
+  type Bot,
+  type BotFolderView,
+  type InboxItem,
+  type Session,
+  type WorkItemView,
+} from '@/lib/api';
+import type { ElloDesktopBridge } from '@/lib/desktop';
+import { getConnectionActions, resetConnectionState } from '@/store/connection';
+import {
+  getNavHistoryActions,
+  getNavHistoryState,
+  resetNavHistoryState,
+} from '@/store/nav-history';
+import { getOverlaysState, resetOverlaysState } from '@/store/overlays';
+import {
+  getPrefsActions,
+  getPrefsState,
+  patchPrefsState,
+  resetPrefsState,
+} from '@/store/prefs';
+import { resetWorkbenchState } from '@/store/workbench';
+import { FakeBackend } from '@/testing/fake-backend';
+
+const CJK_RE = /[\u4e00-\u9fff]/;
+
+function LocationProbe() {
+  const location = useLocation();
+  return <div data-testid="live-route-probe">{location.pathname}</div>;
+}
+
+function makeBot(overrides: Partial<Bot> & { id: string; name: string }): Bot {
+  const now = '2026-12-23T09:00:00.000Z';
+  return {
+    allowed_skills: [],
+    archived_at: null,
+    avatar_ref: 'preset:lead',
+    color: 'indigo',
+    computer_target: 'local',
+    created_at: now,
+    default_effort: 'medium',
+    default_fast: false,
+    default_harness_id: 'claude',
+    default_model: 'claude-sonnet-4-5',
+    default_permission_mode: 'accept_edits',
+    enabled: true,
+    fallback_model: null,
+    folder_id: null,
+    folder_position: 0,
+    home_session_id: `sess-home-${overrides.id}`,
+    icon: 'code',
+    mem_tidy_config: {
+      cron: '',
+      enabled: false,
+      stale_days: 30,
+    },
+    muted: false,
+    notify_prefs: {
+      ask: true,
+      done: true,
+      fail: true,
+    },
+    patrol_config: {
+      enabled: false,
+      every_sec: 0,
+      precheck_cmd: null,
+    },
+    paused: false,
+    project_ids: [],
+    projects: [],
+    revision: 1,
+    role: 'Engineer',
+    runtime_summary: {
+      active_run_count: 0,
+      last_active_at: now,
+      next_scheduled_at: null,
+      pending_inbox_count: 0,
+      session_count: 1,
+      unread_session_count: 0,
+    },
+    soul_revision: 'rev-1',
+    updated_at: now,
+    who_can_ask: 'owner_only',
+    ...overrides,
+  };
+}
+
+function makeSession(
+  overrides: Partial<Session> & { id: string; bot_id: string; title: string },
+): Session {
+  const now = '2026-12-23T09:10:00.000Z';
+  return {
+    active_run: null,
+    archived_at: null,
+    bot_name: 'Lead',
+    branch: null,
+    cli_resume_command: null,
+    context: {
+      breakdown: {
+        autocompact_buffer: 0,
+        free_space: 180_000,
+        memory_files: 0,
+        messages: 12_000,
+        precision: 'exact',
+        skills: 0,
+        system_prompt: 4_000,
+        system_tools: 4_000,
+      },
+      prev_tokens: 18_000,
+      tokens: 20_000,
+      window: 200_000,
+    },
+    created_at: now,
+    effective_config: {
+      computer_target: 'local',
+      effort: 'medium',
+      fallback_model: null,
+      fast: false,
+      model: 'claude-sonnet-4-5',
+      permission_mode: 'accept_edits',
+    },
+    ephemeral: false,
+    forked_at_node_id: null,
+    forked_from_session_id: null,
+    harness_id: 'claude',
+    harness_ref_valid: true,
+    last_message_preview: '',
+    last_read_seq: 0,
+    last_suggestion: null,
+    latest_seq: 1,
+    muted: false,
+    origin_bot_id: null,
+    origin_bot_name: null,
+    origin_workflow_id: null,
+    origin_workflow_name: null,
+    overrides: {},
+    parent_call_id: null,
+    parent_session_id: null,
+    pinned: false,
+    project_id: null,
+    queued_count: 0,
+    revision: 1,
+    session_kind: 'project',
+    side_chats: [],
+    unread_count: 0,
+    updated_at: now,
+    worktree_id: null,
+    ...overrides,
+  };
+}
+
+function makeWorkItem(
+  overrides: Partial<WorkItemView> & {
+    id: string;
+    owner_bot_id: string;
+    title: string;
+  },
+): WorkItemView {
+  const now = '2026-12-23T08:20:00.000Z';
+  return {
+    active_ask: null,
+    blocked_by_item_ids: [],
+    closed_at: null,
+    created_at: now,
+    depth: 0,
+    description: '',
+    done_means: '',
+    github_pr_snapshot: null,
+    origin_bot_id: null,
+    origin_bot_name: null,
+    owner_bot_name: 'Lead',
+    parent_item_id: null,
+    pending_inbox_count: 1,
+    pending_inbox_ids: [],
+    priority: 'p1',
+    progress: {
+      cancelled: 0,
+      done: 0,
+      in_progress: 0,
+      needs_you: 1,
+      total: 1,
+      waiting: 0,
+    },
+    project_id: null,
+    revision: 1,
+    session_id: null,
+    source: null,
+    status: 'needs_you',
+    swarm_task_id: null,
+    updated_at: now,
+    waiting_note: null,
+    waiting_since: now,
+    worktree_branch: null,
+    worktree_id: null,
+    ...overrides,
+  };
+}
+
+function makeInboxItem(
+  overrides: Partial<InboxItem> & { id: string; bot_id: string; title: string },
+): InboxItem {
+  const now = '2026-12-23T08:45:00.000Z';
+  return {
+    args_hash: null,
+    call_id: null,
+    created_at: now,
+    decided_via: null,
+    expires_at: null,
+    kind: 'choice',
+    outcome: null,
+    payload: {},
+    resolution: null,
+    resolved_at: null,
+    revision: 1,
+    run_id: null,
+    session_id: null,
+    state: 'pending',
+    summary: '',
+    ...overrides,
+  };
+}
+
+function renderInChromeProviders(
+  ui: ReactNode,
+  options: {
+    initialEntries?: string[];
+    api?: ChromeLiveApi | null;
+  } = {},
+) {
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      queries: {
+        retry: false,
+        staleTime: Infinity,
+      },
+    },
+  });
+  const result = render(
+    <QueryClientProvider client={queryClient}>
+      <ChromeLiveApiContext.Provider value={options.api ?? null}>
+        <TooltipProvider delayDuration={0}>
+          <MemoryRouter initialEntries={options.initialEntries ?? ['/']}>
+            {ui}
+            <LocationProbe />
+          </MemoryRouter>
+        </TooltipProvider>
+      </ChromeLiveApiContext.Provider>
+    </QueryClientProvider>,
+  );
+  return { ...result, queryClient };
+}
+
+function createMockChromeApi(data: {
+  bots: Bot[];
+  folders: BotFolderView[];
+  sessions: Session[];
+  workItems: WorkItemView[];
+  inbox: InboxItem[];
+}): ChromeLiveApi {
+  const foldersStore = [...data.folders];
+  return {
+    listBots: vi.fn(() =>
+      Promise.resolve({
+        items: data.bots,
+        has_more: false,
+        next_cursor: null,
+      }),
+    ),
+    listBotFolders: vi.fn(() => Promise.resolve({ items: [...foldersStore] })),
+    listSessions: vi.fn(() =>
+      Promise.resolve({
+        items: data.sessions,
+        has_more: false,
+        next_cursor: null,
+        total: data.sessions.length,
+      }),
+    ),
+    listWorkItems: vi.fn(() =>
+      Promise.resolve({
+        items: data.workItems,
+        has_more: false,
+        next_cursor: null,
+      }),
+    ),
+    listInbox: vi.fn(() =>
+      Promise.resolve({
+        items: data.inbox,
+        has_more: false,
+        next_cursor: null,
+      }),
+    ),
+    getSession: vi.fn((sid: string) => {
+      const hit = data.sessions.find((s) => s.id === sid);
+      if (!hit) return Promise.reject(new Error(`Session not found: ${sid}`));
+      return Promise.resolve(hit);
+    }),
+    getBot: vi.fn((botId: string) => {
+      const hit = data.bots.find((b) => b.id === botId);
+      if (!hit) return Promise.reject(new Error(`Bot not found: ${botId}`));
+      return Promise.resolve({
+        ...hit,
+        memory_stats: {
+          inferred_count: 0,
+          last_tidy_run: null,
+          manual_topic_count: 0,
+          problem_count: 0,
+          topic_count: 0,
+        },
+      });
+    }),
+    createBotFolder: vi.fn((body: { name?: string }) => {
+      const created: BotFolderView = {
+        id: `fld-${foldersStore.length + 1}`,
+        name: body.name ?? '',
+        position: foldersStore.length,
+        revision: 1,
+        created_at: '2026-12-23T09:30:00.000Z',
+        updated_at: '2026-12-23T09:30:00.000Z',
+      };
+      foldersStore.push(created);
+      return Promise.resolve(created);
+    }),
+  };
+}
+
+describe('LiveAppSidebar & LiveTopBar', () => {
+  const originalDesktop = window.elloDesktop;
+
+  beforeEach(() => {
+    resetPrefsState();
+    resetOverlaysState();
+    resetNavHistoryState();
+    resetConnectionState();
+    resetWorkbenchState();
+    resetChromeHoverPeek();
+    getPrefsActions().setLocale('zh-CN');
+    getPrefsActions().setSidebarCollapsed(false);
+    getConnectionActions().markLive();
+    delete (window as { elloDesktop?: ElloDesktopBridge }).elloDesktop;
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    if (originalDesktop === undefined) {
+      delete (window as { elloDesktop?: ElloDesktopBridge }).elloDesktop;
+    } else {
+      window.elloDesktop = originalDesktop;
+    }
+  });
+
+  it('projects live bots, bot folders, active/cross-bot sessions, deduplicated Needs you items, unread badges, and quotaSlot', async () => {
+    const user = userEvent.setup();
+    const bots = [
+      makeBot({
+        id: 'bot-lead',
+        name: '@主控',
+        avatar_ref: 'preset:lead',
+        runtime_summary: {
+          active_run_count: 0,
+          last_active_at: '2026-12-23T09:15:00.000Z',
+          next_scheduled_at: null,
+          pending_inbox_count: 1,
+          session_count: 3,
+          unread_session_count: 2,
+        },
+      }),
+      makeBot({
+        id: 'bot-fe',
+        name: '前端',
+        avatar_ref: 'preset:frontend',
+        folder_id: 'fld-eng',
+        folder_position: 0,
+        runtime_summary: {
+          active_run_count: 1,
+          last_active_at: '2026-12-23T09:12:00.000Z',
+          next_scheduled_at: null,
+          pending_inbox_count: 0,
+          session_count: 2,
+          unread_session_count: 1,
+        },
+      }),
+      makeBot({
+        id: 'bot-be',
+        name: '后端',
+        avatar_ref: 'preset:backend',
+        folder_id: 'fld-ops',
+        folder_position: 0,
+        runtime_summary: {
+          active_run_count: 0,
+          last_active_at: '2026-12-23T09:05:00.000Z',
+          next_scheduled_at: null,
+          pending_inbox_count: 1,
+          session_count: 1,
+          unread_session_count: 0,
+        },
+      }),
+    ];
+
+    const folders: BotFolderView[] = [
+      {
+        id: 'fld-eng',
+        name: '产品研发',
+        position: 0,
+        revision: 1,
+        created_at: '2026-12-23T08:00:00.000Z',
+        updated_at: '2026-12-23T08:00:00.000Z',
+      },
+      {
+        id: 'fld-ops',
+        name: '运维保障',
+        position: 1,
+        revision: 1,
+        created_at: '2026-12-23T08:00:00.000Z',
+        updated_at: '2026-12-23T08:00:00.000Z',
+      },
+    ];
+
+    const sessions = [
+      makeSession({
+        id: 'sess-home-bot-lead',
+        bot_id: 'bot-lead',
+        bot_name: '主控',
+        session_kind: 'home',
+        title: '主对话',
+        unread_count: 1,
+      }),
+      makeSession({
+        id: 'sess-lead-active',
+        bot_id: 'bot-lead',
+        bot_name: '主控',
+        session_kind: 'project',
+        title: '排期评审会',
+        unread_count: 3,
+      }),
+      makeSession({
+        id: 'sess-fe-delegated',
+        bot_id: 'bot-fe',
+        bot_name: '前端',
+        session_kind: 'delegation',
+        origin_bot_id: 'bot-lead',
+        origin_bot_name: '@主控',
+        title: 'Chrome 接线任务',
+        unread_count: 2,
+        active_run: {
+          id: 'run-1',
+          status: 'running',
+          started_at: '2026-12-23T09:11:00.000Z',
+        },
+      }),
+      makeSession({
+        id: 'sess-fe-closed-idle',
+        bot_id: 'bot-fe',
+        bot_name: '前端',
+        session_kind: 'project',
+        title: '已关闭历史会话',
+        unread_count: 0,
+      }),
+    ];
+
+    // WorkItem wi-1 关联 inb-linked，必须按 item_id 严格去重为 1 条；inb-standalone 为独立审批项 -> 共 2 条。
+    const workItems = [
+      makeWorkItem({
+        id: 'wi-1',
+        owner_bot_id: 'bot-lead',
+        owner_bot_name: '@主控',
+        title: '确认连接器发布窗口',
+        pending_inbox_ids: ['inb-linked'],
+        waiting_since: '2026-12-23T08:00:00.000Z',
+      }),
+    ];
+    const inbox = [
+      makeInboxItem({
+        id: 'inb-linked',
+        bot_id: 'bot-lead',
+        title: '确认连接器发布窗口',
+        payload: { work_item_id: 'wi-1' },
+        created_at: '2026-12-23T08:01:00.000Z',
+      }),
+      makeInboxItem({
+        id: 'inb-standalone',
+        bot_id: 'bot-be',
+        kind: 'cmd',
+        title: '允许执行数据库迁移？',
+        created_at: '2026-12-23T08:50:00.000Z',
+      }),
+    ];
+
+    // 预折叠 fld-ops 分组以校验折叠态聚合待决角标
+    getPrefsActions().setFolderCollapsed('fld-ops', true);
+
+    const api = createMockChromeApi({
+      bots,
+      folders,
+      sessions,
+      workItems,
+      inbox,
+    });
+
+    renderInChromeProviders(
+      <LiveAppSidebar
+        quotaSlot={({ collapsed }) => (
+          <div data-testid="injected-quota-slot">
+            {collapsed ? 'Quota Mini' : 'Quota Wide'}
+          </div>
+        )}
+      />,
+      { api },
+    );
+
+    // 1. 等待真实查询落地：去重后仅 2 条 Needs you，主控名称零 @ 前缀
+    expect(
+      await screen.findByTestId('chrome-needs-you-count'),
+    ).toHaveTextContent('2');
+    const leadRow = screen.getByTestId('chrome-bot-row-bot-lead');
+    expect(leadRow).toHaveTextContent('主控');
+    expect(leadRow.textContent).not.toContain('@');
+    expect(screen.getByTestId('chrome-bot-unread-bot-lead')).toHaveTextContent(
+      '2',
+    );
+
+    // 2. 活跃子会话与跨 Bot 投递活跃会话投影（已关闭空闲会话不进入侧栏）
+    expect(
+      screen.getByTestId('chrome-bot-session-sess-lead-active'),
+    ).toHaveTextContent('排期评审会');
+    expect(
+      screen.getByTestId('chrome-bot-session-sess-fe-delegated'),
+    ).toHaveTextContent('Chrome 接线任务');
+    expect(
+      screen.getByTestId('chrome-bot-session-origin-sess-fe-delegated'),
+    ).toHaveTextContent('来自 主控');
+    expect(
+      screen.queryByTestId('chrome-bot-session-sess-fe-closed-idle'),
+    ).not.toBeInTheDocument();
+
+    // 3. 折叠分组保留待决聚合角标
+    expect(
+      screen.getByTestId('chrome-group-pending-fld-ops'),
+    ).toHaveTextContent('1');
+
+    // 4. quotaSlot 渲染且响应收起/展开偏好持久化
+    expect(screen.getByTestId('injected-quota-slot')).toHaveTextContent(
+      'Quota Wide',
+    );
+    await user.click(screen.getByTestId('chrome-toggle-sidebar'));
+    expect(getPrefsState().sidebar.collapsed).toBe(true);
+    expect(screen.getByTestId('injected-quota-slot')).toHaveTextContent(
+      'Quota Mini',
+    );
+
+    // 5. 切回展开并验证新建 Bot / 任务中心 / 设置 / 点击 Needs you 唤起 Deck / 点击子会话跳转
+    act(() => {
+      getPrefsActions().setSidebarCollapsed(false);
+    });
+    await user.click(screen.getByTestId('chrome-create-bot'));
+    expect(getOverlaysState().dialog).toBe('new-bot');
+
+    await user.click(screen.getByTestId('chrome-needs-you-row-work_item:wi-1'));
+    expect(getOverlaysState().deck?.itemId).toBe('wi-1');
+
+    await user.click(screen.getByTestId('chrome-nav-tasks'));
+    expect(screen.getByTestId('live-route-probe')).toHaveTextContent(
+      '/mission-control',
+    );
+
+    await user.click(screen.getByTestId('chrome-open-settings'));
+    expect(screen.getByTestId('live-route-probe').textContent).toMatch(
+      /^\/settings/,
+    );
+
+    await user.click(
+      screen.getByTestId('chrome-bot-session-sess-fe-delegated'),
+    );
+    expect(screen.getByTestId('live-route-probe')).toHaveTextContent(
+      '/s/sess-fe-delegated',
+    );
+  });
+
+  it('connects against real FakeBackend ApiClient and creates a new folder via inline popover with balanced native browser occlusion', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const api = new ApiClient(
+      { baseUrl: 'http://127.0.0.1:8765', token: backend.token },
+      backend.fetch,
+    );
+
+    const { unmount } = renderInChromeProviders(<LiveAppSidebar api={api} />);
+
+    // FakeBackend 种子 Bot 真实返回并渲染
+    const botRows = await screen.findAllByTestId(/^chrome-bot-row-/);
+    expect(botRows.length).toBeGreaterThan(0);
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+
+    // 1. 打开主机切换器弹层 -> 遮罩计数 +1，Escape 关闭 -> 严格归零
+    await user.click(screen.getByTestId('chrome-host-switcher'));
+    expect(
+      screen.getByTestId('chrome-host-switcher-popover'),
+    ).toBeInTheDocument();
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
+
+    await user.keyboard('{Escape}');
+    expect(
+      screen.queryByTestId('chrome-host-switcher-popover'),
+    ).not.toBeInTheDocument();
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+
+    // 2. 打开新建分组弹层 -> 遮罩计数 +1，提交真实 POST /v1/bot-folders -> 归零且新分组出现在侧栏
+    await user.click(screen.getByTestId('chrome-create-group'));
+    expect(
+      screen.getByTestId('chrome-create-group-popover'),
+    ).toBeInTheDocument();
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
+
+    const groupInput = screen.getByTestId('chrome-create-group-input');
+    await user.type(groupInput, '核心平台');
+    await user.click(screen.getByTestId('chrome-create-group-submit'));
+
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId('chrome-create-group-popover'),
+      ).not.toBeInTheDocument();
+    });
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+    expect(await screen.findByText('核心平台')).toBeInTheDocument();
+
+    // 3. 弹层打开时直接卸载组件也必须归零，绝不泄漏遮罩计数
+    await user.click(screen.getByTestId('chrome-create-group'));
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
+    unmount();
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+  });
+
+  it('maintains balanced native browser occlusion during sidebar hover-peek lifecycle and keyboard arrow navigation', () => {
+    vi.useFakeTimers();
+    getPrefsActions().setSidebarCollapsed(true);
+
+    const bots = [
+      makeBot({ id: 'bot-a', name: 'Alpha' }),
+      makeBot({ id: 'bot-b', name: 'Beta' }),
+    ];
+
+    const { unmount } = renderInChromeProviders(
+      <LiveAppSidebar bots={bots} folders={[]} sessions={[]} />,
+    );
+
+    const sidebar = screen.getByTestId('chrome-sidebar');
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+
+    // Hover-peek expands -> occlusion +1
+    fireEvent.pointerEnter(sidebar, { pointerType: 'mouse' });
+    act(() => {
+      vi.advanceTimersByTime(110);
+    });
+    expect(sidebar).toHaveAttribute('data-visual-state', 'hover-peek');
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
+
+    // Keyboard arrow navigation cycles focus across sidebar items
+    const searchNav = screen.getByTestId('chrome-nav-search');
+    searchNav.focus();
+    fireEvent.keyDown(searchNav, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(screen.getByTestId('chrome-nav-tasks'));
+
+    // Escape collapses hover-peek and pops occlusion cleanly back to 0
+    fireEvent.keyDown(screen.getByTestId('chrome-nav-tasks'), {
+      key: 'Escape',
+    });
+    expect(sidebar).toHaveAttribute('data-visual-state', 'collapsed');
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+
+    unmount();
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+  });
+
+  it('renders 3-level live route breadcrumb, navigates all levels & ←/→ history, renders actionsSlot, and balances session menu occlusion', async () => {
+    const user = userEvent.setup();
+    const bots = [
+      makeBot({
+        id: 'bot-lead',
+        name: '@主控',
+        avatar_ref: 'preset:lead',
+        runtime_summary: {
+          active_run_count: 0,
+          last_active_at: '2026-12-23T09:00:00.000Z',
+          next_scheduled_at: null,
+          pending_inbox_count: 0,
+          session_count: 4,
+          unread_session_count: 0,
+        },
+      }),
+    ];
+    const sessions = [
+      makeSession({
+        id: 'sess-home-bot-lead',
+        bot_id: 'bot-lead',
+        bot_name: '主控',
+        session_kind: 'home',
+        title: '主对话',
+      }),
+      makeSession({
+        id: 'sess-42',
+        bot_id: 'bot-lead',
+        bot_name: '主控',
+        session_kind: 'delegation',
+        origin_bot_id: 'bot-ops',
+        origin_bot_name: '@运维',
+        title: '发布前检查清单',
+      }),
+    ];
+
+    const { unmount } = renderInChromeProviders(
+      <LiveTopBar
+        bots={bots}
+        sessions={sessions}
+        actionsSlot={
+          <button type="button" data-testid="slot-open-code">
+            Code
+          </button>
+        }
+      />,
+      { initialEntries: ['/s/sess-42'] },
+    );
+
+    // Level 3: 所有 Bot › [Avatar] 主控的会话 4 › 发布前检查清单 · 来自 运维
+    expect(screen.getByTestId('chrome-zoom-all-bots')).toHaveTextContent(
+      '所有 Bot',
+    );
+    expect(screen.getByTestId('chrome-zoom-bot-sessions')).toHaveTextContent(
+      '主控的会话',
+    );
+    expect(screen.getByTestId('chrome-zoom-bot-sessions')).toHaveTextContent(
+      '4',
+    );
+    expect(
+      screen.getByTestId('chrome-zoom-bot-sessions').textContent,
+    ).not.toContain('@');
+    expect(screen.getByTestId('chrome-zoom-session-title')).toHaveTextContent(
+      '发布前检查清单',
+    );
+    expect(screen.getByTestId('chrome-zoom-session-source')).toHaveTextContent(
+      '来自 运维',
+    );
+    expect(screen.getByTestId('slot-open-code')).toBeInTheDocument();
+
+    // Session menu popover symmetrically pushes and pops native browser occlusion
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+    await user.click(screen.getByTestId('chrome-session-menu-trigger'));
+    expect(
+      screen.getByTestId('chrome-session-menu-popover'),
+    ).toBeInTheDocument();
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
+    await user.keyboard('{Escape}');
+    expect(
+      screen.queryByTestId('chrome-session-menu-popover'),
+    ).not.toBeInTheDocument();
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+
+    // Click Level 2 breadcrumb -> /b/bot-lead
+    await user.click(screen.getByTestId('chrome-zoom-bot-sessions'));
+    expect(screen.getByTestId('live-route-probe')).toHaveTextContent(
+      '/b/bot-lead',
+    );
+    expect(screen.getByTestId('chrome-zoom-bot-sessions')).toHaveAttribute(
+      'aria-current',
+      'page',
+    );
+    expect(
+      screen.queryByTestId('chrome-zoom-session-title'),
+    ).not.toBeInTheDocument();
+
+    // Click Level 1 breadcrumb -> /
+    await user.click(screen.getByTestId('chrome-zoom-all-bots'));
+    expect(screen.getByTestId('live-route-probe')).toHaveTextContent('/');
+    expect(screen.getByTestId('chrome-zoom-all-bots')).toHaveAttribute(
+      'aria-current',
+      'page',
+    );
+
+    // ← / → history navigation walks back (/ -> /b/bot-lead -> /s/sess-42) and forward
+    const backBtn = screen.getByTestId('chrome-nav-back');
+    const forwardBtn = screen.getByTestId('chrome-nav-forward');
+    expect(backBtn).not.toBeDisabled();
+    expect(forwardBtn).toBeDisabled();
+
+    await user.click(backBtn);
+    expect(screen.getByTestId('live-route-probe')).toHaveTextContent(
+      '/b/bot-lead',
+    );
+    expect(forwardBtn).not.toBeDisabled();
+
+    await user.click(backBtn);
+    expect(screen.getByTestId('live-route-probe')).toHaveTextContent(
+      '/s/sess-42',
+    );
+    expect(backBtn).toBeDisabled();
+
+    await user.click(forwardBtn);
+    expect(screen.getByTestId('live-route-probe')).toHaveTextContent(
+      '/b/bot-lead',
+    );
+
+    unmount();
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+  });
+
+  it('enables macOS frameless traffic-light left inset only in Electron macOS non-fullscreen and omits it on browser, Windows, fullscreen, and paired-sidebar layouts', () => {
+    const originalFullscreenDesc = Object.getOwnPropertyDescriptor(
+      document,
+      'fullscreenElement',
+    );
+    const setFullscreenElement = (value: Element | null) => {
+      Object.defineProperty(document, 'fullscreenElement', {
+        configurable: true,
+        value,
+      });
+    };
+
+    try {
+      setFullscreenElement(null);
+
+      // 1. Browser (window.elloDesktop undefined): no traffic-light inset
+      const { unmount: unmountBrowser } = renderInChromeProviders(
+        <LiveTopBar bots={[]} sessions={[]} />,
+      );
+      const browserBar = screen.getByTestId('chrome-topbar');
+      expect(browserBar.className).toContain('h-[44px]');
+      expect(browserBar).toHaveAttribute('data-mac-traffic-lights', 'false');
+      expect(browserBar).toHaveAttribute('data-traffic-light-inset', 'false');
+      expect(browserBar.className).not.toContain('pl-[76px]');
+      unmountBrowser();
+
+      // 2. Electron on Windows: no traffic-light inset
+      window.elloDesktop = {
+        isElectron: true,
+        platform: 'win32',
+      } as ElloDesktopBridge;
+      const { unmount: unmountWin } = renderInChromeProviders(
+        <LiveTopBar bots={[]} sessions={[]} />,
+      );
+      const winBar = screen.getByTestId('chrome-topbar');
+      expect(winBar).toHaveAttribute('data-mac-traffic-lights', 'false');
+      expect(winBar).toHaveAttribute('data-traffic-light-inset', 'false');
+      expect(winBar.className).not.toContain('pl-[76px]');
+      unmountWin();
+
+      // 3. Electron on macOS frameless window (standalone / narrow): enables pl-[76px] inset
+      window.elloDesktop = {
+        isElectron: true,
+        platform: 'darwin',
+      } as ElloDesktopBridge;
+      const { unmount: unmountMac } = renderInChromeProviders(
+        <LiveTopBar bots={[]} sessions={[]} />,
+      );
+      const macBar = screen.getByTestId('chrome-topbar');
+      expect(macBar).toHaveAttribute('data-mac-traffic-lights', 'true');
+      expect(macBar).toHaveAttribute('data-traffic-light-inset', 'true');
+      expect(macBar.className).toContain('pl-[76px]');
+      unmountMac();
+
+      // 4. Electron on macOS fullscreen: omits traffic-light inset
+      setFullscreenElement(document.documentElement);
+      const { unmount: unmountFullscreen } = renderInChromeProviders(
+        <LiveTopBar bots={[]} sessions={[]} />,
+      );
+      const fullscreenBar = screen.getByTestId('chrome-topbar');
+      expect(fullscreenBar).toHaveAttribute('data-mac-traffic-lights', 'false');
+      expect(fullscreenBar).toHaveAttribute(
+        'data-traffic-light-inset',
+        'false',
+      );
+      expect(fullscreenBar.className).not.toContain('pl-[76px]');
+      unmountFullscreen();
+
+      // 5. Electron on macOS paired beside LiveAppSidebar (hasLeadingSidebar=true): avoids double inset
+      setFullscreenElement(null);
+      const { unmount: unmountPaired } = renderInChromeProviders(
+        <LiveTopBar bots={[]} sessions={[]} hasLeadingSidebar />,
+      );
+      const pairedBar = screen.getByTestId('chrome-topbar');
+      expect(pairedBar).toHaveAttribute('data-mac-traffic-lights', 'true');
+      expect(pairedBar).toHaveAttribute('data-traffic-light-inset', 'false');
+      expect(pairedBar.className).not.toContain('pl-[76px]');
+      unmountPaired();
+    } finally {
+      if (originalFullscreenDesc) {
+        Object.defineProperty(
+          document,
+          'fullscreenElement',
+          originalFullscreenDesc,
+        );
+      } else {
+        delete (document as { fullscreenElement?: Element | null })
+          .fullscreenElement;
+      }
+    }
+  });
+
+  it('renders LiveAppSidebar and LiveTopBar in English locale with zero leaked CJK characters', async () => {
+    getPrefsActions().setLocale('en');
+    const user = userEvent.setup();
+
+    const bots = [
+      makeBot({
+        id: 'bot-en',
+        name: 'Lead',
+        avatar_ref: 'preset:lead',
+        runtime_summary: {
+          active_run_count: 1,
+          last_active_at: '2026-12-23T09:10:00.000Z',
+          next_scheduled_at: null,
+          pending_inbox_count: 1,
+          session_count: 2,
+          unread_session_count: 1,
+        },
+      }),
+    ];
+    const sessions = [
+      makeSession({
+        id: 'sess-en-1',
+        bot_id: 'bot-en',
+        bot_name: 'Lead',
+        session_kind: 'delegation',
+        origin_bot_id: 'bot-ops',
+        origin_bot_name: 'Ops',
+        title: 'Release Checklist',
+        unread_count: 1,
+        active_run: {
+          id: 'run-en',
+          status: 'running',
+          started_at: '2026-12-23T09:09:00.000Z',
+        },
+      }),
+    ];
+    const workItems = [
+      makeWorkItem({
+        id: 'wi-en',
+        owner_bot_id: 'bot-en',
+        owner_bot_name: 'Lead',
+        title: 'Confirm release target',
+      }),
+    ];
+
+    const { container } = renderInChromeProviders(
+      <div className="flex">
+        <LiveAppSidebar
+          bots={bots}
+          folders={[
+            {
+              id: 'fld-en',
+              name: 'Platform',
+              position: 0,
+              revision: 1,
+              created_at: '2026-12-23T08:00:00.000Z',
+              updated_at: '2026-12-23T08:00:00.000Z',
+            },
+          ]}
+          sessions={sessions}
+          needsYouWorkItems={workItems}
+          pendingInbox={[]}
+          attentionLoaded
+          allSessionsLoaded
+        />
+        <LiveTopBar
+          bots={bots}
+          sessions={sessions}
+          hasLeadingSidebar
+          backgroundProcessCount={2}
+        />
+      </div>,
+      { initialEntries: ['/s/sess-en-1'] },
+    );
+
+    expect(container.textContent).not.toMatch(CJK_RE);
+    expect(screen.getByTestId('chrome-zoom-all-bots')).toHaveTextContent(
+      'All Bots',
+    );
+    expect(screen.getByTestId('chrome-zoom-bot-sessions')).toHaveTextContent(
+      "Lead's chats",
+    );
+    expect(screen.getByTestId('chrome-zoom-session-source')).toHaveTextContent(
+      'from Ops',
+    );
+
+    // Open both built-in popovers in English mode and assert zero leaked Chinese
+    await user.click(screen.getByTestId('chrome-host-switcher'));
+    expect(document.body.textContent).not.toMatch(CJK_RE);
+    await user.keyboard('{Escape}');
+
+    await user.click(screen.getByTestId('chrome-session-menu-trigger'));
+    expect(document.body.textContent).not.toMatch(CJK_RE);
+    await user.keyboard('{Escape}');
+  });
+
+  it('uses prototype-safe host probe lookups, locks async host switching against double clicks, and surfaces switch failures without unhandled rejections', async () => {
+    const user = userEvent.setup();
+    const pendingProbe = new Promise<Response>(() => {});
+    const probeFetch = vi.fn(() => pendingProbe);
+
+    patchPrefsState({
+      hostProfiles: [
+        {
+          id: 'host_local',
+          name: 'This Mac',
+          source: 'local',
+          baseUrl: 'http://127.0.0.1:18421',
+        },
+        {
+          id: 'toString',
+          name: 'Proto ToString Host',
+          source: 'manual',
+          baseUrl: 'http://127.0.0.1:19421',
+        },
+        {
+          id: 'constructor',
+          name: 'Proto Constructor Host',
+          source: 'manual',
+          baseUrl: 'http://127.0.0.1:19422',
+        },
+      ],
+      activeHostProfileId: 'host_local',
+    });
+
+    let rejectSwitch: ((reason?: unknown) => void) | null = null;
+    const onSwitchHostProfile = vi.fn(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectSwitch = reject;
+        }),
+    );
+
+    renderInChromeProviders(
+      <LiveAppSidebar
+        bots={[]}
+        folders={[]}
+        sessions={[]}
+        probeFetchOverride={probeFetch}
+        onSwitchHostProfile={onSwitchHostProfile}
+      />,
+    );
+
+    await user.click(screen.getByTestId('chrome-host-switcher'));
+    const toStringOpt = screen.getByTestId('chrome-host-option-toString');
+    const constructorOpt = screen.getByTestId('chrome-host-option-constructor');
+
+    // Prototype property names MUST default to probing (never misclassified as offline via Object.prototype)
+    expect(toStringOpt).toHaveTextContent('探测中');
+    expect(toStringOpt).not.toHaveTextContent('离线');
+    expect(constructorOpt).toHaveTextContent('探测中');
+    expect(constructorOpt).not.toHaveTextContent('离线');
+
+    // Rapid double-click invokes async switch strictly once while in flight
+    fireEvent.click(toStringOpt);
+    fireEvent.click(constructorOpt);
+    expect(onSwitchHostProfile).toHaveBeenCalledTimes(1);
+    expect(toStringOpt).toBeDisabled();
+
+    // Rejection surfaces inline error alert and keeps popover open without unhandled rejection
+    act(() => {
+      rejectSwitch?.(new Error('Host unreachable'));
+    });
+    expect(
+      await screen.findByTestId('chrome-host-switch-error'),
+    ).toHaveTextContent('Host unreachable');
+    expect(
+      screen.getByTestId('chrome-host-switcher-popover'),
+    ).toBeInTheDocument();
+  });
+
+  it('locks Create Group popover against concurrent double submit, surfaces !api and API errors, closes via Escape/outside, and omits occlusion when pinned+hoverPeek', async () => {
+    const user = userEvent.setup();
+
+    // P2-1: controlled pinned + hoverPeek MUST NOT hold native browser occlusion
+    const { unmount: unmountPinned } = renderInChromeProviders(
+      <LiveAppSidebar bots={[]} folders={[]} sessions={[]} pinned hoverPeek />,
+    );
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+
+    // P1-3: without api, Create Group shows explicit bilingual error instead of silently closing
+    await user.click(screen.getByTestId('chrome-create-group'));
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
+    await user.type(screen.getByTestId('chrome-create-group-input'), 'TestGrp');
+    await user.click(screen.getByTestId('chrome-create-group-submit'));
+    expect(screen.getByTestId('chrome-create-group-error')).toHaveTextContent(
+      '服务尚未连接，暂时无法创建分组',
+    );
+    expect(
+      screen.getByTestId('chrome-create-group-popover'),
+    ).toBeInTheDocument();
+
+    // Escape closes popover even when focus is on the Submit button (not just inside <input>)
+    screen.getByTestId('chrome-create-group-submit').focus();
+    await user.keyboard('{Escape}');
+    expect(
+      screen.queryByTestId('chrome-create-group-popover'),
+    ).not.toBeInTheDocument();
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+    unmountPinned();
+
+    // P1-3: synchronous ref lock prevents duplicate POST /v1/bot-folders and disables Cancel during in-flight submit
+    let resolveCreate: ((folder: BotFolderView) => void) | null = null;
+    const baseApi = createMockChromeApi({
+      bots: [],
+      folders: [],
+      sessions: [],
+      workItems: [],
+      inbox: [],
+    });
+    const slowCreateBotFolder = vi.fn(
+      () =>
+        new Promise<BotFolderView>((resolve) => {
+          resolveCreate = resolve;
+        }),
+    );
+    const slowApi: ChromeLiveApi = {
+      ...baseApi,
+      createBotFolder: slowCreateBotFolder,
+    };
+
+    renderInChromeProviders(<LiveAppSidebar api={slowApi} />);
+    await user.click(screen.getByTestId('chrome-create-group'));
+    const input = screen.getByTestId('chrome-create-group-input');
+    const submitBtn = screen.getByTestId('chrome-create-group-submit');
+    await user.type(input, 'Core');
+
+    // Synchronous double submit inside same tick calls createBotFolder strictly once
+    fireEvent.click(submitBtn);
+    fireEvent.click(submitBtn);
+    expect(slowCreateBotFolder).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('chrome-create-group-cancel')).toBeDisabled();
+
+    // Escape while in flight is locked and does not dismiss mid-submit
+    await user.keyboard('{Escape}');
+    expect(
+      screen.getByTestId('chrome-create-group-popover'),
+    ).toBeInTheDocument();
+
+    act(() => {
+      resolveCreate?.({
+        id: 'fld-core',
+        name: 'Core',
+        position: 0,
+        revision: 1,
+        created_at: '2026-12-23T09:30:00.000Z',
+        updated_at: '2026-12-23T09:30:00.000Z',
+      });
+    });
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId('chrome-create-group-popover'),
+      ).not.toBeInTheDocument();
+    });
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+  });
+
+  it('gates nav-history validSessionIds on allSessionsLoaded, publishes empty Set for allBotsLoaded=[], copies /b/:botId for synthetic home session, and keeps narrow TopBar unclipped', async () => {
+    const user = userEvent.setup();
+    const bot = makeBot({
+      id: 'bot-lead',
+      name: 'Lead',
+      home_session_id: 'sess-home-bot-lead',
+    });
+
+    // 1. Bots finish first while sessions are still pending -> validSessionIds MUST stay null so /s/sess-42 is NOT disabled
+    let resolveSessions:
+      | ((res: {
+          items: Session[];
+          has_more: boolean;
+          next_cursor: string | null;
+          total: number;
+        }) => void)
+      | null = null;
+    const baseApi = createMockChromeApi({
+      bots: [bot],
+      folders: [],
+      sessions: [],
+      workItems: [],
+      inbox: [],
+    });
+    const asyncApi: ChromeLiveApi = {
+      ...baseApi,
+      listSessions: vi.fn(
+        () =>
+          new Promise<{
+            items: Session[];
+            has_more: boolean;
+            next_cursor: string | null;
+            total: number;
+          }>((resolve) => {
+            resolveSessions = resolve;
+          }),
+      ),
+    };
+
+    // Seed history: /s/sess-42 -> /b/bot-lead
+    getNavHistoryActions().record('/s/sess-42', 'PUSH');
+    const { unmount: unmountAsync } = renderInChromeProviders(
+      <LiveTopBar api={asyncApi} />,
+      { initialEntries: ['/b/bot-lead'] },
+    );
+
+    await waitFor(() => {
+      expect(getNavHistoryState().liveCatalog.validBotIds).not.toBeNull();
+    });
+    expect(getNavHistoryState().liveCatalog.validBotIds?.has('bot-lead')).toBe(
+      true,
+    );
+    expect(getNavHistoryState().liveCatalog.validSessionIds).toBeNull();
+    expect(screen.getByTestId('chrome-nav-back')).not.toBeDisabled();
+
+    // 2. Sessions resolves with has_more=true (incomplete pagination) -> validSessionIds MUST still remain null
+    act(() => {
+      resolveSessions?.({
+        items: [
+          makeSession({
+            id: 'sess-page-1',
+            bot_id: 'bot-lead',
+            title: 'Page 1',
+          }),
+        ],
+        has_more: true,
+        next_cursor: 'cursor-2',
+        total: 2,
+      });
+    });
+    await waitFor(() => {
+      expect(asyncApi.listSessions).toHaveBeenCalledTimes(1);
+    });
+    expect(getNavHistoryState().liveCatalog.validSessionIds).toBeNull();
+    expect(screen.getByTestId('chrome-nav-back')).not.toBeDisabled();
+    unmountAsync();
+
+    // 3. When allBotsLoaded=true with 0 bots, validBotIds MUST be an empty Set (NOT null) so deleted bots are skipped
+    resetNavHistoryState();
+    getNavHistoryActions().record('/b/bot-deleted', 'PUSH');
+    const { unmount: unmountEmpty } = renderInChromeProviders(
+      <LiveTopBar bots={[]} sessions={[]} allBotsLoaded allSessionsLoaded />,
+      { initialEntries: ['/'] },
+    );
+    await waitFor(() => {
+      expect(getNavHistoryState().liveCatalog.validBotIds).toBeInstanceOf(Set);
+    });
+    expect(getNavHistoryState().liveCatalog.validBotIds?.size).toBe(0);
+    expect(screen.getByTestId('chrome-nav-back')).toBeDisabled();
+    unmountEmpty();
+
+    // 4. P2-2 + P2-4: synthetic home:${botId} copies /b/:botId (never /s/home%3A...) and narrow TopBar allows min-w-0 shrink
+    const originalClipboardDesc = Object.getOwnPropertyDescriptor(
+      navigator,
+      'clipboard',
+    );
+    const writeText = vi.fn(() => Promise.resolve());
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+    try {
+      resetNavHistoryState();
+      renderInChromeProviders(
+        <LiveTopBar
+          bots={[bot]}
+          sessions={[]}
+          zoomLevel="session"
+          actionsSlot={
+            <>
+              <button type="button">Code</button>
+              <button type="button">Terminal</button>
+            </>
+          }
+        />,
+        { initialEntries: ['/b/bot-lead'] },
+      );
+
+      const sessionTitleParent = screen.getByTestId(
+        'chrome-zoom-session-title',
+      ).parentElement;
+      expect(sessionTitleParent?.className).toContain('min-w-0');
+      expect(sessionTitleParent?.className).toContain('@[560px]:min-w-[80px]');
+
+      await user.click(screen.getByTestId('chrome-session-menu-trigger'));
+      await user.click(screen.getByTestId('chrome-session-menu-copy-link'));
+      expect(writeText).toHaveBeenCalledWith('/b/bot-lead');
+    } finally {
+      if (originalClipboardDesc) {
+        Object.defineProperty(navigator, 'clipboard', originalClipboardDesc);
+      }
+    }
+  });
+});

@@ -2,56 +2,56 @@ import type { ReactNode } from 'react';
 
 import type { LocalizedText } from '@/lib/i18n';
 
-/** 全站顶部 Chrome 统一高度（px），侧栏顶带与主顶栏严格齐平（垂直中轴 y = 22px）。 */
-export const REDESIGN_CHROME_TOP_HEIGHT = 44;
+/** 全站顶部 Chrome 统一高度（px），侧栏顶带与主顶栏齐平（垂直中轴 y = 22px）。 */
+export const CHROME_TOP_HEIGHT = 44;
 
 /** 推开式侧栏收起宽度（px），与 macOS 红绿灯（x: 12..64px）保持 8px 净留白。 */
-export const REDESIGN_SIDEBAR_COLLAPSED_WIDTH = 72;
+export const SIDEBAR_COLLAPSED_WIDTH = 72;
 
 /** 推开式侧栏展开宽度（px），与设置目录态保持单轨等宽。 */
-export const REDESIGN_SIDEBAR_EXPANDED_WIDTH = 272;
+export const SIDEBAR_EXPANDED_WIDTH = 272;
 
 /** 侧栏悬停临时展开延迟（ms）。 */
-export const REDESIGN_SIDEBAR_HOVER_OPEN_DELAY_MS = 110;
+export const SIDEBAR_HOVER_OPEN_DELAY_MS = 110;
 
 /** 侧栏悬停离开收回延迟（ms）。 */
-export const REDESIGN_SIDEBAR_HOVER_CLOSE_DELAY_MS = 220;
+export const SIDEBAR_HOVER_CLOSE_DELAY_MS = 220;
 
 /** 侧栏推开展收动画时长（ms），曲线复用 `--ease-drawer`。 */
-export const REDESIGN_SIDEBAR_TRANSITION_MS = 240;
+export const SIDEBAR_TRANSITION_MS = 240;
 
 /** 「等你处理」区默认最多展示条数，超出部分折叠为「还有 N 项」。 */
-export const REDESIGN_NEEDS_YOU_MAX_VISIBLE = 4;
+export const NEEDS_YOU_MAX_VISIBLE = 4;
 
 /** 侧栏顶部全局导航项标识。 */
-export type RedesignSidebarNavItemId =
+export type SidebarNavItemId =
   'search' | 'tasks' | 'automations' | 'connectors';
 
 /** 侧栏当前模式：主工作台模式或设置目录模式。 */
-export type RedesignSidebarMode = 'workspace' | 'settings';
+export type SidebarMode = 'workspace' | 'settings';
 
 /**
  * 侧栏三态：
- * - `collapsed`: 收起态（72px），Toggle Sidebar 移至主顶栏最左；
+ * - `collapsed`: 收起态（72px），Toggle Sidebar 位于主顶栏最左；
  * - `hover-peek`: 悬停临时展开态（272px，未固定），Toggle Sidebar 位于侧栏顶栏最右（空心图标）；
  * - `pinned`: 固定展开态（272px，已固定），Toggle Sidebar 位于侧栏顶栏最右（实心左侧槽图标）。
  */
-export type RedesignSidebarVisualState = 'collapsed' | 'hover-peek' | 'pinned';
+export type SidebarVisualState = 'collapsed' | 'hover-peek' | 'pinned';
 
 /** Bot 头像右下角运行/待办状态点类型。 */
-export type RedesignBotStatus = 'idle' | 'running' | 'needs_you' | 'failed';
+export type SidebarBotStatus = 'idle' | 'running' | 'needs_you' | 'failed';
 
 /** 顶部 3 级变焦导航当前所处层级。 */
-export type RedesignZoomLevel = 'all-bots' | 'bot-sessions' | 'session';
+export type ZoomLevel = 'all-bots' | 'bot-sessions' | 'session';
 
 /** 底部主机连接状态。 */
-export type RedesignHostStatus = 'online' | 'reconnecting' | 'offline';
+export type HostStatus = 'online' | 'reconnecting' | 'offline';
 
 /** 底部明暗主题态。 */
-export type RedesignThemeMode = 'light' | 'dark' | 'system';
+export type ThemeMode = 'light' | 'dark' | 'system';
 
-/** 设置目录真实 12+1（含迁移入的 `usage` 用量）分区标识。 */
-export type RedesignSettingsTabId =
+/** 设置目录 13 个分区标识。 */
+export type SettingsTabId =
   | 'general'
   | 'appearance'
   | 'terminal'
@@ -67,26 +67,26 @@ export type RedesignSettingsTabId =
   | 'status';
 
 /** 设置目录分组标识。 */
-export type RedesignSettingsGroupId = 'workspace' | 'service-usage';
+export type SettingsGroupId = 'workspace' | 'service-usage';
 
 /** 单个设置分区元数据（含双语名称与跨 Tab 搜索关键词）。 */
-export interface RedesignSettingsSectionItem {
-  id: RedesignSettingsTabId;
-  groupId: RedesignSettingsGroupId;
+export interface SettingsSectionItem {
+  id: SettingsTabId;
+  groupId: SettingsGroupId;
   label: LocalizedText;
   /** 供跨 Tab 搜索匹配的双语关键词（含分区名、子设置项标题与常用术语）。 */
   keywords: string;
 }
 
 /** 设置目录分组定义。 */
-export interface RedesignSettingsGroup {
-  id: RedesignSettingsGroupId;
+export interface SettingsGroup {
+  id: SettingsGroupId;
   label: LocalizedText;
-  items: readonly RedesignSettingsSectionItem[];
+  items: readonly SettingsSectionItem[];
 }
 
 /** 左侧栏「等你处理」单条待办数据。 */
-export interface RedesignNeedsYouItem {
+export interface NeedsYouItem {
   id: string;
   /** 待办/提问标题（支持纯文本或双语对象）。 */
   title: string | LocalizedText;
@@ -98,11 +98,28 @@ export interface RedesignNeedsYouItem {
   waitingDuration: string | LocalizedText;
   /** 已等待分钟数，用于按等待最久排前（降序）；省略时保持原序。 */
   waitingMinutes?: number;
+  /** 关联的工作项 ID（点击时可直接打开全局 Deck 浮层）。 */
+  workItemId?: string | null;
+  /** 关联的 Inbox ID（独立审批项兜底定位）。 */
+  inboxId?: string | null;
+  /** 关联的会话 ID（直达对话上下文）。 */
+  sessionId?: string | null;
+  active?: boolean;
+}
+
+/** 单个 Bot 下方的活跃/未关闭或跨 Bot 投递子会话摘要。 */
+export interface SidebarBotSession {
+  id: string;
+  title: string | LocalizedText;
+  status?: SidebarBotStatus;
+  unreadCount?: number;
+  /** 若由其他 Bot 委派/交接投递，记录源 Bot 纯名（零 `@` 前缀）。 */
+  delegatedFromBotName?: string | null;
   active?: boolean;
 }
 
 /** 左侧栏 Bots 列表中的单个 Bot 数据。 */
-export interface RedesignSidebarBot {
+export interface SidebarBot {
   id: string;
   /** Bot 纯名（严禁含 `@` 前缀，渲染层会做防御性清洗）。 */
   name: string;
@@ -111,12 +128,16 @@ export interface RedesignSidebarBot {
   lastSummary?: string | LocalizedText;
   /** 最近活跃相对时间（如 `刚刚` / `2m` / `12m`）。 */
   lastActivityTime?: string | LocalizedText;
-  status?: RedesignBotStatus;
-  /** 该 Bot 下当前待处理事项数（用于分组折叠态汇总展示）。 */
+  status?: SidebarBotStatus;
+  /** 该 Bot 下当前待处理事项数（用于分组折叠态与角标汇总展示）。 */
   pendingCount?: number;
+  /** 该 Bot 下当前未静音未读会话数。 */
+  unreadCount?: number;
   /** 所属分组 ID；为 `null` 或 `undefined` 时归入顶层未分组列表。 */
   groupId?: string | null;
   unread?: boolean;
+  /** 可选活跃/未关闭子会话列表（含跨 Bot 投递的活跃会话）。 */
+  activeSessions?: readonly SidebarBotSession[];
   /** 可选自定义底板 OKLCH 色相角（0–360°）。 */
   botHue?: number;
   /** 可选自定义底板色度系数（0 表示中性）。 */
@@ -124,28 +145,28 @@ export interface RedesignSidebarBot {
 }
 
 /** 左侧栏可折叠 Bot 分组数据。 */
-export interface RedesignBotGroup {
+export interface BotGroup {
   id: string;
   name: string | LocalizedText;
   collapsed?: boolean;
-  bots: readonly RedesignSidebarBot[];
+  bots: readonly SidebarBot[];
 }
 
 /** 左侧栏底部主机切换器数据。 */
-export interface RedesignHostInfo {
+export interface HostInfo {
   id: string;
   label: string | LocalizedText;
-  status: RedesignHostStatus;
+  status: HostStatus;
 }
 
 /** 左下角通用额度插槽的上下文（便于多供应商额度组件自动适配收起 72px 与展开 272px）。 */
-export interface RedesignQuotaSlotContext {
+export interface QuotaSlotContext {
   collapsed: boolean;
-  visualState: RedesignSidebarVisualState;
+  visualState: SidebarVisualState;
 }
 
 /** 顶部变焦面包屑中当前 Bot 摘要。 */
-export interface RedesignTopBarBot {
+export interface TopBarBot {
   id: string;
   /** Bot 纯名（严禁 `@` 前缀）。 */
   name: string;
@@ -154,15 +175,15 @@ export interface RedesignTopBarBot {
 }
 
 /** 顶部变焦面包屑中当前会话摘要。 */
-export interface RedesignTopBarSession {
+export interface TopBarSession {
   id: string;
   title: string | LocalizedText;
   /** 会话来源标签（如 `飞书` / `Feishu`、`定时任务` / `Schedule`），有值时显示「来自 <来源>」。 */
   source?: string | LocalizedText | null;
 }
 
-/** `RedesignSidebar` 组件 Props。 */
-export interface RedesignSidebarProps {
+/** `AppSidebar` 组件 Props。 */
+export interface AppSidebarProps {
   /** 是否处于固定展开态（受控）。未传时使用 `defaultPinned` 非受控管理。 */
   pinned?: boolean;
   /** 非受控初始固定态（默认 `false` 收起）。 */
@@ -171,43 +192,49 @@ export interface RedesignSidebarProps {
   /** 可选受控悬停临时展开态（供 Storybook 精确截图或测试直控）。 */
   hoverPeek?: boolean;
   onHoverPeekChange?: (hoverPeek: boolean) => void;
-  /** 视觉三态变化通知（供父壳层与 `RedesignTopBar` 同步，杜绝双开关）。 */
-  onVisualStateChange?: (state: RedesignSidebarVisualState) => void;
+  /** 视觉三态变化通知（供父壳层与 `TopBar` 同步，杜绝双开关）。 */
+  onVisualStateChange?: (state: SidebarVisualState) => void;
   /** 外部锁展守卫：当 Popover（额度/主机/免打扰）、菜单或外部拖拽打开时设为 `true` 阻止自动收回。 */
   lockExpanded?: boolean;
-  /** 侧栏宽动画起止回调（对接 Electron Phase 4A `browserCaptureFreezeFrame` 防止原生视口闪烁）。 */
+  /** 侧栏宽动画起止回调（用于通知 Electron 冻结原生浏览器视口，防止宽动画闪烁）。 */
   onAnimationTransition?: (phase: 'start' | 'end') => void;
   /** 悬停展开延迟（默认 `110ms`）。 */
   hoverOpenDelayMs?: number;
   /** 悬停收回延迟（默认 `220ms`）。 */
   hoverCloseDelayMs?: number;
   /** 顶部全局导航当前激活项。 */
-  activeNavId?: RedesignSidebarNavItemId | null;
-  onSelectNav?: (id: RedesignSidebarNavItemId) => void;
+  activeNavId?: SidebarNavItemId | null;
+  onSelectNav?: (id: SidebarNavItemId) => void;
   /** 「等你处理」待办列表（空数组时整块不渲染，超过 4 条自动截断并显示「还有 N 项」）。 */
-  needsYouItems?: readonly RedesignNeedsYouItem[];
-  onSelectNeedsYou?: (item: RedesignNeedsYouItem) => void;
+  needsYouItems?: readonly NeedsYouItem[];
+  onSelectNeedsYou?: (item: NeedsYouItem) => void;
   onViewAllNeedsYou?: () => void;
   /** 未分组 Bot 列表。 */
-  ungroupedBots?: readonly RedesignSidebarBot[];
+  ungroupedBots?: readonly SidebarBot[];
   /** 可折叠 Bot 分组列表（折叠态仍保留成员头像叠层与待处理计数）。 */
-  groups?: readonly RedesignBotGroup[];
+  groups?: readonly BotGroup[];
   activeBotId?: string | null;
-  onSelectBot?: (bot: RedesignSidebarBot) => void;
+  onSelectBot?: (bot: SidebarBot) => void;
+  /** 点击 Bot 下方的活跃/跨 Bot 子会话行时的回调。 */
+  onSelectSession?: (session: SidebarBotSession, bot: SidebarBot) => void;
   onToggleGroup?: (groupId: string) => void;
   onCreateBot?: () => void;
   onCreateGroup?: () => void;
+  /** 可选自定义新建分组按钮/锚定弹层插槽（用于挂载受控 Popover）。 */
+  createGroupSlot?: ReactNode;
   /** 左下角通用额度插槽，支持静态节点或按收起/展开态自适应渲染函数。 */
-  quotaSlot?: ReactNode | ((ctx: RedesignQuotaSlotContext) => ReactNode);
+  quotaSlot?: ReactNode | ((ctx: QuotaSlotContext) => ReactNode);
   /** 底部主机信息与切换触发回调。 */
-  host?: RedesignHostInfo;
+  host?: HostInfo;
   onOpenHostSwitcher?: () => void;
   hostMenuOpen?: boolean;
+  /** 自定义渲染底部主机切换器（例如内置 Popover 的实时主机切换器）。 */
+  hostSlot?: ReactNode | ((ctx: QuotaSlotContext) => ReactNode);
   /** 免打扰开关态与回调。 */
   dndEnabled?: boolean;
   onToggleDnd?: () => void;
   /** 明暗主题态与切换回调。 */
-  themeMode?: RedesignThemeMode;
+  themeMode?: ThemeMode;
   onToggleTheme?: () => void;
   /** 点击底部设置齿轮进入设置目录回调。 */
   onOpenSettings?: () => void;
@@ -217,14 +244,16 @@ export interface RedesignSidebarProps {
   isMac?: boolean;
   /** 自定义侧栏无障碍名称（同一视口展示多个对比面板时区分 Landmark）。 */
   ariaLabel?: string;
+  /** 可选 `data-testid` 前缀（默认 `'chrome'`）。 */
+  testIdPrefix?: string;
   className?: string;
 }
 
-/** `RedesignTopBar` 组件 Props。 */
-export interface RedesignTopBarProps {
+/** `TopBar` 组件 Props。 */
+export interface TopBarProps {
   /** 与侧栏同步的当前三态：仅在 `collapsed` 且非 `settings` 模式下于最左渲染 `Toggle Sidebar`。 */
-  sidebarVisualState: RedesignSidebarVisualState;
-  sidebarMode?: RedesignSidebarMode;
+  sidebarVisualState: SidebarVisualState;
+  sidebarMode?: SidebarMode;
   onToggleSidebar?: () => void;
   /** 应用内历史栈是否可后退 / 前进。 */
   canGoBack: boolean;
@@ -232,30 +261,44 @@ export interface RedesignTopBarProps {
   onGoBack?: () => void;
   onGoForward?: () => void;
   /** 当前变焦层级：`all-bots` → `bot-sessions` → `session`。 */
-  zoomLevel: RedesignZoomLevel;
-  activeBot?: RedesignTopBarBot | null;
-  activeSession?: RedesignTopBarSession | null;
+  zoomLevel: ZoomLevel;
+  activeBot?: TopBarBot | null;
+  activeSession?: TopBarSession | null;
   onSelectAllBots?: () => void;
   onSelectBotSessions?: () => void;
   /** 会话菜单「⋯」触发回调与展开态。 */
   onOpenSessionMenu?: () => void;
   sessionMenuOpen?: boolean;
+  /** 可选自定义会话菜单触发区（用于挂载受控 Popover）。 */
+  sessionMenuSlot?: ReactNode;
+  /** 右侧当前页操作区插槽（如分屏打开代码/终端/浏览器与页面动作菜单）。 */
+  actionsSlot?: ReactNode;
   /** 右侧运行中后台进程数（> 0 时展示计数胶囊）。 */
   backgroundProcessCount?: number;
   onOpenBackgroundProcesses?: () => void;
   /** 右侧「+」新建会话回调。 */
   onNewSession?: () => void;
+  /**
+   * 是否在顶栏最左启用 macOS 无框窗红绿灯安全留白：
+   * - 仅在 Electron macOS 非全屏无框窗且该顶栏位于窗口最左边缘时启用（浏览器/Windows/全屏自动为 `false`）；
+   * - 当左侧已有 `AppSidebar` 占领 `72px` 轨道时保持 `false`，避免双重留白。
+   */
+  leadingTrafficLightInset?: boolean;
+  /** 显式覆盖 macOS 红绿灯探测状态（Storybook/测试使用；未传时自动探测）。 */
+  simulateMacTrafficLights?: boolean;
   /** 覆盖快捷键提示平台（macOS 显示 `⌘B`/`⌘[`/`⌘]`/`⌘⇧H`/`⌘⇧L`，非 macOS 显示 `Ctrl+B`/`Alt+←`/`Alt+→`/`Ctrl+Shift+H`/`Ctrl+Shift+L`）。 */
   isMac?: boolean;
   /** 自定义导航 Landmark 名称（对比展示多组顶栏时保证唯一）。 */
   ariaLabel?: string;
+  /** 可选 `data-testid` 前缀（默认 `'chrome'`）。 */
+  testIdPrefix?: string;
   className?: string;
 }
 
-/** `RedesignSettingsNav` 组件 Props。 */
-export interface RedesignSettingsNavProps {
-  activeTab: RedesignSettingsTabId;
-  onSelectTab: (tab: RedesignSettingsTabId) => void;
+/** `SettingsNav` 组件 Props。 */
+export interface SettingsNavProps {
+  activeTab: SettingsTabId;
+  onSelectTab: (tab: SettingsTabId) => void;
   onBack: () => void;
   /** 受控跨 Tab 搜索词；未传时由组件内部管理。 */
   searchQuery?: string;
@@ -265,15 +308,17 @@ export interface RedesignSettingsNavProps {
   simulateMacTrafficLights?: boolean;
   /** 自定义无障碍 Landmark 名称。 */
   ariaLabel?: string;
+  /** 可选 `data-testid` 前缀（默认 `'chrome'`）。 */
+  testIdPrefix?: string;
   className?: string;
 }
 
 /**
- * 真实 `12+1` 设置分区定义（含从顶栏/独立页迁入的 `usage` 用量分区）：
+ * 13 项分组设置目录定义：
  * - 工作台（7 项）：通用 / 外观 / 终端 / 工作目录 / 快捷键 / 联网搜索 / 引擎
  * - 服务与用量（6 项）：用量 / 模型 / Bot / 通知 / 连接 / 服务状态
  */
-export const REDESIGN_SETTINGS_GROUPS: readonly RedesignSettingsGroup[] = [
+export const SETTINGS_NAV_GROUPS: readonly SettingsGroup[] = [
   {
     id: 'workspace',
     label: { zh: '工作台', en: 'Workspace' },
@@ -379,7 +424,7 @@ export const REDESIGN_SETTINGS_GROUPS: readonly RedesignSettingsGroup[] = [
 ] as const;
 
 /**
- * 清洗 Bot 显示名：严格禁止自动添加或透传前导 `@` 符号（Owner 永久红线）。
+ * 清洗 Bot 显示名：严格禁止自动添加或透传前导 `@` 符号。
  */
 export function formatBotDisplayName(rawName: string): string {
   return rawName.trim().replace(/^@+/, '');
@@ -389,8 +434,8 @@ export function formatBotDisplayName(rawName: string): string {
  * 按等待时长降序排列「等你处理」条目（等待最久排在最前；未提供分钟数时保持原序）。
  */
 export function sortNeedsYouItems(
-  items: readonly RedesignNeedsYouItem[],
-): RedesignNeedsYouItem[] {
+  items: readonly NeedsYouItem[],
+): NeedsYouItem[] {
   return [...items].sort((a, b) => {
     const aMin = a.waitingMinutes;
     const bMin = b.waitingMinutes;
@@ -402,7 +447,7 @@ export function sortNeedsYouItems(
 }
 
 /** 计算单个 Bot 分组内待处理总数（汇总各成员 `pendingCount`）。 */
-export function countGroupPending(group: RedesignBotGroup): number {
+export function countGroupPending(group: BotGroup): number {
   let total = 0;
   for (const bot of group.bots) {
     if (typeof bot.pendingCount === 'number' && bot.pendingCount > 0) {
@@ -432,12 +477,12 @@ export function isImeComposingEvent(event: {
 
 /**
  * 根据 `pinned` 与 `hoverPeek` 同步派生侧栏唯一视觉三态：
- * 供父壳层在同一渲染帧同步驱动 `RedesignSidebar` 与 `RedesignTopBar`，杜绝 `useEffect` 延迟导致的单帧双 Toggle 按钮闪烁。
+ * 供父壳层在同一渲染帧同步驱动 `AppSidebar` 与 `TopBar`，杜绝 `useEffect` 延迟导致的单帧双 Toggle 按钮闪烁。
  */
 export function deriveSidebarVisualState(
   pinned: boolean,
   hoverPeek: boolean,
-): RedesignSidebarVisualState {
+): SidebarVisualState {
   if (pinned) return 'pinned';
   return hoverPeek ? 'hover-peek' : 'collapsed';
 }
@@ -449,9 +494,9 @@ export function deriveSidebarVisualState(
  * 3. 支持「分组名 + 分区关键词」跨词组合过滤，空分组自动隐藏。
  */
 export function filterSettingsGroups(
-  groups: readonly RedesignSettingsGroup[],
+  groups: readonly SettingsGroup[],
   query: string,
-): RedesignSettingsGroup[] {
+): SettingsGroup[] {
   const tokens = query
     .trim()
     .toLowerCase()
@@ -461,7 +506,7 @@ export function filterSettingsGroups(
     return [...groups];
   }
 
-  const matchedGroups: RedesignSettingsGroup[] = [];
+  const matchedGroups: SettingsGroup[] = [];
   for (const group of groups) {
     const groupHaystack = `${group.label.zh} ${group.label.en}`.toLowerCase();
     const directItemMatches = group.items.filter((item) => {
