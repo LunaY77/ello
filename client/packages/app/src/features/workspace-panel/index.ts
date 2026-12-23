@@ -65,15 +65,6 @@ export {
   type TerminalPortPillProps,
 } from './components/TerminalPortPill';
 export {
-  ItemDetailView,
-  type ItemDetailViewProps,
-} from './components/ItemDetailView';
-export {
-  botInitials,
-  extractReadOnlyChecklist,
-  type ReadOnlyChecklistStep,
-} from './components/item-detail-helpers';
-export {
   formatCompactAge,
   formatWorkItemNum,
   pureBotName,

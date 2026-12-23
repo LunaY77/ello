@@ -29,7 +29,7 @@ import { useI18n } from '@/hooks/use-i18n';
 import { cn } from '@/utils/cn';
 
 const meta = {
-  title: 'Redesign/05-Deck',
+  title: 'Approvals/Deck',
   component: DeckDialog,
   parameters: {
     layout: 'padded',

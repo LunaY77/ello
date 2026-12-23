@@ -84,7 +84,7 @@ export function DeckOverflowMenu({
           data-testid="deck-overflow-trigger"
           aria-label={pick({ zh: '更多操作', en: 'More actions' })}
           className={cn(
-            'ello-press inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[7px] text-muted-foreground transition-colors hover:bg-paper-inset hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring',
+            'ello-press inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-sm)] text-muted-foreground transition-colors hover:bg-paper-inset hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring',
             className,
           )}
         >
@@ -256,9 +256,9 @@ export function DeckInlineOverflowPanel({
         role="region"
         aria-label={pick({ zh: '确认删除任务', en: 'Confirm task deletion' })}
         data-testid="deck-inline-delete-confirm"
-        className="ello-enter-morph flex flex-col gap-2 rounded-[10px] border border-destructive/45 bg-paper-inset px-3 py-2.5"
+        className="ello-enter-morph flex flex-col gap-2 rounded-[var(--radius-lg)] border border-destructive/45 bg-paper-inset px-3 py-2.5"
       >
-        <div className="flex items-start gap-2 text-[12.5px] font-medium text-foreground">
+        <div className="flex items-start gap-2 text-xs font-medium text-foreground">
           <ShieldAlert
             aria-hidden
             className="mt-0.5 size-4 shrink-0 text-destructive"
@@ -275,7 +275,7 @@ export function DeckInlineOverflowPanel({
             type="button"
             data-testid="deck-inline-cancel-btn"
             onClick={onCancel}
-            className="ello-press inline-flex h-[26px] cursor-pointer items-center rounded-[6px] border border-[var(--deck-inset-border)] bg-paper px-2.5 text-[12px] font-medium text-foreground transition-colors hover:bg-foreground/[0.045] focus-visible:outline-2 focus-visible:outline-ring"
+            className="ello-press inline-flex h-[26px] cursor-pointer items-center rounded-[var(--radius-sm)] border border-[var(--deck-inset-border)] bg-paper px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-foreground/[0.045] focus-visible:outline-2 focus-visible:outline-ring"
           >
             {pick({ zh: '取消', en: 'Cancel' })}
           </button>
@@ -285,7 +285,7 @@ export function DeckInlineOverflowPanel({
             onClick={() => {
               onConfirm({ type: 'delete', itemId });
             }}
-            className="ello-press inline-flex h-[26px] cursor-pointer items-center rounded-[6px] bg-destructive px-2.5 text-[12px] font-medium text-destructive-foreground transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-ring"
+            className="ello-press inline-flex h-[26px] cursor-pointer items-center rounded-[var(--radius-sm)] bg-destructive px-2.5 text-xs font-medium text-destructive-foreground transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-ring"
           >
             {pick({ zh: '确认删除', en: 'Delete' })}
           </button>
@@ -326,7 +326,7 @@ export function DeckInlineOverflowPanel({
   return (
     <div
       data-testid={`deck-inline-${mode}-panel`}
-      className="ello-enter-morph flex flex-col gap-2 rounded-[10px] border border-[var(--deck-inset-border)] bg-paper-inset px-3 py-2.5"
+      className="ello-enter-morph flex flex-col gap-2 rounded-[var(--radius-lg)] border border-[var(--deck-inset-border)] bg-paper-inset px-3 py-2.5"
     >
       <input
         type="text"
@@ -339,14 +339,14 @@ export function DeckInlineOverflowPanel({
           setReason(event.target.value);
         }}
         onKeyDown={handleKeyDown}
-        className="h-8 w-full rounded-[6px] border border-input bg-paper px-2.5 text-[12.5px] text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring"
+        className="h-8 w-full rounded-[var(--radius-sm)] border border-input bg-paper px-2.5 text-xs text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring"
       />
       <div className="flex items-center justify-end gap-1.5">
         <button
           type="button"
           data-testid="deck-inline-cancel-btn"
           onClick={onCancel}
-          className="ello-press inline-flex h-[26px] cursor-pointer items-center rounded-[6px] border border-[var(--deck-inset-border)] bg-paper px-2.5 text-[12px] font-medium text-foreground transition-colors hover:bg-foreground/[0.045] focus-visible:outline-2 focus-visible:outline-ring"
+          className="ello-press inline-flex h-[26px] cursor-pointer items-center rounded-[var(--radius-sm)] border border-[var(--deck-inset-border)] bg-paper px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-foreground/[0.045] focus-visible:outline-2 focus-visible:outline-ring"
         >
           {pick({ zh: '取消', en: 'Cancel' })}
         </button>
@@ -356,7 +356,7 @@ export function DeckInlineOverflowPanel({
           data-testid="deck-inline-confirm-reason-btn"
           onClick={submitReason}
           className={cn(
-            'ello-press inline-flex h-[26px] cursor-pointer items-center rounded-[6px] px-2.5 text-[12px] font-medium transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-45',
+            'ello-press inline-flex h-[26px] cursor-pointer items-center rounded-[var(--radius-sm)] px-2.5 text-xs font-medium transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-45',
             isForceComplete
               ? 'bg-primary text-primary-foreground'
               : 'bg-destructive text-destructive-foreground',

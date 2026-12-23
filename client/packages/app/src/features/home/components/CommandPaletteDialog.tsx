@@ -62,12 +62,7 @@ import type { Bot, NestedRepoInfo, Project, Session } from '@/lib/api';
 import { describeError } from '@/lib/errors';
 import { navigate, navigateBot, navigateTo } from '@/lib/navigation';
 import { useDialog, useOverlaysActions } from '@/store/overlays';
-import {
-  getPrefsActions,
-  useIsDndActive,
-  usePrefsActions,
-} from '@/store/prefs';
-import { getWorkbenchActions } from '@/store/workbench';
+import { useIsDndActive, usePrefsActions } from '@/store/prefs';
 import { cn } from '@/utils/cn';
 
 type PaletteGroup =
@@ -115,6 +110,7 @@ export function CommandPaletteDialog({
   const storeOpen = useDialog() === 'palette';
   const open = openOverride ?? storeOpen;
   const openDialog = useOverlaysActions().openDialog;
+  const openDeckItem = useOverlaysActions().openDeckItem;
   const openSettings = useOverlaysActions().openSettings;
 
   // 命令面板打开期间对称避让原生浏览器 WebContentsView
@@ -487,15 +483,14 @@ export function CommandPaletteDialog({
         icon: <StatusDot status="needs_you" />,
         onSelect: () => {
           close();
-          if (entry.sessionId) {
-            const wbActions = getWorkbenchActions();
-            getPrefsActions().setRightPanelOpen(true);
-            wbActions.setInspectorTab('home');
-            if (entry.workItemId) {
-              wbActions.setPendingItemDetailId(entry.workItemId);
-            } else if (entry.inboxId) {
-              wbActions.selectInbox(entry.inboxId);
-            }
+          const isCmdApproval =
+            entry.inboxItem !== null &&
+            (entry.inboxItem.kind === 'cmd' ||
+              entry.inboxItem.kind === 'browser_write' ||
+              entry.inboxItem.kind === 'computer_foreground');
+          if (entry.workItemId && !isCmdApproval) {
+            openDeckItem(entry.workItemId);
+          } else if (entry.sessionId) {
             navigate(entry.sessionId);
           } else {
             navigateTo(paths.missionControl.getHref());
@@ -868,6 +863,7 @@ export function CommandPaletteDialog({
     handleQuickNewChat,
     handleTriggerCreateWorktree,
     locale,
+    openDeckItem,
     openDialog,
     openSettings,
     pick,

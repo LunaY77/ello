@@ -13,13 +13,13 @@ import {
 import {
   computeVisibleActiveChipCount,
   type MissionControlScope,
-} from '../../model/work-item-helpers';
+} from '../model/work-item-helpers';
 
-import { computeBotLiveStats } from './mission-control-redesign-helpers';
+import { computeBotLiveStats } from './mission-control-helpers';
 import type {
-  MissionControlRedesignBot,
-  MissionControlRedesignItem,
-} from './mission-control-redesign-types';
+  MissionControlBot,
+  MissionControlItem,
+} from './mission-control-types';
 
 import { BotAvatar } from '@/components/bot-avatar';
 import {
@@ -89,7 +89,7 @@ function BrailleRunningGlyph({ className }: { className?: string }) {
       ref={glyphRef}
       aria-hidden="true"
       className={cn(
-        'inline-block w-[10px] shrink-0 text-center font-mono text-[11px] text-running',
+        'inline-block w-[10px] shrink-0 text-center font-mono text-2xs text-running',
         className,
       )}
     >
@@ -104,7 +104,7 @@ function FilterBotAvatar({
   size = 16,
   stacked = false,
 }: {
-  bot: MissionControlRedesignBot;
+  bot: MissionControlBot;
   pureName: string;
   size?: 16 | 18;
   stacked?: boolean;
@@ -126,9 +126,9 @@ export interface MissionControlFilterBarProps {
   /** 当前可见活跃根项计数（实时显示于页标题右侧）。 */
   activeRootCount: number;
   /** 可选常驻 Bot 列表（已自动保留含活跃任务或已选中的已暂停 Bot）。 */
-  bots: readonly MissionControlRedesignBot[];
+  bots: readonly MissionControlBot[];
   /** 全量已加载工作项（用于计算活态计数，不受当前单 Bot 过滤遮蔽）。 */
-  allItems: readonly MissionControlRedesignItem[];
+  allItems: readonly MissionControlItem[];
   selectedBotIds: readonly string[];
   onToggleBot: (botId: string) => void;
   onClearBots: () => void;
@@ -314,13 +314,13 @@ export function MissionControlFilterBar({
         <div className="flex min-w-0 items-baseline gap-2.5">
           <HeadingTag
             data-testid="mc-redesign-title"
-            className="truncate text-[18px] leading-[1.3] font-semibold tracking-[-0.015em] text-foreground"
+            className="truncate text-xl leading-[1.3] font-semibold tracking-[-0.015em] text-foreground"
           >
             {pageTitle}
           </HeadingTag>
           <span
             data-testid="mc-redesign-active-count"
-            className="shrink-0 font-mono text-[12px] text-muted-foreground tabular-nums"
+            className="shrink-0 font-mono text-xs text-muted-foreground tabular-nums"
           >
             {countLabel}
           </span>
@@ -340,7 +340,7 @@ export function MissionControlFilterBar({
                       aria-expanded={pickerOpen}
                       aria-haspopup="dialog"
                       className={cn(
-                        'ello-press-subtle inline-flex h-[30px] items-center gap-1.5 rounded-[8px] bg-paper px-2.5 text-[12px] font-medium whitespace-nowrap text-foreground shadow-[var(--paper-lift)] transition-[background-color,box-shadow] duration-[150ms] ease-[var(--ease-out)] focus-visible:outline-2 focus-visible:outline-ring',
+                        'ello-press-subtle inline-flex h-[30px] items-center gap-1.5 rounded-[var(--radius-md)] bg-paper px-2.5 text-xs font-medium whitespace-nowrap text-foreground shadow-[var(--paper-lift)] transition-[background-color,box-shadow] duration-[150ms] ease-[var(--ease-out)] focus-visible:outline-2 focus-visible:outline-ring',
                         selectedStats.length > 0
                           ? 'ring-1 ring-ring'
                           : 'pointer-hover:hover:bg-popover',
@@ -355,7 +355,7 @@ export function MissionControlFilterBar({
                           <span>
                             {pick({ zh: '全部 Bots', en: 'All bots' })}
                           </span>
-                          <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                          <span className="font-mono text-2xs text-muted-foreground tabular-nums">
                             {bots.length}
                           </span>
                           <ChevronDown
@@ -410,7 +410,7 @@ export function MissionControlFilterBar({
                     event.preventDefault();
                   }
                 }}
-                className="z-[var(--z-overlay)] flex max-h-[360px] w-[292px] flex-col overflow-hidden rounded-[10px] border border-border bg-popover p-0 shadow-md"
+                className="z-[var(--z-overlay)] flex max-h-[360px] w-[292px] flex-col overflow-hidden rounded-[var(--radius-lg)] border border-border bg-popover p-0 shadow-md"
               >
                 {/* 顶部搜索框 */}
                 <div className="flex shrink-0 items-center gap-1.5 border-b border-border px-2.5 py-2">
@@ -434,16 +434,16 @@ export function MissionControlFilterBar({
                       en: `Filter ${bots.length} bots`,
                     })}
                     data-testid="mc-redesign-bot-popover-search"
-                    className="min-w-0 flex-1 border-none bg-transparent text-[12px] text-foreground placeholder:text-muted-foreground focus:outline-none"
+                    className="min-w-0 flex-1 border-none bg-transparent text-xs text-foreground placeholder:text-muted-foreground focus:outline-none"
                   />
-                  <kbd className="inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-[4px] border border-foreground/12 bg-paper-inset px-1 font-mono text-[10px] text-muted-foreground">
+                  <kbd className="inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-[var(--radius-xs)] border border-foreground/12 bg-paper-inset px-1 font-mono text-2xs text-muted-foreground">
                     B
                   </kbd>
                 </div>
 
                 {/* 纵向多选列表（零横滑，连续勾选保持展开） */}
                 <div className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-x-hidden overflow-y-auto p-1.5">
-                  <div className="flex h-[28px] items-center justify-between rounded-[6px] px-2 text-[12px]">
+                  <div className="flex h-[28px] items-center justify-between rounded-[var(--radius-sm)] px-2 text-xs">
                     {selectedStats.length === 0 ? (
                       <>
                         <span className="font-medium text-foreground">
@@ -469,7 +469,7 @@ export function MissionControlFilterBar({
                           type="button"
                           data-testid="mc-redesign-bot-popover-clear"
                           onClick={handleClearBotsFromPopover}
-                          className="text-[11.5px] font-medium text-muted-foreground transition-colors hover:text-foreground hover:underline"
+                          className="text-2xs font-medium text-muted-foreground transition-colors hover:text-foreground hover:underline"
                         >
                           {pick({ zh: '清空全部', en: 'Clear all' })}
                         </button>
@@ -480,7 +480,7 @@ export function MissionControlFilterBar({
                   {/* 分节 1：活跃中 */}
                   {filteredActiveBots.length > 0 ? (
                     <>
-                      <div className="px-2 pt-1.5 pb-0.5 text-[10.5px] font-semibold tracking-[0.02em] text-muted-foreground">
+                      <div className="px-2 pt-1.5 pb-0.5 text-2xs font-semibold tracking-[0.02em] text-muted-foreground">
                         {pick({
                           zh: `活跃中 · ${filteredActiveBots.length}`,
                           en: `Active · ${filteredActiveBots.length}`,
@@ -502,14 +502,14 @@ export function MissionControlFilterBar({
                               onToggleBot(stat.bot.id);
                             }}
                             className={cn(
-                              'flex h-[30px] w-full items-center gap-2 rounded-[6px] px-1.5 text-left text-[12.5px] text-foreground transition-colors hover:bg-accent',
+                              'flex h-[30px] w-full items-center gap-2 rounded-[var(--radius-sm)] px-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent',
                               checked && 'bg-paper-inset',
                             )}
                           >
                             <span
                               aria-hidden="true"
                               className={cn(
-                                'inline-flex size-[14px] shrink-0 items-center justify-center rounded-[4px] border transition-colors',
+                                'inline-flex size-[14px] shrink-0 items-center justify-center rounded-[var(--radius-xs)] border transition-colors',
                                 checked
                                   ? 'border-primary bg-primary text-primary-foreground'
                                   : 'border-input bg-transparent',
@@ -525,20 +525,20 @@ export function MissionControlFilterBar({
                             <span className="min-w-0 flex-1 truncate">
                               {stat.pureName}
                               {isPaused ? (
-                                <span className="ml-1 text-[10.5px] text-muted-foreground">
+                                <span className="ml-1 text-2xs text-muted-foreground">
                                   ({pick({ zh: '已暂停', en: 'Paused' })})
                                 </span>
                               ) : null}
                             </span>
                             {stat.needsYouCount > 0 ? (
-                              <span className="shrink-0 text-[11px] font-medium text-warning tabular-nums">
+                              <span className="shrink-0 text-2xs font-medium text-warning tabular-nums">
                                 {pick({
                                   zh: `${stat.needsYouCount} 待处理`,
                                   en: `${stat.needsYouCount} needs you`,
                                 })}
                               </span>
                             ) : (
-                              <span className="inline-flex shrink-0 items-center gap-1 text-[11px] text-muted-foreground tabular-nums">
+                              <span className="inline-flex shrink-0 items-center gap-1 text-2xs text-muted-foreground tabular-nums">
                                 <BrailleRunningGlyph />
                                 <span>
                                   {pick({
@@ -557,7 +557,7 @@ export function MissionControlFilterBar({
                   {/* 分节 2：其余常驻 */}
                   {filteredOtherBots.length > 0 ? (
                     <>
-                      <div className="px-2 pt-2 pb-0.5 text-[10.5px] font-semibold tracking-[0.02em] text-muted-foreground">
+                      <div className="px-2 pt-2 pb-0.5 text-2xs font-semibold tracking-[0.02em] text-muted-foreground">
                         {pick({
                           zh: `其余常驻 · ${filteredOtherBots.length}`,
                           en: `Other resident · ${filteredOtherBots.length}`,
@@ -579,14 +579,14 @@ export function MissionControlFilterBar({
                               onToggleBot(stat.bot.id);
                             }}
                             className={cn(
-                              'flex h-[30px] w-full items-center gap-2 rounded-[6px] px-1.5 text-left text-[12.5px] text-foreground transition-colors hover:bg-accent',
+                              'flex h-[30px] w-full items-center gap-2 rounded-[var(--radius-sm)] px-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent',
                               checked && 'bg-paper-inset',
                             )}
                           >
                             <span
                               aria-hidden="true"
                               className={cn(
-                                'inline-flex size-[14px] shrink-0 items-center justify-center rounded-[4px] border transition-colors',
+                                'inline-flex size-[14px] shrink-0 items-center justify-center rounded-[var(--radius-xs)] border transition-colors',
                                 checked
                                   ? 'border-primary bg-primary text-primary-foreground'
                                   : 'border-input bg-transparent',
@@ -602,13 +602,13 @@ export function MissionControlFilterBar({
                             <span className="min-w-0 flex-1 truncate">
                               {stat.pureName}
                               {isPaused ? (
-                                <span className="ml-1 text-[10.5px] text-muted-foreground">
+                                <span className="ml-1 text-2xs text-muted-foreground">
                                   ({pick({ zh: '已暂停', en: 'Paused' })})
                                 </span>
                               ) : null}
                             </span>
                             {stat.waitingCount > 0 ? (
-                              <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">
+                              <span className="shrink-0 text-2xs text-muted-foreground tabular-nums">
                                 {pick({
                                   zh: `${stat.waitingCount} 等待中`,
                                   en: `${stat.waitingCount} waiting`,
@@ -623,7 +623,7 @@ export function MissionControlFilterBar({
 
                   {filteredActiveBots.length === 0 &&
                   filteredOtherBots.length === 0 ? (
-                    <div className="px-2 py-4 text-center text-[12px] text-muted-foreground">
+                    <div className="px-2 py-4 text-center text-xs text-muted-foreground">
                       {pick({ zh: '无匹配 Bot', en: 'No matching bots' })}
                     </div>
                   ) : null}
@@ -640,7 +640,7 @@ export function MissionControlFilterBar({
                   en: 'Clear bot filter',
                 })}
                 onClick={handleClearBotsFromTrigger}
-                className="ello-press ml-1 inline-flex size-6 items-center justify-center rounded-[6px] text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                className="ello-press ml-1 inline-flex size-6 items-center justify-center rounded-[var(--radius-sm)] text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
               >
                 <X aria-hidden="true" className="size-3" />
               </button>
@@ -648,7 +648,7 @@ export function MissionControlFilterBar({
           </div>
 
           {/* 搜索框（/ 键聚焦，150ms 防抖） */}
-          <div className="flex h-[30px] w-[136px] items-center gap-1.5 rounded-[8px] bg-paper px-2 text-[12px] text-muted-foreground shadow-[var(--paper-lift)] transition-shadow duration-[150ms] ease-[var(--ease-out)] focus-within:ring-1 focus-within:ring-ring @[780px]/mc-stage:w-[196px]">
+          <div className="flex h-[30px] w-[136px] items-center gap-1.5 rounded-[var(--radius-md)] bg-paper px-2 text-xs text-muted-foreground shadow-[var(--paper-lift)] transition-shadow duration-[150ms] ease-[var(--ease-out)] focus-within:ring-1 focus-within:ring-ring @[780px]/mc-stage:w-[196px]">
             <Search
               aria-hidden="true"
               className="size-3.5 shrink-0 text-muted-foreground"
@@ -664,7 +664,7 @@ export function MissionControlFilterBar({
               placeholder={searchPlaceholder}
               aria-label={searchPlaceholder}
               data-testid="mc-redesign-search-input"
-              className="min-w-0 flex-1 border-none bg-transparent text-[12px] text-foreground placeholder:text-muted-foreground focus:outline-none"
+              className="min-w-0 flex-1 border-none bg-transparent text-xs text-foreground placeholder:text-muted-foreground focus:outline-none"
             />
             {searchText.length > 0 ? (
               <button
@@ -684,7 +684,7 @@ export function MissionControlFilterBar({
             role="group"
             aria-label={pick({ zh: '范围筛选', en: 'Scope filter' })}
             data-testid="mc-redesign-scope-toggle"
-            className="inline-flex h-[30px] items-center rounded-[8px] border border-foreground/12 bg-[color-mix(in_srgb,var(--foreground)_6.5%,var(--floor))] p-[2px]"
+            className="inline-flex h-[30px] items-center rounded-[var(--radius-md)] border border-foreground/12 bg-[color-mix(in_srgb,var(--foreground)_6.5%,var(--floor))] p-[2px]"
           >
             <button
               type="button"
@@ -694,7 +694,7 @@ export function MissionControlFilterBar({
                 onScopeChange('active');
               }}
               className={cn(
-                'ello-press-subtle h-[24px] rounded-[6px] px-2.5 text-[11.5px] font-medium whitespace-nowrap transition-[background-color,color,box-shadow] duration-[150ms] ease-[var(--ease-out)]',
+                'ello-press-subtle h-[24px] rounded-[var(--radius-sm)] px-2.5 text-2xs font-medium whitespace-nowrap transition-[background-color,color,box-shadow] duration-[150ms] ease-[var(--ease-out)]',
                 scope === 'active'
                   ? 'bg-paper text-foreground shadow-sm'
                   : 'text-muted-foreground hover:text-foreground',
@@ -710,7 +710,7 @@ export function MissionControlFilterBar({
                 onScopeChange('all');
               }}
               className={cn(
-                'ello-press-subtle h-[24px] rounded-[6px] px-2.5 text-[11.5px] font-medium whitespace-nowrap transition-[background-color,color,box-shadow] duration-[150ms] ease-[var(--ease-out)]',
+                'ello-press-subtle h-[24px] rounded-[var(--radius-sm)] px-2.5 text-2xs font-medium whitespace-nowrap transition-[background-color,color,box-shadow] duration-[150ms] ease-[var(--ease-out)]',
                 scope === 'all'
                   ? 'bg-paper text-foreground shadow-sm'
                   : 'text-muted-foreground hover:text-foreground',
@@ -745,7 +745,7 @@ export function MissionControlFilterBar({
                     onToggleBot(stat.bot.id);
                   }}
                   className={cn(
-                    'ello-press-subtle inline-flex h-[26px] max-w-[164px] shrink-0 items-center gap-1.5 rounded-[7px] border pr-2 pl-1.5 text-[12px] whitespace-nowrap transition-[background-color,border-color,box-shadow] duration-[150ms] ease-[var(--ease-out)] focus-visible:outline-2 focus-visible:outline-ring',
+                    'ello-press-subtle inline-flex h-[26px] max-w-[164px] shrink-0 items-center gap-1.5 rounded-[var(--radius-sm)] border pr-2 pl-1.5 text-xs whitespace-nowrap transition-[background-color,border-color,box-shadow] duration-[150ms] ease-[var(--ease-out)] focus-visible:outline-2 focus-visible:outline-ring',
                     selected
                       ? 'border-ring bg-paper text-foreground shadow-[var(--paper-lift)]'
                       : 'border-transparent bg-transparent text-foreground pointer-hover:hover:bg-foreground/[0.05]',
@@ -754,7 +754,7 @@ export function MissionControlFilterBar({
                   <FilterBotAvatar bot={stat.bot} pureName={stat.pureName} />
                   <span className="truncate">{stat.pureName}</span>
                   {stat.needsYouCount > 0 ? (
-                    <span className="shrink-0 font-mono text-[11px] font-semibold text-warning tabular-nums">
+                    <span className="shrink-0 font-mono text-2xs font-semibold text-warning tabular-nums">
                       {stat.needsYouCount}
                     </span>
                   ) : (
@@ -772,7 +772,7 @@ export function MissionControlFilterBar({
               onClick={() => {
                 onPickerOpenChange(true);
               }}
-              className="ello-press-subtle ml-auto inline-flex h-[24px] shrink-0 items-center rounded-[6px] border border-foreground/12 bg-paper px-2 text-[11px] font-medium whitespace-nowrap text-muted-foreground shadow-[var(--paper-lift)] transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+              className="ello-press-subtle ml-auto inline-flex h-[24px] shrink-0 items-center rounded-[var(--radius-sm)] border border-foreground/12 bg-paper px-2 text-2xs font-medium whitespace-nowrap text-muted-foreground shadow-[var(--paper-lift)] transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
             >
               <span className="tabular-nums">
                 +{overflowActiveCount} {pick({ zh: '活跃', en: 'active' })}
@@ -795,18 +795,18 @@ export function MissionControlFilterBar({
                     measureRefs.current.delete(stat.bot.id);
                   }
                 }}
-                className="inline-flex h-[26px] max-w-[164px] shrink-0 items-center gap-1.5 rounded-[7px] border pr-2 pl-1.5 text-[12px]"
+                className="inline-flex h-[26px] max-w-[164px] shrink-0 items-center gap-1.5 rounded-[var(--radius-sm)] border pr-2 pl-1.5 text-xs"
               >
                 <FilterBotAvatar bot={stat.bot} pureName={stat.pureName} />
                 <span className="truncate">{stat.pureName}</span>
-                <span className="shrink-0 font-mono text-[11px] tabular-nums">
+                <span className="shrink-0 font-mono text-2xs tabular-nums">
                   {stat.needsYouCount > 0 ? stat.needsYouCount : '⠋'}
                 </span>
               </span>
             ))}
             <span
               ref={moreMeasureRef}
-              className="inline-flex h-[24px] shrink-0 items-center rounded-[6px] border px-2 text-[11px] font-medium tabular-nums"
+              className="inline-flex h-[24px] shrink-0 items-center rounded-[var(--radius-sm)] border px-2 text-2xs font-medium tabular-nums"
             >
               +{activeBots.length} {pick({ zh: '活跃', en: 'active' })}
             </span>

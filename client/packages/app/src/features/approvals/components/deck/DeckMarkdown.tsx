@@ -21,15 +21,15 @@ export interface DeckMarkdownProps {
 function getHeadingClass(level: DeckMarkdownHeadingLevel): string {
   switch (level) {
     case 1:
-      return 'text-[14.5px] leading-[1.38] font-semibold tracking-[-0.01em] text-foreground';
+      return 'text-base leading-[1.38] font-semibold tracking-[-0.01em] text-foreground';
     case 2:
-      return 'text-[13.5px] leading-[1.4] font-semibold tracking-[-0.01em] text-foreground';
+      return 'text-sm leading-[1.4] font-semibold tracking-[-0.01em] text-foreground';
     case 3:
-      return 'text-[13px] leading-[1.42] font-semibold text-foreground';
+      return 'text-sm leading-[1.42] font-semibold text-foreground';
     case 4:
     case 5:
     case 6:
-      return 'text-[12.5px] leading-[1.45] font-semibold text-foreground';
+      return 'text-xs leading-[1.45] font-semibold text-foreground';
   }
 }
 
@@ -59,7 +59,7 @@ function renderInlineNodes(
           <code
             key={idx}
             className={cn(
-              'rounded-[4px] border border-[var(--deck-inset-border)] px-1 py-[0.5px] font-mono text-[11.5px] [overflow-wrap:anywhere] break-words text-foreground',
+              'rounded-[var(--radius-xs)] border border-[var(--deck-inset-border)] px-1 py-[0.5px] font-mono text-2xs [overflow-wrap:anywhere] break-words text-foreground',
               inlineCodeBg,
             )}
           >
@@ -97,7 +97,7 @@ function renderBlock(
       return (
         <p
           key={index}
-          className="m-0 min-w-0 text-[13px] leading-[1.62] [overflow-wrap:anywhere] break-words text-foreground"
+          className="m-0 min-w-0 text-sm leading-[1.62] [overflow-wrap:anywhere] break-words text-foreground"
         >
           {block.lines.map((lineNodes, lineIdx) => (
             <Fragment key={lineIdx}>
@@ -114,7 +114,7 @@ function renderBlock(
         <ListTag
           key={index}
           className={cn(
-            'm-0 flex min-w-0 flex-col gap-1 pl-4 text-[13px] leading-[1.58] text-foreground',
+            'm-0 flex min-w-0 flex-col gap-1 pl-4 text-sm leading-[1.58] text-foreground',
             block.ordered ? 'list-decimal' : 'list-disc',
           )}
         >
@@ -134,7 +134,7 @@ function renderBlock(
       return (
         <blockquote
           key={index}
-          className="m-0 min-w-0 border-l-2 border-border py-0.5 pl-3 text-[12.5px] leading-[1.55] [overflow-wrap:anywhere] break-words text-muted-foreground"
+          className="m-0 min-w-0 border-l-2 border-border py-0.5 pl-3 text-xs leading-[1.55] [overflow-wrap:anywhere] break-words text-muted-foreground"
         >
           {block.lines.map((lineNodes, lineIdx) => (
             <Fragment key={lineIdx}>
@@ -157,14 +157,14 @@ function renderBlock(
           data-md-surface={surface}
           data-code-lang={block.lang || undefined}
           className={cn(
-            'max-w-full min-w-0 overflow-hidden rounded-[8px] border border-[var(--deck-inset-border)]',
+            'max-w-full min-w-0 overflow-hidden rounded-[var(--radius-md)] border border-[var(--deck-inset-border)]',
             codeContainerBg,
           )}
         >
           {block.lang && (
             <div
               className={cn(
-                'border-b border-[var(--deck-inset-border)] px-2.5 py-1 font-mono text-[10.5px] font-medium text-muted-foreground',
+                'border-b border-[var(--deck-inset-border)] px-2.5 py-1 font-mono text-2xs font-medium text-muted-foreground',
                 codeHeaderBg,
               )}
             >
@@ -173,7 +173,7 @@ function renderBlock(
           )}
           <pre
             tabIndex={0}
-            className="m-0 max-w-full overflow-x-auto px-3 py-2 font-mono text-[12px] leading-[1.55] text-foreground focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring"
+            className="m-0 max-w-full overflow-x-auto px-3 py-2 font-mono text-xs leading-[1.55] text-foreground focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring"
           >
             <code>{block.code}</code>
           </pre>
@@ -199,11 +199,11 @@ function renderBlock(
           data-testid="deck-md-table-wrap"
           data-md-surface={surface}
           className={cn(
-            'max-w-full min-w-0 overflow-x-auto rounded-[8px] border border-[var(--deck-inset-border)] focus-visible:outline-2 focus-visible:outline-ring',
+            'max-w-full min-w-0 overflow-x-auto rounded-[var(--radius-md)] border border-[var(--deck-inset-border)] focus-visible:outline-2 focus-visible:outline-ring',
             tableContainerBg,
           )}
         >
-          <table className="w-full border-collapse text-[12px] leading-[1.48]">
+          <table className="w-full border-collapse text-xs leading-[1.48]">
             <thead>
               <tr
                 className={cn(

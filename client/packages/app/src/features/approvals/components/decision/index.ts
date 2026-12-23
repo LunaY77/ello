@@ -35,5 +35,6 @@ export {
 } from './decision-types';
 export {
   openWorkItemDetailInSidebar,
+  openWorkItemInDeck,
   resolveWorkItemTarget,
 } from './work-item-open';

@@ -56,6 +56,7 @@ export {
 } from './model/use-attention';
 export {
   DeckDialog,
+  LiveDeckOverlay,
   createLockedDeckQueue,
   getDeckQueueProgress,
   getDeckStackDepth,
@@ -95,6 +96,7 @@ export {
   formatSelectedOptionLabels,
   isEditableKeyboardTarget,
   openWorkItemDetailInSidebar,
+  openWorkItemInDeck,
   partitionSessionTasks,
   resolveWorkItemTarget,
   type DecisionAttachment,

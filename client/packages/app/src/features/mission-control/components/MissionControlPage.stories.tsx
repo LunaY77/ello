@@ -4,10 +4,10 @@ import { useCallback, useMemo, useState, type ReactNode } from 'react';
 import { fn } from 'storybook/test';
 
 import type {
-  MissionControlRedesignBot,
-  MissionControlRedesignItem,
-} from './mission-control-redesign-types';
-import { MissionControlRedesign } from './MissionControlRedesign';
+  MissionControlBot,
+  MissionControlItem,
+} from './mission-control-types';
+import { MissionControlPage } from './MissionControlPage';
 
 import {
   deriveSidebarVisualState,
@@ -41,14 +41,14 @@ const EMPTY_PROGRESS: WorkItemProgressSummary = {
 };
 
 function makeWorkItem(
-  overrides: Partial<MissionControlRedesignItem> & {
+  overrides: Partial<MissionControlItem> & {
     id: string;
     title: string;
     status: WorkItemStatus;
     owner_bot_id: string;
     owner_bot_name: string;
   },
-): MissionControlRedesignItem {
+): MissionControlItem {
   return {
     blocked_by_item_ids: [],
     created_at: hoursAgo(6),
@@ -68,7 +68,7 @@ function makeWorkItem(
 
 function createBaseBots(
   pick: (v: { zh: string; en: string }) => string,
-): MissionControlRedesignBot[] {
+): MissionControlBot[] {
   return [
     {
       id: 'bot-lead',
@@ -137,11 +137,11 @@ function createBaseBots(
 }
 
 function createRichDataset(pick: (v: { zh: string; en: string }) => string): {
-  bots: MissionControlRedesignBot[];
-  items: MissionControlRedesignItem[];
-  childrenByParent: Record<string, MissionControlRedesignItem[]>;
-  needsYouChildren: MissionControlRedesignItem[];
-  doneRootItems: MissionControlRedesignItem[];
+  bots: MissionControlBot[];
+  items: MissionControlItem[];
+  childrenByParent: Record<string, MissionControlItem[]>;
+  needsYouChildren: MissionControlItem[];
+  doneRootItems: MissionControlItem[];
   deckItemsById: Record<string, DeckItem>;
 } {
   const bots = createBaseBots(pick);
@@ -399,7 +399,7 @@ function createRichDataset(pick: (v: { zh: string; en: string }) => string): {
     updated_at: hoursAgo(3),
   });
 
-  const doneRootItems: MissionControlRedesignItem[] = [
+  const doneRootItems: MissionControlItem[] = [
     makeWorkItem({
       id: 'wi-098',
       title: pick({
@@ -996,7 +996,7 @@ function InteractiveMissionControlStory({
         ),
       );
       setChildrenByParent((prev) => {
-        const next: Record<string, MissionControlRedesignItem[]> = {};
+        const next: Record<string, MissionControlItem[]> = {};
         for (const [parentId, children] of Object.entries(prev)) {
           next[parentId] = children.map((child) =>
             child.id === itemId
@@ -1049,7 +1049,7 @@ function InteractiveMissionControlStory({
 
   return (
     <DesktopChromeFrame needsYouItems={sidebarNeedsYou}>
-      <MissionControlRedesign
+      <MissionControlPage
         items={items}
         childrenByParent={childrenByParent}
         needsYouChildren={needsYouChildren}
@@ -1133,7 +1133,7 @@ function AllClearQuietStory() {
         </button>
       </div>
       <DesktopChromeFrame height={560}>
-        <MissionControlRedesign
+        <MissionControlPage
           items={globalEmpty ? [] : quietItems}
           childrenByParent={globalEmpty ? {} : quietChildren}
           doneRootItems={globalEmpty ? [] : data.doneRootItems}
@@ -1154,7 +1154,7 @@ function IdleAndFilteredEmptyStory() {
   return (
     <div className="flex flex-col gap-5">
       <div className="h-[340px] w-[960px] max-w-full overflow-hidden rounded-[14px] border border-border shadow-md">
-        <MissionControlRedesign
+        <MissionControlPage
           items={data.items}
           childrenByParent={data.childrenByParent}
           needsYouChildren={data.needsYouChildren}
@@ -1171,7 +1171,7 @@ function IdleAndFilteredEmptyStory() {
       </div>
 
       <div className="h-[340px] w-[960px] max-w-full overflow-hidden rounded-[14px] border border-border shadow-md">
-        <MissionControlRedesign
+        <MissionControlPage
           items={data.items}
           childrenByParent={data.childrenByParent}
           needsYouChildren={data.needsYouChildren}
@@ -1199,7 +1199,7 @@ function LoadingAndErrorStory() {
   return (
     <div className="flex flex-col gap-5">
       <div className="h-[380px] w-[960px] max-w-full overflow-hidden rounded-[14px] border border-border shadow-md">
-        <MissionControlRedesign
+        <MissionControlPage
           items={[]}
           bots={data.bots}
           loading
@@ -1213,7 +1213,7 @@ function LoadingAndErrorStory() {
       </div>
 
       <div className="h-[340px] w-[960px] max-w-full overflow-hidden rounded-[14px] border border-border shadow-md">
-        <MissionControlRedesign
+        <MissionControlPage
           items={recovered ? data.items : []}
           childrenByParent={recovered ? data.childrenByParent : {}}
           needsYouChildren={recovered ? data.needsYouChildren : []}
@@ -1240,7 +1240,7 @@ function LoadingAndErrorStory() {
 
 /** 720px 窄屏 + 英文长不可断标题/Bot 名零溢出压力验证（点行触发 Deck <= 959px 上下排布）。 */
 function Narrow720pxStory() {
-  const longBots: MissionControlRedesignBot[] = [
+  const longBots: MissionControlBot[] = [
     {
       id: 'bot-arch',
       name: 'PrincipalArchitectureCoordinatorWithoutSpaces',
@@ -1298,7 +1298,7 @@ function Narrow720pxStory() {
     },
   });
 
-  const longItems: MissionControlRedesignItem[] = [
+  const longItems: MissionControlItem[] = [
     makeWorkItem({
       id: 'wi-901',
       title:
@@ -1334,7 +1334,7 @@ function Narrow720pxStory() {
     }),
   ];
 
-  const longChildren: Record<string, MissionControlRedesignItem[]> = {
+  const longChildren: Record<string, MissionControlItem[]> = {
     'wi-901': [
       longChild,
       makeWorkItem({
@@ -1354,7 +1354,7 @@ function Narrow720pxStory() {
 
   return (
     <DesktopChromeFrame width={720} height={680}>
-      <MissionControlRedesign
+      <MissionControlPage
         items={longItems}
         childrenByParent={longChildren}
         needsYouChildren={[longChild]}
@@ -1368,7 +1368,7 @@ function Narrow720pxStory() {
 /** 12+ 常驻 Bot 多选 Popover 搜索与活态条 +{K} 活跃动态折叠态。 */
 function ManyBotsOverflowStory() {
   const { pick } = useI18n();
-  const manyBots: MissionControlRedesignBot[] = useMemo(
+  const manyBots: MissionControlBot[] = useMemo(
     () => [
       {
         id: 'b-1',
@@ -1474,7 +1474,7 @@ function ManyBotsOverflowStory() {
     [pick],
   );
 
-  const manyItems: MissionControlRedesignItem[] = useMemo(
+  const manyItems: MissionControlItem[] = useMemo(
     () =>
       manyBots.slice(0, 12).map((bot, idx) =>
         makeWorkItem({
@@ -1501,7 +1501,7 @@ function ManyBotsOverflowStory() {
 
   return (
     <DesktopChromeFrame width={960} height={640}>
-      <MissionControlRedesign
+      <MissionControlPage
         items={manyItems}
         bots={manyBots}
         deckPresentation="contained"
@@ -1511,8 +1511,8 @@ function ManyBotsOverflowStory() {
 }
 
 const meta = {
-  title: 'Redesign/08-MissionControl',
-  component: MissionControlRedesign,
+  title: 'MissionControl/MissionControlPage',
+  component: MissionControlPage,
   parameters: {
     layout: 'padded',
   },
@@ -1520,7 +1520,7 @@ const meta = {
     items: [],
     bots: [],
   },
-} satisfies Meta<typeof MissionControlRedesign>;
+} satisfies Meta<typeof MissionControlPage>;
 
 export default meta;
 type Story = StoryObj<typeof meta>;

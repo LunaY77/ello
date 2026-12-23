@@ -10,10 +10,10 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type {
-  MissionControlRedesignBot,
-  MissionControlRedesignItem,
-} from './mission-control-redesign-types';
-import { MissionControlRedesign } from './MissionControlRedesign';
+  MissionControlBot,
+  MissionControlItem,
+} from './mission-control-types';
+import { MissionControlPage } from './MissionControlPage';
 
 import { TooltipProvider } from '@/components/ui/tooltip';
 import type { DeckItem } from '@/features/approvals';
@@ -31,14 +31,14 @@ const EMPTY_PROGRESS: WorkItemProgressSummary = {
 };
 
 function makeItem(
-  overrides: Partial<MissionControlRedesignItem> & {
+  overrides: Partial<MissionControlItem> & {
     id: string;
     title: string;
     status: WorkItemStatus;
     owner_bot_id: string;
     owner_bot_name: string;
   },
-): MissionControlRedesignItem {
+): MissionControlItem {
   return {
     blocked_by_item_ids: [],
     created_at: '2026-12-23T08:00:00.000Z',
@@ -58,7 +58,7 @@ function makeItem(
 
 function buildFixture(lang: 'zh' | 'en' = 'zh') {
   const isEn = lang === 'en';
-  const bots: MissionControlRedesignBot[] = [
+  const bots: MissionControlBot[] = [
     {
       id: 'bot-lead',
       name: isEn ? '@Lead' : '@主控',
@@ -307,7 +307,7 @@ function renderWithTooltip(ui: React.ReactElement) {
   return render(<TooltipProvider>{ui}</TooltipProvider>);
 }
 
-describe('MissionControlRedesign', () => {
+describe('MissionControlPage', () => {
   beforeEach(() => {
     getPrefsActions().setLocale('zh-CN');
     resetOverlaysState();
@@ -325,7 +325,7 @@ describe('MissionControlRedesign', () => {
     const fixture = buildFixture('zh');
 
     renderWithTooltip(
-      <MissionControlRedesign
+      <MissionControlPage
         items={fixture.items}
         childrenByParent={fixture.childrenByParent}
         needsYouChildren={fixture.needsYouChildren}
@@ -341,7 +341,7 @@ describe('MissionControlRedesign', () => {
     expect(screen.queryByTestId('deck-dialog')).toBeNull();
 
     // 2. Neutral --floor (--bot-chroma: 0)
-    const root = screen.getByTestId('mission-control-redesign');
+    const root = screen.getByTestId('mission-control-page');
     expect(root.style.getPropertyValue('--bot-chroma')).toBe('0');
 
     // 3. Bucket order: needs_you -> in_progress -> waiting -> planned
@@ -417,7 +417,7 @@ describe('MissionControlRedesign', () => {
     const onDecisionSubmit = vi.fn();
 
     renderWithTooltip(
-      <MissionControlRedesign
+      <MissionControlPage
         items={fixture.items}
         childrenByParent={fixture.childrenByParent}
         needsYouChildren={fixture.needsYouChildren}
@@ -493,7 +493,7 @@ describe('MissionControlRedesign', () => {
     const fixture = buildFixture('zh');
 
     renderWithTooltip(
-      <MissionControlRedesign
+      <MissionControlPage
         items={fixture.items}
         childrenByParent={fixture.childrenByParent}
         needsYouChildren={fixture.needsYouChildren}
@@ -585,7 +585,7 @@ describe('MissionControlRedesign', () => {
 
     // 1. All clear quiet strip (0 needs_you + running item)
     const { rerender } = renderWithTooltip(
-      <MissionControlRedesign
+      <MissionControlPage
         items={fixture.items.filter((i) => i.status !== 'needs_you')}
         bots={fixture.bots}
         onChatWithBot={onChatWithBot}
@@ -612,7 +612,7 @@ describe('MissionControlRedesign', () => {
     // 2. Single idle bot dual-button empty state
     rerender(
       <TooltipProvider>
-        <MissionControlRedesign
+        <MissionControlPage
           key="idle-bot"
           items={fixture.items}
           bots={fixture.bots}
@@ -632,7 +632,7 @@ describe('MissionControlRedesign', () => {
     // 3. Loading skeleton state
     rerender(
       <TooltipProvider>
-        <MissionControlRedesign
+        <MissionControlPage
           key="loading"
           items={[]}
           bots={fixture.bots}
@@ -645,7 +645,7 @@ describe('MissionControlRedesign', () => {
     // 4. Error retry state
     rerender(
       <TooltipProvider>
-        <MissionControlRedesign
+        <MissionControlPage
           key="error"
           items={[]}
           bots={fixture.bots}
@@ -663,7 +663,7 @@ describe('MissionControlRedesign', () => {
     try {
       rerender(
         <TooltipProvider>
-          <MissionControlRedesign
+          <MissionControlPage
             key="search"
             items={fixture.items}
             bots={fixture.bots}
@@ -692,7 +692,7 @@ describe('MissionControlRedesign', () => {
     const fixture = buildFixture('en');
 
     renderWithTooltip(
-      <MissionControlRedesign
+      <MissionControlPage
         items={fixture.items}
         childrenByParent={fixture.childrenByParent}
         needsYouChildren={fixture.needsYouChildren}
@@ -727,7 +727,7 @@ describe('MissionControlRedesign', () => {
     const fixture = buildFixture('zh');
 
     renderWithTooltip(
-      <MissionControlRedesign
+      <MissionControlPage
         items={fixture.items}
         childrenByParent={fixture.childrenByParent}
         needsYouChildren={fixture.needsYouChildren}
@@ -762,7 +762,7 @@ describe('MissionControlRedesign', () => {
     const fixture = buildFixture('zh');
 
     const { unmount } = renderWithTooltip(
-      <MissionControlRedesign
+      <MissionControlPage
         items={fixture.items}
         childrenByParent={fixture.childrenByParent}
         needsYouChildren={fixture.needsYouChildren}
@@ -823,7 +823,7 @@ describe('MissionControlRedesign', () => {
     const fixture = buildFixture('zh');
 
     renderWithTooltip(
-      <MissionControlRedesign
+      <MissionControlPage
         items={fixture.items}
         childrenByParent={fixture.childrenByParent}
         needsYouChildren={fixture.needsYouChildren}
@@ -886,7 +886,7 @@ describe('MissionControlRedesign', () => {
 
     // 1. Global 0-task empty state does NOT duplicate All clear strip
     const { rerender } = renderWithTooltip(
-      <MissionControlRedesign items={[]} bots={fixture.bots} />,
+      <MissionControlPage items={[]} bots={fixture.bots} />,
     );
     expect(screen.getByTestId('mc-redesign-empty')).toBeInTheDocument();
     expect(screen.queryByTestId('mc-redesign-all-clear')).toBeNull();
@@ -909,7 +909,7 @@ describe('MissionControlRedesign', () => {
 
     rerender(
       <TooltipProvider>
-        <MissionControlRedesign
+        <MissionControlPage
           key="proto"
           items={[protoItem, runningItem]}
           bots={fixture.bots}

@@ -47,8 +47,22 @@ export interface NewBotOfferDraft {
   focusNameOnConflict?: boolean;
 }
 
+/** 全局唯一「一叠（Deck）」浮层状态（URL 保持不变，打开期间由 `DeckDialog` 避让原生浏览器）。 */
+export interface DeckOverlayState {
+  itemId: string;
+  queueOrder: string[];
+  /** 为 `true` 时锁定在调用方（如已筛选的 Mission Control）提供的可见队列内，不自动混入其他被筛掉的 Bot 待处理项。 */
+  scopedQueue?: boolean;
+}
+
 export interface OverlaysState {
   dialog: Dialog;
+  /** 全局唯一「一叠（Deck）」浮层当前打开的工作项与锁定队列顺序；`null` 表示关闭。 */
+  deck: DeckOverlayState | null;
+  /** 最近一次关闭一叠时停留的工作项 ID，供 Mission Control 精确恢复行焦点。 */
+  lastClosedDeckItemId: string | null;
+  /** 一叠关闭递增序号，供列表视图感知关闭时机执行焦点恢复。 */
+  deckCloseSeq: number;
   /** 从对话提议卡拉起 `NewBotDialog` 时携带的预填草稿，关闭弹窗时自动清空。 */
   newBotOfferDraft: NewBotOfferDraft | null;
   /** 窄屏下的会话抽屉（侧栏）是否打开。 */
@@ -70,6 +84,16 @@ export interface OverlaysState {
 
 export interface OverlaysActions {
   openDialog: (dialog: Dialog) => void;
+  /** 打开或切换全局唯一「一叠（Deck）」到指定工作项（自动过滤 `inb_*` 非工作项 ID）。 */
+  openDeckItem: (
+    itemId: string,
+    queueOrder?: readonly string[],
+    options?: { scopedQueue?: boolean },
+  ) => void;
+  /** 在一叠开启期间更新当前停留工作项或队列（不重开遮罩）。 */
+  setDeckItem: (itemId: string, queueOrder?: readonly string[]) => void;
+  /** 关闭全局唯一「一叠（Deck）」并记录最后停留工作项 ID 供调用方恢复焦点。 */
+  closeDeck: (lastViewedItemId?: string | null) => void;
   /** 从对话内 `BotCreateOfferCard` 拉起预填 `NewBotDialog v2.1`。 */
   openNewBotDialogFromOffer: (draft: NewBotOfferDraft) => void;
   clearNewBotOfferDraft: () => void;
@@ -104,8 +128,41 @@ function readCurrentNonSettingsPath(): string | null {
   return hashPath;
 }
 
+const INBOX_ID_PREFIX_RE = /^inb[_-]/i;
+
+function normalizeDeckWorkItemId(
+  raw: string | null | undefined,
+): string | null {
+  const trimmed = raw?.trim() ?? '';
+  if (!trimmed || INBOX_ID_PREFIX_RE.test(trimmed)) return null;
+  return trimmed;
+}
+
+function buildNormalizedDeckQueueOrder(
+  itemId: string,
+  queueOrder?: readonly string[],
+): string[] {
+  const seen = new Set<string>();
+  const normalized: string[] = [];
+  if (queueOrder) {
+    for (const rawId of queueOrder) {
+      const id = normalizeDeckWorkItemId(rawId);
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      normalized.push(id);
+    }
+  }
+  if (!seen.has(itemId)) {
+    return [itemId, ...normalized];
+  }
+  return normalized;
+}
+
 const initialOverlaysState: OverlaysState = {
   dialog: null,
+  deck: null,
+  lastClosedDeckItemId: null,
+  deckCloseSeq: 0,
   newBotOfferDraft: null,
   drawer: false,
   settingsTab: 'general',
@@ -128,6 +185,47 @@ const useOverlaysStore = create<OverlaysStore>()((set, get) => ({
       }
       set({ dialog, newBotOfferDraft: null });
     },
+    openDeckItem: (rawItemId, queueOrder, options) => {
+      const itemId = normalizeDeckWorkItemId(rawItemId);
+      if (!itemId) return;
+      const nextQueueOrder = buildNormalizedDeckQueueOrder(itemId, queueOrder);
+      set({
+        deck: {
+          itemId,
+          queueOrder: nextQueueOrder,
+          scopedQueue: options?.scopedQueue ?? false,
+        },
+        dialog: null,
+        newBotOfferDraft: null,
+        drawer: false,
+      });
+    },
+    setDeckItem: (rawItemId, queueOrder) => {
+      const itemId = normalizeDeckWorkItemId(rawItemId);
+      if (!itemId) return;
+      set((state) => {
+        const baseOrder = queueOrder ?? state.deck?.queueOrder ?? [];
+        return {
+          deck: {
+            itemId,
+            queueOrder: buildNormalizedDeckQueueOrder(itemId, baseOrder),
+            scopedQueue: state.deck?.scopedQueue ?? false,
+          },
+        };
+      });
+    },
+    closeDeck: (lastViewedItemId) => {
+      set((state) => {
+        if (!state.deck) return state;
+        const rememberedId =
+          normalizeDeckWorkItemId(lastViewedItemId) ?? state.deck.itemId;
+        return {
+          deck: null,
+          lastClosedDeckItemId: rememberedId,
+          deckCloseSeq: state.deckCloseSeq + 1,
+        };
+      });
+    },
     openNewBotDialogFromOffer: (draft) => {
       set({ dialog: 'new-bot', newBotOfferDraft: draft });
     },
@@ -138,13 +236,27 @@ const useOverlaysStore = create<OverlaysStore>()((set, get) => ({
       set({ drawer });
     },
     closeOverlays: () => {
-      set({ dialog: null, newBotOfferDraft: null, drawer: false });
+      set((state) => ({
+        dialog: null,
+        deck: null,
+        lastClosedDeckItemId: state.deck
+          ? state.deck.itemId
+          : state.lastClosedDeckItemId,
+        deckCloseSeq: state.deck ? state.deckCloseSeq + 1 : state.deckCloseSeq,
+        newBotOfferDraft: null,
+        drawer: false,
+      }));
     },
     openSettings: (tab) => {
       const targetTab = tab ?? get().settingsTab;
       const currentNonSettings = readCurrentNonSettingsPath();
       set((state) => ({
         dialog: null,
+        deck: null,
+        lastClosedDeckItemId: state.deck
+          ? state.deck.itemId
+          : state.lastClosedDeckItemId,
+        deckCloseSeq: state.deck ? state.deckCloseSeq + 1 : state.deckCloseSeq,
         drawer: false,
         settingsTab: targetTab,
         previousWorkspaceRoute:
@@ -215,6 +327,10 @@ const useOverlaysStore = create<OverlaysStore>()((set, get) => ({
 
 // ---- 原子 Selector Hooks（TkDodo 范式） ----
 export const useDialog = () => useOverlaysStore((s) => s.dialog);
+export const useDeckOverlay = () => useOverlaysStore((s) => s.deck);
+export const useLastClosedDeckItemId = () =>
+  useOverlaysStore((s) => s.lastClosedDeckItemId);
+export const useDeckCloseSeq = () => useOverlaysStore((s) => s.deckCloseSeq);
 export const useNewBotOfferDraft = () =>
   useOverlaysStore((s) => s.newBotOfferDraft);
 export const useDrawerOpen = () => useOverlaysStore((s) => s.drawer);

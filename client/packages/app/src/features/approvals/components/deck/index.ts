@@ -1,4 +1,30 @@
 export { DeckDialog, type DeckDialogProps } from './DeckDialog';
+export { LiveDeckOverlay } from './LiveDeckOverlay';
+export {
+  buildLiveDeckItem,
+  extractDeckConflictResolution,
+  extractDeckContextAttachments,
+  extractDecisionNotesFromComments,
+  isCommandApprovalInboxKind,
+  isDeckConflictError,
+  loadPersistedDeckDrafts,
+  mapAttentionItemToDeckSummary,
+  mapCommentsToDeckActivities,
+  mapRecordLinesToDeckMessages,
+  mapWorkItemDependencies,
+  mapWorkItemResources,
+  mapWorkItemStatusToDeck,
+  mergeSessionRecordLines,
+  mergeWorkItemComments,
+  readPersistedDeckDraft,
+  removePersistedDeckDraft,
+  resetPersistedDeckDrafts,
+  resolvePrimaryWorkItemAnchor,
+  savePersistedDeckDraft,
+  toDeckSourceAnchor,
+  type BuildLiveDeckItemParams,
+  type DeckUploadedAttachment,
+} from './deck-live-helpers';
 export {
   DeckItemStatusIcon,
   type DeckItemStatusIconProps,

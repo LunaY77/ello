@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildMissionControlSections,
   filterWorkItemTreeByBots,
-} from '../../model/work-item-helpers';
+} from '../model/work-item-helpers';
 
 import {
   buildMissionControlDeckQueue,
@@ -18,11 +18,11 @@ import {
   resolveDeckItemForWorkItem,
   resolveRestoreRowKey,
   toDeckItemStatus,
-} from './mission-control-redesign-helpers';
+} from './mission-control-helpers';
 import type {
-  MissionControlRedesignBot,
-  MissionControlRedesignItem,
-} from './mission-control-redesign-types';
+  MissionControlBot,
+  MissionControlItem,
+} from './mission-control-types';
 
 import type { DeckItem } from '@/features/approvals';
 import type { WorkItemProgressSummary, WorkItemStatus } from '@/lib/api';
@@ -37,14 +37,14 @@ const EMPTY_PROGRESS: WorkItemProgressSummary = {
 };
 
 function makeItem(
-  overrides: Partial<MissionControlRedesignItem> & {
+  overrides: Partial<MissionControlItem> & {
     id: string;
     title: string;
     status: WorkItemStatus;
     owner_bot_id: string;
     owner_bot_name: string;
   },
-): MissionControlRedesignItem {
+): MissionControlItem {
   return {
     blocked_by_item_ids: [],
     created_at: '2026-12-23T08:00:00.000Z',
@@ -62,7 +62,7 @@ function makeItem(
   };
 }
 
-const BOTS: readonly MissionControlRedesignBot[] = [
+const BOTS: readonly MissionControlBot[] = [
   {
     id: 'bot-lead',
     name: '@主控',
@@ -224,7 +224,7 @@ describe('mission-control-redesign-helpers (pure Node)', () => {
   });
 
   it('filters bots preserving paused bots with active items or selection and excludes idle bots from active strip', () => {
-    const items: MissionControlRedesignItem[] = [
+    const items: MissionControlItem[] = [
       makeItem({
         id: 'wi-1',
         title: 'Task A',

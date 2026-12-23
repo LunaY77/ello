@@ -26,6 +26,7 @@ const SRC_ROOT = resolve(__dirname, '..');
 /** Vitest 会把直接 glob 的 `.css` 模块替换为占位空串，因此显式用 `readFileSync` 读取全部样式表原文。 */
 const CSS_FILES = [
   '/src/index.css',
+  '/src/features/approvals/components/deck/deck.css',
   '/src/features/session/components/composer/composer.css',
   '/src/features/session/components/transcript/transcript-tokens.css',
   '/src/features/settings/components/theme-preview.css',
@@ -45,7 +46,6 @@ const sources: Record<string, string> = {
 const OWNER_APPROVED_DRAWER_500MS_FILES = new Set([
   '/src/components/ui/sheet/Sheet.tsx',
   '/src/components/layouts/AppShell.tsx',
-  '/src/features/mission-control/components/MissionControlPage.tsx',
 ]);
 
 function stripComments(source: string): string {

@@ -1,10 +1,10 @@
-import { screen } from '@testing-library/react';
+import { render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 
 import { WorkItemPrBadge } from './WorkItemPrBadge';
 
+import { TooltipProvider } from '@/components/ui/tooltip';
 import type { GitHubLinkSnapshotView } from '@/lib/api';
-import { renderWithProviders } from '@/testing/RenderWithProviders';
 
 const SAMPLE: GitHubLinkSnapshotView = {
   host: 'github.com',
@@ -26,7 +26,11 @@ const SAMPLE: GitHubLinkSnapshotView = {
 
 describe('WorkItemPrBadge', () => {
   it('renders open, mergeable, and passed CI state', () => {
-    renderWithProviders(<WorkItemPrBadge snapshot={SAMPLE} />);
+    render(
+      <TooltipProvider>
+        <WorkItemPrBadge snapshot={SAMPLE} />
+      </TooltipProvider>,
+    );
     const badge = screen
       .getByText('#145')
       .closest('[data-slot="work-item-pr-badge"]');
@@ -38,15 +42,17 @@ describe('WorkItemPrBadge', () => {
   });
 
   it('renders conflict, failed CI, and unresolved threads count', () => {
-    renderWithProviders(
-      <WorkItemPrBadge
-        snapshot={{
-          ...SAMPLE,
-          mergeable: 'conflicted',
-          ci_status: 'failed',
-          unresolved_threads: 2,
-        }}
-      />,
+    render(
+      <TooltipProvider>
+        <WorkItemPrBadge
+          snapshot={{
+            ...SAMPLE,
+            mergeable: 'conflicted',
+            ci_status: 'failed',
+            unresolved_threads: 2,
+          }}
+        />
+      </TooltipProvider>,
     );
     expect(screen.getByText('CONFLICT')).toBeInTheDocument();
     expect(screen.getByLabelText('CI failed')).toHaveTextContent(/^CI$/);
@@ -54,14 +60,16 @@ describe('WorkItemPrBadge', () => {
   });
 
   it('hides CI badge when PR is already merged', () => {
-    renderWithProviders(
-      <WorkItemPrBadge
-        snapshot={{
-          ...SAMPLE,
-          state: 'merged',
-          ci_status: 'passed',
-        }}
-      />,
+    render(
+      <TooltipProvider>
+        <WorkItemPrBadge
+          snapshot={{
+            ...SAMPLE,
+            state: 'merged',
+            ci_status: 'passed',
+          }}
+        />
+      </TooltipProvider>,
     );
     expect(screen.getByText('MERGED')).toBeInTheDocument();
     expect(screen.queryByLabelText('CI passed')).not.toBeInTheDocument();

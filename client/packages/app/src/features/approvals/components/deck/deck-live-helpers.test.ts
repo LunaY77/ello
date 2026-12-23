@@ -1,0 +1,415 @@
+import { describe, expect, it } from 'vitest';
+
+import type { AttentionItem } from '../../model/use-attention';
+
+import {
+  buildLiveDeckItem,
+  isCommandApprovalInboxKind,
+  loadPersistedDeckDrafts,
+  mapAttentionItemToDeckSummary,
+  mapCommentsToDeckActivities,
+  mapRecordLinesToDeckMessages,
+  mapWorkItemDependencies,
+  mapWorkItemResources,
+  removePersistedDeckDraft,
+  resetPersistedDeckDrafts,
+  savePersistedDeckDraft,
+} from './deck-live-helpers';
+import { createEmptyDeckDraft, readDeckDraft } from './deck-types';
+
+import type {
+  Bot,
+  InboxItem,
+  RecordLine,
+  WorkItemCommentView,
+  WorkItemDetailView,
+} from '@/lib/api';
+import { createDefaultBots } from '@/testing/fake-seed';
+
+const SEEDED_BOT = createDefaultBots('2026-12-20T00:00:00.000Z')[0];
+if (!SEEDED_BOT) {
+  throw new Error('Expected at least one seeded bot');
+}
+const BOT_ALPHA: Bot = {
+  ...SEEDED_BOT,
+  id: 'bot_alpha',
+  name: '@Dev Lead',
+  avatar_ref: 'avatar-alpha',
+};
+
+function makeDetail(
+  overrides: Partial<WorkItemDetailView> = {},
+): WorkItemDetailView {
+  return {
+    id: 'wi_main',
+    owner_bot_id: BOT_ALPHA.id,
+    owner_bot_name: '@Dev Lead',
+    parent_item_id: null,
+    depth: 0,
+    title: '上线全局一叠与新版待办',
+    description: '完整接线',
+    done_means: '双端门禁与 L1/L3 冒烟全绿',
+    status: 'needs_you',
+    priority: 'p0',
+    project_id: 'proj_1',
+    worktree_id: 'wt_1',
+    session_id: 'sess_1',
+    swarm_task_id: null,
+    swarm_id: 'swm_01ABC',
+    pending_inbox_count: 1,
+    pending_inbox_ids: ['inb_choice_1'],
+    blocked_by_item_ids: ['wi_upstream'],
+    progress: {
+      total: 1,
+      done: 0,
+      cancelled: 0,
+      in_progress: 1,
+      needs_you: 0,
+      waiting: 0,
+    },
+    revision: 3,
+    created_at: '2026-12-22T08:00:00.000Z',
+    updated_at: '2026-12-22T09:00:00.000Z',
+    waiting_since: '2026-12-22T08:30:00.000Z',
+    children: [
+      {
+        id: 'wi_child_1',
+        owner_bot_id: BOT_ALPHA.id,
+        owner_bot_name: 'Dev Lead',
+        parent_item_id: 'wi_main',
+        depth: 1,
+        title: '补齐一叠集成测试',
+        description: '',
+        done_means: '',
+        status: 'in_progress',
+        priority: 'p1',
+        project_id: 'proj_1',
+        worktree_id: null,
+        session_id: 'sess_1',
+        swarm_task_id: null,
+        pending_inbox_count: 0,
+        pending_inbox_ids: [],
+        blocked_by_item_ids: [],
+        progress: {
+          total: 0,
+          done: 0,
+          cancelled: 0,
+          in_progress: 0,
+          needs_you: 0,
+          waiting: 0,
+        },
+        revision: 1,
+        created_at: '2026-12-22T08:10:00.000Z',
+        updated_at: '2026-12-22T08:10:00.000Z',
+      },
+    ],
+    dependencies: [
+      {
+        item_id: 'wi_main',
+        depends_on_item_id: 'wi_upstream',
+        created_at: '2026-12-22T08:01:00.000Z',
+        title: '后端原子附件契约',
+        status: 'done',
+      },
+    ],
+    dependents: [
+      {
+        item_id: 'wi_downstream',
+        depends_on_item_id: 'wi_main',
+        created_at: '2026-12-22T08:02:00.000Z',
+        title: 'Phase 3 Bot 空间整合',
+        status: 'waiting',
+      },
+    ],
+    links: [
+      {
+        id: 'lnk_pr',
+        item_id: 'wi_main',
+        link_kind: 'github_pr',
+        target_ref: 'https://github.com/LunaY77/ello/pull/418',
+        label: 'PR #418',
+        created_at: '2026-12-22T08:05:00.000Z',
+      },
+    ],
+    github_pr_snapshot: {
+      kind: 'pr',
+      host: 'github.com',
+      owner: 'LunaY77',
+      repo: 'ello',
+      number: 418,
+      title: 'feat: global deck',
+      state: 'open',
+      ci_status: 'passed',
+      ci_summary: 'All checks green',
+      mergeable: 'mergeable',
+      unresolved_threads: 0,
+      url: 'https://github.com/LunaY77/ello/pull/418',
+      synced_at: '2026-12-22T08:40:00.000Z',
+    },
+    ...overrides,
+  };
+}
+
+describe('deck-live-helpers', () => {
+  it('maps bidirectional dependencies (blocked_by + blocks) with server titles and statuses', () => {
+    const deps = mapWorkItemDependencies(makeDetail());
+    expect(deps).toEqual([
+      {
+        id: 'dep-wi_upstream',
+        title: '后端原子附件契约',
+        status: 'done',
+        relation: 'blocked_by',
+        targetItemId: 'wi_upstream',
+      },
+      {
+        id: 'dep-blocks-wi_downstream',
+        title: 'Phase 3 Bot 空间整合',
+        status: 'waiting',
+        relation: 'blocks',
+        targetItemId: 'wi_downstream',
+      },
+    ]);
+  });
+
+  it('maps PR snapshot, safe external URL, and swarm_id fallback chip cleanly', () => {
+    const res = mapWorkItemResources(makeDetail(), 'zh-CN');
+    expect(res.swarmLinks).toEqual([]);
+    expect(res.attachments).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: 'pr-418',
+          name: 'PR #418',
+          kind: 'pr',
+          statusLabel: 'CI ✓',
+          href: 'https://github.com/LunaY77/ello/pull/418',
+        }),
+        expect.objectContaining({
+          id: 'swarm-swm_01ABC',
+          kind: 'swarm',
+        }),
+      ]),
+    );
+
+    const basePr = makeDetail().github_pr_snapshot;
+    if (!basePr) throw new Error('Expected seeded PR snapshot');
+    const draftRes = mapWorkItemResources(
+      makeDetail({
+        github_pr_snapshot: {
+          ...basePr,
+          state: 'draft',
+          ci_status: 'neutral',
+        },
+      }),
+      'en',
+    );
+    expect(
+      draftRes.attachments.find((a) => a.id === 'pr-418')?.statusLabel,
+    ).toBe('Draft');
+  });
+
+  it('identifies command/security inbox kinds and excludes cmd-only attention items from Deck queue', () => {
+    expect(isCommandApprovalInboxKind('cmd')).toBe(true);
+    expect(isCommandApprovalInboxKind('browser_write')).toBe(true);
+    expect(isCommandApprovalInboxKind('computer_foreground')).toBe(true);
+    expect(isCommandApprovalInboxKind('choice')).toBe(false);
+
+    const botsById = new Map([[BOT_ALPHA.id, BOT_ALPHA]]);
+    const cmdInbox: InboxItem = {
+      id: 'inb_cmd_1',
+      kind: 'cmd',
+      state: 'pending',
+      bot_id: BOT_ALPHA.id,
+      session_id: 'sess_1',
+      run_id: 'run_1',
+      title: 'bash',
+      summary: '',
+      payload: {},
+      resolution: null,
+      created_at: '2026-12-22T08:00:00.000Z',
+      resolved_at: null,
+      expires_at: null,
+      revision: 1,
+    };
+    const cmdOnlyEntry: AttentionItem = {
+      id: 'att_cmd',
+      kind: 'work_item',
+      botId: BOT_ALPHA.id,
+      botName: 'Dev Lead',
+      sessionId: 'sess_1',
+      title: 'Run bash',
+      summary: '',
+      waitingSince: '2026-12-22T08:00:00.000Z',
+      workItemId: 'wi_cmd',
+      inboxId: cmdInbox.id,
+      workItem: makeDetail({ id: 'wi_cmd', active_ask: null }),
+      inboxItem: cmdInbox,
+      linkedInboxItems: [cmdInbox],
+    };
+    expect(mapAttentionItemToDeckSummary(cmdOnlyEntry, botsById)).toBeNull();
+  });
+
+  it('maps session records to ordered Deck transcript messages and preserves anchored tool calls', () => {
+    const records: RecordLine[] = [
+      {
+        seq: 12,
+        node_id: 'nd_12',
+        kind: 'item',
+        run_id: 'run_1',
+        created_at: '2026-12-22T08:12:00.000Z',
+        data: {
+          item: {
+            type: 'message',
+            role: 'assistant',
+            content: [{ type: 'output_text', text: '请确认发布策略。' }],
+          },
+          meta: { run_id: 'run_1', at: '2026-12-22T08:12:00.000Z' },
+        },
+      },
+      {
+        seq: 10,
+        node_id: 'nd_10',
+        kind: 'item',
+        run_id: 'run_1',
+        created_at: '2026-12-22T08:10:00.000Z',
+        data: {
+          item: {
+            type: 'message',
+            role: 'user',
+            content: [{ type: 'input_text', text: '准备发版' }],
+          },
+          meta: { run_id: 'run_1', at: '2026-12-22T08:10:00.000Z' },
+        },
+      },
+      {
+        seq: 11,
+        node_id: 'nd_11',
+        kind: 'item',
+        run_id: 'run_1',
+        created_at: '2026-12-22T08:11:00.000Z',
+        data: {
+          item: {
+            type: 'function_call',
+            call_id: 'c_1',
+            name: 'ask_user',
+            arguments: '{}',
+          },
+          meta: { run_id: 'run_1', at: '2026-12-22T08:11:00.000Z' },
+        },
+      },
+    ];
+
+    const msgs = mapRecordLinesToDeckMessages(records, 'zh-CN', {
+      sessionId: 'sess_1',
+      nodeId: 'nd_11',
+      seq: 11,
+      reachable: true,
+    });
+    expect(msgs.map((m) => [m.seq, m.role])).toEqual([
+      [10, 'user'],
+      [11, 'activity'],
+      [12, 'assistant'],
+    ]);
+  });
+
+  it('builds complete live DeckItem stripping @ prefix and omitting decision form for command-only approvals', () => {
+    const botsById = new Map([[BOT_ALPHA.id, BOT_ALPHA]]);
+    const comments: WorkItemCommentView[] = [
+      {
+        id: 'cmt_1',
+        item_id: 'wi_main',
+        author_kind: 'bot',
+        author_bot_id: BOT_ALPHA.id,
+        kind: 'ask',
+        body: '请选择默认方案',
+        attachments: [],
+        created_at: '2026-12-22T08:30:00.000Z',
+      },
+      {
+        id: 'cmt_2',
+        item_id: 'wi_main',
+        author_kind: 'user',
+        author_bot_id: null,
+        kind: 'comment',
+        body: '先补一条备注',
+        attachments: ['/v1/items/wi_main/attachments/proof.png'],
+        created_at: '2026-12-22T08:35:00.000Z',
+      },
+    ];
+    const choiceInbox: InboxItem = {
+      id: 'inb_choice_1',
+      kind: 'choice',
+      state: 'pending',
+      bot_id: BOT_ALPHA.id,
+      session_id: 'sess_1',
+      run_id: 'run_1',
+      title: '选择默认方案？',
+      summary: '',
+      payload: {
+        question: '选择默认方案？',
+        options: [
+          { id: 'opt_a', label: '方案 A', recommended: true },
+          { id: 'opt_b', label: '方案 B' },
+        ],
+      },
+      resolution: null,
+      created_at: '2026-12-22T08:30:00.000Z',
+      resolved_at: null,
+      expires_at: null,
+      revision: 1,
+    };
+
+    const activities = mapCommentsToDeckActivities(comments, botsById, 'zh-CN');
+    expect(activities).toHaveLength(2);
+    expect(activities[0]?.authorName).toBe('Dev Lead');
+    expect(activities[1]?.text).toContain('proof.png');
+
+    const deckItem = buildLiveDeckItem({
+      item: makeDetail(),
+      comments,
+      activeChoiceInbox: choiceInbox,
+      hasCommandApprovalOnly: false,
+      botsById,
+      sourceExcerpt: null,
+      locale: 'zh-CN',
+      clockNow: Date.parse('2026-12-22T09:00:00.000Z'),
+    });
+    expect(deckItem.bot.name).toBe('Dev Lead');
+    expect(deckItem.subtasks).toHaveLength(1);
+    expect(deckItem.dependencies).toHaveLength(2);
+    expect(deckItem.question?.options?.map((o) => o.id)).toEqual([
+      'opt_a',
+      'opt_b',
+    ]);
+    expect(deckItem.question?.notes?.[0]?.text).toContain('先补一条备注');
+
+    const cmdGuarded = buildLiveDeckItem({
+      item: makeDetail(),
+      comments,
+      activeChoiceInbox: null,
+      hasCommandApprovalOnly: true,
+      botsById,
+      sourceExcerpt: null,
+      locale: 'zh-CN',
+      clockNow: Date.parse('2026-12-22T09:00:00.000Z'),
+    });
+    expect(cmdGuarded.question).toBeNull();
+  });
+
+  it('persists and clears item:<id> drafts in memory/storage across item switches', () => {
+    resetPersistedDeckDrafts();
+    const saved = savePersistedDeckDraft('wi_persist_1', {
+      ...createEmptyDeckDraft(),
+      text: '保留的决策草稿',
+      selectedOptionIds: ['opt_a'],
+    });
+    expect(readDeckDraft(saved, 'wi_persist_1').text).toBe('保留的决策草稿');
+    expect(
+      readDeckDraft(loadPersistedDeckDrafts(), 'wi_persist_1')
+        .selectedOptionIds,
+    ).toEqual(['opt_a']);
+
+    const afterRemove = removePersistedDeckDraft('wi_persist_1');
+    expect(readDeckDraft(afterRemove, 'wi_persist_1').text).toBe('');
+    resetPersistedDeckDrafts();
+  });
+});

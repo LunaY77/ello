@@ -5,12 +5,12 @@ import {
   computeProgressMetrics,
   isTerminalWorkItemStatus,
   type MissionControlRowEntry,
-} from '../../model/work-item-helpers';
-import { ProgressRing } from '../ProgressRing';
-import { WorkItemPrBadge } from '../WorkItemPrBadge';
-import { WorkItemStatusGlyph } from '../WorkItemStatusGlyph';
+} from '../model/work-item-helpers';
 
-import type { MissionControlRedesignBot } from './mission-control-redesign-types';
+import type { MissionControlBot } from './mission-control-types';
+import { ProgressRing } from './ProgressRing';
+import { WorkItemPrBadge } from './WorkItemPrBadge';
+import { WorkItemStatusGlyph } from './WorkItemStatusGlyph';
 
 import { BotAvatar } from '@/components/bot-avatar';
 import {
@@ -81,7 +81,7 @@ function RedesignStatusGlyph({
 
 export interface MissionControlRowProps {
   entry: MissionControlRowEntry;
-  ownerBot?: MissionControlRedesignBot;
+  ownerBot?: MissionControlBot;
   isSelected: boolean;
   isExpanded: boolean;
   hasChildren: boolean;
@@ -137,7 +137,7 @@ export function MissionControlRow({
         <TooltipTrigger asChild>
           <span
             data-slot="mc-redesign-blocked-pill"
-            className="inline-flex h-[18px] shrink-0 items-center gap-1 rounded-[4px] border border-foreground/12 bg-paper-inset px-1.5 font-mono text-[10.5px] text-muted-foreground tabular-nums"
+            className="inline-flex h-[18px] shrink-0 items-center gap-1 rounded-[var(--radius-xs)] border border-foreground/12 bg-paper-inset px-1.5 font-mono text-2xs text-muted-foreground tabular-nums"
           >
             <Lock aria-hidden="true" className="size-2.5 shrink-0" />
             <span className="hidden @[680px]/mc-list:inline">
@@ -203,7 +203,7 @@ export function MissionControlRow({
           <div
             data-slot="mc-redesign-child-content"
             className={cn(
-              'group my-0.5 mr-1.5 ml-[34px] flex min-h-[32px] min-w-0 flex-1 items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-[12.5px] transition-[background-color,box-shadow,color] duration-[180ms] ease-[var(--ease-row)]',
+              'group my-0.5 mr-1.5 ml-[34px] flex min-h-[32px] min-w-0 flex-1 items-center gap-2 rounded-[var(--radius-md)] px-2.5 py-1.5 text-xs transition-[background-color,box-shadow,color] duration-[180ms] ease-[var(--ease-row)]',
               selectedSurfaceClass,
             )}
           >
@@ -212,7 +212,7 @@ export function MissionControlRow({
               pendingInboxCount={item.pending_inbox_count}
               mutedAttention={mutedAttention}
             />
-            <span className="shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums">
+            <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
               {itemNum}
             </span>
             <span
@@ -235,7 +235,7 @@ export function MissionControlRow({
             {progress.total > 0 ? (
               <span
                 data-slot="mc-redesign-grandchild-fraction"
-                className="shrink-0 font-mono text-[10.5px] text-muted-foreground tabular-nums"
+                className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums"
               >
                 {progress.done}/{progress.denom}
               </span>
@@ -244,7 +244,7 @@ export function MissionControlRow({
             {/* 头像只表归属：来源仅纯名文本，严禁给来源画头像或加 @ 前缀 */}
             <span
               data-slot="mc-redesign-child-relay"
-              className="inline-flex shrink-0 items-center gap-1 text-[11.5px] whitespace-nowrap text-muted-foreground"
+              className="inline-flex shrink-0 items-center gap-1 text-2xs whitespace-nowrap text-muted-foreground"
             >
               {showRelay ? (
                 <>
@@ -275,7 +275,7 @@ export function MissionControlRow({
               </span>
             </span>
 
-            <span className="min-w-[30px] shrink-0 text-right text-[11px] text-muted-foreground tabular-nums">
+            <span className="min-w-[30px] shrink-0 text-right text-2xs text-muted-foreground tabular-nums">
               {compactAge}
             </span>
           </div>
@@ -311,7 +311,7 @@ export function MissionControlRow({
             onSelect(entry);
           }}
           className={cn(
-            'group flex min-h-[40px] cursor-pointer items-center gap-2 rounded-[9px] px-1.5 py-1.5 text-[13px] transition-[background-color,box-shadow,color] duration-[180ms] ease-[var(--ease-row)] outline-none focus-visible:ring-1 focus-visible:ring-ring',
+            'group flex min-h-[40px] cursor-pointer items-center gap-2 rounded-[var(--radius-md)] px-1.5 py-1.5 text-sm transition-[background-color,box-shadow,color] duration-[180ms] ease-[var(--ease-row)] outline-none focus-visible:ring-1 focus-visible:ring-ring',
             selectedSurfaceClass,
           )}
         >
@@ -345,7 +345,7 @@ export function MissionControlRow({
             mutedAttention={mutedAttention}
           />
 
-          <span className="shrink-0 font-mono text-[11.5px] text-muted-foreground tabular-nums">
+          <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
             {itemNum}
           </span>
 
@@ -368,7 +368,7 @@ export function MissionControlRow({
               <span
                 data-slot="mc-redesign-parent-breadcrumb"
                 title={parentTitle}
-                className="inline-flex max-w-[104px] min-w-0 shrink items-center gap-1 truncate text-[11px] text-muted-foreground @[760px]/mc-list:max-w-[180px]"
+                className="inline-flex max-w-[104px] min-w-0 shrink items-center gap-1 truncate text-2xs text-muted-foreground @[760px]/mc-list:max-w-[180px]"
               >
                 <CornerDownRight
                   aria-hidden="true"
@@ -380,12 +380,12 @@ export function MissionControlRow({
           </div>
 
           {/* 右侧元数据组（响应式自动退让） */}
-          <div className="flex shrink-0 items-center gap-2 text-[11.5px] text-muted-foreground">
+          <div className="flex shrink-0 items-center gap-2 text-2xs text-muted-foreground">
             {item.status === 'waiting' && item.waiting_note ? (
               <span
                 data-slot="mc-redesign-waiting-note"
                 title={item.waiting_note}
-                className="hidden max-w-[160px] truncate text-[11px] text-muted-foreground @[760px]/mc-list:inline"
+                className="hidden max-w-[160px] truncate text-2xs text-muted-foreground @[760px]/mc-list:inline"
               >
                 {item.waiting_note}
               </span>
@@ -407,7 +407,7 @@ export function MissionControlRow({
             {/* 归属 Bot 头像 + 纯名（零 @ 前缀） */}
             <span
               data-slot="mc-redesign-owner"
-              className="inline-flex max-w-[126px] shrink-0 items-center gap-1.5 text-[11.5px] text-muted-foreground"
+              className="inline-flex max-w-[126px] shrink-0 items-center gap-1.5 text-2xs text-muted-foreground"
             >
               <BotAvatar
                 botId={ownerBot?.id ?? item.owner_bot_id}
@@ -422,7 +422,7 @@ export function MissionControlRow({
               </span>
             </span>
 
-            <span className="min-w-[30px] shrink-0 text-right text-[11px] text-muted-foreground tabular-nums">
+            <span className="min-w-[30px] shrink-0 text-right text-2xs text-muted-foreground tabular-nums">
               {compactAge}
             </span>
           </div>

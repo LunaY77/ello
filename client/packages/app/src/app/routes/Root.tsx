@@ -33,7 +33,7 @@ import {
   type SpaceTabDragPayload,
 } from '@/components/layouts';
 import { isBotsWorkspaceRoute, paths } from '@/config/paths';
-import { useAttention } from '@/features/approvals';
+import { LiveDeckOverlay, useAttention } from '@/features/approvals';
 import {
   queryKeys,
   ShellStatus,
@@ -100,6 +100,8 @@ import {
   getWorkbenchState,
   parseSpaceKey,
   useActiveSpaceKey,
+  usePendingItemDetailId,
+  useSelectedItemId,
   useSpacesByKey,
   type SpaceKey,
   type SpacePaneKey,
@@ -1052,6 +1054,18 @@ export default function RootRoute() {
     }
   }, [activeSpaceBackgroundProcesses, handleStopBackgroundProcess]);
 
+  // 桥接历史会话流遗留的 selectedItemId / pendingItemDetailId 写入，统一归口至全局唯一 LiveDeckOverlay
+  const legacySelectedItemId = useSelectedItemId();
+  const legacyPendingItemId = usePendingItemDetailId();
+  useEffect(() => {
+    const targetId = legacyPendingItemId || legacySelectedItemId;
+    if (!targetId) return;
+    getOverlaysActions().openDeckItem(targetId);
+    const wbActions = getWorkbenchActions();
+    if (legacySelectedItemId) wbActions.selectItem(null);
+    if (legacyPendingItemId) wbActions.setPendingItemDetailId(null);
+  }, [legacyPendingItemId, legacySelectedItemId]);
+
   // 消费 store/overlays.ts 的强类型关闭当前焦点分屏激活非钉死标签请求（⌘W）
   const closeActiveTabRequestSeq = useCloseActiveTabRequestSeq();
   const lastHandledCloseTabSeqRef = useRef(closeActiveTabRequestSeq);
@@ -1365,6 +1379,7 @@ export default function RootRoute() {
       <NewWorkflowDialog />
       <ShortcutsDialog />
       <UsageDialog />
+      <LiveDeckOverlay />
       <NotificationHost />
     </>
   );

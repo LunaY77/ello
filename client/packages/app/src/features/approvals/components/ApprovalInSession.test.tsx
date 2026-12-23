@@ -8,7 +8,8 @@ import { ApprovalCallCard } from './ApprovalCallCard';
 
 import { SessionView } from '@/features/session';
 import type { InboxItem, WorkItemView } from '@/lib/api';
-import { getPrefsActions, getPrefsState } from '@/store/prefs';
+import { getOverlaysState, resetOverlaysState } from '@/store/overlays';
+import { getPrefsActions } from '@/store/prefs';
 import { getWorkbenchState, resetWorkbenchState } from '@/store/workbench';
 import { FakeBackend } from '@/testing/fake-backend';
 import { SEED_BOT_IDS } from '@/testing/fake-seed';
@@ -73,6 +74,7 @@ function open(backend: FakeBackend, sessionId: string) {
 describe('an asked call in the conversation (inbox cmd approval)', () => {
   beforeEach(() => {
     getPrefsActions().setLocale('zh-CN');
+    resetOverlaysState();
     resetWorkbenchState();
   });
 
@@ -228,7 +230,7 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
     });
   });
 
-  it('routes kind === choice in transcript to Scheme A InSessionDecisionCard, opens right panel item via detail button, and converges in place when resolved', async () => {
+  it('routes kind === choice in transcript to Scheme A InSessionDecisionCard, opens global Deck via deck button, and converges in place when resolved', async () => {
     const backend = new FakeBackend();
     const session = backend.addSession({ title: '决策路由测试' });
     const choiceItem: InboxItem = {
@@ -282,12 +284,9 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
     expect(screen.queryByTestId('needs-you-inline-prompt')).toBeNull();
     expect(screen.queryByTestId('needs-you-composer-dock-strip')).toBeNull();
 
-    // 右上角「打开详情 ↗」点击即打开右栏并选中关联 WorkItem（清空 selectedInboxId）
+    // 右上角「在一叠中打开 ↗」点击即唤起全局唯一一叠并定位关联 WorkItem（清空 selectedInboxId）
     await user.click(within(card).getByTestId('decision-card-open-deck'));
-    expect(getPrefsState().rightPanel.open).toBe(true);
-    expect(getWorkbenchState().activeTab).toBe('info');
-    expect(getWorkbenchState().inspectorTab).toBe('home');
-    expect(getWorkbenchState().selectedItemId).toBe('item-choice-42');
+    expect(getOverlaysState().deck?.itemId).toBe('item-choice-42');
     expect(getWorkbenchState().selectedInboxId).toBeNull();
 
     // Resolved choice converges to permanent single-line clickable record
@@ -479,14 +478,11 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
       ),
     ).toBe(true);
 
-    // 3. 点击右上角「打开详情 ↗」打开右栏并选中绑定的 WorkItem（绝不设置 selectedInboxId）
+    // 3. 点击右上角「在一叠中打开 ↗」唤起全局唯一一叠并定位绑定的 WorkItem（绝不设置 selectedInboxId）
     await user.click(
       within(decisionCard).getByTestId('decision-card-open-deck'),
     );
-    expect(getPrefsState().rightPanel.open).toBe(true);
-    expect(getWorkbenchState().activeTab).toBe('info');
-    expect(getWorkbenchState().inspectorTab).toBe('home');
-    expect(getWorkbenchState().selectedItemId).toBe('witem_01AUTO_ASK');
+    expect(getOverlaysState().deck?.itemId).toBe('witem_01AUTO_ASK');
     expect(getWorkbenchState().selectedInboxId).toBeNull();
 
     // 4. 在对话流内直接点选推荐选项，走真实 resolveInboxItem 提交并原位收敛为安静单行回执
@@ -532,12 +528,13 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
       ),
     ).toBe(true);
 
-    // 点击已答复单行仍可在右栏打开对应 WorkItem 详情回看决策记录
+    // 点击已答复单行仍可在全局一叠中打开对应 WorkItem 回看决策记录
     act(() => {
+      resetOverlaysState();
       resetWorkbenchState();
     });
     await user.click(resolvedRow);
-    expect(getWorkbenchState().selectedItemId).toBe('witem_01AUTO_ASK');
+    expect(getOverlaysState().deck?.itemId).toBe('witem_01AUTO_ASK');
     expect(getWorkbenchState().selectedInboxId).toBeNull();
   });
 
@@ -902,12 +899,11 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
       );
       expect(decisionCard).toHaveAttribute('data-highlighted', 'true');
 
-      // 点击非待决任务胶囊：打开右栏 ItemDetailView
+      // 点击非待决任务胶囊：唤起全局一叠定位关联工作项
       await user.click(
         within(tasksBar).getByTestId('session-task-pill-witem_bar_in_progress'),
       );
-      expect(getPrefsState().rightPanel.open).toBe(true);
-      expect(getWorkbenchState().selectedItemId).toBe('witem_bar_in_progress');
+      expect(getOverlaysState().deck?.itemId).toBe('witem_bar_in_progress');
       expect(getWorkbenchState().selectedInboxId).toBeNull();
 
       // 初始不显示滚离胶囊；当 IntersectionObserver 报告滚出视口时浮现于 Composer 上方，点击跳回高亮
@@ -997,8 +993,7 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
 
     await user.click(toggle);
     await user.click(await screen.findByText('旧提问 1'));
-    expect(getPrefsState().rightPanel.open).toBe(true);
-    expect(getWorkbenchState().selectedItemId).toBe('witem_sup_1');
+    expect(getOverlaysState().deck?.itemId).toBe('witem_sup_1');
     expect(getWorkbenchState().selectedInboxId).toBeNull();
   });
 
@@ -1467,7 +1462,7 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
     }
   });
 
-  it('P1-2: decouples upload failure from form submit retry and never writes duplicate attachment comments when retrying resolveInboxItem', async () => {
+  it('P1-2: decouples upload failure from form submit retry and submits attachments atomically via resolveInboxItem with Idempotency-Key reuse', async () => {
     const backend = new FakeBackend();
     const session = backend.addSession({ title: '附件上传隔离与幂等重试' });
     const workItemId = 'witem_att_retry_1';
@@ -1566,12 +1561,12 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
       ).toHaveTextContent('proof.png');
     });
 
-    // 3. 附件评论首次落盘遇 500 失败 -> 点重试复用同一批次 Idempotency-Key；
-    //    随后评论落盘成功但 resolveInboxItem 失败 -> 再点重试跳过已落盘附件，绝不重复写第二条附件评论
+    // 3. 原子附件提交：resolveInboxItem 携带 attachments[] 一次落盘（不拆双请求写 /comments），
+    //    首次遇 500 失败后点重试严格复用同一 Idempotency-Key 与同一 attachments[]，最终一次收敛
     backend.failNext(
       (req) =>
         req.method === 'POST' &&
-        req.path === `/v1/items/${workItemId}/comments`,
+        req.path === '/v1/inbox/inb_att_retry_1/resolve',
       { status: 500, code: 'A0001' },
     );
     await user.click(within(card).getByTestId('decision-option-ship'));
@@ -1580,48 +1575,26 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
         within(card).getByTestId('decision-submit-error'),
       ).toBeInTheDocument();
     });
-    const failedCommentReq = backend.requests.find(
-      (req) =>
-        req.method === 'POST' &&
-        req.path === `/v1/items/${workItemId}/comments`,
-    );
-    const firstBatchIdemKey =
-      failedCommentReq?.headers?.['idempotency-key'] ??
-      failedCommentReq?.headers?.['Idempotency-Key'];
-    expect(firstBatchIdemKey).toBeTruthy();
-
-    backend.failNext(
+    const firstResolveReq = backend.requests.find(
       (req) =>
         req.method === 'POST' &&
         req.path === '/v1/inbox/inb_att_retry_1/resolve',
-      { status: 500, code: 'A0001' },
     );
-    await user.click(within(card).getByTestId('decision-retry-btn'));
-    await waitFor(() => {
-      expect(
-        backend.requests.some(
-          (req) =>
-            req.method === 'POST' &&
-            req.path === '/v1/inbox/inb_att_retry_1/resolve',
-        ),
-      ).toBe(true);
-      expect(
-        within(card).getByTestId('decision-submit-error'),
-      ).toBeInTheDocument();
+    const firstIdemKey =
+      firstResolveReq?.headers?.['idempotency-key'] ??
+      firstResolveReq?.headers?.['Idempotency-Key'];
+    expect(firstIdemKey).toBeTruthy();
+    const firstBody = firstResolveReq?.body as
+      Record<string, unknown> | undefined;
+    expect(firstBody).toMatchObject({
+      kind: 'choice',
+      decision: 'selected',
+      selected_option_ids: ['ship'],
+      decided_via: 'app',
+      expected_revision: 1,
     });
-
-    const commentPostsBeforeResolveRetry = backend.requests.filter(
-      (req) =>
-        req.method === 'POST' &&
-        req.path === `/v1/items/${workItemId}/comments`,
-    );
-    // 重试失败的评论写入时严格复用同一 Idempotency-Key
-    expect(
-      commentPostsBeforeResolveRetry[1]?.headers?.['idempotency-key'] ??
-        commentPostsBeforeResolveRetry[1]?.headers?.['Idempotency-Key'],
-    ).toBe(firstBatchIdemKey);
-    // 工作项中仅实际写入 1 条附件评论
-    expect(backend.workItemComments[workItemId]).toHaveLength(1);
+    expect(Array.isArray(firstBody?.attachments)).toBe(true);
+    expect((firstBody?.attachments as string[]).length).toBe(1);
 
     await user.click(within(card).getByTestId('decision-retry-btn'));
     await waitFor(() => {
@@ -1630,16 +1603,27 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
       ).toBe('resolved');
     });
 
-    const commentPostsAfterRetry = backend.requests.filter(
+    const resolvePosts = backend.requests.filter(
       (req) =>
         req.method === 'POST' &&
-        req.path === `/v1/items/${workItemId}/comments`,
+        req.path === '/v1/inbox/inb_att_retry_1/resolve',
     );
-    // resolveInboxItem 重试阶段 0 次重复写评论，工作项评论总数保持 1 条
-    expect(commentPostsAfterRetry).toHaveLength(
-      commentPostsBeforeResolveRetry.length,
-    );
-    expect(backend.workItemComments[workItemId]).toHaveLength(1);
+    expect(resolvePosts).toHaveLength(2);
+    expect(
+      resolvePosts[1]?.headers?.['idempotency-key'] ??
+        resolvePosts[1]?.headers?.['Idempotency-Key'],
+    ).toBe(firstIdemKey);
+    const secondBody = resolvePosts[1]?.body as
+      Record<string, unknown> | undefined;
+    expect(secondBody?.attachments).toEqual(firstBody?.attachments);
+    // 原子单请求提交：全程 0 次额外 /comments 写入
+    expect(
+      backend.requests.filter(
+        (req) =>
+          req.method === 'POST' &&
+          req.path === `/v1/items/${workItemId}/comments`,
+      ),
+    ).toHaveLength(0);
   });
 
   it('P1-3: clears failed single-select option before free-text submission and isolates LiveDecisionCard state across approval.id changes', async () => {

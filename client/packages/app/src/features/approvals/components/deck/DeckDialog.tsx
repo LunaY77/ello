@@ -261,7 +261,7 @@ function ActivityLeadingGlyph({ entry }: { entry: DeckActivityEntry }) {
     return (
       <span
         aria-hidden
-        className="mt-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded-[4px] border border-[var(--deck-inset-border)] bg-paper-inset text-foreground"
+        className="mt-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded-[var(--radius-xs)] border border-[var(--deck-inset-border)] bg-paper-inset text-foreground"
       >
         <User className="size-2.5" strokeWidth={2.2} />
       </span>
@@ -271,7 +271,7 @@ function ActivityLeadingGlyph({ entry }: { entry: DeckActivityEntry }) {
     return (
       <span
         aria-hidden
-        className="mt-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded-[4px] bg-paper-inset text-muted-foreground"
+        className="mt-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded-[var(--radius-xs)] bg-paper-inset text-muted-foreground"
       >
         <GitPullRequest className="size-2.5" />
       </span>
@@ -281,7 +281,7 @@ function ActivityLeadingGlyph({ entry }: { entry: DeckActivityEntry }) {
     return (
       <span
         aria-hidden
-        className="mt-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded-[4px] bg-paper-inset text-muted-foreground"
+        className="mt-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded-[var(--radius-xs)] bg-paper-inset text-muted-foreground"
       >
         <GitFork className="size-2.5" />
       </span>
@@ -333,6 +333,12 @@ export interface DeckDialogProps {
   ) => void | Promise<void>;
   /** 在决策区追加草稿附件回调。 */
   onAddDecisionAttachment?: (itemId: string) => void;
+  /** 决策区附件上传中态（独立于表单提交，防误重入）。 */
+  decisionAttachmentsUploading?: boolean;
+  /** 决策区附件上传独立错误提示（严禁复用表单提交错误通道）。 */
+  decisionAttachmentError?: string | null;
+  /** 关闭决策区附件上传错误提示回调。 */
+  onDismissDecisionAttachmentError?: () => void;
   /** 非 `needs_you` 任务「接着说」提交回调（可选唤醒 Bot 继续推进，支持附件）。 */
   onFollowUpSubmit?: (
     itemId: string,
@@ -344,6 +350,14 @@ export interface DeckDialogProps {
   ) => void | Promise<void>;
   /** 非 `needs_you` 任务「接着说」追加附件回调。 */
   onAddFollowUpAttachment?: (itemId: string) => void;
+  /** 非 `needs_you` 任务「接着说」附件上传中态。 */
+  followUpAttachmentsUploading?: boolean;
+  /** 初始拉取工作项详情中（避免冷打开未缓存工作项时误闪「都处理完了」）。 */
+  loading?: boolean;
+  /** 工作项详情加载失败文案（配合 `onRetryLoad`）。 */
+  loadErrorMessage?: string | null;
+  /** 点击加载失败重试按钮回调。 */
+  onRetryLoad?: () => void;
   /** 右上角 `⋯` 菜单动作（改状态 / 强制完成 / 强制取消 / 转交 / 删除）。 */
   onOverflowAction?: (action: DeckOverflowAction) => void;
   /** 点击左栏或右栏相关文件 / PR / 链接 / Swarm / Honest Relay 芯片的回调。 */
@@ -394,8 +408,15 @@ export function DeckDialog({
   onDecisionSubmit,
   onDecisionRetry,
   onAddDecisionAttachment,
+  decisionAttachmentsUploading = false,
+  decisionAttachmentError = null,
+  onDismissDecisionAttachmentError,
   onFollowUpSubmit,
   onAddFollowUpAttachment,
+  followUpAttachmentsUploading = false,
+  loading = false,
+  loadErrorMessage = null,
+  onRetryLoad,
   onOverflowAction,
   onOpenAttachment,
   onOpenSwarmLink,
@@ -1030,11 +1051,102 @@ export function DeckDialog({
       data-testid="deck-close-btn"
       aria-label={closeLabel}
       onClick={onClose}
-      className="ello-press inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[7px] text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+      className="ello-press inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-sm)] text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
     >
       <X aria-hidden className="size-4" />
     </button>
   );
+
+  // 冷启动加载态 / 加载失败态（item === null 且正在拉取或报错，严禁误闪「都处理完了」）
+  if (!item && (loading || loadErrorMessage)) {
+    return (
+      <div
+        ref={stageRef}
+        data-bot-floor
+        data-testid="deck-backdrop"
+        style={botFloorStyle}
+        onMouseDown={(event) => {
+          if (event.target === event.currentTarget) {
+            onClose();
+          }
+        }}
+        className={cn(
+          'ello-deck-stage bg-[color-mix(in_srgb,var(--floor)_74%,var(--overlay))]',
+          stageContainerClass,
+          className,
+        )}
+      >
+        <div
+          ref={dialogRef}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby={titleId}
+          tabIndex={-1}
+          data-testid="deck-dialog"
+          data-deck-loading={loading ? 'true' : 'false'}
+          data-stack-depth="0"
+          onKeyDown={handleDialogKeyDown}
+          className="ello-deck-enter relative flex w-full max-w-[440px] flex-col items-center gap-4 overflow-hidden rounded-[var(--radius-deck)] border border-border bg-paper px-7 pt-4 pb-8 text-center shadow-[var(--paper-lift),var(--shadow-lg)] outline-none"
+        >
+          <div className="flex w-full justify-end">{closeButtonNode}</div>
+          {loading ? (
+            <>
+              <Loader2
+                aria-hidden
+                className="size-6 animate-spin text-muted-foreground"
+              />
+              <h2
+                id={titleId}
+                data-testid="deck-loading-title"
+                className="text-sm font-medium text-muted-foreground"
+              >
+                {pick({ zh: '正在加载任务详情…', en: 'Loading task details…' })}
+              </h2>
+            </>
+          ) : (
+            <>
+              <AlertCircle aria-hidden className="size-6 text-destructive" />
+              <h2
+                id={titleId}
+                data-testid="deck-load-error-title"
+                className="text-sm font-semibold text-foreground"
+              >
+                {pick({
+                  zh: '加载任务详情失败',
+                  en: 'Failed to load task details',
+                })}
+              </h2>
+              {loadErrorMessage && (
+                <p className="text-xs text-muted-foreground">
+                  {loadErrorMessage}
+                </p>
+              )}
+              <div className="flex items-center gap-2">
+                {onRetryLoad && (
+                  <button
+                    type="button"
+                    data-testid="deck-load-retry-btn"
+                    onClick={onRetryLoad}
+                    className="ello-press inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-[var(--radius-md)] border border-[var(--deck-inset-border)] bg-paper px-3 text-xs font-medium text-foreground transition-colors hover:bg-paper-inset focus-visible:outline-2 focus-visible:outline-ring"
+                  >
+                    <RotateCcw aria-hidden className="size-3.5" />
+                    <span>{pick({ zh: '重试', en: 'Retry' })}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="ello-press inline-flex h-8 cursor-pointer items-center rounded-[var(--radius-md)] bg-primary px-3 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-ring"
+                >
+                  {pick({ zh: '关闭', en: 'Close' })}
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   // 队列清空完成态（item === null）
   if (!item) {
@@ -1079,7 +1191,7 @@ export function DeckDialog({
           <h2
             id={titleId}
             data-testid="deck-all-caught-up-title"
-            className="text-[16px] font-semibold tracking-[-0.01em] text-foreground"
+            className="text-lg font-semibold tracking-[-0.01em] text-foreground"
           >
             {pick({ zh: '都处理完了', en: 'All caught up' })}
           </h2>
@@ -1089,7 +1201,7 @@ export function DeckDialog({
             type="button"
             data-testid="deck-empty-close-btn"
             onClick={onClose}
-            className="ello-press inline-flex h-9 min-w-[120px] cursor-pointer items-center justify-center rounded-[9px] bg-primary px-4 text-[13px] font-medium text-primary-foreground transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-ring"
+            className="ello-press inline-flex h-9 min-w-[120px] cursor-pointer items-center justify-center rounded-[var(--radius-md)] bg-primary px-4 text-sm font-medium text-primary-foreground transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-ring"
           >
             {pick({ zh: '关闭', en: 'Close' })}
           </button>
@@ -1102,7 +1214,8 @@ export function DeckDialog({
   const statusLabel = formatDeckStatusLabel(item.status, locale);
   const statusVisuals = getStatusVisuals(item.status);
   const showQuestionBlock =
-    item.status === 'needs_you' && Boolean(item.question) && !answered;
+    Boolean(item.question) &&
+    (isConflictResolved || (item.status === 'needs_you' && !answered));
   const remainingCount = remainingNeedsYouCount ?? 0;
   const hasSubtasks = Boolean(item.subtasks && item.subtasks.length > 0);
   const hasDependencies = Boolean(
@@ -1122,7 +1235,8 @@ export function DeckDialog({
   const canSendFollowUp =
     (currentDraft.followUpText.trim().length > 0 ||
       currentDraft.followUpAttachments.length > 0) &&
-    !currentFollowUpSubmitting;
+    !currentFollowUpSubmitting &&
+    !followUpAttachmentsUploading;
 
   const showQueueCounter =
     queueIndex !== undefined &&
@@ -1206,14 +1320,14 @@ export function DeckDialog({
                 />
                 <span
                   data-testid="deck-bot-name"
-                  className="min-w-0 truncate text-[13px] font-medium text-foreground"
+                  className="min-w-0 truncate text-sm font-medium text-foreground"
                 >
                   {botPureName}
                 </span>
                 <span
                   data-testid="deck-item-status"
                   className={cn(
-                    'inline-flex shrink-0 items-center gap-1.5 text-[12px] font-medium whitespace-nowrap',
+                    'inline-flex shrink-0 items-center gap-1.5 text-xs font-medium whitespace-nowrap',
                     statusVisuals.textClass,
                   )}
                 >
@@ -1231,7 +1345,7 @@ export function DeckDialog({
                   <span
                     data-testid="deck-wait-label"
                     className={cn(
-                      'shrink-0 text-[12px] whitespace-nowrap tabular-nums',
+                      'shrink-0 text-xs whitespace-nowrap tabular-nums',
                       item.status === 'needs_you'
                         ? 'text-warning'
                         : 'text-muted-foreground',
@@ -1245,7 +1359,7 @@ export function DeckDialog({
                   {showQueueCounter && (
                     <span
                       data-testid="deck-queue-counter"
-                      className="inline-flex h-5 items-center rounded-[5px] bg-paper-inset px-1.5 font-mono text-[11px] font-medium text-muted-foreground tabular-nums"
+                      className="inline-flex h-5 items-center rounded-[var(--radius-xs)] bg-paper-inset px-1.5 font-mono text-2xs font-medium text-muted-foreground tabular-nums"
                     >
                       {queueIndex} / {queueTotal}
                     </span>
@@ -1309,14 +1423,14 @@ export function DeckDialog({
                   <h2
                     id={titleId}
                     data-testid="deck-item-title"
-                    className="text-[15px] leading-[1.35] font-semibold tracking-[-0.01em] [overflow-wrap:anywhere] break-words text-foreground"
+                    className="text-base leading-[1.35] font-semibold tracking-[-0.01em] [overflow-wrap:anywhere] break-words text-foreground"
                   >
                     {item.title}
                   </h2>
                   {item.doneMeans && (
                     <p
                       data-testid="deck-done-means"
-                      className="text-[12.5px] leading-[1.45] [overflow-wrap:anywhere] break-words text-muted-foreground"
+                      className="text-xs leading-[1.45] [overflow-wrap:anywhere] break-words text-muted-foreground"
                     >
                       {item.doneMeans}
                     </p>
@@ -1331,7 +1445,7 @@ export function DeckDialog({
                   >
                     {hasSubtasks && item.subtasks && (
                       <div className="flex min-w-0 flex-col gap-0.5">
-                        <div className="text-[11px] font-medium text-muted-foreground">
+                        <div className="text-2xs font-medium text-muted-foreground">
                           {pick({ zh: '子任务', en: 'Subtasks' })}
                         </div>
                         <div className="flex min-w-0 flex-col gap-0.5">
@@ -1348,14 +1462,14 @@ export function DeckDialog({
                                 onClick={() => {
                                   onSelectItem?.(targetId);
                                 }}
-                                className="ello-press-subtle flex min-h-[26px] w-full min-w-0 cursor-pointer items-center gap-2 rounded-[7px] px-1.5 py-0.5 text-left text-[12.5px] text-foreground transition-colors hover:bg-paper-inset focus-visible:outline-2 focus-visible:outline-ring"
+                                className="ello-press-subtle flex min-h-[26px] w-full min-w-0 cursor-pointer items-center gap-2 rounded-[var(--radius-sm)] px-1.5 py-0.5 text-left text-xs text-foreground transition-colors hover:bg-paper-inset focus-visible:outline-2 focus-visible:outline-ring"
                               >
                                 <DeckItemStatusIcon status={sub.status} />
                                 <span className="min-w-0 flex-1 [overflow-wrap:anywhere] break-words">
                                   {sub.title}
                                 </span>
                                 {ownerPure && (
-                                  <span className="shrink-0 text-[11px] text-muted-foreground">
+                                  <span className="shrink-0 text-2xs text-muted-foreground">
                                     {ownerPure}
                                   </span>
                                 )}
@@ -1372,7 +1486,7 @@ export function DeckDialog({
 
                     {hasDependencies && item.dependencies && (
                       <div className="flex min-w-0 flex-col gap-0.5">
-                        <div className="text-[11px] font-medium text-muted-foreground">
+                        <div className="text-2xs font-medium text-muted-foreground">
                           {pick({ zh: '依赖', en: 'Dependencies' })}
                         </div>
                         <div className="flex min-w-0 flex-col gap-0.5">
@@ -1390,10 +1504,10 @@ export function DeckDialog({
                                 onClick={() => {
                                   onSelectItem?.(targetId);
                                 }}
-                                className="ello-press-subtle flex min-h-[26px] w-full min-w-0 cursor-pointer items-center gap-2 rounded-[7px] px-1.5 py-0.5 text-left text-[12.5px] text-foreground transition-colors hover:bg-paper-inset focus-visible:outline-2 focus-visible:outline-ring"
+                                className="ello-press-subtle flex min-h-[26px] w-full min-w-0 cursor-pointer items-center gap-2 rounded-[var(--radius-sm)] px-1.5 py-0.5 text-left text-xs text-foreground transition-colors hover:bg-paper-inset focus-visible:outline-2 focus-visible:outline-ring"
                               >
                                 <DeckItemStatusIcon status={dep.status} />
-                                <span className="shrink-0 rounded-[4px] bg-paper-inset px-1.5 py-0.5 text-[10.5px] font-medium text-muted-foreground">
+                                <span className="shrink-0 rounded-[var(--radius-xs)] bg-paper-inset px-1.5 py-0.5 text-2xs font-medium text-muted-foreground">
                                   {relationLabel}
                                 </span>
                                 <span className="min-w-0 flex-1 [overflow-wrap:anywhere] break-words">
@@ -1429,7 +1543,7 @@ export function DeckDialog({
                         onClick={() => {
                           onOpenAttachment?.(att);
                         }}
-                        className="ello-press-subtle inline-flex h-[22px] max-w-full cursor-pointer items-center gap-1.5 rounded-[6px] border border-[var(--deck-inset-border)] bg-paper-inset px-2 text-[11.5px] text-foreground transition-colors hover:bg-foreground/[0.06] focus-visible:outline-2 focus-visible:outline-ring"
+                        className="ello-press-subtle inline-flex h-[22px] max-w-full cursor-pointer items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--deck-inset-border)] bg-paper-inset px-2 text-2xs text-foreground transition-colors hover:bg-foreground/[0.06] focus-visible:outline-2 focus-visible:outline-ring"
                       >
                         <DeckAttachmentIcon kind={att.kind} />
                         <span className="min-w-0 truncate">{att.name}</span>
@@ -1439,7 +1553,7 @@ export function DeckDialog({
                           </span>
                         )}
                         {att.statusLabel && (
-                          <span className="shrink-0 text-[11px] font-medium text-muted-foreground">
+                          <span className="shrink-0 text-2xs font-medium text-muted-foreground">
                             {att.statusLabel}
                           </span>
                         )}
@@ -1465,7 +1579,7 @@ export function DeckDialog({
                               onSelectItem?.(link.targetItemId);
                             }
                           }}
-                          className="ello-press-subtle inline-flex h-[22px] max-w-full cursor-pointer items-center gap-1.5 rounded-[6px] border border-[var(--deck-inset-border)] bg-paper-inset px-2 text-[11.5px] text-foreground transition-colors hover:bg-foreground/[0.06] focus-visible:outline-2 focus-visible:outline-ring"
+                          className="ello-press-subtle inline-flex h-[22px] max-w-full cursor-pointer items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--deck-inset-border)] bg-paper-inset px-2 text-2xs text-foreground transition-colors hover:bg-foreground/[0.06] focus-visible:outline-2 focus-visible:outline-ring"
                         >
                           <span
                             aria-hidden
@@ -1503,7 +1617,7 @@ export function DeckDialog({
                         onClick={() => {
                           setActivitiesExpanded((prev) => !prev);
                         }}
-                        className="ello-press-subtle mb-0.5 inline-flex h-[24px] w-fit cursor-pointer items-center gap-1.5 rounded-[6px] border border-[var(--deck-inset-border)] bg-paper-inset px-2 text-[11.5px] font-medium text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                        className="ello-press-subtle mb-0.5 inline-flex h-[24px] w-fit cursor-pointer items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--deck-inset-border)] bg-paper-inset px-2 text-2xs font-medium text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
                       >
                         {activitiesExpanded ? (
                           <ChevronUp aria-hidden className="size-3 shrink-0" />
@@ -1540,15 +1654,15 @@ export function DeckDialog({
                       const rowContent = (
                         <>
                           <ActivityLeadingGlyph entry={entry} />
-                          <span className="min-w-0 flex-1 text-[12.5px] leading-[1.46] [overflow-wrap:anywhere] break-words text-foreground">
+                          <span className="min-w-0 flex-1 text-xs leading-[1.46] [overflow-wrap:anywhere] break-words text-foreground">
                             {entry.metaBadge && (
-                              <span className="mr-1.5 inline-flex h-[18px] items-center rounded-[4px] bg-paper-inset px-1.5 align-middle text-[10.5px] font-medium text-muted-foreground">
+                              <span className="mr-1.5 inline-flex h-[18px] items-center rounded-[var(--radius-xs)] bg-paper-inset px-1.5 align-middle text-2xs font-medium text-muted-foreground">
                                 {entry.metaBadge}
                               </span>
                             )}
                             {entry.text}
                           </span>
-                          <time className="shrink-0 font-mono text-[11px] whitespace-nowrap text-muted-foreground tabular-nums">
+                          <time className="shrink-0 font-mono text-2xs whitespace-nowrap text-muted-foreground tabular-nums">
                             {entry.timestampLabel}
                           </time>
                         </>
@@ -1572,7 +1686,7 @@ export function DeckDialog({
                                 nonce: (prev?.nonce ?? 0) + 1,
                               }));
                             }}
-                            className="ello-press-subtle -mx-1.5 flex w-[calc(100%+12px)] min-w-0 cursor-pointer items-start gap-2 rounded-[8px] px-1.5 py-1 text-left transition-colors hover:bg-paper-inset focus-visible:outline-2 focus-visible:outline-ring"
+                            className="ello-press-subtle -mx-1.5 flex w-[calc(100%+12px)] min-w-0 cursor-pointer items-start gap-2 rounded-[var(--radius-md)] px-1.5 py-1 text-left transition-colors hover:bg-paper-inset focus-visible:outline-2 focus-visible:outline-ring"
                           >
                             {rowContent}
                           </button>
@@ -1621,7 +1735,7 @@ export function DeckDialog({
                       isConflictResolved ? 'true' : 'false'
                     }
                     className={cn(
-                      'ello-deck-decision-zone flex min-h-0 flex-1 flex-col overflow-hidden rounded-[12px] border bg-paper p-2.5',
+                      'ello-deck-decision-zone flex min-h-0 flex-1 flex-col overflow-hidden rounded-[var(--radius-xl)] border bg-paper p-2.5',
                       isConflictResolved
                         ? 'border-border'
                         : 'border-[color-mix(in_srgb,var(--warning-dot)_38%,var(--border))] dark:border-[color-mix(in_srgb,var(--warning-dot)_34%,var(--border))]',
@@ -1629,7 +1743,7 @@ export function DeckDialog({
                   >
                     <div
                       data-testid="deck-question-prompt"
-                      className="mb-2 shrink-0 text-[13.5px] leading-[1.4] font-semibold [overflow-wrap:anywhere] break-words text-foreground"
+                      className="mb-2 shrink-0 text-sm leading-[1.4] font-semibold [overflow-wrap:anywhere] break-words text-foreground"
                     >
                       {item.question.prompt}
                     </div>
@@ -1663,6 +1777,11 @@ export function DeckDialog({
                             }
                           : undefined
                       }
+                      attachmentsUploading={decisionAttachmentsUploading}
+                      attachmentError={decisionAttachmentError}
+                      onDismissAttachmentError={
+                        onDismissDecisionAttachmentError
+                      }
                       onRemoveDraftAttachment={(attId) => {
                         updateCurrentDraft({
                           attachments: currentDraft.attachments.filter(
@@ -1692,7 +1811,7 @@ export function DeckDialog({
                     {answered && item.question?.resolvedAnswer && (
                       <div
                         data-testid="deck-answered-receipt"
-                        className="ello-enter-morph flex min-w-0 items-center gap-2 rounded-[9px] border border-[var(--deck-inset-border)] bg-paper-inset px-3 py-2 text-[12.5px] text-muted-foreground"
+                        className="ello-enter-morph flex min-w-0 items-center gap-2 rounded-[var(--radius-md)] border border-[var(--deck-inset-border)] bg-paper-inset px-3 py-2 text-xs text-muted-foreground"
                       >
                         <Check
                           aria-hidden
@@ -1712,7 +1831,7 @@ export function DeckDialog({
                       <div
                         role="alert"
                         data-testid="deck-followup-error"
-                        className="flex min-w-0 items-center gap-2 rounded-[8px] border border-[var(--deck-inset-border)] bg-paper-inset px-2.5 py-1.5 text-[12px]"
+                        className="flex min-w-0 items-center gap-2 rounded-[var(--radius-md)] border border-[var(--deck-inset-border)] bg-paper-inset px-2.5 py-1.5 text-xs"
                       >
                         <AlertCircle
                           aria-hidden
@@ -1728,7 +1847,7 @@ export function DeckDialog({
                           onClick={() => {
                             void handleFollowUpSubmitInternal();
                           }}
-                          className="ello-press inline-flex h-[24px] shrink-0 cursor-pointer items-center gap-1 rounded-[6px] border border-[var(--deck-inset-border)] bg-paper px-2 text-[11.5px] font-medium text-foreground transition-colors hover:bg-foreground/[0.045] focus-visible:outline-2 focus-visible:outline-ring"
+                          className="ello-press inline-flex h-[24px] shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--deck-inset-border)] bg-paper px-2 text-2xs font-medium text-foreground transition-colors hover:bg-foreground/[0.045] focus-visible:outline-2 focus-visible:outline-ring"
                         >
                           <RotateCcw aria-hidden className="size-3 shrink-0" />
                           <span>{pick({ zh: '重试', en: 'Retry' })}</span>
@@ -1736,7 +1855,7 @@ export function DeckDialog({
                       </div>
                     )}
 
-                    <div className="flex min-w-0 flex-col gap-1.5 rounded-[10px] border border-[var(--deck-inset-border)] bg-paper-inset px-2.5 py-2">
+                    <div className="flex min-w-0 flex-col gap-1.5 rounded-[var(--radius-lg)] border border-[var(--deck-inset-border)] bg-paper-inset px-2.5 py-2">
                       {currentDraft.followUpAttachments.length > 0 && (
                         <div
                           data-testid="deck-followup-attachments"
@@ -1745,7 +1864,7 @@ export function DeckDialog({
                           {currentDraft.followUpAttachments.map((att) => (
                             <span
                               key={att.id}
-                              className="ello-enter-chip inline-flex h-[22px] max-w-full items-center gap-1 rounded-[5px] border border-[var(--deck-inset-border)] bg-paper pr-1 pl-1.5 text-[11px] text-foreground"
+                              className="ello-enter-chip inline-flex h-[22px] max-w-full items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--deck-inset-border)] bg-paper pr-1 pl-1.5 text-2xs text-foreground"
                             >
                               <FileText
                                 aria-hidden
@@ -1768,7 +1887,7 @@ export function DeckDialog({
                                       ),
                                   });
                                 }}
-                                className="inline-flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-[3px] text-muted-foreground hover:bg-foreground/[0.08] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                                className="inline-flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-xs)] text-muted-foreground hover:bg-foreground/[0.08] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
                               >
                                 <X aria-hidden className="size-2.5" />
                               </button>
@@ -1797,7 +1916,7 @@ export function DeckDialog({
                             });
                           }}
                           onKeyDown={handleFollowUpKeyDown}
-                          className="min-w-0 flex-1 bg-transparent text-[12.5px] text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-0 disabled:opacity-60"
+                          className="min-w-0 flex-1 bg-transparent text-xs text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-0 disabled:opacity-60"
                         />
 
                         <button
@@ -1819,7 +1938,7 @@ export function DeckDialog({
                             setFollowUpWakeBot((prev) => !prev);
                           }}
                           className={cn(
-                            'ello-press-subtle inline-flex h-[24px] shrink-0 cursor-pointer items-center gap-1 rounded-[5px] border px-1.5 text-[11px] font-medium whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-ring',
+                            'ello-press-subtle inline-flex h-[24px] shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-xs)] border px-1.5 text-2xs font-medium whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-ring',
                             followUpWakeBot
                               ? 'border-[var(--deck-inset-border)] bg-paper text-foreground'
                               : 'border-transparent bg-transparent text-muted-foreground hover:text-foreground',
@@ -1840,7 +1959,10 @@ export function DeckDialog({
                         {onAddFollowUpAttachment && (
                           <button
                             type="button"
-                            disabled={currentFollowUpSubmitting}
+                            disabled={
+                              currentFollowUpSubmitting ||
+                              followUpAttachmentsUploading
+                            }
                             data-testid="deck-followup-add-attachment-btn"
                             aria-label={pick({
                               zh: '添加附件',
@@ -1849,7 +1971,7 @@ export function DeckDialog({
                             onClick={() => {
                               onAddFollowUpAttachment(item.id);
                             }}
-                            className="ello-press inline-flex size-[26px] shrink-0 cursor-pointer items-center justify-center rounded-[6px] text-muted-foreground transition-colors hover:bg-paper hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-45"
+                            className="ello-press inline-flex size-[26px] shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-sm)] text-muted-foreground transition-colors hover:bg-paper hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-45"
                           >
                             <Paperclip aria-hidden className="size-3.5" />
                           </button>
@@ -1864,7 +1986,7 @@ export function DeckDialog({
                             void handleFollowUpSubmitInternal();
                           }}
                           className={cn(
-                            'ello-press inline-flex size-[26px] shrink-0 cursor-pointer items-center justify-center rounded-[6px] transition-colors focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed',
+                            'ello-press inline-flex size-[26px] shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-sm)] transition-colors focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed',
                             canSendFollowUp
                               ? 'bg-primary text-primary-foreground hover:opacity-90'
                               : 'bg-paper text-muted-foreground opacity-65',
@@ -1910,7 +2032,7 @@ export function DeckDialog({
                           onSelectItem?.(nextItemPreview.id);
                         }
                       }}
-                      className="ello-press inline-flex h-[38px] w-full min-w-0 cursor-pointer items-center justify-center gap-2 rounded-[10px] bg-primary px-3.5 text-[13px] font-medium text-primary-foreground transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-ring"
+                      className="ello-press inline-flex h-[38px] w-full min-w-0 cursor-pointer items-center justify-center gap-2 rounded-[var(--radius-lg)] bg-primary px-3.5 text-sm font-medium text-primary-foreground transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-ring"
                     >
                       <span className="min-w-0 truncate">
                         {pick({
@@ -1923,9 +2045,9 @@ export function DeckDialog({
                   ) : (
                     <div
                       data-testid="deck-all-caught-up-bar"
-                      className="ello-enter-morph flex items-center justify-between gap-3 rounded-[10px] border border-[var(--deck-inset-border)] bg-paper-inset px-3.5 py-2"
+                      className="ello-enter-morph flex items-center justify-between gap-3 rounded-[var(--radius-lg)] border border-[var(--deck-inset-border)] bg-paper-inset px-3.5 py-2"
                     >
-                      <span className="inline-flex items-center gap-1.5 text-[13px] font-medium text-foreground">
+                      <span className="inline-flex items-center gap-1.5 text-sm font-medium text-foreground">
                         <Check
                           aria-hidden
                           className="size-4 shrink-0 text-success"
@@ -1940,7 +2062,7 @@ export function DeckDialog({
                         type="button"
                         data-testid="deck-done-close-btn"
                         onClick={onClose}
-                        className="ello-press inline-flex h-7 shrink-0 cursor-pointer items-center rounded-[7px] bg-primary px-3 text-[12px] font-medium text-primary-foreground transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-ring"
+                        className="ello-press inline-flex h-7 shrink-0 cursor-pointer items-center rounded-[var(--radius-sm)] bg-primary px-3 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-ring"
                       >
                         {pick({ zh: '关闭', en: 'Close' })}
                       </button>
@@ -1957,7 +2079,7 @@ export function DeckDialog({
                         onSelectItem?.(nextItemPreview.id);
                       }
                     }}
-                    className="ello-press-subtle inline-flex h-8 w-full cursor-pointer items-center justify-center rounded-[8px] text-[12px] font-medium text-muted-foreground transition-colors hover:bg-paper-inset hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                    className="ello-press-subtle inline-flex h-8 w-full cursor-pointer items-center justify-center rounded-[var(--radius-md)] text-xs font-medium text-muted-foreground transition-colors hover:bg-paper-inset hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
                   >
                     {pick({
                       zh: `先看下一件（还有 ${remainingCount} 件）`,

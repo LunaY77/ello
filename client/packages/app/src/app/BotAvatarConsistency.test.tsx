@@ -4,8 +4,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { resolveBotAvatarWithFallback } from '@/components/bot-avatar';
 import { SpaceTabBar } from '@/components/layouts/SpaceTabBar';
 import {
-  BotMultiSelectBar,
-  WorkItemRow,
+  MissionControlFilterBar,
+  MissionControlRow,
   type MissionControlRowEntry,
 } from '@/features/mission-control';
 import { SessionHeader } from '@/features/session';
@@ -34,7 +34,7 @@ function findDivergentBotIdentity(): { botId: string; name: string } {
 }
 
 describe('Cross-surface BotAvatar fallback consistency (botId propagation)', () => {
-  it('resolves identical fallback avatar across BotRow, SpaceTabBar, SessionHeader, BotMultiSelectBar, and WorkItemRow when avatar_ref is null', async () => {
+  it('resolves identical fallback avatar across BotRow, SpaceTabBar, SessionHeader, MissionControlFilterBar, and MissionControlRow when avatar_ref is null', async () => {
     const { botId, name } = findDivergentBotIdentity();
     const expectedSrc = resolveBotAvatarWithFallback(null, botId);
     const nameOnlySrc = resolveBotAvatarWithFallback(null, name);
@@ -194,9 +194,10 @@ describe('Cross-surface BotAvatar fallback consistency (botId propagation)', () 
     });
     headerView.unmount();
 
-    // 4. MissionControl BotMultiSelectBar active bot pill
+    // 4. MissionControl MissionControlFilterBar active bot pill
     const barView = renderWithProviders(
-      <BotMultiSelectBar
+      <MissionControlFilterBar
+        activeRootCount={1}
         bots={[bot]}
         allItems={[workItem]}
         selectedBotIds={[bot.id]}
@@ -204,6 +205,10 @@ describe('Cross-surface BotAvatar fallback consistency (botId propagation)', () 
         onClearBots={vi.fn()}
         pickerOpen={false}
         onPickerOpenChange={vi.fn()}
+        searchText=""
+        onSearchChange={vi.fn()}
+        scope="active"
+        onScopeChange={vi.fn()}
       />,
       { shell: createTestShell(backend) },
     );
@@ -216,15 +221,15 @@ describe('Cross-surface BotAvatar fallback consistency (botId propagation)', () 
     }
     barView.unmount();
 
-    // 5. MissionControl WorkItemRow owner avatar
+    // 5. MissionControl MissionControlRow owner avatar
     const rowView = renderWithProviders(
-      <WorkItemRow
+      <MissionControlRow
         entry={rowEntry}
         ownerBot={bot}
         isSelected={false}
-        hasSpotlightFocus={false}
         isExpanded={false}
         hasChildren={false}
+        showBottomDivider={false}
         onSelect={vi.fn()}
         onToggleExpand={vi.fn()}
       />,
