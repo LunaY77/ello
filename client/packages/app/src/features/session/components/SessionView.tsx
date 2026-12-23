@@ -26,7 +26,11 @@ import {
   getSideChatState,
   useSideChatStore,
 } from './transcript/side-chat-store';
-import { Transcript, type TranscriptJumpHandle } from './transcript/Transcript';
+import {
+  Transcript,
+  type PendingDecisionVisibility,
+  type TranscriptJumpHandle,
+} from './transcript/Transcript';
 import {
   countDiscardedAfter,
   detectFileChangesAfter,
@@ -50,10 +54,13 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import {
-  extractChoiceQuestionTitle,
+  ScrolledAwayDecisionPill,
+  SessionTasksBar,
   extractLinkedWorkItemId,
+  openWorkItemDetailInSidebar,
   resolveChoiceSemanticState,
-  type DockedNeedsYouItem,
+  type SessionTaskEntry,
+  type SessionTaskStatus,
 } from '@/features/approvals';
 import {
   ConnectionBanner,
@@ -66,10 +73,17 @@ import {
   useProjects,
   useSession,
   useShell,
+  useWorkItemRealtimeSync,
+  useWorkItems,
 } from '@/features/connection';
 import { useDelayed } from '@/hooks/use-delayed';
 import { useI18n } from '@/hooks/use-i18n';
-import type { MemoryTidyRun, Session, SessionBranchGroup } from '@/lib/api';
+import type {
+  MemoryTidyRun,
+  Session,
+  SessionBranchGroup,
+  WorkItemView,
+} from '@/lib/api';
 import { harnessText } from '@/lib/delegation';
 import { describeError } from '@/lib/errors';
 import { navigate } from '@/lib/navigation';
@@ -88,10 +102,37 @@ import {
   useWorkbenchActions,
 } from '@/store/workbench';
 import { cn } from '@/utils/cn';
+import { formatCompactAge } from '@/utils/format';
 
 const NO_MERGED = [] as const;
 const NO_PROMOTED = [] as const;
 const NO_OUTBOX = [] as const;
+
+const EMPTY_PENDING_DECISION_VISIBILITY: PendingDecisionVisibility = {
+  pendingCount: 0,
+  scrolledAway: false,
+  latestApprovalId: null,
+};
+
+function matchesSessionWorkItem(
+  item: WorkItemView,
+  sessionId: string,
+): boolean {
+  return item.session_id === sessionId || item.source?.session_id === sessionId;
+}
+
+function toSessionTaskStatus(item: WorkItemView): SessionTaskStatus {
+  if (item.status === 'done' || item.status === 'cancelled') {
+    return item.status;
+  }
+  if (item.status === 'needs_you' || item.pending_inbox_count > 0) {
+    return 'needs_you';
+  }
+  if (item.status === 'in_progress') {
+    return 'in_progress';
+  }
+  return 'waiting';
+}
 
 function mapServerTidyRun(run: MemoryTidyRun): TranscriptMemoryTidyRun {
   return {
@@ -359,15 +400,49 @@ function SessionPane({
       session.active_run.status === 'waiting_for_peer' ||
       session.active_run.status === 'queued');
 
-  const pendingInboxForDock = useInbox(
+  useWorkItemRealtimeSync();
+  const workItemsQuery = useWorkItems(
+    { limit: 100 },
+    transcript.status === 'ready',
+  );
+  const pendingInboxQuery = useInbox(
     { state: 'pending', limit: 100 },
-    isRunningIndicator && transcript.status === 'ready',
+    transcript.status === 'ready',
   );
 
-  const dockedNeedsYouItems = useMemo<DockedNeedsYouItem[]>(() => {
-    if (!isRunningIndicator) return [];
-    const items: DockedNeedsYouItem[] = [];
-    for (const entry of pendingInboxForDock.items) {
+  const sessionWorkItems = useMemo(
+    () =>
+      workItemsQuery.items.filter((item) =>
+        matchesSessionWorkItem(item, sessionId),
+      ),
+    [sessionId, workItemsQuery.items],
+  );
+
+  const workItemsById = useMemo(() => {
+    const map = new Map<string, WorkItemView>();
+    for (const item of workItemsQuery.items) {
+      map.set(item.id, item);
+    }
+    return map;
+  }, [workItemsQuery.items]);
+
+  const sessionTasks = useMemo<SessionTaskEntry[]>(
+    () =>
+      sessionWorkItems.map((item) => ({
+        id: item.id,
+        title: item.title,
+        status: toSessionTaskStatus(item),
+        ageLabel:
+          formatCompactAge(
+            item.waiting_since ?? (item.updated_at || item.created_at),
+          ) || undefined,
+      })),
+    [sessionWorkItems],
+  );
+
+  const pendingChoiceApprovalIdByTaskId = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const entry of pendingInboxQuery.items) {
       if (
         entry.session_id !== sessionId ||
         entry.kind !== 'choice' ||
@@ -375,15 +450,39 @@ function SessionPane({
       ) {
         continue;
       }
-      const payload = entry.payload as Record<string, unknown>;
-      items.push({
-        id: entry.id,
-        itemId: extractLinkedWorkItemId(payload),
-        title: extractChoiceQuestionTitle(entry),
-      });
+      const linkedId = extractLinkedWorkItemId(entry.payload);
+      if (linkedId) {
+        map.set(linkedId, entry.id);
+      }
+      for (const wi of sessionWorkItems) {
+        if (wi.pending_inbox_ids.includes(entry.id)) {
+          map.set(wi.id, entry.id);
+        }
+      }
     }
-    return items;
-  }, [isRunningIndicator, pendingInboxForDock.items, sessionId]);
+    return map;
+  }, [pendingInboxQuery.items, sessionId, sessionWorkItems]);
+
+  const [pendingDecisionVisibility, setPendingDecisionVisibility] =
+    useState<PendingDecisionVisibility>(EMPTY_PENDING_DECISION_VISIBILITY);
+
+  useEffect(() => {
+    setPendingDecisionVisibility(EMPTY_PENDING_DECISION_VISIBILITY);
+  }, [sessionId]);
+
+  const handleSelectSessionTask = useCallback(
+    (task: SessionTaskEntry) => {
+      if (task.status === 'needs_you') {
+        const targetApprovalId = pendingChoiceApprovalIdByTaskId.get(task.id);
+        if (targetApprovalId && jumpHandleRef.current) {
+          jumpHandleRef.current.jumpToApproval(targetApprovalId);
+          return;
+        }
+      }
+      openWorkItemDetailInSidebar(task.id, null);
+    },
+    [pendingChoiceApprovalIdByTaskId],
+  );
 
   const markReadStateRef = useRef<{
     sessionId: string;
@@ -1053,6 +1152,11 @@ function SessionPane({
         />
       )}
 
+      <SessionTasksBar
+        tasks={sessionTasks}
+        onSelectTask={handleSelectSessionTask}
+      />
+
       <Transcript
         sessionId={sessionId}
         transcript={transcript}
@@ -1075,7 +1179,8 @@ function SessionPane({
         onSelectBranch={handleSelectBranch}
         jumpHandleRef={jumpHandleRef}
         worktreeId={effectiveWorktreeId}
-        dockPendingChoices={isRunningIndicator}
+        workItemsById={workItemsById}
+        onPendingDecisionVisibilityChange={setPendingDecisionVisibility}
         emptyState={
           showOwnerPicker && ctx.bot ? (
             <EmptySessionOwnerPicker
@@ -1114,12 +1219,31 @@ function SessionPane({
         />
       )}
 
+      {pendingDecisionVisibility.scrolledAway &&
+        pendingDecisionVisibility.pendingCount > 0 && (
+          <div
+            data-testid="session-scrolled-away-pill-slot"
+            className="mx-auto flex w-full max-w-[calc(720rem/14+72rem/14)] shrink-0 justify-center px-9 pb-2 @max-[440px]:px-3 @max-[401px]:px-2"
+          >
+            <ScrolledAwayDecisionPill
+              count={pendingDecisionVisibility.pendingCount}
+              visible
+              onJump={() => {
+                if (pendingDecisionVisibility.latestApprovalId) {
+                  jumpHandleRef.current?.jumpToApproval(
+                    pendingDecisionVisibility.latestApprovalId,
+                  );
+                }
+              }}
+            />
+          </div>
+        )}
+
       <Composer
         sessionId={sessionId}
         history={history}
         running={running}
         isSplitPane={isSplitPane}
-        dockedNeedsYouItems={dockedNeedsYouItems}
         editingBanner={
           editingTurn
             ? {

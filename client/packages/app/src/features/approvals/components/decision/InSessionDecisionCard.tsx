@@ -39,7 +39,15 @@ export interface InSessionDecisionCardProps extends Omit<
   supersededItems?: readonly DecisionSupersededItem[];
   /** 被取代态折叠条默认是否展开。 */
   defaultSupersededOpen?: boolean;
-  /** 点击右上角「展开一叠」或已答复/作废回执整行时打开一叠（Deck）。 */
+  /** 右上角入口形态：`deck`（展开一叠，默认）或 `detail`（打开详情 ↗，Phase 2 切至 DeckDialog）。 */
+  openDeckVariant?: 'deck' | 'detail';
+  /** 由顶部任务条或滚离胶囊跳回定位时的短暂高亮态。 */
+  highlighted?: boolean;
+  /** 关联工作项 ID（透传 DOM 属性便于追踪与定位）。 */
+  workItemId?: string | null;
+  /** 关联收件箱项 ID（透传 DOM 属性便于追踪与定位）。 */
+  inboxId?: string | null;
+  /** 点击右上角入口或已答复/作废回执整行时打开详情或一叠（Deck）。 */
   onOpenDeck?: () => void;
   /** 可选：点击顶栏任务微签的回调；未传时任务微签保持纯静态展示。 */
   onOpenTask?: () => void;
@@ -48,10 +56,10 @@ export interface InSessionDecisionCardProps extends Omit<
 }
 
 /**
- * 方案 A（推荐）：会话对话流原位中性纸面决策卡（严禁挂入 `SessionComposer`）。
- * - `pending`：顶部 `7px` 琥珀点 + 「等你处理」+ 任务微签 + 等待时长 + 「展开一叠」按钮，
+ * 方案 A（正式版）：会话对话流原位中性纸面决策卡（严禁挂入 `SessionComposer`）。
+ * - `pending`：顶部 `7px` 琥珀点 + 「等你处理」+ 任务微签 + 等待时长 + 右上角详情/一叠按钮，
  *   主体直接嵌入共享 `DecisionInputBlock`，严格零 `> 20px` 琥珀铺底；
- * - `answered` / `409 conflict`：自动收敛为单行安静回执（`.ello-enter-morph`），点击可展开一叠；
+ * - `answered` / `409 conflict`：自动收敛为单行安静回执（`.ello-enter-morph`），点击可打开详情/一叠；
  * - `superseded` / `voided` / `cancelled`：独立四态语义展示，严禁误标为「已答复」。
  */
 export function InSessionDecisionCard({
@@ -62,6 +70,10 @@ export function InSessionDecisionCard({
   waitLabel = null,
   supersededItems,
   defaultSupersededOpen = false,
+  openDeckVariant = 'deck',
+  highlighted = false,
+  workItemId = null,
+  inboxId = null,
   onOpenDeck,
   onOpenTask,
   onOpenSupersededItem,
@@ -95,10 +107,12 @@ export function InSessionDecisionCard({
         type="button"
         data-testid="in-session-decision-receipt"
         data-decision-state={isConflictResolved ? 'conflict' : 'answered'}
+        data-item-id={workItemId || undefined}
+        data-inbox-id={inboxId || undefined}
         onClick={onOpenDeck}
         disabled={!onOpenDeck}
         className={cn(
-          'group ello-enter-morph flex min-h-[32px] w-full max-w-[min(72ch,100%)] cursor-pointer items-center gap-2 rounded-[8px] border border-transparent bg-foreground/[0.03] px-3 py-1.5 text-left transition-colors duration-[140ms] hover:bg-foreground/[0.055] focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-default',
+          'group ello-enter-morph flex min-h-[32px] w-full max-w-[min(72ch,100%)] cursor-pointer items-center gap-2 rounded-[var(--radius-md)] border border-transparent bg-foreground/[0.03] px-3 py-1.5 text-left transition-colors duration-[140ms] hover:bg-foreground/[0.055] focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-default',
           className,
         )}
       >
@@ -109,7 +123,7 @@ export function InSessionDecisionCard({
         />
         <span
           title={`${prefixLabel}${viaSuffix} · ${question} → ${answerText}`}
-          className="min-w-0 flex-1 truncate text-[12.5px] text-muted-foreground"
+          className="min-w-0 flex-1 truncate text-xs text-muted-foreground"
         >
           {prefixLabel}
           {viaSuffix} · {question} →{' '}
@@ -129,13 +143,28 @@ export function InSessionDecisionCard({
     const entries: readonly DecisionSupersededItem[] =
       supersededItems && supersededItems.length > 0
         ? supersededItems
-        : [{ id: question, question, state: 'superseded' }];
+        : [{ id: question, question, state: 'superseded', workItemId }];
     const count = entries.length;
-    const summaryLabel = pick({
-      zh: `${count} 条旧提问已被取代`,
-      en:
-        count === 1 ? '1 superseded question' : `${count} superseded questions`,
-    });
+    const hasVoided = entries.some((entry) => entry.state === 'voided');
+    const hasSuperseded = entries.some((entry) => entry.state === 'superseded');
+    const summaryLabel =
+      hasVoided && hasSuperseded
+        ? pick({
+            zh: `${count} 条旧提问已取代或作废`,
+            en: `${count} superseded or voided questions`,
+          })
+        : hasVoided
+          ? pick({
+              zh: `${count} 条旧提问已作废`,
+              en: `${count} voided questions`,
+            })
+          : pick({
+              zh: `${count} 条旧提问已被取代`,
+              en:
+                count === 1
+                  ? '1 superseded question'
+                  : `${count} superseded questions`,
+            });
 
     return (
       <div
@@ -150,7 +179,7 @@ export function InSessionDecisionCard({
           onClick={() => {
             setSupersededOpen((prev) => !prev);
           }}
-          className="ello-press-subtle -ml-1 inline-flex h-[26px] w-fit max-w-full cursor-pointer items-center gap-1.5 rounded-[6px] px-1.5 text-left text-[12px] text-muted-foreground transition-colors hover:bg-foreground/[0.04] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+          className="ello-press-subtle -ml-1 inline-flex h-[26px] w-fit max-w-full cursor-pointer items-center gap-1.5 rounded-[var(--radius-sm)] px-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-foreground/[0.04] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
         >
           <ChevronRight
             aria-hidden
@@ -165,7 +194,7 @@ export function InSessionDecisionCard({
         <CollapsibleRegion
           id={foldRegionId}
           open={supersededOpen}
-          slot="redesign-superseded-decisions"
+          slot="superseded-decisions"
         >
           <div className="mt-0.5 ml-3 flex flex-col gap-0.5 border-l border-border pl-2.5">
             {entries.map((entry) => {
@@ -188,7 +217,7 @@ export function InSessionDecisionCard({
                       onOpenDeck?.();
                     }
                   }}
-                  className="flex min-h-[24px] w-full cursor-pointer items-center gap-1.5 rounded-[5px] px-1.5 text-left text-[12px] text-muted-foreground transition-colors hover:bg-foreground/[0.04] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-default"
+                  className="flex min-h-[24px] w-full cursor-pointer items-center gap-1.5 rounded-[var(--radius-xs)] px-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-foreground/[0.04] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-default"
                 >
                   {entry.state === 'superseded' ? (
                     <CornerUpRight aria-hidden className="size-3 shrink-0" />
@@ -217,10 +246,12 @@ export function InSessionDecisionCard({
       <button
         type="button"
         data-testid={`in-session-decision-${state}`}
+        data-item-id={workItemId || undefined}
+        data-inbox-id={inboxId || undefined}
         disabled={!onOpenDeck}
         onClick={onOpenDeck}
         className={cn(
-          'ello-press-subtle -ml-1 inline-flex h-[26px] max-w-[min(72ch,100%)] cursor-pointer items-center gap-1.5 rounded-[6px] px-1.5 text-left text-[12px] text-muted-foreground transition-colors hover:bg-foreground/[0.04] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-default',
+          'ello-press-subtle -ml-1 inline-flex h-[26px] max-w-[min(72ch,100%)] cursor-pointer items-center gap-1.5 rounded-[var(--radius-sm)] px-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-foreground/[0.04] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-default',
           className,
         )}
       >
@@ -242,8 +273,13 @@ export function InSessionDecisionCard({
       aria-label={`${statusText}: ${question}`}
       data-testid="in-session-decision-card"
       data-decision-state="pending"
+      data-item-id={workItemId || undefined}
+      data-inbox-id={inboxId || undefined}
+      data-highlighted={highlighted ? 'true' : undefined}
       className={cn(
-        'w-full max-w-[min(72ch,100%)] overflow-hidden rounded-[12px] border border-[color-mix(in_srgb,var(--warning-dot)_38%,var(--border))] bg-card shadow-sm dark:border-[color-mix(in_srgb,var(--warning-dot)_34%,var(--border))] dark:bg-[color-mix(in_srgb,var(--background)_38%,var(--paper))]',
+        'w-full max-w-[min(72ch,100%)] overflow-hidden rounded-[var(--radius-xl)] border border-[color-mix(in_srgb,var(--warning-dot)_38%,var(--border))] bg-card shadow-sm transition-shadow duration-200 dark:border-[color-mix(in_srgb,var(--warning-dot)_34%,var(--border))] dark:bg-[color-mix(in_srgb,var(--background)_38%,var(--paper))]',
+        highlighted &&
+          'ring-2 ring-warning-dot/60 ring-offset-2 ring-offset-background',
         className,
       )}
     >
@@ -255,7 +291,7 @@ export function InSessionDecisionCard({
         />
         <span
           data-testid="decision-card-status"
-          className="shrink-0 text-[12px] font-semibold whitespace-nowrap text-warning"
+          className="shrink-0 text-xs font-semibold whitespace-nowrap text-warning"
         >
           {statusText}
         </span>
@@ -267,7 +303,7 @@ export function InSessionDecisionCard({
               data-testid="decision-card-task-chip"
               title={taskTitle}
               onClick={onOpenTask}
-              className="ello-press-subtle inline-flex h-[20px] max-w-[180px] cursor-pointer items-center rounded-[5px] bg-secondary px-[7px] text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+              className="ello-press-subtle inline-flex h-[20px] max-w-[180px] cursor-pointer items-center rounded-[var(--radius-xs)] bg-secondary px-[7px] text-2xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
             >
               <span className="truncate">{taskTitle}</span>
             </button>
@@ -275,7 +311,7 @@ export function InSessionDecisionCard({
             <span
               data-testid="decision-card-task-chip"
               title={taskTitle}
-              className="inline-flex h-[20px] max-w-[180px] items-center rounded-[5px] bg-secondary px-[7px] text-[11px] font-medium text-muted-foreground"
+              className="inline-flex h-[20px] max-w-[180px] items-center rounded-[var(--radius-xs)] bg-secondary px-[7px] text-2xs font-medium text-muted-foreground"
             >
               <span className="truncate">{taskTitle}</span>
             </span>
@@ -285,7 +321,7 @@ export function InSessionDecisionCard({
           {waitLabel && (
             <span
               data-testid="decision-card-wait"
-              className="text-[11.5px] whitespace-nowrap text-warning tabular-nums"
+              className="text-2xs whitespace-nowrap text-warning tabular-nums"
             >
               {waitLabel}
             </span>
@@ -294,10 +330,19 @@ export function InSessionDecisionCard({
             type="button"
             data-testid="decision-card-open-deck"
             onClick={onOpenDeck}
-            className="ello-press inline-flex h-[24px] shrink-0 cursor-pointer items-center gap-1 rounded-[6px] border border-border bg-paper px-2 text-[11.5px] font-medium whitespace-nowrap text-muted-foreground transition-colors hover:bg-foreground/[0.045] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+            className="ello-press inline-flex h-[24px] shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-sm)] border border-border bg-paper px-2 text-2xs font-medium whitespace-nowrap text-muted-foreground transition-colors hover:bg-foreground/[0.045] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
           >
-            <Layers aria-hidden className="size-3 shrink-0" />
-            <span>{pick({ zh: '展开一叠', en: 'Open in Deck' })}</span>
+            {openDeckVariant === 'detail' ? (
+              <>
+                <span>{pick({ zh: '打开详情', en: 'Open details' })}</span>
+                <ArrowUpRight aria-hidden className="size-3 shrink-0" />
+              </>
+            ) : (
+              <>
+                <Layers aria-hidden className="size-3 shrink-0" />
+                <span>{pick({ zh: '展开一叠', en: 'Open in Deck' })}</span>
+              </>
+            )}
           </button>
         </div>
       </div>
@@ -305,7 +350,7 @@ export function InSessionDecisionCard({
       <div className="px-3.5 pt-3 pb-2.5">
         <div
           data-testid="decision-card-question"
-          className="text-[14px] leading-[1.4] font-semibold tracking-[-0.01em] [overflow-wrap:anywhere] break-words text-foreground"
+          className="text-base leading-[1.4] font-semibold tracking-[-0.01em] [overflow-wrap:anywhere] break-words text-foreground"
         >
           {question}
         </div>

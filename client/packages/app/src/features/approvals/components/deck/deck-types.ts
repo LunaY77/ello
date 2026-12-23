@@ -5,7 +5,7 @@ import type {
   DecisionOption,
   DecisionReplyMode,
   DecisionSubmitPhase,
-} from '../redesign/decision-types';
+} from '../decision/decision-types';
 
 import type { BotItemStatus } from '@/components/status';
 import type { Locale } from '@/lib/i18n';

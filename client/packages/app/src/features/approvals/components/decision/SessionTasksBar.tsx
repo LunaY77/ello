@@ -20,7 +20,7 @@ export interface SessionTasksBarProps {
   tasks: readonly SessionTaskEntry[];
   /** 顶栏直接铺出的未完成任务胶囊上限（默认 `3`，其余收拢入「还有 N 个」弹出列表）。 */
   maxVisibleActive?: number;
-  /** 点击任意任务胶囊或弹出列表中的任务条目时的回调（通常打开「一叠」定位该任务）。 */
+  /** 点击任意任务胶囊或弹出列表中的任务条目时的回调（滚动定位待决决策卡或打开详情/一叠）。 */
   onSelectTask?: (task: SessionTaskEntry) => void;
   className?: string;
 }
@@ -47,7 +47,7 @@ function ActiveStatusDot({ status }: { status: SessionTaskStatus }) {
  * - 未完成任务按 `needs_you` -> `in_progress` -> `waiting` 优先展示最多 3 个描边胶囊，
  *   超出部分折叠为「还有 N 个」弹出列表；
  * - 已完成 / 已取消任务收敛为末尾安静的「已完成 N」弹出列表；
- * - 点击任意胶囊或弹出条目即触发 `onSelectTask`（进入一叠查看详情）。
+ * - 点击任意胶囊或弹出条目即触发 `onSelectTask`（定位当前会话内待决决策卡或打开工作项详情）。
  */
 export function SessionTasksBar({
   tasks,
@@ -92,7 +92,7 @@ export function SessionTasksBar({
           onClick={() => {
             handleSelect(task);
           }}
-          className="ello-press-subtle inline-flex h-[26px] max-w-[200px] cursor-pointer items-center gap-1.5 rounded-full border border-border bg-transparent px-2.5 text-[12px] text-foreground transition-colors hover:bg-foreground/[0.045] focus-visible:outline-2 focus-visible:outline-ring"
+          className="ello-press-subtle inline-flex h-[26px] max-w-[200px] cursor-pointer items-center gap-1.5 rounded-full border border-border bg-transparent px-2.5 text-xs text-foreground transition-colors hover:bg-foreground/[0.045] focus-visible:outline-2 focus-visible:outline-ring"
         >
           <ActiveStatusDot status={task.status} />
           <span className="min-w-0 truncate">{task.title}</span>
@@ -105,7 +105,7 @@ export function SessionTasksBar({
             <button
               type="button"
               data-testid="session-tasks-overflow-trigger"
-              className="ello-press-subtle inline-flex h-[26px] shrink-0 cursor-pointer items-center gap-1 rounded-full border border-border bg-transparent px-2.5 text-[12px] whitespace-nowrap text-muted-foreground tabular-nums transition-colors hover:bg-foreground/[0.045] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+              className="ello-press-subtle inline-flex h-[26px] shrink-0 cursor-pointer items-center gap-1 rounded-full border border-border bg-transparent px-2.5 text-xs whitespace-nowrap text-muted-foreground tabular-nums transition-colors hover:bg-foreground/[0.045] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
             >
               <span>
                 {pick({
@@ -131,12 +131,12 @@ export function SessionTasksBar({
                   onClick={() => {
                     handleSelect(task);
                   }}
-                  className="flex min-h-[30px] w-full cursor-pointer items-center gap-2 rounded-[6px] px-2 py-1 text-left text-[12.5px] text-foreground transition-colors hover:bg-foreground/[0.05] focus-visible:outline-2 focus-visible:outline-ring"
+                  className="flex min-h-[30px] w-full cursor-pointer items-center gap-2 rounded-[var(--radius-sm)] px-2 py-1 text-left text-xs text-foreground transition-colors hover:bg-foreground/[0.05] focus-visible:outline-2 focus-visible:outline-ring"
                 >
                   <ActiveStatusDot status={task.status} />
                   <span className="min-w-0 flex-1 truncate">{task.title}</span>
                   {task.ageLabel && (
-                    <span className="shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums">
+                    <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
                       {task.ageLabel}
                     </span>
                   )}
@@ -153,7 +153,7 @@ export function SessionTasksBar({
             <button
               type="button"
               data-testid="session-tasks-completed-trigger"
-              className="ello-press-subtle inline-flex h-[26px] shrink-0 cursor-pointer items-center gap-1 rounded-full border border-transparent bg-transparent px-2.5 text-[12px] whitespace-nowrap text-muted-foreground tabular-nums transition-colors hover:bg-foreground/[0.045] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+              className="ello-press-subtle inline-flex h-[26px] shrink-0 cursor-pointer items-center gap-1 rounded-full border border-transparent bg-transparent px-2.5 text-xs whitespace-nowrap text-muted-foreground tabular-nums transition-colors hover:bg-foreground/[0.045] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
             >
               <span>
                 {pick({
@@ -178,7 +178,7 @@ export function SessionTasksBar({
                   onClick={() => {
                     handleSelect(task);
                   }}
-                  className="flex min-h-[30px] w-full cursor-pointer items-center gap-2 rounded-[6px] px-2 py-1 text-left text-[12.5px] text-muted-foreground transition-colors hover:bg-foreground/[0.05] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                  className="flex min-h-[30px] w-full cursor-pointer items-center gap-2 rounded-[var(--radius-sm)] px-2 py-1 text-left text-xs text-muted-foreground transition-colors hover:bg-foreground/[0.05] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
                 >
                   {task.status === 'cancelled' ? (
                     <CircleSlash aria-hidden className="size-3.5 shrink-0" />
@@ -191,7 +191,7 @@ export function SessionTasksBar({
                   )}
                   <span className="min-w-0 flex-1 truncate">{task.title}</span>
                   {task.ageLabel && (
-                    <span className="shrink-0 font-mono text-[11px] tabular-nums">
+                    <span className="shrink-0 font-mono text-2xs tabular-nums">
                       {task.ageLabel}
                     </span>
                   )}

@@ -7,9 +7,9 @@ export {
   type InSessionDecisionCardProps,
 } from './InSessionDecisionCard';
 export {
-  InSessionDecisionStrip,
-  type InSessionDecisionStripProps,
-} from './InSessionDecisionStrip';
+  LiveDecisionCard,
+  type LiveDecisionCardProps,
+} from './LiveDecisionCard';
 export {
   ScrolledAwayDecisionPill,
   type ScrolledAwayDecisionPillProps,
@@ -33,3 +33,7 @@ export {
   type SessionTaskEntry,
   type SessionTaskStatus,
 } from './decision-types';
+export {
+  openWorkItemDetailInSidebar,
+  resolveWorkItemTarget,
+} from './work-item-open';

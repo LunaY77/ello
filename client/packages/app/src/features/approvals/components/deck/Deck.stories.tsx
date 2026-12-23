@@ -7,7 +7,7 @@ import {
   formatSelectedOptionLabels,
   type DecisionAttachment,
   type DecisionSubmitPayload,
-} from '../redesign/decision-types';
+} from '../decision/decision-types';
 
 import {
   createLockedDeckQueue,

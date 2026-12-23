@@ -113,6 +113,9 @@ const EDITABLE_TARGET_SELECTOR =
 const FOREGROUND_OVERLAY_SELECTOR =
   '[role="dialog"], [aria-modal="true"], [data-radix-popper-content-wrapper]';
 
+const SECURITY_SURFACE_SELECTOR =
+  '.security-surface, [data-security-surface="true"]';
+
 /**
  * 判断键盘事件目标是否处于可输入控件或富文本子节点中。
  * 用于保护 `1–9` 单选快捷键，避免用户在输入框、富文本或 ARIA 输入控件中打字时误触发选项提交。
@@ -183,13 +186,23 @@ function isElementHiddenOrInert(element: HTMLElement): boolean {
  * 判断当前 `DecisionInputBlock` 根容器是否允许响应全局 `1–9` 快捷键：
  * 1. 自身不得处于 `inert` / 隐藏 / 零尺寸保活子树内；
  * 2. 若页面存在任一打开的前景模态或浮层（`dialog` / `aria-modal` / Radix Popover）且自身不在该浮层内部，
- *    禁止底层会话卡抢先触发 `1–9` 提交。
+ *    禁止底层会话卡抢先触发 `1–9` 提交；
+ * 3. 安全互斥兜底：若页面存在任一可见的高危命令授权面（`.security-surface`），严格禁用 `1–9` 数字快捷键。
  */
 export function canDecisionRootHandleShortcuts(
   root: HTMLElement | null,
 ): boolean {
   if (!root || isElementHiddenOrInert(root)) {
     return false;
+  }
+
+  const securitySurfaces = document.querySelectorAll<HTMLElement>(
+    SECURITY_SURFACE_SELECTOR,
+  );
+  for (const surface of securitySurfaces) {
+    if (!isElementHiddenOrInert(surface)) {
+      return false;
+    }
   }
 
   const overlays = document.querySelectorAll<HTMLElement>(

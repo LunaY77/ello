@@ -56,15 +56,16 @@ import { TurnRail, type TurnRailItem } from './TurnRail';
 import { Breathing } from '@/components/status';
 import {
   ApprovalCallCard,
-  SupersededChoicesFoldRow,
+  InSessionDecisionCard,
   approvalArgumentsOf,
   approvalIdOf,
   approvalToolOf,
   extractChoiceQuestionTitle,
   extractLinkedWorkItemId,
+  openWorkItemDetailInSidebar,
   resolveChoiceSemanticState,
   useWatchApprovals,
-  type SupersededChoiceEntry,
+  type DecisionSupersededItem,
 } from '@/features/approvals';
 import { queryKeys, useBootstrapWorktrees } from '@/features/connection';
 import {
@@ -80,6 +81,7 @@ import type {
   InboxItem,
   Session,
   SessionBranchGroup,
+  WorkItemView,
   Worktree,
 } from '@/lib/api';
 import type { AttributedBrowserHandoffEvent } from '@/lib/desktop';
@@ -106,6 +108,13 @@ const INITIAL_RECT = { width: 800, height: 600 };
 
 export interface TranscriptJumpHandle {
   jumpToStep: (stepKey: string) => void;
+  jumpToApproval: (approvalId: string) => void;
+}
+
+export interface PendingDecisionVisibility {
+  pendingCount: number;
+  scrolledAway: boolean;
+  latestApprovalId: string | null;
 }
 
 interface Props {
@@ -153,11 +162,12 @@ interface Props {
   worktreeId?: string | null;
   /** 可选自定义空态内容（例如新建项目对话的负责 Bot 切换器）。 */
   emptyState?: ReactNode;
-  /**
-   * 为 `true` 时，当前会话活跃的待答 `choice`（Needs you）由 Composer 顶部 34px 轻提示条接管，
-   * 不在滚动时间线中重复渲染，二者严格互斥。
-   */
-  dockPendingChoices?: boolean;
+  /** 当前会话关联工作项索引（用于决策卡顶栏展示工作项标题微签，零额外查询）。 */
+  workItemsById?: ReadonlyMap<string, WorkItemView>;
+  /** 待决 `InSessionDecisionCard` 滚出视口状态变更回调（驱动 Composer 上方 `ScrolledAwayDecisionPill`）。 */
+  onPendingDecisionVisibilityChange?: (
+    state: PendingDecisionVisibility,
+  ) => void;
 }
 
 interface Turn {
@@ -203,7 +213,7 @@ type VirtualEntry =
   | {
       kind: 'superseded-choices';
       key: string;
-      items: readonly SupersededChoiceEntry[];
+      items: readonly DecisionSupersededItem[];
     }
   | {
       kind: 'browser-handoff';
@@ -347,7 +357,8 @@ export function Transcript({
   jumpHandleRef,
   worktreeId,
   emptyState,
-  dockPendingChoices = false,
+  workItemsById,
+  onPendingDecisionVisibilityChange,
 }: Props) {
   // @tanstack/react-virtual 的 useVirtualizer() 返回带内部可变状态的稳定实例方法，
   // 不可由 React Compiler 自动缓存整个 Transcript 函数（子组件 TurnRow/MarkdownMessage 仍正常编译优化）。
@@ -379,8 +390,7 @@ export function Transcript({
     () => new Set(approvals.pending.items.map((item) => item.id)),
     [approvals.pending.items],
   );
-  const dockedChoiceApprovalIds = useMemo(() => {
-    if (!dockPendingChoices) return new Set<string>();
+  const pendingChoiceApprovalIds = useMemo(() => {
     const ids = new Set<string>();
     for (const item of approvals.pending.items) {
       if (
@@ -392,33 +402,52 @@ export function Transcript({
       }
     }
     return ids;
-  }, [approvals.pending.items, dockPendingChoices, sessionId]);
+  }, [approvals.pending.items, sessionId]);
+  const workItemTitleByApprovalId = useMemo(() => {
+    const map = new Map<string, string>();
+    if (!workItemsById || workItemsById.size === 0) return map;
+    for (const wi of workItemsById.values()) {
+      for (const inboxId of wi.pending_inbox_ids) {
+        if (!map.has(inboxId)) map.set(inboxId, wi.title);
+      }
+    }
+    const inspectItem = (item: InboxItem) => {
+      if (item.session_id !== sessionId || item.kind !== 'choice') return;
+      if (map.has(item.id)) return;
+      const linkedId = extractLinkedWorkItemId(item.payload);
+      if (linkedId) {
+        const wi = workItemsById.get(linkedId);
+        if (wi?.title) map.set(item.id, wi.title);
+      }
+    };
+    for (const item of approvals.pending.items) inspectItem(item);
+    for (const item of approvals.history.items) inspectItem(item);
+    return map;
+  }, [
+    approvals.history.items,
+    approvals.pending.items,
+    sessionId,
+    workItemsById,
+  ]);
   const renderedApprovalIds = useMemo(
     () => collectRenderedApprovalIds(steps),
     [steps],
   );
-  const liveApprovals = useMemo(() => {
-    const selected = selectUnrenderedSessionApprovals(
-      approvals.pending.items,
-      sessionId,
-      renderedApprovalIds,
+  const liveApprovals = useMemo(
+    () =>
+      selectUnrenderedSessionApprovals(
+        approvals.pending.items,
+        sessionId,
+        renderedApprovalIds,
+        approvals.history.items,
+      ),
+    [
       approvals.history.items,
-    );
-    if (!dockPendingChoices) return selected;
-    return selected.filter(
-      (item) =>
-        !(
-          item.kind === 'choice' &&
-          resolveChoiceSemanticState(item) === 'pending'
-        ),
-    );
-  }, [
-    approvals.history.items,
-    approvals.pending.items,
-    dockPendingChoices,
-    renderedApprovalIds,
-    sessionId,
-  ]);
+      approvals.pending.items,
+      renderedApprovalIds,
+      sessionId,
+    ],
+  );
   const pendingLiveApprovalCount = useMemo(
     () => liveApprovals.filter((item) => item.state === 'pending').length,
     [liveApprovals],
@@ -648,7 +677,7 @@ export function Transcript({
       items: readonly InboxItem[],
       scopeKey: string,
     ) => {
-      let supersededBuf: SupersededChoiceEntry[] = [];
+      let supersededBuf: DecisionSupersededItem[] = [];
       const flushSuperseded = () => {
         if (supersededBuf.length === 0) return;
         const first = supersededBuf[0];
@@ -669,9 +698,8 @@ export function Transcript({
             const payload = approval.payload as Record<string, unknown>;
             supersededBuf.push({
               id: approval.id,
-              itemId: extractLinkedWorkItemId(payload),
-              inboxId: approval.id,
-              title: extractChoiceQuestionTitle(approval),
+              workItemId: extractLinkedWorkItemId(payload),
+              question: extractChoiceQuestionTitle(approval),
               state: semState,
             });
             continue;
@@ -835,19 +863,56 @@ export function Transcript({
 
   const scrollerRef = useRef<HTMLDivElement>(null);
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const approvalHighlightTimerRef = useRef<ReturnType<
+    typeof setTimeout
+  > | null>(null);
   const clickedTurnLockRef = useRef<{ index: number; until: number } | null>(
+    null,
+  );
+  const lastDecisionVisibilityRef = useRef<PendingDecisionVisibility | null>(
     null,
   );
   const [activeTurnIdx, setActiveTurnIdx] = useState(0);
   const [highlightedStepKey, setHighlightedStepKey] = useState<string | null>(
     null,
   );
+  const [highlightedApprovalId, setHighlightedApprovalId] = useState<
+    string | null
+  >(null);
 
   useEffect(() => {
     return () => {
       if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+      if (approvalHighlightTimerRef.current) {
+        clearTimeout(approvalHighlightTimerRef.current);
+      }
     };
   }, []);
+
+  const pendingDecisionOrder = useMemo(() => {
+    const orderedIds: string[] = [];
+    const seen = new Set<string>();
+    const addIfPendingChoice = (approvalId: string) => {
+      if (seen.has(approvalId)) return;
+      if (!pendingChoiceApprovalIds.has(approvalId)) return;
+      seen.add(approvalId);
+      orderedIds.push(approvalId);
+    };
+    for (const entry of entries) {
+      if (entry.kind === 'live-approval') {
+        addIfPendingChoice(entry.approval.id);
+      } else if (entry.kind === 'turn') {
+        for (const step of entry.turn.steps) {
+          if (step.kind !== 'tools') continue;
+          for (const call of step.calls) {
+            const aprId = approvalIdOf(call.metadata);
+            if (aprId) addIfPendingChoice(aprId);
+          }
+        }
+      }
+    }
+    return orderedIds;
+  }, [entries, pendingChoiceApprovalIds]);
 
   const virtualizer = useVirtualizer({
     count: entries.length,
@@ -939,13 +1004,219 @@ export function Transcript({
     [entries, virtualizer],
   );
 
+  const jumpToApproval = useCallback(
+    (approvalId: string) => {
+      const entryIndex = entries.findIndex((entry) => {
+        if (entry.kind === 'live-approval') {
+          return entry.approval.id === approvalId;
+        }
+        if (entry.kind === 'turn') {
+          return entry.turn.steps.some(
+            (step) =>
+              step.kind === 'tools' &&
+              step.calls.some(
+                (call) => approvalIdOf(call.metadata) === approvalId,
+              ),
+          );
+        }
+        return false;
+      });
+      if (entryIndex >= 0) {
+        try {
+          virtualizer.scrollToIndex(entryIndex, {
+            align: 'center',
+            behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+          });
+        } catch {
+          // jsdom 环境降级
+        }
+      }
+      requestAnimationFrame(() => {
+        const escaped =
+          typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+            ? CSS.escape(approvalId)
+            : approvalId.replaceAll('"', '\\"');
+        const target =
+          scrollerRef.current?.querySelector<HTMLElement>(
+            `[data-decision-anchor-id="${escaped}"]`,
+          ) ??
+          document.querySelector<HTMLElement>(
+            `[data-decision-anchor-id="${escaped}"]`,
+          );
+        if (target && typeof target.scrollIntoView === 'function') {
+          try {
+            target.scrollIntoView({
+              behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+              block: 'center',
+            });
+          } catch {
+            // jsdom
+          }
+        }
+      });
+      setHighlightedApprovalId(approvalId);
+      if (approvalHighlightTimerRef.current) {
+        clearTimeout(approvalHighlightTimerRef.current);
+      }
+      approvalHighlightTimerRef.current = setTimeout(() => {
+        setHighlightedApprovalId(null);
+      }, 1800);
+    },
+    [entries, virtualizer],
+  );
+
   useEffect(() => {
     if (!jumpHandleRef) return;
-    jumpHandleRef.current = { jumpToStep };
+    jumpHandleRef.current = { jumpToStep, jumpToApproval };
     return () => {
       jumpHandleRef.current = null;
     };
-  }, [jumpHandleRef, jumpToStep]);
+  }, [jumpHandleRef, jumpToApproval, jumpToStep]);
+
+  const virtualItems = virtualizer.getVirtualItems();
+  const virtualRangeKey = virtualItems.map((item) => item.index).join(',');
+  const pendingDecisionKey = pendingDecisionOrder.join(',');
+  const pendingDecisionOrderRef = useRef(pendingDecisionOrder);
+  pendingDecisionOrderRef.current = pendingDecisionOrder;
+
+  // 通过 IntersectionObserver + 虚拟列表卸载兜底，实时监听待决 InSessionDecisionCard 是否滚出视口
+  // 仅依赖稳定字符串键 `pendingDecisionKey` / `virtualRangeKey`，避免宿主重渲染时误重建 Observer 导致状态回弹
+  useEffect(() => {
+    if (!onPendingDecisionVisibilityChange) return;
+
+    const emitIfChanged = (next: PendingDecisionVisibility) => {
+      const prev = lastDecisionVisibilityRef.current;
+      if (
+        prev &&
+        prev.pendingCount === next.pendingCount &&
+        prev.scrolledAway === next.scrolledAway &&
+        prev.latestApprovalId === next.latestApprovalId
+      ) {
+        return;
+      }
+      lastDecisionVisibilityRef.current = next;
+      onPendingDecisionVisibilityChange(next);
+    };
+
+    const currentOrder = pendingDecisionOrderRef.current;
+    const pendingCount = currentOrder.length;
+    const latestApprovalId =
+      pendingCount > 0 ? (currentOrder[pendingCount - 1] ?? null) : null;
+
+    if (pendingCount === 0) {
+      emitIfChanged({
+        pendingCount: 0,
+        scrolledAway: false,
+        latestApprovalId: null,
+      });
+      return;
+    }
+
+    const scroller = scrollerRef.current;
+    if (!scroller) {
+      emitIfChanged({
+        pendingCount,
+        scrolledAway: false,
+        latestApprovalId,
+      });
+      return;
+    }
+
+    const pendingSet = new Set(currentOrder);
+    const mountedAnchors = Array.from(
+      scroller.querySelectorAll<HTMLElement>('[data-decision-anchor-id]'),
+    ).filter((node) => {
+      const id = node.getAttribute('data-decision-anchor-id');
+      return id !== null && pendingSet.has(id);
+    });
+
+    const intersectionByNode = new Map<Element, boolean>();
+
+    const evaluate = () => {
+      const viewportRect = scroller.getBoundingClientRect();
+      const hasRealLayout = viewportRect.height > 0;
+
+      if (mountedAnchors.length > 0 && intersectionByNode.size > 0) {
+        const anyIntersecting = mountedAnchors.some(
+          (node) => intersectionByNode.get(node) === true,
+        );
+        emitIfChanged({
+          pendingCount,
+          scrolledAway: !anyIntersecting,
+          latestApprovalId,
+        });
+        return;
+      }
+
+      if (!hasRealLayout) {
+        emitIfChanged({
+          pendingCount,
+          scrolledAway: false,
+          latestApprovalId,
+        });
+        return;
+      }
+
+      if (mountedAnchors.length === 0) {
+        emitIfChanged({
+          pendingCount,
+          scrolledAway: true,
+          latestApprovalId,
+        });
+        return;
+      }
+
+      const anyGeometricallyVisible = mountedAnchors.some((node) => {
+        const rect = node.getBoundingClientRect();
+        return (
+          rect.height > 0 &&
+          rect.top < viewportRect.bottom - 12 &&
+          rect.bottom > viewportRect.top + 12
+        );
+      });
+      emitIfChanged({
+        pendingCount,
+        scrolledAway: !anyGeometricallyVisible,
+        latestApprovalId,
+      });
+    };
+
+    evaluate();
+
+    let intersectionObserver: IntersectionObserver | null = null;
+    if (
+      typeof IntersectionObserver !== 'undefined' &&
+      mountedAnchors.length > 0
+    ) {
+      intersectionObserver = new IntersectionObserver(
+        (ioEntries) => {
+          for (const ioEntry of ioEntries) {
+            intersectionByNode.set(ioEntry.target, ioEntry.isIntersecting);
+          }
+          evaluate();
+        },
+        { root: scroller, threshold: [0, 0.15] },
+      );
+      for (const anchor of mountedAnchors) {
+        intersectionObserver.observe(anchor);
+      }
+    }
+
+    let resizeObserver: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      resizeObserver = new ResizeObserver(() => {
+        evaluate();
+      });
+      resizeObserver.observe(scroller);
+    }
+
+    scroller.addEventListener('scroll', evaluate, { passive: true });
+    return () => {
+      intersectionObserver?.disconnect();
+      resizeObserver?.disconnect();
+      scroller.removeEventListener('scroll', evaluate);
+    };
+  }, [onPendingDecisionVisibilityChange, pendingDecisionKey, virtualRangeKey]);
 
   /**
    * 计算当前视口激活的 TurnRail 刻度索引：
@@ -1293,7 +1564,7 @@ export function Transcript({
                 width: '100%',
               }}
             >
-              {virtualizer.getVirtualItems().map((virtualItem) => {
+              {virtualItems.map((virtualItem) => {
                 const entry = entries[virtualItem.index];
                 if (!entry) return null;
                 return (
@@ -1327,7 +1598,9 @@ export function Transcript({
                           liveDraft={entry.liveDraft}
                           noiseLevel={noiseLevel}
                           pendingApprovalIds={pendingApprovalIds}
-                          dockedChoiceApprovalIds={dockedChoiceApprovalIds}
+                          pendingChoiceApprovalIds={pendingChoiceApprovalIds}
+                          workItemTitleByApprovalId={workItemTitleByApprovalId}
+                          highlightedApprovalId={highlightedApprovalId}
                           highlightedStepKey={highlightedStepKey}
                           placementAfter={placement.after}
                           clockNow={clockNow}
@@ -1428,20 +1701,62 @@ export function Transcript({
                         <div
                           data-testid="transcript-anchored-approval"
                           data-approval-id={entry.approval.id}
+                          data-decision-anchor-id={
+                            entry.approval.kind === 'choice'
+                              ? entry.approval.id
+                              : undefined
+                          }
                           className="mt-3"
                         >
                           <ApprovalCallCard
                             approvalId={entry.approval.id}
                             tool={approvalToolOf(entry.approval)}
                             args={approvalArgumentsOf(entry.approval)}
+                            workItemTitle={
+                              workItemTitleByApprovalId.get(
+                                entry.approval.id,
+                              ) ?? null
+                            }
+                            highlighted={
+                              highlightedApprovalId === entry.approval.id
+                            }
                           />
                         </div>
                       )}
-                      {entry.kind === 'superseded-choices' && (
-                        <div className="mt-2">
-                          <SupersededChoicesFoldRow items={entry.items} />
-                        </div>
-                      )}
+                      {entry.kind === 'superseded-choices' &&
+                        entry.items.length > 0 && (
+                          <div className="mt-2">
+                            {entry.items.length === 1 &&
+                            entry.items[0]?.state === 'voided' ? (
+                              <InSessionDecisionCard
+                                question={entry.items[0].question}
+                                state="voided"
+                                workItemId={entry.items[0].workItemId}
+                                inboxId={entry.items[0].id}
+                                onOpenDeck={() => {
+                                  const single = entry.items[0];
+                                  if (!single) return;
+                                  openWorkItemDetailInSidebar(
+                                    single.workItemId,
+                                    single.id,
+                                  );
+                                }}
+                              />
+                            ) : (
+                              <InSessionDecisionCard
+                                question={entry.items[0]?.question ?? ''}
+                                state="superseded"
+                                supersededItems={entry.items}
+                                onOpenSupersededItem={(item) => {
+                                  openWorkItemDetailInSidebar(
+                                    item.workItemId,
+                                    item.id,
+                                  );
+                                }}
+                              />
+                            )}
+                          </div>
+                        )}
                       {entry.kind === 'browser-handoff' &&
                         (() => {
                           const h = entry.handoff;
@@ -1657,7 +1972,9 @@ function TurnView({
   liveDraft = null,
   noiseLevel,
   pendingApprovalIds,
-  dockedChoiceApprovalIds,
+  pendingChoiceApprovalIds,
+  workItemTitleByApprovalId,
+  highlightedApprovalId,
   highlightedStepKey,
   placementAfter,
   clockNow,
@@ -1687,7 +2004,9 @@ function TurnView({
   liveDraft?: Draft | null;
   noiseLevel: ProcessNoiseLevel;
   pendingApprovalIds: ReadonlySet<string>;
-  dockedChoiceApprovalIds: ReadonlySet<string>;
+  pendingChoiceApprovalIds: ReadonlySet<string>;
+  workItemTitleByApprovalId: ReadonlyMap<string, string>;
+  highlightedApprovalId: string | null;
   highlightedStepKey: string | null;
   placementAfter: Map<string, OutboxRow[]>;
   clockNow: number;
@@ -1830,28 +2149,19 @@ function TurnView({
       const approvalId = approvalIdOf(segment.call.metadata);
       const outboxRows = takeOutboxRows([segment.sourceStepKey]);
       if (approvalId === null) return null;
-      // 运行中活跃 Needs you 已由 Composer 顶部 34px 轻提示条接管，严禁双份重复渲染
-      if (dockedChoiceApprovalIds.has(approvalId)) {
-        return outboxRows.length > 0
-          ? wrapSegment(
-              segment.key,
-              <div>
-                {outboxRows.map((row) => (
-                  <div key={`outbox:${row.id}`} className="mt-3">
-                    <OutboxItem row={row} now={clockNow} />
-                  </div>
-                ))}
-              </div>,
-            )
-          : null;
-      }
+      const isPendingChoice = pendingChoiceApprovalIds.has(approvalId);
       return wrapSegment(
         segment.key,
-        <div className={cn(!isFirstInParent && 'mt-3')}>
+        <div
+          data-decision-anchor-id={isPendingChoice ? approvalId : undefined}
+          className={cn(!isFirstInParent && 'mt-3')}
+        >
           <ApprovalCallCard
             approvalId={approvalId}
             tool={segment.call.name}
             args={segment.call.arguments}
+            workItemTitle={workItemTitleByApprovalId.get(approvalId) ?? null}
+            highlighted={highlightedApprovalId === approvalId}
           />
           {outboxRows.map((row) => (
             <div key={`outbox:${row.id}`} className="mt-3">

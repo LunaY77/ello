@@ -9,12 +9,6 @@ import { Link } from 'react-router';
 
 import { actionView, BASH_DEFAULT_TIMEOUT, headline } from '../model/action';
 import {
-  extractChoiceQuestionTitle,
-  extractLinkedWorkItemId,
-  formatChoiceAnswerLabel,
-  resolveChoiceSemanticState,
-} from '../model/choice';
-import {
   extractSoulEditProposalFromInbox,
   isSoulEditInboxItem,
 } from '../model/soul-edit';
@@ -28,7 +22,7 @@ import { findApproval, useWatchApprovals } from '../model/use-approvals';
 
 import { ActionDetail } from './ActionDetail';
 import { AnswerButtons } from './AnswerButtons';
-import { NeedsYouInlinePrompt } from './NeedsYouInlinePrompt';
+import { LiveDecisionCard } from './decision';
 import { ResultBlock } from './ResultBlock';
 import { SoulEditProposalCard } from './SoulEditProposalCard';
 import { StatusBadge } from './StatusBadge';
@@ -37,7 +31,6 @@ import { CollapsibleRegion } from '@/components/motion';
 import { paths } from '@/config/paths';
 import { useI18n } from '@/hooks/use-i18n';
 import type { InboxItem } from '@/lib/api';
-import { useSelectedItemId } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 import { channelName, timeOfDay } from '@/utils/format';
 
@@ -45,10 +38,14 @@ export function ApprovalCallCard({
   approvalId,
   tool,
   args,
+  workItemTitle,
+  highlighted = false,
 }: {
   approvalId: string;
   tool: string;
   args: string;
+  workItemTitle?: string | null;
+  highlighted?: boolean;
 }) {
   const { t, pick } = useI18n();
   const lists = useWatchApprovals();
@@ -103,7 +100,24 @@ export function ApprovalCallCard({
       </div>
     );
   }
-  return <Card approval={approval} tool={tool} args={args} />;
+  const hasPendingCommandApprovalInSession = lists.pending.items.some(
+    (item) =>
+      item.state === 'pending' &&
+      item.session_id === approval.session_id &&
+      (item.kind === 'cmd' ||
+        item.kind === 'browser_write' ||
+        item.kind === 'computer_foreground'),
+  );
+  return (
+    <Card
+      approval={approval}
+      tool={tool}
+      args={args}
+      shortcutsEnabled={!hasPendingCommandApprovalInSession}
+      workItemTitle={workItemTitle}
+      highlighted={highlighted}
+    />
+  );
 }
 
 /**
@@ -127,15 +141,20 @@ function Card({
   approval,
   tool,
   args,
+  shortcutsEnabled,
+  workItemTitle,
+  highlighted,
 }: {
   approval: InboxItem;
   tool: string;
   args: string;
+  shortcutsEnabled: boolean;
+  workItemTitle?: string | null;
+  highlighted: boolean;
 }) {
   const { locale, t, pick } = useI18n();
   const [open, setOpen] = useState(false);
   const [resolvedElsewhere, setResolvedElsewhere] = useState(false);
-  const selectedItemId = useSelectedItemId();
   const id = useId();
   const view = actionView(
     approvalToolOf(approval) || tool,
@@ -154,22 +173,16 @@ function Card({
     );
   }
 
-  // 所有决策类（kind === 'choice'，含显式关联与自动建单的工作项）统一收口为极简单行
-  // NeedsYouInlinePrompt，按四态解耦展示，点击 100% 路由至右侧栏 ItemDetailView。
+  // 所有决策类（kind === 'choice'，含显式关联与自动建单的工作项）统一渲染方案 A 原位决策卡；
+  // 存在同会话待决命令授权（.security-surface）时自动禁用 1–9 数字快捷键。
   if (approval.kind === 'choice') {
-    const payload = approval.payload as Record<string, unknown>;
-    const choiceTitle = extractChoiceQuestionTitle(approval, titleText);
-    const linkedItemId = extractLinkedWorkItemId(payload);
-    const semanticState = resolveChoiceSemanticState(approval, status);
-    const resolvedAnswer = formatChoiceAnswerLabel(approval, status, locale);
     return (
-      <NeedsYouInlinePrompt
-        itemId={linkedItemId}
-        inboxId={approval.id}
-        title={choiceTitle}
-        resolvedAnswer={resolvedAnswer}
-        semanticState={semanticState}
-        active={Boolean(linkedItemId && selectedItemId === linkedItemId)}
+      <LiveDecisionCard
+        approval={approval}
+        fallbackTitle={titleText}
+        shortcutsEnabled={shortcutsEnabled}
+        workItemTitle={workItemTitle}
+        highlighted={highlighted}
       />
     );
   }

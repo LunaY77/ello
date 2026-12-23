@@ -36,10 +36,6 @@ import { isHumanComposerQueueItem } from './queue-filter';
 
 import { usePaneActive } from '@/components/layouts';
 import {
-  NeedsYouComposerDockStrip,
-  type DockedNeedsYouItem,
-} from '@/features/approvals';
-import {
   queryKeys,
   useBootstrapWorktrees,
   useBots,
@@ -489,8 +485,6 @@ export interface SessionComposerProps {
   emptyProjectsOverride?: boolean;
   /** 停止当前运行的可选回调（缺省调用 `shell.cancelSession(sessionId)`）。 */
   onStop?: () => void;
-  /** 会话运行中（`running === true`）收敛到 Composer 顶部的活跃 `Needs you` 轻提示条。 */
-  dockedNeedsYouItems?: readonly DockedNeedsYouItem[];
   /** Rewind / Edit & Fork 回填编辑态顶部细条（按 Esc 或点击取消恢复原草稿）。 */
   editingBanner?: {
     turnNumber: number;
@@ -535,7 +529,6 @@ export function SessionComposer({
   initialQueuedItems,
   initialError = null,
   emptyProjectsOverride = false,
-  dockedNeedsYouItems,
   editingBanner = null,
   onStop,
   onPermissionChange,
@@ -2229,10 +2222,6 @@ export function SessionComposer({
             clearBrowserComments(key);
           }}
         />
-
-        {dockedNeedsYouItems && dockedNeedsYouItems.length > 0 && (
-          <NeedsYouComposerDockStrip items={dockedNeedsYouItems} />
-        )}
 
         <ComposerQueueBar
           items={queue}

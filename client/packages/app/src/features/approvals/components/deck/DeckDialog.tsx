@@ -35,8 +35,8 @@ import {
   isEditableKeyboardTarget,
   type DecisionAttachment,
   type DecisionSubmitPayload,
-} from '../redesign/decision-types';
-import { DecisionInputBlock } from '../redesign/DecisionInputBlock';
+} from '../decision/decision-types';
+import { DecisionInputBlock } from '../decision/DecisionInputBlock';
 
 import {
   clearDeckDraft,
