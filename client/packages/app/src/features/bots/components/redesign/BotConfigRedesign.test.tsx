@@ -1,0 +1,727 @@
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { useState } from 'react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+import {
+  createStoryDefaultProfile,
+  STORY_CONNECTORS,
+  STORY_FOLDERS,
+  STORY_HARNESSES,
+  STORY_MEMORY_FACTS,
+  STORY_MODELS,
+  STORY_PROJECT_MEMORIES,
+  STORY_PROJECTS,
+  STORY_SKILLS,
+  STORY_SOUL_DOCUMENT,
+  STORY_TOPIC_NOTES,
+  STORY_TRANSFER_TARGETS,
+} from './bot-config-story-data';
+import type {
+  BotConfigConnectorItem,
+  BotConfigProfile,
+  BotConfigProfilePatch,
+  BotConfigProjectAccessRole,
+  BotConfigProjectItem,
+  BotConfigSectionId,
+  BotConfigSkillItem,
+} from './bot-config-types';
+import { BotConfigMemorySection } from './BotConfigMemorySection';
+import { BotConfigRedesign } from './BotConfigRedesign';
+import { BotConfigSoulSection } from './BotConfigSoulSection';
+
+import { RedesignLocaleContext } from '@/components/layouts/redesign';
+import type { Locale } from '@/lib/i18n';
+import { getOverlaysState } from '@/store/overlays';
+import { getPrefsActions } from '@/store/prefs';
+
+const CJK_RE = /[\u4e00-\u9fff]/;
+
+function ControlledBotConfigHarness({
+  locale = 'zh-CN',
+  defaultSection = 'engine',
+  initialProfile,
+  onSaveSoul,
+  onDeleteBot,
+  onOpenGlobalConnectors,
+}: {
+  readonly locale?: Locale;
+  readonly defaultSection?: BotConfigSectionId;
+  readonly initialProfile?: BotConfigProfile;
+  readonly onSaveSoul?: (next: string) => void;
+  readonly onDeleteBot?: (transferId: string) => void;
+  readonly onOpenGlobalConnectors?: () => void;
+}) {
+  const [profile, setProfile] = useState<BotConfigProfile>(
+    () => initialProfile ?? createStoryDefaultProfile(locale),
+  );
+  const [projects, setProjects] = useState<readonly BotConfigProjectItem[]>(
+    () => STORY_PROJECTS,
+  );
+  const [connectors, setConnectors] = useState<
+    readonly BotConfigConnectorItem[]
+  >(() => STORY_CONNECTORS);
+  const [skills, setSkills] = useState<readonly BotConfigSkillItem[]>(
+    () => STORY_SKILLS,
+  );
+  const [soulContent, setSoulContent] = useState<string>(() =>
+    locale === 'en' ? STORY_SOUL_DOCUMENT.en : STORY_SOUL_DOCUMENT.zh,
+  );
+
+  return (
+    <RedesignLocaleContext.Provider value={locale}>
+      <BotConfigRedesign
+        profile={profile}
+        folders={STORY_FOLDERS}
+        harnesses={STORY_HARNESSES}
+        models={STORY_MODELS}
+        projects={projects}
+        connectors={connectors}
+        skills={skills}
+        soulContent={soulContent}
+        memoryFacts={STORY_MEMORY_FACTS}
+        topicNotes={STORY_TOPIC_NOTES}
+        projectMemories={STORY_PROJECT_MEMORIES}
+        transferTargets={STORY_TRANSFER_TARGETS}
+        defaultSection={defaultSection}
+        onUpdateProfile={(patch: BotConfigProfilePatch) => {
+          setProfile((prev) => ({ ...prev, ...patch }));
+        }}
+        onToggleProjectGrant={(projectId, linked) => {
+          setProjects((prev) =>
+            prev.map((p) => (p.id === projectId ? { ...p, linked } : p)),
+          );
+        }}
+        onChangeProjectAccessRole={(
+          projectId,
+          accessRole: BotConfigProjectAccessRole,
+        ) => {
+          setProjects((prev) =>
+            prev.map((p) => (p.id === projectId ? { ...p, accessRole } : p)),
+          );
+        }}
+        onToggleConnectorAcl={(connectorId, allowed) => {
+          setConnectors((prev) =>
+            prev.map((c) => (c.id === connectorId ? { ...c, allowed } : c)),
+          );
+        }}
+        onOpenGlobalConnectors={onOpenGlobalConnectors}
+        onToggleSkill={(skillId, enabled) => {
+          setSkills((prev) =>
+            prev.map((s) => (s.id === skillId ? { ...s, enabled } : s)),
+          );
+        }}
+        onSaveSoul={(next) => {
+          setSoulContent(next);
+          onSaveSoul?.(next);
+        }}
+        onDeleteBot={onDeleteBot}
+      />
+    </RedesignLocaleContext.Provider>
+  );
+}
+
+describe('BotConfigRedesign (jsdom component tests)', () => {
+  beforeEach(() => {
+    getPrefsActions().setLocale('zh-CN');
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+  });
+
+  it('switches cleanly across all 6 left navigation sections and renders pure Bot names with zero @ prefix', () => {
+    const profileWithAt: BotConfigProfile = {
+      ...createStoryDefaultProfile('zh-CN'),
+      name: '@主控',
+    };
+    render(<ControlledBotConfigHarness initialProfile={profileWithAt} />);
+
+    expect(screen.getByTestId('bot-config-header-name')).toHaveTextContent(
+      '主控',
+    );
+    expect(
+      screen.getByTestId('bot-config-header-name').textContent,
+    ).not.toContain('@');
+
+    expect(screen.getByTestId('bot-config-section-engine')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('subnav-item-general'));
+    expect(
+      screen.getByTestId('bot-config-section-general'),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('subnav-item-permissions'));
+    expect(
+      screen.getByTestId('bot-config-section-permissions'),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('subnav-item-connectors'));
+    expect(
+      screen.getByTestId('bot-config-section-connectors'),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('subnav-item-soul'));
+    expect(screen.getByTestId('bot-config-section-soul')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('subnav-item-memory'));
+    expect(screen.getByTestId('bot-config-section-memory')).toBeInTheDocument();
+  });
+
+  it('supports Harness & 38-Model command popovers keyboard nav, IME guard, and symmetric native browser occlusion', () => {
+    const { unmount } = render(
+      <ControlledBotConfigHarness defaultSection="engine" />,
+    );
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+
+    // 1. 打开执行引擎弹层，检查遮挡计数 +1、搜索、键盘导航与 IME 守卫
+    fireEvent.click(screen.getByTestId('harness-picker-trigger'));
+    expect(screen.getByTestId('harness-picker-popover')).toBeInTheDocument();
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
+
+    const harnessSearch = screen.getByTestId('harness-search-input');
+    // IME 组合态下按 Enter/Escape 不应关闭或选中
+    fireEvent.keyDown(harnessSearch, { key: 'Escape', keyCode: 229 });
+    expect(screen.getByTestId('harness-picker-popover')).toBeInTheDocument();
+
+    // 向下导航选择 Antigravity 并回车确认
+    fireEvent.keyDown(harnessSearch, { key: 'ArrowDown' });
+    fireEvent.keyDown(harnessSearch, { key: 'Enter' });
+    expect(
+      screen.queryByTestId('harness-picker-popover'),
+    ).not.toBeInTheDocument();
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+    expect(screen.getByTestId('harness-picker-trigger')).toHaveTextContent(
+      'Antigravity',
+    );
+
+    // 切回 Claude Code 以展开完整 38 模型目录
+    fireEvent.click(screen.getByTestId('harness-picker-trigger'));
+    fireEvent.click(screen.getByTestId('harness-option-claude'));
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+
+    // 2. 打开 38 模型弹层，验证遮挡计数 +1、搜索与键盘选择
+    fireEvent.click(screen.getByTestId('model-picker-trigger'));
+    const modelPopover = screen.getByTestId('model-picker-popover');
+    expect(modelPopover).toBeInTheDocument();
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
+    expect(modelPopover).toHaveTextContent('38 个模型 · 6 个供应商');
+
+    // 验证唯一主勾选：同模型不会出现两个 aria-selected="true"
+    const selectedOpts = within(modelPopover)
+      .getAllByRole('option')
+      .filter((el) => el.getAttribute('aria-selected') === 'true');
+    expect(selectedOpts).toHaveLength(1);
+
+    const modelSearch = screen.getByTestId('model-picker-search-input');
+    fireEvent.change(modelSearch, { target: { value: 'k3.1-pro' } });
+    fireEvent.keyDown(modelSearch, { key: 'Enter' });
+    expect(
+      screen.queryByTestId('model-picker-popover'),
+    ).not.toBeInTheDocument();
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+    expect(screen.getByTestId('model-picker-trigger')).toHaveTextContent(
+      'kimi-code-cn/k3.1-pro[1m]',
+    );
+
+    // 3. 验证备用回退模型可留空
+    fireEvent.click(screen.getByTestId('fallback-model-picker-clear'));
+    expect(
+      screen.getByTestId('fallback-model-picker-trigger'),
+    ).toHaveTextContent('未设置备用回退模型');
+
+    // 4. 弹层打开时直接卸载组件也必须对称归零 nativeBrowserOccludedCount
+    fireEvent.click(screen.getByTestId('model-picker-trigger'));
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
+    unmount();
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+  });
+
+  it('strictly renders GitHub and Feishu connectors ONLY with zero Slack/Telegram/QQ/Webhook/MCP, and filters skills', () => {
+    const onOpenGlobal = vi.fn();
+    render(
+      <ControlledBotConfigHarness
+        defaultSection="connectors"
+        onOpenGlobalConnectors={onOpenGlobal}
+      />,
+    );
+
+    const connectorsList = screen.getByTestId('connectors-list');
+    expect(
+      within(connectorsList).getByTestId('connector-row-github'),
+    ).toBeInTheDocument();
+    expect(
+      within(connectorsList).getByTestId('connector-row-feishu'),
+    ).toBeInTheDocument();
+    expect(connectorsList.textContent).not.toMatch(
+      /Slack|Telegram|QQ|Webhook|MCP/i,
+    );
+    expect(screen.getByTestId('connectors-count-stat')).toHaveTextContent(
+      '2 / 2',
+    );
+
+    // 切换飞书 ACL 开关
+    const feishuSwitch = screen.getByTestId('connector-switch-feishu');
+    expect(feishuSwitch).toHaveAttribute('aria-checked', 'true');
+    fireEvent.click(feishuSwitch);
+    expect(feishuSwitch).toHaveAttribute('aria-checked', 'false');
+    expect(screen.getByTestId('connectors-count-stat')).toHaveTextContent(
+      '1 / 2',
+    );
+
+    // 全局连接器回调
+    fireEvent.click(screen.getByTestId('open-global-connectors-btn'));
+    expect(onOpenGlobal).toHaveBeenCalledTimes(1);
+
+    // 技能按来源过滤与关键词搜索
+    fireEvent.click(screen.getByTestId('skill-source-builtin'));
+    const skillsList = screen.getByTestId('skills-list');
+    expect(
+      within(skillsList).getByTestId('skill-row-github-issues'),
+    ).toBeInTheDocument();
+    expect(
+      within(skillsList).queryByTestId('skill-row-orca-cli'),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('skill-source-all'));
+    fireEvent.change(screen.getByTestId('skill-search-input'), {
+      target: { value: 'playwright' },
+    });
+    expect(
+      within(skillsList).getByTestId('skill-row-playwright-core'),
+    ).toBeInTheDocument();
+    expect(
+      within(skillsList).queryByTestId('skill-row-github-issues'),
+    ).not.toBeInTheDocument();
+  });
+
+  it('enforces 3-tier permission modes with zero deprecated boolean tool switches and toggles workspace grants', () => {
+    render(<ControlledBotConfigHarness defaultSection="permissions" />);
+
+    const section = screen.getByTestId('bot-config-section-permissions');
+    expect(screen.getByTestId('perm-tile-ask')).toHaveAttribute(
+      'aria-checked',
+      'false',
+    );
+    expect(screen.getByTestId('perm-tile-accept_edits')).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
+    expect(screen.getByTestId('perm-tile-full_access')).toHaveAttribute(
+      'aria-checked',
+      'false',
+    );
+
+    // 零废弃旧版布尔工具开关
+    expect(section.textContent).not.toMatch(/tools_config/i);
+    expect(within(section).queryAllByRole('switch')).toHaveLength(0);
+
+    // 切换完全放行（高权限无 >20px 琥珀铺底，保持中性 bg-paper）
+    const fullTile = screen.getByTestId('perm-tile-full_access');
+    fireEvent.click(fullTile);
+    expect(fullTile).toHaveAttribute('aria-checked', 'true');
+    expect(fullTile.className).toContain('bg-paper');
+    expect(fullTile.className).not.toContain('bg-warning-surface');
+
+    // 工作目录读写/只读切换与移除
+    expect(screen.getByTestId('bound-workspaces-count')).toHaveTextContent('2');
+    fireEvent.click(screen.getByTestId('workspace-role-proj-ello-readonly'));
+    expect(
+      screen.getByTestId('workspace-role-proj-ello-readonly'),
+    ).toHaveAttribute('aria-checked', 'true');
+    fireEvent.click(screen.getByTestId('workspace-remove-proj-docs'));
+    expect(screen.getByTestId('bound-workspaces-count')).toHaveTextContent('1');
+  });
+
+  it('handles General section pause status sync, notify prefs, and inline delete confirmation focusing Cancel', () => {
+    const onDelete = vi.fn();
+    render(
+      <ControlledBotConfigHarness
+        defaultSection="general"
+        onDeleteBot={onDelete}
+      />,
+    );
+
+    // 暂停运行同步到顶部状态微标
+    expect(screen.getByTestId('bot-config-header-status')).toHaveTextContent(
+      '运行中',
+    );
+    fireEvent.click(screen.getByTestId('general-paused-switch'));
+    expect(screen.getByTestId('bot-config-header-status')).toHaveTextContent(
+      '已暂停',
+    );
+
+    // 静音与通知事件切换
+    const muteBtn = screen.getByTestId('notify-pref-muted');
+    fireEvent.click(muteBtn);
+    expect(muteBtn).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(screen.getByTestId('notify-pref-ask'));
+    expect(muteBtn).toHaveAttribute('aria-pressed', 'false');
+
+    // 展开原位内联删除确认时默认聚焦「取消」防误删
+    fireEvent.click(screen.getByTestId('open-delete-bot-btn'));
+    expect(screen.getByTestId('delete-bot-confirm-box')).toBeInTheDocument();
+    expect(document.activeElement).toBe(
+      screen.getByTestId('cancel-delete-bot-btn'),
+    );
+
+    fireEvent.click(screen.getByTestId('confirm-delete-bot-btn'));
+    expect(onDelete).toHaveBeenCalledWith('developer');
+  });
+
+  it('supports SOUL.md preview/source switching, dirty indicator, and Cmd+S save', () => {
+    const onSaveSoul = vi.fn();
+    render(
+      <ControlledBotConfigHarness
+        defaultSection="soul"
+        onSaveSoul={onSaveSoul}
+      />,
+    );
+
+    expect(screen.getByTestId('soul-toc')).toBeInTheDocument();
+    expect(screen.getByTestId('soul-line-status')).toHaveTextContent('已保存');
+
+    // 切至源码编辑并触发脏标记
+    fireEvent.click(screen.getByTestId('soul-mode-source'));
+    const textarea = screen.getByTestId('soul-source-textarea');
+    fireEvent.change(textarea, {
+      target: { value: '# 主控\n\n## 1. 更新后的规则\n\n新增一条约束。' },
+    });
+    expect(screen.getByTestId('soul-dirty-dot')).toBeInTheDocument();
+    expect(screen.getByTestId('soul-line-status')).toHaveTextContent('未保存');
+
+    // ⌘S 保存
+    fireEvent.keyDown(screen.getByTestId('bot-config-section-soul'), {
+      key: 's',
+      metaKey: true,
+    });
+    expect(onSaveSoul).toHaveBeenCalledWith(
+      '# 主控\n\n## 1. 更新后的规则\n\n新增一条约束。',
+    );
+    expect(screen.queryByTestId('soul-dirty-dot')).not.toBeInTheDocument();
+    expect(screen.getByTestId('soul-line-status')).toHaveTextContent('已保存');
+  });
+
+  it('supports Memory dual-layer tabs, fact forget/undo restoration, and project memory read-only view', () => {
+    render(<ControlledBotConfigHarness defaultSection="memory" />);
+
+    expect(screen.getByTestId('memory-topics-panel')).toBeInTheDocument();
+
+    // 切换至 MEMORY.md 索引并遗忘 + 撤销恢复
+    fireEvent.click(screen.getByTestId('memory-tab-index'));
+    expect(screen.getByTestId('memory-fact-m01')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('memory-forget-m01'));
+    expect(screen.queryByTestId('memory-fact-m01')).not.toBeInTheDocument();
+    expect(screen.getByTestId('memory-undo-bar')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('memory-undo-btn'));
+    expect(screen.getByTestId('memory-fact-m01')).toBeInTheDocument();
+    expect(screen.queryByTestId('memory-undo-bar')).not.toBeInTheDocument();
+
+    // 切换至项目共享记忆
+    fireEvent.click(screen.getByTestId('memory-tab-project'));
+    expect(screen.getByTestId('memory-project-panel')).toBeInTheDocument();
+    expect(screen.getByTestId('memory-project-panel')).toHaveTextContent(
+      '只读共享',
+    );
+  });
+
+  it('renders zero leaked Chinese characters across all 6 sections in English (en) locale', () => {
+    const { container } = render(
+      <ControlledBotConfigHarness locale="en" defaultSection="general" />,
+    );
+
+    const sections: readonly BotConfigSectionId[] = [
+      'general',
+      'engine',
+      'permissions',
+      'connectors',
+      'soul',
+      'memory',
+    ];
+
+    for (const sec of sections) {
+      fireEvent.click(screen.getByTestId(`subnav-item-${sec}`));
+      expect(
+        CJK_RE.test(container.textContent),
+        `Leaked Chinese in en locale section "${sec}"`,
+      ).toBe(false);
+    }
+
+    // 额外展开两个命令弹层检查英文零漏中文
+    fireEvent.click(screen.getByTestId('subnav-item-engine'));
+    fireEvent.click(screen.getByTestId('harness-picker-trigger'));
+    expect(CJK_RE.test(container.textContent)).toBe(false);
+
+    fireEvent.click(screen.getByTestId('model-picker-trigger'));
+    expect(CJK_RE.test(container.textContent)).toBe(false);
+  });
+
+  it('P1-1: prevents SOUL.md draft rollback on async/omitted save, auto-clears dirty on revert, and guards Cmd+S', () => {
+    const onSave = vi.fn();
+    render(
+      <RedesignLocaleContext.Provider value="zh-CN">
+        <BotConfigSoulSection
+          content="# 初始正文"
+          initialMode="source"
+          onSave={onSave}
+        />
+      </RedesignLocaleContext.Provider>,
+    );
+
+    const textarea = screen.getByTestId<HTMLTextAreaElement>(
+      'soul-source-textarea',
+    );
+    expect(textarea).toHaveAttribute('wrap', 'off');
+
+    // 修改后标脏，再改回原值自动归零脏标
+    fireEvent.change(textarea, { target: { value: '# 修改后正文' } });
+    expect(screen.getByTestId('soul-dirty-dot')).toBeInTheDocument();
+    fireEvent.change(textarea, { target: { value: '# 初始正文' } });
+    expect(screen.queryByTestId('soul-dirty-dot')).not.toBeInTheDocument();
+
+    // 再次修改后测试 Cmd+S 守卫（忽略 repeat / shiftKey / altKey / IME keyCode 229）
+    fireEvent.change(textarea, { target: { value: '# 异步保存正文' } });
+    const root = screen.getByTestId('bot-config-section-soul');
+    fireEvent.keyDown(root, { key: 's', metaKey: true, repeat: true });
+    fireEvent.keyDown(root, { key: 's', metaKey: true, shiftKey: true });
+    fireEvent.keyDown(root, { key: 's', metaKey: true, altKey: true });
+    fireEvent.keyDown(root, { key: 's', metaKey: true, keyCode: 229 });
+    expect(onSave).not.toHaveBeenCalled();
+
+    // 真实 Cmd+S 保存（外部 content prop 尚未异步更新时，草稿绝不回卷）
+    fireEvent.keyDown(root, { key: 's', metaKey: true });
+    expect(onSave).toHaveBeenCalledTimes(1);
+    expect(onSave).toHaveBeenCalledWith('# 异步保存正文');
+    expect(textarea.value).toBe('# 异步保存正文');
+    expect(screen.queryByTestId('soul-dirty-dot')).not.toBeInTheDocument();
+  });
+
+  it('P1-1: saves topic notes explicitly on Save button / Cmd+S instead of on every keystroke', () => {
+    const onSaveTopicNote = vi.fn();
+    render(
+      <RedesignLocaleContext.Provider value="zh-CN">
+        <BotConfigMemorySection
+          facts={STORY_MEMORY_FACTS}
+          topicNotes={STORY_TOPIC_NOTES}
+          projectMemories={STORY_PROJECT_MEMORIES}
+          initialTab="topics"
+          onSaveTopicNote={onSaveTopicNote}
+        />
+      </RedesignLocaleContext.Provider>,
+    );
+
+    fireEvent.click(screen.getByTestId('topic-mode-edit'));
+    const textarea = screen.getByTestId<HTMLTextAreaElement>(
+      'topic-editor-textarea',
+    );
+    expect(textarea).toHaveAttribute('wrap', 'off');
+
+    fireEvent.change(textarea, { target: { value: '# 本地编辑草稿' } });
+    expect(onSaveTopicNote).not.toHaveBeenCalled();
+    expect(screen.getByTestId('topic-dirty-dot')).toBeInTheDocument();
+
+    // 忽略 repeat/alt/shift/IME 组合态的 Cmd+S
+    fireEvent.keyDown(textarea, { key: 's', metaKey: true, repeat: true });
+    fireEvent.keyDown(textarea, { key: 's', metaKey: true, shiftKey: true });
+    fireEvent.keyDown(textarea, { key: 's', metaKey: true, keyCode: 229 });
+    expect(onSaveTopicNote).not.toHaveBeenCalled();
+
+    // 显式点击保存按钮提交且不回卷草稿
+    fireEvent.click(screen.getByTestId('topic-save-btn'));
+    expect(onSaveTopicNote).toHaveBeenCalledTimes(1);
+    expect(onSaveTopicNote).toHaveBeenCalledWith(
+      'architecture-decisions.md',
+      '# 本地编辑草稿',
+    );
+    expect(textarea.value).toBe('# 本地编辑草稿');
+    expect(screen.queryByTestId('topic-dirty-dot')).not.toBeInTheDocument();
+  });
+
+  it('P1-2: preserves spaces and empty input while typing Bot name and normalizes cleanly on blur', () => {
+    render(<ControlledBotConfigHarness defaultSection="general" />);
+    const input = screen.getByTestId<HTMLInputElement>('general-name-input');
+
+    // 允许清空输入框而不会立刻回弹 profile.id
+    fireEvent.change(input, { target: { value: '' } });
+    expect(input.value).toBe('');
+    expect(input).toHaveAttribute('aria-invalid', 'true');
+
+    // 允许自然键入尾随空格和词间空格
+    fireEvent.change(input, { target: { value: 'Lead ' } });
+    expect(input.value).toBe('Lead ');
+    fireEvent.change(input, { target: { value: '  @Lead Coordinator  ' } });
+    expect(input.value).toBe('  @Lead Coordinator  ');
+
+    // 失焦时剥离前导 @ 与首尾空白并归一化
+    fireEvent.blur(input);
+    expect(input.value).toBe('Lead Coordinator');
+    expect(screen.getByTestId('bot-config-header-name')).toHaveTextContent(
+      'Lead Coordinator',
+    );
+
+    // 清空后失焦回退为上次有效纯名
+    fireEvent.change(input, { target: { value: '   ' } });
+    fireEvent.blur(input);
+    expect(input.value).toBe('Lead Coordinator');
+  });
+
+  it('P1-3: enforces unique model testids, fallback clear focus return, grouped harness index, scrollIntoView, and Esc focus restore', () => {
+    const interleavedHarnesses = [
+      STORY_HARNESSES[5],
+      STORY_HARNESSES[0],
+      STORY_HARNESSES[1],
+    ].filter((h): h is (typeof STORY_HARNESSES)[number] => h !== undefined);
+
+    const originalScrollIntoView = Element.prototype.scrollIntoView;
+    const scrollSpy = vi.fn();
+    Element.prototype.scrollIntoView = scrollSpy;
+
+    try {
+      render(
+        <RedesignLocaleContext.Provider value="zh-CN">
+          <BotConfigRedesign
+            profile={{
+              ...createStoryDefaultProfile('zh-CN'),
+              defaultHarnessId: 'agy',
+            }}
+            folders={STORY_FOLDERS}
+            harnesses={interleavedHarnesses}
+            models={STORY_MODELS}
+            projects={STORY_PROJECTS}
+            connectors={STORY_CONNECTORS}
+            skills={STORY_SKILLS}
+            soulContent={STORY_SOUL_DOCUMENT.zh}
+            memoryFacts={STORY_MEMORY_FACTS}
+            topicNotes={STORY_TOPIC_NOTES}
+            projectMemories={STORY_PROJECT_MEMORIES}
+            defaultSection="engine"
+          />
+        </RedesignLocaleContext.Provider>,
+      );
+
+      // 1. Harness 交错输入下，打开弹层高亮应定位到分组后顺序中的 agy（索引 1 而非原数组索引 2）
+      fireEvent.click(screen.getByTestId('harness-picker-trigger'));
+      const harnessSearch = screen.getByTestId('harness-search-input');
+      expect(harnessSearch.getAttribute('aria-activedescendant')).toMatch(
+        /-harness-opt-1$/,
+      );
+      fireEvent.keyDown(harnessSearch, { key: 'Escape' });
+      expect(document.activeElement).toBe(
+        screen.getByTestId('harness-picker-trigger'),
+      );
+
+      // 2. 38 模型弹层无重复 data-testid、重开重置高亮、↑↓ 调用 scrollIntoView
+      fireEvent.click(screen.getByTestId('model-picker-trigger'));
+      const modelPopover = screen.getByTestId('model-picker-popover');
+      const optionTestIds = within(modelPopover)
+        .getAllByRole('option')
+        .map((el) => el.getAttribute('data-testid'));
+      expect(new Set(optionTestIds).size).toBe(optionTestIds.length);
+
+      const modelSearch = screen.getByTestId('model-picker-search-input');
+      fireEvent.keyDown(modelSearch, { key: 'ArrowDown' });
+      expect(scrollSpy).toHaveBeenCalledWith({ block: 'nearest' });
+
+      // 搜索后关闭再重开，高亮应按空 query 重新定位至主勾选模型索引 0
+      fireEvent.change(modelSearch, { target: { value: 'gemini' } });
+      fireEvent.keyDown(modelSearch, { key: 'Escape' });
+      fireEvent.click(screen.getByTestId('model-picker-trigger'));
+      expect(
+        screen
+          .getByTestId('model-picker-search-input')
+          .getAttribute('aria-activedescendant'),
+      ).toMatch(/-model-opt-0$/);
+      fireEvent.keyDown(screen.getByTestId('model-picker-search-input'), {
+        key: 'Escape',
+      });
+
+      // 3. fallback_model 清除按钮同时关闭已展开的弹层并将焦点归还至触发器（绝不跌落到 body）
+      fireEvent.click(screen.getByTestId('fallback-model-picker-trigger'));
+      expect(
+        screen.getByTestId('fallback-model-picker-popover'),
+      ).toBeInTheDocument();
+      fireEvent.click(screen.getByTestId('fallback-model-picker-clear'));
+      expect(
+        screen.queryByTestId('fallback-model-picker-popover'),
+      ).not.toBeInTheDocument();
+      expect(document.activeElement).toBe(
+        screen.getByTestId('fallback-model-picker-trigger'),
+      );
+
+      // 4. General 分组弹层与 Permissions 目录弹层 Esc 关闭归还焦点且忽略 WebKit keyCode 229
+      fireEvent.click(screen.getByTestId('subnav-item-general'));
+      const folderTrigger = screen.getByTestId('general-folder-trigger');
+      fireEvent.click(folderTrigger);
+      expect(screen.getByTestId('general-folder-popover')).toBeInTheDocument();
+      fireEvent.keyDown(document, { key: 'Escape', keyCode: 229 });
+      expect(screen.getByTestId('general-folder-popover')).toBeInTheDocument();
+      fireEvent.keyDown(document, { key: 'Escape', repeat: true });
+      expect(screen.getByTestId('general-folder-popover')).toBeInTheDocument();
+      fireEvent.keyDown(document, { key: 'Escape' });
+      expect(
+        screen.queryByTestId('general-folder-popover'),
+      ).not.toBeInTheDocument();
+      expect(document.activeElement).toBe(folderTrigger);
+
+      fireEvent.click(screen.getByTestId('subnav-item-permissions'));
+      const addWsBtn = screen.getByTestId('add-workspace-btn');
+      fireEvent.click(addWsBtn);
+      expect(
+        screen.getByTestId('workspace-grants-popover'),
+      ).toBeInTheDocument();
+      fireEvent.keyDown(document, { key: 'Escape' });
+      expect(
+        screen.queryByTestId('workspace-grants-popover'),
+      ).not.toBeInTheDocument();
+      expect(document.activeElement).toBe(addWsBtn);
+    } finally {
+      Element.prototype.scrollIntoView = originalScrollIntoView;
+    }
+  });
+
+  it('P1-4: auto-dismisses memory undo bar after 6s and clears it on tab switch or external facts refresh', () => {
+    vi.useFakeTimers();
+    try {
+      const { rerender } = render(
+        <RedesignLocaleContext.Provider value="zh-CN">
+          <BotConfigMemorySection
+            facts={STORY_MEMORY_FACTS}
+            topicNotes={STORY_TOPIC_NOTES}
+            projectMemories={STORY_PROJECT_MEMORIES}
+            initialTab="index"
+          />
+        </RedesignLocaleContext.Provider>,
+      );
+
+      // 1. 6s 后自动清理撤销条
+      fireEvent.click(screen.getByTestId('memory-forget-m01'));
+      expect(screen.getByTestId('memory-undo-bar')).toBeInTheDocument();
+      act(() => {
+        vi.advanceTimersByTime(6000);
+      });
+      expect(screen.queryByTestId('memory-undo-bar')).not.toBeInTheDocument();
+
+      // 2. 切换记忆子 Tab 立即收起撤销条
+      fireEvent.click(screen.getByTestId('memory-forget-m02'));
+      expect(screen.getByTestId('memory-undo-bar')).toBeInTheDocument();
+      fireEvent.click(screen.getByTestId('memory-tab-topics'));
+      expect(screen.queryByTestId('memory-undo-bar')).not.toBeInTheDocument();
+
+      // 3. 外部 facts 列表变化立即收起撤销条
+      fireEvent.click(screen.getByTestId('memory-tab-index'));
+      fireEvent.click(screen.getByTestId('memory-forget-m03'));
+      expect(screen.getByTestId('memory-undo-bar')).toBeInTheDocument();
+      rerender(
+        <RedesignLocaleContext.Provider value="zh-CN">
+          <BotConfigMemorySection
+            facts={STORY_MEMORY_FACTS.slice(0, 5)}
+            topicNotes={STORY_TOPIC_NOTES}
+            projectMemories={STORY_PROJECT_MEMORIES}
+            initialTab="index"
+          />
+        </RedesignLocaleContext.Provider>,
+      );
+      expect(screen.queryByTestId('memory-undo-bar')).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
