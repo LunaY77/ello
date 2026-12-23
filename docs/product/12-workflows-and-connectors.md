@@ -9,35 +9,37 @@
 - **入站三级默认拒绝门卫 vs 可靠外发 `Outbox`**：外部平台（飞书、GitHub）入站消息必须依次通过 `白名单（Whitelist） -> Bot 授权（Bot ACL） -> 会话路由` 三道校验，且对非 Owner 外部触发事件强制附加 `EventTrustContext` 防提示词注入隔离头；所有对外回复与汇报统一写入持久化 `outbox_items`，经脱敏、分段、幂等去重与后台指数退避重试安全送达。
 
 **功能范围**：
-- **本次覆盖**：4 类工作流触发器、无壳 `precheck_cmd` AST 前置过滤、订阅制外部 CLI 频控合规护栏、会话真实完赛状态与耗时回写、新建/编辑工作流外发接收人（`target_peer_id`）配置、GitHub 按 Bot 粒度凭据授权（`all` / `allowlist`）与五列调用审计日志表（`connector_audit_logs`）、GitHub Webhook 防注入 `EventTrustContext`、本地无公网模式下 `ello github watch-pr` 按需 `ETag 304` 免配额轮询与原会话唤醒、工作流页「等待中（一次）」列表查看与取消、飞书与 GitHub 双连接器（移除 QQ/Slack/Webhook 三个未实现的幽灵连接器预设）、服务启动自动重连已启用连接器、飞书白名单入站 `@Bot`/默认 Bot 双向对话路由、以及 `Outbox` 后台定时重试与会话内失败重试/确认已送达处理。
-- **明确不做**：拖拽式图形化节点编排画布、无鉴权开放公网任意脚本执行 Webhook、未注册后端适配器的 QQ/Slack/通用 Webhook 空壳卡片、以及允许 Agent 经 GitHub 连接器执行 `pr merge`、删库或直推受保护分支。
+- **当前覆盖**：4 类工作流触发器、无壳 `precheck_cmd` AST 前置过滤、订阅制外部 CLI 真实认证探测与 `900s` 安全护栏、会话真实完赛状态与耗时回写、新建/编辑工作流外发接收人（`target_peer_id`）配置、GitHub 按 Bot 粒度凭据授权（`all` / `allowlist`）与五列调用审计日志表（`connector_audit_logs`）、GitHub Webhook 防注入 `EventTrustContext`、本地无公网模式下 `ello github watch-pr` 按需 `ETag 304` 免配额轮询与原会话唤醒、工作流页同页置顶「等待中（一次）」区块查看与取消、仅限 **GitHub** 与 **飞书（Feishu）** 两类真实连接器的配置与 Bot 级授权（同步呈现于全局 `/connectors` 与单 Bot `BotConfigView → 连接器与技能`）、服务启动自动重连已启用连接器、飞书白名单入站 `@Bot`/默认 Bot 双向对话路由、以及 `Outbox` 后台定时重试与会话内失败重试/确认已送达处理。
+- **明确边界**：不做拖拽式图形化节点编排画布，不开放无鉴权公网任意脚本执行 Webhook，外部连接器严格聚焦 GitHub 与飞书两类已完整打通的通道，且禁止 Agent 经 GitHub 连接器执行 `pr merge`、删库或直推受保护分支。
 
 ---
 
 ## 2. 界面布局与交互主链路
 
-### 2.1 工作流列表、前置检查回执与「等待中（一次）」视图
+### 2.1 工作流列表、前置检查回执与同页「等待中（一次）」区块
 
-![工作流管理页：展示 Cron、间隔与事件触发工作流、前置检查执行状态与运行耗时回执](./assets/p12-workflows-list-and-runs-drawer.png)
+![工作流管理页：展示顶部等待中（一次）监听清单、Cron 与事件触发常驻工作流卡片及展开的运行历史抽屉](./assets/p12-workflows-list-and-runs-drawer.png)
 
-1. **双标签页切换（「常驻工作流」与「等待中（一次）」）**：
-   - 左侧导航点击 `工作流`（`/workflows`）进入统一自动化页面：主标签页展示全部常驻工作流卡片（触发表达式、负责 Bot、是否配置前置检查、最近一次真实完赛状态与耗时、立即运行与启停开关）；次标签页 **「等待中（一次）」** 集中列出当前所有处于 `armed` 状态的一次性等待（如 `ello github watch-pr LunaY77/ello#321`），展示监听事件、过滤条件、关联源会话、截止倒计时及一键「取消等待」按钮。
+1. **同页上下分区布局（`WorkflowsView`，`/workflows`）**：
+   - 从左侧栏导航进入 `/workflows`：当存在由 `ello github watch-pr` 或一次性事件挂载的等待项时，页面顶部自动浮出 **「等待中（一次）」** 区块，列出每条监听的名称、实时状态（等待中 / 已触发 / 失败 / 已结束）、关联工作项 ID、触发条件表达式、负责 Bot 纯名、截止时间及一键 **「取消等待」** 按钮。
+   - 下方为全部常驻工作流卡片列表，每行展示工作流名称、前置检查徽标、触发表达式、负责 Bot 纯名、外发渠道（含接收人/群组 ID）、最近一次真实完赛状态、历史记录钮、编辑/删除钮、立即运行钮与启停开关。
 2. **新建/编辑工作流与真实完赛记录（`NewWorkflowDialog` & `WorkflowRunsDrawer`）**：
-   - 新建弹窗完整支持选择负责 Bot、绑定项目与工作树、4 类触发方式（切至 `event` 时提供后端真实支持的 9 类 `github.*` 事件与 `connector.message` 下拉选项）、IANA 时区、重入策略（`skip` / `queue` / `parallel`）、可选 `precheck_cmd` 前置过滤命令，以及外发策略（当选择飞书等外发连接器时，同步提供 **`target_peer_id` 接收人/群组选择器**，不再默认误选 GitHub 连接器）。
-   - 点击卡片历史图标展开 `WorkflowRunsDrawer`：展示分页运行历史、前置检查退出码、真实执行耗时（`duration_ms`）、外发投递状态（`sent` / `skipped` / `failed`），点击记录直接跳转至对应的工作流会话查看完整推理过程。
+   - 新建与编辑弹窗支持选择负责 Bot、绑定项目与工作树、4 类触发方式（切至 `event` 时提供后端真实支持的 9 类 `github.*` 事件与 `connector.message` 下拉选项）、IANA 时区、重入策略（`skip` / `queue` / `parallel`）、可选 `precheck_cmd` 前置过滤命令，以及外发策略（选择飞书外发连接器时同步配置 **`target_peer_id` 接收人/群组 ID**）。
+   - 点击卡片历史图标展开 `WorkflowRunsDrawer`：展示分页运行历史、前置检查退出码、真实执行耗时（`duration_ms`）、外发投递状态与失败原因，点击「查看会话 ↗」直接跳转至对应的工作流会话查看完整推理过程。
 
-### 2.2 外部连接器管理：GitHub 权限水位与飞书三级门卫双向对话
+### 2.2 外部连接器管理：GitHub 授权策略审计与飞书双向接入
 
-![外部连接器页面：上方为 GitHub ETag 304 连接器权限与 Bot 授权，下方为飞书长连接白名单与默认回复配置](./assets/p12-connectors-feishu-and-github.png)
+![外部连接器页面：上方为 GitHub 按 Bot 授权范围与五列调用审计记录表，下方为飞书长连接白名单与默认回复配置](./assets/p12-connectors-feishu-and-github.png)
 
-1. **精简真实的双连接器面板（`ConnectorsView`）**：
-   - 顶栏「添加连接器」仅提供后端已完整实现的 **飞书（`feishu`）** 与 **GitHub（`github`）** 两类连接器（彻底移除 QQ、Slack、通用 Webhook 三个幽灵预设）；`ello-server` 守护进程启动时自动拉起并重连所有 `enabled = 1` 的连接器。
+1. **聚焦真实能力的双连接器面板（`ConnectorsView` & `BotConfigConnectorsSection`）**：
+   - 全局 `/connectors` 页顶栏「添加连接器」严格提供 **GitHub（`github`）** 与 **飞书（`feishu`）** 两类连接器；`ello-server` 守护进程启动时自动拉起并重连所有 `enabled = 1` 的连接器。
+   - 在每个 Bot 的 `BotConfigView → 连接器与技能` 中同步呈现该 Bot 对 GitHub 与飞书的授权开关（支持一键直达全局连接器页），并在下方提供按 `全部 | 项目 | 个人 | 内置` 筛选与搜索的技能装配清单。
 2. **飞书长连接与三级安全门卫配置（`ConnectorCard`）**：
    - 凭证采用只写加密存储（界面仅回显 `(keyring)` 掩码），通过飞书官方 WebSocket 长连接双向收发，无需配置公网入站域名。
    - **白名单与 Bot 授权**：展开「连接配置」可添加私聊用户（`dm`）或飞书群聊（`group`）白名单条目，勾选允许被外部调用的 Bot（`connector_bot_acl`），并指定默认回复 Bot（`default_bot_id`；正在担任默认回复的 Bot 需先切换默认项才允许取消勾选授权）。
    - **双向对话体验**：白名单用户在飞书私聊或群内 `@Bot`（或引用该 Bot 历史回复）发消息时，自动路由并唤醒对应 Bot 的持久关联会话（未显式 `@` 则交给 `default_bot_id`），Bot 推理生成的回复自动经 `Outbox` 分段回发至原飞书会话。
-3. **GitHub 连接器按 Bot 授权策略与五列调用审计表（`Settings -> Connectors -> GitHub` / `GitHubConnectorPanel`）**：
-   - 支持 `gh_cli`、`pat` 与 `github_app` 三种认证模式，实时探测账号登录态、Token 权限 Scope（缺失 `repo`/`workflow` 时给出修复命令提示）、REST API `rate_limit` 剩余水位、可选 Webhook 路径（`/v1/connectors/:cid/webhooks/github`）及当前活跃 `watch-pr` 监听数。
+3. **GitHub 连接器按 Bot 授权策略与五列调用审计表（`GitHubConnectorPanel`）**：
+   - 支持 `gh_cli`、`pat` 与 `github_app` 三种认证模式，实时探测账号登录态、Token 权限 Scope（缺失 `repo`/`workflow` 时给出修复命令提示）、REST API `rate_limit` 剩余水位、SSH Alias 仓库映射、可选 Webhook 路径（`/v1/connectors/:cid/webhooks/github`）及当前活跃 `watch-pr` 监听数。
    - **分区 A：按 Bot 粒度授权范围（`Bot 授权范围`）**：通过 `全部 Bot`（`mode = "all"`）与 `指定 Bot`（`mode = "allowlist"`）分段器切换控制；切到「指定 Bot」遵循最小权限默认拒绝原则（初始白名单不自动全选，由用户显式勾选开启每个 Bot 开关，Bot 名称零 `@` 前缀、控件下方零灰色副文案）。当未授权 Bot 调用任意 `ello github` 内部桥接指令时，服务端拦截返回 **`403 GITHUB_BOT_FORBIDDEN`** 并立即落盘一条 `denied` 审计记录。
    - **分区 B：调用审计记录表（`调用审计记录`）**：顶部提供结果筛选胶囊（`全部 | 已放行 | 已拦截`）、按 Bot 下拉筛选与刷新按钮；下方以等宽对齐的 **五列表格** 展示持久化于 `connector_audit_logs` 的调用流水——**`时间`、`Bot`、`操作`、`目标`、`结果`**（每条展示 `allowed` 已放行、`denied` 已拦截或 `error` 错误状态）。
 
@@ -91,7 +93,7 @@ sequenceDiagram
     Note over Agent,GH: 链路 A：本地无公网 Webhook 下的 ello github watch-pr 按需轮询与原会话唤醒
     Agent->>Server: POST /internal/v1/github/watch-pr (subject="LunaY77/ello#321", timeout_seconds=7200, item_id)
     Server->>Server: 解析 Bot 名称或 ID -> 幂等写入 once_waits(state="armed", owner_session_id)
-    Server-->>UI: Global SSE 更新 once_wait，工作流页「等待中（一次）」实时可见
+    Server-->>UI: Global SSE 更新 once_wait，工作流页顶部「等待中（一次）」区块实时可见
 
     loop 仅当存在 state="armed" 的 GitHub 监听时运行 (无监听零请求)
         Server->>GH: GET /repos/LunaY77/ello/pulls/321 (携带 If-None-Match ETag)
@@ -216,7 +218,7 @@ erDiagram
 ### 4.3 核心领域不变量
 
 1. **真实完赛回写与运行可观测性不变量**：`workflowExecutorAdapter` 严禁“入队即标完成”；必须订阅或等待目标 `Run` 进入终态后，再原子回写 `workflow_runs.status`、真实 `duration_ms`、`delivery_reason`（投递成功时为 `null`，跳过/失败时落盘确定性原因 `no_target | policy_never | empty_output | not_alert | precheck_skipped | run_failed | delivery_error`）、经 `SecretRedactor` 脱敏并按 UTF-8 rune 边界安全截断至最多 `4000` 字符的 `output_summary`，以及 `workflows.last_status`、`last_run_id` 与 `last_run_at`（与 `ended_at` 严格一致）。列表接口 `GET /v1/workflows/:wf_id/runs` 返回前 `200` 字符 `output_preview` 与 `delivery_reason`，单条详情接口 `GET /v1/workflows/:wf_id/runs/:wfr_id` 严格校验 `run.WorkflowID == wf_id` 并返回完整脱敏 `output_summary`。
-2. **订阅制外部 CLI 真实认证模式与诚实 `900s` 安全护栏**：`harnessAuthModeAdapter` 对接 `harness.Registry` 的真实探针/本地配置鉴权状态（不再硬编码 `agy/claude/codex`），可通过只读接口 `GET /v1/workflows/constraints`（支持 `?harness_id=` / `?bot_id=`）查询各引擎实时 `auth_mode`、`subscription_guardrail_active`、`min_interval_seconds` 与合法枚举。仅当引擎识别为个人 OAuth 订阅或未探测/未知态（fail-closed）时启用 Ello 工作流安全护栏（最短周期 `900s` / 15m、禁止 `overlap_policy="parallel"`，报错明确归属 `Ello workflow safety guardrail` 并给出 3 种解法，且创建 `*/15 * * * *` 后可立即通过 `ello workflow run <id>` 实测同一执行链路）；明确识别为 `api_key` 或 `enterprise_adc` 时自动放行。
+2. **订阅制外部 CLI 真实认证模式与诚实 `900s` 安全护栏**：`harnessAuthModeAdapter` 对接 `harness.Registry` 的真实探针与本地配置鉴权状态，通过只读接口 `GET /v1/workflows/constraints`（支持 `?harness_id=` / `?bot_id=`）实时查询各引擎 `auth_mode`、`subscription_guardrail_active`、`min_interval_seconds` 与合法枚举。当引擎识别为个人 OAuth 订阅或未探测/未知态（fail-closed）时启用 Ello 工作流安全护栏（最短周期 `900s` / 15m、禁止 `overlap_policy="parallel"`，报错明确归属 `Ello workflow safety guardrail` 并给出 3 种解法，且创建 `*/15 * * * *` 后可立即通过 `ello workflow run <id>` 实测同一执行链路）；明确识别为 `api_key` 或 `enterprise_adc` 时自动放行。
 3. **422 合法枚举提示与定义层/运行层触发口径**：非法 `trigger_kind`、`overlap_policy`、`delivery_policy` 的 `422` 错误消息完整列出全部合法枚举；定义层 `trigger_kind`（`cron | interval | event | manual`）与运行层 `trigger_source`（`schedule | manual | event`）明确区分。
 4. **三级门卫默认拒绝与默认 Bot 解绑保护**：`connector_whitelist` 为空时无条件丢弃一切入站消息；即使未设置 `default_bot_id`，显式 `@Bot` 路由也必须通过 `connector_bot_acl` 校验；当某 Bot 正被引用为连接器的 `default_bot_id` 时，拒绝直接删除其 `connector_bot_acl` 记录（返回 `409` 提示先更换默认回复 Bot）。
 5. **GitHub 写操作红线**：内置 GitHub 桥接与 CLI 严格限定于状态查询、PR 快照读取与监听挂载，在控制面硬拦截自动合并 PR（`pr merge`）、删除仓库、强制推送受保护分支或篡改分支保护规则。
@@ -304,6 +306,6 @@ ello github policy set --mode all [--json|--text]
 
 ## 6. 关键设计取舍
 
-1. **「无壳 `precheck_cmd` + 自然语言提示词」取代拖拽式流程图**：研发巡检场景里，90% 的定时触发并没有异常变化；先用零 Token 成本的受限命令（如 `git status --porcelain`）快速筛掉空跑，确有变更再唤醒 Bot 用大模型推理决策，既省额度又比维护脆弱的图形节点连线好懂十倍。
+1. **「无壳 `precheck_cmd` + 自然语言提示词」取代拖拽式流程图**：研发巡检场景里，90% 的定时触发并没有异常变化；先用零 Token 成本的受限命令（如 `git status --porcelain`）快速筛掉空跑，确有变更再唤醒 Bot 用大模型推理决策，既省额度又比维护脆弱的图形节点连线更直观可靠。
 2. **本地按需 `ETag 304` 轮询兜底 `watch-pr`，且唤醒回到原等待会话**：绝大多数个人开发机运行在家庭或办公 NAT 内网，强制要求配置公网 Webhook 会让 `watch-pr` 无法开箱即用。仅在有 `armed` 监听时按 `If-None-Match` 轻量轮询（`304` 不扣 GitHub 配额、无监听零请求），并在触发时直接唤醒原 `owner_session_id`，让开发者零配置即可获得完整的异步盯单体验。
 3. **对 `uncertain` 外发状态暂停自动重发，交由人工一键裁决**：IM 平台网络超时无法保证“未收到响应等于未发出”，盲目自动重试极易在研发群连续刷出多条长篇报告；仅对明确可重试错误执行 3 次退避重试，对结果不明的请求标为 `uncertain` 并在对应会话顶部提供「重新发送 / 确认已送达」，彻底杜绝群聊刷屏事故。
