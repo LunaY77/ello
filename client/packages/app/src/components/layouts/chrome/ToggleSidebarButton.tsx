@@ -1,5 +1,5 @@
-import type { RedesignSidebarVisualState } from './redesign-chrome-types';
-import { useRedesignI18n } from './redesign-i18n';
+import { useChromeI18n } from './chrome-i18n';
+import type { SidebarVisualState } from './chrome-types';
 
 import {
   Tooltip,
@@ -11,15 +11,17 @@ import { cn } from '@/utils/cn';
 
 export interface ToggleSidebarButtonProps {
   /** 当前侧栏三态，决定空心/实心左侧槽图标、高亮底、`aria-pressed` 与双语 Tooltip。 */
-  visualState: RedesignSidebarVisualState;
+  visualState: SidebarVisualState;
   onClick?: () => void;
   /** 覆盖平台判断以控制快捷键显示（macOS `⌘B`，其他 `Ctrl+B`）。 */
   isMac?: boolean;
+  /** 可选 `data-testid` 前缀（默认 `'chrome'`）。 */
+  testIdPrefix?: string;
   className?: string;
 }
 
 /**
- * 现代原生 macOS `Toggle Sidebar` 三态按钮（彻底废除旧图钉样式）：
+ * 原生 macOS 风格 `Toggle Sidebar` 三态按钮：
  * - `collapsed`（居主顶栏最左）：空心 `PanelLeft`，Tooltip「展开并固定侧栏 ⌘B」；
  * - `hover-peek`（居侧栏顶栏最右 `right: 10px`）：空心 `PanelLeft`，Tooltip「固定侧栏 ⌘B」；
  * - `pinned`（居侧栏顶栏最右 `right: 10px`）：实心左侧槽 `PanelLeftPinned` + 轻高亮底，Tooltip「收起侧栏 ⌘B」。
@@ -29,9 +31,10 @@ export function ToggleSidebarButton({
   visualState,
   onClick,
   isMac,
+  testIdPrefix = 'chrome',
   className,
 }: ToggleSidebarButtonProps) {
-  const { pick } = useRedesignI18n();
+  const { pick } = useChromeI18n();
   const mac = isMac ?? detectIsMac();
   const shortcut = mac ? '⌘B' : 'Ctrl+B';
   const ariaShortcut = mac ? 'Meta+B' : 'Control+B';
@@ -49,14 +52,14 @@ export function ToggleSidebarButton({
       <TooltipTrigger asChild>
         <button
           type="button"
-          data-testid="redesign-toggle-sidebar"
+          data-testid={`${testIdPrefix}-toggle-sidebar`}
           data-sidebar-toggle-state={visualState}
           aria-label={label}
           aria-pressed={isPinned}
           aria-keyshortcuts={ariaShortcut}
           onClick={onClick}
           className={cn(
-            'app-no-drag ello-press inline-flex size-[28px] shrink-0 items-center justify-center rounded-[7px] transition-colors duration-[120ms]',
+            'app-no-drag ello-press inline-flex size-[28px] shrink-0 items-center justify-center rounded-[var(--radius-sm)] transition-colors duration-[120ms]',
             isPinned
               ? 'bg-foreground/[0.085] text-foreground hover:bg-foreground/[0.12]'
               : 'text-muted-foreground hover:bg-foreground/[0.05] hover:text-foreground',
@@ -111,8 +114,8 @@ export function ToggleSidebarButton({
       <TooltipContent side="bottom">
         <span>{label}</span>
         <kbd
-          data-slot="redesign-tooltip-kbd"
-          className="pointer-events-none inline-flex h-[18px] w-fit min-w-[18px] items-center justify-center rounded-[4px] border border-border bg-paper-inset px-1 font-mono text-[10px] font-medium text-muted-foreground tabular-nums select-none"
+          data-slot={`${testIdPrefix}-tooltip-kbd`}
+          className="pointer-events-none inline-flex h-[18px] w-fit min-w-[18px] items-center justify-center rounded-[var(--radius-xs)] border border-border bg-paper-inset px-1 font-mono text-2xs font-medium text-muted-foreground tabular-nums select-none"
         >
           {shortcut}
         </kbd>

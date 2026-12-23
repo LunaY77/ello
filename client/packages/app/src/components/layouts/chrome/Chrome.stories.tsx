@@ -8,24 +8,24 @@ import {
   type ReactNode,
 } from 'react';
 
+import { AppSidebar } from './AppSidebar';
+import { ChromeLocaleContext, useChromeI18n } from './chrome-i18n';
 import {
   deriveSidebarVisualState,
   isImeComposingEvent,
-  REDESIGN_SETTINGS_GROUPS,
-  type RedesignBotGroup,
-  type RedesignNeedsYouItem,
-  type RedesignQuotaSlotContext,
-  type RedesignSettingsTabId,
-  type RedesignSidebarBot,
-  type RedesignSidebarMode,
-  type RedesignSidebarNavItemId,
-  type RedesignThemeMode,
-  type RedesignZoomLevel,
-} from './redesign-chrome-types';
-import { RedesignLocaleContext, useRedesignI18n } from './redesign-i18n';
-import { RedesignSettingsNav } from './RedesignSettingsNav';
-import { RedesignSidebar } from './RedesignSidebar';
-import { RedesignTopBar } from './RedesignTopBar';
+  SETTINGS_NAV_GROUPS,
+  type BotGroup,
+  type NeedsYouItem,
+  type QuotaSlotContext,
+  type SettingsTabId,
+  type SidebarBot,
+  type SidebarMode,
+  type SidebarNavItemId,
+  type ThemeMode,
+  type ZoomLevel,
+} from './chrome-types';
+import { SettingsNav } from './SettingsNav';
+import { TopBar } from './TopBar';
 
 import {
   ClaudeBrandIcon,
@@ -35,12 +35,12 @@ import {
 import type { Locale } from '@/hooks/use-i18n';
 import { cn } from '@/utils/cn';
 
-const SAMPLE_NEEDS_YOU: readonly RedesignNeedsYouItem[] = [
+const SAMPLE_NEEDS_YOU: readonly NeedsYouItem[] = [
   {
     id: 'ny-1',
     title: {
-      zh: '设置页改版放 12 月还是 1 月？',
-      en: 'Ship settings redesign in Dec or Jan?',
+      zh: '连接器拆分放 12 月还是 1 月？',
+      en: 'Ship connector split in Dec or Jan?',
     },
     botId: 'bot-lead',
     botName: '主控',
@@ -110,14 +110,14 @@ const SAMPLE_NEEDS_YOU: readonly RedesignNeedsYouItem[] = [
   },
 ];
 
-const SAMPLE_UNGROUPED_BOTS: readonly RedesignSidebarBot[] = [
+const SAMPLE_UNGROUPED_BOTS: readonly SidebarBot[] = [
   {
     id: 'bot-lead',
     name: '主控',
     avatar: 'preset:lead',
     lastSummary: {
-      zh: '设置页改版放哪个月？',
-      en: 'Dec or Jan for settings redesign?',
+      zh: '连接器拆分放哪个月？',
+      en: 'Dec or Jan for connector split?',
     },
     lastActivityTime: { zh: '刚刚', en: 'now' },
     status: 'needs_you',
@@ -129,15 +129,15 @@ const SAMPLE_UNGROUPED_BOTS: readonly RedesignSidebarBot[] = [
     name: '文档',
     avatar: 'preset:studio',
     lastSummary: {
-      zh: '迁移说明写完初稿',
-      en: 'Migration guide first draft done',
+      zh: 'API 文档初稿完成',
+      en: 'API guide first draft done',
     },
     lastActivityTime: { zh: '12m', en: '12m' },
     status: 'idle',
   },
 ];
 
-const SAMPLE_GROUPS: readonly RedesignBotGroup[] = [
+const SAMPLE_GROUPS: readonly BotGroup[] = [
   {
     id: 'grp-product',
     name: { zh: '产品研发', en: 'Product Engineering' },
@@ -172,8 +172,8 @@ const SAMPLE_GROUPS: readonly RedesignBotGroup[] = [
         name: '设计',
         avatar: 'preset:designer',
         lastSummary: {
-          zh: '已定稿 01-Chrome 坐标规格',
-          en: 'Finalized 01-Chrome coordinate spec',
+          zh: '已定稿桌面壳层坐标规格',
+          en: 'Finalized desktop chrome coordinate spec',
         },
         lastActivityTime: { zh: '18m', en: '18m' },
         status: 'needs_you',
@@ -213,11 +213,11 @@ const SAMPLE_GROUPS: readonly RedesignBotGroup[] = [
   },
 ];
 
-const LONG_EN_NEEDS_YOU: readonly RedesignNeedsYouItem[] = [
+const LONG_EN_NEEDS_YOU: readonly NeedsYouItem[] = [
   {
     id: 'en-ny-1',
     title:
-      'Should we migrate legacy workspace synchronization queues before freezing the Q1 release candidate?',
+      'Should we switch workspace synchronization queues before freezing the Q1 release candidate?',
     botId: 'en-lead',
     botName: 'Principal Architecture Coordinator',
     botAvatar: 'preset:lead',
@@ -236,7 +236,7 @@ const LONG_EN_NEEDS_YOU: readonly RedesignNeedsYouItem[] = [
   },
 ];
 
-const LONG_EN_BOTS: readonly RedesignSidebarBot[] = [
+const LONG_EN_BOTS: readonly SidebarBot[] = [
   {
     id: 'en-lead',
     name: 'Principal Architecture Coordinator',
@@ -250,7 +250,7 @@ const LONG_EN_BOTS: readonly RedesignSidebarBot[] = [
   },
 ];
 
-const LONG_EN_GROUPS: readonly RedesignBotGroup[] = [
+const LONG_EN_GROUPS: readonly BotGroup[] = [
   {
     id: 'en-grp-1',
     name: 'Cross-Platform Desktop Infrastructure & Release Engineering',
@@ -303,15 +303,15 @@ function LocaleSeed({
   children: ReactNode;
 }) {
   return (
-    <RedesignLocaleContext.Provider value={locale}>
+    <ChromeLocaleContext.Provider value={locale}>
       {children}
-    </RedesignLocaleContext.Provider>
+    </ChromeLocaleContext.Provider>
   );
 }
 
 /** 模拟左下角多供应商额度插槽（同时演示 72px 收起态微瓦片与 272px 展开态摘要行）。 */
-function QuotaSlotStub({ collapsed }: RedesignQuotaSlotContext) {
-  const { pick } = useRedesignI18n();
+function QuotaSlotStub({ collapsed }: QuotaSlotContext) {
+  const { pick } = useChromeI18n();
   if (collapsed) {
     return (
       <button
@@ -320,9 +320,9 @@ function QuotaSlotStub({ collapsed }: RedesignQuotaSlotContext) {
           zh: 'Claude 剩余额度 64%',
           en: 'Claude quota 64% remaining',
         })}
-        className="ello-press-subtle mx-auto flex h-[36px] w-[52px] flex-col items-center justify-center gap-[4px] rounded-[8px] text-muted-foreground transition-colors hover:bg-foreground/[0.05] hover:text-foreground"
+        className="ello-press-subtle mx-auto flex h-[36px] w-[52px] flex-col items-center justify-center gap-[4px] rounded-[var(--radius-md)] text-muted-foreground transition-colors hover:bg-foreground/[0.05] hover:text-foreground"
       >
-        <span className="text-[11px] leading-none font-medium tabular-nums">
+        <span className="text-2xs leading-none font-medium tabular-nums">
           64%
         </span>
         <span className="h-[3px] w-[30px] overflow-hidden rounded-full bg-foreground/[0.09]">
@@ -334,19 +334,19 @@ function QuotaSlotStub({ collapsed }: RedesignQuotaSlotContext) {
   return (
     <button
       type="button"
-      className="ello-press-subtle flex h-[32px] w-full items-center gap-[7px] rounded-[8px] px-[9px] text-[12px] text-muted-foreground transition-colors hover:bg-foreground/[0.05] hover:text-foreground"
+      className="ello-press-subtle flex h-[32px] w-full items-center gap-[7px] rounded-[var(--radius-md)] px-[9px] text-xs text-muted-foreground transition-colors hover:bg-foreground/[0.05] hover:text-foreground"
     >
       <ClaudeBrandIcon className="size-[13px] shrink-0 text-foreground" />
       <span className="font-medium whitespace-nowrap text-foreground">
         Claude
       </span>
-      <span className="ml-auto text-[11.5px] whitespace-nowrap tabular-nums">
+      <span className="ml-auto text-2xs whitespace-nowrap tabular-nums">
         {pick({ zh: '剩余 64%', en: '64% left' })}
       </span>
       <span className="h-[4px] w-[28px] shrink-0 overflow-hidden rounded-full bg-foreground/[0.09]">
         <span className="block h-full w-[64%] rounded-full bg-muted-foreground" />
       </span>
-      <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">
+      <span className="shrink-0 text-2xs text-muted-foreground tabular-nums">
         +2
       </span>
     </button>
@@ -398,7 +398,7 @@ function WindowFrame({
     <div
       data-bot-floor=""
       style={{ ...floorVars, width: `${width}px`, height: `${height}px` }}
-      className="relative flex max-w-full overflow-hidden rounded-[14px] border border-border bg-floor text-foreground shadow-lg transition-colors duration-[220ms]"
+      className="relative flex max-w-full overflow-hidden rounded-[var(--radius-paper)] border border-border bg-floor text-foreground shadow-lg transition-colors duration-[220ms]"
     >
       <MacTrafficLightsOverlay visible={showTrafficLights} />
       {children}
@@ -407,12 +407,12 @@ function WindowFrame({
 }
 
 interface HistoryEntry {
-  zoomLevel: RedesignZoomLevel;
+  zoomLevel: ZoomLevel;
   botId: string;
   sessionTitle: { zh: string; en: string };
 }
 
-/** 完整交互式壳层联动演示（含推开侧栏、悬停展开、三态切换、Bot 底色动态联动、历史栈与 12+1 设置目录）。 */
+/** 完整交互式壳层联动演示（含推开侧栏、悬停展开、三态切换、Bot 底色动态联动、历史栈与 13 项设置目录）。 */
 function InteractiveChromeShowcaseInner({
   storyLocale,
   onToggleLocale,
@@ -420,22 +420,20 @@ function InteractiveChromeShowcaseInner({
   storyLocale: Locale;
   onToggleLocale: () => void;
 }) {
-  const { pick } = useRedesignI18n();
+  const { pick } = useChromeI18n();
   const [pinned, setPinned] = useState(true);
   const [hoverPeek, setHoverPeek] = useState(false);
   // 与侧栏同步派生视觉三态，杜绝经由 useEffect 回传造成的单帧双 Toggle 按钮闪烁。
   const visualState = deriveSidebarVisualState(pinned, hoverPeek);
-  const [mode, setMode] = useState<RedesignSidebarMode>('workspace');
-  const [activeNavId, setActiveNavId] =
-    useState<RedesignSidebarNavItemId | null>(null);
+  const [mode, setMode] = useState<SidebarMode>('workspace');
+  const [activeNavId, setActiveNavId] = useState<SidebarNavItemId | null>(null);
   const [activeSettingsTab, setActiveSettingsTab] =
-    useState<RedesignSettingsTabId>('general');
-  const [groups, setGroups] =
-    useState<readonly RedesignBotGroup[]>(SAMPLE_GROUPS);
+    useState<SettingsTabId>('general');
+  const [groups, setGroups] = useState<readonly BotGroup[]>(SAMPLE_GROUPS);
   const [hasMacLights, setHasMacLights] = useState(true);
   const [dndEnabled, setDndEnabled] = useState(false);
   const [sessionMenuOpen, setSessionMenuOpen] = useState(false);
-  const [themeMode, setThemeMode] = useState<RedesignThemeMode>(() =>
+  const [themeMode, setThemeMode] = useState<ThemeMode>(() =>
     typeof document !== 'undefined' &&
     document.documentElement.classList.contains('dark')
       ? 'dark'
@@ -490,7 +488,7 @@ function InteractiveChromeShowcaseInner({
   );
 
   const navigateZoom = useCallback(
-    (targetZoom: RedesignZoomLevel) => {
+    (targetZoom: ZoomLevel) => {
       const targetBotId = activeBot?.id ?? 'bot-lead';
       const targetSessionTitle = currentEntry?.sessionTitle ?? {
         zh: '主对话',
@@ -626,11 +624,11 @@ function InteractiveChromeShowcaseInner({
   }, []);
 
   const activeSettingsSection = useMemo(() => {
-    for (const group of REDESIGN_SETTINGS_GROUPS) {
+    for (const group of SETTINGS_NAV_GROUPS) {
       const hit = group.items.find((item) => item.id === activeSettingsTab);
       if (hit) return hit;
     }
-    return REDESIGN_SETTINGS_GROUPS[0]?.items[0];
+    return SETTINGS_NAV_GROUPS[0]?.items[0];
   }, [activeSettingsTab]);
 
   const botFloorHue =
@@ -647,7 +645,7 @@ function InteractiveChromeShowcaseInner({
       height={680}
     >
       {mode === 'settings' ? (
-        <RedesignSettingsNav
+        <SettingsNav
           activeTab={activeSettingsTab}
           onSelectTab={setActiveSettingsTab}
           onBack={() => {
@@ -656,7 +654,7 @@ function InteractiveChromeShowcaseInner({
           simulateMacTrafficLights={hasMacLights}
         />
       ) : (
-        <RedesignSidebar
+        <AppSidebar
           pinned={pinned}
           onPinnedChange={handlePinnedChange}
           hoverPeek={hoverPeek}
@@ -725,7 +723,7 @@ function InteractiveChromeShowcaseInner({
         )}
       >
         {mode === 'workspace' ? (
-          <RedesignTopBar
+          <TopBar
             sidebarVisualState={visualState}
             sidebarMode={mode}
             onToggleSidebar={() => {
@@ -785,7 +783,7 @@ function InteractiveChromeShowcaseInner({
         <main className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto rounded-paper bg-paper p-5 shadow-paper-lift">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle pb-3">
             <div>
-              <h2 className="text-[15px] font-semibold text-foreground">
+              <h2 className="text-base font-semibold text-foreground">
                 {mode === 'settings'
                   ? pick(
                       activeSettingsSection?.label ?? {
@@ -794,8 +792,8 @@ function InteractiveChromeShowcaseInner({
                       },
                     )
                   : pick({
-                      zh: '01-Chrome 交互壳层演示',
-                      en: '01-Chrome Interactive Shell',
+                      zh: '桌面主外壳交互演示',
+                      en: 'Desktop AppShell Interactive Preview',
                     })}
               </h2>
             </div>
@@ -804,7 +802,7 @@ function InteractiveChromeShowcaseInner({
               <button
                 type="button"
                 onClick={onToggleLocale}
-                className="ello-press h-[28px] rounded-[7px] border border-border bg-paper-inset px-2.5 text-[12px] font-medium text-foreground hover:bg-foreground/[0.06]"
+                className="ello-press h-[28px] rounded-[var(--radius-sm)] border border-border bg-paper-inset px-2.5 text-xs font-medium text-foreground hover:bg-foreground/[0.06]"
               >
                 {storyLocale === 'zh-CN' ? 'Switch to EN' : '切换中文'}
               </button>
@@ -813,7 +811,7 @@ function InteractiveChromeShowcaseInner({
                 onClick={() => {
                   setHasMacLights((prev) => !prev);
                 }}
-                className="ello-press h-[28px] rounded-[7px] border border-border bg-paper-inset px-2.5 text-[12px] font-medium text-foreground hover:bg-foreground/[0.06]"
+                className="ello-press h-[28px] rounded-[var(--radius-sm)] border border-border bg-paper-inset px-2.5 text-xs font-medium text-foreground hover:bg-foreground/[0.06]"
               >
                 {hasMacLights
                   ? pick({
@@ -826,7 +824,7 @@ function InteractiveChromeShowcaseInner({
           </div>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div className="rounded-[10px] border border-border bg-card p-3.5 text-[12.5px]">
+            <div className="rounded-[var(--radius-lg)] border border-border bg-card p-3.5 text-xs">
               <div className="mb-1.5 font-semibold text-foreground">
                 {pick({ zh: '当前壳层状态', en: 'Live Chrome State' })}
               </div>
@@ -862,7 +860,7 @@ function InteractiveChromeShowcaseInner({
               </dl>
             </div>
 
-            <div className="rounded-[10px] border border-border bg-card p-3.5 text-[12.5px]">
+            <div className="rounded-[var(--radius-lg)] border border-border bg-card p-3.5 text-xs">
               <div className="mb-1.5 font-semibold text-foreground">
                 {pick({
                   zh: '切换 Bot 验证 [data-bot-floor] OKLCH 底板染色',
@@ -884,7 +882,7 @@ function InteractiveChromeShowcaseInner({
                         });
                       }}
                       className={cn(
-                        'ello-press h-[26px] rounded-[6px] px-2.5 text-[12px] font-medium transition-colors',
+                        'ello-press h-[26px] rounded-[var(--radius-sm)] px-2.5 text-xs font-medium transition-colors',
                         isCurrent
                           ? 'bg-foreground text-background'
                           : 'bg-paper-inset text-muted-foreground hover:text-foreground',
@@ -906,24 +904,24 @@ function InteractiveChromeShowcaseInner({
 function InteractiveChromeShowcase() {
   const [storyLocale, setStoryLocale] = useState<Locale>('zh-CN');
   return (
-    <RedesignLocaleContext.Provider value={storyLocale}>
+    <ChromeLocaleContext.Provider value={storyLocale}>
       <InteractiveChromeShowcaseInner
         storyLocale={storyLocale}
         onToggleLocale={() => {
           setStoryLocale((prev) => (prev === 'zh-CN' ? 'en' : 'zh-CN'));
         }}
       />
-    </RedesignLocaleContext.Provider>
+    </ChromeLocaleContext.Provider>
   );
 }
 
 const meta = {
-  title: 'Redesign/01-Chrome',
-  component: RedesignSidebar,
+  title: 'Chrome/AppShell',
+  component: AppSidebar,
   parameters: {
     layout: 'padded',
   },
-} satisfies Meta<typeof RedesignSidebar>;
+} satisfies Meta<typeof AppSidebar>;
 
 export default meta;
 type Story = StoryObj<typeof meta>;
@@ -940,7 +938,7 @@ export const Collapsed72Mac: Story = {
       width={920}
       height={660}
     >
-      <RedesignSidebar
+      <AppSidebar
         pinned={false}
         hoverPeek={false}
         needsYouItems={SAMPLE_NEEDS_YOU.slice(0, 4)}
@@ -957,7 +955,7 @@ export const Collapsed72Mac: Story = {
         isMac
       />
       <div className="flex min-w-0 flex-1 flex-col pr-[10px] pb-[10px]">
-        <RedesignTopBar
+        <TopBar
           sidebarVisualState="collapsed"
           canGoBack
           canGoForward={false}
@@ -977,7 +975,7 @@ export const Collapsed72Mac: Story = {
           isMac
         />
         <main className="flex flex-1 flex-col gap-3 rounded-paper bg-paper p-5 shadow-paper-lift">
-          <div className="rounded-[10px] border border-border bg-card p-4 text-[12.5px] text-muted-foreground">
+          <div className="rounded-[var(--radius-lg)] border border-border bg-card p-4 text-xs text-muted-foreground">
             <div className="mb-1.5 font-semibold text-foreground">
               Collapsed 72px · macOS Traffic Lights (12..64px)
             </div>
@@ -1000,7 +998,7 @@ export const Collapsed72Fullscreen: Story = {
       width={920}
       height={640}
     >
-      <RedesignSidebar
+      <AppSidebar
         pinned={false}
         hoverPeek={false}
         needsYouItems={SAMPLE_NEEDS_YOU.slice(0, 3)}
@@ -1017,7 +1015,7 @@ export const Collapsed72Fullscreen: Story = {
         isMac={false}
       />
       <div className="flex min-w-0 flex-1 flex-col pr-[10px] pb-[10px]">
-        <RedesignTopBar
+        <TopBar
           sidebarVisualState="collapsed"
           canGoBack
           canGoForward
@@ -1031,7 +1029,7 @@ export const Collapsed72Fullscreen: Story = {
           backgroundProcessCount={1}
           isMac={false}
         />
-        <main className="flex flex-1 flex-col rounded-paper bg-paper p-5 text-[13px] text-muted-foreground shadow-paper-lift">
+        <main className="flex flex-1 flex-col rounded-paper bg-paper p-5 text-sm text-muted-foreground shadow-paper-lift">
           Fullscreen / Windows / Linux: Toggle Sidebar placement remains
           identical across platforms.
         </main>
@@ -1048,7 +1046,7 @@ export const HoverPeek272: Story = {
       width={960}
       height={660}
     >
-      <RedesignSidebar
+      <AppSidebar
         pinned={false}
         hoverPeek
         needsYouItems={SAMPLE_NEEDS_YOU.slice(0, 3)}
@@ -1065,7 +1063,7 @@ export const HoverPeek272: Story = {
         isMac
       />
       <div className="flex min-w-0 flex-1 flex-col pr-[10px] pb-[10px]">
-        <RedesignTopBar
+        <TopBar
           sidebarVisualState="hover-peek"
           canGoBack
           canGoForward
@@ -1078,11 +1076,11 @@ export const HoverPeek272: Story = {
           }}
           activeSession={{
             id: 'sess-design',
-            title: { zh: '01-Chrome 规范评审', en: '01-Chrome Spec Review' },
+            title: { zh: '桌面壳层规范评审', en: 'Desktop Chrome Spec Review' },
           }}
           isMac
         />
-        <main className="flex flex-1 flex-col rounded-paper bg-paper p-5 text-[13px] text-muted-foreground shadow-paper-lift">
+        <main className="flex flex-1 flex-col rounded-paper bg-paper p-5 text-sm text-muted-foreground shadow-paper-lift">
           Hover-peek 272px: hollow PanelLeft icon at sidebar top-right (right:
           10px), hairline right border, zero duplicate button in TopBar.
         </main>
@@ -1093,8 +1091,8 @@ export const HoverPeek272: Story = {
 
 export const PinnedExpanded272: Story = {
   render: () => {
-    // 折叠态「质量与运维」排在「产品研发」之前，确保 740px 画布首屏直接呈现折叠分组头像栈与待处理数。
-    const pinnedGroups: readonly RedesignBotGroup[] = [
+    // 折叠态「质量与运维」排在「产品研发」上方，确保 740px 画布首屏直接呈现折叠分组头像栈与待处理数。
+    const pinnedGroups: readonly BotGroup[] = [
       ...SAMPLE_GROUPS.filter((group) => group.id === 'grp-ops'),
       ...SAMPLE_GROUPS.filter((group) => group.id !== 'grp-ops').map((group) =>
         group.id === 'grp-product'
@@ -1109,7 +1107,7 @@ export const PinnedExpanded272: Story = {
         width={1040}
         height={740}
       >
-        <RedesignSidebar
+        <AppSidebar
           pinned
           activeNavId={null}
           needsYouItems={SAMPLE_NEEDS_YOU}
@@ -1126,7 +1124,7 @@ export const PinnedExpanded272: Story = {
           isMac
         />
         <div className="flex min-w-0 flex-1 flex-col pr-[10px] pb-[10px]">
-          <RedesignTopBar
+          <TopBar
             sidebarVisualState="pinned"
             canGoBack
             canGoForward
@@ -1145,7 +1143,7 @@ export const PinnedExpanded272: Story = {
             backgroundProcessCount={2}
             isMac
           />
-          <main className="flex flex-1 flex-col rounded-paper bg-paper p-5 text-[13px] text-muted-foreground shadow-paper-lift">
+          <main className="flex flex-1 flex-col rounded-paper bg-paper p-5 text-sm text-muted-foreground shadow-paper-lift">
             Pinned 272px: filled left-pane icon at sidebar top-right, max 4
             Needs You rows + overflow trigger, collapsed QA group preserves
             avatar stack &amp; pending count.
@@ -1156,14 +1154,14 @@ export const PinnedExpanded272: Story = {
   },
 };
 
-export const SettingsDirectory12Plus1: Story = {
+export const SettingsDirectory: Story = {
   render: () => {
     function SettingsDemo() {
-      const { pick } = useRedesignI18n();
-      const [tab, setTab] = useState<RedesignSettingsTabId>('usage');
+      const { pick } = useChromeI18n();
+      const [tab, setTab] = useState<SettingsTabId>('usage');
       return (
         <WindowFrame showTrafficLights width={920} height={680}>
-          <RedesignSettingsNav
+          <SettingsNav
             activeTab={tab}
             onSelectTab={setTab}
             onBack={() => {}}
@@ -1171,17 +1169,17 @@ export const SettingsDirectory12Plus1: Story = {
           />
           <div className="flex min-w-0 flex-1 flex-col py-[10px] pr-[10px]">
             <main className="flex flex-1 flex-col gap-3 rounded-paper bg-paper p-6 shadow-paper-lift">
-              <h2 className="text-[17px] font-semibold text-foreground">
+              <h2 className="text-lg font-semibold text-foreground">
                 {pick(
-                  REDESIGN_SETTINGS_GROUPS.flatMap((g) => g.items).find(
+                  SETTINGS_NAV_GROUPS.flatMap((g) => g.items).find(
                     (i) => i.id === tab,
                   )?.label ?? { zh: '设置', en: 'Settings' },
                 )}
               </h2>
-              <p className="text-[13px] text-muted-foreground">
+              <p className="text-sm text-muted-foreground">
                 {pick({
-                  zh: '单条 272px 侧栏 · 顶部保留 44px 红绿灯安全带 · 真实 12+1（含「用量」）分组目录。',
-                  en: 'Single 272px lane · 44px macOS safe band · 12+1 grouped sections including Usage.',
+                  zh: '单条 272px 侧栏 · 顶部保留 44px 红绿灯安全带 · 13 项分组设置目录。',
+                  en: 'Single 272px lane · 44px macOS safe band · 13 grouped sections.',
                 })}
               </p>
             </main>
@@ -1196,7 +1194,7 @@ export const SettingsDirectory12Plus1: Story = {
 export const SettingsDirectorySearchFiltered: Story = {
   render: () => (
     <WindowFrame showTrafficLights={false} width={880} height={600}>
-      <RedesignSettingsNav
+      <SettingsNav
         activeTab="usage"
         defaultSearchQuery="usage"
         onSelectTab={() => {}}
@@ -1204,7 +1202,7 @@ export const SettingsDirectorySearchFiltered: Story = {
         simulateMacTrafficLights={false}
       />
       <div className="flex min-w-0 flex-1 flex-col py-[10px] pr-[10px]">
-        <main className="flex flex-1 flex-col gap-2 rounded-paper bg-paper p-6 text-[13px] text-muted-foreground shadow-paper-lift">
+        <main className="flex flex-1 flex-col gap-2 rounded-paper bg-paper p-6 text-sm text-muted-foreground shadow-paper-lift">
           Cross-tab search hides empty groups; non-macOS/fullscreen mode
           compacts top safe band to 12px.
         </main>
@@ -1216,7 +1214,7 @@ export const SettingsDirectorySearchFiltered: Story = {
 export const EmptyWorkspace: Story = {
   render: () => (
     <WindowFrame showTrafficLights width={920} height={620}>
-      <RedesignSidebar
+      <AppSidebar
         pinned
         needsYouItems={[]}
         ungroupedBots={[]}
@@ -1232,7 +1230,7 @@ export const EmptyWorkspace: Story = {
         isMac
       />
       <div className="flex min-w-0 flex-1 flex-col pr-[10px] pb-[10px]">
-        <RedesignTopBar
+        <TopBar
           sidebarVisualState="pinned"
           canGoBack={false}
           canGoForward={false}
@@ -1240,7 +1238,7 @@ export const EmptyWorkspace: Story = {
           backgroundProcessCount={0}
           isMac
         />
-        <main className="flex flex-1 items-center justify-center rounded-paper bg-paper p-6 text-[13px] text-muted-foreground shadow-paper-lift">
+        <main className="flex flex-1 items-center justify-center rounded-paper bg-paper p-6 text-sm text-muted-foreground shadow-paper-lift">
           0 Needs You (section completely omitted) · 0 Bot groups · disabled
           back/forward navigation
         </main>
@@ -1258,7 +1256,7 @@ export const LongEnglishOverflow: Story = {
         width={720}
         height={660}
       >
-        <RedesignSidebar
+        <AppSidebar
           pinned
           needsYouItems={LONG_EN_NEEDS_YOU}
           ungroupedBots={LONG_EN_BOTS}
@@ -1275,7 +1273,7 @@ export const LongEnglishOverflow: Story = {
           isMac
         />
         <div className="flex min-w-0 flex-1 flex-col pr-[10px] pb-[10px]">
-          <RedesignTopBar
+          <TopBar
             sidebarVisualState="pinned"
             canGoBack
             canGoForward={false}
@@ -1295,7 +1293,7 @@ export const LongEnglishOverflow: Story = {
             backgroundProcessCount={3}
             isMac
           />
-          <main className="flex flex-1 flex-col rounded-paper bg-paper p-5 text-[13px] text-muted-foreground shadow-paper-lift">
+          <main className="flex flex-1 flex-col rounded-paper bg-paper p-5 text-sm text-muted-foreground shadow-paper-lift">
             720px minimum window width with long English strings: clean ellipsis
             truncation, zero overlap, zero horizontal overflow.
           </main>

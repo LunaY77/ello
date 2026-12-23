@@ -5,31 +5,37 @@ import {
   MoreHorizontal,
   Plus,
 } from 'lucide-react';
+import type { MouseEvent as ReactMouseEvent } from 'react';
 
-import {
-  formatBotDisplayName,
-  type RedesignTopBarProps,
-} from './redesign-chrome-types';
-import { useRedesignI18n } from './redesign-i18n';
+import { useChromeI18n } from './chrome-i18n';
+import { formatBotDisplayName, type TopBarProps } from './chrome-types';
 import { ToggleSidebarButton } from './ToggleSidebarButton';
 
 import { BotAvatar } from '@/components/bot-avatar';
+import { useMacTrafficLightInset } from '@/components/layouts/use-mac-traffic-lights';
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
+import { handleTitlebarDoubleClick } from '@/lib/desktop';
 import { isMac as detectIsMac } from '@/lib/platform';
 import { cn } from '@/utils/cn';
 
 /**
- * 顶栏高对比度 Tooltip 快捷键键帽（Light >= 6:1 / Dark >= 5:1，独立样式不修改共享 `Kbd.tsx`）。
+ * 顶栏高对比度 Tooltip 快捷键键帽（Light >= 6:1 / Dark >= 5:1）。
  */
-function TooltipShortcutKbd({ shortcut }: { shortcut: string }) {
+function TooltipShortcutKbd({
+  shortcut,
+  testIdPrefix,
+}: {
+  shortcut: string;
+  testIdPrefix: string;
+}) {
   return (
     <kbd
-      data-slot="redesign-tooltip-kbd"
-      className="pointer-events-none inline-flex h-[18px] w-fit min-w-[18px] items-center justify-center rounded-[4px] border border-foreground/[0.12] bg-paper-inset px-1 font-mono text-[10px] font-medium text-muted-foreground tabular-nums select-none"
+      data-slot={`${testIdPrefix}-tooltip-kbd`}
+      className="pointer-events-none inline-flex h-[18px] w-fit min-w-[18px] items-center justify-center rounded-[var(--radius-xs)] border border-foreground/[0.12] bg-paper-inset px-1 font-mono text-2xs font-medium text-muted-foreground tabular-nums select-none"
     >
       {shortcut}
     </kbd>
@@ -38,13 +44,14 @@ function TooltipShortcutKbd({ shortcut }: { shortcut: string }) {
 
 /**
  * 统一 `44px` 高度桌面主区顶栏：
- * - 侧栏收起态（且非设置目录态）在最左紧贴 `72px` 缝隙右侧呈现空心 `Toggle Sidebar`，展开态彻底隐藏杜绝双开关；
+ * - 侧栏收起态（且非设置目录态）在最左紧贴 `72px` 缝隙右侧呈现空心 `Toggle Sidebar`，展开态隐藏避免双开关；
+ * - 当顶栏位于窗口最左边缘且运行在 Electron macOS 非全屏无框窗时，自动预留 `76px` 红绿灯左安全区（浏览器/Windows/全屏不留空）；
  * - `← / →` 应用内前进后退导航永驻主顶栏最左，边界处呈 `opacity-[0.32]` 原生禁用态；
  * - 无框轻盈 `>` 路径面包屑：`所有 Bot` `›` `[18px 头像] <Bot>的会话 N` `›` `会话标题` `· 来自 <来源>` + `⋯` 会话菜单触发钮，
  *   祖先节点悬停 Tooltip 标注全局直达快捷键（`⌘⇧H` / `⌘⇧L`，非 macOS 为 `Ctrl+Shift+H` / `Ctrl+Shift+L`）；
- * - 右侧聚合「`N` 个后台进程」胶囊与「`+`」新建会话按钮。
+ * - 右侧承接可选 `actionsSlot`、「`N` 个后台进程」胶囊与「`+`」新建会话按钮。
  */
-export function RedesignTopBar({
+export function TopBar({
   sidebarVisualState,
   sidebarMode = 'workspace',
   onToggleSidebar,
@@ -59,14 +66,22 @@ export function RedesignTopBar({
   onSelectBotSessions,
   onOpenSessionMenu,
   sessionMenuOpen = false,
+  sessionMenuSlot,
+  actionsSlot,
   backgroundProcessCount = 0,
   onOpenBackgroundProcesses,
   onNewSession,
+  leadingTrafficLightInset = false,
+  simulateMacTrafficLights,
   isMac,
   ariaLabel,
+  testIdPrefix = 'chrome',
   className,
-}: RedesignTopBarProps) {
-  const { pick } = useRedesignI18n();
+}: TopBarProps) {
+  const { pick } = useChromeI18n();
+  const hasMacTrafficLights = useMacTrafficLightInset(simulateMacTrafficLights);
+  const applyTrafficLightInset =
+    leadingTrafficLightInset && hasMacTrafficLights;
   const mac = isMac ?? detectIsMac();
 
   const showTopBarToggle =
@@ -117,18 +132,22 @@ export function RedesignTopBar({
     (zoomLevel === 'bot-sessions' || zoomLevel === 'session');
   const showSessionSegment = activeSession !== null && zoomLevel === 'session';
 
+  const handleHeaderDoubleClick = (event: ReactMouseEvent<HTMLElement>) => {
+    handleTitlebarDoubleClick(event);
+  };
+
   const allBotsButton = (
     <button
       type="button"
-      data-testid="redesign-zoom-all-bots"
+      data-testid={`${testIdPrefix}-zoom-all-bots`}
       aria-current={isAllBotsCurrent ? 'page' : undefined}
       aria-keyshortcuts={allBotsAriaShortcut}
       onClick={onSelectAllBots}
       className={cn(
-        'inline-flex h-7 shrink-0 items-center rounded-[6px] whitespace-nowrap transition-colors duration-[120ms] focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+        'inline-flex h-7 shrink-0 items-center rounded-[var(--radius-sm)] whitespace-nowrap transition-colors duration-[120ms] focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
         isAllBotsCurrent
-          ? 'cursor-default px-2 text-[13px] font-semibold text-foreground'
-          : 'ello-press cursor-pointer px-1.5 text-[12.5px] font-medium text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground @[640px]:px-2',
+          ? 'cursor-default px-2 text-sm font-semibold text-foreground'
+          : 'ello-press cursor-pointer px-1.5 text-xs font-medium text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground @[640px]:px-2',
       )}
     >
       <span>{allBotsLabel}</span>
@@ -138,15 +157,15 @@ export function RedesignTopBar({
   const botSessionsButton = activeBot ? (
     <button
       type="button"
-      data-testid="redesign-zoom-bot-sessions"
+      data-testid={`${testIdPrefix}-zoom-bot-sessions`}
       aria-current={isBotSessionsCurrent ? 'page' : undefined}
       aria-keyshortcuts={botSessionsAriaShortcut}
       onClick={onSelectBotSessions}
       className={cn(
-        'inline-flex h-7 shrink items-center overflow-hidden rounded-[6px] whitespace-nowrap transition-colors duration-[120ms] focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+        'inline-flex h-7 shrink items-center overflow-hidden rounded-[var(--radius-sm)] whitespace-nowrap transition-colors duration-[120ms] focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
         isBotSessionsCurrent
-          ? 'max-w-full min-w-0 cursor-default gap-[6px] px-2 text-[13px] font-semibold text-foreground'
-          : 'ello-press max-w-[96px] min-w-[68px] cursor-pointer gap-[5px] px-1.5 text-[12.5px] font-medium text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground @[520px]:max-w-[132px] @[640px]:max-w-[152px] @[640px]:gap-[6px] @[640px]:px-2 @[820px]:max-w-[196px] @[940px]:max-w-[224px]',
+          ? 'max-w-full min-w-0 cursor-default gap-[6px] px-2 text-sm font-semibold text-foreground'
+          : 'ello-press max-w-[96px] min-w-[68px] cursor-pointer gap-[5px] px-1.5 text-xs font-medium text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground @[520px]:max-w-[132px] @[640px]:max-w-[152px] @[640px]:gap-[6px] @[640px]:px-2 @[820px]:max-w-[196px] @[940px]:max-w-[224px]',
       )}
     >
       <BotAvatar
@@ -154,10 +173,10 @@ export function RedesignTopBar({
         avatar={activeBot.avatar}
         name={cleanBotName}
         size="xs"
-        className="size-[18px] rounded-[5px]"
+        className="size-[18px] rounded-[var(--radius-xs)]"
       />
       <span className="truncate">{botSessionsLabel}</span>
-      <span className="shrink-0 text-[11px] font-normal text-muted-foreground tabular-nums">
+      <span className="shrink-0 text-2xs font-normal text-muted-foreground tabular-nums">
         {activeBot.sessionCount}
       </span>
     </button>
@@ -165,9 +184,13 @@ export function RedesignTopBar({
 
   return (
     <header
-      data-testid="redesign-topbar"
+      data-testid={`${testIdPrefix}-topbar`}
+      data-mac-traffic-lights={hasMacTrafficLights ? 'true' : 'false'}
+      data-traffic-light-inset={applyTrafficLightInset ? 'true' : 'false'}
+      onDoubleClick={handleHeaderDoubleClick}
       className={cn(
-        'app-drag-region @container flex h-[44px] w-full shrink-0 items-center gap-[4px] px-[4px] select-none',
+        'app-drag-region @container flex h-[44px] w-full shrink-0 items-center gap-[4px] pr-[4px] select-none',
+        applyTrafficLightInset ? 'pl-[76px]' : 'pl-[4px]',
         className,
       )}
     >
@@ -178,6 +201,7 @@ export function RedesignTopBar({
             visualState="collapsed"
             onClick={onToggleSidebar}
             isMac={mac}
+            testIdPrefix={testIdPrefix}
           />
           <span
             aria-hidden="true"
@@ -196,14 +220,14 @@ export function RedesignTopBar({
           <TooltipTrigger asChild>
             <button
               type="button"
-              data-testid="redesign-nav-back"
+              data-testid={`${testIdPrefix}-nav-back`}
               aria-label={backLabel}
               aria-disabled={!canGoBack}
               aria-keyshortcuts={backAriaShortcut}
               disabled={!canGoBack}
               onClick={onGoBack}
               className={cn(
-                'ello-press inline-flex size-[28px] shrink-0 items-center justify-center rounded-[7px] transition-colors duration-[120ms]',
+                'ello-press inline-flex size-[28px] shrink-0 items-center justify-center rounded-[var(--radius-sm)] transition-colors duration-[120ms]',
                 canGoBack
                   ? 'text-muted-foreground hover:bg-foreground/[0.05] hover:text-foreground'
                   : 'pointer-events-none text-muted-foreground opacity-[0.32]',
@@ -217,7 +241,10 @@ export function RedesignTopBar({
           </TooltipTrigger>
           <TooltipContent side="bottom">
             <span>{backLabel}</span>
-            <TooltipShortcutKbd shortcut={backShortcut} />
+            <TooltipShortcutKbd
+              shortcut={backShortcut}
+              testIdPrefix={testIdPrefix}
+            />
           </TooltipContent>
         </Tooltip>
 
@@ -225,14 +252,14 @@ export function RedesignTopBar({
           <TooltipTrigger asChild>
             <button
               type="button"
-              data-testid="redesign-nav-forward"
+              data-testid={`${testIdPrefix}-nav-forward`}
               aria-label={forwardLabel}
               aria-disabled={!canGoForward}
               aria-keyshortcuts={forwardAriaShortcut}
               disabled={!canGoForward}
               onClick={onGoForward}
               className={cn(
-                'ello-press inline-flex size-[28px] shrink-0 items-center justify-center rounded-[7px] transition-colors duration-[120ms]',
+                'ello-press inline-flex size-[28px] shrink-0 items-center justify-center rounded-[var(--radius-sm)] transition-colors duration-[120ms]',
                 canGoForward
                   ? 'text-muted-foreground hover:bg-foreground/[0.05] hover:text-foreground'
                   : 'pointer-events-none text-muted-foreground opacity-[0.32]',
@@ -246,7 +273,10 @@ export function RedesignTopBar({
           </TooltipTrigger>
           <TooltipContent side="bottom">
             <span>{forwardLabel}</span>
-            <TooltipShortcutKbd shortcut={forwardShortcut} />
+            <TooltipShortcutKbd
+              shortcut={forwardShortcut}
+              testIdPrefix={testIdPrefix}
+            />
           </TooltipContent>
         </Tooltip>
       </div>
@@ -268,7 +298,10 @@ export function RedesignTopBar({
             <TooltipTrigger asChild>{allBotsButton}</TooltipTrigger>
             <TooltipContent side="bottom">
               <span>{allBotsLabel}</span>
-              <TooltipShortcutKbd shortcut={allBotsShortcut} />
+              <TooltipShortcutKbd
+                shortcut={allBotsShortcut}
+                testIdPrefix={testIdPrefix}
+              />
             </TooltipContent>
           </Tooltip>
         )}
@@ -277,7 +310,7 @@ export function RedesignTopBar({
           <>
             <ChevronRight
               aria-hidden="true"
-              data-slot="redesign-breadcrumb-sep"
+              data-slot={`${testIdPrefix}-breadcrumb-sep`}
               className="size-3.5 shrink-0 text-muted-foreground/45"
             />
             {isBotSessionsCurrent ? (
@@ -287,7 +320,10 @@ export function RedesignTopBar({
                 <TooltipTrigger asChild>{botSessionsButton}</TooltipTrigger>
                 <TooltipContent side="bottom">
                   <span>{botSessionsLabel}</span>
-                  <TooltipShortcutKbd shortcut={botSessionsShortcut} />
+                  <TooltipShortcutKbd
+                    shortcut={botSessionsShortcut}
+                    testIdPrefix={testIdPrefix}
+                  />
                 </TooltipContent>
               </Tooltip>
             )}
@@ -298,21 +334,21 @@ export function RedesignTopBar({
           <>
             <ChevronRight
               aria-hidden="true"
-              data-slot="redesign-breadcrumb-sep"
+              data-slot={`${testIdPrefix}-breadcrumb-sep`}
               className="size-3.5 shrink-0 text-muted-foreground/45"
             />
             <div className="flex min-w-[80px] flex-1 items-center gap-[5px] overflow-hidden pl-[2px]">
               <span
-                data-testid="redesign-zoom-session-title"
-                className="min-w-0 shrink truncate text-[13px] font-semibold text-foreground"
+                data-testid={`${testIdPrefix}-zoom-session-title`}
+                className="min-w-0 shrink truncate text-sm font-semibold text-foreground"
               >
                 {sessionTitle}
               </span>
 
               {sessionSource ? (
                 <span
-                  data-testid="redesign-zoom-session-source"
-                  className="hidden max-w-[100px] min-w-0 shrink items-center gap-[4px] overflow-hidden text-[12px] font-normal whitespace-nowrap text-muted-foreground @[750px]:inline-flex @[900px]:max-w-[144px]"
+                  data-testid={`${testIdPrefix}-zoom-session-source`}
+                  className="hidden max-w-[100px] min-w-0 shrink items-center gap-[4px] overflow-hidden text-xs font-normal whitespace-nowrap text-muted-foreground @[750px]:inline-flex @[900px]:max-w-[144px]"
                 >
                   <span aria-hidden="true" className="shrink-0">
                     ·
@@ -326,61 +362,72 @@ export function RedesignTopBar({
                 </span>
               ) : null}
 
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <button
-                    type="button"
-                    data-testid="redesign-session-menu-trigger"
-                    aria-label={sessionMenuLabel}
-                    aria-haspopup="menu"
-                    aria-expanded={sessionMenuOpen}
-                    onClick={onOpenSessionMenu}
-                    className={cn(
-                      'ello-press inline-flex size-[28px] shrink-0 items-center justify-center rounded-[7px] transition-colors duration-[120ms]',
-                      sessionMenuOpen
-                        ? 'bg-foreground/[0.085] text-foreground'
-                        : 'text-muted-foreground hover:bg-foreground/[0.05] hover:text-foreground',
-                    )}
-                  >
-                    <MoreHorizontal
-                      aria-hidden="true"
-                      className="size-[15px]"
-                    />
-                  </button>
-                </TooltipTrigger>
-                <TooltipContent side="bottom">
-                  {sessionMenuLabel}
-                </TooltipContent>
-              </Tooltip>
+              {sessionMenuSlot ?? (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <button
+                      type="button"
+                      data-testid={`${testIdPrefix}-session-menu-trigger`}
+                      aria-label={sessionMenuLabel}
+                      aria-haspopup="menu"
+                      aria-expanded={sessionMenuOpen}
+                      onClick={onOpenSessionMenu}
+                      className={cn(
+                        'ello-press inline-flex size-[28px] shrink-0 items-center justify-center rounded-[var(--radius-sm)] transition-colors duration-[120ms]',
+                        sessionMenuOpen
+                          ? 'bg-foreground/[0.085] text-foreground'
+                          : 'text-muted-foreground hover:bg-foreground/[0.05] hover:text-foreground',
+                      )}
+                    >
+                      <MoreHorizontal
+                        aria-hidden="true"
+                        className="size-[15px]"
+                      />
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent side="bottom">
+                    {sessionMenuLabel}
+                  </TooltipContent>
+                </Tooltip>
+              )}
             </div>
           </>
         ) : null}
       </nav>
 
-      {/* 右侧：后台进程计数胶囊（窄中宽顶栏 < 740px 收敛为呼吸点 + 数字微标，完整文案放入 Tooltip）+ 新建会话「+」 */}
+      {/* 右侧：页面扩展操作区 `actionsSlot` + 后台进程计数胶囊（< 740px 收敛为呼吸点 + 数字）+ 新建会话「+」 */}
       <div className="app-no-drag ml-auto flex shrink-0 items-center gap-[4px]">
+        {actionsSlot ? (
+          <div
+            data-testid={`${testIdPrefix}-topbar-actions`}
+            className="flex shrink-0 items-center gap-[4px]"
+          >
+            {actionsSlot}
+          </div>
+        ) : null}
+
         {backgroundProcessCount > 0 ? (
           <Tooltip>
             <TooltipTrigger asChild>
               <button
                 type="button"
-                data-testid="redesign-bg-processes"
+                data-testid={`${testIdPrefix}-bg-processes`}
                 aria-label={bgProcessLabel}
                 onClick={onOpenBackgroundProcesses}
-                className="ello-press inline-flex h-[28px] shrink-0 items-center gap-[6px] rounded-[8px] px-[8px] text-[12px] font-medium whitespace-nowrap text-muted-foreground transition-colors duration-[120ms] hover:bg-foreground/[0.05] hover:text-foreground @[740px]:px-[9px]"
+                className="ello-press inline-flex h-[28px] shrink-0 items-center gap-[6px] rounded-[var(--radius-md)] px-[8px] text-xs font-medium whitespace-nowrap text-muted-foreground transition-colors duration-[120ms] hover:bg-foreground/[0.05] hover:text-foreground @[740px]:px-[9px]"
               >
                 <span
                   aria-hidden="true"
                   className="size-[6px] shrink-0 animate-breathe rounded-full bg-running"
                 />
                 <span
-                  data-testid="redesign-bg-processes-compact"
+                  data-testid={`${testIdPrefix}-bg-processes-compact`}
                   className="tabular-nums @[740px]:hidden"
                 >
                   {backgroundProcessCount}
                 </span>
                 <span
-                  data-testid="redesign-bg-processes-full"
+                  data-testid={`${testIdPrefix}-bg-processes-full`}
                   className="hidden tabular-nums @[740px]:inline"
                 >
                   {bgProcessLabel}
@@ -395,10 +442,10 @@ export function RedesignTopBar({
           <TooltipTrigger asChild>
             <button
               type="button"
-              data-testid="redesign-new-session"
+              data-testid={`${testIdPrefix}-new-session`}
               aria-label={newSessionLabel}
               onClick={onNewSession}
-              className="ello-press inline-flex size-[28px] shrink-0 items-center justify-center rounded-[7px] text-muted-foreground transition-colors duration-[120ms] hover:bg-foreground/[0.05] hover:text-foreground"
+              className="ello-press inline-flex size-[28px] shrink-0 items-center justify-center rounded-[var(--radius-sm)] text-muted-foreground transition-colors duration-[120ms] hover:bg-foreground/[0.05] hover:text-foreground"
             >
               <Plus aria-hidden="true" className="size-[15px] stroke-[1.9]" />
             </button>

@@ -11,13 +11,13 @@ import {
 
 /**
  * 可选子树语言覆盖上下文（默认 `null` 时 100% 透传全局 `useI18n()`）：
- * 用于 Storybook 中隔离演示英文长文案溢出态，避免写入 `localStorage['ello.prefs']` 污染其他并行巡检 story。
+ * 用于在 Storybook 或隔离预览子树中演示双语文案，避免写入 `localStorage['ello.prefs']` 污染全局偏好。
  */
-export const RedesignLocaleContext = createContext<Locale | null>(null);
+export const ChromeLocaleContext = createContext<Locale | null>(null);
 
-export function useRedesignI18n() {
+export function useChromeI18n() {
   const base = useI18n();
-  const override = useContext(RedesignLocaleContext);
+  const override = useContext(ChromeLocaleContext);
   const locale = override ?? base.locale;
 
   const t = useCallback(

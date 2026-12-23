@@ -1,4 +1,5 @@
 import {
+  ArrowDownLeft,
   Bell,
   BellOff,
   Calendar,
@@ -22,25 +23,27 @@ import {
   useRef,
   useState,
   type FocusEvent as ReactFocusEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 
+import { useChromeI18n } from './chrome-i18n';
 import {
   countGroupPending,
   deriveSidebarVisualState,
   formatBotDisplayName,
-  REDESIGN_NEEDS_YOU_MAX_VISIBLE,
-  REDESIGN_SIDEBAR_HOVER_CLOSE_DELAY_MS,
-  REDESIGN_SIDEBAR_HOVER_OPEN_DELAY_MS,
-  REDESIGN_SIDEBAR_TRANSITION_MS,
+  isImeComposingEvent,
+  NEEDS_YOU_MAX_VISIBLE,
+  SIDEBAR_HOVER_CLOSE_DELAY_MS,
+  SIDEBAR_HOVER_OPEN_DELAY_MS,
+  SIDEBAR_TRANSITION_MS,
   sortNeedsYouItems,
-  type RedesignBotStatus,
-  type RedesignSidebarBot,
-  type RedesignSidebarNavItemId,
-  type RedesignSidebarProps,
-  type RedesignSidebarVisualState,
-} from './redesign-chrome-types';
-import { useRedesignI18n } from './redesign-i18n';
+  type AppSidebarProps,
+  type SidebarBot,
+  type SidebarBotStatus,
+  type SidebarNavItemId,
+  type SidebarVisualState,
+} from './chrome-types';
 import { ToggleSidebarButton } from './ToggleSidebarButton';
 
 import { BotAvatar } from '@/components/bot-avatar';
@@ -54,7 +57,7 @@ import {
 import { isMac as detectIsMac } from '@/lib/platform';
 import { cn } from '@/utils/cn';
 
-function statusDotClass(status: RedesignBotStatus): string | null {
+function statusDotClass(status: SidebarBotStatus): string | null {
   switch (status) {
     case 'needs_you':
       return 'bg-warning-dot';
@@ -94,9 +97,9 @@ function isEditableControl(target: HTMLElement): boolean {
  * - 顶部始终保留 `44px` macOS 红绿灯安全区（`x: 12..64px` 留白 `8px` 零碰撞）；
  * - 悬停 `110ms` 临时展开、`220ms` 移出收回，焦点进入 / 菜单展开 / 输入框聚焦 / 拖拽期间锁住不收回；
  * - 固定态点击收起后置 `suppressHoverUntilLeave`，防止指针仍停留在侧栏内时即刻重弹；
- * - 彻底废除图钉样式：展开态在侧栏顶栏最右（`right: 10px`）渲染 `Toggle Sidebar`，收起态移交 `RedesignTopBar`。
+ * - 展开态在侧栏顶栏最右（`right: 10px`）渲染 `Toggle Sidebar`，收起态由 `TopBar` 承接唯一开关。
  */
-export function RedesignSidebar({
+export function AppSidebar({
   pinned: controlledPinned,
   defaultPinned = false,
   onPinnedChange,
@@ -105,8 +108,8 @@ export function RedesignSidebar({
   onVisualStateChange,
   lockExpanded = false,
   onAnimationTransition,
-  hoverOpenDelayMs = REDESIGN_SIDEBAR_HOVER_OPEN_DELAY_MS,
-  hoverCloseDelayMs = REDESIGN_SIDEBAR_HOVER_CLOSE_DELAY_MS,
+  hoverOpenDelayMs = SIDEBAR_HOVER_OPEN_DELAY_MS,
+  hoverCloseDelayMs = SIDEBAR_HOVER_CLOSE_DELAY_MS,
   activeNavId = null,
   onSelectNav,
   needsYouItems = [],
@@ -116,6 +119,7 @@ export function RedesignSidebar({
   groups = [],
   activeBotId = null,
   onSelectBot,
+  onSelectSession,
   onToggleGroup,
   onCreateBot,
   onCreateGroup,
@@ -123,6 +127,7 @@ export function RedesignSidebar({
   host,
   onOpenHostSwitcher,
   hostMenuOpen = false,
+  hostSlot,
   dndEnabled = false,
   onToggleDnd,
   themeMode = 'light',
@@ -131,9 +136,10 @@ export function RedesignSidebar({
   simulateMacTrafficLights,
   isMac,
   ariaLabel,
+  testIdPrefix = 'chrome',
   className,
-}: RedesignSidebarProps) {
-  const { pick } = useRedesignI18n();
+}: AppSidebarProps) {
+  const { pick } = useChromeI18n();
   const hasMacTrafficLights = useMacTrafficLightInset(simulateMacTrafficLights);
   const mac = isMac ?? detectIsMac();
   const searchShortcut = mac ? '⌘K' : 'Ctrl+K';
@@ -153,13 +159,14 @@ export function RedesignSidebar({
 
   const hoverPeek = controlledHoverPeek ?? uncontrolledHoverPeek;
 
-  const visualState: RedesignSidebarVisualState = deriveSidebarVisualState(
+  const visualState: SidebarVisualState = deriveSidebarVisualState(
     pinned,
     hoverPeek,
   );
   const isExpanded = visualState !== 'collapsed';
 
   const sidebarRef = useRef<HTMLElement | null>(null);
+  const scrollBodyRef = useRef<HTMLDivElement | null>(null);
   const openTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const animationFallbackTimerRef = useRef<ReturnType<
@@ -174,8 +181,7 @@ export function RedesignSidebar({
   const prevPinnedEffectRef = useRef(pinned);
   const prevExpandedRef = useRef(isExpanded);
   const animationActiveRef = useRef(false);
-  const lastReportedVisualStateRef =
-    useRef<RedesignSidebarVisualState>(visualState);
+  const lastReportedVisualStateRef = useRef<SidebarVisualState>(visualState);
   const onAnimationTransitionRef = useRef(onAnimationTransition);
 
   useEffect(() => {
@@ -183,7 +189,7 @@ export function RedesignSidebar({
   }, [onAnimationTransition]);
 
   const notifyVisualState = useCallback(
-    (next: RedesignSidebarVisualState) => {
+    (next: SidebarVisualState) => {
       if (lastReportedVisualStateRef.current !== next) {
         lastReportedVisualStateRef.current = next;
         onVisualStateChange?.(next);
@@ -329,7 +335,7 @@ export function RedesignSidebar({
     pinned,
   ]);
 
-  // 宽变化触发原生网页冻结帧钩子（Phase 4A 预留），确保 start/end 在减动效、cancel 与卸载下严格成对释放。
+  // 宽变化触发原生浏览器冻结帧钩子，确保 start/end 在减动效、cancel 与卸载下严格成对释放。
   useEffect(() => {
     if (prevExpandedRef.current === isExpanded) return;
     prevExpandedRef.current = isExpanded;
@@ -350,7 +356,7 @@ export function RedesignSidebar({
     }
     animationFallbackTimerRef.current = setTimeout(() => {
       releaseAnimation();
-    }, REDESIGN_SIDEBAR_TRANSITION_MS + 80);
+    }, SIDEBAR_TRANSITION_MS + 80);
   }, [isExpanded, releaseAnimation]);
 
   // 外部守卫（lockExpanded / hostMenuOpen）释放时，若指针已离开且未固定则延时收回。
@@ -520,6 +526,59 @@ export function RedesignSidebar({
     }
   }, [hoverPeek, pinned, scheduleClose]);
 
+  const handleKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLElement>) => {
+      if (isImeComposingEvent(event)) return;
+      const target = event.target;
+      if (!(target instanceof HTMLElement)) return;
+      if (isEditableControl(target)) return;
+
+      if (event.key === 'Escape' && !pinned && hoverPeek && !lockExpanded) {
+        event.preventDefault();
+        clearTimers();
+        focusWithinRef.current = false;
+        setHoverPeek(false);
+        target.blur();
+        return;
+      }
+
+      if (
+        event.key !== 'ArrowDown' &&
+        event.key !== 'ArrowUp' &&
+        event.key !== 'Home' &&
+        event.key !== 'End'
+      ) {
+        return;
+      }
+      const container = scrollBodyRef.current;
+      if (!container || !container.contains(target)) return;
+
+      const items = Array.from(
+        container.querySelectorAll<HTMLButtonElement>(
+          'button[data-sidebar-focus-item="true"]:not([disabled])',
+        ),
+      );
+      if (items.length === 0) return;
+
+      const currentIdx = items.indexOf(target as HTMLButtonElement);
+      if (currentIdx === -1) return;
+
+      event.preventDefault();
+      let nextIdx: number;
+      if (event.key === 'ArrowDown') {
+        nextIdx = (currentIdx + 1) % items.length;
+      } else if (event.key === 'ArrowUp') {
+        nextIdx = (currentIdx - 1 + items.length) % items.length;
+      } else if (event.key === 'Home') {
+        nextIdx = 0;
+      } else {
+        nextIdx = items.length - 1;
+      }
+      items[nextIdx]?.focus();
+    },
+    [clearTimers, hoverPeek, lockExpanded, pinned, setHoverPeek],
+  );
+
   const handleTogglePin = useCallback(() => {
     clearTimers();
     if (pinned) {
@@ -540,16 +599,16 @@ export function RedesignSidebar({
     [needsYouItems],
   );
   const visibleNeedsYou = useMemo(
-    () => sortedNeedsYou.slice(0, REDESIGN_NEEDS_YOU_MAX_VISIBLE),
+    () => sortedNeedsYou.slice(0, NEEDS_YOU_MAX_VISIBLE),
     [sortedNeedsYou],
   );
   const hiddenNeedsYouCount = Math.max(
     0,
-    sortedNeedsYou.length - REDESIGN_NEEDS_YOU_MAX_VISIBLE,
+    sortedNeedsYou.length - NEEDS_YOU_MAX_VISIBLE,
   );
 
   const navItems: readonly {
-    id: RedesignSidebarNavItemId;
+    id: SidebarNavItemId;
     label: string;
     icon: typeof Search;
     shortcut?: string;
@@ -581,7 +640,7 @@ export function RedesignSidebar({
   );
 
   const renderStatusText = useCallback(
-    (status: RedesignBotStatus): string => {
+    (status: SidebarBotStatus): string => {
       switch (status) {
         case 'needs_you':
           return pick({ zh: '等你处理', en: 'Needs you' });
@@ -596,97 +655,191 @@ export function RedesignSidebar({
     [pick],
   );
 
-  const renderBotRow = (bot: RedesignSidebarBot) => {
+  const renderBotRow = (bot: SidebarBot) => {
     const cleanName = formatBotDisplayName(bot.name);
     const summary = pick(bot.lastSummary);
     const timeLabel = pick(bot.lastActivityTime);
     const status = bot.status ?? 'idle';
     const dotTone = statusDotClass(status);
     const isActive = activeBotId === bot.id;
+    const unreadCount =
+      typeof bot.unreadCount === 'number' && bot.unreadCount > 0
+        ? bot.unreadCount
+        : 0;
+    const activeSessions = bot.activeSessions ?? [];
 
     return (
-      <button
-        key={bot.id}
-        type="button"
-        data-testid={`redesign-bot-row-${bot.id}`}
-        data-bot-id={bot.id}
-        aria-current={isActive ? 'page' : undefined}
-        aria-label={
-          !isExpanded
-            ? summary
-              ? `${cleanName}: ${summary}`
-              : cleanName
-            : undefined
-        }
-        onClick={() => onSelectBot?.(bot)}
-        className={cn(
-          'group/bot ello-press-subtle flex w-full items-center gap-[10px] overflow-hidden rounded-[9px] py-[5px] pr-[10px] pl-[13px] text-left transition-colors duration-[120ms]',
-          isActive
-            ? 'bg-foreground/[0.085] text-foreground'
-            : 'text-foreground hover:bg-foreground/[0.05]',
-        )}
-      >
-        <span
-          data-slot="redesign-bot-avatar-box"
-          className="relative inline-flex size-[30px] shrink-0 items-center justify-center"
-        >
-          <BotAvatar
-            botId={bot.id}
-            avatar={bot.avatar}
-            name={cleanName}
-            size="md"
-            className="size-[30px] rounded-[8px]"
-          />
-          {dotTone ? (
-            <>
-              <span
-                aria-hidden="true"
-                className={cn(
-                  'pointer-events-none absolute -right-[2px] -bottom-[2px] box-content size-[8px] rounded-full border-2 border-floor',
-                  dotTone,
-                )}
-              />
-              <span className="sr-only">{renderStatusText(status)}</span>
-            </>
-          ) : null}
-        </span>
-
-        <span
-          aria-hidden={!isExpanded}
+      <div key={bot.id} className="flex flex-col gap-[1px]">
+        <button
+          type="button"
+          data-sidebar-focus-item="true"
+          data-testid={`${testIdPrefix}-bot-row-${bot.id}`}
+          data-bot-id={bot.id}
+          data-unread={bot.unread || unreadCount > 0 ? 'true' : 'false'}
+          aria-current={isActive ? 'page' : undefined}
+          aria-label={
+            !isExpanded
+              ? summary
+                ? `${cleanName}: ${summary}`
+                : cleanName
+              : undefined
+          }
+          onClick={() => onSelectBot?.(bot)}
           className={cn(
-            'min-w-0 flex-1 overflow-hidden transition-opacity duration-[160ms] ease-[var(--ease-out)]',
-            isExpanded ? 'opacity-100' : 'pointer-events-none opacity-0',
+            'group/bot ello-press-subtle flex w-full items-center gap-[10px] overflow-hidden rounded-[var(--radius-md)] py-[5px] pr-[10px] pl-[13px] text-left transition-colors duration-[120ms]',
+            isActive
+              ? 'bg-foreground/[0.085] text-foreground'
+              : 'text-foreground hover:bg-foreground/[0.05]',
           )}
         >
-          <span className="flex items-baseline justify-between gap-2">
-            <span
-              className={cn(
-                'truncate text-[13px] leading-[17px]',
-                isActive || bot.unread ? 'font-semibold' : 'font-medium',
-              )}
-            >
-              {cleanName}
+          <span
+            data-slot={`${testIdPrefix}-bot-avatar-box`}
+            className="relative inline-flex size-[30px] shrink-0 items-center justify-center"
+          >
+            <BotAvatar
+              botId={bot.id}
+              avatar={bot.avatar}
+              name={cleanName}
+              size="md"
+              className="size-[30px] rounded-[var(--radius-md)]"
+            />
+            {dotTone ? (
+              <>
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    'pointer-events-none absolute -right-[2px] -bottom-[2px] box-content size-[8px] rounded-full border-2 border-floor',
+                    dotTone,
+                  )}
+                />
+                <span className="sr-only">{renderStatusText(status)}</span>
+              </>
+            ) : null}
+          </span>
+
+          <span
+            aria-hidden={!isExpanded}
+            className={cn(
+              'min-w-0 flex-1 overflow-hidden transition-opacity duration-[160ms] ease-[var(--ease-out)]',
+              isExpanded ? 'opacity-100' : 'pointer-events-none opacity-0',
+            )}
+          >
+            <span className="flex items-baseline justify-between gap-2">
+              <span
+                className={cn(
+                  'truncate text-sm leading-[17px]',
+                  isActive || bot.unread || unreadCount > 0
+                    ? 'font-semibold'
+                    : 'font-medium',
+                )}
+              >
+                {cleanName}
+              </span>
+              <span className="flex shrink-0 items-center gap-[5px]">
+                {unreadCount > 0 ? (
+                  <span
+                    data-testid={`${testIdPrefix}-bot-unread-${bot.id}`}
+                    className="inline-flex h-[16px] min-w-[16px] items-center justify-center rounded-full bg-foreground/[0.09] px-[4px] text-2xs leading-none font-semibold text-foreground tabular-nums"
+                  >
+                    {unreadCount}
+                  </span>
+                ) : null}
+                {timeLabel ? (
+                  <span className="shrink-0 text-2xs leading-[17px] text-muted-foreground tabular-nums">
+                    {timeLabel}
+                  </span>
+                ) : null}
+              </span>
             </span>
-            {timeLabel ? (
-              <span className="shrink-0 text-[11px] leading-[17px] text-muted-foreground tabular-nums">
-                {timeLabel}
+            {summary ? (
+              <span className="block truncate text-2xs leading-[16px] text-muted-foreground">
+                {summary}
               </span>
             ) : null}
           </span>
-          {summary ? (
-            <span className="block truncate text-[11.5px] leading-[16px] text-muted-foreground">
-              {summary}
-            </span>
-          ) : null}
-        </span>
-      </button>
+        </button>
+
+        {isExpanded && activeSessions.length > 0 ? (
+          <div
+            data-testid={`${testIdPrefix}-bot-sessions-${bot.id}`}
+            className="flex flex-col gap-[1px] pb-[2px]"
+          >
+            {activeSessions.map((session) => {
+              const sessionTitle = pick(session.title);
+              const sessionTone = statusDotClass(session.status ?? 'idle');
+              const delegatedFrom = session.delegatedFromBotName
+                ? formatBotDisplayName(session.delegatedFromBotName)
+                : null;
+              const sessionUnread =
+                typeof session.unreadCount === 'number' &&
+                session.unreadCount > 0
+                  ? session.unreadCount
+                  : 0;
+              return (
+                <button
+                  key={session.id}
+                  type="button"
+                  data-sidebar-focus-item="true"
+                  data-testid={`${testIdPrefix}-bot-session-${session.id}`}
+                  aria-current={session.active ? 'page' : undefined}
+                  onClick={() => onSelectSession?.(session, bot)}
+                  className={cn(
+                    'ello-press-subtle flex h-[26px] w-full items-center gap-[6px] overflow-hidden rounded-[var(--radius-sm)] pr-[10px] pl-[49px] text-left text-2xs transition-colors duration-[120ms]',
+                    session.active
+                      ? 'bg-foreground/[0.085] font-medium text-foreground'
+                      : 'text-muted-foreground hover:bg-foreground/[0.05] hover:text-foreground',
+                  )}
+                >
+                  {delegatedFrom ? (
+                    <ArrowDownLeft
+                      aria-hidden="true"
+                      className="size-[11px] shrink-0 text-muted-foreground"
+                    />
+                  ) : sessionTone ? (
+                    <span
+                      aria-hidden="true"
+                      className={cn(
+                        'size-[6px] shrink-0 rounded-full',
+                        sessionTone,
+                      )}
+                    />
+                  ) : null}
+                  <span className="min-w-0 flex-1 truncate">
+                    {sessionTitle}
+                  </span>
+                  {delegatedFrom ? (
+                    <span
+                      data-testid={`${testIdPrefix}-bot-session-origin-${session.id}`}
+                      className="max-w-[68px] shrink-0 truncate text-2xs text-muted-foreground"
+                    >
+                      {pick({
+                        zh: `来自 ${delegatedFrom}`,
+                        en: `from ${delegatedFrom}`,
+                      })}
+                    </span>
+                  ) : null}
+                  {sessionUnread > 0 ? (
+                    <span
+                      data-testid={`${testIdPrefix}-bot-session-unread-${session.id}`}
+                      className="inline-flex h-[15px] min-w-[15px] shrink-0 items-center justify-center rounded-full bg-foreground/[0.09] px-[4px] text-2xs leading-none font-semibold text-foreground tabular-nums"
+                    >
+                      {sessionUnread}
+                    </span>
+                  ) : null}
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
+      </div>
     );
   };
 
+  const slotContext = { collapsed: !isExpanded, visualState };
   const renderedQuota =
-    typeof quotaSlot === 'function'
-      ? quotaSlot({ collapsed: !isExpanded, visualState })
-      : quotaSlot;
+    typeof quotaSlot === 'function' ? quotaSlot(slotContext) : quotaSlot;
+  const renderedHost =
+    typeof hostSlot === 'function' ? hostSlot(slotContext) : hostSlot;
 
   const hostLabel = host
     ? pick(host.label)
@@ -719,7 +872,8 @@ export function RedesignSidebar({
   return (
     <aside
       ref={sidebarRef}
-      data-testid="redesign-sidebar"
+      data-landmark="sidebar"
+      data-testid={`${testIdPrefix}-sidebar`}
       data-visual-state={visualState}
       data-mac-traffic-lights={hasMacTrafficLights ? 'true' : 'false'}
       aria-label={sidebarAriaLabel}
@@ -731,6 +885,7 @@ export function RedesignSidebar({
       onBlurCapture={handleBlurCapture}
       onDragStartCapture={handleDragStartCapture}
       onDragEndCapture={handleDragEndCapture}
+      onKeyDown={handleKeyDown}
       onTransitionEnd={(event) => {
         if (
           event.target === sidebarRef.current &&
@@ -758,7 +913,7 @@ export function RedesignSidebar({
     >
       {/* 顶部 44px 拖拽与红绿灯安全区：收起态纯留白（x: 12..64px 红绿灯 + 8px 净间隙），展开态最右放 Toggle Sidebar */}
       <div
-        data-testid="redesign-sidebar-top"
+        data-testid={`${testIdPrefix}-sidebar-top`}
         className="app-drag-region flex h-[44px] shrink-0 items-center justify-end pr-[10px] pl-[72px]"
       >
         {isExpanded ? (
@@ -766,12 +921,16 @@ export function RedesignSidebar({
             visualState={visualState}
             onClick={handleTogglePin}
             isMac={mac}
+            testIdPrefix={testIdPrefix}
           />
         ) : null}
       </div>
 
       {/* 主滚动体：外侧固定 8px 水平边距，内部所有行共享 x = 36px 严格锁轴 */}
-      <div className="flex min-h-0 flex-1 flex-col gap-[10px] overflow-x-hidden overflow-y-auto px-[8px] pt-[2px] pb-[8px]">
+      <div
+        ref={scrollBodyRef}
+        className="flex min-h-0 flex-1 flex-col gap-[10px] overflow-x-hidden overflow-y-auto px-[8px] pt-[2px] pb-[8px]"
+      >
         {/* 1. 全局快捷导航（搜索 / 任务 / 自动化 / 连接器） */}
         <nav
           aria-label={pick({ zh: '全局导航', en: 'Global navigation' })}
@@ -784,7 +943,8 @@ export function RedesignSidebar({
               <button
                 key={item.id}
                 type="button"
-                data-testid={`redesign-nav-${item.id}`}
+                data-sidebar-focus-item="true"
+                data-testid={`${testIdPrefix}-nav-${item.id}`}
                 aria-current={isActive ? 'page' : undefined}
                 aria-label={!isExpanded ? item.label : undefined}
                 aria-keyshortcuts={
@@ -796,7 +956,7 @@ export function RedesignSidebar({
                 }
                 onClick={() => onSelectNav?.(item.id)}
                 className={cn(
-                  'ello-press-subtle flex h-[31px] w-full items-center gap-[10px] overflow-hidden rounded-[8px] pr-[10px] pl-[20px] text-[13px] whitespace-nowrap transition-colors duration-[120ms]',
+                  'ello-press-subtle flex h-[31px] w-full items-center gap-[10px] overflow-hidden rounded-[var(--radius-md)] pr-[10px] pl-[20px] text-sm whitespace-nowrap transition-colors duration-[120ms]',
                   isActive
                     ? 'bg-foreground/[0.085] font-medium text-foreground'
                     : 'text-muted-foreground hover:bg-foreground/[0.05] hover:text-foreground',
@@ -830,13 +990,13 @@ export function RedesignSidebar({
         {/* 2. 等你处理区（0 条时整块不渲染；最多 4 条，等待最久排前，多出显「还有 N 项」） */}
         {sortedNeedsYou.length > 0 ? (
           <section
-            data-testid="redesign-needs-you-section"
+            data-testid={`${testIdPrefix}-needs-you-section`}
             aria-label={needsYouTitle}
             className="flex flex-col gap-[2px]"
           >
             <div
               className={cn(
-                'flex h-[24px] items-center gap-[6px] text-[11.5px] font-medium text-muted-foreground',
+                'flex h-[24px] items-center gap-[6px] text-2xs font-medium text-muted-foreground',
                 isExpanded ? 'pr-[10px] pl-[13px]' : 'justify-center px-0',
               )}
             >
@@ -844,7 +1004,7 @@ export function RedesignSidebar({
                 <>
                   <span className="truncate">{needsYouTitle}</span>
                   <span
-                    data-testid="redesign-needs-you-count"
+                    data-testid={`${testIdPrefix}-needs-you-count`}
                     className="font-semibold text-warning tabular-nums"
                   >
                     {sortedNeedsYou.length}
@@ -852,8 +1012,8 @@ export function RedesignSidebar({
                 </>
               ) : (
                 <span
-                  data-testid="redesign-needs-you-count"
-                  className="inline-flex h-[20px] min-w-[20px] items-center justify-center rounded-full bg-warning-surface px-[6px] text-[11px] font-semibold text-warning tabular-nums"
+                  data-testid={`${testIdPrefix}-needs-you-count`}
+                  className="inline-flex h-[20px] min-w-[20px] items-center justify-center rounded-full bg-warning-surface px-[6px] text-2xs font-semibold text-warning tabular-nums"
                 >
                   {sortedNeedsYou.length}
                 </span>
@@ -868,7 +1028,8 @@ export function RedesignSidebar({
                 <button
                   key={item.id}
                   type="button"
-                  data-testid={`redesign-needs-you-row-${item.id}`}
+                  data-sidebar-focus-item="true"
+                  data-testid={`${testIdPrefix}-needs-you-row-${item.id}`}
                   aria-label={
                     !isExpanded
                       ? `${titleText} ${botName} ${durationText}`
@@ -876,7 +1037,7 @@ export function RedesignSidebar({
                   }
                   onClick={() => onSelectNeedsYou?.(item)}
                   className={cn(
-                    'ello-press-subtle flex w-full items-center gap-[10px] overflow-hidden rounded-[9px] py-[6px] pr-[10px] pl-[17px] text-left transition-colors duration-[120ms]',
+                    'ello-press-subtle flex w-full items-center gap-[10px] overflow-hidden rounded-[var(--radius-md)] py-[6px] pr-[10px] pl-[17px] text-left transition-colors duration-[120ms]',
                     item.active
                       ? 'bg-foreground/[0.085] text-foreground'
                       : 'text-foreground hover:bg-foreground/[0.05]',
@@ -887,7 +1048,7 @@ export function RedesignSidebar({
                     avatar={item.botAvatar}
                     name={botName}
                     size="sm"
-                    className="size-[22px] shrink-0 rounded-[6px]"
+                    className="size-[22px] shrink-0 rounded-[var(--radius-sm)]"
                   />
                   <span
                     aria-hidden={!isExpanded}
@@ -898,10 +1059,10 @@ export function RedesignSidebar({
                         : 'pointer-events-none opacity-0',
                     )}
                   >
-                    <span className="block truncate text-[12.5px] leading-[17px] font-medium text-foreground">
+                    <span className="block truncate text-xs leading-[17px] font-medium text-foreground">
                       {titleText}
                     </span>
-                    <span className="flex items-center gap-[6px] text-[11.5px] leading-[16px]">
+                    <span className="flex items-center gap-[6px] text-2xs leading-[16px]">
                       <span className="truncate text-muted-foreground">
                         {botName}
                       </span>
@@ -917,7 +1078,8 @@ export function RedesignSidebar({
             {hiddenNeedsYouCount > 0 ? (
               <button
                 type="button"
-                data-testid="redesign-needs-you-more"
+                data-sidebar-focus-item="true"
+                data-testid={`${testIdPrefix}-needs-you-more`}
                 aria-label={
                   !isExpanded
                     ? pick({
@@ -928,7 +1090,7 @@ export function RedesignSidebar({
                 }
                 onClick={onViewAllNeedsYou}
                 className={cn(
-                  'ello-press-subtle flex h-[26px] w-full items-center rounded-[7px] text-[11.5px] font-medium text-muted-foreground transition-colors duration-[120ms] hover:bg-foreground/[0.05] hover:text-foreground',
+                  'ello-press-subtle flex h-[26px] w-full items-center rounded-[var(--radius-sm)] text-2xs font-medium text-muted-foreground transition-colors duration-[120ms] hover:bg-foreground/[0.05] hover:text-foreground',
                   isExpanded ? 'pr-[10px] pl-[49px]' : 'justify-center px-0',
                 )}
               >
@@ -940,7 +1102,7 @@ export function RedesignSidebar({
                     })}
                   </span>
                 ) : (
-                  <span className="text-[11px] text-warning tabular-nums">
+                  <span className="text-2xs text-warning tabular-nums">
                     +{hiddenNeedsYouCount}
                   </span>
                 )}
@@ -951,13 +1113,13 @@ export function RedesignSidebar({
 
         {/* 3. Bots 区（标题右侧新建 Bot / 新建分组；支持未分组 + 可折叠分组） */}
         <section
-          data-testid="redesign-bots-section"
+          data-testid={`${testIdPrefix}-bots-section`}
           aria-label={botsTitle}
           className="flex flex-col gap-[2px]"
         >
           <div
             className={cn(
-              'flex h-[24px] items-center text-[11.5px] font-medium text-muted-foreground',
+              'flex h-[24px] items-center text-2xs font-medium text-muted-foreground',
               isExpanded
                 ? 'justify-between pr-[4px] pl-[13px]'
                 : 'justify-center px-0',
@@ -971,10 +1133,10 @@ export function RedesignSidebar({
                     <TooltipTrigger asChild>
                       <button
                         type="button"
-                        data-testid="redesign-create-bot"
+                        data-testid={`${testIdPrefix}-create-bot`}
                         aria-label={createBotLabel}
                         onClick={onCreateBot}
-                        className="ello-press inline-flex size-[22px] items-center justify-center rounded-[6px] text-muted-foreground transition-colors hover:bg-foreground/[0.05] hover:text-foreground"
+                        className="ello-press inline-flex size-[22px] items-center justify-center rounded-[var(--radius-sm)] text-muted-foreground transition-colors hover:bg-foreground/[0.05] hover:text-foreground"
                       >
                         <Plus aria-hidden="true" className="size-[13px]" />
                       </button>
@@ -987,10 +1149,10 @@ export function RedesignSidebar({
                     <TooltipTrigger asChild>
                       <button
                         type="button"
-                        data-testid="redesign-create-group"
+                        data-testid={`${testIdPrefix}-create-group`}
                         aria-label={createGroupLabel}
                         onClick={onCreateGroup}
-                        className="ello-press inline-flex size-[22px] items-center justify-center rounded-[6px] text-muted-foreground transition-colors hover:bg-foreground/[0.05] hover:text-foreground"
+                        className="ello-press inline-flex size-[22px] items-center justify-center rounded-[var(--radius-sm)] text-muted-foreground transition-colors hover:bg-foreground/[0.05] hover:text-foreground"
                       >
                         <FolderPlus
                           aria-hidden="true"
@@ -1014,8 +1176,8 @@ export function RedesignSidebar({
 
           {!hasAnyBots && isExpanded ? (
             <div
-              data-testid="redesign-bots-empty"
-              className="flex items-center justify-between gap-2 overflow-hidden rounded-[8px] px-[13px] py-[10px] text-[12px] whitespace-nowrap text-muted-foreground"
+              data-testid={`${testIdPrefix}-bots-empty`}
+              className="flex items-center justify-between gap-2 overflow-hidden rounded-[var(--radius-md)] px-[13px] py-[10px] text-xs whitespace-nowrap text-muted-foreground"
             >
               <span className="truncate whitespace-nowrap">
                 {pick({ zh: '还没有 Bot', en: 'No bots yet' })}
@@ -1024,7 +1186,7 @@ export function RedesignSidebar({
                 <button
                   type="button"
                   onClick={onCreateBot}
-                  className="ello-press shrink-0 rounded-[6px] px-2 py-0.5 text-[11.5px] font-medium whitespace-nowrap text-foreground hover:bg-foreground/[0.05]"
+                  className="ello-press shrink-0 rounded-[var(--radius-sm)] px-2 py-0.5 text-2xs font-medium whitespace-nowrap text-foreground hover:bg-foreground/[0.05]"
                 >
                   {createBotLabel}
                 </button>
@@ -1044,13 +1206,14 @@ export function RedesignSidebar({
             return (
               <div
                 key={group.id}
-                data-testid={`redesign-bot-group-${group.id}`}
+                data-testid={`${testIdPrefix}-bot-group-${group.id}`}
                 data-collapsed={isGroupCollapsed ? 'true' : 'false'}
                 className="flex flex-col gap-[1px]"
               >
                 <button
                   type="button"
-                  data-testid={`redesign-bot-group-toggle-${group.id}`}
+                  data-sidebar-focus-item="true"
+                  data-testid={`${testIdPrefix}-bot-group-toggle-${group.id}`}
                   aria-expanded={!isGroupCollapsed}
                   aria-label={
                     !isExpanded
@@ -1063,7 +1226,7 @@ export function RedesignSidebar({
                       : undefined
                   }
                   onClick={() => onToggleGroup?.(group.id)}
-                  className="ello-press-subtle group/folder relative flex h-[28px] w-full items-center gap-[8px] overflow-hidden rounded-[8px] pr-[8px] pl-[21px] text-left text-[12px] font-medium text-muted-foreground transition-colors duration-[120ms] hover:bg-foreground/[0.05] hover:text-foreground"
+                  className="ello-press-subtle group/folder relative flex h-[28px] w-full items-center gap-[8px] overflow-hidden rounded-[var(--radius-md)] pr-[8px] pl-[21px] text-left text-xs font-medium text-muted-foreground transition-colors duration-[120ms] hover:bg-foreground/[0.05] hover:text-foreground"
                 >
                   <span className="relative inline-flex size-[14px] shrink-0 items-center justify-center">
                     <FolderIcon
@@ -1098,7 +1261,7 @@ export function RedesignSidebar({
                     {/* 分组折叠态仍显成员缩略头像栈与待处理数 */}
                     {isGroupCollapsed ? (
                       <span
-                        data-testid={`redesign-group-collapsed-meta-${group.id}`}
+                        data-testid={`${testIdPrefix}-group-collapsed-meta-${group.id}`}
                         className="ml-auto flex shrink-0 items-center gap-[6px]"
                       >
                         {previewBots.length > 0 ? (
@@ -1110,15 +1273,15 @@ export function RedesignSidebar({
                                 avatar={member.avatar}
                                 name={formatBotDisplayName(member.name)}
                                 size="2xs"
-                                className="size-[16px] rounded-[4px] ring-1 ring-floor"
+                                className="size-[16px] rounded-[var(--radius-xs)] ring-1 ring-floor"
                               />
                             ))}
                           </span>
                         ) : null}
                         {groupPending > 0 ? (
                           <span
-                            data-testid={`redesign-group-pending-${group.id}`}
-                            className="inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-warning-surface px-[5px] text-[10.5px] font-semibold text-warning tabular-nums"
+                            data-testid={`${testIdPrefix}-group-pending-${group.id}`}
+                            className="inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-warning-surface px-[5px] text-2xs font-semibold text-warning tabular-nums"
                           >
                             {groupPending}
                           </span>
@@ -1137,11 +1300,13 @@ export function RedesignSidebar({
 
       {/* 底部两行区：通用额度插槽 `quotaSlot` + 主机切换/免打扰/明暗/设置 */}
       <div
-        data-testid="redesign-sidebar-footer"
+        data-testid={`${testIdPrefix}-sidebar-footer`}
         className="flex shrink-0 flex-col gap-[4px] border-t border-foreground/[0.08] px-[8px] pt-[8px] pb-[10px]"
       >
         {renderedQuota ? (
-          <div data-testid="redesign-sidebar-quota-slot">{renderedQuota}</div>
+          <div data-testid={`${testIdPrefix}-sidebar-quota-slot`}>
+            {renderedQuota}
+          </div>
         ) : null}
 
         <div
@@ -1150,49 +1315,51 @@ export function RedesignSidebar({
             !isExpanded && 'justify-center',
           )}
         >
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <button
-                type="button"
-                data-testid="redesign-host-switcher"
-                aria-label={
-                  !isExpanded ? `${hostLabel} (${hostStatusText})` : undefined
-                }
-                aria-haspopup="menu"
-                aria-expanded={hostMenuOpen}
-                onClick={onOpenHostSwitcher}
-                className={cn(
-                  'ello-press-subtle flex items-center rounded-[7px] text-[12px] font-medium text-foreground transition-colors duration-[120ms] hover:bg-foreground/[0.05]',
-                  isExpanded
-                    ? 'h-[30px] min-w-0 flex-1 gap-[7px] px-[8px]'
-                    : 'size-[32px] shrink-0 justify-center p-0',
-                )}
-              >
-                <span
-                  aria-hidden="true"
+          {renderedHost ?? (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  data-testid={`${testIdPrefix}-host-switcher`}
+                  aria-label={
+                    !isExpanded ? `${hostLabel} (${hostStatusText})` : undefined
+                  }
+                  aria-haspopup="menu"
+                  aria-expanded={hostMenuOpen}
+                  onClick={onOpenHostSwitcher}
                   className={cn(
-                    'size-[7px] shrink-0 rounded-full',
-                    hostDotClass(hostStatus),
+                    'ello-press-subtle flex items-center rounded-[var(--radius-sm)] text-xs font-medium text-foreground transition-colors duration-[120ms] hover:bg-foreground/[0.05]',
+                    isExpanded
+                      ? 'h-[30px] min-w-0 flex-1 gap-[7px] px-[8px]'
+                      : 'size-[32px] shrink-0 justify-center p-0',
                   )}
-                />
-                {isExpanded ? (
-                  <>
-                    <span className="min-w-0 flex-1 truncate text-left">
-                      {hostLabel}
-                      <span className="sr-only"> ({hostStatusText})</span>
-                    </span>
-                    <ChevronsUpDown
-                      aria-hidden="true"
-                      className="size-[12px] shrink-0 text-muted-foreground"
-                    />
-                  </>
-                ) : null}
-              </button>
-            </TooltipTrigger>
-            <TooltipContent side="top">
-              {hostLabel} · {hostStatusText}
-            </TooltipContent>
-          </Tooltip>
+                >
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      'size-[7px] shrink-0 rounded-full',
+                      hostDotClass(hostStatus),
+                    )}
+                  />
+                  {isExpanded ? (
+                    <>
+                      <span className="min-w-0 flex-1 truncate text-left">
+                        {hostLabel}
+                        <span className="sr-only"> ({hostStatusText})</span>
+                      </span>
+                      <ChevronsUpDown
+                        aria-hidden="true"
+                        className="size-[12px] shrink-0 text-muted-foreground"
+                      />
+                    </>
+                  ) : null}
+                </button>
+              </TooltipTrigger>
+              <TooltipContent side="top">
+                {hostLabel} · {hostStatusText}
+              </TooltipContent>
+            </Tooltip>
+          )}
 
           {isExpanded ? (
             <div className="flex shrink-0 items-center gap-[1px]">
@@ -1200,12 +1367,12 @@ export function RedesignSidebar({
                 <TooltipTrigger asChild>
                   <button
                     type="button"
-                    data-testid="redesign-toggle-dnd"
+                    data-testid={`${testIdPrefix}-toggle-dnd`}
                     aria-label={dndLabel}
                     aria-pressed={dndEnabled}
                     onClick={onToggleDnd}
                     className={cn(
-                      'ello-press inline-flex size-[28px] items-center justify-center rounded-[7px] transition-colors duration-[120ms]',
+                      'ello-press inline-flex size-[28px] items-center justify-center rounded-[var(--radius-sm)] transition-colors duration-[120ms]',
                       dndEnabled
                         ? 'bg-foreground/[0.085] text-foreground'
                         : 'text-muted-foreground hover:bg-foreground/[0.05] hover:text-foreground',
@@ -1225,10 +1392,10 @@ export function RedesignSidebar({
                 <TooltipTrigger asChild>
                   <button
                     type="button"
-                    data-testid="redesign-toggle-theme"
+                    data-testid={`${testIdPrefix}-toggle-theme`}
                     aria-label={themeLabel}
                     onClick={onToggleTheme}
-                    className="ello-press inline-flex size-[28px] items-center justify-center rounded-[7px] text-muted-foreground transition-colors duration-[120ms] hover:bg-foreground/[0.05] hover:text-foreground"
+                    className="ello-press inline-flex size-[28px] items-center justify-center rounded-[var(--radius-sm)] text-muted-foreground transition-colors duration-[120ms] hover:bg-foreground/[0.05] hover:text-foreground"
                   >
                     {themeMode === 'dark' ? (
                       <Moon aria-hidden="true" className="size-[14px]" />
@@ -1244,10 +1411,10 @@ export function RedesignSidebar({
                 <TooltipTrigger asChild>
                   <button
                     type="button"
-                    data-testid="redesign-open-settings"
+                    data-testid={`${testIdPrefix}-open-settings`}
                     aria-label={settingsLabel}
                     onClick={onOpenSettings}
-                    className="ello-press inline-flex size-[28px] items-center justify-center rounded-[7px] text-muted-foreground transition-colors duration-[120ms] hover:bg-foreground/[0.05] hover:text-foreground"
+                    className="ello-press inline-flex size-[28px] items-center justify-center rounded-[var(--radius-sm)] text-muted-foreground transition-colors duration-[120ms] hover:bg-foreground/[0.05] hover:text-foreground"
                   >
                     <Settings aria-hidden="true" className="size-[14px]" />
                   </button>
