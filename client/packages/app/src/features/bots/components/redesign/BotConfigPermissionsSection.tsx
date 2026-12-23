@@ -61,6 +61,7 @@ export function BotConfigPermissionsSection({
   const { pick } = useRedesignI18n();
   const [wsPopOpen, setWsPopOpen] = useState(false);
   const wsAnchorRef = useRef<HTMLDivElement>(null);
+  const wsTriggerRef = useRef<HTMLButtonElement>(null);
 
   useNativeBrowserOcclusion(wsPopOpen);
 
@@ -75,16 +76,11 @@ export function BotConfigPermissionsSection({
       }
     };
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (
-        isImeComposingKeyEvent({
-          isComposing: event.isComposing,
-          key: event.key,
-        })
-      ) {
-        return;
-      }
-      if (event.key === 'Escape') {
+      if (isImeComposingKeyEvent(event)) return;
+      if (event.key === 'Escape' && !event.repeat) {
+        event.preventDefault();
         setWsPopOpen(false);
+        wsTriggerRef.current?.focus();
       }
     };
     document.addEventListener('mousedown', onPointerDown);
@@ -374,6 +370,7 @@ export function BotConfigPermissionsSection({
           </div>
           <div ref={wsAnchorRef} className="relative inline-flex">
             <button
+              ref={wsTriggerRef}
               type="button"
               data-testid="add-workspace-btn"
               aria-expanded={wsPopOpen}

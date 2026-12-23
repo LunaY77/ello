@@ -43,17 +43,24 @@ export function BotConfigSoulSection({
 
   const [mode, setMode] = useState<BotConfigDocMode>(initialMode);
   const [draft, setDraft] = useState(content);
-  const [dirty, setDirty] = useState(false);
+  const [savedBaseline, setSavedBaseline] = useState(content);
   const [activeTocId, setActiveTocId] = useState<string | null>(null);
 
   const gutterRef = useRef<HTMLDivElement>(null);
+  const prevContentPropRef = useRef(content);
 
-  // 当外部内容更新（如切换语言或重载服务端数据）且当前未编辑时同步正文
+  // 从草稿与基线精确派生脏标记：改回与基线一致自动归零，异步保存或未传 onSave 时不回卷草稿
+  const dirty = draft !== savedBaseline;
+
+  // 仅当外部 content prop 真实变化且当前无未保存改动时同步草稿与基线
   useEffect(() => {
-    if (!dirty) {
+    if (content === prevContentPropRef.current) return;
+    prevContentPropRef.current = content;
+    if (draft === savedBaseline) {
       setDraft(content);
+      setSavedBaseline(content);
     }
-  }, [content, dirty]);
+  }, [content, draft, savedBaseline]);
 
   const lineCount = useMemo(() => countDocumentLines(draft), [draft]);
   const toc = useMemo(
@@ -69,12 +76,18 @@ export function BotConfigSoulSection({
 
   const commitSave = () => {
     onSave?.(draft);
-    setDirty(false);
+    setSavedBaseline(draft);
   };
 
   const handleRootKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (isImeComposingKeyEvent(event)) return;
-    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
+    if (
+      !event.repeat &&
+      !event.altKey &&
+      !event.shiftKey &&
+      (event.metaKey || event.ctrlKey) &&
+      event.key.toLowerCase() === 's'
+    ) {
       event.preventDefault();
       commitSave();
     }
@@ -259,6 +272,7 @@ export function BotConfigSoulSection({
             data-testid="soul-source-textarea"
             aria-label={pick({ zh: 'SOUL.md 源码', en: 'SOUL.md source' })}
             value={draft}
+            wrap="off"
             spellCheck={false}
             onScroll={(event) => {
               if (gutterRef.current) {
@@ -267,9 +281,8 @@ export function BotConfigSoulSection({
             }}
             onChange={(event) => {
               setDraft(event.target.value);
-              setDirty(true);
             }}
-            className="h-full min-w-0 flex-1 resize-none overflow-y-auto border-0 bg-transparent px-5 pt-5 pb-12 font-mono text-[12.5px] leading-[1.72] text-foreground outline-none @[840px]:px-7"
+            className="h-full min-w-0 flex-1 resize-none overflow-x-auto overflow-y-auto border-0 bg-transparent px-5 pt-5 pb-12 font-mono text-[12.5px] leading-[1.72] whitespace-pre text-foreground outline-none @[840px]:px-7"
           />
         </div>
       )}

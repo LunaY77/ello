@@ -33,6 +33,12 @@ import { cn } from '@/utils/cn';
 const UNDO_BAR_SURFACE_CLASS =
   'bg-popover dark:bg-[color-mix(in_srgb,var(--foreground)_4.5%,var(--popover))] ring-1 ring-foreground/[0.09] dark:ring-foreground/[0.11] shadow-[var(--shadow-lg)]';
 
+const UNDO_BAR_AUTO_DISMISS_MS = 6000;
+
+function serializeFactIds(facts: readonly BotConfigMemoryFact[]): string {
+  return facts.map((item) => item.id).join('\0');
+}
+
 export interface BotConfigMemorySectionProps {
   readonly facts: readonly BotConfigMemoryFact[];
   readonly lastTidiedLabel?: string | LocalizedText;
@@ -80,6 +86,7 @@ export function BotConfigMemorySection({
   );
   const [topicMode, setTopicMode] = useState<BotConfigTopicMode>('preview');
   const [topicDraft, setTopicDraft] = useState('');
+  const [topicBaseline, setTopicBaseline] = useState('');
 
   const [activeProjKey, setActiveProjKey] = useState(
     projectMemories[0]
@@ -88,10 +95,38 @@ export function BotConfigMemorySection({
   );
 
   const topicGutterRef = useRef<HTMLDivElement>(null);
+  const prevFactsSignatureRef = useRef(serializeFactIds(facts));
+  const pendingLocalFactSignatureRef = useRef<string | null>(null);
+  const prevTopicSlugRef = useRef<string | null>(null);
+  const prevTopicContentRef = useRef<string>('');
 
+  // 外部 facts 变更时同步并清理遗忘撤销条；由本组件 forget/undo 触发的受控回流则保留撤销条
   useEffect(() => {
+    const nextSignature = serializeFactIds(facts);
+    if (nextSignature === prevFactsSignatureRef.current) {
+      setLocalFacts(facts);
+      return;
+    }
+    prevFactsSignatureRef.current = nextSignature;
     setLocalFacts(facts);
+    if (pendingLocalFactSignatureRef.current === nextSignature) {
+      pendingLocalFactSignatureRef.current = null;
+      return;
+    }
+    pendingLocalFactSignatureRef.current = null;
+    setUndoSnapshot(null);
   }, [facts]);
+
+  // 遗忘撤销条 6s 自动定时消失，卸载或重置时清理定时器
+  useEffect(() => {
+    if (!undoSnapshot) return;
+    const timer = setTimeout(() => {
+      setUndoSnapshot(null);
+    }, UNDO_BAR_AUTO_DISMISS_MS);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [undoSnapshot]);
 
   const filteredFacts = useMemo(
     () => filterMemoryFacts(localFacts, query, pick),
@@ -123,14 +158,37 @@ export function BotConfigMemorySection({
   const activeTopicResolvedContent = activeTopic
     ? pick(activeTopic.content)
     : '';
+  const activeTopicKey = activeTopic?.slug ?? null;
+  const topicDirty = topicDraft !== topicBaseline;
 
+  // 切换主题笔记时立即同步草稿与基线；同一笔记仅当外部内容变化且当前无未保存改动时同步
   useEffect(() => {
-    setTopicDraft(activeTopicResolvedContent);
-  }, [activeTopic?.slug, activeTopicResolvedContent]);
+    if (activeTopicKey !== prevTopicSlugRef.current) {
+      prevTopicSlugRef.current = activeTopicKey;
+      prevTopicContentRef.current = activeTopicResolvedContent;
+      setTopicDraft(activeTopicResolvedContent);
+      setTopicBaseline(activeTopicResolvedContent);
+      return;
+    }
+    if (activeTopicResolvedContent === prevTopicContentRef.current) return;
+    prevTopicContentRef.current = activeTopicResolvedContent;
+    if (topicDraft === topicBaseline) {
+      setTopicDraft(activeTopicResolvedContent);
+      setTopicBaseline(activeTopicResolvedContent);
+    }
+  }, [activeTopicKey, activeTopicResolvedContent, topicDraft, topicBaseline]);
+
+  const handleSelectMemoryTab = (nextTab: BotConfigMemoryTab) => {
+    setActiveTab(nextTab);
+    if (nextTab !== activeTab) {
+      setUndoSnapshot(null);
+    }
+  };
 
   const handleForget = (factId: string) => {
     const { nextFacts, snapshot } = forgetMemoryFactById(localFacts, factId);
     if (!snapshot) return;
+    pendingLocalFactSignatureRef.current = serializeFactIds(nextFacts);
     setLocalFacts(nextFacts);
     setUndoSnapshot(snapshot);
     onForgetFact?.(factId);
@@ -138,20 +196,32 @@ export function BotConfigMemorySection({
 
   const handleUndoForget = () => {
     if (!undoSnapshot) return;
-    setLocalFacts((prev) => restoreForgottenMemoryFact(prev, undoSnapshot));
+    const restored = restoreForgottenMemoryFact(localFacts, undoSnapshot);
+    pendingLocalFactSignatureRef.current = serializeFactIds(restored);
+    setLocalFacts(restored);
     onRestoreFact?.(undoSnapshot.fact, undoSnapshot.index);
     setUndoSnapshot(null);
+  };
+
+  const commitTopicSave = () => {
+    if (!activeTopic) return;
+    onSaveTopicNote?.(activeTopic.slug, topicDraft);
+    setTopicBaseline(topicDraft);
   };
 
   const handleTopicEditorKeyDown = (
     event: KeyboardEvent<HTMLTextAreaElement>,
   ) => {
     if (isImeComposingKeyEvent(event)) return;
-    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
+    if (
+      !event.repeat &&
+      !event.altKey &&
+      !event.shiftKey &&
+      (event.metaKey || event.ctrlKey) &&
+      event.key.toLowerCase() === 's'
+    ) {
       event.preventDefault();
-      if (activeTopic) {
-        onSaveTopicNote?.(activeTopic.slug, topicDraft);
-      }
+      commitTopicSave();
     }
   };
 
@@ -183,7 +253,7 @@ export function BotConfigMemorySection({
             aria-selected={activeTab === 'index'}
             data-testid="memory-tab-index"
             onClick={() => {
-              setActiveTab('index');
+              handleSelectMemoryTab('index');
             }}
             className={cn(
               'ello-press inline-flex h-6 cursor-pointer items-center rounded-[6px] px-2.5 text-[12px] whitespace-nowrap transition-[background-color,color,box-shadow] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
@@ -203,7 +273,7 @@ export function BotConfigMemorySection({
             aria-selected={activeTab === 'topics'}
             data-testid="memory-tab-topics"
             onClick={() => {
-              setActiveTab('topics');
+              handleSelectMemoryTab('topics');
             }}
             className={cn(
               'ello-press inline-flex h-6 cursor-pointer items-center rounded-[6px] px-2.5 text-[12px] whitespace-nowrap transition-[background-color,color,box-shadow] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
@@ -223,7 +293,7 @@ export function BotConfigMemorySection({
             aria-selected={activeTab === 'project'}
             data-testid="memory-tab-project"
             onClick={() => {
-              setActiveTab('project');
+              handleSelectMemoryTab('project');
             }}
             className={cn(
               'ello-press inline-flex h-6 cursor-pointer items-center rounded-[6px] px-2.5 text-[12px] whitespace-nowrap transition-[background-color,color,box-shadow] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
@@ -449,45 +519,76 @@ export function BotConfigMemorySection({
                     </button>
                   </div>
 
-                  <div
-                    role="radiogroup"
-                    aria-label={pick({ zh: '笔记模式', en: 'Note mode' })}
-                    className="inline-flex items-center gap-0.5 rounded-[8px] border border-foreground/[0.07] bg-paper-inset p-[3px]"
-                  >
-                    <button
-                      type="button"
-                      role="radio"
-                      aria-checked={topicMode === 'preview'}
-                      data-testid="topic-mode-preview"
-                      onClick={() => {
-                        setTopicMode('preview');
-                      }}
-                      className={cn(
-                        'ello-press inline-flex h-6 cursor-pointer items-center rounded-[6px] px-2.5 text-[12px] whitespace-nowrap transition-[background-color,color,box-shadow] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                        topicMode === 'preview'
-                          ? 'bg-paper font-semibold text-foreground shadow-[var(--shadow-sm)]'
-                          : 'font-medium text-muted-foreground pointer-hover:hover:text-foreground',
-                      )}
+                  <div className="flex shrink-0 items-center gap-2">
+                    <div
+                      role="radiogroup"
+                      aria-label={pick({ zh: '笔记模式', en: 'Note mode' })}
+                      className="inline-flex items-center gap-0.5 rounded-[8px] border border-foreground/[0.07] bg-paper-inset p-[3px]"
                     >
-                      {pick({ zh: '预览', en: 'Preview' })}
-                    </button>
-                    <button
-                      type="button"
-                      role="radio"
-                      aria-checked={topicMode === 'edit'}
-                      data-testid="topic-mode-edit"
-                      onClick={() => {
-                        setTopicMode('edit');
-                      }}
-                      className={cn(
-                        'ello-press inline-flex h-6 cursor-pointer items-center rounded-[6px] px-2.5 text-[12px] whitespace-nowrap transition-[background-color,color,box-shadow] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                        topicMode === 'edit'
-                          ? 'bg-paper font-semibold text-foreground shadow-[var(--shadow-sm)]'
-                          : 'font-medium text-muted-foreground pointer-hover:hover:text-foreground',
-                      )}
-                    >
-                      {pick({ zh: '编辑', en: 'Edit' })}
-                    </button>
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={topicMode === 'preview'}
+                        data-testid="topic-mode-preview"
+                        onClick={() => {
+                          setTopicMode('preview');
+                        }}
+                        className={cn(
+                          'ello-press inline-flex h-6 cursor-pointer items-center rounded-[6px] px-2.5 text-[12px] whitespace-nowrap transition-[background-color,color,box-shadow] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                          topicMode === 'preview'
+                            ? 'bg-paper font-semibold text-foreground shadow-[var(--shadow-sm)]'
+                            : 'font-medium text-muted-foreground pointer-hover:hover:text-foreground',
+                        )}
+                      >
+                        {pick({ zh: '预览', en: 'Preview' })}
+                      </button>
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={topicMode === 'edit'}
+                        data-testid="topic-mode-edit"
+                        onClick={() => {
+                          setTopicMode('edit');
+                        }}
+                        className={cn(
+                          'ello-press inline-flex h-6 cursor-pointer items-center rounded-[6px] px-2.5 text-[12px] whitespace-nowrap transition-[background-color,color,box-shadow] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                          topicMode === 'edit'
+                            ? 'bg-paper font-semibold text-foreground shadow-[var(--shadow-sm)]'
+                            : 'font-medium text-muted-foreground pointer-hover:hover:text-foreground',
+                        )}
+                      >
+                        {pick({ zh: '编辑', en: 'Edit' })}
+                      </button>
+                    </div>
+
+                    {topicMode === 'edit' || topicDirty ? (
+                      <button
+                        type="button"
+                        data-testid="topic-save-btn"
+                        onClick={commitTopicSave}
+                        className={cn(
+                          'ello-press inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[7px] px-[11px] text-[12px] font-medium whitespace-nowrap transition-[background-color,color,border-color] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                          topicDirty
+                            ? 'bg-primary text-primary-foreground'
+                            : 'border border-foreground/[0.07] bg-paper-inset text-muted-foreground pointer-hover:hover:text-foreground',
+                        )}
+                      >
+                        {topicDirty ? (
+                          <span
+                            aria-hidden="true"
+                            data-testid="topic-dirty-dot"
+                            className="inline-block size-1.5 shrink-0 rounded-full bg-warning-dot"
+                          />
+                        ) : null}
+                        <span>{pick({ zh: '保存', en: 'Save' })}</span>
+                        <span
+                          aria-hidden="true"
+                          className="font-mono text-[10.5px]"
+                        >
+                          ⌘S
+                        </span>
+                      </button>
+                    ) : null}
                   </div>
                 </div>
 
@@ -523,6 +624,7 @@ export function BotConfigMemorySection({
                         en: 'Topic note editor',
                       })}
                       value={topicDraft}
+                      wrap="off"
                       spellCheck={false}
                       onScroll={(event) => {
                         if (topicGutterRef.current) {
@@ -533,9 +635,8 @@ export function BotConfigMemorySection({
                       onKeyDown={handleTopicEditorKeyDown}
                       onChange={(event) => {
                         setTopicDraft(event.target.value);
-                        onSaveTopicNote?.(activeTopic.slug, event.target.value);
                       }}
-                      className="h-full min-w-0 flex-1 resize-none overflow-y-auto border-0 bg-transparent px-5 pt-5 pb-12 font-mono text-[12.5px] leading-[1.72] text-foreground outline-none @[840px]:px-7"
+                      className="h-full min-w-0 flex-1 resize-none overflow-x-auto overflow-y-auto border-0 bg-transparent px-5 pt-5 pb-12 font-mono text-[12.5px] leading-[1.72] whitespace-pre text-foreground outline-none @[840px]:px-7"
                     />
                   </div>
                 )}

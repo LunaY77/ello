@@ -64,11 +64,33 @@ export function BotConfigGeneralSection({
   const [transferTargetId, setTransferTargetId] = useState(
     transferTargets?.[0]?.id ?? 'developer',
   );
+  const [nameDraft, setNameDraft] = useState(() =>
+    profile.name.replace(/^@+/, ''),
+  );
 
   const avatarAnchorRef = useRef<HTMLDivElement>(null);
+  const avatarBtnRef = useRef<HTMLButtonElement>(null);
   const folderAnchorRef = useRef<HTMLDivElement>(null);
+  const folderTriggerRef = useRef<HTMLButtonElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const cancelDeleteRef = useRef<HTMLButtonElement>(null);
+  const lastCommittedNameRef = useRef(formatPureBotName(profile.name, ''));
+  const prevBotIdRef = useRef(profile.id);
+
+  // 仅当切换 Bot 或外部 profile.name 非本地编辑更新（如切换语言）时同步名称输入框草稿
+  useEffect(() => {
+    const incomingPure = formatPureBotName(profile.name, '');
+    if (profile.id !== prevBotIdRef.current) {
+      prevBotIdRef.current = profile.id;
+      lastCommittedNameRef.current = incomingPure;
+      setNameDraft(profile.name.replace(/^@+/, ''));
+      return;
+    }
+    if (incomingPure !== lastCommittedNameRef.current) {
+      lastCommittedNameRef.current = incomingPure;
+      setNameDraft(profile.name.replace(/^@+/, ''));
+    }
+  }, [profile.id, profile.name]);
 
   useNativeBrowserOcclusion(avatarPopOpen || folderPopOpen);
 
@@ -84,17 +106,17 @@ export function BotConfigGeneralSection({
       }
     };
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (
-        isImeComposingKeyEvent({
-          isComposing: event.isComposing,
-          key: event.key,
-        })
-      ) {
-        return;
-      }
-      if (event.key === 'Escape') {
-        setAvatarPopOpen(false);
-        setFolderPopOpen(false);
+      if (isImeComposingKeyEvent(event)) return;
+      if (event.key === 'Escape' && !event.repeat) {
+        event.preventDefault();
+        if (avatarPopOpen) {
+          setAvatarPopOpen(false);
+          avatarBtnRef.current?.focus();
+        }
+        if (folderPopOpen) {
+          setFolderPopOpen(false);
+          folderTriggerRef.current?.focus();
+        }
       }
     };
     document.addEventListener('mousedown', onPointerDown);
@@ -111,11 +133,28 @@ export function BotConfigGeneralSection({
     }
   }, [deleteConfirmOpen, initialDeleteConfirmOpen]);
 
+  const normalizedDraftName = formatPureBotName(nameDraft, '');
+  const isNameEmpty = normalizedDraftName.length === 0;
   const pureName = formatPureBotName(profile.name, profile.id);
   const normalizedAvatarKey = normalizeBotAvatarPresetKey(profile.avatarRef);
   const currentFolder =
     folders.find((f) => f.id === (profile.folderId ?? '')) ??
     folders[folders.length - 1];
+
+  const commitNameDraft = () => {
+    const normalized = formatPureBotName(nameDraft, '');
+    if (normalized.length > 0) {
+      setNameDraft(normalized);
+      lastCommittedNameRef.current = normalized;
+      if (normalized !== profile.name) {
+        onUpdateProfile({ name: normalized });
+      }
+    } else {
+      const fallback = formatPureBotName(profile.name, profile.id);
+      setNameDraft(fallback);
+      lastCommittedNameRef.current = fallback;
+    }
+  };
 
   const defaultTransferOptions: readonly BotConfigTransferOption[] =
     transferTargets && transferTargets.length > 0
@@ -136,7 +175,7 @@ export function BotConfigGeneralSection({
             },
           },
           {
-            id: 'archive',
+            id: 'keep_readonly',
             label: {
               zh: '不移交，保留历史会话只读',
               en: 'Do not transfer, keep sessions read-only',
@@ -240,6 +279,7 @@ export function BotConfigGeneralSection({
 
               <div className="flex items-center gap-1.5">
                 <button
+                  ref={avatarBtnRef}
                   type="button"
                   data-testid="avatar-all-presets-btn"
                   aria-expanded={avatarPopOpen}
@@ -367,14 +407,37 @@ export function BotConfigGeneralSection({
               id={nameInputId}
               type="text"
               data-testid="general-name-input"
-              value={pureName}
+              value={nameDraft}
+              aria-invalid={isNameEmpty || undefined}
+              placeholder={pureName}
               onChange={(event) => {
-                const nextPure = event.target.value.replace(/^@+/, '');
-                onUpdateProfile({ name: nextPure });
+                const raw = event.target.value;
+                setNameDraft(raw);
+                const normalized = formatPureBotName(raw, '');
+                if (
+                  normalized.length > 0 &&
+                  normalized !== lastCommittedNameRef.current
+                ) {
+                  lastCommittedNameRef.current = normalized;
+                  onUpdateProfile({ name: normalized });
+                }
+              }}
+              onBlur={commitNameDraft}
+              onKeyDown={(event) => {
+                if (isImeComposingKeyEvent(event)) return;
+                if (event.key === 'Enter' && !event.repeat) {
+                  event.preventDefault();
+                  commitNameDraft();
+                }
               }}
               autoComplete="off"
               spellCheck={false}
-              className="h-9 w-full max-w-[460px] rounded-[9px] border border-border bg-paper px-3 text-[13px] text-foreground transition-[border-color,box-shadow] duration-[140ms] ease-[var(--ease-out)] outline-none focus:border-ring focus:shadow-[0_0_0_2px_color-mix(in_srgb,var(--ring)_14%,transparent)]"
+              className={cn(
+                'h-9 w-full max-w-[460px] rounded-[9px] border bg-paper px-3 text-[13px] text-foreground transition-[border-color,box-shadow] duration-[140ms] ease-[var(--ease-out)] outline-none placeholder:text-muted-foreground focus:shadow-[0_0_0_2px_color-mix(in_srgb,var(--ring)_14%,transparent)]',
+                isNameEmpty
+                  ? 'border-destructive focus:border-destructive'
+                  : 'border-border focus:border-ring',
+              )}
             />
           </div>
         </div>
@@ -412,6 +475,7 @@ export function BotConfigGeneralSection({
               className="relative w-full max-w-[460px]"
             >
               <button
+                ref={folderTriggerRef}
                 type="button"
                 data-testid="general-folder-trigger"
                 aria-haspopup="listbox"

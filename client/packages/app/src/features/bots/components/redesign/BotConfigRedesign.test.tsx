@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { useState } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -25,7 +25,9 @@ import type {
   BotConfigSectionId,
   BotConfigSkillItem,
 } from './bot-config-types';
+import { BotConfigMemorySection } from './BotConfigMemorySection';
 import { BotConfigRedesign } from './BotConfigRedesign';
+import { BotConfigSoulSection } from './BotConfigSoulSection';
 
 import { RedesignLocaleContext } from '@/components/layouts/redesign';
 import type { Locale } from '@/lib/i18n';
@@ -450,5 +452,276 @@ describe('BotConfigRedesign (jsdom component tests)', () => {
 
     fireEvent.click(screen.getByTestId('model-picker-trigger'));
     expect(CJK_RE.test(container.textContent)).toBe(false);
+  });
+
+  it('P1-1: prevents SOUL.md draft rollback on async/omitted save, auto-clears dirty on revert, and guards Cmd+S', () => {
+    const onSave = vi.fn();
+    render(
+      <RedesignLocaleContext.Provider value="zh-CN">
+        <BotConfigSoulSection
+          content="# 初始正文"
+          initialMode="source"
+          onSave={onSave}
+        />
+      </RedesignLocaleContext.Provider>,
+    );
+
+    const textarea = screen.getByTestId<HTMLTextAreaElement>(
+      'soul-source-textarea',
+    );
+    expect(textarea).toHaveAttribute('wrap', 'off');
+
+    // 修改后标脏，再改回原值自动归零脏标
+    fireEvent.change(textarea, { target: { value: '# 修改后正文' } });
+    expect(screen.getByTestId('soul-dirty-dot')).toBeInTheDocument();
+    fireEvent.change(textarea, { target: { value: '# 初始正文' } });
+    expect(screen.queryByTestId('soul-dirty-dot')).not.toBeInTheDocument();
+
+    // 再次修改后测试 Cmd+S 守卫（忽略 repeat / shiftKey / altKey / IME keyCode 229）
+    fireEvent.change(textarea, { target: { value: '# 异步保存正文' } });
+    const root = screen.getByTestId('bot-config-section-soul');
+    fireEvent.keyDown(root, { key: 's', metaKey: true, repeat: true });
+    fireEvent.keyDown(root, { key: 's', metaKey: true, shiftKey: true });
+    fireEvent.keyDown(root, { key: 's', metaKey: true, altKey: true });
+    fireEvent.keyDown(root, { key: 's', metaKey: true, keyCode: 229 });
+    expect(onSave).not.toHaveBeenCalled();
+
+    // 真实 Cmd+S 保存（外部 content prop 尚未异步更新时，草稿绝不回卷）
+    fireEvent.keyDown(root, { key: 's', metaKey: true });
+    expect(onSave).toHaveBeenCalledTimes(1);
+    expect(onSave).toHaveBeenCalledWith('# 异步保存正文');
+    expect(textarea.value).toBe('# 异步保存正文');
+    expect(screen.queryByTestId('soul-dirty-dot')).not.toBeInTheDocument();
+  });
+
+  it('P1-1: saves topic notes explicitly on Save button / Cmd+S instead of on every keystroke', () => {
+    const onSaveTopicNote = vi.fn();
+    render(
+      <RedesignLocaleContext.Provider value="zh-CN">
+        <BotConfigMemorySection
+          facts={STORY_MEMORY_FACTS}
+          topicNotes={STORY_TOPIC_NOTES}
+          projectMemories={STORY_PROJECT_MEMORIES}
+          initialTab="topics"
+          onSaveTopicNote={onSaveTopicNote}
+        />
+      </RedesignLocaleContext.Provider>,
+    );
+
+    fireEvent.click(screen.getByTestId('topic-mode-edit'));
+    const textarea = screen.getByTestId<HTMLTextAreaElement>(
+      'topic-editor-textarea',
+    );
+    expect(textarea).toHaveAttribute('wrap', 'off');
+
+    fireEvent.change(textarea, { target: { value: '# 本地编辑草稿' } });
+    expect(onSaveTopicNote).not.toHaveBeenCalled();
+    expect(screen.getByTestId('topic-dirty-dot')).toBeInTheDocument();
+
+    // 忽略 repeat/alt/shift/IME 组合态的 Cmd+S
+    fireEvent.keyDown(textarea, { key: 's', metaKey: true, repeat: true });
+    fireEvent.keyDown(textarea, { key: 's', metaKey: true, shiftKey: true });
+    fireEvent.keyDown(textarea, { key: 's', metaKey: true, keyCode: 229 });
+    expect(onSaveTopicNote).not.toHaveBeenCalled();
+
+    // 显式点击保存按钮提交且不回卷草稿
+    fireEvent.click(screen.getByTestId('topic-save-btn'));
+    expect(onSaveTopicNote).toHaveBeenCalledTimes(1);
+    expect(onSaveTopicNote).toHaveBeenCalledWith(
+      'architecture-decisions.md',
+      '# 本地编辑草稿',
+    );
+    expect(textarea.value).toBe('# 本地编辑草稿');
+    expect(screen.queryByTestId('topic-dirty-dot')).not.toBeInTheDocument();
+  });
+
+  it('P1-2: preserves spaces and empty input while typing Bot name and normalizes cleanly on blur', () => {
+    render(<ControlledBotConfigHarness defaultSection="general" />);
+    const input = screen.getByTestId<HTMLInputElement>('general-name-input');
+
+    // 允许清空输入框而不会立刻回弹 profile.id
+    fireEvent.change(input, { target: { value: '' } });
+    expect(input.value).toBe('');
+    expect(input).toHaveAttribute('aria-invalid', 'true');
+
+    // 允许自然键入尾随空格和词间空格
+    fireEvent.change(input, { target: { value: 'Lead ' } });
+    expect(input.value).toBe('Lead ');
+    fireEvent.change(input, { target: { value: '  @Lead Coordinator  ' } });
+    expect(input.value).toBe('  @Lead Coordinator  ');
+
+    // 失焦时剥离前导 @ 与首尾空白并归一化
+    fireEvent.blur(input);
+    expect(input.value).toBe('Lead Coordinator');
+    expect(screen.getByTestId('bot-config-header-name')).toHaveTextContent(
+      'Lead Coordinator',
+    );
+
+    // 清空后失焦回退为上次有效纯名
+    fireEvent.change(input, { target: { value: '   ' } });
+    fireEvent.blur(input);
+    expect(input.value).toBe('Lead Coordinator');
+  });
+
+  it('P1-3: enforces unique model testids, fallback clear focus return, grouped harness index, scrollIntoView, and Esc focus restore', () => {
+    const interleavedHarnesses = [
+      STORY_HARNESSES[5],
+      STORY_HARNESSES[0],
+      STORY_HARNESSES[1],
+    ].filter((h): h is (typeof STORY_HARNESSES)[number] => h !== undefined);
+
+    const originalScrollIntoView = Element.prototype.scrollIntoView;
+    const scrollSpy = vi.fn();
+    Element.prototype.scrollIntoView = scrollSpy;
+
+    try {
+      render(
+        <RedesignLocaleContext.Provider value="zh-CN">
+          <BotConfigRedesign
+            profile={{
+              ...createStoryDefaultProfile('zh-CN'),
+              defaultHarnessId: 'agy',
+            }}
+            folders={STORY_FOLDERS}
+            harnesses={interleavedHarnesses}
+            models={STORY_MODELS}
+            projects={STORY_PROJECTS}
+            connectors={STORY_CONNECTORS}
+            skills={STORY_SKILLS}
+            soulContent={STORY_SOUL_DOCUMENT.zh}
+            memoryFacts={STORY_MEMORY_FACTS}
+            topicNotes={STORY_TOPIC_NOTES}
+            projectMemories={STORY_PROJECT_MEMORIES}
+            defaultSection="engine"
+          />
+        </RedesignLocaleContext.Provider>,
+      );
+
+      // 1. Harness 交错输入下，打开弹层高亮应定位到分组后顺序中的 agy（索引 1 而非原数组索引 2）
+      fireEvent.click(screen.getByTestId('harness-picker-trigger'));
+      const harnessSearch = screen.getByTestId('harness-search-input');
+      expect(harnessSearch.getAttribute('aria-activedescendant')).toMatch(
+        /-harness-opt-1$/,
+      );
+      fireEvent.keyDown(harnessSearch, { key: 'Escape' });
+      expect(document.activeElement).toBe(
+        screen.getByTestId('harness-picker-trigger'),
+      );
+
+      // 2. 38 模型弹层无重复 data-testid、重开重置高亮、↑↓ 调用 scrollIntoView
+      fireEvent.click(screen.getByTestId('model-picker-trigger'));
+      const modelPopover = screen.getByTestId('model-picker-popover');
+      const optionTestIds = within(modelPopover)
+        .getAllByRole('option')
+        .map((el) => el.getAttribute('data-testid'));
+      expect(new Set(optionTestIds).size).toBe(optionTestIds.length);
+
+      const modelSearch = screen.getByTestId('model-picker-search-input');
+      fireEvent.keyDown(modelSearch, { key: 'ArrowDown' });
+      expect(scrollSpy).toHaveBeenCalledWith({ block: 'nearest' });
+
+      // 搜索后关闭再重开，高亮应按空 query 重新定位至主勾选模型索引 0
+      fireEvent.change(modelSearch, { target: { value: 'gemini' } });
+      fireEvent.keyDown(modelSearch, { key: 'Escape' });
+      fireEvent.click(screen.getByTestId('model-picker-trigger'));
+      expect(
+        screen
+          .getByTestId('model-picker-search-input')
+          .getAttribute('aria-activedescendant'),
+      ).toMatch(/-model-opt-0$/);
+      fireEvent.keyDown(screen.getByTestId('model-picker-search-input'), {
+        key: 'Escape',
+      });
+
+      // 3. fallback_model 清除按钮同时关闭已展开的弹层并将焦点归还至触发器（绝不跌落到 body）
+      fireEvent.click(screen.getByTestId('fallback-model-picker-trigger'));
+      expect(
+        screen.getByTestId('fallback-model-picker-popover'),
+      ).toBeInTheDocument();
+      fireEvent.click(screen.getByTestId('fallback-model-picker-clear'));
+      expect(
+        screen.queryByTestId('fallback-model-picker-popover'),
+      ).not.toBeInTheDocument();
+      expect(document.activeElement).toBe(
+        screen.getByTestId('fallback-model-picker-trigger'),
+      );
+
+      // 4. General 分组弹层与 Permissions 目录弹层 Esc 关闭归还焦点且忽略 WebKit keyCode 229
+      fireEvent.click(screen.getByTestId('subnav-item-general'));
+      const folderTrigger = screen.getByTestId('general-folder-trigger');
+      fireEvent.click(folderTrigger);
+      expect(screen.getByTestId('general-folder-popover')).toBeInTheDocument();
+      fireEvent.keyDown(document, { key: 'Escape', keyCode: 229 });
+      expect(screen.getByTestId('general-folder-popover')).toBeInTheDocument();
+      fireEvent.keyDown(document, { key: 'Escape', repeat: true });
+      expect(screen.getByTestId('general-folder-popover')).toBeInTheDocument();
+      fireEvent.keyDown(document, { key: 'Escape' });
+      expect(
+        screen.queryByTestId('general-folder-popover'),
+      ).not.toBeInTheDocument();
+      expect(document.activeElement).toBe(folderTrigger);
+
+      fireEvent.click(screen.getByTestId('subnav-item-permissions'));
+      const addWsBtn = screen.getByTestId('add-workspace-btn');
+      fireEvent.click(addWsBtn);
+      expect(
+        screen.getByTestId('workspace-grants-popover'),
+      ).toBeInTheDocument();
+      fireEvent.keyDown(document, { key: 'Escape' });
+      expect(
+        screen.queryByTestId('workspace-grants-popover'),
+      ).not.toBeInTheDocument();
+      expect(document.activeElement).toBe(addWsBtn);
+    } finally {
+      Element.prototype.scrollIntoView = originalScrollIntoView;
+    }
+  });
+
+  it('P1-4: auto-dismisses memory undo bar after 6s and clears it on tab switch or external facts refresh', () => {
+    vi.useFakeTimers();
+    try {
+      const { rerender } = render(
+        <RedesignLocaleContext.Provider value="zh-CN">
+          <BotConfigMemorySection
+            facts={STORY_MEMORY_FACTS}
+            topicNotes={STORY_TOPIC_NOTES}
+            projectMemories={STORY_PROJECT_MEMORIES}
+            initialTab="index"
+          />
+        </RedesignLocaleContext.Provider>,
+      );
+
+      // 1. 6s 后自动清理撤销条
+      fireEvent.click(screen.getByTestId('memory-forget-m01'));
+      expect(screen.getByTestId('memory-undo-bar')).toBeInTheDocument();
+      act(() => {
+        vi.advanceTimersByTime(6000);
+      });
+      expect(screen.queryByTestId('memory-undo-bar')).not.toBeInTheDocument();
+
+      // 2. 切换记忆子 Tab 立即收起撤销条
+      fireEvent.click(screen.getByTestId('memory-forget-m02'));
+      expect(screen.getByTestId('memory-undo-bar')).toBeInTheDocument();
+      fireEvent.click(screen.getByTestId('memory-tab-topics'));
+      expect(screen.queryByTestId('memory-undo-bar')).not.toBeInTheDocument();
+
+      // 3. 外部 facts 列表变化立即收起撤销条
+      fireEvent.click(screen.getByTestId('memory-tab-index'));
+      fireEvent.click(screen.getByTestId('memory-forget-m03'));
+      expect(screen.getByTestId('memory-undo-bar')).toBeInTheDocument();
+      rerender(
+        <RedesignLocaleContext.Provider value="zh-CN">
+          <BotConfigMemorySection
+            facts={STORY_MEMORY_FACTS.slice(0, 5)}
+            topicNotes={STORY_TOPIC_NOTES}
+            projectMemories={STORY_PROJECT_MEMORIES}
+            initialTab="index"
+          />
+        </RedesignLocaleContext.Provider>,
+      );
+      expect(screen.queryByTestId('memory-undo-bar')).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

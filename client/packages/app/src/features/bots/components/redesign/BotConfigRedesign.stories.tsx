@@ -405,7 +405,6 @@ export const ModelPicker38ModelsOpen: Story = {
 export const GeneralIdentitySection: Story = {
   args: {
     defaultSection: 'general',
-    initialDeleteConfirmOpen: true,
   },
 };
 

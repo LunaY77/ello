@@ -59,7 +59,7 @@ export type MarkdownInlineToken =
 export type MarkdownBlockNode =
   | {
       readonly kind: 'heading';
-      readonly level: 1 | 2 | 3;
+      readonly level: 1 | 2 | 3 | 4 | 5 | 6;
       readonly id?: string;
       readonly title: string;
       readonly tokens: readonly MarkdownInlineToken[];
@@ -489,9 +489,21 @@ function splitMarkdownTableRow(line: string): string[] {
   return trimmed.split('|').map((cell) => cell.trim());
 }
 
+const HEADING_LINE_RE = /^(#{1,6})\s+(.*)$/;
+const TABLE_SEPARATOR_RE = /^\|?\s*:?-{2,}/;
+
+function isMarkdownTableStart(
+  lines: readonly string[],
+  index: number,
+): boolean {
+  const cur = (lines[index] ?? '').trim();
+  const next = (lines[index + 1] ?? '').trim();
+  return cur.startsWith('|') && TABLE_SEPARATOR_RE.test(next);
+}
+
 /**
- * 轻量确定性 Markdown 解析器：支持 H1/H2/H3（自动生成稳定章节锚点 ID）、引用块、
- * 有序/无序/任务清单、表格与围栏代码块，专用于 `SOUL.md` 与 `memory/*.md` 全幅文档阅读。
+ * 轻量确定性 Markdown 解析器：支持 H1–H6（H2 自动生成稳定章节锚点 ID）、引用块、
+ * 有序/无序/任务清单、表格与围栏代码块；对 `#tag` 与非表格 `|` 普通文本无损保留为段落。
  */
 export function parseMarkdownDocument(
   content: string,
@@ -530,41 +542,30 @@ export function parseMarkdownDocument(
       continue;
     }
 
-    // Headings
-    if (trimmed.startsWith('# ')) {
-      const title = trimmed.slice(2).trim();
-      blocks.push({
-        kind: 'heading',
-        level: 1,
-        title,
-        tokens: parseMarkdownInline(title),
-      });
-      i += 1;
-      continue;
-    }
-    if (trimmed.startsWith('## ')) {
-      const title = trimmed.slice(3).trim();
-      headingSeq += 1;
-      const id = `${anchorPrefix}-${headingSeq}`;
-      toc.push({ id, level: 2, title });
-      blocks.push({
-        kind: 'heading',
-        level: 2,
-        id,
-        title,
-        tokens: parseMarkdownInline(title),
-      });
-      i += 1;
-      continue;
-    }
-    if (trimmed.startsWith('### ')) {
-      const title = trimmed.slice(4).trim();
-      blocks.push({
-        kind: 'heading',
-        level: 3,
-        title,
-        tokens: parseMarkdownInline(title),
-      });
+    // Headings (# .. ###### + 空白)
+    const headingMatch = trimmed.match(HEADING_LINE_RE);
+    if (headingMatch && headingMatch[1] && headingMatch[2] !== undefined) {
+      const level = headingMatch[1].length as 1 | 2 | 3 | 4 | 5 | 6;
+      const title = headingMatch[2].trim();
+      if (level === 2) {
+        headingSeq += 1;
+        const id = `${anchorPrefix}-${headingSeq}`;
+        toc.push({ id, level: 2, title });
+        blocks.push({
+          kind: 'heading',
+          level,
+          id,
+          title,
+          tokens: parseMarkdownInline(title),
+        });
+      } else {
+        blocks.push({
+          kind: 'heading',
+          level,
+          title,
+          tokens: parseMarkdownInline(title),
+        });
+      }
       i += 1;
       continue;
     }
@@ -583,9 +584,8 @@ export function parseMarkdownDocument(
       continue;
     }
 
-    // Pipe Table
-    const nextLine = lines[i + 1] ?? '';
-    if (trimmed.startsWith('|') && /^\|?\s*:?-{2,}/.test(nextLine.trim())) {
+    // Pipe Table（仅当下一行为合法分隔线时按表格解析，否则按普通段落保留）
+    if (isMarkdownTableStart(lines, i)) {
       const headers = splitMarkdownTableRow(trimmed).map(parseMarkdownInline);
       i += 2;
       const rows: (readonly (readonly MarkdownInlineToken[])[])[] = [];
@@ -634,16 +634,16 @@ export function parseMarkdownDocument(
       continue;
     }
 
-    // Paragraph (join contiguous plain lines)
+    // Paragraph (仅在合法块级语法起始处断段，不吞 `#tag` 与非表格 `|` 文本)
     const paraLines: string[] = [];
     while (i < lines.length) {
       const cur = (lines[i] ?? '').trim();
       if (
         cur === '' ||
-        cur.startsWith('#') ||
+        HEADING_LINE_RE.test(cur) ||
         cur.startsWith('```') ||
         cur.startsWith('> ') ||
-        cur.startsWith('|') ||
+        isMarkdownTableStart(lines, i) ||
         /^[-*]\s+/.test(cur) ||
         /^\d+\.\s+/.test(cur)
       ) {

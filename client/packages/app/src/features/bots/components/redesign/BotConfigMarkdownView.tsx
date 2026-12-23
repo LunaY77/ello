@@ -65,13 +65,43 @@ function renderBlock(block: MarkdownBlockNode, idx: number) {
           </h2>
         );
       }
+      if (block.level === 3) {
+        return (
+          <h3
+            key={key}
+            className="mt-5 mb-2 text-[13.75px] font-semibold text-foreground"
+          >
+            {renderInlineTokens(block.tokens)}
+          </h3>
+        );
+      }
+      if (block.level === 4) {
+        return (
+          <h4
+            key={key}
+            className="mt-4 mb-1.5 text-[13px] font-semibold text-foreground"
+          >
+            {renderInlineTokens(block.tokens)}
+          </h4>
+        );
+      }
+      if (block.level === 5) {
+        return (
+          <h5
+            key={key}
+            className="mt-3.5 mb-1.5 text-[12.5px] font-semibold text-muted-foreground"
+          >
+            {renderInlineTokens(block.tokens)}
+          </h5>
+        );
+      }
       return (
-        <h3
+        <h6
           key={key}
-          className="mt-5 mb-2 text-[13.75px] font-semibold text-foreground"
+          className="mt-3 mb-1 text-[12px] font-semibold text-muted-foreground"
         >
           {renderInlineTokens(block.tokens)}
-        </h3>
+        </h6>
       );
     }
 

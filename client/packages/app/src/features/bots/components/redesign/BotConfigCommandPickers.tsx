@@ -78,13 +78,14 @@ export function HarnessCommandPicker({
     [harnesses, selectedHarnessId],
   );
 
-  // 每次打开重置搜索与高亮并自动聚焦搜索框；关闭后如焦点仍在弹层内则归还至触发按钮
+  // 每次打开重置搜索与高亮并自动聚焦搜索框（基于最终分组渲染序查找索引）；关闭后如焦点仍在弹层内则归还至触发按钮
   useEffect(() => {
     if (open && !prevOpenRef.current) {
       setQuery('');
+      const initialFlat = filterAndGroupHarnesses(harnesses, '').flat;
       const initialIdx = Math.max(
         0,
-        harnesses.findIndex((h) => h.id === selectedHarnessId),
+        initialFlat.findIndex((h) => h.id === selectedHarnessId),
       );
       setHighlightedIndex(initialIdx);
       if (autoFocusOnOpen) {
@@ -98,7 +99,7 @@ export function HarnessCommandPicker({
     prevOpenRef.current = open;
   }, [open, harnesses, selectedHarnessId, autoFocusOnOpen]);
 
-  // 点击外部或按 Escape 关闭弹层
+  // 点击外部或按 Escape 关闭弹层（含 WebKit keyCode === 229 IME 守卫与 !event.repeat）
   useEffect(() => {
     if (!open) return;
     const handlePointerDown = (event: MouseEvent) => {
@@ -112,15 +113,8 @@ export function HarnessCommandPicker({
     };
     const handleDocKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.target === searchInputRef.current) return;
-      if (
-        isImeComposingKeyEvent({
-          isComposing: event.isComposing,
-          key: event.key,
-        })
-      ) {
-        return;
-      }
-      if (event.key === 'Escape') {
+      if (isImeComposingKeyEvent(event)) return;
+      if (event.key === 'Escape' && !event.repeat) {
         event.preventDefault();
         onOpenChange(false);
         triggerRef.current?.focus();
@@ -138,6 +132,22 @@ export function HarnessCommandPicker({
     grouped.flat.length === 0
       ? -1
       : Math.min(highlightedIndex, grouped.flat.length - 1);
+
+  const listboxId = `${uid}-harness-listbox`;
+  const installedHeadingId = `${uid}-harness-installed`;
+  const availableHeadingId = `${uid}-harness-available`;
+  const activeOptionId =
+    effectiveHighlight >= 0
+      ? `${uid}-harness-opt-${effectiveHighlight}`
+      : undefined;
+
+  // 键盘上下导航时滚动高亮项进入可见区域（兼容 jsdom 环境）
+  const scrollHighlightIntoView = (nextIdx: number) => {
+    const el = document.getElementById(`${uid}-harness-opt-${nextIdx}`);
+    if (el && typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ block: 'nearest' });
+    }
+  };
 
   const formatHarnessBadge = (h: BotConfigHarnessOption): string => {
     if (!h.installed) {
@@ -170,35 +180,30 @@ export function HarnessCommandPicker({
     if (event.key === 'ArrowDown') {
       event.preventDefault();
       if (grouped.flat.length > 0) {
-        setHighlightedIndex((prev) => (prev + 1) % grouped.flat.length);
+        const nextIdx = (effectiveHighlight + 1) % grouped.flat.length;
+        setHighlightedIndex(nextIdx);
+        scrollHighlightIntoView(nextIdx);
       }
     } else if (event.key === 'ArrowUp') {
       event.preventDefault();
       if (grouped.flat.length > 0) {
-        setHighlightedIndex(
-          (prev) => (prev - 1 + grouped.flat.length) % grouped.flat.length,
-        );
+        const nextIdx =
+          (effectiveHighlight - 1 + grouped.flat.length) % grouped.flat.length;
+        setHighlightedIndex(nextIdx);
+        scrollHighlightIntoView(nextIdx);
       }
-    } else if (event.key === 'Enter') {
+    } else if (event.key === 'Enter' && !event.repeat) {
       event.preventDefault();
       const target = grouped.flat[effectiveHighlight];
       if (target && target.installed) {
         handleSelectOption(target);
       }
-    } else if (event.key === 'Escape') {
+    } else if (event.key === 'Escape' && !event.repeat) {
       event.preventDefault();
       onOpenChange(false);
       triggerRef.current?.focus();
     }
   };
-
-  const listboxId = `${uid}-harness-listbox`;
-  const installedHeadingId = `${uid}-harness-installed`;
-  const availableHeadingId = `${uid}-harness-available`;
-  const activeOptionId =
-    effectiveHighlight >= 0
-      ? `${uid}-harness-opt-${effectiveHighlight}`
-      : undefined;
 
   return (
     <div
@@ -555,12 +560,14 @@ export function ModelCommandPicker({
     [models, selectedModelId],
   );
 
+  // 每次打开基于重置后的空 query 重新计算高亮索引，避免读取上次旧 query 的陈旧位置
   useEffect(() => {
     if (open && !prevOpenRef.current) {
       setQuery('');
+      const freshGrouped = filterAndGroupModels(models, '', selectedModelId);
       setHighlightedIndex(
-        grouped.primarySelectedFlatIndex >= 0
-          ? grouped.primarySelectedFlatIndex
+        freshGrouped.primarySelectedFlatIndex >= 0
+          ? freshGrouped.primarySelectedFlatIndex
           : 0,
       );
       if (autoFocusOnOpen) {
@@ -572,7 +579,7 @@ export function ModelCommandPicker({
       }
     }
     prevOpenRef.current = open;
-  }, [open, autoFocusOnOpen, grouped.primarySelectedFlatIndex]);
+  }, [open, autoFocusOnOpen, models, selectedModelId]);
 
   useEffect(() => {
     if (!open) return;
@@ -587,15 +594,8 @@ export function ModelCommandPicker({
     };
     const handleDocKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.target === searchInputRef.current) return;
-      if (
-        isImeComposingKeyEvent({
-          isComposing: event.isComposing,
-          key: event.key,
-        })
-      ) {
-        return;
-      }
-      if (event.key === 'Escape') {
+      if (isImeComposingKeyEvent(event)) return;
+      if (event.key === 'Escape' && !event.repeat) {
         event.preventDefault();
         onOpenChange(false);
         triggerRef.current?.focus();
@@ -614,6 +614,19 @@ export function ModelCommandPicker({
       ? -1
       : Math.min(highlightedIndex, grouped.flat.length - 1);
 
+  const listboxId = `${uid}-model-listbox`;
+  const activeOptionId =
+    effectiveHighlight >= 0
+      ? `${uid}-model-opt-${effectiveHighlight}`
+      : undefined;
+
+  const scrollHighlightIntoView = (nextIdx: number) => {
+    const el = document.getElementById(`${uid}-model-opt-${nextIdx}`);
+    if (el && typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ block: 'nearest' });
+    }
+  };
+
   const handleSelectOption = (modelId: string | null) => {
     onSelect(modelId);
     onOpenChange(false);
@@ -628,33 +641,30 @@ export function ModelCommandPicker({
     if (event.key === 'ArrowDown') {
       event.preventDefault();
       if (grouped.flat.length > 0) {
-        setHighlightedIndex((prev) => (prev + 1) % grouped.flat.length);
+        const nextIdx = (effectiveHighlight + 1) % grouped.flat.length;
+        setHighlightedIndex(nextIdx);
+        scrollHighlightIntoView(nextIdx);
       }
     } else if (event.key === 'ArrowUp') {
       event.preventDefault();
       if (grouped.flat.length > 0) {
-        setHighlightedIndex(
-          (prev) => (prev - 1 + grouped.flat.length) % grouped.flat.length,
-        );
+        const nextIdx =
+          (effectiveHighlight - 1 + grouped.flat.length) % grouped.flat.length;
+        setHighlightedIndex(nextIdx);
+        scrollHighlightIntoView(nextIdx);
       }
-    } else if (event.key === 'Enter') {
+    } else if (event.key === 'Enter' && !event.repeat) {
       event.preventDefault();
       const target = grouped.flat[effectiveHighlight];
       if (target) {
         handleSelectOption(target.id);
       }
-    } else if (event.key === 'Escape') {
+    } else if (event.key === 'Escape' && !event.repeat) {
       event.preventDefault();
       onOpenChange(false);
       triggerRef.current?.focus();
     }
   };
-
-  const listboxId = `${uid}-model-listbox`;
-  const activeOptionId =
-    effectiveHighlight >= 0
-      ? `${uid}-model-opt-${effectiveHighlight}`
-      : undefined;
 
   let runningFlatIndex = 0;
 
@@ -717,6 +727,8 @@ export function ModelCommandPicker({
             })}
             onClick={() => {
               onSelect(null);
+              onOpenChange(false);
+              triggerRef.current?.focus();
             }}
             className="ello-press inline-grid size-9 shrink-0 cursor-pointer place-items-center rounded-[9px] border border-border bg-paper text-muted-foreground transition-[background-color,color,border-color] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-hover:hover:border-input pointer-hover:hover:bg-foreground/[0.05] pointer-hover:hover:text-foreground"
           >
@@ -818,7 +830,7 @@ export function ModelCommandPicker({
                             type="button"
                             role="option"
                             aria-selected={showPrimaryCheck}
-                            data-testid={`${testIdPrefix}-option-${model.id}`}
+                            data-testid={`${testIdPrefix}-option-${section.labelKind === 'recent' ? 'recent' : 'provider'}-${model.id}`}
                             onMouseEnter={() => {
                               setHighlightedIndex(flatIdx);
                             }}

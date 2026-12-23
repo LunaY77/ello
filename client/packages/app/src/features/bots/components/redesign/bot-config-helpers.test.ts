@@ -277,4 +277,61 @@ describe('bot-config-helpers (Node pure logic)', () => {
       );
     }
   });
+
+  it('preserves #### headings, #tag lines, and non-table pipe lines without silently dropping text', () => {
+    const md = [
+      '# Top',
+      '#### Level 4 Heading',
+      '##### Level 5 Heading',
+      'Intro paragraph',
+      '#release-tag #design-pass',
+      '| standalone pipe text without separator',
+      'trailing line',
+      '',
+      '| Col A | Col B |',
+      '| :--- | :--- |',
+      '| v1 | v2 |',
+    ].join('\n');
+
+    const parsed = parseMarkdownDocument(md, 'edge');
+    expect(parsed.blocks).toEqual([
+      {
+        kind: 'heading',
+        level: 1,
+        title: 'Top',
+        tokens: [{ kind: 'text', text: 'Top' }],
+      },
+      {
+        kind: 'heading',
+        level: 4,
+        title: 'Level 4 Heading',
+        tokens: [{ kind: 'text', text: 'Level 4 Heading' }],
+      },
+      {
+        kind: 'heading',
+        level: 5,
+        title: 'Level 5 Heading',
+        tokens: [{ kind: 'text', text: 'Level 5 Heading' }],
+      },
+      {
+        kind: 'paragraph',
+        tokens: [
+          {
+            kind: 'text',
+            text: 'Intro paragraph #release-tag #design-pass | standalone pipe text without separator trailing line',
+          },
+        ],
+      },
+      {
+        kind: 'table',
+        headers: [
+          [{ kind: 'text', text: 'Col A' }],
+          [{ kind: 'text', text: 'Col B' }],
+        ],
+        rows: [
+          [[{ kind: 'text', text: 'v1' }], [{ kind: 'text', text: 'v2' }]],
+        ],
+      },
+    ]);
+  });
 });

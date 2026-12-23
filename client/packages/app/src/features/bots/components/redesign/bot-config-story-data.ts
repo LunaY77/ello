@@ -638,10 +638,10 @@ export const STORY_TRANSFER_TARGETS: readonly BotConfigTransferOption[] = [
     },
   },
   {
-    id: 'archive',
+    id: 'keep_readonly',
     label: {
-      zh: '不移交，归档历史会话',
-      en: 'Do not transfer, archive sessions',
+      zh: '不移交，保留历史会话只读',
+      en: 'Do not transfer, keep sessions read-only',
     },
   },
 ];
