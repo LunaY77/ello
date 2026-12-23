@@ -1,4 +1,22 @@
 export {
+  SPLIT_WORKBENCH_COPY,
+  SideQuestionFoldRow,
+  SideQuestionPane,
+  SplitWorkbenchCanvas,
+  type SideQuestionFoldRowData,
+  type SideQuestionFoldRowProps,
+  type SideQuestionMergeBlockReason,
+  type SideQuestionMessage,
+  type SideQuestionPaneProps,
+  type SideQuestionStatus,
+  type SplitWorkbenchCanvasProps,
+  type SplitWorkbenchDropPreview,
+  type SplitWorkbenchTab,
+  type SplitWorkbenchTabRenderContext,
+  type WorkbenchTabKind,
+  type WorkbenchViewportMode,
+} from './components/redesign';
+export {
   BotAgentPicker,
   type BotAgentPickerProps,
 } from './components/BotAgentPicker';
