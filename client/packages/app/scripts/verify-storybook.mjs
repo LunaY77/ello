@@ -110,6 +110,57 @@ function startStaticServer(rootDir) {
   });
 }
 
+/**
+ * 等待页面上有限时长的运行中/待启动动画（如入场 `opacity: 0 -> 1` 与组件过渡）全部落稳。
+ * 配合浏览器上下文的 `reducedMotion: 'reduce'`，双重避免高速机器在半透明过渡帧即触发 `axe.run()`
+ * 导致偶发对比度误报；自动跳过无限循环动画并设置上限超时，确保不阻塞巡检且不影响既有检测逻辑。
+ */
+async function waitForAnimationsSettled(page, maxWaitMs = 1_500) {
+  await page.evaluate(async (timeoutMs) => {
+    const nextFrame = () =>
+      new Promise((resolveFrame) =>
+        requestAnimationFrame(() => resolveFrame()),
+      );
+
+    // 等待一帧让首屏挂载或主题切换后的 CSS animation / transition 完成注册与首轮样式落位。
+    await nextFrame();
+
+    if (typeof document.getAnimations !== 'function') {
+      return;
+    }
+
+    const finitePending = document.getAnimations().filter((anim) => {
+      if (anim.playState !== 'running' && anim.playState !== 'pending') {
+        return false;
+      }
+      const timing = anim.effect?.getComputedTiming();
+      if (!timing) return false;
+      return (
+        Number.isFinite(timing.iterations) &&
+        Number.isFinite(timing.activeDuration)
+      );
+    });
+
+    if (finitePending.length > 0) {
+      let timerId;
+      try {
+        await Promise.race([
+          Promise.allSettled(
+            finitePending.map((anim) => anim.finished.catch(() => undefined)),
+          ),
+          new Promise((resolveTimeout) => {
+            timerId = setTimeout(resolveTimeout, timeoutMs);
+          }),
+        ]);
+      } finally {
+        if (timerId !== undefined) clearTimeout(timerId);
+      }
+      // 有限动画完成后再等一帧确保合成层与最终样式完成重绘。
+      await nextFrame();
+    }
+  }, maxWaitMs);
+}
+
 function collectAxeViolations(axeResults, errors) {
   for (const violation of axeResults.violations) {
     const nodes = violation.nodes
@@ -145,8 +196,11 @@ async function main() {
   let cursor = 0;
 
   async function runWorker() {
+    // 启用 prefers-reduced-motion: reduce，令 CSS 入场动画（如 .ello-deck-enter）立即处于终态，
+    // 防止高速机器在 opacity 过渡中间帧采样 axe 对比度产生偶发误报。
     const context = await browser.newContext({
       viewport: { width: 1280, height: 820 },
+      reducedMotion: 'reduce',
     });
     const page = await context.newPage();
 
@@ -181,6 +235,7 @@ async function main() {
           });
           await page.addScriptTag({ content: axeSource });
           pageLoaded = true;
+          await waitForAnimationsSettled(page);
 
           // 1. Light 主题断言 + axe（注意：部分 story 自身通过 `globals: { theme: 'dark' }` 固定暗色，保留其原始渲染态）
           const lightResults = await page.evaluate(() =>
@@ -249,6 +304,7 @@ async function main() {
             await new Promise((r) => requestAnimationFrame(r));
           });
 
+          await waitForAnimationsSettled(page);
           const darkResults = await page.evaluate(() =>
             window.axe.run('#storybook-root'),
           );

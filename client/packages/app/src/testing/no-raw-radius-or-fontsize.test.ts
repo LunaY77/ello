@@ -16,6 +16,9 @@ import { describe, expect, it } from 'vitest';
 
 const SRC_ROOT = resolve(__dirname, '..');
 
+/** 全仓源码扫描超时（ms）：避免并行 CI 负载下文件 I/O 抖动触碰 Vitest 默认 5000ms 超时。 */
+const FULL_SCAN_TIMEOUT_MS = 30_000;
+
 const RAW_FONT_OR_RADIUS_RE =
   /\b(?:text|rounded(?:-[trblse]{1,2})?)-\[\d+(?:\.\d+)?px\]/g;
 
@@ -198,35 +201,39 @@ describe('design token guard: no new raw text-[Npx] or rounded-[Npx]', () => {
     ]);
   });
 
-  it('prevents any file from exceeding its origin/dev ratchet ceiling (ratchet only decreases)', () => {
-    const files = collectSourceFiles(SRC_ROOT)
-      .map((fullPath) => ({
-        fullPath,
-        relPath: relative(SRC_ROOT, fullPath).replace(/\\/g, '/'),
-      }))
-      .filter(({ relPath }) => !isExcludedPath(relPath))
-      .sort((a, b) => a.relPath.localeCompare(b.relPath));
+  it(
+    'prevents any file from exceeding its origin/dev ratchet ceiling (ratchet only decreases)',
+    () => {
+      const files = collectSourceFiles(SRC_ROOT)
+        .map((fullPath) => ({
+          fullPath,
+          relPath: relative(SRC_ROOT, fullPath).replace(/\\/g, '/'),
+        }))
+        .filter(({ relPath }) => !isExcludedPath(relPath))
+        .sort((a, b) => a.relPath.localeCompare(b.relPath));
 
-    expect(files.length).toBeGreaterThan(0);
+      expect(files.length).toBeGreaterThan(0);
 
-    const violations: string[] = [];
-    for (const { fullPath, relPath } of files) {
-      const source = readFileSync(fullPath, 'utf8');
-      const matches = findRawPixelFontOrRadius(source);
-      const maxAllowed = RAW_PIXEL_RATCHET_MAX[relPath] ?? 0;
-      if (matches.length > maxAllowed) {
-        const unique = [...new Set(matches)].join(', ');
-        violations.push(
-          `${relPath}: found ${matches.length} raw pixel font/radius literal(s), max allowed ${maxAllowed} (${unique})`,
-        );
+      const violations: string[] = [];
+      for (const { fullPath, relPath } of files) {
+        const source = readFileSync(fullPath, 'utf8');
+        const matches = findRawPixelFontOrRadius(source);
+        const maxAllowed = RAW_PIXEL_RATCHET_MAX[relPath] ?? 0;
+        if (matches.length > maxAllowed) {
+          const unique = [...new Set(matches)].join(', ');
+          violations.push(
+            `${relPath}: found ${matches.length} raw pixel font/radius literal(s), max allowed ${maxAllowed} (${unique})`,
+          );
+        }
       }
-    }
 
-    expect(
-      violations,
-      violations.length > 0
-        ? `Raw pixel font-size / border-radius violations (${violations.length} files):\n${violations.join('\n')}`
-        : undefined,
-    ).toEqual([]);
-  });
+      expect(
+        violations,
+        violations.length > 0
+          ? `Raw pixel font-size / border-radius violations (${violations.length} files):\n${violations.join('\n')}`
+          : undefined,
+      ).toEqual([]);
+    },
+    FULL_SCAN_TIMEOUT_MS,
+  );
 });
