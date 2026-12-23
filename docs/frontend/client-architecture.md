@@ -98,7 +98,7 @@ app  ──▶  features/* (跨包仅限导入顶层 @/features/<name>)  ──�
 | **`approvals`** | `LiveDeckOverlay`、`DeckDialog`、`InSessionDecisionCard`、`LiveDecisionCard`、`DecisionInputBlock`、`SessionTasksBar`、`ScrolledAwayDecisionPill`、`ApprovalCallCard`、`SoulEditProposalCard`、`useAttention` | 全局唯一一叠审阅台、会话内决策卡与安全审批卡 |
 | **`bots`** | `BotConfigView`、`LiveBotConfigView`、`BotConfig{General,Engine,Permissions,Memory,Soul,Connectors}Section`、`useLiveBotConfig` | 单 Bot 完整配置视图（通用、引擎、权限、两层记忆、SOUL 乐观锁与连接器授权） |
 | **`code-review`** | `CodeBrowserPanel` | 定高虚拟切片代码阅读器、文件树抽屉与 `@pierre/diffs` 行级代码批注 |
-| **`connection`** | `ConnectionProvider`、`ConnectionGate`、`ConnectionBanner`、`HostSwitcher`、`ChangeSyncBridge`、`SessionStreamService`、`useBootstrap`/`useBots`/`useSessions`/`useSession`/`useSessionDelegations`/`useWorkItems` 等 Query Hooks | 每主机代际隔离连接会话、双通道实时同步、跨工作台指令分发与全量 Query 钩子 |
+| **`connection`** | `ConnectionProvider`、`ConnectionGate`、`ConnectionBanner`、`HostSwitcher`、`ConnectionSession`、`ChangeSyncBridge`、`useBootstrap`/`useBots`/`useSessions`/`useSession`/`useSessionDelegations`/`useWorkItems` 等 Query Hooks | 每主机代际隔离连接会话、双通道实时同步、跨工作台指令分发与全量 Query 钩子 |
 | **`connectors`** | `ConnectorsView` | 飞书、QQ 与 GitHub 外部连接器配置、白名单与 Bot 授权管理 |
 | **`home`** | `AllBotsCanvas`、`LiveAllBotsCanvas`、`BotSwimlaneCard`、`AttentionShortcutStrip`、`NewBotDialog`、`AddProjectDialog`、`CommandPaletteDialog` | 首页 `/` 所有 Bot 泳道总览画布、新建 Bot/项目弹窗与 `⌘K` 命令面板 |
 | **`mission-control`** | `MissionControlPage`、`MissionControlFilterBar`、`MissionControlRow`、`WorkItemPrBadge`、`WorkItemStatusGlyph`、`ProgressRing` | 全局工作项分诊台（多 Bot 筛选、全 3 层 `Needs you` 顶层浮出，点击聚焦并唤起一叠） |

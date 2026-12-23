@@ -19,7 +19,7 @@ client/packages/
     │   ├── bot-avatar/            9 枚预设头像、安全白名单与 OKLCH 主色提取（avatar-hue.ts）
     │   ├── diff/  motion/  status/  theme/  ui/*   Radix UI 基础原语与无业务归属通用组件
     ├── features/                  14 个业务领域包；每个 feature 的 index.ts 是其唯一对外出口
-    │   ├── approvals/components/{decision,deck}/   会话内决策卡（LiveDecisionCard / SessionTasksBar / ScrolledAwayDecisionPill）与全局唯一一叠（LiveDeckOverlay / DeckDialog）
+    │   ├── approvals/             components/{decision,deck}/（会话内决策卡 LiveDecisionCard / SessionTasksBar / ScrolledAwayDecisionPill 与全局唯一一叠 LiveDeckOverlay / DeckDialog）及 components/ 平级审批卡（ApprovalCallCard / SoulEditProposalCard）
     │   ├── bots/                  Bot 配置视图（BotConfigView / LiveBotConfigView：通用 / 引擎 / 权限 / 记忆 / SOUL / 连接器）
     │   ├── code-review/           代码阅读器（CodeBrowserPanel）与文件树抽屉
     │   ├── connection/            ConnectionSession、ChangeSyncBridge、SessionStreamService、HostSwitcher
@@ -27,12 +27,12 @@ client/packages/
     │   ├── home/                  所有 Bot 总览画布（AllBotsCanvas / LiveAllBotsCanvas）、NewBotDialog、CommandPaletteDialog
     │   ├── mission-control/       全局工作项分诊台（MissionControlPage / MissionControlFilterBar / MissionControlRow）
     │   ├── notifications/         三级注意力过滤、免打扰判定与原生桌面通知分发
-    │   ├── session/components/delegation/   对话时间线、纯净 SessionComposer、底部活态委派胶囊（LiveDelegationPill）与右侧分屏围观（LiveDelegationPeekPane）
-    │   ├── sessions/components/overview/    单 Bot 概览三页签（LiveBotOverviewPage / BotOverviewPage / SessionThumbnailCard）与会话管理弹窗
+    │   ├── session/               components/transcript/（对话时间线）、components/composer/（纯净 SessionComposer）、components/delegation/（底部活态委派胶囊 LiveDelegationPill 与右侧分屏围观 LiveDelegationPeekPane）及平级 SessionView / NewSessionView
+    │   ├── sessions/              components/overview/（单 Bot 概览三页签 LiveBotOverviewPage / BotOverviewPage / SessionThumbnailCard）及 components/ 下管理弹窗（DeleteBotDialog / CreateWorktreeDialog / SessionHandoverDialog / ResetHomeChatDialog）
     │   ├── settings/              全页 12+1 设置中心（SettingsPage）与 12 个设置分区
     │   ├── usage/                 内嵌用量分析页（LiveUsageSection / UsageSection：趋势、44 周热力图、供应商占比、限额与明细表）
     │   ├── workflows/             常驻工作流与一次性条件等待管理
-    │   └── workspace-panel/components/workbench/   每会话二叉树分屏画布（SplitWorkbenchCanvas）、/btw 旁问（LiveSideQuestionPane）、BrowserTab、TerminalTab、MarkdownRichPreview、PromptContextTab
+    │   └── workspace-panel/       components/workbench/（每会话二叉树分屏画布 SplitWorkbenchCanvas、/btw 旁问 LiveSideQuestionPane）及 components/ 下平级 BrowserTab / TerminalTab / MarkdownRichPreview / PromptContextTab / StageReadyBanner
     ├── lib/                       跨业务基础设施（openapi-fetch 客户端、桌面桥接、i18n、主题、快捷键、导航）
     ├── store/                     7 个扁平 Zustand Store + 纯函数布局引擎 workbench-layout.ts
     └── hooks/  utils/  config/  testing/
