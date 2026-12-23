@@ -1,76 +1,79 @@
-# 会话生命周期、多模态输入、上下文透视与时光倒流规范
+# 会话生命周期、分屏工作台、旁问委派与上下文透视规范
 
 ## 1. 业务背景与概念边界
 
-会话是人类与专职 Bot 交互的核心执行单元。工程实践中既需要稳定的常驻主对话（`Home`），也需要隔离工作树的话题会话（`Project`）、跨 Bot 派发会话（`Delegation`）、自动化会话（`Workflow`）以及不打乱主线的右分屏临时探讨（`btw`）；同时必须确保粘贴截图、代码批注、旁路合并结论、跨 Bot 交接包、上下文压缩（`/compact`）与时光倒流（`Rewind`）在 Native、Claude Code、Codex 与 Antigravity 四个引擎上全部真实生效。
+会话是人类与专职 Bot 交互的核心执行单元。工程实践中既需要稳定的常驻主对话（`Home`），也需要绑定工作树的话题会话（`Project`）、跨 Bot 委派会话（`Delegation`）、自动化会话（`Workflow`），以及在主线运行期间随时发起的 `/btw` 旁问与多队友并行委派围观；同时需要把代码阅读、真 PTY 终端、内置浏览器与 6 层系统提示词透视收纳进每个会话独立的 1–4 格分屏工作台，并保证多模态输入、上下文压缩（`/compact`）与时光倒流（`Rewind`）在 Native、Claude Code、Codex 与 Antigravity 四引擎上一致生效。
 
-在存储与跨引擎一致性上，本规范确立两项核心边界：
-- **双存储协同与四引擎真实送达**：`ello.db` 维护会话元数据、DAG 节点索引与运行队列，`$ELLO_HOME/sessions/<sid>.v4.jsonl` 追加存储完整正文与分支检查点；一切多模态图片、批注芯片、`btw` 合并结论与交接包均必须编译进模型真实输入载荷，严禁只写前端气泡或被引擎跳过的空通知。
-- **时光倒流的作用域诚实边界**：`Rewind` 通过回拨会话 DAG 头指针与可选 Git 检查点还原「当前会话上下文 + 工作区磁盘文件」，**明确不回滚已派发给其他 Bot 的邮件/Swarm 任务或已落库的工作项**。
+在存储与跨引擎一致性上，本规范确立三项核心边界：
+- **双存储协同与四引擎真实送达**：`ello.db` 维护会话元数据、DAG 节点索引与运行队列，`$ELLO_HOME/sessions/<sid>.v4.jsonl` 追加存储完整正文与分支检查点；多模态图片、行级代码批注（`code_comment_batch`）、网页圈选截图、`/btw` 合并结论与交接包全部进入模型真实输入载荷。
+- **每会话独立二叉树分屏工作台 + 恒定 Portal 保活**：每个会话维护独立的 1–4 格分屏布局，所有工具与会话标签通过顶层恒定 `tabId` Portal 投射到对应格位，拖拽拆格、合格与调宽均不重建 PTY、代码滚动位点或浏览器会话。
+- **时光倒流的作用域诚实边界**：`Rewind` 通过回拨会话 DAG 头指针与可选 Git 检查点还原「当前会话上下文 + 工作区磁盘文件」，**不回滚已派发给其他 Bot 的邮件/Swarm 任务或已落库的工作项**。
 
 **功能范围**：
-- **本次覆盖**：4 类正式会话与右分屏 `btw` 分叉/晋升/合并持久化、长汇报自然分段与 `N updates` 四域统一活动流（`session.activity`）、低干扰 `Needs you` 4 态单行提示与运行中底部 `34px` 锚条、跨 Bot 会话移交（`Handover`）真实注入、多模态图片/代码与网页批注/引用芯片传输（删除空表 `page_annotations` 与空壳 `ultracode`）、`run_queue_items` 诚实队列与 `⇧⌘↩` 打断发送、`ChangedFilesCard` 与隔离沙箱 `ElloVisualCard`、`PromptContextTab` 6 层透视、`/compact` 真实上下文压缩、以及四引擎一致的 `Rewind / Restore`。
-- **明确不做**：多 Bot 同房间群聊、同一会话中途原地切换底层执行引擎（跨引擎统一走 `Handover`）、回撤外部系统副作用。
+- **当前覆盖**：4 类正式会话、每会话 1–4 格二叉树分屏工作台（`SessionWorkbench` + `SplitWorkbenchCanvas`，含受保护主会话叶节点、代码/真 PTY 终端关闭确认与后台进程胶囊、内置浏览器与 Electron 冻结帧）、纯净多模态 `SessionComposer` 与诚实排队转向、运行中 `/btw` 旁问（`LiveSideQuestionPane` + `SideQuestionFoldRow` + 真实 `inb_*` 命令审批）、主会话实时委派过程感知（`LiveDelegationPill` + `LiveDelegationPopover` + Global SSE `run.activity` + 右侧分屏 `LiveDelegationPeekPane` 单流围观与直接纠偏）、会话顶部 `SessionTasksBar` / 滚离决策胶囊与原位 `InSessionDecisionCard`、`PromptContextTab` 6 层透视、`/compact`、跨 Bot `Handover` 以及四引擎一致的 `Rewind / Restore`。
+- **明确边界**：不支持多 Bot 同房间群聊、不支持同一会话中途原地切换底层执行引擎（跨引擎统一走 `Handover`）、不回撤外部系统副作用。
 
 ---
 
 ## 2. 界面布局与交互主链路
 
-### 2.1 四类会话、多模态输入框、运行队列与对话流
+### 2.1 每会话二叉树分屏工作台、纯净多模态输入器与实时过程感知
 
-![项目话题会话实景：展开的工具过程时间线、Markdown 结构化结论、底部多控件输入栏与上下文 Token 占用弹层](./assets/p05-session-transcript-and-composer.png)
+![项目话题会话实景：主对话内呈现自然分段汇报、展开的工具过程时间线与会话内决策卡，底部为纯净多模态输入器与悬停共存的委派活态胶囊和上下文 Token 占用环](./assets/p05-session-transcript-and-composer.png)
 
-1. **四类正式会话与右分屏 `btw` 旁路探讨**：
-   - **`Home`（常驻主会话）**：每个 Bot 唯一置顶、不可删除或归档，仅支持轮换重置。
-   - **`Project`（话题会话）**：关联指定项目与 `Worktree`，按标签页打开状态动态进出左侧栏。
-   - **`Delegation`（跨 Bot 委派会话）**：顶栏展示 `ChildHeader` 溯源发起方会话，底部保留完整独立输入框，人类可直接插话追问、打断或排队。
-   - **`Workflow`（自动化运行会话）**：记录定时或事件触发的执行全过程，失败时原位渲染错误卡与一键重试按钮。
-   - **`btw` 旁路分叉（`ForkThreadTab`）**：从任意消息节点或 `/btw` 在右分屏开启（`ephemeral = 1`），未发首条消息前拥有独立草稿配置域（改模型/权限不污染主会话），刷新页面后从服务端 `side_chats` 无损恢复；顶部支持一键**「晋升为正式会话」**或**「合并结论回主线」**（可选摘要 / 末尾原文 / 自定义结论，合并卡片持久落盘并真实注入主线下一轮模型输入）。
-2. **多模态输入框（`SessionComposer`）与运行中队列条（`ComposerQueueBar`）**：
-   - 支持粘贴/拖拽图片（`input_image`）、`@` 引用（Bot 纯名 / 项目文件 / 历史会话）、`/` 技能与直达命令（`/compact`、`/btw`、`/terminal`、`/soul`）、消息回复引用、主区代码选区/行级批注芯片（封装为 `parts` 中的 `code_comment_batch`）以及内置浏览器圈选截图草稿。
-   - 底栏放置工作树分支选择器、模型与思考强度选择器（仅在引擎模型真实支持时显示 `fast` 开关，彻底移除无后端语义的 `ultracode`）、会话级权限覆盖触发器与右下角 `ContextPopover` 占用环。
-   - **诚实队列与打断发送（`ComposerQueueBar` + `⇧⌘↩`）**：当会话正在运行时，新消息按当前模式进入 **`queue`（排队等待本轮结束）** 或 **`steer`（即时转向注入当前轮）**；输入框上方浮出 `ComposerQueueBar`，并按引擎真实能力 `supportsLiveSteer` 诚实区分行为：
-     - 支持运行中热注入时，队首操作区显示「立即发送（`⇧⌘↩`）」并将消息热注入当前运行；
-     - 不支持运行中热注入的引擎诚实切换为 **「打断并立即发送（`⇧⌘↩`）」**（调用 `POST /v1/sessions/:sid/queue/:qid/promote` 并传 `interrupt: true`，中断当前运行轮次后立刻发出队首消息）；
-     - 队列超过 1 条时，非队首项提供「置顶优先」按钮调整执行顺序，并支持 `⌥↑` 撤回末条排队消息回填原输入框重新编辑（完整保留引用与附件）。
-3. **长汇报自然分段、`N updates` 统一活动流与低干扰 `Needs you` 锚条**：
-   - **长汇报自然分段**：无论是正在流式输出的 `liveDraft` 还是已落盘的历史回合，均复用同一套分段构建器（`segmentDraftItems`），将实质 Markdown 汇报正文与穿插其中的工具过程时间线按时间顺序自然交错呈现，避免整轮长报告被压缩在最后才一次性跳出或与过程块错位。
-   - **`N updates` 统一活动流（`SessionActivityRow`）**：多智能体邮件（`mail`）、Swarm 并行派发（`swarm`）、工作项状态迁移（`work_item`）与 GitHub `watch-pr` 盯单生命周期（`watch`）四大领域变更，统一由控制面写入 `system.notice`（`code = "session.activity"`），在对话流中聚合渲染为紧凑的 `N updates` 折叠活动流（尾部直显最新一条事件单行摘要，点击展开全量时间线并支持跳转对应工作项或委派会话）；同轮中用于触发这些操作的底层 `ello items/mail/swarm/github` Bash 工具调用自动并入折叠过程组，避免同一动作重复刷屏。
-   - **低干扰 `Needs you` 4 态与运行中底部 `34px` 锚条**：对话流内的 `NeedsYouInlinePrompt` 严格区分为 4 种语义状态——`pending`（`36–38px` 中性轻底整行可点按钮，左 `7px` 暖琥珀实心圆点 + 暖琥珀粗体 `Needs you` + 单行截断标题 + 右 `↗`）、`answered`（`32–34px` 安静中性单行 `✓ 已答复 · <标题> → <答案>`）、`superseded`（无框单行折叠条 `▸ N 条旧提问已被取代`）与 `voided`（无框极弱单行 `⊘ 已作废 · <标题>`）。仅在**会话运行中**（`running` / `waiting_for_peer` / `queued`）且存在未答提问时，Composer 顶部（`ComposerQueueBar` 上方）才停靠固定高度 **`34px`** 的纯中性底（`bg-card` + `border-b`，零大面积琥珀铺底）底部锚条，一键跳至右栏 `ItemDetailView` 拍板；会话空闲完结后锚条自动撤除，提示直接留在回合尾部卡片，二者互斥不重复占位。
-   - **三级折叠、当轮变更卡与时光倒流**：支持「完整过程 / 折叠成功工具 / 极简阅读」三级视图，**工具报错、运行失败卡、内联待审批卡与 `SOUL.md` Diff 审批卡在任何折叠档位下均强制展开可见**；单条消息渲染异常由局部错误边界隔离，不白屏整条会话。每轮运行结束写入当轮真实改动文件统计，渲染可展开内联 Diff 的 `ChangedFilesCard`；生成的交互式图表在无同源权限沙箱 `ElloVisualCard` 内渲染并提供「在右分屏打开 ↗」。悬停任意历史用户消息点击「时光倒流」，在 `RewindDialog` 中选择「仅回退对话」或「同时还原工作区磁盘文件」（弹窗明示外部引擎摘要续接机制及不撤销跨 Bot 任务/工作项边界）；确认后原消息回填输入框，会话顶部挂载 `RewindRestoreBanner` 支持一键撤销倒流。
+1. **每会话 1–4 格二叉树分屏工作台（`SessionWorkbench` + `SplitWorkbenchCanvas`）**：
+   - **单会话极简态与主会话保护**：当会话仅打开主对话单格时，完全隐藏标签头获得纯净阅读空间；一旦从顶栏 `SessionTopBarActions` 或对话内引用打开代码（`CodeBrowserPanel` / `MarkdownRichPreview`）、真 PTY 终端（`TerminalTab`）、内置浏览器（`BrowserTab`）、`/btw` 旁问（`LiveSideQuestionPane`）、委派围观（`LiveDelegationPeekPane`）、提示词透视（`PromptContextTab`）或对照会话，画布平滑分裂为 2–4 格（拖拽标签至四边真实让位拆格、拖至中心合格，超出 4 格上限或 `< 320×200px` 最小尺寸时即时显示拒绝反馈）。受保护主会话叶节点永不渲染关闭钮，按下 `⌘W`（Win/Linux `Ctrl+W`）绝不误关主会话。
+   - **恒定 Portal 保活与响应式退让**：每个 `tabId` 在画布顶层拥有唯一稳定 DOM 宿主节点并经 React Portal 投射至当前槽位，拖拽重组分屏或切换聚焦格零重建；分割线支持 `0ms` 贴手拖拽与双击 `220ms` 复位 `50/50`，格头双击或点按钮可单格最大化/还原；`960px`（`compact`）自动临时收拢至最多 2 格而不破坏底层 3–4 格原布局树，拉回 `1280px` 完整还原；`720px`（`narrow`）旁栏转为可收起浮层。
+   - **活跃终端关闭确认与内置浏览器冻结帧**：点击终端标签 `×` 或按 `⌘W` 关闭含运行中前台进程、监听端口或租约的终端时，弹出 `PendingCloseTerminalDialog` 让用户选择 **「仅关闭视图（后台保活）」**（转入顶栏后台进程胶囊，可随时一键重新聚焦或停止）或 **「终止进程并关闭」**；内置 `BrowserTab` 在侧栏动画或浮层遮挡期间经 Electron `browserCaptureFreezeFrame` IPC 展示瞬时静态冻结帧，避免原生 `WebContentsView` 闪烁穿模。
+2. **纯净多模态输入器（`SessionComposer`）与诚实队列条（`ComposerQueueBar`）**：
+   - 支持粘贴/拖拽图片（`input_image`）、内联 `@` 提及（Bot 纯名 / 项目文件 / 历史会话）、`/` 命令与 `$` 技能原子块单键整删、回复引用、行级代码批注芯片（封装为 `parts` 内 `code_comment_batch`）与内置浏览器圈选截图草稿（`BrowserCommentsBar`）。
+   - 底栏配置工作目录/分支切换器（`ComposerFooterBar`）、模型与推理深度选择器（`ModelPickerPopover`，仅当前模型支持时露出 `fast` 开关）、会话级权限覆盖触发器（`PermissionPopover`）与右下角双态精确整型 `ContextPopover` 进度环（`< 90%` 中性灰、`90%–94%` 暖琥珀、`>= 95%` 红）。
+   - **诚实队列与打断发送**：会话运行期间按引擎真实能力 `supportsLiveSteer` 区分交互——支持运行中热注入时提供「插队 Steer | 排队 Queue」切换与 `⇧⌘↩` 立即热注入；不支持热注入的引擎诚实呈现只读「排队（下一轮发送）」，并通过 `⇧⌘↩` 调用 `POST /v1/sessions/:sid/queue/:qid/promote`（`interrupt: true`）中断当前轮次立即发出队首项；支持 `⌥↑`（Win/Linux `Alt+↑`）取回末条排队消息回填编辑。
+   - **纯净边界**：会话内决策卡（`InSessionDecisionCard`）永远留在对话流内而不塞入 `SessionComposer` 外框；顶部 `SessionTasksBar` 仅在当前会话关联工作项时按需出现（最多铺出 3 个未完成胶囊 + 「还有 N 个」+「已完成 N」弹出清单）。
+3. **运行中 `/btw` 旁问（`LiveSideQuestionPane` + `SideQuestionFoldRow`）**：
+   - 在主会话运行或空闲时随时通过 `/btw <问题>` 或消息分叉在右分屏开启 `--paper-inset` 独立旁问面板（`POST /v1/sessions/:sid/fork`，`mode: 'btw'`），拥有独立 SSE 流（`GET /v1/sessions/:side_id/stream`）与底部轻输入条。
+   - **真实 `inb_*` 命令审批**：旁问流收到 `approval.requested` 时严格消费后端携带的权威 `inbox_item_id`、`args_hash` 与 `revision` 并立即失效 `['inbox']` 缓存，在旁问内就地允许/拒绝；复开运行中旁问（`has_active_run = true`）时自动重新附着实时流并补拉挂起审批，绝不卡死在「回复中」。
+   - **三种清晰去处与原会话折叠行**：顶栏单行提供 **「转成会话」**（`POST /v1/sessions/:side_id/promote`）、**「带回结论」**（`POST /v1/sessions/:sid/side-chats/:side_id/merge`，遇到运行中或 `409` / `SESSION_BUSY` 冲突时禁用并以自然语言提示原因）与关闭；原会话对话流内保留轻量 **`SideQuestionFoldRow`**（未带回时单行可点复开；已带回时展开为带细边框的结论摘要轻卡，支持折起与再打开）。
+4. **主会话实时委派过程感知（`LiveDelegationPill` + `LiveDelegationPopover` + `LiveDelegationPeekPane`）**：
+   - **底部活态脉搏胶囊（`LiveDelegationPill`）**：锚定于纯净 Composer 正上方 `8px`，与 `ScrolledAwayDecisionPill` 水平单行并排居中共存（宽度 `< 520px` 自动收短次要文案不折行）；无委派时彻底隐藏，全部完成后收敛为安静绿勾胶囊；支持点击或 **`⌥⇧D`（Win/Linux `Alt+Shift+D`）** 展开/收起。
+   - **上弹协作者清单（`LiveDelegationPopover`）**：最大宽 `600px`、列表区 `max-h-[340px]` 内部纵滚，实时展示所有关联委派队友头像、纯名、任务标题、当前执行动词（由 Global SSE **`run.activity`** 纯内存节流流即时刷新）、耗时、分支与子 Worker 数；`needs_you` 行直显「处理 >」，其余行悬停/聚焦显示「分屏围观」与「↗ 打开完整会话」。
+   - **右侧分屏单流围观与直接纠偏（`LiveDelegationPeekPane`）**：点击任意队友在右侧分屏打开实时围观面板，仅在当前标签激活可见时订阅**单条**子会话 SSE（`GET /v1/sessions/:child_sid/stream`），失活、切队友或关闭分屏立即断流，杜绝多路并发 SSE 泄漏；顶栏支持多队友快速切台，底部支持直接输入消息向运行中子会话发送 `steer` 纠偏或停止运行，并支持按权威 `InboxItem.kind`（`choice`、`cmd`、`browser_write`、`computer_foreground`、`soul_edit`、`browser_handoff`）携带 `expected_revision` / `expected_args_hash` / `Idempotency-Key` 就地裁决。
+5. **长汇报自然分段、`N updates` 统一活动流、当轮变更与时光倒流**：
+   - 流式 `liveDraft` 与落盘历史复用同一分段构建器（`segmentDraftItems`），长汇报正文与工具过程时间线按时间顺序交错呈现；多智能体邮件（`mail`）、Swarm 派发（`swarm`）、工作项状态迁移（`work_item`）与 `watch-pr` 盯单生命周期（`watch`）统一聚合为紧凑可展开的 `N updates` 活动流（`SessionActivityRow`）。
+   - 顶栏会话 `⋯` 菜单支持切换三档过程细节显示（`显示全部 / 隐藏成功步骤 / 专注模式`），工具报错、运行失败卡、内联审批卡与 `SOUL.md` Diff 审批卡在任意档位下均强制展开；每轮结束生成可展开内联 Diff 的 `ChangedFilesCard`，交互式可视化运行于无同源权限沙箱 `ElloVisualCard`。悬停历史用户消息点击「时光倒流」打开 `RewindDialog`（支持可选还原工作区磁盘文件），倒流后原消息回填输入框并在顶部挂载 `RewindRestoreBanner` 支持一键恢复。
 
 ### 2.2 `PromptContextTab` 6 层系统提示词与上下文实时透视
 
-![双分屏实时提示词透视：左为活跃对话，中右分屏为 6 层宿主系统提示词组装详情与分类 Token 占比，右栏为记忆与 SOUL 管理](./assets/p05-prompt-context-tab.png)
+![双分屏实时提示词透视：左为活跃对话，右分屏为 6 层宿主系统提示词组装详情与分类 Token 占比](./assets/p05-prompt-context-tab.png)
 
-1. **双入口联动打开右分屏标签**：
-   - 点击输入框右下角 `ContextPopover` 内的「透视完整提示词」或右侧检查器 `记忆 → SOUL.md` 顶部的「预览提示词」，在当前 Bot 空间右分屏幂等打开/聚焦 `PromptContextTab`（尚未创建会话时自动走 Bot 级首轮预拼装预览）。
-2. **6 层透明拆解与就地编辑同步**：
-   - 顶栏展示实际注入通道标签（原生系统提示词通道，或 Antigravity 降级时的 `<ello_host_context>` 首轮包裹态）、总上下文占用进度条（区分系统提示词、工具定义与历史消息三段占比，并明确标注各层**静态估算 Token** 与最近一轮模型回报的**实测 Token**）及手动 `/compact` 按钮。
-   - 下方按实际拼装顺序折叠展示 6 层宿主指令（全程经 `SecretRedactor` 自动脱敏）：**① 宿主环境 → ② 官方技能（`skills/ello`） → ③ 全局规则（`$ELLO_HOME/RULES.md`） → ④ `SOUL.md` 角色设定 → ⑤ `MEMORY.md` 记忆索引 → ⑥ 行为规范**（另附首轮一次性引导预览）；其中全局规则（`RULES.md`）与 `SOUL.md` 层支持就地编辑并按强 ETag 保存（保存后与右侧栏 `SoulCard` 实时双向刷新），而 **`MEMORY.md` 为系统自动维护的只读索引，在透视页内仅提供只读预览，不可直接手写保存覆盖**（单篇主题记忆前往右侧栏「记忆」页查看或编辑）。
+1. **分屏原生打开**：
+   - 点击输入框右下角 `ContextPopover` 中的「查看提示词与上下文」，在当前会话的二叉树分屏工作台右侧幂等打开/聚焦 `PromptContextTab`（尚未创建会话时自动走 Bot 级首轮预拼装预览）。
+2. **6 层透明拆解与权威 ETag 就地编辑**：
+   - 顶部展示注入通道模式（原生系统提示词通道，或 Antigravity 首轮包裹态）、单色四档灰阶上下文总览条（流式期沿用非零快照绝不归零）与手动 `/compact` 压缩按钮。
+   - 下方按拼装顺序折叠展示 6 层宿主指令（全程经 `SecretRedactor` 脱敏）：**① 宿主环境 → ② 官方技能（`skills/ello`） → ③ 全局规则（`$ELLO_HOME/RULES.md`） → ④ `SOUL.md` 角色设定 → ⑤ `MEMORY.md` 记忆索引 → ⑥ 行为规范**；点击编辑 `RULES.md` 或 `SOUL.md` 前强制回拉权威接口与最新 ETag，支持 `⌘S` 保存与 `409` 乐观锁冲突处理；`MEMORY.md` 在透视页内保持只读，具体主题笔记统一在 `/b/:botId`「配置 → 记忆库」管理。
 
 ---
 
 ## 3. 状态流转与端到端调用时序
 
-### 3.1 会话运行、排队转向、压缩与非破坏性时光倒流状态机
+### 3.1 会话运行、排队转向、旁问委派、压缩与时光倒流状态机
 
 ```mermaid
 stateDiagram-v2
-    [*] --> idle: 新建 Home / Project / Delegation / btw 会话
+    [*] --> idle: 新建 Home / Project / Delegation / Workflow 会话
 
     idle --> running: 发送消息 / 收到交接包 / 消费队首排队项 (记录 GitCheckpoint)
-    running --> running: steer 模式消息在工具边界即时并入当前回合
+    running --> running: steer 模式消息在工具边界即时并入当前回合 / 并行开启 /btw 旁问与委派围观
     running --> running_queued: queue 模式发消息写入 run_queue_items (status=queued)
     running_queued --> running: 当前回合完成，自动弹出 position 最小项开启下一轮
 
-    running --> waiting_for_user: 触发 L2 工具审批或同步 ello ask --wait
+    running --> waiting_for_user: 触发内联工具审批或同步 ello ask --wait
     running --> waiting_for_peer: 触发同步 ello mail ask --wait
     waiting_for_user --> running: 人类批准/作答，原位恢复运行
     waiting_for_peer --> running: 协作 Bot 回复或等待超时
 
     running --> idle: run.ended (落盘实测 usage 与 changed_files)
-    running --> failed_idle: 运行异常或崩溃中断 (原位渲染失败卡，支持一键 resume)
+    running --> failed_idle: 运行异常或中断 (原位渲染 RunErrorCard，支持一键 resume)
     failed_idle --> running: 点击重试或发送新消息
 
     idle --> compacting: 执行 /compact 或点击压缩上下文
@@ -80,39 +83,37 @@ stateDiagram-v2
     rewound_idle --> idle: POST /restore 一键撤销倒流 / 或发送新消息开启新活跃分支
 ```
 
-### 3.2 四引擎一致的时光倒流（`Rewind`）与外部线程续接时序
+### 3.2 主会话实时委派 `run.activity` 感知与单流分屏围观时序
 
 ```mermaid
 sequenceDiagram
-    participant UI as Electron UI (RewindDialog)
-    participant Server as ello-server (Session DAG & GitCheckpoint)
-    participant DB as SQLite WriteTx + .v4.jsonl
-    participant Harness as 四引擎适配器 (Native / Codex / Claude / AGY)
+    participant Child as 委派子会话 Run (Teammate)
+    participant Server as ello-server (GlobalBus & SessionService)
+    participant Bridge as Renderer (ChangeSyncBridge)
+    participant Pill as LiveDelegationPill / Popover
+    participant Peek as LiveDelegationPeekPane (右分屏)
 
-    UI->>Server: POST /v1/sessions/:sid/rewind (before_node_id, revert_files)
-    Server->>Server: 校验无活跃 Run；若 revert_files=true 先校验并还原目标节点 GitCheckpoint
-    Server->>DB: WriteTx：被回拨分支置 is_on_active_branch=0 + 回拨 active_head_node_id + 插入 session_rewinds + 作废区间内 pending inbox(发 Outbox 并唤醒 waiter) + 清空残留队列 + 重算 context_tokens
+    Child->>Server: 执行工具/切换阶段 (如 edit: delegations.go / waiting_for_user)
+    Server-->>Bridge: Global SSE 推送纯内存节流事件 run.activity (session_id, parent_session_id, status, current_activity)
+    Bridge->>Pill: 原地修补 sessionDelegations 缓存，实时刷新胶囊计数与上弹清单执行动词
 
-    alt Codex 引擎 (支持原生节点回退)
-        Server->>Harness: 调用 Codex app-server thread/rollback RPC 精确裁剪远端线程上下文
-    else Claude Code / Antigravity 引擎 (无原生任意节点回退 RPC)
-        Server->>DB: 标记 sessions.harness_ref_stale = 1，预编译倒流点前活跃分支的结构化历史摘要
-    else Native 自研引擎
-        Note over Server,Harness: 下一轮直接按新 active_head_node_id 链精确回放 .v4.jsonl
+    Note over Pill,Peek: 用户点击队友行打开右侧分屏围观
+    Pill->>Peek: openSessionDelegationPeekTab(childSessionId) -> 标签进入激活态 (isActive=true)
+    Peek->>Server: 仅按需建立 1 条 GET /v1/sessions/:child_sid/stream?ticket=<stk>
+    Server-->>Peek: 实时流式推送子会话文本、工具步与审批项
+
+    opt 人类在围观分屏直接发送纠偏或拍板
+        Peek->>Server: POST /v1/sessions/:child_sid/messages (delivery_mode="steer") 或 POST /v1/inbox/:inb_id/resolve
+        Server-->>Child: 热注入纠偏指令或解除阻塞继续执行
     end
 
-    Server-->>UI: 返回 rewind_id、prefill_text/segments/attachments 与恢复横幅元数据
-    UI->>UI: 原消息与附件芯片回填输入框，顶部展示 RewindRestoreBanner
-
-    Note over UI,Harness: 用户修改消息后重新发送下一轮 (Claude / AGY 路径)
-    UI->>Server: POST /v1/sessions/:sid/messages
-    Server->>Harness: 检测到 harness_ref_stale=1 -> 新建外部引擎线程并在首轮自动注入「倒流点前历史对话摘要」+ 本轮新消息
-    Harness-->>DB: 绑定新 native_ref 并清除 harness_ref_stale，无缝衔接前文继续执行
+    Note over Peek,Server: 切换其他队友、切出标签或关闭分屏
+    Peek->>Server: 立即中止旧子会话 SSE，零后台多流泄漏
 ```
 
 ---
 
-## 4. 核心领域模型与字段关系
+## 4. 核心领域模型与字段不变量
 
 ### 4.1 会话 DAG、引擎线程同步、运行队列与时光倒流模型
 
@@ -175,17 +176,17 @@ erDiagram
 
 | 能力维度 | Native（自研 `pkg/agent`） | Codex（`app-server`） | Claude Code | Antigravity（`agy acp`） |
 | :--- | :--- | :--- | :--- | :--- |
-| **粘贴图片与截图批注** | 原生多模态 `ImagePart` 直传 OpenAI / Anthropic / Gemini SDK | 落盘受管会话附件目录并作为原生图片输入块传入 `turn/start` | 编码为标准流式 `image` content block 送入子进程 stdin | 通过 ACP 多模态资源附件块传递 |
-| **`btw` 合并与 `Handover` 交接包** | 写入持久节点并在历史加载器中显式纳入上下文 | 作为系统增量上下文块随下一轮输入显式注入 | 作为结构化 `<context_update>` 前置注入下一轮输入 | 作为结构化上下文块前置注入下一轮输入 |
-| **手动压缩 `/compact`** | 生成 LLM 压缩摘要写入 `compaction` 节点，后续轮次从最新检查点截断回放 | 调用原生 `thread/compact` 并同步压缩后 Token | 透传原生 `/compact` 或重建摘要锚点线程 | 重建线程并注入控制面生成的结构化压缩摘要 |
+| **粘贴图片与截图批注** | 原生多模态 `ImagePart` 直传模型 SDK | 落盘受管会话附件目录并作为图片输入块传入 `turn/start` | 编码为标准流式 `image` content block 送入子进程 stdin | 通过 ACP 多模态资源附件块传递 |
+| **`/btw` 合并与 `Handover` 交接包** | 写入持久节点并在历史加载器中显式纳入上下文 | 作为系统增量上下文块随下一轮输入显式注入 | 作为结构化 `<context_update>` 前置注入下一轮输入 | 作为结构化上下文块前置注入下一轮输入 |
+| **手动压缩 `/compact`** | 生成 LLM 压缩摘要写入 `compaction` 节点，后续从检查点截断回放 | 调用原生 `thread/compact` 并同步压缩后 Token | 透传原生 `/compact` 或重建摘要锚点线程 | 重建线程并注入控制面生成的结构化压缩摘要 |
 | **时光倒流 `Rewind`** | 回拨 `active_head_node_id`，下一轮仅回放活跃分支节点 | 发送原生 `thread/rollback` RPC 同步回退远端线程 | 置 `harness_ref_stale=1`，下一轮新线程自动注入倒流点前历史摘要 | 置 `harness_ref_stale=1`，下一轮新线程自动注入倒流点前历史摘要 |
 
 ### 4.3 核心领域不变量
 
-1. **单会话单活运行不变量**：由部分唯一索引 `uq_runs_one_active_per_session (session_id) WHERE status IN ('running', 'waiting_for_user', 'waiting_for_peer')` 强制保证同一会话任意时刻最多只有 1 个活跃运行，运行期间的新输入必须经 `run_queue_items` 有序排队或转向。
-2. **多模态与批注零静默丢弃不变量**：前端提交的每一张 `input_image`、每一组 `code_comment_batch`（`comment_ids`）与引用片段，必须全部进入引擎模型的实际请求载荷；若目标模型明确不支持图片输入，必须在发送前或运行首帧显式返回不支持提示，严禁静默剥离图片仅发纯文本。
-3. **追加式日志非破坏性回退不变量**：`Rewind` 与 `/compact` 绝不物理截断或覆写 `.v4.jsonl` 已有字节，仅追加新控制记录并更新 SQLite `session_nodes.is_on_active_branch` 与 `active_head_node_id`，确保崩溃对账可追溯且 `Restore` 可在单事务内无损还原原分支。
-4. **旁路探讨并发合并安全不变量**：`MergeSideChat` 必须同时获取主会话与 `btw` 子会话锁，并在 `btw` 仍处于活跃运行时返回 `409 RUN_ACTIVE` 拒绝合并，防止半截流式输出污染主会话上下文。
+1. **单会话单活运行不变量**：部分唯一索引 `uq_runs_one_active_per_session (session_id) WHERE status IN ('running', 'waiting_for_user', 'waiting_for_peer')` 强制保证同一会话任意时刻最多 1 个活跃运行，运行期新输入统一经 `run_queue_items` 有序排队或转向。
+2. **分屏主会话保护与单流围观不变量**：`SplitWorkbenchCanvas` 的受保护主会话叶节点永不可关闭；`LiveDelegationPeekPane` 仅在标签激活可见时持有单条子会话 SSE，杜绝后台多路 SSE 泄漏；`LiveSideQuestionPane` 命令审批严格消费后端真实 `inb_*` ID 与 `args_hash`。
+3. **追加式日志非破坏性回退不变量**：`Rewind` 与 `/compact` 绝不物理截断或覆写 `.v4.jsonl` 已有字节，仅追加新控制记录并更新 SQLite `session_nodes.is_on_active_branch` 与 `active_head_node_id`，确保可审计与单事务 `Restore` 还原。
+4. **旁问并发合并安全不变量**：`MergeSideChat` 同时锁定主会话与 `btw` 子会话，当旁问仍在运行或主会话正忙时返回 `409` 拒绝合并，前端以自然语言温和提示而不暴露原始错误码。
 
 ---
 
@@ -193,50 +194,54 @@ erDiagram
 
 ### 5.1 Public Control Plane 接口
 
-- **会话创建、消息多模态入站与运行队列**：
-  - `GET /v1/sessions` / `POST /v1/sessions` / `GET /v1/sessions/:sid` / `PATCH /v1/sessions/:sid` / `DELETE /v1/sessions/:sid`。
-  - `POST /v1/sessions/:sid/messages`：携带 `Idempotency-Key` 头与 `{ segments, parts, delivery_mode?: "auto" | "queue" | "steer", reply_to_node_id? }`（行级代码批注通过 `parts` 数组内的 `{ type: "code_comment_batch", comment_ids: string[] }` 提交，无顶层 `code_comment_ids` 字段），返回 `disposition`（`started` / `queued` / `steered`）。
-  - `GET /v1/sessions/:sid/queue` / `PATCH /v1/sessions/:sid/queue/:qid` / `POST /v1/sessions/:sid/queue/:qid/promote`（可选传 `{ interrupt?: boolean }`：非热注入引擎传 `interrupt: true` 打断当前运行轮次并立即启动队首项，未传则置顶或热注入）/ `DELETE /v1/sessions/:sid/queue/:qid`。
+- **会话 CRUD、多模态消息、队列与委派查询**：
+  - `GET /v1/sessions`（支持 `bot_id`、`origin_bot_id`、`parent_session_id`、`origin_workflow_id`、`live`、`q`、`include_archived`、`limit`、`cursor`）/ `POST /v1/sessions` / `GET /v1/sessions/:sid` / `PATCH /v1/sessions/:sid` / `DELETE /v1/sessions/:sid`。
+  - `GET /v1/sessions/:sid/delegations`：返回当前主会话关联的全部实时与近期委派子会话、Swarm 任务、当前执行动词、耗时、子 Worker 数与待决摘要。
+  - `POST /v1/sessions/:sid/messages`：携带 `Idempotency-Key` 头与 `{ segments, parts, delivery_mode?: "auto" | "queue" | "steer", reply_to_node_id? }`（行级代码批注以 `parts` 内 `{ type: "code_comment_batch", comment_ids: string[] }` 提交），返回 `disposition`（`started` / `queued` / `steered`）。
+  - `GET /v1/sessions/:sid/queue` / `PATCH /v1/sessions/:sid/queue/:qid` / `POST /v1/sessions/:sid/queue/:qid/promote`（可选 `{ interrupt?: boolean }`）/ `DELETE /v1/sessions/:sid/queue/:qid`。
   - `POST /v1/sessions/:sid/stop` / `POST /v1/sessions/:sid/cancel` / `POST /v1/sessions/:sid/resume`。
-- **分叉合并、跨 Bot 移交、提示词透视、压缩与时光倒流**：
-  - `POST /v1/sessions/:sid/fork`（创建 `btw` 或分支会话）、`POST /v1/sessions/:sid/promote`（`btw` 晋升正式会话）、`POST /v1/sessions/:sid/side-chats/:side_id/merge`（合并结论回主会话）。
-  - `POST /v1/sessions/:sid/handover`：请求 `{ target_bot_id, instruction?: string, harness_policy?: "keep_current" | "switch_on_next_turn" | "fork_new_session", handoff_strategy?: "latest_status" | "recent_turns" | "full_transcript", transfer_worktree?: boolean, auto_start_run?: boolean, expected_revision?: number }`，响应 `HandoverSessionView` 返回实际执行的 `mode`、目标 `session` 与 `handoff_summary`。
-  - `GET /v1/bots/:bot_id/prompt-preview` / `GET /v1/sessions/:sid/prompt-preview`：返回 6 层系统提示词原文、注入通道模式与分层 Token 分布。
-  - `POST /v1/sessions/:sid/compact`：触发真实上下文压缩并返回 `{ compacted, tokens_before, tokens_after, saved_tokens, checkpoint_node_id }`。
-  - `POST /v1/sessions/:sid/rewind` / `POST /v1/sessions/:sid/restore` / `GET /v1/sessions/:sid/records`。
+- **旁问合并、移交、提示词透视、压缩、分支与时光倒流**：
+  - `POST /v1/sessions/:sid/fork`（创建 `btw` 或分支会话）、`POST /v1/sessions/:sid/promote`、`POST /v1/sessions/:sid/side-chats/:side_id/merge`。
+  - `POST /v1/sessions/:sid/handover`：请求 `{ target_bot_id, instruction?, harness_policy?, handoff_strategy?, transfer_worktree?, auto_start_run?, expected_revision? }`。
+  - `GET /v1/bots/:bot_id/prompt-preview` / `GET /v1/sessions/:sid/prompt-preview`：返回 6 层系统提示词、注入通道模式与分层 Token 分布。
+  - `POST /v1/sessions/:sid/compact`、`GET /v1/sessions/:sid/branches`、`POST /v1/sessions/:sid/rewind`、`POST /v1/sessions/:sid/restore`。
+  - `GET /v1/sessions/:sid/records`：支持 `after_seq`、`before_seq`、`limit` 以及 **`around_seq` + `before_limit` / `after_limit`**（供全局一叠右栏锚点切片使用，不可与 `after_seq`/`before_seq`/`cursor` 混用）。
 
 ### 5.2 Internal Agent Bridge 与实时 SSE 流
 
-- **Internal Bridge**：`GET /internal/v1/whoami`、`GET /internal/v1/session`（供运行中 Agent 自省当前 `bot_id`、`session_id`、`session_kind`、`worktree_id` 与权限档位）。
-- **Per-Session SSE（`GET /v1/sessions/:sid/stream?ticket=<stk>`）**：实时推送 `run.state`、`text.delta`、`thinking.delta`、`tool.started`、`tool.delta`、`tool.finished`、`approval.requested`、`approval.resolved`、`context.updated`、`subagent.started / subagent.progress / subagent.completed`、`queue.updated`、`browser.agent_cursor / browser.handoff_required`、`workbench.command`、`suggestion.generated`、`system.notice`（含 `session.activity` 四域统一活动事件、`bot.soul_proposal`、`bot.create_offer.resolved` 与 `side_chat.merged` 等通知码）、`error` 与 `resync_required`（注：`run.started`、`run.ended` 与 `compaction` 为 `.v4.jsonl` 持久记录 `kind`，非 SSE 事件名）。
+- **Internal Bridge**：`GET /internal/v1/whoami`、`GET /internal/v1/session`（供运行中 Agent 自省身份、工作树、运行态与待处理计数），以及 `/internal/v1/workbench/*`（工作台文件/终端/浏览器操作）。
+- **Global Delta SSE（`GET /v1/events/stream`）**：
+  - 除持久化实体的 Outbox 变更外，额外广播纯内存每 Run 节流的 **`run.activity`** 事件（`entity = "run"`、`op = "activity"`，不写 SQLite `change_events` 表），携带 `session_id`、`parent_session_id`、`run_id`、`status`、`current_activity` 实时驱动主会话 `LiveDelegationPill` 与 `LiveDelegationPopover`。
+- **Per-Session SSE（`GET /v1/sessions/:sid/stream?ticket=<stk>`）**：
+  - 实时推送 `run.state`、`text.delta`、`thinking.delta`、`tool.started`、`tool.delta`、`tool.finished`、`approval.requested`、`approval.resolved`、`context.updated`、`subagent.started / subagent.progress / subagent.completed`、`queue.updated`、`browser.agent_cursor / browser.handoff_required`、`workbench.command`、`suggestion.generated`、`system.notice`（含 `session.activity` 四域活动事件、`bot.soul_proposal`、`bot.create_offer.resolved` 与 `side_chat.merged`）、`error` 与 `resync_required`。
 
 ### 5.3 `ello` CLI 契约
 
 ```bash
 # 1. 运行期 Agent 自省（Internal Bridge）
 ello whoami [--json|--text]
-ello session show [<session_id>] [--json|--text]
+ello session show [--json|--text]
 
-# 2. 终端用户会话管理、发送、队列控制、提示词透视、压缩与时光倒流（Public API）
-ello session list [--bot <bot>] [--kind home|project|delegation|workflow] [--unread-only] [--json|--text]
-ello session create --bot <bot> [--title '...'] [--project <proj>] [--worktree <wt>] [--json|--text]
-ello session send <session_id> --text '...' [--image ./err.png] [--queue|--steer] [--json|--text]
-ello session queue list <session_id> [--json|--text]
-ello session queue promote <session_id> <queue_item_id>
-ello session queue rm <session_id> <queue_item_id>
-ello session stop <session_id>
-ello session handover <session_id> --to <target_bot> [--harness-policy keep_current|switch_on_next_turn|fork_new_session] [--strategy latest_status|recent_turns|full_transcript] [--instruction '...']
-ello session prompt-preview [<session_id>|--bot <bot>] [--json|--text]
-ello session compact <session_id> [--instructions '...'] [--json|--text]
-ello session history <session_id> [--limit 50] [--json|--text]
-ello session rewind <session_id> --before <node_id> [--revert-files] [--json|--text]
-ello session restore <session_id> --rewind <rewind_id>
+# 2. 会话检索与主会话实时委派查询（Public API）
+ello session list [--bot <id|name>] [--from <bot>] [--parent-session <sid>] [--workflow <wf_id>] [--live|--live=false] [--q '<keyword>'] [--include-archived] [--limit 50] [--cursor <cur>] [--json|--text]
+ello session delegations [session_id] [--json|--text]
+
+# 3. 当前会话工作台终端、文件与浏览器协作原语
+ello space terminal run --cmd '...' [--json|--text]
+ello space terminal read [terminal_id] [--json|--text]
+ello space terminal wait [terminal_id] [--json|--text]
+ello space terminal kill [terminal_id] [--json|--text]
+ello space file open <path> [--json|--text]
+ello space browser open <url> [--json|--text]
+ello space list [--json|--text]
 ```
+
+> 消息发送、队列调序、跨 Bot 移交、提示词透视、上下文压缩与时光倒流通过 Public Control Plane `/v1/sessions/:sid/*` HTTP 接口与桌面会话界面直接执行。
 
 ---
 
 ## 6. 关键设计取舍
 
-1. **禁止同一会话原地切换底层执行引擎，跨引擎统一走 `Handover`**：四大引擎的工具协议、推理块签名与原生线程存储互不兼容，强行在原会话半途换引擎极易引发工具配对断裂或隐式丢历史；显式执行 `Handover` 生成结构化交接包并开启目标 Bot/引擎新会话，上下文交接清晰可审计。
-2. **网页圈选批注采用轻量内存草稿随消息截图直发，删除 `page_annotations` 空表**：网页 DOM 动态变化极快，把未发送的网页坐标持久化进 SQLite 既无跨天保留价值又增加了无用的双端同步负担；与消息草稿生命周期绑定并在发出瞬间固化为高分辨率标注截图送入多模态输入，实现最轻、模型识别最准。
-3. **Claude / Antigravity 时光倒流后自动注入「倒流点前历史摘要」，而非清空全部前文**：这两个外部 CLI 协议不支持按任意中间节点回退原生线程，若简单丢弃 `harness_ref` 重开空白线程会导致用户在第 20 轮倒流回第 18 轮时瞬间失忆前 17 轮全部背景；由控制面从 `.v4.jsonl` 提取前 17 轮结构化摘要自动垫入新线程首轮，在诚实告知用户的前提下最大限度保留长对话连续性。
+1. **每会话独立 1–4 格二叉树分屏 + 恒定 Portal 保活，而非固定两栏或跨会话共用杂乱标签栏**：每个任务的上下文天然绑定自己的代码文件、终端与预览页面；按会话隔离分屏布局并用恒定 `tabId` Portal 保活组件，既避免切会话时满屏残留无关标签，又保证拖拽拆格时 PTY 与浏览器不断连。
+2. **委派过程感知采用「Global SSE `run.activity` 纯内存节流 + 按需单流围观」，而非给每个子会话常开 SSE**：主控会话可能同时派发 5–10 路子任务，若前端给每路子会话都建立长连 SSE 会造成大量无效连接与渲染开销；通过纯内存节流的 `run.activity` 驱动底部胶囊与上弹清单，仅在用户主动点开某一路进入 `LiveDelegationPeekPane` 时按需建立单条子流，兼顾实时性与极低开销。
+3. **禁止同一会话原地切换底层执行引擎，跨引擎统一走 `Handover`**：四大引擎的工具协议、推理块签名与原生线程存储互不兼容，显式 `Handover` 生成结构化交接包并开启目标新会话能保证上下文清晰可审计；Claude / Antigravity 在 `Rewind` 后自动提取倒流点前活跃分支摘要垫入新线程首轮，最大限度保留长对话连续性。
