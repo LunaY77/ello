@@ -161,8 +161,8 @@ export function SettingsUsageTrendCard({
             <defs>
               {geometry.series.map((s) => (
                 <linearGradient
-                  key={s.harness}
-                  id={`${gradPrefix}-${s.harness}`}
+                  key={s.id}
+                  id={`${gradPrefix}-${s.id}`}
                   x1="0"
                   y1="0"
                   x2="0"
@@ -208,11 +208,8 @@ export function SettingsUsageTrendCard({
 
             {/* 各引擎面积填充与平滑曲线 */}
             {geometry.series.map((s) => (
-              <g key={s.harness}>
-                <path
-                  d={s.areaPath}
-                  fill={`url(#${gradPrefix}-${s.harness})`}
-                />
+              <g key={s.id}>
+                <path d={s.areaPath} fill={`url(#${gradPrefix}-${s.id})`} />
                 <path
                   d={s.linePath}
                   fill="none"
@@ -250,7 +247,7 @@ export function SettingsUsageTrendCard({
                   if (!pt) return null;
                   return (
                     <circle
-                      key={s.harness}
+                      key={s.id}
                       cx={pt.x}
                       cy={pt.y}
                       r={3.1}
@@ -263,28 +260,21 @@ export function SettingsUsageTrendCard({
               </g>
             ) : null}
 
-            {/* 不可见悬停命中列（支持单日精确探查） */}
-            {daily.map((day, idx) => {
-              const colWidth =
-                daily.length > 1
-                  ? geometry.usableWidth / (daily.length - 1)
-                  : geometry.usableWidth;
-              const centerX =
-                daily.length === 1
-                  ? geometry.padLeft + geometry.usableWidth / 2
-                  : geometry.padLeft + idx * geometry.stepX;
-              const rectX = Math.max(geometry.padLeft, centerX - colWidth / 2);
+            {/* 不可见悬停命中列（严格钳制于 [padLeft, width - padRight] 内，绝不向右越界侵入相邻卡片） */}
+            {geometry.hitZones.map((zone) => {
+              const day = daily[zone.index];
+              if (!day) return null;
               return (
                 <rect
                   key={day.date}
-                  data-testid={`settings-usage-trend-col-${idx}`}
-                  x={rectX}
+                  data-testid={`settings-usage-trend-col-${zone.index}`}
+                  x={zone.x}
                   y={geometry.padTop}
-                  width={Math.max(12, colWidth)}
+                  width={zone.width}
                   height={geometry.usableHeight}
                   fill="transparent"
                   onMouseEnter={() => {
-                    setHoveredDayIdx(idx);
+                    setHoveredDayIdx(zone.index);
                   }}
                 />
               );

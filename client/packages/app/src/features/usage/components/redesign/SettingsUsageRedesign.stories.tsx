@@ -20,8 +20,12 @@ import type {
 import { SettingsUsageRedesign } from './SettingsUsageRedesign';
 import { SettingsUsageShell } from './SettingsUsageShell';
 
-import { RedesignLocaleContext } from '@/components/layouts/redesign';
+import {
+  RedesignLocaleContext,
+  useRedesignI18n,
+} from '@/components/layouts/redesign';
 import type { HarnessId } from '@/lib/api';
+import type { Locale } from '@/lib/i18n';
 
 /** 生成确定性 44 周（308 天）活跃度热力图数据（零随机抖动，截断日期为 2026-12-23）。 */
 function buildDeterministicHeatmap(weeks = 44): SettingsUsageActivityCalendar {
@@ -182,7 +186,7 @@ const DEFAULT_LIMITS: readonly SettingsUsageLimitItem[] = [
 
 const SAMPLE_HEATMAP = buildDeterministicHeatmap(44);
 
-const SAMPLE_BOTS: readonly SettingsUsageBotOption[] = [
+const SAMPLE_BOTS_ZH: readonly SettingsUsageBotOption[] = [
   { id: 'bot-lead', name: '主控', avatar: 'preset:lead' },
   { id: 'bot-backend', name: '后端', avatar: 'preset:backend' },
   { id: 'bot-frontend', name: '前端', avatar: 'preset:frontend' },
@@ -190,8 +194,26 @@ const SAMPLE_BOTS: readonly SettingsUsageBotOption[] = [
   { id: 'bot-docs', name: '文档', avatar: 'preset:studio' },
 ];
 
-/** 按四档真实时间窗口（`24h | 7d | 30d | 90d`）生成数学完全自洽的演示报告。 */
-function buildSampleReport(window: SettingsUsageWindow): SettingsUsageReport {
+const SAMPLE_BOTS_EN: readonly SettingsUsageBotOption[] = [
+  { id: 'bot-lead', name: 'Lead', avatar: 'preset:lead' },
+  { id: 'bot-backend', name: 'Backend', avatar: 'preset:backend' },
+  { id: 'bot-frontend', name: 'Frontend', avatar: 'preset:frontend' },
+  { id: 'bot-designer', name: 'Designer', avatar: 'preset:designer' },
+  { id: 'bot-docs', name: 'Docs', avatar: 'preset:studio' },
+];
+
+function getSampleBots(locale: Locale): readonly SettingsUsageBotOption[] {
+  return locale === 'en' ? SAMPLE_BOTS_EN : SAMPLE_BOTS_ZH;
+}
+
+/** 按四档真实时间窗口（`24h | 7d | 30d | 90d`）与当前语言生成数学完全自洽的演示报告。 */
+function buildSampleReport(
+  window: SettingsUsageWindow,
+  locale: Locale = 'zh-CN',
+): SettingsUsageReport {
+  const sampleBots = getSampleBots(locale);
+  const botNameOf = (id: string, fallback: string) =>
+    sampleBots.find((b) => b.id === id)?.name ?? fallback;
   const scaleByWindow: Record<SettingsUsageWindow, number> = {
     '24h': 0.08,
     '7d': 0.32,
@@ -323,7 +345,7 @@ function buildSampleReport(window: SettingsUsageWindow): SettingsUsageReport {
     byBot: [
       {
         botId: 'bot-lead',
-        botName: '主控',
+        botName: botNameOf('bot-lead', 'Lead'),
         avatar: 'preset:lead',
         sessions: Math.max(1, Math.round(14 * scale)),
         runs: Math.max(3, Math.round(96 * scale)),
@@ -337,7 +359,7 @@ function buildSampleReport(window: SettingsUsageWindow): SettingsUsageReport {
       },
       {
         botId: 'bot-backend',
-        botName: '后端',
+        botName: botNameOf('bot-backend', 'Backend'),
         avatar: 'preset:backend',
         sessions: Math.max(1, Math.round(12 * scale)),
         runs: Math.max(2, Math.round(82 * scale)),
@@ -351,7 +373,7 @@ function buildSampleReport(window: SettingsUsageWindow): SettingsUsageReport {
       },
       {
         botId: 'bot-frontend',
-        botName: '前端',
+        botName: botNameOf('bot-frontend', 'Frontend'),
         avatar: 'preset:frontend',
         sessions: Math.max(1, Math.round(11 * scale)),
         runs: Math.max(2, Math.round(71 * scale)),
@@ -365,7 +387,7 @@ function buildSampleReport(window: SettingsUsageWindow): SettingsUsageReport {
       },
       {
         botId: 'bot-designer',
-        botName: '设计',
+        botName: botNameOf('bot-designer', 'Designer'),
         avatar: 'preset:designer',
         sessions: Math.max(1, Math.round(7 * scale)),
         runs: Math.max(1, Math.round(41 * scale)),
@@ -379,7 +401,7 @@ function buildSampleReport(window: SettingsUsageWindow): SettingsUsageReport {
       },
       {
         botId: 'bot-docs',
-        botName: '文档',
+        botName: botNameOf('bot-docs', 'Docs'),
         avatar: 'preset:studio',
         sessions: Math.max(1, Math.round(4 * scale)),
         runs: Math.max(1, Math.round(22 * scale)),
@@ -427,6 +449,7 @@ function buildLongEnglishReport(): SettingsUsageReport {
 }
 
 function InteractiveShellStory() {
+  const { locale } = useRedesignI18n();
   const [window, setWindow] = useState<SettingsUsageWindow>('30d');
   const [botFilter, setBotFilter] = useState<string>('all');
   const [harnessFilter, setHarnessFilter] = useState<HarnessId | 'all'>('all');
@@ -443,7 +466,11 @@ function InteractiveShellStory() {
     };
   }, []);
 
-  const baseReport = useMemo(() => buildSampleReport(window), [window]);
+  const bots = useMemo(() => getSampleBots(locale), [locale]);
+  const baseReport = useMemo(
+    () => buildSampleReport(window, locale),
+    [window, locale],
+  );
   const filteredReport = useMemo(
     () =>
       filterSettingsUsageReport(baseReport, {
@@ -470,7 +497,7 @@ function InteractiveShellStory() {
         simulateMacTrafficLights
         usageProps={{
           report: filteredReport,
-          bots: SAMPLE_BOTS,
+          bots,
           window,
           onWindowChange: setWindow,
           botFilter,
@@ -485,28 +512,57 @@ function InteractiveShellStory() {
   );
 }
 
+function StandaloneFullReportStory() {
+  const { locale } = useRedesignI18n();
+  const bots = useMemo(() => getSampleBots(locale), [locale]);
+  const report = useMemo(() => buildSampleReport('30d', locale), [locale]);
+  return (
+    <div className="flex h-[950px] w-[1020px] max-w-full flex-col overflow-hidden rounded-[14px] border border-border bg-floor p-[10px] shadow-lg">
+      <SettingsUsageRedesign report={report} bots={bots} />
+    </div>
+  );
+}
+
+function ZeroUsageEmptyStory() {
+  const { locale } = useRedesignI18n();
+  const bots = useMemo(() => getSampleBots(locale), [locale]);
+  return (
+    <div className="flex h-[680px] w-[1020px] max-w-full flex-col overflow-hidden rounded-[14px] border border-border bg-floor p-[10px] shadow-lg">
+      <SettingsUsageRedesign
+        report={createEmptySettingsUsageReport(
+          '30d',
+          DEFAULT_LIMITS.slice(0, 1),
+        )}
+        bots={bots}
+      />
+    </div>
+  );
+}
+
 function FilteredEmptyInteractiveStory() {
+  const { locale } = useRedesignI18n();
   const [window, setWindow] = useState<SettingsUsageWindow>('7d');
   const [botFilter, setBotFilter] = useState<string>('bot-docs');
   const [harnessFilter, setHarnessFilter] = useState<HarnessId | 'all'>(
     'native',
   );
+  const bots = useMemo(() => getSampleBots(locale), [locale]);
 
   const report = useMemo(() => {
     if (botFilter === 'bot-docs' && harnessFilter === 'native') {
       return createEmptySettingsUsageReport(window, DEFAULT_LIMITS.slice(0, 1));
     }
-    return filterSettingsUsageReport(buildSampleReport(window), {
+    return filterSettingsUsageReport(buildSampleReport(window, locale), {
       botFilter,
       harnessFilter,
     });
-  }, [window, botFilter, harnessFilter]);
+  }, [window, locale, botFilter, harnessFilter]);
 
   return (
     <div className="flex h-[740px] w-[1040px] max-w-full flex-col overflow-hidden rounded-[14px] border border-border bg-floor p-[10px] shadow-lg">
       <SettingsUsageRedesign
         report={report}
-        bots={SAMPLE_BOTS}
+        bots={bots}
         window={window}
         onWindowChange={setWindow}
         botFilter={botFilter}
@@ -518,15 +574,31 @@ function FilteredEmptyInteractiveStory() {
   );
 }
 
+function LoadingSkeletonStory() {
+  const { locale } = useRedesignI18n();
+  const bots = useMemo(() => getSampleBots(locale), [locale]);
+  return (
+    <div className="flex h-[860px] w-[1020px] max-w-full flex-col overflow-hidden rounded-[14px] border border-border bg-floor p-[10px] shadow-lg">
+      <SettingsUsageRedesign
+        report={createEmptySettingsUsageReport('30d')}
+        bots={bots}
+        loading
+      />
+    </div>
+  );
+}
+
 function ErrorRetryInteractiveStory() {
+  const { locale } = useRedesignI18n();
   const [failed, setFailed] = useState(true);
-  const report = useMemo(() => buildSampleReport('30d'), []);
+  const bots = useMemo(() => getSampleBots(locale), [locale]);
+  const report = useMemo(() => buildSampleReport('30d', locale), [locale]);
 
   return (
     <div className="flex h-[740px] w-[1040px] max-w-full flex-col overflow-hidden rounded-[14px] border border-border bg-floor p-[10px] shadow-lg">
       <SettingsUsageRedesign
         report={report}
-        bots={SAMPLE_BOTS}
+        bots={bots}
         error={
           failed
             ? 'GET /v1/usage returned 503: SQLite usage ledger temporarily locked'
@@ -561,29 +633,12 @@ export const InSettingsShellInteractive: Story = {
 
 /** 2. 独立宽屏用量主面板（无侧栏），便于专注审查 4 层图表节奏与双主题防融边层次。 */
 export const StandaloneFullReport: Story = {
-  render: () => (
-    <div className="flex h-[950px] w-[1020px] max-w-full flex-col overflow-hidden rounded-[14px] border border-border bg-floor p-[10px] shadow-lg">
-      <SettingsUsageRedesign
-        report={buildSampleReport('30d')}
-        bots={SAMPLE_BOTS}
-      />
-    </div>
-  ),
+  render: () => <StandaloneFullReportStory />,
 };
 
 /** 3. 全新工作区零用量空态（无误导重置筛选钮，下方保留实时并发槽位限额）。 */
 export const ZeroUsageEmptyState: Story = {
-  render: () => (
-    <div className="flex h-[680px] w-[1020px] max-w-full flex-col overflow-hidden rounded-[14px] border border-border bg-floor p-[10px] shadow-lg">
-      <SettingsUsageRedesign
-        report={createEmptySettingsUsageReport(
-          '30d',
-          DEFAULT_LIMITS.slice(0, 1),
-        )}
-        bots={SAMPLE_BOTS}
-      />
-    </div>
-  ),
+  render: () => <ZeroUsageEmptyStory />,
 };
 
 /** 4. 筛选无匹配空态（附可点击「重置筛选」一键恢复完整账本）。 */
@@ -593,15 +648,7 @@ export const FilteredEmptyState: Story = {
 
 /** 5. 加载骨架态（保留真实页头与筛选条，下方 4 层等高占位避免跳动）。 */
 export const LoadingSkeletonState: Story = {
-  render: () => (
-    <div className="flex h-[860px] w-[1020px] max-w-full flex-col overflow-hidden rounded-[14px] border border-border bg-floor p-[10px] shadow-lg">
-      <SettingsUsageRedesign
-        report={createEmptySettingsUsageReport('30d')}
-        bots={SAMPLE_BOTS}
-        loading
-      />
-    </div>
-  ),
+  render: () => <LoadingSkeletonStory />,
 };
 
 /** 6. 接口报错重试态（含真实错误说明与可点击「重试」恢复完整报告）。 */

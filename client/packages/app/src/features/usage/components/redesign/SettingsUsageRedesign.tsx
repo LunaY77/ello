@@ -21,6 +21,7 @@ import {
   isSettingsUsageReportEmpty,
   resolveBotFilterOptions,
   sanitizeBotDisplayName,
+  sanitizeNonNegativeInt,
   SETTINGS_USAGE_WINDOWS,
 } from './settings-usage-helpers';
 import type {
@@ -52,6 +53,7 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
+import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
 import { HARNESS_ORDER, type HarnessId } from '@/lib/api';
 import { HARNESS_UI_META } from '@/lib/composer';
 import { cn } from '@/utils/cn';
@@ -125,6 +127,12 @@ export function SettingsUsageRedesign({
     useState<SettingsUsageTrendMetric>(defaultTrendMetric);
   const [uncontrolledBreakdownTab, setUncontrolledBreakdownTab] =
     useState<SettingsUsageBreakdownTab>(defaultBreakdownTab);
+  const [botMenuOpen, setBotMenuOpen] = useState(false);
+  const [harnessMenuOpen, setHarnessMenuOpen] = useState(false);
+
+  // 对称维护 Electron 原生 WebContentsView 遮罩避让计数，确保下拉浮层不被原生浏览器视口遮挡
+  useNativeBrowserOcclusion(botMenuOpen);
+  useNativeBrowserOcclusion(harnessMenuOpen);
 
   const activeWindow = controlledWindow ?? uncontrolledWindow;
   const activeBotFilter = controlledBotFilter ?? uncontrolledBotFilter;
@@ -237,10 +245,17 @@ export function SettingsUsageRedesign({
     harnessFilter: activeHarnessFilter,
   });
 
+  const safeTotalSessions = sanitizeNonNegativeInt(
+    resolvedReport.totalSessions,
+  );
+  const safeTotalRuns = sanitizeNonNegativeInt(resolvedReport.totalRuns);
+
   const windowSummaryText = formatWindowSummaryLabel(activeWindow, locale);
   const subtitleText = loading
     ? pick({ zh: '正在加载用量数据…', en: 'Loading usage telemetry…' })
-    : `${windowSummaryText} · ${t('usage.sessionsCount', { n: resolvedReport.totalSessions })}`;
+    : error
+      ? windowSummaryText
+      : `${windowSummaryText} · ${t('usage.sessionsCount', { n: safeTotalSessions })}`;
 
   const cacheHitRateText = formatCacheHitRate(
     resolvedReport.tokens.input,
@@ -251,8 +266,8 @@ export function SettingsUsageRedesign({
   const sessionsUnitLabel = pick({ zh: '次会话', en: 'sessions' });
   const runsCountLabel =
     locale === 'en'
-      ? `${resolvedReport.totalRuns} ${resolvedReport.totalRuns === 1 ? 'run' : 'runs'}`
-      : `${resolvedReport.totalRuns} 次运行`;
+      ? `${safeTotalRuns} ${safeTotalRuns === 1 ? 'run' : 'runs'}`
+      : `${safeTotalRuns} 次运行`;
 
   const inputOutputSubText =
     locale === 'en'
@@ -292,8 +307,8 @@ export function SettingsUsageRedesign({
             </div>
 
             <div className="flex max-w-full flex-wrap items-center gap-[7px]">
-              {/* Bot 筛选下拉（纯名零 @） */}
-              <DropdownMenu>
+              {/* Bot 筛选下拉（纯名零 @，受控接入原生浏览器遮挡避让） */}
+              <DropdownMenu open={botMenuOpen} onOpenChange={setBotMenuOpen}>
                 <DropdownMenuTrigger asChild>
                   <button
                     type="button"
@@ -351,8 +366,11 @@ export function SettingsUsageRedesign({
                 </DropdownMenuContent>
               </DropdownMenu>
 
-              {/* 引擎筛选下拉 */}
-              <DropdownMenu>
+              {/* 引擎筛选下拉（受控接入原生浏览器遮挡避让） */}
+              <DropdownMenu
+                open={harnessMenuOpen}
+                onOpenChange={setHarnessMenuOpen}
+              >
                 <DropdownMenuTrigger asChild>
                   <button
                     type="button"
@@ -496,7 +514,7 @@ export function SettingsUsageRedesign({
                 className="mt-1 gap-1.5"
               >
                 <RotateCcw aria-hidden="true" className="size-3.5" />
-                <span>{t('diff.errorRetry')}</span>
+                <span>{pick({ zh: '重试', en: 'Retry' })}</span>
               </Button>
             </section>
           ) : loading ? (
@@ -685,7 +703,7 @@ export function SettingsUsageRedesign({
                     data-testid="settings-usage-kpi-sessions"
                     className="flex items-baseline gap-1 font-mono text-[22px] leading-[1.15] font-semibold tracking-[-0.02em] text-foreground tabular-nums"
                   >
-                    <span>{resolvedReport.totalSessions}</span>
+                    <span>{safeTotalSessions}</span>
                     <span className="font-sans text-[12px] font-medium text-muted-foreground">
                       {sessionsUnitLabel}
                     </span>

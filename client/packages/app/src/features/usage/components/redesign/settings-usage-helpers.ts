@@ -4,6 +4,7 @@ import type {
   SettingsUsageBotOption,
   SettingsUsageCacheHitRate,
   SettingsUsageChartGeometry,
+  SettingsUsageChartHitZone,
   SettingsUsageChartPoint,
   SettingsUsageChartSeries,
   SettingsUsageDailyPoint,
@@ -25,9 +26,9 @@ import {
 import type { Locale } from '@/lib/i18n';
 import {
   formatResetRelative,
-  formatShare,
-  formatTokenCount,
-  formatUsd,
+  formatShare as formatShareRaw,
+  formatTokenCount as formatTokenCountRaw,
+  formatUsd as formatUsdRaw,
 } from '@/utils/format';
 
 /**
@@ -35,7 +36,7 @@ import {
  *
  * 工程不变量：
  * 1. 所有输入数字均经 `sanitizeFiniteNumber` / `sanitizeNonNegativeNumber` 清洗，彻底阻断 `NaN`、`Infinity` 与负值污染界面；
- * 2. 缓存命中率严格按 `cache_read_tokens / (input_tokens + cache_read_tokens + cache_write_tokens)` 计算，分母为 `0` 时安全归 `0%`；
+ * 2. 缓存命中率严格按 `cache_read_tokens / (input_tokens + cache_read_tokens + cache_write_tokens)` 计算，分母为 `0` 时诚实返回 `'—'`；
  * 3. 引擎配色、Token 构成与限额健康色档 100% 输出语义 CSS 变量表达式，绝不返回硬编码颜色字面量；
  * 4. Bot 显示名一律剥离前导 `@`，遵守 Owner 永久红线。
  */
@@ -143,7 +144,12 @@ export function computeCacheHitRate(
   };
 }
 
-/** 格式化缓存命中率（分母为 0 或命中为 0 时安全返回 `'0%'`；其余保留 1 位小数，整数省略 `.0`）。 */
+/**
+ * 格式化缓存命中率（严格对齐 Spec §3.1）：
+ * - 分母（`input + cacheRead + cacheWrite`）为 `0` 或非有限值时诚实返回 `'—'`；
+ * - 分母大于 `0` 且命中为 `0` 时返回 `'0%'`；
+ * - 其余保留 1 位小数，整数省略 `.0`（如 `50.0%` → `'50%'`、`71.4%` → `'71.4%'`、`100%` → `'100%'`）。
+ */
 export function formatCacheHitRate(
   inputTokens: number | null | undefined,
   cacheReadTokens: number | null | undefined,
@@ -154,9 +160,26 @@ export function formatCacheHitRate(
     cacheReadTokens,
     cacheWriteTokens,
   );
-  if (!hasDenominator || percent <= 0) return '0%';
+  if (!hasDenominator) return '—';
+  if (percent <= 0) return '0%';
   if (percent >= 100) return '100%';
-  return `${percent.toFixed(1)}%`;
+  return `${percent.toFixed(1).replace(/\.0$/, '')}%`;
+}
+
+/** 安全格式化美元金额（先清洗 `NaN`/`±Infinity`/负数，杜绝渲染 `$NaN` 或负金额）。 */
+export function formatUsd(amount: number | null | undefined): string {
+  return formatUsdRaw(sanitizeUsd(amount));
+}
+
+/** 安全格式化大额 Token 数（先清洗为非负有限整数，杜绝渲染 `InfinityB`/`NaN`/负数）。 */
+export function formatTokenCount(count: number | null | undefined): string {
+  return formatTokenCountRaw(sanitizeNonNegativeInt(count));
+}
+
+/** 安全格式化 `[0, 1]` 占比百分比（先清洗并钳制到 `[0, 1]`，杜绝渲染 `NaN%`/`Infinity%`）。 */
+export function formatShare(ratio: number | null | undefined): string {
+  const safe = Math.min(1, sanitizeNonNegativeNumber(ratio));
+  return formatShareRaw(safe);
 }
 
 /** 安全计算 `part / total`，输出 `[0, 1]`；分母为 `0` 或非有限值时返回 `0`。 */
@@ -458,6 +481,106 @@ export function buildSmoothAreaPath(
   return `${line} L ${last.x.toFixed(1)} ${baseY.toFixed(1)} L ${first.x.toFixed(1)} ${baseY.toFixed(1)} Z`;
 }
 
+/**
+ * 本地化并清洗限额项的窗口副标签（避免中文下透出英文 `'Concurrency'` 或与主标题重复引擎名）。
+ */
+export function formatLimitWindowLabel(
+  limit: Pick<SettingsUsageLimitItem, 'harness' | 'windowLabel' | 'unit'>,
+  primaryTitle: string,
+  locale: Locale,
+): string {
+  let raw = limit.windowLabel.trim();
+  const isEn = locale === 'en';
+  if (!raw) {
+    return limit.harness !== null && limit.unit === 'concurrent_runs'
+      ? isEn
+        ? 'Concurrency'
+        : '并发上限'
+      : '';
+  }
+
+  // 去除可能重复的前置引擎名（如 `Claude Code Concurrency` 前已显示 `Claude Code`）
+  const prefixes = [
+    primaryTitle.trim(),
+    limit.harness === 'claude' ? 'Claude Code' : '',
+    limit.harness === 'claude' ? 'Claude' : '',
+    limit.harness === 'agy' ? 'Antigravity' : '',
+    limit.harness === 'codex' ? 'Codex' : '',
+    limit.harness === 'native' ? 'Ello Native' : '',
+  ].filter((p) => p.length > 0);
+
+  for (const prefix of prefixes) {
+    if (raw.toLowerCase().startsWith(prefix.toLowerCase())) {
+      const rest = raw.slice(prefix.length).replace(/^[\s·:\-/]+/, '');
+      if (rest.length === 0) {
+        raw = '';
+        break;
+      }
+      if (
+        raw.length === prefix.length ||
+        /[\s·:\-/]/.test(raw[prefix.length] ?? '')
+      ) {
+        raw = rest;
+        break;
+      }
+    }
+  }
+
+  const normalized = raw.toLowerCase();
+  if (
+    normalized === 'concurrency' ||
+    normalized === 'concurrency limit' ||
+    normalized === 'concurrent runs' ||
+    normalized === 'concurrent_runs'
+  ) {
+    if (limit.harness === null) return '';
+    return isEn ? 'Concurrency' : '并发上限';
+  }
+  if (normalized === '5h window' || normalized === '5-hour window') {
+    return isEn ? '5h window' : '5 小时窗口';
+  }
+  if (normalized === '7d window' || normalized === 'weekly') {
+    return isEn ? '7d window' : '7 天窗口';
+  }
+  if (normalized === 'gemini pool') {
+    return isEn ? 'Gemini Pool' : 'Gemini 池';
+  }
+  if (limit.harness === null) {
+    return '';
+  }
+  return raw;
+}
+
+/** 计算严格钳制在 `[padLeft, plotRight]` 内的悬停命中列，杜绝末列向右越界侵入相邻卡片。 */
+export function computeTrendHitZones(
+  pointCount: number,
+  padLeft: number,
+  plotRight: number,
+  stepX: number,
+): SettingsUsageChartHitZone[] {
+  const usableWidth = Math.max(0, plotRight - padLeft);
+  if (pointCount <= 0 || usableWidth <= 0) return [];
+  if (pointCount === 1) {
+    return [{ index: 0, x: padLeft, width: usableWidth }];
+  }
+  const zones: SettingsUsageChartHitZone[] = [];
+  for (let idx = 0; idx < pointCount; idx += 1) {
+    const centerX = padLeft + idx * stepX;
+    const leftBound =
+      idx === 0 ? padLeft : Math.max(padLeft, centerX - stepX / 2);
+    const rightBound =
+      idx === pointCount - 1
+        ? plotRight
+        : Math.min(plotRight, centerX + stepX / 2);
+    zones.push({
+      index: idx,
+      x: leftBound,
+      width: Math.max(0, rightBound - leftBound),
+    });
+  }
+  return zones;
+}
+
 /** 计算每日趋势 SVG 折线/面积图的全部坐标与刻度几何数据（纯计算，零 NaN/Infinity）。 */
 export function buildTrendChartGeometry(
   daily: readonly SettingsUsageDailyPoint[],
@@ -479,7 +602,8 @@ export function buildTrendChartGeometry(
   const padTop = dims.padTop ?? 12;
   const padBottom = dims.padBottom ?? 24;
 
-  const usableWidth = Math.max(1, width - padLeft - padRight);
+  const plotRight = Math.max(padLeft + 1, width - padRight);
+  const usableWidth = Math.max(1, plotRight - padLeft);
   const usableHeight = Math.max(1, height - padTop - padBottom);
   const baseY = height - padBottom;
   const pointCount = daily.length;
@@ -505,26 +629,59 @@ export function buildTrendChartGeometry(
   }
   const maxVal = rawMax > 0 ? rawMax * 1.12 : 1;
 
-  const series: SettingsUsageChartSeries[] = providers.map((prov) => {
-    const points: SettingsUsageChartPoint[] = daily.map((day, idx) => {
-      const val = sanitizeNonNegativeNumber(
-        metric === 'cost'
-          ? day.costByHarness[prov.harness]
-          : day.tokensByHarness[prov.harness],
-      );
-      const x =
-        pointCount === 1 ? padLeft + usableWidth / 2 : padLeft + idx * stepX;
-      const y = baseY - (val / maxVal) * usableHeight;
-      return { x, y };
-    });
-    return {
-      harness: prov.harness,
-      colorCssVar: settingsUsageHarnessColor(prov.harness),
-      points,
-      linePath: buildSmoothCurvePath(points, padTop, baseY),
-      areaPath: buildSmoothAreaPath(points, padTop, baseY),
-    };
-  });
+  // 若 daily 非空但 providers 为空（如仅返回总日序列），自动回退绘制单条总趋势线，避免只剩空坐标轴
+  const series: SettingsUsageChartSeries[] =
+    providers.length > 0
+      ? providers.map((prov) => {
+          const points: SettingsUsageChartPoint[] = daily.map((day, idx) => {
+            const val = sanitizeNonNegativeNumber(
+              metric === 'cost'
+                ? day.costByHarness[prov.harness]
+                : day.tokensByHarness[prov.harness],
+            );
+            const x =
+              pointCount === 1
+                ? padLeft + usableWidth / 2
+                : padLeft + idx * stepX;
+            const y = baseY - (val / maxVal) * usableHeight;
+            return { x, y };
+          });
+          return {
+            id: prov.harness,
+            harness: prov.harness,
+            colorCssVar: settingsUsageHarnessColor(prov.harness),
+            points,
+            linePath: buildSmoothCurvePath(points, padTop, baseY),
+            areaPath: buildSmoothAreaPath(points, padTop, baseY),
+          };
+        })
+      : pointCount > 0
+        ? (() => {
+            const points: SettingsUsageChartPoint[] = daily.map((day, idx) => {
+              const val = sanitizeNonNegativeNumber(
+                metric === 'cost' ? day.costUsd : day.tokens,
+              );
+              const x =
+                pointCount === 1
+                  ? padLeft + usableWidth / 2
+                  : padLeft + idx * stepX;
+              const y = baseY - (val / maxVal) * usableHeight;
+              return { x, y };
+            });
+            return [
+              {
+                id: 'total',
+                harness: null,
+                colorCssVar: 'var(--primary)',
+                points,
+                linePath: buildSmoothCurvePath(points, padTop, baseY),
+                areaPath: buildSmoothAreaPath(points, padTop, baseY),
+              },
+            ];
+          })()
+        : [];
+
+  const hitZones = computeTrendHitZones(pointCount, padLeft, plotRight, stepX);
 
   const yTicks = [1, 2 / 3, 1 / 3, 0].map((frac) => ({
     y: baseY - frac * usableHeight,
@@ -552,6 +709,7 @@ export function buildTrendChartGeometry(
     maxVal,
     stepX,
     series,
+    hitZones,
     yTicks,
     xTickIndices,
   };
@@ -909,20 +1067,37 @@ export function filterSettingsUsageReport(
     return createEmptySettingsUsageReport(report.window, limits);
   }
 
-  const harnessRatio =
+  const harnessTokenTotal = providers.reduce(
+    (sum, p) => sum + sanitizeNonNegativeInt(p.tokens),
+    0,
+  );
+  const harnessCostTotal = sanitizeUsd(
+    providers.reduce((sum, p) => sum + sanitizeNonNegativeNumber(p.costUsd), 0),
+  );
+  const harnessTokenRatio =
     harnessFilter === 'all'
       ? 1
-      : computeSafeShare(
-          providers.reduce((sum, p) => sum + p.tokens, 0),
-          report.tokens.total,
-        );
-  const botRatio =
+      : computeSafeShare(harnessTokenTotal, report.tokens.total);
+  const harnessCostRatio =
+    harnessFilter === 'all'
+      ? 1
+      : report.netSpendUsd > 0
+        ? computeSafeShare(harnessCostTotal, report.netSpendUsd)
+        : harnessTokenRatio;
+
+  const botTokenRatio =
     matchedBot === null
       ? 1
       : computeSafeShare(matchedBot.totalTokens, report.tokens.total);
+  const botCostRatio =
+    matchedBot === null
+      ? 1
+      : report.netSpendUsd > 0
+        ? computeSafeShare(matchedBot.costUsd, report.netSpendUsd)
+        : botTokenRatio;
 
-  const combinedRatio = harnessRatio * botRatio;
-  if (combinedRatio <= 0) {
+  const combinedTokenRatio = harnessTokenRatio * botTokenRatio;
+  if (combinedTokenRatio <= 0 && harnessCostRatio * botCostRatio <= 0) {
     return createEmptySettingsUsageReport(report.window, limits);
   }
 
@@ -932,22 +1107,22 @@ export function filterSettingsUsageReport(
   if (matchedBot !== null) {
     providers = providers.map((p) => ({
       ...p,
-      sessions: Math.max(0, scaleInt(p.sessions, botRatio)),
-      runs: Math.max(0, scaleInt(p.runs, botRatio)),
-      costUsd: sanitizeUsd(p.costUsd * botRatio),
-      tokens: scaleInt(p.tokens, botRatio),
+      sessions: Math.max(0, scaleInt(p.sessions, botTokenRatio)),
+      runs: Math.max(0, scaleInt(p.runs, botTokenRatio)),
+      costUsd: sanitizeUsd(p.costUsd * botCostRatio),
+      tokens: scaleInt(p.tokens, botTokenRatio),
     }));
     byModel = byModel.map((m) => ({
       ...m,
-      sessions: scaleInt(m.sessions, botRatio),
-      runs: scaleInt(m.runs, botRatio),
-      costUsd: sanitizeUsd(m.costUsd * botRatio),
-      cacheSavingsUsd: sanitizeUsd(m.cacheSavingsUsd * botRatio),
-      inputTokens: scaleInt(m.inputTokens, botRatio),
-      outputTokens: scaleInt(m.outputTokens, botRatio),
-      cacheReadTokens: scaleInt(m.cacheReadTokens, botRatio),
-      cacheWriteTokens: scaleInt(m.cacheWriteTokens, botRatio),
-      totalTokens: scaleInt(m.totalTokens, botRatio),
+      sessions: scaleInt(m.sessions, botTokenRatio),
+      runs: scaleInt(m.runs, botTokenRatio),
+      costUsd: sanitizeUsd(m.costUsd * botCostRatio),
+      cacheSavingsUsd: sanitizeUsd(m.cacheSavingsUsd * botCostRatio),
+      inputTokens: scaleInt(m.inputTokens, botTokenRatio),
+      outputTokens: scaleInt(m.outputTokens, botTokenRatio),
+      cacheReadTokens: scaleInt(m.cacheReadTokens, botTokenRatio),
+      cacheWriteTokens: scaleInt(m.cacheWriteTokens, botTokenRatio),
+      totalTokens: scaleInt(m.totalTokens, botTokenRatio),
     }));
   }
 
@@ -963,35 +1138,49 @@ export function filterSettingsUsageReport(
   const byBot: SettingsUsageBotItem[] =
     matchedBot !== null
       ? [
-          {
-            ...matchedBot,
-            sessions: scaleInt(matchedBot.sessions, harnessRatio),
-            runs: scaleInt(matchedBot.runs, harnessRatio),
-            costUsd: sanitizeUsd(matchedBot.costUsd * harnessRatio),
-            cacheSavingsUsd: sanitizeUsd(
-              matchedBot.cacheSavingsUsd * harnessRatio,
-            ),
-            inputTokens: scaleInt(matchedBot.inputTokens, harnessRatio),
-            outputTokens: scaleInt(matchedBot.outputTokens, harnessRatio),
-            cacheReadTokens: scaleInt(matchedBot.cacheReadTokens, harnessRatio),
-            cacheWriteTokens: scaleInt(
-              matchedBot.cacheWriteTokens,
-              harnessRatio,
-            ),
-            totalTokens: scaleInt(matchedBot.totalTokens, harnessRatio),
-          },
+          harnessFilter === 'all'
+            ? matchedBot
+            : {
+                ...matchedBot,
+                sessions: scaleInt(matchedBot.sessions, harnessTokenRatio),
+                runs: scaleInt(matchedBot.runs, harnessTokenRatio),
+                costUsd: sanitizeUsd(matchedBot.costUsd * harnessCostRatio),
+                cacheSavingsUsd: sanitizeUsd(
+                  matchedBot.cacheSavingsUsd * harnessCostRatio,
+                ),
+                inputTokens: scaleInt(
+                  matchedBot.inputTokens,
+                  harnessTokenRatio,
+                ),
+                outputTokens: scaleInt(
+                  matchedBot.outputTokens,
+                  harnessTokenRatio,
+                ),
+                cacheReadTokens: scaleInt(
+                  matchedBot.cacheReadTokens,
+                  harnessTokenRatio,
+                ),
+                cacheWriteTokens: scaleInt(
+                  matchedBot.cacheWriteTokens,
+                  harnessTokenRatio,
+                ),
+                totalTokens: scaleInt(
+                  matchedBot.totalTokens,
+                  harnessTokenRatio,
+                ),
+              },
         ]
       : report.byBot.map((b) => ({
           ...b,
-          sessions: scaleInt(b.sessions, harnessRatio),
-          runs: scaleInt(b.runs, harnessRatio),
-          costUsd: sanitizeUsd(b.costUsd * harnessRatio),
-          cacheSavingsUsd: sanitizeUsd(b.cacheSavingsUsd * harnessRatio),
-          inputTokens: scaleInt(b.inputTokens, harnessRatio),
-          outputTokens: scaleInt(b.outputTokens, harnessRatio),
-          cacheReadTokens: scaleInt(b.cacheReadTokens, harnessRatio),
-          cacheWriteTokens: scaleInt(b.cacheWriteTokens, harnessRatio),
-          totalTokens: scaleInt(b.totalTokens, harnessRatio),
+          sessions: scaleInt(b.sessions, harnessTokenRatio),
+          runs: scaleInt(b.runs, harnessTokenRatio),
+          costUsd: sanitizeUsd(b.costUsd * harnessCostRatio),
+          cacheSavingsUsd: sanitizeUsd(b.cacheSavingsUsd * harnessCostRatio),
+          inputTokens: scaleInt(b.inputTokens, harnessTokenRatio),
+          outputTokens: scaleInt(b.outputTokens, harnessTokenRatio),
+          cacheReadTokens: scaleInt(b.cacheReadTokens, harnessTokenRatio),
+          cacheWriteTokens: scaleInt(b.cacheWriteTokens, harnessTokenRatio),
+          totalTokens: scaleInt(b.totalTokens, harnessTokenRatio),
         }));
 
   const daily: SettingsUsageDailyPoint[] =
@@ -1002,44 +1191,142 @@ export function filterSettingsUsageReport(
           const nextTokensByHarness: Partial<Record<HarnessId, number>> = {};
           for (const [k, v] of Object.entries(d.costByHarness)) {
             if (isHarnessId(k) && typeof v === 'number') {
-              nextCostByHarness[k] = sanitizeUsd(v * botRatio);
+              nextCostByHarness[k] = sanitizeUsd(v * botCostRatio);
             }
           }
           for (const [k, v] of Object.entries(d.tokensByHarness)) {
             if (isHarnessId(k) && typeof v === 'number') {
-              nextTokensByHarness[k] = scaleInt(v, botRatio);
+              nextTokensByHarness[k] = scaleInt(v, botTokenRatio);
             }
           }
           return {
             ...d,
-            sessions: scaleInt(d.sessions, botRatio),
-            runs: scaleInt(d.runs, botRatio),
-            costUsd: sanitizeUsd(d.costUsd * botRatio),
-            cacheSavingsUsd: sanitizeUsd(d.cacheSavingsUsd * botRatio),
-            tokens: scaleInt(d.tokens, botRatio),
+            sessions: scaleInt(d.sessions, botTokenRatio),
+            runs: scaleInt(d.runs, botTokenRatio),
+            costUsd: sanitizeUsd(d.costUsd * botCostRatio),
+            cacheSavingsUsd: sanitizeUsd(d.cacheSavingsUsd * botCostRatio),
+            tokens: scaleInt(d.tokens, botTokenRatio),
             costByHarness: nextCostByHarness,
             tokensByHarness: nextTokensByHarness,
           };
         });
 
-  const input = scaleInt(report.tokens.input, combinedRatio);
-  const output = scaleInt(report.tokens.output, combinedRatio);
-  const cacheRead = scaleInt(report.tokens.cacheRead, combinedRatio);
-  const cacheWrite = scaleInt(report.tokens.cacheWrite, combinedRatio);
+  // 单维筛选直接对齐目标维度真实费用/计数/Tokens，双维筛选用费用与 Token 独立比例保持 KPI 与明细严丝合缝
+  if (matchedBot !== null && harnessFilter === 'all') {
+    return {
+      window: report.window,
+      totalSessions: sanitizeNonNegativeInt(matchedBot.sessions),
+      totalRuns: sanitizeNonNegativeInt(matchedBot.runs),
+      netSpendUsd: sanitizeUsd(matchedBot.costUsd),
+      cacheSavingsUsd: sanitizeUsd(matchedBot.cacheSavingsUsd),
+      tokens: {
+        input: sanitizeNonNegativeInt(matchedBot.inputTokens),
+        output: sanitizeNonNegativeInt(matchedBot.outputTokens),
+        cacheRead: sanitizeNonNegativeInt(matchedBot.cacheReadTokens),
+        cacheWrite: sanitizeNonNegativeInt(matchedBot.cacheWriteTokens),
+        total: sanitizeNonNegativeInt(matchedBot.totalTokens),
+      },
+      providers,
+      daily,
+      byModel,
+      byBot,
+      activity: report.activity,
+      limits,
+    };
+  }
+
+  if (matchedBot === null && harnessFilter !== 'all') {
+    const modelInput = byModel.reduce((s, m) => s + m.inputTokens, 0);
+    const modelOutput = byModel.reduce((s, m) => s + m.outputTokens, 0);
+    const modelCacheRead = byModel.reduce((s, m) => s + m.cacheReadTokens, 0);
+    const modelCacheWrite = byModel.reduce((s, m) => s + m.cacheWriteTokens, 0);
+    const modelSavings = sanitizeUsd(
+      byModel.reduce((s, m) => s + m.cacheSavingsUsd, 0),
+    );
+    const hasModelTokenBreakdown =
+      byModel.length > 0 &&
+      modelInput + modelOutput + modelCacheRead + modelCacheWrite > 0;
+
+    const input = hasModelTokenBreakdown
+      ? modelInput
+      : scaleInt(report.tokens.input, harnessTokenRatio);
+    const output = hasModelTokenBreakdown
+      ? modelOutput
+      : scaleInt(report.tokens.output, harnessTokenRatio);
+    const cacheRead = hasModelTokenBreakdown
+      ? modelCacheRead
+      : scaleInt(report.tokens.cacheRead, harnessTokenRatio);
+    const cacheWrite = hasModelTokenBreakdown
+      ? modelCacheWrite
+      : scaleInt(report.tokens.cacheWrite, harnessTokenRatio);
+    const totalTokens = hasModelTokenBreakdown
+      ? input + output + cacheRead + cacheWrite
+      : harnessTokenTotal;
+
+    return {
+      window: report.window,
+      totalSessions: sanitizeNonNegativeInt(
+        providers.reduce((sum, p) => sum + p.sessions, 0),
+      ),
+      totalRuns: sanitizeNonNegativeInt(
+        providers.reduce((sum, p) => sum + p.runs, 0),
+      ),
+      netSpendUsd: harnessCostTotal,
+      cacheSavingsUsd:
+        byModel.length > 0
+          ? modelSavings
+          : sanitizeUsd(report.cacheSavingsUsd * harnessCostRatio),
+      tokens: {
+        input,
+        output,
+        cacheRead,
+        cacheWrite,
+        total: totalTokens,
+      },
+      providers,
+      daily,
+      byModel,
+      byBot,
+      activity: report.activity,
+      limits,
+    };
+  }
+
+  const soleBot = byBot[0];
+  const input = soleBot
+    ? soleBot.inputTokens
+    : scaleInt(report.tokens.input, combinedTokenRatio);
+  const output = soleBot
+    ? soleBot.outputTokens
+    : scaleInt(report.tokens.output, combinedTokenRatio);
+  const cacheRead = soleBot
+    ? soleBot.cacheReadTokens
+    : scaleInt(report.tokens.cacheRead, combinedTokenRatio);
+  const cacheWrite = soleBot
+    ? soleBot.cacheWriteTokens
+    : scaleInt(report.tokens.cacheWrite, combinedTokenRatio);
   const totalTokens = input + output + cacheRead + cacheWrite;
 
   return {
     window: report.window,
-    totalSessions: Math.max(
-      totalTokens > 0 ? 1 : 0,
-      scaleInt(report.totalSessions, combinedRatio),
-    ),
-    totalRuns: Math.max(
-      totalTokens > 0 ? 1 : 0,
-      scaleInt(report.totalRuns, combinedRatio),
-    ),
-    netSpendUsd: sanitizeUsd(report.netSpendUsd * combinedRatio),
-    cacheSavingsUsd: sanitizeUsd(report.cacheSavingsUsd * combinedRatio),
+    totalSessions: soleBot
+      ? Math.max(totalTokens > 0 ? 1 : 0, soleBot.sessions)
+      : Math.max(
+          totalTokens > 0 ? 1 : 0,
+          scaleInt(report.totalSessions, combinedTokenRatio),
+        ),
+    totalRuns: soleBot
+      ? Math.max(totalTokens > 0 ? 1 : 0, soleBot.runs)
+      : Math.max(
+          totalTokens > 0 ? 1 : 0,
+          scaleInt(report.totalRuns, combinedTokenRatio),
+        ),
+    netSpendUsd: soleBot
+      ? soleBot.costUsd
+      : sanitizeUsd(report.netSpendUsd * harnessCostRatio * botCostRatio),
+    cacheSavingsUsd: soleBot
+      ? soleBot.cacheSavingsUsd
+      : sanitizeUsd(report.cacheSavingsUsd * harnessCostRatio * botCostRatio),
     tokens: {
       input,
       output,
@@ -1096,5 +1383,3 @@ export function formatTrendAxisTick(
   }
   return formatTokenCount(Math.round(safe));
 }
-
-export { formatShare, formatTokenCount, formatUsd };

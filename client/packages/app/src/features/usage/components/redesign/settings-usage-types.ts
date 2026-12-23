@@ -166,13 +166,21 @@ export interface SettingsUsageChartPoint {
   readonly y: number;
 }
 
-/** SVG 折线/面积图单引擎序列几何数据。 */
+/** SVG 折线/面积图单序列几何数据（单引擎或无引擎分桶时的总曲线）。 */
 export interface SettingsUsageChartSeries {
-  readonly harness: HarnessId;
+  readonly id: string;
+  readonly harness: HarnessId | null;
   readonly colorCssVar: string;
   readonly points: readonly SettingsUsageChartPoint[];
   readonly linePath: string;
   readonly areaPath: string;
+}
+
+/** SVG 悬停命中列几何区间（严格钳制于 `[padLeft, width - padRight]` 内）。 */
+export interface SettingsUsageChartHitZone {
+  readonly index: number;
+  readonly x: number;
+  readonly width: number;
 }
 
 /** SVG 折线/面积图完整几何布局输出。 */
@@ -188,6 +196,7 @@ export interface SettingsUsageChartGeometry {
   readonly maxVal: number;
   readonly stepX: number;
   readonly series: readonly SettingsUsageChartSeries[];
+  readonly hitZones: readonly SettingsUsageChartHitZone[];
   readonly yTicks: readonly { readonly y: number; readonly value: number }[];
   readonly xTickIndices: readonly number[];
 }

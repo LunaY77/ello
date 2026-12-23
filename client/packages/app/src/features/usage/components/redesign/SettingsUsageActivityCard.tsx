@@ -1,6 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 
-import { formatTokenCount, formatUsd } from './settings-usage-helpers';
+import {
+  formatTokenCount,
+  formatUsd,
+  sanitizeNonNegativeInt,
+} from './settings-usage-helpers';
 import type {
   SettingsUsageActivityCalendar,
   SettingsUsageHeatmapCell,
@@ -154,15 +158,16 @@ export function SettingsUsageActivityCard({
             >
               {hoveredCell.date}
               {' · '}
-              {hoveredCell.sessions > 0 || hoveredCell.tokens > 0
-                ? `${t('usage.sessionsCount', { n: hoveredCell.sessions })} · ${formatTokenCount(hoveredCell.tokens)} · ${formatUsd(hoveredCell.costUsd)}`
+              {sanitizeNonNegativeInt(hoveredCell.sessions) > 0 ||
+              sanitizeNonNegativeInt(hoveredCell.tokens) > 0
+                ? `${t('usage.sessionsCount', { n: sanitizeNonNegativeInt(hoveredCell.sessions) })} · ${formatTokenCount(hoveredCell.tokens)} · ${formatUsd(hoveredCell.costUsd)}`
                 : t('usage.activityEmptyDay')}
             </span>
           ) : (
             <span className="truncate font-mono text-[11px] text-muted-foreground tabular-nums">
               {t('usage.activitySummary', {
-                days: calendar.activeDays,
-                streak: calendar.currentStreak,
+                days: sanitizeNonNegativeInt(calendar.activeDays),
+                streak: sanitizeNonNegativeInt(calendar.currentStreak),
               })}
             </span>
           )}
@@ -191,39 +196,49 @@ export function SettingsUsageActivityCard({
           {pick({ zh: '暂无活跃度记录', en: 'No activity recorded yet' })}
         </p>
       ) : (
-        <div ref={scrollContainerRef} className="min-w-0 overflow-x-auto pb-1">
-          <div className="inline-flex flex-col gap-1.5">
-            {/* 月份刻度轴 */}
-            <div
-              style={{
-                width: `${Math.max(columns.length * CELL_PITCH_PX, 120)}px`,
-              }}
-              className="relative ml-[30px] h-3.5 text-[10.5px] text-muted-foreground"
-            >
-              {monthLabels.map((item) => (
-                <span
-                  key={`${item.weekIndex}-${item.label}`}
-                  style={{ left: `${item.weekIndex * CELL_PITCH_PX}px` }}
-                  className="absolute top-0 leading-none whitespace-nowrap"
-                >
-                  {item.label}
+        <div className="flex min-w-0 items-start gap-1.5">
+          {/* 固定左侧星期纵轴（独立于横向滚动容器，右滚至最新日期时常驻清晰可见） */}
+          <div
+            aria-hidden="true"
+            data-testid="settings-usage-heatmap-weekdays"
+            className="flex w-6 shrink-0 flex-col gap-1.5"
+          >
+            <div className="h-3.5" />
+            <div className="grid grid-rows-7 gap-[3px] text-right text-[9.5px] leading-[10px] text-muted-foreground">
+              {weekdayLabels.map((label, idx) => (
+                <span key={idx} className="h-[10px] leading-[10px]">
+                  {label}
                 </span>
               ))}
             </div>
+          </div>
 
-            {/* 星期标签 + 44 周网格 */}
-            <div className="flex items-start gap-1.5">
+          {/* 独立横向滚动区：仅承载月份刻度轴与 44 周热力网格 */}
+          <div
+            ref={scrollContainerRef}
+            data-testid="settings-usage-heatmap-scroll"
+            className="min-w-0 flex-1 overflow-x-auto pb-1"
+          >
+            <div className="inline-flex flex-col gap-1.5">
+              {/* 月份刻度轴（与第 0 周左缘 0px 精确对齐） */}
               <div
-                aria-hidden="true"
-                className="grid w-6 shrink-0 grid-rows-7 gap-[3px] text-right text-[9.5px] leading-[10px] text-muted-foreground"
+                style={{
+                  width: `${Math.max(columns.length * CELL_PITCH_PX, 120)}px`,
+                }}
+                className="relative h-3.5 text-[10.5px] text-muted-foreground"
               >
-                {weekdayLabels.map((label, idx) => (
-                  <span key={idx} className="h-[10px] leading-[10px]">
-                    {label}
+                {monthLabels.map((item) => (
+                  <span
+                    key={`${item.weekIndex}-${item.label}`}
+                    style={{ left: `${item.weekIndex * CELL_PITCH_PX}px` }}
+                    className="absolute top-0 leading-none whitespace-nowrap"
+                  >
+                    {item.label}
                   </span>
                 ))}
               </div>
 
+              {/* 44 周网格 */}
               <div
                 role="grid"
                 aria-label={t('usage.activityTitle')}
@@ -237,9 +252,13 @@ export function SettingsUsageActivityCard({
                   >
                     {week.map((cell) => {
                       const isHovered = hoveredCell?.date === cell.date;
+                      const safeSessions = sanitizeNonNegativeInt(
+                        cell.sessions,
+                      );
+                      const safeTokens = sanitizeNonNegativeInt(cell.tokens);
                       const daySummary =
-                        cell.sessions > 0 || cell.tokens > 0
-                          ? `${cell.date}: ${t('usage.sessionsCount', { n: cell.sessions })}, ${formatTokenCount(cell.tokens)}, ${formatUsd(cell.costUsd)}`
+                        safeSessions > 0 || safeTokens > 0
+                          ? `${cell.date}: ${t('usage.sessionsCount', { n: safeSessions })}, ${formatTokenCount(safeTokens)}, ${formatUsd(cell.costUsd)}`
                           : `${cell.date}: ${t('usage.activityEmptyDay')}`;
 
                       return (

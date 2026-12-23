@@ -1,9 +1,33 @@
-import { ArrowLeft, BarChart3, Check, ChevronDown } from 'lucide-react';
-import { useCallback, useMemo, useState, type CSSProperties } from 'react';
+import {
+  Activity,
+  ArrowLeft,
+  BarChart3,
+  Bell,
+  Bot,
+  Check,
+  ChevronDown,
+  Cpu,
+  Folder,
+  Globe,
+  Keyboard,
+  Layers,
+  Plug,
+  SlidersHorizontal,
+  Sun,
+  Terminal,
+} from 'lucide-react';
+import {
+  useCallback,
+  useMemo,
+  useState,
+  type ComponentType,
+  type CSSProperties,
+} from 'react';
 
 import type { SettingsUsageShellProps } from './settings-usage-types';
 import { SettingsUsageRedesign } from './SettingsUsageRedesign';
 
+import { useMacTrafficLightInset } from '@/components/layouts';
 import {
   REDESIGN_SETTINGS_GROUPS,
   RedesignSettingsNav,
@@ -20,6 +44,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
 import { cn } from '@/utils/cn';
 
 const NEUTRAL_FLOOR_STYLE = {
@@ -27,10 +52,29 @@ const NEUTRAL_FLOOR_STYLE = {
   '--bot-chroma': '0',
 } as CSSProperties;
 
+const SETTINGS_SECTION_ICONS: Record<
+  RedesignSettingsTabId,
+  ComponentType<{ className?: string }>
+> = {
+  general: SlidersHorizontal,
+  appearance: Sun,
+  terminal: Terminal,
+  workspaces: Folder,
+  shortcuts: Keyboard,
+  search: Globe,
+  engines: Cpu,
+  usage: BarChart3,
+  models: Layers,
+  agents: Bot,
+  notifications: Bell,
+  connections: Plug,
+  status: Activity,
+};
+
 /**
  * 设置页内嵌「用量」组合外壳（复用 `RedesignSettingsNav` + 右侧 `--paper` 纸面）：
  * - 容器宽 `>= 960px`：左侧渲染完整 `272px` `RedesignSettingsNav`（选中「用量」），右侧独占全高 `--paper` 纸面；
- * - 容器宽 `< 960px`（含 `720px` 窄屏）：左侧导航平滑退让为顶部紧凑分区选择器，右侧用量页独占全部宽度且零横向溢出。
+ * - 容器宽 `< 960px`（含 `720px` 窄屏）：左侧导航平滑退让为顶部紧凑分区选择器（含 macOS 红绿灯避让区与动态分区图标，并接入 `useNativeBrowserOcclusion` 避让原生浏览器视口），右侧用量页独占全部宽度且零横向溢出。
  */
 export function SettingsUsageShell({
   activeTab: controlledActiveTab,
@@ -43,8 +87,13 @@ export function SettingsUsageShell({
   style,
 }: SettingsUsageShellProps) {
   const { pick } = useRedesignI18n();
+  const hasMacTrafficLights = useMacTrafficLightInset(simulateMacTrafficLights);
   const [uncontrolledTab, setUncontrolledTab] =
     useState<RedesignSettingsTabId>(defaultActiveTab);
+  const [compactMenuOpen, setCompactMenuOpen] = useState(false);
+
+  // 对称维护 Electron 原生 WebContentsView 遮罩避让计数
+  useNativeBrowserOcclusion(compactMenuOpen);
 
   const activeTab = controlledActiveTab ?? uncontrolledTab;
 
@@ -70,6 +119,7 @@ export function SettingsUsageShell({
     return REDESIGN_SETTINGS_GROUPS[1]?.items[0];
   }, [activeTab]);
 
+  const ActiveSectionIcon = SETTINGS_SECTION_ICONS[activeTab];
   const settingsLabel = pick({ zh: '设置', en: 'Settings' });
   const activeSectionLabel = pick(
     activeSection?.label ?? { zh: '用量', en: 'Usage' },
@@ -97,12 +147,16 @@ export function SettingsUsageShell({
           />
         </div>
 
-        {/* 窄屏顶部紧凑分区选择器（< 960px 显示，兼容 720px 桌面最小宽度） */}
+        {/* 窄屏顶部紧凑分区选择器（< 960px 显示，兼容 macOS 76px 红绿灯安全区与 720px 桌面最小宽度） */}
         <div
           data-testid="settings-usage-compact-nav"
-          className="flex h-[44px] shrink-0 items-center justify-between gap-2 px-3 @[960px]/settings-shell:hidden"
+          data-mac-traffic-lights={hasMacTrafficLights ? 'true' : 'false'}
+          className={cn(
+            'app-drag-region flex h-[44px] shrink-0 items-center justify-between gap-2 pr-3 @[960px]/settings-shell:hidden',
+            hasMacTrafficLights ? 'pl-[76px]' : 'pl-3',
+          )}
         >
-          <div className="flex min-w-0 items-center gap-1.5">
+          <div className="app-no-drag flex min-w-0 items-center gap-1.5">
             <button
               type="button"
               data-testid="settings-usage-compact-back"
@@ -120,15 +174,19 @@ export function SettingsUsageShell({
               /
             </span>
 
-            <DropdownMenu>
+            <DropdownMenu
+              open={compactMenuOpen}
+              onOpenChange={setCompactMenuOpen}
+            >
               <DropdownMenuTrigger asChild>
                 <button
                   type="button"
                   data-testid="settings-usage-compact-section-trigger"
+                  data-active-section={activeTab}
                   aria-label={`${pick({ zh: '切换设置分区', en: 'Switch settings section' })}: ${activeSectionLabel}`}
                   className="ello-press-subtle inline-flex h-[28px] max-w-[180px] items-center gap-1.5 rounded-[7px] bg-paper px-2.5 text-[12px] font-medium text-foreground shadow-[var(--paper-lift)] transition-colors duration-[120ms] hover:bg-popover"
                 >
-                  <BarChart3
+                  <ActiveSectionIcon
                     aria-hidden="true"
                     className="size-3.5 shrink-0 text-muted-foreground"
                   />
@@ -146,23 +204,32 @@ export function SettingsUsageShell({
                     <DropdownMenuLabel className="text-[11px] font-medium text-muted-foreground">
                       {pick(group.label)}
                     </DropdownMenuLabel>
-                    {group.items.map((item) => (
-                      <DropdownMenuItem
-                        key={item.id}
-                        onSelect={() => {
-                          handleSelectTab(item.id);
-                        }}
-                        className="justify-between text-[12px]"
-                      >
-                        <span>{pick(item.label)}</span>
-                        {activeTab === item.id ? (
-                          <Check
-                            aria-hidden="true"
-                            className="size-3.5 text-primary"
-                          />
-                        ) : null}
-                      </DropdownMenuItem>
-                    ))}
+                    {group.items.map((item) => {
+                      const ItemIcon = SETTINGS_SECTION_ICONS[item.id];
+                      return (
+                        <DropdownMenuItem
+                          key={item.id}
+                          onSelect={() => {
+                            handleSelectTab(item.id);
+                          }}
+                          className="justify-between gap-2 text-[12px]"
+                        >
+                          <span className="flex min-w-0 items-center gap-2">
+                            <ItemIcon
+                              aria-hidden="true"
+                              className="size-3.5 shrink-0 text-muted-foreground"
+                            />
+                            <span className="truncate">{pick(item.label)}</span>
+                          </span>
+                          {activeTab === item.id ? (
+                            <Check
+                              aria-hidden="true"
+                              className="size-3.5 shrink-0 text-primary"
+                            />
+                          ) : null}
+                        </DropdownMenuItem>
+                      );
+                    })}
                   </DropdownMenuGroup>
                 ))}
               </DropdownMenuContent>

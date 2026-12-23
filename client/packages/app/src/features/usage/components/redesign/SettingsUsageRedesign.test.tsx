@@ -23,6 +23,7 @@ import { SettingsUsageShell } from './SettingsUsageShell';
 
 import { RedesignLocaleContext } from '@/components/layouts/redesign';
 import type { HarnessId } from '@/lib/api';
+import { getOverlaysState, resetOverlaysState } from '@/store/overlays';
 import { getPrefsActions } from '@/store/prefs';
 
 const CJK_RE = /[\u4e00-\u9fff]/;
@@ -267,10 +268,12 @@ function InteractiveTestHarness() {
 describe('SettingsUsageRedesign (jsdom component tests)', () => {
   beforeEach(() => {
     getPrefsActions().setLocale('zh-CN');
+    resetOverlaysState();
   });
 
   afterEach(() => {
     cleanup();
+    resetOverlaysState();
     getPrefsActions().setLocale('zh-CN');
   });
 
@@ -329,7 +332,12 @@ describe('SettingsUsageRedesign (jsdom component tests)', () => {
     expect(dayToggle).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByText('2026-12-23')).toBeInTheDocument();
 
-    // 44 周热力图格支持悬停与聚焦读数
+    // 44 周热力图星期纵轴独立固定在横向滚动容器之外，支持悬停读数
+    const heatmapWeekdays = screen.getByTestId(
+      'settings-usage-heatmap-weekdays',
+    );
+    const heatmapScroll = screen.getByTestId('settings-usage-heatmap-scroll');
+    expect(heatmapScroll.contains(heatmapWeekdays)).toBe(false);
     const heatmap = screen.getByRole('grid', { name: '活跃度' });
     const cells = within(heatmap).getAllByRole('gridcell');
     expect(cells).toHaveLength(14);
@@ -341,6 +349,13 @@ describe('SettingsUsageRedesign (jsdom component tests)', () => {
     expect(
       screen.getByTestId('settings-usage-heatmap-readout'),
     ).toHaveTextContent('2026-12-11');
+
+    // 明细表容器具备 max-h-[280px] 纵向滚动边界防按日视图撑爆右侧卡片
+    const tableScroll = screen.getByTestId(
+      'settings-usage-breakdown-table-scroll',
+    );
+    expect(tableScroll.className).toContain('max-h-[280px]');
+    expect(tableScroll.className).toContain('overflow-y-auto');
 
     // 并发与订阅限额渲染正确且零 raw unit 泄露
     const limitsCard = screen.getByTestId('settings-usage-limits-card');
@@ -429,20 +444,125 @@ describe('SettingsUsageRedesign (jsdom component tests)', () => {
     );
     expect(screen.getByTestId('settings-usage-loading')).toBeInTheDocument();
 
-    // 3. 报错重试态
+    // 3. 报错重试态：页头隐藏旧会话数（仅保留时间窗）且按钮为简短「重试」
     rerender(
       <SettingsUsageRedesign
-        report={createEmptySettingsUsageReport('30d')}
+        report={buildTestReport('30d')}
         bots={TEST_BOTS}
         error="GET /v1/usage returned 503"
         onRetry={onRetry}
       />,
     );
+    expect(screen.getByTestId('settings-usage-subtitle')).toHaveTextContent(
+      '最近 30 天',
+    );
+    expect(screen.getByTestId('settings-usage-subtitle')).not.toHaveTextContent(
+      '48',
+    );
     expect(screen.getByRole('alert')).toHaveTextContent(
       'GET /v1/usage returned 503',
     );
-    await user.click(screen.getByTestId('settings-usage-retry'));
+    const retryBtn = screen.getByTestId('settings-usage-retry');
+    expect(retryBtn).toHaveTextContent('重试');
+    await user.click(retryBtn);
     expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it('maintains symmetric useNativeBrowserOcclusion counts across all three dropdowns on open, close, and unmount', async () => {
+    const user = userEvent.setup();
+    const report = buildTestReport('30d');
+
+    // 1. Bot 筛选与引擎筛选 DropdownMenu
+    const first = render(
+      <SettingsUsageRedesign report={report} bots={TEST_BOTS} />,
+    );
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+
+    await user.click(screen.getByTestId('settings-usage-bot-filter'));
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
+    await user.keyboard('{Escape}');
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+
+    await user.click(screen.getByTestId('settings-usage-harness-filter'));
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
+    // 打开状态下卸载组件必须对称归零
+    first.unmount();
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+
+    // 2. SettingsUsageShell 窄屏分区 DropdownMenu + macOS 红绿灯安全区与动态图标
+    const second = render(
+      <SettingsUsageShell
+        simulateMacTrafficLights
+        usageProps={{ report, bots: TEST_BOTS }}
+      />,
+    );
+    const compactNav = screen.getByTestId('settings-usage-compact-nav');
+    expect(compactNav).toHaveAttribute('data-mac-traffic-lights', 'true');
+    expect(compactNav.className).toContain('app-drag-region');
+    expect(compactNav.className).toContain('pl-[76px]');
+
+    const sectionTrigger = screen.getByTestId(
+      'settings-usage-compact-section-trigger',
+    );
+    expect(sectionTrigger).toHaveAttribute('data-active-section', 'usage');
+    await user.click(sectionTrigger);
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
+    await user.click(await screen.findByRole('menuitem', { name: '通用' }));
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+    expect(
+      screen.getByTestId('settings-usage-compact-section-trigger'),
+    ).toHaveAttribute('data-active-section', 'general');
+
+    // 再次打开并在打开态卸载，遮挡计数必须归零
+    await user.click(
+      screen.getByTestId('settings-usage-compact-section-trigger'),
+    );
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
+    second.unmount();
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+  });
+
+  it('sanitizes dirty NaN/Infinity/negative report fields and displays — when cache denominator is 0', () => {
+    const dirtyReport: SettingsUsageReport = {
+      ...buildTestReport('30d'),
+      totalSessions: Number.NaN,
+      totalRuns: -5,
+      netSpendUsd: Number.POSITIVE_INFINITY,
+      cacheSavingsUsd: Number.NaN,
+      tokens: {
+        input: 0,
+        output: 1200,
+        cacheRead: 0,
+        cacheWrite: 0,
+        total: 1200,
+      },
+      providers: [
+        {
+          harness: 'claude',
+          sessions: Number.NaN,
+          runs: -1,
+          costUsd: Number.NaN,
+          costShare: Number.POSITIVE_INFINITY,
+          tokens: 1200,
+          tokenShare: Number.NaN,
+        },
+      ],
+    };
+
+    const { container } = render(
+      <SettingsUsageRedesign report={dirtyReport} bots={TEST_BOTS} />,
+    );
+    expect(container.textContent).not.toContain('NaN');
+    expect(container.textContent).not.toContain('Infinity');
+    expect(screen.getByTestId('settings-usage-kpi-cost')).toHaveTextContent(
+      '$0.00',
+    );
+    expect(screen.getByTestId('settings-usage-kpi-sessions')).toHaveTextContent(
+      '0',
+    );
+    expect(screen.getByTestId('settings-usage-kpi-cache')).toHaveTextContent(
+      '—',
+    );
   });
 
   it('renders SettingsUsageShell with RedesignSettingsNav and zero leaked Chinese under English locale', async () => {

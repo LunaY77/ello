@@ -6,6 +6,7 @@ import {
   formatShare,
   formatTokenCount,
   formatUsd,
+  sanitizeNonNegativeInt,
   settingsUsageHarnessColor,
 } from './settings-usage-helpers';
 import type {
@@ -104,10 +105,9 @@ export function SettingsUsageProviderMixCard({
                 metric === 'cost' ? prov.costShare : prov.tokenShare;
               const widthPct = computeBarWidthPercent(share, 2);
               const accent = settingsUsageHarnessColor(prov.harness);
+              const safeSessions = sanitizeNonNegativeInt(prov.sessions);
               const sessionsCompact =
-                locale === 'en'
-                  ? `${prov.sessions} sess`
-                  : `${prov.sessions} 次`;
+                locale === 'en' ? `${safeSessions} sess` : `${safeSessions} 次`;
               return (
                 <div key={prov.harness} className="flex min-w-0 flex-col gap-1">
                   <div className="flex items-center justify-between gap-2 text-[12px]">

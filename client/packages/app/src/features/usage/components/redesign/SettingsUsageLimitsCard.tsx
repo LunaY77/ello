@@ -1,4 +1,5 @@
 import {
+  formatLimitWindowLabel,
   formatTokenCount,
   limitToneBarCssVar,
   resolveLimitTone,
@@ -25,7 +26,7 @@ export interface SettingsUsageLimitsCardProps {
 export function SettingsUsageLimitsCard({
   limits,
 }: SettingsUsageLimitsCardProps) {
-  const { t, pick } = useRedesignI18n();
+  const { locale, t, pick } = useRedesignI18n();
   const cardTitle = pick({ zh: '并发与订阅限额', en: 'Concurrency & limits' });
 
   return (
@@ -67,8 +68,12 @@ export function SettingsUsageLimitsCard({
                 ? pick({ zh: '全局并发上限', en: 'Global concurrency limit' })
                 : pick(HARNESS_UI_META[item.harness].label);
 
-            const showWindowLabel =
-              item.harness !== null && item.windowLabel.trim().length > 0;
+            const formattedWindowLabel = formatLimitWindowLabel(
+              item,
+              titleText,
+              locale,
+            );
+            const showWindowLabel = formattedWindowLabel.length > 0;
 
             const resetText =
               isConcurrentRuns && (!item.resetsIn || item.resetsIn === '—')
@@ -89,7 +94,7 @@ export function SettingsUsageLimitsCard({
               : `${formatTokenCount(item.used)} / ${formatTokenCount(item.limit)}${localizedUnit ? ` ${localizedUnit}` : ''}`;
 
             const ariaBarLabel = showWindowLabel
-              ? `${titleText} ${item.windowLabel}`
+              ? `${titleText} ${formattedWindowLabel}`
               : titleText;
 
             return (
@@ -105,7 +110,7 @@ export function SettingsUsageLimitsCard({
                     </span>
                     {showWindowLabel ? (
                       <span className="ml-1 text-[11px] text-muted-foreground">
-                        {item.windowLabel}
+                        {formattedWindowLabel}
                       </span>
                     ) : null}
                   </div>

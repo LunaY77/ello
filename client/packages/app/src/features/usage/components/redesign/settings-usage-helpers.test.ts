@@ -11,12 +11,17 @@ import {
   computeCacheHitRate,
   computeSafeShare,
   computeTokenMixSegments,
+  computeTrendHitZones,
   createEmptySettingsUsageReport,
   filterSettingsUsageReport,
   findPeakDayIndex,
   formatAxisDateLabel,
   formatCacheHitRate,
+  formatLimitWindowLabel,
   formatReadableDayLabel,
+  formatShare,
+  formatTokenCount,
+  formatUsd,
   formatWindowButtonLabel,
   formatWindowSummaryLabel,
   hasActiveSettingsUsageFilters,
@@ -44,7 +49,7 @@ describe('settings-usage-helpers (pure Node logic)', () => {
     expect(formatWindowSummaryLabel('24h', 'en')).toBe('Past 24 hours');
   });
 
-  it('defends against NaN, Infinity, negative numbers, and nullish values', () => {
+  it('defends against NaN, Infinity, negative numbers, and nullish values in sanitizers and formatters', () => {
     expect(sanitizeFiniteNumber(Number.NaN, 7)).toBe(7);
     expect(sanitizeFiniteNumber(Number.POSITIVE_INFINITY, 3)).toBe(3);
     expect(sanitizeFiniteNumber(Number.NEGATIVE_INFINITY, 0)).toBe(0);
@@ -53,19 +58,39 @@ describe('settings-usage-helpers (pure Node logic)', () => {
     expect(sanitizeNonNegativeNumber(Number.NaN)).toBe(0);
     expect(sanitizeNonNegativeInt(12.6)).toBe(13);
     expect(sanitizeNonNegativeInt(-9.9)).toBe(0);
+
+    // 包装版格式化函数严禁输出 $NaN / InfinityB / NaN% / 负数
+    expect(formatUsd(Number.NaN)).toBe('$0.00');
+    expect(formatUsd(Number.POSITIVE_INFINITY)).toBe('$0.00');
+    expect(formatUsd(-12.34)).toBe('$0.00');
+    expect(formatUsd(undefined)).toBe('$0.00');
+    expect(formatTokenCount(Number.NaN)).toBe('0');
+    expect(formatTokenCount(Number.POSITIVE_INFINITY)).toBe('0');
+    expect(formatTokenCount(-999)).toBe('0');
+    expect(formatTokenCount(null)).toBe('0');
+    expect(formatShare(Number.NaN)).toBe('0.0%');
+    expect(formatShare(Number.POSITIVE_INFINITY)).toBe('0.0%');
+    expect(formatShare(-0.5)).toBe('0.0%');
+    expect(formatShare(1.8)).toBe('100.0%');
   });
 
-  it('computes cache hit rate safely including 0 denominator and extreme values', () => {
-    // 0 分母安全归 0%
+  it('computes cache hit rate safely: returns — for 0 denominator, omits .0 on integers, preserves 1 decimal otherwise', () => {
+    // 0 分母诚实返回 '—'（Spec §3.1）
     expect(computeCacheHitRate(0, 0, 0)).toEqual({
       ratio: 0,
       percent: 0,
       hasDenominator: false,
     });
-    expect(formatCacheHitRate(0, 0, 0)).toBe('0%');
+    expect(formatCacheHitRate(0, 0, 0)).toBe('—');
     expect(formatCacheHitRate(Number.NaN, Number.POSITIVE_INFINITY, -5)).toBe(
-      '0%',
+      '—',
     );
+
+    // 非零分母且 0 命中 -> '0%'
+    expect(formatCacheHitRate(1000, 0, 0)).toBe('0%');
+
+    // 整数百分比省略 '.0'
+    expect(formatCacheHitRate(500, 500, 0)).toBe('50%');
 
     // 标准场景：28.6M / (9.6M + 28.6M + 1.85M) = 71.41% -> 71.4%
     const normal = computeCacheHitRate(9_600_000, 28_600_000, 1_850_000);
@@ -217,6 +242,84 @@ describe('settings-usage-helpers (pure Node logic)', () => {
     expect(formatAxisDateLabel('2026-12-18')).toBe('DEC 18');
     expect(formatReadableDayLabel('2026-12-18', 'zh-CN')).toBe('12月18日');
     expect(formatReadableDayLabel('2026-12-18', 'en')).toBe('Dec 18');
+
+    // 钳制悬停命中列区间：1 / 2(24h) / 7(7d) / 30(30d) / 90(90d) 点均严格落于 [padLeft, plotRight]
+    const padLeft = 44;
+    const plotRight = 480;
+    for (const count of [1, 2, 7, 30, 90]) {
+      const stepX = count > 1 ? (plotRight - padLeft) / (count - 1) : 0;
+      const zones = computeTrendHitZones(count, padLeft, plotRight, stepX);
+      expect(zones).toHaveLength(count);
+      for (const zone of zones) {
+        expect(zone.x).toBeGreaterThanOrEqual(padLeft - 1e-6);
+        expect(zone.x + zone.width).toBeLessThanOrEqual(plotRight + 1e-6);
+        expect(zone.width).toBeGreaterThan(0);
+      }
+    }
+
+    // daily 非空但 providers 为空时，仍须绘制单条总趋势线，不能只剩空坐标轴
+    const aggregateOnlyGeo = buildTrendChartGeometry(
+      [
+        ...singleDay,
+        {
+          date: '2026-12-24',
+          label: 'DEC 24',
+          sessions: 3,
+          runs: 9,
+          costUsd: 2.5,
+          cacheSavingsUsd: 0.7,
+          tokens: 340_000,
+          costByHarness: {},
+          tokensByHarness: {},
+        },
+      ],
+      [],
+      'cost',
+    );
+    expect(aggregateOnlyGeo.series).toHaveLength(1);
+    expect(aggregateOnlyGeo.series[0]?.id).toBe('total');
+    expect(aggregateOnlyGeo.series[0]?.linePath).toContain('C ');
+    expect(aggregateOnlyGeo.series[0]?.areaPath).toContain('Z');
+    expect(aggregateOnlyGeo.hitZones).toHaveLength(2);
+    expect(
+      (aggregateOnlyGeo.hitZones[1]?.x ?? 0) +
+        (aggregateOnlyGeo.hitZones[1]?.width ?? 0),
+    ).toBeLessThanOrEqual(480);
+  });
+
+  it('localizes single-engine concurrent_runs and strips duplicate provider prefixes in limit window labels', () => {
+    expect(
+      formatLimitWindowLabel(
+        { harness: null, windowLabel: 'Concurrency', unit: 'concurrent_runs' },
+        '全局并发上限',
+        'zh-CN',
+      ),
+    ).toBe('');
+    expect(
+      formatLimitWindowLabel(
+        {
+          harness: 'claude',
+          windowLabel: 'Claude Code Concurrency',
+          unit: 'concurrent_runs',
+        },
+        'Claude Code',
+        'zh-CN',
+      ),
+    ).toBe('并发上限');
+    expect(
+      formatLimitWindowLabel(
+        { harness: 'claude', windowLabel: '5h Window', unit: 'quota_percent' },
+        'Claude Code',
+        'zh-CN',
+      ),
+    ).toBe('5 小时窗口');
+    expect(
+      formatLimitWindowLabel(
+        { harness: 'claude', windowLabel: '5h Window', unit: 'quota_percent' },
+        'Claude Code',
+        'en',
+      ),
+    ).toBe('5h window');
   });
 
   it('adapts real GET /v1/usage payload preserving run_count, by_model, by_bot, and limits', () => {
@@ -397,13 +500,17 @@ describe('settings-usage-helpers (pure Node logic)', () => {
     expect(adapted.limits[0]?.usedPercent).toBe(33);
     expect(isSettingsUsageReportEmpty(adapted)).toBe(false);
 
-    // 按引擎过滤：仅保留 codex，并重新归一化占比
+    // 按引擎过滤：仅保留 codex，重新归一化占比，且 KPI 费用严格等于明细真实费用（杜绝按 token 比例重乘偏差）
     const codexOnly = filterSettingsUsageReport(adapted, {
       harnessFilter: 'codex',
     });
     expect(codexOnly.providers).toHaveLength(1);
     expect(codexOnly.providers[0]?.harness).toBe('codex');
     expect(codexOnly.providers[0]?.costShare).toBeCloseTo(1, 5);
+    expect(codexOnly.netSpendUsd).toBe(1.45);
+    expect(codexOnly.netSpendUsd).toBe(codexOnly.providers[0]?.costUsd);
+    expect(codexOnly.totalSessions).toBe(4);
+    expect(codexOnly.totalRuns).toBe(24);
     expect(codexOnly.byModel.map((m) => m.model)).toEqual(['gpt-5.3-codex']);
 
     // 按不存在的引擎过滤 -> 安全归空报告且保留全局并发限额
@@ -413,13 +520,17 @@ describe('settings-usage-helpers (pure Node logic)', () => {
     expect(isSettingsUsageReportEmpty(noMatch)).toBe(true);
     expect(noMatch.limits).toHaveLength(1);
 
-    // 按 Bot 过滤
+    // 按单 Bot 过滤：KPI 费用、会话数、运行数与 Token 严格等于目标 Bot 真实明细
     const bot1Only = filterSettingsUsageReport(adapted, {
       botFilter: 'bot-1',
     });
     expect(bot1Only.byBot).toHaveLength(1);
     expect(bot1Only.byBot[0]?.botId).toBe('bot-1');
-    expect(bot1Only.netSpendUsd).toBeLessThan(adapted.netSpendUsd);
+    expect(bot1Only.netSpendUsd).toBe(4.1);
+    expect(bot1Only.netSpendUsd).toBe(bot1Only.byBot[0]?.costUsd);
+    expect(bot1Only.totalSessions).toBe(7);
+    expect(bot1Only.totalRuns).toBe(50);
+    expect(bot1Only.tokens.total).toBe(670_000);
 
     expect(
       hasActiveSettingsUsageFilters({

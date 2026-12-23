@@ -7,6 +7,7 @@ import {
   formatTokenCount,
   formatUsd,
   sanitizeBotDisplayName,
+  sanitizeNonNegativeInt,
   settingsUsageBotRankFill,
   settingsUsageHarnessColor,
 } from './settings-usage-helpers';
@@ -153,23 +154,29 @@ export function SettingsUsageBreakdownRow({
             {pick({ zh: '暂无按日明细数据', en: 'No daily breakdown data' })}
           </p>
         ) : (
-          <div className="min-w-0 overflow-x-auto">
+          <div
+            tabIndex={0}
+            data-testid="settings-usage-breakdown-table-scroll"
+            className="max-h-[280px] min-w-0 overflow-x-auto overflow-y-auto overscroll-contain focus-visible:rounded-[6px] focus-visible:outline-2 focus-visible:outline-ring"
+          >
             <table className="w-full table-fixed border-collapse text-left text-[12px]">
-              <thead>
-                <tr className="border-b border-[var(--usage-inset-border)] text-[11px] text-muted-foreground">
-                  <th className="w-[24px] pr-1.5 pb-[7px] font-medium">#</th>
-                  <th className="pr-2 pb-[7px] font-medium">
+              <thead className="sticky top-0 z-10 bg-paper-inset">
+                <tr className="text-[11px] text-muted-foreground">
+                  <th className="w-[24px] bg-paper-inset pr-1.5 pb-[7px] font-medium shadow-[inset_0_-1px_0_var(--usage-inset-border)]">
+                    #
+                  </th>
+                  <th className="bg-paper-inset pr-2 pb-[7px] font-medium shadow-[inset_0_-1px_0_var(--usage-inset-border)]">
                     {activeTab === 'model'
                       ? t('usage.colModel')
                       : t('usage.colDay')}
                   </th>
-                  <th className="w-[74px] pb-[7px] pl-2 text-right font-medium">
+                  <th className="w-[74px] bg-paper-inset pb-[7px] pl-2 text-right font-medium shadow-[inset_0_-1px_0_var(--usage-inset-border)]">
                     {pick({ zh: '参考费用', en: 'Est. cost' })}
                   </th>
-                  <th className="w-[54px] pb-[7px] pl-2 text-right font-medium">
+                  <th className="w-[54px] bg-paper-inset pb-[7px] pl-2 text-right font-medium shadow-[inset_0_-1px_0_var(--usage-inset-border)]">
                     {t('usage.colShare')}
                   </th>
-                  <th className="w-[62px] pb-[7px] pl-2 text-right font-medium">
+                  <th className="w-[62px] bg-paper-inset pb-[7px] pl-2 text-right font-medium shadow-[inset_0_-1px_0_var(--usage-inset-border)]">
                     {t('usage.colTokens')}
                   </th>
                 </tr>
@@ -308,14 +315,16 @@ export function SettingsUsageBreakdownRow({
                 ? computeSafeShare(bot.costUsd, netSpendUsd)
                 : computeSafeShare(bot.totalTokens, totalTokens);
               const widthPct = computeBarWidthPercent(share, 3);
+              const safeRuns = sanitizeNonNegativeInt(bot.runs);
+              const safeSessions = sanitizeNonNegativeInt(bot.sessions);
               const activityCountLabel =
-                bot.runs > 0
+                safeRuns > 0
                   ? locale === 'en'
-                    ? `${bot.runs} runs`
-                    : `${bot.runs} 次运行`
+                    ? `${safeRuns} runs`
+                    : `${safeRuns} 次运行`
                   : locale === 'en'
-                    ? `${bot.sessions} sess`
-                    : `${bot.sessions} 次`;
+                    ? `${safeSessions} sess`
+                    : `${safeSessions} 次`;
 
               return (
                 <div
