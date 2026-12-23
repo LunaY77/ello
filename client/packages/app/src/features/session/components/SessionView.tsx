@@ -3,13 +3,11 @@ import { ArrowRightLeft, Plus } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
-import { childRuns } from '../model/child';
 import { ownerHistory } from '../model/history';
 import { resolveSessionContext } from '../model/session-meta';
 import { buildSteps, type Step } from '../model/steps';
 import { useTranscript } from '../model/use-transcript';
 
-import { ChildHeader } from './ChildHeader';
 import { Composer } from './composer/Composer';
 import {
   LiveDelegationPill,
@@ -18,7 +16,6 @@ import {
 } from './delegation';
 import { EmptySessionOwnerPicker } from './EmptySessionOwnerPicker';
 import { SessionFrame, TranscriptSkeleton } from './SessionFrame';
-import { PlainHeader, SessionHeader } from './SessionHeader';
 import { MemoryTidyReceipt } from './transcript/MemoryTidyReceipt';
 import { ReplyQuoteBar } from './transcript/ReplyQuoteBar';
 import {
@@ -215,10 +212,6 @@ function SessionPane({
   const stepsResult = useMemo(
     () => buildSteps(transcript.records),
     [transcript.records],
-  );
-  const runs = useMemo(
-    () => (child ? childRuns(stepsResult.steps) : null),
-    [child, stepsResult.steps],
   );
   const ctx = useMemo(
     () =>
@@ -1045,13 +1038,7 @@ function SessionPane({
 
   if (transcript.status === 'missing') {
     return (
-      <SessionFrame
-        header={
-          isSplitPane ? null : (
-            <PlainHeader title={pick({ zh: '会话', en: 'Conversation' })} />
-          )
-        }
-      >
+      <SessionFrame>
         <div className="flex flex-1 flex-col items-center justify-center gap-3 text-sm">
           <p className="text-muted-foreground">
             {pick({ zh: '没有这个会话', en: 'Conversation not found' })}
@@ -1069,24 +1056,11 @@ function SessionPane({
       </SessionFrame>
     );
   }
-  const header = isSplitPane ? null : session ? (
-    child ? (
-      <ChildHeader
-        session={session}
-        startedAt={runs?.startedAt ?? null}
-        endedAt={runs?.endedAt ?? null}
-      />
-    ) : (
-      <SessionHeader session={session} />
-    )
-  ) : (
-    <PlainHeader title={pick({ zh: '会话', en: 'Conversation' })} />
-  );
   const banner = isSplitPane ? null : <ConnectionBanner />;
 
   if (transcript.status !== 'ready') {
     return (
-      <SessionFrame header={header} banner={banner}>
+      <SessionFrame banner={banner}>
         {transcript.status === 'error' && transcript.error ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-3 text-sm">
             <p role="alert" className="text-destructive">
@@ -1222,7 +1196,7 @@ function SessionPane({
     : 0;
 
   return (
-    <SessionFrame header={header} banner={banner}>
+    <SessionFrame banner={banner}>
       {rewindReceipt && (
         <RewindRestoreBanner
           receipt={rewindReceipt}

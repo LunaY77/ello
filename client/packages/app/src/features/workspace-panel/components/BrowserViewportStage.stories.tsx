@@ -43,7 +43,7 @@ function StageStoryHost({
 }
 
 const meta: Meta<typeof StageStoryHost> = {
-  title: 'Features/WorkspacePanel/BrowserViewportStage',
+  title: 'WorkspacePanel/BrowserViewportStage',
   component: StageStoryHost,
   parameters: { layout: 'centered' },
 };

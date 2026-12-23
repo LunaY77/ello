@@ -11,7 +11,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { LiveBotConfigView } from './LiveBotConfigView';
 
-import { RedesignLocaleContext } from '@/components/layouts/redesign';
+import { ChromeLocaleContext } from '@/components/layouts/chrome';
 import { getPrefsActions } from '@/store/prefs';
 import { FakeBackend, SEED_BOT_IDS } from '@/testing/fake-backend';
 import {
@@ -665,12 +665,12 @@ describe('LiveBotConfigView (real Go API contract wiring)', () => {
 
     const { shell } = createInstrumentedShell(backend);
     const { container } = renderWithProviders(
-      <RedesignLocaleContext.Provider value="en">
+      <ChromeLocaleContext.Provider value="en">
         <LiveBotConfigView
           botId={SEED_BOT_IDS.devLead}
           defaultSection="general"
         />
-      </RedesignLocaleContext.Provider>,
+      </ChromeLocaleContext.Provider>,
       { shell },
     );
 

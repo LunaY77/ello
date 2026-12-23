@@ -44,9 +44,9 @@ test('Three-level zoom routes, per-session split workbench, cross-Bot isolation,
   // Level 1 (/): All Bots canvas renders by default
   await expect(page.getByTestId('all-bots-canvas')).toBeVisible();
 
-  // 1. Open Dev Lead Home session -> minimal single-pane workbench with Bot identity button and protected session leaf
+  // 1. Open Dev Lead Home session -> minimal single-pane workbench with Bot breadcrumb and protected session leaf
   await openBotHomeSession(page, 'Dev Lead');
-  const botHomeBtn = page.getByTestId('workbench-bot-home-btn');
+  const botHomeBtn = page.getByTestId('chrome-zoom-bot-sessions');
   await expect(botHomeBtn).toBeVisible();
   await expect(botHomeBtn).toContainText('Dev Lead');
   await expect(page.getByTestId('split-workbench-canvas')).toBeVisible();
@@ -66,7 +66,7 @@ test('Three-level zoom routes, per-session split workbench, cross-Bot isolation,
 
   // Switch to another Bot (Researcher) -> isolated space has 0 terminal/browser tabs from Dev Lead
   await openBotHomeSession(page, 'Researcher');
-  await expect(page.getByTestId('workbench-bot-home-btn')).toContainText(
+  await expect(page.getByTestId('chrome-zoom-bot-sessions')).toContainText(
     'Researcher',
   );
   await expect(page.locator('[data-tab-kind="terminal"]')).toHaveCount(0);
@@ -100,7 +100,7 @@ test('Three-level zoom routes, per-session split workbench, cross-Bot isolation,
   await expect(page.getByTestId('split-pane-g-2')).toHaveCount(0);
 
   // 4. Zoom up from session workbench to /b/:botId (Single Bot Overview) with 3 tabs & ?tab= sync
-  await page.getByTestId('workbench-bot-home-btn').click();
+  await page.getByTestId('chrome-zoom-bot-sessions').click();
   const overview = page.getByTestId('bot-overview-page');
   await expect(overview).toBeVisible();
   await expect(overview.getByTestId('bot-overview-tab-chats')).toBeVisible();
@@ -147,11 +147,11 @@ test('Per-session split regression: switching bots and sessions never leaks tool
   await page.setViewportSize({ width: 1440, height: 900 });
   await connectToShell(page, server.url, server.token);
 
-  const nav = page.getByRole('navigation', { name: 'Bots' });
+  const botsSection = page.getByTestId('chrome-bots-section');
 
   // 1. Open Bot A (Dev Lead) Home session and open Terminal in right split pane
   await openBotHomeSession(page, 'Dev Lead');
-  await expect(page.getByTestId('workbench-bot-home-btn')).toBeVisible();
+  await expect(page.getByTestId('chrome-zoom-bot-sessions')).toBeVisible();
   await page.getByTestId('workbench-open-terminal').click();
 
   const secPane = page.getByTestId('split-pane-g-2');
@@ -160,7 +160,7 @@ test('Per-session split regression: switching bots and sessions never leaks tool
 
   // 2. Switch to Bot B (Researcher) Home session -> then switch back to Bot A Home
   await openBotHomeSession(page, 'Researcher');
-  await expect(page.getByTestId('workbench-bot-home-btn')).toContainText(
+  await expect(page.getByTestId('chrome-zoom-bot-sessions')).toContainText(
     'Researcher',
   );
   await expect(page.getByTestId('split-pane-g-2')).toHaveCount(0);
@@ -178,20 +178,24 @@ test('Per-session split regression: switching bots and sessions never leaks tool
   //    re-entering Home restores Home's terminal, and clicking sidebar session restores historical chat cleanly
   await openBotHistoryChat(page, 'Dev Lead', 'AgentCatalog 权限审查');
   await expect(page.getByTestId('split-pane-g-2')).toHaveCount(0);
-  await expect(
-    page.getByTestId('workbench-active-session-title'),
-  ).toContainText('AgentCatalog 权限审查');
+  await expect(page.getByTestId('chrome-zoom-session-title')).toContainText(
+    'AgentCatalog 权限审查',
+  );
 
   await openBotHomeSession(page, 'Dev Lead');
   await expect(
     page.getByTestId('split-pane-g-2').locator('[data-tab-kind="terminal"]'),
   ).toHaveCount(1);
 
-  await nav.getByRole('link', { name: 'AgentCatalog 权限审查' }).click();
+  await botsSection
+    .locator('[data-testid^="chrome-bot-session-"]')
+    .filter({ hasText: 'AgentCatalog 权限审查' })
+    .first()
+    .click();
   await expect(page.getByTestId('split-pane-g-2')).toHaveCount(0);
-  await expect(
-    page.getByTestId('workbench-active-session-title'),
-  ).toContainText('AgentCatalog 权限审查');
+  await expect(page.getByTestId('chrome-zoom-session-title')).toContainText(
+    'AgentCatalog 权限审查',
+  );
 
   expect(failures).toEqual([]);
 });
@@ -206,25 +210,30 @@ test('left sidebar & Bot Overview: opening a historical chat from Bot Overview s
   await page.setViewportSize({ width: 1440, height: 900 });
   await connectToShell(page, server.url, server.token);
 
-  const nav = page.getByRole('navigation', { name: 'Bots' });
+  const botsSection = page.getByTestId('chrome-bots-section');
 
-  // Inactive historical chat stays in Bot Overview initially (not cluttering left sidebar as an open session link)
+  // Inactive historical chat stays in Bot Overview initially (not cluttering left sidebar as an open session row)
   await openBotOverview(page, 'Dev Lead');
   await expect(
-    nav.getByRole('link', { name: 'AgentCatalog 权限审查' }),
+    botsSection
+      .locator('[data-testid^="chrome-bot-session-"]')
+      .filter({ hasText: 'AgentCatalog 权限审查' }),
   ).toHaveCount(0);
 
-  // Open historical chat from Bot Overview -> immediately appears in left sidebar and active workbench header
+  // Open historical chat from Bot Overview -> immediately appears in left sidebar and TopBar breadcrumb
   await openBotHistoryChat(page, 'Dev Lead', 'AgentCatalog 权限审查');
   await expect(
-    nav.getByRole('link', { name: 'AgentCatalog 权限审查' }),
+    botsSection
+      .locator('[data-testid^="chrome-bot-session-"]')
+      .filter({ hasText: 'AgentCatalog 权限审查' })
+      .first(),
   ).toBeVisible();
-  await expect(
-    page.getByTestId('workbench-active-session-title'),
-  ).toContainText('AgentCatalog 权限审查');
+  await expect(page.getByTestId('chrome-zoom-session-title')).toContainText(
+    'AgentCatalog 权限审查',
+  );
 
   // Zooming up to Bot Overview still lists the historical chat
-  await page.getByTestId('workbench-bot-home-btn').click();
+  await page.getByTestId('chrome-zoom-bot-sessions').click();
   await expect(
     page
       .getByTestId('bot-overview-page')

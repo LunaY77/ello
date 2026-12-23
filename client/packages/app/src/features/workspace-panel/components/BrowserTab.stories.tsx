@@ -99,7 +99,7 @@ const SAMPLE_DEV_SERVERS = [
 ] as const;
 
 const meta: Meta<typeof BrowserTabStoryHost> = {
-  title: 'Features/WorkspacePanel/BrowserTab',
+  title: 'WorkspacePanel/BrowserTab',
   component: BrowserTabStoryHost,
   parameters: { layout: 'centered' },
 };

@@ -142,22 +142,25 @@ describe('Shell status page (StatusSection)', () => {
 });
 
 describe('SettingsPage full-page framework', () => {
-  it('opens on the requested tab, switches tabs cleanly, and introduces zero nested <main> landmarks', async () => {
+  it('opens on the requested tab, switches tabs cleanly including embedded Usage, and introduces zero nested <main> landmarks', async () => {
     const user = userEvent.setup();
     getOverlaysActions().setSettingsTab('agents');
     render(<SettingsPage viewportWidthOverride={1280} />);
     expect(
-      await screen.findByRole('tab', { name: 'Bots 与技能', selected: true }),
-    ).toBeInTheDocument();
+      await screen.findByTestId('chrome-settings-item-agents'),
+    ).toHaveAttribute('aria-current', 'page');
     expect(document.querySelectorAll('main')).toHaveLength(0);
-    await user.click(screen.getByRole('tab', { name: '模型配置' }));
+    await user.click(screen.getByTestId('chrome-settings-item-models'));
     expect(getOverlaysState().settingsTab).toBe('models');
     expect(
       await screen.findByText(
         '由控制面按 Harness 动态探测的可用模型目录与能力矩阵。',
       ),
     ).toBeInTheDocument();
-    await user.click(screen.getByRole('tab', { name: '服务状态' }));
+    await user.click(screen.getByTestId('chrome-settings-item-usage'));
+    expect(getOverlaysState().settingsTab).toBe('usage');
+    expect(await screen.findByTestId('usage-section')).toBeInTheDocument();
+    await user.click(screen.getByTestId('chrome-settings-item-status'));
     expect(await screen.findByText('一切正常')).toBeInTheDocument();
   });
 });
@@ -460,7 +463,7 @@ describe('SettingsPage (C29 + C30)', () => {
       'narrow',
     );
     expect(screen.getByTestId('settings-narrow-bar')).toBeInTheDocument();
-    expect(screen.queryByTestId('settings-sidebar')).toBeNull();
+    expect(screen.queryByTestId('chrome-settings-nav')).toBeNull();
 
     const searchInput = screen.getByRole('searchbox', { name: '搜索设置' });
     await user.type(searchInput, 'zzzz-not-found-xyz');
@@ -530,7 +533,7 @@ describe('SettingsPage (C29 + C30)', () => {
       shell: createTestShell(backend),
     });
 
-    await user.click(screen.getByRole('tab', { name: '快捷键' }));
+    await user.click(screen.getByTestId('chrome-settings-item-shortcuts'));
     expect(
       await screen.findByText(
         isMac() ? '当前为 ⌘Enter 发送模式' : '当前为 Ctrl+Enter 发送模式',
@@ -538,7 +541,7 @@ describe('SettingsPage (C29 + C30)', () => {
     ).toBeInTheDocument();
     expect(screen.getAllByText('新会话')).toHaveLength(1);
 
-    await user.click(screen.getByRole('tab', { name: '联网搜索' }));
+    await user.click(screen.getByTestId('chrome-settings-item-search'));
     expect(
       await screen.findByText('Google Gemini Grounding'),
     ).toBeInTheDocument();
@@ -548,7 +551,7 @@ describe('SettingsPage (C29 + C30)', () => {
       2,
     );
 
-    await user.click(screen.getByRole('tab', { name: '引擎管理' }));
+    await user.click(screen.getByTestId('chrome-settings-item-engines'));
     expect(await screen.findByText('Claude Code')).toBeInTheDocument();
     const probeBtn = await screen.findByRole('button', {
       name: /探测|检查更新/,

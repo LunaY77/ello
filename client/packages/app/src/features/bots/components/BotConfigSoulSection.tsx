@@ -15,7 +15,7 @@ import {
 import type { BotConfigDocMode } from './bot-config-types';
 import { BotConfigMarkdownView } from './BotConfigMarkdownView';
 
-import { useRedesignI18n } from '@/components/layouts/redesign';
+import { useChromeI18n } from '@/components/layouts/chrome';
 import { cn } from '@/utils/cn';
 
 export interface BotConfigSoulSectionProps {
@@ -37,7 +37,7 @@ export function BotConfigSoulSection({
   onSave,
   onLineCountChange,
 }: BotConfigSoulSectionProps) {
-  const { pick } = useRedesignI18n();
+  const { pick } = useChromeI18n();
   const uid = useId();
   const anchorPrefix = `soul-${uid.replace(/[^a-zA-Z0-9_-]/g, '')}`;
 

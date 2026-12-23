@@ -29,7 +29,7 @@ import { BotConfigMemorySection } from './BotConfigMemorySection';
 import { BotConfigSoulSection } from './BotConfigSoulSection';
 import { BotConfigView } from './BotConfigView';
 
-import { RedesignLocaleContext } from '@/components/layouts/redesign';
+import { ChromeLocaleContext } from '@/components/layouts/chrome';
 import type { Locale } from '@/lib/i18n';
 import { getOverlaysState } from '@/store/overlays';
 import { getPrefsActions } from '@/store/prefs';
@@ -68,7 +68,7 @@ function ControlledBotConfigHarness({
   );
 
   return (
-    <RedesignLocaleContext.Provider value={locale}>
+    <ChromeLocaleContext.Provider value={locale}>
       <BotConfigView
         profile={profile}
         folders={STORY_FOLDERS}
@@ -116,7 +116,7 @@ function ControlledBotConfigHarness({
         }}
         onDeleteBot={onDeleteBot}
       />
-    </RedesignLocaleContext.Provider>
+    </ChromeLocaleContext.Provider>
   );
 }
 
@@ -457,13 +457,13 @@ describe('BotConfigView (jsdom component tests)', () => {
   it('P1-1: prevents SOUL.md draft rollback on async/omitted save, auto-clears dirty on revert, and guards Cmd+S', () => {
     const onSave = vi.fn();
     render(
-      <RedesignLocaleContext.Provider value="zh-CN">
+      <ChromeLocaleContext.Provider value="zh-CN">
         <BotConfigSoulSection
           content="# 初始正文"
           initialMode="source"
           onSave={onSave}
         />
-      </RedesignLocaleContext.Provider>,
+      </ChromeLocaleContext.Provider>,
     );
 
     const textarea = screen.getByTestId<HTMLTextAreaElement>(
@@ -497,7 +497,7 @@ describe('BotConfigView (jsdom component tests)', () => {
   it('P1-1: saves topic notes explicitly on Save button / Cmd+S instead of on every keystroke', () => {
     const onSaveTopicNote = vi.fn();
     render(
-      <RedesignLocaleContext.Provider value="zh-CN">
+      <ChromeLocaleContext.Provider value="zh-CN">
         <BotConfigMemorySection
           facts={STORY_MEMORY_FACTS}
           topicNotes={STORY_TOPIC_NOTES}
@@ -505,7 +505,7 @@ describe('BotConfigView (jsdom component tests)', () => {
           initialTab="topics"
           onSaveTopicNote={onSaveTopicNote}
         />
-      </RedesignLocaleContext.Provider>,
+      </ChromeLocaleContext.Provider>,
     );
 
     fireEvent.click(screen.getByTestId('topic-mode-edit'));
@@ -576,7 +576,7 @@ describe('BotConfigView (jsdom component tests)', () => {
 
     try {
       render(
-        <RedesignLocaleContext.Provider value="zh-CN">
+        <ChromeLocaleContext.Provider value="zh-CN">
           <BotConfigView
             profile={{
               ...createStoryDefaultProfile('zh-CN'),
@@ -594,7 +594,7 @@ describe('BotConfigView (jsdom component tests)', () => {
             projectMemories={STORY_PROJECT_MEMORIES}
             defaultSection="engine"
           />
-        </RedesignLocaleContext.Provider>,
+        </ChromeLocaleContext.Provider>,
       );
 
       // 1. Harness 交错输入下，打开弹层高亮应定位到分组后顺序中的 agy（索引 1 而非原数组索引 2）
@@ -681,14 +681,14 @@ describe('BotConfigView (jsdom component tests)', () => {
     vi.useFakeTimers();
     try {
       const { rerender } = render(
-        <RedesignLocaleContext.Provider value="zh-CN">
+        <ChromeLocaleContext.Provider value="zh-CN">
           <BotConfigMemorySection
             facts={STORY_MEMORY_FACTS}
             topicNotes={STORY_TOPIC_NOTES}
             projectMemories={STORY_PROJECT_MEMORIES}
             initialTab="index"
           />
-        </RedesignLocaleContext.Provider>,
+        </ChromeLocaleContext.Provider>,
       );
 
       // 1. 6s 后自动清理撤销条
@@ -710,14 +710,14 @@ describe('BotConfigView (jsdom component tests)', () => {
       fireEvent.click(screen.getByTestId('memory-forget-m03'));
       expect(screen.getByTestId('memory-undo-bar')).toBeInTheDocument();
       rerender(
-        <RedesignLocaleContext.Provider value="zh-CN">
+        <ChromeLocaleContext.Provider value="zh-CN">
           <BotConfigMemorySection
             facts={STORY_MEMORY_FACTS.slice(0, 5)}
             topicNotes={STORY_TOPIC_NOTES}
             projectMemories={STORY_PROJECT_MEMORIES}
             initialTab="index"
           />
-        </RedesignLocaleContext.Provider>,
+        </ChromeLocaleContext.Provider>,
       );
       expect(screen.queryByTestId('memory-undo-bar')).not.toBeInTheDocument();
     } finally {
@@ -774,7 +774,7 @@ describe('BotConfigView (jsdom component tests)', () => {
     );
 
     const { rerender } = render(
-      <RedesignLocaleContext.Provider value="zh-CN">
+      <ChromeLocaleContext.Provider value="zh-CN">
         <BotConfigView
           profile={botA}
           folders={STORY_FOLDERS}
@@ -798,7 +798,7 @@ describe('BotConfigView (jsdom component tests)', () => {
           defaultSection="general"
           onUpdateProfile={onUpdateProfile}
         />
-      </RedesignLocaleContext.Provider>,
+      </ChromeLocaleContext.Provider>,
     );
 
     // P2-3: 异步写操作未完成前和失败时绝不同步误闪「已保存」
@@ -862,7 +862,7 @@ describe('BotConfigView (jsdom component tests)', () => {
     expect(screen.getByTestId('soul-dirty-dot')).toBeInTheDocument();
 
     rerender(
-      <RedesignLocaleContext.Provider value="zh-CN">
+      <ChromeLocaleContext.Provider value="zh-CN">
         <BotConfigView
           profile={botB}
           folders={STORY_FOLDERS}
@@ -887,7 +887,7 @@ describe('BotConfigView (jsdom component tests)', () => {
           initialSoulMode="source"
           onUpdateProfile={onUpdateProfile}
         />
-      </RedesignLocaleContext.Provider>,
+      </ChromeLocaleContext.Provider>,
     );
 
     expect(
@@ -904,7 +904,7 @@ describe('BotConfigView (jsdom component tests)', () => {
     expect(screen.getByTestId('topic-dirty-dot')).toBeInTheDocument();
 
     rerender(
-      <RedesignLocaleContext.Provider value="zh-CN">
+      <ChromeLocaleContext.Provider value="zh-CN">
         <BotConfigView
           profile={botA}
           folders={STORY_FOLDERS}
@@ -928,7 +928,7 @@ describe('BotConfigView (jsdom component tests)', () => {
           defaultSection="general"
           onUpdateProfile={onUpdateProfile}
         />
-      </RedesignLocaleContext.Provider>,
+      </ChromeLocaleContext.Provider>,
     );
 
     expect(screen.getByTestId('memory-topics-panel')).toHaveTextContent(

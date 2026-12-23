@@ -66,7 +66,7 @@ function BrowserToolbarStoryHost({
 }
 
 const meta: Meta<typeof BrowserToolbarStoryHost> = {
-  title: 'Features/WorkspacePanel/BrowserToolbar',
+  title: 'WorkspacePanel/BrowserToolbar',
   component: BrowserToolbarStoryHost,
   parameters: { layout: 'centered' },
 };

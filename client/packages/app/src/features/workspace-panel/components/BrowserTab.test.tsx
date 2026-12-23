@@ -1734,4 +1734,111 @@ describe('BrowserTab', () => {
       screen.queryByTestId('browser-freeze-frame'),
     ).not.toBeInTheDocument();
   });
+
+  it('captures Electron freeze frame before hiding WebContentsView on occlusion and cancels stale captures on restore', async () => {
+    const { bridge } = installMockElectronBridge();
+    let resolveCapture:
+      | ((
+          value: { dataUrl: string; width: number; height: number } | null,
+        ) => void)
+      | null = null;
+    const captureBrowserFreezeFrame = vi.fn<
+      NonNullable<ElloDesktopBridge['captureBrowserFreezeFrame']>
+    >(
+      () =>
+        new Promise((resolve) => {
+          resolveCapture = resolve;
+        }),
+    );
+    bridge.captureBrowserFreezeFrame = captureBrowserFreezeFrame;
+
+    renderWithProviders(
+      <ControlledBrowserTab
+        sessionId="s1"
+        browserTabId="btab_freeze_live"
+        initialUrl="http://localhost:5173"
+      />,
+    );
+
+    await waitFor(() => {
+      expect(bridge.createBrowserTab).toHaveBeenCalledTimes(1);
+    });
+    await waitFor(() => {
+      expect(bridge.setBrowserTabBounds).toHaveBeenLastCalledWith(
+        'btab_freeze_live',
+        expect.objectContaining({ visible: true }),
+      );
+    });
+
+    // 1. 遮挡开始（如侧栏 hover-peek / 全局一叠 / 弹窗）：先触发冻结帧 IPC，在截图完成前保持原生视图未被提前隐藏
+    act(() => {
+      getOverlaysActions().pushNativeBrowserOcclusion();
+    });
+    await waitFor(() => {
+      expect(captureBrowserFreezeFrame).toHaveBeenCalledWith(
+        'btab_freeze_live',
+      );
+    });
+    expect(bridge.setBrowserTabBounds).toHaveBeenLastCalledWith(
+      'btab_freeze_live',
+      expect.objectContaining({ visible: true }),
+    );
+
+    // 2. 冻结帧返回：渲染静态冻结帧图并随后隐藏原生 WebContentsView
+    act(() => {
+      resolveCapture?.({
+        dataUrl: SAMPLE_PNG_DATA_URL,
+        width: 520,
+        height: 640,
+      });
+    });
+    expect(await screen.findByTestId('browser-freeze-frame')).toHaveAttribute(
+      'src',
+      SAMPLE_PNG_DATA_URL,
+    );
+    await waitFor(() => {
+      expect(bridge.setBrowserTabBounds).toHaveBeenLastCalledWith(
+        'btab_freeze_live',
+        expect.objectContaining({ visible: false }),
+      );
+    });
+
+    // 3. 解除遮挡：同步恢复原生 WebContentsView 并移除静态冻结帧
+    act(() => {
+      getOverlaysActions().popNativeBrowserOcclusion();
+    });
+    await waitFor(() => {
+      expect(bridge.setBrowserTabBounds).toHaveBeenLastCalledWith(
+        'btab_freeze_live',
+        expect.objectContaining({ visible: true }),
+      );
+    });
+    expect(screen.queryByTestId('browser-freeze-frame')).toBeNull();
+
+    // 4. 在途捕获未返回前就解除遮挡：迟到的捕获结果必须被忽略，绝不把已恢复的原生视图误隐藏
+    resolveCapture = null;
+    act(() => {
+      getOverlaysActions().pushNativeBrowserOcclusion();
+    });
+    await waitFor(() => {
+      expect(captureBrowserFreezeFrame).toHaveBeenCalledTimes(2);
+    });
+    act(() => {
+      getOverlaysActions().popNativeBrowserOcclusion();
+    });
+    act(() => {
+      resolveCapture?.({
+        dataUrl: SAMPLE_PNG_DATA_URL,
+        width: 520,
+        height: 640,
+      });
+    });
+    await waitFor(() => {
+      expect(bridge.setBrowserTabBounds).toHaveBeenLastCalledWith(
+        'btab_freeze_live',
+        expect.objectContaining({ visible: true }),
+      );
+    });
+    expect(screen.queryByTestId('browser-freeze-frame')).toBeNull();
+  });
 });

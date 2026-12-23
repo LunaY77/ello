@@ -52,7 +52,7 @@ export interface BotAttentionBucket {
   oldestWaitingAt: string | null;
 }
 
-/** 统一待办聚合结果（供 `AppRail`、`Sidebar`、`CommandPaletteDialog`、Dock 角标及未来 `Deck` 共享）。 */
+/** 统一待办聚合结果（供 `LiveAppSidebar`、`CommandPaletteDialog`、Dock 角标及全局 `Deck` 共享）。 */
 export interface AttentionSummary {
   /** 排序去重后的完整待办列表（按 `waiting_since ?? created_at` 升序，等最久排最前）。 */
   items: readonly AttentionItem[];
@@ -384,7 +384,7 @@ export const attentionQueryKeys = {
  * 全站唯一待办聚合 Hook：
  * - 完整分页拉取 `GET /v1/items?status=needs_you` 与 `GET /v1/inbox?state=pending`（消除旧 50 条截断）；
  * - 按 `item_id` 严格去重，并严格按 `waiting_since ?? created_at` 升序排列；
- * - 供 `Root.tsx`（`AppRail` + Dock 角标）、`Sidebar.tsx`、`CommandPaletteDialog.tsx` 共享同一份 TanStack Query 缓存。
+ * - 供 `Root.tsx`（`LiveAppSidebar` + Dock 角标）、`CommandPaletteDialog.tsx` 与全局 `Deck` 共享同一份 TanStack Query 缓存。
  */
 export function useAttention(enabled = true): UseAttentionResult {
   const shell = useShell();

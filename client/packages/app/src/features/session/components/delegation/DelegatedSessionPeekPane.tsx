@@ -33,7 +33,7 @@ import type {
 } from './live-delegation-types';
 
 import { BotAvatar } from '@/components/bot-avatar';
-import { useRedesignI18n } from '@/components/layouts/redesign';
+import { useChromeI18n } from '@/components/layouts/chrome';
 import { cn } from '@/utils/cn';
 
 function PeekStatusBadge({
@@ -43,7 +43,7 @@ function PeekStatusBadge({
   status: DelegationStatus;
   elapsedText: string;
 }) {
-  const { pick } = useRedesignI18n();
+  const { pick } = useChromeI18n();
 
   if (status === 'running') {
     return (
@@ -129,7 +129,7 @@ export function DelegatedSessionPeekPane({
   stopping = false,
   className,
 }: DelegatedSessionPeekPaneProps) {
-  const { pick } = useRedesignI18n();
+  const { pick } = useChromeI18n();
   const [expandedBriefIds, setExpandedBriefIds] = useState<Set<string>>(
     () => new Set(),
   );

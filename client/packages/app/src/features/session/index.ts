@@ -23,12 +23,17 @@ export {
   NewSessionView,
   type NewSessionViewProps,
 } from './components/NewSessionView';
-export { SessionHeader } from './components/SessionHeader';
 export { SessionView } from './components/SessionView';
 export {
   resolveDefaultSessionWorkspace,
+  resolveSessionContext,
   type DefaultSessionWorkspace,
 } from './model/session-meta';
+export {
+  getTranscriptState,
+  useTranscriptStore,
+  type ProcessNoiseLevel,
+} from './components/transcript/transcript-state';
 export { Markdown } from './components/transcript/Markdown';
 export {
   buildSideChatMergeSummary,

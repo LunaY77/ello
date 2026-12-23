@@ -106,7 +106,7 @@ function PromptContextTabStoryHost({
 }
 
 const meta: Meta<typeof PromptContextTabStoryHost> = {
-  title: 'Features/WorkspacePanel/PromptContextTab',
+  title: 'WorkspacePanel/PromptContextTab',
   component: PromptContextTabStoryHost,
   parameters: { layout: 'centered' },
 };

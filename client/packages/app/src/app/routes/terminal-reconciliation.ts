@@ -1,4 +1,5 @@
-import type { BackgroundProcessItem } from '@/components/layouts';
+import type { BackgroundProcessItem } from './SessionTopBarActions';
+
 import type { Bot, ListeningPort, TerminalSnapshot, Worktree } from '@/lib/api';
 import type { BotSpaceLayout, SpacePaneKey, SpaceTab } from '@/store/workbench';
 

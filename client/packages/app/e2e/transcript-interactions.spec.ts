@@ -4,6 +4,7 @@ import {
   connectToShell,
   openBotHistoryChat,
   openBotHomeSession,
+  switchLocaleViaSettings,
 } from './connect-helper';
 import {
   DEFAULT_WORKSPACE_FILES,
@@ -166,15 +167,15 @@ test('frameless 3-level trace, 3-tier noise filter, turn rail, Reply quote bar, 
   await bashRow.click();
   await expect(log.getByText(/42 passed in 2\.94s/).last()).toBeVisible();
 
-  // 2. 3-tier process noise toggle (Show all / Hide successful / Zen)
-  await page.getByTestId('noise-level-trigger').click();
-  await page.getByRole('radio', { name: /隐藏成功步骤/ }).click();
+  // 2. 3-tier process noise toggle (Show all / Hide successful / Zen) inside TopBar session menu
+  await page.getByTestId('chrome-session-menu-trigger').click();
+  await page.getByTestId('noise-level-option-hide_successful').click();
   await expect(log.getByTestId('process-trace-hidden-note')).toBeVisible();
-  await page.getByTestId('noise-level-trigger').click();
-  await page.getByRole('radio', { name: /专注模式/ }).click();
+  await page.getByTestId('chrome-session-menu-trigger').click();
+  await page.getByTestId('noise-level-option-zen').click();
   await expect(log.getByTestId('process-trace')).toBeHidden();
-  await page.getByTestId('noise-level-trigger').click();
-  await page.getByRole('radio', { name: /显示全部/ }).click();
+  await page.getByTestId('chrome-session-menu-trigger').click();
+  await page.getByTestId('noise-level-option-show_all').click();
   await expect(log.getByTestId('process-trace')).toBeVisible();
 
   // 3. Minimal vertical turn quick-jump rail stays hidden on single-turn sessions (>= 2 turns)
@@ -413,14 +414,16 @@ test('Bot Home Chat Tidied memory audit & Undo, Hand off dialog (3 strategies), 
   await auditModal.getByRole('button', { name: '关闭', exact: true }).click();
   await expect(receipt).toContainText('已撤回上次记忆整理');
 
-  // Switch to project session: Continue in terminal + Hand off dialog (3 strategies)
+  // Switch to project session: Continue in terminal + Hand off dialog (3 strategies) via TopBar session menu
   await openBotHistoryChat(page, 'Dev Lead', 'AgentCatalog 权限审查');
+  await page.getByTestId('chrome-session-menu-trigger').click();
   const termBtn = page.getByTestId('continue-in-terminal-btn');
   await expect(termBtn).toBeVisible();
   await termBtn.click();
   await expect(page.getByTestId('terminal-microbar')).toBeVisible();
   await expect(page.locator('.xterm').first()).toBeVisible();
 
+  await page.getByTestId('chrome-session-menu-trigger').click();
   await page.getByTestId('handoff-trigger').click();
   const handoffModal = page.getByRole('dialog');
   await expect(handoffModal).toBeVisible();
@@ -505,31 +508,32 @@ test('narrow 1024x720 3-pane header non-overlap, TurnRail gutter separation, mod
   ).toBeVisible();
   await server.waitForSessionIdle(seeded.aclSessionId ?? '');
 
-  // Verify 1024x720 3-pane header non-overlap before opening narrow side-question overlay
-  const header = page.getByRole('main').locator('header').first();
-  const titleHeading = header.getByRole('heading', { level: 1 });
-  const ownerPill = header.getByTestId('session-owner-pill');
-  const noiseTrigger = header.getByTestId('noise-level-trigger');
-  const handoffTrigger = header.getByTestId('handoff-trigger');
+  // Verify 1024x720 TopBar breadcrumb and session actions non-overlap before opening narrow side-question overlay
+  const topbar = page.getByTestId('chrome-topbar');
+  const botCrumb = topbar.getByTestId('chrome-zoom-bot-sessions');
+  const sessionTitleCrumb = topbar.getByTestId('chrome-zoom-session-title');
+  const sessionMenuTrigger = topbar.getByTestId('chrome-session-menu-trigger');
+  const splitToggle = topbar.getByTestId('space-split-toggle');
 
-  const [titleBox, ownerBox, noiseBox, handoffBox] = await Promise.all([
-    titleHeading.boundingBox(),
-    ownerPill.boundingBox(),
-    noiseTrigger.boundingBox(),
-    handoffTrigger.boundingBox(),
+  const [botBox, titleBox, menuBox, splitBox] = await Promise.all([
+    botCrumb.boundingBox(),
+    sessionTitleCrumb.boundingBox(),
+    sessionMenuTrigger.boundingBox(),
+    splitToggle.boundingBox(),
   ]);
 
+  expect(botBox).not.toBeNull();
   expect(titleBox).not.toBeNull();
-  expect(ownerBox).not.toBeNull();
-  expect(noiseBox).not.toBeNull();
-  expect(handoffBox).not.toBeNull();
-  expect(titleBox?.width ?? 0).toBeGreaterThan(40);
-  expect((ownerBox?.x ?? 0) + (ownerBox?.width ?? 0)).toBeLessThanOrEqual(
-    (noiseBox?.x ?? 0) + 1,
+  expect(menuBox).not.toBeNull();
+  expect(splitBox).not.toBeNull();
+  expect(titleBox?.width ?? 0).toBeGreaterThan(32);
+  expect((botBox?.x ?? 0) + (botBox?.width ?? 0)).toBeLessThanOrEqual(
+    (titleBox?.x ?? 0) + 24,
   );
-  expect((handoffBox?.x ?? 0) + (handoffBox?.width ?? 0)).toBeLessThanOrEqual(
-    1024,
+  expect((menuBox?.x ?? 0) + (menuBox?.width ?? 0)).toBeLessThanOrEqual(
+    (splitBox?.x ?? 0) + 1,
   );
+  expect((splitBox?.x ?? 0) + (splitBox?.width ?? 0)).toBeLessThanOrEqual(1024);
 
   // Open btw side question at 1024x720 -> SideQuestionPane renders cleanly without clipping
   await page.getByRole('button', { name: '从此回复分支' }).first().click();
@@ -563,9 +567,7 @@ test('narrow 1024x720 3-pane header non-overlap, TurnRail gutter separation, mod
   );
 
   // Switch locale to EN and verify ProcessTimeline & MemoryTidy audit modal have zero Chinese leakage and zero horizontal overflow
-  await page.getByTestId('rail-account').click();
-  await page.getByRole('radio', { name: 'EN', exact: true }).click();
-  await page.keyboard.press('Escape');
+  await switchLocaleViaSettings(page, 'en');
   const log = page.getByRole('log', { name: 'Transcript' });
   await log
     .getByTestId('process-trace')

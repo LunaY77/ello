@@ -141,38 +141,50 @@ test('bottom-left AGY grouped quota popover & Settings -> Engines Google sign-in
 
   await connectToShell(page, server.url, server.token);
 
-  // 1. Bottom-left 24px StatusBar renders Antigravity grouped quota chip
-  const chip = page.getByTestId('agy-quota-chip');
-  await expect(chip).toBeVisible();
-  await expect(chip).toContainText('Gemini');
-  await expect(chip).toContainText('22%');
+  // 1. Sidebar footer quota slot renders LiveProviderQuota with Antigravity summary
+  const quotaTrigger = page.getByTestId('provider-quota-trigger-expanded');
+  await expect(quotaTrigger).toBeVisible();
+  await expect(quotaTrigger).toContainText('Antigravity');
 
-  // 2. Click chip -> upward popover opens with grouped 6px health bars & Used/Remaining toggle
-  await chip.click();
-  const popover = page.getByTestId('agy-quota-popover');
+  // 2. Click quota trigger -> popover opens with grouped health bars & Remaining/Used toggle
+  await quotaTrigger.click();
+  const popover = page.getByTestId('provider-quota-popover');
   await expect(popover).toBeVisible();
-  await expect(popover).toContainText('Antigravity 额度');
-  await expect(popover.getByTestId('agy-bucket-pct-gemini-weekly')).toHaveText(
-    '22%',
+  await expect(popover.getByTestId('provider-section-agy')).toBeVisible();
+  await expect(popover.getByTestId('quota-pct-agy-gemini-weekly')).toHaveText(
+    '78%',
   );
 
-  // Toggle to Remaining -> 78%
-  await popover.getByTestId('agy-quota-mode-remaining').click();
-  await expect(popover.getByTestId('agy-bucket-pct-gemini-weekly')).toHaveText(
+  // Toggle to Used -> 22%, then back to Remaining -> 78%
+  await popover.getByTestId('provider-quota-mode-used').click();
+  await expect(popover.getByTestId('quota-pct-agy-gemini-weekly')).toHaveText(
+    '22%',
+  );
+  await popover.getByTestId('provider-quota-mode-remaining').click();
+  await expect(popover.getByTestId('quota-pct-agy-gemini-weekly')).toHaveText(
     '78%',
   );
 
   // Manual refresh inside popover
-  await popover.getByTestId('agy-quota-refresh-btn').click();
+  await popover.getByTestId('provider-quota-refresh-all').click();
   await expect(popover).toBeVisible();
 
-  // 3. Footer shortcut -> jump straight to Settings -> Engines
-  await popover.getByTestId('agy-quota-open-engines').click();
+  // 3. Footer shortcut "Usage" -> jumps directly to embedded /settings/usage
+  await popover.getByTestId('provider-quota-open-usage').click();
+  await expect(page.getByTestId('settings-page')).toBeVisible();
+  await expect(page.getByTestId('usage-section')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('settings-page')).toBeHidden();
+
+  // 4. Footer shortcut "Manage providers" -> jumps straight to Settings -> Engines
+  await quotaTrigger.click();
+  await expect(popover).toBeVisible();
+  await popover.getByTestId('provider-quota-manage-providers').click();
   const agyRow = page.getByTestId('engine-row-agy');
   await expect(agyRow).toBeVisible();
   await expect(agyRow).toContainText('已登录');
 
-  // 4. Open inline Google sign-in card (Switch account) and complete verification
+  // 5. Open inline Google sign-in card (Switch account) and complete verification
   await agyRow.getByTestId('agy-engines-switch-btn').click();
   const signInCard = agyRow.getByTestId('agy-sign-in-card');
   await expect(signInCard).toBeVisible();

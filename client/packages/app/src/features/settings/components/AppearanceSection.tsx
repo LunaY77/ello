@@ -12,11 +12,13 @@ import {
 } from './SettingsParts';
 
 import { Button } from '@/components/ui/button';
+import { Switch } from '@/components/ui/switch';
 import { useI18n, type MessageKey } from '@/hooks/use-i18n';
 import { isDesktop } from '@/lib/platform';
 import {
   FONT_SIZE,
   type Theme,
+  useBotFloorPrefs,
   useFontSize,
   usePrefsActions,
   useTheme,
@@ -82,6 +84,8 @@ export function AppearanceSection() {
   const desktop = isDesktop();
   const theme = useTheme();
   const setTheme = usePrefsActions().setTheme;
+  const botFloor = useBotFloorPrefs();
+  const setBotFloorEnabled = usePrefsActions().setBotFloorEnabled;
   const fontSize = useFontSize();
   const setFontSize = usePrefsActions().setFontSize;
   const { query, sectionMatched } = useSettingsSearch();
@@ -141,6 +145,24 @@ export function AppearanceSection() {
             </div>
           </div>
         )}
+
+        <SettingsRow
+          title={pick({ zh: 'Bot 环境底色微光', en: 'Bot ambient floor tint' })}
+          searchText="bot floor tint ambient hue oklch 底色 微光 环境色"
+          control={
+            <Switch
+              aria-label={pick({
+                zh: 'Bot 环境底色微光',
+                en: 'Bot ambient floor tint',
+              })}
+              data-testid="appearance-bot-floor-switch"
+              checked={botFloor.enabled}
+              onCheckedChange={(checked) => {
+                setBotFloorEnabled(checked);
+              }}
+            />
+          }
+        />
       </SettingsGroup>
 
       <SettingsGroup

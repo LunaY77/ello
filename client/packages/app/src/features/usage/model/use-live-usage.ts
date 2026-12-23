@@ -16,7 +16,7 @@ import {
   mergeUsageBotOptions,
 } from './usage-mappers';
 
-import { useRedesignI18n } from '@/components/layouts/redesign';
+import { useChromeI18n } from '@/components/layouts/chrome';
 import {
   useBots,
   useConnection,
@@ -92,7 +92,7 @@ export function useLiveUsage(
     enabled = true,
   } = options;
 
-  const { locale, pick } = useRedesignI18n();
+  const { locale, pick } = useChromeI18n();
   const { boot } = useConnection();
   const session = boot.kind === 'ready' ? boot.session : null;
 

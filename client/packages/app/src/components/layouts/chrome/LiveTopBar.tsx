@@ -93,8 +93,8 @@ export interface LiveTopBarProps {
   /** 覆盖内置会话「⋯」菜单触发逻辑（若传入则由调用方管理菜单与遮罩）。 */
   onOpenSessionMenu?: () => void;
   sessionMenuOpen?: boolean;
-  /** 可选扩展会话菜单项（追加至内置会话「⋯」弹层顶部）。 */
-  sessionMenuItems?: ReactNode;
+  /** 可选扩展会话菜单项（追加至内置会话「⋯」弹层顶部，支持传入关闭弹层回调的渲染函数）。 */
+  sessionMenuItems?: ReactNode | ((ctx: { close: () => void }) => ReactNode);
   /** 可选右侧当前页操作区插槽（如分屏打开代码/终端/浏览器与动作按钮）。 */
   actionsSlot?: ReactNode;
   backgroundProcessCount?: number;
@@ -528,7 +528,13 @@ function LiveTopBarInner({
           aria-label={sessionMenuLabel}
           className="flex flex-col gap-0.5"
         >
-          {sessionMenuItems}
+          {typeof sessionMenuItems === 'function'
+            ? sessionMenuItems({
+                close: () => {
+                  setInternalSessionMenuOpen(false);
+                },
+              })
+            : sessionMenuItems}
           {projected.activeBot ? (
             <button
               type="button"

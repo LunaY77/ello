@@ -41,7 +41,7 @@ import { UsageProviderMixCard } from './UsageProviderMixCard';
 import { UsageTrendCard } from './UsageTrendCard';
 
 import { BotAvatar, HarnessIcon } from '@/components/bot-avatar';
-import { useRedesignI18n } from '@/components/layouts/redesign';
+import { useChromeI18n } from '@/components/layouts/chrome';
 import { Button } from '@/components/ui/button';
 import {
   DropdownMenu,
@@ -118,7 +118,7 @@ export function UsageSection({
   embeddedInShell = false,
   className,
 }: UsageSectionProps) {
-  const { locale, t, pick } = useRedesignI18n();
+  const { locale, t, pick } = useChromeI18n();
 
   const [uncontrolledWindow, setUncontrolledWindow] =
     useState<UsageSectionWindow>(defaultWindow);

@@ -61,7 +61,6 @@ export {
   UsageBreakdownTable,
   type UsageBreakdownTableProps,
 } from './components/UsageBreakdownTable';
-export { UsageDialog, type UsageDialogProps } from './components/UsageDialog';
 export {
   UsageHeatmap,
   type UsageHeatmapProps,

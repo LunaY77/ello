@@ -26,7 +26,7 @@ import type {
 } from './bot-config-types';
 import { BotConfigMarkdownView } from './BotConfigMarkdownView';
 
-import { useRedesignI18n } from '@/components/layouts/redesign';
+import { useChromeI18n } from '@/components/layouts/chrome';
 import type { LocalizedText } from '@/lib/i18n';
 import { cn } from '@/utils/cn';
 
@@ -84,7 +84,7 @@ export function BotConfigMemorySection({
   onDeleteTopicNote,
   onToggleTopicLock,
 }: BotConfigMemorySectionProps) {
-  const { pick } = useRedesignI18n();
+  const { pick } = useChromeI18n();
 
   const [activeTab, setActiveTab] = useState<BotConfigMemoryTab>(initialTab);
   const [query, setQuery] = useState('');

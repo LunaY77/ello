@@ -23,7 +23,7 @@ function BannerStoryHost({
 }
 
 const meta: Meta<typeof BannerStoryHost> = {
-  title: 'Features/WorkspacePanel/BrowserHandoffBanner',
+  title: 'WorkspacePanel/BrowserHandoffBanner',
   component: BannerStoryHost,
   parameters: { layout: 'centered' },
 };

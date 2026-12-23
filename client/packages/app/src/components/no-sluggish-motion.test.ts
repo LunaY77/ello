@@ -42,10 +42,9 @@ const sources: Record<string, string> = {
   ),
 };
 
-/** Owner 覆盖裁决 ① 明确授权保留 `500ms ease-in-out` 的抽屉/侧栏开合文件白名单。 */
+/** 抽屉开合 500ms ease-in-out 白名单。 */
 const OWNER_APPROVED_DRAWER_500MS_FILES = new Set([
   '/src/components/ui/sheet/Sheet.tsx',
-  '/src/components/layouts/AppShell.tsx',
 ]);
 
 function stripComments(source: string): string {

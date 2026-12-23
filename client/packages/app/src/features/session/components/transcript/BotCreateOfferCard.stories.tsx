@@ -106,7 +106,7 @@ function OfferCardStoryHarness({
 }
 
 const meta = {
-  title: 'Session/Transcript/BotCreateOfferCard',
+  title: 'Transcript/BotCreateOfferCard',
   component: OfferCardStoryHarness,
   parameters: { layout: 'fullscreen' },
 } satisfies Meta<typeof OfferCardStoryHarness>;

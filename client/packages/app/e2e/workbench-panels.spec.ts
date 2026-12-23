@@ -1,6 +1,10 @@
 import { expect, test, type Page } from '@playwright/test';
 
-import { connectToShell, openBotHistoryChat } from './connect-helper';
+import {
+  connectToShell,
+  openBotHistoryChat,
+  openBotOverview,
+} from './connect-helper';
 import {
   DEFAULT_WORKSPACE_FILES,
   seedStandardWorkspace,
@@ -52,57 +56,55 @@ test('pure Bot-First sidebar, ⌘K workspace actions, Hand to bot, and D6 delete
   await page.setViewportSize({ width: 1440, height: 900 });
   await connectToShell(page, server.url, server.token);
 
-  const nav = page.getByRole('navigation', { name: 'Bots' });
-  const botsSec = nav.getByRole('region', { name: 'Bots' });
+  const sidebar = page.getByTestId('chrome-sidebar');
+  const botsSec = page.getByTestId('chrome-bots-section');
 
   // Pure Bot-First sidebar: zero Projects tree and zero sidebar WorktreeRows
-  await expect(nav.getByText('项目', { exact: true })).toBeHidden();
+  await expect(sidebar.getByText('项目', { exact: true })).toBeHidden();
   await expect(
     botsSec.getByText('Connectors daemon', { exact: true }),
   ).toBeHidden();
   await expect(botsSec.locator('[data-slot="worktree-row"]')).toHaveCount(0);
 
-  // Open historical side chat via right-panel Chats -> appears under Bot in left sidebar
+  // Open historical side chat via Bot Overview -> appears under Bot in left sidebar
   await openBotHistoryChat(page, 'Dev Lead', 'wt-5-connectors');
-  const wt5Link = botsSec.getByRole('link', { name: 'wt-5-connectors' });
-  await expect(wt5Link).toBeVisible();
+  const wt5Btn = botsSec
+    .locator('[data-testid^="chrome-bot-session-"]')
+    .filter({ hasText: 'wt-5-connectors' })
+    .first();
+  await expect(wt5Btn).toBeVisible();
 
-  // Open 0ms ⌘K from top Search bar and verify Create Worktree… action is reachable
-  await nav.getByTestId('sidebar-search-trigger').click();
+  // Open 0ms ⌘K from top Search item and verify Create Worktree… action is reachable
+  await page.getByTestId('chrome-nav-search').click();
   const palette = page.getByRole('dialog', { name: '命令面板' });
   await expect(palette).toBeVisible();
   await expect(palette.getByText('新建工作树…')).toBeVisible();
   await palette.getByRole('combobox').press('Escape');
   await expect(palette).toBeHidden();
 
-  // Unified SessionHandoverDialog from a Bot-owned side chat session
-  await wt5Link.click({ button: 'right' });
-  await page.getByRole('menuitem', { name: '移交会话…' }).click();
+  // Unified SessionHandoverDialog from TopBar session menu
+  await page.getByTestId('chrome-session-menu-trigger').click();
+  await page.getByTestId('handoff-trigger').click();
   const handDialog = page.getByRole('dialog');
   await expect(handDialog.getByText(/原会话记录完整保留/)).toBeVisible();
   await handDialog.getByRole('radio', { name: /Researcher/ }).click();
   await handDialog.getByTestId('handover-confirm-btn').click();
   await expect(handDialog).toBeHidden();
 
-  // Bot context menu -> single-step hard delete modal (no half-baked archive option)
-  await botsSec.getByText('QA Watch').click({ button: 'right' });
-  const menu = page.getByRole('menu');
-  await expect(menu.getByRole('menuitem', { name: '恢复 Bot' })).toBeVisible();
-  await expect(
-    menu.getByRole('menuitemcheckbox', { name: '静音通知' }),
-  ).toBeVisible();
-  await menu.getByRole('menuitem', { name: '删除 Bot…' }).click();
+  // Bot Overview -> About tab -> single-step hard delete confirmation
+  await openBotOverview(page, 'QA Watch');
+  await page.getByTestId('bot-overview-tab-about').click();
+  await expect(page.getByTestId('bot-config-view')).toBeVisible();
+  await expect(page.getByTestId('general-paused-switch')).toBeVisible();
+  await page.getByTestId('open-delete-bot-btn').click();
 
-  const deleteDialog = page.getByRole('dialog');
+  const confirmBox = page.getByTestId('delete-bot-confirm-box');
+  await expect(confirmBox).toBeVisible();
   await expect(
-    deleteDialog.getByRole('button', { name: '确认停用归档' }),
+    confirmBox.getByRole('button', { name: '确认停用归档' }),
   ).toHaveCount(0);
-  await expect(
-    deleteDialog.getByRole('button', { name: '取消' }),
-  ).toBeFocused();
-  await expect(deleteDialog.getByLabel('资产移交目标 Bot')).toBeVisible();
-  await deleteDialog.getByRole('button', { name: '确认删除并移交' }).click();
-  await expect(deleteDialog).toBeHidden();
+  await confirmBox.getByTestId('confirm-delete-bot-btn').click();
+  await expect(page.getByTestId('all-bots-canvas')).toBeVisible();
   await expect(botsSec.getByText('QA Watch')).toBeHidden();
 
   expect(failures).toEqual([]);
@@ -137,7 +139,7 @@ test('Bot overview config, rg Contents search, split Terminal (⌘J), and Usage 
   await page.setViewportSize({ width: 1440, height: 900 });
   await connectToShell(page, server.url, server.token);
 
-  const nav = page.getByRole('navigation', { name: 'Bots' });
+  const sidebar = page.getByTestId('chrome-sidebar');
   await openBotHistoryChat(page, 'Dev Lead', 'AgentCatalog 权限审查');
 
   // Verify right inspector and standalone Diff tab do not appear
@@ -153,9 +155,9 @@ test('Bot overview config, rg Contents search, split Terminal (⌘J), and Usage 
   await searchInput.fill('PermissionMode');
   await expect(page.getByText(/处匹配/)).toBeVisible();
 
-  // Verify sidebar bottom dock does not render a Terminal button; open split Terminal tab via ⌘J / Ctrl+J
+  // Verify sidebar footer does not render a Terminal button; open split Terminal tab via ⌘J / Ctrl+J
   await expect(
-    nav.getByRole('button', { name: '终端', exact: true }),
+    sidebar.getByRole('button', { name: '终端', exact: true }),
   ).toHaveCount(0);
   const terminalShortcut = await resolvePrimaryShortcut(page, 'j');
   await page.keyboard.press(terminalShortcut);
@@ -205,32 +207,33 @@ test('Bot overview config, rg Contents search, split Terminal (⌘J), and Usage 
   await firstPane.getByRole('button', { name: 'Ctrl+C' }).click();
 
   // Zoom up to Bot overview and verify embedded Bot Config view
-  await page.getByTestId('workbench-bot-home-btn').click();
+  await page.getByTestId('chrome-zoom-bot-sessions').click();
   await expect(page.getByTestId('bot-overview-page')).toBeVisible();
   await page.getByTestId('bot-overview-tab-about').click();
   await expect(page.getByTestId('bot-config-view')).toBeVisible();
 
-  // Open Usage FinOps dialog via StatusBar quota chip -> T3 Code layout + real Go UsageReportResponse
+  // Open embedded Usage section via ⌘U / Ctrl+U -> Settings /settings/usage + real Go UsageReportResponse
   const todayUtc = new Date().toISOString().slice(0, 10);
-  await page.getByTestId('status-quota-chip').click();
-  const usageDialog = page.getByRole('dialog');
+  const usageShortcut = await resolvePrimaryShortcut(page, 'u');
+  await page.keyboard.press(usageShortcut);
+  const settingsPage = page.getByTestId('settings-page');
+  await expect(settingsPage).toBeVisible();
+  const usageSection = settingsPage.getByTestId('usage-section');
+  await expect(usageSection).toBeVisible();
   await expect(
-    usageDialog.getByRole('img', { name: '每日费用' }),
+    usageSection.getByTestId('usage-section-kpi-grid'),
   ).toBeVisible();
-  await expect(usageDialog.getByRole('grid', { name: '活跃度' })).toBeVisible();
+  await expect(usageSection.getByTestId('usage-trend-card')).toBeVisible();
+  await expect(usageSection.getByTestId('usage-heatmap-card')).toBeVisible();
+  await expect(usageSection.getByTestId('usage-limits-card')).toBeVisible();
+  await usageSection.getByTestId('usage-breakdown-day').click();
+  await expect(usageSection.getByText(todayUtc)).toBeVisible();
+  await usageSection.getByTestId('usage-trend-tokens').click();
   await expect(
-    usageDialog.getByText('缓存节省', { exact: true }),
+    usageSection.getByTestId('usage-limits-card').getByText('全局并发上限'),
   ).toBeVisible();
-  await usageDialog.getByRole('button', { name: '按日' }).click();
-  await expect(usageDialog.getByText(todayUtc)).toBeVisible();
-  await usageDialog.getByRole('tab', { name: 'Tokens' }).click();
-  await expect(
-    usageDialog.getByRole('img', { name: '按类型 Tokens' }),
-  ).toBeVisible();
-  await usageDialog.getByRole('tab', { name: '限额' }).click();
-  await expect(usageDialog.getByText('Global concurrent runs')).toBeVisible();
   await page.keyboard.press('Escape');
-  await expect(usageDialog).toBeHidden();
+  await expect(settingsPage).toBeHidden();
 
   expect(failures).toEqual([]);
 });
@@ -260,11 +263,10 @@ test('ghostty-web terminal renderer activates cleanly via Settings without xterm
   expect(ghosttyRequests).toHaveLength(0);
 
   // Switch to ghostty-web via Settings -> Terminal
-  await page.getByTestId('rail-account').click();
-  await page.getByRole('button', { name: /^设置…/ }).click();
+  await page.getByTestId('chrome-open-settings').click();
   const settingsPage = page.getByTestId('settings-page');
   await expect(settingsPage).toBeVisible();
-  await settingsPage.getByTestId('settings-nav-terminal').click();
+  await settingsPage.getByTestId('chrome-settings-item-terminal').click();
   await settingsPage.getByTestId('terminal-renderer-engine-ghostty').click();
   await page.keyboard.press('Escape');
   await expect(settingsPage).toBeHidden();

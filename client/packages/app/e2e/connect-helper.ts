@@ -2,7 +2,7 @@ import { expect, type Page } from '@playwright/test';
 
 /**
  * 通过 ConnectScreen 的次级折叠入口（「手动填写地址与 Token」）连接到真实 Go `ello-server`，
- * 并等待左侧 Bots 导航栏与首页全览画布出现。
+ * 并等待推开式侧栏、顶部导航栏与首页全览画布出现。
  */
 export async function connectToShell(
   page: Page,
@@ -22,7 +22,52 @@ export async function connectToShell(
   await urlInput.fill(url);
   await page.getByTestId('connect-manual-token').fill(token);
   await page.getByTestId('connect-manual-submit').click();
-  await expect(page.getByRole('navigation', { name: 'Bots' })).toBeVisible();
+  await expect(page.getByTestId('chrome-sidebar')).toBeVisible();
+  await expect(page.getByTestId('chrome-topbar')).toBeVisible();
+}
+
+/**
+ * 确保推开式侧栏处于固定展开态，便于直接点击 Bots 列表与底栏入口。
+ */
+export async function ensureSidebarExpanded(page: Page): Promise<void> {
+  const sidebar = page.getByTestId('chrome-sidebar');
+  await expect(sidebar).toBeVisible();
+  const state = await sidebar.getAttribute('data-visual-state');
+  if (state === 'collapsed') {
+    await page.getByTestId('chrome-toggle-sidebar').first().click();
+    await expect(sidebar).toHaveAttribute('data-visual-state', 'pinned');
+  }
+}
+
+/**
+ * 经由全页设置的外观分区切换界面语言后按 Escape 返回原工作区。
+ */
+export async function switchLocaleViaSettings(
+  page: Page,
+  locale: 'zh-CN' | 'en',
+): Promise<void> {
+  await ensureSidebarExpanded(page);
+  await page.getByTestId('chrome-open-settings').click();
+  const settingsPage = page.getByTestId('settings-page');
+  await expect(settingsPage).toBeVisible();
+  const appearanceNav = settingsPage.getByTestId(
+    'chrome-settings-item-appearance',
+  );
+  if (await appearanceNav.isVisible()) {
+    await appearanceNav.click();
+  } else {
+    const mobileSelect = settingsPage.locator('[data-slot="select-trigger"]');
+    await mobileSelect.click();
+    await page.getByRole('option', { name: /外观|Appearance/ }).click();
+  }
+  await settingsPage
+    .getByRole('button', {
+      name: locale === 'en' ? 'English' : '简体中文',
+      exact: true,
+    })
+    .click();
+  await page.keyboard.press('Escape');
+  await expect(settingsPage).toBeHidden();
 }
 
 /**
@@ -32,8 +77,9 @@ export async function openBotOverview(
   page: Page,
   botName: string,
 ): Promise<void> {
-  const nav = page.getByRole('navigation', { name: 'Bots' });
-  await nav.getByText(botName, { exact: true }).first().click();
+  await ensureSidebarExpanded(page);
+  const botsSection = page.getByTestId('chrome-bots-section');
+  await botsSection.getByText(botName, { exact: true }).first().click();
   await expect(page.getByTestId('bot-overview-page')).toBeVisible();
 }
 

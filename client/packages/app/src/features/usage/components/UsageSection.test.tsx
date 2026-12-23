@@ -21,7 +21,7 @@ import type {
 } from './usage-section-types';
 import { UsageSection } from './UsageSection';
 
-import { RedesignLocaleContext } from '@/components/layouts/redesign';
+import { ChromeLocaleContext } from '@/components/layouts/chrome';
 import type { HarnessId } from '@/lib/api';
 import { getOverlaysState, resetOverlaysState } from '@/store/overlays';
 import { getPrefsActions } from '@/store/prefs';
@@ -509,9 +509,9 @@ describe('UsageSection (jsdom component tests)', () => {
 
   it('renders zero leaked Chinese under English locale', () => {
     const { container } = render(
-      <RedesignLocaleContext.Provider value="en">
+      <ChromeLocaleContext.Provider value="en">
         <UsageSection report={buildTestReport('30d')} bots={TEST_BOTS} />
-      </RedesignLocaleContext.Provider>,
+      </ChromeLocaleContext.Provider>,
     );
 
     expect(container.textContent).not.toMatch(CJK_RE);

@@ -204,5 +204,17 @@ describe('CommandPaletteDialog (C28 0ms ⌘K)', () => {
         worktree_id: 'wt_secondary_329',
       });
     });
+
+    // 4. Selecting cmd:usage routes directly to /settings/usage
+    window.location.hash = '#/';
+    act(() => {
+      getOverlaysActions().openDialog('palette');
+    });
+    const input3 = await screen.findByRole('combobox');
+    await user.type(input3, '用量');
+    await user.click(
+      await screen.findByRole('option', { name: /打开用量与成本/ }),
+    );
+    expect(window.location.hash).toBe('#/settings/usage');
   });
 });

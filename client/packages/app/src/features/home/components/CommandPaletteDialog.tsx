@@ -741,7 +741,7 @@ export function CommandPaletteDialog({
         ),
         onSelect: () => {
           close();
-          openDialog('usage');
+          openSettings('usage');
         },
       },
       {

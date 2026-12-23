@@ -462,11 +462,8 @@ export function scanHardcodedChinese(
 
 describe('i18n guard: no hardcoded Chinese in production sources', () => {
   it('keeps ratchet whitelist strictly free of zero-tolerance modules', () => {
-    const forbidden = Object.keys(LEGACY_CHINESE_RATCHET).filter(
-      (relPath) =>
-        ZERO_TOLERANCE_PREFIXES.some((prefix) => relPath.startsWith(prefix)) ||
-        relPath.includes('/redesign/') ||
-        relPath.startsWith('redesign/'),
+    const forbidden = Object.keys(LEGACY_CHINESE_RATCHET).filter((relPath) =>
+      ZERO_TOLERANCE_PREFIXES.some((prefix) => relPath.startsWith(prefix)),
     );
     expect(forbidden).toEqual([]);
   });

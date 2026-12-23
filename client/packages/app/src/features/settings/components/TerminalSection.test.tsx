@@ -27,16 +27,19 @@ describe('Settings → Terminal (TerminalSection)', () => {
       { shell: createTestShell(backend) },
     );
 
-    const sidebar = screen.getByTestId('settings-sidebar');
-    const navButtons = within(sidebar).getAllByRole('tab');
+    const sidebar = screen.getByTestId('chrome-settings-nav');
+    const workspaceGroup = within(sidebar).getByTestId(
+      'chrome-settings-group-workspace',
+    );
+    const navButtons = within(workspaceGroup).getAllByRole('button');
     expect(navButtons[2]).toHaveAttribute(
       'data-testid',
-      'settings-nav-terminal',
+      'chrome-settings-item-terminal',
     );
     expect(screen.getByTestId('settings-terminal-section')).toBeInTheDocument();
 
     // Search for "scrollback" filters down cleanly
-    const searchInput = within(sidebar).getByRole('searchbox');
+    const searchInput = within(sidebar).getByTestId('chrome-settings-search');
     await user.type(searchInput, 'scrollback');
     expect(
       screen.getByTestId('settings-search-section-terminal'),

@@ -7,7 +7,7 @@ import {
   sanitizeNonNegativeNumber,
 } from './usage-view-helpers';
 
-import { useRedesignI18n } from '@/components/layouts/redesign';
+import { useChromeI18n } from '@/components/layouts/chrome';
 import { HARNESS_UI_META } from '@/lib/composer';
 import { cn } from '@/utils/cn';
 
@@ -24,7 +24,7 @@ export interface UsageLimitsCardProps {
  * - `80–89%` 使用 `--warning-dot` 进度条与 `--warning` 数值文字，`>=90%` 使用 `--destructive`。
  */
 export function UsageLimitsCard({ limits }: UsageLimitsCardProps) {
-  const { locale, t, pick } = useRedesignI18n();
+  const { locale, t, pick } = useChromeI18n();
   const cardTitle = pick({ zh: '并发与订阅限额', en: 'Concurrency & limits' });
 
   return (

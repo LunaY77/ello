@@ -116,7 +116,7 @@ test('Mission Control + Global LiveDeckOverlay: centered list, multi-select Bot 
   await page.setViewportSize({ width: 1440, height: 900 });
   await connectToShell(page, server.url, server.token);
 
-  await page.getByTestId('rail-tasks').click();
+  await page.getByTestId('chrome-nav-tasks').click();
 
   // 1. Centered wide MissionControlPage renders with zero drawer and zero + New Item button
   await expect(page.getByTestId('mission-control-page')).toBeVisible();
@@ -141,7 +141,7 @@ test('Mission Control + Global LiveDeckOverlay: centered list, multi-select Bot 
   await expect(choiceRow).toBeVisible();
 
   // 3. Cross-route Cmd+Shift+U from Bots route jumps to Mission Control and auto-opens the most urgent Deck
-  await page.getByTestId('rail-bots').click();
+  await page.getByTestId('chrome-zoom-all-bots').click();
   await expect(page.getByTestId('mission-control-page')).toHaveCount(0);
   const urgentShortcut = await page.evaluate(() => {
     const navObj = navigator as Navigator & {

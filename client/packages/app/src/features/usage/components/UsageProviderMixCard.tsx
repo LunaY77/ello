@@ -14,7 +14,7 @@ import {
   usageHarnessColor,
 } from './usage-view-helpers';
 
-import { useRedesignI18n } from '@/components/layouts/redesign';
+import { useChromeI18n } from '@/components/layouts/chrome';
 import { HARNESS_UI_META } from '@/lib/composer';
 
 export interface UsageProviderMixCardProps {
@@ -41,7 +41,7 @@ export function UsageProviderMixCard({
   tokens,
   metric,
 }: UsageProviderMixCardProps) {
-  const { locale, t, pick } = useRedesignI18n();
+  const { locale, t, pick } = useChromeI18n();
 
   const sortedProviders = useMemo(
     () =>

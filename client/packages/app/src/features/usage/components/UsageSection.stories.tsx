@@ -51,12 +51,12 @@ import { UsageSection } from './UsageSection';
 
 import { useMacTrafficLightInset } from '@/components/layouts';
 import {
-  REDESIGN_SETTINGS_GROUPS,
-  RedesignLocaleContext,
-  RedesignSettingsNav,
-  useRedesignI18n,
-  type RedesignSettingsTabId,
-} from '@/components/layouts/redesign';
+  SETTINGS_NAV_GROUPS,
+  ChromeLocaleContext,
+  SettingsNav,
+  useChromeI18n,
+  type SettingsTabId,
+} from '@/components/layouts/chrome';
 import { Button } from '@/components/ui/button';
 import {
   DropdownMenu,
@@ -78,7 +78,7 @@ const NEUTRAL_FLOOR_STYLE = {
 } as CSSProperties;
 
 const SETTINGS_SECTION_ICONS: Record<
-  RedesignSettingsTabId,
+  SettingsTabId,
   ComponentType<{ className?: string }>
 > = {
   general: SlidersHorizontal,
@@ -97,9 +97,9 @@ const SETTINGS_SECTION_ICONS: Record<
 };
 
 interface UsageSettingsPreviewShellProps {
-  readonly activeTab?: RedesignSettingsTabId;
-  readonly defaultActiveTab?: RedesignSettingsTabId;
-  readonly onSelectTab?: (tab: RedesignSettingsTabId) => void;
+  readonly activeTab?: SettingsTabId;
+  readonly defaultActiveTab?: SettingsTabId;
+  readonly onSelectTab?: (tab: SettingsTabId) => void;
   readonly onBack?: () => void;
   readonly simulateMacTrafficLights?: boolean;
   readonly usageProps: UsageSectionProps;
@@ -121,10 +121,10 @@ function UsageSettingsPreviewShell({
   className,
   style,
 }: UsageSettingsPreviewShellProps) {
-  const { pick } = useRedesignI18n();
+  const { pick } = useChromeI18n();
   const hasMacTrafficLights = useMacTrafficLightInset(simulateMacTrafficLights);
   const [uncontrolledTab, setUncontrolledTab] =
-    useState<RedesignSettingsTabId>(defaultActiveTab);
+    useState<SettingsTabId>(defaultActiveTab);
   const [compactMenuOpen, setCompactMenuOpen] = useState(false);
 
   useNativeBrowserOcclusion(compactMenuOpen);
@@ -132,7 +132,7 @@ function UsageSettingsPreviewShell({
   const activeTab = controlledActiveTab ?? uncontrolledTab;
 
   const handleSelectTab = useCallback(
-    (tab: RedesignSettingsTabId) => {
+    (tab: SettingsTabId) => {
       if (controlledActiveTab === undefined) {
         setUncontrolledTab(tab);
       }
@@ -146,11 +146,11 @@ function UsageSettingsPreviewShell({
   }, [onBack]);
 
   const activeSection = useMemo(() => {
-    for (const group of REDESIGN_SETTINGS_GROUPS) {
+    for (const group of SETTINGS_NAV_GROUPS) {
       const hit = group.items.find((item) => item.id === activeTab);
       if (hit) return hit;
     }
-    return REDESIGN_SETTINGS_GROUPS[1]?.items[0];
+    return SETTINGS_NAV_GROUPS[1]?.items[0];
   }, [activeTab]);
 
   const ActiveSectionIcon = SETTINGS_SECTION_ICONS[activeTab];
@@ -171,7 +171,7 @@ function UsageSettingsPreviewShell({
     >
       <div className="flex h-full w-full flex-col @[960px]/settings-shell:flex-row">
         <div className="hidden h-full shrink-0 @[960px]/settings-shell:flex">
-          <RedesignSettingsNav
+          <SettingsNav
             activeTab={activeTab}
             onSelectTab={handleSelectTab}
             onBack={handleBack}
@@ -224,7 +224,7 @@ function UsageSettingsPreviewShell({
                 </button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="start" className="min-w-[200px]">
-                {REDESIGN_SETTINGS_GROUPS.map((group, gIdx) => (
+                {SETTINGS_NAV_GROUPS.map((group, gIdx) => (
                   <DropdownMenuGroup key={group.id}>
                     {gIdx > 0 ? <DropdownMenuSeparator /> : null}
                     <DropdownMenuLabel className="text-2xs font-medium text-muted-foreground">
@@ -720,7 +720,7 @@ function buildLongEnglishReport(): UsageSectionReport {
 }
 
 function InteractiveShellStory() {
-  const { locale } = useRedesignI18n();
+  const { locale } = useChromeI18n();
   const [window, setWindow] = useState<UsageSectionWindow>('30d');
   const [botFilter, setBotFilter] = useState<string>('all');
   const [harnessFilter, setHarnessFilter] = useState<HarnessId | 'all'>('all');
@@ -784,7 +784,7 @@ function InteractiveShellStory() {
 }
 
 function StandaloneFullReportStory() {
-  const { locale } = useRedesignI18n();
+  const { locale } = useChromeI18n();
   const bots = useMemo(() => getSampleBots(locale), [locale]);
   const report = useMemo(() => buildSampleReport('30d', locale), [locale]);
   return (
@@ -795,7 +795,7 @@ function StandaloneFullReportStory() {
 }
 
 function ZeroUsageEmptyStory() {
-  const { locale } = useRedesignI18n();
+  const { locale } = useChromeI18n();
   const bots = useMemo(() => getSampleBots(locale), [locale]);
   return (
     <div className="flex h-[680px] w-[1020px] max-w-full flex-col overflow-hidden rounded-[var(--radius-paper)] border border-border bg-floor p-[10px] shadow-lg">
@@ -811,7 +811,7 @@ function ZeroUsageEmptyStory() {
 }
 
 function FilteredEmptyInteractiveStory() {
-  const { locale } = useRedesignI18n();
+  const { locale } = useChromeI18n();
   const [window, setWindow] = useState<UsageSectionWindow>('7d');
   const [botFilter, setBotFilter] = useState<string>('bot-docs');
   const [harnessFilter, setHarnessFilter] = useState<HarnessId | 'all'>(
@@ -846,7 +846,7 @@ function FilteredEmptyInteractiveStory() {
 }
 
 function LoadingSkeletonStory() {
-  const { locale } = useRedesignI18n();
+  const { locale } = useChromeI18n();
   const bots = useMemo(() => getSampleBots(locale), [locale]);
   return (
     <div className="flex h-[860px] w-[1020px] max-w-full flex-col overflow-hidden rounded-[var(--radius-paper)] border border-border bg-floor p-[10px] shadow-lg">
@@ -860,7 +860,7 @@ function LoadingSkeletonStory() {
 }
 
 function ErrorRetryInteractiveStory() {
-  const { locale } = useRedesignI18n();
+  const { locale } = useChromeI18n();
   const [failed, setFailed] = useState(true);
   const bots = useMemo(() => getSampleBots(locale), [locale]);
   const report = useMemo(() => buildSampleReport('30d', locale), [locale]);
@@ -937,7 +937,7 @@ export const Narrow720pxResponsive: Story = {
       avatar: b.avatar,
     }));
     return (
-      <RedesignLocaleContext.Provider value="en">
+      <ChromeLocaleContext.Provider value="en">
         <div className="h-[880px] w-[720px] max-w-full overflow-hidden rounded-[var(--radius-paper)] border border-border shadow-lg">
           <UsageSettingsPreviewShell
             simulateMacTrafficLights={false}
@@ -947,7 +947,7 @@ export const Narrow720pxResponsive: Story = {
             }}
           />
         </div>
-      </RedesignLocaleContext.Provider>
+      </ChromeLocaleContext.Provider>
     );
   },
 };

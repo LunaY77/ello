@@ -12,7 +12,7 @@ function isSettingsTab(value: string | undefined): value is SettingsTab {
   return Boolean(value && (SETTINGS_TABS as readonly string[]).includes(value));
 }
 
-/** C29 · 全页设置路由（`/settings/:tab?`）：复用单层 36px Top Chrome 并保活底层工作区。 */
+/** 全页设置路由（`/settings/:tab?`）：复用单轨设置目录与居中纸面容器并保活底层工作台。 */
 export default function SettingsRoute() {
   const { tab } = useParams();
   const activeTab: SettingsTab = isSettingsTab(tab) ? tab : 'general';

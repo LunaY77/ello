@@ -101,4 +101,32 @@ describe('ThemeEffect', () => {
     });
     expect(setThemeSource).toHaveBeenLastCalledWith('system');
   });
+
+  it('syncs data-bot-floor, --bot-hue, and --bot-chroma to documentElement and zeroes chroma when disabled', () => {
+    getPrefsActions().setBotFloorEnabled(true);
+    getPrefsActions().setBotFloorHue(192, 0.85);
+
+    render(<ThemeEffect />);
+    expect(document.documentElement.hasAttribute('data-bot-floor')).toBe(true);
+    expect(document.documentElement.style.getPropertyValue('--bot-hue')).toBe(
+      '192',
+    );
+    expect(
+      document.documentElement.style.getPropertyValue('--bot-chroma'),
+    ).toBe('0.85');
+
+    act(() => {
+      getPrefsActions().setBotFloorEnabled(false);
+    });
+    expect(
+      document.documentElement.style.getPropertyValue('--bot-chroma'),
+    ).toBe('0');
+
+    act(() => {
+      getPrefsActions().setBotFloorEnabled(true);
+    });
+    expect(
+      document.documentElement.style.getPropertyValue('--bot-chroma'),
+    ).toBe('0.85');
+  });
 });

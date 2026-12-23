@@ -35,7 +35,7 @@ function LightboxStoryHost({ defaultOpen = true }: { defaultOpen?: boolean }) {
 }
 
 const meta: Meta<typeof LightboxStoryHost> = {
-  title: 'Components/ImageLightboxModal',
+  title: 'Shared/ImageLightboxModal',
   component: LightboxStoryHost,
   parameters: { layout: 'centered' },
 };

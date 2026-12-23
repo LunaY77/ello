@@ -578,7 +578,7 @@ export function WorkspacesSection() {
                 id={`${formId}-name`}
                 value={wtName}
                 aria-invalid={wtError ? true : undefined}
-                placeholder="feat/settings-redesign"
+                placeholder="feat/workspace-sync"
                 onChange={(e) => {
                   setWtName(e.target.value);
                   if (wtError) setWtError(null);

@@ -40,7 +40,7 @@ export const paths = {
     path: '/connectors',
     getHref: () => '/connectors',
   },
-  /** 全页设置路由（`/settings/:tab?`），统一承接 `⌘,`、`AppRail`、`More → Skills` 与状态诊断跳转。 */
+  /** 全页设置路由（`/settings/:tab?`），统一承接 `⌘,`、`⌘U`、侧栏设置入口与状态诊断跳转。 */
   settings: {
     path: '/settings/:tab?',
     getHref: (tab?: string) =>

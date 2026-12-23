@@ -29,6 +29,7 @@ import { paths } from '@/config/paths';
 import { LiveBotConfigView } from '@/features/bots';
 import { useI18n } from '@/hooks/use-i18n';
 import { useOverlaysActions } from '@/store/overlays';
+import { useBotFloorPrefs } from '@/store/prefs';
 import { getWorkbenchActions } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
@@ -84,6 +85,7 @@ function LiveBotOverviewContent({
   const { pick } = useI18n();
   const navigate = useNavigate();
   const { openDeckItem } = useOverlaysActions();
+  const botFloor = useBotFloorPrefs();
 
   const [uncontrolledTab, setUncontrolledTab] =
     useState<BotOverviewTab>(defaultTab);
@@ -236,11 +238,15 @@ function LiveBotOverviewContent({
     [botId, onBotDeleted],
   );
 
+  const effectiveFloorHue = botFloor.enabled
+    ? resolvedHue
+    : { hue: resolvedHue.hue, chroma: 0 };
+
   return (
     <div
       data-bot-floor=""
       data-testid="live-bot-overview-page"
-      style={buildBotFloorStyle(resolvedHue)}
+      style={buildBotFloorStyle(effectiveFloorHue)}
       className={cn('flex min-h-full w-full flex-col bg-floor', className)}
     >
       <BotOverviewPage

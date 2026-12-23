@@ -832,14 +832,24 @@ export function useLiveBotConfig(
           );
         }
         getWorkbenchActions().removeBotSpace(targetBotId);
-        await Promise.all([
-          invalidateBotQueriesFor(targetBotId),
-          queryClient.invalidateQueries({ queryKey: queryKeys.sessionsRoot() }),
-        ]);
-        if (mountedRef.current && trackedBotIdRef.current === targetBotId) {
+        // 先触发路由退出卸载当前 Bot 页面，再取消并清理该 Bot 缓存与全局列表，彻底杜绝删除后 404 风暴
+        if (trackedBotIdRef.current === targetBotId) {
           toast.success(pick({ zh: '已删除 Bot', en: 'Bot deleted' }));
           onDeleted?.(targetBotId);
         }
+        await queryClient.cancelQueries({
+          queryKey: queryKeys.botDetail(targetBotId),
+        });
+        queryClient.removeQueries({
+          queryKey: queryKeys.botDetail(targetBotId),
+          type: 'inactive',
+        });
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: queryKeys.botsRoot() }),
+          queryClient.invalidateQueries({ queryKey: queryKeys.bootstrap() }),
+          queryClient.invalidateQueries({ queryKey: queryKeys.botFolders() }),
+          queryClient.invalidateQueries({ queryKey: queryKeys.sessionsRoot() }),
+        ]);
       } catch (err) {
         if (mountedRef.current) {
           toast.error(describeError(err).text);
@@ -847,15 +857,7 @@ export function useLiveBotConfig(
         throw err;
       }
     },
-    [
-      botId,
-      getBotLane,
-      invalidateBotQueriesFor,
-      onDeleted,
-      pick,
-      queryClient,
-      shell,
-    ],
+    [botId, getBotLane, onDeleted, pick, queryClient, shell],
   );
 
   const toggleProjectGrant = useCallback(

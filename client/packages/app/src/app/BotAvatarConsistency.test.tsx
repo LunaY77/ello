@@ -1,15 +1,12 @@
-import { waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
 import { resolveBotAvatarWithFallback } from '@/components/bot-avatar';
-import { SpaceTabBar } from '@/components/layouts';
+import { AppSidebar, TopBar } from '@/components/layouts/chrome';
 import {
   MissionControlFilterBar,
   MissionControlRow,
   type MissionControlRowEntry,
 } from '@/features/mission-control';
-import { SessionHeader } from '@/features/session';
-import { BotRow } from '@/features/sessions';
 import type { Bot, Session, WorkItemView } from '@/lib/api';
 import { FakeBackend } from '@/testing/fake-backend';
 import {
@@ -34,7 +31,7 @@ function findDivergentBotIdentity(): { botId: string; name: string } {
 }
 
 describe('Cross-surface BotAvatar fallback consistency (botId propagation)', () => {
-  it('resolves identical fallback avatar across BotRow, SpaceTabBar, SessionHeader, MissionControlFilterBar, and MissionControlRow when avatar_ref is null', async () => {
+  it('resolves identical fallback avatar across AppSidebar, TopBar, MissionControlFilterBar, and MissionControlRow when avatar_ref is null', () => {
     const { botId, name } = findDivergentBotIdentity();
     const expectedSrc = resolveBotAvatarWithFallback(null, botId);
     const nameOnlySrc = resolveBotAvatarWithFallback(null, name);
@@ -102,99 +99,70 @@ describe('Cross-surface BotAvatar fallback consistency (botId propagation)', () 
       isLastChild: false,
     };
 
-    // 1. Sidebar BotRow
-    const botRowView = renderWithProviders(
-      <BotRow
-        bot={bot}
-        current
-        childCount={0}
-        expanded={false}
-        pinned={false}
-        attention={{
-          needsYouCount: 0,
-          isRunning: false,
-          unreadCount: 0,
-          lastActiveAt: null,
-          latestPreview: null,
-          avatarStatus: 'none',
-        }}
-        folders={[]}
-        onToggle={vi.fn()}
-        onOpenHome={vi.fn()}
-        onNewChat={vi.fn()}
-        onStartFreshHomeChat={vi.fn()}
-        onTogglePin={vi.fn()}
-        onMoveToFolder={vi.fn()}
+    // 1. AppSidebar bot row
+    const sidebarView = renderWithProviders(
+      <AppSidebar
+        pinned
+        onPinnedChange={vi.fn()}
+        host={{ id: 'local', label: 'local', status: 'online' }}
+        needsYouItems={[]}
+        onSelectNeedsYou={vi.fn()}
+        ungroupedBots={[
+          {
+            id: bot.id,
+            name: bot.name,
+            avatar: null,
+            status: 'idle',
+            pendingCount: 0,
+          },
+        ]}
+        groups={[]}
+        activeBotId={bot.id}
+        onSelectBot={vi.fn()}
+        themeMode="light"
+        onToggleTheme={vi.fn()}
+        dndEnabled={false}
+        onToggleDnd={vi.fn()}
         onOpenSettings={vi.fn()}
-        onTogglePause={vi.fn()}
-        onToggleMute={vi.fn()}
-        onDeleteBot={vi.fn()}
       />,
       { shell: createTestShell(backend) },
     );
-    const botRowImg = botRowView.container.querySelector(
+    const sidebarImg = sidebarView.container.querySelector(
       '[data-slot="bot-avatar"] img',
     );
-    expect(botRowImg).toHaveAttribute('src', expectedSrc);
-    botRowView.unmount();
+    expect(sidebarImg).toHaveAttribute('src', expectedSrc);
+    sidebarView.unmount();
 
-    // 2. Top SpaceTabBar pinned Home tab
-    const tabBarView = renderWithProviders(
-      <SpaceTabBar
-        spaceKind="bot"
-        botMeta={{
+    // 2. TopBar breadcrumb active Bot avatar
+    const topBarView = renderWithProviders(
+      <TopBar
+        sidebarVisualState="pinned"
+        onToggleSidebar={vi.fn()}
+        canGoBack={false}
+        canGoForward={false}
+        onGoBack={vi.fn()}
+        onGoForward={vi.fn()}
+        zoomLevel="session"
+        activeBot={{
           id: bot.id,
           name: bot.name,
-          icon: bot.icon,
-          color: bot.color,
-          avatarRef: null,
+          avatar: null,
+          sessionCount: 2,
         }}
-        layout={{
-          splitRatio: 0.5,
-          focusedPane: 'primary',
-          primary: {
-            tabs: [
-              {
-                id: 'home-tab',
-                kind: 'session',
-                title: 'Home',
-                pinned: true,
-                sessionId: childSession.id,
-              },
-            ],
-            activeTabId: 'home-tab',
-          },
-          secondary: null,
+        activeSession={{
+          id: childSession.id,
+          title: childSession.title,
         }}
-        onSelectTab={vi.fn()}
-        onCloseTab={vi.fn()}
-        onReorderTab={vi.fn()}
-        onMoveTabAcrossPanes={vi.fn()}
-        onToggleSplit={vi.fn()}
-        onFocusPane={vi.fn()}
       />,
       { shell: createTestShell(backend) },
     );
-    const tabBarImg = tabBarView.container.querySelector(
+    const topBarImg = topBarView.container.querySelector(
       '[data-slot="bot-avatar"] img',
     );
-    expect(tabBarImg).toHaveAttribute('src', expectedSrc);
-    tabBarView.unmount();
+    expect(topBarImg).toHaveAttribute('src', expectedSrc);
+    topBarView.unmount();
 
-    // 3. SessionHeader owner pill
-    const headerView = renderWithProviders(
-      <SessionHeader session={childSession} />,
-      { shell: createTestShell(backend) },
-    );
-    await waitFor(() => {
-      const headerPillImg = headerView.container.querySelector(
-        '[data-testid="session-owner-pill"] [data-slot="bot-avatar"] img',
-      );
-      expect(headerPillImg).toHaveAttribute('src', expectedSrc);
-    });
-    headerView.unmount();
-
-    // 4. MissionControl MissionControlFilterBar active bot pill
+    // 3. MissionControl MissionControlFilterBar active bot pill
     const barView = renderWithProviders(
       <MissionControlFilterBar
         activeRootCount={1}
@@ -221,7 +189,7 @@ describe('Cross-surface BotAvatar fallback consistency (botId propagation)', () 
     }
     barView.unmount();
 
-    // 5. MissionControl MissionControlRow owner avatar
+    // 4. MissionControl MissionControlRow owner avatar
     const rowView = renderWithProviders(
       <MissionControlRow
         entry={rowEntry}

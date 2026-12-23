@@ -1,8 +1,10 @@
-// 首帧前同步执行：读取 ello.prefs，设置暗色 class、语言与根字号，避免闪烁。
+// 首帧前同步执行：读取 ello.prefs，设置暗色 class、语言、Bot 底色微光与根字号，避免闪烁。
 (function () {
   var theme = 'dark';
   var locale = 'zh-CN';
   var size = 14;
+  var botHue = 260;
+  var botChroma = 0;
   try {
     var raw = JSON.parse(localStorage.getItem('ello.prefs') || 'null');
     if (
@@ -30,6 +32,15 @@
       ) {
         size = Math.min(18, Math.max(12, Math.round(raw.state.fontSize)));
       }
+      var bf = raw.state.botFloor;
+      if (bf && typeof bf === 'object' && bf.enabled !== false) {
+        if (typeof bf.hue === 'number' && isFinite(bf.hue)) {
+          botHue = ((Math.round(bf.hue) % 360) + 360) % 360;
+        }
+        if (typeof bf.chroma === 'number' && isFinite(bf.chroma)) {
+          botChroma = Math.min(1.3, Math.max(0, Math.round(bf.chroma * 100) / 100));
+        }
+      }
     }
   } catch (e) {}
   var dark =
@@ -41,6 +52,9 @@
   else root.classList.remove('dark');
   root.lang = locale;
   root.style.colorScheme = dark ? 'dark' : 'light';
+  root.setAttribute('data-bot-floor', '');
+  root.style.setProperty('--bot-hue', String(botHue));
+  root.style.setProperty('--bot-chroma', String(botChroma));
   if (
     window.elloDesktop &&
     window.elloDesktop.isElectron &&

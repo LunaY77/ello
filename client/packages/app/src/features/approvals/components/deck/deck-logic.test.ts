@@ -38,7 +38,7 @@ function makeItem(id: string, overrides: Partial<DeckItem> = {}): DeckItem {
   };
 }
 
-describe('Redesign/05-Deck pure queue, draft, and anchor logic', () => {
+describe('Approvals/Deck pure queue, draft, and anchor logic', () => {
   it('excludes command approvals from both Deck queue and direct opening', () => {
     const cmdApproval = makeItem('cmd-1', {
       kind: 'command_approval',

@@ -213,11 +213,13 @@ test('packaged Electron loads file:// app/dist/index.html, auto-discovers non-18
 
     // 4. 点击「本机服务」，经主进程 DesktopApiProxy 绕过 CORS 直连真实 ello-server 并进入主工作台
     await localBtn.click();
-    await expect(
-      page.getByRole('navigation', { name: '主导航' }),
-    ).toBeVisible();
-    await expect(page.getByRole('navigation', { name: 'Bots' })).toBeVisible();
-    await expect(page.getByRole('button', { name: '在线' })).toBeVisible();
+    await expect(page.getByTestId('chrome-sidebar')).toBeVisible();
+    await expect(page.getByTestId('chrome-topbar')).toBeVisible();
+    await expect(page.getByTestId('all-bots-canvas')).toBeVisible();
+    const hostSwitcher = page.getByTestId('chrome-host-switcher');
+    await expect(hostSwitcher).toBeVisible();
+    await expect(hostSwitcher).toContainText('本机服务');
+    await expect(hostSwitcher.locator('.bg-success')).toBeVisible();
 
     // 4.5 断言真实本机 Token 未泄漏至渲染进程任何存储或 DOM
     const tokenLeaked = await page.evaluate((secret) => {
@@ -266,10 +268,16 @@ test('packaged Electron loads file:// app/dist/index.html, auto-discovers non-18
             url: htmlUrl,
             allowedLocalRoot: workspaceRoot,
           });
+          const hasFreezeFrameApi =
+            typeof desktop.captureBrowserFreezeFrame === 'function';
+          if (hasFreezeFrameApi) {
+            await desktop.captureBrowserFreezeFrame?.('btab_smoke_local');
+          }
           await desktop.closeBrowserTab('btab_smoke_local');
           return {
             rejectedSensitiveRoot,
             openedUrl: snap.url,
+            hasFreezeFrameApi,
           };
         },
         {
@@ -281,6 +289,7 @@ test('packaged Electron loads file:// app/dist/index.html, auto-discovers non-18
 
       expect(localBrowserCheck.rejectedSensitiveRoot).toBe(true);
       expect(localBrowserCheck.openedUrl).toContain('preview-smoke.html');
+      expect(localBrowserCheck.hasFreezeFrameApi).toBe(true);
     } finally {
       rmSync(localWorkspaceDir, { recursive: true, force: true });
     }

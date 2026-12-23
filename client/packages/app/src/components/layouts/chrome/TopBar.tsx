@@ -144,7 +144,8 @@ export function TopBar({
       aria-keyshortcuts={allBotsAriaShortcut}
       onClick={onSelectAllBots}
       className={cn(
-        'inline-flex h-7 shrink-0 items-center rounded-[var(--radius-sm)] whitespace-nowrap transition-colors duration-[120ms] focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+        'h-7 shrink-0 items-center rounded-[var(--radius-sm)] whitespace-nowrap transition-colors duration-[120ms] focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+        showSessionSegment ? 'hidden @[540px]:inline-flex' : 'inline-flex',
         isAllBotsCurrent
           ? 'cursor-default px-2 text-sm font-semibold text-foreground'
           : 'ello-press cursor-pointer px-1.5 text-xs font-medium text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground @[640px]:px-2',
@@ -165,7 +166,7 @@ export function TopBar({
         'inline-flex h-7 shrink items-center overflow-hidden rounded-[var(--radius-sm)] whitespace-nowrap transition-colors duration-[120ms] focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
         isBotSessionsCurrent
           ? 'max-w-full min-w-0 cursor-default gap-[6px] px-2 text-sm font-semibold text-foreground'
-          : 'ello-press max-w-[96px] min-w-[44px] cursor-pointer gap-[5px] px-1.5 text-xs font-medium text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground @[520px]:max-w-[132px] @[520px]:min-w-[68px] @[640px]:max-w-[152px] @[640px]:gap-[6px] @[640px]:px-2 @[820px]:max-w-[196px] @[940px]:max-w-[224px]',
+          : 'ello-press max-w-[76px] min-w-[28px] cursor-pointer gap-[5px] px-1.5 text-xs font-medium text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground @[540px]:max-w-[132px] @[540px]:min-w-[68px] @[640px]:max-w-[152px] @[640px]:gap-[6px] @[640px]:px-2 @[820px]:max-w-[196px] @[940px]:max-w-[224px]',
       )}
     >
       <BotAvatar
@@ -176,7 +177,12 @@ export function TopBar({
         className="size-[18px] rounded-[var(--radius-xs)]"
       />
       <span className="truncate">{botSessionsLabel}</span>
-      <span className="shrink-0 text-2xs font-normal text-muted-foreground tabular-nums">
+      <span
+        className={cn(
+          'shrink-0 text-2xs font-normal text-muted-foreground tabular-nums',
+          showSessionSegment && 'hidden @[540px]:inline',
+        )}
+      >
         {activeBot.sessionCount}
       </span>
     </button>
@@ -311,7 +317,10 @@ export function TopBar({
             <ChevronRight
               aria-hidden="true"
               data-slot={`${testIdPrefix}-breadcrumb-sep`}
-              className="size-3.5 shrink-0 text-muted-foreground/45"
+              className={cn(
+                'size-3.5 shrink-0 text-muted-foreground/45',
+                showSessionSegment && 'hidden @[540px]:block',
+              )}
             />
             {isBotSessionsCurrent ? (
               botSessionsButton

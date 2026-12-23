@@ -27,7 +27,7 @@ import {
 } from '@/store/workbench-layout';
 import { protectedMainTabIdForSessionKey } from '@/store/workbench-space-sync';
 
-const LANDMARK_ORDER = ['app-rail', 'sidebar', 'main', 'status-bar'] as const;
+const LANDMARK_ORDER = ['sidebar', 'main'] as const;
 
 const OPEN_OVERLAY_DOM_SELECTOR =
   '[role="dialog"]:not([data-state="closed"]), [role="alertdialog"]:not([data-state="closed"]), [role="menu"]:not([data-state="closed"]), [role="listbox"]:not([data-state="closed"]), [aria-modal="true"]:not([data-state="closed"])';
@@ -434,7 +434,7 @@ export function useGlobalShortcuts(): void {
       [
         'app.sidebar',
         () => {
-          if (!isBotsWorkspaceRoute(resolveActiveShortcutRouteKind())) {
+          if (resolveActiveShortcutRouteKind() === 'settings') {
             return false;
           }
           getPrefsActions().toggleSidebar();
@@ -690,8 +690,7 @@ export function useGlobalShortcuts(): void {
       [
         'app.usage',
         () => {
-          const dialog = getOverlaysState().dialog;
-          getOverlaysActions().openDialog(dialog === 'usage' ? null : 'usage');
+          getOverlaysActions().openSettings('usage');
           return true;
         },
       ],

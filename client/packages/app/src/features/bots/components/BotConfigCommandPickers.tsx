@@ -19,7 +19,7 @@ import type {
 } from './bot-config-types';
 import { BotConfigBrandIcon } from './BotConfigBrandIcons';
 
-import { useRedesignI18n } from '@/components/layouts/redesign';
+import { useChromeI18n } from '@/components/layouts/chrome';
 import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
 import { cn } from '@/utils/cn';
 
@@ -55,7 +55,7 @@ export function HarnessCommandPicker({
   autoFocusOnOpen = true,
   triggerId,
 }: HarnessCommandPickerProps) {
-  const { pick } = useRedesignI18n();
+  const { pick } = useChromeI18n();
   const uid = useId();
   const anchorRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -535,7 +535,7 @@ export function ModelCommandPicker({
   testIdPrefix = 'model-picker',
   emptyTriggerLabel,
 }: ModelCommandPickerProps) {
-  const { pick } = useRedesignI18n();
+  const { pick } = useChromeI18n();
   const uid = useId();
   const anchorRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);

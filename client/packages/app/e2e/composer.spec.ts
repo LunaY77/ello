@@ -1,6 +1,10 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 
-import { connectToShell, openBotHistoryChat } from './connect-helper';
+import {
+  connectToShell,
+  openBotHistoryChat,
+  switchLocaleViaSettings,
+} from './connect-helper';
 import {
   DEFAULT_WORKSPACE_FILES,
   seedStandardWorkspace,
@@ -334,11 +338,9 @@ test('inline @bot, /skill (with conditional description bar), /cmd atomic chips 
   await page.keyboard.type('你好');
   await expect(composer).toContainText('Dev Lead 你好');
 
-  // 7. 切换至英文 + 清空编辑器：验证 1024×720 三栏下多行英文占位符完整展示且零裁切，Orca 英文权限项准确
+  // 7. 切换至英文 + 清空编辑器：验证 1024×720 窄视口下多行英文占位符完整展示且零裁切，权限项准确
   await clearComposer(page, composer);
-  await page.getByTestId('rail-account').click();
-  await page.getByRole('radio', { name: 'EN', exact: true }).click();
-  await page.keyboard.press('Escape');
+  await switchLocaleViaSettings(page, 'en');
   const enPlaceholder = page.getByTestId('composer-placeholder');
   await expect(enPlaceholder).toContainText(
     'Ask anything. @ bots/files, / commands & skills',
