@@ -137,6 +137,8 @@ export interface LiveDelegationPopoverProps {
   activePeekId?: string | null;
   /** 当前键盘高亮行索引（受控于 `LiveDelegationPill`，范围 `0..N-1` 或 `-1`）。 */
   highlightedIndex?: number;
+  /** 仅在键盘 `↑`/`↓` 导航时递增的序号，用于避免鼠标悬停或初始打开误触发 `scrollIntoView`。 */
+  scrollHighlightSeq?: number;
   /** 鼠标悬停某行时同步高亮索引。 */
   onHighlightIndexChange?: (index: number) => void;
   /** 点击行体或「分屏围观」按钮拉起右侧分屏实时流。 */

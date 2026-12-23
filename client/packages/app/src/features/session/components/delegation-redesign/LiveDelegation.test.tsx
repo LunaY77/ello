@@ -13,7 +13,11 @@ import { DelegatedSessionPeekPane } from './DelegatedSessionPeekPane';
 import type { LiveDelegationItem } from './live-delegation-types';
 import { LiveDelegationPill } from './LiveDelegationPill';
 
-import { getOverlaysState, resetOverlaysState } from '@/store/overlays';
+import {
+  getOverlaysActions,
+  getOverlaysState,
+  resetOverlaysState,
+} from '@/store/overlays';
 import { getPrefsActions } from '@/store/prefs';
 
 const CJK_RE = /[\u4e00-\u9fff]/;
@@ -471,5 +475,412 @@ describe('LiveDelegation components (jsdom)', () => {
         }
       }
     }
+
+    // Terminal output scroll region exposes keyboard focusability & localized region label
+    const termOutput = screen.getByTestId('peek-pane-live-terminal-output');
+    expect(termOutput).toHaveAttribute('tabindex', '0');
+    expect(termOutput).toHaveAttribute('role', 'region');
+    expect(termOutput.getAttribute('aria-label')).toContain('Frontend');
+  });
+
+  it('guards window keydown against foreground dialogs, external overlays, inert subtrees, defaultPrevented, and modifier keys', async () => {
+    const user = userEvent.setup();
+    const onPeek = vi.fn<(item: LiveDelegationItem) => void>();
+    const items = buildTestDelegations('zh');
+
+    const { rerender } = render(
+      <div>
+        <div data-testid="wrapper">
+          <LiveDelegationPill delegations={items} onPeekDelegation={onPeek} />
+        </div>
+      </div>,
+    );
+
+    // 1. macOS Option+Shift+D (code: 'KeyD', key: 'Î') toggles open and closed
+    fireEvent.keyDown(window, {
+      altKey: true,
+      shiftKey: true,
+      code: 'KeyD',
+      key: 'Î',
+    });
+    expect(screen.getByTestId('live-delegation-popover')).toBeInTheDocument();
+
+    // 2. Global OverlaysStore dialog open blocks Escape from closing popover or stealing focus
+    const modalBtn = document.createElement('button');
+    document.body.appendChild(modalBtn);
+    act(() => {
+      modalBtn.focus();
+      getOverlaysActions().openDialog('palette');
+    });
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.getByTestId('live-delegation-popover')).toBeInTheDocument();
+    expect(document.activeElement).toBe(modalBtn);
+
+    act(() => {
+      getOverlaysActions().closeOverlays();
+    });
+    modalBtn.remove();
+
+    // 3. External visible [role="dialog"] blocks Escape & Alt+Shift+D, whereas a tooltip wrapper does not
+    const externalDialog = document.createElement('div');
+    externalDialog.setAttribute('role', 'dialog');
+    const dialogCloseBtn = document.createElement('button');
+    externalDialog.appendChild(dialogCloseBtn);
+    document.body.appendChild(externalDialog);
+    act(() => {
+      dialogCloseBtn.focus();
+    });
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.getByTestId('live-delegation-popover')).toBeInTheDocument();
+    expect(document.activeElement).toBe(dialogCloseBtn);
+    externalDialog.remove();
+
+    // Radix tooltip popper should NOT falsely block Alt+Shift+D
+    const tooltipPopper = document.createElement('div');
+    tooltipPopper.setAttribute('data-radix-popper-content-wrapper', '');
+    const tooltipSlot = document.createElement('div');
+    tooltipSlot.setAttribute('data-slot', 'tooltip-content');
+    tooltipPopper.appendChild(tooltipSlot);
+    document.body.appendChild(tooltipPopper);
+
+    // 4. Modifier keys on Escape / ArrowDown / Enter are ignored
+    fireEvent.keyDown(window, { key: 'Escape', ctrlKey: true });
+    fireEvent.keyDown(window, { key: 'ArrowDown', shiftKey: true });
+    fireEvent.keyDown(window, { key: 'Enter', metaKey: true });
+    expect(screen.getByTestId('live-delegation-popover')).toBeInTheDocument();
+    expect(onPeek).not.toHaveBeenCalled();
+
+    // 5. Already defaultPrevented events are ignored
+    const preventedEsc = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      cancelable: true,
+    });
+    preventedEsc.preventDefault();
+    act(() => {
+      window.dispatchEvent(preventedEsc);
+    });
+    expect(screen.getByTestId('live-delegation-popover')).toBeInTheDocument();
+
+    // Toggle closed via macOS Option+Shift+D (proving tooltip wrapper didn't block it)
+    fireEvent.keyDown(window, {
+      altKey: true,
+      shiftKey: true,
+      code: 'KeyD',
+      key: 'Î',
+    });
+    expect(screen.queryByTestId('live-delegation-popover')).toBeNull();
+    tooltipPopper.remove();
+
+    // 6. Background [inert] and aria-hidden="true" subtrees block Alt+Shift+D completely
+    rerender(
+      <div data-testid="inert-host">
+        <LiveDelegationPill delegations={items} onPeekDelegation={onPeek} />
+      </div>,
+    );
+    screen.getByTestId('inert-host').setAttribute('inert', '');
+    fireEvent.keyDown(window, {
+      altKey: true,
+      shiftKey: true,
+      code: 'KeyD',
+      key: 'Î',
+    });
+    expect(screen.queryByTestId('live-delegation-popover')).toBeNull();
+    screen.getByTestId('inert-host').removeAttribute('inert');
+
+    rerender(
+      <div aria-hidden="true">
+        <LiveDelegationPill delegations={items} onPeekDelegation={onPeek} />
+      </div>,
+    );
+    fireEvent.keyDown(window, {
+      altKey: true,
+      shiftKey: true,
+      code: 'KeyD',
+      key: 'Î',
+    });
+    expect(screen.queryByTestId('live-delegation-popover')).toBeNull();
+
+    // Restore visible wrapper and verify editable focus (role="textbox" / .xterm) blocks shortcut
+    rerender(
+      <div>
+        <div className="xterm">
+          <div data-testid="xterm-helper" tabIndex={0} />
+        </div>
+        <div
+          data-testid="role-textbox"
+          role="textbox"
+          contentEditable="plaintext-only"
+          suppressContentEditableWarning
+          tabIndex={0}
+        />
+        <LiveDelegationPill delegations={items} onPeekDelegation={onPeek} />
+      </div>,
+    );
+    const textbox = screen.getByTestId('role-textbox');
+    await user.click(textbox);
+    fireEvent.keyDown(window, {
+      altKey: true,
+      shiftKey: true,
+      code: 'KeyD',
+      key: 'Î',
+    });
+    expect(screen.queryByTestId('live-delegation-popover')).toBeNull();
+
+    const xtermEl = screen.getByTestId('xterm-helper');
+    act(() => {
+      xtermEl.focus();
+    });
+    fireEvent.keyDown(window, {
+      altKey: true,
+      shiftKey: true,
+      code: 'KeyD',
+      key: 'Î',
+    });
+    expect(screen.queryByTestId('live-delegation-popover')).toBeNull();
+    expect(screen.getByTestId('live-delegation-pill')).toBeInTheDocument();
+  });
+
+  it('does not hijack Enter focused on sibling leadingSlot or external page buttons, and closes popover when clicking leadingSlot', async () => {
+    const user = userEvent.setup();
+    const onPeek = vi.fn<(item: LiveDelegationItem) => void>();
+    const onSiblingClick = vi.fn();
+    const onPageBtnClick = vi.fn();
+
+    render(
+      <div>
+        <button
+          type="button"
+          data-testid="external-page-btn"
+          onClick={onPageBtnClick}
+        >
+          Page action
+        </button>
+        <LiveDelegationPill
+          delegations={buildTestDelegations('zh')}
+          onPeekDelegation={onPeek}
+          leadingSlot={
+            <button
+              type="button"
+              data-testid="sibling-leading-pill"
+              onClick={onSiblingClick}
+            >
+              Jump
+            </button>
+          }
+        />
+      </div>,
+    );
+
+    await user.click(screen.getByTestId('live-delegation-pill'));
+    expect(screen.getByTestId('live-delegation-popover')).toBeInTheDocument();
+
+    // Focus sibling leadingSlot and press Enter: must NOT trigger delegation peek
+    const siblingBtn = screen.getByTestId('sibling-leading-pill');
+    act(() => {
+      siblingBtn.focus();
+    });
+    await user.keyboard('{Enter}');
+    expect(onSiblingClick).toHaveBeenCalledTimes(1);
+    expect(onPeek).not.toHaveBeenCalled();
+
+    // Focus external page button and press Enter: must NOT trigger delegation peek
+    const externalBtn = screen.getByTestId('external-page-btn');
+    act(() => {
+      externalBtn.focus();
+    });
+    await user.keyboard('{Enter}');
+    expect(onPageBtnClick).toHaveBeenCalledTimes(1);
+    expect(onPeek).not.toHaveBeenCalled();
+
+    // Clicking leadingSlot (outside own pill/popover container) closes the popover
+    fireEvent.pointerDown(siblingBtn);
+    expect(screen.queryByTestId('live-delegation-popover')).toBeNull();
+  });
+
+  it('maintains symmetric occlusion and resets highlight on controlled open re-entry', () => {
+    const items = buildTestDelegations('zh');
+    const onOpenChange = vi.fn();
+
+    const { rerender, unmount } = render(
+      <LiveDelegationPill
+        delegations={items}
+        open={false}
+        onOpenChange={onOpenChange}
+      />,
+    );
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+
+    // Controlled false -> true: occlusion +1, highlights row 0 (dlg-backend)
+    rerender(
+      <LiveDelegationPill
+        delegations={items}
+        open
+        onOpenChange={onOpenChange}
+      />,
+    );
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
+    expect(
+      screen.getByTestId('live-delegation-row-dlg-backend'),
+    ).toHaveAttribute('data-highlighted', 'true');
+
+    // Move highlight down to row 1 (dlg-frontend)
+    fireEvent.keyDown(window, { key: 'ArrowDown' });
+    expect(
+      screen.getByTestId('live-delegation-row-dlg-frontend'),
+    ).toHaveAttribute('data-highlighted', 'true');
+
+    // Controlled close -> occlusion back to 0
+    rerender(
+      <LiveDelegationPill
+        delegations={items}
+        open={false}
+        onOpenChange={onOpenChange}
+      />,
+    );
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+
+    // Controlled re-open -> occlusion +1 and highlight resets cleanly to first item
+    rerender(
+      <LiveDelegationPill
+        delegations={items}
+        open
+        onOpenChange={onOpenChange}
+      />,
+    );
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
+    expect(
+      screen.getByTestId('live-delegation-row-dlg-backend'),
+    ).toHaveAttribute('data-highlighted', 'true');
+
+    unmount();
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+  });
+
+  it('scrolls >5 delegation list only on keyboard Arrow navigation, never on initial open or mouse hover', () => {
+    const sixItems: LiveDelegationItem[] = Array.from(
+      { length: 6 },
+      (_, i) => ({
+        id: `dlg-${i + 1}`,
+        sessionId: `sess-${i + 1}`,
+        botId: `bot-${i + 1}`,
+        botName: `队友${i + 1}`,
+        title: `并发任务 ${i + 1}`,
+        status: 'running',
+        currentActivity: `步骤 ${i + 1}`,
+        elapsedSeconds: 30 + i * 10,
+      }),
+    );
+
+    const scrollIntoViewMock = vi.fn();
+    const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = scrollIntoViewMock;
+
+    try {
+      render(
+        <LiveDelegationPill
+          delegations={sixItems}
+          defaultOpen
+          initialHighlightedId="dlg-4"
+        />,
+      );
+
+      // Initial mount MUST NOT call scrollIntoView (preserves scrollTop = 0)
+      expect(scrollIntoViewMock).not.toHaveBeenCalled();
+
+      // Mouse hover MUST NOT call scrollIntoView
+      fireEvent.mouseEnter(screen.getByTestId('live-delegation-row-dlg-2'));
+      expect(scrollIntoViewMock).not.toHaveBeenCalled();
+
+      // Keyboard ArrowDown MUST call scrollIntoView({ block: 'nearest' })
+      fireEvent.keyDown(window, { key: 'ArrowDown' });
+      expect(scrollIntoViewMock).toHaveBeenCalledTimes(1);
+      expect(scrollIntoViewMock).toHaveBeenCalledWith({ block: 'nearest' });
+    } finally {
+      HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
+    }
+  });
+
+  it('defends DelegatedSessionPeekPane against keyCode 229 / Process IME, prototype-chain IDs, and blank bot names', async () => {
+    const user = userEvent.setup();
+    const onSendSteer = vi.fn();
+
+    const protoPeers: LiveDelegationItem[] = [
+      {
+        id: 'constructor',
+        sessionId: 'sess-ctor',
+        botId: 'bot-ctor',
+        botName: '  @  ',
+        title: 'Prototype constructor id',
+        status: 'running',
+        currentActivity: 'Running checks',
+        elapsedSeconds: 15,
+        brief: 'Constructor brief details',
+      },
+      {
+        id: 'toString',
+        sessionId: 'sess-str',
+        botId: 'bot-str',
+        botName: '后端',
+        title: 'Prototype toString id',
+        status: 'running',
+        currentActivity: 'Syncing schema',
+        elapsedSeconds: 20,
+        brief: 'toString brief details',
+      },
+    ];
+
+    function ProtoHarness() {
+      const [activeId, setActiveId] = useState('constructor');
+      const current =
+        protoPeers.find((p) => p.id === activeId) ?? protoPeers[0];
+      if (!current) return null;
+      return (
+        <DelegatedSessionPeekPane
+          delegation={current}
+          peers={protoPeers}
+          onSelectPeer={(peer) => {
+            setActiveId(peer.id);
+          }}
+          onSendSteer={onSendSteer}
+        />
+      );
+    }
+
+    render(<ProtoHarness />);
+
+    // Blank botName falls back gracefully in both header and peer switcher
+    expect(screen.getByTestId('peek-pane-bot-name')).toHaveTextContent(
+      '协作者',
+    );
+    expect(
+      screen.getByTestId('peek-pane-switch-constructor'),
+    ).toHaveTextContent('协作者');
+
+    // Type draft on `constructor` ID, block keyCode 229 and key 'Process'
+    const input = screen.getByTestId('peek-pane-steer-input');
+    await user.type(input, 'draft-for-ctor');
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 });
+    fireEvent.keyDown(input, { key: 'Process' });
+    expect(onSendSteer).not.toHaveBeenCalled();
+
+    // Switch to `toString` peer: draft and brief state stay strictly isolated via Map/Set
+    await user.click(screen.getByTestId('peek-pane-switch-toString'));
+    expect(screen.getByTestId('peek-pane-steer-input')).toHaveValue('');
+    await user.click(screen.getByTestId('peek-pane-brief-toggle'));
+    expect(screen.getByTestId('peek-pane-brief-toggle')).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    );
+
+    // Switch back to `constructor`: preserves draft & keeps brief collapsed
+    await user.click(screen.getByTestId('peek-pane-switch-constructor'));
+    expect(screen.getByTestId('peek-pane-steer-input')).toHaveValue(
+      'draft-for-ctor',
+    );
+    expect(screen.getByTestId('peek-pane-brief-toggle')).toHaveAttribute(
+      'aria-expanded',
+      'false',
+    );
   });
 });

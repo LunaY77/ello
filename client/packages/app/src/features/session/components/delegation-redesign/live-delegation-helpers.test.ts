@@ -6,9 +6,11 @@ import {
   formatDelegationElapsed,
   formatDiffStatBadge,
   formatSubWorkerCount,
+  hasAnyKeyboardModifier,
   isAllDelegationsCompleted,
   isEditableKeyboardTarget,
   isImeComposingKeyboardEvent,
+  isToggleDelegationShortcutEvent,
   normalizeDelegationStatus,
   selectStackedDelegationAvatars,
   shouldShowLiveDelegationPill,
@@ -216,14 +218,50 @@ describe('live-delegation-helpers (Node pure logic)', () => {
       expect(index.get('toString')).toBeUndefined();
     });
 
-    it('detects IME composition and editable targets accurately', () => {
+    it('detects IME composition, modifiers, macOS shortcut, and editable targets accurately', () => {
       expect(isImeComposingKeyboardEvent({ isComposing: true })).toBe(true);
+      expect(isImeComposingKeyboardEvent({ key: 'Process' })).toBe(true);
       expect(isImeComposingKeyboardEvent({ keyCode: 229 })).toBe(true);
       expect(
         isImeComposingKeyboardEvent({ nativeEvent: { isComposing: true } }),
       ).toBe(true);
       expect(
+        isImeComposingKeyboardEvent({ nativeEvent: { key: 'Process' } }),
+      ).toBe(true);
+      expect(
         isImeComposingKeyboardEvent({ isComposing: false, keyCode: 13 }),
+      ).toBe(false);
+
+      expect(hasAnyKeyboardModifier({})).toBe(false);
+      expect(hasAnyKeyboardModifier({ metaKey: true })).toBe(true);
+      expect(hasAnyKeyboardModifier({ ctrlKey: true })).toBe(true);
+      expect(hasAnyKeyboardModifier({ altKey: true })).toBe(true);
+      expect(hasAnyKeyboardModifier({ shiftKey: true })).toBe(true);
+
+      // macOS Option+Shift+D emits key 'Î' with physical code 'KeyD'
+      expect(
+        isToggleDelegationShortcutEvent({
+          altKey: true,
+          shiftKey: true,
+          code: 'KeyD',
+          key: 'Î',
+        }),
+      ).toBe(true);
+      expect(
+        isToggleDelegationShortcutEvent({
+          altKey: true,
+          shiftKey: true,
+          key: 'D',
+        }),
+      ).toBe(true);
+      expect(
+        isToggleDelegationShortcutEvent({
+          altKey: true,
+          shiftKey: true,
+          metaKey: true,
+          code: 'KeyD',
+          key: 'D',
+        }),
       ).toBe(false);
 
       expect(isEditableKeyboardTarget(null)).toBe(false);
@@ -235,6 +273,29 @@ describe('live-delegation-helpers (Node pure logic)', () => {
       expect(
         isEditableKeyboardTarget({
           tagName: 'TEXTAREA',
+        } as unknown as EventTarget),
+      ).toBe(true);
+      // Non-Element text node inside contenteditable="plaintext-only"
+      expect(
+        isEditableKeyboardTarget({
+          parentElement: {
+            tagName: 'DIV',
+            getAttribute: (name: string) =>
+              name === 'contenteditable' ? 'plaintext-only' : null,
+          },
+        } as unknown as EventTarget),
+      ).toBe(true);
+      expect(
+        isEditableKeyboardTarget({
+          tagName: 'DIV',
+          closest: (sel: string) =>
+            sel.includes('[role="textbox"]') ? {} : null,
+        } as unknown as EventTarget),
+      ).toBe(true);
+      expect(
+        isEditableKeyboardTarget({
+          tagName: 'DIV',
+          closest: (sel: string) => (sel.includes('.xterm') ? {} : null),
         } as unknown as EventTarget),
       ).toBe(true);
       expect(

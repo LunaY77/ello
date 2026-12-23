@@ -12,7 +12,13 @@ import {
   Square,
   X,
 } from 'lucide-react';
-import { useState, type KeyboardEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from 'react';
 
 import {
   formatDelegationElapsed,
@@ -127,6 +133,38 @@ export function DelegatedSessionPeekPane({
   const [draftByDelegationId, setDraftByDelegationId] = useState<
     Map<string, string>
   >(() => new Map());
+  const switcherRef = useRef<HTMLDivElement>(null);
+  const [switcherFade, setSwitcherFade] = useState<{
+    left: boolean;
+    right: boolean;
+  }>({ left: false, right: false });
+
+  const syncSwitcherFade = useCallback(() => {
+    const el = switcherRef.current;
+    if (!el) return;
+    const maxScrollLeft = el.scrollWidth - el.clientWidth;
+    const nextLeft = el.scrollLeft > 2;
+    const nextRight = maxScrollLeft > 2 && el.scrollLeft < maxScrollLeft - 2;
+    setSwitcherFade((prev) =>
+      prev.left === nextLeft && prev.right === nextRight
+        ? prev
+        : { left: nextLeft, right: nextRight },
+    );
+  }, []);
+
+  useEffect(() => {
+    const el = switcherRef.current;
+    if (!el) return;
+    syncSwitcherFade();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      syncSwitcherFade();
+    });
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+    };
+  }, [peers?.length, syncSwitcherFade]);
 
   const briefExpanded = expandedBriefIds.has(delegation.id);
   const draft = draftByDelegationId.get(delegation.id) ?? '';
@@ -264,69 +302,87 @@ export function DelegatedSessionPeekPane({
         </div>
       </header>
 
-      {/* 可选多队友快速切台条（传入 2+ 路委派且提供切换回调时显示） */}
+      {/* 可选多队友快速切台条（传入 2+ 路委派且提供切换回调时显示，窄宽时两侧平滑渐隐避免半截硬裁） */}
       {peers && peers.length > 1 && onSelectPeer && (
-        <div
-          role="group"
-          aria-label={pick({
-            zh: '切换围观队友',
-            en: 'Switch peeked teammate',
-          })}
-          data-testid="peek-pane-peer-switcher"
-          className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-border-subtle bg-card px-3 py-1.5"
-        >
-          {peers.map((peer) => {
-            const peerStatus = normalizeDelegationStatus(peer.status);
-            const peerName = stripLeadingAtPrefix(peer.botName);
-            const selected = peer.id === delegation.id;
-            return (
-              <button
-                key={peer.id}
-                type="button"
-                aria-pressed={selected}
-                data-testid={`peek-pane-switch-${peer.id}`}
-                onClick={() => {
-                  onSelectPeer(peer);
-                }}
-                className={cn(
-                  'ello-press-subtle inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-md border px-2 text-2xs font-medium whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-ring',
-                  selected
-                    ? 'border-border bg-paper text-foreground shadow-sm'
-                    : 'border-transparent bg-transparent text-muted-foreground hover:bg-accent/70 hover:text-foreground',
-                )}
-              >
-                <BotAvatar
-                  botId={peer.botId}
-                  avatar={peer.botAvatar}
-                  name={peerName}
-                  size="2xs"
-                />
-                <span>{peerName}</span>
-                {peerStatus === 'running' ? (
-                  <span
-                    aria-hidden="true"
-                    className="size-1.5 shrink-0 rounded-full bg-running"
+        <div className="relative shrink-0 border-b border-border-subtle bg-card">
+          <div
+            ref={switcherRef}
+            role="group"
+            aria-label={pick({
+              zh: '切换围观队友',
+              en: 'Switch peeked teammate',
+            })}
+            data-testid="peek-pane-peer-switcher"
+            onScroll={syncSwitcherFade}
+            className="flex items-center gap-1.5 overflow-x-auto px-3 py-1.5"
+          >
+            {peers.map((peer) => {
+              const peerStatus = normalizeDelegationStatus(peer.status);
+              const peerName =
+                stripLeadingAtPrefix(peer.botName) ||
+                pick({ zh: '协作者', en: 'Teammate' });
+              const selected = peer.id === delegation.id;
+              return (
+                <button
+                  key={peer.id}
+                  type="button"
+                  aria-pressed={selected}
+                  data-testid={`peek-pane-switch-${peer.id}`}
+                  onClick={() => {
+                    onSelectPeer(peer);
+                  }}
+                  className={cn(
+                    'ello-press-subtle inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-md border px-2 text-2xs font-medium whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:outline-ring',
+                    selected
+                      ? 'border-border bg-paper text-foreground shadow-sm'
+                      : 'border-transparent bg-transparent text-muted-foreground hover:bg-accent/70 hover:text-foreground',
+                  )}
+                >
+                  <BotAvatar
+                    botId={peer.botId}
+                    avatar={peer.botAvatar}
+                    name={peerName}
+                    size="2xs"
                   />
-                ) : peerStatus === 'needs_you' ? (
-                  <span
-                    aria-hidden="true"
-                    className="size-1.5 shrink-0 rounded-full bg-warning-dot"
-                  />
-                ) : peerStatus === 'failed' ? (
-                  <span
-                    aria-hidden="true"
-                    className="size-1.5 shrink-0 rounded-full bg-destructive"
-                  />
-                ) : (
-                  <Check
-                    aria-hidden="true"
-                    className="size-3 shrink-0 text-success"
-                    strokeWidth={2.4}
-                  />
-                )}
-              </button>
-            );
-          })}
+                  <span>{peerName}</span>
+                  {peerStatus === 'running' ? (
+                    <span
+                      aria-hidden="true"
+                      className="size-1.5 shrink-0 rounded-full bg-running"
+                    />
+                  ) : peerStatus === 'needs_you' ? (
+                    <span
+                      aria-hidden="true"
+                      className="size-1.5 shrink-0 rounded-full bg-warning-dot"
+                    />
+                  ) : peerStatus === 'failed' ? (
+                    <span
+                      aria-hidden="true"
+                      className="size-1.5 shrink-0 rounded-full bg-destructive"
+                    />
+                  ) : (
+                    <Check
+                      aria-hidden="true"
+                      className="size-3 shrink-0 text-success"
+                      strokeWidth={2.4}
+                    />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+          {switcherFade.left && (
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-y-0 left-0 w-6 bg-gradient-to-r from-card to-transparent"
+            />
+          )}
+          {switcherFade.right && (
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-y-0 right-0 w-6 bg-gradient-to-l from-card to-transparent"
+            />
+          )}
         </div>
       )}
 
@@ -427,12 +483,12 @@ export function DelegatedSessionPeekPane({
                   )}
                   <span className="min-w-0 flex-1 truncate">{step.label}</span>
                   {step.fileName && (
-                    <span className="inline-flex max-w-[180px] shrink-0 items-center gap-1 rounded-xs border border-border bg-card px-1.5 py-0.5 font-mono text-2xs text-foreground">
+                    <span className="inline-flex max-w-[40%] min-w-0 shrink items-center gap-1 rounded-xs border border-border bg-card px-1.5 py-0.5 font-mono text-2xs text-foreground">
                       <FileText
                         aria-hidden="true"
                         className="size-3 shrink-0"
                       />
-                      <span className="truncate">{step.fileName}</span>
+                      <span className="min-w-0 truncate">{step.fileName}</span>
                     </span>
                   )}
                   {step.durationLabel && (
@@ -572,7 +628,16 @@ export function DelegatedSessionPeekPane({
 
             {delegation.liveOutputLines &&
               delegation.liveOutputLines.length > 0 && (
-                <div className="flex flex-col gap-0.5 overflow-x-auto px-3 py-2 font-mono text-2xs leading-relaxed">
+                <div
+                  tabIndex={0}
+                  role="region"
+                  aria-label={pick({
+                    zh: `${pureBotName} 实时终端输出`,
+                    en: `${pureBotName} live terminal output`,
+                  })}
+                  data-testid="peek-pane-live-terminal-output"
+                  className="flex flex-col gap-0.5 overflow-x-auto px-3 py-2 font-mono text-2xs leading-relaxed focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring"
+                >
                   {delegation.liveOutputLines.map((line) => {
                     const lineClass =
                       line.tone === 'muted'

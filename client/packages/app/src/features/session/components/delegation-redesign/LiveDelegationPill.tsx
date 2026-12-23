@@ -9,9 +9,13 @@ import {
 } from 'react';
 
 import {
+  hasAnyKeyboardModifier,
+  hasVisibleExternalOverlay,
   isAllDelegationsCompleted,
   isEditableKeyboardTarget,
+  isElementInertOrHidden,
   isImeComposingKeyboardEvent,
+  isToggleDelegationShortcutEvent,
   selectStackedDelegationAvatars,
   shouldShowLiveDelegationPill,
   sortDelegations,
@@ -27,17 +31,23 @@ import { LiveDelegationPopover } from './LiveDelegationPopover';
 import { BotAvatar } from '@/components/bot-avatar';
 import { useRedesignI18n } from '@/components/layouts/redesign';
 import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
+import { getOverlaysState } from '@/store/overlays';
 import { cn } from '@/utils/cn';
 
 /**
  * 方案 1 底部活态脉搏胶囊与上弹清单容器（`LiveDelegationPill`）：
- * - 锚定于纯净 Composer 正上方 `8px`，支持通过 `leadingSlot` 与 `ScrolledAwayDecisionPill`
- *   在同一居中行水平并排共存（窄屏自动安全折行，零重叠、零遮挡、零横向溢出）；
+ * - 锚定于纯净 Composer 正上方 `8px`，通过 `@container` 容器查询与 `leadingSlot`
+ *   （例如 `ScrolledAwayDecisionPill`）保持水平单行并排居中共存：宽度 `< 520px` 时自动收短次要文案，
+ *   绝不折行叠罗汉且零横向溢出；
  * - 当委派清单为空时整颗胶囊完全隐藏不占空间；仅剩已完成项时收敛为安静绿勾胶囊；
  * - 展开/收起严格接入 `useNativeBrowserOcclusion(hasDelegations && isOpen)`，确保 Electron 原生
- *   `WebContentsView` 在打开时 +1 避让、关闭或卸载时对称归 0；
- * - 完整键盘交互：`↑`/`↓` 切换高亮、`Enter` 拉起右侧分屏围观、`Esc` 关闭并精确将焦点归还触发胶囊，
- *   全链路守护 IME（`isComposing || keyCode === 229`）与 `event.repeat`。
+ *   `WebContentsView` 在打开时 +1 避让、关闭/空态或卸载时对称归 0；
+ * - 完整键盘与安全守卫：
+ *   - 拦截 `event.defaultPrevented`、前景弹窗（`getOverlaysState().dialog !== null` 与外部可见 dialog/menu/listbox/popper）、
+ *     `[inert]`/`[hidden]`/`[aria-hidden="true"]` 后台保活子树、IME（`isComposing`/`Process`/`229`）与 `event.repeat`；
+ *   - `Alt+Shift+D`（兼容 macOS `Option+Shift+D` `code === 'KeyD'`）展开/收起；
+ *   - 展开态无修饰键 `↑`/`↓` 切换高亮（仅键盘导航触发 `scrollIntoView`）、`Esc` 关闭并归还焦点至胶囊；
+ *   - 展开态 `Enter` 仅当焦点位于本胶囊/清单内部且非二级动作按钮时生效，绝不劫持同级 `leadingSlot` 或页面其他控件。
  */
 export function LiveDelegationPill({
   delegations,
@@ -55,7 +65,7 @@ export function LiveDelegationPill({
 }: LiveDelegationPillProps) {
   const { pick } = useRedesignI18n();
   const popoverId = useId();
-  const containerRef = useRef<HTMLDivElement>(null);
+  const popoverHostRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
 
   const [uncontrolledOpen, setUncontrolledOpen] = useState(defaultOpen);
@@ -90,8 +100,18 @@ export function LiveDelegationPill({
   }, [initialHighlightedId, sortedDelegations]);
 
   const [highlightedIndex, setHighlightedIndex] = useState<number>(() =>
-    defaultOpen ? resolveInitialHighlight() : -1,
+    isOpen ? resolveInitialHighlight() : -1,
   );
+  const [scrollHighlightSeq, setScrollHighlightSeq] = useState(0);
+  const [prevIsOpen, setPrevIsOpen] = useState(isOpen);
+
+  // 受控或非受控从关闭重新打开时，将高亮索引复位至初始/首项（不触发自动滚动）
+  if (isOpen !== prevIsOpen) {
+    setPrevIsOpen(isOpen);
+    if (isOpen) {
+      setHighlightedIndex(resolveInitialHighlight());
+    }
+  }
 
   const setOpenState = useCallback(
     (nextOpen: boolean) => {
@@ -113,6 +133,16 @@ export function LiveDelegationPill({
         ? highlightedIndex
         : resolveInitialHighlight()
       : -1;
+
+  const isNodeInsideOwnWidget = useCallback((node: EventTarget | null) => {
+    if (!(node instanceof Node)) return false;
+    const triggerEl = triggerRef.current;
+    const popoverEl = popoverHostRef.current;
+    return Boolean(
+      (triggerEl && triggerEl.contains(node)) ||
+      (popoverEl && popoverEl.contains(node)),
+    );
+  }, []);
 
   const handleToggle = useCallback(() => {
     const nextOpen = !isOpen;
@@ -150,13 +180,11 @@ export function LiveDelegationPill({
     [onOpenFullSession, setOpenState],
   );
 
-  // 点击清单与胶囊外部区域自动关闭上弹面板
+  // 点击本胶囊与上弹清单外部区域（含同级 leadingSlot）自动关闭上弹面板
   useEffect(() => {
     if (!isOpen) return;
     const handlePointerDown = (event: PointerEvent) => {
-      const container = containerRef.current;
-      if (!container) return;
-      if (event.target instanceof Node && !container.contains(event.target)) {
+      if (!isNodeInsideOwnWidget(event.target)) {
         setOpenState(false);
       }
     };
@@ -164,26 +192,40 @@ export function LiveDelegationPill({
     return () => {
       document.removeEventListener('pointerdown', handlePointerDown);
     };
-  }, [isOpen, setOpenState]);
+  }, [isNodeInsideOwnWidget, isOpen, setOpenState]);
 
-  // 键盘交互：Alt+Shift+D 展开/收起；展开态支持 ↑/↓/Enter/Esc，全程守卫 IME 与 repeat
+  // 键盘交互：完整守卫前景弹窗、[inert]/隐藏态、defaultPrevented、修饰键、可编辑目标与 IME/repeat
   useEffect(() => {
     if (!hasDelegations) return;
 
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
       if (isImeComposingKeyboardEvent(event)) return;
       if (event.repeat) return;
 
-      // 可选全局展开/收起快捷键：Alt+Shift+D（避开可编辑输入框）
+      const triggerEl = triggerRef.current;
+      const popoverEl = popoverHostRef.current;
+
+      // 后台保活页面（inert / hidden / aria-hidden）一律拦截全局快捷键
+      if (isElementInertOrHidden(triggerEl)) return;
+
+      // 前景弹窗或外部弹出菜单打开时，绝不穿透处理快捷键或抢夺焦点
       if (
-        enableToggleShortcut &&
-        event.altKey &&
-        event.shiftKey &&
-        !event.metaKey &&
-        !event.ctrlKey &&
-        event.key.toLowerCase() === 'd'
+        getOverlaysState().dialog !== null ||
+        hasVisibleExternalOverlay([triggerEl, popoverEl])
       ) {
-        if (isEditableKeyboardTarget(event.target)) return;
+        return;
+      }
+
+      const activeElement =
+        typeof document !== 'undefined' ? document.activeElement : null;
+      const isEditable =
+        isEditableKeyboardTarget(event.target) ||
+        isEditableKeyboardTarget(activeElement);
+
+      // 全局展开/收起快捷键：Alt+Shift+D（兼容 macOS Option+Shift+D 的 event.code === 'KeyD'）
+      if (enableToggleShortcut && isToggleDelegationShortcutEvent(event)) {
+        if (isEditable) return;
         event.preventDefault();
         handleToggle();
         return;
@@ -191,14 +233,17 @@ export function LiveDelegationPill({
 
       if (!isOpen) return;
 
+      // 展开态无修饰键交互：携带 Meta/Ctrl/Alt/Shift 时放行给系统/浏览器/应用快捷键
+      if (hasAnyKeyboardModifier(event)) return;
+
       if (event.key === 'Escape') {
         event.preventDefault();
         setOpenState(false);
-        triggerRef.current?.focus();
+        triggerEl?.focus();
         return;
       }
 
-      if (isEditableKeyboardTarget(event.target)) return;
+      if (isEditable) return;
 
       const count = sortedDelegations.length;
       if (count === 0) return;
@@ -209,6 +254,7 @@ export function LiveDelegationPill({
           const base = prev < 0 || prev >= count ? safeHighlightedIndex : prev;
           return base < 0 ? 0 : (base + 1) % count;
         });
+        setScrollHighlightSeq((seq) => seq + 1);
         return;
       }
 
@@ -218,14 +264,37 @@ export function LiveDelegationPill({
           const base = prev < 0 || prev >= count ? safeHighlightedIndex : prev;
           return base <= 0 ? count - 1 : base - 1;
         });
+        setScrollHighlightSeq((seq) => seq + 1);
         return;
       }
 
       if (event.key === 'Enter') {
-        // 若焦点明确位于二级按钮（如 `↗` 完整会话或「处理 >」），放行其原生点击，避免误拦截
+        // 仅当焦点位于本胶囊/清单内部且非二级动作按钮时处理回车，绝不劫持同级 leadingSlot 或页面其他按钮/链接
+        const focusInsideOwn = isNodeInsideOwnWidget(activeElement);
+        if (!focusInsideOwn) {
+          return;
+        }
+        const eventTargetEl =
+          event.target instanceof Element
+            ? event.target
+            : event.target instanceof Node
+              ? event.target.parentElement
+              : null;
         if (
-          event.target instanceof Element &&
-          event.target.closest('[data-delegation-secondary-action="true"]')
+          eventTargetEl &&
+          eventTargetEl !== document.body &&
+          eventTargetEl !== document.documentElement &&
+          !isNodeInsideOwnWidget(eventTargetEl)
+        ) {
+          return;
+        }
+        if (
+          (activeElement instanceof Element &&
+            activeElement.closest(
+              '[data-delegation-secondary-action="true"]',
+            )) ||
+          (eventTargetEl &&
+            eventTargetEl.closest('[data-delegation-secondary-action="true"]'))
         ) {
           return;
         }
@@ -248,6 +317,7 @@ export function LiveDelegationPill({
     handlePeek,
     handleToggle,
     hasDelegations,
+    isNodeInsideOwnWidget,
     isOpen,
     safeHighlightedIndex,
     setOpenState,
@@ -260,22 +330,21 @@ export function LiveDelegationPill({
       <div
         data-testid="live-delegation-dock"
         className={cn(
-          'relative mx-auto flex w-full max-w-[600px] flex-wrap items-center justify-center gap-2',
+          '@container relative mx-auto w-full max-w-[600px]',
           className,
         )}
       >
-        {leadingSlot}
+        <div className="flex w-full flex-nowrap items-center justify-center gap-2">
+          {leadingSlot}
+        </div>
       </div>
     );
   }
 
-  const quietCompletedText =
-    counts.completed === 1
-      ? pick({ zh: '1 项委派已完成', en: '1 delegation done' })
-      : pick({
-          zh: `${counts.completed} 项委派已完成`,
-          en: `${counts.completed} delegations done`,
-        });
+  const hasCoexistingPill = Boolean(leadingSlot);
+  const compactVerbClass = hasCoexistingPill
+    ? 'sr-only @[520px]:not-sr-only'
+    : 'sr-only @[340px]:not-sr-only';
 
   const triggerTitle = isOpen
     ? pick({ zh: '收起本会话委派清单', en: 'Collapse session delegations' })
@@ -283,20 +352,23 @@ export function LiveDelegationPill({
 
   return (
     <div
-      ref={containerRef}
       data-testid="live-delegation-dock"
       className={cn(
-        'relative mx-auto flex w-full max-w-[600px] flex-wrap items-center justify-center gap-2',
+        '@container relative mx-auto w-full max-w-[600px]',
         className,
       )}
     >
       {isOpen && (
-        <div className="absolute inset-x-0 bottom-[calc(100%+8px)] z-[var(--z-overlay)] flex justify-center">
+        <div
+          ref={popoverHostRef}
+          className="absolute inset-x-0 bottom-[calc(100%+8px)] z-[var(--z-overlay)] flex justify-center"
+        >
           <LiveDelegationPopover
             id={popoverId}
             delegations={sortedDelegations}
             activePeekId={activePeekId}
             highlightedIndex={safeHighlightedIndex}
+            scrollHighlightSeq={scrollHighlightSeq}
             onHighlightIndexChange={setHighlightedIndex}
             onPeekDelegation={handlePeek}
             onOpenFullSession={handleOpenFull}
@@ -305,139 +377,157 @@ export function LiveDelegationPill({
         </div>
       )}
 
-      {leadingSlot}
+      <div className="flex w-full min-w-0 flex-nowrap items-center justify-center gap-2">
+        {leadingSlot}
 
-      <button
-        ref={triggerRef}
-        type="button"
-        data-testid="live-delegation-pill"
-        data-state={isOpen ? 'open' : 'closed'}
-        data-mode={allCompleted ? 'completed' : 'active'}
-        aria-expanded={isOpen}
-        aria-haspopup="dialog"
-        aria-controls={isOpen ? popoverId : undefined}
-        title={triggerTitle}
-        onClick={handleToggle}
-        className={cn(
-          'ello-press ello-enter-chip inline-flex h-8 max-w-full cursor-pointer items-center gap-2 rounded-full border border-border bg-popover text-xs font-medium whitespace-nowrap text-popover-foreground shadow-md transition-colors hover:border-[color-mix(in_srgb,var(--foreground)_24%,var(--border))] focus-visible:outline-2 focus-visible:outline-ring',
-          allCompleted ? 'px-3' : 'pr-2.5 pl-2',
-          isOpen &&
-            'border-[color-mix(in_srgb,var(--foreground)_26%,var(--border))]',
-        )}
-      >
-        <span className="sr-only">
-          {pick({ zh: '本会话委派：', en: 'Session delegations: ' })}
-        </span>
-        {allCompleted ? (
-          <>
-            <Check
-              aria-hidden="true"
-              className="size-3.5 shrink-0 text-success"
-              strokeWidth={2.4}
-            />
-            <span className="truncate tabular-nums">{quietCompletedText}</span>
-          </>
-        ) : (
-          <>
-            {stackedAvatars.length > 0 && (
-              <span
+        <button
+          ref={triggerRef}
+          type="button"
+          data-testid="live-delegation-pill"
+          data-state={isOpen ? 'open' : 'closed'}
+          data-mode={allCompleted ? 'completed' : 'active'}
+          aria-expanded={isOpen}
+          aria-haspopup="dialog"
+          aria-controls={isOpen ? popoverId : undefined}
+          title={triggerTitle}
+          onClick={handleToggle}
+          className={cn(
+            'ello-press ello-enter-chip inline-flex h-8 max-w-full min-w-0 shrink cursor-pointer items-center gap-1.5 rounded-full border border-border bg-popover text-xs font-medium whitespace-nowrap text-popover-foreground shadow-md transition-colors hover:border-[color-mix(in_srgb,var(--foreground)_24%,var(--border))] focus-visible:outline-2 focus-visible:outline-ring @[520px]:gap-2',
+            allCompleted ? 'px-3' : 'pr-2.5 pl-2',
+            isOpen &&
+              'border-[color-mix(in_srgb,var(--foreground)_26%,var(--border))]',
+          )}
+        >
+          <span className="sr-only">
+            {pick({ zh: '本会话委派：', en: 'Session delegations: ' })}
+          </span>
+          {allCompleted ? (
+            <>
+              <Check
                 aria-hidden="true"
-                data-testid="live-delegation-avatar-stack"
-                className="inline-flex shrink-0 items-center"
-              >
-                {stackedAvatars.map((peer, idx) => (
-                  <BotAvatar
-                    key={peer.id}
-                    botId={peer.botId}
-                    avatar={peer.botAvatar}
-                    name={stripLeadingAtPrefix(peer.botName)}
-                    size="2xs"
-                    className={cn('ring-2 ring-popover', idx > 0 && '-ml-1')}
-                  />
-                ))}
+                className="size-3.5 shrink-0 text-success"
+                strokeWidth={2.4}
+              />
+              <span className="min-w-0 truncate tabular-nums">
+                {counts.completed}{' '}
+                <span className={compactVerbClass}>
+                  {counts.completed === 1
+                    ? pick({ zh: '项委派', en: 'delegation ' })
+                    : pick({ zh: '项委派', en: 'delegations ' })}
+                </span>
+                {pick({ zh: '已完成', en: 'done' })}
               </span>
-            )}
-
-            <span className="inline-flex min-w-0 items-center gap-1.5 truncate tabular-nums">
-              {counts.running > 0 && (
-                <span className="inline-flex shrink-0 items-center gap-1.5 text-popover-foreground">
-                  <span
-                    aria-hidden="true"
-                    className="size-1.5 shrink-0 animate-breathe rounded-full bg-running"
-                  />
-                  <span>
-                    {pick({
-                      zh: `${counts.running} 运行中`,
-                      en: `${counts.running} running`,
-                    })}
-                  </span>
+            </>
+          ) : (
+            <>
+              {stackedAvatars.length > 0 && (
+                <span
+                  aria-hidden="true"
+                  data-testid="live-delegation-avatar-stack"
+                  className={cn(
+                    'shrink-0 items-center',
+                    hasCoexistingPill
+                      ? 'hidden @[420px]:inline-flex'
+                      : 'inline-flex',
+                  )}
+                >
+                  {stackedAvatars.map((peer, idx) => (
+                    <BotAvatar
+                      key={peer.id}
+                      botId={peer.botId}
+                      avatar={peer.botAvatar}
+                      name={
+                        stripLeadingAtPrefix(peer.botName) ||
+                        pick({ zh: '协作者', en: 'Teammate' })
+                      }
+                      size="2xs"
+                      className={cn('ring-2 ring-popover', idx > 0 && '-ml-1')}
+                    />
+                  ))}
                 </span>
               )}
 
-              {counts.needsYou > 0 && (
-                <>
-                  {counts.running > 0 && (
+              <span className="inline-flex min-w-0 items-center gap-1.5 truncate tabular-nums">
+                {counts.running > 0 && (
+                  <span className="inline-flex shrink-0 items-center gap-1 text-popover-foreground @[520px]:gap-1.5">
                     <span
                       aria-hidden="true"
-                      className="shrink-0 text-muted-foreground"
-                    >
-                      ·
-                    </span>
-                  )}
-                  <span className="inline-flex shrink-0 items-center gap-1.5 text-warning">
-                    <span
-                      aria-hidden="true"
-                      className="size-1.5 shrink-0 rounded-full bg-warning-dot"
+                      className="size-1.5 shrink-0 animate-breathe rounded-full bg-running"
                     />
                     <span>
-                      {pick({
-                        zh: `${counts.needsYou} 待确认`,
-                        en: `${counts.needsYou} needs you`,
-                      })}
+                      {counts.running}
+                      <span className={compactVerbClass}>
+                        {pick({ zh: ' 运行中', en: ' running' })}
+                      </span>
                     </span>
                   </span>
-                </>
-              )}
+                )}
 
-              {counts.failed > 0 && (
-                <>
-                  {(counts.running > 0 || counts.needsYou > 0) && (
-                    <span
-                      aria-hidden="true"
-                      className="shrink-0 text-muted-foreground"
-                    >
-                      ·
+                {counts.needsYou > 0 && (
+                  <>
+                    {counts.running > 0 && (
+                      <span
+                        aria-hidden="true"
+                        className="shrink-0 text-muted-foreground"
+                      >
+                        ·
+                      </span>
+                    )}
+                    <span className="inline-flex shrink-0 items-center gap-1 text-warning @[520px]:gap-1.5">
+                      <span
+                        aria-hidden="true"
+                        className="size-1.5 shrink-0 rounded-full bg-warning-dot"
+                      />
+                      <span>
+                        {counts.needsYou}
+                        <span className={compactVerbClass}>
+                          {pick({ zh: ' 待确认', en: ' needs you' })}
+                        </span>
+                      </span>
                     </span>
-                  )}
-                  <span className="inline-flex shrink-0 items-center gap-1.5 text-destructive">
-                    <span
-                      aria-hidden="true"
-                      className="size-1.5 shrink-0 rounded-full bg-destructive"
-                    />
-                    <span>
-                      {pick({
-                        zh: `${counts.failed} 失败`,
-                        en: `${counts.failed} failed`,
-                      })}
-                    </span>
-                  </span>
-                </>
-              )}
-            </span>
-          </>
-        )}
+                  </>
+                )}
 
-        <span
-          aria-hidden="true"
-          className="inline-flex shrink-0 text-muted-foreground"
-        >
-          {isOpen ? (
-            <ChevronDown className="size-3.5" />
-          ) : (
-            <ChevronUp className="size-3.5" />
+                {counts.failed > 0 && (
+                  <>
+                    {(counts.running > 0 || counts.needsYou > 0) && (
+                      <span
+                        aria-hidden="true"
+                        className="shrink-0 text-muted-foreground"
+                      >
+                        ·
+                      </span>
+                    )}
+                    <span className="inline-flex shrink-0 items-center gap-1 text-destructive @[520px]:gap-1.5">
+                      <span
+                        aria-hidden="true"
+                        className="size-1.5 shrink-0 rounded-full bg-destructive"
+                      />
+                      <span>
+                        {counts.failed}
+                        <span className={compactVerbClass}>
+                          {pick({ zh: ' 失败', en: ' failed' })}
+                        </span>
+                      </span>
+                    </span>
+                  </>
+                )}
+              </span>
+            </>
           )}
-        </span>
-      </button>
+
+          <span
+            aria-hidden="true"
+            className="inline-flex shrink-0 text-muted-foreground"
+          >
+            {isOpen ? (
+              <ChevronDown className="size-3.5" />
+            ) : (
+              <ChevronUp className="size-3.5" />
+            )}
+          </span>
+        </button>
+      </div>
     </div>
   );
 }

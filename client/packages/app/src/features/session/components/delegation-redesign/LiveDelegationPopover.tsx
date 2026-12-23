@@ -94,6 +94,7 @@ export function LiveDelegationPopover({
   id,
   activePeekId = null,
   highlightedIndex = -1,
+  scrollHighlightSeq = 0,
   onHighlightIndexChange,
   onPeekDelegation,
   onOpenFullSession,
@@ -102,6 +103,7 @@ export function LiveDelegationPopover({
 }: LiveDelegationPopoverProps) {
   const { pick } = useRedesignI18n();
   const rowRefs = useRef<Map<number, HTMLLIElement>>(new Map());
+  const lastScrolledSeqRef = useRef(0);
 
   const sortedDelegations = useMemo(
     () => sortDelegations(delegations),
@@ -112,14 +114,21 @@ export function LiveDelegationPopover({
     [sortedDelegations],
   );
 
-  // 键盘上下切换高亮行时，确保目标行始终保持在内部滚动容器可视范围内
+  // 仅在键盘 ↑/↓ 导航递增 scrollHighlightSeq 时滚动目标行入视口；初始打开与鼠标悬停绝不误触滚动（确保初始 scrollTop = 0）
   useEffect(() => {
+    if (
+      scrollHighlightSeq <= 0 ||
+      scrollHighlightSeq === lastScrolledSeqRef.current
+    ) {
+      return;
+    }
+    lastScrolledSeqRef.current = scrollHighlightSeq;
     if (highlightedIndex < 0) return;
     const rowEl = rowRefs.current.get(highlightedIndex);
     if (rowEl && typeof rowEl.scrollIntoView === 'function') {
       rowEl.scrollIntoView({ block: 'nearest' });
     }
-  }, [highlightedIndex]);
+  }, [highlightedIndex, scrollHighlightSeq]);
 
   const summarySegments: string[] = [];
   if (counts.running > 0) {

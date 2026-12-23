@@ -209,36 +209,86 @@ export function buildDelegationIndexMap(
   return map;
 }
 
+const EXTERNAL_OVERLAY_SELECTOR =
+  '[role="dialog"], [role="alertdialog"], [aria-modal="true"], [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper]';
+
+const EDITABLE_ANCESTOR_SELECTOR =
+  '[contenteditable="true"], [contenteditable=""], [contenteditable="plaintext-only"], [role="textbox"], [role="searchbox"], [role="combobox"], .xterm';
+
 /**
  * 判断键盘事件是否处于输入法组合态（IME）：
- * 同步兼容原生 `KeyboardEvent` 与 React `SyntheticEvent`，识别 `isComposing === true` 与旧 WebKit `keyCode === 229`。
+ * 同步兼容原生 `KeyboardEvent` 与 React `SyntheticEvent`，识别 `isComposing === true`、
+ * `key === 'Process'` 与 WebKit `keyCode === 229`。
  */
 export function isImeComposingKeyboardEvent(event: {
   isComposing?: boolean;
+  key?: string;
   keyCode?: number;
-  nativeEvent?: { isComposing?: boolean; keyCode?: number };
+  nativeEvent?: { isComposing?: boolean; key?: string; keyCode?: number };
 }): boolean {
   return (
     event.isComposing === true ||
+    event.key === 'Process' ||
     event.keyCode === 229 ||
     event.nativeEvent?.isComposing === true ||
+    event.nativeEvent?.key === 'Process' ||
     event.nativeEvent?.keyCode === 229
   );
 }
 
 /**
- * 判断事件目标是否位于可编辑表单控件或 `contenteditable` 区域内，
- * 避免拦截用户在输入框内的正常方向键与回车输入。
+ * 判断键盘事件是否带有任一修饰键（`Meta` / `Ctrl` / `Alt` / `Shift`），
+ * 用于守护 `Esc` / `ArrowUp` / `ArrowDown` / `Enter` 等无修饰键交互。
+ */
+export function hasAnyKeyboardModifier(event: {
+  metaKey?: boolean;
+  ctrlKey?: boolean;
+  altKey?: boolean;
+  shiftKey?: boolean;
+}): boolean {
+  return Boolean(
+    event.metaKey || event.ctrlKey || event.altKey || event.shiftKey,
+  );
+}
+
+/**
+ * 判断键盘事件是否命中展开/收起委派面板的 `Alt+Shift+D`（macOS `Option+Shift+D`）快捷键：
+ * macOS 上 `Option+Shift+D` 产出 `event.key === 'Î'`，必须同时匹配物理键位 `event.code === 'KeyD'`。
+ */
+export function isToggleDelegationShortcutEvent(event: {
+  altKey?: boolean;
+  shiftKey?: boolean;
+  metaKey?: boolean;
+  ctrlKey?: boolean;
+  code?: string;
+  key?: string;
+}): boolean {
+  if (!event.altKey || !event.shiftKey || event.metaKey || event.ctrlKey) {
+    return false;
+  }
+  return event.code === 'KeyD' || event.key?.toLowerCase() === 'd';
+}
+
+/**
+ * 判断事件目标或当前焦点元素是否位于可编辑控件、富文本区域、ARIA 文本框或终端（`.xterm`）内：
+ * - 兼容非 `Element` 文本节点（自动回溯至 `parentElement`）；
+ * - 覆盖 `input` / `textarea` / `select`、`contenteditable`（含 `plaintext-only`）、
+ *   `[role="textbox"]` / `[role="searchbox"]` / `[role="combobox"]` 与 `.xterm`。
  */
 export function isEditableKeyboardTarget(target: EventTarget | null): boolean {
   if (!target || typeof target !== 'object') {
     return false;
   }
-  const el = target as {
+  const raw = target as {
     tagName?: string;
     isContentEditable?: boolean;
+    parentElement?: EventTarget | null;
+    getAttribute?: (name: string) => string | null;
     closest?: (selector: string) => unknown;
   };
+  const el =
+    !raw.tagName && raw.parentElement ? (raw.parentElement as typeof raw) : raw;
+
   const tag = el.tagName?.toUpperCase();
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
     return true;
@@ -246,12 +296,84 @@ export function isEditableKeyboardTarget(target: EventTarget | null): boolean {
   if (el.isContentEditable === true) {
     return true;
   }
+  const contentEditableAttr = el
+    .getAttribute?.('contenteditable')
+    ?.toLowerCase();
   if (
-    typeof el.closest === 'function' &&
-    el.closest('[contenteditable="true"], [contenteditable=""]')
+    contentEditableAttr === '' ||
+    contentEditableAttr === 'true' ||
+    contentEditableAttr === 'plaintext-only'
   ) {
     return true;
   }
+  if (
+    typeof el.closest === 'function' &&
+    el.closest(EDITABLE_ANCESTOR_SELECTOR) !== null
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * 判断元素或其任一祖先是否处于断开挂载、`[inert]`、`[hidden]`、`[aria-hidden="true"]`
+ * 或隐藏样式子树中，用于拦截后台保活页面上的全局快捷键穿透。
+ */
+export function isElementInertOrHidden(element: HTMLElement | null): boolean {
+  if (!element || !element.isConnected) return true;
+  if (element.closest('[inert], [hidden], [aria-hidden="true"]') !== null) {
+    return true;
+  }
+  let current: HTMLElement | null = element;
+  while (current) {
+    if (current.inert) {
+      return true;
+    }
+    if (typeof window !== 'undefined') {
+      const style = window.getComputedStyle(current);
+      if (
+        style.display === 'none' ||
+        style.visibility === 'hidden' ||
+        style.visibility === 'collapse'
+      ) {
+        return true;
+      }
+    }
+    current = current.parentElement;
+  }
+  return false;
+}
+
+/**
+ * 检测文档中是否存在位于本委派组件外部的可见前景弹窗/菜单/浮层：
+ * 自动排除 `ownNodes`（本胶囊触发器与上弹清单自身）及纯 Tooltip 弹层，
+ * 防止前景弹窗打开时 `Alt+Shift+D` 穿透或 `Esc` 从前景弹窗抢走键盘焦点。
+ */
+export function hasVisibleExternalOverlay(
+  ownNodes: readonly (HTMLElement | null)[] = [],
+): boolean {
+  if (typeof document === 'undefined') return false;
+
+  const isInsideOwn = (candidate: HTMLElement): boolean =>
+    ownNodes.some((node) => node !== null && node.contains(candidate));
+
+  const overlays = document.querySelectorAll<HTMLElement>(
+    EXTERNAL_OVERLAY_SELECTOR,
+  );
+  for (const overlay of overlays) {
+    if (isInsideOwn(overlay)) continue;
+    if (overlay.getAttribute('data-state') === 'closed') continue;
+    if (
+      overlay.matches('[data-radix-popper-content-wrapper]') &&
+      overlay.querySelector('[data-slot="tooltip-content"]') !== null
+    ) {
+      continue;
+    }
+    if (!isElementInertOrHidden(overlay)) {
+      return true;
+    }
+  }
+
   return false;
 }
 

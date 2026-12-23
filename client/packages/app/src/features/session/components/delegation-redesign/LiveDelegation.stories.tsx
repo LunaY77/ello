@@ -12,12 +12,20 @@ import {
   Plus,
   Sparkles,
 } from 'lucide-react';
-import { useCallback, useMemo, useState, type CSSProperties } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from 'react';
 import { fn } from 'storybook/test';
 
 import { DelegatedSessionPeekPane } from './DelegatedSessionPeekPane';
 import {
   buildDelegationIndexMap,
+  normalizeDelegationStatus,
   stripLeadingAtPrefix,
 } from './live-delegation-helpers';
 import type {
@@ -562,29 +570,30 @@ function StoryScrolledAwayPill({
   const { pick } = useRedesignI18n();
   if (count <= 0) return null;
 
-  const label =
+  const shortPrefix =
     count === 1
-      ? pick({
-          zh: '1 条待你决定 · 跳回提问',
-          en: '1 waiting · Jump to question',
-        })
-      : pick({
-          zh: `${count} 条待你决定 · 跳回最近提问`,
-          en: `${count} waiting · Jump to latest`,
-        });
+      ? pick({ zh: '1 条待你决定', en: '1 waiting' })
+      : pick({ zh: `${count} 条待你决定`, en: `${count} waiting` });
+  const tailAction =
+    count === 1
+      ? pick({ zh: ' · 跳回提问', en: ' · Jump to question' })
+      : pick({ zh: ' · 跳回最近提问', en: ' · Jump to latest' });
 
   return (
     <button
       type="button"
       data-testid="story-scrolled-away-decision-pill"
       onClick={onJump}
-      className="ello-press ello-enter-chip inline-flex h-8 max-w-full cursor-pointer items-center gap-2 rounded-full border border-border bg-popover px-3 text-xs font-medium whitespace-nowrap text-popover-foreground shadow-md transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+      className="ello-press ello-enter-chip inline-flex h-8 max-w-full min-w-0 shrink cursor-pointer items-center gap-1.5 rounded-full border border-border bg-popover px-2.5 text-xs font-medium whitespace-nowrap text-popover-foreground shadow-md transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring @[520px]:gap-2 @[520px]:px-3"
     >
       <span
         aria-hidden="true"
         className="size-1.5 shrink-0 rounded-full bg-warning-dot"
       />
-      <span className="truncate tabular-nums">{label}</span>
+      <span className="min-w-0 truncate tabular-nums">
+        {shortPrefix}
+        <span className="sr-only @[520px]:not-sr-only">{tailAction}</span>
+      </span>
       <ArrowDown
         aria-hidden="true"
         className="size-3.5 shrink-0 text-muted-foreground"
@@ -798,12 +807,49 @@ function LiveDelegationWorkbenchHarness({
     [pick],
   );
 
-  const isNarrow = viewportWidth <= 760;
+  const frameRef = useRef<HTMLDivElement>(null);
+  const [measuredWidth, setMeasuredWidth] = useState<number>(viewportWidth);
+
+  useEffect(() => {
+    const el = frameRef.current;
+    if (!el) return;
+    const syncWidth = (nextWidth: number) => {
+      if (nextWidth > 0) {
+        setMeasuredWidth((prev) =>
+          Math.abs(prev - nextWidth) >= 1 ? nextWidth : prev,
+        );
+      }
+    };
+    syncWidth(el.getBoundingClientRect().width);
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (entry) {
+        syncWidth(entry.contentRect.width);
+      }
+    });
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+    };
+  }, []);
+
+  const isNarrow = measuredWidth <= 760;
+  const hasActiveDelegations = useMemo(
+    () =>
+      delegations.some((item) => {
+        const st = normalizeDelegationStatus(item.status);
+        return st === 'running' || st === 'needs_you';
+      }),
+    [delegations],
+  );
 
   return (
     <div
+      ref={frameRef}
       data-bot-floor
       data-testid="live-delegation-story-frame"
+      data-narrow={isNarrow ? 'true' : 'false'}
       style={{
         ...BOT_FLOOR_STYLE,
         width: `${viewportWidth}px`,
@@ -960,8 +1006,11 @@ function LiveDelegationWorkbenchHarness({
                 </ul>
               </div>
 
-              {delegations.length > 0 && (
-                <div className="inline-flex items-center gap-2 text-xs text-running">
+              {hasActiveDelegations && (
+                <div
+                  data-testid="story-waiting-indicator"
+                  className="inline-flex items-center gap-2 text-xs text-running"
+                >
                   <Loader2
                     aria-hidden="true"
                     className="size-3.5 animate-progress-spin"
