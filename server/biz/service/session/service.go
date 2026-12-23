@@ -273,6 +273,11 @@ func (s *Service) createSessionInner(ctx context.Context, req CreateRequest) (*R
 		v := boolToInt64(*req.FastOverride)
 		fastOverride = &v
 	}
+	permModeStr, err := parsePermissionModeOverride(req.PermissionModeOverride)
+	if err != nil {
+		return nil, err
+	}
+	permModeOverride := stringPtrOrNil(permModeStr)
 
 	now := s.db.NowISO()
 	sid := constants.MustNewPrefixedID(constants.PrefixSession)
@@ -295,7 +300,7 @@ func (s *Service) createSessionInner(ctx context.Context, req CreateRequest) (*R
 		ModelOverride:          sse.CloneStringPtr(req.ModelOverride),
 		EffortOverride:         sse.CloneStringPtr(req.EffortOverride),
 		FastOverride:           fastOverride,
-		PermissionModeOverride: normalizePermissionModeOverride(req.PermissionModeOverride),
+		PermissionModeOverride: permModeOverride,
 		ComputerTargetOverride: sse.CloneStringPtr(req.ComputerTargetOverride),
 		Revision:               1,
 		CreatedAt:              now,
@@ -405,6 +410,13 @@ func (s *Service) PatchSession(ctx context.Context, sessionID string, req PatchR
 	}
 	if req.Archived.Set && req.Archived.Value != nil && *req.Archived.Value && existing.SessionKind == string(KindHome) {
 		return nil, errno.Conflict.WithMessage("Bot home session cannot be archived.")
+	}
+	if req.PermissionModeOverride.Set {
+		permModeStr, permErr := parsePermissionModeOverride(req.PermissionModeOverride.Value)
+		if permErr != nil {
+			return nil, permErr
+		}
+		req.PermissionModeOverride.Value = stringPtrOrNil(permModeStr)
 	}
 	projUpdate, wtUpdate, err := s.resolveWorkspacePatch(ctx, req)
 	if err != nil {
@@ -1422,9 +1434,8 @@ func appendOverridePatchAssigns(
 		}
 	}
 	if req.PermissionModeOverride.Set {
-		normPerm := normalizePermissionModeOverride(req.PermissionModeOverride.Value)
-		assigns = append(assigns, nullableStringAssign(sess.PermissionModeOverride, normPerm))
-		patch["permission_mode_override"] = mustRawJSON(normPerm)
+		assigns = append(assigns, nullableStringAssign(sess.PermissionModeOverride, req.PermissionModeOverride.Value))
+		patch["permission_mode_override"] = mustRawJSON(req.PermissionModeOverride.Value)
 	}
 	if req.ComputerTargetOverride.Set {
 		assigns = append(assigns, nullableStringAssign(sess.ComputerTargetOverride, req.ComputerTargetOverride.Value))
@@ -1433,15 +1444,37 @@ func appendOverridePatchAssigns(
 	return assigns
 }
 
-func normalizePermissionModeOverride(raw *string) *string {
+// parsePermissionModeOverride validates an optional session
+// permission_mode_override value. Empty strings and "inherit" resolve to
+// ("", nil) so callers clear the database column to NULL; any unknown literal
+// fails with 422 VALIDATION_ERROR before reaching the SQLite CHECK constraint.
+func parsePermissionModeOverride(raw *string) (string, error) {
 	if raw == nil {
-		return nil
+		return "", nil
 	}
 	trimmed := strings.TrimSpace(*raw)
 	if trimmed == "" || strings.EqualFold(trimmed, "inherit") {
+		return "", nil
+	}
+	switch trimmed {
+	case "ask", "accept_edits", "smart_auto", "full_access":
+		return trimmed, nil
+	default:
+		return "", errno.ValidationError.WithMessage(
+			fmt.Sprintf("Invalid permission_mode_override %q (allowed: inherit, ask, accept_edits, smart_auto, full_access).", trimmed),
+		).WithDetails(map[string]string{
+			"field":                    "permission_mode_override",
+			"permission_mode_override": trimmed,
+			"allowed":                  "inherit,ask,accept_edits,smart_auto,full_access",
+		})
+	}
+}
+
+func stringPtrOrNil(v string) *string {
+	if v == "" {
 		return nil
 	}
-	return &trimmed
+	return &v
 }
 
 type codeCommentSentPatch struct {

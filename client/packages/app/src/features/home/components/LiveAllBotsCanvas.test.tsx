@@ -968,4 +968,38 @@ describe('LiveAllBotsCanvas', () => {
       ).toBe(true);
     });
   });
+
+  it('uses container-aware wrapping toolbar layout so narrow viewports never overlap search and action buttons', async () => {
+    const backend = createConfiguredBackend();
+    const shell = createTestShell(backend);
+
+    renderWithProviders(<LiveAllBotsCanvas />, { shell });
+
+    const canvas = await screen.findByTestId('all-bots-canvas');
+    expect(canvas.className).toContain('@container/all-bots');
+
+    const toolbar = screen.getByTestId('live-all-bots-toolbar');
+    expect(toolbar.className).toContain('flex-wrap');
+
+    const searchInput = screen.getByTestId('live-all-bots-search');
+    const searchWrapper = searchInput.parentElement;
+    const leftGroup = searchWrapper?.parentElement;
+    const newFolderBtn = screen.getByTestId('live-all-bots-new-folder-btn');
+    const actionsGroup = newFolderBtn.parentElement;
+    const focusHint = screen.getByTestId('live-all-bots-focus-hint');
+
+    // Left flex item holds a positive wrap basis so flexbox wraps actions to row 2 at ~400px inner width
+    expect(leftGroup?.className).toContain('flex-[1_1_240px]');
+    expect(leftGroup?.className).toContain('min-w-[min(240px,100%)]');
+    // Search wrapper shrinks safely inside its flex item without overflowing into adjacent buttons
+    expect(searchWrapper?.className).toContain('min-w-0');
+    expect(searchWrapper?.className).not.toContain('min-w-[200px]');
+    expect(searchWrapper?.className).toContain(
+      '@[520px]/all-bots:max-w-[300px]',
+    );
+    // Focus hint is gated by canvas container width rather than raw viewport sm:
+    expect(focusHint.className).toContain('@[780px]/all-bots:flex');
+    expect(focusHint.className).not.toContain('sm:flex');
+    expect(actionsGroup?.className).toContain('flex-wrap');
+  });
 });

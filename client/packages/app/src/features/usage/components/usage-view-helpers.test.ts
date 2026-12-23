@@ -8,6 +8,7 @@ import {
   classifyHeatmapLevel,
   computeBarWidthPercent,
   computeCacheHitRate,
+  computeNiceTrendAxisMax,
   computeSafeShare,
   computeTokenMixSegments,
   computeTrendHitZones,
@@ -69,7 +70,95 @@ describe('usage-view-helpers (pure Node logic)', () => {
     expect(formatTrendAxisTick(0, 'cost')).toBe('0');
     expect(formatTrendAxisTick(12.4, 'cost')).toBe('$12');
     expect(formatTrendAxisTick(2.45, 'cost')).toBe('$2.5');
+    expect(formatTrendAxisTick(0.12, 'cost', 0.12)).toBe('$0.12');
+    expect(formatTrendAxisTick(0.08, 'cost', 0.12)).toBe('$0.08');
+    expect(formatTrendAxisTick(0.04, 'cost', 0.12)).toBe('$0.04');
+    expect(formatTrendAxisTick(0.004, 'cost', 0.006)).toBe('$0.004');
     expect(formatTrendAxisTick(120_000, 'tokens')).toBe('120.0K');
+  });
+
+  it('produces strictly monotonic, non-duplicate Y-axis ticks for tiny daily costs and tiny token counts', () => {
+    const costPeaks = [0, 0.0005, 0.004, 0.05, 0.12, 0.7, 0.9, 2.5, 12.4, 88];
+    for (const peak of costPeaks) {
+      const geo = buildTrendChartGeometry(
+        [
+          {
+            date: '2026-12-23',
+            label: 'DEC 23',
+            sessions: 1,
+            runs: 1,
+            costUsd: peak,
+            cacheSavingsUsd: 0,
+            tokens: 1000,
+            costByHarness: { claude: peak },
+            tokensByHarness: { claude: 1000 },
+          },
+        ],
+        [
+          {
+            harness: 'claude',
+            sessions: 1,
+            runs: 1,
+            costUsd: peak,
+            costShare: 1,
+            tokens: 1000,
+            tokenShare: 1,
+          },
+        ],
+        'cost',
+      );
+      const labels = geo.yTicks.map((t) =>
+        formatTrendAxisTick(t.value, 'cost', geo.maxVal),
+      );
+      expect(labels).toHaveLength(4);
+      expect(new Set(labels).size).toBe(4);
+      expect(labels[3]).toBe('0');
+      expect(geo.maxVal).toBeGreaterThanOrEqual(peak);
+    }
+
+    // Specific QA case: $0.12 peak must never produce duplicate $0.1 / $0.1 / $0.0 ticks
+    expect(computeNiceTrendAxisMax(0.12, 'cost')).toBe(0.15);
+    expect(
+      [1, 2 / 3, 1 / 3, 0].map((f) =>
+        formatTrendAxisTick(0.15 * f, 'cost', 0.15),
+      ),
+    ).toEqual(['$0.15', '$0.10', '$0.05', '0']);
+
+    // Tiny token peaks (0, 1, 2, 120_000) also produce 4 strictly distinct labels
+    for (const tokenPeak of [0, 1, 2, 15, 200_000]) {
+      const geo = buildTrendChartGeometry(
+        [
+          {
+            date: '2026-12-23',
+            label: 'DEC 23',
+            sessions: 1,
+            runs: 1,
+            costUsd: 0.01,
+            cacheSavingsUsd: 0,
+            tokens: tokenPeak,
+            costByHarness: { claude: 0.01 },
+            tokensByHarness: { claude: tokenPeak },
+          },
+        ],
+        [
+          {
+            harness: 'claude',
+            sessions: 1,
+            runs: 1,
+            costUsd: 0.01,
+            costShare: 1,
+            tokens: tokenPeak,
+            tokenShare: 1,
+          },
+        ],
+        'tokens',
+      );
+      const labels = geo.yTicks.map((t) =>
+        formatTrendAxisTick(t.value, 'tokens', geo.maxVal),
+      );
+      expect(new Set(labels).size).toBe(4);
+      expect(labels[3]).toBe('0');
+    }
   });
 
   it('computes cache hit rate safely: returns — for 0 denominator, omits .0 on integers, preserves 1 decimal otherwise', () => {

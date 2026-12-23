@@ -335,7 +335,11 @@ export function resolveDeckItemForWorkItem(
     doneMeans: item.done_means || null,
     status,
     waitStartedAt: Number.isFinite(waitStartedMs) ? waitStartedMs : null,
-    waitLabel: formatCompactAge(item.waiting_since || item.updated_at),
+    waitLabel: formatCompactAge(
+      item.waiting_since || item.updated_at,
+      undefined,
+      locale,
+    ),
     bot: botRef,
     sessionId: item.session_id ?? null,
     sessionTitle: locale === 'en' ? 'Main chat' : '主对话',
@@ -364,7 +368,7 @@ export function resolveDeckItemForWorkItem(
           item.waiting_note ||
           item.done_means ||
           (locale === 'en' ? 'Active work item' : '当前活跃工作项'),
-        timestampLabel: formatCompactAge(item.updated_at),
+        timestampLabel: formatCompactAge(item.updated_at, undefined, locale),
         source: null,
       },
     ],

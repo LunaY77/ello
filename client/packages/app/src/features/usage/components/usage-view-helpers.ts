@@ -641,6 +641,42 @@ export function computeTrendHitZones(
   return zones;
 }
 
+const NICE_STEP_MULTIPLIERS = [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10] as const;
+
+/**
+ * 为 3 等分（4 条刻度）Y 轴选择严格单调、零重复刻度标签的整洁上限（`maxVal = 3 * step`）：
+ * - `cost` 指标在任意微小正值（如 `$0.12`、`$0.004`）下也能落到整洁步长（如 `$0.05` → `$0.15/$0.10/$0.05/0`）；
+ * - `tokens` 指标强制整数步长 `step >= 1`，杜绝 `0/1/2` 等微小总量在取整后产生重复刻度。
+ */
+export function computeNiceTrendAxisMax(
+  rawMax: number,
+  metric: UsageTrendMetric,
+): number {
+  const safeRaw = sanitizeNonNegativeNumber(rawMax);
+  if (safeRaw <= 0) {
+    return metric === 'cost' ? 1.2 : 3;
+  }
+
+  const targetStep = (safeRaw * 1.12) / 3;
+  const exponent = Math.floor(Math.log10(targetStep));
+  const magnitude = 10 ** exponent;
+
+  let chosenStep = magnitude * 10;
+  for (const mult of NICE_STEP_MULTIPLIERS) {
+    const candidate = Number((mult * magnitude).toPrecision(12));
+    if (candidate + 1e-12 >= targetStep) {
+      chosenStep = candidate;
+      break;
+    }
+  }
+
+  if (metric === 'tokens') {
+    chosenStep = Math.max(1, Math.ceil(chosenStep));
+  }
+
+  return Number((chosenStep * 3).toPrecision(12));
+}
+
 /** 计算每日趋势 SVG 折线/面积图的全部坐标与刻度几何数据（纯计算，零 NaN/Infinity）。 */
 export function buildTrendChartGeometry(
   daily: readonly UsageSectionDailyPoint[],
@@ -687,7 +723,7 @@ export function buildTrendChartGeometry(
       }
     }
   }
-  const maxVal = rawMax > 0 ? rawMax * 1.12 : 1;
+  const maxVal = computeNiceTrendAxisMax(rawMax, metric);
 
   // 若 daily 非空但 providers 为空（如仅返回总日序列），自动回退绘制单条总趋势线，避免只剩空坐标轴
   const series: UsageChartSeries[] =
@@ -797,15 +833,30 @@ export function findPeakDayIndex(
   return bestIdx;
 }
 
-/** 格式化图表 Y 轴刻度标签（`0` 固定显示 `'0'`，其余走精确美元或紧凑 Token）。 */
+/**
+ * 格式化图表 Y 轴刻度标签（`0` 固定显示 `'0'`，其余按轴峰值自动提升小数精度，防止极小金额产生重复刻度）：
+ * - 金额峰值 `>= $10`：整数美元（`$12`）；
+ * - `$1 <= 峰值 < $10`：1 位小数（`$2.5`）；
+ * - `$0.03 <= 峰值 < $1`：2 位小数（`$0.12`、`$0.08`、`$0.04`）；
+ * - 更小金额继续升至 3–4 位小数，确保 4 条刻度严格单调不重复。
+ */
 export function formatTrendAxisTick(
   value: number,
   metric: UsageTrendMetric,
+  maxValue?: number,
 ): string {
   const safe = sanitizeNonNegativeNumber(value);
   if (safe <= 0) return '0';
   if (metric === 'cost') {
-    return safe >= 10 ? `$${safe.toFixed(0)}` : `$${safe.toFixed(1)}`;
+    const scale =
+      maxValue !== undefined && maxValue > 0
+        ? sanitizeNonNegativeNumber(maxValue)
+        : safe;
+    if (scale >= 10) return `$${safe.toFixed(0)}`;
+    if (scale >= 1) return `$${safe.toFixed(1)}`;
+    if (scale >= 0.03) return `$${safe.toFixed(2)}`;
+    if (scale >= 0.003) return `$${safe.toFixed(3)}`;
+    return `$${safe.toFixed(4)}`;
   }
   return formatTokenCount(Math.round(safe));
 }

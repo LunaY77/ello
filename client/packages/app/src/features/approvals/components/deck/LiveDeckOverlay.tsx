@@ -362,11 +362,11 @@ function LiveDeckOverlaySession({
   const attentionDeckItems = useMemo<DeckItem[]>(() => {
     const out: DeckItem[] = [];
     for (const entry of attention.items) {
-      const mapped = mapAttentionItemToDeckSummary(entry, botsById);
+      const mapped = mapAttentionItemToDeckSummary(entry, botsById, locale);
       if (mapped) out.push(mapped);
     }
     return out;
-  }, [attention.items, botsById]);
+  }, [attention.items, botsById, locale]);
 
   // 锁定打开时的队列顺序：单件打开且非筛选锁序时尊重跨 Bot 最久等待序；多件/筛选锁序保持调用方现序
   const [queue, setQueue] = useState<DeckQueueState>(() => {

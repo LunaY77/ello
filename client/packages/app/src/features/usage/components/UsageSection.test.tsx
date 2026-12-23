@@ -519,4 +519,54 @@ describe('UsageSection (jsdom component tests)', () => {
       screen.getByRole('heading', { level: 1, name: 'Usage' }),
     ).toBeInTheDocument();
   });
+
+  it('renders strictly monotonic, non-duplicate 2-decimal Y-axis ticks on UsageTrendCard for tiny daily costs ($0.12)', () => {
+    const tinyReport: UsageSectionReport = {
+      ...buildTestReport('7d'),
+      netSpendUsd: 0.12,
+      daily: [
+        {
+          date: '2026-12-22',
+          label: 'DEC 22',
+          sessions: 1,
+          runs: 1,
+          costUsd: 0.04,
+          cacheSavingsUsd: 0,
+          tokens: 1200,
+          costByHarness: { claude: 0.04 },
+          tokensByHarness: { claude: 1200 },
+        },
+        {
+          date: '2026-12-23',
+          label: 'DEC 23',
+          sessions: 1,
+          runs: 2,
+          costUsd: 0.12,
+          cacheSavingsUsd: 0,
+          tokens: 3600,
+          costByHarness: { claude: 0.12 },
+          tokensByHarness: { claude: 3600 },
+        },
+      ],
+      providers: [
+        {
+          harness: 'claude',
+          sessions: 2,
+          runs: 3,
+          costUsd: 0.16,
+          costShare: 1,
+          tokens: 4800,
+          tokenShare: 1,
+        },
+      ],
+    };
+
+    render(<UsageSection report={tinyReport} bots={TEST_BOTS} />);
+
+    const ticks = [0, 1, 2, 3].map(
+      (idx) => screen.getByTestId(`usage-trend-y-tick-${idx}`).textContent,
+    );
+    expect(ticks).toEqual(['$0.15', '$0.10', '$0.05', '0']);
+    expect(new Set(ticks).size).toBe(4);
+  });
 });

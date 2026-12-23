@@ -548,4 +548,93 @@ describe('deck-live-helpers', () => {
       }
     }
   });
+
+  it('localizes Deck header waitLabel for both zh-CN and en across live items and attention summaries', () => {
+    const botsById = new Map<string, Bot>([[BOT_ALPHA.id, BOT_ALPHA]]);
+    const nowMs = Date.parse('2026-12-23T10:02:00.000Z');
+    const twoMinAgoIso = '2026-12-23T10:00:00.000Z';
+    const justNowIso = '2026-12-23T10:01:45.000Z';
+
+    const runningItem = makeDetail({
+      id: 'wi_running',
+      status: 'in_progress',
+      active_ask: null,
+      updated_at: twoMinAgoIso,
+    });
+    const zhRunning = buildLiveDeckItem({
+      item: runningItem,
+      comments: [],
+      activeChoiceInbox: null,
+      hasCommandApprovalOnly: false,
+      botsById,
+      sourceExcerpt: null,
+      locale: 'zh-CN',
+      clockNow: nowMs,
+    });
+    const enRunning = buildLiveDeckItem({
+      item: runningItem,
+      comments: [],
+      activeChoiceInbox: null,
+      hasCommandApprovalOnly: false,
+      botsById,
+      sourceExcerpt: null,
+      locale: 'en',
+      clockNow: nowMs,
+    });
+    expect(zhRunning.waitLabel).toBe('2 分钟前');
+    expect(enRunning.waitLabel).toBe('2m');
+
+    const recentDoneItem = makeDetail({
+      id: 'wi_done',
+      status: 'done',
+      active_ask: null,
+      updated_at: justNowIso,
+    });
+    expect(
+      buildLiveDeckItem({
+        item: recentDoneItem,
+        comments: [],
+        activeChoiceInbox: null,
+        hasCommandApprovalOnly: false,
+        botsById,
+        sourceExcerpt: null,
+        locale: 'zh-CN',
+        clockNow: nowMs,
+      }).waitLabel,
+    ).toBe('刚刚');
+    expect(
+      buildLiveDeckItem({
+        item: recentDoneItem,
+        comments: [],
+        activeChoiceInbox: null,
+        hasCommandApprovalOnly: false,
+        botsById,
+        sourceExcerpt: null,
+        locale: 'en',
+        clockNow: nowMs,
+      }).waitLabel,
+    ).toBe('now');
+
+    const summaryEntry: AttentionItem = {
+      id: 'att_loc',
+      kind: 'work_item',
+      botId: BOT_ALPHA.id,
+      botName: 'Dev Lead',
+      sessionId: 'sess_1',
+      title: 'Confirm release',
+      summary: '',
+      waitingSince: new Date(Date.now() - 10_000).toISOString(),
+      workItemId: 'wi_att_loc',
+      inboxId: null,
+      workItem: makeDetail({ id: 'wi_att_loc' }),
+      inboxItem: null,
+      linkedInboxItems: [],
+    };
+    expect(
+      mapAttentionItemToDeckSummary(summaryEntry, botsById, 'zh-CN')?.waitLabel,
+    ).toBe('刚刚');
+    expect(
+      mapAttentionItemToDeckSummary(summaryEntry, botsById, 'en')?.waitLabel,
+    ).toBe('now');
+  });
 });

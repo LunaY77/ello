@@ -59,7 +59,7 @@ function renderInlineNodes(
           <code
             key={idx}
             className={cn(
-              'rounded-[var(--radius-xs)] border border-[var(--deck-inset-border)] px-1 py-[0.5px] font-mono text-2xs [overflow-wrap:anywhere] break-words text-foreground',
+              'rounded-[var(--radius-xs)] border border-[var(--deck-inset-border,var(--border))] px-1 py-[0.5px] font-mono text-2xs [overflow-wrap:anywhere] break-all text-foreground',
               inlineCodeBg,
             )}
           >
@@ -157,14 +157,14 @@ function renderBlock(
           data-md-surface={surface}
           data-code-lang={block.lang || undefined}
           className={cn(
-            'max-w-full min-w-0 overflow-hidden rounded-[var(--radius-md)] border border-[var(--deck-inset-border)]',
+            'max-w-full min-w-0 overflow-hidden rounded-[var(--radius-md)] border border-[var(--deck-inset-border,var(--border))]',
             codeContainerBg,
           )}
         >
           {block.lang && (
             <div
               className={cn(
-                'border-b border-[var(--deck-inset-border)] px-2.5 py-1 font-mono text-2xs font-medium text-muted-foreground',
+                'border-b border-[var(--deck-inset-border,var(--border))] px-2.5 py-1 font-mono text-2xs font-medium text-muted-foreground',
                 codeHeaderBg,
               )}
             >
@@ -199,7 +199,7 @@ function renderBlock(
           data-testid="deck-md-table-wrap"
           data-md-surface={surface}
           className={cn(
-            'max-w-full min-w-0 overflow-x-auto rounded-[var(--radius-md)] border border-[var(--deck-inset-border)] focus-visible:outline-2 focus-visible:outline-ring',
+            'max-w-full min-w-0 overflow-x-auto rounded-[var(--radius-md)] border border-[var(--deck-inset-border,var(--border))] focus-visible:outline-2 focus-visible:outline-ring',
             tableContainerBg,
           )}
         >
@@ -208,7 +208,8 @@ function renderBlock(
               <tr
                 className={cn(
                   tableHeaderBg,
-                  hasRows && 'border-b border-[var(--deck-inset-border)]',
+                  hasRows &&
+                    'border-b border-[var(--deck-inset-border,var(--border))]',
                 )}
               >
                 {block.headers.map((headerNodes, colIdx) => (
@@ -230,7 +231,7 @@ function renderBlock(
                 {block.rows.map((row, rowIdx) => (
                   <tr
                     key={rowIdx}
-                    className="border-b border-[var(--deck-inset-border)] last:border-b-0"
+                    className="border-b border-[var(--deck-inset-border,var(--border))] last:border-b-0"
                   >
                     {row.map((cellNodes, colIdx) => (
                       <td

@@ -579,9 +579,9 @@ export function LiveAllBotsCanvas({
         data-testid="live-all-bots-toolbar"
         className="flex flex-wrap items-center justify-between gap-2.5"
       >
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2.5">
-          {/* 搜索框 */}
-          <div className="relative flex w-full max-w-[300px] min-w-[200px] items-center">
+        <div className="flex min-w-[min(240px,100%)] flex-[1_1_240px] flex-wrap items-center gap-2.5">
+          {/* 搜索框：窄容器下随工具栏自动换行占满首行，避免与右侧按钮碰撞；宽容器下维持紧凑 300px 单行 */}
+          <div className="relative flex w-full min-w-0 items-center @[520px]/all-bots:max-w-[300px]">
             <Search
               aria-hidden="true"
               className="pointer-events-none absolute left-2.5 size-3.5 text-muted-foreground"
@@ -618,10 +618,10 @@ export function LiveAllBotsCanvas({
             ) : null}
           </div>
 
-          {/* ↑ / ↓（及 J / K）切换焦点 Bot，Enter 进入当前焦点 Bot */}
+          {/* ↑ / ↓（及 J / K）切换焦点 Bot，Enter 进入当前焦点 Bot；按画布容器宽度门控，窄容器不挤占工具栏 */}
           <div
             data-testid="live-all-bots-focus-hint"
-            className="hidden items-center gap-1.5 text-xs text-muted-foreground sm:flex"
+            className="hidden items-center gap-1.5 text-xs text-muted-foreground @[780px]/all-bots:flex"
           >
             <kbd className="inline-flex h-5 items-center rounded-[var(--radius-xs)] bg-paper px-1.5 font-mono text-2xs text-foreground shadow-[var(--paper-lift)]">
               ↑
@@ -658,7 +658,7 @@ export function LiveAllBotsCanvas({
         </div>
 
         {/* 右侧：新建文件夹 + 新建 Bot */}
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
           <button
             type="button"
             data-testid="live-all-bots-new-folder-btn"
@@ -693,7 +693,7 @@ export function LiveAllBotsCanvas({
         <div
           data-testid="live-all-bots-search-empty"
           className={cn(
-            'flex min-h-full w-full min-w-0 flex-col bg-floor px-6 pt-4 pb-10 text-foreground',
+            '@container/all-bots flex min-h-full w-full min-w-0 flex-col bg-floor px-6 pt-4 pb-10 text-foreground',
             className,
           )}
         >

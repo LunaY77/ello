@@ -1,4 +1,4 @@
-import { screen } from '@testing-library/react';
+import { act, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it } from 'vitest';
 
@@ -100,7 +100,7 @@ describe('SessionActivityRow & SessionActivityRunGroup', () => {
 
     const toggle = screen.getByTestId('activity-updates-toggle');
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
-    expect(toggle).toHaveTextContent('3 updates');
+    expect(toggle).toHaveTextContent('3 条进展');
     expect(toggle).toHaveTextContent('MacBook Pro 真机实证 · 等待中');
 
     await user.click(toggle);
@@ -112,6 +112,14 @@ describe('SessionActivityRow & SessionActivityRunGroup', () => {
     expect(list).toHaveTextContent('backend-dev');
     expect(list).toHaveTextContent('Watching');
     expect(list).toHaveTextContent('LunaY77/ello#357');
+
+    // 切换英文 locale 时应展示 "3 updates"
+    act(() => {
+      getPrefsActions().setLocale('en');
+    });
+    expect(screen.getByTestId('activity-updates-toggle')).toHaveTextContent(
+      '3 updates',
+    );
   });
 
   it('renders work_item status variants cleanly', () => {
@@ -250,7 +258,7 @@ describe('SessionActivityRow & SessionActivityRunGroup', () => {
       />,
     );
     const toggle = screen.getByTestId('activity-updates-toggle');
-    expect(toggle).toHaveTextContent('2 updates');
+    expect(toggle).toHaveTextContent('2 条进展');
     expect(toggle).toHaveTextContent('评论了 全栈契约升级');
     expect(toggle.textContent).not.toContain('进行中');
   });

@@ -113,7 +113,7 @@ export function MissionControlRow({
   onSelect,
   rowRef,
 }: MissionControlRowProps) {
-  const { pick } = useI18n();
+  const { locale, pick } = useI18n();
   const { item, variant, isLastChild, parentTitle } = entry;
   const terminal = isTerminalWorkItemStatus(item.status);
   const progress = computeProgressMetrics(item.progress);
@@ -124,7 +124,7 @@ export function MissionControlRow({
   );
   const originName = pureBotName(item.origin_bot_name);
   const itemNum = formatWorkItemNum(item.id);
-  const compactAge = formatCompactAge(item.updated_at);
+  const compactAge = formatCompactAge(item.updated_at, undefined, locale);
 
   const handleToggle = (event: MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();
@@ -275,7 +275,10 @@ export function MissionControlRow({
               </span>
             </span>
 
-            <span className="min-w-[30px] shrink-0 text-right text-2xs text-muted-foreground tabular-nums">
+            <span
+              data-slot="mc-row-age"
+              className="min-w-[30px] shrink-0 text-right text-2xs whitespace-nowrap text-muted-foreground tabular-nums"
+            >
               {compactAge}
             </span>
           </div>
@@ -422,7 +425,10 @@ export function MissionControlRow({
               </span>
             </span>
 
-            <span className="min-w-[30px] shrink-0 text-right text-2xs text-muted-foreground tabular-nums">
+            <span
+              data-slot="mc-row-age"
+              className="min-w-[30px] shrink-0 text-right text-2xs whitespace-nowrap text-muted-foreground tabular-nums"
+            >
               {compactAge}
             </span>
           </div>

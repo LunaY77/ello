@@ -56,6 +56,7 @@ export {
 } from './model/use-attention';
 export {
   DeckDialog,
+  DeckMarkdown,
   LiveDeckOverlay,
   createLockedDeckQueue,
   getDeckQueueProgress,
@@ -76,6 +77,7 @@ export {
   type DeckDraftRecord,
   type DeckItem,
   type DeckItemStatus,
+  type DeckMarkdownProps,
   type DeckOverflowAction,
   type DeckQueueState,
   type DeckSourceAnchor,

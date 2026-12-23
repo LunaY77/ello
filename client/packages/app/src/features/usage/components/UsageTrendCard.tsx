@@ -192,6 +192,7 @@ export function UsageTrendCard({
                   strokeWidth={1}
                 />
                 <text
+                  data-testid={`usage-trend-y-tick-${idx}`}
                   x={geometry.padLeft - 6}
                   y={tick.y + 3}
                   textAnchor="end"
@@ -199,7 +200,7 @@ export function UsageTrendCard({
                   fontSize={9.5}
                   fontFamily="var(--font-mono)"
                 >
-                  {formatTrendAxisTick(tick.value, metric)}
+                  {formatTrendAxisTick(tick.value, metric, geometry.maxVal)}
                 </text>
               </g>
             ))}
