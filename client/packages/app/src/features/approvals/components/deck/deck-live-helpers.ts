@@ -57,6 +57,7 @@ import {
   formatWorkItemNum,
   timeOfDay,
 } from '@/utils/format';
+import { formatSessionActivitySummary } from '@/utils/session-activity';
 
 /** 持久化 `item:<id>` 一叠草稿使用的 `sessionStorage` 键名。 */
 const DECK_DRAFT_STORAGE_KEY = 'ello.deck.drafts.v1';
@@ -727,19 +728,27 @@ export function mapRecordLinesToDeckMessages(
     }
 
     if (rec.kind === 'system.notice') {
-      const text =
+      const fallbackText =
         (typeof rec.data.text === 'string' && rec.data.text.trim()) ||
         (typeof rec.data.body === 'string' && rec.data.body.trim()) ||
         (typeof rec.data.title === 'string' && rec.data.title.trim()) ||
         '';
-      if (!text) continue;
+      const content =
+        rec.data.code === 'session.activity'
+          ? formatSessionActivitySummary(
+              rec.data.metadata,
+              fallbackText,
+              locale,
+            )
+          : fallbackText;
+      if (!content) continue;
       out.push({
         id: `${nodeId}:${rec.seq}`,
         nodeId,
         seq: rec.seq,
         runId: rec.run_id ?? null,
         role: 'activity',
-        content: text,
+        content,
         timestampLabel,
       });
     }

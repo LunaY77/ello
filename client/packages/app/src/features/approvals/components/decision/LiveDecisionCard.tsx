@@ -356,10 +356,8 @@ export function LiveDecisionCard({
     );
   }, []);
 
-  const handleFileInputChange = useCallback(
-    async (event: ChangeEvent<HTMLInputElement>) => {
-      const files = event.target.files ? Array.from(event.target.files) : [];
-      event.target.value = '';
+  const uploadAttachmentFiles = useCallback(
+    async (files: readonly File[]) => {
       if (files.length === 0 || !shell || !linkedItemId) return;
 
       const targetApprovalId = approval.id;
@@ -417,6 +415,22 @@ export function LiveDecisionCard({
       }
     },
     [approval.id, linkedItemId, locale, shell],
+  );
+
+  const handleFileInputChange = useCallback(
+    async (event: ChangeEvent<HTMLInputElement>) => {
+      const files = event.target.files ? Array.from(event.target.files) : [];
+      event.target.value = '';
+      await uploadAttachmentFiles(files);
+    },
+    [uploadAttachmentFiles],
+  );
+
+  const handleAddFiles = useCallback(
+    (files: readonly File[]) => {
+      void uploadAttachmentFiles(files);
+    },
+    [uploadAttachmentFiles],
   );
 
   const handleTriggerAddAttachment = useCallback(() => {
@@ -702,6 +716,7 @@ export function LiveDecisionCard({
         onAddDraftAttachment={
           linkedItemId && shell ? handleTriggerAddAttachment : undefined
         }
+        onAddFiles={linkedItemId && shell ? handleAddFiles : undefined}
         attachmentsUploading={uploadingAttachments}
         attachmentError={uploadError}
         onDismissAttachmentError={handleDismissUploadError}

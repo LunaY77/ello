@@ -77,6 +77,7 @@ export {
   type DeckActivityEntry,
   type DeckActivityKind,
   type DeckActivitySlice,
+  type DeckAncestorRef,
   type DeckAttachment,
   type DeckBotRef,
   type DeckDecisionQuestion,

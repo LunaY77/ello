@@ -1,5 +1,6 @@
 import {
   AlertCircle,
+  ArrowLeft,
   ArrowRight,
   ArrowUp,
   Bell,
@@ -27,7 +28,9 @@ import {
   useMemo,
   useRef,
   useState,
+  type ClipboardEvent as ReactClipboardEvent,
   type CSSProperties,
+  type DragEvent as ReactDragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
 
@@ -51,6 +54,7 @@ import {
   stripLeadingAtPrefix,
   writeDeckDraft,
   type DeckActivityEntry,
+  type DeckAncestorRef,
   type DeckAttachment,
   type DeckBotRef,
   type DeckDraftRecord,
@@ -72,6 +76,10 @@ import './deck.css';
 import { BotAvatar, getAvatarHueSync } from '@/components/bot-avatar';
 import { useI18n } from '@/hooks/use-i18n';
 import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
+import {
+  extractClipboardFiles,
+  hasTransferFiles,
+} from '@/utils/clipboard-files';
 import { cn } from '@/utils/cn';
 
 const STACKED_BREAKPOINT_PX = 959;
@@ -319,6 +327,14 @@ export interface DeckDialogProps {
   onClose: () => void;
   /** 点击子任务、依赖项、Swarm 关联或指定任务切卡。 */
   onSelectItem?: (itemId: string) => void;
+  /** 按根任务 → 直接父任务顺序排列的祖先链（即使冷打开子任务也展示顶部父级返回面包屑）。 */
+  ancestors?: readonly DeckAncestorRef[];
+  /** 当前导航栈栈顶可返回的上一项（下钻子任务或依赖项后用于一步回退）。 */
+  backTarget?: DeckAncestorRef | null;
+  /** 点击返回上一项回调（优先弹出导航栈，不关闭一叠）。 */
+  onGoBack?: () => void;
+  /** 点击顶部祖先面包屑跳转到指定父/祖父任务。 */
+  onSelectAncestor?: (ancestorId: string) => void;
   /** 点击「下一件」或「先看下一件」推进队列。 */
   onNextItem?: () => void;
   /** 复用 `DecisionInputBlock` 的提交回调。 */
@@ -333,6 +349,8 @@ export interface DeckDialogProps {
   ) => void | Promise<void>;
   /** 在决策区追加草稿附件回调。 */
   onAddDecisionAttachment?: (itemId: string) => void;
+  /** 在决策区通过剪贴板粘贴或拖拽直接上传文件列表。 */
+  onAddDecisionFiles?: (itemId: string, files: readonly File[]) => void;
   /** 决策区附件上传中态（独立于表单提交，防误重入）。 */
   decisionAttachmentsUploading?: boolean;
   /** 决策区附件上传独立错误提示（严禁复用表单提交错误通道）。 */
@@ -350,6 +368,8 @@ export interface DeckDialogProps {
   ) => void | Promise<void>;
   /** 非 `needs_you` 任务「接着说」追加附件回调。 */
   onAddFollowUpAttachment?: (itemId: string) => void;
+  /** 非 `needs_you` 任务「接着说」通过剪贴板粘贴或拖拽直接上传文件列表。 */
+  onAddFollowUpFiles?: (itemId: string, files: readonly File[]) => void;
   /** 非 `needs_you` 任务「接着说」附件上传中态。 */
   followUpAttachmentsUploading?: boolean;
   /** 初始拉取工作项详情中（避免冷打开未缓存工作项时误闪「都处理完了」）。 */
@@ -404,15 +424,21 @@ export function DeckDialog({
   onDraftChange,
   onClose,
   onSelectItem,
+  ancestors = [],
+  backTarget = null,
+  onGoBack,
+  onSelectAncestor,
   onNextItem,
   onDecisionSubmit,
   onDecisionRetry,
   onAddDecisionAttachment,
+  onAddDecisionFiles,
   decisionAttachmentsUploading = false,
   decisionAttachmentError = null,
   onDismissDecisionAttachmentError,
   onFollowUpSubmit,
   onAddFollowUpAttachment,
+  onAddFollowUpFiles,
   followUpAttachmentsUploading = false,
   loading = false,
   loadErrorMessage = null,
@@ -427,12 +453,14 @@ export function DeckDialog({
   autoFocusOnOpen = true,
   className,
 }: DeckDialogProps) {
-  const { locale, pick } = useI18n();
+  const { locale, pick, t } = useI18n();
   const titleId = useId();
   const stageRef = useRef<HTMLDivElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const leftScrollBodyRef = useRef<HTMLDivElement>(null);
   const pinnedInnerScrollRef = useRef<HTMLDivElement>(null);
+  const followUpDragDepthRef = useRef(0);
+  const [followUpDragOver, setFollowUpDragOver] = useState(false);
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const wasOpenRef = useRef(false);
   const nextActionButtonRef = useRef<HTMLButtonElement>(null);
@@ -500,6 +528,8 @@ export function DeckDialog({
     setEscBlurredNotice(false);
     if (resetActivityCollapse) {
       setActivitiesExpanded(false);
+      followUpDragDepthRef.current = 0;
+      setFollowUpDragOver(false);
     }
   }
 
@@ -1418,6 +1448,154 @@ export function DeckDialog({
                 onScroll={updateLeftScrollOverflow}
                 className="ello-deck-left-scroll-body flex min-w-0 flex-col px-5 pt-1 pb-4 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring"
               >
+                {/* 顶部单行父任务返回面包屑 / 下钻返回条 */}
+                {(ancestors.length > 0 || backTarget) &&
+                  (() => {
+                    const directParent =
+                      ancestors.length > 0
+                        ? (ancestors[ancestors.length - 1] ?? null)
+                        : null;
+                    const backMatchesDirectParent = Boolean(
+                      backTarget &&
+                      directParent &&
+                      backTarget.id === directParent.id,
+                    );
+                    const handleJumpToAncestor = (ancestorId: string) => {
+                      if (
+                        backTarget &&
+                        backTarget.id === ancestorId &&
+                        onGoBack
+                      ) {
+                        onGoBack();
+                        return;
+                      }
+                      if (onSelectAncestor) {
+                        onSelectAncestor(ancestorId);
+                        return;
+                      }
+                      onSelectItem?.(ancestorId);
+                    };
+
+                    return (
+                      <nav
+                        aria-label={t('deck.parentBreadcrumb')}
+                        data-testid="deck-parent-breadcrumb"
+                        className="mb-1 flex min-w-0 items-center gap-1 text-xs text-muted-foreground"
+                      >
+                        {ancestors.length === 1 &&
+                        directParent &&
+                        (!backTarget || backMatchesDirectParent) ? (
+                          <button
+                            type="button"
+                            data-testid="deck-back-btn"
+                            data-ancestor-id={directParent.id}
+                            title={directParent.title}
+                            onClick={() => {
+                              handleJumpToAncestor(directParent.id);
+                            }}
+                            className="ello-press-subtle -ml-1 inline-flex h-6 max-w-full min-w-0 cursor-pointer items-center gap-1 rounded-[var(--radius-xs)] px-1 text-left transition-colors hover:bg-paper-inset hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                          >
+                            <ArrowLeft
+                              aria-hidden
+                              className="size-3 shrink-0"
+                            />
+                            <span className="truncate">
+                              {directParent.title}
+                            </span>
+                          </button>
+                        ) : (
+                          <>
+                            {backTarget ? (
+                              <button
+                                type="button"
+                                data-testid="deck-back-btn"
+                                title={t('deck.backToItem', {
+                                  title: backTarget.title,
+                                })}
+                                aria-label={
+                                  backMatchesDirectParent
+                                    ? t('deck.backToItem', {
+                                        title: backTarget.title,
+                                      })
+                                    : undefined
+                                }
+                                onClick={() => {
+                                  onGoBack?.();
+                                }}
+                                className="ello-press-subtle -ml-1 inline-flex h-6 max-w-[160px] shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-xs)] px-1 text-left transition-colors hover:bg-paper-inset hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                              >
+                                <ArrowLeft
+                                  aria-hidden
+                                  className="size-3 shrink-0"
+                                />
+                                {!backMatchesDirectParent && (
+                                  <span className="truncate">
+                                    {backTarget.title}
+                                  </span>
+                                )}
+                              </button>
+                            ) : directParent ? (
+                              <button
+                                type="button"
+                                data-testid="deck-back-btn"
+                                aria-label={t('deck.backToItem', {
+                                  title: directParent.title,
+                                })}
+                                onClick={() => {
+                                  handleJumpToAncestor(directParent.id);
+                                }}
+                                className="ello-press-subtle -ml-1 inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-xs)] transition-colors hover:bg-paper-inset hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                              >
+                                <ArrowLeft
+                                  aria-hidden
+                                  className="size-3 shrink-0"
+                                />
+                              </button>
+                            ) : null}
+
+                            {backTarget &&
+                              !backMatchesDirectParent &&
+                              ancestors.length > 0 && (
+                                <span
+                                  aria-hidden
+                                  className="shrink-0 opacity-50"
+                                >
+                                  ·
+                                </span>
+                              )}
+
+                            {ancestors.map((ancestor, idx) => (
+                              <span
+                                key={ancestor.id}
+                                className="inline-flex min-w-0 items-center gap-1"
+                              >
+                                {idx > 0 && (
+                                  <ChevronRight
+                                    aria-hidden
+                                    className="size-3 shrink-0 opacity-60"
+                                  />
+                                )}
+                                <button
+                                  type="button"
+                                  data-testid={`deck-ancestor-${ancestor.id}`}
+                                  title={ancestor.title}
+                                  onClick={() => {
+                                    handleJumpToAncestor(ancestor.id);
+                                  }}
+                                  className="ello-press-subtle inline-flex h-6 max-w-[180px] min-w-0 cursor-pointer items-center rounded-[var(--radius-xs)] px-1 text-left transition-colors hover:bg-paper-inset hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                                >
+                                  <span className="truncate">
+                                    {ancestor.title}
+                                  </span>
+                                </button>
+                              </span>
+                            ))}
+                          </>
+                        )}
+                      </nav>
+                    );
+                  })()}
+
                 {/* 任务标题 + 可选完成标准 */}
                 <div className="flex min-w-0 flex-col gap-0.5">
                   <h2
@@ -1777,6 +1955,13 @@ export function DeckDialog({
                             }
                           : undefined
                       }
+                      onAddFiles={
+                        onAddDecisionFiles
+                          ? (files) => {
+                              onAddDecisionFiles(item.id, files);
+                            }
+                          : undefined
+                      }
                       attachmentsUploading={decisionAttachmentsUploading}
                       attachmentError={decisionAttachmentError}
                       onDismissAttachmentError={
@@ -1855,7 +2040,65 @@ export function DeckDialog({
                       </div>
                     )}
 
-                    <div className="flex min-w-0 flex-col gap-1.5 rounded-[var(--radius-lg)] border border-[var(--deck-inset-border)] bg-paper-inset px-2.5 py-2">
+                    <div
+                      data-testid="deck-followup-dropzone"
+                      data-drag-over={followUpDragOver ? 'true' : undefined}
+                      onDragEnter={(event: ReactDragEvent<HTMLDivElement>) => {
+                        if (
+                          !onAddFollowUpFiles ||
+                          currentFollowUpSubmitting ||
+                          followUpAttachmentsUploading ||
+                          !hasTransferFiles(event.dataTransfer)
+                        ) {
+                          return;
+                        }
+                        event.preventDefault();
+                        followUpDragDepthRef.current += 1;
+                        setFollowUpDragOver(true);
+                      }}
+                      onDragOver={(event: ReactDragEvent<HTMLDivElement>) => {
+                        if (
+                          !onAddFollowUpFiles ||
+                          currentFollowUpSubmitting ||
+                          followUpAttachmentsUploading ||
+                          !hasTransferFiles(event.dataTransfer)
+                        ) {
+                          return;
+                        }
+                        event.preventDefault();
+                        event.dataTransfer.dropEffect = 'copy';
+                        if (!followUpDragOver) setFollowUpDragOver(true);
+                      }}
+                      onDragLeave={() => {
+                        if (!onAddFollowUpFiles) return;
+                        followUpDragDepthRef.current = Math.max(
+                          0,
+                          followUpDragDepthRef.current - 1,
+                        );
+                        if (followUpDragDepthRef.current === 0) {
+                          setFollowUpDragOver(false);
+                        }
+                      }}
+                      onDrop={(event: ReactDragEvent<HTMLDivElement>) => {
+                        followUpDragDepthRef.current = 0;
+                        setFollowUpDragOver(false);
+                        if (
+                          !onAddFollowUpFiles ||
+                          currentFollowUpSubmitting ||
+                          followUpAttachmentsUploading
+                        ) {
+                          return;
+                        }
+                        const files = extractClipboardFiles(event.dataTransfer);
+                        if (files.length === 0) return;
+                        event.preventDefault();
+                        onAddFollowUpFiles(item.id, files);
+                      }}
+                      className={cn(
+                        'flex min-w-0 flex-col gap-1.5 rounded-[var(--radius-lg)] border border-[var(--deck-inset-border)] bg-paper-inset px-2.5 py-2',
+                        followUpDragOver && 'ring-1 ring-ring',
+                      )}
+                    >
                       {currentDraft.followUpAttachments.length > 0 && (
                         <div
                           data-testid="deck-followup-attachments"
@@ -1916,6 +2159,23 @@ export function DeckDialog({
                             });
                           }}
                           onKeyDown={handleFollowUpKeyDown}
+                          onPaste={(
+                            event: ReactClipboardEvent<HTMLInputElement>,
+                          ) => {
+                            if (
+                              !onAddFollowUpFiles ||
+                              currentFollowUpSubmitting ||
+                              followUpAttachmentsUploading
+                            ) {
+                              return;
+                            }
+                            const files = extractClipboardFiles(
+                              event.clipboardData,
+                            );
+                            if (files.length === 0) return;
+                            event.preventDefault();
+                            onAddFollowUpFiles(item.id, files);
+                          }}
                           className="min-w-0 flex-1 bg-transparent text-xs text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-0 disabled:opacity-60"
                         />
 

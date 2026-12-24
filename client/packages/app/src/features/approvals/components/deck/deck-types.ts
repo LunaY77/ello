@@ -84,6 +84,12 @@ export interface DeckSubtask {
   targetItemId?: string | null;
 }
 
+/** 父级/祖先任务导航节点（按根任务 → 直接父任务顺序排列，用于 Deck 顶部面包屑返父）。 */
+export interface DeckAncestorRef {
+  id: string;
+  title: string;
+}
+
 /** 前置或后置阻塞依赖条目（点击后无缝切换至目标任务卡）。 */
 export interface DeckDependency {
   id: string;

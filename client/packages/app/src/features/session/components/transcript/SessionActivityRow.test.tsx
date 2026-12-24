@@ -40,7 +40,7 @@ describe('SessionActivityRow & SessionActivityRunGroup', () => {
     getPrefsActions().setLocale('zh-CN');
   });
 
-  it('renders a single activity directly as a frameless row without N updates wrapper', () => {
+  it('renders a single activity directly as a frameless row with localized verbs in zh-CN and en', () => {
     const single = makeActivity({
       domain: 'mail',
       verb: 'asked',
@@ -55,10 +55,15 @@ describe('SessionActivityRow & SessionActivityRunGroup', () => {
 
     expect(screen.queryByTestId('session-activity-updates-group')).toBeNull();
     const row = screen.getByTestId('session-activity-row');
-    expect(row).toHaveTextContent('Asked');
+    expect(row).toHaveTextContent('询问了');
     expect(row).toHaveTextContent('reviewer');
     expect(row.textContent).not.toContain('@reviewer');
     expect(row).toHaveTextContent('核对 PR #357 视觉规范');
+
+    act(() => {
+      getPrefsActions().setLocale('en');
+    });
+    expect(row).toHaveTextContent('Asked');
   });
 
   it('folds >= 2 consecutive activities into "N updates" by default and expands with left rail', async () => {
@@ -112,22 +117,24 @@ describe('SessionActivityRow & SessionActivityRunGroup', () => {
     const list = screen.getByTestId('activity-updates-rail');
     expect(list.className).toContain('border-l');
     expect(screen.getAllByTestId('session-activity-row')).toHaveLength(3);
-    expect(list).toHaveTextContent('Spawned');
+    expect(list).toHaveTextContent('派发了');
     expect(list).toHaveTextContent('backend-dev');
-    expect(list).toHaveTextContent('Watching');
+    expect(list).toHaveTextContent('监听中 ·');
     expect(list).toHaveTextContent('LunaY77/ello#357');
 
-    // 切换英文 locale 时应展示 "3 updates"
+    // 切换英文 locale 时应展示 "3 updates" 与英文动词
     act(() => {
       getPrefsActions().setLocale('en');
     });
     expect(screen.getByTestId('activity-updates-toggle')).toHaveTextContent(
       '3 updates',
     );
+    expect(list).toHaveTextContent('Spawned');
+    expect(list).toHaveTextContent('Watching ·');
   });
 
-  it('renders work_item status variants cleanly', () => {
-    renderWithProviders(
+  it('renders work_item status variants cleanly and localizes handed/watch_over verbs', () => {
+    const view1 = renderWithProviders(
       <SessionActivityStreamRow
         step={makeActivity({ state: 'planned', subjectLabel: '下周排期任务' })}
       />,
@@ -136,6 +143,31 @@ describe('SessionActivityRow & SessionActivityRunGroup', () => {
     expect(screen.getByTestId('session-activity-row')).toHaveTextContent(
       /下周排期任务.*已规划/,
     );
+    view1.unmount();
+
+    const view2 = renderWithProviders(
+      <SessionActivityStreamRow
+        step={makeActivity({
+          domain: 'mail',
+          verb: 'handed',
+          subjectLabel: 'developer-mac',
+          summary: '接手前端修复',
+          targetKind: 'session',
+          targetId: 'ses_dev',
+        })}
+      />,
+      { connection: null },
+    );
+    expect(screen.getByTestId('session-activity-row')).toHaveTextContent(
+      /转交给.*developer-mac.*接手前端修复/,
+    );
+    act(() => {
+      getPrefsActions().setLocale('en');
+    });
+    expect(screen.getByTestId('session-activity-row')).toHaveTextContent(
+      /Handed to.*developer-mac/,
+    );
+    view2.unmount();
   });
 
   it('omits empty or redundant watch-pr summaries so Watching / Cancelled rows never duplicate PR labels', () => {
@@ -154,7 +186,7 @@ describe('SessionActivityRow & SessionActivityRunGroup', () => {
       { connection: null },
     );
     const row = screen.getByTestId('session-activity-row');
-    expect(row).toHaveTextContent('Watching ·');
+    expect(row).toHaveTextContent('监听中 ·');
     expect(row).toHaveTextContent('PR LunaY77/ello#241');
     expect(screen.queryByTestId('activity-summary')).toBeNull();
     view1.unmount();
@@ -193,12 +225,19 @@ describe('SessionActivityRow & SessionActivityRunGroup', () => {
       { connection: null },
     );
     expect(screen.getByTestId('session-activity-row')).toHaveTextContent(
-      /Cancelled ·.*PR LunaY77\/ello#241/,
+      /已取消监听 ·.*PR LunaY77\/ello#241/,
     );
     expect(screen.queryByTestId('activity-summary')).toBeNull();
+    act(() => {
+      getPrefsActions().setLocale('en');
+    });
+    expect(screen.getByTestId('session-activity-row')).toHaveTextContent(
+      /Cancelled ·.*PR LunaY77\/ello#241/,
+    );
     view3.unmount();
 
     // Meaningful non-redundant watch_over summary still renders cleanly.
+    getPrefsActions().setLocale('zh-CN');
     renderWithProviders(
       <SessionActivityStreamRow
         step={makeActivity({
@@ -212,6 +251,9 @@ describe('SessionActivityRow & SessionActivityRunGroup', () => {
         })}
       />,
       { connection: null },
+    );
+    expect(screen.getByTestId('session-activity-row')).toHaveTextContent(
+      '等待结束 ·',
     );
     expect(screen.getByTestId('activity-summary')).toHaveTextContent(
       '· All checks passed',

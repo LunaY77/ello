@@ -7,6 +7,7 @@ import {
   getWorkbenchActions,
   getWorkbenchState,
   MAX_SPACE_PANE_TABS,
+  readSessionScrollSnapshot,
   rehydrateWorkbenchSpaces,
   registerWorkbenchTabDisposer,
   resetWorkbenchState,
@@ -1091,5 +1092,29 @@ describe('workbench store (Bot Spaces & per-session split)', () => {
       groupId: 'g-1',
     });
     expect(repeatOnG1.id).toBe(secondLauncher.id);
+  });
+
+  it('stores structured scroll snapshots with atBottom semantics and reads plain numeric entries compatibly', () => {
+    const actions = getWorkbenchActions();
+
+    actions.setScroll('sess-bottom', { top: 1800, atBottom: true });
+    actions.setScroll('sess-mid', { top: 640, atBottom: false });
+    actions.setScroll('sess-num', 420);
+
+    const { scroll } = getWorkbenchState();
+    expect(scroll['sess-bottom']).toEqual({ top: 1800, atBottom: true });
+    expect(scroll['sess-mid']).toEqual({ top: 640, atBottom: false });
+    expect(scroll['sess-num']).toEqual({ top: 420, atBottom: false });
+
+    expect(readSessionScrollSnapshot(scroll['sess-bottom'])).toEqual({
+      top: 1800,
+      atBottom: true,
+    });
+    expect(readSessionScrollSnapshot(310)).toEqual({
+      top: 310,
+      atBottom: false,
+    });
+    expect(readSessionScrollSnapshot(Number.NaN)).toBeNull();
+    expect(readSessionScrollSnapshot(undefined)).toBeNull();
   });
 });
