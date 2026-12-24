@@ -866,10 +866,57 @@ describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
           Number(floorRoot?.style.getPropertyValue('--bot-chroma') || '0'),
         ).toBeGreaterThan(0);
       });
-      expect(screen.getByTestId('workbench-open-file')).toBeInTheDocument();
-      expect(screen.getByTestId('workbench-open-terminal')).toBeInTheDocument();
-      expect(screen.getByTestId('workbench-open-browser')).toBeInTheDocument();
-      expect(screen.getByTestId('space-split-toggle')).toBeInTheDocument();
+
+      // TopBar removes the old 4 tool buttons and exposes only the permanent + New Tab button
+      expect(
+        screen.queryByTestId('workbench-open-file'),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId('workbench-open-terminal'),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId('workbench-open-browser'),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByTestId('space-split-toggle'),
+      ).not.toBeInTheDocument();
+
+      const topBarPlus = screen.getByTestId('chrome-new-session');
+      expect(topBarPlus).toBeInTheDocument();
+
+      // Clicking + on single-pane /s/:sessionId reveals the tab header and opens NewTabLauncher idempotently
+      await user.click(topBarPlus);
+      expect(await screen.findByTestId('new-tab-launcher')).toBeInTheDocument();
+      expect(screen.getAllByTestId(/^pane-tab-launcher:/)).toHaveLength(1);
+
+      // Clicking + a second time focuses existing launcher without stacking duplicate tabs
+      await user.click(topBarPlus);
+      expect(screen.getAllByTestId(/^pane-tab-launcher:/)).toHaveLength(1);
+
+      // Pressing Escape on empty Omnibox closes launcher and re-hides single-session tab header
+      fireEvent.keyDown(screen.getByTestId('new-tab-launcher-input'), {
+        key: 'Escape',
+      });
+      await waitFor(() => {
+        expect(
+          screen.queryByTestId('new-tab-launcher'),
+        ).not.toBeInTheDocument();
+      });
+
+      // Opening launcher again and choosing "New Chat" binds botId = currentBotId (never unowned blank session)
+      await user.click(topBarPlus);
+      await user.click(await screen.findByTestId('launcher-action-new-chat'));
+      await waitFor(() => {
+        expect(
+          screen.queryByTestId('new-tab-launcher'),
+        ).not.toBeInTheDocument();
+      });
+      const draftTabs = Object.values(
+        getWorkbenchState().spacesV3ByKey[botSpaceKey(devLeadId)]?.tabsById ??
+          {},
+      ).filter((t) => t.kind === 'draft');
+      expect(draftTabs).toHaveLength(1);
+      expect(draftTabs[0]?.botId).toBe(devLeadId);
 
       // Disabling Bot floor tint zeroes --bot-chroma immediately
       act(() => {

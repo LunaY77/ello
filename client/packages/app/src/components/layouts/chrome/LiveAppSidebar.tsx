@@ -80,6 +80,7 @@ import {
   useHostProfiles,
   useIsDndActive,
   usePrefsActions,
+  useSidebarCollapsedBotIds,
   useSidebarPrefs,
   useTheme,
   type SavedHostProfile,
@@ -209,6 +210,7 @@ function LiveAppSidebarInner({
 
   const sidebarPrefs = useSidebarPrefs();
   const collapsedFolderIds = useCollapsedFolderIds();
+  const collapsedBotIds = useSidebarCollapsedBotIds();
   const theme = useTheme();
   const dndActive = useIsDndActive();
   const hostProfiles = useHostProfiles();
@@ -508,6 +510,13 @@ function LiveAppSidebarInner({
   const handleToggleGroup = useCallback(
     (groupId: string) => {
       prefsActions.toggleFolderCollapsed(groupId);
+    },
+    [prefsActions],
+  );
+
+  const handleToggleBotCollapsed = useCallback(
+    (botId: string) => {
+      prefsActions.toggleBotSessionsCollapsed(botId);
     },
     [prefsActions],
   );
@@ -968,6 +977,8 @@ function LiveAppSidebarInner({
       activeBotId={activeBotId}
       onSelectBot={handleSelectBot}
       onSelectSession={handleSelectSession}
+      collapsedBotIds={collapsedBotIds}
+      onToggleBotCollapsed={handleToggleBotCollapsed}
       onToggleGroup={handleToggleGroup}
       onCreateBot={handleCreateBot}
       onCreateGroup={onCreateGroup}

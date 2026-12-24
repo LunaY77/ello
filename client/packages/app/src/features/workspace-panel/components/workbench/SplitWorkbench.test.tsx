@@ -1874,4 +1874,69 @@ describe('SplitWorkbench components', () => {
     await user.click(screen.getByRole('button', { name: 'switch-a' }));
     expect(screen.getByTestId('narrow-side-overlay')).toBeVisible();
   });
+
+  it('renders per-pane 26x26 + button to open launcher tabs and re-hides tab header when closing launcher in single-pane mode', async () => {
+    const user = userEvent.setup();
+    const LAUNCHER_ID = 'launcher:g-1';
+    const onOpenNewTab = vi.fn();
+
+    function LauncherCycleHarness() {
+      const [layout, setLayout] = useState<LayoutNode>(() => ({
+        type: 'group',
+        id: 'g-1',
+        tabs: [SESSION_ID, LAUNCHER_ID],
+        active: LAUNCHER_ID,
+      }));
+      const tabs: Record<string, SplitWorkbenchTab> = {
+        ...BASE_TABS,
+        [LAUNCHER_ID]: {
+          id: LAUNCHER_ID,
+          kind: 'launcher',
+          title: { zh: '新标签页', en: 'New Tab' },
+        },
+      };
+      return (
+        <SplitWorkbenchCanvas
+          layout={layout}
+          onLayoutChange={setLayout}
+          tabs={tabs}
+          protectedSessionTabId={SESSION_ID}
+          viewportOverride={{ width: 1280, height: 720 }}
+          onOpenNewTab={onOpenNewTab}
+          renderTabContent={(tab) => (
+            <div data-testid={`content-${tab.id}`}>{tab.id}</div>
+          )}
+        />
+      );
+    }
+
+    renderWithTooltip(<LauncherCycleHarness />);
+
+    // Single-pane with launcher tab reveals the 40px header and keeps main session protected
+    expect(screen.getByTestId('split-workbench-canvas')).toHaveAttribute(
+      'data-single-session-only',
+      'false',
+    );
+    expect(screen.getByTestId('pane-header-g-1')).toBeInTheDocument();
+    expect(
+      screen.queryByTestId(`pane-tab-close-${SESSION_ID}`),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByTestId(`pane-tab-close-${LAUNCHER_ID}`),
+    ).toBeInTheDocument();
+
+    // Per-pane + button triggers onOpenNewTab with that pane's groupId
+    const panePlusBtn = screen.getByTestId('pane-add-tab-g-1');
+    expect(panePlusBtn.className).toContain('size-[26px]');
+    await user.click(panePlusBtn);
+    expect(onOpenNewTab).toHaveBeenCalledWith('g-1');
+
+    // Closing the transient launcher tab collapses back to single-session pure chat mode (header hidden)
+    await user.click(screen.getByTestId(`pane-tab-close-${LAUNCHER_ID}`));
+    expect(screen.getByTestId('split-workbench-canvas')).toHaveAttribute(
+      'data-single-session-only',
+      'true',
+    );
+    expect(screen.queryByTestId('pane-header-g-1')).not.toBeInTheDocument();
+  });
 });

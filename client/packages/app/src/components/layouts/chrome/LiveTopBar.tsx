@@ -17,7 +17,10 @@ import {
 } from 'react-router';
 
 import { useChromeI18n } from './chrome-i18n';
-import { projectTopBarRoute } from './chrome-live-mappers';
+import {
+  mapConnectionPhaseToHostStatus,
+  projectTopBarRoute,
+} from './chrome-live-mappers';
 import {
   useChromeBotDetail,
   useChromeBots,
@@ -52,6 +55,7 @@ import type { Bot, BotDetail, Session } from '@/lib/api';
 import { copyText } from '@/lib/clipboard';
 import { navigateTo, useRoute } from '@/lib/navigation';
 import { isMac as detectIsMac } from '@/lib/platform';
+import { useConnectionPhase } from '@/store/connection';
 import {
   formatNavLocation,
   getNavHistoryActions,
@@ -94,10 +98,12 @@ export interface LiveTopBarProps {
   sessionMenuOpen?: boolean;
   /** 可选扩展会话菜单项（追加至内置会话「⋯」弹层顶部，支持传入关闭弹层回调的渲染函数）。 */
   sessionMenuItems?: ReactNode | ((ctx: { close: () => void }) => ReactNode);
-  /** 可选右侧当前页操作区插槽（如分屏打开代码/终端/浏览器与动作按钮）。 */
+  /** 可选右侧按需状态区插槽（例如运行中的后台进程胶囊）。 */
   actionsSlot?: ReactNode;
   backgroundProcessCount?: number;
   onOpenBackgroundProcesses?: () => void;
+  /** 点击右侧唯一常驻「+」新建标签页/会话的回调。 */
+  onNewTab?: () => void;
   onNewSession?: () => void;
   /**
    * 左侧是否紧贴桌面侧栏（`AppSidebar`）：
@@ -207,6 +213,7 @@ function LiveTopBarInner({
   actionsSlot,
   backgroundProcessCount = 0,
   onOpenBackgroundProcesses,
+  onNewTab,
   onNewSession,
   hasLeadingSidebar = false,
   occludeNativeBrowser = false,
@@ -226,6 +233,7 @@ function LiveTopBarInner({
 
   const sidebarPrefs = useSidebarPrefs();
   const prefsActions = usePrefsActions();
+  const connectionPhase = useConnectionPhase();
   const sharedHoverPeek = useChromeHoverPeek();
   const canGoBack = useNavCanGoBack();
   const canGoForward = useNavCanGoForward();
@@ -411,13 +419,39 @@ function LiveTopBarInner({
     navigateHref(paths.bot.getHref(projected.activeBot.id));
   }, [navigateHref, onSelectBotSessions, projected.activeBot]);
 
+  const handleNewTab = useCallback(() => {
+    if (onNewTab) {
+      onNewTab();
+      return;
+    }
+    if (onNewSession) {
+      onNewSession();
+      return;
+    }
+    const targetBotId =
+      projected.activeBot?.id ??
+      botsData.bots.find((bot) => !bot.archived_at)?.id ??
+      null;
+    navigateHref(paths.newChat.getHref(targetBotId));
+  }, [
+    botsData.bots,
+    navigateHref,
+    onNewSession,
+    onNewTab,
+    projected.activeBot,
+  ]);
+
   const handleNewSession = useCallback(() => {
     if (onNewSession) {
       onNewSession();
       return;
     }
-    navigateHref(paths.newChat.getHref());
-  }, [navigateHref, onNewSession]);
+    const targetBotId =
+      projected.activeBot?.id ??
+      botsData.bots.find((bot) => !bot.archived_at)?.id ??
+      null;
+    navigateHref(paths.newChat.getHref(targetBotId));
+  }, [botsData.bots, navigateHref, onNewSession, projected.activeBot]);
 
   const sessionMenuLabel = pick({ zh: '会话操作', en: 'Session actions' });
 
@@ -563,6 +597,8 @@ function LiveTopBarInner({
         actionsSlot={actionsSlot}
         backgroundProcessCount={backgroundProcessCount}
         onOpenBackgroundProcesses={onOpenBackgroundProcesses}
+        connectionStatus={mapConnectionPhaseToHostStatus(connectionPhase)}
+        onNewTab={handleNewTab}
         onNewSession={handleNewSession}
         leadingTrafficLightInset={!hasLeadingSidebar}
         simulateMacTrafficLights={simulateMacTrafficLights}

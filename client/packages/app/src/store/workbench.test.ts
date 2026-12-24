@@ -923,4 +923,103 @@ describe('workbench store (Bot Spaces & per-session split)', () => {
       getWorkbenchState().spacesByKey[key]?.secondary?.tabs.map((t) => t.id),
     ).toEqual([browserTab.id, fileTab.id, termTab.id]);
   });
+
+  it('opens idempotent per-group launcher tabs, promotes them in-place or right-split, and never persists transient launchers', () => {
+    const actions = getWorkbenchActions();
+    const botId = 'bot_launcher_flow';
+    const sessionId = 'sess_launcher_main';
+    const key = botSpaceKey(botId);
+
+    actions.openSessionTab({
+      botId,
+      sessionId,
+      title: 'Main Chat',
+    });
+
+    // 1. Opening launcher on single-pane session appends transient launcher tab and increments focus pulse
+    const seqBefore = getWorkbenchState().launcherFocusSeq;
+    const launcher1 = actions.openSessionLauncherTab(botId, sessionId);
+    expect(launcher1.kind).toBe('launcher');
+    expect(getWorkbenchState().launcherFocusSeq).toBe(seqBefore + 1);
+
+    // 2. Idempotent repeat call returns the exact same launcher tab without stacking duplicates
+    const launcherRepeat = actions.openSessionLauncherTab(botId, sessionId);
+    expect(launcherRepeat.id).toBe(launcher1.id);
+    expect(getWorkbenchState().launcherFocusSeq).toBe(seqBefore + 2);
+    const singleLayout =
+      getWorkbenchState().spacesV3ByKey[key]?.layoutsBySessionId[sessionId];
+    expect(singleLayout?.type === 'group' ? singleLayout.tabs : []).toEqual([
+      `session:${sessionId}`,
+      launcher1.id,
+    ]);
+
+    // 3. Transient launcher tabs are stripped on persistence
+    flushWorkbenchSpacesPersist();
+    const persistedRaw = localStorage.getItem(WORKBENCH_V3_STORAGE_KEY) ?? '';
+    expect(persistedRaw).not.toContain(launcher1.id);
+
+    // 4. Promote launcher in-place -> replaces launcher tab with terminal, zero launcher residue
+    const promotedTerm = actions.promoteSessionLauncherTab(
+      botId,
+      sessionId,
+      launcher1.id,
+      {
+        id: 'terminal:term_promoted_1',
+        kind: 'terminal',
+        title: 'Terminal',
+        terminalId: 'term_promoted_1',
+        sessionId,
+      },
+      { openInRightSplit: false },
+    );
+    expect(promotedTerm.kind).toBe('terminal');
+    const afterInPlace =
+      getWorkbenchState().spacesV3ByKey[key]?.layoutsBySessionId[sessionId];
+    expect(afterInPlace?.type === 'group' ? afterInPlace.tabs : []).toEqual([
+      `session:${sessionId}`,
+      promotedTerm.id,
+    ]);
+    expect(
+      getWorkbenchState().spacesV3ByKey[key]?.tabsById[launcher1.id],
+    ).toBeUndefined();
+
+    // 5. Open launcher again & promote with openInRightSplit=true -> splits right and destroys launcher
+    const launcher2 = actions.openSessionLauncherTab(botId, sessionId);
+    const promotedBrowser = actions.promoteSessionLauncherTab(
+      botId,
+      sessionId,
+      launcher2.id,
+      {
+        id: 'browser:btab_promoted_1',
+        kind: 'browser',
+        title: 'Preview',
+        browserTabId: 'btab_promoted_1',
+        url: 'http://localhost:5173',
+        sessionId,
+      },
+      { openInRightSplit: true },
+    );
+    expect(promotedBrowser.kind).toBe('browser');
+    const afterSplit =
+      getWorkbenchState().spacesV3ByKey[key]?.layoutsBySessionId[sessionId];
+    expect(afterSplit && countPanes(afterSplit)).toBe(2);
+    expect(
+      getWorkbenchState().spacesV3ByKey[key]?.tabsById[launcher2.id],
+    ).toBeUndefined();
+
+    // 6. Opening launcher with explicit target group opens inside that pane (focused or targeted)
+    const rightGroupId =
+      afterSplit?.type === 'split' && afterSplit.b.type === 'group'
+        ? afterSplit.b.id
+        : 'g-2';
+    const rightLauncher = actions.openSessionLauncherTab(botId, sessionId, {
+      groupId: rightGroupId,
+    });
+    expect(rightLauncher.kind).toBe('launcher');
+    const focusedGroup =
+      getWorkbenchState().spacesV3ByKey[key]?.focusedGroupIdBySessionId[
+        sessionId
+      ];
+    expect(focusedGroup).toBe(rightGroupId);
+  });
 });

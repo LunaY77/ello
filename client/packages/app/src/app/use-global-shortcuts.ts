@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 
 import { isBotsWorkspaceRoute, paths, type RouteKind } from '@/config/paths';
+import { translate } from '@/lib/i18n';
 import { isImeComposingKeyEvent, matches, type ShortcutId } from '@/lib/keymap';
 import {
   navigate,
@@ -425,7 +426,10 @@ export function useGlobalShortcuts(): void {
   useEffect(() => {
     const desktop = isDesktop();
     const newSession = (): boolean => {
-      navigateTo(paths.newChat.getHref(), false, { explicitNew: true });
+      const targetBotId = resolveCurrentContextBotId();
+      navigateTo(paths.newChat.getHref(targetBotId), false, {
+        explicitNew: true,
+      });
       return true;
     };
     const handlers: [ShortcutId, (event: KeyboardEvent) => boolean][] = [
@@ -849,19 +853,55 @@ export function useGlobalShortcuts(): void {
           }
         }
 
-        // 3. ⌘T 直接新建并进入会话；⌘W 关闭当前会话聚焦分屏的非主会话标签
-        if (mod && !event.altKey && isBotOrSessionRouteActive()) {
-          const wb = getWorkbenchState();
-          const activeKey = wb.activeSpaceKey;
-          const parsed = activeKey ? parseSpaceKey(activeKey) : null;
-          if (activeKey && parsed) {
-            const lower = event.key.toLowerCase();
-            if (lower === 't') {
+        // 3. ⌘T 统一等价顶栏 `+`（会话页在当前聚焦分屏打开 NewTabLauncher，非会话页锁定归属 Bot 新建）；
+        //    ⌘W 关闭当前会话聚焦分屏的非主会话标签
+        if (mod && !event.altKey) {
+          const lower = event.key.toLowerCase();
+          if (lower === 't' && isBotsWorkspaceRoute(routeKind)) {
+            const parsedRoute = parseRouteEntityIds();
+            if (parsedRoute.kind === 'session' && parsedRoute.sessionId) {
+              const wb = getWorkbenchState();
+              const activeKey = wb.activeSpaceKey;
+              const botId =
+                (activeKey ? parseSpaceKey(activeKey).id : null) ??
+                resolveOwnerBotIdForSession(parsedRoute.sessionId);
+              if (botId) {
+                event.preventDefault();
+                const spaceV3 = wb.spacesV3ByKey[botSpaceKey(botId)];
+                const sessionKey =
+                  spaceV3?.activeSessionId ?? parsedRoute.sessionId;
+                getWorkbenchActions().openSessionLauncherTab(
+                  botId,
+                  sessionKey,
+                  {
+                    title: translate(getPrefsState().locale, 'launcher.newTab'),
+                  },
+                );
+                return;
+              }
+            }
+            if (parsedRoute.kind === 'bot' && parsedRoute.botId) {
               event.preventDefault();
-              navigateTo(paths.newChat.getHref(), false, { explicitNew: true });
+              navigateTo(paths.newChat.getHref(parsedRoute.botId), false, {
+                explicitNew: true,
+              });
               return;
             }
-            if (lower === 'w' && isSessionViewActive()) {
+            if (parsedRoute.kind === 'home') {
+              event.preventDefault();
+              const targetBotId = resolveCurrentContextBotId();
+              navigateTo(paths.newChat.getHref(targetBotId), false, {
+                explicitNew: true,
+              });
+              return;
+            }
+          }
+
+          if (lower === 'w' && isBotOrSessionRouteActive()) {
+            const wb = getWorkbenchState();
+            const activeKey = wb.activeSpaceKey;
+            const parsed = activeKey ? parseSpaceKey(activeKey) : null;
+            if (activeKey && parsed && isSessionViewActive()) {
               const spaceV3 = wb.spacesV3ByKey[activeKey];
               const activeSessionKey = spaceV3?.activeSessionId ?? null;
               const v3Layout = activeSessionKey

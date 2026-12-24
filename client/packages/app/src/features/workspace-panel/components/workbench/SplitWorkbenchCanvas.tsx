@@ -37,6 +37,7 @@ import {
   Minimize2,
   PanelRightClose,
   PanelRightOpen,
+  Plus,
   Terminal as TerminalIcon,
   Users,
   X,
@@ -88,6 +89,7 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import { useI18n } from '@/hooks/use-i18n';
+import { isMac as detectIsMac } from '@/lib/platform';
 import { getOverlaysActions } from '@/store/overlays';
 import {
   DEFAULT_SPLIT_RATIO,
@@ -179,6 +181,10 @@ export interface SplitWorkbenchCanvasProps {
   initialFocusedGroupId?: string | null;
   /** 可选聚焦分组变更通知（用于同步持久化焦点格）。 */
   onFocusedGroupChange?: (groupId: string) => void;
+  /** 可选点击某分屏标签栏末尾 `+` 按钮时在该分屏打开/激活新建标签页的回调。 */
+  onOpenNewTab?: (groupId: string) => void;
+  /** 可选覆盖快捷键提示平台（macOS 显示 `⌘T`，其他平台显示 `Ctrl+T`）。 */
+  isMac?: boolean;
   /** 可选重复对照同一会话时的温和回调提示。 */
   onDuplicateCompareRejected?: (sessionTabId: string) => void;
   className?: string;
@@ -188,6 +194,8 @@ function renderTabKindIcon(kind: WorkbenchTabKind, className?: string) {
   switch (kind) {
     case 'session':
       return <MessageSquare aria-hidden="true" className={className} />;
+    case 'launcher':
+      return <Plus aria-hidden="true" className={className} />;
     case 'compare_session':
       return <Columns2 aria-hidden="true" className={className} />;
     case 'delegation_peek':
@@ -292,6 +300,8 @@ interface LeafPaneProps {
   onFocusGroup: (groupId: string) => void;
   onSelectTab: (groupId: string, tabId: string) => void;
   onCloseTab: (tabId: string) => void;
+  onOpenNewTab?: (groupId: string) => void;
+  newTabShortcut: string;
   onToggleMaximize: (groupId: string) => void;
   onPointerDownTab: (
     event: ReactPointerEvent<HTMLElement>,
@@ -326,6 +336,8 @@ function LeafPane({
   onFocusGroup,
   onSelectTab,
   onCloseTab,
+  onOpenNewTab,
+  newTabShortcut,
   onToggleMaximize,
   onPointerDownTab,
   onRegisterPaneElement,
@@ -523,6 +535,29 @@ function LeafPane({
                 );
               })}
 
+              {/* 分屏标签栏末尾 26×26px `+` 按钮（与顶栏 `+` 统一打开本分屏 NewTabLauncher） */}
+              {onOpenNewTab ? (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <button
+                      type="button"
+                      data-testid={`pane-add-tab-${group.id}`}
+                      aria-label={pick(SPLIT_WORKBENCH_COPY.newTab)}
+                      onClick={() => {
+                        onFocusGroup(group.id);
+                        onOpenNewTab(group.id);
+                      }}
+                      className="ello-press ml-[1px] inline-flex size-[26px] shrink-0 items-center justify-center rounded-[var(--radius-sm)] text-muted-foreground transition-colors duration-[120ms] hover:bg-foreground/[0.06] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                    >
+                      <Plus aria-hidden="true" className="size-[14px]" />
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent side="bottom">
+                    {pick(SPLIT_WORKBENCH_COPY.newTab)} {newTabShortcut}
+                  </TooltipContent>
+                </Tooltip>
+              ) : null}
+
               {/* 同栏重排与跨栏 TabBar 指定位置插入的 2px 竖向指示线 */}
               {tabBarInsertIndicator !== null ? (
                 <span
@@ -662,6 +697,8 @@ interface SplitBranchProps {
   onFocusGroup: (groupId: string) => void;
   onSelectTab: (groupId: string, tabId: string) => void;
   onCloseTab: (tabId: string) => void;
+  onOpenNewTab?: (groupId: string) => void;
+  newTabShortcut: string;
   onToggleMaximize: (groupId: string) => void;
   onPointerDownTab: (
     event: ReactPointerEvent<HTMLElement>,
@@ -706,6 +743,8 @@ function SplitBranch({
   onFocusGroup,
   onSelectTab,
   onCloseTab,
+  onOpenNewTab,
+  newTabShortcut,
   onToggleMaximize,
   onPointerDownTab,
   onRegisterPaneElement,
@@ -760,6 +799,8 @@ function SplitBranch({
         onFocusGroup={onFocusGroup}
         onSelectTab={onSelectTab}
         onCloseTab={onCloseTab}
+        onOpenNewTab={onOpenNewTab}
+        newTabShortcut={newTabShortcut}
         onToggleMaximize={onToggleMaximize}
         onPointerDownTab={onPointerDownTab}
         onRegisterPaneElement={onRegisterPaneElement}
@@ -816,6 +857,8 @@ function SplitBranch({
           onFocusGroup={onFocusGroup}
           onSelectTab={onSelectTab}
           onCloseTab={onCloseTab}
+          onOpenNewTab={onOpenNewTab}
+          newTabShortcut={newTabShortcut}
           onToggleMaximize={onToggleMaximize}
           onPointerDownTab={onPointerDownTab}
           onRegisterPaneElement={onRegisterPaneElement}
@@ -892,6 +935,8 @@ function SplitBranch({
           onFocusGroup={onFocusGroup}
           onSelectTab={onSelectTab}
           onCloseTab={onCloseTab}
+          onOpenNewTab={onOpenNewTab}
+          newTabShortcut={newTabShortcut}
           onToggleMaximize={onToggleMaximize}
           onPointerDownTab={onPointerDownTab}
           onRegisterPaneElement={onRegisterPaneElement}
@@ -948,10 +993,14 @@ export function SplitWorkbenchCanvas({
   onTabClosed,
   initialFocusedGroupId = null,
   onFocusedGroupChange,
+  onOpenNewTab,
+  isMac,
   onDuplicateCompareRejected,
   className,
 }: SplitWorkbenchCanvasProps) {
   const { pick } = useI18n();
+  const mac = isMac ?? detectIsMac();
+  const newTabShortcut = mac ? '⌘T' : 'Ctrl+T';
   const canvasRef = useRef<HTMLDivElement>(null);
   const parkingRef = useRef<HTMLDivElement>(null);
 
@@ -2637,6 +2686,8 @@ export function SplitWorkbenchCanvas({
             onFocusGroup={setFocusedGroupId}
             onSelectTab={handleSelectTab}
             onCloseTab={handleCloseTab}
+            onOpenNewTab={onOpenNewTab}
+            newTabShortcut={newTabShortcut}
             onToggleMaximize={handleToggleMaximize}
             onPointerDownTab={handlePointerDownTab}
             onRegisterPaneElement={registerPaneElement}

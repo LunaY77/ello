@@ -1,5 +1,6 @@
 import {
   formatBotDisplayName,
+  MAX_VISIBLE_LIVE_SESSIONS,
   type BotGroup,
   type HostStatus,
   type NeedsYouItem,
@@ -22,11 +23,7 @@ import type {
 } from '@/lib/api';
 import type { Locale } from '@/lib/i18n';
 import type { ConnectionPhase } from '@/store/connection';
-import {
-  botSpaceKey,
-  type BotSpaceLayout,
-  type SpaceKey,
-} from '@/store/workbench';
+import type { BotSpaceLayout, SpaceKey } from '@/store/workbench';
 import { elapsed, relativeTime } from '@/utils/format';
 
 const INBOX_ID_PREFIX_RE = /^inb[_-]/i;
@@ -379,20 +376,6 @@ export function projectChromeAttention(params: {
   };
 }
 
-function collectOpenSessionIdsForBot(
-  spaceLayout: BotSpaceLayout | undefined,
-): Set<string> {
-  const ids = new Set<string>();
-  if (!spaceLayout) return ids;
-  for (const tab of spaceLayout.primary.tabs) {
-    if (tab.kind === 'session' && tab.sessionId) ids.add(tab.sessionId);
-  }
-  for (const tab of spaceLayout.secondary?.tabs ?? []) {
-    if (tab.kind === 'session' && tab.sessionId) ids.add(tab.sessionId);
-  }
-  return ids;
-}
-
 function isSessionRunningStatus(session: Session): boolean {
   const status = session.active_run?.status;
   return (
@@ -418,6 +401,18 @@ function deriveSessionVisualStatus(
   if (isSessionRunningStatus(session)) return 'running';
   if (isSessionFailedStatus(session)) return 'failed';
   return 'idle';
+}
+
+/** 单个 Bot 在左侧栏的活态会话投影结果（含露出列表、溢出条数与运行统计）。 */
+export interface ProjectedBotLiveSessions {
+  /** 露出展示的活态会话列表（硬上限 `MAX_VISIBLE_LIVE_SESSIONS = 3`）。 */
+  visibleSessions: SidebarBotSession[];
+  /** 超出露出上限的其余活态会话条数。 */
+  overflowCount: number;
+  /** 该 Bot 全部活态会话总数。 */
+  totalLiveCount: number;
+  /** 该 Bot 当前运行中会话总数。 */
+  runningCount: number;
 }
 
 /** 解析跨 Bot 委派/交接投递会话的来源 Bot 纯名（零 `@` 前缀）。 */
@@ -456,39 +451,37 @@ export function resolveSessionOriginBotName(
 }
 
 /**
- * 筛选某个 Bot 下应投影到左侧栏的活跃/未关闭非主会话（含跨 Bot 投递的活跃会话）：
- * 1. 工作区已打开标签页或当前激活路由会话；
- * 2. 运行中、待决、存在待办审批或有未读消息的会话；
- * 3. 跨 Bot 委派/交接传入的活跃会话（按置顶优先、更新时间倒序）。
+ * 按智能活跃摘要规则筛选并排序某个 Bot 的活态会话：
+ * 1. 仅自动露出当前打开（`session.id === activeSessionId`）、`Needs you`（含 `attentionSessionIds`）
+ *    与运行中（`isSessionRunningStatus`）三类活态会话；静默历史、已结束 Swarm 与普通未读收进 `/b/:botId`；
+ * 2. 严格按 `active` > `needs_you` > `running` > `updated_at DESC` 排序；
+ * 3. 单 Bot 露出硬上限 `MAX_VISIBLE_LIVE_SESSIONS = 3`，超出条数通过 `overflowCount` 透传。
  */
-export function projectActiveBotSessions(params: {
+export function projectBotLiveSessions(params: {
   botId: string;
   sessions: readonly Session[];
   sessionsById: ReadonlyMap<string, Session>;
   botsById: ReadonlyMap<string, Pick<Bot, 'id' | 'name'>>;
-  spaceLayout?: BotSpaceLayout;
   activeSessionId: string | null;
   attentionSessionIds: ReadonlySet<string>;
   locale: Locale;
-}): SidebarBotSession[] {
+}): ProjectedBotLiveSessions {
   const {
     botId,
     sessions,
     sessionsById,
     botsById,
-    spaceLayout,
     activeSessionId,
     attentionSessionIds,
     locale,
   } = params;
 
-  const openSessionIds = collectOpenSessionIdsForBot(spaceLayout);
   const matched: Session[] = [];
+  let runningCount = 0;
 
   for (const session of sessions) {
     if (
       session.bot_id !== botId ||
-      session.session_kind === 'home' ||
       session.session_kind === 'btw' ||
       session.archived_at ||
       session.ephemeral
@@ -496,24 +489,35 @@ export function projectActiveBotSessions(params: {
       continue;
     }
 
-    const isOpen =
-      openSessionIds.has(session.id) ||
-      (!spaceLayout && session.id === activeSessionId);
-    const isLive =
-      isSessionRunningStatus(session) ||
-      isSessionNeedsYouStatus(session) ||
-      attentionSessionIds.has(session.id) ||
-      (!session.muted && session.unread_count > 0);
+    const isActive = activeSessionId !== null && session.id === activeSessionId;
+    const isNeedsYou =
+      isSessionNeedsYouStatus(session) || attentionSessionIds.has(session.id);
+    const isRunning = isSessionRunningStatus(session);
 
-    if (isOpen || isLive) {
+    if (isRunning) {
+      runningCount += 1;
+    }
+
+    if (isActive || isNeedsYou || isRunning) {
       matched.push(session);
     }
   }
 
+  const rankOf = (session: Session): number => {
+    if (activeSessionId !== null && session.id === activeSessionId) return 0;
+    if (
+      isSessionNeedsYouStatus(session) ||
+      attentionSessionIds.has(session.id)
+    ) {
+      return 1;
+    }
+    if (isSessionRunningStatus(session)) return 2;
+    return 3;
+  };
+
   matched.sort((a, b) => {
-    const aPinned = a.pinned ? 1 : 0;
-    const bPinned = b.pinned ? 1 : 0;
-    if (aPinned !== bPinned) return bPinned - aPinned;
+    const rankDiff = rankOf(a) - rankOf(b);
+    if (rankDiff !== 0) return rankDiff;
     if (a.updated_at !== b.updated_at) {
       return a.updated_at < b.updated_at ? 1 : -1;
     }
@@ -521,8 +525,9 @@ export function projectActiveBotSessions(params: {
   });
 
   const fallbackTitle = locale === 'en' ? 'Untitled chat' : '未命名会话';
+  const visible = matched.slice(0, MAX_VISIBLE_LIVE_SESSIONS);
 
-  return matched.map((session) => ({
+  const visibleSessions: SidebarBotSession[] = visible.map((session) => ({
     id: session.id,
     title: session.title.trim() || fallbackTitle,
     status: deriveSessionVisualStatus(session, attentionSessionIds),
@@ -534,6 +539,27 @@ export function projectActiveBotSessions(params: {
     ),
     active: activeSessionId === session.id,
   }));
+
+  return {
+    visibleSessions,
+    overflowCount: Math.max(0, matched.length - MAX_VISIBLE_LIVE_SESSIONS),
+    totalLiveCount: matched.length,
+    runningCount,
+  };
+}
+
+/** 兼容封装：返回单 Bot 在左侧栏露出展示的活态会话列表（硬上限 3 条）。 */
+export function projectActiveBotSessions(params: {
+  botId: string;
+  sessions: readonly Session[];
+  sessionsById: ReadonlyMap<string, Session>;
+  botsById: ReadonlyMap<string, Pick<Bot, 'id' | 'name'>>;
+  spaceLayout?: BotSpaceLayout;
+  activeSessionId: string | null;
+  attentionSessionIds: ReadonlySet<string>;
+  locale: Locale;
+}): SidebarBotSession[] {
+  return projectBotLiveSessions(params).visibleSessions;
 }
 
 /**
@@ -562,7 +588,6 @@ export function projectSidebarWorkspace(params: {
     sessions,
     attention,
     collapsedFolderIds,
-    spacesByKey,
     activeSessionId,
     nowMs,
     locale,
@@ -585,20 +610,23 @@ export function projectSidebarWorkspace(params: {
 
   const toSidebarBot = (bot: Bot): SidebarBot => {
     const botSessions = sessionsByBotId.get(bot.id) ?? [];
-    const spaceKey = botSpaceKey(bot.id);
-    const spaceLayout = Object.hasOwn(spacesByKey, spaceKey)
-      ? spacesByKey[spaceKey]
-      : undefined;
-    const activeSessions = projectActiveBotSessions({
+    const liveSummary = projectBotLiveSessions({
       botId: bot.id,
       sessions: botSessions,
       sessionsById,
       botsById,
-      spaceLayout,
       activeSessionId,
       attentionSessionIds: attention.attentionSessionIds,
       locale,
     });
+    const activeSessions = liveSummary.visibleSessions;
+    const visibleBotSessionCount = botSessions.filter(
+      (s) => s.session_kind !== 'btw',
+    ).length;
+    const totalSessionCount = Math.max(
+      visibleBotSessionCount,
+      Math.max(0, bot.runtime_summary.session_count),
+    );
 
     const attentionCount = attention.countByBotId.get(bot.id) ?? 0;
     const fallbackPending = attentionLoaded
@@ -696,6 +724,10 @@ export function projectSidebarWorkspace(params: {
       unread: unreadCount > 0,
       groupId: bot.folder_id ?? null,
       activeSessions: activeSessions.length > 0 ? activeSessions : undefined,
+      overflowCount: liveSummary.overflowCount,
+      totalLiveSessionCount: liveSummary.totalLiveCount,
+      runningSessionCount: liveSummary.runningCount,
+      totalSessionCount,
     };
   };
 

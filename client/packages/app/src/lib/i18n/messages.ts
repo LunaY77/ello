@@ -1676,6 +1676,45 @@ export const MESSAGES = {
   'approval.toolMessage': ['发消息', 'Send message'],
   'approval.toolDelegate': ['分派', 'Delegate'],
   'approval.toolTimer': ['定时器', 'Timer'],
+
+  // Sidebar live session summary & collapse
+  'sidebar.overflowLive': [
+    '还有 {more} 条运行中 · 全部 {total}',
+    '{more} more running · All {total}',
+  ],
+  'sidebar.liveActiveCount': ['{count} 活跃', '{count} active'],
+  'sidebar.liveRunningCount': ['{count} 运行', '{count} running'],
+  'sidebar.expandBotLiveChats': [
+    '展开 {bot} 的活跃会话',
+    'Expand {bot} active chats',
+  ],
+  'sidebar.collapseBotLiveChats': [
+    '收起 {bot} 的活跃会话',
+    'Collapse {bot} active chats',
+  ],
+
+  // TopBar single plus & NewTabLauncher
+  'launcher.newTab': ['新标签页', 'New Tab'],
+  'launcher.newTabTooltip': ['新建标签页', 'New Tab'],
+  'launcher.omniboxPlaceholder': [
+    '搜索会话、文件，或输入网址…',
+    'Search chats, files, or enter a URL…',
+  ],
+  'launcher.omniboxLabel': [
+    '搜索会话、文件或输入网址',
+    'Search chats, files, or enter a URL',
+  ],
+  'launcher.actionNewChat': ['新对话', 'New Chat'],
+  'launcher.actionTerminal': ['终端', 'Terminal'],
+  'launcher.actionBrowser': ['浏览器', 'Browser'],
+  'launcher.actionCode': ['代码与变更', 'Code & Changes'],
+  'launcher.actionOpenUrl': ['打开网址', 'Open URL'],
+  'launcher.openInSplit': ['右侧分屏打开', 'Open in right split'],
+  'launcher.recentChats': ['{bot} 的最近会话', "{bot}'s Recent Chats"],
+  'launcher.allChats': ['全部会话', 'All chats'],
+  'launcher.workspaceChanges': ['工作区变更', 'Workspace Changes'],
+  'launcher.changedCount': ['{count} 个变更', '{count} changed'],
+  'launcher.noMatches': ['没有匹配的会话或文件', 'No matching chats or files'],
 } as const satisfies Record<string, readonly [string, string]>;
 
 export type MessageKey = keyof typeof MESSAGES;

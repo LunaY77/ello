@@ -200,7 +200,7 @@ describe('useGlobalShortcuts (Orca alignment, collapsed sidebar inert, and ⌘J 
       expect(afterTabSwitch?.primary.activeTabId).toBe('home:bot_alpha');
       expect(location.hash).toBe('#/b/bot_alpha');
 
-      // 4. ⌘T navigates directly to /new without opening a draft tab
+      // 4. ⌘T on /b/:botId navigates directly to /new?botId=<currentBot> (never an unowned blank session)
       act(() => {
         window.dispatchEvent(
           new KeyboardEvent('keydown', {
@@ -213,7 +213,91 @@ describe('useGlobalShortcuts (Orca alignment, collapsed sidebar inert, and ⌘J 
           }),
         );
       });
-      expect(location.hash).toBe('#/new');
+      expect(location.hash).toBe('#/new?botId=bot_alpha');
+    } finally {
+      unmount();
+    }
+  });
+
+  it('opens idempotent NewTabLauncher in the focused split group on ⌘T when on /s/:sessionId', () => {
+    const mac = isMac();
+    const wb = getWorkbenchActions();
+    const spaceKey = botSpaceKey('bot_alpha');
+    wb.openHomeTab('bot_alpha');
+    wb.openSessionTab({
+      botId: 'bot_alpha',
+      sessionId: 'sess_launcher_shortcut',
+      title: 'Launcher Target',
+      isHome: false,
+    });
+    location.hash = '#/s/sess_launcher_shortcut';
+
+    const { unmount } = renderHook(() => {
+      useGlobalShortcuts();
+    });
+
+    try {
+      const dispatchCmdT = () => {
+        act(() => {
+          window.dispatchEvent(
+            new KeyboardEvent('keydown', {
+              key: 't',
+              code: 'KeyT',
+              metaKey: mac,
+              ctrlKey: !mac,
+              bubbles: true,
+              cancelable: true,
+            }),
+          );
+        });
+      };
+
+      // 1. Single-pane session: ⌘T opens a transient launcher tab without navigating away
+      const seq0 = getWorkbenchState().launcherFocusSeq;
+      dispatchCmdT();
+      expect(location.hash).toBe('#/s/sess_launcher_shortcut');
+      expect(getWorkbenchState().launcherFocusSeq).toBe(seq0 + 1);
+      const layout1 =
+        getWorkbenchState().spacesV3ByKey[spaceKey]?.layoutsBySessionId
+          .sess_launcher_shortcut;
+      expect(layout1?.type === 'group' ? layout1.tabs : []).toHaveLength(2);
+
+      // 2. Pressing ⌘T again is idempotent: increments focus pulse and never stacks duplicate launcher tabs
+      dispatchCmdT();
+      expect(getWorkbenchState().launcherFocusSeq).toBe(seq0 + 2);
+      const layout2 =
+        getWorkbenchState().spacesV3ByKey[spaceKey]?.layoutsBySessionId
+          .sess_launcher_shortcut;
+      expect(layout2?.type === 'group' ? layout2.tabs : []).toHaveLength(2);
+
+      // 3. In split mode with right pane focused, ⌘T opens launcher inside that focused right pane
+      wb.openToolTab(
+        'bot_alpha',
+        {
+          kind: 'terminal',
+          title: 'Terminal',
+          sessionId: 'sess_launcher_shortcut',
+        },
+        'secondary',
+      );
+      const focusedGroup =
+        getWorkbenchState().spacesV3ByKey[spaceKey]?.focusedGroupIdBySessionId
+          .sess_launcher_shortcut;
+      expect(focusedGroup).toBe('g-2');
+
+      dispatchCmdT();
+      const splitLayout =
+        getWorkbenchState().spacesV3ByKey[spaceKey]?.layoutsBySessionId
+          .sess_launcher_shortcut;
+      expect(splitLayout?.type).toBe('split');
+      if (splitLayout?.type === 'split' && splitLayout.b.type === 'group') {
+        const rightTabs = splitLayout.b.tabs;
+        const activeRightId = splitLayout.b.active;
+        const activeRightTab =
+          getWorkbenchState().spacesV3ByKey[spaceKey]?.tabsById[activeRightId];
+        expect(activeRightTab?.kind).toBe('launcher');
+        expect(rightTabs).toContain(activeRightId);
+      }
     } finally {
       unmount();
     }

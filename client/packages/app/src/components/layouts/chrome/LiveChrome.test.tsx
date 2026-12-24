@@ -450,12 +450,25 @@ describe('LiveAppSidebar & LiveTopBar', () => {
         unread_count: 1,
       }),
       makeSession({
-        id: 'sess-lead-active',
+        id: 'sess-lead-needs-you',
         bot_id: 'bot-lead',
         bot_name: '主控',
         session_kind: 'project',
         title: '排期评审会',
         unread_count: 3,
+        active_run: {
+          id: 'run-wait-1',
+          status: 'waiting_for_user',
+          started_at: '2026-12-23T09:10:00.000Z',
+        },
+      }),
+      makeSession({
+        id: 'sess-lead-quiet-unread',
+        bot_id: 'bot-lead',
+        bot_name: '主控',
+        session_kind: 'project',
+        title: '普通静默未读会话',
+        unread_count: 4,
       }),
       makeSession({
         id: 'sess-fe-delegated',
@@ -539,14 +552,14 @@ describe('LiveAppSidebar & LiveTopBar', () => {
     const leadRow = screen.getByTestId('chrome-bot-row-bot-lead');
     expect(leadRow).toHaveTextContent('主控');
     expect(leadRow.textContent).not.toContain('@');
-    expect(screen.getByTestId('chrome-bot-unread-bot-lead')).toHaveTextContent(
-      '2',
-    );
 
-    // 2. 活跃子会话与跨 Bot 投递活跃会话投影（已关闭空闲会话不进入侧栏）
+    // 2. 仅露出活态会话（waiting_for_user / running），静默未读与空闲历史收进 /b/:botId
     expect(
-      screen.getByTestId('chrome-bot-session-sess-lead-active'),
+      screen.getByTestId('chrome-bot-session-sess-lead-needs-you'),
     ).toHaveTextContent('排期评审会');
+    expect(
+      screen.queryByTestId('chrome-bot-session-sess-lead-quiet-unread'),
+    ).not.toBeInTheDocument();
     expect(
       screen.getByTestId('chrome-bot-session-sess-fe-delegated'),
     ).toHaveTextContent('Chrome 接线任务');
@@ -556,6 +569,21 @@ describe('LiveAppSidebar & LiveTopBar', () => {
     expect(
       screen.queryByTestId('chrome-bot-session-sess-fe-closed-idle'),
     ).not.toBeInTheDocument();
+
+    // 2b. 点击 Bot 折叠钮持久化至 prefs.sidebarCollapsedBotIds，并切出汇总未读与摘要胶囊
+    await user.click(screen.getByTestId('chrome-bot-collapse-bot-lead'));
+    expect(getPrefsState().sidebarCollapsedBotIds).toContain('bot-lead');
+    expect(
+      screen.queryByTestId('chrome-bot-session-sess-lead-needs-you'),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId('chrome-bot-unread-bot-lead')).toHaveTextContent(
+      '3',
+    );
+    await user.click(screen.getByTestId('chrome-bot-collapse-bot-lead'));
+    expect(getPrefsState().sidebarCollapsedBotIds).not.toContain('bot-lead');
+    expect(
+      screen.getByTestId('chrome-bot-session-sess-lead-needs-you'),
+    ).toBeInTheDocument();
 
     // 3. 折叠分组保留待决聚合角标
     expect(

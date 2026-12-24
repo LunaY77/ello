@@ -3,6 +3,24 @@ export {
   type LiveSideQuestionPaneProps,
 } from './LiveSideQuestionPane';
 export {
+  LAUNCHER_COMPACT_BREAKPOINT,
+  NewTabLauncher,
+  type NewTabLauncherProps,
+} from './NewTabLauncher';
+export {
+  extractLauncherGitChanges,
+  filterLauncherEntries,
+  formatShortWorktreePath,
+  isLauncherUrlInput,
+  resolveLauncherUrlInput,
+  splitWorkspaceFilePath,
+  type LauncherCoreActionItem,
+  type LauncherFlatItem,
+  type LauncherGitFlag,
+  type LauncherRecentSession,
+  type LauncherWorkspaceFile,
+} from './new-tab-launcher-helpers';
+export {
   SideQuestionFoldRow,
   type SideQuestionFoldRowProps,
 } from './SideQuestionFoldRow';

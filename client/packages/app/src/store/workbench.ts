@@ -19,9 +19,13 @@ import {
   findGroupByTab,
   listGroups,
   openCompareSession as openCompareSessionInLayout,
+  openTabInGroup as openTabInGroupInLayout,
   reorderTabInGroup as reorderTabInGroupInLayout,
+  replaceLauncherTabInLayout,
   setActiveTabInGroup,
+  splitLauncherTabRightInLayout,
   type LayoutNode,
+  type ViewportSize,
 } from './workbench-layout';
 import {
   WORKBENCH_V3_STORAGE_KEY,
@@ -313,6 +317,8 @@ export interface WorkbenchState {
   stageReadyNotice: StageReadyNotice | null;
   /** ⌘W 请求关闭当前聚焦分屏非主会话标签的强类型一次性指令。 */
   closeSplitTabRequest: CloseSplitTabRequest | null;
+  /** 新建标签页 Omnibox 幂等聚焦序列号（重复点击 `+` 或 `⌘T` 递增并重新选中输入框）。 */
+  launcherFocusSeq: number;
   /** 视图展开记忆（有界 LRU，上限 500）。 */
   expanded: Record<string, boolean>;
   /** 会话滚动位置记忆（有界 LRU，上限 200）。 */
@@ -357,6 +363,22 @@ export interface WorkbenchActions {
     botId: string,
     parentSessionId: string,
     input: OpenDelegationPeekTabInput,
+  ) => SpaceTab;
+  openSessionLauncherTab: (
+    botId: string,
+    sessionKey: string,
+    options?: { groupId?: string; title?: string },
+  ) => SpaceTab;
+  promoteSessionLauncherTab: (
+    botId: string,
+    sessionKey: string,
+    launcherTabId: string,
+    nextTab: SpaceTab,
+    options?: {
+      openInRightSplit?: boolean;
+      viewport?: ViewportSize;
+      gutterSize?: number;
+    },
   ) => SpaceTab;
   requestCloseSplitTab: (
     spaceKey: SpaceKey,
@@ -1025,6 +1047,7 @@ function createInitialWorkbenchState(hydrate = true): WorkbenchState {
     pendingItemDetailId: null,
     stageReadyNotice: null,
     closeSplitTabRequest: null,
+    launcherFocusSeq: 0,
     expanded: {},
     scroll: {},
   };
@@ -1596,6 +1619,287 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
           };
         });
         return peekTab;
+      },
+
+      openSessionLauncherTab: (botId, sessionKey, options) => {
+        const key = botSpaceKey(botId);
+        const title = options?.title?.trim() || 'New Tab';
+        let resolvedTab: SpaceTab = {
+          id: `launcher:${options?.groupId ?? 'g-1'}`,
+          kind: 'launcher',
+          title,
+          botId,
+        };
+        commitSpaces((state) => {
+          const { layout: compatLayout } = ensureBotSpace(
+            state.spacesByKey,
+            botId,
+          );
+          const prevSpace = ensureBotSpaceV3(state.spacesV3ByKey, key);
+          const mainTabId = protectedMainTabIdForSessionKey(sessionKey);
+          const baseLayout =
+            prevSpace.layoutsBySessionId[sessionKey] ??
+            (compatLayout.secondary && compatLayout.secondary.tabs.length > 0
+              ? {
+                  type: 'split' as const,
+                  id: 's-1',
+                  dir: 'row' as const,
+                  ratio: compatLayout.splitRatio,
+                  a: createSinglePaneLayout(mainTabId),
+                  b: {
+                    type: 'group' as const,
+                    id: 'g-2',
+                    tabs: compatLayout.secondary.tabs.map((t) => t.id),
+                    active:
+                      compatLayout.secondary.activeTabId ||
+                      (compatLayout.secondary.tabs[0]?.id ?? ''),
+                  },
+                }
+              : createSinglePaneLayout(mainTabId));
+          const groups = listGroups(baseLayout);
+          const preferredGroupId =
+            options?.groupId ??
+            prevSpace.focusedGroupIdBySessionId[sessionKey] ??
+            groups[0]?.id ??
+            'g-1';
+          const targetGroup =
+            groups.find((g) => g.id === preferredGroupId) ?? groups[0];
+          const targetGroupId = targetGroup?.id ?? 'g-1';
+
+          // 幂等检查：目标分屏已存在 `kind === 'launcher'` 页签时直接聚焦并刷新 Omnibox 焦点，绝不叠加空白页签。
+          const existingLauncherId = targetGroup?.tabs.find((tabId) => {
+            const meta = prevSpace.tabsById[tabId];
+            return meta?.kind === 'launcher' || tabId.startsWith('launcher:');
+          });
+
+          if (existingLauncherId) {
+            const existingMeta = prevSpace.tabsById[existingLauncherId];
+            resolvedTab = existingMeta
+              ? { ...existingMeta, title }
+              : {
+                  id: existingLauncherId,
+                  kind: 'launcher',
+                  title,
+                  botId,
+                };
+            const nextLayout = setActiveTabInGroup(
+              baseLayout,
+              targetGroupId,
+              existingLauncherId,
+            );
+            return {
+              activeSpaceKey: key,
+              lastBotSpaceKey: key,
+              launcherFocusSeq: state.launcherFocusSeq + 1,
+              spacesV3ByKey: {
+                ...state.spacesV3ByKey,
+                [key]: {
+                  ...prevSpace,
+                  activeSessionId: sessionKey,
+                  layoutsBySessionId: {
+                    ...prevSpace.layoutsBySessionId,
+                    [sessionKey]: nextLayout,
+                  },
+                  tabsById: {
+                    ...prevSpace.tabsById,
+                    [existingLauncherId]: resolvedTab,
+                  },
+                  focusedGroupIdBySessionId: {
+                    ...prevSpace.focusedGroupIdBySessionId,
+                    [sessionKey]: targetGroupId,
+                  },
+                },
+              },
+            };
+          }
+
+          const launcherId = `launcher:${targetGroupId}`;
+          const returnTabId =
+            targetGroup?.active && targetGroup.active !== launcherId
+              ? targetGroup.active
+              : undefined;
+          resolvedTab = {
+            id: launcherId,
+            kind: 'launcher',
+            title,
+            botId,
+            ...(returnTabId ? { returnTabId } : {}),
+          };
+          const nextLayout = openTabInGroupInLayout(
+            baseLayout,
+            targetGroupId,
+            launcherId,
+          );
+          const nextTabsById: Record<string, SpaceTab> = {
+            ...prevSpace.tabsById,
+            [launcherId]: resolvedTab,
+          };
+          if (!nextTabsById[mainTabId]) {
+            nextTabsById[mainTabId] = {
+              id: mainTabId,
+              kind: mainTabId.startsWith('home:')
+                ? 'home'
+                : mainTabId.startsWith('draft:')
+                  ? 'draft'
+                  : 'session',
+              title: 'Home',
+              botId,
+              ...(mainTabId.startsWith('session:')
+                ? { sessionId: mainTabId.slice('session:'.length) }
+                : {}),
+            };
+          }
+
+          return {
+            activeSpaceKey: key,
+            lastBotSpaceKey: key,
+            launcherFocusSeq: state.launcherFocusSeq + 1,
+            spacesV3ByKey: {
+              ...state.spacesV3ByKey,
+              [key]: {
+                ...prevSpace,
+                activeSessionId: sessionKey,
+                layoutsBySessionId: {
+                  ...prevSpace.layoutsBySessionId,
+                  [sessionKey]: nextLayout,
+                },
+                tabsById: nextTabsById,
+                focusedGroupIdBySessionId: {
+                  ...prevSpace.focusedGroupIdBySessionId,
+                  [sessionKey]: targetGroupId,
+                },
+              },
+            },
+          };
+        });
+        return resolvedTab;
+      },
+
+      promoteSessionLauncherTab: (
+        botId,
+        sessionKey,
+        launcherTabId,
+        nextTab,
+        options,
+      ) => {
+        const key = botSpaceKey(botId);
+        let promoted: SpaceTab = { ...nextTab, botId };
+        commitSpaces((state) => {
+          const { layout: compatLayout } = ensureBotSpace(
+            state.spacesByKey,
+            botId,
+          );
+          const prevSpace = ensureBotSpaceV3(state.spacesV3ByKey, key);
+          const mainTabId = protectedMainTabIdForSessionKey(sessionKey);
+          const baseLayout =
+            prevSpace.layoutsBySessionId[sessionKey] ??
+            createSinglePaneLayout(mainTabId);
+          const launcherMeta = prevSpace.tabsById[launcherTabId];
+          const isToolPromotion =
+            nextTab.kind === 'file' ||
+            nextTab.kind === 'terminal' ||
+            nextTab.kind === 'browser' ||
+            nextTab.kind === 'fork' ||
+            nextTab.kind === 'context';
+          const inheritedSessionId =
+            isToolPromotion &&
+            !nextTab.sessionId &&
+            !sessionKey.startsWith('home:') &&
+            !sessionKey.startsWith('draft:')
+              ? sessionKey
+              : undefined;
+          promoted = {
+            ...nextTab,
+            botId,
+            ...(inheritedSessionId ? { sessionId: inheritedSessionId } : {}),
+          };
+
+          const nextLayout = options?.openInRightSplit
+            ? splitLauncherTabRightInLayout(
+                baseLayout,
+                launcherTabId,
+                promoted.id,
+                mainTabId,
+                {
+                  returnTabId: launcherMeta?.returnTabId,
+                  viewport: options.viewport,
+                  gutterSize: options.gutterSize,
+                },
+              )
+            : replaceLauncherTabInLayout(
+                baseLayout,
+                launcherTabId,
+                promoted.id,
+                mainTabId,
+              );
+
+          const nextFocusedGroup =
+            findGroupByTab(nextLayout, promoted.id)?.id ??
+            prevSpace.focusedGroupIdBySessionId[sessionKey] ??
+            listGroups(nextLayout)[0]?.id ??
+            'g-1';
+
+          const nextTabsById: Record<string, SpaceTab> = {
+            ...omitRecordKey(prevSpace.tabsById, launcherTabId),
+            [promoted.id]: promoted,
+          };
+
+          const nextSpaceV3 = pruneUnreferencedSpaceV3Tabs({
+            ...prevSpace,
+            activeSessionId: sessionKey,
+            layoutsBySessionId: {
+              ...prevSpace.layoutsBySessionId,
+              [sessionKey]: nextLayout,
+            },
+            tabsById: nextTabsById,
+            focusedGroupIdBySessionId: {
+              ...prevSpace.focusedGroupIdBySessionId,
+              [sessionKey]: nextFocusedGroup,
+            },
+          });
+
+          // 同步兼容 `spacesByKey`，确保后台进程对账与关闭桥接立即可见新工具标签
+          let nextCompatLayout = compatLayout;
+          if (isToolPromotion || promoted.kind === 'draft') {
+            const filteredSec = (compatLayout.secondary?.tabs ?? []).filter(
+              (t) => t.id !== launcherTabId && t.id !== promoted.id,
+            );
+            const nextSecTabs = enforcePaneCap(
+              [...filteredSec, promoted],
+              promoted.id,
+            );
+            nextCompatLayout = {
+              ...compatLayout,
+              secondary: { tabs: nextSecTabs, activeTabId: promoted.id },
+              focusedPane: nextFocusedGroup === 'g-1' ? 'primary' : 'secondary',
+            };
+          } else if (promoted.kind === 'session') {
+            const filteredPrimary = compatLayout.primary.tabs.filter(
+              (t) => t.id !== launcherTabId && t.id !== promoted.id,
+            );
+            nextCompatLayout = {
+              ...compatLayout,
+              primary: normalizeBotPrimaryPane(botId, {
+                tabs: [...filteredPrimary, promoted],
+                activeTabId: compatLayout.primary.activeTabId,
+              }),
+            };
+          }
+
+          return {
+            activeSpaceKey: key,
+            lastBotSpaceKey: key,
+            spacesByKey: {
+              ...state.spacesByKey,
+              [key]: nextCompatLayout,
+            },
+            spacesV3ByKey: {
+              ...state.spacesV3ByKey,
+              [key]: nextSpaceV3,
+            },
+          };
+        });
+        return promoted;
       },
 
       requestCloseSplitTab: (spaceKey, sessionKey, tabId) => {
@@ -2304,17 +2608,29 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
           };
 
           const promoteInV3 = (prevSpace: BotSpaceV3): BotSpaceV3 => {
-            let nextLayouts = { ...prevSpace.layoutsBySessionId };
+            const nextLayouts: Record<string, LayoutNode> = {};
             let nextFocused = { ...prevSpace.focusedGroupIdBySessionId };
             let nextTabs = { ...prevSpace.tabsById, [nextTab.id]: nextTab };
-            const draftLayout = nextLayouts[draftTabId];
+
+            for (const [sid, layoutNode] of Object.entries(
+              prevSpace.layoutsBySessionId,
+            )) {
+              if (sid === draftTabId) continue;
+              const renamed = renameTabIdInLayout(
+                layoutNode,
+                draftTabId,
+                nextTab.id,
+              );
+              nextLayouts[sid] = renamed;
+            }
+
+            const draftLayout = prevSpace.layoutsBySessionId[draftTabId];
             if (draftLayout) {
               nextLayouts[session.sessionId] = renameTabIdInLayout(
                 draftLayout,
                 draftTabId,
                 nextTab.id,
               );
-              nextLayouts = omitRecordKey(nextLayouts, draftTabId);
               if (nextFocused[draftTabId]) {
                 nextFocused[session.sessionId] = nextFocused[draftTabId];
                 nextFocused = omitRecordKey(nextFocused, draftTabId);
@@ -4115,6 +4431,8 @@ export const useStageReadyNotice = () =>
   useWorkbenchStore((s) => s.stageReadyNotice);
 export const useCloseSplitTabRequest = () =>
   useWorkbenchStore((s) => s.closeSplitTabRequest);
+export const useLauncherFocusSeq = () =>
+  useWorkbenchStore((s) => s.launcherFocusSeq);
 export const useExpanded = (key: string) =>
   useWorkbenchStore((s) => s.expanded[key]);
 export const useWorkbenchActions = () => useWorkbenchStore((s) => s.actions);

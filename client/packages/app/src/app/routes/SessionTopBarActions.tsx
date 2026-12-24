@@ -4,10 +4,7 @@ import {
   ArrowRightLeft,
   Check,
   CircleStop,
-  Columns2,
   ExternalLink,
-  FileCode2,
-  Globe,
   Pencil,
   SlidersHorizontal,
   Square,
@@ -32,11 +29,6 @@ import {
   PopoverTrigger,
 } from '@/components/ui/popover';
 import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from '@/components/ui/tooltip';
-import {
   queryKeys,
   useBots,
   useHarnesses,
@@ -59,16 +51,11 @@ import type { Session } from '@/lib/api';
 import { childStatus, harnessText } from '@/lib/delegation';
 import { describeError } from '@/lib/errors';
 import { navigate } from '@/lib/navigation';
-import { isMac } from '@/lib/platform';
 import {
-  botSpaceKey,
   getWorkbenchActions,
-  useSpaceV3,
   useWorkbenchActions,
-  type BotSpaceLayout,
   type SpacePaneKey,
 } from '@/store/workbench';
-import { countPanes } from '@/store/workbench-layout';
 import { cn } from '@/utils/cn';
 
 /** 在会话右侧分屏快捷打开的工具标签类型。 */
@@ -144,36 +131,25 @@ function resolveCliResumeCommand(session: Session): string | null {
 }
 
 export interface SessionTopBarActionsProps {
-  botId: string;
-  layout: BotSpaceLayout;
   backgroundProcesses: readonly BackgroundProcessItem[];
   onFocusBackgroundProcess: (item: BackgroundProcessItem) => void;
   onStopBackgroundProcess: (item: BackgroundProcessItem) => void;
   onStopAllBackgroundProcesses: () => void;
-  onCreateTab: (action: NewSpaceTabAction, targetPane: SpacePaneKey) => void;
-  onToggleSplit: () => void;
 }
 
 /**
- * `/s/:sessionId` 顶栏右侧扩展操作区（注入 `LiveTopBar.actionsSlot`）：
- * - 后台运行进程胶囊与巡检浮层（打开/聚焦/停止/全部停止，对称维护原生浏览器遮挡避让）；
- * - 一键分屏打开代码浏览器、真 PTY 终端、内置浏览器与分屏切换按钮。
+ * `/s/:sessionId` 顶栏右侧按需状态区（注入 `LiveTopBar.actionsSlot`）：
+ * 仅在存在活跃后台进程时渲染计数胶囊与巡检浮层（打开/聚焦/停止/全部停止，对称维护原生浏览器遮挡避让）；
+ * 其余新建/打开工具入口统一收敛至顶栏常驻 `+` 与 `NewTabLauncher`。
  */
 export function SessionTopBarActions({
-  botId,
-  layout,
   backgroundProcesses,
   onFocusBackgroundProcess,
   onStopBackgroundProcess,
   onStopAllBackgroundProcesses,
-  onCreateTab,
-  onToggleSplit,
 }: SessionTopBarActionsProps) {
   const { pick } = useI18n();
   const [bgProcessesOpen, setBgProcessesOpen] = useState(false);
-
-  const spaceKey = botSpaceKey(botId);
-  const spaceV3 = useSpaceV3(spaceKey);
 
   useEffect(() => {
     if (backgroundProcesses.length === 0 && bgProcessesOpen) {
@@ -183,240 +159,135 @@ export function SessionTopBarActions({
 
   useNativeBrowserOcclusion(bgProcessesOpen);
 
-  const modKey = isMac() ? '⌘' : 'Ctrl+';
-  const activeV3Layout = spaceV3?.activeSessionId
-    ? spaceV3.layoutsBySessionId[spaceV3.activeSessionId]
-    : undefined;
-  const isSplit =
-    layout.secondary !== null ||
-    (activeV3Layout !== undefined && countPanes(activeV3Layout) > 1);
+  if (backgroundProcesses.length === 0) {
+    return null;
+  }
 
   return (
     <div
       data-testid="session-topbar-actions"
       className="flex shrink-0 items-center gap-[2px]"
     >
-      {backgroundProcesses.length > 0 ? (
-        <Popover open={bgProcessesOpen} onOpenChange={setBgProcessesOpen}>
-          <PopoverTrigger asChild>
-            <button
-              type="button"
-              data-testid="space-bg-processes-trigger"
-              aria-label={pick({
-                zh: `${String(backgroundProcesses.length)} 个后台进程`,
-                en: `${String(backgroundProcesses.length)} background processes`,
-              })}
-              className="ello-press app-no-drag mr-1 inline-flex h-[26px] items-center gap-1.5 rounded-full border border-border bg-secondary/70 px-2 text-2xs font-medium text-foreground tabular-nums hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
-            >
-              <span
-                aria-hidden="true"
-                className="size-1.5 shrink-0 animate-breathe rounded-full bg-running"
-              />
-              <span className="hidden @[740px]:inline">
-                {pick({
-                  zh: `${String(backgroundProcesses.length)} 个后台进程`,
-                  en: `${String(backgroundProcesses.length)} running`,
-                })}
-              </span>
-              <span className="@[740px]:hidden">
-                {String(backgroundProcesses.length)}
-              </span>
-            </button>
-          </PopoverTrigger>
-          <PopoverContent
-            align="end"
-            sideOffset={6}
-            className="w-80 overflow-hidden p-0"
+      <Popover open={bgProcessesOpen} onOpenChange={setBgProcessesOpen}>
+        <PopoverTrigger asChild>
+          <button
+            type="button"
+            data-testid="space-bg-processes-trigger"
+            aria-label={pick({
+              zh: `${String(backgroundProcesses.length)} 个后台进程`,
+              en: `${String(backgroundProcesses.length)} background processes`,
+            })}
+            className="ello-press app-no-drag inline-flex h-[26px] items-center gap-1.5 rounded-full border border-border bg-secondary/70 px-2 text-2xs font-medium text-foreground tabular-nums hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
           >
-            <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-2">
-              <span className="text-xs font-medium text-foreground">
-                {pick({ zh: '后台进程', en: 'Background processes' })}
-              </span>
-              {backgroundProcesses.length > 1 ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onStopAllBackgroundProcesses();
-                    setBgProcessesOpen(false);
-                  }}
-                  className="rounded-xs px-1.5 py-0.5 text-2xs font-medium text-destructive hover:bg-destructive/10 focus-visible:outline-2 focus-visible:outline-ring"
+            <span
+              aria-hidden="true"
+              className="size-1.5 shrink-0 animate-breathe rounded-full bg-running"
+            />
+            <span className="hidden @[740px]:inline">
+              {pick({
+                zh: `${String(backgroundProcesses.length)} 个后台进程`,
+                en: `${String(backgroundProcesses.length)} running`,
+              })}
+            </span>
+            <span className="@[740px]:hidden">
+              {String(backgroundProcesses.length)}
+            </span>
+          </button>
+        </PopoverTrigger>
+        <PopoverContent
+          align="end"
+          sideOffset={6}
+          className="w-80 overflow-hidden p-0"
+        >
+          <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-2">
+            <span className="text-xs font-medium text-foreground">
+              {pick({ zh: '后台进程', en: 'Background processes' })}
+            </span>
+            {backgroundProcesses.length > 1 ? (
+              <button
+                type="button"
+                onClick={() => {
+                  onStopAllBackgroundProcesses();
+                  setBgProcessesOpen(false);
+                }}
+                className="rounded-xs px-1.5 py-0.5 text-2xs font-medium text-destructive hover:bg-destructive/10 focus-visible:outline-2 focus-visible:outline-ring"
+              >
+                {pick({ zh: '全部停止', en: 'Stop all' })}
+              </button>
+            ) : null}
+          </div>
+          <div className="max-h-64 divide-y divide-border/70 overflow-y-auto">
+            {backgroundProcesses.map((proc) => {
+              const metaTail = formatProcessMetaTail(proc.pid, proc.ports);
+              return (
+                <div
+                  key={proc.id}
+                  data-testid={`space-bg-process-row-${proc.id}`}
+                  className="flex items-center justify-between gap-2 px-3 py-2"
                 >
-                  {pick({ zh: '全部停止', en: 'Stop all' })}
-                </button>
-              ) : null}
-            </div>
-            <div className="max-h-64 divide-y divide-border/70 overflow-y-auto">
-              {backgroundProcesses.map((proc) => {
-                const metaTail = formatProcessMetaTail(proc.pid, proc.ports);
-                return (
-                  <div
-                    key={proc.id}
-                    data-testid={`space-bg-process-row-${proc.id}`}
-                    className="flex items-center justify-between gap-2 px-3 py-2"
-                  >
-                    <div className="flex min-w-0 flex-1 items-start gap-2">
-                      <span
-                        aria-hidden="true"
-                        className="mt-1.5 size-1.5 shrink-0 rounded-full bg-running"
-                      />
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate text-xs font-medium text-foreground">
-                          {proc.label}
-                        </div>
-                        {metaTail ? (
-                          <div className="truncate font-mono text-2xs text-muted-foreground tabular-nums">
-                            {metaTail}
-                          </div>
-                        ) : null}
+                  <div className="flex min-w-0 flex-1 items-start gap-2">
+                    <span
+                      aria-hidden="true"
+                      className="mt-1.5 size-1.5 shrink-0 rounded-full bg-running"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-xs font-medium text-foreground">
+                        {proc.label}
                       </div>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-1">
-                      <button
-                        type="button"
-                        data-testid={`space-bg-process-open-${proc.id}`}
-                        aria-label={
-                          proc.hasOpenTab
-                            ? pick({ zh: '聚焦终端', en: 'Focus terminal' })
-                            : pick({ zh: '打开终端', en: 'Open terminal' })
-                        }
-                        onClick={() => {
-                          onFocusBackgroundProcess(proc);
-                          setBgProcessesOpen(false);
-                        }}
-                        className="inline-flex h-6 items-center gap-1 rounded-xs px-1.5 text-2xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-                      >
-                        <ExternalLink aria-hidden="true" className="size-3" />
-                        <span>
-                          {proc.hasOpenTab
-                            ? pick({ zh: '聚焦', en: 'Focus' })
-                            : pick({ zh: '打开终端', en: 'Open' })}
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        data-testid={`space-bg-process-stop-${proc.id}`}
-                        aria-label={pick({
-                          zh: `停止 ${proc.label}`,
-                          en: `Stop ${proc.label}`,
-                        })}
-                        onClick={() => {
-                          onStopBackgroundProcess(proc);
-                        }}
-                        className="inline-flex h-6 items-center gap-1 rounded-xs px-1.5 text-2xs font-medium text-destructive hover:bg-destructive/10 focus-visible:outline-2 focus-visible:outline-ring"
-                      >
-                        <Square
-                          aria-hidden="true"
-                          className="size-2.5 fill-current"
-                        />
-                        <span>{pick({ zh: '停止', en: 'Stop' })}</span>
-                      </button>
+                      {metaTail ? (
+                        <div className="truncate font-mono text-2xs text-muted-foreground tabular-nums">
+                          {metaTail}
+                        </div>
+                      ) : null}
                     </div>
                   </div>
-                );
-              })}
-            </div>
-          </PopoverContent>
-        </Popover>
-      ) : null}
-
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <button
-            type="button"
-            data-testid="workbench-open-file"
-            aria-label={pick({ zh: '打开代码文件', en: 'Open code file' })}
-            onClick={() => {
-              const wbActions = getWorkbenchActions();
-              wbActions.setCodeTreeOpen(true);
-              const activeSessionId =
-                spaceV3?.activeSessionId &&
-                !spaceV3.activeSessionId.startsWith('home:') &&
-                !spaceV3.activeSessionId.startsWith('draft:')
-                  ? spaceV3.activeSessionId
-                  : undefined;
-              wbActions.openToolTab(
-                botId,
-                {
-                  id: `file:explorer:${botId}:${activeSessionId ?? 'home'}`,
-                  kind: 'file',
-                  title: pick({ zh: '代码', en: 'Code' }),
-                  filePath: '',
-                  viewMode: 'source',
-                  ...(activeSessionId ? { sessionId: activeSessionId } : {}),
-                },
-                'secondary',
+                  <div className="flex shrink-0 items-center gap-1">
+                    <button
+                      type="button"
+                      data-testid={`space-bg-process-open-${proc.id}`}
+                      aria-label={
+                        proc.hasOpenTab
+                          ? pick({ zh: '聚焦终端', en: 'Focus terminal' })
+                          : pick({ zh: '打开终端', en: 'Open terminal' })
+                      }
+                      onClick={() => {
+                        onFocusBackgroundProcess(proc);
+                        setBgProcessesOpen(false);
+                      }}
+                      className="inline-flex h-6 items-center gap-1 rounded-xs px-1.5 text-2xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                    >
+                      <ExternalLink aria-hidden="true" className="size-3" />
+                      <span>
+                        {proc.hasOpenTab
+                          ? pick({ zh: '聚焦', en: 'Focus' })
+                          : pick({ zh: '打开终端', en: 'Open' })}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid={`space-bg-process-stop-${proc.id}`}
+                      aria-label={pick({
+                        zh: `停止 ${proc.label}`,
+                        en: `Stop ${proc.label}`,
+                      })}
+                      onClick={() => {
+                        onStopBackgroundProcess(proc);
+                      }}
+                      className="inline-flex h-6 items-center gap-1 rounded-xs px-1.5 text-2xs font-medium text-destructive hover:bg-destructive/10 focus-visible:outline-2 focus-visible:outline-ring"
+                    >
+                      <Square
+                        aria-hidden="true"
+                        className="size-2.5 fill-current"
+                      />
+                      <span>{pick({ zh: '停止', en: 'Stop' })}</span>
+                    </button>
+                  </div>
+                </div>
               );
-            }}
-            className="ello-press app-no-drag inline-flex size-[28px] cursor-pointer items-center justify-center rounded-[var(--radius-sm)] text-muted-foreground transition-colors duration-[120ms] hover:bg-foreground/[0.05] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-          >
-            <FileCode2 aria-hidden="true" className="size-[15px]" />
-          </button>
-        </TooltipTrigger>
-        <TooltipContent side="bottom">
-          {pick({ zh: '打开代码', en: 'Code' })}
-        </TooltipContent>
-      </Tooltip>
-
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <button
-            type="button"
-            data-testid="workbench-open-terminal"
-            aria-label={pick({ zh: '打开终端', en: 'Open terminal' })}
-            onClick={() => {
-              onCreateTab('terminal', 'secondary');
-            }}
-            className="ello-press app-no-drag inline-flex size-[28px] cursor-pointer items-center justify-center rounded-[var(--radius-sm)] text-muted-foreground transition-colors duration-[120ms] hover:bg-foreground/[0.05] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-          >
-            <Terminal aria-hidden="true" className="size-[15px]" />
-          </button>
-        </TooltipTrigger>
-        <TooltipContent side="bottom">
-          {pick({ zh: '终端', en: 'Terminal' })} {modKey}J
-        </TooltipContent>
-      </Tooltip>
-
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <button
-            type="button"
-            data-testid="workbench-open-browser"
-            aria-label={pick({ zh: '打开内置浏览器', en: 'Open browser' })}
-            onClick={() => {
-              onCreateTab('browser', 'secondary');
-            }}
-            className="ello-press app-no-drag inline-flex size-[28px] cursor-pointer items-center justify-center rounded-[var(--radius-sm)] text-muted-foreground transition-colors duration-[120ms] hover:bg-foreground/[0.05] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-          >
-            <Globe aria-hidden="true" className="size-[15px]" />
-          </button>
-        </TooltipTrigger>
-        <TooltipContent side="bottom">
-          {pick({ zh: '内置浏览器', en: 'Browser' })}
-        </TooltipContent>
-      </Tooltip>
-
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <button
-            type="button"
-            data-testid="space-split-toggle"
-            aria-label={pick({ zh: '分屏视图', en: 'Toggle split view' })}
-            aria-pressed={isSplit}
-            onClick={onToggleSplit}
-            className={cn(
-              'ello-press app-no-drag inline-flex size-[28px] cursor-pointer items-center justify-center rounded-[var(--radius-sm)] transition-colors duration-[120ms] focus-visible:outline-2 focus-visible:outline-ring',
-              isSplit
-                ? 'bg-foreground/[0.085] text-foreground'
-                : 'text-muted-foreground hover:bg-foreground/[0.05] hover:text-foreground',
-            )}
-          >
-            <Columns2 aria-hidden="true" className="size-[15px]" />
-          </button>
-        </TooltipTrigger>
-        <TooltipContent side="bottom" align="end">
-          {pick({ zh: '分屏', en: 'Split' })} {modKey}\
-        </TooltipContent>
-      </Tooltip>
+            })}
+          </div>
+        </PopoverContent>
+      </Popover>
     </div>
   );
 }

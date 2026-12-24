@@ -49,7 +49,7 @@ function TooltipShortcutKbd({
  * - `← / →` 应用内前进后退导航永驻主顶栏最左，边界处呈 `opacity-[0.32]` 原生禁用态；
  * - 无框轻盈 `>` 路径面包屑：`所有 Bot` `›` `[18px 头像] <Bot>的会话 N` `›` `会话标题` `· 来自 <来源>` + `⋯` 会话菜单触发钮，
  *   祖先节点悬停 Tooltip 标注全局直达快捷键（`⌘⇧H` / `⌘⇧L`，非 macOS 为 `Ctrl+Shift+H` / `Ctrl+Shift+L`）；
- * - 右侧承接可选 `actionsSlot`、「`N` 个后台进程」胶囊与「`+`」新建会话按钮。
+ * - 右侧承接按需出现的后台进程胶囊、连接异常微提示（仅重连/离线态）与唯一常驻「+」按钮（`⌘T` / `Ctrl+T`）。
  */
 export function TopBar({
   sidebarVisualState,
@@ -70,6 +70,8 @@ export function TopBar({
   actionsSlot,
   backgroundProcessCount = 0,
   onOpenBackgroundProcesses,
+  connectionStatus = 'online',
+  onNewTab,
   onNewSession,
   leadingTrafficLightInset = false,
   simulateMacTrafficLights,
@@ -78,7 +80,7 @@ export function TopBar({
   testIdPrefix = 'chrome',
   className,
 }: TopBarProps) {
-  const { pick } = useChromeI18n();
+  const { pick, t } = useChromeI18n();
   const hasMacTrafficLights = useMacTrafficLightInset(simulateMacTrafficLights);
   const applyTrafficLightInset =
     leadingTrafficLightInset && hasMacTrafficLights;
@@ -110,7 +112,16 @@ export function TopBar({
   const sessionTitle = activeSession ? pick(activeSession.title) : '';
   const sessionSource = activeSession?.source ? pick(activeSession.source) : '';
   const sessionMenuLabel = pick({ zh: '会话操作', en: 'Session actions' });
-  const newSessionLabel = pick({ zh: '新建会话', en: 'New session' });
+  const newTabLabel = t('launcher.newTabTooltip');
+  const newTabShortcut = mac ? '⌘T' : 'Ctrl+T';
+  const newTabAriaShortcut = mac ? 'Meta+T' : 'Control+T';
+  const handlePlusAction = onNewTab ?? onNewSession;
+  const connectionAlertLabel =
+    connectionStatus === 'reconnecting'
+      ? pick({ zh: '重连中', en: 'Reconnecting' })
+      : connectionStatus === 'offline'
+        ? pick({ zh: '离线', en: 'Offline' })
+        : '';
   const bgProcessLabel =
     backgroundProcessCount === 1
       ? pick({
@@ -404,8 +415,8 @@ export function TopBar({
         ) : null}
       </nav>
 
-      {/* 右侧：页面扩展操作区 `actionsSlot` + 后台进程计数胶囊（< 740px 收敛为呼吸点 + 数字）+ 新建会话「+」 */}
-      <div className="app-no-drag ml-auto flex shrink-0 items-center gap-[4px]">
+      {/* 右侧：按需出现的后台进程胶囊 + 连接异常微提示（仅重连/离线）+ 唯一常驻「+」按钮（⌘T） */}
+      <div className="app-no-drag ml-auto flex shrink-0 items-center gap-[6px]">
         {actionsSlot ? (
           <div
             data-testid={`${testIdPrefix}-topbar-actions`}
@@ -447,19 +458,52 @@ export function TopBar({
           </Tooltip>
         ) : null}
 
+        {connectionAlertLabel ? (
+          <span
+            role="status"
+            data-testid={`${testIdPrefix}-connection-alert`}
+            data-connection-status={connectionStatus}
+            className={cn(
+              'inline-flex h-[20px] shrink-0 items-center gap-[5px] rounded-full px-[7px] text-2xs font-medium whitespace-nowrap',
+              connectionStatus === 'reconnecting'
+                ? 'bg-warning-surface text-warning'
+                : 'bg-destructive/10 text-destructive',
+            )}
+          >
+            <span
+              aria-hidden="true"
+              className={cn(
+                'size-[6px] shrink-0 rounded-full',
+                connectionStatus === 'reconnecting'
+                  ? 'animate-breathe bg-warning-dot'
+                  : 'bg-destructive',
+              )}
+            />
+            <span>{connectionAlertLabel}</span>
+          </span>
+        ) : null}
+
         <Tooltip>
           <TooltipTrigger asChild>
             <button
               type="button"
               data-testid={`${testIdPrefix}-new-session`}
-              aria-label={newSessionLabel}
-              onClick={onNewSession}
-              className="ello-press inline-flex size-[28px] shrink-0 items-center justify-center rounded-[var(--radius-sm)] text-muted-foreground transition-colors duration-[120ms] hover:bg-foreground/[0.05] hover:text-foreground"
+              data-action="new-tab"
+              aria-label={newTabLabel}
+              aria-keyshortcuts={newTabAriaShortcut}
+              onClick={handlePlusAction}
+              className="ello-press inline-flex size-[28px] shrink-0 items-center justify-center rounded-[var(--radius-sm)] bg-foreground/[0.065] text-foreground shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--foreground)_8%,transparent)] transition-colors duration-[120ms] hover:bg-foreground/[0.11]"
             >
               <Plus aria-hidden="true" className="size-[15px] stroke-[1.9]" />
             </button>
           </TooltipTrigger>
-          <TooltipContent side="bottom">{newSessionLabel}</TooltipContent>
+          <TooltipContent side="bottom" align="end">
+            <span>{newTabLabel}</span>
+            <TooltipShortcutKbd
+              shortcut={newTabShortcut}
+              testIdPrefix={testIdPrefix}
+            />
+          </TooltipContent>
         </Tooltip>
       </div>
     </header>
