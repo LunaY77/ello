@@ -23,6 +23,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal/query"
 	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/ports"
+	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/keylock"
@@ -706,6 +707,9 @@ func (r *ScopedBotRouter) createDelegationSession(
 	}
 	harnessID := botRow.DefaultHarnessID
 	var modelOverride, effortOverride *string
+	if err := ValidateSessionOverrides(overrides); err != nil {
+		return "", err
+	}
 	if overrides != nil {
 		if h := ports.CleanOptionalText(overrides.HarnessID); h != nil {
 			harnessID = *h
@@ -813,6 +817,42 @@ func (r *ScopedBotRouter) ensureHomeSession(ctx context.Context, botRow *model.B
 	return sid, true, nil
 }
 
+// validSessionThinkingEfforts defines the canonical thinking_effort whitelist
+// accepted for session-level delegation overrides.
+var validSessionThinkingEfforts = map[string]struct{}{
+	"none":    {},
+	"minimal": {},
+	"low":     {},
+	"medium":  {},
+	"high":    {},
+	"xhigh":   {},
+	"max":     {},
+	"ultra":   {},
+}
+
+// ValidateSessionOverrides validates session-level harness_id and
+// thinking_effort overrides independently of whether a model override is set.
+func ValidateSessionOverrides(overrides *SessionOverrides) error {
+	if overrides == nil {
+		return nil
+	}
+	if h := ports.CleanOptionalText(overrides.HarnessID); h != nil {
+		if !sse.IsValidHarnessID(*h) {
+			return errno.ValidationError.WithMessage(
+				fmt.Sprintf("Invalid harness_id %q (allowed: native|claude|codex|agy).", *h),
+			)
+		}
+	}
+	if e := ports.CleanOptionalText(overrides.Effort); e != nil {
+		if _, ok := validSessionThinkingEfforts[*e]; !ok {
+			return errno.ValidationError.WithMessage(
+				fmt.Sprintf("Invalid thinking_effort %q (allowed: none|minimal|low|medium|high|xhigh|max|ultra).", *e),
+			)
+		}
+	}
+	return nil
+}
+
 // ApplySessionOverrides updates session-level harness/model/thinking overrides
 // strictly on sessions (never modifying the Bot's global default configuration).
 // If harnessID differs from the session's active harness, PendingHarnessSwitch
@@ -825,6 +865,9 @@ func ApplySessionOverrides(
 ) error {
 	if db == nil || strings.TrimSpace(sessionID) == "" || overrides == nil {
 		return nil
+	}
+	if err := ValidateSessionOverrides(overrides); err != nil {
+		return err
 	}
 	harnessOpt := ports.CleanOptionalText(overrides.HarnessID)
 	modelOpt := ports.CleanOptionalText(overrides.Model)

@@ -2,6 +2,7 @@ package eventwait_test
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal/query"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/eventwait"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/ports"
+	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
 type recordingScheduler struct {
@@ -262,4 +264,28 @@ func TestEventWaitCancelPreventsTimeoutWake(t *testing.T) {
 			t.Fatalf("cancelled wait must not fire timeout: fired=%d wakes=%d err=%v", fired, len(sched.snapshot()), err)
 		}
 	})
+}
+
+func TestEventWaitCreateRejectsUnsupportedApprovalResolved(t *testing.T) {
+	ctx := context.Background()
+	db, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
+	if err != nil {
+		t.Fatalf("dal.Open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	seedBotAndSession(t, db, "bot_wait_rej", "sess_wait_rej")
+
+	svc, err := eventwait.NewService(db)
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	_, err = svc.Create(ctx, eventwait.CreateInput{
+		TargetBotID:     "bot_wait_rej",
+		TargetSessionID: "sess_wait_rej",
+		WaitKind:        eventwait.WaitKindApprovalResolved,
+		MatchRefID:      "inb_1",
+	})
+	if !errors.Is(err, errno.ValidationError) {
+		t.Fatalf("expected ValidationError for approval_resolved wait creation, got %v", err)
+	}
 }

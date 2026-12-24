@@ -128,21 +128,25 @@ func (s *Service) Cancel(ctx context.Context, in CancelTaskInput) (*CancelTaskRe
 				}
 				if disp.Status == string(SwarmDispatchRunning) || disp.Status == string(SwarmDispatchPending) {
 					if cleanReason != nil {
-						_, _ = tx.SwarmDispatch.WithContext(ctx).
+						if _, uErr := tx.SwarmDispatch.WithContext(ctx).
 							Where(tx.SwarmDispatch.ID.Eq(disp.ID)).
 							UpdateSimple(
 								tx.SwarmDispatch.Status.Value(string(SwarmDispatchCancelled)),
 								tx.SwarmDispatch.EndedAt.Value(now),
 								tx.SwarmDispatch.ProgressNote.Value(*cleanReason),
-							)
+							); uErr != nil {
+							return nil, uErr
+						}
 						disp.ProgressNote = cleanReason
 					} else {
-						_, _ = tx.SwarmDispatch.WithContext(ctx).
+						if _, uErr := tx.SwarmDispatch.WithContext(ctx).
 							Where(tx.SwarmDispatch.ID.Eq(disp.ID)).
 							UpdateSimple(
 								tx.SwarmDispatch.Status.Value(string(SwarmDispatchCancelled)),
 								tx.SwarmDispatch.EndedAt.Value(now),
-							)
+							); uErr != nil {
+							return nil, uErr
+						}
 					}
 					disp.Status = string(SwarmDispatchCancelled)
 					disp.EndedAt = &now
@@ -156,8 +160,12 @@ func (s *Service) Cancel(ctx context.Context, in CancelTaskInput) (*CancelTaskRe
 				}
 				updatedDisp = disp
 			}
-			_, _ = tx.WorktreeLease.WithContext(ctx).Where(tx.WorktreeLease.HolderDispatchID.Eq(dispID)).Delete()
-			_, _ = tx.WorktreeLease.WithContext(ctx).Where(tx.WorktreeLease.HolderKey.Eq("dispatch:" + dispID)).Delete()
+			if _, dErr := tx.WorktreeLease.WithContext(ctx).Where(tx.WorktreeLease.HolderDispatchID.Eq(dispID)).Delete(); dErr != nil {
+				return nil, dErr
+			}
+			if _, dErr := tx.WorktreeLease.WithContext(ctx).Where(tx.WorktreeLease.HolderKey.Eq("dispatch:" + dispID)).Delete(); dErr != nil {
+				return nil, dErr
+			}
 		}
 
 		if task.WorkItemID != nil && strings.TrimSpace(*task.WorkItemID) != "" {
@@ -456,14 +464,21 @@ func (s *Service) convergeOrphanTaskToFailed(ctx context.Context, taskID string)
 			dispID := strings.TrimSpace(*task.ActiveDispatchID)
 			releasedDispID = dispID
 			matchRefs = append(matchRefs, dispID)
-			_, _ = tx.SwarmDispatch.WithContext(ctx).
+			if _, uErr := tx.SwarmDispatch.WithContext(ctx).
 				Where(tx.SwarmDispatch.ID.Eq(dispID), tx.SwarmDispatch.Status.Eq(string(SwarmDispatchRunning))).
 				UpdateSimple(
 					tx.SwarmDispatch.Status.Value(string(SwarmDispatchFailed)),
 					tx.SwarmDispatch.EndedAt.Value(now),
 					tx.SwarmDispatch.ProgressNote.Value(OrphanTaskFailureSummary),
-				)
-			_, _ = tx.WorktreeLease.WithContext(ctx).Where(tx.WorktreeLease.HolderDispatchID.Eq(dispID)).Delete()
+				); uErr != nil {
+				return nil, uErr
+			}
+			if _, dErr := tx.WorktreeLease.WithContext(ctx).Where(tx.WorktreeLease.HolderDispatchID.Eq(dispID)).Delete(); dErr != nil {
+				return nil, dErr
+			}
+			if _, dErr := tx.WorktreeLease.WithContext(ctx).Where(tx.WorktreeLease.HolderKey.Eq("dispatch:" + dispID)).Delete(); dErr != nil {
+				return nil, dErr
+			}
 		}
 		if task.WorkItemID != nil && strings.TrimSpace(*task.WorkItemID) != "" {
 			botID := ""

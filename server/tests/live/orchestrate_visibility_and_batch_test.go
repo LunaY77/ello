@@ -67,6 +67,7 @@ func TestL1OrchestrateVisibilityAutoShareBatchAndOfferNotify(t *testing.T) {
 		coordDoneCh        = make(chan struct{})
 		coordDoneOnce      sync.Once
 		blockedTriggered   bool
+		blockedSessionID   string
 
 		// Scenario 5 (BatchCoord + BatchWorker).
 		batchCoordTurn       int
@@ -200,7 +201,11 @@ func TestL1OrchestrateVisibilityAutoShareBatchAndOfferNotify(t *testing.T) {
 				// Finish turn 1 cleanly so test can verify 0 extra runs are created by ResolveBotOffer.
 				writeChunk(stopSSE("c-self-3", "offer-created"))
 			case 4:
-				<-offerResolvedCh
+				select {
+				case <-offerResolvedCh:
+				case <-r.Context().Done():
+					return
+				}
 				writeChunk(toolCallSSE("c-self-4", "call_self_inbox", `ello mail inbox --json`))
 			default:
 				selfDoneOnce.Do(func() { close(selfDoneCh) })
@@ -208,7 +213,7 @@ func TestL1OrchestrateVisibilityAutoShareBatchAndOfferNotify(t *testing.T) {
 			}
 
 		// --- Scenario 3: ReviewWorker (auto-shared readonly work item) ---
-		case strings.Contains(firstUserText, "[swarm:task]") && strings.Contains(firstUserText, "Read-only review"):
+		case strings.Contains(firstUserText, "[delegate]") && strings.Contains(firstUserText, "Read-only review"):
 			mu.Lock()
 			wiID := coordWorkItemID
 			showOut := extractToolOutput(reqPayload.Messages, "call_rev_show")
@@ -238,7 +243,7 @@ func TestL1OrchestrateVisibilityAutoShareBatchAndOfferNotify(t *testing.T) {
 			}
 
 		// --- Scenario 4: BlockedWorker (blocks on interactive L2 cmd approval) ---
-		case strings.Contains(firstUserText, "[swarm:task]") && strings.Contains(firstUserText, "Blocked approval task"):
+		case strings.Contains(firstUserText, "[delegate]") && strings.Contains(firstUserText, "Blocked approval task"):
 			mu.Lock()
 			already := blockedTriggered
 			blockedTriggered = true
@@ -273,6 +278,27 @@ func TestL1OrchestrateVisibilityAutoShareBatchAndOfferNotify(t *testing.T) {
 					coordSwarmID = sp.SwarmID
 				}
 			}
+			if out := extractToolOutput(reqPayload.Messages, "call_coord_spawn_blk"); out != "" && blockedSessionID == "" {
+				var sp struct {
+					AssignedSessionID string `json:"assigned_session_id"`
+					Task              *struct {
+						AssignedSessionID string `json:"assigned_session_id"`
+					} `json:"task"`
+					Target *struct {
+						SessionID string `json:"session_id"`
+					} `json:"target"`
+				}
+				if idx := strings.Index(out, "{"); idx >= 0 {
+					_ = json.NewDecoder(strings.NewReader(out[idx:])).Decode(&sp)
+					blockedSessionID = sp.AssignedSessionID
+					if blockedSessionID == "" && sp.Task != nil {
+						blockedSessionID = sp.Task.AssignedSessionID
+					}
+					if blockedSessionID == "" && sp.Target != nil {
+						blockedSessionID = sp.Target.SessionID
+					}
+				}
+			}
 			if out := extractToolOutput(reqPayload.Messages, "call_coord_status_json"); out != "" {
 				swarmStatusJSONOut = out
 			}
@@ -284,6 +310,10 @@ func TestL1OrchestrateVisibilityAutoShareBatchAndOfferNotify(t *testing.T) {
 			}
 			wiID := coordWorkItemID
 			swmID := coordSwarmID
+			blkSID := blockedSessionID
+			if blkSID == "" {
+				blkSID = "BlockedWorker312"
+			}
 			mu.Unlock()
 
 			switch turn {
@@ -295,12 +325,16 @@ func TestL1OrchestrateVisibilityAutoShareBatchAndOfferNotify(t *testing.T) {
 				writeChunk(toolCallSSE("c-crd-3", "call_coord_spawn_blk", fmt.Sprintf(`ello swarm spawn --to BlockedWorker312 --title "Blocked approval task" --swarm-id %s --json`, swmID)))
 			case 4:
 				// Wait until BlockedWorker312 has created its pending cmd Inbox item.
-				<-blockedInboxReady
+				select {
+				case <-blockedInboxReady:
+				case <-r.Context().Done():
+					return
+				}
 				writeChunk(toolCallSSE("c-crd-4", "call_coord_status_json", fmt.Sprintf(`ello swarm status --swarm-id %s --json`, swmID)))
 			case 5:
 				writeChunk(toolCallSSE("c-crd-5", "call_coord_status_text", fmt.Sprintf(`ello swarm status --swarm-id %s --text`, swmID)))
 			case 6:
-				writeChunk(toolCallSSE("c-crd-6", "call_coord_mail_ask", fmt.Sprintf(`ello mail ask --to BlockedWorker312 --swarm-id %s --question "Are you blocked?" --wait --timeout 2 --json`, swmID)))
+				writeChunk(toolCallSSE("c-crd-6", "call_coord_mail_ask", fmt.Sprintf(`ello mail ask --to %s --swarm-id %s --question "Are you blocked?" --wait --timeout 2 --json`, blkSID, swmID)))
 			default:
 				coordDoneOnce.Do(func() { close(coordDoneCh) })
 				writeChunk(stopSSE("c-crd-7", "coord-done"))
@@ -466,10 +500,10 @@ func TestL1OrchestrateVisibilityAutoShareBatchAndOfferNotify(t *testing.T) {
 	if idx := strings.Index(gotSelfSend, "{"); idx >= 0 {
 		_ = json.NewDecoder(strings.NewReader(gotSelfSend[idx:])).Decode(&selfSendJSON)
 	}
-	if !selfSendJSON.OK || !selfSendJSON.SwarmCreated || !selfSendJSON.CreatedSession ||
-		selfSendJSON.ResolvedToSessionID == "" || selfSendJSON.ResolvedToSessionID == selfHomeSID ||
+	if !selfSendJSON.OK || selfSendJSON.SwarmCreated || selfSendJSON.CreatedSession ||
+		selfSendJSON.ResolvedToSessionID != selfHomeSID ||
 		selfSendJSON.RoutingNote == "" {
-		t.Fatalf("Scenario 1 failed: unexpected self mail send output: %+v\nraw:\n%s", selfSendJSON, gotSelfSend)
+		t.Fatalf("Scenario 1 failed: unexpected pure P2P self mail send output: %+v\nraw:\n%s", selfSendJSON, gotSelfSend)
 	}
 
 	var offerJSON struct {

@@ -454,10 +454,12 @@ func TestBusyHandoffDedicatedSessionAndExplicitSessionPriorityDrain(t *testing.T
 }
 
 type earlyExitStubScheduler struct {
-	db      *dal.DBPair
-	botID   string
-	wokeRun string
-	doneCh  chan struct{}
+	db        *dal.DBPair
+	botID     string
+	wokeRun   string
+	startedCh chan struct{}
+	releaseCh chan struct{}
+	doneCh    chan struct{}
 }
 
 func (s *earlyExitStubScheduler) SubmitMessage(ctx context.Context, req ports.RunSubmissionRequest) (ports.RunSubmissionResult, error) {
@@ -476,7 +478,12 @@ func (s *earlyExitStubScheduler) SubmitMessage(ctx context.Context, req ports.Ru
 	})
 	bgCtx := context.WithoutCancel(ctx)
 	go func(asyncCtx context.Context) {
-		time.Sleep(50 * time.Millisecond)
+		if s.startedCh != nil {
+			close(s.startedCh)
+		}
+		if s.releaseCh != nil {
+			<-s.releaseCh
+		}
 		end := s.db.NowISO()
 		_, _ = s.db.WriterQuery.Run.WithContext(asyncCtx).
 			Where(s.db.WriterQuery.Run.ID.Eq(runID)).
@@ -522,8 +529,9 @@ func (s *earlyExitStubScheduler) ReacquireLLMSlot(context.Context, string, strin
 }
 
 // TestAskWaitInstantEarlyExitWhenTargetRunEndsWithoutReply verifies that
-// `mail ask --wait` monitors RunDoneChannel and exits immediately (50ms instead
-// of 180s) when the woken peer run finishes without calling `ello mail reply`.
+// `mail ask --wait` monitors RunDoneChannel and exits immediately instead of
+// blocking for the full 180s timeout when the woken peer run finishes without
+// calling `ello mail reply`.
 func TestAskWaitInstantEarlyExitWhenTargetRunEndsWithoutReply(t *testing.T) {
 	t.Parallel()
 	db, err := dal.Open(context.Background(), dal.Options{Path: ":memory:"})
@@ -537,10 +545,12 @@ func TestAskWaitInstantEarlyExitWhenTargetRunEndsWithoutReply(t *testing.T) {
 
 	synctest.Test(t, func(t *testing.T) {
 		sched := &earlyExitStubScheduler{
-			db:      db,
-			botID:   bobBot,
-			wokeRun: "run_bob_noreply_1",
-			doneCh:  make(chan struct{}),
+			db:        db,
+			botID:     bobBot,
+			wokeRun:   "run_bob_noreply_1",
+			startedCh: make(chan struct{}),
+			releaseCh: make(chan struct{}),
+			doneCh:    make(chan struct{}),
 		}
 		svc, svcErr := NewMailboxService(db, WithMailboxScheduler(sched), WithMailboxCoalesceWindow(0))
 		if svcErr != nil {
@@ -548,21 +558,36 @@ func TestAskWaitInstantEarlyExitWhenTargetRunEndsWithoutReply(t *testing.T) {
 		}
 		defer svc.Close()
 
-		start := time.Now()
-		res, askErr := svc.Ask(context.Background(), MailAskInput{
-			FromBotID:     aliceBot,
-			FromSessionID: aliceSess,
-			To:            bobSess,
-			Question:      "Please verify migrations",
-			Wait:          true,
-			Timeout:       180 * time.Second,
-		})
-		elapsed := time.Since(start)
-		if askErr != nil {
-			t.Fatalf("Ask: %v", askErr)
+		type askResult struct {
+			res *MailAskResult
+			err error
 		}
+		askDone := make(chan askResult, 1)
+		start := time.Now()
+		go func() {
+			r, aErr := svc.Ask(context.Background(), MailAskInput{
+				FromBotID:     aliceBot,
+				FromSessionID: aliceSess,
+				To:            bobSess,
+				Question:      "Please verify migrations",
+				Wait:          true,
+				Timeout:       180 * time.Second,
+			})
+			askDone <- askResult{res: r, err: aErr}
+		}()
+
+		<-sched.startedCh
+		synctest.Wait()
+		close(sched.releaseCh)
+
+		got := <-askDone
+		elapsed := time.Since(start)
+		if got.err != nil {
+			t.Fatalf("Ask: %v", got.err)
+		}
+		res := got.res
 		if elapsed >= time.Second {
-			t.Fatalf("expected instant early exit in ~50ms instead of waiting 180s, elapsed=%v", elapsed)
+			t.Fatalf("expected instant early exit instead of waiting 180s, elapsed=%v", elapsed)
 		}
 		if res.Status != MailAskTargetExitedWithoutReply || res.WakeMode != MailWakeHot {
 			t.Fatalf("expected target_exited_without_reply/hot, got status=%s wake_mode=%s", res.Status, res.WakeMode)
@@ -864,5 +889,96 @@ func TestAskQueuedBehindBusyRunDoesNotBlameOldRunWhenWokenRunStillRunning(t *tes
 	wokenRun.handle.releaseCh <- scheduler.RunOutcome{Status: scheduler.RunStatusCompleted}
 	if err := sched.WaitActiveRun(ctx, bobSess); err != nil {
 		t.Fatalf("WaitActiveRun: %v", err)
+	}
+}
+
+func TestMailSendStatusAllowedWhenIncomingQuestionExpired(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
+	if err != nil {
+		t.Fatalf("dal.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	aliceBot, aliceSess := seedDeliveryActor(t, db, "AliceExpMail")
+	bobBot, bobSess := seedDeliveryActor(t, db, "BobExpMail")
+	svc, err := NewMailboxService(db)
+	if err != nil {
+		t.Fatalf("NewMailboxService: %v", err)
+	}
+	defer svc.Close()
+
+	now := db.Now()
+	nowISO := dal.FormatISO(now)
+	pastISO := dal.FormatISO(now.Add(-5 * time.Minute))
+
+	// Seed one incoming question with status='expired' and another with past expires_at.
+	for _, row := range []*model.BotMessage{
+		{
+			ID:           "bmsg_expired_status_1",
+			FromBotID:    aliceBot,
+			ToBotID:      bobBot,
+			Kind:         string(BotMessageKindQuestion),
+			PayloadJSON:  `{"body":"old expired status question"}`,
+			Status:       string(BotMessageStatusExpired),
+			AwaitsAnswer: 1,
+			CreatedAt:    pastISO,
+		},
+		{
+			ID:           "bmsg_expired_time_2",
+			FromBotID:    aliceBot,
+			ToBotID:      bobBot,
+			Kind:         string(BotMessageKindQuestion),
+			PayloadJSON:  `{"body":"old past expires_at question"}`,
+			Status:       string(BotMessageStatusDelivered),
+			AwaitsAnswer: 1,
+			ExpiresAt:    &pastISO,
+			CreatedAt:    nowISO,
+		},
+	} {
+		if err := db.WriterQuery.BotMessage.WithContext(ctx).Create(row); err != nil {
+			t.Fatalf("seed expired question %s: %v", row.ID, err)
+		}
+	}
+
+	// Bob sending --kind status to Alice must NOT be blocked by expired requests.
+	res, err := svc.Send(ctx, MailSendInput{
+		FromBotID:     bobBot,
+		FromSessionID: bobSess,
+		To:            aliceSess,
+		Kind:          BotMessageKindStatus,
+		Body:          "Progress update after expired questions",
+	})
+	if err != nil {
+		t.Fatalf("expected status mail to succeed when incoming questions are expired, got %v", err)
+	}
+	if res == nil || res.Delivered {
+		t.Fatalf("expected non-waking status send result, got %+v", res)
+	}
+
+	// Contrast: an active unexpired incoming question MUST still block --kind status with Conflict.
+	futureISO := dal.FormatISO(now.Add(10 * time.Minute))
+	if err := db.WriterQuery.BotMessage.WithContext(ctx).Create(&model.BotMessage{
+		ID:           "bmsg_active_unexpired_3",
+		FromBotID:    aliceBot,
+		ToBotID:      bobBot,
+		Kind:         string(BotMessageKindQuestion),
+		PayloadJSON:  `{"body":"active question"}`,
+		Status:       string(BotMessageStatusDelivered),
+		AwaitsAnswer: 1,
+		ExpiresAt:    &futureISO,
+		CreatedAt:    nowISO,
+	}); err != nil {
+		t.Fatalf("seed active question: %v", err)
+	}
+	if _, err := svc.Send(ctx, MailSendInput{
+		FromBotID:     bobBot,
+		FromSessionID: bobSess,
+		To:            aliceSess,
+		Kind:          BotMessageKindStatus,
+		Body:          "Should be blocked by active question",
+	}); !errors.Is(err, errno.Conflict) {
+		t.Fatalf("expected Conflict when active unexpired question exists, got %v", err)
 	}
 }

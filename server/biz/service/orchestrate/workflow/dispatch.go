@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/LunaY77/ello/server/biz/dal"
@@ -102,6 +103,19 @@ func (e *Engine) TriggerEvent(ctx context.Context, eventName string, payload jso
 	}
 	if _, wErr := e.onceWaits.DispatchEvent(ctx, normalized, normPayload, verifiedTrust); wErr != nil {
 		e.logger.Warn("workflow: once_wait event dispatch failed", "event_name", normalized, "err", wErr)
+	}
+	if e.externalEventWaits != nil {
+		refs := []string{normalized}
+		if verifiedTrust != nil && strings.TrimSpace(verifiedTrust.Subject) != "" {
+			refs = append(refs, normalized+":"+strings.TrimSpace(verifiedTrust.Subject))
+		}
+		summary := fmt.Sprintf("External event %q matched.", normalized)
+		if len(normPayload) > 0 && string(normPayload) != "{}" {
+			summary = fmt.Sprintf("External event %q matched: %s", normalized, string(normPayload))
+		}
+		if _, ewErr := e.externalEventWaits.ResolveExternalEvent(ctx, refs, summary); ewErr != nil {
+			e.logger.Warn("workflow: external_event wait resolution failed", "event_name", normalized, "err", ewErr)
+		}
 	}
 
 	candidates, err := e.db.ReaderQuery.Workflow.WithContext(ctx).

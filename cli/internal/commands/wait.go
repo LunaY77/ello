@@ -11,7 +11,7 @@ import (
 )
 
 var (
-	validEventWaitKinds  = []string{"delegate_settled", "mail_reply", "approval_resolved", "timer", "external_event"}
+	validEventWaitKinds  = []string{"delegate_settled", "mail_reply", "timer", "external_event"}
 	validEventWaitStates = []string{"active", "resolved_by_event", "timed_out", "cancelled"}
 )
 
@@ -42,7 +42,7 @@ func newWaitCreateCmd(rt *cliRuntime) *cobra.Command {
 		Short: "Arm a persistent SQLite event or deadline wait and end the turn without blocking",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			const hint = "ello wait create --kind delegate_settled|mail_reply|approval_resolved|timer|external_event [--ref '<id>'] [--timeout 600] [--note '<note>'] --json"
+			const hint = "ello wait create --kind delegate_settled|mail_reply|timer|external_event [--ref '<id>'] [--timeout 600] [--note '<note>'] --json"
 			k := strings.TrimSpace(kind)
 			if !slices.Contains(validEventWaitKinds, k) {
 				return rt.failValidation(fmt.Sprintf("Invalid --kind %q (allowed: %s).", kind, strings.Join(validEventWaitKinds, "|")), hint)
@@ -75,8 +75,8 @@ func newWaitCreateCmd(rt *cliRuntime) *cobra.Command {
 			return renderEventWaitMutation(rt, resp)
 		},
 	}
-	cmd.Flags().StringVar(&kind, "kind", "", "Wait kind: delegate_settled|mail_reply|approval_resolved|timer|external_event")
-	cmd.Flags().StringVar(&refID, "ref", "", "Event reference ID (dispatch_id, msg_id, inbox_item_id, etc.)")
+	cmd.Flags().StringVar(&kind, "kind", "", "Wait kind: delegate_settled|mail_reply|timer|external_event")
+	cmd.Flags().StringVar(&refID, "ref", "", "Event reference ID (dispatch_id, msg_id, event_name, etc.)")
 	cmd.Flags().StringVar(&itemID, "item", "", "Optional linked WorkItem ID")
 	cmd.Flags().Float64Var(&timeoutSec, "timeout", 0, "Optional deadline timeout in seconds (1-604800)")
 	cmd.Flags().StringVar(&deadlineAt, "deadline", "", "Optional explicit ISO-8601 deadline timestamp")

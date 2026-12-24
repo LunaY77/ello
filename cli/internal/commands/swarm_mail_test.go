@@ -256,4 +256,9 @@ func TestDelegateCancelAndStatusTextOutput(t *testing.T) {
 	if err != nil || !strings.Contains(statusOut, "stask_379") || !strings.Contains(statusOut, "Worker379") {
 		t.Fatalf("delegate status --text = (%q, %v)", statusOut, err)
 	}
+
+	// approval_resolved is intentionally not accepted by wait create.
+	if _, errOut, err := runCLI([]string{"wait", "create", "--kind", "approval_resolved", "--ref", "inb_1", "--json"}, nil); err == nil || !strings.Contains(errOut, "VALIDATION_ERROR") {
+		t.Fatalf("expected wait create --kind approval_resolved to fail with VALIDATION_ERROR, got err=%v stderr=%q", err, errOut)
+	}
 }

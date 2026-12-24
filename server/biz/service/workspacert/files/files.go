@@ -356,7 +356,7 @@ func (s *FileService) GetTreeAt(ctx context.Context, root string, in GetTreeInpu
 		).WithDetails(map[string]string{"path": in.Path})
 	}
 
-	contained, err := ResolveWorkspacePath(root, in.Path, true)
+	contained, err := ResolveWorkspacePathWithElloHome(root, in.Path, true, s.cfg.ElloHome)
 	if err != nil {
 		return nil, err
 	}
@@ -434,14 +434,14 @@ type rawDirEntry struct {
 	sizeBytes    int64
 }
 
-func scanContainedDirEntries(rootReal, targetDir, baseRel string) []rawDirEntry {
+func scanContainedDirEntries(rootReal, targetDir, baseRel string, elloHomes []string) []rawDirEntry {
 	dirEntries, err := os.ReadDir(targetDir)
 	if err != nil {
 		return nil
 	}
 	out := make([]rawDirEntry, 0, len(dirEntries))
 	for _, de := range dirEntries {
-		if entry, ok := buildRawDirEntry(rootReal, targetDir, baseRel, de); ok {
+		if entry, ok := buildRawDirEntry(rootReal, targetDir, baseRel, de, elloHomes); ok {
 			out = append(out, entry)
 		}
 	}
@@ -458,7 +458,7 @@ func scanContainedDirEntries(rootReal, targetDir, baseRel string) []rawDirEntry 
 	return out
 }
 
-func buildRawDirEntry(rootReal, targetDir, baseRel string, de os.DirEntry) (rawDirEntry, bool) {
+func buildRawDirEntry(rootReal, targetDir, baseRel string, de os.DirEntry, elloHomes []string) (rawDirEntry, bool) {
 	name := de.Name()
 	if IsVCSDirName(name) {
 		return rawDirEntry{}, false
@@ -488,7 +488,7 @@ func buildRawDirEntry(rootReal, targetDir, baseRel string, de os.DirEntry) (rawD
 	if baseRel != "" {
 		relPosix = baseRel + "/" + name
 	}
-	if IsSensitivePath(relPosix, nil) || IsSensitivePath(resolved, CollectSensitiveElloHomes("")) {
+	if IsSensitivePath(relPosix, nil) || IsSensitivePath(resolved, elloHomes) {
 		return rawDirEntry{}, false
 	}
 	return rawDirEntry{
@@ -512,7 +512,7 @@ func (s *FileService) buildTreeLevel(
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	rawEntries := scanContainedDirEntries(rootReal, dirPath, baseRel)
+	rawEntries := scanContainedDirEntries(rootReal, dirPath, baseRel, s.sensitiveElloHomes())
 	if len(rawEntries) == 0 {
 		return []*TreeNode{}, nil
 	}
@@ -591,7 +591,7 @@ func (s *FileService) buildTreeNode(
 			Children:    kids,
 		}, nil
 	}
-	hasKids := dirHasVisibleChildren(rootReal, entry, includeIgnored, ignEval)
+	hasKids := dirHasVisibleChildren(rootReal, entry, includeIgnored, ignEval, s.sensitiveElloHomes())
 	return &TreeNode{
 		Name:        entry.name,
 		Path:        entry.relPosix,
@@ -602,8 +602,8 @@ func (s *FileService) buildTreeNode(
 	}, nil
 }
 
-func dirHasVisibleChildren(rootReal string, entry rawDirEntry, includeIgnored bool, ignEval *ignoreEvaluator) bool {
-	kids := scanContainedDirEntries(rootReal, entry.resolvedPath, entry.relPosix)
+func dirHasVisibleChildren(rootReal string, entry rawDirEntry, includeIgnored bool, ignEval *ignoreEvaluator, elloHomes []string) bool {
+	kids := scanContainedDirEntries(rootReal, entry.resolvedPath, entry.relPosix, elloHomes)
 	if len(kids) == 0 {
 		return false
 	}
@@ -676,7 +676,7 @@ func (s *FileService) ReadFileAt(ctx context.Context, root string, in ReadFileIn
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	contained, err := ResolveWorkspacePath(root, in.Path, false)
+	contained, err := ResolveWorkspacePathWithElloHome(root, in.Path, false, s.cfg.ElloHome)
 	if err != nil {
 		return nil, err
 	}
@@ -832,7 +832,7 @@ func (s *FileService) WriteFileAt(ctx context.Context, root string, in WriteFile
 	unlock := s.locks.Lock(canonicalLockKey(root, in.Path))
 	defer unlock()
 
-	contained, err := ResolveWorkspacePath(root, in.Path, false)
+	contained, err := ResolveWorkspacePathWithElloHome(root, in.Path, false, s.cfg.ElloHome)
 	if err != nil {
 		return nil, err
 	}
@@ -950,7 +950,7 @@ func (s *FileService) CreateFileAt(ctx context.Context, root string, in CreateFi
 	unlock := s.locks.Lock(canonicalLockKey(root, in.Path))
 	defer unlock()
 
-	contained, err := ResolveWorkspacePath(root, in.Path, false)
+	contained, err := ResolveWorkspacePathWithElloHome(root, in.Path, false, s.cfg.ElloHome)
 	if err != nil {
 		return nil, err
 	}
@@ -1044,7 +1044,7 @@ func (s *FileService) CreateDirAt(ctx context.Context, root string, in CreateDir
 	unlock := s.locks.Lock(canonicalLockKey(root, in.Path))
 	defer unlock()
 
-	contained, err := ResolveWorkspacePath(root, in.Path, false)
+	contained, err := ResolveWorkspacePathWithElloHome(root, in.Path, false, s.cfg.ElloHome)
 	if err != nil {
 		return nil, err
 	}
@@ -1097,11 +1097,11 @@ func (s *FileService) RenamePathAt(ctx context.Context, root string, in RenamePa
 	unlock := s.lockTwoPaths(canonicalLockKey(root, in.SrcPath), canonicalLockKey(root, in.DstPath))
 	defer unlock()
 
-	srcTarget, err := ResolveLogicalTargetNoFollowLeaf(root, in.SrcPath)
+	srcTarget, err := ResolveLogicalTargetNoFollowLeafWithElloHome(root, in.SrcPath, s.cfg.ElloHome)
 	if err != nil {
 		return nil, err
 	}
-	dstTarget, err := ResolveLogicalTargetNoFollowLeaf(root, in.DstPath)
+	dstTarget, err := ResolveLogicalTargetNoFollowLeafWithElloHome(root, in.DstPath, s.cfg.ElloHome)
 	if err != nil {
 		return nil, err
 	}
@@ -1128,7 +1128,7 @@ func (s *FileService) RenamePathAt(ctx context.Context, root string, in RenamePa
 	if err != nil {
 		return nil, err
 	}
-	kind, err := validateRenameEndpoints(osRoot, root, in.SrcPath, srcTarget, dstTarget, srcRel, dstRel, in.Overwrite)
+	kind, err := validateRenameEndpoints(osRoot, root, in.SrcPath, s.cfg.ElloHome, srcTarget, dstTarget, srcRel, dstRel, in.Overwrite)
 	if err != nil {
 		return nil, err
 	}
@@ -1144,7 +1144,7 @@ func (s *FileService) RenamePathAt(ctx context.Context, root string, in RenamePa
 
 func validateRenameEndpoints(
 	osRoot *os.Root,
-	root, rawSrc string,
+	root, rawSrc, elloHome string,
 	srcTarget, dstTarget LogicalNoFollowTarget,
 	srcRel, dstRel string,
 	overwrite bool,
@@ -1166,7 +1166,7 @@ func validateRenameEndpoints(
 		return "", errno.HardBlockedL3.WithMessage("Renaming symlinks or NTFS junctions is forbidden.").
 			WithDetails(map[string]string{"path": srcTarget.RelPosix})
 	}
-	if _, cErr := ResolveWorkspacePath(root, rawSrc, false); cErr != nil {
+	if _, cErr := ResolveWorkspacePathWithElloHome(root, rawSrc, false, elloHome); cErr != nil {
 		return "", cErr
 	}
 	if err := ensureParentDirExistsInRoot(osRoot, dstRel, dstTarget.RelPosix); err != nil {
@@ -1235,7 +1235,7 @@ func (s *FileService) DeletePathAt(ctx context.Context, root string, in DeletePa
 	unlock := s.locks.Lock(canonicalLockKey(root, in.Path))
 	defer unlock()
 
-	target, err := ResolveLogicalTargetNoFollowLeaf(root, in.Path)
+	target, err := ResolveLogicalTargetNoFollowLeafWithElloHome(root, in.Path, s.cfg.ElloHome)
 	if err != nil {
 		return err
 	}
@@ -1269,7 +1269,7 @@ func (s *FileService) DeletePathAt(ctx context.Context, root string, in DeletePa
 		return osRoot.Remove(rel)
 	}
 
-	if _, cErr := ResolveWorkspacePath(root, in.Path, false); cErr != nil {
+	if _, cErr := ResolveWorkspacePathWithElloHome(root, in.Path, false, s.cfg.ElloHome); cErr != nil {
 		return cErr
 	}
 	if lst.Mode().IsRegular() {

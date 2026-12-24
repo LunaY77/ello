@@ -16,10 +16,13 @@ import (
 	"github.com/LunaY77/ello/server/biz/service/harness/claude"
 	"github.com/LunaY77/ello/server/biz/service/harness/codex"
 	"github.com/LunaY77/ello/server/biz/service/harness/core"
+	"github.com/LunaY77/ello/server/biz/service/harness/native"
 	"github.com/LunaY77/ello/server/biz/service/permission"
 	sessjournal "github.com/LunaY77/ello/server/biz/service/session/journal"
 	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
+	"github.com/LunaY77/ello/server/pkg/agent"
+	"github.com/LunaY77/ello/server/pkg/agent/provider"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
 )
 
@@ -435,5 +438,86 @@ func TestAgyAdapterPersistsProcessJournalIsolatesLoadReplayAndHandlesCancel(t *t
 	cancelItems := readSessionItemSummaries(t, fx.coord, "sess_agy_pj_cancel")
 	if len(cancelItems) != 1 || cancelItems[0].ItemType != "message" || !strings.HasPrefix(cancelItems[0].Text, "WAITING:") {
 		t.Fatalf("expected persisted partial text on cancelled AGY run, got %+v", cancelItems)
+	}
+}
+
+func TestNativeAdapterNoReplySilenceAndNormalTextPersistence(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	fx := newAdapterJournalFixture(t)
+	fx.seedSession(t, "sess_native_nr_silent", sse.HarnessNative)
+	fx.seedSession(t, "sess_native_nr_prose", sse.HarnessNative)
+
+	script := provider.NewScriptedProvider(
+		provider.ScriptTurn{
+			Deltas: []agent.StreamDelta{
+				{TextDelta: "  NO_REPLY\n"},
+				{Usage: &agent.Usage{InputTokens: 10, OutputTokens: 3}, StopReason: agent.StopReasonEndTurn, Done: true},
+			},
+		},
+		provider.ScriptTurn{
+			Deltas: []agent.StreamDelta{
+				{TextDelta: "Normal answer mentioning NO_REPLY in prose."},
+				{Usage: &agent.Usage{InputTokens: 10, OutputTokens: 8}, StopReason: agent.StopReasonEndTurn, Done: true},
+			},
+		},
+	)
+	adapter := native.NewAdapter(native.Options{
+		Resolver: provider.StaticResolver{
+			Model: provider.ResolvedModel{
+				Profile:  provider.ModelProfile{Name: "test-model", Vendor: provider.VendorOpenAI, APIModel: "test-model"},
+				Provider: script,
+			},
+		},
+		DB:                 fx.pair,
+		JournalCoordinator: fx.coord,
+		DefaultWorkDir:     fx.dir,
+	})
+
+	// 1. Exact NO_REPLY skips persisting a visible assistant message node and sets Silent=true.
+	h1, err := adapter.Start(ctx, core.RunRequest{
+		RunID:     "run_native_nr_1",
+		SessionID: "sess_native_nr_silent",
+		BotID:     "bot_hj_1",
+		Inputs:    []scheduler.RunInputItem{{Text: "Stay quiet if no reply needed"}},
+		Boundary:  core.ExecutionBoundary{CWD: fx.dir},
+	})
+	if err != nil {
+		t.Fatalf("native Start(silent): %v", err)
+	}
+	out1, err := h1.Wait(ctx)
+	if err != nil || out1.Status != scheduler.RunStatusCompleted {
+		t.Fatalf("native Wait(silent): out=%+v err=%v", out1, err)
+	}
+	if !out1.Silent || out1.AssistantPersisted {
+		t.Fatalf("expected Silent=true and AssistantPersisted=false for NO_REPLY, got %+v", out1)
+	}
+	if items := readSessionItemSummaries(t, fx.coord, "sess_native_nr_silent"); len(items) != 0 {
+		t.Fatalf("expected 0 visible assistant items for exact NO_REPLY, got %+v", items)
+	}
+
+	// 2. Normal response mentioning NO_REPLY must still be persisted intact.
+	h2, err := adapter.Start(ctx, core.RunRequest{
+		RunID:     "run_native_nr_2",
+		SessionID: "sess_native_nr_prose",
+		BotID:     "bot_hj_1",
+		Inputs:    []scheduler.RunInputItem{{Text: "Explain NO_REPLY"}},
+		Boundary:  core.ExecutionBoundary{CWD: fx.dir},
+	})
+	if err != nil {
+		t.Fatalf("native Start(prose): %v", err)
+	}
+	out2, err := h2.Wait(ctx)
+	if err != nil || out2.Status != scheduler.RunStatusCompleted {
+		t.Fatalf("native Wait(prose): out=%+v err=%v", out2, err)
+	}
+	if out2.Silent || !out2.AssistantPersisted {
+		t.Fatalf("expected Silent=false and AssistantPersisted=true for normal prose, got %+v", out2)
+	}
+	items2 := readSessionItemSummaries(t, fx.coord, "sess_native_nr_prose")
+	if len(items2) != 1 || !strings.Contains(items2[0].Text, "Normal answer mentioning NO_REPLY in prose.") {
+		t.Fatalf("expected persisted assistant prose item, got %+v", items2)
 	}
 }

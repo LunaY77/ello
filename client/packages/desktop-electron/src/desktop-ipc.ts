@@ -169,8 +169,12 @@ function safeRealpathLocal(rawPath: string): string | null {
 function isUnderElloRunSubtree(
   normalizedSlashPath: string,
   homeDirectory: string,
+  elloHome?: string,
 ): boolean {
   const candidates: string[] = [];
+  if (elloHome?.trim()) {
+    candidates.push(elloHome.trim());
+  }
   if (homeDirectory.trim()) {
     candidates.push(path.join(homeDirectory.trim(), '.ello'));
   }
@@ -229,9 +233,10 @@ function hasUnsafeLocalSegment(targetPath: string): boolean {
 function isSensitiveLocalPath(
   targetPath: string,
   homeDirectory: string = homedir(),
+  elloHome?: string,
 ): boolean {
   const normalized = targetPath.replaceAll('\\', '/').replace(/\/+$/, '');
-  if (isUnderElloRunSubtree(normalized, homeDirectory)) {
+  if (isUnderElloRunSubtree(normalized, homeDirectory, elloHome)) {
     return true;
   }
   const segments = normalized.split('/').filter(Boolean);
@@ -251,6 +256,7 @@ function isSensitiveLocalPath(
 export function readSafeLocalTextFile(
   rawFilePath: string,
   homeDirectory: string = homedir(),
+  elloHome?: string,
 ): DesktopReadLocalTextFileResult {
   if (hasUnsafeLocalSegment(rawFilePath.trim())) {
     throw new Error('Refused to read path with unsafe local syntax');
@@ -258,7 +264,7 @@ export function readSafeLocalTextFile(
   const normalized = validateOpenInPath(rawFilePath, homeDirectory);
   if (
     hasUnsafeLocalSegment(normalized) ||
-    isSensitiveLocalPath(normalized, homeDirectory)
+    isSensitiveLocalPath(normalized, homeDirectory, elloHome)
   ) {
     throw new Error('Refused to read sensitive credential or key file');
   }
@@ -267,7 +273,7 @@ export function readSafeLocalTextFile(
       ? realpathSync.native
       : realpathSync;
   const realPath = resolveReal(normalized);
-  if (isSensitiveLocalPath(realPath, homeDirectory)) {
+  if (isSensitiveLocalPath(realPath, homeDirectory, elloHome)) {
     throw new Error('Refused to read sensitive credential or key file');
   }
   const stat = lstatSync(realPath);
@@ -510,6 +516,7 @@ export interface DesktopIpcDependencies {
   execRunner?: ExecFileRunner;
   platform?: NodeJS.Platform;
   homeDirectory?: string;
+  elloHome?: string;
 }
 
 function validateProxyTokenSource(source: unknown): ProxyTokenSource {
@@ -591,6 +598,7 @@ export function registerDesktopIpcHandlers(
     execRunner,
     platform,
     homeDirectory,
+    elloHome,
   } = deps;
 
   const registeredChannels: string[] = [];
@@ -1097,7 +1105,7 @@ export function registerDesktopIpcHandlers(
       if (typeof req.filePath !== 'string' || !req.filePath.trim()) {
         throw new Error('readLocalTextFile requires a non-empty filePath');
       }
-      return readSafeLocalTextFile(req.filePath, homeDirectory);
+      return readSafeLocalTextFile(req.filePath, homeDirectory, elloHome);
     },
   );
 

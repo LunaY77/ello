@@ -169,6 +169,13 @@ func ValidateWorkspaceRelSegments(rawPath string, allowRoot bool) ([]string, err
 // wsgit.ResolveLinkOrJunctionTarget (fail-closed on escaping, chained, or
 // dangling symlinks/NTFS junctions) and rejecting any resolved VCS path.
 func ResolveWorkspacePath(root, rawRelPath string, allowRoot bool) (ContainedPath, error) {
+	return ResolveWorkspacePathWithElloHome(root, rawRelPath, allowRoot, "")
+}
+
+// ResolveWorkspacePathWithElloHome behaves like ResolveWorkspacePath while
+// also guarding sensitive control-plane subtrees under explicit elloHome
+// (for example a custom --data-dir).
+func ResolveWorkspacePathWithElloHome(root, rawRelPath string, allowRoot bool, elloHome string) (ContainedPath, error) {
 	rootReal, err := ResolveRootReal(root)
 	if err != nil {
 		return ContainedPath{}, err
@@ -185,6 +192,7 @@ func ResolveWorkspacePath(root, rawRelPath string, allowRoot bool) (ContainedPat
 			RelPosix: "",
 		}, nil
 	}
+	elloHomes := CollectSensitiveElloHomes(elloHome)
 	if IsSensitivePath(strings.Join(segments, "/"), nil) {
 		return ContainedPath{}, errno.HardBlockedL3.WithMessage("Access to sensitive credential, key, or control-plane file is forbidden.").
 			WithDetails(map[string]string{"path": rawRelPath})
@@ -200,7 +208,7 @@ func ResolveWorkspacePath(root, rawRelPath string, allowRoot bool) (ContainedPat
 				rem := append([]string{resolvedCur}, segments[i:]...)
 				restLogical := append([]string{logical}, segments[i+1:]...)
 				resolvedMissing := filepath.Clean(filepath.Join(rem...))
-				if IsSensitivePath(resolvedMissing, CollectSensitiveElloHomes("")) {
+				if IsSensitivePath(resolvedMissing, elloHomes) {
 					return ContainedPath{}, errno.HardBlockedL3.WithMessage("Access to sensitive credential, key, or control-plane file is forbidden.").
 						WithDetails(map[string]string{"path": rawRelPath})
 				}
@@ -224,7 +232,7 @@ func ResolveWorkspacePath(root, rawRelPath string, allowRoot bool) (ContainedPat
 				return ContainedPath{}, errno.HardBlockedL3.WithMessage("Resolved path enters forbidden VCS directory.").
 					WithDetails(map[string]string{"path": rawRelPath})
 			}
-			if IsSensitivePath(targetReal, CollectSensitiveElloHomes("")) {
+			if IsSensitivePath(targetReal, elloHomes) {
 				return ContainedPath{}, errno.HardBlockedL3.WithMessage("Access to sensitive credential, key, or control-plane file is forbidden.").
 					WithDetails(map[string]string{"path": rawRelPath})
 			}
@@ -237,7 +245,7 @@ func ResolveWorkspacePath(root, rawRelPath string, allowRoot bool) (ContainedPat
 		}
 		resolvedCur = stepPath
 	}
-	if IsSensitivePath(resolvedCur, CollectSensitiveElloHomes("")) {
+	if IsSensitivePath(resolvedCur, elloHomes) {
 		return ContainedPath{}, errno.HardBlockedL3.WithMessage("Access to sensitive credential, key, or control-plane file is forbidden.").
 			WithDetails(map[string]string{"path": rawRelPath})
 	}
@@ -252,6 +260,12 @@ func ResolveWorkspacePath(root, rawRelPath string, allowRoot bool) (ContainedPat
 // ResolveLogicalTargetNoFollowLeaf verifies the parent directory chain is
 // contained inside root without following the final leaf symlink/junction.
 func ResolveLogicalTargetNoFollowLeaf(root, rawRelPath string) (LogicalNoFollowTarget, error) {
+	return ResolveLogicalTargetNoFollowLeafWithElloHome(root, rawRelPath, "")
+}
+
+// ResolveLogicalTargetNoFollowLeafWithElloHome verifies parent containment and
+// custom ELLO_HOME sensitive-path guards without following the leaf symlink.
+func ResolveLogicalTargetNoFollowLeafWithElloHome(root, rawRelPath, elloHome string) (LogicalNoFollowTarget, error) {
 	rootReal, err := ResolveRootReal(root)
 	if err != nil {
 		return LogicalNoFollowTarget{}, err
@@ -266,17 +280,22 @@ func ResolveLogicalTargetNoFollowLeaf(root, rawRelPath string) (LogicalNoFollowT
 		).WithDetails(map[string]string{"path": rawRelPath})
 	}
 	parentRel := strings.Join(segments[:len(segments)-1], "/")
-	parentContained, err := ResolveWorkspacePath(rootReal, parentRel, true)
+	parentContained, err := ResolveWorkspacePathWithElloHome(rootReal, parentRel, true, elloHome)
 	if err != nil {
 		return LogicalNoFollowTarget{}, err
 	}
 	leaf := segments[len(segments)-1]
+	logicalPath := filepath.Join(parentContained.Resolved, leaf)
+	if IsSensitivePath(logicalPath, CollectSensitiveElloHomes(elloHome)) {
+		return LogicalNoFollowTarget{}, errno.HardBlockedL3.WithMessage("Access to sensitive credential, key, or control-plane file is forbidden.").
+			WithDetails(map[string]string{"path": rawRelPath})
+	}
 	return LogicalNoFollowTarget{
 		RootReal:    rootReal,
 		ParentReal:  parentContained.Resolved,
 		ParentPosix: parentContained.RelPosix,
 		Leaf:        leaf,
-		LogicalPath: filepath.Join(parentContained.Resolved, leaf),
+		LogicalPath: logicalPath,
 		RelPosix:    strings.Join(segments, "/"),
 	}, nil
 }

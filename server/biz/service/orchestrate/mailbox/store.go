@@ -238,10 +238,11 @@ func (s *Service) markMessagesConsumed(ctx context.Context, ids []string) ([]*mo
 	return updated, err
 }
 
-// findPendingIncomingRequest looks for an unanswered question or handoff sent
-// by peerBotID to callerBotID so `send --kind status` can be rejected with an
-// explicit hint to answer via `ello mail reply`.
+// findPendingIncomingRequest looks for an active, unexpired, unanswered
+// question or handoff sent by peerBotID to callerBotID so `send --kind status`
+// can be rejected with an explicit hint to answer via `ello mail reply`.
 func (s *Service) findPendingIncomingRequest(ctx context.Context, peerBotID, callerBotID string) (*model.BotMessage, bool, error) {
+	now := s.db.NowISO()
 	var row model.BotMessage
 	err := s.db.ReaderDB.WithContext(ctx).
 		Model(&model.BotMessage{}).
@@ -249,6 +250,8 @@ func (s *Service) findPendingIncomingRequest(ctx context.Context, peerBotID, cal
 			string(BotMessageKindQuestion),
 			string(BotMessageKindHandoff),
 		}).
+		Where("status <> ?", string(BotMessageStatusExpired)).
+		Where("(expires_at IS NULL OR expires_at = '' OR expires_at > ?)", now).
 		Where("NOT EXISTS (SELECT 1 FROM bot_messages r WHERE r.reply_to_msg_id = bot_messages.id AND r.kind = ?)", string(BotMessageKindReply)).
 		Order("created_at DESC, id DESC").
 		Limit(1).

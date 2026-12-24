@@ -55,8 +55,9 @@ type Service struct {
 }
 
 var (
-	_ ports.EventWaitResolver       = (*Service)(nil)
-	_ ports.EventWaitTimeoutSweeper = (*Service)(nil)
+	_ ports.EventWaitResolver         = (*Service)(nil)
+	_ ports.EventWaitTimeoutSweeper   = (*Service)(nil)
+	_ ports.EventWaitExternalResolver = (*Service)(nil)
 )
 
 // NewService constructs an eventwait.Service backed by db.
@@ -131,9 +132,14 @@ func (s *Service) notifyScheduled() {
 // end their current turn and sleep; either an early matching event or the
 // optional deadline alarm will wake TargetSessionID exactly once.
 func (s *Service) Create(ctx context.Context, in CreateInput) (*View, error) {
-	if !isValidWaitKind(in.WaitKind) {
+	if in.WaitKind == WaitKindApprovalResolved {
 		return nil, errno.ValidationError.WithMessage(
-			fmt.Sprintf("Invalid wait_kind %q (allowed: delegate_settled|mail_reply|approval_resolved|timer|external_event).", in.WaitKind),
+			"wait_kind \"approval_resolved\" is not supported; allowed: delegate_settled|mail_reply|timer|external_event.",
+		)
+	}
+	if !isCreatableWaitKind(in.WaitKind) {
+		return nil, errno.ValidationError.WithMessage(
+			fmt.Sprintf("Invalid wait_kind %q (allowed: delegate_settled|mail_reply|timer|external_event).", in.WaitKind),
 		)
 	}
 	targetBotID := strings.TrimSpace(in.TargetBotID)
@@ -205,6 +211,16 @@ func (s *Service) CreateInTx(
 	deadlineISO *string,
 	nowISO string,
 ) (*model.EventWait, []dal.OutboxEvent, error) {
+	if in.WaitKind == WaitKindApprovalResolved {
+		return nil, nil, errno.ValidationError.WithMessage(
+			"wait_kind \"approval_resolved\" is not supported; allowed: delegate_settled|mail_reply|timer|external_event.",
+		)
+	}
+	if !isCreatableWaitKind(in.WaitKind) {
+		return nil, nil, errno.ValidationError.WithMessage(
+			fmt.Sprintf("Invalid wait_kind %q (allowed: delegate_settled|mail_reply|timer|external_event).", in.WaitKind),
+		)
+	}
 	if waitID == "" {
 		var err error
 		waitID, err = constants.NewPrefixedID(constants.PrefixEventWait)
@@ -498,6 +514,17 @@ func (s *Service) ResolveMatchingInTx(
 		}
 	}
 	return resolved, events, nil
+}
+
+// ResolveExternalEvent implements ports.EventWaitExternalResolver so
+// workflow.Engine.TriggerEvent resolves matching external_event waits atomically
+// and wakes their waiting sessions.
+func (s *Service) ResolveExternalEvent(
+	ctx context.Context,
+	matchRefIDs []string,
+	outcomeSummary string,
+) ([]ports.ResolvedEventWait, error) {
+	return s.ResolveMatching(ctx, WaitKindExternalEvent, matchRefIDs, outcomeSummary)
 }
 
 // ResolveMatching is a standalone convenience wrapper that commits an atomic

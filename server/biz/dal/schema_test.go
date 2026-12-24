@@ -5,10 +5,12 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io/fs"
 	"reflect"
 	"sort"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/pressly/goose/v3"
 	"gorm.io/gorm"
@@ -191,7 +193,7 @@ func TestMigration00007BotMessageQueuedAtRoundTrip(t *testing.T) {
 		t.Fatalf("seed bot_message with queued_at: %v", err)
 	}
 
-	provider, err := goose.NewProvider(goose.DialectSQLite3, pair.WriterSQL(), migrations.FS)
+	provider, err := goose.NewProvider(goose.DialectSQLite3, pair.WriterSQL(), migrations.FS, goose.WithAllowOutofOrder(true))
 	if err != nil {
 		t.Fatalf("goose.NewProvider: %v", err)
 	}
@@ -279,7 +281,7 @@ func TestMigration00008WorkflowObservabilityRoundTrip(t *testing.T) {
 		t.Fatalf("seed workflow_run: %v", err)
 	}
 
-	provider, err := goose.NewProvider(goose.DialectSQLite3, pair.WriterSQL(), migrations.FS)
+	provider, err := goose.NewProvider(goose.DialectSQLite3, pair.WriterSQL(), migrations.FS, goose.WithAllowOutofOrder(true))
 	if err != nil {
 		t.Fatalf("goose.NewProvider: %v", err)
 	}
@@ -379,7 +381,7 @@ func TestMigration00009DesktopV2ContractsRoundTripAndBackfill(t *testing.T) {
 
 	// Roll back to version 8, seed pre-00009 rows, then migrate Up to 9 to test
 	// the one-time SQL backfill against real pre-00009 schema rows.
-	provider, err := goose.NewProvider(goose.DialectSQLite3, pair.WriterSQL(), migrations.FS)
+	provider, err := goose.NewProvider(goose.DialectSQLite3, pair.WriterSQL(), migrations.FS, goose.WithAllowOutofOrder(true))
 	if err != nil {
 		t.Fatalf("goose.NewProvider: %v", err)
 	}
@@ -497,7 +499,7 @@ func TestMigration00011MultiBotCollabAndEventWaitsRoundTrip(t *testing.T) {
 		t.Fatalf("seed event_wait: %v", err)
 	}
 
-	provider, err := goose.NewProvider(goose.DialectSQLite3, pair.WriterSQL(), migrations.FS)
+	provider, err := goose.NewProvider(goose.DialectSQLite3, pair.WriterSQL(), migrations.FS, goose.WithAllowOutofOrder(true))
 	if err != nil {
 		t.Fatalf("goose.NewProvider: %v", err)
 	}
@@ -1079,4 +1081,49 @@ var _ = func(q *query.Query) {
 	_ = q.Workflow
 	_ = q.WorktreeLease
 	_ = q.Worktree
+}
+
+func TestOutOfOrderMigrationGap00010After00011(t *testing.T) {
+	ctx := context.Background()
+	pair, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
+	if err != nil {
+		t.Fatalf("dal.Open: %v", err)
+	}
+	defer func() { _ = pair.Close() }()
+
+	// Build a filesystem containing all embedded migrations (including 00011)
+	// plus a backfilled 00010 migration to verify goose.WithAllowOutofOrder(true)
+	// applies out-of-order gaps without ErrMissingMigrations.
+	combined := fstest.MapFS{}
+	if err := fs.WalkDir(migrations.FS, ".", func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() || !strings.HasSuffix(p, ".sql") {
+			return walkErr
+		}
+		raw, rErr := fs.ReadFile(migrations.FS, p)
+		if rErr != nil {
+			return rErr
+		}
+		combined[p] = &fstest.MapFile{Data: raw}
+		return nil
+	}); err != nil {
+		t.Fatalf("walk migrations.FS: %v", err)
+	}
+	combined["00010_gap_regression_check.sql"] = &fstest.MapFile{
+		Data: []byte("-- +goose Up\nCREATE TABLE IF NOT EXISTS migration_gap_check (id TEXT PRIMARY KEY);\n-- +goose Down\nDROP TABLE IF EXISTS migration_gap_check;\n"),
+	}
+
+	provider, err := goose.NewProvider(goose.DialectSQLite3, pair.WriterSQL(), combined, goose.WithAllowOutofOrder(true))
+	if err != nil {
+		t.Fatalf("goose.NewProvider(WithAllowOutofOrder): %v", err)
+	}
+	results, err := provider.Up(ctx)
+	if err != nil {
+		t.Fatalf("provider.Up with backfilled 00010 failed: %v", err)
+	}
+	if len(results) != 1 || results[0].Source.Version != 10 {
+		t.Fatalf("expected exactly backfilled version 10 applied, got %+v", results)
+	}
+	if err := dal.MigrateUp(ctx, pair.WriterSQL()); err != nil {
+		t.Fatalf("dal.MigrateUp on DB with applied 00010+00011 failed: %v", err)
+	}
 }

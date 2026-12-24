@@ -441,6 +441,28 @@ describe('KeepAwakeController & QuitHoldGuard', () => {
       expect(() =>
         readSafeLocalTextFile(path.join(baseDir, 'missing.md'), baseDir),
       ).toThrow();
+
+      // Custom --data-dir / elloHome run/ subtree must be blocked even when ELLO_DATA_DIR/ELLO_HOME env vars are unset.
+      const customElloHome = path.join(baseDir, 'custom-data-dir');
+      const customRunServerJson = path.join(
+        customElloHome,
+        'run',
+        'server.json',
+      );
+      mkdirSync(path.dirname(customRunServerJson), { recursive: true });
+      writeFileSync(customRunServerJson, '{"pid":9999}\n', 'utf8');
+      const prevDataDir = process.env.ELLO_DATA_DIR;
+      const prevHome = process.env.ELLO_HOME;
+      delete process.env.ELLO_DATA_DIR;
+      delete process.env.ELLO_HOME;
+      try {
+        expect(() =>
+          readSafeLocalTextFile(customRunServerJson, baseDir, customElloHome),
+        ).toThrow(/sensitive/i);
+      } finally {
+        if (prevDataDir !== undefined) process.env.ELLO_DATA_DIR = prevDataDir;
+        if (prevHome !== undefined) process.env.ELLO_HOME = prevHome;
+      }
     } finally {
       rmSync(baseDir, { recursive: true, force: true });
     }

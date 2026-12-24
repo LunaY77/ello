@@ -223,6 +223,12 @@ type EventWaitTimeoutSweeper interface {
 	EarliestDeadline(ctx context.Context) (time.Time, bool, error)
 }
 
+// EventWaitExternalResolver resolves active external_event waits when a
+// matching event is dispatched through workflow.Engine.TriggerEvent.
+type EventWaitExternalResolver interface {
+	ResolveExternalEvent(ctx context.Context, matchRefIDs []string, outcomeSummary string) ([]ResolvedEventWait, error)
+}
+
 // RunCancelPort is an optional narrow seam implemented by RunSchedulerPort
 // adapters to terminate an active worker run or remove a pending queued item
 // for a Swarm dispatch, freeing occupied execution slots immediately.

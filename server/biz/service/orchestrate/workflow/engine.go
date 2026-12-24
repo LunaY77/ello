@@ -112,8 +112,21 @@ func WithWorkflowSpawner(spawn func(context.Context, func())) Option {
 
 // WithEventWaitSweeper attaches the persistent event_waits timeout sweeper to
 // Engine's background scheduler loop so deadline waits share one unified timer.
+// When sweeper also implements ports.EventWaitExternalResolver, external_event
+// wait resolution is wired automatically.
 func WithEventWaitSweeper(sweeper ports.EventWaitTimeoutSweeper) Option {
-	return func(e *Engine) { e.eventWaits = sweeper }
+	return func(e *Engine) {
+		e.eventWaits = sweeper
+		if r, ok := sweeper.(ports.EventWaitExternalResolver); ok && e.externalEventWaits == nil {
+			e.externalEventWaits = r
+		}
+	}
+}
+
+// WithEventWaitExternalResolver attaches an explicit resolver used by
+// TriggerEvent to resolve matching active external_event waits.
+func WithEventWaitExternalResolver(resolver ports.EventWaitExternalResolver) Option {
+	return func(e *Engine) { e.externalEventWaits = resolver }
 }
 
 type queuedWorkflowTrigger struct {
@@ -153,6 +166,7 @@ type Engine struct {
 	drainChecker         ports.DrainChecker
 	onceWaits            *OnceWaitService
 	eventWaits           ports.EventWaitTimeoutSweeper
+	externalEventWaits   ports.EventWaitExternalResolver
 	defaultWorkspaceRoot string
 	pollInterval         time.Duration
 	logger               *slog.Logger

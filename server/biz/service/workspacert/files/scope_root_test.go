@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/LunaY77/ello/server/biz/dal"
@@ -247,4 +248,42 @@ func TestFileServiceSensitiveBlacklistAndSymlinkEscapeBlocked(t *testing.T) {
 	if !IsSensitivePath(filepath.Join(elloHome, "run", "server.json"), elloHomes) {
 		t.Fatal("expected ELLO_HOME/run/server.json to be flagged as sensitive")
 	}
+}
+
+func TestFileServiceCustomElloHomeBlocksRunSubtreeWithoutEnvVars(t *testing.T) {
+	ctx := context.Background()
+	parentDir := t.TempDir()
+	customHome := filepath.Join(parentDir, "custom-ello-data")
+	t.Setenv("ELLO_HOME", "")
+	t.Setenv("ELLO_DATA_DIR", "")
+
+	runDir := filepath.Join(customHome, "run")
+	if err := os.MkdirAll(runDir, 0o700); err != nil {
+		t.Fatalf("mkdir runDir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(runDir, "server.json"), []byte(`{"pid":12345}`), 0o600); err != nil {
+		t.Fatalf("write server.json: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(parentDir, "README.md"), []byte("# ok\n"), 0o644); err != nil {
+		t.Fatalf("write README.md: %v", err)
+	}
+
+	svc := NewFileService(nil, FileServiceConfig{ElloHome: customHome})
+	if _, err := svc.ReadFileAt(ctx, parentDir, ReadFileInput{Path: "custom-ello-data/run/server.json"}); !errors.Is(err, errno.HardBlockedL3) {
+		t.Fatalf("expected HardBlockedL3 for custom --data-dir run/server.json, got %v", err)
+	}
+	tree, err := svc.GetTreeAt(ctx, parentDir, GetTreeInput{Depth: 3, IncludeIgnored: true})
+	if err != nil {
+		t.Fatalf("GetTreeAt(parentDir): %v", err)
+	}
+	var walk func(nodes []*TreeNode)
+	walk = func(nodes []*TreeNode) {
+		for _, entry := range nodes {
+			if strings.Contains(entry.Path, "run/server.json") || entry.Path == "custom-ello-data/run" || entry.Path == "custom-ello-data" {
+				t.Fatalf("expected custom --data-dir control-plane subtree hidden from GetTreeAt, got %q", entry.Path)
+			}
+			walk(entry.Children)
+		}
+	}
+	walk(tree.Entries)
 }

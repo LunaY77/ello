@@ -1073,3 +1073,212 @@ func TestDelegateEventWaitAtomicDedupAndOwnerChildSessionSilence(t *testing.T) {
 		t.Fatalf("expected 0 timeout wakes after early settlement, got fired=%d subs=%d", fired, sched.count())
 	}
 }
+
+type failingLeaseWorktreePort struct {
+	failAcquire bool
+	acquireErr  error
+}
+
+func (f *failingLeaseWorktreePort) CreateChildWorktree(_ context.Context, _ string, _ *string, _, _ string) (string, error) {
+	return "wt_child_unused", nil
+}
+
+func (f *failingLeaseWorktreePort) AcquireLease(_ context.Context, _, _, _, _ string) error {
+	if f.failAcquire {
+		if f.acquireErr != nil {
+			return f.acquireErr
+		}
+		return errno.Conflict.WithMessage("worktree lease conflict")
+	}
+	return nil
+}
+
+func (f *failingLeaseWorktreePort) ReleaseDispatchLeases(_ context.Context, _ string) error {
+	return nil
+}
+
+func TestWorktreeLeaseFailureCancelsOrphanEventWait(t *testing.T) {
+	ctx := context.Background()
+	db, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
+	if err != nil {
+		t.Fatalf("dal.Open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	lead := seedSwarmActor(t, db, "LeadLeaseComp")
+	worker := seedSwarmActor(t, db, "WorkerLeaseComp")
+	now := db.NowISO()
+	projID := constants.MustNewPrefixedID(constants.PrefixProject)
+	wtID := constants.MustNewPrefixedID(constants.PrefixWorktree)
+	if err := db.WriterQuery.Project.WithContext(ctx).Create(&model.Project{
+		ID: projID, Name: "LeaseProj", RootPath: t.TempDir(), CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("seed project: %v", err)
+	}
+	if err := db.WriterQuery.Worktree.WithContext(ctx).Create(&model.Worktree{
+		ID: wtID, ProjectID: projID, Branch: "dev", Path: t.TempDir(),
+		IsPrimary: 1, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("seed worktree: %v", err)
+	}
+
+	sched := &stubSwarmScheduler{}
+	ewSvc, err := eventwait.NewService(db, eventwait.WithScheduler(sched))
+	if err != nil {
+		t.Fatalf("eventwait.NewService: %v", err)
+	}
+	wtPort := &failingLeaseWorktreePort{failAcquire: true}
+	svc, err := swarm.NewSwarmService(
+		db,
+		swarm.WithSwarmScheduler(sched),
+		swarm.WithSwarmWorktreePort(wtPort),
+		swarm.WithSwarmEventWaits(ewSvc),
+	)
+	if err != nil {
+		t.Fatalf("NewSwarmService: %v", err)
+	}
+
+	// 1. Spawn lease failure must cancel the armed event_wait so deadline sweep wakes nobody.
+	if _, err := svc.Spawn(ctx, swarm.SpawnTaskInput{
+		CoordinatorSessionID: lead.SessionID,
+		CoordinatorBotID:     lead.BotID,
+		Spec: swarm.SpawnSpec{
+			To:           worker.BotName,
+			Title:        "Spawn lease fail",
+			WorktreeID:   &wtID,
+			WorktreeMode: swarm.WorktreeModeExistingExclusive,
+		},
+		WaitTimeout: 5 * time.Minute,
+		DispatchRun: true,
+	}); err == nil {
+		t.Fatal("expected Spawn to fail on AcquireLease conflict")
+	}
+
+	waits, err := ewSvc.List(ctx, eventwait.ListInput{TargetBotID: &lead.BotID})
+	if err != nil || len(waits) != 1 || waits[0].State != eventwait.WaitStateCancelled {
+		t.Fatalf("expected spawn orphan event_wait cancelled, got %+v err=%v", waits, err)
+	}
+	if fired, sErr := ewSvc.SweepDueTimeouts(ctx, time.Now().UTC().Add(10*time.Minute)); sErr != nil || fired != 0 || sched.count() != 0 {
+		t.Fatalf("expected 0 timeout wakes after spawn compensation, got fired=%d subs=%d err=%v", fired, sched.count(), sErr)
+	}
+
+	// 2. Followup lease failure must cancel its newly armed event_wait and restore prior task state.
+	wtPort.failAcquire = false
+	sp, err := svc.Spawn(ctx, swarm.SpawnTaskInput{
+		CoordinatorSessionID: lead.SessionID,
+		CoordinatorBotID:     lead.BotID,
+		Spec: swarm.SpawnSpec{
+			To:           worker.BotName,
+			Title:        "Followup lease fail",
+			WorktreeID:   &wtID,
+			WorktreeMode: swarm.WorktreeModeExistingExclusive,
+		},
+		DispatchRun: true,
+	})
+	if err != nil {
+		t.Fatalf("initial Spawn: %v", err)
+	}
+	beforeSubs := sched.count()
+
+	wtPort.failAcquire = true
+	instr := "retry on busy worktree"
+	if _, err := svc.Followup(ctx, swarm.FollowupTaskInput{
+		TaskID:          sp.Task.ID,
+		CallerSessionID: lead.SessionID,
+		CallerBotID:     lead.BotID,
+		To:              worker.BotName,
+		Instruction:     &instr,
+		WaitTimeout:     5 * time.Minute,
+	}); err == nil {
+		t.Fatal("expected Followup to fail on AcquireLease conflict")
+	}
+
+	waits2, err := ewSvc.List(ctx, eventwait.ListInput{TargetBotID: &lead.BotID})
+	if err != nil || len(waits2) != 2 {
+		t.Fatalf("expected 2 total event_waits (both cancelled), got %+v err=%v", waits2, err)
+	}
+	for _, w := range waits2 {
+		if w.State != eventwait.WaitStateCancelled {
+			t.Fatalf("expected all compensated event_waits to be cancelled, got %+v", w)
+		}
+	}
+	if fired, sErr := ewSvc.SweepDueTimeouts(ctx, time.Now().UTC().Add(10*time.Minute)); sErr != nil || fired != 0 || sched.count() != beforeSubs {
+		t.Fatalf("expected 0 timeout wakes after followup compensation, got fired=%d subs=%d (want %d) err=%v", fired, sched.count(), beforeSubs, sErr)
+	}
+}
+
+func TestValidateSessionOverridesRejectsInvalidHarnessAndThinkingWithoutModel(t *testing.T) {
+	ctx := context.Background()
+	db, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
+	if err != nil {
+		t.Fatalf("dal.Open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	lead := seedSwarmActor(t, db, "LeadOverrides")
+	worker := seedSwarmActor(t, db, "WorkerOverrides")
+	svc, err := swarm.NewSwarmService(db, swarm.WithSwarmScheduler(&stubSwarmScheduler{}))
+	if err != nil {
+		t.Fatalf("NewSwarmService: %v", err)
+	}
+
+	badHarness := "unknown_engine"
+	if _, err := svc.Spawn(ctx, swarm.SpawnTaskInput{
+		CoordinatorSessionID: lead.SessionID,
+		CoordinatorBotID:     lead.BotID,
+		Spec: swarm.SpawnSpec{
+			To:        worker.BotName,
+			Title:     "Bad harness without model",
+			HarnessID: &badHarness,
+		},
+		DispatchRun: true,
+	}); !errors.Is(err, errno.ValidationError) {
+		t.Fatalf("expected ValidationError for invalid harness without model, got %v", err)
+	}
+
+	badThinking := "turbo_max"
+	if _, err := svc.Spawn(ctx, swarm.SpawnTaskInput{
+		CoordinatorSessionID: lead.SessionID,
+		CoordinatorBotID:     lead.BotID,
+		Spec: swarm.SpawnSpec{
+			To:             worker.BotName,
+			Title:          "Bad thinking without model",
+			ThinkingEffort: &badThinking,
+		},
+		DispatchRun: true,
+	}); !errors.Is(err, errno.ValidationError) {
+		t.Fatalf("expected ValidationError for invalid thinking_effort without model, got %v", err)
+	}
+
+	// Verify Followup also validates harness_id and thinking_effort without model.
+	sp, err := svc.Spawn(ctx, swarm.SpawnTaskInput{
+		CoordinatorSessionID: lead.SessionID,
+		CoordinatorBotID:     lead.BotID,
+		Spec: swarm.SpawnSpec{
+			To:    worker.BotName,
+			Title: "Valid baseline task",
+		},
+		DispatchRun: true,
+	})
+	if err != nil {
+		t.Fatalf("baseline Spawn: %v", err)
+	}
+	if _, err := svc.Followup(ctx, swarm.FollowupTaskInput{
+		TaskID:          sp.Task.ID,
+		CallerSessionID: lead.SessionID,
+		CallerBotID:     lead.BotID,
+		To:              worker.BotName,
+		HarnessID:       &badHarness,
+	}); !errors.Is(err, errno.ValidationError) {
+		t.Fatalf("expected Followup ValidationError for invalid harness without model, got %v", err)
+	}
+	if _, err := svc.Followup(ctx, swarm.FollowupTaskInput{
+		TaskID:          sp.Task.ID,
+		CallerSessionID: lead.SessionID,
+		CallerBotID:     lead.BotID,
+		To:              worker.BotName,
+		ThinkingEffort:  &badThinking,
+	}); !errors.Is(err, errno.ValidationError) {
+		t.Fatalf("expected Followup ValidationError for invalid thinking_effort without model, got %v", err)
+	}
+}

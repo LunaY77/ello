@@ -91,6 +91,15 @@ type eventWaitOutboxPatch struct {
 	ResolvedAt *string `json:"resolved_at,omitempty"`
 }
 
+func isCreatableWaitKind(k WaitKind) bool {
+	switch k {
+	case WaitKindDelegateSettled, WaitKindMailReply, WaitKindTimer, WaitKindExternalEvent:
+		return true
+	default:
+		return false
+	}
+}
+
 func isValidWaitKind(k WaitKind) bool {
 	switch k {
 	case WaitKindDelegateSettled, WaitKindMailReply, WaitKindApprovalResolved,

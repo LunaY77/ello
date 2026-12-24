@@ -165,11 +165,14 @@ func TestWindowsNTFSJunctionRejectedByDoctorConfigCheckTokenAndSubmit(t *testing
 		}
 	}
 
-	// 3. token and swarm submit through active junction must be blocked.
+	// 3. token and file-reading CLI flags through active junction must be blocked.
 	if _, _, err := runCLI([]string{"token", "--data-dir", activeJunc}, nil); err == nil {
 		t.Fatal("expected token --data-dir <activeJunc> to fail")
 	}
-	if _, errOut, err := runCLI([]string{"swarm", "submit", "--task", "stask_1", "--handoff-file", filepath.Join(activeJunc, "handoff.json")}, nil); err == nil || !strings.Contains(errOut, "INVALID_HANDOFF_FILE") {
-		t.Fatalf("expected swarm submit through junction to fail, got err=%v stderr=%q", err, errOut)
+	if _, errOut, err := runCLI([]string{"items", "artifacts", "register", "witem_1", "--path", "reports/escape.md", "--file", filepath.Join(activeJunc, "handoff.json")}, nil); err == nil || !strings.Contains(errOut, "VALIDATION_ERROR") {
+		t.Fatalf("expected items artifacts register --file through junction to fail with VALIDATION_ERROR, got err=%v stderr=%q", err, errOut)
+	}
+	if _, errOut, err := runCLI([]string{"items", "comment", "witem_1", "--body-file", filepath.Join(activeJunc, "handoff.json")}, nil); err == nil || !strings.Contains(errOut, "VALIDATION_ERROR") {
+		t.Fatalf("expected items comment --body-file through junction to fail with VALIDATION_ERROR, got err=%v stderr=%q", err, errOut)
 	}
 }

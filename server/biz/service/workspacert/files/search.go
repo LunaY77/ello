@@ -580,7 +580,7 @@ func (s *SearchService) listFilesRG(ctx context.Context, rootReal, rgBin string)
 	if !capped && waitErr != nil && !isRGNoMatchExit(waitErr) {
 		return nil, false, fmt.Errorf("ripgrep --files failed: %w", waitErr)
 	}
-	return filterContainedRelPaths(rootReal, paths), capped, nil
+	return filterContainedRelPaths(rootReal, paths, s.cfg.ElloHome), capped, nil
 }
 
 // isRGNoMatchExit reports whether err is ripgrep's normal "no matches" status
@@ -675,7 +675,7 @@ func (s *SearchService) searchContentsRG(
 		}
 	}
 	allowed := make(map[string]struct{}, len(uniquePaths))
-	for _, p := range filterContainedRelPaths(rootReal, uniquePaths) {
+	for _, p := range filterContainedRelPaths(rootReal, uniquePaths, s.cfg.ElloHome) {
 		allowed[p] = struct{}{}
 	}
 	items := make([]SearchMatchItem, 0, min(len(rawMatches), limit))
@@ -851,7 +851,7 @@ func (s *SearchService) collectFilesGo(ctx context.Context, rootReal string) ([]
 		}
 		cur := queue[0]
 		queue = queue[1:]
-		children := scanContainedDirEntries(rootReal, cur.dirPath, cur.relDir)
+		children := scanContainedDirEntries(rootReal, cur.dirPath, cur.relDir, CollectSensitiveElloHomes(s.cfg.ElloHome))
 		for _, ch := range children {
 			if ignEval.IsIgnored(ch.relPosix, ch.isDir) {
 				continue
@@ -1114,10 +1114,10 @@ func normalizeSearchRelPath(raw string) (string, bool) {
 	return cleaned, true
 }
 
-func filterContainedRelPaths(rootReal string, relPaths []string) []string {
+func filterContainedRelPaths(rootReal string, relPaths []string, elloHome string) []string {
 	out := make([]string, 0, len(relPaths))
 	for _, rel := range relPaths {
-		contained, err := ResolveWorkspacePath(rootReal, rel, false)
+		contained, err := ResolveWorkspacePathWithElloHome(rootReal, rel, false, elloHome)
 		if err != nil {
 			continue
 		}

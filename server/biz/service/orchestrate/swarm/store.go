@@ -249,7 +249,7 @@ func (s *Service) persistSpawnedTask(
 			leaseMode = "shared_readonly"
 		}
 		if leaseErr := s.worktrees.AcquireLease(ctx, *p.worktreeID, dispID, p.assignedSID, leaseMode); leaseErr != nil {
-			s.compensateFailedSpawnLease(ctx, taskID, dispID, p.swarmID, p.assignedBotID, p.assignedSID, p.workItemID, p.title)
+			s.compensateFailedSpawnLease(ctx, taskID, dispID, p.swarmID, p.assignedBotID, p.assignedSID, p.workItemID, p.title, eventWaitID)
 			return nil, nil, nil, nil, leaseErr
 		}
 	}
@@ -703,16 +703,73 @@ func upsertWorktreeLeaseInTx(ctx context.Context, tx *query.Query, worktreeID, d
 	})
 }
 
+type eventWaitCancelledPatch struct {
+	WaitKind   string `json:"wait_kind"`
+	MatchRefID string `json:"match_ref_id"`
+	State      string `json:"state"`
+	ResolvedAt string `json:"resolved_at"`
+}
+
+func cancelEventWaitInTx(ctx context.Context, tx *query.Query, eventWaitID *string, now string) ([]dal.OutboxEvent, error) {
+	if eventWaitID == nil || strings.TrimSpace(*eventWaitID) == "" {
+		return nil, nil
+	}
+	ewID := strings.TrimSpace(*eventWaitID)
+	ew := tx.EventWait
+	row, err := ew.WithContext(ctx).Where(ew.ID.Eq(ewID)).First()
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if row.State != "active" {
+		return nil, nil
+	}
+	upd, err := ew.WithContext(ctx).
+		Where(ew.ID.Eq(ewID), ew.State.Eq("active")).
+		UpdateSimple(
+			ew.State.Value("cancelled"),
+			ew.ResolvedAt.Value(now),
+		)
+	if err != nil {
+		return nil, err
+	}
+	if upd.RowsAffected == 0 {
+		return nil, nil
+	}
+	scope := map[string]string{"bot_id": row.TargetBotID, "session_id": row.TargetSessionID}
+	if row.WorkItemID != nil {
+		scope["work_item_id"] = *row.WorkItemID
+	}
+	return []dal.OutboxEvent{{
+		Entity:   "event_wait",
+		Action:   dal.ChangeActionStateChanged,
+		EntityID: row.ID,
+		Scope:    scope,
+		Patch: eventWaitCancelledPatch{
+			WaitKind:   row.WaitKind,
+			MatchRefID: row.MatchRefID,
+			State:      "cancelled",
+			ResolvedAt: now,
+		},
+	}}, nil
+}
+
 func (s *Service) compensateFailedSpawnLease(
 	ctx context.Context,
 	taskID, dispID, swarmID, botID, sessionID string,
 	workItemID *string,
 	taskTitle string,
+	eventWaitID *string,
 ) {
 	compCtx := context.WithoutCancel(ctx)
 	now := s.db.NowISO()
 	if err := s.db.WriteTx(compCtx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
 		if _, err := tx.WorktreeLease.WithContext(compCtx).Where(tx.WorktreeLease.HolderDispatchID.Eq(dispID)).Delete(); err != nil {
+			return nil, err
+		}
+		if _, err := tx.WorktreeLease.WithContext(compCtx).Where(tx.WorktreeLease.HolderKey.Eq("dispatch:" + dispID)).Delete(); err != nil {
 			return nil, err
 		}
 		if _, err := tx.SwarmDispatch.WithContext(compCtx).
@@ -730,6 +787,11 @@ func (s *Service) compensateFailedSpawnLease(
 		events := []dal.OutboxEvent{
 			{Entity: "swarm_task", Action: dal.ChangeActionUpdated, EntityID: taskID, Scope: scope, Revision: &rev, Patch: swarmTaskUpdatedPatch{Status: string(SwarmTaskCancelled)}},
 			{Entity: "swarm_dispatch", Action: dal.ChangeActionStateChanged, EntityID: dispID, Scope: scope, Patch: swarmDispatchPatch{TaskID: taskID, Status: string(SwarmDispatchCancelled)}},
+		}
+		if ewEvs, ewErr := cancelEventWaitInTx(compCtx, tx, eventWaitID, now); ewErr != nil {
+			return nil, ewErr
+		} else {
+			events = append(events, ewEvs...)
 		}
 		if workItemID != nil && strings.TrimSpace(*workItemID) != "" {
 			targetName := workitem.LookupPureBotNameInTx(compCtx, tx, botID)
@@ -752,6 +814,7 @@ func (s *Service) compensateFailedReassignLease(
 	newDispID string,
 	prevDispatch *model.SwarmDispatch,
 	msgID string,
+	eventWaitID *string,
 ) {
 	if priorTask == nil {
 		return
@@ -759,23 +822,40 @@ func (s *Service) compensateFailedReassignLease(
 	compCtx := context.WithoutCancel(ctx)
 	now := s.db.NowISO()
 	if err := s.db.WriteTx(compCtx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
-		_, _ = tx.WorktreeLease.WithContext(compCtx).Where(tx.WorktreeLease.HolderDispatchID.Eq(newDispID)).Delete()
-		_, _ = tx.SwarmDispatch.WithContext(compCtx).
+		if _, err := tx.WorktreeLease.WithContext(compCtx).Where(tx.WorktreeLease.HolderDispatchID.Eq(newDispID)).Delete(); err != nil {
+			return nil, err
+		}
+		if _, err := tx.WorktreeLease.WithContext(compCtx).Where(tx.WorktreeLease.HolderKey.Eq("dispatch:" + newDispID)).Delete(); err != nil {
+			return nil, err
+		}
+		if _, err := tx.SwarmDispatch.WithContext(compCtx).
 			Where(tx.SwarmDispatch.ID.Eq(newDispID)).
-			UpdateSimple(tx.SwarmDispatch.Status.Value(string(SwarmDispatchCancelled)), tx.SwarmDispatch.EndedAt.Value(now))
+			UpdateSimple(tx.SwarmDispatch.Status.Value(string(SwarmDispatchCancelled)), tx.SwarmDispatch.EndedAt.Value(now)); err != nil {
+			return nil, err
+		}
 		if msgID != "" {
-			_, _ = tx.BotMessage.WithContext(compCtx).Where(tx.BotMessage.ID.Eq(msgID)).Delete()
+			if _, err := tx.BotMessage.WithContext(compCtx).Where(tx.BotMessage.ID.Eq(msgID)).Delete(); err != nil {
+				return nil, err
+			}
+		}
+		events, ewErr := cancelEventWaitInTx(compCtx, tx, eventWaitID, now)
+		if ewErr != nil {
+			return nil, ewErr
 		}
 		if prevDispatch != nil {
-			_, _ = tx.SwarmDispatch.WithContext(compCtx).
+			if _, err := tx.SwarmDispatch.WithContext(compCtx).
 				Where(tx.SwarmDispatch.ID.Eq(prevDispatch.ID)).
-				UpdateSimple(tx.SwarmDispatch.Status.Value(string(SwarmDispatchRunning)), tx.SwarmDispatch.EndedAt.Null())
+				UpdateSimple(tx.SwarmDispatch.Status.Value(string(SwarmDispatchRunning)), tx.SwarmDispatch.EndedAt.Null()); err != nil {
+				return nil, err
+			}
 			if priorTask.WorktreeID != nil && *priorTask.WorktreeID != "" {
-				_ = upsertWorktreeLeaseInTx(compCtx, tx, *priorTask.WorktreeID, prevDispatch.ID, prevDispatch.SessionID, WorktreeModeExistingExclusive, now)
+				if err := upsertWorktreeLeaseInTx(compCtx, tx, *priorTask.WorktreeID, prevDispatch.ID, prevDispatch.SessionID, WorktreeModeExistingExclusive, now); err != nil {
+					return nil, err
+				}
 			}
 		}
 		restoredRev := priorTask.Revision + 2
-		_, err := tx.SwarmTask.WithContext(compCtx).
+		if _, err := tx.SwarmTask.WithContext(compCtx).
 			Where(tx.SwarmTask.ID.Eq(priorTask.ID)).
 			UpdateSimple(
 				ports.NullableStringAssign(tx.SwarmTask.ActiveDispatchID, priorTask.ActiveDispatchID),
@@ -785,8 +865,10 @@ func (s *Service) compensateFailedReassignLease(
 				tx.SwarmTask.Status.Value(priorTask.Status),
 				tx.SwarmTask.Revision.Value(restoredRev),
 				tx.SwarmTask.UpdatedAt.Value(now),
-			)
-		return nil, err
+			); err != nil {
+			return nil, err
+		}
+		return events, nil
 	}); err != nil {
 		s.logger.Error("swarm: failed to compensate task after followup worktree lease failure", "task_id", priorTask.ID, "dispatch_id", newDispID, "err", err)
 	}

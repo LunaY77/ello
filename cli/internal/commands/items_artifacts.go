@@ -3,13 +3,14 @@ package commands
 import (
 	"encoding/base64"
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/spf13/cobra"
 
 	"github.com/LunaY77/ello/cli/internal/api"
 )
+
+const maxArtifactUploadBytes = 50 << 20
 
 type artifactListJSONOutput[T any] struct {
 	ItemID       string `json:"item_id"`
@@ -114,7 +115,7 @@ func newItemsArtifactsRegisterCmd(rt *cliRuntime) *cobra.Command {
 			}
 			var dataB64 string
 			if strings.TrimSpace(localFile) != "" {
-				raw, err := os.ReadFile(strings.TrimSpace(localFile))
+				raw, err := readSafeRegularFile(strings.TrimSpace(localFile), maxArtifactUploadBytes)
 				if err != nil {
 					return rt.failValidation(fmt.Sprintf("failed to read --file %q: %v", localFile, err), hint)
 				}

@@ -283,7 +283,7 @@ func (s *Service) Followup(ctx context.Context, in FollowupTaskInput) (*SpawnRes
 	}
 	if taskRow.WorktreeID != nil && s.worktrees != nil {
 		if err := s.worktrees.AcquireLease(ctx, *taskRow.WorktreeID, newDispatch.ID, target.SessionID, "exclusive"); err != nil {
-			s.compensateFailedReassignLease(ctx, existing, newDispatch.ID, prevDispatch, msgRow.ID)
+			s.compensateFailedReassignLease(ctx, existing, newDispatch.ID, prevDispatch, msgRow.ID, eventWaitID)
 			return nil, err
 		}
 	}
@@ -680,7 +680,13 @@ func (s *Service) resolveFollowupSession(
 }
 
 func (s *Service) validateSessionOverrides(ctx context.Context, baseHarnessID string, overrides *routing.SessionOverrides) error {
-	if overrides == nil || s.modelValidator == nil {
+	if overrides == nil {
+		return nil
+	}
+	if err := routing.ValidateSessionOverrides(overrides); err != nil {
+		return err
+	}
+	if s.modelValidator == nil {
 		return nil
 	}
 	modelOpt := ports.CleanOptionalText(overrides.Model)
