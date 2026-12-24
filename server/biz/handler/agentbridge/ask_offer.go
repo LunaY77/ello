@@ -517,6 +517,7 @@ type AskChoicePayloadView struct {
 	CommentID   string               `json:"comment_id"`
 	Question    string               `json:"question"`
 	Recommended *string              `json:"recommended"`
+	MultiSelect bool                 `json:"multi_select"`
 	Options     []inbox.ChoiceOption `json:"options"`
 }
 
@@ -559,7 +560,8 @@ func (h *Handler) InternalCancelAsk(ctx context.Context, c *app.RequestContext) 
 }
 
 // InternalListAsks handles GET /internal/v1/ask, returning pending, resolved,
-// ignored, superseded, or all choice Inbox items scoped to the caller's Bot and Session.
+// approved, rejected, cancelled, ignored, superseded, expired, or all choice
+// Inbox items scoped to the caller's Bot and Session.
 func (h *Handler) InternalListAsks(ctx context.Context, c *app.RequestContext) {
 	scope, ok := requireCallerScope(ctx, c)
 	if !ok {
@@ -594,18 +596,31 @@ func (h *Handler) InternalListAsks(ctx context.Context, c *app.RequestContext) {
 	case "resolved":
 		st := inbox.StateResolved
 		statePtr = &st
+	case "approved":
+		st := inbox.StateApproved
+		statePtr = &st
+	case "rejected":
+		st := inbox.StateRejected
+		statePtr = &st
+	case "cancelled":
+		st := inbox.StateCancelled
+		statePtr = &st
+	case "expired":
+		st := inbox.StateExpired
+		statePtr = &st
 	case "ignored":
 		st := inbox.StateIgnored
 		statePtr = &st
 	case "superseded":
-		st := inbox.StateIgnored
-		statePtr = &st
+		// Match both native state="superseded" rows and historical state="ignored"
+		// rows whose resolution reason starts with "superseded".
+		statePtr = nil
 		onlySuperseded = true
 	case "all":
 		statePtr = nil
 	default:
 		WriteDomainError(c, errno.ValidationError.WithMessage(
-			fmt.Sprintf("Invalid state %q (allowed: pending, resolved, ignored, superseded, all).", rawState),
+			fmt.Sprintf("Invalid state %q (allowed: pending, resolved, approved, rejected, cancelled, ignored, superseded, expired, all).", rawState),
 		))
 		return
 	}
@@ -655,6 +670,8 @@ func (h *Handler) toInternalAskItemView(it inbox.ItemView) *bridgemodel.Internal
 	question := it.Title
 	var (
 		opts        = make([]string, 0)
+		optDetails  []*bridgemodel.InternalWorkItemAskOptionView
+		multiSelect bool
 		recommended *string
 		labelByID   = make(map[string]string)
 		workItemID  string
@@ -672,15 +689,28 @@ func (h *Handler) toInternalAskItemView(it inbox.ItemView) *bridgemodel.Internal
 				workItemID = payload.ItemID
 			}
 			commentID = payload.CommentID
+			multiSelect = payload.MultiSelect
 			if payload.Recommended != nil && strings.TrimSpace(*payload.Recommended) != "" {
 				rec := h.redactText(strings.TrimSpace(*payload.Recommended))
 				recommended = &rec
 			}
 			opts = make([]string, 0, len(payload.Options))
+			optDetails = make([]*bridgemodel.InternalWorkItemAskOptionView, 0, len(payload.Options))
 			for _, o := range payload.Options {
 				label := h.redactText(o.Label)
 				opts = append(opts, label)
 				labelByID[o.ID] = label
+				var descPtr *string
+				if o.Description != nil && strings.TrimSpace(*o.Description) != "" {
+					d := h.redactText(strings.TrimSpace(*o.Description))
+					descPtr = &d
+				}
+				optDetails = append(optDetails, &bridgemodel.InternalWorkItemAskOptionView{
+					Id:          o.ID,
+					Label:       label,
+					Description: descPtr,
+					Recommended: o.Recommended,
+				})
 				if o.Recommended && recommended == nil {
 					rec := label
 					recommended = &rec
@@ -720,16 +750,18 @@ func (h *Handler) toInternalAskItemView(it inbox.ItemView) *bridgemodel.Internal
 		}
 	}
 	return &bridgemodel.InternalAskItemView{
-		InboxItemId: it.ID,
-		WorkItemId:  workItemID,
-		CommentId:   commentID,
-		State:       displayState,
-		Question:    h.redactText(question),
-		Options:     opts,
-		Recommended: recommended,
-		Choice:      choicePtr,
-		ReplyText:   replyTextPtr,
-		CreatedAt:   it.CreatedAt,
-		ResolvedAt:  it.ResolvedAt,
+		InboxItemId:   it.ID,
+		WorkItemId:    workItemID,
+		CommentId:     commentID,
+		State:         displayState,
+		Question:      h.redactText(question),
+		Options:       opts,
+		OptionDetails: optDetails,
+		MultiSelect:   multiSelect,
+		Recommended:   recommended,
+		Choice:        choicePtr,
+		ReplyText:     replyTextPtr,
+		CreatedAt:     it.CreatedAt,
+		ResolvedAt:    it.ResolvedAt,
 	}
 }

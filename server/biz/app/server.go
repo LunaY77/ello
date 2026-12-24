@@ -159,6 +159,7 @@ func mountPublicDomainRouters(
 	)
 	harnessrouter.RegisterWithMiddleware(h, hHandler, nil, cpMW...)
 	botHandler := bothandler.NewHandler(domains.botSvc, domains.folderSvc, domains.memorySvc, domains.workItemSvc, domains.inboxSvc, domains.askWaiters)
+	botHandler.SetBotOfferResolver(domains.sessionSvc)
 	botrouter.RegisterWithMiddleware(h, botHandler, nil, cpMW...)
 	sessionrouter.RegisterProtected(h, domains.sessionHandler, sessionrouter.MiddlewareConfig{
 		Verifier:    deviceSvc,

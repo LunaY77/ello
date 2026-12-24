@@ -7,27 +7,29 @@ import { cn } from '@/utils/cn';
 
 export function StatusBadge({ status }: { status: ApprovalStatus }) {
   const { t } = useI18n();
+  const isApproved = status === 'resolved' || status === 'approved';
+  const isRejectedOrCancelled = status === 'rejected' || status === 'cancelled';
   return (
     <span
       className={cn(
         'inline-flex shrink-0 items-center gap-1 text-2xs whitespace-nowrap',
         status === 'pending' && 'text-warning',
-        status === 'rejected' && 'text-muted-foreground',
-        status === 'ignored' && 'text-muted-foreground',
-        status === 'expired' && 'text-muted-foreground',
-        status === 'resolved' && 'text-foreground',
+        isRejectedOrCancelled && 'text-muted-foreground',
+        (status === 'ignored' ||
+          status === 'expired' ||
+          status === 'superseded') &&
+          'text-muted-foreground',
+        isApproved && 'text-foreground',
       )}
     >
       {status === 'pending' && (
         <ShieldQuestion aria-hidden className="size-3.5" />
       )}
-      {status === 'rejected' && <Ban aria-hidden className="size-3.5" />}
-      {(status === 'ignored' || status === 'expired') && (
-        <Clock aria-hidden className="size-3.5" />
-      )}
-      {status === 'resolved' && (
-        <CheckCircle2 aria-hidden className="size-3.5" />
-      )}
+      {isRejectedOrCancelled && <Ban aria-hidden className="size-3.5" />}
+      {(status === 'ignored' ||
+        status === 'expired' ||
+        status === 'superseded') && <Clock aria-hidden className="size-3.5" />}
+      {isApproved && <CheckCircle2 aria-hidden className="size-3.5" />}
       {t(approvalStatusKey(status))}
     </span>
   );

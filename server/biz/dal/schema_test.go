@@ -566,15 +566,23 @@ func TestAll44TablesCRUDAndConstraints(t *testing.T) {
 		CreatedAt: now, UpdatedAt: now,
 	}))
 
-	// 4. inbox_items (including soul_edit added in migration 00005)
+	// 4. inbox_items (cmd, soul_edit, bot_offer, and unified states)
 	must("inbox_items", q.InboxItem.WithContext(ctx).Create(
 		&model.InboxItem{
 			ID: inbID, Kind: "cmd", BotID: botID, SessionID: &sessID, RunID: &runID,
 			Title: "Approve command", PayloadJSON: `{"cmd":"go test"}`, CreatedAt: now,
 		},
 		&model.InboxItem{
-			ID: constants.MustNewPrefixedID(constants.PrefixInboxItem), Kind: "soul_edit", BotID: botID, SessionID: &sessID, RunID: &runID,
+			ID: constants.MustNewPrefixedID(constants.PrefixInboxItem), Kind: "soul_edit", State: "cancelled", BotID: botID, SessionID: &sessID, RunID: &runID,
 			Title: "Approve SOUL.md edit", PayloadJSON: `{"bot_id":"` + botID + `"}`, CreatedAt: now,
+		},
+		&model.InboxItem{
+			ID: constants.MustNewPrefixedID("offer_"), Kind: "bot_offer", State: "approved", BotID: botID, SessionID: &sessID, RunID: &runID,
+			Title: "Create Bot QA", PayloadJSON: `{"offer_id":"offer_1"}`, CreatedAt: now,
+		},
+		&model.InboxItem{
+			ID: constants.MustNewPrefixedID(constants.PrefixInboxItem), Kind: "choice", State: "superseded", BotID: botID, SessionID: &sessID, RunID: &runID,
+			Title: "Superseded ask", PayloadJSON: `{"question":"which?"}`, CreatedAt: now,
 		},
 	))
 

@@ -436,8 +436,8 @@ func TestInternalAskMultiSelectShortWaitSkipsSlotChurnAndCancelOnTimeout(t *test
 		t.Fatalf("expected work item to transition back to in_progress after cancel_on_timeout, got %d (%s)", closedWIResp.StatusCode, string(closedWIBody))
 	}
 	inbResp, inbBody := doReq(t, http.MethodGet, pubBase+"/v1/inbox/"+cancelOut.InboxItemID, "admin-tok", nil, nil)
-	if inbResp.StatusCode != http.StatusOK || !strings.Contains(string(inbBody), `"state":"ignored"`) {
-		t.Fatalf("expected inbox card to be ignored after cancel_on_timeout, got %d (%s)", inbResp.StatusCode, string(inbBody))
+	if inbResp.StatusCode != http.StatusOK || !strings.Contains(string(inbBody), `"state":"cancelled"`) {
+		t.Fatalf("expected inbox card to be cancelled after cancel_on_timeout, got %d (%s)", inbResp.StatusCode, string(inbBody))
 	}
 }
 

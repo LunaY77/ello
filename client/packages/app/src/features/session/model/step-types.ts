@@ -219,12 +219,13 @@ export interface SideChatMergedStep {
   turnCount: number;
 }
 
-/** 持久化在 `.v4.jsonl` 中的对话内 Bot 创建提议卡片步骤（聚合同一 `offer_id` 的最新状态）。 */
+/** 持久化在 `.v4.jsonl` 中的对话内 Bot 创建提议卡片步骤（关联 `inbox_items` 聚合最新状态）。 */
 export interface BotCreateOfferStep {
   kind: 'bot.create_offer';
   key: string;
   turn: false;
   offerId: string;
+  inboxItemId?: string | null;
   proposerBotId: string;
   proposerBotName: string;
   proposal: BotCreateOfferProposal;

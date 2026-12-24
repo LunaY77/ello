@@ -47,11 +47,14 @@ export function resolveChoiceSemanticState(
 
   if (
     effectiveStatus === 'expired' ||
+    effectiveStatus === 'cancelled' ||
     rawOutcome === 'voided' ||
     res?.voided === true ||
     resReason === 'voided' ||
     resStatus === 'voided' ||
-    payloadState === 'voided'
+    resStatus === 'cancelled' ||
+    payloadState === 'voided' ||
+    payloadState === 'cancelled'
   ) {
     return 'voided';
   }
@@ -62,10 +65,12 @@ export function resolveChoiceSemanticState(
     (typeof res?.superseded_by === 'string' && res.superseded_by.trim()) ||
     '';
   if (
+    effectiveStatus === 'superseded' ||
     effectiveStatus === 'ignored' ||
     Boolean(supersededBy) ||
     rawOutcome === 'superseded' ||
     resReason === 'superseded' ||
+    resReason.startsWith('superseded') ||
     resStatus === 'superseded' ||
     payloadState === 'superseded'
   ) {

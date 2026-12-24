@@ -14,9 +14,10 @@ import {
   renderWithProviders,
 } from '@/testing/RenderWithProviders';
 
-describe('NewBotDialog v2.1', () => {
+describe('NewBotDialog', () => {
   beforeEach(() => {
     getPrefsActions().setLocale('zh-CN');
+    getOverlaysActions().closeOverlays();
     getOverlaysActions().openDialog('new-bot');
   });
 
@@ -117,11 +118,88 @@ describe('NewBotDialog v2.1', () => {
     await waitFor(() => {
       expect(backend.bots.some((b) => b.name === '发布守门员')).toBe(true);
     });
+    // Offer submission MUST route through atomic resolveBotOffer with override_proposal and NEVER call POST /v1/bots directly.
+    expect(
+      backend.requests.some(
+        (r) => r.method === 'POST' && r.path === '/v1/bots',
+      ),
+    ).toBe(false);
+    expect(
+      backend.requests.some(
+        (r) =>
+          r.method === 'POST' &&
+          r.path === `/v1/sessions/${session.id}/bot-offers/offer_rel_01`,
+      ),
+    ).toBe(true);
     expect(onAccepted).toHaveBeenCalledTimes(1);
     const created = backend.bots.find((b) => b.name === '发布守门员');
     expect(created?.default_effort).toBe('max');
     expect(getOverlaysState().dialog).toBeNull();
     expect(getOverlaysState().newBotOfferDraft).toBeNull();
+  });
+
+  it('rejects cancelled offer submission via atomic resolveBotOffer 409 without creating a Bot', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const session = backend.addSession({
+      id: 'sess-offer-cancelled',
+      title: 'lead',
+    });
+    backend.inbox.push({
+      id: 'offer_cancelled_dialog',
+      kind: 'bot_offer',
+      state: 'cancelled',
+      outcome: 'dismissed',
+      bot_id: 'bot_lead',
+      session_id: session.id,
+      run_id: null,
+      title: 'Create Bot',
+      summary: 'Cancelled offer',
+      payload: {},
+      resolution: { status: 'cancelled' },
+      created_at: backend.stamp(),
+      resolved_at: backend.stamp(),
+      expires_at: null,
+      revision: 2,
+    });
+
+    getOverlaysActions().openNewBotDialogFromOffer({
+      sessionId: session.id,
+      offerId: 'offer_cancelled_dialog',
+      expectedRevision: 1,
+      proposerBotId: 'bot_lead',
+      proposerBotName: 'lead',
+      proposal: {
+        name: '被取消的机器人',
+        role: '不应被创建',
+        avatar_ref: 'preset:shiba',
+        initial_soul: '不应落盘。',
+        default_harness_id: 'claude',
+      },
+    });
+
+    renderWithProviders(<NewBotDialog />, { shell: createTestShell(backend) });
+
+    const dialog = await screen.findByRole('dialog');
+    const botsBefore = backend.bots.length;
+    await user.click(within(dialog).getByRole('button', { name: /创建 Bot/ }));
+
+    await waitFor(() => {
+      expect(
+        backend.requests.some(
+          (r) =>
+            r.method === 'POST' &&
+            r.path ===
+              `/v1/sessions/${session.id}/bot-offers/offer_cancelled_dialog`,
+        ),
+      ).toBe(true);
+    });
+    expect(
+      backend.requests.some(
+        (r) => r.method === 'POST' && r.path === '/v1/bots',
+      ),
+    ).toBe(false);
+    expect(backend.bots).toHaveLength(botsBefore);
   });
 
   it('validates duplicate names against paused bots and avoids duplicate H1 heading in SOUL.md', async () => {
@@ -189,7 +267,7 @@ describe('NewBotDialog v2.1', () => {
     expect(initialSrc).toBeTruthy();
 
     const nameInput = within(dialog).getByLabelText('名称');
-    await user.type(nameInput, '123');
+    await user.type(nameInput, '{ArrowRight}123');
     expect(nameInput).toHaveValue('reviewer123');
     expect(dialog.querySelector('img')?.getAttribute('src')).toBe(initialSrc);
 

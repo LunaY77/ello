@@ -3839,28 +3839,344 @@ export class FakeBackend {
       const offerId = decodeURIComponent(subId);
       const body = (req.body ?? {}) as {
         action?: string;
-        status?: 'pending' | 'created' | 'dismissed';
+        status?: string;
         created_bot_id?: string | null;
         created_bot_name?: string | null;
         created_bot_avatar_ref?: string | null;
+        expected_revision?: number | null;
+        expected_args_hash?: string | null;
+        override_proposal?: {
+          name?: string;
+          role?: string;
+          avatar_ref?: string | null;
+          initial_soul?: string;
+          default_harness_id?: Bot['default_harness_id'];
+          default_model?: string | null;
+          default_effort?: Bot['default_effort'];
+          default_fast?: boolean;
+          default_permission_mode?: Bot['default_permission_mode'];
+          project_ids?: string[];
+          connector_ids?: string[];
+        } | null;
+        name?: string;
+        role?: string;
+        avatar_ref?: string | null;
+        initial_soul?: string;
+        default_harness_id?: Bot['default_harness_id'];
+        default_model?: string | null;
+        default_effort?: Bot['default_effort'];
+        default_fast?: boolean;
+        default_permission_mode?: Bot['default_permission_mode'];
+        project_ids?: string[];
+        connector_ids?: string[];
       };
-      // 对齐旧版 dev 控制面严格绑定行为：未传 status 且传入 action 时零副作用返回 422。
-      if (body.action !== undefined && !body.status) {
-        return jsonErr(422, 'VALIDATION_ERROR', 'json: unknown field "action"');
+
+      const inboxItem = this.inbox.find((i) => i.id === offerId) ?? null;
+      if (inboxItem && inboxItem.state !== 'pending') {
+        return jsonErr(409, 'CONFLICT', 'Bot offer has already been resolved.');
       }
-      const status = body.status ?? 'pending';
+      if (
+        inboxItem &&
+        body.expected_revision != null &&
+        body.expected_revision !== inboxItem.revision
+      ) {
+        return jsonErr(
+          409,
+          'REVISION_CONFLICT',
+          'Bot offer revision mismatch.',
+        );
+      }
+      if (
+        inboxItem &&
+        body.expected_args_hash &&
+        inboxItem.args_hash &&
+        body.expected_args_hash !== inboxItem.args_hash
+      ) {
+        return jsonErr(
+          409,
+          'EXPECTED_ARGS_HASH_MISMATCH',
+          'args_hash mismatch.',
+        );
+      }
+      if (!inboxItem) {
+        const existingResolved = this.recordsOf(sid)
+          .filter(
+            (r): r is Extract<RecordLine, { kind: 'system.notice' }> =>
+              r.kind === 'system.notice' &&
+              r.data.code === 'bot.create_offer.resolved' &&
+              r.data.metadata?.offer_id === offerId,
+          )
+          .at(-1);
+        const existingStatus = existingResolved?.data.metadata?.status;
+        if (existingStatus && existingStatus !== 'pending') {
+          return jsonErr(
+            409,
+            'CONFLICT',
+            'Bot offer has already been resolved.',
+          );
+        }
+      }
+
+      const rawAction = (body.action ?? '').trim().toLowerCase();
+      const rawStatus = (body.status ?? '').trim().toLowerCase();
+      if (rawStatus === 'pending' || rawAction === 'reopen') {
+        return jsonErr(
+          409,
+          'CONFLICT',
+          'Bot offers cannot transition back to pending.',
+        );
+      }
+
+      const isAccept =
+        rawAction === 'accept' ||
+        rawAction === 'approve' ||
+        rawStatus === 'created' ||
+        rawStatus === 'accepted' ||
+        rawStatus === 'approved';
+      const isRejectOrDismiss =
+        rawAction === 'reject' ||
+        rawAction === 'dismiss' ||
+        rawStatus === 'rejected' ||
+        rawStatus === 'dismissed';
+      if (!isAccept && !isRejectOrDismiss) {
+        return jsonErr(
+          422,
+          'VALIDATION_ERROR',
+          'Either a valid action or terminal status is required.',
+        );
+      }
+
       const resolvedAt = this.stamp();
+      let finalStatus: 'accepted' | 'rejected' | 'dismissed';
+      let createdBotId: string | null = body.created_bot_id ?? null;
+      let createdBotName: string | null = body.created_bot_name ?? null;
+      let createdBotAvatarRef: string | null =
+        body.created_bot_avatar_ref ?? null;
+
+      if (isAccept) {
+        finalStatus = 'accepted';
+        if (!createdBotId) {
+          const offerRec = this.recordsOf(sid)
+            .filter(
+              (r): r is Extract<RecordLine, { kind: 'system.notice' }> =>
+                r.kind === 'system.notice' &&
+                r.data.code === 'bot.create_offer' &&
+                r.data.metadata?.offer_id === offerId,
+            )
+            .at(-1);
+          const rawProposal =
+            offerRec?.data.metadata?.proposal ?? inboxItem?.payload.proposal;
+          const baseProposal =
+            rawProposal && typeof rawProposal === 'object'
+              ? (rawProposal as Record<string, unknown>)
+              : {};
+          const ov = body.override_proposal ?? {};
+          const mergedName = (
+            body.name ??
+            ov.name ??
+            (typeof baseProposal.name === 'string' ? baseProposal.name : '')
+          ).trim();
+          if (!mergedName) {
+            return jsonErr(422, 'VALIDATION_ERROR', 'Bot name is required.');
+          }
+          const dupKey = mergedName.toLowerCase();
+          if (
+            this.bots.some(
+              (b) => !b.archived_at && b.name.toLowerCase() === dupKey,
+            )
+          ) {
+            return jsonErr(
+              409,
+              'BOT_NAME_CONFLICT',
+              `Bot ${mergedName} already exists.`,
+            );
+          }
+          const mergedRole =
+            (
+              body.role ??
+              ov.role ??
+              (typeof baseProposal.role === 'string' ? baseProposal.role : '')
+            ).trim() || mergedName;
+          const mergedAvatar =
+            body.avatar_ref !== undefined
+              ? body.avatar_ref
+              : ov.avatar_ref !== undefined
+                ? ov.avatar_ref
+                : typeof baseProposal.avatar_ref === 'string'
+                  ? baseProposal.avatar_ref
+                  : null;
+          const rawSoul =
+            body.initial_soul ??
+            ov.initial_soul ??
+            (typeof baseProposal.initial_soul === 'string'
+              ? baseProposal.initial_soul
+              : '');
+          const trimmedSoul = rawSoul.trim();
+          const mergedSoul = !trimmedSoul
+            ? `# ${mergedName}\n\n`
+            : /^#\s+/.test(trimmedSoul)
+              ? `${trimmedSoul}\n`
+              : `# ${mergedName}\n\n${trimmedSoul}\n`;
+          const rawHarness =
+            body.default_harness_id ??
+            ov.default_harness_id ??
+            baseProposal.default_harness_id;
+          const mergedHarness: Bot['default_harness_id'] =
+            rawHarness === 'native' ||
+            rawHarness === 'claude' ||
+            rawHarness === 'codex' ||
+            rawHarness === 'agy'
+              ? rawHarness
+              : 'native';
+          const mergedModel =
+            body.default_model !== undefined
+              ? body.default_model
+              : ov.default_model !== undefined
+                ? ov.default_model
+                : typeof baseProposal.default_model === 'string'
+                  ? baseProposal.default_model
+                  : null;
+          const mergedEffort =
+            body.default_effort ??
+            ov.default_effort ??
+            (typeof baseProposal.default_effort === 'string'
+              ? baseProposal.default_effort
+              : 'medium');
+          const mergedFast =
+            body.default_fast ??
+            ov.default_fast ??
+            (typeof baseProposal.default_fast === 'boolean'
+              ? baseProposal.default_fast
+              : false);
+          const rawPerm =
+            body.default_permission_mode ??
+            ov.default_permission_mode ??
+            baseProposal.default_permission_mode;
+          const mergedPerm: Bot['default_permission_mode'] =
+            rawPerm === 'inherit' ||
+            rawPerm === 'ask' ||
+            rawPerm === 'accept_edits' ||
+            rawPerm === 'smart_auto' ||
+            rawPerm === 'full_access'
+              ? rawPerm
+              : 'accept_edits';
+          const mergedProjects =
+            body.project_ids ??
+            ov.project_ids ??
+            (Array.isArray(baseProposal.project_ids)
+              ? (baseProposal.project_ids as string[])
+              : []);
+          const newBotId = `bot_offer_${this.bots.length + 1}`;
+          const homeSessionId = `home-${newBotId}`;
+          const createdBot: Bot = {
+            id: newBotId,
+            name: mergedName,
+            role: mergedRole,
+            icon: 'spark',
+            color: 'indigo',
+            avatar_ref: mergedAvatar,
+            default_harness_id: mergedHarness,
+            default_model: mergedModel,
+            default_effort: mergedEffort,
+            default_fast: mergedFast,
+            default_permission_mode: mergedPerm,
+            computer_target: 'local',
+            who_can_ask: 'owner_only',
+            allowed_skills: [],
+            enabled: true,
+            muted: false,
+            paused: false,
+            archived_at: null,
+            home_session_id: homeSessionId,
+            project_ids: mergedProjects,
+            folder_id: null,
+            folder_position: 0,
+            projects: mergedProjects.map((pid) => ({
+              bot_id: newBotId,
+              project_id: pid,
+              access_role: 'member' as const,
+              created_at: resolvedAt,
+            })),
+            soul_revision: hashShort(mergedSoul),
+            patrol_config: {
+              enabled: false,
+              every_sec: 14_400,
+              precheck_cmd: null,
+            },
+            mem_tidy_config: {
+              enabled: true,
+              cron: '0 3 * * *',
+              stale_days: 30,
+            },
+            notify_prefs: { ask: true, done: true, fail: true },
+            runtime_summary: {
+              active_run_count: 0,
+              pending_inbox_count: 0,
+              unread_session_count: 0,
+              session_count: 1,
+              last_active_at: resolvedAt,
+              next_scheduled_at: null,
+            },
+            revision: 1,
+            created_at: resolvedAt,
+            updated_at: resolvedAt,
+          };
+          this.bots.push(createdBot);
+          this.souls[newBotId] = mergedSoul;
+          this.memoryIndices[newBotId] = '# Memory\n';
+          this.memoryTopics[newBotId] = [];
+          this.addSession({
+            id: homeSessionId,
+            bot_id: newBotId,
+            bot_name: mergedName,
+            session_kind: 'home',
+            title: mergedName,
+          });
+          this.#emitChange('bot', newBotId, 'created', 1);
+          createdBotId = createdBot.id;
+          createdBotName = createdBot.name;
+          createdBotAvatarRef = createdBot.avatar_ref ?? null;
+        }
+      } else {
+        finalStatus =
+          rawAction === 'reject' || rawStatus === 'rejected'
+            ? 'rejected'
+            : 'dismissed';
+      }
+
+      let nextRevision = 2;
+      if (inboxItem) {
+        inboxItem.state = isAccept ? 'approved' : 'rejected';
+        inboxItem.outcome = isAccept
+          ? 'approved'
+          : finalStatus === 'dismissed'
+            ? 'dismissed'
+            : 'denied';
+        inboxItem.resolution = {
+          kind: 'bot_offer',
+          status: finalStatus,
+          created_bot_id: createdBotId,
+          created_bot_name: createdBotName,
+          created_bot_avatar_ref: createdBotAvatarRef,
+        };
+        inboxItem.resolved_at = resolvedAt;
+        inboxItem.revision += 1;
+        nextRevision = inboxItem.revision;
+        this.#emitChange('inbox', inboxItem.id, 'updated', inboxItem.revision);
+      }
+
       const seq = this.appendRecord(sid, {
         kind: 'system.notice',
         data: {
           code: 'bot.create_offer.resolved',
-          text: `Bot offer ${offerId} updated to ${status}.`,
+          text: `Bot offer ${offerId} updated to ${finalStatus}.`,
           metadata: {
             offer_id: offerId,
-            status,
-            created_bot_id: body.created_bot_id ?? null,
-            created_bot_name: body.created_bot_name ?? null,
-            created_bot_avatar_ref: body.created_bot_avatar_ref ?? null,
+            inbox_item_id: offerId,
+            status: finalStatus,
+            created_bot_id: createdBotId,
+            created_bot_name: createdBotName,
+            created_bot_avatar_ref: createdBotAvatarRef,
             resolved_at: resolvedAt,
           },
         },
@@ -3869,20 +4185,23 @@ export class FakeBackend {
       this.emitSessionEvent(sid, 'system.notice', {
         code: 'bot.create_offer.resolved',
         offer_id: offerId,
-        status,
-        created_bot_id: body.created_bot_id ?? null,
+        inbox_item_id: offerId,
+        status: finalStatus,
+        created_bot_id: createdBotId,
         node_id: nodeId,
         seq,
       });
       return jsonOk({
         offer_id: offerId,
+        inbox_item_id: offerId,
         session_id: sid,
         node_id: nodeId,
         seq,
-        status,
-        created_bot_id: body.created_bot_id ?? null,
-        created_bot_name: body.created_bot_name ?? null,
-        created_bot_avatar_ref: body.created_bot_avatar_ref ?? null,
+        status: finalStatus,
+        created_bot_id: createdBotId,
+        created_bot_name: createdBotName,
+        created_bot_avatar_ref: createdBotAvatarRef,
+        revision: nextRevision,
         resolved_at: resolvedAt,
       });
     }
@@ -4084,6 +4403,17 @@ export class FakeBackend {
       ) {
         return jsonErr(409, 'A0010', 'Inbox revision conflict');
       }
+      if (
+        item.args_hash &&
+        body.expected_args_hash &&
+        body.expected_args_hash !== item.args_hash
+      ) {
+        return jsonErr(
+          409,
+          'EXPECTED_ARGS_HASH_MISMATCH',
+          'expected_args_hash mismatch',
+        );
+      }
       const isHighRisk =
         body.kind === 'cmd' ||
         body.kind === 'browser_write' ||
@@ -4098,13 +4428,6 @@ export class FakeBackend {
             400,
             'EXPECTED_ARGS_HASH_REQUIRED',
             'expected_args_hash is required for high-risk approvals',
-          );
-        }
-        if (body.expected_args_hash !== item.args_hash) {
-          return jsonErr(
-            409,
-            'EXPECTED_ARGS_HASH_MISMATCH',
-            'expected_args_hash mismatch',
           );
         }
       }

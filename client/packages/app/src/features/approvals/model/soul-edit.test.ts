@@ -113,11 +113,17 @@ describe('soul-edit pure helpers', () => {
     });
   });
 
-  it('normalizes status transitions from system.notice metadata and inbox resolutions', () => {
+  it('normalizes status transitions from system.notice metadata and inbox resolutions without falling back cancelled/ignored/unknown to pending', () => {
     expect(parseSoulProposalStatus('pending')).toBe('pending');
     expect(parseSoulProposalStatus('resolved', 'allow')).toBe('approved');
     expect(parseSoulProposalStatus('rejected', 'deny')).toBe('rejected');
     expect(parseSoulProposalStatus('approved')).toBe('approved');
+    expect(parseSoulProposalStatus('cancelled')).toBe('cancelled');
+    expect(parseSoulProposalStatus('ignored')).toBe('ignored');
+    expect(parseSoulProposalStatus('expired')).toBe('expired');
+    expect(parseSoulProposalStatus('superseded')).toBe('superseded');
+    expect(parseSoulProposalStatus('unexpected_terminal')).toBe('ignored');
+    expect(parseSoulProposalStatus('unexpected_terminal')).not.toBe('pending');
 
     const fromNotice = extractSoulEditProposalFromNotice(
       {

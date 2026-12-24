@@ -71,11 +71,34 @@ func (h *Handler) InternalProposeBotSoulEdit(ctx context.Context, c *app.Request
 		WriteDomainError(c, errno.ValidationError.WithMessage("proposed_content must not be empty."))
 		return
 	}
+	if fields.Has("expected_revision") && (fields.IsNull("expected_revision") || strings.TrimSpace(req.GetExpectedRevision()) == "") {
+		WriteDomainError(c, errno.ValidationError.WithMessage("expected_revision must not be empty when provided."))
+		return
+	}
 
 	doc, botName, err := h.readCallerSoul(ctx, scope.BotID)
 	if err != nil {
 		WriteDomainError(c, err)
 		return
+	}
+	baseSHA := doc.SHA256
+	if baseSHA == "" {
+		baseSHA = botmemory.ComputeSHA256([]byte(doc.Content))
+	}
+	if req.ExpectedRevision != nil {
+		wantRev := strings.TrimSpace(*req.ExpectedRevision)
+		if !strings.EqualFold(wantRev, doc.Revision) &&
+			!strings.EqualFold(wantRev, doc.ETag) &&
+			!strings.EqualFold(wantRev, baseSHA) {
+			WriteDomainError(c, errno.RevisionConflict.WithMessage(
+				fmt.Sprintf("SOUL.md revision mismatch: expected %q, current revision %q (sha256 %q).", wantRev, doc.Revision, baseSHA),
+			).WithDetails(map[string]string{
+				"expected_revision": wantRev,
+				"current_revision":  doc.Revision,
+				"current_sha256":    baseSHA,
+			}))
+			return
+		}
 	}
 	proposedContent := req.GetProposedContent()
 	if proposedContent == doc.Content {
@@ -83,10 +106,6 @@ func (h *Handler) InternalProposeBotSoulEdit(ctx context.Context, c *app.Request
 		return
 	}
 
-	baseSHA := doc.SHA256
-	if baseSHA == "" {
-		baseSHA = botmemory.ComputeSHA256([]byte(doc.Content))
-	}
 	proposedSHA := botmemory.ComputeSHA256([]byte(proposedContent))
 	unifiedDiff, addedLines, removedLines := botmemory.BuildUnifiedDiffWithStats(
 		"SOUL.md (current)",
@@ -104,6 +123,7 @@ func (h *Handler) InternalProposeBotSoulEdit(ctx context.Context, c *app.Request
 	payloadRaw, err := botinbox.MarshalCanonicalJSON(botinbox.SoulEditPayload{
 		BotID:           scope.BotID,
 		BotName:         botName,
+		BaseRevision:    doc.Revision,
 		BaseSHA256:      baseSHA,
 		ProposedSHA256:  proposedSHA,
 		OldContent:      doc.Content,
@@ -151,12 +171,14 @@ func (h *Handler) InternalProposeBotSoulEdit(ctx context.Context, c *app.Request
 			}, nonEmptyPtr(scope.RunID))
 	}
 
+	baseRev := doc.Revision
 	resp := &bridgemodel.InternalProposeBotSoulEditResponse{
 		Ok:             true,
 		InboxItemId:    item.ID,
 		Status:         "pending",
 		BotId:          scope.BotID,
 		BotName:        botName,
+		BaseRevision:   &baseRev,
 		BaseSha256:     baseSHA,
 		ProposedSha256: proposedSHA,
 		UnifiedDiff:    unifiedDiff,
@@ -282,4 +304,37 @@ func applySoulResolutionToResponse(resp *bridgemodel.InternalProposeBotSoulEditR
 	default:
 		resp.Status = string(res.Item.State)
 	}
+}
+
+// InternalCancelBotSoulEdit handles POST /internal/v1/bots/soul/proposals/:inbox_item_id/cancel.
+func (h *Handler) InternalCancelBotSoulEdit(ctx context.Context, c *app.RequestContext) {
+	scope, ok := requireCallerScope(ctx, c)
+	if !ok {
+		return
+	}
+	if h == nil || h.inbox == nil {
+		WriteInternalError(c, http.StatusServiceUnavailable, "INBOX_UNAVAILABLE", "Inbox service is not configured on internal bridge.", true, nil)
+		return
+	}
+	var req bridgemodel.InternalCancelBotSoulEditRequest
+	if _, err := pack.BindOptional(c, &req); err != nil {
+		WriteDomainError(c, err)
+		return
+	}
+	cancelRes, resolutionRes, err := h.inbox.CancelSoulEdit(ctx, req.GetInboxItemId(), scope.BotID, req.Reason)
+	if err != nil {
+		WriteDomainError(c, err)
+		return
+	}
+	if h.waiters != nil && resolutionRes != nil {
+		h.waiters.Notify(cancelRes.InboxItemID, resolutionRes)
+	}
+	pack.OK(c, &bridgemodel.InternalCancelBotSoulEditResponse{
+		Ok:          true,
+		InboxItemId: cancelRes.InboxItemID,
+		State:       string(cancelRes.State),
+		BotId:       cancelRes.BotID,
+		Reason:      cancelRes.Reason,
+		ResolvedAt:  cancelRes.ResolvedAt,
+	})
 }

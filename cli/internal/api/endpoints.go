@@ -303,6 +303,7 @@ type BotOfferProposalExact struct {
 // BotOfferExactResponse decodes POST /internal/v1/bots/offer responses.
 type BotOfferExactResponse struct {
 	OfferId         string                 `json:"offer_id"`
+	InboxItemId     string                 `json:"inbox_item_id,omitempty"`
 	SessionId       string                 `json:"session_id"`
 	NodeId          string                 `json:"node_id"`
 	Seq             int64                  `json:"seq"`
@@ -317,6 +318,7 @@ type BotOfferExactResponse struct {
 // BotOfferStatusExactResponse decodes GET/POST /internal/v1/bots/offers* responses.
 type BotOfferStatusExactResponse struct {
 	OfferId         string                 `json:"offer_id"`
+	InboxItemId     string                 `json:"inbox_item_id,omitempty"`
 	SessionId       string                 `json:"session_id"`
 	ProposerBotId   string                 `json:"proposer_bot_id"`
 	ProposerBotName string                 `json:"proposer_bot_name"`
@@ -410,10 +412,11 @@ func (c *Client) CancelBotOfferExact(ctx context.Context, offerID, reason string
 
 // InternalProposeSoulPayload carries a SOUL.md edit proposal for POST /internal/v1/bots/soul/propose.
 type InternalProposeSoulPayload struct {
-	ProposedContent string   `json:"proposed_content"`
-	Reason          string   `json:"reason,omitempty"`
-	Wait            bool     `json:"wait"`
-	TimeoutSeconds  *float64 `json:"timeout_seconds,omitempty"`
+	ProposedContent  string   `json:"proposed_content"`
+	Reason           string   `json:"reason,omitempty"`
+	Wait             bool     `json:"wait"`
+	TimeoutSeconds   *float64 `json:"timeout_seconds,omitempty"`
+	ExpectedRevision string   `json:"expected_revision,omitempty"`
 }
 
 // InternalGetBotSoulRaw calls GET /internal/v1/bots/soul.

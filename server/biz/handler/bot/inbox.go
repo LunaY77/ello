@@ -11,6 +11,7 @@ import (
 	botmodel "github.com/LunaY77/ello/server/biz/model/public/bot"
 	"github.com/LunaY77/ello/server/biz/pack"
 	"github.com/LunaY77/ello/server/biz/service/bot/inbox"
+	sessionsvc "github.com/LunaY77/ello/server/biz/service/session"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -106,19 +107,53 @@ func (h *Handler) ResolveInboxItem(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	if kind == inbox.KindSoulEdit {
-		res, rErr := h.inbox.ResolveSoulEdit(ctx, itemID, in, func(applyCtx context.Context, payload inbox.SoulEditPayload, force bool) (string, error) {
-			if h.memory == nil {
-				return "", errno.ServiceUnavailable.WithMessage("Memory service is not configured for SOUL.md updates.")
-			}
-			doc, wErr := h.memory.WriteSoulBySHA256(applyCtx, payload.BotID, payload.ProposedContent, payload.BaseSHA256, force)
-			if wErr != nil {
-				return "", wErr
-			}
-			return doc.SHA256, nil
-		})
+		var applier inbox.SoulEditTxApplier
+		if h.memory != nil {
+			applier = h.memory
+		}
+		res, rErr := h.inbox.ResolveSoulEdit(ctx, itemID, in, applier)
 		if rErr != nil {
 			pack.Error(c, rErr)
 			return
+		}
+		resumedVia := "none"
+		if h.waiters != nil && h.waiters.Notify(itemID, res) {
+			resumedVia = "inline"
+		}
+		pack.OK(c, inbox.ResolveView{
+			ResolutionResult: *res,
+			ResumedVia:       resumedVia,
+		})
+		return
+	}
+	if kind == inbox.KindBotOffer && h.botOffers != nil {
+		dec, _ := in.Decision.(inbox.BotOfferResolutionDecision)
+		act := strings.TrimSpace(dec.Action)
+		if act == "" {
+			act = strings.TrimSpace(dec.Decision)
+		}
+		if _, rErr := h.botOffers.ResolveBotOfferByID(ctx, itemID, sessionsvc.ResolveBotOfferRequest{
+			Action:           act,
+			ExpectedRevision: in.ExpectedRevision,
+			ExpectedArgsHash: in.ExpectedArgsHash,
+			DecidedVia:       in.DecidedVia,
+		}); rErr != nil {
+			pack.Error(c, rErr)
+			return
+		}
+		updated, gErr := h.inbox.GetItem(ctx, itemID)
+		if gErr != nil {
+			pack.Error(c, gErr)
+			return
+		}
+		outcome := inbox.OutcomeDenied
+		if updated.Outcome != nil {
+			outcome = *updated.Outcome
+		}
+		res := &inbox.ResolutionResult{
+			Item:       *updated,
+			Outcome:    outcome,
+			Resolution: updated.Resolution,
 		}
 		resumedVia := "none"
 		if h.waiters != nil && h.waiters.Notify(itemID, res) {
@@ -285,6 +320,16 @@ func buildKindSpecificDecision(kind inbox.Kind, req *botmodel.ResolveInboxItemRe
 			Decision: req.GetDecision(),
 			Action:   req.GetAction(),
 			Force:    req.GetForce(),
+			Note:     req.Note,
+		}, nil
+	case inbox.KindBotOffer:
+		if err := rejectDisallowedFields(fields, "decision", "action"); err != nil {
+			return nil, err
+		}
+		return inbox.BotOfferResolutionDecision{
+			Kind:     string(kind),
+			Decision: req.GetDecision(),
+			Action:   req.GetAction(),
 			Note:     req.Note,
 		}, nil
 	default:

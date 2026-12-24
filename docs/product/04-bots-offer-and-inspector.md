@@ -39,9 +39,9 @@
 1. **对话流内联建 Bot 提案卡（`BotCreateOfferCard`）**：
    - Agent 调用 `ello bot create --offer` 后，在当前对话流原位插入 `pending` 态提案卡：完整摊开头像、提议名称、职责、引擎/模型、推理深度、权限档位、绑定项目、**显式列出的待授权外部连接器芯片（`connector_ids`，绝不静默授权）**及可展开预览的 `SOUL.md`。
    - **三种人类拍板动作**：
-     - **一键「创建」**（无重名时）：调用服务端原子接口一次完成建 Bot + 绑项目 + 授连接器 + 写 `created` 终态，卡片原地收拢为单行回执并附「打开会话 ↗」；若发起会话此时空闲，服务端自动唤醒发起方继续后续编排。
-     - **「编辑…」或重名冲突时的「重命名并创建…」**：携带全套提案预填打开 `NewBotDialog`（底部注明提议来源 Bot），重名时自动聚焦并全选名称输入框，提交后原提案卡同步转为 `created`。
-     - **「暂不创建」**：流转为 `dismissed` 并支持点击「撤销」恢复回 `pending`。
+     - **一键「创建」**（无重名时）：携带 `expected_revision` / `expected_args_hash` 调用服务端原子接口，在同一 SQLite `WriteTx` 内以 `WHERE id = ? AND state = 'pending' AND revision = ?` 抢占 `inbox_items` 并完成建 Bot + 绑项目 + 授连接器 + 落盘终态，卡片原地收拢为单行回执并附「打开会话 ↗」；若发起会话此时空闲，服务端自动唤醒发起方继续后续编排。
+     - **「编辑…」或重名冲突时的「重命名并创建…」**：携带全套提案与 `offer_id` / `expected_revision` 打开 `NewBotDialog`（底部注明提议来源 Bot），重名时自动聚焦并全选名称输入框，提交时同样经 `POST /v1/sessions/:sid/bot-offers/:offer_id` 携带 `override_proposal` 走统一原子校验与创建路径（绝不绕过 Offer 校验直接调 `POST /v1/bots`）。
+     - **「忽略」或 Agent 侧 `ello bot offer cancel`**：经 `WriteTx` CAS 落盘终态（`dismissed` / `rejected` / `cancelled`）并通过 `change_events` Global SSE 实时推送至前端，卡片即时切换为不可操作只读条；对任意已终态 Offer 再次发起创建或编辑创建一律返回 `HTTP 409 CONFLICT`。
 2. **单 Bot 三页签总览（`/b/:botId` · `LiveBotOverviewPage` / `BotOverviewPage`）**：
    - 承接外层 `[data-bot-floor]` 环境底色微光，顶部呈现 `60px` 大号头像、纯 Bot 名、职责与 **`会话 | 任务 | 配置`** 三切页（支持键盘左右方向键切换，`key={botId}` 彻底隔离跨 Bot 状态）：
      - **`会话`（`BotOverviewChatsTab`）**：上方展示主对话大卡与活跃会话缩略卡，下方提供检索框、来源筛选与按日期分组的安静会话列表（首屏 6 条，点击「更早的 N 个」按 20 条增量展开），支持新建、重命名、归档、删除及「放到旁边」并排打开。
@@ -72,11 +72,11 @@ stateDiagram-v2
         paused --> deleted: DELETE /v1/bots/:bot_id (释放唯一 name_key 并清理工作台缓存)
     }
 
-    state "BotCreateOffer 提案状态机" as OfferLifecycle {
-        [*] --> offer_pending: Agent 调用 POST /internal/v1/bots/offer (校验项目与连接器存在)
-        offer_pending --> offer_created: 人类点击创建或改名创建 (服务端单事务建 Bot + 授连接器, 终态不可回退)
-        offer_pending --> offer_dismissed: 人类点击暂不创建
-        offer_dismissed --> offer_pending: 人类点击撤销拒绝
+    state "BotCreateOffer 提案状态机 (inbox_items kind='bot_offer')" as OfferLifecycle {
+        [*] --> offer_pending: Agent 调用 POST /internal/v1/bots/offer (WriteTx 写入 inbox_items + Global SSE)
+        offer_pending --> offer_created: 人类点击创建或编辑创建 (单 WriteTx CAS 抢占 + 建 Bot + 授连接器，终态不可逆)
+        offer_pending --> offer_dismissed: 人类点击忽略或拒绝 (WriteTx CAS 落盘 rejected/dismissed，终态不可逆)
+        offer_pending --> offer_cancelled: Agent 调用 offer cancel (WriteTx CAS 落盘 cancelled + Global SSE，再提交必返 409)
     }
 ```
 
@@ -92,13 +92,13 @@ sequenceDiagram
 
     Agent->>Bridge: POST /internal/v1/bots/offer (name, role, initial_soul, default_harness_id, project_ids, connector_ids)
     Bridge->>Server: 校验名称合法性、验证全部 project_ids 与 connector_ids 真实存在
-    Server->>DB: 向当前会话 .v4.jsonl 追加 bot.create_offer 记录 (state=pending)
-    DB-->>UI: Session/Global SSE 实时渲染内联 BotCreateOfferCard (显式展示待授权连接器)
-    Bridge-->>Agent: 返回 offer_id 与 status="pending"
+    Server->>DB: 单次 WriteTx 写入 inbox_items(id=offer_id, kind="bot_offer", state="pending", revision=1) + change_events Outbox，事务成功后追加 .v4.jsonl 摘要引用
+    DB-->>UI: Global SSE 与 Session SSE 实时渲染内联 BotCreateOfferCard (显式展示待授权连接器)
+    Bridge-->>Agent: 返回 offer_id、inbox_item_id 与 status="pending"
 
-    UI->>Server: POST /v1/sessions/:sid/bot-offers/:offer_id (action="approve", override_proposal?)
-    Server->>DB: 单次幂等 WriteTx：锁校验 offer=pending -> 插入 bots & home session -> 插入 bot_projects & connector_bot_acl -> 追加 bot.create_offer.resolved(created)
-    DB-->>UI: SSE 推送新 Bot 上线 & 提案卡原地收拢为单行已创建回执
+    UI->>Server: POST /v1/sessions/:sid/bot-offers/:offer_id (action="accept", expected_revision?, override_proposal?)
+    Server->>DB: 单次 WriteTx CAS：WHERE id=? AND kind='bot_offer' AND state='pending' AND revision=? -> 同事务插入 bots & home session & bot_projects & connector_bot_acl -> 写入 inbox.updated Outbox；RowsAffected==0 直接返 409
+    DB-->>UI: Global SSE 推送 inbox 与 bot 变更，提案卡原地收拢为单行已创建回执
 
     alt 发起会话当前无活跃 Run (空闲态)
         Server->>Agent: 自动触发会话级 [System Receipt] 唤醒新一轮 Run，注入已创建 Bot ID 与名称继续推进
@@ -171,7 +171,7 @@ erDiagram
 
 1. **名称全局唯一与零 `@` 不变量**：`ValidateBotName` 在服务端、CLI 与前端共享完全一致的 `1..64` 字符规则并拒绝含 `@` 的输入；Bot 删除后立即释放 `name_key`，可立即用同名新建。
 2. **`Home` 主会话单活不变量**：部分唯一索引 `uq_sessions_bot_home (bot_id) WHERE session_kind = 'home' AND archived_at IS NULL` 保证任意存活 Bot 任意时刻有且仅有 1 条活跃 `Home` 主会话。
-3. **`Bot Offer` 终态单向与幂等不变量**：`ResolveBotOffer` 以 `(session_id, offer_id)` 锁定提案状态；一旦进入 `created` 终态即永久锁定，并发双击或重放直接返回已创建 `bot_id` 而不建重复 Bot。
+3. **`Bot Offer` 与 `SOUL Edit` 单一 SQLite `WriteTx` CAS 终态不变量**：`Bot Offer` 以 `inbox_items`（`id = offer_id`、`kind = "bot_offer"`）作为唯一真源，创建、接受（含编辑后创建）、拒绝与取消全部在 `WriteTx` 内通过状态与 `revision` CAS 竞争抢占；一旦进入任意终态（`approved` / `rejected` / `cancelled` / `expired` / `superseded`），任何重复提交或编辑创建均直接返回 `HTTP 409 CONFLICT` 且零副作用。`SOUL Edit` 同样在 `soulMu` + Bot 文件锁保护下单次 `WriteTx` 先校验 `pending`、`expected_revision` 与 `bots.soul_revision`，再落盘 `SOUL.md` 并提交事务（事务失败时逐字节回滚原文件内容），彻底消除先写磁盘后开事务的竞态窗口。
 4. **按 `botId` 串行写入与连接器双路径防竞态不变量**：`useLiveBotConfig` 为每个 `botId` 维护物理隔离的 Revision 通道、`SOUL.md` ETag 通道与 `MEMORY.md` 索引通道，仅在命中 `REVISION_CONFLICT` 时安全重试（绝不重试 `BOT_NAME_CONFLICT`）；GitHub 策略从 `mode = "all"` 切换至 `mode = "allowlist"` 时通过游标分页拉全全部活跃 Bot，防止单页截断导致第 101 个以后 Bot 被静默撤销授权。
 
 ---
@@ -190,12 +190,12 @@ erDiagram
   - GitHub 策略与飞书 ACL：`GET/PUT /v1/connectors/github/policy`、`GET/POST /v1/connectors/:cid/bot-acl`、`PUT/DELETE /v1/connectors/:cid/bot-acl/:bot_id`。
   - `GET /v1/bots/:bot_id/soul` / `PUT /v1/bots/:bot_id/soul`：基于强 `expected_etag` 读写 `$ELLO_HOME/bots/<bot_id>/SOUL.md`。
   - `GET/PUT /v1/bots/:bot_id/memory-index`、`GET /v1/bots/:bot_id/memory`、`GET/PUT/DELETE /v1/bots/:bot_id/memory/:topic`、`POST /v1/bots/:bot_id/memory/tidy`、`GET /v1/projects/:project_id/memory`：双层记忆与项目记忆读写。
-  - `POST /v1/sessions/:sid/bot-offers/:offer_id`：请求 `{ action: "approve" | "dismiss" | "reopen", override_proposal?: CreateBotRequest }`，服务端单事务完成原子创建、连接器授权、提案落盘与发起方空闲唤醒。
+  - `POST /v1/sessions/:sid/bot-offers/:offer_id`：请求 `{ action: "accept" | "approve" | "reject" | "dismiss", expected_revision?, expected_args_hash?, override_proposal? }`，服务端在同一 `WriteTx` 内以 `inbox_items` CAS 原子完成建 Bot、授连接器、落盘终态、发 Global SSE 与发起方空闲唤醒；已取消或已终态直接返回 `409 CONFLICT`。
 
 ### 5.2 Internal Agent Bridge 接口
 
-- **`POST /internal/v1/bots/offer`** / **`GET /internal/v1/bots/offers`** / **`GET /internal/v1/bots/offers/:offer_id`** / **`POST /internal/v1/bots/offers/:offer_id/cancel`**：发起建 Bot 提案卡、分页列出当前会话提案、按 ID 查询状态与创建结果，或取消 `pending` 提案。
-- **`GET /internal/v1/bots/soul`** / **`POST /internal/v1/bots/soul/propose`**：读取当前 Bot 的 `SOUL.md` 正文与摘要，或提交 Unified Diff 人设变更提案卡（`kind="soul_edit"`）等待人类批准后原子落盘。
+- **`POST /internal/v1/bots/offer`** / **`GET /internal/v1/bots/offers`** / **`GET /internal/v1/bots/offers/:offer_id`** / **`POST /internal/v1/bots/offers/:offer_id/cancel`**：在 `inbox_items` 创建建 Bot 提案卡、分页列出当前会话提案、按 ID 查询状态与创建结果，或原子取消 `pending` 提案并推送 Global SSE。
+- **`GET /internal/v1/bots/soul`** / **`POST /internal/v1/bots/soul/propose`** / **`POST /internal/v1/bots/soul/proposals/:inbox_item_id/cancel`**：读取当前 Bot 的 `SOUL.md` 正文与版本号、携带可选 `expected_revision` 提交 Unified Diff 人设变更提案卡（`kind="soul_edit"`），或撤回取消 `pending` 人设提案。
 - **`GET /internal/v1/bots`**：供运行中 Agent 查询团队内可用协作 Bot 清单及职责摘要。
 
 ### 5.3 `ello` CLI 契约
@@ -212,12 +212,13 @@ ello bot create --offer \
   --connector conn_feishu_main \
   --soul '你是团队的专职安全巡检工程师...'
 
-ello bot offer list [--status pending|created|dismissed|cancelled|all] [--limit 50] [--json|--text]
+ello bot offer list [--status pending|created|accepted|rejected|dismissed|cancelled|expired|superseded|all] [--limit 50] [--json|--text]
 ello bot offer status <offer_id> [--json|--text]
 ello bot offer cancel <offer_id> [--reason '已更新职责方案'] [--json|--text]
 
 ello bot soul show [--json|--text]
-ello bot soul propose-edit --content-file ./soul-next.md --reason '补充发布前校验步骤' [--wait] [--timeout 300] [--json|--text]
+ello bot soul propose-edit --content-file ./soul-next.md --reason '补充发布前校验步骤' [--expected-revision 1] [--wait] [--timeout 300] [--json|--text]
+ello bot soul cancel <inbox_item_id> [--reason '改为新方案'] [--json|--text]
 
 # 2. 人类用户在宿主机终端管理 Bot（ello bot delete 仅宿主机公开令牌可用；Agent 运行令牌调用必返 HOST_TOKEN_REQUIRED / 403）
 ello bot list [--folder-id <id>] [--limit 50] [--json|--text]

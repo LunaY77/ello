@@ -57,9 +57,11 @@ func TestControlPlaneCLICommandsAndGuardrails(t *testing.T) {
 		case r.Method == http.MethodPut && r.URL.Path == "/v1/connectors/github/policy":
 			_, _ = w.Write([]byte(`{"mode":"allowlist","allowed_bot_ids":["bot_1"],"connector_id":"conn_gh"}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/internal/v1/bots/soul":
-			_, _ = w.Write([]byte(`{"ok":true,"bot_id":"bot_1","bot_name":"developer","content":"# Dev\n","sha256":"abc123","revision":1}`))
+			_, _ = w.Write([]byte(`{"ok":true,"bot_id":"bot_1","bot_name":"developer","content":"# Dev\n","sha256":"abc123","revision":"1"}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/internal/v1/bots/soul/propose":
-			_, _ = w.Write([]byte(`{"ok":true,"inbox_item_id":"inb_soul_1","status":"approved","approved":true,"bot_id":"bot_1","bot_name":"developer","unified_diff":"--- a\n+++ b\n","added_lines":1,"removed_lines":0}`))
+			_, _ = w.Write([]byte(`{"ok":true,"inbox_item_id":"inb_soul_1","status":"approved","approved":true,"bot_id":"bot_1","bot_name":"developer","base_revision":"1","unified_diff":"--- a\n+++ b\n","added_lines":1,"removed_lines":0}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/internal/v1/bots/soul/proposals/inb_soul_1/cancel":
+			_, _ = w.Write([]byte(`{"ok":true,"inbox_item_id":"inb_soul_1","state":"cancelled","reason":"withdrawn"}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/internal/v1/bots/offers":
 			_, _ = w.Write([]byte(`{"ok":true,"items":[{"offer_id":"off_1","session_id":"sess_1","proposer_bot_id":"bot_1","status":"pending","proposal":{"name":"qa","role":"QA"},"offered_at":"2026-12-21T00:00:00Z"}]}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/internal/v1/bots/offers/off_1/cancel":
@@ -103,9 +105,9 @@ func TestControlPlaneCLICommandsAndGuardrails(t *testing.T) {
 		case r.Method == http.MethodPost && r.URL.Path == "/internal/v1/memory/delete":
 			_, _ = w.Write([]byte(`{"ok":true,"scope":"bot","topic":"notes","deleted":true}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/internal/v1/ask/inb_1/cancel":
-			_, _ = w.Write([]byte(`{"ok":true,"inbox_item_id":"inb_1","state":"ignored","reason":"done"}`))
+			_, _ = w.Write([]byte(`{"ok":true,"inbox_item_id":"inb_1","state":"cancelled","reason":"done"}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/internal/v1/ask":
-			_, _ = w.Write([]byte(`{"items":[{"inbox_item_id":"inb_1","state":"ignored","question":"Q","created_at":"2026-12-21T00:00:00Z"}]}`))
+			_, _ = w.Write([]byte(`{"items":[{"inbox_item_id":"inb_1","state":"cancelled","question":"Q","multi_select":true,"options":["Alpha","Beta"],"option_details":[{"id":"opt_1","label":"Alpha","description":"Fast path","recommended":true},{"id":"opt_2","label":"Beta","description":"Safe path","recommended":false}],"created_at":"2026-12-21T00:00:00Z"}]}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/internal/v1/projects":
 			_, _ = w.Write([]byte(`{"ok":true,"items":[{"id":"proj_internal_1","name":"ello","root_path":"/tmp/ello","access_role":"member"}],"has_more":false}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/internal/v1/worktree":
@@ -159,11 +161,20 @@ func TestControlPlaneCLICommandsAndGuardrails(t *testing.T) {
 	if err := os.WriteFile(soulFile, []byte("# Updated Dev\n"), 0o600); err != nil {
 		t.Fatalf("write soul file: %v", err)
 	}
-	out, stderr, err = runCLI([]string{"bot", "soul", "propose-edit", "--content-file", soulFile, "--reason", "Update soul", "--wait", "--json"}, nil)
+	out, stderr, err = runCLI([]string{"bot", "soul", "propose-edit", "--content-file", soulFile, "--reason", "Update soul", "--expected-revision", "1", "--wait", "--json"}, nil)
 	if err != nil {
 		t.Fatalf("bot soul propose-edit failed: %v (stderr=%s)", err, stderr)
 	}
 	assertJSONHasOKTrue(t, out)
+
+	out, stderr, err = runCLI([]string{"bot", "soul", "cancel", "inb_soul_1", "--reason", "withdrawn", "--json"}, nil)
+	if err != nil {
+		t.Fatalf("bot soul cancel failed: %v (stderr=%s)", err, stderr)
+	}
+	assertJSONHasOKTrue(t, out)
+	if !strings.Contains(out, `"cancelled"`) {
+		t.Fatalf("expected cancelled state in bot soul cancel output, got:\n%s", out)
+	}
 
 	// 3. Bot offer create, list, cancel.
 	out, stderr, err = runCLI([]string{"bot", "create", "--offer", "--name", "qa2", "--role", "QA", "--json"}, nil)
@@ -260,7 +271,7 @@ func TestControlPlaneCLICommandsAndGuardrails(t *testing.T) {
 	}
 	assertJSONHasOKTrue(t, out)
 
-	// 6. Ask: cancel, list --state ignored, option count / duplicate checks.
+	// 6. Ask: cancel (state=cancelled), list --state cancelled (preserving multi_select & option_details), option count / duplicate checks.
 	if _, _, err := runCLI([]string{"ask", "--question", "Q", "--option", "Single"}, nil); err == nil {
 		t.Fatal("expected single --option to fail validation")
 	}
@@ -272,12 +283,21 @@ func TestControlPlaneCLICommandsAndGuardrails(t *testing.T) {
 		t.Fatalf("ask cancel failed: %v (stderr=%s)", err, stderr)
 	}
 	assertJSONHasOKTrue(t, out)
+	if !strings.Contains(out, `"cancelled"`) {
+		t.Fatalf("expected cancelled state in ask cancel output, got:\n%s", out)
+	}
 
-	out, stderr, err = runCLI([]string{"ask", "list", "--state", "ignored", "--json"}, nil)
+	out, stderr, err = runCLI([]string{"ask", "list", "--state", "cancelled", "--json"}, nil)
 	if err != nil {
-		t.Fatalf("ask list --state ignored failed: %v (stderr=%s)", err, stderr)
+		t.Fatalf("ask list --state cancelled failed: %v (stderr=%s)", err, stderr)
 	}
 	assertJSONHasOKTrue(t, out)
+	if !strings.Contains(out, `"multi_select": true`) && !strings.Contains(out, `"multi_select":true`) {
+		t.Fatalf("expected multi_select in ask list output, got:\n%s", out)
+	}
+	if !strings.Contains(out, `"Fast path"`) {
+		t.Fatalf("expected option_details description in ask list output, got:\n%s", out)
+	}
 
 	// 7. Worktree list in unbound scoped run resolves via GET /internal/v1/projects (NO 401 MISSING_AUTH).
 	out, stderr, err = runCLI([]string{"worktree", "list", "--json"}, nil)

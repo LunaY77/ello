@@ -1427,11 +1427,11 @@ func TestResolveBotOfferInvokesOnBotOfferResolvedHook(t *testing.T) {
 		t.Fatalf("CreateBotOffer: %v", err)
 	}
 
-	// Resolving as pending must NOT fire the callback.
+	// Attempting to transition a pending offer back to pending must return 409 Conflict and NOT fire the hook.
 	if _, err := svc.ResolveBotOffer(ctx, sess.ID, offer.OfferID, session.ResolveBotOfferRequest{
 		Status: session.BotOfferPending,
-	}); err != nil {
-		t.Fatalf("ResolveBotOffer pending: %v", err)
+	}); !errors.Is(err, errno.Conflict) {
+		t.Fatalf("expected Conflict for pending status, got %v", err)
 	}
 	if len(received) != 0 {
 		t.Fatalf("expected 0 callbacks for pending status, got %d", len(received))
@@ -1440,12 +1440,16 @@ func TestResolveBotOfferInvokesOnBotOfferResolvedHook(t *testing.T) {
 	// Resolving as created fires the callback with offer + created bot metadata.
 	createdID := "bot_created_qa"
 	createdName := "qa-bot"
-	if _, err := svc.ResolveBotOffer(ctx, sess.ID, offer.OfferID, session.ResolveBotOfferRequest{
+	resCreated, err := svc.ResolveBotOffer(ctx, sess.ID, offer.OfferID, session.ResolveBotOfferRequest{
 		Status:         session.BotOfferCreated,
 		CreatedBotID:   &createdID,
 		CreatedBotName: &createdName,
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("ResolveBotOffer created: %v", err)
+	}
+	if resCreated.InboxItemID != offer.OfferID || resCreated.Revision != 2 {
+		t.Fatalf("expected inbox_item_id=%q revision=2, got %+v", offer.OfferID, resCreated)
 	}
 	if len(received) != 1 {
 		t.Fatalf("expected 1 callback after created, got %d", len(received))
@@ -1459,8 +1463,25 @@ func TestResolveBotOfferInvokesOnBotOfferResolvedHook(t *testing.T) {
 		t.Fatalf("unexpected created hook event: %+v", received[0])
 	}
 
-	// Resolving as dismissed also fires the callback.
+	// Re-resolving a terminal offer must fail with 409 InboxAlreadyResolved and NOT invoke the callback again.
 	if _, err := svc.ResolveBotOffer(ctx, sess.ID, offer.OfferID, session.ResolveBotOfferRequest{
+		Status: session.BotOfferDismissed,
+	}); !errors.Is(err, errno.InboxAlreadyResolved) {
+		t.Fatalf("expected InboxAlreadyResolved re-resolving terminal offer, got %v", err)
+	}
+	if len(received) != 1 {
+		t.Fatalf("expected callback count unchanged after conflict, got %d", len(received))
+	}
+
+	// Resolving a second offer as dismissed fires the callback.
+	offer2, err := svc.CreateBotOffer(ctx, sess.ID, fx.botA, nil, session.BotCreateOfferRequest{
+		Name: "qa-bot-2",
+		Role: "QA Engineer 2",
+	})
+	if err != nil {
+		t.Fatalf("CreateBotOffer #2: %v", err)
+	}
+	if _, err := svc.ResolveBotOffer(ctx, sess.ID, offer2.OfferID, session.ResolveBotOfferRequest{
 		Status: session.BotOfferDismissed,
 	}); err != nil {
 		t.Fatalf("ResolveBotOffer dismissed: %v", err)
@@ -1469,9 +1490,39 @@ func TestResolveBotOfferInvokesOnBotOfferResolvedHook(t *testing.T) {
 		t.Fatalf("expected dismissed callback, got %+v", received)
 	}
 
+	// Cancelling a third offer persists terminal cancelled state and blocks subsequent resolve with 409 Conflict.
+	offer3, err := svc.CreateBotOffer(ctx, sess.ID, fx.botA, nil, session.BotCreateOfferRequest{
+		Name: "qa-bot-3",
+		Role: "QA Engineer 3",
+	})
+	if err != nil {
+		t.Fatalf("CreateBotOffer #3: %v", err)
+	}
+	cancelled, err := svc.CancelBotOffer(ctx, sess.ID, offer3.OfferID, fx.botA, "changed mind")
+	if err != nil {
+		t.Fatalf("CancelBotOffer: %v", err)
+	}
+	if cancelled.Status != session.BotOfferCancelled {
+		t.Fatalf("expected cancelled status, got %s", cancelled.Status)
+	}
+	if _, err := svc.ResolveBotOffer(ctx, sess.ID, offer3.OfferID, session.ResolveBotOfferRequest{
+		Status:         session.BotOfferCreated,
+		CreatedBotID:   &createdID,
+		CreatedBotName: &createdName,
+	}); !errors.Is(err, errno.InboxAlreadyResolved) {
+		t.Fatalf("expected InboxAlreadyResolved resolving cancelled offer, got %v", err)
+	}
+
 	// Best-effort isolation: a panicking callback must NEVER fail ResolveBotOffer.
+	offer4, err := svc.CreateBotOffer(ctx, sess.ID, fx.botA, nil, session.BotCreateOfferRequest{
+		Name: "qa-bot-4",
+		Role: "QA Engineer 4",
+	})
+	if err != nil {
+		t.Fatalf("CreateBotOffer #4: %v", err)
+	}
 	shouldPanic = true
-	if _, err := svc.ResolveBotOffer(ctx, sess.ID, offer.OfferID, session.ResolveBotOfferRequest{
+	if _, err := svc.ResolveBotOffer(ctx, sess.ID, offer4.OfferID, session.ResolveBotOfferRequest{
 		Status: session.BotOfferDismissed,
 	}); err != nil {
 		t.Fatalf("ResolveBotOffer must succeed even when hook panics, got %v", err)

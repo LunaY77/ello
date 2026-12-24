@@ -37,6 +37,7 @@ import {
 } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
 import {
+  ApiError,
   HARNESS_ORDER,
   type Bot,
   type BotColorToken,
@@ -163,7 +164,7 @@ function createFormFromOffer(
 }
 
 /**
- * `NewBotDialog v2.1`（`620 × 462px` 一屏零滚动、顶栏原地模板切换、56px 头像 3×3 选择器、
+ * `NewBotDialog`（`620 × 462px` 一屏零滚动、顶栏原地模板切换、56px 头像 3×3 选择器、
  * 三行自解释键值属性表、零灰色解释小字），同时服务顶栏/侧栏「+ 新建 Bot」与对话内 `BotCreateOfferCard`「编辑…」入口。
  */
 export function NewBotDialog({
@@ -328,6 +329,54 @@ export function NewBotDialog({
     setOpenPopover(null);
     setSubmitting(true);
     try {
+      if (activeOffer) {
+        const resolved = await shell.api.resolveBotOffer(
+          activeOffer.sessionId,
+          activeOffer.offerId,
+          {
+            action: 'accept',
+            expected_revision: activeOffer.expectedRevision ?? undefined,
+            expected_args_hash: activeOffer.expectedArgsHash ?? undefined,
+            override_proposal: {
+              name: check.name,
+              role: form.role.trim() || check.name,
+              avatar_ref: form.avatar ?? null,
+              initial_soul: buildInitialSoulDocument(check.name, form.soul),
+              default_harness_id: form.engine,
+              default_model: effectiveModel || null,
+              default_effort: form.effort,
+              default_fast: form.fast,
+              default_permission_mode: form.perm,
+              project_ids: form.projects,
+              connector_ids: form.connectorIds,
+            },
+          },
+        );
+        void queryClient.invalidateQueries({ queryKey: queryKeys.bots() });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.bootstrap() });
+        void queryClient.invalidateQueries({ queryKey: ['inbox'] });
+        void queryClient.invalidateQueries({
+          queryKey: queryKeys.transcript(activeOffer.sessionId),
+        });
+        if (form.connectorIds.length > 0) {
+          void queryClient.invalidateQueries({ queryKey: ['connectors'] });
+        }
+        const createdBotId = resolved.created_bot_id?.trim() || null;
+        const createdBotName = resolved.created_bot_name?.trim() || check.name;
+        if (onAcceptedOffer && createdBotId) {
+          try {
+            const fetched = await shell.api.getBot(createdBotId);
+            onAcceptedOffer(fetched);
+          } catch {
+            // Bot is already committed atomically; skip callback hydration failure.
+          }
+        }
+        if (!mountedRef.current) return;
+        close();
+        toast(`${pick(NEW_BOT_COPY.createdPrefix)} ${createdBotName}`);
+        return;
+      }
+
       const created = await shell.api.createBot({
         name: check.name,
         role: form.role.trim() || check.name,
@@ -355,36 +404,20 @@ export function NewBotDialog({
           ),
         );
       }
-      if (activeOffer) {
-        try {
-          await shell.api.resolveBotOffer(
-            activeOffer.sessionId,
-            activeOffer.offerId,
-            {
-              status: 'created',
-              created_bot_id: created.id,
-              created_bot_name: created.name,
-              created_bot_avatar_ref: created.avatar_ref ?? null,
-            },
-          );
-          void queryClient.invalidateQueries({
-            queryKey: queryKeys.transcript(activeOffer.sessionId),
-          });
-        } catch (resolveErr: unknown) {
-          toast.error(describeError(resolveErr).text);
-        }
-      }
       void queryClient.invalidateQueries({ queryKey: queryKeys.bots() });
       void queryClient.invalidateQueries({ queryKey: queryKeys.bootstrap() });
-      onAcceptedOffer?.(created);
       if (!mountedRef.current) return;
-      const cameFromOffer = Boolean(activeOffer);
       close();
-      if (!cameFromOffer) {
-        navigateBot(created.id);
-      }
+      navigateBot(created.id);
       toast(`${pick(NEW_BOT_COPY.createdPrefix)} ${created.name}`);
     } catch (error: unknown) {
+      if (activeOffer && error instanceof ApiError && error.status === 409) {
+        void queryClient.invalidateQueries({ queryKey: ['inbox'] });
+        void queryClient.invalidateQueries({
+          queryKey: queryKeys.transcript(activeOffer.sessionId),
+        });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.bots() });
+      }
       if (mountedRef.current) {
         toast.error(describeError(error).text);
       }

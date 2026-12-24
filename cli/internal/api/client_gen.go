@@ -2217,17 +2217,19 @@ type InternalAddWorkItemLinkRequest struct {
 
 // InternalAskItemView is an IDL-generated DTO for the Ello CLI.
 type InternalAskItemView struct {
-	InboxItemId string   `json:"inbox_item_id,omitempty"`
-	State       string   `json:"state,omitempty"`
-	Question    string   `json:"question,omitempty"`
-	Options     []string `json:"options,omitempty"`
-	Recommended string   `json:"recommended,omitempty"`
-	Choice      string   `json:"choice,omitempty"`
-	CreatedAt   string   `json:"created_at,omitempty"`
-	ResolvedAt  string   `json:"resolved_at,omitempty"`
-	WorkItemId  string   `json:"work_item_id,omitempty"`
-	CommentId   string   `json:"comment_id,omitempty"`
-	ReplyText   string   `json:"reply_text,omitempty"`
+	InboxItemId   string                          `json:"inbox_item_id,omitempty"`
+	State         string                          `json:"state,omitempty"`
+	Question      string                          `json:"question,omitempty"`
+	Options       []string                        `json:"options,omitempty"`
+	Recommended   string                          `json:"recommended,omitempty"`
+	Choice        string                          `json:"choice,omitempty"`
+	CreatedAt     string                          `json:"created_at,omitempty"`
+	ResolvedAt    string                          `json:"resolved_at,omitempty"`
+	WorkItemId    string                          `json:"work_item_id,omitempty"`
+	CommentId     string                          `json:"comment_id,omitempty"`
+	ReplyText     string                          `json:"reply_text,omitempty"`
+	MultiSelect   bool                            `json:"multi_select,omitempty"`
+	OptionDetails []InternalWorkItemAskOptionView `json:"option_details,omitempty"`
 }
 
 // InternalBotCreateOfferProposal is an IDL-generated DTO for the Ello CLI.
@@ -2297,6 +2299,7 @@ type InternalBotOfferResponse struct {
 	Status          string                          `json:"status,omitempty"`
 	CreatedBotId    string                          `json:"created_bot_id,omitempty"`
 	OfferedAt       string                          `json:"offered_at,omitempty"`
+	InboxItemId     string                          `json:"inbox_item_id,omitempty"`
 }
 
 // InternalBotOfferStatusResponse is an IDL-generated DTO for the Ello CLI.
@@ -2312,6 +2315,7 @@ type InternalBotOfferStatusResponse struct {
 	OfferedAt       string                          `json:"offered_at,omitempty"`
 	ResolvedAt      string                          `json:"resolved_at,omitempty"`
 	RawStatus       string                          `json:"raw_status,omitempty"`
+	InboxItemId     string                          `json:"inbox_item_id,omitempty"`
 }
 
 // InternalBotSoulResponse is an IDL-generated DTO for the Ello CLI.
@@ -2490,6 +2494,22 @@ type InternalCancelAskResponse struct {
 type InternalCancelBotOfferRequest struct {
 	OfferId string `json:"-"`
 	Reason  string `json:"reason,omitempty"`
+}
+
+// InternalCancelBotSoulEditRequest is an IDL-generated DTO for the Ello CLI.
+type InternalCancelBotSoulEditRequest struct {
+	InboxItemId string `json:"-"`
+	Reason      string `json:"reason,omitempty"`
+}
+
+// InternalCancelBotSoulEditResponse is an IDL-generated DTO for the Ello CLI.
+type InternalCancelBotSoulEditResponse struct {
+	Ok          bool   `json:"ok,omitempty"`
+	InboxItemId string `json:"inbox_item_id,omitempty"`
+	State       string `json:"state,omitempty"`
+	BotId       string `json:"bot_id,omitempty"`
+	Reason      string `json:"reason,omitempty"`
+	ResolvedAt  string `json:"resolved_at,omitempty"`
 }
 
 // InternalCoordinatorWakeView is an IDL-generated DTO for the Ello CLI.
@@ -3074,10 +3094,11 @@ type InternalProjectSummary struct {
 
 // InternalProposeBotSoulEditRequest is an IDL-generated DTO for the Ello CLI.
 type InternalProposeBotSoulEditRequest struct {
-	ProposedContent string  `json:"proposed_content,omitempty"`
-	Reason          string  `json:"reason,omitempty"`
-	Wait            bool    `json:"wait,omitempty"`
-	TimeoutSeconds  float64 `json:"timeout_seconds,omitempty"`
+	ProposedContent  string  `json:"proposed_content,omitempty"`
+	Reason           string  `json:"reason,omitempty"`
+	Wait             bool    `json:"wait,omitempty"`
+	TimeoutSeconds   float64 `json:"timeout_seconds,omitempty"`
+	ExpectedRevision string  `json:"expected_revision,omitempty"`
 }
 
 // InternalProposeBotSoulEditResponse is an IDL-generated DTO for the Ello CLI.
@@ -3097,6 +3118,7 @@ type InternalProposeBotSoulEditResponse struct {
 	Note           string `json:"note,omitempty"`
 	NewSha256      string `json:"new_sha256,omitempty"`
 	UpdatedAt      string `json:"updated_at,omitempty"`
+	BaseRevision   string `json:"base_revision,omitempty"`
 }
 
 // InternalReleaseWorktreeRequest is an IDL-generated DTO for the Ello CLI.
@@ -5040,6 +5062,8 @@ type ResolveBotOfferRequest struct {
 	DefaultPermissionMode string                    `json:"default_permission_mode,omitempty"`
 	ProjectIds            []string                  `json:"project_ids,omitempty"`
 	ConnectorIds          []string                  `json:"connector_ids,omitempty"`
+	ExpectedRevision      int64                     `json:"expected_revision,omitempty"`
+	ExpectedArgsHash      string                    `json:"expected_args_hash,omitempty"`
 }
 
 // ResolveBotOfferResponse is an IDL-generated DTO for the Ello CLI.
@@ -5055,6 +5079,8 @@ type ResolveBotOfferResponse struct {
 	ResolvedAt          string `json:"resolved_at,omitempty"`
 	SessionWoken        bool   `json:"session_woken,omitempty"`
 	WakeRunId           string `json:"wake_run_id,omitempty"`
+	InboxItemId         string `json:"inbox_item_id,omitempty"`
+	Revision            int64  `json:"revision,omitempty"`
 }
 
 // ResolveInboxItemRequest is an IDL-generated DTO for the Ello CLI.
@@ -8771,6 +8797,30 @@ func (c *Client) InternalCancelBotOffer(ctx context.Context, req *InternalCancel
 	var resp InternalBotOfferStatusResponse
 	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
 		return nil, fmt.Errorf("InternalCancelBotOffer: %w", err)
+	}
+	return &resp, nil
+}
+
+// InternalCancelBotSoulEdit calls POST /internal/v1/bots/soul/proposals/:inbox_item_id/cancel.
+func (c *Client) InternalCancelBotSoulEdit(ctx context.Context, req *InternalCancelBotSoulEditRequest) (*InternalCancelBotSoulEditResponse, error) {
+	routePath := "/internal/v1/bots/soul/proposals/:inbox_item_id/cancel"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("InternalCancelBotSoulEdit: request with required path parameters is nil")
+	}
+	encodedInboxItemId, err := encodePathParam("inbox_item_id", req.InboxItemId)
+	if err != nil {
+		return nil, fmt.Errorf("InternalCancelBotSoulEdit: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":inbox_item_id", encodedInboxItemId)
+	routePath = strings.ReplaceAll(routePath, "{inbox_item_id}", encodedInboxItemId)
+	var body any
+	if req != nil {
+		body = req
+	}
+	var resp InternalCancelBotSoulEditResponse
+	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("InternalCancelBotSoulEdit: %w", err)
 	}
 	return &resp, nil
 }

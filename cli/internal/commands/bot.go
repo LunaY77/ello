@@ -148,10 +148,12 @@ func newBotOfferCmd(rt *cliRuntime) *cobra.Command {
 		Short: "List inline Bot creation offers in the active session",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			const hint = "ello bot offer list [--status pending|created|dismissed|cancelled|all] [--limit 50] [--json|--text]"
+			const hint = "ello bot offer list [--status pending|created|rejected|dismissed|cancelled|expired|superseded|all] [--limit 50] [--json|--text]"
 			norm := strings.ToLower(strings.TrimSpace(listStatus))
-			if norm != "" && norm != "all" && norm != "pending" && norm != "created" && norm != "dismissed" && norm != "cancelled" {
-				return rt.failValidation(fmt.Sprintf("Invalid --status %q (allowed: pending, created, dismissed, cancelled, all).", listStatus), hint)
+			switch norm {
+			case "", "all", "pending", "created", "accepted", "approved", "rejected", "dismissed", "cancelled", "expired", "superseded":
+			default:
+				return rt.failValidation(fmt.Sprintf("Invalid --status %q (allowed: pending, created, rejected, dismissed, cancelled, expired, superseded, all).", listStatus), hint)
 			}
 			if listLimit < 1 || listLimit > 200 {
 				return rt.failValidation("--limit must be between 1 and 200.", hint)
@@ -270,18 +272,19 @@ func newBotSoulCmd(rt *cliRuntime) *cobra.Command {
 	}
 
 	var (
-		content        string
-		contentFile    string
-		reason         string
-		wait           bool
-		timeoutSeconds float64
+		content          string
+		contentFile      string
+		reason           string
+		expectedRevision string
+		wait             bool
+		timeoutSeconds   float64
 	)
 	proposeCmd := &cobra.Command{
 		Use:   "propose-edit",
 		Short: "Propose a SOUL.md diff edit for owner approval",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			const hint = "ello bot soul propose-edit (--content '...' | --content-file <path>) [--reason '...'] [--wait] [--timeout 300] [--json|--text]"
+			const hint = "ello bot soul propose-edit (--content '...' | --content-file <path>) [--expected-revision '<rev>'] [--reason '...'] [--wait] [--timeout 300] [--json|--text]"
 			hasContent := cmd.Flags().Changed("content")
 			hasFile := strings.TrimSpace(contentFile) != ""
 			if hasContent && hasFile {
@@ -301,6 +304,9 @@ func newBotSoulCmd(rt *cliRuntime) *cobra.Command {
 			if strings.TrimSpace(proposed) == "" {
 				return rt.failValidation("Proposed SOUL.md content must not be empty.", hint)
 			}
+			if cmd.Flags().Changed("expected-revision") && strings.TrimSpace(expectedRevision) == "" {
+				return rt.failValidation("--expected-revision must not be empty when provided.", hint)
+			}
 			timeoutChanged := cmd.Flags().Changed("timeout")
 			if timeoutChanged && (timeoutSeconds <= 0 || timeoutSeconds > 3600) {
 				return rt.failValidation("--timeout must be between 1 and 3600 seconds.", hint)
@@ -310,9 +316,10 @@ func newBotSoulCmd(rt *cliRuntime) *cobra.Command {
 				return err
 			}
 			req := &api.InternalProposeSoulPayload{
-				ProposedContent: proposed,
-				Reason:          strings.TrimSpace(reason),
-				Wait:            wait,
+				ProposedContent:  proposed,
+				Reason:           strings.TrimSpace(reason),
+				ExpectedRevision: strings.TrimSpace(expectedRevision),
+				Wait:             wait,
 			}
 			if timeoutChanged {
 				ts := timeoutSeconds
@@ -343,11 +350,53 @@ func newBotSoulCmd(rt *cliRuntime) *cobra.Command {
 	}
 	proposeCmd.Flags().StringVar(&content, "content", "", "Proposed full SOUL.md content")
 	proposeCmd.Flags().StringVar(&contentFile, "content-file", "", "Path to a local file containing proposed SOUL.md content")
+	proposeCmd.Flags().StringVar(&expectedRevision, "expected-revision", "", "Expected SOUL.md revision or SHA-256 for optimistic locking")
 	proposeCmd.Flags().StringVar(&reason, "reason", "", "Reason for proposing this SOUL.md change")
 	proposeCmd.Flags().BoolVar(&wait, "wait", false, "Wait for owner approval or rejection")
 	proposeCmd.Flags().Float64Var(&timeoutSeconds, "timeout", 300, "Wait timeout in seconds (1-3600); only used with --wait")
 
-	soulCmd.AddCommand(showCmd, proposeCmd)
+	var cancelSoulReason string
+	cancelSoulCmd := &cobra.Command{
+		Use:   "cancel <inbox_item_id>",
+		Short: "Cancel a pending SOUL.md diff edit proposal created by the caller Bot",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			const hint = "ello bot soul cancel <inbox_item_id> [--reason '...'] [--json|--text]"
+			inboxID := strings.TrimSpace(args[0])
+			if inboxID == "" {
+				return rt.failValidation("inbox_item_id must not be empty.", hint)
+			}
+			client, _, err := rt.bridgeClient(cmd, hint)
+			if err != nil {
+				return err
+			}
+			resp, err := client.InternalCancelBotSoulEdit(cmd.Context(), &api.InternalCancelBotSoulEditRequest{
+				InboxItemId: inboxID,
+				Reason:      strings.TrimSpace(cancelSoulReason),
+			})
+			if err != nil {
+				return rt.failAPI(err, hint)
+			}
+			if rt.isJSON() {
+				return rt.writeJSONOK(resp)
+			}
+			pairs := [][2]string{
+				{"INBOX_ITEM_ID", resp.InboxItemId},
+				{"STATE", resp.State},
+				{"BOT_ID", resp.BotId},
+			}
+			if resp.Reason != "" {
+				pairs = append(pairs, [2]string{"REASON", resp.Reason})
+			}
+			if resp.ResolvedAt != "" {
+				pairs = append(pairs, [2]string{"RESOLVED_AT", resp.ResolvedAt})
+			}
+			return rt.printer().WriteKV(pairs)
+		},
+	}
+	cancelSoulCmd.Flags().StringVar(&cancelSoulReason, "reason", "", "Optional cancellation reason")
+
+	soulCmd.AddCommand(showCmd, proposeCmd, cancelSoulCmd)
 	return soulCmd
 }
 

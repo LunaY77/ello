@@ -89,8 +89,8 @@ func TestInternalBridgeRunTokenSubprocessEnvAndIsolation(t *testing.T) {
 	for _, r := range rt.InternalHertz.Routes() {
 		intRoutes[r.Method+" "+normalizeHertzRoute(r.Path)] = struct{}{}
 	}
-	if len(intRoutes) != 68 {
-		t.Fatalf("expected 68 internal routes on internal Hertz engine, got %d", len(intRoutes))
+	if len(intRoutes) != 69 {
+		t.Fatalf("expected 69 internal routes on internal Hertz engine, got %d", len(intRoutes))
 	}
 	if _, ok := pubRoutes["GET /v1/terminals/{param}/ws"]; !ok {
 		t.Fatal("missing PTY WS route GET /v1/terminals/:tid/ws on public Hertz engine")
@@ -527,8 +527,8 @@ func TestFullRuntimeAssembly199PublicAnd36InternalRoutes(t *testing.T) {
 			t.Errorf("missing WebSocket route %s on public Hertz engine", wsRoute)
 		}
 	}
-	if len(intRoutes) != 68 {
-		t.Fatalf("expected 68 internal routes on InternalHertz, got %d", len(intRoutes))
+	if len(intRoutes) != 69 {
+		t.Fatalf("expected 69 internal routes on InternalHertz, got %d", len(intRoutes))
 	}
 
 	runCtx, cancelRun := context.WithCancel(ctx)
@@ -1326,26 +1326,75 @@ func TestAtomicBotOfferAcceptCreatesBotGrantsConnectorsAndWakesIdleSession(t *te
 		t.Fatal("timed out waiting for idle session wake run after atomic bot offer accept")
 	}
 
-	// 4. Re-sending action="accept" must be idempotent (same Bot ID, no duplicate Bot, no duplicate wake).
+	// 4. Re-sending action="accept" on an already-resolved offer must return 409 CONFLICT
+	// without creating a duplicate Bot or waking the session again.
+	includePaused := true
+	botsBeforeDup, err := rt.domains.botSvc.List(ctx, botsvc.ListBotsOptions{IncludePaused: &includePaused, IncludeArchived: true, Limit: 100})
+	if err != nil {
+		t.Fatalf("list bots before dup: %v", err)
+	}
 	dupStatus, dupBody := doAssembledJSON(t, http.MethodPost, rt.BaseURL+"/v1/sessions/"+homeSID+"/bot-offers/"+offer.OfferID, rt.APIToken, map[string]any{
 		"action": "accept",
 	})
-	if dupStatus != http.StatusOK {
-		t.Fatalf("duplicate atomic accept = %d (%s)", dupStatus, string(dupBody))
+	if dupStatus != http.StatusConflict {
+		t.Fatalf("duplicate atomic accept expected 409 CONFLICT, got %d (%s)", dupStatus, string(dupBody))
 	}
-	var dupResp struct {
-		CreatedBotID *string `json:"created_bot_id"`
-		SessionWoken *bool   `json:"session_woken"`
+	botsAfterDup, err := rt.domains.botSvc.List(ctx, botsvc.ListBotsOptions{IncludePaused: &includePaused, IncludeArchived: true, Limit: 100})
+	if err != nil {
+		t.Fatalf("list bots after dup: %v", err)
 	}
-	if err := json.Unmarshal(dupBody, &dupResp); err != nil {
-		t.Fatalf("decode duplicate accept: %v", err)
-	}
-	if dupResp.CreatedBotID == nil || *dupResp.CreatedBotID != *accResp.CreatedBotID ||
-		dupResp.SessionWoken == nil || *dupResp.SessionWoken {
-		t.Fatalf("expected idempotent duplicate accept returning %s without wake, got %+v", *accResp.CreatedBotID, dupResp)
+	if len(botsAfterDup.Items) != len(botsBeforeDup.Items) {
+		t.Fatalf("duplicate accept must not create another Bot: before=%d after=%d", len(botsBeforeDup.Items), len(botsAfterDup.Items))
 	}
 
-	// 5. Rollback safety: when GrantBotACL fails ToS compliance (personal-subscription harness on
+	// 5. Cancelled offer cannot be accepted directly OR via override_proposal (HTTP 409, zero Bots created).
+	cancelOffer, err := rt.Sessions.CreateBotOffer(ctx, homeSID, proposer.ID, nil, sessionsvc.BotCreateOfferRequest{
+		Name:        "CancelledBot",
+		Role:        "Must never be created",
+		InitialSoul: "Should stay cancelled.",
+	})
+	if err != nil {
+		t.Fatalf("CreateBotOffer cancelOffer: %v", err)
+	}
+	if cancelOffer.InboxItemID != cancelOffer.OfferID {
+		t.Fatalf("expected inbox_item_id == offer_id (%q), got %q", cancelOffer.OfferID, cancelOffer.InboxItemID)
+	}
+	if _, err := rt.Sessions.CancelBotOffer(ctx, homeSID, cancelOffer.OfferID, proposer.ID, "owner withdrew offer"); err != nil {
+		t.Fatalf("CancelBotOffer: %v", err)
+	}
+	inbStatus, inbBody := doAssembledJSON(t, http.MethodGet, rt.BaseURL+"/v1/inbox/"+cancelOffer.OfferID, rt.APIToken, nil)
+	if inbStatus != http.StatusOK || !strings.Contains(string(inbBody), `"state":"cancelled"`) {
+		t.Fatalf("expected GET /v1/inbox/%s to show state=cancelled, got %d (%s)", cancelOffer.OfferID, inbStatus, string(inbBody))
+	}
+	botsBeforeCancelAccept, err := rt.domains.botSvc.List(ctx, botsvc.ListBotsOptions{IncludePaused: &includePaused, IncludeArchived: true, Limit: 100})
+	if err != nil {
+		t.Fatalf("list bots before cancelled accept: %v", err)
+	}
+	cancelAcceptStatus, cancelAcceptBody := doAssembledJSON(t, http.MethodPost, rt.BaseURL+"/v1/sessions/"+homeSID+"/bot-offers/"+cancelOffer.OfferID, rt.APIToken, map[string]any{
+		"action": "accept",
+	})
+	if cancelAcceptStatus != http.StatusConflict {
+		t.Fatalf("accept after cancel expected 409 CONFLICT, got %d (%s)", cancelAcceptStatus, string(cancelAcceptBody))
+	}
+	overrideCancelStatus, overrideCancelBody := doAssembledJSON(t, http.MethodPost, rt.BaseURL+"/v1/sessions/"+homeSID+"/bot-offers/"+cancelOffer.OfferID, rt.APIToken, map[string]any{
+		"action": "accept",
+		"override_proposal": map[string]any{
+			"name": "OverrideCancelledBot",
+			"role": "Edited after cancel",
+		},
+	})
+	if overrideCancelStatus != http.StatusConflict {
+		t.Fatalf("override accept after cancel expected 409 CONFLICT, got %d (%s)", overrideCancelStatus, string(overrideCancelBody))
+	}
+	botsAfterCancelAccept, err := rt.domains.botSvc.List(ctx, botsvc.ListBotsOptions{IncludePaused: &includePaused, IncludeArchived: true, Limit: 100})
+	if err != nil {
+		t.Fatalf("list bots after cancelled accept: %v", err)
+	}
+	if len(botsAfterCancelAccept.Items) != len(botsBeforeCancelAccept.Items) {
+		t.Fatalf("cancelled offer accept must not create a Bot: before=%d after=%d", len(botsBeforeCancelAccept.Items), len(botsAfterCancelAccept.Items))
+	}
+
+	// 6. Rollback safety: when GrantBotACL fails ToS compliance (personal-subscription harness on
 	// connector with group peer), the newly created Bot must be rolled back with zero orphan rows.
 	if _, err := rt.Connectors.UpsertWhitelistMember(ctx, conn.ID, conncore.WhitelistMemberInput{
 		PeerID:   "oc_external_group",

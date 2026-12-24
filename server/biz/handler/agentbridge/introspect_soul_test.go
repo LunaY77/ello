@@ -715,7 +715,56 @@ func TestWorkItemMemoryAskOfferAndProjectsBridgeEnhancements(t *testing.T) {
 		t.Fatalf("free-text ask must not duplicate choice/note or set approved, got %+v", askList.Items[0])
 	}
 
-	// Cancel pending ask and verify state=ignored and state=all.
+	// Create a multi-select ask with pipe-delimited descriptions and verify ask list preserves multi_select and option_details.
+	resp, body = doReq(t, http.MethodPost, env.bridgeBase+"/internal/v1/ask", "run-tok-a", nil, map[string]any{
+		"question":     "Which checks should run?",
+		"options":      []string{"Unit | Fast offline suite", "Live | Real binary smoke"},
+		"multi_select": true,
+		"wait":         false,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("create multi-select ask = %d (%s)", resp.StatusCode, string(body))
+	}
+	var multiAsk struct {
+		InboxItemID string `json:"inbox_item_id"`
+	}
+	_ = json.Unmarshal(body, &multiAsk)
+	resp, body = doReq(t, http.MethodGet, env.bridgeBase+"/internal/v1/ask?state=pending", "run-tok-a", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("list pending asks = %d (%s)", resp.StatusCode, string(body))
+	}
+	var pendingList struct {
+		Items []struct {
+			InboxItemID   string   `json:"inbox_item_id"`
+			MultiSelect   bool     `json:"multi_select"`
+			Options       []string `json:"options"`
+			OptionDetails []struct {
+				ID          string `json:"id"`
+				Label       string `json:"label"`
+				Description string `json:"description"`
+			} `json:"option_details"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(body, &pendingList); err != nil {
+		t.Fatalf("decode pending ask list: %v (%s)", err, string(body))
+	}
+	foundMulti := false
+	for _, it := range pendingList.Items {
+		if it.InboxItemID != multiAsk.InboxItemID {
+			continue
+		}
+		foundMulti = true
+		if !it.MultiSelect || len(it.OptionDetails) != 2 ||
+			it.OptionDetails[0].Description != "Fast offline suite" ||
+			it.OptionDetails[1].Description != "Real binary smoke" {
+			t.Fatalf("expected multi_select=true and option_details descriptions preserved, got %+v", it)
+		}
+	}
+	if !foundMulti {
+		t.Fatalf("multi-select ask %s missing from pending ask list (%s)", multiAsk.InboxItemID, string(body))
+	}
+
+	// Cancel pending ask and verify state=cancelled and state=all.
 	resp, body = doReq(t, http.MethodPost, env.bridgeBase+"/internal/v1/ask", "run-tok-a", nil, map[string]any{
 		"question": "Should we cancel this?",
 		"options":  []string{"Yes", "No"},
@@ -731,16 +780,81 @@ func TestWorkItemMemoryAskOfferAndProjectsBridgeEnhancements(t *testing.T) {
 	resp, body = doReq(t, http.MethodPost, env.bridgeBase+"/internal/v1/ask/"+cancelAsk.InboxItemID+"/cancel", "run-tok-a", nil, map[string]any{
 		"reason": "No longer needed",
 	})
-	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"ignored"`) {
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"cancelled"`) {
 		t.Fatalf("cancel ask = %d (%s)", resp.StatusCode, string(body))
 	}
-	resp, body = doReq(t, http.MethodGet, env.bridgeBase+"/internal/v1/ask?state=ignored", "run-tok-a", nil, nil)
+	resp, body = doReq(t, http.MethodGet, env.bridgeBase+"/internal/v1/ask?state=cancelled", "run-tok-a", nil, nil)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), cancelAsk.InboxItemID) {
-		t.Fatalf("list ignored asks = %d (%s)", resp.StatusCode, string(body))
+		t.Fatalf("list cancelled asks = %d (%s)", resp.StatusCode, string(body))
 	}
 	resp, body = doReq(t, http.MethodGet, env.bridgeBase+"/internal/v1/ask?state=all", "run-tok-a", nil, nil)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), cancelAsk.InboxItemID) || !strings.Contains(string(body), openAsk.InboxItemID) {
 		t.Fatalf("list all asks = %d (%s)", resp.StatusCode, string(body))
+	}
+
+	// --- SOUL proposal expected_revision & cancel -> approve 409 ---
+	resp, body = doReq(t, http.MethodGet, env.bridgeBase+"/internal/v1/bots/soul", "run-tok-a", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("get soul before propose = %d (%s)", resp.StatusCode, string(body))
+	}
+	var soulSnap struct {
+		Content  string `json:"content"`
+		SHA256   string `json:"sha256"`
+		Revision string `json:"revision"`
+	}
+	_ = json.Unmarshal(body, &soulSnap)
+
+	// Stale expected_revision must fail with 409.
+	resp, body = doReq(t, http.MethodPost, env.bridgeBase+"/internal/v1/bots/soul/propose", "run-tok-a", nil, map[string]any{
+		"proposed_content":  soulSnap.Content + "\nStale edit.\n",
+		"reason":            "stale revision test",
+		"expected_revision": "stale-rev-mismatch",
+	})
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("stale expected_revision soul propose expected 409, got %d (%s)", resp.StatusCode, string(body))
+	}
+
+	// Matching expected_revision succeeds; cancelling then attempting approve must return 409 and leave SOUL.md unchanged.
+	resp, body = doReq(t, http.MethodPost, env.bridgeBase+"/internal/v1/bots/soul/propose", "run-tok-a", nil, map[string]any{
+		"proposed_content":  soulSnap.Content + "\nCancelled edit.\n",
+		"reason":            "cancel race test",
+		"expected_revision": soulSnap.Revision,
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("matching expected_revision soul propose = %d (%s)", resp.StatusCode, string(body))
+	}
+	var soulProp struct {
+		InboxItemID  string `json:"inbox_item_id"`
+		BaseRevision string `json:"base_revision"`
+	}
+	_ = json.Unmarshal(body, &soulProp)
+	if soulProp.InboxItemID == "" || soulProp.BaseRevision != soulSnap.Revision {
+		t.Fatalf("unexpected soul propose response: %+v (%s)", soulProp, string(body))
+	}
+	resp, body = doReq(t, http.MethodPost, env.bridgeBase+"/internal/v1/bots/soul/proposals/"+soulProp.InboxItemID+"/cancel", "run-tok-a", nil, map[string]any{
+		"reason": "withdrawn by agent",
+	})
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"cancelled"`) {
+		t.Fatalf("cancel soul proposal = %d (%s)", resp.StatusCode, string(body))
+	}
+	resp, body = doReq(t, http.MethodPost, env.pubBase+"/v1/inbox/"+soulProp.InboxItemID+"/resolve", "admin-tok", nil, map[string]any{
+		"kind":     "soul_edit",
+		"decision": "allow",
+	})
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("approve cancelled soul proposal expected 409, got %d (%s)", resp.StatusCode, string(body))
+	}
+	resp, body = doReq(t, http.MethodGet, env.bridgeBase+"/internal/v1/bots/soul", "run-tok-a", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("re-read soul after cancelled approve = %d (%s)", resp.StatusCode, string(body))
+	}
+	var soulAfter struct {
+		Content string `json:"content"`
+		SHA256  string `json:"sha256"`
+	}
+	_ = json.Unmarshal(body, &soulAfter)
+	if soulAfter.Content != soulSnap.Content || soulAfter.SHA256 != soulSnap.SHA256 {
+		t.Fatalf("SOUL.md mutated after cancelled approve: before=%q after=%q", soulSnap.SHA256, soulAfter.SHA256)
 	}
 
 	// --- Bot Offer enhancements ---

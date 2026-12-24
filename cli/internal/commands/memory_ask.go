@@ -467,16 +467,18 @@ func newAskListCmd(rt *cliRuntime) *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "list",
-		Short: "List pending, resolved, ignored, superseded, or all choice ask cards in scope",
+		Short: "List pending, resolved, approved, rejected, cancelled, ignored, superseded, expired, or all choice ask cards in scope",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			const hint = "ello ask list [--state pending|resolved|ignored|superseded|all] [--cursor <cursor>] [--limit 50] [--json|--text]"
+			const hint = "ello ask list [--state pending|resolved|approved|rejected|cancelled|ignored|superseded|expired|all] [--cursor <cursor>] [--limit 50] [--json|--text]"
 			normState := strings.ToLower(strings.TrimSpace(state))
 			if normState == "" {
 				normState = "pending"
 			}
-			if normState != "pending" && normState != "resolved" && normState != "ignored" && normState != "superseded" && normState != "all" {
-				return rt.failValidation(fmt.Sprintf("Invalid --state %q (allowed: pending, resolved, ignored, superseded, all).", state), hint)
+			switch normState {
+			case "pending", "resolved", "approved", "rejected", "cancelled", "ignored", "superseded", "expired", "all":
+			default:
+				return rt.failValidation(fmt.Sprintf("Invalid --state %q (allowed: pending, resolved, approved, rejected, cancelled, ignored, superseded, expired, all).", state), hint)
 			}
 			if limit < 1 || limit > 200 {
 				return rt.failValidation("--limit must be between 1 and 200.", hint)
@@ -527,7 +529,7 @@ func newAskListCmd(rt *cliRuntime) *cobra.Command {
 			return rt.printer().WriteTable([]string{"INBOX_ITEM_ID", "WORK_ITEM_ID", "STATE", "RECOMMENDED", "CHOICE", "QUESTION"}, rows)
 		},
 	}
-	cmd.Flags().StringVar(&state, "state", "pending", "Filter by ask state: pending|resolved|ignored|superseded|all")
+	cmd.Flags().StringVar(&state, "state", "pending", "Filter by ask state: pending|resolved|approved|rejected|cancelled|ignored|superseded|expired|all")
 	cmd.Flags().Int32Var(&limit, "limit", 50, "Maximum ask items to return (1-200)")
 	cmd.Flags().StringVar(&cursor, "cursor", "", "Pagination cursor")
 	return cmd

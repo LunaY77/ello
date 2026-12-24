@@ -1636,7 +1636,10 @@ export const MESSAGES = {
   // Approvals
   'approval.statusPending': ['待审批', 'Pending'],
   'approval.statusResolved': ['已处理', 'Handled'],
+  'approval.statusApproved': ['已批准', 'Approved'],
   'approval.statusRejected': ['已拒绝', 'Rejected'],
+  'approval.statusCancelled': ['已取消', 'Cancelled'],
+  'approval.statusSuperseded': ['已被取代', 'Superseded'],
   'approval.statusIgnored': ['已忽略', 'Ignored'],
   'approval.statusExpired': ['已过期', 'Expired'],
   'approval.allow': ['允许', 'Allow'],

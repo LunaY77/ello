@@ -17,7 +17,7 @@ import (
 	"strings"
 )
 
-// Kind identifies one of the 8 canonical approval/intervention card kinds.
+// Kind identifies one of the 9 canonical approval/intervention card kinds.
 type Kind string
 
 // Canonical Inbox approval card kinds enforced by ck_inbox_items_kind.
@@ -30,6 +30,7 @@ const (
 	KindBrowserWrite       Kind = "browser_write"
 	KindComputerForeground Kind = "computer_foreground"
 	KindSoulEdit           Kind = "soul_edit"
+	KindBotOffer           Kind = "bot_offer"
 )
 
 // SoulProposalNoticeCode is the session system.notice code emitted when a Bot
@@ -49,12 +50,20 @@ type State string
 
 // Canonical Inbox item states enforced by ck_inbox_items_state.
 const (
-	StatePending  State = "pending"
-	StateResolved State = "resolved"
-	StateRejected State = "rejected"
-	StateIgnored  State = "ignored"
-	StateExpired  State = "expired"
+	StatePending    State = "pending"
+	StateResolved   State = "resolved"
+	StateApproved   State = "approved"
+	StateRejected   State = "rejected"
+	StateCancelled  State = "cancelled"
+	StateSuperseded State = "superseded"
+	StateIgnored    State = "ignored"
+	StateExpired    State = "expired"
 )
+
+// IsTerminalState reports whether state is a finalized non-pending state.
+func IsTerminalState(state State) bool {
+	return state != "" && state != StatePending
+}
 
 // ResolutionOutcome normalizes heterogeneous kind resolutions into 4 outcomes.
 type ResolutionOutcome string
@@ -248,6 +257,7 @@ type AllowDenyResolutionDecision struct {
 type SoulEditPayload struct {
 	BotID           string  `json:"bot_id"`
 	BotName         string  `json:"bot_name"`
+	BaseRevision    string  `json:"base_revision,omitempty"`
 	BaseSHA256      string  `json:"base_sha256"`
 	ProposedSHA256  string  `json:"proposed_sha256"`
 	OldContent      string  `json:"old_content"`
@@ -265,6 +275,62 @@ type SoulEditResolutionDecision struct {
 	Action   string  `json:"action,omitempty"`
 	Force    bool    `json:"force,omitempty"`
 	Note     *string `json:"note,omitempty"`
+}
+
+// SoulEditCancelResult confirms cancellation of a pending kind="soul_edit" card.
+type SoulEditCancelResult struct {
+	InboxItemID string  `json:"inbox_item_id"`
+	State       State   `json:"state"`
+	BotID       string  `json:"bot_id"`
+	Reason      *string `json:"reason,omitempty"`
+	ResolvedAt  *string `json:"resolved_at,omitempty"`
+}
+
+// BotOfferProposalPayload is the normalized Bot configuration embedded inside a
+// kind="bot_offer" Inbox card payload.
+type BotOfferProposalPayload struct {
+	Name                  string   `json:"name"`
+	Role                  string   `json:"role"`
+	AvatarRef             *string  `json:"avatar_ref,omitempty"`
+	InitialSoul           string   `json:"initial_soul"`
+	DefaultHarnessID      string   `json:"default_harness_id"`
+	DefaultModel          *string  `json:"default_model,omitempty"`
+	DefaultEffort         string   `json:"default_effort"`
+	DefaultFast           bool     `json:"default_fast"`
+	DefaultPermissionMode string   `json:"default_permission_mode"`
+	ProjectIDs            []string `json:"project_ids"`
+	ConnectorIDs          []string `json:"connector_ids"`
+}
+
+// BotOfferPayload is the canonical payload persisted on kind="bot_offer" inbox cards.
+type BotOfferPayload struct {
+	OfferID         string                  `json:"offer_id"`
+	ProposerBotID   string                  `json:"proposer_bot_id"`
+	ProposerBotName string                  `json:"proposer_bot_name"`
+	Proposal        BotOfferProposalPayload `json:"proposal"`
+	OfferedAt       string                  `json:"offered_at"`
+}
+
+// BotOfferResolutionDecision is the typed decision payload for a "bot_offer" inbox card.
+type BotOfferResolutionDecision struct {
+	Kind     string  `json:"kind"`
+	Decision string  `json:"decision,omitempty"`
+	Action   string  `json:"action,omitempty"`
+	Note     *string `json:"note,omitempty"`
+}
+
+// BotOfferResolutionMeta decodes the stored resolution JSON for a resolved
+// kind="bot_offer" inbox item.
+type BotOfferResolutionMeta struct {
+	Kind                string            `json:"kind,omitempty"`
+	Decision            string            `json:"decision,omitempty"`
+	Status              string            `json:"status,omitempty"`
+	CreatedBotID        *string           `json:"created_bot_id,omitempty"`
+	CreatedBotName      *string           `json:"created_bot_name,omitempty"`
+	CreatedBotAvatarRef *string           `json:"created_bot_avatar_ref,omitempty"`
+	Reason              *string           `json:"reason,omitempty"`
+	Note                *string           `json:"note,omitempty"`
+	Outcome             ResolutionOutcome `json:"outcome,omitempty"`
 }
 
 // SoulProposalNoticeMeta is the metadata payload attached to bot.soul_proposal
@@ -717,4 +783,16 @@ type soulEditResolutionNormalized struct {
 	NewSHA256 *string           `json:"new_sha256,omitempty"`
 	Note      *string           `json:"note,omitempty"`
 	Outcome   ResolutionOutcome `json:"outcome"`
+}
+
+type botOfferResolutionNormalized struct {
+	Kind                string            `json:"kind"`
+	Decision            string            `json:"decision"`
+	Status              string            `json:"status,omitempty"`
+	CreatedBotID        *string           `json:"created_bot_id,omitempty"`
+	CreatedBotName      *string           `json:"created_bot_name,omitempty"`
+	CreatedBotAvatarRef *string           `json:"created_bot_avatar_ref,omitempty"`
+	Reason              *string           `json:"reason,omitempty"`
+	Note                *string           `json:"note,omitempty"`
+	Outcome             ResolutionOutcome `json:"outcome"`
 }

@@ -5,25 +5,42 @@
 package bot
 
 import (
+	"context"
 	"fmt"
 
 	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
 	"github.com/LunaY77/ello/server/biz/service/bot/inbox"
 	"github.com/LunaY77/ello/server/biz/service/bot/memory"
 	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
+	sessionsvc "github.com/LunaY77/ello/server/biz/service/session"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
+
+// OfferResolver delegates kind="bot_offer" Inbox card resolution to the
+// unified session Bot Offer single-WriteTx state machine.
+type OfferResolver interface {
+	ResolveBotOfferByID(ctx context.Context, offerID string, req sessionsvc.ResolveBotOfferRequest) (*sessionsvc.ResolveBotOfferResponse, error)
+}
 
 // Handler wires public Bot, Folder, Memory, WorkItem (+Range), and Inbox
 // endpoints to their corresponding biz/service/bot domain services via
 // explicit constructor injection.
 type Handler struct {
-	bots    *botsvc.Service
-	folders *botsvc.FolderService
-	memory  *memory.Service
-	items   *workitem.Service
-	inbox   *inbox.Service
-	waiters *inbox.AskWaiterRegistry
+	bots      *botsvc.Service
+	folders   *botsvc.FolderService
+	memory    *memory.Service
+	items     *workitem.Service
+	inbox     *inbox.Service
+	waiters   *inbox.AskWaiterRegistry
+	botOffers OfferResolver
+}
+
+// SetBotOfferResolver attaches an optional OfferResolver so
+// POST /v1/inbox/:item_id/resolve handles kind="bot_offer" atomically.
+func (h *Handler) SetBotOfferResolver(resolver OfferResolver) {
+	if h != nil {
+		h.botOffers = resolver
+	}
 }
 
 // NewHandler constructs a thin public Bot control-plane Handler.

@@ -314,7 +314,7 @@ func initBotAndSessionAndHarness(
 			}
 			return b.harnessRegistry.QuotaForUsage(baseCtx)
 		},
-		BotOfferCreator: &botOfferCreatorAdapter{bundle: b},
+		BotOfferCreator: &botOfferCreatorAdapter{bundle: b, db: pair},
 		OnSessionTerminated: func(sessionID string) {
 			if b.harnessRegistry != nil {
 				b.harnessRegistry.RevokeSession(sessionID, true)

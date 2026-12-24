@@ -276,6 +276,8 @@ func (h *Handler) ResolveBotOffer(ctx context.Context, c *app.RequestContext) {
 		CreatedBotName:      req.CreatedBotName,
 		CreatedBotAvatarRef: req.CreatedBotAvatarRef,
 		Override:            override,
+		ExpectedRevision:    req.ExpectedRevision,
+		ExpectedArgsHash:    req.ExpectedArgsHash,
 	})
 	if err != nil {
 		pack.Error(c, err)

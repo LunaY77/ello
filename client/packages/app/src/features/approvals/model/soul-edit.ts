@@ -1,7 +1,14 @@
 import type { InboxItem } from '@/lib/api';
 
-/** `SOUL.md` 变更提议审批卡的三态状态。 */
-export type SoulEditProposalStatus = 'pending' | 'approved' | 'rejected';
+/** `SOUL.md` 变更提议审批卡的完整状态集合（除 `pending` 外均为只读终态）。 */
+export type SoulEditProposalStatus =
+  | 'pending'
+  | 'approved'
+  | 'rejected'
+  | 'cancelled'
+  | 'ignored'
+  | 'expired'
+  | 'superseded';
 
 /** 嵌入式 Unified Diff 视口单行结构（含旧/新行号、符号与语义类别）。 */
 export interface SoulDiffLine {
@@ -26,6 +33,8 @@ export interface SoulEditProposalData {
   removedLines: number;
   reason: string | null;
   status: SoulEditProposalStatus;
+  revision?: number;
+  argsHash?: string | null;
 }
 
 function readTrimmedString(
@@ -62,27 +71,57 @@ export function isSoulEditInboxItem(item: Pick<InboxItem, 'kind'>): boolean {
   return (item.kind as string) === 'soul_edit';
 }
 
-/** 将服务端可能出现的审批状态值归一化为三态（`pending | approved | rejected`）。 */
+/**
+ * 将服务端审批状态值显式归一化为 `SoulEditProposalStatus`：
+ * - 显式区分 `pending` / `approved` / `rejected` / `cancelled` / `ignored` / `expired` / `superseded`；
+ * - 严禁将 `'cancelled'` / `'ignored'` / `'expired'` / `'superseded'` 或任何未知非空状态静默回退为 `'pending'`。
+ */
 export function parseSoulProposalStatus(
   rawStatus: unknown,
   rawDecision?: unknown,
 ): SoulEditProposalStatus {
-  const decision =
-    typeof rawDecision === 'string' ? rawDecision.trim().toLowerCase() : '';
-  if (decision === 'allow' || decision === 'approved') return 'approved';
-  if (decision === 'deny' || decision === 'rejected' || decision === 'denied') {
-    return 'rejected';
-  }
   const status =
     typeof rawStatus === 'string' ? rawStatus.trim().toLowerCase() : '';
-  if (status === 'approved' || status === 'allowed' || status === 'resolved') {
+  switch (status) {
+    case 'approved':
+    case 'allowed':
+    case 'resolved':
+      return 'approved';
+    case 'rejected':
+    case 'denied':
+      return 'rejected';
+    case 'cancelled':
+    case 'canceled':
+      return 'cancelled';
+    case 'ignored':
+    case 'dismissed':
+      return 'ignored';
+    case 'expired':
+      return 'expired';
+    case 'superseded':
+      return 'superseded';
+    case 'pending':
+      break;
+    default:
+      if (status.length > 0) {
+        return 'ignored';
+      }
+      break;
+  }
+  const decision =
+    typeof rawDecision === 'string' ? rawDecision.trim().toLowerCase() : '';
+  if (
+    decision === 'allow' ||
+    decision === 'approved' ||
+    decision === 'approve'
+  ) {
     return 'approved';
   }
   if (
-    status === 'rejected' ||
-    status === 'denied' ||
-    status === 'cancelled' ||
-    status === 'expired'
+    decision === 'deny' ||
+    decision === 'rejected' ||
+    decision === 'reject' ||
+    decision === 'denied'
   ) {
     return 'rejected';
   }
@@ -203,7 +242,7 @@ export function extractSoulEditProposalFromInbox(
   const rawBotName = readTrimmedString(payload, 'bot_name') ?? botId;
   const botName = rawBotName.replace(/^@+/, '') || botId;
   const status = parseSoulProposalStatus(
-    payload.status ?? item.state,
+    item.state !== 'pending' ? item.state : (payload.status ?? item.state),
     resolution.decision ?? resolution.action,
   );
 
@@ -221,6 +260,8 @@ export function extractSoulEditProposalFromInbox(
     reason:
       readTrimmedString(payload, 'reason') ?? (item.summary.trim() || null),
     status,
+    revision: item.revision,
+    argsHash: item.args_hash ?? null,
   };
 }
 
