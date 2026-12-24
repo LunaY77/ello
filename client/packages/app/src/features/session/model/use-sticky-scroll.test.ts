@@ -379,4 +379,82 @@ describe('useStickyScroll', () => {
     expect(scroller.scrollTop).toBe(2200);
     expect(scroller).toHaveAttribute('data-show-jump', 'false');
   });
+
+  it('clears pointerDown intent on window blur and toBottom, and preserves pre-hide scroll snapshot on same-frame session switch + reactivation', () => {
+    const metrics: ScrollerMetrics = {
+      scrollHeight: 2400,
+      clientHeight: 600,
+      clientWidth: 800,
+    };
+
+    const { rerender } = render(
+      createElement(StickyScrollHarness, {
+        sessionId: 'sess-a',
+        paneActive: true,
+        ready: true,
+        itemCount: 30,
+        firstKey: 'turn-1',
+        metrics,
+      }),
+    );
+
+    const scroller = screen.getByTestId('sticky-scroller');
+    expect(scroller.scrollTop).toBe(1800);
+
+    // 1. pointerdown 后未收到 pointerup 直接触发 window blur，应清零拖动标志，不误判后续布局微调
+    fireEvent.pointerDown(scroller);
+    fireEvent(window, new Event('blur'));
+    metrics.scrollHeight = 2600;
+    scroller.scrollTop = 1790;
+    fireEvent.scroll(scroller);
+    expect(scroller).toHaveAttribute('data-show-jump', 'false');
+
+    // 重新贴底，并验证 toBottom() 也会清理残留 pointerdown 态
+    fireEvent.pointerDown(scroller);
+    fireEvent.click(screen.getByTestId('btn-to-bottom'));
+    expect(scroller.scrollTop).toBe(2000);
+    metrics.scrollHeight = 2700;
+    scroller.scrollTop = 1990;
+    fireEvent.scroll(scroller);
+    expect(scroller).toHaveAttribute('data-show-jump', 'false');
+    triggerResizeObservers();
+    expect(scroller.scrollTop).toBe(2100);
+
+    // 2. sess-a 失活并被浏览器夹逼 scrollTop = 0
+    rerender(
+      createElement(StickyScrollHarness, {
+        sessionId: 'sess-a',
+        paneActive: false,
+        ready: true,
+        itemCount: 30,
+        firstKey: 'turn-1',
+        metrics,
+      }),
+    );
+    metrics.clientWidth = 0;
+    metrics.clientHeight = 0;
+    scroller.scrollTop = 0;
+    fireEvent.scroll(scroller);
+
+    // 3. 同帧直接切换到 sess-b 并同时恢复 paneActive = true：sess-a 快照不得被归零覆盖
+    metrics.clientWidth = 800;
+    metrics.clientHeight = 600;
+    metrics.scrollHeight = 1600;
+    rerender(
+      createElement(StickyScrollHarness, {
+        sessionId: 'sess-b',
+        paneActive: true,
+        ready: true,
+        itemCount: 18,
+        firstKey: 'turn-b1',
+        metrics,
+      }),
+    );
+
+    expect(getWorkbenchState().scroll['sess-a']).toEqual({
+      top: 2100,
+      atBottom: true,
+    });
+    expect(scroller.scrollTop).toBe(1000);
+  });
 });

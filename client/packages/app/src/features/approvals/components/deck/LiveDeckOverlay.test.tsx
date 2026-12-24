@@ -1305,4 +1305,174 @@ describe('LiveDeckOverlay', () => {
       ),
     ).toBe(true);
   });
+
+  it('guards Deck back shortcuts while a foreground dialog is open, skips redundant parent detail fetches when cached, and retains succeeded attachments on partial multi-file failure', async () => {
+    const backend = new FakeBackend();
+    backend.workItems = [];
+    backend.inbox = [];
+
+    const parentItem = makeWorkItem({
+      id: 'wi_p_cache',
+      parent_item_id: null,
+      depth: 0,
+      title: '父任务：缓存命中验证',
+      status: 'in_progress',
+      pending_inbox_count: 0,
+      pending_inbox_ids: [],
+    });
+    const childItem = makeWorkItem({
+      id: 'wi_c_cache',
+      parent_item_id: 'wi_p_cache',
+      depth: 1,
+      title: '子任务：多文件上传校验',
+      status: 'needs_you',
+      pending_inbox_count: 1,
+      pending_inbox_ids: ['inb_c_cache'],
+    });
+    backend.workItems.push(parentItem, childItem);
+    backend.inbox.push(
+      makeChoiceInbox({
+        id: 'inb_c_cache',
+        payload: {
+          work_item_id: 'wi_c_cache',
+          question: '请贴多张截图',
+          options: [],
+        },
+      }),
+    );
+
+    const shell = createTestShell(backend);
+    const baseFetch = backend.fetch;
+    let uploadCalls = 0;
+    shell.shellOptions.fetch = async (input, init) => {
+      const target =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url;
+      if (
+        init?.method === 'POST' &&
+        target.includes('/v1/items/wi_c_cache/attachments')
+      ) {
+        uploadCalls += 1;
+        if (uploadCalls === 2) {
+          return new Response(
+            JSON.stringify({
+              error: { code: 'E500', message: 'storage error' },
+            }),
+            { status: 500, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+      }
+      return baseFetch(input, init);
+    };
+
+    const user = userEvent.setup();
+    renderWithProviders(
+      <>
+        <LocationProbe />
+        <LiveDeckOverlay />
+      </>,
+      { route: '/mission-control', shell },
+    );
+
+    act(() => {
+      getOverlaysActions().openDeckItem('wi_p_cache');
+    });
+
+    const dialog = await screen.findByTestId('deck-dialog');
+    await waitFor(() => {
+      expect(within(dialog).getByTestId('deck-item-title')).toHaveTextContent(
+        '父任务：缓存命中验证',
+      );
+    });
+    const parentFetchesBeforeDrill = backend.requests.filter(
+      (r) => r.method === 'GET' && r.path === '/v1/items/wi_p_cache',
+    ).length;
+
+    // 1. 下钻到子任务：父任务已在缓存中，绝不再发多余 GET /v1/items/wi_p_cache
+    await user.click(
+      await within(dialog).findByTestId('deck-subtask-wi_c_cache'),
+    );
+    await waitFor(() => {
+      expect(within(dialog).getByTestId('deck-item-title')).toHaveTextContent(
+        '子任务：多文件上传校验',
+      );
+    });
+    expect(
+      backend.requests.filter(
+        (r) => r.method === 'GET' && r.path === '/v1/items/wi_p_cache',
+      ),
+    ).toHaveLength(parentFetchesBeforeDrill);
+
+    // 2. 前景模态（dialog !== null）打开时，按返回快捷键绝不弹栈或关闭一叠
+    act(() => {
+      getOverlaysActions().openDialog('palette');
+    });
+    act(() => {
+      window.dispatchEvent(
+        new KeyboardEvent(
+          'keydown',
+          isMac()
+            ? {
+                key: '[',
+                code: 'BracketLeft',
+                metaKey: true,
+                bubbles: true,
+                cancelable: true,
+              }
+            : {
+                key: 'ArrowLeft',
+                code: 'ArrowLeft',
+                altKey: true,
+                bubbles: true,
+                cancelable: true,
+              },
+        ),
+      );
+    });
+    expect(getOverlaysState().deck?.itemId).toBe('wi_c_cache');
+    act(() => {
+      getOverlaysActions().openDialog(null);
+    });
+
+    // 3. 空文件与超限文件在 Base64 编码前即被拒绝，0 次上传请求
+    const input = await within(dialog).findByTestId('decision-reply-input');
+    const hugeFile = new File(['x'], 'too-big.bin', {
+      type: 'application/octet-stream',
+    });
+    Object.defineProperty(hugeFile, 'size', { value: 20 * 1024 * 1024 + 5 });
+    const hugePaste = new Event('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(hugePaste, 'clipboardData', {
+      value: { files: [hugeFile], items: [], types: ['Files'] },
+    });
+    fireEvent(input, hugePaste);
+    await waitFor(() => {
+      expect(
+        within(dialog).getByTestId('decision-attachment-error'),
+      ).toHaveTextContent('too-big.bin');
+    });
+    expect(
+      backend.requests.filter((r) => r.path.endsWith('/attachments')),
+    ).toHaveLength(0);
+
+    // 4. 多文件上传：第 1 个成功、第 2 个服务端 500 -> 保留已成功的第 1 个附件
+    const okFile = new File(['img-1'], 'kept-shot.png', { type: 'image/png' });
+    const failFile = new File(['img-2'], 'bad-shot.png', { type: 'image/png' });
+    const dropEvt = new Event('drop', { bubbles: true, cancelable: true });
+    Object.defineProperty(dropEvt, 'dataTransfer', {
+      value: { files: [okFile, failFile], items: [], types: ['Files'] },
+    });
+    fireEvent(within(dialog).getByTestId('decision-reply-dropzone'), dropEvt);
+
+    await waitFor(() => {
+      expect(
+        within(dialog).getByTestId('decision-draft-attachments'),
+      ).toHaveTextContent('kept-shot.png');
+    });
+    expect(
+      within(dialog).getByTestId('decision-attachment-error'),
+    ).toBeInTheDocument();
+  });
 });

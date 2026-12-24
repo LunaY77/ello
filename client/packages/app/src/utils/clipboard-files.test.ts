@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import { extractClipboardFiles, hasTransferFiles } from './clipboard-files';
+import {
+  extractClipboardFiles,
+  hasTransferFiles,
+  MAX_WORK_ITEM_ATTACHMENT_BYTES,
+  validateAttachmentFiles,
+} from './clipboard-files';
 
 function makeDataTransfer(input: {
   files?: File[];
@@ -64,18 +69,18 @@ describe('clipboard-files', () => {
     expect(out[0]?.type).toBe('image/png');
   });
 
-  it('deduplicates identical files exposed in both clipboardData.files and clipboardData.items', () => {
+  it('deduplicates identical files exposed in both clipboardData.files and clipboardData.items even when lastModified differs across milliseconds', () => {
     const shotA = new File(['pixels'], 'image.png', {
       type: 'image/png',
       lastModified: 1_700_000_000_000,
     });
     const shotMirror = new File(['pixels'], 'image.png', {
       type: 'image/png',
-      lastModified: 1_700_000_000_000,
+      lastModified: 1_700_000_000_001,
     });
     const extraPdf = new File(['pdf'], 'spec.pdf', {
       type: 'application/pdf',
-      lastModified: 1_700_000_000_001,
+      lastModified: 1_700_000_000_002,
     });
 
     const dt = makeDataTransfer({
@@ -89,5 +94,23 @@ describe('clipboard-files', () => {
 
     const out = extractClipboardFiles(dt, 1_700_000_000_555);
     expect(out.map((f) => f.name)).toEqual(['image.png', 'spec.pdf']);
+  });
+
+  it('pre-validates attachment sizes by rejecting 0-byte empty files and >20 MiB oversized files while keeping valid entries', () => {
+    const emptyFile = new File([], 'empty.png', { type: 'image/png' });
+    const okFile = new File(['ok'], 'small.png', { type: 'image/png' });
+    const oversizedFile = new File(['x'], 'huge.bin', {
+      type: 'application/octet-stream',
+    });
+    Object.defineProperty(oversizedFile, 'size', {
+      value: MAX_WORK_ITEM_ATTACHMENT_BYTES + 1,
+    });
+
+    const result = validateAttachmentFiles([emptyFile, okFile, oversizedFile]);
+    expect(result.valid).toEqual([okFile]);
+    expect(result.rejected).toEqual([
+      { file: emptyFile, reason: 'empty' },
+      { file: oversizedFile, reason: 'too_large' },
+    ]);
   });
 });

@@ -1189,14 +1189,6 @@ export function Transcript({
     getItemKey: (index) => entries[index]?.key ?? index,
   });
 
-  const measureVirtualItem = useCallback(
-    (node: HTMLDivElement | null) => {
-      if (node !== null && !paneActiveRef.current) return;
-      virtualizer.measureElement(node);
-    },
-    [virtualizer],
-  );
-
   const handleStickToBottom = useCallback(() => {
     if (entries.length === 0) return;
     try {
@@ -1209,6 +1201,14 @@ export function Transcript({
   const handlePaneReactivated = useCallback(() => {
     try {
       virtualizer.measure();
+      // 先刷新清空后的基础测量快照，避免 resizeItem 与旧 flat 缓存比对出 delta===0 而漏写 itemSizeCache
+      virtualizer.getTotalSize();
+      // 同步重测所有已挂载且在保活失活期间跳过的虚拟项，确保新到达的长回复拿到真实高度
+      for (const node of virtualizer.elementsCache.values()) {
+        if (node.isConnected) {
+          virtualizer.measureElement(node);
+        }
+      }
     } catch {
       // jsdom 环境降级
     }
@@ -1920,7 +1920,7 @@ export function Transcript({
                   <div
                     key={virtualItem.key}
                     data-index={virtualItem.index}
-                    ref={measureVirtualItem}
+                    ref={virtualizer.measureElement}
                     style={{
                       position: 'absolute',
                       top: 0,

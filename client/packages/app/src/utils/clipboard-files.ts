@@ -31,7 +31,42 @@ function resolveMimeExtension(mimeType: string): string {
 }
 
 function fileSignature(file: File): string {
-  return `${file.name}\0${file.size}\0${file.type}\0${file.lastModified}`;
+  // 忽略 lastModified，避免 Chromium / Electron 跨 1ms 包装同一剪贴板截图导致重复上传
+  return `${file.name}\0${file.size}\0${file.type}`;
+}
+
+/** 工作项附件单文件体积上限（20 MiB，与服务端附件校验一致）。 */
+export const MAX_WORK_ITEM_ATTACHMENT_BYTES = 20 * 1024 * 1024;
+
+export type AttachmentValidationReason = 'empty' | 'too_large';
+
+export interface AttachmentValidationResult {
+  valid: File[];
+  rejected: Array<{ file: File; reason: AttachmentValidationReason }>;
+}
+
+/**
+ * 在 Base64 编码与上传前预校验待上传文件体积：
+ * - 拒绝 0 字节空文件与超过 `maxBytes`（默认 20 MiB）的文件，避免大文件先全量转 Base64 撑爆内存；
+ * - 保留同批有效文件，便于调用方正常上传合法项同时提示被拒绝项原因。
+ */
+export function validateAttachmentFiles(
+  files: readonly File[],
+  maxBytes: number = MAX_WORK_ITEM_ATTACHMENT_BYTES,
+): AttachmentValidationResult {
+  const valid: File[] = [];
+  const rejected: Array<{ file: File; reason: AttachmentValidationReason }> =
+    [];
+  for (const file of files) {
+    if (file.size <= 0) {
+      rejected.push({ file, reason: 'empty' });
+    } else if (file.size > maxBytes) {
+      rejected.push({ file, reason: 'too_large' });
+    } else {
+      valid.push(file);
+    }
+  }
+  return { valid, rejected };
 }
 
 function normalizeUnnamedFile(file: File, now: number, index: number): File {

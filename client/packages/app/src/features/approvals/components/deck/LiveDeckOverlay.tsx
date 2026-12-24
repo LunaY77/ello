@@ -90,13 +90,20 @@ import {
   type WorkItemView,
 } from '@/lib/api';
 import { describeError } from '@/lib/errors';
+import { translate } from '@/lib/i18n';
 import { navigateTo } from '@/lib/navigation';
 import { isMac } from '@/lib/platform';
 import {
   matchNavHistoryShortcut,
   matchNavMouseButton,
 } from '@/store/nav-history';
-import { useDeckOverlay, useOverlaysActions } from '@/store/overlays';
+import {
+  getOverlaysState,
+  registerDeckBackHandler,
+  useDeckOverlay,
+  useOverlaysActions,
+} from '@/store/overlays';
+import { validateAttachmentFiles } from '@/utils/clipboard-files';
 
 interface WorkItemAttachmentUploadResponse {
   uri: string;
@@ -265,7 +272,7 @@ function DeckPopstateBlocker({
  */
 export function LiveDeckOverlay() {
   const deck = useDeckOverlay();
-  const { closeDeck, setDeckItem } = useOverlaysActions();
+  const { closeDeck, goBackOrCloseDeck, setDeckItem } = useOverlaysActions();
   const inRouter = useInRouterContext();
 
   const open = deck !== null;
@@ -290,30 +297,36 @@ export function LiveDeckOverlay() {
     closeDeck(lastViewedItemIdRef.current ?? deck?.itemId ?? null);
   }, [closeDeck, deck?.itemId]);
 
-  const handleBackOrClose = useCallback(() => {
-    if (backHandlerRef.current?.()) {
-      return;
-    }
-    handleCloseDeck();
-  }, [handleCloseDeck]);
+  // 将当前一叠内部导航栈处理器注册至 overlays store，使 macOS Electron 菜单 / IPC onNavHistory 同样优先弹栈
+  useEffect(() => {
+    if (!open) return undefined;
+    return registerDeckBackHandler(() => backHandlerRef.current?.() ?? false);
+  }, [open]);
 
-  // 捕获阶段拦截返回快捷键（⌘[ / Alt+←）与鼠标返回侧键（button === 3）：优先弹出下钻导航栈，栈空才关闭一叠
+  const handlePopstateBack = useCallback(() => {
+    goBackOrCloseDeck('popstate');
+  }, [goBackOrCloseDeck]);
+
+  // 捕获阶段拦截返回快捷键（⌘[ / Alt+←）与鼠标返回侧键（button === 3）：
+  // 存在前景模态弹窗（dialog !== null）时放行；复用 store 跨源去重，优先弹出下钻导航栈，栈空才关闭一叠
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
+      if (getOverlaysState().dialog !== null) return;
       const direction = matchNavHistoryShortcut(event, { mac: isMac() });
       if (direction === 'back') {
         event.preventDefault();
         event.stopImmediatePropagation();
-        handleBackOrClose();
+        goBackOrCloseDeck('keydown');
       }
     };
     const onMouseUp = (event: MouseEvent) => {
+      if (getOverlaysState().dialog !== null) return;
       const direction = matchNavMouseButton(event);
       if (direction === 'back') {
         event.preventDefault();
         event.stopImmediatePropagation();
-        handleBackOrClose();
+        goBackOrCloseDeck('mouse');
       }
     };
     window.addEventListener('keydown', onKeyDown, true);
@@ -322,14 +335,14 @@ export function LiveDeckOverlay() {
       window.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('mouseup', onMouseUp, true);
     };
-  }, [handleBackOrClose, open]);
+  }, [goBackOrCloseDeck, open]);
 
   return (
     <>
       {inRouter ? (
         <DeckPopstateBlocker
           open={open}
-          onClose={handleBackOrClose}
+          onClose={handlePopstateBack}
           navigateRef={navigateRef}
         />
       ) : null}
@@ -563,10 +576,15 @@ function LiveDeckOverlaySession({
     activeWorkItem.parent_item_id !== currentItemId
       ? activeWorkItem.parent_item_id
       : null;
-  const parentDetailQuery = useWorkItemDetailQuery(parentId, Boolean(parentId));
-  const parentWorkItem =
-    parentDetailQuery.data ??
-    findCachedWorkItem(queryClient, attention.items, parentId);
+  const cachedParentWorkItem = useMemo(
+    () => findCachedWorkItem(queryClient, attention.items, parentId),
+    [attention.items, parentId, queryClient],
+  );
+  const parentDetailQuery = useWorkItemDetailQuery(
+    parentId,
+    Boolean(parentId && !cachedParentWorkItem),
+  );
+  const parentWorkItem = parentDetailQuery.data ?? cachedParentWorkItem;
 
   const grandParentId =
     parentWorkItem?.parent_item_id &&
@@ -574,13 +592,16 @@ function LiveDeckOverlaySession({
     parentWorkItem.parent_item_id !== parentId
       ? parentWorkItem.parent_item_id
       : null;
+  const cachedGrandParentWorkItem = useMemo(
+    () => findCachedWorkItem(queryClient, attention.items, grandParentId),
+    [attention.items, grandParentId, queryClient],
+  );
   const grandParentDetailQuery = useWorkItemDetailQuery(
     grandParentId,
-    Boolean(grandParentId),
+    Boolean(grandParentId && !cachedGrandParentWorkItem),
   );
   const grandParentWorkItem =
-    grandParentDetailQuery.data ??
-    findCachedWorkItem(queryClient, attention.items, grandParentId);
+    grandParentDetailQuery.data ?? cachedGrandParentWorkItem;
 
   const ancestors = useMemo<DeckAncestorRef[]>(() => {
     if (!parentId) return [];
@@ -1261,12 +1282,39 @@ function LiveDeckOverlaySession({
     ) => {
       if (files.length === 0 || !shell || !itemId) return;
 
+      const { valid, rejected } = validateAttachmentFiles(files);
+      const firstRejected = rejected[0];
+      const validationError = firstRejected
+        ? translate(
+            locale,
+            firstRejected.reason === 'empty'
+              ? 'approvals.attachmentEmpty'
+              : 'approvals.attachmentTooLarge',
+            { name: firstRejected.file.name || 'attachment.bin' },
+          )
+        : null;
+
+      if (valid.length === 0) {
+        if (validationError) {
+          if (slot === 'decision') {
+            setUploadErrorByItem((prev) => ({
+              ...prev,
+              [itemId]: validationError,
+            }));
+          } else {
+            toast.error(validationError);
+          }
+        }
+        return;
+      }
+
       setUploadingSlotByItem((prev) => ({ ...prev, [itemId]: slot }));
       setUploadErrorByItem((prev) => ({ ...prev, [itemId]: null }));
 
+      const added: DeckUploadedAttachment[] = [];
+      let errorText: string | null = validationError;
       try {
-        const added: DeckUploadedAttachment[] = [];
-        for (const file of files) {
+        for (const file of valid) {
           const dataBase64 = await readFileAsBase64(file);
           const contentType = file.type || 'application/octet-stream';
           const filename = file.name || 'attachment.bin';
@@ -1291,32 +1339,40 @@ function LiveDeckOverlaySession({
             removable: true,
           });
         }
-
-        if (!mountedRef.current || added.length === 0) return;
-        setDrafts((prev) => {
-          const current = readDeckDraft(prev, itemId);
-          const updatedDraft: DeckDraftRecord =
-            slot === 'decision'
-              ? { ...current, attachments: [...current.attachments, ...added] }
-              : {
-                  ...current,
-                  followUpAttachments: [
-                    ...current.followUpAttachments,
-                    ...added,
-                  ],
-                };
-          return savePersistedDeckDraft(itemId, updatedDraft);
-        });
       } catch (err) {
-        if (!mountedRef.current) return;
-        const errText = describeError(err, locale).text;
-        if (slot === 'decision') {
-          setUploadErrorByItem((prev) => ({ ...prev, [itemId]: errText }));
-        } else {
-          toast.error(errText);
-        }
+        errorText = describeError(err, locale).text;
       } finally {
         if (mountedRef.current) {
+          // 多文件上传遇后续文件失败时，始终保留已上传成功的附件不丢弃
+          if (added.length > 0) {
+            setDrafts((prev) => {
+              const current = readDeckDraft(prev, itemId);
+              const updatedDraft: DeckDraftRecord =
+                slot === 'decision'
+                  ? {
+                      ...current,
+                      attachments: [...current.attachments, ...added],
+                    }
+                  : {
+                      ...current,
+                      followUpAttachments: [
+                        ...current.followUpAttachments,
+                        ...added,
+                      ],
+                    };
+              return savePersistedDeckDraft(itemId, updatedDraft);
+            });
+          }
+          if (errorText) {
+            if (slot === 'decision') {
+              setUploadErrorByItem((prev) => ({
+                ...prev,
+                [itemId]: errorText,
+              }));
+            } else {
+              toast.error(errorText);
+            }
+          }
           setUploadingSlotByItem((prev) => ({ ...prev, [itemId]: null }));
         }
       }

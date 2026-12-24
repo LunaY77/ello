@@ -224,7 +224,7 @@ function NavHistoryShortcutBridge() {
 
       if (overlays.deck !== null) {
         if (direction === 'back') {
-          getOverlaysActions().closeDeck();
+          getOverlaysActions().goBackOrCloseDeck(source);
         }
         return;
       }

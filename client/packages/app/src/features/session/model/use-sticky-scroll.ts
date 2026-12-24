@@ -176,6 +176,7 @@ export function useStickyScroll({
       if (!node) return;
       followingRef.current = true;
       userScrollUpAtRef.current = -Infinity;
+      pointerDownOnScrollerRef.current = false;
       pendingRestoreTopRef.current = null;
       setShowJump(false);
       const maxTop = Math.max(0, node.scrollHeight - node.clientHeight);
@@ -244,6 +245,11 @@ export function useStickyScroll({
       pointerDownOnScrollerRef.current = false;
     };
 
+    const handleWindowBlur = () => {
+      pointerDownOnScrollerRef.current = false;
+      touchStartYRef.current = null;
+    };
+
     const handleKeyDown = (event: KeyboardEvent) => {
       if (!paneActiveRef.current) return;
       if (isEditableKeyTarget(event.target)) return;
@@ -272,6 +278,7 @@ export function useStickyScroll({
     window.addEventListener('pointercancel', handlePointerUp, {
       passive: true,
     });
+    window.addEventListener('blur', handleWindowBlur);
     window.addEventListener('keydown', handleKeyDown);
 
     return () => {
@@ -283,6 +290,7 @@ export function useStickyScroll({
       node.removeEventListener('pointerdown', handlePointerDown);
       window.removeEventListener('pointerup', handlePointerUp);
       window.removeEventListener('pointercancel', handlePointerUp);
+      window.removeEventListener('blur', handleWindowBlur);
       window.removeEventListener('keydown', handleKeyDown);
     };
   }, [scrollerRef]);
@@ -339,11 +347,12 @@ export function useStickyScroll({
     prevHeightRef.current = node.scrollHeight;
 
     return () => {
-      const active = paneActiveRef.current;
-      const top = active
+      // 读取切会话前上一提交周期的激活态（prevPaneActiveRef），防止同帧切会话+激活误将保活归零的 scrollTop 写回旧会话
+      const wasActive = prevPaneActiveRef.current;
+      const top = wasActive
         ? (pendingRestoreTopRef.current ?? node.scrollTop)
         : (savedInactiveTopRef.current ?? lastTopRef.current);
-      const atBottom = active
+      const atBottom = wasActive
         ? followingRef.current
         : (wasFollowingBeforeInactiveRef.current ?? followingRef.current);
       getWorkbenchActions().setScroll(sessionId, { top, atBottom });

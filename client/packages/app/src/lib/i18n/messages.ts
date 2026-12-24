@@ -1741,6 +1741,16 @@ export const MESSAGES = {
   'deck.parentTask': ['父任务', 'Parent task'],
   'deck.backToPrevious': ['返回上一项', 'Back to previous'],
   'deck.backToItem': ['返回 {title}', 'Back to {title}'],
+
+  // Approvals & Deck attachment pre-validation
+  'approvals.attachmentEmpty': [
+    '无法上传空文件「{name}」',
+    'Cannot upload empty file "{name}"',
+  ],
+  'approvals.attachmentTooLarge': [
+    '文件「{name}」超过 20 MB 上限，无法上传',
+    'File "{name}" exceeds the 20 MB limit',
+  ],
 } as const satisfies Record<string, readonly [string, string]>;
 
 export type MessageKey = keyof typeof MESSAGES;
