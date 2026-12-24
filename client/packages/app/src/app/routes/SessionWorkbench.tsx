@@ -27,6 +27,8 @@ import {
   useSession,
   useSessions,
   useShell,
+  useWorktreeGitStatus,
+  useWorktreePorts,
 } from '@/features/connection';
 import {
   LiveDelegationPeekPane,
@@ -36,23 +38,31 @@ import {
 } from '@/features/session';
 import {
   BrowserTab,
+  computeCanvasContentViewport,
+  createBrowserSubTabId,
   deleteBrowserSessionSnapshot,
   destroyPtyEntriesByPrefix,
+  extractLauncherGitChanges,
+  formatCompactHost,
   getPtyBackendTerminalIdByPrefix,
   getPtyRunningProcessLabelByPrefix,
   hasPtyActiveProcessByPrefix,
   LiveSideQuestionPane,
   MarkdownRichPreview,
+  NewTabLauncher,
   PromptContextTab,
   resolveAttachedBackendTerminalId,
+  SPLIT_GUTTER_SIZE,
   SplitWorkbenchCanvas,
   TerminalTab,
   usePtyStore,
+  type LauncherRecentSession,
   type SplitWorkbenchTab,
   type SplitWorkbenchTabRenderContext,
   type WorkbenchTabKind,
 } from '@/features/workspace-panel';
 import { useI18n } from '@/hooks/use-i18n';
+import { useNow } from '@/hooks/use-now';
 import type { Bot, Session, Worktree } from '@/lib/api';
 import {
   buildLocalFileUrl,
@@ -60,7 +70,7 @@ import {
   isElectronDesktop,
   type AttributedBrowserHandoffEvent,
 } from '@/lib/desktop';
-import { navigate } from '@/lib/navigation';
+import { navigate, navigateBot } from '@/lib/navigation';
 import { useRunEndedTreeInvalidation } from '@/lib/workbench/run-ended-tree-sync';
 import { getOverlaysActions } from '@/store/overlays';
 import {
@@ -70,6 +80,7 @@ import {
   invokeSpaceTabCloseBridge,
   registerWorkbenchTabDisposer,
   useCloseSplitTabRequest,
+  useLauncherFocusSeq,
   useSpaceV3,
   type BotSpaceLayout,
   type SpaceKey,
@@ -82,8 +93,10 @@ import {
   createSinglePaneLayout,
   listGroups,
   type LayoutNode,
+  type ViewportSize,
 } from '@/store/workbench-layout';
 import { protectedMainTabIdForSessionKey } from '@/store/workbench-space-sync';
+import { relativeTime } from '@/utils/format';
 
 const HTML_EXT_RE = /\.(html|htm)$/i;
 const MARKDOWN_EXT_RE = /\.(md|mdx)$/i;
@@ -120,7 +133,13 @@ interface PaneContentProps {
   tab: SpaceTab;
   isActive: boolean;
   isMainSession: boolean;
+  viewport: ViewportSize;
   botId: string | null;
+  activeBot: Pick<
+    Bot,
+    'id' | 'name' | 'default_model' | 'runtime_summary'
+  > | null;
+  botRecentSessions: readonly Session[];
   homeSessionId: string | null;
   contextSessionId: string | null;
   companionDraftKey: string;
@@ -131,11 +150,307 @@ interface PaneContentProps {
   botsForWorktreeFallback: readonly Pick<Bot, 'id' | 'project_ids'>[];
   bootstrapWorktrees: readonly Pick<
     Worktree,
-    'id' | 'path' | 'project_id' | 'is_primary'
+    'id' | 'path' | 'branch' | 'project_id' | 'is_primary'
   >[];
   onBindWorktree: () => void;
   onCreateTab: (action: NewSpaceTabAction, targetPane: SpacePaneKey) => void;
   onCloseTab: () => void;
+}
+
+function deriveLauncherRecentStatus(
+  session: Session,
+): LauncherRecentSession['status'] {
+  const runStatus = session.active_run?.status;
+  if (runStatus === 'waiting_for_user') return 'needs_you';
+  if (
+    runStatus === 'running' ||
+    runStatus === 'queued' ||
+    runStatus === 'waiting_for_peer'
+  ) {
+    return 'running';
+  }
+  if (runStatus === 'failed') return 'failed';
+  return 'idle';
+}
+
+let launcherEntitySeq = 0;
+
+/** 生成碰撞无关的启动器新建实体后缀（单调递增序号 + UUID/时间戳，杜绝同毫秒碰撞）。 */
+function nextLauncherEntitySuffix(): string {
+  launcherEntitySeq += 1;
+  if (
+    typeof crypto !== 'undefined' &&
+    typeof crypto.randomUUID === 'function'
+  ) {
+    return `${crypto.randomUUID().replace(/-/g, '').slice(0, 10)}_${launcherEntitySeq.toString(36)}`;
+  }
+  return `${Date.now().toString(36)}_${launcherEntitySeq.toString(36)}`;
+}
+
+function LiveNewTabLauncherPane({
+  botId,
+  sessionKey,
+  tab,
+  isActive,
+  viewport,
+  activeBot,
+  botRecentSessions,
+  contextSessionId,
+  codeWorktreeId,
+  codeWorktreePath,
+  codeWorktreeBranch,
+  terminalWorktreeId,
+  onCloseTab,
+}: {
+  botId: string | null;
+  sessionKey: string;
+  tab: SpaceTab;
+  isActive: boolean;
+  viewport: ViewportSize;
+  activeBot: Pick<
+    Bot,
+    'id' | 'name' | 'default_model' | 'runtime_summary'
+  > | null;
+  botRecentSessions: readonly Session[];
+  contextSessionId: string | null;
+  codeWorktreeId: string | null;
+  codeWorktreePath: string | null;
+  codeWorktreeBranch: string | null;
+  terminalWorktreeId: string | null;
+  onCloseTab: () => void;
+}) {
+  const { locale, t } = useI18n();
+  const nowMs = useNow(isActive, 30_000);
+  const focusSignal = useLauncherFocusSeq();
+  const gitStatusQuery = useWorktreeGitStatus(
+    codeWorktreeId,
+    undefined,
+    isActive && Boolean(codeWorktreeId),
+  );
+  const portsQuery = useWorktreePorts(
+    codeWorktreeId,
+    isActive && Boolean(codeWorktreeId),
+  );
+
+  const effectiveBotId = tab.botId ?? botId ?? activeBot?.id ?? null;
+  const botDisplayName =
+    activeBot?.name.trim().replace(/^@+/, '') || effectiveBotId || 'Bot';
+  const branch = gitStatusQuery.data?.branch || codeWorktreeBranch || null;
+
+  const detectedPortLabel = useMemo(() => {
+    const first = portsQuery.ports[0];
+    if (!first) return null;
+    return `localhost:${String(first.port)}`;
+  }, [portsQuery.ports]);
+
+  const changedFiles = useMemo(
+    () => extractLauncherGitChanges(gitStatusQuery.data),
+    [gitStatusQuery.data],
+  );
+
+  const recentSessions = useMemo<LauncherRecentSession[]>(() => {
+    const fallbackTitle = locale === 'en' ? 'Untitled chat' : '未命名会话';
+    return botRecentSessions
+      .filter(
+        (s) =>
+          !s.archived_at &&
+          !s.ephemeral &&
+          s.session_kind !== 'btw' &&
+          s.id !== sessionKey,
+      )
+      .sort((a, b) =>
+        a.updated_at !== b.updated_at
+          ? a.updated_at < b.updated_at
+            ? 1
+            : -1
+          : a.id.localeCompare(b.id),
+      )
+      .map((s) => ({
+        id: s.id,
+        title: s.title.trim() || fallbackTitle,
+        status: deriveLauncherRecentStatus(s),
+        ageLabel: relativeTime(s.updated_at, nowMs, locale),
+      }));
+  }, [botRecentSessions, locale, nowMs, sessionKey]);
+
+  const totalRecentCount = Math.max(
+    recentSessions.length,
+    Math.max(0, activeBot?.runtime_summary.session_count ?? 0),
+  );
+
+  const promote = useCallback(
+    (nextTab: SpaceTab, openInRightSplit: boolean) => {
+      if (!effectiveBotId) return;
+      getWorkbenchActions().promoteSessionLauncherTab(
+        effectiveBotId,
+        sessionKey,
+        tab.id,
+        nextTab,
+        {
+          openInRightSplit,
+          viewport: computeCanvasContentViewport(viewport),
+          gutterSize: SPLIT_GUTTER_SIZE,
+        },
+      );
+    },
+    [effectiveBotId, sessionKey, tab.id, viewport],
+  );
+
+  const handleNewChat = useCallback(
+    ({ openInRightSplit }: { openInRightSplit: boolean }) => {
+      if (!effectiveBotId) return;
+      const draftId = `draft:${effectiveBotId}:${nextLauncherEntitySuffix()}`;
+      promote(
+        {
+          id: draftId,
+          kind: 'draft',
+          title: t('launcher.actionNewChat'),
+          botId: effectiveBotId,
+          worktreeId: codeWorktreeId ?? undefined,
+        },
+        openInRightSplit,
+      );
+    },
+    [codeWorktreeId, effectiveBotId, promote, t],
+  );
+
+  const handleOpenTerminal = useCallback(
+    ({ openInRightSplit }: { openInRightSplit: boolean }) => {
+      if (!effectiveBotId) return;
+      // 新建本地工作区终端严禁预设 `terminalId`（`resolveAttachedBackendTerminalId` 会把 `term_*` 视作待附着的既有后端终端导致 404）。
+      const tabId = `terminal:${effectiveBotId}:${nextLauncherEntitySuffix()}`;
+      promote(
+        {
+          id: tabId,
+          kind: 'terminal',
+          title: t('launcher.actionTerminal'),
+          botId: effectiveBotId,
+          sessionId: contextSessionId ?? undefined,
+          worktreeId: terminalWorktreeId ?? undefined,
+        },
+        openInRightSplit,
+      );
+    },
+    [contextSessionId, effectiveBotId, promote, t, terminalWorktreeId],
+  );
+
+  const handleOpenBrowser = useCallback(
+    ({
+      url,
+      openInRightSplit,
+    }: {
+      url?: string;
+      openInRightSplit: boolean;
+    }) => {
+      if (!effectiveBotId) return;
+      const browserTabId = createBrowserSubTabId();
+      const cleanUrl = url?.trim() ?? '';
+      promote(
+        {
+          id: `browser:${browserTabId}`,
+          kind: 'browser',
+          browserTabId,
+          title: cleanUrl
+            ? formatCompactHost(cleanUrl)
+            : t('launcher.actionBrowser'),
+          url: cleanUrl,
+          botId: effectiveBotId,
+          sessionId: contextSessionId ?? undefined,
+          worktreeId: codeWorktreeId ?? undefined,
+        },
+        openInRightSplit,
+      );
+    },
+    [codeWorktreeId, contextSessionId, effectiveBotId, promote, t],
+  );
+
+  const handleOpenCode = useCallback(
+    ({
+      filePath,
+      openInRightSplit,
+    }: {
+      filePath?: string;
+      openInRightSplit: boolean;
+    }) => {
+      if (!effectiveBotId) return;
+      getWorkbenchActions().setCodeTreeOpen(true);
+      const cleanPath = filePath?.trim() || changedFiles[0]?.path || '';
+      promote(
+        {
+          id: cleanPath
+            ? `file:${cleanPath}`
+            : `file:explorer:${effectiveBotId}:${sessionKey}`,
+          kind: 'file',
+          title: cleanPath
+            ? baseNameOfPath(cleanPath)
+            : t('launcher.actionCode'),
+          filePath: cleanPath,
+          viewMode: 'diff',
+          botId: effectiveBotId,
+          sessionId: contextSessionId ?? undefined,
+          worktreeId: codeWorktreeId ?? undefined,
+        },
+        openInRightSplit,
+      );
+    },
+    [
+      changedFiles,
+      codeWorktreeId,
+      contextSessionId,
+      effectiveBotId,
+      promote,
+      sessionKey,
+      t,
+    ],
+  );
+
+  const handleOpenRecentSession = useCallback(
+    (
+      recent: LauncherRecentSession,
+      { openInRightSplit }: { openInRightSplit: boolean },
+    ) => {
+      if (!effectiveBotId) return;
+      promote(
+        {
+          id: `session:${recent.id}`,
+          kind: 'session',
+          sessionId: recent.id,
+          title: recent.title,
+          botId: effectiveBotId,
+        },
+        openInRightSplit,
+      );
+    },
+    [effectiveBotId, promote],
+  );
+
+  const handleViewAllChats = useCallback(() => {
+    if (!effectiveBotId) return;
+    navigateBot(effectiveBotId, { viewTransition: true });
+  }, [effectiveBotId]);
+
+  return (
+    <NewTabLauncher
+      botName={botDisplayName}
+      defaultModel={activeBot?.default_model ?? null}
+      worktreePath={codeWorktreePath}
+      branch={branch}
+      detectedPortLabel={detectedPortLabel}
+      recentSessions={recentSessions}
+      totalRecentCount={totalRecentCount}
+      changedFiles={changedFiles}
+      totalChangedCount={changedFiles.length}
+      isActive={isActive}
+      focusSignal={focusSignal}
+      onNewChat={handleNewChat}
+      onOpenTerminal={handleOpenTerminal}
+      onOpenBrowser={handleOpenBrowser}
+      onOpenCode={handleOpenCode}
+      onOpenRecentSession={handleOpenRecentSession}
+      onViewAllChats={effectiveBotId ? handleViewAllChats : undefined}
+      onDismiss={onCloseTab}
+    />
+  );
 }
 
 function baseNameOfPath(filePath: string): string {
@@ -151,6 +466,8 @@ function toWorkbenchTabKind(
     case 'home':
     case 'draft':
       return 'session';
+    case 'launcher':
+      return 'launcher';
     case 'session':
       return isProtectedMain ? 'session' : 'compare_session';
     case 'browser':
@@ -176,7 +493,10 @@ function SessionWorkbenchPaneContent({
   tab,
   isActive,
   isMainSession,
+  viewport,
   botId,
+  activeBot,
+  botRecentSessions,
   homeSessionId,
   contextSessionId,
   companionDraftKey,
@@ -224,6 +544,10 @@ function SessionWorkbenchPaneContent({
       ? (bootstrapWorktrees.find((wt) => wt.id === tabCodeWorktreeId)?.path ??
         null)
       : null) ?? codeWorktreePath;
+  const tabCodeWorktreeBranch = tabCodeWorktreeId
+    ? (bootstrapWorktrees.find((wt) => wt.id === tabCodeWorktreeId)?.branch ??
+      null)
+    : null;
   const tabTerminalWorktreeId =
     tabWorktreeValid && tab.worktreeId ? tab.worktreeId : terminalWorktreeId;
   const tabContextSessionId = resolveTabContextSessionId({
@@ -233,6 +557,26 @@ function SessionWorkbenchPaneContent({
   });
 
   switch (tab.kind) {
+    case 'launcher': {
+      return (
+        <LiveNewTabLauncherPane
+          key={tab.id}
+          botId={botId}
+          sessionKey={sessionKey}
+          tab={tab}
+          isActive={isActive}
+          viewport={viewport}
+          activeBot={activeBot}
+          botRecentSessions={botRecentSessions}
+          contextSessionId={tabContextSessionId}
+          codeWorktreeId={tabCodeWorktreeId}
+          codeWorktreePath={tabCodeWorktreePath}
+          codeWorktreeBranch={tabCodeWorktreeBranch}
+          terminalWorktreeId={tabTerminalWorktreeId}
+          onCloseTab={onCloseTab}
+        />
+      );
+    }
     case 'home': {
       const targetBotId = tab.botId ?? botId;
       if (homeSessionId) {
@@ -602,7 +946,7 @@ export function SessionWorkbench({
   onFocusPane,
   onCreateTab,
 }: SessionWorkbenchProps) {
-  const { pick } = useI18n();
+  const { pick, t } = useI18n();
   const shell = useShell();
   const queryClient = useQueryClient();
   const spaceV3 = useSpaceV3(spaceKey);
@@ -794,6 +1138,22 @@ export function SessionWorkbench({
         : undefined),
     [cachedSessions, contextSession, contextSessionId],
   );
+  const activeBotEntity = useMemo(() => {
+    if (!botId) return null;
+    return botDetail ?? bots.find((b) => b.id === botId) ?? null;
+  }, [botDetail, botId, bots]);
+
+  const botRecentSessions = useMemo(() => {
+    const byId = new Map<string, Session>();
+    for (const s of homeSessionsQuery.sessions) {
+      if (!botId || s.bot_id === botId) byId.set(s.id, s);
+    }
+    for (const s of botSessionsQuery.sessions) {
+      if (!botId || s.bot_id === botId) byId.set(s.id, s);
+    }
+    return [...byId.values()];
+  }, [botId, botSessionsQuery.sessions, homeSessionsQuery.sessions]);
+
   const botsForWorktreeFallback = useMemo(() => {
     if (!botDetail) return bots;
     const exists = bots.some((b) => b.id === botDetail.id);
@@ -949,13 +1309,15 @@ export function SessionWorkbench({
           kind,
           title:
             spaceTab.title.trim() ||
-            (kind === 'btw'
-              ? pick({ zh: '旁问', en: 'Side question' })
-              : kind === 'terminal'
-                ? pick({ zh: '终端', en: 'Terminal' })
-                : kind === 'browser'
-                  ? pick({ zh: '浏览器', en: 'Browser' })
-                  : pick({ zh: '会话', en: 'Conversation' })),
+            (kind === 'launcher'
+              ? t('launcher.newTab')
+              : kind === 'btw'
+                ? pick({ zh: '旁问', en: 'Side question' })
+                : kind === 'terminal'
+                  ? pick({ zh: '终端', en: 'Terminal' })
+                  : kind === 'browser'
+                    ? pick({ zh: '浏览器', en: 'Browser' })
+                    : pick({ zh: '会话', en: 'Conversation' })),
           ...(kind === 'compare_session'
             ? { badge: { zh: '对照', en: 'Compare' } }
             : kind === 'btw'
@@ -986,6 +1348,7 @@ export function SessionWorkbench({
     protectedSessionTabId,
     resolvedSpaceTabsById,
     sideChatThreads,
+    t,
   ]);
 
   const handleLayoutChange = useCallback(
@@ -1191,6 +1554,17 @@ export function SessionWorkbench({
     [activeSessionKey, onFocusPane, spaceKey],
   );
 
+  const handleOpenNewTabInGroup = useCallback(
+    (groupId: string) => {
+      if (!botId) return;
+      getWorkbenchActions().openSessionLauncherTab(botId, activeSessionKey, {
+        groupId,
+        title: t('launcher.newTab'),
+      });
+    },
+    [activeSessionKey, botId, t],
+  );
+
   const renderTabContent = useCallback(
     (tab: SplitWorkbenchTab, ctx: SplitWorkbenchTabRenderContext) => {
       const spaceTab = resolvedSpaceTabsById[tab.id];
@@ -1202,7 +1576,10 @@ export function SessionWorkbench({
           tab={spaceTab}
           isActive={ctx.isActive}
           isMainSession={tab.id === protectedSessionTabId}
+          viewport={ctx.viewport}
           botId={botId}
+          activeBot={activeBotEntity}
+          botRecentSessions={botRecentSessions}
           homeSessionId={homeSessionId}
           contextSessionId={contextSessionId}
           companionDraftKey={companionDraftKey}
@@ -1219,9 +1596,11 @@ export function SessionWorkbench({
       );
     },
     [
+      activeBotEntity,
       activeSessionKey,
       bootstrapWorktrees,
       botId,
+      botRecentSessions,
       botsForWorktreeFallback,
       cachedSessions,
       codeWorktreeId,
@@ -1241,6 +1620,7 @@ export function SessionWorkbench({
   const isSplit = countPanes(activeSessionLayout) > 1;
   const initialFocusedGroupId =
     spaceV3?.focusedGroupIdBySessionId[activeSessionKey] ?? null;
+  const launcherFocusSeq = useLauncherFocusSeq();
 
   return (
     <div
@@ -1262,6 +1642,8 @@ export function SessionWorkbench({
         onTabClosed={handleTabClosed}
         initialFocusedGroupId={initialFocusedGroupId}
         onFocusedGroupChange={handleFocusedGroupChange}
+        externalRevealSignal={launcherFocusSeq}
+        onOpenNewTab={botId ? handleOpenNewTabInGroup : undefined}
       />
 
       <Dialog

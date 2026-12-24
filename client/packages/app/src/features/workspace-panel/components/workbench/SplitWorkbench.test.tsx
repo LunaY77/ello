@@ -1874,4 +1874,310 @@ describe('SplitWorkbench components', () => {
     await user.click(screen.getByRole('button', { name: 'switch-a' }));
     expect(screen.getByTestId('narrow-side-overlay')).toBeVisible();
   });
+
+  it('renders per-pane 26x26 + button to open launcher tabs and re-hides tab header when closing launcher in single-pane mode', async () => {
+    const user = userEvent.setup();
+    const LAUNCHER_ID = 'launcher:g-1';
+    const onOpenNewTab = vi.fn();
+
+    function LauncherCycleHarness() {
+      const [layout, setLayout] = useState<LayoutNode>(() => ({
+        type: 'group',
+        id: 'g-1',
+        tabs: [SESSION_ID, LAUNCHER_ID],
+        active: LAUNCHER_ID,
+      }));
+      const tabs: Record<string, SplitWorkbenchTab> = {
+        ...BASE_TABS,
+        [LAUNCHER_ID]: {
+          id: LAUNCHER_ID,
+          kind: 'launcher',
+          title: { zh: '新标签页', en: 'New Tab' },
+        },
+      };
+      return (
+        <SplitWorkbenchCanvas
+          layout={layout}
+          onLayoutChange={setLayout}
+          tabs={tabs}
+          protectedSessionTabId={SESSION_ID}
+          viewportOverride={{ width: 1280, height: 720 }}
+          onOpenNewTab={onOpenNewTab}
+          renderTabContent={(tab) => (
+            <div data-testid={`content-${tab.id}`}>{tab.id}</div>
+          )}
+        />
+      );
+    }
+
+    renderWithTooltip(<LauncherCycleHarness />);
+
+    // Single-pane with launcher tab reveals the 40px header and keeps main session protected
+    expect(screen.getByTestId('split-workbench-canvas')).toHaveAttribute(
+      'data-single-session-only',
+      'false',
+    );
+    expect(screen.getByTestId('pane-header-g-1')).toBeInTheDocument();
+    expect(
+      screen.queryByTestId(`pane-tab-close-${SESSION_ID}`),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByTestId(`pane-tab-close-${LAUNCHER_ID}`),
+    ).toBeInTheDocument();
+
+    // Per-pane + button triggers onOpenNewTab with that pane's groupId
+    const panePlusBtn = screen.getByTestId('pane-add-tab-g-1');
+    expect(panePlusBtn.className).toContain('size-[26px]');
+    await user.click(panePlusBtn);
+    expect(onOpenNewTab).toHaveBeenCalledWith('g-1');
+
+    // Closing the transient launcher tab collapses back to single-session pure chat mode (header hidden)
+    await user.click(screen.getByTestId(`pane-tab-close-${LAUNCHER_ID}`));
+    expect(screen.getByTestId('split-workbench-canvas')).toHaveAttribute(
+      'data-single-session-only',
+      'true',
+    );
+    expect(screen.queryByTestId('pane-header-g-1')).not.toBeInTheDocument();
+  });
+
+  it('resets narrow overlay, compactActiveByGroup overrides, and maximizedGroupId when external store opens or promotes NewTabLauncher', async () => {
+    const user = userEvent.setup();
+    const LAUNCHER_ID = 'launcher:g-1';
+    const PROMOTED_TERM_ID = 'term:promoted-live';
+
+    function ExternalStoreSyncHarness() {
+      const [viewport, setViewport] = useState({ width: 720, height: 720 });
+      const [revealSeq, setRevealSeq] = useState(0);
+      const [focusedGroupId, setFocusedGroupId] = useState<string | null>(
+        'g-1',
+      );
+      const [layout, setLayout] = useState<LayoutNode>(() => ({
+        type: 'split',
+        id: 's-1',
+        dir: 'row',
+        ratio: 0.5,
+        a: {
+          type: 'group',
+          id: 'g-1',
+          tabs: [SESSION_ID, FILE_ID],
+          active: FILE_ID,
+        },
+        b: {
+          type: 'group',
+          id: 'g-2',
+          tabs: [WEB_ID],
+          active: WEB_ID,
+        },
+      }));
+      const tabs: Record<string, SplitWorkbenchTab> = {
+        ...BASE_TABS,
+        [LAUNCHER_ID]: {
+          id: LAUNCHER_ID,
+          kind: 'launcher',
+          title: { zh: '新标签页', en: 'New Tab' },
+        },
+        [PROMOTED_TERM_ID]: {
+          id: PROMOTED_TERM_ID,
+          kind: 'terminal',
+          title: 'Promoted Terminal',
+        },
+      };
+
+      return (
+        <div>
+          <button
+            type="button"
+            onClick={() => {
+              setViewport({ width: 1024, height: 720 });
+            }}
+          >
+            mode-compact
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setViewport({ width: 1400, height: 720 });
+            }}
+          >
+            mode-wide
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              // Simulate external store openSessionLauncherTab appending launcher:g-1
+              setLayout((prev) =>
+                prev.type === 'split' && prev.a.type === 'group'
+                  ? {
+                      ...prev,
+                      a: {
+                        ...prev.a,
+                        tabs: prev.a.tabs.includes(LAUNCHER_ID)
+                          ? prev.a.tabs
+                          : [...prev.a.tabs, LAUNCHER_ID],
+                        active: LAUNCHER_ID,
+                      },
+                    }
+                  : prev,
+              );
+              setFocusedGroupId('g-1');
+              setRevealSeq((n) => n + 1);
+            }}
+          >
+            ext-open-launcher
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              // Simulate external idempotent + click when launcher already exists
+              setFocusedGroupId('g-1');
+              setRevealSeq((n) => n + 1);
+            }}
+          >
+            ext-refocus-launcher
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              // Simulate external promoteSessionLauncherTab in-place
+              setLayout((prev) =>
+                prev.type === 'split' && prev.a.type === 'group'
+                  ? {
+                      ...prev,
+                      a: {
+                        ...prev.a,
+                        tabs: prev.a.tabs.map((id) =>
+                          id === LAUNCHER_ID ? PROMOTED_TERM_ID : id,
+                        ),
+                        active: PROMOTED_TERM_ID,
+                      },
+                    }
+                  : prev,
+              );
+              setFocusedGroupId('g-1');
+            }}
+          >
+            ext-promote-inplace
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              // Simulate external promoteSessionLauncherTab splitting right into a brand-new g-3 pane
+              setLayout({
+                type: 'split',
+                id: 's-1',
+                dir: 'row',
+                ratio: 0.5,
+                a: {
+                  type: 'split',
+                  id: 's-2',
+                  dir: 'row',
+                  ratio: 0.5,
+                  a: {
+                    type: 'group',
+                    id: 'g-1',
+                    tabs: [SESSION_ID, FILE_ID],
+                    active: SESSION_ID,
+                  },
+                  b: {
+                    type: 'group',
+                    id: 'g-3',
+                    tabs: [PROMOTED_TERM_ID],
+                    active: PROMOTED_TERM_ID,
+                  },
+                },
+                b: {
+                  type: 'group',
+                  id: 'g-2',
+                  tabs: [WEB_ID],
+                  active: WEB_ID,
+                },
+              });
+              setFocusedGroupId('g-3');
+            }}
+          >
+            ext-promote-split-right
+          </button>
+          <SplitWorkbenchCanvas
+            layout={layout}
+            onLayoutChange={setLayout}
+            tabs={tabs}
+            protectedSessionTabId={SESSION_ID}
+            viewportOverride={viewport}
+            initialFocusedGroupId={focusedGroupId}
+            externalRevealSignal={revealSeq}
+            renderTabContent={(tab) => (
+              <div data-testid={`sync-content-${tab.id}`}>{tab.id}</div>
+            )}
+          />
+        </div>
+      );
+    }
+
+    renderWithTooltip(<ExternalStoreSyncHarness />);
+
+    // 1. Narrow (< 960px): dismiss overlay, then external open re-opens overlay on launcher
+    expect(screen.getByTestId('narrow-side-overlay')).toBeVisible();
+    await user.click(screen.getByTestId('narrow-close-overlay-btn'));
+    expect(screen.queryByTestId('narrow-side-overlay')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'ext-open-launcher' }));
+    expect(screen.getByTestId('narrow-side-overlay')).toBeVisible();
+    expect(screen.getByTestId(`sync-content-${LAUNCHER_ID}`)).toBeVisible();
+
+    // Dismiss again, then idempotent refocus re-opens overlay via externalRevealSignal
+    await user.click(screen.getByTestId('narrow-close-overlay-btn'));
+    expect(screen.queryByTestId('narrow-side-overlay')).not.toBeInTheDocument();
+    await user.click(
+      screen.getByRole('button', { name: 'ext-refocus-launcher' }),
+    );
+    expect(screen.getByTestId('narrow-side-overlay')).toBeVisible();
+
+    // 2. Compact (1024px): user clicks main session (sets compactActiveByGroup['g-1'] = SESSION_ID),
+    //    then external refocus/promote clears stale override so launcher & promoted tab show immediately
+    await user.click(screen.getByRole('button', { name: 'mode-compact' }));
+    const sessionTabBtn = screen
+      .getByTestId(`pane-tab-${SESSION_ID}`)
+      .querySelector('button');
+    expect(sessionTabBtn).not.toBeNull();
+    if (sessionTabBtn) {
+      await user.click(sessionTabBtn);
+    }
+    expect(sessionTabBtn).toHaveAttribute('aria-current', 'page');
+
+    await user.click(
+      screen.getByRole('button', { name: 'ext-refocus-launcher' }),
+    );
+    expect(
+      screen.getByTestId(`pane-tab-${LAUNCHER_ID}`).querySelector('button'),
+    ).toHaveAttribute('aria-current', 'page');
+
+    await user.click(
+      screen.getByRole('button', { name: 'ext-promote-inplace' }),
+    );
+    expect(
+      screen
+        .getByTestId(`pane-tab-${PROMOTED_TERM_ID}`)
+        .querySelector('button'),
+    ).toHaveAttribute('aria-current', 'page');
+
+    // 3. Wide mode maximized g-1: external split-right promotion exits maximize so new g-3 pane is immediately visible
+    await user.click(screen.getByRole('button', { name: 'mode-wide' }));
+    await user.click(screen.getByTestId('pane-maximize-g-1'));
+    expect(screen.getByTestId('split-pane-g-1')).toHaveAttribute(
+      'data-maximized',
+      'true',
+    );
+
+    await user.click(
+      screen.getByRole('button', { name: 'ext-promote-split-right' }),
+    );
+    expect(screen.getByTestId('split-pane-g-1')).toHaveAttribute(
+      'data-maximized',
+      'false',
+    );
+    expect(screen.getByTestId('split-pane-g-3')).toBeVisible();
+    expect(
+      screen.getByTestId(`sync-content-${PROMOTED_TERM_ID}`),
+    ).toBeVisible();
+  });
 });

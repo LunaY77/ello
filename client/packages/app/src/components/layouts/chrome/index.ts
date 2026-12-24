@@ -4,12 +4,14 @@ export {
   extractLinkedWorkItemId,
   mapConnectionPhaseToHostStatus,
   projectActiveBotSessions,
+  projectBotLiveSessions,
   projectChromeAttention,
   projectSidebarWorkspace,
   projectTopBarRoute,
   resolveSessionOriginBotName,
   sanitizeChromeAvatarRef,
   type ProjectedAttentionSummary,
+  type ProjectedBotLiveSessions,
 } from './chrome-live-mappers';
 export {
   CHROME_QUERY_KEYS,
@@ -35,6 +37,7 @@ export {
   filterSettingsGroups,
   formatBotDisplayName,
   isImeComposingEvent,
+  MAX_VISIBLE_LIVE_SESSIONS,
   NEEDS_YOU_MAX_VISIBLE,
   SETTINGS_NAV_GROUPS,
   SIDEBAR_COLLAPSED_WIDTH,

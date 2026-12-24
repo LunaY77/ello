@@ -1041,4 +1041,235 @@ describe('Chrome/AppShell', () => {
       }),
     ).toBeInTheDocument();
   });
+
+  it('renders smart live-session tree with sibling collapse button, single-highlight rule, overflow jump, collapsed summary pills, and monochrome delegation icon', async () => {
+    const user = userEvent.setup();
+    const onSelectBot = vi.fn();
+    const onSelectSession = vi.fn();
+    const onToggleBotCollapsed = vi.fn();
+
+    const botsWithLive: readonly SidebarBot[] = [
+      {
+        id: 'bot-lead',
+        name: '主控',
+        avatar: 'preset:lead',
+        status: 'needs_you',
+        pendingCount: 1,
+        unreadCount: 5,
+        activeSessions: [
+          {
+            id: 'sess-open',
+            title: '连接器拆分评审',
+            status: 'needs_you',
+            unreadCount: 2,
+            active: true,
+          },
+          {
+            id: 'sess-run',
+            title: '构建流水线',
+            status: 'running',
+            unreadCount: 1,
+          },
+          {
+            id: 'sess-del',
+            title: '跨端联调任务',
+            status: 'idle',
+            delegatedFromBotName: '前端',
+          },
+        ],
+        overflowCount: 2,
+        totalLiveSessionCount: 5,
+        runningSessionCount: 3,
+        totalSessionCount: 14,
+      },
+      {
+        id: 'bot-fe',
+        name: '前端',
+        avatar: 'preset:frontend',
+        status: 'running',
+        unreadCount: 2,
+        activeSessions: [
+          {
+            id: 'sess-fe-1',
+            title: '侧栏对齐检查',
+            status: 'running',
+          },
+        ],
+        overflowCount: 0,
+        totalLiveSessionCount: 1,
+        runningSessionCount: 1,
+        totalSessionCount: 6,
+      },
+      {
+        id: 'bot-docs',
+        name: '文档',
+        avatar: 'preset:studio',
+        status: 'idle',
+        unreadCount: 1,
+      },
+    ];
+
+    const { container } = render(
+      <TooltipProvider delayDuration={0}>
+        <AppSidebar
+          pinned
+          ungroupedBots={botsWithLive}
+          activeBotId="bot-lead"
+          onSelectBot={onSelectBot}
+          onSelectSession={onSelectSession}
+          onToggleBotCollapsed={onToggleBotCollapsed}
+        />
+      </TooltipProvider>,
+    );
+
+    // 1. Strict axe-core compliance: ZERO nested <button> inside <button>
+    expect(container.querySelectorAll('button button')).toHaveLength(0);
+
+    // 2. Quiet bot without live sessions omits collapse toggle
+    expect(
+      screen.queryByTestId('chrome-bot-collapse-bot-docs'),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId('chrome-bot-unread-bot-docs')).toHaveTextContent(
+      '1',
+    );
+
+    // 3. Single-highlight rule: when expanded with an active child session, only child is highlighted
+    const leadShell = screen.getByTestId('chrome-bot-shell-bot-lead');
+    const leadRow = screen.getByTestId('chrome-bot-row-bot-lead');
+    const activeChild = screen.getByTestId('chrome-bot-session-sess-open');
+    expect(leadShell.className).not.toContain('bg-foreground/[0.075]');
+    expect(leadRow).not.toHaveAttribute('aria-current', 'page');
+    expect(activeChild).toHaveAttribute('aria-current', 'page');
+    expect(activeChild.className).toContain('bg-foreground/[0.085]');
+
+    // 4. Child rows live at ml-[36px], guide rail at left-[28px], zero foreign bot avatars in child rows
+    const tree = screen.getByTestId('chrome-bot-sessions-bot-lead');
+    expect(
+      tree.querySelector('[data-slot="chrome-session-guide-rail"]')?.className,
+    ).toContain('left-[28px]');
+    expect(activeChild.className).toContain('ml-[36px]');
+    expect(activeChild.className).toContain('h-[27px]');
+    expect(tree.querySelectorAll('[data-slot="bot-avatar"]')).toHaveLength(0);
+    expect(
+      screen.getByTestId('chrome-bot-session-origin-sess-del'),
+    ).toHaveTextContent('来自 前端');
+    expect(
+      screen.getByTestId('chrome-bot-session-unread-sess-open'),
+    ).toHaveTextContent('2');
+
+    // 5. Overflow row renders count + total and navigates to Bot overview
+    const moreBtn = screen.getByTestId('chrome-bot-sessions-more-bot-lead');
+    expect(moreBtn).toHaveTextContent('还有 2 条运行中 · 全部 14');
+    await user.click(moreBtn);
+    expect(onSelectBot).toHaveBeenCalledWith(botsWithLive[0]);
+
+    // 6. Clicking sibling collapse button collapses tree, moves highlight back to parent, and shows compact summary + warning unread pill
+    const collapseLead = screen.getByTestId('chrome-bot-collapse-bot-lead');
+    expect(collapseLead).toHaveAttribute('aria-expanded', 'true');
+    await user.click(collapseLead);
+    expect(onToggleBotCollapsed).toHaveBeenCalledWith('bot-lead');
+    expect(collapseLead).toHaveAttribute('aria-expanded', 'false');
+    expect(
+      screen.queryByTestId('chrome-bot-sessions-bot-lead'),
+    ).not.toBeInTheDocument();
+    expect(leadShell.className).toContain('bg-foreground/[0.075]');
+    expect(leadRow).toHaveAttribute('aria-current', 'page');
+    expect(
+      screen.getByTestId('chrome-bot-live-summary-bot-lead'),
+    ).toHaveTextContent('5 活跃');
+    const collapsedUnread = screen.getByTestId('chrome-bot-unread-bot-lead');
+    expect(collapsedUnread).toHaveTextContent('5');
+    expect(collapsedUnread.className).toContain('bg-warning-surface');
+    expect(collapsedUnread.className).toContain('text-warning');
+
+    // 7. Collapsing a pure-running bot shows "{count} 运行" + neutral unread pill
+    await user.click(screen.getByTestId('chrome-bot-collapse-bot-fe'));
+    expect(
+      screen.getByTestId('chrome-bot-live-summary-bot-fe'),
+    ).toHaveTextContent('1 运行');
+    const feUnread = screen.getByTestId('chrome-bot-unread-bot-fe');
+    expect(feUnread).toHaveTextContent('2');
+    expect(feUnread.className).toContain('bg-foreground/[0.09]');
+  });
+
+  it('renders permanent + New Tab button with platform shortcut tooltip and on-demand connection anomaly indicator', async () => {
+    const user = userEvent.setup();
+    const onNewTab = vi.fn();
+
+    const { rerender } = render(
+      <TooltipProvider delayDuration={0}>
+        <TopBar
+          sidebarVisualState="pinned"
+          canGoBack={false}
+          canGoForward={false}
+          zoomLevel="session"
+          activeBot={{
+            id: 'bot-1',
+            name: '主控',
+            avatar: 'preset:lead',
+            sessionCount: 5,
+          }}
+          activeSession={{ id: 's-1', title: '主对话' }}
+          connectionStatus="online"
+          onNewTab={onNewTab}
+          isMac
+        />
+      </TooltipProvider>,
+    );
+
+    expect(
+      screen.queryByTestId('chrome-connection-alert'),
+    ).not.toBeInTheDocument();
+    const plusBtn = screen.getByTestId('chrome-new-session');
+    expect(plusBtn).toHaveAttribute('data-action', 'new-tab');
+    expect(plusBtn).toHaveAttribute('aria-keyshortcuts', 'Meta+T');
+
+    await user.hover(plusBtn);
+    expect(
+      await screen.findByRole('tooltip', { name: /新建标签页.*⌘T/ }),
+    ).toBeInTheDocument();
+    await user.unhover(plusBtn);
+
+    await user.click(plusBtn);
+    expect(onNewTab).toHaveBeenCalledTimes(1);
+
+    // Reconnecting shows compact <=20px pill; offline shows destructive pill
+    rerender(
+      <TooltipProvider delayDuration={0}>
+        <TopBar
+          sidebarVisualState="pinned"
+          canGoBack={false}
+          canGoForward={false}
+          zoomLevel="session"
+          connectionStatus="reconnecting"
+          onNewTab={onNewTab}
+          isMac={false}
+        />
+      </TooltipProvider>,
+    );
+    const reconnectingAlert = screen.getByTestId('chrome-connection-alert');
+    expect(reconnectingAlert).toHaveTextContent('重连中');
+    expect(reconnectingAlert.className).toContain('h-[20px]');
+    expect(screen.getByTestId('chrome-new-session')).toHaveAttribute(
+      'aria-keyshortcuts',
+      'Control+T',
+    );
+
+    rerender(
+      <TooltipProvider delayDuration={0}>
+        <TopBar
+          sidebarVisualState="pinned"
+          canGoBack={false}
+          canGoForward={false}
+          zoomLevel="session"
+          connectionStatus="offline"
+          onNewTab={onNewTab}
+          isMac={false}
+        />
+      </TooltipProvider>,
+    );
+    expect(screen.getByTestId('chrome-connection-alert')).toHaveTextContent(
+      '离线',
+    );
+  });
 });

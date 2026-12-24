@@ -1038,3 +1038,188 @@ export function pruneUnknownTabs(
   }
   return pruned;
 }
+
+/**
+ * 在指定叶分组 `targetGroupId` 末尾打开并激活 `tabId`（全树幂等：若该标签已存在于任意分组则直接聚焦，
+ * 杜绝同一 `tabId` 跨分屏重复挂载；若目标分组不存在则回退到首个叶分组）。
+ */
+export function openTabInGroup(
+  node: LayoutNode,
+  targetGroupId: string,
+  tabId: string,
+): LayoutNode {
+  if (
+    !tabId ||
+    isUnsafeObjectKey(tabId) ||
+    (targetGroupId && isUnsafeObjectKey(targetGroupId))
+  ) {
+    return node;
+  }
+  const existingGroup = findGroupByTab(node, tabId);
+  if (existingGroup) {
+    return setActiveTabInGroup(node, existingGroup.id, tabId);
+  }
+  const target =
+    (targetGroupId ? findGroupById(node, targetGroupId) : null) ??
+    listGroups(node)[0];
+  if (!target) return node;
+  return appendAndActivateTab(node, target.id, tabId);
+}
+
+/**
+ * 将瞬态新建标签页（`launcherTabId`）原地替换为真实内容标签（`nextTabId`），不留空白残余页签：
+ * 1. 若 `nextTabId === protectedSessionTabId`，关闭瞬态页签并激活受保护主会话所在分组；
+ * 2. 若 `nextTabId` 已存在于树中其他分组或同一分组，先去重移除旧引用（源组变空则折叠），再在原位放入并激活；
+ * 3. 若瞬态页签已不存在，回退到首个分组追加并激活。
+ */
+export function replaceLauncherTabInLayout(
+  node: LayoutNode,
+  launcherTabId: string,
+  nextTabId: string,
+  protectedSessionTabId: string,
+): LayoutNode {
+  if (
+    !launcherTabId ||
+    !nextTabId ||
+    isUnsafeObjectKey(launcherTabId) ||
+    isUnsafeObjectKey(nextTabId)
+  ) {
+    return node;
+  }
+  if (nextTabId === protectedSessionTabId) {
+    const withoutLauncher = closeTab(
+      node,
+      launcherTabId,
+      protectedSessionTabId,
+    );
+    const mainGroup = findGroupByTab(withoutLauncher, protectedSessionTabId);
+    return mainGroup
+      ? setActiveTabInGroup(
+          withoutLauncher,
+          mainGroup.id,
+          protectedSessionTabId,
+        )
+      : withoutLauncher;
+  }
+
+  const launcherGroup = findGroupByTab(node, launcherTabId);
+  if (!launcherGroup) {
+    const existing = findGroupByTab(node, nextTabId);
+    if (existing) {
+      return setActiveTabInGroup(node, existing.id, nextTabId);
+    }
+    const first = listGroups(node)[0];
+    return first ? appendAndActivateTab(node, first.id, nextTabId) : node;
+  }
+
+  let base = node;
+  const existingNextGroup = findGroupByTab(base, nextTabId);
+  if (existingNextGroup && existingNextGroup.id !== launcherGroup.id) {
+    const deduped = removeTabFromGroup(base, existingNextGroup.id, nextTabId);
+    if (deduped && findGroupById(deduped, launcherGroup.id)) {
+      base = deduped;
+    }
+  }
+
+  return replaceGroupNode(base, launcherGroup.id, (group) => {
+    const launcherIdx = group.tabs.indexOf(launcherTabId);
+    if (launcherIdx < 0) {
+      return {
+        ...group,
+        tabs: group.tabs.includes(nextTabId)
+          ? group.tabs
+          : [...group.tabs, nextTabId],
+        active: nextTabId,
+      };
+    }
+    const nextTabs: string[] = [];
+    for (let i = 0; i < group.tabs.length; i += 1) {
+      const currentId = group.tabs[i];
+      if (!currentId) continue;
+      if (i === launcherIdx) {
+        nextTabs.push(nextTabId);
+      } else if (currentId !== nextTabId) {
+        nextTabs.push(currentId);
+      }
+    }
+    return {
+      ...group,
+      tabs: nextTabs,
+      active: nextTabId,
+    };
+  });
+}
+
+/**
+ * 将瞬态新建标签页（`launcherTabId`）所选内容拆入右侧分屏，同时销毁原瞬态页签并恢复源分组原激活标签：
+ * - 若拆入右侧会触发 4 格上限或最小尺寸限制，降级并入右侧已有相邻分组（无相邻分组时并入锚点分组）。
+ */
+export function splitLauncherTabRightInLayout(
+  node: LayoutNode,
+  launcherTabId: string,
+  nextTabId: string,
+  protectedSessionTabId: string,
+  options?: {
+    returnTabId?: string;
+    viewport?: ViewportSize;
+    gutterSize?: number;
+  },
+): LayoutNode {
+  if (
+    !launcherTabId ||
+    !nextTabId ||
+    isUnsafeObjectKey(launcherTabId) ||
+    isUnsafeObjectKey(nextTabId)
+  ) {
+    return node;
+  }
+
+  const launcherGroup = findGroupByTab(node, launcherTabId);
+  const anchorGroupId = launcherGroup?.id ?? listGroups(node)[0]?.id ?? null;
+
+  // 1. 先移除瞬态新建标签页并尽量恢复打开前的活动标签
+  let base = closeTab(node, launcherTabId, protectedSessionTabId);
+  if (
+    anchorGroupId &&
+    options?.returnTabId &&
+    findGroupById(base, anchorGroupId)?.tabs.includes(options.returnTabId)
+  ) {
+    base = setActiveTabInGroup(base, anchorGroupId, options.returnTabId);
+  }
+
+  // 2. 若目标标签是受保护主会话，直接聚焦主会话
+  if (nextTabId === protectedSessionTabId) {
+    const mainGroup = findGroupByTab(base, protectedSessionTabId);
+    return mainGroup
+      ? setActiveTabInGroup(base, mainGroup.id, protectedSessionTabId)
+      : base;
+  }
+
+  // 3. 若目标标签已在某分组中存在，且当前单格或已有分屏，直接去重或聚焦
+  const existing = findGroupByTab(base, nextTabId);
+  if (existing) {
+    return setActiveTabInGroup(base, existing.id, nextTabId);
+  }
+
+  // 4. 在锚点分组（若已折叠则回退最后一个可见分组）右侧拆出新分屏；超限或窄视口时优雅降级
+  const groups = listGroups(base);
+  const anchor =
+    (anchorGroupId ? findGroupById(base, anchorGroupId) : null) ??
+    groups[groups.length - 1];
+  if (!anchor) return base;
+
+  const gutterSize = options?.gutterSize ?? 0;
+  if (countPanes(base) < MAX_PANES) {
+    const candidate = splitGroupWithTab(base, anchor.id, 'right', nextTabId);
+    if (
+      !options?.viewport ||
+      allPanesMeetMinSize(candidate, options.viewport, gutterSize)
+    ) {
+      return candidate;
+    }
+  }
+
+  const fallbackTarget =
+    groups.find((group) => group.id !== anchor.id) ?? anchor;
+  return appendAndActivateTab(base, fallbackTarget.id, nextTabId);
+}

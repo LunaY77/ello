@@ -7,10 +7,11 @@ export const paths = {
     path: '/',
     getHref: () => '/',
   },
-  /** 显式新建会话页。 */
+  /** 显式新建会话页（支持 `?botId=` 锁定归属 Bot，杜绝无归属空白会话）。 */
   newChat: {
     path: '/new',
-    getHref: () => '/new',
+    getHref: (botId?: string | null) =>
+      botId ? `/new?botId=${encodeURIComponent(botId)}` : '/new',
   },
   /** 单 Bot 概览页（支持 `?tab=chats|items|about`）。 */
   bot: {

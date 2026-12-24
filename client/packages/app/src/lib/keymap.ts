@@ -278,7 +278,7 @@ export function buildShortcutGroups(options: {
     },
     {
       id: 'space.new-tab',
-      title: pick({ zh: '新建子会话标签页', en: 'New sub-session tab' }),
+      title: pick({ zh: '新建标签页', en: 'New tab' }),
       keys: `${modPrefix}T`,
     },
     {

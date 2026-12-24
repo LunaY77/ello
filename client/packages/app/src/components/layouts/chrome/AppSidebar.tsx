@@ -1,10 +1,10 @@
 import {
-  ArrowDownLeft,
   Bell,
   BellOff,
   Calendar,
   ChevronRight,
   ChevronsUpDown,
+  CornerDownRight,
   Folder,
   FolderOpen,
   FolderPlus,
@@ -120,6 +120,8 @@ export function AppSidebar({
   activeBotId = null,
   onSelectBot,
   onSelectSession,
+  collapsedBotIds,
+  onToggleBotCollapsed,
   onToggleGroup,
   onCreateBot,
   onCreateGroup,
@@ -140,13 +142,53 @@ export function AppSidebar({
   testIdPrefix = 'chrome',
   className,
 }: AppSidebarProps) {
-  const { pick } = useChromeI18n();
+  const { pick, t } = useChromeI18n();
   const hasMacTrafficLights = useMacTrafficLightInset(simulateMacTrafficLights);
   const mac = isMac ?? detectIsMac();
   const searchShortcut = mac ? '⌘K' : 'Ctrl+K';
 
   const [uncontrolledPinned, setUncontrolledPinned] = useState(defaultPinned);
   const [uncontrolledHoverPeek, setUncontrolledHoverPeek] = useState(false);
+  const [uncontrolledCollapsedBots, setUncontrolledCollapsedBots] = useState<
+    ReadonlySet<string>
+  >(() => {
+    const initial = new Set<string>();
+    for (const bot of ungroupedBots) {
+      if (bot.collapsed) initial.add(bot.id);
+    }
+    for (const group of groups) {
+      for (const bot of group.bots) {
+        if (bot.collapsed) initial.add(bot.id);
+      }
+    }
+    return initial;
+  });
+
+  const collapsedBotIdSet = useMemo(
+    () =>
+      collapsedBotIds !== undefined
+        ? new Set(collapsedBotIds)
+        : uncontrolledCollapsedBots,
+    [collapsedBotIds, uncontrolledCollapsedBots],
+  );
+
+  const handleToggleBotCollapsed = useCallback(
+    (botId: string) => {
+      if (collapsedBotIds === undefined) {
+        setUncontrolledCollapsedBots((prev) => {
+          const next = new Set(prev);
+          if (next.has(botId)) {
+            next.delete(botId);
+          } else {
+            next.add(botId);
+          }
+          return next;
+        });
+      }
+      onToggleBotCollapsed?.(botId);
+    },
+    [collapsedBotIds, onToggleBotCollapsed],
+  );
 
   const pinned = controlledPinned ?? uncontrolledPinned;
   // 外部切换 `pinned` 时在同一次渲染内清除非受控 `hoverPeek`，防止切回非固定态时残留一帧悬停展开。
@@ -658,78 +700,121 @@ export function AppSidebar({
 
   const renderBotRow = (bot: SidebarBot) => {
     const cleanName = formatBotDisplayName(bot.name);
-    const summary = pick(bot.lastSummary);
     const timeLabel = pick(bot.lastActivityTime);
     const status = bot.status ?? 'idle';
     const dotTone = statusDotClass(status);
-    const isActive = activeBotId === bot.id;
+    const isActiveBot = activeBotId === bot.id;
     const unreadCount =
       typeof bot.unreadCount === 'number' && bot.unreadCount > 0
         ? bot.unreadCount
         : 0;
     const activeSessions = bot.activeSessions ?? [];
+    const overflowCount = Math.max(0, bot.overflowCount ?? 0);
+    const hasLiveSessions = activeSessions.length > 0;
+    const totalLiveCount = Math.max(
+      activeSessions.length + overflowCount,
+      bot.totalLiveSessionCount ?? 0,
+    );
+    const runningSessionCount = Math.max(
+      0,
+      bot.runningSessionCount ??
+        activeSessions.filter((s) => s.status === 'running').length,
+    );
+    const totalSessionCount = Math.max(
+      totalLiveCount,
+      bot.totalSessionCount ?? totalLiveCount,
+    );
+    const isBotCollapsed =
+      hasLiveSessions &&
+      (collapsedBotIds !== undefined
+        ? collapsedBotIdSet.has(bot.id)
+        : uncontrolledCollapsedBots.has(bot.id));
+    const hasActiveChildSession = activeSessions.some((s) => s.active);
+    const isTreeExpanded = isExpanded && hasLiveSessions && !isBotCollapsed;
+    // 单高亮原则：仅在 /b/:botId 或 Bot 处于折叠/侧栏收起态时高亮父行；展开且子会话激活时仅高亮子行。
+    const highlightParentRow =
+      isActiveBot && !(isTreeExpanded && hasActiveChildSession);
+    const hasNeedsYou =
+      status === 'needs_you' ||
+      (typeof bot.pendingCount === 'number' && bot.pendingCount > 0) ||
+      activeSessions.some((s) => s.status === 'needs_you');
+    const showCollapsedLiveSummary =
+      isExpanded && hasLiveSessions && isBotCollapsed;
+    const allLiveAreRunning =
+      !hasNeedsYou &&
+      runningSessionCount > 0 &&
+      runningSessionCount === totalLiveCount;
+    const liveSummaryLabel = allLiveAreRunning
+      ? t('sidebar.liveRunningCount', { count: runningSessionCount })
+      : t('sidebar.liveActiveCount', { count: totalLiveCount });
 
     return (
       <div key={bot.id} className="flex flex-col gap-[1px]">
-        <button
-          type="button"
-          data-sidebar-focus-item="true"
-          data-testid={`${testIdPrefix}-bot-row-${bot.id}`}
-          data-bot-id={bot.id}
-          data-unread={bot.unread || unreadCount > 0 ? 'true' : 'false'}
-          aria-current={isActive ? 'page' : undefined}
-          aria-label={
-            !isExpanded
-              ? summary
-                ? `${cleanName}: ${summary}`
-                : cleanName
-              : undefined
+        <div
+          data-testid={`${testIdPrefix}-bot-shell-${bot.id}`}
+          data-bot-collapsed={
+            hasLiveSessions && isBotCollapsed ? 'true' : 'false'
           }
-          onClick={() => onSelectBot?.(bot)}
           className={cn(
-            'group/bot ello-press-subtle flex w-full items-center gap-[10px] overflow-hidden rounded-[var(--radius-md)] py-[5px] pr-[10px] pl-[13px] text-left transition-colors duration-[120ms]',
-            isActive
-              ? 'bg-foreground/[0.085] text-foreground'
+            'group/bot flex min-h-[38px] items-center rounded-[var(--radius-md)] transition-colors duration-[120ms]',
+            highlightParentRow
+              ? 'bg-foreground/[0.075] text-foreground'
               : 'text-foreground hover:bg-foreground/[0.05]',
           )}
         >
-          <span
-            data-slot={`${testIdPrefix}-bot-avatar-box`}
-            className="relative inline-flex size-[30px] shrink-0 items-center justify-center"
-          >
-            <BotAvatar
-              botId={bot.id}
-              avatar={bot.avatar}
-              name={cleanName}
-              size="md"
-              className="size-[30px] rounded-[var(--radius-md)]"
-            />
-            {dotTone ? (
-              <>
-                <span
-                  aria-hidden="true"
-                  className={cn(
-                    'pointer-events-none absolute -right-[2px] -bottom-[2px] box-content size-[8px] rounded-full border-2 border-floor',
-                    dotTone,
-                  )}
-                />
-                <span className="sr-only">{renderStatusText(status)}</span>
-              </>
-            ) : null}
-          </span>
-
-          <span
-            aria-hidden={!isExpanded}
+          <button
+            type="button"
+            data-sidebar-focus-item="true"
+            data-testid={`${testIdPrefix}-bot-row-${bot.id}`}
+            data-bot-id={bot.id}
+            data-unread={bot.unread || unreadCount > 0 ? 'true' : 'false'}
+            aria-current={highlightParentRow ? 'page' : undefined}
+            aria-label={!isExpanded ? cleanName : undefined}
+            onClick={() => onSelectBot?.(bot)}
             className={cn(
-              'min-w-0 flex-1 overflow-hidden transition-opacity duration-[160ms] ease-[var(--ease-out)]',
-              isExpanded ? 'opacity-100' : 'pointer-events-none opacity-0',
+              'ello-press-subtle flex min-w-0 flex-1 items-center gap-[10px] overflow-hidden rounded-[var(--radius-md)] py-[4px] pl-[13px] text-left',
+              isExpanded && hasLiveSessions ? 'pr-[6px]' : 'pr-[10px]',
             )}
           >
-            <span className="flex items-baseline justify-between gap-2">
+            <span
+              data-slot={`${testIdPrefix}-bot-avatar-box`}
+              className="relative inline-flex size-[30px] shrink-0 items-center justify-center"
+            >
+              <BotAvatar
+                botId={bot.id}
+                avatar={bot.avatar}
+                name={cleanName}
+                size="md"
+                className="size-[30px] rounded-[var(--radius-md)]"
+              />
+              {dotTone ? (
+                <>
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      'pointer-events-none absolute -right-[2px] -bottom-[2px] box-content size-[8px] rounded-full border-2 border-floor',
+                      dotTone,
+                    )}
+                  />
+                  <span className="sr-only">{renderStatusText(status)}</span>
+                </>
+              ) : null}
+            </span>
+
+            <span
+              aria-hidden={!isExpanded}
+              className={cn(
+                'flex min-w-0 flex-1 items-center justify-between gap-[6px] overflow-hidden transition-opacity duration-[160ms] ease-[var(--ease-out)]',
+                isExpanded ? 'opacity-100' : 'pointer-events-none opacity-0',
+              )}
+            >
               <span
                 className={cn(
-                  'truncate text-sm leading-[17px]',
-                  isActive || bot.unread || unreadCount > 0
+                  'truncate text-sm leading-[18px]',
+                  isActiveBot ||
+                    hasLiveSessions ||
+                    bot.unread ||
+                    unreadCount > 0
                     ? 'font-semibold'
                     : 'font-medium',
                 )}
@@ -737,37 +822,101 @@ export function AppSidebar({
                 {cleanName}
               </span>
               <span className="flex shrink-0 items-center gap-[5px]">
-                {unreadCount > 0 ? (
-                  <span
-                    data-testid={`${testIdPrefix}-bot-unread-${bot.id}`}
-                    className="inline-flex h-[16px] min-w-[16px] items-center justify-center rounded-full bg-foreground/[0.09] px-[4px] text-2xs leading-none font-semibold text-foreground tabular-nums"
-                  >
-                    {unreadCount}
-                  </span>
-                ) : null}
-                {timeLabel ? (
-                  <span className="shrink-0 text-2xs leading-[17px] text-muted-foreground tabular-nums">
-                    {timeLabel}
-                  </span>
-                ) : null}
+                {showCollapsedLiveSummary ? (
+                  <>
+                    <span
+                      data-testid={`${testIdPrefix}-bot-live-summary-${bot.id}`}
+                      className={cn(
+                        'inline-flex h-[16px] items-center rounded-full px-[6px] text-2xs leading-none whitespace-nowrap tabular-nums',
+                        hasNeedsYou && unreadCount === 0
+                          ? 'bg-warning-surface font-semibold text-warning'
+                          : 'bg-foreground/[0.06] font-medium text-muted-foreground',
+                      )}
+                    >
+                      {liveSummaryLabel}
+                    </span>
+                    {unreadCount > 0 ? (
+                      <span
+                        data-testid={`${testIdPrefix}-bot-unread-${bot.id}`}
+                        className={cn(
+                          'inline-flex h-[16px] min-w-[16px] items-center justify-center rounded-full px-[5px] text-2xs leading-none font-semibold tabular-nums',
+                          hasNeedsYou
+                            ? 'bg-warning-surface text-warning'
+                            : 'bg-foreground/[0.09] text-foreground',
+                        )}
+                      >
+                        {unreadCount}
+                      </span>
+                    ) : null}
+                  </>
+                ) : (
+                  <>
+                    {!hasLiveSessions && unreadCount > 0 ? (
+                      <span
+                        data-testid={`${testIdPrefix}-bot-unread-${bot.id}`}
+                        className={cn(
+                          'inline-flex h-[16px] min-w-[16px] items-center justify-center rounded-full px-[5px] text-2xs leading-none font-semibold tabular-nums',
+                          hasNeedsYou
+                            ? 'bg-warning-surface text-warning'
+                            : 'bg-foreground/[0.09] text-foreground',
+                        )}
+                      >
+                        {unreadCount}
+                      </span>
+                    ) : null}
+                    {timeLabel ? (
+                      <span className="shrink-0 text-2xs leading-[16px] text-muted-foreground tabular-nums">
+                        {timeLabel}
+                      </span>
+                    ) : null}
+                  </>
+                )}
               </span>
             </span>
-            {summary ? (
-              <span className="block truncate text-2xs leading-[16px] text-muted-foreground">
-                {summary}
-              </span>
-            ) : null}
-          </span>
-        </button>
+          </button>
 
-        {isExpanded && activeSessions.length > 0 ? (
+          {isExpanded && hasLiveSessions ? (
+            <button
+              type="button"
+              data-sidebar-focus-item="true"
+              data-testid={`${testIdPrefix}-bot-collapse-${bot.id}`}
+              aria-expanded={!isBotCollapsed}
+              aria-label={
+                isBotCollapsed
+                  ? t('sidebar.expandBotLiveChats', { bot: cleanName })
+                  : t('sidebar.collapseBotLiveChats', { bot: cleanName })
+              }
+              onClick={() => {
+                handleToggleBotCollapsed(bot.id);
+              }}
+              className="ello-press mr-[4px] inline-flex size-[24px] shrink-0 items-center justify-center rounded-[var(--radius-sm)] text-muted-foreground transition-colors duration-[120ms] hover:bg-foreground/[0.08] hover:text-foreground"
+            >
+              <ChevronRight
+                aria-hidden="true"
+                className={cn(
+                  'size-[13px] transition-transform duration-[150ms] ease-[var(--ease-out)]',
+                  !isBotCollapsed && 'rotate-90',
+                )}
+              />
+            </button>
+          ) : null}
+        </div>
+
+        {isTreeExpanded ? (
           <div
             data-testid={`${testIdPrefix}-bot-sessions-${bot.id}`}
-            className="flex flex-col gap-[1px] pb-[2px]"
+            className="relative flex flex-col gap-[1px] pt-[1px] pb-[4px]"
           >
+            {/* 1px 竖向导轨正对 x = 36px 头像中轴（8px 滚动区边距 + 28px = 36px） */}
+            <span
+              aria-hidden="true"
+              data-slot={`${testIdPrefix}-session-guide-rail`}
+              className="pointer-events-none absolute top-[2px] bottom-[6px] left-[28px] w-px rounded-full bg-foreground/[0.10]"
+            />
             {activeSessions.map((session) => {
               const sessionTitle = pick(session.title);
-              const sessionTone = statusDotClass(session.status ?? 'idle');
+              const sessionStatus = session.status ?? 'idle';
+              const sessionTone = statusDotClass(sessionStatus);
               const delegatedFrom = session.delegatedFromBotName
                 ? formatBotDisplayName(session.delegatedFromBotName)
                 : null;
@@ -785,33 +934,33 @@ export function AppSidebar({
                   aria-current={session.active ? 'page' : undefined}
                   onClick={() => onSelectSession?.(session, bot)}
                   className={cn(
-                    'ello-press-subtle flex h-[26px] w-full items-center gap-[6px] overflow-hidden rounded-[var(--radius-sm)] pr-[10px] pl-[49px] text-left text-2xs transition-colors duration-[120ms]',
+                    'ello-press-subtle mr-[2px] ml-[36px] flex h-[27px] items-center gap-[7px] overflow-hidden rounded-[var(--radius-sm)] px-[8px] text-left text-xs transition-colors duration-[120ms]',
                     session.active
                       ? 'bg-foreground/[0.085] font-medium text-foreground'
                       : 'text-muted-foreground hover:bg-foreground/[0.05] hover:text-foreground',
                   )}
                 >
-                  {delegatedFrom ? (
-                    <ArrowDownLeft
-                      aria-hidden="true"
-                      className="size-[11px] shrink-0 text-muted-foreground"
-                    />
-                  ) : sessionTone ? (
-                    <span
-                      aria-hidden="true"
-                      className={cn(
-                        'size-[6px] shrink-0 rounded-full',
-                        sessionTone,
-                      )}
-                    />
-                  ) : null}
+                  <span
+                    aria-hidden="true"
+                    className="inline-flex size-[12px] shrink-0 items-center justify-center"
+                  >
+                    {sessionTone ? (
+                      <span
+                        className={cn('size-[6px] rounded-full', sessionTone)}
+                      />
+                    ) : delegatedFrom ? (
+                      <CornerDownRight className="size-[11px] text-muted-foreground" />
+                    ) : (
+                      <span className="size-[4px] rounded-full bg-foreground/[0.24]" />
+                    )}
+                  </span>
                   <span className="min-w-0 flex-1 truncate">
                     {sessionTitle}
                   </span>
                   {delegatedFrom ? (
                     <span
                       data-testid={`${testIdPrefix}-bot-session-origin-${session.id}`}
-                      className="max-w-[68px] shrink-0 truncate text-2xs text-muted-foreground"
+                      className="max-w-[72px] shrink-0 truncate text-2xs text-muted-foreground"
                     >
                       {pick({
                         zh: `来自 ${delegatedFrom}`,
@@ -822,7 +971,7 @@ export function AppSidebar({
                   {sessionUnread > 0 ? (
                     <span
                       data-testid={`${testIdPrefix}-bot-session-unread-${session.id}`}
-                      className="inline-flex h-[15px] min-w-[15px] shrink-0 items-center justify-center rounded-full bg-foreground/[0.09] px-[4px] text-2xs leading-none font-semibold text-foreground tabular-nums"
+                      className="shrink-0 text-2xs font-medium text-muted-foreground tabular-nums"
                     >
                       {sessionUnread}
                     </span>
@@ -830,6 +979,26 @@ export function AppSidebar({
                 </button>
               );
             })}
+            {overflowCount > 0 ? (
+              <button
+                type="button"
+                data-sidebar-focus-item="true"
+                data-testid={`${testIdPrefix}-bot-sessions-more-${bot.id}`}
+                onClick={() => onSelectBot?.(bot)}
+                className="ello-press-subtle mr-[2px] ml-[36px] flex h-[25px] items-center justify-between gap-[6px] rounded-[var(--radius-sm)] px-[8px] text-left text-2xs font-medium text-muted-foreground transition-colors duration-[120ms] hover:bg-foreground/[0.045] hover:text-foreground"
+              >
+                <span className="truncate">
+                  {t('sidebar.overflowLive', {
+                    more: overflowCount,
+                    total: totalSessionCount,
+                  })}
+                </span>
+                <ChevronRight
+                  aria-hidden="true"
+                  className="size-[11px] shrink-0"
+                />
+              </button>
+            ) : null}
           </div>
         ) : null}
       </div>

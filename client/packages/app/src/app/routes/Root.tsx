@@ -18,7 +18,11 @@ import {
 } from 'react-router';
 import { toast } from 'sonner';
 
-import { syncRouteToTab, useGlobalShortcuts } from '../use-global-shortcuts';
+import {
+  resolveCurrentContextBotId,
+  syncRouteToTab,
+  useGlobalShortcuts,
+} from '../use-global-shortcuts';
 
 import {
   PendingCloseTerminalDialog,
@@ -91,14 +95,19 @@ import {
 import { useI18n } from '@/hooks/use-i18n';
 import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
 import {
-  closeDesktopBrowserTab,
   desktopOnQuitHoldPrompt,
   desktopSetKeepAwake,
   desktopSetQuitHold,
   desktopSetUnreadBadge,
   isElectronDesktop,
+  closeDesktopBrowserTab,
 } from '@/lib/desktop';
-import { useRoute } from '@/lib/navigation';
+import { describeError } from '@/lib/errors';
+import {
+  navigateTo,
+  navigateWithViewTransition,
+  useRoute,
+} from '@/lib/navigation';
 import { isMac } from '@/lib/platform';
 import {
   createNavHistoryTriggerGuard,
@@ -319,7 +328,7 @@ function NavHistoryShortcutBridge() {
  */
 export default function RootRoute() {
   useGlobalShortcuts();
-  const { pick } = useI18n();
+  const { locale, pick, t } = useI18n();
   const { switchProfile, openAddHost } = useConnection();
   const shell = useShell();
   const queryClient = useQueryClient();
@@ -1445,10 +1454,108 @@ export default function RootRoute() {
     [parsedSpace, pick, resolvedSpaceKey],
   );
 
-  const handleToggleSplit = useCallback(() => {
-    if (!resolvedSpaceKey) return;
-    getWorkbenchActions().toggleSplit(resolvedSpaceKey);
-  }, [resolvedSpaceKey]);
+  const creatingTopBarSessionRef = useRef(false);
+
+  const handleTopBarNewTab = useCallback(() => {
+    // 1. `/s/:sessionId` 单栏或分屏态：与 SessionWorkbench 保持一致，优先当前路由 sessionId，再回退活跃会话键
+    if (showingForegroundSession && resolvedSpaceKey && parsedSpace) {
+      const wb = getWorkbenchState();
+      const compat = wb.spacesByKey[resolvedSpaceKey];
+      const primaryActive = compat?.primary.tabs.find(
+        (tab) => tab.id === compat.primary.activeTabId,
+      );
+      const spaceV3 = wb.spacesV3ByKey[resolvedSpaceKey];
+      const sessionKey =
+        primaryActive?.kind === 'draft'
+          ? primaryActive.id
+          : (routeSessionId ??
+            spaceV3?.activeSessionId ??
+            activeSpaceBotEntity?.home_session_id ??
+            `home:${parsedSpace.id}`);
+      getWorkbenchActions().openSessionLauncherTab(parsedSpace.id, sessionKey, {
+        title: t('launcher.newTab'),
+      });
+      return;
+    }
+
+    // 2. `/b/:botId`：直接为该 Bot 创建归属新会话并跳转（绝不产生无归属空白会话）
+    if (routeKind === 'bot' && routeBotId) {
+      if (!shell) {
+        navigateTo(paths.newChat.getHref(routeBotId), false, {
+          explicitNew: true,
+        });
+        return;
+      }
+      if (creatingTopBarSessionRef.current) return;
+      creatingTopBarSessionRef.current = true;
+      const targetBot =
+        (routeBotDetail?.id === routeBotId ? routeBotDetail : null) ??
+        allBots.find((b) => b.id === routeBotId) ??
+        null;
+      const defaultProjectId = targetBot?.project_ids[0] ?? null;
+      const defaultWorktreeId = defaultProjectId
+        ? (bootstrapWorktrees.find(
+            (wt) => wt.project_id === defaultProjectId && wt.is_primary,
+          )?.id ??
+          bootstrapWorktrees.find((wt) => wt.project_id === defaultProjectId)
+            ?.id ??
+          null)
+        : null;
+
+      void shell.api
+        .createSession({
+          bot_id: routeBotId,
+          project_id: defaultProjectId,
+          worktree_id: defaultWorktreeId,
+          session_kind: 'project',
+          title: '',
+        })
+        .then(async (created) => {
+          await queryClient.invalidateQueries({
+            queryKey: queryKeys.sessionsRoot(),
+          });
+          getWorkbenchActions().openSessionTab({
+            botId: routeBotId,
+            sessionId: created.id,
+            title: created.title.trim() || t('nav.newChat'),
+          });
+          navigateWithViewTransition(paths.session.getHref(created.id));
+        })
+        .catch((err: unknown) => {
+          toast.error(describeError(err, locale).text);
+        })
+        .finally(() => {
+          creatingTopBarSessionRef.current = false;
+        });
+      return;
+    }
+
+    // 3. `/` 或其他非会话路由：锁定当前活跃/聚焦/首个可用 Bot 进入新建会话
+    const targetBotId =
+      activeFloorBot?.id ??
+      resolveCurrentContextBotId() ??
+      allBots.find((b) => !b.archived_at)?.id ??
+      null;
+    navigateTo(paths.newChat.getHref(targetBotId), false, {
+      explicitNew: true,
+    });
+  }, [
+    activeFloorBot?.id,
+    activeSpaceBotEntity?.home_session_id,
+    allBots,
+    bootstrapWorktrees,
+    locale,
+    parsedSpace,
+    queryClient,
+    resolvedSpaceKey,
+    routeBotDetail,
+    routeBotId,
+    routeKind,
+    routeSessionId,
+    shell,
+    showingForegroundSession,
+    t,
+  ]);
 
   const handleFocusPane = useCallback(
     (pane: SpacePaneKey) => {
@@ -1536,16 +1643,12 @@ export default function RootRoute() {
     null;
 
   const topBarActionsSlot =
-    showingForegroundSession && parsedSpace && activeSpaceLayout ? (
+    showingForegroundSession && activeSpaceBackgroundProcesses.length > 0 ? (
       <SessionTopBarActions
-        botId={parsedSpace.id}
-        layout={activeSpaceLayout}
         backgroundProcesses={activeSpaceBackgroundProcesses}
         onFocusBackgroundProcess={handleFocusBackgroundProcess}
         onStopBackgroundProcess={handleStopBackgroundProcess}
         onStopAllBackgroundProcesses={handleStopAllBackgroundProcesses}
-        onCreateTab={handleCreateSpaceTab}
-        onToggleSplit={handleToggleSplit}
       />
     ) : undefined;
 
@@ -1639,6 +1742,7 @@ export default function RootRoute() {
                 routeBot={routeBotDetail ?? null}
                 actionsSlot={topBarActionsSlot}
                 sessionMenuItems={topBarSessionMenuItems}
+                onNewTab={handleTopBarNewTab}
               />
             ) : null}
 

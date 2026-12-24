@@ -23,6 +23,9 @@ export const SIDEBAR_TRANSITION_MS = 240;
 /** 「等你处理」区默认最多展示条数，超出部分折叠为「还有 N 项」。 */
 export const NEEDS_YOU_MAX_VISIBLE = 4;
 
+/** 单个 Bot 在左侧栏自动露出的活态会话硬上限（超出部分折叠为溢出跳转行）。 */
+export const MAX_VISIBLE_LIVE_SESSIONS = 3;
+
 /** 侧栏顶部全局导航项标识。 */
 export type SidebarNavItemId =
   'search' | 'tasks' | 'automations' | 'connectors';
@@ -136,8 +139,18 @@ export interface SidebarBot {
   /** 所属分组 ID；为 `null` 或 `undefined` 时归入顶层未分组列表。 */
   groupId?: string | null;
   unread?: boolean;
-  /** 可选活跃/未关闭子会话列表（含跨 Bot 投递的活跃会话）。 */
+  /** 可选活态子会话列表（当前打开 / Needs you / 运行中，硬上限 3 条）。 */
   activeSessions?: readonly SidebarBotSession[];
+  /** 超出单 Bot 露出硬上限的其余活态会话条数。 */
+  overflowCount?: number;
+  /** 该 Bot 全部活态会话总数（含已露出与被溢出折叠条目，用于折叠态紧凑摘要）。 */
+  totalLiveSessionCount?: number;
+  /** 该 Bot 处于运行中的会话数（用于折叠态区分「N 运行」与「N 活跃」）。 */
+  runningSessionCount?: number;
+  /** 该 Bot 非归档会话总数（用于溢出跳转行「全部 N」）。 */
+  totalSessionCount?: number;
+  /** 可选单个 Bot 初始或受控的活跃会话折叠态。 */
+  collapsed?: boolean;
   /** 可选自定义底板 OKLCH 色相角（0–360°）。 */
   botHue?: number;
   /** 可选自定义底板色度系数（0 表示中性）。 */
@@ -217,6 +230,10 @@ export interface AppSidebarProps {
   onSelectBot?: (bot: SidebarBot) => void;
   /** 点击 Bot 下方的活跃/跨 Bot 子会话行时的回调。 */
   onSelectSession?: (session: SidebarBotSession, bot: SidebarBot) => void;
+  /** 受控已折叠活态会话列表的 Bot ID 集合（未传时组件内部非受控管理）。 */
+  collapsedBotIds?: readonly string[];
+  /** 点击 Bot 右侧折叠切换按钮时的回调。 */
+  onToggleBotCollapsed?: (botId: string) => void;
   onToggleGroup?: (groupId: string) => void;
   onCreateBot?: () => void;
   onCreateGroup?: () => void;
@@ -276,7 +293,11 @@ export interface TopBarProps {
   /** 右侧运行中后台进程数（> 0 时展示计数胶囊）。 */
   backgroundProcessCount?: number;
   onOpenBackgroundProcesses?: () => void;
-  /** 右侧「+」新建会话回调。 */
+  /** 连接状态（仅 `reconnecting` / `offline` 时在右侧显示异常微提示；在线态由侧栏底部表达）。 */
+  connectionStatus?: HostStatus;
+  /** 右侧唯一常驻「+」新建标签页/会话回调。 */
+  onNewTab?: () => void;
+  /** 右侧「+」兼容回调（未传 `onNewTab` 时回退调用）。 */
   onNewSession?: () => void;
   /**
    * 是否在顶栏最左启用 macOS 无框窗红绿灯安全留白：

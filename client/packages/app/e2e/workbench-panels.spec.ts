@@ -148,8 +148,10 @@ test('Bot overview config, rg Contents search, split Terminal (⌘J), and Usage 
   ).toHaveCount(0);
   await expect(page.getByTestId('inspector-tab-bar')).toHaveCount(0);
 
-  // Open a File/Code tab via top workbench bar -> open real Go worktree Contents search
-  await page.getByTestId('workbench-open-file').click();
+  // Open a File/Code tab in right split via TopBar '+' -> NewTabLauncher -> open real Go worktree Contents search
+  await page.getByTestId('chrome-new-session').click();
+  await expect(page.getByTestId('new-tab-launcher')).toBeVisible();
+  await page.getByTestId('launcher-action-split-code').click();
   await page.getByRole('button', { name: '全文搜索' }).click();
   const searchInput = page.getByPlaceholder(/rg 全文检索/);
   await searchInput.fill('PermissionMode');
