@@ -18,6 +18,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/ports"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/workflow"
 	"github.com/LunaY77/ello/server/pkg/errno"
+	"github.com/LunaY77/ello/server/pkg/eventbus"
 )
 
 func TestWorkflowCRUDNullClearRevisionAndCursor(t *testing.T) {
@@ -686,14 +687,18 @@ func TestTriggerEventResolvesExternalEventWaits(t *testing.T) {
 	if err != nil {
 		t.Fatalf("eventwait.NewService: %v", err)
 	}
+	const secretToken = "ghp_ExternalWaitSecretToken1234567890ABCD"
+	redactor := eventbus.NewSecretRedactor()
 	eng, err := workflow.NewWorkflowEngine(
 		db,
 		workflow.WithWorkflowWorkspaceRoot(tmpRoot),
-		workflow.WithEventWaitSweeper(ewSvc),
+		workflow.WithWorkflowRedactor(redactor),
 	)
 	if err != nil {
 		t.Fatalf("NewWorkflowEngine: %v", err)
 	}
+	// Attach via SetEventWaitSweeper to verify externalEventWaits is synchronized under lock.
+	eng.SetEventWaitSweeper(ewSvc)
 
 	armed, err := ewSvc.Create(ctx, eventwait.CreateInput{
 		TargetBotID:     bot.BotID,
@@ -707,7 +712,23 @@ func TestTriggerEventResolvesExternalEventWaits(t *testing.T) {
 		t.Fatalf("Create external_event wait: %+v err=%v", armed, err)
 	}
 
-	if _, err := eng.TriggerEvent(ctx, "ci.build.finished", json.RawMessage(`{"status":"green"}`)); err != nil {
+	oversized := strings.Repeat("X", workflow.MaxUntrustedEventFieldChars+512)
+	payloadBytes, err := json.Marshal(map[string]any{
+		"status": "green",
+		"secret": secretToken,
+		"detail": oversized,
+	})
+	if err != nil {
+		t.Fatalf("marshal payload: %v", err)
+	}
+	trust := &workflow.EventTrustContext{
+		ActorLevel: "other",
+		ActorID:    "external_contributor",
+		Source:     "github",
+		Repo:       "LunaY77/ello",
+		Subject:    "PR #440",
+	}
+	if _, err := eng.TriggerEvent(ctx, "ci.build.finished", payloadBytes, trust); err != nil {
 		t.Fatalf("TriggerEvent: %v", err)
 	}
 
@@ -722,7 +743,22 @@ func TestTriggerEventResolvesExternalEventWaits(t *testing.T) {
 	sched.mu.Lock()
 	subs := append([]ports.RunSubmissionRequest(nil), sched.submissions...)
 	sched.mu.Unlock()
-	if len(subs) != 1 || subs[0].SessionID != bot.SessionID || !strings.Contains(subs[0].Text, "ci.build.finished") {
+	if len(subs) != 1 || subs[0].SessionID != bot.SessionID {
 		t.Fatalf("expected 1 external_event wakeup for session %s, got %+v", bot.SessionID, subs)
+	}
+	wakeText := subs[0].Text
+	trustIdx := strings.Index(wakeText, "[Ello trust: actor_level=other")
+	fenceIdx := strings.Index(wakeText, "<untrusted_event_")
+	if trustIdx < 0 || fenceIdx < 0 || trustIdx >= fenceIdx {
+		t.Fatalf("expected server-verified trust header before untrusted_event fence, got:\n%s", wakeText)
+	}
+	if !strings.Contains(wakeText, "[SECURITY BOUNDARY:") || !strings.Contains(wakeText, "</untrusted_event_") {
+		t.Fatalf("expected security boundary and closing untrusted_event fence, got:\n%s", wakeText)
+	}
+	if strings.Contains(wakeText, secretToken) {
+		t.Fatalf("external_event wakeup leaked raw secret token:\n%s", wakeText)
+	}
+	if strings.Contains(wakeText, oversized) || !strings.Contains(wakeText, "...[truncated]") {
+		t.Fatalf("expected oversized untrusted event field to be truncated, got len=%d", len(wakeText))
 	}
 }

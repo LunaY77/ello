@@ -220,13 +220,20 @@ func (e *Engine) OnceWaits() *OnceWaitService {
 }
 
 // SetEventWaitSweeper attaches or replaces the persistent event_waits timeout
-// sweeper driven by Engine's scheduler loop and wakes the loop immediately.
+// sweeper driven by Engine's scheduler loop, synchronizes external_event
+// resolution when sweeper implements EventWaitExternalResolver, and wakes the
+// loop immediately.
 func (e *Engine) SetEventWaitSweeper(sweeper ports.EventWaitTimeoutSweeper) {
 	if e == nil {
 		return
 	}
 	e.mu.Lock()
 	e.eventWaits = sweeper
+	if r, ok := sweeper.(ports.EventWaitExternalResolver); ok {
+		e.externalEventWaits = r
+	} else if sweeper == nil {
+		e.externalEventWaits = nil
+	}
 	e.mu.Unlock()
 	e.wakeScheduler()
 }
@@ -255,6 +262,13 @@ func (e *Engine) getEventWaitSweeper() ports.EventWaitTimeoutSweeper {
 	sw := e.eventWaits
 	e.mu.Unlock()
 	return sw
+}
+
+func (e *Engine) getExternalEventWaits() ports.EventWaitExternalResolver {
+	e.mu.Lock()
+	ew := e.externalEventWaits
+	e.mu.Unlock()
+	return ew
 }
 
 // IsDraining reports whether the engine is stopped or draining new work.
