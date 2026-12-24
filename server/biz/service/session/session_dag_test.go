@@ -1474,3 +1474,77 @@ func TestResolveBotOfferInvokesOnBotOfferResolvedHook(t *testing.T) {
 		t.Fatalf("ResolveBotOffer must succeed even when hook panics, got %v", err)
 	}
 }
+
+func TestBtwForkAnchorSkipsContiguousReasoningAndToolItems(t *testing.T) {
+	ctx := context.Background()
+	fx := newTestFixture(t, nil, nil)
+
+	parent, err := fx.svc.CreateSession(ctx, session.CreateRequest{
+		BotID:     fx.botA,
+		HarnessID: harnessPtr(sse.HarnessNative),
+		Title:     "Mid-Run Tool Chain Parent",
+	}, "")
+	if err != nil {
+		t.Fatalf("CreateSession parent: %v", err)
+	}
+
+	appendTurn(t, fx, parent.ID, "user", "Check auth middleware", false)
+	appendTurn(t, fx, parent.ID, "assistant", "Inspecting token verifier pipeline", false)
+
+	// Append 12 contiguous assistant reasoning + function_call items (Kind="item",
+	// Role="assistant") with zero visible dialogue text — well past 4 nodes.
+	runID := "run_tool_chain_1"
+	var lastToolNode *model.SessionNode
+	for i := 1; i <= 6; i++ {
+		if _, err := fx.svc.Journal().AppendReasoning(ctx, sessjournal.AppendReasoningParams{
+			SessionID:   parent.ID,
+			SummaryText: "Internal reasoning step",
+			RunID:       &runID,
+			ResponseID:  "resp_chain",
+		}); err != nil {
+			t.Fatalf("AppendReasoning #%d: %v", i, err)
+		}
+		lastToolNode, err = fx.svc.Journal().AppendFunctionCall(ctx, sessjournal.AppendFunctionCallParams{
+			SessionID:  parent.ID,
+			CallID:     "call_step_" + string(rune('0'+i)),
+			Name:       "read",
+			Arguments:  `{"file_path":"auth.go"}`,
+			RunID:      &runID,
+			ResponseID: "resp_chain",
+		})
+		if err != nil {
+			t.Fatalf("AppendFunctionCall #%d: %v", i, err)
+		}
+	}
+
+	// Append a later visible message after the anchor to verify Seq <= anchorSeq
+	// prevents future turns from leaking into an earlier anchor's origin_snippet.
+	appendTurn(t, fx, parent.ID, "assistant", "Later turn message after fork anchor", false)
+
+	forkResp, err := fx.svc.ForkSession(ctx, parent.ID, session.ForkRequest{
+		Mode:       session.ForkModeBtw,
+		UpToNodeID: &lastToolNode.NodeID,
+		Title:      strPtr("btw: mid-run tool check"),
+	})
+	if err != nil {
+		t.Fatalf("ForkSession btw: %v", err)
+	}
+
+	hydrated, err := fx.svc.GetSession(ctx, parent.ID)
+	if err != nil {
+		t.Fatalf("GetSession parent: %v", err)
+	}
+	if len(hydrated.SideChats) != 1 {
+		t.Fatalf("expected 1 side chat, got %d", len(hydrated.SideChats))
+	}
+	sc := hydrated.SideChats[0]
+	if sc.ID != forkResp.Session.ID {
+		t.Fatalf("side chat ID = %q, want %q", sc.ID, forkResp.Session.ID)
+	}
+	if sc.ForkAnchorSeq == nil || *sc.ForkAnchorSeq != lastToolNode.Seq {
+		t.Fatalf("ForkAnchorSeq = %v, want %d", sc.ForkAnchorSeq, lastToolNode.Seq)
+	}
+	if sc.OriginSnippet == nil || *sc.OriginSnippet != "Inspecting token verifier pipeline" {
+		t.Fatalf("OriginSnippet = %v, want %q", sc.OriginSnippet, "Inspecting token verifier pipeline")
+	}
+}

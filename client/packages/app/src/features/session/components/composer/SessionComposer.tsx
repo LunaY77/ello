@@ -550,6 +550,7 @@ export function SessionComposer({
 }: SessionComposerProps) {
   const key = draftKeyOverride ?? draftKey(sessionId);
   const shell = useShell();
+  const materializingBtwRef = useRef(false);
   const queryClient = useQueryClient();
   const { locale, t, pick } = useI18n();
   const route = useRoute();
@@ -1196,8 +1197,11 @@ export function SessionComposer({
         }
       };
 
-      // 若主会话尚未物化（sessionId === null）且已连线真实后端，先物化主会话再发起 `/btw` fork，绝不静默落入 mock `s-local`。
+      // 若主会话尚未物化（sessionId === null）且已连线真实后端，先物化主会话再发起 `/btw` fork，
+      // 通过在途防重锁避免连按触发重复创建会话，绝不静默落入 mock `s-local`。
       if (!sessionId && shell && targetBotId) {
+        if (materializingBtwRef.current) return;
+        materializingBtwRef.current = true;
         void shell.api
           .createSession({
             bot_id: targetBotId,
@@ -1225,6 +1229,9 @@ export function SessionComposer({
           })
           .catch((err: unknown) => {
             toast.error(describeError(err, locale).text);
+          })
+          .finally(() => {
+            materializingBtwRef.current = false;
           });
         return;
       }

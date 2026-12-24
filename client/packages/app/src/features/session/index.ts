@@ -42,12 +42,15 @@ export {
 export { Markdown } from './components/transcript/Markdown';
 export {
   abortActiveSideChatFlight,
+  bindSideChatHostSignal,
   buildSideChatMergeSummary,
   buildSideChatReply,
   clearActiveSideChatFlight,
   detectSideChatApprovalCommand,
   getActiveSideChatFlight,
   getSideChatState,
+  isSideChatMounted,
+  promoteSideChatFlightToStreaming,
   registerSideChatMount,
   setActiveSideChatFlight,
   streamTextIntoSideChat,

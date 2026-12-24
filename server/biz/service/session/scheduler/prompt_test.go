@@ -393,3 +393,216 @@ func TestRunSchedulerBtwBranchHandoffBoundaryAndParentSource(t *testing.T) {
 		}
 	}
 }
+
+func TestRunSchedulerBtwRetainsPostHandoffParentTurnsAcrossBoundary(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+
+	pair, err := dal.Open(ctx, dal.Options{Path: filepath.Join(tmp, "ello.sqlite")})
+	if err != nil {
+		t.Fatalf("dal.Open: %v", err)
+	}
+	defer func() { _ = pair.Close() }()
+
+	store, err := daljournal.NewStore(daljournal.Options{BaseDir: filepath.Join(tmp, "sessions")})
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	jCoord := sessionjournal.NewCoordinator(pair, store)
+
+	botID := "bot_01BTW_HANDOFF"
+	grandparentID := "sess_01GRANDPARENT"
+	parentSessID := "sess_01PARENT_WITH_HANDOFF"
+	btwCopiedID := "sess_01BTW_COPIED_BOUNDARY"
+	btwCrossHarnessID := "sess_01BTW_CROSS_HARNESS"
+	now := pair.NowISO()
+	if err := pair.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		if err := tx.Bot.WithContext(ctx).Create(&model.Bot{
+			ID:                    botID,
+			Name:                  "Handoff Bot",
+			NameKey:               "handoff bot",
+			DefaultHarnessID:      string(sse.HarnessAgy),
+			DefaultPermissionMode: "accept_edits",
+			CreatedAt:             now,
+			UpdatedAt:             now,
+		}); err != nil {
+			return nil, err
+		}
+		return nil, tx.Session.WithContext(ctx).Create(&model.Session{
+			ID:          parentSessID,
+			SessionKind: "project",
+			BotID:       botID,
+			HarnessID:   string(sse.HarnessAgy),
+			Title:       "Parent With Prior Handoff",
+			CreatedAt:   now,
+			UpdatedAt:   now,
+		})
+	}); err != nil {
+		t.Fatalf("seed bot and parent session: %v", err)
+	}
+
+	if _, err := jCoord.InitSession(ctx, parentSessID, tmp, "Handoff Bot", "default", nil, nil); err != nil {
+		t.Fatalf("InitSession parent: %v", err)
+	}
+	// Parent carries an earlier handoff.received from a grandparent session AND an
+	// earlier handoff.pack before subsequent parent dialogue turns.
+	if _, err := jCoord.AppendNotice(
+		ctx,
+		parentSessID,
+		"handoff.received",
+		"## Handoff Pack (recent_turns)\nGrandparent summary from earlier handover",
+		map[string]any{"source_session_id": grandparentID},
+		nil,
+	); err != nil {
+		t.Fatalf("append grandparent handoff.received: %v", err)
+	}
+	if _, err := jCoord.AppendNotice(
+		ctx,
+		parentSessID,
+		"handoff.pack",
+		"## Stale Parent Pack\nShould be cleared when btw.branch_boundary is present",
+		map[string]any{"source_session_id": parentSessID},
+		nil,
+	); err != nil {
+		t.Fatalf("append earlier handoff.pack: %v", err)
+	}
+
+	var lastParentNode *model.SessionNode
+	for i := 1; i <= 3; i++ {
+		if _, err := jCoord.AppendItem(ctx, sessionjournal.AppendItemParams{
+			SessionID: parentSessID,
+			Role:      "user",
+			Content:   "Post-handoff parent question #" + string(rune('0'+i)),
+		}); err != nil {
+			t.Fatalf("append post-handoff user %d: %v", i, err)
+		}
+		lastParentNode, err = jCoord.AppendItem(ctx, sessionjournal.AppendItemParams{
+			SessionID: parentSessID,
+			Role:      "assistant",
+			Content:   "Post-handoff parent conclusion #" + string(rune('0'+i)),
+		})
+		if err != nil {
+			t.Fatalf("append post-handoff assistant %d: %v", i, err)
+		}
+	}
+
+	if err := pair.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		if err := tx.Session.WithContext(ctx).Create(&model.Session{
+			ID:                  btwCopiedID,
+			SessionKind:         "btw",
+			BotID:               botID,
+			HarnessID:           string(sse.HarnessAgy),
+			ForkedFromSessionID: &parentSessID,
+			ForkedAtNodeID:      &lastParentNode.NodeID,
+			Ephemeral:           1,
+			Title:               "btw: copied history after prior handoff",
+			CreatedAt:           now,
+			UpdatedAt:           now,
+		}); err != nil {
+			return nil, err
+		}
+		return nil, tx.Session.WithContext(ctx).Create(&model.Session{
+			ID:                  btwCrossHarnessID,
+			SessionKind:         "btw",
+			BotID:               botID,
+			HarnessID:           string(sse.HarnessClaude),
+			ForkedFromSessionID: &parentSessID,
+			ForkedAtNodeID:      &lastParentNode.NodeID,
+			Ephemeral:           1,
+			Title:               "btw: cross harness handoff pack",
+			CreatedAt:           now,
+			UpdatedAt:           now,
+		})
+	}); err != nil {
+		t.Fatalf("seed btw sessions: %v", err)
+	}
+
+	// Case 1: same-harness /btw fork copies parent history + appends btw.branch_boundary.
+	if _, _, err := jCoord.ForkJournal(ctx, parentSessID, btwCopiedID, &lastParentNode.NodeID, tmp, "Handoff Bot", "default"); err != nil {
+		t.Fatalf("ForkJournal btwCopiedID: %v", err)
+	}
+	if _, err := jCoord.AppendNotice(
+		ctx,
+		btwCopiedID,
+		sessionjournal.BtwBranchBoundaryNoticeCode,
+		sessionjournal.FormatBtwBranchBoundary(parentSessID, lastParentNode.Seq, "Post-handoff parent conclusion #3"),
+		map[string]any{"source_session_id": parentSessID},
+		nil,
+	); err != nil {
+		t.Fatalf("append boundary notice: %v", err)
+	}
+
+	// Case 2: cross-harness /btw fork persists a single handoff.pack tagged with parentSessID.
+	if _, err := jCoord.InitSession(ctx, btwCrossHarnessID, tmp, "Handoff Bot", "default", &parentSessID, &lastParentNode.NodeID); err != nil {
+		t.Fatalf("InitSession btwCrossHarnessID: %v", err)
+	}
+	crossPack := "## Inherited Parent Session Context (/btw Branch)\nCross-harness compiled parent turns\n\n" +
+		sessionjournal.FormatBtwBranchBoundary(parentSessID, lastParentNode.Seq, "Post-handoff parent conclusion #3")
+	if _, err := jCoord.AppendNotice(
+		ctx,
+		btwCrossHarnessID,
+		"handoff.pack",
+		crossPack,
+		map[string]any{"source_session_id": parentSessID},
+		nil,
+	); err != nil {
+		t.Fatalf("append cross-harness handoff.pack: %v", err)
+	}
+
+	runner := &promptCaptureRunner{}
+	sched := NewRunScheduler(RunSchedulerOptions{
+		DB:              pair,
+		Journal:         jCoord,
+		Runner:          runner,
+		Bus:             sse.NewEventBus(sse.BusOptions{}),
+		PromptAssembler: sessionprompt.NewAssembler(sessionprompt.Options{ElloHome: tmp}),
+	})
+
+	if _, err := sched.SubmitMessage(ctx, btwCopiedID, RunInputItem{
+		InputID: "in_btw_copied_1",
+		Text:    "Summarize post-handoff turns",
+	}, DeliveryAuto, "user", nil); err != nil {
+		t.Fatalf("SubmitMessage btwCopiedID: %v", err)
+	}
+	if err := sched.WaitActiveRun(ctx, btwCopiedID); err != nil {
+		t.Fatalf("WaitActiveRun btwCopiedID: %v", err)
+	}
+
+	if _, err := sched.SubmitMessage(ctx, btwCrossHarnessID, RunInputItem{
+		InputID: "in_btw_cross_1",
+		Text:    "Check cross-harness pack",
+	}, DeliveryAuto, "user", nil); err != nil {
+		t.Fatalf("SubmitMessage btwCrossHarnessID: %v", err)
+	}
+	if err := sched.WaitActiveRun(ctx, btwCrossHarnessID); err != nil {
+		t.Fatalf("WaitActiveRun btwCrossHarnessID: %v", err)
+	}
+
+	reqs := runner.captured()
+	if len(reqs) != 2 {
+		t.Fatalf("captured %d requests, want 2", len(reqs))
+	}
+
+	// Same-harness /btw must NOT collapse to either earlier handoff notice; all
+	// post-handoff parent turns and the branch boundary must be preserved.
+	copiedHandoff := reqs[0].HandoffMarkdown
+	for _, want := range []string{
+		"Post-handoff parent question #1",
+		"Post-handoff parent conclusion #1",
+		"Post-handoff parent question #3",
+		"Post-handoff parent conclusion #3",
+		"[Branch Boundary]",
+	} {
+		if !strings.Contains(copiedHandoff, want) {
+			t.Fatalf("copied /btw HandoffMarkdown missing %q:\n%s", want, copiedHandoff)
+		}
+	}
+
+	// Cross-harness /btw with source_session_id == parentSessID reuses persisted pack directly.
+	if !strings.Contains(reqs[1].HandoffMarkdown, "Cross-harness compiled parent turns") ||
+		!strings.Contains(reqs[1].HandoffMarkdown, "[Branch Boundary]") {
+		t.Fatalf("cross-harness /btw HandoffMarkdown unexpected:\n%s", reqs[1].HandoffMarkdown)
+	}
+}

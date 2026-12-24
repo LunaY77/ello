@@ -796,9 +796,14 @@ func parseBotAllowedSkills(botRow *model.Bot) []string {
 	return out
 }
 
+type journalNoticeMetadataSnapshot struct {
+	SourceSessionID string `json:"source_session_id"`
+}
+
 type journalNoticeSnapshot struct {
-	Code string `json:"code"`
-	Text string `json:"text"`
+	Code     string                         `json:"code"`
+	Text     string                         `json:"text"`
+	Metadata *journalNoticeMetadataSnapshot `json:"metadata,omitempty"`
 }
 
 type journalCompactionSnapshot struct {
@@ -994,8 +999,15 @@ func synthesizeBtwExternalHandoff(
 		}
 		code := strings.TrimSpace(notice.Code)
 		if code == sessionjournal.BtwBranchBoundaryNoticeCode {
+			// A copied-history /btw boundary supersedes any earlier handoff notice
+			// inherited from the parent session so parent dialogue turns after
+			// that earlier handover are still compiled into the /btw context.
 			boundaryIdx = i
-		} else if (code == "handoff.pack" || code == "handoff.received") && strings.TrimSpace(notice.Text) != "" {
+			persistedHandoff = ""
+		} else if (code == "handoff.pack" || code == "handoff.received") &&
+			strings.TrimSpace(notice.Text) != "" &&
+			notice.Metadata != nil &&
+			strings.TrimSpace(notice.Metadata.SourceSessionID) == parentSessionID {
 			persistedHandoff = strings.TrimSpace(notice.Text)
 			boundaryIdx = i
 		}

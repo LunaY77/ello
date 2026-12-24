@@ -25,6 +25,7 @@ import {
 import { RewindDialog } from './transcript/RewindDialog';
 import { RewindRestoreBanner } from './transcript/RewindRestoreBanner';
 import {
+  bindSideChatHostSignal,
   getSideChatState,
   useSideChatStore,
 } from './transcript/side-chat-store';
@@ -282,6 +283,13 @@ function SessionPane({
   );
   const sideChatThreads = useSideChatStore((state) => state.threads);
 
+  // 即使旁问面板未打开，也绑定当前宿主连接信号，切主机/断开连接时自动清空旁问模块缓存。
+  useEffect(() => {
+    if (shell) {
+      bindSideChatHostSignal(shell.signal);
+    }
+  }, [shell]);
+
   const delegationsQuery = useSessionDelegations(
     sessionId,
     transcript.status === 'ready',
@@ -311,6 +319,16 @@ function SessionPane({
   const latestBtwAnchor = useMemo(() => {
     let nodeId: string | undefined;
     let seq: number | undefined;
+    // 锚点节点与序号取自 transcript.records 最新记录，避免 up_to_node_id 截断尾部工具调用/输出。
+    for (let i = transcript.records.length - 1; i >= 0; i -= 1) {
+      const rec = transcript.records[i];
+      if (!rec) continue;
+      seq ??= rec.seq;
+      if (!nodeId && rec.node_id) nodeId = rec.node_id;
+      if (nodeId) break;
+    }
+
+    // 溯源摘录仍取最近一条可见对话文本（text / owner），并在无 records 时兜底补齐锚点。
     let snippet: string | undefined;
     for (let i = stepsResult.steps.length - 1; i >= 0; i -= 1) {
       const step = stepsResult.steps[i];
@@ -319,21 +337,12 @@ function SessionPane({
         nodeId ??= step.nodeId;
         seq ??= step.seq;
         snippet ??= firstCleanLine(step.text);
-        if (nodeId && snippet) break;
+        if (snippet) break;
       } else if (step.kind === 'owner') {
         nodeId ??= step.nodeId;
         seq ??= step.seq;
         snippet ??= firstCleanLine(step.input.body);
-        if (nodeId && snippet) break;
-      }
-    }
-    if (!nodeId || seq === undefined) {
-      for (let i = transcript.records.length - 1; i >= 0; i -= 1) {
-        const rec = transcript.records[i];
-        if (!rec) continue;
-        if (!nodeId && rec.node_id) nodeId = rec.node_id;
-        seq ??= rec.seq;
-        if (nodeId) break;
+        if (snippet) break;
       }
     }
     if (!nodeId && seq === undefined && !snippet) return null;

@@ -72,6 +72,18 @@ func BatchResolveForkAnchorSeqOnly(
 	return batchResolveForkAnchors(ctx, db, nil, sideRows)
 }
 
+const (
+	// fallbackMaxSQLRowsPerParent caps candidate dialogue-role rows fetched per
+	// parent session when resolving origin snippets past reasoning/tool items.
+	fallbackMaxSQLRowsPerParent = 128
+	// fallbackCandidateScanLimit caps the number of journal ReadAt candidates
+	// inspected per side chat so long tool-call chains resolve without unbounded I/O.
+	fallbackCandidateScanLimit = 64
+	// fallbackReadBatchSize reads fallback candidates in small descending batches
+	// so common 1-2 hop fallbacks avoid reading unnecessary records from disk.
+	fallbackReadBatchSize = 8
+)
+
 func batchResolveForkAnchors(
 	ctx context.Context,
 	db *dal.DBPair,
@@ -113,10 +125,17 @@ func batchResolveForkAnchors(
 		}
 	}
 
-	parentIDSet := make(map[string]struct{})
+	maxAnchorSeqByParent := make(map[string]int64)
 	needFallbackSides := make([]*model.Session, 0)
+	directSides := make([]*model.Session, 0, len(sideRows))
 	directByParent := make(map[string][]*model.SessionNode)
 	seenDirect := make(map[string]struct{})
+	enqueueFallback := func(side *model.Session, parentID string, anchorSeq int64) {
+		needFallbackSides = append(needFallbackSides, side)
+		if prev, ok := maxAnchorSeqByParent[parentID]; !ok || anchorSeq > prev {
+			maxAnchorSeqByParent[parentID] = anchorSeq
+		}
+	}
 
 	for _, side := range sideRows {
 		if side == nil || side.ForkedFromSessionID == nil || side.ForkedAtNodeID == nil {
@@ -135,13 +154,13 @@ func batchResolveForkAnchors(
 			continue
 		}
 		if isVisibleDialogueNode(anchorNode) {
+			directSides = append(directSides, side)
 			if _, dup := seenDirect[anchorNode.NodeID]; !dup {
 				seenDirect[anchorNode.NodeID] = struct{}{}
 				directByParent[parentID] = append(directByParent[parentID], anchorNode)
 			}
 		} else {
-			parentIDSet[parentID] = struct{}{}
-			needFallbackSides = append(needFallbackSides, side)
+			enqueueFallback(side, parentID, anchorNode.Seq)
 		}
 	}
 
@@ -149,65 +168,40 @@ func batchResolveForkAnchors(
 		return out
 	}
 
-	snippetByNodeID := readDialogueSnippetsByParent(ctx, jCoord, directByParent)
+	checkedNodes := make(map[string]struct{}, len(seenDirect))
+	snippetByNodeID := readDialogueSnippetsByParent(ctx, jCoord, directByParent, checkedNodes)
 
-	// For non-dialogue anchors (e.g. run.ended), batch-load dialogue nodes across
-	// referenced parent sessions once, then pick the latest dialogue node with
-	// seq <= anchor.seq for each side chat.
-	fallbackNodesByParent := make(map[string][]*model.SessionNode)
-	if len(parentIDSet) > 0 {
-		parentIDs := make([]string, 0, len(parentIDSet))
-		for pid := range parentIDSet {
-			parentIDs = append(parentIDs, pid)
-		}
-		dialogueNodes, dErr := sn.WithContext(ctx).
-			Where(
-				sn.SessionID.In(parentIDs...),
-				sn.Kind.Eq(daljournal.KindItem),
-				sn.Role.In("user", "assistant"),
-			).
-			Order(sn.SessionID.Asc(), sn.Seq.Desc()).
-			Find()
-		if dErr == nil {
-			for _, n := range dialogueNodes {
-				if n != nil {
-					fallbackNodesByParent[n.SessionID] = append(fallbackNodesByParent[n.SessionID], n)
-				}
-			}
-		}
-	}
-
-	// Pick up to 4 candidate dialogue nodes at or before each non-dialogue anchor
-	// so tool-only assistant items skip cleanly to the nearest visible message.
-	fallbackToReadByParent := make(map[string][]*model.SessionNode)
-	fallbackCandidatesBySide := make(map[string][]*model.SessionNode, len(needFallbackSides))
-	seenFallbackNode := make(map[string]struct{})
-	for _, side := range needFallbackSides {
+	// Assistant reasoning and function_call records share Kind="item" and
+	// Role="assistant" but yield no visible dialogue text. Enqueue any direct
+	// anchor that produced an empty snippet so it falls back to the nearest
+	// preceding visible user/assistant message.
+	for _, side := range directSides {
 		parentID := strings.TrimSpace(*side.ForkedFromSessionID)
-		anchorNode := nodeByID[strings.TrimSpace(*side.ForkedAtNodeID)]
-		if anchorNode == nil {
+		nid := strings.TrimSpace(*side.ForkedAtNodeID)
+		if snippetByNodeID[nid] != "" {
 			continue
 		}
-		candidates := make([]*model.SessionNode, 0, 4)
-		for _, dn := range fallbackNodesByParent[parentID] {
-			if dn.Seq <= anchorNode.Seq {
-				candidates = append(candidates, dn)
-				if _, already := snippetByNodeID[dn.NodeID]; !already {
-					if _, queued := seenFallbackNode[dn.NodeID]; !queued {
-						seenFallbackNode[dn.NodeID] = struct{}{}
-						fallbackToReadByParent[parentID] = append(fallbackToReadByParent[parentID], dn)
-					}
-				}
-				if len(candidates) >= 4 {
-					break
-				}
-			}
+		if anchorNode := nodeByID[nid]; anchorNode != nil {
+			enqueueFallback(side, parentID, anchorNode.Seq)
 		}
-		fallbackCandidatesBySide[side.ID] = candidates
 	}
-	for nid, snip := range readDialogueSnippetsByParent(ctx, jCoord, fallbackToReadByParent) {
-		snippetByNodeID[nid] = snip
-	}
+
+	fallbackCandidatesBySide := loadFallbackCandidates(
+		ctx,
+		db,
+		needFallbackSides,
+		nodeByID,
+		maxAnchorSeqByParent,
+		checkedNodes,
+	)
+	resolveFallbackSnippetsInBatches(
+		ctx,
+		jCoord,
+		needFallbackSides,
+		fallbackCandidatesBySide,
+		snippetByNodeID,
+		checkedNodes,
+	)
 
 	for _, side := range sideRows {
 		if side == nil || side.ForkedAtNodeID == nil {
@@ -236,6 +230,154 @@ func batchResolveForkAnchors(
 	return out
 }
 
+func loadFallbackCandidates(
+	ctx context.Context,
+	db *dal.DBPair,
+	needFallbackSides []*model.Session,
+	nodeByID map[string]*model.SessionNode,
+	maxAnchorSeqByParent map[string]int64,
+	checkedNodes map[string]struct{},
+) map[string][]*model.SessionNode {
+	fallbackCandidatesBySide := make(map[string][]*model.SessionNode, len(needFallbackSides))
+	if len(needFallbackSides) == 0 || len(maxAnchorSeqByParent) == 0 {
+		return fallbackCandidatesBySide
+	}
+
+	sn := db.ReaderQuery.SessionNode
+	fallbackNodesByParent := make(map[string][]*model.SessionNode, len(maxAnchorSeqByParent))
+	for parentID, maxAnchorSeq := range maxAnchorSeqByParent {
+		dialogueNodes, err := sn.WithContext(ctx).
+			Where(
+				sn.SessionID.Eq(parentID),
+				sn.Kind.Eq(daljournal.KindItem),
+				sn.Role.In("user", "assistant"),
+				sn.Seq.Lte(maxAnchorSeq),
+			).
+			Order(sn.Seq.Desc()).
+			Limit(fallbackMaxSQLRowsPerParent).
+			Find()
+		if err == nil {
+			fallbackNodesByParent[parentID] = dialogueNodes
+		}
+	}
+
+	for _, side := range needFallbackSides {
+		parentID := strings.TrimSpace(*side.ForkedFromSessionID)
+		anchorNode := nodeByID[strings.TrimSpace(*side.ForkedAtNodeID)]
+		if anchorNode == nil {
+			continue
+		}
+		parentNodes := fallbackNodesByParent[parentID]
+		candidates := collectFallbackCandidates(parentNodes, anchorNode.Seq, checkedNodes)
+		// If a parent had more than fallbackMaxSQLRowsPerParent items above an
+		// older anchor, fetch a targeted bounded window for that anchor seq.
+		if len(candidates) == 0 && len(parentNodes) == fallbackMaxSQLRowsPerParent {
+			oldest := parentNodes[len(parentNodes)-1]
+			if oldest != nil && anchorNode.Seq < oldest.Seq {
+				extraNodes, err := sn.WithContext(ctx).
+					Where(
+						sn.SessionID.Eq(parentID),
+						sn.Kind.Eq(daljournal.KindItem),
+						sn.Role.In("user", "assistant"),
+						sn.Seq.Lte(anchorNode.Seq),
+					).
+					Order(sn.Seq.Desc()).
+					Limit(fallbackCandidateScanLimit).
+					Find()
+				if err == nil {
+					candidates = collectFallbackCandidates(extraNodes, anchorNode.Seq, checkedNodes)
+				}
+			}
+		}
+		fallbackCandidatesBySide[side.ID] = candidates
+	}
+	return fallbackCandidatesBySide
+}
+
+func collectFallbackCandidates(
+	parentNodes []*model.SessionNode,
+	anchorSeq int64,
+	checkedNodes map[string]struct{},
+) []*model.SessionNode {
+	candidates := make([]*model.SessionNode, 0, min(len(parentNodes), fallbackCandidateScanLimit))
+	for _, dn := range parentNodes {
+		if dn == nil || dn.Seq > anchorSeq {
+			continue
+		}
+		if _, alreadyEmpty := checkedNodes[dn.NodeID]; alreadyEmpty {
+			continue
+		}
+		candidates = append(candidates, dn)
+		if len(candidates) >= fallbackCandidateScanLimit {
+			break
+		}
+	}
+	return candidates
+}
+
+// resolveFallbackSnippetsInBatches reads candidate dialogue nodes in small
+// descending batches so common short fallbacks perform minimal disk I/O while
+// long contiguous tool/reasoning runs still resolve to the nearest visible text.
+func resolveFallbackSnippetsInBatches(
+	ctx context.Context,
+	jCoord *Coordinator,
+	needFallbackSides []*model.Session,
+	fallbackCandidatesBySide map[string][]*model.SessionNode,
+	snippetByNodeID map[string]string,
+	checkedNodes map[string]struct{},
+) {
+	if len(needFallbackSides) == 0 {
+		return
+	}
+	resolvedSides := make(map[string]struct{}, len(needFallbackSides))
+	for offset := 0; offset < fallbackCandidateScanLimit; offset += fallbackReadBatchSize {
+		toReadByParent := make(map[string][]*model.SessionNode)
+		queued := make(map[string]struct{})
+		pendingCount := 0
+
+		for _, side := range needFallbackSides {
+			if _, done := resolvedSides[side.ID]; done {
+				continue
+			}
+			candidates := fallbackCandidatesBySide[side.ID]
+			found := false
+			for _, cand := range candidates {
+				if snippetByNodeID[cand.NodeID] != "" {
+					found = true
+					break
+				}
+			}
+			if found || offset >= len(candidates) {
+				resolvedSides[side.ID] = struct{}{}
+				continue
+			}
+			pendingCount++
+			parentID := strings.TrimSpace(*side.ForkedFromSessionID)
+			end := min(len(candidates), offset+fallbackReadBatchSize)
+			for _, cand := range candidates[offset:end] {
+				if _, seen := checkedNodes[cand.NodeID]; seen {
+					continue
+				}
+				if _, dup := queued[cand.NodeID]; dup {
+					continue
+				}
+				queued[cand.NodeID] = struct{}{}
+				toReadByParent[parentID] = append(toReadByParent[parentID], cand)
+			}
+		}
+
+		if pendingCount == 0 {
+			break
+		}
+		if len(toReadByParent) == 0 {
+			continue
+		}
+		for nid, snip := range readDialogueSnippetsByParent(ctx, jCoord, toReadByParent, checkedNodes) {
+			snippetByNodeID[nid] = snip
+		}
+	}
+}
+
 func isVisibleDialogueNode(n *model.SessionNode) bool {
 	if n == nil || n.Kind != daljournal.KindItem || n.Role == nil {
 		return false
@@ -247,6 +389,7 @@ func readDialogueSnippetsByParent(
 	ctx context.Context,
 	jCoord *Coordinator,
 	byParent map[string][]*model.SessionNode,
+	checkedNodes map[string]struct{},
 ) map[string]string {
 	out := make(map[string]string)
 	if len(byParent) == 0 || jCoord == nil || jCoord.Store() == nil {
@@ -262,6 +405,9 @@ func readDialogueSnippetsByParent(
 			continue
 		}
 		for i, n := range nodes {
+			if n != nil && checkedNodes != nil {
+				checkedNodes[n.NodeID] = struct{}{}
+			}
 			if i >= len(recs) || recs[i] == nil || n == nil || n.Role == nil {
 				continue
 			}

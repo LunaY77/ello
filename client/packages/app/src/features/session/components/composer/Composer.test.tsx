@@ -957,4 +957,64 @@ describe('Composer (Tiptap Rich Editor)', () => {
       getComposerDraftsState().drafts[draftKey(session.id)],
     ).toBeUndefined();
   });
+
+  it('deduplicates rapid /btw materialization clicks when sessionId is null so only one session is created', async () => {
+    getSideChatState().reset();
+    const backend = new FakeBackend();
+    const shell = createTestShell(backend);
+    const baseFetch = backend.fetch;
+
+    let createCalls = 0;
+    let releaseCreate: () => void = () => undefined;
+    const createGate = new Promise<void>((resolve) => {
+      releaseCreate = resolve;
+    });
+
+    shell.shellOptions.fetch = async (input, init) => {
+      const url = new URL(
+        typeof input === 'string'
+          ? input
+          : input instanceof Request
+            ? input.url
+            : input.toString(),
+      );
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (method === 'POST' && url.pathname === '/v1/sessions') {
+        createCalls += 1;
+        await createGate;
+      }
+      return baseFetch(input, init);
+    };
+
+    const user = userEvent.setup();
+    renderWithProviders(
+      <Composer
+        sessionId={null}
+        botId={SEED_BOT_IDS.devLead}
+        onSubmit={vi.fn()}
+      />,
+      { shell },
+    );
+
+    const box = await screen.findByRole('textbox', { name: '消息' });
+    // Wait for ConnectionProvider shell to become ready before triggering materialization
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
+    // Submit /btw twice rapidly before createSession resolves: in-flight lock must keep createCalls at 1
+    await user.click(box);
+    await user.type(box, '/btw 第一个旁问{Enter}');
+    await waitFor(() => {
+      expect(createCalls).toBe(1);
+    });
+
+    await user.type(box, '/btw 重复触发旁问{Enter}');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(createCalls).toBe(1);
+
+    releaseCreate();
+    await waitFor(() => {
+      expect(Object.keys(getSideChatState().threads)).toHaveLength(1);
+    });
+    expect(createCalls).toBe(1);
+  });
 });

@@ -2,6 +2,7 @@ import { create } from 'zustand';
 
 import type { ReasoningEffort } from '@/lib/api';
 import type { Locale } from '@/lib/i18n';
+import { subscribeConnection } from '@/store/connection';
 
 export type SideChatStatus =
   | 'active'
@@ -112,6 +113,36 @@ const deferredCloseTimersByTabId = new Map<
   string,
   ReturnType<typeof setTimeout>
 >();
+let boundHostSignal: AbortSignal | null = null;
+let boundHostAbortListener: (() => void) | null = null;
+
+/** 判断指定旁问标签当前是否存在存活挂载实例。 */
+export function isSideChatMounted(tabId: string): boolean {
+  return (mountCountByTabId.get(tabId) ?? 0) > 0;
+}
+
+/**
+ * 绑定当前宿主连接的生命周期信号：切主机、断开连接或 401 停机导致 `shell.stop()` 中止该信号时，
+ * 立即中止全部在途旁问 SSE/建链请求并清空模块级缓存，杜绝跨主机串台与连接泄漏。
+ */
+export function bindSideChatHostSignal(signal: AbortSignal): void {
+  if (signal.aborted || signal === boundHostSignal) {
+    return;
+  }
+  if (boundHostSignal && boundHostAbortListener) {
+    boundHostSignal.removeEventListener('abort', boundHostAbortListener);
+  }
+  const onAbort = () => {
+    if (boundHostSignal === signal) {
+      boundHostSignal = null;
+      boundHostAbortListener = null;
+    }
+    getSideChatState().reset();
+  };
+  boundHostSignal = signal;
+  boundHostAbortListener = onAbort;
+  signal.addEventListener('abort', onAbort, { once: true });
+}
 
 /** 读取指定旁问标签当前在途请求句柄。 */
 export function getActiveSideChatFlight(
@@ -131,6 +162,41 @@ export function setActiveSideChatFlight(
     deferredCloseTimersByTabId.delete(tabId);
   }
   activeFlightsByTabId.set(tabId, flight);
+}
+
+export type SideChatFlightTransition = 'streaming' | 'unmounted' | 'aborted';
+
+/**
+ * 将在途请求从 `launching` 推进到 `streaming` 并复核中止态与存活挂载计数：
+ * - `aborted`：已被停止、关闭或切主机中止；
+ * - `unmounted`：建链期间标签已永久卸载（当前存活挂载数为 0），立即中止前端 SSE 并释放句柄，
+ *   防止无主连接泄漏（此时 `sendMessage` 已送达服务端，后台运行不受影响）；
+ * - `streaming`：面板仍挂载，继续接收流式增量。
+ */
+export function promoteSideChatFlightToStreaming(
+  tabId: string,
+  controller: AbortController,
+): SideChatFlightTransition {
+  const current = activeFlightsByTabId.get(tabId);
+  if (
+    !current ||
+    current.controller !== controller ||
+    controller.signal.aborted
+  ) {
+    return 'aborted';
+  }
+  current.stage = 'streaming';
+  if ((mountCountByTabId.get(tabId) ?? 0) === 0) {
+    const timer = deferredCloseTimersByTabId.get(tabId);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      deferredCloseTimersByTabId.delete(tabId);
+    }
+    activeFlightsByTabId.delete(tabId);
+    controller.abort();
+    return 'unmounted';
+  }
+  return 'streaming';
 }
 
 /** 仅当句柄仍匹配给定 controller 时释放登记，避免误删新发起的请求。 */
@@ -242,7 +308,7 @@ interface SideChatStoreState {
   ) => void;
   setModelOverride: (
     sideChatId: string,
-    override: SideChatModelOverride,
+    override: SideChatModelOverride | undefined,
   ) => void;
   mergeToMain: (
     sideChatId: string,
@@ -462,12 +528,13 @@ export const useSideChatStore = create<SideChatStoreState>((set, get) => ({
     set((state) => {
       const current = state.threads[sideChatId];
       if (!current) return state;
+      const { modelOverride: _previous, ...rest } = current;
       return {
         threads: {
           ...state.threads,
           [sideChatId]: {
-            ...current,
-            modelOverride: override,
+            ...rest,
+            ...(override ? { modelOverride: override } : {}),
             updatedAt: new Date().toISOString(),
           },
         },
@@ -631,6 +698,18 @@ export const useSideChatStore = create<SideChatStoreState>((set, get) => ({
 export function getSideChatState(): SideChatStoreState {
   return useSideChatStore.getState();
 }
+
+// 连接切主机（everLive 由 true 重置为 false）或 401 失效时同步重置旁问模块级状态与在途请求。
+subscribeConnection((next, prev) => {
+  const switchedFromLive =
+    prev.connection.everLive && !next.connection.everLive;
+  const becameUnauthorized =
+    prev.connection.phase !== 'unauthorized' &&
+    next.connection.phase === 'unauthorized';
+  if (switchedFromLive || becameUnauthorized) {
+    getSideChatState().reset();
+  }
+});
 
 /** 以取消安全的方式分片流式推送文本到旁路回复节点。 */
 export async function streamTextIntoSideChat(options: {
