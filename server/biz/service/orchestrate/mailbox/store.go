@@ -1,14 +1,10 @@
 package mailbox
 
 import (
-	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 
 	"gorm.io/gorm"
@@ -17,24 +13,22 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/dal/query"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/ports"
+	"github.com/LunaY77/ello/server/biz/service/orchestrate/routing"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
-// Transactional & idempotency invariants for Mailbox persistence:
-//
-//  1. Single-transaction reply+consume: persistReplyAndConsumeOriginal marks
-//     the original question consumed AND creates the reply row inside one
-//     SQLite IMMEDIATE write transaction, emitting both Outbox events atomically.
-//  2. Deterministic same-turn deduplication: computeMailDedupeKey hashes the
-//     canonical key-sorted JSON payload together with sender/receiver/run/thread
-//     coordinates so retries within the same turn never duplicate messages.
-//  3. Strict recipient scope check: verifyReplyScope enforces that only the
-//     intended recipient bot/session within the expected Swarm may reply.
+// Transactional invariants for Mailbox persistence:
+//   - persistReplyAndConsumeOriginal marks the original question consumed,
+//     creates the reply row, AND atomically resolves any active `mail_reply`
+//     event_waits inside one SQLite IMMEDIATE write transaction so deadline
+//     alarms are voided with zero double-wake.
+//   - Pure point-to-point messages persist with swarm_id = NULL so mailing a
+//     peer never mints virtual swarms or pollutes session scopes.
 
 type createMessageParams struct {
 	messageID     string
-	swarmID       string
+	swarmID       *string
 	fromSessionID *string
 	fromBotID     string
 	toSessionID   *string
@@ -46,7 +40,6 @@ type createMessageParams struct {
 	traceparent   *string
 	tracestate    *string
 	hopCount      int64
-	dedupeKey     *string
 	awaitsAnswer  int64
 }
 
@@ -62,7 +55,7 @@ func (s *Service) createMessageRow(ctx context.Context, p createMessageParams) (
 	now := s.db.NowISO()
 	row := &model.BotMessage{
 		ID:            mid,
-		SwarmID:       p.swarmID,
+		SwarmID:       ports.CleanOptionalText(p.swarmID),
 		FromSessionID: p.fromSessionID,
 		FromBotID:     p.fromBotID,
 		ToSessionID:   p.toSessionID,
@@ -75,7 +68,6 @@ func (s *Service) createMessageRow(ctx context.Context, p createMessageParams) (
 		Traceparent:   p.traceparent,
 		Tracestate:    p.tracestate,
 		HopCount:      p.hopCount,
-		DedupeKey:     p.dedupeKey,
 		AwaitsAnswer:  p.awaitsAnswer,
 		CreatedAt:     now,
 	}
@@ -83,15 +75,11 @@ func (s *Service) createMessageRow(ctx context.Context, p createMessageParams) (
 		if err := tx.BotMessage.WithContext(ctx).Create(row); err != nil {
 			return nil, err
 		}
-		scope := map[string]string{"swarm_id": p.swarmID, "bot_id": p.toBotID}
-		if p.toSessionID != nil {
-			scope["session_id"] = *p.toSessionID
-		}
 		return []dal.OutboxEvent{{
 			Entity:   "bot_message",
 			Action:   dal.ChangeActionCreated,
 			EntityID: mid,
-			Scope:    scope,
+			Scope:    routing.BotMessageOutboxScope(row, ""),
 			Patch: botMessageOutboxPatch{
 				Kind:     string(p.kind),
 				Status:   string(BotMessageStatusPending),
@@ -110,15 +98,16 @@ func (s *Service) persistReplyAndConsumeOriginal(
 	in MailReplyInput,
 	payloadJSON string,
 	hopCount int64,
-) (*model.BotMessage, *model.BotMessage, error) {
+) (*model.BotMessage, *model.BotMessage, []ports.ResolvedEventWait, error) {
 	replyID, err := constants.NewPrefixedID(constants.PrefixBotMessage)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	now := s.db.NowISO()
 	var (
-		replyRow     *model.BotMessage
-		consumedOrig *model.BotMessage
+		replyRow      *model.BotMessage
+		consumedOrig  *model.BotMessage
+		resolvedWaits []ports.ResolvedEventWait
 	)
 	err = s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
 		origRow, qErr := tx.BotMessage.WithContext(ctx).Where(tx.BotMessage.ID.Eq(original.ID)).First()
@@ -128,7 +117,7 @@ func (s *Service) persistReplyAndConsumeOriginal(
 			}
 			return nil, qErr
 		}
-		events := make([]dal.OutboxEvent, 0, 2)
+		events := make([]dal.OutboxEvent, 0, 4)
 		if origRow.Status != string(BotMessageStatusConsumed) {
 			deliveredAt := origRow.DeliveredAt
 			if deliveredAt == nil {
@@ -146,15 +135,11 @@ func (s *Service) persistReplyAndConsumeOriginal(
 			origRow.Status = string(BotMessageStatusConsumed)
 			origRow.DeliveredAt = deliveredAt
 			origRow.ConsumedAt = &now
-			origScope := map[string]string{"swarm_id": origRow.SwarmID, "bot_id": origRow.ToBotID}
-			if origRow.ToSessionID != nil {
-				origScope["session_id"] = *origRow.ToSessionID
-			}
 			events = append(events, dal.OutboxEvent{
 				Entity:   "bot_message",
 				Action:   dal.ChangeActionUpdated,
 				EntityID: origRow.ID,
-				Scope:    origScope,
+				Scope:    routing.BotMessageOutboxScope(origRow, ""),
 				Patch:    botMessageOutboxPatch{Status: string(BotMessageStatusConsumed)},
 			})
 		}
@@ -182,15 +167,11 @@ func (s *Service) persistReplyAndConsumeOriginal(
 		if err := tx.BotMessage.WithContext(ctx).Create(replyRow); err != nil {
 			return nil, err
 		}
-		replyScope := map[string]string{"swarm_id": replyRow.SwarmID, "bot_id": replyRow.ToBotID}
-		if replyRow.ToSessionID != nil {
-			replyScope["session_id"] = *replyRow.ToSessionID
-		}
 		events = append(events, dal.OutboxEvent{
 			Entity:   "bot_message",
 			Action:   dal.ChangeActionCreated,
 			EntityID: replyID,
-			Scope:    replyScope,
+			Scope:    routing.BotMessageOutboxScope(replyRow, ""),
 			Patch: botMessageOutboxPatch{
 				Kind:         string(BotMessageKindReply),
 				Status:       string(BotMessageStatusPending),
@@ -198,9 +179,17 @@ func (s *Service) persistReplyAndConsumeOriginal(
 				ReplyToMsgID: &origRow.ID,
 			},
 		})
+		if s.eventWaits != nil {
+			rw, ewEvs, ewErr := s.eventWaits.ResolveMatchingInTx(ctx, tx, "mail_reply", []string{origRow.ID}, now)
+			if ewErr != nil {
+				return nil, ewErr
+			}
+			resolvedWaits = rw
+			events = append(events, ewEvs...)
+		}
 		return events, nil
 	})
-	return replyRow, consumedOrig, err
+	return replyRow, consumedOrig, resolvedWaits, err
 }
 
 func (s *Service) markMessagesConsumed(ctx context.Context, ids []string) ([]*model.BotMessage, error) {
@@ -236,21 +225,131 @@ func (s *Service) markMessagesConsumed(ctx context.Context, ids []string) ([]*mo
 			r.DeliveredAt = &deliv
 			r.ConsumedAt = &now
 			updated = append(updated, r)
-			scope := map[string]string{"swarm_id": r.SwarmID, "bot_id": r.ToBotID}
-			if r.ToSessionID != nil {
-				scope["session_id"] = *r.ToSessionID
-			}
 			events = append(events, dal.OutboxEvent{
 				Entity:   "bot_message",
 				Action:   dal.ChangeActionUpdated,
 				EntityID: r.ID,
-				Scope:    scope,
+				Scope:    routing.BotMessageOutboxScope(r, ""),
 				Patch:    botMessageOutboxPatch{Status: string(BotMessageStatusConsumed)},
 			})
 		}
 		return events, nil
 	})
 	return updated, err
+}
+
+// findPendingIncomingRequest looks for an unanswered question or handoff sent
+// by peerBotID to callerBotID so `send --kind status` can be rejected with an
+// explicit hint to answer via `ello mail reply`.
+func (s *Service) findPendingIncomingRequest(ctx context.Context, peerBotID, callerBotID string) (*model.BotMessage, bool, error) {
+	var row model.BotMessage
+	err := s.db.ReaderDB.WithContext(ctx).
+		Model(&model.BotMessage{}).
+		Where("from_bot_id = ? AND to_bot_id = ? AND kind IN ? AND awaits_answer = 1", peerBotID, callerBotID, []string{
+			string(BotMessageKindQuestion),
+			string(BotMessageKindHandoff),
+		}).
+		Where("NOT EXISTS (SELECT 1 FROM bot_messages r WHERE r.reply_to_msg_id = bot_messages.id AND r.kind = ?)", string(BotMessageKindReply)).
+		Order("created_at DESC, id DESC").
+		Limit(1).
+		Take(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return &row, true, nil
+}
+
+func (s *Service) findExistingReplyForMessage(ctx context.Context, origMsgID string) (*model.BotMessage, bool, error) {
+	row, err := s.db.ReaderQuery.BotMessage.WithContext(ctx).
+		Where(
+			s.db.ReaderQuery.BotMessage.ReplyToMsgID.Eq(origMsgID),
+			s.db.ReaderQuery.BotMessage.Kind.Eq(string(BotMessageKindReply)),
+		).
+		Order(s.db.ReaderQuery.BotMessage.CreatedAt.Desc(), s.db.ReaderQuery.BotMessage.ID.Desc()).
+		First()
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return row, true, nil
+}
+
+// CountUnreadMail returns the count of unread (pending/delivered, non-status)
+// Bot mailbox messages addressed to sessionID (or bot-scoped for botID),
+// kept strictly separate from human dialogue session.unread_count.
+func (s *Service) CountUnreadMail(ctx context.Context, sessionID, botID string) (int64, error) {
+	var cnt int64
+	err := s.db.ReaderDB.WithContext(ctx).
+		Model(&model.BotMessage{}).
+		Where("status IN ? AND kind <> ?", []string{string(BotMessageStatusPending), string(BotMessageStatusDelivered)}, string(BotMessageKindStatus)).
+		Where("(to_session_id = ? OR (to_session_id IS NULL AND to_bot_id = ?))", sessionID, botID).
+		Count(&cnt).Error
+	return cnt, err
+}
+
+func (s *Service) recordStatusCommentFallback(ctx context.Context, itemID, authorBotID, body string) (string, error) {
+	cid, err := constants.NewPrefixedID(constants.PrefixWorkItemComment)
+	if err != nil {
+		return "", err
+	}
+	now := s.db.NowISO()
+	err = s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		item, qErr := tx.WorkItem.WithContext(ctx).Where(tx.WorkItem.ID.Eq(itemID)).First()
+		if qErr != nil {
+			if errors.Is(qErr, gorm.ErrRecordNotFound) {
+				return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Work item %q was not found.", itemID))
+			}
+			return nil, qErr
+		}
+		if err := tx.WorkItemComment.WithContext(ctx).Create(&model.WorkItemComment{
+			ID:              cid,
+			ItemID:          itemID,
+			AuthorKind:      "bot",
+			AuthorBotID:     &authorBotID,
+			Kind:            "comment",
+			Body:            body,
+			AttachmentsJSON: "[]",
+			CreatedAt:       now,
+		}); err != nil {
+			return nil, err
+		}
+		if _, err := tx.WorkItem.WithContext(ctx).
+			Where(tx.WorkItem.ID.Eq(itemID)).
+			UpdateSimple(tx.WorkItem.UpdatedAt.Value(now)); err != nil {
+			return nil, err
+		}
+		rev := item.Revision
+		return []dal.OutboxEvent{{
+			Entity:   "work_item",
+			Action:   dal.ChangeActionUpdated,
+			EntityID: itemID,
+			Scope:    map[string]string{"bot_id": item.OwnerBotID, "item_id": itemID},
+			Revision: &rev,
+		}}, nil
+	})
+	return cid, err
+}
+
+func (s *Service) lookupTargetLastSummary(ctx context.Context, sessionID string) string {
+	if s == nil || s.db == nil || strings.TrimSpace(sessionID) == "" {
+		return ""
+	}
+	var sess struct {
+		LastMessagePreview string `gorm:"column:last_message_preview"`
+	}
+	if err := s.db.ReaderDB.WithContext(ctx).
+		Table("sessions").
+		Select("last_message_preview").
+		Where("id = ?", strings.TrimSpace(sessionID)).
+		Take(&sess).Error; err != nil {
+		return ""
+	}
+	return s.summarizeMailText(sess.LastMessagePreview, "")
 }
 
 func (s *Service) maxHopInThread(ctx context.Context, threadID string) (int64, error) {
@@ -285,22 +384,6 @@ func (s *Service) computeNextReplyHop(ctx context.Context, orig *model.BotMessag
 	return orig.HopCount + cnt + 1, nil
 }
 
-func (s *Service) findByDedupeKey(ctx context.Context, dedupeKey string, activeOnly bool) (*model.BotMessage, bool, error) {
-	q := s.db.ReaderQuery.BotMessage.WithContext(ctx).
-		Where(s.db.ReaderQuery.BotMessage.DedupeKey.Eq(dedupeKey))
-	if activeOnly {
-		q = q.Where(s.db.ReaderQuery.BotMessage.Status.In(string(BotMessageStatusPending), string(BotMessageStatusDelivered)))
-	}
-	row, err := q.Order(s.db.ReaderQuery.BotMessage.CreatedAt.Desc()).First()
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, false, nil
-	}
-	if err != nil {
-		return nil, false, err
-	}
-	return row, true, nil
-}
-
 // inspectTargetSessionState aggregates real-time execution and approval state
 // for targetSID from SQLite runs, run_queue_items, inbox_items, session_nodes,
 // and sessions so Ask callers know why a peer has not replied yet.
@@ -311,7 +394,6 @@ func (s *Service) inspectTargetSessionState(ctx context.Context, targetSID strin
 		return diag
 	}
 
-	// 1. Pending blocking user approval cards for the target session.
 	var pendingInbox []*model.InboxItem
 	if err := s.db.ReaderDB.WithContext(ctx).
 		Model(&model.InboxItem{}).
@@ -337,7 +419,6 @@ func (s *Service) inspectTargetSessionState(ctx context.Context, targetSID strin
 		}
 	}
 
-	// 2. Active runs for the target session (preferring waiting_for_user / running over queued).
 	var activeRuns []*model.Run
 	_ = s.db.ReaderDB.WithContext(ctx).
 		Model(&model.Run{}).
@@ -352,14 +433,12 @@ func (s *Service) inspectTargetSessionState(ctx context.Context, targetSID strin
 		diag.ActiveRunID = &id
 	}
 
-	// 3. Queued run_queue_items for the target session.
 	var queuedCount int64
 	_ = s.db.ReaderDB.WithContext(ctx).
 		Model(&model.RunQueueItem{}).
 		Where("session_id = ? AND status = ?", trimmedSID, "queued").
 		Count(&queuedCount).Error
 
-	// 4. Derive canonical target_state.
 	switch {
 	case diag.PendingApprovalCount > 0 || (activeRun != nil && activeRun.Status == "waiting_for_user"):
 		diag.State = "waiting_for_user"
@@ -376,7 +455,6 @@ func (s *Service) inspectTargetSessionState(ctx context.Context, targetSID strin
 		}
 	}
 
-	// 5. Aggregate latest activity timestamp across session, nodes, runs, and inbox items.
 	lastActivity := s.querySessionLastActivityAt(ctx, trimmedSID)
 	if lastActivity != "" {
 		diag.LastActivityAt = &lastActivity
@@ -384,10 +462,6 @@ func (s *Service) inspectTargetSessionState(ctx context.Context, targetSID strin
 	return diag
 }
 
-// lookupTerminalRunStatus checks whether runID has already entered a terminal
-// run status (completed, failed, cancelled, interrupted). Used by Ask timeout
-// diagnostics to tell callers when the woken peer run finished without calling
-// `ello mail reply`.
 func (s *Service) lookupTerminalRunStatus(ctx context.Context, runID string) (string, bool) {
 	if s == nil || s.db == nil || strings.TrimSpace(runID) == "" {
 		return "", false
@@ -476,9 +550,11 @@ func (s *Service) querySessionLastActivityAt(ctx context.Context, sessionID stri
 }
 
 func verifyReplyScope(original *model.BotMessage, fromBotID, fromSessionID string, expectedSwarmID *string) error {
-	if expectedSwarmID != nil && strings.TrimSpace(*expectedSwarmID) != "" && original.SwarmID != strings.TrimSpace(*expectedSwarmID) {
+	if expectedSwarmID != nil && strings.TrimSpace(*expectedSwarmID) != "" &&
+		original.SwarmID != nil && strings.TrimSpace(*original.SwarmID) != "" &&
+		strings.TrimSpace(*original.SwarmID) != strings.TrimSpace(*expectedSwarmID) {
 		return errno.SwarmScopeForbidden.WithMessage(
-			fmt.Sprintf("Message %q belongs to swarm %q, not %q.", original.ID, original.SwarmID, *expectedSwarmID),
+			fmt.Sprintf("Message %q belongs to scope %q, not %q.", original.ID, *original.SwarmID, *expectedSwarmID),
 		)
 	}
 	if original.ToBotID != fromBotID {
@@ -486,7 +562,8 @@ func verifyReplyScope(original *model.BotMessage, fromBotID, fromSessionID strin
 			fmt.Sprintf("Bot %q is not the recipient of message %q.", fromBotID, original.ID),
 		)
 	}
-	if original.ToSessionID != nil && *original.ToSessionID != fromSessionID {
+	if original.ToSessionID != nil && strings.TrimSpace(*original.ToSessionID) != "" &&
+		strings.TrimSpace(fromSessionID) != "" && *original.ToSessionID != fromSessionID {
 		return errno.SwarmScopeForbidden.WithMessage(
 			fmt.Sprintf("Session %q is not the recipient session of message %q.", fromSessionID, original.ID),
 		)
@@ -518,44 +595,4 @@ func mergeBodyPayload(raw json.RawMessage, textKey, textVal string, requireNonEm
 		return nil, err
 	}
 	return json.RawMessage(encoded), nil
-}
-
-func computeMailDedupeKey(fromSID, toSID, kind, fromRunID string, dispatchID, threadID *string, payload json.RawMessage) string {
-	disp := ""
-	if dispatchID != nil {
-		disp = *dispatchID
-	}
-	th := ""
-	if threadID != nil {
-		th = *threadID
-	}
-	canonical := canonicalizeFlatJSON(payload)
-	raw := strings.Join([]string{fromSID, toSID, kind, fromRunID, disp, th, canonical}, "|")
-	sum := sha256.Sum256([]byte(raw))
-	return hex.EncodeToString(sum[:])[:32]
-}
-
-func canonicalizeFlatJSON(raw json.RawMessage) string {
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &fields); err != nil {
-		return string(bytes.TrimSpace(raw))
-	}
-	keys := make([]string, 0, len(fields))
-	for k := range fields {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	var b strings.Builder
-	b.WriteByte('{')
-	for i, k := range keys {
-		if i > 0 {
-			b.WriteByte(',')
-		}
-		kb, _ := ports.MarshalJSONNoEscape(k)
-		b.Write(kb)
-		b.WriteByte(':')
-		b.Write(bytes.TrimSpace(fields[k]))
-	}
-	b.WriteByte('}')
-	return b.String()
 }

@@ -2,6 +2,7 @@ package agentbridge
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"mime"
 	"net/http"
@@ -413,6 +414,115 @@ func (h *Handler) InternalGetWorkItemAttachment(ctx context.Context, c *app.Requ
 		return
 	}
 	writeInternalAttachmentStream(c, attID, res)
+}
+
+func toInternalArtifactView(v workitem.ArtifactView) *bridgemodel.InternalWorkItemArtifactView {
+	return &bridgemodel.InternalWorkItemArtifactView{
+		ItemId:      v.ItemID,
+		RelPath:     v.Path,
+		Filename:    v.Filename,
+		Uri:         v.URI,
+		ContentType: v.ContentType,
+		SizeBytes:   v.SizeBytes,
+		Sha256:      v.SHA256,
+		CreatedAt:   v.UpdatedAt,
+		Source:      v.Source,
+	}
+}
+
+// InternalListWorkItemArtifacts handles GET /internal/v1/items/:item_id/artifacts.
+func (h *Handler) InternalListWorkItemArtifacts(ctx context.Context, c *app.RequestContext) {
+	scope, ok := requireCallerScope(ctx, c)
+	if !ok {
+		return
+	}
+	if h == nil || h.items == nil {
+		WriteInternalError(c, http.StatusServiceUnavailable, "WORK_ITEMS_UNAVAILABLE", "WorkItemService is not configured on internal bridge.", true, nil)
+		return
+	}
+	var req bridgemodel.InternalListWorkItemArtifactsRequest
+	if err := pack.Bind(c, &req); err != nil {
+		WriteDomainError(c, err)
+		return
+	}
+	resp, err := h.items.InternalListArtifacts(ctx, *scope, req.GetItemId())
+	if err != nil {
+		WriteDomainError(c, err)
+		return
+	}
+	items := make([]*bridgemodel.InternalWorkItemArtifactView, 0, len(resp.Artifacts))
+	for _, a := range resp.Artifacts {
+		items = append(items, toInternalArtifactView(a))
+	}
+	pack.OK(c, &bridgemodel.InternalWorkItemArtifactListResponse{
+		Ok:           true,
+		ItemId:       resp.ItemID,
+		ArtifactsDir: resp.ArtifactsDir,
+		Items:        items,
+	})
+}
+
+// InternalRegisterWorkItemArtifact handles POST /internal/v1/items/:item_id/artifacts.
+func (h *Handler) InternalRegisterWorkItemArtifact(ctx context.Context, c *app.RequestContext) {
+	scope, ok := requireCallerScope(ctx, c)
+	if !ok {
+		return
+	}
+	if h == nil || h.items == nil {
+		WriteInternalError(c, http.StatusServiceUnavailable, "WORK_ITEMS_UNAVAILABLE", "WorkItemService is not configured on internal bridge.", true, nil)
+		return
+	}
+	var req bridgemodel.InternalRegisterWorkItemArtifactRequest
+	if err := pack.Bind(c, &req); err != nil {
+		WriteDomainError(c, err)
+		return
+	}
+	var data []byte
+	if rawB64 := strings.TrimSpace(req.GetDataBase64()); rawB64 != "" {
+		if idx := strings.Index(rawB64, ";base64,"); idx >= 0 && strings.HasPrefix(rawB64, "data:") {
+			rawB64 = rawB64[idx+len(";base64,"):]
+		}
+		decoded, err := base64.StdEncoding.DecodeString(rawB64)
+		if err != nil {
+			WriteDomainError(c, errno.ValidationError.WithMessage("data_base64 is not valid base64."))
+			return
+		}
+		data = decoded
+	}
+	view, err := h.items.InternalRegisterArtifact(ctx, *scope, req.GetItemId(), workitem.RegisterArtifactInput{
+		Path:          req.GetRelPath(),
+		ContentType:   req.GetContentType(),
+		ProducerBotID: &scope.BotID,
+		Data:          data,
+	})
+	if err != nil {
+		WriteDomainError(c, err)
+		return
+	}
+	pack.Created(c, toInternalArtifactView(*view))
+}
+
+// InternalGetWorkItemArtifactMetadata handles GET /internal/v1/items/:item_id/artifacts/metadata.
+func (h *Handler) InternalGetWorkItemArtifactMetadata(ctx context.Context, c *app.RequestContext) {
+	scope, ok := requireCallerScope(ctx, c)
+	if !ok {
+		return
+	}
+	if h == nil || h.items == nil {
+		WriteInternalError(c, http.StatusServiceUnavailable, "WORK_ITEMS_UNAVAILABLE", "WorkItemService is not configured on internal bridge.", true, nil)
+		return
+	}
+	var req bridgemodel.InternalGetWorkItemArtifactMetadataRequest
+	if err := pack.Bind(c, &req); err != nil {
+		WriteDomainError(c, err)
+		return
+	}
+	view, err := h.items.InternalGetArtifactMetadata(ctx, *scope, req.GetItemId(), req.GetPath())
+	if err != nil {
+		WriteDomainError(c, err)
+		return
+	}
+	pack.OK(c, toInternalArtifactView(*view))
 }
 
 func writeInternalAttachmentStream(c *app.RequestContext, filename string, res *workitem.AttachmentRangeResult) {

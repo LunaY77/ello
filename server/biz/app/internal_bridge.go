@@ -23,7 +23,6 @@ import (
 	"github.com/LunaY77/ello/server/biz/pack"
 	agentbridgerouter "github.com/LunaY77/ello/server/biz/router/agentbridge"
 	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
-	"github.com/LunaY77/ello/server/biz/service/orchestrate/routing"
 	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
 	"github.com/LunaY77/ello/server/pkg/netguard"
 )
@@ -127,12 +126,7 @@ func populateRunSwarmAndDispatchScope(ctx context.Context, pair *dal.DBPair, sco
 			First(); err == nil && taskRow != nil && strings.TrimSpace(taskRow.SwarmID) != "" {
 			swID := strings.TrimSpace(taskRow.SwarmID)
 			scope.SwarmID = &swID
-			return
 		}
-	}
-	if swID, err := routing.FindSwarmIDForSession(ctx, pair, scope.SessionID); err == nil && strings.TrimSpace(swID) != "" {
-		cleaned := strings.TrimSpace(swID)
-		scope.SwarmID = &cleaned
 	}
 }
 

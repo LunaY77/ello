@@ -1,18 +1,7 @@
 package swarm
 
-// In-process synchronous Swarm task waiter registry and inline coordinator
-// wake consumption.
-//
-// Invariants:
-//   - Zero lost wakes at timeout/cancel boundaries: `unregisterAndDrain` holds
-//     `r.mu` across removing the waiter and draining `w.ch`.
-//   - Inline wake consumption: whether a coordinator is woken live via
-//     `wakeTaskWaiters` OR exits directly via fast pre-check / double-check /
-//     timeout fallback (`consumeCoordinatorWakeIfApplicable`), the task's
-//     coordinator notification `bot_message` for `(to_session_id,
-//     active_dispatch_id)` is marked `consumed` and any bound `rq_...`
-//     `run_queue_item` with no other unread linked messages is cancelled so no
-//     redundant cold wake run is triggered.
+// In-process synchronous delegation waiter registry, inline coordinator wake
+// consumption, and O(1) batch task hydration.
 
 import (
 	"context"
@@ -26,13 +15,12 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/dal/query"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/ports"
+	"github.com/LunaY77/ello/server/biz/service/orchestrate/routing"
 	"github.com/LunaY77/ello/server/pkg/constants"
 )
 
 type swarmTaskWakeEvent struct {
 	status          TaskStatus
-	receiptID       string
-	reviewCommand   string
 	inlineMessageID string
 }
 
@@ -97,9 +85,6 @@ func (r *swarmTaskWaiterRegistry) register(w *swarmTaskWaiter) bool {
 	return true
 }
 
-// unregisterAndDrain removes w from the registry and drains any event that
-// raced into w.ch while acquiring r.mu, guaranteeing zero lost wakes at
-// timeout/cancel boundaries.
 func (r *swarmTaskWaiterRegistry) unregisterAndDrain(w *swarmTaskWaiter) (swarmTaskWakeEvent, bool) {
 	r.mu.Lock()
 	list := r.waiters[w.taskID]
@@ -124,14 +109,7 @@ func (r *swarmTaskWaiterRegistry) unregisterAndDrain(w *swarmTaskWaiter) (swarmT
 	}
 }
 
-// wake notifies every registered waiter on taskID whose until condition is
-// satisfied (or early-exited by a terminal state) and reports whether a live
-// coordinator waiter on coordinatorSessionID consumed the notification inline.
-func (r *swarmTaskWaiterRegistry) wake(
-	taskID string,
-	coordinatorSessionID string,
-	ev swarmTaskWakeEvent,
-) (coordinatorWokenInline bool, wokenRunID string) {
+func (r *swarmTaskWaiterRegistry) wake(taskID, coordinatorSessionID string, ev swarmTaskWakeEvent) (bool, string) {
 	if r == nil || strings.TrimSpace(taskID) == "" {
 		return false, ""
 	}
@@ -144,6 +122,10 @@ func (r *swarmTaskWaiterRegistry) wake(
 	if len(list) == 0 {
 		return false, ""
 	}
+	var (
+		coordinatorWokenInline bool
+		wokenRunID             string
+	)
 	kept := make([]*swarmTaskWaiter, 0, len(list))
 	for _, w := range list {
 		done, _ := evaluateWaitCondition(ev.status, w.until)
@@ -167,7 +149,6 @@ func (r *swarmTaskWaiterRegistry) wake(
 				}
 			}
 		default:
-			// Already woken.
 		}
 	}
 	if len(kept) == 0 {
@@ -178,14 +159,14 @@ func (r *swarmTaskWaiterRegistry) wake(
 	return coordinatorWokenInline, wokenRunID
 }
 
-// Close cancels all active synchronous Swarm task waiters during server shutdown.
+// Close cancels all active synchronous task waiters during server shutdown.
 func (s *Service) Close() {
 	if s != nil && s.taskWaiters != nil {
 		s.taskWaiters.close()
 	}
 }
 
-// PendingTaskWaiterCount returns the number of active synchronous `swarm wait` callers.
+// PendingTaskWaiterCount returns the number of active synchronous task waiters.
 func (s *Service) PendingTaskWaiterCount() int {
 	if s == nil || s.taskWaiters == nil {
 		return 0
@@ -193,38 +174,20 @@ func (s *Service) PendingTaskWaiterCount() int {
 	return s.taskWaiters.count()
 }
 
-func (s *Service) wakeTaskWaiters(
-	task *model.SwarmTask,
-	status TaskStatus,
-	receiptID string,
-	reviewCommand string,
-	inlineMessageID string,
-) (bool, string) {
+func (s *Service) wakeTaskWaiters(task *model.SwarmTask, status TaskStatus, inlineMessageID string) (bool, string) {
 	if s == nil || s.taskWaiters == nil || task == nil {
 		return false, ""
 	}
 	return s.taskWaiters.wake(task.ID, strings.TrimSpace(task.CoordinatorSessionID), swarmTaskWakeEvent{
 		status:          status,
-		receiptID:       receiptID,
-		reviewCommand:   reviewCommand,
 		inlineMessageID: inlineMessageID,
 	})
 }
 
-// consumeCoordinatorWakeIfApplicable handles direct-exit `ello swarm wait`
-// paths (pre-registration fast check, post-registration double-check, or
-// timeout fallback) when the worker finished BEFORE the coordinator entered
-// Wait. Scoped strictly to (to_session_id = callerSessionID, dispatch_id =
-// row.ActiveDispatchID, status IN ('pending','delivered')), it atomically
-// marks the coordinator notification consumed and cancels its bound
-// `run_queue_item` (when no other unread messages share that queue item) to
-// eliminate redundant cold wakeups.
 func (s *Service) consumeCoordinatorWakeIfApplicable(
 	ctx context.Context,
 	row *model.SwarmTask,
-	callerSessionID string,
-	callerRunID string,
-	alreadyConsumedMsgID string,
+	callerSessionID, callerRunID, alreadyConsumedMsgID string,
 ) string {
 	if strings.TrimSpace(alreadyConsumedMsgID) != "" {
 		return strings.TrimSpace(alreadyConsumedMsgID)
@@ -238,21 +201,15 @@ func (s *Service) consumeCoordinatorWakeIfApplicable(
 	if coordSID == "" || cleanCaller == "" || cleanCaller != coordSID || dispID == "" {
 		return ""
 	}
-
 	compCtx := context.WithoutCancel(ctx)
 	bm := s.db.ReaderQuery.BotMessage
 	msg, err := bm.WithContext(compCtx).
-		Where(
-			bm.ToSessionID.Eq(coordSID),
-			bm.DispatchID.Eq(dispID),
-			bm.Status.In("pending", "delivered"),
-		).
+		Where(bm.ToSessionID.Eq(coordSID), bm.DispatchID.Eq(dispID), bm.Status.In("pending", "delivered")).
 		Order(bm.CreatedAt.Desc(), bm.ID.Desc()).
 		First()
 	if err != nil || msg == nil {
 		return ""
 	}
-
 	now := s.db.NowISO()
 	deliveredAt := now
 	if msg.DeliveredAt != nil && strings.TrimSpace(*msg.DeliveredAt) != "" {
@@ -268,60 +225,38 @@ func (s *Service) consumeCoordinatorWakeIfApplicable(
 	)
 	if wErr := s.db.WriteTx(compCtx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
 		if delRow, dErr := tx.MailboxDelivery.WithContext(compCtx).
-			Where(
-				tx.MailboxDelivery.SessionID.Eq(coordSID),
-				tx.MailboxDelivery.MessageID.Eq(msg.ID),
-			).
+			Where(tx.MailboxDelivery.SessionID.Eq(coordSID), tx.MailboxDelivery.MessageID.Eq(msg.ID)).
 			First(); dErr == nil && delRow != nil {
 			if qid := strings.TrimSpace(delRow.OperationID); strings.HasPrefix(qid, constants.PrefixRunQueue) {
 				boundQueueItemID = qid
 			}
 			_, _ = tx.MailboxDelivery.WithContext(compCtx).
-				Where(
-					tx.MailboxDelivery.SessionID.Eq(coordSID),
-					tx.MailboxDelivery.MessageID.Eq(msg.ID),
-				).
-				UpdateSimple(
-					tx.MailboxDelivery.OperationID.Value(opID),
-					tx.MailboxDelivery.DeliveredAt.Value(deliveredAt),
-				)
+				Where(tx.MailboxDelivery.SessionID.Eq(coordSID), tx.MailboxDelivery.MessageID.Eq(msg.ID)).
+				UpdateSimple(tx.MailboxDelivery.OperationID.Value(opID), tx.MailboxDelivery.DeliveredAt.Value(deliveredAt))
 		} else if errors.Is(dErr, gorm.ErrRecordNotFound) {
 			_ = tx.MailboxDelivery.WithContext(compCtx).Create(&model.MailboxDelivery{
-				SessionID:   coordSID,
-				MessageID:   msg.ID,
-				OperationID: opID,
-				DeliveredAt: deliveredAt,
+				SessionID: coordSID, MessageID: msg.ID, OperationID: opID, DeliveredAt: deliveredAt,
 			})
 		}
-
 		res, uErr := tx.BotMessage.WithContext(compCtx).
-			Where(
-				tx.BotMessage.ID.Eq(msg.ID),
-				tx.BotMessage.Status.In("pending", "delivered"),
-			).
+			Where(tx.BotMessage.ID.Eq(msg.ID), tx.BotMessage.Status.In("pending", "delivered")).
 			UpdateSimple(
 				tx.BotMessage.Status.Value("consumed"),
 				tx.BotMessage.DeliveredAt.Value(deliveredAt),
 				tx.BotMessage.ConsumedAt.Value(now),
 			)
-		if uErr != nil {
+		if uErr != nil || res.RowsAffected == 0 {
 			return nil, uErr
-		}
-		if res.RowsAffected == 0 {
-			return nil, nil
 		}
 		consumed = true
 		return []dal.OutboxEvent{{
-			Entity:   "bot_message",
-			Action:   dal.ChangeActionStateChanged,
-			EntityID: msg.ID,
-			Scope:    map[string]string{"swarm_id": row.SwarmID, "bot_id": msg.ToBotID, "session_id": coordSID},
-			Patch:    botMessageOutboxPatch{Kind: msg.Kind, Status: "consumed"},
+			Entity: "bot_message", Action: dal.ChangeActionStateChanged, EntityID: msg.ID,
+			Scope: routing.BotMessageOutboxScope(msg, coordSID),
+			Patch: botMessageOutboxPatch{Kind: msg.Kind, Status: "consumed"},
 		}}, nil
 	}); wErr != nil || !consumed {
 		return ""
 	}
-
 	if boundQueueItemID != "" {
 		if qCanceller, ok := s.scheduler.(ports.QueueCancelPort); ok {
 			var remaining int64
@@ -336,4 +271,282 @@ func (s *Service) consumeCoordinatorWakeIfApplicable(
 		}
 	}
 	return msg.ID
+}
+
+func (s *Service) hydrateSingleTask(ctx context.Context, row *model.SwarmTask) (TaskView, error) {
+	views, err := s.hydrateTasks(ctx, []*model.SwarmTask{row})
+	if err != nil {
+		return TaskView{}, err
+	}
+	return views[0], nil
+}
+
+func (s *Service) hydrateTasks(ctx context.Context, rows []*model.SwarmTask) ([]TaskView, error) {
+	if len(rows) == 0 {
+		return []TaskView{}, nil
+	}
+	maps := taskHydrationMaps{
+		sessionBotIDs:         make(map[string]string),
+		botNames:              make(map[string]string),
+		worktreeBranches:      make(map[string]string),
+		dispatchProgressNotes: make(map[string]string),
+		dispatchRunStatus:     make(map[string]string),
+		queuedDispatchIDs:     make(map[string]bool),
+		activeRunStatus:       make(map[string]string),
+		queuedSessionIDs:      make(map[string]bool),
+		pendingApprovalCounts: make(map[string]int),
+		pendingApprovals:      make(map[string][]PendingApprovalSummary),
+		sessionLastActivity:   make(map[string]string),
+		coordinatorWakes:      make(map[string]*CoordinatorWakeView),
+	}
+	missingOriginSIDs := make([]string, 0)
+	botIDSet := make(map[string]struct{})
+	wtIDSet := make(map[string]struct{})
+	activeDispIDSet := make(map[string]struct{})
+	assignedSIDSet := make(map[string]struct{})
+	for _, r := range rows {
+		if r.OriginBotID == nil {
+			missingOriginSIDs = append(missingOriginSIDs, r.CoordinatorSessionID)
+		} else {
+			botIDSet[*r.OriginBotID] = struct{}{}
+		}
+		if r.AssignedBotID != nil {
+			botIDSet[*r.AssignedBotID] = struct{}{}
+		}
+		if r.WorktreeID != nil {
+			wtIDSet[*r.WorktreeID] = struct{}{}
+		}
+		if r.ActiveDispatchID != nil && strings.TrimSpace(*r.ActiveDispatchID) != "" {
+			activeDispIDSet[strings.TrimSpace(*r.ActiveDispatchID)] = struct{}{}
+		}
+		if r.AssignedSessionID != nil && strings.TrimSpace(*r.AssignedSessionID) != "" {
+			assignedSIDSet[strings.TrimSpace(*r.AssignedSessionID)] = struct{}{}
+		}
+	}
+	if len(missingOriginSIDs) > 0 {
+		if sessRows, err := s.db.ReaderQuery.Session.WithContext(ctx).
+			Select(s.db.ReaderQuery.Session.ID, s.db.ReaderQuery.Session.BotID).
+			Where(s.db.ReaderQuery.Session.ID.In(missingOriginSIDs...)).Find(); err == nil {
+			for _, sr := range sessRows {
+				maps.sessionBotIDs[sr.ID] = sr.BotID
+				botIDSet[sr.BotID] = struct{}{}
+			}
+		}
+	}
+	if len(botIDSet) > 0 {
+		if botRows, err := s.db.ReaderQuery.Bot.WithContext(ctx).
+			Select(s.db.ReaderQuery.Bot.ID, s.db.ReaderQuery.Bot.Name).
+			Where(s.db.ReaderQuery.Bot.ID.In(mapKeys(botIDSet)...)).Find(); err == nil {
+			for _, br := range botRows {
+				maps.botNames[br.ID] = br.Name
+			}
+		}
+	}
+	if len(wtIDSet) > 0 {
+		if wtRows, err := s.db.ReaderQuery.Worktree.WithContext(ctx).
+			Select(s.db.ReaderQuery.Worktree.ID, s.db.ReaderQuery.Worktree.Branch).
+			Where(s.db.ReaderQuery.Worktree.ID.In(mapKeys(wtIDSet)...)).Find(); err == nil {
+			for _, wr := range wtRows {
+				maps.worktreeBranches[wr.ID] = wr.Branch
+			}
+		}
+	}
+	if len(activeDispIDSet) > 0 {
+		if dispRows, err := s.db.ReaderQuery.SwarmDispatch.WithContext(ctx).
+			Select(s.db.ReaderQuery.SwarmDispatch.ID, s.db.ReaderQuery.SwarmDispatch.ProgressNote).
+			Where(s.db.ReaderQuery.SwarmDispatch.ID.In(mapKeys(activeDispIDSet)...)).Find(); err == nil {
+			for _, dr := range dispRows {
+				if dr.ProgressNote != nil && strings.TrimSpace(*dr.ProgressNote) != "" {
+					maps.dispatchProgressNotes[dr.ID] = strings.TrimSpace(*dr.ProgressNote)
+				}
+			}
+		}
+	}
+	if len(assignedSIDSet) > 0 || len(activeDispIDSet) > 0 {
+		if err := s.hydrateAssignedSessionDiagnostics(ctx, mapKeys(assignedSIDSet), mapKeys(activeDispIDSet), &maps); err != nil {
+			return nil, err
+		}
+	}
+	if err := s.hydrateCoordinatorWakes(ctx, rows, &maps); err != nil {
+		return nil, err
+	}
+	views := make([]TaskView, len(rows))
+	for i, row := range rows {
+		originID, originName, assignedName, wtBranch := maps.resolve(row)
+		var dispProgress *string
+		if row.ActiveDispatchID != nil {
+			if note, ok := maps.dispatchProgressNotes[*row.ActiveDispatchID]; ok {
+				n := note
+				dispProgress = &n
+			}
+		}
+		coordWake := maps.coordinatorWakes[row.ID]
+		if coordWake == nil {
+			coordWake = &CoordinatorWakeView{State: "none"}
+		}
+		views[i] = rowToSwarmTaskView(row, s.redactor, originID, originName, assignedName, wtBranch, dispProgress, maps.resolveRuntime(row), coordWake)
+	}
+	return views, nil
+}
+
+func (s *Service) hydrateAssignedSessionDiagnostics(ctx context.Context, sessionIDs, activeDispatchIDs []string, maps *taskHydrationMaps) error {
+	recordActivity := func(sid, ts string) {
+		if t := strings.TrimSpace(ts); t != "" && t > maps.sessionLastActivity[sid] {
+			maps.sessionLastActivity[sid] = t
+		}
+	}
+	activeStatuses := []string{"waiting_for_user", "running", "waiting_for_peer", "queued"}
+	if len(sessionIDs) > 0 {
+		var activeRuns []*model.Run
+		if err := s.db.ReaderDB.WithContext(ctx).Model(&model.Run{}).
+			Select("session_id, dispatch_id, status").
+			Where("session_id IN ? AND status IN ?", sessionIDs, activeStatuses).
+			Find(&activeRuns).Error; err != nil {
+			return err
+		}
+		for _, r := range activeRuns {
+			if ports.ActiveRunStatusPriority(r.Status) > ports.ActiveRunStatusPriority(maps.activeRunStatus[r.SessionID]) {
+				maps.activeRunStatus[r.SessionID] = r.Status
+			}
+			if r.DispatchID != nil && strings.TrimSpace(*r.DispatchID) != "" {
+				did := strings.TrimSpace(*r.DispatchID)
+				if ports.ActiveRunStatusPriority(r.Status) > ports.ActiveRunStatusPriority(maps.dispatchRunStatus[did]) {
+					maps.dispatchRunStatus[did] = r.Status
+				}
+			}
+		}
+		var qRows []*model.RunQueueItem
+		if err := s.db.ReaderDB.WithContext(ctx).Model(&model.RunQueueItem{}).
+			Select("session_id, dispatch_id").
+			Where("session_id IN ? AND status IN ?", sessionIDs, []string{"queued", "steering"}).
+			Find(&qRows).Error; err != nil {
+			return err
+		}
+		for _, qr := range qRows {
+			maps.queuedSessionIDs[qr.SessionID] = true
+			if qr.DispatchID != nil && strings.TrimSpace(*qr.DispatchID) != "" {
+				maps.queuedDispatchIDs[strings.TrimSpace(*qr.DispatchID)] = true
+			}
+		}
+		var pendingInboxes []*model.InboxItem
+		if err := s.db.ReaderDB.WithContext(ctx).Model(&model.InboxItem{}).
+			Select("id, session_id, kind, title, summary, created_at").
+			Where("session_id IN ? AND state = ? AND kind IN ?", sessionIDs, "pending", ports.BlockingApprovalInboxKinds()).
+			Order("created_at ASC, id ASC").Find(&pendingInboxes).Error; err != nil {
+			return err
+		}
+		for _, item := range pendingInboxes {
+			if item.SessionID == nil || *item.SessionID == "" {
+				continue
+			}
+			sid := *item.SessionID
+			maps.pendingApprovalCounts[sid]++
+			if len(maps.pendingApprovals[sid]) < ports.MaxPendingApprovalSummaries {
+				title := item.Title
+				if s.redactor != nil {
+					title = s.redactor.RedactText(title)
+				}
+				maps.pendingApprovals[sid] = append(maps.pendingApprovals[sid], PendingApprovalSummary{
+					ID: item.ID, Kind: item.Kind, Title: title,
+					Summary:   ports.SanitizePendingApprovalSummary(item.Summary, s.redactor),
+					CreatedAt: item.CreatedAt,
+				})
+			}
+			recordActivity(sid, item.CreatedAt)
+		}
+		var sessUpdated []struct {
+			ID        string `gorm:"column:id"`
+			UpdatedAt string `gorm:"column:updated_at"`
+		}
+		if err := s.db.ReaderDB.WithContext(ctx).Table("sessions").Select("id, updated_at").
+			Where("id IN ?", sessionIDs).Find(&sessUpdated).Error; err == nil {
+			for _, r := range sessUpdated {
+				recordActivity(r.ID, r.UpdatedAt)
+			}
+		}
+		var nodeMaxes []struct {
+			SessionID string `gorm:"column:session_id"`
+			MaxTS     string `gorm:"column:max_ts"`
+		}
+		if err := s.db.ReaderDB.WithContext(ctx).Table("session_nodes").
+			Select("session_id, MAX(created_at) AS max_ts").
+			Where("session_id IN ?", sessionIDs).
+			Group("session_id").Find(&nodeMaxes).Error; err == nil {
+			for _, r := range nodeMaxes {
+				recordActivity(r.SessionID, r.MaxTS)
+			}
+		}
+	}
+	if len(activeDispatchIDs) > 0 {
+		var dispRuns []*model.Run
+		if err := s.db.ReaderDB.WithContext(ctx).Model(&model.Run{}).
+			Select("dispatch_id, status").
+			Where("dispatch_id IN ? AND status IN ?", activeDispatchIDs, activeStatuses).
+			Find(&dispRuns).Error; err == nil {
+			for _, r := range dispRuns {
+				if r.DispatchID != nil && strings.TrimSpace(*r.DispatchID) != "" {
+					did := strings.TrimSpace(*r.DispatchID)
+					if ports.ActiveRunStatusPriority(r.Status) > ports.ActiveRunStatusPriority(maps.dispatchRunStatus[did]) {
+						maps.dispatchRunStatus[did] = r.Status
+					}
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Service) hydrateCoordinatorWakes(ctx context.Context, rows []*model.SwarmTask, maps *taskHydrationMaps) error {
+	coordSIDSet := make(map[string]struct{}, len(rows))
+	dispIDSet := make(map[string]struct{}, len(rows))
+	for _, r := range rows {
+		if r == nil || strings.TrimSpace(r.CoordinatorSessionID) == "" || r.ActiveDispatchID == nil || strings.TrimSpace(*r.ActiveDispatchID) == "" {
+			continue
+		}
+		coordSIDSet[strings.TrimSpace(r.CoordinatorSessionID)] = struct{}{}
+		dispIDSet[strings.TrimSpace(*r.ActiveDispatchID)] = struct{}{}
+	}
+	if len(coordSIDSet) == 0 || len(dispIDSet) == 0 {
+		return nil
+	}
+	var msgs []*model.BotMessage
+	if err := s.db.ReaderDB.WithContext(ctx).Model(&model.BotMessage{}).
+		Select("id, to_session_id, dispatch_id, status, queued_at, delivered_at, created_at").
+		Where("to_session_id IN ? AND dispatch_id IN ?", mapKeys(coordSIDSet), mapKeys(dispIDSet)).
+		Order("created_at DESC, id DESC").Find(&msgs).Error; err != nil {
+		return err
+	}
+	type wakePairKey struct{ coordSID, dispID string }
+	latest := make(map[wakePairKey]*model.BotMessage, len(msgs))
+	for _, m := range msgs {
+		if m == nil || m.ToSessionID == nil || m.DispatchID == nil {
+			continue
+		}
+		k := wakePairKey{strings.TrimSpace(*m.ToSessionID), strings.TrimSpace(*m.DispatchID)}
+		if _, exists := latest[k]; !exists {
+			latest[k] = m
+		}
+	}
+	for _, r := range rows {
+		if r == nil || strings.TrimSpace(r.CoordinatorSessionID) == "" || r.ActiveDispatchID == nil {
+			continue
+		}
+		k := wakePairKey{strings.TrimSpace(r.CoordinatorSessionID), strings.TrimSpace(*r.ActiveDispatchID)}
+		msg, ok := latest[k]
+		if !ok || msg == nil {
+			continue
+		}
+		state := "pending"
+		switch {
+		case msg.Status == "consumed" || msg.DeliveredAt != nil:
+			state = "delivered"
+		case msg.QueuedAt != nil && strings.TrimSpace(*msg.QueuedAt) != "":
+			state = "queued"
+		}
+		idCopy := msg.ID
+		maps.coordinatorWakes[r.ID] = &CoordinatorWakeView{
+			MessageID: &idCopy, State: state, QueuedAt: msg.QueuedAt, DeliveredAt: msg.DeliveredAt,
+		}
+	}
+	return nil
 }

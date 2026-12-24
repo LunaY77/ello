@@ -159,6 +159,11 @@ func (e *Engine) TickDue(ctx context.Context) ([]TriggerWorkflowResponse, error)
 	if _, sErr := e.onceWaits.SweepExpired(ctx, now); sErr != nil {
 		e.logger.Warn("workflow: once_wait expiry sweep failed", "err", sErr)
 	}
+	if sw := e.getEventWaitSweeper(); sw != nil {
+		if _, sErr := sw.SweepDueTimeouts(ctx, now); sErr != nil {
+			e.logger.Warn("workflow: event_waits timeout sweep failed", "err", sErr)
+		}
+	}
 
 	enabledRows, err := e.db.ReaderQuery.Workflow.WithContext(ctx).
 		Where(e.db.ReaderQuery.Workflow.Enabled.Eq(1)).

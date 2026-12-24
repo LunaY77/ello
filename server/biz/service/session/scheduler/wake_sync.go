@@ -270,7 +270,10 @@ func (s *RunScheduler) markLinkedBotMessagesConsumed(
 				); uErr != nil {
 				return nil, uErr
 			}
-			scope := map[string]string{"swarm_id": m.SwarmID, "bot_id": m.ToBotID}
+			scope := map[string]string{"bot_id": m.ToBotID}
+			if m.SwarmID != nil && *m.SwarmID != "" {
+				scope["swarm_id"] = *m.SwarmID
+			}
 			if m.ToSessionID != nil {
 				scope["session_id"] = *m.ToSessionID
 			}
@@ -343,7 +346,10 @@ func releaseCancelledQueueMailboxClaimsInTx(
 			UpdateSimple(tx.BotMessage.QueuedAt.Null()); err != nil {
 			return nil, err
 		}
-		scope := map[string]string{"swarm_id": m.SwarmID, "bot_id": m.ToBotID}
+		scope := map[string]string{"bot_id": m.ToBotID}
+		if m.SwarmID != nil && *m.SwarmID != "" {
+			scope["swarm_id"] = *m.SwarmID
+		}
 		if m.ToSessionID != nil {
 			scope["session_id"] = *m.ToSessionID
 		}

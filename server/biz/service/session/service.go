@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -21,6 +22,7 @@ import (
 	daljournal "github.com/LunaY77/ello/server/biz/dal/journal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/dal/query"
+	"github.com/LunaY77/ello/server/biz/service/bot/memory"
 	sessionjournal "github.com/LunaY77/ello/server/biz/service/session/journal"
 	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
@@ -1168,17 +1170,82 @@ func (s *Service) commitCompactionTx(
 
 func (s *Service) resolveSessionWorkspaceRoots(ctx context.Context, sessRow *model.Session) []string {
 	var roots []string
+	appendRoot := func(dir string) {
+		trimmed := strings.TrimSpace(dir)
+		if trimmed == "" {
+			return
+		}
+		cleaned := filepath.Clean(trimmed)
+		for _, existing := range roots {
+			if existing == cleaned {
+				return
+			}
+		}
+		roots = append(roots, cleaned)
+	}
 	if sessRow.WorktreeID != nil && *sessRow.WorktreeID != "" {
 		if wt, err := s.db.ReaderQuery.Worktree.WithContext(ctx).Where(s.db.ReaderQuery.Worktree.ID.Eq(*sessRow.WorktreeID)).First(); err == nil && wt.Path != "" {
-			roots = append(roots, wt.Path)
+			appendRoot(wt.Path)
 		}
 	}
 	if sessRow.ProjectID != nil && *sessRow.ProjectID != "" {
 		if p, err := s.db.ReaderQuery.Project.WithContext(ctx).Where(s.db.ReaderQuery.Project.ID.Eq(*sessRow.ProjectID)).First(); err == nil && p.RootPath != "" {
-			roots = append(roots, p.RootPath)
+			appendRoot(p.RootPath)
+		}
+	}
+	elloHome := strings.TrimSpace(s.elloHome)
+	if elloHome == "" {
+		elloHome = strings.TrimSpace(os.Getenv("ELLO_HOME"))
+	}
+	if elloHome != "" {
+		if safeBotID, err := memory.ValidateSafeSegment(strings.TrimSpace(sessRow.BotID), "bot_id"); err == nil {
+			appendRoot(filepath.Join(elloHome, "bots", safeBotID, "workspace"))
+		}
+		for _, itemID := range s.collectLinkedWorkItemIDs(ctx, sessRow.ID) {
+			if safeItemID, err := memory.ValidateSafeSegment(itemID, "item_id"); err == nil {
+				appendRoot(filepath.Join(elloHome, "items", safeItemID, "artifacts"))
+			}
 		}
 	}
 	return roots
+}
+
+func (s *Service) collectLinkedWorkItemIDs(ctx context.Context, sessionID string) []string {
+	if strings.TrimSpace(sessionID) == "" || s.db == nil {
+		return nil
+	}
+	seen := make(map[string]struct{})
+	out := make([]string, 0)
+	add := func(id string) {
+		trimmed := strings.TrimSpace(id)
+		if trimmed == "" {
+			return
+		}
+		if _, dup := seen[trimmed]; dup {
+			return
+		}
+		seen[trimmed] = struct{}{}
+		out = append(out, trimmed)
+	}
+	wi := s.db.ReaderQuery.WorkItem
+	if rows, err := wi.WithContext(ctx).Select(wi.ID).Where(wi.SessionID.Eq(sessionID)).Find(); err == nil {
+		for _, r := range rows {
+			add(r.ID)
+		}
+	}
+	st := s.db.ReaderQuery.SwarmTask
+	if tasks, err := st.WithContext(ctx).
+		Select(st.WorkItemID).
+		Where(st.WorkItemID.IsNotNull()).
+		Where(st.WithContext(ctx).Where(st.AssignedSessionID.Eq(sessionID)).Or(st.CoordinatorSessionID.Eq(sessionID))).
+		Find(); err == nil {
+		for _, t := range tasks {
+			if t.WorkItemID != nil {
+				add(*t.WorkItemID)
+			}
+		}
+	}
+	return out
 }
 
 func applySessionListFilters(db *gorm.DB, req ListRequest) *gorm.DB {
@@ -1598,6 +1665,15 @@ func nullableBoolInt64Assign(col field.Int64, val *bool) field.AssignExpr {
 		return col.Null()
 	}
 	return col.Value(boolToInt64(*val))
+}
+
+// StartupRecoveryReport returns the latest server-startup recovery report
+// produced by the session scheduler.
+func (s *Service) StartupRecoveryReport() scheduler.StartupRecoveryReport {
+	if s == nil || s.scheduler == nil {
+		return scheduler.StartupRecoveryReport{}
+	}
+	return s.scheduler.LastRecoveryReport()
 }
 
 func boolToInt64(v bool) int64 {

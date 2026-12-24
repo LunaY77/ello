@@ -205,6 +205,8 @@ func (s *stubScheduler) ActiveRunID(sessionID string) string {
 	return s.activeRuns[sessionID]
 }
 
+func (s *stubScheduler) RunDoneChannel(_ string) <-chan struct{} { return nil }
+
 func (s *stubScheduler) ReleaseLLMSlot(_ context.Context, _, _, _, _ string) error { return nil }
 
 func (s *stubScheduler) ReacquireLLMSlot(_ context.Context, _, _ string, _ int) error { return nil }

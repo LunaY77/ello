@@ -118,28 +118,27 @@ func TestCLISwarmWaitAndMailInboxQueuedFlags(t *testing.T) {
 			_, _ = w.Write([]byte(`{
 				"ok": true,
 				"task_id": "stask_w1",
-				"status": "awaiting_verification",
+				"status": "completed",
 				"wait_status": "matched",
-				"until": "actionable",
+				"until": "terminal",
 				"matched_until": true,
 				"timed_out": false,
-				"active_receipt_id": "vrc_w1",
-				"review_command": "ello swarm review --task stask_w1 --receipt vrc_w1 --verdict approved|changes_requested --notes '...'",
 				"inline_consumed_message_id": "bmsg_w1",
-				"task": {"id":"stask_w1","status":"awaiting_verification","title":"Deliver feature"}
+				"task": {"id":"stask_w1","status":"completed","title":"Deliver feature"}
 			}`))
 		case "/internal/v1/swarm/status":
 			_, _ = w.Write([]byte(`{
 				"ok": true,
 				"swarm_id": "swm_w1",
-				"tasks": [{"id":"stask_w1","status":"awaiting_verification","title":"Deliver","coordinator_wake":{"message_id":"bmsg_w1","state":"queued","queued_at":"2026-12-21T00:00:00.000Z"}}],
+				"tasks": [{"id":"stask_w1","status":"completed","title":"Deliver","coordinator_wake":{"message_id":"bmsg_w1","state":"queued","queued_at":"2026-12-21T00:00:00.000Z"}}],
 				"dispatches": [],
-				"counts_by_status": {"awaiting_verification": 1}
+				"counts_by_status": {"completed": 1}
 			}`))
 		case "/internal/v1/mail/inbox":
 			_, _ = w.Write([]byte(`{
 				"ok": true,
-				"items": [{"id":"bmsg_q1","kind":"handoff","status":"pending","delivery_state":"queued","queued_at":"2026-12-21T00:00:00.000Z","queued_reason":"session_busy","queue_item_id":"rq_1","from_bot_id":"bot_w","swarm_id":"swm_w1","payload":{"body":"hello"}}]
+				"items": [{"id":"bmsg_q1","kind":"handoff","status":"pending","delivery_state":"queued","queued_at":"2026-12-21T00:00:00.000Z","queued_reason":"session_busy","queue_item_id":"rq_1","from_bot_id":"bot_w","payload":{"body":"hello"}}],
+				"mail_unread_count": 1
 			}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -150,12 +149,12 @@ func TestCLISwarmWaitAndMailInboxQueuedFlags(t *testing.T) {
 
 	// 1. swarm wait --text & --json
 	waitText, errOut, err := runCLI([]string{
-		"swarm", "wait", "--task", "stask_w1", "--until", "actionable", "--timeout", "30", "--text",
+		"swarm", "wait", "--task", "stask_w1", "--until", "terminal", "--timeout", "30", "--text",
 	}, nil)
 	if err != nil {
 		t.Fatalf("swarm wait --text failed: err=%v stderr=%q", err, errOut)
 	}
-	for _, want := range []string{"TASK_ID", "stask_w1", "awaiting_verification", "vrc_w1", "ello swarm review --task stask_w1"} {
+	for _, want := range []string{"TASK_ID", "stask_w1", "completed", "INLINE_CONSUMED_MESSAGE_ID", "bmsg_w1"} {
 		if !strings.Contains(waitText, want) {
 			t.Fatalf("swarm wait --text missing %q:\n%s", want, waitText)
 		}

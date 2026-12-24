@@ -222,8 +222,8 @@ func TestWorkflowCLIAllElevenSubcommands(t *testing.T) {
 	root := NewRootCmd(io.Discard, io.Discard)
 	topGroups := len(root.Commands())
 	leafCount := countExecutableLeafCommands(root)
-	if topGroups != 18 || leafCount != 89 {
-		t.Fatalf("expected 18 top-level command groups and 89 executable leaf subcommands, got groups=%d leaves=%d", topGroups, leafCount)
+	if topGroups != 20 || leafCount != 99 {
+		t.Fatalf("expected 20 top-level command groups and 99 executable leaf subcommands, got groups=%d leaves=%d", topGroups, leafCount)
 	}
 }
 

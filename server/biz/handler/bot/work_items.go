@@ -333,3 +333,86 @@ func (h *Handler) DeleteWorkItemLink(ctx context.Context, c *app.RequestContext)
 	}
 	pack.NoContent(c)
 }
+
+func toPublicArtifactView(v workitem.ArtifactView) *botmodel.WorkItemArtifactView {
+	return &botmodel.WorkItemArtifactView{
+		ItemId:      v.ItemID,
+		RelPath:     v.Path,
+		Filename:    v.Filename,
+		Uri:         v.URI,
+		ContentType: v.ContentType,
+		SizeBytes:   v.SizeBytes,
+		Sha256:      v.SHA256,
+		CreatedAt:   v.UpdatedAt,
+		Source:      v.Source,
+	}
+}
+
+// ListWorkItemArtifacts handles GET /v1/items/:item_id/artifacts.
+func (h *Handler) ListWorkItemArtifacts(ctx context.Context, c *app.RequestContext) {
+	var req botmodel.ListWorkItemArtifactsRequest
+	if err := pack.Bind(c, &req); err != nil {
+		pack.Error(c, err)
+		return
+	}
+	resp, err := h.items.ListArtifacts(ctx, req.GetItemId())
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	items := make([]*botmodel.WorkItemArtifactView, 0, len(resp.Artifacts))
+	for _, a := range resp.Artifacts {
+		items = append(items, toPublicArtifactView(a))
+	}
+	pack.OK(c, &botmodel.WorkItemArtifactListResponse{
+		ItemId:       resp.ItemID,
+		ArtifactsDir: resp.ArtifactsDir,
+		Items:        items,
+	})
+}
+
+// RegisterWorkItemArtifact handles POST /v1/items/:item_id/artifacts.
+func (h *Handler) RegisterWorkItemArtifact(ctx context.Context, c *app.RequestContext) {
+	var req botmodel.RegisterWorkItemArtifactRequest
+	if err := pack.Bind(c, &req); err != nil {
+		pack.Error(c, err)
+		return
+	}
+	var data []byte
+	if rawB64 := strings.TrimSpace(req.GetDataBase64()); rawB64 != "" {
+		if idx := strings.Index(rawB64, ";base64,"); idx >= 0 && strings.HasPrefix(rawB64, "data:") {
+			rawB64 = rawB64[idx+len(";base64,"):]
+		}
+		decoded, err := base64.StdEncoding.DecodeString(rawB64)
+		if err != nil {
+			pack.Error(c, errno.ValidationError.WithMessage("data_base64 is not valid base64."))
+			return
+		}
+		data = decoded
+	}
+	view, err := h.items.RegisterArtifact(ctx, req.GetItemId(), workitem.RegisterArtifactInput{
+		Path:        req.GetRelPath(),
+		ContentType: req.GetContentType(),
+		Data:        data,
+	})
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	pack.Created(c, toPublicArtifactView(*view))
+}
+
+// GetWorkItemArtifactMetadata handles GET /v1/items/:item_id/artifacts/metadata.
+func (h *Handler) GetWorkItemArtifactMetadata(ctx context.Context, c *app.RequestContext) {
+	var req botmodel.GetWorkItemArtifactMetadataRequest
+	if err := pack.Bind(c, &req); err != nil {
+		pack.Error(c, err)
+		return
+	}
+	view, err := h.items.GetArtifactMetadata(ctx, req.GetItemId(), req.GetPath())
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	pack.OK(c, toPublicArtifactView(*view))
+}

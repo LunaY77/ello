@@ -20,6 +20,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/middleware"
 	"github.com/LunaY77/ello/server/biz/pack"
 	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
+	"github.com/LunaY77/ello/server/biz/service/orchestrate/eventwait"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/mailbox"
 	orchports "github.com/LunaY77/ello/server/biz/service/orchestrate/ports"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/swarm"
@@ -40,16 +41,18 @@ type Config struct {
 	Swarm        *swarm.Service
 	Mailbox      *mailbox.Service
 	Workflow     *workflow.Engine
+	EventWaits   *eventwait.Service
 	DrainChecker middleware.DrainChecker
 	Redactor     orchports.SecretRedactor
 }
 
-// Handler wires the 12 public control-plane routes and 21 internal Agent Bridge
-// routes to biz/service/orchestrate/{swarm,mailbox,workflow}.
+// Handler wires the public control-plane routes and internal Agent Bridge
+// routes to biz/service/orchestrate/{swarm,mailbox,workflow,eventwait}.
 type Handler struct {
 	swarm        *swarm.Service
 	mailbox      *mailbox.Service
 	workflow     *workflow.Engine
+	eventWaits   *eventwait.Service
 	drainChecker middleware.DrainChecker
 	redactor     orchports.SecretRedactor
 }
@@ -60,6 +63,7 @@ func NewHandler(cfg Config) *Handler {
 		swarm:        cfg.Swarm,
 		mailbox:      cfg.Mailbox,
 		workflow:     cfg.Workflow,
+		eventWaits:   cfg.EventWaits,
 		drainChecker: cfg.DrainChecker,
 		redactor:     cfg.Redactor,
 	}

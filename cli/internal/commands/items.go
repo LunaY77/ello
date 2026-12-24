@@ -32,10 +32,18 @@ type publicWorkItemUpdateOutput struct {
 	ChangedFields []string `json:"changed_fields"`
 }
 
+// workItemListJSONOutput guarantees `"items": []` is always serialized on empty
+// work item list responses (never omitted by generated omitempty struct tags).
+type workItemListJSONOutput[T any] struct {
+	Items      []T    `json:"items"`
+	NextCursor string `json:"next_cursor,omitempty"`
+	HasMore    bool   `json:"has_more"`
+}
+
 func newItemsCmd(rt *cliRuntime) *cobra.Command {
 	itemsCmd := &cobra.Command{
 		Use:   "items",
-		Short: "Manage cross-Bot work items (list/show/create/update/done/comment/progress/attachment/share/unshare/delete)",
+		Short: "Manage flat cross-Bot work items and shared item artifacts",
 	}
 	itemsCmd.AddCommand(
 		newItemsListCmd(rt),
@@ -46,6 +54,7 @@ func newItemsCmd(rt *cliRuntime) *cobra.Command {
 		newItemsCommentCmd(rt),
 		newItemsProgressCmd(rt),
 		newItemsAttachmentCmd(rt),
+		newItemsArtifactsCmd(rt),
 		newItemsShareCmd(rt),
 		newItemsUnshareCmd(rt),
 		newItemsDeleteCmd(rt),
@@ -219,7 +228,15 @@ func newItemsListCmd(rt *cliRuntime) *cobra.Command {
 					return rt.failAPI(err, hint)
 				}
 				if rt.isJSON() {
-					return rt.writeJSONOK(resp)
+					items := resp.Items
+					if items == nil {
+						items = []api.InternalWorkItemView{}
+					}
+					return rt.writeJSONOK(workItemListJSONOutput[api.InternalWorkItemView]{
+						Items:      items,
+						NextCursor: resp.NextCursor,
+						HasMore:    resp.HasMore,
+					})
 				}
 				rows := make([][]string, 0, len(resp.Items))
 				for _, it := range resp.Items {
@@ -245,7 +262,15 @@ func newItemsListCmd(rt *cliRuntime) *cobra.Command {
 				return rt.failAPI(err, hint)
 			}
 			if rt.isJSON() {
-				return rt.writeJSONOK(resp)
+				items := resp.Items
+				if items == nil {
+					items = []api.WorkItemView{}
+				}
+				return rt.writeJSONOK(workItemListJSONOutput[api.WorkItemView]{
+					Items:      items,
+					NextCursor: resp.NextCursor,
+					HasMore:    resp.HasMore,
+				})
 			}
 			rows := make([][]string, 0, len(resp.Items))
 			for _, it := range resp.Items {

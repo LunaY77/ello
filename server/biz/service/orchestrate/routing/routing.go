@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"strings"
 
+	"gorm.io/gen/field"
 	"gorm.io/gorm"
 
 	"github.com/LunaY77/ello/server/biz/dal"
@@ -33,12 +34,37 @@ type PeerResolutionScope string
 // Canonical peer routing resolution scopes.
 const (
 	PeerScopeExplicitSession  PeerResolutionScope = "explicit_session"
+	PeerScopeHomeSession      PeerResolutionScope = "home_session"
+	PeerScopeItemSession      PeerResolutionScope = "item_session"
+	PeerScopeMailCreated      PeerResolutionScope = "mail_created"
 	PeerScopeSwarmExisting    PeerResolutionScope = "swarm_existing"
 	PeerScopeWorktreeExisting PeerResolutionScope = "worktree_existing"
 	PeerScopeSwarmCreated     PeerResolutionScope = "swarm_created"
 	PeerScopeBotExisting      PeerResolutionScope = "bot_existing"
 	PeerScopeBotInboxOnly     PeerResolutionScope = "bot_inbox_only"
 )
+
+// ResolveMailTargetOptions configures explicit point-to-point Mail routing
+// without minting any virtual swarm_id.
+type ResolveMailTargetOptions struct {
+	Target          string
+	SessionID       *string
+	ItemID          *string
+	NewSession      bool
+	FromBotID       string
+	CallerSessionID string
+	ProjectID       *string
+	WorktreeID      *string
+	Title           string
+}
+
+// SessionOverrides carries optional per-session runtime overrides applied only
+// to a delegation session without modifying the target Bot's global defaults.
+type SessionOverrides struct {
+	HarnessID *string
+	Model     *string
+	Effort    *string
+}
 
 // ResolvedPeerTarget describes the resolved target Bot and scoped session.
 type ResolvedPeerTarget struct {
@@ -50,7 +76,7 @@ type ResolvedPeerTarget struct {
 	ResolutionScope PeerResolutionScope `json:"resolution_scope"`
 }
 
-// ResolvePeerOptions customizes peer resolution within a Swarm scope.
+// ResolvePeerOptions customizes peer resolution within a delegation scope.
 type ResolvePeerOptions struct {
 	SwarmID               string
 	Target                string
@@ -61,6 +87,7 @@ type ResolvePeerOptions struct {
 	NoCreateSession       bool
 	TaskTitle             string
 	InheritCallerWorktree bool
+	Overrides             *SessionOverrides
 }
 
 type sessionDelegationPatch struct {
@@ -81,6 +108,221 @@ func NewScopedBotRouter(db *dal.DBPair) *ScopedBotRouter {
 		db:    db,
 		locks: keylock.New[string](),
 	}
+}
+
+// ResolveMailTarget resolves a point-to-point Mail destination with explicit
+// Orca-aligned precedence and zero virtual swarm_id creation:
+//  1. Explicit SessionID (--session <sid>) or sess_* target -> that session.
+//  2. NewSession (--new-session) -> fresh delegation session on target Bot.
+//  3. ItemID (--item <id>) -> target Bot's linked session for that WorkItem,
+//     falling back to the target Bot's active home session.
+//  4. Default (--to bot:<name>) -> target Bot's active home session.
+func (r *ScopedBotRouter) ResolveMailTarget(ctx context.Context, opts ResolveMailTargetOptions) (ResolvedPeerTarget, error) {
+	explicitSID := ports.CleanOptionalText(opts.SessionID)
+	cleanedTarget := strings.TrimSpace(opts.Target)
+	if explicitSID == nil && strings.HasPrefix(cleanedTarget, constants.PrefixSession) {
+		explicitSID = &cleanedTarget
+	}
+	if explicitSID != nil {
+		if opts.NewSession {
+			return ResolvedPeerTarget{}, errno.ValidationError.WithMessage("Cannot combine --session with --new-session.")
+		}
+		sess, err := r.db.ReaderQuery.Session.WithContext(ctx).
+			Where(r.db.ReaderQuery.Session.ID.Eq(*explicitSID)).
+			First()
+		if err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ResolvedPeerTarget{}, errno.SwarmTargetNotFound.WithMessage(fmt.Sprintf("Session %q was not found.", *explicitSID))
+			}
+			return ResolvedPeerTarget{}, err
+		}
+		if sess.ArchivedAt != nil {
+			return ResolvedPeerTarget{}, errno.SwarmTargetNotFound.WithMessage(fmt.Sprintf("Session %q is archived.", *explicitSID))
+		}
+		botRow, err := r.db.ReaderQuery.Bot.WithContext(ctx).
+			Where(r.db.ReaderQuery.Bot.ID.Eq(sess.BotID)).
+			First()
+		if err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ResolvedPeerTarget{}, errno.SwarmTargetNotFound.WithMessage(fmt.Sprintf("Bot %q was not found.", sess.BotID))
+			}
+			return ResolvedPeerTarget{}, err
+		}
+		// If caller also passed --to bot:<name>, confirm the session belongs to that Bot.
+		if cleanedTarget != "" && !strings.HasPrefix(cleanedTarget, constants.PrefixSession) {
+			if wantBot, bErr := r.resolveBot(ctx, cleanedTarget); bErr == nil && wantBot.ID != botRow.ID {
+				return ResolvedPeerTarget{}, errno.ValidationError.WithMessage(
+					fmt.Sprintf("Session %q belongs to bot %q, not %q.", sess.ID, botRow.Name, wantBot.Name),
+				)
+			}
+		}
+		return ResolvedPeerTarget{
+			BotID:           botRow.ID,
+			BotName:         botRow.Name,
+			SessionID:       sess.ID,
+			CreatedSession:  false,
+			ResolutionScope: PeerScopeExplicitSession,
+		}, nil
+	}
+
+	if cleanedTarget == "" {
+		return ResolvedPeerTarget{}, errno.SwarmTargetNotFound.WithMessage("Target bot or session is empty.")
+	}
+	botRow, err := r.resolveBot(ctx, cleanedTarget)
+	if err != nil {
+		return ResolvedPeerTarget{}, err
+	}
+
+	if opts.NewSession {
+		title := "Mail: " + botRow.Name
+		if trimmed := strings.TrimSpace(opts.Title); trimmed != "" {
+			title = ports.TruncateRunes(trimmed, 64)
+		}
+		parentCall := "mail:" + strings.TrimSpace(opts.FromBotID)
+		sid, cErr := r.createDelegationSession(ctx, botRow, opts.ProjectID, opts.WorktreeID, opts.CallerSessionID, parentCall, title, nil)
+		if cErr != nil {
+			return ResolvedPeerTarget{}, cErr
+		}
+		return ResolvedPeerTarget{
+			BotID:           botRow.ID,
+			BotName:         botRow.Name,
+			SessionID:       sid,
+			CreatedSession:  true,
+			ResolutionScope: PeerScopeMailCreated,
+		}, nil
+	}
+
+	if itemID := ports.CleanOptionalText(opts.ItemID); itemID != nil {
+		if sid, iErr := r.findItemSessionForBot(ctx, *itemID, botRow.ID); iErr != nil {
+			return ResolvedPeerTarget{}, iErr
+		} else if sid != "" {
+			return ResolvedPeerTarget{
+				BotID:           botRow.ID,
+				BotName:         botRow.Name,
+				SessionID:       sid,
+				CreatedSession:  false,
+				ResolutionScope: PeerScopeItemSession,
+			}, nil
+		}
+	}
+
+	// Default: deliver to target Bot's active home session.
+	if homeSID, hErr := r.findActiveHomeSession(ctx, botRow.ID); hErr != nil {
+		return ResolvedPeerTarget{}, hErr
+	} else if homeSID != "" {
+		return ResolvedPeerTarget{
+			BotID:           botRow.ID,
+			BotName:         botRow.Name,
+			SessionID:       homeSID,
+			CreatedSession:  false,
+			ResolutionScope: PeerScopeHomeSession,
+		}, nil
+	}
+
+	// Fallback for minimal setups where a Bot has a non-home active session.
+	if existingSID, eErr := r.findLatestActiveSession(ctx, botRow.ID); eErr != nil {
+		return ResolvedPeerTarget{}, eErr
+	} else if existingSID != "" {
+		return ResolvedPeerTarget{
+			BotID:           botRow.ID,
+			BotName:         botRow.Name,
+			SessionID:       existingSID,
+			CreatedSession:  false,
+			ResolutionScope: PeerScopeBotExisting,
+		}, nil
+	}
+
+	// Lazily ensure a clean home session when the target Bot has no active
+	// session yet (for example after a home-session reset or direct seeding).
+	homeSID, created, hErr := r.ensureHomeSession(ctx, botRow)
+	if hErr != nil {
+		return ResolvedPeerTarget{}, hErr
+	}
+	return ResolvedPeerTarget{
+		BotID:           botRow.ID,
+		BotName:         botRow.Name,
+		SessionID:       homeSID,
+		CreatedSession:  created,
+		ResolutionScope: PeerScopeHomeSession,
+	}, nil
+}
+
+func (r *ScopedBotRouter) findItemSessionForBot(ctx context.Context, itemID, botID string) (string, error) {
+	type sidRow struct {
+		SessionID string `gorm:"column:sid"`
+	}
+	var res sidRow
+	err := r.db.ReaderDB.WithContext(ctx).
+		Table("swarm_tasks").
+		Select("swarm_tasks.assigned_session_id AS sid").
+		Joins("JOIN sessions ON sessions.id = swarm_tasks.assigned_session_id").
+		Where("swarm_tasks.work_item_id = ? AND swarm_tasks.assigned_bot_id = ? AND swarm_tasks.assigned_session_id IS NOT NULL AND sessions.archived_at IS NULL", itemID, botID).
+		Order("swarm_tasks.updated_at DESC, swarm_tasks.id DESC").
+		Limit(1).
+		Take(&res).Error
+	if err == nil && res.SessionID != "" {
+		return res.SessionID, nil
+	}
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", err
+	}
+
+	var itemRow model.WorkItem
+	err = r.db.ReaderDB.WithContext(ctx).
+		Select("owner_bot_id, session_id").
+		Where("id = ?", itemID).
+		Take(&itemRow).Error
+	if err == nil && itemRow.OwnerBotID == botID && itemRow.SessionID != nil && strings.TrimSpace(*itemRow.SessionID) != "" {
+		sess, sErr := r.db.ReaderQuery.Session.WithContext(ctx).
+			Where(r.db.ReaderQuery.Session.ID.Eq(strings.TrimSpace(*itemRow.SessionID)), r.db.ReaderQuery.Session.ArchivedAt.IsNull()).
+			First()
+		if sErr == nil && sess != nil && sess.BotID == botID {
+			return sess.ID, nil
+		}
+	}
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", err
+	}
+	return "", nil
+}
+
+func (r *ScopedBotRouter) findActiveHomeSession(ctx context.Context, botID string) (string, error) {
+	sessQ := r.db.ReaderQuery.Session
+	row, err := sessQ.WithContext(ctx).
+		Select(sessQ.ID).
+		Where(
+			sessQ.BotID.Eq(botID),
+			sessQ.SessionKind.Eq("home"),
+			sessQ.ArchivedAt.IsNull(),
+		).
+		Order(sessQ.UpdatedAt.Desc(), sessQ.ID.Desc()).
+		First()
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return row.ID, nil
+}
+
+func (r *ScopedBotRouter) findLatestActiveSession(ctx context.Context, botID string) (string, error) {
+	sessQ := r.db.ReaderQuery.Session
+	row, err := sessQ.WithContext(ctx).
+		Select(sessQ.ID).
+		Where(
+			sessQ.BotID.Eq(botID),
+			sessQ.ArchivedAt.IsNull(),
+		).
+		Order(sessQ.UpdatedAt.Desc(), sessQ.ID.Desc()).
+		First()
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return row.ID, nil
 }
 
 // Resolve resolves opts.Target (explicit sess_* ID, bot_* ID, bot:<id>, @name,
@@ -316,11 +558,12 @@ func (r *ScopedBotRouter) resolveBotSession(
 		}, nil
 	}
 
-	title := "Swarm " + botRow.Name
+	title := "Delegate " + botRow.Name
 	if trimmed := strings.TrimSpace(opts.TaskTitle); trimmed != "" {
-		title = "Swarm " + botRow.Name + ": " + ports.TruncateRunes(trimmed, 48)
+		title = botRow.Name + ": " + ports.TruncateRunes(trimmed, 48)
 	}
-	sid, err := r.createDelegationSession(ctx, botRow, effProject, effWorktree, opts.CallerSessionID, opts.SwarmID, title)
+	parentCall := fmt.Sprintf("swarm:%s:%s", opts.SwarmID, botRow.ID)
+	sid, err := r.createDelegationSession(ctx, botRow, effProject, effWorktree, opts.CallerSessionID, parentCall, title, opts.Overrides)
 	if err != nil {
 		return ResolvedPeerTarget{}, err
 	}
@@ -442,7 +685,8 @@ func (r *ScopedBotRouter) createDelegationSession(
 	ctx context.Context,
 	botRow *model.Bot,
 	projectID, worktreeID *string,
-	parentSessionID, swarmID, title string,
+	parentSessionID, parentCall, title string,
+	overrides *SessionOverrides,
 ) (string, error) {
 	sid, err := constants.NewPrefixedID(constants.PrefixSession)
 	if err != nil {
@@ -460,7 +704,20 @@ func (r *ScopedBotRouter) createDelegationSession(
 			originBotPtr = &ob
 		}
 	}
-	parentCall := fmt.Sprintf("swarm:%s:%s", swarmID, botRow.ID)
+	harnessID := botRow.DefaultHarnessID
+	var modelOverride, effortOverride *string
+	if overrides != nil {
+		if h := ports.CleanOptionalText(overrides.HarnessID); h != nil {
+			harnessID = *h
+		}
+		modelOverride = ports.CleanOptionalText(overrides.Model)
+		effortOverride = ports.CleanOptionalText(overrides.Effort)
+	}
+	var parentCallPtr *string
+	if strings.TrimSpace(parentCall) != "" {
+		pc := strings.TrimSpace(parentCall)
+		parentCallPtr = &pc
+	}
 	row := &model.Session{
 		ID:              sid,
 		SessionKind:     "delegation",
@@ -468,9 +725,11 @@ func (r *ScopedBotRouter) createDelegationSession(
 		OriginBotID:     originBotPtr,
 		ProjectID:       projectID,
 		WorktreeID:      worktreeID,
-		HarnessID:       botRow.DefaultHarnessID,
+		HarnessID:       harnessID,
+		ModelOverride:   modelOverride,
+		EffortOverride:  effortOverride,
 		ParentSessionID: parentPtr,
-		ParentCallID:    &parentCall,
+		ParentCallID:    parentCallPtr,
 		Ephemeral:       0,
 		Title:           title,
 		ContextWindow:   0,
@@ -504,8 +763,113 @@ func (r *ScopedBotRouter) createDelegationSession(
 	return sid, nil
 }
 
-// FindSwarmIDForSession resolves the Swarm ID bound to sessionID by inspecting
-// swarm_tasks, swarm_dispatches, bot_messages, and sessions.parent_call_id.
+func (r *ScopedBotRouter) ensureHomeSession(ctx context.Context, botRow *model.Bot) (string, bool, error) {
+	unlock := r.locks.Lock("mail:home:" + botRow.ID)
+	defer unlock()
+
+	if homeSID, err := r.findActiveHomeSession(ctx, botRow.ID); err != nil {
+		return "", false, err
+	} else if homeSID != "" {
+		return homeSID, false, nil
+	}
+
+	sid, err := constants.NewPrefixedID(constants.PrefixSession)
+	if err != nil {
+		return "", false, err
+	}
+	now := r.db.NowISO()
+	title := strings.TrimSpace(botRow.Name)
+	if title == "" {
+		title = "Home"
+	}
+	row := &model.Session{
+		ID:            sid,
+		SessionKind:   "home",
+		BotID:         botRow.ID,
+		HarnessID:     botRow.DefaultHarnessID,
+		Ephemeral:     0,
+		Title:         title,
+		ContextWindow: 0,
+		Revision:      1,
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}
+	if err := r.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		if err := tx.Session.WithContext(ctx).Create(row); err != nil {
+			return nil, err
+		}
+		rev := int64(1)
+		return []dal.OutboxEvent{{
+			Entity:   "session",
+			Action:   dal.ChangeActionCreated,
+			EntityID: sid,
+			Scope:    map[string]string{"bot_id": botRow.ID, "session_id": sid},
+			Revision: &rev,
+			Patch:    sessionDelegationPatch{SessionKind: "home", Title: title},
+		}}, nil
+	}); err != nil {
+		return "", false, err
+	}
+	return sid, true, nil
+}
+
+// ApplySessionOverrides updates session-level harness/model/thinking overrides
+// strictly on sessions (never modifying the Bot's global default configuration).
+// If harnessID differs from the session's active harness, PendingHarnessSwitch
+// is staged so the switch takes effect cleanly on the next turn.
+func ApplySessionOverrides(
+	ctx context.Context,
+	db *dal.DBPair,
+	sessionID string,
+	overrides *SessionOverrides,
+) error {
+	if db == nil || strings.TrimSpace(sessionID) == "" || overrides == nil {
+		return nil
+	}
+	harnessOpt := ports.CleanOptionalText(overrides.HarnessID)
+	modelOpt := ports.CleanOptionalText(overrides.Model)
+	effortOpt := ports.CleanOptionalText(overrides.Effort)
+	if harnessOpt == nil && modelOpt == nil && effortOpt == nil {
+		return nil
+	}
+	now := db.NowISO()
+	return db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		sess, err := tx.Session.WithContext(ctx).Where(tx.Session.ID.Eq(sessionID)).First()
+		if err != nil {
+			return nil, err
+		}
+		s := tx.Session
+		assigns := make([]field.AssignExpr, 0, 5)
+		if harnessOpt != nil && *harnessOpt != sess.HarnessID {
+			assigns = append(assigns, s.PendingHarnessSwitch.Value(*harnessOpt))
+		}
+		if modelOpt != nil {
+			assigns = append(assigns, s.ModelOverride.Value(*modelOpt))
+		}
+		if effortOpt != nil {
+			assigns = append(assigns, s.EffortOverride.Value(*effortOpt))
+		}
+		if len(assigns) == 0 {
+			return nil, nil
+		}
+		nextRev := sess.Revision + 1
+		assigns = append(assigns, s.Revision.Value(nextRev), s.UpdatedAt.Value(now))
+		if _, err := s.WithContext(ctx).Where(s.ID.Eq(sessionID)).UpdateSimple(assigns...); err != nil {
+			return nil, err
+		}
+		return []dal.OutboxEvent{{
+			Entity:   "session",
+			Action:   dal.ChangeActionUpdated,
+			EntityID: sessionID,
+			Scope:    map[string]string{"bot_id": sess.BotID, "session_id": sessionID},
+			Revision: &nextRev,
+		}}, nil
+	})
+}
+
+// FindSwarmIDForSession resolves the delegation scope bound to sessionID by
+// inspecting swarm_tasks, swarm_dispatches, and delegation parent_call_id.
+// Pure point-to-point bot_messages never bind or pollute a session's swarm_id.
 func FindSwarmIDForSession(ctx context.Context, db *dal.DBPair, sessionID string) (string, error) {
 	if strings.TrimSpace(sessionID) == "" {
 		return "", nil
@@ -542,20 +906,6 @@ func FindSwarmIDForSession(ctx context.Context, db *dal.DBPair, sessionID string
 		return "", err
 	}
 
-	var msgRow model.BotMessage
-	err = db.ReaderDB.WithContext(ctx).
-		Select("swarm_id").
-		Where("from_session_id = ? OR to_session_id = ?", sessionID, sessionID).
-		Order("created_at DESC, id DESC").
-		Limit(1).
-		Take(&msgRow).Error
-	if err == nil && msgRow.SwarmID != "" {
-		return msgRow.SwarmID, nil
-	}
-	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		return "", err
-	}
-
 	sess, err := db.ReaderQuery.Session.WithContext(ctx).
 		Where(db.ReaderQuery.Session.ID.Eq(sessionID)).
 		First()
@@ -575,13 +925,9 @@ func FindSwarmIDForSession(ctx context.Context, db *dal.DBPair, sessionID string
 	return "", nil
 }
 
-// FindSessionForBotInSwarm looks up an active non-archived session belonging to
-// botID inside swarmID across tasks, dispatches, mailbox history, and
-// delegation parent_call_id metadata.
-//
-// SQLite/GORM invariant: queries use Take (never First) with a non-PK projection
-// struct so GORM does not synthesize an implicit "ORDER BY <table>.sid" clause
-// referencing the SELECT alias instead of a physical table column.
+// FindSessionForBotInSwarm looks up an active non-archived delegation session
+// belonging to botID inside swarmID across tasks, dispatches, and delegation
+// parent_call_id metadata (without scanning point-to-point bot_messages).
 func FindSessionForBotInSwarm(ctx context.Context, db *dal.DBPair, swarmID, botID string) (string, error) {
 	type sessionIDRow struct {
 		SessionID string `gorm:"column:sid"`
@@ -604,24 +950,6 @@ func FindSessionForBotInSwarm(ctx context.Context, db *dal.DBPair, swarmID, botI
 				Joins("JOIN sessions ON sessions.id = swarm_dispatches.session_id").
 				Where("swarm_tasks.swarm_id = ? AND swarm_dispatches.bot_id = ? AND sessions.archived_at IS NULL", swarmID, botID).
 				Order("swarm_dispatches.started_at DESC, swarm_dispatches.id DESC").
-				Limit(1)
-		},
-		func() *gorm.DB {
-			return db.ReaderDB.WithContext(ctx).
-				Table("bot_messages").
-				Select("bot_messages.to_session_id AS sid").
-				Joins("JOIN sessions ON sessions.id = bot_messages.to_session_id").
-				Where("bot_messages.swarm_id = ? AND bot_messages.to_bot_id = ? AND bot_messages.to_session_id IS NOT NULL AND sessions.archived_at IS NULL", swarmID, botID).
-				Order("bot_messages.created_at DESC, bot_messages.id DESC").
-				Limit(1)
-		},
-		func() *gorm.DB {
-			return db.ReaderDB.WithContext(ctx).
-				Table("bot_messages").
-				Select("bot_messages.from_session_id AS sid").
-				Joins("JOIN sessions ON sessions.id = bot_messages.from_session_id").
-				Where("bot_messages.swarm_id = ? AND bot_messages.from_bot_id = ? AND bot_messages.from_session_id IS NOT NULL AND sessions.archived_at IS NULL", swarmID, botID).
-				Order("bot_messages.created_at DESC, bot_messages.id DESC").
 				Limit(1)
 		},
 		func() *gorm.DB {
