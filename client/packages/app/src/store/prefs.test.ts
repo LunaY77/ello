@@ -394,4 +394,33 @@ describe('prefs v5 -> v6 multi-host upgrade', () => {
       chroma: 0,
     });
   });
+
+  it('persists and sanitizes sidebarCollapsedBotIds across restarts', async () => {
+    const first = await freshStores();
+    expect(first.prefs.getPrefsState().sidebarCollapsedBotIds).toEqual([]);
+
+    first.prefs.getPrefsActions().toggleBotSessionsCollapsed('bot_lead');
+    first.prefs.getPrefsActions().setBotSessionsCollapsed('bot_fe', true);
+    expect(first.prefs.getPrefsState().sidebarCollapsedBotIds).toEqual([
+      'bot_lead',
+      'bot_fe',
+    ]);
+
+    const second = await freshStores();
+    expect(second.prefs.getPrefsState().sidebarCollapsedBotIds).toEqual([
+      'bot_lead',
+      'bot_fe',
+    ]);
+
+    second.prefs.getPrefsActions().toggleBotSessionsCollapsed('bot_lead');
+    expect(second.prefs.getPrefsState().sidebarCollapsedBotIds).toEqual([
+      'bot_fe',
+    ]);
+
+    expect(
+      sanitizePrefs({
+        sidebarCollapsedBotIds: ['bot_a', '', 'bot_a', 42, 'bot_b'],
+      }).sidebarCollapsedBotIds,
+    ).toEqual(['bot_a', 'bot_b']);
+  });
 });

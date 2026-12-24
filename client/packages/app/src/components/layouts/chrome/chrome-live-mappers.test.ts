@@ -3,12 +3,14 @@ import { describe, expect, it } from 'vitest';
 import {
   extractLinkedWorkItemId,
   mapConnectionPhaseToHostStatus,
+  projectBotLiveSessions,
   projectChromeAttention,
   projectSidebarWorkspace,
   projectTopBarRoute,
   resolveSessionOriginBotName,
   sanitizeChromeAvatarRef,
 } from './chrome-live-mappers';
+import { MAX_VISIBLE_LIVE_SESSIONS } from './chrome-types';
 
 import type { Bot, InboxItem, Session, WorkItemView } from '@/lib/api';
 
@@ -635,5 +637,180 @@ describe('chrome-live-mappers (Node pure logic)', () => {
     );
     expect(toStringBotLoading?.unreadCount).toBe(5);
     expect(toStringBotLoading?.unread).toBe(true);
+  });
+
+  it('filters only active, needs_you, and running sessions sorted by priority with hard cap of 3 and overflow counts', () => {
+    const lead = buildBot({
+      id: 'b-lead',
+      name: 'Lead',
+      runtime_summary: {
+        active_run_count: 3,
+        last_active_at: '2026-12-23T09:59:00.000Z',
+        next_scheduled_at: null,
+        pending_inbox_count: 1,
+        session_count: 14,
+        unread_session_count: 4,
+      },
+    });
+    const sessions: Session[] = [
+      // Quiet unread-only session: must stay tucked inside /b/:botId
+      buildSession({
+        id: 's-quiet-unread',
+        bot_id: 'b-lead',
+        title: 'Quiet unread chat',
+        unread_count: 5,
+        updated_at: '2026-12-23T09:59:59.000Z',
+      }),
+      // Idle history & finished swarm: must stay tucked inside /b/:botId
+      buildSession({
+        id: 's-idle-history',
+        bot_id: 'b-lead',
+        title: 'Old finished swarm',
+        updated_at: '2026-12-23T09:58:00.000Z',
+      }),
+      // Side question & archived & ephemeral: always excluded
+      buildSession({
+        id: 's-btw',
+        bot_id: 'b-lead',
+        session_kind: 'btw',
+        title: 'Side chat',
+        active_run: {
+          id: 'r-btw',
+          status: 'running',
+          started_at: '2026-12-23T09:55:00.000Z',
+        },
+      }),
+      buildSession({
+        id: 's-archived',
+        bot_id: 'b-lead',
+        title: 'Archived running',
+        archived_at: '2026-12-23T09:55:00.000Z',
+        active_run: {
+          id: 'r-arch',
+          status: 'running',
+          started_at: '2026-12-23T09:55:00.000Z',
+        },
+      }),
+      buildSession({
+        id: 's-ephemeral',
+        bot_id: 'b-lead',
+        title: 'Ephemeral running',
+        ephemeral: true,
+        active_run: {
+          id: 'r-eph',
+          status: 'running',
+          started_at: '2026-12-23T09:55:00.000Z',
+        },
+      }),
+      // Active opened session (idle run, oldest updated_at) -> MUST rank #1
+      buildSession({
+        id: 's-active',
+        bot_id: 'b-lead',
+        title: 'Current open chat',
+        updated_at: '2026-12-23T09:01:00.000Z',
+      }),
+      // Needs you via attentionSessionIds -> MUST rank #2
+      buildSession({
+        id: 's-attention',
+        bot_id: 'b-lead',
+        title: 'Needs decision',
+        updated_at: '2026-12-23T09:10:00.000Z',
+      }),
+      // Running sessions (newest updated_at first after needs_you)
+      buildSession({
+        id: 's-run-old',
+        bot_id: 'b-lead',
+        title: 'Older running job',
+        updated_at: '2026-12-23T09:20:00.000Z',
+        active_run: {
+          id: 'r-1',
+          status: 'running',
+          started_at: '2026-12-23T09:20:00.000Z',
+        },
+      }),
+      buildSession({
+        id: 's-run-new',
+        bot_id: 'b-lead',
+        title: 'Newest running job',
+        updated_at: '2026-12-23T09:50:00.000Z',
+        active_run: {
+          id: 'r-2',
+          status: 'queued',
+          started_at: '2026-12-23T09:50:00.000Z',
+        },
+      }),
+      buildSession({
+        id: 's-run-mid',
+        bot_id: 'b-lead',
+        title: 'Middle running job',
+        updated_at: '2026-12-23T09:35:00.000Z',
+        active_run: {
+          id: 'r-3',
+          status: 'waiting_for_peer',
+          started_at: '2026-12-23T09:35:00.000Z',
+        },
+      }),
+    ];
+
+    const botsById = new Map([[lead.id, lead]]);
+    const sessionsById = new Map(sessions.map((s) => [s.id, s]));
+    const projected = projectBotLiveSessions({
+      botId: lead.id,
+      sessions,
+      sessionsById,
+      botsById,
+      activeSessionId: 's-active',
+      attentionSessionIds: new Set(['s-attention']),
+      locale: 'en',
+    });
+
+    expect(MAX_VISIBLE_LIVE_SESSIONS).toBe(3);
+    expect(projected.visibleSessions.map((s) => s.id)).toEqual([
+      's-active',
+      's-attention',
+      's-run-new',
+    ]);
+    expect(projected.visibleSessions[0]?.active).toBe(true);
+    expect(projected.visibleSessions[1]?.status).toBe('needs_you');
+    expect(projected.visibleSessions[2]?.status).toBe('running');
+    expect(projected.totalLiveCount).toBe(5);
+    expect(projected.overflowCount).toBe(2);
+    expect(projected.runningCount).toBe(3);
+
+    // Verify projectSidebarWorkspace forwards overflow & total counts onto SidebarBot
+    const attention = projectChromeAttention({
+      needsYouWorkItems: [],
+      pendingInbox: [],
+      botsById,
+      nowMs: NOW_MS,
+      locale: 'en',
+    });
+    const workspace = projectSidebarWorkspace({
+      bots: [lead],
+      folders: [],
+      sessions,
+      attention: {
+        ...attention,
+        attentionSessionIds: new Set(['s-attention']),
+      },
+      collapsedFolderIds: [],
+      spacesByKey: {},
+      activeSessionId: 's-active',
+      nowMs: NOW_MS,
+      locale: 'en',
+      allSessionsLoaded: true,
+      attentionLoaded: true,
+    });
+
+    const leadView = workspace.ungroupedBots[0];
+    expect(leadView?.activeSessions?.map((s) => s.id)).toEqual([
+      's-active',
+      's-attention',
+      's-run-new',
+    ]);
+    expect(leadView?.overflowCount).toBe(2);
+    expect(leadView?.totalLiveSessionCount).toBe(5);
+    expect(leadView?.runningSessionCount).toBe(3);
+    expect(leadView?.totalSessionCount).toBe(14);
   });
 });

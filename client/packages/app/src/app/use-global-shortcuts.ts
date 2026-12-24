@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 
 import { isBotsWorkspaceRoute, paths, type RouteKind } from '@/config/paths';
+import { translate } from '@/lib/i18n';
 import { isImeComposingKeyEvent, matches, type ShortcutId } from '@/lib/keymap';
 import {
   navigate,
@@ -167,6 +168,28 @@ function isEditableOrTerminalElement(el: HTMLElement | null): boolean {
     return true;
   }
   if (el.classList.contains('xterm-helper-textarea') || el.closest('.xterm')) {
+    return true;
+  }
+  return false;
+}
+
+function isTerminalElement(el: HTMLElement | null): boolean {
+  if (!el) return false;
+  return (
+    el.classList.contains('xterm-helper-textarea') ||
+    Boolean(el.closest('.xterm'))
+  );
+}
+
+function isTerminalTarget(target: EventTarget | null): boolean {
+  if (target instanceof HTMLElement && isTerminalElement(target)) {
+    return true;
+  }
+  if (
+    typeof document !== 'undefined' &&
+    document.activeElement instanceof HTMLElement &&
+    isTerminalElement(document.activeElement)
+  ) {
     return true;
   }
   return false;
@@ -425,7 +448,10 @@ export function useGlobalShortcuts(): void {
   useEffect(() => {
     const desktop = isDesktop();
     const newSession = (): boolean => {
-      navigateTo(paths.newChat.getHref(), false, { explicitNew: true });
+      const targetBotId = resolveCurrentContextBotId();
+      navigateTo(paths.newChat.getHref(targetBotId), false, {
+        explicitNew: true,
+      });
       return true;
     };
     const handlers: [ShortcutId, (event: KeyboardEvent) => boolean][] = [
@@ -849,19 +875,69 @@ export function useGlobalShortcuts(): void {
           }
         }
 
-        // 3. ⌘T 直接新建并进入会话；⌘W 关闭当前会话聚焦分屏的非主会话标签
-        if (mod && !event.altKey && isBotOrSessionRouteActive()) {
-          const wb = getWorkbenchState();
-          const activeKey = wb.activeSpaceKey;
-          const parsed = activeKey ? parseSpaceKey(activeKey) : null;
-          if (activeKey && parsed) {
-            const lower = event.key.toLowerCase();
-            if (lower === 't') {
-              event.preventDefault();
-              navigateTo(paths.newChat.getHref(), false, { explicitNew: true });
+        // 3. ⌘T / Ctrl+T 统一等价顶栏 `+`（会话页在当前聚焦分屏打开 NewTabLauncher，非会话页锁定归属 Bot 新建）；
+        //    ⌘W 关闭当前会话聚焦分屏的非主会话标签
+        if (mod && !event.altKey) {
+          const lower = event.key.toLowerCase();
+          const isKeyT = lower === 't' || event.code === 'KeyT';
+          if (isKeyT && isBotsWorkspaceRoute(routeKind)) {
+            // 非 macOS 下 Ctrl+T 为终端原生 ^T 字符交换键，焦点在内置终端内时让渡
+            if (!mac && isTerminalTarget(event.target)) {
               return;
             }
-            if (lower === 'w' && isSessionViewActive()) {
+            const parsedRoute = parseRouteEntityIds();
+            if (parsedRoute.kind === 'session' && parsedRoute.sessionId) {
+              const wb = getWorkbenchState();
+              const activeKey = wb.activeSpaceKey;
+              // 优先按当前路由 sessionId 解析归属 Bot 与会话键，与 SessionWorkbench 保持一致，避免切会话瞬态误开到旧会话
+              const ownerBotId = resolveOwnerBotIdForSession(
+                parsedRoute.sessionId,
+              );
+              const botId =
+                ownerBotId ?? (activeKey ? parseSpaceKey(activeKey).id : null);
+              if (botId) {
+                event.preventDefault();
+                const targetSpaceKey = botSpaceKey(botId);
+                const compatLayout = wb.spacesByKey[targetSpaceKey];
+                const primaryActive = compatLayout?.primary.tabs.find(
+                  (tab) => tab.id === compatLayout.primary.activeTabId,
+                );
+                const sessionKey =
+                  primaryActive?.kind === 'draft'
+                    ? primaryActive.id
+                    : parsedRoute.sessionId;
+                getWorkbenchActions().openSessionLauncherTab(
+                  botId,
+                  sessionKey,
+                  {
+                    title: translate(getPrefsState().locale, 'launcher.newTab'),
+                  },
+                );
+                return;
+              }
+            }
+            if (parsedRoute.kind === 'bot' && parsedRoute.botId) {
+              event.preventDefault();
+              navigateTo(paths.newChat.getHref(parsedRoute.botId), false, {
+                explicitNew: true,
+              });
+              return;
+            }
+            if (parsedRoute.kind === 'home') {
+              event.preventDefault();
+              const targetBotId = resolveCurrentContextBotId();
+              navigateTo(paths.newChat.getHref(targetBotId), false, {
+                explicitNew: true,
+              });
+              return;
+            }
+          }
+
+          if (lower === 'w' && isBotOrSessionRouteActive()) {
+            const wb = getWorkbenchState();
+            const activeKey = wb.activeSpaceKey;
+            const parsed = activeKey ? parseSpaceKey(activeKey) : null;
+            if (activeKey && parsed && isSessionViewActive()) {
               const spaceV3 = wb.spacesV3ByKey[activeKey];
               const activeSessionKey = spaceV3?.activeSessionId ?? null;
               const v3Layout = activeSessionKey

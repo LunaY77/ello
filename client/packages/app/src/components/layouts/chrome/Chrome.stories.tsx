@@ -123,6 +123,31 @@ const SAMPLE_UNGROUPED_BOTS: readonly SidebarBot[] = [
     status: 'needs_you',
     pendingCount: 1,
     unread: true,
+    unreadCount: 4,
+    activeSessions: [
+      {
+        id: 'sess-lead-1',
+        title: { zh: '连接器拆分评审', en: 'Connector split review' },
+        status: 'needs_you',
+        unreadCount: 2,
+        active: true,
+      },
+      {
+        id: 'sess-lead-2',
+        title: { zh: '双端契约巡检', en: 'Dual-end contract check' },
+        status: 'running',
+        unreadCount: 1,
+      },
+      {
+        id: 'sess-lead-3',
+        title: { zh: '发布窗口同步', en: 'Release window sync' },
+        status: 'running',
+      },
+    ],
+    overflowCount: 2,
+    totalLiveSessionCount: 5,
+    runningSessionCount: 4,
+    totalSessionCount: 14,
   },
   {
     id: 'bot-docs',
@@ -153,7 +178,26 @@ const SAMPLE_GROUPS: readonly BotGroup[] = [
         },
         lastActivityTime: { zh: '2m', en: '2m' },
         status: 'running',
-        pendingCount: 1,
+        pendingCount: 0,
+        unreadCount: 2,
+        activeSessions: [
+          {
+            id: 'sess-fe-1',
+            title: { zh: '侧栏对齐检查', en: 'Sidebar axis audit' },
+            status: 'running',
+            delegatedFromBotName: '主控',
+            unreadCount: 2,
+          },
+          {
+            id: 'sess-fe-2',
+            title: { zh: '启动器响应式调试', en: 'Launcher compact layout' },
+            status: 'running',
+          },
+        ],
+        overflowCount: 0,
+        totalLiveSessionCount: 2,
+        runningSessionCount: 2,
+        totalSessionCount: 8,
       },
       {
         id: 'bot-backend',
@@ -1301,4 +1345,113 @@ export const LongEnglishOverflow: Story = {
       </WindowFrame>
     </LocaleSeed>
   ),
+};
+
+export const ActiveSummaryAndCollapsedBots: Story = {
+  render: () => {
+    const collapsedDemoBots: readonly SidebarBot[] = [
+      ...SAMPLE_UNGROUPED_BOTS,
+      {
+        id: 'bot-collapsed-alert',
+        name: '后端',
+        avatar: 'preset:backend',
+        status: 'needs_you',
+        pendingCount: 1,
+        unreadCount: 3,
+        collapsed: true,
+        activeSessions: [
+          {
+            id: 'sess-be-1',
+            title: { zh: 'OneBot 连接器拆分', en: 'OneBot connector split' },
+            status: 'needs_you',
+          },
+          {
+            id: 'sess-be-2',
+            title: { zh: 'SQLite WAL 压测', en: 'SQLite WAL benchmark' },
+            status: 'running',
+          },
+        ],
+        overflowCount: 1,
+        totalLiveSessionCount: 3,
+        runningSessionCount: 2,
+        totalSessionCount: 11,
+      },
+      {
+        id: 'bot-collapsed-running',
+        name: '前端',
+        avatar: 'preset:frontend',
+        status: 'running',
+        unreadCount: 2,
+        collapsed: true,
+        activeSessions: [
+          {
+            id: 'sess-fe-c1',
+            title: { zh: 'Storybook 无障碍巡检', en: 'Storybook a11y sweep' },
+            status: 'running',
+          },
+          {
+            id: 'sess-fe-c2',
+            title: { zh: '顶栏收口联调', en: 'Top bar launcher wiring' },
+            status: 'running',
+          },
+        ],
+        overflowCount: 0,
+        totalLiveSessionCount: 2,
+        runningSessionCount: 2,
+        totalSessionCount: 7,
+      },
+    ];
+
+    return (
+      <WindowFrame
+        botAvatar="preset:lead"
+        showTrafficLights
+        width={1020}
+        height={680}
+      >
+        <AppSidebar
+          pinned
+          needsYouItems={SAMPLE_NEEDS_YOU.slice(0, 2)}
+          ungroupedBots={collapsedDemoBots}
+          groups={[]}
+          activeBotId="bot-lead"
+          quotaSlot={(ctx) => <QuotaSlotStub {...ctx} />}
+          host={{
+            id: 'local',
+            label: { zh: '本机', en: 'This Mac' },
+            status: 'reconnecting',
+          }}
+          simulateMacTrafficLights
+          isMac
+        />
+        <div className="flex min-w-0 flex-1 flex-col pr-[10px] pb-[10px]">
+          <TopBar
+            sidebarVisualState="pinned"
+            canGoBack
+            canGoForward={false}
+            zoomLevel="session"
+            activeBot={{
+              id: 'bot-lead',
+              name: '主控',
+              avatar: 'preset:lead',
+              sessionCount: 14,
+            }}
+            activeSession={{
+              id: 'sess-lead-1',
+              title: { zh: '连接器拆分评审', en: 'Connector split review' },
+              source: { zh: '飞书', en: 'Feishu' },
+            }}
+            backgroundProcessCount={1}
+            connectionStatus="reconnecting"
+            isMac
+          />
+          <main className="flex flex-1 flex-col gap-3 rounded-paper bg-paper p-5 text-sm text-muted-foreground shadow-paper-lift">
+            Expanded live tree (single-highlight on active child, guide rail at
+            x=36px, overflow jump) alongside collapsed Bot summary pills and
+            TopBar single + button with reconnecting indicator.
+          </main>
+        </div>
+      </WindowFrame>
+    );
+  },
 };

@@ -26,6 +26,7 @@ import {
 /** 工作台叶节点支持的全部标签类型。 */
 export type WorkbenchTabKind =
   | 'session'
+  | 'launcher'
   | 'browser'
   | 'terminal'
   | 'file'
@@ -507,6 +508,7 @@ export function resolveActiveSideTabId(
 
 /** 集中管理分屏工作台的双语静态文案（全部经 `useI18n().pick()` 消费，零技术状态码外泄）。 */
 export const SPLIT_WORKBENCH_COPY = {
+  newTab: { zh: '新标签页', en: 'New Tab' },
   maximizePane: { zh: '放大此格', en: 'Maximize pane' },
   restorePane: { zh: '还原分屏（Esc）', en: 'Restore split (Esc)' },
   closeTab: { zh: '关闭标签', en: 'Close tab' },

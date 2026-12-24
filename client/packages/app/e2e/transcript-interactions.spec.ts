@@ -508,32 +508,34 @@ test('narrow 1024x720 3-pane header non-overlap, TurnRail gutter separation, mod
   ).toBeVisible();
   await server.waitForSessionIdle(seeded.aclSessionId ?? '');
 
-  // Verify 1024x720 TopBar breadcrumb and session actions non-overlap before opening narrow side-question overlay
+  // Verify 1024x720 TopBar breadcrumb and permanent '+' action non-overlap before opening narrow side-question overlay
   const topbar = page.getByTestId('chrome-topbar');
   const botCrumb = topbar.getByTestId('chrome-zoom-bot-sessions');
   const sessionTitleCrumb = topbar.getByTestId('chrome-zoom-session-title');
   const sessionMenuTrigger = topbar.getByTestId('chrome-session-menu-trigger');
-  const splitToggle = topbar.getByTestId('space-split-toggle');
+  const newTabBtn = topbar.getByTestId('chrome-new-session');
 
-  const [botBox, titleBox, menuBox, splitBox] = await Promise.all([
+  const [botBox, titleBox, menuBox, newTabBox] = await Promise.all([
     botCrumb.boundingBox(),
     sessionTitleCrumb.boundingBox(),
     sessionMenuTrigger.boundingBox(),
-    splitToggle.boundingBox(),
+    newTabBtn.boundingBox(),
   ]);
 
   expect(botBox).not.toBeNull();
   expect(titleBox).not.toBeNull();
   expect(menuBox).not.toBeNull();
-  expect(splitBox).not.toBeNull();
+  expect(newTabBox).not.toBeNull();
   expect(titleBox?.width ?? 0).toBeGreaterThan(32);
   expect((botBox?.x ?? 0) + (botBox?.width ?? 0)).toBeLessThanOrEqual(
     (titleBox?.x ?? 0) + 24,
   );
   expect((menuBox?.x ?? 0) + (menuBox?.width ?? 0)).toBeLessThanOrEqual(
-    (splitBox?.x ?? 0) + 1,
+    (newTabBox?.x ?? 0) + 1,
   );
-  expect((splitBox?.x ?? 0) + (splitBox?.width ?? 0)).toBeLessThanOrEqual(1024);
+  expect((newTabBox?.x ?? 0) + (newTabBox?.width ?? 0)).toBeLessThanOrEqual(
+    1024,
+  );
 
   // Open btw side question at 1024x720 -> SideQuestionPane renders cleanly without clipping
   await page.getByRole('button', { name: '从此回复分支' }).first().click();

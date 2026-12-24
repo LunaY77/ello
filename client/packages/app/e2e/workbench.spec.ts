@@ -69,8 +69,15 @@ test('home inbox, @Bot dispatch, and synchronized Bot × Project sidebar', async
   const botsSection = page.getByTestId('chrome-bots-section');
   await expect(botsSection.getByText('Dev Lead').first()).toBeVisible();
 
-  // Open historical sessions from Bot overview -> they appear in left sidebar as active Bot sessions
+  // Open historical sessions from Bot overview -> active opened chat surfaces in left sidebar while idle history tucks back into Bot Overview
   await openBotHistoryChat(page, 'Dev Lead', 'wt-5-connectors');
+  await expect(
+    botsSection
+      .locator('[data-testid^="chrome-bot-session-"]')
+      .filter({ hasText: 'wt-5-connectors' })
+      .first(),
+  ).toBeVisible();
+
   await openBotHistoryChat(page, 'Dev Lead', 'AgentCatalog 权限审查');
   await expect(
     botsSection
@@ -81,9 +88,8 @@ test('home inbox, @Bot dispatch, and synchronized Bot × Project sidebar', async
   await expect(
     botsSection
       .locator('[data-testid^="chrome-bot-session-"]')
-      .filter({ hasText: 'wt-5-connectors' })
-      .first(),
-  ).toBeVisible();
+      .filter({ hasText: 'wt-5-connectors' }),
+  ).toHaveCount(0);
 
   await expect(page.getByRole('log', { name: '对话' })).toBeVisible();
   await expect(page.getByText(/AgentCatalog\.resolve/).first()).toBeVisible();
@@ -207,8 +213,10 @@ test('conversation actions, Composer model/context popovers, split terminal, and
   ).toBeVisible();
   await page.keyboard.press('Escape');
 
-  // Open real Go PTY Terminal tab in right split pane via top workbench bar
-  await page.getByTestId('workbench-open-terminal').click();
+  // Open real Go PTY Terminal tab in right split pane via split-pane '+' -> NewTabLauncher
+  await page.getByTestId('pane-add-tab-g-2').click();
+  await expect(page.getByTestId('new-tab-launcher')).toBeVisible();
+  await page.getByTestId('launcher-action-terminal').click();
   const xtermCanvas = page.locator('.xterm').first();
   await expect(xtermCanvas).toBeVisible();
   await xtermCanvas.click();

@@ -489,6 +489,8 @@ export interface PrefsState {
   pinnedBotIds: string[];
   manualBotOrder: string[];
   collapsedFolderIds: string[];
+  /** 左侧栏中用户手动折叠活跃会话列表的 Bot ID 集合。 */
+  sidebarCollapsedBotIds: string[];
   /** 右侧工作台持久化标签页（唯一由 `prefs.ts` 落盘，彻底修复刷新丢失）。 */
   workbenchTabs: PanelTab[];
   connection: SavedConnection | null;
@@ -525,6 +527,9 @@ export interface PrefsActions {
   setCollapsedFolderIds: (ids: string[]) => void;
   setFolderCollapsed: (folderId: string, collapsed: boolean) => void;
   toggleFolderCollapsed: (folderId: string) => void;
+  setSidebarCollapsedBotIds: (ids: string[]) => void;
+  setBotSessionsCollapsed: (botId: string, collapsed: boolean) => void;
+  toggleBotSessionsCollapsed: (botId: string) => void;
   setWorkbenchTabs: (tabs: readonly PanelTab[]) => void;
   saveConnection: (connection: SavedConnection | null) => void;
   upsertHostProfile: (
@@ -583,6 +588,7 @@ function createInitialPrefsState(): PrefsState {
     pinnedBotIds: [],
     manualBotOrder: [],
     collapsedFolderIds: [],
+    sidebarCollapsedBotIds: [],
     workbenchTabs: hydrateWorkbenchTabs(),
     connection: null,
     hostProfiles: [],
@@ -980,6 +986,18 @@ export function sanitizePrefs(raw: unknown): Partial<PrefsState> {
   } else if (isStringArray(raw.collapsedGroupIds)) {
     out.collapsedFolderIds = raw.collapsedGroupIds;
   }
+  if (Array.isArray(raw.sidebarCollapsedBotIds)) {
+    const seen = new Set<string>();
+    const cleanIds: string[] = [];
+    for (const item of raw.sidebarCollapsedBotIds) {
+      if (typeof item !== 'string') continue;
+      const trimmed = item.trim();
+      if (!trimmed || seen.has(trimmed)) continue;
+      seen.add(trimmed);
+      cleanIds.push(trimmed);
+    }
+    out.sidebarCollapsedBotIds = cleanIds;
+  }
   if ('workbenchTabs' in raw && Array.isArray(raw.workbenchTabs)) {
     out.workbenchTabs = sanitizePanelTabs(raw.workbenchTabs);
   }
@@ -1218,6 +1236,27 @@ const usePrefsStore = create<PrefsStore>()(
               : [...s.collapsedFolderIds, folderId],
           }));
         },
+        setSidebarCollapsedBotIds: (sidebarCollapsedBotIds) => {
+          set({ sidebarCollapsedBotIds });
+        },
+        setBotSessionsCollapsed: (botId, collapsed) => {
+          set((s) => {
+            const exists = s.sidebarCollapsedBotIds.includes(botId);
+            if (collapsed === exists) return s;
+            return {
+              sidebarCollapsedBotIds: collapsed
+                ? [...s.sidebarCollapsedBotIds, botId]
+                : s.sidebarCollapsedBotIds.filter((id) => id !== botId),
+            };
+          });
+        },
+        toggleBotSessionsCollapsed: (botId) => {
+          set((s) => ({
+            sidebarCollapsedBotIds: s.sidebarCollapsedBotIds.includes(botId)
+              ? s.sidebarCollapsedBotIds.filter((id) => id !== botId)
+              : [...s.sidebarCollapsedBotIds, botId],
+          }));
+        },
         setWorkbenchTabs: (tabs) => {
           set({ workbenchTabs: sanitizePanelTabs(tabs) });
         },
@@ -1425,6 +1464,7 @@ const usePrefsStore = create<PrefsStore>()(
         pinnedBotIds,
         manualBotOrder,
         collapsedFolderIds,
+        sidebarCollapsedBotIds,
         workbenchTabs,
         connection,
         hostProfiles,
@@ -1446,6 +1486,7 @@ const usePrefsStore = create<PrefsStore>()(
         pinnedBotIds,
         manualBotOrder,
         collapsedFolderIds,
+        sidebarCollapsedBotIds,
         workbenchTabs,
         connection,
         hostProfiles,
@@ -1474,6 +1515,8 @@ export const usePinnedBotIds = () => usePrefsStore((s) => s.pinnedBotIds);
 export const useManualBotOrder = () => usePrefsStore((s) => s.manualBotOrder);
 export const useCollapsedFolderIds = () =>
   usePrefsStore((s) => s.collapsedFolderIds);
+export const useSidebarCollapsedBotIds = () =>
+  usePrefsStore((s) => s.sidebarCollapsedBotIds);
 export const useHostProfiles = () => usePrefsStore((s) => s.hostProfiles);
 export const useActiveHostProfileId = () =>
   usePrefsStore((s) => s.activeHostProfileId);

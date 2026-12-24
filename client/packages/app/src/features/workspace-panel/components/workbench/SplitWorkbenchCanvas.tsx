@@ -37,6 +37,7 @@ import {
   Minimize2,
   PanelRightClose,
   PanelRightOpen,
+  Plus,
   Terminal as TerminalIcon,
   Users,
   X,
@@ -88,6 +89,7 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import { useI18n } from '@/hooks/use-i18n';
+import { isMac as detectIsMac } from '@/lib/platform';
 import { getOverlaysActions } from '@/store/overlays';
 import {
   DEFAULT_SPLIT_RATIO,
@@ -179,6 +181,12 @@ export interface SplitWorkbenchCanvasProps {
   initialFocusedGroupId?: string | null;
   /** 可选聚焦分组变更通知（用于同步持久化焦点格）。 */
   onFocusedGroupChange?: (groupId: string) => void;
+  /** 可选外部聚焦/唤起脉冲信号（如重复点击顶栏 `+` 或按 `⌘T` 时递增），驱动窄屏/紧凑/放大态复位以显露目标页签。 */
+  externalRevealSignal?: number;
+  /** 可选点击某分屏标签栏末尾 `+` 按钮时在该分屏打开/激活新建标签页的回调。 */
+  onOpenNewTab?: (groupId: string) => void;
+  /** 可选覆盖快捷键提示平台（macOS 显示 `⌘T`，其他平台显示 `Ctrl+T`）。 */
+  isMac?: boolean;
   /** 可选重复对照同一会话时的温和回调提示。 */
   onDuplicateCompareRejected?: (sessionTabId: string) => void;
   className?: string;
@@ -188,6 +196,8 @@ function renderTabKindIcon(kind: WorkbenchTabKind, className?: string) {
   switch (kind) {
     case 'session':
       return <MessageSquare aria-hidden="true" className={className} />;
+    case 'launcher':
+      return <Plus aria-hidden="true" className={className} />;
     case 'compare_session':
       return <Columns2 aria-hidden="true" className={className} />;
     case 'delegation_peek':
@@ -292,6 +302,8 @@ interface LeafPaneProps {
   onFocusGroup: (groupId: string) => void;
   onSelectTab: (groupId: string, tabId: string) => void;
   onCloseTab: (tabId: string) => void;
+  onOpenNewTab?: (groupId: string) => void;
+  newTabShortcut: string;
   onToggleMaximize: (groupId: string) => void;
   onPointerDownTab: (
     event: ReactPointerEvent<HTMLElement>,
@@ -326,6 +338,8 @@ function LeafPane({
   onFocusGroup,
   onSelectTab,
   onCloseTab,
+  onOpenNewTab,
+  newTabShortcut,
   onToggleMaximize,
   onPointerDownTab,
   onRegisterPaneElement,
@@ -523,6 +537,29 @@ function LeafPane({
                 );
               })}
 
+              {/* 分屏标签栏末尾 26×26px `+` 按钮（与顶栏 `+` 统一打开本分屏 NewTabLauncher） */}
+              {onOpenNewTab ? (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <button
+                      type="button"
+                      data-testid={`pane-add-tab-${group.id}`}
+                      aria-label={pick(SPLIT_WORKBENCH_COPY.newTab)}
+                      onClick={() => {
+                        onFocusGroup(group.id);
+                        onOpenNewTab(group.id);
+                      }}
+                      className="ello-press ml-[1px] inline-flex size-[26px] shrink-0 items-center justify-center rounded-[var(--radius-sm)] text-muted-foreground transition-colors duration-[120ms] hover:bg-foreground/[0.06] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                    >
+                      <Plus aria-hidden="true" className="size-[14px]" />
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent side="bottom">
+                    {pick(SPLIT_WORKBENCH_COPY.newTab)} {newTabShortcut}
+                  </TooltipContent>
+                </Tooltip>
+              ) : null}
+
               {/* 同栏重排与跨栏 TabBar 指定位置插入的 2px 竖向指示线 */}
               {tabBarInsertIndicator !== null ? (
                 <span
@@ -662,6 +699,8 @@ interface SplitBranchProps {
   onFocusGroup: (groupId: string) => void;
   onSelectTab: (groupId: string, tabId: string) => void;
   onCloseTab: (tabId: string) => void;
+  onOpenNewTab?: (groupId: string) => void;
+  newTabShortcut: string;
   onToggleMaximize: (groupId: string) => void;
   onPointerDownTab: (
     event: ReactPointerEvent<HTMLElement>,
@@ -706,6 +745,8 @@ function SplitBranch({
   onFocusGroup,
   onSelectTab,
   onCloseTab,
+  onOpenNewTab,
+  newTabShortcut,
   onToggleMaximize,
   onPointerDownTab,
   onRegisterPaneElement,
@@ -760,6 +801,8 @@ function SplitBranch({
         onFocusGroup={onFocusGroup}
         onSelectTab={onSelectTab}
         onCloseTab={onCloseTab}
+        onOpenNewTab={onOpenNewTab}
+        newTabShortcut={newTabShortcut}
         onToggleMaximize={onToggleMaximize}
         onPointerDownTab={onPointerDownTab}
         onRegisterPaneElement={onRegisterPaneElement}
@@ -816,6 +859,8 @@ function SplitBranch({
           onFocusGroup={onFocusGroup}
           onSelectTab={onSelectTab}
           onCloseTab={onCloseTab}
+          onOpenNewTab={onOpenNewTab}
+          newTabShortcut={newTabShortcut}
           onToggleMaximize={onToggleMaximize}
           onPointerDownTab={onPointerDownTab}
           onRegisterPaneElement={onRegisterPaneElement}
@@ -892,6 +937,8 @@ function SplitBranch({
           onFocusGroup={onFocusGroup}
           onSelectTab={onSelectTab}
           onCloseTab={onCloseTab}
+          onOpenNewTab={onOpenNewTab}
+          newTabShortcut={newTabShortcut}
           onToggleMaximize={onToggleMaximize}
           onPointerDownTab={onPointerDownTab}
           onRegisterPaneElement={onRegisterPaneElement}
@@ -948,12 +995,25 @@ export function SplitWorkbenchCanvas({
   onTabClosed,
   initialFocusedGroupId = null,
   onFocusedGroupChange,
+  externalRevealSignal = 0,
+  onOpenNewTab,
+  isMac,
   onDuplicateCompareRejected,
   className,
 }: SplitWorkbenchCanvasProps) {
   const { pick } = useI18n();
+  const mac = isMac ?? detectIsMac();
+  const newTabShortcut = mac ? '⌘T' : 'Ctrl+T';
   const canvasRef = useRef<HTMLDivElement>(null);
   const parkingRef = useRef<HTMLDivElement>(null);
+  const lastInternalLayoutRef = useRef<LayoutNode | null>(null);
+  const commitLayoutChange = useCallback(
+    (next: LayoutNode) => {
+      lastInternalLayoutRef.current = next;
+      onLayoutChange(next);
+    },
+    [onLayoutChange],
+  );
 
   const [measuredViewport, setMeasuredViewport] =
     useState<ViewportSize>(FALLBACK_VIEWPORT);
@@ -1358,6 +1418,242 @@ export function SplitWorkbenchCanvas({
       ),
     [layout, protectedSessionTabId, narrowPreferredTabId, tabs],
   );
+  // 外部 Store 变更布局（如顶栏 `+` / `⌘T` / 启动器原地或右侧拆屏提升 / `⌘J`）或递增外部唤起信号时，
+  // 同步复位窄屏浮层关闭态与首选页签、紧凑态 `compactActiveByGroup` 覆写与单格放大态 `maximizedGroupId`，
+  // 确保新开或被聚焦的页签（含右侧拆屏新格）立即可见而不被旧局部态遮挡。
+  const prevExternalSyncRef = useRef<{
+    sessionTabId: string;
+    layout: LayoutNode;
+    externalRevealSignal: number;
+  }>({
+    sessionTabId: protectedSessionTabId,
+    layout,
+    externalRevealSignal,
+  });
+  useEffect(() => {
+    const prev = prevExternalSyncRef.current;
+    prevExternalSyncRef.current = {
+      sessionTabId: protectedSessionTabId,
+      layout,
+      externalRevealSignal,
+    };
+
+    if (prev.sessionTabId !== protectedSessionTabId) {
+      return;
+    }
+
+    const layoutChangedExternally =
+      prev.layout !== layout && layout !== lastInternalLayoutRef.current;
+    const revealSignalChanged =
+      prev.externalRevealSignal !== externalRevealSignal &&
+      externalRevealSignal > 0;
+    if (!layoutChangedExternally && !revealSignalChanged) {
+      return;
+    }
+
+    const prevGroups = listGroups(prev.layout);
+    const nextGroups = listGroups(layout);
+    const prevTabIds = new Set<string>();
+    const prevActiveByGroup = new Map<string, string>();
+    for (const group of prevGroups) {
+      prevActiveByGroup.set(group.id, group.active);
+      for (const tabId of group.tabs) {
+        prevTabIds.add(tabId);
+      }
+    }
+
+    const nextTabIds = new Set<string>();
+    const addedTabs: string[] = [];
+    for (const group of nextGroups) {
+      for (const tabId of group.tabs) {
+        nextTabIds.add(tabId);
+        if (!prevTabIds.has(tabId)) {
+          addedTabs.push(tabId);
+        }
+      }
+    }
+
+    const preferredGroup = initialFocusedGroupId
+      ? (nextGroups.find((g) => g.id === initialFocusedGroupId) ?? null)
+      : null;
+
+    let targetTabId: string | null = null;
+    if (addedTabs.length > 0) {
+      if (preferredGroup) {
+        if (addedTabs.includes(preferredGroup.active)) {
+          targetTabId = preferredGroup.active;
+        } else {
+          targetTabId =
+            preferredGroup.tabs.find((id) => addedTabs.includes(id)) ?? null;
+        }
+      }
+      if (!targetTabId) {
+        targetTabId =
+          addedTabs.find((id) => id !== protectedSessionTabId) ??
+          addedTabs[0] ??
+          null;
+      }
+    } else if (layoutChangedExternally) {
+      if (
+        preferredGroup &&
+        prevActiveByGroup.get(preferredGroup.id) !== preferredGroup.active
+      ) {
+        targetTabId = preferredGroup.active;
+      } else {
+        const changedGroup = nextGroups.find(
+          (g) => prevActiveByGroup.get(g.id) !== g.active,
+        );
+        targetTabId = changedGroup?.active ?? null;
+      }
+    }
+
+    if (!targetTabId && revealSignalChanged) {
+      const isLauncherId = (tabId: string): boolean =>
+        getOwnTab(tabs, tabId)?.kind === 'launcher' ||
+        tabId.startsWith('launcher:');
+      if (preferredGroup) {
+        if (isLauncherId(preferredGroup.active)) {
+          targetTabId = preferredGroup.active;
+        } else {
+          targetTabId =
+            preferredGroup.tabs.find(isLauncherId) ?? preferredGroup.active;
+        }
+      } else {
+        const launcherGroup = nextGroups.find((g) => g.tabs.some(isLauncherId));
+        targetTabId =
+          launcherGroup?.tabs.find(isLauncherId) ??
+          nextGroups[0]?.active ??
+          null;
+      }
+    }
+
+    const compactedPrev = compactLayoutToMaxPanes(
+      prev.layout,
+      protectedSessionTabId,
+      COMPACT_MAX_PANES,
+    );
+    const compactedNext = compactLayoutToMaxPanes(
+      layout,
+      protectedSessionTabId,
+      COMPACT_MAX_PANES,
+    );
+    const compactedNextGroups = listGroups(compactedNext);
+    const compactedTabsByGroup = new Map<string, ReadonlySet<string>>(
+      compactedNextGroups.map((g) => [g.id, new Set(g.tabs)]),
+    );
+
+    const prevVisibleView =
+      viewportMode === 'compact' ? compactedPrev : prev.layout;
+    const nextVisibleView = viewportMode === 'compact' ? compactedNext : layout;
+    const paneCountGrew =
+      countPanes(nextVisibleView) > countPanes(prevVisibleView);
+
+    updateCurrentSessionUi((entry) => {
+      // 1. 清理紧凑态过期的 compactActiveByGroup 覆写，并确保目标页签在紧凑视图中立即可见
+      let nextCompactActive: ReadonlyMap<string, string> =
+        entry.compactActiveByGroup;
+      let mutableCompactActive: Map<string, string> | null = null;
+      const getMutableCompactActive = (): Map<string, string> => {
+        if (mutableCompactActive === null) {
+          mutableCompactActive = new Map(entry.compactActiveByGroup);
+          nextCompactActive = mutableCompactActive;
+        }
+        return mutableCompactActive;
+      };
+
+      for (const [gid, tid] of entry.compactActiveByGroup) {
+        const validTabs = compactedTabsByGroup.get(gid);
+        if (!validTabs || !validTabs.has(tid)) {
+          getMutableCompactActive().delete(gid);
+        }
+      }
+
+      if (targetTabId) {
+        const compactTargetGroup = findGroupByTab(compactedNext, targetTabId);
+        if (compactTargetGroup) {
+          if (compactTargetGroup.active === targetTabId) {
+            if (nextCompactActive.has(compactTargetGroup.id)) {
+              getMutableCompactActive().delete(compactTargetGroup.id);
+            }
+          } else if (
+            nextCompactActive.get(compactTargetGroup.id) !== targetTabId
+          ) {
+            getMutableCompactActive().set(compactTargetGroup.id, targetTabId);
+          }
+        }
+      }
+
+      // 2. 复位窄屏浮层关闭态与首选页签
+      let nextNarrowPreferred = entry.narrowPreferredTabId;
+      let nextNarrowDismissed = entry.narrowOverlayDismissed;
+      if (targetTabId && targetTabId !== protectedSessionTabId) {
+        nextNarrowPreferred = targetTabId;
+        nextNarrowDismissed = false;
+      } else if (nextNarrowPreferred && !nextTabIds.has(nextNarrowPreferred)) {
+        nextNarrowPreferred = null;
+      }
+
+      // 3. 复位单格放大态（当新开/提升页签落入其他分屏或外部新增分屏格时退出放大态）
+      let nextMaximizedGroupId = entry.maximizedGroupId;
+      if (nextMaximizedGroupId !== null) {
+        const visibleTargetGroup = targetTabId
+          ? findGroupByTab(nextVisibleView, targetTabId)
+          : preferredGroup
+            ? (listGroups(nextVisibleView).find(
+                (g) => g.id === preferredGroup.id,
+              ) ?? null)
+            : null;
+        if (
+          paneCountGrew ||
+          (visibleTargetGroup &&
+            visibleTargetGroup.id !== nextMaximizedGroupId) ||
+          (!visibleTargetGroup && (addedTabs.length > 0 || revealSignalChanged))
+        ) {
+          nextMaximizedGroupId = null;
+        }
+      }
+
+      // 4. 同步聚焦分屏 ID
+      let nextFocusedGroupId = entry.focusedGroupId;
+      const visibleFocusGroupId = targetTabId
+        ? (findGroupByTab(nextVisibleView, targetTabId)?.id ?? null)
+        : preferredGroup &&
+            listGroups(nextVisibleView).some((g) => g.id === preferredGroup.id)
+          ? preferredGroup.id
+          : null;
+      if (visibleFocusGroupId) {
+        nextFocusedGroupId = visibleFocusGroupId;
+      }
+
+      if (
+        nextCompactActive === entry.compactActiveByGroup &&
+        nextNarrowPreferred === entry.narrowPreferredTabId &&
+        nextNarrowDismissed === entry.narrowOverlayDismissed &&
+        nextMaximizedGroupId === entry.maximizedGroupId &&
+        nextFocusedGroupId === entry.focusedGroupId
+      ) {
+        return entry;
+      }
+
+      return {
+        ...entry,
+        compactActiveByGroup: nextCompactActive,
+        narrowPreferredTabId: nextNarrowPreferred,
+        narrowOverlayDismissed: nextNarrowDismissed,
+        maximizedGroupId: nextMaximizedGroupId,
+        focusedGroupId: nextFocusedGroupId,
+      };
+    });
+  }, [
+    externalRevealSignal,
+    initialFocusedGroupId,
+    layout,
+    protectedSessionTabId,
+    tabs,
+    updateCurrentSessionUi,
+    viewportMode,
+  ]);
+
   const showNarrowOverlay =
     viewportMode === 'narrow' &&
     activeNarrowSideTabId !== null &&
@@ -1435,7 +1731,7 @@ export function SplitWorkbenchCanvas({
         SPLIT_GUTTER_SIZE,
       );
       if (next !== layout) {
-        onLayoutChange(next);
+        commitLayoutChange(next);
       }
       if (viewportMode === 'compact') {
         const compactedNext = compactLayoutToMaxPanes(
@@ -1478,7 +1774,7 @@ export function SplitWorkbenchCanvas({
       layout,
       protectedSessionTabId,
       viewportMode,
-      onLayoutChange,
+      commitLayoutChange,
       effectiveMaximizedGroupId,
       setCompactActiveByGroup,
       setFocusedGroupId,
@@ -1505,7 +1801,7 @@ export function SplitWorkbenchCanvas({
         SPLIT_GUTTER_SIZE,
       );
       if (next !== layout) {
-        onLayoutChange(next);
+        commitLayoutChange(next);
       }
       if (
         viewportMode === 'compact' &&
@@ -1553,7 +1849,7 @@ export function SplitWorkbenchCanvas({
       protectedSessionTabId,
       effectiveViewport,
       viewportMode,
-      onLayoutChange,
+      commitLayoutChange,
       onDuplicateCompareRejected,
       effectiveMaximizedGroupId,
       setCompactActiveByGroup,
@@ -1572,7 +1868,7 @@ export function SplitWorkbenchCanvas({
       }
       const next = closeTab(layout, tabId, protectedSessionTabId);
       if (next !== layout) {
-        onLayoutChange(next);
+        commitLayoutChange(next);
         onTabClosed?.(tabId);
       }
     },
@@ -1580,7 +1876,7 @@ export function SplitWorkbenchCanvas({
       layout,
       protectedSessionTabId,
       onBeforeCloseTab,
-      onLayoutChange,
+      commitLayoutChange,
       onTabClosed,
     ],
   );
@@ -1609,7 +1905,7 @@ export function SplitWorkbenchCanvas({
             tabId,
           );
           if (nextOriginal !== layout) {
-            onLayoutChange(nextOriginal);
+            commitLayoutChange(nextOriginal);
           }
         }
         return;
@@ -1617,14 +1913,14 @@ export function SplitWorkbenchCanvas({
 
       const next = setActiveTabInGroup(layout, groupId, tabId);
       if (next !== layout) {
-        onLayoutChange(next);
+        commitLayoutChange(next);
       }
     },
     [
       clearSuppressClickReset,
       viewportMode,
       layout,
-      onLayoutChange,
+      commitLayoutChange,
       setCompactActiveByGroup,
       setFocusedGroupId,
     ],
@@ -1644,7 +1940,7 @@ export function SplitWorkbenchCanvas({
   const latestModeRef = useRef(viewportMode);
   const latestMaxPanesRef = useRef(maxPanes);
   const latestMaximizedGroupIdRef = useRef(effectiveMaximizedGroupId);
-  const latestOnLayoutChangeRef = useRef(onLayoutChange);
+  const latestOnLayoutChangeRef = useRef(commitLayoutChange);
   const latestOnReorderTabRef = useRef(onReorderTab);
   useLayoutEffect(() => {
     latestLayoutRef.current = layout;
@@ -1653,7 +1949,7 @@ export function SplitWorkbenchCanvas({
     latestModeRef.current = viewportMode;
     latestMaxPanesRef.current = maxPanes;
     latestMaximizedGroupIdRef.current = effectiveMaximizedGroupId;
-    latestOnLayoutChangeRef.current = onLayoutChange;
+    latestOnLayoutChangeRef.current = commitLayoutChange;
     latestOnReorderTabRef.current = onReorderTab;
   });
 
@@ -2173,10 +2469,10 @@ export function SplitWorkbenchCanvas({
       if (next !== currentOriginal) {
         latestLayoutRef.current = next;
         latestEffectiveLayoutRef.current = next;
-        onLayoutChange(next);
+        commitLayoutChange(next);
       }
     },
-    [onLayoutChange, setCompactRatioBySplit],
+    [commitLayoutChange, setCompactRatioBySplit],
   );
 
   const handleStartSplitResize = useCallback(
@@ -2637,6 +2933,8 @@ export function SplitWorkbenchCanvas({
             onFocusGroup={setFocusedGroupId}
             onSelectTab={handleSelectTab}
             onCloseTab={handleCloseTab}
+            onOpenNewTab={onOpenNewTab}
+            newTabShortcut={newTabShortcut}
             onToggleMaximize={handleToggleMaximize}
             onPointerDownTab={handlePointerDownTab}
             onRegisterPaneElement={registerPaneElement}

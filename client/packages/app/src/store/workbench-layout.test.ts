@@ -16,11 +16,14 @@ import {
   MIN_PANE_WIDTH,
   moveTab,
   openCompareSession,
+  openTabInGroup,
   openToolTab,
   pruneUnknownTabs,
   reorderTabInGroup,
+  replaceLauncherTabInLayout,
   resizeSplit,
   setActiveTabInGroup,
+  splitLauncherTabRightInLayout,
   type LayoutNode,
   type ViewportSize,
 } from './workbench-layout';
@@ -1041,5 +1044,148 @@ describe('workbench-layout pure binary split tree engine', () => {
         gutter +
         (clampedRects['g-2']?.width ?? 0),
     ).toBeCloseTo(contentViewport.width, 6);
+  });
+
+  it('opens launcher tabs inside a target group, replaces them in-place, and splits right while destroying transient launchers', () => {
+    const single = deepFreeze(createSinglePaneLayout('session:main'));
+
+    // 1. openTabInGroup appends transient launcher tab into g-1 without duplicating
+    const withLauncher = deepFreeze(
+      openTabInGroup(single, 'g-1', 'launcher:g-1'),
+    );
+    expect(isSingleSessionOnly(withLauncher)).toBe(false);
+    expect(findGroupByTab(withLauncher, 'launcher:g-1')?.tabs).toEqual([
+      'session:main',
+      'launcher:g-1',
+    ]);
+    expect(findGroupByTab(withLauncher, 'launcher:g-1')?.active).toBe(
+      'launcher:g-1',
+    );
+
+    // Re-calling openTabInGroup is idempotent and preserves tab count
+    const idempotent = openTabInGroup(withLauncher, 'g-1', 'launcher:g-1');
+    expect(findGroupByTab(idempotent, 'launcher:g-1')?.tabs).toEqual([
+      'session:main',
+      'launcher:g-1',
+    ]);
+
+    // Defense-in-depth: openTabInGroup never duplicates a tabId that already lives in another group
+    const twoPanesWithLauncherInRight: LayoutNode = deepFreeze({
+      type: 'split',
+      id: 's-1',
+      dir: 'row',
+      ratio: 0.5,
+      a: {
+        type: 'group',
+        id: 'g-1',
+        tabs: ['session:main'],
+        active: 'session:main',
+      },
+      b: {
+        type: 'group',
+        id: 'g-2',
+        tabs: ['file:a.ts', 'launcher:g-1'],
+        active: 'file:a.ts',
+      },
+    });
+    const dedupCrossGroup = openTabInGroup(
+      twoPanesWithLauncherInRight,
+      'g-1',
+      'launcher:g-1',
+    );
+    const allTabsAfterCross = listGroups(dedupCrossGroup).flatMap(
+      (g) => g.tabs,
+    );
+    expect(
+      allTabsAfterCross.filter((id) => id === 'launcher:g-1'),
+    ).toHaveLength(1);
+    expect(findGroupByTab(dedupCrossGroup, 'launcher:g-1')?.active).toBe(
+      'launcher:g-1',
+    );
+
+    // 2. replaceLauncherTabInLayout promotes launcher in-place with zero leftover launcher tab
+    const replaced = deepFreeze(
+      replaceLauncherTabInLayout(
+        withLauncher,
+        'launcher:g-1',
+        'term:1',
+        'session:main',
+      ),
+    );
+    expect(findGroupByTab(replaced, 'launcher:g-1')).toBeNull();
+    expect(findGroupByTab(replaced, 'term:1')?.tabs).toEqual([
+      'session:main',
+      'term:1',
+    ]);
+    expect(findGroupByTab(replaced, 'term:1')?.active).toBe('term:1');
+
+    // If replacement tab already exists in another group, launcher is removed and existing tab is activated
+    const splitWithFile = deepFreeze(
+      openToolTab(single, 'session:main', 'file:a.ts', DESKTOP_VIEWPORT),
+    );
+    const splitWithLauncherInLeft = deepFreeze(
+      openTabInGroup(splitWithFile, 'g-1', 'launcher:g-1'),
+    );
+    const dedupReplaced = replaceLauncherTabInLayout(
+      splitWithLauncherInLeft,
+      'launcher:g-1',
+      'file:a.ts',
+      'session:main',
+    );
+    expect(findGroupByTab(dedupReplaced, 'launcher:g-1')).toBeNull();
+    expect(
+      listGroups(dedupReplaced)
+        .flatMap((g) => g.tabs)
+        .filter((id) => id === 'file:a.ts'),
+    ).toHaveLength(1);
+    expect(findGroupByTab(dedupReplaced, 'file:a.ts')?.active).toBe(
+      'file:a.ts',
+    );
+
+    // 3. splitLauncherTabRightInLayout destroys launcher and opens target in a right split pane
+    const splitRight = splitLauncherTabRightInLayout(
+      withLauncher,
+      'launcher:g-1',
+      'browser:1',
+      'session:main',
+      { viewport: DESKTOP_VIEWPORT },
+    );
+    expect(findGroupByTab(splitRight, 'launcher:g-1')).toBeNull();
+    expect(countPanes(splitRight)).toBe(2);
+    expect(findGroupByTab(splitRight, 'session:main')?.id).toBe('g-1');
+    expect(findGroupByTab(splitRight, 'browser:1')?.id).not.toBe('g-1');
+
+    // Narrow viewport falls back cleanly without breaking 320px minimum pane width
+    const narrowSplit = splitLauncherTabRightInLayout(
+      withLauncher,
+      'launcher:g-1',
+      'browser:1',
+      'session:main',
+      { viewport: { width: 520, height: 700 } },
+    );
+    expect(findGroupByTab(narrowSplit, 'launcher:g-1')).toBeNull();
+    expect(countPanes(narrowSplit)).toBe(1);
+    expect(findGroupByTab(narrowSplit, 'browser:1')?.active).toBe('browser:1');
+
+    // Exact 8px gutter boundary: 648px content width splits into 320 + 8 + 320 (allowed), 647px falls back (319.5 < 320)
+    const exactGutterAllowed = splitLauncherTabRightInLayout(
+      withLauncher,
+      'launcher:g-1',
+      'browser:1',
+      'session:main',
+      { viewport: { width: 648, height: 700 }, gutterSize: 8 },
+    );
+    expect(countPanes(exactGutterAllowed)).toBe(2);
+    const exactGutterBlocked = splitLauncherTabRightInLayout(
+      withLauncher,
+      'launcher:g-1',
+      'browser:1',
+      'session:main',
+      { viewport: { width: 647, height: 700 }, gutterSize: 8 },
+    );
+    expect(countPanes(exactGutterBlocked)).toBe(1);
+    expect(findGroupByTab(exactGutterBlocked, 'browser:1')?.active).toBe(
+      'browser:1',
+    );
   });
 });
