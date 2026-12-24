@@ -1,5 +1,7 @@
 import { create } from 'zustand';
 
+import { createNavHistoryTriggerGuard } from './nav-history';
+
 import { paths } from '@/config/paths';
 import type { BotCreateOfferProposal } from '@/lib/api';
 import { navigateTo } from '@/lib/navigation';
@@ -46,6 +48,9 @@ export interface NewBotOfferDraft {
   /** 重名冲突时自动聚焦名称输入框并展示冲突提示。 */
   focusNameOnConflict?: boolean;
 }
+
+/** 触发一叠返回的来源渠道（用于跨 Electron IPC 与 DOM 快捷键去重）。 */
+export type DeckBackSource = 'ipc' | 'keydown' | 'mouse' | 'popstate';
 
 /** 全局唯一「一叠（Deck）」浮层状态（URL 保持不变，打开期间由 `DeckDialog` 避让原生浏览器）。 */
 export interface DeckOverlayState {
@@ -100,6 +105,11 @@ export interface OverlaysActions {
   setDeckItem: (itemId: string, queueOrder?: readonly string[]) => void;
   /** 关闭全局唯一「一叠（Deck）」并记录最后停留工作项 ID 供调用方恢复焦点。 */
   closeDeck: (lastViewedItemId?: string | null) => void;
+  /**
+   * 统一执行一叠返回：存在前景模态弹窗或未打开一叠时早退；复用跨源防重入窗口避免
+   * Electron IPC `onNavHistory` 与 DOM `keydown` 同次双触发；优先弹出下钻导航栈，栈空才关闭一叠。
+   */
+  goBackOrCloseDeck: (source?: DeckBackSource) => boolean;
   /** 记录已消费的 `⌘⇧U` 急跳序号。 */
   markUrgentJumpConsumed: (seq: number) => void;
   /** 从对话内 `BotCreateOfferCard` 拉起预填 `NewBotDialog`。 */
@@ -128,6 +138,23 @@ export interface OverlaysActions {
 type OverlaysStore = OverlaysState & { actions: OverlaysActions };
 
 let navRequestSeq = 0;
+let activeDeckBackHandler: (() => boolean) | null = null;
+const deckBackTriggerGuard = createNavHistoryTriggerGuard();
+
+/**
+ * 注册当前活跃一叠的内部导航栈返回处理器（由 `LiveDeckOverlay` 独占调用）：
+ * 处理器返回 `true` 表示已退回上一项，返回 `false` 表示导航栈已空应关闭一叠。
+ */
+export function registerDeckBackHandler(
+  handler: (() => boolean) | null,
+): () => void {
+  activeDeckBackHandler = handler;
+  return () => {
+    if (activeDeckBackHandler === handler) {
+      activeDeckBackHandler = null;
+    }
+  };
+}
 
 function readCurrentNonSettingsPath(): string | null {
   if (typeof window === 'undefined') return null;
@@ -241,6 +268,24 @@ const useOverlaysStore = create<OverlaysStore>()((set, get) => ({
           deckCloseSeq: state.deckCloseSeq + 1,
         };
       });
+    },
+    goBackOrCloseDeck: (source) => {
+      const state = get();
+      if (state.dialog !== null || state.deck === null) {
+        return false;
+      }
+      if (
+        source &&
+        source !== 'popstate' &&
+        !deckBackTriggerGuard.shouldAllow('back', source)
+      ) {
+        return false;
+      }
+      if (activeDeckBackHandler?.()) {
+        return true;
+      }
+      get().actions.closeDeck();
+      return true;
     },
     markUrgentJumpConsumed: (seq) => {
       set((state) =>
@@ -383,5 +428,7 @@ export const patchOverlaysState = (patch: Partial<OverlaysState>) => {
 };
 export const resetOverlaysState = () => {
   navRequestSeq = 0;
+  activeDeckBackHandler = null;
+  deckBackTriggerGuard.reset();
   useOverlaysStore.setState(initialOverlaysState);
 };

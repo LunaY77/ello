@@ -11,6 +11,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DecisionInputBlock,
   InSessionDecisionCard,
+  LiveDecisionCard,
   ScrolledAwayDecisionPill,
   SessionTasksBar,
   type DecisionAttachment,
@@ -18,7 +19,13 @@ import {
   type SessionTaskEntry,
 } from './index';
 
+import type { InboxItem } from '@/lib/api';
 import { getPrefsActions } from '@/store/prefs';
+import { FakeBackend, SEED_BOT_IDS } from '@/testing/fake-backend';
+import {
+  createTestShell,
+  renderWithProviders,
+} from '@/testing/RenderWithProviders';
 
 const SAMPLE_OPTIONS: readonly DecisionOption[] = [
   {
@@ -815,5 +822,317 @@ describe('Approvals/InSessionDecision', () => {
       text: '',
       attachments: [],
     });
+  });
+
+  it('supports pasting images and dropping files in DecisionInputBlock without intercepting plain text paste', () => {
+    const onAddFiles = vi.fn();
+    render(
+      <DecisionInputBlock
+        decisionId="dec-paste-drop"
+        options={[]}
+        onAddFiles={onAddFiles}
+      />,
+    );
+
+    const input = screen.getByTestId('decision-reply-input');
+    const dropzone = screen.getByTestId('decision-reply-dropzone');
+
+    // 1. Plain text paste must NOT call preventDefault() or onAddFiles
+    const plainPasteEvent = new Event('paste', {
+      bubbles: true,
+      cancelable: true,
+    });
+    Object.defineProperty(plainPasteEvent, 'clipboardData', {
+      value: {
+        files: [],
+        items: [{ kind: 'string', getAsFile: () => null }],
+        types: ['text/plain'],
+      },
+    });
+    fireEvent(input, plainPasteEvent);
+    expect(plainPasteEvent.defaultPrevented).toBe(false);
+    expect(onAddFiles).not.toHaveBeenCalled();
+
+    // 2. Pasting an unnamed screenshot image from clipboardData.items calls preventDefault() & onAddFiles
+    const unnamedPng = new File([new Uint8Array([137, 80, 78, 71])], '', {
+      type: 'image/png',
+    });
+    const imagePasteEvent = new Event('paste', {
+      bubbles: true,
+      cancelable: true,
+    });
+    Object.defineProperty(imagePasteEvent, 'clipboardData', {
+      value: {
+        files: [],
+        items: [{ kind: 'file', getAsFile: () => unnamedPng }],
+        types: ['Files'],
+      },
+    });
+    fireEvent(input, imagePasteEvent);
+    expect(imagePasteEvent.defaultPrevented).toBe(true);
+    expect(onAddFiles).toHaveBeenCalledTimes(1);
+    const pastedFiles = onAddFiles.mock.calls[0]?.[0] as File[] | undefined;
+    expect(pastedFiles?.[0]?.name).toMatch(/^pasted-image-\d+\.png$/);
+
+    // 3. Dragging and dropping a file on the reply dropzone highlights and calls onAddFiles
+    const droppedFile = new File(['diagram'], 'arch.png', {
+      type: 'image/png',
+    });
+    const transfer = {
+      files: [droppedFile],
+      items: [{ kind: 'file', getAsFile: () => droppedFile }],
+      types: ['Files'],
+      dropEffect: 'none',
+    };
+    fireEvent.dragEnter(dropzone, { dataTransfer: transfer });
+    expect(dropzone).toHaveAttribute('data-drag-over', 'true');
+    fireEvent.drop(dropzone, { dataTransfer: transfer });
+    expect(dropzone).not.toHaveAttribute('data-drag-over');
+    expect(onAddFiles).toHaveBeenCalledTimes(2);
+    const droppedArg = onAddFiles.mock.calls[1]?.[0] as File[] | undefined;
+    expect(droppedArg?.[0]?.name).toBe('arch.png');
+  });
+
+  it('uploads pasted screenshots via POST /v1/items/{id}/attachments in LiveDecisionCard', async () => {
+    const backend = new FakeBackend();
+    backend.workItems = [
+      {
+        id: 'wi_live_paste',
+        owner_bot_id: SEED_BOT_IDS.devLead,
+        owner_bot_name: 'Dev Lead',
+        parent_item_id: null,
+        depth: 0,
+        title: '验证 Needs you 贴图',
+        description: '',
+        done_means: '',
+        status: 'needs_you',
+        priority: 'p1',
+        project_id: null,
+        worktree_id: null,
+        session_id: null,
+        swarm_task_id: null,
+        pending_inbox_count: 1,
+        pending_inbox_ids: ['inb_live_paste'],
+        blocked_by_item_ids: [],
+        progress: {
+          total: 0,
+          done: 0,
+          cancelled: 0,
+          in_progress: 0,
+          needs_you: 0,
+          waiting: 0,
+        },
+        revision: 1,
+        created_at: '2026-12-24T03:00:00.000Z',
+        updated_at: '2026-12-24T03:00:00.000Z',
+        waiting_since: '2026-12-24T03:00:00.000Z',
+      },
+    ];
+    const approval: InboxItem = {
+      id: 'inb_live_paste',
+      kind: 'choice',
+      state: 'pending',
+      bot_id: SEED_BOT_IDS.devLead,
+      session_id: null,
+      run_id: 'run_live_paste',
+      title: '请贴一张现场截图',
+      summary: '',
+      payload: {
+        work_item_id: 'wi_live_paste',
+        question: '请贴一张现场截图',
+        options: [],
+      },
+      resolution: null,
+      created_at: '2026-12-24T03:00:00.000Z',
+      resolved_at: null,
+      expires_at: null,
+      revision: 1,
+    };
+    backend.inbox = [approval];
+
+    renderWithProviders(
+      <LiveDecisionCard approval={approval} fallbackTitle="请贴一张现场截图" />,
+      {
+        shell: createTestShell(backend),
+      },
+    );
+
+    // 等待 ConnectionProvider 握手完成（shell 就绪后挂载附件按钮）
+    await screen.findByTestId('decision-add-attachment-btn');
+    const input = screen.getByTestId('decision-reply-input');
+    const screenshot = new File([new Uint8Array([137, 80, 78, 71])], '', {
+      type: 'image/png',
+    });
+    const pasteEvent = new Event('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(pasteEvent, 'clipboardData', {
+      value: {
+        files: [],
+        items: [{ kind: 'file', getAsFile: () => screenshot }],
+        types: ['Files'],
+      },
+    });
+    fireEvent(input, pasteEvent);
+    expect(pasteEvent.defaultPrevented).toBe(true);
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('decision-draft-attachments'),
+      ).toHaveTextContent(/pasted-image-\d+\.png/);
+    });
+    expect(
+      backend.requests.some(
+        (req) =>
+          req.method === 'POST' &&
+          req.path === '/v1/items/wi_live_paste/attachments',
+      ),
+    ).toBe(true);
+  });
+
+  it('pre-validates empty/oversized attachments before upload and keeps succeeded files when a later file fails in LiveDecisionCard', async () => {
+    const backend = new FakeBackend();
+    backend.workItems = [
+      {
+        id: 'wi_live_guard',
+        owner_bot_id: SEED_BOT_IDS.devLead,
+        owner_bot_name: 'Dev Lead',
+        parent_item_id: null,
+        depth: 0,
+        title: '验证附件预校验与部分成功保留',
+        description: '',
+        done_means: '',
+        status: 'needs_you',
+        priority: 'p1',
+        project_id: null,
+        worktree_id: null,
+        session_id: null,
+        swarm_task_id: null,
+        pending_inbox_count: 1,
+        pending_inbox_ids: ['inb_live_guard'],
+        blocked_by_item_ids: [],
+        progress: {
+          total: 0,
+          done: 0,
+          cancelled: 0,
+          in_progress: 0,
+          needs_you: 0,
+          waiting: 0,
+        },
+        revision: 1,
+        created_at: '2026-12-24T03:00:00.000Z',
+        updated_at: '2026-12-24T03:00:00.000Z',
+        waiting_since: '2026-12-24T03:00:00.000Z',
+      },
+    ];
+    const approval: InboxItem = {
+      id: 'inb_live_guard',
+      kind: 'choice',
+      state: 'pending',
+      bot_id: SEED_BOT_IDS.devLead,
+      session_id: null,
+      run_id: 'run_live_guard',
+      title: '请上传附件',
+      summary: '',
+      payload: {
+        work_item_id: 'wi_live_guard',
+        question: '请上传附件',
+        options: [],
+      },
+      resolution: null,
+      created_at: '2026-12-24T03:00:00.000Z',
+      resolved_at: null,
+      expires_at: null,
+      revision: 1,
+    };
+    backend.inbox = [approval];
+
+    const shell = createTestShell(backend);
+    const baseFetch = backend.fetch;
+    let uploadCalls = 0;
+    shell.shellOptions.fetch = async (input, init) => {
+      const target =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url;
+      if (
+        init?.method === 'POST' &&
+        target.includes('/v1/items/wi_live_guard/attachments')
+      ) {
+        uploadCalls += 1;
+        if (uploadCalls === 2) {
+          return new Response(
+            JSON.stringify({
+              error: { code: 'E500', message: 'disk full' },
+            }),
+            { status: 500, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+      }
+      return baseFetch(input, init);
+    };
+
+    renderWithProviders(
+      <LiveDecisionCard approval={approval} fallbackTitle="请上传附件" />,
+      { shell },
+    );
+
+    await screen.findByTestId('decision-add-attachment-btn');
+    const input = screen.getByTestId('decision-reply-input');
+
+    // 1. 0 字节空文件直接被拦截，绝不发起上传请求
+    const emptyFile = new File([], 'zero.png', { type: 'image/png' });
+    const emptyPaste = new Event('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(emptyPaste, 'clipboardData', {
+      value: { files: [emptyFile], items: [], types: ['Files'] },
+    });
+    fireEvent(input, emptyPaste);
+    await waitFor(() => {
+      expect(screen.getByTestId('decision-attachment-error')).toHaveTextContent(
+        'zero.png',
+      );
+    });
+    expect(
+      backend.requests.filter((r) => r.path.endsWith('/attachments')),
+    ).toHaveLength(0);
+
+    // 2. 超过 20 MiB 文件在读 Base64 前直接被拦截，绝不发起上传请求
+    const bigFile = new File(['x'], 'huge-dump.bin', {
+      type: 'application/octet-stream',
+    });
+    Object.defineProperty(bigFile, 'size', { value: 20 * 1024 * 1024 + 10 });
+    const bigPaste = new Event('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(bigPaste, 'clipboardData', {
+      value: { files: [bigFile], items: [], types: ['Files'] },
+    });
+    fireEvent(input, bigPaste);
+    await waitFor(() => {
+      expect(screen.getByTestId('decision-attachment-error')).toHaveTextContent(
+        'huge-dump.bin',
+      );
+    });
+    expect(
+      backend.requests.filter((r) => r.path.endsWith('/attachments')),
+    ).toHaveLength(0);
+
+    // 3. 多文件上传：第 1 个成功、第 2 个服务端 500 -> 保留已成功的第 1 个附件不丢弃
+    const fileOk = new File(['ok-bytes'], 'first-ok.png', {
+      type: 'image/png',
+    });
+    const fileFail = new File(['fail-bytes'], 'second-fail.png', {
+      type: 'image/png',
+    });
+    const multiDrop = new Event('drop', { bubbles: true, cancelable: true });
+    Object.defineProperty(multiDrop, 'dataTransfer', {
+      value: { files: [fileOk, fileFail], items: [], types: ['Files'] },
+    });
+    fireEvent(screen.getByTestId('decision-reply-dropzone'), multiDrop);
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('decision-draft-attachments'),
+      ).toHaveTextContent('first-ok.png');
+    });
+    expect(screen.getByTestId('decision-attachment-error')).toBeInTheDocument();
   });
 });

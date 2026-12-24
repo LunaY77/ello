@@ -17,6 +17,13 @@ import { getOverlaysActions } from '@/store/overlays';
 import { getWorkbenchActions } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 import { formatRowTime } from '@/utils/format';
+import {
+  formatSessionActivitySummary,
+  formatSessionActivityVerb,
+  formatWatchSubject,
+  formatWorkItemStateLabel,
+  resolveVisibleActivitySummary,
+} from '@/utils/session-activity';
 
 /** 单色 GitHub 图标（无硬编码色值，严格继承 `currentColor`）。 */
 function GitHubMark({ className }: { className?: string }) {
@@ -72,169 +79,22 @@ function mapWorkItemStatusIcon(rawState: string | null): BotItemStatus {
   }
 }
 
-function formatWorkItemStateLabel(
-  rawState: string | null,
-  pick: (labels: { zh: string; en: string }) => string,
-): string {
-  switch (rawState?.toLowerCase()) {
-    case 'planned':
-      return pick({ zh: '已规划', en: 'Planned' });
-    case 'needs_you':
-      return pick({ zh: '待你处理', en: 'Needs you' });
-    case 'waiting':
-      return pick({ zh: '等待中', en: 'Waiting' });
-    case 'done':
-    case 'completed':
-      return pick({ zh: '已完成', en: 'Done' });
-    case 'cancelled':
-    case 'canceled':
-      return pick({ zh: '已取消', en: 'Cancelled' });
-    default:
-      return pick({ zh: '进行中', en: 'In progress' });
-  }
-}
-
-/** 格式化 GitHub Watch 实体标签（确保以 `PR <owner/repo#n>` 呈现，避免重复前缀）。 */
-function formatWatchSubject(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed) return 'PR';
-  if (/^PR\s+/i.test(trimmed)) return trimmed;
-  return `PR ${trimmed}`;
-}
-
-/** 归一化活动摘要文本，用于识别与 `verb + subject_label` 语义重复的冗余后缀。 */
-function normalizeActivityToken(raw: string): string {
-  return raw
-    .toLowerCase()
-    .replace(/[·•:|()[\]]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-/**
- * 过滤空摘要或与行首 `verb + subject_label` 语义重复的尾随摘要：
- * 例如 `Watching · PR owner/repo` 不再重复拼接 `· Watching PR owner/repo`
- * 或 `· PR owner/repo (running)`。
- */
-function resolveVisibleActivitySummary(
-  step: SessionActivityStep,
-  verbPrefix: string | null,
-  displaySubject: string,
-): string | null {
-  const trimmed = step.summary.trim();
-  if (!trimmed) return null;
-
-  const normSummary = normalizeActivityToken(trimmed);
-  if (!normSummary) return null;
-
-  const normSubject = normalizeActivityToken(displaySubject);
-  const normVerb = verbPrefix ? normalizeActivityToken(verbPrefix) : '';
-  const normCombined = normalizeActivityToken(
-    `${verbPrefix ?? ''} ${displaySubject}`,
-  );
-  const normSubjectWithState = step.state
-    ? normalizeActivityToken(`${displaySubject} ${step.state}`)
-    : '';
-
-  if (
-    normSummary === normSubject ||
-    normSummary === normCombined ||
-    (normSubjectWithState && normSummary === normSubjectWithState)
-  ) {
-    return null;
-  }
-
-  if (step.verb === 'watch_armed') {
-    const bareSubject = normSubject.replace(/^pr\s+/, '');
-    if (
-      normSummary === 'watching' ||
-      normSummary === `watching ${bareSubject}` ||
-      normSummary === `watching pr ${bareSubject}`
-    ) {
-      return null;
-    }
-  }
-
-  if (step.verb === 'watch_cancelled') {
-    const bareSubject = normSubject.replace(/^pr\s+/, '');
-    if (
-      normSummary === 'watch cancelled' ||
-      normSummary === 'watch canceled' ||
-      normSummary === 'cancelled' ||
-      normSummary === 'canceled' ||
-      normSummary === `cancelled ${bareSubject}` ||
-      normSummary === `canceled ${bareSubject}` ||
-      normSummary === `cancelled pr ${bareSubject}` ||
-      normSummary === `canceled pr ${bareSubject}`
-    ) {
-      return null;
-    }
-  }
-
-  if (normVerb && normSummary === normVerb) {
-    return null;
-  }
-  return trimmed;
-}
-
 /** 提取 `N updates` 聚合折叠头尾部展示的最新一条事件单行摘要。 */
 function formatActivityLatestSummary(
   step: SessionActivityStep,
-  pick: (labels: { zh: string; en: string }) => string,
+  locale: 'zh-CN' | 'en',
 ): string {
-  if (step.verb === 'commented') {
-    const verbLabel = pick({ zh: '评论了', en: 'Commented on' });
-    const visible = resolveVisibleActivitySummary(
-      step,
-      verbLabel,
-      step.subjectLabel,
-    );
-    return visible
-      ? `${verbLabel} ${step.subjectLabel} · ${visible}`
-      : `${verbLabel} ${step.subjectLabel}`;
-  }
-  if (step.verb === 'item_updated' || step.domain === 'work_item') {
-    const stateLabel = formatWorkItemStateLabel(step.state, pick);
-    return `${step.subjectLabel} · ${stateLabel}`;
-  }
-  const cleanName = step.subjectLabel.replace(/^@+/, '').trim();
-  switch (step.verb) {
-    case 'asked': {
-      const visible = resolveVisibleActivitySummary(step, 'Asked', cleanName);
-      return visible ? `Asked ${cleanName} · ${visible}` : `Asked ${cleanName}`;
-    }
-    case 'handed': {
-      const visible = resolveVisibleActivitySummary(
-        step,
-        'Handed to',
-        cleanName,
-      );
-      return visible
-        ? `Handed to ${cleanName} · ${visible}`
-        : `Handed to ${cleanName}`;
-    }
-    case 'spawned': {
-      const visible = resolveVisibleActivitySummary(step, 'Spawned', cleanName);
-      return visible
-        ? `Spawned ${cleanName} · ${visible}`
-        : `Spawned ${cleanName}`;
-    }
-    case 'watch_armed':
-      return `Watching · ${formatWatchSubject(step.subjectLabel)}`;
-    case 'watch_over': {
-      const watchSubject = formatWatchSubject(step.subjectLabel);
-      const visible = resolveVisibleActivitySummary(
-        step,
-        'Wait over ·',
-        watchSubject,
-      );
-      return visible
-        ? `Wait over · ${watchSubject} · ${visible}`
-        : `Wait over · ${watchSubject}`;
-    }
-    case 'watch_cancelled':
-      return `Cancelled · ${formatWatchSubject(step.subjectLabel)}`;
-  }
+  return formatSessionActivitySummary(
+    {
+      domain: step.domain,
+      verb: step.verb,
+      state: step.state,
+      subject_label: step.subjectLabel,
+      summary: step.summary,
+    },
+    step.summary || step.subjectLabel,
+    locale,
+  );
 }
 
 /** 渲染图标右下角 6px 微型状态角标（描边与 `--background` 镂空隔离）。 */
@@ -481,36 +341,10 @@ export const SessionActivityStreamRow = memo(function SessionActivityStreamRow({
     );
   }
 
-  let verbPrefix: string | null = null;
-  switch (step.verb) {
-    case 'asked':
-      verbPrefix = 'Asked';
-      break;
-    case 'commented':
-      verbPrefix = pick({ zh: '评论了', en: 'Commented on' });
-      break;
-    case 'handed':
-      verbPrefix = 'Handed to';
-      break;
-    case 'spawned':
-      verbPrefix = 'Spawned';
-      break;
-    case 'watch_armed':
-      verbPrefix = 'Watching ·';
-      break;
-    case 'watch_over':
-      verbPrefix = 'Wait over ·';
-      break;
-    case 'watch_cancelled':
-      verbPrefix = 'Cancelled ·';
-      break;
-    case 'item_updated':
-      verbPrefix = null;
-      break;
-  }
+  const verbPrefix = formatSessionActivityVerb(step.verb, locale);
 
   const workItemStateLabel = isWorkItemStatus
-    ? formatWorkItemStateLabel(step.state, pick)
+    ? formatWorkItemStateLabel(step.state, locale)
     : null;
   const visibleSummary = isWorkItemStatus
     ? null
@@ -658,7 +492,7 @@ export const SessionActivityRunGroup = memo(function SessionActivityRunGroup({
 
   const latest = steps[steps.length - 1];
   if (!latest) return null;
-  const latestSummary = formatActivityLatestSummary(latest, pick);
+  const latestSummary = formatActivityLatestSummary(latest, locale);
   const latestTime = formatRowTime(latest.at, locale);
 
   return (

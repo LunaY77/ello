@@ -1751,6 +1751,42 @@ export const MESSAGES = {
     '基于 {count} 条旁问记录',
     'Based on {count} side-chat turns',
   ],
+
+  // Session activity unified localization
+  'sessionActivity.statePlanned': ['已规划', 'Planned'],
+  'sessionActivity.stateInProgress': ['进行中', 'In progress'],
+  'sessionActivity.stateWaiting': ['等待中', 'Waiting'],
+  'sessionActivity.stateNeedsYou': ['待你处理', 'Needs you'],
+  'sessionActivity.stateDone': ['已完成', 'Done'],
+  'sessionActivity.stateCancelled': ['已取消', 'Cancelled'],
+  'sessionActivity.createdWithState': [
+    '已创建（{state}）',
+    'Created ({state})',
+  ],
+  'sessionActivity.waitingWithNote': ['等待中：{note}', 'Waiting: {note}'],
+  'sessionActivity.verbAsked': ['询问了', 'Asked'],
+  'sessionActivity.verbCommented': ['评论了', 'Commented on'],
+  'sessionActivity.verbHanded': ['转交给', 'Handed to'],
+  'sessionActivity.verbSpawned': ['派发了', 'Spawned'],
+  'sessionActivity.verbWatchArmed': ['监听中 ·', 'Watching ·'],
+  'sessionActivity.verbWatchOver': ['等待结束 ·', 'Wait over ·'],
+  'sessionActivity.verbWatchCancelled': ['已取消监听 ·', 'Cancelled ·'],
+
+  // Deck subtask / ancestor back navigation
+  'deck.parentBreadcrumb': ['父任务导航', 'Parent task navigation'],
+  'deck.parentTask': ['父任务', 'Parent task'],
+  'deck.backToPrevious': ['返回上一项', 'Back to previous'],
+  'deck.backToItem': ['返回 {title}', 'Back to {title}'],
+
+  // Approvals & Deck attachment pre-validation
+  'approvals.attachmentEmpty': [
+    '无法上传空文件「{name}」',
+    'Cannot upload empty file "{name}"',
+  ],
+  'approvals.attachmentTooLarge': [
+    '文件「{name}」超过 20 MB 上限，无法上传',
+    'File "{name}" exceeds the 20 MB limit',
+  ],
 } as const satisfies Record<string, readonly [string, string]>;
 
 export type MessageKey = keyof typeof MESSAGES;

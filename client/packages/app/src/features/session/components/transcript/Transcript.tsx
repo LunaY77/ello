@@ -1,5 +1,8 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useVirtualizer } from '@tanstack/react-virtual';
+import {
+  measureElement as defaultMeasureElement,
+  useVirtualizer,
+} from '@tanstack/react-virtual';
 import { ArrowDown, ArrowUpRight, GitFork } from 'lucide-react';
 import {
   useCallback,
@@ -52,6 +55,7 @@ import type { ProcessNoiseLevel, ReplyQuote } from './transcript-state';
 import { TranscriptErrorBoundary } from './TranscriptErrorBoundary';
 import { TurnRail, type TurnRailItem } from './TurnRail';
 
+import { usePaneActive } from '@/components/layouts';
 import { Breathing } from '@/components/status';
 import {
   ApprovalCallCard,
@@ -1085,7 +1089,11 @@ export function Transcript({
     void transcript.loadOlder();
   }, [transcript]);
 
+  const paneActive = usePaneActive();
+  const paneActiveRef = useRef(paneActive);
+  paneActiveRef.current = paneActive;
   const scrollerRef = useRef<HTMLDivElement>(null);
+  const virtualListRef = useRef<HTMLDivElement>(null);
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const approvalHighlightTimerRef = useRef<ReturnType<
     typeof setTimeout
@@ -1167,21 +1175,63 @@ export function Transcript({
     overscan: 6,
     initialRect: INITIAL_RECT,
     observeElementRect: observeVirtualRect,
+    measureElement: (element, entry, instance) => {
+      if (!paneActiveRef.current) {
+        const index = instance.indexFromElement(element);
+        const key = instance.options.getItemKey(index);
+        return (
+          instance.itemSizeCache.get(key) ??
+          instance.options.estimateSize(index)
+        );
+      }
+      return defaultMeasureElement(element, entry, instance);
+    },
     getItemKey: (index) => entries[index]?.key ?? index,
   });
 
-  const { showJump, toBottom, onScroll } = useStickyScroll({
+  const handleStickToBottom = useCallback(() => {
+    if (entries.length === 0) return;
+    try {
+      virtualizer.scrollToIndex(entries.length - 1, { align: 'end' });
+    } catch {
+      // jsdom 环境降级
+    }
+  }, [entries.length, virtualizer]);
+
+  const handlePaneReactivated = useCallback(() => {
+    try {
+      virtualizer.measure();
+      // 先刷新清空后的基础测量快照，避免 resizeItem 与旧 flat 缓存比对出 delta===0 而漏写 itemSizeCache
+      virtualizer.getTotalSize();
+      // 同步重测所有已挂载且在保活失活期间跳过的虚拟项，确保新到达的长回复拿到真实高度
+      for (const node of virtualizer.elementsCache.values()) {
+        if (node.isConnected) {
+          virtualizer.measureElement(node);
+        }
+      }
+    } catch {
+      // jsdom 环境降级
+    }
+  }, [virtualizer]);
+
+  const { showJump, toBottom, detachFollow, onScroll } = useStickyScroll({
     scrollerRef,
+    contentRef: virtualListRef,
     sessionId,
+    paneActive,
+    ready: transcript.status === 'ready',
     itemCount: entries.length,
     firstKey: entries[0]?.key ?? null,
     contentVersion: `${virtualizer.getTotalSize()}:${running}:${liveApprovals.length}`,
     canLoadOlder,
     onLoadOlder: loadOlder,
+    onStickToBottom: handleStickToBottom,
+    onPaneReactivated: handlePaneReactivated,
   });
 
   const handleJumpToTurn = useCallback(
     (item: TurnRailItem) => {
+      detachFollow();
       const targetIdx = turnRailItems.findIndex(
         (tItem) => tItem.key === item.key,
       );
@@ -1202,11 +1252,12 @@ export function Transcript({
         // jsdom 环境降级
       }
     },
-    [turnRailItems, virtualizer],
+    [detachFollow, turnRailItems, virtualizer],
   );
 
   const jumpToStep = useCallback(
     (stepKey: string) => {
+      detachFollow();
       const entryIndex = entries.findIndex(
         (entry) =>
           entry.kind === 'turn' &&
@@ -1247,11 +1298,12 @@ export function Transcript({
         setHighlightedStepKey(null);
       }, 1800);
     },
-    [entries, virtualizer],
+    [detachFollow, entries, virtualizer],
   );
 
   const jumpToApproval = useCallback(
     (approvalId: string) => {
+      detachFollow();
       const entryIndex = entries.findIndex((entry) => {
         if (entry.kind === 'live-approval') {
           return entry.approval.id === approvalId;
@@ -1308,7 +1360,7 @@ export function Transcript({
         setHighlightedApprovalId(null);
       }, 1800);
     },
-    [entries, virtualizer],
+    [detachFollow, entries, virtualizer],
   );
 
   useEffect(() => {
@@ -1550,6 +1602,7 @@ export function Transcript({
   }, [turnRailItems, virtualizer]);
 
   const handleScroll = useCallback(() => {
+    if (!paneActiveRef.current) return;
     onScroll();
     if (turnRailItems.length === 0) return;
     const lock = clickedTurnLockRef.current;
@@ -1853,6 +1906,7 @@ export function Transcript({
 
           {!empty && (
             <div
+              ref={virtualListRef}
               style={{
                 height: `${virtualizer.getTotalSize()}px`,
                 position: 'relative',

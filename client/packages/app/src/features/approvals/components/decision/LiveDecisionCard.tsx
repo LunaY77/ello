@@ -46,7 +46,8 @@ import {
   type InboxResolveRequest,
 } from '@/lib/api';
 import { describeError, isConflict } from '@/lib/errors';
-import type { Locale } from '@/lib/i18n';
+import { translate, type Locale } from '@/lib/i18n';
+import { validateAttachmentFiles } from '@/utils/clipboard-files';
 import { channelName, elapsed, timeOfDay } from '@/utils/format';
 
 export interface LiveDecisionCardProps {
@@ -356,18 +357,36 @@ export function LiveDecisionCard({
     );
   }, []);
 
-  const handleFileInputChange = useCallback(
-    async (event: ChangeEvent<HTMLInputElement>) => {
-      const files = event.target.files ? Array.from(event.target.files) : [];
-      event.target.value = '';
+  const uploadAttachmentFiles = useCallback(
+    async (files: readonly File[]) => {
       if (files.length === 0 || !shell || !linkedItemId) return;
+
+      const { valid, rejected } = validateAttachmentFiles(files);
+      const firstRejected = rejected[0];
+      const validationError = firstRejected
+        ? translate(
+            locale,
+            firstRejected.reason === 'empty'
+              ? 'approvals.attachmentEmpty'
+              : 'approvals.attachmentTooLarge',
+            { name: firstRejected.file.name || 'attachment.bin' },
+          )
+        : null;
+
+      if (valid.length === 0) {
+        if (validationError) {
+          setUploadError(validationError);
+        }
+        return;
+      }
 
       const targetApprovalId = approval.id;
       setUploadingAttachments(true);
       setUploadError(null);
+      const added: UploadedDecisionAttachment[] = [];
+      let errorText: string | null = validationError;
       try {
-        const added: UploadedDecisionAttachment[] = [];
-        for (const file of files) {
+        for (const file of valid) {
           const dataBase64 = await readFileAsBase64(file);
           const contentType = file.type || 'application/octet-stream';
           const filename = file.name || 'attachment.bin';
@@ -392,31 +411,42 @@ export function LiveDecisionCard({
             removable: true,
           });
         }
-        if (
-          mountedRef.current &&
-          activeApprovalIdRef.current === targetApprovalId &&
-          added.length > 0
-        ) {
-          setUploadedAttachments((prev) => [...prev, ...added]);
-        }
       } catch (err) {
         // 附件上传失败仅写入独立 uploadError，绝不复用 submitPhase: 'error' 导致点表单「重试」误提交决策
-        if (
-          mountedRef.current &&
-          activeApprovalIdRef.current === targetApprovalId
-        ) {
-          setUploadError(describeError(err, locale).text);
-        }
+        errorText = describeError(err, locale).text;
       } finally {
         if (
           mountedRef.current &&
           activeApprovalIdRef.current === targetApprovalId
         ) {
+          // 多文件上传若后续文件失败，始终保留已成功上传的附件不丢弃
+          if (added.length > 0) {
+            setUploadedAttachments((prev) => [...prev, ...added]);
+          }
+          if (errorText) {
+            setUploadError(errorText);
+          }
           setUploadingAttachments(false);
         }
       }
     },
     [approval.id, linkedItemId, locale, shell],
+  );
+
+  const handleFileInputChange = useCallback(
+    async (event: ChangeEvent<HTMLInputElement>) => {
+      const files = event.target.files ? Array.from(event.target.files) : [];
+      event.target.value = '';
+      await uploadAttachmentFiles(files);
+    },
+    [uploadAttachmentFiles],
+  );
+
+  const handleAddFiles = useCallback(
+    (files: readonly File[]) => {
+      void uploadAttachmentFiles(files);
+    },
+    [uploadAttachmentFiles],
   );
 
   const handleTriggerAddAttachment = useCallback(() => {
@@ -702,6 +732,7 @@ export function LiveDecisionCard({
         onAddDraftAttachment={
           linkedItemId && shell ? handleTriggerAddAttachment : undefined
         }
+        onAddFiles={linkedItemId && shell ? handleAddFiles : undefined}
         attachmentsUploading={uploadingAttachments}
         attachmentError={uploadError}
         onDismissAttachmentError={handleDismissUploadError}

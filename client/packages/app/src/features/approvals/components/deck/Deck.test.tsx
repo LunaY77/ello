@@ -1947,4 +1947,93 @@ describe('Approvals/Deck DeckDialog', () => {
     expect(screen.getByTestId('deck-left-scroll-body').scrollTop).toBe(0);
     expect(screen.getByTestId('deck-left-pinned-scroll').scrollTop).toBe(0);
   });
+
+  it('supports image paste and file drop in DeckDialog follow-up input without intercepting plain text paste, and renders parent breadcrumbs', async () => {
+    const user = userEvent.setup();
+    const onAddFollowUpFiles = vi.fn();
+    const onSelectAncestor = vi.fn();
+    const onGoBack = vi.fn();
+
+    const childItem = createSampleItem({
+      id: 'item-grandchild',
+      title: '孙任务：校验贴图',
+      status: 'in_progress',
+      question: null,
+    });
+
+    render(
+      <DeckDialog
+        open
+        autoFocusOnOpen={false}
+        item={childItem}
+        ancestors={[
+          { id: 'item-root', title: '根任务：桌面端体验打磨' },
+          { id: 'item-parent', title: '父任务：一叠交互优化' },
+        ]}
+        backTarget={{ id: 'item-parent', title: '父任务：一叠交互优化' }}
+        onGoBack={onGoBack}
+        onSelectAncestor={onSelectAncestor}
+        onAddFollowUpFiles={onAddFollowUpFiles}
+        onClose={vi.fn()}
+      />,
+    );
+
+    // 1. Multi-level breadcrumb renders root › parent and back button
+    const breadcrumb = screen.getByTestId('deck-parent-breadcrumb');
+    expect(breadcrumb).toHaveTextContent('根任务：桌面端体验打磨');
+    expect(breadcrumb).toHaveTextContent('父任务：一叠交互优化');
+    await user.click(screen.getByTestId('deck-ancestor-item-root'));
+    expect(onSelectAncestor).toHaveBeenCalledWith('item-root');
+    await user.click(screen.getByTestId('deck-back-btn'));
+    expect(onGoBack).toHaveBeenCalledTimes(1);
+
+    // 2. Follow-up input ignores plain text paste (does not preventDefault)
+    const input = screen.getByTestId('deck-followup-input');
+    const plainPaste = new Event('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(plainPaste, 'clipboardData', {
+      value: {
+        files: [],
+        items: [{ kind: 'string', getAsFile: () => null }],
+        types: ['text/plain'],
+      },
+    });
+    fireEvent(input, plainPaste);
+    expect(plainPaste.defaultPrevented).toBe(false);
+    expect(onAddFollowUpFiles).not.toHaveBeenCalled();
+
+    // 3. Follow-up input pastes screenshot image via clipboardData.items
+    const screenshot = new File([new Uint8Array([137, 80, 78, 71])], '', {
+      type: 'image/png',
+    });
+    const imagePaste = new Event('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(imagePaste, 'clipboardData', {
+      value: {
+        files: [],
+        items: [{ kind: 'file', getAsFile: () => screenshot }],
+        types: ['Files'],
+      },
+    });
+    fireEvent(input, imagePaste);
+    expect(imagePaste.defaultPrevented).toBe(true);
+    expect(onAddFollowUpFiles).toHaveBeenCalledTimes(1);
+    expect(onAddFollowUpFiles.mock.calls[0]?.[0]).toBe('item-grandchild');
+    const pastedArg = onAddFollowUpFiles.mock.calls[0]?.[1] as
+      File[] | undefined;
+    expect(pastedArg?.[0]?.name).toMatch(/^pasted-image-\d+\.png$/);
+
+    // 4. Follow-up dropzone accepts dropped files
+    const dropzone = screen.getByTestId('deck-followup-dropzone');
+    const dropped = new File(['notes'], 'trace.png', { type: 'image/png' });
+    const dt = {
+      files: [dropped],
+      items: [{ kind: 'file', getAsFile: () => dropped }],
+      types: ['Files'],
+      dropEffect: 'none',
+    };
+    fireEvent.dragOver(dropzone, { dataTransfer: dt });
+    expect(dropzone).toHaveAttribute('data-drag-over', 'true');
+    fireEvent.drop(dropzone, { dataTransfer: dt });
+    expect(dropzone).not.toHaveAttribute('data-drag-over');
+    expect(onAddFollowUpFiles).toHaveBeenCalledTimes(2);
+  });
 });

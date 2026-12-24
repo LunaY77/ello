@@ -17,6 +17,8 @@ import {
   useEffect,
   useRef,
   useState,
+  type ClipboardEvent,
+  type DragEvent,
   type KeyboardEvent,
 } from 'react';
 
@@ -34,6 +36,10 @@ import {
 } from './decision-types';
 
 import { useI18n } from '@/hooks/use-i18n';
+import {
+  extractClipboardFiles,
+  hasTransferFiles,
+} from '@/utils/clipboard-files';
 import { cn } from '@/utils/cn';
 
 export interface DecisionInputBlockProps {
@@ -69,6 +75,8 @@ export interface DecisionInputBlockProps {
   onRemoveDraftAttachment?: (attachmentId: string) => void;
   /** 可选追加附件触发器；提供时在回复区渲染轻量回形针按钮。 */
   onAddDraftAttachment?: () => void;
+  /** 直接接收粘贴或拖拽上传的文件列表（如 Cmd+V 截图贴图与拖拽文件）。 */
+  onAddFiles?: (files: readonly File[]) => void;
   /** 附件正在上传中（独立于 `submitPhase`，仅禁用重复上传与提交按钮）。 */
   attachmentsUploading?: boolean;
   /** 独立的附件上传错误提示（严禁复用 `submitPhase: 'error'`，避免点表单重试误提交无附件答案）。 */
@@ -147,6 +155,7 @@ export function DecisionInputBlock({
   onOpenAttachment,
   onRemoveDraftAttachment,
   onAddDraftAttachment,
+  onAddFiles,
   attachmentsUploading = false,
   attachmentError = null,
   onDismissAttachmentError,
@@ -164,6 +173,8 @@ export function DecisionInputBlock({
   const { pick } = useI18n();
   const rootRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const dragDepthRef = useRef(0);
+  const [isDragOver, setIsDragOver] = useState(false);
 
   const [trackedDecisionId, setTrackedDecisionId] = useState(decisionId);
   const [uncontrolledMode, setUncontrolledMode] =
@@ -204,6 +215,8 @@ export function DecisionInputBlock({
     setInternalPhase('idle');
     setInternalError(null);
     setLastQuickSubmit(null);
+    dragDepthRef.current = 0;
+    setIsDragOver(false);
   }
 
   const mode = controlledMode ?? uncontrolledMode;
@@ -243,6 +256,62 @@ export function DecisionInputBlock({
       onModeChange?.(nextMode);
     },
     [controlledMode, onModeChange],
+  );
+
+  const handleInputPaste = useCallback(
+    (event: ClipboardEvent<HTMLInputElement>) => {
+      if (!onAddFiles || isBusy) return;
+      const files = extractClipboardFiles(event.clipboardData);
+      if (files.length === 0) return;
+      event.preventDefault();
+      onAddFiles(files);
+    },
+    [isBusy, onAddFiles],
+  );
+
+  const handleReplyDragEnter = useCallback(
+    (event: DragEvent<HTMLDivElement>) => {
+      if (!onAddFiles || isBusy || !hasTransferFiles(event.dataTransfer)) {
+        return;
+      }
+      event.preventDefault();
+      dragDepthRef.current += 1;
+      setIsDragOver(true);
+    },
+    [isBusy, onAddFiles],
+  );
+
+  const handleReplyDragOver = useCallback(
+    (event: DragEvent<HTMLDivElement>) => {
+      if (!onAddFiles || isBusy || !hasTransferFiles(event.dataTransfer)) {
+        return;
+      }
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'copy';
+      if (!isDragOver) setIsDragOver(true);
+    },
+    [isBusy, isDragOver, onAddFiles],
+  );
+
+  const handleReplyDragLeave = useCallback(() => {
+    if (!onAddFiles) return;
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) {
+      setIsDragOver(false);
+    }
+  }, [onAddFiles]);
+
+  const handleReplyDrop = useCallback(
+    (event: DragEvent<HTMLDivElement>) => {
+      dragDepthRef.current = 0;
+      setIsDragOver(false);
+      if (!onAddFiles || isBusy) return;
+      const files = extractClipboardFiles(event.dataTransfer);
+      if (files.length === 0) return;
+      event.preventDefault();
+      onAddFiles(files);
+    },
+    [isBusy, onAddFiles],
   );
 
   const updateDraft = useCallback(
@@ -800,11 +869,18 @@ export function DecisionInputBlock({
       )}
 
       <div
+        data-testid="decision-reply-dropzone"
+        data-drag-over={isDragOver ? 'true' : undefined}
+        onDragEnter={handleReplyDragEnter}
+        onDragOver={handleReplyDragOver}
+        onDragLeave={handleReplyDragLeave}
+        onDrop={handleReplyDrop}
         className={cn(
           'flex min-w-0 flex-col gap-1.5 border-t border-border-subtle bg-paper dark:bg-[color-mix(in_srgb,var(--background)_12%,var(--paper))]',
           surfaceVariant === 'inline'
             ? 'px-2.5 py-2'
             : 'mt-2 rounded-[var(--radius-lg)] border border-border px-2.5 py-2',
+          isDragOver && 'ring-1 ring-ring',
         )}
       >
         {draftAttachments.length > 0 && (
@@ -908,6 +984,7 @@ export function DecisionInputBlock({
               updateDraft(event.target.value);
             }}
             onKeyDown={handleInputKeyDown}
+            onPaste={handleInputPaste}
             className="min-w-[100px] flex-1 bg-transparent text-xs text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-0 disabled:opacity-60"
           />
 

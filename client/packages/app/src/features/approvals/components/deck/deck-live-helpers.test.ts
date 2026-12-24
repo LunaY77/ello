@@ -637,4 +637,63 @@ describe('deck-live-helpers', () => {
       mapAttentionItemToDeckSummary(summaryEntry, botsById, 'en')?.waitLabel,
     ).toBe('now');
   });
+
+  it('localizes session.activity system notices in Deck readonly transcript instead of exposing raw English Created (Planned)', () => {
+    const records: RecordLine[] = [
+      {
+        seq: 1,
+        node_id: 'nd_act_1',
+        kind: 'system.notice',
+        created_at: '2026-12-24T03:00:00.000Z',
+        data: {
+          code: 'session.activity',
+          text: '[UAT 专项] 长会话默认落底: Created (Planned)',
+          metadata: {
+            domain: 'work_item',
+            verb: 'item_updated',
+            entity_id: 'wi_uat_1',
+            state: 'planned',
+            subject_label: '[UAT 专项] 长会话默认落底',
+            summary: 'Created (Planned)',
+          },
+        },
+      },
+      {
+        seq: 2,
+        node_id: 'nd_act_2',
+        kind: 'system.notice',
+        created_at: '2026-12-24T03:01:00.000Z',
+        data: {
+          code: 'session.activity',
+          text: '[UAT 专项] 长会话默认落底: Planned -> In progress',
+          metadata: {
+            domain: 'work_item',
+            verb: 'item_updated',
+            entity_id: 'wi_uat_1',
+            state: 'in_progress',
+            subject_label: '[UAT 专项] 长会话默认落底',
+            summary: 'Planned -> In progress',
+          },
+        },
+      },
+    ];
+
+    const zhMessages = mapRecordLinesToDeckMessages(records, 'zh-CN');
+    expect(zhMessages).toHaveLength(2);
+    expect(zhMessages[0]?.content).toBe(
+      '[UAT 专项] 长会话默认落底 · 已创建（已规划）',
+    );
+    expect(zhMessages[0]?.content).not.toContain('Created (Planned)');
+    expect(zhMessages[1]?.content).toBe(
+      '[UAT 专项] 长会话默认落底 · 已规划 → 进行中',
+    );
+
+    const enMessages = mapRecordLinesToDeckMessages(records, 'en');
+    expect(enMessages[0]?.content).toBe(
+      '[UAT 专项] 长会话默认落底 · Created (Planned)',
+    );
+    expect(enMessages[1]?.content).toBe(
+      '[UAT 专项] 长会话默认落底 · Planned → In progress',
+    );
+  });
 });

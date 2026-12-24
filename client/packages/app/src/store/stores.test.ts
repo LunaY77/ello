@@ -42,7 +42,7 @@ describe('flat stores: bounded LRU, ObjectURL cleanup, and stream buffers', () =
     const scroll = getWorkbenchState().scroll;
     expect(Object.keys(scroll).length).toBeLessThanOrEqual(200);
     expect(scroll['s-0']).toBeUndefined();
-    expect(scroll['s-204']).toBe(204);
+    expect(scroll['s-204']).toEqual({ top: 204, atBottom: false });
   });
 
   it('revokes blob ObjectURLs on clearDraft unless preserveObjectUrls transfers ownership', () => {

@@ -1464,4 +1464,188 @@ describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
       unregister();
     }
   });
+
+  it('pops Deck navStack first on Electron onNavHistory back (deduplicated with DOM keydown) and closes Deck only when stack is empty', async () => {
+    const backend = new FakeBackend();
+    const botId = SEED_BOT_IDS.devLead;
+    backend.workItems = [
+      {
+        id: 'wi_elec_parent',
+        owner_bot_id: botId,
+        owner_bot_name: 'Dev Lead',
+        parent_item_id: null,
+        depth: 0,
+        title: 'Electron 父任务',
+        description: '',
+        done_means: '',
+        status: 'in_progress',
+        priority: 'p1',
+        project_id: null,
+        worktree_id: null,
+        session_id: null,
+        swarm_task_id: null,
+        pending_inbox_count: 0,
+        pending_inbox_ids: [],
+        blocked_by_item_ids: [],
+        progress: {
+          total: 1,
+          done: 0,
+          cancelled: 0,
+          in_progress: 1,
+          needs_you: 0,
+          waiting: 0,
+        },
+        revision: 1,
+        created_at: '2026-12-24T03:00:00.000Z',
+        updated_at: '2026-12-24T03:00:00.000Z',
+        waiting_since: null,
+      },
+      {
+        id: 'wi_elec_child',
+        owner_bot_id: botId,
+        owner_bot_name: 'Dev Lead',
+        parent_item_id: 'wi_elec_parent',
+        depth: 1,
+        title: 'Electron 子任务',
+        description: '',
+        done_means: '',
+        status: 'in_progress',
+        priority: 'p1',
+        project_id: null,
+        worktree_id: null,
+        session_id: null,
+        swarm_task_id: null,
+        pending_inbox_count: 0,
+        pending_inbox_ids: [],
+        blocked_by_item_ids: [],
+        progress: {
+          total: 0,
+          done: 0,
+          cancelled: 0,
+          in_progress: 0,
+          needs_you: 0,
+          waiting: 0,
+        },
+        revision: 1,
+        created_at: '2026-12-24T03:01:00.000Z',
+        updated_at: '2026-12-24T03:01:00.000Z',
+        waiting_since: null,
+      },
+    ];
+    backend.inbox = [];
+
+    const shell = createTestShell(backend);
+    getPrefsActions().saveConnection({
+      source: 'local',
+      baseUrl: TEST_BASE_URL,
+    });
+
+    let navHistoryCb:
+      | ((payload: {
+          direction: 'back' | 'forward';
+          fromBrowserView?: boolean;
+        }) => void)
+      | null = null;
+    const onNavHistory = vi.fn<NonNullable<ElloDesktopBridge['onNavHistory']>>(
+      (cb) => {
+        navHistoryCb = cb;
+        return () => {
+          navHistoryCb = null;
+        };
+      },
+    );
+
+    window.elloDesktop = {
+      isElectron: true,
+      platform: 'darwin',
+      onNavHistory,
+    } as unknown as ElloDesktopBridge;
+
+    const router = createMemoryRouter(
+      [
+        {
+          path: paths.root.path,
+          element: (
+            <TooltipProvider>
+              <ConnectionProvider
+                credentials={shell.credentials}
+                shellOptions={shell.shellOptions}
+              >
+                <RootRoute />
+              </ConnectionProvider>
+            </TooltipProvider>
+          ),
+          children: [
+            { index: true, element: <IndexRoute /> },
+            { path: paths.bot.path, element: <BotRoute /> },
+          ],
+        },
+      ],
+      { initialEntries: [`/b/${botId}`] },
+    );
+
+    const unregister = registerNavigator(
+      (to, options) => void router.navigate(to, options),
+    );
+
+    try {
+      const user = userEvent.setup();
+      const { unmount } = render(<RouterProvider router={router} />);
+      expect(
+        await screen.findByTestId('bot-overview-page'),
+      ).toBeInTheDocument();
+
+      // 1. 打开父任务并下钻到子任务
+      act(() => {
+        getOverlaysActions().openDeckItem('wi_elec_parent');
+      });
+      const dialog = await screen.findByTestId('deck-dialog');
+      await waitFor(() => {
+        expect(within(dialog).getByTestId('deck-item-title')).toHaveTextContent(
+          'Electron 父任务',
+        );
+      });
+      await user.click(
+        await within(dialog).findByTestId('deck-subtask-wi_elec_child'),
+      );
+      await waitFor(() => {
+        expect(within(dialog).getByTestId('deck-item-title')).toHaveTextContent(
+          'Electron 子任务',
+        );
+      });
+
+      // 2. 模拟 macOS Electron 菜单加速键（onNavHistory IPC）与 DOM ⌘[ 同次并发到达：
+      //    仅弹栈退回父任务，绝不双触发误关一叠或改路由
+      await act(async () => {
+        navHistoryCb?.({ direction: 'back' });
+        fireEvent.keyDown(window, {
+          key: '[',
+          code: 'BracketLeft',
+          metaKey: true,
+        });
+        await Promise.resolve();
+      });
+      await waitFor(() => {
+        expect(within(dialog).getByTestId('deck-item-title')).toHaveTextContent(
+          'Electron 父任务',
+        );
+      });
+      expect(getOverlaysState().deck?.itemId).toBe('wi_elec_parent');
+      expect(router.state.location.pathname).toBe(`/b/${botId}`);
+
+      // 3. 栈空后再次触发 Electron onNavHistory back：关闭一叠且路由保持不变
+      await act(async () => {
+        navHistoryCb?.({ direction: 'back' });
+        await Promise.resolve();
+      });
+      await waitFor(() => {
+        expect(getOverlaysState().deck).toBeNull();
+      });
+      expect(router.state.location.pathname).toBe(`/b/${botId}`);
+
+      unmount();
+    } finally {
+      unregister();
+    }
+  });
 });

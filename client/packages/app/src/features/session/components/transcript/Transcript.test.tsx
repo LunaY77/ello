@@ -34,6 +34,7 @@ import type { ProcessNoiseLevel } from './transcript-state';
 import { TurnRail } from './TurnRail';
 
 import { HarnessIcon } from '@/components/bot-avatar';
+import { PaneActiveContext } from '@/components/layouts';
 import { useShell } from '@/features/connection';
 import { SideQuestionFoldRow } from '@/features/workspace-panel';
 import type { RecordLine } from '@/lib/api';
@@ -2117,5 +2118,201 @@ describe('Transcript', () => {
         Node.DOCUMENT_POSITION_FOLLOWING,
       ),
     ).toBe(true);
+  });
+
+  it('preserves bottom-follow across keep-alive paneActive false -> true transitions without flashing jump button', () => {
+    resetWorkbenchState();
+    const records = new RecordBuilder()
+      .runStarted()
+      .owner('第一条消息', 1)
+      .text('第一条回复')
+      .runEnded()
+      .runStarted()
+      .owner('第二条消息', 2)
+      .text('最新消息')
+      .runEnded()
+      .build();
+
+    let scrollHeight = 2000;
+    let clientHeight = 500;
+    let clientWidth = 800;
+
+    let setPaneActiveExternal: ((next: boolean) => void) | null = null;
+    function KeepAliveHost() {
+      const [active, setActive] = useState(true);
+      setPaneActiveExternal = setActive;
+      return (
+        <PaneActiveContext.Provider value={active}>
+          <Transcript
+            sessionId="s-keepalive-scroll"
+            transcript={loaded(records)}
+            outgoing={[]}
+            runningRunId={null}
+            noiseLevel="show_all"
+          />
+        </PaneActiveContext.Provider>
+      );
+    }
+
+    renderWithProviders(<KeepAliveHost />);
+    const scroller = screen.getByRole('log', { name: '对话' });
+    Object.defineProperty(scroller, 'scrollHeight', {
+      configurable: true,
+      get: () => scrollHeight,
+    });
+    Object.defineProperty(scroller, 'clientHeight', {
+      configurable: true,
+      get: () => clientHeight,
+    });
+    Object.defineProperty(scroller, 'clientWidth', {
+      configurable: true,
+      get: () => clientWidth,
+    });
+
+    // 初始处于底部跟随态
+    scroller.scrollTop = 1500;
+    fireEvent.scroll(scroller);
+    expect(screen.queryByRole('button', { name: '滚动到最新内容' })).toBeNull();
+
+    // 切换到 /b/:botId：保活容器失活，浏览器将容器置 w-0 h-0 并夹逼 scrollTop = 0
+    act(() => {
+      setPaneActiveExternal?.(false);
+    });
+    clientHeight = 0;
+    clientWidth = 0;
+    scroller.scrollTop = 0;
+    fireEvent.scroll(scroller);
+    expect(screen.queryByRole('button', { name: '滚动到最新内容' })).toBeNull();
+    expect(getWorkbenchState().scroll['s-keepalive-scroll']).toEqual({
+      top: 1500,
+      atBottom: true,
+    });
+
+    // 切回 /s/:sessionId 且后台高度扩张：立刻恢复贴底且不亮回底按钮
+    scrollHeight = 2800;
+    clientHeight = 500;
+    clientWidth = 800;
+    act(() => {
+      setPaneActiveExternal?.(true);
+    });
+    expect(scroller.scrollTop).toBe(2300);
+    expect(screen.queryByRole('button', { name: '滚动到最新内容' })).toBeNull();
+  });
+
+  it('re-measures newly mounted long messages added while paneActive is false once reactivated and sticks to bottom', () => {
+    resetWorkbenchState();
+    const initialRecords = new RecordBuilder()
+      .runStarted()
+      .owner('第一条消息', 1)
+      .text('第一条回复')
+      .runEnded()
+      .build();
+    const updatedRecords = new RecordBuilder()
+      .runStarted()
+      .owner('第一条消息', 1)
+      .text('第一条回复')
+      .runEnded()
+      .runStarted()
+      .owner('后台新问题', 2)
+      .text('后台产出的超长回复内容')
+      .runEnded()
+      .build();
+
+    let setPaneActiveExternal: ((next: boolean) => void) | null = null;
+    let setRecordsExternal: ((next: RecordLine[]) => void) | null = null;
+    let paneActiveFlag = true;
+    let scrollHeight = 400;
+    let clientHeight = 300;
+    let clientWidth = 800;
+
+    // 模拟真实浏览器：保活失活时元素 offsetHeight 归零，激活后第 1 条高 160px、第 2 条长回复真实高 480px（远超 120px 估算值）
+    const origOffsetHeight = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      'offsetHeight',
+    );
+    Object.defineProperty(HTMLElement.prototype, 'offsetHeight', {
+      configurable: true,
+      get(this: HTMLElement) {
+        const idx = this.getAttribute('data-index');
+        if (idx === '1') return paneActiveFlag ? 480 : 0;
+        if (idx === '0') return paneActiveFlag ? 160 : 0;
+        return 0;
+      },
+    });
+
+    try {
+      function KeepAliveGrowthHost() {
+        const [active, setActive] = useState(true);
+        const [recs, setRecs] = useState<RecordLine[]>(initialRecords);
+        setPaneActiveExternal = setActive;
+        setRecordsExternal = setRecs;
+        return (
+          <PaneActiveContext.Provider value={active}>
+            <Transcript
+              sessionId="s-keepalive-remeasure"
+              transcript={loaded(recs)}
+              outgoing={[]}
+              runningRunId={null}
+              noiseLevel="show_all"
+            />
+          </PaneActiveContext.Provider>
+        );
+      }
+
+      renderWithProviders(<KeepAliveGrowthHost />);
+      const scroller = screen.getByRole('log', { name: '对话' });
+      Object.defineProperty(scroller, 'scrollHeight', {
+        configurable: true,
+        get: () => scrollHeight,
+      });
+      Object.defineProperty(scroller, 'clientHeight', {
+        configurable: true,
+        get: () => clientHeight,
+      });
+      Object.defineProperty(scroller, 'clientWidth', {
+        configurable: true,
+        get: () => clientWidth,
+      });
+
+      // 1. 失活保活容器并追加新长回复（在 paneActive === false 期间首次挂载 data-index="1"）
+      paneActiveFlag = false;
+      clientWidth = 0;
+      clientHeight = 0;
+      act(() => {
+        setPaneActiveExternal?.(false);
+      });
+      act(() => {
+        setRecordsExternal?.(updatedRecords);
+      });
+
+      const listContainer =
+        scroller.querySelector<HTMLElement>('[data-index="1"]')?.parentElement;
+      expect(listContainer).not.toBeNull();
+      // 失活期间绝不被 0px 污染，维持已有实测 160px + 新项估算 120px = 280px
+      expect(listContainer?.style.height).toBe('280px');
+
+      // 2. 切回激活：新挂载项必须被同步重测为真实高度 480px（总高 160 + 480 = 640px）并贴底
+      paneActiveFlag = true;
+      clientWidth = 800;
+      clientHeight = 300;
+      scrollHeight = 640;
+      act(() => {
+        setPaneActiveExternal?.(true);
+      });
+
+      expect(listContainer?.style.height).toBe('640px');
+      expect(scroller.scrollTop).toBe(340);
+      expect(
+        screen.queryByRole('button', { name: '滚动到最新内容' }),
+      ).toBeNull();
+    } finally {
+      if (origOffsetHeight) {
+        Object.defineProperty(
+          HTMLElement.prototype,
+          'offsetHeight',
+          origOffsetHeight,
+        );
+      }
+    }
   });
 });

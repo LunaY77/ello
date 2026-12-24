@@ -322,7 +322,33 @@ export interface WorkbenchState {
   /** 视图展开记忆（有界 LRU，上限 500）。 */
   expanded: Record<string, boolean>;
   /** 会话滚动位置记忆（有界 LRU，上限 200）。 */
-  scroll: Record<string, number>;
+  scroll: Record<string, SessionScrollSnapshot>;
+}
+
+/** 会话滚动位置快照：同时记录像素偏移与离开前是否处于贴底跟随态。 */
+export interface SessionScrollSnapshot {
+  top: number;
+  atBottom: boolean;
+}
+
+/** 兼容读取结构化滚动快照与纯数字历史记录，缺省或无效值返回 `null`。 */
+export function readSessionScrollSnapshot(
+  raw: SessionScrollSnapshot | number | undefined,
+): SessionScrollSnapshot | null {
+  if (raw === undefined) return null;
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw)
+      ? { top: Math.max(0, raw), atBottom: false }
+      : null;
+  }
+  if (
+    typeof raw === 'object' &&
+    typeof raw.top === 'number' &&
+    Number.isFinite(raw.top)
+  ) {
+    return { top: Math.max(0, raw.top), atBottom: raw.atBottom };
+  }
+  return null;
 }
 
 export interface OpenDelegationPeekTabInput {
@@ -479,7 +505,7 @@ export interface WorkbenchActions {
   requestMcUrgentJump: () => void;
   setPendingItemDetailId: (itemId: string | null) => void;
   setExpanded: (key: string, value: boolean) => void;
-  setScroll: (key: string, top: number) => void;
+  setScroll: (key: string, value: SessionScrollSnapshot | number) => void;
 }
 
 type WorkbenchStore = WorkbenchState & { actions: WorkbenchActions };
@@ -4396,9 +4422,19 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
           expanded: setLruRecord(state.expanded, key, value, MAX_EXPANDED),
         }));
       },
-      setScroll: (key, top) => {
+      setScroll: (key, value) => {
+        const snapshot: SessionScrollSnapshot =
+          typeof value === 'number'
+            ? {
+                top: Number.isFinite(value) ? Math.max(0, value) : 0,
+                atBottom: false,
+              }
+            : {
+                top: Number.isFinite(value.top) ? Math.max(0, value.top) : 0,
+                atBottom: value.atBottom,
+              };
         set((state) => ({
-          scroll: setLruRecord(state.scroll, key, top, MAX_SCROLL),
+          scroll: setLruRecord(state.scroll, key, snapshot, MAX_SCROLL),
         }));
       },
     },
