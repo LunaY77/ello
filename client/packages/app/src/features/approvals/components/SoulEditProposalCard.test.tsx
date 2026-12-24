@@ -447,4 +447,112 @@ describe('SoulEditProposalCard', () => {
     expect(screen.queryByTestId('soul-proposal-approve-btn')).toBeNull();
     expect(screen.queryByTestId('soul-proposal-deny-btn')).toBeNull();
   });
+
+  it('cancels in-flight initial inbox GET on 409 conflict and hydrates authoritative cancelled state without sticking in pending', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    backend.inbox.push({
+      id: 'inb_soul_race_409',
+      kind: 'soul_edit',
+      state: 'pending',
+      bot_id: 'bot_coder',
+      session_id: 'ses_1',
+      run_id: 'run_1',
+      title: 'Update SOUL.md',
+      summary: 'Race check',
+      payload: {
+        bot_id: 'bot_coder',
+        bot_name: 'coder',
+        proposed_content: '# coder\n\nRace update.\n',
+        unified_diff: '@@ -1 +1 @@\n-Old\n+Race update.',
+      },
+      resolution: null,
+      created_at: backend.stamp(),
+      resolved_at: null,
+      expires_at: null,
+      revision: 1,
+    });
+
+    const baseShell = createTestShell(backend);
+    const baseFetch = baseShell.shellOptions.fetch;
+    let getCount = 0;
+    const firstGetHolder: { release?: () => void } = {};
+    const raceShell = {
+      ...baseShell,
+      shellOptions: {
+        ...baseShell.shellOptions,
+        fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url =
+            typeof input === 'string'
+              ? input
+              : input instanceof URL
+                ? input.toString()
+                : input.url;
+          const method = init?.method ?? 'GET';
+          if (
+            method === 'GET' &&
+            url.endsWith('/v1/inbox/inb_soul_race_409') &&
+            getCount === 0
+          ) {
+            getCount += 1;
+            // Hold the first GET in-flight (state.data === undefined) while the user clicks approve
+            await new Promise<void>((resolve) => {
+              firstGetHolder.release = resolve;
+              init?.signal?.addEventListener('abort', () => {
+                resolve();
+              });
+            });
+            if (init?.signal?.aborted) {
+              throw new DOMException('Aborted', 'AbortError');
+            }
+          }
+          if (
+            method === 'POST' &&
+            url.includes('/v1/inbox/inb_soul_race_409/resolve')
+          ) {
+            const row = backend.inbox.find((i) => i.id === 'inb_soul_race_409');
+            if (row) {
+              row.state = 'cancelled';
+              row.revision = 2;
+            }
+            return new Response(
+              JSON.stringify({
+                error: {
+                  code: 'INBOX_ALREADY_RESOLVED',
+                  message: 'Proposal was cancelled',
+                },
+              }),
+              {
+                status: 409,
+                headers: { 'Content-Type': 'application/json' },
+              },
+            );
+          }
+          if (!baseFetch) throw new Error('missing baseFetch');
+          return await baseFetch(input, init);
+        },
+      },
+    };
+
+    renderWithProviders(
+      <SoulEditProposalCard
+        proposal={{
+          ...SAMPLE_PROPOSAL,
+          inboxItemId: 'inb_soul_race_409',
+        }}
+        sessionId="ses_1"
+      />,
+      { shell: raceShell },
+    );
+
+    const approveBtn = await screen.findByTestId('soul-proposal-approve-btn');
+    await user.click(approveBtn);
+
+    await waitFor(() => {
+      const resolvedBar = screen.getByTestId('soul-edit-proposal-resolved');
+      expect(resolvedBar).toHaveAttribute('data-proposal-status', 'cancelled');
+    });
+    expect(screen.queryByTestId('soul-proposal-approve-btn')).toBeNull();
+    firstGetHolder.release?.();
+  });
 });

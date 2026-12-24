@@ -297,6 +297,44 @@ export function BotCreateOfferCard({
     });
   };
 
+  /**
+   * 409 冲突恢复：在 TanStack Query v5 中，若首轮 `GET /v1/inbox/:id` 仍在飞行且
+   * `state.data === undefined`，仅调 `invalidateQueries` 会复用旧 Promise 而令卡片卡在
+   * `pending`。因此必须先 `cancelQueries` 取消旧请求，再直拉权威终态写入缓存。
+   */
+  const refreshOfferOnConflict = async () => {
+    const itemKey = queryKeys.inboxItem(inboxItemId);
+    await queryClient.cancelQueries({ queryKey: itemKey });
+    let hydrated = false;
+    if (shell && inboxItemId) {
+      try {
+        const latest = await shell.api.getInboxItem(inboxItemId);
+        queryClient.setQueryData(itemKey, latest);
+        hydrated = true;
+      } catch (fetchErr: unknown) {
+        if (fetchErr instanceof ApiError && fetchErr.status === 404) {
+          queryClient.setQueryData(itemKey, null);
+          hydrated = true;
+        }
+      }
+    }
+    void queryClient.invalidateQueries({ queryKey: queryKeys.bots() });
+    void queryClient.invalidateQueries({
+      queryKey: queryKeys.transcript(sessionId),
+    });
+    void queryClient.invalidateQueries({
+      queryKey: ['inbox'],
+      predicate: hydrated
+        ? (query) =>
+            !(
+              query.queryKey[0] === 'inbox' &&
+              query.queryKey[1] === 'item' &&
+              query.queryKey[2] === inboxItemId
+            )
+        : undefined,
+    });
+  };
+
   const handleDirectCreate = async () => {
     if (nameTaken) {
       openEditDialog(true);
@@ -334,8 +372,7 @@ export function BotCreateOfferCard({
     } catch (error: unknown) {
       setOptimistic(null);
       if (error instanceof ApiError && error.status === 409) {
-        void queryClient.invalidateQueries({ queryKey: queryKeys.bots() });
-        syncOfferQueries();
+        await refreshOfferOnConflict();
       }
       toast.error(describeError(error, locale).text);
     } finally {
@@ -362,7 +399,7 @@ export function BotCreateOfferCard({
     } catch (error: unknown) {
       setOptimistic(null);
       if (error instanceof ApiError && error.status === 409) {
-        syncOfferQueries();
+        await refreshOfferOnConflict();
       }
       toast.error(describeError(error, locale).text);
     } finally {

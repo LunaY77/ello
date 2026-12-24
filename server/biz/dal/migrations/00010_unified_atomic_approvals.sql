@@ -70,6 +70,12 @@ PRAGMA foreign_keys = OFF;
 
 BEGIN IMMEDIATE;
 
+UPDATE work_item_links
+SET inbox_item_id = NULL
+WHERE inbox_item_id IN (
+    SELECT id FROM inbox_items WHERE kind = 'bot_offer'
+);
+
 CREATE TABLE inbox_items_old (
     id TEXT PRIMARY KEY NOT NULL,
     kind TEXT NOT NULL

@@ -716,6 +716,8 @@ describe('BotCreateOfferCard & steps aggregation', () => {
     const baseShell = createTestShell(backend);
     const baseFetch = baseShell.shellOptions.fetch;
     let conflictResolveCalls = 0;
+    let firstGetHeld = false;
+    const firstGetHolder: { release?: () => void } = {};
     const conflictShell = {
       ...baseShell,
       shellOptions: {
@@ -727,8 +729,27 @@ describe('BotCreateOfferCard & steps aggregation', () => {
               : input instanceof URL
                 ? input.toString()
                 : input.url;
+          const method = init?.method ?? 'GET';
           if (
-            init?.method === 'POST' &&
+            method === 'GET' &&
+            url.endsWith('/v1/inbox/offer_conflict_409') &&
+            !firstGetHeld
+          ) {
+            firstGetHeld = true;
+            // Deterministically hold the initial GET in-flight (state.data === undefined)
+            // until cancelled by 409 recovery, covering the TanStack Query v5 reuse race.
+            await new Promise<void>((resolve) => {
+              firstGetHolder.release = resolve;
+              init?.signal?.addEventListener('abort', () => {
+                resolve();
+              });
+            });
+            if (init?.signal?.aborted) {
+              throw new DOMException('Aborted', 'AbortError');
+            }
+          }
+          if (
+            method === 'POST' &&
             url.includes('/bot-offers/offer_conflict_409')
           ) {
             conflictResolveCalls += 1;
@@ -776,6 +797,7 @@ describe('BotCreateOfferCard & steps aggregation', () => {
         'cancelled',
       );
     });
+    firstGetHolder.release?.();
     expect(
       backend.requests.filter(
         (r) => r.method === 'POST' && r.path === '/v1/bots',

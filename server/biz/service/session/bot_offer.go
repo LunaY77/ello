@@ -600,9 +600,14 @@ func normalizeResolveBotOfferIntent(req ResolveBotOfferRequest) (BotOfferStatus,
 	switch action {
 	case "":
 		st := BotOfferStatus(rawStatus)
+		if st == BotOfferCreated && preCreatedID == nil {
+			return "", false, errno.ValidationError.WithMessage(
+				`status "created" requires created_bot_id, or pass action "accept" to create the bot atomically.`,
+			)
+		}
 		isApprove := st == BotOfferAccepted || st == BotOfferApproved
 		return st, isApprove && preCreatedID == nil, nil
-	case "accept", "approve", "allow":
+	case "accept", "accepted", "approve", "approved", "allow":
 		if rawStatus != "" &&
 			BotOfferStatus(rawStatus) != BotOfferAccepted &&
 			BotOfferStatus(rawStatus) != BotOfferApproved &&
@@ -614,7 +619,7 @@ func normalizeResolveBotOfferIntent(req ResolveBotOfferRequest) (BotOfferStatus,
 			st = BotOfferStatus(rawStatus)
 		}
 		return st, preCreatedID == nil, nil
-	case "reject", "deny":
+	case "reject", "rejected", "deny":
 		if rawStatus != "" && BotOfferStatus(rawStatus) != BotOfferRejected && BotOfferStatus(rawStatus) != BotOfferDismissed {
 			return "", false, errno.ValidationError.WithMessage(fmt.Sprintf("Conflicting action %q and status %q.", req.Action, req.Status))
 		}
@@ -623,7 +628,7 @@ func normalizeResolveBotOfferIntent(req ResolveBotOfferRequest) (BotOfferStatus,
 			st = BotOfferStatus(rawStatus)
 		}
 		return st, false, nil
-	case "dismiss":
+	case "dismiss", "dismissed":
 		if rawStatus != "" && BotOfferStatus(rawStatus) != BotOfferDismissed && BotOfferStatus(rawStatus) != BotOfferRejected {
 			return "", false, errno.ValidationError.WithMessage(fmt.Sprintf("Conflicting action %q and status %q.", req.Action, req.Status))
 		}
@@ -699,6 +704,7 @@ func (s *Service) resolveBotOfferAtomically(
 			CreatedBotID:        &createdID,
 			CreatedBotName:      &createdName,
 			CreatedBotAvatarRef: createdAvatar,
+			Note:                trimOptionalPtr(req.Note),
 			Outcome:             inbox.OutcomeApproved,
 		})
 		if err != nil {
@@ -825,7 +831,15 @@ func (s *Service) resolveBotOfferTerminalTransition(
 	targetState := inbox.StateRejected
 	targetOutcome := inbox.OutcomeDenied
 	decisionTok := "deny"
+	if targetStatus == BotOfferDismissed {
+		targetOutcome = inbox.OutcomeDismissed
+	}
 	if targetStatus == BotOfferCreated || targetStatus == BotOfferAccepted || targetStatus == BotOfferApproved {
+		if createdID == nil {
+			return nil, errno.ValidationError.WithMessage(
+				`Resolving a bot offer as approved/created without atomic creation requires created_bot_id.`,
+			)
+		}
 		targetState = inbox.StateApproved
 		targetOutcome = inbox.OutcomeApproved
 		decisionTok = "allow"
@@ -838,6 +852,7 @@ func (s *Service) resolveBotOfferTerminalTransition(
 		CreatedBotID:        createdID,
 		CreatedBotName:      createdName,
 		CreatedBotAvatarRef: createdAvatar,
+		Note:                trimOptionalPtr(req.Note),
 		Outcome:             targetOutcome,
 	})
 	if err != nil {
@@ -1193,7 +1208,7 @@ func (s *Service) mergeOfferCreateInput(
 		if ov.Role != nil {
 			req.Role = *ov.Role
 		}
-		if ov.AvatarRef != nil {
+		if ov.HasAvatarRef || ov.AvatarRef != nil {
 			req.AvatarRef = ov.AvatarRef
 		}
 		if ov.InitialSoul != nil {
@@ -1202,7 +1217,7 @@ func (s *Service) mergeOfferCreateInput(
 		if ov.DefaultHarnessID != nil {
 			req.DefaultHarnessID = ov.DefaultHarnessID
 		}
-		if ov.DefaultModel != nil {
+		if ov.HasDefaultModel || ov.DefaultModel != nil {
 			req.DefaultModel = ov.DefaultModel
 		}
 		if ov.DefaultEffort != nil {

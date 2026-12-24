@@ -241,8 +241,8 @@ func TestAssembledServerAll199PublicAnd42InternalOpenAPIContract(t *testing.T) {
 			t.Errorf("OpenAPI route %s missing on assembled public Hertz engine", op)
 		}
 	}
-	if len(intRoutes) != 68 {
-		t.Fatalf("expected 68 internal routes on assembled InternalHertz, got %d", len(intRoutes))
+	if len(intRoutes) != 69 {
+		t.Fatalf("expected 69 internal routes on assembled InternalHertz, got %d", len(intRoutes))
 	}
 }
 

@@ -308,9 +308,20 @@ export function SoulEditProposalCard({
   );
   const canToggleExpand = diffLines.length > DIFF_COLLAPSE_LINE_THRESHOLD;
 
-  const invalidateRelatedQueries = async () => {
+  const invalidateRelatedQueries = async (skipSingleInboxItem = false) => {
+    const itemId = effectiveProposal.inboxItemId;
     await Promise.all([
-      queryClient.invalidateQueries({ queryKey: ['inbox'] }),
+      queryClient.invalidateQueries({
+        queryKey: ['inbox'],
+        predicate: skipSingleInboxItem
+          ? (query) =>
+              !(
+                query.queryKey[0] === 'inbox' &&
+                query.queryKey[1] === 'item' &&
+                query.queryKey[2] === itemId
+              )
+          : undefined,
+      }),
       queryClient.invalidateQueries({ queryKey: queryKeys.bots() }),
       queryClient.invalidateQueries({
         queryKey: queryKeys.botDetail(effectiveProposal.botId),
@@ -326,6 +337,33 @@ export function SoulEditProposalCard({
           ]
         : []),
     ]);
+  };
+
+  /**
+   * 409 冲突或手动刷新：先 `cancelQueries` 终止仍在飞行的首轮 `GET /v1/inbox/:id`，
+   * 再直拉服务端最新终态写入 `queryKeys.inboxItem(id)`，避免 TanStack Query v5 在
+   * `state.data === undefined` 时复用陈旧请求导致卡片卡在 `pending`。
+   */
+  const refreshSoulInboxState = async () => {
+    const itemId = effectiveProposal.inboxItemId;
+    let hydrated = false;
+    if (hasInboxItemId) {
+      const itemKey = queryKeys.inboxItem(itemId);
+      await queryClient.cancelQueries({ queryKey: itemKey });
+      if (shell) {
+        try {
+          const latest = await shell.api.getInboxItem(itemId);
+          queryClient.setQueryData(itemKey, latest);
+          hydrated = true;
+        } catch (fetchErr: unknown) {
+          if (fetchErr instanceof ApiError && fetchErr.status === 404) {
+            queryClient.setQueryData(itemKey, null);
+            hydrated = true;
+          }
+        }
+      }
+    }
+    await invalidateRelatedQueries(hydrated);
   };
 
   const canSubmit = Boolean(onDecision || shell);
@@ -375,7 +413,7 @@ export function SoulEditProposalCard({
       );
     } catch (error: unknown) {
       if (isConflict(error)) {
-        void invalidateRelatedQueries();
+        await refreshSoulInboxState();
         setConflictMsg(
           pick({
             zh: 'SOUL.md 变更提议已过期、被取消或版本已变化，请刷新后查看最新状态',
@@ -395,7 +433,7 @@ export function SoulEditProposalCard({
     if (onRefresh) {
       onRefresh();
     } else {
-      void invalidateRelatedQueries();
+      void refreshSoulInboxState();
     }
   };
 

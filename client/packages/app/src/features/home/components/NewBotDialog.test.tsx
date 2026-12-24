@@ -267,6 +267,10 @@ describe('NewBotDialog', () => {
     expect(initialSrc).toBeTruthy();
 
     const nameInput = within(dialog).getByLabelText('名称');
+    // Wait for focusNameOnConflict's requestAnimationFrame focus+select before typing
+    await waitFor(() => {
+      expect(nameInput).toHaveFocus();
+    });
     await user.type(nameInput, '{ArrowRight}123');
     expect(nameInput).toHaveValue('reviewer123');
     expect(dialog.querySelector('img')?.getAttribute('src')).toBe(initialSrc);

@@ -99,6 +99,17 @@ func (s *Service) CreateItem(ctx context.Context, in CreateItemInput) (*ItemView
 	if err != nil {
 		return nil, err
 	}
+	if in.Kind == KindSoulEdit {
+		var sp SoulEditPayload
+		if uErr := json.Unmarshal(normalized, &sp); uErr != nil {
+			return nil, errno.InboxInvalidPayload.WithMessage(fmt.Sprintf("Invalid soul_edit payload: %v", uErr))
+		}
+		if payloadBotID := strings.TrimSpace(sp.BotID); payloadBotID != "" && payloadBotID != strings.TrimSpace(in.BotID) {
+			return nil, errno.InboxInvalidPayload.WithMessage(
+				fmt.Sprintf("soul_edit payload bot_id %q does not match inbox item bot_id %q.", payloadBotID, strings.TrimSpace(in.BotID)),
+			)
+		}
+	}
 	digest, err := ComputeArgsHash(in.Kind, normalized)
 	if err != nil {
 		return nil, fmt.Errorf("compute inbox args_hash: %w", err)
@@ -625,17 +636,35 @@ func (s *Service) ResolveSoulEdit(
 		s.soulMu.Lock()
 		defer s.soulMu.Unlock()
 
-		// Pre-read bot_id only to acquire the per-Bot disk mutex outside WriteTx
-		// so the canonical lock hierarchy (soulMu -> botSoulLock -> WriteTx) holds.
-		var unlockBot func()
-		if applier != nil {
-			if preRow, preErr := s.db.ReaderQuery.InboxItem.WithContext(ctx).
-				Select(s.db.ReaderQuery.InboxItem.BotID).
-				Where(s.db.ReaderQuery.InboxItem.ID.Eq(itemID)).
-				First(); preErr == nil && preRow != nil && strings.TrimSpace(preRow.BotID) != "" {
-				unlockBot = applier.LockBotSoul(preRow.BotID)
-				defer unlockBot()
+		// Pre-read bot_id and kind to acquire the per-Bot disk mutex outside
+		// WriteTx so the canonical lock hierarchy (soulMu -> botSoulLock -> WriteTx)
+		// always holds. Any lookup failure fails closed rather than writing unlocked.
+		preRow, preErr := s.db.ReaderQuery.InboxItem.WithContext(ctx).
+			Select(s.db.ReaderQuery.InboxItem.BotID, s.db.ReaderQuery.InboxItem.Kind).
+			Where(s.db.ReaderQuery.InboxItem.ID.Eq(itemID)).
+			First()
+		if preErr != nil {
+			if errors.Is(preErr, gorm.ErrRecordNotFound) {
+				txErr = errno.ResourceNotFound.WithMessage(fmt.Sprintf("Inbox item %q was not found.", itemID))
+				return
 			}
+			txErr = preErr
+			return
+		}
+		if Kind(preRow.Kind) != KindSoulEdit {
+			txErr = errno.InboxInvalidResolution.WithMessage(
+				fmt.Sprintf("Inbox item %q has kind %q, expected %q.", itemID, preRow.Kind, KindSoulEdit),
+			)
+			return
+		}
+		lockedBotID := strings.TrimSpace(preRow.BotID)
+		if lockedBotID == "" {
+			txErr = errno.InboxInvalidPayload.WithMessage(fmt.Sprintf("Inbox item %q is missing bot_id.", itemID))
+			return
+		}
+		if applier != nil {
+			unlockBot := applier.LockBotSoul(lockedBotID)
+			defer unlockBot()
 		}
 
 		var (
@@ -681,6 +710,17 @@ func (s *Service) ResolveSoulEdit(
 			if uErr := json.Unmarshal(parseStoredJSONObject(row.PayloadJSON), &decodedPayload); uErr != nil {
 				return nil, errno.InboxInvalidPayload.WithMessage(fmt.Sprintf("Corrupted soul_edit payload: %v", uErr))
 			}
+			rowBotID := strings.TrimSpace(row.BotID)
+			if payloadBotID := strings.TrimSpace(decodedPayload.BotID); payloadBotID != "" && payloadBotID != rowBotID {
+				return nil, errno.Forbidden.WithMessage(
+					fmt.Sprintf("soul_edit payload bot_id %q does not match inbox item bot_id %q.", payloadBotID, rowBotID),
+				)
+			}
+			if rowBotID == "" || rowBotID != lockedBotID {
+				return nil, errno.Conflict.WithMessage(
+					fmt.Sprintf("Inbox item %q bot ownership changed concurrently during SOUL.md resolution.", row.ID),
+				)
+			}
 			var decodedRes soulEditResolutionNormalized
 			if uErr := json.Unmarshal(normalizedRes, &decodedRes); uErr != nil {
 				return nil, uErr
@@ -693,10 +733,7 @@ func (s *Service) ResolveSoulEdit(
 				if applier == nil {
 					return nil, errno.ServiceUnavailable.WithMessage("SOUL.md persistence service is not configured.")
 				}
-				targetBotID := strings.TrimSpace(decodedPayload.BotID)
-				if targetBotID == "" {
-					targetBotID = row.BotID
-				}
+				targetBotID := lockedBotID
 				botRow, bErr := tx.Bot.WithContext(ctx).Where(tx.Bot.ID.Eq(targetBotID)).First()
 				if bErr != nil {
 					if errors.Is(bErr, gorm.ErrRecordNotFound) {

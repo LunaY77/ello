@@ -306,7 +306,8 @@ func buildBotOfferOverride(
 			ov.Role = nested.Role
 			anySet = true
 		}
-		if nested.AvatarRef != nil {
+		if nestedFields.Has("avatar_ref") {
+			ov.HasAvatarRef = true
 			ov.AvatarRef = nested.AvatarRef
 			anySet = true
 		}
@@ -319,7 +320,8 @@ func buildBotOfferOverride(
 			ov.DefaultHarnessID = &h
 			anySet = true
 		}
-		if nested.DefaultModel != nil {
+		if nestedFields.Has("default_model") {
+			ov.HasDefaultModel = true
 			ov.DefaultModel = nested.DefaultModel
 			anySet = true
 		}
@@ -356,7 +358,8 @@ func buildBotOfferOverride(
 		ov.Role = req.Role
 		anySet = true
 	}
-	if req.AvatarRef != nil {
+	if fields.Has("avatar_ref") {
+		ov.HasAvatarRef = true
 		ov.AvatarRef = req.AvatarRef
 		anySet = true
 	}
@@ -369,7 +372,8 @@ func buildBotOfferOverride(
 		ov.DefaultHarnessID = &h
 		anySet = true
 	}
-	if req.DefaultModel != nil {
+	if fields.Has("default_model") {
+		ov.HasDefaultModel = true
 		ov.DefaultModel = req.DefaultModel
 		anySet = true
 	}

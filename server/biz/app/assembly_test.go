@@ -481,7 +481,7 @@ func TestFullRuntimeAssembly199PublicAnd36InternalRoutes(t *testing.T) {
 	}
 	defer func() { _ = stopRuntime() }()
 
-	// 1. Verify all 215 public OpenAPI routes and 68 internal routes mounted cleanly.
+	// 1. Verify all 215 public OpenAPI routes and 69 internal routes mounted cleanly.
 	openapiRaw, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "openapi.json"))
 	if err != nil {
 		t.Fatalf("read docs/openapi.json: %v", err)
@@ -1394,7 +1394,81 @@ func TestAtomicBotOfferAcceptCreatesBotGrantsConnectorsAndWakesIdleSession(t *te
 		t.Fatalf("cancelled offer accept must not create a Bot: before=%d after=%d", len(botsBeforeCancelAccept.Items), len(botsAfterCancelAccept.Items))
 	}
 
-	// 6. Rollback safety: when GrantBotACL fails ToS compliance (personal-subscription harness on
+	// 6. Bare {"status":"created"} without created_bot_id must be rejected with 422 (zero fake created rows);
+	// override_proposal with explicit null default_model & avatar_ref clears inherited values;
+	// POST /v1/inbox/:offer_id/resolve rejects conflicting action+decision with 400 and forwards note/aliases.
+	baseAvatar := "preset:shiba"
+	baseModel := "claude-sonnet-4-5"
+	nullClearOffer, err := rt.Sessions.CreateBotOffer(ctx, homeSID, proposer.ID, nil, sessionsvc.BotCreateOfferRequest{
+		Name:         "NullClearOffer",
+		Role:         "Original Role",
+		AvatarRef:    &baseAvatar,
+		DefaultModel: &baseModel,
+		InitialSoul:  "Check explicit null override.",
+	})
+	if err != nil {
+		t.Fatalf("CreateBotOffer nullClearOffer: %v", err)
+	}
+	bareStatus, bareBody := doAssembledJSON(t, http.MethodPost, rt.BaseURL+"/v1/sessions/"+homeSID+"/bot-offers/"+nullClearOffer.OfferID, rt.APIToken, map[string]any{
+		"status": "created",
+	})
+	if bareStatus != http.StatusUnprocessableEntity {
+		t.Fatalf("bare status=created without created_bot_id expected 422, got %d (%s)", bareStatus, string(bareBody))
+	}
+	conflictInboxStatus, conflictInboxBody := doAssembledJSON(t, http.MethodPost, rt.BaseURL+"/v1/inbox/"+nullClearOffer.OfferID+"/resolve", rt.APIToken, map[string]any{
+		"kind":     "bot_offer",
+		"action":   "accept",
+		"decision": "deny",
+	})
+	if conflictInboxStatus != http.StatusBadRequest {
+		t.Fatalf("conflicting action+decision on /v1/inbox resolve expected 400, got %d (%s)", conflictInboxStatus, string(conflictInboxBody))
+	}
+	clearStatus, clearBody := doAssembledJSON(t, http.MethodPost, rt.BaseURL+"/v1/sessions/"+homeSID+"/bot-offers/"+nullClearOffer.OfferID, rt.APIToken, map[string]any{
+		"action": "accept",
+		"override_proposal": map[string]any{
+			"name":               "NullClearedBot",
+			"default_harness_id": "codex",
+			"default_model":      nil,
+			"avatar_ref":         nil,
+		},
+	})
+	if clearStatus != http.StatusOK {
+		t.Fatalf("override accept with explicit nulls = %d (%s)", clearStatus, string(clearBody))
+	}
+	var clearResp struct {
+		CreatedBotID *string `json:"created_bot_id"`
+	}
+	if err := json.Unmarshal(clearBody, &clearResp); err != nil || clearResp.CreatedBotID == nil {
+		t.Fatalf("decode clearResp: err=%v body=%s", err, string(clearBody))
+	}
+	clearedBot, err := rt.domains.botSvc.Get(ctx, *clearResp.CreatedBotID)
+	if err != nil {
+		t.Fatalf("get clearedBot: %v", err)
+	}
+	if clearedBot.DefaultModel != nil || clearedBot.AvatarRef != nil {
+		t.Fatalf("expected explicit null override_proposal to clear default_model and avatar_ref, got model=%v avatar=%v", clearedBot.DefaultModel, clearedBot.AvatarRef)
+	}
+
+	dismissNoteOffer, err := rt.Sessions.CreateBotOffer(ctx, homeSID, proposer.ID, nil, sessionsvc.BotCreateOfferRequest{
+		Name: "DismissNoteBot",
+		Role: "Dismiss via inbox resolve",
+	})
+	if err != nil {
+		t.Fatalf("CreateBotOffer dismissNoteOffer: %v", err)
+	}
+	dismissStatus, dismissBody := doAssembledJSON(t, http.MethodPost, rt.BaseURL+"/v1/inbox/"+dismissNoteOffer.OfferID+"/resolve", rt.APIToken, map[string]any{
+		"kind":     "bot_offer",
+		"decision": "dismissed",
+		"note":     "defer until next sprint",
+	})
+	if dismissStatus != http.StatusOK {
+		t.Fatalf("inbox resolve bot_offer decision=dismissed with note = %d (%s)", dismissStatus, string(dismissBody))
+	}
+	if !strings.Contains(string(dismissBody), `"defer until next sprint"`) || !strings.Contains(string(dismissBody), `"dismissed"`) {
+		t.Fatalf("expected note and dismissed status persisted on inbox resolve, got %s", string(dismissBody))
+	}
+
+	// 7. Rollback safety: when GrantBotACL fails ToS compliance (personal-subscription harness on
 	// connector with group peer), the newly created Bot must be rolled back with zero orphan rows.
 	if _, err := rt.Connectors.UpsertWhitelistMember(ctx, conn.ID, conncore.WhitelistMemberInput{
 		PeerID:   "oc_external_group",

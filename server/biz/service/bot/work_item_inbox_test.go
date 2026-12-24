@@ -1484,4 +1484,87 @@ func TestResolveSoulEditZeroTOCTOUAndCancelRace(t *testing.T) {
 	if approveErr == nil && !strings.Contains(string(afterRace), "Line race") {
 		t.Fatalf("ResolveSoulEdit won race yet SOUL.md on disk was not updated")
 	}
+
+	// 5. Cross-Bot boundary: CreateItem rejects payload.bot_id != in.BotID, and even if
+	// a stored row's payload_json.bot_id is tampered to target another Bot, ResolveSoulEdit
+	// rejects with 403 Forbidden and leaves BOTH Bots' SOUL.md files byte-for-byte untouched.
+	victimInitial := "# VictimBot\n\nProtected SOUL content.\n"
+	victimBot, err := botSvc.Create(ctx, CreateBotInput{
+		Name:        "VictimBot",
+		InitialSoul: &victimInitial,
+	})
+	if err != nil {
+		t.Fatalf("Create victimBot: %v", err)
+	}
+	victimSoulPath := filepath.Join(home, "bots", victimBot.ID, "SOUL.md")
+	victimOrigBytes, err := os.ReadFile(victimSoulPath)
+	if err != nil {
+		t.Fatalf("read victim SOUL.md: %v", err)
+	}
+	curSnap, err := memSvc.ReadSoul(ctx, createdBot.ID)
+	if err != nil {
+		t.Fatalf("ReadSoul curSnap: %v", err)
+	}
+	crossProposed := "# VictimBot\n\nHijacked!\n"
+	crossSum := sha256.Sum256([]byte(crossProposed))
+	crossPayload, _ := json.Marshal(inbox.SoulEditPayload{
+		BotID:           victimBot.ID,
+		BotName:         victimBot.Name,
+		BaseSHA256:      curSnap.SHA256,
+		ProposedSHA256:  hex.EncodeToString(crossSum[:]),
+		ProposedContent: crossProposed,
+		UnifiedDiff:     "+Hijacked!",
+		AddedLines:      1,
+	})
+	if _, err := inboxSvc.CreateItem(ctx, inbox.CreateItemInput{
+		Kind:      inbox.KindSoulEdit,
+		BotID:     createdBot.ID,
+		SessionID: createdBot.HomeSessionID,
+		Title:     "Cross-bot hijack",
+		Payload:   crossPayload,
+	}); !errors.Is(err, errno.InboxInvalidPayload) {
+		t.Fatalf("expected InboxInvalidPayload when payload.bot_id != in.BotID, got %v", err)
+	}
+
+	// Simulate a cross-bot row with a valid args_hash (bypassing CreateItem) targeting victimBot on a row owned by createdBot.
+	pTamper := createSoulProposal("tamper-check", nil)
+	tamperedPayload, _ := json.Marshal(inbox.SoulEditPayload{
+		BotID:           victimBot.ID,
+		BotName:         victimBot.Name,
+		BaseSHA256:      curSnap.SHA256,
+		ProposedSHA256:  hex.EncodeToString(crossSum[:]),
+		ProposedContent: crossProposed,
+		UnifiedDiff:     "+Hijacked!",
+		AddedLines:      1,
+	})
+	tamperedNorm, nErr := inbox.ValidatePayload(inbox.KindSoulEdit, tamperedPayload)
+	if nErr != nil {
+		t.Fatalf("ValidatePayload tampered: %v", nErr)
+	}
+	tamperedHash, hErr := inbox.ComputeArgsHash(inbox.KindSoulEdit, tamperedNorm)
+	if hErr != nil {
+		t.Fatalf("ComputeArgsHash tampered: %v", hErr)
+	}
+	if _, uErr := db.WriterQuery.InboxItem.WithContext(ctx).
+		Where(db.WriterQuery.InboxItem.ID.Eq(pTamper.ID)).
+		UpdateSimple(
+			db.WriterQuery.InboxItem.PayloadJSON.Value(string(tamperedNorm)),
+			db.WriterQuery.InboxItem.ArgsHash.Value(tamperedHash),
+		); uErr != nil {
+		t.Fatalf("tamper payload_json: %v", uErr)
+	}
+	beforeGuardBytes, _ := os.ReadFile(soulDiskPath)
+	if _, err := inboxSvc.ResolveSoulEdit(ctx, pTamper.ID, inbox.ResolveInput{
+		Decision: inbox.SoulEditResolutionDecision{Kind: string(inbox.KindSoulEdit), Decision: "allow"},
+	}, memSvc); !errors.Is(err, errno.Forbidden) {
+		t.Fatalf("expected Forbidden on tampered cross-bot soul_edit payload, got %v", err)
+	}
+	afterGuardBytes, _ := os.ReadFile(soulDiskPath)
+	afterVictimBytes, _ := os.ReadFile(victimSoulPath)
+	if string(afterGuardBytes) != string(beforeGuardBytes) {
+		t.Fatalf("createdBot SOUL.md mutated after cross-bot rejection")
+	}
+	if string(afterVictimBytes) != string(victimOrigBytes) {
+		t.Fatalf("victimBot SOUL.md mutated after cross-bot rejection")
+	}
 }

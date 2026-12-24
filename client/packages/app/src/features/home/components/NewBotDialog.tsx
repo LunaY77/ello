@@ -188,7 +188,7 @@ export function NewBotDialog({
   const { projects } = useProjects();
   const { connectors } = useConnectors();
   const { harnesses } = useHarnesses();
-  const { t, pick } = useI18n();
+  const { t, pick, locale } = useI18n();
 
   const harnessCatalog = useMemo(
     () => buildHarnessCapabilityCatalog(harnesses),
@@ -412,14 +412,35 @@ export function NewBotDialog({
       toast(`${pick(NEW_BOT_COPY.createdPrefix)} ${created.name}`);
     } catch (error: unknown) {
       if (activeOffer && error instanceof ApiError && error.status === 409) {
-        void queryClient.invalidateQueries({ queryKey: ['inbox'] });
+        const itemId = activeOffer.inboxItemId?.trim() || activeOffer.offerId;
+        const itemKey = queryKeys.inboxItem(itemId);
+        await queryClient.cancelQueries({ queryKey: itemKey });
+        let hydrated = false;
+        try {
+          const latest = await shell.api.getInboxItem(itemId);
+          queryClient.setQueryData(itemKey, latest);
+          hydrated = true;
+        } catch {
+          // Fall back to list invalidation below.
+        }
+        void queryClient.invalidateQueries({
+          queryKey: ['inbox'],
+          predicate: hydrated
+            ? (query) =>
+                !(
+                  query.queryKey[0] === 'inbox' &&
+                  query.queryKey[1] === 'item' &&
+                  query.queryKey[2] === itemId
+                )
+            : undefined,
+        });
         void queryClient.invalidateQueries({
           queryKey: queryKeys.transcript(activeOffer.sessionId),
         });
         void queryClient.invalidateQueries({ queryKey: queryKeys.bots() });
       }
       if (mountedRef.current) {
-        toast.error(describeError(error).text);
+        toast.error(describeError(error, locale).text);
       }
     } finally {
       if (mountedRef.current) {
@@ -432,6 +453,7 @@ export function NewBotDialog({
     effectiveModel,
     existingNames,
     form,
+    locale,
     onAcceptedOffer,
     pick,
     queryClient,

@@ -1245,10 +1245,13 @@ func validateBotOfferResolution(raw json.RawMessage) (State, ResolutionOutcome, 
 		return "", "", nil, errno.InboxInvalidResolution.WithMessage("bot_offer resolution requires decision/action in 'allow', 'approve', 'accept', 'deny', 'reject', or 'dismiss'.")
 	}
 	state, outcome, statusStr := StateRejected, OutcomeDenied, "rejected"
+	actLower := strings.ToLower(strings.TrimSpace(r.Action))
+	decLower := strings.ToLower(strings.TrimSpace(r.Decision))
 	if normalized == "allow" {
 		state, outcome, statusStr = StateApproved, OutcomeApproved, "accepted"
-	} else if strings.EqualFold(strings.TrimSpace(r.Action), "dismiss") || strings.EqualFold(strings.TrimSpace(r.Decision), "dismiss") {
+	} else if actLower == "dismiss" || actLower == "dismissed" || decLower == "dismiss" || decLower == "dismissed" {
 		statusStr = "dismissed"
+		outcome = OutcomeDismissed
 	}
 	out, err := MarshalCanonicalJSON(botOfferResolutionNormalized{
 		Kind:     r.Kind,
@@ -1261,6 +1264,28 @@ func validateBotOfferResolution(raw json.RawMessage) (State, ResolutionOutcome, 
 		return "", "", nil, err
 	}
 	return state, outcome, json.RawMessage(out), nil
+}
+
+// ParseBotOfferResolutionIntent validates a kind="bot_offer" Inbox resolution
+// decision using the canonical alias and conflict rules, returning the
+// normalized action ("accept", "reject", or "dismiss") and optional trimmed note.
+func ParseBotOfferResolutionIntent(decision any, fallbackNote *string) (string, *string, error) {
+	_, _, normRaw, err := ValidateAndNormalizeResolution(KindBotOffer, nil, decision, fallbackNote)
+	if err != nil {
+		return "", nil, err
+	}
+	var parsed botOfferResolutionNormalized
+	if uErr := json.Unmarshal(normRaw, &parsed); uErr != nil {
+		return "", nil, errno.InboxInvalidResolution.WithMessage(fmt.Sprintf("Invalid bot_offer resolution: %v", uErr))
+	}
+	switch parsed.Status {
+	case "accepted":
+		return "accept", parsed.Note, nil
+	case "dismissed":
+		return "dismiss", parsed.Note, nil
+	default:
+		return "reject", parsed.Note, nil
+	}
 }
 
 func normalizeBotOfferDecisionToken(raw string) string {

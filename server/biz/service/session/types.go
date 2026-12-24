@@ -667,9 +667,11 @@ type BotOfferStatusView struct {
 type BotOfferProposalOverride struct {
 	Name                  *string        `json:"name,omitempty"`
 	Role                  *string        `json:"role,omitempty"`
+	HasAvatarRef          bool           `json:"-"`
 	AvatarRef             *string        `json:"avatar_ref,omitempty"`
 	InitialSoul           *string        `json:"initial_soul,omitempty"`
 	DefaultHarnessID      *sse.HarnessID `json:"default_harness_id,omitempty"`
+	HasDefaultModel       bool           `json:"-"`
 	DefaultModel          *string        `json:"default_model,omitempty"`
 	DefaultEffort         *string        `json:"default_effort,omitempty"`
 	DefaultFast           *bool          `json:"default_fast,omitempty"`
@@ -730,6 +732,7 @@ type ResolveBotOfferRequest struct {
 	ExpectedRevision    *int64                    `json:"expected_revision,omitempty"`
 	ExpectedArgsHash    *string                   `json:"expected_args_hash,omitempty"`
 	DecidedVia          string                    `json:"decided_via,omitempty"`
+	Note                *string                   `json:"note,omitempty"`
 }
 
 // ResolveBotOfferResponse is returned after persisting a bot offer resolution.

@@ -217,7 +217,7 @@ ello bot offer status <offer_id> [--json|--text]
 ello bot offer cancel <offer_id> [--reason '已更新职责方案'] [--json|--text]
 
 ello bot soul show [--json|--text]
-ello bot soul propose-edit --content-file ./soul-next.md --reason '补充发布前校验步骤' [--expected-revision 1] [--wait] [--timeout 300] [--json|--text]
+ello bot soul propose-edit --content-file ./soul-next.md --reason '补充发布前校验步骤' [--expected-revision <etag_or_sha256>] [--wait] [--timeout 300] [--json|--text]
 ello bot soul cancel <inbox_item_id> [--reason '改为新方案'] [--json|--text]
 
 # 2. 人类用户在宿主机终端管理 Bot（ello bot delete 仅宿主机公开令牌可用；Agent 运行令牌调用必返 HOST_TOKEN_REQUIRED / 403）

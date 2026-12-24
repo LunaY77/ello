@@ -126,17 +126,22 @@ func (h *Handler) ResolveInboxItem(ctx context.Context, c *app.RequestContext) {
 		})
 		return
 	}
-	if kind == inbox.KindBotOffer && h.botOffers != nil {
-		dec, _ := in.Decision.(inbox.BotOfferResolutionDecision)
-		act := strings.TrimSpace(dec.Action)
-		if act == "" {
-			act = strings.TrimSpace(dec.Decision)
+	if kind == inbox.KindBotOffer {
+		if h.botOffers == nil {
+			pack.Error(c, errno.ServiceUnavailable.WithMessage("Bot offer resolution service is not configured."))
+			return
+		}
+		act, cleanNote, pErr := inbox.ParseBotOfferResolutionIntent(in.Decision, in.Note)
+		if pErr != nil {
+			pack.Error(c, pErr)
+			return
 		}
 		if _, rErr := h.botOffers.ResolveBotOfferByID(ctx, itemID, sessionsvc.ResolveBotOfferRequest{
 			Action:           act,
 			ExpectedRevision: in.ExpectedRevision,
 			ExpectedArgsHash: in.ExpectedArgsHash,
 			DecidedVia:       in.DecidedVia,
+			Note:             cleanNote,
 		}); rErr != nil {
 			pack.Error(c, rErr)
 			return
