@@ -84,18 +84,26 @@ func (s *Service) handleRunCompletedAutoTitle(ctx context.Context, sessRow *mode
 
 // scheduleAutoTitle launches a deduplicated background goroutine via gopool
 // with a bounded 10s timeout so auto-titling never blocks request/run handlers.
+//
+// Concurrency invariant: autoTitleClosed checks and autoTitleWG.Add(1) execute
+// under autoTitleCancelMu, serialized against Close()'s autoTitleClosed.Store(true),
+// so autoTitleWG.Add(1) strictly happens-before Close() calls autoTitleWG.Wait().
 func (s *Service) scheduleAutoTitle(ctx context.Context, sessionID string, opts AutoTitleOptions) {
 	if s == nil || strings.TrimSpace(sessionID) == "" {
 		return
 	}
+	s.autoTitleCancelMu.Lock()
 	if s.autoTitleClosed.Load() || (s.bus != nil && s.bus.IsClosed()) {
+		s.autoTitleCancelMu.Unlock()
 		return
 	}
 	if _, loaded := s.autoTitleInFlight.LoadOrStore(sessionID, struct{}{}); loaded {
+		s.autoTitleCancelMu.Unlock()
 		return
 	}
-
 	s.autoTitleWG.Add(1)
+	s.autoTitleCancelMu.Unlock()
+
 	detached := context.WithoutCancel(ctx)
 	gopool.CtxGo(detached, func() {
 		defer s.autoTitleWG.Done()
@@ -163,8 +171,8 @@ func (s *Service) Close() {
 	if s == nil {
 		return
 	}
-	s.autoTitleClosed.Store(true)
 	s.autoTitleCancelMu.Lock()
+	s.autoTitleClosed.Store(true)
 	for id, cancel := range s.autoTitleCancels {
 		cancel()
 		delete(s.autoTitleCancels, id)

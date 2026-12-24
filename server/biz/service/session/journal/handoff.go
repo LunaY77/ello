@@ -245,6 +245,13 @@ func StripSideChatConclusionXML(raw string) string {
 	if !strings.HasPrefix(trimmed, openPrefix) || !strings.HasSuffix(trimmed, closeTag) {
 		return trimmed
 	}
+	if len(trimmed) <= len(openPrefix) {
+		return trimmed
+	}
+	next := trimmed[len(openPrefix)]
+	if next != '>' && next != ' ' && next != '\t' && next != '\r' && next != '\n' {
+		return trimmed
+	}
 	closeOpenIdx := strings.IndexByte(trimmed, '>')
 	if closeOpenIdx < 0 {
 		return trimmed

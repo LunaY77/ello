@@ -1529,6 +1529,11 @@ export function LiveSideQuestionPane({
 
       const controller = new AbortController();
       previewAbortRef.current = controller;
+      setDraftConclusion('');
+      setDistilledBy(null);
+      setDistillModel(null);
+      setTurnsAnalyzed(null);
+      setPreviewFallbackNotice(false);
       setPreviewLoading(true);
       try {
         const res = await shell.api.previewSideChatMerge(
@@ -1674,12 +1679,13 @@ export function LiveSideQuestionPane({
           toast.success(t('fork.addedToChat'));
         }
       } catch (err) {
-        if (isMounted()) {
-          setMergeModalOpen(false);
-        }
         if (isBusyConflictError(err)) {
+          if (isMounted()) {
+            setMergeModalOpen(false);
+          }
           setMergeBlockedReason('conflict_409');
         } else {
+          // 保留确认弹窗及用户已编辑草稿，避免瞬态失败导致内容丢失。
           toast.error(describeError(err, locale).text);
         }
       } finally {

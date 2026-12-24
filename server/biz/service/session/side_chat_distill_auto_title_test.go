@@ -499,4 +499,70 @@ func TestStripAndFormatSideChatConclusionXMLIdempotent(t *testing.T) {
 	if stripped := sessjournal.StripSideChatConclusionXML(wrapped); stripped != raw {
 		t.Fatalf("StripSideChatConclusionXML = %q, want %q", stripped, raw)
 	}
+	// Tags sharing the same prefix without a valid XML tag boundary must NOT be stripped.
+	malformedTag := "<side_chat_conclusion_extra>\nkeep me\n</side_chat_conclusion>"
+	if got := sessjournal.StripSideChatConclusionXML(malformedTag); got != malformedTag {
+		t.Fatalf("expected non-matching tag prefix preserved, got %q", got)
+	}
+	bareTag := "<side_chat_conclusion>\n- Clean item\n</side_chat_conclusion>"
+	if got := sessjournal.StripSideChatConclusionXML(bareTag); got != "- Clean item" {
+		t.Fatalf("expected bare <side_chat_conclusion> stripped, got %q", got)
+	}
+}
+
+func TestAutoTitleScheduleConcurrentWithCloseIsRaceFree(t *testing.T) {
+	ctx := context.Background()
+	for range 8 {
+		blockCh := make(chan struct{})
+		completer := &fakeUtilityCompleter{
+			fn: func(callCtx context.Context, _ utilityllm.Request) (utilityllm.Result, error) {
+				select {
+				case <-callCtx.Done():
+					return utilityllm.Result{}, callCtx.Err()
+				case <-blockCh:
+					return utilityllm.Result{Text: "Concurrent title", Model: "gpt-4o-mini"}, nil
+				}
+			},
+		}
+		fx, svc := newSessionSvcWithUtility(t, nil, completer)
+		parent, err := svc.CreateSession(ctx, session.CreateRequest{
+			BotID: fx.botA, HarnessID: harnessPtr(sse.HarnessNative), Title: "Race Parent",
+		}, "")
+		if err != nil {
+			t.Fatalf("CreateSession parent: %v", err)
+		}
+
+		const sideCount = 4
+		sideIDs := make([]string, 0, sideCount)
+		for range sideCount {
+			btw, fErr := svc.ForkSession(ctx, parent.ID, session.ForkRequest{
+				Mode: session.ForkModeBtw,
+			})
+			if fErr != nil {
+				t.Fatalf("ForkSession btw: %v", fErr)
+			}
+			appendTurn(t, fx, btw.Session.ID, "user", "Concurrent close stress test", false)
+			sideIDs = append(sideIDs, btw.Session.ID)
+		}
+
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		for _, sid := range sideIDs {
+			wg.Add(1)
+			go func(id string) {
+				defer wg.Done()
+				<-start
+				_, _ = svc.PromoteSession(ctx, id, session.PromoteSessionRequest{})
+			}(sid)
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			svc.Close()
+		}()
+		close(start)
+		wg.Wait()
+		close(blockCh)
+	}
 }

@@ -1603,7 +1603,7 @@ describe('LiveSideQuestionPane', () => {
     ).toHaveTextContent('已按规则整理要点，可微调后带回');
     expect(screen.queryByRole('alert')).toBeNull();
 
-    // Cancel and re-open while preview is slow/hanging
+    // Cancel and re-open while preview is slow/hanging -> stale draft & meta clear immediately during loading
     await user.click(screen.getByTestId('side-question-merge-cancel-btn'));
     await waitFor(() => {
       expect(screen.queryByTestId('side-question-merge-modal')).toBeNull();
@@ -1614,6 +1614,10 @@ describe('LiveSideQuestionPane', () => {
     expect(
       await screen.findByTestId('side-question-merge-loading'),
     ).toBeInTheDocument();
+    expect(screen.getByTestId('side-question-merge-editor')).toHaveValue('');
+    expect(
+      screen.queryByTestId('side-question-merge-fallback-hint'),
+    ).toBeNull();
 
     // Click "跳过提炼，直接带回" -> aborts slow preview and submits merge immediately
     await user.click(screen.getByTestId('side-question-merge-skip-btn'));
@@ -1622,6 +1626,171 @@ describe('LiveSideQuestionPane', () => {
     });
     expect(previewSignal?.aborted).toBe(true);
     expect(mergeBodies[0]).toEqual({ mode: 'summary', conclusion: null });
+    expect(getSideChatState().threads[tabId]?.status).toBe('merged');
+  });
+
+  it('preserves modal and user-edited draft when merge submission fails with non-409 error', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const sourceSession = backend.addSession({
+      id: 'sess_main_preserve_draft',
+      bot_id: SEED_BOT_IDS.devLead,
+      title: 'Preserve Draft Main',
+    });
+    const sideId = 'sess_side_preserve_draft';
+    backend.addSession({
+      id: sideId,
+      bot_id: SEED_BOT_IDS.devLead,
+      session_kind: 'btw',
+      forked_from_session_id: sourceSession.id,
+      title: 'Preserve Draft Side',
+    });
+
+    let failMergeOnce = true;
+    let mergeCalls = 0;
+    const baseFetch = backend.fetch;
+    const shell = createTestShell(backend);
+    shell.shellOptions.fetch = async (input, init) => {
+      const url = new URL(
+        typeof input === 'string'
+          ? input
+          : input instanceof Request
+            ? input.url
+            : input.toString(),
+      );
+      const method = (init?.method ?? 'GET').toUpperCase();
+
+      if (
+        method === 'GET' &&
+        url.pathname === `/v1/sessions/${sideId}/records`
+      ) {
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                seq: 1,
+                kind: 'item',
+                data: {
+                  item: {
+                    type: 'message',
+                    role: 'user',
+                    content: [{ type: 'input_text', text: '测试失败保留草稿' }],
+                  },
+                  meta: { at: '2026-12-24T10:00:00Z' },
+                },
+              },
+              {
+                seq: 2,
+                kind: 'item',
+                data: {
+                  item: {
+                    type: 'message',
+                    role: 'assistant',
+                    content: [{ type: 'output_text', text: '原始结论' }],
+                  },
+                  meta: { at: '2026-12-24T10:00:01Z' },
+                },
+              },
+            ],
+            has_more: false,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+
+      if (
+        method === 'POST' &&
+        url.pathname ===
+          `/v1/sessions/${sourceSession.id}/side-chats/${sideId}/merge-preview`
+      ) {
+        return new Response(
+          JSON.stringify({
+            main_session_id: sourceSession.id,
+            side_chat_id: sideId,
+            draft_conclusion: '- 初始提炼草稿',
+            turns_analyzed: 2,
+            distilled_by: 'heuristic',
+            model: null,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+
+      if (
+        method === 'POST' &&
+        url.pathname ===
+          `/v1/sessions/${sourceSession.id}/side-chats/${sideId}/merge`
+      ) {
+        mergeCalls += 1;
+        if (failMergeOnce) {
+          failMergeOnce = false;
+          return new Response(
+            JSON.stringify({
+              error: { code: 'INTERNAL_ERROR', message: 'Temporary failure' },
+            }),
+            { status: 500, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            main_session_id: sourceSession.id,
+            side_chat_id: sideId,
+            merged_node_id: 'nd_retry_ok',
+            merged_seq: 9,
+            summary: `<side_chat_conclusion session_id="${sideId}">\n- 用户精修后的结论\n</side_chat_conclusion>`,
+            turns_merged: 2,
+            kv_cache_preserved: true,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+
+      return baseFetch(input, init);
+    };
+
+    const tabId = `fork:${sideId}`;
+    renderWithProviders(
+      <LiveSideQuestionPane
+        tab={{
+          id: tabId,
+          kind: 'fork',
+          sourceSessionId: sourceSession.id,
+          sideSessionId: sideId,
+          botId: SEED_BOT_IDS.devLead,
+          title: 'Preserve Draft Side',
+        }}
+        fallbackBotId={SEED_BOT_IDS.devLead}
+      />,
+      { shell },
+    );
+
+    await screen.findByText('原始结论');
+    await user.click(screen.getByTestId('side-question-merge-btn'));
+
+    const editor = await screen.findByTestId('side-question-merge-editor');
+    await waitFor(() => {
+      expect(editor).toHaveValue('- 初始提炼草稿');
+    });
+
+    await user.clear(editor);
+    await user.type(editor, '- 用户精修后的结论');
+
+    // First submit fails with 500 -> modal MUST stay open and keep edited text intact
+    await user.click(screen.getByTestId('side-question-merge-confirm-btn'));
+    await waitFor(() => {
+      expect(mergeCalls).toBe(1);
+    });
+    expect(screen.getByTestId('side-question-merge-modal')).toBeInTheDocument();
+    expect(screen.getByTestId('side-question-merge-editor')).toHaveValue(
+      '- 用户精修后的结论',
+    );
+
+    // Retry succeeds and closes modal cleanly
+    await user.click(screen.getByTestId('side-question-merge-confirm-btn'));
+    await waitFor(() => {
+      expect(mergeCalls).toBe(2);
+      expect(screen.queryByTestId('side-question-merge-modal')).toBeNull();
+    });
     expect(getSideChatState().threads[tabId]?.status).toBe('merged');
   });
 

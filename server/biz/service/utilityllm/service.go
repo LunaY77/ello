@@ -109,7 +109,14 @@ type modelsFileCache struct {
 
 // Service implements Completer backed by hot-reloaded Native model profiles
 // and pkg/agent/provider streaming retry collection.
+//
+// Lock ordering invariant (strictly acyclic):
+//   - syncMu serializes `$ELLO_HOME/models.json` fingerprint inspection, disk
+//     reads, and resolver swaps so concurrent hot-reloads can never overwrite
+//     newer configs with stale ones.
+//   - mu protects cachedCatalog / cachedResolver / cachedFile snapshots.
 type Service struct {
+	syncMu          sync.Mutex
 	mu              sync.RWMutex
 	customResolver  provider.Resolver
 	customModels    []string
@@ -150,14 +157,18 @@ func NewService(opts Options) *Service {
 	if elloHome != "" && opts.Resolver == nil {
 		mCache = &modelsFileCache{path: filepath.Join(elloHome, modelsFileName)}
 	}
-	var safeHTTP *http.Client
+	// Always enforce no-redirect SSRF guard and bounded timeout even when callers
+	// omit opts.HTTPClient (production wiring passes nil).
+	safeHTTP := &http.Client{
+		Timeout: defaultTimeout,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return errRedirectDisallowed
+		},
+	}
 	if opts.HTTPClient != nil {
-		safeHTTP = &http.Client{
-			Transport: opts.HTTPClient.Transport,
-			Timeout:   opts.HTTPClient.Timeout,
-			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
-				return errRedirectDisallowed
-			},
+		safeHTTP.Transport = opts.HTTPClient.Transport
+		if opts.HTTPClient.Timeout > 0 {
+			safeHTTP.Timeout = opts.HTTPClient.Timeout
 		}
 	}
 
@@ -306,6 +317,9 @@ func (s *Service) syncModelsFile() {
 	if s.modelsCache == nil {
 		return
 	}
+	s.syncMu.Lock()
+	defer s.syncMu.Unlock()
+
 	mf, changed := s.modelsCache.load()
 	if mf != nil && mf.APIKey != "" && s.secretRegistrar != nil {
 		s.secretRegistrar(mf.APIKey)

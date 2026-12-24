@@ -246,3 +246,142 @@ func TestCompleteTextHotReloadsModelsJSONAndSelectsFastModel(t *testing.T) {
 		t.Fatalf("expected api_key registered with secret redactor, got %q", registeredSecret)
 	}
 }
+
+func TestCompleteTextBlocksHTTP3xxRedirectsByDefault(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+
+	var targetHits atomic.Int32
+	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		targetHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer targetSrv.Close()
+
+	redirectSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, targetSrv.URL+r.URL.Path, http.StatusFound)
+	}))
+	defer redirectSrv.Close()
+
+	cfg := native.ModelsFile{
+		Default: "gpt-4o-mini",
+		BaseURL: redirectSrv.URL + "/v1",
+		APIKey:  "sk-redirect-test-key",
+		Models:  []native.ModelsFileEntry{{ID: "gpt-4o-mini", Name: "GPT-4o Mini"}},
+	}
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatalf("marshal models.json: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(tmp, "models.json"), raw, 0o600); err != nil {
+		t.Fatalf("write models.json: %v", err)
+	}
+
+	// Pass HTTPClient: nil to exercise the exact production wiring path.
+	svc := utilityllm.NewService(utilityllm.Options{
+		ElloHome:    tmp,
+		BaseCatalog: &native.ModelCatalog{},
+		EnvLookup:   func(string) string { return "" },
+	})
+
+	_, callErr := svc.CompleteText(context.Background(), utilityllm.Request{
+		Task:       utilityllm.TaskSessionAutoTitle,
+		UserPrompt: "Summarize this chat",
+		Timeout:    3 * time.Second,
+	})
+	if callErr == nil {
+		t.Fatal("expected HTTP 302 redirect to be rejected")
+	}
+	if got := targetHits.Load(); got != 0 {
+		t.Fatalf("redirect target must never be contacted, got %d hit(s)", got)
+	}
+}
+
+func TestCompleteTextConcurrentModelsJSONHotReloadNeverSticksOldConfig(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Model string `json:"model"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"id\":\"cmpl_hr\",\"object\":\"chat.completion.chunk\",\"model\":\"" + body.Model + "\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"" + body.Model + "\"},\"finish_reason\":null}]}\n\n"))
+		_, _ = w.Write([]byte("data: {\"id\":\"cmpl_hr\",\"object\":\"chat.completion.chunk\",\"model\":\"" + body.Model + "\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n"))
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer srv.Close()
+
+	modelsPath := filepath.Join(tmp, "models.json")
+	writeConfig := func(modelID string, mtime time.Time) {
+		t.Helper()
+		cfg := native.ModelsFile{
+			Default: modelID,
+			BaseURL: srv.URL + "/v1",
+			APIKey:  "sk-hot-reload-test-key",
+			Models:  []native.ModelsFileEntry{{ID: modelID, Name: modelID}},
+		}
+		raw, err := json.Marshal(cfg)
+		if err != nil {
+			t.Fatalf("marshal models.json: %v", err)
+		}
+		tmpFile := modelsPath + ".tmp"
+		if err := os.WriteFile(tmpFile, raw, 0o600); err != nil {
+			t.Fatalf("write temp models.json: %v", err)
+		}
+		if err := os.Chtimes(tmpFile, mtime, mtime); err != nil {
+			t.Fatalf("chtimes temp models.json: %v", err)
+		}
+		if err := os.Rename(tmpFile, modelsPath); err != nil {
+			t.Fatalf("rename models.json: %v", err)
+		}
+	}
+
+	baseTime := time.Now().Add(-10 * time.Second).Truncate(time.Second)
+	writeConfig("old-model-mini", baseTime)
+
+	svc := utilityllm.NewService(utilityllm.Options{
+		ElloHome:    tmp,
+		BaseCatalog: &native.ModelCatalog{},
+		HTTPClient:  srv.Client(),
+		EnvLookup:   func(string) string { return "" },
+	})
+
+	const workers = 6
+	var wg sync.WaitGroup
+	startCh := make(chan struct{})
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-startCh
+			for range 8 {
+				_, _ = svc.CompleteText(context.Background(), utilityllm.Request{
+					Task:       utilityllm.TaskSessionAutoTitle,
+					UserPrompt: "hot reload probe",
+				})
+			}
+		}()
+	}
+
+	close(startCh)
+	for step := 1; step <= 4; step++ {
+		writeConfig("new-model-flash-"+string(rune('0'+step)), baseTime.Add(time.Duration(step)*time.Second))
+	}
+	wg.Wait()
+
+	// After all concurrent reloads finish, the latest config must win deterministically.
+	res, err := svc.CompleteText(context.Background(), utilityllm.Request{
+		Task:       utilityllm.TaskSessionAutoTitle,
+		UserPrompt: "verify final config",
+	})
+	if err != nil {
+		t.Fatalf("CompleteText after concurrent hot-reload: %v", err)
+	}
+	if res.Model != "new-model-flash-4" {
+		t.Fatalf("expected latest model new-model-flash-4, got %q", res.Model)
+	}
+}
