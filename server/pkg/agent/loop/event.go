@@ -1,7 +1,7 @@
 // Package loop implements the pure hand-written ReAct / Tool-Use agent state
-// machine with strongly-typed streaming events, deterministic LoopGuard
-// runaway protection, HITL ApprovalHook suspension/resumption, and optional
-// context compaction integration.
+// machine with strongly-typed streaming events, physical run budgets,
+// deterministic deadlock circuit breakers, HITL ApprovalHook
+// suspension/resumption, and optional context compaction integration.
 package loop
 
 import (
@@ -28,7 +28,6 @@ const (
 	EventContextPruned     EventKind = "context.pruned"
 	EventContextCompacted  EventKind = "context.compacted"
 	EventCompactionFailed  EventKind = "compaction.failed"
-	EventLoopNudge         EventKind = "loop.nudge"
 	EventRunCompleted      EventKind = "run.completed"
 	EventRunFailed         EventKind = "run.failed"
 )
@@ -53,7 +52,6 @@ type Event struct {
 	TokensBefore     int
 	TokensAfter      int
 	PrunedCount      int
-	Reason           string
 	Result           *Result
 	Err              error
 }

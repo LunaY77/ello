@@ -10,9 +10,6 @@ import (
 	"github.com/LunaY77/ello/server/pkg/constants"
 )
 
-// MaxToolRetries caps consecutive invalid/schema-failing invocations per tool.
-const MaxToolRetries = 3
-
 // SteerQueue is a concurrency-safe FIFO queue of mid-run steering user messages.
 type SteerQueue struct {
 	mu    sync.Mutex
@@ -56,18 +53,17 @@ func (q *SteerQueue) Drain() []string {
 
 // RunState owns the mutable per-run state for a single ReAct execution.
 type RunState struct {
-	RunID       string
-	MaxTurns    int
-	MaxTokens   int
-	Turns       int
-	Usage       agent.UsageTotals
-	System      []agent.Message
-	History     []agent.Message
-	Steer       *SteerQueue
-	sinks       []EventSink
-	emitMu      sync.Mutex
-	seq         int64
-	toolRetries map[string]int
+	RunID     string
+	MaxTurns  int
+	MaxTokens int
+	Turns     int
+	Usage     agent.UsageTotals
+	System    []agent.Message
+	History   []agent.Message
+	Steer     *SteerQueue
+	sinks     []EventSink
+	emitMu    sync.Mutex
+	seq       int64
 }
 
 // NewRunState initializes RunState with optional initial messages and sinks.
@@ -76,14 +72,13 @@ func NewRunState(runID string, system, history []agent.Message, maxTurns, maxTok
 		runID = constants.MustNewPrefixedID(constants.PrefixRun)
 	}
 	return &RunState{
-		RunID:       runID,
-		MaxTurns:    maxTurns,
-		MaxTokens:   maxTokens,
-		System:      slices.Clone(system),
-		History:     slices.Clone(history),
-		Steer:       &SteerQueue{},
-		sinks:       sinks,
-		toolRetries: make(map[string]int, 4),
+		RunID:     runID,
+		MaxTurns:  maxTurns,
+		MaxTokens: maxTokens,
+		System:    slices.Clone(system),
+		History:   slices.Clone(history),
+		Steer:     &SteerQueue{},
+		sinks:     sinks,
 	}
 }
 
@@ -135,28 +130,17 @@ func (s *RunState) RecordModelResponse(msg agent.Message) {
 	s.Usage = s.Usage.Add(msg.Usage, 1, 0)
 }
 
-// RecordToolRound updates retry streaks and tool-call totals, failing when any
-// single tool exceeds MaxToolRetries consecutive validation retries.
-func (s *RunState) RecordToolRound(round *tool.Round) error {
-	results := round.Results()
-	for i, call := range round.Calls {
-		res := results[i]
-		if res.Outcome == agent.OutcomeRetry {
-			s.toolRetries[call.Name]++
-		} else {
-			delete(s.toolRetries, call.Name)
+// RecordToolRound increments cumulative executed tool-call usage for round.
+// Validation retries (OutcomeRetry) are not counted as executed tool calls.
+func (s *RunState) RecordToolRound(round *tool.Round) {
+	if round == nil {
+		return
+	}
+	for _, res := range round.Results() {
+		if res.Outcome != agent.OutcomeRetry {
 			s.Usage = s.Usage.Add(nil, 0, 1)
 		}
 	}
-	for name, count := range s.toolRetries {
-		if count > MaxToolRetries {
-			return agent.NewError(
-				agent.ErrKindToolRetryExhausted,
-				fmt.Sprintf("tool %q exceeded max consecutive invalid invocations (%d)", name, MaxToolRetries),
-			)
-		}
-	}
-	return nil
 }
 
 // Result builds the final Result snapshot from the last assistant response.
