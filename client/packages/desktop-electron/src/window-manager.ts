@@ -2972,8 +2972,15 @@ export class WindowManager implements CdpTargetResolver {
         meta?: boolean;
         shift?: boolean;
         isAutoRepeat?: boolean;
+        isComposing?: boolean;
       };
-      if (keyInput.type !== 'keyDown' || keyInput.isAutoRepeat) return;
+      if (
+        keyInput.type !== 'keyDown' ||
+        keyInput.isAutoRepeat ||
+        keyInput.isComposing
+      ) {
+        return;
+      }
 
       let direction: 'back' | 'forward' | null = null;
       if (

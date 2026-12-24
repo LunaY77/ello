@@ -1318,8 +1318,8 @@ describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
       });
 
       // 2. 聚焦 .xterm 终端时，渲染层 keydown ⌘[ 与主框架来源 IPC 均让渡，绝不离开当前会话
-      xtermTextarea.focus();
       await act(async () => {
+        xtermTextarea.focus();
         fireEvent.keyDown(xtermTextarea, {
           key: '[',
           code: 'BracketLeft',
@@ -1339,7 +1339,10 @@ describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
       await waitFor(() => {
         expect(router.state.location.pathname).toBe(`/b/${botId}`);
       });
-      xtermTextarea.blur();
+      await act(async () => {
+        xtermTextarea.blur();
+        await Promise.resolve();
+      });
 
       // 回到 /s/:sessionId 后进入 /settings/usage（此时 LiveTopBar 已卸载）
       await act(async () => {

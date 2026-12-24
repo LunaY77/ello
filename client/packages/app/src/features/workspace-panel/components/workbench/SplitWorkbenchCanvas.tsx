@@ -1134,6 +1134,61 @@ export function SplitWorkbenchCanvas({
   const activeSplitResizeCleanupRef = useRef<(() => void) | null>(null);
   const activeTabDragCleanupRef = useRef<(() => void) | null>(null);
   const suppressClickAfterDragRef = useRef(false);
+  const suppressClickTimerRef = useRef<number | null>(null);
+  const pendingPostEscSuppressCleanupRef = useRef<(() => void) | null>(null);
+
+  const clearSuppressClickReset = useCallback(() => {
+    if (suppressClickTimerRef.current !== null) {
+      window.clearTimeout(suppressClickTimerRef.current);
+      suppressClickTimerRef.current = null;
+    }
+    pendingPostEscSuppressCleanupRef.current?.();
+    pendingPostEscSuppressCleanupRef.current = null;
+  }, []);
+
+  const armSuppressClickAfterDrag = useCallback(() => {
+    clearSuppressClickReset();
+    suppressClickAfterDragRef.current = true;
+    suppressClickTimerRef.current = window.setTimeout(() => {
+      suppressClickTimerRef.current = null;
+      suppressClickAfterDragRef.current = false;
+    }, 0);
+  }, [clearSuppressClickReset]);
+
+  const holdSuppressClickUntilRelease = useCallback(
+    (expectedPointerId: number) => {
+      clearSuppressClickReset();
+      suppressClickAfterDragRef.current = true;
+      const matchesPointer = (incomingId: number): boolean =>
+        typeof expectedPointerId !== 'number' ||
+        expectedPointerId === 0 ||
+        typeof incomingId !== 'number' ||
+        incomingId === 0 ||
+        incomingId === expectedPointerId;
+      const detach = () => {
+        if (pendingPostEscSuppressCleanupRef.current === detach) {
+          pendingPostEscSuppressCleanupRef.current = null;
+        }
+        window.removeEventListener('pointerup', onRelease, true);
+        window.removeEventListener('pointercancel', onRelease, true);
+        window.removeEventListener('blur', onBlur);
+      };
+      const onRelease = (releaseEvent: PointerEvent) => {
+        if (!matchesPointer(releaseEvent.pointerId)) return;
+        detach();
+        armSuppressClickAfterDrag();
+      };
+      const onBlur = () => {
+        detach();
+        armSuppressClickAfterDrag();
+      };
+      pendingPostEscSuppressCleanupRef.current = detach;
+      window.addEventListener('pointerup', onRelease, true);
+      window.addEventListener('pointercancel', onRelease, true);
+      window.addEventListener('blur', onBlur);
+    },
+    [armSuppressClickAfterDrag, clearSuppressClickReset],
+  );
 
   const syncNativeOcclusion = useCallback(() => {
     const shouldHold = resizeActiveRef.current || dragActiveRef.current;
@@ -1189,6 +1244,8 @@ export function SplitWorkbenchCanvas({
       activeSplitResizeCleanupRef.current = null;
       activeTabDragCleanupRef.current?.();
       activeTabDragCleanupRef.current = null;
+      clearSuppressClickReset();
+      suppressClickAfterDragRef.current = false;
       resizeActiveRef.current = false;
       dragActiveRef.current = false;
       if (occlusionHeldRef.current) {
@@ -1200,7 +1257,7 @@ export function SplitWorkbenchCanvas({
       }
       hosts.clear();
     };
-  }, []);
+  }, [clearSuppressClickReset]);
 
   // 监测真实容器尺寸（传入 `viewportOverride` 时跳过 ResizeObserver）。
   useLayoutEffect(() => {
@@ -1532,6 +1589,7 @@ export function SplitWorkbenchCanvas({
     (groupId: string, tabId: string) => {
       if (suppressClickAfterDragRef.current) {
         suppressClickAfterDragRef.current = false;
+        clearSuppressClickReset();
         return;
       }
       setFocusedGroupId(groupId);
@@ -1563,6 +1621,7 @@ export function SplitWorkbenchCanvas({
       }
     },
     [
+      clearSuppressClickReset,
       viewportMode,
       layout,
       onLayoutChange,
@@ -1818,17 +1877,27 @@ export function SplitWorkbenchCanvas({
             return;
           }
 
-          // compact 视图下仅在原树同组存在该标签时回写重排，不压扁其余分屏
+          // compact 视图下按重排后序列映射原树同组内标签的相对索引，避免其它被折入分组偏移导致错位或空操作
           const originalGroup = findGroupByTab(currentOriginal, tabId);
-          if (originalGroup) {
-            const reordered = reorderTabInGroup(
-              currentOriginal,
-              originalGroup.id,
-              tabId,
-              finalIndex,
+          if (originalGroup && originalGroup.tabs.length > 1) {
+            const compactReordered = [...group.tabs];
+            compactReordered.splice(fromIndex, 1);
+            compactReordered.splice(finalIndex, 0, tabId);
+            const originalTabSet = new Set(originalGroup.tabs);
+            const alignedOriginalTabs = compactReordered.filter((id) =>
+              originalTabSet.has(id),
             );
-            if (reordered !== currentOriginal) {
-              latestOnLayoutChangeRef.current(reordered);
+            const alignedTargetIndex = alignedOriginalTabs.indexOf(tabId);
+            if (alignedTargetIndex >= 0) {
+              const reordered = reorderTabInGroup(
+                currentOriginal,
+                originalGroup.id,
+                tabId,
+                alignedTargetIndex,
+              );
+              if (reordered !== currentOriginal) {
+                latestOnLayoutChangeRef.current(reordered);
+              }
             }
           }
           return;
@@ -1905,9 +1974,11 @@ export function SplitWorkbenchCanvas({
         return;
       }
 
-      // 清理任何上一次残留的未结束拖拽监听
+      // 清理上一次拖拽监听与遗留的 click 抑制状态（确保新一轮点击绝不受前次拖拽残影影响）
       activeTabDragCleanupRef.current?.();
       activeTabDragCleanupRef.current = null;
+      clearSuppressClickReset();
+      suppressClickAfterDragRef.current = false;
 
       const pointerId = event.pointerId;
       const startX = event.clientX;
@@ -1943,7 +2014,9 @@ export function SplitWorkbenchCanvas({
         }
       };
 
-      const cleanupListeners = () => {
+      const cleanupListeners = (
+        reason: 'release' | 'escape' | 'cancel' = 'cancel',
+      ) => {
         if (finished) return;
         finished = true;
         if (activeTabDragCleanupRef.current === cleanupListeners) {
@@ -1953,8 +2026,16 @@ export function SplitWorkbenchCanvas({
         window.removeEventListener('pointerup', handlePointerUp);
         window.removeEventListener('pointercancel', handlePointerCancel);
         window.removeEventListener('blur', handleCancelDrag);
+        window.removeEventListener('contextmenu', handleCancelDrag, true);
         window.removeEventListener('keydown', handleDragKeyDown, true);
         if (dragStarted) {
+          // 拖拽结束时再置位 click 抑制：普通松手在下一宏任务复位，按 Esc 取消时持续守卫至按键松开后再复位，
+          // 避免耗时超过 4ms 的拖拽或按 Esc 后在原标签松手误触发 handleSelectTab。
+          if (reason === 'escape') {
+            holdSuppressClickUntilRelease(pointerId);
+          } else {
+            armSuppressClickAfterDrag();
+          }
           dragActiveRef.current = false;
           syncNativeOcclusion();
           if (mountedRef.current) {
@@ -1965,7 +2046,7 @@ export function SplitWorkbenchCanvas({
       };
 
       const handleCancelDrag = () => {
-        cleanupListeners();
+        cleanupListeners('cancel');
       };
 
       const handleDragKeyDown = (keyEvent: KeyboardEvent) => {
@@ -1974,7 +2055,7 @@ export function SplitWorkbenchCanvas({
           keyEvent.preventDefault();
           keyEvent.stopImmediatePropagation();
         }
-        cleanupListeners();
+        cleanupListeners('escape');
       };
 
       const handlePointerMove = (moveEvent: PointerEvent) => {
@@ -1989,11 +2070,6 @@ export function SplitWorkbenchCanvas({
             return;
           }
           dragStarted = true;
-          suppressClickAfterDragRef.current = true;
-          // 下一帧自动复位 click 抑制标记，避免松手在空白处后影响后续正常点击
-          window.setTimeout(() => {
-            suppressClickAfterDragRef.current = false;
-          }, 0);
           dragActiveRef.current = true;
           syncNativeOcclusion();
         }
@@ -2019,15 +2095,19 @@ export function SplitWorkbenchCanvas({
       const handlePointerUp = (upEvent: PointerEvent) => {
         if (!matchesPointer(upEvent.pointerId)) return;
         const wasDragging = dragStarted;
-        const finalTarget = wasDragging
-          ? (resolvePointerDropTarget(
-              upEvent.clientX,
-              upEvent.clientY,
-              tabId,
-              groupId,
-            ) ?? lastHover)
-          : null;
-        cleanupListeners();
+        // 松手坐标为有限数值时严格以当前指针命中的真实落点（含 null）为准，绝不复活陈旧 lastHover
+        const finalTarget =
+          wasDragging &&
+          Number.isFinite(upEvent.clientX) &&
+          Number.isFinite(upEvent.clientY)
+            ? resolvePointerDropTarget(
+                upEvent.clientX,
+                upEvent.clientY,
+                tabId,
+                groupId,
+              )
+            : null;
+        cleanupListeners('release');
         if (wasDragging && finalTarget) {
           commitPointerDrop(tabId, groupId, finalTarget);
         }
@@ -2035,7 +2115,7 @@ export function SplitWorkbenchCanvas({
 
       const handlePointerCancel = (cancelEvent: PointerEvent) => {
         if (!matchesPointer(cancelEvent.pointerId)) return;
-        cleanupListeners();
+        cleanupListeners('cancel');
       };
 
       activeTabDragCleanupRef.current = cleanupListeners;
@@ -2043,9 +2123,17 @@ export function SplitWorkbenchCanvas({
       window.addEventListener('pointerup', handlePointerUp);
       window.addEventListener('pointercancel', handlePointerCancel);
       window.addEventListener('blur', handleCancelDrag);
+      window.addEventListener('contextmenu', handleCancelDrag, true);
       window.addEventListener('keydown', handleDragKeyDown, true);
     },
-    [commitPointerDrop, resolvePointerDropTarget, syncNativeOcclusion],
+    [
+      armSuppressClickAfterDrag,
+      clearSuppressClickReset,
+      commitPointerDrop,
+      holdSuppressClickUntilRelease,
+      resolvePointerDropTarget,
+      syncNativeOcclusion,
+    ],
   );
 
   const applySplitResizeRatio = useCallback(

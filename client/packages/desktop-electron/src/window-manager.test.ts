@@ -1961,7 +1961,7 @@ describe('WindowManager', () => {
       { preventDefault: () => undefined },
       { type: 'keyDown', key: ']', code: 'BracketRight', control: true },
     );
-    // 自动重复按键忽略
+    // 自动重复按键与 IME 组字态按键均忽略
     winTabWc?.emit(
       'before-input-event',
       { preventDefault: () => undefined },
@@ -1972,6 +1972,23 @@ describe('WindowManager', () => {
         isAutoRepeat: true,
       },
     );
+    let composingPrevented = false;
+    winTabWc?.emit(
+      'before-input-event',
+      {
+        preventDefault: () => {
+          composingPrevented = true;
+        },
+      },
+      {
+        type: 'keyDown',
+        key: '[',
+        code: 'BracketLeft',
+        control: true,
+        isComposing: true,
+      },
+    );
+    expect(composingPrevented).toBe(false);
 
     const winSent =
       winMock
