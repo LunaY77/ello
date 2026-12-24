@@ -1548,3 +1548,115 @@ func TestBtwForkAnchorSkipsContiguousReasoningAndToolItems(t *testing.T) {
 		t.Fatalf("OriginSnippet = %v, want %q", sc.OriginSnippet, "Inspecting token verifier pipeline")
 	}
 }
+
+func TestBtwForkAnchorBatchSiblingCacheDoesNotSkipOrShortCircuitNewerDialogue(t *testing.T) {
+	ctx := context.Background()
+	fx := newTestFixture(t, nil, nil)
+
+	parent, err := fx.svc.CreateSession(ctx, session.CreateRequest{
+		BotID:     fx.botA,
+		HarnessID: harnessPtr(sse.HarnessNative),
+		Title:     "Sibling Anchor Batch Parent",
+	}, "")
+	if err != nil {
+		t.Fatalf("CreateSession parent: %v", err)
+	}
+
+	n1 := appendTurn(t, fx, parent.ID, "user", "First parent turn n1", false)
+	n2 := appendTurn(t, fx, parent.ID, "assistant", "Second parent turn n2", false)
+	runID := "run_sibling_batch_1"
+	toolAfterN2, err := fx.svc.Journal().AppendFunctionCall(ctx, sessjournal.AppendFunctionCallParams{
+		SessionID:  parent.ID,
+		CallID:     "call_after_n2",
+		Name:       "read",
+		Arguments:  `{"file_path":"a.go"}`,
+		RunID:      &runID,
+		ResponseID: "resp_sib_1",
+	})
+	if err != nil {
+		t.Fatalf("AppendFunctionCall after n2: %v", err)
+	}
+	appendTurn(t, fx, parent.ID, "assistant", "Third parent turn n3", false)
+	toolAfterN3, err := fx.svc.Journal().AppendFunctionCall(ctx, sessjournal.AppendFunctionCallParams{
+		SessionID:  parent.ID,
+		CallID:     "call_after_n3",
+		Name:       "read",
+		Arguments:  `{"file_path":"b.go"}`,
+		RunID:      &runID,
+		ResponseID: "resp_sib_2",
+	})
+	if err != nil {
+		t.Fatalf("AppendFunctionCall after n3: %v", err)
+	}
+
+	// Side A directly anchors on n2 (populates checkedNodes[n2] with non-empty snippet).
+	sideA, err := fx.svc.ForkSession(ctx, parent.ID, session.ForkRequest{
+		Mode:       session.ForkModeBtw,
+		UpToNodeID: &n2.NodeID,
+		Title:      strPtr("btw: direct n2"),
+	})
+	if err != nil {
+		t.Fatalf("ForkSession sideA: %v", err)
+	}
+	// Side B anchors on toolAfterN2: must still resolve to n2 (NOT skip n2 to n1).
+	sideB, err := fx.svc.ForkSession(ctx, parent.ID, session.ForkRequest{
+		Mode:       session.ForkModeBtw,
+		UpToNodeID: &toolAfterN2.NodeID,
+		Title:      strPtr("btw: tool after n2"),
+	})
+	if err != nil {
+		t.Fatalf("ForkSession sideB: %v", err)
+	}
+	// Side C directly anchors on older n1, while Side D anchors on toolAfterN3
+	// after unread newer dialogue n3: Side D must resolve to n3 (NOT short-circuit
+	// to older cached n2 or n1).
+	sideC, err := fx.svc.ForkSession(ctx, parent.ID, session.ForkRequest{
+		Mode:       session.ForkModeBtw,
+		UpToNodeID: &n1.NodeID,
+		Title:      strPtr("btw: direct n1"),
+	})
+	if err != nil {
+		t.Fatalf("ForkSession sideC: %v", err)
+	}
+	sideD, err := fx.svc.ForkSession(ctx, parent.ID, session.ForkRequest{
+		Mode:       session.ForkModeBtw,
+		UpToNodeID: &toolAfterN3.NodeID,
+		Title:      strPtr("btw: tool after n3"),
+	})
+	if err != nil {
+		t.Fatalf("ForkSession sideD: %v", err)
+	}
+
+	hydrated, err := fx.svc.GetSession(ctx, parent.ID)
+	if err != nil {
+		t.Fatalf("GetSession parent: %v", err)
+	}
+	gotByID := make(map[string]session.SideChatSummary, len(hydrated.SideChats))
+	for _, sc := range hydrated.SideChats {
+		gotByID[sc.ID] = sc
+	}
+
+	cases := []struct {
+		name        string
+		sideID      string
+		wantSeq     int64
+		wantSnippet string
+	}{
+		{name: "sideA direct n2", sideID: sideA.Session.ID, wantSeq: n2.Seq, wantSnippet: "Second parent turn n2"},
+		{name: "sideB tool after n2 keeps cached n2", sideID: sideB.Session.ID, wantSeq: toolAfterN2.Seq, wantSnippet: "Second parent turn n2"},
+		{name: "sideC direct n1", sideID: sideC.Session.ID, wantSeq: n1.Seq, wantSnippet: "First parent turn n1"},
+		{name: "sideD tool after n3 reads unread n3 over older cache", sideID: sideD.Session.ID, wantSeq: toolAfterN3.Seq, wantSnippet: "Third parent turn n3"},
+	}
+	for _, tc := range cases {
+		sc, ok := gotByID[tc.sideID]
+		if !ok {
+			t.Fatalf("%s: side chat %s missing from GetSession", tc.name, tc.sideID)
+		}
+		if sc.ForkAnchorSeq == nil || *sc.ForkAnchorSeq != tc.wantSeq {
+			t.Fatalf("%s: ForkAnchorSeq = %v, want %d", tc.name, sc.ForkAnchorSeq, tc.wantSeq)
+		}
+		if sc.OriginSnippet == nil || *sc.OriginSnippet != tc.wantSnippet {
+			t.Fatalf("%s: OriginSnippet = %v, want %q", tc.name, sc.OriginSnippet, tc.wantSnippet)
+		}
+	}
+}

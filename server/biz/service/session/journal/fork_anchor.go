@@ -193,6 +193,7 @@ func batchResolveForkAnchors(
 		nodeByID,
 		maxAnchorSeqByParent,
 		checkedNodes,
+		snippetByNodeID,
 	)
 	resolveFallbackSnippetsInBatches(
 		ctx,
@@ -237,6 +238,7 @@ func loadFallbackCandidates(
 	nodeByID map[string]*model.SessionNode,
 	maxAnchorSeqByParent map[string]int64,
 	checkedNodes map[string]struct{},
+	snippetByNodeID map[string]string,
 ) map[string][]*model.SessionNode {
 	fallbackCandidatesBySide := make(map[string][]*model.SessionNode, len(needFallbackSides))
 	if len(needFallbackSides) == 0 || len(maxAnchorSeqByParent) == 0 {
@@ -268,7 +270,7 @@ func loadFallbackCandidates(
 			continue
 		}
 		parentNodes := fallbackNodesByParent[parentID]
-		candidates := collectFallbackCandidates(parentNodes, anchorNode.Seq, checkedNodes)
+		candidates := collectFallbackCandidates(parentNodes, anchorNode.Seq, checkedNodes, snippetByNodeID)
 		// If a parent had more than fallbackMaxSQLRowsPerParent items above an
 		// older anchor, fetch a targeted bounded window for that anchor seq.
 		if len(candidates) == 0 && len(parentNodes) == fallbackMaxSQLRowsPerParent {
@@ -285,7 +287,7 @@ func loadFallbackCandidates(
 					Limit(fallbackCandidateScanLimit).
 					Find()
 				if err == nil {
-					candidates = collectFallbackCandidates(extraNodes, anchorNode.Seq, checkedNodes)
+					candidates = collectFallbackCandidates(extraNodes, anchorNode.Seq, checkedNodes, snippetByNodeID)
 				}
 			}
 		}
@@ -298,13 +300,18 @@ func collectFallbackCandidates(
 	parentNodes []*model.SessionNode,
 	anchorSeq int64,
 	checkedNodes map[string]struct{},
+	snippetByNodeID map[string]string,
 ) []*model.SessionNode {
 	candidates := make([]*model.SessionNode, 0, min(len(parentNodes), fallbackCandidateScanLimit))
 	for _, dn := range parentNodes {
 		if dn == nil || dn.Seq > anchorSeq {
 			continue
 		}
-		if _, alreadyEmpty := checkedNodes[dn.NodeID]; alreadyEmpty {
+		// Skip nodes already confirmed to have no visible dialogue text (e.g.
+		// reasoning/function_call items), while retaining already-read dialogue
+		// nodes with cached non-empty snippets so sibling side chats anchored
+		// after them still resolve to that nearest dialogue node.
+		if _, checked := checkedNodes[dn.NodeID]; checked && snippetByNodeID[dn.NodeID] == "" {
 			continue
 		}
 		candidates = append(candidates, dn)
@@ -344,6 +351,11 @@ func resolveFallbackSnippetsInBatches(
 			for _, cand := range candidates {
 				if snippetByNodeID[cand.NodeID] != "" {
 					found = true
+					break
+				}
+				if _, checked := checkedNodes[cand.NodeID]; !checked {
+					// Stop at the first unread newer candidate so an older cached
+					// snippet deeper in the list cannot short-circuit ahead of it.
 					break
 				}
 			}

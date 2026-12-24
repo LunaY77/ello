@@ -997,8 +997,12 @@ describe('Composer (Tiptap Rich Editor)', () => {
     );
 
     const box = await screen.findByRole('textbox', { name: '消息' });
-    // Wait for ConnectionProvider shell to become ready before triggering materialization
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    // Wait deterministically for ConnectionProvider shell + bots/harnesses hydration
+    await waitFor(() => {
+      expect(screen.getByTestId('model-picker-trigger').textContent).toMatch(
+        /Claude|Gemini|GPT|MiniMax/i,
+      );
+    });
 
     // Submit /btw twice rapidly before createSession resolves: in-flight lock must keep createCalls at 1
     await user.click(box);
@@ -1008,7 +1012,7 @@ describe('Composer (Tiptap Rich Editor)', () => {
     });
 
     await user.type(box, '/btw 重复触发旁问{Enter}');
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(box.textContent.trim()).toBe('');
     expect(createCalls).toBe(1);
 
     releaseCreate();
@@ -1016,5 +1020,8 @@ describe('Composer (Tiptap Rich Editor)', () => {
       expect(Object.keys(getSideChatState().threads)).toHaveLength(1);
     });
     expect(createCalls).toBe(1);
+    expect(Object.values(getSideChatState().threads)[0]?.pendingPrompt).toBe(
+      '第一个旁问',
+    );
   });
 });
