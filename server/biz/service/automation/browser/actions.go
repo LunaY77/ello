@@ -37,12 +37,15 @@ type browserActionRPCParams struct {
 }
 
 type browserSnapshotRPCParams struct {
-	BrowserTabID    string  `json:"browser_tab_id"`
-	ProfileID       string  `json:"profile_id"`
-	Delta           bool    `json:"delta"`
-	InteractiveOnly bool    `json:"interactive_only"`
-	Compact         bool    `json:"compact"`
-	Selector        *string `json:"selector,omitempty"`
+	BrowserTabID       string  `json:"browser_tab_id"`
+	ProfileID          string  `json:"profile_id"`
+	Delta              bool    `json:"delta"`
+	InteractiveOnly    bool    `json:"interactive_only"`
+	Compact            bool    `json:"compact"`
+	Selector           *string `json:"selector,omitempty"`
+	TimeoutMS          int     `json:"timeout_ms,omitempty"`
+	InitiatedByBotID   string  `json:"initiated_by_bot_id,omitempty"`
+	InitiatedByBotName string  `json:"initiated_by_bot_name,omitempty"`
 }
 
 type browserWriteInboxPayload struct {
@@ -766,13 +769,18 @@ func (s *Service) dispatchSnapshot(
 		if route.CDPWSURL != "" {
 			out, err = s.driver.ExecuteSnapshot(ctx, route.CDPWSURL, "", false, delta, interactiveOnly, compact, selector)
 		} else {
+			attrBotID := resolveReadOnlyAttributionBotID(execCtx, tab)
+			botName := s.lookupBotName(ctx, attrBotID)
 			raw, callErr := s.dispatcher.CallHost(ctx, route.HostID, "browser.snapshot", browserSnapshotRPCParams{
-				BrowserTabID:    tab.BrowserTabID,
-				ProfileID:       tab.ProfileID,
-				Delta:           delta,
-				InteractiveOnly: interactiveOnly,
-				Compact:         compact,
-				Selector:        selector,
+				BrowserTabID:       tab.BrowserTabID,
+				ProfileID:          tab.ProfileID,
+				Delta:              delta,
+				InteractiveOnly:    interactiveOnly,
+				Compact:            compact,
+				Selector:           selector,
+				TimeoutMS:          int(defaultDriverTimeout / time.Millisecond),
+				InitiatedByBotID:   attrBotID,
+				InitiatedByBotName: botName,
 			}, defaultDriverTimeout)
 			if callErr != nil {
 				err = callErr

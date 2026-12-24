@@ -623,6 +623,7 @@ func TestCDPSessionScreenshotSelectorClipAndPromptDialog(t *testing.T) {
 		"new Event('change'",
 		"OPTION_NOT_FOUND",
 		"FOCUS_TARGET_MISSING",
+		"ELEMENT_NOT_FOCUSABLE",
 		"pe === document.body || pe === document.documentElement",
 	} {
 		if !strings.Contains(script, needle) {

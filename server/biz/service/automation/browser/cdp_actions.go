@@ -886,11 +886,21 @@ func buildCDPDOMActionScript(serializedArgs string) string {
 				if (pe.disabled || pe.getAttribute('aria-disabled') === 'true') {
 					return { ok: false, error_code: 'ELEMENT_DISABLED', error_message: 'Target element is disabled' };
 				}
-				if (typeof pe.focus === 'function') pe.focus();
+				if (typeof pe.focus !== 'function') {
+					return { ok: false, error_code: 'ELEMENT_NOT_FOCUSABLE', error_message: 'Target element does not support focus()' };
+				}
+				pe.focus();
+				var activeAfter = document.activeElement;
+				if (!activeAfter || (activeAfter !== pe && !pe.contains(activeAfter))) {
+					return { ok: false, error_code: 'ELEMENT_NOT_FOCUSABLE', error_message: 'Target element refused keyboard focus' };
+				}
 			} else {
 				pe = document.activeElement;
 				if (!pe || pe === document.body || pe === document.documentElement) {
 					return { ok: false, error_code: 'FOCUS_TARGET_MISSING', error_message: 'No focused element for press action' };
+				}
+				if (pe.disabled || pe.getAttribute('aria-disabled') === 'true') {
+					return { ok: false, error_code: 'ELEMENT_DISABLED', error_message: 'Currently focused element is disabled' };
 				}
 			}
 			pe.dispatchEvent(new KeyboardEvent('keydown', { key: args.key, bubbles: true, cancelable: true }));

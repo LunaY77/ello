@@ -16,7 +16,7 @@ import {
   executeHostBridgeBrowserSnapshot,
 } from './host-bridge-browser-exec.js';
 import { createMockElectronRuntime } from './test-helpers.js';
-import { WindowManager } from './window-manager.js';
+import { WindowManager, isSensitiveLocalFilePath } from './window-manager.js';
 
 describe('host-bridge-browser-exec (ElectronDebuggerLease CDP)', () => {
   const tempDirs: string[] = [];
@@ -66,7 +66,7 @@ describe('host-bridge-browser-exec (ElectronDebuggerLease CDP)', () => {
       if (method === 'Runtime.evaluate') {
         const expr =
           typeof params?.expression === 'string' ? params.expression : '';
-        if (expr.includes('beforeX')) {
+        if (expr.includes('beforeWindowX') && !expr.includes('canScrollSelf')) {
           return {
             result: {
               value: {
@@ -74,8 +74,10 @@ describe('host-bridge-browser-exec (ElectronDebuggerLease CDP)', () => {
                 x: 640,
                 y: 400,
                 hasTarget: false,
-                beforeX: 0,
-                beforeY: 0,
+                beforeTargetX: 0,
+                beforeTargetY: 0,
+                beforeWindowX: 0,
+                beforeWindowY: 0,
               },
             },
           };
@@ -786,5 +788,318 @@ describe('host-bridge-browser-exec (ElectronDebuggerLease CDP)', () => {
     expect(r2.snapshot).toBe('snap-2');
     expect(timeline).toEqual(['start-1', 'end-1', 'start-2', 'end-2']);
     expect(windowManager.getLease(tabId)?.refCount).toBe(0);
+  });
+
+  it('never deadlocks an offscreen tab when a JS modal dialog opens or ACTION_TIMEOUT fires while clearDeviceMetricsOverride hangs', async () => {
+    const { windowManager, tabId, tabWc } = await setupTab();
+    const lease = windowManager.getLease(tabId);
+    expect(lease).not.toBeNull();
+
+    // 1. Offscreen click opens JS modal dialog; Chromium hangs Emulation.clearDeviceMetricsOverride while dialog is open.
+    tabWc.mockDebugger.setCommandResponder((method, params) => {
+      if (method === 'Runtime.evaluate') {
+        return {
+          result: {
+            value: {
+              ok: true,
+              x: 100,
+              y: 80,
+              label: '#open-alert',
+              printCountBefore: 0,
+            },
+          },
+        };
+      }
+      if (
+        method === 'Input.dispatchMouseEvent' &&
+        params?.type === 'mousePressed'
+      ) {
+        tabWc.mockDebugger.emitEvent('Page.javascriptDialogOpening', {
+          type: 'alert',
+          message: 'offscreen-modal',
+          defaultPrompt: '',
+        });
+        return new Promise(() => undefined);
+      }
+      if (method === 'Emulation.clearDeviceMetricsOverride') {
+        // Simulates Chromium InspectorEmulationAgent blocking indefinitely while modal dialog pauses main thread.
+        return new Promise(() => undefined);
+      }
+      if (method === 'Page.handleJavaScriptDialog') {
+        tabWc.mockDebugger.emitEvent('Page.javascriptDialogClosed', {
+          result: true,
+        });
+        return {};
+      }
+      return {};
+    });
+
+    const clickRes = await executeHostBridgeBrowserAction(
+      { windowManager },
+      { action: 'click', selector: '#open-alert', timeout_ms: 300 },
+      tabId,
+    );
+    expect(clickRes.ok).toBe(true);
+    expect(clickRes.dialogs).toEqual(['alert: offscreen-modal']);
+    // Must have skipped Emulation.clearDeviceMetricsOverride while modal dialog is open.
+    expect(
+      tabWc.mockDebugger.commands.some(
+        (c) => c.method === 'Emulation.clearDeviceMetricsOverride',
+      ),
+    ).toBe(false);
+    // Only the hb-dialog-hold consumer remains; the click consumer was released cleanly.
+    expect(lease?.refCount).toBe(1);
+
+    // Subsequent action: "dialog" MUST run immediately through serializeTabAction without deadlocking.
+    const dlgRes = await executeHostBridgeBrowserAction(
+      { windowManager },
+      { action: 'dialog', value: 'accept', timeout_ms: 300 },
+      tabId,
+    );
+    expect(dlgRes.ok).toBe(true);
+    expect(dlgRes.output).toBe('Accepted dialog');
+    expect(lease?.refCount).toBe(0);
+
+    // 2. Offscreen ACTION_TIMEOUT also skips hanging clearDeviceMetricsOverride and unblocks the tab queue.
+    tabWc.mockDebugger.commands.length = 0;
+    tabWc.mockDebugger.setCommandResponder((method) => {
+      if (method === 'Runtime.evaluate') {
+        return new Promise(() => undefined);
+      }
+      if (method === 'Emulation.clearDeviceMetricsOverride') {
+        return new Promise(() => undefined);
+      }
+      return {};
+    });
+
+    const timedOut = await executeHostBridgeBrowserAction(
+      { windowManager },
+      { action: 'eval', value: 'while(true){}', timeout_ms: 120 },
+      tabId,
+    );
+    expect(timedOut.ok).toBe(false);
+    expect(timedOut.error_code).toBe('ACTION_TIMEOUT');
+    expect(
+      tabWc.mockDebugger.commands.some(
+        (c) => c.method === 'Emulation.clearDeviceMetricsOverride',
+      ),
+    ).toBe(false);
+    expect(lease?.refCount).toBe(0);
+
+    // Follow-up action on the same tab succeeds immediately.
+    tabWc.mockDebugger.setCommandResponder((method) => {
+      if (method === 'Runtime.evaluate') {
+        return { result: { value: { ok: true, output: 'alive' } } };
+      }
+      return {};
+    });
+    const followUp = await executeHostBridgeBrowserAction(
+      { windowManager },
+      { action: 'read', timeout_ms: 300 },
+      tabId,
+    );
+    expect(followUp.ok).toBe(true);
+    expect(followUp.output).toBe('alive');
+    expect(lease?.refCount).toBe(0);
+  });
+
+  it('prevents lease re-acquire and ghost CDP commands when a timed-out action resolves late', async () => {
+    const { windowManager, tabId, tabWc } = await setupTab();
+    // Make tab visible so offscreen metrics override is not involved.
+    windowManager.setTabBounds(tabId, {
+      x: 0,
+      y: 0,
+      width: 1280,
+      height: 800,
+      visible: true,
+    });
+
+    const lease = windowManager.getLease(tabId);
+    expect(lease).not.toBeNull();
+
+    let resolveLateMousePressed!: () => void;
+    tabWc.mockDebugger.setCommandResponder((method, params) => {
+      if (method === 'Runtime.evaluate') {
+        return {
+          result: {
+            value: {
+              ok: true,
+              x: 140,
+              y: 90,
+              label: '#slow-btn',
+              printCountBefore: 0,
+            },
+          },
+        };
+      }
+      if (
+        method === 'Input.dispatchMouseEvent' &&
+        params?.type === 'mousePressed'
+      ) {
+        return new Promise<Record<string, unknown>>((resolve) => {
+          resolveLateMousePressed = () => {
+            resolve({});
+          };
+        });
+      }
+      return {};
+    });
+
+    const res = await executeHostBridgeBrowserAction(
+      { windowManager },
+      { action: 'click', selector: '#slow-btn', timeout_ms: 120 },
+      tabId,
+    );
+    expect(res.ok).toBe(false);
+    expect(res.error_code).toBe('ACTION_TIMEOUT');
+    expect(lease?.refCount).toBe(0);
+    expect(lease?.isAttached).toBe(false);
+
+    // Resolve the orphaned mousePressed promise AFTER session teardown.
+    resolveLateMousePressed();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    // Zero lease re-acquire and zero ghost mouseReleased events.
+    expect(lease?.refCount).toBe(0);
+    expect(lease?.isAttached).toBe(false);
+    const ghostReleases = tabWc.mockDebugger.commands.filter(
+      (c) =>
+        c.method === 'Input.dispatchMouseEvent' &&
+        c.params?.type === 'mouseReleased',
+    );
+    expect(ghostReleases).toHaveLength(0);
+  });
+
+  it('blocks extended sensitive paths (~/.claude, ~/.codex, ~/.gemini, TCC, keyrings, Windows DPAPI/Credentials/Vault, NTUSER.DAT)', async () => {
+    const fakeHome = makeTempDir('ello-sens-home-');
+    const fakeElloHome = path.join(fakeHome, '.ello');
+    mkdirSync(path.join(fakeHome, '.claude'), { recursive: true });
+    mkdirSync(path.join(fakeHome, '.codex'), { recursive: true });
+    mkdirSync(path.join(fakeHome, '.gemini'), { recursive: true });
+    mkdirSync(
+      path.join(fakeHome, 'Library', 'Application Support', 'com.apple.TCC'),
+      { recursive: true },
+    );
+    mkdirSync(path.join(fakeHome, '.local', 'share', 'keyrings'), {
+      recursive: true,
+    });
+
+    const blockedFiles = [
+      path.join(fakeHome, '.claude', 'settings.json'),
+      path.join(fakeHome, '.codex', 'auth.json'),
+      path.join(fakeHome, '.gemini', 'oauth_creds.json'),
+      path.join(
+        fakeHome,
+        'Library',
+        'Application Support',
+        'com.apple.TCC',
+        'TCC.db',
+      ),
+      path.join(fakeHome, '.local', 'share', 'keyrings', 'login.keyring'),
+    ];
+    for (const file of blockedFiles) {
+      writeFileSync(file, 'sensitive', 'utf8');
+    }
+
+    const { windowManager, tabId } = await setupTab({
+      homeDir: fakeHome,
+      elloHome: fakeElloHome,
+    });
+
+    for (const file of blockedFiles) {
+      const denied = await executeHostBridgeBrowserAction(
+        { windowManager },
+        { action: 'upload', selector: 'input[type=file]', value: file },
+        tabId,
+      );
+      expect(denied.ok, `Expected upload to deny ${file}`).toBe(false);
+      expect(denied.error_code).toBe('PATH_ACCESS_DENIED');
+    }
+
+    // Windows simulated DPAPI / Credential Manager / Vault / NTUSER.DAT / agent config paths
+    const winHome = 'C:\\Users\\alice';
+    const winOpts = {
+      platform: 'win32' as const,
+      elloHome: 'C:\\Users\\alice\\.ello',
+    };
+    const blockedWinPaths = [
+      'C:\\Users\\alice\\AppData\\Local\\Microsoft\\Credentials\\DFBE70A7E5CC19A398EBF1B96859CE5D',
+      'C:\\Users\\alice\\AppData\\Roaming\\Microsoft\\Credentials\\0123456789ABCDEF',
+      'C:\\Users\\alice\\AppData\\Roaming\\Microsoft\\Protect\\S-1-5-21\\masterkey',
+      'C:\\Users\\alice\\AppData\\Local\\Microsoft\\Vault\\4BF4C442\\Policy.vpol',
+      '\\\\?\\C:\\Users\\alice\\AppData\\Local\\Microsoft\\Credentials\\DFBE70A7',
+      'C:\\Users\\alice\\NTUSER.DAT',
+      'C:\\Users\\alice\\NTUSER.DAT.LOG1',
+      'C:\\Users\\alice\\.claude\\settings.json',
+      'C:\\Users\\alice\\.codex\\auth.json',
+      'C:\\Users\\alice\\.gemini\\settings.json',
+    ];
+    for (const winPath of blockedWinPaths) {
+      expect(
+        isSensitiveLocalFilePath(winPath, winHome, winOpts),
+        `Expected Windows path ${winPath} to be blocked`,
+      ).toBe(true);
+    }
+    expect(
+      isSensitiveLocalFilePath(
+        'C:\\Users\\alice\\Documents\\report.pdf',
+        winHome,
+        winOpts,
+      ),
+    ).toBe(false);
+  });
+
+  it('tracks target and window scroll offsets separately for non-scrollable scroll targets', async () => {
+    const { windowManager, tabId, tabWc } = await setupTab();
+    let capturedPostScript = '';
+    tabWc.mockDebugger.setCommandResponder((method, params) => {
+      if (method === 'Runtime.evaluate') {
+        const expr =
+          typeof params?.expression === 'string' ? params.expression : '';
+        if (expr.includes('beforeTargetX') && expr.includes('beforeWindowX')) {
+          if (expr.includes('canScrollSelf')) {
+            capturedPostScript = expr;
+            return {
+              result: {
+                value: { url: 'https://example.com/app', title: 'App' },
+              },
+            };
+          }
+          return {
+            result: {
+              value: {
+                ok: true,
+                x: 200,
+                y: 300,
+                label: '#static-card',
+                hasTarget: true,
+                beforeTargetX: 0,
+                beforeTargetY: 0,
+                beforeWindowX: 0,
+                beforeWindowY: 450,
+              },
+            },
+          };
+        }
+      }
+      return {};
+    });
+
+    const res = await executeHostBridgeBrowserAction(
+      { windowManager },
+      {
+        action: 'scroll',
+        selector: '#static-card',
+        extra_args: { direction: 'down', amount: 300 },
+      },
+      tabId,
+    );
+    expect(res.ok).toBe(true);
+    expect(res.output).toBe('Scrolled #static-card down 300px');
+    expect(capturedPostScript).toContain('"beforeTargetY":0');
+    expect(capturedPostScript).toContain('"beforeWindowY":450');
+    expect(capturedPostScript).toContain(
+      '(window.scrollY || 0) === args.beforeWindowY',
+    );
   });
 });

@@ -128,17 +128,8 @@ func (h *Handler) PatchBrowserTab(ctx context.Context, c *app.RequestContext) {
 	}
 	isAgent, callerBotID, _, _, _ := resolvePublicAgentCaller(ctx, c)
 	if isAgent {
-		if callerBotID == "" {
-			pack.Error(c, errno.Forbidden.WithMessage("Agent run callers require a bound bot_id to modify browser tabs."))
-			return
-		}
-		existing, gErr := h.browser.GetTab(ctx, req.GetBrowserTabId())
-		if gErr != nil {
-			pack.Error(c, gErr)
-			return
-		}
-		if existing.OpenedBy != "bot:"+callerBotID {
-			pack.Error(c, errno.Forbidden.WithMessage("Agent run callers cannot modify browser tabs owned by the user or another bot."))
+		if err := h.requireAgentOwnsTab(ctx, req.GetBrowserTabId(), callerBotID); err != nil {
+			pack.Error(c, err)
 			return
 		}
 	}
@@ -220,12 +211,12 @@ func (h *Handler) ExecuteBrowserTabAction(ctx context.Context, c *app.RequestCon
 		return
 	}
 	domainReq, execCtx := publicActionToDomain(&req)
-	execCtx, err = h.applyPublicCallerSecurity(ctx, c, execCtx)
+	tabID := req.GetBrowserTabId()
+	execCtx, err = h.applyPublicCallerSecurity(ctx, c, tabID, execCtx)
 	if err != nil {
 		pack.Error(c, err)
 		return
 	}
-	tabID := req.GetBrowserTabId()
 	res, err := h.browser.ExecuteAction(ctx, tabID, domainReq, execCtx)
 	if err != nil {
 		pack.Error(c, err)
@@ -262,12 +253,12 @@ func (h *Handler) ExecuteBrowserTabBatch(ctx context.Context, c *app.RequestCont
 		return
 	}
 	batchReq, execCtx := publicBatchToDomain(&req)
-	execCtx, err = h.applyPublicCallerSecurity(ctx, c, execCtx)
+	tabID := req.GetBrowserTabId()
+	execCtx, err = h.applyPublicCallerSecurity(ctx, c, tabID, execCtx)
 	if err != nil {
 		pack.Error(c, err)
 		return
 	}
-	tabID := req.GetBrowserTabId()
 	res, err := h.browser.ExecuteBatch(ctx, tabID, batchReq, execCtx)
 	if err != nil {
 		pack.Error(c, err)
@@ -307,12 +298,13 @@ func (h *Handler) GetBrowserTabSnapshot(ctx context.Context, c *app.RequestConte
 		SessionPermissionMode: permission.Mode(req.GetSessionPermissionMode()),
 		ComputerTarget:        req.ComputerTarget,
 	}
-	execCtx, err := h.applyPublicCallerSecurity(ctx, c, execCtx)
+	tabID := req.GetBrowserTabId()
+	execCtx, err := h.applyPublicCallerSecurity(ctx, c, tabID, execCtx)
 	if err != nil {
 		pack.Error(c, err)
 		return
 	}
-	res, err := h.browser.CaptureSnapshot(ctx, req.GetBrowserTabId(), delta, interactiveOnly, compact, req.Selector, execCtx)
+	res, err := h.browser.CaptureSnapshot(ctx, tabID, delta, interactiveOnly, compact, req.Selector, execCtx)
 	if err != nil {
 		pack.Error(c, err)
 		return
@@ -353,6 +345,10 @@ func (h *Handler) TakeoverBrowserTabHandoff(ctx context.Context, c *app.RequestC
 // ResumeBrowserTabHandoff handles POST /v1/browser/tabs/:browser_tab_id/handoff/resume.
 func (h *Handler) ResumeBrowserTabHandoff(ctx context.Context, c *app.RequestContext) {
 	if !h.ensureBrowser(c) {
+		return
+	}
+	if isAgent, _, _, _, _ := resolvePublicAgentCaller(ctx, c); isAgent {
+		pack.Error(c, errno.Forbidden.WithMessage("Agent run callers cannot invoke public human handoff resume; use the internal browser bridge."))
 		return
 	}
 	var req automodel.ResumeBrowserTabHandoffRequest
@@ -470,15 +466,35 @@ func publicCursorToDomain(cur *automodel.BrowserCursorPosition) *browser.CursorP
 	return &browser.CursorPosition{X: cur.GetX(), Y: cur.GetY(), Label: cur.Label}
 }
 
+// requireAgentOwnsTab enforces that a scoped Agent run caller may only inspect
+// or mutate browser tabs opened by its own bound bot_id, unconditionally
+// blocking access to user-owned (opened_by="user") and other-bot tabs.
+func (h *Handler) requireAgentOwnsTab(ctx context.Context, tabID, callerBotID string) error {
+	if strings.TrimSpace(callerBotID) == "" {
+		return errno.Forbidden.WithMessage("Agent run callers require a bound bot_id to access browser tabs.")
+	}
+	existing, err := h.browser.GetTab(ctx, tabID)
+	if err != nil {
+		return err
+	}
+	if existing.OpenedBy != "bot:"+callerBotID {
+		return errno.Forbidden.WithMessage("Agent run callers cannot access or modify browser tabs owned by the user or another bot.")
+	}
+	return nil
+}
+
 // applyPublicCallerSecurity enforces fail-closed security boundaries whenever a
 // RoleAgentRun (ert_) caller invokes public /v1/browser/tabs/* routes:
 //   - HostControl is unconditionally forced to false (never promoted when bot_id is empty).
+//   - Target tab ownership is verified against opened_by == "bot:<callerBotID>".
 //   - Caller bot_id/actor cannot be spoofed as "user" or another bot.
-//   - Untrusted request-body full_access escalation flags are stripped and replaced
-//     with server-resolved policy when available.
+//   - All client-supplied permission modes and escalation flags (including
+//     full_access and smart_auto) are zero-trusted and reset to ModeAsk/ModeInherit,
+//     adopting live policy only when resolved server-side from callerScope.
 func (h *Handler) applyPublicCallerSecurity(
 	ctx context.Context,
 	c *app.RequestContext,
+	tabID string,
 	execCtx browser.ExecutionContext,
 ) (browser.ExecutionContext, error) {
 	isAgent, callerBotID, callerSessionID, callerRunID, callerScope := resolvePublicAgentCaller(ctx, c)
@@ -505,6 +521,9 @@ func (h *Handler) applyPublicCallerSecurity(
 	if reqActor != "" && reqActor != wantActor {
 		return browser.ExecutionContext{}, errno.Forbidden.WithMessage("Requested actor does not match authenticated agent run identity.")
 	}
+	if err := h.requireAgentOwnsTab(ctx, tabID, callerBotID); err != nil {
+		return browser.ExecutionContext{}, err
+	}
 	execCtx.BotID = callerBotID
 	execCtx.Actor = wantActor
 	if callerSessionID != "" && (execCtx.SessionID == nil || strings.TrimSpace(*execCtx.SessionID) == "") {
@@ -515,15 +534,12 @@ func (h *Handler) applyPublicCallerSecurity(
 		rid := callerRunID
 		execCtx.RunID = &rid
 	}
-	// Strip client-supplied privilege escalation flags; only server-resolved
-	// permission policies may grant full_access.
-	execCtx.PermissionPolicy.AllowFullAccess = false
-	if execCtx.SessionPermissionMode == permission.ModeFullAccess {
-		execCtx.SessionPermissionMode = permission.ModeAcceptEdits
-	}
-	if execCtx.BotPermissionMode == permission.ModeFullAccess {
-		execCtx.BotPermissionMode = permission.ModeInherit
-	}
+	// Zero-trust client-supplied permission modes (including full_access and
+	// smart_auto); default strictly to ModeAsk / ModeInherit and only adopt
+	// server-resolved policy when verified callerScope is present.
+	execCtx.PermissionPolicy = permission.Policy{}
+	execCtx.SessionPermissionMode = permission.ModeAsk
+	execCtx.BotPermissionMode = permission.ModeInherit
 	if h.resolveInternalExecCtx != nil && callerScope != nil {
 		resolved := h.resolveInternalExecCtx(ctx, callerScope)
 		execCtx.SessionPermissionMode = resolved.SessionPermissionMode

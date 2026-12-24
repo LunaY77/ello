@@ -121,6 +121,8 @@ func canonicalRoleClass(r Role) Role {
 		return RoleUIClient
 	case RoleExecutionNode, RoleRemoteNode:
 		return RoleExecutionNode
+	case RoleAgentRun:
+		return RoleAgentRun
 	default:
 		return r
 	}

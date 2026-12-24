@@ -1285,10 +1285,11 @@ func TestPublicBrowserRoutesEnforceRoleAgentRunBoundariesAndHandoffResumeAlias(t
 	authAdmin := ut.Header{Key: "Authorization", Value: "Bearer admin-tok"}
 	authAgent := ut.Header{Key: "Authorization", Value: "Bearer ert_agent_run_secret"}
 
-	// Create a user-owned tab and an agent-owned tab via admin.
+	// Create a loopback user-owned tab and a loopback agent-owned tab via admin
+	// (using 127.0.0.1 specifically proves smart_auto cannot bypass approval!).
 	userTab, err := browserSvc.CreateTab(ctx, browser.CreateTabInput{
 		ProfileID: browser.DefaultProfileID,
-		URL:       "https://example.com/user-tab",
+		URL:       "http://127.0.0.1:5173/user-private",
 		OpenedBy:  "user",
 	})
 	if err != nil {
@@ -1297,7 +1298,7 @@ func TestPublicBrowserRoutesEnforceRoleAgentRunBoundariesAndHandoffResumeAlias(t
 	agentTab, err := browserSvc.CreateTab(ctx, browser.CreateTabInput{
 		ProfileID: browser.DefaultProfileID,
 		SessionID: &sessionID,
-		URL:       "https://example.com/agent-tab",
+		URL:       "http://127.0.0.1:5173/agent-tab",
 		OpenedBy:  "bot:" + botID,
 	})
 	if err != nil {
@@ -1314,7 +1315,8 @@ func TestPublicBrowserRoutesEnforceRoleAgentRunBoundariesAndHandoffResumeAlias(t
 
 	// 2. Handler-level defense-in-depth: even if RoleAgentRun principal reaches tabs_handler/handler directly
 	//    (via Auth middleware without router RequireRoles), the handler MUST force HostControl=false, block
-	//    profile CRUD/takeover/user-tab mutation, and strip full_access escalation.
+	//    profile CRUD/takeover/resume/user-tab read or mutation, and zero-trust all client permission modes
+	//    (including both full_access and smart_auto).
 	directOpt := config.NewOptions(nil)
 	directOpt.CustomBinder = pack.NewStrictBinder()
 	directEngine := route.NewEngine(directOpt)
@@ -1324,7 +1326,9 @@ func TestPublicBrowserRoutesEnforceRoleAgentRunBoundariesAndHandoffResumeAlias(t
 	directEngine.POST("/v1/browser/tabs", authOnly, h.CreateBrowserTab)
 	directEngine.PATCH("/v1/browser/tabs/:browser_tab_id", authOnly, h.PatchBrowserTab)
 	directEngine.DELETE("/v1/browser/tabs/:browser_tab_id", authOnly, h.DeleteBrowserTab)
+	directEngine.GET("/v1/browser/tabs/:browser_tab_id/snapshot", authOnly, h.GetBrowserTabSnapshot)
 	directEngine.POST("/v1/browser/tabs/:browser_tab_id/handoff/takeover", authOnly, h.TakeoverBrowserTabHandoff)
+	directEngine.POST("/v1/browser/tabs/:browser_tab_id/handoff/resume", authOnly, h.ResumeBrowserTabHandoff)
 	directEngine.POST("/v1/browser/tabs/:browser_tab_id/action", authOnly, h.ExecuteBrowserTabAction)
 	directEngine.POST("/v1/browser/tabs/:browser_tab_id/batch", authOnly, h.ExecuteBrowserTabBatch)
 
@@ -1346,16 +1350,42 @@ func TestPublicBrowserRoutesEnforceRoleAgentRunBoundariesAndHandoffResumeAlias(t
 	if w := doReq(directEngine, http.MethodDelete, "/v1/browser/tabs/"+userTab.BrowserTabID+"?force=true&actor=user", "", authAgent); w.Code != http.StatusForbidden {
 		t.Fatalf("Handler RoleAgentRun DELETE user tab expected 403, got %d body=%s", w.Code, w.Body.String())
 	}
+	if w := doReq(directEngine, http.MethodGet, "/v1/browser/tabs/"+userTab.BrowserTabID+"/snapshot", "", authAgent); w.Code != http.StatusForbidden {
+		t.Fatalf("Handler RoleAgentRun GET snapshot on user tab expected 403, got %d body=%s", w.Code, w.Body.String())
+	}
+	if w := doReq(directEngine, http.MethodPost, "/v1/browser/tabs/"+userTab.BrowserTabID+"/action",
+		`{"action":"click","selector":"#buy","session_permission_mode":"smart_auto"}`, authAgent); w.Code != http.StatusForbidden {
+		t.Fatalf("Handler RoleAgentRun POST /action on user tab expected 403, got %d body=%s", w.Code, w.Body.String())
+	}
+	if w := doReq(directEngine, http.MethodPost, "/v1/browser/tabs/"+userTab.BrowserTabID+"/batch",
+		`{"steps":[{"action":"click","selector":"#buy"}],"session_permission_mode":"smart_auto"}`, authAgent); w.Code != http.StatusForbidden {
+		t.Fatalf("Handler RoleAgentRun POST /batch on user tab expected 403, got %d body=%s", w.Code, w.Body.String())
+	}
 	if w := doReq(directEngine, http.MethodPost, "/v1/browser/tabs/"+userTab.BrowserTabID+"/handoff/takeover", `{"reason":"spoof"}`, authAgent); w.Code != http.StatusForbidden {
 		t.Fatalf("Handler RoleAgentRun POST takeover expected 403, got %d body=%s", w.Code, w.Body.String())
 	}
+	// Takeover user tab via admin, then verify RoleAgentRun CANNOT resume the user tab's handoff via public /handoff/resume.
+	if w := doReq(engine, http.MethodPost, "/v1/browser/tabs/"+userTab.BrowserTabID+"/handoff/takeover", `{"reason":"manual"}`, authAdmin); w.Code != http.StatusOK {
+		t.Fatalf("admin takeover on user tab expected 200, got %d body=%s", w.Code, w.Body.String())
+	}
+	if w := doReq(directEngine, http.MethodPost, "/v1/browser/tabs/"+userTab.BrowserTabID+"/handoff/resume",
+		`{"action":"completed","decided_via":"app"}`, authAgent); w.Code != http.StatusForbidden {
+		t.Fatalf("Handler RoleAgentRun POST /handoff/resume on user tab expected 403, got %d body=%s", w.Code, w.Body.String())
+	}
+
+	// Even on the agent's own loopback tab, self-asserted full_access AND smart_auto MUST be zero-trusted -> approval_required.
 	wAct := doReq(directEngine, http.MethodPost, "/v1/browser/tabs/"+agentTab.BrowserTabID+"/action",
 		`{"action":"click","selector":"#buy","allow_full_access":true,"session_permission_mode":"full_access","bot_permission_mode":"full_access"}`, authAgent)
 	if wAct.Code != http.StatusOK || !bytes.Contains(wAct.Body.Bytes(), []byte(`"approval_required":true`)) {
 		t.Fatalf("Handler RoleAgentRun public /action MUST enforce approval (HostControl=false), got code=%d body=%s", wAct.Code, wAct.Body.String())
 	}
+	wSmartAuto := doReq(directEngine, http.MethodPost, "/v1/browser/tabs/"+agentTab.BrowserTabID+"/action",
+		`{"action":"click","selector":"#buy","session_permission_mode":"smart_auto"}`, authAgent)
+	if wSmartAuto.Code != http.StatusOK || !bytes.Contains(wSmartAuto.Body.Bytes(), []byte(`"approval_required":true`)) {
+		t.Fatalf("Handler RoleAgentRun public /action MUST ignore client-asserted smart_auto, got code=%d body=%s", wSmartAuto.Code, wSmartAuto.Body.String())
+	}
 	wBatch := doReq(directEngine, http.MethodPost, "/v1/browser/tabs/"+agentTab.BrowserTabID+"/batch",
-		`{"steps":[{"action":"click","selector":"#buy"}],"allow_full_access":true,"session_permission_mode":"full_access"}`, authAgent)
+		`{"steps":[{"action":"click","selector":"#buy"}],"allow_full_access":true,"session_permission_mode":"smart_auto"}`, authAgent)
 	if wBatch.Code != http.StatusOK || !bytes.Contains(wBatch.Body.Bytes(), []byte(`"approval_required":true`)) {
 		t.Fatalf("Handler RoleAgentRun public /batch MUST enforce approval (HostControl=false), got code=%d body=%s", wBatch.Code, wBatch.Body.String())
 	}

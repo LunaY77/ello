@@ -606,7 +606,7 @@ func (s *Service) UpdateTab(ctx context.Context, browserTabID string, in UpdateT
 			return nil, rErr
 		}
 		updatedRow = reloaded
-		botIDPtr := s.resolveTabBotID(ctx, existingOwner, reloaded.SessionID)
+		botIDPtr := resolveTabBotIDWithQuery(ctx, tx, existingOwner, reloaded.SessionID)
 		return []dal.OutboxEvent{{
 			Entity:   "browser",
 			Action:   dal.ChangeActionUpdated,
@@ -1074,15 +1074,23 @@ func (s *Service) broadcastTabUpdated(ctx context.Context, op string, view TabVi
 // from opened_by ("bot:<id>") or the linked Session row so ChangeSyncBridge
 // always mounts and closes managed browser tabs inside the exact Bot Space.
 func (s *Service) resolveTabBotID(ctx context.Context, openedBy string, sessionID *string) *string {
+	var q *query.Query
+	if s != nil && s.db != nil {
+		q = s.db.ReaderQuery
+	}
+	return resolveTabBotIDWithQuery(ctx, q, openedBy, sessionID)
+}
+
+func resolveTabBotIDWithQuery(ctx context.Context, q *query.Query, openedBy string, sessionID *string) *string {
 	if strings.HasPrefix(openedBy, "bot:") {
 		if id := strings.TrimSpace(strings.TrimPrefix(openedBy, "bot:")); id != "" {
 			return &id
 		}
 	}
-	if s != nil && s.db != nil && sessionID != nil && strings.TrimSpace(*sessionID) != "" {
-		row, err := s.db.ReaderQuery.Session.WithContext(ctx).
-			Select(s.db.ReaderQuery.Session.BotID).
-			Where(s.db.ReaderQuery.Session.ID.Eq(strings.TrimSpace(*sessionID))).
+	if q != nil && sessionID != nil && strings.TrimSpace(*sessionID) != "" {
+		row, err := q.Session.WithContext(ctx).
+			Select(q.Session.BotID).
+			Where(q.Session.ID.Eq(strings.TrimSpace(*sessionID))).
 			First()
 		if err == nil && row != nil && strings.TrimSpace(row.BotID) != "" {
 			id := strings.TrimSpace(row.BotID)

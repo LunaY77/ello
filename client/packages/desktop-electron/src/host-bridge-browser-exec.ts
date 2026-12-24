@@ -4,15 +4,38 @@ import type {
 } from '@ello/desktop-contract';
 
 import {
-  extractCdpExceptionMessage,
-  formatCdpConsoleArgs,
   parseCdpKeyChord,
   parseScrollParams,
   parseUploadFilePaths,
 } from './cdp-key-map.js';
-import type { ElectronDebuggerLease } from './cdp-proxy.js';
 import { DESKTOP_IPC_CHANNELS } from './desktop-ipc.js';
 import type { ElectronWebContents } from './electron-types.js';
+import {
+  ActionEffectsCollector,
+  CdpActionError,
+  DEFAULT_ACTION_TIMEOUT_MS,
+  DEFAULT_ELEMENT_WAIT_TIMEOUT_MS,
+  DEFAULT_WAIT_POLL_MS,
+  MAX_ACTION_TIMEOUT_MS,
+  MAX_WAIT_SLEEP_MS,
+  asOptionalTrimmedString,
+  asRecord,
+  buildDialogShortCircuitOutput,
+  buildErrorOutput,
+  buildSuccessOutput,
+  nextCdpConsumerId,
+  raceWithDialog,
+  releaseTabDialogHold,
+  resolveActionTimeoutMs,
+  runWithDeadline,
+  serializeTabAction,
+  sleepAbortable,
+  stripLeadingAt,
+  withCdpSession,
+  type CdpSessionContext,
+  type HostBridgeDownloadEffect,
+  type HostBridgeDriverOutput,
+} from './host-bridge-cdp-session.js';
 import {
   JSONRPC_INVALID_PARAMS,
   JsonRpcMethodError,
@@ -21,67 +44,23 @@ import {
   DEFAULT_OFFSCREEN_CAPTURE_HEIGHT,
   DEFAULT_OFFSCREEN_CAPTURE_WIDTH,
 } from './screenshot-readiness.js';
-import type {
-  TabDownloadNotification,
-  WindowManager,
-} from './window-manager.js';
+import type { WindowManager } from './window-manager.js';
+
+export type { HostBridgeDownloadEffect, HostBridgeDriverOutput };
 
 /** 最大快照字符数与元素数量上限，防止超大页面超出 2 MiB WebSocket 帧上限。 */
 const MAX_SNAPSHOT_NODES = 400;
 const MAX_SNAPSHOT_CHARS = 48_000;
 const MAX_READ_CHARS = 48_000;
 const MAX_INLINE_SCREENSHOT_DATA_URL_CHARS = 1_500_000;
-const MAX_COLLECTED_CONSOLE_ERRORS = 50;
-const DEFAULT_ACTION_TIMEOUT_MS = 15_000;
-const DEFAULT_WAIT_POLL_MS = 100;
-const DEFAULT_ELEMENT_WAIT_TIMEOUT_MS = 5_000;
-const MAX_ACTION_TIMEOUT_MS = 120_000;
-const MAX_WAIT_SLEEP_MS = 30_000;
 
 const BRIDGE_JPEG_FALLBACK_QUALITIES = [80, 50, 30] as const;
 const REGION_PNG_FALLBACK_SCALES = [1, 0.75, 0.5] as const;
-
-/** 与 `server/biz/service/automation/browser/models.go` 中 `DownloadEffect` 对齐的下载归属载荷。 */
-export interface HostBridgeDownloadEffect {
-  filename: string;
-  url?: string;
-  mime_type?: string;
-  size_bytes?: number;
-  initiated_by_bot_id?: string;
-  initiated_by_bot_name?: string;
-}
-
-/** 与 `server/biz/service/automation/browser/driver.go` 的 `wireDriverOutput` 严格对齐的回执载荷。 */
-export interface HostBridgeDriverOutput {
-  ok: boolean;
-  output: string;
-  url: string;
-  title: string;
-  navigated: boolean;
-  snapshot?: string;
-  console_errors: string[];
-  dialogs: string[];
-  downloads: HostBridgeDownloadEffect[];
-  new_tab_ids: string[];
-  blocked_print: boolean;
-  signals?: Record<string, unknown>;
-  error_code?: string;
-  error_message?: string;
-}
 
 export interface HostBridgeBrowserExecDeps {
   windowManager: WindowManager;
   /** 当目标 `browser_tab_id` 尚未在桌面 `WindowManager` 物化时，按需向本机控制面回查持久化 URL。 */
   lookupTabUrl?: (browserTabId: string) => Promise<string | null>;
-}
-
-interface ActionEffects {
-  console_errors: string[];
-  dialogs: string[];
-  downloads: HostBridgeDownloadEffect[];
-  new_tab_ids: string[];
-  blocked_print: boolean;
-  signals?: Record<string, unknown>;
 }
 
 interface SnapshotScriptResult {
@@ -91,783 +70,10 @@ interface SnapshotScriptResult {
   refCount: number;
 }
 
-interface CdpEvalRawResult {
-  result?: {
-    type?: string;
-    subtype?: string;
-    value?: unknown;
-    objectId?: string;
-    description?: string;
-  };
-  exceptionDetails?: unknown;
-}
-
-interface TabDialogHoldState {
-  lease: ElectronDebuggerLease;
-  consumerId: string;
-  type: string;
-  message: string;
-  defaultPrompt: string;
-  cleanup: () => void;
-}
-
-/**
- * 进程内单调递增消费者序号，确保同一 `ElectronDebuggerLease` 上的并发或嵌套租约互不覆盖。
- */
-let cdpConsumerSeq = 0;
-
-/**
- * 按 `WindowManager` 实例隔离的单标签串行队列：
- * 保证同一 `browser_tab_id` 不会出现并发 `browser.action` / `browser.snapshot` 交错修改焦点、输入事件或设备视口覆写。
- */
-const tabSerialQueues = new WeakMap<
-  WindowManager,
-  Map<string, Promise<void>>
->();
-
-/**
- * 按 `WindowManager` 实例隔离的弹窗租约保持表：
- * 当某次交互触发 `Page.javascriptDialogOpening` 时，通过独立租约消费者 `hb-dialog-hold-*` 保持 debugger 附加态，
- * 避免动作返回释放最后一个租约导致 Chromium 自动关闭模态弹窗，确保后续 `action: "dialog"` 可真实调用
- * `Page.handleJavaScriptDialog`；弹窗关闭、debugger 分离或标签销毁时自动清理，杜绝僵尸监听。
- */
-const tabDialogHolds = new WeakMap<
-  WindowManager,
-  Map<string, TabDialogHoldState>
->();
-const boundTabCloseCleanups = new WeakSet<WindowManager>();
-
-class CdpActionError extends Error {
-  readonly code: string;
-
-  constructor(code: string, message: string) {
-    super(message);
-    this.code = code;
-  }
-}
-
-function nextCdpConsumerId(prefix: string): string {
-  cdpConsumerSeq += 1;
-  return `${prefix}-${String(cdpConsumerSeq)}`;
-}
-
-function asOptionalTrimmedString(value: unknown): string | undefined {
-  if (typeof value !== 'string') return undefined;
-  const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : undefined;
-}
-
-function asRecord(value: unknown): Record<string, unknown> | null {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    return null;
-  }
-  return value as Record<string, unknown>;
-}
-
-function stripLeadingAt(value: string | undefined): string | undefined {
-  if (!value) return undefined;
-  const cleaned = value.replace(/^@+/, '').trim();
-  return cleaned.length > 0 ? cleaned : undefined;
-}
-
 function isUsableTargetUrl(raw: string | null | undefined): raw is string {
   if (!raw) return false;
   const trimmed = raw.trim();
   return Boolean(trimmed) && trimmed.toLowerCase() !== 'about:blank';
-}
-
-function resolveActionTimeoutMs(rawTimeout: unknown): number {
-  if (
-    typeof rawTimeout === 'number' &&
-    Number.isFinite(rawTimeout) &&
-    rawTimeout > 0
-  ) {
-    return Math.min(
-      Math.max(Math.floor(rawTimeout), 100),
-      MAX_ACTION_TIMEOUT_MS,
-    );
-  }
-  return DEFAULT_ACTION_TIMEOUT_MS;
-}
-
-function createEmptyEffects(): ActionEffects {
-  return {
-    console_errors: [],
-    dialogs: [],
-    downloads: [],
-    new_tab_ids: [],
-    blocked_print: false,
-  };
-}
-
-function isDebuggerDetachError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err);
-  return /debugger lease is not active|not attached|detached|session closed|target closed|cannot attach debugger/i.test(
-    msg,
-  );
-}
-
-function inferFilenameFromUrl(rawUrl: string): string {
-  try {
-    const parsed = new URL(rawUrl);
-    const segments = parsed.pathname.split('/').filter(Boolean);
-    const last = segments.at(-1);
-    return last ? decodeURIComponent(last) : 'download';
-  } catch {
-    return 'download';
-  }
-}
-
-function getOrCreateTabQueueMap(
-  windowManager: WindowManager,
-): Map<string, Promise<void>> {
-  let map = tabSerialQueues.get(windowManager);
-  if (!map) {
-    map = new Map<string, Promise<void>>();
-    tabSerialQueues.set(windowManager, map);
-  }
-  return map;
-}
-
-/** 将同一标签页上的并发 CDP 动作严格串行化，空闲后立即回收队列条目。 */
-async function serializeTabAction<T>(
-  windowManager: WindowManager,
-  browserTabId: string,
-  task: () => Promise<T>,
-): Promise<T> {
-  const queueMap = getOrCreateTabQueueMap(windowManager);
-  const previous = queueMap.get(browserTabId) ?? Promise.resolve();
-  let releaseTurn!: () => void;
-  const currentTurn = new Promise<void>((resolve) => {
-    releaseTurn = resolve;
-  });
-  const chained = previous.then(() => currentTurn);
-  queueMap.set(browserTabId, chained);
-
-  await previous;
-  try {
-    return await task();
-  } finally {
-    releaseTurn();
-    if (queueMap.get(browserTabId) === chained) {
-      queueMap.delete(browserTabId);
-    }
-  }
-}
-
-function getOrCreateDialogHoldMap(
-  windowManager: WindowManager,
-): Map<string, TabDialogHoldState> {
-  let map = tabDialogHolds.get(windowManager);
-  if (!map) {
-    map = new Map<string, TabDialogHoldState>();
-    tabDialogHolds.set(windowManager, map);
-  }
-  if (!boundTabCloseCleanups.has(windowManager)) {
-    boundTabCloseCleanups.add(windowManager);
-    windowManager.onTabClosed((closedTabId) => {
-      releaseTabDialogHold(windowManager, closedTabId);
-    });
-  }
-  return map;
-}
-
-function releaseTabDialogHold(
-  windowManager: WindowManager,
-  browserTabId: string,
-): void {
-  const map = tabDialogHolds.get(windowManager);
-  const existing = map?.get(browserTabId);
-  if (!existing || !map) return;
-  map.delete(browserTabId);
-  existing.cleanup();
-  existing.lease.release(existing.consumerId);
-}
-
-function acquireTabDialogHold(
-  windowManager: WindowManager,
-  browserTabId: string,
-  lease: ElectronDebuggerLease,
-  info: { type: string; message: string; defaultPrompt: string },
-): void {
-  const map = getOrCreateDialogHoldMap(windowManager);
-  const existing = map.get(browserTabId);
-  if (existing) {
-    existing.type = info.type;
-    existing.message = info.message;
-    existing.defaultPrompt = info.defaultPrompt;
-    return;
-  }
-  const consumerId = nextCdpConsumerId('hb-dialog-hold');
-  try {
-    lease.acquire(consumerId);
-  } catch {
-    return;
-  }
-  const unsubEvent = lease.onEvent((method) => {
-    if (method === 'Page.javascriptDialogClosed') {
-      releaseTabDialogHold(windowManager, browserTabId);
-    }
-  });
-  const unsubDetach = lease.onDetach(() => {
-    const current = map.get(browserTabId);
-    if (current?.consumerId === consumerId) {
-      map.delete(browserTabId);
-      current.cleanup();
-    }
-  });
-  map.set(browserTabId, {
-    lease,
-    consumerId,
-    type: info.type,
-    message: info.message,
-    defaultPrompt: info.defaultPrompt,
-    cleanup: () => {
-      unsubEvent();
-      unsubDetach();
-    },
-  });
-}
-
-function buildErrorOutput(
-  tab: BrowserTabSnapshot | null,
-  errorCode: string,
-  errorMessage: string,
-  effects?: ActionEffects,
-): HostBridgeDriverOutput {
-  const eff = effects ?? createEmptyEffects();
-  return {
-    ok: false,
-    output: '',
-    url: tab?.url ?? '',
-    title: tab?.title ?? '',
-    navigated: false,
-    console_errors: eff.console_errors,
-    dialogs: eff.dialogs,
-    downloads: eff.downloads,
-    new_tab_ids: eff.new_tab_ids,
-    blocked_print: eff.blocked_print,
-    ...(eff.signals && Object.keys(eff.signals).length > 0
-      ? { signals: eff.signals }
-      : {}),
-    error_code: errorCode,
-    error_message: errorMessage,
-  };
-}
-
-function buildSuccessOutput(
-  tab: BrowserTabSnapshot,
-  fields: {
-    output: string;
-    url?: string;
-    title?: string;
-    navigated?: boolean;
-    snapshot?: string;
-    effects?: ActionEffects;
-  },
-): HostBridgeDriverOutput {
-  const eff = fields.effects ?? createEmptyEffects();
-  return {
-    ok: true,
-    output: fields.output,
-    url: fields.url ?? tab.url,
-    title: fields.title ?? tab.title,
-    navigated: fields.navigated ?? false,
-    ...(fields.snapshot !== undefined ? { snapshot: fields.snapshot } : {}),
-    console_errors: eff.console_errors,
-    dialogs: eff.dialogs,
-    downloads: eff.downloads,
-    new_tab_ids: eff.new_tab_ids,
-    blocked_print: eff.blocked_print,
-    ...(eff.signals && Object.keys(eff.signals).length > 0
-      ? { signals: eff.signals }
-      : {}),
-  };
-}
-
-/** 采集单次动作期间产生的实时浏览器副作用（console_errors、dialogs、downloads、new_tab_ids、blocked_print）。 */
-class ActionEffectsCollector {
-  private readonly consoleSeen = new Set<string>();
-  private readonly downloadSeen = new Set<string>();
-  private readonly newTabSeen = new Set<string>();
-  private readonly effects: ActionEffects = createEmptyEffects();
-  private readonly botId?: string;
-  private readonly botName?: string;
-  private readonly unsubscribers: (() => void)[] = [];
-
-  constructor(options: {
-    windowManager: WindowManager;
-    browserTabId: string;
-    botId?: string;
-    botName?: string;
-  }) {
-    this.botId = options.botId;
-    this.botName = stripLeadingAt(options.botName);
-
-    this.unsubscribers.push(
-      options.windowManager.onTabDownload(
-        options.browserTabId,
-        (notice: TabDownloadNotification) => {
-          this.recordDownload({
-            filename: notice.filename,
-            url: notice.url,
-            ...(notice.sizeBytes !== undefined
-              ? { size_bytes: notice.sizeBytes }
-              : {}),
-            ...(notice.initiatedByBotId
-              ? { initiated_by_bot_id: notice.initiatedByBotId }
-              : {}),
-            ...(notice.initiatedByBotName
-              ? {
-                  initiated_by_bot_name: stripLeadingAt(
-                    notice.initiatedByBotName,
-                  ),
-                }
-              : {}),
-          });
-        },
-      ),
-    );
-
-    this.unsubscribers.push(
-      options.windowManager.onTabWindowOpen(options.browserTabId, (notice) => {
-        this.recordNewTab(notice.url);
-      }),
-    );
-  }
-
-  recordConsoleError(raw: string): void {
-    const cleaned = raw.trim();
-    if (!cleaned || this.consoleSeen.has(cleaned)) return;
-    if (this.effects.console_errors.length >= MAX_COLLECTED_CONSOLE_ERRORS) {
-      return;
-    }
-    this.consoleSeen.add(cleaned);
-    this.effects.console_errors.push(cleaned);
-  }
-
-  recordDialog(type: string, message: string): string {
-    const cleanType = type.trim() || 'alert';
-    const cleanMsg = message.trim();
-    const summary = cleanMsg ? `${cleanType}: ${cleanMsg}` : cleanType;
-    if (!this.effects.dialogs.includes(summary)) {
-      this.effects.dialogs.push(summary);
-    }
-    return summary;
-  }
-
-  recordDownload(item: HostBridgeDownloadEffect): void {
-    const url = item.url?.trim() ?? '';
-    const filename =
-      item.filename.trim() || (url ? inferFilenameFromUrl(url) : '');
-    if (!filename && !url) return;
-    const dedupKey = `${url.toLowerCase()}|${filename.toLowerCase()}`;
-    if (this.downloadSeen.has(dedupKey)) return;
-    this.downloadSeen.add(dedupKey);
-    const botId = item.initiated_by_bot_id?.trim() || this.botId;
-    const botName = stripLeadingAt(item.initiated_by_bot_name) || this.botName;
-    this.effects.downloads.push({
-      filename,
-      ...(url ? { url } : {}),
-      ...(item.mime_type ? { mime_type: item.mime_type } : {}),
-      ...(item.size_bytes !== undefined && item.size_bytes > 0
-        ? { size_bytes: item.size_bytes }
-        : {}),
-      ...(botId ? { initiated_by_bot_id: botId } : {}),
-      ...(botName ? { initiated_by_bot_name: botName } : {}),
-    });
-  }
-
-  recordNewTab(identifier: string): void {
-    const cleaned = identifier.trim();
-    if (!cleaned || this.newTabSeen.has(cleaned)) return;
-    this.newTabSeen.add(cleaned);
-    this.effects.new_tab_ids.push(cleaned);
-  }
-
-  markBlockedPrint(): void {
-    this.effects.blocked_print = true;
-    this.addSignal('blocked_print', true);
-    this.addSignal('handoff_category', 'native_dialog_print');
-  }
-
-  addSignal(key: string, value: unknown): void {
-    this.effects.signals ??= {};
-    this.effects.signals[key] = value;
-  }
-
-  snapshot(): ActionEffects {
-    return {
-      console_errors: [...this.effects.console_errors],
-      dialogs: [...this.effects.dialogs],
-      downloads: this.effects.downloads.map((dl) => ({ ...dl })),
-      new_tab_ids: [...this.effects.new_tab_ids],
-      blocked_print: this.effects.blocked_print,
-      ...(this.effects.signals && Object.keys(this.effects.signals).length > 0
-        ? { signals: { ...this.effects.signals } }
-        : {}),
-    };
-  }
-
-  dispose(): void {
-    while (this.unsubscribers.length > 0) {
-      const fn = this.unsubscribers.pop();
-      fn?.();
-    }
-  }
-}
-
-interface CdpSessionContext {
-  readonly lease: ElectronDebuggerLease;
-  readonly effects: ActionEffectsCollector;
-  readonly timeoutMs: number;
-  readonly dialogOpenedPromise: Promise<string>;
-  readonly getOpenedDialogSummary: () => string | null;
-  send(method: string, params?: Record<string, unknown>): Promise<unknown>;
-  evaluate(
-    expression: string,
-    options?: { awaitPromise?: boolean; userGesture?: boolean },
-  ): Promise<{ value: unknown; exceptionMessage?: string }>;
-  evaluateForObject(
-    expression: string,
-    options?: { userGesture?: boolean },
-  ): Promise<{ objectId?: string; exceptionMessage?: string }>;
-  enableDomDomain(): Promise<void>;
-  onEvent(
-    listener: (method: string, params: Record<string, unknown>) => void,
-  ): () => void;
-  remainingMs(): number;
-}
-
-function runWithDeadline<T>(
-  promise: Promise<T>,
-  timeoutMs: number,
-  code: string,
-  message: string,
-): Promise<T> {
-  if (timeoutMs <= 0) {
-    return Promise.reject(new CdpActionError(code, message));
-  }
-  return new Promise<T>((resolve, reject) => {
-    let settled = false;
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      reject(new CdpActionError(code, message));
-    }, timeoutMs);
-    promise.then(
-      (value) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        resolve(value);
-      },
-      (err: unknown) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        reject(err instanceof Error ? err : new Error(String(err)));
-      },
-    );
-  });
-}
-
-/**
- * 封装 `ElectronDebuggerLease` 的标准受控执行会话：
- * - 自动启用 `Page` / `Runtime` / `Log` 并实时采集 `effects.*`；
- * - 离屏或 `0x0` 视图自动注入 `1280×800` 设备视口覆写，退出时精准恢复；
- * - 遇到外部 DevTools detach 时自动重连并恢复域启用状态（若视图未销毁）；
- * - 强制超时边界并在 `finally` 中释放租约与全部事件监听（零僵尸监听）。
- */
-async function withCdpSession<T>(
-  options: {
-    windowManager: WindowManager;
-    browserTabId: string;
-    tabSnap: BrowserTabSnapshot;
-    webContents: ElectronWebContents;
-    timeoutMs: number;
-    botId?: string;
-    botName?: string;
-    enableDomains?: boolean;
-    applyOffscreenMetrics?: boolean;
-  },
-  fn: (session: CdpSessionContext) => Promise<T>,
-): Promise<{ result: T; effects: ActionEffects }> {
-  const {
-    windowManager,
-    browserTabId,
-    tabSnap,
-    webContents,
-    timeoutMs,
-    botId,
-    botName,
-  } = options;
-  const lease = windowManager.getLease(browserTabId);
-  if (!lease) {
-    throw new CdpActionError(
-      'DEBUGGER_UNAVAILABLE',
-      `Debugger lease is unavailable for tab "${browserTabId}"`,
-    );
-  }
-
-  const enableDomains = options.enableDomains !== false;
-  const needsOffscreenMetrics =
-    options.applyOffscreenMetrics !== false &&
-    (!tabSnap.visible ||
-      tabSnap.bounds.width <= 0 ||
-      tabSnap.bounds.height <= 0);
-
-  const consumerId = nextCdpConsumerId('hb-cdp');
-  const effects = new ActionEffectsCollector({
-    windowManager,
-    browserTabId,
-    botId,
-    botName,
-  });
-
-  const startedAt = Date.now();
-  const remainingMs = () => Math.max(1, timeoutMs - (Date.now() - startedAt));
-
-  const sessionState = {
-    detachedExternally: false,
-    domDomainEnabled: false,
-    appliedMetricsOverride: false,
-  };
-  let openedDialogSummary: string | null = null;
-  let resolveDialogOpened!: (summary: string) => void;
-  const dialogOpenedPromise = new Promise<string>((resolve) => {
-    resolveDialogOpened = resolve;
-  });
-
-  const extraListeners = new Set<
-    (method: string, params: Record<string, unknown>) => void
-  >();
-
-  const attachAndEnable = async (): Promise<void> => {
-    if (webContents.isDestroyed()) {
-      throw new CdpActionError(
-        'TAB_CLOSED',
-        `Browser tab "${browserTabId}" WebContents has been destroyed`,
-      );
-    }
-    lease.acquire(consumerId);
-    sessionState.detachedExternally = false;
-
-    if (enableDomains) {
-      await lease.sendCommand('Page.enable').catch(() => undefined);
-      await lease.sendCommand('Runtime.enable').catch(() => undefined);
-      await lease.sendCommand('Log.enable').catch(() => undefined);
-      if (sessionState.domDomainEnabled) {
-        await lease.sendCommand('DOM.enable').catch(() => undefined);
-      }
-    }
-    if (needsOffscreenMetrics) {
-      await lease
-        .sendCommand('Emulation.setDeviceMetricsOverride', {
-          width: DEFAULT_OFFSCREEN_CAPTURE_WIDTH,
-          height: DEFAULT_OFFSCREEN_CAPTURE_HEIGHT,
-          deviceScaleFactor: 1,
-          mobile: false,
-        })
-        .catch(() => undefined);
-      sessionState.appliedMetricsOverride = true;
-    }
-  };
-
-  const unsubEvent = lease.onEvent((method, params) => {
-    if (method === 'Runtime.consoleAPICalled') {
-      const level = typeof params.type === 'string' ? params.type : '';
-      if (level === 'error' || level === 'assert') {
-        const text = formatCdpConsoleArgs(params.args);
-        if (text) effects.recordConsoleError(text);
-      }
-    } else if (method === 'Runtime.exceptionThrown') {
-      effects.recordConsoleError(
-        extractCdpExceptionMessage(params.exceptionDetails),
-      );
-    } else if (method === 'Log.entryAdded') {
-      const entry = asRecord(params.entry);
-      if (entry && entry.level === 'error' && typeof entry.text === 'string') {
-        effects.recordConsoleError(entry.text);
-      }
-    } else if (method === 'Page.javascriptDialogOpening') {
-      const dlgType =
-        typeof params.type === 'string' && params.type.trim()
-          ? params.type.trim()
-          : 'alert';
-      const dlgMessage =
-        typeof params.message === 'string' ? params.message : '';
-      const defaultPrompt =
-        typeof params.defaultPrompt === 'string' ? params.defaultPrompt : '';
-      const summary = effects.recordDialog(dlgType, dlgMessage);
-      acquireTabDialogHold(windowManager, browserTabId, lease, {
-        type: dlgType,
-        message: dlgMessage,
-        defaultPrompt,
-      });
-      if (openedDialogSummary === null) {
-        openedDialogSummary = summary;
-        resolveDialogOpened(summary);
-      }
-    } else if (
-      method === 'Browser.downloadWillBegin' ||
-      method === 'Page.downloadWillBegin'
-    ) {
-      const url = typeof params.url === 'string' ? params.url : '';
-      const filename =
-        typeof params.suggestedFilename === 'string'
-          ? params.suggestedFilename
-          : '';
-      effects.recordDownload({ filename, url });
-    } else if (method === 'Page.windowOpen') {
-      const url = typeof params.url === 'string' ? params.url : '';
-      if (url) effects.recordNewTab(url);
-    } else if (method === 'Target.targetCreated') {
-      const info = asRecord(params.targetInfo);
-      if (info && info.type === 'page') {
-        const id =
-          typeof info.targetId === 'string'
-            ? info.targetId
-            : typeof info.url === 'string'
-              ? info.url
-              : '';
-        if (id) effects.recordNewTab(id);
-      }
-    }
-
-    for (const listener of [...extraListeners]) {
-      try {
-        listener(method, params);
-      } catch {
-        // 忽略单个监听异常，确保其余观察者收到事件。
-      }
-    }
-  });
-
-  const unsubDetach = lease.onDetach(() => {
-    sessionState.detachedExternally = true;
-    sessionState.appliedMetricsOverride = false;
-  });
-
-  const sendWithRecovery = async (
-    method: string,
-    params?: Record<string, unknown>,
-  ): Promise<unknown> => {
-    const attemptSend = async (): Promise<unknown> => {
-      if (sessionState.detachedExternally || !lease.isAttached) {
-        await attachAndEnable();
-      }
-      return await lease.sendCommand(method, params);
-    };
-    try {
-      return await attemptSend();
-    } catch (err) {
-      if (!webContents.isDestroyed() && isDebuggerDetachError(err)) {
-        sessionState.detachedExternally = true;
-        try {
-          await attachAndEnable();
-          return await lease.sendCommand(method, params);
-        } catch (retryErr) {
-          throw new CdpActionError(
-            'DEBUGGER_DETACHED',
-            retryErr instanceof Error ? retryErr.message : String(retryErr),
-          );
-        }
-      }
-      throw err;
-    }
-  };
-
-  const session: CdpSessionContext = {
-    lease,
-    effects,
-    timeoutMs,
-    dialogOpenedPromise,
-    getOpenedDialogSummary: () => openedDialogSummary,
-    send: sendWithRecovery,
-    async evaluate(
-      expression: string,
-      evalOpts?: { awaitPromise?: boolean; userGesture?: boolean },
-    ): Promise<{ value: unknown; exceptionMessage?: string }> {
-      const raw = (await sendWithRecovery('Runtime.evaluate', {
-        expression,
-        returnByValue: true,
-        awaitPromise: evalOpts?.awaitPromise ?? false,
-        userGesture: evalOpts?.userGesture ?? false,
-      })) as CdpEvalRawResult | null;
-      if (raw?.exceptionDetails) {
-        return {
-          value: undefined,
-          exceptionMessage: extractCdpExceptionMessage(raw.exceptionDetails),
-        };
-      }
-      return { value: raw?.result?.value };
-    },
-    async evaluateForObject(
-      expression: string,
-      evalOpts?: { userGesture?: boolean },
-    ): Promise<{ objectId?: string; exceptionMessage?: string }> {
-      const raw = (await sendWithRecovery('Runtime.evaluate', {
-        expression,
-        returnByValue: false,
-        awaitPromise: false,
-        userGesture: evalOpts?.userGesture ?? false,
-      })) as CdpEvalRawResult | null;
-      if (raw?.exceptionDetails) {
-        return {
-          exceptionMessage: extractCdpExceptionMessage(raw.exceptionDetails),
-        };
-      }
-      return {
-        objectId:
-          typeof raw?.result?.objectId === 'string'
-            ? raw.result.objectId
-            : undefined,
-      };
-    },
-    async enableDomDomain(): Promise<void> {
-      sessionState.domDomainEnabled = true;
-      await sendWithRecovery('DOM.enable');
-    },
-    onEvent(listener) {
-      extraListeners.add(listener);
-      return () => {
-        extraListeners.delete(listener);
-      };
-    },
-    remainingMs,
-  };
-
-  try {
-    await runWithDeadline(
-      attachAndEnable(),
-      remainingMs(),
-      'ACTION_TIMEOUT',
-      `Timed out attaching CDP session after ${String(timeoutMs)}ms`,
-    );
-    const result = await runWithDeadline(
-      fn(session),
-      remainingMs(),
-      'ACTION_TIMEOUT',
-      `Browser action timed out after ${String(timeoutMs)}ms`,
-    );
-    return { result, effects: effects.snapshot() };
-  } finally {
-    extraListeners.clear();
-    unsubEvent();
-    unsubDetach();
-    if (
-      sessionState.appliedMetricsOverride &&
-      lease.isAttached &&
-      !webContents.isDestroyed()
-    ) {
-      await lease
-        .sendCommand('Emulation.clearDeviceMetricsOverride')
-        .catch(() => undefined);
-    }
-    lease.release(consumerId);
-    effects.dispose();
-  }
 }
 
 /**
@@ -1156,7 +362,7 @@ async function readPostActionPageState(
   session: CdpSessionContext,
   printCountBefore: number,
 ): Promise<{ url?: string; title?: string; blockedPrint: boolean }> {
-  if (session.getOpenedDialogSummary() !== null) {
+  if (session.isClosed() || session.getOpenedDialogSummary() !== null) {
     return { blockedPrint: false };
   }
   try {
@@ -1188,39 +394,6 @@ async function readPostActionPageState(
   } catch {
     return { blockedPrint: false };
   }
-}
-
-async function raceWithDialog<T>(
-  session: CdpSessionContext,
-  promise: Promise<T>,
-): Promise<
-  { dialogOpened: true; summary: string } | { dialogOpened: false; value: T }
-> {
-  const existing = session.getOpenedDialogSummary();
-  if (existing !== null) {
-    return { dialogOpened: true, summary: existing };
-  }
-  return await Promise.race([
-    promise.then((value) => ({ dialogOpened: false as const, value })),
-    session.dialogOpenedPromise.then((summary) => ({
-      dialogOpened: true as const,
-      summary,
-    })),
-  ]);
-}
-
-function buildDialogShortCircuitOutput(
-  tabSnap: BrowserTabSnapshot,
-  dialogSummary: string,
-  effects: ActionEffects,
-): HostBridgeDriverOutput {
-  return buildSuccessOutput(tabSnap, {
-    output: `JavaScript dialog opened: ${dialogSummary}`,
-    url: tabSnap.url,
-    title: tabSnap.title,
-    navigated: false,
-    effects,
-  });
 }
 
 type BoundedScreenshotResult =
@@ -1291,10 +464,13 @@ async function captureBoundedScreenshotForBridge(
     } catch {
       // CDP 降质失败时 fall through 至下方结构化 SCREENSHOT_TOO_LARGE，严禁回传超限原图。
     } finally {
-      if (appliedMetricsOverride) {
-        await lease
-          .sendCommand('Emulation.clearDeviceMetricsOverride')
-          .catch(() => undefined);
+      if (appliedMetricsOverride && lease.isAttached) {
+        await runWithDeadline(
+          lease.sendCommand('Emulation.clearDeviceMetricsOverride'),
+          500,
+          'CLEANUP_TIMEOUT',
+          'Timed out clearing screenshot device metrics override',
+        ).catch(() => undefined);
       }
       if (acquired) {
         lease.release(consumerId);
@@ -1468,6 +644,14 @@ async function runCdpRegionScreenshot(
   };
 
   for (const scale of REGION_PNG_FALLBACK_SCALES) {
+    if (session.isClosed()) {
+      return buildErrorOutput(
+        tabSnap,
+        'SESSION_CLOSED',
+        'CDP session closed before region screenshot completed',
+        session.effects.snapshot(),
+      );
+    }
     const res = (await session.send('Page.captureScreenshot', {
       format: 'png',
       clip: { ...clipBase, scale },
@@ -1487,6 +671,14 @@ async function runCdpRegionScreenshot(
   }
 
   for (const quality of BRIDGE_JPEG_FALLBACK_QUALITIES) {
+    if (session.isClosed()) {
+      return buildErrorOutput(
+        tabSnap,
+        'SESSION_CLOSED',
+        'CDP session closed before region screenshot fallback completed',
+        session.effects.snapshot(),
+      );
+    }
     const res = (await session.send('Page.captureScreenshot', {
       format: 'jpeg',
       quality,
@@ -1537,6 +729,8 @@ async function runCdpScrollAction(
       ${RESOLVE_TARGET_HELPER_SNIPPET}
       var vw = window.innerWidth || 1280;
       var vh = window.innerHeight || 800;
+      var winX = window.scrollX || 0;
+      var winY = window.scrollY || 0;
       if (args.ref || args.selector) {
         var target = resolveTarget(args.ref, args.selector);
         if (target && target.__selectorError) {
@@ -1548,6 +742,8 @@ async function runCdpScrollAction(
         if (typeof target.scrollIntoView === 'function') {
           target.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' });
         }
+        winX = window.scrollX || 0;
+        winY = window.scrollY || 0;
         var rect = target.getBoundingClientRect();
         var cx = rect.width > 0 ? Math.max(1, Math.min(vw - 1, Math.round(rect.left + rect.width / 2))) : Math.round(vw / 2);
         var cy = rect.height > 0 ? Math.max(1, Math.min(vh - 1, Math.round(rect.top + rect.height / 2))) : Math.round(vh / 2);
@@ -1557,8 +753,10 @@ async function runCdpScrollAction(
           y: cy,
           label: args.ref || args.selector || target.tagName,
           hasTarget: true,
-          beforeX: typeof target.scrollLeft === 'number' ? target.scrollLeft : (window.scrollX || 0),
-          beforeY: typeof target.scrollTop === 'number' ? target.scrollTop : (window.scrollY || 0)
+          beforeTargetX: typeof target.scrollLeft === 'number' ? target.scrollLeft : 0,
+          beforeTargetY: typeof target.scrollTop === 'number' ? target.scrollTop : 0,
+          beforeWindowX: winX,
+          beforeWindowY: winY
         };
       }
       return {
@@ -1566,8 +764,10 @@ async function runCdpScrollAction(
         x: Math.round(vw / 2),
         y: Math.round(vh / 2),
         hasTarget: false,
-        beforeX: window.scrollX || 0,
-        beforeY: window.scrollY || 0
+        beforeTargetX: 0,
+        beforeTargetY: 0,
+        beforeWindowX: winX,
+        beforeWindowY: winY
       };
     })(${JSON.stringify({ ref: ref ?? '', selector: selector ?? '' })})`,
   );
@@ -1589,8 +789,10 @@ async function runCdpScrollAction(
         y?: number;
         label?: string;
         hasTarget?: boolean;
-        beforeX?: number;
-        beforeY?: number;
+        beforeTargetX?: number;
+        beforeTargetY?: number;
+        beforeWindowX?: number;
+        beforeWindowY?: number;
       }
     | undefined;
   if (prepVal && !prepVal.ok) {
@@ -1613,7 +815,17 @@ async function runCdpScrollAction(
     deltaY,
   });
 
-  // 离屏或非平滑滚轮未立即位移时，按同一 deltaX/deltaY 对目标容器或窗口补齐滚动偏移。
+  if (session.isClosed()) {
+    return buildErrorOutput(
+      tabSnap,
+      'SESSION_CLOSED',
+      'CDP session closed before scroll verification completed',
+      session.effects.snapshot(),
+    );
+  }
+
+  // 离屏或非平滑滚轮未立即位移时，分别按目标元素偏移（beforeTargetX/Y）与窗口偏移（beforeWindowX/Y）
+  // 做同源对比，避免非自滚动元素与已滚动窗口之间发生坐标错配。
   const post = await session.evaluate(
     `(function(args) {
       ${RESOLVE_TARGET_HELPER_SNIPPET}
@@ -1621,13 +833,13 @@ async function runCdpScrollAction(
         var target = resolveTarget(args.ref, args.selector);
         if (target && !target.__selectorError) {
           var canScrollSelf = (target.scrollHeight > target.clientHeight) || (target.scrollWidth > target.clientWidth);
-          if (canScrollSelf && target.scrollLeft === args.beforeX && target.scrollTop === args.beforeY && typeof target.scrollBy === 'function') {
+          if (canScrollSelf && target.scrollLeft === args.beforeTargetX && target.scrollTop === args.beforeTargetY && typeof target.scrollBy === 'function') {
             target.scrollBy(args.deltaX, args.deltaY);
-          } else if (!canScrollSelf && (window.scrollX || 0) === args.beforeX && (window.scrollY || 0) === args.beforeY) {
+          } else if (!canScrollSelf && (window.scrollX || 0) === args.beforeWindowX && (window.scrollY || 0) === args.beforeWindowY) {
             window.scrollBy(args.deltaX, args.deltaY);
           }
         }
-      } else if ((window.scrollX || 0) === args.beforeX && (window.scrollY || 0) === args.beforeY) {
+      } else if ((window.scrollX || 0) === args.beforeWindowX && (window.scrollY || 0) === args.beforeWindowY) {
         window.scrollBy(args.deltaX, args.deltaY);
       }
       return { url: window.location.href || '', title: document.title || '' };
@@ -1635,8 +847,10 @@ async function runCdpScrollAction(
       ref: ref ?? '',
       selector: selector ?? '',
       hasTarget: Boolean(prepVal?.hasTarget),
-      beforeX: prepVal?.beforeX ?? 0,
-      beforeY: prepVal?.beforeY ?? 0,
+      beforeTargetX: prepVal?.beforeTargetX ?? 0,
+      beforeTargetY: prepVal?.beforeTargetY ?? 0,
+      beforeWindowX: prepVal?.beforeWindowX ?? 0,
+      beforeWindowY: prepVal?.beforeWindowY ?? 0,
       deltaX,
       deltaY,
     })})`,
@@ -1846,6 +1060,7 @@ async function runCdpClickAction(
   });
 
   const dispatchClick = async (): Promise<void> => {
+    if (session.isClosed() || session.getOpenedDialogSummary() !== null) return;
     await session.send('Input.dispatchMouseEvent', {
       type: 'mouseMoved',
       x: target.x,
@@ -1854,6 +1069,7 @@ async function runCdpClickAction(
       buttons: 0,
       pointerType: 'mouse',
     });
+    if (session.isClosed() || session.getOpenedDialogSummary() !== null) return;
     await session.send('Input.dispatchMouseEvent', {
       type: 'mousePressed',
       x: target.x,
@@ -1863,6 +1079,7 @@ async function runCdpClickAction(
       clickCount: 1,
       pointerType: 'mouse',
     });
+    if (session.isClosed() || session.getOpenedDialogSummary() !== null) return;
     await session.send('Input.dispatchMouseEvent', {
       type: 'mouseReleased',
       x: target.x,
@@ -2042,6 +1259,9 @@ async function runCdpPressAction(
   const dispatchKeySequence = async (): Promise<void> => {
     let activeModifiers = 0;
     for (const mod of chord.modifierKeys) {
+      if (session.isClosed() || session.getOpenedDialogSummary() !== null) {
+        return;
+      }
       activeModifiers |= mod.bit;
       await session.send('Input.dispatchKeyEvent', {
         type: 'rawKeyDown',
@@ -2053,6 +1273,7 @@ async function runCdpPressAction(
       });
     }
 
+    if (session.isClosed() || session.getOpenedDialogSummary() !== null) return;
     const downPayload: Record<string, unknown> = {
       type: chord.text ? 'keyDown' : 'rawKeyDown',
       modifiers: chord.modifiers,
@@ -2067,6 +1288,7 @@ async function runCdpPressAction(
     };
     await session.send('Input.dispatchKeyEvent', downPayload);
 
+    if (session.isClosed() || session.getOpenedDialogSummary() !== null) return;
     await session.send('Input.dispatchKeyEvent', {
       type: 'keyUp',
       modifiers: chord.modifiers,
@@ -2077,6 +1299,9 @@ async function runCdpPressAction(
     });
 
     for (let i = chord.modifierKeys.length - 1; i >= 0; i -= 1) {
+      if (session.isClosed() || session.getOpenedDialogSummary() !== null) {
+        return;
+      }
       const mod = chord.modifierKeys[i];
       if (!mod) continue;
       activeModifiers &= ~mod.bit;
@@ -2465,7 +1690,7 @@ async function runCdpFillOrTypeAction(
     });
   }
 
-  if (textValue.length > 0) {
+  if (textValue.length > 0 && !session.isClosed()) {
     const raced = await raceWithDialog(
       session,
       session.send('Input.insertText', { text: textValue }),
@@ -2617,7 +1842,7 @@ async function runCdpUploadAction(
   }
 
   // 安全边界：全部待上传路径在触达任何 CDP 文件注入命令前必须通过 `WindowManager.validateUploadFilePath`
-  // 的 `realpathSync.native` 校验与敏感路径黑名单拦截（.ssh / .aws / Keychain / ello.db* / api.token / connector.key / run/ 等）。
+  // 的 `realpathSync.native` 校验与敏感路径黑名单拦截。
   const resolvedPaths: string[] = [];
   for (const candidate of rawPaths) {
     try {
@@ -2748,9 +1973,11 @@ async function runCdpUploadAction(
         backendNodeId,
       });
     } finally {
-      await session
-        .send('Runtime.releaseObject', { objectId: remote.objectId })
-        .catch(() => undefined);
+      if (!session.isClosed()) {
+        await session
+          .send('Runtime.releaseObject', { objectId: remote.objectId })
+          .catch(() => undefined);
+      }
     }
 
     return buildSuccessOutput(tabSnap, {
@@ -2786,32 +2013,38 @@ async function runCdpUploadAction(
       label: info.label || ref || selector || 'upload',
     });
 
-    await session.send('Input.dispatchMouseEvent', {
-      type: 'mouseMoved',
-      x: clickX,
-      y: clickY,
-      button: 'none',
-      buttons: 0,
-      pointerType: 'mouse',
-    });
-    await session.send('Input.dispatchMouseEvent', {
-      type: 'mousePressed',
-      x: clickX,
-      y: clickY,
-      button: 'left',
-      buttons: 1,
-      clickCount: 1,
-      pointerType: 'mouse',
-    });
-    await session.send('Input.dispatchMouseEvent', {
-      type: 'mouseReleased',
-      x: clickX,
-      y: clickY,
-      button: 'left',
-      buttons: 0,
-      clickCount: 1,
-      pointerType: 'mouse',
-    });
+    if (!session.isClosed()) {
+      await session.send('Input.dispatchMouseEvent', {
+        type: 'mouseMoved',
+        x: clickX,
+        y: clickY,
+        button: 'none',
+        buttons: 0,
+        pointerType: 'mouse',
+      });
+    }
+    if (!session.isClosed()) {
+      await session.send('Input.dispatchMouseEvent', {
+        type: 'mousePressed',
+        x: clickX,
+        y: clickY,
+        button: 'left',
+        buttons: 1,
+        clickCount: 1,
+        pointerType: 'mouse',
+      });
+    }
+    if (!session.isClosed()) {
+      await session.send('Input.dispatchMouseEvent', {
+        type: 'mouseReleased',
+        x: clickX,
+        y: clickY,
+        button: 'left',
+        buttons: 0,
+        clickCount: 1,
+        pointerType: 'mouse',
+      });
+    }
 
     const chooserEvent = await runWithDeadline(
       chooserPromise,
@@ -2867,7 +2100,7 @@ async function runCdpUploadAction(
     );
   } finally {
     unsubChooser?.();
-    if (interceptEnabled) {
+    if (interceptEnabled && !session.isClosed()) {
       await session
         .send('Page.setInterceptFileChooserDialog', { enabled: false })
         .catch(() => undefined);
@@ -2904,7 +2137,15 @@ async function runCdpWaitAction(
         MAX_WAIT_SLEEP_MS,
         session.remainingMs(),
       );
-      await new Promise<void>((resolve) => setTimeout(resolve, clamped));
+      await sleepAbortable(clamped, session.signal);
+      if (session.isClosed()) {
+        return buildErrorOutput(
+          tabSnap,
+          'ACTION_TIMEOUT',
+          'Wait aborted after session timeout',
+          session.effects.snapshot(),
+        );
+      }
       const latest = deps.windowManager.getTabSnapshot(browserTabId) ?? tabSnap;
       return buildSuccessOutput(latest, {
         output: `Waited ${String(clamped)}ms`,
@@ -2924,7 +2165,7 @@ async function runCdpWaitAction(
     session.remainingMs(),
   );
   const deadline = Date.now() + waitLimit;
-  while (Date.now() < deadline) {
+  while (!session.isClosed() && Date.now() < deadline) {
     const probe = await session.evaluate(
       `(function(args){
         ${RESOLVE_TARGET_HELPER_SNIPPET}
@@ -2955,7 +2196,7 @@ async function runCdpWaitAction(
       Math.max(0, deadline - Date.now()),
     );
     if (sleepMs > 0) {
-      await new Promise<void>((resolve) => setTimeout(resolve, sleepMs));
+      await sleepAbortable(sleepMs, session.signal);
     }
   }
   return buildErrorOutput(

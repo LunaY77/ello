@@ -143,16 +143,27 @@ function normalizeTabUrl(url: string | null | undefined): string {
 }
 
 const ALWAYS_FORBIDDEN_LOCAL_SEGMENTS_RE =
-  /^(\.ssh|\.gnupg|\.aws|\.kube|\.docker|\.secrets|keychains?)$/i;
+  /^(\.ssh|\.gnupg|\.aws|\.kube|\.docker|\.secrets|\.claude|\.codex|\.gemini|keychains?|keyrings|com\.apple\.tcc|com\.1password|bitwarden|keepassxc)$/i;
 const ELLO_SEGMENT_RE = /^\.ello$/i;
 const SENSITIVE_LOCAL_FILE_PATTERNS = [
   /^\.env(?:\.|$)/i,
   /^\.(?:npmrc|pypirc|netrc|git-credentials|htpasswd)$/i,
   /\.(?:pem|key|p12|pfx|jks|keystore|kdbx|keychain(?:-db)?)$/i,
   /^ello\.db(?:-(?:wal|shm|journal))?$/i,
+  /^tcc\.db(?:-(?:wal|shm|journal))?$/i,
+  /^ntuser\.dat(?:\.log\d?)?$/i,
   /^(?:server_identity\.json|connector\.key|api\.token)$/i,
   /(?:^|[._-])(?:id_rsa|id_ed25519|id_dsa|id_ecdsa|credentials?|secrets?|api\.token|master\.key|private[_-]?key)(?:[._-]|$)/i,
-  /^(?:shadow|passwd|sudoers)$/i,
+  /^(?:shadow|gshadow|passwd|sudoers)$/i,
+];
+/**
+ * Windows DPAPI / Credential Manager / Vault 敏感目录片段序列（匹配任意盘符或路径前缀，不区分大小写）。
+ */
+const FORBIDDEN_WINDOWS_CREDENTIAL_SUBPATHS = [
+  '/appdata/roaming/microsoft/protect',
+  '/appdata/roaming/microsoft/credentials',
+  '/appdata/local/microsoft/credentials',
+  '/appdata/local/microsoft/vault',
 ];
 const WIN_RESERVED_DEVICE_NAME_RE =
   /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
@@ -441,6 +452,17 @@ export function isForbiddenLocalRoot(
 
   const segments = normalized.split('/').filter(Boolean);
   if (segments.some((seg) => ALWAYS_FORBIDDEN_LOCAL_SEGMENTS_RE.test(seg))) {
+    return true;
+  }
+
+  const normalizedForSubpath = `/${segments.map((seg) => seg.toLowerCase()).join('/')}`;
+  if (
+    FORBIDDEN_WINDOWS_CREDENTIAL_SUBPATHS.some(
+      (sub) =>
+        normalizedForSubpath.includes(`${sub}/`) ||
+        normalizedForSubpath.endsWith(sub),
+    )
+  ) {
     return true;
   }
 
