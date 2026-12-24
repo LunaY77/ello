@@ -251,6 +251,16 @@ export interface DesktopNotificationClickEvent {
   id: number;
 }
 
+/** 桌面端原生历史导航菜单触发方向。 */
+export type DesktopNavHistoryDirection = 'back' | 'forward';
+
+/** 主进程经原生应用菜单或嵌套浏览器视图转发至渲染器的历史导航事件载荷。 */
+export interface DesktopNavHistoryEvent {
+  direction: DesktopNavHistoryDirection;
+  /** 当触发源位于嵌套原生 `WebContentsView` 时为 `true`，渲染器无需受主框架历史聚焦元素干扰。 */
+  fromBrowserView?: boolean;
+}
+
 /** 受控读取当前工作区之外本机只读文本文件（如内置 SKILL.md 或跨仓源码）的请求参数。 */
 export interface DesktopReadLocalTextFileRequest {
   filePath: string;

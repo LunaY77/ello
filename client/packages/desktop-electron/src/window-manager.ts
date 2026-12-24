@@ -2648,6 +2648,18 @@ export class WindowManager implements CdpTargetResolver {
     return tab.lease;
   }
 
+  /** 判断当前是否有可见且附着在主窗口的原生浏览器 `WebContentsView` 持有键盘焦点。 */
+  hasFocusedBrowserTab(): boolean {
+    for (const tab of this.tabs.values()) {
+      if (!tab.visible || !tab.attachedToWindow) continue;
+      const wc = getWebContentsSafe(tab.view);
+      if (wc && !isWebContentsDestroyed(wc) && wc.isFocused?.()) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /** 向主窗口渲染器推送桌面端事件（如 `browser.agent_cursor`、`browser.handoff_required`、`tab-updated`）。 */
   sendToRenderer(channel: string, payload: unknown): void {
     const win = this.getMainWindow();
@@ -2946,6 +2958,61 @@ export class WindowManager implements CdpTargetResolver {
       this.emitTabUpdated(tab);
     };
 
+    // 非 macOS 下嵌套浏览器聚焦时通过 before-input-event 转发 Alt+←/→ 与 Ctrl+[/] 至主渲染进程历史导航
+    // （macOS 由原生 History 菜单 Command+[/] 统一拦截转发，此处跳过以避免重复触发）。
+    const onBeforeInputEvent = (event: unknown, input: unknown) => {
+      if (this.platform === 'darwin') return;
+      if (!input || typeof input !== 'object') return;
+      const keyInput = input as {
+        type?: string;
+        key?: string;
+        code?: string;
+        alt?: boolean;
+        control?: boolean;
+        meta?: boolean;
+        shift?: boolean;
+        isAutoRepeat?: boolean;
+      };
+      if (keyInput.type !== 'keyDown' || keyInput.isAutoRepeat) return;
+
+      let direction: 'back' | 'forward' | null = null;
+      if (
+        keyInput.alt &&
+        !keyInput.control &&
+        !keyInput.meta &&
+        !keyInput.shift
+      ) {
+        if (keyInput.key === 'ArrowLeft') direction = 'back';
+        else if (keyInput.key === 'ArrowRight') direction = 'forward';
+      } else if (
+        keyInput.control &&
+        !keyInput.alt &&
+        !keyInput.meta &&
+        !keyInput.shift
+      ) {
+        if (keyInput.key === '[' || keyInput.code === 'BracketLeft') {
+          direction = 'back';
+        } else if (keyInput.key === ']' || keyInput.code === 'BracketRight') {
+          direction = 'forward';
+        }
+      }
+      if (!direction) return;
+
+      if (
+        event &&
+        typeof event === 'object' &&
+        'preventDefault' in event &&
+        typeof (event as { preventDefault?: unknown }).preventDefault ===
+          'function'
+      ) {
+        (event as { preventDefault(): void }).preventDefault();
+      }
+      this.sendToRenderer(DESKTOP_IPC_CHANNELS.eventNavHistory, {
+        direction,
+        fromBrowserView: true,
+      });
+    };
+
     wc.on('did-start-loading', onStartLoading);
     wc.on('did-stop-loading', onStopLoading);
     wc.on('will-navigate', onWillNavigate);
@@ -2955,6 +3022,7 @@ export class WindowManager implements CdpTargetResolver {
     wc.on('page-favicon-updated', onFaviconUpdated);
     wc.on('did-fail-load', onFailLoad);
     wc.on('console-message', onConsoleMessage);
+    wc.on('before-input-event', onBeforeInputEvent);
 
     tab.detachWebContentsListeners = () => {
       if (isWebContentsDestroyed(wc)) return;
@@ -2968,6 +3036,7 @@ export class WindowManager implements CdpTargetResolver {
         wc.removeListener('page-favicon-updated', onFaviconUpdated);
         wc.removeListener('did-fail-load', onFailLoad);
         wc.removeListener('console-message', onConsoleMessage);
+        wc.removeListener('before-input-event', onBeforeInputEvent);
       } catch {
         // 忽略销毁期间监听移除异常
       }

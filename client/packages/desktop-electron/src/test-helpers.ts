@@ -132,6 +132,7 @@ export interface MockWebContents extends ElectronWebContents {
   readonly visualZoomLimits: { min: number; max: number } | null;
   userAgent: string;
   setTitle(nextTitle: string): void;
+  setFocused(nextFocused: boolean): void;
   setLoadingState(state: { loading?: boolean; mainFrame?: boolean }): void;
   pushHistoryUrl(nextUrl: string): void;
   emit(event: string, ...args: unknown[]): void;
@@ -158,6 +159,7 @@ export function createMockWebContents(): MockWebContents {
   let crashed = false;
   let loading = false;
   let loadingMainFrame = false;
+  let focused = false;
   let reloadCount = 0;
   let stopCount = 0;
   let closeCount = 0;
@@ -348,6 +350,10 @@ export function createMockWebContents(): MockWebContents {
     setTitle: (nextTitle: string) => {
       title = nextTitle;
     },
+    isFocused: () => focused,
+    setFocused: (nextFocused: boolean) => {
+      focused = nextFocused;
+    },
     setLoadingState: (state: { loading?: boolean; mainFrame?: boolean }) => {
       if (state.loading !== undefined) {
         loading = state.loading;
@@ -458,6 +464,7 @@ export interface MockElectronRuntimeHandle {
   triggerMainWindowClose(): { prevented: boolean };
   triggerSecondInstance(): void;
   triggerActivate(): void;
+  triggerNavHistoryMenu(direction: 'back' | 'forward'): void;
   triggerWillDownload(
     partition: string,
     item: ElectronDownloadItem,
@@ -494,6 +501,8 @@ export function createMockElectronRuntime(options?: {
   let trayCreatedCount = 0;
   let trayDestroyedCount = 0;
   let applicationMenuConfiguredCount = 0;
+  let navHistoryMenuHandler: ((direction: 'back' | 'forward') => void) | null =
+    null;
   let singleInstanceLockResult = true;
   const powerBlockerState = {
     activeIds: new Set<number>(),
@@ -795,8 +804,9 @@ export function createMockElectronRuntime(options?: {
         },
       };
     },
-    configureApplicationMenu: () => {
+    configureApplicationMenu: (menuOptions) => {
       applicationMenuConfiguredCount += 1;
+      navHistoryMenuHandler = menuOptions?.onNavHistory ?? null;
     },
     showNotification: ({ id, title, body, onClick }) => {
       shownNotifications.push({
@@ -900,6 +910,9 @@ export function createMockElectronRuntime(options?: {
       for (const listener of activateListeners) {
         listener();
       }
+    },
+    triggerNavHistoryMenu: (direction: 'back' | 'forward') => {
+      navHistoryMenuHandler?.(direction);
     },
     triggerWillDownload: (
       partition: string,

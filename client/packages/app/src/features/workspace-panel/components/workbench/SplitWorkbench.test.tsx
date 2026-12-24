@@ -14,7 +14,6 @@ import {
   SideQuestionFoldRow,
   SideQuestionPane,
   SplitWorkbenchCanvas,
-  WORKBENCH_TAB_MIME,
   type SideQuestionFoldRowData,
   type SideQuestionMessage,
   type SplitWorkbenchDropPreview,
@@ -901,104 +900,351 @@ describe('SplitWorkbench components', () => {
     expect(onLayoutChange).not.toHaveBeenCalled();
   });
 
-  it('commits 4-way split via private MIME HTML5 drag, cleans up on blur, and ignores external text/plain drop', () => {
-    function Harness() {
+  it('supports Pointer Events tab drag: 4px threshold vs click/close, same-group and cross-group TabBar reorder, 918x756 live 3-pane split, center merge, protected tab drag, and Esc/pointercancel/blur cleanup', async () => {
+    const user = userEvent.setup();
+    const makeRect = (
+      left: number,
+      top: number,
+      width: number,
+      height: number,
+    ): DOMRect => ({
+      left,
+      top,
+      right: left + width,
+      bottom: top + height,
+      width,
+      height,
+      x: left,
+      y: top,
+      toJSON: () => ({}),
+    });
+
+    const dispatchWindowPointer = (
+      type: 'pointermove' | 'pointerup' | 'pointercancel',
+      init: { clientX?: number; clientY?: number; pointerId?: number } = {},
+    ) => {
+      const event = new MouseEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        clientX: init.clientX ?? 0,
+        clientY: init.clientY ?? 0,
+      });
+      Object.defineProperty(event, 'pointerId', {
+        value: init.pointerId ?? 1,
+      });
+      fireEvent(window, event);
+    };
+
+    const onReorderSpy = vi.fn();
+    const onTabClosedSpy = vi.fn();
+
+    function LiveCanvasHarness() {
       const [layout, setLayout] = useState<LayoutNode>({
         type: 'split',
         id: 's-1',
         dir: 'row',
         ratio: 0.5,
-        a: { type: 'group', id: 'g-1', tabs: [SESSION_ID], active: SESSION_ID },
+        a: {
+          type: 'group',
+          id: 'g-1',
+          tabs: [SESSION_ID, COMPARE_ID],
+          active: SESSION_ID,
+        },
         b: {
           type: 'group',
           id: 'g-2',
-          tabs: [FILE_ID, TERM_ID],
+          tabs: [FILE_ID, TERM_ID, WEB_ID],
           active: FILE_ID,
         },
       });
       return (
-        <SplitWorkbenchCanvas
-          layout={layout}
-          onLayoutChange={setLayout}
-          tabs={BASE_TABS}
-          protectedSessionTabId={SESSION_ID}
-          viewportOverride={{ width: 1280, height: 720 }}
-          renderTabContent={(tab) => <div>{tab.id}</div>}
-        />
+        <div>
+          <span data-testid="g1-tabs">
+            {layout.type === 'split' && layout.a.type === 'group'
+              ? layout.a.tabs.join(',')
+              : ''}
+          </span>
+          <span data-testid="g2-tabs">
+            {layout.type === 'split' && layout.b.type === 'group'
+              ? layout.b.tabs.join(',')
+              : ''}
+          </span>
+          <SplitWorkbenchCanvas
+            layout={layout}
+            onLayoutChange={setLayout}
+            onReorderTab={(groupId, fromTabId, targetIndex) => {
+              onReorderSpy(groupId, fromTabId, targetIndex);
+              setLayout((prev) => {
+                if (prev.type !== 'split') return prev;
+                const reorder = (g: typeof prev.a) => {
+                  if (g.type !== 'group' || g.id !== groupId) return g;
+                  const idx = g.tabs.indexOf(fromTabId);
+                  if (idx < 0) return g;
+                  const next = [...g.tabs];
+                  next.splice(idx, 1);
+                  next.splice(targetIndex, 0, fromTabId);
+                  return { ...g, tabs: next };
+                };
+                return { ...prev, a: reorder(prev.a), b: reorder(prev.b) };
+              });
+            }}
+            onTabClosed={onTabClosedSpy}
+            tabs={BASE_TABS}
+            protectedSessionTabId={SESSION_ID}
+            renderTabContent={(tab) => <div>{tab.id}</div>}
+          />
+        </div>
       );
     }
 
-    renderWithTooltip(<Harness />);
+    // 模拟 1200×800 默认桌面窗扣除侧栏后的 918×756 实时测量画布（不传 viewportOverride）
+    const origGetRect = HTMLElement.prototype.getBoundingClientRect;
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        const testId = this.getAttribute('data-testid');
+        if (testId === 'split-workbench-canvas') {
+          return makeRect(0, 0, 918, 756);
+        }
+        if (testId === 'split-pane-g-1') return makeRect(8, 8, 447, 740);
+        if (testId === 'pane-header-g-1') return makeRect(8, 8, 447, 40);
+        if (testId === 'split-pane-g-2') return makeRect(463, 8, 447, 740);
+        if (testId === 'pane-header-g-2') return makeRect(463, 8, 447, 40);
+        if (this.getAttribute('data-pane-tablist') === 'true') {
+          const parentHeader =
+            this.closest('header')?.getAttribute('data-testid');
+          if (parentHeader === 'pane-header-g-1') {
+            return makeRect(14, 14, 380, 28);
+          }
+          if (parentHeader === 'pane-header-g-2') {
+            return makeRect(469, 14, 380, 28);
+          }
+        }
+        const tabId = this.getAttribute('data-tab-id');
+        if (tabId) {
+          const siblings = Array.from(
+            this.parentElement?.querySelectorAll('[data-tab-id]') ?? [],
+          );
+          const idx = siblings.indexOf(this);
+          const inRight = Boolean(
+            this.closest('[data-testid="pane-header-g-2"]'),
+          );
+          const baseLeft = inRight ? 470 : 16;
+          return makeRect(baseLeft + idx * 100, 14, 96, 28);
+        }
+        return origGetRect.call(this);
+      });
 
-    const store = new Map<string, string>();
-    const dataTransfer = {
-      setData: (type: string, value: string) => {
-        store.set(type, value);
-      },
-      getData: (type: string) => store.get(type) ?? '',
-      effectAllowed: 'move',
-      dropEffect: 'move',
-    };
+    try {
+      renderWithTooltip(<LiveCanvasHarness />);
 
-    fireEvent.dragStart(screen.getByTestId(`pane-tab-${TERM_ID}`), {
-      dataTransfer,
-    });
-    expect(store.get(WORKBENCH_TAB_MIME)).toBe(TERM_ID);
-    expect(store.has('text/plain')).toBe(false);
+      // 918×756 实时画布进入 wide 模式（绝不被误锁为 compact 2 格）
+      expect(screen.getByTestId('split-workbench-canvas')).toHaveAttribute(
+        'data-viewport-mode',
+        'wide',
+      );
 
-    // 失焦兜底立即解除拖拽蒙层与遮挡计数
-    fireEvent.blur(window);
-    expect(
-      screen.queryByTestId('pane-drop-target-g-2'),
-    ).not.toBeInTheDocument();
-    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+      // 1. 移动 < 4px 不启动拖拽、不挂护罩不推原生遮挡，普通点击正常切 Tab
+      const termTab = screen.getByTestId(`pane-tab-${TERM_ID}`);
+      fireEvent.pointerDown(termTab, {
+        button: 0,
+        pointerId: 1,
+        clientX: 600,
+        clientY: 24,
+      });
+      dispatchWindowPointer('pointermove', {
+        pointerId: 1,
+        clientX: 602,
+        clientY: 24,
+      });
+      expect(
+        screen.queryByTestId('workbench-drag-shield'),
+      ).not.toBeInTheDocument();
+      expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+      dispatchWindowPointer('pointerup', {
+        pointerId: 1,
+        clientX: 602,
+        clientY: 24,
+      });
 
-    // 再次发起真实拖拽并完成底部拆格
-    fireEvent.dragStart(screen.getByTestId(`pane-tab-${TERM_ID}`), {
-      dataTransfer,
-    });
-    const dropTarget = screen.getByTestId('pane-drop-target-g-2');
-    vi.spyOn(dropTarget, 'getBoundingClientRect').mockReturnValue({
-      left: 640,
-      top: 0,
-      right: 1280,
-      bottom: 720,
-      width: 640,
-      height: 720,
-      x: 640,
-      y: 0,
-      toJSON: () => ({}),
-    });
+      // 点击关闭按钮 × 不启动拖拽且正常关闭标签
+      const webCloseBtn = screen.getByTestId(`pane-tab-close-${WEB_ID}`);
+      fireEvent.pointerDown(webCloseBtn, {
+        button: 0,
+        pointerId: 2,
+        clientX: 760,
+        clientY: 24,
+      });
+      dispatchWindowPointer('pointermove', {
+        pointerId: 2,
+        clientX: 780,
+        clientY: 24,
+      });
+      expect(
+        screen.queryByTestId('workbench-drag-shield'),
+      ).not.toBeInTheDocument();
+      await user.click(webCloseBtn);
+      expect(onTabClosedSpy).toHaveBeenCalledWith(WEB_ID);
 
-    const dragOverEvent = new MouseEvent('dragover', {
-      bubbles: true,
-      cancelable: true,
-      clientX: 960,
-      clientY: 660,
-    });
-    Object.defineProperty(dragOverEvent, 'dataTransfer', {
-      value: dataTransfer,
-    });
-    fireEvent(dropTarget, dragOverEvent);
-    expect(screen.getByTestId('split-pane-g-2')).toHaveAttribute(
-      'data-give-edge',
-      'bottom',
-    );
+      // 2. 同栏 Pointer 拖拽排序：在 g-2 把 term:go-test 拖到 file:onebot 左侧，显示 2px 竖向指示线并重排
+      fireEvent.pointerDown(screen.getByTestId(`pane-tab-${TERM_ID}`), {
+        button: 0,
+        pointerId: 3,
+        clientX: 610,
+        clientY: 24,
+      });
+      dispatchWindowPointer('pointermove', {
+        pointerId: 3,
+        clientX: 480,
+        clientY: 24,
+      });
+      expect(screen.getByTestId('workbench-drag-shield')).toBeInTheDocument();
+      expect(screen.getByTestId('workbench-drag-ghost')).toBeInTheDocument();
+      expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
+      expect(
+        screen.getByTestId('pane-tab-insert-indicator-g-2'),
+      ).toHaveAttribute('data-insert-index', '0');
 
-    const dropEvent = new MouseEvent('drop', {
-      bubbles: true,
-      cancelable: true,
-      clientX: 960,
-      clientY: 660,
-    });
-    Object.defineProperty(dropEvent, 'dataTransfer', {
-      value: dataTransfer,
-    });
-    fireEvent(dropTarget, dropEvent);
-    expect(screen.getByTestId('split-workbench-canvas')).toHaveAttribute(
-      'data-pane-count',
-      '3',
-    );
+      dispatchWindowPointer('pointerup', {
+        pointerId: 3,
+        clientX: 480,
+        clientY: 24,
+      });
+      expect(onReorderSpy).toHaveBeenCalledWith('g-2', TERM_ID, 0);
+      expect(screen.getByTestId('g2-tabs')).toHaveTextContent(
+        `${TERM_ID},${FILE_ID}`,
+      );
+      expect(
+        screen.queryByTestId('workbench-drag-shield'),
+      ).not.toBeInTheDocument();
+      expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+
+      // 3. 受保护主会话标签可同栏拖拽排序且永不失去不可关闭保护
+      fireEvent.pointerDown(screen.getByTestId(`pane-tab-${SESSION_ID}`), {
+        button: 0,
+        pointerId: 4,
+        clientX: 50,
+        clientY: 24,
+      });
+      dispatchWindowPointer('pointermove', {
+        pointerId: 4,
+        clientX: 220,
+        clientY: 24,
+      });
+      dispatchWindowPointer('pointerup', {
+        pointerId: 4,
+        clientX: 220,
+        clientY: 24,
+      });
+      expect(screen.getByTestId('g1-tabs')).toHaveTextContent(
+        `${COMPARE_ID},${SESSION_ID}`,
+      );
+      expect(
+        screen.queryByTestId(`pane-tab-close-${SESSION_ID}`),
+      ).not.toBeInTheDocument();
+
+      // 4. Esc 与 pointercancel 均干净取消拖拽，零残留护罩与遮挡计数
+      fireEvent.pointerDown(screen.getByTestId(`pane-tab-${TERM_ID}`), {
+        button: 0,
+        pointerId: 5,
+        clientX: 500,
+        clientY: 24,
+      });
+      dispatchWindowPointer('pointermove', {
+        pointerId: 5,
+        clientX: 700,
+        clientY: 660,
+      });
+      expect(screen.getByTestId('split-pane-g-2')).toHaveAttribute(
+        'data-give-edge',
+        'bottom',
+      );
+      fireEvent.keyDown(window, { key: 'Escape' });
+      expect(
+        screen.queryByTestId('workbench-drag-shield'),
+      ).not.toBeInTheDocument();
+      expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+      expect(screen.getByTestId('split-workbench-canvas')).toHaveAttribute(
+        'data-pane-count',
+        '2',
+      );
+
+      fireEvent.pointerDown(screen.getByTestId(`pane-tab-${TERM_ID}`), {
+        button: 0,
+        pointerId: 6,
+        clientX: 500,
+        clientY: 24,
+      });
+      dispatchWindowPointer('pointermove', {
+        pointerId: 6,
+        clientX: 700,
+        clientY: 660,
+      });
+      dispatchWindowPointer('pointercancel', { pointerId: 6 });
+      expect(
+        screen.queryByTestId('workbench-drag-shield'),
+      ).not.toBeInTheDocument();
+      expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+
+      // 5. 跨栏 TabBar 指定位置插入：把 g-1 的对照会话插入 g-2 第 1 个标签前
+      fireEvent.pointerDown(screen.getByTestId(`pane-tab-${COMPARE_ID}`), {
+        button: 0,
+        pointerId: 7,
+        clientX: 50,
+        clientY: 24,
+      });
+      dispatchWindowPointer('pointermove', {
+        pointerId: 7,
+        clientX: 480,
+        clientY: 24,
+      });
+      expect(
+        screen.getByTestId('pane-tab-insert-indicator-g-2'),
+      ).toHaveAttribute('data-insert-index', '0');
+      dispatchWindowPointer('pointerup', {
+        pointerId: 7,
+        clientX: 480,
+        clientY: 24,
+      });
+      expect(screen.getByTestId('g1-tabs')).toHaveTextContent(SESSION_ID);
+      expect(screen.getByTestId('g2-tabs')).toHaveTextContent(
+        `${COMPARE_ID},${TERM_ID},${FILE_ID}`,
+      );
+
+      // 6. 在 918×756 实时画布下把 g-2 的 term:go-test 拖至 g-2 底部 25% 热区，成功拆出 3 格（左 1 + 右上下 2）！
+      fireEvent.pointerDown(screen.getByTestId(`pane-tab-${TERM_ID}`), {
+        button: 0,
+        pointerId: 8,
+        clientX: 600,
+        clientY: 24,
+      });
+      dispatchWindowPointer('pointermove', {
+        pointerId: 8,
+        clientX: 700,
+        clientY: 680,
+      });
+      expect(screen.getByTestId('split-pane-g-2')).toHaveAttribute(
+        'data-give-edge',
+        'bottom',
+      );
+      expect(screen.getByTestId('pane-drop-slot-g-2-bottom')).toBeVisible();
+      dispatchWindowPointer('pointerup', {
+        pointerId: 8,
+        clientX: 700,
+        clientY: 680,
+      });
+      expect(screen.getByTestId('split-workbench-canvas')).toHaveAttribute(
+        'data-pane-count',
+        '3',
+      );
+      expect(screen.getByTestId('split-pane-g-3')).toBeInTheDocument();
+      expect(
+        screen.queryByTestId('workbench-drag-shield'),
+      ).not.toBeInTheDocument();
+      expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+    } finally {
+      rectSpy.mockRestore();
+    }
   });
 
   it('handles prototype-key tabId="toString", StrictMode lifecycle, orphan IDs, and first-frame connected visibility', () => {

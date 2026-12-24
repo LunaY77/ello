@@ -12,11 +12,13 @@
 import type { LocalizedText } from '@/lib/i18n';
 import { getOverlaysState } from '@/store/overlays';
 import {
+  computePaneRects,
   listGroups,
   MIN_PANE_WIDTH,
   type DropEdge,
   type DropRejectReason,
   type LayoutNode,
+  type PaneRect,
   type SplitDirection,
   type ViewportSize,
 } from '@/store/workbench-layout';
@@ -121,8 +123,11 @@ export const WIDE_BREAKPOINT = 1280;
 /** `960–1279px` 进入最多 2 格收缩模式；`< 960px` 进入旁栏覆盖模式。 */
 export const COMPACT_BREAKPOINT = 960;
 
-/** 边缘四向拆格判定阈值（距容器四边 30% 范围内判定为拆格，中心 40% 为并入标签组）。 */
-export const DROP_EDGE_THRESHOLD = 0.3;
+/** 边缘四向拆格判定阈值（距容器四边 25% 范围内判定为拆格，中心 50% 为并入标签组）。 */
+export const DROP_EDGE_THRESHOLD = 0.25;
+
+/** Pointer 拖拽启动移动阈值（px），用于区分普通点击切标签与拖拽重排/拆格。 */
+export const TAB_DRAG_THRESHOLD_PX = 4;
 
 /** 画布四周外边距总占用（`p-2` 即左右/上下各 8px，合计 16px）。 */
 export const CANVAS_PADDING_TOTAL = 16;
@@ -165,28 +170,76 @@ export function resolveWorkbenchViewportMode(
 }
 
 /**
- * 根据宿主内容区画布真实可用宽度映射三档排版模式：
- * - 画布扣除左右边栏后，只要能容纳两格最小宽（`2 × 320 + 16 + 8 = 664px`）即启用左右并排双格；
- * - 达到三格最小宽（`3 × 320 + 16 + 16 = 992px`）及以上启用全量 1–4 格宽屏；
- * - 小于 `664px` 时退回旁栏覆盖层，避免挤压主会话纸面。
+ * 根据宿主内容区画布真实可用宽度映射排版模式：
+ * - 画布扣除左右边栏后，只要能容纳两格最小宽（`2 × 320 + 16 + 8 = 664px`）即进入 `wide` 多格模式（上限 4 格），
+ *   不再在 `< 992px` 处强加 2 格伪上限；能否继续拆出第 3/4 格完全由二叉树叶节点逐层递归几何校验（`>= 320×200`）决定，
+ *   确保默认 `1200×800` 桌面窗（扣除 `272px` 侧栏后画布 `918×756`）支持「左 1 + 右上下 2」乃至「2×2 四格」；
+ * - 小于 `664px` 时退回旁栏覆盖层（`narrow`），避免挤压主会话纸面。
  */
 export function resolveLiveCanvasViewportMode(
   canvasWidth: number,
 ): WorkbenchViewportMode {
-  const wideCanvasMin =
-    MIN_PANE_WIDTH * 3 + CANVAS_PADDING_TOTAL + SPLIT_GUTTER_SIZE * 2;
-  const compactCanvasMin =
+  const splitCanvasMin =
     MIN_PANE_WIDTH * 2 + CANVAS_PADDING_TOTAL + SPLIT_GUTTER_SIZE;
-  if (canvasWidth >= wideCanvasMin) return 'wide';
-  if (canvasWidth >= compactCanvasMin) return 'compact';
+  if (canvasWidth >= splitCanvasMin) return 'wide';
   return 'narrow';
 }
 
-/** 递归统计布局树在指定轴向上的最大分割线数量（用于精确扣除 `8px` 分割线占位）。 */
-function countMaxAxisSplits(node: LayoutNode, axis: SplitDirection): number {
-  if (node.type === 'group') return 0;
-  const aSplits = countMaxAxisSplits(node.a, axis);
-  const bSplits = countMaxAxisSplits(node.b, axis);
+/** 扣除画布四周外边距（`CANVAS_PADDING_TOTAL = 16px`），得到二叉树根容器真实内容区宽高。 */
+export function computeCanvasContentViewport(
+  viewport: ViewportSize,
+): ViewportSize {
+  return {
+    width: Math.max(0, viewport.width - CANVAS_PADDING_TOTAL),
+    height: Math.max(0, viewport.height - CANVAS_PADDING_TOTAL),
+  };
+}
+
+/**
+ * 基于真实二叉树结构计算每个叶分屏的内容矩形：先扣除画布 `16px` 外边距，
+ * 再沿二叉树每个 `split` 节点逐层扣减 `SPLIT_GUTTER_SIZE (8px)`，与实际 Flex 布局严格一致。
+ */
+export function computeWorkbenchPaneRects(
+  viewport: ViewportSize,
+  layout: LayoutNode,
+): Record<string, PaneRect> {
+  return computePaneRects(
+    layout,
+    computeCanvasContentViewport(viewport),
+    SPLIT_GUTTER_SIZE,
+  );
+}
+
+/**
+ * 递归统计布局树在指定轴向上的最大串联分割线数量；
+ * 若指定 `pendingTargetGroupId` 与拆格方向 `pendingAxis`，仅在该目标叶分支叠加 1 条分割线，
+ * 避免对并行分支（如左 1 + 右上下 2 拆左下角）重复叠加不存在的串联分割线。
+ */
+function countMaxAxisSplits(
+  node: LayoutNode,
+  axis: SplitDirection,
+  pendingTargetGroupId?: string,
+  pendingAxis?: SplitDirection,
+): number {
+  if (node.type === 'group') {
+    return pendingAxis === axis &&
+      pendingTargetGroupId !== undefined &&
+      node.id === pendingTargetGroupId
+      ? 1
+      : 0;
+  }
+  const aSplits = countMaxAxisSplits(
+    node.a,
+    axis,
+    pendingTargetGroupId,
+    pendingAxis,
+  );
+  const bSplits = countMaxAxisSplits(
+    node.b,
+    axis,
+    pendingTargetGroupId,
+    pendingAxis,
+  );
   if (node.dir === axis) {
     return aSplits + bSplits + 1;
   }
@@ -194,20 +247,27 @@ function countMaxAxisSplits(node: LayoutNode, axis: SplitDirection): number {
 }
 
 /**
- * 扣除画布外边距（`16px`）与分割线占用（每条 `8px`），得到叶分屏真实可用视口尺寸，
- * 避免 `canDropTab` / `resizeSplit` 高估可用宽高而放行小于 `320×200` 的实际渲染格。
+ * 扣除画布外边距（`16px`）与按树结构统计的分割线占用（每条 `8px`），得到净可用内容视口尺寸；
+ * 当传入 `targetGroupId` 时仅对目标叶分支增量计算，避免并行分支重复扣减。
  */
 export function computeInnerWorkbenchViewport(
   viewport: ViewportSize,
   layout: LayoutNode,
   pendingSplitEdge?: DropEdge,
+  targetGroupId?: string,
 ): ViewportSize {
-  const rowSplits =
-    countMaxAxisSplits(layout, 'row') +
-    (pendingSplitEdge === 'left' || pendingSplitEdge === 'right' ? 1 : 0);
-  const colSplits =
-    countMaxAxisSplits(layout, 'col') +
-    (pendingSplitEdge === 'top' || pendingSplitEdge === 'bottom' ? 1 : 0);
+  const pendingAxis: SplitDirection | undefined =
+    pendingSplitEdge === 'left' || pendingSplitEdge === 'right'
+      ? 'row'
+      : pendingSplitEdge === 'top' || pendingSplitEdge === 'bottom'
+        ? 'col'
+        : undefined;
+  const rowSplits = targetGroupId
+    ? countMaxAxisSplits(layout, 'row', targetGroupId, pendingAxis)
+    : countMaxAxisSplits(layout, 'row') + (pendingAxis === 'row' ? 1 : 0);
+  const colSplits = targetGroupId
+    ? countMaxAxisSplits(layout, 'col', targetGroupId, pendingAxis)
+    : countMaxAxisSplits(layout, 'col') + (pendingAxis === 'col' ? 1 : 0);
   return {
     width: Math.max(
       0,
@@ -329,7 +389,7 @@ export function shouldHandleWorkbenchEscape(
 
 /**
  * 按指针相对目标叶分屏矩形的位置计算五向落点：
- * 四周各 30% 区域对应 `left / right / top / bottom` 拆格让位，中心区域对应 `center` 并入同格标签栏。
+ * 四周各 25% 区域对应 `left / right / top / bottom` 拆格让位，中心区域对应 `center` 并入同格标签栏。
  */
 export function resolveDropEdge(
   clientX: number,
@@ -356,6 +416,28 @@ export function resolveDropEdge(
   const nearest = candidates[0];
   if (!nearest) return 'center';
   return nearest[1] < DROP_EDGE_THRESHOLD ? nearest[0] : 'center';
+}
+
+/**
+ * 按水平指针坐标相对标签栏内各标签矩形的中点位置，计算插入槽位索引（`[0, tabRects.length]`）。
+ * 用于同栏排序与跨栏插入指定位置时的实时落点与 `2px` 竖向指示线定位。
+ */
+export function resolveTabBarInsertIndex(
+  clientX: number,
+  tabRects: readonly Pick<DOMRectReadOnly, 'left' | 'width'>[],
+): number {
+  if (!Number.isFinite(clientX) || tabRects.length === 0) {
+    return 0;
+  }
+  for (let i = 0; i < tabRects.length; i += 1) {
+    const rect = tabRects[i];
+    if (!rect) continue;
+    const midpoint = rect.left + rect.width / 2;
+    if (clientX < midpoint) {
+      return i;
+    }
+  }
+  return tabRects.length;
 }
 
 /**

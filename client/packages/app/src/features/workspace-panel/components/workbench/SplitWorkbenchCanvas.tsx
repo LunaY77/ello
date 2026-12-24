@@ -3,21 +3,26 @@
  *
  * 架构与交互不变量：
  * 1. 布局树写操作 100% 委派给 `@/store/workbench-layout` 纯函数（`openToolTab` / `openCompareSession` /
- *    `closeTab` / `moveTab` / `resizeSplit` / `canDropTab` / `isSingleSessionOnly` / `compactLayoutToMaxPanes`），
- *    并在调用 `canDropTab` / `resizeSplit` 时扣除画布 `16px` 外边距与 `8px` 分割线占用；
+ *    `closeTab` / `moveTab` / `reorderTabInGroup` / `resizeSplit` / `canDropTab` / `isSingleSessionOnly` /
+ *    `compactLayoutToMaxPanes`），并在调用几何校验时先扣除画布 `16px` 外边距，再按二叉树每个 `split`
+ *    节点逐层扣减 `8px` 分割线占位；
  * 2. 单会话极简态：当布局仅含 1 格且仅含受保护的主会话标签时，完全不渲染标签头；
- * 3. 主会话保护铁律：受保护主会话标签（`protectedSessionTabId`）在任何分屏形态下永不渲染关闭按钮；
+ * 3. 主会话保护铁律：受保护主会话标签（`protectedSessionTabId`）在任何分屏形态下永不渲染关闭按钮，
+ *    但允许参与同栏拖拽重排与跨格换位；
  * 4. 零重建保活渲染：用 `useRef<Map<string, HTMLDivElement>>` 与 `useLayoutEffect` 管理每个有效 `tabId`
  *    的恒定 Portal 宿主节点（杜绝 `setState` updater 内 DOM 副作用、杜绝原型键碰撞、首帧直接挂载到目标槽位
  *    且在组件卸载时彻底清理）；点击格内 Portal 正文同样触发聚焦该格；
- * 5. 拖拽真实让位与点击隔离：`previewDrop` 仅渲染无拦截视觉让位槽，仅真实拖拽（`dragState !== null`）时挂载
- *    `z-30` 落点捕获层并配合 `window` 级 `dragend / drop / blur` 与窄屏切换兜底复位；仅读取私有 MIME；
+ * 5. Pointer Events 标签拖拽与三类落点：标签头通过 `onPointerDown` + 4px 移动阈值区分普通点击与拖拽
+ *    （绝不拦截 `×` 关闭按钮）；拖拽激活后挂载透明护罩与跟随 Ghost 胶囊并对称推入原生浏览器遮挡计数
+ *    （防止 `WebContentsView` 或 iframe 吞掉指针事件），支持同栏/跨栏 TabBar `2px` 竖线插入排序、
+ *    面板主体四边 25% 热区拆格让位与中心合并，`Esc` / `pointercancel` / `blur` / 卸载均彻底清理；
+ *    `previewDrop` 仅渲染无拦截视觉让位槽，绝不阻塞画布点击；
  * 6. 顶层描边覆盖层：聚焦态、拖入态与拒绝态边框通过 `z-20 pointer-events-none` 覆盖在子层之上，不被不透明背景遮挡；
  * 7. 调宽、放大与 `Esc` 守卫：拖拽分割线仅响应主键与匹配 `pointerId`，严格 `0ms` 贴手并在卸载/重入/失焦时彻底清理，
  *    双击复位 `50/50` 采用 `220ms var(--ease-drawer)` 平滑回弹；页头空白区双击或点击按钮放大单格，跨格打开内容自动
  *    退出放大态；全局 `Esc` 严格守卫前景浮层、`[inert]` 容器、输入/终端焦点、修饰键与 IME；
- * 8. `960px`（`compact`）模式下切标签与调宽绝不覆写破坏外部 3–4 格原布局树，拉宽回 `1280px` 完整还原；
- *    `720px`（`narrow`）模式下旁栏以带 `PanelRightClose` 收起钮与状态微点的可关闭浮层覆盖会话。
+ * 8. `compact` 模式下切标签与调宽绝不覆写破坏外部 3–4 格原布局树，拉宽后完整还原；
+ *    `narrow` 模式下旁栏以带 `PanelRightClose` 收起钮与状态微点的可关闭浮层覆盖会话。
  */
 
 import {
@@ -43,7 +48,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type DragEvent as ReactDragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
@@ -53,11 +57,12 @@ import { createPortal } from 'react-dom';
 import {
   COMPACT_MAX_PANES,
   FALLBACK_VIEWPORT,
+  SPLIT_GUTTER_SIZE,
   SPLIT_WORKBENCH_COPY,
-  WORKBENCH_TAB_MIME,
+  TAB_DRAG_THRESHOLD_PX,
   applyCompactViewOverrides,
   collectStableLayoutTabIds,
-  computeInnerWorkbenchViewport,
+  computeCanvasContentViewport,
   extractSideTabIds,
   getDropEdgeLabel,
   getDropRejectLabel,
@@ -65,6 +70,7 @@ import {
   resolveActiveSideTabId,
   resolveDropEdge,
   resolveLiveCanvasViewportMode,
+  resolveTabBarInsertIndex,
   resolveWorkbenchViewportMode,
   shouldHandleWorkbenchEscape,
   type SplitWorkbenchDropPreview,
@@ -96,6 +102,7 @@ import {
   moveTab,
   openCompareSession,
   openToolTab,
+  reorderTabInGroup,
   resizeSplit,
   setActiveTabInGroup,
   type DropEdge,
@@ -116,12 +123,22 @@ const NARROW_OVERLAY_SLOT_ID = '__narrow_overlay__';
 interface ActiveDragState {
   tabId: string;
   sourceGroupId: string;
+  clientX: number;
+  clientY: number;
 }
 
-interface HoverDropState {
-  targetGroupId: string;
-  edge: DropEdge;
-}
+type HoverDropTarget =
+  | {
+      kind: 'tabbar';
+      targetGroupId: string;
+      insertIndex: number;
+      indicatorX: number;
+    }
+  | {
+      kind: 'pane';
+      targetGroupId: string;
+      edge: DropEdge;
+    };
 
 interface TabPlacement {
   slotId: string;
@@ -135,6 +152,12 @@ export interface SplitWorkbenchCanvasProps {
   layout: LayoutNode;
   /** 布局树变更回调（所有修改均由 `workbench-layout.ts` 纯函数产出）。 */
   onLayoutChange: (nextLayout: LayoutNode) => void;
+  /** 可选同栏重排回调；未传入时自动调用 `reorderTabInGroup` 并经 `onLayoutChange` 提交。 */
+  onReorderTab?: (
+    groupId: string,
+    fromTabId: string,
+    targetIndex: number,
+  ) => void;
   /** 标签元数据字典（键为 `tabId`）。 */
   tabs: Readonly<Record<string, SplitWorkbenchTab>>;
   /** 受保护的主会话标签 ID：永不显示关闭按钮、永不可被关闭。 */
@@ -262,6 +285,7 @@ interface LeafPaneProps {
   visualDragTabId: string | null;
   draggedTabTitle: string;
   activeHoverEdge: DropEdge | null;
+  tabBarInsertIndicator: { insertIndex: number; indicatorX: number } | null;
   dropAllowed: boolean;
   dropRejectReason?: DropRejectReason;
   maxPanes: number;
@@ -269,20 +293,15 @@ interface LeafPaneProps {
   onSelectTab: (groupId: string, tabId: string) => void;
   onCloseTab: (tabId: string) => void;
   onToggleMaximize: (groupId: string) => void;
-  onDragStartTab: (
-    event: ReactDragEvent<HTMLElement>,
+  onPointerDownTab: (
+    event: ReactPointerEvent<HTMLElement>,
     groupId: string,
     tabId: string,
   ) => void;
-  onDragEndTab: () => void;
-  onDragOverPane: (
-    event: ReactDragEvent<HTMLDivElement>,
+  onRegisterPaneElement: (
     groupId: string,
-  ) => void;
-  onDragLeavePane: (groupId: string) => void;
-  onDropOnPane: (
-    event: ReactDragEvent<HTMLDivElement>,
-    groupId: string,
+    kind: 'pane' | 'header' | 'tablist',
+    element: HTMLElement | null,
   ) => void;
   onRegisterSlot: (slotId: string, element: HTMLDivElement | null) => void;
 }
@@ -300,6 +319,7 @@ function LeafPane({
   visualDragTabId,
   draggedTabTitle,
   activeHoverEdge,
+  tabBarInsertIndicator,
   dropAllowed,
   dropRejectReason,
   maxPanes,
@@ -307,14 +327,33 @@ function LeafPane({
   onSelectTab,
   onCloseTab,
   onToggleMaximize,
-  onDragStartTab,
-  onDragEndTab,
-  onDragOverPane,
-  onDragLeavePane,
-  onDropOnPane,
+  onPointerDownTab,
+  onRegisterPaneElement,
   onRegisterSlot,
 }: LeafPaneProps) {
   const { pick } = useI18n();
+  const paneRef = useRef<HTMLElement>(null);
+  const headerRef = useRef<HTMLElement>(null);
+  const tabListRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    const paneEl = paneRef.current;
+    onRegisterPaneElement(group.id, 'pane', paneEl);
+    return () => {
+      onRegisterPaneElement(group.id, 'pane', null);
+    };
+  }, [group.id, onRegisterPaneElement]);
+
+  useLayoutEffect(() => {
+    const headerEl = hideHeader ? null : headerRef.current;
+    const tabListEl = hideHeader ? null : tabListRef.current;
+    onRegisterPaneElement(group.id, 'header', headerEl);
+    onRegisterPaneElement(group.id, 'tablist', tabListEl);
+    return () => {
+      onRegisterPaneElement(group.id, 'header', null);
+      onRegisterPaneElement(group.id, 'tablist', null);
+    };
+  }, [group.id, hideHeader, onRegisterPaneElement]);
 
   const activeTab = getOwnTab(tabs, group.active);
   const isSideQuestionActive = activeTab?.kind === 'btw';
@@ -340,6 +379,7 @@ function LeafPane({
 
   return (
     <section
+      ref={paneRef}
       data-testid={`split-pane-${group.id}`}
       data-pane-id={group.id}
       data-focused={isFocused ? 'true' : 'false'}
@@ -368,6 +408,7 @@ function LeafPane({
         {/* 单会话极简模式隐藏标签头；多格或有工具标签时展示纸面顶栏（空白处双击可放大/还原） */}
         {!hideHeader ? (
           <header
+            ref={headerRef}
             data-testid={`pane-header-${group.id}`}
             onDoubleClick={(event) => {
               if (
@@ -388,10 +429,11 @@ function LeafPane({
             )}
           >
             <div
+              ref={tabListRef}
               role="group"
               data-pane-tablist="true"
               aria-label={pick(SPLIT_WORKBENCH_COPY.paneTablistLabel)}
-              className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto"
+              className="relative flex min-w-0 flex-1 items-center gap-1 overflow-x-auto"
             >
               {group.tabs.map((tabId) => {
                 const tab = getOwnTab(tabs, tabId);
@@ -406,21 +448,19 @@ function LeafPane({
                 return (
                   <div
                     key={tabId}
-                    draggable
                     data-testid={`pane-tab-${tabId}`}
                     data-tab-id={tabId}
                     data-tab-kind={tab.kind}
-                    onDragStart={(event) => {
-                      onDragStartTab(event, group.id, tabId);
+                    onPointerDown={(event) => {
+                      onPointerDownTab(event, group.id, tabId);
                     }}
-                    onDragEnd={onDragEndTab}
                     onDoubleClick={() => {
                       if (canMaximize) {
                         onToggleMaximize(group.id);
                       }
                     }}
                     className={cn(
-                      'group/tab relative flex h-7 max-w-[220px] shrink-0 items-center rounded-md text-xs transition-colors duration-[180ms] ease-[var(--ease-tab)]',
+                      'group/tab relative flex h-7 max-w-[220px] shrink-0 items-center rounded-md text-xs transition-colors duration-[180ms] ease-[var(--ease-tab)] select-none',
                       isSelected
                         ? group.tabs.length > 1
                           ? 'bg-accent text-foreground'
@@ -462,6 +502,7 @@ function LeafPane({
                     {!isProtected ? (
                       <button
                         type="button"
+                        data-tab-close="true"
                         data-testid={`pane-tab-close-${tabId}`}
                         aria-label={`${pick(SPLIT_WORKBENCH_COPY.closeTab)}: ${titleText}`}
                         onClick={(event) => {
@@ -481,6 +522,19 @@ function LeafPane({
                   </div>
                 );
               })}
+
+              {/* 同栏重排与跨栏 TabBar 指定位置插入的 2px 竖向指示线 */}
+              {tabBarInsertIndicator !== null ? (
+                <span
+                  aria-hidden="true"
+                  data-testid={`pane-tab-insert-indicator-${group.id}`}
+                  data-insert-index={tabBarInsertIndicator.insertIndex}
+                  style={{
+                    left: `${String(tabBarInsertIndicator.indicatorX)}px`,
+                  }}
+                  className="pointer-events-none absolute top-1 bottom-1 z-30 w-[2px] -translate-x-1/2 rounded-full bg-running"
+                />
+              ) : null}
             </div>
 
             {canMaximize ? (
@@ -582,29 +636,6 @@ function LeafPane({
           </span>
         </div>
       ) : null}
-
-      {/* 仅在真实 HTML5 拖拽期间激活覆盖接管层；previewDrop 静态预演绝不拦截画布点击 */}
-      {isRealDragActive ? (
-        <div
-          data-testid={`pane-drop-target-${group.id}`}
-          onDragOver={(event) => {
-            onDragOverPane(event, group.id);
-          }}
-          onDragLeave={(event) => {
-            if (
-              event.relatedTarget instanceof Node &&
-              event.currentTarget.contains(event.relatedTarget)
-            ) {
-              return;
-            }
-            onDragLeavePane(group.id);
-          }}
-          onDrop={(event) => {
-            onDropOnPane(event, group.id);
-          }}
-          className="absolute inset-0 z-30 rounded-[var(--radius-paper)]"
-        />
-      ) : null}
     </section>
   );
 }
@@ -622,7 +653,7 @@ interface SplitBranchProps {
   isRealDragActive: boolean;
   visualDragTabId: string | null;
   draggedTabTitle: string;
-  effectiveHover: HoverDropState | null;
+  effectiveHover: HoverDropTarget | null;
   evaluateDrop: (
     targetGroupId: string,
     edge: DropEdge,
@@ -632,20 +663,15 @@ interface SplitBranchProps {
   onSelectTab: (groupId: string, tabId: string) => void;
   onCloseTab: (tabId: string) => void;
   onToggleMaximize: (groupId: string) => void;
-  onDragStartTab: (
-    event: ReactDragEvent<HTMLElement>,
+  onPointerDownTab: (
+    event: ReactPointerEvent<HTMLElement>,
     groupId: string,
     tabId: string,
   ) => void;
-  onDragEndTab: () => void;
-  onDragOverPane: (
-    event: ReactDragEvent<HTMLDivElement>,
+  onRegisterPaneElement: (
     groupId: string,
-  ) => void;
-  onDragLeavePane: (groupId: string) => void;
-  onDropOnPane: (
-    event: ReactDragEvent<HTMLDivElement>,
-    groupId: string,
+    kind: 'pane' | 'header' | 'tablist',
+    element: HTMLElement | null,
   ) => void;
   onStartSplitResize: (
     split: LayoutSplitNode,
@@ -681,11 +707,8 @@ function SplitBranch({
   onSelectTab,
   onCloseTab,
   onToggleMaximize,
-  onDragStartTab,
-  onDragEndTab,
-  onDragOverPane,
-  onDragLeavePane,
-  onDropOnPane,
+  onPointerDownTab,
+  onRegisterPaneElement,
   onStartSplitResize,
   onResetSplitRatio,
   onResetTransitionEnd,
@@ -696,8 +719,18 @@ function SplitBranch({
   const splitContainerRef = useRef<HTMLDivElement>(null);
 
   if (node.type === 'group') {
-    const isTarget = effectiveHover?.targetGroupId === node.id;
-    const hoverEdge = isTarget ? effectiveHover.edge : null;
+    const isPaneTarget =
+      effectiveHover?.kind === 'pane' &&
+      effectiveHover.targetGroupId === node.id;
+    const hoverEdge = isPaneTarget ? effectiveHover.edge : null;
+    const tabBarInsertIndicator =
+      effectiveHover?.kind === 'tabbar' &&
+      effectiveHover.targetGroupId === node.id
+        ? {
+            insertIndex: effectiveHover.insertIndex,
+            indicatorX: effectiveHover.indicatorX,
+          }
+        : null;
     const verdict =
       hoverEdge !== null
         ? evaluateDrop(node.id, hoverEdge)
@@ -720,6 +753,7 @@ function SplitBranch({
         visualDragTabId={visualDragTabId}
         draggedTabTitle={draggedTabTitle}
         activeHoverEdge={hoverEdge}
+        tabBarInsertIndicator={tabBarInsertIndicator}
         dropAllowed={verdict.allowed}
         dropRejectReason={verdict.reason}
         maxPanes={maxPanes}
@@ -727,11 +761,8 @@ function SplitBranch({
         onSelectTab={onSelectTab}
         onCloseTab={onCloseTab}
         onToggleMaximize={onToggleMaximize}
-        onDragStartTab={onDragStartTab}
-        onDragEndTab={onDragEndTab}
-        onDragOverPane={onDragOverPane}
-        onDragLeavePane={onDragLeavePane}
-        onDropOnPane={onDropOnPane}
+        onPointerDownTab={onPointerDownTab}
+        onRegisterPaneElement={onRegisterPaneElement}
         onRegisterSlot={onRegisterSlot}
       />
     );
@@ -786,11 +817,8 @@ function SplitBranch({
           onSelectTab={onSelectTab}
           onCloseTab={onCloseTab}
           onToggleMaximize={onToggleMaximize}
-          onDragStartTab={onDragStartTab}
-          onDragEndTab={onDragEndTab}
-          onDragOverPane={onDragOverPane}
-          onDragLeavePane={onDragLeavePane}
-          onDropOnPane={onDropOnPane}
+          onPointerDownTab={onPointerDownTab}
+          onRegisterPaneElement={onRegisterPaneElement}
           onStartSplitResize={onStartSplitResize}
           onResetSplitRatio={onResetSplitRatio}
           onResetTransitionEnd={onResetTransitionEnd}
@@ -865,11 +893,8 @@ function SplitBranch({
           onSelectTab={onSelectTab}
           onCloseTab={onCloseTab}
           onToggleMaximize={onToggleMaximize}
-          onDragStartTab={onDragStartTab}
-          onDragEndTab={onDragEndTab}
-          onDragOverPane={onDragOverPane}
-          onDragLeavePane={onDragLeavePane}
-          onDropOnPane={onDropOnPane}
+          onPointerDownTab={onPointerDownTab}
+          onRegisterPaneElement={onRegisterPaneElement}
           onStartSplitResize={onStartSplitResize}
           onResetSplitRatio={onResetSplitRatio}
           onResetTransitionEnd={onResetTransitionEnd}
@@ -913,6 +938,7 @@ function createDefaultSessionCanvasUiState(
 export function SplitWorkbenchCanvas({
   layout,
   onLayoutChange,
+  onReorderTab,
   tabs,
   protectedSessionTabId,
   renderTabContent,
@@ -1086,13 +1112,16 @@ export function SplitWorkbenchCanvas({
   );
 
   const [dragState, setDragState] = useState<ActiveDragState | null>(null);
-  const [hoverDrop, setHoverDrop] = useState<HoverDropState | null>(null);
+  const [hoverDrop, setHoverDrop] = useState<HoverDropTarget | null>(null);
   const [resizingSplitId, setResizingSplitId] = useState<string | null>(null);
   const [resettingSplitId, setResettingSplitId] = useState<string | null>(null);
 
-  // 全部 DOM 槽位与恒定 Portal 宿主节点以 Map + ref 托管，严禁在 setState updater 内做 DOM 增删。
+  // 全部 DOM 槽位、叶格命中元素与恒定 Portal 宿主节点以 Map + ref 托管，严禁在 setState updater 内做 DOM 增删。
   const slotNodesRef = useRef<Map<string, HTMLDivElement>>(new Map());
   const tabHostsRef = useRef<Map<string, HTMLDivElement>>(new Map());
+  const paneElementsRef = useRef<Map<string, HTMLElement>>(new Map());
+  const headerElementsRef = useRef<Map<string, HTMLElement>>(new Map());
+  const tabListElementsRef = useRef<Map<string, HTMLElement>>(new Map());
   const [portalHostSnapshot, setPortalHostSnapshot] = useState<
     ReadonlyMap<string, HTMLDivElement>
   >(() => new Map());
@@ -1103,6 +1132,8 @@ export function SplitWorkbenchCanvas({
   const dragActiveRef = useRef(false);
   const occlusionHeldRef = useRef(false);
   const activeSplitResizeCleanupRef = useRef<(() => void) | null>(null);
+  const activeTabDragCleanupRef = useRef<(() => void) | null>(null);
+  const suppressClickAfterDragRef = useRef(false);
 
   const syncNativeOcclusion = useCallback(() => {
     const shouldHold = resizeActiveRef.current || dragActiveRef.current;
@@ -1116,6 +1147,9 @@ export function SplitWorkbenchCanvas({
   }, []);
 
   const clearActiveDrag = useCallback(() => {
+    const cleanup = activeTabDragCleanupRef.current;
+    activeTabDragCleanupRef.current = null;
+    cleanup?.();
     dragActiveRef.current = false;
     syncNativeOcclusion();
     if (mountedRef.current) {
@@ -1123,6 +1157,27 @@ export function SplitWorkbenchCanvas({
       setHoverDrop(null);
     }
   }, [syncNativeOcclusion]);
+
+  const registerPaneElement = useCallback(
+    (
+      groupId: string,
+      kind: 'pane' | 'header' | 'tablist',
+      element: HTMLElement | null,
+    ) => {
+      const targetMap =
+        kind === 'pane'
+          ? paneElementsRef.current
+          : kind === 'header'
+            ? headerElementsRef.current
+            : tabListElementsRef.current;
+      if (element === null) {
+        targetMap.delete(groupId);
+      } else {
+        targetMap.set(groupId, element);
+      }
+    },
+    [],
+  );
 
   // 组件挂载/卸载生命周期守卫：兼容 StrictMode 重入，卸载时彻底释放拖拽、监听、遮挡计数与 Portal 宿主节点。
   useLayoutEffect(() => {
@@ -1132,6 +1187,8 @@ export function SplitWorkbenchCanvas({
       mountedRef.current = false;
       activeSplitResizeCleanupRef.current?.();
       activeSplitResizeCleanupRef.current = null;
+      activeTabDragCleanupRef.current?.();
+      activeTabDragCleanupRef.current = null;
       resizeActiveRef.current = false;
       dragActiveRef.current = false;
       if (occlusionHeldRef.current) {
@@ -1262,30 +1319,12 @@ export function SplitWorkbenchCanvas({
     setResettingSplitId(null);
   }, [protectedSessionTabId, clearActiveDrag]);
 
-  // 真实标签拖拽期间绑定 window 级 dragend / drop / blur 兜底清理；源标签消失时同步中止。
+  // 源标签在拖拽期间被外部关闭或移除时立即安全中止，防止残留幽灵遮罩。
   useEffect(() => {
     if (!dragState) return;
     if (!findGroupByTab(effectiveLayout, dragState.tabId)) {
       clearActiveDrag();
-      return;
     }
-    const onGlobalDragEnd = () => {
-      clearActiveDrag();
-    };
-    const onGlobalDrop = () => {
-      clearActiveDrag();
-    };
-    const onGlobalBlur = () => {
-      clearActiveDrag();
-    };
-    window.addEventListener('dragend', onGlobalDragEnd, true);
-    window.addEventListener('drop', onGlobalDrop, false);
-    window.addEventListener('blur', onGlobalBlur, true);
-    return () => {
-      window.removeEventListener('dragend', onGlobalDragEnd, true);
-      window.removeEventListener('drop', onGlobalDrop, false);
-      window.removeEventListener('blur', onGlobalBlur, true);
-    };
   }, [dragState, effectiveLayout, clearActiveDrag]);
 
   // 全局 `Esc` 还原放大单格或关闭窄屏旁栏覆盖（完整守卫浮层 / inert / 输入控件 / 终端 / IME / 修饰键）。
@@ -1330,16 +1369,13 @@ export function SplitWorkbenchCanvas({
   // 布局纯函数写操作封装：compact 模式下始终保护外部原 3–4 格布局树不被压扁。
   const handleOpenTool = useCallback(
     (tabId: string) => {
-      const innerViewport = computeInnerWorkbenchViewport(
-        effectiveViewport,
-        layout,
-        'right',
-      );
+      const contentViewport = computeCanvasContentViewport(effectiveViewport);
       const next = openToolTab(
         layout,
         protectedSessionTabId,
         tabId,
-        viewportMode === 'wide' ? innerViewport : undefined,
+        viewportMode === 'wide' ? contentViewport : undefined,
+        SPLIT_GUTTER_SIZE,
       );
       if (next !== layout) {
         onLayoutChange(next);
@@ -1403,16 +1439,13 @@ export function SplitWorkbenchCanvas({
       ) {
         onDuplicateCompareRejected?.(otherSessionTabId);
       }
-      const innerViewport = computeInnerWorkbenchViewport(
-        effectiveViewport,
-        layout,
-        'right',
-      );
+      const contentViewport = computeCanvasContentViewport(effectiveViewport);
       const next = openCompareSession(
         layout,
         protectedSessionTabId,
         otherSessionTabId,
-        viewportMode === 'wide' ? innerViewport : undefined,
+        viewportMode === 'wide' ? contentViewport : undefined,
+        SPLIT_GUTTER_SIZE,
       );
       if (next !== layout) {
         onLayoutChange(next);
@@ -1497,6 +1530,10 @@ export function SplitWorkbenchCanvas({
 
   const handleSelectTab = useCallback(
     (groupId: string, tabId: string) => {
+      if (suppressClickAfterDragRef.current) {
+        suppressClickAfterDragRef.current = false;
+        return;
+      }
       setFocusedGroupId(groupId);
       if (viewportMode === 'compact') {
         setCompactActiveByGroup((prev) => {
@@ -1541,14 +1578,35 @@ export function SplitWorkbenchCanvas({
     [setMaximizedGroupId],
   );
 
-  // 分离真实拖拽态与受控预演态：视觉让位共用 `canDropTab`，z-30 接管层仅真实拖拽挂载。
+  // 同步最新引用供 Pointer 拖拽与分割线缩放回调使用，避免闭包陈旧。
+  const latestLayoutRef = useRef(layout);
+  const latestEffectiveLayoutRef = useRef(effectiveLayout);
+  const latestViewportRef = useRef(effectiveViewport);
+  const latestModeRef = useRef(viewportMode);
+  const latestMaxPanesRef = useRef(maxPanes);
+  const latestMaximizedGroupIdRef = useRef(effectiveMaximizedGroupId);
+  const latestOnLayoutChangeRef = useRef(onLayoutChange);
+  const latestOnReorderTabRef = useRef(onReorderTab);
+  useLayoutEffect(() => {
+    latestLayoutRef.current = layout;
+    latestEffectiveLayoutRef.current = effectiveLayout;
+    latestViewportRef.current = effectiveViewport;
+    latestModeRef.current = viewportMode;
+    latestMaxPanesRef.current = maxPanes;
+    latestMaximizedGroupIdRef.current = effectiveMaximizedGroupId;
+    latestOnLayoutChangeRef.current = onLayoutChange;
+    latestOnReorderTabRef.current = onReorderTab;
+  });
+
+  // 分离真实 Pointer 拖拽态与受控预演态：视觉让位共用 `canDropTab`，护罩仅真实拖拽挂载。
   const isRealDragActive = dragState !== null;
   const visualDragTabId = dragState?.tabId ?? previewDrop?.tabId ?? null;
-  const effectiveHover: HoverDropState | null =
+  const effectiveHover: HoverDropTarget | null =
     dragState && hoverDrop
       ? hoverDrop
       : previewDrop
         ? {
+            kind: 'pane',
             targetGroupId: previewDrop.targetGroupId,
             edge: previewDrop.edge,
           }
@@ -1562,157 +1620,447 @@ export function SplitWorkbenchCanvas({
       if (!visualDragTabId) {
         return { allowed: false, reason: 'invalid' };
       }
-      const innerViewport = computeInnerWorkbenchViewport(
-        effectiveViewport,
-        effectiveLayout,
-        edge,
-      );
+      const contentViewport = computeCanvasContentViewport(effectiveViewport);
       return canDropTab(
         effectiveLayout,
         visualDragTabId,
         targetGroupId,
         edge,
-        innerViewport,
+        contentViewport,
         maxPanes,
+        SPLIT_GUTTER_SIZE,
       );
     },
     [visualDragTabId, effectiveLayout, effectiveViewport, maxPanes],
   );
 
-  const handleDragStartTab = useCallback(
-    (event: ReactDragEvent<HTMLElement>, groupId: string, tabId: string) => {
-      event.dataTransfer.setData(WORKBENCH_TAB_MIME, tabId);
-      event.dataTransfer.effectAllowed = 'move';
-      dragActiveRef.current = true;
-      syncNativeOcclusion();
-      setDragState({ tabId, sourceGroupId: groupId });
+  /**
+   * 按当前指针坐标依次命中可见分屏的 TabBar 排序区或面板主体四边 25% / 中心区。
+   * 直接基于已注册 DOM 矩形计算，摆脱 `elementsFromPoint` 限制，透明护罩覆盖时仍可精准命中。
+   */
+  const resolvePointerDropTarget = useCallback(
+    (
+      clientX: number,
+      clientY: number,
+      tabId: string,
+      sourceGroupId: string,
+    ): HoverDropTarget | null => {
+      const activeLayout = latestEffectiveLayoutRef.current;
+      const maxGroupId = latestMaximizedGroupIdRef.current;
+      const visibleGroups = listGroups(activeLayout);
+
+      // 1. 优先命中任意可见分屏的 TabBar 区域（支持同栏重排与跨栏插入指定位置）
+      for (const group of visibleGroups) {
+        if (maxGroupId && group.id !== maxGroupId) continue;
+        const headerEl = headerElementsRef.current.get(group.id);
+        const tabListEl = tabListElementsRef.current.get(group.id);
+        if (!headerEl || !tabListEl) continue;
+
+        const headerRect = headerEl.getBoundingClientRect();
+        const tabListRect = tabListEl.getBoundingClientRect();
+        const hitLeft =
+          tabListRect.width > 0 ? tabListRect.left : headerRect.left;
+        const hitRight =
+          tabListRect.width > 0 ? tabListRect.right : headerRect.right;
+        const hitTop = headerRect.height > 0 ? headerRect.top : tabListRect.top;
+        const hitBottom =
+          headerRect.height > 0 ? headerRect.bottom : tabListRect.bottom;
+
+        if (
+          hitRight <= hitLeft ||
+          hitBottom <= hitTop ||
+          clientX < hitLeft ||
+          clientX > hitRight ||
+          clientY < hitTop ||
+          clientY > hitBottom
+        ) {
+          continue;
+        }
+
+        const tabEls = Array.from(
+          tabListEl.querySelectorAll<HTMLElement>('[data-tab-id]'),
+        );
+        const tabRects = tabEls.map((el) => el.getBoundingClientRect());
+        const insertIndex = resolveTabBarInsertIndex(clientX, tabRects);
+
+        // 同栏落回原位（自身前或自身紧邻后）视为无变更，不渲染多余指示线
+        if (group.id === sourceGroupId) {
+          const fromIndex = group.tabs.indexOf(tabId);
+          if (
+            fromIndex >= 0 &&
+            (insertIndex === fromIndex || insertIndex === fromIndex + 1)
+          ) {
+            return null;
+          }
+        }
+
+        const baseLeft =
+          tabListRect.width > 0 ? tabListRect.left : headerRect.left;
+        const scrollLeft = tabListEl.scrollLeft || 0;
+        let indicatorX = 2;
+        if (tabRects.length > 0) {
+          if (insertIndex <= 0) {
+            indicatorX = Math.max(
+              1,
+              (tabRects[0]?.left ?? baseLeft) - baseLeft + scrollLeft,
+            );
+          } else if (insertIndex >= tabRects.length) {
+            const last = tabRects[tabRects.length - 1];
+            indicatorX = Math.max(
+              1,
+              (last ? last.right : baseLeft) - baseLeft + scrollLeft + 2,
+            );
+          } else {
+            const prev = tabRects[insertIndex - 1];
+            const next = tabRects[insertIndex];
+            const gapMid =
+              prev && next
+                ? (prev.right + next.left) / 2
+                : (next?.left ?? baseLeft);
+            indicatorX = Math.max(1, gapMid - baseLeft + scrollLeft);
+          }
+        }
+
+        return {
+          kind: 'tabbar',
+          targetGroupId: group.id,
+          insertIndex,
+          indicatorX,
+        };
+      }
+
+      // 2. 命中可见分屏主体区域：四边 25% 热区触发拆格，中心 50% 触发并入
+      for (const group of visibleGroups) {
+        if (maxGroupId && group.id !== maxGroupId) continue;
+        const paneEl = paneElementsRef.current.get(group.id);
+        if (!paneEl) continue;
+        const paneRect = paneEl.getBoundingClientRect();
+        if (
+          paneRect.width <= 0 ||
+          paneRect.height <= 0 ||
+          clientX < paneRect.left ||
+          clientX > paneRect.right ||
+          clientY < paneRect.top ||
+          clientY > paneRect.bottom
+        ) {
+          continue;
+        }
+        const headerRect = headerElementsRef.current
+          .get(group.id)
+          ?.getBoundingClientRect();
+        const bodyTop =
+          headerRect &&
+          headerRect.height > 0 &&
+          headerRect.bottom >= paneRect.top &&
+          headerRect.bottom < paneRect.bottom
+            ? headerRect.bottom
+            : paneRect.top;
+        const bodyRect = {
+          left: paneRect.left,
+          top: bodyTop,
+          width: paneRect.width,
+          height: Math.max(1, paneRect.bottom - bodyTop),
+        };
+        const edge = resolveDropEdge(clientX, clientY, bodyRect);
+        return {
+          kind: 'pane',
+          targetGroupId: group.id,
+          edge,
+        };
+      }
+
+      return null;
     },
-    [syncNativeOcclusion],
+    [],
   );
 
-  const handleDragEndTab = useCallback(() => {
-    clearActiveDrag();
-  }, [clearActiveDrag]);
+  /** 提交一次 Pointer 标签拖拽落点（同栏重排、跨栏 TabBar 指定位置插入、四向拆格或中心合并）。 */
+  const commitPointerDrop = useCallback(
+    (tabId: string, sourceGroupId: string, target: HoverDropTarget | null) => {
+      if (!target) return;
 
-  const handleDragOverPane = useCallback(
-    (event: ReactDragEvent<HTMLDivElement>, groupId: string) => {
-      if (!dragState) return;
-      event.preventDefault();
-      const edge = resolveDropEdge(
-        event.clientX,
-        event.clientY,
-        event.currentTarget.getBoundingClientRect(),
+      const currentEffective = latestEffectiveLayoutRef.current;
+      const currentOriginal = latestLayoutRef.current;
+      const currentMode = latestModeRef.current;
+      const currentMaxPanes = latestMaxPanesRef.current;
+      const contentViewport = computeCanvasContentViewport(
+        latestViewportRef.current,
       );
-      const innerViewport = computeInnerWorkbenchViewport(
-        effectiveViewport,
-        effectiveLayout,
-        edge,
-      );
+
+      if (target.kind === 'tabbar') {
+        if (target.targetGroupId === sourceGroupId) {
+          const group = listGroups(currentEffective).find(
+            (g) => g.id === sourceGroupId,
+          );
+          if (!group) return;
+          const fromIndex = group.tabs.indexOf(tabId);
+          if (fromIndex < 0) return;
+          const finalIndex =
+            target.insertIndex > fromIndex
+              ? target.insertIndex - 1
+              : target.insertIndex;
+          if (finalIndex === fromIndex) return;
+
+          if (currentMode !== 'compact') {
+            if (latestOnReorderTabRef.current) {
+              latestOnReorderTabRef.current(sourceGroupId, tabId, finalIndex);
+            } else {
+              const reordered = reorderTabInGroup(
+                currentOriginal,
+                sourceGroupId,
+                tabId,
+                finalIndex,
+              );
+              if (reordered !== currentOriginal) {
+                latestOnLayoutChangeRef.current(reordered);
+              }
+            }
+            return;
+          }
+
+          // compact 视图下仅在原树同组存在该标签时回写重排，不压扁其余分屏
+          const originalGroup = findGroupByTab(currentOriginal, tabId);
+          if (originalGroup) {
+            const reordered = reorderTabInGroup(
+              currentOriginal,
+              originalGroup.id,
+              tabId,
+              finalIndex,
+            );
+            if (reordered !== currentOriginal) {
+              latestOnLayoutChangeRef.current(reordered);
+            }
+          }
+          return;
+        }
+
+        // 跨栏插入到目标分屏 TabBar 的指定索引位置
+        const baseTree =
+          currentMode === 'compact' ? currentOriginal : currentEffective;
+        const effectiveCap =
+          currentMode === 'compact' ? MAX_PANES : currentMaxPanes;
+        const next = moveTab(
+          baseTree,
+          tabId,
+          target.targetGroupId,
+          'center',
+          contentViewport,
+          effectiveCap,
+          SPLIT_GUTTER_SIZE,
+          target.insertIndex,
+        );
+        if (next !== baseTree) {
+          latestOnLayoutChangeRef.current(next);
+          setFocusedGroupId(target.targetGroupId);
+          setMaximizedGroupId(null);
+        }
+        return;
+      }
+
+      // 面板四边拆格或中心合并
       const verdict = canDropTab(
-        effectiveLayout,
-        dragState.tabId,
-        groupId,
-        edge,
-        innerViewport,
-        maxPanes,
-      );
-      event.dataTransfer.dropEffect = verdict.allowed ? 'move' : 'none';
-      setHoverDrop((prev) =>
-        prev?.targetGroupId === groupId && prev.edge === edge
-          ? prev
-          : { targetGroupId: groupId, edge },
-      );
-    },
-    [dragState, effectiveLayout, effectiveViewport, maxPanes],
-  );
-
-  const handleDragLeavePane = useCallback((groupId: string) => {
-    setHoverDrop((prev) => (prev?.targetGroupId === groupId ? null : prev));
-  }, []);
-
-  const handleDropOnPane = useCallback(
-    (event: ReactDragEvent<HTMLDivElement>, groupId: string) => {
-      event.preventDefault();
-      const tabId =
-        dragState?.tabId || event.dataTransfer.getData(WORKBENCH_TAB_MIME);
-      const edge = resolveDropEdge(
-        event.clientX,
-        event.clientY,
-        event.currentTarget.getBoundingClientRect(),
-      );
-      clearActiveDrag();
-      if (!tabId) return;
-
-      const innerViewport = computeInnerWorkbenchViewport(
-        effectiveViewport,
-        effectiveLayout,
-        edge,
-      );
-      const verdict = canDropTab(
-        effectiveLayout,
+        currentEffective,
         tabId,
-        groupId,
-        edge,
-        innerViewport,
-        maxPanes,
+        target.targetGroupId,
+        target.edge,
+        contentViewport,
+        currentMaxPanes,
+        SPLIT_GUTTER_SIZE,
       );
       if (!verdict.allowed) return;
 
-      // 在 compact 模式下优先对原布局树搬移（不压扁其余分组）；若目标不存在于原树则不覆写。
-      const next =
-        viewportMode === 'compact'
-          ? moveTab(layout, tabId, groupId, edge, innerViewport, MAX_PANES)
-          : moveTab(
-              effectiveLayout,
-              tabId,
-              groupId,
-              edge,
-              innerViewport,
-              maxPanes,
-            );
-      if (next !== (viewportMode === 'compact' ? layout : effectiveLayout)) {
-        onLayoutChange(next);
+      const baseTree =
+        currentMode === 'compact' ? currentOriginal : currentEffective;
+      const effectiveCap =
+        currentMode === 'compact' ? MAX_PANES : currentMaxPanes;
+      const next = moveTab(
+        baseTree,
+        tabId,
+        target.targetGroupId,
+        target.edge,
+        contentViewport,
+        effectiveCap,
+        SPLIT_GUTTER_SIZE,
+      );
+      if (next !== baseTree) {
+        latestOnLayoutChangeRef.current(next);
+        const destGroup = findGroupByTab(next, tabId);
+        if (destGroup) {
+          setFocusedGroupId(destGroup.id);
+        }
         setMaximizedGroupId(null);
       }
     },
-    [
-      dragState,
-      clearActiveDrag,
-      effectiveViewport,
-      effectiveLayout,
-      maxPanes,
-      viewportMode,
-      layout,
-      onLayoutChange,
-      setMaximizedGroupId,
-    ],
+    [setFocusedGroupId, setMaximizedGroupId],
   );
 
-  // 分割线 0ms 贴手拖拽：同步最新树引用，拦截非主键、按 pointerId 过滤、监听 blur/lostpointercapture 且卸载必清。
-  const latestLayoutRef = useRef(layout);
-  const latestEffectiveLayoutRef = useRef(effectiveLayout);
-  const latestViewportRef = useRef(effectiveViewport);
-  const latestModeRef = useRef(viewportMode);
-  useLayoutEffect(() => {
-    latestLayoutRef.current = layout;
-    latestEffectiveLayoutRef.current = effectiveLayout;
-    latestViewportRef.current = effectiveViewport;
-    latestModeRef.current = viewportMode;
-  });
+  const handlePointerDownTab = useCallback(
+    (event: ReactPointerEvent<HTMLElement>, groupId: string, tabId: string) => {
+      // 仅响应主键，且绝不干扰标签关闭按钮（×）点击
+      if (event.button !== 0) return;
+      if (
+        event.target instanceof Element &&
+        event.target.closest('[data-tab-close="true"]')
+      ) {
+        return;
+      }
+
+      // 清理任何上一次残留的未结束拖拽监听
+      activeTabDragCleanupRef.current?.();
+      activeTabDragCleanupRef.current = null;
+
+      const pointerId = event.pointerId;
+      const startX = event.clientX;
+      const startY = event.clientY;
+      let dragStarted = false;
+      let finished = false;
+      let lastHover: HoverDropTarget | null = null;
+
+      const matchesPointer = (incomingId: number): boolean =>
+        typeof pointerId !== 'number' ||
+        pointerId === 0 ||
+        typeof incomingId !== 'number' ||
+        incomingId === 0 ||
+        incomingId === pointerId;
+
+      const updateHover = (next: HoverDropTarget | null) => {
+        const same =
+          lastHover === next ||
+          (lastHover !== null &&
+            next !== null &&
+            lastHover.kind === next.kind &&
+            lastHover.targetGroupId === next.targetGroupId &&
+            (lastHover.kind === 'pane' && next.kind === 'pane'
+              ? lastHover.edge === next.edge
+              : lastHover.kind === 'tabbar' && next.kind === 'tabbar'
+                ? lastHover.insertIndex === next.insertIndex &&
+                  Math.abs(lastHover.indicatorX - next.indicatorX) < 0.5
+                : false));
+        if (same) return;
+        lastHover = next;
+        if (mountedRef.current) {
+          setHoverDrop(next);
+        }
+      };
+
+      const cleanupListeners = () => {
+        if (finished) return;
+        finished = true;
+        if (activeTabDragCleanupRef.current === cleanupListeners) {
+          activeTabDragCleanupRef.current = null;
+        }
+        window.removeEventListener('pointermove', handlePointerMove);
+        window.removeEventListener('pointerup', handlePointerUp);
+        window.removeEventListener('pointercancel', handlePointerCancel);
+        window.removeEventListener('blur', handleCancelDrag);
+        window.removeEventListener('keydown', handleDragKeyDown, true);
+        if (dragStarted) {
+          dragActiveRef.current = false;
+          syncNativeOcclusion();
+          if (mountedRef.current) {
+            setDragState(null);
+            setHoverDrop(null);
+          }
+        }
+      };
+
+      const handleCancelDrag = () => {
+        cleanupListeners();
+      };
+
+      const handleDragKeyDown = (keyEvent: KeyboardEvent) => {
+        if (keyEvent.key !== 'Escape') return;
+        if (dragStarted) {
+          keyEvent.preventDefault();
+          keyEvent.stopImmediatePropagation();
+        }
+        cleanupListeners();
+      };
+
+      const handlePointerMove = (moveEvent: PointerEvent) => {
+        if (!matchesPointer(moveEvent.pointerId)) return;
+
+        if (!dragStarted) {
+          const distance = Math.hypot(
+            moveEvent.clientX - startX,
+            moveEvent.clientY - startY,
+          );
+          if (distance < TAB_DRAG_THRESHOLD_PX) {
+            return;
+          }
+          dragStarted = true;
+          suppressClickAfterDragRef.current = true;
+          // 下一帧自动复位 click 抑制标记，避免松手在空白处后影响后续正常点击
+          window.setTimeout(() => {
+            suppressClickAfterDragRef.current = false;
+          }, 0);
+          dragActiveRef.current = true;
+          syncNativeOcclusion();
+        }
+
+        moveEvent.preventDefault();
+        if (mountedRef.current) {
+          setDragState({
+            tabId,
+            sourceGroupId: groupId,
+            clientX: moveEvent.clientX,
+            clientY: moveEvent.clientY,
+          });
+        }
+        const hit = resolvePointerDropTarget(
+          moveEvent.clientX,
+          moveEvent.clientY,
+          tabId,
+          groupId,
+        );
+        updateHover(hit);
+      };
+
+      const handlePointerUp = (upEvent: PointerEvent) => {
+        if (!matchesPointer(upEvent.pointerId)) return;
+        const wasDragging = dragStarted;
+        const finalTarget = wasDragging
+          ? (resolvePointerDropTarget(
+              upEvent.clientX,
+              upEvent.clientY,
+              tabId,
+              groupId,
+            ) ?? lastHover)
+          : null;
+        cleanupListeners();
+        if (wasDragging && finalTarget) {
+          commitPointerDrop(tabId, groupId, finalTarget);
+        }
+      };
+
+      const handlePointerCancel = (cancelEvent: PointerEvent) => {
+        if (!matchesPointer(cancelEvent.pointerId)) return;
+        cleanupListeners();
+      };
+
+      activeTabDragCleanupRef.current = cleanupListeners;
+      window.addEventListener('pointermove', handlePointerMove);
+      window.addEventListener('pointerup', handlePointerUp);
+      window.addEventListener('pointercancel', handlePointerCancel);
+      window.addEventListener('blur', handleCancelDrag);
+      window.addEventListener('keydown', handleDragKeyDown, true);
+    },
+    [commitPointerDrop, resolvePointerDropTarget, syncNativeOcclusion],
+  );
 
   const applySplitResizeRatio = useCallback(
     (splitId: string, rawRatio: number) => {
       const currentEffective = latestEffectiveLayoutRef.current;
-      const innerViewport = computeInnerWorkbenchViewport(
+      const contentViewport = computeCanvasContentViewport(
         latestViewportRef.current,
-        currentEffective,
       );
       if (latestModeRef.current === 'compact') {
         const resizedView = resizeSplit(
           currentEffective,
           splitId,
           rawRatio,
-          innerViewport,
+          contentViewport,
+          SPLIT_GUTTER_SIZE,
         );
         const clampedRatio = findSplitRatio(resizedView, splitId);
         if (clampedRatio !== null) {
@@ -1731,7 +2079,8 @@ export function SplitWorkbenchCanvas({
         currentOriginal,
         splitId,
         rawRatio,
-        innerViewport,
+        contentViewport,
+        SPLIT_GUTTER_SIZE,
       );
       if (next !== currentOriginal) {
         latestLayoutRef.current = next;
@@ -1783,11 +2132,13 @@ export function SplitWorkbenchCanvas({
         const rect = container.getBoundingClientRect();
         const rawRatio =
           split.dir === 'row'
-            ? rect.width > 0
-              ? (moveEvent.clientX - rect.left) / rect.width
+            ? rect.width > SPLIT_GUTTER_SIZE
+              ? (moveEvent.clientX - rect.left - SPLIT_GUTTER_SIZE / 2) /
+                (rect.width - SPLIT_GUTTER_SIZE)
               : split.ratio
-            : rect.height > 0
-              ? (moveEvent.clientY - rect.top) / rect.height
+            : rect.height > SPLIT_GUTTER_SIZE
+              ? (moveEvent.clientY - rect.top - SPLIT_GUTTER_SIZE / 2) /
+                (rect.height - SPLIT_GUTTER_SIZE)
               : split.ratio;
         applySplitResizeRatio(split.id, rawRatio);
       };
@@ -2199,11 +2550,8 @@ export function SplitWorkbenchCanvas({
             onSelectTab={handleSelectTab}
             onCloseTab={handleCloseTab}
             onToggleMaximize={handleToggleMaximize}
-            onDragStartTab={handleDragStartTab}
-            onDragEndTab={handleDragEndTab}
-            onDragOverPane={handleDragOverPane}
-            onDragLeavePane={handleDragLeavePane}
-            onDropOnPane={handleDropOnPane}
+            onPointerDownTab={handlePointerDownTab}
+            onRegisterPaneElement={registerPaneElement}
             onStartSplitResize={handleStartSplitResize}
             onResetSplitRatio={handleResetSplitRatio}
             onResetTransitionEnd={handleResetTransitionEnd}
@@ -2212,6 +2560,29 @@ export function SplitWorkbenchCanvas({
           />
         </div>
       )}
+
+      {/* Pointer 拖拽激活期间挂载全局透明护罩与跟随 Ghost 胶囊，防止 iframe 或原生浏览器吞掉指针事件 */}
+      {dragState && draggedTab ? (
+        <>
+          <div
+            aria-hidden="true"
+            data-testid="workbench-drag-shield"
+            className="fixed inset-0 z-50 cursor-grabbing select-none"
+          />
+          <div
+            aria-hidden="true"
+            data-testid="workbench-drag-ghost"
+            style={{
+              left: `${String(dragState.clientX + 12)}px`,
+              top: `${String(dragState.clientY + 12)}px`,
+            }}
+            className="pointer-events-none fixed z-50 inline-flex max-w-[240px] items-center gap-1.5 rounded-md border border-border bg-popover/95 px-2.5 py-1 text-xs font-medium text-foreground shadow-md backdrop-blur-xs"
+          >
+            {renderTabKindIcon(draggedTab.kind, 'size-3.5 shrink-0')}
+            <span className="min-w-0 truncate">{draggedTabTitle}</span>
+          </div>
+        </>
+      ) : null}
 
       {/* 按 tabId 稳定映射的保活内容投射层：每个 tabId 绑定恒定 Portal 宿主，点正文同步聚焦该格 */}
       <div ref={parkingRef} className="hidden" aria-hidden="true" />

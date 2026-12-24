@@ -407,16 +407,39 @@ export function stepForwardNavHistory(
 export interface EditableTargetLike {
   readonly tagName?: string;
   readonly isContentEditable?: boolean;
+  readonly classList?: { contains?: (token: string) => boolean };
   getAttribute?: (name: string) => string | null;
   closest?: (selector: string) => unknown;
 }
 
 /**
+ * 判断键盘事件目标是否位于内置终端（`.xterm`）内，
+ * 防止导航快捷键干扰终端会话按键或 `Ctrl+[`（ASCII ESC）。
+ */
+export function isTerminalNavShortcutTarget(target: unknown): boolean {
+  if (!target || typeof target !== 'object') return false;
+  const candidate = target as EditableTargetLike;
+  if (candidate.classList?.contains?.('xterm-helper-textarea')) {
+    return true;
+  }
+  if (
+    typeof candidate.closest === 'function' &&
+    Boolean(candidate.closest('.xterm'))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
  * 判断键盘事件目标是否位于输入框、文本域、富文本编辑区或内置终端内，
- * 防止历史导航快捷键误抢编辑器缩进（`⌘[`/`⌘]`）或按词移动光标（`Alt+←`/`Alt+→`）。
+ * 防止 `Alt+←`/`Alt+→` 历史导航快捷键误抢编辑器按词移动光标。
  */
 export function isEditableNavShortcutTarget(target: unknown): boolean {
   if (!target || typeof target !== 'object') return false;
+  if (isTerminalNavShortcutTarget(target)) {
+    return true;
+  }
   const candidate = target as EditableTargetLike;
   const tag =
     typeof candidate.tagName === 'string'
@@ -462,9 +485,10 @@ export interface NavShortcutEventLike {
 
 /**
  * 匹配历史导航快捷键：
- * - macOS：`⌘[`（后退）、`⌘]`（前进）
- * - 非 macOS：`Alt+Left`（后退）、`Alt+Right`（前进）
- * 自动忽略输入法组字（IME）、长按重复、已处理事件及编辑控件内按键。
+ * - macOS：`⌘[`（后退）、`⌘]`（前进）放行 `#composer` 与常规输入框，仅对 `.xterm` 终端让渡；
+ * - Windows / Linux：`Ctrl+[` / `Ctrl+]` 放行 `#composer` 与常规输入框（仅对 `.xterm` 让渡），
+ *   `Alt+Left` / `Alt+Right` 在编辑控件与终端内让渡，避免与按词移动冲突；
+ * - 全平台自动忽略输入法组字（IME）、长按重复与已处理事件。
  */
 export function matchNavHistoryShortcut(
   event: NavShortcutEventLike,
@@ -478,7 +502,7 @@ export function matchNavHistoryShortcut(
   ) {
     return null;
   }
-  if (isEditableNavShortcutTarget(event.target)) {
+  if (isTerminalNavShortcutTarget(event.target)) {
     return null;
   }
 
@@ -495,7 +519,20 @@ export function matchNavHistoryShortcut(
     return null;
   }
 
+  if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
+    if (event.key === '[' || event.code === 'BracketLeft') {
+      return 'back';
+    }
+    if (event.key === ']' || event.code === 'BracketRight') {
+      return 'forward';
+    }
+    return null;
+  }
+
   if (!event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) {
+    return null;
+  }
+  if (isEditableNavShortcutTarget(event.target)) {
     return null;
   }
   if (event.key === 'ArrowLeft') {
@@ -505,6 +542,71 @@ export function matchNavHistoryShortcut(
     return 'forward';
   }
   return null;
+}
+
+export type NavTriggerSource = 'keydown' | 'ipc' | 'mouse';
+
+/**
+ * 跨来源历史导航防重入守卫：
+ * 若同一方向在短时间窗内由不同触发源（如 Electron 原生菜单 IPC 与渲染层 `keydown`）重复送达，
+ * 仅允许首次执行，杜绝单次按键连续跳转两步；同来源连续操作不受限。
+ */
+export function createNavHistoryTriggerGuard(windowMs = 80): {
+  shouldAllow: (
+    direction: 'back' | 'forward',
+    source: NavTriggerSource,
+    now?: number,
+  ) => boolean;
+  reset: () => void;
+} {
+  let lastDirection: 'back' | 'forward' | null = null;
+  let lastSource: NavTriggerSource | null = null;
+  let lastAt = Number.NEGATIVE_INFINITY;
+  return {
+    shouldAllow(direction, source, now = Date.now()) {
+      if (
+        lastDirection === direction &&
+        lastSource !== null &&
+        lastSource !== source &&
+        now - lastAt >= 0 &&
+        now - lastAt <= windowMs
+      ) {
+        return false;
+      }
+      lastDirection = direction;
+      lastSource = source;
+      lastAt = now;
+      return true;
+    },
+    reset() {
+      lastDirection = null;
+      lastSource = null;
+      lastAt = Number.NEGATIVE_INFINITY;
+    },
+  };
+}
+
+let primaryNavHistoryBridgeCount = 0;
+
+/**
+ * 声明根壳常驻的 `NavHistoryShortcutBridge` 已挂载，避免 `LiveTopBar` 与根壳重复记录同一路由切换。
+ */
+export function registerPrimaryNavHistoryBridge(): () => void {
+  primaryNavHistoryBridgeCount += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    primaryNavHistoryBridgeCount = Math.max(
+      0,
+      primaryNavHistoryBridgeCount - 1,
+    );
+  };
+}
+
+/** 查询当前是否已有根壳常驻历史桥接器接管路由记录。 */
+export function hasPrimaryNavHistoryBridge(): boolean {
+  return primaryNavHistoryBridgeCount > 0;
 }
 
 /** 识别鼠标前进/后退侧键（`button === 3` 后退、`button === 4` 前进）。 */
